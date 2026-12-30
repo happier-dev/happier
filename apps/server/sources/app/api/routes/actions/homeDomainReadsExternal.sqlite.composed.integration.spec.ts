@@ -1,9 +1,13 @@
+import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { QualifiedConnectedAccountCredentialPayloadV1Schema } from '@happier-dev/protocol';
 import { randomUUID } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
 import Fastify from 'fastify';
+import { AGENT_MODELS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isPluginError } from '@happier-dev/protocol/plugins/errors';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
@@ -11,7 +15,7 @@ import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'v
 import tweetnacl from 'tweetnacl';
 import {
     ACCOUNT_PLAN_GET_ACTION_ID, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1,
-    SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, type ActionId,
+    SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, type ActionId,
 } from '@happier-dev/protocol/actions/actionIds';
 import {
     buildAccountStoredContentCompatibilitySocketAuthV1,
@@ -26,6 +30,10 @@ import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import {
     computeExternalActionRequestEnvelopeDigestV1, type ExternalActionRequestEnvelopeV1,
+    bindExternalActionExecutionAuthorizationHttpPathV1, encodeExternalActionResolvedTargetV1,
+    EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+    EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+    ExternalActionExecutionAuthorizationV1Schema, signExternalActionMachineRequestV1,
 } from '@happier-dev/protocol/actions';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { SessionActionRpcOriginV1Schema, SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
@@ -33,8 +41,9 @@ import { bindHomeDomainActionHttpRequestV1, type HomeDomainActionIdV1 } from '@h
 import { SESSION_CAPABILITIES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/sessionCapabilitiesActionIdsV1';
 import { EPHEMERAL_RUNNER_UNMATERIALIZED_MACHINE_ID_V1 } from '@happier-dev/protocol/ephemeralRunner/runnerMcpMaterial';
 import {
-    SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedSavedSecretPromoteOutputV1Schema,
+    SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedHostedCredentialListOutputV1Schema, SharedSavedSecretPromoteOutputV1Schema,
 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionIdsV1';
 import { prepareSavedSecretResourceUpdateContentV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
@@ -73,11 +82,13 @@ import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/r
 import { ensureOtherComputerSignInInTx } from '@/app/auth/accountSignIns';
 import { deriveWorkflowSessionInputLocalIdV2, buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
+import { registerHomeSessionInputPictureRoutes } from '@/app/api/routes/session/registerHomeSessionInputPictureRoutes';
 import { startSocket } from '@/app/api/socket';
 import { createExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
 import { registerSocketRpcHandlers } from '@/app/api/socket/rpc/registerSocketRpcHandlers';
 import { createAuthenticatedFakeSocket, triggerSocketHandler } from '@/app/api/testkit/socketHarness';
 import { registerSessionMessageRoutes } from '@/app/api/routes/session/registerSessionMessageRoutes';
+import { publicShareRoutes } from '@/app/api/routes/share/publicShareRoutes';
 import { registerSessionArchiveRoutes } from '@/app/api/routes/session/registerSessionArchiveRoutes';
 import { registerSessionTurnMutationRoute } from '@/app/api/routes/session/registerSessionTurnMutationRoute';
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
@@ -99,14 +110,19 @@ import { setSessionManager } from '@/app/session/follow/sessionManagerService';
 import { createHomeCloudSessionBirth } from '@/app/session/cloud/createHomeCloudSessionBirth';
 import { SESSION_INPUT_REPLY_CHANGED_EVENT, registerSessionInputReplyChangedHandler, type SessionInputReplyChange } from '@/app/session/messages/sessionInputReplyWake';
 import { hashSessionOrganizationKey } from '@/app/session/organization/hashKeys';
+import { createAcpToolIdentity } from '@happier-dev/agent-session-host/acpToolIdentity';
+import { createHomeCloudPublication } from '@/app/session/cloud/homeCloudPublication';
 import { createHomeCloudPublisherHost } from '@/app/session/cloud/createHomeCloudPublisherHost';
 import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { settleUsageCount } from '@/app/usage/counted/usageCount';
+import { queryUsageAnalytics } from '@/app/usage/usageQueryService';
+import { UsageAnalyticsQueryRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { createAccountTokenForTests } from '@/testkit/lightSqliteHarness';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
-import { observeSqliteRequests, selectsField } from '@/testkit/observeSqliteRequests';
+import { observeSqliteRequests, pauseSqliteRequest, selectsField } from '@/testkit/observeSqliteRequests';
 import { prepareCurrentE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { createSavedSecretWriteRecipient, SAVED_SECRET_FIXTURE_DATA_KEY } from '@/testkit/savedSecretWriteRecipient';
@@ -278,9 +294,12 @@ describe('External Home-domain reads on an encrypted Account', () => {
     };
 
     beforeAll(async () => {
-        harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'happier-home-domain-reads-', initAuth: true, initEncrypt: true,
+        harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'happier-home-domain-reads-', initAuth: true, initEncrypt: true, initFiles: true,
             env: { HAPPIER_PLANS__CONFIG: 'cloud', HAPPIER_FEATURE_PLANS__ENABLED: '1',
-                HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
+                HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+                HAPPIER_PUBLIC_SERVER_URL: 'https://home.example.test',
+                HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.example.org',
+                HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOW_TEST_RATE_LIMIT_CHECKER: '1' } });
         ({ accountId } = await createRotatedE2eeAccount({ seed: 56 }));
         bearer = await issue([planCase, analyticsCase, ...casesWithStrictRefusals, ...otherReads].map(({ actionId }) => actionId));
         fullBearer = await issue();
@@ -321,6 +340,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         registerSessionPatchRoute(app);
         registerSessionListingRoutes(app);
         registerSessionMessageRoutes(app);
+        publicShareRoutes(app);
         registerSessionArchiveRoutes(app);
         registerSessionTurnMutationRoute(app);
         sessionPendingRoutes(app);
@@ -333,6 +353,102 @@ describe('External Home-domain reads on an encrypted Account', () => {
         await homeCloud?.close();
         await app?.close();
         await harness?.close();
+    });
+
+    it('lists the Home vendor catalog only for the signed-in owner after Allow', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const headers = async (id: string) => ({
+            authorization: `Bearer ${await createAccountTokenForTests(id, { kind: 'account', authority: 'present_user', signIn: 'new' })}`,
+        });
+        const ownerHeaders = await headers(owner.id);
+        const otherHeaders = await headers(other.id);
+        const ref = { service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' }, accountId: randomUUID() };
+        const key = 'cursor-models-fixture-key';
+        const connected = await mutateQualifiedConnectedServiceCredential({
+            accountId: owner.id, ref, expectedCredentialRevision: null, authenticationModeId: 'api-key',
+            content: { t: 'plain', v: QualifiedConnectedAccountCredentialPayloadV1Schema.parse({ v: 1, values: { apiKey: key } }) },
+            metadata: { scopes: [] },
+        });
+        expect(connected.status).toBe('written');
+        const input = {
+            homeCloud: {
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.cursor', localId: 'cursor' } },
+                connectedServices: { v: 2, bindingsByServiceId: {
+                    'happier.agent.cursor/cursor-account': { source: 'connected', selection: 'profile', profileId: ref.accountId },
+                } },
+            },
+        };
+        const vendor = vi.fn<typeof fetch>(async (request, init) => {
+            const url = new URL(request instanceof Request ? request.url : request);
+            expect(url.href).toBe('https://api.cursor.com/v1/models');
+            expect(new Headers(request instanceof Request ? request.headers : init?.headers).get('authorization'))
+                .toBe(`Basic ${Buffer.from(`${key}:`).toString('base64')}`);
+            return Response.json({ items: [{ id: 'vendor-model', displayName: 'Home vendor model', description: key }] });
+        });
+        vi.stubGlobal('fetch', vendor);
+        try {
+            const read = (authHeaders = ownerHeaders) => invoke(AGENT_MODELS_LIST_ACTION_ID_V1, input, authHeaders);
+            const noAllow = await read();
+            expect(noAllow.json()).toMatchObject({ execution: { ok: false, errorCode: 'cloud_credential_missing' } });
+            expect(vendor).not.toHaveBeenCalled();
+            const saved = await app.inject({
+                method: 'POST', url: '/v1/account/saved-secrets/resources', headers: ownerHeaders,
+                payload: {
+                    resourceId: randomUUID(), displayName: 'Cursor Cloud', kind: 'token', encryptionMode: 'plain',
+                    storedContent: { t: 'plain', v: { v: 3, name: 'Cursor Cloud', kind: 'token',
+                        source: { kind: 'qualified-connected-account', ref },
+                        hostedWorkerConsents: [{ service: 'always_on', purpose: 'cloud_session' }],
+                    } },
+                    termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION },
+                },
+            });
+            expect(saved.statusCode, saved.body).toBe(200);
+            const selected = await read();
+            expect(selected.statusCode, selected.body).toBe(200);
+            expect(selected.json()).toMatchObject({ execution: { ok: true, result: {
+                items: [{ id: 'vendor-model', label: 'Home vendor model' }],
+            } } });
+            expect(selected.body).not.toContain(key);
+            expect(await db.session.count({ where: { accountId: owner.id } })).toBe(0);
+            expect(await db.machine.count({ where: { accountId: owner.id } })).toBe(0);
+            expect((await read(otherHeaders)).json()).toMatchObject({ execution: { ok: false, errorCode: 'cloud_credential_missing' } });
+            const otherRef = { homeCloud: { ...input.homeCloud, connectedServices: { v: 2, bindingsByServiceId: {
+                'happier.agent.cursor/cursor-account': { source: 'connected', selection: 'profile', profileId: randomUUID() },
+            } } } };
+            const mismatched = await invoke(AGENT_MODELS_LIST_ACTION_ID_V1, otherRef, ownerHeaders);
+            expect(mismatched.json()).toMatchObject({ execution: { ok: false, errorCode: 'cloud_credential_missing' } });
+            const guest = await invoke(AGENT_MODELS_LIST_ACTION_ID_V1, input, {});
+            expect(guest.statusCode).toBe(401);
+            vi.stubEnv('HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY', 'required_e2ee');
+            expect((await read()).json()).toMatchObject({ execution: { ok: false, errorCode: 'storage_policy_requires_e2ee' } });
+            expect(vendor).toHaveBeenCalledTimes(1);
+            vi.stubEnv('HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY', 'optional');
+            vendor.mockResolvedValueOnce(Response.json({ error: { message: key } }, { status: 401 }));
+            const failed = await read();
+            expect(failed.json()).toMatchObject({ execution: { ok: false, errorCode: 'credential_unavailable' } });
+            expect(failed.body).not.toContain(key);
+            expect(vendor).toHaveBeenCalledTimes(2);
+
+            const vendorMessage = 'Cursor rejected the catalog while processing private fixture data';
+            vendor.mockResolvedValueOnce(Response.json({
+                error: { code: 'PRIVATE_CURSOR_CODE', message: vendorMessage, requestId: 'private-cursor-request' },
+            }, { status: 400, headers: { 'Retry-After': '12' } }));
+            const refusal = await read();
+            expect(refusal.statusCode).toBe(200);
+            expect(refusal.body).not.toContain(vendorMessage);
+            expect(refusal.json()).toMatchObject({ execution: {
+                ok: false, errorCode: 'provider_request_rejected',
+                failureCause: { errorCode: 'provider_request_rejected', httpStatus: 400 },
+            } });
+            expect(refusal.body).not.toContain('PRIVATE_CURSOR_CODE');
+            expect(refusal.body).not.toContain('private-cursor-request');
+            expect(refusal.json().execution.details).toMatchObject({ details: { retryAfterMs: 12000 } });
+            expect(vendor).toHaveBeenCalledTimes(3);
+        } finally {
+            vi.unstubAllEnvs();
+            vi.unstubAllGlobals();
+        }
     });
 
     it.each(casesWithStrictRefusals)('preserves the typed credential refusal for $actionId', async ({ actionId, input }) => {
@@ -455,19 +571,40 @@ describe('External Home-domain reads on an encrypted Account', () => {
         origin: 'https://api.devin.ai', refusal: undefined,
     } as const;
 
-    it('publishes Stop for a running Home cloud turn',
-        () => exerciseHomeCloudRuntime({ ...devinControl, control: 'capability' }), 300_000);
+    const droidControl = {
+        agent: 'droid', service: 'factory-cloud', environment: 'environment:env-one',
+        origin: 'https://api.factory.ai', refusal: undefined,
+    } as const;
+
+    it('shares the Home Cloud Stop from two clients while Factory has not answered', () =>
+        exerciseHomeCloudRuntime({ ...droidControl, heldStop: 'two clients' }), 300_000);
+    it('sends after Resume only after Factory observes the end of an accepted Home Cloud Stop', () =>
+        exerciseHomeCloudRuntime({ ...droidControl, heldStop: 'resume' }), 300_000);
+
+    it('publishes Stop for a running Home cloud turn with Broker deployment custody', async () => {
+        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://private-broker.invalid');
+        vi.stubEnv('HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY', 'broker');
+        try {
+            await exerciseHomeCloudRuntime({ ...devinControl, control: 'capability' });
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    }, 300_000);
     it('publishes that Stop is unavailable when an opened Home cloud adapter opts out',
         () => exerciseHomeCloudRuntime({ ...devinControl, control: 'unsupported' }), 300_000);
-    it('delivers abort to a running Home cloud turn and accepts the next message',
-        () => exerciseHomeCloudRuntime({ ...devinControl, control: 'abort' }), 300_000);
+    it.each([devinControl, droidControl])('delivers abort to a running $agent Home cloud turn and accepts the next message',
+        control => exerciseHomeCloudRuntime({ ...control, control: 'abort' }), 300_000);
     it('keeps a Session stopped from a terminal until its person resumes it',
         () => exerciseHomeCloudRuntime({ ...devinControl, control: 'terminal stop' }), 300_000);
+    it('saves a Devin answer on the next observation when its first save fails',
+        () => exerciseHomeCloudRuntime({ ...devinControl, answerSaveFails: true }), 300_000);
     it.each(homeCloudRuntimeCases)('$name', exerciseHomeCloudRuntime, 300_000);
 
     async function exerciseHomeCloudRuntime({
         agent, service, environment, origin, refusal, ...delivery
-    }: (typeof homeCloudRuntimeCases)[number] | (typeof devinControl & { control: 'capability' | 'unsupported' | 'abort' | 'terminal stop' })) {
+    }: (typeof homeCloudRuntimeCases)[number] | (typeof devinControl & (
+        { control: 'capability' | 'unsupported' | 'abort' | 'terminal stop' } | { answerSaveFails: true }
+    )) | (typeof droidControl & ({ heldStop: 'two clients' | 'resume' } | { control: 'abort' }))) {
         const startAnswer = 'start' in delivery ? delivery.start : undefined;
         const modelGrant = 'modelGrant' in delivery ? delivery.modelGrant : undefined;
         const sendThrows = 'sendThrows' in delivery && delivery.sendThrows;
@@ -483,8 +620,13 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const queuedWorkflowStop = workflowStop === 'waiting' || workflowStop === 'another person' || workflowStop === 'fail-stop waiting';
         const firstFollowUp = 'followUp' in delivery ? delivery.followUp : undefined;
         const replyCase = 'replyCase' in delivery ? delivery.replyCase : undefined;
-        const readsDevinTurn = replyCase || firstFollowUp || restartingDevin || (stopReopen !== undefined && agent === 'devin');
-        const readsDroidTurn = restartingDroid || (stopReopen !== undefined && agent === 'droid');
+        const answerSaveFails = 'answerSaveFails' in delivery;
+        const readsDevinTurn = answerSaveFails || replyCase || firstFollowUp || restartingDevin || (stopReopen !== undefined && agent === 'devin');
+        const heldStop = 'heldStop' in delivery ? delivery.heldStop : undefined;
+        const droidAbort = agent === 'droid' && 'control' in delivery && delivery.control === 'abort';
+        const readsDroidTurn = restartingDroid || heldStop !== undefined || droidAbort || (stopReopen !== undefined && agent === 'droid');
+        const releaseVendorStop = Promise.withResolvers<void>();
+        const stopAndSendOrder: string[] = [];
         let beforeObservation: ((vendorPath: string) => Promise<void>) | undefined;
         // Devin's own state of its Session. Its answer to a message still carries the state from before that message.
         let devinState: Readonly<Record<string, string>> = startAnswer?.answer ?? { status: 'running' };
@@ -598,6 +740,12 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     }
                     return Response.json({ ...devin, ...responseState, ...(recovery ? { session_id: vendorId + '-' + i } : {}) });
                 }
+                if (droidAbort) droidStatus = 'running';
+                if (heldStop === 'resume' && i === 1) {
+                    if (stopAndSendOrder.includes('idle observed')) droidReplies[1] = 'Answer to the resumed message';
+                    stopAndSendOrder.push('send');
+                    droidStatus = 'running';
+                }
                 return Response.json({ sessionId: vendorId, computerId: 'factory-computer', messageId: `prompt-${i + 1}` }, { status: 202 });
             }
             if (method === 'POST' && url.pathname === vendorPath + '/sleep') {
@@ -606,7 +754,12 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 return devinStops ? Response.json({ ...devin, status: 'suspended' }) : new Response(null, { status: 403 });
             }
             if (readsDroidTurn && method === 'POST' && url.pathname === vendorPath + '/interrupt') {
-                return Response.json({ status: stopReopen ? 'running' : 'idle' });
+                if (heldStop) {
+                    await releaseVendorStop.promise;
+                    stopAndSendOrder.push('cancel accepted');
+                }
+                if (droidAbort) droidStatus = 'idle';
+                return Response.json({ status: stopReopen || heldStop === 'resume' ? 'running' : 'idle' });
             }
             if (!devinAnswers) return new Response(null, { status: 503 });
             if (recovery && [vendorPath + '-0', vendorPath + '-1'].includes(url.pathname)) {
@@ -617,6 +770,9 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 return Response.json({ items: [], has_next_page: false });
             }
             if (readsDroidTurn && url.pathname === vendorPath) {
+                if (heldStop === 'resume' && droidStatus === 'idle' && i === 1 && !stopAndSendOrder.includes('idle observed')) {
+                    stopAndSendOrder.push('idle observed');
+                }
                 return Response.json({ sessionId: vendorId, computerId: 'factory-computer', status: droidStatus });
             }
             if (readsDroidTurn && url.pathname === vendorPath + '/messages') {
@@ -647,7 +803,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
             if (url.pathname === vendorPath + '/elicitations') return Response.json({ elicitations: [] });
             return new Response(null, { status: 404 });
         };
-        vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', 'https://api.happier.dev');
+        vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', 'https://home.example.test');
         vi.stubGlobal('fetch', fetchVendor);
         let stop: (() => ReturnType<typeof invoke>) | undefined;
         try {
@@ -1160,8 +1316,21 @@ describe('External Home-domain reads on an encrypted Account', () => {
             if (modelGrant === 'send') {
                 await vi.waitFor(async () => expect(await readTurns()).toEqual(['completed']), { timeout: 30_000 });
                 expect(submissions).toEqual([{ prompt: 'first prompt', repos: ['owner/repo'] }]);
-                const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'next prompt' }, await modelToken());
+                let ownerTupleReads = 0;
+                let pendingWriteStarted = false;
+                const stopObserving = observeSqliteRequests({ before: request => {
+                    if (request.model === 'SessionPendingMessage' && request.action === 'create') pendingWriteStarted = true;
+                    if (!pendingWriteStarted && request.model === 'Session' && request.action === 'findUnique'
+                        && selectsField(request, 'ownerMetadata') && selectsField(request, 'publisherGeneration')) {
+                        ownerTupleReads++;
+                    }
+                } });
+                const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'next prompt' }, await modelToken())
+                    .finally(stopObserving);
                 expect(sent.json(), sent.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                // Admission projects placement and Send metadata together. The
+                // Pending publisher's metadata read is still needed for delivery.
+                expect(ownerTupleReads).toBe(1);
                 const localId = sent.json().execution.result.localId as string;
                 await vi.waitFor(async () => {
                     expect(submissions).toHaveLength(1);
@@ -1194,6 +1363,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     });
                 } else {
                     devinStops = true;
+                    const cancellation = `POST ${vendorPath}/${agent === 'droid' ? 'interrupt' : 'sleep'}`;
                     const abort = { method: `${sessionId}:abort`, params: { reason: 'user' } };
                     const outsiderToken = await createAccountTokenForTests(accountId, {
                         kind: 'account', authority: 'present_user', signIn: 'new',
@@ -1201,22 +1371,26 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     const refuse = vi.fn();
                     await triggerSocketHandler(createObservationSocket(accountId, outsiderToken), SOCKET_RPC_EVENTS.CALL, abort, refuse);
                     expect(refuse).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
-                    expect(requests).not.toContain(`POST ${vendorPath}/sleep`);
+                    expect(requests).not.toContain(cancellation);
 
                     const acknowledge = vi.fn();
                     await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, abort, acknowledge);
-                    expect(acknowledge).toHaveBeenCalledWith({ ok: true, result: { ok: true } });
-                    expect(requests).toContain(`POST ${vendorPath}/sleep`);
+                    expect(acknowledge).toHaveBeenCalledWith({ ok: true, result: { requested: true } });
+                    expect(requests.filter(request => request === cancellation)).toHaveLength(1);
                     await vi.waitFor(async () => expect(await readTurns()).toEqual(['cancelled']), { timeout: 30_000 });
+                    await vi.waitFor(async () => {
+                        expect(await db.sessionMessage.count({ where: { sessionId, localId: { endsWith: ':turn_cancelled' } } })).toBe(1);
+                    }, { timeout: 5000 });
                     await expect(db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { active: true } }))
                         .resolves.toEqual({ active: true });
 
                     await send('next prompt');
                     await vi.waitFor(() => {
-                        expect(requests).toContain(`POST ${vendorPath}/messages`);
-                        expect(submissions[1]).toEqual({ message: 'next prompt' });
+                        expect(requests).toContain(`POST ${agent === 'droid' ? droidExecute : `${vendorPath}/messages`}`);
+                        expect(submissions[1]).toMatchObject(agent === 'droid' ? { prompt: 'next prompt' } : { message: 'next prompt' });
                     }, { timeout: 30_000 });
                     await vi.waitFor(async () => expect(await readTurns()).toEqual(['cancelled', 'in_progress']), { timeout: 30_000 });
+                    expect(submissions).toHaveLength(2);
                 }
                 return;
             }
@@ -1230,6 +1404,34 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 }, result);
                 expect(result).toHaveBeenCalledExactlyOnceWith({ ok: true, result: observed });
             };
+            if (answerSaveFails) {
+                await vi.waitFor(async () => expect(await readTurns()).toEqual(['in_progress']), { timeout: 30_000 });
+                const readAnswers = () => db.sessionMessage.findMany({
+                    where: { sessionId, localId: 'reply-0' }, select: { content: true },
+                });
+                await db.$executeRawUnsafe(`CREATE TRIGGER reject_devin_answer BEFORE INSERT ON "SessionMessage"
+                    WHEN NEW."sessionId" = '${sessionId}' AND NEW."localId" = 'reply-0'
+                    BEGIN SELECT RAISE(ABORT, 'fixture Devin answer write failed'); END`);
+                try {
+                    devinSays('Answer to the first prompt');
+                    devinState = { status: 'running', status_detail: 'finished' };
+                    await refresh({ status: 'unavailable', code: 'target_unavailable' });
+                    expect(await readTurns()).toEqual(['in_progress']);
+                    expect(await readAnswers()).toEqual([]);
+                    expect(submissions).toEqual([{ prompt: 'first prompt', repos: ['owner/repo'] }]);
+                } finally {
+                    await db.$executeRawUnsafe('DROP TRIGGER reject_devin_answer');
+                }
+
+                await refresh();
+                await vi.waitFor(async () => expect(await readTurns()).toEqual(['completed']), { timeout: 30_000 });
+                await refresh();
+                const answers = await readAnswers();
+                expect(answers).toHaveLength(1);
+                expect(JSON.stringify(answers[0].content)).toContain('Answer to the first prompt');
+                expect(submissions).toEqual([{ prompt: 'first prompt', repos: ['owner/repo'] }]);
+                return;
+            }
             if (replyCase) {
                 await vi.waitFor(async () => expect(await readTurns()).toEqual(['in_progress']), { timeout: 30_000 });
                 devinSays('Answer to the first prompt');
@@ -1295,6 +1497,85 @@ describe('External Home-domain reads on an encrypted Account', () => {
             }
             const texts = () => submissions.map(body => Object.values(body as Record<string, unknown>)[0]);
             const droidPrompts = () => submissions.map(body => (body as { prompt?: unknown }).prompt);
+            if (heldStop) {
+                await vi.waitFor(async () => expect(await readTurns()).toEqual(['in_progress']), { timeout: 30_000 });
+                await refresh();
+                const cancelRequests = () => requests.filter(request => request === `POST ${vendorPath}/interrupt`);
+                const expectStopped = (response: Awaited<ReturnType<typeof stop>>) =>
+                    expect(response.json(), response.body).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+                if (heldStop === 'two clients') {
+                    const otherHeaders = { authorization: `Bearer ${await createAccountTokenForTests(owner.id, {
+                        kind: 'account', authority: 'present_user', signIn: 'new',
+                    })}` };
+                    const secondAdmitted = Promise.withResolvers<void>();
+                    const stopPublisher = app.stopHomeCloudPublisher;
+                    let admitted = 0;
+                    app.stopHomeCloudPublisher = input => {
+                        const stopping = stopPublisher(input);
+                        if (++admitted === 2) secondAdmitted.resolve();
+                        return stopping;
+                    };
+                    // Hold Home retirement after Factory has received the first interrupt.
+                    const pause = pauseSqliteRequest(request => cancelRequests().length === 1
+                        && request.model === 'Session' && request.action === 'findUnique'
+                        && selectsField(request, 'ownerMetadata') && selectsField(request, 'publisherGeneration'));
+                    const first = stop();
+                    let second: ReturnType<typeof stop> | undefined;
+                    try {
+                        await pause.reached;
+                        second = invoke(SESSION_STOP_ACTION_ID_V1, { sessionId }, otherHeaders);
+                        await secondAdmitted.promise;
+                        pause.release();
+                        const results = await Promise.all([first, second]);
+                        expect(cancelRequests()).toHaveLength(1);
+                        results.forEach(expectStopped);
+                        expect(stopAndSendOrder).toEqual([]);
+                    } finally {
+                        pause.restore();
+                        releaseVendorStop.resolve();
+                        app.stopHomeCloudPublisher = stopPublisher;
+                        await Promise.allSettled([first, second]);
+                    }
+                    return;
+                }
+                const resumedAnswer = 'Answer to the resumed message';
+                const readMessages = () => db.sessionMessage.findMany({ where: { sessionId }, select: { content: true } });
+                const stopping = stop();
+                try {
+                    await vi.waitFor(() => expect(cancelRequests()).toHaveLength(1));
+                    expectStopped(await stopping);
+                    await expect(db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { active: true } }))
+                        .resolves.toEqual({ active: false });
+                    releaseVendorStop.resolve();
+                    await vi.waitFor(() => expect(stopAndSendOrder).toContain('cancel accepted'));
+                    const reopened = await invoke(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, headers);
+                    expect(reopened.json(), reopened.body).toMatchObject({ execution: { ok: true, result: { status: 'opened' } } });
+                    const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'next prompt' }, headers);
+                    expect(sent.json(), sent.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted', localId: expect.any(String) } } });
+                    const localId = sent.json().execution.result.localId as string;
+                    await refresh();
+                    expect(droidPrompts()).toEqual(['first prompt']);
+                    expect(await db.sessionPendingMessage.findUnique({
+                        where: { sessionId_localId: { sessionId, localId } },
+                    })).not.toBeNull();
+                } finally {
+                    releaseVendorStop.resolve();
+                    await stopping;
+                }
+                droidSays('Factory finished the first answer');
+                droidStatus = 'idle';
+                await refresh();
+                await vi.waitFor(() => expect(droidPrompts()).toEqual(['first prompt', 'next prompt']), { timeout: 30_000 });
+                expect(stopAndSendOrder).toEqual(['cancel accepted', 'idle observed', 'send']);
+                droidStatus = 'idle';
+                await refresh();
+                await vi.waitFor(async () => expect(await readTurns()).toEqual(['completed', 'completed']), { timeout: 30_000 });
+                const messages = (await readMessages()).map(({ content }) => JSON.stringify(content));
+                expect(messages.filter(content => content.includes('Factory finished the first answer'))).toHaveLength(1);
+                expect(messages.filter(content => content.includes(resumedAnswer))).toHaveLength(1);
+                expect(droidPrompts()).toEqual(['first prompt', 'next prompt']);
+                return;
+            }
             if ('concurrentRename' in delivery) {
                 await vi.waitFor(async () => expect(await readTurns()).toEqual(['in_progress']), { timeout: 30_000 });
                 await refresh();
@@ -1843,7 +2124,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
         expect(await db.session.count({ where: { accountId: requester.id } })).toBe(0);
     });
 
-    it('keeps ordinary Send in stopped Home Pending and refuses an unrelated person’s Open', async () => {
+    it.each(['readable metadata', 'unreadable metadata'] as const)(
+        'keeps ordinary Send in stopped Home Pending with %s and refuses an unrelated person’s Open', async metadata => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
         const cursor = { pluginId: 'happier.agent.cursor', localId: 'cursor' } as const;
@@ -1872,24 +2154,29 @@ describe('External Home-domain reads on an encrypted Account', () => {
         })}` });
         const denied = await invoke(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, await headers(outsider.id));
         expect(denied.json()).toMatchObject({ execution: { ok: false, errorCode: 'session_access_session_not_found' } });
+        if (metadata === 'unreadable metadata') {
+            await db.session.update({ where: { id: sessionId }, data: { ownerMetadata: 'unreadable-owner-metadata' } });
+        }
         const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'Keep this for the next Open' }, await headers(owner.id));
         expect(sent.json()).toMatchObject({ execution: { ok: true, result: { status: 'accepted', localId: expect.any(String) } } });
         await expect(db.session.findUnique({ where: { id: sessionId }, select: { active: true, publisherGeneration: true } }))
             .resolves.toEqual({ active: false, publisherGeneration });
         await expect(db.sessionPendingMessage.findMany({ where: { sessionId }, select: { status: true } }))
             .resolves.toEqual([{ status: 'queued' }]);
+        if (metadata === 'unreadable metadata') return;
         // Whose words these are: the owner's, a guest's own, and nobody's typing when a program sends them.
         const guest = await db.account.create({ data: { encryptionMode: 'plain' } });
         await db.sessionGrant.create({ data: { principalKind: 'account', sessionId, createdByAccountId: owner.id,
             accountId: guest.id, accessLevel: 'edit', canApprovePermissions: true } });
         const program = await auth.createApiToken({ accountId: owner.id, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(owner.id, 'Sends messages'),
             grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [SESSION_MESSAGE_SEND_ACTION_ID_V1] } } });
-        for (const [message, sender] of [['From the guest', await headers(guest.id)],
-            ['From a program', { authorization: `Bearer ${program.token}` }]] as const) {
+        const senders = [['From the guest', await headers(guest.id)],
+            ['From a program', { authorization: `Bearer ${program.token}` }]] as const;
+        for (const [message, sender] of senders) {
             const response = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message }, sender);
             expect(response.json(), response.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
         }
-        const waiting = await db.sessionPendingMessage.findMany({ where: { sessionId }, orderBy: { position: 'asc' }, select: { authorAccountId: true, content: true } });
+        const waiting = await db.sessionPendingMessage.findMany({ where: { sessionId }, orderBy: { position: 'asc' }, select: { localId: true, authorAccountId: true, content: true } });
         expect(waiting.map(({ authorAccountId, content }) => ({ authorAccountId,
             producer: (content as { v: { meta: { happierProvenanceV1: { producer?: string } } } }).v.meta.happierProvenanceV1.producer }))).toEqual([
             { authorAccountId: owner.id, producer: 'happierApp' },
@@ -1902,6 +2189,28 @@ describe('External Home-domain reads on an encrypted Account', () => {
         await vi.waitFor(async () => expect(await db.sessionPendingMessage.findMany({ where: { sessionId }, select: {
             status: true, deliveryState: true, deliveryBlockedReason: true, deliveryFailure: true,
         } })).toEqual([missing, missing, missing]), { timeout: 10_000 });
+
+        const retry = (localId: string, sender: Awaited<ReturnType<typeof headers>>) => app.inject({
+            method: 'PATCH', url: `/v2/sessions/${sessionId}/pending/${localId}/action`, headers: sender,
+            payload: { requestedAction: { v: 1, kind: 'send_now' } },
+        });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId, createdByAccountId: owner.id,
+            accountId: outsider.id, accessLevel: 'view', canApprovePermissions: false } });
+        const viewer = await headers(outsider.id);
+        const deniedSend = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'Viewer input' }, viewer);
+        expect(deniedSend.json()).toMatchObject({ execution: { ok: true, result: { status: 'rejected' } } });
+        const deniedRetry = await retry(waiting[0].localId, viewer);
+        expect([403, 404], deniedRetry.body).toContain(deniedRetry.statusCode);
+        await expect(db.sessionPendingMessage.count({ where: { sessionId } })).resolves.toBe(3);
+        for (const [index, [message, sender]] of senders.entries()) {
+            const { localId } = waiting[index + 1];
+            const response = await retry(localId, sender);
+            expect(response.statusCode, response.body).toBe(200);
+            // PATCH first clears the refusal. Only the same automatic wake as fresh Send can restore it.
+            await vi.waitFor(async () => expect(
+                await db.sessionPendingMessage.findUnique({ where: { sessionId_localId: { sessionId, localId } } }), message,
+            ).toMatchObject(missing), { timeout: 3000 });
+        }
     });
 
     const cursorRuntimeCases = [
@@ -1910,16 +2219,28 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'reopens Cursor as a signed agent', branch: 'reopen' },
         { name: 'explains a signed agent’s queued message when the agent cannot wake Cursor', branch: 'wake_refusal' },
         { name: 'takes up a running Cursor turn after a new Home publisher starts', branch: 'take_up' },
+        { name: 'keeps the Cursor opening across Home restart with vendor replay', branch: 'take_up_replay' },
+        { name: 'keeps the Cursor opening across Home restart without vendor replay', branch: 'take_up_no_replay' },
+        { name: 'keeps Cursor words and tools ordered across Home restart with vendor replay', branch: 'take_up_tools_replay' },
+        { name: 'keeps Cursor words and tools ordered across Home restart without vendor replay', branch: 'take_up_tools_no_replay' },
+        { name: 'keeps a last Cursor tool last when the final result repeats the opening across Home restart', branch: 'take_up_tool_last' },
+        { name: 'settles a running Cursor tool when the vendor cancels after Home restart', branch: 'take_up_tool_cancelled' },
         { name: 'stores both rows of a failed Cursor take-up and the next answer', branch: 'take_up_failed' },
         { name: 'refuses a withdrawn Cursor credential on Home take-up and explicit reopen', branch: 'take_up_withdrawn' },
         { name: 'encrypted Cursor consent and reopen', branch: 'encrypted' },
         { name: 'Cursor sends again after key and consent change', branch: 'renewed' },
         { name: 'asks for consent before Cursor uses a key after its owner turns encryption on', branch: 'encryption_turned_on' },
-        { name: 'publishes and clears a Cursor sign-in refusal during a Home turn', branch: 'read_refused' },
+        { name: 'cancels a direct Cursor follow-up before reporting the Session stopped', branch: 'cancel_before_receipt' },
+        { name: 'sends a waiting Cursor message with the latest saved mode', branch: 'live_mode' },
+        { name: 'publishes a delayed Cursor turn Stop refusal and lets the person retry', branch: 'turn_stop_silent' },
+        { name: 'omits a delayed Cursor turn Stop refusal after the answer completes', branch: 'turn_stop_completed' },
+        { name: 'confirms Cursor turn Stop in the App and publishes the stopped marker', branch: 'turn_stop' },
+        { name: 'delivers a fresh Cursor prompt after Archive without a separate Resume', branch: 'archive_send' },
         { name: 'leaves Cursor Turn uncancelled on 202', branch: 'cancel' },
         { name: 'closes the Home Session when Cursor refuses cancellation', branch: 'cancel_refused' },
         { name: 'closes the Home Session after the Cursor connection is removed', branch: 'cancel_removed' },
         { name: 'starts Cursor via normal Home startup', branch: 'startup' },
+        { name: 'reads Cursor usage as the sender when another person observes completion', branch: 'usage_sender' },
         { name: 'uses the saved Memory preference when starting a Cloud Session', branch: 'saved_memory' },
         { name: 'publishes a typed Cursor refusal on the admitted Pending input', branch: 'refusal' },
         { name: 'dispatches the next Home input after Cursor loses a send receipt', branch: 'unknown' },
@@ -1940,22 +2261,159 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'delivers a queued Cloud input across Home replicas', branch: 'replica_send' },
     ] as const;
     const cursorPublicationFailureCases = [
+        { name: 'recovers the only Cursor answer on reopen after its save fails', branch: 'answer_reopen' },
+        { name: 'recovers the only Cursor answer on reopen after Home restarts', branch: 'answer_reopen_restart' },
+        { name: 'drains waiting Cursor inputs after the first answer save fails', branch: 'answer_queue' },
+        { name: 'keeps a completed Cursor answer when a separate transcript row fails', branch: 'other_row_write' },
+        { name: 'fails a streamed Cursor answer whose final row is refused and saves the next answer', branch: 'streamed_answer_write' },
+        { name: 'completes a streamed Cursor answer when a tool row is refused', branch: 'streamed_tool_write' },
         { name: 'saves the next Cursor answer after an answer write fails', branch: 'answer_write' },
         { name: 'saves the next Cursor answer for an encrypted Account after an answer write fails', branch: 'answer_write_encrypted' },
         { name: 'reports a Cursor turn mutation failure only for the affected turn', branch: 'turn_write' },
         { name: 'reports a Cursor turn begin failure once', branch: 'turn_begin_write' },
         { name: 'reports a Cursor conversation id write failure and still saves the answer', branch: 'conversation_id_write' },
     ] as const;
-    it.each(cursorRuntimeCases)('$name', exerciseCursorRuntime, 300_000);
+    for (const testCase of cursorRuntimeCases) {
+        it(testCase.name, () => exerciseCursorRuntime(testCase), 300_000);
+    }
+    it('closes and resumes the Home Session while Cursor cancellation is unanswered', () => exerciseCursorRuntime({ branch: 'cancel_silent' }), 300_000);
+    it('uses a replacement Cursor key during an open Home Session', () => exerciseCursorRuntime({ branch: 'read_refused' }), 300_000);
+    it('follows a Cursor answer after the owner reconnects and allows Home again', () => exerciseCursorRuntime({ branch: 'key_removed' }), 300_000);
+    it('uses a renewed encrypted Account key when a Cursor stream finishes', () => exerciseCursorRuntime({ branch: 'encrypted_rotation' }), 300_000);
     for (const testCase of cursorPublicationFailureCases) {
         it(testCase.name, () => exerciseCursorRuntime(testCase), 300_000);
     }
 
-    async function exerciseCursorRuntime({ branch }: (typeof cursorRuntimeCases | typeof cursorPublicationFailureCases)[number]) {
-        const losesFirst = branch === 'lost_first' || branch === 'lost_first_encrypted' || branch === 'interrupted_first';
-        const answerWriteFails = branch === 'answer_write' || branch === 'answer_write_encrypted';
-        const publicationWriteFailure = answerWriteFails ? {
-            target: 'INSERT ON "SessionMessage"', match: `NEW."messageRole" = 'agent'`, sessionId: 'NEW."sessionId"',
+    it.each([
+        { name: 'saves and completes the Home answer when a foreground tool row cannot be saved', rejected: 'tool' },
+        { name: 'retains stored Home turn anchors when saving the answer fails', rejected: 'answer' },
+    ] as const)('$name', async ({ rejected }) => {
+        const { id: accountId } = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const { id: sessionId } = await db.session.create({
+            data: { accountId, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' },
+        });
+        const placement = { kind: 'home', accountId, sessionId, homeId: await getOrCreateServerIdentityId() } as const;
+        await db.session.update({ where: { id: sessionId }, data: { runtimeMachineTarget: placement } });
+        const presence = createSessionPublisherPresence();
+        const active = await presence.registerHomePublisher(
+            { ...placement, expectedPublisherGeneration: 0n }, { state: 'idle', activeCount: 0 },
+        );
+        if (active.status !== 'registered') throw new Error(`Could not register the test publisher: ${active.reason}`);
+        const publisher = { ...placement, publisherGeneration: active.publisherGeneration };
+        const publication = createHomeCloudPublication({
+            publisher, agentId: 'cursor', provider: 'cursor', signal: new AbortController().signal,
+            reopensRetainedSession: false, protectProviderContent: value => value,
+            readAdmittedRequester: () => ({
+                accountId, requestId: sessionId, authentication: createPresentUserSessionAccessAuthentication(),
+            }),
+            publishProviderSessionId: async () => {},
+            publishTurnProgress: async () => {},
+            reportPublicationFailure: error => { throw error; },
+            classifyTurnFailure: classifyRuntimeIssue,
+            onRuntimeEnded: () => {},
+        });
+        const turnId = randomUUID();
+        const toolCallId = 'native-file-read';
+        const { callLocalId } = createAcpToolIdentity({ sessionId, turnId, toolCallId, sidechainId: null });
+        const common = { sessionId, turnId, agentTurnId: 'native-turn', emittedAtMs: Date.now() };
+        const emit = Promise.withResolvers<Parameters<Parameters<typeof publication.bind>[0]['subscribeRuntimeEvents']>[0]>();
+        const binding = publication.bind({
+            subscribeRuntimeEvents(listener) {
+                emit.resolve(listener);
+                return () => {};
+            },
+        });
+        try {
+            const rejectedRow = rejected === 'tool' ? callLocalId : 'native-answer';
+            await db.$executeRawUnsafe(`CREATE TRIGGER reject_home_transcript_row BEFORE INSERT ON "SessionMessage"
+                WHEN NEW."sessionId" = '${sessionId}' AND NEW."localId" = '${rejectedRow}'
+                BEGIN SELECT RAISE(ABORT, 'fixture transcript row write failed'); END`);
+            const publish = await emit.promise;
+            publish({ ...common, sequence: 1, kind: 'turn-start', startedBy: 'provider' });
+            await binding.awaitTurnBegin(turnId, new AbortController().signal);
+            if (rejected === 'answer') {
+                // A stored turn boundary can differ from the first accepted prompt.
+                await db.session.update({ where: { id: sessionId }, data: { seq: 2 } });
+                await db.sessionMessage.createMany({
+                    data: [1, 2].map(seq => ({
+                        sessionId, seq, messageRole: 'user', ...(seq === 1 ? { acceptedTurnId: turnId } : {}),
+                        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Prompt' } } },
+                    })),
+                });
+                await db.sessionTurn.update({
+                    where: { sessionId_turnId: { sessionId, turnId } },
+                    data: { transcriptAnchorsJson: JSON.stringify({ startUserMessageSeq: 2 }) },
+                });
+            }
+            publish({ ...common, sequence: 2, kind: 'tool-call', toolCallId, toolName: 'readFile', input: { path: 'README.md' } });
+            publish({ ...common, sequence: 3, kind: 'transcript-message-committed', role: 'assistant',
+                messageId: 'native-answer', text: 'Final answer after the tool call.' });
+            publish({ ...common, sequence: 4, kind: 'turn-complete' });
+
+            await expect(binding.drain()).rejects.toMatchObject({
+                name: 'RuntimeTranscriptRequiredAdmissionError', reason: 'durable_enqueue_failed',
+                eventKind: rejected === 'tool' ? 'tool-call' : 'transcript-message-committed',
+            });
+            const rows = await db.sessionMessage.findMany({
+                where: { sessionId, localId: { in: [callLocalId, 'native-answer'] } }, select: { localId: true },
+            });
+            const turn = await db.sessionTurn.findUniqueOrThrow({
+                where: { sessionId_turnId: { sessionId, turnId } },
+                select: { status: true, lastRuntimeIssueJson: true, transcriptAnchorsJson: true },
+            });
+            if (rejected === 'tool') {
+                expect(rows).toEqual([{ localId: 'native-answer' }]);
+                expect(turn).toMatchObject({ status: 'completed', lastRuntimeIssueJson: null });
+            } else {
+                expect(rows).toEqual([{ localId: callLocalId }]);
+                expect(turn.status).toBe('failed');
+                expect(JSON.parse(turn.lastRuntimeIssueJson ?? '{}')).toMatchObject({ code: 'session_cloud_answer_save_failed' });
+                expect(JSON.parse(turn.transcriptAnchorsJson ?? '{}')).toEqual({
+                    startUserMessageSeq: 2, userMessageSeqs: [1],
+                });
+            }
+        } finally {
+            binding.dispose();
+            await db.$executeRawUnsafe('DROP TRIGGER IF EXISTS reject_home_transcript_row');
+            await presence.closeHomePublisher(publisher, randomUUID());
+        }
+    });
+
+    it('sends Home pictures to Cursor on Start and through a waiting guest Send after restart', () =>
+        exerciseCursorRuntime({ branch: 'pictures' }), 300_000);
+
+    it('sends parallel draft pictures in one Home Start and enforces the Agent picture limit', () =>
+        exerciseCursorRuntime({ branch: 'pictures_limit' }), 300_000);
+    it('sends a Home picture without text through the real Send Action', () =>
+        exerciseCursorRuntime({ branch: 'pictures_captionless' }), 300_000);
+    it('sends an uncertain Home picture input as new through the Pending recovery route', () =>
+        exerciseCursorRuntime({ branch: 'pictures_send_as_new' }), 300_000);
+
+    it('sends Start and later pictures to Cursor in a plain Session on an encrypted Account', () =>
+        exerciseCursorRuntime({ branch: 'encrypted_pictures' }), 300_000);
+
+    async function exerciseCursorRuntime({ branch }: (typeof cursorRuntimeCases | typeof cursorPublicationFailureCases)[number] | { branch: 'key_removed' | 'cancel_silent' | 'read_refused' | 'encrypted_rotation' | 'pictures' | 'pictures_limit' | 'pictures_send_as_new' | 'pictures_captionless' | 'encrypted_pictures' }) {
+        const losesFirst = branch === 'pictures_send_as_new' || branch === 'lost_first' || branch === 'lost_first_encrypted' || branch === 'interrupted_first';
+        const answersQueued = branch === 'answer_queue';
+        const reopenLostAnswer = branch === 'answer_reopen' || branch === 'answer_reopen_restart';
+        const otherRowFails = branch === 'other_row_write';
+        const streamedAnswerFails = branch === 'streamed_answer_write';
+        const streamedToolFails = branch === 'streamed_tool_write';
+        const streamsFirstAnswer = streamedAnswerFails || streamedToolFails;
+        const firstReply = 'reply from run-1';
+        const answerWriteFails = branch === 'answer_write' || branch === 'answer_write_encrypted' || answersQueued || reopenLostAnswer;
+        const lostRun = answersQueued ? 'run-2' : 'run-1';
+        const publicationWriteFailure = streamsFirstAnswer ? {
+            target: 'INSERT ON "SessionMessage"',
+            match: streamedAnswerFails
+                ? `json_extract(NEW."content", '$.v.meta.happierStreamSegmentV1.segmentState') = 'complete'
+                    AND json_extract(NEW."content", '$.v.content.data.message') = '${firstReply}'`
+                : `json_extract(NEW."content", '$.v.content.data.type') = 'tool-call'
+                    AND json_extract(NEW."content", '$.v.content.data.callId') = 'run-1:file'`,
+            sessionId: 'NEW."sessionId"',
+        } : answerWriteFails || otherRowFails ? {
+            target: 'INSERT ON "SessionMessage"',
+            match: `NEW."localId" = '${otherRowFails ? 'run-1:pull-requests' : lostRun}'`, sessionId: 'NEW."sessionId"',
         } : branch === 'turn_begin_write' ? {
             target: 'INSERT ON "SessionTurn"', match: `NEW."status" = 'in_progress'`, sessionId: 'NEW."sessionId"',
         } : branch === 'turn_write' ? {
@@ -1964,16 +2422,33 @@ describe('External Home-domain reads on an encrypted Account', () => {
             target: 'UPDATE OF "ownerMetadata" ON "Session"', match: `instr(NEW."ownerMetadata", 'bc-00000000-0000-0000-0000-000000000001') > 0`,
             sessionId: 'NEW."id"',
         } : null;
+        const pictures = branch === 'pictures';
+        const encryptedPictures = branch === 'encrypted_pictures';
         const takeUpFails = branch === 'take_up_failed';
-        const checksModels = branch === 'model_start' || branch === 'model_send';
+        const checksModels = branch === 'model_start' || branch === 'model_send' || pictures || encryptedPictures;
         const selectedModelId = 'composer-2';
-        const readsCursor = branch === 'read_refused';
-        const stopsCursor = branch === 'cancel' || branch === 'cancel_refused' || branch === 'cancel_removed';
-        const takesUp = branch === 'take_up' || branch === 'take_up_withdrawn' || takeUpFails;
+        const removesKey = branch === 'key_removed';
+        const readsCursor = branch === 'read_refused' || removesKey;
+        const watchesCursorUsage = branch === 'usage_sender';
+        const rotatesDuringStream = branch === 'encrypted_rotation';
+        const refusesCursorTurnStop = branch === 'turn_stop_silent' || branch === 'turn_stop_completed';
+        const stopsCursor = branch === 'live_mode' || refusesCursorTurnStop || branch === 'turn_stop' || branch === 'archive_send' || branch === 'cancel' || branch === 'cancel_refused' || branch === 'cancel_removed' || branch === 'cancel_silent';
+        const restartsDuringReply = branch === 'take_up_replay' || branch === 'take_up_no_replay';
+        const cancelsRunningTool = branch === 'take_up_tool_cancelled';
+        const restartsAfterTools = branch === 'take_up_tools_replay' || branch === 'take_up_tools_no_replay' || branch === 'take_up_tool_last' || cancelsRunningTool;
+        const openingPushes = restartsDuringReply || restartsAfterTools || streamsFirstAnswer ? vi.spyOn(eventRouter, 'emitEphemeral') : undefined;
+        if (openingPushes) onTestFinished(() => { openingPushes.mockRestore(); });
+        const turnPushes = streamsFirstAnswer ? vi.spyOn(eventRouter, 'emitUpdate') : undefined;
+        if (turnPushes) onTestFinished(() => { turnPushes.mockRestore(); });
+        const opening = 'I will inspect the project. ';
+        const closing = branch === 'take_up_tool_last' || cancelsRunningTool ? '' : 'All tests pass.';
+        const toolSequence = ['list_directory', opening, 'read_file', 'grep'];
+        let streamsOpened = 0;
+        const takesUp = restartsDuringReply || restartsAfterTools || pictures || branch === 'take_up' || branch === 'take_up_withdrawn' || takeUpFails;
         const pullRequestUrl = 'https://example.test/repo/pull/42';
         const turnsEncryptionOn = branch === 'encryption_turned_on' ? await createSavedSecretWriteRecipient(57) : null;
         const rotated = turnsEncryptionOn?.rotated
-            ?? (branch === 'encrypted' || branch === 'renewed' || branch === 'lost_first_encrypted' || branch === 'answer_write_encrypted' ? await createRotatedE2eeAccount() : null);
+            ?? (rotatesDuringStream || encryptedPictures || branch === 'encrypted' || branch === 'renewed' || branch === 'lost_first_encrypted' || branch === 'answer_write_encrypted' ? await createRotatedE2eeAccount() : null);
         const owner = rotated ? { id: rotated.accountId } : await db.account.create({ data: { encryptionMode: 'plain' } });
         const stamp = new Date();
         if (rotated) await db.account.update({ where: { id: owner.id }, data: {
@@ -2006,27 +2481,56 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const requesterCanary = 'cursor-requester-fake-boundary-key';
         const installedCanary = 'cursor-installed-fake-boundary-key';
         const vendorRequests: string[] = [];
+        const finishCursorCancellation = Promise.withResolvers<void>();
+        const cursorCancelRefusalRead = Promise.withResolvers<void>();
+        const cursorStopRefusal = 'Only a workspace admin can stop this answer.';
+        const releaseFollowUpReceipt = Promise.withResolvers<void>();
+        let followUpReceived = false;
         const usedOwnerCredential: boolean[] = [];
         const vendorSubmissions: Array<{ path: string; input: unknown }> = [];
         const submissionsWithRotatedKey: boolean[] = [];
+        let replacementSaved = false;
+        let replyAfterReopening = false;
+        let firstCursorStreamSignal: AbortSignal | undefined;
+        const replacementRequests: { path: string; usesReplacement: boolean }[] = [];
+        const releaseCursorStream = Promise.withResolvers<void>();
+        const cursorCancelAccepted = Promise.withResolvers<void>();
         let firstRunFinished = false;
         let lateReplyAvailable = false;
+        let cancelledRunVisible = false;
         let runReadStatus = 200;
         let holdTakeUpRead = false;
         const releaseTakeUpRead = Promise.withResolvers<void>();
         const releaseReplayOpen = Promise.withResolvers<void>();
+        const releaseCursorUsage = Promise.withResolvers<void>();
+        const vendorUsageRuns: (string | null)[] = [];
+        const readCursorCredentialUses = () => db.homeAdministrationEvent.findMany({
+            where: { action: 'hosted_worker.secret_used', targetId: owner.id },
+            select: { id: true, actorAccountId: true, summary: true },
+        });
+        let sendCredentialUses: Awaited<ReturnType<typeof readCursorCredentialUses>> = [];
+        let terminalCredentialUses: Awaited<ReturnType<typeof readCursorCredentialUses>> = [];
+        let usageCredentialUses: Awaited<ReturnType<typeof readCursorCredentialUses>> = [];
         const priorFetch = globalThis.fetch;
         const fetchVendor: typeof globalThis.fetch = async (input, init) => {
             const url = new URL(input instanceof Request ? input.url : input);
             if (url.origin !== 'https://api.cursor.com') {
-                if (readsCursor) throw new Error(`Unexpected request to ${url.origin}`);
+                if (readsCursor || pictures) throw new Error(`Unexpected request to ${url.origin}`);
                 return priorFetch(input, init);
             }
             vendorRequests.push(url.pathname);
             const headers = new Headers(input instanceof Request ? input.headers : init?.headers);
             usedOwnerCredential.push(headers.get('authorization') === `Basic ${Buffer.from(`${syntheticVendorCanary}:`).toString('base64')}`);
-            if (checksModels && url.pathname === '/v1/models') {
-                return Response.json({ items: [{ id: selectedModelId }, { id: 'another-hosted-model' }] });
+            if (replacementSaved) replacementRequests.push({
+                path: url.pathname,
+                usesReplacement: headers.get('authorization') === `Basic ${Buffer.from(`${rotatedVendorCanary}:`).toString('base64')}`,
+            });
+            if ((checksModels || branch === 'live_mode') && url.pathname === '/v1/models') {
+                return Response.json({ items: [{ id: selectedModelId, parameters: [
+                    { id: 'thinking', displayName: 'Thinking', values: [
+                        { value: 'low', displayName: 'Low' }, { value: 'high', displayName: 'High' },
+                    ] },
+                ] }, { id: 'another-hosted-model' }] });
             }
             if (url.pathname === `/v1/environments/${selectedEnvironment}`) {
                 if (branch === 'start_replay') await releaseReplayOpen.promise;
@@ -2045,54 +2549,199 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     }
                     throw new TypeError('Fixture lost the first POST response');
                 }
+                if (watchesCursorUsage && vendorSubmissions.length === 2) sendCredentialUses = await readCursorCredentialUses();
+                if (branch === 'cancel_before_receipt' && vendorSubmissions.length === 2) {
+                    followUpReceived = true;
+                    await releaseFollowUpReceipt.promise;
+                }
                 const run = { id: `run-${vendorSubmissions.length}`, agentId: vendorAgentId, status: 'CREATING' };
                 return Response.json({ agent: { id: vendorAgentId }, run });
             }
+            if ((readsCursor || branch === 'cancel_before_receipt') && init?.method === 'POST' && url.pathname === agentPath + '/runs/run-2/cancel') {
+                return Response.json({ id: 'run-2' }, { status: 202 });
+            }
             if (init?.method === 'POST' && url.pathname === agentPath + '/runs/run-1/cancel') {
+                if (refusesCursorTurnStop && vendorRequests.filter(path => path === url.pathname).length === 1) {
+                    await finishCursorCancellation.promise;
+                    const body = new ReadableStream<Uint8Array>({
+                        pull(controller) {
+                            controller.enqueue(new TextEncoder().encode(JSON.stringify({ error: {
+                                code: 'FORBIDDEN', message: cursorStopRefusal + ' ' + syntheticVendorCanary,
+                            } })));
+                            controller.close();
+                            cursorCancelRefusalRead.resolve();
+                        },
+                    }, { highWaterMark: 0 });
+                    return new Response(body, { status: 403, headers: { 'content-type': 'application/json' } });
+                }
+                if (branch === 'cancel_silent') {
+                    await finishCursorCancellation.promise;
+                    return Response.json({ error: { code: 'UNAUTHORIZED' } }, { status: 401 });
+                }
                 if (branch === 'cancel_refused') return Response.json({ error: { code: 'UNAUTHORIZED' } }, { status: 401 });
+                cursorCancelAccepted.resolve();
                 return Response.json({ id: 'run-1' }, { status: 202 });
             }
-            const stream = new RegExp(`^${agentPath}/runs/(run-[123])/stream$`).exec(url.pathname);
-            if ((stopsCursor || readsCursor) && url.pathname === agentPath + '/runs/run-1') {
+            const stream = new RegExp(`^${agentPath}/runs/(run-[1-4])/stream$`).exec(url.pathname);
+            if ((stopsCursor || readsCursor || rotatesDuringStream) && url.pathname === agentPath + '/runs/run-1') {
                 if (runReadStatus !== 200) return new Response(null, { status: runReadStatus });
                 return Response.json({ id: 'run-1', agentId: vendorAgentId,
-                    ...(lateReplyAvailable ? { status: 'FINISHED', result: 'late Cursor reply' } : { status: 'RUNNING' }) });
+                    ...(cancelledRunVisible ? { status: 'CANCELLED' } : lateReplyAvailable
+                        ? { status: 'FINISHED', result: 'late Cursor reply' } : { status: 'RUNNING' }) });
             }
             if (takesUp && url.pathname === agentPath + '/runs/run-1') {
                 if (holdTakeUpRead) await releaseTakeUpRead.promise;
                 return Response.json({ id: 'run-1', agentId: vendorAgentId,
-                    ...(firstRunFinished ? {
-                        status: takeUpFails ? 'ERROR' : 'FINISHED', result: 'reply from run-1',
+                    ...(firstRunFinished && cancelsRunningTool ? { status: 'CANCELLED' } : firstRunFinished ? {
+                        status: takeUpFails ? 'ERROR' : 'FINISHED', result: restartsAfterTools ? opening + closing : 'reply from run-1',
                         ...(takeUpFails ? { git: { branches: [{ prUrl: pullRequestUrl }] } } : {}),
                     } : { status: 'RUNNING' }) });
             }
+            if ((reopenLostAnswer || otherRowFails) && url.pathname === agentPath + '/runs/run-1') {
+                return Response.json({ id: 'run-1', agentId: vendorAgentId, status: 'FINISHED', result: 'reply from run-1',
+                    ...(otherRowFails ? { git: { branches: [{ prUrl: pullRequestUrl }] } } : {}) });
+            }
             if (url.pathname === agentPath + '/runs/run-2') {
+                if (watchesCursorUsage) {
+                    if (lateReplyAvailable) terminalCredentialUses = await readCursorCredentialUses();
+                    return Response.json({ id: 'run-2', agentId: vendorAgentId,
+                        ...(lateReplyAvailable ? { status: 'FINISHED', result: 'late Cursor reply' } : { status: 'RUNNING' }) });
+                }
+                if (readsCursor && !replyAfterReopening) return Response.json({ id: 'run-2', agentId: vendorAgentId, status: 'RUNNING' });
                 return Response.json({ id: 'run-2', agentId: vendorAgentId, status: 'FINISHED', result: 'reply from run-2' });
             }
-            if (stream && readsCursor) return new Response('', { headers: { 'content-type': 'text/event-stream' } });
-            if (stream && (stopsCursor || (takesUp && stream[1] === 'run-1'))) {
+            if (stream?.[1] === 'run-1' && cancelledRunVisible) {
+                return new Response('event: result\ndata: {"runId":"run-1","status":"CANCELLED"}\n\n', {
+                    headers: { 'content-type': 'text/event-stream' },
+                });
+            }
+            if (streamsFirstAnswer && stream?.[1] === 'run-1') {
+                const frame = (type: string, data: object) => `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
+                const encoder = new TextEncoder();
+                const body = new ReadableStream<Uint8Array>({
+                    async start(controller) {
+                        if (streamedToolFails) {
+                            controller.enqueue(encoder.encode(frame('tool_call', {
+                                callId: 'file', name: 'read_file', status: 'running', args: { path: 'README.md' },
+                            })));
+                        }
+                        controller.enqueue(encoder.encode(frame('assistant', { text: 'reply from ' })));
+                        await releaseCursorStream.promise;
+                        if (!init?.signal?.aborted) {
+                            controller.enqueue(encoder.encode(frame('assistant', { text: 'run-1' })
+                                + frame('result', { runId: 'run-1', status: 'FINISHED', text: firstReply })));
+                        }
+                        controller.close();
+                    },
+                });
+                return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+            }
+            if (restartsAfterTools && stream?.[1] === 'run-1') {
+                const frame = (type: string, data: object) => `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
+                const tool = (callId: string, name: string) => frame('tool_call', {
+                    callId, name, status: 'completed', args: { path: 'README.md' }, result: { success: { content: '# Project' } },
+                });
+                const search = { callId: 'search', name: 'grep', args: { path: 'README.md' } };
+                const runningSearch = frame('tool_call', { ...search, status: 'running' });
+                const firstFrames = tool('first', 'list_directory') + frame('assistant', { text: opening })
+                    + tool('file', 'read_file') + (cancelsRunningTool ? runningSearch : tool('search', 'grep'));
+                const headers = { 'content-type': 'text/event-stream' };
+                if (++streamsOpened > 1) {
+                    if (cancelsRunningTool) {
+                        firstRunFinished = true;
+                        return new Response(runningSearch + frame('result', { runId: 'run-1', status: 'CANCELLED' })
+                            + frame('tool_call', { ...search, status: 'completed', result: { success: { content: 'late match' } } }), { headers });
+                    }
+                    const replay = branch === 'take_up_tools_replay' ? firstFrames : '';
+                    const lastWords = closing ? frame('assistant', { text: closing }) : '';
+                    return new Response(replay + lastWords
+                        + frame('result', { runId: 'run-1', status: 'FINISHED', text: opening + closing }), { headers });
+                }
+                const body = new ReadableStream<Uint8Array>({
+                    start(controller) {
+                        controller.enqueue(new TextEncoder().encode(firstFrames));
+                        init?.signal?.addEventListener('abort', () => controller.close(), { once: true });
+                    },
+                });
+                return new Response(body, { headers });
+            }
+            if (restartsDuringReply && stream?.[1] === 'run-1') {
+                const frame = (type: string, data: object) => `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
+                const headers = { 'content-type': 'text/event-stream' };
+                if (++streamsOpened > 1) {
+                    return new Response(branch === 'take_up_replay'
+                        ? frame('assistant', { text: 'I will ' }) + frame('assistant', { text: 'inspect the project. ' })
+                            + frame('result', { runId: 'run-1', status: 'FINISHED', text: 'reply from run-1' })
+                        : '', { headers });
+                }
+                const body = new ReadableStream<Uint8Array>({
+                    start(controller) {
+                        controller.enqueue(new TextEncoder().encode(frame('assistant', { text: opening })));
+                        init?.signal?.addEventListener('abort', () => controller.close(), { once: true });
+                    },
+                });
+                return new Response(body, { headers });
+            }
+            if (stream && ((stopsCursor && (!['archive_send', 'cancel', 'live_mode'].includes(branch) || stream[1] === 'run-1')) || readsCursor || (watchesCursorUsage && stream[1] === 'run-2') || rotatesDuringStream || (takesUp && stream[1] === 'run-1'))) {
                 const signal = init?.signal;
                 const { readable, writable } = new TransformStream<Uint8Array>();
                 const writer = writable.getWriter();
                 const close = () => { void writer.close().catch(() => undefined); };
+                if ((readsCursor || rotatesDuringStream || branch === 'live_mode') && stream[1] === 'run-1') {
+                    firstCursorStreamSignal = signal ?? undefined;
+                    void releaseCursorStream.promise.then(close);
+                }
+                if (branch === 'turn_stop_completed' && stream[1] === 'run-1') {
+                    void releaseCursorStream.promise.then(async () => {
+                        await writer.write(new TextEncoder().encode('event: result\ndata: {"runId":"run-1","status":"FINISHED","text":"Completed answer"}\n\n'));
+                        close();
+                    }).catch(() => undefined);
+                }
+                if ((branch === 'turn_stop' || branch === 'turn_stop_silent' || branch === 'archive_send') && stream[1] === 'run-1') {
+                    void cursorCancelAccepted.promise.then(async () => {
+                        await writer.write(new TextEncoder().encode('event: result\ndata: {"runId":"run-1","status":"CANCELLED"}\n\n'));
+                        close();
+                    }).catch(() => undefined);
+                }
                 if (signal?.aborted) close();
                 else signal?.addEventListener('abort', close, { once: true });
                 return new Response(readable, { headers: { 'content-type': 'text/event-stream' } });
             }
             if (stream) {
-                if (stream[1] === 'run-2' && !publicationWriteFailure && !rotated && branch !== 'embed' && branch !== 'replica_send' && !losesFirst) {
+                if (otherRowFails) return new Response('', { headers: { 'content-type': 'text/event-stream' } });
+                if (stream[1] === 'run-2' && !publicationWriteFailure && !rotated && branch !== 'embed' && branch !== 'replica_send' && branch !== 'archive_send' && !losesFirst) {
                     return new Response('', { headers: { 'content-type': 'text/event-stream' } });
                 }
                 const canary = branch === 'renewed' && stream[1] === 'run-2' ? rotatedVendorCanary : syntheticVendorCanary;
                 const frame = JSON.stringify({ runId: stream[1], status: 'FINISHED', text: `reply from ${stream[1]} and ${canary}` });
                 return new Response(`event: result\ndata: ${frame}\n\n`, { headers: { 'content-type': 'text/event-stream' } });
             }
-            if (url.pathname === agentPath + '/usage') return Response.json({ runs: [] });
+            if (url.pathname === agentPath + '/usage') {
+                const runId = url.searchParams.get('runId');
+                vendorUsageRuns.push(runId);
+                const isWatchedRun = watchesCursorUsage && runId === 'run-2';
+                if (isWatchedRun) {
+                    const priorUses = new Set(terminalCredentialUses.map(({ id }) => id));
+                    usageCredentialUses = (await readCursorCredentialUses()).filter(({ id }) => !priorUses.has(id));
+                }
+                if (branch === 'startup') {
+                    await releaseCursorUsage.promise;
+                    init?.signal?.throwIfAborted();
+                }
+                const reportsUsage = branch === 'startup' || isWatchedRun || branch === 'take_up'
+                    || (branch === 'reopen' && runId === 'run-2');
+                return Response.json({
+                    runs: reportsUsage ? [{
+                        id: runId,
+                        usage: { inputTokens: 7, outputTokens: 3, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 10 },
+                    }] : [],
+                });
+            }
             if (url.pathname === agentPath + '/runs') return Response.json({ runs: [] });
             if (url.pathname === agentPath) return Response.json({ id: vendorAgentId });
             return new Response(null, { status: 404 });
         };
-        vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', 'https://api.happier.dev');
+        vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', 'https://home.example.test');
         vi.stubGlobal('fetch', fetchVendor);
         try {
             let targetApp = app;
@@ -2115,24 +2764,35 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 const shutdown = () => closing ??= closeHost();
                 closePublisherHost = shutdown;
                 onTestFinished(async () => {
-                    try { await shutdown(); } finally { await server.close(); }
+                    try {
+                        await shutdown();
+                    } finally {
+                        // startSocket installs this branch's adapter in the shared test router.
+                        if (!publisherHost) eventRouter.clearIo();
+                        await server.close();
+                    }
                 });
                 registerExternalActionRoutes(targetApp, { dispatch: publisherHost
                     ? createExternalActionDaemonDispatcher({ io: new Server() }) : targetApp.forwardExternalActionToMachine });
                 registerSavedSecretResourceRoutes(targetApp);
                 if (branch === 'refusal' || branch === 'unknown' || branch === 'renewed' || branch === 'embed' || turnsEncryptionOn
                     || losesFirst || branch === 'conversation_lost') sessionPendingRoutes(targetApp);
+                if (encryptedPictures || branch === 'pictures_send_as_new') registerHomeSessionInputPictureRoutes(targetApp);
                 if (branch === 'embed') {
                     registerAccountApiTokenManagementRoutes(targetApp);
                     registerSessionListingRoutes(targetApp);
                 }
                 await targetApp.ready();
             }
-            const connectFixture = (accountId: string, apiKey: string) => expect(mutateQualifiedConnectedServiceCredential({
-                accountId, ref, expectedCredentialRevision: null, authenticationModeId: 'api-key',
-                content: { t: 'plain', v: QualifiedConnectedAccountCredentialPayloadV1Schema.parse({ v: 1, values: { apiKey } }) },
-                metadata: { scopes: [] },
-            })).resolves.toMatchObject({ status: 'written' });
+            const connectFixture = async (accountId: string, apiKey: string) => {
+                const connected = await mutateQualifiedConnectedServiceCredential({
+                    accountId, ref, expectedCredentialRevision: null, authenticationModeId: 'api-key',
+                    content: { t: 'plain', v: QualifiedConnectedAccountCredentialPayloadV1Schema.parse({ v: 1, values: { apiKey } }) },
+                    metadata: { scopes: [] },
+                });
+                if (connected.status !== 'written') throw new Error(`Fixture could not connect: ${connected.status}`);
+                return connected;
+            };
             const encryptedSource = rotated && !turnsEncryptionOn ? sealQualifiedConnectedAccountContentEnvelope({
                 kind: 'credential', accountMode: 'e2ee', material: { type: 'contentRoot', contentRoot: rotated.rotatedRoot },
                 writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: stamp.getTime() }),
@@ -2143,13 +2803,14 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 content: encryptedSource, metadata: { kind: 'token' },
             }) : null;
             if (encrypted && encrypted.status !== 'written') throw new Error(`Fixture could not connect: ${encrypted.status}`);
-            if (!encrypted) await connectFixture(owner.id, syntheticVendorCanary);
+            const connected = encrypted ?? await connectFixture(owner.id, syntheticVendorCanary);
             await connectFixture(requester.id, requesterCanary);
             const cloudConsent = { service: 'always_on', purpose: 'cloud_session' } as const;
             const otherConsent = { service: 'always_on', purpose: 'growth_x_publish' } as const;
             const storedContent = { t: 'plain', v: {
                 v: 3, name: 'Cursor Cloud', kind: 'token', source: { kind: 'qualified-connected-account', ref },
                 hostedWorkerConsents: branch === 'reopen' ? [cloudConsent, otherConsent] : [cloudConsent],
+                ...(removesKey ? { createdForCloudSession: true } : {}),
             } } as const;
             const save = (content: object, id = resourceId) => targetApp.inject({
                 method: 'POST', url: '/v1/account/saved-secrets/resources', headers: startHeaders,
@@ -2159,6 +2820,39 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION },
                 },
             });
+            const refreshRetainedCloudCopy = async (credentialRevision: typeof connected.credentialRevision) => {
+                const listed = await targetApp.inject({
+                    method: 'POST', url: SHARED_SAVED_SECRET_ACTION_PATHS_V1[SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1],
+                    headers: startHeaders, payload: { ref, purpose: cloudConsent.purpose },
+                });
+                expect(listed.statusCode, listed.body).toBe(200);
+                const { resources } = SharedHostedCredentialListOutputV1Schema.parse(listed.json());
+                expect(resources).toEqual([expect.objectContaining({ resourceId, source: 'qualified_connected_account' })]);
+                const [permission] = resources;
+                if (!permission) throw new Error('Expected the retained Cursor Cloud permission');
+                const updated = await targetApp.inject({
+                    method: 'POST', url: SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.update'], headers: startHeaders,
+                    payload: {
+                        resourceId, expectedRevision: permission.revision, displayName: 'Cursor Cloud', kind: 'token', toMode: 'plain',
+                        storedContent: { t: 'plain', v: { ...storedContent.v, cloudSessionCredential: {
+                            credentialRevision, values: { apiKey: rotatedVendorCanary },
+                        } } },
+                        termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION },
+                    },
+                });
+                expect(updated.statusCode, updated.body).toBe(200);
+            };
+            const replaceEncryptedCursorKey = (credentialRevision: typeof connected.credentialRevision, account: NonNullable<typeof rotated>) =>
+                mutateQualifiedConnectedServiceCredential({
+                    accountId: owner.id, ref, expectedCredentialRevision: credentialRevision,
+                    expectedConfigurationRevision: null,
+                    authenticationModeId: 'api-key', metadata: { kind: 'token' },
+                    content: sealQualifiedConnectedAccountContentEnvelope({
+                        kind: 'credential', accountMode: 'e2ee', material: { type: 'contentRoot', contentRoot: account.rotatedRoot },
+                        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: stamp.getTime() }),
+                        randomBytes: tweetnacl.randomBytes, payload: { v: 1, values: { apiKey: rotatedVendorCanary } },
+                    }),
+                });
             if (!encrypted) {
                 const saved = await save(storedContent);
                 expect(saved.statusCode, saved.body).toBe(200);
@@ -2169,11 +2863,39 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 accountId: owner.id, folderKey: 'release', folderHash: hashSessionOrganizationKey('release'),
             } }) : null;
             const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.cursor', localId: 'cursor' } } as const;
+            const creationKey = randomUUID();
+            const imageData = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0AAAAABJRU5ErkJggg==';
+            const image = { data: imageData, mimeType: 'image/png' };
+            const postPicture = (target: URLSearchParams, headers: typeof startHeaders) => targetApp.inject({
+                method: 'POST', url: `/v1/session-input-pictures?${target}`,
+                headers: { ...headers, 'content-type': 'application/octet-stream' },
+                payload: Buffer.from(imageData, 'base64'),
+            });
+            const upload = async (target: URLSearchParams, headers: typeof startHeaders) => {
+                const response = await postPicture(target, headers);
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toMatchObject({ uploadId: expect.any(String) });
+                return response.json().uploadId as string;
+            };
+            const draftTarget = new URLSearchParams({ creationKey });
+            if (pictures) {
+                const envKey = 'HAPPIER_FEATURE_ATTACHMENTS_UPLOADS__ENABLED';
+                const previous = process.env[envKey];
+                const refused = await (async () => {
+                    vi.stubEnv(envKey, '0');
+                    try { return await postPicture(draftTarget, startHeaders); }
+                    finally { vi.stubEnv(envKey, previous); }
+                })();
+                expect(refused.statusCode, refused.body).toBe(404);
+                expect(refused.json()).toEqual({ error: 'session_input_picture_target_unavailable' });
+            }
+            const draftUpload = pictures || branch === 'pictures_send_as_new' ? await upload(draftTarget, startHeaders) : null;
             const startInput = {
+                ...(draftUpload ? { creationKey, homePictureUploadIds: [draftUpload] } : {}),
                 agentTarget,
                 directory: { kind: 'managed' }, sessionPlacement: { kind: 'home' },
                 configuration: {
-                    mode: { value: null, updatedAtMs: 0 },
+                    mode: { value: branch === 'live_mode' ? 'plan' : null, updatedAtMs: 0 },
                     model: { value: checksModels ? selectedModelId : null, updatedAtMs: checksModels ? 1 : 0 },
                     permissionIntent: { value: branch === 'default' ? 'default' : 'yolo', updatedAtMs: 1 }, options: {},
                     providerEnvironment: { selection: { savedEnvironmentId: selectedEnvironment } },
@@ -2184,6 +2906,41 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 initialInput: { text: 'first prompt' },
                 ...(section ? { creationKey: 'one-start', organizationPlacement: { sectionId: section.id, tagIds: [] } } : {}),
             };
+            if (branch === 'pictures_limit') {
+                const abandonedUpload = await upload(draftTarget, startHeaders);
+                const markedDraftTarget = new URLSearchParams({ creationKey, beginAttempt: 'true', uploadAttemptId: randomUUID() });
+                const uploadIds = await Promise.all(
+                    Array.from({ length: 6 }, () => upload(markedDraftTarget, startHeaders)),
+                );
+                expect(await db.uploadedFile.findUnique({ where: { id: abandonedUpload } })).toBeNull();
+                const refused = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1, {
+                    ...startInput, creationKey, homePictureUploadIds: uploadIds,
+                }, startHeaders, targetApp);
+                expect.soft(refused.json(), refused.body).toMatchObject({
+                    execution: { ok: false, errorCode: 'invalid_parameters' },
+                });
+                expect.soft(await db.session.count({ where: { accountId: owner.id } })).toBe(0);
+                expect.soft(vendorSubmissions).toEqual([]);
+                const started = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1, {
+                    ...startInput, creationKey, homePictureUploadIds: uploadIds.slice(0, 5),
+                }, startHeaders, targetApp);
+                const reply = SessionSpawnNewHomeActionSuccessV1Schema.parse(started.json().execution.result);
+                expect(reply.initialInput.status).toBe('accepted');
+                await vi.waitFor(() => expect(vendorSubmissions[0]?.input).toMatchObject({
+                    prompt: { text: 'first prompt', images: Array(5).fill(image) },
+                }), { timeout: 30_000 });
+                const sessionTarget = new URLSearchParams({ sessionId: reply.sessionId });
+                const sendIds: string[] = [];
+                for (let index = 0; index < 6; index++) sendIds.push(await upload(sessionTarget, startHeaders));
+                const refusedSend = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, {
+                    sessionId: reply.sessionId, message: 'Too many pictures', homePictureUploadIds: sendIds,
+                }, startHeaders, targetApp);
+                expect(refusedSend.json(), refusedSend.body).toMatchObject({
+                    execution: { ok: false, errorCode: 'invalid_parameters' },
+                });
+                expect(vendorSubmissions).toHaveLength(1);
+                return;
+            }
             if (encrypted) {
                 const other = await save({ t: 'plain', v: { ...storedContent.v, hostedWorkerConsents: [otherConsent] } }, randomUUID());
                 expect(other.statusCode, other.body).toBe(200);
@@ -2191,6 +2948,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 expect(denied.json()).toMatchObject({ execution: { ok: false, errorCode: 'cloud_credential_missing' } });
                 expect(vendorRequests).toEqual([]);
                 expect(await db.session.count({ where: { accountId: owner.id } })).toBe(0);
+                if (encryptedPictures) expect(await db.uploadedFile.count({ where: { accountId: owner.id } })).toBe(0);
                 const saved = await save({ t: 'plain', v: { ...storedContent.v, cloudSessionCredential: {
                     credentialRevision: encrypted.credentialRevision, values: { apiKey: syntheticVendorCanary },
                 } } });
@@ -2373,10 +3131,10 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 ]);
                 return;
             }
-            const modelToken = async (modelId: string | null) => ({
+            const modelToken = async (modelId: string | null, accountId = owner.id) => ({
                 authorization: `Bearer ${(await auth.createApiToken({
-                    accountId: owner.id, tokenId: randomUUID(),
-                    label: await preparePlainAccountApiTokenLabel(owner.id, 'Cloud Session models'),
+                    accountId, tokenId: randomUUID(),
+                    label: await preparePlainAccountApiTokenLabel(accountId, 'Cloud Session models'),
                     grant: { ...API_TOKEN_FULL_GRANT_V1, models: modelId === null ? null : [
                         { agentTargetKey: buildBackendTargetKeyV2(agentTarget), providerConnectionId: null, modelId },
                     ] },
@@ -2390,8 +3148,10 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     BEGIN SELECT RAISE(ABORT, 'fixture cloud publication write failed'); END`);
                 onTestFinished(async () => { await db.$executeRawUnsafe('DROP TRIGGER IF EXISTS reject_cloud_publication'); });
             }
+            const consentedDraft = encryptedPictures ? await upload(draftTarget, startHeaders) : null;
             const started = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1,
-                branch === 'saved_default' || branch === 'saved_yolo' || branch === 'empty_default' ? unnamedInput : startInput,
+                consentedDraft ? { ...startInput, creationKey, homePictureUploadIds: [consentedDraft] }
+                    : branch === 'saved_default' || branch === 'saved_yolo' || branch === 'empty_default' ? unnamedInput : startInput,
                 branch === 'default' || branch === 'empty_default' ? await program(['default'])
                     : branch === 'model_start' ? await modelToken(selectedModelId) : startHeaders, targetApp);
             expect(started.statusCode, started.body).toBe(200);
@@ -2448,10 +3208,62 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 expect(await db.session.count({ where: { accountId: owner.id } })).toBe(1);
                 return;
             }
-            if (stopsCursor || readsCursor) {
-                const turnWhere = { sessionId, agentTurnId: 'run-1' };
+            if (branch === 'cancel_before_receipt') {
+                await vi.waitFor(async () => expect(await db.sessionTurn.findFirst({
+                    where: { sessionId }, select: { status: true },
+                })).toEqual({ status: 'completed' }), { timeout: 5000 });
+                const sending = invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'follow-up' }, startHeaders, targetApp);
+                try {
+                    await vi.waitFor(() => expect(followUpReceived).toBe(true), { timeout: 5000 });
+                    const stopping = invoke(SESSION_STOP_ACTION_ID_V1, { sessionId }, startHeaders, targetApp);
+                    try {
+                        await Promise.race([stopping, new Promise(resolve => setTimeout(resolve, 250))]);
+                        releaseFollowUpReceipt.resolve();
+                        const stopped = await stopping;
+                        expect(stopped.json(), stopped.body).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+                        expect(vendorRequests.filter(path => path === agentPath + '/runs/run-2/cancel')).toHaveLength(1);
+                    } finally {
+                        releaseFollowUpReceipt.resolve();
+                        await stopping;
+                    }
+                } finally {
+                    releaseFollowUpReceipt.resolve();
+                    await sending;
+                }
+                return;
+            }
+            if (rotatesDuringStream && encrypted && rotated) {
+                const firstRun = agentPath + '/runs/run-1';
+                await vi.waitFor(() => expect(vendorRequests).toContain(firstRun + '/stream'), { timeout: 30_000 });
+                const replacement = await replaceEncryptedCursorKey(encrypted.credentialRevision, rotated);
+                if (replacement.status !== 'written') throw new Error(`Fixture could not replace the key: ${replacement.status}`);
+                await refreshRetainedCloudCopy(replacement.credentialRevision);
+                replacementSaved = true;
+                lateReplyAvailable = true;
+                expect(firstCursorStreamSignal?.aborted).toBe(false);
+                releaseCursorStream.resolve();
+                await vi.waitFor(() => expect(replacementRequests[0]).toEqual({
+                    path: firstRun, usesReplacement: true,
+                }), { timeout: 5_000 });
                 await vi.waitFor(async () => {
-                    expect(vendorRequests).toContain(agentPath + '/runs/run-1/stream');
+                    const replies = await db.sessionMessage.findMany({ where: { sessionId, localId: 'run-1' } });
+                    expect(replies).toHaveLength(1);
+                    expect(JSON.stringify(replies[0]!.content)).toContain('late Cursor reply');
+                }, { timeout: 5_000 });
+                expect(vendorSubmissions).toHaveLength(1);
+                await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId }, startHeaders, targetApp);
+                return;
+            }
+            if (stopsCursor || readsCursor || watchesCursorUsage) {
+                if (watchesCursorUsage) {
+                    await vi.waitFor(() => expect(vendorUsageRuns).toEqual(['run-1']), { timeout: 30_000 });
+                    const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'follow-up prompt' }, reopenHeaders, targetApp);
+                    expect(sent.json(), sent.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                }
+                const agentTurnId = watchesCursorUsage ? 'run-2' : 'run-1';
+                const turnWhere = { sessionId, agentTurnId };
+                await vi.waitFor(async () => {
+                    expect(vendorRequests).toContain(agentPath + '/runs/' + agentTurnId + '/stream');
                     const turn = await db.sessionTurn.findFirst({ where: turnWhere, select: { status: true } });
                     expect(turn).toMatchObject({ status: 'in_progress' });
                 }, { timeout: 30_000 });
@@ -2472,6 +3284,222 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     sessionPublisherPresence: presence, cancelHomeCloudTurn: homeCloud.cancelAdmittedTurn,
                     observeHomeCloudTranscript: homeCloud.observeAdmittedTranscript,
                 });
+                if (branch === 'archive_send') {
+                    const archive = () => app.inject({ method: 'POST', url: `/v2/sessions/${sessionId}/archive`,
+                        headers: startHeaders, payload: {} });
+                    const activeArchive = await archive();
+                    expect(activeArchive.statusCode, activeArchive.body).toBe(409);
+                    const stopped = await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId, stopIntent: 'lifecycle_control' }, startHeaders);
+                    expect(stopped.json(), stopped.body).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+                    expect(cancelRequests()).toHaveLength(1);
+                    const archived = await archive();
+                    expect(archived.statusCode, archived.body).toBe(200);
+                    const unarchived = await app.inject({ method: 'POST', url: `/v2/sessions/${sessionId}/unarchive`, headers: startHeaders });
+                    expect(unarchived.statusCode, unarchived.body).toBe(200);
+                    const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'fresh prompt' }, startHeaders);
+                    expect(sent.json(), sent.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                    await vi.waitFor(async () => expect(await readTurns()).toMatchObject([
+                        { agentTurnId: 'run-1', status: 'cancelled' },
+                        { agentTurnId: 'run-2', status: 'completed' },
+                    ]), { timeout: 5000 });
+                    expect(vendorSubmissions).toMatchObject([
+                        {}, { path: agentPath + '/runs', input: { prompt: { text: 'fresh prompt' } } },
+                    ]);
+                    const messages = await db.sessionMessage.findMany({ where: { sessionId, localId: 'run-2' } });
+                    expect(messages).toHaveLength(1);
+                    expect(JSON.stringify(messages[0]?.content)).toContain('reply from run-2');
+                    return;
+                }
+                if (branch === 'live_mode') {
+                    const {
+                        applyAcpConfigOptionIntentSessionMetadata, applyAcpSessionModeIntentSessionMetadata, applyModelIntentSessionMetadata,
+                    } = await import('@happier-dev/agents/session/state/metadataWriters');
+                    const {
+                        createSessionOwnerMetadataV1, projectAdmittedSessionOwnerCompatibilityViewV1,
+                        createPlainSessionOwnerMetadataEnvelopeV1,
+                    } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1');
+                    const { updateAdmittedSessionMetadataEnvelopeTuple } = await import('@/app/session/sessionWriteService');
+                    const chooseConfiguration = async (modeId: string, updatedAt: number, thinking?: string) => {
+                        const now = await readAdmittedHomeCloudOwnerMetadata({ sessionId, ownerAccountId: owner.id });
+                        const metadata = projectAdmittedSessionOwnerCompatibilityViewV1({
+                            sharedMetadata: now.admittedSharedMetadata, ownerMetadata: now.ownerEnvelope.v,
+                        });
+                        const modeIntent = applyAcpSessionModeIntentSessionMetadata(metadata, { v: 1, modeId, updatedAt });
+                        const next = createSessionOwnerMetadataV1({ metadata: !thinking ? modeIntent
+                            : applyAcpConfigOptionIntentSessionMetadata(applyModelIntentSessionMetadata(modeIntent, {
+                                v: 1, updatedAt, selection: {
+                                    agentTargetKey: buildBackendTargetKeyV2(agentTarget), providerConnectionId: null, modelId: selectedModelId,
+                                },
+                            }), { configId: 'thinking', value: thinking, updatedAt }),
+                        });
+                        if (!next.ok) throw new Error(JSON.stringify(next));
+                        const saved = await updateAdmittedSessionMetadataEnvelopeTuple({
+                            mode: 'owner', actorUserId: owner.id, sessionId, metadataLayoutVersion: 1,
+                            expectedOwnerMetadata: now.ownerEnvelope,
+                            ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(next.ownerMetadata),
+                            sharedMetadata: now.sharedMetadata, agentState: now.agentState,
+                        });
+                        expect(saved.ok).toBe(true);
+                    };
+                    const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'waiting prompt' }, startHeaders);
+                    expect(sent.json(), sent.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                    expect(vendorSubmissions).toHaveLength(1);
+                    const timestamp = Date.now();
+                    await chooseConfiguration('plan', timestamp, 'low');
+                    await chooseConfiguration('agent', timestamp + 1, 'high');
+                    lateReplyAvailable = true;
+                    releaseCursorStream.resolve();
+                    await vi.waitFor(() => expect(vendorSubmissions).toHaveLength(2), { timeout: 5000 });
+                    expect(vendorSubmissions).toMatchObject([
+                        { input: { mode: 'plan' } },
+                        { input: {
+                            mode: 'agent', prompt: { text: 'waiting prompt' },
+                            model: { id: selectedModelId, params: [{ id: 'thinking', value: 'high' }] },
+                        } },
+                    ]);
+                    await vi.waitFor(async () => {
+                        const { ownerEnvelope } = await readAdmittedHomeCloudOwnerMetadata({ sessionId, ownerAccountId: owner.id });
+                        expect(ownerEnvelope.v).toMatchObject({ runtime: { sessionModesV2: { currentModeId: 'agent' } } });
+                    }, { timeout: 5000 });
+                    await chooseConfiguration('unavailable-fixture-mode', timestamp + 2);
+                    const refused = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'keep this prompt' }, startHeaders);
+                    expect(refused.json(), refused.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                    await vi.waitFor(async () => {
+                        const response = await targetApp.inject({ method: 'GET', url: `/v2/sessions/${sessionId}/pending`, headers: startHeaders });
+                        expect(response.statusCode, response.body).toBe(200);
+                        expect(response.json()).toMatchObject({ pending: [{ deliveryStatus: {
+                            status: 'blocked', reason: 'runtime_config_blocked', runtimeIssueV1: { code: 'cursor_cloud_mode_unavailable' },
+                        } }] });
+                    }, { timeout: 5000 });
+                    expect(vendorSubmissions).toHaveLength(2);
+                    return;
+                }
+                if (refusesCursorTurnStop) {
+                    const secondSocket = createAuthenticatedFakeSocket({ id: randomUUID(), data: {
+                        userId: requester.id, clientType: 'session-scoped', authAuthority: 'present_user',
+                        accountStoredContentCompatibility: evaluateAccountStoredContentSocketCompatibility(
+                            buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+                        ).evaluation,
+                    } });
+                    const secondConnection = {
+                        connectionType: 'session-scoped' as const, userId: requester.id, sessionId,
+                        socket: secondSocket as unknown as Socket,
+                    };
+                    eventRouter.addConnection(requester.id, secondConnection);
+                    onTestFinished(() => eventRouter.removeConnection(requester.id, secondConnection));
+                    const acknowledgement = vi.fn();
+                    const stop = (reply: typeof acknowledgement) => triggerSocketHandler(ownerSocket, SOCKET_RPC_EVENTS.CALL, {
+                        method: `${sessionId}:abort`, params: {},
+                    }, reply);
+                    const readMessages = async (headers = startHeaders) => {
+                        const messages = await app.inject({
+                            method: 'GET', url: `/v1/sessions/${sessionId}/messages`, headers,
+                        });
+                        expect(messages.statusCode, messages.body).toBe(200);
+                        return messages;
+                    };
+                    const stopping = stop(acknowledgement);
+                    try {
+                        await vi.waitFor(() => expect(cancelRequests()).toHaveLength(1));
+                        await vi.waitFor(() => expect(acknowledgement).toHaveBeenCalledExactlyOnceWith({
+                            ok: true, result: { requested: true },
+                        }));
+                        await expect(readTurns()).resolves.toMatchObject([{ status: 'in_progress' }]);
+                        expect((await readMessages()).body).not.toContain(cursorStopRefusal);
+                        if (branch === 'turn_stop_completed') {
+                            releaseCursorStream.resolve();
+                            await vi.waitFor(async () => expect(await readTurns()).toMatchObject([{ status: 'completed' }]), { timeout: 5000 });
+                        }
+                    } finally {
+                        finishCursorCancellation.resolve();
+                        await stopping;
+                    }
+                    await cursorCancelRefusalRead.promise;
+                    if (branch === 'turn_stop_completed') {
+                        const { body } = await readMessages();
+                        expect(body).toContain('Completed answer');
+                        expect(body).not.toContain(cursorStopRefusal);
+                        expect(await readTurns()).toMatchObject([{ status: 'completed' }]);
+                        return;
+                    }
+                    const notice = expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({
+                        meta: expect.objectContaining({
+                            runtimeIssueV1: expect.objectContaining({ code: 'provider_endpoint_auth_required' }),
+                            runtimeIssueHasNativeReason: true,
+                        }),
+                    }) } });
+                    await vi.waitFor(() => {
+                        expect(secondSocket.emit).toHaveBeenCalledWith('update', expect.objectContaining({
+                            body: expect.objectContaining({ t: 'new-message', sid: sessionId, message: notice }),
+                        }));
+                    }, { timeout: 5000 });
+                    for (const headers of [startHeaders, reopenHeaders]) {
+                        const messages = await readMessages(headers);
+                        expect(messages.json().messages).toEqual(expect.arrayContaining([notice]));
+                        expect(messages.body).toContain(cursorStopRefusal);
+                        expect(messages.body).not.toContain(syntheticVendorCanary);
+                    }
+                    await expect(readTurns()).resolves.toMatchObject([{ status: 'in_progress' }]);
+                    const retry = vi.fn();
+                    await stop(retry);
+                    expect(retry).toHaveBeenCalledExactlyOnceWith({ ok: true, result: { requested: true } });
+                    expect(cancelRequests()).toHaveLength(2);
+                    await vi.waitFor(async () => expect(await readTurns()).toMatchObject([{ status: 'cancelled' }]), { timeout: 5000 });
+                    return;
+                }
+                if (branch === 'turn_stop') {
+                    const executor = createActionExecutor({
+                        sessionTurnCancel: async ({ sessionId: targetId }) => {
+                            const acknowledgement = vi.fn<(reply: { ok: true; result: unknown }) => void>();
+                            await triggerSocketHandler(ownerSocket, SOCKET_RPC_EVENTS.CALL, {
+                                method: `${targetId}:abort`, params: {},
+                            }, acknowledgement);
+                            const reply = acknowledgement.mock.lastCall?.[0];
+                            expect(reply?.ok).toBe(true);
+                            return reply?.result;
+                        },
+                    });
+                    expect.soft(await executor.execute(SESSION_TURN_CANCEL_ACTION_ID_V1, { sessionId }, {
+                        surface: 'ui', authority: 'present_user',
+                    })).toMatchObject({ ok: true, result: { requested: true } });
+                    expect(cancelRequests()).toHaveLength(1);
+                    await vi.waitFor(async () => expect(await readTurns()).toMatchObject([{ status: 'cancelled' }]), { timeout: 5000 });
+                    await vi.waitFor(async () => {
+                        const stoppedMarker = await db.sessionMessage.findMany({
+                            where: { sessionId, localId: 'run-1:turn_cancelled' }, select: { content: true },
+                        });
+                        expect(stoppedMarker).toMatchObject([{
+                            content: { t: 'plain', v: { content: { data: { type: 'turn_cancelled', id: 'run-1' } } } },
+                        }]);
+                    }, { timeout: 5000 });
+                    await expect(readSession()).resolves.toMatchObject({ active: true });
+                    return;
+                }
+                if (watchesCursorUsage) {
+                    const { turnId } = await db.sessionTurn.findFirstOrThrow({ where: turnWhere });
+                    lateReplyAvailable = true;
+                    const observation = vi.fn();
+                    await triggerSocketHandler(ownerSocket, SOCKET_RPC_EVENTS.CALL, {
+                        method: `${sessionId}:${SESSION_RPC_METHODS.SESSION_CLOUD_TRANSCRIPT_OBSERVE_V1}`, params: {},
+                    }, observation);
+                    expect(observation).toHaveBeenCalledExactlyOnceWith({ ok: true, result: { status: 'observed' } });
+                    await expect(db.sessionTurn.findFirstOrThrow({ where: turnWhere, select: { status: true } }))
+                        .resolves.toEqual({ status: 'completed' });
+                    await vi.waitFor(async () => {
+                        await expect(db.usageEvent.findMany({ where: { sessionId }, select: {
+                            turnId: true, inputTokens: true, outputTokens: true, totalTokens: true,
+                        } })).resolves.toEqual([{ turnId, inputTokens: 7, outputTokens: 3, totalTokens: 10 }]);
+                    });
+                    const priorUses = new Set(sendCredentialUses.map(({ id }) => id));
+                    expect(terminalCredentialUses.filter(({ id }) => !priorUses.has(id)))
+                        .toContainEqual(expect.objectContaining({ actorAccountId: owner.id }));
+                    expect(usageCredentialUses.map(({ actorAccountId }) => actorAccountId)).toEqual([requester.id]);
+                    expect(sendCredentialUses).toContainEqual(expect.objectContaining({
+                        actorAccountId: requester.id, summary: usageCredentialUses[0]?.summary,
+                    }));
+                    expect(vendorUsageRuns).toEqual(['run-1', 'run-2']);
+                    return;
+                }
                 if (readsCursor) {
                     const [{ turnId }] = await readTurns();
                     const refresh = async (result: object = { status: 'observed' }) => {
@@ -2488,6 +3516,37 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     await refresh();
                     expect(await readProgress()).toBeUndefined();
 
+                    if (removesKey) {
+                        const requestCount = vendorRequests.length;
+                        await expect(deleteQualifiedConnectedServiceCredential({
+                            accountId: owner.id, ref, expectedStorageMode: 'plain', cleanupGroupReferences: true,
+                        })).resolves.toMatchObject({ status: 'deleted' });
+                        await vi.waitFor(async () => expect(await readProgress()).toMatchObject({
+                            turnId, phase: 'retrying', reason: 'authentication_required',
+                        }), { timeout: 30_000 });
+                        expect(vendorRequests).toHaveLength(requestCount);
+                        await expect(readTurns()).resolves.toMatchObject([{ turnId, status: 'in_progress' }]);
+
+                        await connectFixture(owner.id, rotatedVendorCanary);
+                        await refresh({ status: 'unavailable', code: 'cloud_credential_missing' });
+                        expect(vendorRequests).toHaveLength(requestCount);
+                        // The account detail's Allow creates a new Home credential for this connected account.
+                        const restored = await save(storedContent, randomUUID());
+                        expect(restored.statusCode, restored.body).toBe(200);
+                        replacementSaved = true;
+                        lateReplyAvailable = true;
+                        expect(firstCursorStreamSignal?.aborted).toBe(false);
+                        await vi.waitFor(async () => expect(await readTurns()).toMatchObject([{ turnId, status: 'completed' }]),
+                            { timeout: 35_000 });
+                        expect(replacementRequests).toContainEqual({ path: agentPath + '/runs/run-1', usesReplacement: true });
+                        const messages = await db.sessionMessage.findMany({ where: { sessionId, localId: 'run-1' } });
+                        expect(messages).toHaveLength(1);
+                        expect(JSON.stringify(messages[0].content)).toContain('late Cursor reply');
+                        expect(await readProgress()).toBeUndefined();
+                        expect(vendorSubmissions).toHaveLength(1);
+                        return;
+                    }
+
                     runReadStatus = 401;
                     await refresh({ status: 'unavailable', code: 'credential_unavailable' });
                     await vi.waitFor(async () => expect(await readProgress()).toMatchObject({
@@ -2496,15 +3555,79 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     await expect(readTurns()).resolves.toMatchObject([{ turnId, status: 'in_progress' }]);
 
                     runReadStatus = 200;
-                    await refresh();
-                    await vi.waitFor(async () => expect(await readProgress()).toBeUndefined(), { timeout: 5_000 });
-                    await expect(readTurns()).resolves.toMatchObject([{ turnId, status: 'in_progress' }]);
+                    expect(usedOwnerCredential.length).toBeGreaterThan(0);
+                    expect(usedOwnerCredential.every(Boolean)).toBe(true);
+                    const replacement = await mutateQualifiedConnectedServiceCredential({
+                        accountId: owner.id, ref, expectedCredentialRevision: connected.credentialRevision,
+                        expectedConfigurationRevision: null, authenticationModeId: 'api-key',
+                        content: { t: 'plain', v: { v: 1, values: { apiKey: rotatedVendorCanary } } },
+                        metadata: { scopes: [] },
+                    });
+                    expect(replacement.status).toBe('written');
+                    replacementSaved = true;
+                    lateReplyAvailable = true;
+                    expect(firstCursorStreamSignal?.aborted).toBe(false);
+                    releaseCursorStream.resolve();
+                    await vi.waitFor(() => expect(replacementRequests[0]).toEqual({
+                        path: agentPath + '/runs/run-1', usesReplacement: true,
+                    }), { timeout: 5_000 });
+                    await vi.waitFor(async () => expect(await readTurns()).toMatchObject([{ turnId, status: 'completed' }]),
+                        { timeout: 5_000 });
 
-                    await expect(deleteQualifiedConnectedServiceCredential({
-                        accountId: owner.id, ref, expectedStorageMode: 'plain', cleanupGroupReferences: true,
-                    })).resolves.toMatchObject({ status: 'deleted' });
-                    await refresh({ status: 'unavailable', code: 'cloud_credential_missing' });
+                    const send = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'follow-up prompt' }, startHeaders, targetApp);
+                    expect(send.json()).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                    const secondRun = agentPath + '/runs/run-2';
+                    await vi.waitFor(async () => {
+                        expect(vendorRequests).toContain(secondRun + '/stream');
+                        expect(await readTurns()).toEqual(expect.arrayContaining([
+                            expect.objectContaining({ agentTurnId: 'run-2', status: 'in_progress' }),
+                        ]));
+                    }, { timeout: 5_000 });
+                    const stopped = await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId }, startHeaders);
+                    expect(stopped.json()).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+                    expect(vendorRequests.filter(path => path === secondRun + '/cancel')).toHaveLength(1);
+                    await expect(readSession()).resolves.toMatchObject({ active: false });
+
+                    replyAfterReopening = true;
+                    const reopened = await invoke(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, startHeaders);
+                    expect(reopened.json()).toMatchObject({ execution: { ok: true } });
+                    await refresh();
+                    const messages = await app.inject({ method: 'GET', url: `/v1/sessions/${sessionId}/messages`, headers: startHeaders });
+                    expect(messages.statusCode).toBe(200);
+                    expect(messages.body).toContain('reply from run-2');
+                    for (const canary of [syntheticVendorCanary, rotatedVendorCanary]) expect(messages.body).not.toContain(canary);
+                    expect(replacementRequests).toContainEqual({ path: secondRun, usesReplacement: true });
+                    expect(replacementRequests.every(request => request.usesReplacement)).toBe(true);
+                    expect(submissionsWithRotatedKey).toEqual([false, true]);
                     expect(await readProgress()).toBeUndefined();
+                    return;
+                }
+                async function resumeAndExpectNextPrompt() {
+                    const resumed = await invoke(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, startHeaders);
+                    expect(resumed.json(), resumed.body).toMatchObject({ execution: { ok: true, result: { status: 'opened' } } });
+                    const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'next prompt' }, startHeaders);
+                    expect(sent.json(), sent.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                    await vi.waitFor(() => expect(vendorSubmissions).toMatchObject([
+                        {}, { path: agentPath + '/runs', input: { prompt: { text: 'next prompt' } } },
+                    ]), { timeout: 5000 });
+                }
+                if (branch === 'cancel_silent') {
+                    const beforeFailures = reportCloudFailure.mock.calls.length;
+                    const stopping = invoke(SESSION_STOP_ACTION_ID_V1, { sessionId }, startHeaders);
+                    try {
+                        await vi.waitFor(() => expect(cancelRequests()).toHaveLength(1));
+                        await vi.waitFor(async () => expect(await readSession()).toMatchObject({ active: false }), { timeout: 5000 });
+                        expect((await stopping).json()).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+                        await expect(readTurns()).resolves.toMatchObject([{
+                            status: 'cancelled', lastRuntimeIssue: { code: SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE },
+                        }]);
+                        await resumeAndExpectNextPrompt();
+                    } finally {
+                        finishCursorCancellation.resolve();
+                        await stopping;
+                    }
+                    await vi.waitFor(() => expect(reportCloudFailure.mock.calls.slice(beforeFailures))
+                        .toContainEqual([expect.objectContaining({ code: 'credential_unavailable' })]));
                     return;
                 }
                 const isRefused = branch !== 'cancel';
@@ -2541,6 +3664,12 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     expect(turns).toMatchObject([{ status: 'in_progress' }]);
                     const { ownerEnvelope } = await readAdmittedHomeCloudOwnerMetadata({ sessionId, ownerAccountId: owner.id });
                     expect(ownerEnvelope.v.runtime?.cloudStopAcceptedTurnId).toBe(turns[0].turnId);
+                    cancelledRunVisible = true;
+                    await resumeAndExpectNextPrompt();
+                    await vi.waitFor(async () => expect(await readTurns()).toMatchObject([
+                        { agentTurnId: 'run-1', status: 'cancelled' },
+                        { agentTurnId: 'run-2', status: 'completed' },
+                    ]), { timeout: 5000 });
                     return;
                 }
                 const cancellation = {
@@ -2605,17 +3734,201 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 const ended = await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId, stopIntent: 'lifecycle_control' }, startHeaders, targetApp);
                 expect(ended.json()).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
             };
+            if (streamsFirstAnswer) {
+                try {
+                    await vi.waitFor(() => expect(openingPushes?.mock.calls.some(([{ payload }]) =>
+                        payload.type === 'transcript-stream-segment' && payload.sessionId === sessionId
+                        && JSON.stringify(payload.message.content).includes('reply from '))).toBe(true), { timeout: 10_000 });
+                } finally {
+                    releaseCursorStream.resolve();
+                }
+                const failureIssue = { code: 'session_cloud_answer_save_failed', status: 'failed' };
+                const expectedStatus = streamedAnswerFails ? 'failed' : 'completed';
+                const firstTurn = await vi.waitFor(async () => {
+                    const turn = await db.sessionTurn.findFirstOrThrow({ where: { sessionId, agentTurnId: 'run-1' } });
+                    expect(turn.status).not.toBe('in_progress');
+                    return turn;
+                });
+                const terminalPushes = () => turnPushes?.mock.calls.flatMap(([{ payload: { body } }]) =>
+                    body.t === 'update-session' && body.id === sessionId && body.latestTurnId === firstTurn.turnId
+                    && (body.latestTurnStatus === 'failed' || body.latestTurnStatus === 'completed') ? [body] : []) ?? [];
+                await vi.waitFor(() => expect(terminalPushes().length).toBeGreaterThan(0));
+                expect.soft(firstTurn.status).toBe(expectedStatus);
+                const reloadTurns = async () => {
+                    const response = await app.inject({ method: 'GET', url: `/v1/sessions/${sessionId}/turns`, headers: startHeaders });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return response.json().turns;
+                };
+                const firstTurnStatus = { agentTurnId: 'run-1', status: expectedStatus,
+                    lastRuntimeIssue: streamedAnswerFails ? expect.objectContaining(failureIssue) : null };
+                expect.soft(await reloadTurns()).toMatchObject([firstTurnStatus]);
+
+                const readAgentRows = async () => {
+                    const response = await app.inject({
+                        method: 'GET', url: `/v1/sessions/${sessionId}/messages?role=agent`,
+                        headers: { ...startHeaders, ...currentAccountStoredContentCompatibilityHeaders },
+                    });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return (response.json().messages as Array<{ content: unknown }>).map(({ content }) => JSON.stringify(content));
+                };
+                const firstAgentRows = await readAgentRows();
+                expect.soft(firstAgentRows.filter(row => row.includes(firstReply))).toHaveLength(streamedAnswerFails ? 0 : 1);
+                if (!streamedAnswerFails) expect.soft(firstAgentRows.filter(row => row.includes('"type":"tool-call"'))).toHaveLength(0);
+                await vi.waitFor(() => expect(reportCloudFailure.mock.calls.slice(beforePublicationFailure).map(([error]) => error))
+                    .toContainEqual(expect.objectContaining({ name: 'RuntimeTranscriptRequiredAdmissionError',
+                        ...(streamedAnswerFails
+                            ? { eventKind: 'transcript-message-committed', reason: 'streamed_final_not_durable' }
+                            : { eventKind: 'tool-call' }),
+                    })), { timeout: 10_000 });
+                await db.$executeRawUnsafe('DROP TRIGGER reject_cloud_publication');
+
+                const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'follow-up prompt' }, startHeaders, targetApp);
+                expect(sent.json(), sent.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                await waitForReply('reply from run-2');
+                const bothTurns = [firstTurnStatus, { agentTurnId: 'run-2', status: 'completed', lastRuntimeIssue: null }];
+                await vi.waitFor(async () => expect(await reloadTurns()).toMatchObject([
+                    firstTurnStatus, bothTurns[1],
+                ]));
+                for (const push of terminalPushes()) {
+                    expect.soft(push).toMatchObject({
+                        latestTurnStatus: expectedStatus,
+                        lastRuntimeIssue: streamedAnswerFails ? expect.objectContaining(failureIssue) : null,
+                    });
+                }
+                if (streamedAnswerFails) {
+                    const readyRow = await db.sessionMessage.findUnique({
+                        where: { sessionId_localId: { sessionId, localId: `ready:${firstTurn.turnId}` } },
+                    });
+                    expect(readyRow).toBeNull();
+                }
+                await restartHomeCloud();
+                expect.soft(await reloadTurns()).toMatchObject(bothTurns);
+                expect((await readAgentRows()).filter(row => row.includes('reply from run-2'))).toHaveLength(1);
+                expect(vendorSubmissions).toHaveLength(2);
+                return;
+            }
             if (publicationWriteFailure) {
                 const failures = () => reportCloudFailure.mock.calls.slice(beforePublicationFailure).map(([error]) => error);
                 const expectedFailure = branch === 'conversation_id_write'
                     ? expect.objectContaining({ name: 'PrismaClientKnownRequestError', code: 'P2003',
                         message: expect.stringContaining('prisma.session.updateMany()') })
-                    : answerWriteFails ? expect.objectContaining({
+                    : answerWriteFails || otherRowFails ? expect.objectContaining({
                         name: 'RuntimeTranscriptRequiredAdmissionError', reason: 'durable_enqueue_failed',
                         cause: expect.objectContaining({ name: 'PluginError', code: 'internal' }),
                     }) : expect.objectContaining({ name: 'PluginError', code: 'internal' });
+                const reopen = async () => {
+                    const response = await invoke(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, startHeaders, targetApp);
+                    expect(response.json(), response.body).toMatchObject({ execution: { ok: true } });
+                };
+                const readTurns = async (): Promise<SessionTurnV1[]> => {
+                    const response = await app.inject({ method: 'GET', url: `/v1/sessions/${sessionId}/turns`, headers: startHeaders });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return response.json().turns;
+                };
+                const readReplyIds = async () => {
+                    const response = await app.inject({
+                        method: 'GET', url: `/v1/sessions/${sessionId}/messages?role=agent`,
+                        headers: { ...startHeaders, ...currentAccountStoredContentCompatibilityHeaders },
+                    });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return response.json().messages.map((message: { localId: string }) => message.localId).sort();
+                };
+                const observe = async () => {
+                    const socket = Object.assign(createAuthenticatedFakeSocket({ id: randomUUID(), data: {
+                        clientType: 'user-scoped', accountStoredContentCompatibility: evaluateAccountStoredContentSocketCompatibility(
+                            buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+                        ).evaluation,
+                    } }), { handshake: { auth: { token: startHeaders.authorization.slice('Bearer '.length) } } });
+                    registerSocketRpcHandlers({
+                        userId: owner.id, socket: socket as unknown as Socket, io: new Server(),
+                        sessionPublisherPresence: presence, observeHomeCloudTranscript: homeCloud.observeAdmittedTranscript,
+                    });
+                    const reply = vi.fn();
+                    await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, {
+                        method: `${sessionId}:${SESSION_RPC_METHODS.SESSION_CLOUD_TRANSCRIPT_OBSERVE_V1}`, params: {},
+                    }, reply);
+                    expect(reply).toHaveBeenCalledExactlyOnceWith({ ok: true, result: { status: 'observed' } });
+                };
+                if (answersQueued) {
+                    await waitForReply('reply from run-1');
+                    const stopped = await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId }, startHeaders, targetApp);
+                    expect(stopped.json(), stopped.body).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+                    for (const message of ['first waiting prompt', 'second waiting prompt', 'third waiting prompt']) {
+                        const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message }, startHeaders, targetApp);
+                        expect(sent.json(), sent.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                    }
+                    expect(await readPending()).toHaveLength(3);
+                    expect(vendorSubmissions).toHaveLength(1);
+                    await reopen();
+                }
                 await vi.waitFor(() => expect(failures()).toEqual([expectedFailure]), { timeout: 10_000 });
                 await db.$executeRawUnsafe('DROP TRIGGER reject_cloud_publication');
+                const failedAnswer = expect.objectContaining({
+                    agentTurnId: lostRun, status: 'failed',
+                    transcriptAnchors: expect.objectContaining({
+                        startUserMessageSeq: expect.any(Number), userMessageSeqs: [expect.any(Number)],
+                    }),
+                    lastRuntimeIssue: {
+                        code: 'session_cloud_answer_save_failed', scope: 'primary_session',
+                        status: 'failed', source: 'dependency_failure', agentId: 'cursor',
+                        v: 1, occurredAt: expect.any(Number), agentTurnId: lostRun,
+                    },
+                });
+                if (answerWriteFails) {
+                    const turns = await readTurns();
+                    expect.soft(turns).toContainEqual(failedAnswer);
+                    expect(turns.find(turn => turn.agentTurnId === lostRun)?.lastRuntimeIssue).not.toHaveProperty('failureCause');
+                }
+                if (reopenLostAnswer) {
+                    expect(await readReplyIds()).toEqual([]);
+                    expect(vendorSubmissions).toHaveLength(1);
+                    const stop = async () => {
+                        const stopped = await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId }, startHeaders, targetApp);
+                        expect(stopped.json(), stopped.body).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+                    };
+                    if (branch === 'answer_reopen_restart') {
+                        await restartHomeCloud();
+                        await homeCloud.takeUpRunningTurns([sessionId]);
+                        expect(await readReplyIds()).toEqual([]);
+                        expect(vendorSubmissions).toHaveLength(1);
+                    } else {
+                        await stop();
+                    }
+                    for (const attempt of [1, 2]) {
+                        if (attempt === 2) await stop();
+                        const beforeReopen = vendorRequests.length;
+                        await reopen();
+                        await observe();
+                        await observe();
+                        expect.soft(vendorRequests.slice(beforeReopen)).toContain(agentPath + '/runs/' + lostRun);
+                        expect.soft(await readReplyIds()).toEqual([lostRun]);
+                        expect.soft(await readTurns()).toContainEqual(failedAnswer);
+                        expect(vendorSubmissions).toHaveLength(1);
+                    }
+                    return;
+                }
+                if (answersQueued || otherRowFails) {
+                    const finalRun = answersQueued ? 'run-4' : 'run-1';
+                    await waitForReply(`reply from ${finalRun}`);
+                    const completedRuns = answersQueued ? ['run-1', 'run-3', 'run-4'] : ['run-1'];
+                    await vi.waitFor(async () => {
+                        expect(await readTurns()).toEqual(expect.arrayContaining(completedRuns.map(agentTurnId =>
+                            expect.objectContaining({ agentTurnId, status: 'completed', lastRuntimeIssue: null }))));
+                    });
+                    const submissions = answersQueued
+                        ? ['first prompt', 'first waiting prompt', 'second waiting prompt', 'third waiting prompt']
+                        : ['first prompt'];
+                    expect(vendorSubmissions.map(({ input }) => input)).toEqual(submissions.map(text =>
+                        expect.objectContaining({ prompt: { text } })));
+                    expect(await readReplyIds()).toEqual(completedRuns);
+                    await restartHomeCloud();
+                    await homeCloud.takeUpRunningTurns([sessionId]);
+                    await reopen();
+                    await observe();
+                    expect(await readReplyIds()).toEqual(completedRuns);
+                    expect(vendorSubmissions).toHaveLength(submissions.length);
+                    return;
+                }
                 if (branch === 'turn_begin_write') {
                     await endRuntime();
                     expect(vendorSubmissions).toHaveLength(1);
@@ -2663,6 +3976,119 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 expect(failures()).toEqual([expectedFailure]);
                 return;
             }
+            if (pictures) {
+                const runPath = agentPath + '/runs/run-1';
+                await vi.waitFor(() => expect(vendorRequests).toContain(runPath + '/stream'), { timeout: 30_000 });
+                expect(vendorSubmissions).toEqual([
+                    { path: '/v1/agents', input: expect.objectContaining({
+                        prompt: { text: 'first prompt', images: [image] }, model: { id: selectedModelId },
+                    }) },
+                ]);
+                const otherPicture = await upload(new URLSearchParams({ sessionId }), reopenHeaders);
+                const wrongDraftPicture = await upload(new URLSearchParams({ creationKey: randomUUID() }), startHeaders);
+                expect(draftUpload).not.toBeNull();
+                const transcript = await targetApp.inject({
+                    method: 'GET', url: `/v1/sessions/${sessionId}/messages`, headers: reopenHeaders,
+                });
+                expect(transcript.statusCode, transcript.body).toBe(200);
+                const message = transcript.json().messages.find((row: { content?: { v?: { meta?: { homePictureUploadIdsV1?: string[] } } } }) =>
+                    row.content?.v?.meta?.homePictureUploadIdsV1?.includes(draftUpload!));
+                expect(message).toMatchObject({ messageRole: 'user' });
+                expect(transcript.body).not.toContain('data:image/');
+                const readPicture = (messageId: string, uploadId: string, headers = startHeaders) => targetApp.inject({
+                    method: 'GET', url: `/v1/sessions/${sessionId}/messages/${messageId}/pictures/${uploadId}`, headers,
+                });
+                for (const headers of [startHeaders, reopenHeaders]) {
+                    const response = await readPicture(message.id, draftUpload!, headers);
+                    expect.soft(response.statusCode).toBe(200);
+                    expect.soft(response.headers['content-type']).toBe('image/png');
+                    expect.soft(response.rawPayload).toEqual(Buffer.from(imageData, 'base64'));
+                }
+                expect([403, 404]).toContain((await readPicture(message.id, draftUpload!, outsiderHeaders)).statusCode);
+                expect((await readPicture(message.id, otherPicture, reopenHeaders)).statusCode).toBe(404);
+                expect((await readPicture(randomUUID(), draftUpload!, startHeaders)).statusCode).toBe(404);
+
+                const lookupId = randomUUID();
+                const link = await targetApp.inject({
+                    method: 'POST', url: '/v1/public-shares', headers: startHeaders, payload: {
+                        subject: { kind: 'session', id: sessionId }, lookupId, keyDerivation: 'fragment_v1', maxUses: 1,
+                    },
+                });
+                expect(link.statusCode, link.body).toBe(200);
+                const publicHeaders = { host: new URL(link.json().viewerOrigin).host };
+                const publicBase = `/v1/public-shares/${lookupId}`;
+                const publicTranscript = await targetApp.inject({ method: 'GET', url: publicBase + '/content', headers: publicHeaders });
+                expect(publicTranscript.statusCode, publicTranscript.body).toBe(200);
+                expect(publicTranscript.json().content.messages).toContainEqual(expect.objectContaining({ id: message.id }));
+                const grantHeaders = { ...publicHeaders, 'x-public-share-messages-access-token': publicTranscript.json().messagesAccessToken };
+                const readPublicPicture = (messageId: string, uploadId: string, headers = grantHeaders) => targetApp.inject({
+                    method: 'GET', url: `${publicBase}/pictures/${messageId}/${uploadId}`, headers,
+                });
+                const publicPicture = await readPublicPicture(message.id, draftUpload!);
+                expect.soft(publicPicture.statusCode).toBe(200);
+                expect.soft(publicPicture.headers['content-type']).toBe('image/png');
+                expect.soft(publicPicture.rawPayload).toEqual(Buffer.from(imageData, 'base64'));
+                expect((await readPublicPicture(message.id, draftUpload!, { ...publicHeaders, 'x-public-share-messages-access-token': '' })).statusCode).toBe(404);
+                expect((await readPublicPicture(message.id, otherPicture)).statusCode).toBe(404);
+                expect((await readPublicPicture(randomUUID(), draftUpload!)).statusCode).toBe(404);
+                for (const uploadId of [otherPicture, wrongDraftPicture]) {
+                    const refused = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, {
+                        sessionId, message: 'refused picture', homePictureUploadIds: [uploadId],
+                    }, startHeaders, targetApp);
+                    expect(refused.json(), refused.body).toMatchObject({
+                        execution: { ok: true, result: { status: 'rejected', code: 'session_input_invalid' } },
+                    });
+                }
+                const queued = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, {
+                    sessionId, message: 'waiting picture', homePictureUploadIds: [otherPicture],
+                }, reopenHeaders, targetApp);
+                expect(queued.json(), queued.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                const waitingId = queued.json().execution.result.localId;
+                const waiting = (await readPending()).find(({ localId }: { localId: string }) => localId === waitingId);
+                const { homePictureUploadIdsV1: omittedPictureRefs, ...editMeta } = waiting.content.v.meta;
+                expect(omittedPictureRefs).toEqual([otherPicture]);
+                const replacementLocalId = randomUUID();
+                const editPictureText = (headers: typeof startHeaders) => targetApp.inject({
+                    method: 'PATCH', url: `/v2/sessions/${sessionId}/pending/${waitingId}`, headers,
+                    payload: { replacementLocalId, replacementMutationFingerprint: Buffer.alloc(32, 1).toString('base64url'),
+                        content: { t: 'plain', v: { ...waiting.content.v, meta: editMeta,
+                        content: { type: 'text', text: 'edited waiting picture' } } } },
+                });
+                const editedByOwner = await editPictureText(startHeaders);
+                expect.soft(editedByOwner.statusCode, editedByOwner.body).toBe(403);
+                const edited = await editPictureText(reopenHeaders);
+                expect(edited.statusCode, edited.body).toBe(200);
+                expect(await readPending()).toContainEqual(expect.objectContaining({ localId: replacementLocalId }));
+                expect(vendorSubmissions).toHaveLength(1);
+                await restartHomeCloud();
+                await homeCloud.takeUpRunningTurns([sessionId]);
+                firstRunFinished = true;
+                await vi.waitFor(async () => {
+                    expect(vendorSubmissions).toEqual([
+                        { path: '/v1/agents', input: expect.objectContaining({ prompt: { text: 'first prompt', images: [image] } }) },
+                        { path: agentPath + '/runs', input: expect.objectContaining({ prompt: { text: 'edited waiting picture', images: [image] } }) },
+                    ]);
+                    await expect(db.sessionMessage.findUnique({
+                        where: { sessionId_localId: { sessionId, localId: replacementLocalId } },
+                        select: { authorAccountId: true },
+                    })).resolves.toEqual({ authorAccountId: requester.id });
+                }, { timeout: 30_000 });
+                const { homePictureUploadIds: _firstDraftPictures, ...startFields } = startInput;
+                const second = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1, {
+                    ...startFields, creationKey: randomUUID(), initialInput: { text: 'second session' },
+                }, startHeaders, targetApp);
+                expect(second.statusCode, second.body).toBe(200);
+                const secondSession = SessionSpawnNewHomeActionSuccessV1Schema.parse(second.json().execution.result);
+                expect(secondSession.sessionId).not.toBe(sessionId);
+                const firstSessionPicture = await upload(new URLSearchParams({ sessionId }), startHeaders);
+                const crossSession = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, {
+                    sessionId: secondSession.sessionId, message: 'refused cross-Session picture', homePictureUploadIds: [firstSessionPicture],
+                }, startHeaders, targetApp);
+                expect(crossSession.json(), crossSession.body).toMatchObject({
+                    execution: { ok: true, result: { status: 'rejected', code: 'session_input_invalid' } },
+                });
+                return;
+            }
             if (takesUp) {
                 const runPath = agentPath + '/runs/run-1';
                 const readTurns = () => db.sessionTurn.findMany({ where: { sessionId }, orderBy: { startedAt: 'asc' },
@@ -2674,9 +4100,87 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     expect(vendorRequests).toContain(runPath + '/stream');
                     expect(await readTurns()).toEqual([running]);
                 }, { timeout: 30_000 });
+                if (restartsAfterTools) {
+                    const readAgentData = async () => {
+                        const transcript = await targetApp.inject({
+                            method: 'GET', url: `/v1/sessions/${sessionId}/messages`,
+                            headers: { ...startHeaders, ...currentAccountStoredContentCompatibilityHeaders },
+                        });
+                        expect(transcript.statusCode, transcript.body).toBe(200);
+                        return (transcript.json().messages as Array<{ seq: number; localId: string; content: {
+                            v: { role: string; content: { data: {
+                                type: string; message?: string; name?: string; callId?: string; output?: unknown;
+                            } } };
+                        } }>).sort((a, b) => a.seq - b.seq).flatMap(({ localId, content }) =>
+                            content.v.role === 'agent' ? [{ localId, data: content.v.content.data }] : []);
+                    };
+                    const readAgentRows = async () => (await readAgentData()).flatMap(({ localId, data }) => {
+                        if (data.type === 'message') return [{ localId, value: data.message }];
+                        if (data.type === 'tool-call') return [{ localId, value: data.name }];
+                        return [];
+                    });
+                    const readToolResults = async () => (await readAgentData())
+                        .filter(({ data }) => data.type === 'tool-result')
+                        .map(({ data }) => ({ callId: data.callId, output: data.output }));
+                    await vi.waitFor(async () => expect((await readAgentRows()).map(row => row.value))
+                        .toEqual(toolSequence), { timeout: 5000 });
+                    const beforeRestart = await readAgentRows();
+                    const wasPushed = (text: string, localId?: string) => openingPushes?.mock.calls.some(([publication]) =>
+                        publication.payload.type === 'transcript-stream-segment'
+                        && publication.payload.sessionId === sessionId
+                        && JSON.stringify(publication.payload).includes(text)
+                        && (!localId || JSON.stringify(publication.payload).includes(localId)));
+                    expect(wasPushed(opening, beforeRestart[1].localId)).toBe(true);
+                    const beforeResults = cancelsRunningTool ? await readToolResults() : [];
+                    if (cancelsRunningTool) expect(beforeResults.map(row => row.callId)).toEqual(['run-1:first', 'run-1:file']);
+                    await restartHomeCloud();
+                    await expect(readTurns()).resolves.toEqual([running]);
+                    if (!cancelsRunningTool) firstRunFinished = true;
+                    await homeCloud.takeUpRunningTurns([sessionId]);
+                    const endStatus = cancelsRunningTool ? 'cancelled' : 'completed';
+                    await vi.waitFor(async () => expect(await readTurns()).toMatchObject([
+                        { agentTurnId: 'run-1', status: endStatus },
+                    ]), { timeout: 30_000 });
+                    const stoppedResults = [...beforeResults, { callId: 'run-1:search', output: expect.objectContaining({ status: 'cancelled' }) }];
+                    if (cancelsRunningTool) {
+                        expect(streamsOpened).toBe(2);
+                        await vi.waitFor(async () => expect(await readToolResults()).toEqual(stoppedResults), { timeout: 5000 });
+                    }
+                    const finalRows = await readAgentRows();
+                    expect(finalRows.map(row => row.value)).toEqual(closing ? [...toolSequence, closing] : toolSequence);
+                    expect(finalRows.slice(0, beforeRestart.length)).toEqual(beforeRestart);
+                    if (closing) expect(wasPushed(closing, finalRows.at(-1)?.localId)).toBe(true);
+                    await endRuntime();
+                    const reopened = await invoke(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, startHeaders, targetApp);
+                    expect(reopened.json(), reopened.body).toMatchObject({ execution: { ok: true } });
+                    expect(await readAgentRows()).toEqual(finalRows);
+                    if (cancelsRunningTool) {
+                        expect(await readToolResults()).toEqual(stoppedResults);
+                        expect(await readTurns()).toMatchObject([{ agentTurnId: 'run-1', status: endStatus }]);
+                    }
+                    expect(vendorSubmissions).toHaveLength(1);
+                    return;
+                }
+                const readStoredReply = () => db.sessionMessage.findMany({ where: { sessionId, messageRole: 'agent' },
+                    select: { content: true, localId: true } });
+                let checkpointId: string | null = null;
+                if (restartsDuringReply) {
+                    await vi.waitFor(() => expect(openingPushes?.mock.calls.some(([publication]) =>
+                        publication.payload.type === 'transcript-stream-segment'
+                        && publication.payload.sessionId === sessionId
+                        && JSON.stringify(publication.payload).includes(opening))).toBe(true), { timeout: 5000 });
+                    await vi.waitFor(async () => {
+                        const rows = await readStoredReply();
+                        expect(rows).toHaveLength(1);
+                        expect(JSON.stringify(rows[0].content)).toContain(opening);
+                        checkpointId = rows[0].localId;
+                    }, { timeout: 5000 });
+                    expect(checkpointId).toBeTruthy();
+                }
                 await restartHomeCloud();
                 await expect(readSession()).resolves.toMatchObject({ active: false });
                 await expect(readTurns()).resolves.toEqual([running]);
+                if (restartsDuringReply) firstRunFinished = true;
 
                 if (branch === 'take_up_withdrawn') {
                     const updated = prepareSavedSecretResourceUpdateContentV1({ resourceId, resourceMode: 'plain',
@@ -2702,6 +4206,18 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 const beforeTakeUp = vendorRequests.length;
                 holdTakeUpRead = takeUpFails;
                 await homeCloud.takeUpRunningTurns([sessionId]);
+                if (restartsDuringReply) {
+                    await vi.waitFor(async () => expect(await readTurns()).toMatchObject([
+                        { agentTurnId: 'run-1', status: 'completed' },
+                    ]), { timeout: 30_000 });
+                    const rows = await readStoredReply();
+                    expect(rows).toHaveLength(1);
+                    expect(rows[0].localId).toBe(checkpointId);
+                    expect(JSON.stringify(rows[0].content)).toContain(JSON.stringify(opening + '\n\nreply from run-1'));
+                    expect(streamsOpened).toBe(2);
+                    expect(vendorSubmissions).toHaveLength(1);
+                    return;
+                }
                 await vi.waitFor(() => expect(vendorRequests.slice(beforeTakeUp)).toContain(runPath), { timeout: 30_000 });
                 await expect(readSession()).resolves.toMatchObject({ active: true });
                 await expect(readTurns()).resolves.toEqual([running]);
@@ -2744,6 +4260,14 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 await vi.waitFor(async () => expect(await readTurns()).toMatchObject([
                     { agentTurnId: 'run-1', status: firstStatus }, { agentTurnId: 'run-2', status: 'completed' },
                 ]), { timeout: 30_000 });
+                if (branch === 'take_up') {
+                    const nextTurn = await db.sessionTurn.findFirstOrThrow({ where: { sessionId, agentTurnId: 'run-2' } });
+                    await vi.waitFor(async () => {
+                        await expect(db.usageEvent.findMany({ where: { sessionId }, select: { turnId: true } }))
+                            .resolves.toEqual([{ turnId: nextTurn.turnId }]);
+                    });
+                    expect(vendorUsageRuns).toEqual(['run-2']);
+                }
                 const expectedReplies = ['"reply from run-1"', ...(takeUpFails ? [pullRequestUrl] : []), '"reply from run-2"'];
                 await vi.waitFor(async () => expect((await readReplies()).map(reply => JSON.stringify(reply)))
                     .toEqual(expectedReplies.map(reply => expect.stringContaining(reply))), { timeout: 5_000 });
@@ -2752,6 +4276,45 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     { path: agentPath + '/runs', input: expect.objectContaining({ prompt: { text: 'follow-up prompt' } }) },
                 ]);
                 await endRuntime();
+                return;
+            }
+            if (encryptedPictures || branch === 'pictures_captionless') {
+                await waitForReply('reply from run-1');
+                if (encryptedPictures) {
+                    await expect(db.account.findUnique({ where: { id: owner.id } })).resolves.toMatchObject({ encryptionMode: 'e2ee' });
+                    await expect(db.session.findUnique({ where: { id: sessionId } })).resolves.toMatchObject({ encryptionMode: 'plain' });
+                    expect(start.initialInput?.status).toBe('accepted');
+                    expect(vendorSubmissions.at(0)?.input).toMatchObject({
+                        prompt: { text: 'first prompt', images: [image] }, model: { id: selectedModelId },
+                    });
+                }
+                const uploadId = await upload(new URLSearchParams({ sessionId }), startHeaders);
+                const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, {
+                    sessionId, message: '', homePictureUploadIds: [uploadId],
+                }, startHeaders, targetApp);
+                expect(sent.json(), sent.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                await vi.waitFor(() => expect(vendorSubmissions.at(1)?.input).toMatchObject({
+                    prompt: { text: '', images: [image] },
+                }), { timeout: 30_000 });
+                return;
+            }
+            if (branch === 'pictures_send_as_new') {
+                const original = await vi.waitFor(async () => {
+                    const first = (await readPending())[0];
+                    expect(first).toMatchObject({ deliveryStatus: { status: 'blocked', reason: 'delivery_outcome_uncertain' } });
+                    return first as { localId: string; recovery?: { canSendAsNew?: boolean } };
+                }, { timeout: 30_000 });
+                expect.soft(original.recovery?.canSendAsNew).toBe(true);
+                const result = await targetApp.inject({
+                    method: 'POST', url: `/v2/sessions/${sessionId}/pending/${original.localId}/delivery/send-as-new`,
+                    headers: startHeaders, payload: {},
+                });
+                expect(result.statusCode, result.body).toBe(200);
+                expect(result.json()).toMatchObject({ ok: true, newLocalId: expect.any(String) });
+                expect(result.json().newLocalId).not.toBe(original.localId);
+                await vi.waitFor(() => expect(vendorSubmissions).toEqual([1, 2].map(() => ({
+                    path: '/v1/agents', input: expect.objectContaining({ prompt: { text: 'first prompt', images: [image] } }),
+                }))), { timeout: 30_000 });
                 return;
             }
             if (losesFirst) {
@@ -2856,15 +4419,19 @@ describe('External Home-domain reads on an encrypted Account', () => {
             }
 
             if (branch === 'model_send') {
-                const send = async (message: string, modelId: string | null) => {
-                    const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message }, await modelToken(modelId), targetApp);
+                const send = async (message: string, modelId: string | null, selection: Record<string, unknown> = {}) => {
+                    const tokenHeaders = await modelToken(modelId, modelId === null ? owner.id : requester.id);
+                    const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, {
+                        sessionId, message, permissionModeOverride: 'default', ...selection,
+                    }, tokenHeaders, targetApp);
                     expect(sent.json(), sent.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
                     return sent.json().execution.result.localId as string;
                 };
                 await send('follow-up prompt', null);
                 await waitForReply('reply from run-2');
 
-                const localId = await send('another prompt', 'another-hosted-model');
+                const otherModel = 'another-hosted-model';
+                const localId = await send('outside the token model grant', selectedModelId, { modelOverride: otherModel });
                 await vi.waitFor(async () => {
                     expect(await db.sessionPendingMessage.findUnique({
                         where: { sessionId_localId: { sessionId, localId } },
@@ -2872,12 +4439,39 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     })).toEqual({ status: 'discarded', discardedReason: 'model_not_granted' });
                 }, { timeout: 30_000 });
 
-                await send('granted prompt', selectedModelId);
+                await send('granted explicit model', otherModel, { modelOverride: otherModel });
                 await waitForReply('reply from run-3');
+                await send('back to the Session model', selectedModelId);
+                await waitForReply('reply from run-4');
+
+                const unavailable = await send('unknown Cursor model', null, { modelOverride: 'unavailable-model' });
+                const waitForModelRefusal = (localId: string, code: string) => vi.waitFor(async () => {
+                    expect(await readPending()).toContainEqual(expect.objectContaining({
+                        localId, deliveryStatus: expect.objectContaining({
+                            status: 'blocked', runtimeIssueV1: expect.objectContaining({ code }),
+                        }),
+                    }));
+                }, { timeout: 30_000 });
+                await waitForModelRefusal(unavailable, 'cursor_cloud_model_unavailable');
+                const removed = await targetApp.inject({
+                    method: 'DELETE', url: `/v2/sessions/${sessionId}/pending/${unavailable}`,
+                    headers: startHeaders,
+                });
+                expect(removed.statusCode, removed.body).toBe(200);
+                const unsupportedSource = await send('model from an unsupported source', null, {
+                    modelSelection: { v: 1, updatedAt: 1, ref: {
+                        agentTargetKey: buildBackendTargetKeyV2(agentTarget),
+                        modelId: selectedModelId,
+                        providerConnectionId: randomUUID(),
+                    } },
+                });
+                await waitForModelRefusal(unsupportedSource, 'model_selection_invalid');
+
                 expect(vendorSubmissions).toEqual([
                     { path: '/v1/agents', input: expect.objectContaining({ prompt: { text: 'first prompt' }, model: { id: selectedModelId } }) },
-                    ...['follow-up prompt', 'granted prompt'].map(text => ({
-                        path: agentPath + '/runs', input: expect.objectContaining({ prompt: { text }, model: { id: selectedModelId } }),
+                    ...[['follow-up prompt', selectedModelId], ['granted explicit model', otherModel],
+                        ['back to the Session model', selectedModelId]].map(([text, id]) => ({
+                        path: agentPath + '/runs', input: expect.objectContaining({ prompt: { text }, model: { id } }),
                     })),
                 ]);
                 return;
@@ -2953,16 +4547,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
             }
 
             if (branch === 'renewed' && encrypted && rotated) {
-                const replacement = await mutateQualifiedConnectedServiceCredential({
-                    accountId: owner.id, ref, expectedCredentialRevision: encrypted.credentialRevision,
-                    expectedConfigurationRevision: null,
-                    authenticationModeId: 'api-key', metadata: { kind: 'token' },
-                    content: sealQualifiedConnectedAccountContentEnvelope({
-                        kind: 'credential', accountMode: 'e2ee', material: { type: 'contentRoot', contentRoot: rotated.rotatedRoot },
-                        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: stamp.getTime() }),
-                        randomBytes: tweetnacl.randomBytes, payload: { v: 1, values: { apiKey: rotatedVendorCanary } },
-                    }),
-                });
+                const replacement = await replaceEncryptedCursorKey(encrypted.credentialRevision, rotated);
                 if (replacement.status !== 'written') throw new Error(`Fixture could not replace the key: ${replacement.status}`);
                 const pendingUrl = `/v2/sessions/${sessionId}/pending`;
                 const callsBeforeRefusal = vendorRequests.length;
@@ -2977,10 +4562,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     } }] });
                 }, { timeout: 10_000 });
                 expect(vendorRequests).toHaveLength(callsBeforeRefusal);
-                const granted = await save({ t: 'plain', v: { ...storedContent.v, cloudSessionCredential: {
-                    credentialRevision: replacement.credentialRevision, values: { apiKey: rotatedVendorCanary },
-                } } }, randomUUID());
-                expect(granted.statusCode, granted.body).toBe(200);
+                await refreshRetainedCloudCopy(replacement.credentialRevision);
                 expect(vendorSubmissions).toHaveLength(1);
                 const resend = await targetApp.inject({ method: 'PATCH', url: `${pendingUrl}/${localId}/action`,
                     headers: startHeaders, payload: { requestedAction: { v: 1, kind: 'send_now' } } });
@@ -3047,10 +4629,9 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 expect(parent.statusCode, parent.body).toBe(200);
                 const host = connect({ endpoint: await targetApp.listen({ host: '127.0.0.1', port: 0 }),
                     token: AccountApiTokensCreateActionOutputV1Schema.parse(parent.json()).token });
-                const frame = tweetnacl.box.keyPair();
                 try {
                     const { token } = projectEmbedCredentialV1(await host.embed.createCredential({ sessionId, expiresInSeconds: 900,
-                        embedPublicKey: encodeBase64(frame.publicKey, 'base64url') }));
+                        embedPublicKey: encodeBase64(new Uint8Array(XWING_DRAFT11_PUBLIC_KEY_BYTES), 'base64url') }));
                     const visitor = { authorization: `Bearer ${token}`, origin };
                     const idleMs = MachineGuardPolicyV1Schema.parse({}).idleSessions.afterMs;
                     // The resource guard's reclaim reaches the runtime as a lifecycle stop.
@@ -3077,7 +4658,6 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     } });
                     await expect(readSession()).resolves.toMatchObject({ active: false });
                 } finally {
-                    frame.secretKey.fill(0);
                     await host.close();
                 }
                 return;
@@ -3146,6 +4726,30 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 return;
             }
             if (branch === 'startup' || branch === 'default' || branch === 'saved_default' || branch === 'empty_default') {
+                if (branch === 'startup') {
+                    const turn = await db.sessionTurn.findFirstOrThrow({ where: { sessionId, agentTurnId: 'run-1' } });
+                    await expect(db.usageEvent.count({ where: { sessionId } })).resolves.toBe(0);
+                    const startMs = Date.now() - 3_600_000;
+                    await settleUsageCount(owner.id);
+                    await vi.waitFor(async () => {
+                        const session = await db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { latestReadyEventSeq: true } });
+                        expect(session.latestReadyEventSeq).toBeGreaterThan(0);
+                        expect(vendorRequests.filter(path => path === agentPath + '/usage')).toHaveLength(1);
+                    });
+                    releaseCursorUsage.resolve();
+                    await vi.waitFor(async () => {
+                        await expect(db.usageEvent.findMany({ where: { sessionId }, select: {
+                            turnId: true, inputTokens: true, outputTokens: true, totalTokens: true,
+                        } })).resolves.toEqual([{ turnId: turn.turnId, inputTokens: 7, outputTokens: 3, totalTokens: 10 }]);
+                    });
+                    await settleUsageCount(owner.id);
+                    const counted = await queryUsageAnalytics(owner.id, UsageAnalyticsQueryRequestSchema.parse({
+                        dateRange: { startMs, endMs: Date.now() + 1 },
+                    }));
+                    expect(counted.totals.tokens.total).toBe(10);
+                    expect(counted.contributions).toMatchObject([{ sessionId, turnId: turn.turnId, tokens: { total: 10 } }]);
+                    expect(vendorRequests.filter(path => path === agentPath + '/usage')).toHaveLength(1);
+                }
                 expect(vendorSubmissions).toHaveLength(1);
                 expect(usedOwnerCredential.length).toBeGreaterThan(0);
                 expect(usedOwnerCredential.every(Boolean)).toBe(true);
@@ -3241,7 +4845,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
             const requesterAgent = await createAgent(requester.id, reopenHeaders);
             const ownerAgent = await createAgent(owner.id, startHeaders);
             expect(await db.machine.count({ where: { accountId: { in: [owner.id, requester.id] } } })).toBe(0);
-            const invokeFromAgent = async (actionId: ActionId, input: object, agent = requesterAgent) => {
+            const invokeFromAgent = async (actionId: ActionId, input: object, agent = requesterAgent, authorizationOnly = false) => {
                 const origin = SessionActionRpcOriginV1Schema.parse({
                     v: 1, caller: { kind: 'session', sessionId: agent.sessionId, starterDepth: 0, turnDepth: 0 },
                     callerPermissionMode: 'yolo',
@@ -3261,7 +4865,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     } },
                 });
                 return app.inject({
-                    method: 'POST', url: `/v1/actions/${actionId}`, headers: agent.headers,
+                    method: 'POST', url: authorizationOnly ? bindExternalActionExecutionAuthorizationHttpPathV1(actionId) : `/v1/actions/${actionId}`,
+                    headers: agent.headers,
                     payload: { v: 1, machineId: machine.id, envelope, installationProof,
                         sessionActionOrigin: origin, sessionActionSource: source },
                 });
@@ -3276,11 +4881,42 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 if (branch === 'wake_refusal') {
                     const waiting = await invokeFromAgent(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'Cannot wake this Session' });
                     expect(waiting.json(), waiting.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
-                    await vi.waitFor(async () => expect(await db.sessionPendingMessage.findMany({ where: { sessionId }, select: {
-                        deliveryState: true, deliveryBlockedReason: true,
-                    } })).toEqual([{ deliveryState: 'blocked', deliveryBlockedReason: 'provider_rejected_before_acceptance' }]));
+                    const { localId } = waiting.json().execution.result as { localId: string };
+                    const expectHeld = () => vi.waitFor(async () => expect(
+                        await db.sessionPendingMessage.findUnique({ where: { sessionId_localId: { sessionId, localId } } }),
+                    ).toMatchObject({ deliveryState: 'blocked', deliveryBlockedReason: 'provider_rejected_before_acceptance',
+                        deliveryFailure: expect.objectContaining({ code: 'unsupported_action' }) }), { timeout: 3000 });
+                    await expectHeld();
+                    const retryFromAgent = async () => {
+                        const actionId = 'session.pending.action.set';
+                        const body = { requestedAction: { v: 1, kind: 'send_now' } };
+                        const issued = await invokeFromAgent(actionId, { sessionId, localId, ...body }, requesterAgent, true);
+                        expect(issued.statusCode, issued.body).toBe(200);
+                        const { token, binding } = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
+                        const path = `/v2/sessions/${encodeURIComponent(sessionId)}/pending/${encodeURIComponent(localId)}/action`;
+                        const response = await app.inject({
+                            method: 'PATCH', url: path, payload: body, headers: {
+                                [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+                                [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: token,
+                                [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(binding.target),
+                                [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                                    authorizationToken: token, effectActionId: actionId, installationId,
+                                    target: binding.target, requestId: binding.requestId, method: 'PATCH', path, body, privateKey: keyPair.secretKey,
+                                }),
+                            },
+                        });
+                        expect(response.statusCode, response.body).toBe(200);
+                    };
+                    await retryFromAgent();
+                    await expectHeld();
                     await expect(readSession()).resolves.toMatchObject({ active: false });
                     expect(vendorSubmissions).toHaveLength(1);
+                    await expect(setSessionManager({
+                        accountId: requester.id, sessionId, managerSessionId: requesterAgent.sessionId,
+                        expectedManagerSessionId: null, authentication: createPresentUserSessionAccessAuthentication(),
+                    })).resolves.toMatchObject({ ok: true });
+                    await retryFromAgent();
+                    await vi.waitFor(() => expect(vendorSubmissions).toHaveLength(2), { timeout: 5000 });
                     return;
                 }
                 // The owner's own Agent needs no lead; only the person's Stop holds it.
@@ -3342,6 +4978,12 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     }
                 }, { timeout: 30_000 });
                 await waitForReply('reply from run-2');
+                const turn = await db.sessionTurn.findFirstOrThrow({ where: { sessionId, agentTurnId: 'run-2' } });
+                await vi.waitFor(async () => {
+                    await expect(db.usageEvent.findMany({ where: { sessionId }, select: {
+                        accountId: true, turnId: true, totalTokens: true,
+                    } })).resolves.toEqual([{ accountId: owner.id, turnId: turn.turnId, totalTokens: 10 }]);
+                });
                 const requestsBeforeRefresh = [...vendorRequests];
                 expect(await observeTranscript(viewer.id)).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
                     ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN,
@@ -3415,6 +5057,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
         } finally {
             releaseTakeUpRead.resolve();
             releaseReplayOpen.resolve();
+            releaseCursorStream.resolve();
+            releaseCursorUsage.resolve();
             vi.unstubAllGlobals();
             vi.unstubAllEnvs();
         }

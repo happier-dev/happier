@@ -1,4 +1,6 @@
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import type { RpcHandlerContext } from '@/api/rpc/types';
+import type { ScopedWorkProofV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { readHostReviewedChildOriginalAuthorizationV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -9,6 +11,10 @@ import type { ActionOperationAddressV1Schema } from '@happier-dev/protocol/actio
 export type VerifiedExternalActionRequester = Readonly<{
     authorization: ExternalActionExecutionAuthorizationV1;
     isCurrent: () => Promise<boolean>;
+    /** The daemon opened this retained transcript request with its Session key. */
+    retainedSessionKeyOpened?: true;
+    scopedWorkProof?: ScopedWorkProofV1;
+    guestWorkKey?: string;
     /** Original Deploy input opened by the scoped token ingress on this installation. */
     openedCiDeploymentRoot?: unknown;
     /** Exact Stop address opened and bound to this installation at ingress. */
@@ -68,4 +74,38 @@ export function readContextRetainedVerifiedExternalActionRequester(
 ): VerifiedExternalActionRequester | undefined {
     return readRetainedVerifiedExternalActionRequester(context?.externalActionExecutionAuthorization)
         ?? readRetainedVerifiedExternalActionRequester(readHostReviewedChildOriginalAuthorizationV1(context));
+}
+
+type ScopedWorkIngress = Pick<RpcHandlerContext, 'callerInputAuthorization' | 'machineAdmission'
+    | 'admittedHostWorkflowRequester' | 'localActionContext' | 'requesterSessionBootstrap'>
+    & Pick<ActionExecutorContext, 'externalActionExecutionAuthorization' | 'runtimeRunId' | 'authority'>
+    & Pick<NonNullable<RpcHandlerContext['localActionContext']>, 'executionRunWorkflowRunId'>;
+
+type ClaimedWorkflowWorkProof = Readonly<{ key: string | undefined }>;
+export type DetachedWorkProof = ScopedWorkProofV1 | ClaimedWorkflowWorkProof;
+
+export function readClaimedWorkflowWorkProof(context?: ScopedWorkIngress): ClaimedWorkflowWorkProof | undefined {
+    const runId = context?.localActionContext?.executionRunWorkflowRunId ?? context?.executionRunWorkflowRunId;
+    if (!context?.admittedHostWorkflowRequester || !runId) return undefined;
+    const held = context.requesterSessionBootstrap?.credentials.heldWorkflowRun;
+    return { key: held?.runId === runId ? held.birth.guestWorkKey : undefined };
+}
+
+export function readScopedWorkIngress(context?: ScopedWorkIngress): VerifiedExternalActionRequester | undefined {
+    return readRetainedVerifiedExternalActionRequester(context?.callerInputAuthorization)
+        ?? readContextRetainedVerifiedExternalActionRequester(context)
+        ?? readContextRetainedVerifiedExternalActionRequester(context?.localActionContext);
+}
+
+/** Undefined denotes a local or already admitted call. Null is a remote request without proof. */
+export function readDetachedWorkProof(sessionId: string | null, context?: ScopedWorkIngress, runId?: string): DetachedWorkProof | null | undefined {
+    if (sessionId !== null || !context) return undefined;
+    const workflow = readClaimedWorkflowWorkProof(context);
+    if (workflow) return workflow;
+    const ingress = readScopedWorkIngress(context);
+    const admittedRun = context.localActionContext ?? context;
+    if ((runId !== undefined && admittedRun.runtimeRunId === runId
+            && admittedRun.authority === 'account_automation')
+        || (!context.machineAdmission && !ingress)) return undefined;
+    return ingress?.scopedWorkProof ?? null;
 }

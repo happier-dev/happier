@@ -82,7 +82,7 @@ async function runJourney() {
   }
   const fromRepo = path => import(new URL(path, repo).href);
   const [{ runQaBrowserSession }, { resolveControlledQaBrowserTarget }, { runQaBrowserSignin }, { readQaBrowserCdpTargets }] = await Promise.all([
-    fromRepo('apps/stack/scripts/utils/dev_targets/qa_browser.mjs'),
+    fromRepo('apps/stack/scripts/utils/dev_targets/qa_browser_session.mjs'),
     fromRepo('apps/stack/scripts/utils/dev_targets/service_placement.mjs'),
     fromRepo('apps/stack/scripts/utils/dev_targets/qa_browser_signin.mjs'),
     fromRepo('apps/stack/scripts/utils/dev_targets/qa_browser_cdp.mjs'),

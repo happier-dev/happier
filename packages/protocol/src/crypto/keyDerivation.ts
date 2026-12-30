@@ -1,8 +1,12 @@
+import tweetnacl from 'tweetnacl';
+import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha256, sha512 } from '@noble/hashes/sha2.js';
 
 import type { AccountScopedBlobKind } from './accountScopedCipherEnvelope.js';
+import { computeCanonicalDomainSeparatedHexDigest } from './canonicalDigest.js';
+import { createCanonicalJsonSigningInput } from './canonicalJson.js';
 
 function encodeUtf8(value: string): Uint8Array {
   return new TextEncoder().encode(value);
@@ -47,9 +51,9 @@ const encryptedDataKeyPurposes = [
   'session',
   'machine',
   'machine-installation-key-binding',
-  'embed-session-recipient-binding',
   'external-action-request',
   'artifact',
+  'library-item',
   'review',
   'plugin-archive',
   'artifact-provenance',
@@ -65,6 +69,10 @@ const encryptedDataKeyPurposes = [
 ] as const;
 
 export type EncryptedDataKeyPurpose = typeof encryptedDataKeyPurposes[number];
+
+export type DataKeySelfBindingV1<Purpose extends EncryptedDataKeyPurpose = EncryptedDataKeyPurpose> =
+  | Readonly<{ purpose: Exclude<Purpose, 'library-item'>; artifactId?: never }>
+  | ('library-item' extends Purpose ? Readonly<{ purpose: 'library-item'; artifactId: string }> : never);
 
 /** A stored item's key. The two excluded purposes seal one transfer or request and always name its context. */
 export type ResourceDataKeyPurpose = Exclude<EncryptedDataKeyPurpose, 'transfer-key' | 'external-action-request'>;
@@ -102,9 +110,44 @@ function deriveContentRootChild(contentRoot: Uint8Array, label: string): Uint8Ar
 
 export function deriveDataKeySelfWrappingKeyV1(
   contentRoot: Uint8Array,
-  purpose: EncryptedDataKeyPurpose,
+  binding: DataKeySelfBindingV1 | Exclude<EncryptedDataKeyPurpose, 'library-item'>,
 ): Uint8Array {
+  if (typeof binding !== 'string' && binding.purpose === 'library-item') {
+    if (!binding.artifactId) throw new TypeError('An artifact ID is required');
+    return deriveContentRootChild(contentRoot, `happier:dek-self:v1:library-item:${binding.artifactId}`);
+  }
+  const purpose: string = typeof binding === 'string' ? binding : binding.purpose;
+  if (purpose === 'library-item') throw new TypeError('An artifact ID is required');
   return deriveContentRootChild(contentRoot, `happier:dek-self:v1:${purpose}`);
+}
+
+export function deriveResourceOwnerKeyV1(contentRoot: Uint8Array, purpose: string): Uint8Array {
+  return deriveContentRootChild(contentRoot, `happier:${purpose}-owner:v1`);
+}
+
+const repositoryWorkflowLookupDomainV1 = 'happier:repository-workflow-lookup:v1';
+
+/** Equality tag over the repository source accepted for a Run. */
+export function deriveRepositoryWorkflowLookupKeyV1(
+  source: Readonly<{ homeId: string; accountId: string; projectIdentity: string; branch: string | null; normalizedRef: string }>,
+  account: Readonly<{ mode: 'plain' }> | Readonly<{ mode: 'e2ee'; contentRoot?: Uint8Array }>,
+): string | undefined {
+  if (!source.branch) return undefined;
+  const input = createCanonicalJsonSigningInput([
+    source.homeId, source.accountId, source.projectIdentity, source.branch, source.normalizedRef,
+  ]);
+  if (account.mode === 'plain') return computeCanonicalDomainSeparatedHexDigest(repositoryWorkflowLookupDomainV1, [input]);
+  if (!account.contentRoot) return undefined;
+  const key = deriveContentRootChild(account.contentRoot, repositoryWorkflowLookupDomainV1);
+  try {
+    return bytesToHex(hmac(sha256, key, encodeUtf8(input)));
+  } finally {
+    key.fill(0);
+  }
+}
+
+export function deriveSavedSecretOwnerKeyV1(contentRoot: Uint8Array): Uint8Array {
+  return deriveResourceOwnerKeyV1(contentRoot, 'saved-secret');
 }
 
 export function deriveAccountXWingSeedV1(contentRoot: Uint8Array): Uint8Array {
@@ -139,6 +182,17 @@ export function deriveChildSessionOwnerFactsRootV1(parentDataKey: Uint8Array, se
 export function deriveSessionGitIdentitySeedV1(input: Readonly<{ installationPrivateKey: Uint8Array; homeId: string; sessionId: string }>): Uint8Array {
   return hkdf(sha256, input.installationPrivateKey, undefined,
     encodeUtf8(JSON.stringify(['happier:session-git-identity:v1', input.homeId, input.sessionId])), 32);
+}
+
+export function deriveScopedWorkProofKeyV1(contentRoot: Uint8Array, scope: Readonly<{
+  homeId: string; accountId: string; installationId: string;
+}>): Uint8Array {
+  const root = deriveContentRootChild(contentRoot, 'happier:guest-work-proof:v1');
+  try {
+    return deriveKey(root, 'Happier scoped work proof', [scope.homeId, scope.accountId, scope.installationId]);
+  } finally {
+    root.fill(0);
+  }
 }
 
 type ArmedWorkflowRunScopeV1 = Readonly<{
@@ -238,4 +292,29 @@ export function deriveAccountScopedCipherKeyV2(
   kind: AccountScopedCipherKindV2,
 ): Uint8Array {
   return deriveContentRootChild(contentRoot, `happier:account_scoped_v2:${kind}`);
+}
+
+function ownedResourceIdTag(purpose: string, key: Uint8Array, random: Uint8Array): Uint8Array {
+  const domain = encodeUtf8(`happier:${purpose}:id:v1\0`);
+  const tag = hmac.create(sha256, key).update(domain).update(random).digest().subarray(0, 8);
+  tag[0] = (tag[0]! & 0x3f) | 0x80;
+  return tag;
+}
+
+export function makeOwnedResourceIdV1(purpose: string, key: Uint8Array, randomBytes: (length: number) => Uint8Array): string {
+  const random = randomBytes(8).slice();
+  if (random.length !== 8) throw new RangeError('Expected eight random bytes');
+  random[6] = (random[6]! & 0x0f) | 0x40;
+  const bytes = bytesToHex(random) + bytesToHex(ownedResourceIdTag(purpose, key, random));
+  return `${bytes.slice(0, 8)}-${bytes.slice(8, 12)}-${bytes.slice(12, 16)}-${bytes.slice(16, 20)}-${bytes.slice(20)}`;
+}
+
+export function mayRecognizeOwnedResourceIdV1(resourceId: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(resourceId);
+}
+
+export function recognizesOwnedResourceIdV1(purpose: string, key: Uint8Array, resourceId: string): boolean {
+  if (!mayRecognizeOwnedResourceIdV1(resourceId)) return false;
+  const bytes = hexToBytes(resourceId.replaceAll('-', ''));
+  return tweetnacl.verify(bytes.subarray(8), ownedResourceIdTag(purpose, key, bytes.subarray(0, 8)));
 }

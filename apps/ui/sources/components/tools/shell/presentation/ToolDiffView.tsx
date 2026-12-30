@@ -121,7 +121,19 @@ export const ToolDiffView = React.memo<ToolDiffViewProps>(({
     };
 
     if (unifiedDiff === null) {
-        return <View style={containerStyle}><DiffViewer {...diffProps} mode="text" oldText={oldText} newText={newText} contextLines={contextLines} /></View>;
+        const precomputedLines = reviewCommentsEnabled || find.active ? codeLines : undefined;
+        return (
+            <View style={containerStyle}>
+                <DiffViewer
+                    {...diffProps}
+                    mode="text"
+                    oldText={oldText}
+                    newText={newText}
+                    contextLines={contextLines}
+                    precomputedLines={precomputedLines}
+                />
+            </View>
+        );
     }
     if (!codeLines.some(line => line.kind === 'add' || line.kind === 'remove')) {
         return <Text variant="meta">{t('files.noChanges')}</Text>;

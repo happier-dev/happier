@@ -1,0 +1,105 @@
+import * as React from 'react';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { prepareSessionSpawnStartV1, readSessionStartSetupConnectedAccountsV1, type SessionStartDocumentsV1 } from '@happier-dev/protocol/sessions/creation/projectSessionSpawnStartV1';
+import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
+
+import { useConnectedMetadataCatalog, selectConnectedMetadataLabels } from '@/hooks/server/connectedServices/useConnectedMetadataCatalog';
+import { useOpenedTeamCredentialDisplayNames } from '@/components/settings/teams/credentials/teamCredentialPrivateLabels';
+import { useTeamsDirectory } from '@/hooks/teams/useTeamsDirectory';
+import { useProviderCatalogSelection } from '@/sync/store/useProviderCatalog';
+import type { ProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { readSessionStartConnectedServiceFactsInContext } from '@/sync/ops/actions/readSessionStartConnectedServiceFacts';
+import { discoverEntitledTeamCredentialResources } from '@/sync/ops/teams/teamCredentialOperations';
+import { resolveSessionStartPreview } from '@/components/sessions/new/resolveSessionStartPreview';
+
+type Prepared = Extract<ReturnType<typeof prepareSessionSpawnStartV1>, { ok: true }>;
+type PreviewRow = Readonly<{
+    crewRowId: string;
+    target: AgentExecutionTargetV1;
+    agentName: string;
+    computer: Readonly<{ id: string; name: string | null }> | null;
+    documents: SessionStartDocumentsV1;
+    prepared: Prepared;
+}>;
+const providerCatalogData = (snapshot: ProviderCatalogSnapshot | null) => snapshot?.data ?? null;
+
+async function readRowStart(row: PreviewRow, account: LazyActionAccountContext, scope: ServerAccountScope, signal: AbortSignal) {
+    if (!row.computer) return null;
+    const execution = { machineId: row.computer.id };
+    const choices = readSessionStartSetupConnectedAccountsV1({}, row.documents);
+    const setup = choices && await readSessionStartConnectedServiceFactsInContext(account, choices, row.target, execution, { signal });
+    const routing = { target: row.target, key: buildBackendTargetKeyV2(row.target) };
+    const completed = row.prepared.complete({ selectedTarget: routing, accountTarget: routing, setupConnectedServiceFacts: setup });
+    if (!completed.ok) return null;
+    const resources = [...(setup?.resources ?? [])];
+    const model = completed.input.modelSelection?.ref;
+    if (model && 'source' in model && model.source === 'team_resource' && model.teamId
+        && !resources.some(resource => resource.id === model.resourceId)) {
+        const outcome = await discoverEntitledTeamCredentialResources({
+            scope, teamIds: [model.teamId], resourceIds: [model.resourceId], executionMachineId: execution.machineId,
+            shouldContinue: account.accountLifetime.isCurrent, signal,
+        });
+        if (outcome.kind === 'succeeded') resources.push(...outcome.value.resources);
+    }
+    return { input: completed.input, resources };
+}
+
+export function useDiscussionCrewStartPreviews(scope: ServerAccountScope, rows: readonly PreviewRow[]) {
+    const { serverId, accountId } = scope;
+    const captured = React.useMemo(() => ({ serverId, accountId }), [serverId, accountId]);
+    const [snapshot, setSnapshot] = React.useState<Readonly<{
+        scope: ServerAccountScope; rows: readonly PreviewRow[];
+        starts: ReadonlyMap<string, Awaited<ReturnType<typeof readRowStart>>>;
+    }> | null>(null);
+    React.useEffect(() => {
+        if (!rows.some(row => row.computer !== null)) return;
+        const abort = new AbortController();
+        const signal = abort.signal;
+        void (async () => {
+            const account = await captureLazyActionAccountContext(serverId, signal, undefined, captured);
+            try {
+                const results = await Promise.all(rows.map(async row => {
+                    const value = await readRowStart(row, account, captured, signal).catch(() => null);
+                    return [row.crewRowId, value] as const;
+                }));
+                if (!signal.aborted && account.accountLifetime.isCurrent()) {
+                    setSnapshot({ scope: captured, rows, starts: new Map(results) });
+                }
+            } finally { account.dispose(); }
+        })().catch(() => {});
+        return () => abort.abort();
+    }, [rows, captured, serverId]);
+    const starts = snapshot?.rows === rows && snapshot.scope === captured ? snapshot.starts : null;
+    const resources = React.useMemo(() => {
+        const rows = new Map<string, TeamCredentialResourceCatalogEntryV1>();
+        for (const start of starts?.values() ?? []) {
+            for (const resource of start?.resources ?? []) rows.set(resource.id, resource);
+        }
+        return Array.from(rows.values());
+    }, [starts]);
+    const serverIds = React.useMemo(() => [serverId], [serverId]);
+    const needsTeamNames = resources.some(resource => resource.teamId !== null && resource.sourcePresentation?.kind === 'provider');
+    const teams = useTeamsDirectory({ serverIds, enabled: needsTeamNames, requireComplete: true });
+    const keyNames = useOpenedTeamCredentialDisplayNames({ scope: captured, resources, enabled: needsTeamNames });
+    const hasConnectedLabel = [...(starts?.values() ?? [])].some(start =>
+        Object.values(start?.input.connectedServices?.bindingsByServiceId ?? {}).some(binding =>
+            binding.source === 'connected'));
+    const connectedLabels = useConnectedMetadataCatalog(captured, selectConnectedMetadataLabels, { enabled: hasConnectedLabel });
+    const providerCatalog = useProviderCatalogSelection(providerCatalogData, starts ? captured : null, { enabled: starts !== null });
+    return React.useMemo(() => new Map(rows.map(row => {
+        const start = starts?.get(row.crewRowId);
+        return [row.crewRowId, resolveSessionStartPreview({
+            ...row,
+            start: start ? {
+                ...start,
+                keyName: id => keyNames[id] ?? null,
+                teamName: id => teams.rows.find(({ team }) => team.id === id)?.team.name ?? null,
+                connectionName: id => providerCatalog?.connections.find(connection => connection.id === id)?.displayName ?? null,
+                connectedLabel: key => connectedLabels[key] ?? null,
+            } : undefined,
+        })];
+    })), [rows, starts, keyNames, teams.rows, providerCatalog, connectedLabels]);
+}

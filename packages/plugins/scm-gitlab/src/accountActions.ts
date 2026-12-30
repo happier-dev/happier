@@ -7,6 +7,7 @@ import { listGitlabActivityEvents, listGitlabChanges, listGitlabDiscussions, lis
 import { getGitlabSourceEntryAction, listGitlabInstancesAction, scanGitlabSourceAction } from './triage/operations.js';
 import { assignGitlabIssue, changeGitlabIssueLabels, changeGitlabMergeRequestReviewers, closeGitlabIssue, closeGitlabMergeRequest, markGitlabMergeRequestReady, mergeGitlabMergeRequest, publishGitlabIssueComment, publishGitlabMergeRequestReview, publishGitlabMergeRequestReviewComment, publishGitlabMergeRequestThreadReply, reopenGitlabIssue, reopenGitlabMergeRequest, resolveGitlabMergeRequestDiscussion } from './triage/mutations/operations.js';
 import { GITLAB_RESOLVE_REF_ACTIONS_V1 } from './actions/resolveRef.js';
+import { transitionGitlabIssueTask } from './triage/mutations/issueState.js';
 
 export const GITLAB_ACTION_DECLARATIONS = [
   ...GITLAB_TRIAGE_ACTION_DECLARATIONS,
@@ -57,6 +58,11 @@ export const GITLAB_ACCOUNT_ACTIONS: Readonly<Record<
     [GITLAB_TRIAGE_ACTION_IDS.get]: {
       ...readGitlabAccountActionDeclaration(GITLAB_TRIAGE_ACTION_IDS.get),
       run: getGitlabSourceEntryAction,
+    },
+    [GITLAB_TRIAGE_ACTION_IDS.transition]: {
+      ...readGitlabAccountActionDeclaration(GITLAB_TRIAGE_ACTION_IDS.transition),
+      placementBindings: [],
+      run: transitionGitlabIssueTask,
     },
     [GITLAB_TRIAGE_ACTION_IDS.resolveResource]: {
       ...readGitlabAccountActionDeclaration(GITLAB_TRIAGE_ACTION_IDS.resolveResource),

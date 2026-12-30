@@ -333,6 +333,34 @@ test('direct source CI selects the exact release-contracts proof for alpha', asy
 });
 
 
+test('a candidate branch runs every job, step and setting of a manual v0.3 run', async () => {
+  const workflow = YAML.parse(await readWorkflow('.github/workflows/tests.yml'));
+  const conditions = [];
+  (function collect(value, path) {
+    if (typeof value === 'string' && /github\.ref(?:_name)?\b.*v0\.3/u.test(value)) conditions.push([path, value]);
+    else if (value && typeof value === 'object') for (const [key, entry] of Object.entries(value)) collect(entry, `${path}/${key}`);
+  })({ env: workflow.env, jobs: workflow.jobs }, '');
+  assert.ok(conditions.length > 30);
+  const rule = /github\.(ref(?:_name)?) == '((?:refs\/heads\/)?)v0\.3'/gu;
+  // Push rules are no manual run, and only the alpha workflow of v0.3 itself may stand in for the actor guard.
+  const alphaControl = "github.ref == 'refs/heads/v0.3' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/nightly-alpha.yml@{1}', github.repository, github.ref)";
+  const manual = (expression) => expression.replaceAll(alphaControl, 'false')
+    .replaceAll(/github\.event_name == 'push' && github\.ref_name == 'v0\.3'/gu, 'false');
+  for (const id of ['release_actor_guard', 'providers']) assert.ok(workflow.jobs[id].if.includes(alphaControl), id);
+  for (const [path, expression] of conditions) {
+    for (const [, field, prefix] of manual(expression).matchAll(rule)) {
+      assert.ok(expression.includes(`(github.${field} == '${prefix}v0.3' || startsWith(github.${field}, '${prefix}candidate/'))`), path);
+    }
+  }
+  const inputs = Object.fromEntries(Object.entries(workflow.on.workflow_dispatch.inputs).map(([name, spec]) => [name, spec.default]));
+  for (const id of ['gate-source-policy', 'gate-prepare', 'gate', 'ui-unit', 'ci_summary']) {
+    const admitted = (ref_name) => evaluate(workflow.jobs[id].if, inputs, {}, { event_name: 'workflow_dispatch', ref_name });
+    assert.equal(admitted('candidate/alpha-1'), admitted('v0.3'), id);
+    assert.equal(admitted('feature/alpha-1'), admitted('dev'), id);
+  }
+});
+
+
 test('UI unit jobs cover Protocol once, beside no App script tests, and divide those between two parts', async () => {
   const { jobs } = YAML.parse(await readWorkflow('.github/workflows/tests.yml'));
   const unit = jobs['ui-unit'];

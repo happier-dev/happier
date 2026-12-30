@@ -2,6 +2,7 @@ import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runt
 import type { PreflightSessionControlsProbeParams } from './preflightSessionControlsProbeAdapterTypes';
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
+import { projectPluginFailureMessage } from '@happier-dev/protocol/plugins/failureProjection';
 import type { AgentCliSessionCommandPluginSettingsV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { RuntimeDescriptorV1 } from '@happier-dev/protocol';
 import { AgentModelsProbeObservationSchema, type AgentProbeModel, type AgentModelsProbeObservation } from '@happier-dev/protocol/capabilities';
@@ -44,7 +45,6 @@ import {
 import { resolveAgentProbeVariant } from './resolveAgentProbeVariant';
 import { probeConfiguredAcpBackend } from './probeConfiguredAcpBackend';
 import { probeAcpSessionControlsFromBackend } from './probeAcpCatalogs';
-import { resolveProviderOwnedPreflightControlsProbeDecision } from './providerOwnedPreflightControlsProbePolicy';
 import { resolvePreflightSessionControlsProbeAdapter } from './resolvePreflightSessionControlsProbeAdapter';
 import { runPreflightSessionControlsProbe } from './runPreflightSessionControlsProbe';
 import { withPreflightSessionControlsProbeEnvironment } from './preflightSessionControlsProbeEnvironment';
@@ -132,6 +132,7 @@ const ProbeDynamicModelInputSchema = lazyZodSchema(() => z.object({
   contextWindowTokens: z.optional(z.number().check(z.int(), z.positive(), z.maximum(100_000_000))),
   extendedContextModelId: z.optional(NonBlankOpaqueIdentifierSchema),
   modelOptions: z.optional(z.array(z.unknown())),
+  preflightOnly: z.optional(z.literal(true)),
   capabilities: ProviderModelDescriptorV1Schema.shape.capabilities,
   costTier: ProviderModelDescriptorV1Schema.shape.costTier,
   upstreamRef: ProviderModelDescriptorV1Schema.shape.upstreamRef,
@@ -250,6 +251,7 @@ function normalizeProbeModel(modelRaw: unknown): ProbedAgentModel | null {
       ? {}
       : { extendedContextModelId: parsed.data.extendedContextModelId }),
     ...(normalizedOptions && normalizedOptions.length > 0 ? { modelOptions: normalizedOptions } : {}),
+    ...(parsed.data.preflightOnly ? { preflightOnly: true } : {}),
     ...(parsed.data.capabilities ? { capabilities: parsed.data.capabilities } : {}),
     ...(parsed.data.costTier ? { costTier: parsed.data.costTier } : {}),
     ...(parsed.data.upstreamRef ? { upstreamRef: parsed.data.upstreamRef } : {}),
@@ -477,6 +479,7 @@ async function probeAgentModels(params: {
   backendTarget?: BackendTargetRefV1;
   runtimeDescriptorV1?: RuntimeDescriptorV1;
   runtimeKindOverride?: string;
+  homeServerIds?: PreflightSessionControlsProbeParams['homeServerIds'];
   cwd: string;
   timeoutMs?: number;
   accountSettings?: Readonly<Record<string, unknown>> | null;
@@ -485,6 +488,7 @@ async function probeAgentModels(params: {
   machineAdmission?: SavedSecretOperationContextV1['machineAdmission'];
   secretSources?: Parameters<typeof probeConfiguredAcpBackend>[0]['secretSources'];
   pluginSettings?: AgentCliSessionCommandPluginSettingsV1;
+  withholdAccount?: boolean;
   credentials?: StoredCredentials | null;
   env?: NodeJS.ProcessEnv;
   materializedEnv?: Readonly<Record<string, string>>;
@@ -524,6 +528,8 @@ async function probeAgentModels(params: {
     runtimeCacheKey: params.runtimeCacheKey,
     runtimeDescriptorV1: params.runtimeDescriptorV1,
     runtimeKindOverride: params.runtimeKindOverride,
+    homeServerIds: params.homeServerIds,
+    configOptionOverrides: params.configOptionOverrides,
     probeKind: 'models',
     backendTarget: params.backendTarget,
     accountSettings: params.accountSettings,
@@ -577,6 +583,9 @@ async function probeAgentModels(params: {
     const observeFailure = (error: unknown) => {
       if (error instanceof SpawnFailureError) spawnFailure = error.spawnFailure;
       failureCause = projectSessionRuntimeFailureCause(error, 'client_start', 'capabilities.preflight.models');
+      if (failureCause?.actionCause?.errorCode === 'plugin_exec_system_tool_unavailable' && failureCause.providerErrorMessage) {
+        logger.warnLocalFile('[agent-preflight] Model list launch refused', { reason: failureCause.providerErrorMessage });
+      }
       return null;
     };
     const failedResult = (cold: ProbedAgentModelsResult, ttlMs = PROBE_MODELS_FAILURE_TTL_MS, catalogObserved = false): ProbedAgentModelsResult => {
@@ -699,7 +708,9 @@ async function probeAgentModels(params: {
             ...(runtimeContext.cleanupScope ? { cleanupScope: runtimeContext.cleanupScope } : {}),
             runtimeDescriptorV1: params.runtimeDescriptorV1,
             runtimeKindOverride: params.runtimeKindOverride,
+            homeServerIds: params.homeServerIds,
             probeKind: 'models',
+            withholdAccount: params.withholdAccount,
             bypassCache: params.bypassCache,
             includeConfiguredDefaultModel,
             cwd,
@@ -743,16 +754,12 @@ async function probeAgentModels(params: {
         if (runtimeContext.isRetired()) {
           runtimeContext.signal?.throwIfAborted();
         }
-        const decision = resolveProviderOwnedPreflightControlsProbeDecision({
-          probeResult,
-          emptySuccess: 'success',
-        });
-        if (decision.kind === 'success') {
-          const models = modelContextWindows ? decision.value.map(model => {
+        if (probeResult.kind === 'success') {
+          const models = modelContextWindows ? probeResult.value.map(model => {
             const contextWindowTokens = Object.hasOwn(modelContextWindows, model.id) ? modelContextWindows[model.id] : undefined;
             return model.contextWindowTokens === undefined && contextWindowTokens !== undefined
               ? { ...model, contextWindowTokens } : model;
-          }) : decision.value;
+          }) : probeResult.value;
           if (provenance.refreshError || provenance.spawnFailure) {
             return failedResult({ ...fallback, availableModels: models, source: 'dynamic', ...provenance }, PROBE_MODELS_FAILURE_TTL_MS, catalogObserved);
           }
@@ -799,12 +806,14 @@ async function probeAgentModels(params: {
       observeFailure(error);
       if (configuredAcp && !lastGood?.availableModels.length) {
         const cause = readSessionRuntimeFailureCause(error, 'client_start');
-        const providerErrorMessage = cause ? undefined : readNativeInternalErrorReason(error);
+        // The Agent's own redacted sentence says more than the general cause.
+        const providerErrorMessage = readNativeInternalErrorReason(error);
         if (providerErrorMessage) {
           return failedResult({ ...fallback, failureCause: {
             phase: 'client_start',
             failureReason: 'unknown',
             code: 'agent_startup_rpc_rejected',
+            ...cause,
             providerErrorMessage,
           } });
         }
@@ -930,7 +939,11 @@ async function probeAgentModels(params: {
 export async function probeAgentModelsBestEffort(
   params: Parameters<typeof probeAgentModels>[0],
 ): Promise<ProbedAgentModelsResult> {
-  const result = await probeAgentModels(params);
+  const observation = await probeAgentModels(params);
+  const detail = observation.refreshErrorMessage?.trim();
+  const result = detail
+    ? { ...observation, refreshErrorMessage: projectPluginFailureMessage(detail) }
+    : observation;
   // Configured ACP targets have their own negotiated model evidence. They never
   // inherit the native Agent's prompted-JSON publication contract.
   if (params.backendTarget?.kind === 'configuredAcpBackend' || result.source === 'unavailable') return result;

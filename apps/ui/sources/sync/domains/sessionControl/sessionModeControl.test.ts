@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
+import { applyAcpSessionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import { buildExistingSessionModeActionInput } from '@happier-dev/protocol/sessions/authoring/existingSessionActionInputs';
+import { getPermissionModeLabel } from '@/sync/domains/permissions/permissionModeOptions';
 import type { Metadata } from '@happier-dev/session-core/state';
 import { serializeSessionModeActionOptions } from '@/sync/ops/actions/sessionModeActionSupport';
 
@@ -18,6 +21,39 @@ function createMetadata(overrides: Partial<Metadata> = {}): Metadata {
 }
 
 describe('sessionModeControl', () => {
+  it('names the recorded Claude mode while keeping the usual picker and Action options', () => {
+    const metadata = createMetadata({
+      flavor: 'claude',
+      permissionMode: 'default',
+      permissionModeUpdatedAt: 10,
+      sessionModeOverrideV1: { v: 1, updatedAt: 10, modeId: 'acceptEdits' },
+    });
+    const control = computeSessionModePickerControl({ agentId: 'claude', metadata });
+    expect.soft(control).toMatchObject({
+      effectiveModeId: 'acceptEdits',
+      effectiveModeName: getPermissionModeLabel('acceptEdits'),
+      isPending: false,
+    });
+    const newerPermission = { ...metadata, permissionMode: 'read-only' as const, permissionModeUpdatedAt: 11 };
+    expect(computeSessionModePickerControl({ agentId: 'claude', metadata: newerPermission }))
+      .toMatchObject({ effectiveModeId: 'default' });
+    const choices = ['default', 'plan', 'ask-first'];
+    for (const session of [metadata, createMetadata({ flavor: 'claude', permissionMode: 'safe-yolo' })]) {
+      const sessionControl = computeSessionModePickerControl({ agentId: 'claude', metadata: session });
+      expect.soft(getSessionModePickerOptions(sessionControl?.options ?? [], 'claude', 'safe-yolo').map(option => option.id))
+        .toEqual(choices);
+      expect.soft(serializeSessionModeActionOptions(sessionControl).map(option => option.value)).toEqual(choices);
+    }
+    const build = serializeSessionModeActionOptions(control).find(option => option.value === 'default');
+    if (build?.value !== 'default') throw new Error('Expected the default mode Action option');
+    const choice = buildExistingSessionModeActionInput({
+      sessionId: 'session', modeId: String(build.value), availableModeIds: choices,
+    });
+    const updated = applyAcpSessionModeIntentSessionMetadata(metadata, { v: 1, modeId: choice.modeId, updatedAt: 11 });
+    expect(computeSessionModePickerControl({ agentId: 'claude', metadata: updated }))
+      .toMatchObject({ effectiveModeId: 'default', requestedModeId: 'default' });
+  });
+
   it('uses bundled modes across routing and qualified IDs without borrowing another contribution’s modes', () => {
     const metadata = createMetadata({
       sessionModesV2: { v: 2, agentId: 'opencode', updatedAt: 1, currentModeId: 'build',
@@ -63,6 +99,24 @@ describe('sessionModeControl', () => {
     const control = computeSessionModePickerControl({ agentId: 'devin', metadata });
     expect(control?.options.map(mode => mode.id)).toEqual(['ask', 'announced-later']);
     expect(control).toMatchObject({ requestedModeId: null, effectiveModeId: 'ask', isPending: false });
+  });
+
+  it('shows Build after Plan completion until the Agent reports a newer Mode', () => {
+    const metadata = createMetadata({
+      flavor: 'qwen',
+      permissionMode: 'read-only',
+      sessionModesV2: { v: 2, agentId: 'qwen', updatedAt: 2, currentModeId: 'plan', availableModes: [
+        { id: 'plan', name: 'Plan' }, { id: 'default', name: 'Default' }, { id: 'auto', name: 'Auto' },
+      ] },
+      sessionModeOverrideV1: { v: 1, updatedAt: 3, modeId: null },
+    });
+    expect(computeSessionModePickerControl({ agentId: 'qwen', metadata })).toMatchObject({
+      requestedModeId: null, effectiveModeId: '', isPending: false,
+    });
+    metadata.sessionModesV2 = { ...metadata.sessionModesV2!, updatedAt: 4 };
+    expect(computeSessionModePickerControl({ agentId: 'qwen', metadata })).toMatchObject({
+      effectiveModeId: 'plan', isPending: false,
+    });
   });
 
   it('hides a saved Kimi Plan once the advertised workflow only offers Build', () => {

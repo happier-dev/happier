@@ -51,7 +51,7 @@ describe('resolveForkCutoffSeqInclusive timeouts', () => {
     await resolveForkCutoffSeqInclusive({
       credentials,
       parentSessionId: 'sess_parent_1',
-      parentRawSession: { encryptionMode: 'plain', dataEncryptionKey: null },
+      parentCrypto: { mode: 'plain', ctx: null },
       targetSeqInclusive: 1,
     });
 
@@ -76,7 +76,7 @@ describe('resolveForkCutoffSeqInclusive timeouts', () => {
       resolveForkCutoffSeqInclusive({
         credentials,
         parentSessionId: 'sess_parent_1',
-        parentRawSession: { encryptionMode: 'plain', dataEncryptionKey: null },
+        parentCrypto: { mode: 'plain', ctx: null },
         targetSeqInclusive: 1,
       }),
     ).rejects.toMatchObject({
@@ -117,7 +117,7 @@ describe('resolveForkCutoffSeqInclusive timeouts', () => {
     const result = resolveForkCutoffSeqInclusive({
       credentials: { token: 't', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } },
       parentSessionId: 'sess_parent_1',
-      parentRawSession: { encryptionMode: 'plain', dataEncryptionKey: null },
+      parentCrypto: { mode: 'plain', ctx: null },
       targetSeqInclusive: 3,
     });
     if (firstPrompt === 'unavailable') {
@@ -146,7 +146,7 @@ describe('resolveForkCutoffSeqInclusive timeouts', () => {
     await expect(resolveForkCutoffSeqInclusive({
       credentials,
       parentSessionId: 'sess_parent_1',
-      parentRawSession: { encryptionMode: 'plain', dataEncryptionKey: null },
+      parentCrypto: { mode: 'plain', ctx: null },
       targetSeqInclusive: 1,
     })).rejects.toMatchObject({
       code: 'session_transcript_stored_content_unavailable',

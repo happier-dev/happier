@@ -8,6 +8,7 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 import { SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { ComposerSnapshotV1Schema } from '@happier-dev/protocol/plugins/ui/composer';
+import type { MessageMeta } from '@happier-dev/session-core/messages';
 import type { FetchUserMessageHistoryPageResult } from '@/sync/engine/sessions/fetchUserMessageHistoryPage';
 import type { UserMessageHistoryEntriesData } from './useUserMessageHistoryEntries';
 
@@ -1049,6 +1050,37 @@ describe('useUserMessageHistory server role query', () => {
         expect(hook.getCurrent().moveUp('  prompt 3\n')).toBe('  prompt 2\n');
         expect(hook.getCurrent().moveUp('  prompt 2\n')).toBe('  prompt 1\n');
         await hook.unmount();
+    });
+
+    it('offers only what the person wrote, never an update the host wrote for the Agent, loaded or from an earlier page', async () => {
+        const updateMeta: MessageMeta = {
+            happierProvenanceV1: { v: 1, kind: 'host', producer: 'sessionAction' },
+            happierInputAuthorityV1: { v: 1, producer: 'sessionAction', caller: { kind: 'host' },
+                permission: { admittedPermissionCeiling: 'default' },
+                followDeliveryV1: { v: 1, delivery: 'wake', original: { sourceSessionId: 'worker', sourceTurn: { id: 'turn', status: 'completed' } },
+                    event: { kind: 'finished' } } },
+        };
+        const update = 'Followed source changed. Read the original source context.';
+        account.home.answer(serverId, '/v1/sessions/s1/messages', { body: SessionMessagesPageV1Schema.parse({ messages: [
+            { id: 'm2', seq: 2, createdAt: 20, localId: null, messageRole: 'user',
+                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: `${update} Earlier.` }, meta: updateMeta } } },
+            { id: 'm1', seq: 1, createdAt: 10, localId: null, messageRole: 'user',
+                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Plan the weekend' } } } },
+        ], hasMore: false, nextBeforeSeq: null }) });
+        storage.getState().applyMessages('s1', [
+            { id: 'm3', localId: null, seq: 3, createdAt: 30, isSidechain: false, role: 'user', content: { type: 'text', text: 'Ask about the ferry' } },
+            { id: 'm4', localId: null, seq: 4, createdAt: 40, isSidechain: false, role: 'user', content: { type: 'text', text: update }, meta: updateMeta },
+        ]);
+        const picker = await renderHook(() => useUserMessageHistoryEntries({ scope: 'perSession', sessionId: 's1' }));
+        await act(async () => { await picker.getCurrent().loadMore(); });
+        await vi.waitFor(() => expect(picker.getCurrent().entries.map(entry => entry.text)).toContain('Plan the weekend'));
+        expect(picker.getCurrent().entries.map(entry => entry.text)).toEqual(['Ask about the ferry', 'Plan the weekend']);
+        await picker.unmount();
+
+        const composer = await renderHook(() => useUserMessageHistory({ scope: 'perSession', sessionId: 's1', maxEntries: 20 }));
+        expect(composer.getCurrent().moveUp('')).toBe('Ask about the ferry');
+        expect(composer.getCurrent().moveUp('Ask about the ferry')).toBe('Plan the weekend');
+        await composer.unmount();
     });
 
     it('keeps the cursor retryable until the addressed Session shell is hydrated', async () => {

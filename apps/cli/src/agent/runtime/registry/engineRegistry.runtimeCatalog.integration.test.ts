@@ -378,15 +378,15 @@ describe('resolveCliEngineRegistry', () => {
                     recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
                 }),
             });
-            if (scenario === 'spawn_failed') await expect(command).rejects.toThrow('fixture_process_exit:1');
+            if (scenario === 'spawn_failed') await expect(command).rejects.toMatchObject({ code: 'attach_failed' });
             else await command;
+            expect(exit).not.toHaveBeenCalled();
             expect(boundaryFailure).toBeNull();
             expect(statesAtSpawn).toEqual([ownedState]);
             expect(runner.__getAgentState()).toEqual(ownedState);
             if (scenario !== 'spawn_failed') {
                 expect(await readFile(argvLog, 'utf8')).toContain('--remote unix:///tmp/native-custody.sock');
                 expect(await readFile(argvLog, 'utf8')).toContain('resume thread-native-custody');
-                expect(exit).not.toHaveBeenCalled();
             }
         } finally {
             await new Promise<void>((resolve) => http.close(() => resolve()));
@@ -464,7 +464,7 @@ describe('resolveCliEngineRegistry', () => {
             : handleAttachCommand([sessionId], attachDeps);
         if (outcome === 'ready') {
             await command;
-            expect(calls).toEqual([expect.objectContaining({ method: `${sessionId}:switch`, params: { to: 'local' } })]);
+            expect(calls).toEqual([expect.objectContaining({ method: `${sessionId}:switch`, params: { to: 'local', includeRefusal: true } })]);
             expect(focusedAfter).toEqual([1]);
             expect(exit).not.toHaveBeenCalled();
         } else {

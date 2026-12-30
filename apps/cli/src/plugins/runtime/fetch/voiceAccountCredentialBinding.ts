@@ -1,6 +1,7 @@
+import { isDeepStrictEqual } from 'node:util';
 import { deriveVoiceCredentialBindingIdentityV1, resolveVoiceCredentialOperationAuthorization } from '@happier-dev/protocol/plugins/contributions/voice';
 import { materializeRecipientOperationRequestV1FromOperation } from '@happier-dev/protocol/plugins/recipientContractV1';
-import type { RecipientOperationV1, VoiceCredentialAccessPhase, VoiceCredentialBindingIdentityV1, VoiceCredentialOperationAuthorization, VoiceCredentialOperationSelectedSource, VoiceProviderContribution } from '@happier-dev/protocol';
+import type { QualifiedConnectedAccountPurposeBindingTargetV1, RecipientOperationV1, VoiceCredentialAccessPhase, VoiceCredentialBindingIdentityV1, VoiceCredentialOperationAuthorization, VoiceCredentialOperationSelectedSource, VoiceProviderContribution } from '@happier-dev/protocol';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import { CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarget';
 import { acceptsRecipientOperationResponseContentType, hasExactPluginHttpCredentialScope, projectRecipientOperationCredentialHeaders, projectRecipientOperationResponseBody } from '@happier-dev/cli-common/plugins/http';
@@ -603,6 +604,7 @@ export function createVoiceAccountOperationService(params: Readonly<{
     phase: VoiceCredentialAccessPhase;
     realm?: 'web' | 'ios' | 'android' | 'daemon';
     credentialResolver: VoiceCredentialResolver;
+    expectedSelection?: QualifiedConnectedAccountPurposeBindingTargetV1;
     connectedAccounts?: Pick<ConnectedAccountPurposeBindingOwner, 'materialize'>;
     isCurrent(): boolean;
     isCredentialCurrent?(): boolean;
@@ -637,6 +639,11 @@ export function createVoiceAccountOperationService(params: Readonly<{
                 operationId: request.operationId,
                 parameters: request.parameters,
             });
+            // Compare the client's capture with the selection used for this operation.
+            const { selection } = authorized.selectedSource;
+            if (params.expectedSelection && (
+                selection.kind !== 'connectedAccount' || !isDeepStrictEqual(selection.target, params.expectedSelection)
+            )) throw credentialUnavailable();
             const materialized = authorized.materialized;
             return await executeVoiceAccountOperation({
                 authorized,

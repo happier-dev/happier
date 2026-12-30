@@ -58,7 +58,7 @@ describe('AI launch profile migration safety', () => {
         };
         const parsed = settingsParse(raw);
         const afterUnrelatedWrite = mergePendingSettingsIntoRawBaseline({ rawBaseline: raw,
-            pendingSettings: { useProfiles: true }, normalizeForPersistedStorage: value => ({ value, changed: false }),
+            pendingSettings: { wrapChatCodeBlocks: true }, normalizeForPersistedStorage: value => ({ value, changed: false }),
         }).outgoingRaw;
 
         expect(afterUnrelatedWrite.profiles).toEqual(rawProfiles);

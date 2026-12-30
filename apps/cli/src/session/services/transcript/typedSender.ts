@@ -74,7 +74,10 @@ export function readRelayedSender({ actionRequestAttributionV1: attribution }: S
  * can name: their work has the limit the owner chose for that Channel.
  */
 export function isWrittenByAnother(input: StoredInput, ownAccountId: string | null): boolean {
-  return readRelayedSender(input, ownAccountId) !== undefined || readSessionPermissionSourceAuthorityV1(input.meta, 'stored') !== null;
+  return readRelayedSender(input, ownAccountId) !== undefined
+    || isSentByAnotherPerson(input.inputAdmissionReceipt, ownAccountId)
+    || SessionInputAdmissionReceiptV1Schema.safeParse(input.inputAdmissionReceipt).data?.followSetByAnotherPerson === true
+    || readSessionPermissionSourceAuthorityV1(input.meta, 'stored') !== null;
 }
 
 /** A typed message, or the continuation of a stopped turn: whose turn it starts is already settled. */
@@ -82,8 +85,11 @@ export function keepsItsSender(input: StoredInput, ownAccountId: string | null):
   return isContinuationLocalId(input.localId) || readTypedSender(input, ownAccountId) !== null;
 }
 
-type StoredMessagesParams = SessionStoredContentCryptoContext & Readonly<{
+type StoredMessagesReadParams = SessionStoredContentCryptoContext & Readonly<{
   token: string; sessionId: string; ownAccountId: string | null; signal?: AbortSignal;
+}>;
+
+type StoredMessagesParams = StoredMessagesReadParams & Readonly<{
   /** Asked only for a message another person sent or caused. Null for a Home without an identity. */
   readServerIdentityId: () => string | null | Promise<string | null>;
 }>;
@@ -137,7 +143,10 @@ export async function readLastStoredOtherSender(params: StoredMessagesParams): P
 
 
 /** Whether anybody but the Session's own Account ever wrote in the Session. */
-export async function readWhetherOthersWrote(params: StoredMessagesParams): Promise<boolean> {
-  for await (const input of readStoredInputs(params)) if (isWrittenByAnother(input, params.ownAccountId)) return true;
+export async function readWhetherOthersWrote(params: StoredMessagesReadParams): Promise<boolean> {
+  // The receipts and relayed authority establish this even when the Home cannot qualify an Account.
+  for await (const input of readStoredInputs({ ...params, readServerIdentityId: () => null })) {
+    if (isWrittenByAnother(input, params.ownAccountId)) return true;
+  }
   return false;
 }

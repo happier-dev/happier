@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from 'node:util';
 import { usage } from './agents/help';
 import { readResolvedAgentTitle as readAgentTitle } from '@/plugins/projection/registry/agentCommandTitle';
 import { getAgentCliSetupRecommendedIds } from '@happier-dev/agents/cli/runtime';
@@ -20,6 +21,7 @@ import { promptMultipleSelection } from '@/terminal/prompts/promptMultipleChoice
 import { cmd, createOutputBuilder, dim, errorFrame, kv, neutral, ok, renderHelpPage } from '@happier-dev/cli-common/output';
 import type { CapabilityId } from '@happier-dev/protocol';
 import { listAgentExecutionTargetsV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { readSessionRuntimeFailureCause, readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { AgentCliInstallOutcome } from '@/cli/actions/adapters/agentsArgv';
 import { runCompiledActionCliCommand, type ActionCliExecutionDeps } from '@/cli/actions/executeCommand';
 import { readActionCliServerId } from '@/cli/actions/actionServerTarget';
@@ -152,6 +154,15 @@ type AgentsInstallResult = Readonly<{
 }> & (Readonly<{ ok: true; alreadyInstalled: boolean }> | Readonly<{
     ok: false; errorCode: string; errorMessage: string; stepId?: string; guideUrl?: string;
 }>);
+
+function formatAgentInstallDryRun(
+    result: Extract<AgentsInstallResult, { ok: true }>,
+    name: string,
+    intent: 'install' | 'update',
+): string {
+    if (result.alreadyInstalled) return `Dry run: would skip ${name} (already installed).`;
+    return `Dry run: would ${intent} ${name} via ${result.plan?.installMode ?? 'its catalog recipe'}.`;
+}
 
 async function runAgentsInstallDryRun(
     runtimeSpec: AgentCliRuntimeDescriptor,
@@ -364,6 +375,16 @@ export async function handleAgentsCommand(args: string[], options: Readonly<{ si
                 ? ` ${dim(`(${(value as { source: string }).source})`)}`
                 : '';
             out.line(`  ${kv(`${key}:`, source ? source.trim() : 'ok')}`);
+            if (key === 'models' && value && typeof value === 'object' && 'refreshErrorMessage' in value
+                && typeof value.refreshErrorMessage === 'string') {
+                const detail = stripVTControlCharacters(value.refreshErrorMessage).replace(/[\p{Cc}&&[^\n]]/gv, ' ').trim();
+                if (detail) {
+                    const cause = readSessionRuntimeFailureCause(value);
+                    const headline = readSessionStartupFailurePreview(cause?.code, agentRow.title, cause);
+                    if (headline) out.line(`    ${headline}`);
+                    for (const line of detail.split('\n')) out.line(`    ${line}`);
+                }
+            }
         }
         console.log(out.render());
         return;
@@ -483,7 +504,7 @@ export async function handleAgentsCommand(args: string[], options: Readonly<{ si
         }
 
         const out = createOutputBuilder();
-        out.line(`Dry run: would ${subcommand} ${agentRow.title} via ${result.plan?.installMode ?? 'its catalog recipe'}.`);
+        out.line(formatAgentInstallDryRun(result, agentRow.title, subcommand));
         if (result.logPath) out.line(`  ${kv('Install log:', result.logPath)}`);
         console.log(out.render());
         return;
@@ -532,7 +553,7 @@ export async function handleAgentsCommand(args: string[], options: Readonly<{ si
                     : { ok: false, kind, error: { code: 'install_failed', agents: results } });
             }
             else for (const result of results) console.log(result.ok
-                ? `Dry run: would install ${result.agentId} via ${result.plan?.installMode ?? 'its catalog recipe'}.`
+                ? formatAgentInstallDryRun(result, result.agentId, 'install')
                 : result.errorMessage);
         } else {
             const receipts: AgentCliInstallOutcome[] = [];

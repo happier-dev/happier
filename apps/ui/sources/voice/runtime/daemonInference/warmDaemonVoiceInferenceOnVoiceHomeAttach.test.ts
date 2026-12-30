@@ -79,13 +79,14 @@ describe('warmDaemonVoiceInferenceOnVoiceHomeAttach', () => {
             } } };
             const warmModels = vi.fn(async (_packIds: readonly string[]) => {});
             await warmDaemonVoiceInferenceOnVoiceHomeAttach({ settings, warmModels });
-            expect(warmModels).toHaveBeenCalledWith(expect.arrayContaining(['stt-pack']), undefined);
-            expect(warmModels.mock.calls[0]?.[0]).toHaveLength(2);
+            expect(warmModels).toHaveBeenCalledWith(['stt-pack'], undefined);
+            expect(warmModels.mock.calls).toHaveLength(2);
+            expect(warmModels.mock.calls.every(([packIds]) => packIds.length === 1)).toBe(true);
             expect(probe).toHaveBeenCalledTimes(1);
             storage.getState().applySettingsLocal({ featureToggles: { 'voice.daemonInference': false } });
             await expect(warmDaemonVoiceInferenceOnVoiceHomeAttach({ settings, warmModels }))
                 .rejects.toMatchObject({ code: 'feature_disabled' });
-            expect(warmModels).toHaveBeenCalledTimes(1);
+            expect(warmModels).toHaveBeenCalledTimes(2);
         } finally { probe.mockRestore(); }
     });
 
@@ -172,8 +173,13 @@ describe('warmDaemonVoiceInferenceOnVoiceHomeAttach', () => {
         });
     });
 
-    it.each([false, true])('publishes returned warm models without another probe or stale read overwrite (pending=%s)', async (pendingRead) => {
-        const packId = 'sherpa-onnx-streaming-zipformer-en-20M-2023-02-17';
+    it.each([
+        { pendingRead: false, assetId: null, packId: 'sherpa-onnx-streaming-zipformer-en-2023-06-26' },
+        { pendingRead: true, assetId: 'sherpa-onnx-streaming-zipformer-en-20M-2023-02-17',
+            packId: 'sherpa-onnx-streaming-zipformer-en-20M-2023-02-17' },
+    ])('publishes returned warm models without another probe or stale read overwrite (pending=$pendingRead, asset=$assetId)', async ({
+        pendingRead, assetId, packId,
+    }) => {
         const cold = DaemonVoiceInferenceModelStatusSchema.parse({
             packId, kind: 'stt_sherpa', model: 'zipformer_transducer', version: null,
             executionSupport: ['daemon'], runtimeFamily: 'sherpa_zipformer_streaming',
@@ -197,7 +203,7 @@ describe('warmDaemonVoiceInferenceOnVoiceHomeAttach', () => {
         const { warmDaemonVoiceInferenceOnVoiceHomeAttach } = await import('./warmDaemonVoiceInferenceOnVoiceHomeAttach');
         await warmDaemonVoiceInferenceOnVoiceHomeAttach({ settings: { voice: {
             providerId: 'local_conversation', providers: { local_conversation: { schemaVersion: 1, config: {
-                stt: { provider: 'local_neural', localNeural: { execution: 'daemon', assetId: packId } },
+                stt: { provider: 'local_neural', localNeural: { execution: 'daemon', assetId } },
             } } },
         } }, sessionId: 'voice-home-session' });
         expect(observation.getSnapshot()).toMatchObject({ statuses: [warmed], errorCode: null, loading: false });

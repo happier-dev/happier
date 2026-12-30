@@ -121,7 +121,7 @@ export type ThemeProfileEditorViewProps = Readonly<{
     onChange: (value: string) => void;
     editorRef?: React.Ref<CodeEditorHandle>;
     onReady?: () => void;
-    onInsertSelector?: (surface: SurfaceId) => void;
+    onInsertSelector?: (surface: SurfaceId, selector?: string) => void;
     /** The compiled coverage of the draft's CSS (present once the CSS owner reports it). */
     /** The CSS owner's counts for the draft (`ThemeCssCoverage`): rules in all, rules phones apply, web-only rules. */
     coverage?: Readonly<{ total: number; native: number; webOnly: number }>;

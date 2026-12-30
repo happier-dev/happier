@@ -17,7 +17,7 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
 }).module);
 
 const { Modal, ModalProvider } = await import('@/modal');
-const { useArtifactOperations } = await import('./useArtifactOperations');
+const { canRemoveArtifact, readArtifactOperationCapabilities, useArtifactOperations } = await import('./useArtifactOperations');
 const { useArtifactAudience } = await import('./useArtifactAudience');
 const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
 const { getStorage } = await import('@/sync/domains/state/storage');
@@ -36,12 +36,12 @@ afterEach(async () => {
 });
 
 async function setup() {
-    const artifact: Extract<DecryptedArtifact, { isDecrypted: true }> = {
+    const artifact = {
         id: 'same-artifact', title: 'Source Home document', isDecrypted: true,
         header: { title: 'Source Home document' }, body: 'Source Home body',
         headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
         ownerAccountId: 'source-owner', access: 'owner', storageMode: 'plain', publicAudience: 'none',
-    };
+    } satisfies Extract<DecryptedArtifact, { isDecrypted: true }>;
     const source = createArtifactStoreBoundary({ ownerAccountId: () => 'source-owner', encryptionMode: 'plain' });
     source.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'source-owner'));
     const focused = createArtifactStoreBoundary({ ownerAccountId: () => 'focused-owner', encryptionMode: 'plain' });
@@ -74,6 +74,20 @@ async function renderOperations(artifact: DecryptedArtifact, onDeleted?: (id: st
 }
 
 describe('Artifact operations on a Home other than the focused Home', () => {
+    it('leaves sharing available to Account Doc admins and only offers deletion to admitted owners', async () => {
+        const { artifact } = await setup();
+        const admin = { ...artifact, access: 'admin' as const };
+        expect(readArtifactOperationCapabilities(admin)).toMatchObject({ canManage: false, canShare: true });
+        expect(canRemoveArtifact(admin)).toBe(false);
+        expect(canRemoveArtifact(artifact)).toBe(true);
+
+        const teamDoc = { ...admin, owner: { kind: 'team' as const, teamId: 'team-a' }, canManageGrants: true };
+        expect(readArtifactOperationCapabilities({ ...teamDoc, canDelete: false })).toMatchObject({
+            canManage: false, canShare: true,
+        });
+        expect(canRemoveArtifact({ ...teamDoc, canDelete: true })).toBe(true);
+    });
+
     it('opens Share against the Artifact Home and its Account', async () => {
         const { home, artifact } = await setup();
         const screen = await renderScreen(<ModalProvider />);
@@ -82,9 +96,8 @@ describe('Artifact operations on a Home other than the focused Home', () => {
         await vi.waitFor(() => expect(home.requests.some(request => request.path.endsWith('/grants'))).toBe(true));
         expect(home.requests.filter(request => request.path.endsWith('/grants')).map(request => [request.home, request.accountId]))
             .toEqual([['source', 'source-owner']]);
-        // The link opens this document for a recipient who is on another Home.
         expect(vi.mocked(Modal.show).mock.calls.at(-1)?.[0].props)
-            .toMatchObject({ linkPath: `/artifacts/${artifact.id}?serverId=srv_artifact_source` });
+            .toMatchObject({ linkPath: `/artifacts/${artifact.id}`, scope: { accountId: 'source-owner' } });
         await screen.unmount();
     });
 
@@ -114,6 +127,23 @@ describe('Artifact operations on a Home other than the focused Home', () => {
             currentArtifact: { id: artifact.id, bodyVersion: 1, title: 'Source Home document' },
         });
         await screen.unmount();
+    });
+
+    it.each([
+        { name: 'direct link', publicAudience: 'retained' as const, warns: true },
+        { name: 'stored Design preview link', publicAudience: 'none' as const, warns: true, hasOpenDesignPreviewLink: true as const },
+        { name: 'no known link', publicAudience: 'none' as const, warns: false },
+    ])('uses the existing $name fact in the delete question', async ({ publicAudience, warns, ...facts }) => {
+        const { home, artifact, source } = await setup();
+        const hook = await renderOperations({ ...artifact, publicAudience, ...facts });
+        const before = home.requests.length;
+        vi.mocked(Modal.confirm).mockClear();
+        vi.mocked(Modal.confirm).mockResolvedValueOnce(false);
+        await act(async () => { await hook.getCurrent().remove(); });
+        expect(vi.mocked(Modal.confirm).mock.calls.map(call => call[1])).toEqual([warns
+            ? 'approvals.irreversibleNote\n\napprovals.deletePublicLinkConsequence' : 'approvals.irreversibleNote']);
+        expect(home.requests.slice(before)).toEqual([]);
+        expect(source.read(artifact.id)).not.toBeNull();
     });
 
     it('resolves a header-only delete and removes only the Artifact on its Home', async () => {

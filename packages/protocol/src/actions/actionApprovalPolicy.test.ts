@@ -37,6 +37,138 @@ import {
 
 const EMPTY_SETTINGS: ActionsSettingsV1 = { v: 1, actions: {} as any };
 
+describe('confirmation after a person’s own app press', () => {
+  const ui = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+
+  it.each([
+    ['updates.check', false],
+    ['notifications.push.tokens.list', false],
+    ['remote_hosts.save', false],
+    ['session.pending.dismiss', false],
+    ['deployments.deploy', false],
+    ['machines.reboot', true],
+    ['projects.prepare', true],
+    ['deployments.environments.delete', true],
+    ['session.public_link.create', false],
+  ] satisfies ReadonlyArray<readonly [ActionId, boolean]>)('routes %s with confirmation=%s', (actionId, asks) => {
+    const decision = resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId), context: ui, settings: EMPTY_SETTINGS });
+    expect(decision.required).toBe(false);
+    expect(decision.uiConfirmationRequired === true).toBe(asks);
+  });
+
+  // A new Action that declares a question is missing here until somebody decides: this list, or the one of those that ask.
+  it('runs exactly these Actions at once although they declare a question', () => {
+    const runsAtOnce = ACTION_IDS.filter(actionId => {
+      const spec = getActionSpec(actionId);
+      return spec.surfaces.ui === true && spec.approvalPolicy?.uiConfirmation === 'policy' && spec.irreversible !== true
+        && !resolveActionApprovalRouting({ actionId, spec, context: ui, settings: EMPTY_SETTINGS }).uiConfirmationRequired;
+    });
+    expect([...runsAtOnce].sort()).toEqual([
+    'automation.run.move', 'automation.run.reply_handoff.retry', 'automation.run.result.redeliver', 'automation.run.undo_skip',
+    // Like a deploy, each can be taken back, and its screen names what visitors get before the press.
+    'deployment.version.keep', 'deployment.version.pause', 'deployment.version.save', 'deployment.version.setAudience',
+    'deployment.version.start', 'deployment.version.stop', 'deployment.version.turnOff', 'deployments.deploy',
+    'machines.agents.install', 'machines.cli.update', 'machines.cli.updateRemote', 'machines.managed.bootstrap.retry',
+    'notifications.desktop.permission.read', 'notifications.desktop.permission.request',
+    'notifications.push.permission.read', 'notifications.push.permission.request', 'notifications.push.register',
+    'notifications.push.test', 'notifications.push.tokens.list', 'notifications.sounds.preview',
+    'notifications.webhooks.add', 'notifications.webhooks.list', 'notifications.webhooks.signingSecret.set',
+    'notifications.webhooks.test', 'notifications.webhooks.update', 'plugin.webhook.delivery.movePending',
+    'plugin.webhook.delivery.replay', 'providers.connections.enable_detected', 'providers.connections.secrets.bind',
+    'remote_hosts.add', 'remote_hosts.cli.install_or_update', 'remote_hosts.connect', 'remote_hosts.credential.change',
+    'remote_hosts.daemon.install_or_update', 'remote_hosts.daemon.restart', 'remote_hosts.daemon.start',
+    'remote_hosts.duplicate', 'remote_hosts.edit', 'remote_hosts.relay.install_or_update', 'remote_hosts.relay.start',
+    'remote_hosts.relay.test', 'remote_hosts.relay.use', 'remote_hosts.save', 'remote_hosts.setup_as_machine',
+    'session.pending.dismiss', 'session.pending.markHandled', 'store.listing.appeal', 'store.listing.report',
+    'updates.batch.start', 'updates.batch.stop', 'updates.check', 'updates.get',
+    ]);
+  });
+
+  it('still asks for a saved app preference, and retains Agent, plugin-page and Workflow routing', () => {
+    const actionId = 'deployments.deploy';
+    const spec = getActionSpec(actionId);
+    const settings = normalizeActionsSettingsV1({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } } });
+    expect(resolveActionApprovalRouting({ actionId, spec, settings, context: ui }))
+      .toMatchObject({ required: false, uiConfirmationRequired: true });
+    expect(resolveActionApprovalRouting({ actionId, spec, settings: EMPTY_SETTINGS,
+      context: { ...ui, contentFromAnotherPerson: true } })).toMatchObject({ required: false, uiConfirmationRequired: true });
+    const contexts = [
+      { surface: 'agent', authority: 'account_automation' },
+      { surface: 'plugin', authority: 'account_automation', mountedHostedUiEffect: true,
+        actionCaller: { kind: 'plugin', pluginId: 'example.page' } },
+      { surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'workflowRun', runId: 'run',
+        authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } },
+    ] as const;
+    for (const context of contexts) {
+      expect(resolveActionApprovalRouting({ actionId, spec, settings: EMPTY_SETTINGS, context })).toMatchObject({ required: true });
+    }
+  });
+});
+
+it('asks an Agent once when Run QA requests a saved sign-in', () => {
+  const actionId = 'review.start';
+  const reviewer = { kind: 'session', session: { sessionId: 'tester', serverId: 'home' } };
+  const tryIt = { app: { url: 'https://ledger.example.test/' }, targets: [{ targetId: 'ledger', kind: 'browser' }] };
+  const input = {
+    sessionId: 'session',
+    steps: [{ kind: 'try', instructions: 'Open Ledger', reviewers: [reviewer], tryIt: { ...tryIt, signIn: { profileId: 'saved' } } }],
+  };
+  const agent = { surface: 'agent', authority: 'account_automation' } as const;
+  const person = { surface: 'ui', authority: 'present_user' } as const;
+  const ownStep = { ...agent, actionCaller: {
+    kind: 'workflowRun', runId: 'run', stepSavedByOwner: true, authenticatedStarterPolicySurface: 'ui',
+    authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+  } } as const;
+  const route = (operand: unknown, context: typeof agent | typeof person | typeof ownStep) =>
+    resolveActionApprovalRouting({ actionId, input: operand, spec: getActionSpec(actionId), settings: EMPTY_SETTINGS, context }).required;
+  expect(route(input, agent)).toBe(true);
+  expect(route({ ...input, steps: [{ ...input.steps[0], tryIt }] }, agent)).toBe(false);
+  expect(route(input, person)).toBe(false);
+  expect(route(input, ownStep)).toBe(false);
+  expect(resolveActionApprovalRouting({
+    actionId, input, spec: getActionSpec(actionId), settings: EMPTY_SETTINGS, context: agent, approvalReplay: true, reviewAdmitted: true,
+  }).required).toBe(false);
+});
+
+it('answers the default Browser Ask only for the admitted Try it view and keeps a saved Ask', () => {
+  const actionId = 'browser.view.open';
+  const address = { browserSessionId: 'tester', viewId: 'attempt' };
+  const input = { ...address, kind: 'openView', commandId: 'open', platform: 'web', engineOverride: 'managed',
+    target: { kind: 'externalUrl', targetId: 'ledger', url: 'https://ledger.example.test/' } };
+  const reviewVerification = {
+    reviewId: 'review', verify: true, tryIt: { browserSessionId: address.browserSessionId, viewIds: [address.viewId],
+      origin: 'https://ledger.example.test' },
+  };
+  const context = { surface: 'agent', authority: 'account_automation' } as const;
+  const route = (operand: unknown, admitted: boolean, settings = EMPTY_SETTINGS) => resolveActionApprovalRouting({
+    actionId, input: operand, spec: getActionSpec(actionId), settings,
+    context: admitted ? { ...context, causalPermissionAuthority: {
+      kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only', reviewVerification,
+    } } : context,
+  }).required;
+  expect(route(input, false)).toBe(true);
+  expect(route(input, true)).toBe(false);
+  expect(route({ ...input, viewId: 'foreign' }, true)).toBe(true);
+  expect(route(input, true, normalizeActionsSettingsV1({ v: 1, actions: {
+    [actionId]: { approvalRequiredSurfaces: ['agent'] },
+  } }))).toBe(true);
+});
+
+it('runs Task Edit asks and assignments directly and still asks before clearing a hold', () => {
+  const actionId = 'tasks.internal.edit';
+  const route = (input: unknown) => resolveActionApprovalRouting({
+    actionId, input, spec: getActionSpec(actionId), settings: EMPTY_SETTINGS,
+    context: { surface: 'agent', authority: 'account_automation', agentAuthoredContent: true },
+  }).required;
+  expect(route({ taskId: 'task', fields: { title: 'Edited' } })).toBe(false);
+  expect(route({ taskId: 'task', ask: { ask: 'peer' } })).toBe(false);
+  expect(route({ taskId: 'task', fields: { owner: 'peer' } })).toBe(false);
+  expect(route({ taskId: 'task', fields: { assignee: { kind: 'person', accountId: 'peer' } } })).toBe(false);
+  expect(route({ taskId: 'task', ask: 'take' })).toBe(false);
+  expect(route({ taskId: 'task', ask: 'not_now' })).toBe(false);
+  expect(route({ taskId: 'task', fields: { hold: null } })).toBe(true);
+});
+
 it('asks an Agent for a Team access change or an explicit Ask, and allows an ordinary budget update', () => {
   const actionId = TEAM_POLICY_SET_ACTION_ID_V1;
   const budget = { v: 1, teamId: 'team', usageBudgets: [{ subject: { kind: 'team' }, monthlyUsd: 40 }] };
@@ -242,11 +374,13 @@ describe('mounted Design Discussion approval', () => {
         [id]: { approvalRequiredSurfaces: ['plugin'] } } }) }), id).toBe(true);
     }
     const replies = (value: object) => route({ actionId: 'discussion.reply', spec: getActionSpec('discussion.reply'), input: value });
-    // A message to a Session starts work, and a reply elsewhere is not a Design comment.
+    // A comment on a whole design system names no layer.
+    expect(replies({ ...reply, content: { v: 1, parts: [{ t: 'text', text: 'Reads well' }] } })).toBe(false);
+    // A message to a Session starts work.
     expect(replies({ ...reply, mentionedSessionIds: ['reviewer'] })).toBe(true);
     expect(replies({ ...reply, content: { ...authored, content: { ...authored.content, parts: [...authored.content.parts,
       { t: 'mention', participant: { kind: 'session', sessionId: 'reviewer' } }] } } })).toBe(true);
-    expect(replies({ ...reply, content: { v: 1, parts: [{ t: 'text', text: 'Elsewhere' }] } })).toBe(true);
+    expect(replies({ ...reply, content: { v: 1, parts: [{ t: 'mention', participant: { kind: 'session', sessionId: 'reviewer' } }] } })).toBe(true);
   });
 
   it('lets the mounted owner list links, reply and hide without prompting again', () => {
@@ -388,7 +522,6 @@ it('reviews only explicit private Search Console enrollment as a Workflow update
   const scope = { automationId: 'automation-test', triggerId: 'trigger-test', expectedRevision: 7 };
   const enrollment = spec.inputSchema.parse({ ...scope, patch: { cloudGrowth: {
     jobKind: 'gsc_sync', siteId: 'site-test', gscProperty: 'sc-domain:example.test', connectedAccountId: 'profile-test',
-    secret: { issuer: 'private_broker', resourceId: 'broker:test-gsc', revision: 1 },
   } } });
   const ordinary = spec.inputSchema.parse({ ...scope, patch: { enabled: false } });
   const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
@@ -838,13 +971,13 @@ describe('isApprovalRequiredByActionsSettings', () => {
       context: { surface: 'agent', authority: 'account_automation' } }).required).toBe(true);
   });
 
-  it('reviews receiver-prepared rollouts by default and retains one completed review or an explicit waiver', () => {
+  it('honors receiver-prepared rollout reviews, completed reviews and explicit waivers', () => {
     const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
     for (const actionId of ['deployments.deploy', 'deployments.promote', 'deployments.rollback'] as const) {
       const spec = getActionSpec(actionId);
       expect(spec.requiredAuthority).toBe('account_automation');
       expect(resolveActionApprovalRouting({ actionId, spec, context, settings: EMPTY_SETTINGS }).required).toBe(false);
-      expectOwnUiReview(resolveActionApprovalRouting({ actionId, spec, context, settings: EMPTY_SETTINGS }), true);
+      expectOwnUiReview(resolveActionApprovalRouting({ actionId, spec, context, settings: EMPTY_SETTINGS }), actionId !== 'deployments.deploy');
       expectOwnUiReview(resolveActionApprovalRouting({ actionId, spec, context,
         settings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: ['ui'] } }) }), false);
       expectOwnUiReview(resolveActionApprovalRouting({ actionId, spec, context, settings: EMPTY_SETTINGS,
@@ -1773,15 +1906,15 @@ describe('isApprovalRequiredByActionsSettings', () => {
     }
   });
 
-  it('requires interactive review to retry a managed-machine install while retaining the agent floor', () => {
+  it('retries a managed-machine install from the app press while retaining the agent floor', () => {
     const actionId = 'machines.managed.bootstrap.retry';
     const spec = getActionSpec(actionId);
-    expect(resolveActionApprovalRouting({
+    expectOwnUiReview(resolveActionApprovalRouting({
       actionId,
       spec,
       settings: EMPTY_SETTINGS,
       context: { surface: 'ui', authority: 'present_user' },
-    })).toMatchObject({ required: false, uiConfirmationRequired: true });
+    }), false);
     expect(resolveActionApprovalRouting({
       actionId,
       spec,
@@ -3194,7 +3327,7 @@ describe('isApprovalRequiredByActionsSettings', () => {
         spec,
         settings: EMPTY_SETTINGS,
         context,
-      }), true);
+      }), actionId === 'plugin.webhook.delivery.discard');
       const settings = normalizeActionsSettingsV1({
         v: 1,
         approvalWaivedSurfaces: { [actionId]: ['ui'] },
@@ -5835,6 +5968,7 @@ describe('agent approval floor is derived from the danger SSOT (CON-1..3/6)', ()
     'browser.automation.semanticSnapshot',
     'browser.automation.queryElements',
     'browser.automation.waitFor',
+    'browser.automation.check',
     'browser.automation.timeline.get',
     'browser.view.focus',
     'browser.target.set',

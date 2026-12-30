@@ -1,9 +1,9 @@
 import { createServer, type Server } from 'node:http';
 import { createServer as createPortReservationServer } from 'node:net';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -405,6 +405,133 @@ describe('RelayHostEngine (local health)', () => {
     });
   });
 
+  it.each(['linux', 'darwin', 'win32'] as const)('uses current server.env on restart and stopped start of a generic Home on %s', async (platform) => {
+    await withTemporaryHome(async (homeDir) => {
+      const port = await reserveUnusedPort();
+      const defaults = resolveRelayRuntimeDefaults({ platform, mode: 'user', channel: 'stable', homeDir });
+      const configPath = join(defaults.configDir, 'server.env');
+      const statePath = join(defaults.installRoot, 'self-host-state.json');
+      const persistedState = { channel: 'stable', mode: 'user', version: '0.2.0', updatedAt: '2026-01-01T00:00:00Z' };
+      const settings: Record<string, string> = { PORT: String(port), HAPPIER_SERVER_HOST: '127.0.0.1' };
+      if (platform === 'linux') settings.DATABASE_URL = 'postgresql://example:p%23$word@db.invalid/db?schema=test&application_name=a=b';
+      const settingsText = Object.entries(settings).map(([key, value]) => `${key}=${value}\n`).join('');
+      const writeSettings = (value: string) => writeFile(configPath,
+        `${settingsText}EDITED_SETTING=${value}\n`, { mode: 0o600 });
+
+      Object.defineProperty(process, 'platform', { value: platform });
+      if (platform === 'darwin') vi.spyOn(process, 'getuid').mockReturnValue(501);
+      vi.doMock('node:os', async () => ({ ...await vi.importActual<typeof import('node:os')>('node:os'), homedir: () => homeDir }));
+      vi.doMock('../process/index.js', async () => ({
+        ...await vi.importActual<typeof import('../process/index.js')>('../process/index.js'),
+        commandExistsOnPath: () => true,
+      }));
+      if (platform === 'win32') {
+        // Use the real renderer and file writes on the Linux worker, with Windows ACLs at the OS boundary.
+        vi.doMock('../fs/windowsProtectedAcl.js', async (importOriginal) => ({
+          ...await importOriginal<typeof import('../fs/windowsProtectedAcl.js')>(),
+          createWindowsProtectedAclBoundary: () => ({ applyAndVerify: async () => {}, verify: async () => {} }),
+        }));
+      }
+      const launched: string[] = [];
+      let active = true;
+      let launchEnvPath: string;
+      vi.doMock('node:child_process', async () => ({
+        ...await vi.importActual<typeof import('node:child_process')>('node:child_process'),
+        spawnSync: (cmd: string, args: readonly string[] = []) => {
+          const success = { status: 0, stdout: '', stderr: '' };
+          if (cmd === 'launchctl' && (args[0] === 'list' || args[0] === 'print')) {
+            return active ? { ...success, stdout: 'state = running' } : { ...success, status: 113, stderr: 'Could not find specified service' };
+          }
+          if (cmd === 'systemctl' && args.includes('show')) {
+            return { ...success, stdout: `LoadState=loaded\nActiveState=${active ? 'active' : 'inactive'}\nUnitFileState=enabled\n` };
+          }
+          if (cmd === 'schtasks' && args[0] === '/Query') {
+            return { ...success, stdout: `Status: ${active ? 'Running' : 'Ready'}\nScheduled Task State: Enabled\n` };
+          }
+          if ((cmd === 'systemctl' && args.includes('stop'))
+            || (cmd === 'launchctl' && args[0] === 'bootout')
+            || (cmd === 'schtasks' && args[0] === '/End')
+            || (cmd === 'powershell.exe' && args.some((arg) => arg.includes('Stop-ScheduledTask')))) {
+            active = false;
+          }
+          if ((cmd === 'systemctl' && (args.includes('restart') || (!active && args.includes('start'))))
+            || (cmd === 'launchctl' && args[0] === 'kickstart')
+            || (cmd === 'schtasks' && !active && args[0] === '/Run')) {
+            active = true;
+            launched.push(readFileSync(launchEnvPath, 'utf8'));
+          }
+          return success;
+        },
+      }));
+
+      const { buildServiceDefinition, resolveServiceBackend } = await import('../service/index.js');
+      const definitionFor = (env: Record<string, string>) => buildServiceDefinition({
+        backend: resolveServiceBackend({ platform, mode: 'user' }),
+        homeDir,
+        spec: {
+          label: defaults.serviceName,
+          description: `Happier Relay Runtime (${defaults.serviceName})`,
+          programArgs: [join(defaults.installRoot, 'bin', platform === 'win32' ? 'happier-server.exe' : 'happier-server')],
+          workingDirectory: defaults.installRoot,
+          env,
+          protectEnv: true,
+          stdoutPath: join(defaults.logDir, 'server.out.log'),
+          stderrPath: join(defaults.logDir, 'server.err.log'),
+        },
+      });
+      const installed = definitionFor({ ...settings, REMOVED_SETTING: 'old', HAPPIER_SERVER_STARTUP_RECEIPT_NONCE: 'old-receipt' });
+      launchEnvPath = installed.environmentFile?.path ?? installed.path;
+      const rendered = (value: string) => {
+        const definition = definitionFor({
+          ...settings,
+          EDITED_SETTING: value,
+          HAPPIER_UPDATER_FORWARD_RECOVERY_CAPABILITY: 'personal-home-update-record-v1',
+        });
+        return definition.environmentFile?.contents ?? definition.contents;
+      };
+      await mkdir(dirname(installed.path), { recursive: true });
+      await writeFile(installed.path, installed.contents, { mode: installed.mode });
+      if (installed.environmentFile) await writeFile(launchEnvPath, installed.environmentFile.contents, { mode: 0o600 });
+      await mkdir(defaults.configDir, { recursive: true });
+      await mkdir(defaults.logDir, { recursive: true });
+      await mkdir(defaults.installRoot, { recursive: true });
+      await writeFile(statePath, JSON.stringify({ ...persistedState, purpose: { kind: 'generic' } }));
+
+      const health = await startRelayHealthServer({ port, healthPath: defaults.healthPath });
+      try {
+        const { createRelayHostEngine } = await import('./relayHostEngine.js');
+        const engine = createRelayHostEngine({
+          resolveRemoteReleaseTarget: async () => ({ os: 'linux', arch: 'x64' }),
+          runRemoteText: async () => ({ status: 0, stdout: '', stderr: '' }),
+          copyLocalDirectoryToRemote: async () => {},
+          installRemoteComponent: async () => ({ binaryPath: '', versionId: '' }),
+        });
+        const request = { target: { kind: 'local' }, channel: 'stable', mode: 'user' } as const;
+        await writeSettings(String.raw` "new # $ % a\b=c"`);
+        await engine.control({ ...request, action: 'restart' });
+        expect(launched.at(-1)).toBe(rendered(String.raw` "new # $ % a\b=c"`));
+
+        await writeSettings('next-start');
+        await engine.control({ ...request, action: 'start' });
+        expect(launched).toHaveLength(1);
+        await engine.control({ ...request, action: 'stop' });
+        await engine.control({ ...request, action: 'start' });
+        expect(launched.at(-1)).toBe(rendered('next-start'));
+
+        await writeFile(statePath, JSON.stringify(persistedState));
+        await writeSettings('legacy-edit');
+        await engine.control({ ...request, action: 'restart' });
+        expect(launched.at(-1)).toBe(rendered('legacy-edit'));
+      } finally {
+        vi.doUnmock('node:child_process');
+        vi.doUnmock('node:os');
+        vi.doUnmock('../fs/windowsProtectedAcl.js');
+        vi.doUnmock('../process/index.js');
+        await new Promise<void>((resolve) => health.close(() => resolve()));
+      }
+    });
+  });
+
   it('waits for local restart to become healthy before returning', async () => {
     await withTemporaryHome(async (homeDir) => {
       const port = await reserveUnusedPort();
@@ -469,7 +596,7 @@ describe('RelayHostEngine (local health)', () => {
     });
   });
 
-  it('auto-selects a non-colliding URL when another relay lane already uses the default local base URL', async () => {
+  it('installs beside an active relay lane without requesting its health', async () => {
     await withTemporaryHome(async (homeDir) => {
       const stableDefaults = resolveRelayRuntimeDefaults({
         platform: 'linux',
@@ -484,9 +611,10 @@ describe('RelayHostEngine (local health)', () => {
         homeDir,
       });
 
+      const stablePort = await reserveUnusedPort();
       await mkdir(stableDefaults.configDir, { recursive: true });
       await mkdir(stableDefaults.installRoot, { recursive: true });
-      await writeFile(join(stableDefaults.configDir, 'server.env'), 'PORT=3005\nHAPPIER_SERVER_HOST=127.0.0.1\n', 'utf8');
+      await writeFile(join(stableDefaults.configDir, 'server.env'), `PORT=${stablePort}\nHAPPIER_SERVER_HOST=127.0.0.1\n`, 'utf8');
       await writeFile(join(stableDefaults.installRoot, 'self-host-state.json'), JSON.stringify({ version: '0.1.2' }), 'utf8');
 
       await mkdir(previewDefaults.installRoot, { recursive: true });
@@ -502,6 +630,19 @@ describe('RelayHostEngine (local health)', () => {
         };
       });
 
+      vi.doMock('node:child_process', async () => {
+        const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+        return {
+          ...actual,
+          spawnSync: (cmd: string, args?: readonly string[]) => {
+            if (cmd === 'systemctl' && args?.includes('show') && args.includes(`${stableDefaults.serviceName}.service`)) {
+              return { status: 0, stdout: 'ActiveState=active\nSubState=running\nUnitFileState=enabled\nLoadState=loaded\n', stderr: '' };
+            }
+            return { status: 0, stdout: 'LoadState=not-found\n', stderr: '' };
+          },
+        };
+      });
+
       const { createRelayHostEngine } = await import('./relayHostEngine.js');
       const engine = createRelayHostEngine({
         localInstallPolicy: {
@@ -514,14 +655,22 @@ describe('RelayHostEngine (local health)', () => {
         installRemoteComponent: async () => ({ binaryPath: '$HOME/.happier/happier-server/current/happier-server', versionId: 'publicdev-1' }),
       });
 
-      const result = await engine.installOrUpdate({
-        target: { kind: 'local' },
-        channel: 'preview',
-        mode: 'user',
-        selfHostRelayBinaryOverride: previewBinaryPath,
-      });
+      const server = await startRelayHealthServer({ port: stablePort, healthPath: stableDefaults.healthPath });
+      const healthRequest = vi.fn();
+      server.on('request', healthRequest);
+      try {
+        const result = await engine.installOrUpdate({
+          target: { kind: 'local' },
+          channel: 'preview',
+          mode: 'user',
+          selfHostRelayBinaryOverride: previewBinaryPath,
+        });
 
-      expect(result.relayUrl).not.toBe('http://127.0.0.1:3005');
+        expect(result.relayUrl).not.toBe(`http://127.0.0.1:${stablePort}`);
+        expect(healthRequest).not.toHaveBeenCalled();
+      } finally {
+        await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+      }
     });
   });
 

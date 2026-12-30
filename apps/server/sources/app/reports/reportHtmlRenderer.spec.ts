@@ -134,6 +134,22 @@ describe('renderReportSnapshotHtml', () => {
         const rendered = renderReportSnapshotBody({ snapshot: frozen, chartCid: 'test.png' });
         return { markup: rendered.markup, svg: rendered.chartSvg ?? '' };
     };
+
+    it('keeps counted group names, counts, examples and states in the static report', async () => {
+        const { markup } = await renderDocument({
+            kind: 'countedGroups', label: 'Questions', rows: [],
+            data: { kind: 'value', value: [
+                { topic: 'Billing', n: 32, sample: 'Refund?', status: 'known' },
+                { topic: 'Shipping', n: 8, sample: 'Friday delivery?', status: 'needsYou' },
+            ] },
+            name: { path: ['topic'], type: 'string' }, count: { path: ['n'], type: 'number' },
+            example: { path: ['sample'], type: 'string' }, state: { path: ['status'], type: 'string' },
+        });
+        expect(markup).toContain('Questions (40)');
+        expect(markup).toContain('Billing: 32 · I know this · Refund?');
+        expect(markup).toContain('Shipping: 8 · I need you here · Friday delivery?');
+    });
+
     const teams = (style: 'bar' | 'area') => ({
         kind: 'chart', label: 'Weekly sales', style,
         data: { kind: 'value', value: [

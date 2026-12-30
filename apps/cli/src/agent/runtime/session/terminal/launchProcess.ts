@@ -28,11 +28,12 @@ import { finalizeSessionChildEnvironment } from '@/session/runtime/control/final
 import { buildScopedProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
 import { withHostProcessOwnerEnvironment } from '@/processes/ownerTag';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
-import { spawnSessionProcess, type SessionHolderChild } from '@/subprocess/supervision/sessionHolder';
+import { spawnPlacedSessionProcess, type SessionHolderChild } from '@/subprocess/supervision/sessionHolder';
+import { startLentTerminalProgram, type LentTerminalProgram } from '@/terminal/lent/programs';
 import { assertTerminalPreambleTransport } from '@/integrations/terminal/host/errors';
 import { createProcessStdinWriter } from '@/plugins/runtime/exec/processSupervisor';
 
-type TerminalChild = ChildProcess | SessionHolderChild;
+type TerminalChild = ChildProcess | SessionHolderChild | LentTerminalProgram;
 
 type SpawnLike = (
     command: string,
@@ -56,19 +57,6 @@ function assertAbsoluteExecutable(executable: HostTerminalProcessExecutable): vo
     if (!isAbsolute(executable.path)) {
         throw new Error('Terminal runtime process launch requires an absolute executable path');
     }
-}
-
-function bufferChildStderr(child: TerminalChild): () => string {
-    const chunks: string[] = [];
-    const stderr = child.stderr;
-    if (!stderr) {
-        return () => '';
-    }
-    stderr.setEncoding('utf8');
-    stderr.on('data', (chunk) => {
-        chunks.push(String(chunk));
-    });
-    return () => chunks.join('');
 }
 
 function createAbortError(): Error {
@@ -156,7 +144,7 @@ export function createTerminalRuntimeProcessService(deps?: Readonly<{
             try {
                 assertNotAborted(signal);
                 assertTerminalPreambleTransport(launch.stdinPreamble, request.stdio !== 'inherit');
-                child = spawnSessionProcess(launch.command, [...launch.args], {
+                const options = {
                     ...(launch.requiredFiles ? { requiredFiles: launch.requiredFiles } : {}),
                     targetLaunchSignal: signal,
                     cwd: launch.launcherCwd ?? launch.cwd,
@@ -164,7 +152,10 @@ export function createTerminalRuntimeProcessService(deps?: Readonly<{
                     stdio: request.stdio ?? 'pipe',
                     windowsHide: request.windowsHide,
                     windowsVerbatimArguments: launch.windowsVerbatimArguments ?? request.windowsVerbatimArguments,
-                }, spawn);
+                };
+                child = spawnPlacedSessionProcess(launch.command, launch.args, options)
+                    ?? await startLentTerminalProgram(launch.command, launch.args, options)
+                    ?? spawn(launch.command, [...launch.args], options);
             } catch (error) { await launch.release(); throw error; }
             const stopProcess = createProcessTreeStopper(async options => {
                 await terminateProcessTree(child, options);
@@ -181,10 +172,9 @@ export function createTerminalRuntimeProcessService(deps?: Readonly<{
             signal.addEventListener('abort', abortListener, { once: true });
 
             let managed: ManagedChildProcess;
-            let readBufferedStderr: () => string;
             try {
                 managed = createManagedChildProcess(child);
-                readBufferedStderr = bufferChildStderr(child);
+                if (request.stdio !== 'inherit') child.stderr?.resume();
                 if (launch.stdinPreamble?.byteLength) await createProcessStdinWriter(child.stdin!)(launch.stdinPreamble);
                 assertNotAborted(signal);
             } catch (error) {
@@ -207,7 +197,6 @@ export function createTerminalRuntimeProcessService(deps?: Readonly<{
                 pid: managed.pid,
                 waitForTermination: () => termination,
                 stop,
-                readBufferedStderr,
             });
         },
     });

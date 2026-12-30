@@ -47,7 +47,8 @@ import {
 export type WorkspaceSyncHandoffAction = HandoffWorkspaceActionV1;
 
 export type WorkspaceSyncPrivateExecution = Readonly<{
-  credentials: StoredCredentials;
+  /** Absent for the finite signed Project copy on a restricted receiver. */
+  credentials?: StoredCredentials;
   accountRowsCustody: ProjectAccountSessionCustody;
   executionIdentity?: HostRequesterExecutionIdentity;
   nativeSync?: PrivateProjectNativeSync;

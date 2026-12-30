@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { HappierPressable, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import {
   HubComposerSuggestionList,
@@ -9,12 +9,20 @@ import {
 } from '@/components/hub/composer/suggestions/HubComposerSuggestions';
 import { ComposerBannerCollapseProvider } from '@/components/sessions/composerBanners/ComposerBannerCollapseProvider';
 import { NewSessionScreenEntry } from '@/components/sessions/new/NewSessionScreenEntry';
+import { useNewSessionDraftDockPresentation } from '@/components/sessions/new/hooks/useNewSessionDraftPresentation';
 import { NewSessionEmbeddedHostProvider } from '@/components/sessions/new/navigation/newSessionHost';
 import { focusNewSessionComposerWhenPresented } from '@/components/sessions/new/navigation/newSessionComposerFocus';
 import { useNewSessionEmbeddedHostState } from '@/components/sessions/new/navigation/useNewSessionEmbeddedHostState';
 import { useNewSessionShellHost } from '@/components/sessions/new/navigation/newSessionEntry';
 import { openSessionAuthoringAction } from '@/sync/ops/actions/sessionAuthoringActions';
-import { resolveAgentInputBandStyle } from '@/components/sessions/agentInput/components/agentInputChromeStyles';
+import {
+  resolveAgentInputBandStyle,
+  resolveAgentInputPanelEdgeStyle,
+  resolveAgentInputPanelInnerShadowStyle,
+  resolveAgentInputPanelMaterial,
+  resolveAgentInputPanelShadowStyle,
+} from '@/components/sessions/agentInput/components/agentInputChromeStyles';
+import { isGlassComposerSurface } from '@/components/sessions/agentInput/composerSurfaceStyle';
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -32,11 +40,15 @@ import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/
 import { useMachineStorageSummary } from '@/sync/domains/machines/storage/useMachineStorageSummary';
 import { useMachineProcesses } from '@/sync/domains/machines/processes/useMachineProcesses';
 import { selectMachineProcessesLeftBehind } from '@/sync/domains/machines/processes/selectMachineProcessesLeftBehind';
+import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { useSetting } from '@/sync/store/settingsReadHooks';
 import { captureActiveServerAccountScopeLifetime, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import { Modal } from '@/modal';
 import { describeMachinePresenceSummary, type MachineRuntimePresence } from '@/utils/sessions/machinePresenceLine';
 import { isMachineGuardOn } from '@/sync/domains/machines/guard/useMachineGuardView';
 import { t } from '@/text';
+import { useDefaultRoleEngineEntry, useRoleEngineCatalog } from '@/components/roles/catalog/useRoleEnginePresentation';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 
 import { deriveMachineResourceSuggestions, type MachineResourceSuggestionSubject } from './machineResourceSuggestions';
@@ -85,14 +97,15 @@ export const MachineResourcesAskBlock = React.memo(
     }, [props.serverId]);
 
     const compact = props.presentation === 'compact';
+    const phone = useDeviceType() === 'phone';
     return (
       <ItemGroup
         surface="none"
         title={t('machineResources.ask.title')}
         // Offline, the machine page has already said so once (its Overview banner): the block just offers the prompts,
         // which open a new session wherever the person chooses. Online, the head is one line on every tab (lab b1
-        // `ask`): the title and what the agent does, as its meta, so the composer starts right under it.
-        {...(online ? { description: t('machineResources.ask.compactDescription'), descriptionPlacement: 'inline' as const } : {})}
+        // `ask`): the title and what the agent does, as its meta, so the composer starts right under it; a phone's title stands alone.
+        {...(online && !phone ? { description: t('machineResources.ask.compactDescription'), descriptionPlacement: 'inline' as const } : {})}
       >
         <View testID="machine-resources-ask" style={styles.stack}>
           {online ? (
@@ -140,8 +153,10 @@ const AskComposer = React.memo(function AskComposer(
   // Start session opens it), the page's own composer yields to it and the prompts fill the dock instead.
   const shell = useNewSessionShellHost();
   const docked = shell?.visible === true;
-  // Compact, the composer mounts only once asked for: the line or a chip opens it, and it stays open.
-  const [opened, setOpened] = React.useState(!props.compact);
+  const [openedByPerson, setOpenedByPerson] = React.useState(false);
+  const scope = useActiveServerAccountScope(props.serverId);
+  const { hasText } = useNewSessionDraftDockPresentation(scope, hostDraftId);
+  const opened = !props.compact || openedByPerson || hasText;
   // Pressing the line means typing next: the composer takes focus once its draft is presented (as Home's does).
   const [focusOnOpen, setFocusOnOpen] = React.useState(false);
   const open = React.useCallback(() => {
@@ -150,7 +165,7 @@ const AskComposer = React.memo(function AskComposer(
       return;
     }
     markDemanded();
-    setOpened(true);
+    setOpenedByPerson(true);
     setFocusOnOpen(true);
   }, [docked, markDemanded, shell]);
   React.useLayoutEffect(() => {
@@ -160,11 +175,9 @@ const AskComposer = React.memo(function AskComposer(
     (suggestion: HomeComposerSuggestionFill) => {
       const params = {
         suggestedPrompt: suggestion.prompt,
+        suggestedDirectory: suggestion.placement?.directory,
         spawnServerId: suggestion.placement?.serverId ?? props.serverId,
         machineId: suggestion.placement?.machineId ?? props.machineId,
-        ...(suggestion.placement?.directory
-          ? { directory: suggestion.placement.directory }
-          : {}),
       };
       if (docked && shell) {
         shell.host.setParams(params);
@@ -173,7 +186,7 @@ const AskComposer = React.memo(function AskComposer(
       }
       markDemanded();
       setHostParams(params);
-      setOpened(true);
+      setOpenedByPerson(true);
     },
     [docked, markDemanded, props.machineId, props.serverId, setHostParams, shell],
   );
@@ -183,7 +196,7 @@ const AskComposer = React.memo(function AskComposer(
   return (
     <View testID={composerShown ? 'machine-resources-ask.composer-group' : undefined}
       style={composerShown ? styles.composerGroup : styles.stack}>
-      {!opened ? <AskLine machineName={props.machineName} onPress={open} /> : docked ? null : <View
+      {!opened ? <AskLine serverId={props.serverId} machineId={props.machineId} machineName={props.machineName} onPress={open} /> : docked ? null : <View
         testID="machine-resources-ask.composer"
         onFocus={demand}
         onPointerEnter={demand}
@@ -209,20 +222,27 @@ const AskComposer = React.memo(function AskComposer(
 });
 
 /**
- * The composer at rest on the Overview (lab b1 `ask`): one line in the composer's own material and corner, so opening
- * it changes only what is inside. It names the machine it asks about; pressing it opens the composer.
+ * The composer at rest on the Overview (lab b1 `ask`): one line in the composer's own material, edge and corner, so opening
+ * it changes only what is inside. It names the machine it asks about and, at its end, the agent that would answer there;
+ * pressing it opens the composer.
  */
-function AskLine(props: Readonly<{ machineName: string; onPress: () => void }>) {
+function AskLine(props: Readonly<{ serverId: string; machineId: string; machineName: string; onPress: () => void }>) {
   const { theme } = useUnistyles();
+  const glass = isGlassComposerSurface({ setting: useSetting('composerSurfaceStyle') });
   const placeholder = t('machineResources.ask.placeholder', { machine: props.machineName });
+  const catalog = useRoleEngineCatalog(props.serverId);
+  const agent = useDefaultRoleEngineEntry({ ...catalog, machineId: props.machineId, loadInventory: false })?.title;
   return (
     <HappierPressable testID="machine-resources-ask.line" accessibilityRole="button" accessibilityLabel={placeholder}
-      onPress={props.onPress}>
+      onPress={props.onPress} style={glass ? styles.lineShadowGlass : styles.lineShadow}>
       {({ hovered }) => (
-        <GlassSurface surfaceGroup="card" finishRole="composer" style={styles.line}>
+        <GlassSurface {...resolveAgentInputPanelMaterial({ theme, glass })} style={[styles.line, glass ? styles.lineInnerShadow : null]}>
           <Icon name="sparkle" size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
           <Text variant="body" numberOfLines={1} style={[styles.lineText, { color: hovered ? theme.colors.text.secondary : theme.colors.input.placeholder }]}>
             {placeholder}
+          </Text>
+          <Text testID="machine-resources-ask.line.target" variant="meta" numberOfLines={1} style={styles.lineTarget}>
+            {joinHappierFacts(...(agent ? [agent] : []), props.machineName)}
           </Text>
           <Icon name="arrow-right" size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
         </GlassSurface>
@@ -370,9 +390,18 @@ const styles = StyleSheet.create((theme) => ({
     paddingLeft: theme.space.s14,
     paddingRight: theme.space.s14,
     borderRadius: theme.parts.composer.radius,
+    ...resolveAgentInputPanelEdgeStyle(theme),
   },
+  lineShadow: resolveAgentInputPanelShadowStyle(theme, false),
+  lineShadowGlass: resolveAgentInputPanelShadowStyle(theme, true),
+  lineInnerShadow: resolveAgentInputPanelInnerShadowStyle(theme),
   lineText: {
     flex: 1,
     minWidth: 0,
+  },
+  lineTarget: {
+    flexShrink: 1,
+    maxWidth: '50%',
+    color: theme.colors.text.tertiary,
   },
 }));

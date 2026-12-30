@@ -85,6 +85,31 @@ printf 'zellij 0.44.3\\n'
       ${markerWrite}'package-dist-version\\n');
       console.log(${JSON.stringify(version)});
     `,
+    'package-dist/runtime/archiveExtraction.mjs': `
+      import { mkdir, writeFile } from 'node:fs/promises';
+      import { join } from 'node:path';
+      export async function extractArchivePayloadToDirectory({ extractDir }) {
+        await mkdir(extractDir, { recursive: true });
+        await writeFile(join(extractDir, 'tool.txt'), 'archive payload\\n');
+      }
+    `,
+    'package-dist/runtime/workflowDocumentV1.mjs': `
+      export const parseWorkflowDocumentYamlIngressV1 = async (yaml) => ({ ok: true, document: yaml });
+      export const serializeWorkflowDocumentYamlV1 = async (document) => document;
+    `,
+    'package-dist/runtime/pushNotifications.mjs': `
+      import { request } from 'node:https';
+      import { once } from 'node:events';
+      export class PushNotificationClient {
+        async sendPushNotifications(messages) {
+          const sent = request({ method: 'POST', path: '/--/api/v2/push/send' });
+          const response = once(sent, 'response');
+          sent.end(JSON.stringify(messages));
+          await response;
+          return { acceptedCount: messages.length };
+        }
+      }
+    `,
     'node_modules/@modelcontextprotocol/client/package.json': JSON.stringify({
       name: '@modelcontextprotocol/client', type: 'module', exports: { '.': { require: './dist/index.cjs' } },
     }),

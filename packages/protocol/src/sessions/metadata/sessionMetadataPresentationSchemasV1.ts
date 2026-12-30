@@ -1,5 +1,6 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { SESSION_PERMISSION_MODES } from './sessionPermissionModes.js';
 import { SessionDirectoryV1Schema } from './sessionDirectoryV1.js';
 import { SessionWorkspaceLocationV1Schema } from './sessionWorkspaceLocationV1.js';
 
@@ -10,6 +11,8 @@ const OptionalOwnerIdentifierSchema = lazyZodSchema(() => z.nullable(z.string().
 export const SessionSharedAgentPresentationV1Schema = lazyZodSchema(() => z.strictObject({
   agentId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
   label: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
+  modelId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
+  permissionMode: z.optional(z.enum(SESSION_PERMISSION_MODES)),
 }));
 export type SessionSharedAgentPresentationV1 = z.infer<typeof SessionSharedAgentPresentationV1Schema>;
 

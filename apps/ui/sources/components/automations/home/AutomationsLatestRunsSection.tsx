@@ -256,7 +256,7 @@ function AutomationsLatestRunsWidget(props: HubSectionProps) {
             frameStyle={props.frameStyle ?? 'card'}
             placement="home"
             fill
-            mark="timer"
+            mark="tree-structure"
             // Title only, so it shares one header height with the cards beside it; once there are runs the
             // footer's Open Workflows names where they come from.
             title={t('homeWidgets.latestRunsTitle')}
@@ -302,12 +302,12 @@ const LatestRunsGlance = React.memo(function LatestRunsGlance(props: Readonly<{ 
     const { theme } = useUnistyles();
     const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
     const nowMs = Date.now();
-    const summary = summarizeLatestAutomationRuns(props.rows, nowMs, -new Date(nowMs).getTimezoneOffset(), props.historyComplete);
-    // The ribbon draws the runs the summary counted (from `sinceMs`), a Run still going hollow.
-    const sinceMs = summary.sinceMs;
+    const summary = summarizeLatestAutomationRuns(props.rows, nowMs, props.historyComplete);
+    // The ribbon draws the summary's window, with a hollow tick for a Run still going.
+    const { sinceMs, untilMs } = summary;
     const ticks = React.useMemo(() => props.rows.flatMap((row): TickRibbonTick[] =>
-        row.startedAt === null || (sinceMs !== null && row.startedAt < sinceMs) ? []
-            : [{ at: row.startedAt, magnitude: (row.durationMs ?? 0) / MINUTE_MS, marked: true, outlined: row.tone === 'active' }]), [props.rows, sinceMs]);
+        row.startedAt === null || (sinceMs !== null && row.startedAt < sinceMs) || (untilMs !== null && row.startedAt >= untilMs) ? []
+            : [{ at: row.startedAt, magnitude: (row.durationMs ?? 0) / MINUTE_MS, marked: true, outlined: row.tone === 'active' }]), [props.rows, sinceMs, untilMs]);
     const first = ticks.reduce((earliest, tick) => Math.min(earliest, tick.at), nowMs);
     // Only a day's time line has room for what is still to come: older Runs would squeeze into its edge.
     const next = summary.period === 'today' && props.nextRunAt !== null && props.nextRunAt > nowMs ? props.nextRunAt : null;

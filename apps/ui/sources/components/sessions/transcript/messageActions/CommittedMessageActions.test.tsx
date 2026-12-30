@@ -8,6 +8,7 @@ import type { TranscriptForkCommon } from '../transcriptSessionCommon';
 import type { PluginProjectionEntry } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { gestureTokens } from '@/components/ui/motion/gestureTokens';
 const platformState = vi.hoisted(() => ({ os: 'ios' as 'ios' | 'android' | 'web' }));
 vi.mock('react-native-gesture-handler', async () => (await import('@/dev/testkit/mocks/gestureHandler')).createGestureHandlerMock());
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn(async () => true) }));
@@ -17,6 +18,8 @@ vi.mock('react-native', async () => {
 });
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
+vi.mock('@/components/ui/popover/Popover', async (importOriginal) =>
+    (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 // Home fixtures can reach React Native too: configure its native boundary before importing them.
@@ -34,7 +37,7 @@ const featuresClient = await import('@/sync/api/capabilities/serverFeaturesClien
 const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
 const { CommittedMessageActions } = await import('./CommittedMessageActions');
 const { AppSessionTranscriptSourceProvider } = await import('../source/appSessionTranscriptSource');
-const { MessageQuickReactionPopover } = await import('../reactions/MessageReactionPopovers');
+const { MessageQuickReactionPopover, MessageReactionPickerPopover } = await import('../reactions/MessageReactionPopovers');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { createPluginMessageActionHost, PluginMessageActionHostProvider } = await import('./PluginMessageActions');
@@ -97,6 +100,8 @@ function MessageBody(props: Readonly<{ row: React.ReactNode }>) {
         <View testID="message-text" />
         {/* A link, as React Native's pressable Text is: it claims the touch responder and presses on release. */}
         <View testID="message-link" onStartShouldSetResponder={() => true} onResponderRelease={() => { linkPresses += 1; }} />
+        {/* Android Markdown exposes the span as a native child. It cancels the JS touch stream on down. */}
+        <View testID="markdown-link" onTouchEnd={() => { linkPresses += 1; }} />
         {props.row}
     </View>;
 }
@@ -131,6 +136,39 @@ async function nativeTap(target: TestNode) {
             if (node.type !== 'GestureDetector') continue;
             const tap = findGestureByKind(node.props.gesture as TestGestureChain, 'tap');
             if (tap?.__config.enabled !== false) tap?.__handlers.onEnd?.({}, true);
+        }
+    });
+}
+
+async function androidRowTouch(target: TestNode, kind: 'body' | 'markdown-link' | 'scroll' | 'hold', at = 100) {
+    let detector = target.parent;
+    while (detector && detector.type !== 'GestureDetector') detector = detector.parent;
+    if (!detector) throw new Error('Missing native message detector');
+    let host = target.parent;
+    while (host && !host.props.onStartShouldSetResponderCapture) host = host.parent;
+    if (!host) throw new Error('Missing native message host');
+    const tap = findGestureByKind(detector.props.gesture as TestGestureChain, 'tap');
+    const pointer = { pageX: 35, pageY: 28 };
+    const down = { nativeEvent: { ...pointer, touches: [pointer], timestamp: at } };
+    const up = { nativeEvent: { ...pointer, touches: [], timestamp: at + (kind === 'hold' ? 814 : 0) } };
+
+    await act(async () => {
+        // Responder capture and bubble run before the row sees native touch start.
+        host.props.onStartShouldSetResponderCapture?.(down);
+        host.props.onStartShouldSetResponder?.(down);
+        host.props.onTouchStart?.(down);
+        if (kind === 'markdown-link' || kind === 'scroll') host.props.onTouchCancel?.(down);
+        if (kind === 'scroll') return;
+
+        // Android RNGH intercepts the native UP when its row Tap activates, even with the iOS
+        // cancelsTouchesInView option. The native span only clicks if it receives that UP.
+        if (tap && tap.__config.enabled !== false) {
+            host.props.onTouchCancel?.(up);
+            tap.__handlers.onEnd?.({}, true);
+        } else if (kind === 'markdown-link') {
+            target.props.onTouchEnd(up);
+        } else {
+            host.props.onTouchEnd?.(up);
         }
     });
 }
@@ -628,6 +666,40 @@ describe('Committed row and native menu availability', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('lets a physical Android tap open an embedded Markdown link without opening message actions', async () => {
+        platformState.os = 'android';
+        const { renderHook } = await import('@/dev/testkit');
+        const { useTranscriptRowTouchOpened } = await import('./transcriptRowTouchReveal');
+        const opened = await renderHook(() => useTranscriptRowTouchOpened('m1'));
+        const screen = await renderScreen(element('user-text', { transcriptMessageMakeRepeatableActionEnabled: false }, false,
+            'm1', false, 'Begin link after', false, false, undefined, undefined, 'm1', false));
+        try {
+            linkPresses = 0;
+            const link = screen.findHostByTestId('markdown-link') as unknown as TestNode;
+            const body = screen.findHostByTestId('message-text') as unknown as TestNode;
+            await androidRowTouch(link, 'markdown-link');
+            expect(linkPresses).toBe(1);
+            expect(opened.getCurrent()).toBe(false);
+            await androidRowTouch(body, 'scroll');
+            expect(opened.getCurrent()).toBe(false);
+            await androidRowTouch(body, 'hold');
+            expect(opened.getCurrent()).toBe(false);
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+            const settleSingleTap = () => act(async () => { await vi.advanceTimersByTimeAsync(gestureTokens.doubleTapMs); });
+            await androidRowTouch(body, 'body', 1000);
+            expect(opened.getCurrent()).toBe(false);
+            await androidRowTouch(body, 'body', 1036);
+            await settleSingleTap();
+            expect(opened.getCurrent()).toBe(false);
+            await androidRowTouch(body, 'body', 1500);
+            await settleSingleTap();
+            expect(opened.getCurrent()).toBe(true);
+            await androidRowTouch(body, 'body', 1900);
+            await settleSingleTap();
+            expect(opened.getCurrent()).toBe(false);
+        } finally { vi.useRealTimers(); await screen.unmount(); }
+    });
+
     it('opens a message by tap or long-press on a coarse-pointer browser', async () => {
         platformState.os = 'web';
         webTouchRevealKey = 'm1';
@@ -827,6 +899,54 @@ describe('Committed message reactions', () => {
         });
         expect(home.requests.filter((request) => request.path.includes('/reactions')).map((request) => [request.method, request.path]))
             .toEqual([['PUT', reactionsPath]]);
+    });
+
+    it('opens the reactors from the Session More menu and lets the viewer change their reaction', async () => {
+        platformState.os = 'web';
+        const homeUrl = 'https://committed-reactions.test';
+        serverId = await home.addHome({ serverUrl: homeUrl, name: 'Reaction test', accountId: 'account-a' });
+        credentials = await TokenStorage.getCredentialsForServerUrl(homeUrl);
+        getStorage().setState({ profileScope: { serverId, accountId: 'account-a' } });
+        const { readSessionMessageReactions, setSessionMessageReactions } = await import('@/sync/api/session/sessionMessageReactions');
+        const { deriveMessageReactionEqualityTokenV1 } = await import('@happier-dev/protocol/expressions/reactionEqualityV1');
+        const { createPlainSessionByIdResponseFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        home.answer(serverId, '/v2/sessions/s1', { body: createPlainSessionByIdResponseFixture(createSessionFixture({ id: 's1', encryptionMode: 'plain' })) });
+        const lifetime = await reactionLifetime();
+        const features = createRootLayoutFeaturesResponse({ features: { sessions: { reactions: { enabled: true } } } });
+        home.answer(serverId, '/v1/features', { body: features });
+        home.answer(serverId, '/v1/features/authenticated', { body: features });
+        await featuresClient.getServerFeaturesSnapshot({ serverId, force: true });
+        const fact = (actorId: string, value: typeof reaction | { kind: 'unicode'; emoji: '👎' }) => ({
+            actorId, reaction: value,
+            equalityToken: deriveMessageReactionEqualityTokenV1({ targetKind: 'session_message', targetId: 'srv-m1', actorId }, value, null),
+        });
+        const initial = fact('account-a', reaction);
+        const other = fact('account-b', reaction);
+        const replacement = fact('account-a', { kind: 'unicode', emoji: '👎' });
+        setSessionMessageReactions(lifetime, 's1', 'srv-m1', [initial, other]);
+        const path = '/v1/sessions/s1/messages/srv-m1/reactions';
+        home.answer(serverId, path, { body: { facts: [other, replacement].map(({ reaction, ...fact }) => ({
+            targetKind: 'session_message', targetId: 'srv-m1', ...fact, encryptedPayload: { t: 'plain', v: reaction },
+        })), wakeStatus: 'queued' } });
+
+        const screen = await renderScreen(element('user-text', {}, false, 'local-row-1', false, 'Useful prompt', false, false, undefined, undefined, 'srv-m1', true, 'srv-m1', true));
+        await screen.pressByTestIdAsync('plugin-message-actions-overflow');
+        await vi.waitFor(() => expect(overflowItems(screen)).toContainEqual(expect.objectContaining({
+            id: 'reactions', title: 'committedMessageActions.reactions',
+        })));
+        await act(async () => { overflow(screen)!.props.onSelect('reactions'); });
+        expect(screen.findHostByTestId('session-message-reactors:srv-m1:actor:account-a')).not.toBeNull();
+        expect(screen.findHostByTestId('session-message-reactors:srv-m1:actor:account-b')).not.toBeNull();
+        await screen.pressByTestIdAsync('session-message-reactors:srv-m1:replace:unicode:👍');
+        expect(screen.findHostByTestId('expression-picker-search')).not.toBeNull();
+        const picker = screen.findByType(MessageReactionPickerPopover);
+        expect(picker.props.testID).toBe('session-message-replace-picker:srv-m1');
+        // Deliver the picker selection. Its virtualized choices are exercised by the DOM picker suite.
+        await act(async () => { picker.props.onPick(replacement.reaction); });
+        await vi.waitFor(() => expect(readSessionMessageReactions(lifetime.scope, 's1', 'srv-m1')).toEqual([other, replacement]));
+        expect(home.requestsFor(path)).toEqual([expect.objectContaining({ method: 'PUT', input: expect.objectContaining({
+            replacesEqualityToken: initial.equalityToken,
+        }) })]);
     });
 
     it('offers no reaction strip for a row the server has not committed', async () => {

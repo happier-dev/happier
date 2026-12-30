@@ -21,11 +21,13 @@ export const COLLECTION_SPACE_GLYPHS: readonly PluginUiIconTokenV1[] = [
   ]),
 ];
 
+export const COLLECTION_SPACE_PROJECT_FALLBACK_GLYPH = 'folder';
+
 /** Which mark a space wears: two spaces with the same key draw the same glyph or the same Project favicon. */
-export function collectionSpaceIconKey(icon: CollectionSpaceIconV1): string {
+export function collectionSpaceIconKey(icon: CollectionSpaceIconV1, projectFaviconsEnabled = true): string {
   return icon.kind === 'icon'
     ? `icon:${icon.name}`
-    : `project:${icon.project.serverId}:${icon.project.projectKey}`;
+    : projectFaviconsEnabled ? `project:${icon.project.serverId}:${icon.project.projectKey}` : `icon:${COLLECTION_SPACE_PROJECT_FALLBACK_GLYPH}`;
 }
 
 /**

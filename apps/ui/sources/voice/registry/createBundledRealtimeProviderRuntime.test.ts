@@ -1344,7 +1344,8 @@ describe('createBundledRealtimeProviderRuntime', () => {
       if (!readProviderConversationState) throw new Error('Expected the real provider conversation persistence reader');
       const persistedConversation = { providerId, conversationSessionId: environment.historySessionId };
       expect(nativeProviderConversationId).toBe('sdk-native-conversation');
-      expect(await readProviderConversationState(persistedConversation)).toMatchObject({ conversationId: 'sdk-native-conversation' });
+      // A native SDK can connect without an admitted replay identity. Do not retain its handle.
+      expect(await readProviderConversationState(persistedConversation)).toBeNull();
       await expect(adapter.performRuntimeAction?.('forget_provider_conversation')).resolves.toEqual({ status: 'completed' });
       expect(nativeProviderConversationId).toBeNull();
       expect(await readProviderConversationState(persistedConversation)).toBeNull();
@@ -1782,9 +1783,9 @@ describe('createBundledRealtimeProviderRuntime', () => {
     expect(vi.mocked(host.presentHostedLeaseNotice).mock.calls.filter(([notice]) => notice.phase === 'started')).toEqual([[
       expect.objectContaining({ controlSessionId: 'voice-global', providerId: 'realtime_example', phase: 'started' }),
     ]]);
-    expect(host.presentHostedLeaseNotice).toHaveBeenCalledWith(expect.objectContaining({
-      phase: 'expiring',
-    }));
+    expect(vi.mocked(host.presentHostedLeaseNotice).mock.calls.filter(([notice]) => notice.phase === 'expiring')).toEqual([[
+      expect.objectContaining({ phase: 'expiring' }),
+    ]]);
     await vi.waitFor(() => expect(host.presentHostedLeaseNotice).toHaveBeenCalledWith(
       expect.objectContaining({ phase: 'expired' }),
     ));

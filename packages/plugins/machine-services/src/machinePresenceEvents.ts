@@ -3,14 +3,16 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
 import { createPluginEventAutomationSetupResultV1JsonSchema } from '@happier-dev/plugin-sdk/events';
 
+import { MACHINE_PRESENCE_EVENT_IDS } from './actionIds.js';
+
 const id = defineProtocolString({ minLength: 1 });
 const number = defineProtocolNumber({ integer: true, minimum: 0 });
 const target = { v: defineProtocolLiteral(1), serverId: id, machineId: id.optional() };
 const setup = defineProtocolObject(target, { policy: 'closed' });
 const source = defineProtocolObject({ ...target, afterRevision: number }, { policy: 'closed' });
 const descriptors = [
-    { id: 'machine-offline', transition: 'offline', key: 'machineOffline', title: 'Machine went offline', description: 'The Machine is no longer connected.' },
-    { id: 'machine-online', transition: 'online', key: 'machineOnline', title: 'Machine came back online', description: 'An offline Machine became active again.' },
+    { id: MACHINE_PRESENCE_EVENT_IDS.offline, transition: 'offline', key: 'machineOffline', title: 'Machine went offline', description: 'The Machine is no longer connected.' },
+    { id: MACHINE_PRESENCE_EVENT_IDS.online, transition: 'online', key: 'machineOnline', title: 'Machine came back online', description: 'An offline Machine became active again.' },
 ] as const;
 function payload(transition: 'offline' | 'online') {
     return defineProtocolObject({ serverId: id, machineId: id, transition: defineProtocolLiteral(transition),

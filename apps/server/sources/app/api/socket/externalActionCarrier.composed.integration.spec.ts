@@ -80,6 +80,7 @@ import { reconcileExternalActionTarget } from '../../../../../cli/src/daemon/ext
 import { createExternalActionDaemonDispatcher } from "./externalActionDispatcher";
 import { DEFAULT_SOCKET_MAX_HTTP_BUFFER_SIZE } from "../socket";
 import { registerSocketRpcHandlers } from "./rpc/registerSocketRpcHandlers";
+import { createMachineServiceWatchAccess } from "./machineServiceWatchAccess";
 import { buildRpcMethodRoom } from "./rpc/rpcMethodRoom";
 import { registerExternalActionRoutes } from "../routes/actions/registerExternalActionRoutes";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
@@ -258,13 +259,15 @@ describe("external Action server-to-daemon request carrier", () => {
             return { ok: true as const, result: createExternalActionDaemonDispatchResponseV1(prepared) };
         });
         const dispatch = createExternalActionDaemonDispatcher({ io, forwardRpc });
+        const machineServiceWatchAccess = createMachineServiceWatchAccess(io, false);
         registerExternalActionRoutes(app, { dispatch });
         io.use(async (socket, next) => {
             const credential = await auth.verifyToken(socket.handshake.auth.token);
             if (!credential) return next(new Error('No Account'));
             Object.assign(socket.data, { userId: credential.userId, clientType: 'user-scoped',
                 authTokenKind: credential.authTokenKind, authAuthority: credential.authority, tokenEpoch: credential.tokenEpoch });
-            registerSocketRpcHandlers({ userId: credential.userId, io, socket, forwardExternalActionToMachine: dispatch });
+            registerSocketRpcHandlers({ userId: credential.userId, io, socket, forwardExternalActionToMachine: dispatch,
+                sharedServiceWatchAccess: machineServiceWatchAccess.open });
             next();
         });
         const sockets: ReturnType<typeof ioClient>[] = [];
@@ -310,9 +313,10 @@ describe("external Action server-to-daemon request carrier", () => {
         }
     });
 
-    it('relays a present-user approval decision to a Team-granted Machine through production placement', async () => {
+    it.each(['http', 'socket', 'closed-app'])('relays a Team-granted approval over %s and keeps it with the original Account', async (transport) => {
         const owner = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         const reader = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        const other = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         const team = await db.team.create({ data: { name: 'Approval reviewers' } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: reader.id, role: 'member' } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'member' } });
@@ -370,7 +374,30 @@ describe("external Action server-to-daemon request carrier", () => {
             });
             return { ok: true as const, result: createExternalActionDaemonDispatchResponseV1(prepared) };
         });
-        registerExternalActionRoutes(app, { dispatch: createExternalActionDaemonDispatcher({ io, forwardRpc }) });
+        const midpoint = Promise.withResolvers<Awaited<ReturnType<ReturnType<typeof createExternalActionDaemonDispatcher>>>>();
+        const dispatch = createExternalActionDaemonDispatcher({ io, ...(transport === 'closed-app' ? {} : { forwardRpc }) });
+        registerExternalActionRoutes(app, { dispatch });
+        io.use(async (socket, next) => {
+            if (transport === 'closed-app' && socket.handshake.auth.testDaemon) {
+                Object.assign(socket.data, { clientType: 'machine-scoped', userId: owner.id,
+                    machineId, verifiedMachineInstallationId: installationId });
+                qualifyCurrentAccountStoredContentSocket(socket);
+                await socket.join(buildRpcMethodRoom({ userId: owner.id, method: `${machineId}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}` }));
+                registerSocketRpcHandlers({ userId: owner.id, io, socket });
+                return next();
+            }
+            const credential = await auth.verifyToken(socket.handshake.auth.token);
+            if (!credential) return next(new Error('No Account'));
+            Object.assign(socket.data, { userId: credential.userId, clientType: 'user-scoped', authTokenKind: credential.authTokenKind,
+                authAuthority: credential.authority, tokenEpoch: credential.tokenEpoch, signIn: credential.signIn });
+            registerSocketRpcHandlers({ userId: credential.userId, io, socket, forwardExternalActionToMachine: async (...args) => {
+                    const result = await dispatch(...args);
+                    if (result.kind === 'response') midpoint.resolve(result);
+                    return result;
+                } });
+            next();
+        });
+        const sockets: ReturnType<typeof ioClient>[] = [];
         try {
             const headers = { authorization: `Bearer ${token}` };
             const issued = await app.inject({
@@ -381,6 +408,73 @@ describe("external Action server-to-daemon request carrier", () => {
             });
             expect(issued.statusCode, issued.body).toBe(200);
             const executionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
+            if (transport !== 'http') {
+                const endpoint = await app.listen({ host: '127.0.0.1', port: 0 });
+                const otherToken = await auth.createToken(other.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+                for (const bearer of [token, otherToken]) {
+                    const socket = ioClient(endpoint, { path: '/v1/updates', transports: ['websocket'],
+                        auth: { token: bearer }, reconnection: false });
+                    sockets.push(socket);
+                    await waitForConnection(socket);
+                }
+                const packet = { method: `${machineId}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`,
+                    requestId: 'approved-guest-collection', continuation: true, timeoutMs: null,
+                    params: { v: 1, machineId, envelope, executionAuthorization } };
+                await expect(sockets[1]!.timeout(5_000).emitWithAck(SOCKET_RPC_EVENTS.CALL, packet)).resolves
+                    .toMatchObject({ ok: false });
+                expect(received).toBe(0);
+                if (transport === 'closed-app') {
+                    const daemon = ioClient(endpoint, { path: '/v1/updates', transports: ['websocket'],
+                        auth: { testDaemon: true }, reconnection: false });
+                    sockets.push(daemon);
+                    await waitForConnection(daemon);
+                    const appSocket = sockets[0]!;
+                    let started = false;
+                    const completed = new Promise<unknown>(resolve => {
+                        daemon.once(SOCKET_RPC_EVENTS.REQUEST, (request: SocketRpcRequestPayload, acknowledge: (result: unknown) => void) => {
+                            const thenClose = (frame: unknown) => {
+                                if (typeof frame !== 'object' || frame === null || !('closed' in frame) || !frame.closed) return;
+                                const received = ExternalActionDaemonDispatchRequestSchema.parse(request.params);
+                                const prepared = prepareExternalActionResponseEnvelopeV1({
+                                    v: 1, actionId: received.actionId, requestId: received.envelope.requestId,
+                                    execution: { ok: true, result: { status: 'approved' } },
+                                });
+                                acknowledge(createExternalActionDaemonDispatchResponseV1(prepared));
+                                resolve(frame);
+                            };
+                            daemon.on(SOCKET_RPC_EVENTS.CONTINUATION, thenClose);
+                            daemon.once(SOCKET_RPC_EVENTS.CANCEL, () => resolve('cancelled approval'));
+                            daemon.emit(SOCKET_RPC_EVENTS.CONTINUATION, {
+                                requestId: request.requestId, returnTo: request.continuationReturn,
+                                callId: 'a'.repeat(32), params: { collectionId: 'saved' },
+                            });
+                        });
+                    });
+                    appSocket.on(SOCKET_RPC_EVENTS.CONTINUATION, frame => {
+                        if (frame.callId === 'a'.repeat(32)) {
+                            started = true;
+                            appSocket.disconnect();
+                        }
+                    });
+                    appSocket.emit(SOCKET_RPC_EVENTS.CALL, packet, () => {});
+                    let testDeadline: ReturnType<typeof setTimeout>;
+                    try {
+                        await expect(Promise.race([completed, new Promise(resolve => {
+                            testDeadline = setTimeout(() => resolve(started ? 'collection callback did not settle' : 'callback never received'), 3000);
+                        })])).resolves.toMatchObject({ closed: true });
+                        await expect(midpoint.promise).resolves.toMatchObject({
+                            kind: 'response', prepared: { response: { execution: { ok: true, result: { status: 'approved' } } } },
+                        });
+                    } finally {
+                        clearTimeout(testDeadline!);
+                    }
+                    return;
+                }
+                await expect(sockets[0]!.timeout(5_000).emitWithAck(SOCKET_RPC_EVENTS.CALL, packet)).resolves
+                    .toMatchObject({ ok: true, result: { execution: { ok: true, result: { status: 'approved' } } } });
+                expect(received).toBe(1);
+                return;
+            }
             const relayed = await app.inject({
                 method: 'POST',
                 url: '/v1/actions/approval.request.decide',
@@ -390,6 +484,7 @@ describe("external Action server-to-daemon request carrier", () => {
             expect(relayed.statusCode, relayed.body).toBe(200);
             expect(received).toBe(1);
         } finally {
+            sockets.forEach(socket => socket.disconnect());
             await io.close();
             await app.close();
         }

@@ -1,13 +1,16 @@
+import type { ReviewCommentDraftMessageV1 } from '@happier-dev/protocol/messages/structured/reviewCommentsV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { composerRefV1Key } from '@happier-dev/protocol/plugins/ui/composerRef';
 import { resolveSessionAttachmentDraftScope, sessionAttachmentDraftKey, writeSessionAttachmentDrafts } from '@/components/sessions/attachments/sessionAttachmentDraftStore';
-import { moveAttachmentDraftsForKey } from '@/components/sessions/attachments/attachmentDraftMemoryStore';
+import { readAttachmentDraftSourceId, type AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
+import { moveAttachmentDraftsForKey, preserveAttachmentDraftsForKey } from '@/components/sessions/attachments/attachmentDraftMemoryStore';
 import { captureExceptionIfEnabled } from '@/utils/system/sentry';
 import { newSessionAttachmentDraftKey, readNewSessionAttachmentDrafts } from '../attachments/newSessionAttachmentDraftStore';
 import { resolveNewSessionDraftAttachmentFlowId } from '../attachments/newSessionDraftAttachmentFlowId';
 import { clearOrdinaryNewSessionDraftIdExact } from '@/sync/domains/state/newSessionTargetUiState';
 import {
     captureSessionDraftCurrentness,
+    areSessionDraftCurrentnessCapturesEqual,
     captureSessionDraftLaunchCurrentness,
     clearSessionDraftCurrentness,
     clearSessionDraftLaunchCurrentness,
@@ -15,9 +18,11 @@ import {
     getSessionDraftSnapshot,
     readSessionDraftLaunchCapture,
     readSessionDraftLaunchCurrentness,
+    retainUndeliveredFirstMessage,
     writeExistingSessionDraft,
     writeSessionDraftLocalSupplement,
     type ExistingSessionDraftPatch,
+    type SessionComposerDraftSnapshot,
     type SessionDraftCurrentness,
 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 
@@ -61,15 +66,44 @@ export function preserveCreatedSessionDraftAfterUnacceptedFirstTurn(params: Read
     scope: ServerAccountScope | null | undefined;
     sessionId: string;
     draftText: string;
-}>): void {
-    const draftText = params.draftText.trim();
-    if (!draftText || !params.scope) return;
+    composer?: SessionComposerDraftSnapshot['composer'];
+    messageLocalId?: string;
+    attachmentDrafts?: readonly AttachmentDraft[];
+    mentions?: ExistingSessionDraftPatch['mentions'];
+    attachments?: ExistingSessionDraftPatch['attachments'];
+    reviewComments?: readonly ReviewCommentDraftMessageV1[];
+}>): boolean {
+    const composer = params.composer;
+    const composerText = composer?.text.value;
+    const authoredText = params.draftText.trim();
+    // References are ranges into the text, so text that carries them is kept to the letter.
+    const draftText = params.mentions?.length ? params.draftText
+        : typeof composerText === 'string' && composerText.trim() === authoredText ? composerText : authoredText;
+    const mentions = params.mentions
+        ?? (draftText === composerText && Array.isArray(composer?.mentions.value) ? composer.mentions.value : undefined);
+    const attachments = params.attachments ?? (Array.isArray(composer?.attachments.value) ? composer.attachments.value : undefined);
+    if (!params.scope || (!draftText && !params.attachmentDrafts?.length && !attachments?.length && !params.reviewComments?.length)) return false;
+    if (params.messageLocalId) {
+        return retainUndeliveredFirstMessage({ scope: params.scope, sessionId: params.sessionId, text: draftText,
+            mentions, attachments, reviewComments: params.reviewComments,
+            localId: params.messageLocalId, attachmentSourceIds: (params.attachmentDrafts ?? []).map(readAttachmentDraftSourceId) });
+    }
     writeExistingSessionDraft({
         scope: params.scope,
         sessionId: params.sessionId,
-        patch: { text: draftText },
+        patch: { text: draftText, mentions, attachments },
         materializationIntent: 'seeded',
     });
+    return true;
+}
+
+export function preserveCreatedSessionPictureDrafts(params: Readonly<{
+    scope: ServerAccountScope;
+    sessionId: string;
+    drafts: readonly AttachmentDraft[];
+}>): Promise<void> {
+    const scope = resolveSessionAttachmentDraftScope({ ...params.scope, sessionId: params.sessionId });
+    return preserveAttachmentDraftsForKey(sessionAttachmentDraftKey(scope), params.drafts);
 }
 
 export async function preserveRecoveredNewSessionFirstTurnDraft(params: Readonly<{
@@ -172,14 +206,34 @@ export function releaseNewSessionDraftLaunchAttempt(params: Readonly<{
     });
 }
 
+const composerFieldIds = ['composer.text', 'composer.mentions', 'composer.attachments'] as const;
+
+export function hasNewSessionComposerEditsSinceSubmission(params: Readonly<{
+    scope: ServerAccountScope;
+    draftId: string;
+    submitted: SessionDraftCurrentness;
+}>): boolean {
+    const current = captureSessionDraftCurrentness({
+        scope: params.scope, address: addressFor(params.draftId), fieldIds: composerFieldIds,
+    });
+    return !areSessionDraftCurrentnessCapturesEqual(current, params.submitted);
+}
+
 export function captureNewSessionDraftWorkflowCurrentness(params: Readonly<{
     scope: ServerAccountScope;
     draftId: string;
+    submittedComposerCurrentness?: SessionDraftCurrentness;
 }>): SessionDraftCurrentness {
-    return captureSessionDraftCurrentness({
-        scope: params.scope,
-        address: addressFor(params.draftId),
-    });
+    const current = captureSessionDraftCurrentness({ scope: params.scope, address: addressFor(params.draftId) });
+    const submitted = params.submittedComposerCurrentness;
+    if (submitted?.address.kind !== 'newSession' || submitted.address.draftId !== params.draftId) return current;
+    const mutationIds = { ...current.mutationIds };
+    for (const field of composerFieldIds) {
+        const submittedMutationId = submitted.mutationIds[field];
+        if (submittedMutationId === undefined) delete mutationIds[field];
+        else mutationIds[field] = submittedMutationId;
+    }
+    return { address: current.address, mutationIds };
 }
 
 /**
@@ -195,13 +249,10 @@ export async function clearCapturedNewSessionDraftAfterLaunch(params: Readonly<{
 }>): Promise<void> {
     const address = addressFor(params.draftId);
     const launchUserAttemptId = params.launchUserAttemptId?.trim() || null;
-    const currentness = launchUserAttemptId
-        ? readSessionDraftLaunchCurrentness({
-            scope: params.scope,
-            address,
-            userAttemptId: launchUserAttemptId,
-        })
-        : params.currentness ?? null;
+    const capture = launchUserAttemptId
+        ? readSessionDraftLaunchCapture({ scope: params.scope, address, userAttemptId: launchUserAttemptId })
+        : null;
+    const currentness = launchUserAttemptId ? capture?.currentness : params.currentness;
     const localState = getSessionDraftSnapshot(params.scope, address)?.localSupplement.newSessionLocalState;
     if (localState?.managedMachineAcquisition) {
         const { managedMachineAcquisition: _used, ...rest } = localState;
@@ -216,6 +267,12 @@ export async function clearCapturedNewSessionDraftAfterLaunch(params: Readonly<{
             address,
             userAttemptId: launchUserAttemptId,
         });
+    }
+    const capturedPictures = capture?.homePictureStart;
+    if (capturedPictures) {
+        const text = getSessionComposerDraftSnapshot(params.scope, address)?.composer.text.value;
+        const pictures = readNewSessionAttachmentDrafts(resolveNewSessionDraftAttachmentFlowId(params.draftId), params.scope);
+        if ((typeof text === 'string' && text.trim()) || pictures.some(picture => !capturedPictures.sourceIds.includes(picture.id))) return;
     }
     clearOrdinaryNewSessionDraftIdExact(params.scope, params.draftId);
 }

@@ -21,14 +21,12 @@ export function readsWholeTeamCredentialUsage(input: Readonly<{
  * Wakes the mounted readers of one resource's usage after a new immutable usage
  * fact commits (L10/07 L10.07-C step 5).
  *
- * The audience is exactly the viewers whose usage projection that fact changes:
- * the resource's whole-usage readers (a custodian still in the Team and credential managers)
- * and the acting member, who reads their own use, plus Home administrators who
- * read aggregate usage. Other members and daemons are not woken: a usage write
- * changes no authorization, catalog or Settings fact, so it is not a Team AccountChange.
+ * Personal share usage wakes only the custodian and exact Account grantees.
+ * Team share usage wakes the actor, eligible Team credential managers and
+ * custodians, and Home administrators who read aggregate usage.
  *
  * The wake is an ephemeral to app connections only. It carries only the
- * resource and Team ids, persists nothing and allocates no cursor on the admission
+ * resource id and any Team id, persists nothing and allocates no cursor on the admission
  * path; every reader re-authorizes through the usage query, and a reader that was not
  * mounted reads current usage when it opens.
  */
@@ -56,24 +54,33 @@ export async function publishTeamCredentialUsageChangedInTx(
         },
     });
     if (!resource) return;
-    const audience = new Set<string>([input.actorAccountId]);
-    for (const membership of resource.team.memberships) {
-        const facts = {
-            role: membership.role,
-            membershipStatus: membership.status,
-            accountStatus: membership.account.status,
-            teamArchivedAt: resource.team.archivedAt,
-        };
-        const { manageCredentials } = resolveTeamMembershipCredentialCapabilities(facts);
-        if (resolveTeamMembershipCapabilities(facts).viewTeam && readsWholeTeamCredentialUsage({
-            viewerAccountId: membership.accountId,
-            custodianAccountId: resource.custodianAccountId,
-            manageCredentials,
-        })) {
-            audience.add(membership.accountId);
+    const { team, teamId, custodianAccountId } = resource;
+    const audience = new Set<string>(teamId === null ? [custodianAccountId] : [input.actorAccountId]);
+    if (teamId === null) {
+        const accountGrants = await tx.teamCredentialAccountGrant.findMany({
+            where: { resourceId: input.resourceId },
+            select: { accountId: true },
+        });
+        for (const grant of accountGrants) audience.add(grant.accountId);
+    } else if (team) {
+        for (const membership of team.memberships) {
+            const facts = {
+                role: membership.role,
+                membershipStatus: membership.status,
+                accountStatus: membership.account.status,
+                teamArchivedAt: team.archivedAt,
+            };
+            const { manageCredentials } = resolveTeamMembershipCredentialCapabilities(facts);
+            if (resolveTeamMembershipCapabilities(facts).viewTeam && readsWholeTeamCredentialUsage({
+                viewerAccountId: membership.accountId,
+                custodianAccountId,
+                manageCredentials,
+            })) {
+                audience.add(membership.accountId);
+            }
         }
+        for (const accountId of await readHomeGovernanceChangeAccountIdsInTx(tx)) audience.add(accountId);
     }
-    for (const accountId of await readHomeGovernanceChangeAccountIdsInTx(tx)) audience.add(accountId);
     const payload = buildTeamCredentialUsageChangedEphemeral(input.resourceId, resource.teamId);
     afterTx(tx, () => {
         for (const accountId of audience) {

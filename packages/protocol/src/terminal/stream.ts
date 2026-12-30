@@ -76,6 +76,8 @@ export const TerminalStreamControlFrameSchema = lazyZodSchema(() => z
       byteOffset: ByteOffsetSchema,
       exitCode: z.nullable(z.number().check(z.int())),
       signal: z.nullable(z.number().check(z.int())),
+      /** The person left the shell; it keeps running where it was opened. */
+      detached: z.optional(z.literal(true)),
     }),
     z.strictObject({
       t: z.literal('legacyOnly'),

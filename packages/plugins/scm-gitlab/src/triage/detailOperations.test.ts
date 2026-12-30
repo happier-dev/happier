@@ -659,12 +659,18 @@ describe('GitLab pipelines plane', () => {
     expect(result).not.toHaveProperty('rollupPipelineId');
   });
 
-  it('aggregates every provider-linked jobs page before publishing the rollup', async () => {
+  it('aggregates all current jobs pages and reads only statuses for older pipelines', async () => {
+    const olderPipeline = { ...PIPELINE, id: 90, status: 'success' };
+    const pipelinesNext = `${GITLAB_TEST_ORIGIN}/api/v4/projects/3/merge_requests/7/pipelines?page=2&per_page=20`;
     const jobsNext = `${GITLAB_TEST_ORIGIN}/api/v4/projects/3/pipelines/91/jobs?page=2&per_page=20`;
     const stub = createStubGitlabTransport({
       respond: (request) => {
         const requestUrl = new URL(request.url);
-        if (requestUrl.pathname.endsWith('/merge_requests/7/pipelines')) return ok([PIPELINE]);
+        if (requestUrl.pathname.endsWith('/merge_requests/7/pipelines')) {
+          return requestUrl.searchParams.get('page') === '2'
+            ? ok([olderPipeline])
+            : ok([PIPELINE], gitlabNextLinkHeader(pipelinesNext));
+        }
         if (!requestUrl.pathname.endsWith('/pipelines/91/jobs')) return undefined;
         return requestUrl.searchParams.get('page') === '2'
           ? ok([
@@ -684,6 +690,13 @@ describe('GitLab pipelines plane', () => {
     expect(result.runningCount).toBe(1);
     expect(result.passingCount).toBe(1);
     expect(result.rollupPipelineId).toBe('91');
+    expect(result.continuation).toBeDefined();
+
+    const beforeAppend = stub.requests.length;
+    const older = await listGitlabPipelines(planeInput({ continuation: result.continuation }), stub.context);
+    expect(older).toMatchObject({ kind: 'pipelines', rows: [{ id: '90', status: 'success' }] });
+    expect(older).not.toHaveProperty('passingCount');
+    expect(stub.requests.slice(beforeAppend).map(pathOf)).toEqual([new URL(pipelinesNext).pathname]);
   });
 
   it('does not publish a rollup when the jobs Link walk cycles', async () => {

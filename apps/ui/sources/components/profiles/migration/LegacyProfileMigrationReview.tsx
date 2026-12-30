@@ -151,7 +151,7 @@ export const LegacyProfileMigrationReview = React.memo(function LegacyProfileMig
                         reviewedMapping: buildMapping(),
                         expectedSourceFingerprint: sourceFingerprint,
                     },
-                });
+                }, { presentUserConfirmation: { actionId: 'launch_profiles.legacy.convert' } });
             } catch (caught) {
                 const error = providerErrorFromRpcFailure(caught, {
                     machineId: props.machineId,

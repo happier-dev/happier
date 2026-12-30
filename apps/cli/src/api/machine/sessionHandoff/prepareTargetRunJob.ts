@@ -6,6 +6,7 @@ import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actio
 import { logger } from '@/ui/logger';
 import { MACHINES_UNREACHABLE_CODES } from '@/daemon/peer/iroh/machineCarrier';
 import { MACHINE_MANAGE_REQUIRED } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MACHINE_ENDPOINT_PROOF_REQUIRED } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
 import { ensureSessionDirectory } from '@/daemon/startup/ensureSessionDirectory';
 import { SESSION_HANDOFF_GUEST_UNSUPPORTED, SessionHandoffTypedImportError, readSessionHandoffTypedImportFailureCode } from '../../../session/handoff/agentBundle/import';
 import { ExternalSessionsSourceSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
@@ -95,7 +96,7 @@ function resolvePrepareTargetFailureCode(error: unknown): string | undefined {
     && (error.code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING || error.code === SPAWN_SESSION_ERROR_CODES.DIRECTORY_CREATE_FAILED
       || error.code === 'handoff_existing_state_update_required' || error.code === 'workspace_private_checkout_review_required'
       || error.code === 'filesystem_identity_custody_unavailable'
-      || MACHINES_UNREACHABLE_CODES.has(error.code)
+      || MACHINES_UNREACHABLE_CODES.has(error.code) || error.code === MACHINE_ENDPOINT_PROOF_REQUIRED
       || error.code === SESSION_HANDOFF_GUEST_UNSUPPORTED || error.code === MACHINE_MANAGE_REQUIRED || error.code === 'transport_unavailable' || error.code === 'handoff_admission_mismatch')) {
     return error.code;
   }
@@ -355,7 +356,8 @@ export async function runSessionHandoffPrepareTargetJob(
       const currentJob = await prepareJobStore.read(jobId);
       const typedImportFailure = resolveTypedImportFailure(error);
       const lastErrorCode = typedImportFailure?.code ?? resolvePrepareTargetFailureCode(error);
-      const transportFailure = lastErrorCode === 'transport_unavailable' || lastErrorCode === 'handoff_admission_mismatch';
+      const transportFailure = lastErrorCode === 'transport_unavailable' || lastErrorCode === 'handoff_admission_mismatch'
+        || lastErrorCode === MACHINE_ENDPOINT_PROOF_REQUIRED;
       const cause = projectActionFailureCauseV1(error, transportFailure ? 'session_handoff.prepare_transport' : 'session_handoff.target_import',
         { allowUnknownErrorCode: true });
       const serviceCause = cause.phase.startsWith('managed_service.') ? cause : undefined;

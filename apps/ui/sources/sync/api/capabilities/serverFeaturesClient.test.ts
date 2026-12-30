@@ -1413,7 +1413,7 @@ describe('serverFeaturesClient', () => {
             force: true,
             timeoutMs: 2_000,
             serverId: 'server-b',
-        })).rejects.toBe(releaseError);
+        })).resolves.toMatchObject({ status: 'ready', serverIdentityId: 'srv_iroh_home' });
         expect(release).toHaveBeenCalledTimes(1);
         expect(homeCarrierRequest).toHaveBeenCalledTimes(1);
 

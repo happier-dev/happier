@@ -6,6 +6,26 @@ import type { ACPMessageData, SessionEventMessage } from './sessionMessageTypes.
 
 export type TranscriptTextMask = (value: string) => string;
 
+export function omitUnfinishedSecretTail(text: string, secrets: Iterable<string>): string {
+    const unfinished = longestOverlap(secrets, (secret, length) => text.endsWith(secret.slice(0, length)), text.length);
+    return text.slice(0, text.length - unfinished);
+}
+
+/** The longest proper part of any secret that `matches`. */
+export function longestOverlap(
+    secrets: Iterable<string>,
+    matches: (secret: string, length: number) => boolean,
+    textLength = Infinity,
+): number {
+    let longest = 0;
+    for (const secret of secrets) {
+        for (let length = Math.min(secret.length - 1, textLength); length > longest; length -= 1) {
+            if (matches(secret, length)) longest = length;
+        }
+    }
+    return longest;
+}
+
 function mapArray(value: readonly unknown[], project: (entry: unknown) => unknown): readonly unknown[] {
     let next: unknown[] | null = null;
     for (let index = 0; index < value.length; index += 1) {
@@ -123,6 +143,7 @@ const BODY_CONTENT_FIELDS = {
     'terminal-output': ['data'],
     'permission-request': ['description', 'options'],
     'context-compaction': ['sanitizedErrorPreview'],
+    'helper-quiet-v1': ['summary', 'quietV1'],
     task_started: [],
     task_complete: [],
     turn_failed: [],
@@ -193,6 +214,10 @@ function readContentFields(fields: Readonly<Record<string, readonly string[]>>, 
 }
 
 function redactEventBody(data: Record<string, unknown>, mask: TranscriptTextMask): Record<string, unknown> {
+    if (data.type === 'worker-update' && isRecord(data.update)) {
+        const update = redactFields(data.update, ['quietV1'], mask);
+        return update === data.update ? data : { ...data, update };
+    }
     const fields = readContentFields(EVENT_CONTENT_FIELDS, data.type);
     return fields ? redactFields(data, fields, mask) : redactUnknownBody(data, mask);
 }
@@ -232,4 +257,14 @@ export function redactSessionMessageContentSecrets(message: unknown, mask: Trans
         ? CONTENT_PROJECTIONS[type as keyof typeof CONTENT_PROJECTIONS](content, mask)
         : redactUnknownBody(content, mask);
     return projected === content ? message : { ...message, content: projected };
+}
+
+/** Provider observations can place credential text in dynamic payload keys as well as values. */
+export function redactProviderObservation(value: unknown, mask: TranscriptTextMask): unknown {
+    if (typeof value === 'string') return mask(value);
+    if (Array.isArray(value)) return value.map(item => redactProviderObservation(item, mask));
+    if (value !== null && typeof value === 'object') {
+        return Object.fromEntries(Object.entries(value).map(([key, item]) => [mask(key), redactProviderObservation(item, mask)]));
+    }
+    return value;
 }

@@ -10,12 +10,15 @@ import type { DeploymentTargetVariablesSyncInputV1, DeploymentTargetVariablesSyn
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import type { HttpResponse } from '@happier-dev/plugin-sdk/http';
-import { vercelAccountIo as io, vercelEndpoint, vercelRequest, type VercelAccountIo } from './operations.js';
+import { readVercelPreviewVariableOwner, requireVercelManagedPreviewBranch, vercelAccountIo as io, vercelEndpoint,
+  vercelPreviewVariableComment, vercelRequest,
+  type VercelAccountIo, type VercelPlatformContext } from './operations.js';
 import { createDeploymentTargetVariableSyncV1, projectDeploymentTargetVariablesV1,
   type DeploymentTargetObservedVariableV1 } from '@happier-dev/deployment-protocol/v1';
 
 type Read = VercelRoleInput<DeploymentTargetVariablesReadInputV1>;
 type Sync = VercelRoleInput<DeploymentTargetVariablesSyncInputV1>;
+type VariableSelection = Pick<Read, 'providerIdentity' | 'providerEnvironment'>;
 type VariablesContext = VercelAccountIo & Readonly<{
   services: Readonly<{ secrets?: Pick<PluginAccountActionContext['services']['secrets'], 'readSavedSecret'> }>;
 }>;
@@ -34,10 +37,10 @@ const record = (value: unknown): value is Record<string, unknown> => value !== n
 function parsed(response: HttpResponse): unknown {
   try { return JSON.parse(new TextDecoder().decode(response.body)); } catch { return null; }
 }
-function scope(input: Read) {
+function scope(input: VariableSelection) {
   return input.providerEnvironment.selection;
 }
-function selected(row: Record<string, unknown>, input: Read): boolean {
+function selected(row: Record<string, unknown>, input: VariableSelection): boolean {
   const environment = scope(input);
   if (environment.kind === 'custom') return Array.isArray(row.customEnvironmentIds) && row.customEnvironmentIds.includes(environment.id);
   const targets = typeof row.target === 'string' ? [row.target] : row.target;
@@ -45,16 +48,40 @@ function selected(row: Record<string, unknown>, input: Read): boolean {
     && (environment.kind !== 'preview' || (row.gitBranch ?? undefined) === environment.gitBranch);
 }
 /** Vercel GET may contain value/legacyValue fields; only masked metadata enters the Action result. */
-function metadata(row: unknown, input: Read): DeploymentTargetObservedVariableV1 | null {
+function metadata(row: unknown, input: VariableSelection): DeploymentTargetObservedVariableV1 | null {
   if (!record(row) || !selected(row, input) || typeof row.key !== 'string' || typeof row.id !== 'string') return null;
   const providerRevision = typeof row.updatedAt === 'number' || typeof row.updatedAt === 'string' ? String(row.updatedAt) : undefined;
   return { key: row.key, providerId: row.id,
     secret: row.visibility === 'secret' || row.visibility === undefined && row.type !== 'plain',
     ...(providerRevision === undefined ? {} : { providerRevision }) };
 }
-async function readSnapshot(input: Read, ctx: VercelAccountIo) {
-  const url = vercelEndpoint(`/v10/projects/${encodeURIComponent(input.providerIdentity.providerResourceId)}/env`, input.providerIdentity.providerAccountId);
-  const response = await vercelRequest(io(ctx), url, ['read', 'GET']);
+function variableMembership(row: Record<string, unknown>) {
+  // Retain scope coordinates only; discard GET value fields before returning.
+  const target = typeof row.target === 'string' ? [row.target] : Array.isArray(row.target) ? row.target : [];
+  const customEnvironmentIds = Array.isArray(row.customEnvironmentIds) ? row.customEnvironmentIds : [];
+  return {
+    target: target.filter((value): value is string => typeof value === 'string'),
+    customEnvironmentIds: customEnvironmentIds.filter((value): value is string => typeof value === 'string'),
+  };
+}
+
+function isPreviewOnly(membership: ReturnType<typeof variableMembership> | undefined): boolean {
+  return membership?.target.length === 1 && membership.target[0] === 'preview' && membership.customEnvironmentIds.length === 0;
+}
+
+function writtenVariable(row: unknown, input: VariableSelection, ownerId: string | undefined) {
+  const value = metadata(row, input);
+  if (ownerId === undefined || (record(row) && isPreviewOnly(variableMembership(row))
+    && readVercelPreviewVariableOwner(row.comment) === ownerId)) return value;
+  return null;
+}
+
+async function readSnapshot(input: VariableSelection, ctx: VercelPlatformContext) {
+  const url = new URL(vercelEndpoint(`/v10/projects/${encodeURIComponent(input.providerIdentity.providerResourceId)}/env`,
+    input.providerIdentity.providerAccountId));
+  const environment = scope(input);
+  if (environment.kind === 'preview' && environment.gitBranch !== undefined) url.searchParams.set('gitBranch', environment.gitBranch);
+  const response = await vercelRequest(ctx, url.href, ['read', 'GET']);
   if (response.status < 200 || response.status >= 300) {
     throw new PluginError({
       code: readFailureCode(response.status),
@@ -64,48 +91,164 @@ async function readSnapshot(input: Read, ctx: VercelAccountIo) {
   const body = parsed(response);
   const rows = record(body) && Array.isArray(body.envs) ? body.envs : Array.isArray(body) ? body : null;
   if (!rows) throw new PluginError({ code: 'provider_response_invalid' });
-  const variables = rows.flatMap(row => { const value = metadata(row, input); return value ? [value] : []; });
-  // Retain scope coordinates only; discard GET value fields before returning.
-  const scopes = new Map(rows.flatMap(row => record(row) && typeof row.id === 'string'
-    ? [[row.id, { target: (typeof row.target === 'string' ? [row.target] : Array.isArray(row.target) ? row.target : [])
-        .filter((value): value is string => typeof value === 'string'),
-      customEnvironmentIds: (Array.isArray(row.customEnvironmentIds) ? row.customEnvironmentIds : [])
-        .filter((value): value is string => typeof value === 'string') }] as const] : []));
-  return { variables, scopes };
+  const variables: DeploymentTargetObservedVariableV1[] = [];
+  const scopes = new Map<string, ReturnType<typeof variableMembership>>();
+  const previewOwners = new Map<string, string>();
+  for (const row of rows) {
+    if (!record(row)) continue;
+    const value = metadata(row, input);
+    if (!value) continue;
+    variables.push(value);
+    const membership = variableMembership(row);
+    scopes.set(value.providerId, membership);
+    const owner = isPreviewOnly(membership) ? readVercelPreviewVariableOwner(row.comment) : undefined;
+    if (owner) previewOwners.set(value.providerId, owner);
+  }
+  return { variables, scopes, previewOwners };
 }
+
+function projectPreviewVariables(variables: readonly DeploymentTargetObservedVariableV1[], owners: ReadonlyMap<string, string>,
+  ownerId: string): DeploymentTargetVariablesReadResultV1['variables'] {
+  return variables.map(row => ({ ...row, present: true, owned: owners.get(row.providerId) === ownerId, drift: 'unknown' }));
+}
+
 async function read(input: Read, ctx: VercelAccountIo): Promise<DeploymentTargetVariablesReadResultV1> {
-  const observed = await readSnapshot(input, ctx);
-  return { v: 1, variables: projectDeploymentTargetVariablesV1(observed.variables, input.owned, { distinctRows: true }) };
+  const ownerId = input.managedPreviewEnvironmentId;
+  if (ownerId !== undefined) requireVercelManagedPreviewBranch(input, ownerId);
+  const observed = await readSnapshot(input, io(ctx));
+  return { v: 1, variables: ownerId === undefined
+    ? projectDeploymentTargetVariablesV1(observed.variables, input.owned, { distinctRows: true })
+    : projectPreviewVariables(observed.variables, observed.previewOwners, ownerId) };
+}
+
+function variableEndpoint(input: VariableSelection, id: string): string {
+  return vercelEndpoint(`/v9/projects/${encodeURIComponent(input.providerIdentity.providerResourceId)}/env/${encodeURIComponent(id)}`,
+    input.providerIdentity.providerAccountId);
+}
+
+async function deletePreviewVariable(input: VariableSelection, id: string, context: VercelPlatformContext): Promise<void> {
+  const url = variableEndpoint(input, id);
+  try {
+    const response = await vercelRequest(context, url, ['write', 'DELETE']);
+    if (response.status !== 404 && (response.status < 200 || response.status >= 300)) {
+      throw new PluginError({ code: readFailureCode(response.status),
+        failureCause: { phase: 'deployment.vercel.variables.remove', errorClass: 'Error', errorCode: null, httpStatus: response.status } });
+    }
+  } catch (error) {
+    if (isPluginError(error) && error.data.failureCause?.httpStatus === 404) return;
+    throw error;
+  }
+}
+
+/** Teardown reads ownership from the exact branch, including rows whose write reply was lost. */
+export async function settleVercelPreviewVariables(input: VariableSelection, ownerId: string, context: VercelPlatformContext,
+  observeOnly: boolean): Promise<boolean> {
+  const snapshot = await readSnapshot(input, context);
+  const rows = snapshot.variables.filter(row => snapshot.previewOwners.get(row.providerId) === ownerId);
+  if (observeOnly) return rows.length === 0;
+  for (const { providerId } of rows) await deletePreviewVariable(input, providerId, context);
+  return true;
 }
 
 /** https://vercel.com/docs/rest-api/projects/create-one-or-more-environment-variables */
 async function sync(input: Sync, ctx: VariablesContext): Promise<DeploymentTargetVariablesSyncResultV1> {
-  const planned = await createDeploymentTargetVariableSyncV1(input, ctx, async () => {
-    const snapshot = await readSnapshot(input, ctx);
-    return { snapshot, variables: snapshot.variables };
+  const ownerId = input.managedPreviewEnvironmentId;
+  const managed = ownerId !== undefined;
+  if (managed) requireVercelManagedPreviewBranch(input, ownerId);
+  const preview = managed ? await readSnapshot(input, io(ctx)) : undefined;
+  const desiredKeys = new Set(input.set.map(binding => binding.name));
+  const unchangedKeys = new Set(input.managedPreviewUnchangedKeys);
+  const conflicts = new Set<string>();
+  const currentByKey = new Map<string, string>();
+  if (preview) {
+    for (const row of preview.variables) {
+      const rowOwner = preview.previewOwners.get(row.providerId);
+      if (rowOwner === undefined) conflicts.add(row.key);
+      else if (rowOwner === ownerId) {
+        if (currentByKey.has(row.key)) conflicts.add(row.key);
+        currentByKey.set(row.key, row.providerId);
+      }
+    }
+  }
+  const planInput = preview ? { ...input, owned: [], remove: [], useOurs: [],
+    set: input.set.filter(binding => !conflicts.has(binding.name)
+      && !(unchangedKeys.has(binding.name) && currentByKey.has(binding.name))) } : input;
+  const planned = await createDeploymentTargetVariableSyncV1(planInput, ctx, async () => {
+    const snapshot = preview ?? await readSnapshot(input, io(ctx));
+    // The preview adapter has already classified marked rows and exact-scope conflicts.
+    return { snapshot, variables: preview ? [] : snapshot.variables };
   });
   if (planned.kind === 'custody_refused') return planned.result;
   const observed = planned.snapshot;
   const environment = scope(input);
+  const latest = new Map(observed.variables.map(row => [row.providerId, row]));
+  const observeWrite = (row: DeploymentTargetObservedVariableV1) => {
+    if (ownerId !== undefined) {
+      latest.set(row.providerId, row);
+      observed.previewOwners.set(row.providerId, ownerId);
+    } else planned.acknowledgeSet(row);
+  };
+  const failedRemovals = new Set<string>();
+  if (preview) {
+    const keepTheirs = new Set(input.keepTheirs);
+    for (const key of desiredKeys) {
+      if (conflicts.has(key) && !keepTheirs.has(key)) planned.fail(key, 'deployment_conflict');
+    }
+    for (const { key, providerId } of preview.variables) {
+      const rowOwner = preview.previewOwners.get(providerId);
+      if (rowOwner === undefined || (rowOwner === ownerId && desiredKeys.has(key))) continue;
+      // Give a replacement a new row ID: an older close may already have listed this ID.
+      try {
+        await deletePreviewVariable(input, providerId, io(ctx));
+        latest.delete(providerId);
+      } catch (error) {
+        failedRemovals.add(key);
+        planned.fail(key, writeFailureCode(error));
+      }
+    }
+  }
   const batch = planned.set.map(({ key, value, secret }) => ({
     key, value, type: secret ? 'sensitive' : 'plain',
+    ...(ownerId === undefined ? {} : { comment: vercelPreviewVariableComment(ownerId) }),
     ...(environment.kind === 'custom' ? { customEnvironmentIds: [environment.id] } : { target: [environment.kind],
       ...(environment.kind === 'preview' && environment.gitBranch !== undefined ? { gitBranch: environment.gitBranch } : {}) }),
   }));
-  if (batch.length > 0) {
+  const create = [];
+  for (const variable of batch) {
+    if (failedRemovals.has(variable.key)) continue;
+    const id = currentByKey.get(variable.key);
+    if (id !== undefined) {
+      try {
+        const response = await vercelRequest(io(ctx), variableEndpoint(input, id), ['write', 'PATCH'], {
+          headers: { 'content-type': 'application/json' },
+          body: new TextEncoder().encode(JSON.stringify(variable)),
+        });
+        if (response.status < 200 || response.status >= 300) {
+          planned.fail(variable.key, 'provider_request_failed');
+          continue;
+        }
+        const updated = writtenVariable(parsed(response), input, ownerId);
+        if (updated?.providerId === id && updated.key === variable.key) observeWrite(updated);
+        else planned.fail(variable.key, 'outcome_unknown');
+      } catch (error) {
+        planned.fail(variable.key, writeFailureCode(error));
+      }
+    } else create.push(variable);
+  }
+  if (create.length > 0) {
     try {
       const url = new URL(vercelEndpoint(`/v10/projects/${encodeURIComponent(input.providerIdentity.providerResourceId)}/env`, input.providerIdentity.providerAccountId));
-      url.searchParams.set('upsert', 'true');
+      if (!managed) url.searchParams.set('upsert', 'true');
       const response = await vercelRequest(io(ctx), url.href, ['write', 'POST'], { headers: { 'content-type': 'application/json' },
-        body: new TextEncoder().encode(JSON.stringify(batch.length === 1 ? batch[0] : batch)) });
+        body: new TextEncoder().encode(JSON.stringify(create.length === 1 ? create[0] : create)) });
       if (response.status < 200 || response.status >= 300) {
-        for (const { key } of batch) planned.fail(key, 'provider_request_failed');
+        for (const { key } of create) planned.fail(key, 'provider_request_failed');
       } else {
         const body = parsed(response);
         const created = record(body) ? body.created : undefined;
         const acknowledged = new Map<string, DeploymentTargetObservedVariableV1 | null>();
         for (const row of Array.isArray(created) ? created : [created]) {
-          const value = metadata(row, input);
+          const value = writtenVariable(row, input, ownerId);
           if (value) acknowledged.set(value.key, acknowledged.has(value.key) ? null : value);
         }
         const refused = new Set<string>();
@@ -114,14 +257,14 @@ async function sync(input: Sync, ctx: VariablesContext): Promise<DeploymentTarge
           const key = row.error.envVarKey ?? row.error.key;
           if (typeof key === 'string') refused.add(key);
         }
-        for (const { key } of batch) {
+        for (const { key } of create) {
           const value = acknowledged.get(key);
-          if (value && !refused.has(key)) planned.acknowledgeSet(value);
+          if (value && !refused.has(key)) observeWrite(value);
           else planned.fail(key, refused.has(key) && !acknowledged.has(key) ? 'provider_request_failed' : 'outcome_unknown');
         }
       }
     } catch (error) {
-      for (const { key } of batch) planned.fail(key, writeFailureCode(error));
+      for (const { key } of create) planned.fail(key, writeFailureCode(error));
     }
   }
   if (planned.remove.length > 0) {
@@ -129,15 +272,15 @@ async function sync(input: Sync, ctx: VariablesContext): Promise<DeploymentTarge
       const capturedScope = observed.scopes.get(providerId);
       if (!capturedScope) return { ok: false as const, key, code: 'provider_response_invalid' as const };
       ctx.signal.throwIfAborted();
-      const url = new URL(vercelEndpoint(`/v9/projects/${encodeURIComponent(input.providerIdentity.providerResourceId)}/env/${encodeURIComponent(providerId)}`, input.providerIdentity.providerAccountId));
+      const url = variableEndpoint(input, providerId);
       const target = capturedScope.target.filter(value => environment.kind === 'custom' || value !== environment.kind);
       const customEnvironmentIds = capturedScope.customEnvironmentIds.filter(value => environment.kind !== 'custom' || value !== environment.id);
       // PATCH's optional value keeps other environments' existing secret material.
       // Only a row belonging solely to this selected scope can be deleted whole.
       const response = target.length || customEnvironmentIds.length
-        ? await vercelRequest(io(ctx), url.href, ['write', 'PATCH'], { headers: { 'content-type': 'application/json' },
+        ? await vercelRequest(io(ctx), url, ['write', 'PATCH'], { headers: { 'content-type': 'application/json' },
             body: new TextEncoder().encode(JSON.stringify({ target, customEnvironmentIds })) })
-        : await vercelRequest(io(ctx), url.href, ['write', 'DELETE']);
+        : await vercelRequest(io(ctx), url, ['write', 'DELETE']);
       if (response.status < 200 || response.status >= 300) return { ok: false as const, key, code: 'provider_request_failed' as const };
       return { ok: true as const, key };
     }));
@@ -152,7 +295,9 @@ async function sync(input: Sync, ctx: VariablesContext): Promise<DeploymentTarge
       }
     }
   }
-  return planned.result();
+  const result = planned.result();
+  return ownerId === undefined ? result
+    : { ...result, owned: [], variables: projectPreviewVariables([...latest.values()], observed.previewOwners, ownerId) };
 }
 
 const common = { execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },

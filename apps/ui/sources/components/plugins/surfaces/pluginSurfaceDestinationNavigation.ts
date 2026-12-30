@@ -541,6 +541,12 @@ export function usePluginSurfaceDestinationNavigationBinding(): PluginSurfaceDes
     } satisfies PluginSurfaceDestinationNavigationBinding : null, [binding, openSurface]);
 }
 
+/** The incumbent Details owner a local control can capture for an Action. */
+export const PluginDetailsActionNavigationContext = React.createContext<Readonly<{
+    targetKind: 'app' | 'session';
+    openSurface: PluginSurfaceOpenHandler;
+}> | null>(null);
+
 /** Stamp the actual mounted column, including when a parent lends its opener to a child surface. */
 export function usePaneRegionPluginSurfaceOpener(open: PluginSurfaceOpenHandler | undefined): PluginSurfaceOpenHandler | undefined {
     const region = usePaneRegion();

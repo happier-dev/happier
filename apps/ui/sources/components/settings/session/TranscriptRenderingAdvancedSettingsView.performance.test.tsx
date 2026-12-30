@@ -140,6 +140,29 @@ describe('Transcript advanced settings (performance)', () => {
         expect(screen.findRowByTitle('settingsSession.transcript.advanced.listImplementationTitle')).toBeNull();
     });
 
+    it('lets the same numeric draft be submitted again when settings.set is re-enabled', async () => {
+        const { ActionsSettingsV1Schema } = await import('@happier-dev/protocol/actions/actionSettings');
+        await act(async () => { storage.getState().applySettingsLocal({
+            actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, actions: { 'settings.set': { disabledSurfaces: ['ui'] } } }),
+        }); });
+        const screen = await renderView();
+        const field = () => screen.findAll((node) =>
+            String(node.type) === 'TextInput' && node.props.testID === 'settings-transcript-advanced-coalesce-window')[0]!;
+        await act(async () => { field().props.onChangeText('900'); });
+        await act(async () => { field().props.onBlur(); });
+        await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith(
+            expect.stringContaining('actionConfirmations.turnedOffTitle'), 'actionConfirmations.turnedOffMessage', expect.any(Array),
+        ));
+        expect(storage.getState().settings.transcriptStreamingCoalesceWindowMs).toBe(16);
+
+        await act(async () => { storage.getState().applySettingsLocal({
+            actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1 }),
+        }); });
+        expect(field().props.value).toBe('900');
+        await act(async () => { field().props.onBlur(); });
+        await vi.waitFor(() => expect(storage.getState().settings.transcriptStreamingCoalesceWindowMs).toBe(900));
+    });
+
     it('saves the full edited interval to its Account and restores it when Advanced Transcript is reopened', async () => {
         const serverUrl = 'https://provider-settings-account.test';
         const home = account.home.findByServerUrl(serverUrl);

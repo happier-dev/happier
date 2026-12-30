@@ -202,14 +202,26 @@ New Session preselects your own computer. If you only use cloud computers, it
 preselects the one you used last, also while it sleeps: Send wakes it. It never
 preselects a cloud computer you haven't used before, and it never creates one.
 
+If Happier can't reach the daemon on the selected computer, check that the
+computer is online and the daemon is connected, then retry. If Happier reports
+that the computer lacks the session-start command, update Happier on that
+computer and retry.
+
 ### Choose code for a cloud session
 
-In the 0.3 alpha, launching a Machine through Happier Cloud requires a Plain
-preset. To launch an end-to-end encrypted preset, choose your own Machine under
-**Managed from**. A Plain preset for a provider your Home can start by itself can
-name the Home there instead, so it doesn't need one of your computers to be on.
+If your Account uses end-to-end encryption, the presets you save are encrypted
+too. In the 0.3 alpha, you can start one in two ways:
 
-With such a preset you can also press Send on a phone or in a browser that can't
+- **On a cloud computer paid for by Happier.** Start it from the app and keep the
+  app open until the Session is running. The app checks the new computer and
+  passes it the saved sign-in you chose, encrypted for that computer only.
+- **From your own Machine.** Choose it under **Managed from**. It opens the preset
+  and starts the computer.
+
+A Plain preset for a provider your Home can start by itself can name the Home
+under **Managed from** instead, so it doesn't need one of your computers to be on.
+
+With such a Plain preset you can also press Send on a phone or in a browser that can't
 reach the provider itself, and close the app right away. Your Home makes the
 computer, and the computer starts your Session with your message. If the preset
 doesn't allow cloud runs yet, the button says **Allow cloud runs**: it turns them
@@ -238,7 +250,7 @@ New Session shows the policy reported by the selected Machine. A managed Machine
 
 ### New session presentation
 
-In 0.3 development builds, **New session** opens in the presentation you choose: **Docked** (the default), **Modal** or **Screen**. With Docked, New session focuses Home's composer when you are on Home and opens a floating composer on any other page. Modal opens New session above the current page, and Screen opens it as its own page, wherever you start.
+In 0.3 development builds, **New session** opens in the presentation you choose: **Docked** (the default), **Modal** or **Screen**. With Docked and **Start with** set to **Composer**, New session focuses Home's composer when you are on Home and opens a floating composer on any other page. Choose **Wizard** under **Settings → Sessions** to open the wizard above the current page when Docked is selected. Modal opens New session above the current page, and Screen opens it as its own page, wherever you start.
 
 While the floating composer is open in a session, that session's composer and transcript stay in place. You can still use controls outside the card. Opening New again focuses the current draft. **Start another** creates a fresh draft. On desktop the card stays open, in the same place, while you move between pages, until you collapse or close it. On phones it belongs to the screen you opened it on and returns when you go back. Either way, navigating preserves the chosen machine, folder, prompt, and source context. Android Back closes the dock while its input has focus.
 

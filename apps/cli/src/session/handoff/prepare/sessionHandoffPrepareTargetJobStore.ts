@@ -11,7 +11,7 @@ import { z } from 'zod/mini';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 
 import { SessionHandoffPrepareTargetRequestSchema, SessionHandoffPrepareTargetResultGetSuccessResponseSchema } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
-import { SessionHandoffStatusSchema } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
+import { SESSION_HANDOFF_TRANSFER_STARTED_BEFORE_UPDATE_CODE, SessionHandoffStatusSchema } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
 
 import {
   releaseSessionHandoffPrepareTargetJobLease,
@@ -622,9 +622,7 @@ async function readPrepareTargetJobFileUnlocked(filePath: string, quarantineInva
       if (quarantineInvalid) await quarantineInvalidPrepareTargetJobFile(filePath);
       return null;
     }
-    const value = normalizePredecessorV2RecoveryActions(decoded);
-    const parsed = createStoredReadSchema(SessionHandoffPrepareTargetJobRecordSchema).safeParse(value);
-    return parsed.success ? parsed.data : null;
+    return parseStoredPrepareTargetJob(decoded);
   } catch (error) {
     const nodeError = error as NodeJS.ErrnoException;
     if (nodeError?.code === 'ENOENT') {
@@ -692,9 +690,7 @@ async function readPrepareTargetJobFile(filePath: string): Promise<SessionHandof
         async () => await readPrepareTargetJobFileUnlocked(filePath),
       );
     }
-    const value = normalizePredecessorV2RecoveryActions(decoded);
-    const parsed = createStoredReadSchema(SessionHandoffPrepareTargetJobRecordSchema).safeParse(value);
-    return parsed.success ? parsed.data : null;
+    return parseStoredPrepareTargetJob(decoded);
   } catch (error) {
     const nodeError = error as NodeJS.ErrnoException;
     if (nodeError?.code === 'ENOENT') {
@@ -702,6 +698,40 @@ async function readPrepareTargetJobFile(filePath: string): Promise<SessionHandof
     }
     throw error;
   }
+}
+
+function parseStoredPrepareTargetJob(value: unknown): SessionHandoffPrepareTargetJobRecord | null {
+  const parsed = createStoredReadSchema(SessionHandoffPrepareTargetJobRecordSchema)
+    .safeParse(normalizePredecessorV2RecoveryActions(value));
+  if (!parsed.success) return null;
+  const job = parsed.data;
+  if (job.schemaVersion !== SESSION_HANDOFF_PREPARE_TARGET_JOB_SCHEMA_VERSION_V1
+    || !job.jobId.startsWith('prepare_') || job.prepareTargetResult || job.cancelRequestedAtMs !== undefined
+    || (job.status.status !== 'pending' && job.status.status !== 'in_progress'
+      && job.status.status !== 'awaiting_user_resume' && job.status.status !== 'awaiting_recovery')) {
+    return job;
+  }
+
+  // The admitted request already validated the publication and normalized its spelling.
+  // Only the stored predecessor field can identify a transfer created by the old writer.
+  const stored = value as { prepareTargetRequest?: { handoffMetadataV2?: Record<string, unknown> } };
+  const publications = stored.prepareTargetRequest?.handoffMetadataV2;
+  if (!publications?.providerBundleTransferPublication || publications.agentBundleTransferPublication) return job;
+
+  const code = SESSION_HANDOFF_TRANSFER_STARTED_BEFORE_UPDATE_CODE;
+  const message = 'This transfer was started before the update. Start it again from the original Session.';
+  return {
+    ...job,
+    lastErrorCode: code,
+    lastErrorMessage: message,
+    status: {
+      ...job.status,
+      status: 'failed',
+      recoveryActions: [],
+      failure: { code, message },
+      ...(job.status.progress ? { progress: { ...job.status.progress, resumable: false } } : {}),
+    },
+  };
 }
 
 /**

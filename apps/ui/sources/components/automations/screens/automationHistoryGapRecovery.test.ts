@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { ActionInvokeInputSchema, type ActionInvokeInput } from '@happier-dev/protocol/actions/actionInvokeInput';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/invokeActionIdV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     AutomationSourceSelectorIdV1Schema} from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
@@ -31,6 +32,7 @@ import {
 import {
     type AutomationEventSourceStatusV1} from '@happier-dev/protocol/automations/automationEventSourceStatusV1';
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
+import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 vi.mock('socket.io-client', async (importOriginal) =>
@@ -47,7 +49,9 @@ import { createActivePluginAccountAvailabilityProjectionHydrator } from '@/sync/
 import { clearDaemonMergedProjectionCacheForTests, loadDaemonMergedProjectionInputs, readCachedDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { resetMachineProjectionReadsForTests } from '@/sync/ops/machineContributionRegistryProjection';
 import { createDeferred, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -363,7 +367,7 @@ function answerDefinition(definition: AutomationDefinitionListItem) {
     const triggerDefinitionEnvelope = JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
         mode: 'plain',
         binding: { v: 1, automationId: definition.id, triggerId: trigger.id, triggerRevision: trigger.revision,
-            triggerKind: trigger.kind, eventRef: trigger.eventRef, sourceSelectorId: trigger.sourceSelectorId },
+            triggerKind: trigger.kind, eventRef: trigger.eventRef, sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse(trigger.sourceSelectorId) },
         definition: { v: 1, sourceInstanceId: 'repository:42', sourceConfig: { repositoryId: '42' },
             displayLabel: 'acme/widgets', filter: null, maximumObservationAgeMs: null },
     }));
@@ -380,13 +384,13 @@ function answerDefinition(definition: AutomationDefinitionListItem) {
     }) });
 }
 
-async function renderTriggerHistory() {
+async function renderTriggerHistory(accountLifetime = ACCOUNT_LIFETIME) {
     const { WorkflowTriggerRunHistory } = await import('@/components/workflows/triggers/WorkflowTriggerRunHistory');
     home.answer(SERVER_ID, `POST ${WORKFLOW_HISTORY_PATH}`, {
         body: { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {}, triggerDispositions: [] },
     });
     return await renderScreen(React.createElement(WorkflowTriggerRunHistory, {
-        automationId: AUTOMATION_ID, triggerId: TRIGGER_ID, accountLifetime: ACCOUNT_LIFETIME,
+        automationId: AUTOMATION_ID, triggerId: TRIGGER_ID, accountLifetime,
     }));
 }
 
@@ -402,9 +406,9 @@ beforeEach(async () => {
     automationAfterAction = undefined;
     actionRequests.length = 0;
     rpcRequests.length = 0;
-    const credentials = { token: createAccountTokenForTests(ACCOUNT_ID, { currentAccount: true }) };
-    const serverId = await home.addHome({ name: 'History gap', serverUrl: SERVER_URL, serverIdentityId: SERVER_IDENTITY_ID,
-        accountId: ACCOUNT_ID, credentials });
+});
+
+function answerWatcherHome(serverId: string) {
     const machine = createPlainMachineRowFixture({ id: MACHINE_ID, accountId: ACCOUNT_ID });
     home.answer(serverId, '/v1/machines', { body: [machine] });
     // Account-qualified daemon reads admit transport from the Home's exact
@@ -430,22 +434,11 @@ beforeEach(async () => {
         body: PluginAvailabilityIntentsListActionOutputV1Schema.parse({ availabilityCursor: 1, pluginIds: [PLUGIN_ID],
             intentReads: [{ pluginId: PLUGIN_ID, response: intentRead }], failedPluginIds: [], nextCursor: null }),
     });
-    connection = await restoreServerAccountForTest({ serverUrl: SERVER_URL, serverIdentityId: SERVER_IDENTITY_ID,
-        accountId: ACCOUNT_ID, credentials, request: async (url, init) => {
-            const response = await home.request(url, init);
-            return response.status === 404
-                ? createEmptyAccountBootstrapHttpResponse(new URL(String(url)).pathname, init) ?? response
-                : response;
-        } });
-    SERVER_ID = connection.serverId;
-    answerDefinition(automation());
-    const { storage } = await import('@/sync/domains/state/storage');
-    await waitForHomeGovernance(() => expect(storage.getState().profileScope).toEqual({ serverId: SERVER_ID, accountId: ACCOUNT_ID }));
-    const lifetime = captureActiveServerAccountScopeLifetime();
-    if (!lifetime) throw new Error('History recovery Account lifetime is unavailable');
-    ACCOUNT_LIFETIME = lifetime;
+}
+
+async function answerWatcherRecoveryAction() {
     await answerExternalActionAccountForHome(home, SERVER_ID, {
-        machineId: MACHINE_ID, actionId: 'action.invoke', tokenEpoch: 0, requesterInvocation: 'required',
+        machineId: MACHINE_ID, actionId: ACTION_INVOKE_ACTION_ID_V1, tokenEpoch: 0, requesterInvocation: 'required',
         execute: input => {
             actionRequests.push(ActionInvokeInputSchema.parse(input));
             if (automationAfterAction) {
@@ -463,6 +456,28 @@ beforeEach(async () => {
             } : null;
         },
     });
+}
+
+async function setupActiveWatcherHome() {
+    const credentials = { token: createAccountTokenForTests(ACCOUNT_ID, { currentAccount: true }) };
+    const serverId = await home.addHome({ name: 'History gap', serverUrl: SERVER_URL, serverIdentityId: SERVER_IDENTITY_ID,
+        accountId: ACCOUNT_ID, credentials });
+    answerWatcherHome(serverId);
+    connection = await restoreServerAccountForTest({ serverUrl: SERVER_URL, serverIdentityId: SERVER_IDENTITY_ID,
+        accountId: ACCOUNT_ID, credentials, request: async (url, init) => {
+            const response = await home.request(url, init);
+            return response.status === 404
+                ? createEmptyAccountBootstrapHttpResponse(new URL(String(url)).pathname, init) ?? response
+                : response;
+        } });
+    SERVER_ID = connection.serverId;
+    answerDefinition(automation());
+    const { storage } = await import('@/sync/domains/state/storage');
+    await waitForHomeGovernance(() => expect(storage.getState().profileScope).toEqual({ serverId: SERVER_ID, accountId: ACCOUNT_ID }));
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('History recovery Account lifetime is unavailable');
+    ACCOUNT_LIFETIME = lifetime;
+    await answerWatcherRecoveryAction();
     await sync.refreshMachines({ serverId: SERVER_ID });
     await sync.refreshAutomations();
     const refreshed = await createActivePluginAccountAvailabilityProjectionHydrator().refresh();
@@ -474,7 +489,7 @@ beforeEach(async () => {
     expect(inputs, JSON.stringify({ methods: rpcRequests.map(request => request.method), kind: cached?.kind,
         reason: cached && 'reason' in cached ? cached.reason : null })).not.toBeNull();
     expect(readAutomationHistoryGapRecoveryEligibleEvent({ inputs, automation: automation(), triggerId: TRIGGER_ID })).toEqual(rpcEvent);
-});
+}
 
 afterEach(async () => {
     standardCleanup();
@@ -487,7 +502,117 @@ afterEach(async () => {
     await home.reset();
 });
 
+it.each(['empty rows', 'B controls'] as const)('catches up from the addressed Home B History while staying signed in on Home A (%s)', async (check) => {
+    const homeAUrl = 'https://history-gap-active.test';
+    const homeAIdentity = 'srv_history_gap_active';
+    const accountA = 'account-active';
+    const credentialsA = { token: createAccountTokenForTests(accountA, { currentAccount: true }) };
+    const serverA = await home.addHome({ name: 'Active Home', serverUrl: homeAUrl,
+        serverIdentityId: homeAIdentity, accountId: accountA, credentials: credentialsA });
+    SERVER_ID = await home.addHome({ name: 'Watcher Home', serverUrl: SERVER_URL, serverIdentityId: SERVER_IDENTITY_ID,
+        accountId: ACCOUNT_ID, active: false, currentAccount: true });
+    home.answer(serverA, '/v1/machines', { body: [] });
+    const activeRun = createWorkflowRunSummaryFixture({
+        id: 'active-home-run', ownerAccountId: accountA, state: 'claimed',
+        origin: { kind: 'automation', automationId: AUTOMATION_ID, cause: {
+            kind: 'trigger', triggerId: TRIGGER_ID, triggerRevision: TRIGGER_REVISION, triggerKind: 'schedule',
+            occurredAt: 1, evidence: { scheduledFor: 1 },
+            occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: TRIGGER_ID,
+                evidence: { v: 1, kind: 'schedule', scheduledFor: 1 } }),
+        } },
+    });
+    home.answer(serverA, `POST ${WORKFLOW_HISTORY_PATH}`, {
+        body: { runs: [activeRun], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {}, triggerDispositions: [] },
+    });
+    home.answer(SERVER_ID, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+    answerWatcherHome(SERVER_ID);
+    answerDefinition(automation());
+    await answerWatcherRecoveryAction();
+    automationAfterAction = automation({ updatedAt: 2, triggers: [eventTrigger({
+        sourceStatus: eventSourceStatus(check === 'B controls'
+            ? { state: 'backingOff', code: 'rateLimited', revision: 5 }
+            : { state: 'baselined', code: null, revision: 5 }),
+    })] });
+
+    connection = await restoreServerAccountForTest({ serverUrl: homeAUrl, serverIdentityId: homeAIdentity,
+        accountId: accountA, credentials: credentialsA, additionalRequestOrigins: [SERVER_URL],
+        request: async (url, init) => {
+            const response = await home.request(url, init);
+            return response.status === 404 && new URL(String(url)).origin === homeAUrl
+                ? createEmptyAccountBootstrapHttpResponse(new URL(String(url)).pathname, init) ?? response
+                : response;
+        } });
+    const readActiveScope = () => captureActiveServerAccountScopeLifetime()?.scope;
+    await waitForHomeGovernance(() => expect(readActiveScope()).toEqual({ serverId: connection?.serverId, accountId: accountA }));
+    const activeLifetime = captureActiveServerAccountScopeLifetime();
+    if (!activeLifetime) throw new Error('Expected the Home A account to be active');
+    const activeScope = activeLifetime.scope;
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const accountB = await captureLazyActionAccountContext(SERVER_ID);
+    SERVER_ID = accountB.accountLifetime.scope.serverId;
+    const { startConcurrentSessionCacheSync, stopConcurrentSessionCacheSync } = await import('@/sync/runtime/orchestration/concurrentSessionCache');
+    const previousConcurrentFlag = process.env.EXPO_PUBLIC_HAPPY_MULTI_SERVER_CONCURRENT;
+    process.env.EXPO_PUBLIC_HAPPY_MULTI_SERVER_CONCURRENT = '1';
+    startConcurrentSessionCacheSync();
+    try {
+        expect(readCachedDaemonMergedProjectionCacheEntry({ machineId: MACHINE_ID, serverId: SERVER_ID })).toBeNull();
+
+        const activeScreen = await renderTriggerHistory(activeLifetime);
+        try {
+            await waitForHomeGovernance(() =>
+                expect(activeScreen.findByTestId('session-work-trigger-history-row:active-home-run')).not.toBeNull());
+        } finally {
+            await activeScreen.unmount();
+        }
+        const screen = await renderTriggerHistory(accountB.accountLifetime);
+        try {
+            await waitForHomeGovernance(() => expect(home.requestsFor(WORKFLOW_HISTORY_PATH)
+                .map(request => request.serverUrl)).toContain(SERVER_URL));
+            const recovery = await waitForHomeGovernance(() => {
+                const button = screen.findAll(row => row.props.testID === 'automation-history-gap-recovery-run'
+                    && typeof row.props.onPress === 'function')[0];
+                expect(button, 'the reporting Machine on Home B enables Catch up from B History').toBeDefined();
+                return button!;
+            });
+            const { t } = await import('@/text');
+            await waitForHomeGovernance(() =>
+                expect(screen.getTextContent()).toContain(t('workflows.empty.runsTitle')));
+            expect(screen.findByTestId('session-work-trigger-history-row:active-home-run')).toBeNull();
+            const readsBeforeRecovery = home.requestsFor(DEFINITION_PATH).length;
+            await pressTestInstanceAsync(recovery, 'Catch up from Home B History');
+            await waitForHomeGovernance(() => expect(actionRequests).toMatchObject([{
+                action: { pluginId: PLUGIN_ID, localId: ACTION_LOCAL_ID },
+                input: { automationId: AUTOMATION_ID, triggerId: TRIGGER_ID, triggerRevision: TRIGGER_REVISION, sourceSelectorId: SOURCE_SELECTOR_ID },
+            }]));
+            await waitForHomeGovernance(() => expect(screen.findByTestId('automation-history-gap-recovery')).toBeNull());
+            const expectOnlyWatcherHome = (requests: typeof home.requests) => {
+                expect([...new Set(requests.map(request => request.serverUrl))]).toEqual([SERVER_URL]);
+                expect(requests.every(request => request.token === accountB.credentials.token)).toBe(true);
+            };
+            expectOnlyWatcherHome(home.requestsFor(DEFINITION_PATH));
+            expect(home.requestsFor(DEFINITION_PATH).slice(readsBeforeRecovery)).toHaveLength(1);
+            expectOnlyWatcherHome(home.requestsFor(`/v1/actions/${ACTION_INVOKE_ACTION_ID_V1}`));
+            expectOnlyWatcherHome(home.requests.filter(request => request.path.startsWith('/v1/plugins/availability/')));
+            expect(home.requestsFor(`/v1/machines/${MACHINE_ID}`).map(request => request.serverUrl)).not.toContain(homeAUrl);
+            expect(readActiveScope()).toEqual(activeScope);
+            if (check === 'B controls') {
+                const historyId = `session-work-trigger-history:${AUTOMATION_ID}`;
+                expect.soft(screen.findByTestId(`${historyId}-observation`)).not.toBeNull();
+                expect.soft(screen.findByTestId(`${historyId}-test-sample`)).not.toBeNull();
+            }
+        } finally {
+            await screen.unmount();
+        }
+    } finally {
+        stopConcurrentSessionCacheSync();
+        if (previousConcurrentFlag === undefined) delete process.env.EXPO_PUBLIC_HAPPY_MULTI_SERVER_CONCURRENT;
+        else process.env.EXPO_PUBLIC_HAPPY_MULTI_SERVER_CONCURRENT = previousConcurrentFlag;
+        accountB.dispose();
+    }
+});
+
 describe('automation history-gap recovery status', () => {
+    beforeEach(setupActiveWatcherHome);
     it('recognizes the exact Plugin Event trigger without treating another trigger as the source', () => {
         const event = automation();
         expect(isPluginEventAutomationTrigger(readEventTrigger(event, TRIGGER_ID))).toBe(true);
@@ -750,6 +875,7 @@ describe('automation history-gap recovery status', () => {
 });
 
 describe('AutomationHistoryGapRecoveryAction', () => {
+    beforeEach(setupActiveWatcherHome);
     it('recovers an enabled native watcher only through its admitted source candidate and exact observer binding', async () => {
         const sourceCustody = { kind: 'development', registeredRootId: 'native-github-root' } as const;
         const origin = { serverIdentityId: SERVER_IDENTITY_ID, sourceRef: { machineId: MACHINE_ID, pluginId: PLUGIN_ID, sourceCustody } };
@@ -790,6 +916,7 @@ describe('AutomationHistoryGapRecoveryAction', () => {
         try {
             const { AutomationHistoryGapRecoveryAction } = await import('./AutomationHistoryGapRecoveryAction');
             const screen = await renderScreen(React.createElement(AutomationHistoryGapRecoveryAction, {
+            accountLifetime: ACCOUNT_LIFETIME, addressed: false,
                 automation: currentAutomation, triggerId: TRIGGER_ID, isCurrentRoute: () => true, rereadAutomationStatus,
             }));
             await waitForHomeGovernance(() => expect(rpcRequests.some(request =>
@@ -942,6 +1069,7 @@ describe('AutomationHistoryGapRecoveryAction', () => {
 
         const { AutomationHistoryGapRecoveryAction } = await import('./AutomationHistoryGapRecoveryAction');
         const screen = await renderScreen(React.createElement(AutomationHistoryGapRecoveryAction, {
+            accountLifetime: ACCOUNT_LIFETIME, addressed: false,
             automation: currentAutomation,
             triggerId: TRIGGER_ID,
             isCurrentRoute: () => true,
@@ -987,6 +1115,7 @@ describe('AutomationHistoryGapRecoveryAction', () => {
 
         const { AutomationHistoryGapRecoveryAction } = await import('./AutomationHistoryGapRecoveryAction');
         const screen = await renderScreen(React.createElement(AutomationHistoryGapRecoveryAction, {
+            accountLifetime: ACCOUNT_LIFETIME, addressed: false,
             automation: currentAutomation,
             triggerId: TRIGGER_ID,
             isCurrentRoute: () => true,

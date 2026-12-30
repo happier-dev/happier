@@ -5,6 +5,7 @@ import {
     type ManagedSessionDefaultsV1,
     type ManagedSessionExplicitChoicesV1,
 } from '@happier-dev/protocol/teams';
+import { projectStoredAccountLeveledSettingsV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { getOrganizationPolicySessionDefaults } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { readOrganizationPolicy } from '@/sync/domains/organizationPolicy/organizationPolicy';
 import { resolveTeamViewState, type TeamViewState } from '@/components/settings/teams/teamViewState';
@@ -17,8 +18,11 @@ import type { Settings } from '@/sync/domains/settings/settings';
 
 /** Account settings retain provider aliases; the defaults resolver consumes intents. */
 export function projectAccountManagedSessionDefaults(settings: Pick<Settings,
-    'sessionDefaultPermissionModeByTargetKey' | 'providerDefaultModelSelectionsByAgentTargetKeyV1'>): ManagedSessionDefaultsV1 {
+    'sessionDefaultPermissionModeByTargetKey' | 'providerDefaultModelSelectionsByAgentTargetKeyV1'>,
+    rawSettings?: Readonly<Record<string, unknown>>): ManagedSessionDefaultsV1 {
+    const savedChoices = projectStoredAccountLeveledSettingsV1(rawSettings);
     return {
+        ...(savedChoices ? { settings: savedChoices } : {}),
         permissionModeByAgentTargetKey: Object.fromEntries(Object.entries(settings.sessionDefaultPermissionModeByTargetKey)
             .flatMap(([targetKey, mode]) => {
                 const intent = parseAgentPermissionIntentV1Alias(mode);

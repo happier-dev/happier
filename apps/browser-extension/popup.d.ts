@@ -4,6 +4,7 @@ import type { BrowserTabGroupStatus } from './tabGroupStatus.js';
 type PopupTabGroup = {
   key: string;
   sessionId: string | null;
+  sessionServerId?: string;
   label: string;
   count: number;
   color: string;

@@ -53,7 +53,7 @@ In 0.3 development, you can choose a shared Machine with **Can use** and
 **Full** Account access for a Workflow or schedule. The review shows what
 Happier sends for the Run or keeps for the schedule.
 
-With or without Account encryption, your Home makes a Happier sign-in for your
+For **Full** access, your Home makes a Happier sign-in for your
 Account on that computer. For an encrypted Account, Happier also sends the
 keys the Workflow needs and keeps your Account's encryption key out of the
 handoff. People with terminal or Agent access there may use the sign-in to
@@ -83,6 +83,12 @@ Run again.
 When your access to the Machine ends, Happier deletes the sign-in that your saved
 schedules kept there, as soon as that Machine is connected. The schedule says that
 you no longer have access, and it runs again once you choose another computer.
+
+In 0.3 development, you can also save an Account Workflow schedule on one fixed
+Machine with **Restricted** access, with or without Account encryption. The
+Machine can be offline when you save. It receives the saved Workflow and the
+sign-ins selected for its steps when the Run starts. Your Happier sign-in and
+Account encryption key stay on your own devices.
 
 If you own the shared Machine, open its Machine page and find **Other people’s
 Runs**. You can choose **Stop** and confirm for an active Run started there by a
@@ -123,9 +129,14 @@ you haven't saved. If it's your draft and there are no inputs, targets, or
 other choices to review, one press starts the test. Otherwise, check the
 review and choose **Start** when ready. Any required approval still appears.
 **Test step** follows the same review rules. The results appear in the editor,
-and nothing is saved. A test can run real Actions.
+and nothing is saved. A test can run real Actions. For a Workflow file in a
+repository, choose **Test run**, review the draft, and choose **Start**.
+**Run now** uses the saved file on disk.
 
-Open a step in the Workflow editor to see its **Step I/O**. In **Input**, use
+Open a step in the Workflow editor to see its **Step I/O**. In Quick Sentence,
+choose a project, open a step's options and choose **Test step**. In **Output**,
+choose **Pin output** to reuse a result while editing the sentence.
+In **Input**, use
 **Schema** to see how values are defined. Use **Values** to inspect data from
 an earlier step in the Run you selected. In **Output**, use **Result** to
 configure the step's reply. For an Agent step, the reply summary in **Step**
@@ -145,6 +156,11 @@ supply earlier values for the test. When you select a recorded occurrence,
 the test starts with the inputs from that Run. The step under test can still
 run Actions. Choose **Unpin** to return to the recorded result. Normal Runs use
 their own results.
+
+If the selected Run hasn't reached the step under test, **Test step** first
+looks there for the earlier outputs it needs. It can use another Run when an
+output is missing. If the read fails, choose **Retry** to read the selected
+output again.
 
 Choose **Use as workflow report…** in **Output**. If Output has a **Result**
 tab, open it first. Then select the result or field to report. After a successful Run, open its **Report** to see the chosen
@@ -208,7 +224,8 @@ computer of your own at all.
 3. Choose the preset as the Workflow's machine under **Defaults**, or under **Runs
    on** for its triggers only. If you change **Allow cloud runs** later, save the
    trigger again. In New Session, choose the preset and add the schedule there.
-   Scheduled runs always follow the preset's own rule for a machine nobody uses.
+   Scheduled runs follow the preset's own rule for a machine nobody uses, unless
+   [each Run makes its own computer](#a-new-computer-for-each-run).
 
 Without end-to-end encryption, a new preset for one of these providers starts with
 your Home under **Managed from**, also while one of your computers is online. For a
@@ -221,8 +238,8 @@ can't, because that computer doesn't act for you while you're away. The app says
 when you save. Choose your own preset, a preset your Home manages, or another
 computer.
 
-A run first looks for one of your machines from this preset that has nothing to do,
-and starts it again if it's stopped. It only makes a new one when all of them are
+Unless each Run makes its own computer, a run first looks for one of your machines
+from this preset that has nothing to do, and starts it again if it's stopped. It only makes a new one when all of them are
 busy. A machine where one of your Sessions is still working counts as busy.
 Machines made for a run come first, then ones your Pool started. A run never takes
 a machine you made yourself. With
@@ -272,6 +289,43 @@ its page and its row say why. Fix the cause and run the Workflow again.
 The machine stops by itself when it has nothing to do. For when it sleeps, what
 wakes it, who pays and how to delete it, see
 [Cloud machines](/apps/control-panel#cloud-machines).
+
+#### A new computer for each Run
+
+In unreleased 0.3 development, every Run of a Workflow can start on a new cloud
+computer that no other Run uses. You also decide what happens to it afterwards.
+
+1. In the Workflow, open **How and where it runs** and the list beside **Machine**.
+2. Choose **New cloud computer** if your Home provides them, or **One-off machine…**
+   for a provider account of your own. With an end-to-end encrypted Account, only
+   your own provider account works here.
+3. Under **When the Run ends**, choose what happens to the computer, then **Use**.
+   This saves a preset under the Workflow's name. No computer is made yet.
+
+| When the Run ends | What happens |
+| --- | --- |
+| **Delete the computer** | The usual choice. Files that weren't pushed are deleted with it, also when the Run fails. |
+| **Stop it** | It stops with its files. One your Home provides keeps them for 30 days. At your own provider, a stopped computer can still cost money. If the provider can't stop a computer, this choice isn't there. |
+| **Keep it on** | It stays on and goes on costing until you end it or it has been unused for its usual time. |
+
+Each Run makes one computer, so two Runs at the same time use two. Before you start
+a Run or test a step, and beside a trigger, the app says that each Run makes its own
+computer, how big it is and who pays. It shows the price per hour if your provider
+reports one, or the hours you have left if your Home provides the computer.
+
+Once the computer is gone, a step of that Run can't be retried, and the Run says so.
+**Run workflow again** makes a new computer. Push what you want to keep, or choose
+**Stop it** or **Keep it on**.
+
+If the computer doesn't start, the failed Run names it, because it may still be there
+and cost money. Choose **Delete the computer** right there, or **Open** to end it on
+its own page.
+
+A Session, or a Machine Pool that uses the same preset, doesn't follow this choice.
+With an end-to-end encrypted Account, your Workflow can't make computers from another
+member's preset this way. Choose a new computer of your own in the Workflow.
+
+To choose differently later, choose a new computer in the Workflow again.
 
 ### Unattended encrypted Workflows
 
@@ -420,6 +474,19 @@ more, delete it: your Home never starts a deleted Workflow, but the Broker can't
 
 If a saved Workflow asks to be saved again, open it and save it once more.
 
+### Schedule a Workflow on a server you rent
+
+In unreleased 0.3 development, a self-hosted Home without a private Broker can
+start a scheduled Workflow on an SSH server preset you own while all your devices
+are off. Allow your Home to start and set up that computer without you. Whoever
+runs your Home can access the computer during setup. If setup needs you to enter
+an administrator password, the Run is refused before a server is rented.
+
+The Home removes its temporary SSH login once the computer checks in. If removal
+fails, the Run can continue and Managed Machines shows that setup needs attention.
+The Home tries removal again when the computer next checks in. The preset's
+retention setting determines when the Home deletes the server.
+
 ### Run a workflow once from a session
 
 In unreleased 0.3 development, ask an Agent with Happier Workflow Actions to
@@ -488,7 +555,13 @@ Hunt workflow. Choose a repository, reviewers, and checks before starting it.
 **Work a labelled queue** starts from the native Task label event and matches the
 exact label `agent-ok`. Choose a Home in Event setup, a project, a base branch,
 and a reviewer. Enable the Workflow when you are ready for it to claim matching
-Tasks, subject to your Action approval settings. Each Run uses a new worktree
+Tasks, subject to your Action approval settings. The trigger shows how many of
+your existing Tasks are unstarted and ready with that label. Select **Open in
+Tasks** to see them. Turn on **Include already labelled Tasks** to include ones that
+become ready later as well.
+After the watcher restarts, an open, unstarted Task whose label is more than 30 days old can run again if its previous Run has aged out of History.
+
+Each Run uses a new worktree
 and reviews the committed fix before pushing the branch and opening a pull request.
 
 Save **Fix an incident** from the Workflow starters, then open the incident Task
@@ -508,6 +581,17 @@ leaves the Task **Ready for review**. The Run releases the claim if work finishe
 without a pull request. If you stop the Run or the work Session becomes
 unavailable before handoff, check the claim in Tasks. You can also
 [watch a linked pull request](#watch-a-linked-pull-request) separately.
+
+Both Task starters share this optional input.
+
+| Input | Default | What it does |
+| --- | --- | --- |
+| Post the result on the issue or pull request (`postResult`) | Off | After the Task is ready for review, post a short summary and pull request link if the first Task link that a connected source resolves is a GitHub issue or pull request. The existing GitHub comment approval settings apply. |
+
+Without a link, the Run skips posting. If no connected source can resolve a
+Task link, the resolve step shows how to connect a source. The Task stays
+ready for review if posting fails or GitHub’s response leaves the outcome
+uncertain. The Run does not automatically retry the comment.
 
 Sentry and PostHog issue workflows list the sources connected to your Account.
 If the Source list is empty, open **PRs & Issues → Connect** and add a source.
@@ -548,10 +632,13 @@ In 0.3 development builds, Check first compares the selected JSON value to skip
 automatic runs when nothing has changed. For example, return a build number or
 text that changes whenever the work changes. The sample derives its `fingerprint`
 from the current findings and requires you to configure a real check first.
+A check that reads a healthy result and finishes quietly can clear an earlier
+finding. If the source is unavailable, the last confirmed reading still applies.
 Manual starts run the Workflow even when the value is unchanged. To choose
 another value, open **How and where it runs →
 More settings → Skip when unchanged**. You can replace or clear the selection;
-save the Workflow to apply your changes.
+save the Workflow to apply your changes. If a Workflow Definition references a
+step's workspace folder, Happier compares it after that step finishes.
 A **Check first** inside a Group never sets **Skip when unchanged**
 automatically, and a second check leaves any existing selection in place.
 
@@ -564,6 +651,14 @@ In 0.3 development builds, when a Code step’s tool call asks for approval, tim
 spent waiting for your answer does not count toward the step’s time limit. After
 approval, it continues with the remaining time. Stopping the Run still cancels
 the step.
+
+In Code steps, `tools.search({ query, limit })` returns one ranked `tools` list
+of Happier Actions and MCP tools. `limit` counts both kinds together, and
+`more` counts matches left out. Use `source: 'happier'` or a configured MCP
+server name to search within that source. `tools.describe({ source, tool })`
+returns a signature and the input schema. Scripts from earlier development
+builds that read `actionSpecs` or `mcpTools` from `tools.search` should read
+`tools` instead.
 
 In 0.3 development builds, agents can use the current UI commands to pin or
 unpin the output shown in the open editor.
@@ -591,14 +686,21 @@ result for the current PR head starts a read-only Scout to investigate the check
 
 To check without waiting for the next change, open the saved trigger and choose
 **Run check now**. Happier reads the checks once on the computer that watches
-them and starts a run if they match, or tells you why nothing started. The same
-check status never starts a second run.
+them and starts a run if they match, or tells you why nothing started. Repeated
+deliveries of the same failed checks rejoin the existing run. A different failed
+check identity can start another run on the same PR head, even if its name and
+the overall check status stay the same.
+
+In 0.3 development builds, start **Check-first dependency advisory** or
+**Check-first flaky test evidence** with a list of findings for that run.
+These starters open without a schedule.
 
 **Triage session questions** checks the question that triggered the Workflow. A
 question already answered settles as skipped. A Workflow you own can answer an
 eligible structured question without an attached approval profile. A saved
 **Ask** still requests approval, and an attached profile can limit automatic
-answers. When the classifier abstains, the original question stays open for
+answers. An answer to a different question than the one that triggered the
+Workflow asks you first. When the classifier abstains, the original question stays open for
 you. Choose the source Session’s Machine for steps that read its
 pending requests or transcript. Routing that uses only the event’s request kind
 or other content-free facts can use shared placement where available.
@@ -744,6 +846,17 @@ choices. Capture alone does not save, share or start work. Cancel and failed
 capture retain the review state so you can repair it. Existing Session
 **Make this repeatable** remains an editable, unsent authoring request.
 
+### Save what a session did as a workflow (unreleased 0.3 development)
+
+Open the session's **⋯** menu, choose **Use again**, then **Save as workflow**.
+Choose what you want to do again: the plan, its helper agents or, when it had
+neither, your own requests. Reading them needs the session's computer to be
+online. In the review, each piece is a step, something each run asks for, or
+left out. You can change what a step should do and what it uses. A step whose
+agent isn't known, and any key, account, folder or computer it used, is asked
+for at each run. **Open in editor** opens an unsaved workflow; nothing is saved
+or started before you choose **Save**. The conversation isn't copied.
+
 Plugin authors contribute these definitions through the existing Workflow
 contribution and use the same typed Actions for start, controls, capture and
 save. The [SDK and Action API](/extending/sdk#workflow-actions-development-source)
@@ -799,6 +912,19 @@ machine start capacity, whether the Workflow belongs to the Account or is
 attached to a Session. Session-attached triggers keep their Session scope.
 Run queries can select the destination Session separately from the Session that
 started the Run; both kinds of Workflow use that same destination relation.
+
+### Move one waiting Run
+
+Use **Run somewhere else** on a waiting schedule occurrence to choose an
+available computer. In 0.3 development builds, a scheduled Workflow that uses
+a computer's Project checkout can move to another computer with its own
+checkout of that Project. With a plain Account, the Home refuses a
+computer with no matching checkout before moving the Run. With an end-to-end
+encrypted Account, the chosen computer checks after it claims the Run. If it
+cannot find a checkout of the Project, the Run fails before any step starts.
+Move the same occurrence to another computer, or add the checkout and retry.
+Once the chosen computer has claimed the Run, repeating the same Move returns
+its current status, even if it has already started.
 
 ### See scheduled work in a Session
 
@@ -864,9 +990,11 @@ matching. Choose an increase, a decrease, or a change in either direction. A
 period with a zero or unavailable baseline cannot trigger a percentage alert.
 The same minimum changes, cooldown, and 30-day backtest apply.
 
-In 0.3 development builds with hosted Data Views enabled, use an installed
-client to add an **On a schedule** trigger, choose **Happier Cloud**, and select
-the saved View. **Send an alert** can check a threshold, a percentage change,
+With hosted Data Views enabled and a private Broker configured on your Home,
+open the installed app, add an **On a schedule** trigger, choose **Happier Cloud**,
+and select the saved View. You can schedule a Workflow to read encrypted Data
+Views on your own computer using **Read Data View series**.
+**Send an alert** can check a threshold, a percentage change,
 or a change outside the recent normal range. **Backtest last 30 days** shows
 what would have matched in the available history. **Check now** evaluates the
 latest complete period without sending a message. If a newer finished period is
@@ -875,10 +1003,28 @@ compares that period with up to 35 earlier complete periods that match the
 selected seasonality, looking back at most 30 days plus six comparison intervals.
 **Send a digest** includes only fields displayed in the saved View.
 
+In 0.3 development builds, a hosted Data View alert can write a private Inbox
+entry whenever the limit is crossed, with or without a Channel. Open the entry
+or the phone alert to go to the saved View. A plaintext Account's threshold
+notice names the limit and direction and leads with the newest reading. When a
+check finds several readings, it can also show earlier readings that were past
+the limit. Hourly times use UTC on a Home and local time on your computer.
+Daily and weekly readings show the period's starting date.
+An end-to-end encrypted Account sees “Your alert was reached” in the Inbox and on
+the phone. A chosen Telegram chat shows the measured value. If the Inbox refuses the entry, a successful Channel
+delivery still counts. If neither reaches you, the Run fails and the next
+scheduled check can try again. If you chose a Telegram chat, it tells you when
+the value is back to normal. Otherwise, you get a recovery entry in the Inbox
+and a phone alert. A plaintext Account's recovery entry can show the measured
+value. An end-to-end encrypted Account sees “Your alert is back to normal.”
+
 For hosted Telegram delivery, choose the destination and an approved delivery
 credential. Consent lasts until you withdraw it or the connection, destination,
 or credential revision changes. Withdrawal applies when the next Run is
-admitted. Review the new destination or credential before resuming delivery.
+admitted. In a 0.3 development build with a private Broker, if a database login
+or Telegram bot was removed or replaced, open the failed Run and choose
+**Renew Cloud access** after setting up the credential you want to use.
+Review that credential and the next start before confirming.
 
 The same Workflow can own no automatic triggers, one trigger, or several.
 Every enabled trigger is independent: if any one of them fires, the recipe
@@ -1020,6 +1166,17 @@ skips the missing hour in spring and repeats the local **02:00** hour in autumn,
 with a separate occurrence at each offset. An hourly interval keeps one hour
 of elapsed time between occurrences.
 
+In unreleased 0.3 development source, a Workflow input can use the previous
+calendar month. The scheduled Run uses the original due time and the schedule's
+time zone. A one-time or zoneless interval schedule can supply the month when the
+Workflow declares a fallback zone. **Run now** on a saved Automation uses the
+time you started the Run and the zone of its saved schedule. If the saved schedules
+have different zones, or there is no schedule zone, it uses the Workflow's fallback
+zone. When there is no zone available, fill in the required date input.
+Choose **Previous month** as an input's **Default** to set this up; the schedule then
+names the month its next date will use. When you run the Workflow yourself, last month
+is filled in and you can choose another one.
+
 In unreleased 0.3 development source, a one-time schedule saves one absolute
 instant. Choose a date and time, or enter a relative delay such as **in 20 min**;
 the delay is resolved when you confirm the trigger. Save the Workflow to keep
@@ -1073,6 +1230,11 @@ an issue that carries `agent-ok`, use **Contains** on `/issue/labels`. To react
 specifically to the addition of `agent-ok`, choose **GitHub issue labeled**
 and match `/label` to `agent-ok`.
 
+GitHub pull request checks events in 0.3 development builds include
+`checks.failedChecks`, a list of the failed checks' names and GitHub observation keys
+sorted by key. A rerun with a new GitHub check ID has a new key. Retained
+events from earlier versions may omit the list.
+
 In unreleased 0.3, a pull request Workflow Run waits for an editor to approve
 its exact head commit when the head comes from a fork, or when the event doesn't
 name the head's repository, as with Azure DevOps. A branch of the repository
@@ -1105,14 +1267,19 @@ landed.
 Approve or stop the waiting Run before changing Account encryption mode. After
 approving, wait for the Run to start before retrying the encryption change.
 
-Pull request triggers currently use a saved Workflow or a built-in definition.
-Repository-defined Workflows are unavailable for these triggers. Future support
-for repository definitions must load them from the pull request's base revision.
+Pull request triggers use a saved Workflow, a built-in definition or, for GitHub,
+a [file in the repository](#start-a-repository-file-by-itself). Happier reads that
+file from the pull request's base branch, never from the pull request itself. If
+the base version can't be read, the Run is refused.
 
 In current 0.3 development source, choose **Plugin event** under a trigger's
 **When**, then **Set up event**. Search by the event's name or exact event ID;
 each result shows both. The plugin's current setup form collects the source,
 and you can then adjust its filter and maximum observation age before saving.
+When an Environment moves to another controller, its **Deployment succeeded**
+trigger keeps the computer it was set up on and shows that setup is needed.
+The person who set up the event opens **Edit Event**, chooses the new
+controller, and saves.
 
 When **Test with sample** is available, choose it to check your configured
 draft's filter against an example generated from the Event's declared fields.
@@ -1212,7 +1379,11 @@ Machine, open its **Services** and choose **Watch a folder** in the automations
 section. The **Summarize an arrived file** starter watches the selected folder. Files
 already there establish the starting point. While the watch is active, a new
 file or an editor save that replaces an existing file can start the Workflow
-once the file settles. An in-place edit to the same file does not start it.
+once the file settles. While a new file is arriving, **Events** shows its name,
+folder, current size, and last write. Events lists up to 20 files per Machine
+and shows a count when more are settling. **Automate this event** becomes
+available on the completed Event, whose details show the configured quiet
+period. An in-place edit to the same file does not start the Workflow.
 Files added while the observing daemon is stopped do not create Events. On the
 next start, Folder Watch compares the directory once with its retained checkpoint.
 If it finds newly arrived files, the trigger’s **History** retains a dated
@@ -1220,14 +1391,23 @@ observation gap, including after later arrivals and restarts. An unchanged
 restart and files present before the watch began add no gap. When Folder Watch is paused, choose **Open observing Machine**
 from the warning to inspect the Machine that watches the folder.
 
+To run on another computer you own, choose a Machine Pool under **Triggers run
+on**. Choose the Project folder and **Copy once** there to bring its current
+files to the computer that runs the Workflow. The **Workspace** field under
+**How and where it runs** still shows the Workflow's default checkout.
+
 #### MCP events in 0.3 development source
 
 Test the MCP server on a Machine that can reach it. If the server
-advertises Events, choose its Event in **Set up event**. The Machine you
+advertises Events, choose its Event in **Set up event** and fill in any
+required arguments. The Machine you
 choose there watches for the saved trigger. [MCP servers](/extending/mcp-servers)
 says which servers and Machines you can choose. When the Event offers more than
 one delivery method, choose it under **Delivery** in the trigger editor. An
 Event that only supports webhooks uses Home webhook delivery automatically.
+When you use an Event field in a condition, its declared Event title helps
+you distinguish fields with the same name on the same MCP server. The
+Events list identifies MCP and GitHub events alongside their Workflow.
 
 For an MCP stream or poll, open the trigger's **History** and choose **Catch up**
 when a history gap appears. The observer keeps its last safe checkpoint and
@@ -1236,8 +1416,13 @@ retained history cannot be recovered.
 
 If the Event offers **Deliver through Home webhook**, a Home with public
 HTTPS can receive signed deliveries while the Machine is offline. When
-History shows a subscription expiry warning, bring the declaring Machine
-online so it can renew with its local credential. In 0.3 development source,
+History shows a subscription expiry warning, bring the watching Machine
+online so it can renew with its local credential. When a saved webhook trigger
+offers **Watch from**, you can choose a different Machine and keep the same
+webhook address. Moving a GitHub App webhook from one trigger also moves it for
+every trigger that uses that webhook. If the subscription ends, History shows
+**Webhook subscription ended**.
+In 0.3 development source,
 resuming a trigger with an expired subscription tries to renew it from the
 saved position. History also shows a provider-reported webhook history gap. If a
 provider ends the subscription, the Automations list and trigger History
@@ -1411,6 +1596,12 @@ history gap needs explicit recovery. Switching transports is not proof that
 earlier missed webhook deliveries have been recovered. Verify the resulting
 Run/event evidence for the occurrences you need.
 
+An event that arrives while no computer is set for a Workflow, for example after
+its computer was replaced, doesn't start it later either: the trigger's **History**
+says so, and the next event starts it once you have chosen another computer.
+If the sender repeats the same event, the Workflow still skips it, as long as that
+entry is among the trigger's newest 50 in **History**.
+
 In 0.3 development source, you can ask an agent to start a new baseline for
 the affected GitHub trigger on its watcher Machine. The Action asks for
 approval by default. After approval, the watcher records the current head
@@ -1458,8 +1649,15 @@ offline does not move matching into a client-side watcher.
   Other Session events include a proposed plan, context usage or Session cost
   reaching your chosen amount, a provider usage limit or sign-in problem,
   a test failure reported by the Agent’s test runner, and a pull request
-  change reported by the Agent’s tools. Use a GitHub event trigger to watch
-  pull requests across a repository. **When the session stops responding**
+  change reported by the Agent’s tools. **A turn ends with a commit** fires
+  once at the end of a turn in which the Agent made at least one successful
+  visible `git commit` or used Happier’s commit Action successfully. The event
+  carries the Session and turn identity, with no commit SHA, message or path. If the Agent opens and merges a pull
+  request in one turn, triggers for either action can run. Use a GitHub event
+  trigger to watch pull requests across a repository. A context usage trigger
+  can start once per crossing. Every condition must be met in the turn that
+  reaches your threshold. The trigger can fire again after usage drops below
+  the threshold and a later turn reaches it with all conditions met. **When the session stops responding**
   reacts to the computer going silent during a turn. A Session waiting for
   your answer uses **Needs you**.
 
@@ -1511,6 +1709,10 @@ A channel can bind a conversation to an existing workflow. A message admitted
 through that binding starts a Run with an immutable conversation cause. The
 binding is an invocation path, not another automatic trigger row.
 
+In 0.3 development, a Workflow on a fixed **Restricted** Machine can receive
+messages and send replies when your Account uses plaintext. For an encrypted
+Account, select a Machine with **Full** access before saving the binding.
+
 ### Active and paused
 
 Each Workflow is **Active** or **Paused**, and each automatic trigger can also
@@ -1529,12 +1731,15 @@ including the values in a database filter. Everyone who can open the Run can
 read them: you, and for a Run visible to a Team, its members who have access to
 the Workflow.
 
-To schedule a Product Analytics or saved SQL Data View on Happier Cloud, open
-the installed app and use the private broker enrollment package from your
-operator. Approve access to the saved query and, for SQL, enroll a read-only
-database login. For a plaintext Account, choose **Copy public key** during
-enrollment and send it to your broker operator. Return to the same device
-with the enrollment package and choose **Use enrollment package**.
+To schedule a Product Analytics or saved SQL Data View on Happier Cloud, your
+Home needs a private Broker. Open the installed app and use the enrollment
+package from your operator. Approve access to the saved query and, for SQL,
+enroll a read-only database login. For a plaintext Account, choose **Copy public
+key** during enrollment and send it to your Broker operator. Return to the same
+device with the enrollment package and choose **Use enrollment package**.
+
+Private consent for scheduled Google Search Console sync and private webhook
+credential enrollment also require a private Broker configured on your Home.
 
 Each hosted Data View has up to 20 seconds to query its source, or less if its
 Run lease ends sooner. Each scheduled Product Analytics digest shifts the
@@ -1561,8 +1766,9 @@ the schedule trigger to check the selected Widgets’ query cost before it runs.
 On an end-to-end encrypted Account, approve the one-time Home rendering of
 the frozen snapshot.
 
-On a successful hosted Data View Run, choose **View Data View result** to open
-the retained result. SQL results show the returned rows and columns. Choose
+On a successful hosted digest Run or a plaintext Account’s hosted Telegram
+alert Run with current signed approval, choose **View Data View result** to
+open the retained result. SQL results show the returned rows and columns. Choose
 **New side chat** from the result to ask about that Run.
 After a View edit or when an existing schedule needs signed consent, choose
 **Renew Cloud access** on the failed Run in the installed app and approve its
@@ -1617,6 +1823,8 @@ In 0.3 development, an occurrence that no Machine has claimed stays queued.
 Open it to see why it is waiting. To end the wait, choose **Stop** in the Run
 list or **Cancel** in the occurrence details. If the Run is waiting for capacity,
 its status reads **Waits for a free start slot on** followed by the Machine name.
+A scheduled Run assigned to a single sleeping computer rented through a private
+Broker waits for the person who rented it to wake it. Open the Run to see that reason.
 
 ### Debug a failed Run in the editor (development source)
 
@@ -1631,7 +1839,16 @@ the run**. For a step in a child Workflow, choose **Open run** in the debugging
 notice to inspect the recorded attempt, or **Open workflow** to open the
 child's source. Return to the parent editor to re-run from the selected step.
 
-Fix the step and choose **Re-run from here**. If the editor shows a problem
+For a Run started from a repository file, **Debug in editor** opens the file
+from the Run's project and shows the selected attempt beside the draft. The
+editor tells you if that step is no longer in the file. In Step I/O, use **Pin
+output** to keep an earlier result and **Test step** to run just the selected
+step with your edits. Use **Test run** for the whole draft. Save the file before
+choosing **Run now** to use those edits in a normal Run. The Canvas and Step I/O show
+Runs from that file in the same project. Choose **Load more runs** to look
+further back.
+
+For a saved Workflow, fix the step and choose **Re-run from here**. If the editor shows a problem
 with the draft, fix it before starting a new re-run. The new Run uses your
 current draft, including unsaved edits, or the newer saved revision of the
 same Workflow. It starts at the selected occurrence with the source Run's inputs
@@ -1807,9 +2024,9 @@ development source, returning results to that Session is opt-in on the trigger;
 keeping an origin for steps or context does not enable result return by itself.
 
 A step can choose `origin_session` to work in the Session that started the Run.
-It waits behind user input and is checked again before dispatch, so a paused or
-cancelled step cannot start from an old queued offer. This is separate from a
-Channel conversation's reply handoff.
+On a Machine Session, an offer waits behind user input and is checked again
+before dispatch, so a paused or cancelled step cannot start from an old offer.
+This is separate from a Channel conversation's reply handoff.
 
 In development Workflow definitions, `until` and `evaluate` loops accept a
 positive whole-number round limit or a reference to a declared number input.
@@ -1821,6 +2038,10 @@ An evaluator declares `continue` and at least one finishing decision, such as
 `done` or `stuck`. It may return the decision alone or an object containing
 `decision` and an optional `reason`; the reason is retained. Other decision
 steps can declare their own values without being loop evaluators.
+
+If the evaluator’s **Only run when** condition is false, the Run shows the
+evaluator as skipped for that round. The loop continues to the next round if
+its round limit allows it.
 
 An origin-context input includes the goal and recent turns. Its usage comes
 from Happier's session accounting, not the Agent's native goal counter. Without
@@ -1866,6 +2087,11 @@ names the new Run. The CLI and the HTTP API need one.
 Keep the caller-generated `runId` when admission is uncertain. Repeating it with
 the same normalized request rejoins the Run; changing the definition, inputs,
 saved revision, or target conflicts. A new ID intentionally starts a new Run.
+
+In 0.3 development builds, use **Compare** in Plan review when an Agent proposes
+changes to an existing Workflow. The comparison reads the current saved
+definition so you can review the changes before editing or running the proposal.
+
 In development Plan review, reopening after a lost start response rejoins a Run
 only when its proposal matches the plan you are reviewing. If the Agent has
 published a different proposal, Happier explains that an earlier proposal
@@ -1917,6 +2143,51 @@ If the file changes before you save, the editor opens the comparison and
 keeps your unsaved draft. To reload the file, choose **Refresh** and confirm
 that you want to discard your edits.
 
+#### Start a repository file by itself
+
+In the file's editor, choose **Add a trigger**, pick **On a schedule** or
+**GitHub pull request**, and save. The trigger runs the file on the computer
+where you have it open, so other checkouts of the same repository keep their
+own triggers. If the file changes after you approved it, the new version doesn't
+start until you choose **Review file**, then **Approve file**. For a schedule,
+the editor says when the last start was due. Somebody else's computer can refuse
+a trigger when it can't keep a sign-in for you. Open the file on one of your own
+computers instead.
+
+**GitHub pull request** starts when a pull request opens or changes in that
+repository. The steps work on the pull request's code, and the Workflow file
+comes from the base branch, so a pull request can't change its own tests. A pull
+request from a fork waits for your approval. The Run shows the pull request and
+both commits.
+
+To make a suite of tests, choose **New suite** in Workflows, or open a saved test
+and choose **Add to a suite…** in its menu. Add tests, say where they run and
+name the suite in any order, then choose **Create suite**. While the library
+shows a Project's Workflow files, the suite becomes a file of that Project and
+runs there. Otherwise it is saved in your Account.
+
+For a suite of tests, the trigger can run all tests or a selection. The commit
+shows a pending status while the Run works and its result when it ends. If a test
+failed or couldn't be set up, Happier also writes one comment. It names the tests,
+and everybody who can read the pull request can read it. A later Run updates the
+same comment. A result is only posted while its commit is still the newest one.
+To post nothing, turn off **Post result on pull requests** under **More settings**.
+
+When a test in a suite can't find a control on the page, Happier looks for the one
+that replaced it after the Run. You decide whether to use what it found. Runs for a
+fork's pull request, or started with an API token, don't look by themselves. To
+turn this off for a suite, use **Look for repairs** under **More settings**.
+
+**Agent for repairs**, below that setting, says which Agent looks. Until you choose
+one, it is the Agent of the failed test, or your default Agent if the test has none.
+A suite that has Agent steps of its own uses the Agent chosen under **Who runs it**.
+If a search stops because its Agent needs sign-in, the Run names that Agent and
+offers **Sign in**.
+
+To take an approval back, choose **Withdraw approval**. This withdraws the
+approval of the Project's setup and of all its Workflow files, earlier versions
+included. Schedules and pull requests then wait until you approve again.
+
 Choose **YAML** in the editor menu or **Steps** in YAML view to switch
 views without saving. If you have invalid YAML, fix it before switching to
 **Steps**.
@@ -1948,11 +2219,12 @@ remain, the Run reads **Waiting for your review** and releases its worker slot;
 request and from recovery of an interrupted execution. Typing in a conversation
 does not accept a held result.
 
-**Pause after this step** closes admission while accepted work settles. A manually
-paused Run stays paused after **Use this result**. You can request generation
-while paused, but it starts only after **Resume** and the worker's current
-authority and continuation checks. **Stop** cancels the Run rather than accepting
-its holds.
+**Pause after this step** closes admission while accepted work settles. A Home
+Session can still answer a message the Run already sent, and the next step waits
+for **Resume**. A manually paused Run stays paused after **Use this result**.
+You can request generation while paused, but it starts only after **Resume** and
+the worker's current authority and continuation checks. **Stop** cancels the Run
+rather than accepting its holds.
 
 ### Team visibility
 
@@ -2001,6 +2273,45 @@ attaches Keep going. A new Keep going attachment is refused when the Agent
 already owns native goal continuation; an existing conflict is shown rather
 than presenting a second continuation control.
 
+Write one sentence about what you want to get done. **Set goal** saves it
+without starting work. Choose **Start now** when you are ready. When work stops
+before the goal is reached, open the Goal to see why and continue where offered.
+An Agent that keeps its own goal, such as Claude, gets the goal when its Session
+starts. If it doesn't take the goal, the Goal control says so and offers **Retry**.
+
+To finish a goal yourself, choose **Complete** in its menu. Happier records your
+decision and keeps the answers as they were, including anything still unanswered.
+If Happier says it couldn't tell your Agent, stop the Agent separately if needed.
+
+#### How we'll know it worked
+
+In unreleased 0.3 source, a goal can carry conditions next to its sentence.
+Choose **Add how we'll know it worked**, name what you look at and write what
+must be true. **Who says so** decides how each condition is answered:
+
+- **The agent checks it** or **A second agent checks it** answers with what the
+  check found.
+- **I say so myself** waits for your answer. Choose **I looked, it works** after
+  you check. **Not yet** takes your answer back.
+- For a number, set a target and unit, such as at most 2 seconds. Happier compares
+  the reading from a [Project script](/organize/projects-and-worktrees#project-command-definitions)
+  or a measurement command supplied when an Agent sets up the goal. **Read it now**
+  lets you try a selected Project script before saving.
+
+Every condition needs to be met for the goal to complete automatically. A
+condition nobody could answer reads **Not known yet** and shows why. When work
+stops, **Still missing** names what is left.
+
+Press a condition to change it. An answer counts only for the condition as it
+was when it was given, so a changed condition has to be answered again; earlier
+answers stay under **Show history**. If a condition can't be answered, choose
+**Leave it out**. Happier first shows what the goal still says without it, then
+keeps the condition struck through as left out, not as met.
+
+The goal is also the first line of the conversation. A goal with conditions
+shows them in a card under the latest message, where you can answer them or
+leave them out. Neither is part of what the Agent reads as chat.
+
 Keep going also checks whether the selected Agent can enforce read-only access
 for its Judge and optional Second opinion. A proven refusal prevents arming.
 If the check is unavailable, such as on a stopped Session, you can still arm it.
@@ -2019,7 +2330,7 @@ no-progress checks**; both are editable. Four rounds mean at most four checks
 and three continuation turns. Without reported usage, the budget stop is
 unavailable; the round and strike stops still apply.
 
-**Ask for a second opinion before finishing** is off by default. When enabled,
+**Independent check before finishing** is off by default. When enabled,
 only agreement marks the goal complete and removes its trigger. Disagreement
 or uncertainty sends **Notify me**, leaves the goal and trigger active, and
 completes the Run without a hold. Budget, strikes, and exhaustion also leave the
@@ -2030,14 +2341,48 @@ Pending user messages go before a continuation at its final admission check.
 A message arriving after the step has passed that check follows the admitted
 step; an already running turn is not interrupted.
 
+### Improve through experiments
+
+In 0.3 development builds, open **Experiments** in a Project and choose
+**New experiment**. Name what should get better, how to measure it and what
+number is **Good enough**. Use [your own measurement command](/extras/workflows-ci#write-a-measurement-command)
+or ask an Agent to work out how to measure it. Under **What must stay**, name
+what must still work, such as paying by card. A version needs to pass those
+checks to win automatically.
+
+Choose **Try one change** for a single try, or **Keep trying** to build on the
+best version so far. Review the try and time limits. Reaching **Good enough**
+can end the run early. **Aim for** gives the Agent a more ambitious direction.
+To compare work you already have, choose **Compare some versions** and pick at
+least two. Happier compares them with the starting version using the same
+measurement. This option builds no new changes.
+
+To be asked after each try, open **Options** in the start window and set
+**After each try** to **Ask me first**. When another try can follow, the
+experiment then waits for you: choose **Go on**, or **Finish** to stop with the
+best so far. When it ended because of a limit, **Go on with 5 more** (or as many
+as it offers) starts a new Run with the same settings.
+
+To run it on a [schedule](#schedule), set **When** to **On a schedule** under
+**Options** and press **Choose the days**; the Workflow opens with its schedule
+switched off until you turn it on.
+
+Open **List** to see a version's readings and what it broke or could not prove.
+**Keep it** or **Keep this one**, when offered, starts a separate Run to measure
+the chosen version again. If it doesn't hold up, you can measure again or choose
+an earlier version when one is available. You can also leave your Project
+checkout as it is.
+
 ### Review & converge
 
 In the unreleased 0.3 development version, choose the **Session to review**.
 When opened from a Session, the start review offers that Session by default.
 A new Review runs its authored steps once. Choose reviewers and instructions
 for each Review or verification step.
-Executable reviewers can use engines, existing Sessions or models; people receive
-separate required or optional review requests.
+When choosing an executable reviewer for a Review or verification step, select
+an available saved setup under **Roles** or **Presets** to start a fresh reviewer,
+or choose from the other Agent and Session options. People receive separate
+required or optional review requests.
 
 Verification checks findings without changing the code and saves its decisions
 and evidence on the review comments. The result shows persisted findings,
@@ -2050,7 +2395,7 @@ with their findings. A cancelled Review round skips the Fix step in new Review
 workflows.
 
 Choose **Fix** explicitly to send accepted findings to a Session for one
-verification-and-fix pass. When it asks first, choose **Implement fix** on the
+verification-and-fix pass. When it asks first, choose **Fix it** on the
 findings you want fixed in the Review, then approve. The step ends without asking
 when no finding is left to fix. It does not automatically run another review. Start
 another round when you want fresh review coverage over the current changes.
@@ -2177,6 +2522,10 @@ In 0.3 development, a [Role](/agents/roles#automations-on-a-role) or
 [Session preset](/agents/profiles) can give new Sessions repeatable work, such
 as a review after every turn. A trigger shared by the Role and preset attaches
 once. Open **Session Info** and choose **Automations** to see what attached.
+
+In the Session's **Automations**, set **Review my changes** to **Each turn**.
+Under **Who reviews**, choose an available saved setup under
+**Roles** or **Presets**. The resulting reviews appear in **Reviews**.
 
 A start on a Restricted Machine that would attach an Automation is refused
 before it creates a Session. Choose another Machine or use a setup without

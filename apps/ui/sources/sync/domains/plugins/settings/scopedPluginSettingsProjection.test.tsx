@@ -28,7 +28,7 @@ import {
 
 const TARGET = Object.freeze({
     kind: 'daemon' as const,
-    serverIdentityId: 'server-identity-1',
+    serverIdentityId: 'srv_settings_test',
     machineId: 'machine-1',
     serverId: 'server-1',
 });
@@ -604,6 +604,60 @@ describe('useScopedPluginSettingsProjection', () => {
             revision: { kind: 'daemon', value: '7' },
             ready: true,
         });
+    });
+
+    it('recovers the mounted daemon Settings watch after a parked RPC is lost', async () => {
+        const parked = createDeferred<never>();
+        const recoveredPark = createDeferred<never>();
+        const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
+        const { watchMachinePluginSettingsChanges } = await import('@/sync/ops/machineContributionRegistryProjection');
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const { createServerScopedMachineRpcBoundaryMock } = await import('@/dev/testkit/mocks/serverScopedRpc');
+        const rpcModule = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
+        let registrations = 0;
+        let endpoint = 'Before';
+        let revision = '0';
+        const rpc = vi.spyOn(rpcModule, 'machineRpcWithServerScope').mockImplementation(
+            createServerScopedMachineRpcBoundaryMock(async input => {
+                if (input.method !== RPC_METHODS.DAEMON_PLUGIN_SETTINGS_WATCH) throw new Error('Unexpected RPC');
+                if (!('knownRevision' in (input.payload as Record<string, unknown>))) {
+                    registrations += 1;
+                    return { status: 'ready', revision };
+                }
+                return registrations === 1 ? parked.promise : recoveredPark.promise;
+            }).machineRpcWithServerScope,
+        );
+        const read = vi.fn<ScopedPluginSettingsAdapter['read']>(async () => ready({ endpoint }, revision));
+        const adapter: ScopedPluginSettingsAdapter = {
+            read,
+            write: vi.fn<ScopedPluginSettingsAdapter['write']>(),
+            watch: (input) => watchMachinePluginSettingsChanges(TARGET.machineId, {
+                ...input, serverId: TARGET.serverId, serverIdentityId: TARGET.serverIdentityId,
+            }),
+        };
+        let observed: ScopedPluginSettingsProjection | null = projectionSlot();
+        const screen = await renderScreen(<GenericSettingsHarness adapter={adapter} onProjection={next => { observed = next; }} />);
+        try {
+            await vi.waitFor(() => {
+                expect(observed?.state.values.endpoint).toBe('Before');
+                expect(rpc).toHaveBeenCalledTimes(2);
+            });
+            await act(async () => parked.reject(new Error('Daemon transport closed')));
+            await flush();
+            expect(registrations).toBe(1);
+
+            endpoint = 'Changed during reconnect';
+            revision = '1';
+            await act(async () => publishHomeAccountChange(TARGET.serverId, undefined, { source: 'connected' }));
+            await vi.waitFor(() => expect(observed?.state.values.endpoint).toBe(endpoint));
+            expect(registrations).toBe(2);
+            expect(read).toHaveBeenCalledTimes(2);
+        } finally {
+            await screen.unmount();
+            recoveredPark.reject(new Error('Test disposed'));
+            await recoveredPark.promise.catch(() => {});
+            rpc.mockRestore();
+        }
     });
 
     it('shares one record watch and refreshes mounted generic and declarative consumers after an external mutation', async () => {

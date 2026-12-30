@@ -35,6 +35,7 @@ type TelegramUser = Readonly<{
   id: number;
   isBot: boolean;
   label?: string;
+  username?: string;
 }>;
 
 export type TelegramBotIdentity = Readonly<{
@@ -68,12 +69,14 @@ export type TelegramIncomingMessage = Readonly<{
   messageId: string;
   chatId: string;
   chatType: 'private' | 'group' | 'supergroup' | 'channel';
+  chatTitle?: string;
   messageThreadId: string | null;
   isTopicMessage: boolean;
   topicLabel?: string;
   senderId: string | null;
   senderIsBot: boolean;
   senderLabel?: string;
+  senderUsername?: string;
   text: string | null;
   textEntities: readonly TelegramTextEntity[];
   attachments: readonly TelegramIncomingAttachment[];
@@ -200,8 +203,13 @@ function parseTelegramUser(value: unknown): TelegramUser | null {
   const id = readSafeInteger(value.id);
   if (id === null || typeof value.is_bot !== 'boolean') return null;
   const name = [readString(value.first_name)?.trim(), readString(value.last_name)?.trim()].filter(Boolean).join(' ');
-  const label = name || readString(value.username)?.trim();
-  return { id, isBot: value.is_bot, ...(label ? { label: label.normalize('NFC') } : {}) };
+  const username = readString(value.username)?.trim();
+  return {
+    id,
+    isBot: value.is_bot,
+    ...(name ? { label: name.normalize('NFC') } : {}),
+    ...(username ? { username } : {}),
+  };
 }
 
 function parseBotApiEnvelope(body: Uint8Array):
@@ -312,6 +320,14 @@ function parseTextEntities(value: unknown, text: string | null): readonly Telegr
   return entities;
 }
 
+export function readTelegramAddressedCommand(text: string, entities: readonly TelegramTextEntity[]) {
+  const entity = entities.find((candidate) => candidate.type === 'bot_command' && candidate.offset === 0);
+  if (entity === undefined) return null;
+  const match = /^(\/[A-Za-z0-9_]+)@([A-Za-z0-9_]{5,32})$/u.exec(entity.text);
+  if (match === null) return null;
+  return { command: match[1]!, username: match[2]!.toLowerCase(), text: `${match[1]}${text.slice(entity.text.length)}` };
+}
+
 function parseIncomingAttachments(message: JsonRecord, messageId: string): readonly TelegramIncomingAttachment[] {
   const attachments: TelegramIncomingAttachment[] = [];
   const seenFileIds = new Set<string>();
@@ -374,7 +390,8 @@ function readIncomingMessageIdentity(value: JsonRecord) {
   const senderIsChat = Object.hasOwn(value, 'sender_chat');
   const sender = senderIsChat ? null : parseTelegramUser(value.from);
   const messageThreadId = readSafeInteger(value.message_thread_id);
-  return { messageId, dateSeconds, chatId, chatType, sender, messageThreadId };
+  const isTopicMessage = value.is_topic_message === true;
+  return { messageId, dateSeconds, chat, chatId, chatType, sender, messageThreadId, isTopicMessage };
 }
 
 function readIncomingMessageText(value: JsonRecord) {
@@ -398,10 +415,10 @@ function isForwardedMessage(value: JsonRecord): boolean {
 
 /**
  * Project sender authorization and the notice address without retaining message content. A pairing code is reported
- * only for a new text message its private chat's own person typed: nothing edited, forwarded or sent through a bot.
+ * only for a new text message a person typed. Shared proof must explicitly address a bot.
  */
 export function readTelegramWebhookRouting(value: unknown): Readonly<{
-  sender: Readonly<{ chatId: string; messageThreadId: string | null; senderId: string; pairingCode?: string }>;
+  sender: Readonly<{ chatId: string; messageThreadId: string | null; senderId: string; pairingCode?: string; pairingBotUsername?: string }>;
   statusNoticeChatId?: string;
 }> | null {
   if (!isRecord(value)) return null;
@@ -409,22 +426,32 @@ export function readTelegramWebhookRouting(value: unknown): Readonly<{
   if (!isRecord(message)) return null;
   const identity = readIncomingMessageIdentity(message);
   if (!identity || !identity.sender || identity.sender.isBot) return null;
-  if (Object.hasOwn(message, 'message_thread_id') && identity.messageThreadId === null) return null;
+  if ((Object.hasOwn(message, 'message_thread_id') || identity.isTopicMessage) && identity.messageThreadId === null) return null;
+  if ('migrate_to_chat_id' in message || 'migrate_from_chat_id' in message) return null;
   const chatId = String(identity.chatId);
   const newDirectMessage = value.message === message && identity.chatType === 'private'
     && identity.sender.id === identity.chatId && readTelegramUpdateId(value.update_id) !== null
     && readIncomingMessageText(message) !== null;
   const text = readString(message.text);
-  const pairingCode = newDirectMessage && identity.messageThreadId === null && text !== null
-    && !isForwardedMessage(message) && !('via_bot' in message) && !('edit_date' in message)
-    ? readConversationPairingCommand(text)?.token
+  const entities = parseTextEntities(message.entities, text);
+  const addressed = text !== null && entities !== null ? readTelegramAddressedCommand(text, entities) : null;
+  const sharedProof = addressed?.command.toLowerCase() === '/start'
+    && (identity.chatType === 'group' || identity.chatType === 'supergroup') ? addressed : null;
+  const freshProof = value.message === message && readTelegramUpdateId(value.update_id) !== null
+    && !isForwardedMessage(message) && !('via_bot' in message) && !('edit_date' in message) && !('sender_chat' in message);
+  const pairingCode = !freshProof || text === null ? null
+    : sharedProof ? readConversationPairingCommand(sharedProof.text)?.token
+    : newDirectMessage && identity.messageThreadId === null ? readConversationPairingCommand(text)?.token
     : null;
   return {
     sender: {
       chatId,
-      messageThreadId: identity.messageThreadId === null ? null : String(identity.messageThreadId),
+      // Ordinary replies in a supergroup can have a thread ID without being a forum topic.
+      messageThreadId: identity.messageThreadId !== null && (identity.chatType === 'private' || identity.isTopicMessage)
+        ? String(identity.messageThreadId)
+        : null,
       senderId: String(identity.sender.id),
-      ...(pairingCode ? { pairingCode } : {}),
+      ...(pairingCode ? { pairingCode, ...(sharedProof ? { pairingBotUsername: sharedProof.username } : {}) } : {}),
     },
     ...(newDirectMessage ? { statusNoticeChatId: chatId } : {}),
   };
@@ -434,7 +461,8 @@ function parseIncomingMessage(value: unknown): TelegramIncomingMessage | null {
   if (!isRecord(value)) return null;
   const identity = readIncomingMessageIdentity(value);
   if (!identity) return null;
-  const { messageId, dateSeconds, chatId, chatType, sender, messageThreadId } = identity;
+  const { messageId, dateSeconds, chat, chatId, chatType, sender, messageThreadId, isTopicMessage } = identity;
+  const chatTitle = readString(chat?.title)?.trim();
   const senderId = sender?.id ?? null;
   const editDateSeconds = readSafeInteger(value.edit_date);
   const reply = isRecord(value.reply_to_message) ? value.reply_to_message : null;
@@ -443,7 +471,7 @@ function parseIncomingMessage(value: unknown): TelegramIncomingMessage | null {
   // ordinary supergroup topic messages. An explicit reply may hide that root.
   const replyChat = reply && isRecord(reply.chat) ? reply.chat : null;
   const topicCreated = reply && isRecord(reply.forum_topic_created) ? reply.forum_topic_created : null;
-  const topicLabel = value.is_topic_message === true
+  const topicLabel = isTopicMessage
     && messageThreadId !== null
     && replyToMessageId === messageThreadId
     && replyChat !== null
@@ -463,12 +491,14 @@ function parseIncomingMessage(value: unknown): TelegramIncomingMessage | null {
     messageId: String(messageId),
     chatId: String(chatId),
     chatType,
+    ...(chatTitle ? { chatTitle } : {}),
     messageThreadId: messageThreadId === null ? null : String(messageThreadId),
-    isTopicMessage: value.is_topic_message === true,
+    isTopicMessage,
     ...(topicLabel ? { topicLabel } : {}),
     senderId: senderId === null ? null : String(senderId),
     senderIsBot: sender?.isBot === true,
     ...(sender?.label === undefined ? {} : { senderLabel: sender.label }),
+    ...(sender?.username === undefined ? {} : { senderUsername: sender.username }),
     ...content,
     attachments: parseIncomingAttachments(value, String(messageId)),
     replyToMessageId: replyToMessageId === null ? null : String(replyToMessageId),

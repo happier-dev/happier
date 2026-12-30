@@ -33,13 +33,14 @@ const credentials: AuthCredentials = { token: 'token-1', secret: 'secret-1' };
 
 it.each([
     { status: 'ready', nextRunAt: Date.parse('2026-03-08T13:00:00Z') },
+    { status: 'ready', nextRunAt: 100, nextRunAts: [100, 200, 300] },
     { status: 'invalid_schedule' },
 ])('preserves the proposed schedule owner result: $status', async result => {
     // Network boundary: the browser consumes the server's result without evaluating cron.
     const request = vi.fn(async (_path: string, _init?: RequestInit) => Response.json(result));
     const schedule = { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: 'America/New_York' };
     await expect(previewAutomationSchedule(credentials, schedule, { serverId: 'test', request })).resolves.toEqual(result);
-    expect(request.mock.calls[0]?.[0]).toBe('/v3/automations/query');
+    expect(request.mock.calls[0]?.[0]).toBe('/v3/automations/query?schedulePreviewV2=1');
     expect(JSON.parse(String(request.mock.calls[0]?.[1]?.body))).toEqual({ proposedSchedule: schedule });
 });
 

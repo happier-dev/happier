@@ -1,6 +1,7 @@
 import type { RequesterAccountContentDemand } from '../../auth/accountApiTokenCredentialV1.js';
 import type { ApprovalActionReference, WorkflowTriggerApprovalLabels } from '../actionApprovalPresentation.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { InputPathSchema } from '../../inputs/inputPredicates.js';
 import { ApprovalInputCustodySchema } from '../../approvals/approvalInputCustody.js';
 import { PluginLocalizedStringV2Schema } from '../../plugins/contributions/publicTypes.js';
 import { ActionSessionTargetDeclarationV1Schema } from '../sessionTargetV1.js';
@@ -62,12 +63,16 @@ export function formatGovernanceApprovalSummary(context: ApprovalPresentationCon
 
 /** What a presenting app knows that an approval summary may use; every field is optional. */
 export type ApprovalPresentationContext = Readonly<{
+  /** A durable review can retain fewer operands than the person sees before deciding. */
+  settlement?: true;
   /** Localize a template while keeping its reviewed values intact. */
   phrase?: (template: string, values: import('./approvalPhrase.js').ApprovalPhraseValues) => string;
+  /** Names of the saved Crew and selected row at admission. */
+  crewMemberStart?: Readonly<{ crewName: string; memberName: string }>;
   /** Crew name and member changes captured against the admitted revision. */
   crewUpdate?: import('./crews.js').CrewUpdateApprovalFacts;
   /** The host's existing choice-label owner; never changes the reviewed input. */
-  formatFieldChoice?: (key: string, value: unknown) => Readonly<{ label: string; note?: string }> | null;
+  formatFieldChoice?: (key: string, value: unknown, agentId?: string) => Readonly<{ label: string; note?: string }> | null;
   /** Localize a closed choice's display label, leaving its exact value intact. */
   localizeFieldChoice?: (label: string) => string | undefined;
   /** Resolve the localized copy authored for a plugin confirmation. */
@@ -135,6 +140,7 @@ export type ActionSurfaceBindingContext = Readonly<{
   /** The verified Home identity when the receiving daemon uses a local profile alias. */
   serverIdentityId?: string | null;
   externalActionTarget?: ExternalActionTargetV1;
+  voiceCallAttemptId?: string;
   signal?: AbortSignal;
   input?: unknown;
 }>;
@@ -255,6 +261,7 @@ export function actionInputServerId<TSchema extends z.ZodMiniType>(schema: TSche
 
 const ExecutionRunCompletionDeclarationSchema = lazyZodSchema(() => z.strictObject({
   awaits: z.literal('execution_runs'),
+  settleFromRuns: z.optional(z.literal(true)),
   terminalOutputSchema: ZodSchemaLike,
   launched: z.custom<Extract<ActionCompletionDeclaration, { awaits: 'execution_runs' }>['launched']>(
     (value) => typeof value === 'function',
@@ -383,6 +390,8 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
       ),
     }),
   ])),
+  /** Opaque input paths whose layouts are supplied by another declaration. */
+  secretInputPaths: z.optional(z.readonly(z.array(InputPathSchema))),
   /** Host-private input projection for observers; secrets must never enter Action history. */
   projectObservationInput: z.optional(z.custom<(value: unknown) => unknown>(
     (value) => typeof value === 'function',
@@ -404,6 +413,8 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
      * from the complete review input; other variants retain their ordinary reading.
      */
     technicalInputPaths: z.optional(z.readonly(z.array(ApprovalTechnicalInputPathSchema))),
+    /** The result's own fields that say how it was carried out (its engine, its timing, its counters) and never what came of it. */
+    technicalResultPaths: z.optional(z.readonly(z.array(z.string().check(z.minLength(1))))),
     /** The question names the repository as it is when it is asked. A spoken push or publish also gets its exact target from there, a spoken commit the number of its files. */
     scmRepository: z.optional(z.enum(['named', 'commits', 'pushes', 'publishes'])),
     /** A supplied null on these paths explicitly clears the field; omitted values do not. In-process review metadata only. */
@@ -466,6 +477,10 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
    * recovering the secret from durable approval state.
    */
   approvalInputCustody: z.optional(ApprovalInputCustodySchema),
+  /** Native input union whose safe projection preserves the arm's discriminator. */
+  approvalInputCustodyForInput: z.optional(z.custom<(input: unknown) => 'live_only' | undefined>(
+    (value) => typeof value === 'function',
+  )),
   /** Domain-owned disclosure of this exact operation to its Session participants. */
   projectSessionConfirmation: z.optional(z.custom<(
     input: unknown,
@@ -606,11 +621,11 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
       path: ['projectObservationOutput'],
     });
   }
-  if (value.approvalInputCustody === 'live_only') {
+  if (value.approvalInputCustody === 'live_only' || value.approvalInputCustodyForInput) {
     // Secret requests open a value-free approval before the live Session receives the person's choice.
     const defersBeforePrivateChoice = value.id === SECRET_REQUEST_ACTION_ID_V1
       && value.approval.flow === 'deferred' && value.approval.result === 'required';
-    if (resolveActionApprovalFlow(value.approval) !== 'blocking' && !defersBeforePrivateChoice) {
+    if (value.approvalInputCustody === 'live_only' && resolveActionApprovalFlow(value.approval) !== 'blocking' && !defersBeforePrivateChoice) {
       ctx.addIssue({
         code: "custom",
         message: 'live-only approval input custody requires a blocking approval flow',
@@ -793,6 +808,7 @@ export type ActionSpecWithoutApproval = Readonly<{
   outputSchema?: ParsedActionSpec['outputSchema'];
   outputFailures?: ParsedActionSpec['outputFailures'];
   completion?: ParsedActionSpec['completion'];
+  secretInputPaths?: ParsedActionSpec['secretInputPaths'];
   projectObservationInput?: ParsedActionSpec['projectObservationInput'];
   approvalPresentation?: ParsedActionSpec['approvalPresentation'];
   projectObservationOutput?: ParsedActionSpec['projectObservationOutput'];
@@ -800,6 +816,7 @@ export type ActionSpecWithoutApproval = Readonly<{
   accountAuthorityRetirementStatuses?: ParsedActionSpec['accountAuthorityRetirementStatuses'];
   projectAccountAuthorityRetirementStatus?: ParsedActionSpec['projectAccountAuthorityRetirementStatus'];
   approvalInputCustody?: ParsedActionSpec['approvalInputCustody'];
+  approvalInputCustodyForInput?: ParsedActionSpec['approvalInputCustodyForInput'];
   approvalNarrowing?: ParsedActionSpec['approvalNarrowing'];
   projectSessionConfirmation?: ParsedActionSpec['projectSessionConfirmation'];
   execution?: ParsedActionSpec['execution'];
@@ -875,4 +892,12 @@ export function defineActionSpecs(
   specs: readonly PreNormalizedActionSpec[],
 ): readonly PreNormalizedActionSpec[] {
   return specs;
+}
+
+/** Static custody or the custody of an admitted input arm. Review retains that arm. */
+export function requiresLiveApprovalInput(
+  spec: Pick<ActionSpec, 'approvalInputCustody' | 'approvalInputCustodyForInput'>,
+  input: unknown,
+): boolean {
+  return spec.approvalInputCustody === 'live_only' || spec.approvalInputCustodyForInput?.(input) === 'live_only';
 }

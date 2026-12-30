@@ -1,5 +1,5 @@
 import { isActionRefusedWithoutRequesterSignInV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
-import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { isRpcMachineAdmissionUnavailable, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { SESSION_COMPUTER_OFFLINE_MESSAGE } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
 import type { SpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
@@ -15,7 +15,7 @@ import { matchesInstalledRestrictedSpawnScope, readRestrictedMachineCredentialSc
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { apiTokenEncryptionAccessRequired } from '@/auth/apiTokenDeploymentCustody';
 import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
-import { materializeActionRequestAttributionV1, readAuthenticatedActionRequesterAccountIdV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { materializeActionRequestAttributionV1, readAuthenticatedActionRequesterAccountIdV1, type ActionRequestRequesterV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { mergeAbortSignals } from '@happier-dev/protocol/abortSignal';
 import type { ActionSessionAddressV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
@@ -48,7 +48,8 @@ import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, sanitizeSessionInputForgeEvid
 import { readWorkflowSessionInputPermissionRefusalV2, rejectMachineReachDeniedSessionInputV1, rejectUnavailableSessionInputV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { MachineReachDenialDetailsV1Schema } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
-import { readAuthenticationStatus } from '@/api/client/httpStatusError';
+import { readAuthenticationStatus, readHttpStatus } from '@/api/client/httpStatusError';
+import { logger } from '@/ui/logger';
 import { SESSION_MODEL_CHOICE_BY_OWNER_MESSAGE_V1, SESSION_MODEL_CHOICE_BY_OWNER_V1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { SessionMessageRefV1Schema, type SessionMessageRefV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageRefV1';
@@ -68,7 +69,7 @@ import {
 import { isFollowDeliveryMutedV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 
 import { fetchEncryptedTranscriptPageAfterSeq } from '@/api/session/fetchEncryptedTranscriptWindow';
-import { readHttpAdmissionRejectionCode } from '@/api/client/readAxiosResponseErrorCode';
+import { readAxiosResponseErrorCode, readHttpAdmissionRejectionCode } from '@/api/client/readAxiosResponseErrorCode';
 import type { prepareOriginalAccountPendingSessionResume } from '@/api/externalActionExecutionAuthorization';
 import { readSessionDeliveryMutedScopes } from '@/api/sessionDeliveryMuteTransport';
 import {
@@ -127,9 +128,9 @@ import {
 } from '@/session/shared/sessionTurnLifecycle';
 
 import {
-    ASSISTANT_TURN_SCAN_PAGE_LIMIT, formatStructuredTurnFailureMessage, isAssistantTurnCompletionProof,
+    ASSISTANT_TURN_SCAN_PAGE_LIMIT, formatStructuredTurnFailureMessage,
     formatBlockedPromptDeliveryFailure, projectBlockedInputResult, readSessionInputResult as readInputResult,
-    readAssistantTurnFailure, readRuntimeIssueV1, readStructuredIssuePreview, resultFromAssistantTurnOutcome,
+    readExecutionRunInputTranscriptOutcome, readRuntimeIssueV1, readStructuredIssuePreview, resultFromAssistantTurnOutcome,
     isWorkflowSessionTurnForInput, readAssistantTurnOutcomeAfterCurrentUserTurn as readAssistantTurnOutcome,
     scanAssistantTurnAfterCurrentUserTurn, type AssistantTurnFailure, type AssistantTurnOutcome, type AssistantTurnTranscriptReader,
 } from '@happier-dev/session-core/transcript';
@@ -145,11 +146,12 @@ import {
   type SessionMessageModelSelectionInput,
 } from './resolveSessionMessageModel';
 import { requestInactiveSessionResume, type InactiveSessionResumeResult } from './requestInactiveSessionResume';
-import { readProtectedSessionDataKeyScope } from '@/api/client/openSessionDataEncryptionKey';
-import { prepareUnattendedOwnSessionStart } from '@/daemon/sessions/ownSessionWakeEvidence';
+import { isSessionDataKeyNamedByOwner, readProtectedSessionDataKeyScope } from '@/api/client/openSessionDataEncryptionKey';
+import { describeUnattendedSessionStartRefusal, prepareUnattendedOwnSessionStart } from '@/daemon/sessions/ownSessionWakeEvidence';
 import { resolveSessionUserMessageRequestedAction } from './resolveSessionUserMessageRequestedAction';
 import { buildImmutableSessionInputEqualityEnvelopeV1 } from './sessionInputEqualityEnvelope';
 import { decodeTranscriptBody } from './transcript/transcriptBodyDecoder';
+import { openSessionInputWaitDeadline } from './sessionInputWaitDeadline';
 import { configuration } from '@/configuration';
 import { resolveSessionIdOrPrefix } from '@/session/query/resolveSessionId';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -181,7 +183,7 @@ export type SendSessionMessageResult =
        * from `unsupported`, which claims this Session or daemon cannot do it at
        * all — see `InactiveSessionResumeResult`.
        */
-      code: Extract<InactiveSessionResumeResult, { ok: false }>['code'] | typeof SESSION_MODEL_CHOICE_BY_OWNER_V1;
+      code: Extract<InactiveSessionResumeResult, { ok: false }>['code'] | typeof SESSION_MODEL_CHOICE_BY_OWNER_V1 | 'content_unavailable';
       candidates?: string[];
       message?: string;
       providerError?: ProviderErrorV1;
@@ -190,7 +192,7 @@ export type SendSessionMessageResult =
       settlementResult?: Extract<SessionMessageSendResultV1, { status: 'failed' | 'cancelled' | 'held' }>;
       /** Why the Session did not start for an accepted input that stays in Pending. */
       startFailure?: SpawnSessionErrorDetail;
-    }> & Pick<Extract<InactiveSessionResumeResult, { ok: false }>, 'errorDetail' | 'failureCause' | 'spawnErrorCode' | 'runtimeFailureReason'>);
+    }> & Pick<Extract<InactiveSessionResumeResult, { ok: false }>, 'errorDetail' | 'failureCause' | 'spawnErrorCode' | 'runtimeFailureReason' | 'details' | 'effectAttempted' | 'requestDisposition'>);
 
 /**
  * The terminal outcome for one already-admitted Session input. This Session
@@ -217,6 +219,7 @@ export type WaitForSessionInputResult =
         | 'invalid_local_id'
         | 'cancelled'
         | 'not_authenticated'
+        | 'credential_scope_denied'
         | PreDispatchInputRejectionCodeV1
         | 'session_reply_timeout'
         | Extract<SessionMessageReplyMutationResultV1, { ok: false }>['error']
@@ -228,7 +231,9 @@ export type WaitForSessionInputResult =
 
 export type WaitForSessionInputReplyResult = Exclude<WaitForSessionInputResult, { ok: true }> | Readonly<{
   ok: true; sessionId: string; localId: string; inputMessageRef?: SessionMessageRefV1;
-  result: SessionInputResultV1 | Readonly<{ kind: 'fulfilled'; outcome: SessionMessageReplyOutcomeV1 }>;
+  result: Exclude<SessionInputResultV1, { kind: 'failed' }>
+    | (Extract<SessionInputResultV1, { kind: 'failed' }> & Readonly<{ partialText?: string }>)
+    | Readonly<{ kind: 'fulfilled'; outcome: SessionMessageReplyOutcomeV1 }>;
   blockedSend?: Extract<SendSessionMessageResult, { ok: false }>;
   blockedReason?: PendingQueueDeliveryBlockedReason;
   startupFailureMessage?: string;
@@ -266,26 +271,33 @@ export type WaitForSessionInputResultParams = Readonly<{
   /** Account Pending admits the submitting Account, including shared Session recipients. */
   scope?: 'user';
   recipient?: Extract<ParticipantRecipientV1, { kind: 'execution_run' }>;
+  exactSessionMaterial?: Parameters<typeof resolveSessionTransportContext>[0]['exactSessionMaterial'];
   resolveAuthorizationHeaders?: ResolveSessionMessageAuthorizationHeaders;
   /**
    * An API-token invocation's executor has no Session socket: Home holds the reply read
    * (`?wait=settled`) and wakes it when this input's reply custody settles.
    */
   observeThroughHomeReplyWait?: boolean;
+  /** A Workflow daemon with Session socket access can re-read the transcript after a held reply. */
+  reconnectAfterHeldReply?: boolean;
   /**
    * `resolvedSessionTarget` was opened through a signed start, which gives no Account connection: Home holds the reply
    * read as above. The reader checks by itself that the sealed answer belongs to this input, because Home only names a row.
    */
   throughSignedStart?: true;
+  /** The original Workflow input whose reply is fulfilled by a quota continuation. */
+  originalInputLocalId?: string;
   /** Workflow custody may close while this exact input waits for host dispatch. */
   beforeInputObservation?: () => Promise<void>;
   /** The input owner's committed transcript timestamp is the accepted fact. */
-  onInputMaterialized?: (acceptedAtMs: number) => Promise<void>;
+  onInputMaterialized?: (acceptedAtMs: number) => Promise<number | void>;
   onObservedWorkflowTurn?: (turnId: string) => void;
   /** Live Session request attention while observing this admitted input. */
   onAttentionRequired?: (attention: SessionInputAttention) => Promise<void>;
   /** Same-invocation transport target already resolved by `sendSessionMessage` for this exact Session. */
   resolvedSessionTarget?: ResolvedSessionTransportTarget;
+  /** Keep the exact opened Session available to the caller that owns input cleanup. */
+  onResolvedSessionTarget?: (target: ResolvedSessionTransportTarget) => void;
 }> & (
   | Readonly<{
       /** Incumbent bounded observer contract retained for Automation V1. */
@@ -319,6 +331,8 @@ type SendSessionMessageParams = Readonly<{
    * so the computer's own mark says it, and the Home is asked for the start.
    */
   targetRunsHere?: Readonly<{ stoppedByPerson: boolean }>;
+  /** This approval result may only be sealed to the asking Session's owner-bound key. */
+  requireOwnBoundResultKey?: true;
   /** Content authority already bound to the exact hosting Session. */
   exactSessionMaterial?: Parameters<typeof resolveSessionTransportContext>[0]['exactSessionMaterial'];
   /**
@@ -354,6 +368,8 @@ type SendSessionMessageParams = Readonly<{
   callerSessionId?: string;
   /** Captured Action authority; automatic callers cannot clear a person's Stop. */
   executionAuthority?: import('@happier-dev/protocol').ActionExecutorContext['authority'];
+  /** The authenticated requester of a mounted UI Action, supplied only by the host. */
+  mountedUiInputRequester?: ActionRequestRequesterV1;
   /** The Session's computer runs it without this sign-in, so the input waits at the Home, where that computer takes it. */
   waitsAtHome?: boolean;
   permissionModeOverride?: string;
@@ -726,16 +742,23 @@ function projectBlockedPromptDelivery(
   localId: string,
 ) {
   const { reason, inputDeliveryIssue } = delivery;
-  const admissionResult = projectBlockedPromptDeliveryAdmissionResult(reason, localId);
-  const message = formatBlockedPromptDeliveryFailure(reason);
-  const result = projectBlockedInputResult(reason, inputDeliveryIssue ?? delivery.runtimeIssueV1);
+  const issue = inputDeliveryIssue ?? delivery.runtimeIssueV1;
+  const missingRunIssue = reason === 'session_input_target_unavailable' && issue?.code === 'execution_run_not_found' ? issue : undefined;
+  const admissionResult = missingRunIssue
+    ? rejectUnavailableSessionInputV1('session.message.pending_delivery', { failureCause: {
+      phase: 'session.message.pending_delivery', errorClass: 'Error', errorCode: missingRunIssue.code, httpStatus: null,
+    } })
+    : projectBlockedPromptDeliveryAdmissionResult(reason, localId);
+  const result = projectBlockedInputResult(reason, issue);
+  const message = result.kind === 'failed' ? result.message : formatBlockedPromptDeliveryFailure(reason);
+  const settlementIssue = inputDeliveryIssue ?? missingRunIssue;
   const sendResult: Extract<SendSessionMessageResult, { ok: false }> = {
     ok: false,
     code: 'wait_failed',
     message,
     admissionResult,
-    ...(inputDeliveryIssue ? {
-      settlementResult: projectTurnFailureSettlement({ kind: 'failed', runtimeIssueV1: inputDeliveryIssue }, localId),
+    ...(settlementIssue ? {
+      settlementResult: projectTurnFailureSettlement({ kind: 'failed', runtimeIssueV1: settlementIssue }, localId),
     } : {}),
   };
   return { result, sendResult };
@@ -762,8 +785,12 @@ export function refuseFinishedExecutionRunInput(localId: string, errorCode: Exec
   } }) };
 }
 
-function isReplyWaitSignInRefusal(error: unknown): boolean {
-  return readAuthenticationStatus(error) === 401;
+function readReplyWaitAuthorizationRefusal(error: unknown): 'not_authenticated' | 'credential_scope_denied' | undefined {
+  if (readAuthenticationStatus(error) === 401) return 'not_authenticated';
+  if (readHttpStatus(error) === 403 && readAxiosResponseErrorCode(error) === 'credential_scope_denied') {
+    return 'credential_scope_denied';
+  }
+  return undefined;
 }
 
 type CurrentPromptDeliveryObservationParams = Readonly<{
@@ -800,7 +827,7 @@ async function waitForCurrentPromptDelivery(params: CurrentPromptDeliveryObserva
     try {
       return await readPendingQueueV2DeliveryStatusByLocalIdFromServer(params);
     } catch (error) {
-      if (params.readReply && isReplyWaitSignInRefusal(error)) throw error;
+      if (params.readReply && readAuthenticationStatus(error) === 401) throw error;
       return null;
     }
   };
@@ -817,7 +844,7 @@ async function waitForCurrentPromptDelivery(params: CurrentPromptDeliveryObserva
     } catch (error) {
       // Unavailable custody is not completion; the original input remains observable.
       params.signal?.throwIfAborted();
-      if (isReplyWaitSignInRefusal(error)) throw error;
+      if (readReplyWaitAuthorizationRefusal(error)) throw error;
     }
     return undefined;
   };
@@ -906,10 +933,14 @@ type CliAssistantTurnTranscript = Readonly<{
 }>;
 
 /** The Agent's process sealed into its answer which Workflow input it worked on. */
-function isWorkflowInputAnswer(content: unknown, localId: string): boolean {
+function isWorkflowInputAnswer(content: unknown, localId: string, acceptedTurnId: string | undefined): boolean {
+    const meta = asRecord(asRecord(content)?.meta);
+    if (!acceptedTurnId || meta?.runtimeTurnId !== acceptedTurnId) return false;
     const invocation = createStoredReadSchema(SessionTurnWorkflowInvocationV1Schema)
-        .safeParse(asRecord(asRecord(content)?.meta)?.[WORKFLOW_ANSWER_META_KEY_V1]);
-    return invocation.success && deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', ...invocation.data }) === localId;
+        .safeParse(meta[WORKFLOW_ANSWER_META_KEY_V1]);
+    if (!invocation.success) return false;
+    const originalLocalId = deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', ...invocation.data });
+    return localId === originalLocalId;
 }
 
 async function readStartupFailureTranscriptMessage(params: CliAssistantTurnTranscript, inputOrTurnId: string): Promise<string | undefined> {
@@ -925,7 +956,9 @@ async function readStartupFailureTranscriptMessage(params: CliAssistantTurnTrans
         ? decodeTranscriptBody(content)?.text : undefined;
 }
 
-async function readOriginalReplyAnswer(params: CliAssistantTurnTranscript, messageId: string): Promise<AssistantTurnOutcome> {
+async function readOriginalReplyAnswer(
+    params: CliAssistantTurnTranscript, messageId: string, acceptedTurnId: string | undefined,
+): Promise<AssistantTurnOutcome> {
     const { token, sessionId, sidechainId, ctx, signal, resolveAuthorizationHeaders } = params;
     const page = await fetchEncryptedTranscriptMessagesPage({
         token, sessionId, signal, resolveAuthorizationHeaders, messageId, limit: 1,
@@ -935,7 +968,7 @@ async function readOriginalReplyAnswer(params: CliAssistantTurnTranscript, messa
     const content = message && decryptTranscriptRowContent({ content: message.content, ctx });
     // In an encrypted Session only a row that opened with its key says who answered; Home can write a plain one itself.
     if (content && params.answerOfInput !== undefined
-        && ((ctx && message.content.t === 'plain') || !isWorkflowInputAnswer(content, params.answerOfInput))) {
+        && ((ctx && message.content.t === 'plain') || !isWorkflowInputAnswer(content, params.answerOfInput, acceptedTurnId))) {
         return { kind: 'failed', message: 'The answer belongs to another input' };
     }
     const decoded = content ? decodeTranscriptBody(content) : null;
@@ -944,12 +977,14 @@ async function readOriginalReplyAnswer(params: CliAssistantTurnTranscript, messa
         : { kind: 'missing' };
 }
 
-function assistantTurnTranscript(params: CliAssistantTurnTranscript): AssistantTurnTranscriptReader {
+function assistantTurnTranscript(params: CliAssistantTurnTranscript, deadlineAtMs?: number): AssistantTurnTranscriptReader {
     const { token, sessionId, sidechainId, ctx, signal, resolveAuthorizationHeaders } = params;
     return {
-        openContent: content => decryptTranscriptRowContent({ content, ctx }),
-        readPage: ({ afterSeq, limit }) => fetchEncryptedTranscriptPageAfterSeq({
-            token, sessionId, sidechainId, signal, resolveAuthorizationHeaders, afterSeq, limit,
+        openContent: content => (content.t === 'encrypted') === (ctx !== null)
+            ? decryptTranscriptRowContent({ content, ctx }) : null,
+        readPage: ({ afterSeq, limit, sidechainId: requestedSidechainId }) => fetchEncryptedTranscriptPageAfterSeq({
+            token, sessionId, sidechainId: requestedSidechainId ?? sidechainId, signal, resolveAuthorizationHeaders,
+            afterSeq, limit, ...(deadlineAtMs === undefined ? {} : { deadlineAtMs }),
         }),
     };
 }
@@ -1105,6 +1140,7 @@ async function waitForAssistantCompletionAfterCurrentUserTurn(params: AssistantC
         let originalHasNoReply = false;
         let publishedDiscussionAnswer = false;
         let acceptedTurnId: string | undefined;
+        let replyAcceptedTurnId: string | undefined;
         if (params.reply) {
           const original = await params.reply.read();
           // Historical inputs have no obligation; unavailable custody never
@@ -1113,8 +1149,8 @@ async function waitForAssistantCompletionAfterCurrentUserTurn(params: AssistantC
           params.reply.onRead(original);
           replyOutcome = original.status === 'available' ? original.progress.outcome : undefined;
           publishedDiscussionAnswer = original.status === 'available' && isPublishedWorkflowDiscussionAnswer(original.progress);
-          acceptedTurnId = original.status === 'available' && (!replyOutcome || replyOutcome.kind === 'failed' || publishedDiscussionAnswer)
-            ? original.progress.acceptedTurnId : undefined;
+          replyAcceptedTurnId = original.status === 'available' ? original.progress.acceptedTurnId : undefined;
+          acceptedTurnId = !replyOutcome || replyOutcome.kind === 'failed' || publishedDiscussionAnswer ? replyAcceptedTurnId : undefined;
           if (readPendingSendToolOutcome && original.status === 'available' && original.progress.mode === 'wait'
             && !original.progress.discussion && !original.progress.workflow && original.progress.acceptedTurnId
             && (!replyOutcome || replyOutcome.kind === 'answer' || replyOutcome.kind === 'terminal_no_result')) {
@@ -1148,7 +1184,7 @@ async function waitForAssistantCompletionAfterCurrentUserTurn(params: AssistantC
         }
         if (replyOutcome?.kind === 'failed' && params.sidechainId && acceptedTurnId) {
           // Run turns are recorded in the sidechain. The Session Turn projection owns only the primary Session.
-          const runTurn = await readExecutionRunInputTranscriptOutcome({
+          const runTurn = await readExecutionRunInputTranscriptSettlement({
             ...params, sidechainId: params.sidechainId, acceptedTurnId, deadlineMs: null,
           }).catch(() => null);
           return runTurn && typeof runTurn === 'object' && runTurn.kind === 'failed'
@@ -1160,8 +1196,8 @@ async function waitForAssistantCompletionAfterCurrentUserTurn(params: AssistantC
         const awaitingUnsettledReply = Boolean(params.reply) && !replyOutcome && !originalHasNoReply && !publishedDiscussionAnswer;
         const replyMessageId = replyOutcome && 'result' in replyOutcome && replyOutcome.result.sessionId === params.sessionId
           ? replyOutcome.result.messageId : undefined;
-        const outcome = awaitingUnsettledReply ? { kind: 'missing' } as const : await (replyMessageId
-          ? readOriginalReplyAnswer(params, replyMessageId)
+        const outcome: AssistantTurnOutcome = awaitingUnsettledReply ? { kind: 'missing' } : await (replyMessageId
+          ? readOriginalReplyAnswer(params, replyMessageId, replyAcceptedTurnId)
           : readAssistantTurnOutcomeAfterCurrentUserTurn({ ...params, ...(acceptedTurnId ? { acceptedTurnId } : {}) })).catch(error => {
           // Failed custody is definitive even when its optional diagnostic is unavailable.
           if (replyOutcome?.kind === 'failed') return { kind: 'missing' } as const;
@@ -1170,7 +1206,11 @@ async function waitForAssistantCompletionAfterCurrentUserTurn(params: AssistantC
         // A failed reply has no result reference, but its exact accepted turn
         // still owns the typed cause. Never replace it with a later success.
         if (replyOutcome?.kind === 'failed') {
-          return outcome.kind === 'failed' ? outcome : { kind: 'fulfilled', outcome: replyOutcome };
+          if (outcome.kind === 'failed') {
+            const runtimeIssueV1 = outcome.runtimeIssueV1 ?? replyOutcome.runtimeIssueV1;
+            return runtimeIssueV1 ? { ...outcome, runtimeIssueV1 } : outcome;
+          }
+          if (outcome.kind !== 'missing' || !outcome.exactTurnActive) return { kind: 'fulfilled', outcome: replyOutcome };
         }
         const checksAnswer = params.answerOfInput !== undefined;
         // Only the row Home names is checked; a scan of later turns can't say which input they answer.
@@ -1189,7 +1229,7 @@ async function waitForAssistantCompletionAfterCurrentUserTurn(params: AssistantC
             finalAssistantMessageId: outcome.finalAssistantMessageId, ...(outcome.usage ? { usage: outcome.usage } : {}) } : outcome;
         }
       } catch (error) {
-        if (params.reply && isReplyWaitSignInRefusal(error)) throw error;
+        if (params.reply && readReplyWaitAuthorizationRefusal(error)) throw error;
         // An unavailable transcript is not completion. Reobserve on change or reconnect.
       }
       if (!(await events.waitForChange(revision, params))) break;
@@ -1260,63 +1300,17 @@ function readExecutionRunInputTurnOutcome(params: Readonly<{
   return turn.state;
 }
 
-async function readExecutionRunInputTranscriptOutcome(params: Readonly<{
-  token: string;
-  sessionId: string;
+async function readExecutionRunInputTranscriptSettlement(params: CliAssistantTurnTranscript & Readonly<{
   localId: string;
   sidechainId: string;
   acceptedTurnId: string | null;
   materializedSeq: number;
-  ctx: Readonly<{
-    encryptionKey: Uint8Array;
-    encryptionVariant: 'legacy' | 'dataKey';
-  }> | null;
   deadlineMs: number | null;
-  signal?: AbortSignal;
-  resolveAuthorizationHeaders?: ResolveSessionMessageAuthorizationHeaders;
 }>): Promise<ExecutionRunInputTurnOutcome | null> {
-  let afterSeq = Math.max(0, Math.trunc(params.materializedSeq) - 1);
-  while (true) {
-    if (params.signal?.aborted) return null;
-    const remainingMs = params.deadlineMs === null ? null : params.deadlineMs - Date.now();
-    if (remainingMs !== null && remainingMs <= 0) return null;
-    const rows = await fetchEncryptedTranscriptPageAfterSeq({
-      token: params.token,
-      sessionId: params.sessionId,
-      afterSeq,
-      limit: ASSISTANT_TURN_SCAN_PAGE_LIMIT,
-      sidechainId: params.sidechainId,
-      ...(remainingMs === null ? {} : { timeoutMs: Math.max(1, Math.trunc(remainingMs)) }),
-      ...(params.signal ? { signal: params.signal } : {}),
-      ...(params.resolveAuthorizationHeaders
-        ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders }
-        : {}),
-    });
-    const orderedRows = [...rows].sort((left, right) => left.seq - right.seq);
-    for (const row of orderedRows) {
-      if (row.seq <= params.materializedSeq) continue;
-      const decrypted = decryptTranscriptRowContent({ content: row.content, ctx: params.ctx });
-      const decoded = decodeTranscriptBody(decrypted);
-      if (decoded?.sidechainId !== params.sidechainId) continue;
-      const record = asRecord(decrypted);
-      const meta = asRecord(record?.meta);
-      const inputTurn = createStoredReadSchema(ExecutionRunInputTurnV1Schema).safeParse(meta?.happierExecutionRunInputTurnV1);
-      if (!inputTurn.success || !inputTurn.data.inputIds.includes(params.localId)) continue;
-      if (params.acceptedTurnId !== null && inputTurn.data.turnId !== params.acceptedTurnId) continue;
-      const failure = readAssistantTurnFailure(decrypted);
-      if (failure) return failure;
-      // Streaming text carries the current (active) input identity too. It is
-      // not terminal unless the owner marks completion or emits task_complete.
-      if (isAssistantTurnCompletionProof(decrypted)
-        && (inputTurn.data.state === 'completed' || detectSessionTurnLifecycleEvent(decrypted) === 'task_complete')) {
-        return 'completed';
-      }
-    }
-    if (orderedRows.length < ASSISTANT_TURN_SCAN_PAGE_LIMIT) return null;
-    const lastSeq = orderedRows[orderedRows.length - 1]?.seq;
-    if (!Number.isSafeInteger(lastSeq) || (lastSeq ?? 0) <= afterSeq) return null;
-    afterSeq = lastSeq!;
-  }
+  const outcome = await readExecutionRunInputTranscriptOutcome({
+    ...params, transcript: assistantTurnTranscript(params, params.deadlineMs ?? undefined),
+  });
+  return outcome.kind === 'missing' ? null : outcome.kind === 'completed' ? 'completed' : outcome;
 }
 
 /** The target Run's own public state, or null while it cannot be read. */
@@ -1393,7 +1387,7 @@ async function waitForExecutionRunInputTurnOutcome(params: Readonly<{
       try {
         if (params.resolveAuthorizationHeaders && !params.readExecutionRun) {
           turnState = materialized.sidechainId
-            ? await readExecutionRunInputTranscriptOutcome({
+            ? await readExecutionRunInputTranscriptSettlement({
                 token: params.credentials.token,
                 sessionId: params.sessionId,
                 localId: params.localId,
@@ -1414,7 +1408,7 @@ async function waitForExecutionRunInputTurnOutcome(params: Readonly<{
               turnState === null
               && materialized.sidechainId === run.sidechainId
             ) {
-              turnState = await readExecutionRunInputTranscriptOutcome({
+              turnState = await readExecutionRunInputTranscriptSettlement({
                 token: params.credentials.token,
                 sessionId: params.sessionId,
                 localId: params.localId,
@@ -1466,62 +1460,81 @@ function openHomeReplyWaitEventSource(params: Readonly<{
   observePublisherLoss?: boolean;
   resolveAuthorizationHeaders?: ResolveSessionMessageAuthorizationHeaders;
   onAttentionRequired?: (attention: SessionInputAttention) => Promise<void>;
-  /** A signed start waits as long as its Agent does, also for a person. An API token's caller is gone with the Home. */
+  openReconnectEvents?: (watch: SessionEventSourceWatch | undefined) => SessionEventSource;
+  /** Signed starts and Workflow daemons wait through a Home restart. An API token's caller is gone with the Home. */
   outlivesHomeRestart: boolean;
 }>): SessionEventSource {
   const publishAttention = params.onAttentionRequired && createSessionInputAttentionPublisher(params.onAttentionRequired);
   let knownPendingRequests: SessionMessageReplyKnownPendingRequestsV1 = 'unknown';
   let revision = 0;
   let settled = false;
+  let watch: SessionEventSourceWatch | undefined;
+  let reconnectEvents: SessionEventSource | undefined;
   const closed = new AbortController();
   return {
-    currentRevision: () => revision,
-    setWatch: () => {},
+    currentRevision: () => revision + (reconnectEvents?.currentRevision() ?? 0),
+    setWatch: next => {
+      watch = next;
+      reconnectEvents?.setWatch(next);
+    },
     setHandlers: () => {},
     waitForChange: async (observedRevision, wait) => {
-      if (revision !== observedRevision) return true;
-      if (settled || closed.signal.aborted || wait.signal?.aborted) return false;
+      if (closed.signal.aborted || wait.signal?.aborted) return false;
       if (wait.deadlineMs !== null && Date.now() >= wait.deadlineMs) return false;
-      const deadline = wait.deadlineMs === null ? undefined : AbortSignal.timeout(Math.max(1, wait.deadlineMs - Date.now()));
-      const signal = AbortSignal.any([closed.signal, ...(wait.signal ? [wait.signal] : []), ...(deadline ? [deadline] : [])]);
-      const { waitForSessionMessageReplySettled } = await import('./sessionMessageReply');
-      while (!signal.aborted) {
-        let held: Awaited<ReturnType<typeof waitForSessionMessageReplySettled>>;
-        try {
-          held = await retryHomeOperation({ signal, pollIntervalMs: REMOTE_HOME_ENROLLMENT_POLL_INTERVAL_MS }, async () => {
-            const answer = await waitForSessionMessageReplySettled({ credentials: params.credentials, sessionId: params.sessionId,
-              localId: params.localId, signal, observePublisherLoss: params.observePublisherLoss,
-              ...(publishAttention ? { knownPendingRequests } : {}),
-              ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}) });
-            if (params.outlivesHomeRestart && answer !== 'unsupported' && answer.settled === 'server_shutdown') {
-              throw Object.assign(createHomeReplyWaitEndedError(answer.settled), { retryable: true });
-            }
-            return answer;
-          });
-        } catch (error) {
-          if (signal.aborted) return false;
-          throw error;
-        }
-        if (signal.aborted) return false;
-        if (held === 'unsupported') throw createHomeReplyWaitEndedError('reply_wait_unsupported');
-        if (held.settled === 'pending_requests_changed') {
-          knownPendingRequests = held.pendingRequests;
-          await publishAttention?.(knownPendingRequests);
-          continue;
-        }
-        // Pending blocked the queued input: the readers re-read its delivery and decide.
-        if (held.settled !== 'delivery_blocked') {
-          if (held.settled !== 'reply') throw createHomeReplyWaitEndedError(held.settled);
-          settled = true;
-          params.onReply?.(held.reply);
-          if (held.reply.status === 'unavailable') params.onSessionDeleted();
-        }
-        revision += 1;
-        return true;
+      if (settled) {
+        // Home has settled custody. A missing transcript still needs a wake from the Session.
+        reconnectEvents ??= params.openReconnectEvents?.(watch);
+        return reconnectEvents?.waitForChange(observedRevision - revision, wait) ?? false;
       }
-      return false;
+      if (revision !== observedRevision) return true;
+      const callerSignal = wait.signal ? AbortSignal.any([closed.signal, wait.signal]) : closed.signal;
+      const deadline = wait.deadlineMs === null ? undefined : openSessionInputWaitDeadline(wait.deadlineMs, callerSignal);
+      const signal = deadline?.signal ?? callerSignal;
+      try {
+        const { waitForSessionMessageReplySettled } = await import('./sessionMessageReply');
+        while (!signal.aborted) {
+          let held: Awaited<ReturnType<typeof waitForSessionMessageReplySettled>>;
+          try {
+            held = await retryHomeOperation({ signal, pollIntervalMs: REMOTE_HOME_ENROLLMENT_POLL_INTERVAL_MS }, async () => {
+              const answer = await waitForSessionMessageReplySettled({ credentials: params.credentials, sessionId: params.sessionId,
+                localId: params.localId, signal, observePublisherLoss: params.observePublisherLoss,
+                ...(publishAttention ? { knownPendingRequests } : {}),
+                ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}) });
+              if (params.outlivesHomeRestart && answer !== 'unsupported' && answer.settled === 'server_shutdown') {
+                throw Object.assign(createHomeReplyWaitEndedError(answer.settled), { retryable: true });
+              }
+              return answer;
+            });
+          } catch (error) {
+            if (signal.aborted) return false;
+            throw error;
+          }
+          if (signal.aborted) return false;
+          if (held === 'unsupported') throw createHomeReplyWaitEndedError('reply_wait_unsupported');
+          if (held.settled === 'pending_requests_changed') {
+            knownPendingRequests = held.pendingRequests;
+            await publishAttention?.(knownPendingRequests);
+            continue;
+          }
+          // Pending blocked the queued input: the readers re-read its delivery and decide.
+          if (held.settled !== 'delivery_blocked') {
+            if (held.settled !== 'reply') throw createHomeReplyWaitEndedError(held.settled);
+            settled = true;
+            params.onReply?.(held.reply);
+            if (held.reply.status === 'unavailable') params.onSessionDeleted();
+          }
+          revision += 1;
+          return true;
+        }
+        return false;
+      } finally {
+        deadline?.dispose();
+      }
     },
-    close: async () => { closed.abort(); },
+    close: async () => {
+      closed.abort();
+      await reconnectEvents?.close();
+    },
   };
 }
 
@@ -1560,6 +1573,7 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
           usage: 'read',
           credentials: params.credentials,
           idOrPrefix: params.idOrPrefix,
+          ...(params.exactSessionMaterial ? { exactSessionMaterial: params.exactSessionMaterial } : {}),
           ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
           ...(signal ? { signal } : {}),
           ...(params.serverFeaturesSnapshot ? { serverFeaturesSnapshot: params.serverFeaturesSnapshot } : {}),
@@ -1572,27 +1586,27 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
       };
     }
 
+    params.onResolvedSessionTarget?.(sessionTarget);
     const usesHomeReplyWait = params.observeThroughHomeReplyWait || params.throughSignedStart;
     const observePublisherLoss = params.observePublisherLoss === true && observation?.kind !== 'snapshot';
     let heldReply: OriginalReplyRead | undefined;
     const readReply = () => heldReply ? Promise.resolve(heldReply) : readOriginalReply({ credentials: params.credentials,
       sessionId: sessionTarget.sessionId, localId, signal, resolveAuthorizationHeaders: params.resolveAuthorizationHeaders,
       observePublisherLoss });
+    const openEvents = (watch: SessionEventSourceWatch | undefined) => openSessionEventSource({
+      token: params.credentials.token, sessionId: sessionTarget.sessionId, scope: params.scope,
+      onSessionDeleted: () => removed.abort(), watch,
+    });
     events = usesHomeReplyWait
       ? openHomeReplyWaitEventSource({ credentials: params.credentials, sessionId: sessionTarget.sessionId, localId,
-          outlivesHomeRestart: params.throughSignedStart === true,
+          outlivesHomeRestart: params.throughSignedStart === true || params.reconnectAfterHeldReply === true,
           onSessionDeleted: () => removed.abort(),
           onReply: reply => { heldReply = reply; },
           observePublisherLoss,
+          ...(params.reconnectAfterHeldReply ? { openReconnectEvents: openEvents } : {}),
           ...(params.onAttentionRequired ? { onAttentionRequired: params.onAttentionRequired } : {}),
           ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}) })
-      : openSessionEventSource({
-          token: params.credentials.token,
-          sessionId: sessionTarget.sessionId,
-          scope: params.scope,
-          onSessionDeleted: () => removed.abort(),
-          watch: buildPromptDeliveryWatch(sessionTarget.sessionId, localId, observePublisherLoss),
-        });
+      : openEvents(buildPromptDeliveryWatch(sessionTarget.sessionId, localId, observePublisherLoss));
     const diagnosticTranscript = { token: params.credentials.token, sessionId: sessionTarget.sessionId, ctx: sessionTarget.ctx,
       signal, resolveAuthorizationHeaders: params.resolveAuthorizationHeaders };
     const notifyEarlierBlocked = params.observeEarlierBlocked;
@@ -1693,9 +1707,9 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
       };
     }
 
-    await params.onInputMaterialized?.(promptDelivery.message.createdAt);
-    const acceptedDeadlineMs = observation?.kind === 'after_input' && !params.throughSignedStart
-      ? promptDelivery.message.createdAt + observation.timeoutMs : deadlineMs;
+    const persistedDeadlineMs = await params.onInputMaterialized?.(promptDelivery.message.createdAt);
+    const acceptedDeadlineMs = persistedDeadlineMs ?? (observation?.kind === 'after_input' && !params.throughSignedStart
+      ? promptDelivery.message.createdAt + observation.timeoutMs : deadlineMs);
 
     const completionParams = {
       token: params.credentials.token,
@@ -1705,7 +1719,7 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
       materializedContent: promptDelivery.message.content,
       ...(params.observeReply && promptDelivery.message.sidechainId ? { sidechainId: promptDelivery.message.sidechainId } : {}),
       ctx: sessionTarget.ctx,
-      ...(params.throughSignedStart ? { answerOfInput: localId } : {}),
+      ...(params.throughSignedStart ? { answerOfInput: params.originalInputLocalId ?? localId } : {}),
       deadlineMs: acceptedDeadlineMs,
       scope: params.scope,
       events,
@@ -1750,7 +1764,7 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
       ...(originalReply?.status === 'none' ? { replyObservation: 'no_obligation' as const } : {}),
       ...(replyOutcome ? { replyOutcome } : {}),
       ...(outcome.kind === 'pending_send_tool' ? { pendingSendToolOutcome: outcome.outcome } : {}),
-      result: outcome.kind === 'fulfilled' ? outcome
+      result: outcome.kind === 'fulfilled' || outcome.kind === 'failed' ? outcome
         : resultFromAssistantTurnOutcome(outcome.kind === 'pending_send_tool' ? { kind: 'missing' } : outcome,
           { serverId, sessionId: sessionTarget.sessionId }),
     };
@@ -1758,7 +1772,8 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
     if (removed.signal.aborted) return { ok: false, code: 'session_not_found' };
     if (params.signal?.aborted) return { ok: false, code: 'cancelled' };
     if (parseActionExecuteFailure(error)) throw error;
-    return { ok: false, code: params.observeReply && isReplyWaitSignInRefusal(error) ? 'not_authenticated' : 'result_read_failed',
+    const refusal = params.observeReply ? readReplyWaitAuthorizationRefusal(error) : undefined;
+    return { ok: false, code: refusal ?? 'result_read_failed',
       failureCause: projectActionFailureCauseV1(error, 'session.message.send') };
   } finally {
     dispose();
@@ -1837,6 +1852,12 @@ export async function sendSessionMessage(
         ? { admissionResult: rejectedProtectedInputBeforeAdmission(sessionTarget.code, 'session.message.target_lookup') }
         : {}),
     };
+  }
+  if (params.requireOwnBoundResultKey && (sessionTarget.mode !== 'e2ee' || sessionTarget.ctx.encryptionVariant !== 'dataKey'
+    || readSessionAccessProjectionRoleV1(sessionTarget.rawSession) !== 'owner' || sessionTarget.rawSession.dataEncryptionKey == null
+    || !await isSessionDataKeyNamedByOwner({ credential: params.credentials, session: sessionTarget.rawSession,
+      sessionId: sessionTarget.sessionId, dataKey: sessionTarget.ctx.encryptionKey }))) {
+    return { ok: false, code: 'content_unavailable', effectAttempted: false };
   }
   if (params.localId !== undefined && readPendingLocalId(params.localId) === null) {
     throw new Error('Pending localId must not be blank');
@@ -2006,12 +2027,16 @@ export async function sendSessionMessage(
   }
   const hostOnboarding = protectedAdmission?.request.v === 1
     && protectedAdmission.request.producer === 'hostOnboarding';
+  const mountedUiInputRequester = protectedAdmission?.request.v === 1
+    && protectedAdmission.request.producer === 'pluginSession' && !protectedAdmission.request.sourceAuthority
+    ? params.mountedUiInputRequester : undefined;
   if (requiresMachineAdmission
     && protectedAdmission?.request.v === 1
     && (protectedAdmission.request.producer === 'cli' || protectedAdmission.request.producer === 'happierApp'
       || protectedAdmission.request.producer === 'voiceInput'
-      // Only a Send from the plugin's own active UI, or an Action the person confirmed, carries present-user execution.
-      || (protectedAdmission.request.producer === 'pluginSession' && params.executionAuthority === 'present_user'
+      // A mounted UI Action can supply the requester for its new Session input.
+      || (protectedAdmission.request.producer === 'pluginSession'
+        && (params.executionAuthority === 'present_user' || mountedUiInputRequester)
         && !protectedAdmission.request.actionRequestAttributionV1)
       || (protectedAdmission.request.producer === 'sessionAction' && params.executionAuthority === 'present_user'
         && protectedAdmission.request.caller?.kind === 'host' && !protectedAdmission.request.sourceSession
@@ -2041,6 +2066,7 @@ export async function sendSessionMessage(
       && binding.custodianAccountId === credentialAccountId
       && matchesInstalledRestrictedSpawnScope(readRestrictedMachineCredentialScope(params.credentials.token), callerInputAuthorization);
     if (callerDiffersFromInstalledAccount && !installedRestrictedStartCustody
+      || mountedUiInputRequester && (mountedUiInputRequester.accountId !== accountId || mountedUiInputRequester.serverId !== serverId)
       || protectedAdmission.request.actionRequestAttributionV1 && (!attribution
         || !sameStrictJsonValue(protectedAdmission.request.actionRequestAttributionV1, attribution))) {
       return { ok: false, code: 'admission_rejected',
@@ -2089,7 +2115,10 @@ export async function sendSessionMessage(
   const followOriginal = protectedAdmission?.request.v === 1
     && (discussionAddressing !== undefined || protectedAdmission.request.followDeliveryV1 !== undefined);
   let receiverPolicyAvailable = true;
-  if (senderSessionId || discussionAddressing) {
+  // Home applies the receiver's mutes when it admits a followed original, and it alone starts
+  // a Session kept on this computer.
+  const homeAppliesReceiverPolicy = followOriginal && params.targetRunsHere !== undefined;
+  if ((senderSessionId || discussionAddressing) && !homeAppliesReceiverPolicy) {
     const scopes = await readSessionDeliveryMutedScopes({
       receiver: { kind: 'session', sessionId }, token: params.credentials.token,
       ...(params.signal ? { signal: params.signal } : {}),
@@ -2136,7 +2165,14 @@ export async function sendSessionMessage(
   const usesSessionModelForWake = usesAccountPending && sessionRole === 'owner' && params.explicitMessageSend === true;
   const modelResolution = hasExplicitModelSelection || (shouldProjectTargetDefaults && !usesSessionModelForWake)
     ? resolveSessionMessageModel({
-        metadata: decryptedMetadata,
+        // A signed Workflow start opens this exact plain Session without an Account currentness read.
+        metadata: decryptedMetadata ?? (hasExplicitModelSelection && params.signedStartSession?.material.mode === 'plain'
+          ? readSessionMetadataViews({
+              credentials: params.credentials,
+              rawSession: sessionTarget.rawSession,
+              accountEncryptionMode: 'plain',
+            }).ownerMetadata
+          : null),
         sessionActive: sessionTarget.rawSession.active === true,
         ...(params.modelSelectionInput !== undefined
           ? { modelSelectionInput: params.modelSelectionInput }
@@ -2178,6 +2214,13 @@ export async function sendSessionMessage(
   } as const;
 
   const explicitSessionSend = executionRunRecipient === undefined && params.explicitMessageSend === true;
+  if (executionRunRecipient !== undefined && sessionTarget.rawSession.active !== true) {
+    const code = (decryptedMetadata ? readSessionStopHoldCauseV1(decryptedMetadata) : null)
+      ?? (params.targetRunsHere?.stoppedByPerson ? 'held_by_person' : undefined);
+    if (code) {
+      return { ok: false, code, failureCause: projectActionFailureCauseV1({ code }, 'session.message.send', { allowUnknownErrorCode: true }) };
+    }
+  }
   const stop = !receiverControlled && !explicitSessionSend ? null
     : params.targetRunsHere ? params.targetRunsHere.stoppedByPerson ? { managerSessionId: undefined } : null
     : readSessionExplicitStopV1FromMetadata(decryptedMetadata);
@@ -2209,8 +2252,12 @@ export async function sendSessionMessage(
   // Home starts a kept Session named by a guest's held Workflow once its protected input is pending.
   const usesHeldWorkflowPending = requiresMachineAdmission && decryptedMetadata !== null && !crossesStopHold
     && isSessionNamedByHeldWorkflowStart(ownerCredentials, sessionId);
+  const follow = protectedAdmission?.request.v === 1 ? protectedAdmission.request.followDeliveryV1 : undefined;
+  // Only Home knows whether this worker's report is quiet. Pending owns its start.
+  const workerReportUsesHomeActivation = follow && 'event' in follow && follow.event.kind === 'update_posted'
+    && params.followRelations?.some(relation => relation.relation === 'manager');
   const shouldResumeInactiveSession = messageStartsInactiveSession && !params.targetRunsHere
-    && !usesSharedAccountPending && !usesHeldWorkflowPending;
+    && !usesSharedAccountPending && !usesHeldWorkflowPending && !workerReportUsesHomeActivation;
   if (protectedAdmission?.request.v === 2 && !executionRunRecipient && decryptedMetadata) {
     // When this send starts the owner's Session, use the same permission selection as resume.
     const launchPermission = shouldResumeInactiveSession && !params.recovery && sessionRole === 'owner'
@@ -2234,16 +2281,12 @@ export async function sendSessionMessage(
         metadata: decryptedMetadata, named: modelResolution.selection.ref,
       }) : null;
   const startMetadata = namedModel?.metadata ?? decryptedMetadata;
-  const authoredRequestedAction = resolveSessionUserMessageRequestedAction({
+  const requestedAction = resolveSessionUserMessageRequestedAction({
     ...(params.recovery || receiverControlled || heldExplicitSend ? { requestedAction: { v: 1, kind: 'enqueue' } as const }
       : params.requestedAction ? { requestedAction: params.requestedAction } : {}),
   });
   const machineEqualityContext = requiresMachineAdmission && sessionTarget.mode === 'e2ee' ? sessionTarget.ctx : null;
-  // Home compares the wire action on replay. Only Machine E2EE admission carries the authored action separately in its tag.
-  const requestedAction = machineEqualityContext && shouldResumeInactiveSession && !params.recovery
-    ? resolveSessionUserMessageRequestedAction({ deliveryIntent: 'runtime_bootstrap', requestedAction: authoredRequestedAction })
-    : authoredRequestedAction;
-  // FIFO and conditional steering need an explicit request to start the Session.
+  // Ask for startup separately so an unavailable existing Session keeps its delivery action.
   const queuedMessageStartsSession = messageStartsInactiveSession && !params.recovery
     && (requestedAction.kind === 'enqueue' || requestedAction.kind === 'steer_if_active');
   const requestEqualityEvidenceV1 = machineEqualityContext
@@ -2258,9 +2301,7 @@ export async function sendSessionMessage(
             ...(params.pendingAdmissionMode ? { pendingAdmissionMode: params.pendingAdmissionMode } : {}),
             ...(params.recovery ? { recovery: params.recovery } : {}),
           }),
-          // A first delivery can bootstrap an idle runtime. That decision must
-          // not change the identity of the same authored input on a retry.
-          requestedAction: authoredRequestedAction,
+          requestedAction,
         }),
       }
     : undefined;
@@ -2320,7 +2361,7 @@ export async function sendSessionMessage(
     && !(await prepareUnattendedOwnSessionStart({ credentials: params.credentials, sessionId, rawSession: sessionTarget.rawSession,
       accountEncryptionMode: 'e2ee', buildOptions: () => null })).admitted) {
     return { ok: false, code: 'resume_failed', runtimeFailureReason: 'encryption_material_unavailable',
-      message: 'This Session can only be started by its owner',
+      message: describeUnattendedSessionStartRefusal(sessionTarget.rawSession),
       admissionResult: rejectedProtectedInputBeforeAdmission('encryption_material_unavailable') };
   }
   const content = sealSessionStoredContent({
@@ -2350,6 +2391,7 @@ export async function sendSessionMessage(
     sessionId,
     localId,
     rawSession: sessionTarget.rawSession,
+    sessionEncryptionMode: sessionTarget.mode,
     // Automatic admission unless this send crosses a stopped Session's hold.
     executionAuthority: beforeInput ? params.executionAuthority : 'account_automation',
     crossesStopHold,
@@ -2418,6 +2460,8 @@ export async function sendSessionMessage(
         requestedAction,
         ...(nextTurnNote ? { nextTurnNote } : {}),
         ...(replyAdmission ? { reply: replyAdmission } : {}),
+        ...(protectedAdmission?.request.v === 1 && protectedAdmission.request.returnedAnswer?.startedWork
+          ? { startedWorkReturn: protectedAdmission.request.returnedAnswer.startedWork } : {}),
         ...(protectedAdmission?.request.v === 1 && protectedAdmission.request.followDeliveryV1
           ? { followDeliveryV1: protectedAdmission.request.followDeliveryV1,
             ...(params.followSources ? { followSources: [...params.followSources] } : {}) } : {}),
@@ -2498,12 +2542,14 @@ export async function sendSessionMessage(
         suppressed: false,
       };
     } else if (executionRunRecipient) {
-      const targetMachineId = resolveSessionInputTargetMachineId({
+      // Account Pending already owns this admission. A recipient's projection does not select the Run's computer.
+      const homeSelectsRunTarget = sessionRole === 'recipient' && !params.targetMachineId;
+      const targetMachineId = homeSelectsRunTarget ? null : resolveSessionInputTargetMachineId({
         decryptedMetadata,
         rawSession: sessionTarget.rawSession as Readonly<Record<string, unknown>>,
         ...(params.targetMachineId ? { targetMachineId: params.targetMachineId } : {}),
       });
-      if (!targetMachineId) {
+      if (!targetMachineId && !homeSelectsRunTarget) {
         return { ok: false, code: 'admission_rejected',
           admissionResult: rejectUnavailableSessionInputV1('session.message.run_machine_target') };
       }
@@ -2511,7 +2557,7 @@ export async function sendSessionMessage(
         executionAuthority: params.executionAuthority,
         token: params.credentials.token, sessionId, recipient: executionRunRecipient,
         timeoutMs: params.timeoutMs,
-        body: { v: 1, localId, targetMachineId, content, usageTimingV1, messageRole: 'user', requestedAction,
+        body: { v: 1, localId, ...(targetMachineId ? { targetMachineId } : {}), content, usageTimingV1, messageRole: 'user', requestedAction,
           ...(replyAdmission ? { reply: replyAdmission } : {}) },
         ...(params.resolveAuthorizationHeaders
           ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders }
@@ -2609,6 +2655,11 @@ export async function sendSessionMessage(
           resumeOnRequesterMachine = resume;
         }
       }
+      // Home selects the committed computer in the Pending write. The Session can move after our detail read.
+      const homeSelectsSessionTarget = usesAccountPending && sessionTarget.rawSession.active
+        && params.explicitMessageSend === true && params.executionAuthority === 'present_user'
+        && !params.targetMachineId && !params.pendingAdmissionMode;
+      const pendingTarget = targetMachineId && !homeSelectsSessionTarget ? { targetMachineId } : {};
       enqueueResult = await enqueuePendingQueueV2MessageViaHttp({
         executionAuthority: params.executionAuthority,
         token: params.credentials.token,
@@ -2619,7 +2670,7 @@ export async function sendSessionMessage(
               localId,
               ciphertext: content.c,
               usageTimingV1,
-              ...(targetMachineId ? { targetMachineId } : {}),
+              ...pendingTarget,
               messageRole: 'user',
               requestedAction,
               ...(queuedMessageStartsSession || resumeThroughPendingActivation && crossesStopHold ? { resumeWhenAvailable: true } : {}),
@@ -2637,7 +2688,7 @@ export async function sendSessionMessage(
               localId,
               content,
               usageTimingV1,
-              ...(targetMachineId ? { targetMachineId } : {}),
+              ...pendingTarget,
               messageRole: 'user',
               requestedAction,
               ...(queuedMessageStartsSession || resumeThroughPendingActivation && crossesStopHold ? { resumeWhenAvailable: true } : {}),
@@ -2791,7 +2842,8 @@ export async function sendSessionMessage(
     return machineId ? await (await import('@/api/machine/resolveCurrentAccountMachineTarget')).describeOfflineSessionMachine({
       credentials: params.credentials, machineId, ...(params.signal ? { signal: params.signal } : {}) }) : null;
   };
-  const waitsForOfflineMachine = (message: string): SendSessionMessageResult => ({ ok: false, code: 'machine_offline', message,
+  const waitsForOfflineMachine = (message: string, refusal?: Extract<InactiveSessionResumeResult, { ok: false }>): SendSessionMessageResult => ({
+    ...refusal, ok: false, code: 'machine_offline', message,
     ...(admissionResult ? { admissionResult } : {}), startFailure: { kind: 'launch_error', code: 'machine_offline', message },
     ...(receiverDelivery ? { receiverDelivery } : {}) });
   if (startsWithoutRequesterSignIn) {
@@ -2802,7 +2854,9 @@ export async function sendSessionMessage(
       const hold = await readSessionStartSignInHold({ token: params.credentials.token, sessionId, localId,
         ...(params.signal ? { signal: params.signal } : {}),
         ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}) });
-      if (hold) return { ...hold, admissionResult, startFailure: { kind: 'launch_error', code: hold.code, message: hold.message } };
+      if (hold) return { ...hold, admissionResult, startFailure: {
+        kind: 'launch_error', code: hold.failureCause.nativeErrorReason, message: hold.message,
+      } };
     }
   }
 
@@ -2824,13 +2878,11 @@ export async function sendSessionMessage(
     // When the computer has yet to register, the Home's accepted wake can deliver this same message.
     const waitsForPendingActivation = resumeOnRequesterMachine !== null && !resumeResult.ok
       && resumeResult.code === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE && enqueueResult.pendingActivationLocalId === localId;
-    if (!resumeResult.ok && !waitsForPendingActivation) {
-      // A person Send without reply observation reports its durable admission.
-      // The issued wake can finish independently of its lost acknowledgement.
-      if (crossesStopHold && !params.wait && !params.replyIntent && resumeResult.code === 'timeout'
-        && resumeResult.requestDisposition === 'outcomeUnknown') {
-        return { ok: true, sessionId, localId, waited: false, admissionResult };
-      }
+    // The issued wake can finish after losing its acknowledgement. Keep observing the admitted input.
+    const wakeOutcomeUnconfirmed = !resumeResult.ok && resumeResult.requestDisposition === 'outcomeUnknown'
+      && (resumeResult.code === 'resume_failed'
+        || (resumeResult.code === 'timeout' && crossesStopHold && !params.wait && !params.replyIntent));
+    if (!resumeResult.ok && !waitsForPendingActivation && !wakeOutcomeUnconfirmed) {
       // This daemon is being replaced or stopped. Home keeps the accepted input, and the next daemon starts its Session.
       if (!params.wait && (resumeResult.code === 'daemon_draining' || resumeResult.code === 'daemon_shutting_down')) {
         return { ok: true, sessionId, localId, waited: false, ...(admissionResult ? { admissionResult } : {}),
@@ -2839,12 +2891,14 @@ export async function sendSessionMessage(
       if (!informationDelivery && resumeResult.spawnErrorCode === undefined && resumeResult.effectAttempted !== true) {
         const offline = await describeOfflineMachine()
           ?? (resumeResult === offlineResume || isOfflineRefusal(resumeResult) ? SESSION_COMPUTER_OFFLINE_MESSAGE : null);
-        if (offline) return waitsForOfflineMachine(offline);
+        if (offline) return waitsForOfflineMachine(offline, resumeResult);
       }
       // A settled launch failure closes the Pending delivery using its existing failure reason.
       // Keep holds, a Stop during the start, access refusals and timeouts on their own lifecycle paths.
       const authorityRefused = resumeResult.code === 'authority_unavailable'
         || resumeResult.failureCause?.phase === 'execution_authorization';
+      const machineUnavailable = resumeResult.requestDisposition === 'notSent'
+        && isRpcMachineAdmissionUnavailable(resumeResult.code, resumeResult.failureCause);
       const spawnRefused = resumeResult.spawnErrorCode !== undefined && !authorityRefused
         && resumeResult.code !== 'held_by_person' && resumeResult.code !== 'intent_changed' && resumeResult.code !== 'plugin_disabled' && resumeResult.code !== 'timeout';
       const refusalCode = readSpawnSessionRefusalCode(resumeResult.errorDetail) ?? resumeResult.spawnErrorCode;
@@ -2858,8 +2912,9 @@ export async function sendSessionMessage(
       const settleResumeFailure = !informationDelivery && spawnRefused && !earlierRunnerUnresolved && !keepForRetry;
       const startFailure = resumeResult.errorDetail
         ?? { kind: 'launch_error' as const, code: refusalCode ?? resumeResult.code, message: resumeResult.message };
-      if ((spawnRefused || authorityRefused) && !earlierRunnerUnresolved) await namedModel?.undo();
-      if (settleResumeFailure || authorityRefused) {
+      if ((spawnRefused || authorityRefused || machineUnavailable) && !earlierRunnerUnresolved) await namedModel?.undo();
+      let settlementWriteFailed = false;
+      if (settleResumeFailure || authorityRefused || machineUnavailable) {
         await settlePendingQueueV2ResumeFailure({
           token: params.credentials.token, sessionId, localId, ...(params.signal ? { signal: params.signal } : {}),
           ...(settleResumeFailure ? {
@@ -2869,6 +2924,11 @@ export async function sendSessionMessage(
               ? { errorDetail: projectPendingDeliveryFailureCauseV1(startFailure) } : {}),
             ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
           } : { reason: 'session_input_target_unavailable' }),
+        }).catch((error: unknown) => {
+          settlementWriteFailed = true;
+          logger.warnLocalFile('Could not settle Pending input after Session start refusal', {
+            sessionId, localId, httpStatus: readHttpStatus(error),
+          });
         });
       }
       if (informationDelivery) {
@@ -2879,7 +2939,7 @@ export async function sendSessionMessage(
       return {
         ...resumeResult,
         ...(admissionResult ? { admissionResult } : {}),
-        ...(!keepForRetry && (params.wait === true || settleResumeFailure)
+        ...(!settlementWriteFailed && !keepForRetry && (params.wait === true || settleResumeFailure)
           && (spawnRefused || resumeResult.code === 'resume_failed')
           && admissionResult && (admissionResult.status === 'accepted' || admissionResult.status === 'alreadyAccepted')
           ? { settlementResult: { status: 'failed' as const, code: 'resume_failed' as const, localId, admissionResult,

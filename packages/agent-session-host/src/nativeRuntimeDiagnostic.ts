@@ -1,6 +1,7 @@
-import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentSessionProviderBinding, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import {
+    readSessionRuntimeFailureCause,
     SessionRuntimeFailureCauseV1Schema,
     SessionRuntimeIssueSourceV1Schema,
     SessionRuntimeUsageLimitDetailsV1Schema,
@@ -21,6 +22,19 @@ type NativeAgentRuntimeDiagnostic = Extract<
     AgentSessionRuntimeEvent,
     { kind: 'turn-failed' }
 >['diagnostic'];
+
+/** The admitted binding identifies which credential the upstream refused. */
+export function projectBoundProviderKeyRefusal<T extends Readonly<{ code: string }>>(
+    diagnostic: T,
+    binding: AgentSessionProviderBinding | undefined,
+): T {
+    if (!binding?.connectionId || binding.upstream.credential !== 'apiKey'
+        || binding.upstream.normalizedUrl === null || diagnostic.code === 'provider_endpoint_unauthorized') return diagnostic;
+    const cause = readSessionRuntimeFailureCause(diagnostic);
+    return cause?.httpStatus === 401 && cause.failureReason === 'authentication_required'
+        ? { ...diagnostic, code: 'provider_endpoint_unauthorized' }
+        : diagnostic;
+}
 
 function projectPublicNativeAgentRuntimeDiagnostic(
     diagnostic: NativeAgentRuntimeDiagnostic,

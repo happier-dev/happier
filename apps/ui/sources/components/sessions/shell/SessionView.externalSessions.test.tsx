@@ -70,6 +70,12 @@ import {
 } from '@happier-dev/protocol/workspace/anchors/v1';
 import { ExternalSessionTakeoverStartInputV1Schema, ExternalSessionOperationActionResponseV1Schema,
   ExternalSessionOperationProgressV1Schema, EXTERNAL_SESSION_OPERATION_TIMELINES_V1 } from '@happier-dev/protocol/sessions';
+import {
+  SessionUsageLimitCheckNowRequestV1Schema,
+  SessionUsageLimitCheckNowResponseV1Schema,
+  type SessionUsageLimitCheckNowResponseV1,
+} from '@happier-dev/protocol/sessions/work-state';
+import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ExecutionRunStartRequestSchema, ExecutionRunEnsureOrStartRequestSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/index';
 import type { SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
@@ -224,7 +230,9 @@ const sendVoiceSessionComposerTextSpy = vi.hoisted(() =>
   >(async (_params: unknown) => ({ ok: false as const, reason: 'not_voice_session' as const })),
 );
 const resolveVoiceSessionComposerRoutingSpy = vi.hoisted(() => vi.fn((_params: any): any => null));
+const designReply = vi.hoisted(() => ({ visible: false }));
 const featureEnabledState = vi.hoisted(() => ({
+  'sessions.board': false,
   voice: false,
   'execution.runs': false,
   'files.reviewComments': false,
@@ -244,12 +252,19 @@ const sessionUsageLimitConsumeResetCreditSpy = vi.hoisted(() => vi.fn(async () =
   ok: true,
   status: 'ready',
 })));
-vi.mock('./view/WarningActionBanner', () => ({
-  WarningActionBanner: (props: any) => {
-    warningActionBannerPropsSpy(props);
-    return React.createElement('WarningActionBanner', props);
-  },
-}));
+vi.mock('./view/WarningActionBanner', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./view/WarningActionBanner')>();
+  return {
+    ...actual,
+    WarningActionBanner: (props: React.ComponentProps<typeof actual.WarningActionBanner>) => {
+      warningActionBannerPropsSpy(props);
+      return props.testID === 'session-usageLimit-recovery'
+        ? <actual.WarningActionBanner {...props} />
+        : React.createElement('WarningActionBanner', props);
+    },
+  };
+});
+const usageLimitCheckReply = vi.fn<() => Promise<SessionUsageLimitCheckNowResponseV1>>();
 const participantTargetsState = vi.hoisted(() => ({ current: [] as any[] }));
 const reviewCommentDraftsState = vi.hoisted(() => ({ current: [] as any[] }));
 const sessionMessagesState = vi.hoisted(() => ({ current: [] as any[] }));
@@ -444,7 +459,9 @@ vi.mock('@/components/sessions/transcript/AgentContentView', () => ({
     ),
 }));
 vi.mock('@/components/appShell/panes/AppPaneScopeHost', () => ({
-  AppPaneScopeHost: (props: any) => React.createElement('AppPaneScopeHost', props, props.main ?? null),
+  AppPaneScopeHost: (props: any) => React.createElement(
+    'AppPaneScopeHost', props, designReply.visible ? props.wrapScopeContent(props.main) : props.main ?? null,
+  ),
 }));
 vi.mock('@/components/sessions/panes/useRegisterSessionPaneDriver', () => ({
   useRegisterSessionPaneDriver: () => 'session:s1',
@@ -458,12 +475,21 @@ vi.mock('@/components/sessions/shell/view/SessionPaneHeader', () => ({
     return null;
   },
 }));
-vi.mock('@/components/sessions/transcript/ChatList', () => ({
-  ChatList: (props: any) => {
-    chatListPropsSpy(props);
-    return React.createElement('ChatList', props);
-  },
-}));
+vi.mock('@/components/sessions/transcript/ChatList', async () => {
+  const { DesignPanelActionResultReference } = await import('@/components/sessions/transcript/references/DesignPanelActionResultReference');
+  const { makeToolCall } = await import('@/dev/testkit');
+  return {
+    ChatList: (props: any) => {
+      chatListPropsSpy(props);
+      return React.createElement('ChatList', props, designReply.visible ? (
+        <DesignPanelActionResultReference serverId="server-canonical" sessionId="s1" tool={makeToolCall({
+          name: 'mcp__happier__action_execute', state: 'completed',
+          result: JSON.stringify({ ok: true, result: { run: { id: 'stored-panel' } } }),
+        })} />
+      ) : null);
+    },
+  };
+});
 vi.mock('@/components/sessions/transcript/ChatFooter', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/components/sessions/transcript/ChatFooter')>();
   const React = await import('react');
@@ -536,12 +562,24 @@ vi.mock('@/utils/platform/responsive', async (importOriginal) => ({
   useIsLandscape: () => false,
   useIsTablet: () => true,
 }));
-vi.mock('@/components/sessions/model/inactiveSessionUi', () => ({
-  getInactiveSessionUiState: () => ({ noticeKind: 'none', inactiveStatusTextKey: null, shouldShowInput: true }),
-}));
-vi.mock('@/components/sessions/shell/view/resolveSessionViewRuntimeDisplayState', () => ({
-  resolveSessionViewRuntimeDisplayState: (input: any) => resolveSessionViewRuntimeDisplayStateSpy(input),
-}));
+vi.mock('@/components/sessions/model/inactiveSessionUi', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/components/sessions/model/inactiveSessionUi')>();
+  return {
+    ...actual,
+    getInactiveSessionUiState: (...args: Parameters<typeof actual.getInactiveSessionUiState>) => designReply.visible
+      ? actual.getInactiveSessionUiState(...args)
+      : { noticeKind: 'none', inactiveStatusTextKey: null, shouldShowInput: true },
+  };
+});
+vi.mock('@/components/sessions/shell/view/resolveSessionViewRuntimeDisplayState', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/components/sessions/shell/view/resolveSessionViewRuntimeDisplayState')>();
+  return {
+    ...actual,
+    resolveSessionViewRuntimeDisplayState: (input: Parameters<typeof actual.resolveSessionViewRuntimeDisplayState>[0]) => designReply.visible
+      ? actual.resolveSessionViewRuntimeDisplayState(input)
+      : resolveSessionViewRuntimeDisplayStateSpy(input),
+  };
+});
 vi.mock('@/components/sessions/model/resolveSessionMachineReachability', () => ({
   resolveSessionMachineReachability: () => true,
 }));
@@ -554,8 +592,8 @@ vi.mock('@/components/sessions/model/useSessionMachineReachability', async (impo
     useSessionReachableMachineTarget: () => null,
   };
 });
-vi.mock('@/sync/ops/sessionUsageLimitRecovery', () => ({
-  sessionUsageLimitCheckNow: vi.fn(async () => ({ ok: true, status: 'ready' })),
+vi.mock('@/sync/ops/sessionUsageLimitRecovery', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/sync/ops/sessionUsageLimitRecovery')>(),
   sessionUsageLimitConsumeResetCredit: sessionUsageLimitConsumeResetCreditSpy,
   sessionUsageLimitSwitchAccountNow: vi.fn(async () => ({ ok: true, status: 'ready' })),
   sessionUsageLimitWaitResumeCancel: vi.fn(async () => ({ ok: true, status: 'cancelled' })),
@@ -651,6 +689,10 @@ installDisconnectedServerSocketBoundary((socket) => {
           result = { protocolVersion: 1, projection };
           break;
         }
+        case `s1:${SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CHECK_NOW}`:
+          expect(SessionUsageLimitCheckNowRequestV1Schema.parse(request.params).sessionId).toBe('s1');
+          result = SessionUsageLimitCheckNowResponseV1Schema.parse(await usageLimitCheckReply());
+          break;
         case `s1:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`:
           result = ExecutionRunStartResponseSchema.parse(await executionRunStartReply(ExecutionRunStartRequestSchema.parse(request.params)));
           break;
@@ -819,6 +861,8 @@ function syncShellStorageStore() {
 }
 
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+const { useAppPaneContext } = await import('@/components/appShell/panes/AppPaneContext');
+const { readDetailsWorkspaceActiveTabKey } = await import('@/components/appShell/panes/details/workspace/detailsWorkspaceSelectors');
 const { NavigationContext, useNavigation } = await import('expo-router/build/react-navigation/native/index');
 
 describe('SessionView (direct sessions)', () => {
@@ -1013,6 +1057,7 @@ describe('SessionView (direct sessions)', () => {
   async function renderSessionView(
     wrapSession: (session: React.ReactElement) => React.ReactNode = session => session,
     presentation?: React.ComponentProps<typeof SessionView>['presentation'],
+    surfaceVisibleOverride?: boolean,
   ) {
     if (recipientStateState.current.recipient) {
       writeCanonicalSessionDraft({ recipient: recipientStateState.current.recipient,
@@ -1023,7 +1068,7 @@ describe('SessionView (direct sessions)', () => {
     return renderScreen(
       <InjectedAuthProvider credentials={shellCredentials}>
         <AppPaneProvider>
-          {wrapSession(<SessionView id="s1" routeServerId="server-canonical" surfaceFocusedOverride={focusState.current} presentation={presentation} />)}
+          {wrapSession(<SessionView id="s1" routeServerId="server-canonical" surfaceFocusedOverride={focusState.current} surfaceVisibleOverride={surfaceVisibleOverride} presentation={presentation} />)}
         </AppPaneProvider>
       </InjectedAuthProvider>,
     );
@@ -1171,6 +1216,7 @@ describe('SessionView (direct sessions)', () => {
     chatHeaderPropsSpy.mockReset();
     voiceSurfacePropsSpy.mockReset();
     warningActionBannerPropsSpy.mockClear();
+    usageLimitCheckReply.mockReset();
     featureEnabledState.voice = false;
     featureEnabledState['execution.runs'] = false;
     featureEnabledState['files.reviewComments'] = false;
@@ -1551,6 +1597,33 @@ describe('SessionView (direct sessions)', () => {
       });
     });
     expect(readComposerText(findAgentInput(screen))).toBe(previousDraft);
+  });
+
+  it('opens the stored Design card from a presented Chat with its Machine offline', async () => {
+    designReply.visible = true;
+    featureEnabledState['sessions.board'] = true;
+    onTestFinished(() => { designReply.visible = false; featureEnabledState['sessions.board'] = false; });
+    focusState.current = false;
+    const session = storageState.sessions.s1;
+    storageState.sessions.s1 = { ...session, active: false, currentStorageState: 'snapshot_complete' };
+    machineReachabilityState.current = {
+      machineReachable: false, machineOnline: false, machineRpcTargetAvailable: false, machineReachability: 'unreachable',
+    };
+    function BoardPaneProbe() {
+      const activeTab = useAppPaneContext(state => {
+        const details = state.getReadState().scopes['session:s1']?.details;
+        return details ? readDetailsWorkspaceActiveTabKey(details) : null;
+      });
+      return React.createElement('BoardPaneProbe', { testID: 'active-pane-tab', activeTab });
+    }
+    const screen = await renderSessionView(shell => <>{shell}<BoardPaneProbe /></>, undefined, true);
+    await settleExternalSessionView();
+
+    await act(async () => { screen.pressByTestId('transcript-design-panel'); });
+    await settleExternalSessionView();
+
+    expect(modalAlertSpy).not.toHaveBeenCalled();
+    expect(screen.findByTestId('active-pane-tab')?.props.activeTab).toBe('board:stored-panel');
   });
 
   it('places pending-message references into the editable composer document', async () => {
@@ -2299,8 +2372,25 @@ describe('SessionView (direct sessions)', () => {
     expect(findAgentInput(screen).props.instrumentQuota?.onRecoveryCreditPress).toBeUndefined();
   });
 
-  it('uses the current external Agent usage-recovery declaration for check-now', async () => {
+  it('shows a pending manual check on the waiting pool card and restores the wait after the reply', async () => {
     (featureEnabledState as Record<string, boolean>)['sessions.usageLimitRecovery'] = true;
+    const issue = SessionRuntimeIssueV1Schema.parse({
+      v: 1,
+      scope: 'primary_session',
+      status: 'failed',
+      code: 'usage_limit',
+      source: 'usage_limit',
+      occurredAt: Date.now(),
+      agentId: 'acme-lifecycle',
+      usageLimit: {
+        v: 1,
+        resetAtMs: null,
+        retryAfterMs: null,
+        quotaScope: 'account',
+        recoverability: 'switch_account',
+        connectedService: { serviceId: 'openai-codex', profileId: 'first', groupId: 'pool' },
+      },
+    });
     storageState.sessions.s1 = {
       ...storageState.sessions.s1,
       active: true,
@@ -2314,57 +2404,64 @@ describe('SessionView (direct sessions)', () => {
           agentId: 'acme-lifecycle',
           agent: { providerSessionId: 'acme-session-1' },
         },
-      },
-      lastRuntimeIssue: {
-        v: 1,
-        scope: 'primary_session',
-        status: 'failed',
-        code: 'usage_limit',
-        source: 'usage_limit',
-        occurredAt: 1,
-        agentId: 'acme-lifecycle',
-        usageLimit: {
+        sessionUsageLimitRecoveryV1: {
           v: 1,
+          status: 'waiting',
+          issueFingerprint: buildUsageLimitIssueFingerprint(issue),
+          armedAtMs: issue.occurredAt,
+          runtimeAuthRecoveryAttemptId: 'pool-wait',
           resetAtMs: null,
-          retryAfterMs: null,
-          quotaScope: 'account',
-          recoverability: 'wait',
+          nextCheckAtMs: issue.occurredAt + 60_000,
+          attemptCount: 1,
+          maxAttempts: 3,
+          lastProbeError: 'no_eligible_member',
+          selectedAuth: { kind: 'group', serviceId: 'openai-codex', profileId: 'first', groupId: 'pool' },
         },
       },
+      lastRuntimeIssue: issue,
     };
-    daemonMergedProjectionState.current = {
-      phase: 'ready',
-      inputs: {
-        pluginProjectionById: {},
-        pluginProjectionV2: PluginProjectionV2Schema.parse({
-          v: 2,
-          generation: 42,
-          agentsById: {
-            'acme-lifecycle': {
-              id: 'acme-lifecycle',
-              identity: { pluginId: 'acme.lifecycle', localId: 'acme-lifecycle' },
-              capabilities: {
-                sessions: {
-                  open: ['resume'],
-                  delivery: ['newTurn'],
-                  cancel: true,
-                  usageLimitRecovery: { active: ['checkNow'] },
-                },
-              },
-            },
-          },
-        }),
-      },
-    } as any;
+    publishUsageRecoveryAgentFixture('acme-lifecycle', 'acme.lifecycle');
 
-    await renderSessionViewAndSettle();
+    const reply = createDeferred<SessionUsageLimitCheckNowResponseV1>();
+    const stillWaiting = SessionUsageLimitCheckNowResponseV1Schema.parse({ ok: true, status: 'waiting', sessionId: 's1' });
+    usageLimitCheckReply.mockReturnValue(reply.promise);
+    onTestFinished(() => reply.resolve(stillWaiting));
 
-    expect(findWarningActionBannerProps('session-usageLimit-recovery')?.secondaryActions).toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        key: 'check_now',
-        testID: 'session-usageLimit-recovery-checkNow',
-      }),
-    ]));
+    const screen = await renderSessionViewAndSettle();
+    const cardId = 'session-usageLimit-recovery';
+    const checkId = `${cardId}-checkNow`;
+    const stopId = `${cardId}-cancel`;
+    const checkingLabel = 'session.usageLimitRecovery.status.checking';
+    function cardText() {
+      const card = screen.findByTestId(cardId);
+      if (!card) throw new Error('Expected the usage limit card');
+      return screen.getTextContent(card);
+    }
+    function actionDisabled(id: string) {
+      const action = screen.findHostByTestId(id);
+      if (!action) throw new Error(`Expected the usage limit action ${id}`);
+      return action.props.accessibilityState?.disabled;
+    }
+
+    expect(cardText()).toContain('multiProviderPools.exhausted');
+    expect(cardText()).toContain('session.usageLimitRecovery.banner.retryAt');
+    expect(actionDisabled(checkId)).toBe(false);
+    await act(async () => { screen.pressByTestId(checkId); });
+    await settleExternalSessionView();
+
+    expect(usageLimitCheckReply).toHaveBeenCalledOnce();
+    expect(cardText()).toContain(checkingLabel);
+    expect(actionDisabled(checkId)).toBe(true);
+    expect(actionDisabled(stopId)).toBe(true);
+
+    await act(async () => { reply.resolve(stillWaiting); });
+    await settleExternalSessionView();
+
+    expect(cardText()).not.toContain(checkingLabel);
+    expect(cardText()).toContain('multiProviderPools.exhausted');
+    expect(cardText()).toContain('session.usageLimitRecovery.banner.retryAt');
+    expect(actionDisabled(checkId)).toBe(false);
+    expect(actionDisabled(stopId)).toBe(false);
   });
 
   it('applies connected-service reset credits when runtime usage evidence is selected for the same connected profile', async () => {

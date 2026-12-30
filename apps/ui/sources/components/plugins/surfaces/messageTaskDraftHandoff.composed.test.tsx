@@ -8,6 +8,9 @@ import { createPluginRegistrationScope } from '@/sync/domains/plugins/registrati
 import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import { derivePluginClientContributionRegistrationRights } from '@happier-dev/protocol/plugins/contributions/catalog';
 import { MessageActionAvailableSnapshotV1Schema } from '@happier-dev/protocol/sessions/messages/messageActionReferenceV1';
+import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
+import { buildAttachmentMessageMeta, buildUploadedAttachment } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
+import { resolveMessageActionSnapshotFromCurrentMessageV1 } from '@happier-dev/session-core/messages';
 import { defineUiSurface } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { PLUGIN_MANIFEST } from '@happier-dev/plugins-triage/manifest';
@@ -16,12 +19,13 @@ import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest';
 import { activate } from '@happier-dev/plugins-triage/happier-plugin-ui/triage-mounted-ui-action-native';
 import { renderSurface } from '@happier-dev/plugins-triage/happier-plugin-ui/triage-list-page-native';
 
+import { readTriageTaskDraftLaunch } from '../../../../../../packages/plugins/triage/src/ui/taskDraftHandoff';
 import { renderScreen } from '@/dev/testkit';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getPluginUiEphemeralSharedScope, usePluginUiEphemeralSharedScopeBinding } from './pluginUiEphemeralSharedScope';
 
 describe('Action → Tasks draft through the host shared scope', () => {
-    it.each(['Machine source', 'Account'] as const)('keeps the selected %s draft across sibling artifacts and a committed destination rebind until the person closes it', async realm => {
+    it.each(['Machine source', 'Account', 'Account file', 'Account picture', 'Account captioned file'] as const)('keeps the selected %s draft across sibling artifacts and a committed destination rebind until the person closes it', async scenario => {
         const retirement = new AbortController();
         const accountLifetime: ActiveServerAccountScopeLifetime = {
             scope: { serverId: 'home', accountId: 'account' },
@@ -40,7 +44,14 @@ describe('Action → Tasks draft through the host shared scope', () => {
         const parsedManifest = ingestPluginManifestV2(PLUGIN_MANIFEST);
         if (!parsedManifest.ok) throw new Error('Invalid Triage manifest');
         const selection = createPluginAccountBundledSelectionV1({ packageName: '@happier-dev/plugins-triage', manifest: parsedManifest.manifest });
-        const identity = { ...(realm === 'Account' ? { pluginGenerationId: selection.custodyId } : { executionOrigin }) };
+        const fromReview = scenario === 'Machine source';
+        const attachment = scenario === 'Account picture' ? { name: 'Screenshot.png', mimeType: 'image/png' }
+            : scenario === 'Account file' || scenario === 'Account captioned file' ? { name: 'Notes. Revised.txt', mimeType: 'text/plain' } : null;
+        const caption = scenario === 'Account captioned file' ? 'Investigate the notes' : '';
+        const picture = scenario === 'Account picture';
+        const photoHandle = { v: 1 as const, sessionId: 'session', id: 'picture-storage-handle' };
+        const displayText = picture ? formatInlineReferenceTokenV1({ label: 'Image #1', ref: 'attachment:uploaded-picture' }) : caption;
+        const identity = fromReview ? { executionOrigin } : { pluginGenerationId: selection.custodyId };
         const occurrenceId = 'happier.triage:81';
         const actionScope = getPluginUiEphemeralSharedScope({ accountLifetime,
             pluginId: PLUGIN_MANIFEST.id, occurrenceId, ...identity,
@@ -80,18 +91,36 @@ describe('Action → Tasks draft through the host shared scope', () => {
                 { ephemeralSharedScope: shared });
         }
         try {
-            await expect(handler(realm === 'Machine source' ? { originReview: {
+            const source = { sessionId: 'session', messageId: 'message', observedRevision: 'revision', seq: 1, messageRole: 'user' } as const;
+            const resolution = attachment === null ? null : resolveMessageActionSnapshotFromCurrentMessageV1({
+                reference: { v: 1, sessionId: source.sessionId, messageId: source.messageId, observedRevision: source.observedRevision },
+                durableResolution: { status: 'available', message: source },
+                currentMessage: { ...source, decryptedContent: { role: 'user', content: { type: 'text', text: 'Agent-facing input' },
+                    meta: { displayText, ...buildAttachmentMessageMeta([buildUploadedAttachment({
+                        ...attachment, path: 'uploads/' + attachment.name, sizeBytes: 42,
+                        ...(picture ? { id: 'uploaded-picture', attachmentHandle: photoHandle } : {}),
+                    })]) } } },
+            });
+            if (resolution && resolution.status !== 'available') throw new Error('Message Action refused: ' + resolution.status);
+            await expect(handler(fromReview ? { originReview: {
                 reviewId: 'review-selected', findingIds: ['saved-root-first', 'saved-root-second'],
             } } : {}, {
                 plugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version },
                 contribution: { id: declaration.id, qualifiedId: `${PLUGIN_MANIFEST.id}/actions/${declaration.id}` },
                 invocationSurface: 'agent', signal: new AbortController().signal,
                 ui: fixture.context.hostApi, ephemeralSharedScope: actionScope,
-                ...(realm === 'Account' ? { messageAction: MessageActionAvailableSnapshotV1Schema.parse({ sessionId: 'session', messageId: 'message',
+                ...(resolution ? { messageAction: resolution.snapshot } : scenario === 'Account' ? { messageAction: MessageActionAvailableSnapshotV1Schema.parse({ sessionId: 'session', messageId: 'message',
                     observedRevision: 'revision', role: 'agent', contentCategory: 'text', seq: 1,
                     visibleText: 'A selected message\nwith its complete draft', structuredPresentationSummary: null,
                     provenanceCategory: 'owner' }) } : {}),
             })).resolves.toEqual({ status: 'applied' });
+            if (attachment !== null) {
+                expect(readTriageTaskDraftLaunch(actionScope, launchInput)).toMatchObject({ status: 'ready', fields: {
+                    title: caption || attachment.name,
+                    origin: { sessionId: source.sessionId, messageId: source.messageId, observedRevision: source.observedRevision,
+                        role: source.messageRole, quote: caption || attachment.name },
+                } });
+            }
             mounted = await renderScreen(<Destination binding={0} />);
             expect(mounted.getTextContent()).toContain('Where does it belong?');
             await mounted.update(<Destination binding={1} />);

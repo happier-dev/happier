@@ -20,7 +20,7 @@ import { presentTeamEntryUnavailableReason } from '@/components/teams/entry/team
 import { teamSignInReturnPath } from '@/components/teams/entry/teamSignInHome';
 import { t } from '@/text';
 
-import { teamPageHeaderMeta, type TeamSectionContext } from './teamSectionContext';
+import { teamPageHeaderMeta, type TeamSectionAccountContext, type TeamSectionContext } from './teamSectionContext';
 import { teamSettingsPath, teamsDirectoryPath } from './teamsRoutes';
 import { teamReadFailureLabel } from './teamMutationPresentation';
 import { useTeamReadFailureAction } from './useTeamReadFailureAction';
@@ -169,6 +169,8 @@ export const TeamSection = React.memo(function TeamSection(props: Readonly<{
      * the header that arrives stands where this one stood. Without it the page title stands above the wait.
      */
     renderLoadingHeader?: (known: Readonly<{ homeName: string | undefined; scope: ServerAccountScope | null }>) => React.ReactNode;
+    /** An Account-scoped action the Home may still allow when the Team itself is unavailable. */
+    renderNotFound?: (context: TeamSectionAccountContext, unavailable: React.ReactNode) => React.ReactNode;
     /** Quiet actions at the head of a sub-page whose content has no section title to carry them. */
     renderHeaderActions?: (context: TeamSectionContext) => React.ReactNode;
     /**
@@ -316,6 +318,24 @@ export const TeamSection = React.memo(function TeamSection(props: Readonly<{
         );
     }
 
+    const approvalBanner = approvalId ? (
+        <TeamApprovalBanner
+            testID="team-approval"
+            tone="neutral"
+            title={t('approvals.title')}
+            description={approvalError
+                ? t('approvals.loadError')
+                : approvalLoading || isApprovalRequestV2InFlightStatus(approvalStatus)
+                    ? t('approvals.status.open')
+                    : undefined}
+            accessibilityLiveRegion={approvalError ? 'assertive' : 'polite'}
+            action={{
+                label: t('approvals.details'),
+                onPress: () => router.push(`/inbox/approvals/${encodeURIComponent(approvalId)}?serverId=${encodeURIComponent(props.serverId)}`),
+            }}
+        />
+    ) : null;
+
     if (state.kind === 'unavailable') {
         // `forbidden`/`unauthorized` are the Home's settled answers about this
         // Account and `unsupported` is its settled answer about itself. None of
@@ -325,7 +345,7 @@ export const TeamSection = React.memo(function TeamSection(props: Readonly<{
         const denied = state.error.kind === 'forbidden' || state.error.kind === 'unauthorized';
         const invalidLink = state.error.code === 'invalid_team_input';
         const openTeams = invalidLink || state.error.code === 'team_not_found';
-        return conditionPage(
+        const unavailable = (
             <TeamStateCard
                 kind={denied || openTeams ? 'unavailable' : 'error'}
                 title={openTeams ? t('teams.errors.notFound') : denied ? t('teams.denied.title') : t('teams.unavailable.title')}
@@ -334,8 +354,17 @@ export const TeamSection = React.memo(function TeamSection(props: Readonly<{
                     ? { label: t('teams.title'), onPress: () => router.push(teamsDirectoryPath()) }
                     : readFailureAction(state.error, { onPress: refresh })}
                 testID="team-unavailable"
-            />,
+            />
         );
+        if (state.error.code === 'team_not_found' && props.renderNotFound) {
+            return conditionPage(
+                <React.Fragment key={scopeKey}>
+                    {approvalBanner}
+                    {props.renderNotFound({ scope: projection.scope, address, requestApproval, approvalPending }, unavailable)}
+                </React.Fragment>,
+            );
+        }
+        return conditionPage(unavailable);
     }
 
     const context: TeamSectionContext = {
@@ -378,23 +407,7 @@ export const TeamSection = React.memo(function TeamSection(props: Readonly<{
         return (
         <>
             {embedded || props.childRendersHeader ? null : props.renderHeader ? props.renderHeader(context) : renderPlainHeader(props.renderHeaderActions?.(context))}
-            {approvalId ? (
-                <TeamApprovalBanner
-                    testID="team-approval"
-                    tone="neutral"
-                    title={t('approvals.title')}
-                    description={approvalError
-                        ? t('approvals.loadError')
-                        : approvalLoading || isApprovalRequestV2InFlightStatus(approvalStatus)
-                            ? t('approvals.status.open')
-                            : undefined}
-                    accessibilityLiveRegion={approvalError ? 'assertive' : 'polite'}
-                    action={{
-                        label: t('approvals.details'),
-                        onPress: () => router.push(`/inbox/approvals/${encodeURIComponent(approvalId)}?serverId=${encodeURIComponent(props.serverId)}`),
-                    }}
-                />
-            ) : null}
+            {approvalBanner}
             {staleReads.length > 0 ? (
                 <AttentionBanner
                     testID="team-stale"

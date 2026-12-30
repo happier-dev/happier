@@ -4,7 +4,7 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { projectQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
-import { QualifiedConnectedAccountCredentialMutationV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountCredentialMutationV4';
+import { QualifiedConnectedAccountCredentialMutationSuccessV4Schema, QualifiedConnectedAccountCredentialMutationV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountCredentialMutationV4';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
 import { projectBundledPluginUiDeclaration } from '../../../../apps/cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs';
@@ -28,8 +28,15 @@ export async function readClaudeSignInDeclaration() {
 /** Connect the guest's own synthetic Agent credential using their Account mode. */
 export async function connectEncryptedClaudeAccount(baseUrl: string, person: Person, key = `sk-ant-synthetic-${randomUUID()}`,
   accountMode: 'e2ee' | 'plain' = 'e2ee') {
-  const headers = { Authorization: `Bearer ${person.credentials.token}` };
   const ref = { service: CLAUDE_ACCOUNT_SERVICE, accountId: randomUUID() };
+  const account = await saveClaudeAccount(baseUrl, person, ref, key, accountMode);
+  await account.write(null);
+  return account.bindings();
+}
+
+async function saveClaudeAccount(baseUrl: string, person: Person, ref: { service: typeof CLAUDE_ACCOUNT_SERVICE; accountId: string },
+  key: string, accountMode: 'e2ee' | 'plain') {
+  const headers = { Authorization: `Bearer ${person.credentials.token}` };
   const metadata = { displayName: 'Own Anthropic key', providerIdentity: { accountId: ref.accountId } };
   const payload = projectQualifiedConnectedAccountCredentialPlaintextV1({ ref, authenticationModeId: 'api-key',
     payload: { v: 1, values: { token: key } }, metadata, now: Date.now() });
@@ -42,11 +49,27 @@ export async function connectEncryptedClaudeAccount(baseUrl: string, person: Per
     return sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode, material,
       writePolicy: admitAccountWritePolicy({ mode: accountMode, accountScopedWriteV2At: accountScopedWriteV2At ?? null }), payload, randomBytes });
   };
-  const content = await sealCredential();
-  const saved = await fetchJson<unknown>(`${baseUrl}/v4/connect/qualified/credential`, { method: 'POST',
-    headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(QualifiedConnectedAccountCredentialMutationV4Schema.parse({
-      ref, authenticationModeId: 'api-key', content, metadata, expectedCredentialRevision: null })) });
-  if (saved.status !== 200) throw new Error(`The synthetic AI account was refused (HTTP ${saved.status})`);
-  return { v: 2 as const, bindingsByServiceId: { [buildQualifiedPluginContributionKey(CLAUDE_ACCOUNT_SERVICE)]:
-    { source: 'connected' as const, selection: 'profile' as const, profileId: ref.accountId } } };
+  const write = async (previous: ReturnType<typeof QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse> | null) => {
+    const content = await sealCredential();
+    const saved = await fetchJson<unknown>(`${baseUrl}/v4/connect/qualified/credential`, { method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(QualifiedConnectedAccountCredentialMutationV4Schema.parse({
+        ref, authenticationModeId: 'api-key', content, metadata, expectedCredentialRevision: previous?.credentialRevision ?? null,
+        ...(previous ? { expectedConfigurationRevision: previous.configurationRevision, reconnect: {} } : {}),
+      })) });
+    if (saved.status !== 200) throw new Error(`The synthetic AI account was refused (HTTP ${saved.status})`);
+    return QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse(saved.data);
+  };
+  return { bindings: () => ({ v: 2 as const, bindingsByServiceId: { [buildQualifiedPluginContributionKey(CLAUDE_ACCOUNT_SERVICE)]:
+    { source: 'connected' as const, selection: 'profile' as const, profileId: ref.accountId } } }), write };
+}
+
+export async function connectClaudeAccountForReconnect(baseUrl: string, person: Person, firstKey: string) {
+  const ref = { service: CLAUDE_ACCOUNT_SERVICE, accountId: randomUUID() };
+  const first = await saveClaudeAccount(baseUrl, person, ref, firstKey, 'e2ee');
+  const previous = await first.write(null);
+  return { connectedServices: first.bindings(), async reconnect(key: string) {
+    const replacement = await saveClaudeAccount(baseUrl, person, ref, key, 'e2ee');
+    const changed = await replacement.write(previous);
+    if (changed.credentialRevision === previous.credentialRevision) throw new Error('The saved credential revision did not change');
+  } };
 }

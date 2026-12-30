@@ -1,5 +1,5 @@
 import { createSnapshotCaptureTestRoutes, snapshotReadBoundaryFixture } from '../context/cdp/snapshotMasking.testkit';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createBrowserAutomationDaemonService } from '../automation/service';
 import { createBrowserSidecarCdpControlAdapter } from '../sidecar/controlAdapter';
 import { createBrowserDaemonControlBroker } from './broker';
@@ -19,7 +19,7 @@ function deferred() {
   return { promise, resolve };
 }
 
-function navigationHarness(input: Readonly<{ cleanupFails?: boolean; navigationFails?: boolean; historyUnavailable?: boolean }> = {}) {
+function navigationHarness(input: Readonly<{ cleanupFails?: boolean; navigationFails?: boolean; historyUnavailable?: boolean; newPagePending?: boolean }> = {}) {
   const view = { browserSessionId: 'browser', viewId: 'view' };
   const pressed = deferred();
   const releasePress = deferred();
@@ -34,8 +34,12 @@ function navigationHarness(input: Readonly<{ cleanupFails?: boolean; navigationF
   const transport = {
     openPage: async () => ({ targetId: 'page', sessionId: 'cdp-page' }),
     dispatchBrowserCommand: async () => ({}),
+    ...(input.newPagePending ? { subscribeCdpEvents: () => () => undefined } : {}),
     dispatchPageCommand: async (command: Readonly<{ method: string; params?: Record<string, unknown> }>) => {
       pageCommands.push(command.method);
+      if (input.newPagePending && command.method === 'Page.getFrameTree') {
+        return { frameTree: { frame: { id: 'main', loaderId: 'old', url: 'https://example.test' } } };
+      }
       const snapshotRead = snapshotReadBoundaryFixture(command);
       if (snapshotRead !== undefined) return snapshotRead;
       if (command.method === 'Page.navigate') {
@@ -284,6 +288,23 @@ describe('daemon browser controller commands', () => {
       expect(await human).toMatchObject({ status: 'dispatched' });
       expect(harness.navigationUrls).toEqual(['https://example.test/pending-agent', 'https://example.test/human']);
       expect(harness.automation.getStatus(harness.view)).toMatchObject({ controller: 'human', interruptionSettling: false, uncertain: false });
+    } finally { harness.dispose(); }
+  });
+
+  it("accepts a person's next command while the page of the last one has not arrived", async () => {
+    const harness = navigationHarness({ newPagePending: true });
+    const press = (kind: 'reload' | 'goBack' | 'stop') =>
+      harness.routes.dispatchCommand({ ...harness.view, kind, commandId: kind }, { authority: 'present_user' });
+    try {
+      await harness.open();
+      const reload = press('reload');
+      await vi.waitFor(() => { expect(harness.pageCommands).toContain('Page.reload'); });
+      const back = press('goBack');
+      expect(await reload).toMatchObject({ status: 'failed', completion: 'known' });
+      await vi.waitFor(() => { expect(harness.pageCommands).toContain('Page.navigateToHistoryEntry'); });
+      expect(await press('stop')).toMatchObject({ status: 'dispatched' });
+      expect(await back).toMatchObject({ status: 'failed', completion: 'known' });
+      expect(harness.automation.getStatus(harness.view)).toMatchObject({ controller: 'human', uncertain: false });
     } finally { harness.dispose(); }
   });
 

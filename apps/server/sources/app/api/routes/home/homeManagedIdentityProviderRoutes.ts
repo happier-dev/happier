@@ -42,7 +42,7 @@ const ERROR_RESPONSES = {
     404: ManagedProviderRouteErrorV1Schema,
     409: ManagedProviderRouteErrorV1Schema,
     502: ManagedProviderRouteErrorV1Schema,
-    503: ManagedProviderRouteErrorV1Schema,
+    503: z.union([ManagedProviderRouteErrorV1Schema, z.strictObject({ error: z.literal("broker_operation_unavailable") })]),
 } as const;
 
 function rejectInvalidProviderInput(reply: FastifyReply): FastifyReply {
@@ -188,6 +188,9 @@ function errorStatus(code: ManagedProviderRouteErrorCode): 400 | 403 | 404 | 409
 }
 
 async function mutationError(result: Readonly<{ status: string; instance?: IdentityProviderInstanceView | null }>) {
+    if (result.status === "broker_operation_unavailable") {
+        return { status: 503, body: { error: result.status } } as const;
+    }
     if (result.status === "team_authentication_required") {
         return {
             code: result.status,

@@ -549,6 +549,25 @@ describe('CodeLinesView', () => {
         expect(onPressLineRange.mock.calls[0]?.[0].map((line: any) => line.id)).toEqual(['f:1', 'f:2']);
     });
 
+    it('starts fresh after canceling an unfinished native comment range', async () => {
+        const { CodeLinesView } = await import('./CodeLinesView');
+        const { buildCodeLinesFromFile } = await import('../model/buildCodeLinesFromFile');
+        const lines = buildCodeLinesFromFile({ text: 'one\ntwo\nthree' });
+        const onPressLineRange = vi.fn();
+        const view = (active: boolean) => <CodeLinesView virtualized={false} lines={lines}
+            interactionMode="comment" rangeSelectionActive={active} onPressLineRange={onPressLineRange} />;
+        const screen = await renderScreen(view(true));
+        let rows = await findCodeRows(screen.tree);
+        invokeTestInstanceHandler(rows[0], 'onPressLine', lines[0]);
+        await screen.update(view(false));
+        await screen.update(view(true));
+        rows = await findCodeRows(screen.tree);
+        invokeTestInstanceHandler(rows[1], 'onPressLine', lines[1]);
+        expect(onPressLineRange).not.toHaveBeenCalled();
+        invokeTestInstanceHandler(rows[2], 'onPressLine', lines[2]);
+        expect(onPressLineRange).toHaveBeenCalledExactlyOnceWith(lines.slice(1));
+    });
+
     it('selects a touch range: long-press starts it, taps extend it, and the lone row clears it', async () => {
         const { CodeLinesView } = await import('./CodeLinesView');
         const lines = ['one', 'two', 'three'].map((code, index) => ({ id: `f:${index + 1}`, sourceIndex: index, hunkIndex: null,

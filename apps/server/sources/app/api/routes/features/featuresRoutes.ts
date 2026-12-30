@@ -33,6 +33,7 @@ import { captureFastifyExceptionForSentry } from '@/app/monitoring/sentry';
 import { readRequestHomeEnv, readRequestHomeGovernancePolicy } from '@/app/home/settings/requestHomeEnv';
 import { registerServerGuestCliPayloadRoutes } from '@/app/runtime/serverGuestCliPayload';
 import { readFileStorageAvailability } from '@/storage/blob/files';
+import { createPrivateBrokerOperatorAppFacts } from '@/app/deployments/privateBroker/privateBrokerOperatorAppFacts';
 
 export function featuresRoutes(app: Fastify, params: Readonly<{
     resolveHomeSearchCapability?: () => HomeSearchCapabilities | undefined;
@@ -48,6 +49,7 @@ export function featuresRoutes(app: Fastify, params: Readonly<{
     const featuresRateLimit = resolveApiHotEndpointRateLimit(process.env, "features");
     const hostFactAbort = new AbortController();
     let currentHomeHostFact: HomeHostFact = { kind: 'unknown' };
+    const readBrokerOperatorApps = createPrivateBrokerOperatorAppFacts(process.env, hostFactAbort.signal);
     app.addHook('onClose', () => hostFactAbort.abort());
     void (params.resolveHomeHostFact ?? readHomeHostFact)(hostFactAbort.signal).then(
         (fact) => { currentHomeHostFact = fact; },
@@ -59,6 +61,7 @@ export function featuresRoutes(app: Fastify, params: Readonly<{
         effectiveHomeMethods: EffectiveHomeAuthMethodsResult;
         serverIdentityId: string | null;
         homeHostFact: HomeHostFact | undefined;
+        brokerOperatorChannelApps: string[] | undefined;
         homeSearch: HomeSearchCapabilities | undefined;
         fileStorage: ReturnType<typeof readFileStorageAvailability>;
         homeSearchKey: string;
@@ -96,6 +99,8 @@ export function featuresRoutes(app: Fastify, params: Readonly<{
         const homeHostFact = effectiveDescriptorVisibility === 'authenticated'
             ? currentHomeHostFact
             : undefined;
+        const brokerOperatorChannelApps = effectiveDescriptorVisibility === 'authenticated'
+            ? readBrokerOperatorApps() : undefined;
         // Request-time read: the descriptor always reflects the current
         // endpoint lifecycle and is never cached beyond this response.
         const resolvedHomeConnectionDescriptorPromise: Promise<HomeConnectionDescriptorV1 | undefined> =
@@ -167,6 +172,7 @@ export function featuresRoutes(app: Fastify, params: Readonly<{
                     && entry.effectiveHomeMethods === effectiveHomeMethods
                     && entry.serverIdentityId === serverIdentityId
                     && entry.homeHostFact === homeHostFact
+                    && entry.brokerOperatorChannelApps === brokerOperatorChannelApps
                     && (entry.homeSearch === homeSearch || entry.homeSearchKey === getHomeSearchKey())
                     && (entry.fileStorage === fileStorage || entry.fileStorageKey === getFileStorageKey())
                 ) {
@@ -227,6 +233,9 @@ export function featuresRoutes(app: Fastify, params: Readonly<{
                     },
                     capabilities: {
                         ...environmentPayload.capabilities,
+                        ...(brokerOperatorChannelApps && environmentPayload.capabilities.plugins ? {
+                            plugins: { ...environmentPayload.capabilities.plugins, brokerOperatorChannelApps },
+                        } : {}),
                         auth: {
                             ...priorAuthWithoutStructuredMethods,
                             ...(methods !== undefined ? { methods } : {}),
@@ -283,6 +292,7 @@ export function featuresRoutes(app: Fastify, params: Readonly<{
                 effectiveHomeMethods,
                 serverIdentityId,
                 homeHostFact,
+                brokerOperatorChannelApps,
                 homeSearch,
                 fileStorage,
                 homeSearchKey: getHomeSearchKey(),

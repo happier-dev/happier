@@ -7,6 +7,7 @@ import {
     type OrganizationPolicyLoadResult,
     type OrganizationPolicyLock,
 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { getCanonicalFeatureId, type FeatureId } from '@happier-dev/protocol/features/catalog';
 import { isDevice } from 'expo-device';
 import { Platform } from 'react-native';
 import { homeClientCertificateNative } from '@/sync/runtime/homeClientCertificates/native';
@@ -17,12 +18,18 @@ import { readWebRuntimeConfig, type HappierWebRuntimeConfig } from '@/sync/runti
 const absent: OrganizationPolicyLoadResult = Object.freeze({ status: 'absent' });
 let loadedConfig: HappierWebRuntimeConfig | null = null;
 let loadedPolicy: OrganizationPolicyLoadResult = absent;
-let loadedDeniedFeatures: ReadonlySet<string> | null = null;
+let loadedDeniedFeatures: ReadonlySet<FeatureId> | null = null;
 let loadedFeatureLock: OrganizationPolicyLock | null = null;
 
 let mobilePolicy: { raw: string | null; result: OrganizationPolicyLoadResult } | undefined;
 let mobileRead: Promise<void> | undefined;
 const mobileHomeSelectionListeners = new Set<() => void>();
+const mobilePolicyListeners = new Set<() => void>();
+
+export function subscribeToOrganizationPolicy(listener: () => void): () => void {
+    mobilePolicyListeners.add(listener);
+    return () => { mobilePolicyListeners.delete(listener); };
+}
 const mobileCertificatePolicyListeners = new Set<(previous: OrganizationPolicyLoadResult, next: OrganizationPolicyLoadResult) => void>();
 
 /** A policy change can replace the grant even when its reference stays the same. */
@@ -82,6 +89,7 @@ function commitMobilePolicy(raw: string | null, result: OrganizationPolicyLoadRe
     if (previous) {
         for (const listener of mobileCertificatePolicyListeners) listener(previous.result, result);
     }
+    for (const listener of mobilePolicyListeners) listener();
 }
 
 /** Managed authority is resolved by Home selection and protected requests. */
@@ -163,7 +171,7 @@ export function readOrganizationPolicy(): OrganizationPolicyLoadResult {
     loadedPolicy = resolveInstalledOrganizationPolicy({ file, macosManaged: config.organizationPolicyManaged });
     if (loadedPolicy.status === 'loaded') {
         const deny = loadedPolicy.policy.features?.deny;
-        loadedDeniedFeatures = deny && deny.length > 0 ? new Set(deny) : null;
+        loadedDeniedFeatures = deny && deny.length > 0 ? new Set(deny.map(getCanonicalFeatureId)) : null;
         loadedFeatureLock = loadedDeniedFeatures
             ? Object.freeze({
                 organization: loadedPolicy.policy.organization,
@@ -182,13 +190,14 @@ export function getOrganizationPolicyFieldLock(field: OrganizationPolicyField): 
 }
 
 /** The organization that turned a feature off, so Settings can show it as managed rather than missing. */
-export function getOrganizationPolicyFeatureDenial(featureId: string): OrganizationPolicyLock | null {
+export function getOrganizationPolicyFeatureDenial(featureId: FeatureId): OrganizationPolicyLock | null {
+    const canonicalFeatureId = getCanonicalFeatureId(featureId);
     const result = readOrganizationPolicy();
     if (result.status !== 'loaded') return null;
     if (result === loadedPolicy) {
-        return loadedDeniedFeatures?.has(featureId) ? loadedFeatureLock : null;
+        return loadedDeniedFeatures?.has(canonicalFeatureId) ? loadedFeatureLock : null;
     }
-    if (!result.policy.features?.deny.some((denied) => denied === featureId)) return null;
+    if (!result.policy.features?.deny.some(denied => getCanonicalFeatureId(denied) === canonicalFeatureId)) return null;
     return { organization: result.policy.organization, ...(result.policy.supportUrl ? { supportUrl: result.policy.supportUrl } : {}) };
 }
 

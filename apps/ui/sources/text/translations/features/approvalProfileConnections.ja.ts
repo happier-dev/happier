@@ -1,4 +1,5 @@
 import { createApprovalProfileConnectionsTranslations } from '../approvalProfileConnectionsTranslations.shared';
+import { fillCount } from '../fillTranslation';
 export const approvalProfileConnections = createApprovalProfileConnectionsTranslations({
     usedByTitle: "使用先",
     usedByDescription: "ルールを変更すると、Happier がそれぞれを更新します。セッションは、このデバイスに読み込まれているものだけが表示されます。",
@@ -25,10 +26,14 @@ export const approvalProfileConnections = createApprovalProfileConnectionsTransl
     updatingConnections: "このプロファイルを使う接続を更新中",
     allUpdated: "保存しました。更新した接続: {count}",
     usedByNone: "このプロファイルを使う API トークン、アシスタント、このデバイスに読み込まれたセッションはありません。",
-    nothing: "何も実行できません",
+    nothing: "なし",
+    doesNothing: "何もしません",
     sharedProfileTitle: "このプロファイルは編集用に共有されました",
     sharedProfileBody: "プロファイルを選ぶまで、次のものは何も実行できません: {names}。",
-    sessions: "セッション: {count}",
+    sessions: fillCount('ja', { other: "{count} 件のセッション" }),
+    connections: fillCount('ja', { other: "{count} 件の接続" }),
+    usedByFact: "{users}が使用中",
+    yours: "自分のプロファイル",
     failure: {
         offline: "このデバイスは現在 Home に接続できません。",
         profileChanged: "その間にプロファイルが再び保存されました。再試行すると最新版を使います。",

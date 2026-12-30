@@ -8,13 +8,18 @@ import { join, resolve } from 'node:path';
 
 import { hashProcessCommand } from './sessionRegistry';
 import type { TrackedSession } from './types';
-import type { Credentials } from '@/persistence';
+import type { Credentials, StoredCredentials } from '@/persistence';
+import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 
 import { adoptSessionsFromMarkers as adoptObservedSessionsFromMarkers, isOwnedLiveDaemonSessionProcessCommand } from './reattach';
 import {
   buildSessionRunnerRespawnDescriptorV1FromSpawnOptions,
+  SessionRunnerRespawnDescriptorV1Schema,
   type SessionRunnerRespawnDescriptorV1,
+  writeSessionRunnerRespawnDescriptorForPersistence,
 } from './processSupervision/sessionRunnerRespawnDescriptor';
+import { usesBrokeredTeamModel } from './processSupervision/sparedHeldAgents';
+import { resolveRespawnSessionOptionsWithRuntimeSnapshot } from './sessions/runtimeSnapshot/respawn';
 import { readOrCreateDeviceLocalSecretStorage } from './deviceLocalSecretStorage';
 import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
@@ -348,6 +353,65 @@ describe('adoptSessionsFromMarkers respawn descriptor', () => {
       modelSelection,
       providerBindingMetadataV1,
     });
+  });
+
+  it.each(['plain', 'encrypted'] as const)('reattaches a native pooled runner with its applied broker route in %s mode', async (accountMode) => {
+    const credentials: StoredCredentials = {
+      token: 'home',
+      encryption: accountMode === 'plain' ? null : {
+        type: 'dataKey',
+        publicKey: new Uint8Array(32).fill(5),
+        machineKey: new Uint8Array(32).fill(9),
+      },
+    };
+    const pid = 123;
+    const trackingKey = legacyPidSessionTrackingKey(pid);
+    const sessionId = 'sess-pooled-native';
+    const command = `happier codex --started-by daemon --existing-session ${sessionId}`;
+    const modelSelection = { v: 1, updatedAt: 1, ref: {
+      agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'native-model',
+    } } as const;
+    const launch: SpawnSessionOptions = {
+      directory: '/tmp/workspace',
+      backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
+      modelSelection,
+    };
+    const { agentTargetKey, modelId } = modelSelection.ref;
+    const respawn = buildSessionRunnerRespawnDescriptorV1FromSpawnOptions({
+      ...launch,
+      teamCredentialBindings: [{
+        v: 1, slot: { kind: 'provider_model' }, resourceId: 'pool-loan', teamId: 'team',
+        expectedResourceRevision: 2, deliveryMode: 'brokered', providerModelSelection: { agentTargetKey, modelId },
+      }],
+    });
+    if (!respawn) throw new Error('Expected a native respawn descriptor');
+    const marker = {
+      trackingKey, pid, happySessionId: sessionId, happyHomeDir: '/tmp/happy-home',
+      createdAt: 1, updatedAt: 2, startedBy: 'daemon' as const, processCommandHash: hashProcessCommand(command),
+      respawn: SessionRunnerRespawnDescriptorV1Schema.parse(JSON.parse(
+        JSON.stringify(writeSessionRunnerRespawnDescriptorForPersistence(respawn)),
+      )),
+    };
+    const sessions = new Map<SessionTrackingKey, TrackedSession>();
+    const { adopted } = await adoptSessionsFromMarkers({
+      markers: [marker], happyProcesses: [{ pid, command, type: 'daemon-spawned-session' }],
+      trackedSessionsByKey: sessions, credentials,
+    });
+
+    expect(adopted).toBe(1);
+    const tracked = sessions.get(trackingKey);
+    if (!tracked?.spawnOptions) throw new Error('Expected the adopted launch options');
+    expect(tracked.spawnOptions.modelSelection).toEqual(modelSelection);
+    expect(usesBrokeredTeamModel(tracked)).toBe(true);
+
+    const ownSelection = { v: 2, updatedAt: 2, ref: { source: 'native', agentTargetKey, modelId } } as const;
+    const own = await resolveRespawnSessionOptionsWithRuntimeSnapshot({
+      sessionId, vendorResumeId: 'codex-thread', spawnOptions: tracked.spawnOptions,
+      defaultOptions: { directory: launch.directory, existingSessionId: sessionId },
+      readPersistedSessionMetadata: async () => ({ modelSelectionIntentV2: ownSelection }),
+    });
+    expect(own.modelSelection).toEqual(ownSelection);
+    expect(usesBrokeredTeamModel({ spawnOptions: own })).toBe(false);
   });
 
   it('hydrates spawnOptions when marker includes respawn descriptor with sealed env continuity', async () => {

@@ -1,3 +1,4 @@
+import { fakeDockerLogResponse } from './dockerLogBoundary.testkit';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -42,7 +43,13 @@ it.skipIf(process.platform === 'win32').each(['proven', 'beforeCreate', 'missing
         let incumbentIds: readonly string[];
         // Lost caller custody immediately after Docker's real OS effect. This
         // boundary interruption must not be interpreted as proven failure.
-        const io = { ...realIo, async run(request: Parameters<typeof realIo.run>[0]) {
+        const io = { ...realIo, ...(mode === 'missingVariable' ? {
+            openDockerStream: fakeDockerLogResponse(id => {
+                capturedLogs.push(id);
+                const log = incumbentIds.includes(id) ? 'incumbent log' : 'FIELD_NOTES_SECRET_KEY is not set';
+                return [['stderr', `${log}\n`]];
+            }),
+        } : {}), async run(request: Parameters<typeof realIo.run>[0]) {
             // Docker can refuse up before creating a candidate container.
             if (failBeforeCreate && request.args.includes('up')) {
                 // Compose may allocate the first network before a later
@@ -54,13 +61,6 @@ it.skipIf(process.platform === 'win32').each(['proven', 'beforeCreate', 'missing
                     : 'fixture up refused before create' };
             }
             if (removalUnproved && ['ps', 'inspect'].includes(request.args[0]!)) return { exitCode: 1, stdout: '[]', stderr: '' };
-            if (mode === 'missingVariable' && request.args[0] === 'logs') {
-                const id = request.args.at(-1)!;
-                capturedLogs.push(id);
-                const log = incumbentIds.includes(id) ? 'incumbent log' : 'FIELD_NOTES_SECRET_KEY is not set';
-                request.output?.onChunk?.('stderr', Buffer.from(`${log}\n`));
-                return { exitCode: 0, stdout: '', stderr: '' };
-            }
             if (mode === 'imageCleanupWarning' && request.args[0] === 'image' && request.args[1] === 'rm') {
                 return { exitCode: 1, stdout: '', stderr: 'fixture image removal refused' };
             }

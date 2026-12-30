@@ -1,5 +1,5 @@
-import { ManagedMachinePresetOwnerV1Schema, ManagedMachinePresetLimitV1Schema, createManagedMachinePresetV1BaseShape, createManagedMachinePresetV1BaseSchema } from './managedMachinePresetStructureV1.js';
-export { ManagedMachinePresetOwnerV1Schema, ManagedMachinePresetLimitV1Schema, createManagedMachinePresetV1BaseShape, createManagedMachinePresetV1BaseSchema, ManagedMachinePresetV1BaseSchema } from './managedMachinePresetStructureV1.js';
+import { ManagedMachinePresetOwnerV1Schema, ManagedMachinePresetLimitV1Schema, WorkflowRunEndEffectV1Schema, createManagedMachinePresetV1BaseShape, createManagedMachinePresetV1BaseSchema } from './managedMachinePresetStructureV1.js';
+export { ManagedMachinePresetOwnerV1Schema, ManagedMachinePresetLimitV1Schema, WorkflowRunEndEffectV1Schema, createManagedMachinePresetV1BaseShape, createManagedMachinePresetV1BaseSchema, ManagedMachinePresetV1BaseSchema } from './managedMachinePresetStructureV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { ManagedMachinePresetRevisionInputV1Schema } from './managedMachinePresetRevisionV1.js';
 export { ManagedMachinePresetRevisionInputV1Schema } from './managedMachinePresetRevisionV1.js';
@@ -266,7 +266,7 @@ export type ManagedMachinePresetAcquireRoutingResultV1 = z.infer<typeof ManagedM
 
 /** Structural selection retained by the initiating host until controller/Pool binding. */
 export type ManagedMachinePresetAcquireOriginV1 = Pick<ManagedMachinePresetV1,
-  'id' | 'homeId' | 'revision' | 'controller' | 'controllerPoolId' | 'retention' | 'wakeOnAcceptedMessage'> & Readonly<{
+  'id' | 'homeId' | 'revision' | 'controller' | 'controllerPoolId' | 'retention' | 'wakeOnAcceptedMessage' | 'teamAcquireDelegated'> & Readonly<{
     /** The Home creates from this Preset itself; the device that asks makes nothing. */
     homeCreates?: true;
   }>;
@@ -303,6 +303,7 @@ export const ManagedMachinePresetUpdateInputV1Schema = lazyZodSchema(() => z.str
     controllerPoolId: mini.optional(mini.nullable(MachinePoolIdV1Schema)),
     retention: mini.optional(mini.nullable(ReusableRetentionV1Schema)),
     stopWhenQuiet: z.optional(z.nullable(z.boolean())),
+    workflowRunEndEffect: z.optional(z.nullable(WorkflowRunEndEffectV1Schema)),
     wakeOnAcceptedMessage: z.optional(z.nullable(z.boolean())),
     teamAcquireDelegated: z.optional(z.boolean()),
     simultaneousLimit: z.optional(z.nullable(ManagedMachinePresetLimitV1Schema)),

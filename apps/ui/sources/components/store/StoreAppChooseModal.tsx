@@ -1,5 +1,4 @@
 import * as React from 'react';
-import type { RegistryItemSummaryV1 } from '@happier-dev/protocol/registries';
 
 import {
   CapabilityAddModalBody,
@@ -21,6 +20,8 @@ import {
   StoreAppListingController,
   type StoreAppListingControllerState,
 } from './StoreAppListing';
+import { StoreAppListingUnavailable } from './StoreAppListingUnavailable';
+import type { StoreAppListingState } from './useStoreAppListing';
 import {
   isStoreOwnSourceGroup,
   useRegistryRows,
@@ -30,6 +31,14 @@ import {
 
 const TEST_ID = 'newApp.chooseApp';
 
+export type StoreAppChoice = Readonly<{
+  item: RegistryCatalogItemSummary;
+  corrected?: Readonly<{
+    ready: Extract<StoreAppListingState, { kind: 'ready' }>;
+    lifetime: ServerAccountScopeLifetime;
+  }>;
+}>;
+
 export type StoreAppChooseParams = Readonly<{
   /** The Machine the Store reads Machine-backed catalogs on, as the Store page would for this flow. */
   machine?: Readonly<{ serverId: string; machineId: string }> | null;
@@ -38,7 +47,7 @@ export type StoreAppChooseParams = Readonly<{
   /** Explicit Home/Account lifetime for listing detail reads when opened from a non-active Home flow. */
   lifetime?: ServerAccountScopeLifetime;
   /** The app the person chose; the dialog has already closed. */
-  onChoose: (item: RegistryCatalogItemSummary) => void;
+  onChoose: (choice: StoreAppChoice) => void;
 }>;
 
 /**
@@ -79,7 +88,11 @@ export function StoreAppChooseModal(
 }
 
 type Row = DirectoryRow & Readonly<{ item: RegistryCatalogItemSummary }>;
-type ReviewedApp = Readonly<{ rowKey: string; summary: RegistryItemSummaryV1; lifetime: ServerAccountScopeLifetime }>;
+type ReviewedApp = Readonly<{
+  rowKey: string;
+  listing: Extract<StoreAppListingState, { kind: 'ready' | 'needs_review' }>;
+  lifetime: ServerAccountScopeLifetime;
+}>;
 type ReviewedAppRef = React.RefObject<ReviewedApp | null>;
 const keyOf = (row: Row) => row.key;
 const NO_OPEN = () => undefined;
@@ -219,7 +232,11 @@ function StoreAppChooseBody(
           const reviewed = reviewedApp.current;
           if (reviewed?.rowKey !== row.key || !reviewed.lifetime.isCurrent()) return null;
           onClose();
-          params.onChoose(admitRegistrySummaryMark(reviewed.summary, row.item));
+          const { listing, lifetime } = reviewed;
+          params.onChoose({
+            item: admitRegistrySummaryMark(listing.item.summary, row.item),
+            ...(listing.kind === 'ready' && listing.appMappingCorrection ? { corrected: { ready: listing, lifetime } } : {}),
+          });
           return null;
         },
       },
@@ -250,16 +267,15 @@ function StoreAppChooseListing(
   const { rowKey, reviewedApp } = props;
   const { listing, lifetime } = props.state;
   const presented = listing?.kind === 'ready' || listing?.kind === 'needs_review' ? listing : null;
-  const summary = presented?.item.summary;
   // The content version may be known only once the listing loads. The detail action takes that version.
   React.useLayoutEffect(() => {
-    if (!summary || !lifetime) return;
-    const reviewed = { rowKey, summary, lifetime };
+    if (!presented || !lifetime) return;
+    const reviewed = { rowKey, listing: presented, lifetime };
     reviewedApp.current = reviewed;
     return () => {
       if (reviewedApp.current === reviewed) reviewedApp.current = null;
     };
-  }, [lifetime, reviewedApp, rowKey, summary]);
+  }, [lifetime, presented, reviewedApp, rowKey]);
 
   if (presented) return <StoreAppListingBody state={presented} scope={lifetime?.scope} />;
   if (!listing || listing.kind === 'loading') {
@@ -272,13 +288,14 @@ function StoreAppChooseListing(
       />
     );
   }
-  return (
-    <SurfaceStateCard
-      testID={`${TEST_ID}.detail.unavailable`}
-      kind="unavailable"
-      size="line"
-      title={t('capabilities.store.listing.removed')}
-      reason={t('capabilities.store.listing.removedBody')}
-    />
-  );
+  return listing.kind === 'unavailable' ? (
+    <StoreAppListingUnavailable listing={listing} size="line" testID={`${TEST_ID}.detail.unavailable`}
+      removed={<SurfaceStateCard
+        testID={`${TEST_ID}.detail.unavailable`}
+        kind="unavailable"
+        size="line"
+        title={t('capabilities.store.listing.removed')}
+        reason={t('capabilities.store.listing.removedBody')}
+      />} />
+  ) : null;
 }

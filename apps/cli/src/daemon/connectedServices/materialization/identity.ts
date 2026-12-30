@@ -58,15 +58,19 @@ export function generateConnectedServiceMaterializationIdentityV1(params?: Reado
 
 export function resolveConnectedServiceMaterializationIdentityForSpawn(params: Readonly<{
   options: SpawnSessionOptions;
+  previousMaterializationKey?: string;
   now?: () => number;
   randomBytes?: (length: number) => Uint8Array;
 }>): ConnectedServiceMaterializationIdentityV1 {
-  return readConnectedServiceMaterializationIdentityFromSpawnOptions(params.options)
-    ?? readConnectedServiceMaterializationIdentityFromEnvironment(params.options.environmentVariables)
-    ?? generateConnectedServiceMaterializationIdentityV1({
-      now: params.now,
-      randomBytes: params.randomBytes,
-    });
+  const kept = readConnectedServiceMaterializationIdentityFromSpawnOptions(params.options)
+    ?? readConnectedServiceMaterializationIdentityFromEnvironment(params.options.environmentVariables);
+  if (kept) return kept;
+
+  const minted = generateConnectedServiceMaterializationIdentityV1({ now: params.now, randomBytes: params.randomBytes });
+  if (params.previousMaterializationKey === undefined) return minted;
+  // A scoped Session without a connected account already has a private Agent home at this key.
+  const previous = ConnectedServiceMaterializationIdentityV1Schema.safeParse({ ...minted, id: params.previousMaterializationKey });
+  return previous.success ? previous.data : minted;
 }
 
 export function withConnectedServiceMaterializationIdentityEnv(

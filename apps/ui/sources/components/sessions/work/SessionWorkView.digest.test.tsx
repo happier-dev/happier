@@ -150,6 +150,7 @@ async function renderWork(
     lead: Partial<Session>;
     worker?: Partial<Session>;
     asking?: Partial<Session>;
+    otherFinishedReports?: readonly string[];
     messages: readonly NormalizedMessage[];
   }>,
 ) {
@@ -186,7 +187,9 @@ async function renderWork(
     ...input.worker,
   });
   storage.setState({
-    sessions: { lead, worker, ...(input.asking ? { asking: createSessionFixture({ id: 'asking', serverId, manager: { sessionId: 'lead' }, ...input.asking }) } : {}) },
+    sessions: { lead, worker, ...Object.fromEntries((input.otherFinishedReports ?? []).map((id, index) => [
+      id, createSessionFixture({ id, serverId, manager: { sessionId: 'lead' }, latestTurnStatus: 'completed', createdAt: 10_000 + index }),
+    ])), ...(input.asking ? { asking: createSessionFixture({ id: 'asking', serverId, manager: { sessionId: 'lead' }, ...input.asking }) } : {}) },
     sessionListRowsByServerId: {},
   });
   await act(async () => {
@@ -344,6 +347,24 @@ describe('Work digest (C1 R12: the coordinator digest reads the existing Recap)'
       // Recent already shows the finished sender; the digest does not draw it twice.
       expect(work.screen.findHostByTestId('session-work-digest-source')).toBeNull();
       expect(work.screen.findHostByTestId('session-work-state-recent')).not.toBeNull();
+    } finally {
+      await work.dispose();
+    }
+  });
+
+  it('keeps the digest sender reachable until its Recent row is expanded', async () => {
+    const work = await renderWork({
+      lead: { managedSessions: managed(5) },
+      worker: { createdAt: 20_000 },
+      otherFinishedReports: ['one', 'two', 'three', 'four'],
+      messages: [settledUpdate],
+    });
+    try {
+      expect(work.screen.findHostByTestId('session-work-state-recent-more')).not.toBeNull();
+      expect(work.screen.findHostByTestId('session-work-digest-source')).not.toBeNull();
+      await work.screen.pressByTestIdAsync('session-work-state-recent-more');
+      expect(work.screen.findHostByTestId('session-work-digest-source')).toBeNull();
+      expect(work.screen.getTextContent()).toContain('Support runbook');
     } finally {
       await work.dispose();
     }
@@ -529,7 +550,7 @@ describe('Work digest (C1 R12: the coordinator digest reads the existing Recap)'
     });
   });
 
-  it('keeps WorkStateSection roster prop stable for needsYou and archived across unrelated session streaming ticks (R2-UI-12)', async () => {
+  it('keeps WorkStateSection roster prop stable for a waiting Session and archived across unrelated session streaming ticks (R2-UI-12)', async () => {
     const work = await renderWork({
       lead: { managedSessions: managed(1), receivedRuleCount: 0 },
       worker: { archivedAt: 10_000 },
@@ -542,7 +563,7 @@ describe('Work digest (C1 R12: the coordinator digest reads the existing Recap)'
         work.screen.tree.root
           .findAll((node) => node.props?.section?.key === key && 'roster' in node.props)[0]?.props.roster;
 
-      const initialNeedsYouRoster = readSectionRoster('needsYou');
+      const initialNeedsYouRoster = readSectionRoster('working');
       const initialArchivedRoster = readSectionRoster('archived');
       expect(initialNeedsYouRoster).toBeDefined();
       expect(initialArchivedRoster).toBeDefined();
@@ -569,7 +590,7 @@ describe('Work digest (C1 R12: the coordinator digest reads the existing Recap)'
             },
           });
         });
-        const nextNeedsYou = readSectionRoster('needsYou');
+        const nextNeedsYou = readSectionRoster('working');
         const nextArchived = readSectionRoster('archived');
         if (nextNeedsYou !== prevNeedsYou) {
           needsYouRosterChanges += 1;

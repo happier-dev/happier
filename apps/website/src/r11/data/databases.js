@@ -1,16 +1,20 @@
 // Databases: look into your databases, ask them, change them, and get them back, with agents inside the rules you set. A live scene
 // opens each chapter (../scenes/databases, all of them reading one small bakery's orders); the real screenshots, details and facts
 // follow it.
-import * as access from '../scenes/databases/access.js';
-import * as ask from '../scenes/databases/ask.js';
+import * as wheel from '../scenes/databases/wheel.js';
+import * as bags from '../scenes/databases/bags.js';
 import * as board from '../scenes/databases/board.js';
+import * as cork from '../scenes/databases/cork.js';
+import * as counter from '../scenes/databases/counter.js';
+import * as crowd from '../scenes/databases/crowd.js';
 import * as engines from '../scenes/databases/engines.js';
-import * as lake from '../scenes/databases/lake.js';
-import * as number from '../scenes/databases/number.js';
-import * as seek from '../scenes/databases/seek.js';
+import * as parrots from '../scenes/databases/parrots.js';
+import * as present from '../scenes/databases/present.js';
 import * as start from '../scenes/databases/start.js';
-import * as thread from '../scenes/databases/thread.js';
+import * as toaster from '../scenes/databases/toaster.js';
 import * as wipe from '../scenes/databases/wipe.js';
+import { facts } from '../scenes/markup.js';
+import { bellLink } from '../scenes/tell-me-when/count.js';
 import { FINDING } from '../scenes/databases/finding.js';
 import { BACKUPS as STORAGE, DATABASES, DATA_SOURCES, wallOf } from '../engines/works-with.js';
 
@@ -30,8 +34,6 @@ const CONNECT = [0, 0, 1118, 852], BACKUPS = [1372, 388, 1360, 1056];
 const BACKUPS_ALT = 'Backups of a database: where they go, every day at 03:00, how many are kept, the last restore check, and a missed backup with Back up now.';
 
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
-/** Details under a scene, in columns: a small heading and what it means. */
-const notes = (items) => `<div class="dn">${items.map(([title, text]) => `<div><h3>${title}</h3><p>${text}</p></div>`).join('')}</div>`;
 /** One half of the backup details: words, points and, when it has them, the places a copy can go. */
 const half = (id, title, text, points, marks = []) => `<article id="${id}"><h3>${title}</h3><p>${text}</p><ul class="ed-spot__pts">${points.map((p) => `<li>${p}</li>`).join('')}</ul>${marks.length ? `<ul class="ed-spot__marks">${marks.map((m) => `<li><canvas data-mark="${m.mark}" data-size="22" aria-hidden="true"></canvas><span>${esc(m.name)}</span></li>`).join('')}</ul>` : ''}</article>`;
 
@@ -214,14 +216,14 @@ const PLUGINS_CODE = {
 export default {
   // The look around live scenes, and its styles.
   look: 'scenes',
-  styles: ['scenes'],
+  styles: ['scenes', 'shared-access'],
 
   hero: {
     layout: 'center',
     title: 'Ask your database.<br>Watch the rows answer.',
     lede: 'One database client for dev, production and managed databases, beside the agents that work with them. They look things up, you decide what may change.',
-    scene: ask.html,
-    mount: ask.mount,
+    scene: bags.html,
+    mount: bags.mount,
   },
 
   sections: [
@@ -241,9 +243,9 @@ export default {
       type: 'custom',
       id: 'relations',
       title: 'Pull one row.<br>See everything it touches.',
-      lede: 'Browse tables, filter by type, and follow foreign keys from one table to the next. Press any row.',
-      html: thread.html,
-      mount: thread.mount,
+      lede: 'Browse tables, filter by type, and follow foreign keys from one table to the next. Pull any card.',
+      html: cork.html,
+      mount: cork.mount,
       bleed: true,
     },
 
@@ -287,13 +289,44 @@ export default {
 
     {
       type: 'custom',
+      id: 'agent-access-sim',
+      title: 'The access they need.<br>Nothing more.',
+      lede: 'Everybody can look. Your Home checks who may change something on every request, for people, agents and Bots alike.',
+      html: counter.html + facts([
+        ['Who can edit database rows', 'Off, project managers, everyone in the project, or chosen people: a person like Maya, a Team as it changes, or a group such as On-call.'],
+        ['What an agent may do', 'None, read, or read and write, with your yes first or without. Never more than the person it works for, in every session and on any machine.'],
+        ['Production, Staging, your laptop', 'Production can stay read-only for agents (writes return a typed refusal) and editable only by chosen Team editors. Staging can let agents write after you approve, and your laptop can let them run free: whoever runs a worktree can edit its database, and nobody else can reach it.'],
+        ['Looking and changing', 'Reading is browsing rows and structure and explaining a slow query. Changing is editing rows, running SQL that changes data and canceling a running query. With a shared Link, Guests can read a database and its receipt history. Their writes stay refused.'],
+      ]),
+      mount: counter.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'read-only-login',
+      title: 'A wheel of their own.<br>It just doesn’t&nbsp;steer.',
+      lede: 'Share a database connection with your Team, and the database makes a login for them that can only read. Your own stays in your&nbsp;hands.',
+      html: `${wheel.html}${facts([
+        ['Made by the database', 'It reads the tables you can read, also the ones you add later. Whatever somebody types, the database refuses to change a row.'],
+        ['On their own computer', 'They open it where they work, so their computer has to reach the database. What travels there is the reading login, never yours.'],
+        ['Stop sharing turns it off', 'The login ends in the database itself. If the database can’t be reached at that moment, Happier says that it still works.'],
+        ['Your own login? Only if you say so', 'You can hand over yours instead. The sheet says before what that means: they hold it, and it can do everything you can. <a href="/features/shared-access">Shared access</a>'],
+      ])}`,
+      mount: wheel.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
       id: 'changes',
       title: 'Nothing changes<br>until you’ve seen it.',
       lede: 'Every edit is staged first, old value beside new. Then all of them apply together, or none does.',
-      html: board.html + notes([
+      html: board.html + facts([
         ['Staged edits, old → new', 'Edit cells or rows, choose allowed values for enum columns, and review the exact before-and-after diff.'],
         ['One atomic transaction', 'Apply runs with conflict detection. If a row changed in the meantime, reload it or take your edit back.'],
         ['When the connection drops', 'If Apply can’t confirm the result, Review keeps your edits and offers to reload the table, so you can check before you try again.'],
+        ['Long texts and JSON, too', 'Edit them in the row view, also when the table showed only the beginning.'],
       ]),
       mount: board.mount,
       bleed: true,
@@ -311,28 +344,16 @@ export default {
 
     {
       type: 'custom',
-      id: 'agent-access-sim',
-      title: 'The access they need.<br>Nothing more.',
-      lede: 'Switch the database and who is asking, and see what each person, Team and agent can do.',
-      html: access.html + notes([
-        ['Production', 'It can stay read-only for agents (writes return a typed refusal) and editable only by chosen Team editors.'],
-        ['Staging and your laptop', 'Staging can let agents write after you approve, and your laptop can let them run free.'],
-        ['Guests', 'With a shared Link, Guests can read a database and its receipt history. Their writes stay refused.'],
-      ]),
-      mount: access.mount,
-    },
-
-    {
-      type: 'custom',
       id: 'index',
       title: 'Stop reading every row<br>to find four.',
-      lede: 'See which queries are slow, and test an index without building it.',
-      html: seek.html + notes([
+      lede: 'With an index you call out the number, and the right ones answer. Test one before you build it.',
+      html: crowd.html + facts([
         ['SQL Console', 'Schema-aware autocomplete, query history with Clear history for this target, and parameters that go in their own fields and are sent separately.'],
         ['EXPLAIN and EXPLAIN ANALYZE', 'Read-only plans that show what each step costs, before you run a query on data that counts.'],
         ['Saved queries', 'They preserve exact revisions and parameter defaults. Query owners and editors can verify a revision when they also have editor access to its database.'],
+        ['Tell me when it gets slow again', 'Press the bell on a slow statement, and you hear about it if it slows down once more. ' + bellLink('How Tell me when works')],
       ]),
-      mount: seek.mount,
+      mount: crowd.mount,
       bleed: true,
     },
 
@@ -390,7 +411,7 @@ export default {
           label: 'Watch for findings',
           icon: 'workflow',
           title: 'Start a workflow from a finding',
-          text: 'Set an Automation to run when a database finding is observed. In Runs you can see what started it and whether its steps finished.',
+          text: 'Let a Workflow start by itself when a database finding is observed. In Runs you can see what started it and whether its steps finished.',
           html: FINDING.automate,
         },
       ],
@@ -446,9 +467,14 @@ export default {
       type: 'custom',
       id: 'data-views',
       title: 'One number.<br>The same everywhere.',
-      lede: 'Saved queries your team can share.',
-      html: number.html,
-      mount: number.mount,
+      lede: 'Save a query, and share the number instead of the database.',
+      html: `${parrots.html}<article id="saved-queries">${facts([
+        ['Saved queries your team can share', 'Keep the queries you run often, with values like a start date left open.'],
+        ['Mark one Verified', 'Your boards, reports and agents read that exact version. An edit is a draft until someone checks it. <a href="/use-cases/one-trusted-number">Why three people get three numbers</a>'],
+        ['On every board', '<a href="/features/data-views">One number everyone can trust →</a>'],
+      ])}</article>`,
+      bleed: true,
+      mount: parrots.mount,
     },
 
     {
@@ -456,8 +482,8 @@ export default {
       id: 'backups',
       title: 'What you lose<br>comes back up.',
       lede: 'Every night a full copy, encrypted before it leaves. When something goes wrong, you pick the copy and Happier brings it back in six steps.',
-      html: lake.html,
-      mount: lake.mount,
+      html: toaster.html,
+      mount: toaster.mount,
       bleed: true,
     },
 
@@ -475,6 +501,21 @@ export default {
         '<strong>Automated Restore Drills.</strong> Run scheduled restore tests into a temporary Environment so you know your backups work before an outage hits.',
         '<strong>Data-safe Database Move.</strong> Seal destination credentials, stop writers, snapshot, verify, restore, run integrity checks, and cut over cleanly.',
       ])}</div>`,
+    },
+
+    {
+      type: 'custom',
+      id: 'backup-vault',
+      title: 'We keep it for you.<br>We can’t look inside.',
+      lede: 'Backup Vault holds your backups away from your server, packed so that only your recovery phrase opens them. When the server is lost, they move into a new&nbsp;one.',
+      html: `${present.html}${facts([
+        ['What comes back', 'The databases and volumes you chose for an Environment, as they were when the last backup was made.'],
+        ['What doesn’t', 'Whatever was written after that. Your code comes from its repository, and a list tells you what isn’t backed up at all. <a href="/use-cases/prototype-to-product">From an afternoon’s idea to the first paying customer</a>'],
+        ['On the new server', 'Sign in to the same Account there, enter your phrase once in its terminal, choose the backup and restore it.'],
+        ['One thing to look after', 'Backups are encrypted on your own computer before they leave. If you lose the phrase and the computer that made them, nobody can restore them. <a href="/plans#addons">Backup Vault in Plans</a>'],
+      ])}`,
+      mount: present.mount,
+      bleed: true,
     },
 
     {
@@ -649,6 +690,10 @@ export default {
         [
           'How does internal networking between servers work without exposing database ports?',
           'Apps on the same server talk over Docker’s internal network. Across separate servers, Happier supports a joined Tailscale private network, locked to the private IP or Happier’s built-in Iroh forwarding for Linux Docker hosts, keeping your database completely off the public internet.',
+        ],
+        [
+          'Can Happier read what is in my Backup Vault?',
+          'No. Your computer encrypts each backup before it uploads it, and only your recovery phrase, or the computer that made the backups, can open them. The app reminds you to save the phrase until you say you have. If you lose both, nobody can restore those backups, and neither can we.',
         ],
         [
           'Can coding agents or Bots change my production database?',

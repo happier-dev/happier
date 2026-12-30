@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { canEncodeMcpServerInstallLinkV1 } from '@happier-dev/protocol/mcp/servers/import/parseMcpServerImportV1';
+import { readMcpServerInstallLinkRefusalV1 } from '@happier-dev/protocol/mcp/servers/import/parseMcpServerImportV1';
 import type { McpServerCatalogEntryV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { BUILT_IN_REGISTRY_SOURCES_V1, registrySourceSupportsKindV1 } from '@happier-dev/protocol/registries';
 
@@ -15,8 +15,8 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useRegistrySourceDescriptor } from '@/registries/useRegistrySourceRevision';
 import { Modal } from '@/modal';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
-import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
-import { writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
+import { useClipboardWriteResult } from '@/hooks/ui/useClipboardWrite';
+import { isClipboardWriteCopied, writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
 import { ValueRefEditorModal, getValueRefEditorModalTitle } from '@/components/ui/forms/valueRefs/ValueRefEditorModal';
@@ -95,9 +95,9 @@ export const McpServerDetailPage = React.memo(function McpServerDetailPage(
   );
   const readInstallLink = useMcpServerInstallLink(detail.execution, server.id, props.catalogRevision);
   const { onDuplicate } = props;
-  const writeClipboard = useClipboardWrite(props.scope);
+  const writeClipboard = useClipboardWriteResult(props.scope);
   const copyInstallLink = useEventCallback(async () => {
-    const copied = await writeResolvedClipboardTextFromUi(readInstallLink, writeClipboard);
+    const copied = isClipboardWriteCopied(await writeResolvedClipboardTextFromUi(readInstallLink, writeClipboard));
     publishPresentationNotice({
       key: INSTALL_LINK_NOTICE_KEY,
       severity: copied ? 'info' : 'error',
@@ -106,7 +106,9 @@ export const McpServerDetailPage = React.memo(function McpServerDetailPage(
         : t('items.failedToCopyToClipboard'),
     });
   });
-  const canReadInstallLink = detail.execution.ready && canEncodeMcpServerInstallLinkV1(server);
+  const installLinkRefusal = readMcpServerInstallLinkRefusalV1(server);
+  const hasInstallLinkWorkingFolder = installLinkRefusal === 'invalid-install-working-directory';
+  const canReadInstallLink = detail.execution.ready && installLinkRefusal === null;
   // Rare operations behind the header's ⋯. The install link is read lazily when pressed.
   const menuItems = React.useMemo((): readonly PageHeaderMenuAction[] => [
     {
@@ -115,15 +117,19 @@ export const McpServerDetailPage = React.memo(function McpServerDetailPage(
       title: t('capabilities.mcp.detail.duplicate'),
       onSelect: onDuplicate,
     },
-    ...(canReadInstallLink
+    ...(canReadInstallLink || hasInstallLinkWorkingFolder
       ? [{
           id: 'copyInstallLink',
           testID: 'mcp.server.copyInstallLink',
           title: t('capabilities.mcp.detail.copyInstallLink'),
+          ...(hasInstallLinkWorkingFolder ? {
+            disabled: true,
+            subtitle: t('capabilities.mcp.detail.installLinkWorkingFolder'),
+          } : {}),
           onSelect: copyInstallLink,
         }]
       : []),
-  ], [canReadInstallLink, copyInstallLink, onDuplicate]);
+  ], [canReadInstallLink, copyInstallLink, hasInstallLinkWorkingFolder, onDuplicate]);
   const missingKeys = React.useMemo(
     () => mcpServerMissingKeyNames(server, secretAvailability),
     [secretAvailability, server],

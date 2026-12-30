@@ -157,6 +157,8 @@ export function resolveComposerEntityDrop(item: EntityDragItemV1, context: Compo
         if (delegated) return resolveComposerEntityDrop(delegated, context);
         entity = readMentionableDestination(item.href, context.scope);
         if (!entity) return refuse('referenceUnavailable');
+        // Like a Session, a Discussion isn't mentioned to itself.
+        if (entity.kind === 'discussion' && context.ref.kind === 'discussion' && context.ref.discussionId === entity.id) return refuse('referenceUnavailable');
     } else if (item.kind === 'artifact') entity = { kind: 'artifact', id: item.artifactId };
 
     let operations: ComposerOperationV1[];

@@ -3,8 +3,6 @@ import { createDeploymentReadControllerV1, isDeploymentReadDemandActiveV1, type 
 import { readDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
     DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
-import { isAccountCurrentnessEntityIdV1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
-import { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { readServerAccountScopeOwnerLifetime, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readCurrentServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { useServerCredentialAccountScopeBinding, type ServerCredentialAccountScopeBinding, type ServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -13,9 +11,10 @@ import { isArtifactWakeAwaitingClassifiedFeed, subscribeHomeAccountChange, type 
 import { homeAccountChangeAffectsArtifactKinds } from '@/sync/runtime/orchestration/changesPlanner';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { useModalFocusEligibility } from '@/modal/context/ModalContentIdContext';
+import { readDeploymentHomeWake } from './deploymentHomeWake';
 import { createDeploymentActions, type DeploymentActions } from './deploymentActions';
 import { createDeploymentReadTransport } from './deploymentReadTransport';
-import { projectDeploymentEnvironmentTabResult, useDeploymentCollection } from './useDeploymentReads';
+import { projectDeploymentEnvironmentTabResult, useDeploymentActivity, useDeploymentCollection } from './useDeploymentReads';
 
 export interface DeploymentProjectOwner {
     readonly controller: DeploymentReadControllerV1;
@@ -39,19 +38,6 @@ export interface DeploymentProjectRouteHandle {
 const projects = new WeakMap<ServerAccountScopeLifetime, Map<string | undefined, DeploymentProjectOwner>>();
 const databaseDiscoveryArtifactKinds = [DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
     DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1];
-
-/** One routing projection from Home socket wakes to deployment reads. */
-export function readDeploymentHomeWake(event: HomeAccountChangeEvent) {
-    if (event.changeKinds && !event.changeKinds.includes('account')) return null;
-    if (!event.entityIds || event.entityIds.some(id => isAccountCurrentnessEntityIdV1(id)
-        || id === PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 || id === TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1)) return 'all';
-    return event.entityIds.flatMap(entityId => {
-        const hint = readDeploymentAccountChangeV1({ kind: 'account', entityId });
-        if (!hint) return [];
-        const revision = hint.deploymentId === undefined ? undefined : event.entityRevisions?.[entityId];
-        return [revision === undefined ? hint : { ...hint, revision }];
-    });
-}
 
 /** Off-route activity arrival watches wake only on explicit deployment activity changes, never generic Account/Source/Team notices. */
 export function hasDeploymentActivityHomeWake(event: HomeAccountChangeEvent): boolean {
@@ -191,6 +177,15 @@ function useDeploymentOwner(lifetime: ServerAccountScopeLifetime | null, project
     return { controller: owner?.controller ?? null, actions: owner?.actions ?? null };
 }
 
+const DISCOVERY_DEMAND = { mounted: true, visible: true, focused: true };
+
+/** Off-state discovery retains the destination only for Accounts with accessible Environments. */
+export function useDeploymentAccountHasEnvironments(lifetime: ServerAccountScopeLifetime | null): boolean {
+    const { controller } = useDeploymentOwner(lifetime, undefined, true, DISCOVERY_DEMAND);
+    const { snapshot } = useDeploymentActivity(controller, DISCOVERY_DEMAND);
+    return (snapshot.value?.environmentCount ?? 0) > 0;
+}
+
 /** One Source shares its demand owner only within the captured Account lifetime. */
 export function useDeploymentProject(lifetime: ServerAccountScopeLifetime | null, projectSourceId: string | null,
     demand: DeploymentReadDemandV1): DeploymentProjectHandle {
@@ -271,6 +266,6 @@ export function useServicesDeploymentInventory(lifetime: ServerAccountScopeLifet
 export function useDeploymentEnvironmentPreviews(lifetime: ServerAccountScopeLifetime | null, demand: DeploymentReadDemandV1,
     query: Readonly<{ previewTemplateEnvironmentId: string; cursor?: string }>) {
     const read = useDeploymentInventory(lifetime, demand, query);
-    return { ...read, result: projectDeploymentEnvironmentTabResult(read.snapshot, read.snapshot.value?.items ?? [], read.refresh),
+    return { ...read, result: projectDeploymentEnvironmentTabResult(read.snapshot, read.snapshot.value?.items ?? [], read.refresh, read.snapshot.value?.coverage),
         retry: read.refresh };
 }

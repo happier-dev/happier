@@ -23,7 +23,7 @@ import {
   type HappierSocialPostPart,
 } from '@happier-dev/plugin-ui/components';
 import { findUnboundMedia } from '../../postDraft.js';
-import { SocialScheduleTime, useSocialScheduleTime } from './SocialScheduleTime.js';
+import { SocialScheduleTime, useSocialScheduleTime, type ReadSocialSlot } from './SocialScheduleTime.js';
 import { canRescheduleSocialPost, formatSocialDateTime } from '../model.js';
 import type {
   SocialAccountFacts,
@@ -41,6 +41,7 @@ import {
   attentionWords,
   compactNumber,
   previewNetwork,
+  rejectedWords,
   timeWords,
   whenWords,
   type SocialClock,
@@ -48,7 +49,7 @@ import {
 } from './postWords.js';
 
 type ScheduledEdit = { expectedRevision?: number; parts?: readonly SocialPartFacts[]; scheduledAt?: number };
-type ScheduledEditResult = boolean | 'approval_declined';
+type ScheduledEditResult = boolean | 'approval_declined' | 'not_changed';
 
 /** What the person can ask for from a post; the page's owner routes each through its Action or host intent. */
 export type SocialPostIntents = Readonly<{
@@ -66,7 +67,7 @@ export type SocialPostIntents = Readonly<{
   renderPublishedReplies?: (post: SocialPublishedPost, postId: string) => ReactNode;
   rescheduleAccounts?: (post: SocialQueuedPost) => readonly string[];
   saveScheduled?: (post: SocialQueuedPost, patch: ScheduledEdit) => Promise<ScheduledEditResult>;
-  nextSlot?: (post: SocialQueuedPost, localTime: string) => Promise<number | null>;
+  nextSlot?: (post: SocialQueuedPost, ...slot: Parameters<ReadSocialSlot>) => Promise<number | null>;
   reconcile?: (post: SocialQueuedPost, resolution: { status: 'failed' } | { status: 'published'; posts: readonly SocialPublishedPostRef[] }) => Promise<boolean>;
   openSettings: () => void;
   /** The post's own performance read on open (`published-metrics`); absent, the page shows the facts it was given. */
@@ -136,7 +137,7 @@ function ScheduledEditForm({ post, mode, rescheduleAccounts, onSave, nextSlot, p
   post: SocialQueuedPost; mode: 'parts' | 'time';
   rescheduleAccounts?: readonly string[];
   onSave: (patch: ScheduledEdit) => Promise<ScheduledEditResult>;
-  nextSlot?: (localTime: string) => Promise<number | null>;
+  nextSlot?: ReadSocialSlot;
   proposedLocalDay?: string;
 }) {
   const t = usePluginTranslation();
@@ -144,7 +145,8 @@ function ScheduledEditForm({ post, mode, rescheduleAccounts, onSave, nextSlot, p
   const [parts, setParts] = useState(post.parts);
   const [expectedRevision] = useState(post.revision);
   const when = useSocialScheduleTime(post.scheduledAt, proposedLocalDay);
-  const [settlement, setSettlement] = useState<'idle' | 'saving' | 'approval_declined'>('idle');
+  const [settlement, setSettlement] = useState<'idle' | 'saving' | 'not_changed'>('idle');
+  const saving = settlement === 'saving';
   const date = mode === 'time' ? when.instant : null;
   const needsMediaReview = mode === 'parts' && findUnboundMedia(parts) !== undefined;
   return <ItemGroup title={mode === 'time' ? t('plugins.social.edit.time', 'Schedule') : t('plugins.social.edit.parts', 'Edit post')}>
@@ -153,7 +155,7 @@ function ScheduledEditForm({ post, mode, rescheduleAccounts, onSave, nextSlot, p
     {mode === 'time' && rescheduleAccounts && rescheduleAccounts.length > 1
       ? <Text tone="secondary" testID="social.edit.sharedSchedule" value={t('plugins.social.edit.sharedSchedule',
         'Changes the scheduled time for {accounts}.', { accounts: rescheduleAccounts.join(', ') })} /> : null}
-    {mode === 'time' ? <SocialScheduleTime draft={when} testIDPrefix="social.edit.scheduledAt"
+    {mode === 'time' ? <SocialScheduleTime draft={when} testIDPrefix="social.edit.scheduledAt" disabled={saving}
       {...(nextSlot ? { nextSlot } : {})} /> :
       parts.map((part, index) => {
         const change = (next: SocialPartFacts) => setParts(parts => parts.map((part, at) => at === index ? next : part));
@@ -173,10 +175,10 @@ function ScheduledEditForm({ post, mode, rescheduleAccounts, onSave, nextSlot, p
         </Stack>;
       })}
     {needsMediaReview ? <Text tone="secondary" value={t('plugins.social.edit.mediaReview', 'An agent in this project can prepare the attachment for approval.')} /> : null}
-    {settlement === 'approval_declined'
+    {settlement === 'not_changed'
       ? <Text tone="warning" value={t('plugins.social.edit.notChanged', 'Not changed')} /> : null}
     <Row gap="small" justify="flex-end"><Button title={needsMediaReview ? t('plugins.social.edit.reviewWithAgent', 'Review with agent') : t('plugins.social.edit.save', 'Save changes')}
-      disabled={settlement === 'saving' || (mode === 'time' ? date === null : parts.some(part => part.media?.some(media => !media.path.trim())))}
+      disabled={saving || (mode === 'time' ? when.finding || date === null : parts.some(part => part.media?.some(media => !media.path.trim())))}
       onPress={async () => {
         setSettlement('saving');
         let result: ScheduledEditResult | undefined;
@@ -189,7 +191,7 @@ function ScheduledEditForm({ post, mode, rescheduleAccounts, onSave, nextSlot, p
             if (mode === 'time') when.edit(toHappierLocalDateTimeDraft(new Date(post.scheduledAt)));
             else setParts(post.parts);
           }
-        } finally { setSettlement(result === 'approval_declined' ? result : 'idle'); }
+        } finally { setSettlement(result === 'approval_declined' || result === 'not_changed' ? 'not_changed' : 'idle'); }
       }} /></Row>
     </Stack>
     </ContentInset>
@@ -301,6 +303,12 @@ export function QueuedPostDetail(
           post.account,
           post.parts.length,
         );
+  const attentionReason = post.attention?.kind === 'failed'
+    ? [
+        ...(post.attention.code === 'provider_rejected' ? [rejectedWords(t, post.account)] : []),
+        t('plugins.social.detail.failed.reason', 'Choose Post now to try again, or cancel the post.'),
+      ].join(' ')
+    : attention?.reason;
   const preview = published ? (
     <PublishedPostDetail post={published} clock={clock} intents={intents} mark={props.mark} narrow={props.narrow} />
   ) : (
@@ -310,7 +318,7 @@ export function QueuedPostDetail(
           title={attention === null ? when : `${attention.word} · ${when}`}
           titleNumberOfLines={2}
           subtitle={
-            attention?.reason ??
+            attentionReason ??
             (post.machineName === '' ? undefined : t(
               'plugins.social.detail.sender',
               '{machine} sends it; if it is off, the post waits for you.',
@@ -366,7 +374,7 @@ export function QueuedPostDetail(
       ) : null}
       <Stack gap="small">
         <Heading level={3}>
-          {t('plugins.social.detail.thread', 'Thread')}
+          {post.parts.length > 1 ? t('plugins.social.detail.thread', 'Thread') : t('plugins.social.column.post', 'Post')}
         </Heading>
         <ThreadPreview
           account={post.account}
@@ -377,7 +385,13 @@ export function QueuedPostDetail(
       </Stack>
     </>
   );
-  const reconnect = unconfirmed?.code === 'reconnect_required' ? intents.reconnect : undefined;
+  const connectionExpired = unconfirmed?.code === 'reconnect_required'
+    || (post.attention?.kind === 'failed' && post.attention.code === 'reconnect_required');
+  const reconnect = connectionExpired ? intents.reconnect : undefined;
+  const reconnectButton = reconnect ? <Button
+    title={t('plugins.social.settings.reconnect', 'Reconnect')}
+    onPress={() => reconnect(post)}
+  /> : null;
   return (
     <Stack gap="large" testID={`social.post.detail.${post.id}`}>
       {preview}
@@ -390,16 +404,13 @@ export function QueuedPostDetail(
       {(editor === 'parts' || editor === 'time') && intents.saveScheduled ? <ScheduledEditForm key={editor} post={post} mode={editor}
         proposedLocalDay={props.proposedLocalDay}
         {...(editor === 'time' && intents.rescheduleAccounts ? { rescheduleAccounts: intents.rescheduleAccounts(post) } : {})}
-        {...(nextSlot ? { nextSlot: localTime => nextSlot(post, localTime) } : {})}
+        {...(nextSlot ? { nextSlot: (...slot) => nextSlot(post, ...slot) } : {})}
         onSave={async patch => { const saved = await intents.saveScheduled!(post, patch); if (saved === true) setEditor(null); return saved; }} /> : null}
       {props.agentEdit}
       {!published && unconfirmed && (reconnect || unconfirmed.profileUrl || intents.reconcile) ? (
         <DetailsPaneFooter testID="social.detail.footer">
           <Row gap="small" align="center" wrap>
-          {reconnect ? <Button
-            title={t('plugins.social.settings.reconnect', 'Reconnect')}
-            onPress={() => reconnect(post)}
-          /> : null}
+          {reconnectButton}
           {unconfirmed.profileUrl ? <Button
             title={t('plugins.social.action.verify', 'Verify on profile')}
             variant="secondary"
@@ -412,6 +423,7 @@ export function QueuedPostDetail(
       ) : null}
       {!published && !unconfirmed && <DetailsPaneFooter testID="social.detail.footer">
         <Row gap="small" align="center" wrap>
+          {reconnectButton}
           {intents.saveScheduled && editable ? <Button
             title={post.attention?.kind === 'mediaMissing' ? t('plugins.social.action.relink', 'Relink file…') : t('plugins.social.action.edit', 'Edit post…')}
             variant="secondary"
@@ -516,7 +528,7 @@ export function PublishedPostDetail(
       )}
       <Stack gap="small">
         <Heading level={3}>
-          {t('plugins.social.detail.thread', 'Thread')}
+          {post.parts.length > 1 ? t('plugins.social.detail.thread', 'Thread') : t('plugins.social.column.post', 'Post')}
         </Heading>
         <ThreadPreview
           account={post.account}
@@ -669,6 +681,7 @@ function AfterPosted(
   props: Readonly<{ post: SocialPublishedPost; clock: SocialClock; intents: SocialPostIntents }>,
 ): ReactElement {
   const t = usePluginTranslation();
+  const theme = usePluginTheme();
   const { post, clock, intents } = props;
   const [text, setText] = useState('');
   const [delay, setDelay] = useState<number>(PLUG_DELAYS[0]);
@@ -701,7 +714,7 @@ function AfterPosted(
           />
           {selectedDelay !== undefined && scheduledDelay === undefined ? (
             <ContentInset>
-              <Stack gap="small">
+              <Stack gap="small" style={{ paddingBottom: theme.spacing.medium }}>
                 <Select
                   label={t('plugins.social.plug.delay', 'When')}
                   presentation="segmented"

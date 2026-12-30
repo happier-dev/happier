@@ -102,6 +102,12 @@ describe('ManagedIdentityProviderDetailScreen diagnostics', () => {
         expect(harness.requestsFor('/v1/identity/providers/update')).toHaveLength(0);
     });
 
+    it('identifies an OIDC provider’s Team connection as OpenID Connect', async () => {
+        const screen = await renderProvider();
+        const consumer = screen.findByTestId('identity-provider-team-consumer:connection-1')!;
+        expect(findTestInstanceByTypeContainingText(consumer, 'Text', 'identityAdministration.providerOidc')).toBeDefined();
+    });
+
     it('presents an enabled installation-backed GitHub identity consumer as active without an OIDC test', () => {
         expect(managedIdentityProviderSignInStatus(managedIdentityProviderFixture({
             kind: 'github_app_identity',
@@ -123,7 +129,7 @@ describe('ManagedIdentityProviderDetailScreen diagnostics', () => {
         expect(screen.findAllByProps({ title: 'identityAdministration.clientSecret' })).toHaveLength(0);
         expect(screen.findByTestId('identity-provider-test')).toBeNull();
         expect(findTestInstanceByTypeContainingText(screen.findByTestId('identity-provider-team-consumer:connection-1')!, 'Text', 'Acme')).toBeDefined();
-        expect(findTestInstanceByTypeContainingText(screen.findByTestId('identity-provider-team-consumer:connection-1')!, 'Text', 'identityAdministration.githubFacetSignIn')).toBeDefined();
+        expect(findTestInstanceByTypeContainingText(screen.findByTestId('identity-provider-team-consumer:connection-1')!, 'Text', 'identityAdministration.providerGitHub')).toBeDefined();
 
         await screen.pressByTestIdAsync('identity-provider-enable');
         expect(harness.requestsFor('/v1/identity/providers/enable')[0]?.input).toEqual({

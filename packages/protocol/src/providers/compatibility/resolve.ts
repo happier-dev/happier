@@ -242,7 +242,15 @@ function resolveProviderBindingCompatibilityV1(
   const candidates: Array<ProviderBindingCompatibilityV1 & { rank: number }> = [];
   const incompatibilityReasons: ProviderCompatibilityReasonCodeV1[] = [];
 
-  params.agent.acceptsProtocols.forEach((protocol, rank) => {
+  const { acceptsProtocols, credentialSupport } = params.agent;
+  const noAuthProtocols = params.credential?.required || runtimeCredentialConfigured
+    ? undefined
+    : credentialSupport.noAuthProtocols;
+  const protocolPreference = noAuthProtocols
+    ? [...noAuthProtocols, ...acceptsProtocols.filter((protocol) => !noAuthProtocols.includes(protocol))]
+    : acceptsProtocols;
+
+  protocolPreference.forEach((protocol, rank) => {
     const endpoint = params.endpoints.find((candidate) => candidate.protocol === protocol);
     if (!endpoint) return;
     if (params.model && endpoint.modelIdPattern !== undefined && !new RegExp(endpoint.modelIdPattern, 'u').test(params.model.id)) return;

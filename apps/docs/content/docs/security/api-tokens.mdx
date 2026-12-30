@@ -162,8 +162,21 @@ computer or in one of your Sessions, and its findings are saved with the Review 
 created. If its access includes the Review comment Actions, it can also read and change
 the comments of one Review at a time on your own computer. It can't apply findings or
 settle them as a group: do that in the app, or with the CLI while signed in.
-With an encrypted account, a token can't start a Review on a computer yet. A limited token
-can't start a Review yet: start it in Happier, or use a full-access token.
+On an encrypted Account, a full-access token needs encryption access to start a Review.
+A limited token can start a Review when it allows `review.start` and has no target limits.
+On a plain or encrypted Account, target your own computer to start a detached Review
+with one or several Agents. The computer runs the Review's Workflow under the
+admitted start. If the token also allows `review.get`, it can read the Review after the
+caller reconnects.
+On a plain Account, `review.get` reads every Review you can open, not only the ones the token started.
+A plain Review returns published findings in `reviewFindings`.
+For an encrypted Review, send the read to the computer that started it and set
+`includeContentArtifact: true` to request `reviewContent` and `reviewFindings`.
+An empty `reviewFindings` array means the Review has no findings to show. If the
+field is absent, the read did not return findings. Review comment Actions require
+their own permissions. A Review that requests changes from an Agent
+with `then: 'fix'` requires `review.apply`. Adding a person requires `review.reviewers.set`.
+The computer checks these permissions before it creates the Review.
 
 A limited token can start or continue a Run in one of your Sessions, or in the
 background on your own computer, if its Actions and computers allow it and the Run's
@@ -181,7 +194,10 @@ A limited token whose Actions allow it can start the Workflows you saved, also w
 step starts an Agent. The steps are yours, so they aren't held to the token's model and
 permission limits. To allow only some Workflows, name them in the token. That limits
 `workflow.trigger.run_now`; leave out `workflow.run.start`, which can start any of them. The
-token can fill in the fields you declared. If it sends steps or role changes of its own
+token can fill in the fields you declared. A token with `workflow.run.get` or
+`workflow.run.list` can read your Workflow Runs with the corresponding Action. Choosing
+specific Workflows for `workflow.trigger.run_now` does not narrow those reads.
+If the token sends steps or role changes of its own
 and a step starts an Agent, the start returns `run_access_denied` with reason
 `run_agent_start_not_granted`, and no Run is created. Use a full-access token for that.
 
@@ -218,11 +234,15 @@ approvals work as before.
 - The token can't start a Session under a managing Session or in a discussion.
 - The token can start Workflows you saved. It can't run a Workflow whose steps it sends
   itself.
+- The SDK and CLI send `workflow.run.get` and `workflow.run.list` sealed to one of
+  your computers named in the token's signed rules. If you have not selected a
+  computer and the token names only one, Happier uses that one. Otherwise, choose
+  a computer. It must be online to answer.
 - The token can make a child token with `client.apiTokens.createChild`. The token signs
   what the child may do, so you aren't asked again. Pass on the whole returned token: it
   holds the child's own secret and opens the Sessions its grant names and those it starts.
   If you change the first token, its children end; make new ones.
-- Reviews aren't included yet.
+- A detached Review uses the signed computer that started it.
 
 Approvals are opt-in per token. Enabling them lets it decide tool-use prompts
 and requests in its granted targets, including requests it started itself. A
@@ -300,8 +320,13 @@ creation runs directly by default when the Home confirms that this sign-in
 is bound to your own current Full Machine. Other eligible terminal sign-ins
 follow their Action approval setting and ask by default. If asked, approve
 in the Happier app's Inbox while the original command is open. The command
-shows the new token once. To revoke one, run
-`hdev auth api-tokens revoke <token-id>`.
+shows the new token once.
+
+To revoke one token, run `hdev auth api-tokens revoke <token-id>`. If your
+Action settings require approval, the command returns an approval request
+and exits. The token still works until you approve the request in the
+Happier app's Inbox. With `--json`, read the request ID from
+`data.artifactId`. If approval is waived, revocation takes effect immediately.
 
 Pass a token for one command with the global, prefix-only `--api-token` flag:
 
@@ -517,7 +542,9 @@ available in the current Developer Preview source.
 - If you did not save the secret, revoke that token and create another one; it
   cannot be revealed again.
 - If encrypted creation reports that Account material is unavailable or stale,
-  restore the selected Home's current E2EE material on this device, then retry.
+  select **Restore with Recovery Key** in the token wizard to restore the
+  selected Home's current E2EE material on this device. The wizard keeps your
+  draft so you can retry.
   Happier does not silently create an ordinary token instead.
 - If encryption-capable creation loses its final acknowledgement or returns an
   inconsistent token identifier, Happier reveals no credential and does not

@@ -27,7 +27,7 @@ import {
 } from '../../corpus/testkit/observations.test-support.js';
 import { renderSurface as renderShellSurface } from '../surface.js';
 import { triageListRowTestId } from '../list/rows.js';
-import { acquireTriageListWindow, refreshTriageListWindow, readTriageListWindowReadOwner } from '../window/mountedWindow.js';
+import { acquireTriageListWindow, refreshTriageListWindow, readTriageListWindowReadOwner, setTriageListWindowLens } from '../window/mountedWindow.js';
 import { reobserveTriagePostMutationRow } from '../detail/postMutationReobservation.js';
 import { triageEntryRowKey, TRIAGE_LIST_DEFAULT_LENS_V1, MAX_TRIAGE_LIST_WINDOW_ROWS_V1 } from '../../projection/listWindow.js';
 import { TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1 } from '../../actions/reobserveEntryProtocol.js';
@@ -559,11 +559,11 @@ describe('the selected entry once the window stops holding it', () => {
         mounted.push(shell);
         // Populate the real retained owner before mounting the list whose publication cost is measured.
         const preload = acquireTriageListWindow(shell.context.hostApi, ephemeralSharedScope);
+        const initial = TRIAGE_SURFACE_INITIAL_STATE_V1;
+        setTriageListWindowLens(readTriageWindowLensV1(reduceTriageSurfaceV1(initial,
+            { kind: 'settledRouteApplied', state: initial }, 'mine')), shell.context.hostApi, ephemeralSharedScope);
         const store = readTriageListWindowReadOwner(shell.context.hostApi, ephemeralSharedScope)!;
         try {
-            const initial = TRIAGE_SURFACE_INITIAL_STATE_V1;
-            store.setLens(readTriageWindowLensV1(reduceTriageSurfaceV1(initial,
-                { kind: 'settledRouteApplied', state: initial }, 'mine')));
             await refreshTriageListWindow('view', shell.context.hostApi, ephemeralSharedScope);
             while ((store.getSnapshot().window?.rows.length ?? 0) < count) {
                 expect(store.getSnapshot().loadMore).toEqual({ kind: 'available' });

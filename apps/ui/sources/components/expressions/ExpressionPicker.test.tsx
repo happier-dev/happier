@@ -431,16 +431,18 @@ describe('ExpressionPicker', () => {
 });
 
 describe('expression search', () => {
-  it('projects installed pack images once in Emoji and skips installed search work in GIFs', async () => {
+  it('projects installed pack images once in Emoji and only reads the visible pack kind', async () => {
     const measured = measuredPacks('emoji');
+    const hidden = measuredPacks('sticker');
     const { source } = gifSource();
     const screen = await renderScreen(<ExpressionPickerView
       recentsScope={null} mode="compose" onPick={noop} onClose={noop}
-      installedPacks={measured.packs} gifSource={source} askBeforeLoadingExternalGifs={false}
+      installedPacks={[...measured.packs, ...hidden.packs]} gifSource={source} askBeforeLoadingExternalGifs={false}
       onAlwaysLoadGifs={noop} onManagePacks={noop}
     />);
     expect(screen.findByTestId('expression-picker-emoji-pack:measured-0')).not.toBeNull();
     expect.soft(measured.counts().bodyReads).toBe(250);
+    hidden.reset();
     await screen.pressByTestIdAsync('expression-picker-tab:gifs');
     measured.reset();
     screen.changeTextByTestId('expression-picker-search', 'ship');
@@ -454,6 +456,16 @@ describe('expression search', () => {
     expect(screen.findByTestId('expression-picker-emoji-pack:measured-0')).toBeNull();
     expect(measured.counts()).toEqual({ labelReads: 250, bodyReads: 25 });
     expect(screen.findByTestId('expression-emoji-measured-0/member-0-1')).not.toBeNull();
+    expect.soft(hidden.counts()).toEqual({ labelReads: 0, bodyReads: 0 });
+
+    await screen.pressByTestIdAsync('expression-picker-tab:stickers');
+    measured.reset();
+    hidden.reset();
+    screen.changeTextByTestId('expression-picker-search', 'ship');
+    await flushHookEffects();
+    expect(measured.counts()).toEqual({ labelReads: 0, bodyReads: 0 });
+    expect(hidden.counts()).toEqual({ labelReads: 250, bodyReads: 25 });
+    expect(screen.findByTestId('expression-sticker-member-0-1')).not.toBeNull();
   });
 
   it('projects image bodies only for returned matches, preserving prefix priority and pack order', () => {

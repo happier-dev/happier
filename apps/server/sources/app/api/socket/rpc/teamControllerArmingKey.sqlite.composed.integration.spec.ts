@@ -19,6 +19,7 @@ import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingD
 import { attestTeamControllerArmingKeyV1, signRestrictedArmingDelegationV1, TeamControllerArmingKeyCapabilityRequestV1Schema } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { ManagedRestrictedEnrollmentContextV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
 import { signMachineInstallationBindingV1, signMachineInstallationBindingV2, verifyMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -33,6 +34,8 @@ import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
 import { getMachineInstallationSocketRoom } from '@/app/api/socketRooms';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { storeOpaquePresetLaunch } from '@/app/machines/managed/managedMachineProjection';
+import { readMachinePresetRecipientCensus } from '@/app/machines/managed/machinePresetService';
 import { db } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { prismaRuntime } from '@/storage/prisma';
@@ -100,6 +103,23 @@ describe('Arming key request to the person\'s own controller', () => {
         const scope = { v: 1 as const, homeId, accountId: actor.accountId, automationId: randomUUID(), templateVersion: 1,
             armingGrantId: randomUUID(), presetId: randomUUID(), resources,
             capability: 'restrictedEnrollmentAndFirstRun' as const, delegate: { kind: 'teamController' as const, ...installation } };
+        const presetOwner = { kind: 'account' as const, accountId: actor.accountId };
+        const presetRecipients = await readMachinePresetRecipientCensus({
+            accountId: actor.accountId, input: { homeId, owner: presetOwner },
+        });
+        if (presetRecipients?.kind !== 'ready') throw new Error('Expected the Workflow preset recipient');
+        const sealedPreset = await sealManagedMachinePresetContentV1({
+            presetId: scope.presetId, homeId, mode: 'e2ee', actor: null, randomBytes,
+            recipientCensus: presetRecipients.recipients,
+            content: { v: 1, name: 'Workflow controller preset', launch: {
+                provider: { pluginId: 'happier.machine.hosted', localId: 'sandbox' },
+                schemaVersion: 1, name: 'Workflow controller preset', choices: {},
+            } },
+        });
+        await db.managedMachinePreset.create({ data: {
+            id: scope.presetId, homeId, custodianAccountId: actor.accountId, name: '',
+            launch: storeOpaquePresetLaunch({ ...sealedPreset, recipients: [...sealedPreset.recipients], contentEncryptionMode: 'e2ee' }),
+        } });
         const issued = await attestTeamControllerArmingKeyV1({ scope, installationSecretKey: signer.secretKey });
         const method = `${machine.id}:${RPC_METHODS.CAPABILITIES_INVOKE}`;
         const receiver = vi.fn(async () => ({ ok: true, result: issued }));
@@ -111,7 +131,7 @@ describe('Arming key request to the person\'s own controller', () => {
         const socket = createAuthenticatedFakeSocket({ id: 'arming-device', data: {
             userId: actor.accountId, clientType: 'user-scoped', authTokenKind: 'account',
         } }) as unknown as Socket;
-        const call = (params = scope) => forwardManagedInstallationResponse({ io, socket, actorAccountId: actor.accountId,
+        const call = (params = scope, transport = io) => forwardManagedInstallationResponse({ io: transport, socket, actorAccountId: actor.accountId,
             method, params: { id: 'tool.systemTasks', method: 'attestAutomationArmingKey', params },
             inboundAuthorization: undefined, timeoutMs: 1_000 });
 
@@ -262,6 +282,24 @@ describe('Arming key request to the person\'s own controller', () => {
             accountId: actor.accountId, automationId: scope.automationId, enabled: true, scopeSessionId: null,
             templateCiphertext: recipe.serialized, templateVersion: scope.templateVersion, grant,
         }));
+        const installationRoom = getMachineInstallationSocketRoom(actor.accountId, machine.id, installation.installationId);
+        const replacedInstallationId = randomUUID();
+        const replacementTransport = createSocketRoomDiscoveryHarness(async room => {
+            if (room === installationRoom) {
+                await db.machine.update({ where: { id: machine.id }, data: { installationId: replacedInstallationId } });
+            }
+            return room === installationRoom || room === target.id ? [target] : [];
+        });
+        try {
+            // Discovery runs after admission. The admitted socket can finish its attestation,
+            // but saving must still reject the now-displaced installation.
+            await expect(call(scope, replacementTransport)).resolves.toMatchObject({
+                ok: true, result: { ok: true, result: { installation: binding, ...issued } },
+            });
+            await expect(persist()).rejects.toThrow('automation_controller_online_required');
+        } finally {
+            await db.machine.update({ where: { id: machine.id }, data: { installationId: installation.installationId } });
+        }
         await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
             const response = await app.inject({ method: 'POST', url: '/v3/automations',
                 headers: { 'x-test-user-id': actor.accountId }, payload: { automationId: scope.automationId, name: 'Team Workflow',
@@ -411,7 +449,7 @@ describe('Arming key request to the person\'s own controller', () => {
         await db.machine.update({ where: { id: machine.id }, data: { accessClass: 'restricted' } });
         await expect(call()).resolves.toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
         await expect(persist()).rejects.toThrow('automation_controller_online_required');
-        expect(receiver).toHaveBeenCalledOnce();
+        expect(receiver).toHaveBeenCalledTimes(2);
         installationXWingSeed.fill(0);
         signer.secretKey.fill(0);
     });

@@ -8,6 +8,7 @@ import { createDesignPackageAssetV1 } from '../../artifacts/designPackageV1.js';
 import { createFillTemplate, FILL_TEMPLATE_HERO } from '../../testkit/fillTemplate.js';
 import { blockSandboxedFormSubmission } from '../../testkit/sandboxedFormSubmission.js';
 import { DesignCanvasEditor } from './DesignCanvasEditor.js';
+import { createDesignFillDraft } from './DesignFill.js';
 
 
 it('offers only usable default images and lets Fill create from a saved raster default', async () => {
@@ -28,9 +29,10 @@ it('offers only usable default images and lets Fill create from a saved raster d
     let latest = original;
     function Editor() {
         const [work, setWork] = useState(original);
+        const [draft] = useState(createDesignFillDraft);
         return <DesignCanvasEditor title="Launch kit" work={work} chrome="studio"
             initialSelection={{ frameId: 'og', layerId }} rasterMedia={{ assets }}
-            fill={{ media: { assets, fontFaces: [] }, onCreate: async () => {} }}
+            fill={{ draft, media: { assets, fontFaces: [] }, onCreate: async () => {} }}
             onEdit={(frameId, operations) => {
                 latest = editDesignWorkLayers(latest, frameId, operations, latest.frames[frameId]!.frameRevision + 1).work;
                 setWork(latest);
@@ -40,11 +42,13 @@ it('offers only usable default images and lets Fill create from a saved raster d
         (el.getAttribute('aria-label') ?? el.textContent)?.trim() === label)!;
     try {
         await act(async () => root.render(<Editor />));
-        await act(async () => button('Hero image Image').click());
         const picker = host.querySelector<HTMLSelectElement>('select[name="asset"]')!;
         expect(picker.value).toBe(svg.assetId);
         expect([...picker.options].map(option => option.value)).toEqual(['', svg.assetId, FILL_TEMPLATE_HERO.assetId]);
+        // The layer's own settings stand open; Save comes with the first change.
+        expect(button('Save parameter')).toBeUndefined();
         picker.value = FILL_TEMPLATE_HERO.assetId;
+        await act(async () => picker.dispatchEvent(new Event('change', { bubbles: true })));
         await act(async () => button('Save parameter').click());
         expect(latest.parameters).toContainEqual(expect.objectContaining({ key: 'hero', defaultAssetId: FILL_TEMPLATE_HERO.assetId }));
         await act(async () => button('Fill').click());
@@ -98,8 +102,7 @@ it.each(['studio', 'touch'] as const)('declares and renames a selected layer par
         expect(latest.parameters).toEqual(expect.arrayContaining([
             expect.objectContaining({ key: 'brandName', label: 'Brand name' }),
         ]));
-        expect(host.querySelector('input[aria-label="Parameter key"]')).toBeNull();
-        await press('Brand name Text');
+        expect(host.querySelector<HTMLInputElement>('input[aria-label="Parameter key"]')?.value).toBe('brandName');
         await type('Parameter key', 'companyName');
         await press('Save parameter');
         const node = latest.frames.og!.layerTree.nodes[layerId]!;
@@ -133,8 +136,9 @@ it.each(['studio', 'touch'] as const)('preserves multiline defaults through labe
     let latest = original;
     function Editor() {
         const [work, setWork] = useState(latest);
+        const [draft] = useState(createDesignFillDraft);
         return <DesignCanvasEditor title="Launch kit" work={work} chrome={chrome}
-            initialSelection={{ frameId: 'og', layerId }} fill={{ onCreate: async () => {} }}
+            initialSelection={{ frameId: 'og', layerId }} fill={{ draft, onCreate: async () => {} }}
             readCode={async () => { throw new Error('Unexpected code preview'); }}
             onEdit={(frameId, operations) => {
                 latest = editDesignWorkLayers(latest, frameId, operations, latest.frames[frameId]!.frameRevision + 1).work;
@@ -157,7 +161,6 @@ it.each(['studio', 'touch'] as const)('preserves multiline defaults through labe
     try {
         await act(async () => root.render(<Editor />));
         if (chrome === 'touch') await press('Style');
-        await press('Brand name Text');
         await type('Label in Fill', 'Brand title');
         await press('Save parameter');
         latest = DesignWorkV1Schema.parse(JSON.parse(JSON.stringify(latest)));
@@ -166,8 +169,6 @@ it.each(['studio', 'touch'] as const)('preserves multiline defaults through labe
         expect(host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Brand title"]')?.value).toBe(defaultText);
         await act(async () => root.render(<Editor key="renaming" />));
         if (chrome === 'touch') await press('Style');
-        expect(host.querySelector('input[aria-label="Parameter key"]')).toBeNull();
-        await press('Brand title Text');
         await type('Parameter key', 'companyName');
         await press('Save parameter');
         const node = latest.frames.og!.layerTree.nodes[layerId]!;

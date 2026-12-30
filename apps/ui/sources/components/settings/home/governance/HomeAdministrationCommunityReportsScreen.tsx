@@ -2,7 +2,6 @@ import { CommunityListingVerificationControls } from './CommunityListingVerifica
 import * as React from 'react';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import {
   DetailsPaneHost,
   type DetailsPaneContent,
@@ -11,14 +10,17 @@ import { confirmForCapturedAccount } from '@/components/settings/apiTokens/confi
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
+import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { VirtualizedItemList } from '@/components/ui/lists/VirtualizedItemList';
 import { CollectionRows } from '@/components/ui/lists/collection/CollectionList';
 import { segmentVirtualizedRows } from '@/components/ui/lists/virtualizedRowSegments';
+import { SelectionListFilterChips } from '@/components/ui/selectionList/SelectionListFilterChips';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useHomeAdministrationRead } from '@/hooks/home/useHomeAdministrationRead';
@@ -36,7 +38,7 @@ import { HomeAdministrationSection } from './HomeAdministrationSection';
 import { useHomeConsoleFeatures } from './HomeConsoleNavigation';
 import { isHomeConsoleDestinationAvailable } from './homeConsoleDestinations';
 import type { HomeAdministrationContext } from './homeAdministrationContext';
-import { homeAdministrationActivityPath } from './homeAdministrationRoutes';
+import { CommunityReportListing, useCommunityReportListing } from './CommunityReportListing';
 import { homeGovernanceFailureNotice } from './homeGovernanceLabels';
 import {
   communityReportKindLabel,
@@ -110,26 +112,32 @@ function CommunityReportPane(
     report: CommunityIndexReportV1;
     context: HomeAdministrationContext;
     onChanged: () => void;
+    readAt: number | null;
   }>,
 ) {
   const { report, context, onChanged } = props;
-  const router = useRouter();
+  const [listingOpen, setListingOpen] = React.useState(false);
+  const lifetime = context.credentialLifetime;
   const [pending, setPending] = React.useState<DecisionOperation | null>(null);
   const inFlightRef = React.useRef(false);
-  const canDecide =
-    context.mutationsAvailable &&
-    context.projection.capabilities.manageAccounts;
+  const canRequestDecision = context.mutationsAvailable && context.projection.capabilities.manageAccounts;
+  const { result: reportedListing, retry: retryReportedListing, refreshIfVersionChanged } = useCommunityReportListing(
+    listingOpen || canRequestDecision ? lifetime : null, report.id, props.readAt,
+  );
+  // The exact report read admits the actor against this publisher through Home's moderation policy.
+  const canDecide = canRequestDecision && reportedListing?.kind === 'succeeded';
+  const decisionFailure = canRequestDecision && reportedListing?.kind === 'failed' ? reportedListing.failure : null;
   const listingOperation = report.listingOperation;
 
   /** Asks for the audited reason first; a cancelled or blank reason sends nothing. */
   const decide = React.useCallback(
     async (operation: DecisionOperation) => {
       if (inFlightRef.current) return;
+      const listing = report.title || report.slug;
       let reason: string | null | undefined;
       if (operation === 'restrict') {
-        reason = await requestCommunityRestrictionReason(report.slug);
+        reason = await requestCommunityRestrictionReason(listing);
       } else {
-        const listing = report.slug;
         const prompt =
           operation === 'restore'
             ? {
@@ -195,7 +203,7 @@ function CommunityReportPane(
         setPending(null);
       }
     },
-    [context, onChanged, report.id, report.slug],
+    [context, onChanged, report.id, report.slug, report.title],
   );
 
   const triage = React.useCallback(() => {
@@ -206,21 +214,38 @@ function CommunityReportPane(
 
   const busy = pending !== null;
   return (
-    <>
-      <ItemGroup testID="home-community-report-pane">
+    <ItemList>
+      <ItemGroup testID="home-community-report-pane" title={communityReportKindLabel(report.kind)} description={report.details}>
         <Item
-          title={communityReportKindLabel(report.kind)}
-          subtitle={report.details}
+          testID="home-community-report-triage"
+          icon={<Icon name="sparkle" />}
+          title={t('homeGovernance.communityReports.triage')}
+          subtitle={t('homeGovernance.communityReports.triageDescription')}
           subtitleLines={0}
-          showChevron={false}
-          mode="info"
+          onPress={() => {
+            void triage();
+          }}
         />
+        {lifetime ? (
+          <Item
+            testID="home-community-report-listing"
+            icon={<Icon name="storefront" />}
+            title={t('capabilities.store.listingLabel')}
+            subtitle={report.slug}
+            selected={listingOpen}
+            onPress={() => setListingOpen(open => !open)}
+          />
+        ) : null}
       </ItemGroup>
+      {lifetime && listingOpen ? <CommunityReportListing lifetime={lifetime} reportId={report.id}
+        result={reportedListing} retry={retryReportedListing} refreshIfVersionChanged={refreshIfVersionChanged} /> : null}
       <ItemGroup
         title={t('homeGovernance.communityReports.decision')}
         surface="none"
       >
-        {canDecide ? (
+        {canRequestDecision && !reportedListing ? (
+          <ItemLoadStateRows accessibilityLabel={t('homeGovernance.loading')} state={{ kind: 'loading' }} rows={1} />
+        ) : canDecide ? (
           <SectionButtonRow
             footnote={
               listingOperation === 'restore'
@@ -250,7 +275,7 @@ function CommunityReportPane(
               <RoundButton
                 testID="home-community-report-restrict"
                 size="small"
-                display="quietDestructive"
+                display="default"
                 title={t('homeGovernance.communityReports.restrict')}
                 disabled={busy}
                 loading={pending === 'restrict'}
@@ -263,15 +288,6 @@ function CommunityReportPane(
                 }
               />
             ) : null}
-            <RoundButton
-              testID="home-community-report-purge"
-              size="small"
-              display="quietDestructive"
-              title={t('homeGovernance.communityReports.purge')}
-              disabled={busy}
-              loading={pending === 'purge'}
-              onPress={busy ? undefined : () => { void decide('purge'); }}
-            />
             <RoundButton
               testID="home-community-report-dismiss"
               size="small"
@@ -287,6 +303,19 @@ function CommunityReportPane(
                     }
               }
             />
+            <ItemRowActions
+              title={report.title || report.slug}
+              overflowOnly
+              overflowTriggerTestID="home-community-report-more"
+              actions={[{
+                id: 'home-community-report-purge',
+                title: t('homeGovernance.communityReports.purge'),
+                icon: 'trash',
+                destructive: true,
+                disabled: busy,
+                onPress: () => { void decide('purge'); },
+              }]}
+            />
           </SectionButtonRow>
         ) : (
           <SurfaceStateCard
@@ -294,30 +323,12 @@ function CommunityReportPane(
             kind="denied"
             size="line"
             title={t('homeGovernance.communityReports.decisionUnavailable')}
+            reason={decisionFailure && !listingOpen ? homeGovernanceFailureNotice(decisionFailure, { effect: 'read' }).body : undefined}
+            action={decisionFailure?.retryable && !listingOpen ? { label: t('common.retry'), onPress: retryReportedListing } : undefined}
           />
         )}
       </ItemGroup>
-      <ItemGroup>
-        <Item
-          testID="home-community-report-triage"
-          icon={<Icon name="sparkle" />}
-          title={t('homeGovernance.communityReports.triage')}
-          subtitle={t('homeGovernance.communityReports.triageDescription')}
-          onPress={() => {
-            void triage();
-          }}
-        />
-        <Item
-          testID="home-community-report-history"
-          icon={<Icon name="clock" />}
-          title={t('homeGovernance.communityReports.history')}
-          subtitle={t('homeGovernance.communityReports.historyDescription')}
-          onPress={() =>
-            router.push(homeAdministrationActivityPath(context.scope.serverId))
-          }
-        />
-      </ItemGroup>
-    </>
+    </ItemList>
   );
 }
 
@@ -348,6 +359,14 @@ function CommunityReportsQueue(
       : (reports?.find((report) => report.id === openId) ?? null);
   const addressedReportMissing = openId !== null && openId === props.reportId
     && reports !== null && !snapshot.failure && openReport === null;
+  // The one decision a restricted listing still offers is Restore; the queue holds open work only.
+  const restricted = React.useMemo(
+    () => reports?.filter((report) => report.listingOperation === 'restore') ?? [],
+    [reports],
+  );
+  const [restrictedChosen, setRestrictedChosen] = React.useState(false);
+  // The last one restored takes the filter with it, so the queue never stays empty behind a chip.
+  const restrictedOnly = restrictedChosen && restricted.length > 0;
 
   const rows = React.useMemo<readonly ReportsRow[]>(() => {
     // Ages are read when the queue is read; the next read moves them on.
@@ -409,18 +428,19 @@ function CommunityReportsQueue(
         },
       ];
     }
+    const shown = restrictedOnly ? restricted : reports;
     const groups = [
       {
         id: 'notices',
         title: t('homeGovernance.communityReports.noticesTitle'),
         description: t('homeGovernance.communityReports.noticesDescription'),
-        items: reports.filter((report) => isNotice(report.kind)),
+        items: shown.filter((report) => isNotice(report.kind)),
       },
       {
         id: 'reports',
         title: t('homeGovernance.communityReports.reportsTitle'),
         description: t('homeGovernance.communityReports.reportsDescription'),
-        items: reports.filter((report) => !isNotice(report.kind)),
+        items: shown.filter((report) => !isNotice(report.kind)),
       },
     ];
     const result: ReportsRow[] = [];
@@ -458,7 +478,7 @@ function CommunityReportsQueue(
       }
     }
     return result;
-  }, [reports, snapshot.failure, refresh, openId]);
+  }, [reports, restricted, restrictedOnly, snapshot.failure, refresh, openId]);
 
   const renderRow = React.useCallback(
     ({ item }: Readonly<{ item: ReportsRow }>) => item.render(),
@@ -483,6 +503,7 @@ function CommunityReportsQueue(
                 report={openReport}
                 context={context}
                 onChanged={refresh}
+                readAt={snapshot.readAt}
               />
             ),
           }
@@ -501,7 +522,7 @@ function CommunityReportsQueue(
               ),
             }
           : null,
-    [addressedReportMissing, context, openReport, refresh],
+    [addressedReportMissing, context, openReport, refresh, snapshot.readAt],
   );
 
   return (
@@ -527,9 +548,35 @@ function CommunityReportsQueue(
                   action={snapshot.failure.retryable ? { testID: 'home-community-reports-retry', label: t('homeGovernance.retry'), onPress: refresh } : undefined}
                 />
               ) : null}
-              <CommunityListingVerificationControls context={context} onRestored={refresh} />
+              {reports !== null && restricted.length > 0 ? (
+                <ItemGroup surface="none">
+                  <BareSectionContent>
+                    <SelectionListFilterChips
+                      placement="inline"
+                      filters={[
+                        {
+                          id: 'open',
+                          testID: 'home-community-reports-filter:open',
+                          label: t('homeGovernance.communityReports.filterOpen'),
+                          count: String(reports.length),
+                          selected: !restrictedOnly,
+                          onToggle: () => setRestrictedChosen(false),
+                        },
+                        {
+                          id: 'restricted',
+                          testID: 'home-community-reports-filter:restricted',
+                          label: t('capabilities.store.community.mine.status.restricted'),
+                          selected: restrictedOnly,
+                          onToggle: () => setRestrictedChosen(!restrictedOnly),
+                        },
+                      ]}
+                    />
+                  </BareSectionContent>
+                </ItemGroup>
+              ) : null}
             </>
           )}
+          ListFooterComponent={<CommunityListingVerificationControls context={context} onRestored={refresh} />}
           initialNumToRender={6}
           maxToRenderPerBatch={4}
           windowSize={7}

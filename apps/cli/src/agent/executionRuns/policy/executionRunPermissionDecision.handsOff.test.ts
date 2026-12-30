@@ -82,7 +82,7 @@ describe('execution-run hands-off permission ceiling', () => {
     const context = { causalPermissionAuthority: publicInput.causalPermissionAuthority,
       callerPermissionMode: publicInput.effectiveCallerPermissionMode };
     expect(handler.getImmediateDecision('public-read', 'Read', { file_path: '/repo/a' }, context)).toEqual({ decision: 'approved' });
-    expect(handler.getImmediateDecision('public-write', 'Write', { path: '/repo/a' }, context)).toEqual({ decision: 'denied' });
+    expect(handler.getImmediateDecision('public-write', 'Write', { path: '/repo/a' }, context)).toEqual({ decision: 'denied', storedRefusalReason: 'read_only_write_refused' });
     expect(handler.getImmediateDecision('idle-read', 'Read', { file_path: '/repo/a' }, { causalPermissionAuthority: null }))
       .toMatchObject({ decision: 'denied', reasonCode: 'causal_permission_authority_invalid' });
     expect(resolveExecutionRunInputAuthority({ permissionMode: 'yolo', effectiveCallerPermissionMode: 'read-only' }))
@@ -104,7 +104,7 @@ describe('execution-run hands-off permission ceiling', () => {
     const handler = createExecutionRunPermissionHandler({ permissionMode: 'yolo', backendId: 'claude' });
     const causalPermissionAuthority = { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'yolo' as const };
     const context = { causalPermissionAuthority, callerPermissionMode: 'read-only' };
-    expect(handler.getImmediateDecision('write', 'Write', { path: '/repo/a' }, context)).toEqual({ decision: 'denied' });
+    expect(handler.getImmediateDecision('write', 'Write', { path: '/repo/a' }, context)).toEqual({ decision: 'denied', storedRefusalReason: 'read_only_write_refused' });
     expect(handler.getImmediateDecision('read', 'Read', { file_path: '/repo/a' }, context)).toEqual({ decision: 'approved' });
     expect(causalPermissionAuthority.admittedPermissionCeiling).toBe('yolo');
   });
@@ -113,7 +113,7 @@ describe('execution-run hands-off permission ceiling', () => {
     const handler = createExecutionRunPermissionHandler({ permissionMode, backendId: 'claude',
       allowedTools: ['Write', 'mcp__wilson-brief__*'], unlistedTools: 'deny' });
     const context = { causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'read-only' as const } };
-    expect(handler.getImmediateDecision('write', 'Write', { path: '/repo/a' }, context)).toEqual({ decision: 'denied' });
+    expect(handler.getImmediateDecision('write', 'Write', { path: '/repo/a' }, context)).toEqual({ decision: 'denied', storedRefusalReason: 'read_only_write_refused' });
     expect(handler.getImmediateDecision('mcp', 'mcp__wilson-brief__save_brief', {}, context)).toEqual({ decision: 'approved_for_session' });
   });
 

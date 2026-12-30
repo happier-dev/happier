@@ -16,6 +16,7 @@ import {
 } from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { createDatabaseActions } from '../actions.js';
+import { savedQueryInputTypes, savedQueryOptionResources } from '../savedCatalogue.js';
 import { createMemoryDaemonStorageFixture } from '../daemonStorage.testkit.js';
 import { createDatabaseRuntime } from '../runtime.js';
 import { createDatabaseConnectionResourceRuntime } from '../resources.js';
@@ -36,7 +37,7 @@ describe('production finding dismissal', () => {
         const source = { kind: 'environment', serverId: 'home', environmentId: 'production' } as const;
         const operand = { source, evidenceKey: 'observed-failure' };
         const admit = async () => { throw new Error('Production capture must use Environment admission'); };
-        const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', actions: createDatabaseActions(
+        const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', inputTypes: savedQueryInputTypes, resources: savedQueryOptionResources, actions: createDatabaseActions(
             createDatabaseInsightProducers({ admit, executeResolvedOperation: async () => { throw new Error('Unexpected statistics read'); } }),
         ) });
         const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: {
@@ -92,7 +93,7 @@ describe('selected native finding identity', () => {
         };
         const admit = async () => ({ access: { canRead: true, canWrite: true } });
         const runtime = createDatabaseRuntime({ resolve, admit });
-        const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', actions: createDatabaseActions({
+        const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', inputTypes: savedQueryInputTypes, resources: savedQueryOptionResources, actions: createDatabaseActions({
             ...runtime,
             async executeOperation(...args) {
                 const result = await runtime.executeOperation(...args);
@@ -152,7 +153,7 @@ describe('selected native finding identity', () => {
             } } };
         } });
         const producers = createDatabaseInsightProducers({ executeResolvedOperation: runtime.executeResolvedOperation, admit });
-        const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', actions: createDatabaseActions(producers) });
+        const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', inputTypes: savedQueryInputTypes, resources: savedQueryOptionResources, actions: createDatabaseActions(producers) });
         const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { logger, storage } });
         const alice = { ...invocation, requesterAccount: { accountId: 'alice' }, authority: 'present_user' as const };
         const bob = { ...alice, requesterAccount: { accountId: 'bob' } };
@@ -188,7 +189,7 @@ describe('selected native finding identity', () => {
         const admit = async () => ({ access: { canRead: true, canWrite: true } });
         const runtime = createDatabaseRuntime({ resolve: native.resolve, admit });
         const producers = createDatabaseInsightProducers({ executeResolvedOperation: runtime.executeResolvedOperation, admit });
-        const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', actions: createDatabaseActions(producers) });
+        const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', inputTypes: savedQueryInputTypes, resources: savedQueryOptionResources, actions: createDatabaseActions(producers) });
         const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { logger } });
         try {
             const input = { target, request: { kind: 'stats.read' as const, group, selection: { schema: 'main', page: { rows: 20 } } } };
@@ -262,7 +263,7 @@ describe('selected native finding identity', () => {
             } }) as never } };
         } });
         const producers = createDatabaseInsightProducers({ executeResolvedOperation: runtime.executeResolvedOperation, admit });
-        const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', actions: createDatabaseActions(producers) });
+        const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', inputTypes: savedQueryInputTypes, resources: savedQueryOptionResources, actions: createDatabaseActions(producers) });
         const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { logger } });
         const page = { rows: 20, offset: 0 };
         const selection: JsonValue = group === 'statements' ? { page, order: 'totalTime' } : group === 'activity' ? { page } : { schema: 'public', page };

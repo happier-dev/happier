@@ -1,8 +1,10 @@
 import * as React from 'react';
+import type { TriageDetailRefresh } from './useTriagePostMutationRow.js';
 import { PluginError, type JsonValue, type PluginEphemeralSharedScope } from '@happier-dev/plugin-sdk';
 import { pluginJsonValuesEqual, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { usePluginHostApi, usePluginUiEphemeralSharedScope } from '@happier-dev/plugin-ui';
 import type { PluginUiActionControlExecution, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import type { PluginActionInputById, PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { mergeAbortSignals } from '@happier-dev/plugin-sdk/async';
 import { TriageTaskWriteResultV1Schema, type TriageTaskWriteResultV1, type TriageEntryRefV1,
   type TriageEntryStateV1, type TriageTaskCapabilitiesV1, type TriageTaskFieldsV1 } from '@happier-dev/triage-protocol/v1';
@@ -16,13 +18,16 @@ import { triageEntryRowKey } from '../../projection/listWindow.js';
 import { TriageSetTaskOriginReviewResultV1Schema } from '../../actions/taskReviewProtocol.js';
 import { TriageSetTaskOriginErrorResultV1Schema } from '../../actions/taskOriginProtocol.js';
 import type { TriageCreateTaskActionInputV1 } from '../../actions/tasksProtocol.js';
-import { triageTaskWriteInvocationFailureV1 } from '../../actions/taskWriteFailure.js';
+import { triageTaskLinkInvocationFailureV1, triageTaskWriteInvocationFailureV1 } from '../../actions/taskWriteFailure.js';
 import { isTaskVersionConflict } from '../taskWriteMessage.js';
+import { readInternalTaskDetailDataV1 } from '../../internalTasks/detailData.js';
+import { internalTaskWriteFailureV1 } from '../../internalTasks/source.js';
 
 type TaskAction = typeof TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1 | typeof TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1
   | typeof TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1;
+type AfterTaskWrite = (result: Extract<TriageTaskWriteResultV1, { kind: 'applied' }>) => Promise<void>;
 type TaskExecution = Readonly<{ ok: true; result: unknown }> | Readonly<{ ok: false; error: unknown }>;
-function hostTaskExecution(execution: PluginUiActionControlExecution): TaskExecution {
+export function hostTaskExecution(execution: PluginUiActionControlExecution): TaskExecution {
   if (execution.ok) return execution;
   return { ok: false, error: new PluginError({ code: execution.errorCode, message: execution.error,
     retryable: false, details: projectNativeJsonValueForTransport({
@@ -34,12 +39,21 @@ function hostTaskExecution(execution: PluginUiActionControlExecution): TaskExecu
 }
 type TaskAddress = Readonly<{ entryRef: TriageEntryRefV1; sourceInstanceId: string }>;
 type TaskWriteAddress = TaskAddress | Readonly<{ draftId: string }>;
-type TaskLinkFailure = ReturnType<typeof triageTaskWriteInvocationFailureV1>;
+type TaskLinkFailure = ReturnType<typeof triageTaskLinkInvocationFailureV1>;
 export type TaskEditRead = Readonly<{ fields: TriageTaskFieldsV1; version?: number }>;
 type TaskTransitionRead = Readonly<{
   sourceInstanceId: string;
   state: TriageEntryStateV1;
   transitions: NonNullable<TriageTaskCapabilitiesV1['transitions']>;
+}>;
+type CreatedTaskPerson = Readonly<{
+  scope: PluginActionInputById['tasks.internal.share']['scope'];
+  person: Readonly<{ id: string; label: string }>;
+  sourceInstanceId: string;
+}>;
+type CreatedTaskPersonWrite = CreatedTaskPerson & Readonly<{
+  expectedVersion?: number;
+  failure: Exclude<TriageTaskWriteResultV1, { kind: 'applied' }> | null;
 }>;
 type TaskWriteSnapshot = Readonly<{
   result: TriageTaskWriteResultV1 | null;
@@ -58,8 +72,11 @@ type TaskWriteSnapshot = Readonly<{
   reviewLinkFailure: TaskLinkFailure | null;
   originReview: TriageCreateTaskActionInputV1['originReview'] | null;
   createdEntryRef: TriageEntryRefV1 | null;
+  createdTaskPerson: CreatedTaskPersonWrite | null;
+  createdTaskShareFailure: CreatedTaskPersonWrite['failure'];
+  createdTaskNotAsked: string | null;
 }>;
-const IDLE: TaskWriteSnapshot = Object.freeze({ result: null, busy: false, checking: false, rebase: null, progress: null, sessionLink: null, sessionLinkFailure: null, linkSessionId: null, originErrorLink: null, originErrorLinkFailure: null, originError: null, reviewLink: null, reviewLinkFailure: null, originReview: null, createdEntryRef: null });
+const IDLE: TaskWriteSnapshot = Object.freeze({ result: null, busy: false, checking: false, rebase: null, progress: null, sessionLink: null, sessionLinkFailure: null, linkSessionId: null, originErrorLink: null, originErrorLinkFailure: null, originError: null, reviewLink: null, reviewLinkFailure: null, originReview: null, createdEntryRef: null, createdTaskPerson: null, createdTaskShareFailure: null, createdTaskNotAsked: null });
 
 /** This is the mounted commit's state, shared by entry rather than by its row or detail renderer. */
 function createTaskWriteOperation() {
@@ -72,8 +89,14 @@ function createTaskWriteOperation() {
     snapshot = Object.freeze(next);
     for (const listener of listeners) listener();
   };
+  const refreshReason = () => {
+    if (intent?.action !== TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1) return;
+    const edit = TriageEditTaskActionInputV1Schema.safeParse(intent.input);
+    return edit.success && edit.data.fields.body !== undefined ? 'notesSaved' as const : undefined;
+  };
   return {
     snapshot: () => snapshot,
+    refreshReason,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     abort() { active?.abort(); },
     dispose() { retired = true; active?.abort(); listeners.clear(); },
@@ -84,6 +107,11 @@ function createTaskWriteOperation() {
       intent = null;
       publish({ ...snapshot, result: null, rebase: null, checking: false });
       return true;
+    },
+    observeRead() {
+      if (!retired && !snapshot.busy && snapshot.result?.kind === 'failed' && snapshot.result.failure?.code === 'server_unreachable') {
+        publish({ ...snapshot, result: null });
+      }
     },
     adoptCreated(created: TaskWriteSnapshot) {
       if (!retired && !snapshot.busy && snapshot.result === null) publish({ ...created });
@@ -111,7 +139,7 @@ function createTaskWriteOperation() {
       publish({ ...snapshot, result: null, busy: true, checking: false, rebase: null, progress: transition?.label ?? null });
       return { input };
     },
-    settle(host: Pick<PluginUiHostApi, 'diagnostic'>, onApplied: () => Promise<void>, execution: TaskExecution) {
+    settle(host: Pick<PluginUiHostApi, 'diagnostic'>, onApplied: TriageDetailRefresh, execution: TaskExecution, beforeRefresh?: AfterTaskWrite) {
       if (retired || !snapshot.busy || intent === null) return;
       const { action, input } = intent;
       let result: TriageTaskWriteResultV1;
@@ -153,16 +181,98 @@ function createTaskWriteOperation() {
       }
       if (retired) return;
       active = null;
+      const reason = result.kind === 'applied' ? refreshReason() : undefined;
       if (result.kind !== 'uncertain' && !isTaskVersionConflict(result)) intent = null;
-      publish({ result, busy: false, checking: false, rebase: null,
+      const hasFollowUp = result.kind === 'applied' && beforeRefresh !== undefined;
+      publish({ result, busy: hasFollowUp, checking: false, rebase: null,
         progress: result.kind === 'uncertain' ? snapshot.progress : null, sessionLink, linkSessionId,
-        sessionLinkFailure, originErrorLink, originErrorLinkFailure, originError, reviewLink, reviewLinkFailure, originReview, createdEntryRef });
-      // A slow aggregate refresh never holds the confirmed write or its UI hostage.
-      if (result.kind === 'applied' || result.kind === 'uncertain') void Promise.resolve().then(onApplied).catch(() => {
+        sessionLinkFailure, originErrorLink, originErrorLinkFailure, originError, reviewLink, reviewLinkFailure, originReview, createdEntryRef, createdTaskPerson: null, createdTaskShareFailure: null, createdTaskNotAsked: null });
+      // Hold the write through its follow-up, then release it before the aggregate reread.
+      const refresh = async () => {
+        try {
+          if (result.kind === 'applied' && beforeRefresh) await beforeRefresh(result);
+        } finally {
+          if (hasFollowUp && !retired) publish({ ...snapshot, busy: false });
+          await onApplied(reason);
+        }
+      };
+      if (result.kind === 'applied' || result.kind === 'uncertain') void refresh().catch(() => {
         host.diagnostic({ code: 'triage_task_reread_unavailable', severity: 'warning',
           message: 'The task write settled, but its authoritative reread was unavailable.' });
       });
       return result;
+    },
+    async assignCreatedTaskPerson(host: Pick<PluginUiHostApi, 'executeAction'>, initial?: CreatedTaskPerson): Promise<TaskAddress | undefined> {
+      const { result, createdEntryRef, createdTaskPerson } = snapshot;
+      if (retired || snapshot.busy || result?.kind !== 'applied' || createdEntryRef === null) return;
+      const assignment = initial === undefined ? createdTaskPerson
+        : { ...initial, expectedVersion: result.observation.snapshot.version, failure: null };
+      if (assignment === null) return;
+      const { scope, person, sourceInstanceId } = assignment;
+      const address = { taskId: createdEntryRef.entryId, ownerAccountId: scope.accountId };
+      let { expectedVersion, failure } = assignment;
+      let shareFailure = snapshot.createdTaskShareFailure;
+      let notAsked = snapshot.createdTaskNotAsked;
+      const shouldShare = initial !== undefined || shareFailure !== null;
+      const controller = new AbortController();
+      const { signal } = controller;
+      active = controller;
+      publish({ ...snapshot, busy: true, createdTaskPerson: assignment });
+      try {
+        if (shouldShare) {
+          // Share through the same Action as the native sheet, including sealed Task key delivery.
+          try {
+            const grant = await host.executeAction('tasks.internal.share', { scope, ...address,
+              principal: { kind: 'account', accountId: person.id }, accessLevel: 'edit' }, { signal });
+            if (grant.status === 'applied') {
+              expectedVersion = grant.todo.version ?? expectedVersion;
+              shareFailure = null;
+            } else shareFailure = internalTaskWriteFailureV1(grant);
+          } catch (error) {
+            shareFailure = triageTaskWriteInvocationFailureV1(error);
+          }
+          // The Home decides whether assignment asks or records plain Responsible.
+        }
+        if (signal.aborted) return;
+        // An unknown edit may already have landed. A fresh exact read also supplies the version after a conflict.
+        let edited: PluginActionResultById['tasks.internal.edit'] | undefined;
+        let sendExplicitAsk = false;
+        if (failure?.kind === 'uncertain' || isTaskVersionConflict(failure)) {
+          const read = await host.executeAction('tasks.internal.read', address, { signal });
+          if (signal.aborted || read.status !== 'applied') return;
+          if (read.todo.owner === person.id) {
+            // An unchanged Responsible does not open an Ask. Request it explicitly after retrying access.
+            sendExplicitAsk = shouldShare && read.todo.ask?.to !== person.id;
+            if (!sendExplicitAsk) edited = read;
+          }
+          expectedVersion = read.todo.version;
+        }
+        edited ??= await host.executeAction('tasks.internal.edit', {
+          ...address, ...(sendExplicitAsk ? { ask: { ask: person.id } } : { fields: { owner: person.id } }),
+          ...(expectedVersion === undefined ? {} : { expectedVersion }),
+        }, { signal });
+        if (edited.status !== 'applied') {
+          failure = internalTaskWriteFailureV1(edited);
+          return;
+        }
+        if (edited.todo.ask?.to === person.id) {
+          shareFailure = null;
+          notAsked = null;
+        } else {
+          notAsked = person.label;
+        }
+        failure = null;
+        return { entryRef: createdEntryRef, sourceInstanceId };
+      } catch (error) {
+        failure = triageTaskWriteInvocationFailureV1(error);
+        return;
+      } finally {
+        if (active === controller) {
+          active = null;
+          if (!retired) publish({ ...snapshot, busy: false, createdTaskShareFailure: shareFailure, createdTaskNotAsked: notAsked,
+            createdTaskPerson: failure === null ? null : { ...assignment, expectedVersion, failure } });
+        }
+      }
     },
     prepareReviewRepair() {
       const { result, originReview, createdEntryRef } = snapshot;
@@ -180,7 +290,7 @@ function createTaskWriteOperation() {
         const answer = TriageSetTaskOriginReviewResultV1Schema.parse(execution.result);
         reviewLink = answer.status === 'linked' ? 'linked' : 'failed';
       } catch (error) {
-        reviewLinkFailure = triageTaskWriteInvocationFailureV1(error);
+        reviewLinkFailure = triageTaskLinkInvocationFailureV1(error);
         reviewLink = reviewLinkFailure.kind === 'refused' ? 'failed' : 'unknown';
       }
       if (retired) return false;
@@ -204,7 +314,7 @@ function createTaskWriteOperation() {
         const answer = TriageSetTaskOriginErrorResultV1Schema.parse(execution.result);
         originErrorLink = answer.status === 'linked' ? 'linked' : 'failed';
       } catch (error) {
-        originErrorLinkFailure = triageTaskWriteInvocationFailureV1(error);
+        originErrorLinkFailure = triageTaskLinkInvocationFailureV1(error);
         originErrorLink = originErrorLinkFailure.kind === 'refused' ? 'failed' : 'unknown';
       }
       if (retired) return false;
@@ -239,7 +349,9 @@ function createTaskWriteOperation() {
           || result.observation.sourceInstanceId !== address.sourceInstanceId
           || result.observation.outcome.kind !== 'present') return false;
         const outcome = result.observation.outcome;
-        const stateMatches = transition?.success && intent.state !== undefined && Object.entries(intent.state).every(([field, value]) =>
+        const accept = transition?.success && transition.data.claim?.kind === 'accept' ? transition.data.claim : undefined;
+        const acceptance = accept === undefined ? undefined : readInternalTaskDetailDataV1(result.detailData)?.acceptance;
+        const stateMatches = accept === undefined && transition?.success && intent.state !== undefined && Object.entries(intent.state).every(([field, value]) =>
           pluginJsonValuesEqual(outcome.snapshot.state[field as keyof TriageEntryStateV1], value));
         if (stateMatches && (transition.data.fieldValues?.length ?? 0) > 0) {
           // The source confirmed the status. The submitted native field values remain unknown.
@@ -250,10 +362,13 @@ function createTaskWriteOperation() {
         const matches = edit?.success
           ? result.taskFields !== undefined && Object.keys(edit.data.fields).length > 0 && Object.entries(edit.data.fields).every(([field, value]) =>
             pluginJsonValuesEqual(result.taskFields?.[field as keyof TriageTaskFieldsV1], value))
-          : stateMatches;
+          : accept === undefined ? stateMatches : acceptance?.returnVersion === accept.returnVersion && acceptance.by !== undefined;
         if (conflict || !matches) {
           if (edit?.success && result.taskFields !== undefined) {
             publish({ ...snapshot, rebase: { fields: result.taskFields, version: outcome.snapshot.version }, checking: false });
+          } else if (accept !== undefined) {
+            publish({ ...snapshot, rebase: { sourceInstanceId: address.sourceInstanceId, state: outcome.snapshot.state,
+              transitions: outcome.snapshot.taskCapabilities?.transitions ?? [] }, checking: false });
           }
           return false;
         }
@@ -277,11 +392,11 @@ function createTaskWriteOperation() {
 type TaskWriteOperation = ReturnType<typeof createTaskWriteOperation>;
 const sharedKey = (ref: TriageEntryRefV1) => `tasks/mounted-write/v1:${triageEntryRowKey(ref)}`;
 const draftKey = (draftId: string) => `tasks/mounted-create-write/v1:${draftId}`;
-function acquire(scope: PluginEphemeralSharedScope | null, key: string) {
+function acquire(scope: PluginEphemeralSharedScope | null, key: string, retainWhenIdle = true) {
   return scope?.acquire(key, () => {
     const value = createTaskWriteOperation();
     // Uncertainty survives a detail close or virtualized row; Account/generation retirement clears it.
-    return { value, retainWhenIdle: true, dispose: () => value.dispose() };
+    return { value, ...(retainWhenIdle ? { retainWhenIdle: true as const } : {}), dispose: () => value.dispose() };
   }) ?? null;
 }
 
@@ -310,7 +425,7 @@ function useTaskWriteOperation(key: string | null) {
   return { snapshot, operation };
 }
 
-export function useTriageTaskCommit(onApplied: () => Promise<void>, address?: TaskWriteAddress, linkedSessionIds?: readonly string[]) {
+export function useTriageTaskCommit(onApplied: TriageDetailRefresh, address?: TaskWriteAddress, linkedSessionIds?: readonly string[]) {
   const host = usePluginHostApi();
   const scope = usePluginUiEphemeralSharedScope();
   const key = address === undefined ? null : 'entryRef' in address ? sharedKey(address.entryRef)
@@ -326,6 +441,11 @@ export function useTriageTaskCommit(onApplied: () => Promise<void>, address?: Ta
     lease?.value.adoptCreated(created);
     lease?.release();
   };
+  const reobserve: TriageDetailRefresh = async (reason) => {
+    // Retire saved Notes before the editor closes. Other writes can refresh in the background.
+    if (reason === undefined) await Promise.resolve();
+    await onApplied(reason);
+  };
   // Action controls retain the controller that prepared the gesture, including its operation when selection moves.
   let preparedOwner: TaskWriteOperation | null = null;
   const { rebase, ...write } = snapshot;
@@ -337,11 +457,24 @@ export function useTriageTaskCommit(onApplied: () => Promise<void>, address?: Ta
       preparedOwner = operation();
       return preparedOwner?.prepare(action, input, transition) ?? null;
     },
-    settle: (execution: PluginUiActionControlExecution) => {
+    settle: (execution: PluginUiActionControlExecution, beforeRefresh?: AfterTaskWrite, deferCreated = false) => {
       const owner = preparedOwner;
       if (owner === null) return;
-      const result = owner.settle(host, onApplied, hostTaskExecution(execution));
-      adoptCreated(owner);
+      const result = owner.settle(host, reobserve, hostTaskExecution(execution), beforeRefresh);
+      if (!deferCreated) adoptCreated(owner);
+      return result;
+    },
+    assignCreatedTaskPerson: async (initial?: CreatedTaskPerson) => {
+      const owner = initial === undefined ? operation() : preparedOwner;
+      if (owner === null) return;
+      const result = await owner.assignCreatedTaskPerson(host, initial);
+      if (result !== undefined) {
+        adoptCreated(owner);
+        void reobserve().catch(() => {
+          host.diagnostic({ code: 'triage_task_reread_unavailable', severity: 'warning',
+            message: 'The task write settled, but its authoritative reread was unavailable.' });
+        });
+      }
       return result;
     },
     prepareReviewRepair: () => {
@@ -355,18 +488,19 @@ export function useTriageTaskCommit(onApplied: () => Promise<void>, address?: Ta
     },
     settleOriginRepair: (execution: PluginUiActionControlExecution) => preparedOwner?.settleOriginRepair(hostTaskExecution(execution)) ?? false,
     dismissConflict: () => {
-      if (operation()?.dismissConflict()) void Promise.resolve().then(onApplied).catch(() => {
+      if (operation()?.dismissConflict()) void reobserve().catch(() => {
         host.diagnostic({ code: 'triage_task_reread_unavailable', severity: 'warning',
           message: 'The current task could not be read after dismissing its edit conflict.' });
       });
     },
     checkAgain: async () => {
+      const reason = operation()?.refreshReason();
       let resolved = false;
       try {
         if (address !== undefined && 'entryRef' in address) resolved = TriageMountedUiResultV1Schema.parse(await host.executeAction(TRIAGE_TASKS_CHECK_WRITE_ACTION_LOCAL_ID_V1,
           { v: 1, entryRef: address.entryRef })).status === 'applied';
       } catch { /* Read failure cannot resolve the preceding write. */ }
-      if (resolved) void Promise.resolve().then(onApplied).catch(() => {});
+      if (resolved) void reobserve(reason).catch(() => {});
       const latest = operation()?.snapshot().rebase;
       return { applied: resolved, rebase: latest != null && 'fields' in latest ? latest : null };
     },
@@ -376,6 +510,13 @@ export function useTriageTaskCommit(onApplied: () => Promise<void>, address?: Ta
 /** A mounted reader subscribes only to its task or draft, with zero reads or work for unrelated writes. */
 export function useTriageTaskWriteState(address: TriageEntryRefV1 | Readonly<{ draftId: string }> | null) {
   return useTaskWriteOperation(address === null ? null : 'draftId' in address ? draftKey(address.draftId) : sharedKey(address)).snapshot;
+}
+
+/** A successful exact Task read retires the Home reachability failure; uncertainty keeps its own recovery. */
+export function observeTriageTaskRead(scope: PluginEphemeralSharedScope | null, entryRef: TriageEntryRefV1): void {
+  const lease = acquire(scope, sharedKey(entryRef), false);
+  try { lease?.value.observeRead(); }
+  finally { lease?.release(); }
 }
 
 /** Agent/MCP/CLI recovery through the incumbent mounted UI Action, using the same authoritative reader. */

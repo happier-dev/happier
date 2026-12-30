@@ -226,11 +226,14 @@ const ROW_ACTIONS_OVERLAY_STYLE = {
   justifyContent: 'center',
   borderRadius: 6,
 } as const;
+/** Takes no room; the menu's own anchor box stands centred on the row's trailing edge, like the … it replaces. */
 const ROW_ACTIONS_HIDDEN_ANCHOR_STYLE = {
   position: 'absolute',
   right: 0,
   width: 0,
   height: 0,
+  alignItems: 'flex-end',
+  justifyContent: 'center',
   overflow: 'visible',
 } as const;
 
@@ -281,6 +284,7 @@ export function HappierTreeRow(props: HappierTreeRowProps) {
       webRole="treeitem"
       // Tree rows stack flush: the row's own box is its hit area, never reaching over the next row.
       hitReach={0}
+      hoverWithin
       accessibilityLevel={node.depth + 1}
       {...(props.position ? { accessibilityPositionInSet: props.position.positionInSet, accessibilitySetSize: props.position.setSize } : {})}
       accessibilityLabel={props.title}

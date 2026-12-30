@@ -74,6 +74,7 @@ export function HeldVideoPlayer(
         play: () => { player.play(); if (props.chrome === 'none') publishIntent(true); },
         pause: () => { player.pause(); if (props.chrome === 'none') publishIntent(false); },
         readTime: () => player.currentTime,
+        setRate: (rate) => { player.playbackRate = rate; },
         subscribe: (listener) => {
           if (props.chrome === 'none') {
             listeners.add(listener);

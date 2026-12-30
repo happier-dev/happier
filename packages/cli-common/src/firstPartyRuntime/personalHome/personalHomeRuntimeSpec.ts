@@ -192,6 +192,8 @@ export function renderPersonalHomeRuntimeEnv(params: Readonly<{
   overrides?: Readonly<Record<string, string>>;
   /** Existing generic installer values are kept by the adapter, not interpreted here. */
   baseEnv?: Readonly<Record<string, string>>;
+  /** The channel being installed; its build defaults name the sign-in service. */
+  releaseChannel?: string;
 }>): PersonalHomeRuntimeEnvironment {
   assertPersonalHomeEnvironmentKeys(params.overrides ?? {});
   const port = requirePort(params.port);
@@ -213,7 +215,7 @@ export function renderPersonalHomeRuntimeEnv(params: Readonly<{
   const accountServiceUrl = configuredMode === 'self' ? undefined
     : overrides.HAPPIER_AUTH_SIGN_IN_SERVICE_URL
       ?? baseEnv.HAPPIER_AUTH_SIGN_IN_SERVICE_URL
-      ?? resolveBuildDefaultProfile().accountService?.url;
+      ?? resolveBuildDefaultProfile(undefined, params.releaseChannel).accountService?.url;
   const signInServiceMode = accountServiceUrl ? 'external' : 'self';
   const rendered: {
     HAPPIER_SERVER_HOST: '127.0.0.1';

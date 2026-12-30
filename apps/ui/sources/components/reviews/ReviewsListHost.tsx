@@ -33,7 +33,6 @@ import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime } from
 import { ReviewDetailHost } from '@/components/reviews/detail/ReviewDetailHost';
 import { ReviewReadFailure } from '@/components/reviews/ReviewReadFailure';
 import { useProjectSourceNames } from '@/components/projects/sources/useProjectSources';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { alertActionFailure, readSafeFailureDetails } from '@/utils/errors/alertActionFailure';
@@ -55,6 +54,9 @@ import { reviewRowFact, ReviewRowFactText } from './list/reviewRowFact';
 import { useReviewWaits } from './list/useReviewWaits';
 import { reviewSubjectIcon } from './list/reviewSubjectLabel';
 import { ReviewsEmptyInvitation } from './habit/ReviewsEmptyInvitation';
+import { REVIEW_IMPORT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isActionEnabledInState } from '@/sync/domains/settings/actionsSettings';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { openSavedReviewImport } from './list/openSavedReviewImport';
 
 const keyOf = (item: ReviewListItemV1) => item.reviewId;
@@ -85,7 +87,6 @@ export function ReviewsListHost({ surface = 'home', hubMenu }: ReviewsListHostPr
     const focused = useIsFocused();
     const { theme } = useUnistyles();
     const glyphColor = theme.colors.text.secondary;
-    const presented = useLayoutPresentationActive();
     const { columnVisible } = useAppShellColumn();
     // Beside the Reviews column the column is the list and carries its saved views, filter, search and "+"; the page
     // opens the latest Review in place (the Boards index pattern, owner 2026-11-28), or with none to open says so or
@@ -99,7 +100,7 @@ export function ReviewsListHost({ surface = 'home', hubMenu }: ReviewsListHostPr
         homePreview: overview,
         openLatest: besideColumn || columnOwnsCommands,
     });
-    const { list } = view;
+    const { list, presented } = view;
     const router = useRouter();
     const scope = useActiveServerAccountScope();
     // Every "Start a review" opens the one Review start sheet with no Session (the palette's command opens the same).
@@ -114,8 +115,10 @@ export function ReviewsListHost({ surface = 'home', hubMenu }: ReviewsListHostPr
     const importReview = React.useCallback(() => {
         if (scope) void openSavedReviewImport({ serverId: scope.serverId, onImported: id => router.push(reviewViewRoute(id) as never) });
     }, [router, scope]);
-    const add = React.useMemo((): ReviewsAdd | undefined => scope ? { start: startReview, importSaved: importReview, opener: addMenuOpener } : undefined,
-        [importReview, scope, startReview]);
+    const importOffered = useStorage(state => isActionEnabledInState(state, REVIEW_IMPORT_ACTION_ID_V1, { surface: 'ui' }));
+    const add = React.useMemo((): ReviewsAdd | undefined => scope
+        ? { start: startReview, ...(importOffered ? { importSaved: importReview } : {}), opener: addMenuOpener } : undefined,
+    [importOffered, importReview, scope, startReview]);
     // A narrow row (the column, a phone) has one line under its name: the fact leads it, and the subject and state
     // say what it is only when nothing needs the person (lab list-home column and 390).
     const phone = useViewportClass() === 'compact';
@@ -144,7 +147,7 @@ export function ReviewsListHost({ surface = 'home', hubMenu }: ReviewsListHostPr
         return filtered.length === 0 ? EMPTY_STRINGS : filtered;
     }, [projectIds]);
     const lifetime = useActiveServerAccountScopeLifetime();
-    const names = useProjectSourceNames(lifetime, sourceIds, !besideColumn && !overview && projectIds.length > 1 && focused && presented);
+    const names = useProjectSourceNames(lifetime, sourceIds, !besideColumn && !overview && projectIds.length > 1 && presented);
     const sourceNames = React.useMemo(() => new Map(sourceIds.map((id, index) => [id, names[index]])), [names, sourceIds]);
     // Home's section is one short list under its own title; the page's overview bands it by what the person does next.
     const groups = React.useMemo((): HappierCollectionGrouping<ReviewRow> | undefined => surface === 'hub' ? undefined : overview ? {
@@ -310,8 +313,8 @@ function ReviewsCollectionPage({ view, failure, homeNotice, children, startRevie
     </CoreCollectionScope></ItemList>;
 }
 
-/** The collection's ways to add a Review: start one, or import a saved native result. */
-type ReviewsAdd = Readonly<{ start: () => void; importSaved: () => void; opener: React.MutableRefObject<(() => void) | null> }>;
+/** The collection's ways to add a Review: start one, or import a saved native result (absent while its Action is off). */
+type ReviewsAdd = Readonly<{ start: () => void; importSaved?: () => void; opener: React.MutableRefObject<(() => void) | null> }>;
 
 /**
  * The Reviews column: the one column header every sidebar column shares (owner 2026-12-10) over its rows. The saved
@@ -350,7 +353,7 @@ function ReviewsColumnList({ view, add, commandOwner, notices, children }: Reado
 
 /**
  * A phone with Reviews opens on the main-screen head: the saved view is its title, with search and the "+" on its row,
- * and spaces underneath. First run keeps only the Reviews title because its invitation owns Start a review. The open
+ * and spaces underneath. First run keeps the title and the "+", which also imports a saved review. The open
  * search ends in the filter, which the title's menu opens too.
  */
 function ReviewsPhoneHead({ view, add }: Readonly<{ view: ReviewsCollectionView; add?: ReviewsAdd }>): React.ReactElement {
@@ -361,10 +364,11 @@ function ReviewsPhoneHead({ view, add }: Readonly<{ view: ReviewsCollectionView;
         value: searchQuery, onChangeText: setSearchQuery, placeholder: t('reviewWalkthrough.collection.search'),
         testID: 'reviews:search', trailing: header.filterButton, disclosure,
     }), [disclosure, header.filterButton, searchQuery, setSearchQuery]);
-    if (view.isFirstRun) return <MainScreenHeader testID="reviews:header" title={t('homeSettings.groups.reviews')} />;
+    const createTrigger = add ? <ReviewsAddMenu add={add} /> : null;
+    if (view.isFirstRun) return <MainScreenHeader testID="reviews:header" title={t('homeSettings.groups.reviews')} createTrigger={createTrigger} />;
     return <>
         <MainScreenHeader testID="reviews:header" title={t('homeSettings.groups.reviews')} titleControl={header.titleControl}
-            search={search} createTrigger={add ? <ReviewsAddMenu add={add} /> : null}
+            search={search} createTrigger={createTrigger}
             band={header.strip} conditions={header.conditionRow} status={searchQuery.trim() ? <ReviewsSearchScope /> : null} />
         {header.overlays}
     </>;
@@ -372,15 +376,16 @@ function ReviewsPhoneHead({ view, add }: Readonly<{ view: ReviewsCollectionView;
 
 /** With two ways to add, the "+" opens their menu rather than guessing (Start a review, Import saved review). */
 function ReviewsAddMenu({ add }: Readonly<{ add: ReviewsAdd }>): React.ReactElement {
+    const importOffered = add.importSaved !== undefined;
     const items = React.useMemo((): readonly DropdownMenuItem[] => [
         { id: 'start', testID: 'reviews:start', title: t('reviewWalkthrough.detail.startReview'),
             subtitle: t('reviewWalkthrough.collection.startReviewPurpose') },
-        { id: 'import', testID: 'reviews:import', title: t('reviewWalkthrough.collection.importSavedReview'),
-            subtitle: t('reviewWalkthrough.collection.importSavedReviewPurpose') },
-    ], []);
+        ...(importOffered ? [{ id: 'import', testID: 'reviews:import', title: t('reviewWalkthrough.collection.importSavedReview'),
+            subtitle: t('reviewWalkthrough.collection.importSavedReviewPurpose') }] : []),
+    ], [importOffered]);
     return <CollectionAddMenu testID="reviews:add-menu" triggerTestID="reviews:add" label={t('reviewWalkthrough.collection.add')}
         items={items} showCategoryTitles={false} openerRef={add.opener}
-        onSelect={id => (id === 'import' ? add.importSaved : add.start)()} />;
+        onSelect={id => (id === 'import' && add.importSaved ? add.importSaved : add.start)()} />;
 }
 
 /** The search narrows only the Reviews already loaded, and says so. */

@@ -8,6 +8,7 @@ export function resolveSharingFeature(
         features: {
             sharing: {
                 session: { enabled: true },
+                sessionMinimumView: { enabled: true },
                 public: { enabled: true },
                 contentKeys: { enabled: true },
                 pendingQueueV2: { enabled: true },

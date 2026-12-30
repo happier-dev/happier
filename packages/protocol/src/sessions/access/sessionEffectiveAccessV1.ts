@@ -83,8 +83,8 @@ export function readSessionAccessProjectionRoleV1(input: Readonly<{
 }
 
 /**
- * The Home names a Session's computer only to a guest it is shared with. Without that name nothing that runs there,
- * a Run's next message included, can be reached for them. Every surface asks here instead of deciding it again.
+ * A guest needs a computer projection only for actions routed directly to the computer.
+ * Input routed by the Session's Home uses its committed placement.
  */
 export function isSessionMachineNotSharedV1(input: Readonly<{ role: SessionAccessProjectionRoleV1; machineId: string | null | undefined }>): boolean {
   return input.role === 'recipient' && !input.machineId;

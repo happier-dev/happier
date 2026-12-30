@@ -36,6 +36,7 @@ vi.mock('react-native', async () => {
       get OS() {
         return platformOsMock.value;
       },
+      Version: 32,
     },
   });
 });
@@ -376,6 +377,106 @@ describe('createDeviceSttController', () => {
       }));
     },
   );
+
+  it.each(['web', 'android'])('rearms %s after natural end and sends a last-second correction in one turn', async (platform) => {
+    platformOsMock.value = platform;
+    vi.useFakeTimers();
+    const onEndpointSignal = vi.fn();
+    const { createDeviceSttController } = await import('./DeviceSttController');
+    const controller = createDeviceSttController({
+      getSettings: () => baseSettings(true, null),
+      onEndpointSignal,
+    });
+    let listening = false;
+    start.mockImplementation(() => { listening = true; });
+    stop.mockImplementation(() => {
+      listening = false;
+      listeners.end?.({});
+    });
+    try {
+      await controller.start({ micSession: createMicSession(), sink: createSink(), handsFree: true });
+
+      expect(start).toHaveBeenLastCalledWith(expect.objectContaining({ continuous: false }));
+      listeners.result?.({ results: [{ transcript: 'Cedar' }], isFinal: true });
+      listening = false;
+      listeners.end?.({});
+      await vi.advanceTimersByTimeAsync(VOICE_HANDS_FREE_ENDPOINTING_DEFAULTS.silenceMs - 1_000);
+      expect(listening).toBe(true);
+      listeners.speechstart?.({});
+      listeners.result?.({ results: [{ transcript: 'no, Willow' }], isFinal: true });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(onEndpointSignal).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(VOICE_HANDS_FREE_ENDPOINTING_DEFAULTS.silenceMs - 1_000);
+      expect(onEndpointSignal).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        source: 'heuristic', transcript: 'Cedar no, Willow',
+      }));
+      await expect(controller.stop()).resolves.toEqual({ finalText: 'Cedar no, Willow' });
+      expect(start).toHaveBeenCalledTimes(2);
+    } finally {
+      await controller.stop();
+      start.mockReset();
+      stop.mockReset();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['nomatch', 'no-speech'] as const)('commits the previous final once when rearmed speech ends with %s', async (outcome) => {
+    platformOsMock.value = 'web';
+    vi.useFakeTimers();
+    const onEndpointSignal = vi.fn();
+    const sink = createSink();
+    const { createDeviceSttController } = await import('./DeviceSttController');
+    const controller = createDeviceSttController({
+      getSettings: () => baseSettings(true, { silenceMs: 600, minSpeechMs: 0 }),
+      onEndpointSignal,
+    });
+
+    await controller.start({ micSession: createMicSession(), sink, handsFree: true });
+    listeners.result?.({ results: [{ transcript: 'open Cedar' }], isFinal: true });
+    listeners.end?.({});
+    expect(start).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(200);
+    listeners.speechstart?.({});
+    await vi.advanceTimersByTimeAsync(600);
+    expect(onEndpointSignal).not.toHaveBeenCalled();
+
+    if (outcome === 'nomatch') {
+      listeners.nomatch?.({});
+    } else {
+      listeners.error?.({ error: outcome });
+    }
+    listeners.end?.({});
+    await vi.advanceTimersByTimeAsync(600);
+    expect(onEndpointSignal).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ transcript: 'open Cedar' }));
+    await expect(controller.stop()).resolves.toEqual({ finalText: 'open Cedar' });
+    expect(sink.onFinal).toHaveBeenCalledExactlyOnceWith('open Cedar');
+    expect(sink.onError).not.toHaveBeenCalled();
+  });
+
+  it('keeps the original endpoint deadline when the rearmed recognizer ends without speech activity', async () => {
+    platformOsMock.value = 'web';
+    vi.useFakeTimers();
+    const onEndpointSignal = vi.fn();
+    const { createDeviceSttController } = await import('./DeviceSttController');
+    const controller = createDeviceSttController({
+      getSettings: () => baseSettings(true, { silenceMs: 600, minSpeechMs: 0 }),
+      onEndpointSignal,
+    });
+
+    await controller.start({ micSession: createMicSession(), sink: createSink(), handsFree: true });
+    listeners.result?.({ results: [{ transcript: 'open Cedar' }], isFinal: true });
+    listeners.end?.({});
+    await vi.advanceTimersByTimeAsync(200);
+    listeners.error?.({ error: 'no-speech' });
+    listeners.end?.({});
+
+    await vi.advanceTimersByTimeAsync(399);
+    expect(onEndpointSignal).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(onEndpointSignal).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ transcript: 'open Cedar' }));
+    await controller.stop();
+  });
 
   it('uses web VAD as the primary endpoint while its session is active', async () => {
     vi.useFakeTimers();
@@ -1170,7 +1271,11 @@ describe('createDeviceSttController', () => {
     })).toMatchObject({ status: 'error', canStop: false, errorCode: kind, errorRecoveryAction: recoveryAction });
   });
 
-  it.each(['available', 'missing'] as const)('distinguishes recognizer audio-capture from a %s web microphone', async (microphone) => {
+  it.each([
+    ['available', 'audio-capture'],
+    ['available', 'not-allowed'],
+    ['missing', 'audio-capture'],
+  ] as const)('distinguishes web microphone status %s from recognizer error %s', async (microphone, recognizerError) => {
     platformOsMock.value = 'web';
     const stopTrack = vi.fn();
     const getUserMedia = vi.fn(async () => {
@@ -1195,9 +1300,9 @@ describe('createDeviceSttController', () => {
       await controller.start({ micSession, sink });
       expect(stopTrack).toHaveBeenCalled();
       expect(micSession.ensureActive).toHaveBeenCalled();
-      listeners.error?.({ error: 'audio-capture' });
+      listeners.error?.({ error: recognizerError });
       expect(await controller.stop()).toMatchObject({ error: {
-        kind: 'speech_recognition_unavailable', reason: 'audio-capture',
+        kind: 'speech_recognition_unavailable', reason: recognizerError,
         presentation: 'error', recoveryAction: 'select_speech_engine', recoverable: false,
       } });
       expect(sink.onError).toHaveBeenCalledWith(expect.objectContaining({ kind: 'speech_recognition_unavailable' }));

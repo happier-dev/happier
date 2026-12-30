@@ -2,7 +2,7 @@ import type { DaemonProviderConnectionMutationRequestV1, DaemonProviderConnectio
 import { DaemonProviderConnectionMutationResponseV1Schema, DaemonProviderConnectionsDescribeResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 
 import type { createProviderConnectionService } from './service';
-import type { LoadProviderConnectionDescribeProjection } from './service/types';
+import type { LoadProviderConnectionDescribeProjection, ProviderConnectionView } from './service/types';
 
 type ProviderConnectionService = ReturnType<typeof createProviderConnectionService>;
 type PreparedSavedSecret = Parameters<ProviderConnectionService['create']>[0]['preparedSavedSecret'];
@@ -32,12 +32,13 @@ function projectFlatConnectionMutationResult(
 
 export function createProviderConnectionRpcAdapter(service: ProviderConnectionService): Readonly<{
   describeConnections(input: DaemonProviderConnectionsDescribeRequestV1, signal?: AbortSignal,
-    loadDescribeProjection?: LoadProviderConnectionDescribeProjection): Promise<DaemonProviderConnectionsDescribeResponseV1>;
+    loadDescribeProjection?: LoadProviderConnectionDescribeProjection,
+    onConnection?: (view: ProviderConnectionView) => void): Promise<DaemonProviderConnectionsDescribeResponseV1>;
   mutateConnection(input: DaemonProviderConnectionMutationRequestV1, preparedSavedSecret?: PreparedSavedSecret): Promise<DaemonProviderConnectionMutationResponseV1>;
 }> {
   return Object.freeze({
-    describeConnections: async (input, signal, loadDescribeProjection) => DaemonProviderConnectionsDescribeResponseV1Schema.parse(
-      await service.describe(input, signal, loadDescribeProjection),
+    describeConnections: async (input, signal, loadDescribeProjection, onConnection) => DaemonProviderConnectionsDescribeResponseV1Schema.parse(
+      await service.describe(input, signal, loadDescribeProjection, onConnection),
     ),
     mutateConnection: async (input, preparedSavedSecret) => {
       switch (input.action) {

@@ -1,11 +1,64 @@
 import { describe, expect, it } from 'vitest';
 import type { ExternalSessionTranscriptRawMessageV1 } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import { createReducer, reducer } from '@happier-dev/session-core/reducer';
+import type { ToolCallMessage } from '@happier-dev/session-core/messages';
+import { createTranscriptFindModel } from '@/components/sessions/transcript/find/useTranscriptFind';
 import { makeToolCall } from '@/dev/testkit';
 import { normalizeExternalSessionTranscriptMessages } from '@/sync/runtime/external/normalizeExternalSessionTranscriptMessages';
 import { projectToolFindText } from './toolDisplayText';
 
 describe('projectToolFindText', () => {
+    it('indexes a question and answer once, without the hidden shell subtitle or status', () => {
+        const question = 'Who gets the discount?';
+        const choice = 'New customers';
+        const tool = makeToolCall({ name: 'AskUserQuestion', state: 'completed', input: {
+            questions: [{ question, options: [{ label: choice, description: 'Existing customers keep their price.' }] }],
+        }, result: { answers: { [question]: choice } } });
+        const blocks = projectToolFindText(tool, { toolViewTimelineChromeMode: 'activity_feed' });
+        expect(blocks.filter(block => block.text === question).map(block => block.id)).toEqual(['tool-question-0-answer-label']);
+        expect(blocks.filter(block => block.text === choice).map(block => block.id)).toEqual(['tool-question-0-answer']);
+        expect(blocks.some(block => block.id === 'tool-status' || block.id === 'tool-subtitle')).toBe(false);
+    });
+
+    it.each(['running', 'completed'] as const)('matches the rendered Script child count while %s', async (state) => {
+        const child: ToolCallMessage = {
+            kind: 'tool-call', id: 'read', localId: null, createdAt: 1, children: [],
+            tool: makeToolCall({ name: 'Read', state: 'running' }),
+        };
+        const tool = makeToolCall({
+            name: 'Script', state, input: { code: 'return true' },
+            result: state === 'completed' ? {
+                calls: [{ tool: 'Read', status: 'completed' }, { tool: 'Grep', status: 'completed' }],
+            } : undefined,
+        });
+        const message: ToolCallMessage = {
+            kind: 'tool-call', id: 'script', localId: null, createdAt: 1, tool, children: [child],
+        };
+        const model = createTranscriptFindModel({
+            readCorpus: () => ({
+                messages: [message],
+                displayContexts: new Map([[message.id, { messages: message.children }]]),
+                history: { isLoaded: true, hasOlder: false, isLoadingOlder: false },
+            }),
+            loadPage: null,
+            jumpToTarget: async () => ({ status: 'not-found', reason: 'unsupported' }),
+            reveal: async () => {},
+        });
+        try {
+            model.setQuery('1 tool call');
+            await model.settled();
+            expect(model.rowStore.getSnapshot(message.id)?.ranges('tool-subtitle'))
+                .toEqual([expect.objectContaining({ start: 0, end: '1 tool call'.length })]);
+            if (state === 'completed') {
+                model.setQuery('2 tool calls');
+                await model.settled();
+                expect(model.rowStore.getSnapshot(message.id)).toBeNull();
+            }
+        } finally {
+            model.dispose();
+        }
+    });
+
     it('projects a turn recap rather than the hidden Diff header and code body', () => {
         const tool = makeToolCall({ name: 'Diff', state: 'completed', input: {
             _happier: {

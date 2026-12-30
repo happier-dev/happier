@@ -124,7 +124,7 @@ it("meters a Cloud Plus Voice session through the included balance hard stop", a
             expect((await callback("close", { startedAtMs, endedAtMs, durationSeconds })).statusCode).toBe(200);
             const completed = await app.inject({ method: "POST", url: "/v1/voice/session/complete", headers,
                 payload: { leaseId, providerConversationId: sessionId } });
-            expect(completed.json()).toEqual({ ok: true, durationSeconds });
+            expect(completed.json()).toMatchObject({ ok: true, durationSeconds });
         };
         process.env.VOICE_MAX_SESSION_SECONDS = "1200";
         const tied = await mint();
@@ -310,7 +310,7 @@ it("keeps session and daily caps separate from depletion through mint, completio
             const response = await app.inject({ method: "POST", url: "/v1/voice/session/complete", headers,
                 payload: { leaseId, providerConversationId: sessionId } });
             expect(response.statusCode, response.body).toBe(200);
-            expect(response.json()).toEqual({ ok: true, durationSeconds });
+            expect(response.json()).toMatchObject({ ok: true, durationSeconds });
             const secondClient = await readBalance(String(earlierBalance.headers.etag));
             expect(secondClient.statusCode, secondClient.body).toBe(200);
             const balance = hostedVoiceBalanceSchema.parse((await readBalance()).json());
@@ -384,7 +384,7 @@ it("keeps a spent Voice Pack distinct from an Account that never had minutes", a
         vi.setSystemTime(expiresAtMs + 25);
         expect((await callback("close", { startedAtMs, endedAtMs: expiresAtMs, durationSeconds: 12 })).statusCode).toBe(200);
         await sweepHostedVoiceLeasesWithNextDeadline();
-        expect((await complete()).json()).toEqual({ ok: true, durationSeconds: 12 });
+        expect((await complete()).json()).toMatchObject({ ok: true, durationSeconds: 12 });
         const exhausted = await mint();
         expect(exhausted.statusCode).toBe(403);
         expect(exhausted.json()).toEqual({ allowed: false, reason: "voice_balance_depleted" });
@@ -438,6 +438,7 @@ it("projects the authenticated account balance and admits only known personas an
         const now = Date.now();
         const claim = await callback("claim", { sessionId: "dictation-1" });
         expect(claim.statusCode).toBe(200);
+        expect(claim.json().providerUsage).toHaveProperty("modelRequestCount", 0);
         expect(claim.json().providerUsage).not.toHaveProperty("interruptedInputTokens");
         expect(claim.json().providerUsage).not.toHaveProperty("interruptedOutputTokens");
         expect(onLeaseCommitted).toHaveBeenCalledTimes(1);
@@ -498,7 +499,9 @@ it("reports renewable Voice separately from monthly credit after conversation an
             expect(response.statusCode, response.body).toBe(200);
             return hostedVoiceBalanceSchema.parse(response.json());
         };
-        const finishSession = async (purpose: "conversation" | "dictation", durationSeconds: number, sessionId: string) => {
+        const finishSession = async (
+            purpose: "conversation" | "dictation", durationSeconds: number, sessionId: string, monthlySeconds = 0,
+        ) => {
             const admission = await app.inject({ method: "POST", url: "/v1/voice/token", headers,
                 payload: { purpose, personaId: "nora" } });
             expect(admission.statusCode, admission.body).toBe(200);
@@ -517,7 +520,9 @@ it("reports renewable Voice separately from monthly credit after conversation an
                 payload: { leaseId, providerConversationId: sessionId } });
             for (const result of [await complete(), await complete()]) {
                 expect(result.statusCode, result.body).toBe(200);
-                expect(result.json()).toEqual({ ok: true, durationSeconds });
+                expect.soft(result.json()).toEqual({
+                    ok: true, durationSeconds, ...(monthlySeconds > 0 && { fundingSplit: { monthlySeconds, packSeconds: 0 } }),
+                });
             }
         };
         const before = await balance();
@@ -534,9 +539,9 @@ it("reports renewable Voice separately from monthly credit after conversation an
         expect(await balance()).toEqual(before);
         harness.resetEnv({ VOICE_FREE_MINUTES_PER_MONTH: "20" });
         expect(await balance()).toMatchObject({ remainingSeconds: 1200, monthlyIncludedSeconds: 1200 });
-        await finishSession("conversation", 4, "metered-conversation");
+        await finishSession("conversation", 4, "metered-conversation", 4);
         expect(await balance()).toMatchObject({ remainingSeconds: 1196 });
-        await finishSession("dictation", 8, "metered-dictation");
+        await finishSession("dictation", 8, "metered-dictation", 4);
         expect(await balance()).toMatchObject({ remainingSeconds: 1192 });
     } finally {
         try {
@@ -596,8 +601,8 @@ it.each([false, true])("settles monthly before pack credit (lot expires after ad
         }
         const complete = () => app.inject({ method: "POST", url: "/v1/voice/session/complete", headers,
             payload: { leaseId, providerConversationId: sessionId } });
-        expect((await complete()).json()).toEqual({ ok: true, durationSeconds: 75 });
-        expect((await complete()).json()).toEqual({ ok: true, durationSeconds: 75 });
+        expect((await complete()).json()).toMatchObject({ ok: true, durationSeconds: 75 });
+        expect((await complete()).json()).toMatchObject({ ok: true, durationSeconds: 75 });
         if (expiresAfterAdmission) {
             expect(await db.voicePackCreditEntry.findUnique({ where: { key: `voice:lease:${leaseId}` } }))
                 .toMatchObject({ seconds: -15, createdAt: admittedAt });
@@ -733,8 +738,8 @@ it.each([
         expect((await callback("close", { startedAtMs: now, endedAtMs: now + durationSeconds * 1000, durationSeconds })).statusCode).toBe(200);
         const complete = () => app.inject({ method: "POST", url: "/v1/voice/session/complete", headers,
             payload: { leaseId, providerConversationId: sessionId } });
-        expect((await complete()).json()).toEqual({ ok: true, durationSeconds });
-        expect((await complete()).json()).toEqual({ ok: true, durationSeconds });
+        expect((await complete()).json()).toMatchObject({ ok: true, durationSeconds });
+        expect((await complete()).json()).toMatchObject({ ok: true, durationSeconds });
         expect(await balance()).toMatchObject({ remainingSeconds: 45, packRemainingSeconds: 45, monthlyIncludedSeconds: monthlySeconds });
         expect(await packEntries()).toEqual([{ seconds: 60 }, { seconds: -15 }]);
     } finally {
@@ -897,7 +902,7 @@ it("sends the signed final-credit cause across the real bridge socket when it ti
         const completion = await app.inject({ method: "POST", url: "/v1/voice/session/complete", headers,
             payload: { leaseId, providerConversationId: sessionId } });
         expect(completion.statusCode, completion.body).toBe(200);
-        expect(completion.json()).toEqual({ ok: true, durationSeconds: 30 });
+        expect(completion.json()).toMatchObject({ ok: true, durationSeconds: 30 });
         const next = await mint();
         expect(next.statusCode).toBe(403);
         expect(next.json()).toEqual({ allowed: false, reason: "voice_balance_depleted" });
@@ -1036,7 +1041,7 @@ it("claims the lease once across replicas and settles its durable heartbeat afte
         for (const response of [await complete(), await complete()]) {
             const body = await response.json();
             expect(response.status, JSON.stringify(body)).toBe(200);
-            expect(body).toEqual({ ok: true, durationSeconds: 15 });
+            expect(body).toMatchObject({ ok: true, durationSeconds: 15 });
         }
         expect(await db.voiceConversation.count({ where: { leaseId: admission.leaseId } })).toBe(1);
         const { leaseId: nextLeaseId, token: nextToken } = z.object({ leaseId: z.string(), token: z.string() }).parse(next);
@@ -1072,7 +1077,7 @@ it("claims the lease once across replicas and settles its durable heartbeat afte
         expect((await post("/v1/voice/session/complete", { leaseId: nextLeaseId, providerConversationId: cleanSessionId })).status).toBe(404);
         const completion = await post("/v1/voice/session/complete", { leaseId: nextLeaseId, providerConversationId: reconnectedId });
         expect(completion.status).toBe(200);
-        expect(await completion.json()).toEqual({ ok: true, durationSeconds: 2 });
+        expect(await completion.json()).toMatchObject({ ok: true, durationSeconds: 2 });
     } finally {
         vi.useRealTimers();
         bridge.close();
@@ -1329,9 +1334,15 @@ it.each([
         expect(refused.json()).toEqual({ ok: false, reason: "not_found" });
         const completed = await complete(account.id);
         expect(completed.statusCode, completed.body).toBe(200);
-        const settlement = z.object({ ok: z.literal(true), durationSeconds: z.number() }).parse(completed.json());
-        expect(settlement.durationSeconds).toBe(hosted ? included : 3);
-        expect((await complete(account.id)).json()).toEqual(settlement);
+        const settlement = {
+            ok: true,
+            durationSeconds: hosted ? included : 3,
+            fundingSplit: { monthlySeconds: hosted ? monthly : 3, packSeconds: pack },
+        };
+        const replay = await complete(account.id);
+        expect(replay.statusCode, replay.body).toBe(200);
+        expect.soft(completed.json(), "first completion").toEqual(settlement);
+        expect.soft(replay.json(), "replayed completion").toEqual(settlement);
         const remaining = included - settlement.durationSeconds;
         expect(await balance()).toMatchObject({ remainingSeconds: remaining, packRemainingSeconds: Math.min(pack, remaining) });
         if (pack) {
@@ -1350,6 +1361,7 @@ it.each([
         const [conversation] = conversations;
         expect(conversation!.accountId).toBe(account.id);
         const usage = hostedVoiceProviderUsageSchema.parse(conversation!.providerUsage);
+        expect(usage.modelRequestCount).toBe(providerBodies.length);
         expect(usage.imageInputTokens).toBe(imageSent ? 4 : 0);
         expect(usage.llmUsageIncomplete).toBe(false);
         if (interrupted) {

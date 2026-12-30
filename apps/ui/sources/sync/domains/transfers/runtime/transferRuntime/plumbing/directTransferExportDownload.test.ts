@@ -1,10 +1,13 @@
 import { Platform } from 'react-native';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { socketRpcCodec } from '@happier-dev/sync-client';
 import type { FileDownloadResultV1 } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { RegistrySkillFilesPayloadV1Schema } from '@happier-dev/protocol/registries';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { t } from '@/text';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { resetRuntimeFetch, runtimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { createBrowserIrohHttpConnectionRequester } from '@/sync/runtime/browserIroh/homeTunnelHttp';
@@ -1630,6 +1633,30 @@ describe('directTransferExportDownload', () => {
         expect(cleanup).toHaveBeenCalledTimes(1);
         expect(close).not.toHaveBeenCalled();
         expect(runtimeFetchMock).not.toHaveBeenCalled();
+    });
+
+    it.each(['transport error', 'Action failure'] as const)('reports a forwarded Machine diagnostic carried as %s', async carrier => {
+        const refusal = await socketRpcCodec.decodeResult({ mode: 'plain' }, {
+            ok: false,
+            error: 'RPC target unavailable',
+            errorCode: 'target_unavailable',
+            effectAttempted: false,
+            machineAvailabilityDiagnostic: { reason: 'machine_suspended', requiredFact: 'machine_online', remedy: 'reconnect_machine' },
+        }, 'daemon.filesystem.download').catch((error: unknown) => error);
+        if (carrier === 'transport error') {
+            callGuardedMachineRpcWithPolicyMock.mockRejectedValueOnce(refusal);
+        } else {
+            callGuardedMachineRpcWithPolicyMock.mockResolvedValueOnce(readActionFailureEnvelope(refusal));
+        }
+
+        const result = await downloadBulkPayloadViaDirectExportToDestination({
+            machineId: 'machine-1',
+            serverId: 'server-a',
+            request: { t: 'workspace_file_download_v1', workingDirectory: '/repo', path: '/repo/hello.txt', asZip: false },
+            destination: createBufferedTransferDestination(128).destination,
+        });
+
+        expect(result).toEqual({ ok: false, errorCode: 'target_unavailable', error: t('errors.machineSuspended') });
     });
 
     it('returns a failure instead of throwing when direct-export prepare is unavailable for JSON downloads', async () => {

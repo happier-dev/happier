@@ -572,6 +572,13 @@ describe('pendingQueueV2 decrypt mapping', () => {
                 deliveryStatus: { status: 'blocked', reason: 'runtime_config_blocked' } },
         ] })) });
         expect(resolveSessionDeliveryFailure(messages(), session, false)?.message).not.toContain(code);
+
+        // The row a Home sends after the Session's process ended while starting: not a word about settings.
+        const ended = { ...session, active: false,
+            pendingActivationAuthorization: { status: 'failed', requestId: row.localId, requestedAt: 2, failureCode: 'runtime_start_failed' },
+            pendingActivationFailureDetails: { reason: 'spawn-rejected', spawnErrorCode: 'CHILD_EXITED_BEFORE_WEBHOOK' } } as const;
+        expect(resolveSessionDeliveryFailure(messages(), ended, false)).toEqual({
+            message: t('session.pendingMessages.deliveryBlockedReasons.sessionNotStarted'), recovery: null });
     });
 
     it('prefers typed delivery status while retaining raw-field fallback', async () => {

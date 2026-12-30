@@ -1,3 +1,4 @@
+import type { RemainingNativeRequestCountsV1 } from '@happier-dev/protocol/sessions/personal/viewer';
 import type { PendingSessionRowChangeHintV1 } from '@happier-dev/protocol/sessions/board/changeHint';
 import { reportSessionPublicationFailure } from '@/app/session/publishSessionAfterCommit';
 import { buildPendingChangedUpdate, eventRouter } from '@/app/events/eventRouter';
@@ -95,6 +96,7 @@ async function readPendingActivationPublicationStatesInTx(tx: Tx, sessionIds: re
 export type PendingResetStartWakeTarget = Readonly<{ machineId: string; custodianAccountId: string }>;
 
 type PendingChangedPublication = {
+    remainingNativeRequestCountsV1?: RemainingNativeRequestCountsV1;
     sessionId: string;
     changedByAccountId: string;
     pendingCount: number;
@@ -169,9 +171,11 @@ async function publishPendingChanged(params: PendingChangedPublication): Promise
         ...(typeof params.pendingBlockedCount === 'number' ? { pendingBlockedCount: params.pendingBlockedCount } : {}),
         ...(params.recipient ? { recipient: params.recipient } : {}),
         pendingVersion: params.pendingVersion,
+        ...(params.remainingNativeRequestCountsV1 ? { remainingNativeRequestCountsV1: params.remainingNativeRequestCountsV1 } : {}),
         changedByAccountId: params.changedByAccountId,
         ...(params.meaningfulActivityAt ? { meaningfulActivityAt: params.meaningfulActivityAt } : {}),
         pendingActivationAuthorization,
+        pendingActivationFailureDetails,
     };
     const results = await Promise.allSettled(params.recipientCursors.map(async ({ accountId, cursor }) => {
         const projection = projectSessionTranscriptPublicationPendingProjection(rawProjection, session, accountId);
@@ -179,7 +183,7 @@ async function publishPendingChanged(params: PendingChangedPublication): Promise
         await eventRouter.emitUpdate({
             userId: accountId,
             payload: buildPendingChangedUpdate(
-                { sessionId: params.sessionId, ...projection.value, pendingActivationFailureDetails,
+                { sessionId: params.sessionId, ...projection.value,
                     ...(accountId === session.accountId ? { pendingFromOthersCount } : {}),
                     ...(accountId === session.accountId && pendingExecutionRunIds.length > 0 ? { pendingExecutionRunIds } : {}) },
                 cursor,

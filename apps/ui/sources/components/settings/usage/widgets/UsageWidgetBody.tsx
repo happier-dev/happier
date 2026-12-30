@@ -17,7 +17,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { UsageBodyReadFailed, type UsageBodyProps, type UsageSuppliedBreakdown, type UsageWidgetPresentationInputs } from './usageBodyKit';
 import { UsageExactHistoryDemandContext } from './usageMountedControls';
 import { UsageWidgetBodyBatchContext, UsageWidgetPageAuthorityContext } from './usageWidgetPageContext';
-import { UsageCoachGlanceDemand, useUsageWidgetModel, useUsageWidgetDemandModel } from './usageWidgetBatch';
+import { useUsageWidgetModel, useUsageWidgetDemandModel } from './usageWidgetBatch';
 import type { UsageQueryWidgetId, UsageWidgetDemand } from './usageWidgetQueryDemandHost';
 import { useUsageQueryActions } from './useUsageQueryActions';
 import { UsageDailyWidget } from './UsageDailyWidget';
@@ -167,12 +167,7 @@ export const UsageWidgetBody = React.memo(function UsageWidgetBody(
 type UsageQueryWidgetBodyInput = UsageWidgetBodyInput & Readonly<{ id: UsageQueryWidgetId }>;
 
 const UsageStandaloneQueryWidgetBody = React.memo(function UsageStandaloneQueryWidgetBody(props: UsageQueryWidgetBodyInput) {
-  if (props.id === 'usage_coach') return (
-    <UsageCoachGlanceDemand>
-      {coachGlance => <UsageQueryWidgetBody {...props} coachGlance={coachGlance} />}
-    </UsageCoachGlanceDemand>
-  );
-  if (props.widgetSurface && (props.id === 'usage_resets' || props.id === 'usage_plan_fit' || props.id === 'usage_projections')) {
+  if (props.widgetSurface) {
     return <UsageStandalonePageAuthority serverId={props.serverId}>
       <UsageQueryWidgetBody {...props} />
     </UsageStandalonePageAuthority>;
@@ -194,9 +189,8 @@ function UsageStandalonePageAuthority({ serverId, children }: Readonly<{ serverI
 }
 
 // Reporting settled geometry does not rerun the query subscriber when its inputs and selected facts are unchanged.
-const UsageQueryWidgetBody = React.memo(function UsageQueryWidgetBody({ coachGlance, ...props }:
-  UsageQueryWidgetBodyInput & Readonly<{ coachGlance?: boolean }>) {
-  const read = useUsageWidgetModel(props.input, props.id, coachGlance);
+const UsageQueryWidgetBody = React.memo(function UsageQueryWidgetBody(props: UsageQueryWidgetBodyInput) {
+  const read = useUsageWidgetModel(props.input, props.id);
   return <UsageQueryWidgetPresentation {...props} {...read} />;
 });
 

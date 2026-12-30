@@ -122,6 +122,31 @@ describe('OperationsOutcomeGroup', () => {
     ));
   });
 
+  it('shows acceptance on reopening with only the operation address, then shows the actual receipt', async () => {
+    const pending = {
+      subject: { kind: 'deploymentEnvironment', serverId: 'srv', environmentId: 'env' },
+      finding: { kind: 'workflow', runId: 'workflow-run', result: null },
+      produced: { approvals: [], pullRequests: [], operations: [], receipts: [],
+        pendingOperations: [{ serverId: 'srv', machineId: 'machine', operationId: 'accepted-operation' }] },
+    } satisfies OperationsRunOutcomeInput;
+    const show = vi.spyOn(Modal, 'show').mockImplementation(() => 'modal');
+    const renderOutcome = (outcome: OperationsRunOutcomeInput) => <InjectedAuthProvider credentials={null}>
+      <OperationsOutcomeGroup input={outcome} testID="accepted" />
+    </InjectedAuthProvider>;
+    const screen = await renderScreen(renderOutcome(pending));
+    try {
+      expect(screen.findAllByType(Item).find(node => node.props.testID === 'accepted.applied')?.props.detail).toBe('workflows.triggers.guided.outcome.accepted');
+      await screen.pressByTestIdAsync('accepted.applied');
+      expect(show).toHaveBeenLastCalledWith(expect.objectContaining({
+        props: expect.objectContaining({ serverId: 'srv', operationId: 'accepted-operation' }),
+      }));
+      await screen.update(renderOutcome({ ...pending, produced: {
+        ...pending.produced, receipts: [{ serverId: 'srv', environmentId: 'env', deploymentId: 'receipt', state: 'succeeded' }],
+      } }));
+      expect(screen.findAllByType(Item).find(node => node.props.testID === 'accepted.applied')?.props.detail).toBe('projects.deployments.stateSucceeded');
+    } finally { await screen.unmount(); }
+  });
+
   it('publishes exactly its approval navigation and withdraws hidden outcome addresses', async () => {
     const home = await createPlainArtifactHomeFixture('https://workflow-approval-navigation.test');
     try {

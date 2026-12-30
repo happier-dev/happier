@@ -20,6 +20,7 @@ export const BrowserAutomationErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'policy_denied',
   'reviewed_form_changed',
   'runtime_unavailable',
+  'selector_ambiguous',
   'selector_not_found',
   'stale_navigation',
   'timed_out',

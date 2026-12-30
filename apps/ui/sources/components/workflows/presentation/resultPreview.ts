@@ -1,3 +1,5 @@
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+
 /**
  * Single owner of workflow agent result/summary normalization (U-9/#11/U-20).
  *
@@ -41,6 +43,12 @@ export function normalizeResultPreview(raw: string): NormalizedResultPreview {
     }
 
     return { kind: 'text', display: trimmed };
+}
+
+/** The selected Run output is nullable before it becomes display text. */
+export function normalizeWorkflowRunResultPreview(value: JsonValue | undefined): NormalizedResultPreview | null {
+    if (value === null || value === undefined) return null;
+    return normalizeResultPreview(typeof value === 'string' ? value : JSON.stringify(value));
 }
 
 export type ClampedPreviewLines = Readonly<{

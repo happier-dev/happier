@@ -10,6 +10,7 @@ import type { IrohEndpointDescriptorV1 } from '@happier-dev/protocol';
 
 import { createDaemonMachineIrohRuntime } from '@/daemon/peer/iroh/daemonMachineIrohRuntime';
 import { MACHINE_CARRIER_ALPN_V1 } from '@/daemon/peer/iroh/machineCarrier';
+import { logger } from '@/ui/logger';
 
 type DaemonMachineIrohRuntime = Awaited<ReturnType<typeof createDaemonMachineIrohRuntime>>;
 type ReadinessRuntime =
@@ -84,8 +85,13 @@ export async function checkRunnerBrokerNonInferenceReadiness(input: Readonly<{
   } finally {
     try {
       await tunnel?.close();
-    } finally {
+    } catch {
+      logger.warnLocalFile('Runner broker readiness tunnel close failed');
+    }
+    try {
       await runtime.shutdown();
+    } catch {
+      logger.warnLocalFile('Runner broker readiness endpoint shutdown failed');
     }
   }
 }

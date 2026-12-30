@@ -1,3 +1,4 @@
+import { projectPresetAgentCliEnvironment } from '@/plugins/runtime/exec/system/tools/agentCliBinding';
 import { resolveCurrentSessionCapabilityBinding } from '@/session/presentation/currentSessionUiBindings';
 import { randomUUID } from 'node:crypto';
 import { CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -42,6 +43,8 @@ import {
     AgentRuntimeDaemonTurnPayloadV1Schema,
     ComposerStagedMediaAdmissionSettlementV1Schema,
 } from './agentRuntimeRunnerProtocol';
+import { createDirectCredentialWithdrawalError } from '@/session/services/sessionTeamCredentialLaunchError';
+import { DIRECT_SIGN_IN_REFUSED_RESTART } from '@/daemon/plannedRunnerRestart/sessionRunnerRestartAdmission';
 import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE, TURN_ADMISSION_CONNECTED_SERVICE_POOL_PENDING, TURN_ADMISSION_TEAM_CREDENTIAL_BINDING_NOT_CURRENT } from './agentRuntimeDaemonServiceProtocol';
 import type {
     SessionModelTransitionProviderTargetAuthorizer,
@@ -60,6 +63,7 @@ import {
     admitCurrentRunnerSessionInput,
     attestCurrentRunnerAgentSessionOpen,
     authorizeCurrentAgentRuntimeDaemonModelTransition,
+    requestCurrentAgentRuntimeDaemonModelRefresh,
     closeCurrentRunnerTeamCredentialProviderBinding,
     createCurrentRunnerManagedProviderRunServices,
     dispatchCurrentAgentRuntimeDaemonServiceRequest,
@@ -151,7 +155,7 @@ function createRunnerSourceUnavailableError(message: string): Error {
 }
 
 function reportRunnerSourceCleanupFailure(error: unknown): void {
-    logger.warn('[agent-session] Runner Agent source cleanup failed', readUnexpectedActionErrorDiagnosticV1(error));
+    logger.warnLocalFile('[agent-session] Runner Agent source cleanup failed', readUnexpectedActionErrorDiagnosticV1(error));
 }
 
 function requireClaimedRunnerSource(
@@ -413,7 +417,7 @@ export async function createRunnerAgentSessionRuntimeBootstrap(input: Readonly<{
         });
     const daemonModelTransitionAuthorizer:
         SessionModelTransitionProviderTargetAuthorizer =
-            async (params, signal) => {
+            Object.assign(async (params: Parameters<SessionModelTransitionProviderTargetAuthorizer>[0], signal?: AbortSignal) => {
                 const authorizer =
                     requireClaimed().daemonModelTransitionAuthorizer;
                 if (!authorizer) {
@@ -422,7 +426,13 @@ export async function createRunnerAgentSessionRuntimeBootstrap(input: Readonly<{
                     );
                 }
                 return await authorizer(params, signal);
-            };
+            }, {
+                async refresh(params: Parameters<NonNullable<SessionModelTransitionProviderTargetAuthorizer['refresh']>>[0], signal?: AbortSignal) {
+                    const refresh = requireClaimed().daemonModelTransitionAuthorizer?.refresh;
+                    if (!refresh) throw createRunnerSourceUnavailableError('Runner Agent model-transition authority is unavailable');
+                    return await refresh(params, signal);
+                },
+            });
     const externalSessionHostOperations:
         ExternalSessionHostOperationPortFactory =
             Object.freeze({
@@ -1574,13 +1584,21 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
             });
     const daemonModelTransitionAuthorizer:
         SessionModelTransitionProviderTargetAuthorizer =
-            async (params, signal) =>
+            Object.assign(async (params: Parameters<SessionModelTransitionProviderTargetAuthorizer>[0], signal?: AbortSignal) =>
                 await authorizeCurrentAgentRuntimeDaemonModelTransition({
                     signal,
                     authority: expectedAuthority,
                     requestId: randomUUID(),
                     selection: params.selection,
-                });
+                }), {
+                async refresh(params: Parameters<NonNullable<SessionModelTransitionProviderTargetAuthorizer['refresh']>>[0], signal?: AbortSignal) {
+                    return await requestCurrentAgentRuntimeDaemonModelRefresh({
+                        authority: expectedAuthority,
+                        operation: { kind: 'model_transition.refresh', ...params },
+                        signal,
+                    });
+                },
+            });
     let runtimePromise: Promise<AgentRuntime> | null = null;
     let preparedManagedProviderBindingPromise:
         ReturnType<
@@ -1999,7 +2017,10 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                     ? () => params.environment ?? Object.freeze({})
                     : () => sessionLaunchEnvironment,
                 ...(input.executionRunSnapshot && params.processOwner?.kind === 'run'
-                    ? { executionRunCwd: params.cwd } : {}),
+                    ? {
+                        executionRunCwd: params.cwd,
+                        presetAgentCliEnvironment: projectPresetAgentCliEnvironment(binding.agentId, params.presetAgentCliEnvironment),
+                    } : {}),
                 signal: params.signal,
                 dispatch: async (operation, options) =>
                     await dispatchCurrentRunnerDaemonPluginService({
@@ -2062,10 +2083,14 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                             ),
                             ...(witness.sealedGitIdentityV1 ? { sealedGitIdentityV1: witness.sealedGitIdentityV1 } : {}),
                             ...(options.keepsGitName ? { keepsGitName: true } : {}),
+                            ...(options.verifiedPresentPendingInput ? {
+                                fromPendingInput: options.verifiedPresentPendingInput === 'owner' ? true : 'editor',
+                            } : {}),
                         },
                     }),
                 });
             const response = await (options.keepsGitName ? authorize() : gitTurn.admit(authorize));
+            options.signal.throwIfAborted();
             if (
                 response.ok
                 && response.result.kind === 'turn.admission'
@@ -2090,6 +2115,14 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
             }
             const refusal = response.ok && response.result.kind === 'turn.admission' && response.result.status === 'denied'
                 ? response.result.reason : null;
+            if (refusal === DIRECT_SIGN_IN_REFUSED_RESTART) {
+                throw new DOMException('Session runner is handing off this input', 'AbortError');
+            }
+            if (refusal === 'access_removed' && response.ok && response.result.kind === 'turn.admission'
+                && response.result.status === 'denied' && response.result.credentialScope) {
+                const { details, failureCause } = createDirectCredentialWithdrawalError(response.result.credentialScope);
+                throw Object.assign(createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect'), { details, failureCause });
+            }
             const canRecover = refusal === TURN_ADMISSION_TEAM_CREDENTIAL_BINDING_NOT_CURRENT
                 || refusal === TURN_ADMISSION_CONNECTED_SERVICE_POOL_PENDING;
             throw Object.assign(createNativeAgentSessionEffectBoundaryError(
@@ -2124,7 +2157,8 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                 ...(params.ownerRuntimeFacts ? { ownerRuntimeFacts: params.ownerRuntimeFacts } : {}),
                 signal: params.signal,
             });
-            return attested.modelIntent ? { modelIntent: attested.modelIntent } : undefined;
+            const { modelIntent, goalConditions } = attested;
+            return modelIntent || goalConditions ? { modelIntent, goalConditions } : undefined;
         },
         managedProviderRunServices: createCurrentRunnerManagedProviderRunServices(expectedAuthority),
         async prepareTeamCredentialProviderBinding(params) {

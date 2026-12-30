@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
 
 import { TriggerApprovalHostContext, type TriggerApprovalHost } from '@/components/workflows/triggers/triggerApprovalHost';
@@ -46,6 +47,12 @@ it('shows the saved choice, and none for another profile chosen before', async (
     expect((await lineFor({ definition: NOTHING_CHOSEN }, 'custom:careful')).chosen).toBeNull();
     // A tool of the person's own keeps an earlier choice changeable, but no visitor writes there.
     expect((await lineFor({ definition: NOTHING_CHOSEN }, EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, false)).text).not.toContain('stranger.reaches');
+});
+
+it('names the retained Read only profile when reopening a saved Event', async () => {
+    const saved = await lineFor({ definition: NOTHING_CHOSEN }, READ_ONLY_APPROVAL_PROFILE_ID, false);
+    expect(saved.chosen).toBeNull();
+    expect(saved.text).toContain(`${COPY}.applies.runsFollowProfile(profile=settingsApiTokens.detail.readOnlyActions)`);
 });
 
 // Owner 12-14: step, then workflow, then trigger. A trigger must not promise what its workflow overrides; asking first is never overridden.

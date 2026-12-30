@@ -9,12 +9,12 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { normalizeConnectedServiceSelectionInput, resolveFanoutConnectedServicesSelections } from '../../connect/normalizeConnectedServiceSelectionInput.js';
 
-export type TeamCredentialSourceRef = Readonly<{ resourceId: string; teamId?: string }>;
+export type TeamCredentialSourceRef = Readonly<{ resourceId: string; teamId?: string | null }>;
 export type TeamCredentialSourceSelection = Readonly<{ serverId?: string; resources: readonly TeamCredentialSourceRef[] }>;
 
 /** Public names captured by the recipient catalog owner, never credential or routing authority. */
 export const TeamCredentialApprovalSourceSchema = lazyZodSchema(() => z.strictObject({
-  teamId: z.string(), resourceId: z.string(), teamName: z.string(), accountName: z.string(),
+  teamId: z.nullable(z.string()), resourceId: z.string(), teamName: z.string(), accountName: z.string(),
 }));
 export type TeamCredentialApprovalSource = z.infer<typeof TeamCredentialApprovalSourceSchema>;
 
@@ -30,7 +30,7 @@ export function selectTeamCredentialSourcesForApproval(input: unknown): TeamCred
   const add = (value: unknown) => {
     const ref = readRecord(value);
     if (typeof ref.resourceId === 'string') refs.set(ref.resourceId, { resourceId: ref.resourceId,
-      ...(typeof ref.teamId === 'string' ? { teamId: ref.teamId } : {}) });
+      ...(typeof ref.teamId === 'string' || ref.teamId === null ? { teamId: ref.teamId } : {}) });
   };
   add(selection.teamCredentialModel);
   if (Array.isArray(selection.teamCredentialBindings)) selection.teamCredentialBindings.forEach(add);
@@ -51,7 +51,8 @@ export function selectTeamCredentialSourcesForApproval(input: unknown): TeamCred
 }
 
 export function appendTeamCredentialSourceSummary(summary: string, sources: readonly TeamCredentialApprovalSource[]): string {
-  return sources.length ? `${summary}\n\n${sources.map(source => `Uses ${source.teamName}’s shared ${source.accountName}.`).join(' ')}` : summary;
+  return sources.length ? `${summary}\n\n${sources.map(source => source.teamId === null ? `Uses a credential shared by ${source.teamName}.`
+    : `Uses ${source.teamName}’s shared ${source.accountName}.`).join(' ')}` : summary;
 }
 
 /** Match only selected resources against public names captured on their exact Home. */
@@ -63,7 +64,7 @@ export function resolveCapturedTeamCredentialApprovalSources(params: Readonly<{
   const presentation = params.context.teamCredentialPresentation;
   const known = presentation && presentation.serverId === serverId ? presentation.sources : [];
   return (params.selection?.resources ?? []).flatMap(ref => {
-    const source = known.find(source => source.resourceId === ref.resourceId && (!ref.teamId || source.teamId === ref.teamId));
+    const source = known.find(source => source.resourceId === ref.resourceId && (ref.teamId === undefined || source.teamId === ref.teamId));
     return source ? [source] : [];
   });
 }
@@ -100,7 +101,8 @@ export async function prepareTeamCredentialSources(params: Readonly<{ deps: Pick
       let cursor: string | null = null;
       do {
         const page = TeamCredentialResourceDiscoveryPageV1Schema.safeParse(await read('teams.credentials.entitled.list', {
-          teamIds: [], resourceIds: unqualifiedIds, ...(cursor ? { cursor } : {}),
+          teamIds: [], resourceIds: unqualifiedIds,
+          ...(refs.some(ref => ref.teamId === null) ? { includeAccountShares: true } : {}), ...(cursor ? { cursor } : {}),
         }));
         if (!page.success) break;
         for (const resource of page.data.resources) {
@@ -131,10 +133,12 @@ export async function prepareTeamCredentialSources(params: Readonly<{ deps: Pick
         } while (cursor && !selectedResource);
       } else {
         const resource = discovered.get(ref.resourceId);
-        if (!resource) continue;
-        selectedTeam = await readTeam(resource.teamId);
-        // Unqualified references historically select from active member Teams.
-        if (!selectedTeam?.name || selectedTeam.viewerRole === null || selectedTeam.archivedAt !== null) continue;
+        if (!resource || (ref.teamId !== undefined && ref.teamId !== resource.teamId)) continue;
+        if (resource.teamId !== null) {
+          selectedTeam = await readTeam(resource.teamId);
+          // Unqualified references historically select from active member Teams.
+          if (!selectedTeam?.name || selectedTeam.viewerRole === null || selectedTeam.archivedAt !== null) continue;
+        }
         selectedResource = resource;
       }
     } catch {
@@ -142,7 +146,9 @@ export async function prepareTeamCredentialSources(params: Readonly<{ deps: Pick
       params.context.signal?.throwIfAborted();
     }
     // Scope retirement from the captured keyholder is not an optional HTTP display failure.
-    if (selectedResource && selectedTeam) {
+    if (selectedResource?.teamId === null && selectedResource.sourceOwnerDisplayName) {
+      sources.push({ teamId: null, resourceId: selectedResource.id, teamName: selectedResource.sourceOwnerDisplayName, accountName: '' });
+    } else if (selectedResource && selectedTeam) {
       const accountName = await params.deps.privateLabelOpen?.({
         binding: { entity: 'team_credential_resource', field: 'displayName', id: selectedResource.id },
         label: selectedResource.displayName, readPolicy: { kind: 'team-resource' },

@@ -8,6 +8,13 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 
 export const REQUESTER_HOME_READ_UNAVAILABLE_MESSAGE = 'Requester Home is temporarily unavailable. Retry when it is available.';
 
+export function rethrowUnavailableRestrictedHomeRead(error: unknown): void {
+  const failure = classifyServerEndpointError(error);
+  if (failure.retryable && failure.kind !== 'generation_conflict') {
+    throw new PluginError({ code: 'server_unreachable', retryable: true, message: REQUESTER_HOME_READ_UNAVAILABLE_MESSAGE }, { cause: error });
+  }
+}
+
 const REQUESTER_SESSION_CUSTODY_REFUSAL_CODES = [
   // Prior daemons reported all binding and Home refusals under this code.
   'requester_session_custody_binding_mismatch',

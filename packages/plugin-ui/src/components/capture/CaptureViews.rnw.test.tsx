@@ -1,10 +1,12 @@
 import { act } from 'react';
 import { describe, expect, it, vi } from 'vitest';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DatabaseCaptureEndpointV1, DatabaseCaptureSummaryV1 } from '@happier-dev/plugin-sdk/database';
 import { CaptureEndpoints, CaptureLogs, CaptureQueries, CaptureQueryDetail, CaptureTraces, requestLabelOf } from '@happier-dev/plugin-ui/components';
 
 import { HappierUiPlatformProvider } from '../../environment/context.js';
 import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
+import { HAPPIER_PAGE_METRICS } from '../../presentation/layout/pageMetrics.js';
 import { readHitAreaReach } from '../../presentation/interaction/hitArea.testSupport.js';
 import { CapturedLogLines } from './CapturedLogLines.js';
 import { PluginUiProvider } from '../PluginUiProvider.js';
@@ -12,6 +14,33 @@ import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
 import { createHostApiStub, createSurfaceContext } from '../../surfaceFixture.testSupport.js';
 
 describe('the public capture renderers', () => {
+  it.each([
+    ['Endpoints', 'No grouped endpoints'],
+    ['Traces', 'No requests in this window'],
+    ['Logs', 'No log lines in this window'],
+  ])('starts the empty line of %s on the sheet edge, where the tabs above it start', (list, words) => {
+    const context = createSurfaceContext();
+    const none = { items: [], loading: false, locale: 'en-GB' };
+    const view = mountThroughReactNativeWeb(
+      <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+        {list === 'Endpoints' ? <CaptureEndpoints {...none} onOpen={() => {}} />
+          : list === 'Traces' ? <CaptureTraces {...none} onOpen={() => {}} />
+            : <CaptureLogs {...none} readBody={async () => ({ text: '', secretMaskingIncomplete: false })} />}
+      </PluginUiProvider>,
+    );
+    try {
+      let node = [...view.container.querySelectorAll<HTMLElement>('*')]
+        .filter(element => element.textContent?.startsWith(words)).at(-1) ?? null;
+      expect(node).not.toBeNull();
+      let startPx = 0;
+      for (; node && node !== view.container; node = node.parentElement) {
+        const style = getComputedStyle(node);
+        startPx += (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.marginLeft) || 0);
+      }
+      expect(startPx).toBe(HAPPIER_PAGE_METRICS.sheetInsetPx);
+    } finally { view.unmount(); }
+  });
+
   it.each([
     ['commit', 'Transaction · committed'],
     ['rollback', 'Transaction · rolled back'],
@@ -125,7 +154,7 @@ describe('the public capture renderers', () => {
     const view = mountThroughReactNativeWeb(
       <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
         <HappierUiPlatformProvider platform={{ platform: 'ios', colorScheme: 'light' }}>
-          <CaptureLogs items={lines} loading={false} locale="en-GB" onOpenTrace={vi.fn()} readBody={async () => null} />
+          <CaptureLogs items={lines} loading={false} locale="en-GB" onOpenTrace={vi.fn()} readBody={async () => ({ text: '', secretMaskingIncomplete: false })} />
         </HappierUiPlatformProvider>
       </PluginUiProvider>,
     );
@@ -178,6 +207,56 @@ describe('the public capture renderers', () => {
       act(() => button.click());
       expect(row.textContent?.match(/draining/g)).toHaveLength(1);
       expect(readBody).toHaveBeenCalledOnce();
+    } finally { view.unmount(); }
+  });
+
+  it('keeps a truncated log prefix and exposes the refused body read’s diagnostics', async () => {
+    const log = {
+      id: 'log', worktree: 'worktree', kind: 'log', source: 'otlp', at: 0,
+      bodyPrefix: 'Request paused', bodyPrefixTruncated: true,
+    } satisfies DatabaseCaptureSummaryV1;
+    const failure = createActionExecuteFailureError({
+      ok: false, error: 'Body read refused', errorCode: 'unavailable', requestId: 'capture-read-1',
+      failureCause: { phase: 'dispatch', errorClass: 'Error', errorCode: 'collector_unavailable', httpStatus: null },
+    });
+    const context = createSurfaceContext();
+    const view = mountThroughReactNativeWeb(
+      <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+        <CaptureLogs items={[log]} loading={false} locale="en-GB" readBody={async () => { throw failure; }} />
+      </PluginUiProvider>,
+    );
+    try {
+      const row = view.container.querySelector('[data-testid="telemetry.capture.log.log"]')!;
+      await act(async () => row.querySelector<HTMLElement>('[role="button"]')!.click());
+      expect(row.textContent).toContain('Request paused…');
+      const details = [...row.querySelectorAll<HTMLElement>('[role="button"]')].find(button => button.textContent === 'Details')!;
+      await act(async () => details.click());
+      expect(row.textContent).toContain('unavailable\ndispatch\ncollector_unavailable\ncapture-read-1');
+    } finally { view.unmount(); }
+  });
+
+  it('identifies matching endpoint routes by service in the compact list', () => {
+    const endpoint = {
+      method: 'GET', route: '/report', serviceName: 'reports', requestCount: 4,
+      errorCount: 0, errorRate: 0, totalDurationMs: 60, databaseTimeMs: 12,
+    } satisfies DatabaseCaptureEndpointV1;
+    const items = [endpoint, { ...endpoint, serviceName: 'billing' }];
+    const context = createSurfaceContext();
+    const onOpen = vi.fn();
+    const view = mountThroughReactNativeWeb(
+      <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+        <CaptureEndpoints items={items} loading={false} locale="en-GB" onOpen={onOpen} />
+      </PluginUiProvider>,
+    );
+    try {
+      const rows = [...view.container.querySelectorAll<HTMLElement>('[data-testid="telemetry.capture.endpoint.GET /report"]')];
+      expect(rows).toHaveLength(2);
+      for (const [index, row] of rows.entries()) {
+        expect(row.textContent).toContain(items[index]!.serviceName);
+        expect(row.getAttribute('aria-label')).toContain(items[index]!.serviceName);
+        act(() => row.click());
+      }
+      expect(onOpen.mock.calls).toEqual(items.map(item => [item]));
     } finally { view.unmount(); }
   });
 

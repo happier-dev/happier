@@ -32,7 +32,7 @@ export const MANAGED_GITHUB_APP_ACTION_SPECS: PreNormalizedActionSpec[] = lazyAc
       },
       'identity.githubApps.create': {
         title: 'Create managed GitHub App',
-        description: 'Create a managed GitHub App registration for one Home or Team owner.',
+        description: 'Create a managed GitHub App registration for one Home or Team owner. A person enters its keys on the GitHub App page in the Home or Team settings.',
         safety: 'danger',
         sideEffectClass: 'danger',
         cliPath: ['identity', 'github-apps', 'create'],
@@ -46,7 +46,7 @@ export const MANAGED_GITHUB_APP_ACTION_SPECS: PreNormalizedActionSpec[] = lazyAc
       },
       'identity.githubApps.update': {
         title: 'Update managed GitHub App',
-        description: 'Update a managed GitHub App registration and rotate its write-only secrets.',
+        description: 'Update a managed GitHub App registration and rotate its write-only secrets. A person enters its keys on the GitHub App page in the Home or Team settings.',
         safety: 'danger',
         sideEffectClass: 'danger',
         cliPath: ['identity', 'github-apps', 'update'],

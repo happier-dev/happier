@@ -1,11 +1,14 @@
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/executor/types';
 import { addProjectExecutionSettingsV1, addProjectSetupConsentsV1, addWorkflowFileConsentV1, hasStartProjectContentV1, openProjectRequestSetupsV1, prepareStartProjectV1, saveProjectRequestRowsV1, selectProjectRequestRowsV1, type PreparedStartProjectV1, type ProjectRequestV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
+import { projectProjectListV1 } from '@happier-dev/protocol/projects/projectListProjectionV1';
+import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { SavedSecretComputerV1 } from '@happier-dev/protocol/account/settings/savedSecretComputerV1';
 import { resolveWorkflowRepositoryConsentV1, WorkflowDefinitionListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { createProjectTrustClientForAccount } from '@/sync/api/account/apiProjectTrust';
 import { readSavedSecretValuesInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { createUiProjectAccountRowsClient } from '@/sync/api/projects/projectAccountRowsClient';
+import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { openWorkspaceExecutionConfigClient, type WorkspaceExecutionConfigAccount } from '@/sync/api/workspaces/workspaceExecutionConfigClient';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 
@@ -42,7 +45,7 @@ export async function openWorkflowFileConsent(account: Account & Parameters<type
     const trust = createProjectTrustClientForAccount(account);
     const saved = await trust.readWorkflowFiles({ serverId, projectId: projectKey }, signal);
     return { agreed: Object.entries(files).every(([path, digest]) => saved.digestsByPath[path] === digest),
-        remember: () => trust.rememberWorkflowFiles({ ...saved, digestsByPath: { ...saved.digestsByPath, ...files } }, signal) };
+        remember: () => trust.rememberWorkflowFiles(saved, { ...saved.digestsByPath, ...files }, signal) };
 }
 
 /** Apply the person's saved reviews to the digests returned by the other computer. */
@@ -62,10 +65,17 @@ export async function applyRepositoryWorkflowCatalogConsentOnDevice(account: Laz
 
 /** The person's own Project in the folder where their Session on another person's computer, or on their own Restricted one, starts. */
 export async function readStartProjectOnDevice(account: ReadingAccount & WorkspaceExecutionConfigAccount & Parameters<typeof readSavedSecretValuesInContext>[0],
-    { machineId, computer }: Readonly<{ machineId: string; computer: SavedSecretComputerV1 }>, directory: string,
+    { machineId, computer }: Readonly<{ machineId: string; computer: SavedSecretComputerV1 }>, selection: string | QualifiedProjectKeyV1,
     signal?: AbortSignal): Promise<PreparedStartProjectV1> {
-    const prepared = await prepareStartProjectV1({ rows: await addProjectSetupConsentsV1('session.spawn_new',
-        selectProjectRequestRowsV1(await createUiProjectAccountRowsClient(account).read(signal), machineId),
+    const saved = await createUiProjectAccountRowsClient(account).read(signal);
+    const chosen = typeof selection !== 'string' && areServerProfileIdentifiersEquivalent(selection.serverId, account.serverId)
+        ? projectProjectListV1({ ...saved, serverId: account.serverId, machineId, normalizeServerId: resolveServerProfileScopeIdForIdentifier })
+            .items.find(({ project }) => project.projectKey === selection.projectKey)?.ref
+        : undefined;
+    const directory = typeof selection === 'string' ? selection : chosen?.rootPath;
+    if (directory === undefined) return { project: { rows: { workspaceRefs: [] } }, missingSecrets: [] };
+    const rowsForMachine = selectProjectRequestRowsV1(chosen ? { ...saved, workspaceRefs: [chosen] } : saved, machineId);
+    const prepared = await prepareStartProjectV1({ rows: await addProjectSetupConsentsV1('session.spawn_new', rowsForMachine,
         () => createProjectTrustClientForAccount(account).list(undefined, signal)), directory, machineId, readArtifact: readArtifactOf(account, signal), signal,
         readSavedSecrets: refs => readSavedSecretValuesInContext(account, refs, computer, signal) });
     const rows = await addProjectExecutionSettingsV1({ actionId: 'localServices.launcher.start', input: {} },

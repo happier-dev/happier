@@ -2,6 +2,8 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { QualifiedConnectedAccountRefJsonSchema } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
+import { CONNECTED_ACCOUNT_AUTHORIZED_INVENTORY_BOUND } from '@happier-dev/cli-common/connectedAccounts';
+import { connectedAccountActionFormSelectionV1JsonSchema } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import type { QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol';
 import { createDaemonConnectedAccountPurposeBindingRuntime } from '@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime';
 import type { RpcHandler } from '@/api/rpc/types';
@@ -60,13 +62,17 @@ describe('cold installed plugin Action form admission', () => {
         });
     });
 
-    it.each([false, true])('offers declared credentials before Action activation and refuses retirement (native %s)', async native => {
+    it.each(['own', 'native', 'retained'] as const)('offers %s credentials before Action activation and refuses retirement', async kind => {
+        const native = kind === 'native';
+        const retained = kind === 'retained';
         const pluginId = 'acme.cold-setup';
         const service = { pluginId, localId: 'account' };
         const nativeServiceSchema = { type: 'object' as const, properties: {
             pluginId: { type: 'string' as const }, localId: { type: 'string' as const },
         }, required: ['pluginId', 'localId'], additionalProperties: false as const };
-        const accountInputSchema = { type: 'object' as const, properties: { credentialRef: QualifiedConnectedAccountRefJsonSchema },
+        const accountInputSchema = { type: 'object' as const, properties: {
+            credentialRef: retained ? connectedAccountActionFormSelectionV1JsonSchema({ teamSharesOnly: true }) : QualifiedConnectedAccountRefJsonSchema,
+        },
             required: ['credentialRef'], additionalProperties: false as const };
         const fixture = await createAuthoredAdmittedPluginRuntimeFixture({
             coldStart: true,
@@ -98,6 +104,19 @@ describe('cold installed plugin Action form admission', () => {
                 status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned',
                 credentialRevision: 'csr_abcdefghijklmnopqrstuv', configurationRevision: null, configurationReady: true,
                 expiresAt: null, kind: 'token', displayName: 'Setup account', scopes: [] };
+            const team = {
+                id: 'resource-team', teamId: 'team-1', displayName: 'Team account', sourceOwnerDisplayName: null,
+                resourceRevision: 1, readiness: { kind: 'available' as const }, recoveryAction: null,
+                mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered' as const,
+                sessionUsePolicy: 'personal_allowed' as const, providerModels: [],
+                connectedServiceSelections: [{ source: 'team_resource' as const, resourceId: 'resource-team', deliveryMode: 'brokered' as const }],
+                sourcePresentation: { kind: 'connected_service' as const, service },
+            };
+            const personal = Array.from({ length: CONNECTED_ACCOUNT_AUTHORIZED_INVENTORY_BOUND }, (_, index) => {
+                const id = `personal-${index}`;
+                return { ...team, id, teamId: null,
+                    connectedServiceSelections: [{ ...team.connectedServiceSelections[0]!, resourceId: id }] };
+            });
             const credentials = createDaemonConnectedAccountPurposeBindingRuntime({
                 reloadController: fixture.controller, resolveQualifiedConnectedAccountV4Support: () => 'advertised',
                 establishedRuntimeOwner: { invokeWithReceipt: async () => { throw new Error('No credential disclosure for form options'); },
@@ -107,6 +126,7 @@ describe('cold installed plugin Action form admission', () => {
                 qualifiedApi: { listAccountsForServices: async services => ({ services, accounts: native ? [] : [profile] }),
                     listAccounts: async () => ({ service, accounts: native ? [] : [profile] }),
                     listGroups: async () => ({ groups: [] }), readGroup: async () => null },
+                listTeamResources: async () => retained ? [...personal, team] : [],
                 store: { read: async () => ({ v: 1, bindings: [] }), update: async mutate => mutate({ v: 1, bindings: [] }),
                     subscribe: () => ({ dispose() {} }) },
             });
@@ -120,7 +140,9 @@ describe('cold installed plugin Action form admission', () => {
                 qualifiedActionId: `${pluginId}/setup`, fieldPath: 'credentialRef' };
             expect(await handler(request)).toEqual({ ok: true, options: native
                 ? [{ label: 'gh', value: service, nativeServicePath: 'nativeService' }]
-                : [{ label: 'Setup account', value: profile.ref }], service });
+                : [{ label: 'Setup account', value: profile.ref }, ...(retained ? [{
+                    label: 'Team account', value: { teamId: team.teamId, selection: team.connectedServiceSelections[0] },
+                }] : [])], service });
             expect(fixture.registry.targetActionInvocations?.has(pluginId, 'setup')).toBe(false);
             fixture.registry.fencePluginConsumers?.([pluginId]);
             expect(await handler(request)).toMatchObject({ ok: false });

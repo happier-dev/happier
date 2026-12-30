@@ -11,7 +11,12 @@ import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from '@hap
 import { plugin as analyticsViewsPlugin } from '@happier-dev/plugins-analytics-views/manifest';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { metricAlertScenarios, metricAlertSeriesFixture } from '../../../../../packages/tests/src/testkit/metricAlertSeriesFixture';
-import { evaluateWorkflowMetricSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { backtestMetricAnomaly, deriveMetricSeriesRange, evaluateWorkflowMetricSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { WorkflowMetricSeriesV1Schema } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
+import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
+import { readAnalyticsOverview } from '@happier-dev/plugins-telemetry/analytics';
+import { analyticsDatabaseDefinition, createSqliteAnalyticsStore } from '../../../../../packages/plugins/telemetry/src/analytics/sqliteStore';
+import { createCaptureSqliteFixture } from '../../../../../packages/plugins/telemetry/src/testing/sqlite';
 import { HOSTED_DATA_VIEW_INVALIDATE_ACTION_ID_V1, HOSTED_DATA_VIEW_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
@@ -340,20 +345,23 @@ describe('hosted analytics Data View source', () => {
                 } });
                 expect(published.statusCode, published.body).toBe(200);
                 expect(published.json()).toEqual({ ok: true, id, revision: artifact.bodyVersion });
-                const automation = await app.inject({ method: 'POST', url: '/v3/automations', headers, payload: {
-                    automationId, name: 'Hosted analytics view', enabled: true, assignments: [],
-                    cloudDataView: { dataViewId: id, revision: artifact.bodyVersion },
-                    executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null,
-                        workflow: { t: 'plain', v: { workspace: { directory: '/repo' },
-                            executionTarget: { kind: 'detached_run' }, inlineDefinition: {
-                                version: 1, blocks: [{ kind: 'action', id: 'notice', actionId: 'notifications.notify_me',
-                                    input: { message: { kind: 'literal', value: 'Hosted analytics view' } } }],
-                            } } } },
-                    triggers: [{ triggerId, trigger: {
-                        kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt },
-                    } }],
-                } });
-                expect(automation.statusCode, automation.body).toBe(200);
+                const scheduleView = async (automationId: string, triggerId: ReturnType<typeof AutomationTriggerIdSchema.parse>, scheduledAt: number, revision: number) => {
+                    const automation = await app.inject({ method: 'POST', url: '/v3/automations', headers, payload: {
+                        automationId, name: 'Hosted analytics view', enabled: true, assignments: [],
+                        cloudDataView: { dataViewId: id, revision },
+                        executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null,
+                            workflow: { t: 'plain', v: { workspace: { directory: '/repo' },
+                                executionTarget: { kind: 'detached_run' }, inlineDefinition: {
+                                    version: 1, blocks: [{ kind: 'action', id: 'notice', actionId: 'notifications.notify_me',
+                                        input: { message: { kind: 'literal', value: 'Hosted analytics view' } } }],
+                                } } } },
+                        triggers: [{ triggerId, trigger: {
+                            kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt },
+                        } }],
+                    } });
+                    expect(automation.statusCode, automation.body).toBe(200);
+                };
+                await scheduleView(automationId, triggerId, scheduledAt, artifact.bodyVersion);
                 const trigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } });
                 const issuedAt = Date.now();
                 const arm = { ...binding, operation: 'dataView.arm',
@@ -449,19 +457,22 @@ describe('hosted analytics Data View source', () => {
                     expect(queries).toBe(0);
                     await db.account.update({ where: { id: owner.id }, data: { plan: 'pro' } });
                 }
-                const worker = startGrowthWorker();
-                try {
-                    const settled = await vi.waitFor(async () => {
-                        const current = await db.automationRun.findUniqueOrThrow({ where: { id: run.id } });
-                        expect(['succeeded', 'failed', 'outcome_uncertain']).toContain(current.state);
-                        return current;
-                    });
-                    expect(settled).toMatchObject({ state: 'succeeded', errorCode: null, dataViewResultRowCount: 2 });
-                    expect(settled.dataViewResultCiphertext).toBeInstanceOf(Uint8Array);
-                    expect(settled.dataViewResultCiphertext!.byteLength).toBeLessThanOrEqual(65_536);
-                } finally {
-                    await worker.stop();
-                }
+                const settleScheduledView = async (runId: string) => {
+                    const worker = startGrowthWorker();
+                    try {
+                        return await vi.waitFor(async () => {
+                            const current = await db.automationRun.findUniqueOrThrow({ where: { id: runId } });
+                            expect(['succeeded', 'failed', 'outcome_uncertain']).toContain(current.state);
+                            return current;
+                        });
+                    } finally {
+                        await worker.stop();
+                    }
+                };
+                const settled = await settleScheduledView(run.id);
+                expect(settled).toMatchObject({ state: 'succeeded', errorCode: null, dataViewResultRowCount: 2 });
+                expect(settled.dataViewResultCiphertext).toBeInstanceOf(Uint8Array);
+                expect(settled.dataViewResultCiphertext!.byteLength).toBeLessThanOrEqual(65_536);
                 const result = await app.inject({ method: 'GET', headers: automationHeaders,
                     url: HOSTED_DATA_VIEW_RESULT_PATH_V1.replace(':runId', run.id) });
                 expect(result.statusCode, result.body).toBe(200);
@@ -553,6 +564,39 @@ describe('hosted analytics Data View source', () => {
                 expect(retained.json()).toMatchObject({ runId: run.id, viewRevision: artifact.bodyVersion,
                     sourceKind: 'analytics_view', rowCount: 2 });
 
+                if (sourceOwner === 'Account') {
+                    // The original one-shot has fired. Review a new occurrence of the same View.
+                    const renewedAutomationId = randomUUID();
+                    const renewedTriggerId = AutomationTriggerIdSchema.parse(randomUUID());
+                    const renewedScheduledAt = Date.now() - 1_000;
+                    await scheduleView(renewedAutomationId, renewedTriggerId, renewedScheduledAt, 2);
+                    const renewedTrigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: renewedTriggerId } });
+                    const renewedIssuedAt = Date.now();
+                    const signedRenewal = await account.signDataView({
+                        ...arm, automationId: renewedAutomationId, triggerId: renewedTriggerId, triggerRevision: renewedTrigger.revision,
+                        dataViewRevision: 2, schedule: { kind: 'once', scheduledAt: renewedScheduledAt }, startsAt: renewedScheduledAt,
+                        issuedAt: renewedIssuedAt, expiresAt: renewedIssuedAt + proofLifetimeMs,
+                    });
+                    const rearmed = await app.inject({ method: 'POST', url: PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1,
+                        headers, payload: signedRenewal });
+                    expect(rearmed.statusCode, rearmed.body).toBe(200);
+                    await runAutomationScheduleWorkerPass({ now: new Date() });
+                    const renewedRun = await db.automationRun.findFirstOrThrow({
+                        where: { automationId: renewedAutomationId }, include: { assignments: true },
+                    });
+                    expect(renewedRun.assignments).toEqual([]);
+                    expect(await settleScheduledView(renewedRun.id)).toMatchObject({
+                        state: 'succeeded', errorCode: null, dataViewResultRowCount: 2,
+                    });
+                    const renewedResult = await app.inject({ method: 'GET', headers,
+                        url: HOSTED_DATA_VIEW_RESULT_PATH_V1.replace(':runId', renewedRun.id) });
+                    expect(renewedResult.statusCode, renewedResult.body).toBe(200);
+                    expect(HostedDataViewReadResultSuccessV1Schema.parse(renewedResult.json())).toMatchObject({
+                        runId: renewedRun.id, viewId: id, viewRevision: 2, sourceKind: 'analytics_view',
+                        projection: { totalEvents: 30 },
+                    });
+                }
+
                 const removed = await app.inject({
                     method: 'POST', url: homeDomainActionPathForMethod(HOSTED_DATA_VIEW_REMOVE_ACTION_ID_V1, 'POST'),
                     headers, payload: { viewArtifactId: artifact.id },
@@ -563,7 +607,7 @@ describe('hosted analytics Data View source', () => {
                     url: HOSTED_DATA_VIEW_RESULT_PATH_V1.replace(':runId', run.id) });
                 expect(erased.statusCode).toBe(409);
                 expect(erased.json()).toEqual({ ok: false, code: 'data_view_result_unavailable' });
-                expect(queries).toBe(1);
+                expect(queries).toBe(sourceOwner === 'Account' ? 2 : 1);
                 expect(logSpies.some(spy => spy.mock.calls.some(args => JSON.stringify(args).includes(rawTransportCanary))))
                     .toBe(false);
             }, { authentication: 'real' });
@@ -576,22 +620,31 @@ describe('hosted analytics Data View source', () => {
         }
     });
 
-    it.each(['trend', 'funnel'] as const)('evaluates a published %s alert and backtest using the saved measure', async operation => {
+    it.each([
+        { operation: 'trend', seasonality: 'none' },
+        { operation: 'funnel', seasonality: 'none' },
+        { operation: 'funnel', seasonality: 'none', rollingWindowDays: 7 },
+        { operation: 'funnel', seasonality: 'weekday', rollingWindowDays: 7 },
+    ] as const)('matches a published $operation check to its View series ($seasonality, rolling: $rollingWindowDays)', async scenario => {
+        const { operation, seasonality } = scenario;
+        const rollingWindowDays = 'rollingWindowDays' in scenario ? scenario.rollingWindowDays : undefined;
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro' } });
         const { environment } = await createSource(owner.id);
         const headers = { authorization: 'Bearer ' + await auth.createToken(owner.id, undefined, {
             signIn: 'new', kind: 'account', authority: 'present_user',
         }) };
         const id = randomUUID();
-        const bucketMs = 60_000;
+        const bucketMs = rollingWindowDays ? 86_400_000 : 60_000;
         const scheduledFor = Math.floor(Date.now() / bucketMs) * bucketMs;
-        const from = scheduledFor - 2 * bucketMs;
+        const periodMs = (rollingWindowDays ?? 1) * bucketMs;
+        const latestFrom = scheduledFor - periodMs;
+        const from = latestFrom - (seasonality === 'weekday' ? 7 : 1) * bucketMs;
         const window = { serverId, environmentId: environment.id, since: from - bucketMs, until: scheduledFor - bucketMs, bucketMs };
         const steps = [{ event: 'checkout_started' }, { event: 'purchase' }];
         const authored = encodeAnalyticsViewArtifact({ title: 'Audience', hostedDataViewId: id,
             source: { kind: 'product-analytics', query: operation === 'trend'
                 ? { operation, input: window }
-                : { operation, input: { ...window, steps } } },
+                : { operation, input: { ...window, steps, ...(rollingWindowDays ? { rollingWindowDays } : {}) } } },
             presentation: { kind: 'chart', measure: operation === 'trend' ? 'uniqueActors' : 'conversionFromStart' } });
         const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: owner.id,
             kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1, headerVersion: 1, bodyVersion: 1,
@@ -601,8 +654,8 @@ describe('hosted analytics Data View source', () => {
         const revision = { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion };
         const kit = await createPluginTestkit({ manifest: analyticsViewsPlugin.manifest, module: analyticsViewsPlugin });
         const periods = [
-            { period: { from, to: from + bucketMs }, value: operation === 'trend' ? 12 : 0.4 },
-            { period: { from: from + bucketMs, to: scheduledFor }, value: operation === 'trend' ? 15 : 0 },
+            { period: { from, to: from + periodMs }, value: operation === 'trend' ? 12 : 0.4 },
+            { period: { from: latestFrom, to: scheduledFor }, value: operation === 'trend' ? 15 : 0 },
         ];
         const unavailable = () => { throw new Error('Unexercised Actions service boundary'); };
         vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
@@ -616,13 +669,18 @@ describe('hosted analytics Data View source', () => {
             if (sql.includes('windowFunnel')) {
                 expect(url.searchParams.get('param_bucketMs')).toBe(String(bucketMs));
                 expect(sql).toContain('AS conversionFromStart');
+                if (rollingWindowDays) {
+                    expect(url.searchParams.get('param_windowDays')).toBe(String(rollingWindowDays));
+                    expect(url.searchParams.get('param_lastBucket')).toBe(String(latestFrom));
+                }
                 return new Response([
-                    { at: from, conversionFromStart: 0.4 }, { at: from + bucketMs, conversionFromStart: 0 },
+                    { at: from, conversionFromStart: 0.4 }, { at: latestFrom, conversionFromStart: 0 },
                 ].map(row => JSON.stringify(row)).join('\n'));
             }
             throw new Error('Unexpected ClickHouse query');
         });
         try {
+            let viewSeries: ReturnType<typeof WorkflowMetricSeriesV1Schema.parse>['periods'] = [];
             await withAuthenticatedTestApp(async app => {
                 await automationRoutes(app);
                 registerHostedAnalyticsRoutes(app);
@@ -665,7 +723,8 @@ describe('hosted analytics Data View source', () => {
                 const series = await kit.invokeAction(WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1.localId, {
                     viewRef: { artifactId: artifact.id, revision }, range: { from, to: scheduledFor },
                 }, invocation);
-                expect(series).toMatchObject({ periods });
+                viewSeries = WorkflowMetricSeriesV1Schema.parse(series).periods;
+                expect(viewSeries).toEqual(periods);
             }, { authentication: 'real' });
             const view = await db.dataView.findUniqueOrThrow({ where: { id } });
             const source = PrivateBrokerAnalyticsViewDefinitionV1Schema.parse(JSON.parse(decryptString(
@@ -674,11 +733,87 @@ describe('hosted analytics Data View source', () => {
             const partition = hostedAnalyticsPartition(environment.projectSourceId, environment.id);
             const outcome = await runHostedAnalyticsViewEffect({ view, source, partition, env: process.env, signal: new AbortController().signal,
                 leaseExpiresAt: new Date(Date.now() + 20_000), queryExpiresAt: new Date(Date.now() + 20_000),
-                alertSeries: { scheduledFor, seasonality: 'none' } });
-            expect(outcome).toMatchObject({ status: 200, body: { ok: true, metricSeries: { periods } } });
+                alertSeries: { scheduledFor, seasonality } });
+            expect(outcome).toMatchObject({ status: 200, body: { ok: true, metricSeries: { periods: viewSeries } } });
         } finally {
             vi.unstubAllGlobals();
             await kit.dispose();
+        }
+    });
+
+    it.each([
+        { entry: -2, next: 2, bounceRate: 0 },
+        { entry: -16, next: 14, bounceRate: 1 }, // Exactly 30 minutes starts a new visit.
+        { entry: -2, next: 16, bounceRate: 1 }, // Beyond the scheduled observation.
+    ])('scores a closed hour with pageviews at minute $entry and $next on Home, Machine and preview', async ({ entry, next, bounceRate }) => {
+        const minute = 60_000;
+        const bucketMs = 60 * minute;
+        const closedAt = Date.UTC(2026, 11, 5, 12);
+        const scheduledFor = closedAt + 15 * minute;
+        const period = { from: closedAt - bucketMs, to: closedAt };
+        const partition = 'site';
+        const viewRef = { artifactId: randomUUID(), revision: { headerVersion: 1, bodyVersion: 1 } };
+        const selection = { serverId, environmentId: 'site', since: period.from, until: closedAt,
+            bucketMs, limit: 1, includeVisitMetrics: true } as const;
+        const source = PrivateBrokerAnalyticsViewDefinitionV1Schema.parse({ operation: 'overview', input: selection, measure: 'bounceRate' });
+        const saved = encodeAnalyticsViewArtifact({ title: 'Bounce rate', source: { kind: 'product-analytics',
+            query: { operation: 'overview', input: selection }, collectorMachineId: 'collector' },
+            presentation: { kind: 'chart', measure: 'bounceRate' } });
+        const fixture = createCaptureSqliteFixture();
+        const kit = await createPluginTestkit({ manifest: analyticsViewsPlugin.manifest, module: analyticsViewsPlugin });
+        try {
+            for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
+            const store = createSqliteAnalyticsStore(fixture.db, () => {});
+            const pages = [entry, next].map(offset => ({
+                id: String(offset), at: closedAt + offset * minute, actorId: 'visitor', name: '$pageview', path: '/shop',
+            }));
+            await store.ingest(partition, pages.filter(page => page.at < scheduledFor));
+            // Substitute only the ClickHouse transport and calculate its response from real visit data.
+            vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
+                const sql = String(url.searchParams.get('query') ?? init.body).trim();
+                if (sql.startsWith('CREATE TABLE') || sql.startsWith('ALTER TABLE')) return new Response();
+                expect(sql).toContain('AS bounces');
+                const { buckets } = await store.queryVisits({
+                    partition: url.searchParams.get('param_partition')!, since: Number(url.searchParams.get('param_windowStart')),
+                    until: Number(url.searchParams.get('param_until')), bucketMs: Number(url.searchParams.get('param_bucketMs')),
+                });
+                return new Response(buckets.map(bucket => JSON.stringify(bucket)).join('\n'));
+            });
+            const now = Date.now();
+            const home = await runHostedAnalyticsViewEffect({ source, partition, env, signal: new AbortController().signal,
+                view: { id: viewRef.artifactId, revision: 1, rowLimit: 100, outputBytesLimit: 65_536 },
+                leaseExpiresAt: new Date(now + 20_000), queryExpiresAt: new Date(now + 20_000),
+                alertSeries: { scheduledFor, seasonality: 'none' } });
+            expect(home.status).toBe(200);
+            const homeSeries = WorkflowMetricSeriesV1Schema.parse('metricSeries' in home.body ? home.body.metricSeries : undefined);
+
+            const unused = (): never => { throw new Error('Unexercised Actions service boundary'); };
+            const execute = (async (action: string, input: unknown, options?: { machineId?: string }) => {
+                if (action === 'artifact.get') return { artifact: { ...saved, ...viewRef,
+                    ownerAccountId: 'owner', access: 'owner', publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1 } };
+                expect(options?.machineId).toBe('collector');
+                return readAnalyticsOverview(store, { ...TELEMETRY_ANALYTICS_SCHEMAS_V1.overview.input.parse(input), partition });
+            }) as ActionsService['execute'];
+            const policy = { kind: 'threshold', direction: 'above', threshold: 0.5, seasonality: 'none' } as const;
+            const range = deriveMetricSeriesRange(scheduledFor, bucketMs, policy.seasonality);
+            const readSeries = async () => WorkflowMetricSeriesV1Schema.parse(await kit.invokeAction(WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1.localId,
+                { viewRef, range }, { requesterAccount: { accountId: 'owner' }, services: { actions: {
+                    execute, observe: unused, executeAdmittedTargetedOperation: unused, observeAdmittedTargetedOperation: unused,
+                    executeWithExecutionOrigin: unused, executeAdmittedTargetedOperationWithExecutionOrigin: unused,
+                } } }));
+            const machine = await readSeries();
+            await store.ingest(partition, pages.filter(page => page.at >= scheduledFor));
+            const replay = await readSeries();
+            const evaluation = { kind: bounceRate > policy.threshold ? 'anomaly' : 'normal' };
+            const closedPoint = { period, value: bounceRate, sampleCount: 1 };
+            expect(machine.periods.at(-1)).toEqual(closedPoint);
+            expect(evaluateWorkflowMetricSeries(machine, policy)).toEqual({ evaluation, periodTo: closedAt });
+            expect(backtestMetricAnomaly(replay.periods, policy, { from: period.from, to: scheduledFor })).toEqual([{ period, evaluation }]);
+            expect(homeSeries.periods.at(-1)).toEqual(closedPoint);
+            expect(evaluateWorkflowMetricSeries(homeSeries, policy)).toEqual({ evaluation, periodTo: closedAt });
+        } finally {
+            vi.unstubAllGlobals();
+            try { await kit.dispose(); } finally { fixture.close(); }
         }
     });
 

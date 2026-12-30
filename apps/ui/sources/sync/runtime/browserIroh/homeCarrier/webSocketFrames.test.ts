@@ -119,6 +119,33 @@ describe('browserIroh/homeCarrier/webSocketFrames server decoding', () => {
         expect([...(frames[1]?.payload ?? [])]).toEqual([9, 9]);
     });
 
+    it.each([3, 7])('releases consumed wire chunks while the next frame is split at byte %i', (splitAt) => {
+        const decoder = new WebSocketFrameDecoder();
+        const payload = new Uint8Array(256).fill(7);
+        const wire = serverFrame(WEB_SOCKET_OPCODE.binary, payload);
+        const prefix = wire.slice(0, splitAt);
+        const retainedBytes: number[] = [];
+        const buffer = decoder['buffer'];
+
+        expect(decoder.push(prefix)).toEqual([]);
+        for (let frameCount = 1; frameCount <= 64; frameCount += 1) {
+            const chunk = new Uint8Array(wire.length);
+            chunk.set(wire.subarray(splitAt));
+            chunk.set(prefix, wire.length - splitAt);
+
+            expect(decoder.push(chunk)).toEqual([{ fin: true, opcode: WEB_SOCKET_OPCODE.binary, payload }]);
+            expect(buffer.length).toBe(splitAt);
+            if (frameCount === 2 || frameCount === 64) {
+                retainedBytes.push(buffer['chunks'].reduce((bytes: number, entry: Uint8Array | undefined) => bytes + (entry?.buffer.byteLength ?? 0), 0));
+            }
+        }
+
+        // The unread prefix still shares its chunk's backing buffer.
+        expect(retainedBytes).toEqual([wire.byteLength, wire.byteLength]);
+        expect(decoder.push(wire.slice(splitAt))).toEqual([{ fin: true, opcode: WEB_SOCKET_OPCODE.binary, payload }]);
+        expect(buffer.length).toBe(0);
+    });
+
     it('decodes a 16-bit extended length', () => {
         const decoder = new WebSocketFrameDecoder();
         const payload = new Uint8Array(300).fill(7);

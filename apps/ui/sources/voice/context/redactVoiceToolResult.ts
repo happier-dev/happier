@@ -10,6 +10,7 @@ import {
   APPROVAL_REQUEST_LIST_ACTION_ID_V1,
   CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID,
   CURRENT_UI_CONTEXT_READ_ACTION_ID,
+  SCM_CHANGE_DISCARD_ACTION_ID_V1,
   SESSION_LIST_ACTION_ID_V1,
   SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1,
   SESSION_SPAWN_NEW_ACTION_ID_V1,
@@ -22,7 +23,8 @@ import {
   type ActionId,
 } from '@happier-dev/protocol/actions/actionIds';
 import { projectSpokenSpawnModelChoices } from '@happier-dev/protocol/actions/actionExecutor';
-import { isBrowserVoiceActionIdV1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { BROWSER_SEMANTIC_SNAPSHOT_ACTION_ID_V1, isBrowserVoiceActionIdV1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { projectAgentBrowserSnapshot } from '@happier-dev/protocol/browser/automation/redaction';
 import { EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID } from '@happier-dev/protocol/inputs/inputTypes';
 import { ActionInputOptionSchema } from '@happier-dev/protocol/actions/actionInputHints';
 import { REDACTED_PATH_TOKEN, redactVoicePathLikeData, redactVoicePathLikeString } from '@/voice/shared/redactVoicePathLikeData';
@@ -42,6 +44,7 @@ import { VoiceAttemptFailureKindSchema, VoiceAttemptRecoveryActionSchema } from 
 import { ConnectedServiceCredentialHealthStatusV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { SESSION_CONNECTED_SERVICE_AUTH_OPTIONS_SOURCE_ID } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import {
+  isCurrentUiContextPrivacyAction,
   isInventoryPrivacyVoiceToolName,
   isRecentMessagesPrivacyVoiceToolName,
 } from '@/sync/domains/settings/actionSettingsPolicy';
@@ -444,7 +447,7 @@ export function isVoiceToolResultBlockedByPrivacy(
 ): boolean {
   const spec = findVoiceExecutionActionSpecByName(toolName);
   const actionId = spec?.id ?? toolName;
-  if (spec?.bindings?.voiceActionById === 'current_ui' && prefs?.currentUiContextMode === 'off') return true;
+  if (prefs?.currentUiContextMode === 'off' && isCurrentUiContextPrivacyAction(actionId, spec)) return true;
   if (prefs?.sharePermissionRequests !== true && accountRequestReadActions.has(actionId)) return true;
   if (prefs?.shareDeviceInventory !== true && isInventoryPrivacyVoiceToolName(actionId)) return true;
   if (prefs?.shareRecentMessages !== true && isRecentMessagesPrivacyVoiceToolName(actionId)) return true;
@@ -505,10 +508,15 @@ function compactSessionAwarenessRow(value: unknown, projectionVersion: unknown):
 }
 
 /**
- * A list of Sessions stays in the conversation until the call ends, so its empty and repeated fields are left out.
- * Only on delivery: a kept result may be redacted again, and that needs the whole row.
+ * Compact repeated data on delivery. Kept results can be redacted again and need their full shape.
  */
 export function compactVoiceToolResultForProvider(actionId: string, value: unknown, wrapped: boolean): unknown {
+  if (actionId === BROWSER_SEMANTIC_SNAPSHOT_ACTION_ID_V1) {
+    if (!wrapped) return projectAgentBrowserSnapshot(value);
+    const outer = readResultRecord(value);
+    const result = projectAgentBrowserSnapshot(outer.result);
+    return result === outer.result ? value : { ...outer, result };
+  }
   if (actionId !== SESSION_LIST_ACTION_ID_V1) return value;
   const outer = readResultRecord(value);
   const body = wrapped ? readResultRecord(outer.result) : outer;
@@ -694,6 +702,31 @@ export function redactVoiceToolResultForProvider(
       return { target, result: redactVoiceActionExecutionResultForProvider(actionId, result, prefs) };
     }) };
   }
+  if (actionId === SCM_CHANGE_DISCARD_ACTION_ID_V1 && resultRecord.ok === false) {
+    const { candidates, ...details } = readResultRecord(resultRecord.details);
+    if (Array.isArray(candidates) && candidates.length > 1) {
+      const paths = candidates.map(candidate => readResultRecord(candidate).path);
+      if (prefs?.shareFilePaths === true && paths.every(path => typeof path === 'string')) {
+        const choices = new Intl.ListFormat('en', { type: 'disjunction' }).format(paths);
+        value = { ...resultRecord, details: { ...details, candidates,
+          explanation: `Ask which changed file they mean: ${choices}. Use the full paths exactly as listed.`,
+        } };
+      } else {
+        value = { ...resultRecord, details: { ...details,
+          explanation: 'More than one changed file matches. File paths are hidden. Ask the person for the repository-relative path without suggesting any paths.',
+        } };
+      }
+    }
+  }
+  if (actionId === SESSION_LIST_ACTION_ID_V1 && prefs?.shareDeviceInventory !== true) {
+    if (resultRecord.ok === false && Object.hasOwn(readResultRecord(resultRecord.details), 'homes')) {
+      const { homes: _homes, ...details } = readResultRecord(resultRecord.details);
+      value = resultRecord = { ...resultRecord, details };
+    } else if (Object.hasOwn(resultRecord, 'homes')) {
+      const { homes: _homes, ...page } = resultRecord;
+      value = resultRecord = page;
+    }
+  }
   const workflowStart = actionId === WORKFLOW_RUN_START_ACTION_ID_V1;
   if (resultRecord.ok === false && (resultRecord.errorCode === 'action_disabled'
     || workflowStart && resultRecord.errorCode === 'invalid_input')) {
@@ -714,7 +747,7 @@ export function redactVoiceToolResultForProvider(
   }
   if (prefs?.shareRecentMessages !== true) value = withholdSessionText(actionId, value);
   if (actionId === SESSION_STATUS_GET_ACTION_ID_V1 && prefs?.sharePermissionRequests !== true && resultRecord.ok !== false) {
-    const { pendingRequests: _pendingRequests, ...status } = readResultRecord(value);
+    const { pendingRequests: _pendingRequests, triggeringPendingRequest: _triggeringPendingRequest, ...status } = readResultRecord(value);
     value = status;
     if (status.agentState != null) {
       const { pendingRequestsCount: _pendingRequestsCount, ...agentState } = readResultRecord(status.agentState);

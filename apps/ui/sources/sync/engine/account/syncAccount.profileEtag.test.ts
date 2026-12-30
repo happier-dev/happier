@@ -226,6 +226,40 @@ describe('fetchAndApplyProfile conditional ETag/304, invalidation, and bbfdba145
     expect(applied[3]).toBe(applied[2]);
   });
 
+  it('keeps the previous profile and validator after an invalid response, then accepts an ID-only response', async () => {
+    const { fetchAndApplyProfile } = await import('./syncAccount');
+    const seen: Array<string | null> = [];
+    const published: Profile[] = [];
+    const refresh = () => fetchAndApplyProfile({ credentials: credsA, applyProfile: profile => published.push(profile) });
+    const goodProfile = makeProfileJson();
+
+    for (const [body, etag] of [
+      [goodProfile, '"good"'],
+      [{}, '"invalid"'],
+      [{ id: goodProfile.id }, '"recovered"'],
+    ] as const) {
+      serverFetchMock.mockImplementationOnce(async (_path: string, init?: RequestInit) => {
+        seen.push(readHeader(init?.headers, 'If-None-Match'));
+        return Response.json(body, { headers: { etag } });
+      });
+    }
+    serverFetchMock.mockImplementationOnce(async (_path: string, init?: RequestInit) => {
+      seen.push(readHeader(init?.headers, 'If-None-Match'));
+      return new Response(null, { status: 304 });
+    });
+
+    await refresh();
+    const invalid = await refresh().then(() => null, (error: unknown) => error);
+    expect(published).toEqual([goodProfile]);
+
+    await refresh();
+    await refresh();
+    expect(published).toEqual([goodProfile, { ...profileDefaults, id: goodProfile.id }, { ...profileDefaults, id: goodProfile.id }]);
+    expect(published[2]).toBe(published[1]);
+    expect(seen).toEqual([null, '"good"', '"good"', '"recovered"']);
+    expect(invalid).toBeInstanceOf(Error);
+  });
+
   it('invalidates cached validator on 401 and 403 responses', async () => {
     const { fetchAndApplyProfile } = await import('./syncAccount');
 

@@ -262,6 +262,8 @@ describe('BrowserLocalPreviewElsewhere', () => {
   it('says the Machine is offline instead of claiming the service runs there', async () => {
     const serverId = await home.addHome({ name: 'Offline Elsewhere Home', serverUrl: 'https://browser-elsewhere-offline.test',
       accountId: 'owner', currentAccount: true });
+    const activeServerId = await home.addHome({ name: 'Active Home', serverUrl: 'https://browser-elsewhere-active.test',
+      accountId: 'owner', currentAccount: true });
     const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
     const { createMachineFixture, createMachineMetadataFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
     await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [
@@ -269,6 +271,10 @@ describe('BrowserLocalPreviewElsewhere', () => {
         metadata: createMachineMetadataFixture({ displayName: 'Laptop' }) }),
       createMachineFixture({ id: 'asleep', active: false, activeAt: 1, presenceProtocolVersion: 1,
         metadata: createMachineMetadataFixture({ displayName: 'Studio' }) }),
+    ]);
+    await publishMachineInventoryForTest({ serverId: activeServerId, accountId: 'owner' }, [
+      createMachineFixture({ id: 'awake', active: true, activeAt: Date.now(), presenceProtocolVersion: 1,
+        metadata: createMachineMetadataFixture({ displayName: 'Other Laptop' }) }),
     ]);
     const screen = await renderScreen(<>
       <BrowserLocalPreviewElsewhere testID="awake" serviceTitle="web" machineId="awake" serverId={serverId} />

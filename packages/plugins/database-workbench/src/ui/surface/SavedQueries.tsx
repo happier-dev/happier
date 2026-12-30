@@ -1,7 +1,9 @@
 import * as React from 'react';
 import { computeSavedDatabaseQueryContentDigestV1, type SavedDatabaseQueryRefV1 } from '@happier-dev/database-protocol/v1';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import type { PluginUiActionControlExecution } from '@happier-dev/plugin-sdk/ui';
+import { PluginError } from '@happier-dev/plugin-sdk';
+import type { DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
+import type { PluginUiActionControlExecution, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import {
   Action,
@@ -32,11 +34,13 @@ import {
 import {
   SAVED_DATABASE_QUERY_DELETE_ACTION_LOCAL_ID_V1,
   SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1,
+  SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1,
   SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1,
   SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1,
+  SAVED_DATABASE_QUERY_UNSHARE_ACTION_LOCAL_ID_V1,
   SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1,
 } from '../../actionIdsSavedQueries.js';
-import { savedDatabaseQueries } from '../../savedQueries.js';
+import { savedDatabaseQueries, type SaveSavedDatabaseQueryResult } from '../../savedQueries.js';
 import {
   type useDatabaseSavedQuery,
   useDatabaseSavedQueryRecord,
@@ -48,6 +52,7 @@ import {
   canAttestSavedQuery,
   isOwnSavedQuery,
   listedSavedQueryRevisions,
+  retainBigQueryParameters,
   savedQueryRowKey,
   listSavedQueries,
   listSavedQueryTeams,
@@ -58,13 +63,32 @@ import {
   type SavedQueryBadge,
   type SavedQueryTeam,
 } from '../savedQueries.js';
-import { isSavedConnectionTarget } from '../../targetIdentity.js';
+import { savedQueryParameterKey } from '../../statementParameters.js';
+import { isSavedConnectionTarget, workbenchTargetKey } from '../../targetIdentity.js';
 import { createResource } from '../resource.js';
 import { useResource } from '../resourceHooks.js';
 import { CatalogueReadFailure } from './CatalogueReadFailure.js';
 import { ConsoleParameters } from './ConsoleParameters.js';
 import { SavedQueryViewForm } from './SavedQueryViewForm.js';
-import { workbenchPageDestination } from './openWorkbenchPage.js';
+import { createHostTargetCatalogueClient } from './hostClient.js';
+import { openWorkbenchPage, workbenchPageDestination } from './openWorkbenchPage.js';
+
+/** Open an exact saved revision on the connection it names. */
+export async function openSavedQueryWorkbenchPage(
+    host: PluginUiHostApi,
+    query: SavedQuery,
+    { descriptor, signal }: Readonly<{
+        descriptor?: DatabaseDescriptorV1;
+        signal?: AbortSignal;
+    }> = {},
+) {
+    const resolved = descriptor ?? (await createHostTargetCatalogueClient(host).targets({
+        scope: { kind: 'connection', ...query.connectionRef },
+    }, signal)).targets[0];
+    if (signal?.aborted) return;
+    if (!resolved) throw new PluginError({ code: 'database_target_unavailable' });
+    await openWorkbenchPage(host, resolved, { mode: 'console' }, signal, savedQueryRef(query));
+}
 
 /** Beside the value on a wide page, on its own line under it on a phone. */
 const PARAMETER_NAME_FIELD = { width: 160, maxWidth: '100%' } as const;
@@ -105,7 +129,7 @@ function settleQuery(
   execution: PluginUiActionControlExecution,
   t: PluginTranslate,
 ):
-  | Readonly<{ kind: 'query'; query: SavedQuery }>
+  | Readonly<{ kind: 'query'; query: SavedQuery; shareApplied?: boolean }>
   | Readonly<{ kind: 'pending' | 'declined' }>
   | Readonly<{ kind: 'failed'; execution: PluginActionExecution }> {
   const settled = projectPluginActionControlExecutionV1(execution, t);
@@ -115,7 +139,8 @@ function settleQuery(
   if (isPluginActionApprovalRequestCreated(settled.result))
     return { kind: 'pending' };
   // Save, Verify and Deprecate declare the saved revision as their host-validated output.
-  return { kind: 'query', query: settled.result as SavedQuery };
+  const { shareApplied, ...query } = settled.result as SaveSavedDatabaseQueryResult;
+  return { kind: 'query', query, shareApplied };
 }
 
 export function useSavedQueryTeams(open: boolean) {
@@ -149,13 +174,7 @@ export function TeamField({ teams, value, onChange }: Readonly<{
 
 const KEEP_AUDIENCE = 'keep-audience';
 
-function SaveQueryAudience({ retainedRowId, teams, value, onChange }: Readonly<{
-  retainedRowId?: string;
-  teams: ReturnType<typeof useSavedQueryTeams>;
-  value: string;
-  onChange(value: string): void;
-}>) {
-  const t = usePluginTranslation();
+function useSavedQueryGrants(retainedRowId?: string) {
   const data = usePluginUiDataClientOrNull();
   const { active } = usePluginSurfaceActivity();
   const resource = React.useMemo(() => active && data && retainedRowId
@@ -171,7 +190,20 @@ function SaveQueryAudience({ retainedRowId, teams, value, onChange }: Readonly<{
     return () => controller.abort();
   }, [active, data, resource]);
 
-  const grants = snapshot.status === 'ready' ? snapshot.data?.grants : undefined;
+  return {
+    grants: snapshot.status === 'ready' ? snapshot.data?.grants : undefined,
+    loading: resource !== null && snapshot.status === 'loading',
+  };
+}
+
+function SaveQueryAudience({ retainedRowId, teams, value, onChange }: Readonly<{
+  retainedRowId?: string;
+  teams: ReturnType<typeof useSavedQueryTeams>;
+  value: string;
+  onChange(value: string): void;
+}>) {
+  const t = usePluginTranslation();
+  const { grants, loading } = useSavedQueryGrants(retainedRowId);
   const keptAudience = grants?.length
     ? t('plugins.database.connect.sharedWith', 'Shared with {teams}', {
       teams: grants.map(({ display, principal }) => display.name ?? (principal.kind === 'team' ? principal.teamId
@@ -179,7 +211,7 @@ function SaveQueryAudience({ retainedRowId, teams, value, onChange }: Readonly<{
     })
     : !retainedRowId || grants
       ? t('plugins.database.savedQuery.onlyYou', 'Only you')
-      : resource && snapshot.status === 'loading'
+      : loading
         ? t('happier.plugin-ui.state.loading', 'Loading')
         : t('plugins.database.access.unavailable', 'Access unavailable');
   const label = t('plugins.database.savedQuery.audience', 'Who can use it');
@@ -220,15 +252,16 @@ export function SaveQueryFlow(
   const t = usePluginTranslation();
   const instance = useWorkbenchInstance();
   const descriptor = instance.target(props.targetKey);
-  const { saved } = props.savedQuery;
+  const { saved, badge } = props.savedQuery;
   const console = instance.console(props.targetKey);
   const sql = console.text.get().sql;
   const own = saved ? isOwnSavedQuery(saved) : false;
   const savedSql = own ? saved?.sql : undefined;
-  const savedSlots = React.useMemo(
-    () => savedSql === undefined ? undefined : readConsoleStatementLayout(savedSql, descriptor.engine)[0]?.parameterSlots,
-    [savedSql, descriptor.engine],
-  );
+  const savedDefinitions = React.useMemo(() => {
+    if (!saved || savedSql === undefined) return undefined;
+    const slots = readConsoleStatementLayout(savedSql, descriptor.engine)[0]?.parameterSlots;
+    return new Map(slots?.map((slot, position) => [savedQueryParameterKey(slot, descriptor.engine), saved.parameters[position]]));
+  }, [saved, savedSql, descriptor.engine]);
   const [label, setLabel] = React.useState(saved?.label ?? '');
   const [editedDefaults, setEditedDefaults] = React.useState<ConsoleParameterInputs>();
   const [editedNames, setEditedNames] = React.useState<Readonly<Record<number, string>>>({});
@@ -239,27 +272,23 @@ export function SaveQueryFlow(
   const teams = useSavedQueryTeams(true);
   // A saved query names a saved connection; a one-time connection has none to name.
   if (!isSavedConnectionTarget(descriptor.target)) return null;
-  const connectionRef = {
+  const connectionRef = saved && own ? saved.connectionRef : {
     ownerAccountId: descriptor.target.ownerAccountId,
     connectionId: descriptor.target.connectionId,
   };
-  const statement = normalizeSavedQuerySql(sql);
+  const statement = savedSql !== undefined && badge !== 'edited' ? savedSql : normalizeSavedQuerySql(sql);
   const layout = readConsoleStatementLayout(sql, descriptor.engine);
   const single = layout.length === 1;
-  // Editing an unchanged revision starts from its saved defaults. Saving SQL can seed defaults from Console inputs.
-  const defaults = single && (!own || props.savedQuery.badge === 'edited')
-    ? console.parameterInputs.get('parameters')[0] : undefined;
   const slots = single ? consoleParameterSlots(layout[0]!) : [];
+  // Editing an unchanged revision starts from its saved defaults. Saving SQL can seed defaults from Console inputs.
+  const defaults = single && (!own || badge === 'edited') ? console.readStatementInputs(0, slots) : undefined;
   const shownDefaults: ConsoleParameterInput[] = [];
   const shownNames: Record<number, string> = {};
   let invalidDefault = false;
-  const slotParameters = slots.map((slot, position) => {
+  const slotParameters = slots.map(slot => {
     const index = slot.index - 1;
     const override = defaults?.[index];
-    // Saved definitions follow native bind order, and their names can describe a role such as from or to.
-    const savedSlot = savedSlots?.[position];
-    const previous = savedSlot?.index === slot.index && savedSlot.placeholder === slot.placeholder
-      ? saved?.parameters[position] : undefined;
+    const previous = savedDefinitions?.get(savedQueryParameterKey(slot, descriptor.engine));
     const defaultName = defaultParameterName(slot.placeholder);
     const savedName = previous?.name ?? defaultName;
     shownNames[index] = editedNames[index] ?? (savedName === defaultName ? '' : savedName);
@@ -277,6 +306,11 @@ export function SaveQueryFlow(
       ...(value ? { defaultValue: value } : {}),
     };
   });
+  // BigQuery has no editable Console slots. Keep applicable definitions supplied by the saved revision.
+  const parameters = slots.length === 0 && saved && savedSql !== undefined
+    ? descriptor.engine === 'bigquery' ? retainBigQueryParameters(savedSql, statement, saved.parameters)
+      : statement === savedSql ? saved.parameters : slotParameters
+    : slotParameters;
   const team = Array.isArray(teams)
     ? teams.find((candidate) => candidate.id === audience)
     : undefined;
@@ -284,7 +318,7 @@ export function SaveQueryFlow(
     label: label.trim(),
     connectionRef,
     sql: statement,
-    parameters: slotParameters,
+    parameters,
     ...(saved && own ? { previous: savedQueryRef(saved) } : {}),
     ...(team ? { audience: { kind: 'team', teamId: team.id } } : {}),
   });
@@ -352,7 +386,7 @@ export function SaveQueryFlow(
       ) : null}
       <SaveQueryAudience
         retainedRowId={saved && own && saved.contentDigest === computeSavedDatabaseQueryContentDigestV1({
-          connectionRef, sql: statement, parameters: slotParameters,
+          connectionRef, sql: statement, parameters,
         }) ? saved.rowId : undefined}
         teams={teams}
         value={audience}
@@ -394,7 +428,7 @@ export function SaveQueryFlow(
               }
               if (settled.kind !== 'query') return;
               // The save shares it too. Only when that part failed is the share offered again.
-              props.onSaved(settled.query, statement, settled.query.visibility === 'shared' ? undefined : team);
+              props.onSaved(settled.query, statement, settled.shareApplied === false ? team : undefined);
             },
           }}
         />
@@ -519,19 +553,20 @@ export function ShareSavedQuery(
 export type SavedQueryMenu = Readonly<{
   /** For the page header's actions: "More" on a wide page, the actions themselves under a phone header's "…". */
   header: React.ReactElement | null;
-  /** For the page body on a phone: the Data View form a header row opens, and a failed Verify or Deprecate. */
+  /** For the page body on a phone: the Data View form a header row opens, and Action failures. */
   body: React.ReactElement | null;
 }>;
 
 const NO_SAVED_QUERY_MENU: SavedQueryMenu = { header: null, body: null };
 
 export function useSavedQueryMenu(
-  props: Readonly<{ targetKey: string; savedQuery: ReturnType<typeof useDatabaseSavedQuery>; onShare(): void; onEditDefaults(): void; onNew(): void;
+  props: Readonly<{ targetKey: string; savedQuery: ReturnType<typeof useDatabaseSavedQuery>; onShare(): void; onEditDefaults(query: SavedQuery): void;
     /** A phone header folds its actions into "…": the actions are its rows, never a second menu inside it. */
     folded?: boolean }>,
 ): SavedQueryMenu {
   const t = usePluginTranslation();
   const instance = useWorkbenchInstance();
+  const host = usePluginHostApi();
   const { saved, badge, adoptSaved } = props.savedQuery;
   const [open, setOpen] = React.useState(false);
   const [creatingView, setCreatingView] = React.useState(false);
@@ -543,9 +578,9 @@ export function useSavedQueryMenu(
   const input = React.useMemo(() => (open || folded) && saved && exact && canAttestSavedQuery(saved)
     ? savedQueryRef(saved)
     : null, [open, folded, saved, exact]);
+  const own = saved ? isOwnSavedQuery(saved) : false;
   if (!saved) return NO_SAVED_QUERY_MENU;
-  const own = isOwnSavedQuery(saved);
-  const settleDelete = (value: PluginUiActionControlExecution) => {
+  const settleChange = (value: PluginUiActionControlExecution, onDone?: () => void) => {
     const settled = projectPluginActionControlExecutionV1(value, t);
     if (isPluginActionConfirmationDeclined(settled)) return;
     if (settled.status !== 'success') {
@@ -553,7 +588,7 @@ export function useSavedQueryMenu(
       return;
     }
     if (isPluginActionApprovalRequestCreated(settled.result)) return;
-    instance.console(props.targetKey).savedDeleted();
+    onDone?.();
     setOpen(false);
   };
   const settle = (value: PluginUiActionControlExecution) => {
@@ -611,9 +646,38 @@ export function useSavedQueryMenu(
         <Button variant="plain" title={saved.parameters.length > 0
           ? t('plugins.database.savedQuery.editDefaults', 'Edit parameter defaults')
           : t('plugins.database.savedQuery.save', 'Save query')}
-          onPress={() => {
-            setOpen(false);
-            props.onEditDefaults();
+          onPress={async () => {
+            if (saved.parameters.length === 0) {
+              setOpen(false);
+              props.onEditDefaults(saved);
+              return;
+            }
+            const console = instance.console(props.targetKey);
+            const signal = console.beginOpening();
+            const text = console.text.get().sql;
+            try {
+              const latest = await host.executeAction(
+                SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1,
+                { preferLatestForEditing: savedQueryRef(saved) },
+                { signal },
+              ) as SavedQuery;
+              if (signal.aborted || console.saved.get('saved') !== saved || console.text.get().sql !== text) return;
+              if (workbenchTargetKey({ kind: 'connection', ...latest.connectionRef }) !== props.targetKey) {
+                await openSavedQueryWorkbenchPage(host, latest, { signal });
+                if (!signal.aborted) setOpen(false);
+                return;
+              }
+              if (latest.revision !== saved.revision) {
+                if (latest.sql === undefined) throw new TypeError('The saved query has no SQL for this reader.');
+                const opened = { ...latest, sql: latest.sql };
+                await console.openSaved(opened);
+                if (signal.aborted || console.saved.get('saved') !== opened || console.text.get().sql !== opened.sql) return;
+              }
+              setOpen(false);
+              props.onEditDefaults(latest);
+            } catch (error) {
+              if (!signal.aborted) setExecution(projectPluginActionRejectionV1(error, t));
+            }
           }} />
       ) : null}
       {own ? (
@@ -629,13 +693,24 @@ export function useSavedQueryMenu(
           }}
         />
       ) : null}
+      {/* An older revision can still be shared, and there is no query-wide grant read. */}
+      {own ? (
+        <Action.Control
+          action={SAVED_DATABASE_QUERY_UNSHARE_ACTION_LOCAL_ID_V1}
+          variant="plain"
+          title={t('plugins.database.query.unshareAll', 'Stop sharing with all Teams')}
+          reviewedInput={savedQueryRef(saved)}
+          controller={{ prepare: () => ({ input: savedQueryRef(saved) }), onSettled: value => settleChange(value) }}
+        />
+      ) : null}
       {own ? (
         <Action.Control
           action={SAVED_DATABASE_QUERY_DELETE_ACTION_LOCAL_ID_V1}
           variant="plain"
           title={t('plugins.database.savedQuery.delete', 'Delete query')}
           reviewedInput={savedQueryRef(saved)}
-          controller={{ prepare: () => ({ input: savedQueryRef(saved) }), onSettled: settleDelete }}
+          controller={{ prepare: () => ({ input: savedQueryRef(saved) }),
+            onSettled: value => settleChange(value, () => instance.console(props.targetKey).savedDeleted()) }}
         />
       ) : null}
       <Button
@@ -643,8 +718,7 @@ export function useSavedQueryMenu(
         title={t('plugins.database.savedQuery.new', 'New query')}
         onPress={() => {
           setOpen(false);
-          instance.console(props.targetKey).closeSaved();
-          props.onNew();
+          void instance.console(props.targetKey).newQuery();
         }}
       />
     </>
@@ -768,14 +842,17 @@ export function useOpenSavedQuery(targetKey: string, onOpened: () => void) {
   const open = React.useCallback(
     async (ref: SavedDatabaseQueryRefV1) => {
       setFailure(undefined);
+      const console = instance.console(targetKey);
+      const signal = console.beginOpening();
       try {
-        const read = await readSavedQuery(host, ref, new AbortController().signal);
+        const read = await readSavedQuery(host, ref, signal);
+        if (signal.aborted) return;
         if (read.sql === undefined)
           throw new TypeError('The saved query has no SQL for this reader.');
-        await instance.console(targetKey).openSaved({ ...read, sql: read.sql });
-        onOpened();
+        await console.openSaved({ ...read, sql: read.sql });
+        if (!signal.aborted) onOpened();
       } catch (error) {
-        setFailure(error);
+        if (!signal.aborted) setFailure(error);
       }
     },
     [host, instance, targetKey, onOpened],
@@ -814,7 +891,7 @@ export function SavedQueriesRailGroup(
           key={savedQueryRowKey(query)}
           title={query.label}
           icon="file"
-          detail={savedQueryRevisionLabel(t, query)}
+          description={savedQueryRevisionLabel(t, query)}
           selected={props.selected && saved?.ownerAccountId === query.ownerAccountId && saved.rowId === query.rowId}
           // The page's Console with this revision, as the catalogue's Open does: the host's open-in and drag carry it.
           destination={workbenchPageDestination(descriptor, { mode: 'console' }, savedQueryRef(query))}

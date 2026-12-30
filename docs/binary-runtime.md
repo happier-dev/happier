@@ -506,19 +506,25 @@ versions retain `0.2.10`. Stack source builds advertise `home-payload`; release
 binary, standalone server bundle and Docker producers stamp `public-release`.
 The identity also carries the Home's public release channel (`stable`, `preview`,
 or `publicdev`, the dev channel); release packaging supplies that channel.
-Older Homes without a valid identity report `guest_cli_identity_unavailable`;
-the supplier does not infer a release line from their package version.
+Older Homes without a valid identity report `guest_cli_identity_unavailable`.
+An official Alpha App or CLI connecting over standalone SSH can still use its
+signed rolling Alpha release when the Home's identity is missing or unreadable.
 
-Managed guest recovery uses the same source decision even when the guest daemon
-cannot connect. A `home-payload` Home does not expose that controller-local
-archive as a guest download. Restore a compatible controller with the Home's
-payload and its retained Account/Home profile, then run the existing managed
-Machine Update/Retry install. Keep the guest's enrollment and data; copying a
-payload or selecting a public release is not this recovery path. For a
-`public-release` Home, the existing native/SSH supplier can acquire the exact
-same-line, same-channel signed release without a running guest daemon. The
-standalone `self update` command retains its installed-channel contract; it is
-not an automatic Home-aware managed-guest upgrader.
+Official Happier controllers install signed CLI releases on other computers,
+including when the Home was built from source. The supplier stays on the Home's
+major.minor line and chooses the newest release in the first eligible channel
+with a release. It tries the Home's channel, the controller's channel, Stable,
+then the other public channels. Only Alpha releases can go into the Alpha
+profile. All other profiles use non-Alpha releases. If no eligible release has
+been published, update the Home or the App to a released version.
+
+On a managed computer with a Stable release in its Dev profile, `happier self update` follows Dev. The App or Home selects a release again on Update or Retry.
+
+A source-built controller can recover a managed guest with the Home's local
+payload and its retained Account/Home profile. Use the existing managed Machine
+Update/Retry install to keep the guest's enrollment and data. A source-built
+Home can also opt into its own admitted rental enrollment with a digest-pinned
+archive. The standalone `self update` command uses its installed channel.
 
 On a managed SSH guest, service verification runs `happier daemon status --json`
 under the admitted guest account. The SSH call uses the setup operation's
@@ -1318,10 +1324,10 @@ to use authored workspace exports independently of finite preparation.
 Remaining workspace dist consumers share build-mode selection and compiler
 arguments through `packages/cli-common/workspaceChildBuildEnv.mjs`, including the
 generic package emitter and cli-common's atomic compiler. `source-dev` and
-`qa-runtime` use incremental unchecked emission; ordinary builds default to
-strict, and public packing/publishing forces semantic checks before replacing
-last-green output. This policy concerns package outputs, not native source
-construction or the public no-emit typecheck.
+`qa-runtime` use incremental unchecked emission and publish fresh JavaScript
+when only declaration emission fails. A required compiler failure stops workspace
+preparation. Ordinary builds default to strict, and public packing/publishing
+forces semantic checks before replacing the published output.
 
 In current 0.3 development, admitted package builds retain the shared foreground
 process custody until cancellation settles. Cancelling a running build reaps its

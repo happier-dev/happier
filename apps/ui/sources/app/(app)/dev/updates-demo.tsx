@@ -234,6 +234,7 @@ export default function UpdatesDemoScreen() {
             storeRows: NO_STORE_UPDATE_ROWS,
         };
     }, [state]);
+    const renderPopover = () => <UpdatesContent model={model} presentation="popover" />;
 
     return (
         <ScrollView style={styles.page} contentContainerStyle={styles.content} testID="updates-demo">
@@ -242,9 +243,9 @@ export default function UpdatesDemoScreen() {
             <Text style={styles.caption}>Pill</Text>
             <View style={styles.pills} testID="updates-demo.pills">
                 {PILL_SUMMARIES.map((summary) => (
-                    <UpdatesPopoverButton key={summary.phase} summary={summary} variant="pill" testID={`updates-demo.pill.${summary.phase}`} />
+                    <UpdatesPopoverButton key={summary.phase} summary={summary} variant="pill" renderContent={renderPopover} testID={`updates-demo.pill.${summary.phase}`} />
                 ))}
-                <UpdatesPopoverButton summary={PILL_SUMMARIES[0]} variant="rail" testID="updates-demo.rail" />
+                <UpdatesPopoverButton summary={PILL_SUMMARIES[0]} variant="rail" renderContent={renderPopover} testID="updates-demo.rail" />
             </View>
             </> : null}
             {only == null || only === 'popover' ? <>

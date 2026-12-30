@@ -1,0 +1,23 @@
+/* The scenes about shared access (scenes/shared-access/parts.js): the page of that name and one chapter each on Providers, Secrets,
+   Deployments and Databases. A scene's own rules are in its page's file. */
+.sa-s { --u: 1px; position: relative; height: calc(var(--h) * var(--u)); overflow: hidden; }
+.sa-d { position: absolute; left: 50%; bottom: 0; width: calc(2600 * var(--u)); height: 100%; margin-left: calc((var(--cam, 0) - 1300) * var(--u)); overflow: visible; }
+@media (min-width: 2560px) { .sa-s { --u: calc(100vw / 2560); } }
+@media (max-width: 1500px) { .sa-s { --u: .88px; } }
+@media (max-width: 1300px) { .sa-s { --u: .8px; } }
+@media (max-width: 819px) { .sa-s { --u: .6px; } }
+.ed--scenes :is(.sa-q, .sa-say, .sa-k) { margin: 0; padding: 0; max-width: none; }
+.sa-at { position: absolute; left: calc(50% + (var(--x) + var(--cam, 0)) * var(--u)); top: calc((var(--y) - var(--top, 0)) * var(--u)); translate: -50% -50%; }
+.ed--scenes .sa-q { position: absolute; z-index: 5; left: calc(50% + (var(--x) + var(--cam, 0)) * var(--u)); top: calc((var(--y) - var(--top, 0)) * var(--u)); width: max-content; max-width: 250px; padding: 9px 16px 10px; border-radius: 17px; translate: -50% calc(-100% - 9px); font-size: 17px; font-weight: 500; line-height: 1.3; text-wrap: balance; color: #22191b; background: #fff; box-shadow: 0 8px 20px -10px rgba(20, 12, 0, .5); opacity: 0; transform: translateY(8px) scale(.94); transform-origin: 50% 100%; transition: opacity .16s, transform .22s cubic-bezier(.3, 1.5, .5, 1); pointer-events: none; }
+.sa-q::after { content: ""; position: absolute; left: 50%; top: calc(100% - 1px); margin-left: -8px; border: 8px solid; border-color: #fff transparent transparent; border-bottom-width: 0; }
+.ed--scenes .sa-q[data-r] { translate: -26px calc(-100% - 9px); transform-origin: 26px 100%; } .sa-q[data-r]::after { left: 26px; }
+.ed--scenes .sa-q[data-l] { translate: calc(-100% + 26px) calc(-100% - 9px); transform-origin: calc(100% - 26px) 100%; } .sa-q[data-l]::after { left: calc(100% - 26px); }
+.sa-q[data-on] { opacity: 1 !important; transform: none !important; }
+.ed--scenes .sa-say { justify-items: center; max-width: 720px; margin: 20px auto 0; padding: 0 var(--gutter); text-align: center; font-size: 17px; line-height: 1.5; text-wrap: balance; color: var(--say, var(--fg-2)); } .sa-say b { font-weight: 500; color: var(--loud, var(--fg)); }
+.ed--scenes .sa-k { position: relative; z-index: 6; display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; width: fit-content; max-width: calc(100% - 2 * var(--gutter)); margin: 26px auto 0; padding: 5px; border-radius: 16px; background: var(--keys, var(--fill)); }
+.sa-k button { min-height: 44px; padding: 0 18px; border-radius: 12px; font-size: 15.5px; font-weight: 500; color: var(--say, var(--fg-2)); transition: color .2s, background .2s, transform .12s; }
+.sa-k button:hover { color: var(--loud, var(--fg)); } .sa-k button:active { transform: scale(.97); }
+.sa-k button[aria-pressed="true"] { background: var(--key-on, var(--fill-2)); color: var(--loud, var(--fg)); }
+.sa-k button:focus-visible, .sa-s button:focus-visible { outline: 3px solid var(--azure, #6a93ff); outline-offset: 3px; }
+canvas.sa-c { position: absolute; inset: 0; width: 100%; height: 100%; }
+@media (max-width: 819px) { .ed--scenes .sa-q, .ed--scenes .sa-q[data-l], .ed--scenes .sa-q[data-r] { left: clamp(94px, calc(50% + (var(--x) + var(--cam, 0)) * var(--u)), calc(100% - 94px)); translate: -50% calc(-100% - 9px); transform-origin: 50% 100%; } .sa-q[data-l]::after, .sa-q[data-r]::after { left: 50%; } .ed--scenes .sa-q { max-width: 180px; padding: 8px 13px 9px; font-size: 15px; } .ed--scenes .sa-say { font-size: 16px; } .sa-k button { padding: 0 13px; font-size: 14.5px; } }

@@ -21,7 +21,6 @@ import {
     nextPersonalizePage,
     normalizePersonalizeProgress,
     previousPersonalizePage,
-    readPersonalizeChoices,
     resolvePersonalizeResumePage,
     type PersonalizeChoices,
     type PersonalizePageId,
@@ -122,10 +121,13 @@ export function usePersonalizeFlow(params: Readonly<{ initialPage?: PersonalizeP
     const goTo = React.useCallback((next: PersonalizePageId | null, towards: 'forward' | 'backward') => {
         setStatus('idle');
         if (!next) return;
-        if (next === 'summary') setReturnToSummary(false);
+        if (next === 'summary') {
+            setDraft(actions.readCurrentChoices());
+            setReturnToSummary(false);
+        }
         setDirection(towards);
         setPage(next);
-    }, []);
+    }, [actions]);
 
     const update = React.useCallback((patch: Partial<PersonalizeChoices>) => {
         if (!isCurrent() || saving.current) return;
@@ -197,22 +199,28 @@ export function usePersonalizeFlow(params: Readonly<{ initialPage?: PersonalizeP
         return true;
     }, [actions, draft, goTo, isCurrent, page, restoreThemePreview, returnToSummary, style]);
 
-    const skip = React.useCallback(() => {
-        if (!isCurrent() || saving.current) return;
+    const discardStepEdits = React.useCallback(() => {
         if (isPersonalizeStep(page)) {
-            // Skipping keeps the current values: the step's draft returns to what is saved.
-            const current = readPersonalizeChoices(storage.getState().settings, storage.getState().localSettings);
-            setDraft((existing) => ({ ...existing, ...pickStepChoices(page, current) }));
+            const saved = pickStepChoices(page, actions.readCurrentChoices());
+            setDraft((existing) => ({ ...existing, ...saved }));
         }
         if (page === 'look') restoreThemePreview();
+    }, [actions, page, restoreThemePreview]);
+
+    const skip = React.useCallback(() => {
+        if (!isCurrent() || saving.current) return;
+        discardStepEdits();
         actions.skipPage(page);
         goTo(returnToSummary ? 'summary' : nextPersonalizePage(page), 'forward');
-    }, [actions, goTo, isCurrent, page, restoreThemePreview, returnToSummary]);
+    }, [actions, discardStepEdits, goTo, isCurrent, page, returnToSummary]);
 
     const back = React.useCallback(() => {
         if (!isCurrent() || saving.current) return;
-        goTo(previousPersonalizePage(page), 'backward');
-    }, [goTo, isCurrent, page]);
+        const previous = previousPersonalizePage(page);
+        if (!previous) return;
+        discardStepEdits();
+        goTo(previous, 'backward');
+    }, [discardStepEdits, goTo, isCurrent, page]);
     const open = React.useCallback((target: PersonalizePageId) => {
         if (!isCurrent() || saving.current) return;
         setReturnToSummary(page === 'summary');

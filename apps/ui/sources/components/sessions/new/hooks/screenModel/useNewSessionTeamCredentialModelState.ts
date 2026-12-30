@@ -65,7 +65,7 @@ export function resolveNewSessionTeamModelRequirement(input: Readonly<{
                 ?? resource.deliveryUnavailableReason };
     }
     const access = restoredAccess ?? inheritedAccess;
-    if (access) {
+    if (access && selection.teamId !== null) {
         const consequence = projectTeamCredentialSelectionConsequence(resource, selection.deliveryMode);
         const teamContextRequired = consequence.visibilityRequirement !== 'none' && access.primaryTeamId !== selection.teamId;
         const teamVisibilityRequired = consequence.visibilityRequirement === 'team_visibility_required'

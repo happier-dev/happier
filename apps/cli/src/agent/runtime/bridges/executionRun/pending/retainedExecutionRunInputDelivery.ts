@@ -1,9 +1,11 @@
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readSessionAttachmentDescriptorsV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
-import { isConditionalPendingSteerClaim } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { isConditionalPendingSteerClaim, TEAM_ACCESS_REMOVED } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
-import { readSessionInputCausalPermissionAuthorityV1, readSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import {
+    readSessionInputCausalPermissionAuthorityV1, readSessionInputAuthority, type SessionInputAdmissionReceiptV1,
+} from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { readSessionInputForgeEvidenceV1, resolveSessionInputPromptProvenanceV1, renderSessionInputContextBlockV1, renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import type { ExecutionRunError, ExecutionRunResultContractV1, SessionRunPromptContextV1 } from '@happier-dev/protocol';
 import { readAdmittedHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
@@ -22,14 +24,20 @@ import {
 import { readRuntimeTurnFailureAlreadySurfacedEvent } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { readAdmittedSessionMediaInputForDispatchV1 } from '@/session/services/admitSessionStructuredInputV1';
 import { resolveStructuredInputProviderDispatchContext } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
+import {
+    isStructuredInputPreparationPending,
+    readStructuredInputPreparationFailure,
+} from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
 import { projectExecutionRunWorkflowInputAcceptance, projectExecutionRunWorkflowTurnStart } from '../executionRunWorkflowObservation';
 import type { ExecutionRunState, PrepareBoundedExecutionRunInput } from '../executionRunTypes';
 import type { ExecutionRunHostRuntimeEvent } from '../executionRunHostRuntime';
 import { bindToTranscriptSecretScope } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { logger } from '@/ui/logger';
+import type { createDirectCredentialWithdrawalError } from '@/session/services/sessionTeamCredentialLaunchError';
 import { createAssistantTurnOutput } from '../messages/assistantTurnOutput';
 import { dispatchExecutionRunInput, withWorkSource } from '../takeExecutionRunInput';
 import { deriveExecutionRunWorkerUpdateLocalId } from '../executionRunWorkerUpdate';
+import { readRetainedExecutionRunStarter } from '../retainedState';
 import {
     appendExecutionRunControllerHostBarrier, raceExecutionRunControllerFailure, throwIfExecutionRunControllerFailed,
 } from '@/agent/executionRuns/controllers/failureSignal';
@@ -83,6 +91,7 @@ export type RetainedExecutionRunInputDeliveryOptions = Readonly<{
     runs: Map<string, ExecutionRunState>;
     agentId?: string;
     controller: ExecutionRunBackendController;
+    reopenedForInput?: string;
     onInputTurnUpdated?: () => void;
     onTurnComplete?: (turn: Readonly<{ turnId: string; inputIds?: readonly string[]; rawText: string; finishedAtMs: number;
         resultContract?: ExecutionRunBackendController['turnResultContract'] }>) => Promise<void>;
@@ -100,6 +109,8 @@ export type RetainedExecutionRunInputDeliveryOptions = Readonly<{
      * use of stale credentials.
      */
     authorizeProviderEffect: () => Promise<Readonly<{ ok: boolean; errorCode?: string; error?: string }>>;
+    /** The refusal of a message's own turn once the sharing of the Run's model was withdrawn. */
+    readAccessWithdrawal?: () => Promise<ReturnType<typeof createDirectCredentialWithdrawalError> | null>;
     /** Capture the profile's publication basis before this exact input can have a provider effect. */
     beforeProviderInput?: (localId: string) => Promise<void>;
     /** Let a bounded profile settle the incumbent answer and preserve the shape of the next answer. */
@@ -117,15 +128,30 @@ export type RetainedExecutionRunInputDeliveryOptions = Readonly<{
     }>;
 }>;
 
+/** Locate the retained child named by Home's existing returned-answer admission. */
+export function findExecutionRunReturnSource(
+    runs: ReadonlyMap<string, ExecutionRunState>,
+    runId: string,
+    localId: string,
+    receipt: SessionInputAdmissionReceiptV1 | null | undefined,
+) {
+    const source = receipt?.issuer === 'authenticatedMachine' ? receipt.startedWorkReturn : undefined;
+    if (source?.kind !== 'execution_run' || source.localId !== localId || runs.get(runId)?.sessionId !== source.sessionId) return undefined;
+    const run = runs.get(source.runId);
+    return run?.parentRunId === runId && run.sessionId === source.sessionId && run.terminalOccurrenceId
+        && deriveExecutionRunWorkerUpdateLocalId(run.terminalOccurrenceId) === source.localId ? run : undefined;
+}
+
 /**
- * The outside source of work the host itself goes on with: this Run's, or that of the child Run whose report it hands
- * over. The host knows its own input by id; an input only names its producer. Anybody else's input is new work.
+ * The work the host itself goes on with: this Run's, or that of the child Run whose report it hands over. The host
+ * made the report's id, so the outside source and its limit also hold for a report that came without Home's receipt.
  */
-function readContinuedWorkSource({ controller, runId, runs }: RetainedExecutionRunInputDeliveryOptions, localId: string) {
+function readContinuedWork({ controller, runId, runs }: RetainedExecutionRunInputDeliveryOptions, localId: string) {
     const reporting = [...runs.values()].find(run => run.parentRunId === runId && run.terminalOccurrenceId
         && deriveExecutionRunWorkerUpdateLocalId(run.terminalOccurrenceId) === localId);
-    if (!reporting && localId !== controller.pendingHostInput && localId !== controller.initialHostInput) return undefined;
-    return reporting?.launch?.workPermissionAuthority?.sourceAuthority ?? runs.get(runId)?.launch?.workPermissionAuthority?.sourceAuthority;
+    if (reporting) return reporting;
+    if (localId === controller.pendingHostInput || localId === controller.initialHostInput) return runs.get(runId);
+    return undefined;
 }
 
 /** Observe the turn lifecycle independently of the transport that delivers input. */
@@ -138,6 +164,7 @@ export function observeRetainedExecutionRunTurns(options: Pick<RetainedExecution
 }>) {
     const { controller, runId } = options;
     let activeTurnId: string | null = null;
+    let endedEpoch = 0;
     const beginTurn = (turnId: string, autonomous = false) => {
         if (activeTurnId === turnId) return;
         controller.initialInputPending = false;
@@ -173,7 +200,13 @@ export function observeRetainedExecutionRunTurns(options: Pick<RetainedExecution
         }
         if (event.kind !== 'turn-complete' && event.kind !== 'turn-failed' && event.kind !== 'turn-cancelled') return;
         const report = controller.detachedReport;
-        if (report?.turn.turnId !== event.turnId) return;
+        if (report?.turn.turnId !== event.turnId) {
+            endedEpoch = controller.turnEpoch;
+            return;
+        }
+        // A dispatched input can still be waiting for the Agent to take it.
+        const completion = controller.directTurnCompletion;
+        const storing = completion && completion.epoch <= endedEpoch ? completion.settled : undefined;
         controller.detachedReport = undefined;
         const rawText = report.output.read();
         const turn = { turnId: event.turnId, inputIds: report.turn.inputIds, rawText, finishedAtMs: event.emittedAtMs };
@@ -193,6 +226,7 @@ export function observeRetainedExecutionRunTurns(options: Pick<RetainedExecution
             controller.turnCancelEpoch = null;
         }
         const publish = async () => {
+            await storing;
             if ('reportCleanup' in event) await event.reportCleanup;
             if (event.kind === 'turn-complete') await options.onTurnComplete?.(turn);
             else if (event.kind === 'turn-failed') await options.onTurnFailed?.({ ...turn, failure: event });
@@ -296,6 +330,13 @@ export function observeRetainedExecutionRunTurns(options: Pick<RetainedExecution
             if (activeTurnId === event.turnId) {
                 activeTurnId = null;
                 controller.turnInFlight = false;
+                const bounded = controller.boundedInput;
+                if (event.kind === 'turn-complete' && acceptedInput && bounded) {
+                    // The accepted input's output can still be queued behind its user anchor.
+                    controller.pendingHostBarrier = appendExecutionRunControllerHostBarrier(
+                        controller, async () => bounded.keepFinishedAnswer(), options.onInputTurnUpdated,
+                    );
+                }
             }
             options.onInputTurnUpdated?.();
         }
@@ -339,7 +380,7 @@ export async function waitForPublishedExecutionRunTurn(
 /** A refused Stop prevents delivery. Once accepted, only that turn's result may be ignored. */
 export async function stopExecutionRunTurnForReplacement(
     controller: ExecutionRunBackendController, runtimeId: string, turnId: string | null | undefined,
-    completion?: Promise<void>,
+    completion?: Promise<unknown>,
     exactReport = false,
 ): Promise<void> {
     const cancelActiveTurn = controller.backend.cancelActiveTurn;
@@ -484,12 +525,17 @@ export function createRetainedExecutionRunInputDelivery(
                 attachments: readSessionAttachmentDescriptorsV1(input.meta),
                 ...(media.status === 'admitted' ? { sessionMedia: media.media } : {}),
             });
-        } catch {
+        } catch (error) {
+            if (isStructuredInputPreparationPending(error)) throw error;
+            const preparation = readStructuredInputPreparationFailure(error);
             return {
                 status: 'rejected_before_effect',
                 reason: 'provider_unavailable_before_acceptance',
-                diagnostic: { code: 'session_structured_input_resolution_unavailable', severity: 'error' },
-                retryable: true,
+                diagnostic: {
+                    code: preparation?.code ?? 'session_structured_input_resolution_unavailable',
+                    severity: 'error',
+                },
+                retryable: preparation?.retryable ?? true,
             };
         }
         try {
@@ -512,13 +558,28 @@ export function createRetainedExecutionRunInputDelivery(
         const refusal = await readProviderEffectRefusal();
         if (refusal) {
             // The Run can take up its changed accounts only between two turns.
-            return waitsWhenRefused && refusal.diagnostic.code === EXECUTION_RUN_ACCOUNTS_CHANGED ? waitForOwnTurn(refusal.diagnostic) : refusal;
+            if (refusal.diagnostic.code === EXECUTION_RUN_ACCOUNTS_CHANGED) {
+                if (waitsWhenRefused) return waitForOwnTurn(refusal.diagnostic);
+                if (providerAction === 'interrupt_and_send' && !options.prepareNextBoundedTurn
+                    && controller.turnInFlight && controller.backend.waitForTurnCompletion) {
+                    // Keep the claim while the old account finishes. Reopening owns publication and the successor's claim.
+                    await raceExecutionRunControllerFailure(controller, controller.backend.waitForTurnCompletion())
+                        .catch(() => undefined);
+                }
+            }
+            return refusal;
         }
+        const withdrawn = wantsSteer ? null : await options.readAccessWithdrawal?.();
+        if (withdrawn) return { status: 'rejected_before_effect', reason: TEAM_ACCESS_REMOVED, retryable: false,
+            diagnostic: { code: withdrawn.code, severity: 'error',
+                details: { source: 'team_credential', failureCause: withdrawn.failureCause } } };
 
         const provenance = resolveSessionInputPromptProvenanceV1(input.meta);
         const authority = readSessionInputAuthority(input.meta, 'stored');
         const admittedAuthority = readSessionInputCausalPermissionAuthorityV1(input.meta, 'stored');
-        const causalPermissionAuthority = admittedAuthority && withWorkSource(admittedAuthority, readContinuedWorkSource(options, localId));
+        const continuedWork = readContinuedWork(options, localId);
+        const causalPermissionAuthority = admittedAuthority && withWorkSource(admittedAuthority, continuedWork?.launch?.workPermissionAuthority?.sourceAuthority);
+        const requestLocalId = readRetainedExecutionRunStarter(continuedWork)?.requestLocalId;
         const senderLimits = input.inputAdmissionReceipt?.callerInputConstraints;
         const returnedAnswer = authority?.v === 1 ? authority.returnedAnswer : undefined;
         const sessionRunContext = !contextInitialized ? options.sessionRunContext : undefined;
@@ -539,7 +600,9 @@ export function createRetainedExecutionRunInputDelivery(
                 ? { structuredInput: normalizeStrictJsonValue(resolved.structuredInput) }
                 : {}),
         };
-        if (providerAction === 'interrupt_and_send') {
+        // The rejoined Send now keeps its original action, even when its old turn is already over.
+        const rejoinedWithoutIncumbent = options.reopenedForInput === localId && !controller.turnInFlight;
+        if (providerAction === 'interrupt_and_send' && !rejoinedWithoutIncumbent) {
             try {
                 interruptedTurnId = turnObservation.readActiveTurnId();
                 await stopExecutionRunTurnForReplacement(controller, runtimeId, interruptedTurnId ?? controller.lastInputTurn?.turnId);
@@ -569,6 +632,11 @@ export function createRetainedExecutionRunInputDelivery(
                 ? await options.prepareNextBoundedTurn(runtimeInput, providerAction === 'interrupt_and_send') : runtimeInput;
             const preparedOccurrenceRefusal = readOccurrenceRefusal();
             if (preparedOccurrenceRefusal) return preparedOccurrenceRefusal;
+            if (wantsSteer && input.pendingRequestedAction?.kind === 'enqueue'
+                && input.isTogetherRunTurnCurrent?.() !== true) {
+                return waitForOwnTurn({ code: 'execution_run_steer_unsupported',
+                    message: 'The current turn cannot take this input.', severity: 'error' });
+            }
             turnEpoch = controller.turnEpoch;
             options.beforeNativeInputDispatch?.(localId, wantsSteer);
         } catch {
@@ -577,6 +645,7 @@ export function createRetainedExecutionRunInputDelivery(
 
         const meta = {
             localId,
+            ...(requestLocalId ? { requestLocalId } : {}),
             ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
             ...(senderLimits ? { senderLimits } : {}),
             ...(input.actionRequestAttributionV1 ? { actionRequestAttributionV1: input.actionRequestAttributionV1 } : {}),

@@ -130,6 +130,44 @@ describe('Account Service settings continuation composition', () => {
         expect(getPendingDirectoryHomeEnrollment()).toBeNull();
     });
 
+    it.each([false, true])('shows a Home adoption failure on the matching row (another Home present: %s)', async (includeValidHome) => {
+        const { home } = fixture;
+        const conflictingHome = {
+            ...home,
+            homeServerIdentityId: 'srv_conflicting_home',
+            canonicalServerUrl: 'https://conflicting-home.test',
+            label: 'Conflicting Home',
+            preferred: false,
+            connectionDescriptor: {
+                ...home.connectionDescriptor,
+                homeServerIdentityId: 'srv_conflicting_home',
+                canonicalServerUrl: 'https://conflicting-home.test',
+                endpoints: [{ kind: 'https' as const, url: 'https://conflicting-home.test' }],
+            },
+        };
+        await adoptHomeProfile({
+            descriptor: { ...conflictingHome.connectionDescriptor, homeServerIdentityId: 'srv_saved_at_same_address' },
+            source: 'account-directory',
+        });
+        fixture.state.homes = [];
+        fixture.state.preferredHomeServerIdentityId = null;
+        screen = await renderScreen(<AccountServiceSettingsSection />);
+        await vi.waitFor(() => expect(screen?.findByTestId('settings-account-service-directory-empty')).not.toBeNull());
+
+        fixture.state.homes = includeValidHome ? [conflictingHome, { ...home, preferred: false }] : [conflictingHome];
+        await screen.pressByTestIdAsync('settings-account-service-homes-refresh');
+
+        const failure = t('settingsAccount.accountServiceHomeConnectionFailed');
+        const rowSubtitle = (id: string) => screen!.findAll((node) => (
+            node.props?.testID === `settings-account-service-home-${id}` && 'subtitle' in node.props
+        ))[0]?.props.subtitle;
+        await vi.waitFor(() => expect(rowSubtitle(conflictingHome.homeServerIdentityId)).toBe(failure));
+        if (includeValidHome) {
+            expect(screen.findByTestId('settings-account-service-home-srv_home_b')).not.toBeNull();
+            expect(rowSubtitle(home.homeServerIdentityId)).toBeUndefined();
+        }
+    });
+
     it('loads the signed Directory for the managed service without offering a change', async () => {
         // Native startup hands the policy to the renderer through the web runtime config.
         onTestFinished(installWebLockManagerMock().restore);
@@ -238,6 +276,39 @@ describe('Account Service settings continuation composition', () => {
         const identity = () => screen!.findAll((node) => node.props?.testID === 'settings-account-service-identity' && 'title' in node.props)[0];
         await vi.waitFor(() => expect(identity()?.props.title).toBe('Ada Lovelace'));
         expect(identity()?.props.subtitle).toContain('@ada');
+    });
+
+    it('restores the account name and linked Homes on return from a signed-out service', async () => {
+        const selected = resolveSelectedAccountServiceEndpoint();
+        const other = { url: 'https://other-accounts.test', serverIdentityId: 'srv_other_accounts', source: 'user' as const };
+        boundary.request.mockImplementation((endpoint: string, path: string, init?: RequestInit) => {
+            if (endpoint === other.url && path === '/v1/features') {
+                return Response.json(createRootLayoutFeaturesResponse({
+                    capabilities: {
+                        serverIdentity: { serverIdentityId: other.serverIdentityId },
+                        server: { canonicalServerUrl: other.url },
+                        accountDirectory: fixture.service.capability,
+                        auth: { keyChallenge: { v2: true } },
+                    },
+                }));
+            }
+            return fixture.request(endpoint, path, init);
+        });
+        screen = await renderScreen(<AccountServiceSettingsSection />);
+        const expectSignedInDirectory = () => {
+            const identity = screen!.findAll((node) => node.props?.testID === 'settings-account-service-identity' && 'title' in node.props)[0];
+            expect(identity?.props.title).toBe(fixture.state.me.displayName);
+            expect(screen!.findByTestId('settings-account-service-home-srv_home_b')).not.toBeNull();
+        };
+        await vi.waitFor(expectSignedInDirectory);
+
+        await act(async () => { await setAccountServiceEndpoint(other); });
+        await vi.waitFor(() => expect(screen!.findByTestId('settings-account-service-method-key_challenge-login-keyed')).not.toBeNull());
+        expect(screen.findByTestId('settings-account-service-identity')).toBeNull();
+        expect(screen.findByTestId('settings-account-service-home-srv_home_b')).toBeNull();
+
+        await act(async () => { await setAccountServiceEndpoint(selected); });
+        await vi.waitFor(expectSignedInDirectory);
     });
 
     it('keeps showing who is signed in when the service cannot be reached, and says the Homes could not be read', async () => {

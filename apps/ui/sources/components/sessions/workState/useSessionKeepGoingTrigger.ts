@@ -33,6 +33,7 @@ export type SessionKeepGoingTrigger = Readonly<{
     busy: boolean;
     /** The owner's typed refusal of the last write, worded by the workflow problem owner. */
     error: string | null;
+    readFailure?: Readonly<{ cause: unknown; retry?: () => void }>;
     setOn: (on: boolean) => void;
     setInputs: (patch: Partial<Readonly<{ maxRounds: number | undefined; strikes: number | undefined; secondOpinion: boolean }>>) => void;
 }>;
@@ -50,7 +51,7 @@ export function useSessionKeepGoingTrigger(params: Readonly<{
     const accountLifetime = params.target?.accountLifetime ?? null;
     const context = React.useMemo(() => machineId
         ? { externalActionTarget: { kind: 'machine' as const, machineId } } : undefined, [machineId]);
-    const { sets, status, acknowledge, readCurrentSets } = useWorkflowTriggerSets(
+    const { sets, status, failure, retry, retryable, acknowledge, readCurrentSets } = useWorkflowTriggerSets(
         params.enabled && sessionId ? { lifetimeSession: { sessionId } } : null,
         params.enabled ? accountLifetime : null,
         { context },
@@ -175,6 +176,10 @@ export function useSessionKeepGoingTrigger(params: Readonly<{
         on: pendingOn ?? attachment?.enabled === true,
         busy,
         error,
+        ...(params.enabled && status === 'failed' ? { readFailure: {
+            cause: failure,
+            ...(retryable !== false ? { retry } : {}),
+        } } : {}),
         setOn,
         setInputs,
     };

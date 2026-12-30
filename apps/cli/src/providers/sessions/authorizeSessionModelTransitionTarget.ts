@@ -65,7 +65,7 @@ export type SessionModelTransitionProviderTargetAuthorization = Readonly<{
   managedSourceModelCatalogs?: readonly ProviderManagedSourceModelCatalogV1[];
 }>;
 
-export type SessionModelTransitionProviderTargetAuthorizer = (
+export type SessionModelTransitionProviderTargetAuthorizer = ((
   input: Readonly<{
     selection: ProviderBoundModelRef & Readonly<{ providerConnectionId: string }>;
     activeSelection: ProviderBoundModelRef;
@@ -73,7 +73,13 @@ export type SessionModelTransitionProviderTargetAuthorizer = (
     managedPurposeBindingSnapshot?: QualifiedConnectedAccountPurposeBindingsV1;
   }>,
   signal?: AbortSignal,
-) => Promise<SessionModelTransitionProviderTargetAuthorization>;
+) => Promise<SessionModelTransitionProviderTargetAuthorization>) & Readonly<{
+  refresh?: (
+    input: Pick<Extract<import('@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol').AgentRuntimeDaemonServiceOperationV1,
+      { kind: 'model_transition.refresh' }>, 'selection' | 'connectedAccountBinding'>,
+    signal?: AbortSignal,
+  ) => Promise<'accepted' | 'unchanged'>;
+}>;
 
 export function resolveDaemonSessionModelTransitionAuthority(params: Readonly<{
   trackedAgentId: string | null;

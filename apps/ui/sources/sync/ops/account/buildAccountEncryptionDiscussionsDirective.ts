@@ -5,7 +5,7 @@ import { openDiscussionTaskWrappedKeyV1, sealDiscussionArtifactWrappedKeyV1, sea
 import { DiscussionTitleV1Schema } from '@happier-dev/protocol/discussions/content';
 import { readDiscussionTitleV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
 import { emptyItemSharesV1, HOME_READABLE_ITEM_RECIPIENTS_V1, setItemShareAudiencesV1, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
-import { AccountRecipientKeyUnavailableError, sealResourceRecipientKeyEnvelopesV1, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { createResourceRecipientVerificationPassV1, AccountRecipientKeyUnavailableError, sealResourceRecipientKeyEnvelopesV1, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { openSessionStoredContent, sealSessionStoredContent } from '@happier-dev/sync-client';
@@ -17,6 +17,7 @@ import type { ResourceRecipientCensusRowV1 } from '@happier-dev/protocol/teams';
 import type { ReactionFactV1 } from '@happier-dev/protocol/expressions/reactionsV1';
 import type { Encryption } from '@/sync/encryption/encryption';
 import { getRandomBytes } from '@/platform/cryptoRandom';
+import { accountEncryptionMigrationResponseError } from '@/sync/api/account/apiAccountEncryptionMigrate';
 import type { ServerFetch } from '@/sync/http/client';
 import { assertAccountEncryptionMigrationScopeCurrent, type AccountEncryptionMigrationScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { DiscussionMessageContentV1StoredSchema, readDiscussionAttachmentReferencesV1 } from '@happier-dev/protocol/discussions/content';
@@ -39,7 +40,11 @@ export async function fetchAccountEncryptionMigrationDiscussionInventory(input: 
         method: 'GET', headers: { Authorization: `Bearer ${input.token}` },
     });
     assertAccountEncryptionMigrationScopeCurrent(input.scope);
-    if (!response.ok) throw new Error('Account Discussion migration inventory is unavailable');
+    if (!response.ok) {
+        throw accountEncryptionMigrationResponseError(
+            response.status, await response.json().catch(() => null), response.headers.get('x-request-id') ?? undefined,
+        );
+    }
     const inventory = DiscussionAccountEncryptionInventoryV1Schema.parse(await response.json());
     assertAccountEncryptionMigrationScopeCurrent(input.scope);
     if (inventory.items.some(item => 'recipients' in item && item.recipients.ownerAccountId !== input.scope.scope.accountId)) {
@@ -57,7 +62,7 @@ export function readDiscussionSharesOfInventory(inventory: DiscussionAccountEncr
 /** Resource DEKs, shared recipient preparation and the explicit content codec remain authoritative. */
 export async function buildAccountEncryptionDiscussionsDirective(input: Readonly<{
     inventory: DiscussionAccountEncryptionInventoryV1; fromMode: 'plain' | 'e2ee'; toMode: 'plain' | 'e2ee';
-    sourceEncryption: Encryption | null; targetEncryption: Encryption | null; scope: AccountEncryptionMigrationScope;
+    sourceEncryption: Encryption | null; scope: AccountEncryptionMigrationScope;
     taskDataKeys?: ReadonlyMap<string, TaskDiscussionMigrationDataKeys>;
     /** The new keys of the Account's own Artifacts. A comment on somebody else's Artifact has none here. */
     artifactDataKeys?: ReadonlyMap<string, Uint8Array>;
@@ -66,6 +71,7 @@ export async function buildAccountEncryptionDiscussionsDirective(input: Readonly
 }> & DiscussionMigrationAttachmentTransport): Promise<AccountEncryptionMigrateDiscussionsDirectiveV1> {
     const items: AccountEncryptionMigrateDiscussionsDirectiveV1['items'] = [];
     const taskCrypto = createUiTaskResourceCrypto(null);
+    const verifyRecipient = createResourceRecipientVerificationPassV1();
     for (const row of input.inventory.items) {
         assertAccountEncryptionMigrationScopeCurrent(input.scope);
         const recipients = 'recipients' in row ? row.recipients : null;
@@ -85,9 +91,9 @@ export async function buildAccountEncryptionDiscussionsDirective(input: Readonly
         const targetKey = useCurrentRecipient && currentRecipient ? await createResourceDataKey({ mode: 'e2ee',
             sealToAccount: { purpose: 'discussion', recipient: { kind: 'other', recipient: currentRecipient } },
         }) : await createResourceDataKey({ mode: input.toMode,
-            encryptDataEncryptionKey: async value => taskKeys
-                ? taskKeys.target && new TextEncoder().encode(await sealDiscussionTaskWrappedKeyV1(value, taskKeys.target, taskCrypto.seal))
-                : input.targetEncryption?.encryptEncryptionKey(value, { suite: 'legacy', purpose: 'discussion' }) ?? null });
+            encryptDataEncryptionKey: taskKeys
+                ? async value => taskKeys.target && new TextEncoder().encode(await sealDiscussionTaskWrappedKeyV1(value, taskKeys.target, taskCrypto.seal))
+                : undefined });
         const source = resourceStoredContentContext(sourceKey);
         const target = resourceStoredContentContext(targetKey);
         if (!source || !target || !targetKey) throw new Error('Discussion migration key unavailable');
@@ -162,7 +168,7 @@ export async function buildAccountEncryptionDiscussionsDirective(input: Readonly
         const titleContent = await convertTitle();
         const sharedRecipients = recipients?.recipients.filter(recipient => recipient.recipientAccountId !== recipients.ownerAccountId) ?? [];
         const recipientKeyEnvelopes = targetKey.mode === 'e2ee' && recipients ? await sealResourceRecipientKeyEnvelopesV1({
-            purpose: 'discussion', homeId: resolvePortableServerIdentityForRoutingId(input.scope.scope.serverId) ?? undefined,
+            verifyRecipient, purpose: 'discussion', homeId: resolvePortableServerIdentityForRoutingId(input.scope.scope.serverId) ?? undefined,
             dataKey: targetKey.dataKey, recipients: sharedRecipients, randomBytes: getRandomBytes, replaceExisting: true, admits: HOME_READABLE_ITEM_RECIPIENTS_V1,
             actor: { accountId: input.scope.scope.accountId },
         }) : [];

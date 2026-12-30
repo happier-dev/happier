@@ -54,9 +54,8 @@ export function MachineWhatRunsHereSection(
     <ItemGroup
         testID="machine.whatRunsHere"
         title={t('machineWhatRunsHere.title')}
-        description={t('machineWhatRunsHere.description', {
-          count: items.length,
-        })}
+        description={t('machineWhatRunsHere.description', { count: items.length })}
+        descriptionPlacement="inline"
         action={
           <SectionActionButton
             testID="machine.whatRunsHere.services"

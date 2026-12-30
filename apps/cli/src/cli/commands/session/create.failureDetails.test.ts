@@ -1,4 +1,5 @@
-import { createServer } from 'node:http';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 
 import { expect, it, vi } from 'vitest';
@@ -17,6 +18,13 @@ import { cmdSessionCreate } from './create';
 import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
 import { ConnectedServicesDefaultUnavailableError } from '@/session/services/spawnConnectedServicesDefaults';
 
+// These Action HTTP fixtures represent endpoints without token introspection.
+function respondToTokenSelf(request: IncomingMessage, response: ServerResponse): boolean {
+  if (request.method !== 'GET' || request.url !== ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1) return false;
+  response.writeHead(404).end();
+  return true;
+}
+
 it.each(['cs:explicit-account', 'cs:group:explicit-pool'])(
   'launches a Can-use member’s API-token Session with %s on the owner Machine', async auth => {
     const service = 'happier.agent.claude/claude-subscription';
@@ -26,6 +34,7 @@ it.each(['cs:explicit-account', 'cs:group:explicit-pool'])(
     const apiToken = 'hap_v1_11111111-1111-4111-8111-111111111111_' + 'A'.repeat(43);
     // Public Action HTTP only: real CLI parsing, Action input and auth resolution.
     const server = createServer(async (request, response) => {
+      if (respondToTokenSelf(request, response)) return;
       response.writeHead(200, { 'content-type': 'application/json' });
       if (request.method === 'GET' && request.url === '/v1/machines') {
         response.end(JSON.stringify([
@@ -97,6 +106,7 @@ it('identifies Account purpose catalog unavailability in the exact FIN reload80 
   // Only public Action HTTP is substituted. The canonical refusal producer,
   // auth parser, SDK transport and CLI error presenters remain real.
   const server = createServer(async (request, response) => {
+    if (respondToTokenSelf(request, response)) return;
     requests.push(`${request.method} ${request.url}`);
     response.writeHead(200, { 'content-type': 'application/json' });
     if (request.method === 'GET' && request.url === '/v1/machines') {
@@ -204,6 +214,7 @@ it.each(['opencode', 'installed-agent'])('resolves %s for a token whose Account 
   const requestId = '0b54db2b-c37b-4cc0-9ad3-a8c54aab2616';
   const requests: string[] = [];
   const server = createServer(async (request, response) => {
+    if (respondToTokenSelf(request, response)) return;
     requests.push(`${request.method} ${request.url}`);
     response.setHeader('content-type', 'application/json');
     if (request.method === 'GET' && request.url?.split('?')[0] === machinePath) {
@@ -282,6 +293,7 @@ it.each([
   const requests: string[] = [];
   // Only Home HTTP is substituted; CLI selection, Action placement and output stay real.
   const server = createServer((request, response) => {
+    if (respondToTokenSelf(request, response)) return;
     requests.push(`${request.method} ${request.url}`);
     response.setHeader('content-type', 'application/json');
     const path = request.url?.split('?')[0];
@@ -334,12 +346,19 @@ it.each([
   }
 });
 
-it.each(['provider', 'unknown_model', 'unoffered_model', 'agent_signed_out', 'child_exit', 'content_root_pending', 'home_unavailable', 'admission', 'wait_admission', 'wait_timeout', 'team_authentication', 'default_agent_unavailable'] as const)('preserves the typed %s cause through public Action transport and JSON or thrown Session-create errors', async (kind) => {
+it.each([
+  'provider', 'provider_off', 'gateway_offline', 'unknown_model', 'unoffered_model', 'agent_signed_out', 'child_exit', 'content_root_pending',
+  'home_unavailable', 'connected_account_missing', 'admission', 'wait_admission', 'wait_timeout',
+  'team_authentication', 'default_agent_unavailable',
+] as const)('preserves the typed %s cause through public Action transport and JSON or thrown Session-create errors', async (kind) => {
   const waitsAfterCreation = kind === 'wait_admission' || kind === 'wait_timeout';
   const sessionId = 'c123456789012345678901234';
-  const providerError = createProviderErrorV1('provider_endpoint_unavailable', {
-    connectionId: 'pc_gateway', machineId: 'machine-a',
-  });
+  const providerError = createProviderErrorV1(
+    kind === 'provider_off' ? 'provider_not_enabled_on_machine'
+      : kind === 'gateway_offline' ? 'provider_gateway_machine_offline' : 'provider_endpoint_unavailable',
+    { connectionId: 'pc_gateway', machineId: kind === 'gateway_offline' ? 'gateway-machine' : 'machine-a' },
+  );
+  const gatewayOfflineMessage = 'The computer this gateway runs on is offline. Start it, or choose another one for the gateway.';
   const unknownModelError = createProviderErrorV1('provider_compatibility_unverified', {
     connectionId: 'pc_gateway', machineId: 'machine-a',
   });
@@ -362,6 +381,11 @@ it.each(['provider', 'unknown_model', 'unoffered_model', 'agent_signed_out', 'ch
     code: 'server_unreachable',
     message: 'Requester Home is temporarily unavailable. Retry when it is available.',
   };
+  const connectedAccountMissing = {
+    kind: 'launch_error' as const,
+    code: 'connected_account_session_binding_unavailable',
+    message: "The connected account you chose isn't available. Choose another sign-in or start the Session in the Happier app.",
+  };
   const result = kind === 'content_root_pending'
     ? SessionSpawnNewResultV1Schema.parse(projectSessionSpawnFailure({
         errorCode: 'SPAWN_VALIDATION_FAILED',
@@ -372,9 +396,15 @@ it.each(['provider', 'unknown_model', 'unoffered_model', 'agent_signed_out', 'ch
     ? SessionSpawnNewResultV1Schema.parse(projectSessionSpawnFailure({
         errorCode: 'SPAWN_FAILED', sessionId, errorMessage: homeUnavailable.message, errorDetail: homeUnavailable,
       }))
+    : kind === 'connected_account_missing'
+    ? SessionSpawnNewResultV1Schema.parse(projectSessionSpawnFailure({
+        errorCode: 'SPAWN_VALIDATION_FAILED',
+        errorMessage: connectedAccountMissing.message,
+        errorDetail: connectedAccountMissing,
+      }))
     : kind === 'team_authentication'
     ? SessionSpawnNewResultV1Schema.parse({ type: 'error', code: 'session_access_authentication_required', retryable: false })
-    : kind === 'provider'
+    : kind === 'provider' || kind === 'provider_off' || kind === 'gateway_offline'
     ? SessionSpawnNewResultV1Schema.parse({ type: 'error', code: 'spawn_failed',
         retryable: providerError.retryable, providerError })
     : kind === 'child_exit'
@@ -396,6 +426,7 @@ it.each(['provider', 'unknown_model', 'unoffered_model', 'agent_signed_out', 'ch
   // Only the remote public Action HTTP boundary is substituted. The result uses
   // its canonical schema; the SDK client and CLI strict consumer stay real.
   const server = createServer(async (request, response) => {
+    if (respondToTokenSelf(request, response)) return;
     requests.push(`${request.method} ${request.url}`);
     let body = '';
     for await (const chunk of request) body += String(chunk);
@@ -438,10 +469,14 @@ it.each(['provider', 'unknown_model', 'unoffered_model', 'agent_signed_out', 'ch
           : kind === 'wait_timeout' ? { code: 'timeout', sessionId }
           : kind === 'content_root_pending' ? { code: 'spawn_failed', launchError: contentRootRefusal }
           : kind === 'home_unavailable' ? { code: 'spawn_failed', retryable: true, sessionId, launchError: homeUnavailable }
+          : kind === 'connected_account_missing' ? { code: 'spawn_failed', launchError: connectedAccountMissing }
           : kind === 'child_exit' ? { code: 'spawn_failed', launchError: {
             code: 'CHILD_EXITED_BEFORE_WEBHOOK', childExit: { code: 1, signal: null },
           } }
           : kind === 'provider' ? { code: 'spawn_failed', retryable: true, providerError }
+          : kind === 'gateway_offline' ? { code: 'spawn_failed', retryable: true, providerError, message: gatewayOfflineMessage }
+          : kind === 'provider_off' ? { code: 'spawn_failed', providerError,
+            message: expect.stringMatching(/Settings > Providers.*happier providers enable pc_gateway --machine machine-a.*your own computer/) }
           : kind === 'unknown_model' ? { code: 'spawn_failed', details: { providerError: unknownModelError },
             message: expect.stringMatching(/out of date.*“no-such-model”/i) }
           : kind === 'unoffered_model' ? { code: 'spawn_failed',
@@ -461,6 +496,7 @@ it.each(['provider', 'unknown_model', 'unoffered_model', 'agent_signed_out', 'ch
           : kind === 'child_exit' ? { message: expect.stringContaining('module_not_found: nacl-fast.js') }
           : kind === 'content_root_pending' ? { message: expect.stringContaining(contentRootRefusal.message) }
           : kind === 'home_unavailable' ? { message: expect.stringContaining(homeUnavailable.message) }
+          : kind === 'connected_account_missing' ? { message: expect.stringContaining(connectedAccountMissing.message) }
           : kind === 'team_authentication' ? { message: expect.stringMatching(/sign in.*method.*team/i) } : {}),
         });
         if (waitsAfterCreation) expect(thrown.message).toContain(sessionId);

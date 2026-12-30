@@ -1,0 +1,17 @@
+Noto report faces, SIL Open Font License 1.1
+These static TrueType instances use the default width and weights 400 (Regular)
+and 600 (SemiBold), without removing glyphs. FontTools 4.69.1, updateFontNames.
+Upstream Google Fonts variable inputs and corresponding upstream releases:
+
+Noto Sans Hebrew 3.001
+https://raw.githubusercontent.com/google/fonts/main/ofl/notosanshebrew/NotoSansHebrew%5Bwdth,wght%5D.ttf
+https://github.com/notofonts/hebrew/releases/tag/NotoSansHebrew-v3.001
+Noto Sans Thai 2.002
+https://raw.githubusercontent.com/google/fonts/main/ofl/notosansthai/NotoSansThai%5Bwdth,wght%5D.ttf
+https://github.com/notofonts/thai/releases/tag/NotoSansThai-v2.002
+Noto Sans Devanagari 2.007
+https://raw.githubusercontent.com/google/fonts/main/ofl/notosansdevanagari/NotoSansDevanagari%5Bwdth,wght%5D.ttf
+https://github.com/notofonts/devanagari/releases/tag/NotoSansDevanagari-v2.007
+Noto Sans Arabic 2.012 (SemiBold; the existing hinted Regular is also 2.012)
+https://raw.githubusercontent.com/google/fonts/main/ofl/notosansarabic/NotoSansArabic%5Bwdth,wght%5D.ttf
+https://github.com/notofonts/arabic/releases/tag/NotoSansArabic-v2.012

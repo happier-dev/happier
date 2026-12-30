@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { t } from '@/text';
+import {
+  getPreferredLanguage, getTranslationValue, preloadTranslationsForSettings, setPreferredLanguageFromSettings,
+  SUPPORTED_LANGUAGE_CODES, t,
+} from '@/text';
 import { AutomationActionOutcomeV1Schema } from '@happier-dev/protocol/automations/automationActionIdentityV1';
 import { automationSubjectMatchesV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -8,11 +11,13 @@ import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/aut
 import { FOLDER_FILE_ARRIVED_EVENT_REF_V1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import { AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1 } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { readBundledTriggerEvent } from '@/dev/testkit/fixtures/bundledTriggerEvent';
+import { WorkflowTriggerSetV1Schema, WorkflowTriggerUpdateRequestV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
 
 import {
   EMPTY_WORKFLOW_TRIGGER_DRAFT,
   editWorkflowTriggerDraft,
+  saveWorkflowTriggerDraft,
 } from './workflowTriggerDraft';
 import {
   buildResourceWorkflowTriggerStartOptions,
@@ -21,6 +26,7 @@ import {
   createWorkflowTriggerStartWhen,
   readWorkflowTriggerStartId,
   removeWorkflowTriggerRow,
+  REPOSITORY_PULL_REQUEST_EVENT_REF,
 } from './workflowTriggerStarts';
 import { buildTriggerDefinition, readTriggerWhen, type TriggerWhenValue } from './sessionTriggerForm';
 import { formatTriggerSetSentence, formatTriggerSummary } from './formatTriggerSummary';
@@ -34,7 +40,7 @@ const start = (id: string, previous?: TriggerWhenValue): TriggerWhenValue => {
 const savedId = AutomationTriggerIdSchema.parse('trigger-saved');
 // Lab round 1116c "Add a trigger, grouped once": Time, Sessions ("A session starts" first), …, Actions last.
 const lifecycleKinds = ['sessionStarts', 'turnStarts', 'turnEnds', 'needsYou', 'sessionArchived', 'contextNearLimit',
-  'usageLimitOrAuthFailed', 'sessionIdle', 'costThresholdReached', 'sessionPrUpdated', 'turnTestsFailed', 'planProposed'];
+  'usageLimitOrAuthFailed', 'sessionIdle', 'costThresholdReached', 'sessionPrUpdated', 'turnCommitted', 'turnTestsFailed', 'planProposed'];
 
 it('prebinds Environment backup and specific Health check Event sources', async () => {
   const { HEALTH_CHECK_EVENT_REFS_V1 } = await import('@happier-dev/protocol/deployments/healthCheckV1');
@@ -62,6 +68,17 @@ it('prebinds Environment backup and specific Health check Event sources', async 
 });
 
 describe('workflow trigger starts (the "When it runs" card)', () => {
+  it('offers a repository file its schedule and the pull requests of its own repository, whatever the plugins declare', () => {
+    const declared = [{ eventRef: REPOSITORY_PULL_REQUEST_EVENT_REF, title: 'Pull request lifecycle', pluginName: 'GitHub' },
+      { eventRef: { pluginId: 'happier.sentry', localId: 'issue' }, title: 'A new issue appears', pluginName: 'Sentry' }];
+    for (const githubRepository of ['acme/widgets', null]) {
+      const options = buildWorkflowTriggerStartOptions(declared, undefined, { repositoryFile: { githubRepository } });
+      expect(options.map(option => option.id)).toEqual(['schedule', 'event:happier.scm.forge.github/automation/pull-request-lifecycle-v1']);
+      expect(options[1]!.description?.includes('acme/widgets')).toBe(githubRepository !== null);
+      expect(createWorkflowTriggerStartWhen(options[1]!.id, null, { repositoryFile: { githubRepository } }))
+        .toMatchObject({ kind: 'pluginEvent', eventRef: REPOSITORY_PULL_REQUEST_EVENT_REF });
+    }
+  });
   it('authors contextual Session and PR starts without replacing a deliberate Any scope', () => {
     const context = { session: { subject: { kind: 'session', serverId: 'home', sessionId: 'session-a' },
       pullRequestLinks: [{ repository: 'acme/widgets', number: 7 }] } } as const;
@@ -92,6 +109,37 @@ describe('workflow trigger starts (the "When it runs" card)', () => {
     for (const option of options) expect(readWorkflowTriggerStartId(start(option.id))).toBe(option.id);
     expect(start('event:happier.sentry/issue')).toEqual({ kind: 'pluginEvent', value: null,
       eventRef: { pluginId: 'happier.sentry', localId: 'issue' } });
+  });
+
+  it('offers the commit event for a Session and authors it as a commit-only trigger', () => {
+    const subject = { kind: 'session', serverId: 'home', sessionId: 'session-a' } as const;
+    const context = { session: { subject } };
+    expect(buildWorkflowTriggerStartOptions([], undefined, context).find(option => option.id === 'session:turnCommitted'))
+      .toMatchObject({ title: 'A turn ends with a commit', glyph: 'git-commit' });
+    const when = createWorkflowTriggerStartWhen('session:turnCommitted', null, context);
+    expect(when && buildTriggerDefinition({ when, enabled: true, sessionId: null }))
+      .toMatchObject({ kind: 'sessionLifecycle', events: ['turnCommitted'], subject });
+  });
+
+  it('renders the commit trigger from every supported locale bundle', async () => {
+    const originalLanguage = getPreferredLanguage();
+    const menuKey = 'workflows.triggers.card.sessionStart.turnCommitted';
+    const displayKeys = [menuKey, 'automations.pluralEditor.lifecycleEvent.turnCommitted', 'workflows.triggers.kind.turnCommitted',
+      'workflows.triggers.kindDescription.turnCommitted', 'reviewWalkthrough.detail.reviewHabitEachCommit',
+      'reviewWalkthrough.detail.reviewHabitEachCommitDescription'];
+    try {
+      for (const language of SUPPORTED_LANGUAGE_CODES) {
+        await preloadTranslationsForSettings(language);
+        setPreferredLanguageFromSettings(language);
+        for (const key of displayKeys) {
+          expect(getTranslationValue(key, language), `${language}: ${key}`).toEqual(expect.stringMatching(/\S/));
+        }
+        expect(buildWorkflowTriggerStartOptions([]).find(option => option.id === 'session:turnCommitted')?.title)
+          .toBe(getTranslationValue(menuKey, language));
+      }
+    } finally {
+      setPreferredLanguageFromSettings(originalLanguage);
+    }
   });
 
   it('groups the built-in triggers first, then each plugin by plugin name, keeping declaration order within a plugin', () => {
@@ -172,7 +220,11 @@ describe('workflow trigger starts (the "When it runs" card)', () => {
     const trigger = draft?.adds[0]?.trigger;
     expect(trigger).toEqual({ kind: 'action', phase: 'after', actionIds: before.actionIds, enabled: true, subject });
     if (trigger?.kind !== 'action') throw new Error('Expected the saved Deploy trigger');
-    const reopened = readTriggerWhen({ ...trigger, id: savedId, revision: 1, createdAt: 1, updatedAt: 1 });
+    const savedSet = WorkflowTriggerSetV1Schema.parse({
+      automationId: 'deploy-finished', revision: 1, enabled: true, health: 'available',
+      triggers: [{ ...trigger, id: savedId, revision: 1, createdAt: 1, updatedAt: 1 }],
+    });
+    const reopened = readTriggerWhen(savedSet.triggers[0]!);
     expect(reopened).toEqual({ kind: 'action', phase: 'after', actionIds: before.actionIds, subject });
     if (reopened?.kind !== 'action') throw new Error('Expected to reopen the Deploy trigger');
     expect(automationSubjectMatchesV1(reopened.subject, [{ role: 'operand', subject }])).toBe(true);
@@ -376,6 +428,42 @@ describe('workflow trigger starts (the "When it runs" card)', () => {
     const previous = { kind: 'turnEnds', sourceTurnId: 'turn-a', events: ['parentTurnCancelled'],
       subject: { kind: 'session', serverId: 'home', sessionId: 'session-a' } } as const;
     expect(start('session:turnEnds', previous)).toEqual(previous);
+  });
+
+  it.each([
+    { target: 'needsYou', event: 'userActionRequired', policy: { kind: 'currentTurn', sourceTurnId: 'turn-7' } },
+    { target: 'sessionArchived', event: 'sessionArchived', policy: { kind: 'firstMatch' } },
+  ] as const)('saves and reopens the frequency shown when changing When to $target', async ({ target, event, policy }) => {
+    const subject = { kind: 'session', serverId: 'home', sessionId: 'session-a' } as const;
+    const set = WorkflowTriggerSetV1Schema.parse({
+      automationId: 'set-1', revision: 1, enabled: true, health: 'available',
+      triggers: [{ id: savedId, revision: 1, enabled: true, createdAt: 1, updatedAt: 1,
+        kind: 'sessionLifecycle', subject, events: ['parentTurnCompleted'],
+        remainingOccurrences: 1, status: { state: 'waiting', runId: null }, triggerDefinitionEnvelope: 'stored-definition',
+        policy: { kind: 'currentTurn', sourceTurnId: 'turn-7' } }],
+    });
+    const first = set.triggers[0]!;
+    const when = start(`session:${target}`, readTriggerWhen(first) ?? undefined);
+    const draft = commitWorkflowTriggerWhen({
+      draft: EMPTY_WORKFLOW_TRIGGER_DRAFT, row: { kind: 'saved', triggerId: savedId }, when, enabled: true,
+    });
+    if (draft === null) throw new Error('Expected a complete trigger');
+    const saved = await saveWorkflowTriggerDraft({
+      workflow: 'review', project: null, set, draft,
+      writer: {
+        add: async () => { throw new Error('Unexpected trigger add'); },
+        remove: async () => { throw new Error('Unexpected trigger remove'); },
+        update: async request => {
+          const { patch } = WorkflowTriggerUpdateRequestV1Schema.parse(request);
+          return { set: WorkflowTriggerSetV1Schema.parse({ ...set, revision: 2,
+            triggers: [{ ...first, ...patch.trigger, revision: 2 }] }) };
+        },
+      },
+    });
+    expect(saved.kind).toBe('saved');
+    const trigger = saved.set?.triggers[0];
+    expect(trigger).toMatchObject({ kind: 'sessionLifecycle', subject, events: [event], policy });
+    expect(readTriggerWhen(trigger!)).toEqual(when);
   });
 
   it('How often "Next time" writes the first-match policy and reads back as it was written', () => {

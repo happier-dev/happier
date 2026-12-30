@@ -523,6 +523,7 @@ export const AgentRuntimeDaemonSessionOpenRequestV1Schema =
     return z.discriminatedUnion('kind', [
       (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(requestBase, {
         kind: z.literal('create'),
+        restoreSavedModel: z.optional(z.literal(true)),
         startupInstructions:
           z.optional(AgentSessionStartupInstructionsV1Schema),
       })),
@@ -530,6 +531,7 @@ export const AgentRuntimeDaemonSessionOpenRequestV1Schema =
         kind: z.literal('resume'),
         providerSessionId: BoundedIdSchema,
         strictNativeResumeIdentity: z.optional(z.literal(true)),
+        restoreSavedModel: z.optional(z.literal(true)),
         startupInstructions:
           z.optional(AgentSessionStartupInstructionsV1Schema),
       })),

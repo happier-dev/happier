@@ -296,6 +296,30 @@ describe('SCM diff summary operations', () => {
             resultId: initial.resultId, revision: 2, status: 'succeeded', outputs: { commitPlan: { state: 'complete' } },
         });
     });
+    it('keeps a saved result separate when another comparison returns no result ID', async () => {
+        const scope = { serverId: 'home', accountId: 'account' };
+        const { resultId, revision, ...receipt } = complete;
+        const captured = { ...comparison, id: 'comparison_2' };
+        const generatedOutput: ScmDiffSummaryGenerateSuccess = { ...receipt, comparison: captured,
+            sourceKey: captured.id, metadata: { ...receipt.metadata, sourceKey: captured.id },
+            outputs: { summary: { state: 'complete', value: { summaryMarkdown: 'New comparison summary' } } } };
+        const ops = createScmDiffSummaryOperations({ generateSummary: async () => generatedOutput });
+        const savedKey = ops.loadSavedResult({ cwd: '/repo', sessionId: params.sessionId, scope,
+            result: { resultId, revision, canUndo: false, output: complete } });
+        if (!savedKey) throw new Error('The saved result was not loaded');
+        const saved = getScmDiffSummaryOperationState(ops.getState(), savedKey);
+
+        const generated = await ops.generateFromUserAction({ ...params, scope });
+
+        expect(generated).toMatchObject({ ok: true, key: expect.any(String) });
+        expect(generated.key).not.toBe(savedKey);
+        const state = ops.getState();
+        expect(getScmDiffSummaryOperationState(state, savedKey)).toEqual(saved);
+        expect(generated.resultId).toBeUndefined();
+        expect(getScmDiffSummaryOperationState(state, generated.key)).toMatchObject({
+            comparison: captured, resultId: null, savedResult: null, outputs: generatedOutput.outputs,
+        });
+    });
     it('passes the explicitly chosen text model on to generation', async () => {
         const generate = vi.fn<ScmDiffSummaryGenerateRpc>(async () => pending);
         const ops = createScmDiffSummaryOperations({ generateSummary: generate });

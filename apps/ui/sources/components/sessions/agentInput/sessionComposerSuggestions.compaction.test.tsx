@@ -16,7 +16,7 @@ it('offers the Session Home’s saved slash commands and Side Question while ano
     ] as const;
     const catalogs = new Map<string, ReturnType<typeof createPromptLibraryCatalogBoundary>>(specs.map(spec => [spec.key, createPromptLibraryCatalogBoundary({ records: [{
         key: 'invocations', value: { v: 1, entries: [{
-            id: spec.key, token: '/qa', title: spec.key,
+            id: spec.key, token: '/saved-qa-check', title: spec.key,
             target: { kind: 'doc', artifactId: `${spec.key}-prompt` },
             behavior: 'insert', allowArgs: false, availableIn: 'global',
         }] },
@@ -53,14 +53,14 @@ it('offers the Session Home’s saved slash commands and Side Question while ano
     onTestFinished(() => hook.unmount());
     const query = (value: string) => hook.getCurrent()['/'](value, new AbortController().signal, () => {});
 
-    expect((await query('/qa')).flatMap(row => row.promptInvocation ?? [])).toEqual([
+    expect((await query('/saved-qa-check')).flatMap(row => row.promptInvocation ?? [])).toEqual([
         expect.objectContaining({ invocationId: 'addressed', targetServerId: addressed.scope.serverId }),
     ]);
     expect((await query('/btw')).flatMap(row => row.sideQuestionRecall ?? [])).toEqual([
         { scope: addressed.scope, sessionId },
     ]);
     await hook.rerender({ accountLifetime: focused });
-    expect((await query('/qa')).flatMap(row => row.promptInvocation ?? [])).toEqual([
+    expect((await query('/saved-qa-check')).flatMap(row => row.promptInvocation ?? [])).toEqual([
         expect.objectContaining({ invocationId: 'focused', targetServerId: focused.scope.serverId }),
     ]);
     expect((await query('/btw')).flatMap(row => row.sideQuestionRecall ?? [])).toEqual([

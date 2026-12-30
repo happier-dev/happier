@@ -73,7 +73,7 @@ export function presentOperationsOutcomeRows(
       title: t('workflows.triggers.guided.outcome.applied'),
       value: appliedReceipt
         ? deploymentStateLabel(appliedReceipt.state)
-        : face?.detail ?? t('workflows.triggers.guided.outcome.working'),
+        : face?.detail ?? t('workflows.triggers.guided.outcome.accepted'),
       ...(face?.tone ? { tone: face.tone } : {}),
     });
   }
@@ -138,7 +138,7 @@ function linksForRow(key: OperationsOutcomeRow['key'], outcome: OperationsRunOut
   const operations = produced.operations.filter(operation => (operation.snapshot.domainRef?.kind === 'projectCommand') === (key === 'finding'));
   return [
     ...(key === 'applied' ? produced.pendingOperations.map(address => ({
-      kind: 'operation' as const, ...address, title: t('workflows.triggers.guided.outcome.working'),
+      kind: 'operation' as const, ...address, title: t('workflows.triggers.guided.outcome.accepted'),
     })) : []),
     ...operations.map(({ serverId, snapshot }) => ({ kind: 'operation' as const, serverId,
       machineId: snapshot.scope.machineId, operationId: snapshot.operationId, ...operationFace(snapshot) })),

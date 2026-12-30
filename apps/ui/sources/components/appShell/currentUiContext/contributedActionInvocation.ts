@@ -15,12 +15,32 @@ import { ensureAccountActionExecutable } from '@/components/plugins/reactNative/
 import { resolvePluginUiClientExecutablePlatform } from '@/sync/domains/plugins/ui/projection';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 
+import type { PluginSurfaceOpenHandler } from '@/components/plugins/surfaces/openPluginSurface';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+
 import type { CurrentUiContextVoiceToolPort } from './currentUiContextVoiceToolPort';
 import { readCommittedAppShellClientActionAdmission, readCurrentAppShellPluginUiProjection } from '../plugins/committedPluginUiProjection';
 import { acquireCurrentContributedAction, isResolvedContributedActionCurrent, resolveDeclaredContributedAction } from '../plugins/currentContributedAction';
 
 export { acquireCurrentContributedAction, isResolvedContributedActionCurrent, resolveCurrentContributedAction,
     type CurrentContributedAction } from '../plugins/currentContributedAction';
+
+export function bindContributedActionOpenSurface(
+    isCurrent: () => boolean, readOpenSurface: () => PluginSurfaceOpenHandler | undefined, sourceAccount?: ServerAccountScope,
+): PluginSurfaceOpenHandler {
+    return async request => {
+        const retired = { ok: false, code: 'stale_surface', reason: 'current_ui_action_retired' } as const;
+        if (!isCurrent()) return retired;
+        const openSurface = readOpenSurface();
+        if (!openSurface) return { ok: false, code: 'unavailable', reason: 'current_ui_navigation_unavailable' };
+        if (!isCurrent()) return retired;
+        try {
+            return await openSurface(request, sourceAccount);
+        } catch {
+            return isCurrent() ? { ok: false, code: 'internal_error', reason: 'current_ui_navigation_failed' } : retired;
+        }
+    };
+}
 
 /** An explicit host scope needs no mounted command, navigation reader or plugin caller identity. */
 export async function executeCapturedScopeContributedAction(
@@ -42,7 +62,9 @@ export async function executeCapturedScopeContributedAction(
         : readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true });
     const target = request.context.externalActionTarget;
     const machineId = target?.kind === 'machine' ? target.machineId : undefined;
-    const declaration = createPluginUiProjectedActionResolver(readProjection()?.actionsById)(request.action);
+    const receivedProjection = readProjection();
+    const resolveReceivedAction = createPluginUiProjectedActionResolver(receivedProjection?.actionsById);
+    const declaration = resolveReceivedAction(request.action);
     const committed = resolveDeclaredContributedAction(declaration);
     let resolved = machineId && committed?.kind === 'machine' && committed.origin.machineId !== machineId ? null : committed;
     const parsedInput = PluginJsonValueV2Schema.safeParse(request.input ?? null);
@@ -83,17 +105,20 @@ export async function executeCapturedScopeContributedAction(
             }
         }
     }
-    if (resolved && mounted && !addressed) return mounted.invoke();
+    // Carry the addressed Machine's declaration through dispatch when the mounted view changes.
+    const useAddressedDaemon = machineId !== undefined && resolved?.kind === 'machine'
+        && resolved.action.execution.target === 'daemon';
+    if (resolved && mounted && !addressed && !useAddressedDaemon) return mounted.invoke();
     const followsAccountPublication = resolved?.action.execution.target === 'client'
         && !isPluginSurfaceClientActionOccurrencePinned({ hostAction,
             expectedContributorOccurrenceId: expectedOccurrenceId });
     const readCurrentAction = (identity: PluginContributionIdentityV1) =>
         createPluginUiProjectedActionResolver(readProjection()?.actionsById)(identity);
     const isCurrent = () => !request.signal?.aborted && accountLifetime.isCurrent()
-        && (resolved
+        && (useAddressedDaemon || (resolved
             ? followsAccountPublication || isResolvedContributedActionCurrent(readProjection, request.action, resolved)
             : !capturedClientDeclaration || resolvePluginUiExecutionDeclaration(
-                capturedClientDeclaration, { current: readCurrentAction(request.action) }) !== null);
+                capturedClientDeclaration, { current: readCurrentAction(request.action) }) !== null));
     // The fallback can find an Account declaration before AppShell publishes it,
     // or borrow the addressed Machine's declaration when the Account has none.
     const daemonMachineId = resolved
@@ -103,7 +128,9 @@ export async function executeCapturedScopeContributedAction(
     const sessionId = request.context.defaultSessionId ?? request.messageActionReference?.sessionId;
     // Account acquisition may find a client declaration before the mounted
     // projection can dispatch it. The original caller still owns presentation.
-    const openSurface = mounted?.bindActionNavigation?.(isCurrent, scope);
+    const openSurface = hostAction.openSurface
+        ? bindContributedActionOpenSurface(isCurrent, () => hostAction.openSurface, scope)
+        : mounted?.bindActionNavigation?.(isCurrent, scope);
     const outcome = await dispatchPluginSurfaceAction({
         action: request.action, input: parsedInput.data,
         ...(request.context.invocationServices?.connectedAccountPurposeBinding
@@ -113,9 +140,12 @@ export async function executeCapturedScopeContributedAction(
         ...(request.context.actionRequestId ? { actionRequestId: request.context.actionRequestId } : {}),
         // Only the host runs a `requestDataFor` Action; people, Agents and commands never see it.
         ...(request.context.surface === 'plugin' && resolved?.action.execution.target === 'account' && resolved.action.execution.requestDataFor
-            ? { invocationSurface: 'plugin' as const, originSurface: 'ui' as const } : { invocationSurface: 'ui' as const }), hostAction, actionAccountLifetime: accountLifetime, pluginUiProjection: readProjection(),
+            ? { invocationSurface: 'plugin' as const, originSurface: 'ui' as const } : { invocationSurface: 'ui' as const }), hostAction, actionAccountLifetime: accountLifetime,
+        pluginUiProjection: useAddressedDaemon ? receivedProjection : readProjection(),
         ...(followsAccountPublication ? { readPluginUiProjection: readProjection } : {}),
-        ...(resolved || capturedClientDeclaration ? { resolveContributedAction: readCurrentAction } : {}),
+        ...(resolved || capturedClientDeclaration ? {
+            resolveContributedAction: useAddressedDaemon ? resolveReceivedAction : readCurrentAction,
+        } : {}),
         ...(followsAccountPublication || (!resolved && !capturedClientDeclaration) ? {
             settleAcquiredAccountClientAction: async expectedAction => {
                 await acquireCurrentContributedAction({ readProjection, identity: request.action, expectedAction, waitForExpectedDeclaration: true,

@@ -80,6 +80,9 @@ export type ArtifactsBrowserTranslations = Readonly<{
         savedByYou: string;
         sharedWithYou: string;
         fromFile: (params: Readonly<{ name: string }>) => string;
+        /** Who gave a result back, when its Session’s name isn’t known here. */
+        agentWork: string;
+        copiedFromFile: (params: Readonly<{ path: string; date: string }>) => string;
         openSession: (params: Readonly<{ session: string }>) => string;
     }>;
     emptyTitle: string;
@@ -95,12 +98,15 @@ export type ArtifactsBrowserTranslations = Readonly<{
         accountTitle: string;
         documentTitle: string;
         accountBody: (params: Readonly<{ used: string; limit: string }>) => string;
+        /** A save refused by the Account budget: `needed` is what the total would be with it, not what is used. */
+        accountRefusedTitle: string;
+        accountRefusedBody: (params: Readonly<{ needed: string; limit: string }>) => string;
         documentBody: (params: Readonly<{ size: string; limit: string; editsPreserved?: boolean }>) => string;
     }>;
     /** A save refused because a newer version was saved meanwhile (`version_mismatch`). */
     conflict: Readonly<{ title: string; body: string }>;
     /** An encrypted item whose key a manager still has to pass on. */
-    locked: Readonly<{ title: string; body: string; hint: string; plainTitle: string; plainBody: string; plainHint: string; deleteTitle: string; deleteBody: string; unreadableTitle: string; questionTitle: string; questionBody: string }>;
+    locked: Readonly<{ title: string; body: string; hint: string; plainTitle: string; plainBody: string; plainHint: string; deleteTitle: string; deleteBody: string; goneTitle: string; goneBody: string; unreadableTitle: string; questionTitle: string; questionBody: string }>;
     open: Readonly<{
         document: string;
         prompt: string;
@@ -126,6 +132,12 @@ export type ArtifactsBrowserTranslations = Readonly<{
         current: string;
         now: string;
         restoreNote: string;
+        earlier: string;
+        viewLatest: string;
+        compareLatest: string;
+        retainedUnavailable: string;
+        retainedUnavailableReason: (params: Readonly<{ n: number }>) => string;
+        openVersion: string;
         loadFailed: string;
         empty: string;
         versionsLabel: string;
@@ -134,7 +146,9 @@ export type ArtifactsBrowserTranslations = Readonly<{
         compareCurrentUnavailable: string;
         compareReviewedUnavailable: string;
         savedByUser: string;
+        savedByMember: (params: Readonly<{ name: string }>) => string;
         savedByAgentSession: string;
+        savedByAgentSessionFor: (params: Readonly<{ name: string }>) => string;
         restoredVersion: (params: Readonly<{ n: number }>) => string;
         acceptedSuggestion: string;
         version: (params: Readonly<{ n: number }>) => string;
@@ -431,6 +445,14 @@ export type ArtifactsBrowserTranslations = Readonly<{
         declinedByYou: (params: Readonly<{ name: string }>) => string;
         declined: (params: Readonly<{ name: string }>) => string;
     }>;
+    /** What was built of a design, small in the chat that built it. */
+    designBuild: Readonly<{
+        design: string;
+        built: (params: Readonly<{ n: number }>) => string;
+        noPictureYet: string;
+        notLookedAt: string;
+        compare: (params: Readonly<{ n: number }>) => string;
+    }>;
 }>;
 
 
@@ -514,6 +536,8 @@ export const artifactsBrowserTranslationsEnglish = { en: {
             savedByYou: 'Saved by you',
             sharedWithYou: 'Shared with you',
             fromFile: ({ name }) => `From ${name}`,
+            agentWork: 'An agent’s work',
+            copiedFromFile: ({ path, date }) => `Copied from ${path}, ${date}`,
             openSession: ({ session }) => `Open ${session}`,
         },
         emptyTitle: 'Keep what your agents make',
@@ -529,6 +553,8 @@ export const artifactsBrowserTranslationsEnglish = { en: {
             accountTitle: 'Artifact storage is full',
             documentTitle: 'Too large to save',
             accountBody: ({ used, limit }) => `${used} of ${limit} used, versions included. Delete or export artifacts you no longer need to save new ones.`,
+            accountRefusedTitle: 'Not enough Artifact storage',
+            accountRefusedBody: ({ needed, limit }) => `Saving this would bring you to ${needed}; your limit is ${limit}, versions included. Delete or export artifacts you no longer need.`,
             documentBody: ({ size, limit, editsPreserved }) => `This would be ${size}; each artifact can hold up to ${limit}.${editsPreserved === false ? '' : ' Your edits are still here.'}`,
         },
         conflict: {
@@ -537,14 +563,16 @@ export const artifactsBrowserTranslationsEnglish = { en: {
         },
         locked: {
             title: 'Waiting for access',
-            body: 'This is encrypted, and your account doesn’t have its key yet. You get the key when someone who manages this item opens it in Happier.',
-            hint: 'It unlocks when someone who manages it opens Happier.',
+            body: "This is encrypted, and your account doesn’t have its key yet. It can only unlock when someone who manages it and can still open it uses Happier.",
+            hint: "It can only unlock when someone who manages it and can still open it uses Happier.",
             plainTitle: 'Your account can’t open this',
-            plainBody: 'This is encrypted, and your account uses Home-managed storage. To open it, turn on end-to-end encryption in Settings → Account → Sign-in & security. You then get the key when someone who manages this item opens it in Happier.',
+            plainBody: "This is encrypted, and your account uses Home-managed storage. To open it, turn on end-to-end encryption in Settings → Account → Sign-in & security. Then it opens the next time someone who manages it uses Happier.",
             plainHint: 'It’s encrypted, and your account uses Home-managed storage.',
             deleteTitle: 'Delete this item?',
             deleteBody: 'This item can’t be opened here, so you can’t check what’s in it. Deleting it removes it for everyone and can’t be undone.',
             unreadableTitle: 'Couldn’t read this item',
+            goneTitle: 'You don’t have access to this',
+            goneBody: 'It was deleted, or it isn’t shared with you. Ask the person who sent you the link to share it with you.',
             questionTitle: 'Question can’t be confirmed',
             questionBody: 'This question can’t be confirmed as your Workflow’s own. If you replaced your recovery key after it was asked, start the Workflow again.',
         },
@@ -573,6 +601,12 @@ export const artifactsBrowserTranslationsEnglish = { en: {
             current: 'Current',
             now: 'Now',
             restoreNote: 'Restoring adds it as a new version. Nothing is lost.',
+            earlier: 'An earlier version',
+            viewLatest: 'View latest',
+            compareLatest: 'Compare with latest',
+            retainedUnavailable: 'Retained version unavailable',
+            retainedUnavailableReason: ({ n }) => `Version ${n} is no longer kept.`,
+            openVersion: 'Open this version',
             loadFailed: 'Couldn’t load the history. Try again.',
             empty: 'No earlier versions yet. Each save keeps one.',
             versionsLabel: 'Versions',
@@ -581,7 +615,9 @@ export const artifactsBrowserTranslationsEnglish = { en: {
             compareCurrentUnavailable: 'The current version isn’t available in this History view. You can still read earlier versions.',
             compareReviewedUnavailable: 'The reviewed version is no longer in the retained history. You can still read the available versions.',
             savedByUser: 'Saved by user',
+            savedByMember: ({ name }) => `Saved by ${name}`,
             savedByAgentSession: 'Saved by agent session',
+            savedByAgentSessionFor: ({ name }) => `Saved by agent session for ${name}`,
             restoredVersion: ({ n }) => `Restored from version ${n}`,
             acceptedSuggestion: 'Accepted suggestion',
             version: ({ n }) => `Version ${n}`,
@@ -875,5 +911,12 @@ export const artifactsBrowserTranslationsEnglish = { en: {
             accepted: ({ count, n, name }) => `${count === 1 ? '1 change' : `${count} changes`} accepted · saved as revision ${n} of ${name}`,
             declinedByYou: ({ name }) => `You declined the proposal · ${name} is unchanged`,
             declined: ({ name }) => `Proposal declined · ${name} is unchanged`,
+        },
+        designBuild: {
+            design: 'Design',
+            built: ({ n }) => `Built ${n}`,
+            noPictureYet: 'No picture yet',
+            notLookedAt: 'Not looked at',
+            compare: ({ n }) => `Compare the design and Built ${n}`,
         },
     } } satisfies Pick<Record<'en' | 'fr' | 'de' | 'es' | 'it' | 'pt' | 'ca' | 'ru' | 'pl' | 'ja' | 'zh-Hans' | 'zh-Hant', ArtifactsBrowserTranslations>, "en">;

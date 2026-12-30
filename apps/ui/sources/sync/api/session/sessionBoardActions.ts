@@ -17,7 +17,8 @@ import {
     type SessionBoardLayoutV1, type SessionBoardReadProjectionEntryV1, type SessionSurfaceItemV1,
 } from '@happier-dev/protocol/sessions/board';
 import { withSessionSurfaceItemPersonV1 } from '@happier-dev/protocol/sessions/board/itemFromAnotherPersonV1';
-import type { ActionExecutorDeps } from '@happier-dev/protocol/actions';
+import { AUTHORITY_CEILING_HEADER_V1, shouldSendBoardWriteAutomationCeiling } from '@happier-dev/protocol/actions/invocationAuthority';
+import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type {
     HostSessionSystemRecordAddress,
@@ -114,7 +115,10 @@ export function createSessionBoardActionAdapter(options: SessionSystemRecordTran
         if (opened.status !== 'ready') return createSessionBoardFailureV1(opened.status);
         return { ok: true as const, layout: { revision: stored.value.revision, document: opened.value } };
     }
-    async function put(actionId: Parameters<NonNullable<ActionExecutorDeps['sessionBoardAction']>>[0]['actionId'], sessionId: string, input: unknown, intent: unknown, signal?: AbortSignal) {
+    async function put(
+        actionId: Parameters<NonNullable<ActionExecutorDeps['sessionBoardAction']>>[0]['actionId'],
+        sessionId: string, input: unknown, intent: unknown, context: ActionExecutorContext, signal?: AbortSignal,
+    ) {
         if (actionId === 'session.board.get') return createSessionBoardFailureV1('unsupported_action');
         const declared = bindSessionBoardMutationRequestV1({ sessionId, mutation: SessionBoardMutationV1Schema.parse(input) });
         const mutation = declared.body;
@@ -133,9 +137,13 @@ export function createSessionBoardActionAdapter(options: SessionSystemRecordTran
         const invalidate = () => options.repository.invalidate(scopedSession);
         let issued = false;
         let response: Response;
+        const automated = shouldSendBoardWriteAutomationCeiling(context);
         try {
             response = await options.request(declared.path, {
-                method: declared.method, headers: { 'Content-Type': 'application/json' }, body, signal,
+                method: declared.method, body, signal, headers: {
+                    'Content-Type': 'application/json',
+                    ...(automated ? { [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' } : {}),
+                },
             }, { onIssued: () => {
                 issued = true;
                 options.onMutationIssued?.();
@@ -236,7 +244,7 @@ export function createSessionBoardActionAdapter(options: SessionSystemRecordTran
             if (sessionId !== options.session.sessionId) return createSessionBoardFailureV1('session_board_forbidden');
             if ('itemId' in args && args.expectedLayoutRevision === undefined) {
                 const result = await put(actionId, sessionId, { operation: 'remove_item', itemId: args.itemId,
-                    expectedItemRevision: args.expectedItemRevision }, args, signal);
+                    expectedItemRevision: args.expectedItemRevision }, args, context, signal);
                 if (!result.ok) return result;
                 return SessionBoardMutationActionResultV1Schema.parse({ v: 1, serverId: options.session.serverId,
                     sessionId, result: result.result, destination: null });
@@ -271,7 +279,7 @@ export function createSessionBoardActionAdapter(options: SessionSystemRecordTran
                 expectedLayoutRevision: args.expectedLayoutRevision, layoutContent: sealed.content,
                 ...(itemPlacementParticipant ? { itemPlacementParticipant } : {}),
                 ...('itemId' in args ? { itemId: args.itemId, expectedItemRevision: args.expectedItemRevision } : {}),
-            }, args, signal);
+            }, args, context, signal);
             if (!result.ok) return result;
             return SessionBoardMutationActionResultV1Schema.parse({ v: 1, serverId: options.session.serverId, sessionId, result: result.result, destination: null });
         }
@@ -331,7 +339,8 @@ export function createSessionBoardActionAdapter(options: SessionSystemRecordTran
             itemContent: itemContent.content,
             ...(layoutContent?.status === 'ready' ? { placement: { expectedLayoutRevision, layoutContent: layoutContent.content } } : {}),
         });
-        const result = await put(actionId, sessionId, request, args, signal);
+        const result = await put(actionId, sessionId, request, args,
+            args.copySource ? { ...context, authority: 'account_automation' } : context, signal);
         if (!result.ok) return result;
         return SessionBoardMutationActionResultV1Schema.parse({
             v: 1, serverId: options.session.serverId, sessionId, result: result.result,

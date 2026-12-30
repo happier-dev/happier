@@ -36,6 +36,7 @@ describe('maybeAutoUpdateNotice', () => {
         const spawnDetached = vi.fn();
 
         maybeAutoUpdateNotice({
+          currentVersion: '1.0.0',
           argv: ['start'],
           isTTY: true,
           homeDir,
@@ -59,6 +60,35 @@ describe('maybeAutoUpdateNotice', () => {
     });
   });
 
+  it('uses the running CLI version for the same cached release', () => {
+    withUpdateHomeDir((homeDir) => {
+      const cacheDir = join(homeDir, 'cache');
+      mkdirSync(cacheDir, { recursive: true });
+      const cachePath = join(cacheDir, 'update.json');
+      const cache = { checkedAt: 99_000, latest: '1.1.0', current: '1.0.0', updateAvailable: true };
+      const params = {
+        argv: ['start'], isTTY: true, homeDir, cliRootDir: '/repo/apps/cli',
+        env: {}, nowMs: 100_000, publicReleaseRing: 'stable' as const,
+        checkIntervalMs: 1_000_000,
+      };
+      const output = captureConsoleText();
+      try {
+        writeJson(cachePath, cache);
+        const oldCli = { ...params, currentVersion: '1.0.0' };
+        maybeAutoUpdateNotice(oldCli);
+        expect(output.text()).toContain('update available');
+
+        output.lines.length = 0;
+        writeJson(cachePath, cache);
+        const updatedCli = { ...params, currentVersion: '1.1.0' };
+        maybeAutoUpdateNotice(updatedCli);
+        expect(output.lines).toHaveLength(0);
+      } finally {
+        output.restore();
+      }
+    });
+  });
+
   it('suppresses an inconsistent cached downgrade even when updateAvailable is stale true', () => {
     withUpdateHomeDir((homeDir) => {
       const output = captureConsoleText();
@@ -76,6 +106,7 @@ describe('maybeAutoUpdateNotice', () => {
         });
 
         maybeAutoUpdateNotice({
+          currentVersion: '0.2.10',
           argv: ['claude'],
           isTTY: true,
           homeDir,
@@ -100,6 +131,7 @@ describe('maybeAutoUpdateNotice', () => {
     const spawnDetached = vi.fn();
     try {
       maybeAutoUpdateNotice({
+        currentVersion: '1.0.0',
         argv: ['start'],
         isTTY: true,
         homeDir: '/tmp/nowhere',
@@ -133,6 +165,7 @@ describe('maybeAutoUpdateNotice', () => {
         const spawnDetached = vi.fn();
 
         maybeAutoUpdateNotice({
+          currentVersion: '1.0.0',
           argv: ['start'],
           isTTY: true,
           homeDir,
@@ -163,6 +196,7 @@ describe('maybeAutoUpdateNotice', () => {
       try {
         expect(() =>
           maybeAutoUpdateNotice({
+            currentVersion: '1.0.0',
             argv: ['start'],
             isTTY: true,
             homeDir,
@@ -190,6 +224,7 @@ describe('maybeAutoUpdateNotice', () => {
     try {
       withUpdateHomeDir((homeDir) => {
         maybeAutoUpdateNotice({
+          currentVersion: '1.0.0',
           argv: ['--version'],
           isTTY: true,
           homeDir,
@@ -233,6 +268,7 @@ describe('maybeAutoUpdateNotice', () => {
         const spawnDetached = vi.fn();
 
         maybeAutoUpdateNotice({
+          currentVersion: '1.0.0',
           argv: [...prefix, 'self', 'check'],
           isTTY: true,
           homeDir,
@@ -273,6 +309,7 @@ describe('maybeAutoUpdateNotice', () => {
         const spawnDetached = vi.fn();
 
         maybeAutoUpdateNotice({
+          currentVersion: '1.0.0',
           argv: [
             '--server-url',
             'https://stack.example.test',
@@ -320,6 +357,7 @@ describe('maybeAutoUpdateNotice', () => {
         const spawnDetached = vi.fn();
 
         maybeAutoUpdateNotice({
+          currentVersion: '1.0.0',
           argv: ['-c', '/path/to/config', 'self', 'check'],
           isTTY: true,
           homeDir,
@@ -360,6 +398,7 @@ describe('maybeAutoUpdateNotice', () => {
         const spawnDetached = vi.fn();
 
         maybeAutoUpdateNotice({
+          currentVersion: '1.0.0',
           argv: ['--force', 'self', 'check'],
           isTTY: true,
           homeDir,
@@ -398,6 +437,7 @@ describe('maybeAutoUpdateNotice', () => {
       const spawnDetached = vi.fn();
 
       maybeAutoUpdateNotice({
+        currentVersion: '1.0.0',
         argv: ['start'],
         isTTY: true,
         homeDir,
@@ -410,6 +450,7 @@ describe('maybeAutoUpdateNotice', () => {
         checkIntervalMs: 1000,
       });
       maybeAutoUpdateNotice({
+        currentVersion: '1.0.0',
         argv: ['start'],
         isTTY: true,
         homeDir,
@@ -446,6 +487,7 @@ describe('maybeAutoUpdateNotice', () => {
         const spawnDetached = vi.fn();
 
         maybeAutoUpdateNotice({
+          currentVersion: '1.0.0',
           argv: ['start'],
           isTTY: true,
           homeDir,
@@ -486,6 +528,7 @@ describe('maybeAutoUpdateNotice', () => {
         const spawnDetached = vi.fn();
 
         maybeAutoUpdateNotice({
+          currentVersion: '1.0.0-dev.0',
           argv: ['start'],
           isTTY: true,
           homeDir,

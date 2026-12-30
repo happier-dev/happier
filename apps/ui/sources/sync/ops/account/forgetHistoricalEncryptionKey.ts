@@ -12,15 +12,15 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 
 import { fetchAccountEncryptionMigrationAutomationsInventory } from './fetchAccountEncryptionMigrationAutomationsInventory';
-import { fetchAccountEncryptionMigrationSessionInventory } from './fetchAccountEncryptionMigrationSessionInventory';
+import { scanAccountEncryptionSessionInventory } from './fetchAccountEncryptionMigrationSessionInventory';
 import { isAccountEncryptionMigrationAutomationContentPlain, readAccountEncryptionMigrationPlainAutomationTarget } from './buildAccountEncryptionMigrationAutomations';
 
 export async function readHistoricalEncryptionInventory(captured: CapturedAccountSettingsRequest) {
     const sessions = new Map<string, Readonly<{ sessionId: string; encryptionMode: 'plain' | 'e2ee' }>>();
     const [automations] = await Promise.all([
         fetchAccountEncryptionMigrationAutomationsInventory({ request: captured.request }),
-        fetchAccountEncryptionMigrationSessionInventory({ token: captured.credentials.token,
-            request: captured.request, scope: captured, onSession: session => sessions.set(session.sessionId, session) }),
+        scanAccountEncryptionSessionInventory({ token: captured.credentials.token, request: captured.request, scope: captured },
+            (row, encryptionMode) => { sessions.set(row.id, { sessionId: row.id, encryptionMode }); }),
     ]);
     return { automations, sessions };
 }

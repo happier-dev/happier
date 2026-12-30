@@ -212,6 +212,26 @@ describe('injected automation command router', () => {
         expect(result.data.elementCount).toBe(40);
         expect(result.data.elements).toHaveLength(40);
     });
+    it('watches the visible status and refuses a second visible match in the installed collector', () => {
+        document.body.innerHTML = '<span class="status">12</span>';
+        const harness = createHarness();
+        const wait = (since?: number) => harness.run('waitFor', {
+            locator: { kind: 'css', value: '.status' }, condition: { kind: 'text_changed', since },
+        });
+        const baseline = wait();
+        expect(baseline).toMatchObject({ ok: true, data: { text: '12' } });
+        const revision = baseline.data.revision;
+        if (typeof revision !== 'number') throw new Error('Expected the observed status revision');
+        document.body.innerHTML = '<span class="status" style="display:none">another row</span><span class="status">23</span>';
+        const changed = wait(revision);
+        expect.soft(changed).toMatchObject({ ok: true, data: { text: '23' } });
+        const changeRevision = changed.data.revision;
+        if (typeof changeRevision !== 'number') throw new Error('Expected the changed status revision');
+        document.body.innerHTML = '<span class="status">another visible row</span><span class="status">24</span>';
+        expect.soft(wait(changeRevision)).toMatchObject({ ok: false, errorCode: 'selector_ambiguous', data: {} });
+        document.body.innerHTML = '<span class="status">24</span>';
+        expect(wait(changeRevision)).toMatchObject({ ok: true, data: { text: '24' } });
+    });
     it('publishes normalized element geometry and its accessible label before completing a click', () => {
         document.body.innerHTML = '<button id="go">Sign in<span hidden>Delete</span></button>';
         const button = document.querySelector('#go')!;
@@ -254,6 +274,8 @@ describe('injected automation command router', () => {
 
         const hovered: string[] = [];
         button.addEventListener('mouseover', () => hovered.push('mouseover'));
+        const focused = vi.fn();
+        field.addEventListener('focus', focused);
         const keys: string[] = [];
         field.addEventListener('keydown', (event) => keys.push((event as KeyboardEvent).key));
 
@@ -266,10 +288,36 @@ describe('injected automation command router', () => {
         expect(harness.run('focus', { locator: { kind: 'css', value: '#field' } }))
             .toMatchObject({ ok: true });
         expect(document.activeElement).toBe(field);
+        expect(focused).toHaveBeenCalledOnce();
+        expect(harness.run('focus', { locator: { kind: 'css', value: '#field' } })).toMatchObject({ ok: true });
+        expect(focused).toHaveBeenCalledOnce();
 
         expect(harness.run('press', { locator: { kind: 'css', value: '#field' }, key: 'Enter' }))
             .toMatchObject({ ok: true });
         expect(keys).toEqual(['Enter']);
+    });
+
+    it('delivers focus to the page when the document is unfocused and native focus is silent', () => {
+        document.body.innerHTML = '<input id="field" />';
+        const harness = createHarness();
+        const field = document.querySelector<HTMLInputElement>('#field')!;
+        // jsdom emits focus on the first call even in a background document.
+        // Pre-focusing models the browser boundary where focus changes without an event.
+        field.focus();
+        const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+        const focused = vi.fn();
+        const bubbled = vi.fn();
+        field.addEventListener('focus', focused);
+        document.addEventListener('focus', bubbled);
+        try {
+            expect(harness.run('focus', { locator: { kind: 'css', value: '#field' } })).toMatchObject({ ok: true });
+            expect(document.activeElement).toBe(field);
+            expect(focused).toHaveBeenCalledOnce();
+            expect(bubbled).toHaveBeenCalledOnce();
+        } finally {
+            hasFocus.mockRestore();
+            document.removeEventListener('focus', bubbled);
+        }
     });
 
     it('dispatches both key events with the Action modifiers and clears them for a plain key', () => {
@@ -302,16 +350,16 @@ describe('injected automation command router', () => {
 
     it.each([
         { buttons: '<button hidden>Continue</button><button>Continue</button>', tapped: [1] },
-        { buttons: '<button hidden>Continue</button>', tapped: [] },
-        { buttons: '<button>Continue</button><button>Continue</button>', tapped: [] },
-    ])('taps only a single rendered text match: $buttons', ({ buttons, tapped }) => {
+        { buttons: '<button hidden>Continue</button>', tapped: [], errorCode: 'selector_not_found' },
+        { buttons: '<button>Continue</button><button>Continue</button>', tapped: [], errorCode: 'selector_ambiguous' },
+    ])('taps only a single rendered text match: $buttons', ({ buttons, tapped, errorCode }) => {
         document.body.innerHTML = buttons;
         const clicks: number[] = [];
         document.querySelectorAll('button').forEach((button, index) => {
             button.addEventListener('click', () => clicks.push(index));
         });
         expect(createHarness().run('tap', { locator: { kind: 'text', value: 'Continue' } }))
-            .toMatchObject(tapped.length ? { ok: true } : { ok: false, errorCode: 'selector_not_found' });
+            .toMatchObject(tapped.length ? { ok: true } : { ok: false, errorCode });
         expect(clicks).toEqual(tapped);
     });
 

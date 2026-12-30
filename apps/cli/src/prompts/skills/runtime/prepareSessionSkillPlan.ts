@@ -65,7 +65,9 @@ export async function prepareSessionSkillPlan(input: Readonly<{
         if (selectedById.get(item.skillId)?.selected) selectedEntries.push({ item, index });
       }
       if (selectedEntries.length === 0) return results;
-      const settled = await input.artifacts.readMany(selectedEntries.map(entry => entry.item.skillId), { signal: input.signal });
+      const settled = await input.artifacts.readMany(selectedEntries.map(entry => entry.item.skillId), {
+        signal: input.signal,
+      });
       await input.assertCurrent();
       input.signal?.throwIfAborted();
       for (let i = 0; i < selectedEntries.length; i += 1) {
@@ -92,7 +94,9 @@ export async function prepareSessionSkillPlan(input: Readonly<{
       if (!selectedById.get(item.skillId)?.selected) return null;
       let content: SkillLibraryContent | null = null;
       try {
-        const artifactContent = await input.artifacts.read(item.skillId, { signal: input.signal });
+        const artifactContent = await input.artifacts.read(item.skillId, {
+          signal: input.signal,
+        });
         // A confirmed missing Artifact makes retained rules/Session references
         // inert. Failed reads and malformed existing content remain unavailable.
         if (!artifactContent) missing.add(item.skillId);

@@ -92,9 +92,75 @@ function pathSetKey(paths: readonly string[]): string {
     return [...paths].sort().join('\0');
 }
 
+type PatchIds = ReadonlyMap<string, string>;
+type ReadPatchIds = (commits: readonly string[]) => Promise<PatchIds | null>;
+
+function shareRead<T>(reads: Map<string, Promise<T>>, key: string, read: () => Promise<T>): Promise<T> {
+    const existing = reads.get(key);
+    if (existing) return existing;
+    const pending = read();
+    reads.set(key, pending);
+    return pending;
+}
+
+/** One comparison batch owns these reads, including results Git is still producing. */
+export function createPatchIdBaseReads() {
+    const metadata = new Map<string, Promise<ReadonlyMap<string, string> | null>>();
+    const patches = new Map<string, Promise<PatchIds | null>>();
+    return {
+        candidates(readNames: ReadNames, range: string, anchors: readonly string[], wantedPaths: ReadonlySet<string>) {
+            const orderedAnchors = [...anchors].sort();
+            const key = JSON.stringify([range, orderedAnchors, [...wantedPaths].sort()]);
+            return shareRead(metadata, key, async () => {
+                const candidates = new Map<string, string>();
+                const complete = await readCommitPaths(readNames, range, orderedAnchors, (commit, paths) => {
+                    const pathKey = pathSetKey(paths);
+                    if (wantedPaths.has(pathKey)) candidates.set(commit, pathKey);
+                });
+                return complete ? candidates : null;
+            });
+        },
+        async patchIds(readPatchIds: ReadPatchIds, baseCommits: Iterable<string>, branchCommits: readonly string[] = []) {
+            const commits = [...baseCommits].sort();
+            const unread = commits.filter(commit => !patches.has(commit));
+            // The first comparison reads its branch and uncached base patches in one Git pipeline.
+            const ownRead = unread.length || branchCommits.length
+                ? readPatchIds([...branchCommits, ...unread]).then(result => {
+                    if (!result) for (const commit of unread) patches.delete(commit);
+                    return result;
+                })
+                : undefined;
+            for (const commit of unread) patches.set(commit, ownRead!);
+            const reads = commits.map(commit => patches.get(commit)!);
+
+            const own = await ownRead;
+            if (own === null) return null;
+            const patchIds = new Map(own);
+            const unavailable: string[] = [];
+            for (const [index, result] of (await Promise.all(reads)).entries()) {
+                const commit = commits[index]!;
+                if (!result) unavailable.push(commit);
+                else {
+                    const id = result.get(commit);
+                    if (id !== undefined) patchIds.set(commit, id);
+                }
+            }
+            if (unavailable.length) {
+                // A failed mixed read may be specific to the other branch. Make this
+                // comparison's own request for the base patches it couldn't borrow.
+                const recovered = await readPatchIds(unavailable);
+                if (!recovered) return null;
+                for (const [commit, id] of recovered) patchIds.set(commit, id);
+            }
+            return patchIds;
+        },
+    };
+}
+
 async function matchesRebasedCommits(
     readNames: ReadNames,
-    readPatchIds: (commits: Iterable<string>) => Promise<ScmExecResult>,
+    readPatchIds: ReadPatchIds,
+    baseReads: ReturnType<typeof createPatchIdBaseReads>,
     branchRange: string,
     baseRange: string,
     cherryCandidates: ReadonlySet<string>,
@@ -109,29 +175,19 @@ async function matchesRebasedCommits(
         else canFilterBase = false;
     });
     if (!readBranch) return undefined;
-    // Cherry already proved patch equivalence, but not which base commits matched.
-    // Match patch ID and literal path set from the same commit on each side.
+    // Cherry supplies candidates using whitespace-insensitive matching.
+    // Prove equivalence with a verbatim patch ID and the same literal path set.
     if (branchPaths.size !== cherryCandidates.size || [...cherryCandidates].some(commit => !branchPaths.has(commit))) return false;
-    const branchKeys = new Set(branchPaths.values());
-    const basePaths = new Map<string, string>();
-    const readBase = await readCommitPaths(readNames, baseRange, canFilterBase ? [...anchors] : [], (commit, paths) => {
-        const key = pathSetKey(paths);
-        if (branchKeys.has(key)) basePaths.set(commit, key);
-    });
-    if (!readBase) return undefined;
+    const basePaths = await baseReads.candidates(readNames, baseRange, canFilterBase ? [...anchors] : [], new Set(branchPaths.values()));
+    if (!basePaths) return undefined;
     if (!basePaths.size) return false;
 
-    const result = await readPatchIds([...branchPaths.keys(), ...basePaths.keys()]);
-    if (!commandSucceeded(result)) return undefined;
+    const patchIds = await baseReads.patchIds(readPatchIds, basePaths.keys(), [...branchPaths.keys()]);
+    if (!patchIds) return undefined;
     const equivalent = new Map<string, Set<string>>();
-    const patchIds = new Map<string, string>();
-    for (const line of result.stdout.split(/\r?\n/u)) {
-        const patchId = parseSinglePatchId(line);
+    for (const [commit, key] of basePaths) {
+        const patchId = patchIds.get(commit);
         if (!patchId) continue;
-        const commit = line.trim().split(/\s+/u)[1] ?? '';
-        patchIds.set(commit, patchId);
-        const key = basePaths.get(commit);
-        if (key === undefined) continue;
         const ids = equivalent.get(key) ?? new Set<string>();
         ids.add(patchId);
         equivalent.set(key, ids);
@@ -160,7 +216,10 @@ export async function detectPatchIdMergedInBase(input: Readonly<{
     branchEvidence?: Readonly<{ changedPaths: readonly string[]; hasMergeCommit: boolean }>;
     timeoutMs?: number;
     signal?: AbortSignal;
+    /** Shared only by comparisons in the same repository batch. */
+    baseReads?: ReturnType<typeof createPatchIdBaseReads>;
 }>): Promise<PatchIdMergedDetectionResult> {
+    const baseReads = input.baseReads ?? createPatchIdBaseReads();
     const headRef = input.headRef ?? 'HEAD';
     const commandOptions = {
         cwd: input.cwd,
@@ -184,14 +243,22 @@ export async function detectPatchIdMergedInBase(input: Readonly<{
     let unmerged = commandSucceeded(cherryResult) ? UNMERGED : UNMERGED_INCOMPLETE;
     const branchRange = `${mergeBase}..${headRef}`;
     const baseRange = `${mergeBase}..${input.baseRef}`;
-    const readPatchIds = (commits: Iterable<string>) => runGitPatchId({ ...commandOptions, args: [
-        'log', '--no-walk=unsorted', '--no-merges', '-p', ...PATCH_FLAGS, '--format=commit %H', '--stdin',
-    ], stdin: `${[...commits].join('\n')}\n` });
+    const readPatchIds: ReadPatchIds = async commits => {
+        const result = await runGitPatchId({ ...commandOptions, args: [
+            'log', '--no-walk=unsorted', '--no-merges', '-p', ...PATCH_FLAGS, '--format=commit %H', '--stdin',
+        ], stdin: `${commits.join('\n')}\n` });
+        if (!commandSucceeded(result)) return null;
+        const ids = new Map<string, string>();
+        for (const line of result.stdout.split(/\r?\n/u)) {
+            const id = parseSinglePatchId(line);
+            const commit = line.trim().split(/\s+/u)[1];
+            if (id && commit) ids.set(commit, id);
+        }
+        return ids;
+    };
 
-    // 1. Rebase-merge / cherry-pick equivalence: every commit on headRef since
-    // merge-base has an equivalent patch-id on baseRef when every line starts with `- `.
-    // `git cherry` omits merge commits, so only accept this shortcut when `baseRef..headRef`
-    // contains no merge commits (otherwise fall through to the full branch-diff check).
+    // Rebase or cherry-pick candidates start with `- `. Cherry omits merge commits,
+    // so only use these candidates for branches without merges.
     if (commandSucceeded(cherryResult)) {
         const cherryLines = cherryResult.stdout
             .split(/\r?\n/u)
@@ -202,7 +269,7 @@ export async function detectPatchIdMergedInBase(input: Readonly<{
                 'rev-list', '--merges', '--max-count=1', `${input.baseRef}..${headRef}`,
             ]).then(result => !commandSucceeded(result) || result.stdout.trim().length > 0);
             if (!hasMergeCommit) {
-                const matches = await matchesRebasedCommits(readNames, readPatchIds, branchRange, baseRange,
+                const matches = await matchesRebasedCommits(readNames, readPatchIds, baseReads, branchRange, baseRange,
                     new Set(cherryLines.map(line => line.slice(2))));
                 if (matches) return MERGED_BY_PATCH_ID;
                 if (matches === undefined) unmerged = UNMERGED_INCOMPLETE;
@@ -210,8 +277,7 @@ export async function detectPatchIdMergedInBase(input: Readonly<{
         }
     }
 
-    // Squashes must change the same literal paths, even when patch-id would
-    // ignore whitespace in their names. Read patch text only after that check.
+    // Narrow squash candidates to commits changing the same literal paths before reading patches.
     const branchFiles = new Set(input.branchEvidence?.changedPaths);
     if (!input.branchEvidence) {
         const names = await readNames(['diff', '--no-renames', '--name-only', '-z', branchRange, '--'], path => branchFiles.add(path));
@@ -219,20 +285,18 @@ export async function detectPatchIdMergedInBase(input: Readonly<{
     }
     if (branchFiles.size === 0) return unmerged;
 
-    const anchor = [...branchFiles].map(literalAnchor).find(path => path !== undefined);
-    const candidates: string[] = [];
-    const metadata = await readCommitPaths(readNames, baseRange, anchor ? [anchor] : [], (commit, paths) => {
-        if (paths.length === branchFiles.size && paths.every(path => branchFiles.has(path))) candidates.push(commit);
-    });
-    if (!metadata) return UNMERGED_INCOMPLETE;
-    if (candidates.length === 0) return unmerged;
+    const paths = [...branchFiles].sort();
+    const anchor = paths.map(literalAnchor).find(path => path !== undefined);
+    const candidates = await baseReads.candidates(readNames, baseRange, anchor ? [anchor] : [], new Set([paths.join('\0')]));
+    if (!candidates) return UNMERGED_INCOMPLETE;
+    if (candidates.size === 0) return unmerged;
 
     const [branchPatch, basePatches] = await Promise.all([
         runGitPatchId({ ...commandOptions, args: ['diff', ...PATCH_FLAGS, branchRange] }),
-        readPatchIds(candidates),
+        baseReads.patchIds(readPatchIds, candidates.keys()),
     ]);
-    if (!commandSucceeded(branchPatch) || !commandSucceeded(basePatches)) return UNMERGED_INCOMPLETE;
+    if (!commandSucceeded(branchPatch) || !basePatches) return UNMERGED_INCOMPLETE;
     const branchPatchId = parseSinglePatchId(branchPatch.stdout);
-    return branchPatchId && basePatches.stdout.split(/\r?\n/u).some(line => parseSinglePatchId(line) === branchPatchId)
+    return branchPatchId && [...basePatches.values()].includes(branchPatchId)
         ? MERGED_BY_PATCH_ID : unmerged;
 }

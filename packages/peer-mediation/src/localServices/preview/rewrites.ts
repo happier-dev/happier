@@ -1,14 +1,12 @@
 import type { LocalServicePreviewResourceV1 } from "@happier-dev/protocol/local/services/preview/v1";
 import { formatOriginRelativeLocation, isLoopbackHostname } from '@happier-dev/protocol/server/urls';
-import { isPreviewAuthorityCookie, previewTargetUrl, PREVIEW_TRANSPORT_UNAVAILABLE_HEADER } from "./headers.js";
+import { isPreviewAuthorityCookie, previewTargetUrl, PREVIEW_TRANSPORT_UNAVAILABLE_HEADER, readPreviewHeader } from "./headers.js";
+import type { LocalServicePreviewHttpRequest } from "./httpAdapter.js";
 
 type ResponseHeaderValue = string | readonly string[];
 type ResponseHeaders = Readonly<Record<string, ResponseHeaderValue>>;
 
-type PreviewRewriteRequest = Readonly<{
-    path: string;
-    search: string;
-}>;
+type PreviewRewriteRequest = Pick<LocalServicePreviewHttpRequest, "path" | "search" | "headers" | "externalProtocol">;
 
 function headerName(value: string): string {
     return value.trim().toLowerCase();
@@ -26,13 +24,17 @@ function normalizedPath(value: string | null): string {
 function rewriteSetCookieHeader(input: Readonly<{
     rawValue: string;
     policy: "isolate" | "rewrite";
+    crossSiteEmbed: boolean;
+    externalProtocol: PreviewRewriteRequest["externalProtocol"];
 }>): string | null {
     const parts = input.rawValue.split(";").map((part) => part.trim()).filter(Boolean);
     const nameValue = parts.shift();
     if (!nameValue || !nameValue.includes("=")) return null;
-    if (isPreviewAuthorityCookie(nameValue.split("=", 1)[0]!)) return null;
+    if (isPreviewAuthorityCookie(nameValue.split("=", 1)[0]!.trim())) return null;
 
     let upstreamPath: string | null = null;
+    let upstreamSameSiteNone = false;
+    const retainedCookieFlags = new Set<string>();
     const retainedAttributes: string[] = [];
     for (const attribute of parts) {
         const separator = attribute.indexOf("=");
@@ -42,14 +44,25 @@ function rewriteSetCookieHeader(input: Readonly<{
             upstreamPath = separator >= 0 ? attribute.slice(separator + 1).trim() : null;
             continue;
         }
-        if (name === "samesite") continue;
+        if (name === "samesite") {
+            upstreamSameSiteNone = separator >= 0 && attribute.slice(separator + 1).trim().toLowerCase() === "none";
+            continue;
+        }
+        if (name === "secure" || name === "partitioned") {
+            if (input.crossSiteEmbed || retainedCookieFlags.has(name)) continue;
+            retainedCookieFlags.add(name);
+        }
         retainedAttributes.push(attribute);
     }
 
+    const path = input.policy === "isolate" ? "/" : upstreamPath;
+    const upstreamOptedIntoPartitioning = input.externalProtocol === "https" && upstreamSameSiteNone
+        && retainedCookieFlags.has("secure") && retainedCookieFlags.has("partitioned");
+    const sameSite = upstreamOptedIntoPartitioning ? "SameSite=None" : "SameSite=Lax";
     return [
         nameValue,
-        `Path=${input.policy === "rewrite" ? normalizedPath(upstreamPath) : "/"}`,
-        "SameSite=Lax",
+        ...(path?.startsWith("/") ? [`Path=${path}`] : []),
+        input.crossSiteEmbed ? "SameSite=None; Secure; Partitioned" : sameSite,
         ...retainedAttributes,
     ].join("; ");
 }
@@ -110,10 +123,15 @@ export function rewritePreviewResponseHeaders(input: Readonly<{
             || normalized === PREVIEW_TRANSPORT_UNAVAILABLE_HEADER) continue;
         if (normalized === "set-cookie") {
             if (cookiePolicy === "drop") continue;
+            // Only this header tells that the page around the frame is another site. Sec-Fetch-Site also says
+            // "cross-site" for a frame in the preview's own tab that comes back through another site.
+            const crossSiteEmbed = readPreviewHeader(input.request.headers, "sec-fetch-storage-access") !== undefined;
             const rewritten = headerValues(value).flatMap((rawValue) => {
                 const cookie = rewriteSetCookieHeader({
                     rawValue,
                     policy: cookiePolicy,
+                    crossSiteEmbed,
+                    externalProtocol: input.request.externalProtocol,
                 });
                 return cookie ? [cookie] : [];
             });

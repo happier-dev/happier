@@ -1,3 +1,4 @@
+import { SessionGuardStateV1StoredSchema } from '../../machines/guard/sessionGuardStateV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import type { ActionExecutorContext } from '../../actions/executor/types.js';
@@ -135,6 +136,20 @@ export function resolveSessionAutoResumeAdmissionV1(input: Readonly<{
   if (stopAt !== undefined && (input.personMessageAt === undefined || stopAt > input.personMessageAt)) return 'held_by_person';
   if (!input.machineAvailable) return 'machine_unavailable';
   return 'eligible';
+}
+
+/** Pending inputs from colleagues wake an idle-stopped Session or an admitted managed computer. */
+export function resolveGuestSessionAutoResumeAdmissionV1(
+  input: Parameters<typeof resolveSessionAutoResumeAdmissionV1>[0] & Readonly<{ managedWakeAdmitted: boolean }>,
+): SessionAutoResumeAdmissionV1 | 'not_idle' {
+  const admission = resolveSessionAutoResumeAdmissionV1(input);
+  if (admission !== 'eligible' || input.managedWakeAdmitted) return admission;
+  const guard = SessionGuardStateV1StoredSchema.safeParse(
+    typeof input.metadata === 'object' && input.metadata && 'sessionGuardStateV1' in input.metadata
+      ? input.metadata.sessionGuardStateV1 : undefined,
+  ).data;
+  // A requested idle Stop also counts: its record settles after the runner is gone.
+  return guard?.kind === 'stopped' || guard?.kind === 'requested' ? 'eligible' : 'not_idle';
 }
 
 /** Absent means never explicitly stopped. Malformed state is not absence. */

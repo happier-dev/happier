@@ -44,8 +44,8 @@ export type PresentationNotice = Readonly<{
 }>;
 
 /** Whether the notice host schedules its ordinary presentation lifetime. */
-export function shouldSchedulePresentationNoticeRetirement(notice: PresentationNotice | null, controlEngaged: boolean): boolean {
-    return notice !== null && notice.sticky !== true && !controlEngaged;
+export function shouldSchedulePresentationNoticeRetirement(notice: PresentationNotice | null): boolean {
+    return notice !== null && notice.sticky !== true;
 }
 
 // One notice at a time holds a place: it carries a control or is sticky. Plain transient messages stand beside it and

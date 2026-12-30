@@ -1,3 +1,4 @@
+import { useIsMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
 import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
 import { FlatList, Platform, Pressable, ScrollView, View, type FlatListProps } from 'react-native';
@@ -21,6 +22,7 @@ import { useHomeSignIn } from '@/components/settings/server/navigation/useHomeSi
 import { registerDiscussionListScopeActionOwner } from '@/sync/ops/actions/scopeActionFamily';
 
 import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
+import { FloatingChromeClearedFrame } from '@/components/ui/layout/FloatingChromeClearedFrame';
 import { DiscussionRow, DiscussionRowSkeleton } from '@/components/discussions/DiscussionRow';
 import { useDiscussionListRows } from '@/sync/ops/discussions/useDiscussionListRows';
 import { useDiscussionSessionLabelProjection } from './discussionSessionLabel';
@@ -454,8 +456,11 @@ function DiscussionsListContent(props: DiscussionsListReadyProps & Readonly<{
                     ? kept.map((discussion) => ({ kind: 'archived_discussion' as const, discussion }))
                     : [...buildDiscussionColumnItems({ discussions: kept, humanListPending: false, now: new Date(), attention })];
             if (!isUnreadable(searched.status)) {
-                if (searched.incomplete) rows.push({ kind: 'search_more' });
-                else if (kept.length === 0) rows.push({ kind: 'search_empty' });
+                if (searched.status === 'idle' || searched.status === 'loading' || searched.nextCursor !== null) {
+                    rows.push({ kind: 'search_more' });
+                } else if (kept.length === 0) {
+                    rows.push({ kind: 'search_empty' });
+                }
             }
             return rows;
         }
@@ -515,6 +520,7 @@ function DiscussionsListContent(props: DiscussionsListReadyProps & Readonly<{
     const revealUnmeasuredRow = React.useCallback((info: { averageItemLength: number; index: number }) => {
         listRef.current?.scrollToOffset({ offset: info.averageItemLength * info.index, animated: false });
     }, []);
+    const compact = useIsMobileLayoutWidth();
     const selectionBar = <DiscussionListSelection store={selectionStore} rows={selectionRows} repository={repository}
         serverId={props.scope.serverId} active={focused && focusEligible && presented} />;
     const activeCount = active.nextCursor === null && active.items.length > 0 ? active.items.length : undefined;
@@ -780,34 +786,36 @@ function DiscussionsListContent(props: DiscussionsListReadyProps & Readonly<{
         ? active.status === 'offline' ? t('session.collaboration.pane.offline') : readFailureLine(active.status, active.errorCode)
         : null;
     return (
-        <View style={styles.root} testID="session-discussion-activity-list">
-            {staleReason ? (
-                <View style={styles.freshness}>
-                    <SurfaceFreshnessLine
-                        testID="session-conversations-freshness"
-                        reason={staleReason}
-                        tone={active.status === 'offline' ? 'neutral' : 'warning'}
-                        action={{ label: t('session.collaboration.discussion.retry'), onPress: retryActive }}
-                    />
-                </View>
-            ) : null}
-            <CollectionRowSelectionScope store={selectionStore} onReveal={revealSelectionRow}><FlatList
-                ref={listRef}
-                onScrollToIndexFailed={revealUnmeasuredRow}
-                style={styles.list}
-                contentContainerStyle={props.footer ? styles.listContentFlow : styles.listContent}
-                accessibilityRole="list"
-                accessibilityLabel={t('session.collaboration.conversations')}
-                data={items}
-                keyExtractor={discussionListItemKey}
-                renderItem={renderItem}
-                onEndReachedThreshold={0.35}
-                onEndReached={() => { if (active.nextCursor && active.status !== 'loading') void loadMoreList('active'); }}
-                ListFooterComponent={<>{props.footer}<SelectionActionBarReserve store={selectionStore} /></>}
-            /></CollectionRowSelectionScope>
-            {/* The pane's frame, not its rows, holds the bar: it floats over the pane's bottom while the rows scroll. */}
-            {selectionBar}
-        </View>
+        <FloatingChromeClearedFrame style={styles.root} enabled={Platform.OS === 'web' && !compact}>
+            <View style={styles.root} testID="session-discussion-activity-list">
+                {staleReason ? (
+                    <View style={styles.freshness}>
+                        <SurfaceFreshnessLine
+                            testID="session-conversations-freshness"
+                            reason={staleReason}
+                            tone={active.status === 'offline' ? 'neutral' : 'warning'}
+                            action={{ label: t('session.collaboration.discussion.retry'), onPress: retryActive }}
+                        />
+                    </View>
+                ) : null}
+                <CollectionRowSelectionScope store={selectionStore} onReveal={revealSelectionRow}><FlatList
+                    ref={listRef}
+                    onScrollToIndexFailed={revealUnmeasuredRow}
+                    style={styles.list}
+                    contentContainerStyle={props.footer ? styles.listContentFlow : styles.listContent}
+                    accessibilityRole="list"
+                    accessibilityLabel={t('session.collaboration.conversations')}
+                    data={items}
+                    keyExtractor={discussionListItemKey}
+                    renderItem={renderItem}
+                    onEndReachedThreshold={0.35}
+                    onEndReached={() => { if (active.nextCursor && active.status !== 'loading') void loadMoreList('active'); }}
+                    ListFooterComponent={<>{props.footer}<SelectionActionBarReserve store={selectionStore} /></>}
+                /></CollectionRowSelectionScope>
+                {/* The pane's frame, not its rows, holds the bar: it floats over the pane's bottom while the rows scroll. */}
+                {selectionBar}
+            </View>
+        </FloatingChromeClearedFrame>
     );
 }
 

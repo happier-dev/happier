@@ -7,6 +7,7 @@ import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/c
 import { readSessionConnectedServiceBindings } from '@/sync/domains/connectedServices/readSessionConnectedServiceBindings';
 import { createRpcCallError, MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD, ConnectedServicePoolSelectionGetResponseV1Schema } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
@@ -49,7 +50,9 @@ import {
 } from '@/sync/domains/connectedServices/connectedAccountDescriptorProjection';
 import { installConnectedAccountDescriptorProjection } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { applyConnectedAccountCatalogSnapshot } from '@/sync/store/settings/connectedAccountCatalogSnapshot';
-import { buildNewSessionConnectedServicesSelectionListModel, foldUnavailableSelectionRows, type ConnectedServicesSelectionOptionAvailability } from '@/components/sessions/new/components/buildNewSessionConnectedServicesSelectionListModel';
+import { SelectionList } from '@/components/ui/selectionList';
+import { AgentInputContentPopover } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
+import { buildNewSessionConnectedServicesSelectionListModel, createConnectedServiceOptionId, foldUnavailableSelectionRows, type ConnectedServicesSelectionOptionAvailability } from '@/components/sessions/new/components/buildNewSessionConnectedServicesSelectionListModel';
 
 const useFeatureEnabledMock = vi.hoisted(() => vi.fn());
 const setSessionConnectedServiceAuthBindingMock = vi.hoisted(() => vi.fn());
@@ -71,6 +74,10 @@ function expectConnectSheet(service: { pluginId: string; localId: string }, acco
 // Socket boundary before those imports through the canonical harness.
 vi.mock('socket.io-client', async (importOriginal) => (
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal)
+));
+
+vi.mock('@/components/ui/popover/Popover', async (importOriginal) => (
+    (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal)
 ));
 
 // Canonical qualified Connected Account service keys used across this suite.
@@ -359,6 +366,7 @@ vi.mock('@/modal', async () => {
 // Leaf import, not the barrel — see the factory-deadlock note above.
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    const { en } = await import('@/text/translations/en');
     return createTextModuleMock({
         translate: (key: string, params?: Record<string, unknown>) => {
             if (key === 'errors.errorWithCode') {
@@ -366,6 +374,9 @@ vi.mock('@/text', async () => {
             }
             if (key === 'connectedServices.authChip.connectedCountLabel') {
                 return `Auth: ${String(params?.count ?? '')}`;
+            }
+            if (key === 'connectedServices.authChip.popoverDescription') {
+                return en.connectedServices.authChip.popoverDescription({ agent: String(params?.agent) });
             }
             if (key === 'connectedServicesCollection.accountLabelNumbered') return `${String(params?.service)} account ${String(params?.number)}`;
             if (key === 'connectedServices.purposeTargets.ownSignIn') return `${String(params?.agent)}’s own sign-in`;
@@ -463,7 +474,7 @@ function useSessionConnectedServicesAuthSwitch(params: Omit<AuthSwitchParams, 'r
                         teamCredentialBindings: [{ v: 1, slot, resourceId: resource.id,
                             expectedResourceRevision: resource.resourceRevision, deliveryMode: selection.deliveryMode }],
                         previousTeamCredentialBindings: [{ v: 1, slot, resourceId: null }],
-                        ...(resource.sessionUsePolicy === 'team_visibility_required' ? {
+                        ...(resource.teamId !== null && resource.sessionUsePolicy === 'team_visibility_required' ? {
                             teamVisibilityGrantConsent: { teamId: resource.teamId },
                         } : {}),
                     } : {});
@@ -891,7 +902,6 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
     });
 
     it.each([
-        { machineId: 'machine-1', reason: 'active_turn' as const, label: 'connectedServices.authSwitch.activeTurnDisabled' },
         { machineId: 'machine-1', reason: 'read_only' as const, label: 'connectedServices.authSwitch.readOnlyDisabled' },
         { machineId: null, reason: null, label: 'session.collaboration.readiness.cause.machineMissing' },
     ])('keeps usable personal accounts outside Unavailable while switching is blocked by $reason / $machineId', async ({ machineId, reason, label }) => {
@@ -1063,15 +1073,31 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
         const service = { pluginId: consumer.pluginId, localId: 'anthropic' };
         const serviceId = `${service.pluginId}/${service.localId}`;
         const setArmedBinding = vi.fn();
-        const hook = await renderHook(() => useSessionConnectedServicesAuthSwitch({
+        const target = { agentId: 'happier.agent.claude/claude', agentTitle: 'Claude',
+            agentIdentity: consumer, connectedAccounts: [{ purpose: 'primary', service }] };
+        const hook = await renderHook((armed: boolean) => useSessionConnectedServicesAuthSwitch({
             applyBinding: setSessionConnectedServiceAuthBindingMock,
-            sessionId: 'session-1', agentId: 'happier.agent.codex/codex', machineId: 'machine-1',
+            sessionId: 'session-1', agentId: 'codex', agentTitle: 'Codex', machineId: 'machine-1',
             connectedAccounts: CODEX_CONNECTED_ACCOUNTS, sessionMetadata: {},
-            armedAuthoringTarget: { agentId: 'happier.agent.claude/claude', agentIdentity: consumer, connectedAccounts: [{ purpose: 'primary', service }] },
+            armedAuthoringTarget: armed ? target : undefined,
             setArmedBinding,
             settings: { connectedServicesDefaultProfileByServiceId: {} },
             switchingDisabledReason: null,
-        }));
+        }), { initialProps: false });
+        const renderRunsThrough = async () => {
+            const popover = hook.getCurrent().connectedServicesAuthChip?.collapsedContentPopover;
+            if (!popover) throw new Error('Expected the Runs through picker');
+            return renderScreen(<InjectedAuthProvider credentials={null}>
+                <AgentInputContentPopover
+                    open anchorRef={{ current: null }} header={popover.header}
+                    content={popover.renderContent} onRequestClose={() => {}}
+                />
+            </InjectedAuthProvider>);
+        };
+        const currentPicker = await renderRunsThrough();
+        expect(currentPicker.getTextContent()).toContain(t('connectedServices.authChip.popoverDescription', { agent: 'Codex' }));
+        await currentPicker.unmount();
+        await hook.rerender(true);
         await act(async () => { applyConnectedAccountCatalogSnapshot({ serverId: 'server-1', accountId: 'account-a' }, 'purposes', {
             status: 'ready', revision: 1, record: { key: 'purposes', value: { v: 1, bindings: [] } },
         }, true); });
@@ -1084,6 +1110,9 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
             source: 'connected', selection: 'profile', profileId: 'work',
         });
         expect(setSessionConnectedServiceAuthBindingMock).not.toHaveBeenCalled();
+        const armedPicker = await renderRunsThrough();
+        expect(armedPicker.getTextContent()).toContain(t('connectedServices.authChip.popoverDescription', { agent: 'Claude' }));
+        await armedPicker.unmount();
     });
 
     it.each(['work', 'missing-profile', null])('previews the armed qualified Agent purpose default without offering source auth changes (%s)', async (profileId) => {
@@ -1098,6 +1127,7 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
             } } },
             armedAuthoringTarget: withdrawn ? null : {
                 agentId: 'happier.agent.claude/claude', agentIdentity: consumer,
+                agentTitle: 'Claude',
                 connectedAccounts: [{ purpose: 'primary', service }],
             },
             settings: {
@@ -1636,6 +1666,98 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
         expect(routerPushMock).not.toHaveBeenCalled();
         expect(hook.getCurrent().statusBadges).toEqual([]);
         expect(hook.getCurrent().connectedServicesAuthChip?.collapsedContentPopover?.label).toBe('connectedServices.authModal.nativeAuthTitle');
+    });
+
+    it.each([
+        { selected: 'happier', version: 0, refused: false, active: 'happier', label: 'Happier' },
+        { selected: 'other', version: 0, refused: true, active: 'happier', label: 'Happier' },
+        { selected: 'other', version: 1, refused: true, active: 'other', label: 'Other' },
+    ])('names and checks $active after reopening a guest Session (pick $version, refusal $refused)', async ({
+        selected, version, refused, active, label,
+    }) => {
+        const appTime = Date.UTC(2026, 11, 30);
+        const computerTime = appTime + 24 * 60 * 60 * 1000;
+        seedCodexProfile();
+        profileState.current.connectedAccountsV4?.push(v4Account({
+            pluginId: 'happier.agent.codex', localId: 'openai-codex', accountId: 'other',
+            email: 'other@example.com', kind: 'oauth', displayName: 'Other',
+        }));
+        const events = !refused ? [] : [{
+            createdAtMs: 21,
+            event: TranscriptRawAgentEventV1Schema.parse({
+                type: 'connected-service-account-switch-attempt', ok: false, action: 'restart_requested',
+                attemptedContinuityMode: 'restart', outcome: 'failed', errorCode: 'restart_failed',
+                guestSelectionRefusal: { selectionUpdatedAt: computerTime, serviceId: CODEX_SERVICE_KEY, profileId: 'happier' },
+            }),
+        }];
+        const agentTargetKey = 'agent:happier.agent.codex/codex';
+        const hook = await renderHook(() => useSessionConnectedServicesAuthSwitch({
+            applyBinding: setSessionConnectedServiceAuthBindingMock,
+            guestAccountPicker: true,
+            sessionId: 'session-shared-native',
+            sessionActive: true,
+            agentId: 'codex',
+            agentTitle: 'Codex',
+            nativeAgentTargetKey: agentTargetKey,
+            machineId: 'machine-1',
+            serverId: 'server-1',
+            connectedAccounts: CODEX_CONNECTED_ACCOUNTS,
+            sessionMetadata: {
+                connectedServicesUpdatedAt: appTime + version,
+                ...(refused ? { deferredGuestConnectedAccountSelectionV1: {
+                    selectionUpdatedAt: computerTime, bindingsUpdatedAt: appTime,
+                } } : {}),
+                connectedServices: { v: 2, bindingsByServiceId: {
+                    [CODEX_SERVICE_KEY]: { source: 'connected', selection: 'profile', profileId: selected },
+                } },
+            },
+            intentionalRestartSourceEvents: events,
+            intentionalRestartSignals: deriveSessionIntentionalRestartSignals({ events, runtimeIssue: null }),
+            settings: { connectedServicesDefaultProfileByServiceId: {} },
+            switchingDisabledReason: null,
+            route: { phase: 'running', selection: null, appliedSelection: null,
+                reportedSelection: { agentTargetKey, providerConnectionId: null, modelId: 'reported-model' } },
+        }));
+        try {
+            const chip = hook.getCurrent().connectedServicesAuthChip?.collapsedContentPopover;
+            expect(chip?.label).toBe(t('connectedServices.authChip.runsThrough', { source: `Codex · ${label}` }));
+            const renderContent = chip?.renderContent;
+            if (typeof renderContent !== 'function') throw new Error('Expected an account picker renderer');
+            const content = renderContent({ requestClose: vi.fn(), maxHeight: 320 });
+            if (!React.isValidElement(content)) throw new Error('Expected the account picker');
+            const picker = await renderScreen(<InjectedAuthProvider credentials={null}>{content}</InjectedAuthProvider>);
+            try {
+                expect(picker.findByType(SelectionList).props.selectedOptionId)
+                    .toBe(createConnectedServiceOptionId(CODEX_SERVICE_KEY, active));
+            } finally { await picker.unmount(); }
+        } finally { await hook.unmount(); }
+    });
+
+    it('says a guest needs a new Session without sending them to their connected services', async () => {
+        seedNovelProfile();
+        const hook = await renderHook(() =>
+            useSessionConnectedServicesAuthSwitch({
+                applyBinding: vi.fn().mockResolvedValue({ ok: false, errorCode: 'session_connected_account_new_session_required' }),
+                guestAccountPicker: true,
+                sessionId: 'session-novel',
+                agentId: 'acme.review/reviewer',
+                machineId: 'machine-1',
+                serverId: 'server-1',
+                connectedAccounts: NOVEL_CONNECTED_ACCOUNTS,
+                sessionMetadata: {
+                    connectedServices: { v: 1, bindingsByServiceId: { [NOVEL_SERVICE_KEY]: { source: 'native' } } },
+                },
+                settings: { connectedServicesDefaultProfileByServiceId: {} },
+                switchingDisabledReason: null,
+            }),
+        );
+        await act(async () => {
+            renderChipPopover(hook).setBindingForService(NOVEL_SERVICE_KEY, { source: 'connected', selection: 'profile', profileId: 'reviewer' });
+            await Promise.resolve();
+        });
+        expect(modalAlertMock.mock.calls).toEqual([
+            ['connectedServices.authChip.popoverTitle', 'connectedServices.authSwitch.errors.newSessionRequired'],
+        ]);
     });
 
     it('enables Codex native-to-connected session switches when provider state sharing is shared', async () => {

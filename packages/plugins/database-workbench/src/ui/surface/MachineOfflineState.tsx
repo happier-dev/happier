@@ -7,8 +7,9 @@ import type { WorkbenchTargetDisplay } from './subPath.js';
 /** The name an unreached database's address carries: its display facts, else the file it points at. */
 export function workbenchTargetName(target: DatabaseTargetV1, display: WorkbenchTargetDisplay | undefined): string | undefined {
   if (display) return display.label;
-  return target.kind === 'worktree' && target.source.kind === 'sqlite_file'
-    ? target.source.path.split(/[\\/]/u).pop() || undefined : undefined;
+  const file = target.kind === 'session_file' ? target.path
+    : target.kind === 'worktree' && target.source.kind === 'sqlite_file' ? target.source.path : undefined;
+  return file?.split(/[\\/]/u).pop() || undefined;
 }
 
 /** The Machine a worktree database is reached through. */

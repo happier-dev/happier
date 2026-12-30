@@ -1,6 +1,6 @@
 import { indexTriageAdmittedSourcesV1, readAccountDataSourceRecordsV1, type AccountDataSourceReadOptionsV1 } from '../corpus/configuration/accountDataSources.js';
 import { admitSourceFacts } from '@happier-dev/triage-protocol/v1';
-import type { TriageDataActionContext, TriageDataActionHandler } from './dataContext.js';
+import type { TriageDataActionContext } from './dataContext.js';
 import { PluginError, type PluginCancellationOptions, type JsonValue } from '@happier-dev/plugin-sdk';
 import { throwIfAborted } from '@happier-dev/plugin-sdk/async';
 import type { ScmComparisonSource } from '@happier-dev/plugin-sdk/scm';
@@ -12,16 +12,18 @@ import type {
   TriageTaskFieldsV1,
   TriageSourceFailureV1,
   TriageInvestigationDefaultsV1,
+  TriagePullRequestReviewRevisionV1,
 } from '@happier-dev/triage-protocol/v1';
 
 import {
+  qualifyEntryLocalRef,
   qualifySourceObservation,
   type CorpusQualifiedObservationV1,
   type CorpusQualificationRejectionV1,
 } from '../corpus/fold/qualify.js';
 import { bindCorpusCollections } from '../corpus/collections/bindCorpusCollections.js';
 import { admitConfiguredEntrySourceRow, readConfiguredEntrySourceRow } from '../corpus/configuration/readConfiguredSourceRows.js';
-import { disconnectedSourceError, sourceResourceReadError } from '../sourceResourceFailure.js';
+import { disconnectedSourceError, sourceResourceReadError, triageExactReadContentWithheldError } from '../sourceResourceFailure.js';
 import { renderSourceQualifiedId } from '../corpus/identity/components.js';
 import type { TriageAdmittedGetExecutorV1 } from '../composer/resolveForDispatch.js';
 import { TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1 } from '../targetedContributions.js';
@@ -42,11 +44,14 @@ export type TriageReobserveEntryInputV1 = Readonly<{
   lastKnownLocator?: TriageEntryLocatorV1;
   includeTaskFields?: true;
   includeTaskFieldChoices?: true;
+  summaryOnly?: true;
   includeComparisonSource?: true;
+  comparisonHeadSha?: string;
 }>;
 
 export type TriageReobserveEntryResultV1 =
-  | Readonly<{ kind: 'observed'; observation: CorpusQualifiedObservationV1; instance: TriageConfiguredSourceInstanceV1; taskFields?: TriageTaskFieldsV1; taskFieldChoices?: TriageTaskFieldChoicesV1; detailData?: JsonValue; investigationDefaults?: TriageInvestigationDefaultsV1; comparisonSource?: ScmComparisonSource }>
+  | Readonly<{ kind: 'observed'; observation: CorpusQualifiedObservationV1; instance: TriageConfiguredSourceInstanceV1; taskFields?: TriageTaskFieldsV1; taskFieldChoices?: TriageTaskFieldChoicesV1; detailData?: JsonValue; investigationDefaults?: TriageInvestigationDefaultsV1; comparisonSource?: ScmComparisonSource; comparisonRevision?: TriagePullRequestReviewRevisionV1 }>
+  | Extract<TriageReobserveEntryActionResultV1, { kind: 'present_content_withheld' }>
   | Readonly<{ kind: 'unavailable'; failure?: TriageSourceFailureV1 }>
   | Readonly<{ kind: 'rejected'; reason: CorpusQualificationRejectionV1 }>;
 
@@ -121,14 +126,27 @@ export async function reobserveTriageEntry(
         ? {}
         : { lastKnownLocator: input.lastKnownLocator }),
       ...(input.includeTaskFieldChoices === true ? { includeTaskFieldChoices: true as const } : {}),
+      ...(input.summaryOnly === true
+        && contribution.descriptor.kinds.find((kind) => kind.id === input.entryRef.kindId)?.summaryRead === true
+        ? { summaryOnly: true as const } : {}),
+      ...(input.comparisonHeadSha === undefined ? {} : { comparisonHeadSha: input.comparisonHeadSha }),
     }, options);
-    const qualified = qualifySourceObservation({
+    const identity = {
       source: input.entryRef.source,
       declaredKindIds: contribution.descriptor.kinds.map((kind) => kind.id),
+      requestedEntryRef: input.entryRef,
+    };
+    if (observed.kind === 'present_content_withheld') {
+      const qualified = qualifyEntryLocalRef({ ...identity, localRef: observed.localRef });
+      return qualified.status === 'qualified'
+        ? { kind: observed.kind, entryRef: qualified.entryRef, reason: observed.reason }
+        : { kind: 'rejected', reason: qualified.reason };
+    }
+    const qualified = qualifySourceObservation({
+      ...identity,
       sourceInstanceId: input.sourceInstanceId,
       observedAtMs: deps.nowMs(),
       observation: observed,
-      requestedEntryRef: input.entryRef,
     });
     return qualified.status === 'qualified'
       ? { kind: 'observed', observation: qualified.observation, instance: configured,
@@ -138,6 +156,8 @@ export async function reobserveTriageEntry(
             ? { taskFieldChoices: observed.taskFieldChoices } : {}),
           ...(input.includeComparisonSource === true && observed.kind === 'present' && observed.comparisonSource !== undefined
             ? { comparisonSource: observed.comparisonSource } : {}),
+          ...(observed.kind === 'present' && observed.comparisonRevision !== undefined
+            ? { comparisonRevision: observed.comparisonRevision } : {}),
           ...(observed.kind === 'present' && observed.detailData !== undefined ? { detailData: observed.detailData } : {}),
           ...(observed.kind === 'present' && observed.investigationDefaults !== undefined
             ? { investigationDefaults: observed.investigationDefaults } : {}) }
@@ -150,11 +170,15 @@ export async function reobserveTriageEntry(
   }
 }
 
-export function createTriageReobserveEntryActionHandler(): TriageDataActionHandler<
-  TriageReobserveEntryActionInputV1,
-  TriageReobserveEntryActionResultV1
-> {
-  return async (input, context: TriageDataActionContext) => {
+type TriageReobserveEntryContext = Pick<TriageDataActionContext, 'requestId' | 'signal'> & Readonly<{
+  services: Pick<TriageDataActionContext['services'], 'actions' | 'storage' | 'targetedContributions'>;
+}>;
+
+export function createTriageReobserveEntryActionHandler(): (
+  input: TriageReobserveEntryActionInputV1,
+  context: TriageReobserveEntryContext,
+) => Promise<TriageReobserveEntryActionResultV1> {
+  return async (input, context) => {
     const { sourceInstances } = bindCorpusCollections(requireTriageAccountStorage(context));
     const result = await reobserveTriageEntry(input, {
       requestId: context.requestId,
@@ -178,6 +202,10 @@ export function createTriageReobserveEntryActionHandler(): TriageDataActionHandl
       nowMs: () => Date.now(),
       ...(context.signal ? { signal: context.signal } : {}),
     });
+    if (result.kind === 'present_content_withheld') {
+      if (input.forSessionPullRequest) throw triageExactReadContentWithheldError(result.reason);
+      return result;
+    }
     if (input.forSessionPullRequest) {
       const failure = result.kind === 'unavailable' ? result.failure
         : result.kind === 'observed' && result.observation.outcome.kind === 'unresolved'
@@ -197,6 +225,7 @@ export function createTriageReobserveEntryActionHandler(): TriageDataActionHandl
         ...(result.taskFieldChoices === undefined ? {} : { taskFieldChoices: result.taskFieldChoices }),
         ...(result.investigationDefaults === undefined ? {} : { investigationDefaults: result.investigationDefaults }),
         ...(result.comparisonSource === undefined ? {} : { comparisonSource: result.comparisonSource }),
+        ...(result.comparisonRevision === undefined ? {} : { comparisonRevision: result.comparisonRevision }),
         ...(result.detailData === undefined ? {} : { detailData: result.detailData }) };
     }
     return result.kind === 'unavailable'

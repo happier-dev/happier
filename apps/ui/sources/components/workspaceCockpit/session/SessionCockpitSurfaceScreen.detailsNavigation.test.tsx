@@ -183,7 +183,7 @@ it('opens a phone Service through the cockpit into its Browser workspace', async
     });
     const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
     primeServerFeaturesSnapshot({ serverId: fixture.home.id, snapshot: { status: 'ready', features } });
-    const { SessionCockpitSurfaceScreen } = await import('./SessionCockpitSurfaceScreen');
+    const { SessionCockpitSurfaceScreenTestHost: SessionCockpitSurfaceScreen } = await import('@/dev/testkit/fixtures/SessionCockpitSurfaceScreenTestHost');
     const { SessionCockpitSurfaceNavigationProvider } = await import('./SessionCockpitSurfaceNavigation');
     const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
     const switchSurface = vi.fn();
@@ -634,6 +634,7 @@ it.each((['classic', 'cockpit', 'hosted'] as const).flatMap(experience =>
         expect(screen.findHostByTestId('session-cockpit-scene:chat')).not.toBeNull();
         expect(screen.findHostByTestId('session-cockpit-scene:git')).toBeNull();
         expect(pane.scopeState?.right.isOpen).toBe(false);
+        expect(pane.scopeState?.details.isOpen).toBe(false);
         await act(async () => { expect(workspace.openHref(detailsHref, { tabId: originalInstanceKey! })).toBe(true); });
         await flushHookEffects({ cycles: 20 });
         await measure();
@@ -642,9 +643,8 @@ it.each((['classic', 'cockpit', 'hosted'] as const).flatMap(experience =>
         expect(screen.findHostByTestId('scm-comparison-phone-more')).not.toBeNull();
         expect(screen.findHostByTestId('session-cockpit-scene:tabs')).not.toBeNull();
     }
-    // Hosted Details uses its destination selection; its retained pane remains
-    // available when the workspace switches back to the Session destination.
-    expect(pane.scopeState?.details.isOpen).toBe(false);
+    // Returning closes the retained pane; opening the page again presents it on the phone.
+    expect(pane.scopeState?.details.isOpen).toBe(experience === 'hosted');
     expect(pane.scopeState?.details.tabs[0]?.resource).toMatchObject({ comparison: { kind: 'workingTree' }, view: 'walkthrough' });
     await screen.unmount();
 });
@@ -883,12 +883,15 @@ it.each(['tabs', 'terminal', 'git', 'git-review', 'git-uncommitted', 'git-uncomm
             if (!sessionTabId) sessionTabId = selected.id;
             const href = hrefForDestinationRef(catalog, selected.target)!;
             const pathname = new URL(href, 'https://happier.test').pathname;
-            return <DestinationInstanceHost key={`${selected.id}:${destinationVersion}`} tabId={selected.id} ref={selected.target} pathname={pathname} focused visible phone
-                navigation={navigation.navigationForTab(selected.id)}>
-                <Probe tabId={selected.id} /><WorkspaceDestinationBody target={selected.target} pathname={pathname}
-                    renderSession={() => <SessionDestinationBody />} renderSessionDetails={() => <SessionDetailsDestinationBody />} />
-            </DestinationInstanceHost>;
-        }}</WorkspaceProvider><MobileBottomChromeHost />
+            return <>
+                <DestinationInstanceHost key={`${selected.id}:${destinationVersion}`} tabId={selected.id} ref={selected.target} pathname={pathname} focused visible phone
+                    navigation={navigation.navigationForTab(selected.id)}>
+                    <Probe tabId={selected.id} /><WorkspaceDestinationBody target={selected.target} pathname={pathname}
+                        renderSession={() => <SessionDestinationBody />} renderSessionDetails={() => <SessionDetailsDestinationBody />} />
+                </DestinationInstanceHost>
+                <MobileBottomChromeHost />
+            </>;
+        }}</WorkspaceProvider>
     </SessionCockpitChromeRegistryProvider></MainAppTabStateProvider>;
     const screen = await fixture.render(page());
     const measure = async () => act(async () => {
@@ -1066,6 +1069,10 @@ it.each(['tabs', 'terminal', 'git', 'git-review', 'git-uncommitted', 'git-uncomm
         const tabCount = Object.keys(workspace.state.tabs).length;
         await act(async () => { workspace.activateTab(workspace.state.focusedGroupId, sessionTabId); });
         await settle();
+        expect(selectedTab().id, bodyEvidence()).toBe(sessionTabId);
+        if (entry === 'tabs') {
+            await vi.waitFor(() => expect(screen.findHostByTestId('session-cockpit-tab-more'), bodyEvidence()).not.toBeNull());
+        }
         await openPage();
         expect(selectedTab().id).toBe(opened.id);
         expect(Object.keys(workspace.state.tabs)).toHaveLength(tabCount);
@@ -1099,7 +1106,7 @@ it.each([
         ordinarySessionListMembershipByServerId: { 'other-home': ['s1'], [fixture.scope.serverId]: ['s1'] },
     });
     fixture.storage.getState().applySettingsLocal({ mobileWorkspaceExperienceV1: 'cockpit' });
-    const { SessionCockpitSurfaceScreen } = await import('./SessionCockpitSurfaceScreen');
+    const { SessionCockpitSurfaceScreenTestHost: SessionCockpitSurfaceScreen } = await import('@/dev/testkit/fixtures/SessionCockpitSurfaceScreenTestHost');
     const { SessionCockpitChromeRegistryProvider } = await import('./SessionCockpitChromeRegistry');
     const { MainAppTabStateProvider } = await import('@/components/navigation/mobile/chrome/MainAppTabStateProvider');
     const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');

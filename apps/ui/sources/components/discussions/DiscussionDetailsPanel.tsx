@@ -10,6 +10,7 @@ import {
   useDiscussionStorageRead,
   type DiscussionStorageSource,
 } from '@/components/storage/discussion/DiscussionStorage';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -21,15 +22,57 @@ import { t } from '@/text';
 const NO_HEADER: PaneHeaderSlotContent = {};
 const STORAGE_DISCUSSION_OPEN_COMMAND = 'storage.discussion.open';
 
+/** The optional agent a message without a name goes to. */
+export type DiscussionDefaultResponderSetting = Readonly<{
+  selectedId: string | null;
+  choices: readonly Readonly<{ id: string; title: string; icon?: React.ReactNode }>[];
+  disabled: boolean;
+  onOpen(): void;
+  onSelect(sessionId: string | null): void;
+}>;
+const RESPONDER_OFF = 'off';
+
+function DefaultResponderRow(props: DiscussionDefaultResponderSetting): React.ReactElement {
+  const [open, setOpen] = React.useState(false);
+  const { choices, selectedId } = props;
+  const gone = selectedId !== null && !choices.some((choice) => choice.id === selectedId);
+  const items = [
+    { id: RESPONDER_OFF, title: t('common.off') },
+    ...choices,
+    ...(gone ? [{ id: selectedId, title: t('session.collaboration.discussion.controls.defaultResponderGone'), disabled: true }] : []),
+  ];
+  return (
+    <DropdownMenu
+      testID="discussion-default-responder"
+      open={open && !props.disabled}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (next) props.onOpen();
+      }}
+      items={items}
+      selectedId={selectedId ?? RESPONDER_OFF}
+      onSelect={(id) => props.onSelect(id === RESPONDER_OFF ? null : id)}
+      variant="selectable"
+      search={false}
+      rowKind="item"
+      itemTrigger={{
+        title: t('session.collaboration.discussion.controls.defaultResponder'),
+        subtitle: t('session.collaboration.discussion.controls.defaultResponderHint'),
+        itemProps: { testID: 'discussion-default-responder-row', disabled: props.disabled },
+      }}
+    />
+  );
+}
+
 /**
- * The Discussion page's Details tab: the same operations the header's ⋯ menu lists on a phone, as rows.
+ * The Discussion page's Details tab. What came back and the linked work stand first. Then the same operations the header's ⋯ menu lists on a phone, as rows.
  * A toggled policy (the check-in) is a switch saying what applies now; the rest are operations, in the
  * menu's own order, so one owner decides what a Discussion offers. Between them, Storage says what the
  * Discussion's files hold (storage-view lab scene 5 A): in the pane it opens the scoped Storage view in place,
  * under a band that leads back to Details; on a phone it pushes that view's page.
  */
 export function DiscussionDetailsPanel(
-  props: Readonly<{ actions: readonly PageHeaderMenuAction[]; storage: DiscussionStorageSource }>,
+  props: Readonly<{ actions: readonly PageHeaderMenuAction[]; storage: DiscussionStorageSource; defaultResponder?: DiscussionDefaultResponderSetting; work?: React.ReactNode }>,
 ): React.ReactElement {
   const phone = useSurfaceStateSize() === 'phone';
   const router = useRouter();
@@ -62,8 +105,10 @@ export function DiscussionDetailsPanel(
   );
   return (
     <ItemList testID="discussion-details-tab">
-      {settings.length > 0 ? (
+      {props.work}
+      {settings.length > 0 || props.defaultResponder ? (
         <ItemGroup>
+          {props.defaultResponder ? <DefaultResponderRow {...props.defaultResponder} /> : null}
           {settings.map((action) => (
             <Item
               key={action.id}

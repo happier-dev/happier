@@ -1,7 +1,9 @@
+import type { EncryptionPolicyRejectionCode } from '@happier-dev/protocol/features/payload/capabilities/encryptionCapabilities';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { MODEL_IMAGE_INPUT_UNSUPPORTED_CODE, type SessionInputAdmissionRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { SESSION_MACHINE_NOT_SHARED_ERROR_CODE_V1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { PRIVATE_BINARY_STORAGE_UNAVAILABLE_CODE_V1 } from '@happier-dev/protocol/storage/binaryBlobV1';
 import type { TranslationKeyNoParams } from '@/text';
 
 /** Run-launch failures and unconfirmed submission outcomes surfaced by the draft or Start Action. */
@@ -12,7 +14,12 @@ export type ExecutionRunLaunchFailureCode =
     | 'RUNNER_AGENT_SESSION_RUNTIME_SOURCE_MISSING'
     | typeof RPC_ERROR_CODES.OUTCOME_UNKNOWN;
 
-export type SessionInputFailureCode = SessionInputAdmissionRejectionCodeV1 | ExecutionRunLaunchFailureCode
+export const terminalInputFailureLabelKeys = {
+    host_retired_before_dispatch: 'session.pendingMessages.deliveryBlockedReasons.hostRetiredBeforeDispatch',
+    invalid_prompt_text: 'session.pendingMessages.deliveryBlockedReasons.invalidPromptText',
+} satisfies Record<string, TranslationKeyNoParams>;
+
+export type SessionInputFailureCode = SessionInputAdmissionRejectionCodeV1 | ExecutionRunLaunchFailureCode | EncryptionPolicyRejectionCode
     | 'session_attachment_upload_checkpoint_stale' | 'permission_request_not_found' | typeof SESSION_MACHINE_NOT_SHARED_ERROR_CODE_V1;
 
 /**
@@ -20,7 +27,7 @@ export type SessionInputFailureCode = SessionInputAdmissionRejectionCodeV1 | Exe
  * carrying `code` (`sync/engine/pending/pendingQueueV2.ts`, the Run draft) and the presentation
  * boundary resolves copy here; a raw snake_case code is never user-facing text.
  */
-const sessionInputFailureLabelKeys = {
+export const sessionInputFailureLabelKeys = {
     session_input_muted: 'settingsCoordination.inputMuted',
     session_input_invalid: 'session.pendingMessages.admissionRejected.invalid',
     model_not_granted: 'session.pendingMessages.admissionRejected.modelNotGranted',
@@ -47,6 +54,9 @@ const sessionInputFailureLabelKeys = {
     session_input_source_authority_mismatch: 'session.pendingMessages.admissionRejected.sourceAuthorityMismatch',
     session_input_permission_ceiling_rejected: 'session.pendingMessages.admissionRejected.permissionCeilingRejected',
     session_input_encryption_mode_mismatch: 'session.pendingMessages.admissionRejected.encryptionModeMismatch',
+    session_encryption_mode_mismatch: 'session.pendingMessages.admissionRejected.encryptionModeMismatch',
+    storage_policy_requires_e2ee: 'settingsAccount.encryptionRequiredByHome',
+    storage_policy_requires_plaintext: 'settingsAccount.encryptionPlainOnlyHome',
     execution_run_target_changed: 'sessionDrafts.executionRunStart.targetChanged',
     execution_run_secret_reference_overlay_update_required: 'sessionDrafts.executionRunStart.secretReferenceOverlayUpdateRequired',
     model_structured_output_unsupported: 'walkthrough.generationFailure.modelUnavailable',
@@ -68,9 +78,36 @@ export function getSessionInputFailureLabelKey(error: unknown): TranslationKeyNo
     return isSessionInputFailureCode(code) ? sessionInputFailureLabelKeys[code] : null;
 }
 
+/** Copy for a refused picture submission to a Cursor Session hosted by Home. */
+export function getHomeSessionPictureFailureLabelKey(code: unknown): TranslationKeyNoParams | null {
+    switch (code) {
+        case 'session_encryption_mode_mismatch':
+        case 'storage_policy_requires_plaintext':
+            return 'attachments.alerts.homePictureEncryptionMismatch';
+        case 'session_input_picture_invalid':
+            return 'attachments.alerts.homePictureInvalid';
+        case 'session_input_picture_target_unavailable':
+            return 'attachments.alerts.homePictureUploadUnavailable';
+        case 'storage_policy_requires_e2ee':
+            return sessionInputFailureLabelKeys[code];
+        case PRIVATE_BINARY_STORAGE_UNAVAILABLE_CODE_V1:
+            return 'artifacts.storageUnavailable';
+        default:
+            return null;
+    }
+}
+
 /** The legacy attachment rejection also covers unreadable files. Only this cause calls for a model change. */
 export function getModelImageInputFailureLabelKey(issue: SessionRuntimeIssueV1 | undefined): TranslationKeyNoParams | null {
     return issue?.failureCause?.code === MODEL_IMAGE_INPUT_UNSUPPORTED_CODE
         ? 'session.pendingMessages.admissionRejected.modelImageInputUnsupported'
         : null;
+}
+
+/** Copy shared by the pending row and runtime issue for a proven pre-write terminal refusal. */
+export function getTerminalInputFailureLabelKey(code: string | undefined): TranslationKeyNoParams | null {
+    if (code === 'host_retired_before_dispatch' || code === 'invalid_prompt_text') {
+        return terminalInputFailureLabelKeys[code];
+    }
+    return null;
 }

@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getActionSpec} from '@happier-dev/protocol/actions/actionSpecs';
 import { zodSchemaToJsonSchemaObject} from '@happier-dev/protocol/actions/actionInputJsonSchema';
+import { createOpenAiRealtimeWebSocketDriver } from '@happier-dev/plugin-sdk/voice/client';
+import { XaiVoiceWebSocket } from '@/dev/testkit/harness/xaiVoiceRuntime';
 import { type VoiceRealtimeJsonValue } from '@happier-dev/protocol/voice/realtime/events';
 import { describeActionForVoiceTool } from '@happier-dev/protocol/actions/actionVoiceToolSummary';
 import { createOpenAiToolSessionUpdate } from '../../../../../../packages/plugins/openai/src/ui/voice/protocol';
@@ -152,6 +154,44 @@ describe('VoiceRealtimeConnection implementations', () => {
     expect(connection.state()).toBe('closed');
   });
 
+  it.each([
+    ['voice_provider_token_limit', 'voice_provider_token_limit', true],
+    ['voice_provider_token_limit', 'voice_provider_token_limit', false],
+    ['rate_limit_exceeded', 'provider_response_invalid', true],
+    ['rate_limit_exceeded', 'provider_response_invalid', false],
+    ['server_error', null, true],
+  ])('settles the control stream after %s as %s (waiting reader: %s)', async (reason, code, waiting) => {
+    const { media } = await createBrowserPcm();
+    const socket = new XaiVoiceWebSocket('wss://example.test');
+    const driver = createOpenAiRealtimeWebSocketDriver({
+      auth: { kind: 'subprotocol_token', placement: 'websocket_subprotocol', value: 'test-token' },
+      endpoint: socket.url, platform: 'web', model: null, conversationId: null,
+      sessionUpdate: { type: 'session.update' }, diagnosticPrefix: 'openai',
+      createWebSocket: () => socket,
+    });
+    const connection = createWebSocketPcmConnection({ driver, pcm: media.pcm });
+    const signal = new AbortController().signal;
+    await connection.connect(signal);
+    try {
+      const controls = connection.controlEvents(signal)[Symbol.asyncIterator]();
+      socket.emit('message', { data: JSON.stringify({ type: 'response.created' }) });
+      await expect(controls.next()).resolves.toMatchObject({ done: false, value: { type: 'response.created' } });
+      const pending = waiting ? controls.next() : null;
+      socket.emit('close', { code: 1008, reason });
+      if (!waiting) await vi.waitFor(() => expect(connection.state()).toBe('closed'));
+      if (code) {
+        await expect(pending ?? controls.next()).rejects.toMatchObject({
+          code, failureCause: { phase: 'openai.websocket.close', nativeErrorCode: '1008', nativeErrorReason: reason },
+        });
+      } else {
+        // A normally ended control stream enters the controller's reconnect path.
+        await expect(pending ?? controls.next()).resolves.toMatchObject({ done: true });
+      }
+    } finally {
+      await connection.close({ code: 'user_stop' });
+    }
+  });
+
   it('reports the remote hosted stop when the transport closes during connect', async () => {
     const fixture = createDriver();
     const handshake = createDeferred<void>();
@@ -177,7 +217,7 @@ describe('VoiceRealtimeConnection implementations', () => {
     const update = createOpenAiToolSessionUpdate([{
       name: String(spec.bindings?.voiceClientToolName),
       description: describeActionForVoiceTool(spec),
-      parameters: zodSchemaToJsonSchemaObject(spec.inputSchema),
+      parameters: zodSchemaToJsonSchemaObject(spec.surfaceBindings?.voice?.inputSchema ?? spec.inputSchema),
     }]);
     const peer = new FakeWebRtcPeer();
     const connection = createWebRtcConnection({

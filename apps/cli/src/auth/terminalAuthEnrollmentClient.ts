@@ -4,9 +4,10 @@ import type { AxiosRequestConfig } from 'axios';
 import { isHomeCredentialDestinationAllowedV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import type { HomeConnectionDescriptorV1, HomeCredentialDestinationSelectionV1 } from '@happier-dev/protocol';
-import { matchesObservedHomeCredentialDestination, type ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
+import { assertResolvedHomeTargetIdentity, matchesObservedHomeCredentialDestination, type ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import { formatHomeAuthorityMismatchFailure, type HomeAuthorityMismatchFacts, type HomeEnrollmentCarrierFailure } from '@happier-dev/protocol/ssh/commandFailure';
 
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 import { resolveConnectedServicesServerApiTimeoutMs } from '@/api/client/connectedServicesServerApiTimeout';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { isOlderHome, OLDER_HOME_MESSAGE } from '@/features/serverFeaturesClient';
@@ -15,6 +16,7 @@ export type TerminalAuthEnrollmentRuntime = Readonly<{
   /** Explicit acquired runtime origin. A daemon-global publication is never consulted. */
   runtimeOrigin: string;
   carrier: 'https' | 'iroh';
+  featuresRedirect?: 'error';
   /** Descriptor endpoint or EndpointId authenticated by the acquisition owner. */
   authenticatedCredentialDestination: HomeCredentialDestinationSelectionV1 | null;
 }>;
@@ -178,6 +180,34 @@ export function resolveAuthenticatedExactHomeConnectionDescriptorObservation(par
   return { kind: 'available', descriptor };
 }
 
+function requireTerminalAuthHomeIdentity(
+  snapshot: CliServerFeaturesSnapshot,
+  carrier: TerminalAuthEnrollmentRuntime['carrier'],
+  phase?: HomeAuthorityMismatchFacts['authorityPhase'],
+): string {
+  const observedIdentity = readTerminalAuthHomeIdentity(snapshot, carrier);
+  if (!observedIdentity) {
+    throw new TerminalAuthEnrollmentVerificationError(
+      'HOME_IDENTITY_MISSING', 'Unable to verify the selected Home identity: the features response has no Home identity',
+    );
+  }
+  if (phase === 'first_contact' && isOlderHome(snapshot)) {
+    throw new TerminalAuthEnrollmentVerificationError('HOME_TOO_OLD', OLDER_HOME_MESSAGE);
+  }
+  return observedIdentity;
+}
+
+export function verifyTerminalAuthEnrollmentFirstContact(params: Readonly<{
+  target: ResolvedHomeTarget;
+  runtime?: TerminalAuthEnrollmentRuntime;
+  snapshot: CliServerFeaturesSnapshot;
+}>): string {
+  const { target, runtime, snapshot } = params;
+  return runtime
+    ? verifyTerminalAuthEnrollmentRuntime({ target, runtime, snapshot, phase: 'first_contact' }).homeServerIdentityId
+    : assertResolvedHomeTargetIdentity(target, requireTerminalAuthHomeIdentity(snapshot, 'https', 'first_contact'));
+}
+
 /**
  * Verifies the acquired first-contact runtime before request/status/claim and again after claim.
  * The loopback runtime origin is transport-only; credential authority comes from the authenticated
@@ -191,16 +221,7 @@ export function verifyTerminalAuthEnrollmentRuntime(params: Readonly<{
   phase?: HomeAuthorityMismatchFacts['authorityPhase'];
 }>): VerifiedTerminalAuthEnrollmentRuntime {
   normalizedOrigin(params.runtime.runtimeOrigin);
-  const observedIdentity = readTerminalAuthHomeIdentity(params.snapshot, params.runtime.carrier);
-  if (!observedIdentity) {
-    throw new TerminalAuthEnrollmentVerificationError(
-      'HOME_IDENTITY_MISSING', 'Unable to verify the selected Home identity: the features response has no Home identity',
-    );
-  }
-  // Pairing with an older Home fails after the approval, so it is refused before anyone is asked to approve.
-  if (params.phase === 'first_contact' && isOlderHome(params.snapshot)) {
-    throw new TerminalAuthEnrollmentVerificationError('HOME_TOO_OLD', OLDER_HOME_MESSAGE);
-  }
+  const observedIdentity = requireTerminalAuthHomeIdentity(params.snapshot, params.runtime.carrier, params.phase);
   const selectedDestination = params.runtime.authenticatedCredentialDestination;
   if (!selectedDestination) {
     throw new TerminalAuthEnrollmentVerificationError(
@@ -303,6 +324,15 @@ export async function declineTerminalAuthRequest(params: Readonly<{
   }, { signal: params.signal, timeout: resolveConnectedServicesServerApiTimeoutMs() });
 }
 
+export class TerminalAuthRequestDeclinedError extends Error {
+  readonly code = 'AUTH_REQUEST_DECLINED';
+
+  constructor() {
+    super(`The request was declined in Happier. Run \`${readCliToolName()} auth request --json\` again to ask once more.`);
+    this.name = 'TerminalAuthRequestDeclinedError';
+  }
+}
+
 export async function readTerminalAuthRequestStatus(params: Readonly<{
   runtime: TerminalAuthEnrollmentRuntime;
   publicKey: string;
@@ -319,7 +349,12 @@ export async function readTerminalAuthRequestStatus(params: Readonly<{
     ...(params.timeoutMs ? { timeout: params.timeoutMs } : {}),
     ...(params.signal ? { signal: params.signal } : {}),
   });
-  return response.data;
+  const status: unknown = response.data;
+  if (typeof status === 'object' && status !== null && 'status' in status && status.status === 'not_found'
+    && 'declined' in status && status.declined === true) {
+    throw new TerminalAuthRequestDeclinedError();
+  }
+  return status;
 }
 
 export async function claimTerminalAuthRequest(params: Readonly<{

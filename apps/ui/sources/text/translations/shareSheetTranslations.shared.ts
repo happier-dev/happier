@@ -4,7 +4,7 @@ export type ShareSheetTranslations = Readonly<{
     /** Grants apply as they are made in every share sheet. */
     footnote: string;
     levels: Readonly<{ canView: string }>;
-    publicLink: Readonly<{ whatGuestsSee: string; connectCloud: string; nothingSharedYet: string; frozenAt: (params: Readonly<{ version: number; when: string }>) => string; frozenWhen: (params: Readonly<{ when: string }>) => string; newerVersions: (params: Readonly<{ count: number }>) => string; servedBy: (params: Readonly<{ name: string }>) => string; unsplashNetwork: (params: Readonly<{ host: string }>) => string; unsplashGuestSummary: string; workflowFixedValues: (params: Readonly<{ steps: string }>) => string; workflowEnvironment: (params: Readonly<{ names: string }>) => string; description: string; workflowDescription: string; workflowGrants: string; designLinkLabel: string; designDescription: string; designGrants: string; grants: string; linkLabel: string; gone: string; audit: string; auditEmpty: string; comments: Readonly<{ title: string; off: string; viewOnly: string; open: string; offDescription: string; viewOnlyDescription: string; openDescription: string; guestsSee: string; ownAndReplies: string; everyone: string; ownAndRepliesDescription: string; everyoneDescription: string; newLinkNeeded: string; changeFailed: string; }>; ownerUpdateRequired: string; ownerUpdateRequiredDescription: string }>;
+    publicLink: Readonly<{ whatGuestsSee: string; connectCloud: string; turnOffLink: string; usesOfMax: (params: Readonly<{ used: number; max: number }>) => string; noneYet: string; updateToLatest: string; changeOptions: string; nothingSharedYet: string; frozenUntilUpdate: string; latestOnOpen: string; frozenAt: (params: Readonly<{ version: number; when: string }>) => string; frozenWhen: (params: Readonly<{ when: string }>) => string; newerVersions: (params: Readonly<{ count: number }>) => string; servedBy: (params: Readonly<{ name: string }>) => string; unsplashNetwork: (params: Readonly<{ host: string }>) => string; unsplashGuestSummary: string; workflowFixedValues: (params: Readonly<{ steps: string }>) => string; workflowEnvironment: (params: Readonly<{ names: string }>) => string; description: string; workflowDescription: string; workflowGrants: string; designLinkLabel: string; designDescription: string; designGrants: string; grants: string; linkLabel: string; gone: string; audit: string; auditEmpty: string; comments: Readonly<{ title: string; off: string; viewOnly: string; open: string; offDescription: string; viewOnlyDescription: string; openDescription: string; guestsSee: string; ownAndReplies: string; everyone: string; ownAndRepliesDescription: string; everyoneDescription: string; newLinkNeeded: string; changeFailed: string; }>; ownerUpdateRequired: string; ownerUpdateRequiredDescription: string }>;
     suggestions: (params: Readonly<{ kind: string }>) => string;
     profileAgentsMore: (params: Readonly<{ count: number }>) => string;
     whoHasAccess: string;
@@ -85,6 +85,8 @@ export type ShareSheetTranslations = Readonly<{
         help: Readonly<{ view: string; edit: string; admin: string }>;
         notes: Readonly<{ higherWins: string; sealed: string }>;
         via: (params: Readonly<{ name: string }>) => string;
+        /** The Home doesn't name a folder the person can't open. */
+        viaHidden: string;
         changeOnFolder: string;
         section: string;
         newFolder: string;
@@ -96,11 +98,11 @@ export type ShareSheetTranslations = Readonly<{
         /** After a move: who can open it only since then. */
         gained: (params: Readonly<{ people: string }>) => string;
         movedOut: (params: Readonly<{ name: string }>) => string;
-        moveOut: Readonly<{ title: (params: Readonly<{ name: string }>) => string; message: string; loses: string; gains: string; retains: string; confirm: string }>;
+        moveOut: Readonly<{ title: (params: Readonly<{ name: string }>) => string; titleHidden: string; message: string; loses: string; gains: string; retains: string; confirm: string; viaFolder: string; takesEffect: string }>;
         inside: string;
         topLevel: string;
         preparingKeys: (progress: { completed: number; total: number }) => string;
-        errors: Readonly<{ cycle: string; forbidden: string; notFound: string; subjectUnavailable: string; failed: string; keysPending: string; keysWaiting: string;
+        errors: Readonly<{ cycle: string; forbidden: string; itemSharingRestricted: string; notFound: string; subjectUnavailable: string; failed: string; keysPending: string; keysWaiting: string;
             /** Names the people the Home lists for a folder although its owner hasn't shared it with them. */
             keysWaitingFor: (params: Readonly<{ people: string }>) => string }>;
     }>;
@@ -110,6 +112,9 @@ export type ShareSheetTranslations = Readonly<{
         publishDescription: string;
         /** The People tab's same-Home link row: its name, and the state line under it. */
         signedInLink: Readonly<{ title: string; off: string; on: string; replace: string }>;
+        /** Sharing one version as its own document. */
+        version: Readonly<{ choice: string; whole: string; only: (params: { n: number }) => string; note: (params: { n: number }) => string;
+            level: string; saved: string; shared: string; open: string }>;
         /** The People summary's facts: the live item, and its sealing for an end-to-end encrypted item. */
         summary: Readonly<{ live: string; sealed: string }>;
         /** A Design Work's Link tab before any frozen preview exists. */
@@ -139,6 +144,7 @@ export type ShareSheetTranslations = Readonly<{
             personalRuns: string; teamRuns: string; roleLive: string; profileSecrets: string; dashboardAccess: string;
             privateWorkflowConnection: (args: { step: string; connection: string }) => string;
             privateWorkflowConnections: (args: { count: number }) => string;
+            builtPictures: string;
         }>;
         privateChoices: Readonly<{
             title: string;
@@ -167,7 +173,7 @@ export type ShareSheetTranslations = Readonly<{
 export const shareSheetTranslationsEnglish = { en: {
         footnote: 'Changes apply as you make them.',
         levels: { canView: "Can view" },
-        publicLink: { whatGuestsSee: "What guests see", connectCloud: "Connect Happier Cloud to host links there", nothingSharedYet: "Nothing is shared yet.", frozenAt: ({ version, when }: Readonly<{ version: number; when: string }>) => `Frozen at version ${version}${when ? ` · ${when}` : ""}`, frozenWhen: ({ when }: Readonly<{ when: string }>) => `Frozen ${when}`, newerVersions: ({ count }: Readonly<{ count: number }>) => count === 1 ? "1 newer version stays private. Updating keeps the same link, key and comments." : `${count} newer versions stay private. Updating keeps the same link, key and comments.`, servedBy: ({ name }: Readonly<{ name: string }>) => `Served by ${name}`, unsplashNetwork: ({ host }: Readonly<{ host: string }>) => `Linked photos can contact ${host}.`, unsplashGuestSummary: "What guests see · Loads images from Unsplash", workflowFixedValues: ({ steps }: Readonly<{ steps: string }>) => `The public copy leaves out local values from ${steps}.`, workflowEnvironment: ({ names }: Readonly<{ names: string }>) => `The public copy leaves out these environment values (${names}).`, comments: { title: "Comments", off: "Off", viewOnly: "View only", open: "Open", offDescription: "Guests see the content only. Comments stay with you.", viewOnlyDescription: "Guests read the comments you show. They can’t post.", openDescription: "Guests comment under a name, without an account.", guestsSee: "Guests see", ownAndReplies: "Own + replies", everyone: "Everyone’s", ownAndRepliesDescription: "Each guest sees their own comments and your replies.", everyoneDescription: "Every guest sees all shown comments.", newLinkNeeded: "This link was made before guest comments. Make a new link to turn them on.", changeFailed: "Could not change comments" }, workflowDescription: "Anyone with the link can read a copy of this workflow. Use Update to publish saved changes.", workflowGrants: "Read-only workflow.", designLinkLabel: "Link to this design", designDescription: "Anyone with the link can see this design, without an account.", designGrants: "Read-only design.", description: "Anyone with the link can read this document, without an account.", grants: "Read-only document.", linkLabel: "Link to this document", gone: "This link was already turned off or replaced.", audit: "Access log", auditEmpty: "No visits recorded yet.", ownerUpdateRequired: "This link is being updated by its owner", ownerUpdateRequiredDescription: "Ask the owner to open Happier, then try this link again." },
+        publicLink: { whatGuestsSee: "What guests see", connectCloud: "Connect Happier Cloud to host links there", turnOffLink: "Turn off link…", usesOfMax: ({ used, max }: Readonly<{ used: number; max: number }>) => `${used} of ${max} uses`, noneYet: "No public link yet", updateToLatest: "Update link to latest", changeOptions: "Change options…", nothingSharedYet: "Nothing is shared yet.", frozenUntilUpdate: "Guests will see this version until you update the link.", latestOnOpen: "Each time guests open the link, they see the latest saved version.", frozenAt: ({ version, when }: Readonly<{ version: number; when: string }>) => `Frozen at version ${version}${when ? ` · ${when}` : ""}`, frozenWhen: ({ when }: Readonly<{ when: string }>) => `Frozen ${when}`, newerVersions: ({ count }: Readonly<{ count: number }>) => count === 1 ? "1 newer version stays private. Updating keeps the same link, key and comments." : `${count} newer versions stay private. Updating keeps the same link, key and comments.`, servedBy: ({ name }: Readonly<{ name: string }>) => `Served by ${name}`, unsplashNetwork: ({ host }: Readonly<{ host: string }>) => `Linked photos can contact ${host}.`, unsplashGuestSummary: "Loads images from Unsplash", workflowFixedValues: ({ steps }: Readonly<{ steps: string }>) => `The public copy leaves out local values from ${steps}.`, workflowEnvironment: ({ names }: Readonly<{ names: string }>) => `The public copy leaves out these environment values (${names}).`, comments: { title: "Comments", off: "Off", viewOnly: "View only", open: "Open", offDescription: "Guests see the content only. Comments stay with you.", viewOnlyDescription: "Guests read the comments you show. They can’t post.", openDescription: "Guests comment under a name, without an account.", guestsSee: "Guests see", ownAndReplies: "Their own + your replies", everyone: "Everyone’s", ownAndRepliesDescription: "Each guest sees their own comments and your replies.", everyoneDescription: "Every guest sees all shown comments.", newLinkNeeded: "This link was made before guest comments. Make a new link to turn them on.", changeFailed: "Could not change comments" }, workflowDescription: "Anyone with the link can read a copy of this workflow. Use Update to publish saved changes.", workflowGrants: "Read-only workflow.", designLinkLabel: "Link to this design", designDescription: "Anyone with the link can see this design, without an account.", designGrants: "Read-only design.", description: "Anyone with the link can read this document, without an account.", grants: "Read-only document.", linkLabel: "Link to this document", gone: "This link was already turned off or replaced.", audit: "Access log", auditEmpty: "No visits recorded yet.", ownerUpdateRequired: "This link is being updated by its owner", ownerUpdateRequiredDescription: "Ask the owner to open Happier, then try this link again." },
         suggestions: ({ kind }: Readonly<{ kind: string }>) => `Suggested ${kind}`,
         profileAgentsMore: ({ count }: Readonly<{ count: number }>) => `+${count} more`,
         whoHasAccess: 'Who has access',
@@ -244,9 +250,9 @@ export const shareSheetTranslationsEnglish = { en: {
             title: 'Who can use it',
             levels: { canUse: 'Let them use it', giveValue: 'Give them the value' },
             help: { use: 'their agents use it through the machine that holds it; they don’t get the value', value: 'they can also copy the value; removing access doesn’t erase copies' },
-            description: 'Add a Team. If you manage it, its members\' agents can use it right away. Otherwise a Team admin chooses who can use it.',
-            searchPlaceholder: 'Add a Team',
-            reasons: { choosePlacement: 'Choose the machine its use runs through.', adminChooses: 'A Team admin chooses who in the Team can use it.', alreadyShared: 'Already shared with this Team.', openShared: 'Open', sourceUnavailable: 'This Team can\'t take this credential right now.' },
+            description: "Choose a friend or Team. If you manage the Team, its members' agents can use it right away. Otherwise a Team admin chooses who can use it.",
+            searchPlaceholder: "Add a friend or Team",
+            reasons: { choosePlacement: 'Choose the machine its use runs through.', adminChooses: 'A Team admin chooses who in the Team can use it.', alreadyShared: 'Already shared with this Team.', openShared: 'Open', sourceUnavailable: 'You can\'t share this credential right now.' },
         },
         folders: {
             title: "Folder sharing",
@@ -255,6 +261,7 @@ export const shareSheetTranslationsEnglish = { en: {
             help: { view: "open everything in it and add comments", edit: "change everything in it", admin: "change everything in it and manage sharing" },
             notes: { higherWins: "Each item gives people the role named here. Shared more widely on an item, the higher role wins.", sealed: "Sealed to each person’s key by this device, in the background." },
             via: ({ name }) => `Via ${name}`,
+            viaHidden: "Via a folder you can’t open",
             changeOnFolder: "Change on folder",
             section: "Shared folder",
             newFolder: "New shared folder…",
@@ -265,17 +272,19 @@ export const shareSheetTranslationsEnglish = { en: {
             movedInto: ({ name }) => `Moved into ${name}`,
             gained: ({ people }) => `Now with access: ${people}`,
             movedOut: ({ name }) => `Moved out of ${name}`,
-            moveOut: { title: ({ name }) => `Move out of ${name}?`, message: "Moving it out removes the access the folder gave.", loses: "Loses what the folder gave", gains: "Gains access", retains: "Keeps access", confirm: "Move and remove access" },
+            moveOut: { title: ({ name }) => `Move out of ${name}?`, titleHidden: "Move out of this folder?", message: "Moving it out removes the access the folder gave.", loses: "Loses what the folder gave", gains: "Gains access", retains: "Keeps access", confirm: "Move and remove access", viaFolder: "Via the folder", takesEffect: "Takes effect on their next request. What they already opened can’t be taken back." },
             inside: "Inside",
             topLevel: "Top level",
             preparingKeys: ({ completed, total }) => `Preparing keys · ${completed} of ${total}`,
-            errors: { cycle: "A folder can’t move into one of its own folders.", forbidden: "Only the folder’s owner or an admin can change this.", notFound: "This folder is no longer available.", subjectUnavailable: "This person, group, or Team can’t receive access.", failed: "Couldn’t update the folder. Try again.", keysPending: "Some items are still being sealed for new people. Try again to finish.", keysWaiting: "Some items stay locked for new people until their owner shares each item itself with them.", keysWaitingFor: ({ people }) => `Can’t open it yet: ${people}. Somebody else shared the folder with them, or it was shared through a token. Share the item itself with them to give them access now. If you change their role on the folder, they get access when you next open each item.` },
+            errors: { cycle: "A folder can’t move into one of its own folders.", forbidden: "Only the folder’s owner or an admin can change this.", itemSharingRestricted: "An item’s sharing rules don’t allow this change.", notFound: "This folder is no longer available.", subjectUnavailable: "This person, group, or Team can’t receive access.", failed: "Couldn’t update the folder. Try again.", keysPending: "Some items are still being sealed for new people. Try again to finish.", keysWaiting: "Some items stay locked for new people until their owner shares each item itself with them.", keysWaitingFor: ({ people }) => `Can’t open it yet: ${people}. Somebody else shared the folder with them, or it was shared through a token. Share the item itself with them to give them access now. If you change their role on the folder, they get access when you next open each item.` },
         },
         documents: {
             title: 'Sharing',
             shareTitle: ({ name }) => `Share “${name}”`,
             publishDescription: 'A public copy anyone can find, use and remix',
             signedInLink: { title: 'Anyone signed in with the link', off: 'Off. Only the people above can open it.', on: 'On. Anyone signed in to this Home with the link can open it.', replace: 'Make a new link' },
+            version: { choice: 'What to share', whole: 'Whole document', only: ({ n }: { n: number }) => `Only version ${n}`, note: ({ n }: { n: number }) => `They get their own copy of version ${n}, not the original, its history or later changes.`,
+                level: 'Change this on the copy after sharing.', saved: 'The copy is saved. Share again only gives the access that is missing.', shared: 'Shared. The copy is a new document in your Artifacts.', open: 'Open copy' },
             summary: { live: 'The live copy. Changes sync for everyone with access.', sealed: 'Sealed to each person’s key. Your Home never sees the content.' },
             guestPreview: { emptyTitle: 'No public link yet', emptyBody: 'Anyone with the link can open a frozen preview of this Work, without an account.', publish: 'Publish a frozen preview' },
             audience: ({ people, teams }) => { const pl = `${people} ${people === 1 ? 'person' : 'people'}`; const tl = `${teams} ${teams === 1 ? 'Team' : 'Teams'}`; if (teams === 0 && people <= 1) return 'Only you can open it.'; const only = teams === 0 ? pl : tl; return people > 0 && teams > 0 ? `${pl} and ${tl} can open it.` : `${only} can open it.`; },
@@ -300,6 +309,7 @@ export const shareSheetTranslationsEnglish = { en: {
                 personalRuns: 'Runs and triggers stay with whoever starts them.',
                 privateWorkflowConnection: ({ step, connection }) => `Step “${step}” uses your private connection ${connection}. Choose a shared model or use “From input” so others can run it.`,
                 privateWorkflowConnections: ({ count }) => `${count} steps use your private connections. Choose shared models or use “From input” so others can run them.`,
+                builtPictures: 'What was built belongs to this design. Whoever is invited here sees those pictures too.',
                 teamRuns: 'The team sees every run.',
                 roleLive: 'Changes you make reach everyone it’s shared with.',
                 profileSecrets: 'Presets refer to Saved Secrets; their values never travel.',

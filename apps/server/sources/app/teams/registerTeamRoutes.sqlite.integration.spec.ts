@@ -2,13 +2,17 @@ import { plainPrivateLabel, storedPlainPrivateLabel } from "@/testkit/privateLab
 import sharp from "sharp";
 import type { InjectOptions, FastifyRequest } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { z } from "zod/mini";
 
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { HOME_GOVERNANCE_POLICY_ID } from "@/app/home/governance/governancePolicy";
 import { createQualifiedConnectedAccountGroupDigest, createQualifiedConnectedAccountServiceDigest } from "@/app/api/routes/connect/qualifiedConnectedAccounts/identity";
 import { createServiceAccountTokenIdentityFields } from "@/app/api/routes/connect/qualifiedConnectedAccounts/identity";
 import { NO_TEAM_CAPABILITIES_V1, TeamUsageResponseV1Schema } from "@happier-dev/protocol";
-import { TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1 } from "@happier-dev/protocol/teams";
+import {
+    LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1, ManagedSessionDefaultsV1Schema, TeamPolicyV1Schema, TeamSummaryV1Schema,
+    TEAM_CREDENTIAL_MANUAL_CONNECTED_ACCOUNT_DIRECT_CONTRACT_V1, TEAM_FIXED_SETTINGS_HTTP_PROJECTION_V1, TEAM_SUMMARIES_READ_BATCH_PATH_V1,
+} from "@happier-dev/protocol/teams";
 import { readPublicFile } from "@/storage/blob/files";
 import { db } from "@/storage/db";
 import { inTx } from '@/storage/inTx';
@@ -63,13 +67,14 @@ describe("Team routes (SQLite integration)", () => {
         url: string,
         actorAccountId: string | null,
         payload: InjectOptions["payload"],
-        options: Readonly<{ teamAuthentication?: "key_challenge" }> = {},
+        options: Readonly<{ teamAuthentication?: "key_challenge"; accept?: string }> = {},
     ) {
         return app.inject({
             method: "POST",
             url,
             headers: actorAccountId === null ? {} : {
                 "x-test-user-id": actorAccountId,
+                ...(options.accept ? { accept: options.accept } : {}),
                 ...(options.teamAuthentication === undefined
                     ? {}
                     : { "x-test-team-authentication": options.teamAuthentication }),
@@ -112,6 +117,115 @@ describe("Team routes (SQLite integration)", () => {
         const repaired = await save({ managedDefaults: null });
         expect(repaired.statusCode, repaired.body).toBe(200);
         expect(repaired.json().policy).toMatchObject({ managedDefaults: null, managedDefaultsStatus: "available" });
+    });
+
+    it("keeps newer settings when a previous Team editor saves, even after freeing a fixed value", async () => {
+        // Recreate the preceding Team reader by removing only the declarations introduced with leveled settings.
+        const { settings: _settings, ...previousDefaultsShape } = ManagedSessionDefaultsV1Schema.shape;
+        const { managedDefaultsRevision: _revision, managedDefaultsGroupReadScope: _scope, ...previousPolicyShape } = TeamPolicyV1Schema.shape;
+        const previousDefaults = z.strictObject(previousDefaultsShape);
+        const previousPolicy = z.strictObject({ ...previousPolicyShape,
+            homeDefaults: z.optional(z.nullable(previousDefaults)),
+            managedDefaults: z.optional(z.nullable(z.strictObject({
+                team: previousDefaults, groups: z.record(TeamSummaryV1Schema.shape.id, previousDefaults),
+            }))),
+        });
+        const previousSummary = z.strictObject({ ...TeamSummaryV1Schema.shape, policy: previousPolicy });
+        const owner = await account();
+        const team = await db.team.create({ data: { name: "Managed defaults compatibility" } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel("Group") } });
+        const ref = { v: 1, teamId: team.id };
+        const teamSettings = { coordinationHelperQuietReport: { afterMinutes: 21 }, future: { value: true } };
+        const groupSettings = { coordinationHelperQuietReport: { afterMinutes: 7 } };
+        const seed = await post("/v1/teams/policy/set", owner.id, { ...ref, managedDefaults: {
+            team: { settings: teamSettings }, groups: { [group.id]: { settings: groupSettings } },
+        } });
+        expect(seed.statusCode, seed.body).toBe(200);
+
+        const oldRead = await post("/v1/teams/get", owner.id, ref);
+        expect(oldRead.statusCode, oldRead.body).toBe(200);
+        const oldDefaults = previousSummary.parse(oldRead.json()).policy.managedDefaults!;
+        const oldSave = await post("/v1/teams/policy/set", owner.id, { ...ref, managedDefaults: {
+            ...oldDefaults, team: { ...oldDefaults.team, approvalProfileId: "previous-editor-profile" },
+        } });
+        expect(oldSave.statusCode, oldSave.body).toBe(200);
+        expect(previousSummary.parse(oldSave.json()).policy.managedDefaults?.team.approvalProfileId).toBe("previous-editor-profile");
+
+        const currentDefaults = {
+            team: { approvalProfileId: "previous-editor-profile", settings: teamSettings },
+            groups: { [group.id]: { settings: groupSettings } },
+        };
+        const accept = LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1;
+        const current = await post("/v1/teams/get", owner.id, ref, { accept });
+        expect(current.statusCode, current.body).toBe(200);
+        const staleDefaults = TeamSummaryV1Schema.parse(current.json()).policy.managedDefaults!;
+        expect(staleDefaults).toEqual(currentDefaults);
+
+        const listInput = { v: 1, scope: "member", archived: "active" };
+        const batchInput = { v: 1, teamIds: [team.id] };
+        const oldList = await post("/v1/teams/list", owner.id, listInput);
+        const oldBatch = await post(TEAM_SUMMARIES_READ_BATCH_PATH_V1, owner.id, batchInput);
+        expect(oldList.statusCode, oldList.body).toBe(200);
+        expect(oldBatch.statusCode, oldBatch.body).toBe(200);
+        expect(previousSummary.parse(oldList.json().items[0]).id).toBe(team.id);
+        expect(previousSummary.parse(oldBatch.json().results[0]).id).toBe(team.id);
+
+        const currentList = await post("/v1/teams/list", owner.id, listInput, { accept });
+        const currentBatch = await post(TEAM_SUMMARIES_READ_BATCH_PATH_V1, owner.id, batchInput, { accept });
+        expect(currentList.statusCode, currentList.body).toBe(200);
+        expect(currentBatch.statusCode, currentBatch.body).toBe(200);
+        expect(TeamSummaryV1Schema.parse(currentList.json().items[0]).policy.managedDefaults).toEqual(currentDefaults);
+        expect(TeamSummaryV1Schema.parse(currentBatch.json().results[0]).policy.managedDefaults).toEqual(currentDefaults);
+
+        const beforeFixed = await post("/v1/teams/get", owner.id, { ...ref, includeManagedDefaultsRevision: true }, { accept });
+        expect(beforeFixed.statusCode, beforeFixed.body).toBe(200);
+        const fixedSettings = { coordinationHelperQuietReport: { afterMinutes: 1 } };
+        const lockAware = { accept: TEAM_FIXED_SETTINGS_HTTP_PROJECTION_V1 };
+        const lock = await post("/v1/teams/policy/set", owner.id, { ...ref, managedFixedSetting: {
+            settingId: "coordinationHelperQuietReport", mode: "fixed", value: fixedSettings.coordinationHelperQuietReport,
+            expectedRevision: TeamSummaryV1Schema.parse(beforeFixed.json()).policy.managedDefaultsRevision,
+        } }, lockAware);
+        expect(lock.statusCode, lock.body).toBe(200);
+        expect(TeamSummaryV1Schema.parse(lock.json()).policy.managedDefaults?.team.fixedSettings).toEqual(fixedSettings);
+
+        const previousRead = await post("/v1/teams/get", owner.id, ref);
+        expect(previousRead.statusCode, previousRead.body).toBe(200);
+        const projectedPolicy = previousSummary.parse(previousRead.json()).policy;
+        expect(projectedPolicy.managedDefaultsStatus).toBe("repair_required");
+        const previousSave = await post("/v1/teams/policy/set", owner.id, { ...ref, managedDefaults: {
+            ...projectedPolicy.managedDefaults!,
+            team: { ...projectedPolicy.managedDefaults!.team, approvalProfileId: "edited-while-fixed" },
+        } });
+        expect(previousSave.statusCode, previousSave.body).toBe(200);
+        const currentRead = await post("/v1/teams/get", owner.id, ref, lockAware);
+        expect(currentRead.statusCode, currentRead.body).toBe(200);
+        expect(TeamSummaryV1Schema.parse(currentRead.json()).policy.managedDefaults).toEqual({
+            ...currentDefaults, team: { ...currentDefaults.team, approvalProfileId: "edited-while-fixed",
+                settings: { ...teamSettings, ...fixedSettings }, fixedSettings },
+        });
+
+        const staleSave = await post("/v1/teams/policy/set", owner.id, { ...ref, managedDefaults: {
+            ...staleDefaults,
+            team: { ...staleDefaults.team, approvalProfileId: "saved-from-stale-editor" },
+        } }, { accept });
+        expect(staleSave.statusCode, staleSave.body).toBe(200);
+        const stillFixed = await post("/v1/teams/get", owner.id, { ...ref, includeManagedDefaultsRevision: true }, lockAware);
+        expect(stillFixed.statusCode, stillFixed.body).toBe(200);
+        const policyBeforeFree = TeamSummaryV1Schema.parse(stillFixed.json()).policy;
+        const free = await post("/v1/teams/policy/set", owner.id, { ...ref, managedFixedSetting: {
+            settingId: "coordinationHelperQuietReport", mode: "member_choice",
+            expectedRevision: policyBeforeFree.managedDefaultsRevision,
+        } }, lockAware);
+        expect(free.statusCode, free.body).toBe(200);
+        const reopened = await post("/v1/teams/get", owner.id, ref, lockAware);
+        expect(reopened.statusCode, reopened.body).toBe(200);
+
+        const freedDefaults = { ...currentDefaults, team: {
+            approvalProfileId: "saved-from-stale-editor", settings: { ...teamSettings, ...fixedSettings },
+        } };
+        expect(TeamSummaryV1Schema.parse(reopened.json()).policy.managedDefaults).toEqual(freedDefaults);
+        expect(policyBeforeFree.managedDefaults).toEqual({ ...freedDefaults, team: { ...freedDefaults.team, fixedSettings } });
     });
 
     it("publishes retained paid Seats only to the billing owner in Team detail", async () => {
@@ -348,12 +462,96 @@ describe("Team routes (SQLite integration)", () => {
         const read = await post("/v1/teams/get", owner.id, { v: 1, teamId });
         expect(read.statusCode, read.body).toBe(200);
         expect(read.json().policy).toMatchObject({ managedDefaults, managedDefaultsStatus: "available" });
-        expect((await db.team.findUniqueOrThrow({ where: { id: teamId } })).managedDefaults).toEqual(managedDefaults);
+        expect((await db.team.findUniqueOrThrow({ where: { id: teamId } })).managedDefaults).toEqual({ ...managedDefaults, managedDefaultsRevision: 1 });
         const invalid = await post("/v1/teams/policy/set", owner.id, {
             v: 1, teamId, managedDefaults: { team: { permissionModeByAgentTargetKey: { "agent:example.agent/example": "invalid" } }, groups: {} },
         });
         expect(invalid.statusCode).toBe(400);
         expect(invalid.json().error).toBe("invalid_team_input");
+    });
+
+    it("edits one settings map through Team policy and rejects a stale undo", async () => {
+        const owner = await account();
+        const member = await account();
+        const team = await db.team.create({ data: { name: "Settings revisions" } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner.id, role: "owner" },
+            { teamId: team.id, accountId: member.id, role: "member" },
+        ] });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel("Group") } });
+        const get = (includeManagedDefaultsRevision = false, actorAccountId = owner.id) => post("/v1/teams/get", actorAccountId, {
+            v: 1, teamId: team.id, ...(includeManagedDefaultsRevision ? { includeManagedDefaultsRevision: true } : {}),
+        });
+        const save = (patch: Record<string, unknown>, actorAccountId = owner.id) =>
+            post("/v1/teams/policy/set", actorAccountId, { v: 1, teamId: team.id, ...patch });
+        const future = { preset: "later" };
+        const seeded = await save({ managedTeamDefaults: { approvalProfileId: "team-profile", settings: { future } } });
+        expect(seeded.statusCode, seeded.body).toBe(200);
+        const initialRead = await get(true);
+        expect(initialRead.statusCode, initialRead.body).toBe(200);
+        const initialRevision: number = initialRead.json().policy.managedDefaultsRevision;
+        expect(Number.isInteger(initialRevision)).toBe(true);
+        expect(initialRead.json().policy.managedDefaultsGroupReadScope).toBe("all");
+        expect((await get()).json().policy).not.toHaveProperty("managedDefaultsRevision");
+
+        const teamTarget = { kind: "team" };
+        const groupTarget = { kind: "group", groupId: group.id };
+        const choice = (afterMinutes: number | null) => ({ coordinationHelperQuietReport: { afterMinutes } });
+        const teamEdit = await save({ managedSettings: {
+            target: teamTarget, settings: { future, ...choice(20) }, expectedRevision: initialRevision,
+        } });
+        expect(teamEdit.statusCode, teamEdit.body).toBe(200);
+        const afterTeam: number = teamEdit.json().policy.managedDefaultsRevision;
+        expect(afterTeam).toBe(initialRevision + 1);
+        expect(teamEdit.json().policy.managedDefaults.team).toEqual({ approvalProfileId: "team-profile", settings: { future, ...choice(20) } });
+
+        const legacySave = await save({ managedTeamDefaults: { approvalProfileId: "new-profile" } });
+        expect(legacySave.statusCode, legacySave.body).toBe(200);
+        expect(legacySave.json().policy).not.toHaveProperty("managedDefaultsRevision");
+        const afterLegacy: number = (await get(true)).json().policy.managedDefaultsRevision;
+        expect(afterLegacy).toBe(afterTeam + 1);
+        const groupEdit = { managedSettings: { target: groupTarget, settings: choice(null), expectedRevision: afterLegacy } };
+        const denied = await save(groupEdit, member.id);
+        expect(denied.statusCode, denied.body).toBe(403);
+        expect(denied.json().error).toBe("team_forbidden");
+        const changed = await save(groupEdit);
+        expect(changed.statusCode, changed.body).toBe(200);
+        const afterGroup: number = changed.json().policy.managedDefaultsRevision;
+        expect(afterGroup).toBe(afterLegacy + 1);
+        const memberRead = await get(true, member.id);
+        expect(memberRead.statusCode, memberRead.body).toBe(200);
+        expect(memberRead.json().policy).toMatchObject({
+            managedDefaultsGroupReadScope: "applicable",
+            managedDefaults: { groups: {} },
+        });
+
+        const staleUndo = await save({ managedSettings: { target: teamTarget, settings: { future }, expectedRevision: afterLegacy } });
+        expect(staleUndo.statusCode, staleUndo.body).toBe(409);
+        expect(staleUndo.json().error).toBe("team_conflict");
+        const reopened = await get(true);
+        expect(reopened.json().policy).toMatchObject({
+            managedDefaultsRevision: afterGroup,
+            managedDefaults: {
+                team: { approvalProfileId: "new-profile", settings: { future, ...choice(20) } },
+                groups: { [group.id]: { settings: choice(null) } },
+            },
+        });
+
+        const reset = (expectedRevision: number) => save({ managedSettings: { target: groupTarget, settings: {}, expectedRevision } });
+        const cleared = await reset(afterGroup);
+        expect(cleared.statusCode, cleared.body).toBe(200);
+        const afterReset: number = cleared.json().policy.managedDefaultsRevision;
+        expect(afterReset).toBe(afterGroup + 1);
+        expect(cleared.json().policy.managedDefaults.groups[group.id].settings).toEqual({});
+        const accountSeq = async () => (await db.account.findUniqueOrThrow({ where: { id: owner.id }, select: { seq: true } })).seq;
+        const beforeRepeat = await accountSeq();
+        const deniedReset = await save({ managedSettings: { target: groupTarget, settings: {}, expectedRevision: afterReset } }, member.id);
+        expect(deniedReset.statusCode, deniedReset.body).toBe(403);
+        expect(deniedReset.json().error).toBe("team_forbidden");
+        const repeated = await reset(afterReset);
+        expect(repeated.statusCode, repeated.body).toBe(200);
+        expect(repeated.json().policy.managedDefaultsRevision).toBe(afterReset);
+        expect(await accountSeq()).toBe(beforeRepeat);
     });
 
     it("serves the credential-resource lifecycle through the Team transport", async () => {

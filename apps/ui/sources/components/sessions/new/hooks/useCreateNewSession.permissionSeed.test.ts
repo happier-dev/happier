@@ -49,7 +49,7 @@ import {
 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { buildMachineTerminalHostSettingMutation } from '@happier-dev/protocol/actions/settings/machineTerminalHostSetting';
-import { AIBackendProfileSchema } from '@/sync/domains/profiles/profileCompatibility';
+import { AIBackendProfileSchema, type AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
 import { renderScreen as renderTestScreen } from '@/dev/testkit';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createTextModuleMock } from '@/dev/testkit/mocks/text';
@@ -97,10 +97,11 @@ type SpawnPayloadCapture = SessionSpawnNewInputV2 | null;
 type SessionSpawnNewRpcRequest = ServerScopedMachineRpcParams<SessionSpawnNewInputV2>;
 type SessionSpawnNewSuccessResult = Extract<SessionSpawnNewResultV1, Readonly<{ type: 'success' }>>;
 
-function createCompatibleTestProfile(id = 'profile-test') {
+function createCompatibleTestProfile(id = 'profile-test', defaultPermissionMode?: AIBackendProfile['defaultPermissionMode']) {
     return AIBackendProfileSchema.parse({
         id,
         name: 'Profile Test',
+        defaultPermissionMode,
         description: undefined,
         environmentVariables: [],
         envVarRequirements: [],
@@ -753,7 +754,7 @@ describe('useCreateNewSession permission seeding', () => {
         vi.clearAllMocks();
     });
 
-    it.each(['server', 'acp'] as const)('launches OpenCode %s with strict configuration instead of raw environment', async (mode) => {
+    it.each(['server', 'acp'] as const)('launches OpenCode %s without promoting the saved Home address to a launch override', async (mode) => {
         const launchHarness = await setupUseCreateNewSessionHarness();
         const { useCreateNewSession, captured, storage, renderWithActionExecutor, spawnActions, modalAlertSpy } = launchHarness;
         let handleCreateSession: (() => Promise<void>) | null = null;
@@ -771,7 +772,7 @@ describe('useCreateNewSession permission seeding', () => {
                     opencodeServerBaseUrlByServerIdV1: { 'server-a': 'https://opencode.example.test/path' },
                 } },
                 pluginSettingsReadiness: { ready: true, settled: true, loading: false, error: null },
-                selectedProfileId: null, profileMap: new Map(), recentMachinePaths: [],
+                selectedProfileId: null, profileMap: new Map(),
                 agentType: 'opencode', permissionMode: 'default', modelMode: 'default',
                 promptStore: createNewSessionPromptStore('hello'), resumeSessionId: '', agentNewSessionOptions: null,
                 machineEnvPresence: { isPreviewEnvSupported: false, isLoading: false, meta: {}, refreshedAt: null, refresh: () => {} },
@@ -789,8 +790,8 @@ describe('useCreateNewSession permission seeding', () => {
             expect(captured.value, JSON.stringify({ actions: spawnActions, alerts: modalAlertSpy.mock.calls, errors: errors.mock.calls.map(([error]) => String(error)) })).not.toBeNull();
             expect(captured.value?.configuration?.options).toMatchObject({
                 opencodeBackendMode: { value: mode },
-                opencodeServerBaseUrl: { value: 'https://opencode.example.test/' },
             });
+            expect(captured.value?.configuration?.options).not.toHaveProperty('opencodeServerBaseUrl');
             expect(captured.value).not.toHaveProperty('environmentVariables');
         } finally {
             errors.mockRestore();
@@ -823,7 +824,6 @@ describe('useCreateNewSession permission seeding', () => {
                 setIsResumeSupportChecking: vi.fn(),
                 selectedProfileId: null,
                 profileMap: new Map(),
-                recentMachinePaths: [],
                 agentType: 'codex',
                 backendTarget: { kind: 'backend', backendId: 'codex' },
                 authoringDraft: buildNewSessionAuthoringDraftFromTempData({ prompt: '', agentType: 'codex', projectContext }),
@@ -881,14 +881,11 @@ describe('useCreateNewSession permission seeding', () => {
         const { useCreateNewSession, storage } = await setupUseCreateNewSessionHarness();
 
         let handleCreateSession: null | (() => Promise<void>) = null;
-        const settings = {
-            experiments: false,
-            lastUsedAgent: 'codex',
-        } as unknown as Settings;
-        storage.getState().applySettings(
-            { ...storage.getState().settings, ...settings },
-            (storage.getState().settingsVersion ?? 0) + 1,
-        );
+        const { readLastUsedBackendSelection, rememberLastUsedBackendSelection } =
+            await import('@/sync/domains/state/newSessionTargetUiState');
+        const scope = storage.getState().settingsScope;
+        expect(scope).not.toBeNull();
+        rememberLastUsedBackendSelection(scope, { lastUsedAgent: 'codex', lastUsedBackendTarget: null });
         const machineEnvPresence: UseMachineEnvPresenceResult = {
             isPreviewEnvSupported: false,
             isLoading: false,
@@ -908,7 +905,6 @@ describe('useCreateNewSession permission seeding', () => {
                 setIsResumeSupportChecking: vi.fn(),
                 selectedProfileId: null,
                 profileMap: new Map(),
-                recentMachinePaths: [],
                 agentType: 'codex',
                 permissionMode: 'acceptEdits' as unknown as PermissionMode,
                 modelMode: 'default' as ModelMode,
@@ -935,8 +931,7 @@ describe('useCreateNewSession permission seeding', () => {
         });
 
         await vi.waitFor(() => expect(storage.getState().authoringMemory.recentMachinePaths).toEqual([{ machineId: 'm1', path: '/tmp' }]));
-        expect(storage.getState().settings.lastUsedAgent).toBe('codex');
-        expect(storage.getState().settings.lastUsedBackendTarget).toBeNull();
+        expect(readLastUsedBackendSelection(scope)).toEqual({ lastUsedAgent: 'codex', lastUsedBackendTarget: null });
     });
 
     it('passes resumeSessionId through without pre-spawn capability probing', async () => {
@@ -963,7 +958,6 @@ describe('useCreateNewSession permission seeding', () => {
                 setIsResumeSupportChecking: vi.fn(),
                 selectedProfileId: null,
                 profileMap: new Map(),
-                recentMachinePaths: [],
                 agentType: 'codex' as any,
                 permissionMode: 'default' as PermissionMode,
                 modelMode: 'default' as ModelMode,
@@ -1025,7 +1019,6 @@ describe('useCreateNewSession permission seeding', () => {
                 setIsResumeSupportChecking: vi.fn(),
                 selectedProfileId: null,
                 profileMap: new Map(),
-                recentMachinePaths: [],
                 agentType: 'codex' as any,
                 permissionMode: 'default' as PermissionMode,
                 modelMode: 'gpt' as any,
@@ -1123,7 +1116,6 @@ describe('useCreateNewSession permission seeding', () => {
                 setIsResumeSupportChecking: vi.fn(),
                 selectedProfileId: null,
                 profileMap: new Map(),
-                recentMachinePaths: [],
                 agentType: 'codex' as any,
                 permissionMode: 'default' as PermissionMode,
                 modelMode: 'default' as ModelMode,
@@ -1215,7 +1207,6 @@ describe('useCreateNewSession permission seeding', () => {
                 setIsResumeSupportChecking: vi.fn(),
                 selectedProfileId: null,
                 profileMap: new Map(),
-                recentMachinePaths: [],
                 agentType: 'codex',
                 permissionMode: 'default' as PermissionMode,
                 modelMode: 'default' as ModelMode,
@@ -1292,7 +1283,7 @@ describe('useCreateNewSession permission seeding', () => {
                 launchIntentSignature: 'draft-pool-repo', router: { push: vi.fn(), replace: vi.fn() },
                 selectedMachineId: 'm1', selectedPath: '/tmp', selectedMachine,
                 setIsCreating: vi.fn(), setIsResumeSupportChecking: vi.fn(),
-                selectedProfileId: null, profileMap: new Map(), recentMachinePaths: [],
+                selectedProfileId: null, profileMap: new Map(),
                 agentType: 'codex', permissionMode: 'default', modelMode: 'default',
                 promptStore: createNewSessionPromptStore('hello'), resumeSessionId: '', agentNewSessionOptions: null,
                 machineEnvPresence: { isPreviewEnvSupported: false, isLoading: false, meta: {}, refreshedAt: null, refresh: () => {} },
@@ -1358,7 +1349,6 @@ describe('useCreateNewSession permission seeding', () => {
                 setIsResumeSupportChecking: vi.fn(),
                 selectedProfileId: null,
                 profileMap: new Map(),
-                recentMachinePaths: [],
                 agentType: 'codex' as any,
                 permissionMode: 'default' as PermissionMode,
                 modelMode: 'default' as ModelMode,
@@ -1415,7 +1405,6 @@ describe('useCreateNewSession permission seeding', () => {
                 setIsResumeSupportChecking: vi.fn(),
                 selectedProfileId: null,
                 profileMap: new Map(),
-                recentMachinePaths: [],
                 agentType: 'codex',
                 permissionMode: 'acceptEdits' as unknown as PermissionMode,
                 modelMode: 'default' as ModelMode,
@@ -1489,7 +1478,6 @@ describe('useCreateNewSession permission seeding', () => {
                 setIsResumeSupportChecking: vi.fn(),
                 selectedProfileId: null,
                 profileMap: new Map(),
-                recentMachinePaths: [],
                 agentType: 'codex',
                 permissionMode: 'default' as PermissionMode,
                 modelMode: 'default' as ModelMode,
@@ -1560,7 +1548,6 @@ describe('useCreateNewSession permission seeding', () => {
                 setIsResumeSupportChecking: vi.fn(),
                 selectedProfileId: null,
                 profileMap: new Map(),
-                recentMachinePaths: [],
                 agentType: 'claude',
                 permissionMode: 'default' as PermissionMode,
                 modelMode: 'default' as ModelMode,
@@ -1621,7 +1608,6 @@ describe('useCreateNewSession permission seeding', () => {
                 setIsResumeSupportChecking: vi.fn(),
                 selectedProfileId: null,
                 profileMap: new Map(),
-                recentMachinePaths: [],
                 agentType: 'codex',
                 permissionMode: 'acceptEdits' as unknown as PermissionMode,
                 modelMode: 'default' as ModelMode,
@@ -1686,7 +1672,6 @@ describe('useCreateNewSession permission seeding', () => {
                 setIsResumeSupportChecking: vi.fn(),
                 selectedProfileId: null,
                 profileMap: new Map(),
-                recentMachinePaths: [],
                 agentType: 'codex',
                 permissionMode: 'acceptEdits' as unknown as PermissionMode,
                 modelMode: 'default' as ModelMode,
@@ -1763,7 +1748,6 @@ describe('useCreateNewSession permission seeding', () => {
                 setIsResumeSupportChecking: vi.fn(),
                 selectedProfileId: null,
                 profileMap: new Map(),
-                recentMachinePaths: [],
                 agentType: 'codex',
                 permissionMode: 'acceptEdits' as unknown as PermissionMode,
                 modelMode: 'default' as ModelMode,
@@ -1812,11 +1796,30 @@ describe('useCreateNewSession permission seeding', () => {
         retirePresentationNotice();
     });
 
-    it.each(['mixed', 'copied', 'skipped', 'unchanged'] as const)(
-        'carries real Git copy receipts through Session spawn into noninterrupting notices: %s',
-        async (kind) => {
+    it.each([
+        { kind: 'mixed', boundary: 'Git copy receipt' }, { kind: 'copied', boundary: 'Git copy receipt' },
+        { kind: 'skipped', boundary: 'Git copy receipt' }, { kind: 'unchanged', boundary: 'Git copy receipt' },
+        { kind: 'code', boundary: 'Session start facts' }, { kind: 'project', boundary: 'Session start facts' },
+        { kind: 'untouched-code', boundary: 'Session start facts' },
+        { kind: 'project-model', boundary: 'Session start facts' },
+        { kind: 'team-model', boundary: 'Session start facts' },
+        { kind: 'reopened-code', boundary: 'Session start facts' },
+    ] as const)(
+        'carries real $boundary through New Session: $kind',
+        async ({ kind }) => {
         const { useCreateNewSession, sessionSpawnNewRpcSpy, modalAlertSpy, servePersistedSession,
-            fetchSpy, renderWithActionExecutor, spawnActions } = await setupUseCreateNewSessionHarness();
+            fetchSpy, renderWithActionExecutor, spawnActions, seedProfile, serveMachine, storage } = await setupUseCreateNewSessionHarness();
+        const isSend = kind !== 'mixed' && kind !== 'copied' && kind !== 'skipped' && kind !== 'unchanged';
+        const projectContext = kind === 'project' ? { projectRef: { serverId: 'server-a', projectKey: 'project-a' },
+            sourceRef: { serverId: 'server-a', sourceId: 'source-a' } } : undefined;
+        const project = createCompatibleTestProfile('project-preset', 'read-only');
+        const recent = createCompatibleTestProfile('last-used-preset', 'plan');
+        if (isSend) {
+            await seedProfile(project);
+            await seedProfile(recent);
+            storage.getState().applyAuthoringMemory({ lastUsedProfile: recent.id });
+            expect(storage.getState().authoringMemory.lastUsedProfile).toBe(recent.id);
+        }
         const { execFileSync } = await import('node:child_process');
         const { mkdir, mkdtemp, readFile, rm, writeFile } = await import('node:fs/promises');
         const { tmpdir } = await import('node:os');
@@ -1828,12 +1831,15 @@ describe('useCreateNewSession permission seeding', () => {
         const { createCliActionDeps } = await import('../../../../../../cli/src/session/actions/createCliActionDeps');
         const { createActionSettingsProvider } = await import('../../../../../../cli/src/settings/actionsSettingsProvider');
         const { prepareSessionCreationTarget } = await import('../../../../../../cli/src/session/creation/prepareSessionCreationTarget');
+        const { registerSessionCreationDirectoryPreflightRpc } = await import('../../../../../../cli/src/session/creation/registerSessionCreationTargetPreparationRpc');
         const { createScmBackendRegistry } = await import('../../../../../../cli/src/scm/registry');
         const { createRegisteredScmBackendAdapter } = await import('../../../../../../cli/src/scm/pluginBackends/registeredScmBackendAdapter');
         const { createGitScmBackendRuntimeRegistration } = await import('../../../../../../../packages/plugins/scm-git/src/backend');
         const { createScmHostingProviderRuntimeServicesForTest } = await import('../../../../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support');
-        const { accountSettingsParse, createActionExecutor, SessionSpawnNewResultV1Schema } = await import('@happier-dev/protocol');
+        const { accountSettingsParse, createActionExecutor, SessionSpawnNewResultV1Schema, SessionCurrentProjectionRecordV1Schema, projectSessionOwnerCompatibilityViewV1 } = await import('@happier-dev/protocol');
         const { admitAccountWritePolicy } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+        const { useNewSessionPermissionModeState } = await import('./screenModel/useNewSessionPermissionModeState');
+        const { useNewSessionAgentAuthoringOptionsState } = await import('./screenModel/useNewSessionAgentAuthoringOptionsState');
         const { buildCommittedLaunchMetadata } = await import('../../../../../../cli/src/agent/runtime/createSessionMetadata');
         const { buildSessionMetadataEnvelopeCreateFields } = await import('../../../../../../cli/src/session/metadata/buildSessionMetadataEnvelopeCreateFields');
         const { registerSessionSpawnNewRpcHandlers } = await import('../../../../../../cli/src/rpc/handlers/sessionLifecycle');
@@ -1847,6 +1853,10 @@ describe('useCreateNewSession permission seeding', () => {
         let boundKey: string | null = null;
         let prepared: Awaited<ReturnType<typeof prepareSessionCreationTarget>> | undefined;
         let physicalLaunchDirectory: string | undefined;
+        let firstInput: string | undefined;
+        let firstPermission: string | undefined;
+        let firstModel: string | undefined;
+        let restoreActionTransport: (() => void) | undefined;
         const originalNoticeKeys = new Set(readPresentationNotices().map(notice => notice.key));
         const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'account-plain' })).toString('base64url')}.signature`, encryption: null };
         const registration = createGitScmBackendRuntimeRegistration();
@@ -1860,8 +1870,21 @@ describe('useCreateNewSession permission seeding', () => {
         })]);
         // Home HTTP/persistence and the physical runner are genuine boundaries.
         // Every checkout, preparation and final spawn-result mapper stays real.
+        const preparationHandlers: import('../../../../../../cli/src/api/rpc/types').RpcHandlerMap = new Map();
+        registerSessionCreationDirectoryPreflightRpc({
+            rpcHandlerManager: { registerHandler: (method, handler) => { preparationHandlers.set(method, handler); } },
+            prepare: async input => {
+                prepared = await prepareSessionCreationTarget({ ...input, scmRegistry });
+                return prepared;
+            },
+        });
         const readHome = async (url: string) => {
             const path = new URL(String(url)).pathname;
+            if (kind === 'project' && path === '/v1/projects/sources/source-a') return { status: 200, data: {
+                ok: true, source: { id: 'source-a', name: 'Project A', revision: 1,
+                    owner: { kind: 'account', accountId: 'account-plain' }, audience: [], createdByAccountId: 'account-plain' },
+                canManage: true, sessionDefaults: { revision: 1, defaults: { startAsPresetId: project.id } },
+            } };
             if (path === '/v1/machines/m1') return { status: 200, data: { machine: createPlainMachineRowFixture({ id: 'm1', accountId: 'account-plain' }) } };
             if (path === `/v1/access-keys/${sessionId}/m1`) return { status: 200, data: { accessKey: boundKey ? { data: boundKey } : null } };
             if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session: persisted } };
@@ -1873,6 +1896,12 @@ describe('useCreateNewSession permission seeding', () => {
         };
         const writeHome = async (url: string, raw: unknown) => {
             const path = new URL(String(url)).pathname;
+            if (isSend && path === `/v2/sessions/${sessionId}/pending`) {
+                const pending = raw as { localId: string; content?: { t: string; v?: { role: string; content?: { text?: string } } } };
+                if (pending.content?.t !== 'plain' || pending.content.v?.role !== 'user') throw new Error('Expected plaintext user input');
+                firstInput = pending.content.v.content?.text;
+                return { status: 200, data: { didWrite: true, message: { localId: pending.localId } } };
+            }
             if (path === '/v2/sessions/lookup-by-tags') return { status: 200, data: { sessions: persisted ? [persisted] : [] } };
             if (path === `/v1/access-keys/${sessionId}/m1`) {
                 if (!raw || typeof raw !== 'object' || typeof Reflect.get(raw, 'data') !== 'string') throw new Error('Missing real Machine binding');
@@ -1892,7 +1921,11 @@ describe('useCreateNewSession permission seeding', () => {
         });
         // Machine RPC is the Home/network boundary. A direct-target port does
         // not bypass authenticated ingress for every readiness child method.
-        const invokeMachineBoundary = async (method: string): Promise<unknown> => {
+        const invokeMachineBoundary = async (method: string, payload: unknown): Promise<unknown> => {
+                    const handlePreparation = preparationHandlers.get(method);
+                    if (handlePreparation) return handlePreparation(payload, {
+                        signal: new AbortController().signal, callerAuthority: 'present_user',
+                    });
                     if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return {
                         protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {}, agentsById: {
                             codex: { id: 'codex', title: 'Codex', capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } },
@@ -1904,9 +1937,9 @@ describe('useCreateNewSession permission seeding', () => {
                     throw new Error(`Unexpected Machine boundary method ${method}`);
         };
         const exactMachineRpcSpy = vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async request =>
-            await invokeMachineBoundary(request.method));
+            await invokeMachineBoundary(request.method, request.request));
         const ordinaryMachineRpcSpy = vi.spyOn(machineRpc, 'callMachineRpc').mockImplementation(async request =>
-            await invokeMachineBoundary(request.method));
+            await invokeMachineBoundary(request.method, request.request));
         try {
             await mkdir(repo);
             git('init', '-b', 'main');
@@ -1915,7 +1948,7 @@ describe('useCreateNewSession permission seeding', () => {
             await writeFile(join(repo, '.gitignore'), '.env.*\n');
             await writeFile(join(repo, 'tracked.txt'), 'tracked\n');
             git('add', '.'); git('commit', '-m', 'initial');
-            if (kind !== 'unchanged') {
+            if (!isSend && kind !== 'unchanged') {
                 await writeFile(join(repo, '.env.one'), 'private one\n');
                 await writeFile(join(repo, '.env.two'), 'private two\n');
                 await writeFile(join(repo, '.worktreeinclude'), kind === 'mixed'
@@ -1923,7 +1956,7 @@ describe('useCreateNewSession permission seeding', () => {
                     : kind === 'skipped' ? 'tracked.txt\n' : '.env.one\n.env.two\n');
             }
             const deps = createCliActionDeps({ credentials, token: credentials.token, sessionId: '', mode: 'plain', ctx: null,
-                serverId: 'server-a', serverIdentityId: 'server-a', serverHttpBaseUrl: 'https://server-a.test',
+                serverId: 'server-a', serverIdentityId: isSend ? 'srv_start_facts' : 'server-a', serverHttpBaseUrl: 'https://server-a.test',
                 isCredentialCurrent: async () => true,
                 actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({ memoryUpkeepInNewBots: false }) }),
                 machineActionDirectTargetTransport: { machineId: 'm1', invoke: invokeMachineBoundary },
@@ -1936,6 +1969,8 @@ describe('useCreateNewSession permission seeding', () => {
                     spawnedSession: { spawn: async request => {
                         if (request.type === 'resume-session') throw new Error('Expected fresh physical Session launch');
                         physicalLaunchDirectory = request.directory;
+                        firstPermission = request.permissionMode;
+                        firstModel = request.modelSelection?.ref.modelId;
                         expect(request.existingSessionId).toBeUndefined();
                         // The native launch boundary creates the fresh Session before reporting its outcome.
                         const fields = buildSessionMetadataEnvelopeCreateFields({
@@ -1952,13 +1987,49 @@ describe('useCreateNewSession permission seeding', () => {
                     }, resolveSpawnSessionByNonce: async () => ({ status: 'not_found' }) },
                 },
             });
+            const executor = createActionExecutor(deps);
             const handlers: import('../../../../../../cli/src/api/rpc/types').RpcHandlerMap = new Map();
             registerSessionSpawnNewRpcHandlers({
                 rpcHandlerManager: { registerHandler: (method, handler) => { handlers.set(method, handler); } },
-                actionExecutor: createActionExecutor(deps),
+                actionExecutor: executor,
             });
             const handleSpawn = handlers.get(RPC_METHODS.SESSION_SPAWN_NEW);
             if (!handleSpawn) throw new Error('Session spawn RPC handler did not register');
+            const supportingMachine = createHydratedPlainMachineFixture({ id: 'm1', accountId: 'account-plain', machine: {
+                activeAt: Date.now(),
+                operationProtocolCapabilities: { sessionStartProvenance: { protocolVersions: [1] } },
+                operationProtocolCapabilitiesRevision: 1,
+            } });
+            if (isSend) {
+                serveMachine(supportingMachine);
+                await publishMachineInventoryForTest({ serverId: 'server-a', accountId: 'account-plain' }, [supportingMachine]);
+                const accountContext = await import('@/sync/ops/actions/actionAccountContext');
+                const capture = accountContext.captureLazyActionAccountContext;
+                const home = vi.spyOn(accountContext, 'captureLazyActionAccountContext').mockImplementation(async (...args) => {
+                    const account = await capture(...args);
+                    if (account.requestHomeAction === undefined) return account;
+                    return { ...account, serverIdentityId: 'srv_start_facts' };
+                });
+                const accountTransport = await import('@/sync/api/externalActionAccountTransport');
+                const { ExternalActionRequesterInvocationV1Schema } = await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
+                const original = accountTransport.executeOriginalAccountMachineAction;
+                const boundary = vi.spyOn(accountTransport, 'executeOriginalAccountMachineAction').mockImplementation(async request => {
+                    if (request.actionId !== 'session.spawn_new') return original(request);
+                    // The Account transport (Home and Machine network) is replaced. The
+                    // receiver only gets the invocation that the actual UI producer sent.
+                    const invocation = ExternalActionRequesterInvocationV1Schema.parse(
+                        JSON.parse(JSON.stringify(request.invocation)),
+                    );
+                    return executor.execute(request.actionId, JSON.parse(JSON.stringify(request.input)), {
+                        surface: invocation.surface, authority: invocation.authority, actionCaller: invocation.caller,
+                        sessionCreationDefaults: invocation.sessionCreationDefaults,
+                    });
+                });
+                restoreActionTransport = () => {
+                    boundary.mockRestore();
+                    home.mockRestore();
+                };
+            }
             sessionSpawnNewRpcSpy.mockImplementationOnce(async ({ payload }) => {
                 const response = await handleSpawn(payload, {
                     signal: new AbortController().signal,
@@ -1982,27 +2053,82 @@ describe('useCreateNewSession permission seeding', () => {
             refreshedAt: null,
             refresh: () => {},
         };
+        const target = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+        const targetKey = 'agent:happier.agent.codex/codex';
+        const projectModel = 'gpt-5.2-codex';
+        const teamModel = 'gpt-5.1-codex';
+        const expectedModel = kind === 'project-model' ? projectModel
+            : kind === 'team-model' || kind === 'reopened-code' ? teamModel : undefined;
+        const modelChoice = (modelId: string) => ({ modelByAgentTargetKey: {
+            [targetKey]: SessionModelSelectionV1Schema.parse({ v: 1, updatedAt: 1, ref: {
+                agentTargetKey: targetKey, providerConnectionId: null, modelId,
+            } }),
+        } });
+        const defaults = (oldDefault = false) => buildManagedSessionDefaultsContext({ context: {
+            ...(kind === 'project-model' ? { projectDefaults: modelChoice(oldDefault ? teamModel : projectModel) } : {}),
+            ...(kind === 'team-model' || kind === 'reopened-code' ? {
+                primaryTeamId: 'team-a', teamDefaults: { groups: {}, team: modelChoice(oldDefault ? projectModel : teamModel) },
+            } : {}),
+        } });
+        const displayedDefaults = defaults();
+        // Pin the picker value even if the defaults seen at admission differ from the display.
+        const admittedDefaults = kind === 'project-model' ? defaults(true) : displayedDefaults;
 
-        function Test() {
+        function Test({ beforeReopen = false, reopened }: Readonly<{
+            beforeReopen?: boolean;
+            reopened?: ReturnType<typeof buildNewSessionAuthoringDraftFromTempData>;
+        }>) {
+            const permission = useNewSessionPermissionModeState({
+                agentType: 'codex', agentTarget: target, backendTarget: target, enabledAgentIds: ['codex'], sessionDefaultPermissionModeByTargetKey: {},
+                hydratedTempAuthoringDraft: null, hydratedPersistedAuthoringDraft: reopened ?? null,
+                managedDefaults: displayedDefaults,
+            });
+            const model = useNewSessionAgentAuthoringOptionsState({
+                agentType: 'codex', agentTarget: target, backendTargetKey: targetKey,
+                hydratedTempAuthoringDraft: null, hydratedPersistedAuthoringDraft: reopened ?? null,
+                managedDefaults: beforeReopen ? defaults(true) : displayedDefaults,
+            });
+            if (beforeReopen) {
+                expect(model.modelSelection?.ref.modelId).toBe(projectModel);
+                expect(model.modelSelectionForPersistence).toBeUndefined();
+            }
             const hook = useCreateNewSession({
-        launchIntentSignature: 'test-launch-intent',
+                launchIntentSignature: 'test-launch-intent',
                 router: { push: vi.fn(), replace: vi.fn() },
                 selectedMachineId: 'm1',
                 selectedPath: repo,
-                selectedMachine: createMachineFixture({ id: 'm1' }),
-                checkoutCreationDraft: {
+                selectedMachine: isSend ? supportingMachine : createMachineFixture({ id: 'm1' }),
+                checkoutCreationDraft: isSend ? undefined : {
                     kind: 'git_worktree',
                     displayName: `copy-witness-${kind}`,
                     baseRef: 'main',
                 },
                 setIsCreating: vi.fn(),
                 setIsResumeSupportChecking: vi.fn(),
-                selectedProfileId: null,
-                profileMap: new Map(),
-                recentMachinePaths: [],
+                selectedProfileId: kind === 'project' ? project.id : null,
+                selectedProfileInheritsProjectDefault: kind === 'project',
+                profileMap: new Map([[project.id, project], [recent.id, recent]]),
+                permissionModeExplicit: permission.permissionModeExplicit,
+                ...(isSend && kind !== 'project' ? {
+                    sessionStartComposerSources: { target: 'none', model: model.modelStartSource,
+                        permission: permission.permissionStartSource, directory: 'none' },
+                    managedDefaultsContext: admittedDefaults,
+                    ...(expectedModel ? { authoringDraft: {
+                        ...buildNewSessionAuthoringDraftFromTempData({ prompt: '', agentType: 'codex' }),
+                        modelSelection: model.modelSelection,
+                    } } : {}),
+                } : {}),
+                ...(projectContext ? {
+                    startDefaultsLeaveOpen: { agent: true, model: true },
+                    authoringDraft: buildNewSessionAuthoringDraftFromTempData({ prompt: '', agentType: 'codex', projectContext }),
+                    managedDefaultsContext: buildManagedSessionDefaultsContext({
+                        projectSourceDefaults: { sourceId: 'source-a', owner: { kind: 'account', accountId: 'account-plain' },
+                            defaults: { startAsPresetId: project.id } },
+                    }),
+                } : {}),
                 agentType: 'codex',
-                permissionMode: 'acceptEdits' as unknown as PermissionMode,
-                modelMode: 'default' as ModelMode,
+                permissionMode: isSend ? permission.permissionMode : 'acceptEdits',
+                modelMode: model.modelMode,
                 promptStore: createNewSessionPromptStore('Ship the scoped follow-up fix'),
                 resumeSessionId: '',
                 agentNewSessionOptions: null,
@@ -2016,21 +2142,59 @@ describe('useCreateNewSession permission seeding', () => {
             });
 
             handleCreateSession = hook.handleCreateSession;
+            if (kind === 'code') chooseDefaultPermission = () => permission.handlePermissionModeChange('default');
+            if (beforeReopen) savedAuthoring = buildNewSessionAuthoringDraftFromTempData({
+                prompt: 'Ship the scoped follow-up fix', agentType: 'codex',
+                modelSelection: model.modelSelectionForPersistence,
+            });
             return React.createElement('View');
         }
 
-        await renderWithActionExecutor(React.createElement(Test));
+        let chooseDefaultPermission: (() => void) | undefined;
+        let savedAuthoring: ReturnType<typeof buildNewSessionAuthoringDraftFromTempData> | undefined;
+        if (kind === 'reopened-code') {
+            await renderWithActionExecutor(React.createElement(Test, { key: 'old', beforeReopen: true }));
+            expect(savedAuthoring).toBeDefined();
+        }
+        await renderWithActionExecutor(React.createElement(Test, { key: 'current', reopened: savedAuthoring }));
+        if (chooseDefaultPermission) await act(async () => { chooseDefaultPermission?.(); });
 
         await act(async () => {
-            await handleCreateSession?.({ initialMessage: 'skip' });
+            await handleCreateSession?.(isSend ? undefined : { initialMessage: 'skip' });
         });
 
 
-            const result = await sessionSpawnNewRpcSpy.mock.results.at(-1)?.value;
-            expect(result, JSON.stringify({
+            const spawnAction = spawnActions.at(-1);
+            const result = isSend && spawnAction?.ok ? spawnAction.result : await sessionSpawnNewRpcSpy.mock.results.at(-1)?.value;
+            expect(result, JSON.stringify({ spawnAction,
                 result, prepared: prepared?.ok, physicalLaunchReached: physicalLaunchDirectory !== undefined,
             })).toMatchObject({ type: 'success', sessionId });
             expect(spawnActions.at(-1)).toMatchObject({ ok: true, result: { type: 'success', sessionId } });
+            if (isSend) {
+                expect(firstInput).toBe('Ship the scoped follow-up fix');
+                expect(result).toMatchObject({ initialInput: { status: 'accepted' } });
+                const { data } = await readHome(`https://server-a.test/v2/sessions/${sessionId}`);
+                const row = SessionCurrentProjectionRecordV1Schema.parse(data.session);
+                if (row.ownerMetadata?.t !== 'plain' || !row.metadata) throw new Error('Expected persisted plaintext owner metadata');
+                const metadata = projectSessionOwnerCompatibilityViewV1({
+                    sharedMetadata: JSON.parse(row.metadata), ownerMetadata: row.ownerMetadata.v,
+                });
+                expect(firstPermission).toBe(kind === 'project' ? 'read-only' : 'default');
+                expect(metadata?.sessionCreationCorrespondenceV1?.recipe.requestedPermissionMode).toBe(firstPermission);
+                if (expectedModel) {
+                    expect(firstModel).toBe(expectedModel);
+                    expect(metadata?.sessionCreationCorrespondenceV1?.recipe.modelSelection?.ref.modelId).toBe(expectedModel);
+                }
+                expect(metadata?.work).toMatchObject({
+                    sessionStartProvenanceV1: kind === 'project' ? { profileId: project.id, permission: 'project' } : {
+                        target: 'none',
+                        directory: 'none',
+                        permission: kind === 'code' ? 'composer' : 'none',
+                        model: kind === 'project-model' ? 'project' : expectedModel ? 'team' : 'none',
+                    },
+                });
+                return;
+            }
             expect(prepared).toMatchObject({ ok: true, directory: physicalLaunchDirectory });
             expect(physicalLaunchDirectory).not.toBe(repo);
             expect(persisted?.ownerMetadata).toMatchObject({ t: 'plain', v: { workspace: { path: physicalLaunchDirectory } } });
@@ -2060,6 +2224,7 @@ describe('useCreateNewSession permission seeding', () => {
                 }
             }
         } finally {
+            restoreActionTransport?.();
             ordinaryMachineRpcSpy.mockRestore(); exactMachineRpcSpy.mockRestore();
             requestSpy.mockRestore(); postSpy.mockRestore(); getSpy.mockRestore();
             for (const notice of readPresentationNotices()) if (!originalNoticeKeys.has(notice.key)) retirePresentationNotice(notice.key);
@@ -2102,7 +2267,6 @@ describe('useCreateNewSession permission seeding', () => {
                 setIsResumeSupportChecking: vi.fn(),
                 selectedProfileId: null,
                 profileMap: new Map(),
-                recentMachinePaths: [],
                 agentType: 'codex',
                 permissionMode: 'acceptEdits' as unknown as PermissionMode,
                 modelMode: 'default' as ModelMode,
@@ -2204,7 +2368,6 @@ describe('useCreateNewSession permission seeding', () => {
                 setIsResumeSupportChecking: vi.fn(),
                 selectedProfileId: null,
                 profileMap: new Map(),
-                recentMachinePaths: [],
                 agentType: 'codex',
                 permissionMode: 'acceptEdits' as unknown as PermissionMode,
                 modelMode: 'default' as ModelMode,
@@ -2288,7 +2451,6 @@ describe('useCreateNewSession permission seeding', () => {
                 setIsResumeSupportChecking: vi.fn(),
                 selectedProfileId: 'profile-test',
                 profileMap: new Map([[profile.id, profile]]),
-                recentMachinePaths: [],
                 agentType: 'codex',
                 permissionMode: 'acceptEdits' as unknown as PermissionMode,
                 modelMode: 'default' as ModelMode,
@@ -2357,7 +2519,6 @@ describe('useCreateNewSession permission seeding', () => {
                 setIsResumeSupportChecking: vi.fn(),
                 selectedProfileId: profile.id,
                 profileMap: new Map([[profile.id, profile]]),
-                recentMachinePaths: [],
                 agentType: 'codex',
                 permissionMode: 'acceptEdits' as unknown as PermissionMode,
                 modelMode: 'default' as ModelMode,
@@ -2433,7 +2594,6 @@ describe('useCreateNewSession permission seeding', () => {
                 setIsResumeSupportChecking: vi.fn(),
                 selectedProfileId: 'profile-test',
                 profileMap: new Map([[profile.id, profile]]),
-                recentMachinePaths: [],
                 agentType: 'codex',
                 permissionMode: 'acceptEdits' as unknown as PermissionMode,
                 modelMode: 'default' as ModelMode,
@@ -2502,7 +2662,6 @@ describe('useCreateNewSession permission seeding', () => {
                 setIsResumeSupportChecking: vi.fn(),
                 selectedProfileId: 'profile-test',
                 profileMap: new Map([['profile-test', incompatibleProfile]]),
-                recentMachinePaths: [],
                 agentType: 'codex',
                 permissionMode: 'acceptEdits' as unknown as PermissionMode,
                 modelMode: 'default' as ModelMode,
@@ -2585,7 +2744,6 @@ describe('useCreateNewSession permission seeding', () => {
                         version: '1.0.0',
                     }),
                 ]]),
-                recentMachinePaths: [],
                 agentType: 'codex',
                 permissionMode: 'acceptEdits' as unknown as PermissionMode,
                 modelMode: 'default' as ModelMode,
@@ -2652,7 +2810,6 @@ describe('useCreateNewSession permission seeding', () => {
                 setIsResumeSupportChecking: vi.fn(),
                 selectedProfileId: null,
                 profileMap: new Map(),
-                recentMachinePaths: [],
                 agentType: 'codex',
                 permissionMode: 'acceptEdits' as unknown as PermissionMode,
                 modelMode: 'default' as ModelMode,
@@ -2706,7 +2863,7 @@ describe('useCreateNewSession permission seeding', () => {
         });
         const patch = buildMachineTerminalHostSettingMutation(settings, 'm1', { tmux: change });
         expect(patch).not.toBeNull();
-        storage.getState().applySettingsLocal(settingsParse({ ...settings, ...patch }));
+        storage.getState().applySettings(settingsParse({ ...settings, ...patch }), (storage.getState().settingsVersion ?? 0) + 1);
 
         let handleCreateSession: ReturnType<typeof useCreateNewSession>['handleCreateSession'] | null = null;
         function Test() {
@@ -2716,7 +2873,7 @@ describe('useCreateNewSession permission seeding', () => {
                 selectedMachineId: 'm1', selectedPath: '/tmp',
                 selectedMachine: createMachineFixture({ id: 'm1' }),
                 setIsCreating: vi.fn(), setIsResumeSupportChecking: vi.fn(),
-                selectedProfileId: null, profileMap: new Map(), recentMachinePaths: [],
+                selectedProfileId: null, profileMap: new Map(),
                 agentType: 'codex', permissionMode: 'default', modelMode: 'default',
                 promptStore: createNewSessionPromptStore(''), resumeSessionId: '', agentNewSessionOptions: null,
                 machineEnvPresence: { isPreviewEnvSupported: false, isLoading: false, meta: {}, refreshedAt: null, refresh: () => {} },
@@ -2782,7 +2939,6 @@ describe('useCreateNewSession permission seeding', () => {
                 setIsResumeSupportChecking: vi.fn(),
                 selectedProfileId: null,
                 profileMap: new Map(),
-                recentMachinePaths: [],
                 agentType: 'codex',
                 permissionMode: 'acceptEdits' as unknown as PermissionMode,
                 modelMode: 'default' as ModelMode,

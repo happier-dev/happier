@@ -109,7 +109,6 @@ function layerChanges(before: DesignLayerV1, after: DesignLayerV1, saved: Design
     if (before.kind !== 'element' || after.kind !== 'element') return {
         detail: say('plugins.design.ui.replaced', 'Replaced'), editedToo: hasBase && loses(saved, before, after),
     };
-    const savedElement = saved?.kind === 'element' ? saved : undefined;
     const parts = recordChanges(before.styles, after.styles);
     const attributes = recordChanges(before.attributes, after.attributes);
     const imageChanged = before.assetId !== after.assetId;
@@ -119,10 +118,11 @@ function layerChanges(before: DesignLayerV1, after: DesignLayerV1, saved: Design
     return {
         detail: [...parts.map(change => change.text), ...(imageChanged ? [say('plugins.design.ui.imageChanged', 'Image changed')] : []),
             ...(elementChanged ? [say('plugins.design.ui.elementChanged', 'Element changed')] : []), ...(attributes.length ? [say('plugins.design.ui.attributesChanged', 'Attributes changed')] : [])].join(', '),
-        editedToo: hasBase && (parts.some(({ key }) => loses(savedElement?.styles[key], before.styles[key], after.styles[key]))
-            || attributes.some(({ key }) => loses(savedElement?.attributes[key], before.attributes[key], after.attributes[key]))
-            || (imageChanged && loses(savedElement?.assetId, before.assetId, after.assetId))
-            || (elementChanged && loses(savedElement && [savedElement.namespace, savedElement.tag], element, nextElement))),
+        editedToo: hasBase && (saved?.kind !== 'element'
+            || parts.some(({ key }) => loses(saved.styles[key], before.styles[key], after.styles[key]))
+            || attributes.some(({ key }) => loses(saved.attributes[key], before.attributes[key], after.attributes[key]))
+            || (imageChanged && loses(saved.assetId, before.assetId, after.assetId))
+            || (elementChanged && loses([saved.namespace, saved.tag], element, nextElement))),
     };
 }
 

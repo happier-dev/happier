@@ -260,6 +260,9 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
   resolveComposerMediaStageTransferRpcHandler?: () => RpcHandlerInvoker | null;
   openWorktreeCheckout?: import('../invocation/services/worktreeCheckout').OpenWorktreeCheckout;
   resolveRequesterWorkspaceReader?: import('@/workspaces/projectSetup/projectSetupReadiness').ResolveRequesterWorkspaceReader;
+  publishDocumentListener?: import('@/api/api').ApiClient['publishDocumentListener'];
+  resolveRequesterSessionFile?: import('@/rpc/handlers/fileSystem/readFileExecution').ResolveRequesterSessionFile;
+  executeNativeReviewCount?: import('@/api/apiMachine').ApiMachineClient['executeNativeReviewCount'];
   worktreeReadTransfers?: import('@/transfers/worktreeReadTransfer').WorktreeReadTransfers;
   /** Fresh server/machine identity; never a retained feature snapshot. */
   resolveCurrentMachineExecutionOriginContext?: (
@@ -568,6 +571,9 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
             : {}),
           ...(params.openWorktreeCheckout ? { openWorktreeCheckout: params.openWorktreeCheckout } : {}),
           ...(params.resolveRequesterWorkspaceReader ? { resolveRequesterWorkspaceReader: params.resolveRequesterWorkspaceReader } : {}),
+          ...(params.publishDocumentListener ? { publishDocumentListener: params.publishDocumentListener } : {}),
+          ...(params.resolveRequesterSessionFile ? { resolveRequesterSessionFile: params.resolveRequesterSessionFile } : {}),
+          ...(params.executeNativeReviewCount ? { executeNativeReviewCount: params.executeNativeReviewCount } : {}),
           ...(params.worktreeReadTransfers ? { worktreeReadTransfers: params.worktreeReadTransfers } : {}),
           ...(params.resolveCurrentMachineExecutionOriginContext
             ? {
@@ -799,7 +805,11 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
           }
         }
       } catch (error) {
-        await disposeOnce();
+        await disposeOnce().catch((cleanupError: unknown) => {
+          logger.warnLocalFile('[PLUGIN RUNTIME] Could not dispose the rejected plugin candidate', {
+            error: projectPluginFailureText(cleanupError),
+          });
+        });
         throw error;
       }
 

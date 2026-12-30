@@ -90,17 +90,7 @@ export function appendSessionListSearchOtherMatches(params: Readonly<{
     const filtered = params.filteredItems as SessionListIndexItem[];
     if (params.outsideMatches.length === 0) return filtered;
 
-    const hasInViewSessions = filtered.some((item) => item.type !== 'header');
-    const next: SessionListIndexItem[] = [];
-    if (hasInViewSessions) {
-        next.push({
-            type: 'header',
-            title: params.inThisViewTitle,
-            headerKind: 'sessions',
-            groupKey: SESSION_LIST_SEARCH_IN_THIS_VIEW_GROUP_KEY,
-        });
-    }
-    next.push(...filtered);
+    const next = [...filtered];
     next.push({
         type: 'header',
         title: params.otherMatchesTitle,
@@ -119,9 +109,19 @@ export function appendSessionListSearchOtherMatches(params: Readonly<{
             contextualSearchSourceMachineId: match.sourceMachineId ?? null,
         });
     }
-    if (!params.resolveSessionRow) return next;
-    const nested = pruneOrphanHeaders(nestSessionListReports(next, params.resolveSessionRow, params.resolveRunOriginSession));
-    // A step moved into the in-view parent is not a second Other-matches region.
-    return nested.some((item) => item.type !== 'header' && item.groupKey === SESSION_LIST_SEARCH_OTHER_MATCHES_GROUP_KEY)
-        ? nested : nested.filter((item) => item.type !== 'header' || item.groupKey !== SESSION_LIST_SEARCH_IN_THIS_VIEW_GROUP_KEY);
+    const grouped = params.resolveSessionRow
+        ? pruneOrphanHeaders(nestSessionListReports(next, params.resolveSessionRow, params.resolveRunOriginSession))
+        : next;
+    const outsideIndex = grouped.findIndex((item) => item.type === 'header'
+        && item.groupKey === SESSION_LIST_SEARCH_OTHER_MATCHES_GROUP_KEY);
+    // Label the surviving regions after nesting and pruning their inner section headers.
+    if (outsideIndex > 0 && grouped.slice(0, outsideIndex).some((item) => item.type !== 'header')) {
+        grouped.unshift({
+            type: 'header',
+            title: params.inThisViewTitle,
+            headerKind: 'sessions',
+            groupKey: SESSION_LIST_SEARCH_IN_THIS_VIEW_GROUP_KEY,
+        });
+    }
+    return grouped;
 }

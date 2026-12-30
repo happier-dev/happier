@@ -1,5 +1,6 @@
 import { processGenerationProvesReuse } from '@happier-dev/cli-common/processInstance';
 import { isDeepStrictEqual } from 'node:util';
+import type { ListenerSocket } from '@happier-dev/deployment-protocol/v1/machineServiceAdapters';
 
 import {
     terminateProcessTree,
@@ -37,15 +38,29 @@ export type LocalServiceInventorySubscriber = () => void;
 export type LocalServiceInventoryPublication = Omit<NormalizedLocalServiceInventorySnapshot, 'entries'> &
     Partial<Pick<NormalizedLocalServiceInventorySnapshot, 'entries'>>;
 
+export type LocalServiceInventoryScanScope = 'listeners' | 'summary' | 'full';
+
+const PARTIAL_LISTENER_SCAN_CODES = new Set(['darwin_lsof_scan_partial', 'windows_netstat_scan_partial']);
+type LocalServiceListenerScan = Readonly<{
+    entries: readonly NormalizedLocalServiceInventoryEntry[];
+    coverage: 'unavailable' | 'partial' | 'complete';
+}>;
+
 export type LocalServiceInventoryRegistry = Readonly<{
     getSnapshot(): NormalizedLocalServiceInventorySnapshot;
     /** Native projection input, including hidden entries; never a visible inventory response. */
     readScannedEntries(): readonly NormalizedLocalServiceInventoryEntry[];
+    /** Latest usable scan result, before Forget is applied. */
+    readListenerScan(): LocalServiceListenerScan | undefined;
+    readScannedEntryLabels(entry: NormalizedLocalServiceInventoryEntry): NormalizedLocalServiceInventoryEntry['labels'];
+    readObservationAt(scope: 'listeners' | 'full'): number | undefined;
     /** Wake derived projections without replacing listener or forgotten-entry facts. */
     invalidate(reason?: 'preview'): void;
     replaceSnapshot(snapshot: LocalServiceInventoryPublication, options?: Readonly<{
         /** A material launcher change shares this Machine's existing inventory watch. */
         invalidate?: boolean;
+        scanScope?: LocalServiceInventoryScanScope;
+        scanUnavailable?: true;
     }>): void;
     forgetEntry(input: Readonly<{
         inventoryId: string;
@@ -162,6 +177,12 @@ export function materialEntry(entry: NormalizedLocalServiceInventoryEntry) {
     return { ...facts, endpoint: endpointFacts };
 }
 
+/** Inventory keeps missing rows for history. Only current sockets witness presence. */
+export function projectScannedListenerSocket(entry: NormalizedLocalServiceInventoryEntry): ListenerSocket | undefined {
+    if (entry.state !== 'listening') return undefined;
+    return { protocol: entry.protocol, address: entry.address.host, port: entry.port, pid: entry.provenance?.process?.pid };
+}
+
 function materialBackgroundProgram(program: NormalizedSessionBackgroundProgram) {
     // A clock correction moves the wall-clock start; the native startedAt identifies the process.
     const { uptimeMs: _uptimeMs, startedAtEpochMs: _startedAtEpochMs, ...facts } = program;
@@ -216,6 +237,8 @@ export function createLocalServiceInventoryRegistry(
     let snapshot = createEmptySnapshot();
     // Keep the scan's current facts at this owner so Undo never revives an obsolete row.
     let scannedEntries = snapshot.entries;
+    // The scan's time and coverage are independent of the public watch cursor.
+    let observation: (LocalServiceListenerScan & Readonly<{ at: number; scope: LocalServiceInventoryScanScope }>) | undefined;
 
     const persistAnnotations = (nextLabels = labels, nextForgotten = forgottenFallbackKeys): void => {
         options.annotations?.write({
@@ -238,6 +261,15 @@ export function createLocalServiceInventoryRegistry(
         readScannedEntries() {
             return scannedEntries;
         },
+        readListenerScan() {
+            return observation?.coverage === 'unavailable' ? undefined : observation;
+        },
+        readScannedEntryLabels(entry) {
+            return labels.labelsFor(entry);
+        },
+        readObservationAt(scope) {
+            return scope === 'listeners' || observation?.scope === 'full' ? observation?.at : undefined;
+        },
         invalidate(reason) {
             const generatedAt = snapshot.generatedAt + 1;
             snapshot = { ...snapshot, generatedAt, ...(reason === 'preview' ? { previewChangedAt: generatedAt } : {}) };
@@ -245,6 +277,26 @@ export function createLocalServiceInventoryRegistry(
         },
         replaceSnapshot(nextSnapshot, replaceOptions) {
             const { entries: observedEntries = scannedEntries, recordedProgramFailures, ...nextFacts } = nextSnapshot;
+            const scope = replaceOptions?.scanScope ?? (nextSnapshot.entries ? 'full' : undefined);
+            const previousObservation = observation;
+            const previousObservedEntries = previousObservation?.entries ?? scannedEntries;
+            if (scope) {
+                const coverage = replaceOptions?.scanUnavailable || !nextSnapshot.entries || nextSnapshot.refreshState === 'error'
+                    ? 'unavailable'
+                    : nextSnapshot.diagnostics.some(item => PARTIAL_LISTENER_SCAN_CODES.has(item.code)) ? 'partial' : 'complete';
+                observation = { at: nextSnapshot.generatedAt, scope, coverage, entries: observedEntries };
+            }
+            const listenerScanChanged = () => scope !== undefined && (
+                previousObservation?.coverage !== observation?.coverage
+                || (observation?.coverage !== 'unavailable' && !isDeepStrictEqual(
+                    previousObservedEntries.map(projectScannedListenerSocket).filter(Boolean),
+                    observedEntries.map(projectScannedListenerSocket).filter(Boolean),
+                ))
+            );
+            if (scope === 'listeners') {
+                if (listenerScanChanged()) publish();
+                return;
+            }
             scannedEntries = observedEntries;
             const visibleEntries = observedEntries.filter((entry) => {
                 const fallbackKey = inventoryFallbackKey(entry);
@@ -303,7 +355,7 @@ export function createLocalServiceInventoryRegistry(
                 ...(nextFailures.length > 0 ? { recordedProgramFailures: failuresChanged ? nextFailures : previousFailures } : {}),
                 ...(snapshot.previewChangedAt !== undefined ? { previewChangedAt: snapshot.previewChangedAt } : {}),
             };
-            if (changed) publish();
+            if (changed || listenerScanChanged()) publish();
         },
         forgetEntry(input) {
             const target = snapshot.entries.find((entry) => entry.id === input.inventoryId);

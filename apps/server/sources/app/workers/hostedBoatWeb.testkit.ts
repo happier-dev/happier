@@ -67,7 +67,9 @@ export function createBoatWeb(homeId: string, now: () => number = Date.now, crea
             const key = headers.get('idempotency-key')!;
             let id = madeWith.get(key);
             if (!id) {
-                id = `bx_${String(++state.created + 1).repeat(8)}`;
+                // Boat IDs have eight characters and exclude 0 and 1.
+                const suffix = (++state.created).toString(16).padStart(8, '0').replaceAll('0', 'g').replaceAll('1', 'h');
+                id = `bx_${suffix}`;
                 madeWith.set(key, id);
                 sandboxes.set(id, { managedId: body.labels['happier-managed-id'], type: body.type, ttlSeconds: body.ttlSeconds,
                     state: 'provisioning', guest: createGuest(), enabled: { service: false, userServicesAtBoot: false } });

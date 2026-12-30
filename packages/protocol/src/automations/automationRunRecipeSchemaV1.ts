@@ -10,6 +10,8 @@ import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { HOME_MONITOR_EVENT_REFS_V1, HomeMonitorTransitionPayloadV1Schema, isHomeMonitorTransitionEventV1 } from '../deployments/healthCheckV1.js';
 import {
   AutomationConversationOccurrenceEvidenceV1Schema,
+  AutomationOccurrenceEvidenceV1ReadSchema,
+  AutomationOccurrenceEvidenceV1Schema,
   AutomationPluginEventOccurrenceEvidenceV1Schema,
   deriveAutomationOccurrenceKeyV1,
   type AutomationConversationOccurrenceEvidenceV1,
@@ -125,6 +127,12 @@ export const AutomationRunPluginEventTriggerEvidenceV1Schema =
 export type AutomationRunPluginEventTriggerEvidenceV1 = z.infer<
   typeof AutomationRunPluginEventTriggerEvidenceV1Schema
 >;
+
+/** Private Plugin Event Runs can retain execution fields alongside their immutable occurrence. */
+export const AutomationStoredRunOccurrenceEvidenceV1Schema = lazyZodSchema(() => z.pipe(
+  z.union([AutomationOccurrenceEvidenceV1Schema, AutomationRunPluginEventTriggerEvidenceV1Schema]),
+  z.transform((evidence) => AutomationOccurrenceEvidenceV1ReadSchema.parse(evidence)),
+));
 
 export const AutomationRunConversationTriggerEvidenceV1Schema =
   lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AutomationConversationOccurrenceEvidenceV1Schema, {

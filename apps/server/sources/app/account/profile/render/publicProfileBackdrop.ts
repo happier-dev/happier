@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { backdropBandGrade, cropOf, pictureBackdropProps, releaseLook, renderBackdrop,
     type AtmospherePixels, type AtmosphereRgb, type AtmosphereTheme } from '@happier-dev/brand/atmosphere';
 import type { PublicProfilePictureDescriptorV1 } from '@happier-dev/protocol/account/publicProfileAtmosphere';
@@ -25,6 +26,13 @@ export interface PublicProfileBackdrop {
     height: number;
 }
 
+// Each fixed hero/card/OG edition retains its latest paint. The request
+// must already have loaded the currently admitted picture to reuse it.
+const latestPaintByEdition = new Map<string, {
+    key: string;
+    paint: Promise<PublicProfileBackdrop>;
+}>();
+
 /**
  * Physical raster adapter only. The caller admits the current publication before
  * supplying its normalized local bytes; this function has no URL/storage authority.
@@ -34,6 +42,23 @@ export async function renderPublicProfileBackdrop(input: PublicProfileBackdropIn
     if (!Number.isInteger(input.width) || input.width <= 0 || !Number.isInteger(input.height) || input.height <= 0) {
         throw new RangeError('Backdrop dimensions must be positive integer pixels');
     }
+    const { bytes, picture, layout, width, height, dpr, theme, page, horizonAt } = input;
+    const edition = JSON.stringify([width, height, dpr ?? 1, theme, horizonAt]);
+    const key = createHash('sha256').update(JSON.stringify([picture, layout, page])).update(bytes).digest('hex');
+    const latest = latestPaintByEdition.get(edition);
+    if (latest?.key === key) return latest.paint;
+
+    const paint = paintPublicProfileBackdrop(input);
+    latestPaintByEdition.set(edition, { key, paint });
+    try {
+        return await paint;
+    } catch (error) {
+        if (latestPaintByEdition.get(edition)?.paint === paint) latestPaintByEdition.delete(edition);
+        throw error;
+    }
+}
+
+async function paintPublicProfileBackdrop(input: PublicProfileBackdropInput): Promise<PublicProfileBackdrop> {
     const sharp = await loadSharp();
     const decoded = await sharp(input.bytes, { limitInputPixels: IMAGE_MAX_DECODE_PIXELS, autoOrient: true })
         .toColourspace('srgb').ensureAlpha().raw().toBuffer({ resolveWithObject: true });

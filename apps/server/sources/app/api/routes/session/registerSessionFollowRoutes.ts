@@ -8,7 +8,7 @@ import {
     DeliveryMuteErrorResponseV1Schema,
     ListDeliveryMutesResponseV1Schema,
 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
-import { SESSION_FOLLOW_PREFERENCES_GET_ACTION_ID_V1, SESSION_FOLLOW_PREFERENCES_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_DELIVERY_MUTE_LIST_ACTION_ID_V1, SESSION_FOLLOW_PREFERENCES_GET_ACTION_ID_V1, SESSION_FOLLOW_PREFERENCES_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { z } from "zod/mini";
 
 import { createServerFeatureGatePreHandler } from "@/app/features/catalog/serverFeatureGate";
@@ -211,14 +211,21 @@ export function registerSessionFollowRoutes(app: Fastify) {
     });
     app.get('/v2/sessions/:sessionId/delivery-mutes', {
         preHandler: app.authenticate,
-        config: { allowApiToken: true, apiTokenSessionAction: 'session.delivery.mute.list',
+        config: { allowApiToken: true, apiTokenSessionAction: SESSION_DELIVERY_MUTE_LIST_ACTION_ID_V1,
+            allowAdmittedRemoteMcpAction: SESSION_DELIVERY_MUTE_LIST_ACTION_ID_V1,
             restrictedCredentialBinding: { scope: 'session', session: 'params.sessionId' } },
         schema: { params: paramsSchema,
             response: { 200: ListDeliveryMutesResponseV1Schema, 304: z.undefined(), ...muteErrorResponses } },
     }, async (request, reply) => {
+        const { sessionId } = request.params;
+        const { admittedInternalActionId } = request;
+        const apiTokenAction = request.apiTokenSessionActions?.get(sessionId)
+            ?? (admittedInternalActionId && admittedInternalActionId === request.routeOptions.config.apiTokenSessionAction
+                ? { actionId: admittedInternalActionId }
+                : undefined);
         const result = await listDeliveryMutes({ accountId: request.userId,
-            receiver: { kind: 'session', sessionId: request.params.sessionId },
-            authentication: readSessionAccessAuthenticationFromRequest(request) });
+            receiver: { kind: 'session', sessionId },
+            authentication: readSessionAccessAuthenticationFromRequest(request), apiTokenAction });
         return result.ok ? sendJsonWithHttpEntityTag(request, reply, result.value) : reply.code(MUTE_FAILURE_STATUS[result.error]).send({ error: result.error });
     });
     app.put('/v2/sessions/:sessionId/delivery-mutes', {

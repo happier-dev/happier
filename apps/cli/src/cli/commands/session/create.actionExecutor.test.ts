@@ -4,7 +4,7 @@ import { AGENT_PERMISSION_INTENTS_V1 } from '@happier-dev/protocol';
 
 import axios from '@/api/client/credentialAxios';
 import { absentAccountPluginAvailabilityHttpResponse } from '@/testkit/http/accountPluginAvailability';
-import { captureConsoleJsonOutput, captureConsoleText } from '@/testkit/logger/captureOutput';
+import { captureConsoleJsonOutput, captureConsoleText, captureStdout } from '@/testkit/logger/captureOutput';
 import { FIRST_CLASS_SESSION_COMMANDS } from '@/cli/firstClassSessionCommands';
 import { SESSION_HELP_LINES } from './shared/sessionCommandUsage';
 import { handleSessionCommand } from './handleSessionCommand';
@@ -237,6 +237,43 @@ describe('happier session create (action executor)', () => {
       );
     } finally {
       output.restore();
+    }
+  });
+
+  it.each(['json', 'text'] as const)('prints the first reply when create waits in %s mode', async mode => {
+    const { actionSessionId, openSessionMcpBoundary } = await import('../sessionMcpBoundary.testkit');
+    const sessionId = actionSessionId;
+    const localId = 'initial-input';
+    const initialInput = { status: 'accepted', localId } as const;
+    const firstReply = { kind: 'final_text', text: 'First line\nSecond line' } as const;
+    const boundary = await openSessionMcpBoundary(false, {
+      execute: async actionId => {
+        if (actionId === 'session.spawn_new') {
+          const success = sessionSpawnSuccess(sessionId);
+          return { ...success, result: { ...success.result, initialInput } };
+        }
+        if (actionId === 'session.input.result.get') {
+          return { ok: true, result: { ok: true, sessionId, localId, result: firstReply } };
+        }
+        throw new Error(`Unexpected Action ${actionId}`);
+      },
+    });
+    const output = mode === 'json' ? captureConsoleJsonOutput() : captureStdout();
+    try {
+      await handleSessionCommand(['create', '--path', '/tmp', '--prompt', 'Hello', '--wait',
+        ...(mode === 'json' ? ['--json'] : [])], { readCredentialsFn: async () => null });
+
+      if ('json' in output) {
+        expect(output.json()).toMatchObject({
+          ok: true, kind: 'session_create', data: { session: { id: sessionId }, initialInput, initialTurn: firstReply },
+        });
+      } else {
+        expect(output.text()).toContain(firstReply.text);
+      }
+    } finally {
+      output.restore();
+      vi.unstubAllEnvs();
+      await boundary.close();
     }
   });
 

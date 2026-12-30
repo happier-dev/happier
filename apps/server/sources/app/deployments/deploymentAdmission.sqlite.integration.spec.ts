@@ -113,9 +113,13 @@ describe('current Source deployment authority', () => {
     }, 180_000);
     afterAll(async () => { await harness?.close(); });
 
-    it.each([false, true])('checks grouped issues after a running app share (with own computer: %s)', async withComputer => {
+    it.each([
+        { mode: 'plain', withComputer: false }, { mode: 'plain', withComputer: true },
+        { mode: 'e2ee', withComputer: false }, { mode: 'e2ee', withComputer: true },
+    ] as const)('checks grouped issues after a running app share ($mode, with own computer: $withComputer)', async ({ mode, withComputer }) => {
         const [owner, guest, outsider] = await Promise.all(Array.from({ length: 3 }, () =>
             db.account.create({ data: { encryptionMode: 'plain' } })));
+        if (mode === 'e2ee') await createRotatedE2eeAccount({ existingAccountId: guest.id });
         const project = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
             serverId, requestKey: crypto.randomUUID(), name: 'Private project', audience: [],
         }));
@@ -234,7 +238,7 @@ describe('current Source deployment authority', () => {
                     scan: () => scanTelemetryExceptions({ v: 1, instance, page: { kind: 'initial', limit: 10 } }, invocation),
                     get: (localRef: Parameters<typeof getTelemetryException>[0]['localRef']) =>
                         getTelemetryException({ v: 1, instance, localRef }, invocation),
-                    transition: (action: 'resolve' | 'reopen') => admitCollector(
+                    transition: (action: 'resolve' | 'reopen' | 'ignore') => admitCollector(
                         parseQualifiedPluginActionId(TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1)!,
                         { serverId, environmentId: environment.id, issueId: issue.id, action }, collector.id),
                     readEvents: () => admitCollector(parseQualifiedPluginActionId(TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1)!,
@@ -257,7 +261,8 @@ describe('current Source deployment authority', () => {
             }));
             if (!localRef) throw new Error('Owner issue link is invalid');
             const invited = await caller(guest.id);
-            expect(await invited.inventory()).toMatchObject({ ok: true, items: [{ id: environment.id, contentRedacted: true }],
+            expect.soft(await invited.inventory()).toMatchObject({ ok: true, items: [{ id: environment.id, contentRedacted: true,
+                capabilities: { deploy: false, changeIssueStatus: false } }],
                 runtimeTargetLinks: [{ id: link.id }] });
             const listed = await invited.scan();
             expect.soft(listed).toMatchObject({ kind: 'complete',
@@ -267,11 +272,13 @@ describe('current Source deployment authority', () => {
                     collisionScope: localRef.collisionScope, entryId: localRef.entryId,
                 });
             }
-            expect.soft(await invited.get(localRef)).toMatchObject({ kind: 'present',
+            const guestIssue = await invited.get(localRef);
+            expect.soft(guestIssue).toMatchObject({ kind: 'present',
                 detailData: { memberCollectorId: collector.id, environmentId: environment.id } });
+            if (guestIssue.kind === 'present') expect.soft(guestIssue.detailData).not.toHaveProperty('canChangeIssueStatus');
             expect.soft(await invited.routing()).toMatchObject({ ok: true, items: [{ environmentId: environment.id,
                 read: true, deploy: false, telemetryRoute: { collectorMachineId: collector.id } }] });
-            for (const action of ['resolve', 'reopen'] as const) {
+            for (const action of ['resolve', 'reopen', 'ignore'] as const) {
                 const admitted = await invited.transition(action);
                 expect.soft(admitted.statusCode).toBe(403);
             }
@@ -352,7 +359,15 @@ describe('current Source deployment authority', () => {
                 expect(DeploymentEnvironmentGetResultV1Schema.safeParse(allowed.json())).toMatchObject({
                     success: true, data: { ok: true, environment: { id: environment.id } },
                 });
+                expect.soft(allowed.json()).toMatchObject({ ok: true, environment: { capabilities: {
+                    deploy: false, changeIssueStatus: true,
+                } } });
                 expect(admission.count()).toBe(1);
+                const list = await app.inject({ method: 'GET', url: '/v1/deployments/environments',
+                    headers: { authorization: `Bearer ${readerToken}` }, query: { serverId } });
+                expect.soft(list.json()).toMatchObject({ ok: true, items: [{
+                    id: environment.id, capabilities: { deploy: false, changeIssueStatus: true },
+                }] });
                 const refused = await get(outsiderToken);
                 expect(refused.statusCode).toBe(404);
                 expect(refused.json()).toMatchObject({ ok: false, error: 'deployment_unavailable' });
@@ -400,14 +415,14 @@ describe('current Source deployment authority', () => {
             });
         }, async app => {
             const route = `/v1/actions/${ACTION_INVOKE_ACTION_ID_V1}`;
-            const makeRead = (accountId: string, machineId: string, operation: 'list' | 'status' | 'regression' | 'clear' | 'finding' | 'occurrences' | 'resolve' | 'reopen' | 'funnel' = 'list',
+            const makeRead = (accountId: string, machineId: string, operation: 'list' | 'status' | 'regression' | 'clear' | 'finding' | 'occurrences' | 'resolve' | 'reopen' | 'ignore' | 'funnel' = 'list',
                 environmentId = environment.id) => {
                 const target = { kind: 'machine' as const, machineId };
                 const material = { type: 'dataKey' as const, machineKey: nacl.randomBytes(32) };
                 const input = operation === 'occurrences'
                     ? { action: parseQualifiedPluginActionId(TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1),
                         input: { serverId, environmentId, issueId: 'issue-1' } }
-                    : operation === 'resolve' || operation === 'reopen'
+                    : operation === 'resolve' || operation === 'reopen' || operation === 'ignore'
                     ? { action: parseQualifiedPluginActionId(TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1),
                         input: { serverId, environmentId, issueId: 'issue-1', action: operation } }
                     : operation === 'funnel'
@@ -456,14 +471,15 @@ describe('current Source deployment authority', () => {
                 deploymentTelemetryRead: [{ environmentId: environment.id }],
             });
             expect((await admit(outsiderToken, makeRead(outsider.id, collector.id, 'occurrences').body)).statusCode).toBe(403);
-            for (const transition of ['resolve', 'reopen'] as const) {
-                expect.soft((await admit(readerToken, makeRead(teammate.id, collector.id, transition).body)).statusCode).toBe(403);
+            for (const transition of ['resolve', 'reopen', 'ignore'] as const) {
+                expect.soft((await admit(readerToken, makeRead(teammate.id, collector.id, transition).body)).statusCode).toBe(200);
+                expect.soft((await admit(outsiderToken, makeRead(outsider.id, collector.id, transition).body)).statusCode).toBe(403);
             }
             await db.deploymentEnvironment.update({ where: { id: environment.id }, data: {
                 deployerMode: 'chosen', principals: { create: { purpose: 'deploy', principalKind: 'account',
                     principalId: teammate.id, createdByAccountId: owner.id } },
             } });
-            for (const transition of ['resolve', 'reopen'] as const) {
+            for (const transition of ['resolve', 'reopen', 'ignore'] as const) {
                 const acceptedTransition = await admit(readerToken, makeRead(teammate.id, collector.id, transition).body);
                 expect(acceptedTransition.statusCode, acceptedTransition.body).toBe(200);
                 expect(ExternalActionExecutionAuthorizationV1Schema.parse(acceptedTransition.json()).binding).toMatchObject({
@@ -1077,7 +1093,7 @@ describe('current Source deployment authority', () => {
         ['plain', 'unlinkEmpty'], ['e2ee', 'unlinkEmpty'], ['plain', 'deleteEmpty'], ['e2ee', 'deleteEmpty'],
         ['plain', 'config'], ['plain', 'bindingValues'], ['plain', 'grant'],
         ['plain', 'placedController'], ['e2ee', 'placedController'],
-    ] as const)('requires actual requester Machine Manage for %s %s writes, including Team grants', async (mode, writer) => {
+    ] as const)('enforces requester Machine and Source rights for %s %s writes, including Team grants', async (mode, writer) => {
         const enrolled = mode === 'e2ee' ? await createRotatedE2eeAccount() : null;
         const actor = enrolled ? { id: enrolled.accountId } : await db.account.create({ data: { encryptionMode: 'plain' } });
         const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -1177,6 +1193,18 @@ describe('current Source deployment authority', () => {
         const beforeSequence = (await db.account.findUniqueOrThrow({ where: { id: actor.id } })).seq;
         const count = await db.deploymentEnvironment.count({ where: { projectSourceId: source.source.id } });
         await db.machineGrant.update({ where: { principalKind: 'team', machineId_teamId: { machineId: limitedMachine.id, teamId: team.id } }, data: { accessLevel: 'view' } });
+        if (writer === 'unlinkEmpty' || writer === 'deleteEmpty') {
+            // Empty links only change Home state. The Machine's custodian still cannot act without Source access.
+            expect(await run(custodian.id)).toMatchObject({ ok: false });
+            expect(await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: created.environmentId } })).toEqual(before);
+            expect(await db.deploymentTargetLink.findMany({ where: { environmentId: created.environmentId }, include: { machines: true } })).toEqual(beforeLinks);
+            expect(await run()).toMatchObject({ ok: true });
+            expect(await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: targetLinkId! } }))
+                .toMatchObject({ deletedAt: expect.any(Date) });
+            expect(await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: created.environmentId } }))
+                .toMatchObject({ deletedAt: writer === 'deleteEmpty' ? expect.any(Date) : null });
+            return;
+        }
         expect(await run()).toMatchObject({ ok: false, error: 'deployment_access_denied' });
         expect(await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: created.environmentId } })).toEqual(before);
         expect(await db.deploymentTargetLink.findMany({ where: { environmentId: created.environmentId }, include: { machines: true } })).toEqual(beforeLinks);
@@ -1884,7 +1912,7 @@ describe('current Source deployment authority', () => {
         } finally { stop(); }
     });
 
-    it('stores exact chosen Account/Group references and re-admits projection and receipt cancellation after membership and Source changes', async () => {
+    it('admits a chosen Group guest for issue status and receipt cancellation while the Group retains Source access', async () => {
         const [owner, selected, guest, reader, outsider] = await Promise.all(Array.from({ length: 5 }, () =>
             db.account.create({ data: { encryptionMode: 'plain' } })));
         const team = await db.team.create({ data: { name: 'Chosen group' } });
@@ -1922,6 +1950,15 @@ describe('current Source deployment authority', () => {
         const created = await inTx(tx => createDeploymentEnvironmentInTx(tx, owner.id, createInput));
         if (!created.ok) throw new Error(created.error);
         const environmentId = created.environmentId;
+        await db.deploymentEnvironment.update({ where: { id: environmentId }, data: { telemetryMachineId: machine.id } });
+        const readCollectorAdmission = (action: string) => inTx(tx => readDeploymentReadAuthorizationInTx(tx, {
+            accountId: guest.id, custodianAccountId: owner.id, serverIdentityId: serverId,
+            machineId: machine.id, installationId: machine.installationId!,
+            actionId: ACTION_INVOKE_ACTION_ID_V1, requestId: crypto.randomUUID(),
+            requestEnvelopeDigest: 'A'.repeat(43), target: { kind: 'machine', machineId: machine.id },
+            accountEncryptionMode: 'plain', authentication: { kind: 'account', tokenEpoch: 0 },
+        }, { actionId: ACTION_INVOKE_ACTION_ID_V1, action: parseQualifiedPluginActionId(action)!,
+            telemetryCollector: { serverId, environmentIds: [environmentId] } }));
         const projection = async (accountId: string) => {
             const loaded = await inTx(tx => loadDeploymentEnvironmentInTx(tx, accountId, serverId, environmentId));
             if (!loaded.ok) return loaded;
@@ -1951,9 +1988,14 @@ describe('current Source deployment authority', () => {
             expectedRevision: source.source.revision, patch: { audience: [...groupAudience,
                 { principal: { kind: 'group', teamId: team.id, groupId: group.id }, level: 'view' }] } }));
         if (!currentSource.ok) throw new Error(currentSource.error);
-        expect(await projection(guest.id)).toMatchObject({ capabilities: { role: 'reader', deploy: false } });
+        expect(await projection(guest.id)).toMatchObject({ capabilities: { role: 'reader', deploy: false, changeIssueStatus: false } });
+        expect.soft(await readCollectorAdmission(TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1)).toBeNull();
         expect(await update({ deployerMode: 'chosen' }, created.revision + 1)).toMatchObject({ ok: true, revision: created.revision + 2 });
-        expect(await projection(guest.id)).toMatchObject({ capabilities: { role: 'deployer', deploy: true } });
+        expect.soft(await projection(guest.id)).toMatchObject({ capabilities: { role: 'deployer', deploy: true, changeIssueStatus: true } });
+        expect.soft(await readCollectorAdmission(TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1)).toMatchObject({
+            ok: true, deploymentTelemetryRead: [{ environmentId }],
+        });
+        expect.soft(await readCollectorAdmission(TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1)).toBeNull();
         const link = await db.deploymentTargetLink.create({ data: { environmentId, createdByAccountId: owner.id,
             role: 'runtime', sourceKind: 'host', hostTargetId: 'own-server', targetKind: 'ownServer', state: 'deployed', ...reference } });
         const receipt = await db.deployment.create({ data: { environmentId, targetLinkId: link.id, requestedByAccountId: selected.id,

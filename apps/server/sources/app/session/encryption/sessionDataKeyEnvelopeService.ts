@@ -41,8 +41,11 @@ import {
     type EffectiveSessionAccess,
     type SessionAccessProjectionRow,
 } from "@/app/session/access/sessionAccess";
-import { readCollectiveSessionGrantIdsForAccountInTx } from "@/app/session/access/sessionAccessMembershipImpact";
+import { readGrantedSessionIdsForAccountInTx } from "@/app/session/access/sessionAccessMembershipImpact";
+import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE } from "@/app/teams/memberships/effectiveMembership";
+import { resourceGrantMembershipSqlPredicate } from "@/app/teams/resourceGrantAccess";
 import { inTx, type Tx } from "@/storage/inTx";
+import { storageSql } from "@/storage/storageSql";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
 import { decodeSessionStoredContent, withSessionContentSelect } from "@/storage/sessionMachineStoredContent";
@@ -112,47 +115,93 @@ function hasCurrentDirectGrant(access: EffectiveSessionAccess | null | undefined
     return access?.capabilities.readTranscript === true && access.relationshipKinds.includes("direct");
 }
 
+/** Read the repair audience from the membership and grant recipient indexes. */
+async function readRecipientRepairAudienceInTx(tx: Tx, accountId: string): Promise<readonly string[]> {
+    const { sql: runtime, identifier: id, dialect } = storageSql();
+    const sql = runtime.sql;
+    const membership = resourceGrantMembershipSqlPredicate({
+        actorAccountId: accountId, membershipAlias: "m", accountAlias: "recipient", teamAlias: "t", principal: "member",
+    });
+    const accountStatus = EFFECTIVE_TEAM_MEMBERSHIP_WHERE.account.status;
+    const active = dialect === "postgres" ? sql`CAST(${accountStatus} AS ${id("AccountStatus")})` : sql`${accountStatus}`;
+    const directSharers = (grantTable: string, resourceTable: string, resourceId: string,
+        sharer: ReturnType<typeof sql>, liveResource = runtime.empty) => sql`
+        SELECT ${sharer} AS id FROM ${id(grantTable)} g
+        JOIN ${id(resourceTable)} r ON r.${id("id")} = g.${id(resourceId)}
+        WHERE g.${id("accountId")} = ${accountId} ${liveResource}`;
+
+    const rows = await tx.$queryRaw<{ id: string }[]>(sql`
+        SELECT sharer.${id("id")} AS id FROM (
+            SELECT peer.${id("accountId")} AS id FROM ${id("TeamMembership")} m
+            JOIN ${id("Account")} recipient ON recipient.${id("id")} = m.${id("accountId")}
+            JOIN ${id("Team")} t ON t.${id("id")} = m.${id("teamId")}
+            JOIN ${id("TeamMembership")} peer ON peer.${id("teamId")} = m.${id("teamId")}
+                AND peer.${id("status")} = m.${id("status")}
+            WHERE ${membership}
+            UNION ${directSharers("ArtifactGrant", "Artifact", "artifactId",
+                sql`COALESCE(r.${id("accountId")}, g.${id("createdByAccountId")})`, sql`AND r.${id("deletedAt")} IS NULL`)}
+            UNION ${directSharers("ArtifactSharedFolderGrant", "ArtifactSharedFolder", "folderId", sql`r.${id("accountId")}`)}
+            UNION ${directSharers("TaskGrant", "UserKVStore", "taskId", sql`r.${id("accountId")}`,
+                sql`AND r.${id("value")} IS NOT NULL`)}
+            UNION ${directSharers("DiscussionGrant", "Discussion", "discussionId", sql`r.${id("ownerAccountId")}`)}
+            UNION ${directSharers("DiscussionGrant", "Discussion", "discussionId", sql`g.${id("createdByAccountId")}`)}
+            UNION ${directSharers("SavedSecretAccountGrant", "SavedSecretResource", "resourceId", sql`r.${id("ownerAccountId")}`)}
+            UNION ${directSharers("TeamCredentialAccountGrant", "TeamCredentialResource", "resourceId", sql`r.${id("custodianAccountId")}`,
+                sql`AND r.${id("enabled")} = ${true}`)}
+            UNION ${directSharers("PluginCollectionGrant", "PluginCollectionRow", "rowDbId", sql`r.${id("accountId")}`,
+                sql`AND r.${id("deletedAt")} IS NULL`)}
+            UNION
+            SELECT g.${id("sharedByUserId")} AS id FROM ${id("SessionShare")} g
+            WHERE g.${id("sharedWithUserId")} = ${accountId} AND g.${id("principalKind")} = 'account'
+        ) affected
+        JOIN ${id("Account")} sharer ON sharer.${id("id")} = affected.id
+        WHERE sharer.${id("status")} = ${active} AND sharer.${id("id")} <> ${accountId}
+    `);
+    return rows.map(row => row.id);
+}
+
 /**
- * Account key setup can make collective audiences sealable.
- * Run after the Account mutation commits so it never holds its key-admission
- * locks while publishing to the Session owners. The App reads Team history
- * work from the teams feed, and the daemon reads Session work from the share feed.
+ * A recipient key or encryption mode change can require share material to be prepared again.
+ * Publish after the Account mutation commits, outside its key-admission locks.
+ * Owners discover resource repair work on the Team feed and Session key repair on the share feed.
  */
 export async function publishSessionRecipientReadinessWake(accountId: string): Promise<void> {
     await inTx(async tx => {
         const currentRecipient = (await readCurrentAccountResourceRecipientsInTx(tx, [accountId])).get(accountId);
-        if (!currentRecipient) return;
-        const sessionIds = await readCollectiveSessionGrantIdsForAccountInTx(tx, accountId);
-        const shareRecipientsBySession = new Map<string, readonly string[]>();
-        const teamHistorySharers = new Set<string>();
-        for (const ids of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 3 })) {
-            const candidates = await tx.session.findMany({
-                where: { id: { in: [...ids] }, accountId: { not: accountId }, encryptionMode: "e2ee",
-                    dataKeyEnvelopes: { some: {} } },
-                select: { id: true, accountId: true, dataKeyEnvelopes: {
-                    where: { recipientAccountId: accountId }, select: STORED_SESSION_RECIPIENT_ENVELOPE_SELECT,
-                } },
-            });
-            const owed = candidates.filter(row => projectStoredSessionRecipientEnvelope(
-                row.dataKeyEnvelopes[0] ?? null, currentRecipient.recipient.bindingFingerprint,
-            ) !== "prepared");
-            if (owed.length === 0) continue;
-            const access = await resolveStructuralSessionAccessForSessionsInTx(tx, {
-                sessionIds: owed.map(row => row.id), accountIds: [accountId],
-            });
-            for (const row of owed) {
-                const recipient = access.get(row.id)?.get(accountId);
-                if (!recipient?.capabilities.readTranscript) continue;
-                const hasTeamGrant = recipient.relationshipKinds.includes("team");
-                if (hasTeamGrant) teamHistorySharers.add(row.accountId);
-                if (hasTeamGrant || recipient.sources.some(source => source.kind === "group")) {
-                    shareRecipientsBySession.set(row.id, [row.accountId]);
+        if (!currentRecipient && !await tx.account.findFirst({
+            where: { id: accountId, status: "active", encryptionMode: "plain" },
+            select: { id: true },
+        })) return;
+
+        if (currentRecipient) {
+            const sessionIds = await readGrantedSessionIdsForAccountInTx(tx, accountId);
+            const shareRecipientsBySession = new Map<string, readonly string[]>();
+            for (const ids of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+                const candidates = await tx.session.findMany({
+                    where: { id: { in: [...ids] }, accountId: { not: accountId }, encryptionMode: "e2ee",
+                        dataKeyEnvelopes: { some: {} } },
+                    select: { id: true, accountId: true, dataKeyEnvelopes: {
+                        where: { recipientAccountId: accountId }, select: STORED_SESSION_RECIPIENT_ENVELOPE_SELECT,
+                    } },
+                });
+                const owed = candidates.filter(row => projectStoredSessionRecipientEnvelope(
+                    row.dataKeyEnvelopes[0] ?? null, currentRecipient.recipient.bindingFingerprint,
+                ) !== "prepared");
+                if (owed.length === 0) continue;
+                const access = await resolveStructuralSessionAccessForSessionsInTx(tx, {
+                    sessionIds: owed.map(row => row.id), accountIds: [accountId],
+                });
+                for (const row of owed) {
+                    const recipient = access.get(row.id)?.get(accountId);
+                    if (recipient?.capabilities.readTranscript) {
+                        shareRecipientsBySession.set(row.id, [row.accountId]);
+                    }
                 }
             }
+            await markAccountProjectionChanges(tx, "share", shareRecipientsBySession);
         }
-        await markAccountProjectionChanges(tx, "share", shareRecipientsBySession);
         await markAccountsChanged(tx, {
-            accountIds: [...teamHistorySharers],
+            accountIds: await readRecipientRepairAudienceInTx(tx, accountId),
             entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1,
         });
     });
@@ -368,7 +417,7 @@ async function readEmbedEnvelopeDueCandidatesInTx(tx: Tx, input: SessionDataKeyE
     });
     if (parents.size === 0) return { candidates: [], nextCursor: null, stated: [] };
     // Each pass lets the owner's client add a computer that appeared since the token or Embed was made.
-    const stated = input.cursor ? [] : [...parents].filter(([, recipient]) => recipient.startsSessions);
+    const stated = input.cursor ? [] : [...parents];
     const projectionContext = await readSessionAccessProjectionContextInTx(tx, [input.actorAccountId]);
     const select = withSessionContentSelect({
         ...buildSessionAccessProjectionSelect(input.actorAccountId, projectionContext),
@@ -603,7 +652,7 @@ export async function applySessionDataKeyEnvelopes(input: Readonly<{
             const parent = await auth.readApiTokenEmbedParentRecipientInTx(tx, {
                 serverIdentityId: embedDelivery.serverIdentityId, accountId: input.actorAccountId, tokenId: embedTokenId,
             });
-            if (input.fromOwnMachine && parent?.startsSessions !== true) return { ok: false, error: 'forbidden' };
+            if (input.fromOwnMachine && !parent) return { ok: false, error: 'forbidden' };
             if (!parent || (parent.recipientPublicKey === null ? !input.fromOwnMachine : parent.recipientPublicKey !== recipientPublicKey)
                 || !admitsEmbedEnvelopeDelivery(parent.grant, input.sessionId, embedDelivery.targetMachineId)) {
                 return { ok: false, error: 'recipient_changed' };

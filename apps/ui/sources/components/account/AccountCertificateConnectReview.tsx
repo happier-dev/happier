@@ -12,18 +12,18 @@ import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
-import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { getActiveServerId, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { useProfile } from '@/sync/store/hooks';
 import type { AccountCertificateIdentityReview } from '@/sync/ops/actions/accountCertificateIdentityPort';
 import { t } from '@/text';
 
 const TESTID = 'settings-account-certificate-review';
-const ACCOUNT_NAME_KEYS = ['name', 'username'] as const;
-const selectAccountName = (profile: Parameters<typeof formatAccountDisplayName>[0]) => formatAccountDisplayName(profile);
+const ACCOUNT_NAME_KEYS = ['id', 'name', 'username'] as const;
 
 type ReviewProps = Readonly<{
     review: AccountCertificateIdentityReview;
     serverId: string | null;
+    accountId?: string;
     onAnswer: (confirmed: boolean) => void;
 }>;
 
@@ -35,6 +35,7 @@ type ReviewProps = Readonly<{
 export function confirmAccountCertificateConnection(input: Readonly<{
     review: AccountCertificateIdentityReview;
     serverId: string | null;
+    accountId?: string;
     signal?: AbortSignal;
 }>): Promise<boolean> {
     return new Promise<boolean>((resolve) => {
@@ -52,7 +53,7 @@ export function confirmAccountCertificateConnection(input: Readonly<{
         const replace = input.review.intent === 'replace';
         const id = Modal.show({
             component: AccountCertificateConnectReview,
-            props: { review: input.review, serverId: input.serverId, onAnswer: settle } satisfies ReviewProps,
+            props: { review: input.review, serverId: input.serverId, accountId: input.accountId, onAnswer: settle } satisfies ReviewProps,
             onRequestClose: () => settle(false),
             onHostUnmount: () => settle(false),
             // A stray click outside never answers a consent; Close, Escape and the decisions do.
@@ -106,7 +107,10 @@ function AccountCertificateConnectReview(props: ReviewProps & CustomModalInjecte
         });
     }, [answer, homeName, replace, setChrome]);
 
-    const accountName = useProfile(selectAccountName, ACCOUNT_NAME_KEYS);
+    const accountName = useProfile(profile =>
+        !props.accountId || (props.accountId === profile.id && props.serverId === getActiveServerId())
+            ? formatAccountDisplayName(profile)
+            : null, ACCOUNT_NAME_KEYS);
     // The card is who the certificate says you are; the fact beside it is where it connects.
     const facts = React.useMemo(() => [{
         label: t('settingsAccount.certificateReviewConnectsTo'),

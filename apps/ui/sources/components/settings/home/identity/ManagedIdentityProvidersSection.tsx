@@ -78,6 +78,7 @@ export const ManagedIdentityProvidersSection = React.memo(function ManagedIdenti
         /** Read-only rows the deployment itself provides (its OIDC file, WorkOS), after the Home's own. */
         deploymentRows?: React.ReactNode;
         connectionRows?: React.ReactNode;
+        connectionReadStatus?: React.ReactNode;
         addAction?: (managedProvidersWritable: boolean) => React.ReactNode;
     }>,
 ) {
@@ -97,6 +98,7 @@ export const ManagedIdentityProvidersSection = React.memo(function ManagedIdenti
         return (
             <SettingSection section={HOME_SIGN_IN_PROVIDERS_SETTINGS.sectionRefs.homeConnections}><ItemGroup title={title} action={props.addAction?.(false)} description={t('homeGovernance.signInProviders.companySignInDescription')}>
                 <ItemLoadStateRows testID="home-identity-providers-loading" state={{ kind: 'loading' }} rows={1} accessibilityLabel={title} />
+                {props.connectionReadStatus}
                 {props.connectionRows}
                 {props.deploymentRows}
             </ItemGroup></SettingSection>
@@ -105,8 +107,8 @@ export const ManagedIdentityProvidersSection = React.memo(function ManagedIdenti
 
     if (state.kind === 'unavailable') {
         // The People page's failed-read row: what could not be read, Retry when asking again can
-        // help, and quiet while the page's banner already says the Home is unreachable. The
-        // section's connections come from the same Home, so they do not say it a second time.
+        // help, and quiet while the page's banner already says the Home is unreachable.
+        // Keep the connection rows the independent WorkOS read could supply.
         return (
             <SettingSection section={HOME_SIGN_IN_PROVIDERS_SETTINGS.sectionRefs.homeConnections}><ItemGroup title={title} action={props.addAction?.(false)} description={t('homeGovernance.signInProviders.companySignInDescription')}>
                 <ItemLoadStateRows
@@ -119,6 +121,7 @@ export const ManagedIdentityProvidersSection = React.memo(function ManagedIdenti
                         homeServerIds: state.failure.retryable ? [serverId] : undefined,
                     }}
                 />
+                {props.connectionRows}
                 {props.deploymentRows}
             </ItemGroup></SettingSection>
         );
@@ -143,11 +146,12 @@ export const ManagedIdentityProvidersSection = React.memo(function ManagedIdenti
                     ? t('identityAdministration.unreadable')
                     : t('homeGovernance.signInProviders.companySignInDescription')}
         >
-            {state.items.length === 0 && !props.deploymentRows && !props.connectionRows ? (
+            {state.items.length === 0 && !props.deploymentRows && !props.connectionRows && !props.connectionReadStatus ? (
                 <SurfaceStateCard testID="home-identity-providers-empty" kind="empty" size="line" title={t('identityAdministration.empty')} />
             ) : state.items.map((provider) => (
                 <ManagedIdentityProviderRow key={provider.id} provider={provider} onOpen={open} />
             ))}
+            {props.connectionReadStatus}
             {props.connectionRows}
             {props.deploymentRows}
         </ItemGroup></SettingAnchor>

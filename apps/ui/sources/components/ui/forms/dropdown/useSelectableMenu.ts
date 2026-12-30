@@ -16,17 +16,18 @@ function groupByCategory(
     /** When given, only the groups named here are titled; every other key still keeps its own section. */
     titles?: Readonly<Record<string, string>>,
 ): SelectableMenuCategory[] {
-    const grouped = items.reduce((acc, item) => {
+    const grouped = new Map<string, SelectableMenuItem[]>();
+    for (const item of items) {
         const category = item.category || '';
-        if (!acc[category]) acc[category] = [];
-        acc[category]!.push(item);
-        return acc;
-    }, {} as Record<string, SelectableMenuItem[]>);
+        const group = grouped.get(category);
+        if (group) group.push(item);
+        else grouped.set(category, [item]);
+    }
 
-    return Object.entries(grouped).map(([title, groupedItems]) => ({
+    return Array.from(grouped, ([title, groupedItems]) => ({
         // The title is the grouping key above, so it is also the section's identity: no two sections can share a React key.
         id: title || '__uncategorized__',
-        title: titles ? titles[title] ?? '' : title,
+        title: titles ? (Object.hasOwn(titles, title) ? titles[title] ?? '' : '') : title,
         items: groupedItems,
     }));
 }

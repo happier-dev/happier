@@ -11,15 +11,15 @@ import { designId } from '../artifacts/designMarkup.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import { DESIGN_ACTION_IDS, type DesignRenderActionId } from './designActionIds.js';
 import { designActionJsonSchema, designArtifactRef } from './designActions.js';
-import { DesignRepoRefSchema, DesignRepoSaveBasisSchema } from './designRepoContracts.js';
+import { DesignRepoRenderTargetSchema } from './designRepoContracts.js';
 import { designCheckoutAccess } from './designSourceActions.js';
 
 export type RenderActionId = DesignRenderActionId;
 
-const scene = { frameId: designId, frameRevision: z.number().int().positive(), viewportId: designId, modeId: designId };
+const scene = DesignRepoRenderTargetSchema.omit({ ref: true, repoSaveBasis: true }).shape;
 const artifactInput = z.strictObject({ ...scene, ref: designArtifactRef, revision: ArtifactRevisionV1Schema,
     clientId: z.string().trim().min(1).optional() });
-const repoInput = z.strictObject({ ...scene, ref: DesignRepoRefSchema, repoSaveBasis: DesignRepoSaveBasisSchema });
+const repoInput = DesignRepoRenderTargetSchema;
 const renderTargetInput = z.union([artifactInput, repoInput]);
 const filledValues = DesignParameterBatchInputSchema.shape.rows.element.shape.values.optional();
 const lintFields = { scale: z.literal(DESIGN_RASTER_SCALES).optional(), filledValues };

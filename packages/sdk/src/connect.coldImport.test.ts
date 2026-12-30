@@ -116,6 +116,8 @@ describe('SDK cold-import cost contract', () => {
       {},
       { kind: 'approval_request_created' },
       { kind: 'approval_request_created', artifactId: 'a1', actionId: 'session.stop' },
+      { kind: 'approval_request_created', artifactId: 'a1', actionId: 'browser.submit',
+        browserForm: { destination: 'https://example.test/submit', control: 'Send', fields: [{ label: 'Name', value: 'Example' }] } },
       { kind: 'approval_request_created', artifactId: '   ', actionId: 'session.stop' },
       { kind: 'approval_request_created', artifactId: 'a1', actionId: '' },
       { kind: 'approval_request_created', artifactId: 'a1', actionId: 'session.stop', extra: true },

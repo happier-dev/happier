@@ -7,6 +7,7 @@ import { isStructuredAgentQuestion } from '@happier-dev/protocol/activity/agentR
 import { t } from '@/text';
 import { resolvePermissionRequestId } from '@/components/tools/renderers/core/resolvePermissionRequestId';
 import { resolveAccountActorPresentation } from '@/sync/domains/account/accountActorPresentation';
+import { isPendingRequestAnswerableHere, type AnswerableRequest, type TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
 /** Answer identity is a separate, host-stamped actor, never the worker's requester. */
@@ -76,38 +77,23 @@ export function resolveAskUserQuestionLead(
   return null;
 }
 
-export type AskUserQuestionRecommendation =
-  | Readonly<{ kind: 'choice'; questionIndex: number; optionIndex: number }>
-  | Readonly<{ kind: 'note'; text: string }>;
+export { resolveAskUserQuestionRecommendation, type AskUserQuestionRecommendation } from './askUserQuestionContent';
 
-/**
- * Where the agent's recommendation shows: beside the one choice it names (by label or id), or, when it names no single
- * choice, as its own words on one quiet line. It marks a choice; it never chooses for the person.
- */
-export function resolveAskUserQuestionRecommendation(
-  input: Readonly<{
-    recommendation: string | undefined;
-    questions: ReadonlyArray<Readonly<{ options: ReadonlyArray<Readonly<{ label: string; answerValue: string }>> }>>;
-  }>,
-): AskUserQuestionRecommendation | null {
-  const text = input.recommendation?.trim();
-  if (!text) return null;
-  const wanted = text.toLocaleLowerCase();
-  const matches = input.questions.flatMap((question, questionIndex) => question.options.flatMap((option, optionIndex) => (
-    option.label.trim().toLocaleLowerCase() === wanted || option.answerValue.trim().toLocaleLowerCase() === wanted
-      ? [{ questionIndex, optionIndex }] : [])));
-  return matches.length === 1 ? { kind: 'choice', ...matches[0]! } : { kind: 'note', text };
-}
-
-/**
- * Whether the composer tray hosts a pending request: a structured agent question that waits for its answer. One asked
- * without waiting (`mode: 'continue'`) keeps working on its stated assumption, so it stays a live form where it was
- * asked (lab session-orchestration A4); a blocking ask has the tray to itself.
- */
 export function isComposerTrayQuestion(request: Readonly<{ tool: string; kind?: unknown; questionV1?: unknown }>): boolean {
   if (!isStructuredAgentQuestion({ toolName: request.tool, requestKind: request.kind, questionV1: request.questionV1 })) return false;
   const context = request.questionV1;
   return !(typeof context === 'object' && context !== null && 'mode' in context && context.mode === 'continue');
+}
+
+/**
+ * The questions a Session's composer tray holds for this person. Its transcript always shows a waiting question too, on
+ * the call's row or after the last message; one they can't answer stays only there, whole and with its one reason.
+ */
+export function listComposerTrayQuestions<Request extends AnswerableRequest & Readonly<{ kind: 'permission' | 'user_action'; tool: string }>>(
+  requests: readonly Request[],
+  interaction: TranscriptInteraction,
+): Request[] {
+  return requests.filter((request) => isComposerTrayQuestion(request) && isPendingRequestAnswerableHere(interaction, request));
 }
 
 export type AskUserQuestionFooterHint =

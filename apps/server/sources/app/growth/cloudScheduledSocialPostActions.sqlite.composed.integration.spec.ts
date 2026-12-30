@@ -47,6 +47,7 @@ import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { db } from '@/storage/db';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createHostedGrowthStore } from './growthStore';
+import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
 import { registerCloudScheduledSocialPostRoutes } from './cloudScheduledSocialPostRoutes';
 import { SOCIAL_SCHEDULED_POST_ACTION_V1 } from '@happier-dev/protocol/growth/actionIdsSocialPostsV1';
 import { SOCIAL_SCHEDULED_POST_BODY_PATH_V1 } from '@happier-dev/protocol/growth/socialScheduledPostActionsV1';
@@ -60,7 +61,7 @@ afterAll(async () => { await harness?.close(); });
 it.each([
     'publish', 'cancel', 'remove', 'failed edit', 'saved Ask', 'foreign page', 'agent', 'mcp', 'background',
     'approve cancel row', 'decline cancel row', 'decline cancel schedule', 'cancel row error', 'cancel schedule error', 'running',
-    'cancel group', 'decline edit row', 'decline edit schedule', 'edit projection error', 'decline remove',
+    'cancel group', 'decline edit row', 'decline edit schedule', 'edit projection error', 'decline remove', 'delete schedule',
 ] as const)(
     'takes the Cloud Social %s through the Actions and Home routes', async operation => {
         harness.resetEnv({ HAPPIER_PLANS__CONFIG: JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1) });
@@ -80,7 +81,7 @@ it.each([
             display: { name: 'Cloud Social post', description: null }, workspace: { directory: '/repo' }, executionTarget: { kind: 'detached_run' },
             inlineDefinition: WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [{ kind: 'action', id: 'notice',
                 actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Social post' } } }] }) };
-        const hasSchedule = operation === 'publish' || operation === 'saved Ask' || editing
+        const hasSchedule = operation === 'publish' || operation === 'saved Ask' || operation === 'delete schedule' || editing
             || operation.includes('cancel') || operation === 'running';
         const automation = hasSchedule ? await db.automation.create({ data: {
             accountId: owner.id, name: 'Automation', enabled: true, templateVersion: 1,
@@ -141,6 +142,21 @@ it.each([
                 const linked = await app.inject({ method: 'PUT', url: rowPath, headers,
                     payload: { value: { ...initial, automationId: automation.id }, expectedRevision: 1 } });
                 expect(linked.statusCode, linked.body).toBe(200);
+                if (operation === 'delete schedule') {
+                    const historyNotice = () => db.accountChange.findFirst({
+                        where: { accountId: owner.id, entityId: buildPluginDomainAccountChangeEntityId({
+                            pluginDomain: 'dataKv', pluginId: social.manifest.id, full: true,
+                        }) }, select: { cursor: true },
+                    });
+                    const beforeDeletion = await historyNotice();
+                    expect(beforeDeletion?.cursor).toBeGreaterThan(0);
+                    const deleted = await app.inject({ method: 'DELETE', url: `/v3/automations/${automation.id}`, headers });
+                    expect(deleted.statusCode, deleted.body).toBe(200);
+                    expect(await db.automation.findUnique({ where: { id: automation.id }, select: { deletedAt: true } }))
+                        .toEqual({ deletedAt: expect.any(Date) });
+                    expect((await historyNotice())?.cursor ?? 0).toBeGreaterThan(beforeDeletion?.cursor ?? 0);
+                    return;
+                }
                 if (operation === 'failed edit') {
                     const stored = await createHostedGrowthStore(owner.id).readScheduledSocialPost(scheduledPostId);
                     if (!stored) throw new Error('Expected the Cloud post');
@@ -243,8 +259,10 @@ it.each([
                 invokeContributedAction: unexpected,
             });
             const localPosts = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: social.manifest.id }).collection;
-            const localId = operation === 'publish' ? SOCIAL_ACTIONS.publish
-                : editing ? SOCIAL_ACTIONS.scheduledUpdate : SOCIAL_ACTIONS.scheduledCancel;
+            // Legacy saved posts enter the Computer handler after the Account Action has chosen placement.
+            const computerAction = operation === 'publish' || editing;
+            const localId = operation === 'publish' ? SOCIAL_ACTIONS.publishOnComputer
+                : editing ? SOCIAL_ACTIONS.scheduledUpdateOnComputer : SOCIAL_ACTIONS.scheduledCancel;
             const declaration = social.manifest.contributes.actions.find(action => action.id === localId);
             if (!declaration) throw new Error('Expected the Social Action declaration');
             const input = { scheduledPostId, ...(operation === 'publish' ? { parts }
@@ -256,7 +274,7 @@ it.each([
             const occurrenceId = createPluginRuntimeOccurrenceId(social.manifest.id);
             const runtime = createExternalActionRuntime('global', social.manifest.id, undefined, undefined, undefined,
                 undefined, owners, 'writesRemote', undefined, {
-                    localId, occurrenceId, surfaces: ['ui', 'agent', 'mcp', 'plugin'],
+                    localId, occurrenceId, surfaces: computerAction ? ['plugin'] : ['ui', 'agent', 'mcp', 'plugin'],
                     placementBindings: ['detailsPanel'], confirmation: declaration.confirmation, inputSchema: declaration.inputSchema,
                     ...('confirmationWhen' in declaration ? { confirmationWhen: declaration.confirmationWhen } : {}),
                     run: async (actionInput, context) => {
@@ -270,7 +288,7 @@ it.each([
                                 }) } }),
                             },
                         } } as typeof context;
-                        if (operation === 'publish') return social.actions[SOCIAL_ACTIONS.publish].run(social.actions[SOCIAL_ACTIONS.publish].inputSchema.parse(actionInput), fixtureContext);
+                        if (operation === 'publish') return social.actions[SOCIAL_ACTIONS.publishOnComputer].run(social.actions[SOCIAL_ACTIONS.publishOnComputer].inputSchema.parse(actionInput), fixtureContext);
                         const readQueue = async () => {
                             const page = await listScheduled({ cursor: 'cloud:' }, fixtureContext) as unknown as { items: HistoryRow[] };
                             return projectSocialQueue({ accounts: [connectedAccount, secondAccount].map(({ accountId, service }) => ({
@@ -284,8 +302,8 @@ it.each([
                         if (checkQueue) loadedQueue = await readQueue();
                         armed = true;
                         try {
-                            if (editing) return await social.actions[SOCIAL_ACTIONS.scheduledUpdate].run(
-                                social.actions[SOCIAL_ACTIONS.scheduledUpdate].inputSchema.parse(actionInput), fixtureContext);
+                            if (editing) return await social.actions[SOCIAL_ACTIONS.scheduledUpdateOnComputer].run(
+                                social.actions[SOCIAL_ACTIONS.scheduledUpdateOnComputer].inputSchema.parse(actionInput), fixtureContext);
                             const result = await social.actions[SOCIAL_ACTIONS.scheduledCancel].run(
                                 social.actions[SOCIAL_ACTIONS.scheduledCancel].inputSchema.parse(actionInput), fixtureContext);
                             if (secondId) {
@@ -342,10 +360,18 @@ it.each([
                 } } : {}),
             } satisfies ActionExecutorContext;
             let declineCode: 'approval_required' | 'approval_rejected' = 'approval_required';
+            const historyNotice = () => db.accountChange.findFirst({
+                where: { accountId: owner.id, entityId: buildPluginDomainAccountChangeEntityId({
+                    pluginDomain: 'dataKv', pluginId: social.manifest.id, full: true,
+                }) }, select: { cursor: true },
+            });
+            const beforeEdit = operation === 'edit projection error' ? await historyNotice() : null;
             const result = await (async () => {
                 if (!heldAction) return executeContributedAction({
                     runtimeRegistry: runtime, actionId: `${social.manifest.id}/${localId}`, input,
-                    actionsSettings: settings, context: { surface, invocationSurface: surface }, approvalContext,
+                    actionsSettings: settings, context: { surface, invocationSurface: surface,
+                        ...(computerAction ? { admittedPluginActionSurface: 'plugin' as const } : {}),
+                    }, approvalContext,
                     requestCurrentIntent: async request => {
                         questions.push(request.actionId);
                         return { status: 'approved', fingerprint: request.fingerprint };
@@ -457,6 +483,7 @@ it.each([
                 expect(rereadQueue).toEqual([]);
             } else if (operation === 'decline edit row' || operation === 'decline edit schedule' || operation === 'edit projection error') {
                 const activated = operation === 'edit projection error';
+                if (activated) expect.soft((await historyNotice())?.cursor ?? 0).toBeGreaterThan(beforeEdit?.cursor ?? 0);
                 expect.soft(result, evidence).toMatchObject({ matched: true, result: activated
                     ? { ok: false, errorCode: 'plugin_collection_conflict' }
                     : { ok: false, errorCode: declineCode } });

@@ -3,6 +3,8 @@ import type { WorkflowCodeLeafV1, WorkflowStep } from '@happier-dev/protocol/wor
 import { buildWorkflowResultFieldsContract } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import { WorkflowValueReferenceSchema, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { createWorkflowActionTriggerEventDeclarationV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
+import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { formatWorkflowValueReference } from '../presentation/workflowValuePresentation';
 import { workflowConditionWithValue } from '../presentation/workflowConditionRules';
 import { createWorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { formatWorkflowValueOptionLabel, listWorkflowConditionValueOptions, resolveWorkflowConditionValueFacts } from './workflowConditionValueOptions';
@@ -13,6 +15,24 @@ const step = (id: string): WorkflowStep => ({ kind: 'step', id, name: id,
     document: { text: id, references: [], attachments: [] }, input: [], result: { kind: 'text' } });
 
 describe('workflow prompt reference scope', () => {
+    it('treats a saved current Goal revision as text and leaves it out of the picker', () => {
+        const draft = createWorkflowEditorDraft({ draftId: 'goal-revision', blocks: [step('consumer')] });
+        const reference = WorkflowValueReferenceSchema.parse({ kind: 'session_context_field', field: 'goal.currentRevision' });
+        expect(resolveWorkflowConditionValueFacts(draft, reference)).toEqual({ type: 'text' });
+        expect(listWorkflowConditionValueOptions(draft, 'consumer').map(option => option.reference)).not.toContainEqual(reference);
+    });
+
+    it('offers the reading path for the Command that declared it', () => {
+        const draft = createWorkflowEditorDraft({ draftId: 'report-values', blocks: [
+            { kind: 'action', id: 'command', actionId: 'machines.command.run', input: {} },
+            { kind: 'action', id: 'measure', actionId: 'machines.command.run', input: {}, report: { kind: 'reading' } },
+            step('use'),
+        ] });
+        const options = listWorkflowConditionValueOptions(draft, 'use').flatMap(({ reference }) =>
+            reference.kind === 'result' && reference.path[0] === 'reading' ? [reference.producer.blockId] : []);
+        expect(options).toEqual(['measure']);
+    });
+
     it('switches numeric comparisons to text rules when selecting either workspace field', () => {
         const draft = createWorkflowEditorDraft({ draftId: 'workspace-rule', blocks: [step('producer'), step('consumer')] });
         const options = listWorkflowConditionValueOptions(draft, 'consumer');
@@ -25,6 +45,18 @@ describe('workflow prompt reference scope', () => {
                 kind: 'compare', operator: 'eq', left: option!.reference, right: { kind: 'literal', value: '' },
             });
         }
+    });
+
+    it('offers the answer and receipt as distinct references for an Agent with images', () => {
+        const picture = { kind: 'result' as const, producer: { blockId: 'picture', scope: { kind: 'current' as const } }, path: [], optional: true as const };
+        const draft = createWorkflowEditorDraft({ draftId: 'picture-answer', blocks: [
+            step('picture'), { ...step('read'), imageInputs: [picture] }, step('consumer'),
+        ] });
+        const receipt = { kind: 'result', producer: { blockId: 'read', scope: { kind: 'current' } }, path: [] } satisfies WorkflowValueReference;
+        const answer = { ...receipt, path: ['value'] };
+        const options = listWorkflowConditionValueOptions(draft, 'consumer');
+        expect(options.find(option => option.id === JSON.stringify(receipt))?.facts.type).toBe('unknown');
+        expect(options.find(option => option.id === JSON.stringify(answer))?.facts.type).toBe('text');
     });
 
     it('types the whole completed Repeat result as a list', () => {
@@ -67,6 +99,20 @@ describe('workflow prompt reference scope', () => {
         expect(failureOptions('update')).toEqual([]);
         expect(failureOptions('publish')).toEqual([]);
         expect(failureOptions('final-explanation')).toEqual([]);
+    });
+
+    it('distinguishes the same field on two events by their declaration titles', () => {
+        const draft = createWorkflowEditorDraft({ draftId: 'distinct-events', blocks: [step('notify')] });
+        const payloadSchema = { type: 'object', properties: { state: { type: 'string' } } } as const;
+        const triggerEvents = [
+            { event: { pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1, localId: 'event_3f14' }, title: 'Desk ticket was reopened', payloadSchema },
+            { event: { pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1, localId: 'event_39a1' }, title: 'Desk ticket was assigned', payloadSchema },
+        ];
+        const options = listWorkflowConditionValueOptions(draft, 'notify', undefined, { triggerEvents })
+            .filter(option => option.reference.kind === 'trigger_event');
+        expect(options.map(option => option.category)).toEqual(triggerEvents.map(event => event.title));
+        expect(options.map(option => formatWorkflowValueReference({ ...draft, triggerEvents }, option.reference)))
+            .toEqual(triggerEvents.map(event => `${event.title} · State`));
     });
 
     it('offers only declared Event scalar leaves and keeps qualified Event identities distinct', () => {
@@ -199,6 +245,50 @@ describe('workflow prompt reference scope', () => {
         expect(resolveWorkflowConditionValueFacts(draft, { kind: 'result', producer, path: ['value'] })).toEqual({
             type: 'choice', choices: ['summarize', 'ignore'],
         });
+    });
+
+    it('uses the declared Decision operands under two nested Groups', () => {
+        const draft = createWorkflowEditorDraft({ draftId: 'nested-decision', blocks: [
+            { kind: 'group', id: 'outer', body: [{ kind: 'group', id: 'inner', body: [{
+                ...step('judge'), result: { kind: 'decision', decisions: ['continue', 'stop'] },
+            }] }] }, step('next'),
+        ] });
+        const producer = { blockId: 'outer', scope: { kind: 'current' } } as const;
+        expect(resolveWorkflowConditionValueFacts(draft, { kind: 'result', producer, path: ['inner', 'judge'] }))
+          .toEqual({ type: 'choice', choices: ['continue', 'stop'] });
+    });
+
+    it('uses the declared Decision operands from a named Parallel branch', () => {
+        const draft = createWorkflowEditorDraft({ draftId: 'branch-decision', blocks: [
+            { kind: 'parallel', id: 'parallel', failurePolicy: 'fail_stop', branches: [{ id: 'review', blocks: [{
+                ...step('judge'), result: { kind: 'decision', decisions: ['continue', 'stop'] },
+            }] }] }, step('next'),
+        ] });
+        const producer = { blockId: 'review', scope: { kind: 'current' } } as const;
+        expect(resolveWorkflowConditionValueFacts(draft, { kind: 'result', producer, path: ['judge'] }))
+          .toEqual({ type: 'choice', choices: ['continue', 'stop'] });
+    });
+
+    it('offers the Code decision field as a choice and the whole object as a separate result', () => {
+        const choices = ['continue', 'stop'];
+        const code: WorkflowCodeLeafV1 = { kind: 'code', id: 'check', code: 'return { decision: "continue" };',
+            input: [], output: { kind: 'decision', decisions: choices } };
+        const draft = createWorkflowEditorDraft({ draftId: 'decision-route', blocks: [code, step('next')] });
+        const producer = { blockId: code.id, scope: { kind: 'current' } } as const;
+        const field = { kind: 'result', producer, path: ['decision'] } as const;
+        const whole = { kind: 'result', producer, path: [] } as const;
+        const options = listWorkflowConditionValueOptions(draft, 'next');
+        expect(options).toContainEqual(expect.objectContaining({ reference: field, facts: { type: 'choice', choices } }));
+        expect(resolveWorkflowConditionValueFacts(draft, { ...field, path: [...field.path] })).toEqual({ type: 'choice', choices });
+        expect(resolveWorkflowConditionValueFacts(draft, { ...whole, path: [] })).toEqual({ type: 'unknown' });
+    });
+
+    it('leaves a Code result that declares nothing untyped, as Code can return anything', () => {
+        const draft = createWorkflowEditorDraft({ draftId: 'untyped-code', blocks: [
+            { kind: 'code', id: 'check', input: [], code: 'return { count: 1 };' }, step('next')] });
+        const whole = listWorkflowConditionValueOptions(draft, 'next').filter(option => option.reference.kind === 'result');
+        expect(whole.map(option => option.typeLabel)).toEqual([null, null]);
+        expect(whole.some(option => option.opensPath === true)).toBe(true);
     });
 
     it('exposes declared JSON output fields from upstream code blocks in value options and facts', () => {

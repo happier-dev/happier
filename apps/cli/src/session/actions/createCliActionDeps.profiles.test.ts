@@ -17,7 +17,7 @@ import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
+import { bootstrapAccountSettingsContext, resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 
@@ -142,6 +142,43 @@ describe('CLI Profile entity Action front door', () => {
     expect(result).toMatchObject({ ok: true, result: { items: builtIns, coverage: 'unavailable', truncated: false } });
     expect(post).not.toHaveBeenCalled();
   });
+  it('filters configured ACP profiles before limiting the CLI inventory', async () => {
+    const backendTargetKey = 'agent:happier.agent.custom-acp/custom-acp:definition:review';
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'profiles-account' })).toString('base64url')}.signature`;
+    const rows = [false, true].map(compatible => {
+      const id = compatible ? 'compatible' : 'incompatible';
+      const profile = { v: SESSION_PRESET_BODY_VERSION, id, name: compatible ? '01 Compatible' : '00 Incompatible',
+        compatibilityByTargetKey: { [backendTargetKey]: compatible }, createdAt: 1, updatedAt: 1 };
+      const record = ProfileRecordV1Schema.parse({ v: 1, id, enabled: true, promptStack: [], secretBindings: {},
+        definition: { kind: 'inline', profile } });
+      return { id, revision: 3, content: { t: 'plain', v: record } };
+    });
+    const transferControl = { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, phase: 'active',
+      sourceSettingsVersion: 5, migratedLogicalRevision: 5,
+      inventory: rows.map(({ id, revision }) => ({ kind: 'account_row', id, revision })) } } };
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
+        contentKeyFingerprint: null, signingKeyFingerprint: null, settingsVersion: 5, updatedAt: 0 } };
+      if (path === '/v2/account/settings') return { status: 200, data: { version: 5, content: { t: 'plain', v: {} } } };
+      if (path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return { status: 200, data: { status: 'ready', revision: 4 } };
+      if (path === PROFILE_TRANSFER_ROUTE_V1) return { status: 200, data: transferControl };
+      if (path === PROFILE_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows, nextCursor: null,
+        complete: true, diagnostics: [], referenceGuardRevision: 4, transferControl } };
+      if (path === '/v1/account/authoring-memory/lastUsedProfile') return { status: 200, data: { status: 'absent' } };
+      if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(String(url), []) };
+      throw new Error(`unexpected_profile_get:${path}`);
+    });
+    const credentials = { token, encryption: null };
+    expect(await bootstrapAccountSettingsContext({ credentials, mode: 'blocking' })).toMatchObject({ source: 'network' });
+    const deps = createCliActionDeps({ token, credentials,
+      sessionId: 'cli-global', mode: 'plain', ctx: null, serverId: 'profile-home', serverHttpBaseUrl: 'https://profile-home.test' });
+    await expect(deps.spawnProfilesList?.({ backendTargetKey, limit: 1 })).resolves.toMatchObject({
+      items: [{ id: 'compatible' }], totalCount: listBuiltInSessionPresets().length + 1, truncated: true,
+    });
+  });
+
   it('changes only the desired favorite preference against the admitted current Settings winner', async () => {
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'profiles-account' })).toString('base64url')}.signature`;
     const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { success: true, version: 6 } });

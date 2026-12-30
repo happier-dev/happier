@@ -106,7 +106,7 @@ const WALKTHROUGH_STOPS = [{ title: 'Retry ownership', explanationMarkdown: 'The
 type Forge = 'gitlab' | 'github' | 'bitbucket' | 'azure-devops';
 
 /** The Publish sheet in the Triage detail's Reviews panel, with the real panel registry and mounted Action. */
-async function mountPublishSheet(forge: Forge, emptyFirstPage = false, answer?: JsonValue) {
+async function mountPublishSheet(forge: Forge, firstPage: 'complete' | 'empty' | 'hasContinuation' = 'complete', answer?: JsonValue) {
   const source = { pluginId: `happier.scm.forge.${forge}`, localId: `${forge}-forge` };
   const input = TriageDetailSurfaceInputV1Schema.parse({
     ...base,
@@ -223,13 +223,17 @@ async function mountPublishSheet(forge: Forge, emptyFirstPage = false, answer?: 
             const query = resource.input as { reviewId: string };
             const pageIndex = proposalRequests.length;
             proposalRequests.push({ ...query, ...(pageIndex > 0 ? { continuation: true } : {}) });
-            const value = emptyFirstPage && pageIndex === 0
+            const value = firstPage === 'empty' && pageIndex === 0
               ? {
                 status: 'loaded',
                 comments: [{ ...PROPOSALS[0], linkedRefs: [{ kind: 'pullRequest', url: 'https://example.test/another/pr' }] }],
                 cursor: 'next',
               }
-              : { status: 'loaded', comments: PROPOSALS, cursor: null };
+              : {
+                status: 'loaded', comments: PROPOSALS,
+                cursor: firstPage === 'hasContinuation' ? 'next' : null,
+                loadingMore: firstPage === 'hasContinuation' && pageIndex > 0,
+              };
             return {
               contentType: 'application/json',
               digest: `sha256:${String(pageIndex + 1).repeat(64)}`,
@@ -250,7 +254,7 @@ async function mountPublishSheet(forge: Forge, emptyFirstPage = false, answer?: 
           if (id === 'reviews.comments.list') {
             const query = request as { reviewId: string; cursor?: string };
             proposalRequests.push(query);
-            if (emptyFirstPage && query.cursor === undefined) return {
+            if (firstPage === 'empty' && query.cursor === undefined) return {
               items: [{ ...PROPOSALS[0], linkedRefs: [{ kind: 'pullRequest', url: 'https://example.test/another/pr' }] }],
               cursor: 'next',
             };
@@ -354,7 +358,7 @@ describe('the Publish sheet draft as agent Actions', () => {
 
   it.each(['gitlab', 'github', 'bitbucket', 'azure-devops'] as const)('continues past an empty matching proposals page on %s', async (forge) => {
     const label = 'Read more';
-    const draft = await mountPublishSheet(forge, true);
+    const draft = await mountPublishSheet(forge, 'empty');
     await vi.waitFor(() => expect(draft.proposalRequests).toHaveLength(1));
     await draft.page.getByRole('button', { name: label });
     expect(draft.commands().some(row => row.operation.kind === 'setPublicationFindingIncluded')).toBe(false);
@@ -368,9 +372,25 @@ describe('the Publish sheet draft as agent Actions', () => {
       expect.objectContaining({ reviewId: 'admitted-review' }),
       expect.objectContaining({ reviewId: 'admitted-review', continuation: true }),
     ]);
-    const clicked = await mountPublishSheet(forge, true);
+    const clicked = await mountPublishSheet(forge, 'empty');
     await act(async () => { await clicked.page.press(await clicked.page.getByRole('button', { name: label })); });
     await vi.waitFor(() => expect(clicked.proposalRequests).toEqual(draft.proposalRequests));
+  });
+
+  it('keeps the findings and blocks Publish while Read more is busy', async () => {
+    const sheet = await mountPublishSheet('gitlab', 'hasContinuation');
+    const publish = () => sheet.actionControls.presentation('Publish 1 comment');
+    await changeVerdictAndSummary(sheet);
+    await vi.waitFor(() => {
+      expect(publish()).toBeDefined();
+      expect(publish()?.disabled).toBeFalsy();
+    });
+    const more = await sheet.page.getByRole('button', { name: 'Read more' });
+    await act(async () => { await sheet.page.press(more); });
+    await expect(sheet.page.getByRole('button', { name: 'Read more', state: { busy: true } })).resolves.toBeDefined();
+    await expect(sheet.page.getByRole('checkbox', { name: 'Timer survives a manual reconnect' })).resolves.toBeDefined();
+    await vi.waitFor(() => expect(publish()).toMatchObject({ disabled: true }));
+    expect(sheet.proposalRequests).toEqual([{ reviewId: 'admitted-review' }, { reviewId: 'admitted-review', continuation: true }]);
   });
 
   it.each([
@@ -402,14 +422,14 @@ describe('the Publish step after its answer', () => {
   } });
 
   it.each(['gitlab', 'github', 'bitbucket', 'azure-devops'] as const)('ends with its result in sight and nothing left to post twice on %s', async (forge) => {
-    const sheet = await mountPublishSheet(forge, false, settled(forge, published));
+    const sheet = await mountPublishSheet(forge, 'complete', settled(forge, published));
     await changeVerdictAndSummary(sheet);
     await act(async () => { await sheet.invoke({ kind: 'setPublicationSummary', summary: 'Ready to merge.' }); });
     await act(async () => { await sheet.actionControls.press('Publish 1 comment'); });
 
     await expect(sheet.page.queryByRole('textbox', { name: 'Review summary' })).resolves.toBeUndefined();
     expect(document.body.textContent).toContain('Review published');
-    expect(document.body.textContent).toContain(`1 comment is on ${FORGE_NAMES[forge]}.`);
+    expect(document.body.textContent).toContain(`1 comment was posted to ${FORGE_NAMES[forge]}.`);
     // Nothing is left to post, so the way back in counts nothing.
     expect(document.body.textContent).not.toMatch(/0 of \d+ findings/u);
     // Every service posts the saved finding the same way, not its raw text.
@@ -427,7 +447,7 @@ describe('the Publish step after its answer', () => {
   });
 
   it.each(['gitlab', 'github', 'bitbucket', 'azure-devops'] as const)('keeps the draft and drops only what was published on %s', async (forge) => {
-    const sheet = await mountPublishSheet(forge, false, settled(forge, { kind: 'failed', code: 'forge/refused' }));
+    const sheet = await mountPublishSheet(forge, 'complete', settled(forge, { kind: 'failed', code: 'forge/refused' }));
     await changeVerdictAndSummary(sheet);
     await act(async () => { await sheet.invoke({ kind: 'setPublicationSummary', summary: 'Ready to merge.' }); });
     await act(async () => { await sheet.actionControls.press('Publish 1 comment'); });

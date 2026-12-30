@@ -201,9 +201,28 @@ function readClaudeNativeErrorText(record: Record<string, unknown>): readonly un
     return [record.result, ...(Array.isArray(record.errors) ? record.errors : [])];
   }
   if ((record.hook_event_name ?? record.hookEventName) === 'StopFailure') {
-    return [record.message, record.error, record.error_details, record.errorDetails, record.detail];
+    return [...readClaudeStopFailureMessages(record), record.error];
   }
   return [];
+}
+
+function readClaudeStopFailureMessages(record: Record<string, unknown>): readonly unknown[] {
+  return [record.last_assistant_message, record.lastAssistantMessage, record.message,
+    record.error_details, record.errorDetails, record.detail];
+}
+
+export function readClaudeTerminalRefusalMessage(value: unknown): string | undefined {
+  const record = readRecord(value);
+  if (!record) return undefined;
+  const lines = (record.hook_event_name ?? record.hookEventName) === 'StopFailure'
+    ? readClaudeStopFailureMessages(record) : readClaudeNativeErrorText(record);
+  const text = lines.map(readString).find(line => line !== null);
+  return text === undefined ? undefined : projectPluginFailureText(new Error(text));
+}
+
+/** Claude prefixes the provider's 400 request-error sentence in both the SDK and terminal. */
+export function unwrapClaudeProviderErrorMessage(message: string): string {
+  return message.replace(/^API Error: 400 (?=\S)/u, '');
 }
 
 type ClaudeNativeFailure = Pick<ClaudeSessionRuntimeIssue, 'code' | 'source' | 'sanitizedPreview'>

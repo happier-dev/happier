@@ -8,7 +8,7 @@ import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { encodeRootedUrlPath } from '@happier-dev/protocol/server/urls';
 import { createReadStream, existsSync, readdirSync } from "node:fs";
 import { isServerApiPathname } from "./serverApiPath";
-import { buildWebAppContentSecurityPolicy, WEB_APP_SANDBOX_PATH } from "@happier-dev/protocol/webAppCsp";
+import { buildWebAppContentSecurityPolicy, WEB_APP_STANDALONE_DOCUMENT_PATHS } from "@happier-dev/protocol/webAppCsp";
 
 type AnyFastifyInstance = FastifyInstance<any, any, any, any, any>;
 type UiEncoding = 'br' | 'gzip';
@@ -248,8 +248,10 @@ export function enableServeUi(app: AnyFastifyInstance, ui: UiConfig) {
         return reply.send({ deploymentId: ui.deploymentId });
     });
 
-    // The guest host is origin-relative even when the app is mounted at /ui.
-    app.get(WEB_APP_SANDBOX_PATH, async (request, reply) => await sendUiFile(WEB_APP_SANDBOX_PATH.slice(1), request, reply));
+    // Standalone documents are origin-relative even when the App is mounted at /ui.
+    for (const pathname of WEB_APP_STANDALONE_DOCUMENT_PATHS) {
+        app.get(pathname, async (request, reply) => await sendUiFile(pathname.slice(1), request, reply));
+    }
 
     if (ui.mountRoot) {
         app.get('/', async (request, reply) => await sendIndexHtml(reply, request));
@@ -325,7 +327,7 @@ export function enableServeUi(app: AnyFastifyInstance, ui: UiConfig) {
                 const raw = (request.params as { '*': string | undefined })['*'] || '';
                 const decoded = decodeURIComponent(raw);
                 const rel = decoded.replace(/^\/+/, '');
-                if (`/${rel}` === WEB_APP_SANDBOX_PATH) return await sendUiFile(rel, request, reply);
+                if (WEB_APP_STANDALONE_DOCUMENT_PATHS.includes(`/${rel}`)) return await sendUiFile(rel, request, reply);
 
                 const candidate = resolve(root, rel || 'index.html');
                 if (!isWithinRoot(root, candidate)) {

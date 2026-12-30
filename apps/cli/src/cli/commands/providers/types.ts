@@ -2,6 +2,7 @@ import type {
   ProviderCatalogRefreshResult,
 } from '@/providers/probe/catalog';
 import type { SavedSecret } from '@happier-dev/protocol';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import type {
   DaemonProviderModelSettingsMutationRequestV1,
@@ -72,6 +73,7 @@ export class ProviderCliError extends Error {
     readonly code: string,
     message: string,
     readonly details?: unknown,
+    readonly failureCause?: ActionExecuteFailure['failureCause'],
   ) {
     super(message);
     this.name = 'ProviderCliError';

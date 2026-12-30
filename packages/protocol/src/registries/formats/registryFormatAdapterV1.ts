@@ -50,8 +50,9 @@ export type RegistryFormatAdapterV1 = Readonly<{
   /** Complete-page adapters apply the same query projection to fresh and retained summaries. */
   projectListQuery?: (page: RegistryListPageV1, query: string) => RegistryListPageV1;
   supportsContributionFamily?: boolean;
+  supportsCategory?: true;
   detect?: (ctx: RegistryFetchContextV1, url: string) => Promise<RegistryDetectedSourceV1 | null>;
-  list: (ctx: RegistryFetchContextV1, req: { source: RegistrySourceV1; kind: RegistryKindV1; contributionFamily?: RegistryContributionFamilyV1; query?: string; cursor?: string | null }) => Promise<RegistryListPageV1>;
+  list: (ctx: RegistryFetchContextV1, req: { source: RegistrySourceV1; kind: RegistryKindV1; categoryId?: string; contributionFamily?: RegistryContributionFamilyV1; query?: string; cursor?: string | null }) => Promise<RegistryListPageV1>;
   read: (ctx: RegistryFetchContextV1, req: { source: RegistrySourceV1; kind: RegistryKindV1; itemId: string; version?: string; appMappingCorrection?: RegistryAppMappingV1; themeContent?: true; creatorProfile?: true; listingDetails?: true }) => Promise<RegistryItemV1>;
   /** A catalog may publish one id in several kinds; `kind` selects the installed one. */
   latest: (ctx: RegistryFetchContextV1, items: readonly RegistryRemoteProvenanceV1[], options?: Readonly<{ source: RegistrySourceV1; kind?: RegistryKindV1 }>) => Promise<ReadonlyMap<string, RegistryLatestRefV1>>;

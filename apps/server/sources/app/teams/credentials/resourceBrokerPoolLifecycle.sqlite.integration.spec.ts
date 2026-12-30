@@ -9,6 +9,7 @@ import {
     acquireTeamCredentialBrokerPoolAdmissionInTx,
     clearTeamCredentialBrokerPoolReferencesInTx,
     readTeamCredentialBrokerPoolReferenceSummaryInTx,
+    readTeamCredentialBrokerPoolAdmissionAccountIdsInTx,
 } from './resourceBrokerPoolLifecycle';
 
 async function createScope() {
@@ -28,7 +29,7 @@ async function createTeam(name: string, accountId: string) {
     } });
 }
 
-async function createReference(id: string, teamId: string, scope: { custodianAccountId: string; poolId: string }) {
+async function createReference(id: string, teamId: string | null, scope: { custodianAccountId: string; poolId: string }) {
     return await db.teamCredentialResource.create({ data: {
         id,
         teamId,
@@ -97,6 +98,26 @@ describe('Team credential broker Pool reference summary', () => {
         } });
         await createReference('other-pool-resource', alpha.id, { ...scope, poolId: otherPool.id });
         expect(await readSummary(scope)).toMatchObject({ assignmentCount: 5, visibleTeamNames: ['Alpha', 'Zulu'] });
+    });
+
+    it('counts and clears a personal assignment without putting it in the Team audience', async () => {
+        const scope = await createScope();
+        const resource = await createReference('personal-resource', null, scope);
+        const recipient = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.teamCredentialAccountGrant.create({ data: {
+            resourceId: resource.id, accountId: recipient.id, deliveryMode: 'brokered',
+        } });
+        expect(await inTx(tx => readTeamCredentialBrokerPoolAdmissionAccountIdsInTx(tx, scope)))
+            .toEqual([scope.custodianAccountId, recipient.id].sort());
+        expect(await readSummary(scope)).toMatchObject({ assignmentCount: 1, visibleTeamNames: [] });
+
+        await inTx(async tx => {
+            await acquireTeamCredentialBrokerPoolAdmissionInTx(tx, scope);
+            await clearTeamCredentialBrokerPoolReferencesInTx(tx, scope);
+        });
+        expect(await db.teamCredentialResource.findUnique({ where: { id: resource.id } })).toMatchObject({
+            brokerPoolId: null, revision: resource.revision + 1,
+        });
     });
 
     it('hides names after membership removal or suspension and Account suspension while retaining assignments in the witness', async () => {

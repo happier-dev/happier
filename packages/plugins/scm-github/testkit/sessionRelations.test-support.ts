@@ -104,7 +104,7 @@ export async function createGithubSessionRelationTestkit(options: Readonly<{ ref
       ...(connectedAccountDescriptors === undefined ? {} : { connectedAccountDescriptors }),
       // Triage reaches the source through its Account operations; preparing a review checkout stays on a Machine.
       targetedPluginContributions: targetedPluginContributions.filter(entry => entry.target.pluginId === 'happier.triage')
-        .map(entry => ({ ...entry, operations: Object.fromEntries(Object.entries(entry.operations)
+        .map(({ surfaces: _surfaces, ...entry }) => ({ ...entry, operations: Object.fromEntries(Object.entries(entry.operations)
           .filter(([, localId]) => accountActions.some(action => action.id === localId))) })),
     },
   };

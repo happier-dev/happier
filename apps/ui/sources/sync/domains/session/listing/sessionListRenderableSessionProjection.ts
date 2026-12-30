@@ -1,3 +1,4 @@
+import { withRequestsHeldByAwayMachine } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { Metadata } from '@happier-dev/session-core/state';
 import { compareSessionMetadataRevisions, readSessionMetadataLayoutVersion } from '@/sync/engine/sessions/parsePlainSessionPayload';
@@ -357,16 +358,21 @@ export function readSessionListPresentationPendingObservedAt(source: SessionList
     return deriveLatestPendingRequestObservedAt(source.pending, messages ?? []);
 }
 
-export function listSessionListPresentationPendingRequests(source: SessionListPresentationSource, messages = source.messages) {
-    return listPendingRequests(source.pending, messages ?? []);
+/** The pending facts don't carry the row's last failure, which `withRequestsHeldByAwayMachine` reads. */
+function readPendingHeldByAwayMachine(source: SessionListPresentationSource, machineAway: boolean): SessionListPresentationSource['pending'] {
+    return withRequestsHeldByAwayMachine({ ...source.pending, metadata: null, lastRuntimeIssue: source.row.lastRuntimeIssue }, machineAway);
 }
 
-export function listSessionListPresentationPermissionRequests(source: SessionListPresentationSource, messages = source.messages) {
-    return listCorePermissionRequests(source.pending, messages ?? []);
+export function listSessionListPresentationPendingRequests(source: SessionListPresentationSource, messages = source.messages, machineAway = false) {
+    return listPendingRequests(readPendingHeldByAwayMachine(source, machineAway), messages ?? []);
 }
 
-export function listSessionListPresentationUserActionRequests(source: SessionListPresentationSource, messages = source.messages) {
-    return listCoreUserActionRequests(source.pending, messages ?? []);
+export function listSessionListPresentationPermissionRequests(source: SessionListPresentationSource, messages = source.messages, machineAway = false) {
+    return listCorePermissionRequests(readPendingHeldByAwayMachine(source, machineAway), messages ?? []);
+}
+
+export function listSessionListPresentationUserActionRequests(source: SessionListPresentationSource, messages = source.messages, machineAway = false) {
+    return listCoreUserActionRequests(readPendingHeldByAwayMachine(source, machineAway), messages ?? []);
 }
 
 /** Display fields only: no reconstructed Session and no ambient Home lookup. */

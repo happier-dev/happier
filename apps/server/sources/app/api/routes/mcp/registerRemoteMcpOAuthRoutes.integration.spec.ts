@@ -221,7 +221,8 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
             expect(project).not.toHaveBeenCalled();
             const opened = await app.inject({ method: "GET", url, headers: { authorization: `Bearer ${person}` } });
             expect(opened.statusCode, opened.body).toBe(200);
-            expect(project).toHaveBeenCalled();
+            // The page answers without waiting for the list.
+            await vi.waitFor(() => expect(project).toHaveBeenCalled(), { timeout: 10_000 });
         } finally {
             await app.close();
         }
@@ -805,6 +806,22 @@ describe("Remote Home MCP OAuth 2.1 + PKCE + CIMD (integration)", () => {
         await app.ready();
         try {
             const { codeVerifier, codeChallenge } = createPkcePair();
+
+            // The grant must cover at least one capability exposed by this resource.
+            const authorizationQuery = new URLSearchParams({
+                response_type: "code", client_id: VALID_CLIENT_ID, redirect_uri: VALID_REDIRECT_URI,
+                code_challenge: codeChallenge, code_challenge_method: "S256",
+                resource: "https://home.happier.example/mcp",
+            });
+            const discovery = () => app.inject({
+                method: "GET", url: `/oauth/mcp/authorize?${authorizationQuery}`, headers: { accept: "application/json" },
+            });
+            authorizationQuery.set("scope", "calendar:read contacts:read");
+            const unsupported = await discovery();
+            expect.soft(unsupported.statusCode).toBe(400);
+            expect.soft(unsupported.json()).toMatchObject({ error: "invalid_scope" });
+            authorizationQuery.delete("scope");
+            expect((await discovery()).json()).toMatchObject({ scope: "mcp:tools" });
 
             // 1. Authorization request discovery (GET /oauth/mcp/authorize) validates CIMD + PKCE
             const authorizeGet = await app.inject({

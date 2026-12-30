@@ -69,11 +69,11 @@ it('lets the guest delete only their own detached history and keeps the provider
   expect(await remove(run.runId, 'guest')).toEqual({ success: true });
   expect(await readRetainedExecutionRunRecord(run.runId)).toBeNull();
   expect((await listExecutionRunMarkers()).some(marker => marker.runId === run.runId)).toBe(false);
-  expect(await manager!.getForRequest(run.runId, null, run.requesterWorkAttributionV1)).toBeNull();
+  expect(await manager!.getForRequest(run.runId, null, run.requesterWorkAttributionV1, { scopedWorkProof: undefined })).toBeNull();
   const restarted = new ExecutionRunHostBridge({ parentProvider: 'daemon.executionRuns', cwd: directory,
     runtimeAccountId: 'owner', sendAcp: async () => {} });
   try {
-    expect(await restarted.getForRequest(run.runId, null, run.requesterWorkAttributionV1)).toBeNull();
+    expect(await restarted.getForRequest(run.runId, null, run.requesterWorkAttributionV1, { scopedWorkProof: undefined })).toBeNull();
   } finally { await restarted.dispose(); }
   expect(await readFile(providerConversation, 'utf8')).toBe('provider-owned-conversation');
 });
@@ -101,7 +101,7 @@ it('a newly registered detached Run reader inherits store isolation without an i
   const rpc = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain' });
   // A future handler adds no ownership comparison: its only read is the store accessor.
   rpc.registerHandler('new-detached-run-reader', async (input: { runId: string }, context) =>
-    requestStore.getForRequest(input.runId, null, projectRpcRequesterWorkAttribution(context, 'home')));
+    requestStore.getForRequest(input.runId, null, projectRpcRequesterWorkAttribution(context, 'home'), { scopedWorkProof: undefined }));
   const read = (input: { runId: string }, rpcContext?: RpcHandlerContext) =>
     rpc.invokeLocal('new-detached-run-reader', input, { rpcContext });
   const requester = (accountId: string): RpcHandlerContext => ({ signal: new AbortController().signal,
@@ -112,14 +112,14 @@ it('a newly registered detached Run reader inherits store isolation without an i
   expect(await read({ runId: 'legacy-run' }, requester('owner'))).toBeNull();
   expect(await read({ runId: 'legacy-run' }, requester('different-installed-owner'))).toMatchObject({ runId: 'legacy-run' });
   expect(await read({ runId: run.runId }, undefined)).toBeNull();
-  expect(await store.getForRequest(run.runId, 'other-session', run.requesterWorkAttributionV1)).toBeNull();
-  expect(await store.getForRequest('attached-run', 'attached-session', undefined)).toMatchObject({ runId: 'attached-run' });
-  expect(await store.getForRequest('attached-run', null, run.requesterWorkAttributionV1)).toBeNull();
+  expect(await store.getForRequest(run.runId, 'other-session', run.requesterWorkAttributionV1, { scopedWorkProof: undefined })).toBeNull();
+  expect(await store.getForRequest('attached-run', 'attached-session', undefined, { scopedWorkProof: undefined })).toMatchObject({ runId: 'attached-run' });
+  expect(await store.getForRequest('attached-run', null, run.requesterWorkAttributionV1, { scopedWorkProof: undefined })).toBeNull();
   expect(requestStore.hasAttachedRun(run.runId)).toBe(false);
   expect(requestStore.hasAttachedRun('legacy-run')).toBe(false);
-  expect(store.listPublicForRequest({ limit: 1 }, null, run.requesterWorkAttributionV1))
+  expect(store.listPublicForRequest({ limit: 1 }, null, run.requesterWorkAttributionV1, undefined, undefined)?.runs)
     .toMatchObject([{ runId: run.runId }]);
-  expect(store.listPublicForRequest({}, null, undefined)).toBeNull();
+  expect(store.listPublicForRequest({}, null, undefined, undefined, undefined)).toBeNull();
   // Exact requester reads never enumerate other Accounts' retained Runs.
   expect(recovery).not.toHaveBeenCalled();
 });
@@ -243,11 +243,11 @@ it('keeps an unattributed 0.2-shaped retained Run readable, resumable and stoppa
   expect(await invoke('execution.run.wait', { runId: run.runId }, owner))
     .toMatchObject({ ok: true, status: 'cancelled', result: { run: { runId: run.runId, finishedAtMs: 3 } } });
   expect(discovery).not.toHaveBeenCalled();
-  const admitted = await store.getForRequest(run.runId, null, projectRpcRequesterWorkAttribution(owner, 'home'));
+  const admitted = await store.getForRequest(run.runId, null, projectRpcRequesterWorkAttribution(owner, 'home'), { scopedWorkProof: undefined });
   if (!admitted) throw new Error('Installed owner lost its predecessor Run');
-  expect(store.listPublicForRequest({}, null, projectRpcRequesterWorkAttribution(owner, 'home')))
+  expect(store.listPublicForRequest({}, null, projectRpcRequesterWorkAttribution(owner, 'home'), undefined, undefined)?.runs)
     .toMatchObject([{ runId: run.runId }]);
-  expect(store.listPublicForRequest({}, null, projectRpcRequesterWorkAttribution(foreign, 'home'))).toEqual([]);
+  expect(store.listPublicForRequest({}, null, projectRpcRequesterWorkAttribution(foreign, 'home'), undefined, undefined)?.runs).toEqual([]);
   expect(admitted.requesterWorkAttributionV1).toBeUndefined();
   // External Agent runtime is the system boundary. Resume selection and
   // lifecycle run through the same real owner helper used by the bridge.

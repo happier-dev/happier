@@ -102,6 +102,8 @@ export type GithubTriageEntrySnapshotV1 = Readonly<{
 }>;
 
 export type GithubTriageViewerFactsV1 = Readonly<{
+  /** Who this connection reads and writes as (`@octocat`), once an exact read asked. */
+  accountName?: string;
   involvement: readonly GithubTriageInvolvementV1[];
   sourceAttention?: TriageSourceViewerFactsV1['sourceAttention'];
 }>;

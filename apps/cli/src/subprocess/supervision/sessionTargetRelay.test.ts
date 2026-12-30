@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join, win32 } from 'node:path';
 import { Duplex } from 'node:stream';
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
 
@@ -539,7 +539,7 @@ createInterface({ input: process.stdin }).once('line', () => {
         }
     });
 
-    it('places a terminal Agent through the same Session process owner', async () => {
+    it('places terminal Agents, forwards inherited stderr and drains piped stderr without retention', async () => {
         const session = new AbortController();
         const channels: ChildProcess[] = [];
         const { socketPath } = await serveSessionTargetRelay({ operations: shellOperations(channels), lifetime: session.signal,
@@ -557,10 +557,23 @@ createInterface({ input: process.stdin }).once('line', () => {
             const terminal = createTerminalRuntimeProcessService({
                 readNativeLaunchAuthority: () => captureAgentNativeLaunchAuthorityForHost(exec, 'terminal') });
             if (!terminal.launch) throw new Error('Expected the terminal launch capability');
+            const marker = 'terminal relay stderr fixture';
+            const write = vi.spyOn(process.stderr, 'write');
+            try {
+                const inherited = await terminal.launch({ executable: { path: process.execPath }, cwd: directory,
+                    stdio: 'inherit', args: ['-e', `process.stderr.write(${JSON.stringify(marker)})`] });
+                expect(await inherited.waitForTermination()).toMatchObject({ type: 'exited', code: 0 });
+                expect(write.mock.calls.some(([chunk]) => String(chunk).includes(marker))).toBe(true);
+            } finally { write.mockRestore(); }
+
             const handle = await terminal.launch({ executable: { path: process.execPath }, cwd: directory,
-                args: ['-e', 'process.stderr.write(JSON.stringify({cwd:process.cwd(),home:process.env.HAPPIER_TEST_AGENT_HOME??null}))'] });
+                args: ['-e', [
+                    `if (process.cwd() !== ${JSON.stringify(targetRoot)} || process.env.HAPPIER_TEST_AGENT_HOME !== '/target/terminal-home') process.exit(1)`,
+                    'process.stderr.write(Buffer.alloc(256 * 1024, 97))',
+                ].join(';')] });
             expect(await handle.waitForTermination()).toMatchObject({ type: 'exited', code: 0 });
-            expect(JSON.parse(handle.readBufferedStderr!())).toEqual({ cwd: targetRoot, home: '/target/terminal-home' });
+            const previousStderrReader = Reflect.get(handle, 'readBufferedStderr');
+            expect(typeof previousStderrReader === 'function' ? previousStderrReader().length : 0).toBe(0);
         } finally { session.abort(); delete sessionProcessEnvironment()[SESSION_TARGET_PLACEMENT_ENV_KEY]; }
     });
 

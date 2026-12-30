@@ -702,6 +702,10 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
                     candidate: { baseFiles: skill('New guide').entries, files: skill('New guide').entries } }, context);
                 if (!content.ok) throw new Error(JSON.stringify(content));
                 expect(SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.updates.diff'].parse(content.result).files.every(file => !file.changed)).toBe(true);
+                // The source is now readable only by an encrypted Account: the review says so, as the template's own page does.
+                homes.answer(serverId, `/v1/artifacts/${sourceId}`, { status: 409, body: { error: 'recipient_key_unavailable', reason: 'plain_account' } });
+                await act(async () => { await hook.getCurrent().reload(); });
+                expect(hook.getCurrent()).toMatchObject({ errorCode: 'recipient_key_unavailable', refusal: 'plain_account' });
             } finally { await hook.unmount(); }
             return;
         }
@@ -1259,7 +1263,15 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
             expect(listed).toMatchObject({ ok: true, result: { items: expect.arrayContaining(pluginSkills.map(skill => expect.objectContaining({ skillId: skill.skillId, provenance: skill.provenance }))) } });
             expect(homes.requestsFor('/v1/actions/skills.list')).toHaveLength(1);
             expect(homes.requestsFor('/v1/actions/skills.read')).toHaveLength(0);
-            expect(await executor.execute('skills.read', { skillId: pluginSkills[0]!.skillId }, context)).toMatchObject({ ok: true, result: { name: 'acme-check' } });
+            const addressedSkillId = pluginSkills[0]!.skillId;
+            const selected = await executor.execute('skills.list', { skillIds: [addressedSkillId] }, context);
+            expect.soft(selected).toMatchObject({ ok: true, result: { items: [
+                expect.objectContaining({ skillId: addressedSkillId, name: 'acme-check', provenance: pluginSkills[0]!.provenance }),
+            ] } });
+            expect(homes.requestsFor('/v1/actions/skills.list')).toHaveLength(2);
+            expect.soft(homes.requestsFor('/v1/actions/skills.read')).toHaveLength(0);
+            expect(await executor.execute('skills.read', { skillId: addressedSkillId }, context)).toMatchObject({ ok: true, result: { name: 'acme-check' } });
+            expect(homes.requestsFor('/v1/actions/skills.read')).toHaveLength(1);
             wrongSkill = true;
             expect(await executor.execute('skills.read', { skillId: pluginSkills[0]!.skillId }, context)).toMatchObject({ ok: false });
             wrongSkill = false;
@@ -1614,14 +1626,20 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
         expect(await executeModel(modelInput('other', 'pc_other'))).toMatchObject({ ok: true });
     });
 
+    const admitDirectTeamModelOnOwnMachine = () => answerExternalActionAccountForHome(homes, serverId, {
+        actionId: 'session.model.set', machineId: 'machine_1', sessionId: 'session_1', tokenEpoch: 0,
+        execute: () => { throw new Error('The Full Machine model change commits through Home'); },
+    });
+
     it.each(['brokered', 'direct'] as const)('commits an inactive %s Team model with its binding and explicit visibility consent', async deliveryMode => {
         const remote = serveSession(seedSession(false));
+        if (deliveryMode === 'direct') await admitDirectTeamModelOnOwnMachine();
         const teamCredentialModel = { kind: 'team_credential_provider_model', teamId: 'team-1', resourceId: 'resource-1',
             expectedResourceRevision: 7, deliveryMode, agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'team-model' } as const;
         const result = await createDefaultActionExecutor().execute('session.model.set', {
             sessionId: 'session_1', teamCredentialModel, teamVisibilityGrantConsent: { teamId: 'team-1' },
         }, { serverId, surface: 'ui' });
-        expect(result).toMatchObject({ ok: true, result: { status: 'intent_updated', sessionId: 'session_1',
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'intent_updated', sessionId: 'session_1',
             selection: { v: 2, updatedAt: expect.any(Number), ref: { source: 'team_resource', deliveryMode, modelId: 'team-model' } } } });
         const persisted = remote.readMetadata();
         expect(persisted.modelSelectionIntentV2).toMatchObject({ v: 2, ref: { source: 'team_resource',
@@ -1648,6 +1666,7 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
         expect(remote.writes.map(input => SessionTeamCredentialBindingMetadataPatchV1Schema.parse(input)))
             .toEqual([expect.objectContaining({ teamCredentialBindings: [expect.objectContaining({
                 resourceId: ref.resourceId, teamId: ref.teamId, deliveryMode: ref.deliveryMode,
+                providerModelSelection: { agentTargetKey: ref.agentTargetKey, modelId: 'muse-spark-1.3' },
             })] })]);
         expect(rpc.session).not.toHaveBeenCalled();
     });
@@ -1662,14 +1681,21 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
             expectedResourceRevision: 0, deliveryMode,
             agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'muse-spark-1.2' };
         const remote = serveSession(seedSession(true, { modelSelectionIntentV2: { v: 2, updatedAt: 10, ref } }));
+        if (deliveryMode === 'direct') await admitDirectTeamModelOnOwnMachine();
         const { source: _source, ...retainedSelection } = ref;
         const result = await createDefaultActionExecutor().execute('session.model.set', {
             sessionId: 'session_1', applyTiming,
             ...(explicit ? { teamCredentialModel: { kind: 'team_credential_provider_model' as const,
                 ...retainedSelection, modelId: 'muse-spark-1.3' } } : { modelId: 'muse-spark-1.3' }),
         }, { serverId, surface: 'ui' });
-        expect(result).toMatchObject({ ok: false, errorCode: 'restart_required' });
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'restart_required' });
         expect(SessionModelSelectionV2Schema.parse(remote.readMetadata().modelSelectionIntentV2).ref).toEqual({ ...ref, modelId: 'muse-spark-1.3' });
+        const [write] = remote.writes.map(input => SessionTeamCredentialBindingMetadataPatchV1Schema.parse(input));
+        if (deliveryMode !== 'vendor-native') {
+            expect(write?.teamCredentialBindings[0]).toMatchObject({
+                resourceId: ref.resourceId, providerModelSelection: { agentTargetKey: ref.agentTargetKey, modelId: 'muse-spark-1.3' },
+            });
+        }
         expect(rpc.session).not.toHaveBeenCalled();
     });
 

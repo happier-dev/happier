@@ -5,6 +5,7 @@ import { resolveHappierMinimumInteractiveTargetSize } from '@happier-dev/plugin-
 import { HAPPIER_ICON_BUTTON_SIZE, HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 
 import { useDestinationFocus } from '@/components/appShell/workspace/destinationInstanceContext';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 /**
  * The room the Side Chat launcher takes at the page column's top trailing corner, its own square and the gap before
@@ -32,11 +33,13 @@ const SLOT_STYLE = { flexDirection: 'row', alignItems: 'center' } as const;
 
 /**
  * In the desktop title strip's trailing controls, before Voice: where `SideChatHost` stands its launcher in the
- * strip's own flow. Empty and without width outside a Side Chat host.
+ * strip's own flow. Empty and without width outside a Side Chat host, and while the shell keeps the strip mounted but
+ * hidden (a window narrowed to a phone's width).
  */
 export function SideChatTitleStripLauncherSlot(): React.ReactNode {
     const attach = React.useContext(SideChatLauncherSlotContext);
-    return attach ? React.createElement(View, { ref: attach, testID: 'side-chat-launcher-slot', style: SLOT_STYLE }) : null;
+    const presented = useLayoutPresentationActive();
+    return attach && presented ? React.createElement(View, { ref: attach, testID: 'side-chat-launcher-slot', style: SLOT_STYLE }) : null;
 }
 
 /**

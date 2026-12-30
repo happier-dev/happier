@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { resolveAgentCliOverrideEnvKey } from '../../agents/cliProgram.js';
 
 const NonEmptyStringSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 const UniqueNonEmptyStringsSchema = lazyZodSchema(() => z.array(NonEmptyStringSchema).check(z.minLength(1), z.refine((values) => new Set(values).size === values.length, 'Entries must be unique.')));
@@ -291,3 +292,8 @@ export const PluginAgentCliMetadataSchema = lazyZodSchema(() => z.strictObject({
   auth: PluginAgentCliAuthMetadataSchema,
 }));
 export type PluginAgentCliMetadata = z.infer<typeof PluginAgentCliMetadataSchema>;
+
+/** Whether the selected launch names a program for this Agent. The native launcher validates it. */
+export function hasAgentCliOverride(agentId: string, readValue: (key: string) => string | undefined): boolean {
+  return Boolean(readValue(resolveAgentCliOverrideEnvKey(agentId))?.trim());
+}

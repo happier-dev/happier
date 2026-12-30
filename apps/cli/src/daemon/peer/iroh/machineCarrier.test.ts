@@ -145,9 +145,11 @@ describe('machine/1 carrier lifecycle', () => {
             'assertMachineCarrierEndpointIdentity',
             'awaitMachineCarrierControlPlane',
             'awaitMachineCarrierTunnelOpen',
+            'createMachineEndpointProof',
             'machineCarrierRouteMismatchError',
             'machineCarrierUnavailableError',
             'readExpectedMachineEndpoint',
+            'readMachineCarrierPublication',
             'readMachinesUnreachableCode',
             'verifyMachineCarrierHandshakeV1',
         ].sort());

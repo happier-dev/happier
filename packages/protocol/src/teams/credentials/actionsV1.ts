@@ -1,6 +1,7 @@
 import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from '../../actions/executor/types.js';
+import type { PrivateLabelRecipientCensusOwnerV1 } from '../../crypto/privateLabelRecipientCensusV1.js';
 import type { PrivateLabelBindingV1 } from '../../crypto/privateLabelV1.js';
 import { createActionExecuteFailureError } from '../../actions/actionExecutionResult.js';
 import { TEAM_CREDENTIAL_CREATE_ACTION_ID_V1, TEAM_CREDENTIAL_UPDATE_ACTION_ID_V1,
@@ -72,6 +73,10 @@ export const TeamCredentialCreateActionInputV1Schema = lazyZodSchema(() => z.str
 }));
 export type TeamCredentialCreateActionInputV1 = z.infer<typeof TeamCredentialCreateActionInputV1Schema>;
 
+export const TeamCredentialCreateActionOutputV1Schema = lazyZodSchema(() => z.safeExtend(TeamCredentialResourceSummaryV1Schema, {
+  readableCopiesNotice: z.optional(z.string()),
+}));
+
 export async function prepareTeamCredentialCreateActionInput(
   input: TeamCredentialCreateActionInputV1,
   prepare: ActionExecutorDeps['privateLabelPrepare'],
@@ -79,7 +84,8 @@ export async function prepareTeamCredentialCreateActionInput(
 ): Promise<TeamCredentialResourceCreateInputV1> {
   if (typeof input.displayName !== 'string') return { ...input, displayName: input.displayName };
   const displayName = await prepareTeamCredentialLabel(TEAM_CREDENTIAL_CREATE_ACTION_ID_V1, prepare, context,
-    () => Promise.resolve(input.teamId), teamCredentialDisplayNamePrivateLabelBindingV1(input.resourceId), input.displayName);
+    async () => input.teamId === null ? credentialAccountLabelOwner(context.externalActionExecutionAuthorization?.requesterHttpProjection?.accountId
+      ?? context.expectedAccountId ?? context.runtimeAccountId) : { kind: 'team', teamId: input.teamId }, teamCredentialDisplayNamePrivateLabelBindingV1(input.resourceId), input.displayName);
   return TeamCredentialResourceCreateInputV1Schema.parse({ ...input, displayName });
 }
 
@@ -93,12 +99,15 @@ export async function prepareTeamCredentialUpdateActionInput(
   input: TeamCredentialUpdateActionInputV1,
   prepare: ActionExecutorDeps['privateLabelPrepare'],
   context: ActionExecutorContext,
-  readTeamId: (resourceId: string) => Promise<string>,
+  readResource: (resourceId: string) => Promise<Readonly<{ teamId: string | null; custodianAccountId: string | null }>>,
 ) {
   const value = input.displayName ?? input.replacement?.displayName;
   if (typeof value !== 'string') return TeamCredentialResourceUpdateInputV1Schema.parse(input);
   const displayName = await prepareTeamCredentialLabel(TEAM_CREDENTIAL_UPDATE_ACTION_ID_V1, prepare, context,
-    () => readTeamId(input.resourceId), teamCredentialDisplayNamePrivateLabelBindingV1(input.resourceId), value);
+    async () => {
+      const { teamId, custodianAccountId } = await readResource(input.resourceId);
+      return teamId === null ? credentialAccountLabelOwner(custodianAccountId) : { kind: 'team', teamId };
+    }, teamCredentialDisplayNamePrivateLabelBindingV1(input.resourceId), value);
   return TeamCredentialResourceUpdateInputV1Schema.parse(input.replacement
     ? { ...input, replacement: { ...input.replacement, displayName } }
     : { ...input, displayName });
@@ -108,12 +117,21 @@ export async function prepareTeamCredentialExternalKeyCreateActionInput(
   input: TeamCredentialExternalKeyCreateActionInputV1,
   prepare: ActionExecutorDeps['privateLabelPrepare'],
   context: ActionExecutorContext,
-  readTeamId: (resourceId: string) => Promise<string>,
+  readTeamId: (resourceId: string) => Promise<string | null>,
 ): Promise<TeamCredentialExternalApiKeyCreateInputV1> {
   if (typeof input.label !== 'string') return { ...input, label: input.label };
   const label = await prepareTeamCredentialLabel(TEAM_CREDENTIAL_EXTERNAL_KEY_CREATE_ACTION_ID_V1, prepare, context,
-    () => readTeamId(input.resourceId), teamCredentialExternalApiKeyLabelPrivateLabelBindingV1(input.keyId), input.label);
+    async () => {
+      const teamId = await readTeamId(input.resourceId);
+      if (teamId === null) throw createActionExecuteFailureError({ ok: false, errorCode: 'not_found_or_not_visible', error: 'Team credential not found' });
+      return { kind: 'team', teamId };
+    }, teamCredentialExternalApiKeyLabelPrivateLabelBindingV1(input.keyId), input.label);
   return TeamCredentialExternalApiKeyCreateInputV1Schema.parse({ ...input, label });
+}
+
+function credentialAccountLabelOwner(accountId: string | null | undefined): PrivateLabelRecipientCensusOwnerV1 {
+  if (!accountId) throw createActionExecuteFailureError({ ok: false, errorCode: 'client_required', error: 'Credential label preparation requires the Account client' });
+  return { kind: 'account', accountId };
 }
 
 async function prepareTeamCredentialLabel(
@@ -121,13 +139,13 @@ async function prepareTeamCredentialLabel(
     | typeof TEAM_CREDENTIAL_EXTERNAL_KEY_CREATE_ACTION_ID_V1,
   prepare: ActionExecutorDeps['privateLabelPrepare'],
   context: ActionExecutorContext,
-  readTeamId: () => Promise<string>,
+  readOwner: () => Promise<PrivateLabelRecipientCensusOwnerV1>,
   binding: PrivateLabelBindingV1,
   value: string,
 ) {
   if (!prepare) throw createActionExecuteFailureError({ ok: false, errorCode: 'client_required', error: 'Credential label preparation requires the Account client' });
   const [label] = await prepare({ actionId,
-    owner: { kind: 'team', teamId: await readTeamId() },
+    owner: await readOwner(),
     labels: [{ binding, value }],
     ...(context.signal ? { signal: context.signal } : {}),
   }, context);
@@ -135,7 +153,7 @@ async function prepareTeamCredentialLabel(
 }
 
 export const TeamCredentialTestActionInputV1Schema = lazyZodSchema(() => z.strictObject({
-  teamId: z.string().check(z.minLength(1), z.maxLength(256)),
+  teamId: z.nullable(z.string().check(z.minLength(1), z.maxLength(256))),
   resourceId: z.string().check(z.minLength(1), z.maxLength(256)),
 }));
 export type TeamCredentialTestActionInputV1 = z.infer<typeof TeamCredentialTestActionInputV1Schema>;
@@ -157,7 +175,7 @@ export type TeamCredentialTestActionOutputV1 = z.infer<typeof TeamCredentialTest
 
 /** A user/Agent observation, never the daemon's recipient or envelope census. */
 export const TeamCredentialPreparationInputV1Schema = lazyZodSchema(() => z.strictObject({
-  teamId: z.string().check(z.minLength(1), z.maxLength(256)),
+  teamId: z.nullable(z.string().check(z.minLength(1), z.maxLength(256))),
   resourceId: z.string().check(z.minLength(1), z.maxLength(256)),
   view: z._default(z.literal('readiness'), 'readiness'),
 }));
@@ -244,7 +262,7 @@ export const TEAM_CREDENTIAL_ACTION_OUTPUT_SCHEMAS_V1 = lazyDefinition(() => ({
   'teams.credentials.sourceResources.list': TeamCredentialSourceResourceListOutputV1Schema,
   'teams.credentials.get': TeamCredentialResourceSummaryV1Schema,
   'teams.credentials.entitled.list': z.union([TeamCredentialResourceEntitledPageV1Schema, TeamCredentialResourceDiscoveryPageV1Schema]),
-  'teams.credentials.create': TeamCredentialResourceSummaryV1Schema,
+  'teams.credentials.create': TeamCredentialCreateActionOutputV1Schema,
   'teams.credentials.update': TeamCredentialResourceMutationResultV1Schema,
   'teams.credentials.audience.set': TeamCredentialResourceMutationResultV1Schema,
   'teams.credentials.delete': TeamCredentialResourceMutationResultV1Schema,

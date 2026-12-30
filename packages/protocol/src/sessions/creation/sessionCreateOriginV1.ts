@@ -4,7 +4,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { ExecutionRunIdSchema, SessionIdSchema } from '../idsV1.js';
 import { SessionDiscussionParticipantV1Schema } from './sessionDiscussionParticipantV1.js';
-import { DiscussionModelParticipantLaunchV1Schema } from '../../discussions/modelParticipantLaunch.js';
+import { DiscussionReservedParticipantLaunchV1Schema } from '../../discussions/modelParticipantLaunch.js';
 import { SessionWorkDepthV1Schema } from './sessionWorkDepthV1.js';
 
 export { SessionWorkDepthV1Schema } from './sessionWorkDepthV1.js';
@@ -18,7 +18,7 @@ const SessionCreateOriginFieldsBaseV1Schema = lazyZodSchema(() => z.strictObject
   originSessionId: zMini.optional(asProtocolZod(SessionIdSchema)),
   originRunId: zMini.optional(ExecutionRunIdSchema),
   discussionParticipant: z.optional(SessionDiscussionParticipantV1Schema),
-  discussionParticipantLaunch: z.optional(DiscussionModelParticipantLaunchV1Schema),
+  discussionParticipantLaunch: z.optional(DiscussionReservedParticipantLaunchV1Schema),
   workDepth: z.optional(SessionWorkDepthV1Schema),
 }));
 export type SessionCreateOriginFieldsV1 = z.infer<typeof SessionCreateOriginFieldsBaseV1Schema>;

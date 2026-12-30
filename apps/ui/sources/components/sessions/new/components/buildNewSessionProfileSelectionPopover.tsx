@@ -14,12 +14,10 @@ type Params = Readonly<{
     profilesProps: NewSessionWizardProfilesProps;
     serverId?: string | null;
     machineName?: string | null;
-    folderLabel?: string | null;
     popoverBoundaryRef: React.RefObject<any> | null;
 }>;
 
 type Result = Readonly<{
-    sharedProfilesListProps: ReturnType<typeof buildNewSessionProfilesListProps>;
     profilePopover: React.ComponentProps<typeof AgentInput>['profilePopover'];
 }>;
 
@@ -71,26 +69,28 @@ export function buildNewSessionProfileSelectionPopover(params: Params): Result {
         onRequestClose: params.profilesProps.closeStartAs,
         // Who is in a Crew is a pushed step of the list, which a phone needs a sheet for.
         phonePresentation: 'sheet',
+        phoneSheetHeightFraction: 0.86,
         maxHeightCap: 560,
         maxWidthCap: 780,
-        renderContent: ({ maxHeight, presentation, requestClose }) => (
+        renderContent: ({ maxHeight, presentation, requestClose, inline }) => (
             <NewSessionStartAsContent
                 maxHeight={maxHeight}
                 presentation={presentation}
                 requestClose={requestClose}
+                inline={inline}
                 profilesListProps={sharedProfilesListProps}
                 crewSelection={crewSelection}
                 roleSelection={roleSelection}
+                onUseRequest={params.profilesProps.onUseRequest}
                 useOwnAccount={params.profilesProps.useOwnAccountForThisStart}
                 serverId={params.serverId}
                 machineName={params.machineName}
-                folderLabel={params.folderLabel}
+                folder={params.profilesProps.startAsFolder}
+                permissionLabel={params.profilesProps.startAsPermissionLabel}
+                readStartSetup={params.profilesProps.readStartSetup}
             />
         ),
     };
 
-    return {
-        sharedProfilesListProps,
-        profilePopover,
-    };
+    return { profilePopover };
 }

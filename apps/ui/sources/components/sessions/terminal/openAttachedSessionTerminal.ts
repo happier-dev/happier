@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { isAttachedSessionTerminalAvailableForSession } from '@/agents/registry/registryUiBehavior';
+import { resolveAttachedSessionTerminalRefusal, type AttachedSessionTerminalRefusal } from '@/agents/registry/registryUiBehavior';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
 import { useReadSessionCockpitChromeRegistration } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
@@ -18,22 +18,23 @@ import { useDestinationPaneScopeId } from '@/components/appShell/workspace/Desti
 
 export type AttachedSessionTerminalUnavailableReason =
     | 'missing_session'
-    | 'session_not_attachable'
+    | AttachedSessionTerminalRefusal
     | 'separate_users'
     | 'missing_machine'
     | TerminalDisabledReason
     | 'cli_update_required';
 
 /**
- * Why the agent's own terminal cannot be shown, in words. `session_not_attachable` and `separate_users`
- * are said only where the caller offers the terminal itself (the pane's + menu); the chat card
- * stays silent for them because it never offers the terminal then.
+ * The pane's + menu explains unavailable Agent terminals. Chat cards omit these explanations
+ * when they have no Agent terminal action to offer.
  */
 export function resolveAttachedTerminalUnavailableMessage(
     reason: AttachedSessionTerminalUnavailableReason | null,
     options?: Readonly<{ includeNotAttachable?: boolean }>,
 ): string | null {
     switch (reason) {
+        case 'open_in_herdr':
+            return t('tools.askUserQuestion.attachedTerminalNotice.openInHerdr');
         case 'missing_machine':
             return t('terminalEmbedded.errors.missingMachineTarget');
         case 'terminal_disabled_local':
@@ -46,6 +47,10 @@ export function resolveAttachedTerminalUnavailableMessage(
             return t('deps.ui.notAvailableUpdateCli');
         case 'session_not_attachable':
             return options?.includeNotAttachable ? t('terminalWorkspace.agentNotAttachable') : null;
+        case 'session_inactive':
+            return options?.includeNotAttachable ? t('terminalEmbedded.errors.sessionNotRunning') : null;
+        case 'terminal_host_unavailable':
+            return options?.includeNotAttachable ? t('newSession.terminalHostUnavailableTitle') : null;
         case 'separate_users':
             return options?.includeNotAttachable ? t('terminalWorkspace.agentSeparateUsers') : null;
         default:
@@ -79,13 +84,13 @@ export function useOpenAttachedSessionTerminal(sessionId: string | null, serverI
         () => ({ sessions: normalizedSessionId ? [normalizedSessionId] : EMPTY_SESSION_IDS }),
         [normalizedSessionId],
     );
-    const sessionAttachability = useStorage((state): 'missing_session' | 'session_not_attachable' | null => {
+    const sessionAttachability = useStorage((state): 'missing_session' | AttachedSessionTerminalRefusal | null => {
         if (!normalizedSessionId) return 'missing_session';
         const suppliedSessionMatches = suppliedSession?.id === normalizedSessionId
             && (!normalizedServerId || areServerProfileIdentifiersEquivalent(suppliedSession.serverId, normalizedServerId));
         const session = suppliedSessionMatches ? suppliedSession : state.sessions[normalizedSessionId];
         if (!session || (normalizedServerId && !areServerProfileIdentifiersEquivalent(session.serverId, normalizedServerId))) return 'missing_session';
-        return isAttachedSessionTerminalAvailableForSession(session) ? null : 'session_not_attachable';
+        return resolveAttachedSessionTerminalRefusal(session);
     }, sessionScope);
     const machineTarget = useSessionMachineTarget(normalizedSessionId, normalizedServerId);
     const daemonTerminalSessionAttachSupported = useServerScopedMachine(
@@ -96,7 +101,7 @@ export function useOpenAttachedSessionTerminal(sessionId: string | null, serverI
     const machineHasNoTerminalHost = useServerScopedMachine(normalizedServerId, machineTarget?.machineId ?? '', selectMachineHasNoTerminalHost);
     const terminalAvailability = useSessionTerminalAvailability(normalizedServerId);
     const unavailableReason: AttachedSessionTerminalUnavailableReason | null = sessionAttachability !== null
-        ? sessionAttachability === 'session_not_attachable' && machineHasNoTerminalHost ? 'separate_users' : sessionAttachability
+        ? (sessionAttachability === 'session_not_attachable' || sessionAttachability === 'terminal_host_unavailable') && machineHasNoTerminalHost ? 'separate_users' : sessionAttachability
         : !machineTarget
             ? 'missing_machine'
             : terminalAvailability.terminalDisabledReason

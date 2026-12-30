@@ -85,6 +85,7 @@ import {
     cancelAccountPasswordEnrollmentExternalAuth,
     clearAccountPasswordEnrollmentExternalAuthCustody,
     guardAccountEncryptionFirstKeyCredentialMutation,
+    openAccountEncryptionFirstKeyExternalAuthUrl,
     readAccountPasswordEnrollmentExternalAuthCallbackContext,
     resumeAccountPasswordEnrollmentExternalAuth,
     resumeAccountEncryptionFirstKeyExternalAuth,
@@ -117,9 +118,11 @@ import {
 import {
     classifyAccountServiceOAuthCallbackFailure,
     classifyOAuthProviderRejection,
+    describeAccountServiceFailure,
     describeHomeOAuthFinalizeFailure,
     describeHomeNotAnswering,
     describeOAuthSignInFailure,
+    describeSignInError,
     type AccountServiceFailureCode,
 } from '@/components/account/auth/accountServiceFailurePresentation';
 import { TeamInvitationPostAuthContinuationV1Schema } from '@happier-dev/protocol/teams';
@@ -327,6 +330,14 @@ function activateOAuthReturnHome(serverId: string, refreshAuth: () => Promise<vo
     });
 }
 
+function clearReturnedExternalAuth(custody: PendingExternalAuth) {
+    return TokenStorage.clearPendingExternalAuth({
+        serverUrl: custody.serverUrl,
+        serverId: custody.serverId,
+        removeExact: custody,
+    });
+}
+
 function OAuthProviderReturnBody() {
     const router = useRouter();
     const destinationRouter = useDestinationRouter();
@@ -368,7 +379,7 @@ function OAuthProviderReturnBody() {
         pending: PendingAccountDirectoryAuth | null;
         returnTo: string;
     }>>(null);
-    const accountDirectoryCredentialCommitStartedRef = React.useRef(false);
+    const credentialCommitStartedRef = React.useRef(false);
     const pendingAuthContextRef = React.useRef<null | Readonly<{
         providerId: string;
         providerName: string;
@@ -380,8 +391,8 @@ function OAuthProviderReturnBody() {
         intent: 'signup' | 'reset' | null;
         accountContinuation?: AccountHomeAuthenticationContinuation;
         teamContinuation?: NonNullable<PendingExternalAuth['teamContinuation']>;
-        continuationCustody?: PendingExternalAuth;
-        signal: AbortSignal;
+        continuationCustody: PendingExternalAuth;
+        controller: AbortController;
         returnTo: string;
         serverUrl?: string;
         serverId?: string;
@@ -433,13 +444,13 @@ function OAuthProviderReturnBody() {
         || resolvedCredentialTarget === ACCOUNT_DIRECTORY_PURPOSE;
 
     const returnHomeAuthenticationRequired = React.useCallback(async (ctx: NonNullable<typeof pendingAuthContextRef.current>) => {
-        if (!ctx.accountContinuation || !ctx.continuationCustody) return false;
+        if (!ctx.accountContinuation) return false;
         const custody = ctx.continuationCustody;
-        if (ctx.signal.aborted || !await TokenStorage.isPendingExternalAuthContinuationCurrent(custody)) return true;
+        if (ctx.controller.signal.aborted || !await TokenStorage.isPendingExternalAuthContinuationCurrent(custody)) return true;
         const destination = createAccountServiceReturn(ctx.accountContinuation);
         if (!destination) return true;
         await TokenStorage.clearPendingExternalAuth({ serverUrl: custody.serverUrl!, serverId: custody.serverId });
-        if (ctx.signal.aborted) return true;
+        if (ctx.controller.signal.aborted) return true;
         if (!await TokenStorage.recordAccountDirectoryOAuthReturn({ ...ctx.accountContinuation,
             homeAuthenticationFailure: { homeServerIdentityId: ctx.accountContinuation.homeServerIdentityId, code: 'restore_required' },
         }, { expectedCredentialTokenDigest: ctx.accountContinuation.credentialTokenDigest })) return true;
@@ -459,7 +470,7 @@ function OAuthProviderReturnBody() {
             setBusy(true);
             let closeTransport = async () => {};
             let continuationPending = ctx.continuationCustody;
-            const { signal } = ctx;
+            const { signal } = ctx.controller;
             const ownsSavedContinuation = async () => (!ctx.accountContinuation && !ctx.teamContinuation && ctx.intent !== 'reset')
                 || Boolean(continuationPending && await TokenStorage.isPendingExternalAuthContinuationCurrent(continuationPending) && !signal.aborted);
             const ownsContinuation = async () => !signal.aborted && await ownsSavedContinuation() && !signal.aborted;
@@ -467,13 +478,7 @@ function OAuthProviderReturnBody() {
             // page it started from; only an ordinary Home attempt falls to the root.
             const failureReturnTo = ctx.teamContinuation ? ctx.returnTo : '/';
             const iconName = oauthProviderIconName(ctx.providerId, ctx.presentation);
-            const clearTeamContinuationCustody = () => {
-                return TokenStorage.clearPendingExternalAuth(continuationPending ? {
-                    removeExact: continuationPending,
-                    ...(ctx.serverUrl ? { serverUrl: ctx.serverUrl } : {}),
-                    ...(ctx.serverId ? { serverId: ctx.serverId } : {}),
-                } : {});
-            };
+            const clearTeamContinuationCustody = () => clearReturnedExternalAuth(continuationPending);
             const showFinalizeFailure = async (presentation: ReturnType<typeof describeHomeOAuthFinalizeFailure>) => {
                 if (!await ownsContinuation()) return;
                 await clearTeamContinuationCustody();
@@ -506,22 +511,15 @@ function OAuthProviderReturnBody() {
                 if (params.mode === 'e2ee' && !secret) {
                     const seed = getRandomBytes(32);
                     secret = encodeBase64(seed, 'base64url');
-                    const stored =
-                        await TokenStorage.setPendingExternalAuth({
-                            provider: ctx.providerId,
-                            ...(ctx.presentation ? { presentation: ctx.presentation } : {}),
-                            ...(ctx.proof ? { proof: ctx.proof } : {}),
-                            secret,
-                            ...(ctx.intent ? { intent: ctx.intent } : {}),
-                            ...(ctx.serverUrl ? { serverUrl: ctx.serverUrl } : {}),
-                            ...(ctx.serverId ? { serverId: ctx.serverId } : {}),
-                            ...(ctx.returnTo ? { returnTo: ctx.returnTo } : {}),
-                            ...(ctx.accountContinuation ? { accountContinuation: ctx.accountContinuation } : {}),
-                            ...(ctx.teamContinuation ? { teamContinuation: ctx.teamContinuation } : {}),
-                        }, ctx.serverUrl ? {
-                            serverUrl: ctx.serverUrl,
-                            ...(ctx.serverId ? { serverId: ctx.serverId } : {}),
-                        } : undefined);
+                    const updatedCustody = { ...continuationPending, secret };
+                    const stored = await TokenStorage.setPendingExternalAuth(updatedCustody, ctx.serverUrl ? {
+                        serverUrl: ctx.serverUrl,
+                        serverId: ctx.serverId,
+                    } : undefined);
+                    if (signal.aborted) {
+                        if (stored) await clearReturnedExternalAuth(updatedCustody);
+                        return;
+                    }
                     if (!stored) {
                         const guard =
                             await guardAccountEncryptionFirstKeyCredentialMutation();
@@ -534,8 +532,8 @@ function OAuthProviderReturnBody() {
                         }
                         return;
                     }
-                    pendingAuthContextRef.current = { ...ctx, secret };
-                    if (continuationPending) continuationPending = { ...continuationPending, secret };
+                    continuationPending = updatedCustody;
+                    pendingAuthContextRef.current = { ...ctx, secret, continuationCustody: updatedCustody };
                 }
 
                 const base = typeof ctx.serverUrl === 'string' ? ctx.serverUrl.trim().replace(/\/+$/, '') : '';
@@ -611,42 +609,42 @@ function OAuthProviderReturnBody() {
                         };
                         const supportsSharing = await isSessionSharingSupported({ ...(ctx.serverId ? { serverId: ctx.serverId } : {}) });
                         const binding = supportsSharing ? await buildContentKeyBinding(secretBytes) : {};
-                        const signup = !reset && (ctx.intent === 'signup' || !ctx.secret);
-                        const signupEndpoint = { endpointUrl: address, ...acquired?.transport,
+                        const provisioningEndpoint = { endpointUrl: address, ...acquired?.transport,
                             runtimeOrigin: acquired?.transport.runtimeOrigin ?? undefined, serverId: ctx.serverId, serverIdentityId };
                         const finalize = (resetConfirmation?: ProviderResetConfirmation) => finalizeKeyedExternalOAuth({
                             providerId: ctx.providerId,
                             pending: { ...pending, ...binding, ...(reset ? { reset: true, resetConfirmation } : {}) },
                             secret: secretBytes, expectedAudience: { origin, serverIdentityId },
-                            credentialKind: 'account', bootstrapping: reset || signup,
+                            // This Home return uses a fresh key generated for this attempt.
+                            credentialKind: 'account', bootstrapping: true,
                             request, ownsCustody: ownsContinuation, signal,
-                            ...(signup ? { provisioningFinalize: {
-                                request: createServerFetchAtEndpoint({ ...signupEndpoint, credentials: null }),
-                                endpoint: signupEndpoint,
+                            ...(!reset || typeof resetConfirmation === 'number' ? { provisioningFinalize: {
+                                request: createServerFetchAtEndpoint({ ...provisioningEndpoint, credentials: null }),
+                                endpoint: provisioningEndpoint,
+                                onIssued: () => { credentialCommitStartedRef.current = true; },
                                 onUnconfirmed: async (key) => await discloseUnconfirmedProvisionedRecoveryKey(key, { serverUrl: address, serverId: ctx.serverId }, address),
                             } } : {}),
                         });
                         response = await finalize(reset ? 'preview' : undefined);
-                        if (reset && response.status === 409) {
+                        while (reset && response.status === 409) {
                             const preview = ProviderResetConfirmationRequiredSchema.safeParse(await response.clone().json().catch(() => null));
-                            if (preview.success) {
-                                if (!await ownsContinuation()) return;
-                                const count = preview.data.teamArtifactCustodyLossCount;
-                                const body = t('connect.lostAccessConfirmBody');
-                                const confirmed = await Modal.confirm(
-                                    t('connect.lostAccessConfirmTitle'),
-                                    count > 0 ? [body, t('connect.lostAccessTeamItemsWarning', { count })].join('\n\n') : body,
-                                    { confirmText: t('connect.lostAccessConfirmButton'), destructive: true },
-                                );
-                                if (!await ownsContinuation()) return;
-                                if (!confirmed) {
-                                    await clearTeamContinuationCustody();
-                                    pendingAuthContextRef.current = null;
-                                    replaceAdmitted(admitInternalRouteHref(admitOpaqueInternalReturnPath(ctx.returnTo) ?? '/'));
-                                    return;
-                                }
-                                response = await finalize(count);
+                            if (!preview.success) break;
+                            if (!await ownsContinuation()) return;
+                            const count = preview.data.teamArtifactCustodyLossCount;
+                            const body = t('connect.lostAccessConfirmBody');
+                            const confirmed = await Modal.confirm(
+                                t('connect.lostAccessConfirmTitle'),
+                                count > 0 ? [body, t('connect.lostAccessTeamItemsWarning', { count })].join('\n\n') : body,
+                                { confirmText: t('connect.lostAccessConfirmButton'), destructive: true },
+                            );
+                            if (!await ownsContinuation()) return;
+                            if (!confirmed) {
+                                await clearTeamContinuationCustody();
+                                pendingAuthContextRef.current = null;
+                                replaceAdmitted(admitInternalRouteHref(admitOpaqueInternalReturnPath(ctx.returnTo) ?? '/'));
+                                return;
                             }
+                            response = await finalize(count);
                         }
                     } finally {
                         secretBytes.fill(0);
@@ -690,7 +688,12 @@ function OAuthProviderReturnBody() {
                             setExternalFailure({ presentation: describeOAuthSignInFailure(invalidSignIn), iconName, restart: admitInternalRouteHref(failureReturnTo) });
                             return;
                         }
+                        if (signal.aborted) {
+                            await clearReturnedExternalAuth(updatedPending);
+                            return;
+                        }
                         continuationPending = updatedPending;
+                        pendingAuthContextRef.current = { ...ctx, continuationCustody: updatedPending };
                         retainPostAuthInvitation = true;
                     }
                     const persistenceOptions = {
@@ -702,6 +705,7 @@ function OAuthProviderReturnBody() {
                         } : {}),
                         signInMethodId: ctx.providerId,
                     } as const;
+                    credentialCommitStartedRef.current = true;
                     let kept = false;
                     await presentFirstKeyCredentialLifecycle({
                         run: async () => {
@@ -724,9 +728,7 @@ function OAuthProviderReturnBody() {
                             // Only a retained invitation continuation keeps the
                             // pending record; the Team page drops its secret and removes
                             // it once the invitation has a final answer.
-                            const cleared = ctx.teamContinuation
-                                ? !retainPostAuthInvitation && await clearTeamContinuationCustody()
-                                : await TokenStorage.clearPendingExternalAuth();
+                            const cleared = !retainPostAuthInvitation && await clearTeamContinuationCustody();
                             pendingAuthContextRef.current = null;
                             setUsernameHint(null);
                             setProvisioningChoice(null);
@@ -808,6 +810,7 @@ function OAuthProviderReturnBody() {
                     : describeHomeSilence(ctx.serverUrl ?? getActiveServerSnapshot().serverUrl));
             } finally {
                 await closeHomeAuthenticationTransport(closeTransport);
+                credentialCommitStartedRef.current = false;
                 setBusy(false);
             }
         })();
@@ -868,16 +871,19 @@ function OAuthProviderReturnBody() {
         finalizeAuth({ mode: nextCtx.secret ? 'e2ee' : 'plain' });
     }, [busy, directoryProvisioningRequired, finalizeAuth, resolvedPending, router, usernameValue]);
 
-    const cancelUsername = React.useCallback(() => {
-        fireAndForget((async () => {
-            await TokenStorage.clearPendingExternalAuth();
-        })(), { tag: 'OAuthProviderReturn.cancelUsername' });
-        pendingAuthContextRef.current = null;
-        setUsernameHint(null);
-        setUsernameValue('');
-        setProvisioningChoice(null);
-        router.replace('/');
+    const handleBack = React.useCallback(() => {
+        safeRouterBack({ router, fallbackHref: '/' });
     }, [router]);
+
+    const cancelHomeAuthentication = React.useCallback(async () => {
+        if (credentialCommitStartedRef.current) return;
+        const ctx = pendingAuthContextRef.current;
+        if (!ctx) return handleBack();
+        ctx.controller.abort('home-oauth-cancelled');
+        pendingAuthContextRef.current = null;
+        await clearReturnedExternalAuth(ctx.continuationCustody);
+        router.replace(admitInternalRouteHref(admitOpaqueInternalReturnPath(ctx.returnTo) ?? '/'));
+    }, [handleBack, router]);
 
     const chooseProvisioningMode = React.useCallback(async (mode: ProvisioningMode) => {
         const directoryAttempt = accountDirectoryAttemptRef.current;
@@ -1082,11 +1088,11 @@ function OAuthProviderReturnBody() {
             const exactCallbackDirectoryTarget = callbackDirectoryEndpoint && callbackDirectoryIdentity
                 ? { endpoint: callbackDirectoryEndpoint, serverIdentityId: callbackDirectoryIdentity }
                 : null;
-            const exactCallbackPending = resolvedDirectoryReturn && exactCallbackDirectoryTarget
-                ? await TokenStorage.getPendingAccountDirectoryAuth(exactCallbackDirectoryTarget, { includeExpired: true })
+            const exactCallbackCustody = resolvedDirectoryReturn && exactCallbackDirectoryTarget
+                ? await TokenStorage.resolvePendingAccountDirectoryAuthCustody(providerId, exactCallbackDirectoryTarget)
                 : null;
-            const directoryCustody = exactCallbackPending
-                ? { kind: 'matched' as const, pending: exactCallbackPending }
+            const directoryCustody = exactCallbackCustody && exactCallbackCustody.kind !== 'absent'
+                ? exactCallbackCustody
                 : resolvedDirectoryReturn && !exactCallbackDirectoryTarget && providerId
                     ? await TokenStorage.resolvePendingAccountDirectoryAuthCustody(providerId)
                     : resolvedDirectoryReturn
@@ -1138,7 +1144,7 @@ function OAuthProviderReturnBody() {
                     pending: pendingDirectoryAuth,
                     returnTo: directoryReturnTo,
                 };
-                accountDirectoryCredentialCommitStartedRef.current = false;
+                credentialCommitStartedRef.current = false;
                 const safeSetDirectoryJourney = (
                     state: AccountDirectoryCallbackState,
                 ) => {
@@ -1254,7 +1260,7 @@ function OAuthProviderReturnBody() {
                         provisioningMode,
                         ...(directoryTermsAccepted ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}),
                         onCredentialCommitStarted: () => {
-                            accountDirectoryCredentialCommitStartedRef.current = true;
+                            credentialCommitStartedRef.current = true;
                             setDirectoryStage('signing_in');
                         },
                         signal: controller.signal,
@@ -1447,10 +1453,14 @@ function OAuthProviderReturnBody() {
                 if (failure === 'cancelled') {
                     publishCancelledSignIn(iconName);
                 } else if (flow !== 'auth') {
-                    const message = error === 'oauth_not_configured'
-                        ? t('friends.providerGate.notConfigured', { provider: provider.displayName ?? providerId })
-                        : error === 'invalid_state' ? t('errors.oauthStateMismatch') : t('errors.operationFailed');
-                    await Modal.alert(t('common.error'), message);
+                    if (error === 'oauth_not_configured') {
+                        await Modal.alert(t('common.error'), t('friends.providerGate.notConfigured', { provider: provider.displayName ?? providerId }));
+                    } else if (error === 'invalid_state') {
+                        await Modal.alert(t('common.error'), t('errors.oauthStateMismatch'));
+                    } else {
+                        const { title, body } = describeAccountServiceFailure(failure);
+                        await Modal.alert(title, body);
+                    }
                 }
                 let passwordEnrollmentReturnTo = '/settings/account/security';
                 let authenticationReturnTo: Href = '/';
@@ -1501,11 +1511,7 @@ function OAuthProviderReturnBody() {
                                 if (failure !== 'cancelled') homeRetry = retry;
                             }
                         }
-                        await TokenStorage.clearPendingExternalAuth({
-                            serverUrl: pendingAuth.serverUrl,
-                            serverId: pendingAuth.serverId,
-                            removeExact: pendingAuth,
-                        });
+                        await clearReturnedExternalAuth(pendingAuth);
                     }
                 }
                 let restart: Href = '/settings/account';
@@ -1620,9 +1626,20 @@ function OAuthProviderReturnBody() {
                                         },
                                     }
                                     : {}),
-                                persistCredentials:
-                                    auth.loginWithCredentials,
+                                persistCredentials: auth.loginWithCredentials,
+                                signal: controller.signal,
+                                confirmFinishedRunHistory: async retained => {
+                                    if (disposed || controller.signal.aborted) return false;
+                                    const { confirmFirstKeyEncryptionRetry } = await import('@/components/settings/account/useCloudComputersBeforeEncryption');
+                                    if (disposed || controller.signal.aborted) return false;
+                                    return confirmFirstKeyEncryptionRetry(retained, firstKeyServerId ?? null, controller.signal);
+                                },
                             });
+                        if (disposed || controller.signal.aborted) return;
+                        if (resumed.authorizationUrl) {
+                            await openAccountEncryptionFirstKeyExternalAuthUrl(resumed.authorizationUrl);
+                            return;
+                        }
                         if (!disposed && !controller.signal.aborted && resumed.sharedReadersAwaitingEncryption) {
                             presentSharedReadersEncryptionNotice();
                         }
@@ -1630,7 +1647,8 @@ function OAuthProviderReturnBody() {
                     } catch (error) {
                         await Modal.alert(
                             t('common.error'),
-                            t('errors.oauthStateMismatch'),
+                            error instanceof HappyError && error.code === 'migration_too_large'
+                                ? error.message : t('errors.oauthStateMismatch'),
                         );
                         if (
                             !(error instanceof HappyError)
@@ -1714,10 +1732,8 @@ function OAuthProviderReturnBody() {
                         intent: (state.intent as any) ?? null,
                         ...(state.accountContinuation ? { accountContinuation: state.accountContinuation } : {}),
                         ...(state.teamContinuation ? { teamContinuation: state.teamContinuation } : {}),
-                        signal: controller.signal,
-                        ...(state.accountContinuation || state.teamContinuation || state.intent === 'reset'
-                            ? { continuationCustody: state }
-                            : {}),
+                        controller,
+                        continuationCustody: state,
                         returnTo,
                         serverUrl: state.serverUrl,
                         serverId: state.serverId,
@@ -1824,11 +1840,16 @@ function OAuthProviderReturnBody() {
                 });
                 return lifecycle.kind === 'completed';
             };
-            const describeConnectFailure = (error: unknown): string => {
+            const alertConnectFailure = async (error: unknown): Promise<void> => {
+                const homeUrl = connectTarget?.serverUrl ?? getActiveServerSnapshot().serverUrl;
                 if (isHomeIdentityMismatch(error)) {
-                    return t('errors.homeIdentityMismatch', { home: resolveHomeDisplayAddressForUrl(connectTarget?.serverUrl ?? getActiveServerSnapshot().serverUrl) });
+                    await Modal.alert(t('common.error'), t('errors.homeIdentityMismatch', { home: resolveHomeDisplayAddressForUrl(homeUrl) }));
+                } else if (error instanceof HappyError) {
+                    await Modal.alert(t('common.error'), mapFinalizeErrorToMessage(error.message));
+                } else {
+                    const { title, body } = describeSignInError(error, homeUrl);
+                    await Modal.alert(title, body);
                 }
-                return error instanceof HappyError ? mapFinalizeErrorToMessage(error.message) : t('errors.operationFailed');
             };
             const presentTeamConnectFailure = async (error: unknown): Promise<boolean> => {
                 if (!(error instanceof HappyError) || !isTeamAuthenticationFailureCode(error.message)) return false;
@@ -1855,7 +1876,7 @@ function OAuthProviderReturnBody() {
                     if (!await finalizeConnectAndAdoptCredential({ pending, username })) return;
                 } catch (e) {
                     if (await presentTeamConnectFailure(e)) return;
-                    await Modal.alert(t('common.error'), describeConnectFailure(e));
+                    await alertConnectFailure(e);
                 } finally {
                     safeSetBusy(false);
                 }
@@ -1896,7 +1917,9 @@ function OAuthProviderReturnBody() {
                     try {
                         await withConnectRequestContext((context) => provider.cancelConnectPending(credentials, pending, context));
                     } catch (error) {
-                        await Modal.alert(t('common.error'), isHomeIdentityMismatch(error) ? describeConnectFailure(error) : t('errors.operationFailed'));
+                        // The person cancelled and nothing was connected, whether or not the Home could clear its own note of it.
+                        if (isHomeIdentityMismatch(error)) await alertConnectFailure(error);
+                        else publishCancelledSignIn(iconName);
                     } finally {
                         await finalizeConnectNavigation();
                     }
@@ -1926,12 +1949,12 @@ function OAuthProviderReturnBody() {
                             await finalizeConnectNavigation();
                             return;
                         }
-                        await Modal.alert(t('common.error'), describeConnectFailure(e));
+                        await alertConnectFailure(e);
                         await finalizeConnectNavigation();
                         return;
                     }
 
-                    await Modal.alert(t('common.error'), describeConnectFailure(e));
+                    await alertConnectFailure(e);
                     await finalizeConnectNavigation();
                     return;
                 } finally {
@@ -1984,12 +2007,8 @@ function OAuthProviderReturnBody() {
         )?.accountId ?? '',
     ]);
 
-    const handleBack = React.useCallback(() => {
-        safeRouterBack({ router, fallbackHref: '/' });
-    }, [router]);
-
     const cancelAccountDirectoryJourney = React.useCallback(async () => {
-        if (accountDirectoryCredentialCommitStartedRef.current) return;
+        if (credentialCommitStartedRef.current) return;
         const attempt = accountDirectoryAttemptRef.current;
         attempt?.controller.abort('account-service-oauth-cancelled');
         const fallbackEndpoint = normalizeAccountDirectoryEndpoint(
@@ -2010,7 +2029,7 @@ function OAuthProviderReturnBody() {
                 .catch(() => false);
         }
         accountDirectoryAttemptRef.current = null;
-        accountDirectoryCredentialCommitStartedRef.current = false;
+        credentialCommitStartedRef.current = false;
         router.replace(admitInternalRouteHref(attempt?.pending?.accountEntryReturnTo ?? attempt?.returnTo ?? '/settings/account'));
     }, [resolvedEndpointIdentity, resolvedEndpointUrl, router]);
 
@@ -2052,7 +2071,7 @@ function OAuthProviderReturnBody() {
             if (signal.aborted) return;
         }
         accountDirectoryAttemptRef.current = null;
-        accountDirectoryCredentialCommitStartedRef.current = false;
+        credentialCommitStartedRef.current = false;
         router.replace(admitInternalRouteHref(pending?.accountEntryReturnTo ?? attempt?.returnTo ?? '/settings/account'));
     }, [busy, router]);
 
@@ -2129,7 +2148,7 @@ function OAuthProviderReturnBody() {
                 size="normal"
                 display="inverted"
                 title={t('common.cancel')}
-                onPress={resolvedDirectoryReturn || persistedAccountDirectoryReturn ? cancelAccountDirectoryJourney : cancelUsername}
+                onPress={resolvedDirectoryReturn || persistedAccountDirectoryReturn ? cancelAccountDirectoryJourney : cancelHomeAuthentication}
             />
         </View>
     ) : busy ? (
@@ -2217,9 +2236,9 @@ function OAuthProviderReturnBody() {
                 </AuthRouteStepFrame>
             );
         }
-        const canCancel = visibleAccountDirectoryJourney.kind === 'progress'
-            && visibleAccountDirectoryJourney.stage === 'signing_in'
-            && !accountDirectoryCredentialCommitStartedRef.current;
+        const canCancel = accountDirectoryJourney?.kind === 'progress'
+            && accountDirectoryJourney.stage === 'signing_in'
+            && !credentialCommitStartedRef.current;
         if (visibleAccountDirectoryJourney.kind === 'error') {
             const directoryFailure = describeOAuthSignInFailure(visibleAccountDirectoryJourney.failure);
             // A failed sign-in is the step's own answer (lab direction A): the provider's mark, what happened, and
@@ -2296,7 +2315,9 @@ function OAuthProviderReturnBody() {
             progress={{ index: 1, count: 3 }}
             title={wizardTitle}
             subtitle={wizardSubtitle}
-            onBack={visibleAccountDirectoryJourney ? cancelAccountDirectoryJourney : handleBack}
+            onBack={visibleAccountDirectoryJourney ? cancelAccountDirectoryJourney
+                : resolvedFlow === 'auth' ? cancelHomeAuthentication : handleBack}
+            backDisabled={credentialCommitStartedRef.current}
         >
             {body}
         </AuthRouteStepFrame>

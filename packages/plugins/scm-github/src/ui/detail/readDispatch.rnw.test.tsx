@@ -11,11 +11,16 @@ import {
 } from '@happier-dev/plugin-sdk/testing';
 import {
   describeTriageSourceFailureV1,
+  TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1,
+  TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1,
+  TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1,
   TriageDetailSurfaceInputV1Schema,
   TriageGetResultV1Schema,
 } from '@happier-dev/triage-protocol/v1';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { StrictJsonValueSchema } from '@happier-dev/protocol';
+import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/public-types';
+import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
 
 import { activate, activateAccount } from '../../activate.js';
 import { PLUGIN_MANIFEST } from '../../manifest.js';
@@ -43,6 +48,7 @@ import {
 } from '../../triage/__fixtures__/githubResponses.js';
 import {
   createStubGithubTransport,
+  GITHUB_TEST_ACCOUNT,
   githubChecksBatchResponse,
   githubChecksRollupCounts,
   readRecordedJsonBody,
@@ -53,6 +59,14 @@ import catalog from '../../../assets/i18n/fr.json';
 import { TriageEvidenceDisclosureProvider, TriagePostMutationCompletionProvider, useTriageEvidenceDisclosure,
   type TriageDetailStatusOfferV1 } from '@happier-dev/triage-sources/ui';
 import { useTriagePostMutationRow } from '../../../../triage/src/ui/detail/useTriagePostMutationRow.js';
+import { renderSurface as renderSessionCompanion } from '../../../../triage/src/ui/detail/sessionCompanion.js';
+import { buildTriageEntryDetailLaunchInput } from '../../../../triage/src/composer/entryDetailLaunchInput.js';
+import { buildTriageRouteSubPathV1, TRIAGE_ROUTE_DEFAULT_LENS_V1 } from '../../../../triage/src/ui/navigation/location.js';
+import { TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1, TriageReadEntryDetailInputV1Schema } from '../../../../triage/src/actions/entryDetailProtocol.js';
+import { readTriageEntryDetail } from '../../../../triage/src/actions/readEntryDetail.js';
+import { createTestkitCorpusCollections } from '../../../../triage/src/corpus/testkit/corpusCollections.test-support.js';
+import { administerConfiguredSourceInstance } from '../../../../triage/src/corpus/configuration/administerConfiguredSourceInstance.js';
+import { createTestkitSourceSessionRelations } from '../../../../triage/src/sessions/testkit/entrySessionTestkit.test-support.js';
 import { readTriageSelectedObservationV1 } from '../../../../triage/src/ui/window/selectedObservation.js';
 import { reobserveTriageEntry } from '../../../../triage/src/actions/reobserveEntry.js';
 import { TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1, TriageReobserveEntryInputV1Schema } from '../../../../triage/src/actions/reobserveEntryProtocol.js';
@@ -960,6 +974,95 @@ describe('registered GitHub detail read dispatch', () => {
     expect(dispatchedActions.filter(id => id === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readOverview)).toHaveLength(1);
     expect(dispatchedActions.filter(id => id === GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readCapabilities)).toHaveLength(0);
   });
+  it('opens the Session companion without directory reads and supplies both directories to the editor', async () => {
+    const route = 'octo-org/example-app';
+    const transport = createStubGithubTransport({ respond: request => {
+      const path = new URL(request.url).pathname;
+      if (path.endsWith('/issues/7')) return { status: 200, body: { ...GITHUB_ISSUE_RESPONSE,
+        repository_url: 'https://api.github.com/repos/octo-org/example-app',
+        html_url: 'https://github.com/octo-org/example-app/issues/7' } };
+      if (path.endsWith('/parent')) return { status: 404, body: {} };
+      if (path.endsWith('/sub_issues') || path.endsWith('/blocked_by')) return { status: 200, body: [] };
+      if (path.endsWith('/labels')) return { status: 200, body: [{ name: 'backend' }] };
+      if (path.endsWith('/assignees')) return { status: 200, body: [{ login: 'ada' }] };
+      return undefined;
+    } });
+    const github = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: {
+      http: transport.context.services.http, connectedAccounts: transport.context.services.connectedAccounts,
+    } });
+    plugins.push(github);
+    const opening = launchInput();
+    const source = opening.instance.instance.source;
+    const fixture = createTriageSourceV1Fixture().configuredInstance;
+    const instance = { ...fixture, instance: { ...fixture.instance, source }, binding: { purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE, account: GITHUB_TEST_ACCOUNT },
+      configuration: opening.instance.configuration };
+    const entryRef = { source, kindId: 'issue', collisionScope: `github:${GITHUB_FIXTURE_REPOSITORY_ID}`, entryId: '7' };
+    const selection = { sectionId: null, entryRef, sourceInstanceId: instance.instance.sourceInstanceId };
+    const protocol = { id: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1, version: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1 };
+    const target = { pluginId: 'happier.triage', occurrenceId: 'triage', sourceCustody: { kind: 'development' as const, registeredRootId: 'triage' } };
+    const contributor = { pluginId: source.pluginId, contributionId: source.localId, occurrenceId: 'github',
+      sourceCustody: { kind: 'development' as const, registeredRootId: 'github' } };
+    const descriptor = GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1;
+    const admitted = [{ contributor, descriptor, operations: { get: {} } }] as unknown as readonly TriageAdmittedSourceV1[];
+    const corpus = createTestkitCorpusCollections();
+    const { instance: _ref, ...draft } = instance;
+    await administerConfiguredSourceInstance({ collections: corpus.collections, source,
+      declaredPurpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE,
+      request: { kind: 'create', draft: { ...draft, keyStability: 'stable', locator: { v: 1, displayLabel: route } } }, nowMs: 1,
+      mintSourceInstanceId: () => selection.sourceInstanceId });
+    const relations = createTestkitSourceSessionRelations({ collections: corpus.collections, contributions: admitted });
+    const scope = createTriageEphemeralSharedScopeFixture();
+    const lanes = Object.freeze([]);
+    const Editor = defineUiSurface(() => {
+      const { exactRead } = useTriagePostMutationRow(null, lanes, selection);
+      return <Text value={exactRead?.taskFieldChoices?.labelIds?.[0]?.label === 'backend'
+        && exactRead.taskFieldChoices.assigneeIds?.[0]?.label === 'ada' ? 'Editor choices loaded' : 'Opening editor'} />;
+    });
+    async function mount(view: 'companion' | 'editor') {
+      const surface = await createPluginUiTestkit({
+        identity: { instanceId: view, mountNonce: view }, authorPlugin: { id: target.pluginId, version: '0.0.0' },
+        surface: view === 'companion' ? renderSessionCompanion : Editor,
+        surfaceContext: createSurfaceContextFixture({
+          targetedContributions: { target, points: [{ pointId: TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1,
+            protocols: [{ protocol, contributions: [{ contributor, protocol, descriptor: PluginJsonValueV2Schema.parse(descriptor), operations: [], surfaces: [] }] }] }] },
+          openedFrom: {
+            pageKind: { pluginId: target.pluginId, localId: 'entry' },
+            subPath: buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection: entryRef }),
+            launchInput: buildTriageEntryDetailLaunchInput({ entryRef, sourceInstance: instance.instance }),
+          },
+        }),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: scope }),
+        handlers: { executeAction: async ({ action, input, signal }) => {
+          if (action === TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1) {
+            return readTriageEntryDetail(TriageReadEntryDetailInputV1Schema.parse(input), { sourceRelations: relations, signal });
+          }
+          if (action !== TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1) throw new Error('Unexpected entry Action');
+          const result = await reobserveTriageEntry({
+            ...TriageReobserveEntryInputV1Schema.parse(input), lastKnownLocator: { v: 1, routingToken: route },
+          }, {
+            readConfiguredInstance: async () => instance, readSourceSnapshot: async () => ({ contributions: admitted }),
+            executeGet: async (_operation, getInput, options) => TriageGetResultV1Schema.parse(
+              await github.invokeAction(GITHUB_TRIAGE_ACTION_IDS_V1.get, getInput, { surface: 'ui', signal: options?.signal })),
+            nowMs: () => 10, signal,
+          });
+          if (result.kind !== 'observed') return result;
+          const { entryRef: ref, ...observation } = result.observation;
+          return { ...result, entryRef: ref, observation: toTriageWireObservation(observation) };
+        } },
+      });
+      mounted.push(surface);
+      return surface;
+    }
+    const directories = () => transport.requests.map(request => new URL(request.url).pathname)
+      .filter(path => path.endsWith('/labels') || path.endsWith('/assignees')).sort();
+    await act(async () => { await mount('companion'); });
+    await vi.waitFor(() => expect(document.body.textContent).toContain('No Session is linked to this entry.'));
+    expect(directories()).toEqual([]);
+    await act(async () => { await mount('editor'); });
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Editor choices loaded'));
+    expect(directories()).toEqual([`/repos/${route}/assignees`, `/repos/${route}/labels`]);
+  });
+
   it('settles current after the second Unassign through the native completion owner', async () => {
     let assigned = false;
     let writes = 0;

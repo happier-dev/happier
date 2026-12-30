@@ -21,6 +21,7 @@ export const HomeAdministrationComputeProviderScreen = React.memo(function HomeA
 
 function ProviderPage(props: Readonly<{ context: HomeAdministrationContext; banners: React.ReactNode; providerId: string }>) {
   const { context } = props;
+  const canManage = context.projection.capabilities.manageHomeSettings;
   return <ComputeProviderPage owner={useHomeComputeOwner(context)} providerId={props.providerId} banners={props.banners}
-    {...(context.projection.capabilities.manageHomeSettings ? {} : { denied: <HomeComputeDenied /> })} />;
+    {...(canManage ? {} : { denied: <HomeComputeDenied /> })} />;
 }

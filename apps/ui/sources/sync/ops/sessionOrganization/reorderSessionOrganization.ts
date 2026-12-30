@@ -13,14 +13,14 @@ export async function reorderSessionOrganization(params: Readonly<{
     request: ReorderSessionOrganizationRequest;
 }>): Promise<void> {
     params.assertCurrent?.();
+    const scope = { scopeKind: params.request.scopeKind, scopeKey: params.request.scopeKey };
     const optimisticEntries = params.request.entries.map((entry) => ({
-        scopeKind: params.request.scopeKind,
-        scopeKey: params.request.scopeKey,
+        ...scope,
         itemKind: entry.itemKind,
         itemKey: entry.itemKey,
         sortKey: entry.sortKey,
     }));
-    const recordId = sessionOrganizationStoreFor(params).applySessionOrganizationOrderEntriesOptimistic(params.serverId, optimisticEntries);
+    const recordId = sessionOrganizationStoreFor(params).applySessionOrganizationOrderEntriesOptimistic(params.serverId, optimisticEntries, scope);
     try {
         const response = await reorderSessionOrganizationApi({
             credentials: params.credentials,
@@ -30,7 +30,7 @@ export async function reorderSessionOrganization(params: Readonly<{
         });
         params.assertCurrent?.();
         sessionOrganizationStoreFor(params).commitSessionOrganizationOptimistic(recordId);
-        const reconcileRecordId = sessionOrganizationStoreFor(params).applySessionOrganizationOrderEntriesOptimistic(params.serverId, response.orderEntries);
+        const reconcileRecordId = sessionOrganizationStoreFor(params).applySessionOrganizationOrderEntriesOptimistic(params.serverId, response.orderEntries, scope);
         sessionOrganizationStoreFor(params).commitSessionOrganizationOptimistic(reconcileRecordId);
     } catch (error) {
         try {

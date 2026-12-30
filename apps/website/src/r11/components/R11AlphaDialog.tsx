@@ -192,6 +192,7 @@ export function R11AlphaDialog({
   const [linkSubmit, setLinkSubmit] = useState<'idle' | 'sending' | 'offline'>('idle');
   const dialogRef = useRef<HTMLDivElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
   const honeypotRef = useRef<HTMLInputElement>(null);
 
   const sent = emailState.kind === 'sent' ? emailState.email : null;
@@ -219,7 +220,7 @@ export function R11AlphaDialog({
           ? '.wl-github'
           : discordError
             ? '.wl-discord'
-            : 'input[type="email"]';
+            : emailDone ? '.wl-close' : 'input[type="email"]';
     if (dialog) return keepDialogFocus(dialog, focusTarget);
     // Runs once per opening; the initial target depends only on how the dialog was opened.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -252,7 +253,8 @@ export function R11AlphaDialog({
     }
     setLinkSubmit('idle');
     setEmailLink(next);
-    headingRef.current?.focus();
+    if (next === 'confirmed' || next === 'unsubscribed') closeRef.current?.focus();
+    else headingRef.current?.focus();
   };
 
   const heading = githubJoined
@@ -381,6 +383,7 @@ export function R11AlphaDialog({
           <button
             type="button"
             className="wl-close"
+            ref={closeRef}
             aria-label="Close"
             onClick={onClose}
           >

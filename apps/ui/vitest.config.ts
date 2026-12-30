@@ -140,6 +140,8 @@ const expoNodeModuleStubsPlugin = {
 };
 
 export default defineConfig({
+    // The installed packages can be links to a folder outside this checkout.
+    server: { fs: { strict: false } },
     // Published TSX icon leaves omit React imports and use the same automatic runtime as Expo.
     oxc: { jsx: { runtime: 'automatic' } },
     define: {
@@ -187,6 +189,8 @@ export default defineConfig({
                 // Keep Expo Crypto's JavaScript real so its platform adapter can test the native boundary.
                 inline: [/expo-router/, ...vitestWorkletsInlineDependencies, /@react-navigation\/core/, /@react-navigation\/native/, /@react-navigation\/elements/, /@react-navigation\/bottom-tabs/, /@legendapp\/list/, /react-native-svg/, /react-native-enriched-markdown/, /expo-crypto/,
                     /expo-linking/, /expo-status-bar/,
+                    // The installed ElevenLabs SDK stays real while its LiveKit room can be replaced.
+                    /@elevenlabs\/client(?:\/|$)/,
                     ...(useNativePlatform ? [/expo-secure-store/, /react-native-quick-base64/] : [])],
             },
         },
@@ -281,6 +285,8 @@ export default defineConfig({
             ...createVitestExpoRouterAliases(resolve('./sources/dev'), true),
             // `react-native-gesture-handler` imports React Native internals (Flow syntax) in node.
             ...createVitestGestureHandlerAliases(resolve('./sources/dev')),
+            // The colour picker's build loads the gesture handler's native entry by itself, past the aliases above.
+            { find: /^reanimated-color-picker$/, replacement: resolve('./sources/dev/testkit/mocks/reanimatedColorPickerModule.ts') },
             // `react-native-webview` depends on RN native modules and internals.
             { find: /^react-native-webview$/, replacement: resolve('./sources/dev/reactNativeWebviewStub.ts') },
             // Some dependencies accidentally pull in `expo` (which expects bundler-only runtime modules).

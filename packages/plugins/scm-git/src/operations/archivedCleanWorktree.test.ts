@@ -95,7 +95,7 @@ describe('archived Session Git worktree cleanup', () => {
     await expect(access(f.path)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
-  it.each(['same', 'swapped'] as const)('compares each archived commit to the same literal path: %s', async mode => {
+  it.each(['same', 'swapped', 'older Git'] as const)('compares each archived commit to the same literal path: %s', async mode => {
     const f = await fixture();
     const paths = ['word space', 'wordspace'] as const;
     for (const name of paths) await writeFile(join(f.repo, name), 'old\n');
@@ -106,7 +106,7 @@ describe('archived Session Git worktree cleanup', () => {
     for (const [index, path] of paths.entries()) {
       await writeFile(join(f.path, path), changes[index] + '\n');
       git(f.path, 'commit', '-am', `Session change ${index}`);
-      const landedPath = mode === 'same' ? path : paths[1 - index]!;
+      const landedPath = mode === 'swapped' ? paths[1 - index]! : path;
       await writeFile(join(f.repo, landedPath), changes[index] + '\n');
       git(f.repo, 'commit', '-am', `Independent review change ${index}`);
     }
@@ -114,13 +114,44 @@ describe('archived Session Git worktree cleanup', () => {
     // Both branches change the same set of paths and Git marks every patch as landed.
     expect(git(f.path, 'cherry', 'origin/main').split('\n').map(line => line.slice(0, 1))).toEqual(['-', '-']);
 
-    const result = await runWithRealGitScmRuntime(() => removeArchivedClean({ context: f.context, request: f.request }));
+    const cleanup = () => removeArchivedClean({ context: f.context, request: f.request });
+    const gitRuntime = createRealGitScmBackendRuntimeServices();
+    const result = mode === 'older Git' ? await runWithRealGitScmRuntime(() => runWithGitScmCommandRunner(input => {
+      if (input.args[0] === 'patch-id' && input.args.includes('--verbatim')) {
+        return Promise.resolve({ success: false, stdout: '', stderr: "error: unknown option 'verbatim'", exitCode: 129 });
+      }
+      return 'stdoutConsumer' in input ? gitRuntime.runCommandStreaming!(input) : gitRuntime.runCommand(input);
+    }, cleanup)) : await runWithRealGitScmRuntime(cleanup);
     if (mode === 'same') {
       expect(result).toEqual({ status: 'removed' });
     } else {
       expect(result).toEqual({ status: 'retained', reason: 'unpublished_commits' });
       await expect(access(f.path)).resolves.toBeUndefined();
     }
+  });
+
+  it.each(['rebase', 'squash'] as const)('retains an archived checkout when a %s changes only the indentation', async mode => {
+    const f = await fixture();
+    const filename = 'example.py';
+    await writeFile(join(f.repo, filename), 'def run():\n    if ready:\n        wait()\n');
+    git(f.repo, 'add', filename);
+    git(f.repo, 'commit', '-m', 'Base Python file');
+    git(f.path, 'merge', '--ff-only', 'main');
+
+    if (mode === 'squash') {
+      await writeFile(join(f.path, filename), 'def run():\n    if ready:\n        begin()\n');
+      git(f.path, 'commit', '-am', 'Begin');
+    }
+    const sessionContents = 'def run():\n    if ready:\n        finish()\n';
+    await writeFile(join(f.path, filename), sessionContents);
+    git(f.path, 'commit', '-am', 'Finish conditionally');
+    await writeFile(join(f.repo, filename), 'def run():\n    if ready:\n    finish()\n');
+    git(f.repo, 'commit', '-am', 'Finish with different indentation');
+    git(f.repo, 'update-ref', 'refs/remotes/origin/main', 'main');
+
+    const result = await runWithRealGitScmRuntime(() => removeArchivedClean({ context: f.context, request: f.request }));
+    expect(result).toEqual({ status: 'retained', reason: 'unpublished_commits' });
+    expect(await readFile(join(f.path, filename), 'utf8')).toBe(sessionContents);
   });
 
   it('retains a checkout after archive authority withdraws or ignored files appear at the final effect boundary', async () => {

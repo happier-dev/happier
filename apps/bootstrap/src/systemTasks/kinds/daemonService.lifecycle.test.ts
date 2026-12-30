@@ -28,9 +28,9 @@ const defaultUrl = 'https://default.example.test';
 const pinUrl = 'https://pin.example.test';
 const ownUrl = 'https://own.example.test';
 
-function fixture(options: { failure?: Readonly<Record<string, Readonly<Record<string, string>>>>; pinRunning?: boolean; sameRelay?: boolean; noServices?: boolean; hiddenManagedDefault?: boolean; userOwnedOnly?: boolean; foreignDefault?: boolean; recreatedHome?: boolean } = {}) {
+function fixture(options: { failure?: Readonly<Record<string, Readonly<Record<string, string>>>>; pinRunning?: boolean; sameRelay?: boolean; noServices?: boolean; hiddenManagedDefault?: boolean; userOwnedOnly?: boolean; foreignDefault?: boolean; recreatedHome?: boolean; defaultHome?: boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'hsetup-service-controls-'));
-  const home = join(root, 'happier-home');
+  const home = join(root, options.defaultHome ? '.happier' : 'happier-home');
   const bin = join(root, 'bin');
   mkdirSync(bin);
   symlinkSync(process.execPath, join(bin, 'node'));
@@ -85,6 +85,39 @@ async function setAutostart() {
 }
 
 (process.platform === 'win32' ? describe.skip : describe)('daemonService lifecycle through service discovery and the CLI process', () => {
+  it('lists and restarts the alpha Desktop service beside stable with no home override', async () => {
+    const fake = fixture({ defaultHome: true });
+    const root = process.env.HOME!;
+    const alphaHome = join(root, '.happier-alpha');
+    vi.stubEnv('HAPPIER_HOME_DIR', undefined);
+    vi.stubEnv('HAPPIER_STACK_CLI_HOME_DIR', undefined);
+    const env = {
+      HAPPIER_HOME_DIR: alphaHome,
+      HAPPIER_PUBLIC_RELEASE_CHANNEL: 'alpha',
+      HAPPIER_DAEMON_SERVICE_TARGET_MODE: 'pinned',
+      HAPPIER_DAEMON_SERVICE_MANAGED_BY: 'desktop',
+      HAPPIER_ACTIVE_SERVER_ID: 'b',
+      HAPPIER_SERVER_URL: pinUrl,
+    };
+    const label = 'happier-daemon.alpha.b';
+    if (process.platform === 'darwin') {
+      const macLabel = 'com.happier.cli.daemon.alpha.b';
+      writeFileSync(join(root, 'Library', 'LaunchAgents', macLabel + '.plist'),
+        buildLaunchdPlistXml({ label: macLabel, programArgs: [fake.cliPath, 'daemon', 'start-sync'], env,
+          stdoutPath: join(root, 'out'), stderrPath: join(root, 'err') }));
+    } else {
+      writeFileSync(join(root, '.config', 'systemd', 'user', label + '.service'),
+        renderSystemdServiceUnit({ description: 'Happier', execStart: [fake.cliPath, 'daemon', 'start-sync'], env }));
+    }
+    const alphaParams = { ...params, channel: 'alpha' };
+    expect.soft(await run(createDaemonServiceStatusHandler(), alphaParams)).toMatchObject({
+      managedServiceInstalled: true,
+      serviceRows: [expect.objectContaining({ relayUrl: pinUrl, appManaged: true })],
+    });
+    await expect(run(createDaemonServiceRestartHandler(), { ...alphaParams, relayUrl: pinUrl, serviceServerId: 'b' }))
+      .resolves.toMatchObject({ managedServiceInstalled: true });
+  });
+
   it('reads every actual installed service and publishes status rows with the installed ownership and login mode', async () => {
     fixture();
     expect((await readCurrentHappierServices()).filter((service) => service.happierHomeDir === process.env.HAPPIER_HOME_DIR)).toHaveLength(3);

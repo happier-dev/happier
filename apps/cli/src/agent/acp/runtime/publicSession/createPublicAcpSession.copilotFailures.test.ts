@@ -110,7 +110,7 @@ it.each([
       if (!failure || failure.kind !== 'turn-failed') throw new Error('Missing native failure');
       if (reply !== 'Error: 400 Bad Request') return;
       expect(classifyPrimarySessionRuntimeIssue({ provider: 'copilot', cause: 'session_error', error: failure.diagnostic })).toMatchObject({
-        failureCause: { phase: 'turn', providerErrorCode: 400, providerErrorMessage: '400 Bad Request' },
+        failureCause: { phase: 'turn', providerErrorCode: 400, providerErrorMessage: reply },
       });
       const mutations: unknown[] = [];
       const writes: unknown[] = [];

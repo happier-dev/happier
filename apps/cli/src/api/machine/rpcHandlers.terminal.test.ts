@@ -460,8 +460,10 @@ describe('registerMachineTerminalRpcHandlers', () => {
     expect(readRpcErrorCode(await held)).toBe(RPC_ERROR_CODES.METHOD_NOT_AVAILABLE);
   });
 
-  it('answers an ordinary read and a credit-blocked read at once, and gives back an idle hold before half the RPC budget', async () => {
+  it('answers an ordinary read and a credit-blocked read at once, and gives back an idle hold with half the RPC budget left', async () => {
     const { provider, terminalId, read } = await openHeldOutputFixture('unheld-reads', false);
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    onTestFinished(() => { vi.useRealTimers(); });
     const ordinary = await read({ terminalId, byteOffset: 0 }, ownerIngress());
     expect(ordinary).toMatchObject({ ok: true, frames: [] });
     expect(ordinary).not.toHaveProperty('holdForOutput');
@@ -469,11 +471,17 @@ describe('registerMachineTerminalRpcHandlers', () => {
     expect(await read({ terminalId, byteOffset: 0, creditBytes: 0, holdForOutput: true },
       { ...ownerIngress(), deadlineAtMs: Date.now() + 60_000 }))
       .toMatchObject({ ok: true, frames: [], availableByteOffset: 7 });
-    const startedAt = Date.now();
-    const idle = await read({ terminalId, byteOffset: 7, holdForOutput: true },
-      { ...ownerIngress(), deadlineAtMs: startedAt + 40 });
+
+    const rpcBudgetMs = 40;
+    let idle: unknown;
+    const pending = Promise.resolve(read({ terminalId, byteOffset: 7, holdForOutput: true },
+      { ...ownerIngress(), deadlineAtMs: Date.now() + rpcBudgetMs })).then(result => { idle = result; });
+    await settleTurn();
+    await vi.advanceTimersByTimeAsync(rpcBudgetMs / 2 - 1);
+    expect(idle).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
     expect(idle).toMatchObject({ ok: true, frames: [], nextByteOffset: 7 });
-    expect(Date.now() - startedAt).toBeLessThan(40);
+    await pending;
     provider.spawned[0]!.pty.emitBytes(Buffer.from('after-deadline'));
     const resumed = TerminalStreamReadResponseSchema.parse(await read({ terminalId, byteOffset: 7 }, ownerIngress()));
     expect(resumed).toMatchObject({ ok: true, nextByteOffset: 21 });

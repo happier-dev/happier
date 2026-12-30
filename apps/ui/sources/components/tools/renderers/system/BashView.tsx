@@ -52,7 +52,8 @@ function getBashDisplay(tool: ToolCall, full: boolean) {
             }
         }
     } else if (state === 'error') {
-        error = detached ? resolveToolErrorSummary(tool) : typeof result === 'string' ? result : parseToolUseError(result).errorMessage;
+        const inlineError = detached ? null : typeof result === 'string' ? result : parseToolUseError(result).errorMessage;
+        error = inlineError?.trim() ? inlineError : resolveToolErrorSummary(tool) ?? t('common.error');
     }
 
     const streamStdout = parsedStreams?.stdout;
@@ -60,14 +61,26 @@ function getBashDisplay(tool: ToolCall, full: boolean) {
         ? storedOutput + '\n' + streamStdout
         : storedOutput || streamStdout || unparsedOutput;
     const stderr = parsedStreams?.stderr || null;
-    const trimmedStderr = stderr?.trim();
+    const trimmedError = error?.trim();
+    const distinctStdout = stdout?.trim() && stdout.trim() !== trimmedError ? stdout : null;
+    const distinctStderr = stderr?.trim() && stderr.trim() !== trimmedError ? stderr : null;
+    const tailCompletedOutput = state !== 'running' && !full;
+    const maxCompletedChars = 6000;
+    const visibleStdout = tailCompletedOutput && distinctStdout && (storedOutput || streamStdout)
+        ? tailTextWithEllipsis(distinctStdout, maxCompletedChars) : distinctStdout;
+    const visibleStderr = tailCompletedOutput && distinctStderr
+        ? tailTextWithEllipsis(distinctStderr, maxCompletedChars) : distinctStderr;
+    // The failure belongs in the command body. Its visible output can already start with the reason.
+    const outputStatesError = trimmedError && [visibleStdout, visibleStderr].some((stream) => {
+        const firstLine = stream?.trimStart().split(/\r?\n/, 1)[0]?.trimEnd();
+        return firstLine === trimmedError || firstLine === `Error: ${trimmedError}`;
+    });
     return {
         command, rawCommandTrimmed, didStripPrelude,
         workingDirectory: typeof cwd === 'string' && cwd.trim() ? t('tools.bashView.cwd', { cwd }) : null,
-        stdout: stdout?.trim() && stdout.trim() !== error?.trim() ? stdout : null,
-        stdoutIsStream: Boolean(storedOutput || streamStdout),
-        stderr: trimmedStderr && trimmedStderr !== error?.trim() ? stderr : null,
-        error,
+        stdout: visibleStdout,
+        stderr: visibleStderr,
+        error: outputStatesError ? null : error,
     };
 }
 
@@ -101,15 +114,10 @@ export const BashView = React.memo<ToolViewProps>((props) => {
         && props.tool.toolOutputAvailability?.status === 'available' ? extractStdStreams(props.tool.input?._acp) : null;
     const { command, rawCommandTrimmed, didStripPrelude, workingDirectory, error } = display;
     const maxStreamingChars = isFullView ? LIVE_TOOL_OUTPUT_MAX_CHARS : 2000;
-    const maxCompletedChars = 6000;
     const liveStdout = readStreams?.stdout?.trim() ? readStreams.stdout : display.stdout;
     const liveStderr = readStreams?.stderr?.trim() ? readStreams.stderr : display.stderr;
     const streamingStdout = liveStdout ? (find.active ? liveStdout : tailTextWithEllipsis(liveStdout, maxStreamingChars)) : null;
     const streamingStderr = liveStderr ? (find.active ? liveStderr : tailTextWithEllipsis(liveStderr, maxStreamingChars)) : null;
-    const completedStdout =
-        display.stdout ? (isFullView || !display.stdoutIsStream ? display.stdout : tailTextWithEllipsis(display.stdout, maxCompletedChars)) : null;
-    const completedStderr =
-        display.stderr ? (isFullView ? display.stderr : tailTextWithEllipsis(display.stderr, maxCompletedChars)) : null;
 
     if (hatchProgress) return hatchProgress.visible ? <HatchPetProgressCard plan={hatchProgress.plan} /> : null;
     return (
@@ -117,8 +125,8 @@ export const BashView = React.memo<ToolViewProps>((props) => {
             <ToolSectionView>
                 <CommandView 
                     command={command}
-                    stdout={state === 'running' || readStreams ? streamingStdout : completedStdout}
-                    stderr={state === 'running' || readStreams ? streamingStderr : completedStderr}
+                    stdout={state === 'running' || readStreams ? streamingStdout : display.stdout}
+                    stderr={state === 'running' || readStreams ? streamingStderr : display.stderr}
                     error={error}
                     commandFindRanges={find.ranges('tool-command')}
                     stdoutFindRanges={find.ranges('tool-stdout')}

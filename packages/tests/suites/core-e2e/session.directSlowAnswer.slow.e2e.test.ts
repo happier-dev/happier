@@ -1,4 +1,3 @@
-// @happier-test-preparation host-native
 
 import { it } from 'vitest';
 import { expectSlowAnswerOnOpenPage, startSlowAnswerComputer } from '../../src/testkit/slowDirectAnswer';

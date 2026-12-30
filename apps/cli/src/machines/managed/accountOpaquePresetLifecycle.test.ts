@@ -63,7 +63,7 @@ describe('Account opaque preset lifecycle entries', () => {
             actionRequestId: requestId, externalActionTarget: { kind: 'machine', machineId: 'account-host' },
             actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }),
         });
-        expect(result).toMatchObject(allowed ? { ok: true, result: { machine } } : { ok: false, errorCode: 'admission_unavailable' });
+        expect(result).toMatchObject(allowed ? { ok: true, result: { machine } } : { ok: false, errorCode: 'provider_unavailable' });
     });
     it.each([
         ['inspect', true, 'opaque'], ['inspect', false, 'opaque'], ['delete', true, 'opaque'], ['delete', false, 'opaque'],

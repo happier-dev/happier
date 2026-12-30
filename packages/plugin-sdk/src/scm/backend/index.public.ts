@@ -39,7 +39,7 @@ export type { WorkspaceTransferMetadata } from '../backend.js';
 export type { WorkspaceTransferRequest } from '../backend.js';
 export type { WorkspaceTransferResult } from '../backend.js';
 export { createScmCapabilitiesFromBackendCapabilities } from '../backend.js';
-export { mapGitScmErrorCode } from '../backend.js';
+export { mapGitScmErrorCode, readGitScmSshFailure } from '../backend.js';
 export { mapSaplingScmErrorCode } from '../backend.js';
 export { projectScmBackendFailure } from '../backend.js';
 export { readCurrentBackendRuntimeServices } from '../backend.js';

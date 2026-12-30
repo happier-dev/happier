@@ -3,7 +3,8 @@ import { isAnalyticsViewVisitMeasureV1 } from '@happier-dev/database-protocol/v1
 import type { PrivateBrokerAnalyticsViewDefinitionV1Schema } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
 import { areComparableMetricPeriods, planMetricAlertSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { createClickHouseAnalyticsStore } from '@happier-dev/plugins-telemetry/analytics';
-import { projectNativeAnalyticsConversionSeries, projectNativeAnalyticsTrendSeries, projectNativeAnalyticsVisitSeries } from '@happier-dev/plugins-analytics-views/view-series';
+import { nativeAnalyticsConversionPeriodMs, projectNativeAnalyticsConversionSeries, projectNativeAnalyticsTrendSeries,
+    projectNativeAnalyticsVisitSeries } from '@happier-dev/plugins-analytics-views/view-series';
 import { createHostedAnalyticsPartitionReads } from '@/app/deployments/hostedAnalyticsPartitionReads';
 import { hostedAnalyticsDigestRange } from './hostedAnalyticsViewDefinition';
 import { hostedDataViewProjectionBytes, refuseHostedDataViewEffect as refuse, resolveHostedDataViewDeadline, validHostedDataViewEffectLimits,
@@ -106,7 +107,7 @@ export async function runHostedAnalyticsViewEffect(input: HostedAnalyticsViewEff
         if (range) projectionInput = { viewRef: { dataViewId: view.id, revision: view.revision }, bucketMs, range,
             periodStarts: alertPlan?.periodStarts };
     }
-    if (range && range.from >= range.to) return refuse(409, 'data_view_source_unavailable');
+    if (range && range.from >= (alertPlan?.completeTo ?? range.to)) return refuse(409, 'data_view_source_unavailable');
 
     const url = input.env.HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL?.trim();
     if (!url) return refuse(503, 'hosted_analytics_not_configured');
@@ -133,11 +134,15 @@ export async function runHostedAnalyticsViewEffect(input: HostedAnalyticsViewEff
     let selected = read;
     let series;
     if (alertSeries && alertPlan && projectionInput) {
-        const { range: { from, to }, bucketMs } = projectionInput;
+        const { range: { from }, bucketMs } = projectionInput;
+        const { completeTo } = alertPlan;
+        const rollingWindowDays = source.operation === 'funnel' ? source.input.rollingWindowDays : undefined;
+        const latestFrom = completeTo - (rollingWindowDays === undefined
+            ? bucketMs : nativeAnalyticsConversionPeriodMs(bucketMs, rollingWindowDays));
         selected = selectComparablePeriods(read, at =>
-            at >= from && at < to && areComparableMetricPeriods(at, to - bucketMs, alertSeries.seasonality));
+            at >= from && at < completeTo && areComparableMetricPeriods(at, latestFrom, alertSeries.seasonality));
         if (selected.operation === 'funnel') {
-            series = projectNativeAnalyticsConversionSeries({ ...projectionInput, result: selected.projection });
+            series = projectNativeAnalyticsConversionSeries({ ...projectionInput, rollingWindowDays, result: selected.projection });
         } else if (selected.operation === 'overview' && isAnalyticsViewVisitMeasureV1(measure)) {
             series = projectNativeAnalyticsVisitSeries({ ...projectionInput, measure, result: selected.projection });
         } else if (selected.operation === 'trend' && (measure === 'events' || measure === 'uniqueActors')) {

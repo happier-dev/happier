@@ -35,8 +35,7 @@ export function useCreatePetSession(): () => Promise<SessionAuthoringOpenOutcome
         const state = getStorage().getState();
         const machines = resolveVisibleMachinesForActiveServerFromState(state);
         const recentMachinePaths = state.authoringMemory.recentMachinePaths;
-        const machineId = resolvePreferredLaunchMachineId({ scope: lifetime.scope, machines, recentMachinePaths,
-            preferredMachineId: recentMachinePaths[0]?.machineId });
+        const machineId = resolvePreferredLaunchMachineId({ scope: lifetime.scope, machines, recentMachinePaths });
         const machine = machines.find(item => item.id === machineId);
         const directory = resolveAbsolutePath('~', machine?.metadata?.homeDir);
         const agentTarget = resolveAgentExecutionTargetForPersistedSelection({ backendTarget: null, fallbackAgentId: 'codex' });

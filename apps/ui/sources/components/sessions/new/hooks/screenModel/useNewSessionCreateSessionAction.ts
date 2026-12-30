@@ -20,11 +20,13 @@ export function useNewSessionCreateSessionAction(params: UseNewSessionCreateSess
     launchPreparationFailure: UseCreateNewSessionResult['launchPreparationFailure'];
     providerLaunchError: UseCreateNewSessionResult['providerLaunchError'];
     agentLaunchRefusal: UseCreateNewSessionResult['agentLaunchRefusal'];
+    botStartRefusal: UseCreateNewSessionResult['botStartRefusal'];
     startFailureLine: UseCreateNewSessionResult['startFailureLine'];
     profileLaunchFailure: UseCreateNewSessionResult['profileLaunchFailure'];
     retryProviderLaunch: UseCreateNewSessionResult['retryProviderLaunch'];
     useOwnAccountForThisStart: UseCreateNewSessionResult['useOwnAccountForThisStart'];
     managedMachineCreationProgress: UseCreateNewSessionResult['managedMachineCreationProgress'];
+    preparingManagedPreset: UseCreateNewSessionResult['preparingManagedPreset'];
     retainedManagedMachine: UseCreateNewSessionResult['retainedManagedMachine'];
     retryManagedMachineCreation: UseCreateNewSessionResult['retryManagedMachineCreation'];
     retryManagedMachineSetup: UseCreateNewSessionResult['retryManagedMachineSetup'];

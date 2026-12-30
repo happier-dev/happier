@@ -73,7 +73,10 @@ function shapeRawPayload(value: unknown, maxPayloadChars: number | null | undefi
   }
   const bytes = Buffer.byteLength(serialized, 'utf8');
   if (bytes <= max) return { raw: value, bytes, truncated: false };
-  return { raw: serialized.slice(0, max), bytes: max, truncated: true };
+  // Buffer.write stops before a code point that would cross the byte budget.
+  const preview = Buffer.allocUnsafe(max);
+  const written = preview.write(serialized, 'utf8');
+  return { raw: preview.toString('utf8', 0, written), bytes: written, truncated: true };
 }
 
 export function extractSemanticTranscriptItem(params: Readonly<{

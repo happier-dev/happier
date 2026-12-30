@@ -1,10 +1,22 @@
 import type { FastifyRequest } from 'fastify';
 import { normalizeLegacyAgentVocabularySessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
-import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_PERMISSION_MODE_SET_ACTION_ID_V1, SESSION_PERMISSION_RESPOND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1, PERSISTED_TRANSCRIPT_READ_ACTION_IDS_V1, SESSION_STORED_CONVERSATION_READ_ACTION_IDS_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_PERMISSION_MODE_SET_ACTION_ID_V1, SESSION_PERMISSION_RESPOND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isApiTokenGrantActionAllowedV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ComposerOptionsInputV1Schema, projectComposerOptionsInputV1 } from '@happier-dev/protocol/embed/embedSessionOptionsV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { projectSessionSharedMetadataV1, SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import {
+    classifyVisitorTranscriptEvent, isRawTranscriptEventRecord, readStoredRawTranscriptEvent, type AgentEvent,
+} from '@happier-dev/session-core/raw';
+import { readSessionStopTranscriptRecordV1 } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
+import { isPublicLinkOmittedSessionEventLocalId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import {
+    readSessionTransitionDivider, SESSION_AGENT_TRANSITION_DIVIDER_LOCAL_ID_PREFIX, SESSION_AGENT_TRANSITION_DIVIDER_MESSAGE,
+    SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY, SESSION_ROUTE_MODEL_TRANSITION_DIVIDER_MESSAGE,
+} from '@happier-dev/protocol/sessions/agentTransitionDivider';
+import { SESSION_FOLLOW_WAKE_EVENT_MESSAGE } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
+import { readSessionMessageInvocationV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageInvocationV1';
+import { classifyWorkerUpdateEventV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
 import { projectSessionRuntimeIssueForVisitorV1 } from '@happier-dev/protocol/sessions/control/visitorRuntimeIssueV1';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -128,6 +140,124 @@ function projectFailureRow(record: Row): Row {
     };
 }
 
+/**
+ * Keep a durable sequence position even when its event has no display. Catch-up and
+ * older-page loading both stop on an empty page, and a revision must replace its old row.
+ */
+const emptyEvent = { type: 'message', message: '' } as const;
+// Keep the stored position without inserting a conversational row.
+const emptyUsageEvent: AgentEvent = {
+    type: 'mcp-binding-usage',
+    usage: {
+        v: 1, evidenceId: 'visitor', sessionId: 'visitor', turnId: 'visitor',
+        observedAtMs: 0, window: { startMs: 0, endMs: 0 }, coverage: 'partial', bindings: [],
+    },
+};
+
+function projectVisibleEvent(event: AgentEvent, localId: string | null): AgentEvent {
+    switch (event.type) {
+        case 'message': {
+            const stop = readSessionStopTranscriptRecordV1(event);
+            if (stop) {
+                const { v, status, rule, at } = stop;
+                return { ...emptyEvent, sessionStopV1: { v, status, rule, at } };
+            }
+            const divider = readSessionTransitionDivider({ event, localId });
+            if (divider?.v === 1) {
+                return { type: 'message', message: SESSION_AGENT_TRANSITION_DIVIDER_MESSAGE,
+                    [SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY]: {
+                        v: 1, fromAgentId: divider.fromAgentId, toAgentId: divider.toAgentId, sourceCutoffSeqInclusive: 0,
+                    } };
+            }
+            if (divider?.v === 2) {
+                const { v, kind, agentId, from, to } = divider;
+                return { type: 'message', message: SESSION_ROUTE_MODEL_TRANSITION_DIVIDER_MESSAGE,
+                    [SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY]: { v, kind, agentId,
+                        from: { source: 'native', agentTargetKey: agentId, modelId: from.modelId },
+                        to: { source: 'native', agentTargetKey: agentId, modelId: to.modelId },
+                    } };
+            }
+            if (event.message === SESSION_FOLLOW_WAKE_EVENT_MESSAGE) return { type: 'message', message: event.message };
+            const invocation = readSessionMessageInvocationV1(event);
+            return invocation ? { type: 'message', message: event.message, sessionMessageInvocationV1: invocation } : emptyEvent;
+        }
+        case 'runtime-config-outcome': {
+            const { type, status, timing, changes } = event;
+            return { type, status, timing, runtime: 'runtime', message: 'Runtime configuration changed.',
+                changes: changes?.map(({ key, effective, requested }) => key === 'sessionMode'
+                    ? { key, effective, requested } : { key, effective: effective ?? requested }) };
+        }
+        case 'context-compaction': {
+            const { type, lifecycleId, phase, trigger, continuation, pauseReason, tokenCountSource, tokenCountBefore, tokenCountAfter } = event;
+            return { type, lifecycleId, phase, trigger, continuation, pauseReason,
+                ...(trigger === 'idle' && tokenCountSource === 'providerReported' ? { tokenCountSource, tokenCountBefore, tokenCountAfter } : {}) };
+        }
+        case 'switch': return { type: event.type, mode: event.mode };
+        case 'task-lifecycle': return { type: event.type, event: event.event, cause: event.cause };
+        case 'ready': return { type: event.type };
+        case 'worker-report': return { type: event.type, summary: event.summary };
+        case 'worker-update': {
+            const { update } = event;
+            const issue = update.runtimeIssueV1 && projectSessionRuntimeIssueForVisitorV1(update.runtimeIssueV1);
+            const { followMatches, followInputLocalId, followWakeEventLocalId } = event;
+            const { runtimeIssueV1: _issue, result, ...fields } = update;
+            if ('directionReport' in fields) delete fields.directionReport;
+            if ('meantFor' in fields) delete fields.meantFor;
+            if ('executionRunOutcome' in fields) delete fields.executionRunOutcome;
+            const pointer = fields.transcriptPointer;
+            if (pointer?.kind === 'session') fields.transcriptPointer = { kind: pointer.kind, sessionId: pointer.sessionId };
+            if (pointer?.kind === 'workflow_run') fields.transcriptPointer = { kind: pointer.kind, runId: pointer.runId };
+            const visibleResult = !update.runtimeIssueV1 && classifyWorkerUpdateEventV1(update) !== 'failed_or_stopped';
+            return { type: event.type, followMatches, followInputLocalId, followWakeEventLocalId,
+                update: { ...fields, ...(visibleResult ? { result } : {}), ...(issue ? { runtimeIssueV1: issue } : {}) } };
+        }
+        case 'goal-changed': return { type: event.type };
+        default: return emptyEvent;
+    }
+}
+
+function readTranscriptEventProjection(raw: Parameters<typeof readStoredRawTranscriptEvent>[0] | null, localId: string | null) {
+    const event = raw ? readStoredRawTranscriptEvent(raw) : null;
+    const visibility = event ? classifyVisitorTranscriptEvent(event, localId) : 'hidden';
+    const data = event?.type === 'mcp-binding-usage' || event?.type === 'prompt-composition' ? emptyUsageEvent
+        : event && visibility === 'visible' ? projectVisibleEvent(event, localId)
+        : visibility === 'waiting' || visibility === 'settled' ? { ...emptyEvent, visitorWaitV1: visibility } : emptyEvent;
+    return { data, visibility, raw: { role: 'agent', content: { type: 'event', id: '', data } } };
+}
+
+function projectTranscriptEvent(message: Row, event: NonNullable<ReturnType<typeof readPlainTranscriptEvent>>): Row {
+    const { data, raw: projectedRaw } = readTranscriptEventProjection(event.raw, event.localId);
+    const divider = SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY in data;
+    const wake = data.type === 'message' && data.message === SESSION_FOLLOW_WAKE_EVENT_MESSAGE;
+    return {
+        ...keep('id', 'seq', 'messageRole', 'attentionImpact', 'createdAt', 'updatedAt')(message),
+        localId: divider ? SESSION_AGENT_TRANSITION_DIVIDER_LOCAL_ID_PREFIX + (typeof message.id === 'string' ? message.id : '') : wake ? event.localId : null,
+        ...(wake ? keep('followDeliveryProjection')(message) : {}),
+        ...(message.accountActor === undefined ? {} : { accountActor: null }),
+        content: { t: 'plain', v: projectedRaw },
+    };
+}
+
+function readPlainTranscriptEvent(message: Row) {
+    const { content } = message;
+    if (!isRow(content) || content.t !== 'plain') return null;
+    const localId = typeof message.localId === 'string' ? message.localId : null;
+    if (isRawTranscriptEventRecord(content.v)) return { raw: content.v, localId };
+    // A recorded notice can still carry an older or unfamiliar body. For readable
+    // events, use the visitor decision above so that waits and dividers still show.
+    return message.messageRole === 'event' && isPublicLinkOmittedSessionEventLocalId(localId)
+        ? { raw: null, localId } : null;
+}
+
+function projectVisitorMessage(message: Row): Row {
+    const event = readPlainTranscriptEvent(message);
+    return event ? projectTranscriptEvent(message, event) : projectMessage(message);
+}
+
+export function needsFullVisitorTranscriptMessage(message: unknown): boolean {
+    return isRow(message) && readPlainTranscriptEvent(message) !== null;
+}
+
 function projectMessage(message: Row): Row {
     const row = at(at(at(message, 'turn', within(projectTurn)), 'inputDeliveryIssue', projectIssue),
         'notDelivered', within(facts => at(facts, 'runtimeIssueV1', projectIssue)));
@@ -148,8 +278,10 @@ export function projectHttpAnswerForRequester<T>(
     projected = at(projected, 'session', within(projectSession(request.apiTokenPrincipal.grant, request.externalActionExecutionAuthorized === true)));
     projected = at(projected, 'sessions', each(projectSession(request.apiTokenPrincipal.grant)));
     projected = at(projected, 'turns', each(projectTurn));
-    projected = at(projected, 'message', within(projectMessage));
-    projected = at(projected, 'messages', each(projectMessage));
+    projected = at(projected, 'externalShareableSnapshot', within(snapshot => at(snapshot, 'turns', each(projectTurn))));
+    const projectTranscriptMessage = request.externalActionExecutionAuthorized === true ? projectMessage : projectVisitorMessage;
+    projected = at(projected, 'message', within(projectTranscriptMessage));
+    projected = at(projected, 'messages', each(projectTranscriptMessage));
     projected = at(projected, 'pending', value => Array.isArray(value) ? each(projectPending)(value) : within(projectPending)(value));
     // A reply read, alone or as the end of a wait, and the list of open ones.
     projected = at(projected, 'progress', within(projectReplyProgress));
@@ -206,7 +338,35 @@ const projectTurnFailure = within(turn => at(turn.kind === 'failed' && typeof tu
 const projectApproved = (row: Row): Row => at(row, 'execution', within(({ error, ...execution }) =>
     error === undefined || execution.errorCode === undefined ? execution : { ...execution, error: execution.errorCode }));
 
+const TRANSCRIPT_READ_ACTIONS: ReadonlySet<string> = new Set([
+    ...SESSION_STORED_CONVERSATION_READ_ACTION_IDS_V1, ...PERSISTED_TRANSCRIPT_READ_ACTION_IDS_V1,
+]);
+
+function projectTranscriptReadItems(items: unknown): unknown {
+    if (!Array.isArray(items)) return items;
+    return items.flatMap(item => {
+        if (!isRow(item)) return [item];
+        const event = readPlainTranscriptEvent(item);
+        if (event) return [projectTranscriptEvent(item, event)];
+        if (isRawTranscriptEventRecord(item.raw)) {
+            const projected = readTranscriptEventProjection(item.raw, null);
+            if (projected.visibility === 'hidden') return [];
+            return [{ ...keep('id', 'seq', 'createdAt', 'storedMessageRole', 'semanticRole', 'role', 'kind')(item),
+                raw: projected.raw }];
+        }
+        // A compact read has discarded the event subtype and may have copied the event's prose.
+        return item.kind === 'event' ? [] : [item];
+    });
+}
+
+export function projectTranscriptReadResultForEmbedVisitor<T>(actionId: string, result: T): T {
+    return TRANSCRIPT_READ_ACTIONS.has(actionId) && isRow(result)
+        ? at(at(result, 'items', projectTranscriptReadItems), 'messages', projectTranscriptReadItems) as T
+        : result;
+}
+
 function projectResult(actionId: string, result: Row): Row {
+    result = projectTranscriptReadResultForEmbedVisitor(actionId, result);
     if (actionId === SESSION_SPAWN_NEW_ACTION_ID_V1) return result.type === 'error' ? projectSpawnRefusal(result) : result;
     if (actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1) return projectApproved(result);
     if (actionId === APPROVAL_REQUEST_GET_ACTION_ID_V1) return at(result, 'request', within(projectApproved));
@@ -254,7 +414,7 @@ export function projectSessionUpdateBodyForVisitor(body: Row, grant: ApiTokenGra
             return projectSession(grant)(body);
         case 'new-message':
         case 'message-updated':
-            return at(body, 'message', within(projectMessage));
+            return at(body, 'message', within(projectVisitorMessage));
         default:
             return body;
     }

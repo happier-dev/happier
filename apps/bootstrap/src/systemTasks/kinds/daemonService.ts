@@ -16,7 +16,9 @@ import {
 import { normalizeBootstrapChannel } from '../taskRuntime.js';
 import { reportCliAcquisitionProgress } from '../cliAcquisitionProgress.js';
 import { disconnectRelayService, readDaemonStatus, readInstalledDaemonStatus, controlInstalledDaemonService, resolveAppManagedRelayService } from '../localDaemonCli.js';
-import { describeUnservedCliChoiceFailure, readLocalHappierCliChoiceFacts } from '../happierCli.js';
+import { describeUnservedCliChoiceFailure, readLocalHappierCliChoiceFacts, type LocalHappierCliChoiceFacts } from '../happierCli.js';
+
+const NO_CLI_CHOICE: LocalHappierCliChoiceFacts = { mode: null, otherCli: null };
 
 function resolveReleaseRingFromChannel(channel: unknown) {
   const normalized = String(channel ?? '').trim();
@@ -37,7 +39,7 @@ const daemonServiceServersDeps: DaemonServiceServersKindDeps = {
   hasLocalCli: (releaseRing) => resolveExplicitOrInstalledLocalFirstPartyCommand({
     componentId: 'happier-cli', processEnv: process.env, envVarNames: DEFAULT_HAPPIER_CLI_ENV_VAR_NAMES, releaseRing,
   }) !== null,
-  happierHomeDir: () => resolveHappyHomeDirFromEnvironment(process.env),
+  happierHomeDir: (releaseRing) => resolveHappyHomeDirFromEnvironment(process.env, releaseRing),
   readServices: readCurrentHappierServices,
   readStatus: async (target, context) => await readInstalledDaemonStatus({
     releaseRing: target.releaseRing, service: target.service, signal: context?.signal,
@@ -78,7 +80,9 @@ async function readDaemonServiceTaskStatus(ctx: InteractiveSystemTaskContext, in
     managedServiceInstalled: managed.length > 0 ? true : inventory.serviceRowsComplete ? false : null,
     runningManagedServiceCount: managed.some((entry) => entry.status === null) ? null : managed.filter((entry) => entry.status?.daemonRunning).length,
     serviceRows: inventory.serviceRows, serviceRowsComplete: inventory.serviceRowsComplete,
-    cliChoice: readLocalHappierCliChoiceFacts(process.env),
+    // An alpha always runs its own CLI beside the person's `happier`, so it names neither that CLI nor
+    // a command that would change it.
+    cliChoice: target.releaseRing === 'alpha' ? NO_CLI_CHOICE : readLocalHappierCliChoiceFacts(process.env),
   };
 }
 
@@ -119,8 +123,9 @@ function createManagedServiceHandler(action: ServiceAction | 'autostart', makeKi
         services = [await resolveAppManagedRelayService({ ...target, relayUrl: target.relayUrl, signal: ctx.signal })];
       } else {
         try {
+          const releaseRing = target.releaseRing ?? 'stable';
           services = await readAppManagedDaemonServices({
-            happierHomeDir: resolveHappyHomeDirFromEnvironment(process.env), releaseRing: target.releaseRing ?? 'stable',
+            happierHomeDir: resolveHappyHomeDirFromEnvironment(process.env, releaseRing), releaseRing,
           });
         } catch (error) {
           if (isCancellation(error, ctx)) throw error;

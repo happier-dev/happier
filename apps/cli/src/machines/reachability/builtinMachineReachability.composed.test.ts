@@ -1142,7 +1142,13 @@ describe.runIf(process.platform === 'linux' && userInfo().uid !== 0)('builtin Ma
     } finally { await api.dispose(); }
   });
 
-  it.each([false, true])('reports unfinished Join credential cleanup (publication refused: %s)', async rejectPublication => {
+  it.each([
+    { rejectPublication: false, rejectCleanup: true },
+    { rejectPublication: true, rejectCleanup: true },
+    { rejectPublication: true, rejectCleanup: false },
+  ])('retains the confirmed Join (publication refused: $rejectPublication, cleanup refused: $rejectCleanup)', async ({
+    rejectPublication, rejectCleanup,
+  }) => {
     const { f, api, selected } = prepared;
     try {
       // The final publication must observe a different native membership from Inspect.
@@ -1152,20 +1158,20 @@ describe.runIf(process.platform === 'linux' && userInfo().uid !== 0)('builtin Ma
       }));
       const grantPath = review.plan?.basis.credentialFileReview?.path;
       if (!grantPath) throw new Error('Expected a reviewed credential file');
-      f.filesystem.refuseUnlink(grantPath);
+      if (rejectCleanup) f.filesystem.refuseUnlink(grantPath);
       api.setStatePublicationRejected(rejectPublication);
 
       const { result, request } = await executeReviewedReachabilityConfigure(f, api, review);
       expect(f.hostNative.tailscaleState()).toBe('Running');
       expect(f.hostNative.tailscaleMutations.filter(args => args[0] === 'up')).toHaveLength(1);
-      expect((await lstat(grantPath)).isFile()).toBe(true);
+      if (rejectCleanup) expect((await lstat(grantPath)).isFile()).toBe(true);
+      else await expect(lstat(grantPath)).rejects.toMatchObject({ code: 'ENOENT' });
       expect(await f.home.readConnectorGrantCount()).toBe(0);
       if (rejectPublication) expect(api.statePublicationRejections.some(row => row.nativeMutations > 0)).toBe(true);
       const receipt = {
-        ...(rejectPublication
-          ? { status: 'outcome_unknown', errorCode: 'machine_reachability_publication_unavailable' }
-          : { status: 'applied' }),
-        credentialCleanup: 'recoveryRequired', credentialCleanupPath: grantPath,
+        status: 'applied',
+        ...(rejectPublication ? { errorCode: 'machine_reachability_publication_unavailable' } : {}),
+        ...(rejectCleanup ? { credentialCleanup: 'recoveryRequired', credentialCleanupPath: grantPath } : {}),
         observation: { privateNetworks: [{ provider: selected.provider, state: 'ready' }] },
       };
       expect(parseCompletedReachabilityConfigure(result)).toMatchObject(receipt);

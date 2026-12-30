@@ -41,6 +41,7 @@ export function resolveReviewRunOutput(params: Readonly<{
             const { anchor } = comment;
             return { id: comment.findingId, title, severity: comment.findingSeverity,
                 summary: paragraphs.join('\n\n') || title,
+                ...(comment.finding ? { category: comment.finding.category, suggestion: comment.finding.suggestion, patch: comment.finding.patch } : {}),
                 ...('filePath' in anchor ? { filePath: anchor.filePath } : {}),
                 ...(anchor.kind === 'line' ? { startLine: anchor.line, endLine: anchor.line }
                     : anchor.kind === 'range' ? { startLine: anchor.startLine, endLine: anchor.endLine } : {}),

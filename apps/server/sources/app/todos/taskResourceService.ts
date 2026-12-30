@@ -3,7 +3,12 @@ import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encry
 import * as privacyKit from 'privacy-kit';
 import type { TaskResourceAddressV1, TaskResourceContentV1, TaskResourceV1, TaskResourceErrorV1,
     TaskResourceMutateRequestV1, TaskResourcesListResponseV1, TaskResourceUnavailableV1, TaskResourceSelectionV1 } from '@happier-dev/protocol/actions/internalTaskActions';
-import type { TaskResourceDeleteResponseV1Schema } from '@happier-dev/protocol/actions/internalTaskActions';
+import type { TaskResourceDeleteRequestV1, TaskResourceDeleteResponseV1Schema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { derivePrivateArtifactSourceIdV1 } from '@happier-dev/protocol/artifacts/idScope';
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { retireAccountNoticeInTx } from '@/app/artifacts/artifactWriteService';
+import { writeAccountNoticeInTx } from '@/app/activity/writeAccountNotice';
 import { inTx, inReadSnapshot, type Tx } from '@/storage/inTx';
 import { acquireUserKvRowLockInTx, applyUserKvMutationsInTx } from '@/app/kv/kvMutate';
 import { assertAndClassifyAccountJsonKvStoredContentMatchesAccountMode, assertAccountJsonKvMutationStoredContent,
@@ -14,14 +19,14 @@ import { deriveAccountRecipientEnvelopeReadinessFromRow, type AccountRecipientEn
 import { RECIPIENT_READINESS_SELECT, type RecipientReadinessRow } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import { backgroundDeliveryAuthentication, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { mergeResourceGrantArmPages, resourceGrantPageAccessArms, projectResourceRecipientEnvelope,
-    readResourceGrantPrincipalAudienceInTx, resolveResourceGrantAudienceFromFacts, type ResourceGrantAccess, type ResourceGrantAccessDecision, type ResourceRecipientEnvelopeUse } from '@/app/teams/resourceGrantAccess';
+    readResourceGrantPrincipalAudienceInTx, resolveResourceGrantAudienceFromFacts, type ResourceGrantAccess, type ResourceGrantAccessDecision } from '@/app/teams/resourceGrantAccess';
 import type { Prisma } from '@prisma/client';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, projectAccountDisplayProfileV1, resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
-import { deleteTaskDiscussionInTx } from '@/app/discussions/deleteTaskDiscussionInTx';
+import { taskDiscussionId } from '@/app/discussions/taskDiscussionIdentity';
 import { taskAccessFactsSelect, taskCredentialFactsSelect, taskGrantFacts, resolveTaskGrantAdmissionsForRowsInTx, taskRowsWhere } from './taskGrantStorageAdapter';
-import { publishTaskAudienceChangedInTx, publishTaskChangedInTx } from './taskChanges';
+import { cleanupDeletedTaskResourceInTx, publishTaskAudienceChangedInTx, publishTaskChangedInTx } from './taskChanges';
 
 export type TaskResult<T> = Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; error: TaskResourceErrorV1 }>;
 export type TaskActorInput = TaskResourceAddressV1 & Readonly<{ actorAccountId: string; authentication?: SessionAccessAuthentication }>;
@@ -87,14 +92,14 @@ async function readTaskCallerInTx(tx: Tx, actorAccountId: string, requiresCurren
 }
 
 function projectTaskForCaller(context: TaskContext, actor?: TaskCallerReadiness | null,
-    projection = projectTaskContent(context), recipientEnvelopeUse: ResourceRecipientEnvelopeUse = 'current_only'): TaskResult<TaskResourceV1> {
+    projection = projectTaskContent(context)): TaskResult<TaskResourceV1> {
     const { row, access } = context;
     const content = projection?.content;
     if (!content || !access.encryptionMode) return { ok: false, error: 'task_content_unavailable' };
     let encryptedDataKey: string | null = null;
     if (content.t === 'encrypted' && 'k' in content && content.k === 'task') {
         const envelope = row.keyEnvelopes[0];
-        const key = actor && envelope ? projectResourceRecipientEnvelope(actor.account, envelope, actor.readiness, actor.currentRecipient, recipientEnvelopeUse) : null;
+        const key = actor && envelope ? projectResourceRecipientEnvelope(actor.account, envelope, actor.readiness, actor.currentRecipient) : null;
         if (!key) return { ok: false, error: 'task_content_unavailable' };
         encryptedDataKey = privacyKit.encodeBase64(key);
     } else if (content.t === 'encrypted' && access.level !== 'owner') {
@@ -114,7 +119,7 @@ export async function readTaskResourceInTx(tx: Tx, input: TaskActorInput): Promi
     const actor = context.access.encryptionMode === 'e2ee'
         ? await readTaskCallerInTx(tx, input.actorAccountId,
             context.row.keyEnvelopes[0]?.encryptedDataKey[0] === ENCRYPTED_DATA_KEY_OTHER_TAG) : null;
-    return projectTaskForCaller(context, actor, undefined, 'ordinary_read');
+    return projectTaskForCaller(context, actor);
 }
 
 /** Candidate selection and one captured readiness row avoid per-task database reads. */
@@ -157,7 +162,7 @@ export async function listTaskResourcesInTx(tx: Tx, actorAccountId: string, sele
         const access = admitted.value;
         const context = { row, access };
         const projection = projectTaskContent(context);
-        const result = projectTaskForCaller(context, actor, projection, 'ordinary_read');
+        const result = projectTaskForCaller(context, actor, projection);
         if (result.ok) tasks.push(result.value);
         else {
             if (access.level === 'owner' && !projection) return result;
@@ -174,30 +179,48 @@ export interface LockedTaskMutation {
     readonly audience: readonly string[];
 }
 
-/** Lock the existing owner row under the Account conversion boundary, without a second CAS implementation. */
+/** Declare all publication audiences before locking Task rows in key order. */
+async function lockTaskMutationsInTx(
+    tx: Tx,
+    ownerAccountId: string,
+    taskIds: readonly string[],
+    additionalPrincipal?: PrincipalRefV1,
+): Promise<Map<string, LockedTaskMutation> | null> {
+    if (taskIds.includes('index')) return null;
+    const keys = taskIds.map(id => `todo.${id}`).sort();
+    const requestedKeys = new Set(keys);
+    const select = { ...taskAccessFactsSelect(), id: true, key: true, value: true };
+    const rows = keys.length === 1
+        ? [await tx.userKVStore.findUnique({ where: { accountId_key: { accountId: ownerAccountId, key: keys[0] } }, select })]
+        : await tx.userKVStore.findMany({ where: { accountId: ownerAccountId, key: { in: keys } }, select });
+    const locked = new Map<string, LockedTaskMutation>();
+    for (const row of rows) {
+        if (row?.accountId === ownerAccountId && requestedKeys.has(row.key)) locked.set(row.key, {
+            rowId: row.id,
+            audience: row.value === null ? [] : resolveResourceGrantAudienceFromFacts(taskGrantFacts(row)),
+        });
+    }
+    if (locked.size !== keys.length) return null;
+    const additionalAudience = additionalPrincipal
+        ? await readResourceGrantPrincipalAudienceInTx(tx, { ownerAccountId, principal: additionalPrincipal }) : [];
+    await acquireAccountChangePublicationLocksInTx(tx,
+        [ownerAccountId, ...additionalAudience, ...Array.from(locked.values()).flatMap(row => row.audience)],
+        { includeSingleAccount: true });
+    const mode = await acquireAccountEncryptionTransitionFenceInTx(tx, ownerAccountId, 'content');
+    if (mode.status !== 'ready') return null;
+    for (const key of keys) {
+        if (!await acquireUserKvRowLockInTx(tx, { accountId: ownerAccountId, key })) return null;
+    }
+    return locked;
+}
+
+/** Lock the existing owner row under the Account conversion boundary. */
 export async function lockTaskMutationDetailsInTx(
     tx: Tx,
     input: TaskActorInput,
     additionalPrincipal?: PrincipalRefV1,
 ): Promise<LockedTaskMutation | null> {
-    if (input.taskId === 'index') return null;
-    const row = await tx.userKVStore.findUnique({
-        where: { accountId_key: { accountId: input.ownerAccountId, key: `todo.${input.taskId}` } },
-        select: { ...taskAccessFactsSelect(), id: true, value: true },
-    });
-    if (!row) return null;
-    const audience = row.value === null ? [] : resolveResourceGrantAudienceFromFacts(taskGrantFacts(row));
-    const lockAudience = additionalPrincipal
-        ? [...audience, ...await readResourceGrantPrincipalAudienceInTx(tx, {
-            ownerAccountId: input.ownerAccountId, principal: additionalPrincipal,
-        })]
-        : audience;
-    await acquireAccountChangePublicationLocksInTx(tx, [input.ownerAccountId, ...lockAudience], { includeSingleAccount: true });
-    const mode = await acquireAccountEncryptionTransitionFenceInTx(tx, input.ownerAccountId, 'content');
-    if (mode.status !== 'ready' || !await acquireUserKvRowLockInTx(tx, { accountId: input.ownerAccountId, key: `todo.${input.taskId}` })) {
-        return null;
-    }
-    return { rowId: row.id, audience };
+    return (await lockTaskMutationsInTx(tx, input.ownerAccountId, [input.taskId], additionalPrincipal))?.get(`todo.${input.taskId}`) ?? null;
 }
 
 /** Lock the existing owner row under the Account conversion boundary, without a second CAS implementation. */
@@ -235,15 +258,25 @@ async function writeTaskContentInTx(
     return { ok: true, value: expectedVersion + 1 };
 }
 
+type TaskMutationInput = TaskActorInput & Readonly<{ request: TaskResourceMutateRequestV1 }>;
+
 /** Authorization precedes the canonical KV CAS, so denied callers never learn the current value/version. */
-export async function mutateTaskResourceInTx(tx: Tx, input: TaskActorInput & Readonly<{
-    request: TaskResourceMutateRequestV1;
-}>): Promise<TaskResult<TaskResourceV1>> {
-    if (!await lockTaskMutationDetailsInTx(tx, input)) return { ok: false, error: 'task_not_found' };
+export async function mutateTaskResourceInTx(tx: Tx, input: TaskMutationInput): Promise<TaskResult<TaskResourceV1>> {
+    const ask = input.request.ask;
+    const recipient = ask ? { kind: 'account' as const, accountId: ask.accountId } : undefined;
+    if (!await lockTaskMutationDetailsInTx(tx, input, recipient)) return { ok: false, error: 'task_not_found' };
+    return mutateLockedTaskResourceInTx(tx, input);
+}
+
+function canEditTask(access: TaskResourceV1['access']): boolean {
+    return access !== 'view';
+}
+
+async function mutateLockedTaskResourceInTx(tx: Tx, input: TaskMutationInput): Promise<TaskResult<TaskResourceV1>> {
     const resolved = await resolveTaskContextInTx(tx, input, { includeFullAudience: true });
     if (!resolved.ok) return resolved;
     const context = resolved.value;
-    if (context.access.level === 'view') return { ok: false, error: 'task_not_found' };
+    if (!canEditTask(context.access.level)) return { ok: false, error: 'task_not_found' };
     if (!context.access.encryptionMode) return { ok: false, error: 'task_encryption_mode_mismatch' };
     const actor = context.access.encryptionMode === 'e2ee'
         ? await readTaskCallerInTx(tx, input.actorAccountId,
@@ -251,7 +284,15 @@ export async function mutateTaskResourceInTx(tx: Tx, input: TaskActorInput & Rea
     const projection = projectTaskContent(context);
     const admitted = projectTaskForCaller(context, actor, projection);
     if (!admitted.ok) return admitted;
-    const content = input.request.content;
+    const { ask, content, expectedVersion } = input.request;
+    if (context.row.version !== expectedVersion) return { ok: false, error: 'task_version_conflict' };
+    const recipient = ask && ask.kind !== 'taken_back' ? await readTaskResourceInTx(tx, {
+        ownerAccountId: input.ownerAccountId, taskId: input.taskId,
+        actorAccountId: ask.accountId, authentication: backgroundDeliveryAuthentication(),
+    }) : undefined;
+    if (ask?.kind === 'asked' && (!recipient?.ok || !canEditTask(recipient.value.access))) {
+        return { ok: false, error: 'task_share_required' };
+    }
     let nextValue: Uint8Array;
     try {
         // Account ciphertext uses one wire envelope even when the row stores raw bytes.
@@ -264,29 +305,92 @@ export async function mutateTaskResourceInTx(tx: Tx, input: TaskActorInput & Rea
     const audience = resolveResourceGrantAudienceFromFacts(taskGrantFacts(context.row));
     const written = await writeTaskContentInTx(tx, context, input.request.expectedVersion, nextValue, audience);
     if (!written.ok) return written;
+    if (ask) {
+        const askedAccountId = ask.kind === 'taken' || ask.kind === 'not_now' ? input.actorAccountId : ask.accountId;
+        const openNoticeId = derivePrivateArtifactSourceIdV1(JSON.stringify(['task-ask', context.row.id, askedAccountId]), null);
+        const noticeKind = deriveArtifactStoredKindV1({ kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 });
+        await retireAccountNoticeInTx(tx, askedAccountId, openNoticeId, noticeKind);
+        if (ask.kind !== 'taken_back' && recipient?.ok) {
+            const profile = input.actorAccountId === input.ownerAccountId ? context.row.account
+                : await tx.account.findUnique({ where: { id: input.actorAccountId }, select: ACCOUNT_DISPLAY_PROFILE_SELECT });
+            const actorName = profile ? resolveAccountDisplayLabelV1(projectAccountDisplayProfileV1(profile, false)) : null;
+            // The notice owner may skip delivery for quota or key readiness. The Task answer still stands.
+            await writeAccountNoticeInTx(tx, {
+                accountId: ask.accountId, ...(ask.kind === 'asked' ? { artifactId: openNoticeId } : {}),
+                title: 'task_ask', logModule: 'tasks', body: { v: 1, resolved: false,
+                    type: ask.kind === 'asked' ? 'decision' : 'update',
+                    source: { kind: 'host', topic: 'task_ask', event: ask.kind, actorAccountId: input.actorAccountId,
+                        actorName, task: { ownerAccountId: input.ownerAccountId, taskId: input.taskId } } },
+            });
+        }
+    }
     return { ok: true, value: { ...admitted.value, content, version: written.value } };
 }
 
-/** Tombstone the owned Task and publish to its previous audience before retiring its anchored Discussion, grants, and keys. */
-export async function deleteTaskResource(input: TaskActorInput): Promise<TaskResult<ReturnType<typeof TaskResourceDeleteResponseV1Schema.parse>>> {
+type TaskDeletionInput = TaskActorInput & Readonly<{ request: TaskResourceDeleteRequestV1; preserveDiscussion?: true }>;
+type TaskDeletionResult = TaskResult<ReturnType<typeof TaskResourceDeleteResponseV1Schema.parse>>;
+
+class TaskDeletionRefused extends Error {
+    constructor(readonly code: TaskResourceErrorV1) {
+        super(code);
+    }
+}
+
+function admitTaskDeletion(input: TaskDeletionInput): TaskResult<readonly string[]> {
     if (input.actorAccountId !== input.ownerAccountId) return { ok: false, error: 'task_not_found' };
-    return inTx<TaskResult<ReturnType<typeof TaskResourceDeleteResponseV1Schema.parse>>>(async tx => {
-        if (!await lockTaskMutationDetailsInTx(tx, input)) return { ok: false, error: 'task_not_found' };
-        const resolved = await resolveTaskContextInTx(tx, input, { includeFullAudience: true });
-        if (!resolved.ok) return resolved;
-        const context = resolved.value;
-        const audience = resolveResourceGrantAudienceFromFacts(taskGrantFacts(context.row));
-        const written = await writeTaskContentInTx(tx, context, context.row.version, null, audience);
-        if (!written.ok) return written;
-        await deleteTaskDiscussionInTx(tx, {
-            taskRowId: context.row.id,
-            ownerAccountId: context.row.accountId,
-            audienceAccountIds: audience,
-        });
-        await tx.taskGrant.deleteMany({ where: { taskId: context.row.id } });
-        await tx.taskKeyEnvelope.deleteMany({ where: { taskId: context.row.id } });
-        return { ok: true, value: { deleted: true } };
+    const { changes } = input.request;
+    const taskIds = [input.taskId, ...changes.map(change => change.taskId)];
+    if (new Set(taskIds).size !== taskIds.length || changes.some(change => change.taskId === 'index')) {
+        return { ok: false, error: 'task_invalid_content' };
+    }
+    return { ok: true, value: taskIds };
+}
+
+/** Apply the owner's sealed graph changes and retire the Task. The caller must roll back on refusal. */
+export async function deleteTaskResourceInTx(tx: Tx, input: TaskDeletionInput): Promise<TaskDeletionResult> {
+    const admitted = admitTaskDeletion(input);
+    return admitted.ok ? applyTaskDeletionInTx(tx, input, admitted.value) : admitted;
+}
+
+async function applyTaskDeletionInTx(tx: Tx, input: TaskDeletionInput, taskIds: readonly string[]): Promise<TaskDeletionResult> {
+    const { expectedVersion, changes } = input.request;
+    if (!await lockTaskMutationsInTx(tx, input.ownerAccountId, taskIds)) return { ok: false, error: 'task_not_found' };
+    const resolved = await resolveTaskContextInTx(tx, input, { includeFullAudience: true });
+    if (!resolved.ok) return resolved;
+    const context = resolved.value;
+    if (context.row.version !== expectedVersion) return { ok: false, error: 'task_version_conflict' };
+    if (input.preserveDiscussion && await tx.discussion.findUnique({
+        where: { id: taskDiscussionId(context.row.id) }, select: { id: true },
+    })) return { ok: false, error: 'task_has_discussion' };
+    for (const { taskId, ...request } of changes) {
+        const changed = await mutateLockedTaskResourceInTx(tx, { ...input, taskId, request });
+        if (!changed.ok) return changed;
+    }
+    const audience = resolveResourceGrantAudienceFromFacts(taskGrantFacts(context.row));
+    const written = await writeTaskContentInTx(tx, context, expectedVersion, null, audience);
+    if (!written.ok) return written;
+    await cleanupDeletedTaskResourceInTx(tx, {
+        taskRowId: context.row.id,
+        ownerAccountId: context.row.accountId,
+        audienceAccountIds: audience,
     });
+    return { ok: true, value: { deleted: true } };
+}
+
+/** Rewrite the graph and retire the Task, its anchored Discussion, grants and keys in one transaction. */
+export async function deleteTaskResource(input: TaskDeletionInput): Promise<TaskDeletionResult> {
+    const admitted = admitTaskDeletion(input);
+    if (!admitted.ok) return admitted;
+    try {
+        return await inTx(async tx => {
+            const result = await applyTaskDeletionInTx(tx, input, admitted.value);
+            if (!result.ok) throw new TaskDeletionRefused(result.error);
+            return result;
+        });
+    } catch (error) {
+        if (error instanceof TaskDeletionRefused) return { ok: false, error: error.code };
+        throw error;
+    }
 }
 
 export const readTaskResource = (input: TaskActorInput) => inReadSnapshot(tx => readTaskResourceInTx(tx, input));

@@ -522,6 +522,48 @@ describe('daemon plugin development root ownership', () => {
     await restarted.stop();
   });
 
+  it('uses the explicit SDK registry for a source already watched by a collection', async () => {
+    const happyHomeDir = await createDirectory('happier-daemon-dev-registry-shared-home-');
+    const projectRoot = await createDirectory('happier-daemon-dev-registry-shared-project-');
+    const sourceRoot = join(projectRoot, '.happier', 'plugins', 'acme-shared');
+    await mkdir(join(sourceRoot, '.happier-plugin'), { recursive: true });
+    await writeFile(join(sourceRoot, '.happier-plugin', 'plugin.json'), '{}');
+    const sdkRegistryOrigin = 'https://registry.example.test';
+    const observation: DaemonPluginDevelopmentObservation = {
+      ok: true, ...packageRootObservation, sourceRootPath: sourceRoot,
+      request: { kind: 'development', projectRoot: sourceRoot },
+    };
+    const starts: Array<string | undefined> = [];
+    let deliver: ((observation: DaemonPluginDevelopmentObservation) => Promise<'adopted' | 'retained'>) | undefined;
+    const owner = createDaemonPluginDevelopmentRootsOwner({
+      happyHomeDir,
+      submitObservation: async () => ({ kind: 'committed', pluginId: 'acme.shared' }),
+      startCollectionObserver: async () => ({ stop() {} }),
+      startSourceObserver: async (_root, onObservation, origin) => {
+        starts.push(origin);
+        deliver = onObservation;
+        return { stop() { deliver = undefined; }, failure: new Promise<Error>(() => undefined) };
+      },
+    });
+    try {
+      await owner.initialize();
+      await owner.control({ kind: 'registerWorkspace', projectRoot, trust: 'accept' });
+      expect(starts).toEqual([undefined]);
+      await expect(owner.control({ kind: 'registerExplicit', rootPath: sourceRoot, sdkRegistryOrigin }))
+        .resolves.toMatchObject({ kind: 'status' });
+      expect(starts).toEqual([undefined, sdkRegistryOrigin]);
+      await expect(deliver?.(observation)).resolves.toBe('adopted');
+      await expect(owner.control({ kind: 'unregisterExplicit', rootPath: sourceRoot }))
+        .resolves.toMatchObject({ kind: 'status' });
+      await expect(deliver?.(observation)).resolves.toBe('adopted');
+      expect(owner.readStatus().plugins).toEqual([
+        expect.objectContaining({ sourceRootPath: await realpath(sourceRoot), pluginId: 'acme.shared' }),
+      ]);
+    } finally {
+      await owner.stop();
+    }
+  });
+
   it('forgets only explicit ownership while a workspace collection still owns the physical source', async () => {
     const happyHomeDir = await createDirectory('happier-daemon-dev-shared-home-');
     const projectRoot = await createDirectory('happier-daemon-dev-shared-project-');
@@ -993,6 +1035,33 @@ describe('daemon plugin development root ownership', () => {
     await owner.control({ kind: 'registerWorkspace', projectRoot, trust: 'accept' });
     expect(sourceStarts).not.toHaveBeenCalled();
     await owner.stop();
+  });
+
+  it('registers healthy workspace development plugins alongside a symlink loop', async () => {
+    const happyHomeDir = await createDirectory('happier-daemon-dev-loop-home-');
+    const projectRoot = await createDirectory('happier-daemon-dev-loop-project-');
+    const collectionRoot = join(projectRoot, '.happier', 'plugins');
+    const pluginRoot = join(collectionRoot, 'healthy');
+    await mkdir(pluginRoot, { recursive: true });
+    await writeFile(join(pluginRoot, 'package.json'), '{"name":"healthy"}\n', 'utf8');
+    const loop = join(collectionRoot, 'loop');
+    await symlink(loop, loop, 'dir');
+    const owner = createDaemonPluginDevelopmentRootsOwner({
+      happyHomeDir,
+      submitObservation: vi.fn(async () => ({ kind: 'committed', pluginId: 'unused' })),
+      startCollectionObserver: async () => ({ stop: vi.fn() }),
+      startSourceObserver: async () => ({ stop: vi.fn(), failure: new Promise<Error>(() => undefined) }),
+    });
+    try {
+      await owner.initialize();
+      await expect(owner.control({ kind: 'registerWorkspace', projectRoot, trust: 'accept' }))
+        .resolves.toMatchObject({
+          kind: 'status',
+          status: { plugins: [{ sourceRootPath: await realpath(pluginRoot), phase: 'observing' }] },
+        });
+    } finally {
+      await owner.stop();
+    }
   });
 
   it('reconciles collection candidates by physical identity and stops a retargeted source once', async () => {

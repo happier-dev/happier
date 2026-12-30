@@ -37,6 +37,8 @@ export function useOpenDeploymentRecoveryDestination(input: Readonly<{
         openEnvironmentTab({ tab: destination, section: at?.section ?? null }); return;
       case 'databaseRecovery':
         openEnvironmentTab({ tab: 'overview', section: destination, ...(at?.statefulService ? { statefulService: at.statefulService } : {}) }); return;
+      case 'pagesBuildSettings':
+        openEnvironmentTab({ tab: 'settings', section: 'servers-build' }); return;
       case 'previewParent':
         openEnvironmentTab({ tab: 'settings', section: 'previews' }); return;
       case 'logs':

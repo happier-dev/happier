@@ -22,7 +22,7 @@ function readStatusParams(params: Record<string, unknown> | undefined): RuntimeI
   };
 }
 
-function mapInstallResult(result: RuntimeInstallableInstallResult): CapabilitiesInvokeResponse {
+export function mapInstallResult(result: RuntimeInstallableInstallResult): CapabilitiesInvokeResponse {
   if (result.ok) {
     return { ok: true, result: { logPath: result.logPath } };
   }

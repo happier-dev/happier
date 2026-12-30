@@ -11,6 +11,7 @@ import {
 } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { AccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client/account/accountEncryptionCurrentnessObservation';
 
 import type { StoredCredentials } from '@/persistence';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
@@ -110,7 +111,8 @@ function project(
 function fail(error: unknown): never {
   const code = error instanceof SessionSubagentCustodyHttpError
     ? error.code
-    : error instanceof SessionStoredContentError ? error.code : 'plugin_subagent_durable_custody_unavailable';
+    : error instanceof SessionStoredContentError || error instanceof AccountModeDowngradeUnverifiedError
+      ? error.code : 'plugin_subagent_durable_custody_unavailable';
   throw new PluginError({ code, message: code });
 }
 
@@ -141,6 +143,7 @@ export function createServerPluginSubagentDurableCustody(params: Readonly<{
   credentials: StoredCredentials;
   readCredentials?: () => Promise<StoredCredentials | null>;
   identity: PluginSubagentHostIdentity;
+  admittedE2ee?: boolean;
 }>): PluginSubagentDurableCustody {
   const scope = Object.freeze({
     pluginId: params.identity.pluginId,
@@ -220,7 +223,7 @@ export function createServerPluginSubagentDurableCustody(params: Readonly<{
     if (rawSession.id !== params.identity.parentSessionId) {
       throw new SessionSubagentCustodyHttpError('plugin_subagent_server_response_invalid');
     }
-    const mode = resolveSessionStoredContentEncryptionMode(rawSession);
+    const mode = resolveSessionStoredContentEncryptionMode(rawSession, params.admittedE2ee === true, { credentials });
     if (mode === 'plain') return { mode, ctx: null };
     const ctx = usage === 'read'
       ? await awaitWithAbort(openSessionReadEncryptionContext(credentials, rawSession), signal)

@@ -501,6 +501,8 @@ export function ServicesPageList<Item>(props: Readonly<{
   groupAction?: (groupKey: string) => CollectionGroupAction | null;
   /** A row's ⋯ (Collection `useRowActions`: one stable module-level hook). */
   useRowActions?: (item: Item) => CollectionRowActions;
+  /** The ⋯ stands at rest beside the last column (Collection `rowActionsAtRest`: Monitoring's short list). */
+  rowActionsAtRest?: boolean;
   /** A row's current facts at the row boundary (Collection `useRowItem`: one stable module-level hook). */
   useRowItem?: (item: Item) => Item;
   /** Rows by default; Monitoring can show its checks as the Collection's cards. */
@@ -535,6 +537,7 @@ export function ServicesPageList<Item>(props: Readonly<{
         preferredListRatio={1}
         {...(props.groupAction ? { groupAction: props.groupAction } : {})}
         {...(props.useRowActions ? { useRowActions: props.useRowActions } : {})}
+        {...(props.rowActionsAtRest ? { rowActionsAtRest: true } : {})}
         {...(props.useRowItem ? { useRowItem: props.useRowItem } : {})}
         {...(props.columns ? { columns: { collectionId: props.columns.collectionId } } : {})}
         {...(props.onColumnsFit ? { onColumnsFit: props.onColumnsFit } : {})}

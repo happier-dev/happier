@@ -100,10 +100,19 @@ it.each(gatewaySigninScenarios)('admits the selected signed-in Gateway model thr
         happyHomeDir: homeDir,
         plugins: await Promise.all([
           packagedPluginFixture(claudeManifest, 'claude', () => ({ activate: activateClaude }), {
-            // The registered runner needs a committed leaf before the Agent
-            // adapter is published. This journey substitutes the Agent process.
-            '.happier-plugin-build/agent/runtime/factory.js':
-              'export function createClaudeAgentRuntime() { throw new Error("Unexpected Claude process"); }',
+            // Retain both exports required for activation and stop unexpected native Claude access.
+            '.happier-plugin-build/agent/runtime/factory.js': `
+              export function createClaudeAgentRuntime() { throw new Error('Unexpected Claude process'); }
+              function unexpectedExternalSessionAccess() { throw new Error('Unexpected Claude history access'); }
+              export const claudeExternalSessionsContribution = {
+                resolveSource: unexpectedExternalSessionAccess,
+                listCandidates: unexpectedExternalSessionAccess,
+                resolveLinkIdentity: unexpectedExternalSessionAccess,
+                resolveLinkedIdentity: unexpectedExternalSessionAccess,
+                pageTranscript: unexpectedExternalSessionAccess,
+                readAfterTranscript: unexpectedExternalSessionAccess,
+              };
+            `,
           }),
           packagedPluginFixture(vercelMachine.manifest, 'machine-vercel', () => ({ activate: vercelMachine.activate })),
           packagedPluginFixture(vercelGateway.PLUGIN_MANIFEST, 'vercel-ai-gateway', () => ({ activate: vercelGateway.activate })),

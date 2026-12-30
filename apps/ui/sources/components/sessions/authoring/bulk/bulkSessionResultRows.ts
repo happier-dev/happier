@@ -15,7 +15,7 @@ export function buildBulkSessionResultRowData(row: BulkSessionChangeRow, localId
     }
     // Settings have no receiver input/reply: never fabricate message admission.
     target ??= { target: row.target, localId: null, requestBound: false,
-        status: row.state === 'failed' || row.state === 'skipped' ? 'failed'
+        status: row.state === 'unconfirmed' ? 'unknown' : row.state === 'failed' || row.state === 'skipped' ? 'failed'
             : row.state === 'approval_pending' || row.state === 'waking' ? 'held' : 'queued',
         ...(row.code ? { code: row.code } : {}), resultRef: null, replyStatus: 'not_requested' };
     return { target, state: row.state, reason: row.reason, code: row.code,

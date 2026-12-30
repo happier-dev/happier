@@ -11,6 +11,19 @@ import { assertWorkspaceMaterializationSymlinkTarget, resolveContainedWorkspaceM
 const CHECKPOINT_SPELLING_CONCURRENCY = 8;
 const LOCAL_OBJECT_ENV = { GIT_NO_LAZY_FETCH: '1' } as const;
 
+/** Open the named Git trees and require their locally available objects without checking them out. */
+export async function assertReadableGitRepositoryCheckpointTrees(input: Readonly<{
+    cwd: string; endpoints: readonly string[];
+}>): Promise<void> {
+    const trees = [...new Set(input.endpoints)].map(endpoint => {
+        if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(endpoint)) throw new Error('An immutable checkpoint endpoint is required');
+        return `${endpoint}^{tree}`;
+    });
+    const listing = await runGitCheckpointCommand({ cwd: input.cwd,
+        args: ['rev-list', '--objects', '--quiet', '--missing=error', ...trees], env: LOCAL_OBJECT_ENV });
+    if (!listing.success) throw new Error(listing.stderr.trim() || 'The captured endpoint objects are unavailable');
+}
+
 type CheckpointFile = Readonly<{ path: string; mode: string; oid: string; size: number }>;
 
 function assertNativeCheckpointPath(path: string, symlinkTarget = false): void {

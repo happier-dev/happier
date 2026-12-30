@@ -1,5 +1,8 @@
 import { readClaudeJsonlRowTimestampMs } from '../../../transcripts/jsonlReplaySuppression.js';
 import { randomUUID } from 'node:crypto';
+import { SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH } from '@happier-dev/plugin-sdk/sessions';
+
+import { readClaudeTerminalRefusalMessage, unwrapClaudeProviderErrorMessage } from '../../../auth/services/runtime/failure.js';
 
 import {
   buildClaudeSessionRuntimeIssue,
@@ -116,13 +119,27 @@ type ClaudeUnifiedTurnFailureEvidence = Readonly<{
 }>;
 
 export function buildClaudeUnifiedTurnFailureIssue(params: ClaudeUnifiedTurnFailureEvidence): ClaudeSessionRuntimeIssue {
-  return projectClaudeRuntimeIssueQuotaWindows(buildClaudeRuntimeIssue({
+  const issue = projectClaudeRuntimeIssueQuotaWindows(buildClaudeRuntimeIssue({
     evidence: params.evidence,
     usesConfiguredProvider: params.usesConfiguredProvider,
     occurredAt: params.evidence !== null && typeof params.evidence === 'object' && !Array.isArray(params.evidence)
       ? readClaudeJsonlRowTimestampMs(params.evidence as Readonly<Record<string, unknown>>) ?? Date.now() : Date.now(),
     fallbackMessage: params.fallbackMessage,
   }), params.quotaWindows ?? []);
+  const message = readClaudeTerminalRefusalMessage(params.evidence)?.slice(0, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH).trimEnd();
+  if (!message) return issue;
+  const cause = issue.failureCause;
+  return {
+    ...issue,
+    sanitizedPreview: message,
+    failureCause: {
+      phase: 'turn',
+      ...cause,
+      failureReason: cause?.failureReason && cause.failureReason !== 'unknown'
+        ? cause.failureReason : 'unclassified_provider_error',
+      providerErrorMessage: unwrapClaudeProviderErrorMessage(message),
+    },
+  };
 }
 
 export function recordClaudeUnifiedTurnFailure(params: ClaudeUnifiedFailurePublicationParams & ClaudeUnifiedTurnFailureEvidence): Error {

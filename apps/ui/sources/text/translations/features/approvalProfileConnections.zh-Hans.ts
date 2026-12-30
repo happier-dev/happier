@@ -1,4 +1,5 @@
 import { createApprovalProfileConnectionsTranslations } from '../approvalProfileConnectionsTranslations.shared';
+import { fillCount } from '../fillTranslation';
 export const approvalProfileConnections = createApprovalProfileConnectionsTranslations({
     usedByTitle: "使用方",
     usedByDescription: "更改其规则时，Happier 会更新其中每一个。会话只列出此设备上已加载的。",
@@ -25,10 +26,14 @@ export const approvalProfileConnections = createApprovalProfileConnectionsTransl
     updatingConnections: "正在更新使用此配置的连接",
     allUpdated: "已保存。已更新的连接：{count}",
     usedByNone: "没有 API 令牌、助手或此设备上已加载的会话使用此配置。",
-    nothing: "无法运行任何内容",
+    nothing: "无",
+    doesNothing: "不执行任何操作",
     sharedProfileTitle: "此配置已共享给他人编辑",
     sharedProfileBody: "在你为它们选择配置之前，以下各项无法运行任何内容：{names}。",
-    sessions: "会话：{count}",
+    sessions: fillCount('zh-Hans', { other: "{count} 个会话" }),
+    connections: fillCount('zh-Hans', { other: "{count} 个连接" }),
+    usedByFact: "{users}正在使用",
+    yours: "你的配置",
     failure: {
         offline: "此设备目前无法连接到你的 Home。",
         profileChanged: "此配置在此期间又被保存。重试以使用最新版本。",

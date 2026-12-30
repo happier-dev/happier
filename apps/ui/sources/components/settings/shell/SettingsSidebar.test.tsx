@@ -314,6 +314,32 @@ describe('SettingsSidebar', () => {
         expect(routerPushSpy).not.toHaveBeenCalled();
     });
 
+    it('opens the configured report issue destination from the rail and its search', async () => {
+        const { Linking } = await import('react-native');
+        const url = 'support-test://report';
+        vi.stubEnv('EXPO_PUBLIC_HAPPIER_REPORT_ISSUE_URL', url);
+        const supports = vi.spyOn(Linking, 'canOpenURL').mockResolvedValue(true);
+        const open = vi.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+        try {
+            const { SettingsSidebar } = await import('./SettingsSidebar');
+            const screen = await renderScreen(<SettingsSidebar />);
+            await screen.pressByTestIdAsync('settings-sidebar.item.reportIssue');
+            await vi.waitFor(() => expect(open).toHaveBeenCalledWith(url));
+
+            await act(async () => {
+                screen.changeTextByTestId('settings-sidebar.searchInput', 'report issue');
+                await loadSettingsPagePresentation();
+            });
+            await screen.pressByTestIdAsync('settings-sidebar.searchResult.reportIssue');
+            await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(2));
+            expect(routerNavigateSpy).not.toHaveBeenCalled();
+        } finally {
+            vi.unstubAllEnvs();
+            supports.mockRestore();
+            open.mockRestore();
+        }
+    });
+
     it('keeps the current settings screen when a route row encounters dirty active work', async () => {
         const requestDecision = vi.fn(async () => 'keepEditing' as const);
         setActiveUnsavedChangesGuard({

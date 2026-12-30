@@ -4,15 +4,17 @@ import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-
 
 import { auth } from "@/app/auth/auth";
 import { encryptLiveActivityTargetSecret } from "@/app/activity/liveActivities/providers/directApnsLiveActivityProvider";
+import type { ApnsLiveActivityHttp2Response } from "@/app/activity/liveActivities/providers/apnsLiveActivityHttp2Sender";
 import { createP8PrivateKey } from "@/app/activity/liveActivities/providers/directApnsLiveActivityProvider.testkit";
 import { enableAuthentication } from "../../utils/enableAuthentication";
 import { createAppCloseTracker } from "../../testkit/appLifecycle";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { pauseSqliteRequest } from "@/testkit/observeSqliteRequests";
 import { db } from "@/storage/db";
 import { liveActivityTargetsRoutes } from "./liveActivityTargetsRoutes";
 
 const sendPushNotificationsAsyncSpy = vi.hoisted(() => vi.fn(async (_messages: unknown[]) => [{ status: "ok" }]));
-const sendApnsLiveActivityHttp2RequestSpy = vi.hoisted(() => vi.fn(async () => ({
+const sendApnsLiveActivityHttp2RequestSpy = vi.hoisted(() => vi.fn<() => Promise<ApnsLiveActivityHttp2Response>>(async () => ({
     status: 200,
     apnsId: "apns-route-direct",
 })));
@@ -58,7 +60,7 @@ async function createTestApp() {
     const app = Fastify({ logger: false });
     app.setValidatorCompiler(validatorCompiler);
     app.setSerializerCompiler(serializerCompiler);
-    const typed = app.withTypeProvider<ZodTypeProvider>() as any;
+    const typed = app.withTypeProvider<ZodTypeProvider>();
     enableAuthentication(typed);
     routes.liveActivityRemoteUpdateRoutes(typed);
     liveActivityTargetsRoutes(typed);
@@ -135,6 +137,148 @@ describe("liveActivityRemoteUpdateRoutes (integration)", () => {
 
     afterAll(async () => {
         await harness.close();
+    });
+
+    async function createRegisteredDelivery(mode: "direct_apns" | "hosted_happier_relay") {
+        harness.resetEnv({
+            HAPPIER_LIVE_ACTIVITY_REMOTE_UPDATES_ENABLED: "1",
+            HAPPIER_LIVE_ACTIVITY_REMOTE_UPDATE_MODE: mode,
+            HAPPIER_LIVE_ACTIVITY_APNS_TEAM_ID: "TEAMID1234",
+            HAPPIER_LIVE_ACTIVITY_APNS_KEY_ID: "KEYID1234",
+            HAPPIER_LIVE_ACTIVITY_APNS_PRIVATE_KEY: createP8PrivateKey(),
+            HAPPIER_LIVE_ACTIVITY_APNS_BUNDLE_IDS: "dev.happier.custom",
+            HAPPIER_LIVE_ACTIVITY_APNS_ENVIRONMENT: "sandbox",
+            HAPPIER_LIVE_ACTIVITY_HOSTED_RELAY_ALLOWED: "1",
+            HAPPIER_LIVE_ACTIVITY_HOSTED_RELAY_BASE_URL: "https://relay.example.test",
+            HAPPIER_LIVE_ACTIVITY_HOSTED_RELAY_ACCESS_KEY: "test-relay-access",
+            HAPPIER_LIVE_ACTIVITY_TARGET_TRANSIENT_FAILURE_BUDGET: "2",
+        });
+        const app = await createTestApp();
+        const account = await db.account.create({ data: { publicKey: "activity-delivery-account" } });
+        const session = await db.session.create({
+            data: { id: "session-1", tag: "delivery-session", accountId: account.id, metadata: "{}" },
+        });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const headers = { authorization: `Bearer ${token}` };
+
+        return {
+            async register(rawToken: string, previewCeiling = "include_preview") {
+                const response = await app.inject({
+                    method: "POST",
+                    url: "/v1/live-activity-targets",
+                    headers,
+                    payload: {
+                        deviceId: "device-1",
+                        serverId: "server-1",
+                        sessionId: session.id,
+                        activityInstanceKey: "server-1:HappierFocusLiveActivity:session-1",
+                        activityId: "activity-1",
+                        activityName: "HappierFocusLiveActivity",
+                        transportMode: mode,
+                        bundleId: "dev.happier.custom",
+                        environment: "sandbox",
+                        tokenKind: "activitykit_update_token",
+                        rawToken,
+                        previewCeiling,
+                    },
+                });
+                expect(response.statusCode).toBe(200);
+                return response.json<{ target: { id: string; failureCount: number; endedAt: number | null } }>().target;
+            },
+            async deliver(snapshotFingerprint = "fp-route-1") {
+                const response = await app.inject({
+                    method: "POST",
+                    url: "/v1/live-activity-remote-updates",
+                    headers,
+                    payload: createPayload({ transportMode: mode, snapshotFingerprint }),
+                });
+                expect(response.statusCode).toBe(200);
+                return response.json<{ deliveries: Array<{ targetId: string; status: string }> }>().deliveries;
+            },
+        };
+    }
+
+    it.each(["direct_apns", "hosted_happier_relay"] as const)(
+        "keeps delivering after a token rotates during a %s send",
+        async (mode) => {
+            const { register, deliver } = await createRegisteredDelivery(mode);
+            const first = await register("first-token");
+            const atTransport = Promise.withResolvers<void>();
+            const releaseTransport = Promise.withResolvers<void>();
+            const holdResponse = async () => {
+                atTransport.resolve();
+                await releaseTransport.promise;
+            };
+            const fetchMock = vi.fn(async () => new Response("{}"));
+            if (mode === "direct_apns") {
+                sendApnsLiveActivityHttp2RequestSpy.mockImplementationOnce(async () => {
+                    await holdResponse();
+                    return { status: 410, reason: "Unregistered" };
+                });
+            } else {
+                fetchMock.mockImplementationOnce(async () => {
+                    await holdResponse();
+                    return new Response("{}");
+                });
+                vi.stubGlobal("fetch", fetchMock);
+            }
+
+            const inFlight = deliver();
+            try {
+                await Promise.race([atTransport.promise, inFlight]);
+                expect(await register("replacement-token")).toMatchObject({ id: first.id, failureCount: 0 });
+            } finally {
+                releaseTransport.resolve();
+                await inFlight;
+            }
+            expect(await inFlight).toMatchObject([
+                { targetId: first.id, status: mode === "direct_apns" ? "failed" : "sent" },
+            ]);
+            expect(await deliver()).toMatchObject([{ targetId: first.id, status: "sent" }]);
+        },
+    );
+
+    it("keeps a target active when a success resets the count before retirement", async () => {
+        const { register, deliver } = await createRegisteredDelivery("direct_apns");
+        const { id } = await register("update-token");
+        const transient = { status: 503, reason: "ServiceUnavailable" };
+        sendApnsLiveActivityHttp2RequestSpy.mockResolvedValueOnce(transient);
+        expect(await deliver()).toMatchObject([{ targetId: id, status: "failed" }]);
+
+        const pause = pauseSqliteRequest(({ model, args }) => {
+            const update = args as { data?: { failureCount?: { increment?: number } } };
+            return model === "AccountLiveActivityTarget" && update.data?.failureCount?.increment === 1;
+        }, "after");
+        sendApnsLiveActivityHttp2RequestSpy.mockResolvedValueOnce(transient);
+        const cutoff = deliver();
+        try {
+            await Promise.race([pause.reached, cutoff]);
+            expect(await deliver("successful-update")).toMatchObject([{ targetId: id, status: "sent" }]);
+        } finally {
+            pause.restore();
+            await cutoff;
+        }
+        expect(await deliver("next-update")).toMatchObject([{ targetId: id, status: "sent" }]);
+    });
+
+    it("renews the failure budget on reactivation and replacement", async () => {
+        const { register, deliver } = await createRegisteredDelivery("direct_apns");
+        const { id } = await register("update-token");
+        const transient = { status: 503, reason: "ServiceUnavailable" };
+        sendApnsLiveActivityHttp2RequestSpy.mockResolvedValue(transient);
+
+        expect(await deliver()).toMatchObject([{ targetId: id, status: "failed" }]);
+        expect(await register("update-token")).toMatchObject({ id, failureCount: 1, endedAt: null });
+        expect(await register("update-token", "status_only")).toMatchObject({ id, failureCount: 1, endedAt: null });
+        expect(await deliver()).toMatchObject([{ targetId: id, status: "failed" }]);
+        expect(await deliver()).toEqual([]);
+
+        expect(await register("update-token", "status_only")).toMatchObject({ id, failureCount: 0, endedAt: null });
+        expect(await deliver()).toMatchObject([{ targetId: id, status: "failed" }]);
+        expect(await register("replacement-token", "status_only")).toMatchObject({ id, failureCount: 0, endedAt: null });
+        expect(await deliver()).toMatchObject([{ targetId: id, status: "failed" }]);
+        expect(await deliver()).toMatchObject([{ targetId: id, status: "failed" }]);
+        expect(await deliver()).toEqual([]);
     });
 
     it("rejects caller-supplied APNs transport fields before any relay/provider send", async () => {

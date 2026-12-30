@@ -14,7 +14,9 @@ import { isForegroundTurnRuntimeTranscriptEvent, isSessionScopedRuntimeTranscrip
 import { projectRuntimeCompactionEvent } from './projectRuntimeCompactionEvent.js';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/protocol/runtime';
 import { AgentSessionRuntimeEventSchema } from '@happier-dev/protocol/runtime/agentSessionV1';
-import { isAsyncSubAgentLaunchToolResult } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
+import { resolveToolMutationClassification } from '@happier-dev/protocol/tools/toolMutationClassification';
+import { UNANSWERED_TOOL_RESULT_ERROR } from '@happier-dev/protocol/tools/v2/meta';
+import { canonicalizeGenericSubAgentToolName, isAsyncSubAgentLaunchToolResult, NATIVE_HELPER_STOP_UNCONFIRMED_CODE } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 import { UsageMcpBindingUsageSchema, type UsageMcpBindingIdentity } from '@happier-dev/protocol/usage/coach/usageMcpBindingUsage';
 import { buildSessionTranscriptMessageProvenanceV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { SessionTranscriptObservationProvenanceV1, ToolNormalizationSourceV3, TurnChangeSet } from '@happier-dev/protocol';
@@ -28,6 +30,7 @@ import type { NormalizedToolChangeResult } from './diff/normalizedToolChangeType
 import { hasAcceptedEphemeralSendOutcome } from './ephemeralSendOutcome.js';
 import type { ACPMessageData, ACPProvider } from './sessionMessageTypes.js';
 import type { StreamedTranscriptFlushSummary, StreamedTranscriptWriter } from './streamedTranscriptWriter/index.js';
+import { hasVisibleTranscriptText } from './streamedTranscriptWriter/buildStreamedTranscriptSegmentSnapshot.js';
 import { carryHolderReplayRange, getHolderReplayCommit, type HolderReplayCommit } from './sessionHolderReplayPosition.js';
 import { getCommittedLaunchCreationTimes, getSessionCommittedTranscriptLocalIds } from './committedTranscriptLocalIdBaseline.js';
 import type { CommittedTranscriptAdmission } from './transcriptPort.js';
@@ -48,7 +51,7 @@ type RuntimeMessageStreamArgs = Readonly<{
 }>;
 
 type RuntimeMessageDeltaBridge = Readonly<{
-  appendAssistantDelta: (args: RuntimeMessageStreamArgs & Readonly<{ deltaText: string; holderReplay?: HolderReplayCommit }>) => void | Promise<void>;
+  appendAssistantDelta: (args: RuntimeMessageStreamArgs & Readonly<{ deltaText: string; holderReplay?: HolderReplayCommit; streamMessageId?: string }>) => void | Promise<void>;
   appendThinkingDelta: (args: RuntimeMessageStreamArgs & Readonly<{ deltaText: string; holderReplay?: HolderReplayCommit }>) => void | Promise<void>;
   finalizeSegment: (args: RuntimeMessageStreamArgs & Readonly<{
     channel: 'assistant' | 'reasoning';
@@ -69,6 +72,8 @@ type RuntimeMessageDeltaBridge = Readonly<{
 
 export { RuntimeTranscriptRequiredAdmissionError };
 export type { RuntimeTranscriptRequiredAdmissionFailureReason } from './runtimeTranscriptAdmissionError.js';
+
+export class RuntimeTranscriptForegroundAnswerSaveError extends RuntimeTranscriptRequiredAdmissionError {}
 
 export { commitRequiredRuntimeTranscriptMessage, type RuntimeTranscriptProjectionSession } from './runtimeTranscriptCommit.js';
 
@@ -99,8 +104,8 @@ type SessionTranscriptProjection = {
   sessionScopedToolIds?: true;
   liveToolOutput: ReturnType<typeof createLiveToolOutputJoiner>;
   acpContextUsage?: Readonly<{ usedTokens?: number; windowTokens?: number }>;
-  /** The main answer a person's Stop cut off. The Agent hands the same text over once more afterwards. */
-  stoppedAnswer?: StreamedTranscriptFlushSummary['segments'][number]['interrupted'];
+  /** The reply a Stop cut off, awaiting its committed source. */
+  stoppedAnswer?: NonNullable<StreamedTranscriptFlushSummary['segments'][number]['interrupted']> & { sidechainId: string | null };
   /** Settles once everything the Agent streamed so far, and a Stop, reached the writer. */
   streamedSoFar?: () => Promise<unknown>;
   /** The host writes the main answer itself once the work is done, so the Agent's record adds none of it. */
@@ -162,6 +167,10 @@ function resolveCommittedTranscriptObservation(event: Readonly<{
   };
 }
 
+export function buildForegroundStreamKey(turnId: string, channel: 'assistant' | 'reasoning'): string {
+  return JSON.stringify([turnId, channel, null]);
+}
+
 function buildRuntimeMessageStreamArgs(
   event: Extract<AgentSessionRuntimeEvent, { kind: 'message-delta' | 'transcript-message-committed' | 'transcript-message-retracted' }>,
   channel: 'assistant' | 'reasoning',
@@ -175,7 +184,7 @@ function buildRuntimeMessageStreamArgs(
     streamKey: messageId
       ? JSON.stringify([event.sessionId, sidechainId, channel, messageId])
       : foreground
-        ? JSON.stringify([event.turnId, channel, null])
+        ? buildForegroundStreamKey(event.turnId, channel)
         : JSON.stringify([event.sessionId, sidechainId, event.turnId ?? null, channel, null]),
     sidechainId,
     ...('phase' in event && event.phase === 'commentary' ? { phase: event.phase } : {}),
@@ -190,17 +199,30 @@ function readTurnRowSequence(delivered: boolean, sequence: number | undefined): 
   return delivered && sequence !== undefined && Number.isSafeInteger(sequence) && sequence >= 0 ? sequence : undefined;
 }
 
+function isAssistantAnswerTranscript(
+  event: Extract<AgentSessionRuntimeEvent, { kind: 'transcript-message-committed' | 'message-delta' }>,
+  hasText: boolean,
+): boolean {
+  return (!('phase' in event) || event.phase !== 'commentary')
+    && (event.kind === 'message-delta' ? event.channel === 'assistant' : event.role === 'assistant') && hasText;
+}
+
+export function isForegroundAssistantAnswer(
+  event: Extract<AgentSessionRuntimeEvent, { kind: 'transcript-message-committed' | 'message-delta' }>,
+): event is typeof event & Readonly<{ turnId: string }> {
+  return isForegroundTurnRuntimeTranscriptEvent(event) && isAssistantAnswerTranscript(event, hasVisibleTranscriptText(event.text));
+}
+
 function projectCommittedAssistantReceipt(
   event: Extract<AgentSessionRuntimeEvent, { kind: 'transcript-message-committed' | 'message-delta' }>,
   result: TranscriptMessageCommitResult,
   onTurnRowCommitted?: TurnRowReceipt,
-  hasText = event.text.trim().length > 0,
+  hasText = hasVisibleTranscriptText(event.text),
 ): Readonly<{ finalAssistantMessageSeq?: number }> {
   if (!isForegroundTurnRuntimeTranscriptEvent(event)) return {};
   const sequence = readTurnRowSequence(result.delivered, result.committedSequence);
   if (sequence === undefined) return {};
-  const isAssistantAnswer = (!('phase' in event) || event.phase !== 'commentary')
-    && (event.kind === 'message-delta' ? event.channel === 'assistant' : event.role === 'assistant') && hasText;
+  const isAssistantAnswer = isAssistantAnswerTranscript(event, hasText);
   onTurnRowCommitted?.(event.turnId, sequence, isAssistantAnswer);
   return isAssistantAnswer ? { finalAssistantMessageSeq: sequence } : {};
 }
@@ -224,7 +246,7 @@ function commitRuntimeTurnCancellation(
   params: Parameters<typeof projectRuntimeTranscriptEvent>[0],
   event: Extract<AgentSessionRuntimeEvent, { kind: 'turn-cancelled' }>,
 ): Promise<TerminalSourceMessageReceipt> | undefined {
-  if (!params.provider || !params.runtimeMessageDeltaBridge || params.questionWaitTurnId === event.turnId) return undefined;
+  if (!params.provider || params.replayCloudTranscript || params.questionWaitTurnId === event.turnId) return undefined;
   return commitRuntimeTurnCancellationMarker({ session: params.session, provider: params.provider, event,
     ...(params.admission === undefined ? {} : { admission: params.admission }) });
 }
@@ -296,24 +318,22 @@ export async function commitRuntimeTurnFailureMarker(params: Readonly<{
 
 /** What a call's row says when its turn ended without a result. The external effect stays open. */
 export function buildUnansweredToolResultOutput(status: 'cancelled' | 'failed') {
-  return { status, error: 'The turn ended before a tool result was received. The operation may have taken effect.' };
+  return { status, error: UNANSWERED_TOOL_RESULT_ERROR };
 }
 
 /** Calls retain correction custody until their native result arrives: a revised row keeps its first creation time. */
-export function createRuntimeTranscriptProjector(): (
-  params: AdmittedRuntimeTranscriptProjectionParams & Readonly<{ priorProjection?: Promise<void> }>,
-) => Promise<RuntimeTranscriptProjectionResult> {
+export function createRuntimeTranscriptProjector() {
   const pendingCalls = new Map<string, {
     sessionId: string;
-    /** Only a foreground call is settled with its turn. */
     turnId?: string;
+    sidechainId?: string;
+    isHelper: boolean;
     toolCallId: string;
     createdAtMs: number;
     awaitsProcessExit: boolean;
-    /** Set while the result row holds only a placeholder: a missing result or a background launch. */
-    provisionalResultCreatedAtMs?: number;
+    provisionalResult?: { createdAtMs: number; kind: 'launch' | 'settlement' };
   }>();
-  return (input) => {
+  const project = (input: AdmittedRuntimeTranscriptProjectionParams & Readonly<{ priorProjection?: Promise<void> }>) => {
     const bound = bindSessionTranscriptProjection(input);
     const { state } = bound;
     const params = bound.params;
@@ -330,35 +350,62 @@ export function createRuntimeTranscriptProjector(): (
       await params.priorProjection;
       if (event.kind === 'turn-cancelled' || event.kind === 'turn-failed' || event.kind === 'turn-complete') {
         for (const call of pendingCalls.values()) {
-          if (call.sessionId !== event.sessionId || call.turnId !== event.turnId || call.provisionalResultCreatedAtMs !== undefined) continue;
+          if (call.sessionId !== event.sessionId || call.turnId !== event.turnId) continue;
+          const helperStopUnconfirmed = call.isHelper && event.kind === 'turn-cancelled' && event.cause === 'user';
+          if (call.sidechainId !== undefined && !helperStopUnconfirmed) continue;
+          if (call.provisionalResult && (call.provisionalResult.kind === 'settlement' || !helperStopUnconfirmed)) continue;
           if (event.kind === 'turn-complete' && call.awaitsProcessExit) continue;
           // A terminal turn settles the transcript wait, not the external effect.
           // Later native results keep the same projection identity; the existing
           // transcript transport owns revision arbitration.
-          const settlement = await projectRuntimeTranscriptEventNow({ ...params, toolRowCreatedAtMs: event.emittedAtMs, event: {
-            kind: 'tool-result', sessionId: call.sessionId, turnId: call.turnId,
+          const createdAtMs = call.provisionalResult?.createdAtMs ?? event.emittedAtMs;
+          const settlementEvent = {
+            kind: 'tool-result' as const, sessionId: call.sessionId, turnId: call.turnId,
+            ...(call.sidechainId ? { sidechainId: call.sidechainId } : {}),
             toolCallId: call.toolCallId, sequence: event.sequence, emittedAtMs: event.emittedAtMs,
-            isError: true,
-            output: buildUnansweredToolResultOutput(event.kind === 'turn-cancelled' ? 'cancelled' : 'failed'),
-          } });
-          if (settlement.projected) call.provisionalResultCreatedAtMs = event.emittedAtMs;
+            isError: !helperStopUnconfirmed,
+            output: helperStopUnconfirmed
+              ? { status: 'unknown', code: NATIVE_HELPER_STOP_UNCONFIRMED_CODE }
+              : buildUnansweredToolResultOutput(event.kind === 'turn-cancelled' ? 'cancelled' : 'failed'),
+          };
+          const settlement = await projectRuntimeTranscriptEventNow({ ...params, toolRowCreatedAtMs: createdAtMs, event: settlementEvent });
+          if (settlement.projected) {
+            call.provisionalResult = { createdAtMs, kind: 'settlement' };
+            const id = buildRuntimeToolLocalId(settlementEvent, 'tool-result', params.session);
+            getCommittedLaunchCreationTimes(getSessionCommittedTranscriptLocalIds(params.session)).set(id, {
+              createdAt: createdAtMs, toolCallId: call.toolCallId,
+              ...(call.sidechainId ? { sidechainId: call.sidechainId } : {}),
+            });
+          }
         }
       }
       const pendingCall = event.kind === 'tool-call' || event.kind === 'tool-result'
         ? pendingCalls.get(buildRuntimeToolLocalId(event, 'tool-call'))
         : undefined;
-      let toolRowCreatedAtMs = event.kind === 'tool-call' ? pendingCall?.createdAtMs : pendingCall?.provisionalResultCreatedAtMs;
+      let toolRowCreatedAtMs = event.kind === 'tool-call' ? pendingCall?.createdAtMs : pendingCall?.provisionalResult?.createdAtMs;
+      let restoredToolResultLocalId: string | undefined;
       if (event.kind === 'tool-result' && !pendingCall && event.turnId === undefined) {
-        // An earlier process of this Session launched the call; its stored row says whether an answer is still owed.
+        // A Session-scoped launch can arrive without a matching runtime call, or be restored from Home.
         const committedLocalIds = getSessionCommittedTranscriptLocalIds(params.session);
         const resultLocalId = buildRuntimeToolLocalId(event, 'tool-result');
-        toolRowCreatedAtMs = getCommittedLaunchCreationTimes(committedLocalIds).get(resultLocalId);
+        const launches = getCommittedLaunchCreationTimes(committedLocalIds);
+        toolRowCreatedAtMs = launches.get(resultLocalId)?.createdAt;
+        if (toolRowCreatedAtMs === undefined) {
+          for (const [localId, launch] of launches) {
+            if (launch.toolCallId !== event.toolCallId || launch.sidechainId !== event.sidechainId) continue;
+            restoredToolResultLocalId = localId;
+            toolRowCreatedAtMs = launch.createdAt;
+            break;
+          }
+        }
+        // The stored row already holds its final result.
         if (toolRowCreatedAtMs === undefined && committedLocalIds.has(resultLocalId)) return { projected: true, kind: event.kind };
       }
       const result = await projectRuntimeTranscriptEventNow({ ...params,
         ...(toolRowCreatedAtMs === undefined ? {} : { toolRowCreatedAtMs }),
-      }, cancellationMarker);
+      }, cancellationMarker, restoredToolResultLocalId);
       if (result.projected && event.kind === 'tool-call' && !pendingCall) {
+        const isHelper = canonicalizeGenericSubAgentToolName(event.toolName) === 'SubAgent';
         pendingCalls.set(buildRuntimeToolLocalId(event, 'tool-call'), {
           sessionId: event.sessionId, toolCallId: event.toolCallId, createdAtMs: event.emittedAtMs,
           // A native Codex shell with a process ID can keep running after the answer.
@@ -366,23 +413,47 @@ export function createRuntimeTranscriptProjector(): (
             && typeof event.input.processId === 'string' && event.input.processId.length > 0
             && params.toolNormalizationSource?.protocol === 'native'
             && resolveBundledAgentIdFromContributionIdentity(params.toolNormalizationSource.agent) === 'codex',
-          ...(isForegroundTurnRuntimeTranscriptEvent(event) ? { turnId: event.turnId } : {}),
+          isHelper,
+          ...(isHelper || isForegroundTurnRuntimeTranscriptEvent(event) ? { turnId: event.turnId } : {}),
+          ...(event.sidechainId ? { sidechainId: event.sidechainId } : {}),
         });
       } else if (result.projected && event.kind === 'tool-result') {
-        if (pendingCall && isAsyncSubAgentLaunchToolResult(event.output)) pendingCall.provisionalResultCreatedAtMs ??= event.emittedAtMs;
+        const isLaunch = isAsyncSubAgentLaunchToolResult(event.output);
+        if (pendingCall && isLaunch) pendingCall.provisionalResult ??= { createdAtMs: event.emittedAtMs, kind: 'launch' };
         else {
           pendingCalls.delete(buildRuntimeToolLocalId(event, 'tool-call'));
-          if (!pendingCall && event.turnId === undefined && !isAsyncSubAgentLaunchToolResult(event.output)) {
+          if (!pendingCall && event.turnId === undefined) {
             const committedLocalIds = getSessionCommittedTranscriptLocalIds(params.session);
-            const resultLocalId = buildRuntimeToolLocalId(event, 'tool-result');
-            committedLocalIds.add(resultLocalId);
-            getCommittedLaunchCreationTimes(committedLocalIds).delete(resultLocalId);
+            const eventLocalId = buildRuntimeToolLocalId(event, 'tool-result');
+            const resultLocalId = restoredToolResultLocalId ?? eventLocalId;
+            const launches = getCommittedLaunchCreationTimes(committedLocalIds);
+            // After a restart, a shell's restart notice still gives way to its real output.
+            const isProvisional = isLaunch || isRecord(event.output) && event.output.errorCode === 'opencode_background_shell_restarted';
+            if (isProvisional) {
+              launches.set(resultLocalId, { ...launches.get(resultLocalId), createdAt: toolRowCreatedAtMs ?? event.emittedAtMs });
+            } else {
+              committedLocalIds.add(resultLocalId);
+              committedLocalIds.add(eventLocalId);
+              launches.delete(resultLocalId);
+            }
           }
         }
       }
       return result;
     });
   };
+  return Object.assign(project, {
+    /** Resume settlement for a foreground call that is already committed. */
+    restoreForegroundToolCall(session: RuntimeTranscriptProjectionSession, call: Readonly<{
+      turnId: string; toolCallId: string; toolName: string; createdAtMs: number;
+    }>) {
+      const identity = { sessionId: session.sessionId, turnId: call.turnId, toolCallId: call.toolCallId };
+      pendingCalls.set(buildRuntimeToolLocalId(identity, 'tool-call'), {
+        ...identity, createdAtMs: call.createdAtMs, awaitsProcessExit: false,
+        isHelper: canonicalizeGenericSubAgentToolName(call.toolName) === 'SubAgent',
+      });
+    },
+  });
 }
 
 function buildRuntimeFileEditLocalId(event: Readonly<{
@@ -430,7 +501,7 @@ export type RuntimeTurnChangeSetPublication = Readonly<{
   /** Host-private evidence: opaque tools count even when they report no file paths. */
   hasToolActivity?: boolean;
   onTurnRowCommitted?: TurnRowReceipt;
-  onTurnChangeFacts?: (facts: Readonly<{ turnId: string; changedFiles: boolean | null }>) => void;
+  onTurnChangeFacts?: (facts: Readonly<{ turnId: string; changedFiles: boolean | null; committed?: true }>) => void;
   admission?: CommittedTranscriptAdmission;
 }>;
 
@@ -456,6 +527,7 @@ export async function publishRuntimeTurnChangeSet(params: RuntimeTurnChangeSetPu
   // tool with unavailable SCM is unknown, never evidence of a clean turn.
   params.onTurnChangeFacts?.({
     turnId: params.turnChangeSet.turnId,
+    ...(params.turnChangeSet.repositoryCheckpoint?.turnCommitSha ? { committed: true } : {}),
     changedFiles: params.turnChangeSet.files.length > 0 ? true
       : params.turnChangeSet.repositoryCheckpoint?.contentConfidence === 'exact' || params.hasToolActivity === false
         ? false : null,
@@ -497,19 +569,25 @@ export async function publishRuntimeTurnChangeSet(params: RuntimeTurnChangeSetPu
   }
 }
 
+function isForegroundStreamedAnswer(segment: StreamedTranscriptFlushSummary['segments'][number]): boolean {
+  return segment.kind === 'assistant' && segment.sidechainId === null
+    && !segment.withdrawn && segment.meta?.phase !== 'commentary';
+}
+
 function assertStreamedTranscriptFlushDurability(
   summaries: readonly StreamedTranscriptFlushSummary[],
   eventKind: 'tool-call' | 'tool-result' | 'turn-complete' | 'turn-failed' | 'turn-cancelled'
     | 'transcript-message-committed' | 'transcript-message-retracted',
 ): void {
-  const failedRequiredSegment = summaries
+  const failedRequiredSegments = summaries
     .flatMap((summary) => summary.segments)
-    .find((segment) => (segment.sawText || segment.withdrawn) && !segment.didDurablyFlush);
-  if (!failedRequiredSegment) return;
-  throw new RuntimeTranscriptRequiredAdmissionError(
-    'streamed_final_not_durable',
-    eventKind,
-  );
+    .filter((segment) => (segment.sawText || segment.withdrawn) && !segment.didDurablyFlush);
+  if (failedRequiredSegments.length === 0) return;
+  // A checkpoint refusal at a tool boundary can still be resolved when the answer closes.
+  const finalizingAnswer = (eventKind === 'transcript-message-committed' || eventKind === 'turn-complete')
+    && failedRequiredSegments.some(isForegroundStreamedAnswer);
+  const SaveError = finalizingAnswer ? RuntimeTranscriptForegroundAnswerSaveError : RuntimeTranscriptRequiredAdmissionError;
+  throw new SaveError('streamed_final_not_durable', eventKind);
 }
 
 /**
@@ -525,40 +603,50 @@ async function closeUnnamedForegroundStreams(bridge: RuntimeMessageDeltaBridge, 
   return readFlushedAssistantReceipt(summaries, turnId, onTurnRowCommitted);
 }
 
+function streamedTranscriptFinalizationFailure(
+  error: unknown, eventKind: string, foregroundAnswer = false,
+): RuntimeTranscriptRequiredAdmissionError {
+  if (error instanceof RuntimeTranscriptRequiredAdmissionError) return error;
+  const SaveError = foregroundAnswer ? RuntimeTranscriptForegroundAnswerSaveError : RuntimeTranscriptRequiredAdmissionError;
+  return new SaveError('streamed_finalization_failed', eventKind, { cause: error });
+}
+
 async function flushRequiredRuntimeTranscriptSegments(params: Readonly<{
   bridge: RuntimeMessageDeltaBridge;
   reason: 'tool-call-boundary' | 'turn-end' | 'abort';
-  eventKind: 'tool-call' | 'turn-complete' | 'turn-failed' | 'turn-cancelled';
+  event: Extract<AgentSessionRuntimeEvent, { kind: 'tool-call' | 'turn-complete' | 'turn-failed' | 'turn-cancelled' }>;
   interruptedReason?: string;
-  turnId: string;
   /** The Session whose main answer a person's Stop cuts off here. */
   stoppedSession?: RuntimeTranscriptProjectionSession;
   onTurnRowCommitted?: TurnRowReceipt;
 }>): Promise<Readonly<{ finalAssistantMessageSeq?: number }>> {
   let summaries: readonly StreamedTranscriptFlushSummary[];
+  const { event } = params;
+  let turnId = event.turnId;
   try {
     summaries = await params.bridge.flushAll({
       reason: params.reason,
-      selectStream: (stream) => stream.foregroundTurnId === params.turnId,
+      selectStream: (stream) => {
+        if (stream.foregroundTurnId === undefined) return false;
+        turnId ??= stream.foregroundTurnId;
+        return stream.foregroundTurnId === turnId;
+      },
       ...(params.interruptedReason ? { interruptedReason: params.interruptedReason } : {}),
     });
   } catch (error) {
-    if (error instanceof RuntimeTranscriptRequiredAdmissionError) throw error;
-    throw new RuntimeTranscriptRequiredAdmissionError(
-      'streamed_finalization_failed',
-      params.eventKind,
-      { cause: error },
-    );
+    throw streamedTranscriptFinalizationFailure(error, event.kind, event.kind === 'turn-complete');
   }
-  assertStreamedTranscriptFlushDurability(summaries, params.eventKind);
+  assertStreamedTranscriptFlushDurability(summaries, event.kind);
   if (params.stoppedSession) keepStoppedAnswer(params.stoppedSession, summaries, null);
-  return readFlushedAssistantReceipt(summaries, params.turnId, params.onTurnRowCommitted);
+  return turnId === undefined ? {} : readFlushedAssistantReceipt(summaries, turnId, params.onTurnRowCommitted);
 }
 
 function keepStoppedAnswer(session: RuntimeTranscriptProjectionSession, summaries: readonly StreamedTranscriptFlushSummary[],
   sidechainId: string | null): void {
-  getSessionTranscriptProjection(session).stoppedAnswer = summaries.flatMap((summary) => summary.segments)
-    .filter((segment) => segment.kind === 'assistant' && segment.meta?.phase !== 'commentary' && segment.sidechainId === sidechainId).at(-1)?.interrupted;
+  const interrupted = summaries.flatMap((summary) => summary.segments)
+    .filter((segment) => segment.kind === 'assistant' && segment.meta?.phase !== 'commentary'
+      && segment.sidechainId === sidechainId && segment.interrupted).at(-1)?.interrupted;
+  getSessionTranscriptProjection(session).stoppedAnswer = interrupted && { ...interrupted, sidechainId };
 }
 
 function readFinishedMessageReceipt(summary: StreamedTranscriptFlushSummary,
@@ -618,7 +706,7 @@ function readFlushedAssistantReceipt(
   for (const summary of summaries) for (const segment of summary.segments) {
     const sequence = readTurnRowSequence(segment.didDeliver, segment.committedSequence);
     if (segment.sidechainId !== null || sequence === undefined) continue;
-    const isAssistantAnswer = segment.kind === 'assistant' && !segment.withdrawn && segment.meta?.phase !== 'commentary';
+    const isAssistantAnswer = isForegroundStreamedAnswer(segment);
     onTurnRowCommitted?.(turnId, sequence, isAssistantAnswer);
     if (isAssistantAnswer) {
       finalAssistantMessageSeq = Math.max(finalAssistantMessageSeq ?? 0, sequence);
@@ -672,6 +760,7 @@ export function projectRuntimeTranscriptEvent(params: Readonly<{
 async function projectRuntimeTranscriptEventNow(
   params: AdmittedRuntimeTranscriptProjectionParams,
   cancellationMarker?: Promise<TerminalSourceMessageReceipt>,
+  restoredToolResultLocalId?: string,
 ): Promise<RuntimeTranscriptProjectionResult> {
   const event = params.event;
   if (event.sessionId !== params.session.sessionId) {
@@ -680,7 +769,7 @@ async function projectRuntimeTranscriptEventNow(
   const replayLocalId = params.sourceReplayLocalId;
   if ((!replayLocalId && !params.historicalSource && !params.replayCloudTranscript)
     || event.kind !== 'tool-call' && event.kind !== 'tool-result') {
-    const result = await projectRuntimeTranscriptEventContent(params, cancellationMarker);
+    const result = await projectRuntimeTranscriptEventContent(params, cancellationMarker, restoredToolResultLocalId);
     if (result.projected && (event.kind === 'tool-call' || event.kind === 'tool-result')) {
       // The source log will replay this row without its host turn.
       const replayed = createReplayedAcpToolIdentity({ ...event, sidechainId: event.sidechainId ?? null });
@@ -741,6 +830,7 @@ function contextReadingLocalId(observationId: string, context: Readonly<{ usedTo
 async function projectRuntimeTranscriptEventContent(
   params: AdmittedRuntimeTranscriptProjectionParams,
   cancellationMarker?: Promise<TerminalSourceMessageReceipt>,
+  restoredToolResultLocalId?: string,
 ): Promise<RuntimeTranscriptProjectionResult> {
   const event = params.event;
   const holderReplay = getHolderReplayCommit(event);
@@ -896,6 +986,7 @@ async function projectRuntimeTranscriptEventContent(
     await appendDelta({
       ...buildRuntimeMessageStreamArgs(event, event.channel),
       deltaText,
+      ...(event.streamMessageId ? { streamMessageId: event.streamMessageId } : {}),
       ...(holderReplay ? { holderReplay: {
         ...holderReplay,
         onCommitted(sequence) {
@@ -956,12 +1047,16 @@ async function projectRuntimeTranscriptEventContent(
   }
   if (event.kind === 'tool-call') {
     let assistantReceipt: Readonly<{ finalAssistantMessageSeq?: number }> = {};
-    if (!params.historicalSource && isForegroundTurnRuntimeTranscriptEvent(event) && params.runtimeMessageDeltaBridge) {
+    // A session-scoped container can report back after the turn. Its card
+    // still follows the foreground text already received by the writer.
+    const isSessionContainer = event.turnId === undefined && event.sidechainId === undefined
+      && resolveToolMutationClassification(event.toolName, event.input) === 'container';
+    if (!params.historicalSource && params.runtimeMessageDeltaBridge
+      && (isForegroundTurnRuntimeTranscriptEvent(event) || (!params.replayCloudTranscript && isSessionContainer))) {
       assistantReceipt = await flushRequiredRuntimeTranscriptSegments({
         bridge: params.runtimeMessageDeltaBridge,
         reason: 'tool-call-boundary',
-        eventKind: event.kind,
-        turnId: event.turnId,
+        event,
         onTurnRowCommitted,
       });
     }
@@ -1024,7 +1119,7 @@ async function projectRuntimeTranscriptEventContent(
       });
       assertStreamedTranscriptFlushDurability(summaries, event.kind);
     }
-    const localId = buildRuntimeToolLocalId(event, 'tool-result', params.session);
+    const localId = restoredToolResultLocalId ?? buildRuntimeToolLocalId(event, 'tool-result', params.session);
     const createdAt = params.toolRowCreatedAtMs ?? event.emittedAtMs;
     const receipt = await commitRequiredRuntimeTranscriptMessage({
       session: params.session,
@@ -1107,8 +1202,7 @@ async function projectRuntimeTranscriptEventContent(
     const assistantReceipt = await flushRequiredRuntimeTranscriptSegments({
       bridge: params.runtimeMessageDeltaBridge,
       reason: 'turn-end',
-      eventKind: event.kind,
-      turnId: event.turnId,
+      event,
       onTurnRowCommitted,
     });
     const normalizedTurnChangeSet = params.normalizedToolTurnChangeTracker?.completeTurn({
@@ -1176,9 +1270,8 @@ async function projectRuntimeTranscriptEventContent(
     await flushRequiredRuntimeTranscriptSegments({
       bridge: params.runtimeMessageDeltaBridge,
       reason: 'abort',
-      eventKind: event.kind,
+      event,
       interruptedReason: 'turn-failed',
-      turnId: event.turnId,
     });
     const normalizedTurnChangeSet = params.normalizedToolTurnChangeTracker?.completeTurn({
       sessionId: params.session.sessionId,
@@ -1213,20 +1306,17 @@ async function projectRuntimeTranscriptEventContent(
     return { projected: true, kind: event.kind };
   }
   if (event.kind === 'turn-cancelled') {
-    if (!params.runtimeMessageDeltaBridge || !params.provider) {
-      return { projected: false, reason: 'unsupported_event' };
-    }
+    if (!params.provider || params.replayCloudTranscript) return { projected: false, reason: 'unsupported_event' };
     const marker = cancellationMarker ?? commitRuntimeTurnCancellation(params, event);
     void marker?.catch(() => undefined);
-    const assistantReceipt = await flushRequiredRuntimeTranscriptSegments({
+    const assistantReceipt = params.runtimeMessageDeltaBridge ? await flushRequiredRuntimeTranscriptSegments({
       bridge: params.runtimeMessageDeltaBridge,
       reason: params.questionWaitTurnId === event.turnId ? 'turn-end' : 'abort',
-      eventKind: event.kind,
-      turnId: event.turnId,
+      event,
       ...(params.questionWaitTurnId === event.turnId ? {} : { interruptedReason: 'turn-cancelled' }),
       stoppedSession: params.session,
       onTurnRowCommitted,
-    });
+    }) : {};
     const normalizedTurnChangeSet = params.normalizedToolTurnChangeTracker?.completeTurn({
       sessionId: params.session.sessionId,
       turnId: event.turnId,
@@ -1345,17 +1435,25 @@ async function projectRuntimeTranscriptEventContent(
   if (projection.hostWritesAnswer && event.role === 'assistant' && event.phase !== 'commentary' && !event.sidechainId && !event.peer) {
     return { projected: true, kind: event.kind };
   }
-  if (!holderReplay?.finishFromStream && event.role === 'assistant' && event.phase !== 'commentary'
-    && !event.turnId && !event.sidechainId && !event.peer && projection.stoppedAnswer?.text.trim() && event.text.trim() === projection.stoppedAnswer.text.trim()) {
-    // The stopped turn's row already holds this text; the Agent only names it now. The row keeps that name, so
-    // a later start that reads the Agent's own record finds the answer already told.
-    assertStreamedTranscriptFlushDurability([await projection.stoppedAnswer.nameSource(event.messageId, params.admission)], event.kind);
+  const stopped = projection.stoppedAnswer;
+  // Older providers can publish a turnless final row after Stop with no identity on the stream.
+  if (!holderReplay?.finishFromStream && event.role === 'assistant' && event.phase !== 'commentary' && !event.peer
+    && stopped && stopped.sidechainId === (event.sidechainId ?? null)
+    && (stopped.sourceMessageId === event.messageId
+      || (event.streamMessageId !== undefined && stopped.streamMessageId === event.streamMessageId)
+      || (!event.turnId && !event.sidechainId && stopped.sourceMessageId === undefined
+        && stopped.streamMessageId === undefined && event.streamMessageId === undefined
+        && stopped.text.trim() !== '' && event.text.trim() === stopped.text.trim()))) {
+    // Keep what was visible at Stop. Saving the native source ID also joins its later history replay to this row.
+    assertStreamedTranscriptFlushDurability([await stopped.nameSource(event.messageId, params.admission)], event.kind);
     projection.stoppedAnswer = undefined;
     committedLocalIds.add(event.messageId);
     return { projected: true, kind: event.kind };
   }
   const provider = params.provider;
   const channel = event.role;
+  const hasText = hasVisibleTranscriptText(event.text);
+  const omitBlankAssistant = channel === 'assistant' && !hasText && !event.sidechainAssistantModelId;
   const commit = async (): Promise<NativeTranscriptCommitReceipt> => {
     if (event.role === 'user') {
       const result = await commitRequiredRuntimeTranscriptUserText({
@@ -1399,17 +1497,22 @@ async function projectRuntimeTranscriptEventContent(
           ? { unnamedStreamKey: buildRuntimeMessageStreamArgs(event, event.role, null).streamKey }
           : {}),
         ...(params.admission ? { admission: params.admission } : {}),
+      }).catch((error: unknown) => {
+        if (isForegroundAssistantAnswer(event)) throw streamedTranscriptFinalizationFailure(error, event.kind, true);
+        throw error;
       });
       assertRequiredTranscriptAdmission(params.admission, event.kind);
       if (summary) {
+        if (summary.segments.length === 0) return { persisted: false, delivered: true };
         const receipt = readFinishedMessageReceipt(summary, event.kind, null);
         committedLocalIds.add(event.messageId);
         return receipt;
       }
     }
-    if (holderReplay?.finishFromStream && (committedLocalIds.has(event.messageId) || !event.text)) {
-      holderReplay.onCommitted();
-      return { persisted: false, delivered: false };
+    // Let the stream writer replace an existing draft before omitting a standalone blank reply.
+    if (omitBlankAssistant || (holderReplay?.finishFromStream && (committedLocalIds.has(event.messageId) || !event.text))) {
+      holderReplay?.onCommitted();
+      return { persisted: false, delivered: omitBlankAssistant };
     }
     const result = await commitRequiredRuntimeTranscriptMessage({
       session: params.session,
@@ -1430,16 +1533,22 @@ async function projectRuntimeTranscriptEventContent(
       eventKind: event.kind,
       ...(params.admission === undefined ? {} : { admission: params.admission }),
       ...(holderReplay ? { holderReplay } : {}),
+    }).catch((error: unknown) => {
+      if (error instanceof RuntimeTranscriptRequiredAdmissionError && error.reason === 'durable_enqueue_failed'
+        && isForegroundAssistantAnswer(event)) {
+        throw new RuntimeTranscriptForegroundAnswerSaveError(error.reason, error.eventKind, { cause: error.cause });
+      }
+      throw error;
     });
     committedLocalIds.add(event.messageId);
     return { ...result, directObservation: observation };
   };
   const publication = commit();
   pending.set(event.messageId, { role: channel, sidechainId: event.sidechainId ?? null,
-    hasText: event.text.trim().length > 0, result: publication });
+    hasText, result: publication });
   try {
     const result = await publication;
-    if (holderReplay?.finishFromStream && !result.persisted) pending.delete(event.messageId);
+    if (holderReplay?.finishFromStream && !result.persisted && !result.delivered) pending.delete(event.messageId);
     return { projected: true, kind: event.kind, ...projectCommittedAssistantReceipt(event, result, onTurnRowCommitted) };
   } catch (error) {
     pending.delete(event.messageId);

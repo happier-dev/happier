@@ -13,7 +13,7 @@ import { logger } from '@/ui/logger';
 import { disposePluginProtocolClientGracefullyForHost } from '@/plugins/runtime/invocation/services/exec';
 import { resolveLanguageServerDocumentLanguageId, type LanguageServerDefinition } from './languageServerDefinitions';
 import type { ReadLanguageServerInitializationOptions } from './managedProtocol';
-import { DEFAULT_LANGUAGE_INTELLIGENCE_FORMATTING_OPTIONS } from '@happier-dev/protocol/machines/languageIntelligence';
+import { DEFAULT_LANGUAGE_INTELLIGENCE_FORMATTING_OPTIONS, LanguageIntelligenceServerStatusSchema } from '@happier-dev/protocol/machines/languageIntelligence';
 import type { DaemonLspQueryRequest, LanguageIntelligenceCommandSchema, LanguageIntelligenceCapabilities, LanguageIntelligenceDiagnosticsEntry, LanguageIntelligencePosition, LanguageIntelligenceServerStatus } from '@happier-dev/protocol/machines/languageIntelligence';
 import type { z } from 'zod/mini';
 import { applyDocumentTextEdit } from './documentText';
@@ -121,7 +121,7 @@ export function createServerSession(options: CreateServerSessionOptions): Server
     const uriContext = { rootPath: options.workspaceRoot, platform, commandPaths: options.commandPaths };
     let generation = randomUUID();
     let state: LanguageIntelligenceServerStatus['state'] = 'idle';
-    let reason: LanguageIntelligenceServerStatus['reason'];
+    let statusFailure: Pick<LanguageIntelligenceServerStatus, 'reason' | 'installable'> = {};
     let stderrPreview: string | undefined;
     let protocol: PluginProtocolClientHandle<'jsonRpc'> | undefined;
     let processRoot: HappierProcessRootSource | undefined;
@@ -249,7 +249,7 @@ export function createServerSession(options: CreateServerSessionOptions): Server
         generation = randomUUID();
         // A response can settle during the old child's graceful shutdown; result ids belong to that child.
         semanticBaselines.clear();
-        reason = undefined;
+        statusFailure = {};
         stderrPreview = undefined;
         changed();
         const nativeGeneration = generation;
@@ -285,7 +285,7 @@ export function createServerSession(options: CreateServerSessionOptions): Server
                                 return { status: 'refused', reasonCode: 'original_start_unavailable' };
                             await session.restart();
                             return state === 'ready' ? { status: 'started' }
-                                : { status: 'refused', reasonCode: reason ?? 'start_failed' };
+                                : { status: 'refused', reasonCode: statusFailure.reason ?? 'start_failed' };
                         } };
                     invalidateProcessLaunchDiscovery();
                 }
@@ -296,7 +296,7 @@ export function createServerSession(options: CreateServerSessionOptions): Server
                     }
                     if (!stopping && nativeGeneration === generation && (state === 'starting' || state === 'ready')) {
                         state = state === 'starting' ? 'unavailable' : 'crashed';
-                        reason = state === 'crashed' ? 'crashed' : 'start_failed';
+                        statusFailure = { reason: state === 'crashed' ? 'crashed' : 'start_failed' };
                         completionItems.clear(); hierarchyItems.clear();
                         clearDiagnostics();
                     }
@@ -460,7 +460,12 @@ export function createServerSession(options: CreateServerSessionOptions): Server
                 const detail = readLspObject(error);
                 if (nativeGeneration === generation && !stopping) {
                     state = 'unavailable';
-                    reason = isPluginError(error) && error.code === 'server_missing' ? 'server_missing' : 'start_failed';
+                    if (isPluginError(error) && error.code === 'server_missing') {
+                        const installable = LanguageIntelligenceServerStatusSchema.shape.installable.safeParse(readLspObject(error.details)?.installable);
+                        statusFailure = { reason: 'server_missing', ...(installable.success && installable.data ? { installable: installable.data } : {}) };
+                    } else {
+                        statusFailure = { reason: 'start_failed' };
+                    }
                     stderrPreview = typeof detail?.stderrPreview === 'string' ? detail.stderrPreview : undefined;
                     clearDiagnostics();
                 }
@@ -509,8 +514,8 @@ export function createServerSession(options: CreateServerSessionOptions): Server
         readProcessRoots: () => processRoot ? [{ ...processRoot, ...(stopping ? { state: 'stopping' as const } : {}) }] : [],
         definition: options.definition, rootPath: options.rootPath, workspaceRoot: options.workspaceRoot,
         get diagnostics() { return diagnosticsEnabled ? diagnostics : hiddenDiagnostics; },
-        status: () => ({ serverId: options.definition.id, label: options.definition.title, state, loading: loadingTokens.size > 0, generation, capabilities, ...(reason ? { reason } : {}), ...(stderrPreview ? { stderrPreview } : {}),
-            ...(reason === 'server_missing' && options.definition.executable.kind === 'managedDependency' ? { installable: { pluginId: typeof options.definition.executable.id === 'string' ? options.definition.pluginId : options.definition.executable.id.pluginId, dependencyId: typeof options.definition.executable.id === 'string' ? options.definition.executable.id : options.definition.executable.id.localId } } : {}),
+        status: () => ({ serverId: options.definition.id, label: options.definition.title, state, loading: loadingTokens.size > 0, generation, capabilities,
+            ...statusFailure, ...(stderrPreview ? { stderrPreview } : {}),
         }),
         capabilities: () => capabilities,
         document: path => documents.get(path), paths: () => [...documents.keys()],
@@ -803,7 +808,7 @@ export function createServerSession(options: CreateServerSessionOptions): Server
             });
         },
         async restart() { await stop(); if (disposed)
-            return; state = 'idle'; reason = undefined; generation = randomUUID(); if (documents.size)
+            return; state = 'idle'; statusFailure = {}; generation = randomUUID(); if (documents.size)
             await start().catch(() => undefined); },
         async dispose() { disposed = true; await stop(); pulls.dispose(); documents.clear(); },
     };

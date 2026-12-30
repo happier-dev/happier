@@ -157,20 +157,23 @@ export type MaintenanceWindowV1 = z.infer<typeof MaintenanceWindowV1Schema>;
 export const MachineMaintenancePolicyModeV1Schema = lazyZodSchema(() => z.enum(['automatic', 'ask', 'off']));
 export type MachineMaintenancePolicyModeV1 = z.infer<typeof MachineMaintenancePolicyModeV1Schema>;
 
-export const MachineMaintenanceJobKindV1Schema = lazyZodSchema(() => z.enum(['reboot', 'osUpdates', 'happierUpdates']));
+export const MachineMaintenanceJobKindV1Schema = lazyZodSchema(() => z.enum(['reboot', 'osUpdates', 'happierUpdates', 'serviceRestart']));
 export type MachineMaintenanceJobKindV1 = z.infer<typeof MachineMaintenanceJobKindV1Schema>;
 
 export const MachineMaintenanceGrantsV1Schema = lazyZodSchema(() => z.strictObject({
   reboot: MachineMaintenancePolicyModeV1Schema,
   osUpdates: MachineMaintenancePolicyModeV1Schema,
   happierUpdates: MachineMaintenancePolicyModeV1Schema,
+  serviceRestart: z.optional(MachineMaintenancePolicyModeV1Schema),
 }));
 export type MachineMaintenanceGrantsV1 = z.infer<typeof MachineMaintenanceGrantsV1Schema>;
 
+export const DEFAULT_MACHINE_MAINTENANCE_MODE_V1 = 'ask' satisfies MachineMaintenancePolicyModeV1;
+
 export const DEFAULT_MACHINE_MAINTENANCE_GRANTS_V1: MachineMaintenanceGrantsV1 = Object.freeze({
-  reboot: 'ask',
-  osUpdates: 'ask',
-  happierUpdates: 'ask',
+  reboot: DEFAULT_MACHINE_MAINTENANCE_MODE_V1,
+  osUpdates: DEFAULT_MACHINE_MAINTENANCE_MODE_V1,
+  happierUpdates: DEFAULT_MACHINE_MAINTENANCE_MODE_V1,
 });
 
 export const MachineMaintenancePolicyV1Schema = lazyZodSchema(() => z.strictObject({
@@ -178,6 +181,18 @@ export const MachineMaintenancePolicyV1Schema = lazyZodSchema(() => z.strictObje
   window: z.nullable(MaintenanceWindowV1Schema),
   grants: MachineMaintenanceGrantsV1Schema,
 }));
+export const MACHINE_AUTOMATIC_RESTART_EVENT_V1 = 'machine-automatic-restart';
+
+const restartIdV1 = () => z.string().check(z.minLength(1), z.maxLength(128));
+const restartBootTimeV1 = () => z.number().check(z.int(), z.nonnegative());
+export const MachineAutomaticRestartReportV1Schema = lazyZodSchema(() => z.discriminatedUnion('phase', [
+  z.strictObject({ phase: z.literal('dispatch'), operationId: restartIdV1(), bootedAt: restartBootTimeV1() }),
+  z.strictObject({ phase: z.literal('cancel'), operationId: restartIdV1() }),
+  z.strictObject({ phase: z.literal('ready'), bootedAt: restartBootTimeV1() }),
+  z.strictObject({ phase: z.literal('start-limit'), occurredAt: z.number().check(z.int(), z.minimum(1)) }),
+]));
+export type MachineAutomaticRestartReportV1 = z.infer<typeof MachineAutomaticRestartReportV1Schema>;
+
 export type MachineMaintenancePolicyV1 = z.infer<typeof MachineMaintenancePolicyV1Schema>;
 
 export const DEFAULT_MACHINE_MAINTENANCE_POLICY_V1: MachineMaintenancePolicyV1 = Object.freeze({
@@ -188,6 +203,7 @@ export const DEFAULT_MACHINE_MAINTENANCE_POLICY_V1: MachineMaintenancePolicyV1 =
 
 export const MachineMaintenanceGetInputV1Schema = lazyZodSchema(() => z.strictObject({
   machineId: trimmedId(),
+  includeServiceRestart: z.optional(z.literal(true)),
 }));
 export type MachineMaintenanceGetInputV1 = z.infer<typeof MachineMaintenanceGetInputV1Schema>;
 
@@ -201,6 +217,7 @@ export type MachineMaintenanceGetResultV1 = z.infer<typeof MachineMaintenanceGet
 export const MachineMaintenanceSetInputV1Schema = lazyZodSchema(() => z.strictObject({
   machineId: trimmedId(),
   window: z.optional(z.nullable(MaintenanceWindowV1Schema)),
+  includeServiceRestart: z.optional(z.literal(true)),
   grants: z.optional(z.partial(MachineMaintenanceGrantsV1Schema)),
 }).check(z.refine(input => input.window !== undefined || Object.keys(input.grants ?? {}).length > 0)));
 export type MachineMaintenanceSetInputV1 = z.infer<typeof MachineMaintenanceSetInputV1Schema>;
@@ -334,7 +351,7 @@ export function evaluateMaintenanceWindowV1(
 export type MachineMaintenanceAdmissionV1 =
   | Readonly<{
       admitted: true;
-      mode: 'automatic';
+      mode: 'automatic' | 'ask';
       occurrenceStartDate: string;
       window: Extract<MaintenanceWindowEvaluationV1, { inWindow: true }>;
     }>
@@ -350,18 +367,18 @@ export type MachineMaintenanceAdmissionV1 =
     }>
   | Readonly<{
       admitted: false;
-      mode: 'automatic';
+      mode: 'automatic' | 'ask';
       reason: 'window_not_configured';
     }>
   | Readonly<{
       admitted: false;
-      mode: 'automatic';
+      mode: 'automatic' | 'ask';
       reason: 'outside_window';
       window: Extract<MaintenanceWindowEvaluationV1, { inWindow: false }>;
     }>
   | Readonly<{
       admitted: false;
-      mode: 'automatic';
+      mode: 'automatic' | 'ask';
       reason: 'occurrence_already_consumed';
       occurrenceStartDate: string;
       window: Extract<MaintenanceWindowEvaluationV1, { inWindow: true }>;
@@ -376,20 +393,21 @@ export function admitMachineMaintenanceJobV1(input: Readonly<{
   job: MachineMaintenanceJobKindV1;
   atMs: number;
   consumedOccurrenceStartDates?: readonly string[];
+  approved?: true;
 }>): MachineMaintenanceAdmissionV1 {
-  const mode = input.policy?.grants[input.job] ?? 'ask';
+  const mode = input.policy?.grants[input.job] ?? DEFAULT_MACHINE_MAINTENANCE_MODE_V1;
   if (mode === 'off') return { admitted: false, mode: 'off', reason: 'policy_off' };
-  if (mode === 'ask') return { admitted: false, mode: 'ask', reason: 'approval_required' };
-  if (!input.policy?.window) return { admitted: false, mode: 'automatic', reason: 'window_not_configured' };
+  if (mode === 'ask' && !input.approved) return { admitted: false, mode, reason: 'approval_required' };
+  if (!input.policy?.window) return { admitted: false, mode, reason: 'window_not_configured' };
 
   const evaluation = evaluateMaintenanceWindowV1(input.policy.window, input.atMs);
   if (!evaluation.inWindow) {
-    return { admitted: false, mode: 'automatic', reason: 'outside_window', window: evaluation };
+    return { admitted: false, mode, reason: 'outside_window', window: evaluation };
   }
   if (input.consumedOccurrenceStartDates?.includes(evaluation.occurrenceStartDate)) {
     return {
       admitted: false,
-      mode: 'automatic',
+      mode,
       reason: 'occurrence_already_consumed',
       occurrenceStartDate: evaluation.occurrenceStartDate,
       window: evaluation,
@@ -397,7 +415,7 @@ export function admitMachineMaintenanceJobV1(input: Readonly<{
   }
   return {
     admitted: true,
-    mode: 'automatic',
+    mode,
     occurrenceStartDate: evaluation.occurrenceStartDate,
     window: evaluation,
   };

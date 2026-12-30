@@ -5,6 +5,7 @@ import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 
 import { designId } from '../artifacts/designMarkup.js';
 import { createDesignPackageAssetV1, encodeDesignPackageV1, prepareDesignWorkMedia } from '../artifacts/designPackageV1.js';
+import { designCutoutAttribution } from '../artifacts/designUnsplashPhoto.js';
 import { prepareDesignWorkAssetReplacement } from '../artifacts/designWorkV1.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import { conflict, designActionJsonSchema, designArtifactRef, designArtifactRevision, openDesignWorkContent, saveDesignPackageContent } from './designActions.js';
@@ -26,6 +27,7 @@ export const designBackgroundRemovalActions = {
         surfaces: ['ui', 'cli', 'mcp', 'agent', 'plugin'],
         // The picture changes in the person's own design and Undo brings it back: their press on Remove background is the answer.
         dangerLevel: 'writesLocal',
+        changesAccount: true,
         confirmation: { title: { key: 'plugins.design.text.removeImageBackgroundQuestion', fallback: 'Remove image background?' }, body: { key: 'plugins.design.text.saveTheCutoutInThisDesignWork', fallback: 'Save the cutout in this Design Work.' }, confirmLabel: { key: 'plugins.design.text.removeBackground', fallback: 'Remove background' } },
         confirmationWhen: { presentUserUi: false },
         operation: { version: 1, cancellation: 'supported', visibility: 'activity', progress: 'reported', presentation: { onStart: 'current' } },
@@ -88,10 +90,7 @@ export const designBackgroundRemovalActions = {
             const replaceAsset = pluginJsonValuesEqual(artifact.revision, latest.artifact.revision) ? replaceAdmittedAsset
                 : prepareDesignWorkAssetReplacement(latest.work, frameId, nodeId, latest.artifact.revision.bodyVersion + 1);
             const prepared = prepareDesignWorkMedia(latest.work, latest.media, { assets: [cutout], faces: [] });
-            // Copied credit follows the bytes it describes: the cutout keeps the original's credit.
-            const credited = currentNode.attributes['data-design-credit-asset'] !== undefined;
-            const next = replaceAsset(cutout.assetId, prepared.snapshot.assets,
-                credited ? { 'data-design-credit-asset': cutout.assetId } : undefined);
+            const next = replaceAsset(cutout.assetId, prepared.snapshot.assets, designCutoutAttribution(currentNode, cutout.assetId));
             const saved = await saveDesignPackageContent(context, latest.artifact, encodeDesignPackageV1({
                 snapshot: JSON.stringify(next.work), assets: [...prepared.assets.values()], fontFaces: prepared.fontFaces,
             }), undefined, ref.serverId);

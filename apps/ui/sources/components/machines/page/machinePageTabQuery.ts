@@ -15,7 +15,7 @@ export type MachinePageTabParams =
      * Plan 30 S30-6e: the services list, one service's page with its logs (`page=service&service=<serviceId>`), or
      * every Environment the Machine has a deployment role for (`page=roles`).
      */
-    | Readonly<{ id: 'services'; page?: 'service' | 'roles'; service?: string }>
+    | Readonly<{ id: 'services'; page?: 'service' | 'roles'; service?: string; environmentId?: string }>
     /**
      * Plan 30 §10: sorted by a column; on a phone an owner (`page=owner&owner=<row>`), one external app
      * (`page=app&app=<name>`, All processes) or one process pushes.
@@ -29,7 +29,9 @@ export type MachinePageTabParams =
      * (`prepare=lowDisk&volumeId=…`, plan 20's `free_up_space` step).
      */
     | Readonly<{ id: 'storage'; view?: 'happier' | 'disk'; page?: 'category' | 'worktrees' | 'suggestions' | 'protected' | 'agentSessions';
-        categoryId?: HappierStorageCategoryIdV1; nodeId?: string; files?: 'large' | 'old'; prepare?: 'lowDisk'; volumeId?: string }>
+        categoryId?: HappierStorageCategoryIdV1; nodeId?: string; files?: 'large' | 'old'; prepare?: 'lowDisk'; volumeId?: string;
+        /** Agent sessions only: opens on this Agent's store (`localHistorySourceKey`). */
+        source?: string }>
     /** Plan 50 §5.4: the rules, or the full Activity page (`page=activity`). */
     | Readonly<{ id: 'guard'; page?: 'activity' }>
     /** MACH-COMPOSE D1: what the Machine is set up with, or the Tools page it pushes (`page=tools`). */
@@ -77,10 +79,9 @@ export type MachinePageTabBarAccessoryProps = Readonly<{
 
 /**
  * A tab's params as the route query carries them: `tab` plus the tab's own params (`sort=memory`).
- * Overview is the page itself and names nothing. The one encoder for links and in-place switches.
+ * Explicit tabs, including Overview, take precedence over the remembered tab of a bare Machine link.
  */
 export function machinePageTabQuery(params: MachinePageTabParams): Readonly<Record<string, string>> {
-    if (params.id === 'overview') return {};
     const { id, ...rest } = params;
     const query: Record<string, string> = { tab: id };
     for (const [key, value] of Object.entries(rest)) {
@@ -93,9 +94,9 @@ export function machinePageTabQuery(params: MachinePageTabParams): Readonly<Reco
 type MachinePageTabParamKey = MachinePageTabParams extends infer Arm ? Arm extends unknown ? Exclude<keyof Arm, 'id'> : never : never;
 const MACHINE_PAGE_TAB_PARAM_KEYS = Object.keys({
     sort: true, page: true, owner: true, process: true, app: true, scope: true, filter: true,
-    view: true, categoryId: true, nodeId: true, files: true, prepare: true, volumeId: true,
+    view: true, categoryId: true, nodeId: true, files: true, prepare: true, volumeId: true, source: true,
     pluginId: true, localId: true, pluginPath: true,
-    service: true, add: true, reveal: true,
+    service: true, environmentId: true, add: true, reveal: true,
 } satisfies Record<MachinePageTabParamKey, true>);
 
 /**

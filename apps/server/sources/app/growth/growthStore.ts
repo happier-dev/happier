@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 
-import { readCloudSocialScheduledPostIds } from '@/app/automations/automationCloudSocialTarget';
+import { readCloudSocialRunTarget, readCloudSocialScheduledPostIds } from '@/app/automations/automationCloudSocialTarget';
 import { canEditFailedScheduledPost, canReconcileScheduledPostOutcome, scheduledPosts, selectedScheduledDraft, selectedScheduledOutcome, SOCIAL_PLUGIN_ID, withScheduledOutcome } from '@happier-dev/plugins-social/scheduled-posts';
 
 import { ACCOUNT_SCOPED_KV_RESERVED_PREFIX } from '@/app/kv/accountScopedKv';
@@ -38,9 +38,10 @@ import {
     type GrowthSiteEraseResult,
     type GrowthSiteRowsSelection,
 } from '@happier-dev/protocol/growth/growthPlacementV1';
+import { readReplacedTransferredGscRows } from '@happier-dev/plugins-seo/hosted';
 import { SEO_PLUGIN_ID } from '@happier-dev/plugins-seo/identity';
 import {
-    growthGscDimensionRowId, growthGscDimensionRowPrefix, growthGscLegacyDimensionRowPrefix, growthGscRowV1Schema, growthGscSyncStateRowId,
+    growthGscDayRowPrefix, growthGscDimensionRowId, growthGscDimensionRowPrefix, growthGscLegacyDimensionRowPrefix, growthGscRowV1Schema, growthGscSyncStateRowId,
     growthGscWindowV1Schema, previousGrowthGscWindow, type GrowthGscRowV1, type GrowthGscWindow,
 } from '@happier-dev/protocol/growth/gscRowsV1';
 
@@ -92,6 +93,7 @@ export interface GrowthStore {
     createScheduledSocialPost(value: CloudScheduledSocialPost): Promise<Readonly<{ ok: true; revision: number }> | ScheduledPostRefusal>;
     readScheduledSocialPost(id: string, scope?: Readonly<{ siteId: string; teamId: string | null }>): Promise<CloudScheduledSocialPostRow | null>;
     listScheduledSocialPosts(page: Page): Promise<Readonly<{ rows: CloudScheduledSocialPostRow[]; nextAfterId?: string }>>;
+    readScheduledSocialPosts(ids: readonly string[], scope: Readonly<{ siteId: string; teamId: string | null }>): Promise<ReadonlyMap<string, CloudScheduledSocialPostRow>>;
     readScheduledSocialPostRevision(id: string): Promise<number | null>;
     listScheduledSocialPostMetadata(page: Page): Promise<Readonly<{ count: number; nextAfterId?: string }>>;
     putScheduledSocialPost(value: CloudScheduledSocialPost, expectedRevision: number): Promise<Readonly<{ ok: true; revision: number }> | ScheduledPostRefusal>;
@@ -204,6 +206,10 @@ async function signalGrowthHistoryChanged(tx: Tx, accountId: string, pluginId: s
         entityId: buildPluginDomainAccountChangeEntityId(hint), hint });
 }
 
+export function signalSocialHistoryChanged(tx: Tx, accountId: string) {
+    return signalGrowthHistoryChanged(tx, accountId, SOCIAL_PLUGIN_ID);
+}
+
 function isSocialPublicationInProgress(outcome: CloudScheduledSocialPost['outcome'] | undefined): boolean {
     return !!outcome && typeof outcome === 'object' && 'status' in outcome && 'code' in outcome
         && outcome.status === 'outcome_unknown' && outcome.code === 'publish_in_progress';
@@ -215,29 +221,50 @@ function didSocialPublicationSettle(
     return outcome != null && !isSocialPublicationInProgress(outcome) && !isDeepStrictEqual(outcome, previous);
 }
 
-/** Finish projecting a draft whose one-shot was activated before its history write completed. */
-export async function projectActivatedScheduledSocialDraftInTx(
-    tx: Tx, accountId: string, automationId: string, id: string,
+export async function hasActiveScheduledSocialRunInTx(
+    tx: Tx, accountId: string, ids: readonly string[], automationId: string | null, causeKind?: 'manual',
 ): Promise<boolean> {
+    const target = { cloudScheduledPostId: { in: [...ids] } };
+    const active = await tx.automationRun.findMany({
+        where: { accountId, cloudJobKind: 'social_publish',
+            ...(automationId ? { OR: [target, { automationId }] } : target),
+            ...(causeKind ? { causeKind } : {}), state: { in: ['queued', 'claimed', 'running'] } },
+        select: { causeKind: true, cloudScheduledPostId: true, cloudGrowthTarget: true, admittedPresetPlacement: true },
+    });
+    return active.some(run => readCloudSocialRunTarget(run)?.postIds.some(id => ids.includes(id)));
+}
+
+/** Check the one-shot for an active manual Run and project any activated draft before admitting another. */
+export async function projectActivatedScheduledSocialDraftInTx(
+    tx: Tx, accountId: string, automationId: string, id: string, reviewedRevision?: number,
+): Promise<'currentness_conflict' | 'target_unavailable' | undefined> {
     const row = await readScheduledSocialPostInTx(tx, accountId, id);
-    if (!row?.value.approvedDrafts || row.value.automationId !== automationId) return true;
+    if (!row || row.value.automationId !== automationId) {
+        return reviewedRevision === undefined ? undefined : 'target_unavailable';
+    }
+    // A previously admitted manual Run can still read this post at claim time.
+    if (await hasActiveScheduledSocialRunInTx(tx, accountId, [id], automationId, 'manual')) return 'currentness_conflict';
+    if (!row.value.approvedDrafts && reviewedRevision === undefined) return;
     const schedule = await tx.automationTrigger.findFirst({
         where: { automationId, kind: 'schedule', scheduleKind: 'once', deletedAt: null },
         select: { revision: true },
     });
-    if (!schedule || (row.value.activeDraftRevision !== undefined && schedule.revision <= row.value.activeDraftRevision)
-        || !selectedScheduledDraft(row.value, schedule.revision)) return true;
+    const draft = schedule && selectedScheduledDraft(row.value, schedule.revision);
+    if (reviewedRevision !== undefined && (draft ? schedule.revision : row.value.activeDraftRevision) !== reviewedRevision) {
+        return 'currentness_conflict';
+    }
+    if (!schedule || !draft || !row.value.approvedDrafts
+        || (row.value.activeDraftRevision !== undefined && schedule.revision <= row.value.activeDraftRevision)) return;
     const outcome = row.value.outcome;
-    if (outcome && typeof outcome === 'object' && 'status' in outcome && outcome.status === 'cancelled') return true;
+    if (outcome && typeof outcome === 'object' && 'status' in outcome && outcome.status === 'cancelled') return;
     const next = withScheduledOutcome(row.value, selectedScheduledOutcome(row.value, schedule.revision), schedule.revision);
     const key = scheduledSocialKey(id);
     const updated = await tx.userKVStore.updateMany({
         where: { accountId, key, version: row.revision },
         data: { value: encryptString(keyPath(accountId, key), JSON.stringify(next)), version: { increment: 1 } },
     });
-    if (updated.count !== 1) return false;
-    await signalGrowthHistoryChanged(tx, accountId, SOCIAL_PLUGIN_ID);
-    return true;
+    if (updated.count !== 1) return 'target_unavailable';
+    await signalSocialHistoryChanged(tx, accountId);
 }
 
 /** Restore the already published outcome while settling the admitted Cloud Run. */
@@ -255,13 +282,14 @@ export async function repairScheduledSocialPostReceiptInTx(tx: Tx, accountId: st
     // Older manual workers recorded their claim on the current projection only.
     const prior = input.triggerRevision === null ? row.outcome : selected ? selected.outcome : row.outcome;
     if (isDeepStrictEqual(prior, input.outcome)) return true;
-    if (!isSocialPublicationInProgress(prior)) return false;
+    if (!isSocialPublicationInProgress(prior)
+        && !(prior == null && (selected ?? row).brokerPublication)) return false;
     const next = scheduledPosts.schema.parse(withScheduledOutcome(row, input.outcome, selected ? revision : undefined));
     const key = scheduledSocialKey(input.id);
     const updated = await tx.userKVStore.updateMany({ where: { accountId, key, version: current.revision },
         data: { value: encryptString(keyPath(accountId, key), JSON.stringify(next)), version: { increment: 1 } } });
     if (updated.count !== 1) return false;
-    await signalGrowthHistoryChanged(tx, accountId, SOCIAL_PLUGIN_ID);
+    await signalSocialHistoryChanged(tx, accountId);
     return true;
 }
 
@@ -280,9 +308,38 @@ async function lockGrowthPlacementInTx(tx: Tx, accountId: string, siteId: string
     return readGrowthPlacementInTx(tx, accountId, siteId);
 }
 
+const placementBytes = (placement: GrowthPlacement) =>
+    UTF8_ENCODER.encode(JSON.stringify({ v: 1, placement }));
+
+async function transitionPlacement(tx: Tx, accountId: string, siteId: string,
+    current: { revision: number; placement: GrowthPlacement }, placement: GrowthPlacement,
+    afterTransition?: (tx: Tx, previous: GrowthPlacement) => Promise<void>,
+): Promise<PlacementResult> {
+    const updated = await tx.userKVStore.updateMany({
+        where: { accountId, key: placementKey(siteId), version: current.revision },
+        data: { value: placementBytes(placement), version: { increment: 1 } },
+    });
+    if (!updated.count) return conflict;
+    await afterTransition?.(tx, current.placement);
+    await signalGrowthHistoryChanged(tx, accountId, SEO_PLUGIN_ID);
+    return { ok: true, placement, revision: current.revision + 1 };
+}
+
+function restoreMovingSourceInTx(tx: Tx, accountId: string, siteId: string,
+    current: { revision: number; placement: Extract<GrowthPlacement, { kind: 'moving' }> },
+) {
+    const source = current.placement.from;
+    return transitionPlacement(tx, accountId, siteId, current, source, source.kind === 'machine' ? async () => {
+        await tx.userKVStore.deleteMany({ where: { accountId, key: { startsWith: historyPrefix(siteId) } } });
+    } : undefined);
+}
+
 /** Freeze the placement decision in the same transaction that admits a due occurrence. */
-export function readGrowthPlacementForAdmissionInTx(tx: Tx, accountId: string, siteId: string) {
-    return lockGrowthPlacementInTx(tx, accountId, siteId);
+export async function readGrowthPlacementForAdmissionInTx(tx: Tx, accountId: string, siteId: string) {
+    const current = await lockGrowthPlacementInTx(tx, accountId, siteId);
+    if (!current || current.placement.kind !== 'moving' || current.placement.from.kind !== 'cloud') return current;
+    const restored = await restoreMovingSourceInTx(tx, accountId, siteId, { revision: current.revision, placement: current.placement });
+    return restored.ok ? { revision: restored.revision, placement: restored.placement } : null;
 }
 
 /**
@@ -292,8 +349,6 @@ export function readGrowthPlacementForAdmissionInTx(tx: Tx, accountId: string, s
  * Site rows carry Keyword List attachments. Account Collections own the lists themselves.
  */
 export function createHostedGrowthStore(accountId: string): GrowthStore {
-    const placementBytes = (placement: GrowthPlacement) =>
-        UTF8_ENCODER.encode(JSON.stringify({ v: 1, placement }));
     const provider = () => getDbProviderFromEnv(process.env, 'postgres');
 
     const decodeScheduledSocial = (key: string, value: Uint8Array<ArrayBuffer>): CloudScheduledSocialPost =>
@@ -314,16 +369,6 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             return post.siteId === siteId ? [{ key, post }] : [];
         });
     };
-    const activeScheduledSocialRunInTx = async (tx: Tx, id: string, automationId: string | null) => {
-        const active = await tx.automationRun.findMany({
-            where: { accountId, cloudJobKind: 'social_publish',
-                ...(automationId ? { OR: [{ cloudScheduledPostId: id }, { automationId }] } : { cloudScheduledPostId: id }),
-                state: { in: ['queued', 'claimed', 'running'] } },
-            select: { causeKind: true, cloudScheduledPostId: true, cloudGrowthTarget: true },
-        });
-        return active.some(run => run.causeKind === 'manual' ? run.cloudScheduledPostId === id
-            : readCloudSocialScheduledPostIds(run)?.includes(id));
-    };
     const samePostExceptOutcome = (a: CloudScheduledSocialPost, b: CloudScheduledSocialPost) => {
         // The result is saved on the post and on the draft it belongs to.
         const content = ({ outcome: _outcome, approvedDrafts, ...rest }: CloudScheduledSocialPost) => ({ ...rest,
@@ -331,10 +376,13 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
         return isDeepStrictEqual(content(a), content(b));
     };
 
+    // A proposed draft is private until its trigger revision becomes current.
+    const visibleAuthoring = ({ approvedDrafts: _drafts, outcome: _outcome, ...post }: CloudScheduledSocialPost) => post;
+
     const putScheduledSocial = (value: CloudScheduledSocialPost, expectedRevision: number, authoring: boolean) =>
         inTx(async tx => {
             const parsed = scheduledPosts.schema.parse(value);
-            if (!parsed.cloudCredential) return { ok: false, error: 'scheduled_occurrence_mismatch' } as const;
+            if (!parsed.cloudCredential && !parsed.brokerPublication) return { ok: false, error: 'scheduled_occurrence_mismatch' } as const;
             const current = await readScheduledSocialInTx(tx, parsed.id);
             if (!current || current.revision !== expectedRevision) return { ok: false, error: 'plugin_collection_conflict' } as const;
             if (parsed.siteId !== current.value.siteId || (parsed.teamId ?? null) !== (current.value.teamId ?? null)
@@ -344,6 +392,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                 return { ok: false, error: 'scheduled_occurrence_mismatch' } as const;
             }
             if (authoring) {
+                if (isDeepStrictEqual(parsed, current.value)) return { ok: true, revision: current.revision } as const;
                 const next = parsed.outcome;
                 const prior = current.value.outcome;
                 const sameContent = samePostExceptOutcome(parsed, current.value);
@@ -362,12 +411,12 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                 const valid = prior === null
                     ? next === null || boundCancellation || reconciliation
                     : canEditFailedScheduledPost(prior) && next === null || reconciliation;
-                if (await activeScheduledSocialRunInTx(tx, parsed.id, current.value.automationId)) {
+                if (await hasActiveScheduledSocialRunInTx(tx, accountId, [parsed.id], current.value.automationId)) {
                     return { ok: false, error: 'scheduled_post_active' } as const;
                 }
                 if (!valid) return { ok: false, error: 'scheduled_post_outcome_forbidden' } as const;
                 if (prior !== null && next === null && (!parsed.siteId
-                    || (await lockGrowthPlacementInTx(tx, accountId, parsed.siteId))?.placement.kind !== 'cloud')) {
+                    || (await readGrowthPlacementForAdmissionInTx(tx, accountId, parsed.siteId))?.placement.kind !== 'cloud')) {
                     return { ok: false, error: 'placement_conflict' } as const;
                 }
             }
@@ -375,10 +424,11 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             const updated = await tx.userKVStore.updateMany({ where: { accountId, key: encoded.key,
                 version: expectedRevision }, data: { value: encoded.value, version: { increment: 1 } } });
             if (!updated.count) return { ok: false, error: 'plugin_collection_conflict' } as const;
-            if (didSocialPublicationSettle(parsed.outcome, current.value.outcome)
+            const historyChanged = authoring && !isDeepStrictEqual(visibleAuthoring(parsed), visibleAuthoring(current.value));
+            if (historyChanged || didSocialPublicationSettle(parsed.outcome, current.value.outcome)
                 || (!authoring && parsed.approvedDrafts?.some(draft => didSocialPublicationSettle(draft.outcome,
                     current.value.approvedDrafts?.find(prior => prior.triggerRevision === draft.triggerRevision)?.outcome)))) {
-                await signalGrowthHistoryChanged(tx, accountId, SOCIAL_PLUGIN_ID);
+                await signalSocialHistoryChanged(tx, accountId);
             }
             return { ok: true, revision: expectedRevision + 1 } as const;
         });
@@ -447,22 +497,8 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             if (!current || current.revision !== revision) return conflict;
             const placement = await next(current.placement, tx);
             if ('error' in placement) return placement;
-            return transitionPlacement(tx, siteId, current, placement, afterTransition);
+            return transitionPlacement(tx, accountId, siteId, current, placement, afterTransition);
         });
-    }
-
-    async function transitionPlacement(tx: Tx, siteId: string,
-        current: { revision: number; placement: GrowthPlacement }, placement: GrowthPlacement,
-        afterTransition?: (tx: Tx, previous: GrowthPlacement) => Promise<void>,
-    ): Promise<PlacementResult> {
-        const updated = await tx.userKVStore.updateMany({
-            where: { accountId, key: placementKey(siteId), version: current.revision },
-            data: { value: placementBytes(placement), version: { increment: 1 } },
-        });
-        if (!updated.count) return conflict;
-        await afterTransition?.(tx, current.placement);
-        await signalGrowthHistoryChanged(tx, accountId, SEO_PLUGIN_ID);
-        return { ok: true, placement, revision: current.revision + 1 };
     }
 
     const decodeHistoryRow = ({ key, value }: { key: string; value: Uint8Array | null }) => {
@@ -650,9 +686,9 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             try {
                 return await inTx(async tx => {
                     const parsed = scheduledPosts.schema.parse(value);
-                    if (!parsed.siteId || !parsed.cloudCredential) return { ok: false, error: 'scheduled_occurrence_mismatch' } as const;
+                    if (!parsed.siteId || (!parsed.cloudCredential && !parsed.brokerPublication)) return { ok: false, error: 'scheduled_occurrence_mismatch' } as const;
                     if (parsed.outcome !== null) return { ok: false, error: 'scheduled_post_outcome_forbidden' } as const;
-                    if ((await lockGrowthPlacementInTx(tx, accountId, parsed.siteId))?.placement.kind !== 'cloud') {
+                    if ((await readGrowthPlacementForAdmissionInTx(tx, accountId, parsed.siteId))?.placement.kind !== 'cloud') {
                         return { ok: false, error: 'placement_conflict' } as const;
                     }
                     if (parsed.teamId && !await resolveGrantableTeamForActorInTx(tx, {
@@ -673,6 +709,19 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             const row = await readScheduledSocialInTx(db, id);
             return row && (!scope || row.value.siteId === scope.siteId && (row.value.teamId ?? null) === scope.teamId)
                 ? row : null;
+        },
+        async readScheduledSocialPosts(ids, scope) {
+            const rows = await db.userKVStore.findMany({ where: { accountId, key: { in: ids.map(scheduledSocialKey) } },
+                select: { key: true, value: true, version: true } });
+            const matching = new Map<string, CloudScheduledSocialPostRow>();
+            for (const row of rows) {
+                if (!row.value) continue;
+                const value = decodeScheduledSocial(row.key, new Uint8Array(row.value));
+                if (value.siteId === scope.siteId && (value.teamId ?? null) === scope.teamId) {
+                    matching.set(value.id, { value, revision: row.version });
+                }
+            }
+            return matching;
         },
         listScheduledSocialPosts: async page => {
             const rows = await db.userKVStore.findMany({ ...scheduledSocialPage(accountId, page),
@@ -696,7 +745,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
         putAuthoringScheduledSocialPost: (value, expectedRevision) => putScheduledSocial(value, expectedRevision, true),
         deleteScheduledSocialPost: (id, expectedRevision) => inTx(async tx => {
             const current = await readScheduledSocialInTx(tx, id);
-            if (current && await activeScheduledSocialRunInTx(tx, id, current.value.automationId)) {
+            if (current && await hasActiveScheduledSocialRunInTx(tx, accountId, [id], current.value.automationId)) {
                 return { ok: false, error: 'scheduled_post_active' } as const;
             }
             const deleted = await tx.userKVStore.deleteMany({ where: { accountId, key: scheduledSocialKey(id),
@@ -766,12 +815,21 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                     if (current.revision !== transfer.revision || current.placement.kind !== 'moving'
                         || !sameDestination(current.placement.to, destination)) return conflict;
                     if (!current.placement.imported && transfer.kind !== 'machine') return conflict;
-                    return transitionPlacement(tx, siteId, current, current.placement.to,
+                    return transitionPlacement(tx, accountId, siteId, current, current.placement.to,
                         (transaction, previous) => withdrawCloudHistory(transaction, siteId, previous));
                 });
             }
             const current = await readPlacement(siteId);
             if (!current) return conflict;
+            if (current.revision === revision && current.placement.kind === 'moving'
+                && sameDestination(current.placement.from, destination)) {
+                return inTx(async tx => {
+                    const pending = await lockGrowthPlacementInTx(tx, accountId, siteId);
+                    if (!pending || pending.revision !== revision || pending.placement.kind !== 'moving'
+                        || !sameDestination(pending.placement.from, destination)) return conflict;
+                    return restoreMovingSourceInTx(tx, accountId, siteId, { revision, placement: pending.placement });
+                });
+            }
             if (current.revision === revision + 2 && sameDestination(current.placement, destination)) {
                 return { ok: true, ...current };
             }
@@ -814,7 +872,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                 kind: 'gscDimension', id: growthGscDimensionRowId(prefix, value.key), value,
             });
             const prepared = daily.map(value => prepareRow(siteId, {
-                kind: 'gscDay', id: `${property}:${value.date}`, value: { ...value, property, syncedAt },
+                kind: 'gscDay', id: growthGscDayRowPrefix(property) + value.date, value: { ...value, property, syncedAt },
             }));
             const existing = new Map<string, GrowthRow>();
             await runBatches(portableQueryChunks({ values: [stateKey, ...prepared.map(({ key }) => key)], bindingsPerValue: 1, fixedBindings: 1 }), async keys => {
@@ -845,7 +903,11 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                 OR: [...prefixes].map(prefix => ({ key: { startsWith: dimensionKey(prefix) } })),
             }, select: { key: true, value: true } });
             const retainedFrom = previousGrowthGscWindow(window).windowStart;
-            const removedDimensions = new Set<string>();
+            const transferred = await readReplacedTransferredGscRows({
+                listSiteRows: (id, kind, page) => listInTx(tx, historyKindPrefix(id, kind), page),
+            }, siteId, property, window, queryPages !== undefined, deployWindows.map(observation => observation.window));
+            const transferPrefix = historyKindPrefix(siteId, 'seoHistory');
+            const removedDimensions = new Set(transferred.map(row => historyKey(transferPrefix, row.id)));
             for (const stored of previousDimensions) {
                 const { key } = stored;
                 const row = decodeHistoryRow(stored);

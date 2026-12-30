@@ -324,8 +324,9 @@ describe('sessions domain: unchanged writes', () => {
         const { domain, get } = createHarness();
         const scope = { serverId: 'home', machineId: 'm1', rootPath: '/repo' };
         const readPublications = countScmPublications(scope);
+        // One file is chosen whole, the other by its lines: a file has one kind of choice at a time.
         domain.markWorkspaceScmCommitSelectionPaths(scope, ['a.ts'], 10);
-        domain.upsertWorkspaceScmCommitSelectionPatch(scope, { path: 'a.ts', patch: 'patch' }, 10);
+        domain.upsertWorkspaceScmCommitSelectionPatch(scope, { path: 'lines.ts', patch: 'patch' }, 10);
         const started = domain.beginWorkspaceScmOperation(scope, 'commit');
         if (!started.started) throw new Error('Expected operation');
         domain.updateWorkspaceScmOperationProgress(scope, started.operation.id, 'running');
@@ -333,9 +334,9 @@ describe('sessions domain: unchanged writes', () => {
         const notifications = readPublications();
         domain.markWorkspaceScmCommitSelectionPaths(scope, []);
         domain.markWorkspaceScmCommitSelectionPaths(scope, ['a.ts'], 10);
-        domain.upsertWorkspaceScmCommitSelectionPatch(scope, { path: 'a.ts', patch: 'patch' }, 10);
+        domain.upsertWorkspaceScmCommitSelectionPatch(scope, { path: 'lines.ts', patch: 'patch' }, 10);
         domain.pruneWorkspaceScmCommitSelectionPaths(scope, new Set(['a.ts']));
-        domain.pruneWorkspaceScmCommitSelectionPatches(scope, new Set(['a.ts']));
+        domain.pruneWorkspaceScmCommitSelectionPatches(scope, new Set(['lines.ts']));
         domain.unmarkWorkspaceScmCommitSelectionPaths(scope, ['missing']);
         domain.removeWorkspaceScmCommitSelectionPatch(scope, 'missing');
         domain.beginWorkspaceScmOperation(scope, 'commit');
@@ -1349,13 +1350,7 @@ describe('sessions domain: sessionListIndex rebuild gating', () => {
                         priority: 'medium',
                     },
                 ],
-                ownerProfile: {
-                    id: 'owner-1',
-                    username: 'owner',
-                    firstName: 'Own',
-                    lastName: 'Er',
-                    avatar: null,
-                },
+                ownerAccountId: 'owner-1',
                 accessLevel: 'admin',
                 canApprovePermissions: true,
             } as any),
@@ -1400,13 +1395,7 @@ describe('sessions domain: sessionListIndex rebuild gating', () => {
                         priority: 'medium',
                     },
                 ],
-                ownerProfile: {
-                    id: 'owner-1',
-                    username: 'owner',
-                    firstName: 'Own',
-                    lastName: 'Er',
-                    avatar: null,
-                },
+                ownerAccountId: 'owner-1',
                 accessLevel: 'admin',
                 canApprovePermissions: true,
             } as any),

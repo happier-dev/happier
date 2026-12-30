@@ -43,20 +43,9 @@ import {
   type ReviewCommentWorkspaceV1,
 } from './v1.js';
 
-const ReviewCommentAnchorKindV1Schema = lazyZodSchema(() => z.enum([
-  'line',
-  'range',
-  'hunk',
-  'file',
-  'folder',
-  'workspace',
-  'project',
-  'run',
-  'finding',
-  'binary',
-  'submodule',
-  'symlink',
-]));
+const ReviewCommentAnchorKindV1Schema = lazyZodSchema(() => z.union(
+  ReviewCommentAnchorV1Schema._zod.def.options.map(anchor => anchor.shape.kind),
+));
 
 export const ReviewCommentAnchorIndexV1Schema = lazyZodSchema(() => z.strictObject({
   kind: ReviewCommentAnchorKindV1Schema,

@@ -153,3 +153,38 @@ it('releases a settled Session route even while the Account data fallback is sti
         launch.dispose();
     }
 });
+
+it('keeps the retained Goose composer available until the Home confirms the Registry Agent is missing', async () => {
+    const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { applyAcknowledgedAcpCatalog, beginAcpCatalogLoad } = await import('@/sync/store/settings/acpCatalogSnapshot');
+    const scope = getActiveServerAccountScope();
+    if (!scope) throw new Error('Expected the mounted Account');
+    beginAcpCatalogLoad(scope);
+    const id = 'released-goose-session';
+    const { serverId } = scope;
+    storage.getState().applySessions([createSessionFixture({
+        id, serverId, active: false, metadata: {
+            name: 'Retained Goose conversation', machineId: 'goose-machine', host: 'devbox', path: '/repo', homeDir: '/home/user',
+            flavor: 'goose', acpTransportV1: { v: 1, provider: 'goose' }, gooseSessionId: '20261229_7',
+        } as never,
+    })]);
+    storage.setState({ isDataReady: true });
+    const screen = await renderScreen(<runtime.Wrapper>
+        <DestinationInstanceHost tabId={id} ref={{ kind: 'session', params: { id, serverId } }}
+            pathname={`/session/${id}`} focused visible
+            navigation={{ push: () => {}, replace: () => {}, back: () => {} }}>
+            <SessionView id={id} routeServerId={serverId}
+                routeHydrationState={{ kind: 'available', sessionId: id, serverId }} />
+        </DestinationInstanceHost>
+    </runtime.Wrapper>);
+    try {
+        expect(screen.findByTestId('session-composer-input')).not.toBeNull();
+        await act(async () => applyAcknowledgedAcpCatalog(scope, { v: 1, definitions: [] }, 1, true));
+        expect(screen.getTextContent()).toContain('Retained Goose conversation');
+        expect(screen.findByTestId('session-composer-input')).toBeNull();
+        expect(screen.findByTestId('missing-registry-agent')).not.toBeNull();
+        expect(screen.findByTestId('missing-registry-agent-add')).not.toBeNull();
+    } finally {
+        await screen.unmount();
+    }
+});

@@ -2,7 +2,7 @@ import { classifySessionEventDelivery, type SessionMessageObservationFactsV1 } f
 import { type SessionMessageV1} from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import type { NormalizedMessage, RawMessageNormalizationSequenceState } from "@happier-dev/session-core/raw";
 import { applyTranscriptAccountActorMetadata, qualifyTranscriptAccountActor } from "@happier-dev/session-core/messages";
-import { normalizeRawMessage, normalizeRawMessageInSequence } from "@happier-dev/session-core/raw";
+import { normalizeAdmittedRawMessage, normalizeAdmittedRawMessageInSequence, normalizeRawMessage, normalizeRawMessageInSequence } from "@happier-dev/session-core/raw";
 import { buildMessageSessionProjectionPatch, type MessageSessionProjectionPatch } from './messageSessionProjection';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import type { Session } from '@/sync/domains/state/storageTypes';
@@ -542,7 +542,7 @@ async function handleSessionMessageSocketUpdate(params: HandleSessionMessageSock
                 onMessageGapDetected(sessionId, { prevMaterializedMaxSeq, messageSeq: normalizedMessageSeq });
                 return;
             }
-            decrypted = { ...decrypted, content: rebuilt };
+            decrypted = { ...decrypted, content: rebuilt, admittedRawRecord: undefined };
         } else if (decrypted?.localId && revisionUpdatedAt !== null) {
             assembler?.noteTranscriptStreamSegmentDurableRevision({
                 sessionId, localId: decrypted.localId, messageId: decrypted.id, updatedAt: revisionUpdatedAt, record: decrypted.content,
@@ -561,23 +561,44 @@ async function handleSessionMessageSocketUpdate(params: HandleSessionMessageSock
                             : undefined
                     );
             const agentId = readSessionPresentationAgentId(sessionForApply);
-            const normalizeMessage = () => params.rawMessageNormalizationState
-                ? normalizeRawMessageInSequence({
-                    id: decrypted.id,
-                    localId: decrypted.localId,
-                    createdAt: decrypted.createdAt,
-                    raw: decrypted.content,
-                    seq: normalizedSeq,
-                    agentId,
-                    sidechainId: rawMessage.sidechainId,
-                    messageRole: decrypted.messageRole ?? undefined,
-                }, params.rawMessageNormalizationState)
-                : normalizeRawMessage(decrypted.id, decrypted.localId, decrypted.createdAt, decrypted.content, {
-                    seq: normalizedSeq,
-                    agentId,
-                    sidechainId: rawMessage.sidechainId,
-                    messageRole: decrypted.messageRole ?? undefined,
-                });
+            const admittedRawRecord = decrypted.admittedRawRecord && decrypted.content === decrypted.admittedRawRecord.record
+                ? decrypted.admittedRawRecord
+                : null;
+            const normalizeMessage = () => admittedRawRecord
+                ? (params.rawMessageNormalizationState
+                    ? normalizeAdmittedRawMessageInSequence({
+                        id: decrypted.id,
+                        localId: decrypted.localId,
+                        createdAt: decrypted.createdAt,
+                        admitted: admittedRawRecord,
+                        seq: normalizedSeq,
+                        agentId,
+                        sidechainId: rawMessage.sidechainId,
+                        messageRole: decrypted.messageRole ?? undefined,
+                    }, params.rawMessageNormalizationState)
+                    : normalizeAdmittedRawMessage(decrypted.id, decrypted.localId, decrypted.createdAt, admittedRawRecord, {
+                        seq: normalizedSeq,
+                        agentId,
+                        sidechainId: rawMessage.sidechainId,
+                        messageRole: decrypted.messageRole ?? undefined,
+                    }))
+                : (params.rawMessageNormalizationState
+                    ? normalizeRawMessageInSequence({
+                        id: decrypted.id,
+                        localId: decrypted.localId,
+                        createdAt: decrypted.createdAt,
+                        raw: decrypted.content,
+                        seq: normalizedSeq,
+                        agentId,
+                        sidechainId: rawMessage.sidechainId,
+                        messageRole: decrypted.messageRole ?? undefined,
+                    }, params.rawMessageNormalizationState)
+                    : normalizeRawMessage(decrypted.id, decrypted.localId, decrypted.createdAt, decrypted.content, {
+                        seq: normalizedSeq,
+                        agentId,
+                        sidechainId: rawMessage.sidechainId,
+                        messageRole: decrypted.messageRole ?? undefined,
+                    }));
             lastMessage = telemetryFields
                 ? syncPerformanceTelemetry.measure(
                     'sync.sessions.socket.message.normalize',

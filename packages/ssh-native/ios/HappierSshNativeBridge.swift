@@ -222,7 +222,7 @@ private func callRustJsonWithPrompts(
       )
       let decision = promptResponse["decision"] as? String
       if decision == "cancel" || decision == "reject" {
-        throw nativeSshError(code: "auth-prompt-cancelled", message: "SSH authentication prompt was cancelled.")
+        throw nativeSshError(code: "cancellation", message: "SSH authentication prompt was cancelled.")
       }
       currentRequest = retryRequestWithAuthPromptResponse(currentRequest, promptResponse)
       continue
@@ -380,14 +380,7 @@ private func readString(_ value: [String: Any], _ key: String) -> String {
   (value[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 }
 
-private func nativeSshError(code: String, message: String) -> NSError {
-  NSError(
-    domain: "HappierSshNative",
-    code: 1,
-    userInfo: [
-      "code": code,
-      "message": message,
-      NSLocalizedDescriptionKey: message,
-    ]
-  )
+// Expo passes only its own exceptions on with their code; anything else reaches JavaScript as ERR_UNEXPECTED.
+private func nativeSshError(code: String, message: String) -> Exception {
+  Exception(name: "HappierSshNative", description: message, code: code)
 }

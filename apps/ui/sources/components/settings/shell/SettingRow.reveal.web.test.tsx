@@ -7,7 +7,8 @@ import { View } from 'react-native';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { VOICE_CONVERSATIONS_SETTINGS } from '@/voice/settings/voiceSettingsDeclarations';
 import { t } from '@/text';
-import { REVEAL_DELAY_MS, RowArrivalReveal, SettingRow } from './SettingRow';
+import { TRANSCRIPT_SETTINGS } from '../session/transcriptSettings';
+import { REVEAL_DELAY_MS, RowArrivalReveal, SettingRow, SettingSection } from './SettingRow';
 
 const routeParams = vi.hoisted((): { setting?: string } => ({}));
 
@@ -100,6 +101,25 @@ describe('useSettingReveal on the web', () => {
 
   it('lands a distant row immediately before pulsing, rather than spending the highlight on a smooth scroll', async () => {
     expect(await reveal(64, 671)).toEqual([{ block: 'center', behavior: 'instant' }]);
+  });
+
+  it('reveals the section again for a different unavailable tool-grouping row', async () => {
+    vi.useFakeTimers();
+    const { host, landings } = mountInScroller(64, 671);
+    const section = () => <SettingSection section={TRANSCRIPT_SETTINGS.sectionRefs.toolRendering}><View /></SettingSection>;
+    routeParams.setting = TRANSCRIPT_SETTINGS.settings.toolCallsCollapsedPreviewCount.anchor;
+    const screen = await renderScreen(section(), { createNodeMock: () => host });
+    async function letRevealSettle() {
+      await act(async () => { await vi.advanceTimersByTimeAsync(REVEAL_DELAY_MS); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+    }
+    await letRevealSettle();
+    expect(landings).toHaveLength(1);
+    routeParams.setting = TRANSCRIPT_SETTINGS.settings.toolCallsGroupBackground.anchor;
+    await screen.update(section());
+    await letRevealSettle();
+    expect(landings).toHaveLength(2);
+    await screen.unmount();
   });
 
   it('announces the destination setting only after scrolling to its mounted row', async () => {

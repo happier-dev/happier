@@ -1,0 +1,76 @@
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { expect, it } from 'vitest';
+
+import { loadDesignBuildPairModel, projectDesignBuildPair } from './designBuildPairModel.js';
+import type { DesignBuildManifestV1 } from './designBuildManifestV1.js';
+
+const design = { serverId: 'home', artifactId: 'design' };
+const picture = { blobId: 'f86876b8-2fa5-44bc-8cb3-c1d938d59f18', sha256: 'a'.repeat(64), mime: 'image/png' as const, sizeBytes: 10, width: 10, height: 10 };
+const phone = { id: 'phone', frameId: 'checkout', viewportId: 'narrow', modeId: 'light', state: 'empty', reference: picture, built: picture };
+const desktop = { ...phone, id: 'desktop', viewportId: 'wide' };
+const observations = [
+    { id: 'fixed', number: 1, viewId: 'phone', text: 'Original alignment words', next: 'repair' as const,
+        continuity: { placeId: 'label', conditionId: 'alignment' } },
+    { id: 'dropped', number: 2, viewId: 'phone', text: 'Original height words',
+        continuity: { placeId: 'label', conditionId: 'height' } },
+    { id: 'left', number: 3, viewId: 'desktop', text: 'Original spacing words', next: 'repair' as const,
+        continuity: { placeId: 'label', conditionId: 'spacing' } },
+];
+const first = { number: 1, manifest: { views: [desktop, phone], observations } };
+const second = { number: 2, manifest: {
+    views: [{ ...phone, id: 'new-phone' }, { ...desktop, built: undefined }],
+} satisfies Pick<DesignBuildManifestV1, 'views' | 'observations'> };
+
+it('projects every previous observation with its exact size, words, and comparison pictures', () => {
+    const cards = projectDesignBuildPair(design, second, first);
+    expect(cards.map(card => [card.state, card.observation?.text])).toEqual([
+        ['repaired', observations[0].text], ['dropped', observations[1].text], ['left', observations[2].text],
+    ]);
+    expect(cards[0]).toMatchObject({
+        previous: { view: phone, reference: { designArtifactRef: design, number: 1, picture: { viewId: 'phone', kind: 'reference' } },
+            built: { designArtifactRef: design, number: 1, picture: { viewId: 'phone', kind: 'built' } } },
+        current: { view: { id: 'new-phone', viewportId: 'narrow' }, built: { number: 2, picture: { viewId: 'new-phone' } } },
+    });
+    expect(cards[2]?.current?.built).toBeUndefined();
+});
+
+it('matches a renamed observation by its continuity in the same view', () => {
+    const continued = { ...observations[0], id: 'new-observation', viewId: 'new-phone', text: 'It still shifts' };
+    const cards = projectDesignBuildPair(design, { ...second, manifest: { ...second.manifest, observations: [continued] } }, first);
+    expect(cards[0]).toMatchObject({ state: 'left', observation: observations[0], continuedObservation: continued });
+    expect(projectDesignBuildPair(design, first)).toMatchObject([{ state: 'first', current: { view: desktop } }]);
+});
+
+function openAfterReadFailure(failedNumber: number, code: string) {
+    const manifest = {
+        v: 1, design, author: { kind: 'agent', accountId: 'viewer' },
+        selection: { kind: 'revision', revision: { headerVersion: 1, bodyVersion: 1 } }, views: [phone],
+    } satisfies DesignBuildManifestV1;
+    return loadDesignBuildPairModel({ designArtifactRef: design, number: 2 }, {
+        // The Actions boundary returns the viewer's manifest or a typed refusal from the Home.
+        async readBuild({ number }) {
+            if (number === failedNumber) throw new PluginError({ code, message: 'Build could not be opened' });
+            return { number, manifest };
+        },
+        canOpenDesign: async () => true,
+    });
+}
+
+it('shows only this Build and its two pictures after the predecessor was deleted', async () => {
+    const card = await openAfterReadFailure(1, 'artifact_design_build_deleted');
+    expect(card).toMatchObject({ kind: 'ready', cards: [{ state: 'first', current: {
+        number: 2,
+        reference: { designArtifactRef: design, number: 2, picture: { viewId: 'phone', kind: 'reference' } },
+        built: { designArtifactRef: design, number: 2, picture: { viewId: 'phone', kind: 'built' } },
+    } }] });
+    if (card.kind === 'ready') expect(card.cards[0]).not.toHaveProperty('previous');
+});
+
+it.each([
+    [2, 'artifact_design_build_deleted'],
+    [1, 'artifact_access_forbidden'],
+    [2, 'artifact_access_forbidden'],
+    [1, 'artifact_design_build_not_found'],
+])('keeps the card unavailable when read %i reports %s', async (number, code) => {
+    await expect(openAfterReadFailure(number, code)).resolves.toEqual({ kind: 'unavailable' });
+});

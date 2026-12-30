@@ -1,7 +1,8 @@
 import { randomBytes } from 'node:crypto';
-import { ActionExecuteFailureSchema, createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { DeploymentBindingsSetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { readDeploymentManagedHostedPreviewCleanupV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_TELEMETRY_BINDINGS_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { DeploymentEnvironmentTelemetrySetInputV1, DeploymentEnvironmentTelemetrySetSuccessV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { resolveDeploymentTelemetryCapabilitiesV1, type DeploymentTelemetryCollectorPinV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
@@ -9,16 +10,13 @@ import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protoco
 import { readExecutorKeyPinFromMachineContentV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { DATABASE_TELEMETRY_MACHINE_ROLE_ID_V1, DATABASE_TELEMETRY_MACHINE_ROLE_CATALOG_V1, isMachineRoleActiveV1 } from '@happier-dev/protocol/machines/roles/machineRolesV1';
-import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { normalizeStrictJsonValue, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { DeploymentTargetLinkContentV1, DeploymentTargetLinkHeaderV1, EnvironmentSecretBindingInputV1, EnvironmentVariableBindingInputV1 } from '@happier-dev/deployments/contracts/v1';
 import { TELEMETRY_EXPORT_ENVIRONMENT_KEYS_V1, resolveTelemetryCollectorSelectionV1, supportsManagedTelemetryCollectorV1 } from '@happier-dev/deployments/telemetry';
 import type { StoredCredentials } from '@/persistence';
-import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
-import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
-import { createCliPersonalSavedSecretActionExecute } from '@/settings/secrets/personalSavedSecretActionHost';
+import { deleteUnsharedSavedSecretForHost } from '@/settings/secrets/deleteUnsharedSavedSecretForHost';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createDeploymentTemplateGeneratedSecretForHost } from '../templates/generatedSecretForHost';
 import { sameBindingIntent } from '../secrets/sameBindingIntent';
@@ -36,7 +34,8 @@ type Host = Readonly<{
     serverHttpBaseUrl: string;
     savedSecretOperationContext?: SavedSecretOperationContextV1;
     readEnvironment(request: { environmentId: string; context: ActionExecutorContext }): Promise<Environment>;
-    readRuntimeTargetLinkContent?(link: DeploymentTargetLinkHeaderV1, context: ActionExecutorContext, environmentId: string): Promise<Pick<DeploymentTargetLinkContentV1, 'ownedTelemetryDestinations' | 'ownedVariables'> | null>;
+    readRuntimeTargetLinkContent?(link: DeploymentTargetLinkHeaderV1, context: ActionExecutorContext, environment: Pick<Environment['environment'], 'id' | 'owner'>):
+        Promise<Pick<DeploymentTargetLinkContentV1, 'ownedTelemetryDestinations' | 'ownedVariables' | 'preparedNative' | 'providerEnvironment'> | null>;
     readProject(environment: Environment, context: ActionExecutorContext, readDefault: boolean): Promise<{ name: string; telemetryMachineId?: string }>;
     readMachine(machineId: string, context: ActionExecutorContext): Promise<{ metadata: Readonly<{ installationPublicKey?: string }> | null;
         installationPublicKey?: string | null; encryptionMode?: 'plain' | 'e2ee'; deploymentApp?: Machine['deploymentApp'] } | null>;
@@ -64,31 +63,8 @@ export function createEnvironmentTelemetrySetForHost(host: Host) {
             const { ref: secretRef, resourceRevision, credentials, operation, signal } = createdSecret;
             createdSecret = undefined;
             try {
-                const parsed = parseSavedSecretRefV1(secretRef);
-                if (parsed.kind !== 'shared_resource') return { errorCode: 'deployment_invalid', error: 'deployment_invalid' };
-                const baseUrl = operation?.serverHttpBaseUrl ?? host.serverHttpBaseUrl;
-                return await runWithServerHttpBaseUrl(baseUrl, async () => {
-                    const home = createAccountServerActionDeps({
-                        token: credentials.token,
-                        credentials,
-                        ...(operation ? { isCredentialCurrent: () => operation.isCurrent(signal) } : {}),
-                    }).homeDomainAction;
-                    if (!home) return { errorCode: 'saved_secret_cleanup_unavailable', error: 'saved_secret_cleanup_unavailable' };
-                    const executePersonal = createCliPersonalSavedSecretActionExecute({
-                        credentials,
-                        operationContext: operation,
-                        serverHttpBaseUrl: baseUrl,
-                        home,
-                        onlyIfUnshared: true,
-                    });
-                    const deleted = await executePersonal({
-                        actionId: 'secrets.delete',
-                        input: { secretId: parsed.resourceId, expectedUpdatedAt: resourceRevision },
-                        context: { surface: 'cli', signal },
-                    });
-                    const failed = ActionExecuteFailureSchema.safeParse(deleted);
-                    return failed.success ? { errorCode: failed.data.errorCode, error: failed.data.error } : undefined;
-                });
+                return await deleteUnsharedSavedSecretForHost({ selection: { ref: secretRef, resourceRevision },
+                    credentials, operation, signal, serverHttpBaseUrl: host.serverHttpBaseUrl });
             } catch (cleanupError) {
                 const projected = projectDeploymentException(cleanupError, { signal, phase: 'deployment.telemetry.set.cleanup' });
                 return { errorCode: projected.errorCode, error: projected.error };
@@ -116,6 +92,9 @@ export function createEnvironmentTelemetrySetForHost(host: Host) {
             const runtimeLink = current.targetLinks.find(link => link.id === current.environment.runtimeTargetLinkId);
             const platformPlugin = runtimeLink?.source.kind === 'plugin';
             const worker = platformPlugin && runtimeLink.targetKind === 'cloudflare-workers';
+            const readLinkContent = () => runtimeLink && host.readRuntimeTargetLinkContent?.(runtimeLink, context, current.environment);
+            const usesProviderVariableOwnership = (content: Awaited<ReturnType<typeof readLinkContent>>) =>
+                runtimeLink && readDeploymentManagedHostedPreviewCleanupV1(current.environment, runtimeLink, content ?? undefined);
             const success = (revision: number, eventsPublicKey?: string): DeploymentEnvironmentTelemetrySetSuccessV1 => ({ ok: true,
                 environmentId: input.environmentId, revision, state: 'redeploy_required',
                 ...(eventsPublicKey ? { eventsPublicKey } : {}) });
@@ -185,12 +164,12 @@ export function createEnvironmentTelemetrySetForHost(host: Host) {
             if (machineId === null && previousMachineId === null && owned.length === 0
                 && !capabilitiesChanged && !pinChanged && eventsPublicKey === undefined) {
                 if (!platformPlugin) return success(input.expectedRevision);
-                const linkContent = runtimeLink ? await host.readRuntimeTargetLinkContent?.(runtimeLink, context, input.environmentId) : null;
+                const linkContent = await readLinkContent();
                 if (worker) {
                     if (linkContent && (linkContent.ownedTelemetryDestinations ?? []).length === 0) {
                         return success(input.expectedRevision);
                     }
-                } else if (linkContent && !(linkContent.ownedVariables ?? []).some(variable =>
+                } else if (linkContent && !usesProviderVariableOwnership(linkContent) && !(linkContent.ownedVariables ?? []).some(variable =>
                     TELEMETRY_EXPORT_ENVIRONMENT_KEYS_V1.some(name => name === variable.key))) {
                     return success(input.expectedRevision);
                 }
@@ -227,9 +206,9 @@ export function createEnvironmentTelemetrySetForHost(host: Host) {
                 if (!worker && machineId === previousMachineId && !input.rotate && !capabilitiesChanged && !pinChanged && owned.length === set.length
                     && eventsPublicKey === undefined && sameBindingIntent(existing, set)) {
                     if (!platformPlugin) return success(input.expectedRevision);
-                    const linkContent = runtimeLink ? await host.readRuntimeTargetLinkContent?.(runtimeLink, context, input.environmentId) : null;
+                    const linkContent = await readLinkContent();
                     const ownedVariables = linkContent?.ownedVariables ?? [];
-                    const acknowledged = linkContent !== null && TELEMETRY_EXPORT_ENVIRONMENT_KEYS_V1.every(name =>
+                    const acknowledged = linkContent && !usesProviderVariableOwnership(linkContent) && TELEMETRY_EXPORT_ENVIRONMENT_KEYS_V1.every(name =>
                         ownedVariables.some(variable => variable.key === name && variable.desiredRevision === current.environment.revision));
                     if (acknowledged) return success(input.expectedRevision);
                 }

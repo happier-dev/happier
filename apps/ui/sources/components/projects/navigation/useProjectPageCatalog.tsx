@@ -1,4 +1,8 @@
 import * as React from 'react';
+import { useDeploymentNewWorkEnabled } from '@/hooks/server/useFeatureDecision';
+import { useDeploymentProjectRoute } from '../deployments/useDeploymentProject';
+import { useDeploymentCollection } from '../deployments/useDeploymentReads';
+import { useDeploymentPresentationDemand } from '../deployments/useDeploymentPresentationDemand';
 import { useProjectNavigationCatalog } from './useProjectNavigationCatalog';
 import { useScopedPluginUiProjection } from '@/components/plugins/projection/useScopedPluginUiProjection';
 
@@ -14,7 +18,6 @@ import { useDestinationPaneScopeId } from '@/components/appShell/workspace/Desti
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { useProjectRouteActions } from '@/components/projects/detail/useProjectRouteActions';
 import { useProjectRouteRouterRef } from '@/components/projects/detail/useProjectRouteRouterRef';
-import { buildProjectRouteHref } from '@/components/projects/detail/projectRouteState';
 import { normalizeProjectMobileSurface, normalizeProjectPage, type ProjectMobileSurface } from '@/components/workspaceCockpit/project/projectCockpitState';
 import { PresentedDetailNavigationBoundary, usePresentedDetailNavigation, type DetailPhoneChrome } from '@/components/appShell/rightSidebar/usePresentedDetailNavigation';
 import { ProjectCockpitTabBar, type ProjectCockpitTabBarProps } from '@/components/navigation/mobile/chrome/bars/ProjectCockpitTabBar';
@@ -131,21 +134,29 @@ function ProjectPageCatalogContent(props: React.ComponentProps<typeof ProjectPag
         locale: typeof locale; state: ProjectPageCatalogState }> | null>(null);
     const baseline = previous.current?.authority === declarations.accountLifetime && previous.current.target === target
         && previous.current.locale === locale ? previous.current.state : undefined;
-    const state = useProjectNavigationCatalog({ target, placements, policyContext: context.policyContext, localize, sidebar, activePage, baseline });
+    const deploymentWorkEnabled = useDeploymentNewWorkEnabled(serverId);
+    const deploymentDemand = useDeploymentPresentationDemand(!deploymentWorkEnabled);
+    const deployments = useDeploymentProjectRoute(serverId, deploymentWorkEnabled ? null : props.workspaceRef.source?.sourceId ?? null, deploymentDemand);
+    const deploymentCollection = useDeploymentCollection(deployments.controller, deployments.demand);
+    const deploymentsVisible = deploymentWorkEnabled || (deploymentCollection.snapshot.value?.items.length ?? 0) > 0;
+    const state = useProjectNavigationCatalog({ target, placements, policyContext: context.policyContext, localize,
+        sidebar, activePage, baseline, deploymentsVisible });
     previous.current = { authority: declarations.accountLifetime, target, locale, state };
     const pane = useAppPaneScope(scopeId, scope => ({ isOpen: scope?.right.isOpen, activeTabId: scope?.right.activeTabId }));
-    const { navigateToSegment, openTerminal } = useProjectRouteActions({ workspaceRef: props.workspaceRef,
+    const { buildHref, navigateToSegment, openTerminal } = useProjectRouteActions({ workspaceRef: props.workspaceRef,
         activeRootPath: props.activeRootPath, activeWorktreeId: props.activeWorktreeId, pane });
     const routerRef = useProjectRouteRouterRef();
     const detailsOpen = useActiveDetailsPaneOpen(scopeId);
     const terminalsOpen = useActiveTerminalsOpen(scopeId);
+    const selectMobileSurface = (id: string | null | undefined) => {
+        const surface = normalizeProjectMobileSurface(id);
+        if (surface) void routerRef.current.replace(buildHref({ selection, surface }));
+    };
     const selectItem = (item: ProjectDetailNavigationItem, column: 'main' | 'side') => {
         if (column === 'side' && item.companion) {
             const companion = item.companion;
             if (phone) {
-                const surface = normalizeProjectMobileSurface(companion.mobileSurfaces?.project);
-                if (surface) void routerRef.current.replace(buildProjectRouteHref({ workspaceRefId, serverId,
-                    selection, surface, activeRootPath: props.activeRootPath, defaultRootPath, activeWorktreeId: props.activeWorktreeId }));
+                selectMobileSurface(companion.mobileSurfaces?.project);
                 return;
             }
             if (companion.owner === 'plugin') pane.selectRightDestination({ kind: 'plugin', destination: companion.placement.binding.destination });
@@ -153,11 +164,7 @@ function ProjectPageCatalogContent(props: React.ComponentProps<typeof ProjectPag
             else pane.openRight({ tabId: companion.id });
         } else if (item.page) void navigateToSegment({ selection: item.page.selection.kind === 'plugin' && selection.kind === 'plugin'
             && item.id === activePageId ? selection : item.page.selection, method: phone ? 'replace' : 'push' });
-        else {
-            const surface = normalizeProjectMobileSurface(item.id);
-            if (surface) void routerRef.current.replace(buildProjectRouteHref({ workspaceRefId, serverId,
-                selection, surface, activeRootPath: props.activeRootPath, defaultRootPath, activeWorktreeId: props.activeWorktreeId }));
-        }
+        else selectMobileSurface(item.id);
     };
     const companions = React.useMemo(() => state.items.flatMap(item => item.companion ? [{ ...item,
         defaultPlacement: item.companion.defaultPlacement, allowedPlacements: item.companion.allowedPlacements }] : []), [state.items]);

@@ -1,6 +1,6 @@
 import type { ScmComparison, ScmComparisonSource, ScmComparisonView, ScmDiffSummaryOutputKind, ScmDiffSummaryOutputs } from '@happier-dev/protocol/scm';
 import type { ScmDiffSummaryState } from './state';
-import { scmComparisonSourceMatches, scmComparisonSourceSupportsCommitPlan } from '@happier-dev/protocol/scm/comparison';
+import { scmComparisonSourceMatches, scmComparisonSourceSupportsCommitPlan, ScmTurnCheckpointEvidenceModeSchema } from '@happier-dev/protocol/scm/comparison';
 import type { ScmReviewComparisonSelector } from '@happier-dev/protocol/scm/diffSummaryResult';
 export { ScmReviewComparisonSelectorSchema, type ScmReviewComparisonSelector } from '@happier-dev/protocol/scm/diffSummaryResult';
 
@@ -37,7 +37,7 @@ export function scmReviewComparisonOfSource(source: ScmComparisonSource, compari
     if (source.kind === 'turnCheckpoint') return source.turnId || source.checkpointReceiptId
         ? { kind: 'turnCheckpoint', ...(source.turnId ? { turnId: source.turnId } : {}),
             ...(source.checkpointReceiptId ? { checkpointReceiptId: source.checkpointReceiptId } : {}),
-            ...(source.evidenceMode === 'checkpoint' || source.evidenceMode === 'agent_reported' ? { evidence: source.evidenceMode } : {}), ...captured }
+            ...(source.evidenceMode && source.evidenceMode !== 'reconciled' ? { evidence: source.evidenceMode } : {}), ...captured }
         : null;
     if (source.kind === 'session') return { kind: 'session', ...captured };
     return comparisonId ? { ...source, comparisonId } : { ...source };
@@ -49,8 +49,7 @@ export function scmReviewComparisonMatchesSource(comparison: SourceSelector, sou
     captured?: Pick<ScmComparison, 'endpoints' | 'pullRequest'>): boolean {
     const viewEvidence = 'evidence' in comparison ? comparison.evidence : undefined;
     const sourceEvidence = 'evidenceMode' in comparison ? comparison.evidenceMode : undefined;
-    const evidenceMode = viewEvidence === 'checkpoint' || viewEvidence === 'agent_reported' ? viewEvidence
-        : sourceEvidence === 'checkpoint' || sourceEvidence === 'agent_reported' || sourceEvidence === 'reconciled' ? sourceEvidence : undefined;
+    const evidenceMode = ScmTurnCheckpointEvidenceModeSchema.safeParse(viewEvidence ?? sourceEvidence).data;
     const selector: ScmComparisonSource = comparison.kind === 'session' ? { kind: 'session' as const,
         sessionId: 'sessionId' in comparison && typeof comparison.sessionId === 'string' ? comparison.sessionId : source.kind === 'session' ? source.sessionId : '' }
         : comparison.kind === 'turnCheckpoint' ? { kind: 'turnCheckpoint' as const,

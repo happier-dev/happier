@@ -189,6 +189,20 @@ describe('Personal Home backup and restore owner', () => {
     }
   });
 
+  it.runIf(process.platform !== 'win32')('protects stored files when their directory cannot be listed', async () => {
+    const { root, layout } = await fixture();
+    try {
+      await rm(layout.databasePath);
+      await rm(layout.masterSecretPath);
+      await rm(layout.publicFilesDir, { recursive: true });
+      await chmod(layout.privateFilesDir, 0o000);
+      await expect(hasMeaningfulPersonalHomeData(layout)).resolves.toBe(true);
+    } finally {
+      await chmod(layout.privateFilesDir, 0o700).catch(() => undefined);
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('publishes new archives with the bounded manifest as the first tar entry', async () => {
     const { root, layout } = await fixture();
     try {

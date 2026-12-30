@@ -1,5 +1,5 @@
 /** @moduleRealm any */
-import type { PluginJsonSchema, ProtocolComposableSchema, ProtocolJsonValue } from './protocol/protocolFacade.js';
+import type { PluginJsonSchema, ProtocolComposableSchema, ProtocolJsonValue, ProtocolSchemaOutput } from './protocol/protocolFacade.js';
 import * as canonical from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { prepareMachineProvisionerStoredSchemas as prepareCanonicalStoredSchemas } from '@happier-dev/protocol/plugins/contributions/machineProvisionerStoredSchemas';
 import type { ProtocolSchemaSafeParseResult } from './protocol/protocolFacade.js';
@@ -33,6 +33,8 @@ export type MachineProvisionerContributionV1 = Readonly<{
   browserReachable?: boolean;
   /** The provider supports unattended native provisioning from a hosted controller. */
   hostedController?: canonical.MachineProvisionerContributionV1['hostedController'];
+  /** The provider can correlate acquired resources with the admitting Home and provider connection. */
+  homeComputeOwnership?: canonical.MachineProvisionerContributionV1['homeComputeOwnership'];
   sessionPlacement?: canonical.MachineProvisionerContributionV1['sessionPlacement'];
   effectReview?: canonical.MachineProvisionerContributionV1['effectReview'];
   prerequisites: readonly Readonly<canonical.MachineProvisionerContributionV1['prerequisites'][number]>[];
@@ -97,14 +99,14 @@ export type MachineProvisionerSizeDimensionV1 = canonical.MachineProvisionerSize
 export type MachineProvisionerResizeResultV1 = canonical.MachineProvisionerResizeResultV1;
 export type MachineProvisionerSnapshotResultV1 = canonical.MachineProvisionerSnapshotResultV1;
 export const MachineProvisionerSnapshotResultV1Schema: ProtocolComposableSchema<MachineProvisionerSnapshotResultV1> = /* @__PURE__ */ projectProtocolValue(canonical.MachineProvisionerSnapshotResultV1Schema);
-export const MACHINE_PROVISIONER_SIZE_DIMENSIONS_V1 = /* @__PURE__ */ projectProtocolValue(canonical.MACHINE_PROVISIONER_SIZE_DIMENSIONS_V1);
-export const readMachineProvisionerResizeCapabilityV1 = /* @__PURE__ */ projectProtocolValue(canonical.readMachineProvisionerResizeCapabilityV1);
+export const MACHINE_PROVISIONER_SIZE_DIMENSIONS_V1: typeof canonical.MACHINE_PROVISIONER_SIZE_DIMENSIONS_V1 = /* @__PURE__ */ projectProtocolValue(canonical.MACHINE_PROVISIONER_SIZE_DIMENSIONS_V1);
+export const readMachineProvisionerResizeCapabilityV1: typeof canonical.readMachineProvisionerResizeCapabilityV1 = /* @__PURE__ */ projectProtocolValue(canonical.readMachineProvisionerResizeCapabilityV1);
 export const requiresMachineProvisionerEffectReviewV1: (
   provisioner: Pick<MachineProvisionerContributionV1, 'effectReview'>,
   launchInput: unknown,
 ) => boolean = canonical.requiresMachineProvisionerEffectReviewV1;
-export const readMachineProvisionerResizeRequirementsV1 = /* @__PURE__ */ projectProtocolValue(canonical.readMachineProvisionerResizeRequirementsV1);
-export const managedMachineResizeRequiresRestartV1 = /* @__PURE__ */ projectProtocolValue(canonical.managedMachineResizeRequiresRestartV1);
+export const readMachineProvisionerResizeRequirementsV1: typeof canonical.readMachineProvisionerResizeRequirementsV1 = /* @__PURE__ */ projectProtocolValue(canonical.readMachineProvisionerResizeRequirementsV1);
+export const managedMachineResizeRequiresRestartV1: typeof canonical.managedMachineResizeRequiresRestartV1 = /* @__PURE__ */ projectProtocolValue(canonical.managedMachineResizeRequiresRestartV1);
 export const MachineProvisionerSizeV1Schema: ProtocolComposableSchema<MachineProvisionerSizeV1> = /* @__PURE__ */ projectProtocolValue(canonical.MachineProvisionerSizeV1Schema);
 export const MachineProvisionerResizeResultV1Schema: ProtocolComposableSchema<MachineProvisionerResizeResultV1> = /* @__PURE__ */ projectProtocolValue(canonical.MachineProvisionerResizeResultV1Schema);
 export type MachineProvisionerDeletionNoticeV1 = ProviderDeletionNoticeV1;
@@ -190,6 +192,7 @@ export type MachineProvisionerNativeCredentialApplyInputV1<TResource = ProtocolJ
 export type MachineProvisionerNativeCredentialApplyResultV1 = MachineProvisionerPowerResultV1;
 export const MachineProvisionerNativeCredentialApplyInputV1Schema: ProtocolComposableSchema<MachineProvisionerNativeCredentialApplyInputV1> = /* @__PURE__ */ projectProtocolValue(canonical.MachineProvisionerNativeCredentialApplyInputProtocolV1Schema);
 export const MachineProvisionerNativeCredentialApplyResultV1Schema: ProtocolComposableSchema<MachineProvisionerNativeCredentialApplyResultV1> = /* @__PURE__ */ projectProtocolValue(canonical.MachineProvisionerNativeCredentialApplyResultV1Schema);
+export type MachineProvisionerInventoryDeleteResultV1 = canonical.MachineProvisionerInventoryDeleteResultV1;
 export type MachineProvisionerDestroyResultV1<TNativeOperation = ProtocolJsonValue> = MachineProvisionerPowerResultV1
   | Readonly<{ kind: 'pending' }>
   | Readonly<{ kind: 'accepted'; nativeOperationRef: MachineProvisionerResourceV1<TNativeOperation> }>;
@@ -216,12 +219,27 @@ export const MachineProvisionerNativeExecResultV1Schema: ProtocolComposableSchem
 export type MachineProvisionerNativeStreamResultV1 = Readonly<{ termination: PluginProcessResult['termination'] }>;
 export const MachineProvisionerNativeStreamResultV1Schema: ProtocolComposableSchema<MachineProvisionerNativeStreamResultV1> = /* @__PURE__ */ projectProtocolValue(canonical.MachineProvisionerNativeStreamResultV1Schema);
 export type MachineProvisionerGuestHomeV1 = canonical.MachineProvisionerGuestHomeV1;
-export const defineMachineProvisionerSchemas: <LI, LO, RI, RO, C extends true | undefined = undefined>(schemas: Readonly<{ launch: ProtocolComposableSchema<LI, LO>; resource: ProtocolComposableSchema<RI, RO>; continueAcquire?: C }>) => Readonly<{
+type MachineProvisionerHomeComputeInputV1 = NonNullable<ProtocolSchemaOutput<
+  ReturnType<typeof canonical.defineMachineProvisionerSchemas>['acquireInput']
+>['homeCompute']>;
+
+export const defineMachineProvisionerSchemas: <
+  LI, LO, RI, RO, C extends true | undefined = undefined, H extends true | undefined = undefined,
+>(schemas: Readonly<{
+  launch: ProtocolComposableSchema<LI, LO>;
+  resource: ProtocolComposableSchema<RI, RO>;
+  continueAcquire?: C;
+  /** Accept the admitting Home and provider connection as acquire input. */
+  homeComputeOwnership?: H;
+}>) => Readonly<{
   checkInput: typeof MachineProvisionerCheckInputV1Schema;
   nativeCredentialApplyInput: ProtocolComposableSchema<MachineProvisionerNativeCredentialApplyInputV1<RI>, MachineProvisionerNativeCredentialApplyInputV1<RO>>;
-  /** Absolute delete deadline from the admitted retention rule, when present. */
-  acquireInput: ProtocolComposableSchema<Readonly<{ launch: LI; managedId?: string; finiteRun?: true; deadlineAt?: number; bootstrapPublicKey?: string; guestHostPublicKey?: string; guestHome?: MachineProvisionerGuestHomeV1; reviewedEffectDigest?: string }> & (C extends true ? Readonly<{ resource?: RI }> : {}),
-    Readonly<{ launch: LO; managedId?: string; finiteRun?: true; deadlineAt?: number; bootstrapPublicKey?: string; guestHostPublicKey?: string; guestHome?: MachineProvisionerGuestHomeV1; reviewedEffectDigest?: string }> & (C extends true ? Readonly<{ resource?: RO }> : {})>;
+  /** The admitted paid deadline bounds runtime. Finite Runs end at that deadline. */
+  acquireInput: ProtocolComposableSchema<Readonly<{ launch: LI; managedId?: string; finiteRun?: true; deadlineAt?: number; bootstrapPublicKey?: string; guestHostPublicKey?: string; guestHome?: MachineProvisionerGuestHomeV1; reviewedEffectDigest?: string }> & (C extends true ? Readonly<{ resource?: RI }> : {})
+      & (H extends true ? Readonly<{ homeCompute?: MachineProvisionerHomeComputeInputV1 }> : {}),
+    Readonly<{ launch: LO; managedId?: string; finiteRun?: true; deadlineAt?: number; bootstrapPublicKey?: string; guestHostPublicKey?: string; guestHome?: MachineProvisionerGuestHomeV1; reviewedEffectDigest?: string }>
+      & (C extends true ? Readonly<{ resource?: RO }> : {})
+      & (H extends true ? Readonly<{ homeCompute?: MachineProvisionerHomeComputeInputV1 }> : {})>;
   acquireResult: ProtocolComposableSchema<Exclude<MachineProvisionerAcquireResultV1<RI>, { kind: 'pending' }>, Exclude<MachineProvisionerAcquireResultV1<RO>, { kind: 'pending' }>>;
   rebuildInput: ProtocolComposableSchema<Readonly<{ resource: RI; reviewedEffectDigest: string; guestHome?: MachineProvisionerGuestHomeV1 }>, Readonly<{ resource: RO; reviewedEffectDigest: string; guestHome?: MachineProvisionerGuestHomeV1 }>>;
   rebuildResult: ProtocolComposableSchema<MachineProvisionerRebuildResultV1<RI>, MachineProvisionerRebuildResultV1<RO>>;
@@ -252,8 +270,8 @@ export const defineMachineProvisionerReconciliationSchemas: <LI, LO, RI, RO, NI,
   launch: ProtocolComposableSchema<LI, LO>; resource: ProtocolComposableSchema<RI, RO>; nativeOperation: ProtocolComposableSchema<NI, NO>;
 }>) => Readonly<{
   input: ProtocolComposableSchema<
-    Readonly<{ nativeOperation: NI }> | Readonly<{ correlation: Readonly<{ managedId: string; requestId: string; launch: LI; deadlineAt?: number }> }>,
-    Readonly<{ nativeOperation: NO }> | Readonly<{ correlation: Readonly<{ managedId: string; requestId: string; launch: LO; deadlineAt?: number }> }>>;
+    Readonly<{ nativeOperation: NI }> | Readonly<{ correlation: Readonly<{ managedId: string; requestId: string; launch: LI; finiteRun?: true; deadlineAt?: number }> }>,
+    Readonly<{ nativeOperation: NO }> | Readonly<{ correlation: Readonly<{ managedId: string; requestId: string; launch: LO; finiteRun?: true; deadlineAt?: number }> }>>;
   destroyInput: ProtocolComposableSchema<Readonly<{ resource: RI }> | Readonly<{ nativeOperation: NI }>,
     Readonly<{ resource: RO }> | Readonly<{ nativeOperation: NO }>>;
   destroyResult: ProtocolComposableSchema<MachineProvisionerDestroyResultV1<NI>, MachineProvisionerDestroyResultV1<NO>>;

@@ -1,12 +1,15 @@
 import * as React from 'react';
 import { View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { DidntWorkMark } from '@/components/work/status/DidntWorkMark';
 import { HAPPIER_PAGE_METRICS, HAPPIER_WORK_PANE_METRICS, HappierWorkRowShell, useHappierPageSection, type HappierWorkRowShellProps } from '@happier-dev/plugin-ui/presentation';
 import type { SessionWorkflowRunSnapshotV1 } from '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowRunSnapshotV1';
 
 import { SessionAgentActivitySummary } from '@/components/sessions/agents/presentation/SessionAgentActivitySummary';
 import type { SessionAgentActivityPresentation } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import { useSessionManagedWorkflowRunFlow } from '@/components/workflows/run/useContextManagedWorkflowRuns';
+import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
+import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
 import { useWorkTheme } from '@/components/work/workTheme';
 import { WorkflowFlowView } from '@/components/workflows/flow/WorkflowFlowView';
 import { projectObservedWorkflowFlow } from '@/components/workflows/flow/workflowFlowProjection';
@@ -19,6 +22,15 @@ import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { useSessionWorkSources } from './sessionWorkSources';
 import { endsWithQuietTime, resolveWorkItemContextActions, type WorkItem } from './workProjection';
 import { describeWorkKind, WORKER_KIND_GLYPHS } from './workerKindGlyphs';
+import { WorkRowEnd } from './WorkRowEnd';
+import { WorkRowPieces } from './WorkRowPieces';
+import { canChooseWorkItem } from './workBoardEntries';
+import { WorkRowChoice } from './WorkRowChoice';
+import { useWorkflowPauseControl } from './WorkflowPauseLine';
+import { useWorkHelperPause } from './WorkHelperPause';
+import { useWorkRowDraft, WorkRowDraft } from './WorkRowDraft';
+import { WorkflowCapacityRetryLine } from './WorkflowCapacityRetryLine';
+import { describeWorkStopState, useWorkStopView, WorkStopLine } from './WorkStopLine';
 
 /**
  * One Work row: the item's mark, its title, one quiet line of facts and its state word at the trailing
@@ -162,14 +174,15 @@ function iconFor(item: WorkItem): SessionAgentActivityPresentation['iconName'] {
 }
 
 /**
- * The kind a row says first in its subtitle ("Session · asks a question", "Workflow run · 7 of 12"):
- * the list groups by state, so the kind is no longer a section title. Background runs and in-session
- * agents draw through their roster row, whose presenter already leads with their kind.
+ * What a row says under its title. A run leads with its kind ("Workflow run · 7 of 12"); a Session says what it does,
+ * and its kind only while it has said nothing yet. Background runs and in-session agents draw through their roster
+ * row, whose presenter already leads with their kind.
  */
 function readFacts(item: WorkItem): readonly string[] {
     // An untitled run is named by its kind already: the subtitle never repeats its title.
-    return item.kind === 'session' || item.kind === 'workflow_run'
-        ? [describeWorkKind(item.kind), ...item.facts].filter((fact) => fact !== item.title) : item.facts;
+    const facts = item.steps ? [...item.facts.filter(fact => fact !== item.steps?.now), t('stepIn.step', item.steps)] : item.facts;
+    if (item.kind !== 'workflow_run' && (item.kind !== 'session' || facts.length > 0)) return facts;
+    return [describeWorkKind(item.kind), ...facts].filter((fact) => fact !== item.title);
 }
 
 /** What the person has not seen yet reads in a strong title, as an unread Session does in its list. */
@@ -186,11 +199,13 @@ export function presentWorkItem(item: WorkItem): SessionAgentActivityPresentatio
         startedAtMs: null,
         atMs: item.atMs ?? null,
         unread: UNSEEN_STATES.has(item.status.state),
-        facts: readFacts(item),
+        facts: item.asks ? item.facts.filter(fact => fact !== item.asks) : readFacts(item),
+        // The ring at the row's edge says that it works.
+        statusShownByActivity: item.kind === 'session' && item.status.state === 'thinking',
         statusLabel: item.status.word,
         statusTone: item.status.tone,
         attention: phase === 'attention'
-            ? { label: item.status.word, variant: 'warning', description: item.status.word }
+            ? { label: item.asks ?? item.status.word, variant: 'warning', description: item.status.word }
             : null,
         iconName: iconFor(item),
         accentName: null,
@@ -207,6 +222,7 @@ export const WorkRowShell = React.memo((props: Readonly<{
     testID: string;
     accessibilityLabel: string;
     selected?: boolean;
+    hostFill?: HappierWorkRowShellProps['hostFill'];
     expanded?: HappierWorkRowShellProps['expanded'];
     controlRef?: HappierWorkRowShellProps['controlRef'];
     accessibilityActions?: HappierWorkRowShellProps['accessibilityActions'];
@@ -224,6 +240,7 @@ export const WorkRowShell = React.memo((props: Readonly<{
             testID={props.testID}
             accessibilityLabel={props.accessibilityLabel}
             selected={props.selected}
+            hostFill={props.hostFill}
             expanded={props.expanded}
             controlRef={props.controlRef}
             accessibilityActions={props.accessibilityActions}
@@ -241,6 +258,10 @@ export const WorkRowShell = React.memo((props: Readonly<{
 });
 
 type WorkItemRowProps = Readonly<{
+    /** In a list by outcome a child stands without its parent, so its place in the tree isn't drawn. */
+    flat?: boolean;
+    /** It stands under "Didn’t work": its mark says so, and its line starts with the state. */
+    underDidntWork?: boolean;
     item: WorkItem;
     /**
      * Where the title's distinguishing end starts when sibling rows share its first words
@@ -349,10 +370,23 @@ const WorkItemRowBody = React.memo((props: WorkItemRowProps & Readonly<{
         const base = presentWorkItem(item);
         // A row with its own operation beside it (an archived Session's Unarchive) is named by its
         // section, so its state word is not written a second time at the row's edge.
-        const own = hasOperation || quietTime ? { ...base, statusLabel: '' } : base;
-        return facts ? { ...own, facts } : own;
-    }, [facts, hasOperation, item, quietTime]);
-    const onPress = React.useCallback(() => onOpen(item), [item, onOpen]);
+        // A working Session's ring stands at the row's edge, as in its list, and never over the Agent's mark.
+        const own = hasOperation || quietTime || props.underDidntWork ? { ...base, statusLabel: '' }
+            : base.statusShownByActivity ? { ...base, phase: 'finished' as const, statusLabel: '' } : base;
+        const line = facts ?? own.facts;
+        return { ...own, facts: props.underDidntWork ? [item.status.word, ...line.filter(fact => fact !== item.status.word)] : line };
+    }, [facts, hasOperation, item, props.underDidntWork, quietTime]);
+    const open = React.useCallback(() => onOpen(item), [item, onOpen]);
+    const stopView = useWorkStopView(item);
+    const workflowPause = useWorkflowPauseControl(item);
+    const helperPause = useWorkHelperPause(item, { name: item.title, onOpen: () => onOpen(item) });
+    const draft = useWorkRowDraft(item);
+    // What it waits for stands in its line, in the attention ink; a word beside it would say it twice.
+    const saidInLine = props.underDidntWork === true || presentation.statusShownByActivity === true || item.asks !== undefined;
+    const state = stopView ? describeWorkStopState(stopView) : workflowPause.state ?? (helperPause.paused ? { word: t('stayInCharge.newPaused'), tone: 'neutral' as const } : undefined) ?? (saidInLine ? undefined : { word: item.status.word, tone: item.status.tone });
+    // An operation's row keeps the menu its own control owns.
+    const menu = item.open.kind === 'action_operation' ? undefined : <WorkRowEnd item={item} onOpen={() => onOpen(item)} actions={[...workflowPause.actions, ...helperPause.actions]} />;
+    const end = props.trailingAccessory ?? menu;
     const localRowRef = React.useRef<View>(null);
     const rowRef = props.anchorRef ?? localRowRef;
     const liveMapRunId = readLiveMapRunId(item);
@@ -360,13 +394,15 @@ const WorkItemRowBody = React.memo((props: WorkItemRowProps & Readonly<{
     // One topology for every row, so a run that starts or stops working keeps its row mounted.
     return (
         <View ref={rowRef} collapsable={false}>
+            <WorkRowChoice itemKey={item.key} name={item.title} canChoose={menu !== undefined && !props.trailingAccessory && canChooseWorkItem(item)}
+                inset={HAPPIER_WORK_PANE_METRICS.rowInsetPx + (props.flat ? 0 : item.level) * 24}>{row => (
             <WorkRowShell
                 testID={`session-work-row:${item.key}`}
                 accessibilityLabel={presentation.accessibilityLabel}
-                selected={props.selected}
-                level={item.level}
-                trailingAccessory={props.trailingAccessory}
-                onPress={onPress}
+                selected={row.chosen || props.selected}
+                level={props.flat ? 0 : item.level}
+                trailingAccessory={end}
+                onPress={row.choose ?? open}
                 onLongPress={props.onLongPress}
                 onContextMenu={props.onContextMenu}
             >
@@ -375,15 +411,36 @@ const WorkItemRowBody = React.memo((props: WorkItemRowProps & Readonly<{
                     presentation={presentation}
                     titleTailStart={props.titleTailStart}
                     showTime={quietTime}
-                    trailingState={hasOperation || quietTime ? undefined : { word: item.status.word, tone: item.status.tone }}
+                    mark={row.shown ? <View /> : props.underDidntWork ? <DidntWorkMark /> : undefined}
+                    trailingState={hasOperation || quietTime ? undefined : state}
+                    trailingMark={!hasOperation && state === undefined && presentation.statusShownByActivity
+                        ? <WorkingMark item={item} /> : undefined}
                 />
             </WorkRowShell>
+            )}</WorkRowChoice>
+            <WorkRowPieces itemKey={item.key} />
+            <WorkStopLine item={item} view={stopView} />
+            {workflowPause.line}
+            {helperPause.line}
+            {draft ? <View style={{ paddingBottom: 10, paddingLeft: HAPPIER_WORK_PANE_METRICS.rowTitleInsetPx, paddingRight: HAPPIER_WORK_PANE_METRICS.rowInsetPx }}>
+                <WorkRowDraft itemKey={item.key} words={draft} onOpen={() => onOpen(item)} />
+            </View> : null}
+            {item.workflowCapacityRetry ? <WorkflowCapacityRetryLine
+                key={JSON.stringify([item.workflowCapacityRetry.serverId, item.workflowCapacityRetry.accountId,
+                    item.workflowCapacityRetry.runId, item.workflowCapacityRetry.requested])}
+                retry={item.workflowCapacityRetry} /> : null}
             {liveMapRunId === null ? null : (
-                <WorkRunMiniMapSlot rowRef={rowRef} runId={liveMapRunId} itemKey={item.key} onOpen={onPress} />
+                <WorkRunMiniMapSlot rowRef={rowRef} runId={liveMapRunId} itemKey={item.key} onOpen={open} />
             )}
         </View>
     );
 });
+
+/** The ring turns while this Session's own computer can be reached; what was last heard before it went away stands still. */
+function WorkingMark({ item }: Readonly<{ item: WorkItem }>) {
+    const { machineReachability } = useSessionMachineReachability(item.open.kind === 'session' ? item.open.sessionId : '', useSessionWorkSources()?.serverId);
+    return <WorkStatusRowMark status={item.status} testIDSuffix={`session-work:${item.key}`} animationEnabled={machineReachability !== 'unreachable'} />;
+}
 
 /** A workflow run that is working keeps its compact live map under its row (INT §6 I4). */
 function readLiveMapRunId(item: WorkItem): string | null {

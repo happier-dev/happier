@@ -84,6 +84,7 @@ export function buildRemoteMachineUpdateFacts(
     snapshots: ReadonlyMap<string, MachineCapabilitiesSnapshot | null>,
     accountScope: ServerAccountScope | null,
     home?: HomeGuestCliFacts | null,
+    enrolledOnly = false,
 ): RemoteMachineUpdateFacts[] {
     const result: RemoteMachineUpdateFacts[] = [];
     // The one owner of names shown together: two machines that share a name get "· f98b".
@@ -91,7 +92,7 @@ export function buildRemoteMachineUpdateFacts(
     for (const machine of machines) {
         if (machine.id === thisMachineId) continue;
         const fleetPresence = resolveMachineFleetPresence(accountScope, machine);
-        if (!hasRemoteMachineUpdateItems(Boolean(machine.metadata), fleetPresence)) continue;
+        if (!enrolledOnly && !hasRemoteMachineUpdateItems(Boolean(machine.metadata), fleetPresence)) continue;
         const online = fleetPresence.online;
         const executionEligible = isMachineSelectableForFleet(accountScope, machine);
         const { cliItem, lastUpdateSignature, executionOnline } = buildRemoteMachineUpdateItem({ id: machine.id, online, executionEligible,

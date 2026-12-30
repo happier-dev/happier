@@ -1,4 +1,5 @@
 import type { ProjectDefinitionInspectOutput } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
+import type { ProjectManifestV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import type { ProjectEffectiveDefinitionV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectDefinitionCompositionV1';
 
 export type ProjectEffectiveDefinitionInspection =
@@ -13,4 +14,12 @@ export function readProjectEffectiveDefinition(
     return inspection.effectiveDefinition
         ? { kind: 'available', value: inspection.effectiveDefinition }
         : EFFECTIVE_DEFINITION_UNAVAILABLE;
+}
+
+/** The project file in effect here: the Machine's composition, or the file itself from a Machine that sends none. */
+export function readProjectManifestInEffect(
+    inspection: Pick<ProjectDefinitionInspectOutput, 'definition' | 'effectiveDefinition'>,
+): ProjectManifestV1 | null {
+    const document = inspection.definition.document;
+    return inspection.effectiveDefinition?.effectiveManifest ?? (document?.status === 'valid' ? document.manifest : null);
 }

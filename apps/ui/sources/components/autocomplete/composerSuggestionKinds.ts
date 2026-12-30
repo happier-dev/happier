@@ -24,7 +24,7 @@ import { resolvePluginUiIconName } from '@/components/plugins/surfaces/iconToken
 import { searchFiles, type FileItem, type FileSuggestionScope } from '@/sync/domains/input/suggestionFile';
 import {
     buildComposerSessionTokenSlug,
-    readComposerSessionSuggestionItems,
+    searchComposerSessionSuggestionItems,
 } from '@/sync/domains/input/suggestionSession';
 import { resolvePromptInvocationAutocompleteSelection } from '@/sync/domains/input/slashCommands/promptInvocationSuggestion';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
@@ -39,6 +39,8 @@ import type {
 import type { AutocompleteSuggestion } from './autocompleteTypes';
 import { reopenLastSessionSideQuestion } from '@/sync/domains/session/subagents/sideQuestions/sessionSideQuestionActions';
 import { getCommandSuggestions } from './commandSuggestions';
+import { COMMAND_SUGGESTION_ROW_HEIGHT } from './commandSuggestionConstants';
+import { listWaysOfWorking, putWayRequest } from '@/components/sessions/new/starters/composerStarters';
 import type { ComposerReferenceTriggerV1 } from '@happier-dev/protocol/plugins/contributions/composer-reference-providers';
 import {
     matchesComposerSuggestionQuery,
@@ -54,10 +56,12 @@ import {
     type ComposerSuggestionTrigger,
 } from './composerSuggestionGrammar';
 import { COMPOSER_SUGGESTION_KIND_DEADLINE_MS } from './composerSuggestionDeadlines';
+import { resolveDiscussionSuggestions } from './discussionSuggestions';
 import { buildSkillComposerGroups, pickSkillComposerRow, type SkillComposerSource } from '@/sync/domains/skills/skillComposerGroups';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { ExpressionAttachmentHandler } from '@/components/expressions/ExpressionComposerControl';
+import { resolveExpressionShortcodeSuggestions } from '@/components/expressions/expressionShortcodeSuggestions';
 import { buildExpressionAttachment, resolveExpressionAttachmentDelivery, type ExpressionAttachmentDelivery } from '@/components/expressions/expressionChoice';
 import { EXPRESSION_SHORTCODE_RESULT_LIMIT, readExpressionShortcodeSuggestions } from '@/components/expressions/readExpressionShortcodeSuggestions';
 import { buildComposerFileReferenceSelection, buildComposerSessionReferenceSelection, buildContributedComposerReferenceSelection,
@@ -100,6 +104,7 @@ export const SESSION_COMPOSER_SUGGESTION_KINDS = [
     'file',
     'vendorPlugin',
     'session',
+    'discussion',
     'composerReference',
     'skill',
     'slashCommand',
@@ -109,7 +114,7 @@ export const SESSION_COMPOSER_SUGGESTION_KINDS = [
 /**
  * The NEW-session composer's eligibility list (R-9): exactly the kinds whose candidate source
  * exists before a session does. Files are workspace state — the user has already picked the
- * machine and the folder — referenceable sessions are the target server's, not this session's,
+ * machine and the folder — referenceable sessions and discussions are the target server's, not this session's,
  * and composer references come from the target daemon's current projection. Native skills and
  * commands use the launch-scoped preflight catalog; vendor plugins remain session metadata.
  *
@@ -120,9 +125,11 @@ export const SESSION_COMPOSER_SUGGESTION_KINDS = [
 export const NEW_SESSION_COMPOSER_SUGGESTION_KINDS = [
     'file',
     'session',
+    'discussion',
     'composerReference',
     'skill',
     'slashCommand',
+    'wayOfWorking',
     'expression',
 ] as const satisfies readonly ComposerSuggestionKindId[];
 
@@ -192,16 +199,13 @@ export type ComposerSuggestionResolveContext = Readonly<{
      */
     workspace: FileSuggestionScope | null;
     /**
-     * The server this composer targets, when the host has no session to derive it from.
-     *
-     * Only the new-session composer sets it: it declares the server its session will spawn
-     * on. Every other host leaves it `null` and the current session's server is used. It is
-     * not a duplicate of `workspace.serverId`: this one answers "whose sessions are
-     * referenceable" (D-8), that one is part of a machine address.
+     * The Home the composer opened or will spawn on, for same-Home Session references.
+     * If absent, the picker derives it from the current Session.
      */
     serverId: string | null;
     /** The Account this composer sends to, for its installed expression packs. Omitted: the focused Account. */
     accountLifetime?: ServerAccountScopeLifetime | null;
+    expressionAttachments?: boolean;
     /** Token query with the trigger stripped and any quoted span unquoted. */
     trigger: ComposerSuggestionTrigger;
     query: string;
@@ -378,7 +382,7 @@ async function resolveSessionSuggestions(
         if (item.workspaceLabel && matchesNormalizedNeedle(item.workspaceLabel, needle)) return true;
         return matchesNormalizedNeedle(buildComposerSessionTokenSlug(item), needle);
     };
-    const sessions = context.catalogs.sessions ?? readComposerSessionSuggestionItems(
+    const sessions = context.catalogs.sessions ?? await searchComposerSessionSuggestionItems(
         {
             serverId: context.serverId,
             currentSessionId: context.sessionId,
@@ -387,6 +391,7 @@ async function resolveSessionSuggestions(
         {
             limit: context.limit,
             matches: matchesSessionItem,
+            signal: context.signal,
         },
     );
     const now = Date.now();
@@ -840,6 +845,34 @@ async function resolveSlashCommandSuggestions(
     });
 }
 
+/** A new Session's ways of working under its commands: a word of the title finds one, so `/r…` still starts with its commands. */
+async function resolveWayOfWorkingSuggestions(
+    context: ComposerSuggestionResolveContext,
+): Promise<readonly AutocompleteSuggestion[]> {
+    const needle = context.scopedQuery.trim().toLocaleLowerCase();
+    return listWaysOfWorking()
+        .filter((way) => ` ${way.title.toLocaleLowerCase()}`.includes(needle ? ` ${needle}` : ''))
+        .map((way) => ({
+            kind: 'wayOfWorking' as const,
+            key: way.id,
+            text: way.request,
+            label: way.title,
+            description: way.summary,
+            icon: React.createElement(Icon, { name: way.icon, size: 16 }),
+            rowHeight: COMMAND_SUGGESTION_ROW_HEIGHT,
+        }));
+}
+
+/** The typed `/…` makes room for the way's request; everything else in the message stays. */
+async function applyWayOfWorkingSelection(
+    args: ComposerSuggestionApplySelectionArgs,
+): Promise<ComposerSuggestionSelectionResult> {
+    const start = args.activeWord?.offset ?? args.selection.start;
+    const end = args.activeWord?.endOffset ?? args.selection.end;
+    const text = putWayRequest(args.inputText.slice(0, start) + args.inputText.slice(end), args.suggestion.text);
+    return { handled: true, text, cursorPosition: text.length };
+}
+
 /**
  * A prompt-template slash command replaces the ENTIRE composer input with the
  * expanded template, so it cannot be expressed as a token string (D-20). This
@@ -976,7 +1009,7 @@ async function applyAccountMentionSelection(
  * later one, which is INV-2 again by another route. `suggestions.sectioned.test.ts`
  * enforces the bound per trigger.
  */
-export const COMPOSER_SUGGESTION_TRIGGER_ROW_BUDGET = 40;
+export const COMPOSER_SUGGESTION_TRIGGER_ROW_BUDGET = 48;
 
 const COMPOSER_SUGGESTION_KIND_DEFINITIONS = {
     file: {
@@ -998,16 +1031,23 @@ const COMPOSER_SUGGESTION_KIND_DEFINITIONS = {
         id: 'session',
         scopes: [SESSION_SUGGESTION_SCOPE],
         limit: 8,
+        coldStartWait: 'producer',
         sectionTitleKey: 'agentInput.suggestionGroups.sessions',
         // The fallback only. Rows normally carry their session's provider logo; this is
         // what a session whose flavor names no known provider falls back to.
         icon: () => React.createElement(Icon, { name: 'chat-circle', size: 16 }),
         resolve: resolveSessionSuggestions,
     },
+    discussion: {
+        id: 'discussion',
+        limit: 8,
+        sectionTitleKey: 'session.collaboration.discussion.title',
+        resolve: resolveDiscussionSuggestions,
+    },
     composerReference: {
         id: 'composerReference',
-        // Built-in @ kinds consume 32 rows; keep the external reference bounded to
-        // the remaining eight so the mounted picker ceiling stays 40 (D-22).
+        // Built-in @ kinds consume 40 rows; keep the external reference bounded to
+        // the remaining eight so the mounted picker ceiling stays 48 (D-22).
         limit: 8,
         sectionTitleKey: 'agentInput.suggestionGroups.references',
         icon: () => React.createElement(Icon, { name: 'link', size: 16 }),
@@ -1033,6 +1073,13 @@ const COMPOSER_SUGGESTION_KIND_DEFINITIONS = {
         resolve: resolveSlashCommandSuggestions,
         applySelection: applySlashCommandSelection,
     },
+    wayOfWorking: {
+        id: 'wayOfWorking',
+        limit: 5,
+        sectionTitleKey: 'homeComposer.ways.title',
+        resolve: resolveWayOfWorkingSuggestions,
+        applySelection: applyWayOfWorkingSelection,
+    },
     accountMention: {
         id: 'accountMention',
         limit: 12,
@@ -1045,7 +1092,9 @@ const COMPOSER_SUGGESTION_KIND_DEFINITIONS = {
         limit: EXPRESSION_SHORTCODE_RESULT_LIMIT,
         coldStartWait: 'producer',
         sectionTitleKey: 'agentInput.expressions.typeEmoji',
-        resolve: context => readExpressionShortcodeSuggestions(context.query, context.limit, context.signal, context.publish, context.accountLifetime),
+        resolve: async (context) => context.expressionAttachments === false
+            ? resolveExpressionShortcodeSuggestions(context.query, context.limit)
+            : readExpressionShortcodeSuggestions(context.query, context.limit, context.signal, context.publish, context.accountLifetime),
         applySelection: async (args) => {
             const ref = args.suggestion.expressionRef;
             if (!ref || !args.onExpressionAttachment) return { handled: false };

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
-import { AccountSettingsV2GetResponseSchema, AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, ProviderConnectionsCatalogV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
@@ -22,7 +22,6 @@ const account = createProviderSettingsAccountHarness();
 const { AgentSettingsScreen } = await import('./AgentSettingsScreen');
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
 const { Modal, ModalProvider } = await import('@/modal');
-const { storage } = await import('@/sync/domains/state/storage');
 const { SessionModelPicker } = await import('@/components/sessions/modelPicker/SessionModelPicker');
 const { PreferredModelRowTestHost } = await import('@/components/sessions/modelPicker/preferredModelRowTestHost');
 const { Item } = await import('@/components/ui/lists/Item');
@@ -55,7 +54,7 @@ it('keeps ChatGPT usage reads off after reopening Codex settings', async () => {
     await reopened.unmount();
 });
 
-it.each(['confirmed', 'response lost', 'approval declined'] as const)('handles an Account default save without a Machine when %s', async outcome => {
+it.each(['confirmed', 'response lost', 'encrypted clear response lost', 'write not observed', 'readback unavailable', 'approval declined'] as const)('handles an Account default save without a Machine when %s', async outcome => {
     vi.mocked(Modal.alert).mockClear();
     const agentTargetKey = 'agent:happier.agent.codex/codex';
     const ref = { agentTargetKey, providerConnectionId: 'pc_preference', modelId: 'manual-model' };
@@ -67,8 +66,22 @@ it.each(['confirmed', 'response lost', 'approval declined'] as const)('handles a
         }) }, role: 'named', displayName: 'Personal source', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
         manualModelsByConnectionId: { [ref.providerConnectionId]: [{ id: ref.modelId, name: 'Manual model', addedAt: 1 }] },
     });
+    const clearing = outcome === 'encrypted clear response lost';
+    const desiredLabel = clearing ? t('settingsAgents.detailPage.defaultModelAgentDefault') : 'Manual model';
+    let replyLost = false;
     await account.restore({
         accountId: 'preference-owner', catalog, machines: [],
+        loseAccountSettingsReply(method) {
+            if (method === 'POST') {
+                replyLost = clearing || outcome === 'response lost' || outcome === 'readback unavailable';
+                return replyLost;
+            }
+            return replyLost && outcome === 'readback unavailable';
+        },
+        ...(outcome === 'write not observed' ? { httpAnswers: { 'POST /v2/account/settings': { dispatchThenFail: true } } } : {}),
+        ...(clearing ? { e2eeSecret: new Uint8Array(32).fill(17), settings: {
+            providerDefaultModelSelectionsByAgentTargetKeyV1: { [agentTargetKey]: { v: 1, ref, updatedAt: 1 } },
+        } } : {}),
         ...(outcome === 'approval declined'
             ? { settings: { actionsSettingsV1: { v: 1, actions: { 'providers.defaults.set': { approvalRequiredSurfaces: ['ui'] } } } } }
             : { waivedActions: ['providers.defaults.set'] }),
@@ -76,27 +89,17 @@ it.each(['confirmed', 'response lost', 'approval declined'] as const)('handles a
     const settingsPath = '/v2/account/settings';
     const writes = () => account.home.requestsFor(settingsPath).filter(request => request.method === 'POST');
     const before = writes().length;
-    if (outcome === 'response lost') {
-        account.home.answer(account.serverId, `POST ${settingsPath}`, {
-            select: input => {
-                const mutation = AccountSettingsV2UpdateRequestSchema.parse(input);
-                account.home.answer(account.serverId, `GET ${settingsPath}`, {
-                    body: { version: mutation.expectedVersion + 1, content: mutation.content },
-                });
-                return { dispatchThenFail: true };
-            },
-        });
-    }
     await account.selectMachine(account.serverId, null, 'agents');
     const page = () => <ModalProvider><AppPaneProvider><AgentSettingsScreen /></AppPaneProvider></ModalProvider>;
     const screen = await renderScreen(page());
     await waitForHomeGovernance(() => expect(screen.findByTestId('settings.agents.detail.defaultModel')).not.toBeNull());
+    if (clearing) await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Manual model'));
     await screen.pressByTestIdAsync('settings.agents.detail.defaultModel');
     const optionId = `model-picker-overlay-option:${JSON.stringify([agentTargetKey, ref.providerConnectionId, ref.modelId])}`;
     await waitForHomeGovernance(() => expect(screen.findByTestId(optionId)).not.toBeNull());
     expect(screen.findByTestId(optionId)?.props.accessibilityState?.disabled).not.toBe(true);
     const groups = screen.findByType(SessionModelPicker).props.providerGroups;
-    await screen.pressByTestIdAsync(optionId);
+    await screen.pressByTestIdAsync(clearing ? 'model-picker-overlay-option:inherit' : optionId);
     if (outcome === 'approval declined') {
         const decline = 'actions.confirmation-review.decision-reject';
         await waitForHomeGovernance(() => expect(screen.findByTestId(decline)).not.toBeNull());
@@ -107,12 +110,22 @@ it.each(['confirmed', 'response lost', 'approval declined'] as const)('handles a
         await screen.unmount();
         return;
     }
-    await waitForHomeGovernance(() => expect(storage.getState().settings.providerDefaultModelSelectionsByAgentTargetKeyV1[agentTargetKey]?.ref).toEqual(ref));
-
-    expect(writes()).toHaveLength(before + 1);
-    if (outcome === 'response lost') {
-        expect(Modal.alert).toHaveBeenCalledWith(t('common.error'), t('errors.tryAgain'));
+    if (outcome === 'readback unavailable' || outcome === 'write not observed') {
+        await waitForHomeGovernance(() => expect(Modal.alert).toHaveBeenCalledWith(
+            t('common.error'), t('settingsProviders.errors.mutationOutcomeUnknownDescription'),
+        ));
+        expect(writes()).toHaveLength(before + 1);
+        if (outcome === 'write not observed') expect(screen.getTextContent()).not.toContain('Manual model');
+        await screen.unmount();
+        return;
     }
+    await waitForHomeGovernance(() => {
+        expect(screen.getTextContent()).toContain(desiredLabel);
+        if (clearing) expect(screen.getTextContent()).not.toContain('Manual model');
+        expect(screen.findByTestId(optionId)).toBeNull();
+    });
+    expect(writes()).toHaveLength(before + 1);
+    expect(Modal.alert).not.toHaveBeenCalled();
 
     // Read the real settings HTTP leaf after the Action write, rather than reseeding the expected preference.
     const home = account.home.findByServerUrl('https://provider-settings-account.test');
@@ -120,15 +133,17 @@ it.each(['confirmed', 'response lost', 'approval declined'] as const)('handles a
     const stored = AccountSettingsV2GetResponseSchema.parse(await (await account.home.request(
         new URL('/v2/account/settings', home.serverUrl), { headers: { Authorization: `Bearer ${home.token}` } },
     )).json());
-    expect(stored.content).toMatchObject({ t: 'plain', v: { providerDefaultModelSelectionsByAgentTargetKeyV1: {
+    expect(stored.version).toBe(2);
+    if (clearing) expect(stored.content?.t).toBe('encrypted');
+    else expect(stored.content).toMatchObject({ t: 'plain', v: { providerDefaultModelSelectionsByAgentTargetKeyV1: {
         [agentTargetKey]: { ref },
     } } });
     await screen.unmount();
     const reloaded = await renderScreen(page());
-    await waitForHomeGovernance(() => expect(reloaded.getTextContent()).toContain('Manual model'));
+    await waitForHomeGovernance(() => expect(reloaded.getTextContent()).toContain(desiredLabel));
     await reloaded.unmount();
 
-    if (outcome === 'response lost') return;
+    if (outcome !== 'confirmed') return;
 
     // Another saved model preference uses the same decision owner, including with no Machine.
     const onPreferredModelChange = vi.fn();

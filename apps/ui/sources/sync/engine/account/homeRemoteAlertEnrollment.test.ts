@@ -187,7 +187,7 @@ function installHomeResponses(options: Readonly<{
                 recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
             });
         }
-        if (url.endsWith('/v1/machines/read-batch') && options.readMachines) return options.readMachines(params.init);
+        if (new URL(url).pathname === '/v1/machines/read-batch' && options.readMachines) return options.readMachines(params.init);
         return new Response(null, { status: 204 });
     });
     // `retry: 'none'` requests (currentness read, token registration) travel through the canonical HTTP
@@ -562,7 +562,7 @@ describe('exact-Home remote alert enrollment against device policy mutations', (
         const credentials = {
             token: `e30.${btoa(JSON.stringify({ sub: HOME.accountId }))}.signature`,
             secret: encodeBase64(accountSecret, 'base64url'),
-            recoveryLocator: encodeBase64(deriveAccountSigningPublicKey(new Uint8Array(32).fill(0x24)), 'base64url'),
+            recoveryLocator: encodeBase64(deriveAccountSigningPublicKey(accountSecret), 'base64url'),
         };
         const encryption = await Encryption.create(accountSecret);
         const dataKey = new Uint8Array(32).fill(0x37);

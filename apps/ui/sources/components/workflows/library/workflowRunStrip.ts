@@ -2,9 +2,13 @@ import type { WorkflowRunSourceSummariesResultV1 } from '@happier-dev/protocol/w
 
 import { inboxItemViewV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
-import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
+import { readWorkflowRunWorkStatusFacts, type WorkflowRunWorkStatusSummary } from '@/components/work/status/workflowWorkStatusFacts';
 import { describeWorkflowRunState } from '@/components/workflows/presentation/workflowLifecyclePresentation';
+import { describeWorkflowTestOutcome } from '@/components/workflows/run/workflowSuiteResult';
+import { isTerminalWorkflowRunState } from '@/components/work/status/resolveWorkStatusTone';
 import { t } from '@/text';
+
+import type { RepositoryWorkflowTestSummary, WorkflowTestRunStop } from './useWorkflowLibrarySummaries';
 
 /**
  * How many recent runs a library row's strip shows: the lab `nav-N1` reference's strip, passed to
@@ -20,7 +24,8 @@ export type WorkflowRunStrip = Readonly<{
     accessibilityLabel: string;
 }>;
 
-type SummaryInput = Pick<WorkflowRunSourceSummariesResultV1['summaries'][number], 'recent' | 'needsYouCount' | 'needsYouRunId'>;
+type SummaryInput = Pick<WorkflowRunSourceSummariesResultV1['summaries'][number], 'needsYouCount' | 'needsYouRunId'>
+    & Readonly<{ recent: readonly (WorkflowRunWorkStatusSummary & Readonly<{ runId: string }>)[] }>;
 
 /** Running membership reads lifecycle; a concurrent actionable hold retains its separate Needs-you view. */
 export function hasWorkingWorkflowLibraryRun(summary: Pick<SummaryInput, 'recent'> | undefined): boolean {
@@ -39,6 +44,23 @@ export function readWorkflowLibraryActiveRunState(summary: Pick<SummaryInput, 'r
     return queued ? 'queued' : null;
 }
 
+/** A repository Workflow keeps only its newest settled Run, so its strip has that one bar (or none yet). */
+export function projectRepositoryWorkflowRunStrip({ lastRun }: Pick<RepositoryWorkflowTestSummary, 'lastRun'>): WorkflowRunStrip {
+    return projectWorkflowRunStrip({ recent: lastRun ? [{ runId: lastRun.runId, state: lastRun.state, errorCode: lastRun.errorCode }] : [], needsYouCount: 0, needsYouRunId: null });
+}
+
+/**
+ * What the newest settled Run of a test or a suite says when it did not pass, in the Run view's own words:
+ * the step it stopped at ("It stopped at Pay the order."), or "Failed" and "Not set up" without a named step. Null while it passed, still runs, or its reason is not known.
+ */
+export function describeWorkflowLastTestStop(recent: readonly (Pick<WorkflowRunWorkStatusSummary, 'state'> & Pick<WorkflowTestRunStop, 'failedStepTitle'> & Readonly<{ errorCode?: string | null }>)[]): string | null {
+    const run = recent.find(({ state }) => isTerminalWorkflowRunState(state));
+    const stoppedStep = run?.failedStepTitle ?? null;
+    const outcome = run?.state === 'failed' ? describeWorkflowTestOutcome({ run, stoppedStep }) : null;
+    // The step says more than the word, and a row has room for one of them.
+    return outcome && (stoppedStep !== null && outcome.sentence || outcome.word);
+}
+
 /**
  * One saved workflow's run strip from its summary. Healthy runs, and a stop you chose, stay neutral;
  * only a failed run and the run that needs you take tone (07 §2.3 item 27), each from the shared
@@ -48,11 +70,14 @@ export function projectWorkflowRunStrip(summary: SummaryInput): WorkflowRunStrip
     const recent = summary.recent.slice(0, WORKFLOW_RUN_STRIP_LENGTH);
     let completed = 0;
     let failed = 0;
+    let notSetUp = 0;
     const runCells = recent.map((run) => {
         if (run.state === 'succeeded') completed += 1;
         // Acknowledgement clears emphasis; the accessible history still names the failed outcome.
-        if (describeWorkflowRunState(run.state).variant === 'danger') failed += 1;
-        const status = resolveWorkStatusTone({ kind: 'workflow_run', facts: readWorkflowRunWorkStatusFacts(run) });
+        if (describeWorkflowRunState({ state: run.state, errorCode: run.errorCode }).variant === 'danger') failed += 1;
+        const facts = readWorkflowRunWorkStatusFacts(run);
+        if (facts.outcome === 'not_set_up') notSetUp += 1;
+        const status = resolveWorkStatusTone({ kind: 'workflow_run', facts });
         if (status.tone === 'danger') {
             return { kind: 'failed' as const, runId: run.runId };
         }
@@ -65,6 +90,7 @@ export function projectWorkflowRunStrip(summary: SummaryInput): WorkflowRunStrip
     const parts = [
         completed > 0 ? t('workflows.destination.strip.completed', { count: completed }) : null,
         failed > 0 ? t('workflows.destination.strip.failed', { count: failed }) : null,
+        notSetUp > 0 ? t('workflowSuites.counts.countNotSetUp', { count: notSetUp }) : null,
         summary.needsYouCount > 0 ? t('workflows.destination.strip.needsYou', { count: summary.needsYouCount }) : null,
     ].filter((part): part is string => part !== null);
     return {

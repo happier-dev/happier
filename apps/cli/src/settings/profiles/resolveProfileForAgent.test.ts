@@ -51,6 +51,32 @@ describe('resolveProfileForAgent', () => {
     // Without an exact id, two presets with one name still need the person's choice.
     expect(() => start('work', presets({ id: 'mine', name: 'Work' }))).toThrow(/ambiguous.*builtin:work.*mine/i);
   });
+  it('requires an exact id when a modern preset and multiple retained profiles share a name', () => {
+    const modern = { v: 3 as const, id: 'modern', name: 'Shared name', extraEnvironmentVariables: [],
+      defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {},
+      createdAt: 1, updatedAt: 1 };
+    const legacy = ['retained-one', 'retained-two'].map(id =>
+      AIBackendProfileSchema.parse({ id, name: modern.name, environmentVariables: [] }));
+    const customProfiles = [modern, ...legacy];
+    for (const profile of customProfiles) {
+      expect(resolveProfileForAgent({ query: profile.id, customProfiles })).toEqual(profile);
+    }
+    expect(() => resolveProfileForAgent({ query: modern.name, customProfiles })).toThrow(
+      expect.objectContaining({ code: 'invalid_arguments', message: expect.stringMatching(/ambiguous.*modern.*retained-one.*retained-two/i) }),
+    );
+  });
+  it.each([
+    { query: 'codex', id: 'my-codex', name: 'Codex' },
+    { query: 'codex', id: 'codex', name: 'My preset' },
+  ])('starts the saved Preset $id when the command selects $query', ({ query, id, name }) => {
+    const profile = { v: 3 as const, id, name, enabled: true, extraEnvironmentVariables: [],
+      defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {},
+      createdAt: 1, updatedAt: 1 };
+    expect(resolveProfileForAgent({ agentId: 'codex', query, customProfiles: [profile] })).toEqual(profile);
+    expect(() => resolveProfileForAgent({ agentId: 'codex', query, customProfiles: [{ ...profile, enabled: false }] }))
+      .toThrow(expect.objectContaining({ code: 'invalid_arguments', message: expect.stringContaining('disabled') }));
+  });
+
   it('refuses a disabled destination profile by id or name', () => {
     const profile = { v: 3 as const, id: 'focused', name: 'Focused', extraEnvironmentVariables: [],
       defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {},

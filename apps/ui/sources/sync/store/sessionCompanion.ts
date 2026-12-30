@@ -4,7 +4,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { buildRealmQualifiedSessionCompanionPreferenceKey } from '@/components/sessions/companion/state/sessionCompanionPreferenceKey';
 import { HIDDEN_SESSION_COMPANION_PREFERENCE_V1 } from '@/components/sessions/companion/state/sessionCompanionPreference';
-import { createPersistentUiState, UiStatePersistenceError, usePersistentUiStateValue } from '../domains/state/persistentUiState';
+import { createPersistentUiState, usePersistentUiStateValue } from '../domains/state/persistentUiState';
 import { getStorage, useStorage } from '../domains/state/storageStore';
 import type { StorageSubscriptionScope } from '../domains/state/storageSubscriptions';
 import type { LocalSettings } from '../domains/settings/localSettings';
@@ -34,11 +34,7 @@ const interactionState = createPersistentUiState<Interaction>('session-companion
 });
 
 function writeInteraction(key: string, value: Interaction): void {
-    try { interactionState.set(key, value); }
-    catch (error) {
-        if (!(error instanceof UiStatePersistenceError)) throw error;
-        console.warn('[companion] Device interaction state could not be persisted.');
-    }
+    interactionState.set(key, value);
 }
 
 function overlayInteraction(stored: AuthoredPreference | undefined, interaction: Interaction | undefined): SessionCompanionPreferenceEntry | undefined {

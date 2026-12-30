@@ -34,7 +34,6 @@ import { deploymentSheetStyles } from './deploymentSheet';
 import type { PlatformInspectOutcome } from './platformTargetLink';
 
 type Props = CustomModalInjectedProps & Readonly<{
-    onGrantToken?: (token: string) => void;
     lifetime: ServerAccountScopeLifetime;
     projectSourceId: string;
     environmentId?: string;
@@ -51,12 +50,6 @@ function isUncertainBrokerOutcome(code: string | null): boolean {
         || code === 'home_unreachable' || code === 'home_invalid' || code === 'home_unknown';
 }
 
-export function DeploymentPrivateVercelSheet(props: Props) {
-    return props.onGrantToken
-        ? <InstalledVercelGrantToken onToken={props.onGrantToken} onClose={props.onClose} />
-        : <DeploymentPrivateVercelOperatorSheet {...props} />;
-}
-
 function BrokerTokenInput({ token, onChange, disabled = false }: Readonly<{
     token: string; onChange: (value: string) => void; disabled?: boolean;
 }>) {
@@ -69,26 +62,7 @@ function BrokerTokenInput({ token, onChange, disabled = false }: Readonly<{
     </HappierField>;
 }
 
-function InstalledVercelGrantToken({ onToken, onClose }: Readonly<{
-    onToken: (token: string) => void; onClose: () => void;
-}>) {
-    const [token, setToken] = React.useState('');
-    return <>
-        <View style={deploymentSheetStyles.body}>
-            <BrokerTokenInput token={token} onChange={setToken} />
-        </View>
-        <ModalCardFooterActions cancel={{ onPress: onClose }}>
-            <RoundButton size="normal" title={t('common.continue')} testID="project-deployments.broker.submit"
-                disabled={!token.trim()} onPress={() => {
-                    onToken(token.trim());
-                    setToken('');
-                    onClose();
-                }} />
-        </ModalCardFooterActions>
-    </>;
-}
-
-function DeploymentPrivateVercelOperatorSheet({ lifetime, projectSourceId, environmentId, target, platform, check, onInspected, onClose }: Props) {
+export function DeploymentPrivateVercelSheet({ lifetime, projectSourceId, environmentId, target, platform, check, onInspected, onClose }: Props) {
     const { theme } = useUnistyles();
     const fieldTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
     const key = privateDeploymentEnrollmentKey(lifetime, projectSourceId);
@@ -128,7 +102,7 @@ function DeploymentPrivateVercelOperatorSheet({ lifetime, projectSourceId, envir
     };
     const saveEnrollment = (next: DeploymentBrokerEnrollmentPackageV1) => {
         try {
-            enrollments.set(key, next);
+            enrollments.setStrict(key, next);
             return true;
         } catch {
             setStorageFailed(true);

@@ -25,6 +25,17 @@ describe('Second opinion start defaults', () => {
     expect(resolved).toMatchObject({ ok: true, selection: { engine: { agentTargetKey: other } } });
   });
 
+  it('takes a different Agent only when it can be kept from changing files', () => {
+    const writes = buildBackendTargetKeyV2({ kind: 'backend', backendId: 'gemini' });
+    const choose = (readOnlyAgentTargetKeys: readonly string[]) => {
+      const resolved = resolveRoleSelectionV1({ roleId: 'second_opinion', defaultEngine: { agentTargetKey: caller },
+        availableAgentTargetKeys: [caller, writes, other], readOnlyAgentTargetKeys });
+      return resolved.ok ? resolved.selection.engine?.agentTargetKey : resolved.refusal.code;
+    };
+    expect(choose([caller, other])).toBe(other);
+    expect(choose([caller])).toBe(caller);
+  });
+
   it('falls back to the caller when no other Agent is enabled', () => {
     const engine = { agentTargetKey: caller, modelId: 'caller-model' };
     expect(resolveRoleSelectionV1({ roleId: 'second_opinion', defaultEngine: engine,

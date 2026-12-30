@@ -14,6 +14,7 @@ import {
     type ZoomPoint, type ZoomSize, type ZoomState,
 } from './zoomGeometry';
 import type { WheelZoomHandlers } from './wheelZoom';
+import { useNativeMultiTouchCancellation } from './useNativeMultiTouchCancellation';
 
 /** A place in interactive content, measured from its top so content growing below never moves it. */
 export type ZoomableViewportPlace = Readonly<{ scale: number; x: number; fromTop: number }>;
@@ -115,6 +116,7 @@ export function useZoomableViewport(input: ZoomableViewportInput) {
             && image.value.width === next.imageSize.width && image.value.height === next.imageSize.height && dpr.value === nextDpr) return;
         if ((panActive.value || pinchStarted.value) && previous.width === next.viewportSize.width) return;
         const previousScale = image.value.width === 0 || image.value.height === 0 ? 0 : scale.value;
+        const wasAboveFit = previousScale > fitScale.value;
         const nextBounds = resolveZoomBounds(next.imageSize, next.viewportSize, nextDpr);
         const kept = previousScale === 0 ? next.keptView?.current : null;
         const fromTop = previousScale === 0 ? kept?.fromTop ?? 0 : panBounds(image.value, previous, previousScale).y - translationY.value;
@@ -135,7 +137,9 @@ export function useZoomableViewport(input: ZoomableViewportInput) {
         scale.value = state.scale;
         translationX.value = state.x;
         translationY.value = state.y;
-    }, [dpr, fitScale, image, interactiveContent, panActive, pinchStarted, scale, translationX, translationY, viewport]);
+        const aboveFit = state.scale > nextBounds.min;
+        if (aboveFit !== wasAboveFit) publishSettled(aboveFit);
+    }, [dpr, fitScale, image, interactiveContent, panActive, pinchStarted, publishSettled, scale, translationX, translationY, viewport]);
 
     React.useEffect(() => () => {
         const kept = latest.current.keptView;
@@ -198,6 +202,7 @@ export function useZoomableViewport(input: ZoomableViewportInput) {
     const zoomIn = React.useCallback(() => zoomAt(scale.value * wheelZoomFactor(-100)), [scale, zoomAt]);
     const zoomOut = React.useCallback(() => zoomAt(scale.value * wheelZoomFactor(100)), [scale, zoomAt]);
 
+    const cancelNativePresses = useNativeMultiTouchCancellation(interactiveContent);
     const gesture = React.useMemo(() => {
         const pinch = Gesture.Pinch().withTestId('media-pinch')
             .onStart((event) => {
@@ -310,7 +315,9 @@ export function useZoomableViewport(input: ZoomableViewportInput) {
                 runOnJS(syncDimensions)();
             });
 
-        const movement = Gesture.Simultaneous(pinch, pan);
+        const movement = cancelNativePresses
+            ? Gesture.Simultaneous(cancelNativePresses, pinch, pan)
+            : Gesture.Simultaneous(pinch, pan);
         if (interactiveContent) return movement;
 
         const doubleTap = Gesture.Tap().withTestId('media-double-tap').numberOfTaps(2)
@@ -333,7 +340,7 @@ export function useZoomableViewport(input: ZoomableViewportInput) {
                 } else runOnJS(publishTap)();
             });
         return Gesture.Race(movement, Gesture.Exclusive(doubleTap, tap));
-    }, [boundaryEmitted, consumeWebClick, consumesWebClick, interactiveContent, onePointerPan, dismissEnabled, dismissX, dismissY, dpr, image, pageTranslation, paging, panActive, panMode, panStart, pinchActive, pinchFocal, pinchStart, pinchStarted, publishBoundary, publishDismiss, publishPage, publishTap, reducedMotion, scale, settle, stopMotion, syncDimensions, translationX, translationY, viewport, zoomAt]);
+    }, [boundaryEmitted, cancelNativePresses, consumeWebClick, consumesWebClick, interactiveContent, onePointerPan, dismissEnabled, dismissX, dismissY, dpr, image, pageTranslation, paging, panActive, panMode, panStart, pinchActive, pinchFocal, pinchStart, pinchStarted, publishBoundary, publishDismiss, publishPage, publishTap, reducedMotion, scale, settle, stopMotion, syncDimensions, translationX, translationY, viewport, zoomAt]);
 
     const contentStyle = useAnimatedStyle(() => {
         if (interactiveContent) {

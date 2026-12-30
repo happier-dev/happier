@@ -184,30 +184,80 @@ describe('locatePublicReviewPinInMarkdown', () => {
         expect(range && source.slice(range.start, range.end)).toBe('every day\n- Closed');
     });
 
-    it('places a public selection across adjacent list items and distinguishes the later paragraph', () => {
-        const source = '- now\n- here\n\nWalk to nowhere.';
+    const flatListSource = '- now\n- here\n\nWalk to nowhere.';
+    const nestedListSource = '- Alpha\n  - Beta\n\nGamma.';
+    it.each([
+        {
+            label: 'across adjacent list items',
+            source: flatListSource,
+            from: 'firstItem', start: 0,
+            to: 'secondItem', end: 'here'.length,
+            exact: 'nowhere',
+            sourceQuote: 'now\n- here',
+        },
+        {
+            label: 'within the later paragraph',
+            source: flatListSource,
+            from: 'paragraph', start: 'Walk to '.length,
+            to: 'paragraph', end: 'Walk to nowhere'.length,
+            exact: 'nowhere',
+            sourceQuote: 'nowhere',
+        },
+        {
+            label: 'across adjacent list items and into the following paragraph',
+            source: flatListSource,
+            from: 'firstItem', start: 0,
+            to: 'paragraph', end: 'Walk to nowhere.'.length,
+            exact: 'nowhere\nWalk to nowhere.',
+            sourceQuote: 'now\n- here\n\nWalk to nowhere.',
+        },
+        {
+            label: 'across a list item and its nested item',
+            source: nestedListSource,
+            from: 'firstItem', start: 0,
+            to: 'secondItem', end: 'Beta'.length,
+            exact: 'AlphaBeta',
+            sourceQuote: 'Alpha\n  - Beta',
+        },
+        {
+            label: 'from a nested list item into the following paragraph',
+            source: nestedListSource,
+            from: 'secondItem', start: 0,
+            to: 'paragraph', end: 'Gamma.'.length,
+            exact: 'Beta\nGamma.',
+            sourceQuote: 'Beta\n\nGamma.',
+        },
+        {
+            label: 'across a list item, its nested item, and the following paragraph',
+            source: nestedListSource,
+            from: 'firstItem', start: 0,
+            to: 'paragraph', end: 'Gamma.'.length,
+            exact: 'AlphaBeta\nGamma.',
+            sourceQuote: 'Alpha\n  - Beta\n\nGamma.',
+        },
+    ] as const)('places a public selection $label', ({ source, from, start, to, end, exact, sourceQuote }) => {
         const container = document.createElement('article');
         container.innerHTML = renderPublicTextHtml(source);
         const items = container.querySelectorAll('li');
-        const paragraph = container.querySelector('p')!.firstChild!;
-        const selection = document.getSelection()!;
-        const capture = (startNode: Node, start: number, endNode: Node, end: number) => {
-            const range = document.createRange();
-            range.setStart(startNode, start);
-            range.setEnd(endNode, end);
-            selection.removeAllRanges();
-            selection.addRange(range);
-            const captured = captureMarkdownSelectionAnchor(container, selection);
-            expect(captured).not.toBeNull();
-            return locatePublicReviewPinInMarkdown(source, captured!.anchor);
+        expect(items[0]!.contains(items[1]!)).toBe(source === nestedListSource);
+        const nodes = {
+            firstItem: items[0]!.firstChild!,
+            secondItem: items[1]!.firstChild!,
+            paragraph: container.querySelector('p')!.firstChild!,
         };
+        const selection = document.getSelection()!;
+        const range = document.createRange();
+        range.setStart(nodes[from], start);
+        range.setEnd(nodes[to], end);
         document.body.append(container);
+        selection.removeAllRanges();
+        selection.addRange(range);
         try {
-            expect(capture(items[0]!.firstChild!, 0, items[1]!.firstChild!, 'here'.length))
-                .toEqual({ start: source.indexOf('now'), end: source.indexOf('here') + 'here'.length });
-            const start = source.indexOf('nowhere');
-            expect(capture(paragraph, 'Walk to '.length, paragraph, 'Walk to nowhere'.length))
-                .toEqual({ start, end: start + 'nowhere'.length });
+            const captured = captureMarkdownSelectionAnchor(container, selection)!;
+            expect(captured?.quote.exact).toBe(exact);
+            const sourceStart = source.indexOf(sourceQuote);
+            expect(locatePublicReviewPinInMarkdown(source, captured.anchor))
+                .toEqual({ start: sourceStart, end: sourceStart + sourceQuote.length });
         } finally {
             selection.removeAllRanges();
             container.remove();

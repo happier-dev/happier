@@ -1,3 +1,5 @@
+import { parseProviderIpAddress } from '../providers/safety/locality.js';
+import { isLoopbackHostname } from '../server/urls/loopbackHostname.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
@@ -17,6 +19,18 @@ function isHttpOrigin(value: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** Project a Browser request to an outside origin using the address the page used. */
+export function readBrowserOutsideServiceOrigin(requestUrl: unknown): string | undefined {
+  if (typeof requestUrl !== 'string') return undefined;
+  const url = URL.parse(requestUrl);
+  if (!url || (url.protocol !== 'http:' && url.protocol !== 'https:')) return undefined;
+  const hostname = url.hostname.replace(/\.$/u, '');
+  if (isLoopbackHostname(hostname)) return undefined;
+  const ip = parseProviderIpAddress(hostname);
+  if (ip ? ip.locality !== 'public' : !hostname.includes('.') || hostname.endsWith('.local')) return undefined;
+  return url.origin;
 }
 
 export const BrowserHttpUrlV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.url(), z.refine(hasHttpProtocol, {

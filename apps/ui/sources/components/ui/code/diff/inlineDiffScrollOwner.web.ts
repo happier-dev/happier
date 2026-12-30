@@ -1,14 +1,5 @@
-import { useSetting } from '@/sync/store/settingsReadHooks';
-
-import { isPierreDiffKillSwitchEnabled, supportsPierreRuntime } from './pierre/pierreRuntimeSupport.web';
 import { usePierreEnclosingScrollRoot } from './pierre/PierreScrollRootVirtualizerProvider.web';
-
-/** Whether a diff draws through Pierre (a leading lane included: the adapter draws it beside Pierre's rows). */
-export function usePierreAllowed(): boolean {
-    return useSetting('filesDiffRendererMode') === 'pierre'
-        && isPierreDiffKillSwitchEnabled()
-        && supportsPierreRuntime();
-}
+import { usePierreAllowed } from './pierre/usePierreAllowed';
 
 /**
  * A large inline diff in a list that hands over its scroller windows its lines against that one scroller (QB-81),

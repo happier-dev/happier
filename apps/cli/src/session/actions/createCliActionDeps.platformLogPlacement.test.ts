@@ -74,3 +74,40 @@ it.each(['ui', 'cli'] as const)('routes compact platform logs from %s through th
   expect(actual).toEqual(retained);
   expect(delivered).toEqual([input]);
 });
+
+it.each(['build', 'runtime'] as const)('handles %s logs from the CLI when the Environment has no controller', async kind => {
+  const actionId = 'deployments.logs.read';
+  const homeUrl = 'https://deployment-home.test';
+  const serverId = 'srv_deployment_home';
+  const input = { serverId, environmentId: retained.environmentId, deploymentId: retained.deploymentId,
+    targetLinkId: retained.targetLinkId, kind };
+  const token = `header.${Buffer.from(JSON.stringify({ sub: 'deployment-account', tokenEpoch: 7,
+    provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+  const environment = createDeploymentEnvironmentHeaderV1({ id: input.environmentId, serverId,
+    controllerMachineId: null, buildMachineId: undefined, runtimeTargetLinkId: input.targetLinkId });
+  const result = { ...retained, logs: { kind: 'page', page: {
+    text: 'Railway build output\n', sourceRevision: 'provider-receipt', nextCursor: null, truncated: false,
+  } } };
+  const environmentUrl = `${homeUrl}/v1/deployments/environments/${input.environmentId}`;
+  const received: unknown[] = [];
+  vi.spyOn(axios, 'request').mockImplementation(async config => {
+    if (config.method === 'GET' && config.url === `${environmentUrl}?serverId=${serverId}`) {
+      return { status: 200, data: { ok: true, environment, targetLinks: [] } };
+    }
+    received.push({ method: config.method, url: config.url, body: config.data });
+    return { status: 200, data: result };
+  });
+  const deps = createCliActionDeps({ token, credentials: { token, encryption: null },
+    sessionId: 'deployment-session', runtimeActionMachineId: 'd227', mode: 'plain', ctx: null,
+    serverId, serverIdentityId: serverId, serverHttpBaseUrl: homeUrl });
+  const actual = await deps.deploymentAction!(actionId, input, { surface: 'cli', authority: 'present_user',
+    actionCaller: { kind: 'host' }, actionRequestId: 'platform-log-request', runtimeAccountId: 'deployment-account',
+    defaultSessionMachineId: 'd227' });
+  if (kind === 'build') {
+    expect(actual).toEqual(result);
+    expect(received).toEqual([{ method: 'POST', url: `${environmentUrl}/receipts/${input.deploymentId}/logs`, body: input }]);
+  } else {
+    expect(actual).toMatchObject({ ok: false, errorCode: 'unsupported_action' });
+    expect(received).toEqual([]);
+  }
+});

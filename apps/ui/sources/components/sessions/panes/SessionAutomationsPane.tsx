@@ -41,7 +41,7 @@ export function SessionAutomationsPaneContent(props: Readonly<{
         ] } : null,
     });
     const pauseTitle = bot ? t('sessionWork.automationsPane.pauseBot', { name: bot.title }) : '';
-    const suggestionsTitle = t('sessionWork.automationsPane.lookAround');
+    const suggestionsTitle = t('sessionWork.automationsPane.memoryUpkeep');
     return <ItemList ref={contentRef} testID="session-automations-pane"><SidePaneInspectorSections>
         {bot ? <>
             <ItemGroup>
@@ -52,7 +52,7 @@ export function SessionAutomationsPaneContent(props: Readonly<{
             </ItemGroup>
             <ItemGroup title={t('sessionWork.automationsPane.suggestions')}
                 description={t('sessionWork.automationsPane.suggestionsDescription', { name: bot.title })}>
-                <Item title={suggestionsTitle} subtitle={t('sessionWork.automationsPane.lookAroundDescription')}
+                <Item title={suggestionsTitle} subtitle={t('sessionWork.automationsPane.memoryUpkeepDescription')}
                     icon={<Icon name="sparkle" />} showChevron={false}
                     rightElement={<Switch testID="session-automations-suggestions" accessibilityLabel={suggestionsTitle}
                         value={bot.suggestions.value} disabled={bot.suggestions.disabled} onValueChange={bot.suggestions.change} />} />

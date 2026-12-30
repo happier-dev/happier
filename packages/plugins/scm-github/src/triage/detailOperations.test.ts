@@ -158,19 +158,22 @@ describe('registered native PR status observation', () => {
 
 it('propagates the caller-owned invocation lifetime through a never-settling detail read', async () => {
   const caller = new AbortController();
+  let markRequested = () => {};
+  const requested = new Promise<void>(resolve => { markRequested = resolve; });
   const stub = createStubGithubTransport({
     signal: caller.signal,
-    respond: (request) => new URL(request.url).pathname.endsWith('/timeline')
-      ? new Promise<StubHttpResponse>(() => {})
-      : undefined,
+    respond(request) {
+      if (!new URL(request.url).pathname.endsWith('/timeline')) return undefined;
+      markRequested();
+      return new Promise<StubHttpResponse>(() => {});
+    },
   });
   const pending = listGithubTimeline(planeInput(), stub.context);
-
-  caller.abort(new DOMException('The host invocation reached its deadline.', 'TimeoutError'));
-
+  await requested;
+  caller.abort();
   await expect(pending).resolves.toEqual({
     kind: 'unavailable',
-    failure: { class: 'transient', code: 'github_request_timed_out' },
+    failure: { class: 'transient', code: 'github_request_cancelled' },
   });
 });
 
@@ -2355,19 +2358,35 @@ describe('GitHub pull-request status operation', () => {
     expect(stub.requests).toHaveLength(2);
   });
 
-  it('offers only the exact acknowledged without-waiting operands for complete native scope', async () => {
-    const stub = statusTransport(undefined, { mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED',
+  it.each([
+    { conversationsRequired: true, isAdmin: true, offered: false },
+    { conversationsRequired: false, isAdmin: true, offered: true },
+    { conversationsRequired: false, isAdmin: false, offered: false },
+  ])('projects the without-waiting option with conversation policy $conversationsRequired and admin access $isAdmin', async ({
+    conversationsRequired, isAdmin, offered,
+  }) => {
+    const failedRuns = jsonResponse(githubCheckRunsResponse({ runs: [
+      githubCheckRun({ id: 9002, name: 'test', status: 'completed', conclusion: 'failure' }),
+    ] }));
+    const stub = statusTransport(failedRuns, { mergeStateStatus: 'CLEAN', reviewDecision: 'APPROVED', viewerCanMergeAsAdmin: isAdmin,
       reviews: { nodes: [], pageInfo: { hasPreviousPage: false } },
       reviewRequests: { nodes: [], pageInfo: { hasNextPage: false } },
-    }, undefined, undefined, {}, { isArchived: false, mergeCommitAllowed: false, squashMergeAllowed: true, rebaseMergeAllowed: false });
-    const result = await readGithubPullRequestStatus(statusInput(), stub.context);
-    expect(result).toMatchObject({ kind: 'status', operations: { alternatives: [
-      { id: 'withoutWaiting', variants: [{ id: 'squash', method: expect.any(Object), input: {
+    }, undefined, () => jsonResponse([{ type: 'pull_request', ruleset_id: 42,
+      parameters: { required_review_thread_resolution: conversationsRequired },
+    }]), {}, { isArchived: false, mergeCommitAllowed: false, squashMergeAllowed: true, rebaseMergeAllowed: false });
+    const result = await readGithubOverview({ v: 1, instance: configuredInstance(), localRef: PULL_REQUEST_REF,
+      routingToken: REPOSITORY_KEY }, stub.context);
+    const alternatives = offered ? [{
+      id: 'withoutWaiting', variants: [{ id: 'squash', method: expect.any(Object), input: {
         headRevision: HEAD_SHA, mergeMethod: 'squash', intent: 'withoutWaiting',
         skippedRequirements: [{ kind: 'check', id: 'github-check-run:9002', label: 'test' }],
-      } }] },
-    ] } });
-    expect(stub.requests).toHaveLength(2);
+      } }],
+    }] : [];
+    expect(result).toMatchObject({ kind: 'overview', pullRequestStatus: { operations: { alternatives } } });
+    expect(stub.requests.map(({ url }) => new URL(url).pathname).sort()).toEqual([
+      '/graphql', `/repos/${REPOSITORY_KEY}/pulls/1284`,
+      ...(isAdmin ? [`/repos/${REPOSITORY_KEY}/rules/branches/main`] : []),
+    ]);
   });
 
   it('reads detail status at the current head and fills the canonical review/check facts', async () => {
@@ -2812,15 +2831,21 @@ describe('GitHub pull-request status operation', () => {
 
   it('propagates cancellation while a provider detail connection is pending', async () => {
     const caller = new AbortController();
+    let markRequested = () => {};
+    const requested = new Promise<void>(resolve => { markRequested = resolve; });
     const stub = createStubGithubTransport({
       signal: caller.signal,
-      respond: (request) => new URL(request.url).pathname.endsWith('/pulls/1284')
-        ? new Promise<StubHttpResponse>(() => {}) : undefined,
+      respond(request) {
+        if (!new URL(request.url).pathname.endsWith('/pulls/1284')) return undefined;
+        markRequested();
+        return new Promise<StubHttpResponse>(() => {});
+      },
     });
     const pending = readGithubPullRequestStatus(statusInput(), stub.context);
-    caller.abort(new DOMException('The host invocation reached its deadline.', 'TimeoutError'));
+    await requested;
+    caller.abort();
     await expect(pending).resolves.toEqual({
-      kind: 'unavailable', failure: { class: 'transient', code: 'github_request_timed_out' },
+      kind: 'unavailable', failure: { class: 'transient', code: 'github_request_cancelled' },
     });
   });
 });

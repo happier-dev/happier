@@ -124,6 +124,78 @@ describe('BrowserActionResultReference', () => {
         expect(boundary.requests).toContainEqual(expect.objectContaining({ serverId: 'server_1', sessionId: 'shared_1' }));
     });
 
+    it('says the previous tab stayed open beside a successful Agent replacement', async () => {
+        const dispatched = {
+            "v": 1,
+            "commandId": "L47-r3-replace-replacement",
+            "status": "dispatched",
+            "adapterKind": "userBrowserExtension",
+            "events": [
+                {
+                    "eventId": "extension-opened:11",
+                    "browserSessionId": "d90ccfbb-1049-47b1-98bc-e3d912ca12c5",
+                    "occurredAt": 1798630734512,
+                    "viewId": "L47-r3-replace",
+                    "kind": "viewOpened",
+                    "target": {
+                        "targetId": "L47-r3-replace-replacement",
+                        "kind": "externalUrl",
+                        "url": "http://127.0.0.1:44147/one.html?replace47"
+                    },
+                    "platform": "web",
+                    "currentUrl": "http://127.0.0.1:44147/one.html?replace47",
+                    "adapterKind": "userBrowserExtension",
+                    "engineKind": "streamedSurface",
+                    "adapterCapabilities": {
+                        "adapterKind": "userBrowserExtension",
+                        "supportedTargetKinds": [
+                            "externalUrl"
+                        ],
+                        "supportedRenderEngines": [
+                            "streamedSurface"
+                        ],
+                        "navigation": {
+                            "canNavigate": true,
+                            "canGoBack": false,
+                            "canGoForward": false,
+                            "canReload": true,
+                            "canStop": true
+                        },
+                        "diagnosticsFidelityByFamily": {},
+                        "contextKinds": [
+                            "browserPageReference",
+                            "browserSelectedElement"
+                        ],
+                        "inputRouting": "pmsControlSideband",
+                        "supportsDownloads": false,
+                        "supportsUploads": false,
+                        "supportsPopups": false,
+                        "supportsPermissions": false,
+                        "supportsStreamingDisplay": true,
+                        "disabledReasons": []
+                    }
+                }
+            ],
+            "cleanupFailure": {
+                "viewId": "ext-view-42474312-5f28-45b3-a150-dfe9fc3c060b",
+                "error": {
+                    "code": "tab_still_open",
+                    "message": "Chrome refused to close or ungroup the attached tab."
+                }
+            }
+        };
+        const screen = await renderScreen(<BrowserActionResultReference sessionId="session_1" tool={tool({
+            input: { actionId: 'browser.view.open', input: {
+                kind: 'openView', commandId: dispatched.commandId, browserSessionId: dispatched.events[0].browserSessionId,
+                viewId: dispatched.events[0].viewId, engineOverride: 'userBrowser', platform: 'web',
+                target: dispatched.events[0].target,
+            } },
+            result: { content: [{ type: 'text', text: JSON.stringify(dispatched) }] },
+        })} />);
+        expect(screen.getTextContent()).toContain('browserTool.opened:{"page":"127.0.0.1:44147/one.html"}');
+        expect(screen.getTextContent()).toContain('browserPresence.replacedTabKept');
+    });
+
     it('offers nothing to watch while the open still waits for an answer', async () => {
         const screen = await renderScreen(<BrowserActionResultReference sessionId="session_1" serverId="server_1" tool={tool({
             input: { actionId: 'browser.view.open', input: { ...view,

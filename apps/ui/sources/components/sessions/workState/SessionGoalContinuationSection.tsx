@@ -6,6 +6,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { WorkflowNumberField } from '@/components/workflows/editor/WorkflowNumberField';
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
@@ -55,6 +56,18 @@ export function SessionGoalContinuationSection(props: Readonly<{
         );
     }
 
+    if (keepGoing.readFailure) {
+        const { cause, retry } = keepGoing.readFailure;
+        return (
+            <SurfaceFreshnessLine
+                testID="session-goal-keep-going-read-failed"
+                tone="warning"
+                reason={formatWorkflowProblemMessage(cause)}
+                {...(retry ? { action: { label: t('common.retry'), onPress: retry } } : {})}
+            />
+        );
+    }
+
     if (owner.kind === 'native') {
         return (
             <View style={styles.root}>
@@ -62,7 +75,7 @@ export function SessionGoalContinuationSection(props: Readonly<{
                     <View style={styles.rowText}>
                         <Text style={[styles.title, titleColor]}>{t('goalControl.keepGoing.title')}</Text>
                         <Text style={[styles.description, descriptionColor]}>
-                            {t('goalControl.keepGoing.nativeDescription', { agent: props.agentLabel })}
+                            {t(props.nativeActive ? 'goalControl.keepGoing.nativeDescription' : 'goalControl.keepGoing.nativePaused', { agent: props.agentLabel })}
                         </Text>
                     </View>
                     <Switch

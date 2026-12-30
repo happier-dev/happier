@@ -25,6 +25,9 @@ import { PromptDocArtifactHeaderV1Schema, PromptDocBodyV1Schema } from '@happier
 import { SKILL_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/prompts/library/skills/skillActionSchemasV1';
 import { openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { RestrictedSessionStartValuesV1Schema } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
+import { readSessionTitleInMetadata } from '@happier-dev/protocol/sessions/metadata/sessionTitle';
+import { writeOpenCodeResponsesBoundary } from '../../src/testkit/openCodeNativeBoundary';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -92,6 +95,7 @@ async function shareMachineWithMember(onStartMint: () => void = () => {}, option
   plain?: boolean;
   permissionPrompt?: boolean;
   selectAgentKey?: boolean;
+  openCode?: boolean;
 }> = {}) {
   const testDir = createRunDirs({ runLabel: 'core' }).testDir(`restricted-app-start-${randomUUID()}`);
   const workspace = await createTempDirHandle({ prefix: 'restricted-app-start-' });
@@ -129,8 +133,11 @@ async function shareMachineWithMember(onStartMint: () => void = () => {}, option
     initialOwnerAccountId: accountIdOf(owner), requestKey: randomUUID() }), 'Team creation'));
   await accept(owner.executeAsPerson('teams.members.add', { v: 1, teamId: team.id, accountId: accountIdOf(member),
     role: 'member', historyAccess: 'all_existing' }), 'Team join');
+  if (options.openCode) await writeOpenCodeResponsesBoundary(testDir, { echo: true });
   const machine = await fixture.enrollDaemon(owner, { workspaceDir: workspace.path,
-    env: { ...AUTOMATIONS, HAPPIER_CLAUDE_PATH: vendor.executablePath } });
+    env: { ...AUTOMATIONS, HAPPIER_CLAUDE_PATH: vendor.executablePath,
+      ...(options.openCode ? { HAPPIER_OPENCODE_BACKEND_MODE: 'server',
+        HAPPIER_OPENCODE_PATH: join(testDir, process.platform === 'win32' ? 'opencode.cmd' : 'opencode') } : {}) } });
 
   const grantMachine = async (accessClass: 'full' | 'restricted') => {
     // A refused share comes back as a successful Action result.
@@ -148,7 +155,7 @@ async function shareMachineWithMember(onStartMint: () => void = () => {}, option
   // That Machine never lends its own sign-in, so the member selects a key of theirs.
   let ownKey: ReturnType<typeof selectOwnAgentKey> | undefined;
   const startInput = async () => {
-    const selectedKey = !options.plain || options.selectAgentKey
+    const selectedKey = !options.openCode && (!options.plain || options.selectAgentKey)
       ? await (ownKey ??= selectOwnAgentKey(member, `${SYNTHETIC_CREDENTIAL_MARKER}member`))
       : undefined;
     const permissionMode = options.permissionPrompt ? 'default' : 'read-only';
@@ -156,7 +163,7 @@ async function shareMachineWithMember(onStartMint: () => void = () => {}, option
     return {
       ...selectedKey,
       executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
-      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      agentTarget: { kind: 'agent', identity: options.openCode ? BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.opencode : BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.claude },
       permissionMode, approvalProfileId: null,
       configuration: { mode: { value: null, updatedAtMs }, model: { value: null, updatedAtMs, selectionSource: 'explicit' },
         permissionIntent: { value: permissionMode, updatedAtMs }, options: {} },
@@ -192,6 +199,31 @@ async function shareMachineWithMember(onStartMint: () => void = () => {}, option
   return { fixture, owner, member, machine, accept, grantMachine, grantFull, shareFull, start, takeSentActions, socketMessages, carriesSignIn, accountIdOf, workspace, testDir,
     vendor, permissionPath, operationReads: () => operationReads };
 }
+
+it('lists only the encrypted requester’s current Session through its native Agent bridge', async () => {
+  const { accept, fixture, grantMachine, machine, member, start, vendor } = await shareMachineWithMember();
+  await grantMachine('restricted');
+  const startSession = async (title: string) => {
+    const result = SessionSpawnNewActionResultV1Schema.parse(await accept(start(), 'Restricted Session start'));
+    if (result.type !== 'success') throw new Error(`Restricted Session start returned ${result.type}`);
+    await accept(member.executeAsPerson('session.title.set', {
+      serverId: machine.target.serverId, sessionId: result.sessionId, title,
+    }), 'Set Session title');
+    return result.sessionId;
+  };
+  const siblingId = await startSession('Other requester Session');
+  const title = 'Current requester Session';
+  const sessionId = await startSession(title);
+  expect(sessionId).not.toBe(siblingId);
+
+  const listed = await fixture.executeSessionMcpAction(member, { sessionId, logPath: vendor.logPath },
+    'session.list', {}, { sendPrompt: member.executeAsPerson, waitForTerminal: false });
+  if (!listed.ok) throw new Error(`Native Session list refused: ${JSON.stringify({ errorCode: listed.errorCode, details: listed.details })}`);
+  expect(listed).toMatchObject({
+    ok: true,
+    result: { sessions: [expect.objectContaining({ id: sessionId, title, agentId: 'claude' })], hasNext: false },
+  });
+});
 
 it.each([
   { mode: 'encrypted', transport: 'app' },
@@ -598,6 +630,36 @@ async function startScopedMemberSession() {
   };
   return { ...shared, sessionId, baseUrl, token, readSession, stop };
 }
+
+it.each(['with start', 'after start'] as const)('stores the first accepted title on another person’s Full-share Machine (%s)', async (delivery) => {
+  const { accept, fixture, grantMachine, member, owner, start, socketMessages } = await shareMachineWithMember(undefined, { openCode: true });
+  await grantMachine('full');
+  const prompt = 'Review the restricted workspace';
+  const started = SessionSpawnNewActionResultV1Schema.parse(await accept(
+    start('app', delivery === 'with start' ? { initialInput: { text: prompt } } : {}), 'Restricted start'));
+  if (started.type !== 'success') throw new Error(`Restricted start returned ${started.type}`);
+  const { sessionId } = started;
+  expect(socketMessages().some(message => {
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.safeParse(findSealedAuthorization(message.replace(/^\d+/u, '')));
+    return authorization.success && authorization.data.binding.actionId === 'session.spawn_new'
+      && authorization.data.binding.restrictedSessionSpawnCodec === true
+      && authorization.data.binding.sealsRequesterSignIn === true;
+  })).toBe(true);
+  if (delivery === 'after start') {
+    await member.withPersonActionClient(async (_execute, composeMessage) => {
+      expect(await composeMessage(sessionId, prompt)).not.toHaveProperty('errorCode');
+    });
+  }
+  await fixture.assertSessionAgentOutput(member, sessionId, 'Answer to');
+  await waitFor(async () => {
+    expect(await member.readSessionMetadata(sessionId).then(readSessionTitleInMetadata)).toBe(prompt);
+    return true;
+  }, { context: 'saved display title' });
+  const terminal = await member.actionsFromAccountCli();
+  const listed = await terminal.execute('session.list', {});
+  expect(listed).toMatchObject({ ok: true, result: { sessions: expect.arrayContaining([expect.objectContaining({ id: sessionId, title: prompt })]) } });
+  await expect(owner.readSessionMetadata(sessionId)).rejects.toThrow();
+});
 
 it('keeps explicit Queue input pending without reopening a stopped scoped Session', async () => {
   const { accept, baseUrl, fixture, member, readSession, sessionId, stop, token } = await startScopedMemberSession();

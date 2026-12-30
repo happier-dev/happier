@@ -121,6 +121,22 @@ describe('FieldTextInput', () => {
         expect(await heightAfterResize(true)).toBe(96);
         expect(await heightAfterResize(false)).toBeUndefined();
     });
+    it('lets a browser that sizes fields to their text do it, so one line stands one line high and a wrapped line is never cut', async () => {
+        const { FieldTextInput } = await import('./FieldTextInput');
+        const { flattenTestStyle } = await import('@/dev/testkit');
+        const { act } = await import('react-test-renderer');
+        vi.stubGlobal('CSS', { supports: (property: string, value: string) => property === 'field-sizing' && value === 'content' });
+        onTestFinished(() => { vi.unstubAllGlobals(); });
+        const screen = await renderScreen(
+            <FieldTextInput testID="field" value="Draft the email" onChangeText={() => {}} accessibilityLabel="Step 1" multiline growWithText minLines={1} />,
+        );
+        const read = () => flattenTestStyle(screen.findByTestId('field')!.props.style) as Readonly<{ height?: number; fieldSizing?: string }>;
+        // An unwritten text area is two rows high; taking that report as the height is what made each field too tall.
+        await act(async () => { screen.findByTestId('field')!.props.onContentSizeChange?.({ nativeEvent: { contentSize: { height: 40 } } }); });
+        expect(read().fieldSizing).toBe('content');
+        expect(read().height).toBeUndefined();
+        await screen.unmount();
+    });
     it('drops a height measured under a taller minimum when the minimum shrinks (Describe fills its sheet, then settles)', async () => {
         const { FieldTextInput } = await import('./FieldTextInput');
         const { flattenTestStyle } = await import('@/dev/testkit');

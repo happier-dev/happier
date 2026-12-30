@@ -70,7 +70,7 @@ export function homeDisplayName(serverId: string): string {
 }
 
 /** Why a Home in the exact set has not yet said whether it admits this device. */
-export function homeUnresolvedReasonLabel(reason: HomeUnresolvedReason): string {
+export function homeUnresolvedReasonLabel(reason: Exclude<HomeUnresolvedReason, 'credential_unreadable'>): string {
     switch (reason) {
         case 'loading':
             return t('homeGovernance.loading');
@@ -180,6 +180,12 @@ export function homeGovernanceFailureNotice(
         return Object.freeze({
             title: t('homeGovernance.person.publicProfileReclaimChangedTitle'),
             body: t('homeGovernance.person.publicProfileReclaimChangedBody'),
+        });
+    }
+    if (failure.code === 'plan_change_unconfirmed') {
+        return Object.freeze({
+            title: t('homeGovernance.errorOutcomeUnknownTitle'),
+            body: t('homeGovernance.billing.sheets.providerRecoveryNeeded'),
         });
     }
     if (effect === 'write' && failure.kind === 'outcome_unknown'
@@ -349,8 +355,16 @@ function homeGovernanceFailureBody(
             return t('homeGovernance.signInPolicy.withdrawal.teamRequires');
         case 'home_policy_widening_unconfirmed':
             return t('homeGovernance.signInPolicy.errorWideningUnconfirmed');
+        case 'workos_platform_unavailable':
+            return t('identityAdministration.errorWorkosNotSaved');
+        case 'broker_signer_unavailable':
+            return t('identityAdministration.errorKeysOtherDevice');
+        case 'broker_operation_unavailable':
+            return t('identityAdministration.errorKeyServiceRefused');
         case 'home_claim_refused':
             return t('homeGovernance.claim.refused');
+        case 'community_index_publication_changed':
+            return resolveActionExecutionErrorMessage(failure, t('homeGovernance.changeFailedTitle'), { closedCodesOnly: true });
         case 'community_index_not_found':
             return t('homeGovernance.communityReports.changedElsewhere');
         case 'home_plans_unavailable':
@@ -396,6 +410,8 @@ function homeGovernanceFailureBody(
             return t('homeGovernance.compute.refusedHasMachines');
         case 'home_compute_provider_not_found':
             return t('homeGovernance.compute.refusedGone');
+        case 'home_compute_provider_options_invalid':
+            return t('homeGovernance.compute.refusedSize');
         case 'home_compute_machine_changed':
             return t('homeGovernance.compute.refusedMachineChanged');
         case 'plans_overrides_deployment_locked':

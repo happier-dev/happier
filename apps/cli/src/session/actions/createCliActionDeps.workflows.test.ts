@@ -16,6 +16,7 @@ import { ApprovalRequestV2Schema, resolveApprovalRequesterConfirmationV1 } from 
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
+import * as machineRegistration from '@/daemon/machineIdentity/machineRegistrationStore';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -62,6 +63,8 @@ import { createAgentRuntimeDaemonServiceAuthorityPath, publishAgentRuntimeDaemon
 import { AGENT_RUNTIME_DAEMON_SERVICES_PATH, AgentRuntimeDaemonServiceRequestV1Schema, AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowRunInvocationIndexV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { HomeGovernanceGetInputV1Schema } from '@happier-dev/protocol/home/governance/actionsV1';
+import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -74,7 +77,7 @@ import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/l
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { dispatchOriginalAccountAction, prepareExternalActionRequesterAccountAuthorization, projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
-import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, bindExternalActionExecutionAuthorizationVerifyHttpPathV1, computeExternalActionRequestEnvelopeDigestV1, type ExternalActionTargetV1 } from '@happier-dev/protocol/actions';
+import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema, bindExternalActionExecutionAuthorizationVerifyHttpPathV1, computeExternalActionRequestEnvelopeDigestV1, type ExternalActionTargetV1 } from '@happier-dev/protocol/actions';
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { WorkflowAcceptedSnapshotV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY, AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema, AutomationDefinitionReconcileRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
@@ -97,6 +100,7 @@ import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
 import * as runtimeLease from '@/plugins/runtime/reload/runtimeLease';
 import { REVIEW_SETTLE_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_CONTINUATION_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionAgentTransitionActionIdsV1';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { buildReviewStepsWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 
@@ -181,7 +185,7 @@ describe('createCliActionDeps workflow boundary', () => {
   it('carries the Home Workflow switch refusal through CLI start and history', async () => {
     const serverUrl = 'https://workflows-off.test';
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`;
-    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async url => {
+    const fetchImpl = vi.fn(async (url: unknown) => {
       expect(String(url)).toBe(`${serverUrl}/v1/features/authenticated`);
       return Response.json(FeaturesResponseSchema.parse({
         features: { automations: { enabled: true }, workflows: { enabled: false } },
@@ -228,7 +232,7 @@ describe('createCliActionDeps workflow boundary', () => {
         reason: 'requester_runtime_unavailable', errorCode: 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE' } });
     expect(http.get.mock.calls.length + http.post.mock.calls.length + machineRpc.mock.calls.length).toBe(beforeHttp);
   });
-  it.each([false, true])('lets a Full guest confirm a saved Workflow on its chosen Machine (confirm=%s)', async (confirmed) => {
+  it.each([false, true, 'pressed'] as const)('starts a Full guest Workflow on its chosen Machine (answer=%s)', async (answer) => {
     expect(pluginReloadController.getState().activeRegistry).toBeNull();
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'guest' })).toString('base64url')}.signature`;
     const target = { kind: 'machine', machineId: 'owner-machine',
@@ -248,22 +252,24 @@ describe('createCliActionDeps workflow boundary', () => {
     const executeOnMachine = vi.fn(async () => receivingResult);
     const confirm = vi.fn(async () => {
       expect(executeOnMachine).not.toHaveBeenCalled();
-      return confirmed;
+      return answer === true;
     });
     const deps = createCliActionDeps({ token, credentials: { token, encryption: null,
       credentialProvenance: 'stored_session' }, sessionId: 'cli-global', mode: 'plain', ctx: null,
       resolveServerFeaturesSnapshot: () => enabledFeatures, requesterWorkflowStart: { disclosure, execute: executeOnMachine } });
     const result = await createActionExecutor({ ...deps, presentUserActionConfirmation: confirm }).execute('workflow.run.start',
-      input, { surface: 'cli', authority: 'present_user', requesterReviewRequired: true, runtimeAccountId: 'guest',
+      input, { surface: 'cli', authority: 'present_user', runtimeAccountId: 'guest',
+        ...(answer === 'pressed' ? {} : { requesterReviewRequired: true }),
         externalActionTarget: target });
 
-    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
+    if (answer === 'pressed') expect(confirm).not.toHaveBeenCalled();
+    else expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
       preview: expect.objectContaining({ requesterCredentialDisclosure: disclosure }),
     }));
-    if (confirmed) {
+    if (answer !== false) {
       expect(executeOnMachine).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ input,
         context: expect.objectContaining({ externalActionTarget: target, runtimeAccountId: 'guest',
-          presentUserConfirmation: expect.objectContaining({ actionId: 'workflow.run.start' }) }) }));
+          ...(answer === true ? { presentUserConfirmation: expect.objectContaining({ actionId: 'workflow.run.start' }) } : {}) }) }));
       expect(result).toMatchObject(receivingResult);
     } else {
       expect(executeOnMachine).not.toHaveBeenCalled();
@@ -1315,10 +1321,16 @@ describe('createCliActionDeps workflow boundary', () => {
     });
     const basePost = http.post.getMockImplementation()!;
     http.post.mockImplementation(async (url: string, body: Readonly<Record<string, unknown>>) => {
+      if (url.endsWith(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`)) return { status: 200, data: { status: 'listed', coverage: 'complete', rows: [] } };
       if (url.endsWith(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`)) return { status: 200, data: { status: 'absent' } };
       return new URL(url).pathname.startsWith('/v1/artifacts') ? approvalHttp('POST', url, body) : basePost(url, body);
     });
-    http.request.mockImplementation(async ({ method, url }) => {
+    http.request.mockImplementation(async ({ method, url, data }) => {
+      if (url === `${homeUrl}/v1/home/governance/get`) {
+        expect(method?.toUpperCase()).toBe('POST');
+        expect(HomeGovernanceGetInputV1Schema.parse(data)).toEqual({ projection: 'session_defaults' });
+        return { status: 200, data: HomeSessionDefaultsProjectionV1Schema.parse({ homeDefaults: null }) };
+      }
       expect(method).toBe('GET');
       expect(url).toBe(`${homeUrl}${AUTOMATION_ACTION_INDEX_HTTP_PATH_V1}`);
       return { status: 200, data: { v: 1, rows: [] } };
@@ -1329,10 +1341,10 @@ describe('createCliActionDeps workflow boundary', () => {
       if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return {
         protocolVersion: 1, projection: { v: 2, generation: 1, agentsById: { codex: {
           id: 'codex', identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
-          capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+          capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true, workspaceWrites: 'deny' } },
         }, opencode: {
           id: 'opencode', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' },
-          capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+          capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true, workspaceWrites: 'deny' } },
         } } },
       };
       if (method === RPC_METHODS.CAPABILITIES_DETECT) return { protocolVersion: 1, results: {
@@ -3035,14 +3047,15 @@ describe('createCliActionDeps workflow boundary', () => {
       } };
       throw new Error(`unexpected_effect:${String(body.operation)}`);
     });
+    const invocationHome = { serverId: 'profile', serverApiUrl: 'https://session-home.test' };
     if (viaSession) setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({}),
       rawSettings: {}, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-      scopeKey: runWithServerHttpBaseUrl('https://session-home.test', () => resolveAccountSettingsScopeKeyForToken(credentials.token)),
+      scopeKey: runWithServerHttpBaseUrl(invocationHome, () => resolveAccountSettingsScopeKeyForToken(credentials.token)),
       promptLibraryCatalog: { status: 'ready', rows: [{ revision: 1,
         record: PromptLibraryRecordV1Schema.parse({ key: 'role-overrides', value: { v: 1, overrides: {} } }) }],
         tombstones: [], diagnostics: [] },
     });
-    const deps = createCliActionDeps({ token: credentials.token, credentials,
+    const deps = runWithServerHttpBaseUrl(invocationHome, () => createCliActionDeps({ token: credentials.token, credentials,
       serverId: 'profile', serverIdentityId: 'home', serverHttpBaseUrl: 'https://session-home.test',
       sessionId: machineRouted ? 'cli-global' : sessionId,
       ...(machineRouted ? {} : { rawSession: { path: '/repo', machineId: 'machine-1' } }),
@@ -3051,19 +3064,19 @@ describe('createCliActionDeps workflow boundary', () => {
       resolveServerFeaturesSnapshot: () => enabledFeatures as never, mode: 'plain', ctx: null,
       ...(hasSigner ? { externalActionMachineRequestPrivateKey: identity.privateKeyBase64,
         externalActionMachineInstallationId: identity.installationId } : {}),
-    });
-    const guest = guestSession ? await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials, homeServerIdentityId: 'home',
+    }));
+    const guest = guestSession ? await runWithServerHttpBaseUrl(invocationHome, () => prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials, homeServerIdentityId: 'home',
       attribution: { serverId: 'profile', accountId: 'account-1', machineId: 'machine-1', installationId: identity.installationId },
       preparedSessionId: sessionId, boundSessionId: sessionId,
       boundary: { serverId: 'profile', serverHttpBaseUrl: 'https://session-home.test', happyHomeDir: configuration.happyHomeDir },
       machineAdmission: { actorAccountId: 'account-1', custodianAccountId: 'machine-owner', role: 'use' },
-      verifyMachineAdmissionCurrent: async () => true }) : null;
+      verifyMachineAdmissionCurrent: async () => true })) : null;
     if (guestSession && !guest) throw new Error('guest_session_bootstrap_required');
     onTestFinished(async () => { await guest?.admitted.dispose(); });
     const selectionRpcCount = () => sessionRpc.mock.calls.filter(([request]) =>
       request.method.endsWith(`:${SESSION_RPC_METHODS.SESSION_AGENT_START_SELECTION_READ_V1}`)).length;
     if (machineRouted) {
-      await runWithServerHttpBaseUrl('https://session-home.test', () =>
+      await runWithServerHttpBaseUrl(invocationHome, () =>
         deps.resolveAgentStartContext!(context, { purpose: 'session_scope' }));
       expect(selectionRpcCount()).toBe(0);
     }
@@ -3133,7 +3146,7 @@ describe('createCliActionDeps workflow boundary', () => {
           // Startup's withSessionAccountHome scopes the entire daemon call,
           // including the global executor's later caller metadata lookup.
           boundary = 'transport.daemon_execute';
-          const outcome = await runWithServerHttpBaseUrl('https://session-home.test', () => daemon(operation,
+          const outcome = await runWithServerHttpBaseUrl(invocationHome, () => daemon(operation,
             { sessionId: request.context.sessionId, isCurrent: async () => true }));
           boundary = 'transport.response_parse';
           return AgentRuntimeDaemonServiceResponseV1Schema.parse({ ok: true,
@@ -3217,8 +3230,8 @@ describe('createCliActionDeps workflow boundary', () => {
     expect(authenticatedReads).toContain('get');
   });
 
-  it.each(['detached_run', 'session', 'declined'] as const)('offers %s recovery from the exact current native turn and capability, never a recorded recovery choice', async (recovered) => {
-    const targetKind = recovered === 'declined' ? 'session' : recovered;
+  it.each(['detached_run', 'unassigned', 'session', 'declined'] as const)('offers %s recovery from the exact current native turn and capability, never a recorded recovery choice', async (recovered) => {
+    const targetKind = recovered === 'unassigned' ? 'detached_run' : recovered === 'declined' ? 'session' : recovered;
     const runId = '11111111-1111-4111-8111-111111111111';
     const recordId = '33333333-3333-4333-8333-333333333333';
     const rootId = '44444444-4444-4444-8444-444444444444';
@@ -3226,7 +3239,7 @@ describe('createCliActionDeps workflow boundary', () => {
     const sessionId = 'c' + 'a'.repeat(24);
     const run = { sourceArtifactId: null, ownerAccountId: 'account-1', visibleTeamId: null, id: runId, origin: { kind: 'direct' }, state: 'interrupted', revision: 2,
       attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null,
-      machineId: 'machine-1', workflowCustodyState: 'pending', originDeliveryAckRevision: null,
+      machineId: recovered === 'unassigned' ? null : 'machine-1', workflowCustodyState: 'pending', originDeliveryAckRevision: null,
       availability: { pause: false, resumeBoundary: false,
          restoreWorkspace: false, cancel: true, inspectExecution: true, disabledReasons: [] },
       createdAt: timestamp, updatedAt: timestamp };
@@ -3273,7 +3286,17 @@ describe('createCliActionDeps workflow boundary', () => {
       dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [], visibleTeamId: null,
       ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
     });
-    http.post.mockImplementation(async (_url: string, body: Readonly<Record<string, unknown>>) => {
+    http.post.mockImplementation(async (url: string, body: Readonly<Record<string, unknown>>) => {
+      if (url.endsWith(`/v1/actions/${SESSION_CONTINUATION_INSPECT_ACTION_ID_V1}`)) {
+        const envelope = ExternalActionRequestEnvelopeV1Schema.parse('envelope' in body ? body.envelope : body);
+        expect(envelope.target).toEqual({ kind: 'machine', machineId: 'machine-1' });
+        expect(envelope.input).toEqual({ sessionId, selection: { v: 1, agentId: 'codex' } });
+        return { status: 200, data: ExternalActionResponseEnvelopeV1Schema.parse({
+          v: 1, actionId: SESSION_CONTINUATION_INSPECT_ACTION_ID_V1, requestId: envelope.requestId,
+          execution: { ok: true, result: { status: 'answered',
+            inspection: { type: 'available', protocolVersion: 1, sameSessionTransition: false } } },
+        }) };
+      }
       if (body.operation === 'get') return { data: { run, acceptedEnvelope,
         checkpointEnvelope: checkpointAvailable ? checkpointEnvelope : null, resultEnvelope: null, keyCensus } };
       if (body.operation === 'run-key.census') return { data: keyCensus };
@@ -3310,6 +3333,13 @@ describe('createCliActionDeps workflow boundary', () => {
       const input = { id: 'input-row', seq: 7, localId: 'input-1', createdAt: 1, updatedAt: 1,
         content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Work' } } } };
       http.get.mockImplementation(async (url: string) => {
+        if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+        if (url.endsWith('/v1/machines/machine-1')) return { status: 200, data: { machine: {
+          id: 'machine-1', kind: 'persistent', accessClass: 'full', active: true, revokedAt: null, replacedByMachineId: null,
+          metadata: JSON.stringify({ machineId: 'machine-1' }), metadataVersion: 1,
+          daemonState: '{}', daemonStateVersion: 1,
+          access: { custodian: { accountId: 'account-1', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+        } } };
         if (url.endsWith(`/v1/sessions/${sessionId}/turns`)) return { status: 200,
           data: SessionTurnsProjectionV1Schema.parse({ v: 1, sessionId, updatedAt: 2, latestTurnId: 'turn-1', turns: [{
             turnId: 'turn-1', agentId: 'codex', status: 'completed', startedAt: 1, updatedAt: 2, terminalAt: 2,
@@ -3333,7 +3363,6 @@ describe('createCliActionDeps workflow boundary', () => {
       });
     }
     machineRpc.mockImplementation(async (input) => {
-      if (input.method === RPC_METHODS.SESSION_CONTINUATION_INSPECT) return { type: 'available', protocolVersion: 1, sameSessionTransition: false };
       if (input.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return { protocolVersion: 1,
         projection: { v: 2, generation: 1, agentsById: { codex: { id: 'codex',
           capabilities: { sessions: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true } } } }, familiesById: {} } };
@@ -3344,7 +3373,7 @@ describe('createCliActionDeps workflow boundary', () => {
       interaction: { kind: 'retained_agent_session.v1', capabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true } },
       lifecycle: { v: 1, state: 'current' } } };
     });
-    const credentials = { token: 'token', encryption: null };
+    const credentials = { token: workflowAccountPersonToken, encryption: null };
     // The Machine reads the stored question, which holds more than a public read shows.
     const declined = ApprovalRequestV2Schema.parse({ v: 2, status: 'rejected', createdAtMs: 1, updatedAtMs: 2, createdBy: { surface: 'agent' },
       requestedSurface: 'agent', summary: 'Send a message', actionId: 'session.message.send', actionArgs: { sessionId, message: 'Work' },
@@ -3353,10 +3382,22 @@ describe('createCliActionDeps workflow boundary', () => {
         accountId: 'account-1', machineId: 'machine-1', sessionId, actionId: 'session.message.send', requestId: 'question-1',
         workflowInvocationRecordId: recordId,
         caller: { kind: 'workflowRun', runId, authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } } });
-    const deps = createCliActionDeps({ token: 'token', credentials,
+    const deps = createCliActionDeps({ token: credentials.token, credentials,
       ...(recovered === 'declined' ? { decisionApprovalStore: { ...createCliApprovalsArtifactStore({ credentials }), approvalsGet: async () => declined } } : {}),
       sessionId: 'cli-global', mode: 'plain', ctx: null, resolveServerFeaturesSnapshot: () => enabledFeatures as never });
-    const inspected = await deps.workflowAction!({ actionId: 'workflow.run.invocations.get', input: { runId, invocationId: recordId }, context: {} });
+    const context = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+    if (recovered === 'unassigned') {
+      // This CLI is installed on a different computer. That computer can't observe this Run.
+      vi.spyOn(machineRegistration, 'readActiveMachineId').mockResolvedValue('cli-machine');
+    }
+    const inspected = await deps.workflowAction!({ actionId: 'workflow.run.invocations.get', input: { runId, invocationId: recordId }, context });
+    if (recovered === 'unassigned') {
+      expect(inspected).toMatchObject({ invocation: { recoveryAvailability: {
+        reattach: { kind: 'unavailable' }, continueSameConversation: { kind: 'unavailable' },
+      } } });
+      expect(machineRpc).not.toHaveBeenCalled();
+      return;
+    }
     if (recovered === 'declined') {
       expect(inspected).toMatchObject({ invocation: { index: { lifecycle: 'waiting_for_approval' }, recoveryAvailability: {
         reattach: { kind: 'available' } } } });
@@ -3377,7 +3418,7 @@ describe('createCliActionDeps workflow boundary', () => {
     if (targetKind === 'session') {
       // An unreadable original obligation cannot borrow the later transcript's completion.
       replyCustodyUnavailable = true;
-      expect(await deps.workflowAction!({ actionId: 'workflow.run.invocations.get', input: { runId, invocationId: recordId }, context: {} }))
+      expect(await deps.workflowAction!({ actionId: 'workflow.run.invocations.get', input: { runId, invocationId: recordId }, context }))
         .toMatchObject({ invocation: { recoveryAvailability: { retry: { kind: 'unavailable' }, continueSameConversation: { kind: 'unavailable' } } } });
       replyCustodyUnavailable = false;
     }

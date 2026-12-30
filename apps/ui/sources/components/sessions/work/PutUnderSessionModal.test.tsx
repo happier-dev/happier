@@ -73,11 +73,13 @@ describe('PutUnderSessionModal captured scope', () => {
             'session.manager.set': ['ui'],
         } });
         settleManager = undefined;
-        account = await restoreServerAccountForTest({ serverUrl: 'https://put-under.test', accountId: 'account_a', request: createSessionReadBatchFetchBoundary(async (url, init) => {
+        const sessionListHiddenTagIdsWhileRecording: Record<string, string[]> = {};
+        const settings = { actionsSettingsV1, sessionListHiddenTagIdsWhileRecording };
+        const request = createSessionReadBatchFetchBoundary(async (url, init) => {
             const path = new URL(String(url)).pathname;
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
-            if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: { actionsSettingsV1 } }, version: 2 });
+            if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: settings }, version: 2 });
             if (path === '/v1/features' || path === '/v1/features/authenticated') {
                 const features = createRootLayoutFeaturesResponse();
                 features.capabilities.session.pendingInput = { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V5 };
@@ -107,6 +109,10 @@ describe('PutUnderSessionModal captured scope', () => {
                 notes.push(body.content);
                 return Response.json({ requestedAction: body.requestedAction, pending: { localId: body.localId }, didWrite: true });
             }
+            if (path === '/v2/sessions/closed') {
+                return Response.json(createPlainSessionByIdResponseFixture(createSessionFixture({ id: 'closed', serverId: account.home.id,
+                    metadata: { path: '~', host: 'work', summary: { text: 'Plan the refunds page', updatedAt: 1 } } })));
+            }
             if (path === '/v2/sessions/worker' || path === '/v2/sessions/next-lead') {
                 const stored = getStorage().getState().sessions[path.split('/').at(-1)!];
                 if (stored) return Response.json(createPlainSessionByIdResponseFixture(stored));
@@ -116,14 +122,19 @@ describe('PutUnderSessionModal captured scope', () => {
             const candidateRead = /^\/v[12]\/sessions\/(lead|review)(?:\/|$)/.test(path);
             if (candidateRead && (init?.method ?? 'GET') === 'GET') sessionContentReads.push(path);
             return Response.json({});
-        }) });
+        });
+        account = await restoreServerAccountForTest({
+            serverUrl: 'https://put-under.test', accountId: 'account_a',
+            prepareHome: async ({ id }) => { sessionListHiddenTagIdsWhileRecording[id] = ['secret']; },
+            request,
+        });
         getStorage().setState({ profileScope: { serverId: account.home.id, accountId: 'account_a' }, sessions: {
             worker: createSessionFixture({ id: 'worker', serverId: account.home.id, manager: { sessionId: 'lead' } }),
             lead: createSessionFixture({ id: 'lead', serverId: account.home.id }),
         } });
         const state = getStorage().getState();
         if (!state.settingsScope) throw new Error('Expected the picker Home settings scope');
-        state.applySettingsForScope(state.settingsScope, { ...state.settings, actionsSettingsV1 }, 2);
+        state.applySettingsForScope(state.settingsScope, { ...state.settings, ...settings }, 2);
     });
     afterEach(async () => { standardCleanup(); setScreenSharingPrivacyActive(false); await account?.dispose(); retireActiveServerAccountScopeLifetime(); getStorage().setState(previous, true); });
 
@@ -151,7 +162,6 @@ describe('PutUnderSessionModal captured scope', () => {
         const home = account.home.id;
         const state = getStorage().getState();
         getStorage().setState({
-            settings: { ...state.settings, sessionListHiddenTagIdsWhileRecording: { [home]: ['secret'] } },
             sessionOrganizationTagAssignmentsBySessionKey: {
                 [buildSessionOrganizationSessionKey(home, 'lead')]: { sessionId: 'lead', tagIds: ['secret'] },
             },
@@ -168,7 +178,16 @@ describe('PutUnderSessionModal captured scope', () => {
         expect(choices()).toContain('lead');
     });
 
-    it('uses the held sidebar identity for unopened candidates without reading Session content', async () => {
+    it('names a candidate no list has opened once its row is on screen', async () => {
+        const closed = buildSessionListRenderableFromSession(createSessionFixture({ id: 'closed', serverId: account.home.id }));
+        getStorage().setState({ sessions: { worker: getStorage().getState().sessions.worker! },
+            sessionListRowsByServerId: { [account.home.id]: { closed: { ...closed, metadata: null } } } });
+        const screen = await renderScreen(<PutUnderSessionModal sessionId="worker" serverId={account.home.id} onClose={vi.fn()} />);
+        await captureDisplayedChoice(screen, 'closed');
+        await vi.waitFor(async () => expect((await captureDisplayedChoice(screen, 'closed')).option.label).toBe('Plan the refunds page'));
+    });
+
+    it('uses the held sidebar identity for candidates and reads only the one nobody has opened', async () => {
         const source = createSessionFixture({ id: 'lead', serverId: account.home.id, encryptionMode: 'e2ee',
             encryptedContentAvailability: undefined, metadata: null, active: true, presence: undefined });
         const declared = createSessionFixture({ id: 'review', serverId: account.home.id, metadataLayoutVersion: 1,
@@ -186,7 +205,7 @@ describe('PutUnderSessionModal captured scope', () => {
         expect(React.isValidElement<{ agentId: string | null }>(review.icon) && review.icon.type === SessionAgentCatalogIdentityIcon
             ? review.icon.props.agentId : null).toBe('acme.reviewer');
         expect(relationWrites).toEqual([]);
-        expect(sessionContentReads).toEqual([]);
+        expect(sessionContentReads).toEqual(['/v2/sessions/lead']);
     });
 
     it('retires an open chooser when its Account lifetime ends', async () => {

@@ -8,6 +8,13 @@ import { invokeTestInstanceHandler, renderScreen as renderWithProviders } from '
 import { activityInstanceKey } from '@/sync/domains/session/sessionAddress';
 import { resolveSessionPermissionChoices } from '@/sync/ops/sessionPermissionChoices';
 
+import { buildSessionActivityAttention } from '@/activity/attention/buildSessionActivityAttention';
+import { resolveActivitySurfacePolicy } from '@/activity/attention/resolveActivitySurfacePolicy';
+import { buildActivitySurfaceViewModel, resolvePrimaryActivitySurfaceTarget } from '@/activity/presentation/buildActivitySurfaceViewModel';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+
+import { DESKTOP_ACTIVITY_OVERLAY_TURN_COMPLETE_AUTO_DISMISS_MS } from '../desktopActivityOverlayTiming';
+import { buildDesktopActivityOverlayCompletionSnapshots } from '../presentation/snapshot/buildDesktopActivityOverlayCompletionSnapshots';
 import { buildDesktopActivityOverlayExpandedCards } from '../presentation/model/buildDesktopActivityOverlayExpandedCards';
 import type { DesktopActivityOverlayUiModel } from './shared/desktopActivityOverlayUiModel';
 import {
@@ -1096,6 +1103,65 @@ describe('DesktopActivityOverlayExpanded', () => {
         expect(screen.findByTestId('desktop-activity-overlay-completion-turn')).toBeNull();
         expect(screen.findByTestId('desktop-activity-overlay-completion-subagent')).toBeTruthy();
         expect(screen.findByTestId('desktop-activity-overlay-completion-tool')).toBeTruthy();
+    });
+
+    it('shows a second completion from the same Session for its own full interval', async () => {
+        vi.useFakeTimers();
+        const { DesktopActivityOverlayExpanded } = await import('./DesktopActivityOverlayExpanded');
+        const interval = DESKTOP_ACTIVITY_OVERLAY_TURN_COMPLETE_AUTO_DISMISS_MS;
+        const policy = resolveActivitySurfacePolicy({ activitySurfacePrivacyMode: 'include_preview' });
+        const onAction = vi.fn();
+        const panel = (completedAt: number, nowMs: number) => {
+            const session = {
+                ...createSessionFixture({ encryptionMode: 'plain', id: 'release-notes', serverId: 'home-a' }),
+                lastTurnCompletedAt: completedAt,
+            };
+            const candidate = buildSessionActivityAttention({ session, nowMs });
+            const viewModel = buildActivitySurfaceViewModel({
+                candidate, policy, showMachinePath: true, showPreviewText: true, isPrimary: false, nowMs,
+            });
+            const completionStates = buildDesktopActivityOverlayCompletionSnapshots({
+                candidates: [candidate], sessionViewModels: [viewModel], nowMs,
+            });
+            const cards = buildDesktopActivityOverlayExpandedCards({
+                version: 1, generatedAt: nowMs, state: 'content', primary: null, sessions: [], conversation: null,
+                bots: { faces: [], overflowCount: 0 },
+                counts: { unread: 0, permissionRequired: 0, actionRequired: 0, thinking: 0, totalAttention: 0 },
+                summaryCounts: { attentionCount: 0, runningCount: 0, permissionCount: 0 },
+                permissionRequests: [], userQuestions: [], quotaSummaries: [], completionStates,
+                defaultTarget: resolvePrimaryActivitySurfaceTarget(policy, null),
+                labels: { sessionsTitle: 'Sessions', emptyTitle: 'No active sessions' },
+            }, []);
+            return <DesktopActivityOverlayExpanded
+                visualMode="floating_overlay"
+                model={createModel({ expanded: { title: 'Actions', rows: [], cards } })}
+                onOpenSession={() => {}}
+                onAction={onAction}
+            />;
+        };
+        const completionTestId = 'desktop-activity-overlay-completion-turn';
+        const first = 100_000;
+        const screen = await renderScreen(panel(first, first));
+        expect(screen.findByTestId(completionTestId)).toBeTruthy();
+        await act(async () => { await vi.advanceTimersByTimeAsync(interval); });
+        expect(screen.findByTestId(completionTestId)).toBeNull();
+        await screen.update(panel(first, first + interval));
+        expect(screen.findByTestId(completionTestId)).toBeNull();
+
+        const second = first + interval + 1;
+        await screen.update(panel(second, second));
+        expect(screen.findByTestId(completionTestId)).toBeTruthy();
+        await act(async () => {
+            screen.pressByTestId(resolveDesktopActivityOverlayCardActionInstanceTestID('release-notes', 'open'));
+        });
+        expect(onAction).toHaveBeenCalledWith(expect.objectContaining({
+            actionIdentifier: 'open-session:release-notes?serverId=home-a',
+            data: { sessionId: 'release-notes', serverId: 'home-a' },
+        }));
+        await act(async () => { await vi.advanceTimersByTimeAsync(interval - 1); });
+        expect(screen.findByTestId(completionTestId)).toBeTruthy();
+        await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+        expect(screen.findByTestId(completionTestId)).toBeNull();
     });
 
     it('falls back to the Session list instead of an empty panel once the last completion leaves', async () => {

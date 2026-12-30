@@ -1102,7 +1102,7 @@ describe('Memory process placement composition', () => {
     const { connection, projected: initial, boundary } = state;
     expect(initial).toBeUndefined();
     const cryptoInputs = {
-      encryptionMode: session.encryptionMode,
+      encryptionMode: 'plain' as const,
       dataEncryptionKey: session.dataEncryptionKey,
       effectiveAccess: session.effectiveAccess,
       share: session.share,

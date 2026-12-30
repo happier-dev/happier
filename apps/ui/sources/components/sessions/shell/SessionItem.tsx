@@ -60,7 +60,10 @@ import { SessionBotRowHoverCard, type SessionBotRowHoverFacts } from '@/componen
 import { useEntityComposerMention } from '@/components/ui/treeDragDrop/useEntityComposerMention';
 import { useDestinationRouter } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { t } from '@/text';
-import { hasSessionListUnreadAttention } from '@/sync/domains/session/listing/sessionListBackgroundWorkAttention';
+import {
+    hasSessionListUnreadAttention,
+    resolveSessionListBackgroundWorkAttention,
+} from '@/sync/domains/session/listing/sessionListBackgroundWorkAttention';
 import { Session } from '@/sync/domains/state/storageTypes';
 import { isSessionContentUnsettled } from '@/sync/domains/session/encryptedContentAvailability';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
@@ -85,6 +88,7 @@ import {
     sessionRowTitleInk,
     type SessionListActiveColorModeV1,
 } from './row/sessionRowTitleColorRole';
+import { RetryStatusText } from '../presentation/RetryStatusText';
 import { WorkStatusRowMark, WorkStatusRowWord } from '@/components/work/status/WorkStatusRowMark';
 import { resolveWorkStatusRowMark } from '@/components/work/status/workStatusRowMarkModel';
 import { SessionRowAgentsChip, SessionRowProgressChip, SessionRowReportsDisclosure, describeSessionRowProgress, hasSessionRowProgressChip } from './row/SessionRowReportsChip';
@@ -136,7 +140,7 @@ import { useOptionalSessionListJumpActive, useOptionalSessionListSelectionRow } 
 import { resolveSessionListSelectionPointerAction } from './selection/sessionListSelectionPointer';
 import { useSessionRowActionMenu } from './row/actionMenu/useSessionRowActionMenu';
 import type { SessionRowGoToProject, SessionRowSectionMove, SessionRowSpaceMembership } from './useSessionListRowMoveActionHandlers';
-import { formatSessionAttentionReminderDateTime } from './row/actionMenu/sessionAttentionReminderAction';
+import { formatSessionAttentionReminderDateTime } from '@/components/reminders/laterMenu/sessionAttentionReminderAction';
 import {
     buildSessionDebugInformationForSession,
 } from '@/components/sessions/debug/sessionDebugInformation';
@@ -304,6 +308,8 @@ export type SessionItemProps = SessionItemBaseProps & Readonly<{
     rowViewModel: SessionListRowViewModel;
     hideInactiveSessions?: boolean;
 }>;
+
+type SessionItemFollowTarget = Parameters<NonNullable<SessionActionExecutionOperations['openFollowEditor']>>[0];
 
 type SessionItemContentProps = SessionItemBaseProps & Readonly<{
     sessionStatus: SessionStatus;
@@ -550,13 +556,17 @@ const styles = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         alignItems: 'center',
         gap: theme.space.s4,
+        flexShrink: 1,
+        minWidth: 0,
     },
     // A status word stands clear of the title it follows; a lone mark sits at the trailing gap (owner 2026-11-11).
     trailingStatusGroupWithWord: {
         marginLeft: theme.space.s6,
     },
+    // Too long for the row's status slot, it ends in an ellipsis; it never runs over the title.
     trailingStatusWord: {
-        flexShrink: 0,
+        flexShrink: 1,
+        minWidth: 0,
     },
     // A detail line's text (the draft being written): the lines' meta role, yielding to the line's count.
     detailLineText: {
@@ -722,11 +732,10 @@ const SessionItemContent = React.memo(
         // The row's picture: an accepted Pin to rail travels from here (lab `b-rail` signature move).
         const identityRef = React.useRef<View>(null);
         const followTriggerRef = React.useRef<React.ComponentRef<typeof Pressable>>(null);
-        const openFollowEditorRef = React.useRef<SessionActionExecutionOperations['openFollowEditor'] | undefined>(undefined);
         const [followEnabled, setFollowEnabled] = React.useState(false);
-        const [followEditorOpen, setFollowEditorOpen] = React.useState(false);
+        const [followRequest, setFollowRequest] = React.useState<SessionItemFollowTarget | null>(null);
         const handleOpenFollowEditor = React.useCallback<NonNullable<SessionActionExecutionOperations['openFollowEditor']>>(
-            (target) => openFollowEditorRef.current?.(target) ?? Promise.resolve(),
+            async (target) => setFollowRequest(target),
             [],
         );
         const railPinSessionKey = serverId
@@ -990,18 +999,8 @@ const SessionItemContent = React.memo(
             if (!contextMenuOpen && !moreMenuOpen) return [];
             return [createSessionCopyMenuItem({ iconColor: rowActionIconColor, information: resolveSessionDebugInformation() })];
         }, [contextMenuOpen, moreMenuOpen, resolveSessionDebugInformation, rowActionIconColor]);
-        const confirmDeleteDraft = React.useCallback(async () => {
+        const deleteDraft = React.useCallback(async () => {
             if (!draft || !onDeleteDraft) return;
-            const confirmed = await Modal.confirm(
-                t('sessionDrafts.delete.confirmTitle'),
-                t('sessionDrafts.delete.confirmDescription'),
-                {
-                    confirmText: t('common.delete'),
-                    cancelText: t('common.cancel'),
-                    destructive: true,
-                },
-            );
-            if (!confirmed) return;
             try {
                 await onDeleteDraft();
             } catch {
@@ -1091,7 +1090,7 @@ const SessionItemContent = React.memo(
                 return true;
             }
             if (itemId === SESSION_DELETE_DRAFT_MENU_ITEM_ID) {
-                await confirmDeleteDraft();
+                await deleteDraft();
                 return true;
             }
             if (isSessionCopyActionId(itemId)) {
@@ -1108,7 +1107,7 @@ const SessionItemContent = React.memo(
                 return true;
             }
             return false;
-        }, [closeRowMenus, confirmDeleteDraft, copyFeedback, mention, mentionScope, openForkFlow, organize, resolvedSession.id, resolveSessionDebugInformation, writeClipboard, serverId, sessionNameResolved, workspaceOpen]);
+        }, [closeRowMenus, copyFeedback, deleteDraft, mention, mentionScope, openForkFlow, organize, resolvedSession.id, resolveSessionDebugInformation, writeClipboard, serverId, sessionNameResolved, workspaceOpen]);
 
         const handleEnterSelectionMode = React.useCallback(() => {
             if (!resolvedSelectionKey) return;
@@ -1187,7 +1186,7 @@ const SessionItemContent = React.memo(
         });
         const appearanceStripeColor = resolveSessionAppearanceColor(appearanceColor, theme);
         const {
-            settle, reminderMenu,
+            settle, reminderMenu, canRemind,
             tagMenuItems,
             handleTagMenuSelect,
             handleTagMenuCreate,
@@ -1271,15 +1270,15 @@ const SessionItemContent = React.memo(
                     onMoveToWorkspaceRoot?.();
                     break;
                 case 'deleteDraft':
-                    void confirmDeleteDraft();
+                    void deleteDraft();
                     break;
                 default:
                     break;
             }
-        }, [confirmDeleteDraft, onMoveDown, onMoveToFolder, onMoveToWorkspaceRoot, onMoveUp]);
+        }, [deleteDraft, onMoveDown, onMoveToFolder, onMoveToWorkspaceRoot, onMoveUp]);
 
         const canSettle = Boolean(rowLayout && settle);
-        const canSnooze = Boolean(rowLayout && reminderMenu?.submenu);
+        const canSnooze = Boolean(rowLayout && canRemind);
         const {
             swipeEnabled,
             showDragGrip,
@@ -1405,6 +1404,15 @@ const SessionItemContent = React.memo(
                 ? createCollectionSessionRequestRef({ serverId, sessionId: resolvedSession.id }, workFacts.currentRequestRef)
                 : null,
         });
+        const backgroundWorkAttentionMode = useSetting('sessionListBackgroundWorkAttentionModeV1');
+        const backgroundWorkAttention = actionMenuSurface === 'rowMenu' && workStatus.state === 'background_active'
+            ? resolveSessionListBackgroundWorkAttention({
+                backgroundActive: rowHasBackgroundWork,
+                hasUnreadMessages: rowHasUnreadAttention,
+                mode: backgroundWorkAttentionMode,
+            })
+            : null;
+        const showBackgroundUnreadStatus = backgroundWorkAttention?.attentionState === 'unread';
         const rowAttentionState = workStatus.state;
         const attentionIndicatorAnimationEnabled = rowAttentionAnimationEnabled && sessionStatus.isPulsing === true;
         const standingExplanation = attentionStanding === true && workStatus.state === 'waiting' && !workStatus.quietManualStanding
@@ -1482,11 +1490,7 @@ const SessionItemContent = React.memo(
             .filter((value): value is string => Boolean(value?.trim()))
             .join('. ');
         const hasRequestControl = rowPresentation.requestRef !== null;
-        const rowMarkPlacement = React.useMemo(() => ({
-            inAttentionShelf,
-            unreadInTitle: rowHasUnreadAttention,
-            hasRequestControl,
-        }), [hasRequestControl, inAttentionShelf, rowHasUnreadAttention]);
+        const rowMarkPlacement = React.useMemo(() => ({ unreadInTitle: rowHasUnreadAttention }), [rowHasUnreadAttention]);
         const rowStatusMark = resolveWorkStatusRowMark(workStatus, rowMarkPlacement);
         // The opt-in needs-you highlight (owner ruling 2026-11-01): only a row that needs the person, outside the
         // Needs you shelf; its motion stops once the row is opened (its news read) and runs only while on screen.
@@ -1501,19 +1505,32 @@ const SessionItemContent = React.memo(
             setSnoozeOpen(true);
         };
         const actionableStatus = hasRequestControl || isWorkStatusNeedsYou(workStatus);
-        const { visible: statusVisible, showWord: showTrailingStatusWord, showMark: showTrailingMark } =
-            projectSessionRowStatus(rowLayout, workStatus, (statusWords ?? rowContext?.statusWords) === true, actionableStatus);
+        const { visible: statusVisible, showWord: statusHasWord, showMark: showTrailingMark } =
+            projectSessionRowStatus(rowLayout, workStatus,
+                showBackgroundUnreadStatus || (statusWords ?? rowContext?.statusWords) === true, actionableStatus);
+        // A detached Session's word is only when it was last seen, which the row's own age says short.
+        const detachedStatus = !workflowOccurrence && workStatus === sessionWorkStatus && workStatus.state === 'disconnected';
+        const ageAvailable = statusVisible && rowLayout?.statusForm !== 'hideAge' && activityAt !== null;
+        const showTrailingStatusWord = statusHasWord && !(detachedStatus && ageAvailable);
+        // "Permission required" and "Action required" never fit the slot; a short word does. The accessible name keeps the sentence.
+        const requestLabelKey = !workflowOccurrence?.lifecycle && workStatus === sessionWorkStatus ? workFacts.statusLabelKey : undefined;
+        const shortRequestWord = requestLabelKey === 'status.permissionRequired' ? t('newSession.startAs.permission')
+            : requestLabelKey === 'status.actionRequired' ? t('inbox.needsYou') : null;
         const showTrailingAttentionIndicator = (showTrailingMark && rowStatusMark !== 'none')
             || ((statusVisible || actionableStatus) && showTrailingStatusWord);
-        // One status slot (calm ruling 2026-11-01): the row's mark, or its age when the row is calm.
-        const trailingAttentionReplacesTime = showTrailingAttentionIndicator;
+        // One status slot (calm ruling 2026-11-01): the row's mark, or its age when the row is calm. A row that needs
+        // the person says both, the amber dot before how long it waits (lab first-open-1118, 12 December).
+        const trailingAttentionReplacesTime = showTrailingAttentionIndicator
+            && (rowStatusMark !== 'attention' || showTrailingStatusWord);
         const trailingStatusWord = showTrailingStatusWord ? (
             <WorkStatusRowWord status={workStatus} seed={resolvedSession.id}>{(word) => (
                 <Text {...{ dataSet: themeSurfaceDataSet('session-row', 'status', rowSurfaceState) }}
                     testID={`session-list-status-word-${occurrenceTestId}`} variant="meta" numberOfLines={1}
                     style={[styles.trailingStatusWord, workStatusWord ?? styles.statusTextQuiet,
                         themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'session-row', part: 'status', state: rowSurfaceState } : undefined)]}>
-                    {word}
+                    {showBackgroundUnreadStatus ? t('status.unread') : detachedStatus ? t('status.offline') : shortRequestWord !== null ? shortRequestWord : workflowOccurrence || endReasonKey || sessionStatus.nextRetryAtMs === undefined ? word : (
+                        <RetryStatusText nextRetryAtMs={sessionStatus.nextRetryAtMs} fallback={word} timeOnly />
+                    )}
                 </Text>
             )}</WorkStatusRowWord>
         ) : null;
@@ -1546,7 +1563,7 @@ const SessionItemContent = React.memo(
         // A one-line row has no line for its end reason, so the reason takes the age's place (fix 7, 138).
         const showTrailingEndReason = rowLines === 1 && rowPresentation.endReason !== null && !trailingAttentionReplacesTime
             && !showTrailingGuardWord;
-        const showTrailingActivityTime = statusVisible && rowLayout?.statusForm !== 'hideAge' && activityAt !== null && !trailingAttentionReplacesTime && !showTrailingGuardWord
+        const showTrailingActivityTime = ageAvailable && !trailingAttentionReplacesTime && !showTrailingGuardWord
             && !showTrailingEndReason;
         const hasTrailingMeta = showTrailingAttentionIndicator || showTrailingActivityTime || showTrailingGuardWord
             || showTrailingEndReason;
@@ -1820,7 +1837,7 @@ const SessionItemContent = React.memo(
                 ...(lineThreeStart || lineThreeEnd ? [{ key: 'line-3', start: lineThreeStart, end: lineThreeEnd }] : []),
             ];
         }
-        // One of these at a time; the row's trailing slot lays it out.
+        // One of these at a time, or the amber dot with its age; the row's trailing slot lays it out.
         const statusSlot = showTrailingAttentionIndicator || showTrailingActivityTime || showTrailingGuardWord || showTrailingEndReason ? (
             <>
                 {showTrailingAttentionIndicator ? trailingStatusKeyedSlot : null}
@@ -2152,16 +2169,16 @@ const SessionItemContent = React.memo(
             ) : null}
         </>;
 
-        const mountFollowEditorHost = moreMenuOpen || contextMenuOpen || snoozeOpen || followEditorOpen;
+        const mountFollowEditorHost = moreMenuOpen || contextMenuOpen || snoozeOpen || followRequest !== null;
         const followEditorNode = mountFollowEditorHost ? (
             <SessionItemFollowEditorHost
                 serverId={serverId ?? null}
                 sessionId={resolvedSession.id}
                 anchorRef={contextMenuAnchorRef}
                 triggerRef={followTriggerRef}
-                openEditorRef={openFollowEditorRef}
+                request={followRequest}
+                setFollowRequest={setFollowRequest}
                 onEnabledChange={setFollowEnabled}
-                onOpenChange={setFollowEditorOpen}
             />
         ) : null;
 
@@ -2257,32 +2274,39 @@ function SessionItemForkProjectionReader({ target, onRead }: Readonly<{
     return null;
 }
 
-/** Mounts Follow feature/router/viewport hooks only while a row menu or the Follow editor is open. */
+/** Mounts the Follow hooks while a row menu is open or a Follow request is pending. */
 const SessionItemFollowEditorHost = React.memo(function SessionItemFollowEditorHost(props: Readonly<{
     serverId: string | null;
     sessionId: string;
     anchorRef: React.RefObject<View | null>;
     triggerRef: React.RefObject<React.ComponentRef<typeof Pressable> | null>;
-    openEditorRef: React.MutableRefObject<SessionActionExecutionOperations['openFollowEditor'] | undefined>;
+    request: SessionItemFollowTarget | null;
+    setFollowRequest: React.Dispatch<React.SetStateAction<SessionItemFollowTarget | null>>;
     onEnabledChange: (enabled: boolean) => void;
-    onOpenChange: (open: boolean) => void;
 }>) {
+    const { request, setFollowRequest } = props;
     const followEditor = useAccountSessionFollowEditorHost({
         serverId: props.serverId,
         sessionId: props.sessionId,
         anchorRef: props.anchorRef,
     });
     followEditor.triggerRef.current = props.triggerRef.current;
-    props.openEditorRef.current = followEditor.openEditor;
+    const openEditor = React.useEffectEvent(followEditor.openEditor);
     React.useLayoutEffect(() => {
         props.onEnabledChange(followEditor.enabled);
     }, [followEditor.enabled, props.onEnabledChange]);
-    React.useLayoutEffect(() => {
-        props.onOpenChange(followEditor.open);
-    }, [followEditor.open, props.onOpenChange]);
-    React.useEffect(() => () => {
-        props.openEditorRef.current = undefined;
-    }, [props.openEditorRef]);
+    React.useEffect(() => {
+        if (!request) return;
+        let active = true;
+        const finish = () => {
+            if (active) setFollowRequest(current => current === request ? null : current);
+        };
+        // A mount effect replay must not dispatch the same request twice.
+        void Promise.resolve().then(() => {
+            if (active) return openEditor(request);
+        }).then(finish, finish);
+        return () => { active = false; };
+    }, [request, setFollowRequest]);
     return followEditor.editor;
 });
 

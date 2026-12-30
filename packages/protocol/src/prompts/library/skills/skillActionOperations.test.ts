@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { decodeBase64, encodeBase64 } from '../../../crypto/base64.js';
 import type { PromptLibraryArtifactStore, PromptLibraryStoredArtifact } from '../promptLibraryActionOperations.js';
-import type { SkillRulesActionPortV1 } from '../skillRulesActionsV1.js';
-import type { SkillRuleV1 } from '../../../reach/reachRuleV1.js';
+import { mutateSkillRulesV1, type SkillRulesActionPortV1 } from '../skillRulesActionsV1.js';
+import type { SkillRuleV1, StoredSkillRuleV1 } from '../../../reach/reachRuleV1.js';
 import { createSkillActionExecuteV1, readSkillRegistryMembershipV1 } from './skillActionOperations.js';
 import { SKILL_ACTION_INPUT_SCHEMAS_V1, SKILL_ACTION_OUTPUT_SCHEMAS_V1, SkillInstallAcknowledgedEffectsV1Schema } from './skillActionSchemasV1.js';
 import { readSkillFrontmatterV1, readSkillLockV1, registrySkillReferenceKeyV1, type SkillLockV1 } from './skillLibraryItemV1.js';
@@ -63,7 +63,7 @@ function gitRegistryHarness() {
 function harness(registry?: RegistryPorts, foundReader?: (machineId: string, path: string) => Promise<FoundSkillBundleV1>) {
   // These in-memory ports stand for the independently committed Artifact/row/session stores.
   const artifacts = new Map<string, PromptLibraryStoredArtifact>();
-  let usage: Record<string, number> = {}, usageUnavailable = false, rules: SkillRuleV1[] = [], rowRevision = 0, creates = 0, createAttempts = 0, failCreateAt = 0, failRules = false, failSession = false, failCreatedRead = false, failUpdatedRead = false;
+  let usage: Record<string, number> = {}, usageUnavailable = false, rules: StoredSkillRuleV1[] = [], rowRevision = 0, creates = 0, createAttempts = 0, failCreateAt = 0, failRules = false, failSession = false, failCreatedRead = false, failUpdatedRead = false;
   const order: string[] = [], includes = new Map<string, string[]>();
   let rulesError: Error | undefined;
   const store: PromptLibraryArtifactStore = {
@@ -93,7 +93,7 @@ function harness(registry?: RegistryPorts, foundReader?: (machineId: string, pat
       fetchRegistrySkillFiles: registry.filesForPointer, readLinkSkills: registry.readLinkSkills, fetchLinkSkillFiles: registry.fetchLinkSkillFiles } : {}),
     includeInSession: async (sessionId, id) => { if (failSession) return { ok: false, code: 'session_unavailable' }; includes.set(sessionId, [...(includes.get(sessionId) ?? []), id]); order.push('session'); return included; },
   });
-  return { execute, store, skillRules, artifacts, includes, order, rules: () => rules, setRules: (value: SkillRuleV1[]) => { rules = value; }, creates: () => creates, usage: (value: Record<string, number>) => { usage = value; },
+  return { execute, store, skillRules, artifacts, includes, order, rules: () => rules, setRules: (value: StoredSkillRuleV1[]) => { rules = value; }, creates: () => creates, usage: (value: Record<string, number>) => { usage = value; },
     usageUnavailable: () => { usageUnavailable = true; },
     failCreateAt: (value: number) => { failCreateAt = value; },
     failCreatedRead: (value: boolean) => { failCreatedRead = value; },
@@ -223,7 +223,6 @@ describe('skill library Actions', () => {
       details: { skillIds: ['skill-1'], incomplete: [{ skillId: 'skill-1', step: 'rules' }] },
     });
     h.failRules(false);
-    const { mutateSkillRulesV1 } = await import('../skillRulesActionsV1.js');
     expect(await mutateSkillRulesV1(h.skillRules, { items: [{ skillId: 'skill-1' }], change: { kind: 'write',
       write: { place: { t: 'allMachines' }, state: 'on' } } })).toMatchObject({ ok: true });
     expect(h.creates()).toBe(1);
@@ -1327,6 +1326,16 @@ describe('skills that refer to a sibling skill in the same source tree', () => {
     expect(await h.execute('skills.install', { source: upload('a', 'b', 'c'), selectPaths: ['a', 'b'] }, caller)).toMatchObject({ skillIds: ['skill-1', 'skill-2'] });
     expect(await h.execute('skills.install', { source: upload('a', 'b', 'c'), selectPaths: ['a'] }, caller)).toMatchObject({ skillIds: ['skill-1'] });
     expect(h.creates()).toBe(2);
+  });
+
+  it('returns the explicitly selected primary skill first when files list its sibling first', async () => {
+    const h = harness();
+    const result = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.install'].parse(
+      await h.execute('skills.install', { source: upload('b', 'a', 'c'), selectPaths: ['a', 'b'] }, caller),
+    );
+    if (!('skillIds' in result)) throw new Error('Expected installed skills');
+    const library = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.list'].parse(await h.execute('skills.list', {}, caller));
+    expect(result.skillIds.map(skillId => library.items.find(item => item.skillId === skillId)?.name)).toEqual(['a', 'b']);
   });
 
   it('reuses both upload identities and previews them as held without changing content or reach', async () => {

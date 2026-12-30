@@ -45,8 +45,8 @@ describe('describeWorkflowInvocationLifecycle', () => {
         });
     });
     it('withdraws held attention as soon as the canonical Stop receipt is accepted', () => {
-        expect(isWorkflowAttentionInvocation('waiting_for_review', 'executable', 'running', true)).toBe(false);
-        expect(isWorkflowAttentionInvocation('waiting_for_review', 'executable', 'running', false)).toBe(true);
+        expect(isWorkflowAttentionInvocation({ lifecycle: 'waiting_for_review' }, 'executable', 'running', true)).toBe(false);
+        expect(isWorkflowAttentionInvocation({ lifecycle: 'waiting_for_review' }, 'executable', 'running', false)).toBe(true);
         expect(summarizeWorkflowInvocationCoverage([createWorkflowInvocationIndexFixture({ id: 'held', lifecycle: 'waiting_for_review' })], {
             kindsByInvocationId: new Map([['held', 'executable']]), historyComplete: true,
             runState: 'running', cancelRequested: true,
@@ -76,6 +76,19 @@ describe('describeWorkflowInvocationLifecycle', () => {
             terminal: true, marker: { kind: 'icon', icon: 'warning-circle' },
         });
     });
+    it.each(['workflow_not_set_up', 'browser_request_unanswered', 'browser_request_rules_unsupported'] as const)(
+        'never shows a test Run that could not be set up as failed (%s)', errorCode => {
+            const presented = describeWorkflowRunState({ state: 'failed', errorCode, failureUnseen: true });
+            expect(presented).toMatchObject({ label: 'workflowSuites.word.notSetUp', variant: 'neutral', terminal: true });
+            expect(presented.marker).not.toEqual(describeWorkflowRunState('failed').marker);
+        });
+    it('says that tests failed rather than that the Run did', () => {
+        expect(describeWorkflowRunState({ state: 'failed', errorCode: 'workflow_tests_failed', failureUnseen: true }))
+            .toMatchObject({ label: 'workflowSuites.word.testsFailed', variant: 'danger', terminal: true });
+        // A test's code on a Run that did not end that way changes nothing.
+        expect(describeWorkflowRunState({ state: 'cancelled', errorCode: 'workflow_not_set_up' }).label)
+            .toBe('workflows.runState.cancelled');
+    });
     it('presents every canonical Run state, including an unsettled review wait', () => {
         for (const state of WORKFLOW_RUN_STATES_V1) {
             expect(describeWorkflowRunState(state)).toMatchObject({ state, label: `workflows.runState.${state}` });
@@ -98,6 +111,11 @@ describe('describeWorkflowInvocationLifecycle', () => {
             label: 'workflows.runState.interrupted', variant: 'attention' });
         // An explicit composed word (the Run page headline) stays the caller's.
         expect(describeWorkflowRunState('running', { inAttentionWindow: true, word: 'Running' }).label).toBe('Running');
+    });
+    it('waits quietly while only a date holds the Run', () => {
+        const state = describeWorkflowRunState('waiting_for_review', { inAttentionWindow: false });
+        expect(state).toMatchObject({ label: 'workStatus.words.waiting', variant: 'neutral', terminal: false, attentionLabel: null });
+        expect(state.marker).toEqual(describeWorkflowRunState('queued').marker);
     });
     it('waits, without starting motion, once the Machine that took the Run is offline', () => {
         expect(describeWorkflowRunState('claimed', { machineReachable: false, machineName: 'Build box' }))
@@ -260,6 +278,8 @@ describe('canStartWorkflowRunAgain', () => {
         expect(canStartWorkflowRunAgain(base)).toBe(true);
         expect(canStartWorkflowRunAgain({ ...base, machineReachable: true })).toBe(true);
         expect(canStartWorkflowRunAgain({ ...base, machineReachable: false })).toBe(false);
+        // A Run whose own computer is gone gets a new one, so there is nothing to reconnect first.
+        expect(canStartWorkflowRunAgain({ ...base, machineReachable: false, makesNewMachine: true })).toBe(true);
         expect(canStartWorkflowAnotherRound({ ...base, definition: null, supportsAnotherRound: true })).toBe(true);
         expect(canStartWorkflowAnotherRound({ ...base, definition: null, supportsAnotherRound: true, machineReachable: false })).toBe(false);
     });

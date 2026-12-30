@@ -1,3 +1,5 @@
+import type { SessionMetadataRetainedPlainWriteV1 } from '@happier-dev/cli-common/sessionMetadata';
+import type { SessionDirectTeamModelCommitV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectTeamModelGrantV1';
 import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import {
     SessionMetadataActiveConflictV1Schema,
@@ -43,6 +45,8 @@ type SessionMetadataUpdateScope = Readonly<{
 type SessionMetadataUpdateParams =
     SessionMetadataUpdateScope & (
         | Readonly<{
+            commitTeamModel?: SessionDirectTeamModelCommitV1;
+            retainedPlain?: SessionMetadataRetainedPlainWriteV1;
             patch:
                 | SessionMetadataTuplePatchV1
                 | SessionMetadataInactiveModelIntentOwnerPatchV1
@@ -120,14 +124,26 @@ export async function emitSessionMetadataTuplePatch(params: Readonly<{
         | SessionMetadataInactiveModelIntentOwnerPatchV1
         | SessionTeamCredentialBindingMetadataPatchV1;
     request: (path: string, init?: RequestInit) => Promise<Response>;
+    commitTeamModel?: SessionDirectTeamModelCommitV1;
+    retainedPlain?: SessionMetadataRetainedPlainWriteV1;
     assertCurrent: () => void;
 }>): Promise<UpdateMetadataAck> {
-    const patch = parseSessionMetadataTuplePatch(params.patch);
-    if (!patch) {
+    const knownOwnerEnvelopes = params.retainedPlain?.knownOwnerEnvelopes;
+    const parsedPatch = parseSessionMetadataTuplePatch(knownOwnerEnvelopes && 'ownerMetadata' in params.patch
+        ? { ...params.patch, ...knownOwnerEnvelopes } : params.patch);
+    if (!parsedPatch) {
         return INVALID_TUPLE_RESPONSE;
     }
+    // The writer supplied a checked owner projection and retained plaintext
+    // sidecar. Home admits the actual payload under its own schema.
+    const patch = knownOwnerEnvelopes && 'ownerMetadata' in params.patch && 'ownerMetadata' in parsedPatch
+        ? { ...parsedPatch, expectedOwnerMetadata: params.patch.expectedOwnerMetadata, ownerMetadata: params.patch.ownerMetadata }
+        : parsedPatch;
     params.assertCurrent();
-    const response = await params.request(
+    const response = params.commitTeamModel && patch.mode === 'owner_team_credential_binding'
+        ? await params.commitTeamModel(patch).then(({ status, body }) =>
+            new Response(JSON.stringify(body), { status }))
+        : await params.request(
         `/v2/sessions/${encodeURIComponent(params.sessionId)}`,
         {
             method: 'PATCH',
@@ -235,7 +251,9 @@ export async function emitSessionMetadataTuplePatch(params: Readonly<{
         return { result: 'forbidden' };
     }
 
-    return INVALID_TUPLE_RESPONSE;
+    return params.retainedPlain && response.status === 400
+        ? { ...INVALID_TUPLE_RESPONSE, refusal: { status: response.status, body } }
+        : INVALID_TUPLE_RESPONSE;
 }
 
 async function emitInactiveModelIntentLegacyPatch(params: Readonly<{
@@ -419,6 +437,8 @@ export async function emitSessionMetadataUpdateWithServerScope(
         return await emitSessionMetadataTuplePatch({
             sessionId: params.sessionId,
             patch: params.patch,
+            retainedPlain: params.retainedPlain,
+            commitTeamModel: params.commitTeamModel,
             request,
             assertCurrent,
         });

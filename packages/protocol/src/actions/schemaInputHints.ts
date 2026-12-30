@@ -81,6 +81,11 @@ function fieldTitle(path: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
+/** A switch that can only be on names that one value: off leaves the key out. */
+function onlySwitchValue(schema: JsonSchemaObject): Pick<ActionInputFieldHint, 'options'> {
+  return typeof schema.const === 'boolean' ? { options: [{ value: schema.const, label: String(schema.const) }] } : {};
+}
+
 function fieldPresentation(position: JsonSchemaObject, root: JsonSchemaObject): Pick<ActionInputFieldHint, 'widget' | 'options' | 'listSeparator'> {
   const schema = dereferenceSchemaNode(position, root, 'bare');
   // Composable literal unions declare the same choices as a string enum.
@@ -97,7 +102,7 @@ function fieldPresentation(position: JsonSchemaObject, root: JsonSchemaObject): 
   if (schema.enum) return { widget: 'json' };
   switch (schema.type) {
     case 'string': return { widget: isUrlJsonSchemaFormat(schema.format) ? 'url' : 'text' };
-    case 'boolean': return { widget: 'boolean' };
+    case 'boolean': return { widget: 'boolean', ...onlySwitchValue(schema) };
     case 'number': return { widget: 'number' };
     case 'integer': return { widget: 'integer' };
     case 'array': {
@@ -185,17 +190,22 @@ export function deriveActionInputHints(
       // A literal dotted key is not a nested path in the shared input grammar.
       if (key.includes('.') || !ActionInputPathSchema.safeParse(path).success) continue;
       const property = variants[0]!;
-      const required = parentRequired && alternatives.every(alternative => Array.isArray(alternative.required) && alternative.required.includes(key));
+      const requiredHere = alternatives.every(alternative => Array.isArray(alternative.required) && alternative.required.includes(key));
+      const required = parentRequired && requiredHere;
       const authoredIndex = fields.findIndex(field => field.path === path);
       const fixedProperty = dereferenceSchemaNode(property, schema, 'bare');
-      if (hideFixedFields && Object.hasOwn(fixedProperty, 'const')
-        && variants.every(variant => sameStrictJsonValue(fixedProperty.const, dereferenceSchemaNode(variant, schema, 'bare').const))) {
+      const hasOneValue = Object.hasOwn(fixedProperty, 'const')
+        && variants.every(variant => sameStrictJsonValue(fixedProperty.const, dereferenceSchemaNode(variant, schema, 'bare').const));
+      if (hideFixedFields && hasOneValue) {
         const fixed = StrictJsonValueSchema.safeParse(fixedProperty.const);
         const common = variants.length === alternatives.length;
         // An authored branch-specific field can be the person's way to select that arm.
-        const requiredWhen = !common && parentRequired && authoredIndex === -1
-          ? fixedFieldRequirement(key, alternatives, prefix, schema) : undefined;
-        if (fixed.success && (common || requiredWhen)) {
+        // Inside an optional group, the group itself brings the value once the person fills any of it.
+        const requiredWhen = authoredIndex !== -1 ? undefined
+          : parentRequired ? common ? undefined : fixedFieldRequirement(key, alternatives, prefix, schema)
+            : requiredHere ? { op: 'truthy' as const, path: prefix } : undefined;
+        // An authored optional value is a choice the person makes or leaves; only a required one has nothing to choose.
+        if (fixed.success && (required || requiredWhen || (common && authoredIndex === -1))) {
           const field: ActionInputFieldHint = {
             ...fields[authoredIndex],
             path,
@@ -211,7 +221,14 @@ export function deriveActionInputHints(
           continue;
         }
       }
-      if (authoredIndex !== -1) continue;
+      if (authoredIndex !== -1) {
+        const field = fields[authoredIndex]!;
+        if (hasOneValue && field.widget === 'boolean' && !field.options) {
+          fields[authoredIndex] = { ...field, ...onlySwitchValue(fixedProperty) };
+          changed = true;
+        }
+        continue;
+      }
       if (authoredFields.some(field => field.path.startsWith(`${path}.`))) {
         // Retain the author's nested editor and fill its uncovered siblings,
         // without introducing an overlapping whole-object control.

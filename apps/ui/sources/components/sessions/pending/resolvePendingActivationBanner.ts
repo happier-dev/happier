@@ -1,8 +1,9 @@
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { MANAGED_RENTAL_OWNER_WAKE_REQUIRED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import type { PendingActivationAuthorizationV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import type { SessionAutoResumeAdmissionV1, SessionInputHeldCauseV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 
-import type { PendingMessage } from '@/sync/domains/state/storageTypes';
+import type { PendingMessage, Session } from '@/sync/domains/state/storageTypes';
 import type { ManagedWakeProjection } from '@/sync/domains/pending/managedWakeProjection';
 
 export type PendingActivationBannerPresentation = Readonly<{
@@ -17,13 +18,17 @@ export type PendingActivationBannerPresentation = Readonly<{
     holdReason?: PendingMessage['pendingActivationHoldReason'];
     /** Whose Stop holds a `held` Session. */
     holdCause?: SessionInputHeldCauseV1;
-    titleKey?: 'managedWake.refused' | 'managedWake.presetAccessEnded' | 'errors.stoppedSessionOnOthersMachine';
-    detailKey?: 'managedWake.refusedDetail' | 'managedWake.presetAccessEndedDetail';
+    titleKey?: 'managedWake.refused' | 'managedWake.presetAccessEnded' | 'errors.stoppedSessionOnOthersMachine'
+        | 'managedWake.rentalOwnerWakeRequired' | 'managedWake.ownRentalWakeRequired';
+    detailKey?: 'managedWake.refusedDetail' | 'managedWake.presetAccessEndedDetail' | 'session.pendingActivation.queued.title';
 }>;
 
 /** Only somebody else can start the computer: the line says why and whom to ask, and offers no start. */
 const START_REFUSALS: Partial<Record<NonNullable<PendingMessage['pendingActivationHoldReason']>,
     Required<Pick<PendingActivationBannerPresentation, 'titleKey' | 'detailKey'>>>> = {
+    [MANAGED_RENTAL_OWNER_WAKE_REQUIRED]: {
+        titleKey: 'managedWake.rentalOwnerWakeRequired', detailKey: 'session.pendingActivation.queued.title',
+    },
     managed_power_required: { titleKey: 'managedWake.refused', detailKey: 'managedWake.refusedDetail' },
     managed_preset_access_ended: { titleKey: 'managedWake.presetAccessEnded', detailKey: 'managedWake.presetAccessEndedDetail' },
 };
@@ -46,6 +51,18 @@ function comparePendingRows(left: PendingMessage, right: PendingMessage): number
     return (left.localId ?? left.id).localeCompare(right.localId ?? right.id);
 }
 
+/** A waiting start for the retired Machine needs a fresh Resume. Home can omit its retired target from owner detail. */
+export function readReplacedMachinePendingActivation(
+    session: Pick<Session, 'active' | 'activeAt' | 'pendingActivationAuthorization' | 'replacementContinuation'> | null,
+) {
+    const activation = session?.pendingActivationAuthorization;
+    const replacement = session?.replacementContinuation;
+    if (!session || session.active || replacement?.status !== 'resume' || activation?.status !== 'waiting'
+        || activation.requestedAt <= session.activeAt || activation.managedWakeTargetV1) return null;
+    const admittedTarget = activation.admittedTarget;
+    return !admittedTarget || admittedTarget.machineId === replacement.predecessorMachineId ? activation : null;
+}
+
 export function resolvePendingActivationBanner(input: Readonly<{
     authorization?: PendingActivationAuthorizationV1 | null;
     activeAt: number;
@@ -54,6 +71,8 @@ export function resolvePendingActivationBanner(input: Readonly<{
     canWrite: boolean;
     /** Whether the viewer may start this Session (`canStartSession`); a writer who may not is offered no start. */
     canStart?: boolean;
+    /** The viewer rented this Session's computer, so its Start is theirs. */
+    viewerRentsMachine?: boolean;
     resumingAt?: number | null;
     pendingMessages: readonly PendingMessage[];
     managedWakeProjection?: ManagedWakeProjection | null;
@@ -87,6 +106,8 @@ export function resolvePendingActivationBanner(input: Readonly<{
     if (held) return {
         kind: input.machineReachable === false ? 'queued_offline' : 'queued', row: held, holdReason: held.pendingActivationHoldReason,
         ...startRefusal,
+        ...(input.viewerRentsMachine && held.pendingActivationHoldReason === MANAGED_RENTAL_OWNER_WAKE_REQUIRED
+            ? { titleKey: 'managedWake.ownRentalWakeRequired' as const } : {}),
         primaryAction: input.machineReachable === null || startRefusal ? null : 'process_when_online',
         secondaryAction: null, settingsAction: 'settings',
     };
@@ -139,6 +160,8 @@ export function resolvePendingActivationBanner(input: Readonly<{
         return {
             // A guest's message wakes the owner's computer; they read its name only where they see it.
             kind: input.machineReachable === false ? 'waiting_offline' : !canStart && input.machineReachable ? 'waking' : 'waiting',
+            // Without a share of the computer they can't know whether it is on, so nothing here may promise a start.
+            ...(!canStart && input.machineReachable === null ? { titleKey: 'session.pendingActivation.queued.title' as const } : {}),
             row,
             primaryAction: null,
             secondaryAction: row ? 'keep_queued' : null,

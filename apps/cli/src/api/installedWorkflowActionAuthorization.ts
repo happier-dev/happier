@@ -81,7 +81,7 @@ export async function prepareInstalledWorkflowActionAuthorizationResult(input: I
     ...(actionCrypto ? { actionCrypto } : {}), signal: input.context.signal });
 }
 
-/** A finite native read carries only the request and its reply key to the receiver. */
+/** A finite native read carries the request, its reply key, and any required Account proof. */
 export async function dispatchInstalledWorkflowMachineVitalsRead(input: Parameters<typeof dispatchOriginalAccountAction>[0]): Promise<ActionExecuteResult> {
   const refused = { ok: false as const, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
   const installed = input.installedWorkflow;
@@ -98,6 +98,7 @@ export async function dispatchInstalledWorkflowMachineVitalsRead(input: Paramete
   const isCurrent = async () => !input.signal?.aborted && (!input.isCurrent || await input.isCurrent());
   const prepared = await prepareExternalActionRequesterAccountAuthorizationResult({ actionId: input.actionId,
     input: input.input, requestId: input.requestId, target: input.target, machineId: installed.machineId,
+    credentials: input.credentials,
     accountId, accountEncryptionMode, tokenEpochHint, token: input.credentials.token,
     workflowActionOrigin: { runId: caller.runId, requestId: input.requestId },
     actionCrypto: { material, writePolicy: 'invocation' }, controllerCodecMaterial: material,

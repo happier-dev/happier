@@ -3,6 +3,10 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { inlineDesignCascade } from '../../artifacts/designCode.js';
+import { exportDesignCode } from '../../artifacts/designExport.js';
+import { designProgressiveBlurOf } from './designEffects.js';
+import { attachDesignFrameRenderer } from '../../render/renderDesignFrame.js';
+import { designGradingOf } from './designGrading.js';
 import {
   DesignWorkV1Schema,
   editDesignWorkLayers,
@@ -118,7 +122,7 @@ function mount(
   roots.push({ root, container });
   const onEdit =
     vi.fn<(frameId: string, operations: DesignLayerEditV1[]) => void>();
-  const render = (next: DesignWorkV1 = work) => {
+  const render = (next: DesignWorkV1 = work, tokens = { '--sc-shadow-ink': '#1c1b18' }) => {
     const styles = inlineDesignCascade(next.frames.slide!).get(layerId)!;
     act(() =>
       root.render(
@@ -127,7 +131,7 @@ function mount(
           frameId="slide"
           layerId={layerId}
           styles={styles}
-          tokens={{ '--sc-shadow-ink': '#1c1b18' }}
+          tokens={tokens}
           onEdit={onEdit}
           {...extra}
         />,
@@ -169,6 +173,20 @@ const stylesOf = (call: [string, DesignLayerEditV1[]] | undefined) =>
   (call?.[1][0] as Extract<DesignLayerEditV1, { op: 'set_styles' }>).styles;
 
 describe('Inspector v2 Effects', () => {
+  it.each([[undefined, '100'], ['0.45', '45'], ['45%', '45']])('sets how solid a layer is beside its blend mode (%s)', (written, shown) => {
+    const work = launchCard();
+    const layer = work.frames.slide!.layerTree.nodes.glass!;
+    if (layer.kind !== 'element') throw new Error('Expected element');
+    if (written) layer.styles = { ...layer.styles, opacity: written };
+    const { container, onEdit } = mount(work, 'glass');
+    const field = byLabel(container, 'Opacity') as HTMLInputElement;
+    expect(field.value).toBe(shown);
+    commit(field, '60');
+    expect(stylesOf(onEdit.mock.calls.at(-1))).toEqual({ opacity: '0.6' });
+    commit(field, '-10');
+    expect(stylesOf(onEdit.mock.calls.at(-1))).toEqual({ opacity: '0' });
+  });
+
   it.each(['slider', 'reset'])('keeps the angle at zero over a stylesheet rotation via %s', (method) => {
     const work = launchCard();
     work.frames.slide!.stylesheet = 'div { rotate: 37deg; scale: -1 1 }';
@@ -196,6 +214,53 @@ describe('Inspector v2 Effects', () => {
     expect(inlineDesignCascade(reset.frames.slide!).get('glass')).toMatchObject({
       rotate: 'none',
       scale: '-1 1',
+    });
+  });
+
+  it.each([
+    ['filter', 'Layer blur', 'Background glass', 'backdrop-filter', 'blur(18px)'],
+    ['backdrop-filter', 'Background glass', 'Layer blur', 'filter', 'blur(8px)'],
+  ])('preserves authored %s when adding, moving or clearing a blur', (raw, blocked, allowed, target, amount) => {
+    let saved = launchCard();
+    const layer = saved.frames.slide!.layerTree.nodes.glass!;
+    if (layer.kind !== 'element') throw new Error('Expected element');
+    layer.styles = { [raw]: 'inherit' };
+    const { container, onEdit, render } = mount(saved, 'glass');
+    const saveAndReopen = (revision: number) => {
+      saved = DesignWorkV1Schema.parse(JSON.parse(JSON.stringify(
+        editDesignWorkLayers(saved, 'slide', onEdit.mock.calls.at(-1)![1], revision).work,
+      )));
+      render(saved);
+      return inlineDesignCascade(saved.frames.slide!).get('glass')!;
+    };
+
+    click(byLabel(container, 'Add effect'));
+    click(menuItem(allowed));
+    expect(saveAndReopen(2)).toMatchObject({ [raw]: 'inherit', [target]: amount });
+    const modes = byLabel(container, 'Blur type')!;
+    click([...modes.querySelectorAll('button')].find(button => button.textContent === blocked));
+    expect(onEdit).toHaveBeenCalledTimes(1);
+
+    click(byLabel(container, 'Remove blur'));
+    const cleared = saveAndReopen(3);
+    expect(cleared[raw]).toBe('inherit');
+    expect(cleared[target]).toBeUndefined();
+    click(byLabel(container, 'Add effect'));
+    click(menuItem(blocked));
+    expect(onEdit).toHaveBeenCalledTimes(2);
+  });
+
+  it('moves blur between editable lists without touching their other adjustments', () => {
+    const work = launchCard();
+    const layer = work.frames.slide!.layerTree.nodes.glass!;
+    if (layer.kind !== 'element') throw new Error('Expected element');
+    layer.styles = { filter: 'blur(8px) contrast(112%)', 'backdrop-filter': 'saturate(140%)' };
+    const { container, onEdit } = mount(work, 'glass');
+    click([...byLabel(container, 'Blur type')!.querySelectorAll('button')].find(button => button.textContent === 'Background glass'));
+    const saved = editDesignWorkLayers(work, 'slide', onEdit.mock.calls[0]![1], 2).work;
+    expect(inlineDesignCascade(saved.frames.slide!).get('glass')).toMatchObject({
+      filter: 'contrast(112%)',
+      'backdrop-filter': 'saturate(140%) blur(8px)',
     });
   });
 
@@ -348,6 +413,58 @@ describe('Inspector v2 Effects', () => {
     expect(inlineDesignCascade(redo.frames.slide!).get('glass')?.filter).toBe('contrast(112%)');
   });
 
+  it('keeps a Duotone shadow linked when the current Design colour changes', () => {
+    let saved = launchCard();
+    const { container, onEdit, render } = mount(saved, 'blob');
+    const light = { '--sc-shadow-ink': '#563cd1' };
+    const dark = { '--sc-shadow-ink': '#7f99ee' };
+    const edited = { '--sc-shadow-ink': '#214135' };
+    const saveAndReopen = (revision: number) => {
+      saved = DesignWorkV1Schema.parse(JSON.parse(JSON.stringify(
+        editDesignWorkLayers(saved, 'slide', onEdit.mock.calls.at(-1)![1], revision).work,
+      )));
+      render(saved, light);
+    };
+
+    click(byLabel(container, 'Add effect'));
+    click(menuItem('Color grading'));
+    saveAndReopen(2);
+    click([...byLabel(container, 'Grading')!.querySelectorAll('button')].find(button => button.textContent === 'Duotone'));
+    saveAndReopen(3);
+    const picker = byLabel(container, 'Shadows token');
+    expect(picker).not.toBeNull();
+    click(picker);
+    click(document.querySelector('[role="menuitemradio"]'));
+    saveAndReopen(4);
+
+    const host = document.createElement('div');
+    const reader = attachDesignFrameRenderer(host);
+    try {
+      const frame = saved.frames.slide!;
+      expect(designGradingOf(frame.layerTree, 'blob')).toMatchObject({
+        shadows: 'var(--sc-shadow-ink)', highlights: '#f3b48f',
+      });
+      for (const tokens of [light, dark, edited]) {
+        render(saved, tokens);
+        expect((byLabel(container, 'Shadows colour') as HTMLInputElement).value).toBe(tokens['--sc-shadow-ink']);
+        expect((byLabel(container, 'Highlights colour') as HTMLInputElement).value).toBe('#f3b48f');
+
+        reader.render({ frame, width: 390, height: 600, tokens });
+        const scene = host.shadowRoot!.querySelector<HTMLElement>('[data-sc-frame]')!;
+        expect(scene.style.getPropertyValue('--sc-shadow-ink')).toBe(tokens['--sc-shadow-ink']);
+        expect([...scene.querySelectorAll('feFlood')].map(node => node.getAttribute('flood-color')))
+          .toEqual(['var(--sc-shadow-ink)', '#f3b48f']);
+
+        const { code } = exportDesignCode('svg', { frame, tokens, nodeId: 'blob', viewport: { width: 390, height: 600 } });
+        expect(code).toContain(`--sc-shadow-ink:${tokens['--sc-shadow-ink']}`);
+        expect(code).toContain('flood-color="var(--sc-shadow-ink)"');
+        expect(code).toContain('flood-color="#f3b48f"');
+      }
+    } finally {
+      reader.dispose();
+    }
+  });
+
   it('on a phone Add effect is a page in the sheet that leads back to Style', () => {
     const { container, onEdit } = mount(launchCard(), 'glass', { phone: true });
     click(byLabel(container, 'Add effect'));
@@ -428,6 +545,26 @@ describe('Inspector v2 Effects', () => {
     ]);
     const work = editDesignWorkLayers(launchCard(), 'slide', batch, 2).work;
     expect(DesignWorkV1Schema.safeParse(work).success).toBe(true);
+  });
+
+  it('dragging an end of the fade ramp writes the fade once, on release', () => {
+    const blurred = mount(launchCard(), 'glass');
+    click(byLabel(blurred.container, 'Add effect'));
+    click(menuItem('Progressive blur'));
+    const work = editDesignWorkLayers(launchCard(), 'slide', blurred.onEdit.mock.calls.at(-1)![1], 2).work;
+    const { container, onEdit } = mount(work, 'glass');
+    const [clear] = container.querySelectorAll<HTMLInputElement>('.dce-fade input');
+    const drag = (value: string) => act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(clear, value);
+      clear!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    drag('20');
+    drag('30');
+    expect(onEdit).not.toHaveBeenCalled();
+    act(() => { clear!.dispatchEvent(new Event('pointerup', { bubbles: true })); });
+    expect(onEdit).toHaveBeenCalledTimes(1);
+    const next = editDesignWorkLayers(work, 'slide', onEdit.mock.calls[0]![1], 3).work;
+    expect(designProgressiveBlurOf(next.frames.slide!.layerTree, 'glass')?.fade.from).toBe(30);
   });
 });
 

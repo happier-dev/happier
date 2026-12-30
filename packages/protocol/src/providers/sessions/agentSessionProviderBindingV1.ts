@@ -55,6 +55,7 @@ export const AgentSessionTeamProviderBindingV1Schema = lazyZodSchema(() => (<T e
     resourceId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
     resourceRevision: z.number().check(z.int(), z.nonnegative()),
     reasoningEffortDefault: z.optional(AgentModelOptionValueIdSchema),
+    reasoningEffortAtAdmission: z.optional(AgentModelOptionValueIdSchema),
   }),
 })));
 
@@ -89,6 +90,7 @@ export type AgentSessionProviderBinding = Readonly<{
         resourceRevision: number;
         /** Default supplied by the admitted broker for an omitted Agent option. */
         reasoningEffortDefault?: string;
+        reasoningEffortAtAdmission?: string;
       }> | Readonly<{ kind: 'connected_account'; purpose: QualifiedConnectedAccountPurposeV1; account: QualifiedConnectedAccountRef }>;
     }>
 );

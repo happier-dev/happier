@@ -2,43 +2,43 @@ import { resolveCanonicalMachineId } from '@happier-dev/protocol/machines/identi
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
 import { readRetainedSessionMachineBinding } from '@/app/session/messages/sessionInputAdmission';
 import type { V2SessionRecord } from '@happier-dev/protocol/sessions/control/contract';
+import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { resolveEffectiveMachineAccessForMachinesInTx } from '@/app/machines/machineAccess';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
-/** C79: an admitted Session recipient who holds a grant on the Session's Machine receives this routing
- * hint: the same audience that may start a Session there (`session.spawn_new` admits Use, machineAccess.ts),
- * so a guest's Fork or input can name it. It tells them only which Machine they can already see runs a
- * Session they can already read. The accepted publisher placement supplies identity; no owner envelope
- * is opened or copied. This is disclosure, not admission: Machine admission still decides every call.
+type SessionComputerBindingRow = Readonly<{
+    accountId: string;
+    encryptionMode: string;
+    metadataLayoutVersion: number | bigint;
+    originKind: string;
+    runtimeMachineTarget?: unknown;
+}>;
+
+export function hasSessionComputerBindingCandidate(session: SessionComputerBindingRow, viewerAccountId: string): boolean {
+    return session.runtimeMachineTarget != null
+        && Number(session.metadataLayoutVersion) === SESSION_METADATA_LAYOUT_VERSION_V1
+        && (session.accountId !== viewerAccountId || (session.encryptionMode === 'e2ee' && session.originKind === 'run_step'));
+}
+
+/** A Session recipient or the owner of an encrypted Workflow step can route input using the accepted
+ * publisher placement. A step's owner metadata may still be sealed to its Run. The hint names only
+ * a Machine the viewer can already use. Machine admission still decides each call.
  */
 export async function readSessionComputerBindingsInTx(tx: Tx, params: Readonly<{
     accountId: string;
-    sessions: readonly Pick<V2SessionRecord, 'id' | 'ownerAccountId' | 'metadataLayoutVersion'>[];
+    sessions: readonly (SessionComputerBindingRow & Readonly<{ id: string }>)[];
 }>): Promise<ReadonlyMap<string, NonNullable<V2SessionRecord['computerMachineBinding']>>> {
-    const ids = [...new Set(params.sessions
-        .filter(session => session.ownerAccountId !== params.accountId && session.metadataLayoutVersion === 1)
-        .map(session => session.id))];
-    if (!ids.length) return new Map();
-
-    const rowsWithTarget: Array<{ id: string; accountId: string; runtimeMachineTarget: unknown }> = [];
-    for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 1 })) {
-        const rows = await tx.session.findMany({
-            where: { id: { in: [...chunk] } },
-            select: { id: true, accountId: true, runtimeMachineTarget: true },
-        });
-        for (const row of rows) {
-            if (row.runtimeMachineTarget != null) rowsWithTarget.push(row);
-        }
-    }
-    if (!rowsWithTarget.length) return new Map();
+    const retainedTargets = params.sessions.flatMap(session => {
+        if (!hasSessionComputerBindingCandidate(session, params.accountId)) return [];
+        const target = readRetainedSessionMachineBinding({ ...session, runtimeMachineTarget: session.runtimeMachineTarget });
+        return target ? [target] : [];
+    });
+    if (!retainedTargets.length) return new Map();
 
     const homeId = await readCurrentServerIdentityId(process.env, tx);
-    const targets = rowsWithTarget.flatMap(row => {
-        const target = readRetainedSessionMachineBinding(row);
-        return target && target.homeId === homeId ? [target] : [];
-    });
+    const targets = retainedTargets.filter(target => target.homeId === homeId);
     if (!targets.length) return new Map();
 
     const access = await resolveEffectiveMachineAccessForMachinesInTx(tx, {

@@ -9,10 +9,11 @@ import { resolveApprovalReplayRoute } from '@/sync/ops/actions/approvalReplayRou
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { executeMachineProcessesActionV1 } from '@/sync/domains/machines/processes/machineProcessesActions';
 import { fetchMachineGuardViewViaAction } from '@/sync/domains/machines/guard/machineGuardRpc';
+import { isStorageTrashReceiptSettled } from '@/sync/domains/machines/storage/trashReceipt';
 import { useTrashReceiptSources } from '@/sync/domains/machines/storage/useTrashReceiptSources';
 import type { StoragePileBar } from '@/components/machines/storage/storagePileModel';
 import { checkMachineStorageItemsViaAction } from '@/sync/domains/machines/storage/machineRpc';
-import { MachineProcessesCheckResultV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
+import { MachineProcessesCheckResultV1Schema, type MachineProcessesStartAgainResultV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 
 import {
   readResourceProposalApproval,
@@ -53,6 +54,7 @@ export type ResourceProposalDecisionOptions = Readonly<{
 
 export type ResourceProposalController = Readonly<{
   model: ResourceProposalModel;
+  serverId: string | null;
   rows: readonly ResourceProposalRow[];
   check: ResourceProposalCheck;
   display: ResourceProposalDisplay;
@@ -87,15 +89,15 @@ export type ResourceProposalController = Readonly<{
   retryItem: ((key: string, confirmedRow?: ResourceProposalRow) => Promise<'confirm_keep' | void>) | null;
   retried: ReadonlyMap<string, ResourceProposalOutcome>;
   /** After a stop: the process owner's Start again. */
-  startAgain: ((key: string) => Promise<boolean>) | null;
+  startAgain: ((key: string) => Promise<MachineProcessesStartAgainResultV1 | null>) | null;
   startAgainReview: React.ReactElement | null;
-  startedAgain: ReadonlySet<string>;
+  startAgainResults: ReadonlyMap<string, MachineProcessesStartAgainResultV1>;
   /** One receipt per retry that moved something: its own batch, with Undo and Empty now. */
   retryReceipts: readonly ResourceProposalRetryReceipt[];
 }>;
 
 function isSameKeep(
-  before: ResourceProposalItemFacts | null | undefined,
+  before: Pick<ResourceProposalItemFacts, 'verdict' | 'expect' | 'reason' | 'loses' | 'keptByGuard'> | null | undefined,
   after: ResourceProposalItemFacts | undefined,
 ): boolean {
   if (!before || !after || after.status !== 'present' || after.verdict !== 'keep') return false;
@@ -106,6 +108,18 @@ function isSameKeep(
     && before.keptByGuard?.ref === after.keptByGuard?.ref
     && before.keptByGuard?.label === after.keptByGuard?.label
     && before.keptByGuard?.reason === after.keptByGuard?.reason;
+}
+
+function isSameKeepAfterCheck(before: ResourceProposalRow | undefined, after: ResourceProposalItemFacts | undefined): boolean {
+  if (before?.facts) return isSameKeep(before.facts, after);
+  if (!before?.reason) return false;
+  return isSameKeep({
+    verdict: before.verdict,
+    expect: before.item.operand.expect,
+    reason: before.reason,
+    // The card shows the primary reason as the loss when no explicit losses are available.
+    loses: after?.loses.length === 0 ? [] : [before.reason],
+  }, after);
 }
 
 type CheckClients = Readonly<{
@@ -348,7 +362,7 @@ export function useResourceProposalCheck(
     }
     return outcomes;
   }, [retried, retryReceipts]);
-  const [startedAgain, setStartedAgain] = React.useState<ReadonlySet<string>>(() => new Set());
+  const [startAgainResults, setStartAgainResults] = React.useState<ReadonlyMap<string, MachineProcessesStartAgainResultV1>>(() => new Map());
   const runRef = React.useRef<AbortController | null>(null);
   const pileResult = React.useMemo(() => model?.kind === 'storage' && approval?.status === 'executed'
     ? readResourceProposalPileResult(approval.execution?.result) : null,
@@ -365,26 +379,26 @@ export function useResourceProposalCheck(
   const [trashReceipts, setTrashReceipts] = React.useState<ReadonlyMap<string, ResourceProposalTrashReceipt>>(() => new Map());
   const trashActions = useResourceProposalTrashActions(receiptSources.scope, trashReceipts, setTrashReceipts);
   React.useEffect(() => {
-    if (!model || receiptResults.length === 0) return;
-    // Reopening refreshes the approval snapshot: retry failed reads, not settled outcomes.
-    // A retry also adds its own receipt without overwriting earlier settled batches.
-    const pendingResults = receiptResults.filter(result => !trashReceipts.has(result.batchId)
-      || trashReceipts.get(result.batchId)?.kind === 'checking'
-      || trashReceipts.get(result.batchId)?.kind === 'unavailable');
-    if (pendingResults.length === 0) return;
-    if (receiptScope && !receiptSources.unavailable && !receiptSources.ready) {
-      const missing = pendingResults.filter(result => !trashReceipts.has(result.batchId));
-      if (missing.length) setTrashReceipts(current => new Map([...current,
-        ...missing.map(result => [result.batchId, { kind: 'checking' } as ResourceProposalTrashReceipt] as const)]));
-      return;
-    }
-    const { entries, activity } = receiptSources;
-    setTrashReceipts(current => new Map([...current, ...pendingResults.map(result => [result.batchId,
-      receiptScope && !receiptSources.unavailable && entries && activity
-        ? deriveResourceProposalTrashReceipt(result, entries, activity)
-        : { kind: 'unavailable' } as ResourceProposalTrashReceipt] as const)]));
-  }, [model?.machineId, serverId, receiptResults, receiptScope, receiptSources.ready,
-    receiptSources.unavailable, receiptSources.entries, receiptSources.activity]);
+    if (receiptResults.length === 0) return;
+    const { entries, activity, ready, unavailable } = receiptSources;
+    const waiting = receiptScope && !unavailable && !ready;
+    setTrashReceipts(current => {
+      let updated: Map<string, ResourceProposalTrashReceipt> | undefined;
+      for (const result of receiptResults) {
+        const previous = current.get(result.batchId);
+        if (previous?.kind === 'ready' && (isStorageTrashReceiptSettled(previous) || waiting || !entries || !activity || unavailable)) continue;
+        const next: ResourceProposalTrashReceipt = waiting
+          ? { kind: 'checking' }
+          : receiptScope && !unavailable && entries && activity
+            ? deriveResourceProposalTrashReceipt(result, entries, activity, previous?.kind === 'ready' ? previous : undefined)
+            : { kind: 'unavailable' };
+        if (next === previous || (next.kind !== 'ready' && next.kind === previous?.kind)) continue;
+        updated ??= new Map(current);
+        updated.set(result.batchId, next);
+      }
+      return updated ?? current;
+    });
+  }, [receiptResults, receiptScope, receiptSources.ready, receiptSources.unavailable, receiptSources.entries, receiptSources.activity]);
 
   const runCheck = React.useCallback(
     (acknowledged: boolean) => {
@@ -392,7 +406,7 @@ export function useResourceProposalCheck(
       runRef.current?.abort();
       const controller = new AbortController();
       runRef.current = controller;
-      const previousFacts = new Map(rowsRef.current.map(row => [row.item.key, row.facts]));
+      const previousRows = new Map(rowsRef.current.map(row => [row.item.key, row]));
       setCheck((previous) => ({
         kind: 'checking',
         previous:
@@ -416,11 +430,9 @@ export function useResourceProposalCheck(
           if (result) {
             const { facts } = result;
             // Confirmation names a current loss. A different owner/work state needs fresh consent.
-            setConfirmedKeep(current => new Set([...current].filter(key => {
-              const before = previousFacts.get(key);
-              const after = facts.get(key);
-              return isSameKeep(before, after);
-            })));
+            setConfirmedKeep(current => new Set([...current].filter(key =>
+              isSameKeepAfterCheck(previousRows.get(key), facts.get(key)),
+            )));
             // A changed item keeps its tick only while it is still something the person can approve.
             setSelection(
               (current) => {
@@ -598,6 +610,7 @@ export function useResourceProposalCheck(
     ? display.result.outcomes.filter((outcome) => outcome.outcome === 'ended').map((outcome) => outcome.ref) : [];
   return {
     model,
+    serverId,
     approvedKeys,
     rows,
     check,
@@ -618,12 +631,12 @@ export function useResourceProposalCheck(
     retried: retriedOutcomes,
     startAgain: model.actionId === 'machines.processes.stop' && endedKeys.length > 0 && serverId
       ? async (key: string) => {
-          const started = await startResourceProposalProcessAgain(model.machineId, key, serverId, reviewEffect);
-          if (started) setStartedAgain((current) => new Set(current).add(key));
-          return started;
+          const result = await startResourceProposalProcessAgain(model.machineId, key, serverId, reviewEffect);
+          if (result) setStartAgainResults((current) => new Map(current).set(key, result));
+          return result;
         }
       : null,
-    startedAgain,
+    startAgainResults,
     startAgainReview,
     retryReceipts: retryReceipts.map((receipt): ResourceProposalRetryReceipt => {
       const current = trashReceipts.get(receipt.result.batchId);

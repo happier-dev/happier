@@ -124,7 +124,9 @@ export function createSessionBoardWidgetActionPortV1(
       if (intent.kind === 'add' && existing) return fail('widget_instance_already_exists');
       if (intent.kind !== 'add' && !existing) return fail('widget_instance_not_found');
       const call = async (actionId: 'session.board.item.upsert' | 'session.board.item.remove' | 'session.board.layout.update', input: unknown, instance: unknown) => {
-        const result = await action({ actionId, input, context: { ...context, serverId: surface.serverId }, signal });
+        const result = await action({ actionId, input, context: { ...context, serverId: surface.serverId,
+          ...(intent.kind === 'add' && intent.captureForMove ? { authority: 'account_automation' } : {}),
+        }, signal });
         const corresponding = parseSessionBoardActionPortResultV1(actionId, input, result, { expectedServerId: surface.serverId, expectedSessionId: sessionId });
         if (!corresponding.success) return fail('invalid_action_output');
         const rejected = ActionExecuteFailureSchema.safeParse(result);

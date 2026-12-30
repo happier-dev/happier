@@ -13,7 +13,7 @@ import axios from '@/api/client/credentialAxios';
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { getRandomBytes } from '@/api/encryption';
 import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
-import { openResourceDataKey, readOwnAccountXWingPublicKey, ResourceDataKeyUnavailableError } from '@/api/encryption/resourceDataKey';
+import { openResourceDataKey, readOwnAccountXWingPublicKey, ResourceDataKeyUnavailableError, sealOwnResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -90,6 +90,10 @@ export function createCliPluginCollectionSharingActionDeps(
           readPredecessorHistory: storage.readPredecessorHistory,
           readWritePolicy: async () => storage.admittedWritePolicy,
           randomBytes: getRandomBytes,
+          sealOwnDataKey: key => {
+            if (!credentials.encryption) throw new ResourceDataKeyUnavailableError();
+            return sealOwnResourceDataKey(credentials.encryption, 'collection', key);
+          },
           readOwnXWingPublicKey: () => readOwnAccountXWingPublicKey(credentials),
           openKey: async (encryptedDataKey, history) => {
             try {

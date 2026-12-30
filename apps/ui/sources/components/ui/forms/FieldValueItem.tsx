@@ -49,6 +49,8 @@ export type FieldValueItemProps = Omit<ItemProps, 'rightElement' | 'onPress' | '
     saveButton?: Readonly<{ note?: string }>;
     /** Called with each draft as the field keeps it (e.g. to clear a refusal the user is correcting). */
     onDraftChange?: (draft: string) => void;
+    /** Lets a related edit include the text still held by this field. */
+    readDraftRef?: React.Ref<() => string>;
     /** `integer` and `decimal` keep the draft to digits and return an empty draft to the saved value. */
     kind?: FieldValueKind;
     /** A number that may be negative: the draft keeps one leading minus. */
@@ -70,6 +72,8 @@ export type FieldValueItemProps = Omit<ItemProps, 'rightElement' | 'onPress' | '
     /** Names the field; defaults to the row title. */
     fieldAccessibilityLabel?: string;
     error?: string | null;
+    /** The refusal's other way forward: a button, after a plain sentence saying what it does. Shown only with `error`. */
+    errorAction?: Readonly<{ label: string; note: string; onPress: () => void; testID?: string }>;
     /** Focus the field when it appears (a value the user just asked to type). */
     autoFocus?: boolean;
 }>;
@@ -106,6 +110,7 @@ export const FieldValueItem = React.memo(function FieldValueItem(props: FieldVal
         onCommit,
         saveButton,
         onDraftChange,
+        readDraftRef,
         kind = 'text',
         signed = false,
         allowEmpty,
@@ -119,23 +124,26 @@ export const FieldValueItem = React.memo(function FieldValueItem(props: FieldVal
         autoComplete,
         fieldAccessibilityLabel,
         error,
+        errorAction,
         autoFocus,
         accessoryLayout = 'adaptive',
         ...itemProps
     } = props;
     // The draft, its filtering and the commit rule are the shared owner's (a plugin page field
     // typed in place commits through the same one).
-    const [saving, setSaving] = React.useState(false);
+    const [pendingSaves, setPendingSaves] = React.useState(0);
+    const saving = pendingSaves > 0;
     const save = (draft: string) => {
         const answer = onCommit(draft);
         if (saveButton && answer instanceof Promise) {
-            setSaving(true);
-            const settled = () => setSaving(false);
+            setPendingSaves(count => count + 1);
+            const settled = () => setPendingSaves(count => count - 1);
             void answer.then(settled, settled);
         }
         return answer;
     };
     const field = useHappierFieldValueDraft({ value, committedValue, onCommit: save, onDraftChange, kind, signed, allowEmpty, stepper });
+    React.useImperativeHandle(readDraftRef, () => () => field.draft, [field.draft]);
     const unsaved = saveButton !== undefined && field.draft !== (committedValue ?? value);
     const { theme } = useUnistyles();
 
@@ -177,6 +185,12 @@ export const FieldValueItem = React.memo(function FieldValueItem(props: FieldVal
             // The refusal sits beneath the whole row, so the field keeps its place and the row grows below it.
             bottomElement={error || unsaved ? <View style={stylesheet.save}>
                 {error ? <FieldErrorText testID={fieldTestID ? `${fieldTestID}.error` : undefined}>{error}</FieldErrorText> : null}
+                {error && errorAction ? <>
+                    <Text testID={errorAction.testID ? `${errorAction.testID}.note` : undefined} style={stylesheet.saveNote}>{errorAction.note}</Text>
+                    <HappierFormActions>
+                        <RoundButton testID={errorAction.testID} size="small" display="secondary" title={errorAction.label} onPress={errorAction.onPress} />
+                    </HappierFormActions>
+                </> : null}
                 {unsaved && saveButton?.note ? <Text style={stylesheet.saveNote}>{saveButton.note}</Text> : null}
                 {unsaved ? <HappierFormActions>
                     <RoundButton testID={fieldTestID ? `${fieldTestID}.save` : undefined} size="small" title={t('common.save')}

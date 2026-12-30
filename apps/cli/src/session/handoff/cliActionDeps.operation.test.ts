@@ -27,6 +27,7 @@ import { join } from 'node:path';
 import { registerMachineSessionHandoffRpcHandlers } from '@/api/machine/sessionHandoff/handlers';
 import type { RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { MACHINE_SESSION_LIFECYCLE_RPC_SCOPES } from '@/rpc/handlers/actionSpecRpcRegistration';
+import { encryptSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
 
 vi.mock('socket.io-client', () => ({ io: vi.fn() }));
@@ -123,6 +124,68 @@ it.each(['destination', 'source', 'approved copy'] as const)('reads Handoff %s w
     }
   }
   expect(observedSignedReads).toEqual([]);
+});
+
+it('dispatches the signed recap on the requester installation while preserving the friend as the source', async () => {
+  const sessionId = 'cmwagqalz008omccdtt4qggcq';
+  const machineId = 'own-controller';
+  const installationId = 'own-installation';
+  const sourceMachineId = 'friend';
+  const home = 'handoff-home';
+  const serverHttpBaseUrl = 'https://handoff.example.test';
+  const target = { kind: 'machine' as const, machineId };
+  const secret = new Uint8Array(32).fill(7);
+  const credentials = { token: 'requester-fixture', encryption: { type: 'legacy' as const, secret } };
+  const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'handoff-admission', binding: {
+    actionId: 'session.handoff', accountId: 'requester', custodianAccountId: 'requester',
+    authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'e2ee',
+    serverIdentityId: home, machineId, installationId, target, requestId: 'handoff-request',
+    requestEnvelopeDigest: 'a'.repeat(43), handoffAdmission: { sessionId, sourceMachineId,
+      sourceInstallationId: 'friend-installation', sourceCustodianAccountId: 'friend-account',
+      targetMachineId: machineId, targetInstallationId: installationId, targetCustodianAccountId: 'requester',
+      recap: true, controllerMachineId: machineId },
+  } });
+  const session = createCurrentSessionProjectionRecordFixture({ id: sessionId, encryptionMode: 'e2ee', share: null,
+    metadata: encryptSessionPayload({ ctx: { encryptionVariant: 'legacy', encryptionKey: secret },
+      payload: { machineId: sourceMachineId, path: '/friend/repo' } }),
+    effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
+      capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) } });
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ features: {} })));
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    const path = new URL(String(url)).pathname;
+    if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'e2ee', version: 1,
+      signingKeyFingerprint: 'a'.repeat(64), contentKeyFingerprint: 'b'.repeat(64), updatedAt: 1,
+      recipientEnvelopeReadiness: { status: 'unavailable', reason: 'encryption_setup_required' } } };
+    if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session } };
+    throw new Error(`The controller must not dispatch the handoff to Home: ${path}`);
+  });
+  const admitted = await projectRequesterAccountActionAuthorization({ authorization, serverIdentityId: home, bootstrap: {
+    attribution: { serverId: home, accountId: 'requester', machineId, installationId },
+    credentials, serverHttpBaseUrl, isCurrent: async () => true,
+  } });
+  if (!admitted) throw new Error('Requester custody was not admitted');
+  const rpc = new RpcHandlerManager({ scopePrefix: machineId, encryptionMode: 'plain' });
+  registerMachineSessionHandoffRpcHandlers({ rpcHandlerManager: rpc, localMachineId: machineId,
+    coordinateSessionHandoff: async ({ actionInput: request, context }) => {
+      if (!context?.continueHandoffRecap) throw new Error('The App continuation was lost');
+      return { ok: true, result: { request, reply: await context.continueHandoffRecap({ phase: 'leave' }) } };
+    } });
+  const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId, mode: 'e2ee', ctx: null,
+    serverId: home, serverIdentityId: home, serverHttpBaseUrl, externalActionMachineInstallationId: installationId,
+    externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32)).secretKey,
+    machineActionDirectTargetTransport: { machineId, invoke: (method, request, options) => rpc.invokeLocal(method, request, options) },
+  });
+  const context = { surface: 'ui' as const, authority: 'present_user' as const, externalActionExecutionAuthorization: admitted,
+    externalActionTarget: target, machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'requester',
+      machineId, installationId, role: 'manage' as const, encryptionMode: 'e2ee' as const },
+    continueHandoffRecap: async () => ({ ok: true as const }) };
+  const input = { sessionId, targetMachineId: machineId, targetPath: '/own/repo',
+    workspaceAction: { kind: 'relationship' as const, relationshipId: 'link', flushBeforeCommit: true } };
+  await expect(deps.sessionHandoffStart!(input, context)).resolves.toMatchObject({
+    request: { sourceMachineId, targetMachineId: machineId }, reply: { ok: true },
+  });
+  await expect(deps.sessionHandoffStart!({ ...input, targetMachineId: 'third' }, context))
+    .resolves.toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
 });
 
 it('retains admitted handoff custody through source enrichment and rejects a changed destination on replay', async () => {

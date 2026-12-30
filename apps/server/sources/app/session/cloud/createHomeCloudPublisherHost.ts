@@ -26,6 +26,7 @@ export function createHomeCloudPublisherHost(
 ) {
     const lifetime = new AbortController();
     const active = new Map<string, Publisher>();
+    const stops = new WeakMap<Publisher, Promise<SessionStopResult>>();
     const opening = new Set<Promise<void>>();
     const unsubscribePending = replyChanges.onSessionInputReplyChange(change => {
         if (change === null) {
@@ -36,9 +37,9 @@ export function createHomeCloudPublisherHost(
     });
 
     async function release(publisher: Publisher, mutationId: string,
-        reason: Parameters<Publisher['close']>[0] = 'runtime_recovery', publisherDisconnected?: true) {
+        reason: Parameters<Publisher['close']>[0] = 'runtime_recovery', publisherDisconnected?: true, finishCancellation?: Promise<void>) {
         try {
-            return await publisher.close(reason, mutationId, publisherDisconnected);
+            return await publisher.close(reason, mutationId, publisherDisconnected, finishCancellation);
         } finally {
             const { sessionId } = publisher.authority;
             if (active.get(sessionId) === publisher) active.delete(sessionId);
@@ -61,10 +62,11 @@ export function createHomeCloudPublisherHost(
                 features: { isEnabled: featureId => isFeatureId(featureId) && isServerFeatureEnabledForRequest(featureId, env) },
                 signal: lifetime.signal,
                 openSignal: input.openSignal ?? lifetime.signal,
-                onRuntimeEnded() {
+                onRuntimeEnded(recoverReply) {
                     void registration.then(async publisher => {
                         await publisher.opened.publication.drain().catch(params.reportCleanupFailure);
-                        await release(publisher, input.requester.requestId);
+                        const closed = await release(publisher, input.requester.requestId);
+                        if (recoverReply && closed.status === 'closed') await takeUpRunningTurns([sessionId]);
                     }, () => undefined).catch(params.reportCleanupFailure);
                 },
             });
@@ -80,22 +82,115 @@ export function createHomeCloudPublisherHost(
         return pending.finally(() => opening.delete(pending));
     };
 
-    async function readActive(placement: HomeSessionRuntimePlacement, signal?: AbortSignal): Promise<Publisher | undefined> {
+    function takeUpRunningTurns(sessionIds?: readonly string[]) {
+        return takeUpRunningHomeCloudTurns({
+            sessionIds, openPublisher, signal: lifetime.signal, reportCleanupFailure: params.reportCleanupFailure,
+        });
+    }
+
+    function readLocalPublisher(placement: HomeSessionRuntimePlacement): Publisher | undefined {
         const publisher = active.get(placement.sessionId);
-        if (!publisher || publisher.signal.aborted || signal?.aborted || publisher.authority.homeId !== placement.homeId
-            || publisher.authority.accountId !== placement.accountId) return undefined;
+        if (publisher?.authority.homeId === placement.homeId && publisher.authority.accountId === placement.accountId) {
+            return publisher;
+        }
+    }
+
+    async function readActive(placement: HomeSessionRuntimePlacement, signal?: AbortSignal,
+        publisher = readLocalPublisher(placement)): Promise<Publisher | undefined> {
+        if (!publisher || publisher.signal.aborted || signal?.aborted) return undefined;
         const current = await inReadSnapshot(tx => hasExactCurrentPublisherAuthorityInTx(
             tx, publisher.authority, placement.accountId, placement.sessionId, undefined, { admittedWork: true },
         ), { signal, transactionClass: 'home-cloud-active-publisher' });
         return current && !publisher.signal.aborted ? publisher : undefined;
     }
 
+    function beginCancellation(publisher: Publisher, requester: HomeCloudRequester, signal: AbortSignal,
+        scope: 'turn' | 'session', waitForStart = false) {
+        const { opened } = publisher;
+        const dispatched = opened.canObserveStopDispatch ? Promise.withResolvers<void>() : undefined;
+        let providerStopAccepted = false;
+        let reply: 'acknowledged' | 'answered' | undefined;
+        const cancellation = opened.runAdmittedEffect(requester, signal, async () => {
+            const turnId = opened.runtime.readActiveTurnId();
+            try {
+                await opened.runtime.cancelTurn('user', { waitForStart });
+            } catch (error) {
+                const late = reply === 'acknowledged';
+                reply = 'answered';
+                if ((scope === 'session' || late) && isPluginError(error)
+                    && error.code !== 'session_publisher_authority_lost') {
+                    // The invocation still owns the credentials used to redact the vendor's reply.
+                    if (turnId && opened.runtime.readActiveTurnId() === turnId) {
+                        await opened.publication.publishStopRefusal(error, requester.requestId).catch(params.reportCleanupFailure);
+                    }
+                    // Session-wide Stop for pause-based vendors retires Home and lets the next publisher observe the turn.
+                    if (scope === 'turn' || !opened.stopTargetsRun) return;
+                }
+                throw error;
+            }
+        }, dispatched && {
+            onHttpDispatch: dispatched.resolve,
+            onProviderStopAccepted: () => { providerStopAccepted = true; },
+        }).then(
+            () => {
+                reply = 'answered';
+                return { status: 'answered' } as const;
+            },
+            (error: unknown) => {
+                reply = 'answered';
+                return { status: 'failed', error } as const;
+            },
+        );
+        return {
+            // The direct transport reports when Stop reaches the vendor. The Broker reports its result.
+            dispatched: dispatched ? Promise.race([dispatched.promise, cancellation]) : cancellation,
+            async outcome() {
+                // Once accepted, finish the local receipt write.
+                if (!dispatched || providerStopAccepted || reply === 'answered') return await cancellation;
+                reply = 'acknowledged';
+                return { status: 'pending' } as const;
+            },
+            async finish() {
+                const outcome = await cancellation;
+                if (outcome.status === 'failed') params.reportCleanupFailure(outcome.error);
+            },
+        };
+    }
+
+    async function stopAndClose(publisher: Publisher, requester: HomeCloudRequester, stop?: SessionExplicitStopV1): Promise<SessionStopResult> {
+        if (publisher.retainedTurnReady) await publisher.retainedTurnReady;
+        if (stop) await publisher.opened.recordStopHold(stop);
+        const { opened } = publisher;
+        const { sessionId } = publisher.authority;
+        // Closing the Session would lose a person's Stop that still waits for its turn to start.
+        const cancellation = beginCancellation(publisher, requester, publisher.signal, 'session', stop !== undefined);
+        await cancellation.dispatched;
+        await opened.publishTurnProgress(null);
+        await opened.publication.drain().catch(params.reportCleanupFailure);
+        const outcome = await cancellation.outcome();
+        if (outcome.status === 'failed') {
+            const { error } = outcome;
+            // Losing the publisher fence still bars the close.
+            if (publisher.signal.aborted || !isPluginError(error) || error.code === 'session_publisher_authority_lost') throw error;
+            params.reportCleanupFailure(error);
+        }
+        const finishCancellation = outcome.status === 'pending' ? cancellation.finish() : undefined;
+        // A session-wide Stop may still be ending this turn. Leave it for the next publisher to observe.
+        const disconnected = outcome.status === 'failed' || (finishCancellation && opened.stopTargetsRun);
+        const closed = await release(publisher, requester.requestId, 'session_closed',
+            disconnected ? true : undefined, finishCancellation);
+        if (closed.status === 'closed' || closed.status === 'closed_replay') return { sessionId, stopped: true };
+        if (closed.status === 'already_inactive') {
+            return { sessionId, stopped: false, stopOutcome: { status: 'already_stopped', reason: 'no_runtime_session_inactive' } };
+        }
+        return { sessionId, stopped: false, stopOutcome: {
+            status: 'stopped_projection_unconfirmed', reason: 'relay_inactive_not_observed',
+        } };
+    }
+
     return {
         openPublisher,
-        /** After a restart, and when the Session of a process that crashed has expired. */
-        takeUpRunningTurns: (sessionIds?: readonly string[]) => takeUpRunningHomeCloudTurns({
-            sessionIds, openPublisher, signal: lifetime.signal, reportCleanupFailure: params.reportCleanupFailure,
-        }),
+        takeUpRunningTurns,
         async stopPublisher(input: Readonly<{
             placement: HomeSessionRuntimePlacement;
             requester: HomeCloudRequester;
@@ -105,34 +200,42 @@ export function createHomeCloudPublisherHost(
             const { placement, requester, signal, stop } = input;
             const { sessionId } = placement;
             signal.throwIfAborted();
-            const publisher = await readActive(placement, signal);
+            const observedPublisher = readLocalPublisher(placement);
+            const underway = observedPublisher && stops.get(observedPublisher);
+            if (underway) return await underway;
+
+            let publisher = observedPublisher && await readActive(placement, signal, observedPublisher);
+            // The checked generation may have closed while its concurrent Stop was underway.
+            const joined = observedPublisher && stops.get(observedPublisher);
+            if (joined) return await joined;
+            const opensToStop = !publisher;
             if (!publisher) {
                 const metadata = await readAdmittedHomeCloudOwnerMetadata({ sessionId, ownerAccountId: placement.accountId });
                 if (metadata.active) throw new PluginError({ code: 'target_unavailable', effectAttempted: false });
-                return { sessionId, stopped: false, stopOutcome: { status: 'already_stopped', reason: 'no_runtime_session_inactive' } };
+                const runtime = metadata.ownerEnvelope.v.runtime;
+                if (!metadata.runningTurnId || !runtime?.cloudBrokerStartOperationId || runtime.cloudStopAcceptedTurnId === metadata.runningTurnId) {
+                    return { sessionId, stopped: false, stopOutcome: { status: 'already_stopped', reason: 'no_runtime_session_inactive' } };
+                }
+                await takeUpRunningHomeCloudTurns({
+                    sessionIds: [sessionId], openPublisher, signal, reportCleanupFailure: params.reportCleanupFailure, stopRequester: requester,
+                });
+                // Opened a moment ago for this Stop. From here on only the release below may end it, also when the request goes away.
+                publisher = readLocalPublisher(placement);
+                if (!publisher) throw new PluginError({ code: 'target_unavailable', effectAttempted: false });
+                const recoveredStop = stops.get(publisher);
+                if (recoveredStop) return await recoveredStop;
             }
-            if (stop) await publisher.opened.recordStopHold(stop);
-            let publisherDisconnected: true | undefined;
+            const stopping = publisher;
+            const operation = Promise.resolve().then(() => stopAndClose(stopping, requester, stop));
+            stops.set(stopping, operation);
             try {
-                await publisher.opened.runAdmittedEffect(requester, signal, () => publisher.opened.runtime.cancelTurn('user'));
+                return await operation;
             } catch (error) {
-                // Requester admission has already succeeded. Losing the publisher fence still bars the close.
-                if (signal.aborted || publisher.signal.aborted || !isPluginError(error)
-                    || error.code === 'session_publisher_authority_lost') throw error;
-                publisherDisconnected = true;
-                params.reportCleanupFailure(error);
+                stops.delete(stopping);
+                // Nothing else may use what this Stop opened for itself.
+                if (opensToStop) await release(stopping, requester.requestId).catch(params.reportCleanupFailure);
+                throw error;
             }
-            // The vendor's end no longer comes here, so nothing else would take back "Can't reach".
-            await publisher.opened.publishTurnProgress(null);
-            await publisher.opened.publication.drain().catch(params.reportCleanupFailure);
-            const closed = await release(publisher, requester.requestId, 'session_closed', publisherDisconnected);
-            if (closed.status === 'closed' || closed.status === 'closed_replay') return { sessionId, stopped: true };
-            if (closed.status === 'already_inactive') {
-                return { sessionId, stopped: false, stopOutcome: { status: 'already_stopped', reason: 'no_runtime_session_inactive' } };
-            }
-            return { sessionId, stopped: false, stopOutcome: {
-                status: 'stopped_projection_unconfirmed', reason: 'relay_inactive_not_observed',
-            } };
         },
         async cancelAdmittedTurn(input: Readonly<{
             placement: HomeSessionRuntimePlacement;
@@ -158,7 +261,12 @@ export function createHomeCloudPublisherHost(
                     });
                     await opened.publication.drain().catch(params.reportCleanupFailure);
                 } else {
-                    await opened.runAdmittedEffect(input.requester, input.signal ?? signal, () => opened.runtime.cancelTurn('user'));
+                    const cancellation = beginCancellation(publisher, input.requester, input.signal ?? signal, 'turn');
+                    await cancellation.dispatched;
+                    await opened.publication.drain().catch(params.reportCleanupFailure);
+                    const outcome = await cancellation.outcome();
+                    if (outcome.status === 'failed') throw outcome.error;
+                    if (outcome.status === 'pending') void cancellation.finish();
                 }
             } catch (error) {
                 if (!isPluginError(error)) throw error;

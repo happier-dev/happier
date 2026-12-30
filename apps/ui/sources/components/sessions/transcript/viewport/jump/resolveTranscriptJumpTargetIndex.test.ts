@@ -91,6 +91,16 @@ describe('resolveTranscriptJumpTargetIndex', () => {
         });
     });
 
+    it('refuses a neighboring row for an exact sequence jump', () => {
+        expect(resolveTranscriptJumpTargetIndex({
+            target: { kind: 'seq', seq: 2301, exact: true },
+            items: loadedWindowItems,
+            resolveSeqForMessageId,
+            hasMoreOlder: true,
+            hasMoreNewer: false,
+        })).toEqual({ status: 'not-found', reason: 'unavailable' });
+    });
+
     it('resolves a route-message-id target to the mounted transcript item', () => {
         const result = resolveTranscriptJumpTargetIndex({
             target: { kind: 'route-message-id', routeMessageId: 'server:msg-2300' },

@@ -188,6 +188,45 @@ it('replaces the E2EE password through one existing-Account key proof before per
     await waitForHomeGovernance(async () => expect(await TokenStorage.getCredentialsForServerUrl(HOME_A_URL, { serverId: homeAProfileId })).toEqual({ token, secret: key, encryptionOffAtMs: expect.any(Number) }));
     expect(homes.requestsFor(CHANGE)).toHaveLength(1); await waitForHomeGovernance(() => expect(router.replace).toHaveBeenCalledWith('/'));
 });
+it('reads the committed credential revision after losing the replacement response', async () => {
+    await mount();
+    await proveKey();
+    homes.answer(homeAProfileId, CHANGE, { select: input => {
+        const { expectedCredentialRevision } = AccountPasswordChangeRequestV1Schema.parse(input);
+        homes.answer(homeAProfileId, SECURITY, { body: AccountSecurityGetResponseV1Schema.parse({
+            v: 1, encryptionMode: 'e2ee', nativeEmail: 'person@example.test',
+            password: { status: 'enrolled', revision: expectedCredentialRevision + 1 },
+        }) });
+        return { dispatchThenFail: true };
+    } });
+    await replacePassword();
+    await waitForHomeGovernance(() => expect(screen!.findByTestId('e2ee-password-recovery-error')).not.toBeNull());
+    expect(homes.requestsFor(SECURITY)).toHaveLength(2);
+    expect(homes.requestsFor(PREPARE)).toHaveLength(1);
+    expect(router.replace).not.toHaveBeenCalled();
+
+    homes.answer(homeAProfileId, CHANGE, { body: AccountPasswordMutationResponseV1Schema.parse({ v: 1, status: 'updated' }) });
+    await primary();
+    await waitForHomeGovernance(() => expect(router.replace).toHaveBeenCalledWith('/'));
+    expect(homes.requestsFor(CHANGE).map(request =>
+        AccountPasswordChangeRequestV1Schema.parse(request.input).expectedCredentialRevision)).toEqual([7, 8]);
+});
+
+it('returns to key proof when the Home cannot reconcile the reset', async () => {
+    await mount();
+    await proveKey();
+    homes.answer(homeAProfileId, CHANGE, { select: () => {
+        homes.answer(homeAProfileId, SECURITY, { dispatchThenFail: true });
+        return { dispatchThenFail: true };
+    } });
+    await replacePassword();
+    await waitForHomeGovernance(() => expect(screen!.findByTestId('restore-manual-secret-input')).not.toBeNull());
+    expect(screen!.getTextContent()).toContain(t('settingsAccount.nativePassword.recoveryUnconfirmed'));
+    expect(screen!.findByTestId('e2ee-password-recovery-password')).toBeNull();
+    expect(homes.requestsFor(SECURITY)).toHaveLength(2);
+    expect(homes.requestsFor(CHANGE)).toHaveLength(1);
+});
+
 it('replaces a password using the current tagged backup and original Account locator', async () => {
     const rotated = await createRotatedRecoveryAccountFixture({ homeId: 'srv_home_a', accountId: 'account-1',
         previousSecret: new Uint8Array(32).fill(10), currentSecret: secret });

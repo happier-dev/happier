@@ -136,6 +136,7 @@ const GroupConflictResponseSchema = z.strictObject({
         "connect_group_runtime_state_revision_conflict",
         "connect_group_member_already_exists",
         "connect_group_member_not_found",
+        "connect_group_member_account_required",
         "connect_group_active_profile_not_member",
         "connect_group_source_revision_conflict",
         "connect_group_profile_runtime_cooldown",
@@ -250,6 +251,7 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                 }),
                 403: PresentUserRequiredResponseSchema,
                 409: z.union([QualifiedConnectedAccountCredentialErrorV4Schema, AccountScopedWritePolicyChangedResponseSchema]),
+                503: z.strictObject({ error: z.literal('broker_operation_unavailable') }),
             },
         },
     }, async (request, reply) => {
@@ -271,6 +273,9 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
             ...write,
             ...(savedSecretResourceUpdates ? { savedSecretResourceUpdates: savedSecretResourceUpdates.filter(update => update !== null) } : {}),
         });
+        if (result.status === 'broker_operation_unavailable') {
+            return reply.code(503).send({ error: result.status });
+        }
         if (result.status === 'account_scoped_write_policy_changed') {
             return reply.code(409).send({ error: result.status, currentness: result.currentness });
         }
@@ -412,6 +417,7 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                     error: z.literal("connect_credential_not_found"),
                 }),
                 409: QualifiedConnectedAccountCredentialErrorV4Schema,
+                503: z.strictObject({ error: z.literal('broker_operation_unavailable') }),
             },
         },
     }, async (request, reply) => {
@@ -427,6 +433,9 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                     request.body.replacementContentEnvelope,
                 ...(request.body.scopeChange ? { scopeChange: request.body.scopeChange } : {}),
             });
+        if (result.status === 'broker_operation_unavailable') {
+            return reply.code(503).send({ error: result.status });
+        }
         if (
             result.status === "storage_mode_mismatch"
             || result.status === "revision_required"
@@ -1045,6 +1054,11 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
         if (result.status === "already_exists") {
             return reply.code(409).send({
                 error: "connect_group_member_already_exists",
+            });
+        }
+        if (result.status === "member_account_required") {
+            return reply.code(409).send({
+                error: "connect_group_member_account_required",
             });
         }
         if (result.status === "member_not_found") {

@@ -1,0 +1,35 @@
+@import url("/r11/styles/shared/said.css");
+/* Home, what people say: cards on washing lines in the last light. Three lines in front stay; the ones behind are smaller, paler and pulled along. */
+.sc--said { --rope: #a08a86; color: #fff3e6; background: linear-gradient(#24233f, #4a3457 46%, #7d4a5c 82%, #8d5559); }
+:root[data-theme="light"] .sc--said { --rope: #a98a74; color: #33201c; background: linear-gradient(#fdebd2, #fbd9c0 50%, #f4bfae); }
+.scenes .sc--said :is(.sc__h p, .sc__more, .sc__more a:hover) { color: inherit; }
+.sc--said .sc__h { z-index: 4; }
+.sc--said .wl { position: relative; margin-top: clamp(34px, 5vh, 56px); }
+.sc--said .ln { position: relative; z-index: 3; pointer-events: none; } .sc--said .ln + .ln { margin-top: 34px; }
+.sc--said :is(.ln, .wl__b) > svg { position: absolute; left: 0; top: 0; width: 100%; height: 44px; }
+.sc--said .ln ul { display: flex; justify-content: center; align-items: flex-start; gap: clamp(16px, 2.2vw, 44px); margin: 0; padding: 14px 28px 20px; list-style: none; }
+.sc--said .ln--0 ul { padding-right: 64px; } .sc--said .ln--1 ul { padding-left: 70px; padding-right: 12px; }
+.sc--said .wl :is(.ln, .wl__t, .wl__up) .said { --said-bg: #fffaf0; --said-line: transparent; --fg: #2a1a1c; --fg-2: #6d5155; --fill-2: rgba(70, 30, 30, .08); position: relative; padding: 20px 17px 10px; gap: 10px; border-radius: 7px; box-shadow: 0 20px 36px -22px rgba(30, 10, 20, .7); }
+.sc--said .ln .said { flex: 1 1 0; min-width: 0; max-width: 246px; margin-top: calc(var(--y) * 1px); pointer-events: auto; transform-origin: 50% 0; animation: ln 4.8s calc(var(--d) * -1s) ease-in-out infinite alternate; }
+@keyframes ln { from { transform: rotate(-1.4deg); } to { transform: rotate(1.4deg); } }
+.sc--said .ln .said:nth-child(1) { --y: 0; --d: 1.1; } .sc--said .ln .said:nth-child(2) { --y: 9; --d: 3.4; } .sc--said .ln .said:nth-child(3) { --y: 14; --d: .4; } .sc--said .ln .said:nth-child(4) { --y: 14; --d: 2.6; } .sc--said .ln .said:nth-child(5) { --y: 9; --d: 4.1; } .sc--said .ln .said:nth-child(6) { --y: 4; --d: 1.8; } .sc--said .ln .said:nth-child(7) { --y: 0; --d: 3; }
+.sc--said .wl .said::before { content: ""; position: absolute; left: calc(50% - 6px); top: -13px; width: 12px; height: 29px; border-radius: 3px; background: linear-gradient(90deg, #dcab6a, #b67f40); }
+.sc--said .wl blockquote > p { font-size: 15.500px; line-height: 1.38; } .sc--said .wl .said__f { width: 46px; height: 46px; }
+.sc--said .wl figcaption { gap: 0 11px; padding-bottom: 6px; font-size: 13.500px; } .sc--said .wl figcaption > a { flex: 1 1 calc(100% - 58px); padding: 2px 0; line-height: 1.32; }
+.sc--said .wl figcaption > a > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .sc--said .wl figcaption > a > em { white-space: normal; } .sc--said .wl figcaption i { display: none; }
+.sc--said .wl figcaption > small { margin: 4px 0 2px 57px; } .sc--said .wl .said__t { min-height: 32px; margin: 0 -8px -6px auto; padding: 0 8px; }
+/* The lines behind. */
+.sc--said .wl__b { position: absolute; z-index: 1; left: -4%; width: 108%; opacity: .42; filter: blur(.5px) saturate(.8); }
+.sc--said .wl__b--0 { top: 17%; } .sc--said .wl__b--1 { top: 48%; } .sc--said .wl__b--2 { top: 78%; }
+.sc--said .wl__b > svg { height: 26px; }
+.sc--said .wl__t { display: flex; align-items: flex-start; gap: 46px; width: max-content; padding-top: 10px; will-change: transform; }
+.sc--said .wl__t .said { flex: none; zoom: .7; width: 250px; box-shadow: none; cursor: pointer; } .sc--said .wl__t .said * { pointer-events: none; }
+.sc--said .wl__up { position: absolute; inset: 0; z-index: 6; pointer-events: none; }
+.sc--said .wl__up .said { position: absolute; width: 300px; pointer-events: auto; box-shadow: 0 34px 60px -24px rgba(20, 5, 15, .8); animation: up .28s cubic-bezier(.3, 1.4, .5, 1); }
+@keyframes up { from { transform: scale(.62); opacity: .4; } }
+.sc--said .wl__do { position: relative; z-index: 4; display: flex; justify-content: center; padding: 30px 20px 64px; }
+.sc--said .wl__do button { height: 46px; padding: 0 22px; border-radius: 13px; font-size: 16px; font-weight: 500; color: inherit; background: rgba(255, 255, 255, .14); transition: background .2s; } .sc--said .wl__do button:hover { background: rgba(255, 255, 255, .24); }
+:root[data-theme="light"] .sc--said .wl__do button { background: rgba(90, 30, 20, .1); } .sc--said .wl__do button[aria-pressed="true"] { background: #ffd34d; color: #2a1a10; }
+@media (max-width: 1799px) { .sc--said .ln .said:nth-child(7) { display: none; } } @media (max-width: 1499px) { .sc--said .ln .said:nth-child(6) { display: none; } } @media (min-width: 700px) and (max-width: 1019px) { .sc--said .ln .said:nth-child(5) { display: none; } }
+@media (max-width: 699px) { .sc--said .wl__b { display: none; } .sc--said .ln { pointer-events: auto; } .sc--said .wl .ln ul { justify-content: flex-start; gap: 16px; overflow-x: auto; padding: 14px 20px 26px; scroll-snap-type: x proximity; scrollbar-width: none; } .sc--said .ln--1 ul { scroll-padding: 0; } .sc--said .ln .said.said { display: flex; flex: 0 0 236px; scroll-snap-align: center; } .sc--said .ln + .ln { margin-top: 14px; } }
+@media (prefers-reduced-motion: reduce) { .sc--said .wl .said { animation: none; } }

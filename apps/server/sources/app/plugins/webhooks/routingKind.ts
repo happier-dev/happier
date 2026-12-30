@@ -1,10 +1,10 @@
 import { timingSafeEqual } from "node:crypto";
 
 import { TELEGRAM_UPDATES_WEBHOOK_VERIFIER } from "@happier-dev/plugins-channel-telegram/hosted";
-import { readTelegramAdmittedChatV1, type PluginWebhookDiscordInstallationScopeV1, type PluginWebhookEndpointBindingV1, type PluginWebhookEndpointSetupV1, type PluginWebhookRoutingPolicyV1 } from "@happier-dev/protocol/plugins/webhooks/endpointV1";
+import { readTelegramAdmittedChatV1, type PluginWebhookEndpointBindingV1, type PluginWebhookEndpointSetupV1, type PluginWebhookRoutingPolicyV1 } from "@happier-dev/protocol/plugins/webhooks/endpointV1";
 import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, readPluginWebhookSenderPolicyKindV1, type PluginWebhookVerifierV1 } from "@happier-dev/protocol/plugins/contributions/webhooks";
 
-import { createPluginWebhookIdentityFingerprintV1 } from "./checkIdDigest";
+import { createPluginWebhookIdentityFingerprintV1, discordProviderInstallationIdV1 } from "@happier-dev/protocol/plugins/webhooks/installationIdentityV1";
 import type { VerifiedPluginWebhookSenderV1 } from "./verifiers/catalog";
 
 /**
@@ -32,7 +32,7 @@ export function isPluginWebhookRoutingPolicyCompatibleV1(params: Readonly<{
     // Keep existing bindings readable so they can be managed and reconfigured.
     if (policy === undefined && params.verifierKind !== TELEGRAM_UPDATES_WEBHOOK_VERIFIER
         && params.verifierKind !== 'linear_hmac_sha256_v1') return true;
-    // Telegram's chat is typed at setup or chosen by the pairing message; both rules end in the same allow-list.
+    // Pairing selects the place for the same Telegram sender allow-list.
     if (policy === "telegramSenderPairingV1") return params.verifierKind === TELEGRAM_UPDATES_WEBHOOK_VERIFIER;
     return policy === readPluginWebhookSenderPolicyKindV1(params.verifierKind);
 }
@@ -53,6 +53,13 @@ export function decidePluginWebhookSenderV1(
         if (sender?.kind !== "telegramSenderAllowListV1" || !sender.pairingCodeDigest || !policy.code
             || now.getTime() >= policy.code.expiresAtMs
             || !timingSafeEqual(Buffer.from(sender.pairingCodeDigest), Buffer.from(policy.code.digest))) return { kind: "refused" };
+        if (sender.pairingBotUsername !== undefined) {
+            if (sender.pairingBotUsername !== policy.code.botUsername) return { kind: "refused" };
+            return { kind: "pairs", policy: {
+                kind: policy.kind, pairedChatId: sender.chatId,
+                pairedMessageThreadId: sender.messageThreadId, pairedSenderId: sender.senderId,
+            } };
+        }
         return { kind: "pairs", policy: { kind: policy.kind, pairedChatId: sender.chatId } };
     }
     return { kind: isSenderListed(verifierKind, policy, sender) ? "allowed" : "refused" };
@@ -100,11 +107,7 @@ export function slackProviderInstallationIdV1(teamId: string, appId: string): st
     return createPluginWebhookIdentityFingerprintV1([teamId, appId]);
 }
 
-export function discordProviderInstallationIdV1(applicationId: string, scope: PluginWebhookDiscordInstallationScopeV1): string {
-    return createPluginWebhookIdentityFingerprintV1(scope.kind === "guildChannel"
-        ? [applicationId, scope.kind, scope.guildId, scope.channelId, scope.guildJoinedAtMs]
-        : [applicationId, scope.kind, scope.userId]);
-}
+export { discordProviderInstallationIdV1 };
 
 export function readProviderInstallationBindingIdV1(binding: PluginWebhookEndpointBindingV1): string | null {
     if (binding.kind === "githubSharedInstallationV1") return binding.installationId;

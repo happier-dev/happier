@@ -4,6 +4,12 @@ import { AGENT_DEFINITION } from './definition.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
 
 describe('Gemini agent definition', () => {
+  it('advertises that confirmed Session Stop ends native helpers and background commands', () => {
+    expect(PLUGIN_MANIFEST.contributes.agents[0]?.capabilities.sessions.stopScope).toEqual({
+      smallHelpers: 'ends',
+      backgroundCommands: 'ends',
+    });
+  });
   it('projects proven MCP host mediation through the canonical manifest', () => {
     expect(PLUGIN_MANIFEST.contributes.agents[0]?.capabilities.tools).toMatchObject({
       mcpToolControl: { off: 'blocked', approval: 'host' },

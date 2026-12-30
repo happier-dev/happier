@@ -7,6 +7,7 @@ import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/proto
 import { openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { openExternalActionInvocationTransportKeyV1, openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -224,32 +225,80 @@ describe('UI executeOriginalAccountMachineAction Link-only Guest deployment read
         expect(relayCalls).toBe(1);
     });
 
+    async function signInToEncryptedHome() {
+        const secret = new Uint8Array(32).fill(23);
+        const credentials = { token: account!.credentials.token, secret: encodeBase64(secret, 'base64url') };
+        account!.dispose();
+        serverId = await homes.addHome({
+            name: 'Encrypted Link Home', serverUrl: 'https://encrypted-ui-link.test', serverIdentityId,
+            accountId: guestAccountId, accountEncryptionMode: 'e2ee', currentAccount: true, active: false, credentials,
+        });
+        homes.answer(serverId, '/v1/account/encryption/currentness', { body: {
+            ...createAccountEncryptionCurrentnessFixtureForCredentials(credentials), accountScopedWriteV2At: 1,
+        } });
+        homes.answer(serverId, '/v2/account/settings', { body: { version: 1, content: { t: 'encrypted',
+            c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', randomBytes: nacl.randomBytes,
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+                material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) }, payload: {} }),
+        } } });
+        account = await captureLazyActionAccountContext(serverId);
+    }
+
+    it.each(['plain', 'e2ee'] as const)('opens %s backup history over the Restricted Environment carrier without a Machine grant', async accountMode => {
+        if (accountMode === 'e2ee') await signInToEncryptedHome();
+        const actionId = DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1;
+        const requestId = 'req-backup-history';
+        const daemonSignKey = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+        const input = { serverId: serverIdentityId, environmentId: 'environment-1', targetLinkId: 'link-1',
+            deploymentId: 'deployment-1', machineId: hostMachineId, installationId, expectedRevision: 1, configRevision: 1 };
+        const result = { kind: 'history', audience: 'reader', environmentId: input.environmentId,
+            history: { entries: [{ action: 'backup', completedAt: 1234567, state: 'succeeded' }] } };
+        homes.answer(serverId, `/v1/machines/${hostMachineId}`, { status: 404, body: { error: 'machine_not_found' } });
+        homes.answer(serverId, '/v1/machines', { body: { machines: [] } });
+        homes.answer(serverId, `/v1/actions/${actionId}/execution-authorization`, {
+            select: body => {
+                const req = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+                const envelope = ExternalActionRequestEnvelopeV2Schema.parse(req.envelope);
+                expect(envelope.deploymentNativeAdmission).toMatchObject({ environmentId: input.environmentId, machineId: hostMachineId });
+                return { body: {
+                    v: 1, token: 'signed-backup-history-token',
+                    binding: {
+                        serverIdentityId, accountId: guestAccountId, authentication: { kind: 'account', tokenEpoch: 0 },
+                        actionId, requestId, target: { kind: 'machine', machineId: hostMachineId }, machineId: hostMachineId,
+                        custodianAccountId: ownerAccountId, installationId, accountEncryptionMode: accountMode, admittedMachineRole: 'use',
+                        restrictedTarget: true, environmentId: input.environmentId, deploymentBackupHistoryAudience: 'reader',
+                        deploymentNativeAdmission: envelope.deploymentNativeAdmission,
+                        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                    },
+                    installationRecipient: installationRecipientAnswerFixture(daemonSignKey, installationId),
+                } };
+            },
+        });
+        homes.answer(serverId, `/v1/actions/${actionId}`, {
+            select: body => {
+                const req = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+                const sealed = relayRead(req, daemonSignKey, result);
+                expect(sealed.opened).toMatchObject({ input });
+                expect(JSON.stringify(sealed.response)).not.toContain('1234567');
+                return { body: sealed.response };
+            },
+        });
+        expect(await executeOriginalAccountMachineAction({
+            account: account!, actionId, requestId, machineId: hostMachineId, input, authority: 'present_user',
+        })).toEqual({ ok: true, result });
+    });
+
     it.each([
         { name: 'a plain Console read from Home', accountMode: 'plain', fromCurrentRow: false, buildLog: false, withInvocation: true },
         { name: 'an encrypted Console read from the current row', accountMode: 'e2ee', fromCurrentRow: true, buildLog: false, withInvocation: true },
         { name: 'an encrypted exact build-log read without invocation', accountMode: 'e2ee', fromCurrentRow: false, buildLog: true, withInvocation: false },
         { name: 'an encrypted exact build-log read with invocation', accountMode: 'e2ee', fromCurrentRow: false, buildLog: true, withInvocation: true },
-    ] as const)('opens $name on the owner’s Restricted computer', async ({ accountMode, fromCurrentRow, buildLog, withInvocation }) => {
+        { name: 'encrypted operator backup history', accountMode: 'e2ee', fromCurrentRow: true, buildLog: false, withInvocation: false },
+    ] as const)('handles $name on the owner’s Restricted computer', async ({ name, accountMode, fromCurrentRow, buildLog, withInvocation }) => {
+        const operatorHistory = name === 'encrypted operator backup history';
         const { deleteServerFeaturesSnapshot, primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
         const { storage } = await import('@/sync/domains/state/storageStore');
-        const secret = new Uint8Array(32).fill(23);
-        if (accountMode === 'e2ee') {
-            const credentials = { token: account!.credentials.token, secret: encodeBase64(secret, 'base64url') };
-            account!.dispose();
-            serverId = await homes.addHome({
-                name: 'Encrypted Link Home', serverUrl: 'https://encrypted-ui-link.test', serverIdentityId,
-                accountId: guestAccountId, accountEncryptionMode: 'e2ee', currentAccount: true, active: false, credentials,
-            });
-            homes.answer(serverId, '/v1/account/encryption/currentness', { body: {
-                ...createAccountEncryptionCurrentnessFixtureForCredentials(credentials), accountScopedWriteV2At: 1,
-            } });
-            homes.answer(serverId, '/v2/account/settings', { body: { version: 1, content: { t: 'encrypted',
-                c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', randomBytes: nacl.randomBytes,
-                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
-                    material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) }, payload: {} }),
-            } } });
-            account = await captureLazyActionAccountContext(serverId);
-        }
+        if (accountMode === 'e2ee') await signInToEncryptedHome();
         const daemonSignKey = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
         const installationPublicKey = encodeBase64(daemonSignKey.publicKey, 'base64');
         const access = { custodian: { accountId: guestAccountId, displayName: 'Owner' }, role: 'manage' as const,
@@ -282,10 +331,12 @@ describe('UI executeOriginalAccountMachineAction Link-only Guest deployment read
             return { body: await createMachineReadBatchResponseFixture(body, id => id === hostMachineId
                 ? { ...row, ...(header === '1' ? { accessClass: 'restricted' as const } : {}) } : null).json() };
         } });
-        const actionId = buildLog ? 'deployments.logs.read' : 'action.invoke';
-        const place = { environmentId: 'environment', deploymentId: 'deployment', targetLinkId: 'link',
-            machineId: hostMachineId, installationId, kind: 'build' as const };
-        const input = buildLog ? { serverId: serverIdentityId, ...place, tail: true } : makeDatabaseStatementInput();
+        const actionId = operatorHistory ? DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1 : buildLog ? 'deployments.logs.read' : 'action.invoke';
+        const placement = { environmentId: 'environment', deploymentId: 'deployment', targetLinkId: 'link',
+            machineId: hostMachineId, installationId };
+        const place = { ...placement, kind: 'build' as const };
+        const input = operatorHistory ? { serverId: serverIdentityId, ...placement, expectedRevision: 1, configRevision: 1 }
+            : buildLog ? { serverId: serverIdentityId, ...place, tail: true } : makeDatabaseStatementInput();
         const response = buildLog ? { ok: true, ...place, logs: { kind: 'page', page: {
             sourceRevision: 'stage-log', text: 'stage output', nextCursor: null, truncated: false,
         } } } : { rows: [[1]] };
@@ -296,10 +347,12 @@ describe('UI executeOriginalAccountMachineAction Link-only Guest deployment read
             return { body: { v: 1, token: 'owned-restricted-proof', binding: {
                 serverIdentityId, accountId: guestAccountId, custodianAccountId: guestAccountId,
                 authentication: { kind: 'account', tokenEpoch: 0 }, actionId, requestId, accountEncryptionMode: accountMode,
-                ...(!buildLog ? { contributedActionId: DATABASE_STATEMENT_RUN_ACTION_ID_V1 } : {}),
+                ...(!buildLog && !operatorHistory ? { contributedActionId: DATABASE_STATEMENT_RUN_ACTION_ID_V1 } : {}),
                 admittedMachineRole: 'manage', machineId: hostMachineId, installationId,
                 target: { kind: 'machine', machineId: hostMachineId }, restrictedTarget: true,
-                deploymentReadAdmission: projectDeploymentReadAdmissionV1(actionId, input),
+                ...(operatorHistory ? { environmentId: placement.environmentId, deploymentBackupHistoryAudience: 'operator',
+                    deploymentNativeAdmission: ExternalActionRequestEnvelopeV2Schema.parse(req.envelope).deploymentNativeAdmission }
+                    : { deploymentReadAdmission: projectDeploymentReadAdmissionV1(actionId, input) }),
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(req.envelope),
             }, installationRecipient: installationRecipientAnswerFixture(daemonSignKey, installationId) } };
         } });
@@ -309,10 +362,17 @@ describe('UI executeOriginalAccountMachineAction Link-only Guest deployment read
             expect(sealed.opened).toMatchObject({ input });
             return { body: sealed.response };
         } });
-        await expect(executeOriginalAccountMachineAction({ account: account!, actionId, requestId, machineId: hostMachineId,
+        const actual = await executeOriginalAccountMachineAction({ account: account!, actionId, requestId, machineId: hostMachineId,
             input, authority: 'present_user',
             ...(withInvocation ? { invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' } } : {}),
-        })).resolves.toEqual({ ok: true, result: response });
+        });
+        if (operatorHistory) {
+            expect(actual).toMatchObject({ ok: false, effectAttempted: false, errorCode: 'requester_account_material_unavailable',
+                failureCause: { nativeErrorReason: 'session_runs_without_requester_sign_in' } });
+            expect(homes.requestsFor(path)).toHaveLength(0);
+        } else {
+            expect(actual).toEqual({ ok: true, result: response });
+        }
         expect(machineReads[0]).toBe(fromCurrentRow || buildLog ? '1' : null);
         expect(machineReads).toContain('1');
         if (buildLog) expect(homes.requestsFor('/v1/features')).toHaveLength(0);

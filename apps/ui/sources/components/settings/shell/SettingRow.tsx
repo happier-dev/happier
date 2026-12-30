@@ -344,19 +344,22 @@ export const SettingSection = React.memo(function SettingSection(props: Readonly
         props.section.settingAnchors.includes(requested)
         || (props.answersFor ?? []).some((other) => other.settingAnchors.includes(requested))
     );
-    const [rowMissing, setRowMissing] = React.useState(false);
+    const [missingAnchor, setMissingAnchor] = React.useState<string | null>(null);
 
     React.useEffect(() => {
         if (!holdsRequested || requested === null || registrationKey === null || rowMounted) {
-            setRowMissing(false);
+            setMissingAnchor(null);
             return;
         }
         // Checked when the row itself would reveal, after the page's first layout.
-        const timer = setTimeout(() => setRowMissing(!mountedRequestedAnchors.has(registrationKey)), REVEAL_DELAY_MS);
+        const timer = setTimeout(() => {
+            setMissingAnchor(mountedRequestedAnchors.has(registrationKey) ? null : requested);
+        }, REVEAL_DELAY_MS);
         return () => clearTimeout(timer);
     }, [holdsRequested, requested, registrationKey, rowMounted]);
 
-    const { hostRef, highlight } = useSettingReveal(rowMissing, 0);
+    const revealAnchor = holdsRequested && !rowMounted && missingAnchor === requested ? missingAnchor : null;
+    const { hostRef, highlight } = useSettingReveal(revealAnchor, 0);
     // The section's column (as `ItemGroup` lays it out), so the mark follows its sheet edges.
     const maxWidth = useLayoutMaxWidth();
     return (
@@ -365,7 +368,7 @@ export const SettingSection = React.memo(function SettingSection(props: Readonly
                 <ItemRevealContext.Provider value={holdsRequested ? requested : null}>
                     {props.children}
                 </ItemRevealContext.Provider>
-                {rowMissing ? <RevealOverlay highlight={highlight} testID={`setting-reveal.${props.section.id}`} shape="section" /> : null}
+                {revealAnchor ? <RevealOverlay highlight={highlight} testID={`setting-reveal.${props.section.id}`} shape="section" /> : null}
             </View>
         </View>
     );

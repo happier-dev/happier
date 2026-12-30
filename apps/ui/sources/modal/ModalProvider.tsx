@@ -117,13 +117,14 @@ export function useVisibleModalKind(): ModalType | null {
     return useContext(VisibleModalKindContext);
 }
 
-function ModalEntryPresentation({ id, suspended, willNavigate, children }: React.PropsWithChildren<Readonly<{
+function ModalEntryPresentation({ id, suspended, hasDeparture, willNavigate, children }: React.PropsWithChildren<Readonly<{
     id: string;
     suspended: boolean;
+    hasDeparture: boolean;
     willNavigate: (id: string, href: string) => void;
 }>>) {
     const navigate = React.useCallback((href: string) => willNavigate(id, href), [id, willNavigate]);
-    const value = React.useMemo(() => ({ suspended, willNavigate: navigate }), [navigate, suspended]);
+    const value = React.useMemo(() => ({ suspended, hasDeparture, willNavigate: navigate }), [hasDeparture, navigate, suspended]);
     return <ModalRoutePresentationContext.Provider value={value}>{children}</ModalRoutePresentationContext.Provider>;
 }
 
@@ -163,7 +164,7 @@ const ModalProviderStack = React.memo(function ModalProviderStack(props: Readonl
                 // A dialog with another one in front of it is covered: its shell goes inert until the front one closes.
                 return <ModalContentIdProvider key={modal.id} id={modal.id}>
                     <ModalCoveredProvider covered={modal.visible && index < topVisibleIndex}>
-                        <ModalEntryPresentation id={modal.id} suspended={suspended} willNavigate={willNavigate}>
+                        <ModalEntryPresentation id={modal.id} suspended={suspended} hasDeparture={modal.departure !== undefined} willNavigate={willNavigate}>
                             <ModalDialogHost
                                 modal={modal}
                                 active={active}
@@ -233,11 +234,14 @@ export function ModalProvider({ active = true, children }: ModalProviderProps) {
     }, []);
 
     React.useLayoutEffect(() => {
-        if (!state.modals.some(modal => modal.departure?.destination && modal.departure.origin !== routeHref)) return;
+        const needsUpdate = (departure: ModalDeparture | undefined) => departure !== undefined
+            && (departure.destination === null ? departure.origin === routeHref : departure.origin !== routeHref);
+        if (!state.modals.some(modal => needsUpdate(modal.departure))) return;
         setState(previous => ({
             modals: previous.modals.map(modal => {
                 const departure = modal.departure;
-                if (!departure?.destination || departure.origin === routeHref) return modal;
+                if (!departure || !needsUpdate(departure)) return modal;
+                // Returning to the origin consumes the departure. A later page change needs its own departure.
                 return { ...modal, departure: hasReachedDestination(departure, routeHref)
                     ? { origin: departure.origin, destination: null } : undefined };
             }),

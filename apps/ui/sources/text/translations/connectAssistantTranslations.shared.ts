@@ -53,6 +53,7 @@ export function createConnectAssistantTranslations(copy: ConnectAssistantCopy) {
             ...copy,
             description: named(copy.description),
             addressHint: named(copy.addressHint),
+            summary: { ...copy.summary, terminal: forApp(copy.summary.terminal) },
             addressReading: named(copy.addressReading),
             reach: { ...copy.reach, askAdministrator: named(copy.reach.askAdministrator) },
             problem: {

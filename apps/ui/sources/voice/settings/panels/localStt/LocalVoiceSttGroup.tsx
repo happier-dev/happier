@@ -13,7 +13,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { VOICE_CONVERSATIONS_SETTINGS } from '@/voice/settings/voiceSettingsDeclarations';
 import { useVoiceSettingsSearchPrerequisite } from '@/voice/settings/VoiceSettingsSearchPrerequisite';
-import { getVoiceContributedSettingRefs, useVoiceContributedSettingsDeclarations } from '@/voice/settings/useVoiceContributedSettingRefs';
+import { getVoiceSpeechStageSettingRefs, useVoiceContributedSettingsDeclarations } from '@/voice/settings/useVoiceContributedSettingRefs';
 import { getVoiceLocalNeuralSttSettingRefs } from '@/voice/settings/useVoiceSttSettingRefs';
 
 export const VOICE_LOCAL_STT_SETTINGS = [VOICE_CONVERSATIONS_SETTINGS.settings.sttProvider,
@@ -93,8 +93,11 @@ export function LocalVoiceSttGroup(props: {
       )}
       {providerSpecs.filter((spec) => spec.id !== providerSpec?.id).map((spec) => (
         searchPrerequisite({ settings: [
-            ...(spec.id === props.otherSpeechProviderId ? [] : getVoiceContributedSettingRefs(declarations, spec.id)),
-            ...(spec.id === 'local_neural' ? getVoiceLocalNeuralSttSettingRefs(VOICE_CONVERSATIONS_SETTINGS.settings) : []),
+            ...getVoiceSpeechStageSettingRefs(declarations, spec.id, normalized.provider, props.otherSpeechProviderId),
+            ...(spec.id === 'local_neural'
+              ? getVoiceLocalNeuralSttSettingRefs(VOICE_CONVERSATIONS_SETTINGS.settings)
+                .filter(setting => normalized.provider !== 'device' || setting !== VOICE_CONVERSATIONS_SETTINGS.settings.sttLanguage)
+              : []),
           ], reason: t('settingsVoice.pages.search.select', { choice: spec.title, control: t('settingsVoice.pages.conversations.speechRecognitionTitle') }) })
       ))}
       {props.children}

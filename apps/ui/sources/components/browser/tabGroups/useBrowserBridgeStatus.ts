@@ -47,7 +47,7 @@ export function presentBrowserBridgeStatus(
         case 'disconnected':
             return {
                 kind, label: t('browserPresence.tabGroups.offlineTitle'),
-                reason: t('browserPresence.chromeEnd.offlineDetailUnnamed'),
+                reason: t('browserPresence.tabGroups.reconnect'),
                 // The helper is there for some browser, not surely for this one; adding it again changes nothing it has.
                 recovery: installHost ? {
                     kind: 'install', label: t('browserSurface.targetSwitcher.installHostAgain'),

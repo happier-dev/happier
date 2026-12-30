@@ -608,7 +608,7 @@ function seedAccountLimit(home: ProtectedRecoveryHome, resetAtMs: number | null)
       metadata: { scopes: [], providerIdentity: { accountId: 'provider-work' } }, content: home.sealAccountCredential({ token: 'account-token' }) } };
   });
   const scheduler = (boundary.control as Parameters<typeof startDaemonControlServer>[0]).runtimeAuthRecoveryScheduler!;
-  const report = async () => await scheduler.beginClassifiedFailure({ reportId: 'account-wait', sessionId: h.sessionId, switchesThisTurn: 0, classification: {
+  const report = async (reportId = 'account-wait') => await scheduler.beginClassifiedFailure({ reportId, sessionId: h.sessionId, switchesThisTurn: 0, classification: {
     kind: 'usage_limit', limitCategory: 'usage_limit', serviceId, profileId: 'work', groupId: null, resetsAtMs: resetAtMs, retryAfterMs: null,
     quotaScope: 'account', providerLimitId: null, action: null, planType: null, rateLimits: null, source: 'structured_provider_error',
     sourceProviderAccountId: 'provider-work', runtimeIssueFingerprint: buildUsageLimitIssueFingerprint(issue),
@@ -628,11 +628,8 @@ it("keeps an account's wait without a reset time while this computer cannot read
   expect(scheduler.readForSession(h.sessionId)).toEqual([expect.objectContaining({ status: 'waiting' })]);
 }, 30_000);
 
-it.each(['running', 'stopped'] as const)("waits for a connected account's reset again when 'wait and resume' is pressed after Cancel in a %s Session", async activity => {
-  const home = await createProtectedRecoveryHome(true);
-  const { h, readRecovery, readWait } = home;
-  const resetAtMs = Date.now() + 60_000;
-  const { issue, scheduler, report } = seedAccountLimit(home, resetAtMs);
+/** What Home receives for the Session: each entry asks the Agent, and so its vendor, once. */
+function recordSentToSession({ h }: ProtectedRecoveryHome): string[] {
   const answerPost = vi.mocked(axios.post).getMockImplementation()!;
   const sentToSession: string[] = [];
   vi.mocked(axios.post).mockImplementation(async (url, body, request) => {
@@ -645,6 +642,15 @@ it.each(['running', 'stopped'] as const)("waits for a connected account's reset 
     if (path !== `/v2/sessions/${h.sessionId}/messages`) return await answerPost(url, body, request);
     return { status: 200, data: { didWrite: true, message: { id: localId, seq: 1, localId, createdAt: Date.now() } } };
   });
+  return sentToSession;
+}
+
+it.each(['running', 'stopped'] as const)("waits for a connected account's reset again when 'wait and resume' is pressed after Cancel in a %s Session", async activity => {
+  const home = await createProtectedRecoveryHome(true);
+  const { h, readRecovery, readWait } = home;
+  const resetAtMs = Date.now() + 60_000;
+  const { issue, scheduler, report } = seedAccountLimit(home, resetAtMs);
+  const sentToSession = recordSentToSession(home);
   const issueFingerprint = buildUsageLimitIssueFingerprint(issue);
   const { attemptId } = await report();
   const readWaits = () => scheduler.readForSession(h.sessionId);
@@ -683,6 +689,44 @@ it.each(['running', 'stopped'] as const)("waits for a connected account's reset 
   expect(readWaits()).toEqual([expect.objectContaining({ status: 'resumed_awaiting_proof' })]);
 }, 30_000);
 
+it.each(['cancelled', 'never started'] as const)("asks once for each press of Resume when an account's credit is used up and its wait was %s", async wait => {
+  const home = await createProtectedRecoveryHome(true, accountSettingsParse({ usageLimitRecoverySettingsV1: { v: 1, mode: 'ask' } }));
+  const { h, row, readRecovery } = home;
+  const { issue, scheduler, report } = seedAccountLimit(home, null);
+  Object.assign(issue.usageLimit!, { recoverability: 'manual', recoveryDecision: 'manual_intervention' });
+  const sentToSession = recordSentToSession(home);
+  row.active = true;
+  const press = async (operation: 'ENABLE' | 'CANCEL', request: object) => await startOwnWaitRunner(home).rpcHandlerManager
+    .invokeLocal(SESSION_RPC_METHODS[`SESSION_USAGE_LIMIT_WAIT_RESUME_${operation}`], { sessionId: h.sessionId, ...request });
+  const resumeWithoutWait = async (attemptId: string, asked: number) => {
+    const issueFingerprint = buildUsageLimitIssueFingerprint(issue);
+    await scheduler.settleResultByKey({ sessionId: h.sessionId, ...issue.usageLimit!.connectedService as { serviceId: string; profileId: string; groupId: null },
+      expectedAttemptId: attemptId, classificationFailureKind: 'usage_limit', classificationResetsAtMs: null,
+      result: wait === 'never started' ? { status: 'awaiting_limit_reset' }
+        : { status: 'recovery_action_required', action: { kind: 'profile_action_required', reason: 'usage_limit' } } });
+    // The running Session reads its wait from Home, so each press starts from what Home has.
+    if (wait === 'cancelled') {
+      await expect.poll(readRecovery, { timeout: 5_000 }).toMatchObject({
+        status: 'waiting', issueFingerprint, runtimeAuthRecoveryAttemptId: attemptId, nextCheckAtMs: null });
+      await expect(press('CANCEL', { issueFingerprint, armedAtMs: readRecovery()!.armedAtMs, runtimeAuthRecoveryAttemptId: attemptId }))
+        .resolves.toMatchObject({ ok: true, status: 'cancelled' });
+    }
+    await expect.poll(readRecovery, { timeout: 5_000 }).toMatchObject({ status: 'cancelled', issueFingerprint, runtimeAuthRecoveryAttemptId: attemptId });
+    expect(sentToSession).toHaveLength(asked);
+    await expect(press('ENABLE', { issueFingerprint, resumePromptMode: 'standard' })).resolves.toMatchObject({ ok: true });
+    await scheduler.wake({ sessionId: h.sessionId, reason: 'timer', attemptId });
+    expect(sentToSession).toHaveLength(asked + 1);
+    expect(scheduler.readForSession(h.sessionId)).toContainEqual(expect.objectContaining({ attemptId, status: 'resumed_awaiting_proof' }));
+  };
+  await resumeWithoutWait((await report()).attemptId!, 0);
+
+  // The vendor refuses the continued turn too, so the person can press Resume again.
+  const now = Date.now() + 1;
+  Object.assign(issue, { agentTurnId: 'refused-again-turn', occurredAt: now });
+  Object.assign(row, { latestTurnId: issue.agentTurnId, latestTurnStatus: 'failed', latestTurnStatusObservedAt: now });
+  await resumeWithoutWait((await report('refused-again')).attemptId!, 1);
+}, 30_000);
+
 it.each(['owner', 'guest'] as const)('cancels the connected temporary throttle wait through the running Session as %s', async caller => {
   const home = await createProtectedRecoveryHome(true);
   const { h, row, readRecovery, storeMetadata } = home;
@@ -713,7 +757,7 @@ it.each(['owner', 'guest'] as const)('cancels the connected temporary throttle w
   const access = projectSessionAccessCapabilitiesV1({ owner, grants: owner ? [] : [{ accessLevel: 'edit', canApprovePermissions: false }] });
   expect(resolveSocketRpcSessionWriteAuthorization(`${h.sessionId}:${method}`)?.authority).toBe('submitAgentInput');
   expect(access.submitAgentInput).toBe(true);
-  const cancel = { sessionId: h.sessionId, issueFingerprint, armedAtMs };
+  const cancel = owner ? { sessionId: h.sessionId, issueFingerprint, armedAtMs } : { sessionId: h.sessionId };
   if (caller === 'guest') {
     await expect(runner.rpcHandlerManager.invokeLocal(method, { ...cancel, sessionId: 'another-session' }))
       .resolves.toMatchObject({ ok: false });

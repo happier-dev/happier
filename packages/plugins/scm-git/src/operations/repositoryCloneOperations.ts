@@ -41,7 +41,7 @@ import { readRepositoryFileSystem } from '../repositoryFileSystem.js';
 import { repositoryDirname as dirname, repositoryIsAbsolute as isAbsolute, repositoryResolve as resolve } from '../repositoryPath.js';
 import { inspectGitCheckoutIdentity } from '../checkoutIdentity.js';
 import { materializeGitWorkspaceCheckoutAtPath } from './materializeGitWorkspaceCheckout.js';
-import { readCurrentBackendRuntimeServices } from '@happier-dev/plugin-sdk/scm/backend';
+import { readCurrentBackendRuntimeServices, readGitScmSshFailure } from '@happier-dev/plugin-sdk/scm/backend';
 import { GIT_INSTALLABLE_DEP_ID } from '../installables/gitInstallable.js';
 
 const GIT_REPOSITORY_CLONE_TIMEOUT_MS = 120_000;
@@ -383,13 +383,18 @@ function isFailureResponse(value: ScmWorkingSnapshot | ScmRepositoryCloneOutput)
 
 function mapCloneCommandFailure(result: ScmExecResult, privateOutput = false): ScmRepositoryCloneOutput {
     const errorCode = mapGitErrorCode(result.stderr);
+    const nativeErrorReason = privateOutput ? undefined : readGitScmSshFailure(result.stderr);
+    const authRequired = errorCode === SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED;
     return errorResponse(
         privateOutput ? 'Authenticated repository clone failed.' : result.stderr || 'Failed to clone repository.',
         errorCode,
         {
             ...(!privateOutput ? { stdout: result.stdout, stderr: result.stderr } : {}),
-            ...(errorCode === SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED ? {
-                failureCause: { phase: 'scm.repository_auth.git', errorClass: 'Error' as const, errorCode: null, httpStatus: null },
+            ...(nativeErrorReason || authRequired ? {
+                failureCause: { phase: 'scm.repository_auth.git', errorClass: 'Error' as const, errorCode: null, httpStatus: null,
+                    ...(nativeErrorReason ? { nativeErrorReason } : {}) },
+            } : {}),
+            ...(authRequired ? {
                 remediation: { kind: 'auth_required' as const,
                     label: 'Git could not authenticate the clone. Connect a Git account with repository access, or check the selected machine’s Git credential helper or SSH login.' },
             } : {}),

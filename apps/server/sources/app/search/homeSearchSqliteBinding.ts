@@ -1,3 +1,5 @@
+import { resolveNodeSqliteOpenPath } from '../../storage/resolveNodeSqliteOpenPath';
+
 export type HomeSearchSqliteValue = string | number | bigint | null | Uint8Array;
 
 export type HomeSearchSqliteStatement = Readonly<{
@@ -24,5 +26,5 @@ export async function openHomeSearchSqliteBinding(path: string): Promise<HomeSea
     }
 
     const sqlite = await import('node:sqlite');
-    return new sqlite.DatabaseSync(path) as unknown as HomeSearchSqliteDatabase;
+    return new sqlite.DatabaseSync(resolveNodeSqliteOpenPath(path)) as unknown as HomeSearchSqliteDatabase;
 }

@@ -896,7 +896,7 @@ describe('usePersonalHomeBootstrapRuntime production composition', () => {
         expect(screen.findByTestId('personal-home-setup-surface')).toBeNull();
     });
 
-    it('completes a verified-but-unadopted Personal Home automatically mutation-free after Home readiness', async () => {
+    it('completes a verified-but-unadopted Personal Home automatically without changing the Home', async () => {
         harness.runtime.installed = true;
         harness.runtime.healthy = true;
         harness.runtime.signupEnabled = false;
@@ -920,8 +920,9 @@ describe('usePersonalHomeBootstrapRuntime production composition', () => {
             expect(Boolean(screen.findByTestId('personal-home-setup-surface'))).toBe(false);
         });
         expect(harness.routerPush).not.toHaveBeenCalled();
-        // Completion reuses the canonical caller mutation-free: read-only verification only.
-        expect(harness.mutations()).toEqual([]);
+        // Completion reuses the canonical caller and changes nothing of the Home. Only this computer, which has no
+        // background service yet, is then set up for it.
+        await vi.waitFor(() => expect(harness.mutations().map(spec => spec.kind)).toEqual(['setup.thisComputer.v1']));
         expect(harness.taskCalls.some(call => call.kind === 'relay.runtime.status.v1')).toBe(true);
         expect(harness.getCredentials()).toEqual({ token: harness.token });
         const profiles = await import('@/sync/domains/server/serverProfiles');

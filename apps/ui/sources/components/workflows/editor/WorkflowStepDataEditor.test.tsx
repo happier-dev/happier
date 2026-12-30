@@ -145,7 +145,7 @@ describe('WorkflowStepDataEditor field selects', () => {
         expect(screen.findByTestId('input-path-input-0-path')?.props.value).toBe('sessionId');
         await act(async () => { screen.changeTextByTestId('input-path-input-0-path', 'targets.0.sessionId'); });
         expect(current).toEqual({ kind: 'input', name: 'reviewSession', path: ['targets', 0, 'sessionId'] });
-        await act(async () => { chooseValue(screen.root, 'input-path-input-0-value', 'Other Session'); });
+        await act(async () => { chooseValue(screen.root, 'input-path-input-0-value', 'Other session'); });
         expect(current).toEqual({ kind: 'input', name: 'otherSession', path: ['targets', 0, 'sessionId'] });
     });
     it('preserves a named result operand when changing between existence, comparison and negation', async () => {
@@ -222,16 +222,15 @@ describe('WorkflowStepDataEditor field selects', () => {
         // External/future values may be unavailable to this reader; never expose their native bag.
         expect(formatWorkflowValueReference(draft, { kind: 'future', data: { secret: 'hidden' } } as unknown as WorkflowValueReference)).toBe('workflows.input.unavailableValue');
     });
-    it('reads builtin loop conditions as human reference labels, including typed stop reasons', () => {
+    it('reads builtin loop conditions as human reference labels', () => {
         const definition = getBuiltinWorkflowCatalogV1().find(entry => entry.id === 'builtin:keep-going')!.definition;
         const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'keep-going', name: 'Keep going', definition });
         const loop = draft.blocks[0]!;
-        const condition = draft.blocks[1]!;
-        if (loop.kind !== 'loop' || condition.kind !== 'if') throw new Error('Invalid builtin fixture');
+        const condition = loop.kind === 'loop' ? loop.body.find(block => block.kind === 'if') : undefined;
+        if (loop.kind !== 'loop' || condition?.kind !== 'if') throw new Error('Invalid builtin fixture');
         const label = formatWorkflowConditionSentence(draft, condition.when);
         expect(label).not.toContain('"kind"');
-        // "Keep going until done stopped because …" — the stop condition read as itself (DESIGN-5 M4).
-        expect(label).toContain('workflows.condition.loopStoppedBecause');
+        expect(label).toContain('Check progress');
         expect(formatWorkflowLoopSentence(draft, loop)).toContain('workflows.input.tokensUsed');
         expect(formatWorkflowValueReference(draft, { kind: 'iteration', field: 'position' })).toBe('workflows.input.iterationField.position');
         expect(formatWorkflowValueReference(draft, { kind: 'session_context', recentTurns: 1 })).toContain('workflows.input.sessionContext');

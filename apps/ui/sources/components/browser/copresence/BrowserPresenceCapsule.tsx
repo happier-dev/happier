@@ -6,10 +6,13 @@ import {
     type HappierPresenceEnded,
 } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { AgentIcon } from '@/agents/registry/AgentIcon';
+import { useIsMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
+import { FloatingChromeClearedFrame } from '@/components/ui/layout/FloatingChromeClearedFrame';
+import { KeyboardShortcutHint } from '@/components/ui/keyboard/KeyHint';
 import { CORE_CAPSULE_HOST, useCoreCapsuleColors } from '@/components/ui/status/capsuleHost';
 import { useRemoteViewerHandBackOffer } from '@/components/stream/RemoteViewerControlBar';
 import type { BrowserAgentActivity, BrowserCopresence } from '@/sync/domains/browser/automation/copresence';
@@ -78,6 +81,10 @@ export type BrowserPresenceCapsuleProps = Readonly<{
     /** This surface's words for the person's control ("Claude is paused · You have control of Safari"). */
     humanTitle?: string;
     humanDetail?: string;
+    /** This surface's words for what is being let go while the agent stops ("Releasing the mouse…"). */
+    stoppingDetail?: string;
+    /** A key that takes control too ("Esc"), shown in the button where there is a keyboard. */
+    takeControlKey?: string;
     /** The takeover control's label where the surface says it differently ("Stop" in the session strip). */
     takeControlLabel?: string;
     /** Opens the surface this capsule narrates (the session-wide line's Watch). */
@@ -93,6 +100,16 @@ function resolveAgentDetail(presence: BrowserCopresence, fallback: string | unde
     const label = presence.target?.label;
     if (presence.activity === 'click' && label) return t('browserPresence.clickTarget', { target: label });
     return label ? `${t(ACTIVITY_KEY[presence.activity])} · ${label}` : t(ACTIVITY_KEY[presence.activity]);
+}
+
+/** What the interrupted action was, while it settles ("Finishing “Clicking Sign in”"), or the surface's own line. */
+function resolveStoppingDetail(presence: BrowserCopresence, fallback: string | undefined): string {
+    if (fallback) return fallback;
+    if (presence.kind !== 'stopping' || !presence.activity) return t('browserPresence.stoppingDetail');
+    const label = presence.target?.label;
+    if (presence.activity === 'click' && label) return t('browserPresence.finishingClick', { target: label });
+    const doing = t(ACTIVITY_KEY[presence.activity]);
+    return t('browserPresence.finishingAction', { action: label ? `${doing} · ${label}` : doing });
 }
 
 /**
@@ -113,7 +130,7 @@ export function BrowserPresenceCapsule(props: BrowserPresenceCapsuleProps): Reac
             ? props.agentNote
             : resolveAgentDetail(props.presence, props.agentDetail),
         stopping: t('browserPresence.stopping', { agent: agentName }),
-        stoppingDetail: t('browserPresence.stoppingDetail'),
+        stoppingDetail: resolveStoppingDetail(props.presence, props.stoppingDetail),
         humanTitle: props.humanTitle ?? t('browserPresence.youHaveControl'),
         humanDetail: props.humanDetail ?? null,
         pausedUntilHandBack: t('browserPresence.pausedUntilHandBack', { agent: agentName }),
@@ -136,6 +153,7 @@ export function BrowserPresenceCapsule(props: BrowserPresenceCapsuleProps): Reac
             copy={copy}
             renderAgentMark={renderAgentMark}
             onTakeControl={props.onTakeControl}
+            takeControlKeyHint={props.takeControlKey ? <KeyboardShortcutHint label={props.takeControlKey} /> : undefined}
             onHandBack={props.onHandBack}
             onCheckAgain={props.onCheckAgain}
             checking={props.checking}
@@ -168,6 +186,7 @@ export function BrowserPresenceFooter(
     props: Omit<BrowserPresenceCapsuleProps, 'placement'> & Readonly<{ frameTestID: string }>,
 ): React.ReactElement | null {
     const { frameTestID, ...capsule } = props;
+    const compact = useIsMobileLayoutWidth();
     // While this viewer controls the picture with a finger, its touch bar carries "You have control · Hand back";
     // the footer then draws no second band under it.
     const lendHandBack = capsule.presence.kind === 'human'
@@ -179,8 +198,10 @@ export function BrowserPresenceFooter(
     const barHolds = useRemoteViewerHandBackOffer(offer);
     if (!capsule.ended && (capsule.presence.kind === 'idle' || barHolds)) return null;
     return (
-        <View style={footerStyles.footer} testID={frameTestID}>
-            <BrowserPresenceCapsule {...capsule} placement="inline" />
-        </View>
+        <FloatingChromeClearedFrame enabled={Platform.OS === 'web' && !compact}>
+            <View style={footerStyles.footer} testID={frameTestID}>
+                <BrowserPresenceCapsule {...capsule} placement="inline" />
+            </View>
+        </FloatingChromeClearedFrame>
     );
 }

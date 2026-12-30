@@ -1,3 +1,4 @@
+import { readTelegramPairingLink } from '../pairingLink.js';
 import { buildConversationConnectionWebhookEndpointEnsureInput } from '../connectionWebhookEndpoint.js';
 import * as React from 'react';
 import { NotificationDestinationPicker } from './notificationDestinationPicker.js';
@@ -76,6 +77,7 @@ import {
   ScrollArea,
   Stack,
   Status,
+  SurfaceState,
   type ListProps,
   type ListSectionData,
   Text,
@@ -105,12 +107,13 @@ import {
   type SessionStateReadV1,
   SetupSteps,
 } from '@happier-dev/plugin-ui';
-import { useHomeChannelApps, usePluginSettingsLink, useWaitingMachine, type PluginUiHomeChannelApps, type PluginUiWaitingMachine } from '@happier-dev/plugin-ui/advanced';
+import { PluginUiSurfaceNoticeContext, useChannelWakeRenderer, useHomeChannelApps, usePluginSettingsLink, useWaitingMachine, type PluginUiHomeChannelApps, type PluginUiWaitingMachine } from '@happier-dev/plugin-ui/advanced';
 import {
   usePluginUiDataClient,
   type PluginUiAccountCollectionForDefinition,
 } from '@happier-dev/plugin-ui';
 import {
+  areConversationEndpointIdentitiesEqual,
   CHANNELS_SESSION_CONVERSATIONS_INSPECTOR_INPUT,
   CONVERSATION_MANAGEMENT_ACTION_IDS_V1,
   CONVERSATION_PROVIDERS_CONTRIBUTION_POINT_ID_V1,
@@ -139,11 +142,13 @@ import {
   ConversationPairingFinalizeInputV1Schema,
   ConversationPairingFinalizeResultV1Schema,
   ConversationPairingResourceV1Schema,
+  conversationConnectionWebhookSourceInstanceIdV1,
   conversationBindingInputModesForEndpointV1,
   conversationBindingPolicyForOmittedFieldsV1,
   CONVERSATION_SESSION_PERMISSION_CEILING_FOR_OMITTED_FIELD_V1,
   conversationSessionBindingDeliveryModeForOmittedFieldV1,
   CONVERSATION_CORE_PLUGIN_ID_V1,
+  type ConversationAutomationTargetNotVerifiedResultV1,
   type ConversationBindingTargetV1,
   type ConversationBindingV1,
   type ConversationProviderFailureV1,
@@ -225,6 +230,7 @@ import {
   type ChannelsConnection,
   type ConnectionProviderReadiness,
   type ConnectionTransport,
+  type ChannelsCollectionRefusal,
   type ParsedBindings,
   type ParsedConnections,
   type ResourcePresentation,
@@ -247,6 +253,8 @@ import {
   parseBindingsValue,
   parseConnectionsResource,
   parseConnectionsValue,
+  projectAccountCollectionReadError,
+  readChannelsCollectionRefusal,
   providerReadinessLabel,
   shortRowIdentity,
   useAccountLocalBindingRows,
@@ -803,6 +811,7 @@ function useDeliveryResolutionRows(input: Readonly<{
 function useIngressAttentionRows(signal: AbortSignal, enabled = true): Readonly<IngressAttentionReadState & {
   refresh: () => void;
   loadMore: () => void;
+  collectionRefusal: ChannelsCollectionRefusal | undefined;
 }> {
   const dataClient = usePluginUiDataClient();
   const collection = React.useMemo(() => dataClient.collection(CHANNEL_STATE_COLLECTION), [dataClient]);
@@ -873,7 +882,7 @@ function useIngressAttentionRows(signal: AbortSignal, enabled = true): Readonly<
           };
         });
       },
-      () => {
+      (error) => {
         if (retired || signal.aborted) return;
         setState((previous) => {
           const hasLastKnownGood = previous.rows !== undefined;
@@ -886,7 +895,7 @@ function useIngressAttentionRows(signal: AbortSignal, enabled = true): Readonly<
               pending: 'idle',
               freshness: hasLastKnownGood ? 'stale' : 'unknown',
               subscription: 'unsupported',
-              error: { message: 'Ingress attention details could not be read.' },
+              error: projectAccountCollectionReadError(error, 'Ingress attention details could not be read.'),
             },
           };
         });
@@ -912,7 +921,12 @@ function useIngressAttentionRows(signal: AbortSignal, enabled = true): Readonly<
       sequence: current.sequence + 1,
     }));
   }, [state.nextCursor, state.resource.pending]);
-  return React.useMemo(() => ({ ...state, refresh, loadMore }), [loadMore, refresh, state]);
+  return React.useMemo(() => ({
+    ...state,
+    refresh,
+    loadMore,
+    collectionRefusal: readChannelsCollectionRefusal(state.resource.error?.code),
+  }), [loadMore, refresh, state]);
 }
 
 function directBindingWriteFailure(error: unknown): PluginActionExecution {
@@ -1329,10 +1343,10 @@ function parseResourceErrorMessage(
   t: Translate,
   subject: 'binding' | 'connection' = 'connection',
 ): string {
-  if (reason === 'contractConflict') {
+  if (reason === 'plugin_collection_contract_conflict') {
     return t('plugins.channels.surface.contractConflict', 'Your Channels data is still saved, but another Happier version saved it in a format this version can’t read. This needs a fixed Happier release; updating this machine alone may not help.');
   }
-  if (reason === 'updateRequired') {
+  if (reason === 'collection_update_required') {
     return t('plugins.channels.surface.updateRequired', 'Update Happier on this machine to manage its connections.');
   }
   if (subject === 'binding') {
@@ -1360,6 +1374,41 @@ function parseResourceErrorMessage(
 }
 
 
+
+function ChannelsCollectionRefusalState(props: Readonly<{
+  code: ChannelsCollectionRefusal;
+  source: 'account' | 'machine';
+  onRefresh: () => void;
+  t: Translate;
+}>): React.ReactElement {
+  const notice = React.useContext(PluginUiSurfaceNoticeContext);
+  const title = props.t('plugins.channels.surface.updateRequiredTitle', 'Update required');
+  // The direct reader's refusal does not establish which side is older. A missing computer isn't its cause, so
+  // the state says one thing and its one action reads again.
+  const description = props.source === 'machine' || props.code === 'plugin_collection_contract_conflict'
+    ? parseResourceErrorMessage(props.code, props.t)
+    : props.t('plugins.channels.surface.updateRequiredVersions', 'Happier can’t read your Channels data because your app, Home and computers run different versions. Update the older ones, then try again.');
+  const retryLabel = props.t('plugins.channels.surface.tryAgain', 'Try again');
+  return notice ? (
+    <SurfaceState
+      testID="channels-collection-read-refusal"
+      kind="error"
+      namesHostCause
+      title={title}
+      description={description}
+      note={notice.sentence}
+      action={{ label: retryLabel, onPress: props.onRefresh }}
+    />
+  ) : (
+    <ErrorState
+      testID="channels-collection-read-refusal"
+      title={title}
+      description={description}
+      retryLabel={retryLabel}
+      onRetry={props.onRefresh}
+    />
+  );
+}
 
 /**
  * The saved enablement policy, stated on its own.
@@ -3444,7 +3493,7 @@ function useInstalledProviderNames(): readonly string[] {
   }, [resolveProviderName, surface.targetedContributions]);
 }
 
-function ConversationsEmptyPage(props: Readonly<{
+function ConversationsEmptyState(props: Readonly<{
   connections: readonly ChannelsConnection[];
   /** The settled refusal (no Machine yet): the state offers the mount's recovery in its primary's place. */
   resourceError?: PluginUiResourceSnapshot['error'];
@@ -3452,7 +3501,8 @@ function ConversationsEmptyPage(props: Readonly<{
   onLink: () => void;
   t: Translate;
 }>): React.ReactElement {
-  const { locale } = useSurfaceContext();
+  const { locale, page } = useSurfaceContext();
+  const columnVisible = page?.columnVisible === true;
   const { t } = props;
   const providerNames = useInstalledProviderNames();
   const bots = props.connections.filter((connection) => connection.deletionState === 'none');
@@ -3469,7 +3519,7 @@ function ConversationsEmptyPage(props: Readonly<{
           })}
         description={t(
           'plugins.channels.page.noBotsLinkDescription',
-          'Link a chat, a mailbox, a channel or an issue to a session. People there can ask the agent for help and get its replies, without installing Happier.',
+          'Link a chat, a mailbox, a channel or an issue to a session. People there can ask the agent for help and get its replies, without installing Happier. The computer you choose for Channels has to be on.',
         )}
         resourceError={props.resourceError}
         action={(
@@ -3503,7 +3553,44 @@ function ConversationsEmptyPage(props: Readonly<{
           onPress={props.onLink}
         />
       )}
+      {...(columnVisible ? {
+        secondaryAction: (
+          <Button
+            testID="channels-page-bots"
+            variant="plain"
+            title={t('plugins.channels.column.botsAndConnections', 'Bots & connections')}
+            onPress={props.onConnectBot}
+          />
+        ),
+      } : {})}
     />
+  );
+}
+
+/**
+ * The empty page. Without the column (phones), its "Bots & connections" footer stands under the state, in every
+ * state: a missing computer never hides the way back to the bots.
+ */
+function ConversationsEmptyPage(props: React.ComponentProps<typeof ConversationsEmptyState>): React.ReactElement {
+  const columnVisible = useSurfaceContext().page?.columnVisible === true;
+  return columnVisible ? <ConversationsEmptyState {...props} /> : (
+    <Stack gap="large">
+      <ConversationsEmptyState {...props} />
+      <BotsAndConnectionsRow onPress={props.onConnectBot} t={props.t} />
+    </Stack>
+  );
+}
+
+function BotsAndConnectionsRow(props: Readonly<{ onPress: () => void; t: Translate }>): React.ReactElement {
+  return (
+    <ItemGroup>
+      <Item
+        testID="channels-page-bots"
+        title={props.t('plugins.channels.column.botsAndConnections', 'Bots & connections')}
+        icon={<Icon name="settings" />}
+        onPress={props.onPress}
+      />
+    </ItemGroup>
   );
 }
 
@@ -3575,14 +3662,7 @@ function ConversationsIndexPage(props: Readonly<{
         />
       </MountedConversationSessionsProvider>
       {/* Without the column (phones), its "Bots & connections" footer lives at the end of the list. */}
-      <ItemGroup>
-        <Item
-          testID="channels-page-bots"
-          title={t('plugins.channels.column.botsAndConnections', 'Bots & connections')}
-          icon={<Icon name="settings" />}
-          onPress={props.onOpenSettings}
-        />
-      </ItemGroup>
+      <BotsAndConnectionsRow onPress={props.onOpenSettings} t={t} />
     </Stack>
   );
 }
@@ -3742,8 +3822,7 @@ type BindingCreateFeedback =
   | 'sessionUnavailable'
   | 'automationUnavailable'
   | 'newSessionUnavailable'
-  | 'targetNotVerified'
-  | 'targetResultDeliveryUnavailable'
+  | BindingTargetVerificationFeedback
   | 'createUnavailable'
   | 'pairingUnavailable'
   | 'pairingRouterBootstrapInvalid'
@@ -3787,12 +3866,13 @@ function ResolverQueryField(props: Readonly<{
   query: string;
   onChange: (query: string) => void;
   onSearch: () => unknown;
+  description?: string;
   busy: boolean;
   disabled: boolean;
   t: Translate;
 }>): React.ReactElement {
   const empty = props.query.trim() === '';
-  return (
+  const field = (
     <Stack gap="small">
       <Row gap="small" align="flex-end" wrap>
         <Stack grow style={{ minWidth: RESOLVER_QUERY_FIELD_MIN_WIDTH_PX }}>
@@ -3819,6 +3899,9 @@ function ResolverQueryField(props: Readonly<{
       </Row>
       <Text tone="secondary" value={resolverQueryHint(props.kind, props.t)} />
     </Stack>
+  );
+  return props.description === undefined ? field : (
+    <ItemGroup description={props.description} surface="none">{field}</ItemGroup>
   );
 }
 
@@ -3902,12 +3985,33 @@ function pairingCreateRefusalFeedback(code: string | undefined): BindingCreateFe
   }
 }
 
+type BindingTargetVerificationFeedback =
+  | 'targetNotVerified'
+  | 'targetResultDeliveryUnavailable'
+  | 'encryptedKeptStartUnsupported';
+
 function bindingTargetVerificationFeedback(
-  reason: string,
-): 'targetNotVerified' | 'targetResultDeliveryUnavailable' {
-  return reason === 'resultDeliveryUnsupported'
-    ? 'targetResultDeliveryUnavailable'
-    : 'targetNotVerified';
+  reason: ConversationAutomationTargetNotVerifiedResultV1['reason'],
+): BindingTargetVerificationFeedback {
+  switch (reason) {
+    case 'encryptedKeptStartUnsupported':
+      return reason;
+    case 'resultDeliveryUnsupported':
+      return 'targetResultDeliveryUnavailable';
+    case 'notFound':
+    case 'scopedTriggerIdentityMismatch':
+      return 'targetNotVerified';
+  }
+}
+
+function encryptedKeptStartUnsupportedCopy(t: Translate): readonly [string, string] {
+  return [
+    t('plugins.channels.surface.bindingEncryptedKeptStartUnsupportedTitle', 'Replies are unavailable'),
+    t(
+      'plugins.channels.surface.bindingEncryptedKeptStartUnsupportedDescription',
+      'Enable the Workflow and save it again for this Restricted computer before linking a conversation.',
+    ),
+  ];
 }
 
 type BindingEditorDetail = Extract<
@@ -3946,8 +4050,7 @@ type BindingEditorFeedback =
   | 'sessionUnavailable'
   | 'automationUnavailable'
   | 'newSessionUnavailable'
-  | 'targetNotVerified'
-  | 'targetResultDeliveryUnavailable'
+  | BindingTargetVerificationFeedback
   | 'updateUnavailable'
   | BindingSaveLayoutRefusal
   | 'updated';
@@ -5010,11 +5113,15 @@ function bindingEditorDraftFromBinding(binding: ConversationBindingV1): BindingE
   };
 }
 
-/** Who may speak, sent only when the person changed it: the confirmation reads the input, not the saved row. */
-function changedBindingSpeakers(draft: BindingEditorDraft, saved: ConversationBindingV1) {
+function removedBindingPrincipalIds(saved: ConversationBindingV1, draft: BindingEditorDraft) {
+  return saved.allowedPrincipalIds.filter((principalId) => !draft.allowedPrincipalIds.includes(principalId));
+}
+
+/** The confirmation reads the input, so unchanged settings are omitted. */
+function changedBindingSpeakers(draft: BindingEditorDraft, saved: ConversationBindingV1, resolvingAudience = false) {
   return {
     // A newly chosen bot needs `allowBotSenders` beside it, changed or not.
-    ...(draft.audienceSelection === undefined && draft.allowBotSenders === saved.allowBotSenders
+    ...(!resolvingAudience && draft.allowBotSenders === saved.allowBotSenders
       ? {} : { allowBotSenders: draft.allowBotSenders }),
     ...(draft.inputMode === saved.inputMode ? {} : { inputMode: draft.inputMode }),
   };
@@ -5073,11 +5180,16 @@ function isBindingEditorPrincipalCandidate(
  * immutable id is the fallback when nothing better exists.
  */
 function pairingPlaceLabel(endpoint: ConversationResolvedEndpointV1, t: Translate): string {
-  if (endpoint.label !== undefined) return endpoint.label;
   if (endpoint.kind === 'thread' && endpoint.parentLabel !== undefined) {
+    if (endpoint.label !== undefined) {
+      return t('plugins.channels.surface.pairingNamedThreadInParent', '{topic} in {parent}', {
+        topic: endpoint.label,
+        parent: endpoint.parentLabel,
+      });
+    }
     return t('plugins.channels.surface.pairingThreadInParent', 'A topic in {parent}', { parent: endpoint.parentLabel });
   }
-  return endpoint.id;
+  return endpoint.label ?? endpoint.id;
 }
 
 function bindingCreateEndpointSelection(
@@ -5345,7 +5457,7 @@ function createPairingRequestId(): string | null {
 function BindingCreatePairingRecovery(props: Readonly<{
   connectionId: string;
   pairingRequestId: string;
-  onRecovered: (pairing: BindingCreatePairingContext) => void;
+  onRecovered: (pairing: BindingCreatePairingContext, deepLinkUrl: string | null) => void;
   onNotFound: () => void;
   t: Translate;
 }>): React.ReactElement {
@@ -5367,7 +5479,7 @@ function BindingCreatePairingRecovery(props: Readonly<{
         challengeId: matchingChallenge.challengeId,
         expiresAt: matchingChallenge.expiresAt,
         ...(matchingChallenge.webhookPairing === undefined ? {} : { webhookPairing: matchingChallenge.webhookPairing }),
-      });
+      }, matchingChallenge.deepLinkUrl);
       return;
     }
     props.onNotFound();
@@ -5432,7 +5544,7 @@ function BindingCreatePairingRecovery(props: Readonly<{
 }
 
 /** The link for another device to scan. On a phone the person opens it right there, so no code stands in the way. */
-function PairingScan(props: Readonly<{ url: string; t: Translate }>): React.ReactElement {
+function PairingScan(props: Readonly<{ url: string; label?: string; t: Translate }>): React.ReactElement {
   const { platform } = useSurfaceContext();
   const [width, setWidth] = React.useState<number>();
   // The measured width decides; before the first measurement a phone platform stands in.
@@ -5444,8 +5556,99 @@ function PairingScan(props: Readonly<{ url: string; t: Translate }>): React.Reac
       {onPhone ? null : (
         <Stack gap="medium" align="flex-start">
           <QRCode testID="channels-binding-create-pairing-qr" data={props.url} size={180} />
-          <Text tone="secondary" value={props.t('plugins.channels.surface.bindingCreatePairingScan', 'Scan with your phone')} />
+          <Text tone="secondary" value={props.label ?? props.t('plugins.channels.surface.bindingCreatePairingScan', 'Scan with your phone')} />
         </Stack>
+      )}
+    </Stack>
+  );
+}
+
+/** The three places one Telegram bot can serve, each with the one thing the person does to send its code from there. */
+function TelegramPairingPlaces(props: Readonly<{
+  privateUrl: string;
+  group: NonNullable<ReturnType<typeof readTelegramPairingLink>>;
+  /** The kind of place the bot already belongs to; the others can't use the code. */
+  only: 'private' | 'group' | undefined;
+  onCopy: (value: string) => void;
+  onOpen: (url: string) => void;
+  t: Translate;
+}>): React.ReactElement {
+  const copyLink = props.t('plugins.channels.surface.bindingCreatePairingCopyLink', 'Copy link');
+  const linkRow = (title: string, hint: string, openTitle: string, url: string, testID: string) => (
+    <Item
+      testID={testID}
+      title={title}
+      subtitle={hint}
+      accessoryWraps
+      accessoryOutsidePressable
+      accessory={(
+        <Row gap="small" wrap>
+          <Button size="small" variant="plain" title={copyLink} accessibilityLabel={`${copyLink}: ${title}`} onPress={() => props.onCopy(url)} />
+          <Button size="small" variant="secondary" title={openTitle} onPress={() => props.onOpen(url)} />
+        </Row>
+      )}
+    />
+  );
+  return (
+    <Stack gap="large">
+      {props.only === 'group' ? null : (
+        <ItemGroup surface="sheet">
+          {linkRow(
+            props.t('plugins.channels.surface.bindingCreatePrivateChat', 'Private chat'),
+            props.t('plugins.channels.surface.bindingCreateTelegramPrivateHint', 'Open your bot and press Start.'),
+            props.t('plugins.channels.surface.bindingCreateTelegramOpen', 'Open Telegram'),
+            props.privateUrl,
+            'channels-binding-create-telegram-private',
+          )}
+        </ItemGroup>
+      )}
+      {props.only === 'private' ? null : (
+        <ItemGroup
+          title={props.t('plugins.channels.surface.bindingCreateTelegramGroups', 'Group or topic')}
+          description={props.t(
+            'plugins.channels.surface.bindingCreateTelegramLimits',
+            'In groups, the bot only gets commands and replies to it, unless you turn off its privacy mode in @BotFather before you add it. If Telegram turns the group into a supergroup, link it again.',
+          )}
+        >
+          {linkRow(
+            props.t('plugins.channels.surface.bindingCreateGroup', 'The whole group'),
+            props.t('plugins.channels.surface.bindingCreateTelegramGroupHint', 'Choose a group. The bot joins it and gets the code there.'),
+            props.t('plugins.channels.surface.bindingCreateTelegramAddToGroup', 'Add to a group'),
+            props.group.groupLinkUrl,
+            'channels-binding-create-telegram-group',
+          )}
+          <Item
+            testID="channels-binding-create-telegram-topic"
+            title={props.t('plugins.channels.surface.bindingCreateTelegramTopic', 'One topic')}
+            subtitle={props.t(
+              'plugins.channels.surface.bindingCreateTelegramTopicHint',
+              'In Telegram, add the bot to the group yourself. Then send this command inside the topic.',
+            )}
+            accessoryWraps
+            accessoryOutsidePressable
+            accessory={(
+              <Row gap="small" wrap>
+                <Button
+                  size="small"
+                  variant="secondary"
+                  title={props.t('plugins.channels.surface.bindingCreatePairingCopyCommand', 'Copy command')}
+                  onPress={() => props.onCopy(props.group.groupCommand)}
+                />
+              </Row>
+            )}
+          >
+            <Stack style={{ paddingTop: 6 }}>
+              <Text variant="code" selectable value={props.group.groupCommand} />
+            </Stack>
+          </Item>
+        </ItemGroup>
+      )}
+      {props.only === 'group' ? null : (
+        <PairingScan
+          url={props.privateUrl}
+          label={props.t('plugins.channels.surface.bindingCreateTelegramScan', 'Scan to open the private chat on your phone')}
+          t={props.t}
+        />
       )}
     </Stack>
   );
@@ -5477,8 +5680,7 @@ function BindingCreatePairingHandoff(props: Readonly<{
   const cancelAction = useExecutePluginAction(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingCancel);
   const [feedback, setFeedback] = React.useState<
     | 'completed'
-    | 'targetNotVerified'
-    | 'targetResultDeliveryUnavailable'
+    | BindingTargetVerificationFeedback
     | 'expired'
     | 'restarted'
     | 'unavailable'
@@ -5559,7 +5761,7 @@ function BindingCreatePairingHandoff(props: Readonly<{
     setFeedback(undefined);
     // The Home stops waiting for another sender before the link can exist.
     setConfirming(true);
-    const confirmed = await props.webhookOffer.confirm(props.pairing.webhookPairing, proposal.proofEndpoint.id);
+    const confirmed = await props.webhookOffer.confirm(props.pairing.webhookPairing, proposal.proofEndpoint, proposal.principalId);
     if (!mountedRef.current || props.signal.aborted) return;
     setConfirming(false);
     if (!confirmed) {
@@ -5723,7 +5925,16 @@ function BindingCreatePairingHandoff(props: Readonly<{
     );
   }
 
-  const feedbackContent = feedback === undefined ? null : feedback === 'completed' ? (
+  const encryptedKeptStartRefusal = feedback === 'encryptedKeptStartUnsupported'
+    ? encryptedKeptStartUnsupportedCopy(props.t)
+    : null;
+  const feedbackContent = feedback === undefined ? null : encryptedKeptStartRefusal ? (
+    <Banner
+      tone="warning"
+      title={encryptedKeptStartRefusal[0]}
+      description={encryptedKeptStartRefusal[1]}
+    />
+  ) : feedback === 'completed' ? (
     <Status
       tone="secondary"
       label={completedBinding?.enabled === true
@@ -5836,10 +6047,12 @@ function BindingCreatePairingHandoff(props: Readonly<{
         <ItemGroup title={props.t('plugins.channels.surface.bindingCreateSummary', 'Summary')}>
           <Item
             title={props.t('plugins.channels.surface.bindingCreatePairingSender', 'Sent by')}
-            subtitle={proposal.proofEndpoint.audience === 'direct' && proposal.endpointLabel !== null
-              ? `${proposal.endpointLabel} (${proposal.principalId})`
-              : proposal.principalId}
-            {...(proposal.proofEndpoint.audience === 'shared' ? {} : {
+            subtitle={proposal.principalLabel !== undefined
+              ? `${proposal.principalLabel} · ${proposal.principalId}`
+              : proposal.proofEndpoint.audience === 'direct' && proposal.endpointLabel !== null
+                ? `${proposal.endpointLabel} (${proposal.principalId})`
+                : proposal.principalId}
+            {...(proposal.proofEndpoint.audience === 'shared' && props.pairing.webhookPairing === undefined ? {} : {
               accessoryWraps: true,
               accessoryOutsidePressable: true,
               accessory: (
@@ -5861,6 +6074,15 @@ function BindingCreatePairingHandoff(props: Readonly<{
           />
           <Item title={props.target.label} subtitle={props.target.value} />
         </ItemGroup>
+        {proposal.proofEndpoint.audience !== 'shared' || props.pairing.webhookPairing === undefined ? null : (
+          <Text
+            tone="secondary"
+            value={props.t(
+              'plugins.channels.surface.bindingCreatePairingOthersLater',
+              'At first, only this person can write here. You can add others later under “Allowed senders” in the “Plugin webhooks” settings.',
+            )}
+          />
+        )}
         {checkAgain}
         {cancelActions(
           <Button
@@ -5889,6 +6111,11 @@ function BindingCreatePairingHandoff(props: Readonly<{
   );
   // The bot takes the code only behind this command, so the person copies both together.
   const command = challenge === undefined ? '' : `/pair ${challenge.manualToken}`;
+  const telegramGroup = props.pairing.webhookPairing === undefined
+    ? null : readTelegramPairingLink(challenge?.deepLinkUrl ?? null);
+  // Once a person confirmed a place, only that kind of place can still use a code. Telegram group ids are negative.
+  const telegramPlace = offer.kind !== 'chat' || !offer.confirmed ? undefined
+    : offer.chatId.startsWith('-') ? 'group' as const : 'private' as const;
   const copyRow = (label: string, value: string, copyTitle: string, testID?: string) => (
     <Item
       title={label}
@@ -5916,7 +6143,9 @@ function BindingCreatePairingHandoff(props: Readonly<{
             <Button
               variant="secondary"
               title={props.t('plugins.channels.surface.tryAgain', 'Try again')}
-              onPress={() => { void props.webhookOffer.offer({ pairing: props.pairing.webhookPairing, expiresAt: challenge.expiresAt }); }}
+              onPress={() => { void props.webhookOffer.offer({
+                pairing: props.pairing.webhookPairing, deepLinkUrl: challenge.deepLinkUrl, expiresAt: challenge.expiresAt,
+              }); }}
             />
           )}
         />
@@ -5976,10 +6205,15 @@ function BindingCreatePairingHandoff(props: Readonly<{
       <Stack gap="small">
         {unknownOutcome}
         {feedbackContent}
-        <Heading level={2} value={props.t('plugins.channels.surface.bindingCreatePairingChallengeTitle', 'Send the code to your bot')} />
+        <Heading level={2} value={telegramGroup !== null
+          ? props.t('plugins.channels.surface.bindingCreateTelegramTitle', 'Where should people write to your bot?')
+          : props.t('plugins.channels.surface.bindingCreatePairingChallengeTitle', 'Send the code to your bot')} />
         <Text
           tone="secondary"
-          value={challenge.deepLinkUrl === null
+          value={telegramGroup !== null ? props.t(
+            'plugins.channels.surface.bindingCreateTelegramDescription',
+            'Choose one; this bot serves only that place. When the code arrives, you see who sent it and where. Nothing is linked until you confirm.',
+          ) : challenge.deepLinkUrl === null
             ? props.t('plugins.channels.surface.bindingCreatePairingCodeInstruction', 'Send this code to your bot in a private message.')
             : props.t(
               'plugins.channels.surface.bindingCreatePairingLinkInstruction',
@@ -5992,7 +6226,7 @@ function BindingCreatePairingHandoff(props: Readonly<{
             tone="secondary"
             title={props.t('plugins.channels.surface.bindingCreatePairingChatKnownTitle', 'Only chat {chat} can use this code', { chat: offer.chatId })}
             description={offer.confirmed
-              ? props.t(
+              ? telegramGroup !== null && offer.chatId.startsWith('-') ? undefined : props.t(
                 'plugins.channels.surface.bindingCreatePairingChatConfirmedDescription',
                 'This bot already belongs to that private chat. For another chat, delete the bot here and connect it again.',
               )
@@ -6019,15 +6253,27 @@ function BindingCreatePairingHandoff(props: Readonly<{
         */}
         <Stack gap="medium">
           {remaining}
-          {challenge.deepLinkUrl === null ? null : <PairingScan url={challenge.deepLinkUrl} t={props.t} />}
+          {telegramGroup === null || challenge.deepLinkUrl === null ? null : (
+            <TelegramPairingPlaces
+              privateUrl={challenge.deepLinkUrl}
+              group={telegramGroup}
+              only={telegramPlace}
+              onCopy={(value) => { void hostApi.writeClipboard(value); }}
+              onOpen={(url) => { void hostApi.openExternalLink(url); }}
+              t={props.t}
+            />
+          )}
+          {telegramGroup !== null || challenge.deepLinkUrl === null ? null : <PairingScan url={challenge.deepLinkUrl} t={props.t} />}
         </Stack>
-        <ItemGroup title={props.t('plugins.channels.surface.bindingCreatePairingCodeAndLink', 'Code and link')}>
-          {copyRow(
+        <ItemGroup {...(telegramGroup === null
+          ? { title: props.t('plugins.channels.surface.bindingCreatePairingCodeAndLink', 'Code and link') }
+          : { surface: 'sheet' as const })}>
+          {telegramGroup !== null ? null : copyRow(
             props.t('plugins.channels.surface.bindingCreatePairingToken', 'Code'),
             command,
             props.t('plugins.channels.surface.bindingCreatePairingCopyToken', 'Copy code'),
           )}
-          {challenge.deepLinkUrl === null ? null : copyRow(
+          {telegramGroup !== null || challenge.deepLinkUrl === null ? null : copyRow(
             props.t('plugins.channels.surface.bindingCreatePairingLink', 'Link'),
             challenge.deepLinkUrl,
             props.t('plugins.channels.surface.bindingCreatePairingCopyLink', 'Copy link'),
@@ -6036,7 +6282,7 @@ function BindingCreatePairingHandoff(props: Readonly<{
         </ItemGroup>
         {waiting}
         {checkAgain}
-        {cancelActions(challenge.deepLinkUrl === null ? undefined : (
+        {cancelActions(telegramGroup !== null || challenge.deepLinkUrl === null ? undefined : (
           <Action.OpenExternal
             variant="primary"
             title={props.t('plugins.channels.surface.bindingCreatePairingOpenLink', 'Open link')}
@@ -6194,6 +6440,12 @@ function BindingCreateJourney(props: Readonly<{
     [props.connections],
   );
   const currentConnection = availableConnections.find((connection) => connection.connectionId === connectionId);
+  // A provider the computer asks keeps its messages; a live connection only delivers while it is open.
+  const localTransportHelp = currentConnection?.selectedTransport === 'checkpointedPull'
+    ? props.t('plugins.channels.surface.bindingCreateMessagesWait', 'Messages wait until the computer for Channels is on.')
+    : currentConnection?.selectedTransport === 'socket'
+      ? props.t('plugins.channels.surface.bindingCreateMessagesMissed', 'The bot only gets messages while the computer for Channels is on.')
+      : undefined;
   // The chosen bot's health is the settings list's own status fact; a bot that needs the reader says so
   // before anything is searched through it, and leads to its own repair.
   const currentConnectionStatus = currentConnection === undefined ? undefined : connectionStatus(currentConnection, props.t);
@@ -6388,11 +6640,11 @@ function BindingCreateJourney(props: Readonly<{
     onRefresh: props.onRefresh,
     onReconciled: onBindingCreateOutcomeReconciled,
   });
-  const onPairingCreateRecovered = React.useCallback((pairing: BindingCreatePairingContext) => {
+  const onPairingCreateRecovered = React.useCallback((pairing: BindingCreatePairingContext, deepLinkUrl: string | null) => {
     pairingAction.reset();
     setPairingCreateRequest(undefined);
     setPairingContext(pairing);
-    void offerWebhookPairing({ pairing: pairing.webhookPairing, expiresAt: pairing.expiresAt });
+    void offerWebhookPairing({ pairing: pairing.webhookPairing, deepLinkUrl, expiresAt: pairing.expiresAt });
     setFeedback(undefined);
   }, [offerWebhookPairing, pairingAction.reset]);
   const onPairingCreateNotFound = React.useCallback(() => {
@@ -6816,6 +7068,7 @@ function BindingCreateJourney(props: Readonly<{
     });
     void offerWebhookPairing({
       pairing: result.data.webhookPairing,
+      deepLinkUrl: result.data.deepLinkUrl,
       expiresAt: result.data.expiresAt,
       ...(replacePairedSender === undefined ? {} : { replacePairedSender }),
     });
@@ -6904,6 +7157,7 @@ function BindingCreateJourney(props: Readonly<{
           'Choose “Do not reply” to save. The Workflow still runs, but it can’t answer in the conversation.',
         ),
       ],
+      encryptedKeptStartUnsupported: encryptedKeptStartUnsupportedCopy(props.t),
       createUnavailable: [
         props.t('plugins.channels.surface.bindingCreateFailedTitle', 'Couldn’t link this conversation'),
         props.t('plugins.channels.surface.bindingCreateFailedDescription', 'Nothing was linked. Try again, or go back and change your choices.'),
@@ -7025,11 +7279,10 @@ function BindingCreateJourney(props: Readonly<{
                     key={connection.connectionId}
                     connection={connection}
                     {...(twinIdentity === undefined ? {} : { twinIdentity })}
-                    selection={{
-                      selected: connection.connectionId === connectionId,
-                      disabled: actionLocked || pairingContext !== undefined,
-                      onSelect: () => onConnectionChange(connection.connectionId),
-                    }}
+                    accessibilityRole="radio"
+                    selected={connection.connectionId === connectionId}
+                    disabled={actionLocked || pairingContext !== undefined}
+                    onPress={() => onConnectionChange(connection.connectionId)}
                     t={props.t}
                   />
                 );
@@ -7066,20 +7319,14 @@ function BindingCreateJourney(props: Readonly<{
               {currentConnection?.privateChatPairing === undefined ? null : (
                 <ItemGroup
                   testID="channels-binding-create-private-chat-group"
-                  description={currentConnection.privateChatPairing === 'required'
-                    ? props.t(
-                      'plugins.channels.surface.bindingCreatePrivateChatOnly',
-                      'With webhooks, this bot reads one private chat and no groups.',
-                    )
-                    : props.t(
-                      'plugins.channels.surface.bindingCreatePollingNoWake',
-                      'Messages to this bot, from groups too, don’t wake a sleeping cloud computer. Webhooks do, for one private chat.',
-                    )}
+                  description={localTransportHelp}
                 >
                   <Item
                     testID="channels-binding-create-private-chat"
                     icon={<Icon name="conversations" />}
-                    title={props.t('plugins.channels.surface.bindingCreatePrivateChat', 'Private chat')}
+                    title={currentConnection.privateChatPairing === 'required'
+                      ? props.t('plugins.channels.surface.bindingCreateAnyPlace', 'Private chat, group or topic')
+                      : props.t('plugins.channels.surface.bindingCreatePrivateChat', 'Private chat')}
                     subtitle={props.t(
                       'plugins.channels.surface.bindingCreatePrivateChatSubtitle',
                       'You send the bot a code, then confirm that it was you',
@@ -7087,7 +7334,9 @@ function BindingCreateJourney(props: Readonly<{
                     disabled={actionLocked}
                     onPress={() => {
                       setEndpointSelection(undefined);
-                      setEndpointLabel(props.t('plugins.channels.surface.bindingCreatePrivateChat', 'Private chat'));
+                      setEndpointLabel(currentConnection.privateChatPairing === 'required'
+                        ? props.t('plugins.channels.surface.bindingCreateConversation', 'Conversation')
+                        : props.t('plugins.channels.surface.bindingCreatePrivateChat', 'Private chat'));
                       setPrincipalSelection(undefined);
                       setInputModeOverride(undefined);
                       setPrivateChatPairing(true);
@@ -7102,6 +7351,8 @@ function BindingCreateJourney(props: Readonly<{
                 <ResolverQueryField
                   kind="endpoint"
                   testID="channels-binding-create-endpoint-query"
+                  {...(currentConnection?.privateChatPairing === undefined && localTransportHelp !== undefined
+                    ? { description: localTransportHelp } : {})}
                   query={endpointQuery}
                   onChange={setEndpointQuery}
                   onSearch={searchEndpoints}
@@ -8428,14 +8679,21 @@ function BindingEditJourney(props: Readonly<{
 
   const submit = React.useCallback(async () => {
     if (detail === undefined || draft === undefined || debounceMs === undefined || saveLocked || submittingRef.current) return;
+    const selection = draft.audienceSelection;
+    const removalOnly = selection !== undefined
+      && areConversationEndpointIdentitiesEqual(selection.endpointSelection.selected, detail.binding.endpoint)
+      && draft.allowedPrincipalIds.length < detail.binding.allowedPrincipalIds.length
+      && draft.allowedPrincipalIds.every((principalId) => detail.binding.allowedPrincipalIds.includes(principalId));
     const input = ConversationBindingUpdateInputV1Schema.safeParse({
       bindingId: detail.binding.id,
       expectedRevision: detail.revision,
       ...(draft.targetChanged ? { target: draft.target } : {}),
-      ...(draft.audienceSelection === undefined ? {} : { audienceSelection: draft.audienceSelection }),
+      ...(selection === undefined ? {} : removalOnly
+        ? { revokedPrincipalIds: removedBindingPrincipalIds(detail.binding, draft) }
+        : { audienceSelection: selection }),
       ...(draft.defaultApprovalProfileId === detail.binding.defaultApprovalProfileId
         ? {} : { defaultApprovalProfileId: draft.defaultApprovalProfileId }),
-      ...changedBindingSpeakers(draft, detail.binding),
+      ...changedBindingSpeakers(draft, detail.binding, selection !== undefined && !removalOnly),
       inboundDebounceMs: debounceMs,
       linkPreviewPolicy: draft.linkPreviewPolicy,
       senderFeedback: draft.senderFeedback,
@@ -8598,6 +8856,7 @@ function BindingEditJourney(props: Readonly<{
           'Keep this draft and choose "Do not reply" before saving. The Workflow still runs; only the reply back to the conversation is unavailable.',
         ),
       ],
+      encryptedKeptStartUnsupported: encryptedKeptStartUnsupportedCopy(props.t),
       updateUnavailable: [
         props.t('plugins.channels.surface.bindingEditUnavailableTitle', 'Couldn’t save this conversation'),
         props.t('plugins.channels.surface.bindingEditUnavailableDescription', 'Your draft is still here. Reload current details before trying again.'),
@@ -9017,6 +9276,9 @@ type BindingsContentProps = Readonly<{
   onEdit?: (binding: ChannelsBinding, focusTarget: PluginUiFocusTarget, intent?: 'target') => void;
   savedPendingMachineReconciliation?: boolean;
   sectionState?: BindingsSectionState;
+  collectionReadSource: 'account' | 'machine';
+  bindingsRefusal?: ChannelsCollectionRefusal;
+  connectionsRefusal?: ChannelsCollectionRefusal;
   t: Translate;
 }>;
 
@@ -9042,6 +9304,7 @@ function BindingsContent(props: BindingsContentProps): React.ReactElement {
       'Nothing has changed. Try again in a moment.',
     ) } : readState === 'loading' ? { kind: 'loading' } : BINDINGS_SECTION_READY;
   const sectionAvailable = sectionState.kind === 'ready';
+  const collectionRefusal = props.bindingsRefusal ?? props.connectionsRefusal;
   // A notice about one conversation speaks on that conversation's page; the
   // page-level copy is for a conversation the reader is not looking at.
   const shownBindingId = props.location.step === undefined ? props.location.bindingId : undefined;
@@ -9150,6 +9413,7 @@ function BindingsContent(props: BindingsContentProps): React.ReactElement {
       );
     }
     if (sectionState.kind === 'error') {
+      if (collectionRefusal !== undefined) return null;
       return (
         <ErrorState
           testID="channels-bindings-error"
@@ -9180,11 +9444,11 @@ function BindingsContent(props: BindingsContentProps): React.ReactElement {
                 session: linkSessionTitle,
               })}
           />
-          {sectionUnavailableContent ?? props.bindingCreateContent}
+          {sectionAvailable ? props.bindingCreateContent : sectionUnavailableContent}
         </Stack>
       );
     }
-    if (sectionUnavailableContent) return sectionUnavailableContent;
+    if (!sectionAvailable) return sectionUnavailableContent;
     if (props.location.bindingId !== undefined) {
       if (selectedPresentation === undefined) {
         return (
@@ -9208,6 +9472,7 @@ function BindingsContent(props: BindingsContentProps): React.ReactElement {
         : undefined;
       return (
         <ConversationDetail
+          key={selectedPresentation.binding.bindingId}
           presentation={selectedPresentation}
           threadChildren={threadChildren}
           execution={execution}
@@ -9293,7 +9558,15 @@ function BindingsContent(props: BindingsContentProps): React.ReactElement {
               } : {})}
             />
           ) : null}
-          {resourceFreshnessNoticeApplies(props.resource) ? (
+          {collectionRefusal !== undefined ? (
+            <ChannelsCollectionRefusalState
+              code={collectionRefusal}
+              source={props.collectionReadSource}
+              onRefresh={props.onRefresh}
+              t={props.t}
+            />
+          ) : null}
+          {props.bindingsRefusal === undefined && resourceFreshnessNoticeApplies(props.resource) ? (
             <ResourceFreshnessNotice
               resource={props.resource}
               onRefresh={props.onRefresh}
@@ -9471,7 +9744,7 @@ function OnlineBindingsContent({
   const onCreated = React.useCallback((bindingId: string) => {
     showConversation(channelsJustLinkedSubPath(bindingId, false));
   }, [showConversation]);
-  // The link step opens the journey at once: on the bot the location names (a session tab's "+"), else on the
+  // The link step opens the journey at once: on the bot the location names, else on the
   // first healthy bot that can link (`defaultLinkConnectionId`), or on the bot just connected inside this step.
   const linkableConnections = bindingsProps.connections.filter((connection) => connection.deletionState === 'none');
   const linkConnectionId = linkableConnections.find((connection) => (
@@ -9779,12 +10052,7 @@ function AccountLocalBindingPolicyEditor(props: Readonly<{
       }
       target = parsed.data;
     }
-    // Revocation is derived from the retained audience rather than tracked as a
-    // second draft field, so the request can never name a sender this binding
-    // did not already allow.
-    const revokedPrincipalIds = detail.binding.allowedPrincipalIds.filter(
-      (principalId) => !draft.allowedPrincipalIds.includes(principalId),
-    );
+    const revokedPrincipalIds = removedBindingPrincipalIds(detail.binding, draft);
     const settled = await operation.execute({
       bindingId: props.bindingId,
       expectedRevision: detail.revision,
@@ -10128,6 +10396,8 @@ function useAccountLocalChannels(signal: AbortSignal, t: Translate) {
     presentations,
     connectionState,
     bindingsSectionState,
+    bindingsRefusal: readChannelsCollectionRefusal(bindingsRead.resource.error?.code),
+    connectionsRefusal: readChannelsCollectionRefusal(connectionsRead.resource.error?.code),
   };
 }
 
@@ -10185,6 +10455,9 @@ function AccountLocalChannelsPageSurface(props: Readonly<{
       resourceError={props.resourceError}
       connections={channels.sortedConnections}
       connectionsState={channels.connectionState}
+      collectionReadSource="account"
+      bindingsRefusal={channels.bindingsRefusal}
+      connectionsRefusal={channels.connectionsRefusal}
       bindingCreateContent={(
         <ErrorState
           testID="channels-link-unavailable"
@@ -10254,6 +10527,8 @@ function AccountLocalBindingsSurface(props: Readonly<{
   const ingressAttention = useIngressAttentionRows(props.signal,
     channels.sortedConnections.length > 0 || channels.connectionState === 'error');
   const { collection, deliveriesCollection } = channels;
+  const collectionRefusal = channels.bindingsRefusal ?? channels.connectionsRefusal ?? ingressAttention.collectionRefusal;
+  const refreshIngress = ingressAttention.refresh;
   const refreshBindings = channels.bindingsRead.refresh;
   const refreshConnections = channels.connectionsRead.refresh;
   const { openConversation } = useChannelsPageNavigation();
@@ -10270,6 +10545,10 @@ function AccountLocalBindingsSurface(props: Readonly<{
     refreshConnections();
     refreshBindings();
   }, [refreshBindings, refreshConnections]);
+  const refreshPage = React.useCallback(() => {
+    refreshConnectionPolicy();
+    refreshIngress();
+  }, [refreshConnectionPolicy, refreshIngress]);
 
   // The same page as the daemon's Settings → Connections (its header, the host column's edges), so the page keeps
   // its identity and place when the Machine comes and goes.
@@ -10287,6 +10566,14 @@ function AccountLocalBindingsSurface(props: Readonly<{
             leading={<BrandMark size="medium" externallyLabelled />}
             actionsLayout="hang"
           />
+          {collectionRefusal !== undefined ? (
+            <ChannelsCollectionRefusalState
+              code={collectionRefusal}
+              source="account"
+              onRefresh={refreshPage}
+              t={t}
+            />
+          ) : null}
           {savedPendingMachineReconciliation ? (
             <Status
               testID="channels-binding-saved-pending-machine-reconciliation"
@@ -10307,7 +10594,7 @@ function AccountLocalBindingsSurface(props: Readonly<{
           {/* Nothing connected and no Machine to connect one: one state says why an app can't be added here ("Connect a
               bot" lands here). With connections listed, each row says what it waits for; an unavailable state below them
               would speak for the whole page and claim nothing is cached. */}
-          {channels.connectionState === 'ready' && channels.sortedConnections.length === 0 ? (
+          {collectionRefusal === undefined && channels.connectionState === 'ready' && channels.sortedConnections.length === 0 ? (
             <ErrorState
               testID="channels-provider-setup-unavailable"
               kind="unavailable"
@@ -10321,6 +10608,7 @@ function AccountLocalBindingsSurface(props: Readonly<{
               connections={channels.sortedConnections}
               bindingPresentations={channels.presentations}
               connectionState={channels.connectionState}
+              collectionRefusal={channels.connectionsRefusal !== undefined}
               signal={props.signal}
               resource={channels.connectionsRead.resource}
               accountLocalPolicy={{ collection, deliveriesCollection, onCommitted }}
@@ -10335,6 +10623,7 @@ function AccountLocalBindingsSurface(props: Readonly<{
                   presentations={channels.presentations}
                   connections={channels.sortedConnections}
                   sectionState={channels.bindingsSectionState}
+                  collectionRefusal={channels.bindingsRefusal !== undefined}
                   onOpen={openConversation}
                   t={t}
                 />
@@ -10372,9 +10661,15 @@ function ConnectionListRow(props: Readonly<{
     waiting: PluginUiWaitingMachine | null;
     /** What opens under the row's name. */
     detail: React.ReactNode;
-    selection?: undefined;
+    accessibilityRole?: undefined;
   }>
-  | Readonly<{ selection: Readonly<{ selected: boolean; disabled: boolean; onSelect: () => void }> }>
+  | Readonly<{
+    accessibilityRole: 'radio';
+    selected: boolean;
+    disabled: boolean;
+    onPress: () => void;
+    itemGroupRadioIndex?: number;
+  }>
 )>): React.ReactElement {
   const theme = usePluginTheme();
   const status = connectionStatus(props.connection, props.t);
@@ -10387,14 +10682,14 @@ function ConnectionListRow(props: Readonly<{
     'GitHub write access could not be verified. Check that the watching GitHub account has write access to this repository.',
   ) : undefined;
   const subtitle = props.twinIdentity === undefined ? provider : `${provider} · ${props.twinIdentity}`;
-  const testIDBase = props.selection === undefined ? 'channels-connection' : 'channels-binding-create-connection';
+  const testIDBase = props.accessibilityRole === undefined ? 'channels-connection' : 'channels-binding-create-connection';
   const statusSpeaks = status.tone !== 'secondary' && status.tone !== 'neutral';
   // The settings row says one cause on line 2, after the app: a refused GitHub permission, the Machine that stopped
   // receiving, or the connection's own status. The page's chip already says where connections run (lab r4 ch-list).
   const pollBlockedCause = props.connection.attention.pollFailure?.phase === 'blocked'
     && props.connection.attention.providerReadiness === null && props.connection.deletionState === 'none';
   // A machine that is off explains why nothing was received or answered better than what that caused.
-  const waiting = props.selection === undefined && (!statusSpeaks || pollBlockedCause) ? props.waiting : null;
+  const waiting = props.accessibilityRole === undefined && (!statusSpeaks || pollBlockedCause) ? props.waiting : null;
   const cause = githubPermissionRefusal !== undefined
     ? { tone: 'warning' as const, label: githubPermissionRefusal }
     : waiting !== null
@@ -10412,8 +10707,8 @@ function ConnectionListRow(props: Readonly<{
   ) : undefined;
   // A healthy row is quiet: its app, and a paused policy when there is one. Choosing a bot keeps the bot's health
   // on its own line under the name; the link step says the placement once for the list.
-  const detail = props.selection === undefined || props.connection.enabled ? '' : connectionPolicyLabel(props.connection, props.t);
-  const fix = props.selection !== undefined || props.expanded ? null
+  const detail = props.accessibilityRole === undefined || props.connection.enabled ? '' : connectionPolicyLabel(props.connection, props.t);
+  const fix = props.accessibilityRole !== undefined || props.expanded ? null
     : waiting !== null && githubPermissionRefusal === undefined ? (waiting.action === undefined ? null : (
       <Button
         testID={`${testIDBase}-waiting-action-${props.connection.connectionId}`}
@@ -10436,24 +10731,24 @@ function ConnectionListRow(props: Readonly<{
   return (
       <List.Item
       testID={`${testIDBase}-${props.connection.connectionId}`}
-      {...(props.selection === undefined ? { rowRole: 'catalogRow' as const } : {})}
+      {...(props.accessibilityRole === undefined ? { rowRole: 'catalogRow' as const } : {})}
       {...(props.showDivider === undefined ? {} : { showDivider: props.showDivider })}
       title={label}
-      {...(props.selection !== undefined || cause === undefined ? { subtitle: props.selection === undefined ? facts : subtitle } : {})}
+      {...(props.accessibilityRole !== undefined || cause === undefined ? { subtitle: props.accessibilityRole === undefined ? facts : subtitle } : {})}
       {...(detail === '' ? {} : { detail })}
       icon={(
         <BrandMark
           pluginId={props.connection.providerPluginId}
-          {...(props.selection === undefined
+          {...(props.accessibilityRole === undefined
             ? { pixelSize: HAPPIER_COLLECTION_LIST_METRICS.catalogRow.identityMarkPx }
             : { size: 'small' as const })}
           externallyLabelled
-          testID={props.selection === undefined
+          testID={props.accessibilityRole === undefined
             ? `channels-provider-brand-${props.connection.connectionId}`
             : `${testIDBase}-brand-${props.connection.connectionId}`}
         />
       )}
-      {...(props.selection === undefined
+      {...(props.accessibilityRole === undefined
         ? {
           // Line 2 is the app, then the one cause; the row's end holds only its fix, which opens the connection's
           // repair in place, and only while that repair is closed and exists. A phone keeps the name's column
@@ -10482,17 +10777,18 @@ function ConnectionListRow(props: Readonly<{
           // end where it never moves; the bot's health takes its own line under its name at every width.
           accessory: (
             <HappierRadioMark
-              selected={props.selection.selected}
-              disabled={props.selection.disabled}
+              selected={props.selected}
+              disabled={props.disabled}
               theme={theme}
               testID={`${testIDBase}-mark-${props.connection.connectionId}`}
             />
           ),
           ...(statusLine === undefined ? {} : { children: statusLine }),
-          accessibilityRole: 'radio' as const,
-          selected: props.selection.selected,
-          disabled: props.selection.disabled,
-          onPress: props.selection.onSelect,
+          accessibilityRole: props.accessibilityRole,
+          itemGroupRadioIndex: props.itemGroupRadioIndex,
+          selected: props.selected,
+          disabled: props.disabled,
+          onPress: props.onPress,
         })}
       accessibilityLabel={[
         `${label}.`,
@@ -10553,7 +10849,17 @@ function ConnectionRow(props: Readonly<{
   useClearRefusalWhenReachable(policyExecution, resetPolicy);
   const providerDependentOperationsAvailable = props.providerDependentOperationsAvailable !== false;
   const updateUnavailable = props.connection.deletionState !== 'none';
-  const waiting = useConnectionWaiting(props.connection, props.untakenMessages, props.t);
+  const { waiting, machine } = useConnectionWaiting(props.connection, props.untakenMessages, props.t);
+  const renderChannelWake = useChannelWakeRenderer();
+  const emailSave = React.useRef<((saved: NonNullable<ChannelsConnection['cloudEmail']>) => Promise<void>) | null>(null);
+  const registerEmailSave = React.useCallback((renew: NonNullable<typeof emailSave.current>) => {
+    emailSave.current = renew;
+    return () => { if (emailSave.current === renew) emailSave.current = null; };
+  }, []);
+  const onEmailSaved = React.useCallback(async (saved: ChannelsConnection['cloudEmail']) => {
+    if (saved) await emailSave.current?.(saved);
+  }, []);
+  const waitingBanner = waiting === null ? null : <ConnectionWaitingBanner waiting={waiting} connection={props.connection} t={props.t} />;
   const requestRefresh = useExplicitFreshRereadAfterUnknownOutcome({
     // A refused change also needs a fresh read before the next one.
     outcomeUnknown: policyExecution.status === 'outcomeUnknown' || policyExecution.status === 'error',
@@ -10580,6 +10886,7 @@ function ConnectionRow(props: Readonly<{
           resource={props.resource}
           open={transferOpen}
           onOpenChange={setTransferOpen}
+          onEmailSaved={onEmailSaved}
           onRefresh={requestRefresh}
           t={props.t}
         />
@@ -10662,7 +10969,18 @@ function ConnectionRow(props: Readonly<{
       ) : (
         // What needs the reader comes first, then its one recommended repair; a healthy bot opens on its settings.
         <Stack testID={`channels-connection-expanded-${props.connection.connectionId}`} gap="medium">
-          {waiting === null ? null : <ConnectionWaitingBanner waiting={waiting} connection={props.connection} t={props.t} />}
+          {props.expanded && props.connection.enabled && props.connection.selectedTransport === 'durablePush' && renderChannelWake
+            ? renderChannelWake({
+                sourceInstanceId: conversationConnectionWebhookSourceInstanceIdV1(props.connection.connectionId),
+                channelTitle: connectionLabel(props.connection),
+                waiting,
+                waitingBanner,
+                email: props.connection.cloudEmail,
+                registerEmailSave,
+                wakeFailureBanner: machine && machine !== waiting
+                  ? <ConnectionWaitingBanner waiting={machine} connection={props.connection} t={props.t} /> : waitingBanner,
+              })
+            : waitingBanner}
           <ConnectionContinuityDisclosures connection={props.connection} t={props.t} />
           <ConnectionHistoryGapNotice
             connection={props.connection}
@@ -11262,6 +11580,7 @@ function ConnectionTransferControls(props: Readonly<{
   resource: ResourcePresentation;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onEmailSaved: (saved: ChannelsConnection['cloudEmail']) => Promise<void>;
   onRefresh: () => void;
   t: Translate;
 }>): React.ReactElement | null {
@@ -11582,6 +11901,8 @@ function ConnectionTransferControls(props: Readonly<{
       if (result.data.kind === 'transferred'
         || result.data.kind === 'rejoined'
         || result.data.kind === 'transferPendingOldStop') {
+        await props.onEmailSaved(result.data.cloudEmail);
+        if (!mountedRef.current || props.signal.aborted) return;
         retireSelectedProviderSetup();
         setSelectedOperationKey(undefined);
         setTransferFailed(false);
@@ -11669,6 +11990,8 @@ function ConnectionTransferControls(props: Readonly<{
       setTransferFailed(true);
       return;
     }
+    await props.onEmailSaved(continuation.data.cloudEmail);
+    if (!mountedRef.current || props.signal.aborted) return;
     retireSelectedProviderSetup();
     setSelectedOperationKey(undefined);
     setTransferFailed(false);
@@ -11679,6 +12002,7 @@ function ConnectionTransferControls(props: Readonly<{
     operations,
     props.connection.connectionId,
     props.connection.revision,
+    props.onEmailSaved,
     props.onRefresh,
     props.signal,
     props.targetPluginId,
@@ -12281,7 +12605,8 @@ function IngressAttentionControls(props: Readonly<{
   const initialLoading = attentionRows.rows === undefined && loading;
   const canLoadMore = attentionRows.nextCursor !== undefined;
   // Healthy is quiet: the section appears only when an incoming message needs the reader.
-  if (!initialLoading && rows.length === 0 && !canLoadMore && attentionRows.resource.error === undefined) {
+  const showReadError = attentionRows.resource.error !== undefined && attentionRows.collectionRefusal === undefined;
+  if (!initialLoading && rows.length === 0 && !canLoadMore && !showReadError) {
     return null;
   }
 
@@ -12373,7 +12698,7 @@ function IngressAttentionControls(props: Readonly<{
         ) : null}
       </ItemGroup>
 
-      {attentionRows.resource.error !== undefined ? (
+      {showReadError ? (
         <Banner
           testID="channels-ingress-attention-read-error"
           tone="warning"
@@ -14464,6 +14789,7 @@ function ConnectionsContent(props: Readonly<{
   bindingPresentations: readonly BindingPresentation[];
   connectionState: 'ready' | 'loading' | 'error';
   connectionErrorDescription?: string;
+  collectionRefusal?: boolean;
   signal: AbortSignal;
   targetPluginId?: string;
   resource: ResourcePresentation;
@@ -14674,13 +15000,13 @@ function ConnectionsContent(props: Readonly<{
               label={props.t('plugins.channels.surface.connectionDeleted', 'Connection deleted.')}
             /></ContentInset>
           ) : null}
-          <ResourceFreshnessNotice resource={props.resource} onRefresh={props.onRefresh} t={props.t} />
+          {props.collectionRefusal ? null : <ResourceFreshnessNotice resource={props.resource} onRefresh={props.onRefresh} t={props.t} />}
           {props.connectionState === 'loading' ? (
             <PageLoadingRows
               testID="channels-connections-loading"
               loadingLabel={props.t('plugins.channels.surface.loadingTitle', 'Loading conversation connections')}
             />
-          ) : props.connectionState === 'error' ? (
+          ) : props.connectionState === 'error' ? props.collectionRefusal ? null : (
             <ErrorState
               testID="channels-connections-error"
               title={props.t('plugins.channels.surface.errorTitle', 'Happier couldn’t read your connections')}
@@ -14843,6 +15169,12 @@ function useDaemonChannelsResources(t: Translate) {
     connectionsResource,
     bindingsResource: bindingsResourcePresentation,
     connectionState,
+    bindingsRefusal: readChannelsCollectionRefusal(
+      parsedBindings?.kind === 'invalid' ? parsedBindings.reason : undefined,
+    ) ?? readChannelsCollectionRefusal(bindingsResource.error?.code),
+    connectionsRefusal: readChannelsCollectionRefusal(
+      parsedConnections?.kind === 'invalid' ? parsedConnections.reason : undefined,
+    ) ?? readChannelsCollectionRefusal(resource.error?.code),
     connectionErrorDescription: parsedConnections?.kind === 'invalid'
       ? parseResourceErrorMessage(parsedConnections.reason, t) : undefined,
     bindingsSectionState,
@@ -14869,7 +15201,15 @@ function DaemonChannelsSurface(props: Readonly<{
     || channels.connectionState === 'error'
     || channels.connectionsResource.error !== undefined;
   const ingressAttention = useIngressAttentionRows(props.signal, hasIngressAttentionDemand);
+  const machineRefusal = channels.bindingsRefusal ?? channels.connectionsRefusal;
+  const collectionRefusal = machineRefusal ?? ingressAttention.collectionRefusal;
   const refresh = channels.refreshConnections;
+  const refreshBindings = channels.refreshBindings;
+  const refreshIngress = ingressAttention.refresh;
+  const refreshPage = React.useCallback(async () => {
+    refreshIngress();
+    await Promise.all([refreshBindings(), refresh()]);
+  }, [refresh, refreshBindings, refreshIngress]);
   const [linking, setLinking] = React.useState(false);
   const [expandedConnectionId, setExpandedConnectionId] = props.expandedConnection;
   const [pendingBindingConnection, setPendingBindingConnection] = React.useState<
@@ -14925,12 +15265,21 @@ function DaemonChannelsSurface(props: Readonly<{
             leading={<BrandMark size="medium" externallyLabelled />}
             actionsLayout="hang"
           />
+          {collectionRefusal !== undefined ? (
+            <ChannelsCollectionRefusalState
+              code={collectionRefusal}
+              source={machineRefusal === undefined ? 'account' : 'machine'}
+              onRefresh={refreshPage}
+              t={t}
+            />
+          ) : null}
           <ConnectionsContent
             ingressAttention={ingressAttention}
             connections={channels.connections}
             bindingPresentations={channels.presentations}
             connectionState={channels.connectionState}
             connectionErrorDescription={channels.connectionErrorDescription}
+            collectionRefusal={channels.connectionsRefusal !== undefined}
             signal={props.signal}
             targetPluginId={props.targetPluginId}
             resource={channels.connectionsResource}
@@ -14947,6 +15296,7 @@ function DaemonChannelsSurface(props: Readonly<{
                 presentations={channels.presentations}
                 connections={channels.connections}
                 sectionState={channels.bindingsSectionState}
+                collectionRefusal={channels.bindingsRefusal !== undefined}
                 linking={linking}
                 onOpen={openConversation}
                 t={t}
@@ -15009,6 +15359,9 @@ function DaemonChannelsPageSurface(props: Readonly<{
       location={location}
       connections={channels.connections}
       connectionsState={channels.connectionState}
+      collectionReadSource="machine"
+      bindingsRefusal={channels.bindingsRefusal}
+      connectionsRefusal={channels.connectionsRefusal}
       connectionsResource={channels.connectionsResource}
       onRefreshConnections={channels.refreshConnections}
       targetPluginId={props.targetPluginId}
@@ -15371,7 +15724,19 @@ function SessionConversationRow(props: Readonly<{
   const lastReply = row.group === 'paused' || row.lastDelivery === undefined
     ? undefined
     : formatConversationTime(row.lastDelivery.atMs, locale);
-  return <>
+  // Part of the row, so the reason and its way out stand under the name they belong to.
+  const attentionNotice = attention === undefined ? undefined : (
+    <Stack gap="small" testID={`channels-session-conversation-attention:${binding.bindingId}`}>
+      <Row gap="xsmall" align="center">
+        <Icon name="warning" size="small" tone="warning" />
+        <Text variant="micro" tone="warning" value={sessionBindingAttentionTitle(attention.reason, t)} />
+      </Row>
+      {attention.reason === 'transcriptHistoryGap'
+        ? <SessionProjectionNoticeDismissAction attention={attention} onRefresh={props.onRefresh} t={t} />
+        : <OpenInChannelsAction bindingId={binding.bindingId} variant="secondary" t={t} />}
+    </Stack>
+  );
+  return (
     <List.Item
       testID={`channels-session-conversation:${binding.bindingId}`}
       {...(lastReply === undefined ? {} : { detail: lastReply })}
@@ -15381,7 +15746,8 @@ function SessionConversationRow(props: Readonly<{
       subtitleNumberOfLines={1}
       accessory={!props.offline && !props.expanded && row.group === 'paused'
         ? <SessionConversationEnabledAction row={row} onRefresh={props.onRefresh} t={t} />
-        : undefined}
+        : attentionNotice}
+      accessoryBelow={attentionNotice !== undefined}
       accessoryOutsidePressable
       accessibilityLabel={title}
       accessibilityHint={attention === undefined ? subtitle : `${subtitle}. ${sessionBindingAttentionTitle(attention.reason, t)}`}
@@ -15392,68 +15758,20 @@ function SessionConversationRow(props: Readonly<{
       expanded={props.expanded}
       expandedContent={<SessionConversationPeek row={row} offline={props.offline} onRefresh={props.onRefresh} t={t} />}
     />
-      {attention === undefined ? null : (
-        <Stack gap="small" testID={`channels-session-conversation-attention:${binding.bindingId}`}>
-          <Row gap="xsmall" align="center">
-            <Icon name="warning" size="small" tone="warning" />
-            <Text variant="micro" tone="warning" value={sessionBindingAttentionTitle(attention.reason, t)} />
-          </Row>
-          {attention.reason === 'transcriptHistoryGap'
-            ? <SessionProjectionNoticeDismissAction attention={attention} onRefresh={props.onRefresh} t={t} />
-            : <OpenInChannelsAction bindingId={binding.bindingId} variant="secondary" t={t} />}
-        </Stack>
-      )}
-  </>;
+  );
 }
 
-/** The header "+": Channels' own link journey, on the bot the person picks (skipped when there is one). */
 function SessionConversationLinkControl(props: Readonly<{
   sessionId: string;
-  connections: readonly ChannelsConnection[] | null;
   t: Translate;
 }>): React.ReactElement {
-  const { t, sessionId } = props;
   const page = useOpenChannelsPage();
-  const [open, setOpen] = React.useState(false);
-  const resolveProviderDisplayName = useConversationProviderDisplayNameResolver();
-  const bots = (props.connections ?? []).filter((connection) => connection.deletionState === 'none');
-  const label = t('plugins.channels.session.link', 'Link a conversation');
-  if (props.connections === null || bots.length <= 1) {
-    const subPath = channelsLinkSubPath({
-      ...(bots.length === 1 ? { connectionId: bots[0]!.connectionId } : {}),
-      sessionId,
-    });
-    return (
-      <IconButton
-        testID="channels-session-conversations-link"
-        accessibilityLabel={label}
-        icon={<Icon name="add" size="medium" tone="neutral" />}
-        onPress={() => { void page.open(subPath); }}
-      />
-    );
-  }
   return (
-    <Menu
+    <IconButton
       testID="channels-session-conversations-link"
-      open={open}
-      onOpenChange={setOpen}
-      trigger={label}
-      triggerIcon="add"
-      triggerAccessibilityLabel={label}
-      items={[
-        ...bots.map((connection) => ({
-          id: `bot:${connection.connectionId}`,
-          label: connectionLabel(connection),
-          subtitle: resolveProviderDisplayName(connection.providerPluginId) ?? t('plugins.channels.surface.providerFallback', 'Integration provider'),
-        })),
-        { id: 'open-channels', label: t('plugins.channels.session.openChannels', 'Open Channels') },
-      ]}
-      onSelect={(id) => {
-        setOpen(false);
-        void page.open(id.startsWith('bot:')
-          ? channelsLinkSubPath({ connectionId: id.slice('bot:'.length), sessionId })
-          : '');
-      }}
+      accessibilityLabel={props.t('plugins.channels.session.link', 'Link a conversation')}
+      icon={<Icon name="add" size="medium" tone="neutral" />}
+      onPress={() => { void page.open(channelsLinkSubPath({ sessionId: props.sessionId })); }}
     />
   );
 }
@@ -15508,14 +15826,12 @@ function SessionConversationsFreshness(props: Readonly<{
 
 function SessionConversationsEmpty(props: Readonly<{
   sessionId: string;
-  connections: readonly ChannelsConnection[] | null;
   t: Translate;
 }>): React.ReactElement {
   const { locale } = useSurfaceContext();
   const { t } = props;
   const page = useOpenChannelsPage();
   const providerNames = useInstalledProviderNames();
-  const bots = (props.connections ?? []).filter((connection) => connection.deletionState === 'none');
   return (
     <EmptyState
       testID="channels-session-conversations-empty"
@@ -15534,12 +15850,7 @@ function SessionConversationsEmpty(props: Readonly<{
           testID="channels-session-conversations-empty-link"
           variant="primary"
           title={t('plugins.channels.session.link', 'Link a conversation')}
-          onPress={() => {
-            void page.open(channelsLinkSubPath({
-              ...(bots.length === 1 ? { connectionId: bots[0]!.connectionId } : {}),
-              sessionId: props.sessionId,
-            }));
-          }}
+          onPress={() => { void page.open(channelsLinkSubPath({ sessionId: props.sessionId })); }}
         />
       )}
     />
@@ -15566,8 +15877,6 @@ function SessionConversationsTab(props: Readonly<{
   presentations: readonly BindingPresentation[];
   attentionByBindingId: ReadonlyMap<string, ConversationSessionBindingAttentionV1>;
   lastDeliveries: ReadonlyMap<string, ConversationSessionLastDeliveryV1>;
-  /** `null` while the bots are not known (the Account-local read). */
-  connections: readonly ChannelsConnection[] | null;
   resource: ResourcePresentation;
   offline: boolean;
   inInspector: boolean;
@@ -15587,8 +15896,8 @@ function SessionConversationsTab(props: Readonly<{
   );
   const needsYou = sections.find((section) => section.key === 'need')?.count ?? 0;
   const headerActions = React.useMemo(
-    () => <SessionConversationLinkControl sessionId={props.sessionId} connections={props.connections} t={t} />,
-    [props.connections, props.sessionId, t],
+    () => <SessionConversationLinkControl sessionId={props.sessionId} t={t} />,
+    [props.sessionId, t],
   );
   const header = (
     <PaneHeaderContent
@@ -15612,7 +15921,7 @@ function SessionConversationsTab(props: Readonly<{
     />
   );
   const empty = presentations.length === 0
-    ? <SessionConversationsEmpty sessionId={props.sessionId} connections={props.connections} t={t} />
+    ? <SessionConversationsEmpty sessionId={props.sessionId} t={t} />
     : null;
   const freshness = <SessionConversationsFreshness resource={props.resource} offline={props.offline} onRefresh={props.onRefresh} t={t} />;
   const listLabel = t('plugins.channels.session.title', 'External conversations');
@@ -15713,7 +16022,6 @@ function SessionConversationsSurface(props: Readonly<{
       presentations={presentations}
       attentionByBindingId={attentionByBindingId}
       lastDeliveries={sessionConversations?.lastDeliveries ?? NO_LAST_DELIVERIES}
-      connections={connections}
       resource={resource}
       offline={false}
       inInspector={props.inInspector}
@@ -15757,7 +16065,6 @@ function AccountLocalSessionConversationsSurface(props: Readonly<{
       presentations={presentations}
       attentionByBindingId={NO_ATTENTION}
       lastDeliveries={NO_LAST_DELIVERIES}
-      connections={null}
       resource={resource}
       offline
       inInspector={props.inInspector}

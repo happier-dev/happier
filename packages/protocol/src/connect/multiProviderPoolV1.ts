@@ -1,4 +1,5 @@
-import { AgentExecutionTargetV1Schema } from '../agents/executionTargetV1.js';
+import { AgentExecutionTargetV1Schema, type AgentExecutionTargetV1 } from '../agents/executionTargetV1.js';
+import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { buildQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
@@ -9,7 +10,7 @@ import { SessionRuntimeFailureCauseV1Schema } from '../sessions/control/runtimeI
 import { z } from '../zodRuntimePolicy.js';
 import { QualifiedConnectedAccountIdSchema } from './qualifiedConnectedAccountPersistence.js';
 import { QualifiedConnectedAccountGroupRefSchema } from './qualifiedConnectedAccountProjectionsV4.js';
-import { ConnectedAccountServiceKeySchema } from './connectedServiceBindings.js';
+import { ConnectedAccountServiceKeySchema, type ConnectedServiceBindingsV2 } from './connectedServiceBindings.js';
 import { ConnectedServicePoolSelectionExclusionReasonSchema } from './connectedServicePoolSelection.js';
 
 export const MultiProviderPoolIdV1Schema = asProtocolZod(QualifiedConnectedAccountIdSchema);
@@ -140,3 +141,98 @@ export const MultiProviderPoolRecoveryV1Schema = lazyZodSchema(() => z.strictObj
   })),
 }));
 export type MultiProviderPoolRecoveryV1 = z.infer<typeof MultiProviderPoolRecoveryV1Schema>;
+
+export function matchMultiProviderPoolModelRow(
+  pool: MultiProviderPoolV1,
+  legIndex: number,
+  matchesModel: (model: MultiProviderPoolModelV1) => boolean,
+  readEffort: (optionId: string) => unknown,
+): MultiProviderPoolV1['models'][number] | undefined {
+  let withoutEffort: MultiProviderPoolV1['models'][number] | undefined;
+  let unmatchedEffort = false;
+  for (const row of pool.models) {
+    const model = row[legIndex];
+    if (!model || !matchesModel(model)) continue;
+    if (!model.effort) {
+      withoutEffort ??= row;
+      continue;
+    }
+    const value = readEffort(model.effort.optionId);
+    if (value === model.effort.valueId) return row;
+    unmatchedEffort ||= value != null;
+  }
+  return unmatchedEffort ? undefined : withoutEffort;
+}
+
+export type MultiProviderPoolLaunchSettings = Readonly<{
+  multiProviderPoolsV1: readonly MultiProviderPoolV1[];
+  defaultMultiProviderPoolIdV1?: string | null;
+}>;
+
+export type MultiProviderPoolLaunchRoute = Readonly<{
+  pin: MultiProviderPoolPinV1;
+  model: MultiProviderPoolModelV1;
+  serviceId: string;
+  groupId: string;
+}>;
+
+type PoolError = 'multi_provider_pool_unavailable' | 'multi_provider_pool_selection_incompatible' | 'multi_provider_pool_mapping_unavailable';
+
+export function resolveSessionSpawnMultiProviderPool(params: Readonly<{
+  settings: MultiProviderPoolLaunchSettings;
+  poolId?: string | null;
+  poolSnapshot?: MultiProviderPoolV1 | null;
+  authoredAgent?: AgentExecutionTargetV1;
+  /** A remembered Agent may restrict an implicit route, but doesn't opt out of the default. */
+  defaultAgent?: AgentExecutionTargetV1;
+  authoredModelId?: string;
+  authoredOptions?: Readonly<Record<string, { value: unknown }>>;
+  authoredBindings?: ConnectedServiceBindingsV2 | null;
+  authoredProviderBinding: boolean;
+}>): { kind: 'ordinary' } | { kind: 'refused'; errorCode: PoolError }
+  | { kind: 'pool'; pool: MultiProviderPoolV1; routes: Iterable<MultiProviderPoolLaunchRoute> } {
+  const { poolId, authoredAgent, authoredModelId, authoredOptions, authoredBindings, authoredProviderBinding } = params;
+  if (poolId === null || params.poolSnapshot === null) return { kind: 'ordinary' };
+  const bindings = Object.entries(authoredBindings?.bindingsByServiceId ?? {});
+  const hasSpecificSource = authoredBindings === null || bindings.length > 0 || authoredProviderBinding;
+  const usesAccountDefault = !params.poolSnapshot && poolId === undefined;
+  if (usesAccountDefault && (authoredAgent || hasSpecificSource)) return { kind: 'ordinary' };
+  const selectedPoolId = params.poolSnapshot?.id ?? poolId ?? params.settings.defaultMultiProviderPoolIdV1;
+  if (selectedPoolId == null) return { kind: 'ordinary' };
+  const pool = params.poolSnapshot ?? params.settings.multiProviderPoolsV1.find(entry => entry.id === selectedPoolId);
+  if (!pool) return usesAccountDefault
+    ? { kind: 'ordinary' }
+    : { kind: 'refused', errorCode: 'multi_provider_pool_unavailable' };
+  if (authoredBindings === null || authoredProviderBinding) return { kind: 'refused', errorCode: 'multi_provider_pool_selection_incompatible' };
+
+  const selectedAgent = authoredAgent ?? (usesAccountDefault ? params.defaultAgent : undefined);
+  const selectedAgentKey = selectedAgent ? buildBackendTargetKeyV2(selectedAgent) : undefined;
+  const connectedBindings = bindings.filter(([, binding]) => binding.source === 'connected');
+  const compatible = (model: MultiProviderPoolModelV1) => selectedAgentKey === undefined
+    || buildBackendTargetKeyV2(model.agentTarget) === selectedAgentKey;
+  function* projectRoutes(selectedPool: MultiProviderPoolV1): Generator<MultiProviderPoolLaunchRoute> {
+    for (const [activeLegIndex, leg] of selectedPool.legs.entries()) {
+      const group = leg.group;
+      const serviceId = buildQualifiedPluginContributionKey(group.service);
+      const groupId = group.groupId;
+      const existingBinding = authoredBindings?.bindingsByServiceId[serviceId];
+      if (connectedBindings.length > 1 || existingBinding?.source === 'native' ||
+        (connectedBindings.length === 1 && (existingBinding?.source !== 'connected' ||
+          existingBinding.selection !== 'group' || existingBinding.groupId !== groupId))) continue;
+
+      const row = authoredModelId === undefined ? undefined : matchMultiProviderPoolModelRow(selectedPool, activeLegIndex,
+        model => compatible(model) && model.modelId === authoredModelId, optionId => authoredOptions?.[optionId]?.value);
+      const model = row?.[activeLegIndex] ?? (leg.fallback && compatible(leg.fallback) ? leg.fallback : undefined);
+      if (model) yield { pin: { v: 1, pool: selectedPool, activeLegIndex }, model, serviceId, groupId };
+    }
+  }
+  const routes = projectRoutes(pool);
+  const first = routes.next();
+  if (!first.done) return { kind: 'pool', pool, routes: (function* () {
+    yield first.value;
+    yield* routes;
+  })() };
+  if (usesAccountDefault) return { kind: 'ordinary' };
+  return { kind: 'refused', errorCode: authoredAgent || hasSpecificSource
+    ? 'multi_provider_pool_selection_incompatible' : 'multi_provider_pool_mapping_unavailable' };
+}

@@ -16,8 +16,15 @@ import {
     type QualifiedConnectedAccountGroupSourceSnapshot,
 } from "@/app/api/routes/connect/qualifiedConnectedAccounts/groupRepository";
 
-import { filterTeamCredentialDirectPoolMembers, projectConnectedAccountSourceResolution, projectConnectedPoolSourceResolution, projectProviderConnectionSourceResolution, readConnectedAccountSourceDirectExport,
-    type TeamCredentialResourceSourceResolution } from './sourceResolution';
+import {
+    filterTeamCredentialDirectPoolMembers,
+    projectConnectedAccountSourceResolution,
+    projectConnectedPoolSourceResolution,
+    projectProviderConnectionSourceResolution,
+    projectTeamCredentialSourceAuthentication,
+    readConnectedAccountSourceDirectExport,
+    type TeamCredentialResourceSourceResolution,
+} from './sourceResolution';
 export type { TeamCredentialResourceSourceResolution, TeamCredentialResourceSourceCurrentness } from './sourceResolution';
 
 
@@ -165,11 +172,14 @@ export type TeamCredentialSourceMemberCurrentness =
     }>
     | Readonly<{ status: "unavailable"; reason: "invalid_source_binding" | "source_missing" | "source_changed" | "unsupported_direct_source" }>;
 
-/** Projects direct-member currentness from the already batched source snapshot. */
+type TeamCredentialDirectSourceMemberCurrentness = Extract<TeamCredentialSourceMemberCurrentness, { status: "current" }>
+    & ReturnType<typeof projectTeamCredentialSourceAuthentication> & Readonly<{ directExportSupport: "supported" }>;
+
+/** Projects direct-member currentness and authentication from the already batched source snapshot. */
 export function projectTeamCredentialDirectSourceCurrentnesses(
     source: unknown,
     resolution: TeamCredentialResourceSourceResolution | null,
-): readonly (Extract<TeamCredentialSourceMemberCurrentness, { status: 'current' }> & { directExportSupport: 'supported' })[] {
+): readonly TeamCredentialDirectSourceMemberCurrentness[] {
     const parsed = TeamCredentialSourceBindingV1Schema.safeParse(source);
     if (!parsed.success || resolution?.status !== 'current') return [];
     const binding = parsed.data;
@@ -191,6 +201,7 @@ export function projectTeamCredentialDirectSourceCurrentnesses(
             authenticationModeId: identity.authenticationModeId, contributionContractVersion,
         });
         return { status: 'current' as const, sourceMember, sourceCredentialIncarnation: identity.incarnation,
+            ...projectTeamCredentialSourceAuthentication(identity.status),
             sourceVersion: poolIncarnation ? computeTeamCredentialPoolMemberSourceVersionV1({
                 connectedAccountSourceVersion, poolIncarnation, memberEnabled: true,
             }) : connectedAccountSourceVersion, directExportSupport: 'supported' as const };

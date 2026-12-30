@@ -8,6 +8,7 @@ import { SessionPendingMessageInputV1Schema, SessionPendingWithdrawResultV1Schem
 import { StrictSessionStoredMessageContentEnvelopeSchema } from '../messages/sessionStoredMessageContent.js';
 import { RPC_METHODS } from '../../rpc/methods.js';
 import { parseSocketRpcAuthorizationContext, type SocketRpcSessionPermissionRespondAuthorizationContext } from '../../rpc/socket.js';
+import { AgentQuestionAnswerRefusalV1Schema } from '../permissions/questionV1.js';
 import type { PendingProviderAction } from './pendingProviderAction.js';
 
 export const PendingRequestedActionKindV1Schema = lazyZodSchema(() => z.enum([
@@ -148,6 +149,7 @@ export const PendingNativeAnswerMethodV1Schema = lazyZodSchema(() => z.enum([
   RPC_METHODS.SESSION_USER_ACTION_ANSWER,
 ]));
 export const PendingNativeAnswerLocalIdV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^[0-9a-f]{32}$/)));
+export const PendingNativeAnswerObservedAgentStateVersionV1Schema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative()));
 const PendingNativeAnswerFrameV1Schema = lazyZodSchema(() => z.strictObject({
   localId: PendingNativeAnswerLocalIdV1Schema,
   method: PendingNativeAnswerMethodV1Schema,
@@ -164,18 +166,23 @@ export function readPendingNativeAnswerV1(value: unknown): PendingNativeAnswerV1
   return authorization?.kind === 'session.permission.respond' ? { ...frame.data, authorization } : null;
 }
 /** Why a kept answer wasn't given to the Agent: the cause a direct answer to the same request gets. */
-export const PendingNativeAnswerRefusalV1Schema = lazyZodSchema(() => z.enum([
+export const PendingNativeAnswerRefusalV1Schema = lazyZodSchema(() => z.union([z.enum([
   'permission_request_not_found',
   'permission_response_invalid',
   'native_choice_grant_unavailable',
   'stop_not_offered',
   'question_answer_mismatch',
+  'question_handover_taken_back',
   'permission_exceeds_ceiling',
   'policy_denied_field',
-]));
+]), AgentQuestionAnswerRefusalV1Schema]));
 export type PendingNativeAnswerRefusalV1 = z.infer<typeof PendingNativeAnswerRefusalV1Schema>;
 export type PendingNativeAnswerOutcomeV1 = 'applied' | PendingNativeAnswerRefusalV1;
-export const PendingNativeAnswerReadRequestV1Schema = lazyZodSchema(() => z.strictObject({ v: z.literal(1) }));
+export const PendingNativeAnswerReadRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  /** Answers this publisher has read and can't give yet; the Home hands out the next one. An older Home refuses the field. */
+  waitingLocalIds: z.optional(z.array(PendingNativeAnswerLocalIdV1Schema)),
+}));
 export const PendingNativeAnswerSettleRequestV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   localId: PendingNativeAnswerLocalIdV1Schema,

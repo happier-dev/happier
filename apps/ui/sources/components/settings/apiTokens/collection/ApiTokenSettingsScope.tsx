@@ -85,6 +85,15 @@ export function useOptionalApiTokenSettingsScopeController(): ApiTokenSettingsCo
     return React.useContext(ApiTokenSettingsControllerContext);
 }
 
+const subscribeNothing = () => () => {};
+
+/** What the enclosing collection's controller knows, or null for a page mounted on its own. */
+export function useOptionalApiTokenSettingsState() {
+    const controller = useOptionalApiTokenSettingsScopeController();
+    const read = () => controller?.getState() ?? null;
+    return React.useSyncExternalStore(controller?.subscribe ?? subscribeNothing, read, read);
+}
+
 type RouteParam = string | string[] | undefined;
 
 /**

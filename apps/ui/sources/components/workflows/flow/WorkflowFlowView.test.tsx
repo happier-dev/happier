@@ -4,6 +4,9 @@ import { describe, expect, it, vi } from 'vitest';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { renderScreen } from '@/dev/testkit';
+import { createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { WorkflowProgressEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { projectWorkflowFlowRunStates, projectWorkflowInvocationStructure } from '../run/workflowInvocationStructure';
 
 import { WorkflowFlowView } from './WorkflowFlowView';
 import { indexWorkflowFlowRunStates, projectWorkflowFlow } from './workflowFlowProjection';
@@ -360,6 +363,31 @@ describe('WorkflowFlowView map grammar (07 S14)', () => {
         expect(screen.getTextContent()).not.toContain('workflows.input.workflowInput');
     });
 
+    it('marks Otherwise as not taken when the recorded branch is Then and all its steps were skipped', async () => {
+        const projection = projectWorkflowFlow(definition);
+        const root = createWorkflowInvocationIndexFixture({ id: 'root', sequence: '0' });
+        const decision = createWorkflowInvocationIndexFixture({
+            id: 'chosen', parentRecordId: root.id, memberOrdinal: '1', sequence: '1', lifecycle: 'completed',
+        });
+        const skipped = createWorkflowInvocationIndexFixture({
+            id: 'skipped', parentRecordId: decision.id, memberOrdinal: '0', sequence: '2', lifecycle: 'skipped',
+        });
+        const invocations = [root, decision, skipped];
+        const progressByInvocationId = new Map([[decision.id, WorkflowProgressEnvelopeV1Schema.parse({
+            kind: 'happier.workflow-progress.v1', blockKind: 'if', attempt: decision.attempt,
+            logicalInvocationRecordId: decision.id, invocationPath: { blockId: 'passed', scope: [] },
+            container: { kind: 'if', selected: 'then', nextBlockOrdinal: '1' },
+        })]]);
+        const structure = projectWorkflowInvocationStructure({ definition, invocations, progressByInvocationId });
+        const runStates = projectWorkflowFlowRunStates({ invocations, structure, projection, progressByInvocationId });
+        expect(runStates.get('tag')?.[0]?.lifecycle).toBe('skipped');
+        const screen = await renderScreen(<WorkflowFlowView projection={projection} selectedNodeId={null} testIDPrefix="flow"
+            runStates={runStates} notStartedLabel="not started" />);
+        expect(screen.findByTestId('flow-node-passed#otherwise-not-taken')).not.toBeNull();
+        expect(screen.findByTestId('flow-node-summarize-not-started')).toBeNull();
+        expect(screen.findByTestId('flow-node-passed#then-not-taken')).toBeNull();
+    });
+
     it('takes nothing away before the If is decided', async () => {
         const projection = projectWorkflowFlow(definition);
         const screen = await renderScreen(<WorkflowFlowView projection={projection} selectedNodeId={null} testIDPrefix="flow"
@@ -434,6 +462,22 @@ describe('WorkflowFlowView loop item selector (07 S14)', () => {
         expect(screen.findByTestId('flow-node-issues-item-selector-open')?.props.accessibilityLabel).toContain('Issue 1');
         await screen.pressByTestIdAsync('flow-node-issues-item-selector-next');
         expect(onSelectOccurrence.mock.calls[0]?.[0]).toBe('fix-1');
+    });
+
+    it('follows a held occurrence opened while filtering to running items', async () => {
+        const runStates = statesFor(['fix', 'note']);
+        const props = { ...baseProps, runStates, onSelectOccurrence: vi.fn() };
+        const screen = await renderScreen(<WorkflowFlowView {...props} />);
+        const selector = 'flow-node-issues-item-selector';
+        const selectedItem = () => screen.findByTestId(`${selector}-open`)?.props.accessibilityLabel;
+        await screen.pressByTestIdAsync(`${selector}-filter`);
+        await screen.pressByTestIdAsync(`${selector}-filter:running`);
+        expect(selectedItem()).toContain('Issue 3');
+
+        await screen.update(<WorkflowFlowView {...props} selectedNodeId="fix" selectedInvocationId="fix-1" />);
+        expect(selectedItem()).toContain('Issue 2');
+        expect(screen.findAllByType(WorkflowLifecycleStatus).find(node => node.props.testID === 'flow-node-fix-state')?.props.lifecycle)
+            .toBe('waiting_for_review');
     });
 
     it('keeps every occurrence on a compact map and shows no selector', async () => {

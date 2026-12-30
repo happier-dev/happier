@@ -103,7 +103,6 @@ function useCanVisitorsStartComputer(draft: EmbedDraft): boolean {
 export const EmbedCapabilitiesSection = React.memo(function EmbedCapabilitiesSection(props: EmbedDraftSectionProps & Readonly<{
     onOpenPermissionModes: () => void;
     permissionModesSummary: string;
-    showChangeModel: boolean;
 }>) {
     const part = useEmbedGrantPart(props);
     const { draft, onChange, disabled } = props;
@@ -156,22 +155,20 @@ export const EmbedCapabilitiesSection = React.memo(function EmbedCapabilitiesSec
                     offDescription={t('settingsEmbeds.capabilities.approveOn')}
                 />
             </SettingAnchor>
-            {props.showChangeModel ? (
-                <SettingRow
-                    setting={EMBED_SETTINGS.settings.changeModel}
-                    testID="settings-embed-change-model"
-                    showChevron={false}
-                    rightElement={(
-                        <Switch
-                            testID="settings-embed-change-model-switch"
-                            accessibilityLabel={t('settingsEmbeds.capabilities.changeModel')}
-                            value={draft.access.changeModel}
-                            disabled={disabled}
-                            onValueChange={(changeModel) => setAccess({ changeModel })}
-                        />
-                    )}
-                />
-            ) : null}
+            <SettingRow
+                setting={EMBED_SETTINGS.settings.changeModel}
+                testID="settings-embed-change-model"
+                showChevron={false}
+                rightElement={(
+                    <Switch
+                        testID="settings-embed-change-model-switch"
+                        accessibilityLabel={t('settingsEmbeds.capabilities.changeModel')}
+                        value={draft.access.changeModel}
+                        disabled={disabled}
+                        onValueChange={(changeModel) => setAccess({ changeModel })}
+                    />
+                )}
+            />
             <SettingRow
                 setting={EMBED_SETTINGS.settings.permissionModes}
                 testID="settings-embed-permission-modes"

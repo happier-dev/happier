@@ -222,6 +222,9 @@ export function createExternalSessionMaterializeStartActionExecutor(
           'Materialization operation record could not be read.',
         );
       }
+      if (admission.kind === 'session_operation_active') {
+        return failure('operation_conflict', 'Another external-session operation is active.');
+      }
       if (admission.kind === 'conflict') {
         return failure(
           'operation_conflict',

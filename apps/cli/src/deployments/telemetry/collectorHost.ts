@@ -1,3 +1,4 @@
+import { deploymentPagePublisherFileUrl } from '@happier-dev/protocol/deployments/deploymentPageFileAddressesV1';
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { DeploymentTelemetryServiceV1 } from '@happier-dev/plugin-sdk';
@@ -118,6 +119,10 @@ export function createDeploymentTelemetryHost(options: DeploymentTelemetryHostOp
                         assignments = await read();
                     }
                     return openCollectorAssignmentOrigins(assignments, assignmentSignal, options.readDomainArtifacts);
+                },
+                readPublicPageFile({ environmentId, filename }, requestSignal) {
+                    const address = deploymentPagePublisherFileUrl({ homeUrl: options.serverBaseUrl, environmentId }, filename);
+                    return fetch(address, { redirect: 'error', signal: AbortSignal.any([signal, requestSignal]) });
                 },
                 subscribeAssignmentsChanged(refresh) {
                     signal.throwIfAborted();

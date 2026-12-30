@@ -40,6 +40,7 @@ import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/inpu
 
 import { groupWebDroppedEntries } from '@/components/sessions/attachments/droppedAttachmentSources';
 import { DiscussionComposer, type DiscussionComposerValue } from '@/components/discussions/DiscussionComposer';
+import { describeUnstartedMember } from './useDiscussionRecipientSelection';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -138,6 +139,8 @@ function Harness(props: Readonly<{
     roster?: ParticipantRoster | null;
     onRefreshParticipants?: () => Promise<ParticipantRoster | null>;
     externalComment?: React.ComponentProps<typeof DiscussionComposer>['externalComment'];
+    recipients?: React.ComponentProps<typeof DiscussionComposer>['recipients'];
+    prepareParticipantMentions?: React.ComponentProps<typeof DiscussionComposer>['prepareParticipantMentions'];
 }>): React.ReactElement {
     const [value, setValue] = React.useState<DiscussionComposerValue>(props.initial ?? { text: '', mentions: [] });
     const [refreshed, setRefreshed] = React.useState<ParticipantRoster | null | undefined>();
@@ -162,6 +165,8 @@ function Harness(props: Readonly<{
             disabled={props.disabled === true}
             onSend={(content) => props.onSend?.(content)}
             externalComment={props.externalComment}
+            recipients={props.recipients}
+            prepareParticipantMentions={props.prepareParticipantMentions}
         />
     );
 }
@@ -472,6 +477,25 @@ describe('DiscussionComposer (the one composer with the discussion adapter)', ()
         expect(composer().inputAccessibilityLabel).toBe(composer().placeholder);
         expect(typeof composer().onSend).toBe('function');
         expect(screen.findByTestId('agent-input-prompt-library')).toBeNull();
+
+        // The line beside Send asks for a mention only while To doesn't already say who answers.
+        const to = { targets: [], selectedIds: [], selectedRecipients: [], removedRecipients: [], toggle: () => {}, clear: () => {} };
+        // The empty field and that line follow the same resolved recipient as To.
+        const everyone = composer().placeholder;
+        for (const [resolved, hint, named] of [
+            [{}, true, false], [{ checkedIds: ['nobody'] }, true, false],
+            [{ checkedIds: ['nobody'], summaryDetail: 'asks no agent' }, false, false],
+            [{ checkedIds: ['session:a'], summaryDetail: 'asks Checkout analyst' }, false, false],
+            [{ checkedIds: ['session:a'], summaryNames: 'Checkout analyst' }, false, true],
+            [{ checkedIds: ['account:b'], summaryNames: 'Pasqual' }, true, true],
+        ] as const) {
+            const page = await render(<Harness recipients={{ ...to, ...resolved }} />);
+            const root = page.root.findAll(node => node.props.testID === 'session-discussion-composer-root' && node.props.onLayout)[0]!;
+            await act(async () => { root.props.onLayout({ nativeEvent: { layout: { width: 900 } } }); });
+            expect(page.findByTestId('session-discussion-composer-hint') !== null, JSON.stringify(resolved)).toBe(hint);
+            expect(composer().placeholder !== everyone, JSON.stringify(resolved)).toBe(named);
+            expect(composer().inputAccessibilityLabel).toBe(composer().placeholder);
+        }
     });
 
     it('writes the mention trigger after the draft when `@` is pressed, so the people suggestions open on it', async () => {
@@ -614,6 +638,85 @@ describe('DiscussionComposer (the one composer with the discussion adapter)', ()
                 { t: 'text', text: ' can you look?' },
             ],
         });
+    });
+
+    it.each(['when_addressed', 'reads_only'] as const)('starts an unstarted Crew member named with @ only when it answers here (%s)', async (answerPolicy) => {
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        await homes.reset();
+        const accountId = ALICE.accountId;
+        const serverId = await homes.addHome({
+            name: 'Crew Home', serverUrl: 'https://crew-mentions.test', accountId,
+            currentAccount: true, conversationsEnabled: true,
+        });
+        const scope = { serverId, accountId };
+        const { createDiscussionClient } = await import('@/sync/api/discussions/discussionActions');
+        const { createDiscussionRepository } = await import('@/sync/ops/discussions/discussionRepository');
+        const { prepareDiscussionParticipantMentions } = await import('./prepareDiscussionParticipantMentions');
+        const { discussionFailureLabel } = await import('./discussionFailureLabel');
+        const { t } = await import('@/text');
+        const repository = createDiscussionRepository({ scope, address: { serverId },
+            client: createDiscussionClient({ scope, availability: 'available' }) });
+        const slot = {
+            participant: { kind: 'model', participantSlotId: 'crew-slot' },
+            launch: { kind: 'crew_member', crewId: 'crew', crewRowId: 'reviewer',
+                display: { name: 'Crew Reviewer', agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+            sessionId: null, answerPolicy, createdAt: 1,
+        } as const;
+        const roster = DiscussionParticipantsListResponseV1Schema.parse({ ...defaultRoster(), participants: [slot] });
+        homes.answer(serverId, 'GET /v1/discussions/discussion-1/participants', { body: roster });
+        const { participants: _participants, ...grants } = roster;
+        const starts: string[] = [];
+        const refusals: string[] = [];
+        const inviteExecutable: Parameters<typeof prepareDiscussionParticipantMentions>[0]['inviteExecutable'] = async (selection, options) => {
+            starts.push(options?.participantSlotId ?? '');
+            // Simulate the external Session start and its binding when the App dispatches the eager start.
+            if (selection?.kind !== 'model' || options?.participantSlotId !== slot.participant.participantSlotId || !options.startNow) {
+                return { kind: 'failed', errorCode: 'discussion_invalid_mention' };
+            }
+            return { kind: 'succeeded', value: { ...grants, changed: false,
+                modelParticipant: { ...slot, sessionId: 'crew-review-session' } } };
+        };
+        const onSend = vi.fn();
+        const screen = await render(<Harness roster={roster} onSend={onSend} lifetime={{ ...accountLifetime, scope }}
+            prepareParticipantMentions={async (document, isCurrent) => {
+                const outcome = await prepareDiscussionParticipantMentions({
+                    document, isCurrent, discussionId: roster.discussionId, repository, inviteExecutable,
+                });
+                if (outcome.kind === 'refused' && 'errorCode' in outcome.outcome) refusals.push(discussionFailureLabel(outcome.outcome.errorCode));
+                return outcome.kind === 'ready' ? outcome.content : null;
+            }} />);
+        try {
+            await act(async () => { composerInput(screen).props.onComposerFocus?.(); });
+            await act(async () => { changeTextTestInstance(composerInput(screen), '@Crew'); });
+            // The first `@` of a test file loads the suggestion sources, which takes as long as the machine needs.
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Crew Reviewer'));
+            await act(async () => {
+                composerInput(screen).props.onComposerKeyPress?.({ nativeEvent: { key: 'Enter' }, preventDefault: () => undefined });
+            });
+            await settle();
+            const input = composerInput(screen);
+            const text = input.props.value + 'can you review this?';
+            await act(async () => {
+                if (typeof input.props.onChangeText === 'function') changeTextTestInstance(input, text);
+                else input.props.onComposerChange({ nativeEvent: { text, selection: { start: text.length, end: text.length },
+                    eventCount: 1, references: input.props.references } });
+            });
+            await act(async () => {
+                await screen.root.findAll(node => node.props.testID === 'new-session-composer-send'
+                    && typeof node.props.onPress === 'function')[0]!.props.onPress();
+            });
+            if (answerPolicy === 'reads_only') {
+                expect(starts).toEqual([]);
+                expect(onSend).not.toHaveBeenCalled();
+                expect(refusals).toEqual([t('session.collaboration.discussion.controls.crewReadsAlong')]);
+                return;
+            }
+            expect(onSend.mock.calls[0]?.[0]).toMatchObject({ v: 1, parts: [
+                { t: 'mention', participant: { kind: 'session', sessionId: 'crew-review-session' } },
+                { t: 'text', text: ' can you review this?' },
+            ] });
+        } finally { await screen.unmount(); await homes.reset(); }
     });
 
     it.each(['Home directory', 'Discussion roster'] as const)('posts an account mention found by username in the %s', async (source) => {
@@ -849,6 +952,26 @@ describe('DiscussionComposer (the one composer with the discussion adapter)', ()
             setScreenSharingPrivacyActive(false);
             store.setState(previous, true);
         }
+    });
+
+    it('shows a colleague the Crew member that has not started, with who can start it, at the place it keeps', async () => {
+        const row = (participantSlotId: string, name: string, sessionId: string | null, createdAt: number) => ({
+            participant: { kind: 'model', participantSlotId }, sessionId, invitedByAccountId: ALICE.accountId, answerPolicy: 'when_addressed', createdAt,
+            display: { name, agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' } } });
+        const roster = (leadSessionId: string | null) => DiscussionParticipantsListResponseV1Schema.parse({ ...defaultRoster(),
+            participants: [row('lead', 'Campaign lead', leadSessionId, 1), row('copy', 'Copywriter', null, 2)] });
+        const screen = await render(<Harness roster={roster(null)} />);
+        try {
+            const read = () => composer().autocompleteSuggestions('@session:', new AbortController().signal);
+            const waiting = await read();
+            expect(waiting.map(({ label, disabled }) => ({ label, disabled }))).toEqual([
+                { label: 'Campaign lead', disabled: true }, { label: 'Copywriter', disabled: true }]);
+            expect(waiting[0]?.description).toBe(describeUnstartedMember('Alice Ng'));
+            await screen.update(<Harness roster={roster('lead-session')} />);
+            const started = await read();
+            expect(started.map(({ label, disabled }) => ({ label, disabled: disabled === true }))).toEqual([
+                { label: 'Campaign lead', disabled: false }, { label: 'Copywriter', disabled: true }]);
+        } finally { await screen.unmount(); }
     });
 
     // New Discussion (C3 §6.1): before a roster exists, the chosen invitees are who `@` can address

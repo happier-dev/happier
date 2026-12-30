@@ -615,6 +615,24 @@ describe('WorkspaceScmReviewDetailsView', () => {
         // The empty state says what the page is for, not only that it is empty.
         expect(screen.getTextContent()).toContain(t('files.noChangesPurpose'));
     });
+    it('retains the checkout refusal in Details and recovers when the read is retried', async () => {
+        let refused = true;
+        fixture = await createSessionFilesViewFixture({ rootPath: '/repo', rpc: request =>
+            request.method === 'scm.status.snapshot' ? refused
+                ? { success: false, errorCode: 'BACKEND_UNAVAILABLE', error: 'Checkout read was refused',
+                    requestId: 'review-checkout-read-refused', effectAttempted: false }
+                : { success: true, snapshot: fileViewSnapshot({ rootPath: '/repo' }) } : undefined });
+        fixture.storage.setState({ sessions: {} });
+        const screen = await renderMeasuredReview(<WorkspaceScmReviewDetailsView scopeId="project:workspace"
+            machineId="m1" serverId={fixture.home.id} rootPath="/repo" />);
+        await vi.waitFor(() => expect(screen.findHostByTestId('source-control-unavailable-details-toggle')).toBeTruthy());
+        await screen.pressByTestIdAsync('source-control-unavailable-details-toggle');
+        expect(screen.getTextContent()).toContain('review-checkout-read-refused');
+        refused = false;
+        await screen.pressByTestIdAsync('source-control-unavailable-action');
+        await vi.waitFor(() => expect(screen.findHostByTestId('changed-files-review-empty')).toBeTruthy());
+    });
+
     it('does not read a stopped workspace as a clean tree: no "No changes" once a refresh says it is stopped', async () => {
         const rootPath = '/home/member/review-stopped';
         const serverUrl = 'https://managed-review-stopped.test';

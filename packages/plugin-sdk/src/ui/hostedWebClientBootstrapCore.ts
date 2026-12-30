@@ -1,3 +1,7 @@
+import {
+    ARTIFACT_HTML_RESOURCE_TRANSPORT_V1,
+    type ArtifactHtmlResourceTransportV1,
+} from '@happier-dev/protocol/artifacts/artifactHtmlResourceWireV1';
 import { PLUGIN_HOSTED_WEB_ACCOUNT_DATA_BRIDGE_KIND_V1 } from '@happier-dev/protocol/plugins/data/hostedWebAccountDataBridgeKindV1';
 import type { PluginHostedWebAccountDataBridgeChangeV1, PluginHostedWebAccountDataBridgeOperationV1, PluginHostedWebAccountDataBridgeResponseV1 } from '@happier-dev/protocol/plugins/data/hostedWebAccountDataBridgeV1';
 import { wireIdentitiesEqual } from '@happier-dev/protocol/frameBridge/frameBridgeOrigin';
@@ -10,6 +14,7 @@ import type { HostedMountedRenderHostMessageV1, MountedRenderGuestTransport } fr
 import { projectPluginUiRenderContextForHostApiVersionV1 } from '@happier-dev/protocol/plugins/ui/hostApiPresentation';
 
 import { PluginUiHostApiClientError } from './clientError.js';
+import { installHostedQuestionPageGuest } from './hostedQuestionPageGuest.js';
 import type { PluginUiThemeV1 } from './hostApi.js';
 import { applyPluginUiThemeCssVariables, type PluginUiThemeVariableTarget } from './themeCssVariables.js';
 import { createHostedWebNegotiation } from './hostedWebNegotiation.js';
@@ -39,7 +44,7 @@ type HostedWebMessageChannel = Readonly<{
 type HostedWebThemeStyleElement = HTMLStyleElement;
 
 export interface HostedWebPluginUiClientRealm {
-    readonly location?: Readonly<{ href?: string }>;
+    readonly location?: Readonly<{ href?: string; assign?(url: string): void }>;
     /** `null` as text in a sandboxed document, whatever address it was loaded from. */
     readonly origin?: string;
     readonly parent?: Readonly<{
@@ -64,8 +69,8 @@ export interface HostedWebPluginUiClientRealm {
         observe(target: unknown): void;
         disconnect(): void;
     }>;
-    addEventListener(type: 'message', listener: (event: unknown) => void): void;
-    removeEventListener(type: 'message', listener: (event: unknown) => void): void;
+    addEventListener(type: 'message' | 'click', listener: (event: unknown) => void): void;
+    removeEventListener(type: 'message' | 'click', listener: (event: unknown) => void): void;
 }
 
 export type AwaitHostedWebPluginUiHostApiClientBootstrapOptions = Readonly<{
@@ -75,6 +80,8 @@ export type AwaitHostedWebPluginUiHostApiClientBootstrapOptions = Readonly<{
 type InstallHostedWebPluginUiHostApiClientBootstrapOptions = Readonly<{
     /** Host-owned plain HTML needs presentation without an authored SDK import. */
     callerPresentation?: boolean;
+    /** A by-value document's host-owned responder, carried by the exact document transport. */
+    answerPrivateHostMessage?: (message: unknown, reply: (message: unknown) => void) => unknown;
 }>;
 
 type HostedWebBootstrapConfig = Readonly<PluginHostedWebBridgeBootstrapConfigV1>;
@@ -189,9 +196,9 @@ const BOOTSTRAP_PAYLOAD_KEYS = new Set([
 const BOOTSTRAP_ENVELOPE_KEYS = new Set(['version', 'direction', 'identity', 'sequence', 'origin', 'kind', 'payload']);
 const HOST_MESSAGE_ENVELOPE_KEYS = new Set(['version', 'direction', 'identity', 'sequence', 'kind', 'payload']);
 const RESPONSE_ENVELOPE_KEYS = new Set(['version', 'identity', 'sequence', 'requestSequence', 'kind', 'payload']);
-const BOOTSTRAP_CAPABILITY_KEYS = new Set(['accountData', 'mountedRender']);
+const BOOTSTRAP_CAPABILITY_KEYS = new Set(['accountData', 'mountedRender', 'questionPage']);
 
-function parseWireIdentity(raw: unknown): PluginUiHostApiWireIdentityV1 | null {
+export function parseWireIdentity(raw: unknown): PluginUiHostApiWireIdentityV1 | null {
     if (!isPlainObject(raw) || !hasOnlyKeys(raw, IDENTITY_KEYS)) return null;
     const instanceId = readNonEmptyTrimmedString(raw.instanceId);
     const mountNonce = readNonEmptyTrimmedString(raw.mountNonce);
@@ -221,7 +228,7 @@ function parseBootstrapConfig(raw: unknown): HostedWebBootstrapConfig | null {
     return { identity, frameOrigin: raw.frameOrigin, hostOrigin: raw.hostOrigin };
 }
 
-function parseWireEnvelope(raw: unknown): PluginUiHostApiWireEnvelopeV1 | null {
+export function parseWireEnvelope(raw: unknown): PluginUiHostApiWireEnvelopeV1 | null {
     if (!isPlainObject(raw) || raw.wireVersion !== PLUGIN_UI_HOST_API_WIRE_VERSION_V1) return null;
     const identity = parseWireIdentity(raw.identity);
     if (!identity || typeof raw.kind !== 'string') return null;
@@ -281,6 +288,7 @@ function parseBootstrapPayload(raw: unknown): PluginHostedWebBridgeBootstrapPayl
         if (!isPlainObject(raw.capabilities)
             || !hasOnlyKeys(raw.capabilities, BOOTSTRAP_CAPABILITY_KEYS)
             || (raw.capabilities.mountedRender !== undefined && raw.capabilities.mountedRender !== true)
+            || (raw.capabilities.questionPage !== undefined && raw.capabilities.questionPage !== true)
             || typeof raw.capabilities.accountData !== 'boolean') {
             return null;
         }
@@ -506,6 +514,7 @@ function createHostedWebBootstrapController(
     let intrinsicHeightCapability = false;
     let createAccountDataTransport: (() => HostedWebAccountDataTransport) | null = null;
     let documentPort: HostedWebMessagePort | null = null;
+    const artifactResources: ArtifactHtmlResourceTransportV1 | undefined = Reflect.get(realm, ARTIFACT_HTML_RESOURCE_TRANSPORT_V1);
     const listeners = new Set<(message: unknown) => void>();
     const mountedRenderListeners = new Set<(payload: unknown) => void>();
     const negotiations = createHostedWebNegotiation();
@@ -564,7 +573,7 @@ function createHostedWebBootstrapController(
         }
         document.documentElement?.classList?.toggle('dark', 'colorScheme' in surface && surface.colorScheme === 'dark');
     };
-    const sendEnvelope = (envelope: PluginHostedWebBridgeEnvelopeV1): void => {
+    const sendEnvelope = (envelope: unknown): void => {
         if (typeof nativePostMessage === 'function') {
             Reflect.apply(nativePostMessage, realm.ReactNativeWebView, [JSON.stringify(envelope)]);
             return;
@@ -641,6 +650,7 @@ function createHostedWebBootstrapController(
         removeListener();
         removeExternalLinkCarrier();
         removePresentation();
+        artifactResources?.disconnect();
         documentPort?.close();
         documentPort = null;
         const error = new PluginUiHostApiClientError(code, message);
@@ -663,6 +673,7 @@ function createHostedWebBootstrapController(
         removeListener();
         removeExternalLinkCarrier();
         removePresentation();
+        artifactResources?.disconnect();
         documentPort?.close();
         documentPort = null;
         const error = new PluginUiHostApiClientError(
@@ -888,6 +899,9 @@ function createHostedWebBootstrapController(
         }
         installAccountDataTransport();
         resolveReadiness(acceptedBootstrap);
+        if (options.callerPresentation && payload.capabilities?.questionPage === true) {
+            installHostedQuestionPageGuest(realm, acceptedBootstrap, presentationLifetime.signal);
+        }
         const root = realm.document?.documentElement;
         if (root) {
             if (options.callerPresentation) {
@@ -896,9 +910,9 @@ function createHostedWebBootstrapController(
                     const theme = readCallerPresentationTheme(value);
                     if (!theme) return;
                     applyPluginUiThemeCssVariables(theme, root);
-                    // Unstyled HTML inherits the theme's text colour, so it reads on either paper;
-                    // the guest's own styles still win.
-                    root.style.setProperty('color', theme.colors.text);
+                    // The kit's own controls differ on dark paper, with or without a stylesheet of the theme's.
+                    root.classList?.toggle('dark', isPlainObject(value) && isPlainObject(value.surface)
+                        && value.surface.colorScheme === 'dark');
                     reportIntrinsicHeight?.();
                 };
                 const failPresentation = () => {
@@ -952,6 +966,13 @@ function createHostedWebBootstrapController(
         installIntrinsicHeightReporting();
     };
     const handleHostData = (data: unknown): void => {
+        if (state === 'bootstrapped' && options.answerPrivateHostMessage) {
+            const answer = options.answerPrivateHostMessage(data, sendEnvelope);
+            if (answer !== undefined) {
+                sendEnvelope(answer);
+                return;
+            }
+        }
         const hostMessage = parseHostMessage(data);
         if (hostMessage && hostMessage.kind === 'bootstrap') {
             if (!addressesThisSurface(config, hostMessage)) return;
@@ -962,12 +983,25 @@ function createHostedWebBootstrapController(
             acceptBootstrap(hostMessage.payload);
             return;
         }
+        if (state === 'readySent' && artifactResources && documentPort && hostMessage?.kind === 'hostApi'
+            && hostMessage.payload.kind === 'disconnected' && addressesThisSurface(config, hostMessage)) {
+            disconnectFromHost(hostMessage.payload.reason);
+            return;
+        }
         const response = parseHostResponse(data);
         if (response
             && addressesThisSurface(config, response)
             && readySequence !== null
             && response.requestSequence === readySequence) {
             readyAcknowledged = true;
+            if (artifactResources && documentPort) {
+                if (response.kind === 'ack') {
+                    const port = documentPort;
+                    artifactResources.connect(request => port.postMessage(request));
+                } else {
+                    artifactResources.disconnect();
+                }
+            }
             accountDataCapability = response.kind === 'ack'
                 && readReadyCapability(response.payload, 'accountData');
             artifactBinaryCapability = response.kind === 'ack'
@@ -1044,7 +1078,8 @@ function createHostedWebBootstrapController(
     realm.addEventListener('message', handleMessage);
     if (Reflect.get(realm, '__HAPPIER_UI_FRAME_EXTERNAL_LINKS_V1__') === true
         && realm.document) {
-        const handleClick = (rawEvent: unknown): void => {
+        const web = typeof nativePostMessage !== 'function';
+        const handleClick = (rawEvent: unknown, capture: boolean): void => {
             if (!rawEvent || typeof rawEvent !== 'object' || state === 'disconnected') return;
             if (Reflect.get(rawEvent, 'defaultPrevented') === true
                 || Reflect.get(rawEvent, 'button') !== 0
@@ -1056,18 +1091,37 @@ function createHostedWebBootstrapController(
             const closest = target && typeof target === 'object' ? Reflect.get(target, 'closest') : null;
             const anchor = typeof closest === 'function' ? Reflect.apply(closest, target, ['a[href]']) : null;
             if (!anchor || typeof anchor !== 'object') return;
+            const trusted = Reflect.get(rawEvent, 'isTrusted') === true;
+            const location = realm.location;
+            const documentUrl = trusted && web ? location?.href?.split('#', 1)[0] : undefined;
+            const preventDefault = Reflect.get(rawEvent, 'preventDefault');
+            if (documentUrl && typeof location?.assign === 'function') {
+                const getAttribute = Reflect.get(anchor, 'getAttribute');
+                const rawHref = typeof getAttribute === 'function' ? Reflect.apply(getAttribute, anchor, ['href']) : null;
+                const fragment = typeof rawHref === 'string' ? rawHref.trim() : '';
+                if (fragment.startsWith('#')) {
+                    // A bare fragment in srcdoc resolves against the wrapper.
+                    // Give guest handlers the original href before navigating.
+                    if (!capture && typeof preventDefault === 'function') {
+                        Reflect.apply(preventDefault, rawEvent, []);
+                        location.assign(documentUrl + fragment);
+                    }
+                    return;
+                }
+            }
+            if (!capture) return;
             const href = Reflect.get(anchor, 'href');
             let parsed: URL | null = null;
             if (typeof href === 'string') {
                 try { parsed = new URL(href); } catch { /* Malformed anchors stay inside this document. */ }
             }
+            const fragmentIndex = parsed?.href.indexOf('#') ?? -1;
+            if (documentUrl && parsed && fragmentIndex >= 0 && parsed.href.slice(0, fragmentIndex) === documentUrl) return;
             const externalUrl = parsed && (parsed.protocol === 'http:' || parsed.protocol === 'https:') ? parsed.href : null;
-            const trusted = Reflect.get(rawEvent, 'isTrusted') === true;
             // Native messages have no activation receipt. Preserve the existing
             // WebView gesture-validated navigation handoff instead of sending
             // a bridge request that the host must deny.
-            if (trusted && externalUrl !== null && typeof nativePostMessage === 'function') return;
-            const preventDefault = Reflect.get(rawEvent, 'preventDefault');
+            if (trusted && externalUrl !== null && !web) return;
             if (typeof preventDefault === 'function') Reflect.apply(preventDefault, rawEvent, []);
             // Synthetic anchor activation must not replace the live document.
             // Only a genuine browser activation may request an external open.
@@ -1081,8 +1135,14 @@ function createHostedWebBootstrapController(
                 payload: { url: externalUrl },
             });
         };
-        realm.document.addEventListener('click', handleClick, true);
-        removeExternalLinkCarrier = () => realm.document?.removeEventListener('click', handleClick, true);
+        const captureClick = (event: unknown) => handleClick(event, true);
+        const bubbleClick = (event: unknown) => handleClick(event, false);
+        realm.document.addEventListener('click', captureClick, true);
+        if (web) realm.addEventListener('click', bubbleClick);
+        removeExternalLinkCarrier = () => {
+            realm.document?.removeEventListener('click', captureClick, true);
+            if (web) realm.removeEventListener('click', bubbleClick);
+        };
     }
     state = 'readySent';
     sequence += 1;
@@ -1106,7 +1166,10 @@ function createHostedWebBootstrapController(
         }
         const channel = new MessageChannel();
         documentPort = channel.port1;
-        documentPort.onmessage = (portEvent) => handleHostData(readMessageData(portEvent));
+        documentPort.onmessage = portEvent => {
+            const data = readMessageData(portEvent);
+            if (!artifactResources?.receive(data)) handleHostData(data);
+        };
         documentPort.start();
         removeListener();
         // An opaque parent has no addressable targetOrigin. The fixed parent

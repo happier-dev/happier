@@ -35,7 +35,7 @@ function namedItemStatus(item: UpdateItem): string {
     return `${item.title} · ${describeUpdateItem(item).subtitle}`;
 }
 
-function runnableAction(item: UpdateItem): UpdatesGroupRowAction | null {
+function runnableAction(item: UpdateItem): Extract<UpdatesGroupRowAction, { kind: 'item' }> | null {
     const label = describeUpdateItem(item).actionLabel;
     return label && item.action.kind === 'run' ? { kind: 'item', item, label } : null;
 }
@@ -115,10 +115,10 @@ export function describeUpdatesGroupRow(
     const ready = group.items.find((item) => item.state === 'ready');
     if (ready) return { title, status: withSessionNote(namedItemStatus(ready), [ready]), tone: 'info', action: runnableAction(ready) };
 
-    const manualAgents = group.items.filter((item) => item.subject.kind === 'agent-cli' && !item.skipped && isManualUpdateItemAvailable(item));
-    if (manualAgents.length > 0) {
-        const status = manualAgents.length === 1 ? namedItemStatus(manualAgents[0]!)
-            : t('updates.summary.available', { count: manualAgents.length });
+    const manual = group.items.filter((item) => !item.skipped && isManualUpdateItemAvailable(item));
+    if (manual.length > 0) {
+        const status = manual.length === 1 ? namedItemStatus(manual[0]!)
+            : t('updates.summary.available', { count: manual.length });
         return { title, status, tone: 'info', action: null };
     }
 
@@ -128,7 +128,11 @@ export function describeUpdatesGroupRow(
     const unknown = group.items.filter((item) => item.state === 'unknown');
     if (unknown.length > 0) {
         const item = unknown.length === 1 ? unknown[0] : null;
-        return { title, status: item?.cachedRelease ? namedItemStatus(item) : t('updates.settingsSubtitle.unknown'), tone: 'neutral', action: null };
+        const actionable = unknown.filter((candidate) => candidate.action.kind === 'run');
+        const action = actionable.length === 1 ? runnableAction(actionable[0]!) : null;
+        const described = action?.item ?? item;
+        return { title, status: described && (described.cachedRelease || described.failure || action)
+            ? namedItemStatus(described) : t('updates.settingsSubtitle.unknown'), tone: 'neutral', action };
     }
     if (group.items.some((item) => item.state === 'unchecked')) {
         return { title, status: t('updates.summary.notCheckedYet'), tone: 'neutral', action: null };

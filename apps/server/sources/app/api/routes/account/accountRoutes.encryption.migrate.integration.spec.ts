@@ -2168,8 +2168,8 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
                 },
                 value: "Plain personal Pool description",
             });
-            const accepted = await app.inject({
-                method: "POST",
+            const options = {
+                method: "POST" as const,
                 url: "/v1/account/encryption/migrate",
                 headers: {
                     "content-type": "application/json",
@@ -2229,7 +2229,46 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
                         ],
                     },
                 },
-            });
+            };
+
+            const token = await db.accountApiToken.findUniqueOrThrow({ where: { id: tokenId } });
+            const addedId = `${tokenId}-added`;
+            const readTokenState = () => Promise.all([
+                db.account.findUniqueOrThrow({ where: { id: account.id } }),
+                db.accountApiToken.findMany({ where: { accountId: account.id }, orderBy: { id: "asc" } }),
+                db.accountChange.findMany({ where: { accountId: account.id }, orderBy: { cursor: "asc" } }),
+            ]);
+            for (const drift of ["changed", "added", "removed"] as const) {
+                if (drift === "changed") {
+                    const replacement = sealPrivateLabelV1({ mode: "e2ee",
+                        binding: { entity: "account_api_token", field: "label", id: tokenId },
+                        value: "New token label", dataKey: tweetnacl.randomBytes(32),
+                        recipients: [recipient], randomBytes: tweetnacl.randomBytes });
+                    await db.accountApiToken.update({ where: { id: tokenId },
+                        data: { label: serializePrivateLabelStoredV1(replacement) } });
+                }
+                if (drift === "added") await db.accountApiToken.create({ data: {
+                    id: addedId, accountId: account.id, displayPrefix: "hap_others", secretDigest: "other-token-digest",
+                    label: serializePrivateLabelStoredV1(sealPrivateLabelV1({ mode: "e2ee",
+                        binding: { entity: "account_api_token", field: "label", id: addedId },
+                        value: "Another token label", dataKey: tweetnacl.randomBytes(32),
+                        recipients: [recipient], randomBytes: tweetnacl.randomBytes })),
+                } });
+                if (drift === "removed") await db.accountApiToken.delete({ where: { id: tokenId } });
+                const before = await readTokenState();
+                const refused = await app.inject(options);
+                expect(refused.statusCode, refused.body).toBe(400);
+                expect(refused.json(), drift).toEqual({ error: "invalid-params", reason: "migration_inventory_changed" });
+                expect(await readTokenState()).toEqual(before);
+                if (drift === "changed") await db.accountApiToken.update({ where: { id: tokenId }, data: { label: token.label } });
+                if (drift === "added") await db.accountApiToken.delete({ where: { id: addedId } });
+                if (drift === "removed") await db.accountApiToken.create({ data: {
+                    id: token.id, accountId: token.accountId, displayPrefix: token.displayPrefix,
+                    secretDigest: token.secretDigest, label: token.label, createdAt: token.createdAt,
+                } });
+            }
+
+            const accepted = await app.inject(options);
             expect(accepted.statusCode, accepted.body).toBe(200);
             await expect(
                 db.account.findUnique({
@@ -4749,7 +4788,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
         });
 
         expect(res.statusCode).toBe(400);
-        expect(res.json()).toEqual({ error: "automations_not_empty" });
+        expect(res.json()).toEqual({ error: "invalid-params", reason: "migration_inventory_changed" });
         await expect(db.account.findUniqueOrThrow({
             where: { id: account.id },
             select: {

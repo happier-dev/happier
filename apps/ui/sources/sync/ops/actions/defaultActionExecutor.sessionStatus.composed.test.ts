@@ -8,6 +8,7 @@ import {
 } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { redactVoiceActionExecutionResultForProvider } from '@/voice/context/redactVoiceToolResult';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { SessionStatusActionResultV1Schema } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionReadBatchRequestV1Schema, SessionReadBatchResponseV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
@@ -18,8 +19,9 @@ import { UNSUPPORTED_AGENT_SESSION_CAPABILITIES } from '@happier-dev/agents';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { SessionModelSelectionV2Schema, sessionModelSelectionV2TeamBindingIntent } from '@happier-dev/protocol/providers/selection/v2';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { readAccountAgentProviderRequirements, readAccountAgentQualifiedConnectedAccounts, readAccountProviderDeclarations } from '@/providers/catalog/accountProviderDeclarations';
+import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { createProviderModelProjectionFixture } from '@/dev/testkit/harness/providerSettingsHarness';
+import { readAccountAgentProviderRequirements, readAccountAgentQualifiedConnectedAccounts, readAccountProviderDeclarations, resolveAccountAgentTeamCredentialDemand } from '@/providers/catalog/accountProviderDeclarations';
 import { createAccountProviderActionExecuteV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { parseProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
@@ -28,6 +30,13 @@ import { refreshProviderCatalog } from '@/sync/engine/settings/providerCatalogEn
 import { getProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { teamCredentialCatalogEntryFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
+import { BUNDLED_ACCOUNT_PROVIDER_DECLARATIONS, BUNDLED_CANONICAL_AGENT_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
+import { settingsDefaults } from '@/sync/domains/settings/settings';
+import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
 const homes = createHomeGovernanceHarness();
 const httpBoundary = { ...homes, request: createSessionReadBatchFetchBoundary(homes.request) };
@@ -214,6 +223,69 @@ it.each(['scalar', 'addressed'] as const)('projects the %s status Action for Voi
   expect(JSON.stringify(withoutSummary)).not.toContain('Maple Session');
 });
 
+it('projects only the exact pending occurrence and honors Voice permission sharing', async () => {
+  const serverUrl = 'https://pending-occurrence.test';
+  const serverId = await homes.addHome({ name: 'Pending', serverUrl, accountId: 'alice', currentAccount: true });
+  const request = { requestId: 'request-1', turnId: 'turn-1' };
+  const session = createSessionFixture({ id: 'pending-occurrence', active: true, encryptionMode: 'plain',
+    access: createSessionAccessFixture('owner'),
+    agentState: { requests: { [request.requestId]: { tool: 'AskUserQuestion', kind: 'user_action',
+      turnId: request.turnId, createdAt: 200, arguments: { questions: [{ id: 'answer', question: 'Which colour?' }] } } } } });
+  homes.answer(serverId, `/v2/sessions/${session.id}`, { body: createPlainSessionByIdResponseFixture(session) });
+  const actionId = 'session.status.get';
+  const executor = createDefaultActionExecutor();
+  const context = { surface: 'ui', serverId, expectedAccountId: 'alice' } as const;
+  const read = (requestCreatedAt: number) => executor.execute(actionId,
+    { sessionId: session.id, pendingRequest: { ...request, requestCreatedAt } }, context);
+  const older = await read(100);
+  expect(older).toMatchObject({ ok: true, result: { pendingRequests: [expect.objectContaining(request)] } });
+  expect(older).not.toHaveProperty('result.triggeringPendingRequest');
+  const current = await read(200);
+  expect(current).toMatchObject({ ok: true, result: { triggeringPendingRequest: request } });
+  const byIdAndTurn = await executor.execute(actionId, { sessionId: session.id, pendingRequest: request }, context);
+  expect(byIdAndTurn).toMatchObject({ ok: true, result: { triggeringPendingRequest: request } });
+  expect(byIdAndTurn).not.toHaveProperty('result.selectedPendingQuestionCreatedAt');
+  const voice = redactVoiceActionExecutionResultForProvider(actionId, current,
+    { shareFilePaths: true, shareSessionSummary: true, sharePermissionRequests: false });
+  expect(voice).toMatchObject({ ok: true });
+  expect(voice).not.toHaveProperty('result.triggeringPendingRequest');
+  expect(JSON.stringify(voice)).not.toContain('Which colour?');
+});
+
+it.each([[true, true], [false, true], [true, false], [false, false]])('uses the pending mark to select live or retained delivery (secret %s, active %s)', async (isSecret, active) => {
+  const serverId = await homes.addHome({ name: 'Question delivery', serverUrl: `https://question-delivery-${isSecret}-${active}.test`,
+    accountId: 'alice', currentAccount: true });
+  const sessionId = 'question-delivery';
+  const requestId = 'ask';
+  const turnId = 'turn-1';
+  const requestCreatedAt = 200;
+  const session = createSessionFixture({ id: sessionId, active, encryptionMode: 'plain',
+    access: createSessionAccessFixture('owner'), agentState: { requests: {
+      [requestId]: { kind: 'user_action', tool: 'AskUserQuestion', turnId, createdAt: requestCreatedAt,
+        arguments: { questions: [{ id: 'phrase', question: 'Enter the access phrase?', isSecret }] } },
+    } } });
+  homes.answer(serverId, `/v2/sessions/${sessionId}`, { body: createPlainSessionByIdResponseFixture(session) });
+  getStorage().setState({ sessions: { [sessionId]: session } });
+  const features = createRootLayoutFeaturesResponse();
+  features.capabilities.session.pendingInput = { protocolVersion: 6 };
+  homes.answer(serverId, '/v1/features', { body: features });
+  homes.answer(serverId, '/v1/features/authenticated', { body: features });
+  network.respond(RPC_METHODS.SESSION_USER_ACTION_ANSWER, { ok: true });
+  const outcome = await createDefaultActionExecutor().execute('session.user_action.answer', {
+    sessionId, requestId, turnId, requestCreatedAt, answers: [{ question: 'phrase', values: ['fixture phrase'] }],
+  }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId, expectedAccountId: 'alice' });
+  expect(outcome).toMatchObject({ ok: true });
+  const rpc = await network.waitForRpcRequest(request => request.method === RPC_METHODS.SESSION_USER_ACTION_ANSWER);
+  expect(rpc.payload).toMatchObject({ id: requestId, answers: { phrase: ['fixture phrase'] } });
+  const calls = network.socketBoundaries.flatMap(({ socket }) => socket.emitWithAck.mock.calls);
+  const envelope = calls.find(([event, payload]) => event === SOCKET_RPC_EVENTS.CALL
+    && typeof payload === 'object' && payload !== null && 'method' in payload
+    && payload.method === `${sessionId}:${RPC_METHODS.SESSION_USER_ACTION_ANSWER}`)?.[1];
+  expect(envelope).toBeDefined();
+  if (isSecret) expect(envelope).not.toHaveProperty('pendingAnswerLocalId');
+  else expect(envelope).toHaveProperty('pendingAnswerLocalId', expect.any(String));
+});
+
 it('projects only admitted native selections through the exact-Home status Action', async () => {
   const serverId = await homes.addHome({ name: 'Controls', serverUrl: 'https://control-status.test', accountId: 'alice', currentAccount: true });
   for (const [role, layout] of [['owner', 1], ['view', 1], ['view', 0]] as const) {
@@ -302,6 +374,111 @@ it.each(['ui', 'voice'] as const)('reads configured versus denied invocation thr
     readiness: { v: 1, configured: true, status: 'unavailable', cause: 'invocation' } } });
   if (result.ok) expect(SessionStatusActionResultV1Schema.parse(result.result)).toEqual(result.result);
   expect(homes.requests.filter(request => request.path.startsWith('/v1/machines'))).toHaveLength(0);
+});
+
+it.each([true, false])('returns Team model options to the Voice provider only if inventory sharing is %s', async shareDeviceInventory => {
+  const serverId = await homes.addHome({ name: 'Voice inventory', serverUrl: 'https://voice-inventory.test',
+    accountId: 'alice', currentAccount: true });
+  const voice = { ...settingsDefaults.voice, privacy: { ...settingsDefaults.voice.privacy, shareDeviceInventory } };
+  getStorage().getState().applySettingsLocal({ voice });
+  homes.answer(serverId, 'GET /v2/account/settings', { body: { version: 1, content: { t: 'plain', v: { voice } } } });
+  const features = createRootLayoutFeaturesResponse();
+  tryWriteServerEnabledBitInPlace(features, 'voice', true);
+  tryWriteServerEnabledBitInPlace(features, 'teams', true);
+  homes.answer(serverId, '/v1/features', { body: features });
+  homes.answer(serverId, '/v1/features/authenticated', { body: features });
+
+  const machineId = 'voice-model-machine';
+  const machine = createHydratedPlainMachineFixture({ id: machineId, accountId: 'alice', machine: { activeAt: Date.now() } });
+  await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [machine]);
+  homes.answer(serverId, `/v1/machines/${machineId}`, {
+    body: { machine: createPlainMachineRowFixture({ id: machineId, accountId: 'alice', machine }) },
+  });
+  const agent = BUNDLED_CANONICAL_AGENT_DECLARATIONS.codex;
+  const provider = Object.values(BUNDLED_ACCOUNT_PROVIDER_DECLARATIONS).find(
+    row => row.contributionKey === 'happier.provider.cliproxyapi/cliproxyapi',
+  );
+  if (!agent || !provider) throw new Error('Missing bundled Voice model fixture declarations');
+  const inventory = createReadyMachineAgentInventoryFixture([{ agentId: 'codex', title: 'Codex' }]);
+  const agentProjection = {
+    protocolVersion: 1, projection: { ...inventory.projection,
+      agentsById: { codex: { ...inventory.projection.agentsById.codex, identity: agent.identity,
+        providerRequirements: agent.providerRequirements } },
+      familiesById: { providers: { family: 'providers', entriesById: {
+        [provider.contributionKey]: { id: provider.contributionKey, pluginId: 'happier.provider.cliproxyapi',
+          sourceKind: 'path', provenance: provider.provenance, definition: provider.definition },
+      } } },
+    },
+  };
+  const team = teamSummaryFixture();
+  const directory = bindHomeDomainActionHttpRequestV1('teams.list', { v: 1, scope: 'member', archived: 'active' });
+  homes.answer(serverId, `${directory.method} ${directory.path}`, { body: { items: [team], nextCursor: null } });
+  const discovery = bindHomeDomainActionHttpRequestV1('teams.credentials.entitled.list', { teamIds: [team.id] });
+  const agentTargetKey = 'agent:happier.agent.codex/codex';
+  const application = resolveAccountAgentTeamCredentialDemand(agentTargetKey, { kind: 'account' }).applications
+    .find(candidate => 'implementationIdentity' in candidate);
+  if (!application) throw new Error('Missing built-in Codex broker application');
+  const resourceId = 'team-credential-model-resource';
+  const modelId = 'team-inventory-model';
+  const modelLabel = 'Team inventory model';
+  const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+    ...teamCredentialCatalogEntryFixture({ id: resourceId, teamId: team.id, displayName: 'Shared models' }),
+    sourcePresentation: { kind: 'provider', provider: { identity: application.implementationIdentity, definitionRevision: 1 } },
+    providerModels: [{
+      descriptor: { id: modelId, name: modelLabel }, sourceRevision: 'current', availability: 'available',
+      selection: { kind: 'team_credential_provider_model', resourceId, teamId: team.id, expectedResourceRevision: 1,
+        deliveryMode: 'brokered', agentTargetKey, modelId },
+      application,
+    }],
+  });
+  homes.answer(serverId, `${discovery.method} ${discovery.path}`, { select: input => {
+    const applications = input && typeof input === 'object' && 'applications' in input && Array.isArray(input.applications)
+      ? input.applications : [];
+    const page = { resources: [resource], nextCursor: null };
+    return { body: { ...page, failures: [], ...(applications.length ? { applicationPages: applications.map(() => page) } : {}) } };
+  } });
+
+  const machineResponses = new Map<string, unknown>([
+    [RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, agentProjection],
+    [RPC_METHODS.DAEMON_AGENTS_INSTALL_LIST, { jobs: [] }],
+    ['capabilities.detect', inventory.capabilities],
+    [RPC_METHODS.CAPABILITIES_INVOKE, { ok: true, result: { source: 'dynamic', supportsFreeform: false,
+      availableModels: [{ id: 'native-model', name: 'Native Model' }] } }],
+  ]);
+  network.setRpcAckResponder(async ({ method, payload }) => {
+    if (method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION) {
+      const resources = payload && typeof payload === 'object' && 'teamCredentialResources' in payload
+        && Array.isArray(payload.teamCredentialResources) ? payload.teamCredentialResources : [];
+      return { ok: true, result: createProviderModelProjectionFixture({
+        agentTargetKey, groups: [], teamCredentialResources: resources,
+      }) };
+    }
+    return machineResponses.has(method)
+      ? { ok: true, result: machineResponses.get(method) }
+      : { ok: false, error: 'RPC method not found', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND };
+  });
+
+  const { createDefaultRealtimeToolBarrier } = await import('@/voice/tools/defaultRealtimeToolBarrier');
+  const submitted: unknown[] = [];
+  const barrier = createDefaultRealtimeToolBarrier({ resolveSessionId: () => null, currentServerId: serverId,
+    submitResults: async (_responseId, results) => { submitted.push(...results); },
+    continueResponse: async () => {},
+  });
+  try {
+    await barrier.run({ responseId: 'response-1', calls: [{
+      v: 1, responseId: 'response-1', callId: 'call-1', toolName: 'action_execute', order: 0,
+      arguments: { actionId: ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, input: {
+        actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, fieldPath: 'modelSelection', draftInput: {
+          agentTarget: { kind: 'agent', identity: agent.identity }, executionTarget: { serverId, machineId },
+        },
+      } },
+    }] });
+    expect(submitted).toMatchObject([shareDeviceInventory ? {
+      output: { ok: true, result: { options: expect.arrayContaining([{ label: modelLabel }]) } },
+    } : { output: { ok: false, errorCode: 'privacy_disabled' } }]);
+    expect(JSON.stringify(submitted)).not.toContain(resourceId);
+    if (!shareDeviceInventory) expect(JSON.stringify(submitted)).not.toContain(modelLabel);
+  } finally { barrier.dispose(); }
 });
 
 it('retains the requested credential operation without borrowing the viewing Account setup', async () => {

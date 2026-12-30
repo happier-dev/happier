@@ -135,10 +135,11 @@ describe('NativeMicSession', () => {
             getTracks: () => [track],
         } as unknown as MediaStream;
         const onFailure = vi.fn();
+        const releaseStream = vi.fn();
         const session = createNativeMicSession({
             onFailure,
             acquireStream: async () => stream,
-            releaseStream: () => {},
+            releaseStream,
         });
 
         await session.ensureActive();
@@ -153,6 +154,8 @@ describe('NativeMicSession', () => {
         // The lost track is no longer the live capture, so the next attempt
         // re-acquires instead of handing back a dead stream.
         expect(session.getStream()).toBeNull();
+        await session.teardown();
+        expect(releaseStream.mock.calls).toEqual([[stream]]);
     });
 
     it('does not report a failure for its own teardown, and ignores a retired track that ends later', async () => {

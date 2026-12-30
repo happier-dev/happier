@@ -1,0 +1,136 @@
+import { resolvePieceGroup, type PieceGroup } from '@happier-dev/plugin-ui/presentation';
+import type { InternalTaskListOutput, InternalTaskPlanCreateInputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { classifyWorkerUpdateEventV1, type WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import type { Message } from '@happier-dev/session-core/messages';
+
+import { readUnreadableRunAnswer } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import type { LatestWorkerUpdates } from '@/sync/store/latestWorkerUpdates';
+
+import { isWorkerResultFailure, readWorkerResult } from './readWorkerResult';
+import { projectSessionWorkTaskPiece } from './sessionWorkTaskItems';
+import { readWorkItemGroupInput } from './workBoardProjection';
+import { isOnWorkPiece, projectWorkPieces, type WorkPiece } from './workPieces';
+import { readWorkSessionKey, type WorkItem, type WorkProjection } from './workProjection';
+
+type PlanTask = ReturnType<typeof InternalTaskPlanCreateInputSchema.parse>['plan']['tasks'][number];
+type Work = NonNullable<PlanTask['work']>;
+type Attempt = Work['attempt'];
+
+export type WorkTaskSavePart = Readonly<{ key: string; workerKey: string; title: string; group: PieceGroup; work?: Work }>;
+export type WorkTasksToSave = Readonly<{ sourceId: string | null; parts: readonly WorkTaskSavePart[] }>;
+
+export type WorkTasksToSaveInput = Readonly<{
+    sessionId: string;
+    projection: WorkProjection;
+    latestWorkerUpdates?: LatestWorkerUpdates;
+    readMessage?: (id: string) => Message | undefined;
+    /** Use the activity owner's Run intent. Undefined means the Run's intent has yet to load. */
+    isSideQuestion: (item: WorkItem) => boolean | undefined;
+}>;
+
+function readAttempt(item: WorkItem, lead: string, piece: WorkPiece | undefined): Attempt | undefined {
+    const { open } = item;
+    if (open.kind === 'session') return { sessionId: open.sessionId };
+    if (open.kind === 'agent_activity') {
+        if (item.kind === 'agent') return { sessionId: lead };
+        if (open.runId) return { sessionId: lead, runId: open.runId };
+    }
+    if (open.kind === 'workflow_run' && piece?.ref.kind === 'assignment'
+        && 'runId' in piece.ref && piece.ref.runId === open.runId) return { sessionId: lead, runId: open.runId };
+}
+
+function readUpdate(input: WorkTasksToSaveInput, item: WorkItem, attempt: Attempt): WorkerUpdateV1 | undefined {
+    // A native in-session helper has its lead's address but has no Session worker-update identity.
+    if (item.kind === 'agent') return undefined;
+    const kind = item.kind === 'session' ? 'session' : item.kind === 'workflow_run' ? 'workflow_run' : 'execution_run';
+    const workerId = attempt.runId ?? attempt.sessionId;
+    const messageId = input.latestWorkerUpdates?.[kind]?.[workerId]?.messageId;
+    const message = messageId ? input.readMessage?.(messageId) : undefined;
+    const update = message?.kind === 'agent-event' && message.event.type === 'worker-update' ? message.event.update : undefined;
+    // "Has been quiet for a while" is no report of what the helper did.
+    return update?.wake === 'quiet' ? undefined : update;
+}
+
+function* workItems(projection: WorkProjection) {
+    yield* projection.sessions;
+    yield* projection.backgroundRuns;
+    yield* projection.agents;
+    yield* projection.workflows;
+}
+
+function* readCandidates(input: WorkTasksToSaveInput) {
+    const { projection, sessionId } = input;
+    const leadKey = readWorkSessionKey(sessionId);
+    for (const item of workItems(projection)) {
+        if (item.kind === 'session' ? item.managerSessionId !== sessionId : item.timelineStarterKey !== leadKey) continue;
+        if (item.kind === 'background_run' && input.isSideQuestion(item) !== false) continue;
+        if (isOnWorkPiece(projection, item.key, 'task')) continue;
+        const represented = projection.piecesByWorkerKey.get(item.key)?.filter(piece => piece.assignedKey !== item.key);
+        // A single, exact piece can supply the title. The key is always the worker's own address: the writer
+        // makes one Task per worker from it, on every device.
+        const piece = represented?.length === 1 && represented[0]?.workerKeys.length === 1 ? represented[0] : undefined;
+        const attempt = readAttempt(item, sessionId, piece);
+        if (!attempt) continue;
+        const title = piece?.title || item.title;
+        const groupInput = readWorkItemGroupInput(item);
+        const { questionWaiting, running, state, lastAttempt } = groupInput;
+        const working = questionWaiting === true || running === true || item.status.bucket === 'working';
+        const update = working ? undefined : readUpdate(input, item, attempt);
+        const event = update && classifyWorkerUpdateEventV1(update);
+        const failed = lastAttempt !== undefined || event === 'failed_or_stopped';
+        const returned = state === 'completed' || state === 'ready_for_review' || event === 'finished';
+        if (working || failed || returned) yield { item, piece, title, attempt, working, failed, update, groupInput };
+    }
+}
+
+/** The closed menu only needs the first candidate from existing Work facts. */
+export function hasWorkTasksToSave(input: Pick<WorkTasksToSaveInput, 'sessionId' | 'projection' | 'isSideQuestion'>): boolean {
+    return readCandidates(input).next().done === false;
+}
+
+/** Read the open sheet's existing sources by exact worker identity. No subscription or Task request here. */
+export function projectWorkTasksToSave(input: WorkTasksToSaveInput): WorkTasksToSave {
+    const candidates: { part: WorkTaskSavePart; started: number }[] = [];
+    for (const { item, piece, title, attempt, working, failed, update, groupInput } of readCandidates(input)) {
+        const key = attempt.runId ? `run:${attempt.runId}` : item.key;
+        let work: Work | undefined;
+        if (working) {
+            work = { state: 'working', attempt };
+        } else {
+            const unreadableAnswer = update?.workerKind === 'execution_run'
+                ? readUnreadableRunAnswer(update.executionRunOutcome?.error) : null;
+            const report = update && !isWorkerResultFailure(update, unreadableAnswer) ? readWorkerResult(update).text : undefined;
+            const results = update?.deliverables?.flatMap(deliverable =>
+                (deliverable.kind === 'artifact' || deliverable.kind === 'screenshot') && deliverable.bodyVersion !== undefined
+                    ? [{ artifactId: deliverable.artifactId, bodyVersion: deliverable.bodyVersion }] : []);
+            if (!failed || report?.trim() || results?.length) {
+                work = { state: 'returned', attempt, ...(report?.trim() ? { report } : {}),
+                    ...(results?.length ? { results } : {}) };
+            }
+        }
+        const group = work?.state === 'working' ? (resolvePieceGroup(groupInput) ?? 'working')
+            : work?.state === 'returned' ? 'ready_for_review' : 'can_start';
+        candidates.push({ part: { key, workerKey: item.key, title, group, ...(work ? { work } : {}) }, started: item.timelineStartedAtMs ?? Infinity });
+    }
+    candidates.sort((a, b) => a.started - b.started || (a.part.key < b.part.key ? -1 : a.part.key > b.part.key ? 1 : 0));
+    const parts = candidates.map(({ part }) => part);
+    return { sourceId: parts[0]?.key ?? null, parts };
+}
+
+/** Match the pressed helpers to Tasks in the bound Home using the same join as Work. */
+export function readWorkTaskKeysAlreadyOnTasks(
+    sessionId: string,
+    projection: WorkProjection,
+    parts: readonly WorkTaskSavePart[],
+    list: Extract<InternalTaskListOutput, { status: 'ok' }>,
+): ReadonlySet<string> {
+    const { accountId } = list.scope;
+    const pieces = list.todos.map(task => projectSessionWorkTaskPiece({
+        address: { taskId: task.id, ownerAccountId: task.ownerAccountId ?? accountId },
+        title: task.title, state: task.state, readiness: task.readiness,
+        claim: task.attemptBinding, returnedBy: task.lastReturned?.by,
+        assigneeSessionId: task.assignee?.kind === 'session' ? task.assignee.sessionId : undefined,
+    }, sessionId, accountId));
+    const current = projectWorkPieces(pieces, workItems(projection));
+    return new Set(parts.filter(({ workerKey }) => isOnWorkPiece(current, workerKey, 'task')).map(({ key }) => key));
+}

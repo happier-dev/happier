@@ -7,6 +7,19 @@ import { renderHook } from '@/dev/testkit';
 import { useValueRefRowsEditor } from './useValueRefRowsEditor';
 
 describe('useValueRefRowsEditor', () => {
+    it('rejects a second spelling of an HTTP header but lets the same row change case', async () => {
+        const literal = { t: 'literal', v: 'example' } as const;
+        const onChangeEntries = vi.fn();
+        const hook = await renderHook(() => useValueRefRowsEditor({
+            kind: 'header', entries: { Authorization: literal, 'X-Region': literal }, onChangeEntries,
+        }));
+        expect(hook.getCurrent().submitEntry(null, 'authorization', literal)).toEqual({ ok: false, error: 'duplicate_key' });
+        expect(hook.getCurrent().submitEntry('X-Region', 'AUTHORIZATION', literal)).toEqual({ ok: false, error: 'duplicate_key' });
+        expect(onChangeEntries).not.toHaveBeenCalled();
+        expect(hook.getCurrent().submitEntry('Authorization', 'authorization', literal)).toEqual({ ok: true });
+        expect(onChangeEntries).toHaveBeenLastCalledWith({ authorization: literal, 'X-Region': literal });
+    });
+
     it('keeps unchanged references lossless through rename and only changes the chosen row', async () => {
         const template = {
             t: 'template', template: 'Bearer {api_key}',

@@ -288,7 +288,7 @@ describe("POST /v1/sessions fresh birth query cost contract (SQLite)", () => {
                     payload: {
                         tag: "fresh-plain-birth-cost",
                         metadataLayoutVersion: 1,
-                        sharedMetadata: { ciphertext: JSON.stringify({ v: 1 }) },
+                        sharedMetadata: { ciphertext: JSON.stringify({ v: 1, projectSourceId: "source-from-checkout" }) },
                         ownerMetadata: PLAIN_OWNER_METADATA,
                         agentState: null,
                         dataEncryptionKey: null,
@@ -299,6 +299,7 @@ describe("POST /v1/sessions fresh birth query cost contract (SQLite)", () => {
                 const body = V2SessionByIdResponseSchema.parse(response.json());
                 expect(body.created).toBe(true);
                 expect(body.session.dataEncryptionKey).toBeNull();
+                expect(JSON.parse(body.session.metadata)).toEqual({ v: 1, projectSourceId: "source-from-checkout" });
                 expect(counts).toEqual({
                     // 0 in-tx reads inside publishSessionCreationInTx (newborn projection built in-memory); 0 post-insert re-reads.
                     sessionFindUniqueOrThrow: 0,

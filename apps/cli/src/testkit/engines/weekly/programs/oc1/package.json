@@ -1,0 +1,8 @@
+{
+  "name": "weekly-oc1",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "opencode-ai": "1.19.6"
+  }
+}

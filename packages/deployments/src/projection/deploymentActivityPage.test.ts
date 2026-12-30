@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { projectActionOperationListSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { readDeploymentActivityPageV1, type DeploymentActivityReadOwnersV1 } from './deploymentActivityPage.js';
 
 const scope = { serverId: 'home', accountId: 'account-owner' };
@@ -12,9 +14,11 @@ const operation = (operationId: string, createdAt: number): ActionOperationSnaps
     scope: { accountId: scope.accountId, machineId: 'machine-a' }, title: 'Restart Machine',
     createdAt, startedAt: createdAt, settledAt: createdAt + 1, cancellation: 'unsupported',
 });
+const noReceiptHeader = async () => null;
 function owners() {
     return {
         listEnvironments: vi.fn(async () => ({ items: [environment], nextCursor: null })),
+        readReceiptHeader: noReceiptHeader,
         listReceipts: vi.fn<DeploymentActivityReadOwnersV1['listReceipts']>(async (_environmentId, cursor) => ({
             items: cursor ? [receipt('old', 10)] : [receipt('new', 30)], nextCursor: cursor ? null : 'older',
         })),
@@ -28,7 +32,43 @@ function owners() {
     } satisfies DeploymentActivityReadOwnersV1;
 }
 describe('deployment Activity history read', () => {
-    it('fills an unreadable receipt slot before an older operation can move the page cursor', async () => {
+    it('reopens Environment History with completed restores between the release receipts', async () => {
+        const source = owners();
+        const restore = (operationId: string, createdAt: number, result: ActionOperationSnapshotV1['result']): ActionOperationSnapshotV1 => ({
+            ...operation(operationId, createdAt), actionId: DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1,
+            domainRef: { kind: 'deploymentEnvironment', serverId: scope.serverId, environmentId: environment.id },
+            result,
+        });
+        const retained = [
+            restore('prepare', 50, { kind: 'prepared', operationId: 'prepare', evidence: {} }),
+            restore('foreign', 45, { kind: 'restored', verified: true, nextAction: 'none', evidence: {} }),
+            restore('sqlite', 40, { kind: 'restored', verified: true, nextAction: 'none', evidence: {} }),
+            { ...restore('postgresql', 20, { kind: 'restored', verified: false, nextAction: 'installAmcheckAndRunIntegrityCheck',
+                integrity: { kind: 'unavailable', reason: 'amcheck_extension_missing', nextAction: 'installAmcheckAndRunIntegrityCheck' },
+                evidence: {} }), settledAt: 60 },
+        ];
+        source.listOperations.mockImplementation(async (_id, _cursor, filters) => ({
+            items: retained.filter(row => filters?.createdAtToMs === undefined || row.createdAt < filters.createdAtToMs)
+                .map(projectActionOperationListSnapshotV1),
+            nextCursor: null,
+        }));
+        const read = (cursor?: NonNullable<Awaited<ReturnType<typeof readDeploymentActivityPageV1>>['nextCursor']>) => {
+            const input = {
+                scope, owners: source, machineIds: ['machine-a'], query: { environmentId: environment.id, limit: 2, cursor },
+                history: { readOperation: async (_id: string, operationId: string) => retained.find(row =>
+                    row.operationId === (operationId === 'foreign' ? 'sqlite' : operationId)) ?? null },
+            };
+            return readDeploymentActivityPageV1(input);
+        };
+        const first = await read();
+        expect(first.items.map(item => item.id)).toEqual(['operation:machine-a:sqlite', 'receipt:new']);
+        expect(first.unavailableSources).toEqual([{ kind: 'machine', id: 'machine-a', code: 'action_operation_correspondence_mismatch' }]);
+        expect(first.nextCursor).toEqual({ requestedAtMs: 30, id: 'receipt:new' });
+        const second = await read(first.nextCursor!);
+        expect(second.items.map(item => item.id)).toEqual(['operation:machine-a:postgresql', 'receipt:old']);
+        expect(second.nextCursor).toBeNull();
+    });
+    it('keeps an unreadable receipt header in its original page slot', async () => {
         const source = owners();
         const other = createDeploymentEnvironmentHeaderV1({ id: 'other-env' });
         const headers = Array.from({ length: 31 }, (_, index) => ({
@@ -50,14 +90,14 @@ describe('deployment Activity history read', () => {
             readDeploymentActivityPageV1({ scope, owners: source, machineIds: ['machine-a'], query: { limit: 30, cursor } });
 
         const first = await read();
-        expect(first.items.map(item => item.id)).toEqual(headers.slice(1).map(row => `receipt:${row.id}`));
+        expect(first.items.map(item => item.id)).toEqual(headers.slice(0, 30).map(row => `receipt:${row.id}`));
         expect(first.coverage).toBe('partial');
-        expect(first.nextCursor).toEqual({ requestedAtMs: 70, id: 'receipt:dep-31' });
-        expect(source.openReceipts.mock.calls.map(([rows]) => rows.length)).toEqual([30, 1]);
+        expect(first.nextCursor).toEqual({ requestedAtMs: 71, id: 'receipt:dep-30' });
+        expect(source.openReceipts.mock.calls.map(([rows]) => rows.length)).toEqual([30]);
         expect(source.listReceipts).not.toHaveBeenCalled();
 
         const second = await read(first.nextCursor!);
-        expect(second.items.map(item => item.id)).toEqual(['operation:machine-a:restart']);
+        expect(second.items.map(item => item.id)).toEqual(['receipt:dep-31', 'operation:machine-a:restart']);
         expect(second.nextCursor).toBeNull();
     });
 
@@ -116,6 +156,53 @@ describe('deployment Activity history read', () => {
         expect(third.items.map(item => item.id)).toEqual(['receipt:old']);
         expect(third.nextCursor).toBeNull();
     });
+    it.each([undefined, 'receipt'] as const)('keeps 32 deploys once across Activity pages for kind %s', async kind => {
+        const headers = Array.from({ length: 32 }, (_, index) => receipt(`deploy-${index}`, 1000 - 10 * index));
+        const snapshots = headers.map((header, index) => ({
+            ...operation(header.actionOperationId, index === 1 ? 745 : header.requestedAtMs - 1),
+            actionId: 'deployments.deploy',
+            domainRef: { kind: 'deployment' as const, serverId: 'public-home-id',
+                environmentId: environment.id, deploymentId: header.id },
+        })).sort((a, b) => b.createdAt - a.createdAt);
+        const pageByTime = (end?: number, cursor?: string, limit = 10) => {
+            const remaining = headers.slice(cursor ? headers.findIndex(row => row.id === cursor) + 1 : 0)
+                .filter(row => end === undefined || row.requestedAtMs < end);
+            const items = remaining.slice(0, limit);
+            return { items, nextCursor: remaining.length > limit ? items.at(-1)!.id : null };
+        };
+        const source = {
+            ...owners(),
+            readReceiptHeader: async (_environmentId: string, deploymentId: string) =>
+                headers.find(row => row.id === deploymentId) ?? null,
+        };
+        source.listReceiptHeadersBatch.mockImplementation(async (_ids, filters) =>
+            [{ environmentId: environment.id, ...pageByTime(filters?.requestedAtToMs, undefined, filters?.limitPerEnvironment) }]);
+        source.listReceipts.mockImplementation(async (_id, cursor, filters) => pageByTime(filters?.requestedAtToMs, cursor));
+        source.listOperations.mockImplementation(async (_id, cursor, filters) => {
+            const remaining = snapshots.slice(cursor ? snapshots.findIndex(row => row.operationId === cursor) + 1 : 0)
+                .filter(row => filters?.createdAtToMs === undefined || row.createdAt < filters.createdAtToMs);
+            const items = remaining.slice(0, 7);
+            return { items, nextCursor: remaining.length > 7 ? items.at(-1)!.operationId : null };
+        });
+        source.openReceipts.mockImplementation(async rows => ({
+            items: rows.filter(row => row.id !== 'deploy-23'),
+            coverage: rows.some(row => row.id === 'deploy-23') ? 'partial' : 'complete',
+        }));
+        const read = (cursor?: NonNullable<Awaited<ReturnType<typeof readDeploymentActivityPageV1>>['nextCursor']>) =>
+            readDeploymentActivityPageV1({ scope, owners: source, machineIds: ['machine-a'], query: { limit: 25, kind, cursor } });
+
+        const first = await read();
+        expect(first.nextCursor).not.toBeNull();
+        const head = first.items.map(row => row.id);
+        const older = await read(first.nextCursor!);
+        expect(first.items.map(row => row.id)).toEqual(head);
+        const expected = headers.map(row => `receipt:${row.id}`);
+        expect(older.items.map(row => row.id)).toEqual(expected.slice(25));
+        expect(head).toEqual(expected.slice(0, 25));
+        expect(older.nextCursor).toBeNull();
+        expect(first.coverage).toBe('partial');
+    });
+
     it('starts continuation at the cursor time without dropping same-timestamp rows', async () => {
         const source = owners();
         const newer = Array.from({ length: 10 }, (_, index) => receipt(`new-${index}`, 30 + index));
@@ -277,6 +364,7 @@ describe('deployment Activity history read', () => {
         const listReceipts = vi.fn<DeploymentActivityReadOwnersV1['listReceipts']>(async () => ({ items: [], nextCursor: null }));
         const source = {
             listEnvironments: vi.fn(async () => ({ items: environments, currentDeployments, nextCursor: null })),
+            readReceiptHeader: noReceiptHeader,
             listReceipts,
             listReceiptHeadersBatch: vi.fn(async () => []),
             openReceipts,
@@ -351,6 +439,7 @@ describe('deployment Activity history read', () => {
         }));
         const source = {
             listEnvironments: vi.fn(async () => ({ items: environments, currentDeployments, nextCursor: null })),
+            readReceiptHeader: noReceiptHeader,
             listReceipts,
             listReceiptHeadersBatch,
             openReceipts,
@@ -504,6 +593,7 @@ describe('deployment Activity history read', () => {
                 listEnvironments: vi.fn(async () => ({ items: [environment], nextCursor: null })),
                 listReceiptHeadersBatch,
                 openReceipts,
+                readReceiptHeader: noReceiptHeader,
                 listReceipts,
                 listOperations: vi.fn<DeploymentActivityReadOwnersV1['listOperations']>(async () => ({ items: [], nextCursor: null })),
             };
@@ -582,6 +672,7 @@ describe('deployment Activity history read', () => {
             listEnvironments: vi.fn(async () => ({ items: [env1, env2], nextCursor: null })),
             listReceiptHeadersBatch,
             openReceipts,
+            readReceiptHeader: noReceiptHeader,
             listReceipts,
             listOperations: vi.fn<DeploymentActivityReadOwnersV1['listOperations']>(async () => ({
                 items: [operation('op-e1-250', 250)],

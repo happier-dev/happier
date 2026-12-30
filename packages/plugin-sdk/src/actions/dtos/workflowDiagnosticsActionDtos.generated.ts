@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_10b6e773fa75a1ae, ActionDtoShape_14ca56260a37297b, ActionDtoShape_160d9843059d14a4, ActionDtoShape_1b1704b2ee47b7fc, ActionDtoShape_251bdf29b5cde779, ActionDtoShape_48d3fd6e0ad3ae4e, ActionDtoShape_59bebf97bf11a101, ActionDtoShape_5e22a1995f03822f, ActionDtoShape_5ee78619b06097bc, ActionDtoShape_63ab5b9089f26f4f, ActionDtoShape_667d06a73cdfd6ae, ActionDtoShape_8019a6e2fc9693f6, ActionDtoShape_a64e14e21990e6ca, ActionDtoShape_a929c706102f6cf9, ActionDtoShape_c5d2958fc47b97ec, ActionDtoShape_c6bfee72719a7179, ActionDtoShape_ced0351403049665, ActionDtoShape_d06e392c84441236, ActionDtoShape_da684a12beaf534f, ActionDtoShape_de50d255fa41a93e } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_14ca56260a37297b, ActionDtoShape_160d9843059d14a4, ActionDtoShape_251bdf29b5cde779, ActionDtoShape_2e0424e48e70843c, ActionDtoShape_34627941eda9cda4, ActionDtoShape_3cb114fe51c31845, ActionDtoShape_48d3fd6e0ad3ae4e, ActionDtoShape_59bebf97bf11a101, ActionDtoShape_5e22a1995f03822f, ActionDtoShape_5ee78619b06097bc, ActionDtoShape_63ab5b9089f26f4f, ActionDtoShape_8019a6e2fc9693f6, ActionDtoShape_87e689019fd2a664, ActionDtoShape_a64e14e21990e6ca, ActionDtoShape_a929c706102f6cf9, ActionDtoShape_b38a353d062e8544, ActionDtoShape_bbd439680639339c, ActionDtoShape_bdbd1bb27034516a, ActionDtoShape_c5d2958fc47b97ec, ActionDtoShape_cb56d64bd481aeb7, ActionDtoShape_ced0351403049665, ActionDtoShape_da684a12beaf534f } from './pluginActionDtoShapes.generated.js';
 
 export type WorkflowDiagnosticsActionInputById = {
     readonly "workflow.anomaly.backtest": {
@@ -12,9 +12,34 @@ export type WorkflowDiagnosticsActionInputById = {
         minAbsoluteChange: number;
         minPercentChange: number;
         seasonality: 'hour' | 'none' | 'weekday' | 'weekday_hour';
-        viewRef: unknown;
+        source: ActionDtoShape_87e689019fd2a664;
         previewTo: number;
+        consecutiveReadings?: number | undefined;
+        minimumSampleCount?: number | undefined;
+        machineId?: string | undefined;
+    } | {
+        kind: 'percent_change';
+        direction: 'absolute' | 'decrease' | 'increase';
+        percentThreshold: number;
+        minAbsoluteChange: number;
+        minPercentChange: number;
+        seasonality: 'hour' | 'none' | 'weekday' | 'weekday_hour';
+        viewRef: unknown;
         granularity: 'day' | 'hour' | 'week' | number;
+        previewTo: number;
+        consecutiveReadings?: number | undefined;
+        minimumSampleCount?: number | undefined;
+        machineId?: string | undefined;
+    } | {
+        kind: 'threshold';
+        direction: 'above' | 'below';
+        threshold: number;
+        seasonality: 'none';
+        source: ActionDtoShape_87e689019fd2a664;
+        previewTo: number;
+        severeThreshold?: number | undefined;
+        consecutiveReadings?: number | undefined;
+        minimumSampleCount?: number | undefined;
         machineId?: string | undefined;
     } | {
         kind: 'threshold';
@@ -22,8 +47,21 @@ export type WorkflowDiagnosticsActionInputById = {
         threshold: number;
         seasonality: 'none';
         viewRef: unknown;
-        previewTo: number;
         granularity: 'day' | 'hour' | 'week' | number;
+        previewTo: number;
+        severeThreshold?: number | undefined;
+        consecutiveReadings?: number | undefined;
+        minimumSampleCount?: number | undefined;
+        machineId?: string | undefined;
+    } | {
+        robustScoreThreshold: number;
+        minAbsoluteChange: number;
+        minPercentChange: number;
+        seasonality: 'hour' | 'none' | 'weekday' | 'weekday_hour';
+        source: ActionDtoShape_87e689019fd2a664;
+        previewTo: number;
+        consecutiveReadings?: number | undefined;
+        minimumSampleCount?: number | undefined;
         machineId?: string | undefined;
     } | {
         robustScoreThreshold: number;
@@ -31,8 +69,10 @@ export type WorkflowDiagnosticsActionInputById = {
         minPercentChange: number;
         seasonality: 'hour' | 'none' | 'weekday' | 'weekday_hour';
         viewRef: unknown;
-        previewTo: number;
         granularity: 'day' | 'hour' | 'week' | number;
+        previewTo: number;
+        consecutiveReadings?: number | undefined;
+        minimumSampleCount?: number | undefined;
         machineId?: string | undefined;
     };
     readonly "workflow.trigger.test": {
@@ -59,7 +99,7 @@ export type WorkflowDiagnosticsActionInputById = {
         query?: string | undefined;
     };
     readonly "workflow.starters.resolve": {
-        key: 'ask-once' | 'backup-verify' | 'check-first-ci-failure' | 'check-first-dependency-advisory' | 'check-first-deployment-health' | 'check-first-flaky-test-evidence' | 'check-first-sentry-regression' | 'check-for-drift' | 'daily-health-digest' | 'daily-self-repair' | 'daily-summary-in-session' | 'deploy-on-push' | 'deployment-data-move' | 'deployment-move' | 'fix-an-incident' | 'install-deps-in-worktree' | 'investigate-failing-pr-check' | 'investigate-new-sentry-issue' | 'memory-upkeep-in-session' | 'morning-digest' | 'nightly-backups' | 'notify-when-agent-waits' | 'notify-when-session-blocked' | 'repair-until-it-passes' | 'repo-hygiene-sweep' | 'restart-when-needed' | 'restore-drill' | 'review-opened-pull-request' | 'review-pull-request' | 'run-a-job-on-a-schedule' | 'summarize-arrived-file' | 'test-after-every-turn' | 'triage-an-issue' | 'triage-session-questions' | 'weekly-dependency-check' | 'work-a-labelled-queue' | 'work-through-each-file';
+        key: 'ask-once' | 'backup-verify' | 'check-first-ci-failure' | 'check-first-dependency-advisory' | 'check-first-deployment-health' | 'check-first-flaky-test-evidence' | 'check-first-sentry-regression' | 'check-for-drift' | 'daily-health-digest' | 'daily-self-repair' | 'daily-summary-in-session' | 'deploy-on-push' | 'deployment-data-move' | 'deployment-move' | 'fix-an-incident' | 'install-deps-in-worktree' | 'investigate-failing-pr-check' | 'investigate-new-sentry-issue' | 'memory-upkeep-in-session' | 'morning-digest' | 'nightly-backups' | 'notify-when-agent-waits' | 'notify-when-session-blocked' | 'repair-until-it-passes' | 'repo-hygiene-sweep' | 'restart-when-needed' | 'restore-drill' | 'review-opened-pull-request' | 'review-pull-request' | 'run-a-job-on-a-schedule' | 'summarize-arrived-file' | 'test-after-every-turn' | 'triage-an-issue' | 'triage-session-questions' | 'weekly-dependency-check' | 'work-a-labelled-queue' | 'work-through-a-job' | 'work-through-each-file';
         session?: ActionDtoShape_160d9843059d14a4;
         timezone?: null | string | undefined;
     };
@@ -74,44 +114,32 @@ export type WorkflowDiagnosticsActionResultById = {
         points: {
             period: ActionDtoShape_48d3fd6e0ad3ae4e;
             evaluation: {
-                kind: 'anomaly' | 'incomplete' | 'insufficient_history' | 'no_comparable_baseline' | 'normal';
+                kind: 'anomaly' | 'incomplete' | 'insufficient_history' | 'insufficient_samples' | 'no_comparable_baseline' | 'normal';
                 score?: 'infinite' | number | undefined;
                 comparableSamples?: number | undefined;
+                severe?: true | undefined;
             };
+            notice?: 'breach' | 'recovery' | 'severe' | undefined;
         }[];
-        source: {
-            [x: string]: unknown;
-            periods: {
-                period: ActionDtoShape_48d3fd6e0ad3ae4e;
-                value: number;
-            }[];
-            provenance: {
-                [x: string]: unknown;
-                queryRef: JsonValue;
-                completeness: {
-                    [x: string]: unknown;
-                    complete: boolean;
-                };
-            };
-            missingPeriods?: undefined | ActionDtoShape_48d3fd6e0ad3ae4e[];
-            incompleteCurrentPeriod?: ActionDtoShape_d06e392c84441236;
-            truncatedTail?: ActionDtoShape_d06e392c84441236;
+        source: ActionDtoShape_34627941eda9cda4;
+        reading?: undefined | {
+            period: ActionDtoShape_48d3fd6e0ad3ae4e;
+            measure: string;
+            unit: string;
+            subject: string;
         };
-    } | {
-        kind: 'unavailable';
-        reason: 'mapped_columns_missing' | 'measure_not_numeric' | 'period_measure_mapping_required' | 'period_start_unaligned' | 'range_out_of_bounds' | 'range_parameters_not_declared' | 'series_unavailable';
-    };
+    } | ActionDtoShape_3cb114fe51c31845;
     readonly "workflow.trigger.test": {
         result: 'invalid' | 'matched' | 'noMatch' | 'sourceMismatch' | 'tooOld';
     };
     readonly "workflow.starters.list": {
         examples: {
-            key: 'ask-once' | 'backup-verify' | 'check-first-ci-failure' | 'check-first-dependency-advisory' | 'check-first-deployment-health' | 'check-first-flaky-test-evidence' | 'check-first-sentry-regression' | 'check-for-drift' | 'daily-health-digest' | 'daily-self-repair' | 'daily-summary-in-session' | 'deploy-on-push' | 'deployment-data-move' | 'deployment-move' | 'fix-an-incident' | 'install-deps-in-worktree' | 'investigate-failing-pr-check' | 'investigate-new-sentry-issue' | 'memory-upkeep-in-session' | 'morning-digest' | 'nightly-backups' | 'notify-when-agent-waits' | 'notify-when-session-blocked' | 'repair-until-it-passes' | 'repo-hygiene-sweep' | 'restart-when-needed' | 'restore-drill' | 'review-opened-pull-request' | 'review-pull-request' | 'run-a-job-on-a-schedule' | 'summarize-arrived-file' | 'test-after-every-turn' | 'triage-an-issue' | 'triage-session-questions' | 'weekly-dependency-check' | 'work-a-labelled-queue' | 'work-through-each-file';
+            key: 'ask-once' | 'backup-verify' | 'check-first-ci-failure' | 'check-first-dependency-advisory' | 'check-first-deployment-health' | 'check-first-flaky-test-evidence' | 'check-first-sentry-regression' | 'check-for-drift' | 'daily-health-digest' | 'daily-self-repair' | 'daily-summary-in-session' | 'deploy-on-push' | 'deployment-data-move' | 'deployment-move' | 'fix-an-incident' | 'install-deps-in-worktree' | 'investigate-failing-pr-check' | 'investigate-new-sentry-issue' | 'memory-upkeep-in-session' | 'morning-digest' | 'nightly-backups' | 'notify-when-agent-waits' | 'notify-when-session-blocked' | 'repair-until-it-passes' | 'repo-hygiene-sweep' | 'restart-when-needed' | 'restore-drill' | 'review-opened-pull-request' | 'review-pull-request' | 'run-a-job-on-a-schedule' | 'summarize-arrived-file' | 'test-after-every-turn' | 'triage-an-issue' | 'triage-session-questions' | 'weekly-dependency-check' | 'work-a-labelled-queue' | 'work-through-a-job' | 'work-through-each-file';
             titleKey: string;
             descriptionKey: string;
-            definition?: ActionDtoShape_10b6e773fa75a1ae;
+            definition?: ActionDtoShape_b38a353d062e8544;
             eventSeed?: ActionDtoShape_c5d2958fc47b97ec;
-            triggerSeed?: ActionDtoShape_1b1704b2ee47b7fc;
+            triggerSeed?: ActionDtoShape_bbd439680639339c;
         }[];
         totalCount?: number | undefined;
         hasMore?: boolean | undefined;
@@ -121,13 +149,13 @@ export type WorkflowDiagnosticsActionResultById = {
     readonly "workflow.starters.resolve": {
         status: 'ready';
         example: {
-            key: 'ask-once' | 'backup-verify' | 'check-first-ci-failure' | 'check-first-dependency-advisory' | 'check-first-deployment-health' | 'check-first-flaky-test-evidence' | 'check-first-sentry-regression' | 'check-for-drift' | 'daily-health-digest' | 'daily-self-repair' | 'daily-summary-in-session' | 'deploy-on-push' | 'deployment-data-move' | 'deployment-move' | 'fix-an-incident' | 'install-deps-in-worktree' | 'investigate-failing-pr-check' | 'investigate-new-sentry-issue' | 'memory-upkeep-in-session' | 'morning-digest' | 'nightly-backups' | 'notify-when-agent-waits' | 'notify-when-session-blocked' | 'repair-until-it-passes' | 'repo-hygiene-sweep' | 'restart-when-needed' | 'restore-drill' | 'review-opened-pull-request' | 'review-pull-request' | 'run-a-job-on-a-schedule' | 'summarize-arrived-file' | 'test-after-every-turn' | 'triage-an-issue' | 'triage-session-questions' | 'weekly-dependency-check' | 'work-a-labelled-queue' | 'work-through-each-file';
+            key: 'ask-once' | 'backup-verify' | 'check-first-ci-failure' | 'check-first-dependency-advisory' | 'check-first-deployment-health' | 'check-first-flaky-test-evidence' | 'check-first-sentry-regression' | 'check-for-drift' | 'daily-health-digest' | 'daily-self-repair' | 'daily-summary-in-session' | 'deploy-on-push' | 'deployment-data-move' | 'deployment-move' | 'fix-an-incident' | 'install-deps-in-worktree' | 'investigate-failing-pr-check' | 'investigate-new-sentry-issue' | 'memory-upkeep-in-session' | 'morning-digest' | 'nightly-backups' | 'notify-when-agent-waits' | 'notify-when-session-blocked' | 'repair-until-it-passes' | 'repo-hygiene-sweep' | 'restart-when-needed' | 'restore-drill' | 'review-opened-pull-request' | 'review-pull-request' | 'run-a-job-on-a-schedule' | 'summarize-arrived-file' | 'test-after-every-turn' | 'triage-an-issue' | 'triage-session-questions' | 'weekly-dependency-check' | 'work-a-labelled-queue' | 'work-through-a-job' | 'work-through-each-file';
             titleKey: string;
             descriptionKey: string;
-            definition: Readonly<ActionDtoShape_c6bfee72719a7179>;
+            definition: Readonly<ActionDtoShape_2e0424e48e70843c>;
             eventSeed?: ActionDtoShape_c5d2958fc47b97ec;
-            triggerSeed?: ActionDtoShape_1b1704b2ee47b7fc;
-            trigger?: undefined | ActionDtoShape_de50d255fa41a93e | ActionDtoShape_667d06a73cdfd6ae | ActionDtoShape_da684a12beaf534f | ActionDtoShape_a929c706102f6cf9 | ActionDtoShape_5ee78619b06097bc | ActionDtoShape_14ca56260a37297b | ActionDtoShape_59bebf97bf11a101 | ActionDtoShape_63ab5b9089f26f4f | ActionDtoShape_251bdf29b5cde779 | ActionDtoShape_a64e14e21990e6ca | ActionDtoShape_8019a6e2fc9693f6;
+            triggerSeed?: ActionDtoShape_bbd439680639339c;
+            trigger?: undefined | ActionDtoShape_cb56d64bd481aeb7 | ActionDtoShape_bdbd1bb27034516a | ActionDtoShape_da684a12beaf534f | ActionDtoShape_a929c706102f6cf9 | ActionDtoShape_5ee78619b06097bc | ActionDtoShape_14ca56260a37297b | ActionDtoShape_59bebf97bf11a101 | ActionDtoShape_63ab5b9089f26f4f | ActionDtoShape_251bdf29b5cde779 | ActionDtoShape_a64e14e21990e6ca | ActionDtoShape_8019a6e2fc9693f6;
             sessionTarget?: ActionDtoShape_160d9843059d14a4;
         };
     } | {

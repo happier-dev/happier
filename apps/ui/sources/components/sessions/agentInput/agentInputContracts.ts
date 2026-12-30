@@ -175,6 +175,8 @@ export type AgentInputAttachmentRowMedia = AgentInputAttachmentRowItemBase & Rea
  */
 export type AgentInputAttachmentRowSurface = AgentInputAttachmentRowItemBase & Readonly<{
     kind: 'surface';
+    /** The file the piece was cut from. */
+    filePath?: string;
     sizing: 'compact' | 'content';
     renderedContent: React.ReactNode;
 }>;
@@ -603,6 +605,7 @@ export function projectComposerAttachmentRowItem(input: Readonly<{
             key: input.attachment.instanceId,
             attachmentId: input.attachment.instanceId,
             label: input.attachment.presentation.label,
+            ...(input.attachment.presentation.openFile ? { filePath: input.attachment.presentation.openFile.path } : {}),
             sizing: display.sizing,
             renderedContent: input.surface.renderedContent,
             ...rowInteraction,

@@ -3,8 +3,11 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSessionFixture, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installSettingsViewCommonModuleMocks } from '@/components/settings/settingsViewTestHelpers';
+import type { UserProfile } from '@/sync/domains/social/friendTypes';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 
 installSettingsViewCommonModuleMocks({ storage: 'real' });
 vi.mock('@/utils/platform/responsive', async (importOriginal) => ({
@@ -15,6 +18,8 @@ vi.mock('@/utils/platform/responsive', async (importOriginal) => ({
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 
+// Shown rows ask the Session list for their titles.
+await loadSyncSingletonForTests();
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { FriendsView } = await import('./FriendsView');
@@ -38,6 +43,12 @@ async function waitForMountSettle(serverId: string, getCommitCount: () => number
         previousCount = currentCount;
     }
 }
+
+const peopleProfiles = [
+    { id: 'friend-alice', name: 'Alice Adams', username: 'alice' },
+    { id: 'friend-bob', name: 'Bob Brown', username: 'bob' },
+    { id: 'friend-carol', name: 'Carol Clark', username: 'carol' },
+].map(person => ({ ...person, firstName: '', lastName: null, avatar: null, bio: null, status: 'none', publicKey: null, badges: [] } satisfies UserProfile));
 
 function buildSeedSessions(serverId: string, myId: string): Record<string, Session> {
     const sessions: Record<string, Session> = {};
@@ -64,14 +75,7 @@ function buildSeedSessions(serverId: string, myId: string): Record<string, Sessi
     sessions['shared-alpha'] = createSessionFixture({
         id: 'shared-alpha',
         serverId,
-        owner: 'friend-alice',
-        ownerProfile: {
-            id: 'friend-alice',
-            username: 'alice',
-            firstName: 'Alice',
-            lastName: null,
-            avatar: null,
-        },
+        ownerAccountId: 'friend-alice',
         updatedAt: 2000,
         activeAt: 2000,
         metadata: {
@@ -83,14 +87,7 @@ function buildSeedSessions(serverId: string, myId: string): Record<string, Sessi
     sessions['shared-beta'] = createSessionFixture({
         id: 'shared-beta',
         serverId,
-        owner: 'friend-bob',
-        ownerProfile: {
-            id: 'friend-bob',
-            username: 'bob',
-            firstName: 'Bob',
-            lastName: null,
-            avatar: null,
-        },
+        ownerAccountId: 'friend-bob',
         updatedAt: 1500,
         activeAt: 1500,
         metadata: {
@@ -116,6 +113,8 @@ describe('FriendsView W100C-8 shared-sessions selector cost & parity', () => {
         storage.setState({
             isDataReady: true,
             profile: { ...previous.profile, id: 'viewer' },
+            profileScope: { serverId, accountId: 'viewer' },
+            users: Object.fromEntries(peopleProfiles.map(person => [person.id, person])),
             sessions: buildSeedSessions(serverId, 'viewer'),
         });
     });
@@ -143,9 +142,9 @@ describe('FriendsView W100C-8 shared-sessions selector cost & parity', () => {
 
         const initialText = screen.getTextContent();
         expect(initialText).toContain('Shared Alpha');
-        expect(initialText).toContain('@alice');
+        expect(initialText).toContain('Alice Adams');
         expect(initialText).toContain('Shared Beta');
-        expect(initialText).toContain('@bob');
+        expect(initialText).toContain('Bob Brown');
         expect(initialText).not.toContain('Own Session 0');
 
         const rendersBeforeOwnMutations = renderPhases.length;
@@ -209,14 +208,7 @@ describe('FriendsView W100C-8 shared-sessions selector cost & parity', () => {
                 createSessionFixture({
                     id: 'shared-gamma',
                     serverId,
-                    owner: 'friend-carol',
-                    ownerProfile: {
-                        id: 'friend-carol',
-                        username: 'carol',
-                        firstName: 'Carol',
-                        lastName: null,
-                        avatar: null,
-                    },
+                    ownerAccountId: 'friend-carol',
                     updatedAt: 6000,
                     activeAt: 6000,
                     metadata: {
@@ -293,5 +285,35 @@ describe('FriendsView W100C-8 shared-sessions selector cost & parity', () => {
         expect(sharedStreamingRenders).toBe(0);
         expect(screen.getTextContent()).toContain('Shared Alpha');
         expect(screen.getTextContent()).toContain('Shared Beta');
+    });
+
+    it('reads one batch for 50 received Sessions from three owners and keeps omitted profiles unnamed', async () => {
+        const path = '/v1/user/profiles';
+        homes.answer(serverId, `POST ${path}`, { body: { users: peopleProfiles.slice(0, 2) } });
+        const sessions = Object.fromEntries(Array.from({ length: 50 }, (_, index) => {
+            const id = `received-${index}`;
+            return [id, createSessionFixture({ id, serverId, ownerAccountId: peopleProfiles[index % 3]!.id,
+                accessLevel: 'edit', metadata: { name: `Received Session ${index}`, host: 'tester.local', path: '/shared' } })];
+        }));
+        storage.setState({ sessions: {}, sessionListRowsByServerId: {}, users: {} });
+        storage.getState().applyServerScopedSessionListRows(
+            serverId,
+            Object.values(sessions).map(session => buildSessionListRenderableFromSession(session)),
+            { source: 'ordinary', mode: 'replace' },
+        );
+        const screen = await renderScreen(<InjectedAuthProvider credentials={null}><FriendsView /></InjectedAuthProvider>);
+        try {
+            await vi.waitFor(() => {
+                const text = screen.getTextContent();
+                expect(text).toContain('Alice Adams');
+                expect(text).toContain('Bob Brown');
+                expect(text).toContain('Received Session 2');
+                expect(text).not.toContain('Carol Clark');
+            });
+            await flushHookEffects({ cycles: 2 });
+            expect(homes.requestsFor(path).map(request => request.input)).toEqual([
+                { ids: ['friend-alice', 'friend-bob', 'friend-carol'] },
+            ]);
+        } finally { await screen.unmount(); }
     });
 });

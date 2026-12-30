@@ -529,7 +529,7 @@
     ["teams.invitations.accept",{"v":1,"continuation":{"v":1,"kind":"post_auth_invitation","reference":"prepared-continuation-reference","teamId":"team-1"}}],
     ["teams.invitations.create",{"v":1,"teamId":"team-product","role":"member","historyAccess":"from_membership","recipientEmail":null,"requestKey":"invite","approveSeat":true}],
     ["teams.invitations.reissue",{"v":1,"teamId":"team-acme","invitationId":"invitation-alice","recipientEmail":"replacement@example.com","requestKey":"another-private-retry-key"}],
-    ["teams.members.add",{"v":1,"teamId":"team-product","accountId":"account-grace","role":"member","historyAccess":"from_membership","approveSeat":true}],
+    ["teams.members.add",{"v":1,"teamId":"team-product","accountId":"account-grace","role":"member","historyAccess":"from_membership","approveSeat":true,"purchaseShown":"subscription-team-product"}],
     ["teams.members.history.prepare",{"teamId":"acme/1","target":{"kind":"group","teamGroupId":"grp/7","accountId":"recipient-1"},"recipientAccountId":"recipient-1"},{"recipientAccountId":"Recipient Account"}],
     ["teams.members.remove",{"v":1,"teamId":"team-acme","membershipId":"membership-alice"}],
     ["teams.policy.set",{"v":1,"teamId":"3d703df7-5a51-4be7-91ec-dc877ae861ab","authenticationPolicy":null,"previousAuthenticationPolicy":null}],

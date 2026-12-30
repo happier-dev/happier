@@ -21,6 +21,8 @@ const FILE_LANGUAGE_BY_EXTENSION: Record<string, string> = {
     jsonc: 'jsonc',
     json5: 'json',
     md: 'markdown',
+    markdown: 'markdown',
+    mdown: 'markdown',
     mdx: 'mdx',
     xml: 'xml',
     svg: 'xml',
@@ -54,6 +56,9 @@ const FILE_LANGUAGE_BY_EXTENSION: Record<string, string> = {
     graphql: 'graphql',
     gql: 'graphql',
 };
+
+export const MARKDOWN_FILE_EXTENSIONS: readonly string[] = Object.keys(FILE_LANGUAGE_BY_EXTENSION)
+    .filter((extension) => FILE_LANGUAGE_BY_EXTENSION[extension] === 'markdown' || FILE_LANGUAGE_BY_EXTENSION[extension] === 'mdx');
 
 const FILE_LANGUAGE_BY_SPECIAL_BASENAME: Record<string, string> = {
     dockerfile: 'dockerfile',

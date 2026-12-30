@@ -1,6 +1,5 @@
 /// <reference lib="dom" />
 
-import { resolveBuildAccountServiceUrl } from '@happier-dev/cli-common/happierCloud';
 
 import {
     decodeBase64, deriveMessageReactionEqualityTokenV1, encodeBase64, openPublicShareDataKeyV1, openSessionDataKeyBundleV0,
@@ -22,14 +21,20 @@ type GuestStorage = Pick<Storage, 'getItem' | 'setItem'>;
  * guest's own across visits. It is independent of the link's fragment key and never leaves in a URL.
  */
 export function readPublicShareGuestSecret(storage: GuestStorage | null, lookupId: string,
-    randomBytes: (length: number) => Uint8Array): string {
+    randomBytes: (length: number) => Uint8Array, onFallback?: (secret: string) => void): string {
     const key = `happier.publicShare.guest.${lookupId}`;
     try {
         const saved = storage?.getItem(key);
         if (saved && GUEST_SECRET_PATTERN.test(saved)) return saved;
     } catch { /* Storage can be blocked; this visit keeps a secret of its own. */ }
     const secret = encodeBase64(randomBytes(32), 'base64url');
-    try { storage?.setItem(key, secret); } catch { /* As above. */ }
+    try {
+        if (storage) {
+            storage.setItem(key, secret);
+            return secret;
+        }
+    } catch { /* As above. */ }
+    onFallback?.(secret);
     return secret;
 }
 
@@ -53,6 +58,7 @@ type GuestReviewCommentWire = ReturnType<typeof PublicShareReviewGuestCommentsV1
 type GuestCommentPart = string | Readonly<{
     fallback: string;
     label: string;
+    itemType: 'emoji' | 'sticker';
     readImage(signal: AbortSignal): Promise<string | null>;
 }>;
 type PublishedStickerReads = Map<string, Promise<string | null>>;
@@ -65,7 +71,7 @@ export type PublicShareGuestComment = Readonly<{
     opened: Readonly<{ name: string; text: string; pin: PublicShareReviewPin | null; parts?: readonly GuestCommentPart[] }> | null;
     reactions: readonly PublicShareGuestCommentReaction[];
 }>;
-export type PublicShareReviewFailure = 'comments_disabled' | 'rate_limited' | 'unavailable' | 'network_error' | 'invalid';
+export type PublicShareReviewFailure = 'comment_missing' | 'comments_disabled' | 'rate_limited' | 'unavailable' | 'network_error' | 'invalid';
 export type PublicShareReviewResult<T> = Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; failure: PublicShareReviewFailure }>;
 export type PublicShareReviewPage = Readonly<{
     review: PublicShareReviewOpenV1; comments: readonly PublicShareGuestComment[]; nextBeforeSeq: number | null;
@@ -75,6 +81,7 @@ export type PublicShareCommentDraft = Readonly<{ text: string; name: string; ema
 export type PublicShareReviewClient = Readonly<{
     /** Comments can be sealed and opened on this device (an encrypted link needs its review key). */
     readable: boolean;
+    readonly canAddReaction: boolean;
     list(beforeSeq?: number): Promise<PublicShareReviewResult<PublicShareReviewPage>>;
     post(draft: PublicShareCommentDraft): Promise<PublicShareReviewResult<PublicShareGuestComment>>;
     /** Forgets the unconfirmed send of a new comment, or of the reply to the named comment. */
@@ -86,7 +93,8 @@ export type PublicShareReviewClient = Readonly<{
 
 /** The guest's comment requests on one admitted link: the same credential-free fetch as the content read, plus the guest secret. */
 export function createPublicShareReviewClient(input: Readonly<{
-    origin: string; homeCommunitySourceId?: string; lookupId: string; guestSecret: string; fragmentSecret: string; consent: boolean; encrypted: boolean;
+    origin: string; homeCommunitySourceId?: string; buildCatalogServiceUrl?: string;
+    lookupId: string; guestSecret: string; fragmentSecret: string; consent: boolean; encrypted: boolean;
     review: PublicShareReviewOpenV1; fetch: typeof fetch; randomBytes: (length: number) => Uint8Array;
 }>): PublicShareReviewClient {
     let review = input.review;
@@ -114,6 +122,9 @@ export function createPublicShareReviewClient(input: Readonly<{
         try { raw = await response.json(); } catch { /* An empty or broken body is judged by its status below. */ }
         if (response.ok) return { ok: true as const, raw };
         const code = raw !== null && typeof raw === 'object' && 'error' in raw ? (raw as { error: unknown }).error : null;
+        if (code === 'discussion_not_found' || code === 'discussion_invalid_reply_target') {
+            return { ok: false as const, failure: 'comment_missing' as const };
+        }
         return {
             ok: false as const,
             failure: code === 'public_share_comments_disabled'
@@ -211,18 +222,20 @@ export function createPublicShareReviewClient(input: Readonly<{
             const expression = readDiscussionMessageExpressionV1(part);
             if (!expression) return [];
             const fallback = formatExpressionFallbackV1(expression);
-            const address = expression.kind === 'pack_asset' ? readRegistryPublishedAssetMemberAddressV1(expression) : null;
+            if (expression.kind === 'linked_gif') return [`${fallback} · GIF unavailable`];
+            const address = readRegistryPublishedAssetMemberAddressV1(expression);
             // Anonymous visitors can use the share's Home and the built-in public catalog.
             if (!address) return [fallback];
             const { sourceId } = address;
             const sourceOrigin = sourceId === null || sourceId === input.homeCommunitySourceId
                 ? input.origin
-                : sourceId === HAPPIER_COMMUNITY_SOURCE_ID ? resolveBuildAccountServiceUrl() : null;
+                : sourceId === HAPPIER_COMMUNITY_SOURCE_ID ? input.buildCatalogServiceUrl : null;
             if (!sourceOrigin) return [fallback];
             const url = new URL(address.path, sourceOrigin).href;
             return [{
                 fallback,
                 label: expression.label,
+                itemType: part.t === 'expression' && part.attachment.presentation.expressionItemType === 'emoji' ? 'emoji' : 'sticker',
                 readImage(signal) {
                     const pending = stickerReads.get(url);
                     if (pending) return pending;
@@ -277,6 +290,7 @@ export function createPublicShareReviewClient(input: Readonly<{
 
     return {
         readable,
+        get canAddReaction() { return guestActorId !== null; },
         async list(beforeSeq) {
             const response = await request('GET', base, beforeSeq === undefined ? {} : { beforeSeq: String(beforeSeq) });
             if (!response.ok) return response;

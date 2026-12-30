@@ -4,10 +4,16 @@ import { z } from '../../zodRuntimePolicy.js';
 import type { PendingProviderAction } from '../pending/pendingProviderAction.js';
 import type { PendingRequestedActionV1 } from '../pending/pendingRequestedActionV1.js';
 
+// Settlement-only request. The stored blocking reason remains runtime_config_blocked.
+export const BLOCK_UNDISPATCHED_PENDING_RUNTIME_CONFIG = 'block_undispatched_pending_runtime_config';
+export const DIRECT_SIGN_IN_RESTART_FAILURE_PHASE = 'session_runner.direct_sign_in_restart';
+
 export const TEAM_ACCESS_REMOVED = 'team_access_removed';
 export const PROVIDER_REJECTED_BEFORE_ACCEPTANCE = 'provider_rejected_before_acceptance';
 /** An Agent's cause for that rejection when the person stopped the turn before it read the message. */
 export const INPUT_STOPPED_BEFORE_READ = 'input_stopped_before_read';
+/** The person stopped the turn, and the Agent could not confirm whether it read the input. */
+export const INPUT_STOPPED_DELIVERY_UNCERTAIN = 'input_stopped_delivery_uncertain';
 /** The turn a message was meant to join takes it no more. Nothing reached the Agent, so the message waits for its own turn. */
 export const STEER_REQUIRES_OWN_TURN = 'native_steer_requires_turn_admission';
 
@@ -65,5 +71,7 @@ export function isConditionalPendingSteerClaim(params: Readonly<{
   requestedAction: PendingRequestedActionV1 | null | undefined;
   providerAction: PendingProviderAction | null | undefined;
 }>): boolean {
-  return params.requestedAction?.kind === 'steer_if_active' && params.providerAction === 'steer';
+  return params.providerAction === 'steer' && (
+    params.requestedAction?.kind === 'steer_if_active' || params.requestedAction?.kind === 'enqueue'
+  );
 }

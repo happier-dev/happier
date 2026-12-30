@@ -251,13 +251,13 @@ describe('the live hero (lab CA)', () => {
         expect(visible.hiddenCount).toBe(presentation.kind === 'widgetSummary' ? 2 : 0);
     });
 
-    it('shows an older question before permissions and includes all waiting requests in the count', () => {
+    it('shows the required approval first and counts the older question', () => {
         const model = projectSessionSummaryCard(input({
             pendingPermissions: [pending('permission', 2_000)],
             pendingUserActions: [{ id: 'question', kind: 'user_action', tool: 'AskUserQuestion', arguments: { questions: [] }, createdAt: 1_000 }],
         }));
-        expect(model.needsYou).toMatchObject({ request: { id: 'question' }, moreCount: 1 });
-        expect(model.sinceMs).toBe(1_000);
+        expect(model.needsYou).toMatchObject({ request: { id: 'permission' }, moreCount: 1 });
+        expect(model.sinceMs).toBe(2_000);
     });
 
     it('puts the oldest waiting ask in front, counts the rest, and times the wait from when it was asked', () => {

@@ -129,7 +129,7 @@ export function useWorkspaceFileOpener() {
             ...(options?.present === undefined ? {} : { present: options.present }),
             ...(options?.present === false && instanceKey ? { tabId: instanceKey } : {}),
             ...(options?.find ? { find: options.find } : {}),
-        }, ...(options?.signal ? { signal: options.signal } : {}) }, openApproval);
+        }, ...(options?.signal ? { signal: options.signal } : {}) }, openApproval, path);
         const opened = result.ok && !ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success;
         if (opened) options?.onOpened?.();
         const origin = options?.origin;

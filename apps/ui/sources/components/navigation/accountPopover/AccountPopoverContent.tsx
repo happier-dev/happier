@@ -484,8 +484,9 @@ function useAccountPopoverHomeRows(props: React.ComponentProps<typeof AccountPop
         };
 
         return props.targets.map((target): ActionListItem => {
+            // One view is chosen: a group, or the connected Home alone.
             const selected = target.kind === 'server'
-                ? areServerProfileIdentifiersEquivalent(target.serverId, props.activeServerId)
+                ? props.activeGroupId === null && areServerProfileIdentifiersEquivalent(target.serverId, props.activeServerId)
                 : target.groupId === props.activeGroupId;
             const label = labelFor(target);
             const profile = target.kind === 'server' ? serverById.get(target.serverId) ?? null : null;
@@ -527,7 +528,8 @@ function useAccountPopoverHomeRows(props: React.ComponentProps<typeof AccountPop
                 ? resolveCurrentHomeHealth(summary, props.machineSummary)
                 : resolveOtherHomeHealth(summary);
             const color = toneColor(health, summary);
-            const fix = isCurrent && props.retryBusy ? 'retry' : health.fix;
+            const recovery = isCurrent && props.retryBusy ? 'retry' : health.fix;
+            const fix = isCurrent && props.pendingServerId !== null && recovery === 'retry' ? null : recovery;
             const fixPress = fix === 'retry' ? props.onRetry : fix === 'restore' ? props.onRestore : onPress;
             const disambiguator = (nameCounts.get(label.trim().toLocaleLowerCase()) ?? 0) > 1
                 ? getServerSelectionTargetSubtitle(target)

@@ -1,11 +1,19 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { AccountProfileResponseSchema, ConnectedServiceAuthGroupPolicyV1Schema } from "@happier-dev/protocol";
+import { buildItemSharesKvKeyV1 } from "@happier-dev/protocol/teams/itemShareRecordV1";
 
 import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
 import { registerSupporterRoutes } from "@/app/billing/registerSupporterRoutes";
-import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
-import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { createAccountTokenForTests } from "@/testkit/lightSqliteHarness";
+import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
+import { createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { sealEnrolledRecipientKey } from "@/app/deployments/deploymentAccountRecipient.testkit";
+import { createDiscussion } from "@/app/discussions/mutations";
+import { getDiscussion } from "@/app/discussions/queries";
+import { commitDiscussionRecipientKeyEnvelopes, setDiscussionGrant } from "@/app/discussions/accessService";
+import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
+import { randomBytes } from "node:crypto";
 import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 import { connectConnectExternalRoutes } from "../connect/connectRoutes.connectExternal";
@@ -26,10 +34,10 @@ import {
 } from "../connect/qualifiedConnectedAccounts/identity";
 
 describe("Account profile (integration)", () => {
-    let harness: LightSqliteHarness;
+    let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
 
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({
+        harness = await createDatabaseIntegrationHarness({
             tempDirPrefix: "happier-account-profile-",
             initAuth: false,
             env: { HAPPIER_SQL_TELEMETRY: "1" },
@@ -51,6 +59,8 @@ describe("Account profile (integration)", () => {
             () => db.homeGovernancePolicy.deleteMany(),
             () => db.accountIdentity.deleteMany(),
             () => db.repeatKey.deleteMany(),
+            () => db.session.deleteMany(),
+            () => db.artifact.deleteMany(),
             () => db.account.deleteMany(),
         ]);
     });
@@ -348,6 +358,99 @@ describe("Account profile (integration)", () => {
             const populated = await app.inject(query);
             expect(populated.statusCode).toBe(200);
             expect(populated.json().repairCandidates).toEqual({ ...candidates, savedSecrets: true, sessionMetadataUpgrades: true });
+        });
+    });
+
+    it("hints at direct Discussion grants with a published recipient key and a missing envelope", async () => {
+        const owner = await db.account.create({ data: { encryptionMode: "e2ee" } });
+        const inviter = await db.account.create({ data: { encryptionMode: "e2ee" } });
+        const recipient = await db.account.create({ data: { encryptionMode: "e2ee" } });
+        const discussion = await db.discussion.create({ data: {
+            ownerAccountId: owner.id, createdByAccountId: owner.id, encryptionMode: "e2ee",
+            creationLocalId: crypto.randomUUID(), creationEqualityEvidenceV1: { kind: "e2eeTag", tag: "A".repeat(43) },
+            titleContent: { t: "encrypted", c: "fixture-title" }, dataEncryptionKey: Buffer.from("fixture-key"), lastMessageAt: new Date(),
+            grants: { create: { principalKind: "account", accountId: recipient.id, createdByAccountId: inviter.id, accessLevel: "view" } },
+        } });
+        await withAuthenticatedTestApp((app) => accountRoutes(app), async (app) => {
+            const hint = async (accountId: string) => {
+                const response = await app.inject({ url: "/v1/account/profile?includeRepairCandidates=1",
+                    headers: { "x-test-user-id": accountId } });
+                expect(response.statusCode).toBe(200);
+                return AccountProfileResponseSchema.parse(response.json()).repairCandidates?.discussions;
+            };
+            expect.soft(await hint(owner.id)).toBeUndefined();
+            await db.account.update({ where: { id: recipient.id }, data: createSignedAccountContentBinding() });
+            expect.soft(await hint(owner.id)).toBe(true);
+            expect.soft(await hint(inviter.id)).toBe(true);
+            expect.soft(await hint(recipient.id)).toBeUndefined();
+
+            await db.userKVStore.create({ data: {
+                accountId: owner.id, key: buildItemSharesKvKeyV1("discussion"), value: Buffer.from("fixture-share-record"),
+            } });
+            await db.discussionKeyEnvelope.create({ data: {
+                discussionId: discussion.id, recipientAccountId: recipient.id, encryptedDataKey: Buffer.from("fixture-envelope"),
+                recipientContentPublicKeyFingerprint: "previous-fingerprint",
+            } });
+            expect.soft(await hint(owner.id)).toBeUndefined();
+            expect.soft(await hint(inviter.id)).toBeUndefined();
+        });
+    });
+
+    it.each(["team", "group"] as const)("hints at a late encrypted Discussion recipient from a %s grant until delivery", async (kind) => {
+        const owner = await createEnrolledE2eeFixtureAccount();
+        const recipient = await createEnrolledE2eeFixtureAccount();
+        const team = await db.team.create({ data: { name: "Late Discussion recipient" } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "admin", status: "active" } });
+        const group = kind === "group" ? await db.teamGroup.create({ data: { teamId: team.id, name: "Reviewers" } }) : null;
+        const authentication = createPresentUserSessionAccessAuthentication();
+        const dataKey = randomBytes(32);
+        const ownerEnvelope = await sealEnrolledRecipientKey(owner.id, dataKey, "discussion");
+        const created = await createDiscussion({ actorAccountId: owner.id, authentication, request: {
+            creationLocalId: crypto.randomUUID(), titleContent: { t: "encrypted", c: "opaque-title" },
+            creationEqualityEvidenceV1: { kind: "e2eeTag", tag: "A".repeat(43) },
+            dataEncryptionKey: ownerEnvelope.encryptedDataKey,
+            expectedOwnerContentPublicKeyFingerprint: ownerEnvelope.recipientContentPublicKeyFingerprint,
+            firstMessage: { localId: crypto.randomUUID(), content: { t: "encrypted", c: "opaque-message" },
+                requestEqualityEvidenceV1: { kind: "e2eeTag", tag: "B".repeat(43) }, mentionedAccountIds: [] },
+        } });
+        if (!created.ok) throw new Error(created.error);
+        const discussionId = created.value.discussion.id;
+        const principal = group ? { kind: "group" as const, teamId: team.id, groupId: group.id } : { kind: "team" as const, teamId: team.id };
+        expect(await setDiscussionGrant({ actorAccountId: owner.id, discussionId, authentication,
+            request: { principal, accessLevel: "edit" } })).toMatchObject({ ok: true, value: { changed: true } });
+
+        await withAuthenticatedTestApp((app) => accountRoutes(app), async (app) => {
+            const hint = async (accountId: string) => {
+                const response = await app.inject({ url: "/v1/account/profile?includeRepairCandidates=1",
+                    headers: { "x-test-user-id": accountId } });
+                expect(response.statusCode).toBe(200);
+                return AccountProfileResponseSchema.parse(response.json()).repairCandidates?.discussions;
+            };
+            expect(await hint(owner.id)).toBeUndefined();
+
+            const membership = await db.teamMembership.create({ data: {
+                teamId: team.id, accountId: recipient.id, role: "member", status: "active",
+            } });
+            if (group) {
+                expect(await hint(owner.id)).toBeUndefined();
+                await db.teamGroupMembership.create({ data: {
+                    teamId: team.id, teamGroupId: group.id, teamMembershipId: membership.id, nativeContribution: true,
+                } });
+            }
+            expect(await getDiscussion({ actorAccountId: owner.id, discussionId, authentication })).toMatchObject({
+                ok: true, value: { discussion: { recipientKeyPreparationRequired: true } },
+            });
+            expect.soft(await hint(owner.id)).toBe(true);
+            expect(await hint(recipient.id)).toBeUndefined();
+
+            const recipientEnvelope = await sealEnrolledRecipientKey(recipient.id, dataKey, "discussion");
+            expect(await commitDiscussionRecipientKeyEnvelopes({ actorAccountId: owner.id, discussionId, authentication,
+                request: { expectedDataEncryptionKey: ownerEnvelope.encryptedDataKey, recipientKeyEnvelopes: [recipientEnvelope] },
+            })).toMatchObject({ ok: true, value: { appliedRecipientAccountIds: [recipient.id] } });
+            expect(await hint(owner.id)).toBeUndefined();
+            expect(await getDiscussion({ actorAccountId: recipient.id, discussionId, authentication })).toMatchObject({
+                ok: true, value: { discussion: { keyReadiness: true, dataEncryptionKey: recipientEnvelope.encryptedDataKey } },
+            });
         });
     });
 

@@ -1,4 +1,4 @@
-import { isArtifactLocalBinaryTransferActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { ARTIFACT_UPDATE_ACTION_ID_V1, isArtifactLocalBinaryTransferActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { isSocialScheduledPostActionIdV1 } from '@happier-dev/protocol/growth/actionIdsSocialPostsV1';
 import { DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { HostedAnalyticsSourceAddressV1Schema } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
@@ -47,7 +47,7 @@ import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { asksAfterTypedCommandV1 } from '@happier-dev/protocol/actions/typedCommandActionIds';
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isPluginRetainedInputActionIdV1, isScmReviewWorkspaceMaterializationActionIdV1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { readExplicitActionApprovalPreferenceV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { originalPersonAwaitsLiveResult, readExplicitActionApprovalPreferenceV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { resolveProfiledActionsSettingsV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { readPluginSurfaceRefusal } from '@happier-dev/protocol/actions/pluginActionSurface';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations/event-setup-result';
@@ -113,6 +113,7 @@ export type PluginActionsServiceSeed = Readonly<{
     reviewedParentByPress?: PluginInvocationServicesSeed['reviewedParentByPress'];
     actionInput?: PluginInvocationServicesSeed['actionInput'];
     currentIntentParent?: PluginInvocationServicesSeed['currentIntentParent'];
+    scopedArtifactId?: PluginInvocationServicesSeed['scopedArtifactId'];
     approvedBy?: PluginInvocationServicesSeed['approvedBy'];
     presentUserIntent?: PluginInvocationServicesSeed['presentUserIntent'];
     finiteOperation?: PluginInvocationServicesSeed['finiteOperation'];
@@ -1034,6 +1035,8 @@ export function createPluginInvocationActionsService(params: Readonly<{
             ...(pressedSend ? { presentUserSessionSend: pressedSend } : {}),
             ...(source?.mountedHostedUiEffect && actionId !== ACTION_INVOKE_ACTION_ID_V1
                 ? { mountedHostedUiEffect: true as const } : {}),
+            ...(source?.presentUserArtifactUpdate && actionId === ARTIFACT_UPDATE_ACTION_ID_V1
+                ? { presentUserArtifactUpdate: true as const } : {}),
             actionCaller,
             ...(options?.artifactBinaryTransfer && (isArtifactLocalBinaryTransferActionIdV1(actionId))
                 ? { artifactBinaryTransfer: options.artifactBinaryTransfer } : {}),
@@ -1080,16 +1083,19 @@ export function createPluginInvocationActionsService(params: Readonly<{
         const confirmedOperands = isJsonObject(confirmedInput) ? confirmedInput.input : undefined;
         const confirmedTaskDelete = actionId === 'tasks.internal.delete'
             && params.seed.plugin.id === INTERNAL_TASK_SOURCE_V1.pluginId
-            && params.seed.contribution?.id === 'tasks/delete-v1'
-            && isJsonObject(confirmedOperands) && confirmedOperands.v === 1;
-        const reviewedDelete = confirmedTaskDelete
+            && params.seed.contribution?.id === 'tasks/delete-v1';
+        // Bind the child to every reviewed operand, including the whole graph preview when supplied.
+        const reviewedDelete = confirmedTaskDelete && isJsonObject(confirmedOperands) && confirmedOperands.v === 1
             ? InternalTaskDeleteInputSchema.safeParse(Object.fromEntries(
                 Object.entries(confirmedOperands).filter(([key]) => key !== 'v'),
             )) : null;
         // A person's live approval admits the approved Action's own host effects; another
         // contributed Action keeps its own review.
-        const confirmedHostEffect = confirmedTaskDelete
-            ? reviewedDelete?.success === true && sameStrictJsonValue(parsedPluginInput.data, reviewedDelete.data)
+        const scopedArtifactId = params.seed.scopedArtifactId;
+        const scopedHostEffect = scopedArtifactId !== undefined && confirmedParent !== undefined
+            && actionId === ARTIFACT_UPDATE_ACTION_ID_V1 && readRecord(parsedPluginInput.data).artifactId === scopedArtifactId;
+        const confirmedHostEffect = scopedArtifactId !== undefined ? scopedHostEffect
+            : confirmedTaskDelete ? reviewedDelete?.success === true && sameStrictJsonValue(parsedPluginInput.data, reviewedDelete.data)
             : confirmedParent !== undefined && actionId !== ACTION_INVOKE_ACTION_ID_V1;
         // The host stamps only its own signed, mounted Action after admitting the exact input.
         // For trigger enrollment that press also covers the future steps disclosed on the form.
@@ -1113,8 +1119,8 @@ export function createPluginInvocationActionsService(params: Readonly<{
                 || source?.surface === 'cli' && asksAfterTypedCommandV1(spec))) || isDeploymentRepositoryLookup)
                 ? params.seed.reviewedParent ?? mountedTriggerParent : undefined;
         // A mounted press can carry its own reviewed parent into the daemon. It never answers an "Ask first" that the
-        // person, their Team or the profile saved for the step; only their live approval of the parent does.
-        const savedAsk = !confirmedHostEffect && (candidateReviewedParent !== undefined || params.seed.reviewedParentByPress === true)
+        // person, their Team or the profile saved for the step. The same applies to a saved Artifact Allow.
+        const savedAsk = (!confirmedHostEffect || scopedHostEffect) && (candidateReviewedParent !== undefined || params.seed.reviewedParentByPress === true)
             && (await hasSavedAsk(spec.id, parsedPluginInput.data, source, executionContext, invocationExecutor.readApprovalScope)
                 // The maintenance switch follows the choice saved for changing a Domain.
                 || spec.id === DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1 && await hasSavedAsk(DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1,
@@ -1143,9 +1149,12 @@ export function createPluginInvocationActionsService(params: Readonly<{
         // A Run keeps who said yes to the Action that starts it: the owner's own yes covers its steps.
         const approvedBy = triggerPerson ? { accountId: triggerPerson }
             : actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && confirmedParent && reviewedParent === confirmedParent ? params.seed.approvedBy : undefined;
-        // Keep a signed mounted invocation alive through its child Ask so the plugin
-        // can consume the result and settle any work it staged before asking.
-        const effectExecutor = savedAsk && source?.mountedHostedUiEffect && executionSurface === 'plugin'
+        // Ordinary schedule creation can have staged data owned by the mounted handler.
+        // The native executor applies the saved policy and returns the result to that handler.
+        const retainsMountedSchedule = actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID
+            && originalPersonAwaitsLiveResult(spec, executionContext, parsedPluginInput.data);
+        const effectExecutor = (savedAsk || retainsMountedSchedule)
+            && source?.mountedHostedUiEffect && executionSurface === 'plugin'
             && Boolean(executionContext.externalActionExecutionAuthorization) && !signedRetainedInput
             ? bindRetainedInvocation(true) : invocationExecutor;
         const execute = () => reviewedParent ? invokeHostReviewedChildV1({

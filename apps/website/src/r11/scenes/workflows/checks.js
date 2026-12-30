@@ -1,21 +1,43 @@
-// The checks of one pull request, and the workflow behind them. Press a check to break it or mend it: a red one opens an investigation,
-// and when all are green the run ends before an agent wakes.
-import { set } from '../scene.js';
+// Seven checks on a wall, and an agent asleep under them. A line of code goes along the checks all night. When one turns red the agent
+// jumps out of bed, reads the log, mends it and goes back to sleep; while all are green nobody wakes it. Press a check to break it.
+import { facts, mark } from '../markup.js';
+import { STILL, clamp, set, timeline } from '../scene.js';
 
-const CHECKS = ['lint', 'types', 'test (ubuntu)', 'test (windows)', 'build', 'links', 'smoke tests'], FIRST = 2;
-const facts = (list) => `<dl>${list.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>`;
-const words = (h, p, points) => `<h3>${h}</h3><p>${p}</p><ul class="ed-spot__pts">${points.map((x) => `<li>${x}</li>`).join('')}</ul>`;
+const CHECKS = [['lint', 'Unused import in cart.ts'], ['types', 'total is a string here'], ['test (ubuntu)', 'Expected 12.40, got 12.4'], ['test (windows)', 'A path with a backslash'], ['build', 'Missing file: receipt.css'], ['links', '/help/returns is gone'], ['smoke tests', 'The cart page answers 500']];
+const cloud = '<a href="/features/always-on">wake a configured target when your laptop is closed</a>';
 
-export const html = `<div class="ck" data-red><div class="ck__r"><p><b>#2481</b> Press a check to break it, or to mend it.</p><div role="group" aria-label="Checks on pull request 2481">${CHECKS.map((c, i) => `<button type="button" aria-pressed="${i === FIRST}">${c}</button>`).join('')}</div></div>
-  <div class="ck__two"><div class="ck__a ck__a--red"><div class="ck__c"><p><b>Investigate a failing PR check</b><em>Investigating</em></p>${facts([['Trigger', 'Check failed'], ['Failed', '<span data-ck>test (ubuntu)</span> on 9f3b2c1'], ['Runs on', 'build-1'], ['Evidence', 'Failing job log']])}</div>
-      ${words('Open an investigation when a check fails.', 'Bind the <b>Investigate a failing PR check</b> starter to GitHub check outcomes. Approve the check’s exact PR head before Happier prepares its checkout at that commit.', ['Reacts to check outcomes on the pull requests you watch', 'The Run starts with the failing job’s log and annotations, and can hand over to a session', 'Run triggers on your own online machine at no platform cost, or let Happier Cloud receive webhooks and <a href="/features/always-on">wake a configured target when your laptop is closed</a>'])}</div>
-    <div class="ck__a ck__a--green"><div class="ck__c"><p><b>Check-first CI failure</b><em>Skipped</em></p>${facts([['Code step', 'Every check passed'], ['Agent step', 'Not started'], ['Used', '0 agent turns'], ['History', 'Keeps this note']])}</div>
-      ${words('Run a deterministic check before starting an agent turn.', 'Filter the event before starting a machine, or run a read-only check on that machine when the data is private. When nothing matches, Happier skips quietly and leaves the reason in History.', ['Start from a schedule or an event such as a repo or server trigger', 'Pass the evidence to the agent when the check finds work', 'Skip when unchanged: the same result as last time starts nothing'])}</div></div></div>`;
+export const html = `<div class="ck" data-s="sleep"><div class="ck__r" role="group" aria-label="Checks on pull request 2481. Press one to break it.">${CHECKS.map(([c]) => `<button type="button" aria-pressed="false">${c}</button>`).join('')}<i class="ck__eye" aria-hidden="true"></i></div>
+  <div class="ck__f" aria-hidden="true"><div class="ck__bed"><i></i><i></i><i></i></div><div class="ck__a">${mark('claude')}<span>z</span><span>z</span><span>z</span></div><p class="ck__log">${CHECKS[2][1]}</p></div>
+  <p class="ck__e" aria-live="polite"><b class="tnum">0 agent turns.</b> <span>All green, and nobody was woken. Press a check to break it.</span></p>
+  ${facts([
+    ['Open an investigation when a check fails', 'Bind the <b>Investigate a failing PR check</b> starter to GitHub check outcomes on the pull requests you watch. Approve the check’s exact PR head before Happier prepares its checkout at that commit.'],
+    ['It starts with the evidence', 'The Run on build-1 begins with the failing job’s log and annotations, for example test (ubuntu) on 9f3b2c1, and can hand over to a session.'],
+    ['Run a deterministic check before starting an agent turn', 'Filter the event before starting a machine, or run a read-only check on that machine when the data is private. When nothing matches, or nothing changed since last time, Happier skips quietly and leaves the reason in History.'],
+    ['On your machine, day and night', `Run triggers on your own online machine at no platform cost, or let Happier Cloud receive webhooks and ${cloud}. Start from a schedule, or from a repo or server event.`]])}</div>`;
 
+const WAKE = 0.5, WALK = 0.9, READ = 2.6, HOME = 1; // seconds to get up, to walk over, to read and mend, to walk back
 export function mount(host) {
-  const el = host.querySelector('.ck'), buttons = [...el.querySelectorAll('.ck__r button')], failed = el.querySelector('[data-ck]');
-  buttons.forEach((b) => { b.onclick = () => {
-    b.setAttribute('aria-pressed', String(b.getAttribute('aria-pressed') !== 'true'));
-    const red = buttons.filter((x) => x.getAttribute('aria-pressed') === 'true').map((x) => x.textContent); el.toggleAttribute('data-red', red.length > 0); if (red.length) set(failed, red.length > 1 ? `${red.length} checks` : red[0]);
+  const el = host.querySelector('.ck'), buttons = [...el.querySelectorAll('.ck__r button')], floor = el.querySelector('.ck__f'), agent = el.querySelector('.ck__a'), log = el.querySelector('.ck__log'), eye = el.querySelector('.ck__eye'), [turns, says] = el.querySelector('.ck__e').children;
+  let queue = [], doing = -1, phase = 'sleep', since = 0, used = 0, broken = 3, order = 2;
+  const go = (name) => { phase = name; since = 0; el.dataset.s = name; };
+  const red = (i, on) => buttons[i].setAttribute('aria-pressed', String(on));
+  /** The agent stands below the check it is working on; on a phone, where the checks are a block, it sits on the check itself. */
+  function stand(i) {
+    const b = buttons[i].getBoundingClientRect(), f = floor.getBoundingClientRect(), wall = innerWidth >= 820, x = clamp(b.x + b.width / 2 - f.x, 60, f.width - 60);
+    agent.style.transform = wall ? `translate(${x}px, ${b.bottom - f.y + 54}px)` : `translate(${b.right - f.x - 8}px, ${b.y - f.y + 4}px) scale(.6)`;
+    log.style.transform = wall ? `translate(${clamp(x + 44, 0, f.width - log.offsetWidth - 4)}px, ${b.bottom - f.y + 34}px)` : `translate(${(f.width - log.offsetWidth) / 2}px, 26px)`;
+  }
+  const lie = () => { agent.style.transform = ''; };
+  const count = () => set(turns, `${used} agent ${used === 1 ? 'turn' : 'turns'}.`);
+  function next() { doing = queue.shift(); used += 1; count(); set(log, CHECKS[doing][1]); set(says, `${CHECKS[doing][0]} failed. An agent reads the log.`); stand(doing); go('walk'); }
+  function mend() { red(doing, false); if (queue.length) next(); else { doing = -1; set(says, 'Mended, and back to sleep.'); lie(); go('home'); } }
+  const scene = timeline({ el, still: 1, frame(t, dt) {
+    if (STILL) return; since += dt; const k = (t * 0.16) % 1; eye.style.left = `${k * 100}%`;
+    if (phase === 'sleep' && t > broken) { broken = 1e9; const i = [2, 5, 0, 4, 6, 1, 3][order++ % 7]; red(i, true); queue.push(i); }
+    if (phase === 'sleep' && queue.length) go('wake'); if (phase === 'wake' && since > WAKE) next(); if (phase === 'walk' && since > WALK) go('read'); if (phase === 'read' && since > READ) mend(); if (phase === 'home' && since > HOME) { go('sleep'); broken = t + 6.5; } if (phase === 'sleep' && since > 2.4 && !queue.length && used) set(says, 'All green. Not a word.');
+  } });
+  buttons.forEach((b, i) => { b.onclick = () => {
+    const was = b.getAttribute('aria-pressed') === 'true'; if (was && i === doing) return; red(i, !was); broken = scene.t + 14; if (was) queue = queue.filter((x) => x !== i); else queue.push(i);
+    if (STILL) { if (queue.length) { doing = queue.at(-1); used = queue.length; stand(doing); set(log, CHECKS[doing][1]); set(says, `${CHECKS[doing][0]} failed. An agent reads the log.`); go('read'); } else { doing = -1; used = 0; lie(); set(says, 'All green. Not a word.'); go('sleep'); } count(); }
   }; });
 }

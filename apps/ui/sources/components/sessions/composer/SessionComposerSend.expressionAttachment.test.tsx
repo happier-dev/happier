@@ -4,6 +4,8 @@ import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 import type { Socket } from 'socket.io-client';
 import { deliverServerSocketUpdate } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
@@ -20,6 +22,12 @@ import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-de
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { SessionSendUserTextInputSchema } from '@happier-dev/protocol/actions/specs/session/messages';
 import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { PluginManifestV2Schema } from '@happier-dev/protocol';
+import { PluginProjectionV2Schema, type PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { CURRENT_UI_CONTEXT_ATTACHMENT_IDENTITY_V1 } from '@happier-dev/protocol/plugins/ui/currentUiContext';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { PLUGIN_MANIFEST as APP_CONTEXT_MANIFEST } from '../../../../../../packages/plugins/app-context/src/manifest';
 import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import type { ExpressionAttachmentHandler } from '@/components/expressions/ExpressionComposerControl';
 import type { AgentInputExtraActionChip } from '../agentInput/agentInputContracts';
@@ -30,6 +38,7 @@ import { DESIGN_MIX_ATTACHMENT_ID } from '../../../../../../packages/plugins/des
 import { designExploreBadge, DesignExploreAttachmentValueSchema } from '../../../../../../packages/plugins/design/src/artifacts/designExplore';
 import { getSessionComposerDraftSnapshot } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { writeSessionDraftValue } from '@/dev/testkit/sessionDraftRepositoryTestkit';
+import { resolveMessageComposerExpressions } from '../transcript/composerAttachments/messageComposerAttachments';
 import { buildExpressionAttachment } from '@/components/expressions/expressionChoice';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -79,22 +88,40 @@ const machine = { ...createPlainMachineRowFixture({ id: 'm1', accountId: 'accoun
     operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] }, sessionMessageReply: { protocolVersions: [1] } },
     operationProtocolCapabilitiesRevision: 1,
 };
+const promptDocId = '401ce9f5-771b-486e-b4fc-362bae06427c';
+const promptArtifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+const promptCatalog = createPromptLibraryCatalogBoundary({ records: [{
+    key: 'invocations', value: { v: 1, entries: [{
+        id: 'custom-review', token: '/my-review', title: 'My review', target: { kind: 'doc', artifactId: promptDocId },
+        behavior: 'insert_and_send', allowArgs: true, availableIn: 'session_only',
+    }] },
+}] });
 const submitted: Array<ReturnType<typeof SessionSendUserTextInputSchema.parse>> = [];
 const sourceInvocationWrites: string[] = [];
 let refuseSend = false;
+let projection: PluginProjectionV2 | undefined;
 let pendingReply: ReturnType<typeof createDeferred<void>> | undefined;
 const sockets = new Set<Socket>();
 const actionPaths = new Set<string>();
+const promptPaths = new Set<string>();
 const runtime = installSessionPaneRuntimeTestHarness({
     credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }) },
     onHttpRequest: url => {
         const path = new URL(String(url)).pathname;
         if (path.startsWith('/v1/actions/')) actionPaths.add(path);
+        if (path.includes('/artifacts') || path.includes('/prompt-library') || path.includes('/sessions/s1/')) promptPaths.add(path);
     },
     configureSocket: (socket) => { sockets.add(socket); },
-    rpc: async () => { throw new RpcError('Daemon method unavailable', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE); },
+    rpc: async method => {
+        if (projection && method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+            return { protocolVersion: 1, projection };
+        }
+        throw new RpcError('Daemon method unavailable', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE);
+    },
     request: async (url, init) => {
         const path = new URL(String(url)).pathname;
+        const promptResponse = await promptCatalog.handle(path, init) ?? await promptArtifacts.handle(path, init);
+        if (promptResponse) return promptResponse;
         if (path === '/v1/machines') return Response.json([machine]);
         if (path === '/v1/machines/m1') return Response.json({ machine });
         if (path === '/v1/machines/read-batch') return Response.json({
@@ -138,34 +165,151 @@ await (await import('@/dev/testkit/harness/syncSingletonLoader')).loadSyncSingle
 const { sync } = await import('@/sync/sync');
 const { SessionView } = await import('../shell/SessionView');
 
-describe('Main Session composer expression send', () => {
+async function prepareMainComposer() {
+    const scope = runtime.accountScope;
+    if (!scope) throw new Error('Expected the restored Account');
+    storage.getState().applySessions(['s1', 's2'].map(id => createSessionFixture({
+        id, serverId: runtime.serverId, active: true,
+        pendingVersion: 2, pendingCount: 0, agentState: { controlledByUser: true },
+        metadata: {
+            machineId: 'm1', host: 'test-home', flavor: 'codex', path: '/tmp', homeDir: '/tmp',
+            version: MINIMUM_CLI_PENDING_QUEUE_V2_VERSION,
+        },
+    })));
+    storage.getState().applyMachines([createMachineFixture({
+        id: 'm1', activeAt: Date.now(),
+        access: createPlainMachineRowFixture({ id: 'm1', accountId: 'account-a' }).access,
+    })], true, { sourceServerId: runtime.serverId });
+    await publishMachineInventoryForTest(scope, [storage.getState().machines.m1!]);
+    expect((await sync.ensureSessionVisibleForMessageRoute('s1', {
+        serverId: runtime.serverId, forceRefresh: true, hydrateMessages: false,
+    })).kind).toBe('available');
+    storage.getState().applySettingsLocal({ sessionMessageSendMode: 'agent_queue' });
+    const openSession = () => renderScreen(
+        <SessionView id="s1" routeServerId={runtime.serverId} surfaceFocusedOverride surfaceVisibleOverride />,
+        { wrapper: runtime.Wrapper },
+    );
+    return { scope, openSession };
+}
+
+describe('Main Session composer send', () => {
+    it('retries the undelivered first message from the receiving Session and clears its draft after acceptance', async () => {
+        const { preserveCreatedSessionDraftAfterUnacceptedFirstTurn } = await import('../new/modules/newSessionDraftLifecycle');
+        const { UndeliveredFirstMessageNotice } = await import('../bots/draft/BotDraftNeedsStrip');
+        const { scope, openSession } = await prepareMainComposer();
+        submitted.length = 0;
+        modalMock.alert.mockClear();
+        const message = 'Continue the first Bot turn';
+        const localId = 'original-bot-first-send';
+        const address = { kind: 'session' as const, sessionId: 's1' };
+        expect(preserveCreatedSessionDraftAfterUnacceptedFirstTurn({ scope, sessionId: address.sessionId,
+            draftText: message, messageLocalId: localId })).toBe(true);
+        const screen = await openSession();
+        const input = () => screen.tree.findAllByType('AgentInput' as React.ElementType).at(-1)!;
+        const text = () => typeof input().props.value === 'string' ? input().props.value : input().props.value.getPrompt();
+        const send = () => (input().props.onSend as () => void)();
+        try {
+            expect(text()).toBe(message);
+            expect(input().props.cardNotice).toMatchObject({ type: UndeliveredFirstMessageNotice });
+
+            refuseSend = true;
+            await act(async () => send());
+            await vi.waitFor(() => expect(modalMock.alert).toHaveBeenCalled());
+            expect(submitted).toMatchObject([{ sessionId: address.sessionId, message, localId }]);
+            expect(text()).toBe(message);
+            expect(input().props.cardNotice).toMatchObject({ type: UndeliveredFirstMessageNotice });
+
+            refuseSend = false;
+            await act(async () => send());
+            await vi.waitFor(() => expect(input().props.cardNotice).toBeUndefined());
+            expect(submitted).toMatchObject(Array.from({ length: 2 }, () => ({ sessionId: address.sessionId, message, localId })));
+            expect(text()).toBe('');
+        } finally {
+            refuseSend = false;
+            await screen.unmount();
+        }
+    });
+
+    it('sends only the newest attached page after the composer reopens', async () => {
+        const { appendHostComposerAttachment } = await import('../presentation/sessionComposerPresentationTargets');
+        const { scope, openSession } = await prepareMainComposer();
+        submitted.length = 0;
+        const identity = CURRENT_UI_CONTEXT_ATTACHMENT_IDENTITY_V1;
+        const id = buildQualifiedPluginContributionKey(identity);
+        const definition = PluginManifestV2Schema.parse(APP_CONTEXT_MANIFEST).contributes.composerAttachments
+            ?.find(entry => entry.id === identity.localId);
+        projection = PluginProjectionV2Schema.parse({
+            v: 2, generation: 1, familiesById: { composerAttachments: {
+                family: 'composerAttachments', entriesById: {
+                    [id]: { id, pluginId: identity.pluginId, identity, occurrenceId: 'page-attachment', definition },
+                },
+            } },
+        });
+        let screen = await openSession();
+        const input = () => screen.tree.findAllByType('AgentInput' as React.ElementType).at(-1)!;
+        const earlier = {
+            v: 1 as const, instanceId: 'earlier-page', key: 'earlier-record',
+            attachment: CURRENT_UI_CONTEXT_ATTACHMENT_IDENTITY_V1,
+            value: { navigation: { area: 'hub', screen: 'first', title: 'First page' }, commands: [] },
+            presentation: { label: 'First page', typeLabel: 'Current page' },
+        };
+        const latest = {
+            ...earlier, instanceId: 'latest-page', key: 'latest-record',
+            value: { navigation: { area: 'hub', screen: 'second', title: 'Second page' }, commands: [] },
+            presentation: { ...earlier.presentation, label: 'Second page' },
+        };
+        try {
+            await act(async () => {
+                (input().props.onChangeText as (text: string) => void)('Review this page');
+                for (const attachment of [earlier, latest]) {
+                    expect(appendHostComposerAttachment({
+                        scope, ref: { kind: 'session', sessionId: 's1' }, attachment,
+                    }).status).toBe('applied');
+                }
+            });
+            await screen.unmount();
+            screen = await openSession();
+            await vi.waitFor(() => expect(input().props.hasSendableAttachments).toBe(true));
+            await act(async () => (input().props.onSend as () => void)());
+            await vi.waitFor(() => expect(submitted).toHaveLength(1));
+            expect(submitted[0]).toMatchObject({
+                message: 'Review this page',
+                structuredInput: { composerAttachments: [latest] },
+            });
+        } finally {
+            projection = undefined;
+            await screen.unmount();
+        }
+    });
+
+    it('sends the expanded text of a custom slash invocation', async () => {
+        submitted.length = 0;
+        modalMock.alert.mockClear();
+        promptArtifacts.replaceStoredRow(createPlainArtifactHttpFixture({
+            id: promptDocId, title: 'My review', headerVersion: 1, bodyVersion: 1, isDecrypted: true,
+            rawHeader: { v: 1, kind: 'prompt_doc.v2', title: 'My review' },
+            body: JSON.stringify({ v: 1, markdown: 'Review $ARGUMENTS for regressions.', createdAtMs: 1, updatedAtMs: 1 }),
+            seq: 1, createdAt: 1, updatedAt: 1,
+        }, 'account-a'));
+        const { openSession } = await prepareMainComposer();
+        const screen = await openSession();
+        const input = () => screen.tree.findAllByType('AgentInput' as React.ElementType).at(-1)!;
+        try {
+            await act(async () => (input().props.onChangeText as (text: string) => void)('/my-review parser'));
+            await act(async () => (input().props.onSend as () => void)());
+            await vi.waitFor(() => expect(submitted, JSON.stringify({
+                actions: [...actionPaths], requests: [...promptPaths], notices: modalMock.alert.mock.calls,
+            })).toHaveLength(1));
+            expect(submitted[0]).toMatchObject({ sessionId: 's1', message: 'Review parser for regressions.' });
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('delivers only the sticker and keeps the draft when the Home echoes before replying and the Session reopens', async () => {
         submitted.length = 0;
         sourceInvocationWrites.length = 0;
-        const scope = runtime.accountScope;
-        if (!scope) throw new Error('Expected the restored Account');
-        storage.getState().applySessions(['s1', 's2'].map(id => createSessionFixture({
-            id, serverId: runtime.serverId, active: true,
-            pendingVersion: 2, pendingCount: 0, agentState: { controlledByUser: true },
-            metadata: {
-                machineId: 'm1', host: 'test-home', flavor: 'codex', path: '/tmp', homeDir: '/tmp',
-                version: MINIMUM_CLI_PENDING_QUEUE_V2_VERSION,
-            },
-        })));
-        storage.getState().applyMachines([createMachineFixture({
-            id: 'm1', activeAt: Date.now(),
-            access: createPlainMachineRowFixture({ id: 'm1', accountId: 'account-a' }).access,
-        })], true, { sourceServerId: runtime.serverId });
-        await publishMachineInventoryForTest(scope, [storage.getState().machines.m1!]);
-        expect((await sync.ensureSessionVisibleForMessageRoute('s1', {
-            serverId: runtime.serverId, forceRefresh: true, hydrateMessages: false,
-        })).kind).toBe('available');
-
-        storage.getState().applySettingsLocal({ sessionMessageSendMode: 'agent_queue' });
-        const openSession = () => renderScreen(
-            <SessionView id="s1" routeServerId={runtime.serverId} surfaceFocusedOverride surfaceVisibleOverride />,
-            { wrapper: runtime.Wrapper },
-        );
+        const { scope, openSession } = await prepareMainComposer();
         let screen = await openSession();
         const readInput = () => screen.tree.findAllByType('AgentInput' as React.ElementType).at(-1)!;
         const readText = () => {
@@ -185,7 +329,7 @@ describe('Main Session composer expression send', () => {
                 assetId: 'wave',
                 version: '1',
                 label: 'wave',
-            }, 'Custom emoji');
+            }, 'Custom emoji', 'emoji');
             await act(async () => {
                 (readInput().props.onExpressionAttachment as ExpressionAttachmentHandler)(customEmoji, 'draft');
             });
@@ -228,22 +372,24 @@ describe('Main Session composer expression send', () => {
             const { localId, message, structuredInput } = submitted[0]!;
             expect(message).toBe('');
             expect(structuredInput?.composerAttachments?.map(attachment => attachment.instanceId)).toEqual([sticker.instanceId]);
-            const content = { t: 'plain', v: { role: 'user', content: { type: 'text', text: message },
-                meta: { happierStructuredInputV1: structuredInput } } };
+            const echo = async (id: string, seq: number, sent: (typeof submitted)[number]) => {
+                const content = { t: 'plain', v: { role: 'user', content: { type: 'text', text: sent.message },
+                    meta: { happierStructuredInputV1: sent.structuredInput } } };
+                await act(async () => {
+                    const socket = [...sockets].find(candidate => candidate.connected
+                        && typeof candidate.auth === 'object' && candidate.auth.clientPurpose === 'sync');
+                    if (!socket) throw new Error('Expected the active Home socket');
+                    deliverServerSocketUpdate(socket, { id: `${id}-echo`, seq: seq - 1, createdAt: seq,
+                        body: { t: 'new-message', sid: 's1', delivery: 'full', message: {
+                            id, seq, localId: sent.localId, sidechainId: null,
+                            createdAt: seq, updatedAt: seq, content,
+                        } },
+                    });
+                });
+            };
 
             expect(readText()).toBe('Keep my draft');
-
-            await act(async () => {
-                const socket = [...sockets].find(candidate => candidate.connected
-                    && typeof candidate.auth === 'object' && candidate.auth.clientPurpose === 'sync');
-                if (!socket) throw new Error('Expected the active Home socket');
-                deliverServerSocketUpdate(socket, { id: 'sticker-echo', seq: 1, createdAt: 2,
-                    body: { t: 'new-message', sid: 's1', delivery: 'full', message: {
-                        id: 'sticker-message', seq: 2, localId, sidechainId: null,
-                        createdAt: 2, updatedAt: 2, content,
-                    } },
-                });
-            });
+            await echo('sticker-message', 2, submitted[0]!);
             await vi.waitFor(() => expect(Object.values(storage.getState().sessionMessages.s1?.messagesById ?? {}))
                 .toContainEqual(expect.objectContaining({ kind: 'user-text', localId, realID: 'sticker-message' })));
             expect(readText()).toBe('Keep my draft');
@@ -277,10 +423,12 @@ describe('Main Session composer expression send', () => {
             await vi.waitFor(() => expect(readText()).toBe(''));
             await vi.waitFor(() => expect(submitted, [...actionPaths].join(', ')).toHaveLength(3));
             expect(submitted[2]).toMatchObject({ message: 'Keep my draft',
-                structuredInput: { composerAttachments: [expect.objectContaining({ instanceId: customEmoji.instanceId })] } });
+                structuredInput: { composerAttachments: [expect.objectContaining({
+                    instanceId: customEmoji.instanceId, presentation: expect.objectContaining({ expressionItemType: 'emoji' }),
+                })] } });
             expect(readInput().props.hasSendableAttachments).toBe(false);
 
-            const chooseTalk = (kind: 'send' | 'ask') => {
+            const chooseTalk = (kind: 'send' | 'ask' | 'post_update') => {
                 const chips = readInput().props.extraActionChips as readonly AgentInputExtraActionChip[];
                 const renderTalk = chips.find(chip => chip.key === SESSION_RECIPIENT_CHIP_KEY)?.collapsedContentPopover?.renderContent;
                 const picker = typeof renderTalk === 'function'
@@ -289,8 +437,10 @@ describe('Main Session composer expression send', () => {
                 if (!React.isValidElement<React.ComponentProps<typeof SessionTalkPicker>>(picker) || picker.type !== SessionTalkPicker) {
                     throw new Error('Expected the mounted composer to offer Talk');
                 }
-                picker.props.onIntentChange({ kind, target: 's2' });
+                picker.props.onIntentChange(kind === 'post_update' ? { kind } : { kind, target: 's2' });
             };
+            await act(async () => chooseTalk('post_update'));
+            expect.soft(readInput().props.onExpressionAttachment).toBeNull();
             await act(async () => chooseTalk('send'));
             await act(async () => sendExpression());
             await vi.waitFor(() => expect(submitted).toHaveLength(4), { timeout: 5000 });
@@ -314,6 +464,19 @@ describe('Main Session composer expression send', () => {
             }
             expect(submitted).toHaveLength(6);
             expect(sourceInvocationWrites).toHaveLength(3);
+
+            await echo('emoji-message', 3, submitted[2]!);
+            await screen.unmount();
+            screen = await openSession();
+            const posted = await vi.waitFor(() => {
+                const message = Object.values(storage.getState().sessionMessages.s1?.messagesById ?? {})
+                    .find(row => row.realID === 'emoji-message');
+                if (message?.kind !== 'user-text') throw new Error('Expected the reopened custom emoji message');
+                return message;
+            });
+            expect(resolveMessageComposerExpressions(posted.meta)).toContainEqual(expect.objectContaining({
+                instanceId: customEmoji.instanceId, expressionItemType: 'emoji',
+            }));
         } finally {
             refuseSend = false;
             pendingReply?.resolve();
@@ -321,4 +484,39 @@ describe('Main Session composer expression send', () => {
             await screen.unmount();
         }
     });
+    it('offers Unicode but no installed expressions when asking a saved walkthrough', async () => {
+        const { ASSET_PACK_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+        const { writeExistingSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const pack = {
+            id: 'a28631b6-3bee-459b-9319-de162a7ebc7a', title: 'Review emoji', headerVersion: 1, bodyVersion: 1,
+            isDecrypted: true as const, ownerAccountId: 'account-a', access: 'owner' as const, rawHeader: { v: 1, kind: ASSET_PACK_ARTIFACT_KIND_V1, title: 'Review emoji' },
+            body: JSON.stringify({ kind: 'asset', itemType: 'emoji', version: '1',
+                items: [{ id: 'review-wave', label: 'wave', mediaType: 'image/png', contentBase64: 'Z2lm' }] }),
+            seq: 2, createdAt: 1, updatedAt: 1,
+        };
+        promptArtifacts.replaceStoredRow(createPlainArtifactHttpFixture(pack, 'account-a'));
+        const { scope, openSession } = await prepareMainComposer();
+        const screen = await openSession();
+        await act(async () => storage.getState().applyArtifacts([pack]));
+        const input = () => screen.tree.findAllByType('AgentInput' as React.ElementType).at(-1)!;
+        const suggestions = () => input().props.autocompleteSuggestions[':'](':wave', new AbortController().signal, () => {});
+        try {
+            expect(await suggestions()).toEqual(expect.arrayContaining([
+                expect.objectContaining({ expressionRef: expect.objectContaining({ assetId: 'review-wave' }) }),
+                expect.objectContaining({ text: '👋' }),
+            ]));
+            await act(async () => {
+                writeExistingSessionDraft({ scope, sessionId: 's1', patch: { text: ':wave',
+                    routing: { recipient: { mode: 'scm_diff_summary', recipient: null,
+                        target: { cwd: '/tmp', resultId: 'saved', expectedRevision: 4, startNew: true } } } },
+                    materializationIntent: 'userEdit' });
+            });
+            expect(input().props.onExpressionAttachment).toBeNull();
+            expect(await suggestions()).toContainEqual(expect.objectContaining({ text: '👋' }));
+            expect(await suggestions()).not.toContainEqual(expect.objectContaining({ expressionRef: expect.anything() }));
+        } finally {
+            await screen.unmount();
+        }
+    });
+
 });

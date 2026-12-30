@@ -437,7 +437,7 @@ const stockReview = Object.freeze({
  *  - **Explain this PR in chat** — send an ordinary explanation request with the
  *    pull request attached, without preparing a review checkout.
  */
-const TRIAGE_BUILT_IN_ACTIONS_V1: readonly TriageActionV1[] = Object.freeze([
+const TRIAGE_BUILT_IN_ACTIONS_V1: readonly (TriageActionV1 & Readonly<{ takesTask?: true }>)[] = Object.freeze([
     Object.freeze({
         actionId: 'ask',
         label: 'Ask',
@@ -449,6 +449,7 @@ const TRIAGE_BUILT_IN_ACTIONS_V1: readonly TriageActionV1[] = Object.freeze([
     }),
     Object.freeze({
         actionId: TRIAGE_DEFAULT_FIX_ACTION_ID_V1,
+        takesTask: true,
         label: 'Fix',
         enabled: true,
         appliesTo: ALL_SUBJECTS,
@@ -517,9 +518,14 @@ export function projectTriageSubjectActionDeclarationV1(
     });
 }
 
+/** Task-taking is currently a shipped capability, outside the persisted action record. */
+export function readTriageActionTakesTaskV1(action: Pick<TriageActionV1, 'actionId'>): boolean {
+    return TRIAGE_BUILT_IN_ACTIONS_V1.find((definition) => definition.actionId === action.actionId)?.takesTask === true;
+}
+
 /** Triage's built-ins, then every subject-owned declaration shipped with Happier. */
 export const TRIAGE_DEFAULT_ACTIONS_V1: readonly TriageActionV1[] = Object.freeze([
-    ...TRIAGE_BUILT_IN_ACTIONS_V1,
+    ...TRIAGE_BUILT_IN_ACTIONS_V1.map(({ takesTask: _takesTask, ...action }) => Object.freeze(action)),
     ...TRIAGE_SUBJECT_ACTION_DECLARATIONS_V1.map(projectTriageSubjectActionDeclarationV1),
 ]);
 
@@ -595,6 +601,16 @@ export function isTriageActionTargetOfferableV1(
     return kind === 'agent' || kind === 'reviewStart';
 }
 
+export type TriageActionIntentV1 = 'review' | 'fix' | 'ask' | 'other';
+
+/** What an action does to the entry, read from its own declared target and workspace, never from its label. */
+export function readTriageActionIntentV1(action: TriageActionV1): TriageActionIntentV1 {
+  if (action.target.kind === 'reviewStart' || action.workspaceMode === 'pull_request') return 'review';
+  if (action.workspaceMode === 'repository') return 'fix';
+  if (action.workspaceMode === 'reference_only') return 'ask';
+  return 'other';
+}
+
 /** Whether this action has task intent rather than entry facts alone. */
 export function hasTriageActionInstructionSourceV1(
     target: TriageActionTargetV1,
@@ -636,6 +652,11 @@ export type TriageActionLaunchModeV1 = 'start' | 'review';
 
 export function readTriageActionLaunchModeV1(action: Pick<TriageActionV1, 'target'>): TriageActionLaunchModeV1 {
     return action.target.kind === 'reviewStart' || action.target.delivery === 'send' ? 'start' : 'review';
+}
+
+/** Fix's shipped face starts immediately. Configured runs consume the saved delivery. */
+export function readTriageActionButtonLaunchModeV1(action: TriageActionV1, shippedFix: boolean): TriageActionLaunchModeV1 {
+    return shippedFix && action.actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1 ? 'start' : readTriageActionLaunchModeV1(action);
 }
 
 /**
@@ -738,6 +759,7 @@ export const TRIAGE_SEEDED_ACTIONS_V1: TriageActionsCatalogV1 = Object.freeze({
 export type TriageActionsReadV1 = Readonly<{
     kind: 'absent' | 'parsed' | 'unreadable';
     value: TriageActionsCatalogV1;
+    shippedFix?: true;
 }>;
 
 export type TriageActionsRejectionV1 = NonNullable<
@@ -1004,6 +1026,11 @@ function canonicalSeedInstruction(
         : undefined;
 }
 
+export function usesTriageDefaultFixInstructionV1(action: TriageActionV1): boolean {
+    return action.actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1
+        && canonicalSeedInstruction(action.actionId, action.target) !== undefined;
+}
+
 /**
  * Validate one action. The same rules run for a stored value and for an incoming
  * draft, so an action that could not be written cannot be read back either.
@@ -1105,7 +1132,9 @@ function completeTriageActionsV1(
     if (read.kind === 'unreadable') return { kind: 'unreadable', value: { v: 1, actions: [] } };
     if (read.kind === 'absent' && contributed.length === 0) return { kind: 'absent', value: TRIAGE_SEEDED_ACTIONS_V1 };
     return { kind: read.kind, value: { v: 1, actions: withTriageActionAvailabilityV1(
-        appendMissingTriageDefaultActionsV1(read.stored, contributed), contributed) } };
+        appendMissingTriageDefaultActionsV1(read.stored, contributed), contributed) },
+        ...(read.kind === 'parsed' && !read.stored.some(action => action.actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1)
+            ? { shippedFix: true as const } : {}) };
 }
 
 function parseStoredTriageActionsV1(

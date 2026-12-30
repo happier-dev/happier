@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Button, DetailsPane, DetailsPaneFooter, Action, HostedConnectedAccountCredential, LoadingState, Stack, Text,
-  usePluginHostApi, usePluginTranslation } from '@happier-dev/plugin-ui';
+  usePluginHostApi, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
 import { growthPlacementHasCloudHistory, type GrowthPlacementDestination, type GrowthPlacementRecord } from '@happier-dev/plugin-sdk/protocol';
 import type { Site } from '../sites.js';
 import type { readSitePlacement } from '../siteMove.js';
@@ -26,6 +26,7 @@ export function SeoSiteMoveSurface(props: Readonly<{
 }>) {
   const text = usePluginTranslation();
   const host = usePluginHostApi();
+  const { connectedAccountBrokerConfigured } = useSurfaceContext();
   const { site, placement: { read: placementRead, retry, receive } } = props;
   const [moved, setMoved] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
@@ -45,7 +46,7 @@ export function SeoSiteMoveSurface(props: Readonly<{
     ?? (placement?.placement.kind === 'moving' ? placement.placement.to
       : cloud ? { kind: 'machine', machineId: site.homeMachineId } : { kind: 'cloud' });
   const accountId = site.gscConnectedAccountId;
-  const needsCredential = destination.kind === 'cloud' && site.syncGscDaily && accountId && !site.cloudGscSecret;
+  const needsCredential = destination.kind === 'cloud' && site.syncGscDaily && accountId && !site.cloudGscSecret && !connectedAccountBrokerConfigured;
   const credential = needsCredential && chosenCredential?.siteId === site.id && chosenCredential.accountId === accountId
     ? chosenCredential : null;
   const canMove = !needsCredential || credential !== null;
@@ -57,8 +58,11 @@ export function SeoSiteMoveSurface(props: Readonly<{
     setFailedMove(null);
     try {
       const result = await host.executeAction(action(SEO_ACTION_IDS.siteMove),
-        { siteId: site.id, destination: target, ...(target?.kind === 'cloud' && credential
-          ? { gscCredential: { accountId: credential.accountId, pin: credential.pin } } : {}) }) as GrowthPlacementRecord;
+        { siteId: site.id, destination: target,
+          ...((target === null || target.kind === 'cloud') && connectedAccountBrokerConfigured && site.syncGscDaily && accountId
+            ? { gscCredential: { accountId, custody: 'broker' } }
+            : target?.kind === 'cloud' && credential
+              ? { gscCredential: { accountId: credential.accountId, pin: credential.pin } } : {}) }) as GrowthPlacementRecord;
       receive({ placement: result, rebindPending: false });
       setMoved(true);
     } catch (error) {
@@ -70,7 +74,7 @@ export function SeoSiteMoveSurface(props: Readonly<{
     } finally {
       setBusy(false);
     }
-  }, [host, site.id, text, retry, receive, credential]);
+  }, [host, site.id, site.syncGscDaily, text, retry, receive, credential, connectedAccountBrokerConfigured, accountId]);
 
   return (
     <DetailsPane open title={text('plugins.seo.ui.moveSite', 'Move site')} subtitle={site.displayName} onClose={props.onClose}>

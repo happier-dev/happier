@@ -7,10 +7,24 @@ import {
     deriveSessionListRenderableHasUnreadMessagesFromMetadataPatch,
     type SessionListRenderableSession,
 } from '@/sync/domains/session/listing/sessionListRenderable';
+import { hasUnreadActivityForSessionViewer, normalizeSessionViewerCompatibility } from '@/sync/domains/session/readState/sessionViewer';
 import { buildMessageSessionProjectionPatch } from '../sessions/messageSessionProjection';
 
 function finiteNumber(value: unknown): number | null {
     return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+/** A new message can cross the read frontier without carrying the Home's viewer projection. */
+export function shouldRefreshViewerAfterNewMessage(
+    row: SessionListRenderableSession | undefined,
+    message: SessionMessageV1 | SessionMessageObservationFactsV1,
+): boolean {
+    if (!storedSessionMessageAttentionImpact(message).affectsUnread) return false;
+    if (!row) return true;
+    const viewer = normalizeSessionViewerCompatibility(row);
+    return viewer.kind === 'current' && viewer.viewer.readState.state === 'tracking'
+        && message.seq > viewer.viewer.readState.lastViewedSessionSeq
+        && !hasUnreadActivityForSessionViewer(viewer.viewer);
 }
 
 /** Scalar/unread observation shared by the focused and secondary Home sockets. */

@@ -71,8 +71,16 @@ export function isMachineOperationSupportedForRequester(input: Readonly<{
     const protectedOperation = input.actionId === 'session.spawn_new' || input.actionId === 'session.open'
         || input.rpcMethod !== undefined
             && resolveMachineRpcRoutePolicy(input.rpcMethod).requesterExecutionIsolationRequired === true;
-    return !protectedOperation || typeof input.machine.operationProtocolCapabilitiesRevision === 'number'
-        && Number.isInteger(input.machine.operationProtocolCapabilitiesRevision)
-        && input.machine.operationProtocolCapabilitiesRevision > 0
-        && supportsMachineOperationProtocolCapabilityV1(input.machine.operationProtocolCapabilities, 'requesterExecutionIsolation');
+    return !protectedOperation || supportsRequesterExecutionIsolation(input.machine);
+}
+
+/** Answer from the current installation's revisioned capability announcement. */
+export function supportsRequesterExecutionIsolation(machine: Readonly<{
+    operationProtocolCapabilities: unknown;
+    operationProtocolCapabilitiesRevision: unknown;
+}>): boolean {
+    return typeof machine.operationProtocolCapabilitiesRevision === 'number'
+        && Number.isInteger(machine.operationProtocolCapabilitiesRevision)
+        && machine.operationProtocolCapabilitiesRevision > 0
+        && supportsMachineOperationProtocolCapabilityV1(machine.operationProtocolCapabilities, 'requesterExecutionIsolation');
 }

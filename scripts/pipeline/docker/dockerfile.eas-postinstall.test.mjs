@@ -170,6 +170,45 @@ test("the webapp builder supplies the artifact viewer compiler and its bundled d
     "artifact viewer discovery requires the CLI's bundled plugin declarations");
 });
 
+test("the webapp builder can compile the page editor preview using copied workspace sources alone", async (t) => {
+  const { buildPageEditPreviewBundle } = await import("../../../apps/ui/scripts/buildPageEditPreviewBundle.mjs");
+  const raw = fs.readFileSync(path.join(repoRoot, "Dockerfile"), "utf8");
+  const builder = extractStageSection(raw, "FROM deps-alpine-build AS webapp-builder");
+  const preparationIndex = builder.indexOf("RUN node apps/ui/scripts/prepareUiBrowserBundles.mjs");
+  assert.ok(preparationIndex >= 0);
+  const copiedSources = collectCopiedSources(builder.slice(0, preparationIndex));
+
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "happier-docker-page-preview-"));
+  t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+  for (const source of [
+    "apps/ui/sources/sync/domains/browser/pageEdits",
+    "packages/protocol/package.json",
+    "packages/protocol/src",
+    "packages/visitor-script/src",
+  ]) {
+    assert.ok(includesSource(copiedSources, source), `webapp builder must copy ${source} before browser preparation`);
+    const destination = path.join(fixture, source);
+    fs.mkdirSync(path.dirname(destination), { recursive: true });
+    fs.cpSync(path.join(repoRoot, source), destination, { recursive: true });
+  }
+  const modules = path.join(fixture, "node_modules/@happier-dev");
+  fs.mkdirSync(modules, { recursive: true });
+  fs.symlinkSync(path.join(fixture, "packages/protocol"), path.join(modules, "protocol"), "junction");
+  assert.equal(fs.existsSync(path.join(fixture, "packages/protocol/dist")), false);
+
+  const uiPackageDir = path.join(fixture, "apps/ui");
+  const { metafile } = await buildPageEditPreviewBundle({ uiPackageDir, metafile: true });
+  const inputs = Object.keys(metafile.inputs).map(input =>
+    path.relative(fixture, path.resolve(uiPackageDir, input)).split(path.sep).join("/"));
+  assert.ok(inputs.includes("apps/ui/sources/sync/domains/browser/pageEdits/writeOnPage.ts"));
+  assert.ok(inputs.includes("packages/visitor-script/src/pageEdits.ts"));
+  assert.ok(inputs.some(input => input.startsWith("packages/protocol/src/")));
+  for (const source of inputs.filter(input => input.startsWith("apps/") || input.startsWith("packages/"))) {
+    assert.ok(!source.split("/").includes("dist"), `preview unexpectedly compiled ${source}`);
+    assert.ok(includesSource(copiedSources, source), `webapp builder must copy preview input ${source}`);
+  }
+});
+
 test("the webapp builder prepares the source plugin inventory and locale inputs before Expo export", () => {
   const raw = fs.readFileSync(path.join(repoRoot, "Dockerfile"), "utf8");
   const builder = extractStageSection(raw, "FROM deps-alpine-build AS webapp-builder");

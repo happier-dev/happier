@@ -51,7 +51,7 @@ export async function listGitlabDiffVersions(
 /** Older pinned comparisons may be on later pages of the merge request's version history. */
 export async function findPinnedGitlabDiffVersion(
   route: GitlabDetailRouteInputV1,
-  pinned: Pick<GitlabDiffVersionV1, 'baseOid' | 'headOid'>,
+  pinned: Readonly<{ headOid: string; baseOid?: string }>,
   dependencies: GitlabDetailReadDependenciesV1,
 ): Promise<GitlabDetailReadResultV1<GitlabDiffVersionV1 | null>> {
   const resource = buildGitlabMergeRequestVersionsUrl(route);
@@ -61,7 +61,8 @@ export async function findPinnedGitlabDiffVersion(
     visited.add(url);
     const page = await readGitlabDiffVersionPage(url, dependencies);
     if (!page.ok) return page;
-    const version = page.versions.find(candidate => candidate.baseOid === pinned.baseOid && candidate.headOid === pinned.headOid);
+    const version = page.versions.find(candidate => candidate.headOid === pinned.headOid
+      && (pinned.baseOid === undefined || candidate.baseOid === pinned.baseOid));
     if (version !== undefined) return { ok: true, value: version };
     const next = selectGitlabNextPageUrl(page.headers, dependencies.invocation.origin.normalized);
     if (next.kind === 'end') return { ok: true, value: null };

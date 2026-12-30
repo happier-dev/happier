@@ -8,6 +8,8 @@ import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/
 import { PluginError } from '@happier-dev/plugin-sdk';
 
 import { testkitEntryRef, TESTKIT_SOURCE_INSTANCE_ID } from '../../corpus/testkit/observations.test-support.js';
+import type { InternalTaskListProjection } from '../../internalTasks/listProjection.js';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../internalTasks/identity.js';
 import { triageEntryRowKey } from '../../projection/listWindow.js';
 import { useTriageListSessionActivityV1 } from './useListSessionActivity.js';
 
@@ -390,6 +392,66 @@ describe('the list relationship join', () => {
         expect(calls).toBe(2);
     });
 
+    it('uses admitted Task links when detail opens cold and requests selected links only after close', async () => {
+        const task = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-1') };
+        const pr = testkitEntryRef();
+        const issue = testkitEntryRef({ kindId: 'issue', entryId: '18' });
+        const refs = [task, pr, issue];
+        const taskKey = triageEntryRowKey(task);
+        const sessionId = 'returned-session';
+        const taskProjection: InternalTaskListProjection = { sourceInstanceId: 'internal-tasks-instance', entries: [{
+            entryRef: task,
+            claim: { version: 1, claimedAt: 1, attemptBinding: { sessionId, runId: 'bound-run' } },
+            result: { kind: 'complete', links: [{ entryRef: task, sessionId, linkedAtMs: 1, displayPath: 'Task' }],
+                lanes: [{ ...completeCoverage(task)[0]!, sourceInstanceId: 'internal-tasks-instance' }] },
+        }] };
+        const selectedBatches: string[][] = [];
+        let current: ReturnType<typeof useTriageListSessionActivityV1> | undefined;
+        let admitProjection!: () => void;
+        let closeDetail!: () => void;
+        const surface = defineUiSurface(() => {
+            const [projection, setProjection] = React.useState<InternalTaskListProjection>();
+            const [pauseLinkReads, setPaused] = React.useState(true);
+            admitProjection = () => setProjection(taskProjection);
+            closeDetail = () => setPaused(false);
+            current = useTriageListSessionActivityV1({ entryRefs: refs, acquisition: 1, active: true,
+                pauseLinkReads, taskProjection: projection, observeClaimRelease: true });
+            return null;
+        });
+        await act(async () => {
+            const fixture = await createPluginUiTestkit({
+                identity: { instanceId: 'cold-detail-links', mountNonce: 'cold-detail-links-mount' },
+                authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+                surface, surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+                handlers: {
+                    readSession: () => ({ sessionId, lifecycle: 'active', runtime: 'idle', operational: 'ready',
+                        pendingPermissions: [], settled: true,
+                        workStatus: { state: 'ready', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Ready' } }),
+                    executeAction: ({ input }) => {
+                        const { entries } = input as { entries: Array<{ entryRef: typeof pr }> };
+                        selectedBatches.push(entries.map(({ entryRef }) => entryRef.kindId));
+                        return { kind: 'entries', entries: entries.map(({ entryRef }) => ({
+                            entryRef, result: { kind: 'complete', links: [], lanes: completeCoverage(entryRef) },
+                        })) };
+                    },
+                },
+            });
+            mounted.push(fixture);
+        });
+        expect(selectedBatches).toEqual([]);
+
+        await act(async () => { admitProjection(); });
+        expect(current?.linkedSessions.get(taskKey)).toEqual([sessionId]);
+        expect(current?.agentStates.get(taskKey)).toHaveLength(1);
+        expect(current?.readStartedTaskGroup(taskKey, undefined)).toBe('ready_for_review');
+        expect(selectedBatches).toEqual([]);
+
+        await act(async () => { closeDetail(); });
+        expect(selectedBatches).toEqual([['pull-request', 'issue']]);
+        expect(current?.linkedSessions.get(taskKey)).toEqual([sessionId]);
+        expect(current?.linksStatus).toBe('ready');
+    });
+
     it('pauses list-level session-link reads while detail is open (pauseLinkReads) while retaining loaded links', async () => {
         const entryRef = testkitEntryRef();
         let calls = 0;
@@ -446,6 +508,9 @@ describe('the list relationship join', () => {
         await act(async () => { await Promise.resolve(); });
         expect(calls).toBe(1);
         await expect(fixture.getByText('links:sess-54')).resolves.toBeDefined();
+
+        await act(async () => { setPauseLinkReads(false); });
+        expect(calls).toBe(2);
     });
 
     it('reuses already-completed and in-flight per-entry session links when additional source rows arrive in the same pass', async () => {

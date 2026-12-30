@@ -15,6 +15,7 @@ import type { ScmDiffSummaryResultListInput } from '@happier-dev/protocol/scm/di
 import { ScmCommitPlanAcceptanceSchema, ScmCommitPlanApplicationSchema, isScmCommitPlanApplicationLocked } from '@happier-dev/protocol/scm/diffSummaryCommitPlan';
 import type { ScmDiffSummaryGenerateOutput, ScmDiffSummaryModelOutput, ScmDiffSummaryOutputKind, ScmDiffSummaryOutputs, ScmDiffSummaryResult, ScmDiffSummaryResultEdit, ScmDiffSummaryResultResponse, ScmDiffSummaryResultFailure, ScmDiffSummaryResultDeleteResponse, ScmDiffSummaryGeneratorSelection, ScmDiffSummarySavedResultItem, ScmCommitPlanAcceptance, ScmCommitPlanApplication } from '@happier-dev/protocol';
 import { configuration } from '@/configuration';
+import { logger } from '@/ui/logger';
 import { resolveScmAccountStorageDirectory, readScmExecutionAuthorization } from '@/scm/accountScope';
 import { daemonPost } from '@/daemon/controlHttp';
 import { prepareCapturedScmComparisonInvestigation, resolveCapturedScmComparisonSource } from '@/scm/comparisons/captureScmComparison';
@@ -237,7 +238,12 @@ export function createScmDiffSummaryResultStore(options: Readonly<{ directory: s
       try {
         entries.push(projectSelection(saved, raw, Math.floor((await stat(path(saved.result.resultId))).mtimeMs)));
         await writeSelection(entries);
-      } catch { /* The body committed; inventory still repairs missing rows. */ }
+      } catch {
+        // The body committed. Invalidate retained rows so inventory rebuilds from disk.
+        await rm(selectionPath, { force: true }).catch(() => {
+          logger.warnLocalFile('[SCM] Saved result index could not be invalidated after publication failed');
+        });
+      }
     }, signal);
     if (publish) {
       try { options.onChanged?.({ resultId: saved.result.resultId, revision: saved.result.revision }); }

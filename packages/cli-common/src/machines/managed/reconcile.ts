@@ -14,8 +14,9 @@ import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contribut
 import { readSshCommandFailure } from '@happier-dev/protocol/ssh/commandFailure';
 import { normalizeRemoteFirstPartyHomeDir } from '../../systemTasks/ssh/remoteFirstPartyInstallPath.js';
 import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
-import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readUnexpectedActionErrorDiagnosticV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SystemTaskExecutionError } from '../../systemTasks/runSystemTask.js';
+import { projectGuestSharedLibraryFailure } from '../../systemTasks/flows/remoteHomeEnrollmentFailure.js';
 import type { ManagedNativeBootstrapIO } from '../../systemTasks/kinds/managedMachineEnrollment.js';
 import { createManagedNativeBootstrapIO } from './nativeBootstrap.js';
 import { ManagedEnrollmentPolicyRefusal } from './enrollmentPolicy.js';
@@ -195,6 +196,8 @@ export type ManagedMachineReconciliation = Readonly<{
     waitForObservation(): Promise<unknown>;
     onResource?(machine: ManagedMachineFullV1): void;
     onReportFailure?(error: unknown): void;
+    /** The scheduled host settles only definite refusals against the retained creation. */
+    reportCreationRefusal?(machine: ManagedMachineFullV1, phase: 'acquire' | 'enrollment', refusal: unknown): Promise<void>;
     /** Foreground acquisition may acknowledge the retained creation; its row still records bootstrap failure. */
     settleBootstrapFailure?(machine: ManagedMachineFullV1): ManagedMachineFullV1;
     onProgress?(progress: ActionOperationProgressV1): void;
@@ -218,8 +221,10 @@ export function buildManagedBootstrapInput(input: Readonly<{
 
 function acquisitionFailure(result: Exclude<AcquireResultV1, { kind: 'bound' }>) {
     const details = result.nativeCause ? { kind: 'managedNative' as const, nativeCause: result.nativeCause } : undefined;
-    return result.kind === 'rejected' ? new ManagedMachineNativeRefusal(result.code, undefined, details)
-        : new ManagedMachineControllerError('native_acquisition_unconfirmed', undefined, details);
+    if (result.kind === 'rejected') return new ManagedMachineNativeRefusal(result.code, undefined, details);
+    const code = result.kind === 'unknown' && result.recovery.reason === 'credential_unavailable'
+        ? result.recovery.reason : 'native_acquisition_unconfirmed';
+    return new ManagedMachineControllerError(code, undefined, details);
 }
 
 /** Initial issued acquisitions retain the same facts as the configurator, without changing admitted input. */
@@ -480,12 +485,25 @@ export async function reconcileManagedMachine(input: ManagedMachineReconciliatio
         const policyRefusal = failure instanceof ManagedEnrollmentPolicyRefusal;
         const error = policyRefusal ? failure.refusal : failure;
         const code = error instanceof ManagedMachineControllerError || error instanceof SystemTaskExecutionError ? error.code : 'failed';
+        if (code === 'failed') {
+            try {
+                const diagnostic = readUnexpectedActionErrorDiagnosticV1(error);
+                const cause = readUnexpectedActionErrorDiagnosticV1(error instanceof Error ? error.cause : undefined);
+                console.warn('[managed] Guest bootstrap failed', {
+                    managedId: machine.id,
+                    errorClass: diagnostic.errorClass,
+                    errorCode: diagnostic.errorCode ?? cause.errorCode,
+                    httpStatus: diagnostic.httpStatus ?? cause.httpStatus,
+                });
+            } catch { /* Diagnostics cannot replace the retained bootstrap failure. */ }
+        }
         let nativeCause = (error instanceof ManagedMachineControllerError || error instanceof SystemTaskExecutionError)
             && error.details?.kind === 'managedNative'
             ? error.details.nativeCause : undefined;
         if (nativeCause && 'localCause' in nativeCause && nativeCause.localCause === 'native_command_failed') {
             const { stderr: _stderr, stderrTruncated: _stderrTruncated, ...closedCause } = nativeCause;
-            nativeCause = closedCause;
+            const stderr = projectGuestSharedLibraryFailure(_stderr);
+            nativeCause = stderr ? { ...closedCause, stderr } : closedCause;
         }
         const carrierFailure = (error instanceof ManagedMachineControllerError || error instanceof SystemTaskExecutionError)
             && error.details?.kind === 'managedGuestHome' ? error.details.carrierFailure : undefined;
@@ -528,7 +546,14 @@ export async function reconcileManagedMachine(input: ManagedMachineReconciliatio
         if (input.action === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1) throw new ManagedMachineControllerError('native_acquisition_unconfirmed');
         return machine;
     }
-    const native = input.createNative(() => machine, () => credentialRevision);
+    let native: ManagedReconciliationNative;
+    try {
+        native = input.createNative(() => machine, () => credentialRevision);
+    } catch (error) {
+        if (machine.allocation === 'unsubmitted') await input.reportCreationRefusal?.(machine, 'acquire', error);
+        else if (machine.allocation === 'bound' && !machine.enrolledMachineId) await input.reportCreationRefusal?.(machine, 'enrollment', error);
+        throw error;
+    }
     const invoke = native.invoke;
     const reportBootstrapCompletion = async (resource: NonNullable<ManagedMachineFullV1['resource']>) => {
         let observation: ProviderObservationV1;
@@ -571,8 +596,11 @@ export async function reconcileManagedMachine(input: ManagedMachineReconciliatio
         if (!submit || !reportIssuedAcquireFact || !native.prepareRoles || !input.bootstrap.preflight)
             throw new ManagedMachineControllerError('native_acquisition_unconfirmed');
         const reportRefusal = async (result: Extract<AcquireResultV1, { kind: 'rejected' }>, refusal: unknown): Promise<never> => {
-            try { await input.home.row('report', { ...input.home.correlation(machine), result }, null); }
-            catch (error) { input.onReportFailure?.(error); }
+            if (input.reportCreationRefusal) await input.reportCreationRefusal(machine, 'acquire', refusal);
+            else {
+                try { await input.home.row('report', { ...input.home.correlation(machine), result }, null); }
+                catch (error) { input.onReportFailure?.(error); }
+            }
             throw refusal;
         };
         let configuration: Awaited<ReturnType<typeof captureManagedAcquireConfiguration>>;
@@ -596,6 +624,10 @@ export async function reconcileManagedMachine(input: ManagedMachineReconciliatio
                 credentialRevision = prepared.credentialRevision;
             }
         } catch (error) {
+            if (input.reportCreationRefusal) {
+                await input.reportCreationRefusal(machine, 'acquire', error);
+                throw error;
+            }
             if (input.signal?.aborted
                 || !(error instanceof ManagedMachineControllerError || error instanceof SystemTaskExecutionError)) throw error;
             // A typed refusal is definite: none of this preparation can have submitted native acquisition.
@@ -772,10 +804,14 @@ export async function reconcileManagedMachine(input: ManagedMachineReconciliatio
         }
     } catch (error) {
         if (input.acquisitionMode === 'resource-bound') throw error instanceof ManagedEnrollmentPolicyRefusal ? error.refusal : error;
+        const refusal = error instanceof ManagedEnrollmentPolicyRefusal ? error.refusal : error;
+        if (input.reportCreationRefusal && !machine.enrolledMachineId) {
+            if (!input.signal?.aborted) await input.reportCreationRefusal(machine, 'enrollment', refusal);
+            throw refusal;
+        }
         // The readiness owner already saved its exact native observation, including confirmed absence.
         if (error instanceof ManagedMachineControllerError && error.code === 'native_resource_unavailable') throw error;
         const retained = await reportBootstrapFailure(error);
-        const refusal = error instanceof ManagedEnrollmentPolicyRefusal ? error.refusal : error;
         if (input.settleBootstrapFailure && retained.creationState === 'active' && retained.allocation === 'bound'
             && !input.signal?.aborted) return input.settleBootstrapFailure(retained);
         throw refusal;

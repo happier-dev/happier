@@ -281,11 +281,10 @@ export function homeSignInPlatformSummary(
   }
 }
 
-/** A saved change says what it will do once applied, per platform (lab `hcSignin-RX`). */
 function pendingSummary(id: HomeSignInPlatformId): string {
   return id === 'github'
     ? t('homeGovernance.signInProviders.pendingSummaryGithub')
-    : t('homeGovernance.signInProviders.pendingSummaryWorkos');
+    : t('homeSettings.row.appliesAfterRestart');
 }
 
 /**

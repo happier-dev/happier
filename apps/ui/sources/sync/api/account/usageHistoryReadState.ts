@@ -1,4 +1,5 @@
 import { isLastingCoverageReason, readUsageHistoryHttpFailure, type UsageHistoryHttpResponsePhase } from '@happier-dev/protocol/usage/usageHistoryRead';
+import { readUsageAuthorityRefusalCode } from '@happier-dev/protocol/usage/projectUsageQueryDelivery';
 import type { UsageHistoryReadState } from '@happier-dev/protocol/usage/usageSessionEvidence';
 import { SessionPartsHttpError, SessionPartsInvalidResponseError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionBatchForAuthority';
 import { isTransientConnectivityError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
@@ -45,5 +46,6 @@ export function getUsageHistoryReadOperation(state: UsageHistoryReadState | null
     if (state.status === 'reading') return 'cancel';
     if (state.progress.failed > 0 || state.status === 'partial' && state.errorCode
         && readUsageHistoryFailure({ errorCode: state.errorCode }).retryable) return 'retry';
+    if (readUsageAuthorityRefusalCode(state.errorCode)) return null;
     return state.progress.notRead > 0 ? 'read' : null;
 }

@@ -252,17 +252,24 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
   });
 
   it('keeps an HTTP refusal distinct from a policy refusal at the native port', async () => {
-    const server = await startControlServer(app => app.addHook('preHandler', async (request, reply) => {
-      const body = request.body as { kind?: string; tabId?: number } | null;
-      if (body?.kind === 'drag_in_authorize' && body.tabId === 8) await reply.code(503).send();
+    const statuses: Record<string, number> = {};
+    const server = await startControlServer(app => app.addHook('onSend', async (request, reply) => {
+      const body = request.body as { kind?: string; requestId?: string } | null;
+      if (body?.kind === 'drag_in_authorize' && body.requestId) statuses[body.requestId] = reply.statusCode;
     }));
-    cleanups.push(server.bridge.setDragInAuthorizer(async () => ({ allowed: false, policy: 'deny' })));
+    cleanups.push(server.bridge.setDragInAuthorizer(async sessionId => {
+      if (sessionId === 'unreadable') throw new Error('Home unavailable');
+      return { allowed: false, policy: 'deny' };
+    }));
     const stdin = new PassThrough();
     const stdout = new PassThrough();
     const acknowledgements: unknown[] = [];
+    const ready = Promise.withResolvers<void>();
     const done = Promise.withResolvers<void>();
     const decoder = createNativeMessageFrameDecoder(message => {
-      if ((message as { kind?: string }).kind !== 'drag_in_ack') return;
+      const { kind } = message as { kind?: string };
+      if (kind === 'bridge_ready') ready.resolve();
+      if (kind !== 'drag_in_ack') return;
       acknowledgements.push(message);
       if (acknowledgements.length === 2) done.resolve();
     });
@@ -270,10 +277,12 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     const host = await connectNativeMessagingHostToDaemon({ ...server, daemonPort: server.port, stdin, stdout });
     cleanups.push(() => host.close());
     stdin.write(encodeNativeMessageFrame({ kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true } }));
+    await ready.promise;
     for (const tabId of [7, 8]) {
-      stdin.write(encodeNativeMessageFrame({ kind: 'drag_in_authorize', browserSessionId: 'session', requestId: String(tabId), tabId }));
+      stdin.write(encodeNativeMessageFrame({ kind: 'drag_in_authorize', browserSessionId: tabId === 8 ? 'unreadable' : 'session', requestId: String(tabId), tabId }));
     }
     await done.promise;
+    expect(statuses).toEqual({ 7: 200, 8: 503 });
     expect(acknowledgements).toEqual([
       { kind: 'drag_in_ack', requestId: '7', allowed: false, policy: 'deny' },
       { kind: 'drag_in_ack', requestId: '8' },
@@ -282,7 +291,9 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
 
   it.each(['attachTab', 'detachAll'])('returns the active Firefox reply for %s and stays connected', async (command) => {
     const server = await startControlServer();
-    const actions = createExtensionBridgeActionHandler({ bridge: server.bridge, custodianAccountId: 'acct-alice' });
+    const actions = createExtensionBridgeActionHandler({
+      bridge: server.bridge, custodianAccountId: 'acct-alice', featureGate: { isEnabled: () => true },
+    });
     cleanups.push(() => actions.dispose());
     const mock = createMockChrome();
     const { debugger: _debugger, tabGroups: _tabGroups, ...firefox } = mock.chrome;
@@ -381,6 +392,13 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     // Simulate Chrome extension on the other end of stdio
     const receivedFromDaemon: Array<Record<string, unknown>> = [];
     const screenshotsDispatched = Promise.withResolvers<unknown>();
+    const policyEntered = Promise.withResolvers<void>();
+    const releasePolicy = Promise.withResolvers<void>();
+    cleanups.push(bridge.setDragInAuthorizer(async () => {
+      policyEntered.resolve();
+      await releasePolicy.promise;
+      return { allowed: false, policy: 'deny' };
+    }));
     let screenshotCount = 0;
     const extDecoder = createNativeMessageFrameDecoder((msg) => {
       const record = msg as Record<string, unknown>;
@@ -513,13 +531,28 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
       (err: unknown) => err instanceof ExtensionBridgeTransportError && err.code === 'user_revoked',
     ));
     const targetId = await screenshotsDispatched.promise;
-    stdin.write(encodeNativeMessageFrame({
-      kind: 'tab_lifecycle',
-      event: 'detached',
-      targetId,
-      reason: 'user_revoked',
-    }));
-    await Promise.all(pending);
+    const cancellations = Promise.all(pending);
+    let cancelSettled = false;
+    void cancellations.then(() => { cancelSettled = true; }, () => {});
+    try {
+      stdin.write(encodeNativeMessageFrame({
+        kind: 'drag_in_authorize',
+        browserSessionId: 'session',
+        requestId: 'held-drag',
+        tabId: 101,
+      }));
+      await policyEntered.promise;
+      stdin.write(encodeNativeMessageFrame({
+        kind: 'tab_lifecycle',
+        event: 'detached',
+        targetId,
+        reason: 'user_revoked',
+      }));
+      await vi.waitFor(() => expect(cancelSettled).toBe(true));
+    } finally {
+      releasePolicy.resolve();
+      await cancellations;
+    }
     expect(screenshotCount).toBe(2);
 
     await expect(bridge.closeTab({
@@ -622,7 +655,7 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
           kind: 'bridge_reply',
           requestId: frame.requestId,
           ok: true,
-          result: { targetId: 'tab-10', sessionId: 'ext-tab-10' },
+          result: { targetId: 'tab-10', sessionId: 'ext-tab-10', mine: frame.kind === 'open_tab' },
         });
       }
     });
@@ -676,7 +709,7 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     bridge.handleIncomingBridgeMessage({ kind: 'hello', capabilities: { cdpAutomation: true } }, 'original-connection');
     const receive = vi.fn((frame: Record<string, unknown>) => {
       bridge.handleIncomingBridgeMessage({
-        kind: 'bridge_reply', requestId: frame.requestId, ok: true, result: { targetId: 'tab-10' },
+        kind: 'bridge_reply', requestId: frame.requestId, ok: true, result: { targetId: 'tab-10', mine: false },
       });
     });
     bridge.attachBridgeWriter(receive, { id: 'replacement-connection', close: () => {} });

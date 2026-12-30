@@ -4,7 +4,7 @@ import type { StyleProp, TextStyle } from 'react-native';
 import { MarkdownBlockView, type Option, type OptionLongPressHandler } from '../MarkdownBlockView';
 import type { MarkdownBlock } from '../parseMarkdown';
 import { parseMarkdownTableSources, type MarkdownTableCellSource } from '../parseMarkdownBlock';
-import { projectFindTextThroughSourceMap, projectPlainFindText } from './markdownFindProjection';
+import { projectFindTextThroughSourceMap, projectMarkdownFindText, projectPlainFindText } from './markdownFindProjection';
 import { projectLeafRanges } from './MarkdownFindDecorationContext';
 import { parseMarkdownSyntax } from '../markdownSyntax';
 import { readMarkdownSpecialCodeSources } from '../streaming/readMarkdownContainerBlock';
@@ -80,8 +80,10 @@ export const SpecialMarkdownBlockView = React.memo((props: SpecialMarkdownBlockV
                 };
                 const optionRanges = block.type === 'options' && props.findSourceRanges?.length ? block.items.map(locateRanges) : undefined;
                 if (block.type === 'table') cursor = tableSources?.get(index)?.sourceEnd ?? cursor;
-                if (block.type === 'code-block' && codeSources && props.findSourceRanges) {
-                    const projection = codeSources.get(index)!;
+                const projection = block.type === 'code-block' ? codeSources?.get(index)
+                    : block.type === 'image' && props.markdown && props.findSourceRanges?.length
+                        ? projectMarkdownFindText(props.markdown) : undefined;
+                if (projection && props.findSourceRanges) {
                     ranges = projectLeafRanges(
                         props.sourceOffset ? projectFindTextThroughSourceMap(projection, props.sourceOffset) : projection,
                         props.sourceOffset ? 0 : props.sourceStart ?? 0,

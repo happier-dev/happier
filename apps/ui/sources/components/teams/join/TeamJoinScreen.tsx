@@ -216,9 +216,11 @@ export const TeamJoinScreen = React.memo(function TeamJoinScreen(props: Readonly
     // A current link carries the Home's own descriptor, so the first device can
     // acquire it without leaving this invitation. Nothing is asked of any Home
     // until that acquisition has proven the descriptor's stable identity.
-    // An address only an earlier link gave waits too, until this device knows whether it is signed in there.
+    // A raw invitation waits for an address learned from an earlier link to have a bound credential.
+    // A held invitation already waits for that credential in the entry surface, which also owns its joined result.
     const addressFromEarlierLink = target.kind === 'resolved' && target.addressFromEarlierLink === true;
-    if (target.kind === 'acquiring' || (addressFromEarlierLink && scopeResolution.kind === 'resolving')) {
+    if (target.kind === 'acquiring'
+        || (addressFromEarlierLink && !props.postAuthContinuation && scopeResolution.kind === 'resolving')) {
         return (
             <TeamJoinStateShell stepId="acquiring" onBack={exit}>
                 <SurfaceStateCard
@@ -232,9 +234,33 @@ export const TeamJoinScreen = React.memo(function TeamJoinScreen(props: Readonly
     }
 
     if (target.kind === 'acquisition_failed') {
+        if (target.reason === 'identity_mismatch') {
+            return (
+                <TeamJoinStateStep
+                    stepId="acquisition-failed"
+                    testID="team-join-unreachable-home"
+                    title={t('teams.join.homeIdentityMismatchTitle')}
+                    subtitle={`${target.canonicalServerUrl}\n${t('teams.join.askForNew')}`}
+                    onBack={exit}
+                />
+            );
+        }
         const repair = target.certificateRepair;
         const problem = repair ? describeHomeCertificateFailure(repair.failure.code) : null;
         const repairAction = createHomeCertificateRepairAction(repair, 'team-join-use-client-certificate');
+        // Adding the Home by hand would meet the same wall; only its owner can give it an address.
+        if (target.reason === 'relays_missing') {
+            return (
+                <TeamJoinStateStep
+                    stepId="acquisition-failed"
+                    testID="team-join-unreachable-home"
+                    title={t('welcome.serverUnavailableTitle')}
+                    subtitle={t('connect.browserHomeUnreachable')}
+                    onBack={exit}
+                    primary={{ testID: 'team-join-retry-home', label: t('common.retry'), onPress: target.retry }}
+                />
+            );
+        }
         return (
             <TeamJoinStateStep
                 stepId="acquisition-failed"

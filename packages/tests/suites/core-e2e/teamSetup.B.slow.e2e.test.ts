@@ -116,7 +116,7 @@ beforeAll(async () => {
 // that reset while retaining the external server and daemon for the suite.
 beforeEach(async () => {
     if (!fixture) throw new Error('Fixture is unavailable');
-    ui = await connectUiActionClient({ serverUrl: fixture.server.baseUrl, credentials: starter.uiCredentials });
+    ui = await connectUiActionClient({ ...fixture.personActionConnection, credentials: starter.uiCredentials });
     // Enrollment already waited for the daemon's Machine control registration.
     // The UI Account must be ready after the renderer reset.
     await waitFor(() => ui!.isAccountReady(), { context: 'B UI Account readiness' });

@@ -3,9 +3,10 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/execut
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { storeKinds, type StoreInstalledInput } from '@/components/store/catalog/storeKinds';
 import { useInstalledScope } from '@/components/store/catalog/storeAccountAdmission';
-import { captureStoreUpdateBasis, readStoreProjectRegistryKeys } from '@/components/store/updates/storeUpdatesModel';
+import { buildStoreUpdates, captureStoreUpdateBasis, readStoreProjectRegistryKeys } from '@/components/store/updates/storeUpdatesModel';
 import { useStorePluginUpdates } from '@/components/store/updates/useStorePluginUpdates';
 import { useStoreUpdates } from '@/components/store/updates/useStoreUpdates';
+import { readMemoizedRegistryAppUpdates } from '@/registries/registryHostDeps';
 import { useRegistryUpdateCheck, type RegistryUpdateCheckState } from '@/registries/useRegistryUpdateCheck';
 
 const NO_REFRESH = () => {};
@@ -68,6 +69,7 @@ function useUpdateChecks(query: StoreInstalledInput, presented: boolean, externa
             attemptedAt: Math.max(...checks.map(check => check.attemptedAt ?? 0)) || null,
             failed: checks.some(check => check.failed),
             code: checks.find(check => check.code !== null)?.code ?? null,
+            machineFailures: checks.flatMap(check => check.machineFailures ?? []),
             results: checks.flatMap(check => check.results),
             basis: new Map(checks.flatMap(check => [...(check.basis ?? [])])),
         };
@@ -95,4 +97,52 @@ export function useInstalledUpdates(query: StoreInstalledInput, presented: boole
     const checks = useUpdateChecks(query, presented, externalActionTarget, inventory);
     const view = useInventoryUpdateView(inventory, checks.check);
     return { ...inventory, ...checks, view };
+}
+
+
+const PRESENTED = { presented: true } as const;
+
+function readInstalledAppUpdates(
+    binding: ReturnType<typeof useInstalledScope>['binding'],
+    rows: UpdateInventory['app']['rows'],
+) {
+    const { checkedAppEnvironmentIds, results } = readMemoizedRegistryAppUpdates(binding,
+        rows.map(({ native: { environment } }) => ({ environmentId: environment.id, expectedRevision: environment.revision })));
+    return { results, check: { checkedAt: null, failed: false, checkedAppEnvironmentIds } };
+}
+
+/** Security also shows the Compose observations the fleet already has for this Machine. */
+export function useScopedMachineStoreUpdates(installed: ReturnType<typeof useInstalledUpdates>) {
+    const { app: { rows }, execution: { binding }, view } = installed;
+    return React.useMemo(() => {
+        const { results, check } = readInstalledAppUpdates(binding, rows);
+        if (!results.length) return view;
+        const [knownApps] = buildStoreUpdates(rows, results, check).sections;
+        if (!knownApps) return view;
+        const scopedApps = view.sections.find(section => section.kind === 'app');
+        const entries = new Map(scopedApps?.entries.map(entry => [entry.key, entry]));
+        for (const entry of knownApps.entries) {
+            if (!entries.has(entry.key)) entries.set(entry.key, entry);
+        }
+        return {
+            ...view,
+            sections: [{ kind: 'app' as const, entries: [...entries.values()] }, ...view.sections.filter(section => section.kind !== 'app')],
+        };
+    }, [binding, rows, view]);
+}
+
+/** The fleet reads Home inventory and App checks already in memory. */
+export function useInstalledMachineUpdateView(scope: StoreInstalledInput['scope']) {
+    const query = React.useMemo(() => ({ scope, machine: null, projectKey: null }), [scope]);
+    const admitted = useInstalledScope(query);
+    const apps = storeKinds.app.useInstalled(query, PRESENTED, admitted);
+    const plugins = storeKinds.plugin.useInstalled(query, PRESENTED, admitted);
+    return React.useMemo(() => {
+        const { results, check } = readInstalledAppUpdates(admitted.binding, apps.rows);
+        return {
+            binding: admitted.binding,
+            view: buildStoreUpdates([...apps.rows, ...plugins.rows], results, check),
+            inventoryPartial: apps.coverage !== 'available' || plugins.coverage !== 'available',
+        };
+    }, [admitted.binding, apps.coverage, apps.rows, plugins.coverage, plugins.rows]);
 }

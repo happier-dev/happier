@@ -1,5 +1,6 @@
 import type { Prisma } from '@prisma/client';
 import {
+    AutomationMissedIssueEvidenceV1Schema,
     DEFAULT_MAX_TRIGGER_DISPOSITIONS_PER_TRIGGER_V1,
     MACHINE_RESTRICTED_TRIGGER_REASON_V1,
     type AutomationTriggerDispositionCodeV1,
@@ -13,6 +14,7 @@ import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { prismaRuntime } from '@/storage/prisma';
 
+import { validateAutomationStoredContentEnvelopeOuterForMode } from './automationStoredContentRead';
 import { readSharedWorkflowTriggerRecipientsInTx } from './automationSharedWorkflowSummaries';
 import { AUTOMATION_RUN_TERMINAL_STATES, type AutomationRunTerminalState } from './automationTypes';
 
@@ -21,7 +23,41 @@ type NonRunDisposition = Exclude<AutomationTriggerDispositionCodeV1, 'admitted_r
 export type AutomationTriggerDispositionWrite = Readonly<{
     automationId: string;
     triggerId: string;
-}> & (Readonly<{ disposition: NonRunDisposition; reasonCode?: string; filterRuleIndex?: number }> | Readonly<{ runId: string }>);
+}> & (Readonly<{
+    disposition: NonRunDisposition;
+    reasonCode?: string;
+    filterRuleIndex?: number;
+    id?: string;
+    missedIssueEvidenceEnvelope?: string;
+}> | Readonly<{ runId: string }>);
+
+export type EventOccurrence = Readonly<{ triggerId: string; occurrenceKey: string }>;
+
+/** Webhook settlements keep their existing ID. Retryable refusals have one ID per cause. */
+export function eventOccurrenceDispositionId({ triggerId, occurrenceKey }: EventOccurrence, reasonCode?: string): string {
+    const id = `${triggerId}:${occurrenceKey}`;
+    return reasonCode === undefined ? id : `${id}:${reasonCode}`;
+}
+
+/** The first filter evaluation remains in History when its delivery repeats. */
+export function filteredEventOccurrenceId({ triggerId, occurrenceKey }: EventOccurrence): string {
+    return `filtered:${triggerId}:${occurrenceKey}`;
+}
+
+export function readWebhookOccurrenceDispositionsTx(tx: Tx, occurrences: readonly EventOccurrence[]): Promise<ReadonlyMap<string, string | null>> {
+    return readRecordedDispositionsTx(tx, occurrences.map(occurrence => eventOccurrenceDispositionId(occurrence)));
+}
+
+async function readRecordedDispositionsTx(tx: Tx, dispositionIds: readonly string[]): Promise<Map<string, string | null>> {
+    const recorded = new Map<string, string | null>();
+    for (const ids of portableQueryChunks({ values: dispositionIds, bindingsPerValue: 1 })) {
+        const rows = await tx.automationTriggerDisposition.findMany({
+            where: { id: { in: [...ids] } }, select: { id: true, reasonCode: true },
+        });
+        for (const row of rows) recorded.set(row.id, row.reasonCode);
+    }
+    return recorded;
+}
 
 /** Record each validated evaluation under the admission transaction's existing exclusive Account fence. */
 export async function appendAutomationTriggerDispositionsInTx(tx: Tx, params: Readonly<{
@@ -29,21 +65,34 @@ export async function appendAutomationTriggerDispositionsInTx(tx: Tx, params: Re
     observedAt: Date;
     sourceMachineId?: string;
     entries: readonly AutomationTriggerDispositionWrite[];
-}>): Promise<void> {
-    if (params.entries.length === 0) return;
+}>): Promise<ReadonlySet<string>> {
+    const recorded = await readRecordedDispositionsTx(tx, params.entries.flatMap(entry => 'id' in entry && entry.id ? [entry.id] : []));
+    const replayed = new Set<string>();
+    const newEntries = params.entries.filter(entry => {
+        if (!('id' in entry) || !entry.id) return true;
+        if (recorded.has(entry.id)) {
+            replayed.add(entry.id);
+            return false;
+        }
+        recorded.set(entry.id, entry.reasonCode ?? null);
+        return true;
+    });
+    if (newEntries.length === 0) return replayed;
     // A linked evaluation uses its Run's audience. A bodyless one freezes
     // the same selected Team used for its existing invalidation.
-    const nonRunEntries = params.entries.filter(entry => 'disposition' in entry);
+    const nonRunEntries = newEntries.filter(entry => 'disposition' in entry);
     const audiences = await readSharedWorkflowTriggerRecipientsInTx(tx, nonRunEntries.map(entry => entry.automationId));
     const audienceByAutomation = new Map(audiences.map(audience => [audience.automationId, audience]));
-    for (const entries of portableQueryChunks({ values: params.entries, bindingsPerValue: 10 })) {
+    for (const entries of portableQueryChunks({ values: newEntries, bindingsPerValue: 12 })) {
         await tx.automationTriggerDisposition.createMany({ data: entries.map(entry => ({
+            ...('id' in entry ? { id: entry.id } : {}),
             automationId: entry.automationId,
             triggerId: entry.triggerId,
             observedAt: params.observedAt,
             disposition: 'disposition' in entry ? entry.disposition : null,
             reasonCode: 'reasonCode' in entry ? entry.reasonCode : null,
             filterRuleIndex: 'filterRuleIndex' in entry ? entry.filterRuleIndex : null,
+            ...('missedIssueEvidenceEnvelope' in entry ? { missedIssueEvidenceEnvelope: entry.missedIssueEvidenceEnvelope } : {}),
             runId: 'runId' in entry ? entry.runId : null,
             sourceMachineId: 'disposition' in entry ? params.sourceMachineId : null,
             sourceTeamId: 'disposition' in entry ? audienceByAutomation.get(entry.automationId)?.visibleTeamId : null,
@@ -51,7 +100,7 @@ export async function appendAutomationTriggerDispositionsInTx(tx: Tx, params: Re
     }
 
     const table = id('AutomationTriggerDisposition');
-    const triggerIds = [...new Set(params.entries.map(entry => entry.triggerId))];
+    const triggerIds = [...new Set(newEntries.map(entry => entry.triggerId))];
     for (const ids of portableQueryChunks({ values: triggerIds, bindingsPerValue: 1, fixedBindings: 1 })) {
         await tx.$executeRaw(prismaRuntime.sql`
             DELETE FROM ${table}
@@ -71,6 +120,7 @@ export async function appendAutomationTriggerDispositionsInTx(tx: Tx, params: Re
     const changes = new Map(nonRunEntries.map(entry => [buildAutomationTriggerDispositionChangeEntityIdV1(entry.triggerId),
         audienceByAutomation.get(entry.automationId)?.recipients ?? [params.accountId]]));
     await markAccountProjectionChanges(tx, 'automation', changes);
+    return replayed;
 }
 
 /**
@@ -111,6 +161,35 @@ type TriggerDispositionRow = Readonly<{
     runErrorCode: string | null;
     encryptionMode: string;
 }>;
+
+/** Protected Account content: shared History audiences only receive the reason projection. */
+export async function readAutomationMissedIssueEvidence(
+    tx: Pick<Tx, '$queryRaw'>,
+    params: Readonly<{ accountId: string; automationId: string; dispositionId: string }>,
+) {
+    const [row] = await tx.$queryRaw<{
+        missedIssueEvidenceEnvelope: string | null;
+        encryptionMode: string;
+    }[]>(prismaRuntime.sql`
+        SELECT d.${id('missedIssueEvidenceEnvelope')}, o.${id('encryptionMode')}
+        FROM ${id('AutomationTriggerDisposition')} d
+        JOIN ${id('Automation')} a ON a.${id('id')} = d.${id('automationId')}
+        JOIN ${id('Account')} o ON o.${id('id')} = a.${id('accountId')}
+        WHERE d.${id('id')} = ${params.dispositionId}
+            AND d.${id('automationId')} = ${params.automationId}
+            AND o.${id('id')} = ${params.accountId}
+    `);
+    if (row?.missedIssueEvidenceEnvelope == null || (row.encryptionMode !== 'plain' && row.encryptionMode !== 'e2ee')) {
+        return null;
+    }
+    const result = validateAutomationStoredContentEnvelopeOuterForMode({
+        raw: row.missedIssueEvidenceEnvelope, mode: row.encryptionMode,
+    });
+    if (result.kind !== 'available') return null;
+    if (result.envelope.t === 'encrypted') return result.envelope;
+    const evidence = AutomationMissedIssueEvidenceV1Schema.safeParse(result.envelope.v);
+    return evidence.success ? { t: 'plain' as const, v: evidence.data } : null;
+}
 
 /** Read the bounded window and project current settlement in one content-free database query. */
 export async function listAutomationTriggerDispositionsInSnapshot(

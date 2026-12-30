@@ -52,7 +52,7 @@ beforeEach(async () => {
     capabilityRequests = 0;
     const { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } = await import('@/sync/domains/machines/administration/selectionPreferences');
     const machine = createMachineFixture({ id: selectedMachine.machineId, activeAt: Date.now() });
-    await account.restore({ accountId: 'plugin-navigation', serverIdentityId: selectedMachine.serverId, machines: [machine] });
+    await account.restore({ accountId: 'plugin-navigation', serverIdentityId: selectedMachine.serverId, machines: [machine, createMachineFixture({ id: 'machine-2', activeAt: Date.now() })] });
     await account.selectMachine(account.serverId, machine.id, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.plugins);
 });
 
@@ -108,6 +108,8 @@ describe('PluginsNavigationColumn', () => {
         expect(route.replace).toHaveBeenCalledWith(`/plugins?view=kind&kind=skill${machineParam}`);
         screen.pressByTestId('plugins-column:installed');
         expect(route.replace).toHaveBeenCalledWith(`/plugins?view=installed${machineParam}`);
+        screen.pressByTestId('plugins-column:updates');
+        expect(route.replace).toHaveBeenLastCalledWith('/plugins?view=updates');
     });
     it('lists every kind once under its group heading, the kinds people publish and Bot templates included', async () => {
         const { PluginsNavigationColumn } = await import('./PluginsNavigationColumn');

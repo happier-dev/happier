@@ -136,6 +136,11 @@ export function getToolDisplayTextProjector(toolName: string): ToolDisplayTextPr
     return getToolViewDescriptor(toolName).projectDisplayText;
 }
 
+export function getToolViewComponent(toolName: string): ToolViewComponent;
+export function getToolViewComponent(
+    toolName: string,
+    options: Readonly<{ includeUnknownFallback: boolean }>,
+): ToolViewComponent | null;
 export function getToolViewComponent(
     toolName: string,
     options?: Readonly<{ includeUnknownFallback: boolean }>,

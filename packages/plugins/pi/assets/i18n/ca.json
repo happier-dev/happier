@@ -4,5 +4,8 @@
   "settingsAgents.plugins.pi.fields.piAgentDir.subtitle": "Arrel de dades opcional de Pi. Deixa-ho buit per utilitzar ~/.pi/agent.",
   "settingsAgents.plugins.pi.sections.storage.title": "Emmagatzematge",
   "settingsAgents.plugins.pi.sections.storage.footer": "Aquest directori només s’utilitza per a sessions de Pi iniciades o detectades per Happier.",
+  "settingsAgents.plugins.pi.fields.piNativeTerminalEnabled.title": "Fes servir el terminal natiu de Pi",
+  "settingsAgents.plugins.pi.fields.piNativeTerminalEnabled.subtitle": "Obre la interfície de Pi quan iniciïs una sessió des del terminal.",
+  "settingsAgents.plugins.pi.sections.terminal.title": "Terminal",
   "plugins.pi.text.piCodingAgentCli": "Pi coding-agent CLI"
 }

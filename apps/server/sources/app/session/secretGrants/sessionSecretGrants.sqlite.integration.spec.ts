@@ -1,6 +1,8 @@
+import { createScopedWorkProofsV1 } from '@happier-dev/protocol/crypto/accountKeyProofCreationV1';
+import { sessionConnectedAccountPickProofRequestV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { randomBytes } from "node:crypto";
 import { endSignInWithoutFullMachineAccess } from '@/app/machines/machineAccessCustody';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import tweetnacl from "tweetnacl";
 import { decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, signMachineInstallationProof } from "@happier-dev/protocol";
 import {
@@ -25,22 +27,25 @@ import { sessionRoutes } from "@/app/api/routes/session/sessionRoutes";
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { auth } from "@/app/auth/auth";
+import { getMachineInstallationSocketRoom } from "@/app/api/socketRooms";
 import { machineSecretGrantStorageKey } from "@/app/deployments/environmentSecretGrantRepository";
 import { endAccountSignIn } from '@/app/auth/endAccountSignIn';
 import { captureMachineAccessImpactsInTx, applyMachineAccessImpactsInTx } from '@/app/machines/machineAccessEffects';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { ensureOtherComputerSignInInTx, revokeAccountSignInInTx } from "@/app/auth/accountSignIns";
-import { setMachineAccessGrantInTx } from "@/app/machines/machineAccess";
+import { removeMachineAccessGrantInTx, setMachineAccessGrantInTx } from "@/app/machines/machineAccess";
 import { revokeMachineInTx } from "@/app/machines/machineMutations";
+import { setAccountStatusInTx } from "@/app/home/governance/accountLifecycle";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { enqueuePendingMessage, listPendingMessages } from "@/app/session/pending/pendingMessageService";
 import { eventRouter } from "@/app/events/eventRouter";
+import { mutateProjectAccountRows } from "@/app/projects/projectAccountRowService";
 import { transitionSessionArchiveStateInTx } from "@/app/session/archive/transitionSessionArchiveStateInTx";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
-import { createEnrolledE2eeFixtureAccount } from "@/testkit/accountEncryption";
+import { createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { encodeSessionTeamCredentialSlotKeyV1, type SessionTeamCredentialSlotV1 } from "@happier-dev/protocol/teams";
 import { readCurrentTeamCredentialRecipientMaterialInTx } from "@/app/teams/credentials/recipientMaterial";
@@ -51,6 +56,7 @@ import {
     accessSessionSecretGrantsInTx,
     deleteLeftMachineSessionSecretGrantsInTx,
     readSessionLentAccountsInTx,
+    readSessionProjectSelectionInTx,
 } from "./sessionSecretGrants";
 
 
@@ -121,10 +127,11 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
         const access = (request: Parameters<typeof accessSessionSecretGrantsInTx>[2]) =>
             inTx(tx => accessSessionSecretGrantsInTx(tx, { accountId: account.id, presentUserIssuer: false,
                 ...(shared ? { installedReaderAccountId: custodian.id } : {}) }, request));
-        const connectAccount = async (connectedAccountId = "acct-1") => expect((await mutateQualifiedConnectedServiceCredential({ accountId: account.id,
+        const connectAccount = async (connectedAccountId = "acct-1", mode: "plain" | "e2ee" = "plain") => expect((await mutateQualifiedConnectedServiceCredential({ accountId: account.id,
             ref: connectedGrant(sessionA.id).credential.kind === "connectedService"
                 ? { service: { pluginId: "example.oauth", localId: "mail" }, accountId: connectedAccountId } : never(),
-            expectedCredentialRevision: null, authenticationModeId: "token", content: { t: "plain", v: { token: "member-token" } },
+            expectedCredentialRevision: null, authenticationModeId: "token",
+            content: mode === "e2ee" ? { t: "encrypted", c: "opaque-connected-credential" } : { t: "plain", v: { token: "member-token" } },
             metadata: { displayName: "Mail", scopes: [], providerIdentity: { accountId: "provider-member" } } })).status).toBe("written");
         return { account, custodian, machine, sessionA, sessionB, target, savedSecretGrant, connectedGrant, signed, access, connectAccount };
     }
@@ -213,7 +220,9 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
                 headers: { authorization: `Bearer ${token}` }, payload,
             });
             const issue: SessionSecretGrantRequestV1 = { operation: "set", ...target, grants: [grant] };
-            const issued = await send(issue);
+            const { result: issued, summary } = await captureSqlTelemetry(() => send(issue));
+            if (!summary) throw new Error("Expected SQL telemetry for Session resource publication");
+            console.info("Session start resource publication SQL", { placement, requests: 1, statements: summary.sqlCount });
             expect(issued.statusCode, issued.body).toBe(200);
             expect(SessionSecretGrantResultV1Schema.parse(issued.json())).toEqual({ ok: true, grants: [grant] });
             expect((await send(issue, automation)).statusCode).toBe(403);
@@ -383,10 +392,22 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
         const target = f.target(f.sessionA.id);
         const held = f.connectedGrant(f.sessionA.id);
         const renewed = { ...held, sealedContent: "sealed-oauth-renewed" };
+        const otherSessionGrant = f.connectedGrant(f.sessionB.id);
+        const stored = async () => (await db.machineSecretGrant.findUnique({ where: { subjectKey: machineSecretGrantStorageKey(held) } }))?.contentEnvelope;
+        const publications: Array<{ room: string | string[]; payload: unknown; committed: Promise<string | undefined> }> = [];
+        eventRouter.setIo({ to: room => ({
+            emit: (event, payload) => {
+                if (event === "ephemeral" && typeof payload === "object" && payload !== null
+                    && "type" in payload && payload.type === "machine-session-birth-published") {
+                    publications.push({ room, payload, committed: stored() });
+                }
+            },
+            disconnectSockets: () => {},
+        }) });
+        onTestFinished(() => eventRouter.clearIo());
         const token = (accountId: string, kind: "account" | "terminal") =>
             auth.createToken(accountId, undefined, { kind, authority: AUTH_TOKEN_KIND_AUTHORITIES[kind], signIn: "new" });
         const owner = await token(f.account.id, "account");
-        const stored = async () => (await db.machineSecretGrant.findUnique({ where: { subjectKey: machineSecretGrantStorageKey(held) } }))?.contentEnvelope;
         await withAuthenticatedTestApp(sessionRoutes, async app => {
             const renew = async (grants: MachineSessionSecretGrantV1[], bearer = owner) => {
                 const response = await app.inject({ method: "POST", url: `/v1/sessions/${target.sessionId}/machine-secret-grants`,
@@ -397,6 +418,7 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
             // Nothing to renew yet: only the signed start gives a Session its first sign-in.
             expect(await renew([renewed])).toEqual(refused);
             await seedGrant(held);
+            await seedGrant(otherSessionGrant);
             const apiToken = await auth.createApiToken({ accountId: f.account.id, tokenId: crypto.randomUUID(),
                 label: await preparePlainAccountApiTokenLabel(f.account.id, "Automation") });
             const byApiToken = await app.inject({ method: "POST", url: `/v1/sessions/${target.sessionId}/machine-secret-grants`,
@@ -416,8 +438,19 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
             expect(await renew([renewed, teamAccount])).toEqual(refused);
             expect(await stored()).toBe(held.sealedContent);
 
+            expect(publications).toHaveLength(0);
             expect(await renew([renewed])).toEqual({ ok: true, grants: [renewed] });
             expect(await stored()).toBe(renewed.sealedContent);
+            expect(publications).toMatchObject([{
+                room: getMachineInstallationSocketRoom(f.custodian.id, target.machineId, target.installationId),
+                payload: { type: "machine-session-birth-published", sessionId: target.sessionId },
+            }]);
+            expect(await publications[0]?.committed).toBe(renewed.sealedContent);
+            expect(await f.access(f.signed({ operation: "read", ...target }))).toEqual({ ok: true, grants: [renewed] });
+            expect(await f.access(f.signed({ operation: "read", ...f.target(f.sessionB.id) })))
+                .toEqual({ ok: true, grants: [otherSessionGrant] });
+            expect(await renew([renewed])).toEqual({ ok: true, grants: [renewed] });
+            expect(publications).toHaveLength(1);
 
             // Restricted access renews what the Session has, and still adds nothing. Without access nothing is renewed.
             await shareMachine(f, "restricted");
@@ -603,6 +636,230 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
         await inTx(tx => deleteLeftMachineSessionSecretGrantsInTx(tx, { sessionId: target.sessionId, machineId: "machine-next" }));
         expect(await lent()).toBeNull();
         expect(await renew([renewed])).toEqual(refused);
+    });
+
+    it.each(["plain", "e2ee"] as const)("lends the guest’s second chosen account in a %s Session", async encryptionMode => {
+        const f = await fixture(true);
+        await shareMachine(f, "full");
+        const { homeId } = await pairInstallation(f);
+        const target = f.target(f.sessionA.id);
+        await db.account.update({ where: { id: f.account.id }, data: {
+            encryptionMode, ...(encryptionMode === "e2ee" ? createSignedAccountContentBinding() : {}),
+        } });
+        await db.session.update({ where: { id: target.sessionId }, data: {
+            encryptionMode, runtimeMachineTarget: { ...target, homeId, accountId: f.account.id },
+        } });
+        await f.connectAccount("acct-1", encryptionMode);
+        await f.connectAccount("acct-2", encryptionMode);
+        const first = f.connectedGrant(target.sessionId);
+        await seedGrant(first);
+        const grant = { ...first, credential: {
+            kind: "connectedService" as const, service: { pluginId: "example.oauth", localId: "mail" }, accountId: "acct-2",
+        }, sealedContent: "sealed-chosen-connection" };
+        const workKey = randomBytes(32);
+        const prove = (value: typeof grant) => ({ ...value, scopedWorkProofs: createScopedWorkProofsV1(
+            sessionConnectedAccountPickProofRequestV1(homeId, f.account.id, value), [workKey]) });
+        const second = encryptionMode === "e2ee" ? prove(grant) : grant;
+        const person = (accountId: string) => auth.createToken(accountId, undefined, { kind: "account", authority: "present_user", signIn: "new" });
+        const [requester, custodian] = await Promise.all([person(f.account.id), person(f.custodian.id)]);
+        await withAuthenticatedTestApp(sessionRoutes, async app => {
+            const publish = (token: string, grants: MachineSessionSecretGrantV1[], additional: boolean) => app.inject({
+                method: "POST", url: `/v1/sessions/${target.sessionId}/machine-secret-grants`,
+                headers: { authorization: `Bearer ${token}` }, payload: {
+                    operation: "set", ...target, grants, ...(additional && { connectedAccountPick: true }),
+                },
+            });
+            const baseline = await captureSqlTelemetry(() => publish(requester, [grant], false));
+            expect(baseline.result.json()).toEqual({ ok: false, error: "machine_unavailable" });
+            const picked = await captureSqlTelemetry(() => publish(requester, [second], true));
+            expect(picked.result.json(), picked.result.body).toEqual({ ok: true, grants: [second] });
+            if (!baseline.summary || !picked.summary) throw new Error("Expected SQL telemetry for both connected account requests");
+            console.info("Session connected account pick SQL", { before: baseline.summary.sqlCount, after: picked.summary.sqlCount });
+            expect((await publish(custodian, [second], true)).json()).toEqual({ ok: false, error: "session_unavailable" });
+            expect((await publish(requester, [{ ...second, installationId: "other-installation" }], true)).json())
+                .toEqual({ ok: false, error: "grant_invalid" });
+            expect((await publish(requester, [second], true)).json()).toEqual({ ok: true, grants: [second] });
+            const wrongModeGrant = encryptionMode === "e2ee" ? grant : prove(grant);
+            expect((await publish(requester, [wrongModeGrant], true)).json()).toEqual({ ok: false, error: "grant_invalid" });
+            if (encryptionMode === "e2ee") {
+                await db.session.update({ where: { id: target.sessionId }, data: { encryptionMode: "plain" } });
+                expect((await publish(requester, [grant], true)).json()).toEqual({ ok: false, error: "grant_invalid" });
+                await db.session.update({ where: { id: target.sessionId }, data: { encryptionMode } });
+            }
+            const read = () => f.access(f.signed({ operation: "read", ...target }));
+            const lent = () => inTx(tx => readSessionLentAccountsInTx(tx, { accountId: f.account.id, sessionId: target.sessionId }));
+            expect(await read()).toEqual({ ok: true, grants: expect.arrayContaining([first, second]) });
+            expect(await lent()).toMatchObject({ subjects: expect.arrayContaining([expect.objectContaining({ credential: second.credential })]) });
+            if (encryptionMode === "e2ee") expect(await lent()).toMatchObject({ connectedAccountPicks: [second] });
+            else expect((await lent())?.connectedAccountPicks).toBeUndefined();
+
+            const replacement = { ...grant, sealedContent: "sealed-renewed-connection" };
+            const renewed = encryptionMode === "e2ee" ? prove(replacement) : replacement;
+            expect((await publish(requester, [renewed], false)).json()).toEqual({ ok: true, grants: [renewed] });
+            expect(await read()).toEqual({ ok: true, grants: expect.arrayContaining([first, renewed]) });
+            expect(await db.machineSecretGrant.count({ where: { sessionId: target.sessionId } })).toBe(2);
+
+            const { service, accountId } = grant.credential;
+            const ref = { service, accountId };
+            const [source] = await inTx(tx => readQualifiedConnectedAccountSourceIdentitiesInTx(tx, [{ accountId: f.account.id, ref }]));
+            expect(await deleteQualifiedConnectedServiceCredential({ accountId: f.account.id, ref,
+                expectedCredentialRevision: source!.credentialRevision, cleanupGroupReferences: false })).toEqual({ status: "deleted" });
+            expect(await read()).toEqual({ ok: true, grants: [first] });
+            expect((await lent())?.connectedAccountPicks).toBeUndefined();
+
+            await inTx(tx => transitionSessionArchiveStateInTx({ tx, sessionId: target.sessionId, wasArchived: false, archivedAt: new Date() }));
+            expect(await db.machineSecretGrant.count({ where: { sessionId: target.sessionId } })).toBe(0);
+            expect(await lent()).toBeNull();
+        }, { authentication: "real" });
+    });
+
+    it("lends one currently usable guest Project to its attached installation after Session start", async () => {
+        const f = await fixture(true);
+        await shareMachine(f, "full");
+        const { homeId } = await pairInstallation(f);
+        const target = f.target(f.sessionA.id);
+        const placement = { ...target, homeId, accountId: f.account.id };
+        const setPlacement = (runtimeMachineTarget: typeof placement) =>
+            db.session.update({ where: { id: target.sessionId }, data: { runtimeMachineTarget } });
+        await setPlacement(placement);
+
+        const workspaceRef = { kind: "workspace-ref", serverId: "profile-for-home", id: `guest-project-${"x".repeat(185)}` } as const;
+        const otherProject = { ...workspaceRef, id: "custodian-project" };
+        const graphKey = { kind: "relationship-graph" } as const;
+        const mutate = (accountId: string, key: typeof workspaceRef | typeof otherProject, machineId: string,
+            expectedRevision: number | "absent", graphRevision: number | "absent", remove = false) => mutateProjectAccountRows({
+            accountId, request: { topologyChange: true, expectedRefs: [], mutations: [
+                { key: graphKey, expectedRevision: graphRevision, content: { t: "plain", v: { key: graphKey, value: { relationships: [] } } } },
+                { key, expectedRevision, content: remove ? null : { t: "plain", v: {
+                    key, value: { id: key.id, serverId: key.serverId, machineId, rootPath: "/project", createdAtMs: 1 },
+                } } },
+            ] },
+        });
+        expect(await mutate(f.account.id, workspaceRef, target.machineId, "absent", "absent")).toMatchObject({ status: "updated" });
+        expect(await mutate(f.custodian.id, otherProject, target.machineId, "absent", "absent")).toMatchObject({ status: "updated" });
+
+        const read = () => f.access(f.signed({ operation: "read", ...target }));
+        expect(await read()).toEqual({ ok: true, grants: [] });
+        expect(await inTx(tx => readSessionProjectSelectionInTx(tx, { accountId: f.account.id, sessionId: target.sessionId })))
+            .toMatchObject({ machineId: target.machineId, installationId: target.installationId, hasProject: false, workspaceRef: null });
+        const credential = { kind: "startProject", workspaceRef } as const;
+        const grant: MachineSessionSecretGrantV1 = { v: 1, kind: "session", ...target, credential, sealedContent: "sealed-guest-project" };
+        const firstSelection: Extract<SessionSecretGrantRequestV1, { operation: "set" }> = {
+            operation: "set", ...target, project: workspaceRef, grants: [grant],
+        };
+        const select = (request: Extract<SessionSecretGrantRequestV1, { operation: "set" }>, presentUserIssuer = true) => inTx(tx =>
+            accessSessionSecretGrantsInTx(tx, { accountId: f.account.id, presentUserIssuer, ...(!presentUserIssuer ? {
+                machineSignInId: "machine-sign-in", restrictedSpawnPublicationProof: "birth-proof",
+            } : {}) }, request));
+        expect(await select(firstSelection)).toEqual({ ok: true, grants: [grant] });
+
+        const wrongProjectGrant = { ...grant, credential: { ...credential, workspaceRef: otherProject } };
+        expect(await select({ ...firstSelection, project: otherProject, grants: [wrongProjectGrant] }))
+            .toEqual({ ok: false, error: "grant_invalid" });
+        expect(await select({ ...firstSelection, grants: [wrongProjectGrant] })).toEqual({ ok: false, error: "grant_invalid" });
+        expect(await select(firstSelection, false)).toEqual({ ok: false, error: "machine_unavailable" });
+        const fromBirth = { ...grant, credential: { kind: "startProject" as const }, sealedContent: "old-folder" };
+        const renewFolderProject = () => select({ operation: "set", ...target, grants: [fromBirth] });
+        expect(await renewFolderProject()).toEqual({ ok: true, grants: [] });
+        expect(await read()).toEqual({ ok: true, grants: [grant] });
+        expect(await f.access(f.signed({ operation: "read", ...f.target(f.sessionB.id) }))).toEqual({ ok: true, grants: [] });
+
+        const accountToken = await auth.createToken(f.account.id, undefined, { kind: "account", authority: "present_user", signIn: "new" });
+        await withAuthenticatedTestApp(sessionRoutes, async app => {
+            const url = `/v1/sessions/${target.sessionId}/machine-secret-grants`;
+            const headers = { authorization: `Bearer ${accountToken}` };
+            const selected = await app.inject({ method: "GET", url: `${url}/lent?project=1`, headers });
+            expect(selected.statusCode, selected.body).toBe(200);
+            expect(SessionLentAccountsResponseV1Schema.parse(selected.json())).toMatchObject({
+                lent: null, projectSelection: { machineId: target.machineId, installationId: target.installationId, homeId, custodianAccountId: f.custodian.id, workspaceRef, hasProject: true,
+                    installation: { installationId: target.installationId } },
+            });
+            expect((await app.inject({ method: "GET", url: `${url}/lent`, headers })).json()).toEqual({ lent: null });
+            const removed = await app.inject({ method: "POST", url, headers, payload: { operation: "set", ...target, project: null, grants: [] } });
+            expect(removed.statusCode, removed.body).toBe(200);
+            expect(SessionSecretGrantResultV1Schema.parse(removed.json())).toEqual({ ok: true, grants: [] });
+            expect((await app.inject({ method: "GET", url: `${url}/lent?project=1`, headers })).json()).toMatchObject({
+                projectSelection: { workspaceRef: null, hasProject: false },
+            });
+        }, { authentication: "real" });
+        expect(await read()).toEqual({ ok: true, grants: [] });
+
+        await setPlacement({ ...placement, installationId: "retired-installation" });
+        expect(await select(firstSelection)).toEqual({ ok: false, error: "machine_unavailable" });
+        await setPlacement(placement);
+        expect(await select(firstSelection)).toEqual({ ok: true, grants: [grant] });
+        expect(await mutate(f.account.id, workspaceRef, target.machineId, 0, 0, true)).toMatchObject({ status: "updated" });
+        const storedContent = () => db.machineSecretGrant.findMany({ where: target, select: { contentEnvelope: true } });
+        expect(await storedContent()).toEqual([{ contentEnvelope: "" }]);
+        expect(await read()).toEqual({ ok: true, grants: [] });
+        expect(await select(firstSelection)).toEqual({ ok: false, error: "grant_invalid" });
+        expect(await mutate(f.account.id, workspaceRef, "another-machine", 1, 1)).toMatchObject({ status: "updated" });
+        expect(await select(firstSelection)).toEqual({ ok: false, error: "grant_invalid" });
+        expect(await mutate(f.account.id, workspaceRef, target.machineId, 2, 2)).toMatchObject({ status: "updated" });
+        expect(await read()).toEqual({ ok: true, grants: [] });
+        expect(await select(firstSelection)).toEqual({ ok: true, grants: [grant] });
+
+        // Restricted Use still permits the Project, but loss of Use retires its ciphertext.
+        await shareMachine(f, "restricted", true);
+        expect(await read()).toEqual({ ok: true, grants: [grant] });
+        expect(await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: f.custodian.id, machineId: target.machineId,
+            principal: { kind: "account", accountId: f.account.id } }))).toEqual({ kind: "removed", effectiveAccess: "none" });
+        expect(await storedContent()).toEqual([{ contentEnvelope: "" }]);
+        expect(await read()).toEqual({ ok: false, error: "machine_unavailable" });
+        await shareMachine(f, "full");
+        expect(await read()).toEqual({ ok: true, grants: [] });
+        expect(await renewFolderProject()).toEqual({ ok: true, grants: [] });
+        expect(await read()).toEqual({ ok: true, grants: [] });
+    });
+
+    it("retires the guest's selected Projects when their Home Account is suspended", async () => {
+        const f = await fixture(true);
+        await db.account.update({ where: { id: f.custodian.id }, data: { homeRole: "owner" } });
+        await shareMachine(f, "full");
+        const { homeId } = await pairInstallation(f);
+        const workspaceRef = { kind: "workspace-ref", serverId: "home-profile", id: "guest-project" } as const;
+        const graphKey = { kind: "relationship-graph" } as const;
+        expect(await mutateProjectAccountRows({ accountId: f.account.id, request: {
+            topologyChange: true, expectedRefs: [], mutations: [
+                { key: graphKey, expectedRevision: "absent", content: { t: "plain", v: { key: graphKey, value: { relationships: [] } } } },
+                { key: workspaceRef, expectedRevision: "absent", content: { t: "plain", v: { key: workspaceRef, value: {
+                    id: workspaceRef.id, serverId: workspaceRef.serverId, machineId: f.machine.id, rootPath: "/project", createdAtMs: 1,
+                } } } },
+            ],
+        } })).toMatchObject({ status: "updated" });
+
+        const targets = [f.target(f.sessionA.id), f.target(f.sessionB.id)];
+        const select = (target: typeof targets[number]) => inTx(tx => accessSessionSecretGrantsInTx(tx,
+            { accountId: f.account.id, presentUserIssuer: true }, { operation: "set", ...target, project: workspaceRef, grants: [
+                { v: 1, kind: "session", ...target, credential: { kind: "startProject", workspaceRef }, sealedContent: "sealed-project" },
+            ] }));
+        for (const target of targets) {
+            await db.session.update({ where: { id: target.sessionId }, data: {
+                runtimeMachineTarget: { ...target, homeId, accountId: f.account.id },
+            } });
+            expect(await select(target)).toMatchObject({ ok: true });
+        }
+        const savedSecret = f.savedSecretGrant(f.sessionA.id);
+        await seedGrant(savedSecret);
+        const transition = (status: "active" | "suspended") => inTx(tx => setAccountStatusInTx(tx, {
+            actorAccountId: f.custodian.id, targetAccountId: f.account.id, authority: "home_administration", status,
+        }));
+
+        const { result: suspended, summary } = await captureSqlTelemetry(() => transition("suspended"));
+        expect(suspended).toEqual({ status: "applied" });
+        expect(await db.machineSecretGrant.count({ where: { sessionId: { in: targets.map(target => target.sessionId) },
+            name: null, contentEnvelope: "" } })).toBe(targets.length);
+        expect(summary?.sqlFingerprints
+            ?.filter(fp => fp.verb === "UPDATE" && fp.table === "MachineSecretGrant")
+            .reduce((count, fp) => count + fp.count, 0)).toBe(1);
+        expect(await transition("active")).toEqual({ status: "applied" });
+        for (const target of targets) {
+            expect(await inTx(tx => readSessionProjectSelectionInTx(tx, { accountId: f.account.id, sessionId: target.sessionId })))
+                .toMatchObject({ hasProject: false, workspaceRef: null });
+        }
+        expect(await f.access(f.signed({ operation: "read", ...f.target(f.sessionA.id) })))
+            .toEqual({ ok: true, grants: [savedSecret] });
+        expect(await select(targets[0])).toMatchObject({ ok: true });
     });
 
     it("lets the person bring the sign-in again that their encrypted Session began with, and only there with Full access", async () => {

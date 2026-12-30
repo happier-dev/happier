@@ -11,6 +11,11 @@ export type { RuntimeActivityApplicability } from './runtimeActivityApplicabilit
 
 export type HostRuntimeActivityState = SessionRuntimeActivityState;
 export type HostRuntimeActivitySnapshot = Readonly<SessionRuntimeActivitySnapshot>;
+export function readNativeRuntimeActivity(snapshot?: Pick<HostRuntimeActivitySnapshot, 'state'>) {
+  const state = snapshot?.state;
+  return state === 'idle' ? 'settled' : state ?? 'unknown';
+}
+
 type ExecutionRunsActivitySnapshot = Readonly<Pick<HostRuntimeActivitySnapshot, 'state' | 'activeCount'>>;
 
 type AgentRuntimeBinding = Readonly<{

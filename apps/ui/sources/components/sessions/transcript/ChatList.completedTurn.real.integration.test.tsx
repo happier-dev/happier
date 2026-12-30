@@ -47,6 +47,7 @@ const { createSessionAccessFixture } = await import('@/dev/testkit/fixtures/sess
 const { createPlainAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
 const { AppSessionTranscriptSourceProvider } = await import('./source/appSessionTranscriptSource');
 const { listTranscriptApprovalArtifactsForSession } = await import('@/sync/domains/artifacts/approvalArtifacts');
+const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
 const { RetainedPanelSurface } = await import('@/components/ui/panels/RetainedPanelSurface');
@@ -416,6 +417,15 @@ describe('Work tool visibility in the mounted Session transcript', () => {
         });
         homes.answer(serverId, '/v2/cursor', { body: { cursor: '0' } });
         const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+        const transcriptSettings = {
+            transcriptGroupingMode: 'turns',
+            transcriptGroupToolCalls: false,
+            toolViewTimelineChromeMode: 'activity_feed',
+            ...(withCredentialAsk ? { permissionPromptSurface: 'composer' } : {}),
+        } as const;
+        homes.answer(serverId, '/v2/account/settings', {
+            body: { version: 1, content: { t: 'plain', v: transcriptSettings } },
+        });
         const credentials = { token: homes.findByServerUrl('https://work-visibility.test')!.token! };
         await restoreConnectionToActiveServer(credentials);
         installTranscriptGeometry(false, () => 1_000);
@@ -482,8 +492,7 @@ describe('Work tool visibility in the mounted Session transcript', () => {
                 isLoaded: true,
             }) },
             profileScope: { serverId, accountId: 'work-account' },
-            settings: { ...storage.getState().settings, transcriptGroupingMode: 'turns', transcriptGroupToolCalls: false,
-                ...(withCredentialAsk ? { permissionPromptSurface: 'composer' as const } : {}) },
+            settings: { ...storage.getState().settings, ...transcriptSettings },
         });
         const transcript = document.createElement('div');
         container = transcript;
@@ -491,21 +500,24 @@ describe('Work tool visibility in the mounted Session transcript', () => {
         root = createRoot(transcript);
         await act(async () => {
             root?.render(<InjectedAuthProvider credentials={credentials}>
-                <AppSessionTranscriptSourceProvider sessionId={session.id} serverId={serverId}>
-                    <ChatList session={session} sessionSurfaceKey="work-visibility" approvalRequests={approvalRequests}
-                        onEditPendingMessage={() => {}} />
-                </AppSessionTranscriptSourceProvider>
+                <AppPaneProvider>
+                    <AppSessionTranscriptSourceProvider sessionId={session.id} serverId={serverId}>
+                        <ChatList session={session} sessionSurfaceKey="work-visibility" approvalRequests={approvalRequests}
+                            onEditPendingMessage={() => {}} />
+                    </AppSessionTranscriptSourceProvider>
+                </AppPaneProvider>
             </InjectedAuthProvider>);
         });
         for (let pass = 0; pass < 8; pass++) {
             await act(async () => { flushResizeObservers(); await vi.runOnlyPendingTimersAsync(); });
         }
-        const hasRow = (id: string) => transcript.querySelector(
+        const findRow = (id: string) => transcript.querySelector(
             `[data-testid="transcript-message-${id}"],[data-testid="${TRANSCRIPT_WEB_TOOL_CALL_PREPEND_ANCHOR_TEST_ID_PREFIX}${id}"]`,
-        ) !== null;
+        );
+        const hasRow = (id: string) => findRow(id) !== null;
         expect(hasRow('work-start')).toBe(true);
         expect(hasRow('work-answer')).toBe(true);
-        return { hasRow, transcript };
+        return { findRow, hasRow, transcript };
     }
 
     it('renders the ordinary step and actionable rows in a Shown transcript', async () => {
@@ -524,16 +536,14 @@ describe('Work tool visibility in the mounted Session transcript', () => {
     });
 
     it('keeps the confidential approval pointer attached to its tool in Shown', async () => {
-        const { hasRow, transcript } = await openTranscript('shown', true);
-        expect(hasRow('work-credential-tool')).toBe(true);
-        expect(transcript.querySelector('[data-testid="approval-pending-pointer"]')).not.toBeNull();
+        const { findRow } = await openTranscript('shown', true);
+        expect(findRow('work-credential-tool')?.querySelector('[data-testid="approval-pending-pointer"]')).toBeTruthy();
     });
 
     it('keeps the confidential approval pointer visible in Hidden (Presets and Crews U10, F2)', async () => {
-        const { hasRow, transcript } = await openTranscript('hidden', true);
+        const { findRow, hasRow } = await openTranscript('hidden', true);
         expect(hasRow('ordinary-read')).toBe(false);
-        expect(hasRow('work-credential-tool')).toBe(true);
-        expect(transcript.querySelector('[data-testid="approval-pending-pointer"]')).not.toBeNull();
+        expect(findRow('work-credential-tool')?.querySelector('[data-testid="approval-pending-pointer"]')).toBeTruthy();
     });
 
     it('reveals only the selected turn through its menu without persisting the disclosure (Presets and Crews U10, F2)', async () => {
@@ -785,7 +795,9 @@ describe('Plan step disclosure in the mounted Session transcript', () => {
         }
         if (mode === 'folding') {
             const headerIndex = renderer.getState().data.findIndex(item => item.kind === 'transcript-plan-step');
+            // Let the virtualizer measure the leading rows before moving the reading anchor into the step.
             await scrollToRow(headerIndex + 3);
+            await scrollToRow(headerIndex + 4);
             expect(renderer.getState().start).toBeGreaterThan(headerIndex);
             const header = transcript.querySelector<HTMLElement>('[data-testid="transcript-plan-step:work"]');
             expect(header).not.toBeNull();

@@ -97,7 +97,10 @@ it('keeps cockpit hooks, Back and persisted selection inside its standalone tree
         expect(cockpitStateType).toBe('tab');
         expect(rootInside).toBe(rootOutside);
         // Expo Router 58 exposes its root route tree without a navigator type.
-        expect(rootInside?.getState()).toMatchObject({ routes: [{ name: 'index' }] });
+        if (typeof rootInside !== 'object' || rootInside === null || !('getState' in rootInside) || typeof rootInside.getState !== 'function') {
+            throw new Error('Expected the root navigator state reader');
+        }
+        expect(rootInside.getState()).toMatchObject({ routes: [{ name: 'index' }] });
         expect(cockpitTheme).toBe(rootTheme);
         expect(rootTheme?.colors.background).not.toBe('transparent');
         await act(async () => { setAtmosphereBehind?.('wallpaper'); });

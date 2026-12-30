@@ -4,6 +4,7 @@ import type { BackendTargetRefV2 } from '@happier-dev/protocol';
 
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import type { ResolvedTerminalRequest } from '@/terminal/runtime/terminalConfig';
+import type { TerminalHostAdapter } from '@/integrations/terminal/host/_types';
 
 import { resolveDaemonCliSubcommandFromBackendTarget } from '../backendTargetRouting';
 import { resolveBundledPluginMetadataForBackendTarget } from '../bundledBackendPluginMetadata';
@@ -74,6 +75,7 @@ export function runsInSessionHost(input: Readonly<{
 
 export async function routeSpawnModeAndWaitForWebhook(input: Readonly<{
   terminalRequest: ResolvedTerminalRequest;
+  admittedAgentManagerAdapter?: TerminalHostAdapter;
   terminalPresentation?: Awaited<ReturnType<NonNullable<BackendExecutionSurfaces['resolveTerminalPresentation']>>>;
   directory: string;
   options: SpawnSessionOptions;
@@ -364,6 +366,7 @@ export async function routeSpawnModeAndWaitForWebhook(input: Readonly<{
     startingMode,
     onUntrackedHostedChild: params.onUntrackedHostedChild,
     terminalRequest: effectiveTerminalRequest,
+    admittedAgentManagerAdapter: params.admittedAgentManagerAdapter,
     directory: params.directory,
     trackedSpawnOptions: params.trackedSpawnOptions,
     normalizedExistingSessionId: params.normalizedExistingSessionId,

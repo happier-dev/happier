@@ -101,12 +101,19 @@ export type HappierWorkStatusColors = Readonly<{
   danger: HappierWorkStateColors;
 }>;
 
-/** `#RRGGBB` at an alpha; a non-hex colour (a custom theme's rgba) has no softened form. */
-export function softenHappierWorkColor(color: string, alpha: number): string | null {
+/**
+ * `#RRGGBB` at an alpha; a non-hex colour (a custom theme's rgba) has no softened form. A theme that publishes CSS
+ * variables is mixed by the browser, over `ground` when the result must stay opaque. React Native Web keeps an
+ * unparsed colour only when it starts with `var(`, so the mix is the fallback of a variable nobody sets.
+ */
+export function softenHappierWorkColor(color: string, alpha: number, ground = 'transparent'): string | null {
+  if (color.trim().startsWith('var(')) {
+    return `var(--happier-unset, color-mix(in srgb, ${color.trim()} ${Number((alpha * 100).toFixed(1))}%, ${ground}))`;
+  }
   const hex = /^#([0-9a-fA-F]{6})$/u.exec(color.trim());
   if (!hex) return null;
   const value = parseInt(hex[1]!, 16);
-  return `rgba(${(value >> 16) & 0xff}, ${(value >> 8) & 0xff}, ${value & 0xff}, ${alpha})`;
+  return layOver(`rgba(${(value >> 16) & 0xff}, ${(value >> 8) & 0xff}, ${value & 0xff}, ${alpha})`, ground);
 }
 
 /** A translucent tint laid over an opaque fill, as the one opaque colour it shows; unparseable input keeps the tint. */
@@ -166,7 +173,7 @@ export function resolveHappierWorkStatusSurfaceStyle(
     // The ring speaks; the wash only warms the paper (lab `.uwr-hold.st-need`: 4% on light paper, 7% on
     // dark, where the same hue needs more presence). A heavier wash turns a reading card into an amber slab.
     backgroundColor: layOver(tone === 'attention'
-      ? softenHappierWorkColor(state.border, attentionWashAlpha(colors.surface)) ?? state.background : state.background,
+      ? softenHappierWorkColor(state.border, attentionWashAlpha(colors.surface), colors.surface) ?? state.background : state.background,
       colors.surface),
     ...(halo ? { boxShadow: `0 0 0 3px ${halo}` } : null),
   };

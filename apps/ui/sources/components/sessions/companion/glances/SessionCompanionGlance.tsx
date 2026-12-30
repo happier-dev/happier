@@ -61,6 +61,9 @@ export function SessionCompanionGlance(props: Readonly<{
     instanceView?: SessionCompanionInstanceView;
     /** False until the item is first in view: a plugin's executable body waits for it. */
     bodyPresented?: boolean;
+    readEnabled?: boolean;
+    /** Overview's groups above already list the agents at work; Running keeps the plan and the services. */
+    workAbove?: boolean;
     measurementOnly: boolean;
     testID: string;
 }>): React.ReactElement | null {
@@ -74,10 +77,10 @@ export function SessionCompanionGlance(props: Readonly<{
     };
     switch (props.entry.kind) {
         case 'changes': return <ChangesGlance {...common} />;
-        case 'local_services': return <LocalServicesGlance {...common} />;
-        case 'environment': return <EnvironmentGlance {...common} session={props.session} />;
-        case 'running': return <RunningGlance {...common} session={props.session} />;
-        case 'usage': return <UsageGlance {...common} session={props.session} />;
+        case 'local_services': return <LocalServicesGlance {...common} readEnabled={props.readEnabled} />;
+        case 'environment': return <EnvironmentGlance {...common} session={props.session} readEnabled={props.readEnabled} />;
+        case 'running': return <RunningGlance {...common} session={props.session} workAbove={props.workAbove} />;
+        case 'usage': return <UsageGlance {...common} session={props.session} readEnabled={props.readEnabled} />;
         case 'links': return <LinksGlance {...common} />;
         case 'pane': return <PaneLinkRow {...common} paneId={props.entry.ref.paneId} />;
         case 'instance': return <PluginGlance {...common} session={props.session} instance={props.entry.ref.instance} bodyPresented={props.bodyPresented !== false} {...(props.instanceView ? { instanceView: props.instanceView } : {})} />;

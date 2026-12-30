@@ -81,6 +81,8 @@ tauri-nspanel = { git = "https://github.com/ahkohd/tauri-nspanel", branch = "v2.
 window-vibrancy = "=0.8.1"
 
 [target."cfg(target_os = \"windows\")".dependencies]
+dirs = "7"
+ring = "0.17"
 # Two WebView2 versions on purpose: 0.38 for our own child views (vendored wry 0.55.1), 0.39 for windows Tauri opens (its wry 0.57).
 webview2-com = "0.38"
 webview2-com-039 = { package = "webview2-com", version = "0.39.1" }

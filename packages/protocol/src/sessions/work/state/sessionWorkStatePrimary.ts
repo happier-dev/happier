@@ -1,7 +1,95 @@
 import { z } from '../../../zodRuntimePolicy.js';
 
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
-import { SessionWorkStateItemV1Schema, type SessionWorkStateWriteItemV1 } from './sessionWorkStateV1.js';
+import { sameStrictJsonValue } from '../../../json/strictJsonValue.js';
+import type { SessionGoalSetRequestV1 } from './sessionWorkStateRpc.js';
+import { SessionWorkStateItemV1Schema, type SessionWorkStateItemV1, type SessionWorkStateV1, type SessionWorkStateWriteItemV1 } from './sessionWorkStateV1.js';
+
+export const SESSION_GOAL_REVISION_CONFLICT = 'goal_revision_conflict' as const;
+export const SESSION_GOAL_CONDITIONS_OPEN = 'goal_conditions_open';
+
+export function readSessionWorkStatePrimaryGoalV1(workState: SessionWorkStateV1 | null) {
+  return workState ? readSessionWorkStatePrimaryItemV1(workState.items.filter(item => item.kind === 'goal'), workState.primaryItemId) : null;
+}
+
+function readSessionGoalAtRevisionV1(workState: SessionWorkStateV1 | null, expectedRevision: string | null) {
+  const goal = readSessionWorkStatePrimaryGoalV1(workState);
+  return goal !== null && (goal.revision ?? null) === expectedRevision ? goal : null;
+}
+
+export function matchesSessionGoalRevisionV1(workState: SessionWorkStateV1 | null, expectedRevision: string | null): boolean {
+  return readSessionGoalAtRevisionV1(workState, expectedRevision) !== null;
+}
+
+/**
+ * The answers that count for the Goal as it reads now. The Goal also keeps what was said about a condition nobody
+ * changed, under the revision it was given for: a line may still show it, nothing may be settled with it.
+ */
+export function readCurrentSessionGoalConditionAnswersV1(goal: Pick<SessionWorkStateItemV1, 'revision' | 'conditionAnswers'>) {
+  return goal.conditionAnswers?.filter(answer => answer.revision === goal.revision);
+}
+
+export function areSessionGoalConditionsMetV1(goal: Pick<SessionWorkStateItemV1, 'revision' | 'conditions' | 'conditionAnswers'>): boolean {
+  if (!goal.conditions?.length) return true;
+  const answers = readCurrentSessionGoalConditionAnswersV1(goal);
+  const checks = new Map(answers?.filter(answer => 'invocation' in answer).map(answer => [answer.conditionId, answer]));
+  const people = new Map(answers?.filter(answer => 'person' in answer).map(answer => [answer.conditionId, answer.person]));
+  return goal.conditions.every(condition => {
+    const check = checks.get(condition.id);
+    if (condition.proof !== 'person') return check?.verdict === 'met';
+    const person = people.get(condition.id);
+    if (person?.answer !== 'yes') return false;
+    if (condition.kind === 'qualitative') return true;
+    return check?.verdict === 'met' && check.evidence?.some(reference => reference.kind === 'person'
+      && reference.accountId === person.accountId && reference.answeredAt === person.answeredAt);
+  });
+}
+
+/** A fixed suite loses scope if even one formerly required case is absent. */
+export function hasRemovedSessionGoalCasesV1(before: readonly string[] | undefined, after: readonly string[] | undefined): boolean {
+  return before?.some(caseId => !after?.includes(caseId)) ?? false;
+}
+
+/** Taking required cases out changes what was agreed, so somebody has to say why. */
+export function removesSessionGoalCasesWithoutReasonV1(
+  goal: SessionWorkStateItemV1 | null | undefined,
+  request: Pick<SessionGoalSetRequestV1, 'conditions' | 'conditionChangeReason'>,
+): boolean {
+  if (!request.conditions || request.conditionChangeReason?.trim()) return false;
+  const proposed = new Map(request.conditions.map(condition => [condition.id, condition.caseIds]));
+  return goal?.conditions?.some(condition => hasRemovedSessionGoalCasesV1(condition.caseIds, proposed.get(condition.id))) ?? false;
+}
+
+export function readSessionGoalMutationRefusalV1(
+  workState: SessionWorkStateV1 | null,
+  expectedRevision: string | null | undefined,
+  request: Pick<SessionGoalSetRequestV1, 'status' | 'objective' | 'conditions' | 'conditionChangeReason'>,
+  authenticatedPresentPerson = false,
+): typeof SESSION_GOAL_REVISION_CONFLICT | typeof SESSION_GOAL_CONDITIONS_OPEN | 'invalid_parameters' | undefined {
+  const goal = readSessionWorkStatePrimaryGoalV1(workState);
+  if (expectedRevision !== undefined && (!goal || (goal.revision ?? null) !== expectedRevision)) {
+    return SESSION_GOAL_REVISION_CONFLICT;
+  }
+  if (removesSessionGoalCasesWithoutReasonV1(goal, request)) return 'invalid_parameters';
+  if (request.status !== 'complete') return undefined;
+  const conditioned = Boolean(goal?.conditions?.length || request.conditions?.length);
+  if (expectedRevision === undefined && !conditioned) return undefined;
+  if (expectedRevision === undefined && !authenticatedPresentPerson) return SESSION_GOAL_CONDITIONS_OPEN;
+  if (!goal || (request.objective !== undefined && request.objective !== goal.title)
+    || (request.conditions !== undefined && !sameStrictJsonValue(request.conditions, goal.conditions ?? []))) {
+    return SESSION_GOAL_REVISION_CONFLICT;
+  }
+  return authenticatedPresentPerson || areSessionGoalConditionsMetV1(goal) ? undefined : SESSION_GOAL_CONDITIONS_OPEN;
+}
+
+/** An admitted completion can reuse a native Goal that the owner already settled. */
+export function isSessionGoalCompletionAlreadyAppliedV1(
+  goal: SessionWorkStateItemV1 | null,
+  request: Pick<SessionGoalSetRequestV1, 'status' | 'tokenBudget'>,
+): boolean {
+  return request.status === 'complete' && goal?.status === 'complete' && goal.providerStatus === 'complete'
+    && (request.tokenBudget === undefined || request.tokenBudget === goal.tokenBudget);
+}
 
 export const SessionWorkDisplayItemV1Schema = lazyZodSchema(() => z.strictObject(z.pick(SessionWorkStateItemV1Schema, {
   id: true, kind: true, title: true, status: true, statusReason: true,

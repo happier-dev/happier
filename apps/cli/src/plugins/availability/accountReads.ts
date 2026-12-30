@@ -1,8 +1,9 @@
 import axios from '@/api/client/credentialAxios';
+import { readWithCommandHomeWait } from '@/api/client/silentHomeWait';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import type { StoredCredentials } from '@/persistence';
-import { createDefaultPluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import {
     PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentReadActionOutputV1Schema, PluginAvailabilityIntentsListActionOutputV1Schema,
@@ -20,18 +21,28 @@ export type AccountPluginDeclarationCensus = Readonly<{
         'intent' | 'machineDeclarations' | 'currentDeclaration'>>;
 }>;
 
-export async function postAvailability(input: AccountReadBinding, path: string, body: unknown): Promise<unknown> {
+async function sendAvailability(input: AccountReadBinding, path: string, body: unknown, timeout: number): Promise<unknown> {
     input.signal?.throwIfAborted();
     // The Home answers a Restricted computer only with this installation's signature too.
     const installationProof = readRestrictedMachineCredentialScope(input.credentials.token)
-        ? await createDefaultPluginInstallationPublisherHeader({ method: 'POST', path, body }) : null;
+        ? await (await import('@/plugins/installations/publisherProof'))
+            .createDefaultPluginInstallationPublisherHeader({ method: 'POST', path, body })
+        : null;
     const response = await axios.post(`${input.serverUrl.replace(/\/+$/, '')}${path}`, body, {
         headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${input.credentials.token}`,
             ...(installationProof ? { [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: installationProof } : {}) },
-        timeout: 0, ...(input.signal ? { signal: input.signal } : {}),
+        timeout, ...(input.signal ? { signal: input.signal } : {}),
     });
     input.signal?.throwIfAborted();
     return response.data;
+}
+
+export async function postAvailability(input: AccountReadBinding, path: string, body: unknown): Promise<unknown> {
+    return await sendAvailability(input, path, body, 0);
+}
+
+export async function readAvailability(input: AccountReadBinding, path: string, body: unknown): Promise<unknown> {
+    return await readWithCommandHomeWait(input.serverUrl, input, timeout => sendAvailability(input, path, body, timeout ?? 0));
 }
 
 export function snapshotIntentRead(pluginId: string, response: PluginAvailabilityIntentReadActionOutputV1): PluginAvailabilityIntentReadActionOutputV1 {
@@ -47,7 +58,7 @@ export function snapshotIntentRead(pluginId: string, response: PluginAvailabilit
 }
 
 export async function readCurrentAccountPluginIntent(input: AccountReadBinding & Readonly<{ pluginId: string; omitDeclarations?: true }>) {
-    const response = PluginAvailabilityIntentReadActionOutputV1Schema.parse(await postAvailability(input,
+    const response = PluginAvailabilityIntentReadActionOutputV1Schema.parse(await readAvailability(input,
         PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'], { pluginId: input.pluginId,
             ...(input.omitDeclarations ? { omitDeclarations: true } : {}) }));
     return snapshotIntentRead(input.pluginId, response);
@@ -68,7 +79,7 @@ export async function readNamedAccountPluginIntentReads(input: AccountReadBindin
     for (let start = 0; start < pluginIds.length; start += PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE) {
         const named = pluginIds.slice(start, start + PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE);
         const path = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'];
-        const response = await postAvailability(input, path, {
+        const response = await readAvailability(input, path, {
             pluginIds: named,
             ...(input.includeDeclarationIdentities ? {} : { omitDeclarations: true }),
             ...(input.omitUiArchivesWithoutOwnerSeal ? { omitUiArchivesWithoutOwnerSeal: true } : {}),
@@ -85,6 +96,22 @@ export async function readNamedAccountPluginIntentReads(input: AccountReadBindin
         throw new Error('plugin_account_execution_unavailable');
     }
     return reads;
+}
+
+/** Exact admitted intent facts for Machine and Session contribution availability. */
+export async function readCurrentAccountPluginEnablementIntents(input: AccountReadBinding & Readonly<{
+    pluginIds: readonly string[];
+    onDeclarationCensus?: (census: AccountPluginDeclarationCensus) => void;
+    failedPluginIds?: Set<string>;
+}>) {
+    const reads = await readNamedAccountPluginIntentReads({ ...input,
+        includeDeclarationIdentities: input.onDeclarationCensus !== undefined });
+    input.onDeclarationCensus?.({
+        accountScopeKey: resolveAccountSettingsScopeKey(input.credentials),
+        serverUrl: input.serverUrl,
+        reads,
+    });
+    return new Map([...reads].map(([pluginId, read]) => [pluginId, read.intent]));
 }
 
 /** Admits one validated page; callers that require a complete result refuse any failed read. */

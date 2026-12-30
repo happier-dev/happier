@@ -35,8 +35,7 @@ function reviewFixture() {
       homeName: 'Acme Home',
       requesterId: 'account-a',
       requesterName: 'Alice Example',
-      teamId: 'team-a',
-      teamName: 'Platform 🌍',
+      credentialScope: { kind: 'team' as const, teamId: 'team-a', teamName: 'Platform 🌍' },
     },
   };
 }
@@ -89,7 +88,7 @@ describe('Runner activation review', () => {
     const unicodeName = '界🌍'.repeat(64);
     expect(RunnerActivationReviewV1Schema.safeParse({
       ...reviewFixture(),
-      displayFacts: { ...reviewFixture().displayFacts, teamName: unicodeName },
+      displayFacts: { ...reviewFixture().displayFacts, credentialScope: { kind: 'team', teamId: 'team-a', teamName: unicodeName } },
     }).success).toBe(true);
     expect(RunnerActivationReviewV1Schema.safeParse({
       ...reviewFixture(),

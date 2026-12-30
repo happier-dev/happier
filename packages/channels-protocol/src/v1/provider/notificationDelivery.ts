@@ -141,6 +141,9 @@ export function createConversationNotificationDeliveryV1<TContext extends Conver
         if (result.kind === 'outcomeUnknown' || result.kind === 'partial') {
             return { ...identity, status: 'outcomeUnknown', code: 'plugin_notification_outcome_unknown' };
         }
+        if (result.kind === 'endpointArchived') {
+            return { ...identity, status: 'failed', code: result.recovery, retryable: false };
+        }
         return { ...identity, status: 'failed', code: 'notification_delivery_unavailable',
             retryable: result.kind === 'notDelivered' && result.retry !== 'never' };
     };

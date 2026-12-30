@@ -13,6 +13,8 @@ import {
   decodeSessionFollowSourceDataEncryptionKeyV1,
   resolveSessionFollowSourceKeyPreparationFailureV1,
   buildSessionFollowSourceKeyPrepareRequestV1,
+  prepareSessionFollowGuestSourceKeyV1,
+  type SessionFollowGuestSourceKeyRequestV1,
 } from './sessionFollowSourceKeyPreparationV1.js';
 import { RPC_ERROR_CODES } from '../../rpc/index.js';
 
@@ -65,6 +67,26 @@ describe('Session Follow source-key preparation V1', () => {
   it('returns only the strict installation outcome', () => {
     expect(SessionFollowSourceKeyPrepareResponseV1Schema.parse({ v: 1, outcome: 'installed' })).toEqual({ v: 1, outcome: 'installed' });
     expect(SessionFollowSourceKeyPrepareResponseV1Schema.safeParse({ v: 1, outcome: 'installed', sourceSessionId: 'source' }).success).toBe(false);
+  });
+
+  it('reuses the already sealed guest key when the requesting device reopens the Follow', async () => {
+    const requests: SessionFollowGuestSourceKeyRequestV1[] = [];
+    const result = await prepareSessionFollowGuestSourceKeyV1({
+      sourceSessionId: 'source',
+      destinationSessionId: 'destination',
+      requesterAccountId: 'requester',
+      sourceDataKey: null,
+      openDestinationDataKey: async () => { throw new Error('Already sealed'); },
+      createSessionCipher: () => { throw new Error('Already sealed'); },
+      randomBytes: () => { throw new Error('Already sealed'); },
+      request: async request => {
+        requests.push(request);
+        return { v: 1, outcome: 'installed' };
+      },
+    });
+
+    expect(result).toEqual({ kind: 'prepared' });
+    expect(requests).toEqual([{ method: 'GET', path: '/v2/sessions/destination/follows/source/guest-source-key' }]);
   });
 
   it('keeps a committed edge successful only when preparation is complete or unnecessary', () => {

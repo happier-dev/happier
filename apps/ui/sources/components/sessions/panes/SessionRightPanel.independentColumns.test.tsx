@@ -190,6 +190,58 @@ it('opens and closes People through the mounted rail without a Session Machine',
     } finally { await screen.unmount(); }
 });
 
+it('opens the Session route from the main page with Files open or closed beside it', async () => {
+    const { WorkspaceNavigationProvider } = await import('@/components/appShell/workspace/WorkspaceNavigationContext');
+    const { createWorkspaceState } = await import('@/components/appShell/workspace/workspaceState');
+    const { resolveCompactAppDestinations } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
+    const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+    const { WORKSPACE_OPEN_IN_WINDOW_ID } = await import('@/components/appShell/workspace/useWorkspaceOpenActions');
+    const popup = vi.fn<(href: string, target: string, features: string) => void>();
+    vi.stubGlobal('window', Object.assign(new EventTarget(), { open: popup }));
+    storage.getState().applyLocalSettings({ paneArrangement: 'editor', uiMultiPanePanelsEnabled: true }, { persist: false });
+    const serverId = runtime.serverId;
+    const scopeId = createSessionPaneScopeId('s1', serverId);
+    const panelProps = { sessionId: 's1', scopeId };
+    const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: true, workflows: false, friends: false } });
+    const target = { kind: 'session', params: { id: 's1', serverId } };
+    const state = createWorkspaceState({ id: 'session-tab', target, pinned: true, preview: false });
+    const workspace = {
+        active: true, state, catalog, canGoBack: false, canGoForward: false,
+        desktopPresentation: { serverId, accountId: 'account-a', layoutId: 'main' },
+        openHref: () => false, activateTab: () => {}, closeTab: () => {}, closeTabs: () => {}, dispatch: () => {},
+        navigationForTab: () => ({ push: () => {}, replace: () => {}, back: () => {} }),
+        registerBackStep: () => () => {}, back: () => {}, forward: () => {},
+    };
+    const screen = await renderScreen(<WorkspaceNavigationProvider value={workspace}><PresentedDetailNavigationProvider><runtime.Wrapper>
+        <AppPaneScopeHost scopeId={scopeId} arrangement="honour"
+            main={<div>Chat</div>} mainColumn={{ hideLabel: 'Hide Session', showLabel: 'Show Session', identity: { name: 'Test Session', mark: null } }}
+            rightSidebarAdapter={{ render: () => <SessionRightPanel {...panelProps} />, renderActionRail: () => <SessionActionRail /> }}
+            wrapScopeContent={content => <SessionRightSidebarProvider {...panelProps}>{content}</SessionRightSidebarProvider>} />
+    </runtime.Wrapper></PresentedDetailNavigationProvider></WorkspaceNavigationProvider>);
+    try {
+        await act(async () => {
+            runtime.pane.setMainTab('navigation');
+            runtime.pane.openRight({ tabId: 'files' });
+        });
+        expect(runtime.pane.scopeState?.mainTabId).toBe('navigation');
+        expect(runtime.pane.scopeState?.right).toMatchObject({ isOpen: true, activeTabId: 'files' });
+        const select = async () => {
+            const header = screen.findAllByType(RightSidebarPaneHeader).find(node => node.props.activeTabId === 'navigation');
+            const menu = header?.findByType(DropdownMenu);
+            expect(menu?.props.items).toEqual(expect.arrayContaining([expect.objectContaining({ id: WORKSPACE_OPEN_IN_WINDOW_ID })]));
+            await act(async () => { menu?.props.onSelect(WORKSPACE_OPEN_IN_WINDOW_ID); });
+        };
+        await select();
+        await act(async () => { runtime.pane.closeRight(); });
+        expect(runtime.pane.scopeState?.right.isOpen).toBe(false);
+        await select();
+        expect(popup.mock.calls.map(([href]) => {
+            const params = new URL(href, 'https://app.test').searchParams;
+            return { serverId: params.get('serverId'), address: JSON.parse(params.get('address') ?? 'null') };
+        })).toEqual(Array.from({ length: 2 }, () => ({ serverId, address: { kind: 'destination', target } })));
+    } finally { await screen.unmount(); vi.unstubAllGlobals(); }
+});
+
 it('jumps from Navigation to Chat while keeping the open Files companion', async () => {
     const prompt = {
         id: 'm1', localId: null, seq: 1, createdAt: 1000, kind: 'user-text',

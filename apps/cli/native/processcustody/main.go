@@ -81,6 +81,8 @@ usage:
   happier-process-custody held-launch [--job=<name>] [--windows-verbatim] -- <command> [args...]
   happier-process-custody process-census [--scope=own_principal|all] [--pids=<csv>] [--caller-pid=<pid>] [--job=<verified-name>]...
   happier-process-custody windows-program-files
+  happier-process-custody windows-protected-acl <path>
+  happier-process-custody windows-protect-acl <path> <directory|file>
   happier-process-custody vitals-sample [--extras]
   happier-process-custody platform-facts volumes|power
   happier-process-custody keep-awake
@@ -132,6 +134,10 @@ func main() {
 		err = processCensusCommand(rest)
 	case "windows-program-files":
 		err = windowsProgramFilesCommand(rest)
+	case "windows-protected-acl":
+		err = windowsProtectedACLCommand(rest)
+	case "windows-protect-acl":
+		err = windowsProtectACLCommand(rest)
 	case "vitals-sample":
 		err = vitalsSampleCommand(rest)
 	case "platform-facts":

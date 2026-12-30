@@ -4,7 +4,7 @@ import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerpr
     PluginAccountCollectionContributionV1Schema, type PluginContributionIdentityV1 } from '@happier-dev/protocol';
 import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
 import { projectPluginAccountCollectionDeclaration } from '@happier-dev/plugin-sdk/collections';
-import { TRIAGE_ISSUE_CHECKPOINT_COLLECTION_V1 } from '@happier-dev/triage-sources/runtime';
+import { TRIAGE_ISSUE_NOTIFICATION_CATEGORY_ID_V1, TRIAGE_ISSUE_CHECKPOINT_COLLECTION_V1 } from '@happier-dev/triage-sources/runtime';
 import { createHttpCollectionBoundary } from './accountPluginDataStorage.testkit';
 import { describe, expect, it, vi } from 'vitest';
 import { createTriageIssueEventSourceAdapterV1, TriageIssueEventSourceConfigV1Schema } from '@happier-dev/triage-sources/runtime';
@@ -14,11 +14,17 @@ import { logger } from '@/ui/logger';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createStablePluginConnectedAccountsHost } from '../invocation/services/connectedAccounts';
 import type { PluginConnectedAccountBindingScope } from '../invocation/services/types';
+import { createUnavailablePluginServices } from '../invocation/services/unavailable';
 import { createAccountPluginDataStorageHost } from './accountPluginDataStorage';
 import { runSentryIssueObserver } from '../../../../../../packages/plugins/sentry/src/source/issueObserver';
 import { scanSentrySource } from '../../../../../../packages/plugins/sentry/src/source/operations';
 import { encodeSentryInstanceConfiguration } from '../../../../../../packages/plugins/sentry/src/instances/sentryInstanceConfiguration';
 import { SENTRY_ACTION_IDS, SENTRY_CONNECTED_ACCOUNT_PURPOSE, SENTRY_SCOPE_SEPARATOR } from '../../../../../../packages/plugins/sentry/src/sentryContracts';
+import { projectAccountNoticeInboxItemV1, readAccountNoticeArtifactV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { TRIAGE_SOURCES_READ_CONFIGURED_ACTION_REF_V1 } from '@happier-dev/triage-protocol/v1';
+import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { createPlainAccountArtifactHttpBoundary } from '@/api/artifacts/accountArtifactStore.testkit';
+import { createStablePluginNotificationsService } from '../invocation/services/notifications';
 import recorded from '../../../../../../packages/plugins/sentry/src/fixtures/issuesListPage2.json' with { type: 'json' };
 
 const PLUGIN_ID = 'happier.sentry';
@@ -289,4 +295,145 @@ describe('issue observer through real Account storage', () => {
         expect(await collection.batch([{ kind: 'put', value: row.value, expectedRevision: 'absent' }]))
             .toMatchObject({ status: 'conflict' });
     });
+});
+
+it.each([
+    { firstLabel: 'Checkout alerts', otherLabel: 'Payments alerts' },
+    { firstLabel: undefined, otherLabel: undefined },
+])('keeps separate Inbox notices for two watched sources ($firstLabel, $otherLabel)', async ({ firstLabel, otherLabel }) => {
+    const otherInstance = { ...instance,
+        instance: { ...instance.instance, sourceInstanceId: '2f1c9c4e-8c1f-4a53-9c2a-4c9a7b1d3e06' },
+        binding: { ...instance.binding, account: { ...instance.binding.account, accountId: 'account-2' } },
+    };
+    const definitions = [
+        definition,
+        { ...definition, automationId: 'automation-2', triggerId: 'trigger-2',
+            sourceSelectorId: '00000000-0000-4000-8000-000000000002',
+            sourceConfig: { ...source, checkPeriodMs: 60_000 } },
+        { ...definition, automationId: 'automation-3', triggerId: 'trigger-3',
+            sourceSelectorId: '00000000-0000-4000-8000-000000000003',
+            sourceInstanceId: otherInstance.instance.sourceInstanceId, sourceConfig: { ...source, instance: otherInstance } },
+    ];
+    // The catalog's saved definition can predate a display-only source edit.
+    const configuredInstances = [
+        { ...instance, ...(firstLabel && { locator: { v: 1 as const, displayLabel: firstLabel } }) },
+        { ...otherInstance, ...(otherLabel && { locator: { v: 1 as const, displayLabel: otherLabel } }) },
+    ];
+    const controller = new AbortController();
+    const signal = controller.signal;
+    const home = createPlainAccountArtifactHttpBoundary();
+    const store = createAccountArtifactStore({ credentials: home.credentials, getAccountEncryptionMode: async () => 'plain' });
+    const checkpoint = TRIAGE_ISSUE_CHECKPOINT_COLLECTION_V1;
+    const collectionBoundary = createHttpCollectionBoundary(checkpoint.indexes, 'plain');
+    const storage = createAccountPluginDataStorageHost({
+        contracts: [normalizePluginAccountCollectionContractV1({ pluginId: PLUGIN_ID,
+            contribution: PluginAccountCollectionContributionV1Schema.parse(projectPluginAccountCollectionDeclaration(checkpoint.id, checkpoint)) })],
+        readCredentials: async () => home.credentials,
+        isCurrentAccount: () => true,
+        resolveAccountScopeKey: () => 'watch-storage-fixture',
+        resolveBaseUrl: () => 'https://watch-storage.example.test',
+        resolveAccountEncryptionCurrentness: async () => ({ mode: 'plain', version: 1, signingKeyFingerprint: null,
+            contentKeyFingerprint: null, updatedAt: 1, recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } }),
+        http: collectionBoundary.http,
+    }).bind({ pluginId: PLUGIN_ID, occurrenceId: 'watch-storage', signal, isOccurrenceCurrent: () => !signal.aborted });
+    const seed = { plugin: { id: PLUGIN_ID, version: '0.0.0' },
+        contribution: { id: 'issue-observer', qualifiedId: PLUGIN_ID + '/backgroundServices/issue-observer' },
+        surface: 'background', occurrenceId: 'watch-storage', correlationId: 'watch-storage', signal,
+        isOccurrenceCurrent: () => !signal.aborted } as const;
+    const notifications = createStablePluginNotificationsService(seed, {
+        categories: [{ pluginId: PLUGIN_ID, definition: { id: TRIAGE_ISSUE_NOTIFICATION_CATEGORY_ID_V1,
+            kind: 'plugin', title: 'Watched issues', eventIds: [] } }],
+        channels: [], async activateChannel() {}, readChannel: () => null,
+        resolveNoticeArtifacts: async () => ({ accountId: 'owner', store }),
+    });
+    let firstSourceResolved = false;
+    const scans: string[] = [];
+    const scanServices: Parameters<typeof scanSentrySource>[1]['services'] = {
+        connectedAccounts: {
+            ...createUnavailablePluginServices().connectedAccounts,
+            listAccounts: async () => ({ status: 'complete', accounts: configuredInstances.map(({ binding }) => ({
+                account: binding.account, displayName: binding.account.accountId, state: 'connected',
+                connectedAccountOrigins: ['https://us.sentry.io'], connectedAccountBases: ['https://us.sentry.io'],
+            })) }),
+            materializeListedAccount: async ({ account }) =>
+                ({ kind: 'httpHeaders', headers: { authorization: 'Bearer fixture-' + account.accountId } }),
+        },
+        http: createPluginHttpFixture({ request: async input => {
+            const credential = new Headers(input.headers).get('authorization');
+            if (credential === null) throw new Error('Expected the watched source credentials');
+            scans.push(credential);
+            return { status: 200, finalUrl: input.url, headers: recorded.headers,
+                body: new TextEncoder().encode(JSON.stringify([{ ...recorded.body[0],
+                    status: firstSourceResolved && credential === 'Bearer fixture-account-1' ? 'resolved' : 'unresolved' }])) };
+        } }),
+    };
+    const context = { ...seed, materialization: definition.observationTransport.watcherMaterializationRef,
+        services: { storage: { account: storage }, notifications, events: { host: { subscribe: () => ({ dispose() {} }) } },
+            actions: { execute: async (action: string | PluginContributionIdentityV1, raw: unknown) => {
+                if (action === 'automation.event.sources.list') return { kind: 'page', revision: '1', definitions, nextCursor: null };
+                if (action === 'automation.event.source.status.report') return {};
+                if (action === 'automation.event.admit') return {
+                    results: (raw as { definitions: readonly unknown[] }).definitions.map(() => ({ kind: 'observed', checkpointSafe: true })),
+                };
+                if (typeof action === 'object' && action.localId === SENTRY_ACTION_IDS.scan) {
+                    const invocation = ActionInvokeInputSchema.parse({ action, input: raw });
+                    return scanSentrySource(invocation.input, { signal, services: scanServices });
+                }
+                if (typeof action === 'object' && action.localId === TRIAGE_SOURCES_READ_CONFIGURED_ACTION_REF_V1.localId) {
+                    return { kind: 'read', status: 'complete', instances: configuredInstances.map(configured =>
+                        ({ v: 1, lifecycle: 'active', configured })) };
+                }
+                throw new Error('Unexpected observer Action');
+            } },
+        },
+    } as unknown as BackgroundServiceContext;
+    const readNotices = () => Promise.all([...home.rows.keys()].map(async id => {
+        const artifact = await store.read(id, { includeSharedAudience: false });
+        return { id, notice: artifact && readAccountNoticeArtifactV1(artifact) };
+    }));
+    const projectInboxRow = ({ id, notice }: Awaited<ReturnType<typeof readNotices>>[number]) => notice
+        && projectAccountNoticeInboxItemV1({ artifactId: id, serverId: 'watch-home', createdAt: 0,
+            header: notice, pageRoute: '/inbox', pluginDisplayName: 'Sentry' });
+    vi.useFakeTimers();
+    const running = runSentryIssueObserver(context);
+    try {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(scans.sort()).toEqual(['Bearer fixture-account-1', 'Bearer fixture-account-2']);
+        const opened = await readNotices();
+        expect(opened).toHaveLength(2);
+        const first = opened.find(row => row.notice?.investigation?.entry.sourceInstanceId === SOURCE_INSTANCE_ID);
+        const other = opened.find(row => row.notice?.investigation?.entry.sourceInstanceId === otherInstance.instance.sourceInstanceId);
+        expect(first?.notice).toMatchObject({ healthPhase: 'open', status: 'open', resolved: false });
+        expect(other?.notice).toMatchObject({ healthPhase: 'open', status: 'open', resolved: false,
+            investigation: { entry: { entryRef: first?.notice?.investigation?.entry.entryRef } } });
+
+        if (!first || !other) throw new Error('Expected both watched issue notices');
+        const readByline = (row: ReturnType<typeof projectInboxRow>) =>
+            row && ('sourceLabel' in row ? row.sourceLabel : row.source.displayName);
+        expect([readByline(projectInboxRow(first)), readByline(projectInboxRow(other))])
+            .toEqual([firstLabel ?? 'Sentry', otherLabel ?? 'Sentry']);
+
+        firstSourceResolved = true;
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(scans.filter(credential => credential === 'Bearer fixture-account-1')).toHaveLength(2);
+        expect(scans.filter(credential => credential === 'Bearer fixture-account-2')).toHaveLength(1);
+        const recovered = await readNotices();
+        expect(recovered).toHaveLength(2);
+        expect(recovered).toEqual(expect.arrayContaining([
+            { id: first?.id, notice: expect.objectContaining({ healthPhase: 'recovered', status: 'open', resolved: false }) },
+            other,
+        ]));
+
+        expect(recovered.map(projectInboxRow)).toContainEqual(projectInboxRow(other));
+
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(scans.filter(credential => credential === 'Bearer fixture-account-1')).toHaveLength(3);
+        expect(scans.filter(credential => credential === 'Bearer fixture-account-2')).toHaveLength(2);
+        expect(await readNotices()).toEqual(recovered);
+    } finally {
+        controller.abort();
+        await running;
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+    }
 });

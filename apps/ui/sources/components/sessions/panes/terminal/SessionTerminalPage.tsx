@@ -38,6 +38,7 @@ import { t } from '@/text';
 import { toTestIdSafeValue } from '@/utils/ui/toTestIdSafeValue';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { SessionTerminalList } from '@/components/sessions/terminal/strip/SessionTerminalList';
+import { useSessionShellAvailability } from '@/hooks/machine/useMachineShellAvailability';
 import { useAppPaneContext } from '@/components/appShell/panes/AppPaneProvider';
 import { selectSessionTerminalWorkspaceHost } from '@/components/sessions/terminal/sessionTerminalWorkspace';
 
@@ -64,6 +65,8 @@ export const SessionTerminalPage = React.memo(function SessionTerminalPage(props
     const serverId = parseSessionPaneScopeId(props.scopeId)?.address?.serverId ?? null;
     const context = useSessionTerminalDescribeContext(props.sessionId, serverId);
     const machineTarget = useSessionMachineTarget(props.sessionId, serverId);
+    const { canOpenNewShell } = useSessionShellAvailability({ active: true, machineId: machineTarget?.machineId ?? null,
+        serverId, sessionId: props.sessionId });
     const onOpenUrl = useOpenSessionTerminalUrl(props.scopeId, props.sessionId, serverId, workspace, machineTarget?.machineId ?? null);
     const tabs = useSessionTerminalTabDescriptors({ sessionId: props.sessionId, scopeId: props.scopeId, workspace, context });
     const openJump = useOpenTerminalJump();
@@ -73,7 +76,7 @@ export const SessionTerminalPage = React.memo(function SessionTerminalPage(props
         if (!result.ok) presentTerminalActionFailure(result);
         return result;
     }, [execute]);
-    const tabMenu = useSessionTerminalTabMenu({ scopeId: props.scopeId, workspace, tabs, run });
+    const tabMenu = useSessionTerminalTabMenu({ scopeId: props.scopeId, workspace, tabs, run, canOpenNewShell });
     const renderTerminal = React.useCallback((member: SessionTerminalMemberV1, descriptor: SessionTerminalDescriptor, focused: boolean) => (
         <SessionEmbeddedTerminalPane
             key={member.id}
@@ -96,6 +99,7 @@ export const SessionTerminalPage = React.memo(function SessionTerminalPage(props
             tabs={tabs}
             context={context}
             onAction={run}
+            canOpenNewShell={canOpenNewShell}
             tabMenu={tabMenu}
             onOpenJump={onOpenJump}
             onOpenUrl={onOpenUrl}
@@ -110,6 +114,7 @@ export const SessionTerminalPageView = React.memo(function SessionTerminalPageVi
     workspace: SessionTerminalWorkspaceV1;
     tabs: readonly SessionTerminalTabDescriptor[];
     context: SessionTerminalDescribeContext;
+    canOpenNewShell?: boolean;
     onAction: (actionId: SessionTerminalAction, input: Readonly<Record<string, unknown>>) => void;
     tabMenu?: Pick<ReturnType<typeof useSessionTerminalTabMenu>, 'items' | 'select'> | null;
     onOpenJump?: () => void;
@@ -248,14 +253,14 @@ export const SessionTerminalPageView = React.memo(function SessionTerminalPageVi
                             interactiveTargetGapPx={0}
                         />
                     ) : null}
-                    <IconButton
+                    {props.canOpenNewShell !== false ? <IconButton
                         testID={testId('new-shell')}
                         accessibilityLabel={t('terminalWorkspace.actions.newShell')}
                         onPress={openShell}
                         iconName="plus"
                         size={32}
                         interactiveTargetGapPx={0}
-                    />
+                    /> : null}
                 </View>
             </View>
             {place || nextHalf ? (
@@ -299,7 +304,7 @@ export const SessionTerminalPageView = React.memo(function SessionTerminalPageVi
                             title={t('terminalWorkspace.states.empty')}
                             iconName="terminal"
                             scene="noTerminal"
-                            action={{ label: t('terminalWorkspace.states.emptyAction'), onPress: openShell, testID: testId('empty-new-shell') }}
+                            action={props.canOpenNewShell !== false ? { label: t('terminalWorkspace.states.emptyAction'), onPress: openShell, testID: testId('empty-new-shell') } : undefined}
                         />
                     </View>
                 )}

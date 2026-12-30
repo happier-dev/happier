@@ -3,6 +3,9 @@ import { z } from '../../zodRuntimePolicy.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { PluginContributionIdentityV1Schema } from '../../plugins/contributionIdentity.js';
 
+/** The stored error of a call whose turn ended without a result. The Agent reads it; the App shows its own sentence. */
+export const UNANSWERED_TOOL_RESULT_ERROR = 'The turn ended before a tool result was received. The operation may have taken effect.';
+
 export const ToolNormalizationProtocolSchema = lazyZodSchema(() => z.enum(['acp', 'codex', 'claude']));
 export type ToolNormalizationProtocol = z.infer<typeof ToolNormalizationProtocolSchema>;
 

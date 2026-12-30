@@ -116,14 +116,14 @@
     "description": "Claude Code や Codex の利用上限に達しても、セッションはリセットを待って再開。アカウントをまとめて切り替えることも。",
     "ogTitle": "利用上限でセッションを終わらせない。",
     "ogDescription": "セッションは利用上限をまたいで居場所を保ち、リセットを待って作業を拾い直します。1 つのアカウントでも、まとめた複数のアカウントでも。",
-    "ogImageAlt": "Happier のワードマークと、その下の言葉：あらゆる AI コーディングエージェントに、1 つのクライアント。"
+    "ogImageAlt": "Run anywhere：ノートパソコン、サーバー、クラウドサンドボックス、チームサーバーで働くエージェントたち。"
   },
   "/features/terminal": {
     "title": "Claude Code と Codex、ターミナルとアプリで",
     "description": "Claude Code、Codex、OpenCode をターミナルで使いながら、スマートフォンで同じセッションを確認できます。各エージェントへの接続方法をご覧ください。",
     "ogTitle": "Claude Code、Codex、OpenCode のターミナルはそのまま、アプリからも",
     "ogDescription": "1 つのセッションに 2 つのフロントエンド。シェルの中のベンダー自身の TUI と、スマートフォンの Happier。切り替えの両側で、同じセッション ID、同じトランスクリプト、同じキュー。",
-    "ogImageAlt": "Happier のワードマークと、その下の言葉：あらゆる AI コーディングエージェントに、1 つのクライアント。"
+    "ogImageAlt": "Hands on：ジーンズのポケットに入ったスマートフォンが、エージェントを続行させてよいか尋ねている。ボタンは Deny と Allow once。"
   },
   "/security": {
     "title": "Happier のエンドツーエンド暗号化 — リレーの見え方",

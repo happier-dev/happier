@@ -10,6 +10,7 @@ import {
 } from '@happier-dev/protocol/marketplace';
 import { projectBotTemplateArtifactHeaderV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { HAPPIER_COMMUNITY_SOURCE_ID } from '@happier-dev/protocol/registries';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createRegistryNpmPackageFixture, createRegistryPluginCatalogFixture } from '@/dev/testkit/fixtures/registryPluginCatalog';
 import { installPromptRegistriesCommonModuleMocks } from '@/components/settings/prompts/registries/promptRegistriesScreenTestHelpers';
 
@@ -35,8 +36,9 @@ const { createPlainPromptLibraryCatalogHomeFixture } =
   await import('@/dev/testkit/harness/promptLibraryCatalogBoundary');
 const { waitForHomeGovernance } =
   await import('@/dev/testkit/harness/homeGovernanceHarness');
+const botFeatures = createRootLayoutFeaturesResponse({ features: { bots: { enabled: true } } });
 const { NewBotChooser } = await import('./NewBotChooser');
-const { listBundledBotTemplates } = await import('@happier-dev/plugins-bot-templates/catalog');
+const { listBundledBotTemplates, readBundledBotTemplate } = await import('@happier-dev/plugins-bot-templates/catalog');
 const { BotTemplateRecipientContent } =
   await import('@/components/sessions/bots/templates/BotTemplateRecipientScreen');
 
@@ -110,6 +112,7 @@ it('opens exact templates and returns to the chooser list when the collection st
     },
     'updated',
     {
+      serverFeatures: botFeatures,
       handleRequest: async (href) => {
         if (href === '/catalog.json') return Response.json(catalog);
         if (href === '/standalone.json') return Response.json({ v: 1, kind: 'happier-catalog', items: [{
@@ -128,8 +131,10 @@ it('opens exact templates and returns to the chooser list when the collection st
   const onClose = vi.fn();
   const screen = await renderScreen(<NewBotChooser onClose={onClose} />);
   await measureChooser(screen, 640);
-  expect(screen.findByTestId('new-bot.blank')).not.toBeNull();
-  expect(screen.findByTestId('new-bot.ask')).not.toBeNull();
+  await waitForHomeGovernance(() => {
+    expect(screen.findByTestId('new-bot.blank')).not.toBeNull();
+    expect(screen.findByTestId('new-bot.ask')).not.toBeNull();
+  });
   const rowId = `new-bot.template.plugin|${sourceId}|garden.bot`;
   await waitForHomeGovernance(() =>
     expect(screen.findByTestId(rowId)).not.toBeNull(),
@@ -201,6 +206,7 @@ it('continues an empty filtered Store page and lets the user choose either exact
     key: 'registry-sources',
     value: { v: 2, sources: [], disabledSourceIds: [deriveMarketplaceSourceId(DEFAULT_CURATED_MARKETPLACE_SOURCE_URL)] },
   }, 'updated', {
+    serverFeatures: botFeatures,
     handleExternalRequest: async (href) => {
       const url = new URL(href);
       if (url.pathname === '/-/v1/search') {
@@ -239,7 +245,11 @@ it('continues an empty filtered Store page and lets the user choose either exact
   expect(screen.findByTestId(rowId)).not.toBeNull();
 });
 
-async function renderChooserWithDrafts(width: number) {
+async function renderChooserWithDrafts(
+  width: number,
+  prepareReceived?: (fixture: Awaited<ReturnType<typeof createPlainPromptLibraryCatalogHomeFixture>>) => void,
+  handleRequest?: (path: string) => Promise<Response | null>,
+) {
   viewport(width);
   const fixture = await createPlainPromptLibraryCatalogHomeFixture('https://new-bot-drafts.test', {
     key: 'registry-sources',
@@ -249,12 +259,14 @@ async function renderChooserWithDrafts(width: number) {
       sources: [],
     },
   }, 'updated', {
+    serverFeatures: botFeatures,
     handleRequest: async (path) => {
       if (path === '/v2/account/session-drafts/read') return Response.json({ status: 'absent' });
       if (path === '/v1/kv/bulk') return Response.json({ values: [] });
-      return null;
+      return await handleRequest?.(path) ?? null;
     },
   });
+  prepareReceived?.(fixture);
   onTestFinished(async () => {
     await standardCleanup();
     await fixture.dispose();
@@ -277,26 +289,18 @@ async function renderChooserWithDrafts(width: number) {
   return screen;
 }
 
-it('owns Back from a nested phone route and returns to the preview on Cancel in the copy form', async () => {
+it('owns Back from a nested phone route', async () => {
   const screen = await renderChooserWithDrafts(390);
   const template = listBundledBotTemplates()[0]!;
   await screen.pressByTestIdAsync(`new-bot.template.bundled.${template.source.contributionId}`);
   await waitForHomeGovernance(() => expect(screen.findByTestId('bot-template-make-own')).not.toBeNull());
   expect(screen.findByTestId('bot-template:back')?.props.testID).toBeUndefined();
-  expect(screen.findByTestId('new-bot.back')).not.toBeNull();
-  await act(async () => {
-    await import('../templates/BotTemplateCopyForm');
-    await screen.pressByTestIdAsync('bot-template-make-own');
-  });
-  await waitForHomeGovernance(() => expect(screen.findByTestId('bot-template-copy-name')?.props.value).toBe(template.identity.name));
-  await screen.pressByTestIdAsync('bot-template-cancel');
-  expect(screen.findByTestId('bot-template-make-own')).not.toBeNull();
   expect(shownTemplate(screen)).toEqual(template.source);
   await screen.pressByTestIdAsync('new-bot.back');
   expect(shownTemplate(screen)).toBeUndefined();
 });
 
-it('switches the split chooser preview from both a preview and an open setup form', async () => {
+it('switches the split chooser preview', async () => {
   const screen = await renderChooserWithDrafts(1000);
   const templates = listBundledBotTemplates();
   const template = (id: string) => templates.find(({ source }) => source.contributionId === id)!;
@@ -309,7 +313,6 @@ it('switches the split chooser preview from both a preview and an open setup for
       expect(header?.findAll(node => node.props.accessibilityRole === 'header'
         && React.Children.toArray(node.props.children).includes(selected.identity.name)).length).toBeGreaterThan(0);
       expect(screen.findByTestId('bot-template-make-own')).not.toBeNull();
-      expect(screen.findByTestId('bot-template-copy')).toBeNull();
     });
   };
   const select = (selected: typeof release) => screen.pressByTestIdAsync(`new-bot.template.bundled.${selected.source.contributionId}`);
@@ -320,13 +323,73 @@ it('switches the split chooser preview from both a preview and an open setup for
   await expectPreview(spec);
   await select(release);
   await expectPreview(release);
-  await act(async () => {
-    await import('../templates/BotTemplateCopyForm');
-    await screen.pressByTestIdAsync('bot-template-make-own');
-  });
-  await waitForHomeGovernance(() => expect(screen.findByTestId('bot-template-copy-name')?.props.value).toBe(release.identity.name));
   await select(spec);
   await expectPreview(spec);
   await select(reviewer);
   await expectPreview(reviewer);
+});
+
+it('previews a named template, and the Bot the person describes for any other words', async () => {
+  const screen = await renderChooserWithDrafts(1000);
+  const spec = listBundledBotTemplates().find(({ source }) => source.contributionId === 'spec-drafter')!;
+  expect(shownTemplate(screen)).toEqual(listBundledBotTemplates()[0]!.source);
+  await act(async () => { screen.changeTextByTestId('new-bot.search', spec.identity.name); });
+  expect(shownTemplate(screen)).toEqual(spec.source);
+  await act(async () => { screen.changeTextByTestId('new-bot.search', 'Read the relay errors every morning'); });
+  expect(shownTemplate(screen)).toBeUndefined();
+  expect(screen.findByTestId('new-bot.own-words.page')).not.toBeNull();
+  await act(async () => { screen.changeTextByTestId('new-bot.search', ''); });
+  expect(screen.findByTestId('new-bot.own-words')).toBeNull();
+  expect(shownTemplate(screen)).toEqual(listBundledBotTemplates()[0]!.source);
+});
+
+it('offers Retry for an initial Shared with you failure, then opens the recovered template', async () => {
+  const { deriveArtifactStoredKindV1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+  const { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
+  const { projectArtifactStoredKind } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+  const bundled = readBundledBotTemplate(listBundledBotTemplates()[0]!.source)!;
+  const release = { ...bundled.release, content: { ...bundled.release.content,
+    identity: { ...bundled.release.content.identity, name: 'Shared keeper' } } };
+  const artifact = { v: 1 as const, state: 'released' as const, release };
+  const header = projectBotTemplateArtifactHeaderV1(artifact);
+  const artifactId = 'shared-keeper';
+  let homeId: string;
+  let unavailable = true;
+  let failures = 0;
+  const screen = await renderChooserWithDrafts(390, fixture => {
+    homeId = fixture.home.id;
+    fixture.boundary.replaceStoredRow({ id: artifactId, ownerAccountId: 'another-account', access: 'view', publicAudience: 'none',
+      encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+      ...projectArtifactStoredKind(deriveArtifactStoredKindV1(header)), header: encodePlainArtifactStoredContent(header), headerVersion: 1,
+      body: encodePlainArtifactStoredContent({ body: JSON.stringify(artifact) }), bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
+    fixture.boundary.seedAccountGrant(artifactId, 'artifact-account', 'view');
+  }, async path => {
+    const url = new URL(path, 'https://new-bot-drafts.test');
+    if (url.pathname !== '/v1/artifacts' || url.searchParams.get('audience') !== 'received' || !unavailable) return null;
+    failures++;
+    return Response.json({ error: 'unavailable' }, { status: 503 });
+  });
+  await waitForHomeGovernance(() => expect(failures).toBeGreaterThan(0));
+  await waitForHomeGovernance(() => expect(screen.findByTestId('new-bot.received.retry')).not.toBeNull());
+  unavailable = false;
+  await screen.pressByTestIdAsync('new-bot.received.retry');
+  await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Shared keeper'));
+  await screen.pressByTestIdAsync(`new-bot.template.${artifactId}`);
+  expect(shownTemplate(screen)).toEqual({ kind: 'artifact', serverId: homeId!, artifactId });
+  await waitForHomeGovernance(() => expect(screen.findByTestId('bot-template-header')).not.toBeNull());
+});
+
+it('keeps a template preview open when new Bot work is turned off', async () => {
+  const { storage } = await import('@/sync/domains/state/storage');
+  const screen = await renderChooserWithDrafts(390);
+  await waitForHomeGovernance(() => expect(screen.findByTestId('new-bot.blank')).not.toBeNull());
+  const template = listBundledBotTemplates()[0]!;
+  await screen.pressByTestIdAsync(`new-bot.template.bundled.${template.source.contributionId}`);
+  await waitForHomeGovernance(() => expect(screen.findByTestId('bot-template-make-own')).not.toBeNull());
+  await act(async () => { storage.getState().applySettingsLocal({ featureToggles: { bots: false } }); });
+  expect(screen.findByTestId('bot-template-recipient')).not.toBeNull();
+  expect(screen.findByTestId('bot-template-make-own')).toBeNull();
+  await screen.pressByTestIdAsync('new-bot.back');
+  expect(screen.findByTestId('new-bot.blank')).toBeNull();
+  expect(screen.findByTestId('new-bot.ask')).toBeNull();
 });

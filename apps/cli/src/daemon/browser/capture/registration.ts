@@ -86,25 +86,43 @@ export function registerBrowserLiveCapture(input: Readonly<{
                                 timestampMs: latest.timestampMs, keyframe: true });
                         };
                         flushLatest = emitLatest;
-                        const subscription = await input.producer.start({ view, purpose: humanViewer ? 'humanViewer' : undefined,
-                            onFrame: frame => { latest = frame; imagePending = true; emitLatest(); },
-                            onError: () => fail('capture_source_unavailable'),
-                        });
-                        if (!subscription) throw { reasonCode: 'capture_source_unavailable' };
                         // Metadata uses the same encrypted frame transport, scope and lifetime as
                         // the watched view. The controller and engine remain the event producers.
                         const emitMetadata = (batch: Omit<BrowserEventBatchV1, 'v'>, timestampMs = Date.now(), payloadByteLimit?: number) => {
                             if (stopped || !canObserve()) return;
                             const payload = Buffer.from(JSON.stringify(BrowserEventBatchV1Schema.parse({ v: 1, ...batch })), 'utf8');
                             const limit = payloadByteLimit ?? getPayloadByteLimit({ codecId: 'image.mjpeg', payloadKind: 'metadata', timestampMs });
-                            if (limit !== undefined && payload.byteLength > limit) { fail('max_frame_bytes_exceeded'); return; }
+                            if (limit !== undefined && payload.byteLength > limit) {
+                                // An oversized destination can be omitted without interrupting the picture.
+                                if (batch.hoveredLink !== undefined) {
+                                    if (batch.hoveredLink !== null) emitMetadata({ events: [], hoveredLink: null }, timestampMs, limit);
+                                    return;
+                                }
+                                fail('max_frame_bytes_exceeded');
+                                return;
+                            }
                             emitFrame({ codecId: 'image.mjpeg', payloadKind: 'metadata', timestampMs,
                                 payload: payload.toString('base64') });
                         };
+                        const viewerControlling = () =>
+                            input.automation()?.isViewerControlling({ ...view, viewerId: startInput.streamId }) === true;
                         const viewerInput = (controlEpoch: number) => humanViewer ? {
-                            controlling: input.automation()?.isViewerControlling({ ...view, viewerId: startInput.streamId }) === true,
-                            controlEpoch,
+                            controlling: viewerControlling(), controlEpoch,
                         } : undefined;
+                        // Undefined: what the viewer still shows is unknown, so the next report is sent whatever it says.
+                        let sentHoveredLink: string | null | undefined = null;
+                        let hoverNavigationGeneration = input.contextCapture.getNavigationEvent?.(view)?.navigationGeneration;
+                        const subscription = await input.producer.start({ view, purpose: humanViewer ? 'humanViewer' : undefined,
+                            onFrame: frame => { latest = frame; imagePending = true; emitLatest(); },
+                            onError: () => fail('capture_source_unavailable'),
+                            ...(humanViewer && canDrive ? { onHoveredLink: (destination: string | null) => {
+                                if (destination === sentHoveredLink
+                                    || !viewerControlling()) return;
+                                sentHoveredLink = destination;
+                                emitMetadata({ events: [], hoveredLink: destination });
+                            } } : {}),
+                        });
+                        if (!subscription) throw { reasonCode: 'capture_source_unavailable' };
                         let sentRecording: string | undefined;
                         const readRecordingChange = (failure?: RecordingAutomaticFailureV1): BrowserEventV1 | null => {
                             const recordings = humanViewer ? input.recordings?.()?.listRecordingsForView(view) : undefined;
@@ -150,6 +168,12 @@ export function registerBrowserLiveCapture(input: Readonly<{
                                     && !(event.kind === 'viewOpened' && event.openerViewId === view.viewId))) return;
                             // Human capture keeps the private navigation projection during a hold;
                             // the engine's public event remains redacted for other consumers.
+                            if (event.kind === 'controllerChanged' || event.kind === 'navigationStarted'
+                                || event.kind === 'navigationCommitted' || event.kind === 'viewClosed'
+                                || (event.kind === 'navigationStateChanged' && event.navigationGeneration !== hoverNavigationGeneration)) {
+                                sentHoveredLink = undefined;
+                            }
+                            if (event.kind === 'navigationStateChanged') hoverNavigationGeneration = event.navigationGeneration;
                             const navigation = humanViewer && event.kind === 'navigationStateChanged'
                                 ? input.contextCapture.getNavigationState?.(view) : undefined;
                             emitMetadata({ events: [navigation ? { ...event, ...navigation } : event],

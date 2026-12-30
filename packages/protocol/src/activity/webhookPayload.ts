@@ -1,9 +1,11 @@
+import { NotificationsNotifyMeDataViewV1Schema, type NotificationsNotifyMeOpenV1 } from '../account/notifications/notifyMeV1.js';
 import { ConnectedServiceUsageNotificationV1Schema, MachineVitalsNotificationV1Schema, type ConnectedServiceUsageNotificationV1, type MachineVitalsNotificationV1 } from './usageNotificationFactsV1.js';
 export { ConnectedServiceUsageNotificationV1Schema, MachineVitalsNotificationV1Schema, type ConnectedServiceUsageNotificationV1, type MachineVitalsNotificationV1 } from './usageNotificationFactsV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
-import { WorkflowRunIdV1Schema } from '../workflows/workflowIdsV1.js';
+import { WorkflowInvocationRecordIdSchema, WorkflowRunIdV1Schema } from '../workflows/workflowIdsV1.js';
+import { WorkflowDecimalV1Schema } from '../workflows/workflowDecimalV1.js';
 import { SessionGuardStateV1Schema, SessionGuardMemoryObservationV1Schema } from '../machines/guard/sessionGuardStateV1.js';
 import { TerminalGuardStateV1Schema } from '../machines/guard/terminalGuardStateV1.js';
 import { PUSH_NOTIFICATION_CATEGORY_IDS } from '../push/pushNotificationActions.js';
@@ -249,6 +251,10 @@ export const WorkflowRunUpdateNotificationV1Schema = lazyZodSchema(() => z.stric
   runId: WorkflowRunIdV1Schema,
   updateKind: WorkflowRunUpdateKindV1Schema,
   reason: z.optional(WorkflowRunUpdateReasonV1Schema),
+  review: z.optional(z.strictObject({
+    invocationId: WorkflowInvocationRecordIdSchema,
+    attempt: WorkflowDecimalV1Schema,
+  })),
 }));
 export type WorkflowRunUpdateNotificationV1 = z.infer<typeof WorkflowRunUpdateNotificationV1Schema>;
 /**
@@ -302,6 +308,7 @@ const ActivityWebhookOrdinaryPayloadV1Schema = lazyZodSchema(() => z.object({
     sessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
     requestId: z.optional(z.string().check(z.trim(), z.minLength(1))),
     runId: z.optional(WorkflowRunIdV1Schema),
+    dataView: z.optional(NotificationsNotifyMeDataViewV1Schema),
   }),
 }));
 
@@ -356,9 +363,10 @@ export function buildActivityWebhookPayload(params: Readonly<{
     runId: string;
     updateKind: WorkflowRunUpdateKindV1;
     reason?: WorkflowRunUpdateReasonV1;
+    review?: WorkflowRunUpdateNotificationV1['review'];
   }> | null;
   metadata?: Readonly<Record<string, unknown>> | undefined;
-  notificationOpen?: Readonly<{ kind: 'session'; sessionId: string }> | Readonly<{ kind: 'workflow_run'; runId: string }>;
+  notificationOpen?: NotificationsNotifyMeOpenV1;
   follow?: SessionFollowUpdateNotificationV1['follow'] | RunFollowUpdateNotificationV1['follow'] | DiscussionFollowUpdateNotificationV1['follow'];
 }>): ActivityWebhookPayloadV1 {
   const common = {
@@ -408,6 +416,8 @@ export function buildActivityWebhookPayload(params: Readonly<{
         ? { sessionId: params.notificationOpen.sessionId } : {}),
       ...(params.topic === 'notify_me' && params.notificationOpen?.kind === 'workflow_run'
         ? { runId: params.notificationOpen.runId } : {}),
+      ...(params.topic === 'notify_me' && params.notificationOpen?.kind === 'data_view'
+        ? { dataView: { artifactId: params.notificationOpen.artifactId, revision: params.notificationOpen.revision } } : {}),
     },
   });
 }

@@ -188,6 +188,7 @@ describe('providerSettingsHarness', () => {
             machineId: 'machine-a', serverId: 'server-a',
             method: RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE,
             payload: { machineId: 'machine-a' },
+            notifyContinuation: async () => {},
         })).resolves.toMatchObject({ status: 'success', connections: [{ displayName: 'Boundary connection' }] });
     });
 
@@ -198,6 +199,7 @@ describe('providerSettingsHarness', () => {
             method: RPC_METHODS.DAEMON_PROVIDERS_CONNECTION_MUTATE,
             payload: { action: 'duplicate', machineId: 'machine-a', connectionId: 'pc_a',
                 newConnectionId: 'pc_copy', displayName: 'Copy', mode: 'sameSource' },
+            notifyContinuation: async () => {},
         })).resolves.toMatchObject({ status: 'success', action: 'duplicate', connection: { connectionId: 'pc_copy' } });
     });
 

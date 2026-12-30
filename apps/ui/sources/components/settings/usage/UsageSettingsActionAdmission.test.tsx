@@ -224,6 +224,7 @@ describe('Usage settings UI Action admission', () => {
         const model: UsageWidgetBodyModel = { requestedQuery: identity, shownQuery: identity, slice, pending: false, error: null,
             freshness: 'fresh', updatingPreviousPeriod: false, refreshing: false, refresh: async () => {} };
         const screen = await renderScreen(<UsageWidgetPageAuthorityContext.Provider value={authority}>
+            <CaptureCommands />
             <UsageCoachWidget id="usage_coach" testID="coach" serverId={other} {...{ query, slice, model }} />
             <UsageNightShiftWidget id="usage_night_shift" testID="night" serverId={other} {...{ query, slice, model }} />
             <UsageModelPricesLine slice={slice} serverId={other} testID="prices" />
@@ -260,6 +261,24 @@ describe('Usage settings UI Action admission', () => {
         }));
         await act(async () => { dropdown('night.startHour').props.onSelect('22'); });
         await waitForHomeGovernance(() => expect(otherRaw.usageNightHoursV1).toEqual({ startHour: 22, endHour: 7 }));
+        await waitForHomeGovernance(() => expect(dropdown('night.startHour').props.selectedId).toBe('22'));
+
+        let refusedHours: unknown;
+        harness.answer(other, 'POST /v2/account/settings', { select: input => {
+            refusedHours = settingsInput.parse(input).content.v.usageNightHoursV1;
+            return { status: 403, body: { error: 'credential_scope_denied' } };
+        } });
+        const refusedOption = mountedReader!.readCurrentUiContext()!.commands.find(command =>
+            command.title.endsWith(`${t('usage.board.howYouWork.nightStart')}: ${formatUsageClockHour(20)}`))!;
+        await act(async () => {
+            expect(await createDefaultActionExecutor().execute(ACTION_ID_FAMILIES_V1.current_ui_context[1],
+                { commandId: refusedOption.id }, { surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: false });
+        });
+        expect(refusedHours).toEqual({ startHour: 20, endHour: 7 });
+        expect(otherRaw.usageNightHoursV1).toEqual({ startHour: 22, endHour: 7 });
+        expect(screen.findAllByType(DropdownMenu)
+            .filter(control => control.props.testID?.startsWith('night.'))
+            .map(control => control.props.selectedId)).toEqual(['22', '7']);
         expect(raw).toMatchObject(foreground);
         expect(storage.getState().settings).toMatchObject(foreground);
         await screen.unmount();
@@ -403,6 +422,62 @@ describe('Usage settings UI Action admission', () => {
         expect(otherRaw).toMatchObject({ usageNightHoursV1: nightHours,
             usageModelPriceOverridesV1: { 'first-model': price(12), 'second-model': price(12) } });
         await screen.unmount();
+    });
+
+    it('keeps both Coach choices when a second check is pressed during a save on another Home', async () => {
+        const { resolveServerCredentialAccountScope, captureServerCredentialAccountScopeLifetime } =
+            await import('@/sync/domains/scope/serverCredentialAccountScope');
+        const { UsageWidgetPageAuthorityContext } = await import('./widgets/usageWidgetPageContext');
+        const { UsageCoachSettingsGroup } = await import('./UsageCoachSettingsGroup');
+        const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+        const other = await harness.addHome({ name: 'Busy Coach Home', serverUrl: 'https://busy-coach.test', accountId: 'busy-coach-account' });
+        const resolved = await resolveServerCredentialAccountScope(other);
+        if (resolved.kind !== 'bound') throw new Error('Second Home did not bind');
+        const authority = captureServerCredentialAccountScopeLifetime(resolved);
+        const firstCheck = 'repeated_file_reads';
+        const secondCheck = 'mcp_overhead';
+        const coach = { v: 1, disabledChecks: [], modelSuggestion: 'complete_only' };
+        let otherVersion = 2;
+        let otherRaw: Record<string, unknown> = {
+            usageCoachPreferencesV1: coach,
+            actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
+        };
+        const before = storage.getState().settings.usageCoachPreferencesV1;
+        const held = createDeferred<void>();
+        let writes = 0;
+        harness.answer(other, 'GET /v2/account/settings', { select: () => ({ body: { content: { t: 'plain', v: otherRaw }, version: otherVersion } }) });
+        harness.answer(other, 'POST /v2/account/settings', { select: input => {
+            otherRaw = settingsInput.parse(input).content.v;
+            return { ...(++writes === 1 ? { respondAfter: held.promise } : {}), body: { success: true, version: ++otherVersion } };
+        } });
+        const screen = await renderScreen(<UsageWidgetPageAuthorityContext.Provider value={authority}>
+            <UsageCoachSettingsGroup serverId={other} testID="coach" />
+        </UsageWidgetPageAuthorityContext.Provider>);
+        const row = (check: string) => `coach.check.${check}`;
+        const canChoose = (check: string) => {
+            const control = screen.findByTestId(row(check));
+            return Boolean(control && !control.props.disabled && !control.props.accessibilityState?.disabled);
+        };
+        try {
+            await waitForHomeGovernance(() => expect(canChoose(firstCheck)).toBe(true));
+            await act(async () => { screen.pressByTestId(row(firstCheck)); });
+            await waitForHomeGovernance(() => expect(writes).toBe(1));
+            const secondWasAvailable = canChoose(secondCheck);
+            if (secondWasAvailable) {
+                await act(async () => { screen.pressByTestId(row(secondCheck)); });
+            }
+            await act(async () => { held.resolve(); });
+            if (!secondWasAvailable) {
+                await waitForHomeGovernance(() => expect(canChoose(secondCheck)).toBe(true));
+                await act(async () => { screen.pressByTestId(row(secondCheck)); });
+            }
+            await waitForHomeGovernance(() => expect(writes).toBe(2));
+            expect(otherRaw.usageCoachPreferencesV1).toEqual({ ...coach, disabledChecks: [firstCheck, secondCheck] });
+            expect(storage.getState().settings.usageCoachPreferencesV1).toEqual(before);
+        } finally {
+            held.resolve();
+            await screen.unmount();
+        }
     });
 
     it('hides and restores a Coach finding only on the viewed Home', async () => {

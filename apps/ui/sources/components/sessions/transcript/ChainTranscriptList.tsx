@@ -13,6 +13,7 @@ import { resolveTranscriptRhythmLayout } from './messageActions/messageActionNei
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 
 import { type Message } from "@happier-dev/session-core/messages";
+import { readStreamSegmentMetaV1 } from "@happier-dev/session-core/reducer";
 import type { DiscardedPendingMessage, PendingMessage } from '@/sync/domains/state/storageTypes';
 import type { Metadata } from '@happier-dev/session-core/state';
 import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
@@ -30,7 +31,8 @@ import { PendingMessagesTranscriptBlock } from '@/components/sessions/pending/Pe
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { useSetting } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
-import { useSessionCatchingUpNewer } from '@/sync/store/hooks';
+import { useSessionCatchingUpNewer, useTranscriptApprovalArtifactsForSession } from '@/sync/store/hooks';
+import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { resolveActiveThinkingMessageId } from '@/components/sessions/transcript/thinking/resolveActiveThinkingMessageId';
 import { ToolCallsGroupRowWithSessionCommon } from '@/components/sessions/transcript/toolCalls/ToolCallsGroupRow';
 import { ToolCallsGroupUnitHeaderRowWithSessionCommon } from '@/components/sessions/transcript/toolCalls/units/ToolCallsGroupUnitHeaderRow';
@@ -41,7 +43,7 @@ import { buildTranscriptTurnsCached, normalizeTranscriptTurnToolCallsGroupStrate
 import { buildTranscriptTurnUnits, type TranscriptPlanStepUnitItem, type TranscriptToolGroupUnitItem } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurnUnits';
 import { resolveTranscriptToolCallsCollapsedPreviewCount } from '@/sync/domains/settings/transcriptToolCallsCollapsedPreviewCount';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { resolveTranscriptToolRouteMessageId, useTranscriptSessionCommon } from '@/components/sessions/transcript/transcriptSessionCommon';
+import { resolveTranscriptToolRouteMessageId, usePendingTranscriptToolApproval, useTranscriptSessionCommon } from '@/components/sessions/transcript/transcriptSessionCommon';
 import { SessionTranscriptSourceProvider, useSessionTranscriptSource } from './source/SessionTranscriptSourceContext';
 import { createReadOnlySessionTranscriptSource } from './source/readOnlySessionTranscriptSource';
 import type { SessionTranscriptSource } from './source/types';
@@ -109,6 +111,8 @@ type ChainTranscriptListProps = Readonly<{
     jumpToMessageId?: string | null;
     header?: React.ReactNode;
     footer?: React.ReactNode;
+    /** Runs present their activity at their own surface. */
+    activity?: 'session' | 'run';
     messageWrapperTestIdPrefix?: string;
     // When the list is empty, the footer shows an initial-load spinner. Callers that know whether an
     // initial/older load is genuinely in flight (e.g. sidechain hydration) should pass `false` once
@@ -125,8 +129,10 @@ type ChainTranscriptListProps = Readonly<{
     // from this value, so a sidechain that paints a run's queue without it would both
     // show nothing and address the main queue.
     pendingRecipient?: PendingMessage['recipient'];
+    pendingRunTurnInFlight?: boolean;
 }>;
 
+const OPEN_APPROVALS_ONLY = [] as const;
 const EMPTY_PENDING_MESSAGES: readonly PendingMessage[] = Object.freeze([]);
 const EMPTY_DISCARDED_PENDING_MESSAGES: readonly DiscardedPendingMessage[] = Object.freeze([]);
 
@@ -232,6 +238,21 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
         groupToolCalls: transcriptGroupToolCalls === true && toolViewTimelineChromeMode === 'activity_feed',
         collapsedPreviewCount: transcriptSessionCommon.toolChrome.transcriptToolCallsCollapsedPreviewCount,
     });
+    const sourceInteraction = source.useInteraction();
+    const approvalAddress = toolVisibility.toolCalls === 'hidden'
+        && source.kind === 'app'
+        && source.sessionId === props.sessionId
+        && (sourceInteraction.canApproveActions ?? sourceInteraction.canApprovePermissions)
+        && (props.interaction.canApproveActions ?? props.interaction.canApprovePermissions)
+        ? normalizeSessionAddress(source.serverId, source.sessionId)
+        : null;
+    const approvalRequests = useTranscriptApprovalArtifactsForSession(approvalAddress, OPEN_APPROVALS_ONLY);
+    const hasPendingToolApproval = usePendingTranscriptToolApproval({
+        requests: approvalRequests,
+        sessionId: props.sessionId,
+        toolCalls: toolVisibility.toolCalls,
+        reducerState: transcriptSessionCommon.toolRoute.reducerState,
+    });
     const groupingMode = toolVisibility.groupingMode;
     const groupToolCalls = toolVisibility.groupToolCalls;
     const toolChromeCommon = React.useMemo(() => ({
@@ -335,6 +356,10 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
                 }),
                 getMessageById: (messageId) => messagesById[messageId] ?? null,
                 toolCalls: toolVisibility.toolCalls,
+                hasPendingToolApproval: hasPendingToolApproval ? (messageId, getMessageById) => {
+                    const message = getMessageById(messageId);
+                    return message !== null && hasPendingToolApproval(message);
+                } : undefined,
                 shownToolStepsTurnIds,
                 isGroupExpanded: (toolMessageIds) => toolMessageIds.some((id) => expandedToolCallsAnchorMessageIds.has(id)),
                 collapsedPreviewCount: transcriptToolCallsCollapsedPreviewCountSetting,
@@ -348,7 +373,7 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
             discardedMessages: targetDiscardedMessages,
             groupConsecutiveToolCalls: groupToolCalls,
         }));
-    }, [getChainMessage, sessionThinkingDisplayMode, expandedToolCallsAnchorMessageIds, groupToolCalls, groupingMode, linearCache, messageIdsOldestFirst, messagesById, shownToolStepsTurnIds, targetDiscardedMessages, targetPendingMessages, toolVisibility.toolCalls, transcriptToolCallsCollapsedPreviewCountSetting, turnsCache]);
+    }, [getChainMessage, sessionThinkingDisplayMode, expandedToolCallsAnchorMessageIds, groupToolCalls, groupingMode, hasPendingToolApproval, linearCache, messageIdsOldestFirst, messagesById, shownToolStepsTurnIds, targetDiscardedMessages, targetPendingMessages, toolVisibility.toolCalls, transcriptToolCallsCollapsedPreviewCountSetting, turnsCache]);
     const renderedItems = React.useMemo<ChainTranscriptListItem[]>(() => {
         if (shellFrame.dataOrder === 'newest-first') {
             return [...items].reverse();
@@ -366,25 +391,16 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
     const latestCommittedMessageId = React.useMemo(() => resolveLatestCommittedMessageId(props.messages), [props.messages]);
     const latestThinkingMessage = React.useMemo(() => findLatestThinkingMessage(props.messages), [props.messages]);
     const latestThinkingMessageId = latestThinkingMessage?.id ?? null;
-    const latestThinkingMessageActivityAtMs = latestThinkingMessage?.createdAt ?? null;
+    const latestThinkingMessageActivityAtMs = React.useMemo(() =>
+        !latestThinkingMessage ? null : Math.max(
+            latestThinkingMessage.thinkingUpdatedAtMs ?? latestThinkingMessage.createdAt,
+            readStreamSegmentMetaV1(latestThinkingMessage.meta)?.updatedAtMs ?? latestThinkingMessage.createdAt,
+        ),
+    [latestThinkingMessage]);
     const staleMs = typeof transcriptThinkingPulseStaleMs === 'number' && Number.isFinite(transcriptThinkingPulseStaleMs)
         ? transcriptThinkingPulseStaleMs
         : settingsDefaults.transcriptThinkingPulseStaleMs;
     const [thinkingPulseNow, setThinkingPulseNow] = React.useState(() => Date.now());
-
-    React.useEffect(() => {
-        if (latestCommittedMessageId == null || latestThinkingMessageId == null) return;
-        if (latestCommittedMessageId !== latestThinkingMessageId) return;
-        if (typeof latestThinkingMessageActivityAtMs !== 'number') return;
-        if (typeof staleMs !== 'number' || !Number.isFinite(staleMs) || staleMs <= 0) return;
-
-        const staleAt = latestThinkingMessageActivityAtMs + staleMs;
-        const delayMs = staleAt - Date.now();
-        if (delayMs <= 0) return;
-
-        const timer = setTimeout(() => setThinkingPulseNow(Date.now()), delayMs);
-        return () => clearTimeout(timer);
-    }, [latestCommittedMessageId, latestThinkingMessageActivityAtMs, latestThinkingMessageId, staleMs]);
 
     const activeThinkingMessageId = React.useMemo(() => {
         return resolveActiveThinkingMessageId({
@@ -392,10 +408,19 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
             latestThinkingMessageId,
             latestCommittedMessageId,
             latestThinkingMessageActivityAtMs,
-            nowMs: thinkingPulseNow,
+            nowMs: Math.max(thinkingPulseNow, Date.now()),
             staleMs,
         });
     }, [latestCommittedMessageId, latestThinkingMessageActivityAtMs, latestThinkingMessageId, staleMs, thinkingPulseNow]);
+
+    React.useEffect(() => {
+        if (activeThinkingMessageId == null || latestThinkingMessageActivityAtMs == null || staleMs <= 0) return;
+
+        // The freshness window includes its final millisecond, as it does for the root transcript.
+        const staleAt = latestThinkingMessageActivityAtMs + staleMs + 1;
+        const timer = setTimeout(() => setThinkingPulseNow(Date.now()), Math.max(0, staleAt - Date.now()));
+        return () => clearTimeout(timer);
+    }, [activeThinkingMessageId, latestThinkingMessageActivityAtMs, staleMs]);
 
     const thinkingDefaultExpanded =
         sessionThinkingDisplayMode === 'inline' && sessionThinkingInlinePresentation === 'full';
@@ -677,6 +702,7 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
                     sessionId={props.sessionId}
                     serverId={props.serverId ?? null}
                     recipient={props.pendingRecipient}
+                    pendingRunTurnInFlight={props.pendingRunTurnInFlight}
                     pendingMessages={item.pendingMessages}
                     pendingQueueContexts={item.pendingQueueContexts}
                     discardedMessages={item.discardedMessages}
@@ -705,6 +731,7 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
                     sessionId={props.sessionId}
                     forcePermissionPromptsInTranscript={props.forcePermissionPromptsInTranscript}
                     interaction={props.interaction}
+                    approvalRequests={hasPendingToolApproval?.(message) ? approvalRequests : undefined}
                     activeThinkingMessageId={transcriptMessageRowOwnsId(item, activeThinkingMessageId) ? message.id : null}
                     thinkingGroupMessageIds={item.thinkingGroupMessageIds}
                     getThinkingGroupMessageById={getChainMessage}
@@ -720,8 +747,10 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
         );
     }, [
         activeThinkingMessageId,
+        approvalRequests,
         expandedToolCallsAnchorMessageIds,
         getChainMessage,
+        hasPendingToolApproval,
         messagesById,
         props.forcePermissionPromptsInTranscript,
         props.interaction,
@@ -771,7 +800,7 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
         ),
         visualBottomNode: (
             <>
-                {!toolVisibility.showToolCalls && source.kind === 'app' && source.serverId ? (
+                {props.activity !== 'run' && !toolVisibility.showToolCalls && source.kind === 'app' && source.serverId ? (
                     <TranscriptSessionActivityLine sessionId={source.sessionId} serverId={source.serverId} />
                 ) : null}
                 {items.length === 0 && props.isInitialLoadInFlight !== false ? (

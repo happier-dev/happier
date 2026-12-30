@@ -33,9 +33,7 @@ export function DeploymentNativeBackupCapturePicker(props: Readonly<{
   const [attempt, setAttempt] = React.useState(0);
   const [open, setOpen] = React.useState(false);
   const preselect = useEventCallback((captures: readonly Capture[]) => {
-    // The latest is a backup somebody made; the copy a restore kept is only the way back from that restore.
-    const chosen = props.preselect === 'latest'
-      ? captures.find(entry => entry.kind !== 'beforeRestore') ?? captures[0]
+    const chosen = props.preselect === 'latest' ? captures[0]
       : captures.find(entry => entry.snapshotId === props.preselect);
     if (chosen) props.onSelect(chosen);
   });
@@ -74,8 +72,7 @@ export function DeploymentNativeBackupCapturePicker(props: Readonly<{
   const selected = state.choices.find(entry => entry.snapshotId === props.selected);
   return <>
     <DropdownMenu testID={`${id}.capture`} open={open} onOpenChange={setOpen}
-      items={state.choices.map(entry => ({ id: entry.snapshotId, title: formatAsOfTime(entry.takenAtMs),
-        ...(entry.kind === 'beforeRestore' ? { subtitle: t('projects.deployments.restorePointBeforeRestore') } : {}) }))} selectedId={props.selected}
+      items={state.choices.map(entry => ({ id: entry.snapshotId, title: formatAsOfTime(entry.takenAtMs) }))} selectedId={props.selected}
       onSelect={next => {
         setOpen(false);
         const choice = state.choices.find(entry => entry.snapshotId === next);

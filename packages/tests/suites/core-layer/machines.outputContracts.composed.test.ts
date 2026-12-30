@@ -20,6 +20,7 @@ import { createInventoryOutputFixture, inventoryOutputCases, type InventoryOutpu
 import { createServiceOutputFixture, serviceOutputCases, type ServiceOutputFixture } from '../../src/testkit/machines/serviceOutputFixture';
 import { withConfiguredDaemonTestHome } from '../../../../apps/cli/src/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { readOrCreateInstallationIdentity } from '../../../../apps/cli/src/daemon/identity/store';
+import { readInstallationXWingPublicKey } from '../../../../apps/cli/src/daemon/identity/readInstallationXWingPublicKey';
 
 const specifications = listActionSpecs().filter(spec => spec.id.startsWith('machines.'));
 type ProducerCase = Readonly<{ input: () => unknown | Promise<unknown>; prepare?: () => Promise<void> }>;
@@ -229,9 +230,10 @@ describe('Machines real producer output contracts', () => {
       // The package-owned integration loader retains each app's source aliases.
       const server = await import(serverTestkitPath) as Readonly<{
         startBrowserMachineActionServer(input: Readonly<{ machineId: string;
-          installation: MachineInstallationIdentityV1; happyHomeDir: string; publicEndpoint?: string }>): Promise<Home>;
+          installation: MachineInstallationIdentityV1; installationXWingPublicKey: string; happyHomeDir: string; publicEndpoint?: string }>): Promise<Home>;
       }>;
-      home = await server.startBrowserMachineActionServer({ machineId, installation, happyHomeDir: directory,
+      home = await server.startBrowserMachineActionServer({ machineId, installation,
+        installationXWingPublicKey: await readInstallationXWingPublicKey(installation), happyHomeDir: directory,
         publicEndpoint: 'https://output-contract.example' });
           realSocketBoundary = allowRealActionServerSocketBoundary(home.baseUrl);
           receiver = await connectOutputReceiver({ directory, serverId: 'output-contract-home', machineId, home });

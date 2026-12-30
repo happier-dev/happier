@@ -8,7 +8,7 @@ import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import type { MachineAgentJob } from '@/agents/machineAgents/machineAgentTypes';
 import { useAgentInstallJob } from '@/agents/machineAgents/installJobs/useAgentInstallJob';
 import { AgentInstallJobRpcError } from '@/agents/machineAgents/installJobs/api';
-import { presentAgentInstallJobFailure, presentAgentInstallJobRpcFailure } from '@/agents/machineAgents/installJobs/presentAgentInstallJobFailure';
+import { presentAgentInstallJobFailure, presentAgentInstallJobRpcFailure, presentRegistryAgentMachineInstallFailure } from '@/agents/machineAgents/installJobs/presentAgentInstallJobFailure';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
@@ -164,7 +164,7 @@ function AgentInstallProgressRow(
   const [retryFailure, setRetryFailure] = React.useState<string | null>(null);
   const progress: AgentInstallProgress = retryFailure ? { phase: 'failed', message: retryFailure } : props.failure ? {
     phase: 'failed',
-    message: presentAgentInstallJobRpcFailure(AgentInstallJobRpcError.fromFailure({ ...props.failure, error: null })).body,
+    message: presentRegistryAgentMachineInstallFailure(props.failure).body,
   } : presentAgentInstallProgress({
     job,
     installingNow: props.installingNow,

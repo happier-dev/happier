@@ -315,6 +315,7 @@ describe('local voice engine local neural STT (streaming)', () => {
     expect(audioStreamStart).toHaveBeenCalledTimes(1);
 
     sherpaStreamingPushFrame.mockResolvedValueOnce({ text: 'hands free sherpa', isEndpoint: true });
+    sherpaStreamingFinish.mockResolvedValueOnce({ status: 'finalized', text: 'hands free sherpa' });
 
     emitAudioStreamEvent('audioFrame', {
       streamId: 'audio-stream-1',
@@ -422,6 +423,7 @@ describe('local voice engine local neural STT (streaming)', () => {
       expect(engine.getLocalVoiceState().status).toBe('recording');
       if (browser) expect(browser.micTrack.readyState).toBe('live');
       sherpaStreamingPushFrame.mockResolvedValueOnce({ text: 'explain the forecast', isEndpoint: true });
+      sherpaStreamingFinish.mockResolvedValueOnce({ status: 'finalized', text: 'explain the forecast' });
       emitAudioStreamEvent('audioFrame', {
         streamId: 'audio-stream-1', pcm16leBase64: 'AA==', sampleRate: 16000, channels: 1,
       });

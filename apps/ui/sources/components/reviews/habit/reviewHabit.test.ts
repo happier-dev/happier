@@ -72,6 +72,17 @@ describe('buildReviewHabitTriggerRequest', () => {
       'subject',
     );
   });
+  it('adds an Account habit for commits without requiring changed files, keeping the launch profile and reviewers', () => {
+    const project = { machineId: 'machine-1', directory: '/code/app' };
+    const request = buildReviewHabitTriggerRequest({ kind: 'account', project, launchProfileId: 'profile-2' }, [reviewer], 'eachCommit');
+    expect(WorkflowTriggerAddRequestV1Schema.parse(request)).toMatchObject({
+      workflow: REVIEW_HABIT_WORKFLOW_ID,
+      inputs: { reviewers: [reviewer] },
+      project,
+      trigger: { kind: 'sessionLifecycle', events: ['turnCommitted'],
+        filter: { v: 1, all: [{ op: 'eq', field: '/launchProfileId', value: 'profile-2' }] } },
+    });
+  });
   it('only admits changed turns from the selected launch profile', () => {
     const request = buildReviewHabitTriggerRequest(
       { kind: 'account', project: { machineId: 'machine-1', directory: '/code/app' }, launchProfileId: 'profile-2' },

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { readDeploymentHomeWake } from '@/components/projects/deployments/useDeploymentProject';
+import { readDeploymentHomeWake } from '@/components/projects/deployments/deploymentHomeWake';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';

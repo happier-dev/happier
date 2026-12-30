@@ -4,40 +4,33 @@
 //
 // Crops are in source px (2880-wide lab frames):
 //   setup-review     content column x 752–2408; Changes rows x 1077–2373, y 1186–2048; preset card x 752–2408, y 336–1164
-//   create-card      servers/add-createAgent x 1002–2482, y 302–1572 with the card's internal Action id covered (no internal ids in pictures)
 //   monB-b1          the whole window; the Machines list starts at y 1620
 //   connect-app      databases/connect-app x 882–2000, y 516–1368, with the example shop's names in place of the capture's test names
 //   home-server      settings column x 1315–2474; "API and network" ends y 1130
 //   machines-settings.hero (r4 real, 2880×1800 addressed) Guard pane x 1444–2240, y 1080–1566
-//   #fleet shows single rows of these frames, at the size the app has.
 
-import { theme } from '../engines/runtime.ts';
-import { paintMarks } from '../engines/marks-r11.js';
-import { stepRailHTML, armStepRail } from '../engines/step-rail.js';
-import { reserveHTML } from '../engines/reserve.js';
+import { facts } from '../scenes/markup.js';
 import * as address from '../scenes/servers/address.js';
+import * as armour from '../scenes/servers/armour.js';
+import * as band from '../scenes/servers/band.js';
+import * as chain from '../scenes/servers/chain.js';
+import * as doorman from '../scenes/servers/doorman.js';
 import * as doors from '../scenes/servers/doors.js';
 import * as fleetScene from '../scenes/servers/fleet.js';
+import * as goat from '../scenes/servers/goat.js';
 import * as key from '../scenes/servers/key.js';
 import * as logs from '../scenes/servers/logs.js';
-import * as presets from '../scenes/servers/presets.js';
+import * as night from '../scenes/servers/night.js';
+import * as pack from '../scenes/servers/pack.js';
+import * as receipt from '../scenes/servers/receipt.js';
 import * as restarts from '../scenes/servers/restarts.js';
-import * as rise from '../scenes/servers/rise.js';
 import * as space from '../scenes/servers/space.js';
 import * as stairs from '../scenes/servers/stairs.js';
 import * as tunnel from '../scenes/servers/tunnel.js';
 import * as wave from '../scenes/servers/wave.js';
-import * as ways from '../scenes/servers/ways.js';
 
-const SETUP = { lab: 'servers/setup-review', size: [2880, 3162] };
-const CREATE = { lab: 'servers/add-createAgent', size: [2880, 1880] };
-const CREATE_CARD = { r11: 'servers/create-card', size: [1480, 1270] };
-const READY = { lab: 'servers/add-ready', size: [2880, 1880] };
+const SETUP = { lab: 'servers/setup-review-ok', size: [2880, 3162] };
 const APPROVALS = { lab: 'servers/approvals-setting', size: [2880, 2006] };
-const STORAGE = { lab: 'servers/storage-over', size: [2880, 2182] };
-const UPDATES = { lab: 'servers/updates-settings', size: [2880, 1880] };
-const SERVICES = { lab: 'servers/services-bad', size: [2880, 2000] };
-const ROLLED = { lab: 'monitoring/inv-rolled', size: [2880, 1880] };
 const CONNECT = { r11: 'servers/connect-app', size: [1118, 852] };
 const HOMESRV = { r11: 'servers/home-server', size: [2880, 1880] };
 // Monitoring: summary, what needs you, checks, and every Machine's CPU, memory and disk (content column, 2x frame).
@@ -45,586 +38,6 @@ const FLEET_MON = { lab: 'monitoring/monB-b1', size: [2880, 2276] };
 
 const FEATURE = (slug) => `/features/${slug}`;
 const more = (...links) => `<p class="ed-more">${links.map(([href, text]) => `<a href="${href}">${text} <span aria-hidden="true">→</span></a>`).join('')}</p>`;
-
-/** The words that belong to a scene, quietly under it: what it is on the left, the points on the right. */
-const note = ({ id, title, text, points, marks = [], fact = '' }) => `<article class="nt wrap"${id ? ` id="${id}"` : ''} data-quiet><div><h3>${title}</h3><p>${text}</p>${marks.length ? `<ul class="ed-spot__marks">${marks.map(([m, label]) => `<li><canvas data-mark="${m}" data-size="22" aria-hidden="true"></canvas><span>${label}</span></li>`).join('')}</ul>` : ''}${fact ? `<p class="ed-spot__fact">${fact}</p>` : ''}</div><ul class="ed-spot__pts">${points.map((p) => `<li>${p}</li>`).join('')}</ul></article>`;
-
-/* ── The fleet, as a living diagram (r10/explore/diagram engine). Your devices and your agent reach four servers through one
-      end-to-end encrypted private path; each server carries its own workload to its right. Board 1000 × 600; the phone board
-      is 360 × 520 in the same three columns (people and paths · servers · workloads), its rows just far enough apart for
-      a name, its line and a chip, so the whole walkthrough fits one phone screen. A step's `ask` replaces its fields on
-      the "Ask me first" path, so one model shows both truths. Chips accumulate across steps, so each step clears the ones it
-      no longer means. ─────────────────────────────────────────────────────────────────────────────────────────────────── */
-const fleet = {
-  title: 'Your fleet, end to end',
-  note: 'Six steps across four servers. Pick a step, or choose what an agent may change on its own.',
-  disc: '0.3,0.97,1.3',
-  narrow: { w: 360, h: 520 },
-  modes: [{ id: 'auto', label: 'On its own' }, { id: 'ask', label: 'Ask me first' }],
-  modeLabel: 'When an agent changes your fleet',
-  actors: {
-    you: { fig: 'person:you@happier', size: 56, sizeN: 34, at: [90, 150], atN: [48, 278], label: 'Your devices', labelN: 'You', sub: 'phone · laptop · web', subN: 'any device' },
-    agent: { fig: 'mark:claude', size: 50, sizeN: 32, at: [90, 470], atN: [48, 163], label: 'Claude Code', labelN: 'Claude', sub: 'your agent', subN: 'agent' },
-    cloud: { fig: 'icon:cloud', size: 46, sizeN: 30, at: [330, 40], atN: [48, 48], label: 'Hetzner · DigitalOcean', labelN: 'Cloud', sub: 'your own accounts', subN: 'yours' },
-    tun: { fig: 'icon:lock', size: 50, sizeN: 32, at: [330, 300], atN: [48, 393], label: 'Private path', labelN: 'Private', sub: 'E2EE · no inbound ports', subN: 'E2EE' },
-    shop: { fig: 'icon:server', size: 46, sizeN: 32, at: [600, 40], atN: [188, 48], label: 'shop-prod', sub: 'Hetzner · CX32', subN: 'Hetzner' },
-    db: { fig: 'icon:database', size: 46, sizeN: 30, at: [600, 210], atN: [188, 163], label: 'db-primary', sub: 'Postgres 17', subN: 'Postgres' },
-    dev: { fig: 'icon:server', size: 46, sizeN: 30, at: [600, 380], atN: [188, 278], label: 'dev-box', sub: 'DigitalOcean', subN: 'DO' },
-    home: { fig: 'icon:homes', size: 46, sizeN: 30, at: [600, 550], atN: [188, 393], label: 'home-vps', sub: 'your Linux VPS', subN: 'Linux VPS' },
-    apps: { fig: 'icon:apps', size: 40, sizeN: 28, at: [870, 40], atN: [312, 48], label: 'web · worker', labelN: 'Apps', sub: 'Docker + Caddy', subN: 'Docker', from: 1 },
-    backup: { fig: 'icon:clock', size: 40, sizeN: 28, at: [870, 210], atN: [312, 163], label: 'Backups', sub: 'restic · restorable', subN: 'restic', from: 1 },
-    sess: { fig: 'mark:codex', size: 40, sizeN: 28, at: [870, 380], atN: [312, 278], label: 'Agent sessions', labelN: 'Sessions', sub: 'as happier-agent', subN: 'no sudo', from: 2 },
-    brokers: { fig: 'icon:key', size: 40, sizeN: 28, at: [870, 550], atN: [312, 393], label: 'Service brokers', labelN: 'Brokers', sub: 'for your team', subN: 'team', from: 3 },
-  },
-  links: {
-    lya: { a: 'you', b: 'agent', bend: 0.05, bendN: 0 },
-    lyt: { a: 'you', b: 'tun', bend: -0.05, bendN: 0 },
-    lac: { a: 'agent', b: 'cloud', bend: 0.12, bendN: 0 },
-    lcs: { a: 'cloud', b: 'shop' },
-    lts: { a: 'tun', b: 'shop', bend: 0.04 },
-    ltd: { a: 'tun', b: 'db', bend: 0.03 },
-    ltv: { a: 'tun', b: 'dev', bend: -0.03 },
-    lth: { a: 'tun', b: 'home', bend: -0.04 },
-    lsd: { a: 'shop', b: 'db', bend: 0.2, from: 1 },
-    lsa: { a: 'shop', b: 'apps', from: 1 },
-    ldb: { a: 'db', b: 'backup', from: 1 },
-    lvs: { a: 'dev', b: 'sess', from: 2 },
-    lhb: { a: 'home', b: 'brokers', from: 3 },
-    lsb: { a: 'sess', b: 'brokers', bend: -0.2, from: 3 },
-  },
-  steps: [
-    { id: 'provision', label: 'Provision', icon: 'cloud', title: 'A server from one sentence',
-      say: 'Ask for “a Hetzner box for the shop”. Agents may create servers, so Claude sizes shop-prod, creates it in your own Hetzner account and enrolls it over the private path.',
-      focus: ['you', 'agent', 'cloud', 'shop', 'tun'],
-      flows: [
-        { link: 'lya', dir: 1, kind: 'talk', at: 0.2, label: 'a server for the shop', shift: -0.2, shiftN: -0.35 },
-        { link: 'lac', dir: 1, kind: 'job', at: 1.4 },
-        { link: 'lcs', dir: 1, kind: 'job', at: 2.4, label: 'CX32' },
-        { link: 'lts', dir: -1, kind: 'ok', at: 3.4, label: 'enrolled', shiftN: 0.2 },
-      ],
-      states: [{ at: 1.2, actor: 'agent', set: { chip: 'Working' } }, { at: 3.8, actor: 'shop', set: { chip: 'Online', tone: 'ok' } }],
-      shot: { ...READY, crop: '936,268,780,186', mcrop: [936, 268, 780, 186], alt: 'What runs there, on vps-1, added in 1 min 12 s: Happier runs as its own user, without administrator access, and starts when vps-1 boots.' },
-      cap: 'A new server, enrolled, with Happier as its own user.',
-      ask: {
-        title: 'It asks before it bills you',
-        say: 'Paid servers always ask: the card shows the size, region, preset and the price your cloud quotes, checked when you review. Nothing exists until you press Create.',
-        flows: [
-          { link: 'lya', dir: 1, kind: 'talk', at: 0.2 },
-          { link: 'lya', dir: -1, kind: 'alert', at: 1.3, label: 'price ok?', side: -1, shift: 0.2, shiftN: -0.35 },
-          { link: 'lya', dir: 1, kind: 'ok', at: 2.7, label: 'Create', shift: -0.2, shiftN: -0.35 },
-          { link: 'lac', dir: 1, kind: 'job', at: 3.5 },
-          { link: 'lcs', dir: 1, kind: 'job', at: 4.3 },
-          { link: 'lts', dir: -1, kind: 'ok', at: 5.1, label: 'enrolled', shiftN: 0.2 },
-        ],
-        states: [
-          { at: 1.9, actor: 'you', set: { chip: 'Create?', tone: 'need' } }, { at: 3.1, actor: 'you', set: { chip: 'Created', tone: '' } },
-          { at: 5.5, actor: 'shop', set: { chip: 'Online', tone: 'ok' } },
-        ],
-        shot: { ...CREATE, crop: '1096,944,900,106', mcrop: [1096, 944, 900, 106], alt: 'Claude wants to create shop-prod on Hetzner: CX32, 4 vCPU, 8 GB, 80 GB, €7.49 a month, in Falkenstein, Germany.' },
-        cap: 'Size, place, setup and price, before anything is billed.',
-      } },
-    { id: 'apps', label: 'Apps & DBs', icon: 'database', title: 'Apps and databases on your servers',
-      say: 'shop-prod gets web and worker in Docker behind Caddy with HTTPS. db-primary runs Postgres 17 on a protected volume that only shop-prod reaches, backed up with restic.',
-      focus: ['tun', 'shop', 'apps', 'db', 'backup'],
-      flows: [
-        { link: 'lts', dir: 1, kind: 'job', at: 0.2, label: 'deploy' },
-        { link: 'lsa', dir: 1, kind: 'job', at: 1.2 },
-        { link: 'ltd', dir: 1, kind: 'job', at: 1.5 },
-        { link: 'ldb', dir: 1, kind: 'job', at: 2.4 },
-        { link: 'lsd', dir: 1, kind: 'probe', at: 3.2, label: 'private' },
-      ],
-      states: [
-        { at: 0, actor: 'agent', set: { chip: '' } }, { at: 0, actor: 'you', set: { chip: '' } },
-        { at: 2.2, actor: 'apps', set: { chip: 'Healthy', tone: 'ok' } },
-        { at: 2.6, actor: 'db', set: { chip: 'Online', tone: 'ok' } },
-        { at: 3.2, actor: 'backup', set: { chip: 'Verified' } },
-      ],
-      shot: { ...STORAGE, crop: '760,742,740,212', mcrop: [760, 742, 740, 212], alt: 'Storage on shop-prod: 23 Docker images, and 3 volumes with the Postgres data, the uploads and Uptime Kuma.' },
-      cap: 'What each server runs, down to the database volume.',
-      ask: {
-        say: 'Deploying to Production asks first: you read the image, ports and volumes for each app, then press Deploy.',
-        flows: [
-          { link: 'lyt', dir: -1, kind: 'alert', at: 0.2, label: 'deploy 3 apps?' },
-          { link: 'lyt', dir: 1, kind: 'ok', at: 1.4, label: 'Deploy', shift: 0.2 },
-          { link: 'lts', dir: 1, kind: 'job', at: 2.0 },
-          { link: 'lsa', dir: 1, kind: 'job', at: 2.9 },
-          { link: 'ltd', dir: 1, kind: 'job', at: 3.1 },
-          { link: 'ldb', dir: 1, kind: 'job', at: 3.9 },
-        ],
-        states: [
-          { at: 0, actor: 'agent', set: { chip: '' } },
-          { at: 0.8, actor: 'you', set: { chip: 'Review', tone: 'need' } }, { at: 1.8, actor: 'you', set: { chip: 'Deployed', tone: '' } },
-          { at: 3.6, actor: 'apps', set: { chip: 'Healthy', tone: 'ok' } },
-          { at: 4.0, actor: 'db', set: { chip: 'Online', tone: 'ok' } },
-          { at: 4.6, actor: 'backup', set: { chip: 'Verified' } },
-        ],
-      } },
-    { id: 'sessions', label: 'Sessions', icon: 'agent', title: 'Agent sessions off your laptop',
-      say: 'Start Codex or Claude on dev-box from your phone. Sessions run as the unprivileged happier-agent user, no sudo or docker group, and stream back end-to-end encrypted.',
-      focus: ['you', 'tun', 'dev', 'sess'],
-      flows: [
-        { link: 'lyt', dir: 1, kind: 'talk', at: 0.2, label: 'start a session', shift: 0.25 },
-        { link: 'ltv', dir: 1, kind: 'job', at: 1.2 },
-        { link: 'lvs', dir: 1, kind: 'job', at: 2.0 },
-        { link: 'ltv', dir: -1, kind: 'copy', at: 3.0, label: 'E2EE' },
-      ],
-      states: [
-        { at: 0, actor: 'you', set: { chip: '' } },
-        { at: 2.4, actor: 'sess', set: { chip: 'Running', tone: 'ok' } },
-        { at: 2.8, actor: 'dev', set: { chip: 'No sudo' } },
-      ],
-      shot: { ...APPROVALS, crop: '980,506,740,216', mcrop: [980, 506, 740, 216], alt: 'Who may use Apply Machine setup: in the app, the Setup review is your approval; Agents, Voice, and CLI and MCP each have a rule of their own.' },
-      cap: 'Each Action has a rule, and each server can override it.',
-      ask: {
-        title: 'Admin power for one operation',
-        say: 'The agent never runs sudo. It asks Happier to install OS updates; your phone asks for the administrator password for that one operation, and it is never stored.',
-        flows: [
-          { link: 'lyt', dir: 1, kind: 'talk', at: 0.2 },
-          { link: 'ltv', dir: 1, kind: 'job', at: 1.0 },
-          { link: 'lvs', dir: 1, kind: 'job', at: 1.7 },
-          { link: 'lyt', dir: -1, kind: 'alert', at: 2.6, label: 'Install OS updates?' },
-          { link: 'lyt', dir: 1, kind: 'ok', at: 3.8, label: 'Password, once', shift: 0.2 },
-        ],
-        states: [
-          { at: 2.1, actor: 'sess', set: { chip: 'Running', tone: 'ok' } },
-          { at: 3.2, actor: 'you', set: { chip: 'Password?', tone: 'need' } }, { at: 4.4, actor: 'you', set: { chip: 'Updated', tone: '' } },
-          { at: 4.8, actor: 'dev', set: { chip: 'Not stored' } },
-        ],
-      } },
-    { id: 'home', label: 'Your Home', icon: 'homes', title: 'Your own Home, no raw keys shared',
-      say: 'home-vps runs your self-hosted Happier Home. Its Connected Service brokers lend your team’s agent sessions the accounts they need, so nobody copies a raw API key.',
-      focus: ['tun', 'home', 'brokers', 'sess'],
-      flows: [
-        { link: 'lth', dir: 1, kind: 'job', at: 0.2, label: 'Home' },
-        { link: 'lhb', dir: 1, kind: 'job', at: 1.1 },
-        { link: 'lsb', dir: -1, kind: 'copy', at: 2.1, label: 'session token' },
-      ],
-      states: [
-        { at: 0, actor: 'you', set: { chip: '' } }, { at: 0, actor: 'dev', set: { chip: '' } },
-        { at: 1.0, actor: 'home', set: { chip: 'Your Home', tone: 'ok' } },
-        { at: 1.8, actor: 'brokers', set: { chip: '3 services' } },
-        { at: 3.0, actor: 'sess', set: { chip: 'Signed in', tone: 'ok' } },
-      ],
-      shot: { ...READY, crop: '988,576,740,210', mcrop: [988, 576, 740, 210], alt: 'vps-1, reached through Personal Home: administrator access is asked when something first needs it, and SSH is no longer used.' },
-      cap: 'Reached through your Home; SSH is no longer used.' },
-    { id: 'updates', label: 'Updates', icon: 'gauge', title: 'Updates and Guard, fleet-wide',
-      say: 'A new Happier rolls out to every online server; only its own daemon restarts, so the shop keeps serving. On dev-box, where Guard is on, it frees idle memory and says why.',
-      focus: ['tun', 'shop', 'db', 'dev', 'home', 'apps'],
-      flows: [
-        { link: 'lts', dir: 1, kind: 'fix', at: 0.2, label: 'update' },
-        { link: 'ltd', dir: 1, kind: 'fix', at: 0.5 },
-        { link: 'ltv', dir: 1, kind: 'fix', at: 0.8 },
-        { link: 'lth', dir: 1, kind: 'fix', at: 1.1 },
-      ],
-      states: [
-        { at: 0, actor: 'sess', set: { chip: '' } }, { at: 0, actor: 'brokers', set: { chip: '' } },
-        { at: 1.6, actor: 'shop', set: { chip: 'Updated', tone: 'ok' } },
-        { at: 1.9, actor: 'db', set: { chip: 'Updated', tone: 'ok' } },
-        { at: 2.2, actor: 'home', set: { chip: 'Updated', tone: 'ok' } },
-        { at: 2.6, actor: 'dev', set: { chip: 'Guard freed RAM', chipN: 'Guard', tone: 'ok' } },
-        { at: 2.8, actor: 'apps', set: { chip: 'Still serving', chipN: 'Serving', tone: 'ok' } },
-      ],
-      shot: { ...UPDATES, crop: '980,240,750,102', mcrop: [980, 240, 750, 102], alt: 'Fleet Updates: 2 updates available, 2 machines have a newer Happier.' },
-      cap: 'The shop and database keep running during the update.',
-      ask: {
-        say: 'Fleet updates ask first: you see which servers take the new version and what restarts, then roll it out. If you turned Guard on, it still frees memory under real pressure on its own.',
-        flows: [
-          { link: 'lyt', dir: -1, kind: 'alert', at: 0.2, label: 'update 4 servers?' },
-          { link: 'lyt', dir: 1, kind: 'ok', at: 1.4, label: 'Update', shift: 0.2 },
-          { link: 'lts', dir: 1, kind: 'fix', at: 2.0 },
-          { link: 'ltd', dir: 1, kind: 'fix', at: 2.3 },
-          { link: 'ltv', dir: 1, kind: 'fix', at: 2.6 },
-          { link: 'lth', dir: 1, kind: 'fix', at: 2.9 },
-        ],
-        states: [
-          { at: 0, actor: 'sess', set: { chip: '' } }, { at: 0, actor: 'brokers', set: { chip: '' } },
-          { at: 0.8, actor: 'you', set: { chip: 'Update?', tone: 'need' } }, { at: 1.8, actor: 'you', set: { chip: 'Rolling out', tone: '' } },
-          { at: 3.4, actor: 'shop', set: { chip: 'Updated', tone: 'ok' } },
-          { at: 3.7, actor: 'db', set: { chip: 'Updated', tone: 'ok' } },
-          { at: 4.0, actor: 'home', set: { chip: 'Updated', tone: 'ok' } },
-          { at: 4.3, actor: 'dev', set: { chip: 'Guard freed RAM', chipN: 'Guard', tone: 'ok' } },
-          { at: 4.5, actor: 'apps', set: { chip: 'Still serving', chipN: 'Serving', tone: 'ok' } },
-        ],
-      } },
-    { id: 'breaks', label: 'Incident', icon: 'bell', title: 'You hear about the 502 first',
-      say: 'shop-prod fails its health check: one Inbox item, not a flood. Investigate hands Claude the redacted logs; it opens a fix PR and the redeploy turns the check green.',
-      focus: ['you', 'agent', 'tun', 'shop', 'apps'],
-      flows: [
-        { link: 'lsa', dir: -1, kind: 'alert', at: 0.2, label: '502' },
-        { link: 'lts', dir: -1, kind: 'alert', at: 0.9 },
-        { link: 'lyt', dir: -1, kind: 'alert', at: 1.6, label: '1 Inbox item', shift: 0.3 },
-        { link: 'lya', dir: 1, kind: 'talk', at: 2.6, label: 'Investigate', shift: -0.2, shiftN: -0.35 },
-        { link: 'lyt', dir: 1, kind: 'fix', at: 3.6, label: 'fix PR', shift: 0.3 },
-        { link: 'lts', dir: 1, kind: 'fix', at: 4.3, label: 'redeploy' },
-        { link: 'lsa', dir: 1, kind: 'ok', at: 5.0 },
-      ],
-      states: [
-        { at: 0, actor: 'dev', set: { chip: '' } }, { at: 0, actor: 'db', set: { chip: '' } }, { at: 0, actor: 'home', set: { chip: '' } },
-        { at: 0, actor: 'shop', set: { chip: '' } }, { at: 0, actor: 'you', set: { chip: '' } },
-        { at: 0.5, actor: 'apps', set: { chip: 'Failing', tone: 'fail' } },
-        { at: 2.0, actor: 'you', set: { chip: 'Needs you', tone: 'need' } },
-        { at: 3.0, actor: 'agent', set: { chip: 'Investigating' } },
-        { at: 3.0, actor: 'you', set: { chip: '' } },
-        { at: 5.4, actor: 'apps', set: { chip: 'Recovered', tone: 'ok' } },
-        { at: 5.4, actor: 'agent', set: { chip: '' } },
-      ],
-      shot: { ...SERVICES, crop: '1750,574,752,134', mcrop: [1750, 574, 752, 134], alt: 'An unhealthy production web container: health failing for 4 minutes, port 8080, 2 restarts today, deployed as #43 by Ana.' },
-      cap: 'From the failing check straight to redacted logs.',
-      ask: {
-        title: 'Rolling back Production waits for you',
-        say: 'Claude reads the logs on its own, then asks before touching Production: “Roll back to #42?” Once you allow it, the check turns green and the Inbox item resolves.',
-        flows: [
-          { link: 'lsa', dir: -1, kind: 'alert', at: 0.2, label: '502' },
-          { link: 'lts', dir: -1, kind: 'alert', at: 0.9 },
-          { link: 'lyt', dir: -1, kind: 'alert', at: 1.6, label: '1 Inbox item', shift: 0.3 },
-          { link: 'lya', dir: 1, kind: 'talk', at: 2.6, label: 'Investigate', shift: -0.2, shiftN: -0.35 },
-          { link: 'lya', dir: -1, kind: 'alert', at: 3.6, label: 'roll back to #42?', side: -1, shiftN: -0.35 },
-          { link: 'lyt', dir: 1, kind: 'ok', at: 4.8, label: 'Allow', shift: 0.2 },
-          { link: 'lts', dir: 1, kind: 'fix', at: 5.4, label: 'roll back' },
-          { link: 'lsa', dir: 1, kind: 'ok', at: 6.1 },
-        ],
-        states: [
-          { at: 0, actor: 'dev', set: { chip: '' } }, { at: 0, actor: 'db', set: { chip: '' } }, { at: 0, actor: 'home', set: { chip: '' } },
-          { at: 0, actor: 'shop', set: { chip: '' } }, { at: 0, actor: 'you', set: { chip: '' } },
-          { at: 0.5, actor: 'apps', set: { chip: 'Failing', tone: 'fail' } },
-          { at: 2.0, actor: 'you', set: { chip: 'Needs you', tone: 'need' } },
-          { at: 3.0, actor: 'agent', set: { chip: 'Investigating' } },
-          { at: 4.2, actor: 'you', set: { chip: 'Roll back?', tone: 'need' } },
-          { at: 5.2, actor: 'you', set: { chip: 'Allowed', tone: '' } },
-          { at: 6.4, actor: 'apps', set: { chip: 'Recovered', tone: 'ok' } },
-          { at: 6.4, actor: 'agent', set: { chip: '' } },
-        ],
-        shot: { ...ROLLED, crop: '1046,1296,780,122', mcrop: [1046, 1296, 780, 122], alt: 'Investigate checkout-api: Deploy #43 reads DATABASE_POOL_MAX, which Production has no value for. Claude opened PR #318; Roll back checkout-api to #42 was allowed by you and it was healthy again at 11:31.' },
-        cap: 'The cause, a fix PR, and a rollback you allowed.',
-      } },
-  ],
-};
-
-/* ── The approval switcher (`type: 'custom'`, #approval-sim). The real model has three parts: each Action's "Who may use it"
-      rule (Ask first or Allowed), a per-machine override of that rule, and per-machine administrator access. Pick a server
-      (named by its override, not by an environment) and its administrator access, and six real server Actions show what
-      happens when Claude or Codex asks. One rule decides every badge:
-        a paid server always asks (it bills you); reading logs is always allowed;
-        an Action that needs administrator power is blocked when access is None;
-        Reboot is never automatic, so it always asks;
-        on a server whose override is Ask first, every change asks;
-        otherwise Start/Stop/Restart run directly, and admin Actions run directly only when access is Preauthorized
-        (with Ask each time, you type the password for that one operation).
-      Inspired by R10 /enterprise's policy wire: the control on the left, its consequence on the right. ────────────── */
-const SIM_SERVERS = {
-  prod: { name: 'shop-prod', rule: 'Ask first', tone: 'ask', host: 'Hetzner · CX32 · every change asks', admin: 'ask' },
-  dev: { name: 'shop-staging', rule: 'Allowed', tone: 'ok', host: 'DigitalOcean · Action defaults apply', admin: 'pre' },
-};
-const SIM_ADMIN = [
-  ['none', 'None', 'Happier won’t run administrator commands here. Admin work stops and hands you the exact command. On a server Happier only watches, it never holds administrator power; on one it created, turning access on later takes your provider’s console.'],
-  ['ask', 'Ask each time', 'Each administrator operation asks for the password on your phone. It is used for that one operation and never stored.'],
-  ['pre', 'Preauthorized', 'Administrator operations run without a password prompt wherever the Action’s rule allows them.'],
-];
-const SIM_ACTIONS = [
-  { id: 'logs', icon: 'file', title: 'Read secret-redacted logs', read: true,
-    why: { ok: (s) => `Reading is always allowed. The agent reads ${s}’s recent logs; tokens and database URLs are redacted before it sees a line.` } },
-  { id: 'restart', icon: 'pulse', title: 'Restart a crashed service',
-    why: {
-      askOverride: (s) => `${s} overrides Restart to Ask first, so your phone shows the failing health check and a Restart button.`,
-      ok: (s) => `Start, Stop and Restart run directly by default, so ${s} restarts the service now and records who asked and why.`,
-    } },
-  { id: 'recipe', icon: 'cube', title: 'Apply Machine setup (Docker, firewall)', admin: true,
-    why: {
-      block: (s) => `Setup needs administrator power, so nothing is installed on ${s}. You get the reviewed diff to apply yourself.`,
-      askOverride: () => 'You read the diff on your phone: packages, firewall rules, open ports and every script line, then press Apply.',
-      askPassword: (s) => `${s} allows it, but administrator access is Ask each time: you type the password once for this Apply.`,
-      ok: (s) => `Applies after checking what ${s} already runs. The full diff stays in its activity.`,
-    } },
-  { id: 'updates', icon: 'rocket', title: 'Install OS updates', admin: true,
-    why: {
-      block: (s) => `Without administrator access ${s} cannot update its packages. The agent lists what is pending instead.`,
-      askOverride: () => 'Your phone lists each package and what could restart. The shop keeps serving while you decide.',
-      askPassword: () => 'The package list waits on your phone; you type the password for this one update, and it is never stored.',
-      ok: (s) => `Updates install on ${s} now. Some packages may restart their services, and a reboot still asks you.`,
-    } },
-  { id: 'reboot', icon: 'clock', title: 'Reboot the server', admin: true, always: true,
-    why: {
-      block: (s) => `No administrator access on ${s}, so it cannot reboot. You get the command to run yourself.`,
-      ask: (s) => `A reboot is never automatic. Your phone asks before ${s} goes down, and expected downtime stays quiet in your Inbox.`,
-    } },
-  { id: 'create', icon: 'cloud', title: 'Create a new cloud server', paid: true,
-    why: { ask: () => 'Uses your cloud account, not administrator power. Paid servers always ask: size, region, preset and the quoted price come first.' } },
-];
-const SIM_TONE = { ok: 'Runs automatically', ask: 'Needs your approval', block: 'Blocked: no admin access' };
-
-/** The one rule: what happens when an agent asks for `act` on server `srv` with administrator access `admin`. */
-function simDecide(act, srv, admin) {
-  const s = SIM_SERVERS[srv];
-  if (act.paid) return ['ask', act.why.ask(s.name)];
-  if (act.read) return ['ok', act.why.ok(s.name)];
-  if (act.admin && admin === 'none') return ['block', act.why.block(s.name)];
-  if (act.always) return ['ask', act.why.ask(s.name)];
-  if (s.tone === 'ask') return ['ask', act.why.askOverride(s.name)];
-  if (act.admin && admin === 'ask') return ['ask', act.why.askPassword(s.name)];
-  return ['ok', act.why.ok(s.name)];
-}
-
-const simEsc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
-const simIcon = (n, size) => `<canvas data-dot-icon="${n}" data-size="${size}" aria-hidden="true"></canvas>`;
-/** The summary line for server `srv` given the verdict counts `n`. */
-const simSum = (srv, n) => `When Claude or Codex asks on ${SIM_SERVERS[srv].name}: ${[[n.ok, 'runs automatically', 'run automatically'], [n.ask, 'needs your approval', 'need your approval'], [n.block, 'is blocked', 'are blocked']].filter(([k]) => k).map(([k, one, many]) => `${k} ${k === 1 ? one : many}`).join(' · ')}.`;
-/* The server HTML is the first state (prod at its own administrator access), so the panel has its height before the script
-   runs; render() draws the same rows from simDecide. */
-const SIM_FIRST = Object.fromEntries(SIM_ACTIONS.map((a) => [a.id, simDecide(a, 'prod', SIM_SERVERS.prod.admin)]));
-const SIM_FIRST_N = Object.values(SIM_FIRST).reduce((n, [tone]) => ({ ...n, [tone]: n[tone] + 1 }), { ok: 0, ask: 0, block: 0 });
-/* Every server × administrator access the reader can pick, so the hint, the summary and each row's reason keep the height of
-   their longest state (engines/reserve.js) and choosing never moves the page. */
-const SIM_STATES = Object.keys(SIM_SERVERS).flatMap((srv) => SIM_ADMIN.map(([admin]) => ({
-  srv, admin,
-  n: SIM_ACTIONS.reduce((n, a) => { const [tone] = simDecide(a, srv, admin); return { ...n, [tone]: n[tone] + 1 }; }, { ok: 0, ask: 0, block: 0 }),
-})));
-const simHTML = `<div class="as" data-as>
-  <div class="as__ctl" data-quiet>
-    <p class="as__k" id="as-srv-l">Server and its override</p>
-    <div class="as__srv" role="radiogroup" aria-labelledby="as-srv-l">${Object.entries(SIM_SERVERS).map(([id, s], i) => `
-      <button type="button" role="radio" data-srv="${id}" aria-checked="${i === 0}" tabindex="${i === 0 ? 0 : -1}">${simIcon('server', 36)}<span class="as__srv-t"><b>${s.name} <span>· ${s.rule}</span></b><small>${s.host}</small></span><em data-tone="${s.tone}">${s.tone === 'ask' ? 'Needs approval' : 'Automatic'}</em></button>`).join('')}
-    </div>
-    <p class="as__k" id="as-adm-l">Administrator access on <b data-as-name>${SIM_SERVERS.prod.name}</b></p>
-    <div class="seg as__seg" role="radiogroup" aria-labelledby="as-adm-l">${SIM_ADMIN.map(([id, label]) => `<button type="button" role="radio" data-adm="${id}" aria-checked="${id === SIM_SERVERS.prod.admin}" tabindex="${id === SIM_SERVERS.prod.admin ? 0 : -1}">${label}</button>`).join('')}</div>
-    <p class="as__hint ed-reserve"><span data-as-hint>${simEsc(SIM_ADMIN.find(([id]) => id === SIM_SERVERS.prod.admin)[2])}</span>${reserveHTML(SIM_ADMIN.map(([, , hint]) => simEsc(hint)))}</p>
-  </div>
-  <div class="as__out">
-    <div class="as__head"><span class="as__who"><canvas data-mark="claude" data-size="22" aria-hidden="true"></canvas><canvas data-mark="codex" data-size="22" aria-hidden="true"></canvas></span><p class="ed-reserve"><span data-as-sum aria-live="polite">${simEsc(simSum('prod', SIM_FIRST_N))}</span>${reserveHTML(SIM_STATES.map(({ srv, n }) => simEsc(simSum(srv, n))))}</p></div>
-    <ul class="as__list">${SIM_ACTIONS.map((a) => `
-      <li class="as__row" data-act="${a.id}">${simIcon(a.icon, 28)}<div class="as__txt"><b>${a.title}</b><p class="ed-reserve"><span data-why>${simEsc(SIM_FIRST[a.id][1])}</span>${reserveHTML(SIM_STATES.map(({ srv, admin }) => simEsc(simDecide(a, srv, admin)[1])))}</p></div><span class="as__badge" data-badge data-tone="${SIM_FIRST[a.id][0]}"><i aria-hidden="true"></i><span>${SIM_TONE[SIM_FIRST[a.id][0]]}</span></span></li>`).join('')}
-    </ul>
-  </div>
-</div>`;
-
-/** Arms the switcher: radios with arrow keys, per-server remembered administrator access, badges that flip when they change. */
-function mountSim(root) {
-  const el = root.querySelector('[data-as]');
-  const admin = Object.fromEntries(Object.entries(SIM_SERVERS).map(([k, s]) => [k, s.admin]));
-  let srv = 'prod';
-  const srvBtns = [...el.querySelectorAll('[data-srv]')], admBtns = [...el.querySelectorAll('[data-adm]')];
-  const rows = [...el.querySelectorAll('[data-act]')];
-  const check = (btns, on) => btns.forEach((b) => { const c = b === on; b.setAttribute('aria-checked', String(c)); b.tabIndex = c ? 0 : -1; });
-  const render = (animate) => {
-    check(srvBtns, srvBtns.find((b) => b.dataset.srv === srv));
-    check(admBtns, admBtns.find((b) => b.dataset.adm === admin[srv]));
-    el.querySelector('[data-as-name]').textContent = SIM_SERVERS[srv].name;
-    el.querySelector('[data-as-hint]').textContent = SIM_ADMIN.find(([id]) => id === admin[srv])[2];
-    const n = { ok: 0, ask: 0, block: 0 };
-    rows.forEach((r) => {
-      const [tone, why] = simDecide(SIM_ACTIONS.find((a) => a.id === r.dataset.act), srv, admin[srv]);
-      n[tone] += 1;
-      const badge = r.querySelector('[data-badge]'), changed = badge.dataset.tone !== tone;
-      badge.dataset.tone = tone; badge.lastElementChild.textContent = SIM_TONE[tone];
-      r.querySelector('[data-why]').innerHTML = simEsc(why);
-      if (animate) { r.classList.remove('is-flip', 'is-new'); void r.offsetWidth; r.classList.add(changed ? 'is-flip' : 'is-new'); }
-    });
-    el.querySelector('[data-as-sum]').textContent = simSum(srv, n);
-  };
-  const group = (btns, pick) => btns.forEach((b, i) => {
-    b.addEventListener('click', () => pick(b));
-    b.addEventListener('keydown', (e) => {
-      const d = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key]; if (!d) return;
-      e.preventDefault(); const nb = btns[(i + d + btns.length) % btns.length]; pick(nb); nb.focus();
-    });
-  });
-  group(srvBtns, (b) => { if (srv === b.dataset.srv) return; srv = b.dataset.srv; render(true); });
-  group(admBtns, (b) => { if (admin[srv] === b.dataset.adm) return; admin[srv] = b.dataset.adm; render(true); });
-  render(false);
-}
-
-/* ── Shared helpers for the bespoke blocks below ──────────────────────────────────────────────────────────────────── */
-const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
-const svMark = (id, size) => `<canvas data-mark="${id}" data-size="${size}" aria-hidden="true"></canvas>`;
-const SV_SVG = {
-  check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.2 4.2L19 7"/></svg>',
-  warn: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17h.01"/></svg>',
-  lock: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>',
-  shield: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z"/><path d="M9 12l2.2 2.2L15.5 10"/></svg>',
-  server: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4" width="17" height="7" rx="1.6"/><rect x="3.5" y="13" width="17" height="7" rx="1.6"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>',
-  globe: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.6 2.5 14.4 0 17M12 3.5c-2.5 2.6-2.5 14.4 0 17"/></svg>',
-  dot: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.5"/></svg>',
-};
-const svIco = (n) => `<i class="sv-ico" aria-hidden="true">${SV_SVG[n]}</i>`;
-
-/* ── Look after your servers (`type: 'custom'`, #look-after). One idea: who looks after shop-prod. The Machine overview's
-      "Who looks after it" choice (MachineLookedAfterBySection, its lines from alwaysOnLookAfterTranslations) switches
-      between your own machines and Happier Cloud; enrollment returns whether Happier can control the server's power
-      (registerAlwaysOnServerEnrollmentRoutes canControlPower). Below it, the per-job upkeep rules from the Always-On plan:
-      Automatic, Ask first or Off for each job, and Reboot fixed to Ask first. The status line and the footer reserve
-      both states (engines/reserve.js), so the card keeps its height when the choice changes. ─────────────────────── */
-const LA_WHO = {
-  machines: {
-    label: 'Your machines',
-    line: 'Checks run from vps-ams while it’s online',
-    foot: 'shop-prod does this upkeep itself inside its window, and waits while an agent is working.',
-  },
-  cloud: {
-    label: 'Happier Cloud',
-    line: 'Watches shop-prod from outside, around the clock',
-    foot: 'shop-prod does this upkeep itself inside its window. If it doesn’t come back, Happier Cloud tells you.',
-  },
-};
-const LA_MODES = [['auto', 'Automatic'], ['ask', 'Ask first'], ['off', 'Off']];
-const LA_JOBS = [
-  ['security', 'Security updates', 'auto'],
-  ['daemon', 'Happier updates', 'auto'],
-  ['reboot', 'Restarts', 'ask'],
-];
-const laRadios = (name, opts, on) =>
-  `<span class="ed-seg sla__seg" role="radiogroup" aria-label="${name}">${opts
-    .map(([id, label]) => {
-      const sel = id === on;
-      return `<button type="button" role="radio" data-v="${id}" aria-checked="${sel}" tabindex="${sel ? 0 : -1}">${label}</button>`;
-    })
-    .join('')}</span>`;
-const lookAfterHTML = `<div class="sla">
-  <div class="sla__text" data-quiet>
-    <p>Enroll any Linux server you already own over SSH or create one in your Hetzner or DigitalOcean account. From the server’s overview, choose whether your own machines watch it or Happier Cloud looks after it while your laptop is closed. Your server stays in your own provider account; Happier Cloud saves you from keeping a second machine online to watch it.</p>
-    <ul class="ed-spot__pts">
-      <li><strong>Routine upkeep under your rules.</strong> Pick a window, such as Sunday from 3 to 5, and choose per job whether security updates, Happier updates and restarts run by themselves, ask first or stay off. Nothing runs while an agent is working.</li>
-      <li><strong>Power and recovery visibility.</strong> See whether Happier has provider power access for a server before you rely on it. You get one notification when a server stays offline or an update fails.</li>
-      <li><strong>Agent diagnosis on failure.</strong> When a service stops or a health check fails, open Investigate with the server’s redacted logs and deployment history attached, or let an armed Workflow start the diagnosis Session for you.</li>
-    </ul>
-    <p class="sla__links"><a class="ed-quiet" href="/features/always-on#where">See how Always-On works <span class="arrow" aria-hidden="true">→</span></a><a class="ed-quiet" href="/plans">Compare Cloud plans <span class="arrow" aria-hidden="true">→</span></a></p>
-  </div>
-  <div class="aui sla__card" data-sla>
-    <div class="sla__id">${svIco('server')}<span><b>shop-prod</b><small>Hetzner · CX32 · in your Hetzner account</small></span></div>
-    <div class="sla__who">
-      <p class="sla__k" id="sla-who-l">Looked after by</p>
-      <span class="ed-seg sla__seg sla__seg--who" role="radiogroup" aria-labelledby="sla-who-l">${Object.entries(LA_WHO)
-        .map(([id, w], i) => `<button type="button" role="radio" data-who="${id}" aria-checked="${i === 0}" tabindex="${i === 0 ? 0 : -1}">${w.label}</button>`)
-        .join('')}</span>
-      <p class="sla__line ed-reserve"><span aria-live="polite" data-sla-line>${LA_WHO.machines.line}</span>${reserveHTML(Object.values(LA_WHO).map((w) => w.line))}</p>
-    </div>
-    <dl class="sla__facts"><div><dt>Provider power access</dt><dd><i class="sla__dot" aria-hidden="true"></i>Yes, through Hetzner</dd></div></dl>
-    <p class="sla__k sla__k--rules">Upkeep rules</p>
-    <ul class="sla__jobs">${LA_JOBS.map(
-      ([id, label, on]) =>
-        `<li class="sla__job"><span class="sla__jt"><b>${label}</b></span>${laRadios(label, LA_MODES, on)}</li>`,
-    ).join('')}</ul>
-    <p class="sla__foot ed-reserve"><span data-sla-foot>${LA_WHO.machines.foot}</span>${reserveHTML(Object.values(LA_WHO).map((w) => w.foot))}</p>
-  </div>
-</div>`;
-
-/** Arms #look-after: every radiogroup takes clicks and arrow keys; the "Looked after by" choice swaps the two lines. */
-function mountLookAfter(root) {
-  const el = root.querySelector('[data-sla]');
-  if (!el) return;
-  const line = el.querySelector('[data-sla-line]'), foot = el.querySelector('[data-sla-foot]');
-  el.querySelectorAll('[role="radiogroup"]').forEach((g) => {
-    const btns = [...g.querySelectorAll('button:not([disabled])')];
-    const pick = (b) => {
-      btns.forEach((x) => { const on = x === b; x.setAttribute('aria-checked', String(on)); x.tabIndex = on ? 0 : -1; });
-      if (b.dataset.who) { line.textContent = LA_WHO[b.dataset.who].line; foot.textContent = LA_WHO[b.dataset.who].foot; }
-    };
-    btns.forEach((b, i) => {
-      b.addEventListener('click', () => pick(b));
-      b.addEventListener('keydown', (e) => {
-        const d = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key]; if (!d) return;
-        e.preventDefault(); const nb = btns[(i + d + btns.length) % btns.length]; pick(nb); nb.focus();
-      });
-    });
-  });
-}
-
-/* ── #recipe: a fresh VPS → checked recipes → a production-ready server, applied inside Happier ───────────────────── */
-const RECIPES = [
-  { id: 'ssh', title: 'SSH hardening', text: 'Keys only, root login off, fail2ban', before: 'Password SSH login allowed', after: 'SSH keys only · fail2ban watching' },
-  { id: 'fw', title: 'Firewall', text: 'One nftables table; only 22, 80 and 443 open', before: 'Every port reachable from the internet', after: 'Only ports 22, 80 and 443 open' },
-  { id: 'docker', title: 'Docker & Caddy', text: 'Docker Engine, Caddy with automatic HTTPS', before: 'No runtime or web server', after: 'Docker running · Caddy serves HTTPS' },
-  { id: 'updates', title: 'Packages & security updates', text: 'Automatic security updates, audit log, bounded journal', before: 'No security updates scheduled', after: 'Security updates install themselves' },
-  { id: 'monitor', title: 'Monitoring', text: 'Live vitals, health checks, one Inbox item per outage', before: 'Nobody is watching it', after: 'Vitals and health checks watched' },
-];
-// How Happier applies recipes, on the shared step rail as a read-only progress rail (it follows the run; nothing to pick).
-const RC_STEPS = [{ label: 'Inspect', icon: 'search' }, { label: 'Review the diff', icon: 'review' }, { label: 'Apply', icon: 'check' }];
-// The status line's words at each moment of a run; the line keeps the height of the longest (engines/reserve.js).
-const RC_READ = {
-  pick: 'Pick the recipes you want. Happier inspects the server first, so nothing already running gets overwritten.',
-  inspect: 'Inspecting vps-1: running services, open ports, what is already installed…',
-  diff: (n) => `Every package, firewall rule, open port and script line for ${n} recipe${n === 1 ? '' : 's'}, shown before a single command runs.`,
-  apply: (title) => `Applying ${title}…`,
-  done: 'Done, inside Happier. The full diff stays in the server’s activity, and you can save this as a Machine Preset for the next box.',
-};
-
-// One row per recipe: what the fresh server has, the recipe, and what it has after Apply.
-const recipeHTML = `<div class="sv-rc" data-rc>
-  ${stepRailHTML({ id: 'rc', label: 'How Happier applies recipes', stops: RC_STEPS, selected: -1, progress: true })}
-  <div class="sv-rc__hosts">
-    <div class="sv-rc__host">${svMark('hetzner', 34)}<span><b>Fresh VPS</b><small>vps-1 · Hetzner CX32 · Ubuntu 24.04 · just created</small></span></div>
-    <div class="sv-rc__host sv-rc__host--after"><span class="sv-rc__shield">${SV_SVG.shield}</span><span><b>Production-ready</b><small>vps-1 · <span data-rc-sub>Waiting for Apply</span></small></span></div>
-  </div>
-  <fieldset class="sv-rc__recipes">
-    <legend>Checked recipes</legend>
-    ${RECIPES.map((r) => `<label class="sv-rc__r" data-recipe="${r.id}"><input type="checkbox" value="${r.id}" checked><span class="sv-rc__was" data-before="${r.id}">${svIco('warn')}<span>${esc(r.before)}</span></span><span class="sv-rc__box2" aria-hidden="true">${SV_SVG.check}</span><span class="sv-rc__rt"><b>${esc(r.title)}</b><small>${esc(r.text)}</small></span><span class="sv-rc__is" data-after="${r.id}" data-state="">${svIco('check')}<span>${esc(r.after)}</span></span><i class="sv-rc__bar" aria-hidden="true"></i></label>`).join('')}
-  </fieldset>
-  <p class="sv-rc__read ed-reserve"><span role="status" aria-live="polite" data-rc-read>${esc(RC_READ.pick)}</span>${reserveHTML([RC_READ.pick, RC_READ.inspect, RC_READ.diff(RECIPES.length), ...RECIPES.map((r) => RC_READ.apply(r.title)), RC_READ.done].map(esc))}</p>
-  <div class="sv-rc__acts"><button type="button" class="sv-btn" data-rc-go>Review &amp; apply 5 recipes</button><button type="button" class="sv-btn sv-btn--ghost" data-rc-reset>Reset</button></div>
-</div>`;
-
-function mountRecipe(sec) {
-  paintMarks(sec, theme());
-  const root = sec.querySelector('[data-rc]');
-  if (!root) return;
-  const go = root.querySelector('[data-rc-go]');
-  const reset = root.querySelector('[data-rc-reset]');
-  const read = root.querySelector('[data-rc-read]');
-  const sub = root.querySelector('[data-rc-sub]');
-  const boxes = [...root.querySelectorAll('.sv-rc__r input')];
-  const rail = armStepRail(root.querySelector('[data-step-rail]'));
-  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  let timers = [];
-  const at = (fn, ms) => timers.push(setTimeout(fn, reduce ? 0 : ms));
-  const picked = () => boxes.filter((b) => b.checked).map((b) => b.value);
-  const label = () => { const n = picked().length; go.textContent = `Review & apply ${n} recipe${n === 1 ? '' : 's'}`; go.disabled = n === 0; };
-  const step = (k) => { rail.select(k); rail.walk(k); };
-
-  const clear = () => {
-    timers.forEach(clearTimeout); timers = [];
-    root.dataset.phase = '';
-    step(-1);
-    root.querySelectorAll('[data-recipe]').forEach((r) => { r.dataset.state = ''; });
-    root.querySelectorAll('[data-after]').forEach((li) => { li.dataset.state = ''; });
-    root.querySelectorAll('[data-before]').forEach((li) => { li.dataset.state = ''; });
-    boxes.forEach((b) => { b.disabled = false; });
-    sub.textContent = 'Waiting for Apply';
-    label();
-  };
-
-  const run = () => {
-    clear();
-    const ids = picked();
-    if (!ids.length) return;
-    root.dataset.phase = 'run';
-    boxes.forEach((b) => { b.disabled = true; });
-    go.disabled = true;
-    RECIPES.filter((r) => !ids.includes(r.id)).forEach((r) => { root.querySelector(`[data-after="${r.id}"]`).dataset.state = 'skip'; });
-    step(0); read.textContent = RC_READ.inspect; sub.textContent = 'Inspecting';
-    at(() => { step(1); read.textContent = RC_READ.diff(ids.length); sub.textContent = 'Diff ready for review'; }, 1100);
-    ids.forEach((id, k) => {
-      at(() => {
-        step(2); sub.textContent = 'Applying';
-        root.querySelector(`[data-recipe="${id}"]`).dataset.state = 'run';
-        read.textContent = RC_READ.apply(RECIPES.find((r) => r.id === id).title);
-      }, 2300 + k * 700);
-      at(() => {
-        root.querySelector(`[data-recipe="${id}"]`).dataset.state = 'done';
-        root.querySelector(`[data-after="${id}"]`).dataset.state = 'done';
-        root.querySelector(`[data-before="${id}"]`).dataset.state = 'fixed';
-      }, 2300 + k * 700 + 620);
-    });
-    at(() => {
-      step(3); root.dataset.phase = 'done';
-      sub.textContent = ids.length === RECIPES.length ? 'Hardened · watched · ready for apps' : `${ids.length} of ${RECIPES.length} recipes applied`;
-      read.textContent = RC_READ.done;
-      go.disabled = false; go.textContent = 'Run again';
-    }, 2300 + ids.length * 700 + 300);
-  };
-
-  boxes.forEach((b) => b.addEventListener('change', label));
-  go.addEventListener('click', run);
-  reset.addEventListener('click', () => { clear(); read.textContent = RC_READ.pick; });
-  label();
-}
 
 export default {
   docs:'https://docs.happier.dev/self-hosting/home-administration',
@@ -645,44 +58,29 @@ export default {
     {
       type: 'custom',
       id: 'servers-wall',
-      title: 'Happier sets up your server.<br>Or bring the ones you have.',
-      lede: 'Ask for a server at Hetzner or DigitalOcean, and Happier creates it, secures it and installs what you need. Or connect the servers you have, rented or your own. It works with your clouds, tunnels, apps and databases.',
-      html: ways.html,
-      mount: ways.mount,
+      title: 'Happier gets you a server.<br>Or bring the ones you have.',
+      lede: 'Say what you need, and a new one is created, secured and ready. The old computer under the stairs is welcome too.',
+      html: `${pack.html}${facts([
+        ['Happier sets it up', 'At Hetzner or DigitalOcean, in your own account, then secured and filled with what your apps need. <a href="#create">Watch one being made</a>'],
+        ['You bring it', 'Any Linux VPS you rent, or a computer at home. Connect it once over SSH, and what already runs on it stays as it is. <a href="#provision">See how it connects</a>'],
+        ['It works with what you use', 'Docker, Caddy, Tailscale, Cloudflare Tunnel, Vercel and Postgres.'],
+      ])}`,
+      mount: pack.mount,
       bleed: true,
     },
 
     {
       type: 'custom',
       id: 'create',
-      title: 'A server from one sentence.',
-      lede: 'Say what you need. You see the size, the place and the price first, and nothing exists until you say yes.',
-      html: rise.html,
-      mount: rise.mount,
+      title: 'A server from one sentence.<br>Read the bill&nbsp;first.',
+      lede: 'Ask in plain English, the way you would ask a colleague. Size, place and price come first, and nothing exists until you say yes.',
+      html: `<article id="create-more"><article id="provision">${receipt.html}</article></article>${facts([
+        ['Every line is real', 'Review the exact Hetzner or DigitalOcean size, region, preset and quoted monthly price before you approve Create.'],
+        ['Or enroll one you have', 'Any existing Linux VPS joins over SSH, once. Happier finds the services that already run on it.'],
+        ['No standing root keys', 'Agent sessions run as the unprivileged happier-agent user.'],
+      ])}`,
+      mount: receipt.mount,
       bleed: true,
-    },
-
-    {
-      type: 'spotlights',
-      id: 'create-more',
-      label: 'Create or enroll a server',
-      items: [
-        {
-          id: 'provision',
-          flip: false,
-          title: 'Ask in plain English. Read the bill first.',
-          text: 'Create cloud servers the way you would ask a colleague. Ask for a Hetzner or DigitalOcean box and review the exact size, region, and monthly cloud cost before Create, or enroll any existing Linux VPS over SSH once with no standing root keys.',
-          points: [
-            'Review exact cloud size, region, preset, and quoted monthly price before approving Create',
-            'Enroll any existing Linux VPS over SSH once with automatic detection of running services',
-            'Run agent sessions as the unprivileged happier-agent user with no standing root keys',
-          ],
-          marks: [{ mark: 'hetzner', label: 'Hetzner' }, { mark: 'digitalocean', label: 'DigitalOcean' }, { mark: 'linux', label: 'Any Linux VPS' }],
-          pic: { ...CREATE_CARD, crop: [0, 0, 1480, 1270], mcrop: [28, 480, 1424, 790], alt: 'In the session, you ask for a Hetzner server set up like shop-prod-old. Claude reads that setup, prices Hetzner sizes and asks: create shop-prod, a CX32 with 4 vCPU, 8 GB and 80 GB at €7.49 a month in Falkenstein, with the Secure web host preset of 5 recipes, running agents as happier-agent without administrator power; Deny or Create.' },
-          cap: 'Review the exact Hetzner size, region, and preset before approving Create.',
-          disc: '0.42,0.2,1.05',
-        },
-      ],
     },
 
     {
@@ -721,10 +119,16 @@ export default {
     {
       type: 'custom',
       id: 'recipe',
-      title: 'Turn a fresh server into a hardened one.',
-      lede: 'Try it. Pick checked recipes for SSH, the firewall, Docker and Caddy, security updates and monitoring. Happier inspects the server first, shows every change, then applies them.',
-      html: recipeHTML,
-      mount: mountRecipe,
+      title: 'Turn a fresh server into a hardened&nbsp;one.',
+      lede: 'Pick the checked recipes you want. Happier inspects the server, shows every change, then applies them.',
+      html: `${armour.html}${facts([
+        ['SSH and firewall', 'Keys only, root login off, fail2ban. One nftables table, with only 22, 80 and 443 open.'],
+        ['Packages and security updates', 'Automatic security updates, an audit log and a bounded journal.'],
+        ['Ready for apps', 'Docker Engine, and Caddy with automatic HTTPS. Live vitals and health checks, one Inbox item per outage.'],
+        ['Keep it for the next one', 'The full diff stays in the server’s activity, and you can save this as a Machine Preset for the next box.'],
+      ])}`,
+      mount: armour.mount,
+      bleed: true,
     },
 
     {
@@ -732,7 +136,7 @@ export default {
       id: 'permission',
       title: 'One key. One job.<br>Then it’s gone.',
       lede: 'Set a server to ask each time. When a job needs administrator rights, the agent asks Happier, and Happier asks you. Your yes is good for that one job.',
-      html: `${key.html}${more(['/features/secrets', 'More on Secrets'])}`,
+      html: `${key.html}${facts(key.words)}`,
       mount: key.mount,
       bleed: true,
     },
@@ -741,9 +145,15 @@ export default {
       type: 'custom',
       id: 'approval-sim',
       title: 'Free in staging.<br>Asks before production.',
-      lede: 'Agents fix staging on their own, and ask you before they touch production. For each server and each action, choose what agents may run on their own, what needs your approval on your phone, and what stays blocked. Agents never keep administrator access between jobs.',
-      html: simHTML,
-      mount: mountSim,
+      lede: 'For each server and each action, choose what agents may do on their own, what needs your approval on your phone, and what stays blocked.',
+      html: `${doorman.html}${facts([
+        ['None', 'Happier won’t run administrator commands here. Admin work stops and hands you the exact command. On a server Happier only watches, it never holds administrator power; on one it created, turning access on later takes your provider’s console.'],
+        ['Ask each time', 'Each administrator operation asks for the password on your phone. It is used for that one operation and never stored.'],
+        ['Preauthorized', 'Administrator operations run without a password prompt wherever the Action’s rule allows them.'],
+        ['One rule per Action', 'Ask first or Allowed, and any server can override it. Agents never keep administrator access between jobs.'],
+      ])}`,
+      mount: doorman.mount,
+      bleed: true,
     },
 
     {
@@ -770,18 +180,13 @@ export default {
       type: 'custom',
       id: 'services-logs',
       title: 'From a 502 straight to the logs.',
-      lede: 'Watch live CPU, RAM, disk, systemd and Docker health, alerts, and active processes in real time. Tokens and secrets are redacted before an agent reads a single log line.',
-      html: `${logs.html}${note({
-        title: 'One outage, one message',
-        text: 'Inspect failing health checks, read redacted logs, or let an agent diagnose the outage.',
-        points: [
-          'Monitor live CPU, RAM, disk, systemd units, Docker containers, and active processes',
-          'Receive one deduplicated Inbox item per outage instead of a notification flood',
-          'Hand agents secret-redacted logs where tokens and database URLs are stripped first',
-        ],
-        marks: [['docker', 'Docker'], ['linux', 'systemd']],
-        fact: '<a href="/features/monitoring">Uptime checks and alerts in Monitoring</a> · <a href="/features/telemetry">OpenTelemetry in Telemetry →</a>',
-      })}`,
+      lede: 'The check fails, and the log that says why is one press away. Tokens and secrets are redacted before an agent reads a single line.',
+      html: `${logs.html}${facts([
+        ['One outage, one message', 'One Inbox item for the whole outage, not a flood. Then read the logs yourself or let an agent diagnose it.'],
+        ['Everything that runs', 'Live CPU, RAM and disk, systemd units, Docker containers, alerts and active processes. <a href="/features/monitoring">Uptime checks and alerts in Monitoring</a>'],
+        ['Secrets stay out', 'Tokens and database URLs are stripped before the agent gets a line. <a href="/features/telemetry">OpenTelemetry in Telemetry</a>'],
+        ['Any program on a port', 'The old print server somebody started by hand can be watched like a service: it is there, it is gone, or nobody can tell. A colleague who may use the app sees its services live, with their history.'],
+      ])}`,
       mount: logs.mount,
       bleed: true,
     },
@@ -801,17 +206,12 @@ export default {
       id: 'updates-more',
       title: 'Know what restarts, before it does.',
       lede: 'Every update says what it takes along. Choose one and see, then install it when it suits you.',
-      html: `${restarts.html}${note({
-        id: 'fleet-ops',
-        title: 'Close public SSH and keep your fleet healthy',
-        text: 'Reach every server privately through Happier, Tailscale, or Cloudflare Tunnel. Reclaim disk space safely, protect RAM with Guard, and roll out OS and Happier updates with clear restart warnings before anything restarts.',
-        points: [
-          'Close public port 22 and reach servers outbound through Happier, Tailscale, or Cloudflare Tunnel',
-          'Roll out Happier daemon updates while Caddy, containers, and databases keep serving',
-          'Review OS package restart warnings, reclaim disk space safely, and protect RAM with Guard',
-        ],
-        marks: [['tailscale', 'Tailscale'], ['cloudflare', 'Cloudflare Tunnel']],
-      })}`,
+      html: `${restarts.html}<article id="fleet-ops">${facts([
+        ['Happier updates', 'They roll out while Caddy, containers and databases keep serving.'],
+        ['System updates', 'Every OS package says what it restarts before you install it.'],
+        ['Close public SSH', 'Port 22 can stay shut. Reach every server outbound through Happier, Tailscale or Cloudflare Tunnel.'],
+        ['Room to breathe', 'Reclaim disk space safely, and protect RAM with Guard.'],
+      ])}</article>`,
       mount: restarts.mount,
       bleed: true,
     },
@@ -820,9 +220,30 @@ export default {
       type: 'custom',
       id: 'look-after',
       title: 'Look after your servers.<br>Even while you sleep.',
-      lede: 'Set a maintenance window, say what may run in it, and choose when an agent steps in to diagnose a failure. It works for managed servers and for the ones you enrolled over SSH, apart from where you rent them.',
-      html: lookAfterHTML,
-      mount: mountLookAfter,
+      lede: 'Set a maintenance window, such as Sunday from 3 to 5, and say what may run in it.',
+      html: `${night.html}${facts([
+        ['Upkeep under your rules', 'Choose per job whether security updates, Happier updates and restarts run by themselves, ask first or stay off, and when: daily, weekly or on one night you pick. Nothing runs while an agent is working.'],
+        ['Who makes the round', 'Your own machines, or Happier Cloud while your laptop is closed, so you don’t keep a second machine online for it. Any Linux server you enrolled over SSH or created at Hetzner or DigitalOcean stays in your own provider account. <a href="/plans">Compare Cloud plans</a>'],
+        ['Power and recovery', 'See whether Happier has provider power access before you rely on it. You get one notification when a server stays offline or an update fails. <a href="/features/always-on#where">See how Always-On works</a>'],
+        ['An agent when it’s ill', 'When a service stops or a health check fails, open Investigate with the redacted logs and deployment history attached, or let an armed Workflow start the diagnosis Session for you.'],
+      ])}`,
+      mount: night.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'restart',
+      title: 'Your server hangs.<br>Stay on the sofa.',
+      lede: 'It is Saturday, and it stands 300 km away. Your Home can start Happier there again, or reboot the whole server. You press it on your phone.',
+      html: `${goat.html}${facts([
+        ['A key that can do two things', 'Start Happier again, and reboot. It can’t open a terminal or read a file.'],
+        ['You see what happened', 'Whether it worked, and until when your Home waits for the server to come back. If it doesn’t come back in time, the page says so.'],
+        ['Set up once', 'For a Linux server your Home looks after and can reach over SSH. Do it while the server is online: an administrator says yes there one time.'],
+        ['Turned off at once', 'Turn it off, and your Home deletes its key the same moment. A reboot always asks first, because everything on the server stops until it’s back. <a href="/features/always-on#monitors">See what watches your servers</a>'],
+      ])}`,
+      mount: goat.mount,
+      bleed: true,
     },
 
     {
@@ -830,15 +251,11 @@ export default {
       id: 'private',
       title: 'Closed to the world.<br>Open to each other.',
       lede: 'Your servers talk over private paths, through Happier, Tailscale or Cloudflare Tunnel. No port has to be open, and nobody can find what doesn’t answer.',
-      html: `${tunnel.html}${note({
-        title: 'Connect servers privately with zero public SSH',
-        text: 'After one-time enrollment, Happier connects outbound, so port 22 stays closed and your apps reach databases over private Tailscale or Cloudflare Tunnel paths.',
-        points: [
-          'Use SSH only once during enrollment; Happier connects outbound afterward',
-          'Route traffic privately over Happier, Tailscale, or Cloudflare Tunnel with zero inbound ports',
-          'Keep internal databases reachable only by your apps over private addresses',
-        ],
-      })}`,
+      html: `${tunnel.html}${facts([
+        ['SSH, once', 'It is used during enrollment only. After that Happier connects outbound, so port 22 stays closed.'],
+        ['Zero inbound ports', 'Route traffic privately over Happier, Tailscale or Cloudflare Tunnel.'],
+        ['Databases stay inside', 'Your apps reach internal databases over private addresses, and nobody else does.'],
+      ])}`,
       mount: tunnel.mount,
       bleed: true,
     },
@@ -868,11 +285,18 @@ export default {
     },
 
     {
-      type: 'diagram',
+      type: 'custom',
       id: 'fleet',
-      title: 'Give every server its own job.',
-      lede: 'Host apps, databases, agent sessions and your own Home, on as many servers as you need, over one private, end-to-end encrypted path. Let agents act on their own, or have them ask your phone first.',
-      model: fleet,
+      title: 'Give every server its own&nbsp;job.',
+      lede: 'One runs the shop, one keeps the data, one is for your agents, and one is your own Home. Together they are one fleet.',
+      html: `${band.html}${facts([
+        ['On their own, or ask first', 'Agents may create, deploy and update by themselves, or your phone asks first. Paid servers always show the size, the place and the price.'],
+        ['When one hits a wrong note', 'shop-prod answers 502, and you get one Inbox item. Investigate hands Claude the redacted logs, it opens a fix PR, and a rollback of Production waits for your yes.'],
+        ['Updates for all of them', 'A new Happier rolls out to every online server while the shop keeps serving. Where Guard is on, it frees idle memory and says why.'],
+        ['No raw keys shared', 'Connected Service brokers on your Home sign your team’s agent sessions in.'],
+      ])}`,
+      mount: band.mount,
+      bleed: true,
     },
 
     {
@@ -900,15 +324,11 @@ export default {
       id: 'space',
       title: 'Make room.<br>Keep what counts.',
       lede: 'See what fills each disk and what can go. You review it once. Your data always stays.',
-      html: `${space.html}${note({
-        title: 'Reclaim gigabytes and protect RAM with Guard',
-        text: 'Inspect what fills each disk, run a reviewed cleanup, clean up left-behind processes, and let Guard pause idle background work when a box hits memory pressure.',
-        points: [
-          'See exactly what fills each disk across Docker images, build cache, and protected volumes',
-          'Clean up unused images and left-behind session processes in one reviewed set',
-          'Turn on Guard to pause idle browsers, dev servers, or sessions under sustained OS memory pressure',
-        ],
-      })}`,
+      html: `${space.html}${facts([
+        ['See what fills it', 'Docker images, build cache and protected volumes, each with its size.'],
+        ['One reviewed cleanup', 'Unused images and the processes that ended sessions left behind go in one set.'],
+        ['Guard for memory', 'Turn it on, and it pauses idle browsers, dev servers or sessions under sustained memory pressure.'],
+      ])}`,
       mount: space.mount,
       bleed: true,
     },
@@ -917,17 +337,14 @@ export default {
       type: 'custom',
       id: 'ops',
       title: 'Set it up once.<br>Use it on the next one.',
-      lede: 'A preset is a list of recipes, tried and checked. Take one of ours, change it, or save the server you like best as your own.',
-      html: `${presets.html}${note({
-        title: 'Standardize servers with reusable Machine Presets',
-        text: 'Bundle Docker, Caddy, firewall, and hardening recipes into one shareable preset so teammates launch approved servers without seeing your cloud tokens.',
-        points: [
-          'Choose from 4 bundled presets (Secure web host, Production web server, Private box, Browser bot) or save any server',
-          'Skip recipes already in place and surface port conflicts before anything runs',
-          'Let teammates provision from approved Team presets without ever seeing your cloud tokens',
-        ],
-      })}`,
-      mount: presets.mount,
+      lede: 'A preset is a list of checked recipes. Take one of our 4, or save the server you like best as your own.',
+      html: `${chain.html}${facts([
+        ['Secure web host', 'Automatic security updates, SSH hardening, fail2ban, Audit logging, Bounded journal, Docker Engine, Caddy and Firewall. Production web server starts from the same list.'],
+        ['Private box and Browser bot', 'Tailscale, SSH hardening, Bounded journal and Firewall for the first. Chrome and Fonts for the second.'],
+        ['Or put your own together', 'Add Coolify, Dokploy, Coder, ffmpeg, Backup receiver, Multi-arch builds, Virtual display, Journal reader or Any package.'],
+        ['Share it with your team', 'Teammates launch approved servers without seeing your cloud tokens. Recipes already in place are skipped, and port conflicts show up before anything runs.'],
+      ])}`,
+      mount: chain.mount,
       bleed: true,
     },
 
@@ -945,16 +362,13 @@ export default {
       type: 'custom',
       id: 'ship',
       title: 'Then tell it what to build.',
-      lede: 'Describe your app, review the plan and ship with one tap. Deploy to your own VPS, Vercel, Cloudflare or Railway, and review domains, secrets, pull-request previews and the Production step before anything goes live.',
-      html: `${address.html}${note({
-        title: 'Ship apps with PR previews, domains, and secrets',
-        text: 'Deploy full-stack apps to your own VPS, Vercel, Cloudflare, or Railway with automatic PR preview URLs, custom domains, and encrypted environment secrets.',
-        points: [
-          'Target your own VPS (Docker + Caddy), Vercel, Cloudflare, or Railway from one workflow',
-          'Spin up automatic per-PR preview URLs with isolated databases that clean up on close',
-          'Bind encrypted environment secrets agents never read, with explicit Production deploy gates',
-        ],
-      })}${more(['/features/deployments', 'How apps, previews and rollbacks work in Deployments'])}`,
+      lede: 'Describe your app, review the plan and ship it with one tap.',
+      html: `${address.html}${facts([
+        ['Any target', 'Your own VPS (Docker + Caddy), Vercel, Cloudflare or Railway, from one workflow.'],
+        ['A preview per pull request', 'Its own URL and an isolated database, cleaned up on close.'],
+        ['Domains and secrets', 'Custom domains, and encrypted environment secrets that agents never read.'],
+        ['Production asks', 'Nothing goes live before you allow the deploy. <a href="/features/deployments">How apps, previews and rollbacks work in Deployments</a>'],
+      ])}`,
       mount: address.mount,
       bleed: true,
     },
@@ -979,6 +393,7 @@ export default {
         { icon: 'gauge', href: '#services-logs', title: 'Processes view &amp; cleanup', text: 'See what Happier started, and clean up what ended sessions left behind as one reviewed set.' },
         { icon: 'key', href: '#approval-sim', title: 'Per-machine agent approval rules', text: 'Ask first or Allowed per Action, overridden per server, with administrator access you choose.' },
         { icon: 'lock', href: '#private', title: 'Private access with no public SSH', text: 'Reach each server through Happier, Tailscale or Cloudflare Tunnel, with no inbound ports.' },
+        { icon: 'pointer', href: '#restart', title: 'Restart a server from your phone', text: 'Let your Home start Happier again or reboot the server with a key that can do these two things and nothing else.' },
         { icon: 'heart', href: '#space', title: 'Disk cleanup &amp; Guard RAM protection', text: 'Reviewed cleanups with a way back, and Guard for idle work under memory pressure.' },
         { icon: 'rocket', href: '#fleet-ops', title: 'Zero-downtime fleet updates', text: 'Roll out Happier updates while Caddy, containers and tunnels keep serving.' },
         { icon: 'homes', href: '#self-hosted-home', title: 'Self-hosted Personal Home', text: 'Run your own Happier Home on a server you control, and back it up from your laptop.' },
@@ -1136,6 +551,9 @@ export default {
         ['Can I manage an existing Linux VPS I set up before Happier?', 'Yes. Run <code>happier machine enroll --ssh user@host --role server</code>. Happier detects running services and occupied ports, so nothing already there is overwritten.'],
         ['Does Happier keep root SSH access or store my sudo password?', 'No. Happier uses SSH to install its unprivileged daemon, then connects outbound. Operators can run scoped remote maintenance from the Home or fall back to authorized SSH when needed. Administrator access is None, Ask each time, or Preauthorized. With Ask each time you type the password for one operation, and it is never stored. Agents run as happier-agent, without sudo.'],
         ['Can an AI agent spin up paid servers or restart production services on its own?', 'Paid servers always show the price and wait for you. Machine setup and OS updates ask first by default. Start, Stop and Restart run directly unless you set that Action to Ask first, everywhere or on one server.'],
+        ['What may an agent do on a server without asking me?', 'Reading is always allowed: it sees recent logs with tokens and database URLs redacted. Start, Stop and Restart run directly by default, and Happier records who asked and why; on a server set to Ask first your phone shows the failing health check and a Restart button instead. Applying a Machine setup or installing OS updates needs administrator access: with None, nothing is installed and you get the reviewed diff or the exact command; with Ask each time, you type the password once for that Apply; with Preauthorized it runs, and the full diff stays in the server’s activity. A reboot is never automatic, and expected downtime stays quiet in your Inbox. Creating a paid server uses your cloud account, not administrator power, and always asks.'],
+        ['How do several servers work together?', 'Your devices and your agents reach all of them over one end-to-end encrypted private path, with no inbound ports. For example, shop-prod runs web and worker in Docker behind Caddy with HTTPS, and db-primary runs Postgres 17 on a protected volume that only shop-prod reaches, backed up with restic. Codex or Claude sessions run on dev-box as the unprivileged happier-agent user, with no sudo or docker group, and stream back encrypted to your phone. home-vps runs your self-hosted Happier Home, and its Connected Service brokers lend your team’s sessions the accounts they need. When you choose Ask me first, a deploy to Production shows the image, ports and volumes of each app before you press Deploy, and a fleet update shows which servers take the new version and what restarts.'],
+        ['Who looks after a server while my laptop is closed?', 'You choose in the server’s overview. With Your machines, checks run from another of your computers while it is online, and the server does its upkeep itself inside its window. With Happier Cloud, the server is watched from outside around the clock, and Happier Cloud tells you if it doesn’t come back after a restart. This works for servers Happier created and for the ones you enrolled over SSH, wherever you rent them.'],
         ['Can I run agent sessions, databases, and my own Home on separate servers?', 'Yes. Each server carries its own workload, such as apps, a Postgres database, agent sessions, or a self-hosted Home, and all of them are reached over one end-to-end encrypted path.'],
         ['Can I deploy to Vercel, Cloudflare or Railway too?', 'Yes. A Project’s Environments can target your own server (Docker Compose behind Caddy), Vercel, Cloudflare (Workers with Static Assets, or Pages for existing projects) or Railway, including Railway databases. Deploy, Promote, Roll back and Cancel work the same way for each.'],
         ['How do backups and restores work?', 'App and database backups use restic, to S3-compatible storage such as Cloudflare R2 or Backblaze, to SFTP, or to another of your machines running the backup receiver. You can run, verify, prune and restore them. Your own Home has <code>happier home backup</code>, <code>verify-backup</code> and <code>restore</code>, over SSH too.'],

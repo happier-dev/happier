@@ -71,13 +71,13 @@ describe('social provider publication', () => {
         const adapter = social.blueskyAdapter({ http, signal }, 'https://bsky.social', {
             did: 'did:plc:alice', handle: 'alice.bsky.social', accessJwt: 'access', refreshJwt: 'refresh',
         });
-        const text = '🌱 Read (https://example.com/a), then https://example.org/b.';
+        const text = '🌱 Read (https://example.test/bed_(red)?lang=en#plant), then https://example.org/b. Search https://example.test/search?q=family(other';
         await adapter.publish({ text });
         const { record } = body(calls[0]!);
-        expect(record.facets).toHaveLength(2);
+        expect(record.facets).toHaveLength(3);
         expect(record.facets.map(({ index, features }: { index: { byteStart: number; byteEnd: number }; features: unknown }) => ({
             text: Buffer.from(text).subarray(index.byteStart, index.byteEnd).toString(), features,
-        }))).toEqual(['https://example.com/a', 'https://example.org/b'].map(uri => ({
+        }))).toEqual(['https://example.test/bed_(red)?lang=en#plant', 'https://example.org/b', 'https://example.test/search?q=family(other'].map(uri => ({
             text: uri, features: [{ $type: 'app.bsky.richtext.facet#link', uri }],
         })));
     });
@@ -101,6 +101,22 @@ describe('social provider publication', () => {
         });
         await expect(social.publishThread(async () => social.xAdapter({ http, signal }, grant), [...textParts, { text: 'Third' }]))
             .resolves.toMatchObject({ status: 'outcome_unknown', failedIndex: 1, posts: [{ id: '1' }], profileUrl: identity.profileUrl });
+        expect(calls).toHaveLength(2);
+    });
+
+    it('returns the confirmed prefix when the caller disconnects during a thread', async () => {
+        const caller = new AbortController();
+        let post = 0;
+        const { calls, http } = fixture(() => ({ body: { data: { id: String(++post) } } }));
+        await expect(social.publishThread(async () => social.xAdapter({ http, signal: caller.signal }, grant),
+            [...textParts, { text: 'Third' }], [], {
+                signal: caller.signal,
+                onPost: async posts => { if (posts.length === 2) caller.abort(); },
+            })).resolves.toMatchObject({
+                status: 'outcome_unknown', failedIndex: 2, posts: [{ id: '1' }, { id: '2' }],
+            });
+        await expect(social.publishThread(async () => social.xAdapter({ http, signal: caller.signal }, grant),
+            textParts, [], { signal: caller.signal })).rejects.toBe(caller.signal.reason);
         expect(calls).toHaveLength(2);
     });
 

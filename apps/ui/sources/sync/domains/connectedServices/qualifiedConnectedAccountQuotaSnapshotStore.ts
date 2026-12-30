@@ -264,13 +264,27 @@ function reconcilePolling(key: string, initialReadCompleted?: boolean): void {
         },
         busy: () => Boolean(entry.loadPromise || entry.refreshPromise),
         nextReadAtMs: () => entry.nextFetchAtMs,
-        presentationDeadlineMs: () => {
-            const staleAtMs = quotaPresentationDeadlineMs(entry.snapshot);
-            const backoffRetryAtMs = entry.view.backoffRetryAtMs ?? undefined;
-            if (staleAtMs === undefined || staleAtMs <= Date.now()) return backoffRetryAtMs;
-            return Math.min(staleAtMs, backoffRetryAtMs ?? staleAtMs);
+        nextWake: () => {
+            const now = Date.now();
+            const staleAtMs = quotaPresentationDeadlineMs(entry.snapshot) ?? 0;
+            const retryAtMs = entry.view.backoffRetryAtMs ?? 0;
+            const presentationAtMs = Math.min(staleAtMs > now ? staleAtMs : Infinity, retryAtMs > now ? retryAtMs : Infinity);
+            // A retained view can request the rollover through the same admission as Refresh.
+            // Loading a cached or addressed read-only view does not request provider work.
+            const refreshContext = entry.pollContext;
+            if (refreshContext && !refreshContext.accountRead && entry.retainCount > 0 && !entry.refreshing && !entry.producerRefreshPending) {
+                let nextResetAtMs = Infinity;
+                for (const meter of entry.snapshot?.meters ?? []) {
+                    const resetAtMs = meter.resetsAt;
+                    if (meter.status !== 'ok' || resetAtMs === null || resetAtMs <= now || resetAtMs < retryAtMs) continue;
+                    nextResetAtMs = Math.min(nextResetAtMs, resetAtMs);
+                }
+                if (Number.isFinite(nextResetAtMs) && nextResetAtMs <= presentationAtMs) {
+                    return { atMs: nextResetAtMs, run: () => { void refreshQualifiedQuotaSnapshot(key, refreshContext, { automatic: true }); } };
+                }
+            }
+            return { atMs: presentationAtMs, run: () => publish(key, entry) };
         },
-        publish: () => publish(key, entry),
     });
     entry.observation.reconcile();
 }
@@ -561,6 +575,8 @@ export function retainQualifiedQuotaSnapshotPolling(
 export async function refreshQualifiedQuotaSnapshot(
     key: string,
     context: QualifiedQuotaSnapshotStoreContext,
+    /** Nobody asked for an automatic refresh: when it fails, the dated reading stays without an error. */
+    options?: Readonly<{ automatic?: boolean }>,
 ): Promise<void> {
     if (context.accountRead) {
         await runLoad(key, context);
@@ -600,7 +616,7 @@ export async function refreshQualifiedQuotaSnapshot(
                 entry.supported = false;
             }
             entry.producerRefreshPending = false;
-            entry.error = resolveConnectedServiceSettingsErrorMessage(error, USAGE_READ);
+            if (!options?.automatic) entry.error = resolveConnectedServiceSettingsErrorMessage(error, USAGE_READ);
             entry.refreshSinceFetchedAt = null;
             entry.refreshing = false;
         } finally {

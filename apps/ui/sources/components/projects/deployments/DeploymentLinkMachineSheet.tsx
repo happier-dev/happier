@@ -38,6 +38,8 @@ export type DeploymentLinkMachineSheetInput = Readonly<{
   linkedMachineId?: string | null;
   /** A stored definition runs only on Machines; the sheet says why no platform is offered (PAGE-ACCEPT-176 R11-D11). */
   storedDefinition?: boolean;
+  /** No build machine is chosen yet, and a deploy needs one: the sheet offers it, on the linked Machine unless changed. */
+  needsBuildMachine?: boolean;
   /** Links the chosen Machine through the page's target-membership hook. */
   run: (
     machine: DeploymentLinkMachine,
@@ -73,6 +75,8 @@ function DeploymentLinkMachineSheet(
   const alreadyLinked = chosen !== null && chosen !== undefined && chosen.id === props.linkedMachineId;
   const [retention, setRetention] =
     React.useState<DeploymentRetentionChoiceValue>('alwaysOn');
+  const [builderId, setBuilderId] = React.useState<string | null>(null);
+  const buildMachineId = props.needsBuildMachine ? builderId ?? chosen?.id ?? null : null;
   const [busy, setBusy] = React.useState(false);
   const [refused, setRefused] = React.useState<Extract<DeploymentActionOutcome, { kind: 'refused' }> | null>(null);
   const { onClose, onApproval, run } = props;
@@ -84,6 +88,7 @@ function DeploymentLinkMachineSheet(
       machineId: chosen.id,
       installationId: chosen.installationId,
       retention,
+      ...(buildMachineId ? { buildMachineId } : {}),
     });
     setBusy(false);
     if (outcome.kind === 'linked') {
@@ -170,6 +175,22 @@ function DeploymentLinkMachineSheet(
               value={retention}
               onChange={setRetention}
             />
+            {props.needsBuildMachine ? (
+              <SessionMachineField
+                testID="project-deployments.link.buildsOn"
+                serverId={props.serverId}
+                machines={machines}
+                machineId={buildMachineId}
+                machineName={t('approvals.machineNotKnown')}
+                title={t('projects.deployments.buildsOn')}
+                placeholder={t('projects.deployments.buildsOnTarget')}
+                awayMachinesChoosable
+                onSelectMachine={(machine) => {
+                  setBuilderId(machine.id);
+                  setRefused(null);
+                }}
+              />
+            ) : null}
           </ItemGroup>
         )}
         {refused ? (

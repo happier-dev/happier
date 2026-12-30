@@ -5,6 +5,7 @@ import { gzipSync } from 'node:zlib';
 import { describe, expect, it, vi } from 'vitest';
 import { computeSha256HexDigest, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { describeApprovalRequestFields, projectTargetActionApprovalInput, resolveTargetActionConfirmationPresentation } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { ArtifactActionInputSchemasV1, writeZipEntriesV1 } from '@happier-dev/plugin-sdk/resources';
 
 import { commitGuardedFileReplace } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/commitGuardedFileReplace';
@@ -43,6 +44,25 @@ function writeTarGzipEntries(entries: readonly Readonly<{
     chunks.push(new Uint8Array(1024));
     return gzipSync(Buffer.concat(chunks));
 }
+
+it('asks about a new picture with its Design and its kind, never with its bytes', () => {
+    const action = designMediaActions[DESIGN_ACTION_IDS.assetsAdd];
+    const asks = (input: Record<string, unknown>) => {
+        const asked = resolveTargetActionConfirmationPresentation(action.confirmation, projectTargetActionApprovalInput(input, [])!)!;
+        return describeApprovalRequestFields({ kind: 'plugin_target_action', input, secretInputPaths: [], inputFields: asked.inputFields }).rows
+            .filter(row => row.kind === 'value' && !row.technical);
+    };
+    const picture = { mime: 'image/png', data: 'iVBORw0KGgo=' };
+    expect(asks({ ref: { kind: 'artifact', serverId: 'home', artifactId: 'home-page' }, expectedRevision: { bodyVersion: 1 }, ...picture })).toEqual([
+        expect.objectContaining({ title: 'Design', reference: { kind: 'artifact', id: 'home-page' } }),
+        expect.objectContaining({ title: 'Image', value: 'PNG' }),
+    ]);
+    const repo = asks({ ref: { kind: 'repo', machineId: 'machine', workspaceId: 'workspace', path: 'designs/home' }, ...picture });
+    expect(JSON.stringify(repo)).toContain('designs/home');
+    expect(JSON.stringify(repo)).not.toContain(picture.data);
+    // Like every other change to one Design, it can be allowed on that Design alone.
+    expect(action.approvalScope).toEqual({ kind: 'artifact', field: 'ref' });
+});
 
 describe('Design archive import', () => {
     it.each(['L', 'x'] as const)('uses the full archive entry name from the %s header', async type => {
@@ -282,8 +302,8 @@ describe('Design media mutation', () => {
         expect(listDirectory).toHaveBeenCalledTimes(1);
     });
 
-    it.each(['session', 'checkout', 'zip', 'iconify', 'npm'] as const)(
-        'imports %s images and Google Fonts through the registered Actions and duplicates the resulting Work', async source => {
+    it.each(['session', 'checkout', 'zip', 'iconify', 'npm', 'linked system'] as const)(
+        'imports %s media through the registered Actions and duplicates the resulting Work', async source => {
         const artifactId = 'source-work';
         const signal = new AbortController().signal;
         const header = { kind: 'design_work.v1', title: 'Source' };
@@ -308,6 +328,19 @@ describe('Design media mutation', () => {
         ]) : undefined;
         const font = Uint8Array.of(119, 79, 70, 50, 1);
         const fontUrl = 'https://fonts.gstatic.com/s/example/latin.woff2';
+        const fromSystem = source === 'linked system';
+        const system = { artifactId: 'brand-kit', revision: { headerVersion: 3, bodyVersion: 9 } };
+        const packageFont = createDesignPackageAssetV1('font/woff2', font);
+        const otherFont = createDesignPackageAssetV1('font/woff2', Uint8Array.of(119, 79, 70, 50, 2));
+        const faces = [
+            { assetId: packageFont.assetId, family: 'Example', weight: '400' },
+            { assetId: packageFont.assetId, family: 'Example', weight: '700' },
+        ];
+        const brandPackage = encodeDesignPackageV1({
+            snapshot: JSON.stringify({ v: 1, kind: 'design_system.v1', designMarkdown: '', tokenModes: [],
+                provenance: [], specimens: [], assets: [packageFont.assetId, otherFont.assetId] }),
+            assets: [packageFont, otherFont], fontFaces: [...faces, { assetId: otherFont.assetId, family: 'Other' }],
+        });
         let bytes: Uint8Array | undefined;
         let copied: Uint8Array | undefined;
         const context = {
@@ -317,19 +350,30 @@ describe('Design media mutation', () => {
                     if (zip) return zip;
                     if (npm) return npm;
                     if (source === 'iconify') return iconify;
-                    if (source !== 'session') throw new Error('Filesystem root is unavailable');
+                    if (source !== 'session' && !fromSystem) throw new Error('Filesystem root is unavailable');
                     return image;
                 } },
                 worktreeEnvironment: { async readFiles(selection: unknown) {
                     expect(selection).toEqual({ ...checkout, paths: ['/private/Studio/image.png'] });
                     return [image];
                 } },
-                http: { request: async ({ url }: { url: string }) => ({ status: 200, body: url === fontUrl ? font : new TextEncoder()
-                    .encode(`@font-face { font-family: 'Example'; src: url(${fontUrl}) format('woff2'); }`) }) },
+                http: { request: async ({ url }: { url: string }) => {
+                    if (fromSystem) throw new Error('This family is already in the brand kit');
+                    return { status: 200, body: url === fontUrl ? font : new TextEncoder()
+                        .encode(`@font-face { font-family: 'Example'; src: url(${fontUrl}) format('woff2'); }`) };
+                } },
                 // This boundary receives the same Action DTO and local binary carrier as the host.
                 actions: { async execute(action: string, value: unknown, options?: { artifactBinaryTransfer?: NonNullable<
                     import('@happier-dev/plugin-sdk/actions').ActionExecutionOptions['artifactBinaryTransfer']> }) {
                     if (action === 'artifact.get') {
+                        if ((value as { artifactId: string }).artifactId === system.artifactId) {
+                            expect(value).toEqual(system);
+                            options?.artifactBinaryTransfer?.opened?.(system.artifactId, brandPackage);
+                            return { artifact: { ...system, header: { kind: 'design_system.v1' }, access: 'view', body: {
+                                blobId: '00000000-0000-4000-8000-000000000001', mime: DESIGN_PACKAGE_MIME_V1,
+                                sizeBytes: brandPackage.byteLength, sha256: computeSha256HexDigest(brandPackage),
+                            } } };
+                        }
                         if (bytes) options?.artifactBinaryTransfer?.opened?.(artifactId, bytes);
                         return { artifact: { artifactId, header, revision, access: 'owner', body: bytes ? { mime: DESIGN_PACKAGE_MIME_V1 } : inline } };
                     }
@@ -365,7 +409,7 @@ describe('Design media mutation', () => {
             mime: zip ? 'application/zip' : npm ? 'application/gzip' : source === 'iconify' ? 'application/json' : 'image/png',
             ...((zip || npm || source === 'iconify') ? { svgMode: 'keep-original' } : {}),
             ...(source === 'checkout' ? { checkout } : {}) }, daemon);
-        await designMediaActions[DESIGN_ACTION_IDS.fontsAdd].run({ artifactId, expectedRevision: revision, family: 'Example' }, daemon);
+        await designMediaActions[DESIGN_ACTION_IDS.fontsAdd].run({ artifactId, expectedRevision: revision, family: 'Example', ...(fromSystem ? { system } : {}) }, daemon);
         const duplicate = await designActions[DESIGN_ACTION_IDS.duplicate].run({
             ref: { artifactId, serverId: 'home' }, title: 'Copy',
         }, context as unknown as PluginAccountActionContext);
@@ -373,7 +417,7 @@ describe('Design media mutation', () => {
         const retained = decodeDesignPackageV1(copied!);
         const imported = zip ? [image, svg] : npm ? [image, iconifySvg] : source === 'iconify' ? [iconifySvg] : [image];
         expect([...retained.assets.values()].map(asset => asset.bytes)).toEqual([...imported, font]);
-        expect(retained.fontFaces).toEqual([{ assetId: createDesignPackageAssetV1('font/woff2', font).assetId, family: 'Example' }]);
+        expect(retained.fontFaces).toEqual(fromSystem ? faces : [{ assetId: packageFont.assetId, family: 'Example' }]);
     });
 
     it('rejects a directly selected raster with a mismatched signature before saving', async () => {

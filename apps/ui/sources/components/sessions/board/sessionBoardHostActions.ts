@@ -1,5 +1,6 @@
 import type { DeclarativeActionAffordance } from '@/components/plugins/shared/declarativeNodes';
 import { readDeclarativeRecord } from '@/components/plugins/shared/declarativeNodes';
+import type { SessionBoardItemProjection } from '@/sync/domains/session/board';
 
 /**
  * The Session declarative adapter's half of the host-Action seam.
@@ -19,6 +20,15 @@ import { readDeclarativeRecord } from '@/components/plugins/shared/declarativeNo
  * executor, which remains the sole owner of Action validity, admission, approval and
  * dispatch.
  */
+
+/** Shared Sessions use the Home's viewer attribution. Owned Sessions use the sealed item's author mark. */
+export function resolveSessionBoardActionAudience(
+    item: SessionBoardItemProjection | undefined,
+    sessionOwned: boolean,
+): 'viewer' | 'foreignSession' | 'otherPerson' | 'sessionOwner' {
+    if (!sessionOwned) return item?.contentWrittenByViewer === true ? 'viewer' : 'foreignSession';
+    return item?.state.kind === 'ready' && item.state.item.fromAnotherPerson === true ? 'otherPerson' : 'sessionOwner';
+}
 
 export type SessionBoardHostActionInvocation = Readonly<{
     /** The canonical host Action id the author declared. Validated by the executor. */

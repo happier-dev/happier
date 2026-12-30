@@ -9,7 +9,7 @@ import { configureConnectedServerSocketBoundary, installDisconnectedServerSocket
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
-import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
+import { AccountEncryptionMaterialUnavailableError, createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { encodeBase64 } from '@/encryption/base64';
 import { createAccountScopedCryptoMaterialSnapshotV1, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -32,6 +32,8 @@ import { getSavedSecretCatalogSnapshot, resetSavedSecretCatalogSnapshotsForTests
 import { SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { readRetainedAccountSettingsRawSnapshot } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import { buildProfilePhysicalKey } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import * as appConfig from '@/sync/runtime/appConfig';
 
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -127,6 +129,62 @@ describe('SavedSecret catalog captured request boundary', () => {
         expect(paths).toEqual(['/v1/account/saved-secrets/resources?includeHostedWorkerConsents=true', '/v1/account/saved-secrets/resources']);
     });
 
+    it.each([
+        HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1,
+        { service: 'always_on', purpose: 'data_view_query' },
+        { service: 'always_on', purpose: 'telegram_automation_result' },
+    ] as const)('offers only Broker-backed $purpose keys on the installed pin’s Home', async consent => {
+        const accountId = 'deploy-picker-owner';
+        const homeId = 'srv_deploy_picker_home';
+        const homeOrigin = 'https://saved-secret-deploy-picker.test';
+        const makeChoice = (id: string, name: string) => SavedSecretCatalogEntryV1Schema.parse({
+            ref: `happier:shared-secret:v1:${id}`, source: 'shared_resource', relationship: 'owner',
+            name, kind: 'token', revision: 3, materialStatus: 'ready', encryptionMode: 'plain',
+            hostedWorkerConsents: [consent],
+            capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
+        });
+        const legacy = makeChoice('legacy-deployment-key', 'Legacy deploy key');
+        const broker = makeChoice('broker-deployment-key', 'Broker deploy key');
+        const config = appConfig.loadAppConfig();
+        const installedPin = vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ ...config, happierCloudBrokerPin: undefined });
+        try {
+            connection = await restoreServerAccountForTest({ serverUrl: homeOrigin, serverIdentityId: homeId, accountId,
+                credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }) },
+                request: async rawUrl => {
+                    const url = new URL(String(rawUrl));
+                    if (url.pathname === '/v1/account/saved-secrets/resources') {
+                        if (url.searchParams.get('includeHostedWorkerConsents') === 'broker') {
+                            return Response.json({ resources: [{ ...legacy, hostedWorkerConsents: undefined }, broker] });
+                        }
+                        return Response.json({ resources: [legacy, broker] });
+                    }
+                    if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return Response.json({});
+                    if (url.pathname.startsWith('/v1/features')) return Response.json(createRootLayoutFeaturesResponse());
+                    if (url.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                    if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+                    if (url.pathname === '/v2/account/settings') return Response.json({ version: 0, content: { t: 'plain', v: {} } });
+                    return Response.json({ error: 'not_found' }, { status: 404 });
+                },
+            });
+            const scope = { serverId: resolveServerProfileScopeIdForIdentifier(connection.home.id), accountId };
+            const list = () => catalog.readHostedWorkerSecretChoices(scope, consent);
+            await expect(list()).resolves.toEqual({ ok: true, choices: [
+                { resourceId: 'legacy-deployment-key', revision: 3, name: 'Legacy deploy key' },
+                { resourceId: 'broker-deployment-key', revision: 3, name: 'Broker deploy key' },
+            ] });
+            installedPin.mockReturnValue({ ...config, happierCloudBrokerPin: {
+                v: 1, homeOrigin, homeId, brokerId: 'private-broker', proofLifetimeMs: 55_000,
+                wrappingKey: { keyId: 'picker-fixture', publicKey: 'fixture' },
+                callbackUrl: 'https://broker.example.test/oauth/callback', appCallbackUrl: 'happier://broker/callback',
+            } });
+            await expect(list()).resolves.toEqual({ ok: true, choices: [
+                { resourceId: 'broker-deployment-key', revision: 3, name: 'Broker deploy key' },
+            ] });
+        } finally {
+            installedPin.mockRestore();
+        }
+    });
+
     it.each(['plain', 'e2ee'] as const)('reads %s passkey contents once for selected references and keeps scalar consumers closed', async mode => {
         const ref = 'happier:shared-secret:v1:passkey';
         const secret = new Uint8Array(32).fill(11);
@@ -154,17 +212,26 @@ describe('SavedSecret catalog captured request boundary', () => {
         let materialReads = 0;
         let modeReads = 0;
         let withdrawOnAdmission = false;
+        let replaceTransportOnAdmission = false;
+        let reportedIdentity = createAccountEncryptionCurrentnessFixtureForCredentials(credentials);
+        let onResolveAccountEncryption: (() => void) | undefined;
         const context = { serverId: 'home-a', accountId: 'passkey-owner', credentials,
             resolveAccountMode: async (): Promise<'plain' | 'e2ee'> =>
                 (await fetchOperationAccountEncryptionIdentity(credentials, { request: context.request })).mode,
-            resolveAccountEncryption: async () => ({ accountMode: mode, encryption }),
+            resolveAccountEncryption: async () => {
+                onResolveAccountEncryption?.();
+                return { accountMode: mode, encryption };
+            },
             assertCurrent: () => { if (!current) throw new Error('account changed'); },
             request: (async path => {
                 if (path === '/v1/account/encryption' || path === '/v1/account/encryption/currentness') {
                     modeReads++;
                     if (withdrawOnAdmission) invalidateAccountEncryptionModeCache({ serverId: 'home-a' });
-                    return Response.json(path === '/v1/account/encryption' ? { mode, updatedAt: 1 }
-                        : createAccountEncryptionCurrentnessFixtureForCredentials(credentials));
+                    if (replaceTransportOnAdmission) {
+                        replaceTransportOnAdmission = false;
+                        invalidateAccountEncryptionModeCache({ serverId: 'home-a', reason: 'transport-withdrawal' });
+                    }
+                    return Response.json(path === '/v1/account/encryption' ? { mode, updatedAt: 1 } : reportedIdentity);
                 }
                 materialReads++;
                 if (denied) return Response.json({ error: 'forbidden' }, { status: 403 });
@@ -180,6 +247,28 @@ describe('SavedSecret catalog captured request boundary', () => {
         expect(opened.contents.get(ref)).toMatchObject({ content, revision: 2,
             entry: { ref, relationship: 'owner', revision: 2 } });
         expect(modeReads).toBe(1);
+        replaceTransportOnAdmission = true;
+        const openedAfterTransportChange = await read(context, [ref], undefined, { expectedRevision: 2 });
+        expect(openedAfterTransportChange.ok).toBe(true);
+        if (openedAfterTransportChange.ok) expect(openedAfterTransportChange.contents.get(ref)).toEqual(opened.contents.get(ref));
+        if (mode === 'e2ee') {
+            const originalIdentity = reportedIdentity;
+            const replacementIdentity = createAccountEncryptionCurrentnessFixtureForCredentials({
+                token: credentials.token, secret: encodeBase64(new Uint8Array(32).fill(13), 'base64url'),
+            });
+            const originalFingerprint = originalIdentity.contentKeyFingerprint;
+            const replacementFingerprint = replacementIdentity.contentKeyFingerprint;
+            if (!originalFingerprint || !replacementFingerprint) throw new Error('Expected encrypted Account identity');
+            reportedIdentity = { ...originalIdentity, rotatedContentKeyFingerprint: originalFingerprint };
+            await expect(read(context, [ref])).resolves.toEqual(opened);
+            onResolveAccountEncryption = () => {
+                reportedIdentity = { ...originalIdentity, rotatedContentKeyFingerprint: replacementFingerprint };
+                invalidateAccountEncryptionModeCache({ serverId: 'home-a', reason: 'transport-withdrawal' });
+            };
+            await expect(read(context, [ref])).resolves.toEqual({ ok: false, reason: 'unavailable' });
+            onResolveAccountEncryption = undefined;
+            reportedIdentity = originalIdentity;
+        }
         withdrawOnAdmission = true;
         await expect(read(context, [ref])).resolves.toEqual({ ok: false, reason: 'unavailable' });
         withdrawOnAdmission = false;
@@ -303,7 +392,8 @@ describe('SavedSecret catalog captured request boundary', () => {
         expect(getSavedSecretCatalogSnapshot(restoredScope)).toMatchObject({ status: 'ready', stale: false, data: [], error: null });
         expect(materialReads).toBeGreaterThan(0);
     });
-    it.each(['plain', 'e2ee'] as const)('opens only the selected Home-managed Plain resource keylessly in a %s Account and refuses mismatched material', async accountMode => {
+    it.each(['plain', 'e2ee', 'rotated'] as const)('opens only the selected Home-managed Plain resource keylessly in a %s Account and refuses mismatched material', async account => {
+        const accountMode = account === 'plain' ? 'plain' : 'e2ee';
         const ref = 'happier:shared-secret:v1:ssh-password';
         const credentials: AuthCredentials = accountMode === 'plain' ? { token: createAccountTokenForTests('account-a') }
             : { token: createAccountTokenForTests('account-a'), secret: encodeBase64(new Uint8Array(32).fill(11), 'base64url') };
@@ -314,11 +404,17 @@ describe('SavedSecret catalog captured request boundary', () => {
         const context = { serverId: 'home-a', accountId: 'account-a',
             credentials,
             resolveAccountMode: async () => accountMode,
-            resolveAccountEncryption: async () => { throw new Error('Plain resource must not request Account keys'); },
+            resolveAccountEncryption: async () => {
+                if (account === 'rotated') throw new AccountEncryptionMaterialUnavailableError();
+                throw new Error('Plain resource must not request Account keys');
+            },
             assertCurrent: () => { if (!current) throw Object.assign(new Error('changed'), { code: 'action_account_scope_changed' }); },
             request: (async path => {
                 if (path === '/v1/account/encryption') return Response.json({ mode: accountMode, updatedAt: 1 });
-                if (path === '/v1/account/encryption/currentness') return Response.json(createAccountEncryptionCurrentnessFixtureForCredentials(credentials));
+                if (path === '/v1/account/encryption/currentness') {
+                    const identity = createAccountEncryptionCurrentnessFixtureForCredentials(credentials);
+                    return Response.json(account === 'rotated' ? { ...identity, rotatedContentKeyFingerprint: identity.contentKeyFingerprint } : identity);
+                }
                 materialReads.push(String(path));
                 return Response.json({ resources: [{ resourceId: 'ssh-password', encryptionMode: wrongMode ? 'e2ee' : 'plain',
                     recipientEnvelope: null, storedContent: { t: 'plain', v: { v: 1, name: 'SSH', kind: 'password', value: 'private-password' } },
@@ -653,8 +749,6 @@ describe('SavedSecret catalog captured request boundary', () => {
                 },
                 invalidateMessagesForSession: unexpectedDomainWork,
                 invalidateScmStatusForSession: unexpectedDomainWork,
-                applyTodoSocketUpdates: unexpectedDomainWork,
-                kvBulkGet: unexpectedDomainWork,
             });
             expect(applied).toMatchObject({ status: 'complete', safeAdvanceCursor: '3' });
             await vi.waitFor(() => {

@@ -33,6 +33,38 @@ async function mount(options: Partial<ResizableSizeInput> = {}) {
 }
 
 describe('shared resize gesture', () => {
+  it.each(['pointer', 'touch'] as const)('only follows the contact that started a %s drag', async family => {
+    const drag = await mount();
+    await drag.release();
+    drag.commits.mockClear();
+    const touch = (identifier: number, clientX: number) => ({ identifier, clientX });
+    await act(async () => {
+      if (family === 'pointer') drag.read().webHandleProps.onPointerDown({ pointerId: 1, clientX: 320 });
+      else drag.read().webHandleProps.onTouchStart({ changedTouches: [touch(1, 320)] });
+    });
+    const dispatch = (type: 'move' | 'up' | 'cancel', id: number, clientX = 0) => act(async () => {
+      const event = family === 'pointer'
+        ? Object.assign(new MouseEvent(`pointer${type}`, { clientX }), { pointerId: id })
+        : Object.assign(new Event(type === 'up' ? 'touchend' : `touch${type}`), {
+          changedTouches: [touch(id, clientX)], touches: [touch(2, 200), touch(1, 320)],
+        });
+      window.dispatchEvent(event);
+    });
+    await dispatch('move', 2, 200);
+    await drag.flush();
+    expect(drag.read().effectiveSizePx).toBe(320);
+    await dispatch('cancel', 2);
+    await dispatch('up', 2);
+    await act(async () => window.dispatchEvent(new MouseEvent('mouseup')));
+    expect(drag.read().dragging).toBe(true);
+    expect(drag.commits).not.toHaveBeenCalled();
+    await dispatch('move', 1, 350);
+    await drag.flush();
+    expect(drag.read().effectiveSizePx).toBe(350);
+    await dispatch('up', 1);
+    expect(drag.commits.mock.calls.map(([size]) => size)).toEqual([350]);
+  });
+
   it('exposes current rail overshoot to its wrapper and clears it at release, cancellation and reset', async () => {
     let current!: ReturnType<typeof useResizableListDetailGeometry>;
     const frames = new Map<number, FrameRequestCallback>();

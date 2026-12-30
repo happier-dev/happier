@@ -47,10 +47,11 @@ describe('Muse access-only native home', () => {
         agentId: 'muse', contributions: runtime.registry.contributes,
       })!;
       const scope = declaration.fileMaterializationPurposes[0]!;
-      const expiry = Date.now() + 60_000;
+      // The vendor-refresh case starts with an opaque access token that has no stored expiry.
+      const expiry = scenario === 'vendor refresh' ? undefined : Date.now() + 60_000;
       const credentials = new Map<string, string>(Object.entries({
-        credentialMode: 'native', accountToken: 'synthetic-member-access', expiresAtMs: String(expiry),
-        nativeMechanism: '"oauth"', nativeExpiresAt: String(Math.floor(expiry / 1000)),
+        credentialMode: 'native', accountToken: 'synthetic-member-access', nativeMechanism: '"oauth"',
+        ...(expiry === undefined ? {} : { expiresAtMs: String(expiry), nativeExpiresAt: String(Math.floor(expiry / 1000)) }),
         nativeApiBaseUrl: 'https://api.meta.ai/v1', nativeObtainedVia: 'device_code',
       }));
       const account = { service: scope.serviceRefs[0]!, accountId: 'access-only-team-account' };
@@ -94,7 +95,8 @@ describe('Muse access-only native home', () => {
       expect(result?.env).not.toHaveProperty('META_API_KEY');
       const auth = JSON.parse(await readFile(join(result!.env.XDG_CONFIG_HOME!, 'muse', 'auth.json'), 'utf8'));
       expect(auth).toEqual({ schema_version: 1, providers: { meta: {
-        access_token: 'synthetic-member-access', mechanism: 'oauth', expires_at: Math.floor(expiry / 1000),
+        access_token: 'synthetic-member-access', mechanism: 'oauth',
+        ...(expiry === undefined ? {} : { expires_at: Math.floor(expiry / 1000) }),
         api_base_url: 'https://api.meta.ai/v1', obtained_via: 'device_code',
       } } });
       expect((await readConnectedServiceStateSharingManifest(targetHome)).teamCredentialDeliveries).toMatchObject([{

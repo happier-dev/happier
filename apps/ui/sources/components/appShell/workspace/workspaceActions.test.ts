@@ -23,7 +23,11 @@ vi.mock('@/sync/api/session/sessionDataKeyEnvelopesApi', () => {
 });
 
 describe('workspace Action intent adapter', () => {
-    it('opens a structured raw file for the admitted requester and refuses a different Account', async () => {
+    const filePosition = { pluginId: 'happier.document-previews', position: { format: 'xlsx', sheet: 'Prices', range: 'B6' } };
+    it.each([
+        { path: 'work.json', view: { viewer: 'text' }, params: { fileViewer: 'text' } },
+        { path: 'work.xlsx', view: { filePosition }, params: { filePosition: JSON.stringify(filePosition) } },
+    ])('opens $path for the admitted requester and refuses a different Account', async ({ path, view, params }) => {
         const { storage } = await import('@/sync/domains/state/storageStore');
         const { createProjectAccountRowsFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
         const before = storage.getState();
@@ -38,7 +42,7 @@ describe('workspace Action intent adapter', () => {
             createId: () => 'raw', onChange: () => {} });
         const execute = createWorkspaceActionAdapter({ getState: () => state, navigation, readCanvas: () => null,
             createId: () => 'raw', owner: { ...scope, accountId: 'installed-custodian', layoutId: 'main' } });
-        const resource = { kind: 'workspace_file', workspaceId: 'checkout', machineId: 'machine', path: 'work.json', viewer: 'text' };
+        const resource = { kind: 'workspace_file', workspaceId: 'checkout', machineId: 'machine', path, ...view };
         try {
             expect(await execute('workspace.tabs.open', { resource }, { surface: 'ui', authority: 'present_user',
                 serverId: scope.serverId, runtimeAccountId: 'other' })).toMatchObject({ ok: false });
@@ -46,7 +50,7 @@ describe('workspace Action intent adapter', () => {
             expect(await execute('workspace.tabs.open', { resource }, { surface: 'ui', authority: 'present_user',
                 serverId: scope.serverId, runtimeAccountId: scope.accountId })).toEqual({ ok: true });
             expect(state.tabs.raw.target).toMatchObject({ kind: 'project', params: {
-                workspaceRefId: 'checkout', serverId: scope.serverId, initialFile: 'work.json', fileViewer: 'text', fileView: 'view',
+                workspaceRefId: 'checkout', serverId: scope.serverId, initialFile: path, fileView: 'view', ...params,
             } });
         } finally { storage.setState(before, true); }
     });
@@ -241,8 +245,10 @@ describe('workspace Action intent adapter', () => {
             createId: () => 'new', onChange: () => {} });
         const handoff = createFileFindSeedHandoff();
         let current = true;
+        let endAfterFirstCheck = false;
         const authority: ServerAccountScopeLifetime = { scope: { serverId: 'home-a', accountId: 'account' },
-            isCurrent: () => current, onRetire: () => ({ dispose() {} }) };
+            isCurrent: () => { const answer = current; if (endAfterFirstCheck) current = false; return answer; },
+            onRetire: () => ({ dispose() {} }) };
         const execute = createWorkspaceActionAdapter({ getState: () => state, navigation, readCanvas: () => null,
             createId: () => 'new', chatFind: { handoff, resolveAuthority: serverId => serverId === 'home-a' ? authority : null } });
         const request = { href: '/session/a?serverId=home-a', find: { query: 'needle',
@@ -254,6 +260,9 @@ describe('workspace Action intent adapter', () => {
                 agentId: 'claude', remoteSessionId: 'native', directItemId: 'item' })}` } });
         expect(JSON.stringify(state)).not.toContain('needle');
         expect(handoff.takeChatCurrent(destination)).toBeNull();
+        endAfterFirstCheck = true;
+        expect(execute('workspace.tabs.open', request)).toMatchObject({ ok: false, errorCode: 'workspace_find_unavailable' });
+        endAfterFirstCheck = false;
         current = false;
         const before = state;
         expect(execute('workspace.tabs.open', request)).toMatchObject({ ok: false, errorCode: 'workspace_find_unavailable' });

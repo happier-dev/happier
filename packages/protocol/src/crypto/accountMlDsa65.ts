@@ -2,9 +2,8 @@ import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/
 import { AccountPqModuleLoadError } from './accountPqModuleLoadError.js';
 import { encodeBase64 } from './base64.js';
 
-// FIPS 204 pure ML-DSA-65. Importing the wire sizes must not load the primitive.
-export const ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES = 1952;
-export const ACCOUNT_ML_DSA_65_SIGNATURE_BYTES = 3309;
+import { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES } from './accountMlDsa65WireSizes.js';
+export { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES } from './accountMlDsa65WireSizes.js';
 
 const ML_DSA_SEED_BYTES = 32;
 

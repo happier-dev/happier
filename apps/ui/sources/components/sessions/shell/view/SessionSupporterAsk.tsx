@@ -11,6 +11,7 @@ import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { useVisibleModalKind } from '@/modal';
 import { fetchSupporterAsk } from '@/sync/api/account/apiAccountPlan';
 import { getCachedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { readCostsCovered } from '@/sync/api/supporters/readCostsCovered';
 import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
@@ -121,7 +122,7 @@ export function SessionSupporterAsk({ sessionId, serverId, presence, textStore }
                         // The next quiet turn can only bring the star card. Once that is closed, wait for the next app start.
                         return starClosed === true || isSupporterAskClosedOnDevice('star', lifetime.scope.accountId) ? 'closed' : null;
                     }
-                    if (due === 'supporter_prompt') return { kind: due };
+                    if (due === 'supporter_prompt') return { kind: due, covered: await readCostsCovered() };
                     const result = await readGithubStarStatus(lifetime, machineId, signal);
                     if (signal.aborted) return null;
                     if (result.status === 'starred') {

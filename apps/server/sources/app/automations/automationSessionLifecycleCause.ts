@@ -1,6 +1,6 @@
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
 import { deriveAutomationOccurrenceKeyV1, type AutomationSessionLifecycleOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
-import { snapshotAutomationSessionLifecyclePolicy } from '@happier-dev/protocol/automations/automationSessionLifecycle';
+import { AUTOMATION_SESSION_LIFECYCLE_COST_FIELD_V1, snapshotAutomationSessionLifecyclePolicy } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import type { AutomationSessionLifecycleStructuralTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { resolveRequestFollowEventV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import type { SessionUserActionRequiredOccurrenceV1 } from '@happier-dev/protocol/sessions/userActionRequiredOccurrenceV1';
@@ -31,6 +31,26 @@ export function buildSessionUserActionRequiredLifecycleOccurrence(params: Readon
     };
 }
 
+/** The cost event is identified by the amount selected on this trigger, not by the observed spend. */
+export function deriveSessionLifecycleOccurrenceKey(params: Readonly<{
+    triggerId: string;
+    filter: AutomationSessionLifecycleStructuralTrigger["filter"];
+    occurrence: SessionLifecycleOccurrence;
+}>): string {
+    let { occurrence } = params;
+    if (occurrence.event === "costThresholdReached") {
+        let thresholdUsd = 0;
+        for (const clause of params.filter?.all ?? []) {
+            if (clause.field === AUTOMATION_SESSION_LIFECYCLE_COST_FIELD_V1 && (clause.op === "gt" || clause.op === "gte")) {
+                // All clauses must match, so the largest lower bound sets the amount.
+                thresholdUsd = Math.max(thresholdUsd, Number(clause.value));
+            }
+        }
+        if (thresholdUsd > 0) occurrence = { ...occurrence, signalId: `session-cost:${thresholdUsd}` };
+    }
+    return deriveAutomationOccurrenceKeyV1({ triggerId: params.triggerId, evidence: occurrence });
+}
+
 export function buildLifecycleCause(params: Readonly<{
     triggerId: string;
     triggerRevision: number;
@@ -47,10 +67,7 @@ export function buildLifecycleCause(params: Readonly<{
         triggerId: params.triggerId,
         triggerRevision: params.triggerRevision,
         triggerKind: "sessionLifecycle",
-        occurrenceKey: deriveAutomationOccurrenceKeyV1({
-            triggerId: params.triggerId,
-            evidence: occurrence,
-        }),
+        occurrenceKey: deriveSessionLifecycleOccurrenceKey({ triggerId: params.triggerId, filter: params.definition.filter, occurrence }),
         occurredAt: occurrence.occurredAt,
         evidence: {
             event: occurrence.event,

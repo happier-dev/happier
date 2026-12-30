@@ -18,6 +18,7 @@ import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { resolveCliHomeTarget, resolveCurrentCliHomeTarget } from '@/server/homeTarget';
 import { parseCliHomeTargetArgs } from '@/server/homeTargetCliArgs';
 import { createLiveRemoteEnrollmentExecutor } from '@/capabilities/systemTasks/ssh/liveRemoteSshBootstrap';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 type JsonRecord = Record<string, unknown>;
 
@@ -138,7 +139,7 @@ export async function handleAuthPairRemote(
   if (parsedTargetArgs.target && remoteUrl.url) {
     fail('Do not combine a Home target with --server-url-for-remote.', 2);
   }
-  if (args.length > 0) fail('Unknown auth pair-remote arguments. Run `happier auth help` for supported flags.', 2);
+  if (args.length > 0) fail(`Unknown auth pair-remote arguments. Run \`${readCliToolName()} auth help\` for supported flags.`, 2);
 
   const selectedHomeTarget = parsedTargetArgs.target
     ? await resolveCliHomeTarget(parsedTargetArgs.target)

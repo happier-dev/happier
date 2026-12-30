@@ -43,7 +43,14 @@ function normalizeChildOutcome(outcome: OwnServerDeploymentResult): OwnServerDep
 
 export type OwnServerRolloutResult = OwnServerDeploymentResult & Readonly<{
     cleanupFailure?: NonNullable<DeploymentExecutionFailureDetailsV1['cleanupFailure']>;
+    rollbackFailureCode?: DeploymentExecutionFailureDetailsV1['rollbackFailureCode'];
 }>;
+
+export function readOwnServerRolloutMembers(link: DeploymentTargetLinkHeaderV1, servingReceipt: OwnServerDeploymentReceipt | null) {
+    const joining = servingReceipt ? link.members.filter(member => member.state === 'joining') : [];
+    const servingMembers = link.members.filter(member => member.state !== 'joining');
+    return { joining, servingMembers, enrollAfterActivate: joining.length > 0 && servingMembers.length === 0 };
+}
 
 /** Ordered reference dispatch only. Each receiving daemon owns its native
  * settlement and signed row; this owner alone settles the Environment receipt. */
@@ -197,7 +204,7 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
             deploymentId: receipt.deployment.id, machineId: target.machineId, installationId: target.installationId,
             environmentInstanceId: identity.environmentInstanceId, operation: 'deploy', context,
             readDomains: affectedServices => host.readExpectedDownDomains?.({ environmentId: receipt.deployment.environmentId,
-                targetLinkId: receipt.deployment.targetLinkId, affectedServices, context }) ?? Promise.resolve(null) }) : undefined;
+                targetLinkId: receipt.deployment.targetLinkId, affectedServices, context, environmentOwner: admitted.environment.environment.owner }) ?? Promise.resolve(null) }) : undefined;
         if (expectation && approval) await expectation(approval.runtimeProjections?.find(projection =>
             projection.machineId === target.machineId && projection.installationId === target.installationId)?.services ?? approval.services);
         const childOutcome = await host.dispatchMember!({ request, machineId: target.machineId,
@@ -304,9 +311,7 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
         }
         throw error;
     }
-    const joining = admitted.selected ? admitted.link.members.filter(member => member.state === 'joining') : [];
-    const servingMembers = admitted.link.members.filter(member => member.state !== 'joining');
-    const enrollAfterActivate = joining.length > 0 && servingMembers.length === 0;
+    const { joining, servingMembers, enrollAfterActivate } = readOwnServerRolloutMembers(admitted.link, admitted.selected);
     const joinOnly = admitted.retainedSourceIntent !== null && servingMembers.length > 0;
     if (joinOnly) {
         const requested = receipt.content.ownServer!.approvedInputBasis;
@@ -385,7 +390,7 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
             }
             if (joinOnly) {
                 const observedBatch = await dispatchObserveBatch(
-                    admitted.link.members.filter(member => member.state !== 'joining'),
+                    servingMembers,
                     admitted.selected.deployment.id,
                 );
                 if (!current()) return finishChild(observedBatch.find(item => !item.ok && item.errorCode === 'outcome_unknown') ?? observedBatch[0]!);
@@ -491,16 +496,16 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
                     const recovery = await readRecovery();
                     const settled = await write('failed');
                     if (!settled.ok || settled.state !== 'failed' || !recovery.selected) return settled;
-                    if (!context.hostReviewedChild) {
-                        return { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' };
-                    }
-                    const rolledBack = await context.hostReviewedChild.invoke({
-                        action: DEPLOYMENT_ROLLBACK_ACTION_ID_V1, role: DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1,
-                        input: { serverId: request.input.serverId, environmentId: receipt.deployment.environmentId,
-                            deploymentId: recovery.selected.deployment.id, ...(restoreBackupId ? { restoreBackupId } : {}),
-                            requestKey: `${DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1}:${receipt.deployment.id}` },
-                    });
-                    return rolledBack.ok ? settled : rolledBack;
+                    const rolledBack = context.hostReviewedChild
+                        ? await context.hostReviewedChild.invoke({
+                            action: DEPLOYMENT_ROLLBACK_ACTION_ID_V1, role: DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1,
+                            input: { serverId: request.input.serverId, environmentId: receipt.deployment.environmentId,
+                                deploymentId: recovery.selected.deployment.id, ...(restoreBackupId ? { restoreBackupId } : {}),
+                                requestKey: `${DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1}:${receipt.deployment.id}` },
+                        })
+                        : { ok: false as const, errorCode: 'credential_scope_denied' };
+                    return { ...settled, ...(nativeCleanup ? { cleanupFailure: nativeCleanup } : {}),
+                        ...(rolledBack.ok ? {} : { rollbackFailureCode: rolledBack.errorCode }) };
                 }
                 if (!backupRecovery && !migrationRan && receipt.content.onFailure === 'rollbackAll') {
                     const recovery = await readRecovery();

@@ -19,6 +19,7 @@ import {
 
 import {
   applySessionAgentTransitionCutover,
+  fetchRestrictedSessionAttachDetail,
   fetchSessionById,
   fetchSessionByIdCompat,
 } from './sessionsHttp';
@@ -55,6 +56,26 @@ describe('sessionControl.sessionsHttp.fetchSessionByIdCompat', () => {
     expect(JSON.stringify([result, warn.mock.calls])).not.toContain(privateValue);
   });
 
+  it('reports an absent Team model only after signed runtime admission', async () => {
+    const session = createSessionRecordFixture({ id: 's1', encryptionMode: 'plain' });
+    const data = { session, accessKey: { machineEnvelope: null } };
+    const admitted = { ...data, restrictedRuntimeAdmission: { v: 1 } };
+    vi.spyOn(axios, 'get')
+      .mockResolvedValueOnce({ status: 200, data })
+      .mockResolvedValueOnce({ status: 200, data: admitted })
+      .mockResolvedValueOnce({ status: 200, data: admitted });
+    const request = { reason: 'manual-recovery' as const, token: 't', sessionId: 's1' };
+    const proof = { 'x-fixture-session-proof': 'signed' };
+
+    const enrolled = await fetchRestrictedSessionAttachDetail(request);
+    expect(enrolled).toMatchObject({ runtimeAdmitted: false });
+    expect(enrolled?.session).not.toHaveProperty('acceptedTeamCredentialBinding');
+    await expect(fetchRestrictedSessionAttachDetail({ ...request, resolveAuthorizationHeaders: () => proof }))
+      .resolves.toMatchObject({ runtimeAdmitted: true, session: { acceptedTeamCredentialBinding: null } });
+    await expect(fetchSessionById({ ...request, sessionDetailProof: proof }))
+      .resolves.toMatchObject({ acceptedTeamCredentialBinding: null });
+  });
+
   it('accepts additive detail fields but still rejects a missing required id', async () => {
     const session = createSessionRecordFixture({ id: 's1' });
     vi.spyOn(axios, 'get').mockResolvedValueOnce({ status: 200,
@@ -65,6 +86,23 @@ describe('sessionControl.sessionsHttp.fetchSessionByIdCompat', () => {
       code: 'session_detail_invalid_response',
       issues: expect.arrayContaining([{ path: ['session', 'id'], code: 'invalid_type' }]),
     });
+  });
+
+  it('reads a Session of a newer Home whose closed parts carry a field this release does not know', async () => {
+    const known = createSessionNotificationContextFixture('s1');
+    const later = <T extends object>(part: T) => ({ ...part, laterField: true });
+    const session = { ...known, viewer: later({ ...known.viewer!, attention: later(known.viewer!.attention) }),
+      effectiveAccess: later({ ...known.effectiveAccess!, capabilities: later(known.effectiveAccess!.capabilities) }) };
+    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { session } });
+    for (const accessProjectionVersion of [undefined, 1] as const) {
+      const read = await fetchSessionByIdCompat({ reason: 'session-query', token: 't', sessionId: 's1', accessProjectionVersion });
+      expect(read).toEqual(known);
+    }
+    // A level this release does not know may restrict: it is never read as one of the known ones.
+    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200,
+      data: { session: { ...known, effectiveAccess: { ...known.effectiveAccess, level: 'supervised' } } } });
+    await expect(fetchSessionByIdCompat({ reason: 'session-query', token: 't', sessionId: 's1' }))
+      .rejects.toMatchObject({ code: 'session_detail_invalid_response' });
   });
 
   it('accepts a qualified current detail without revalidating it as a released bare response', async () => {

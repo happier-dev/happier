@@ -1,0 +1,80 @@
+/* The community page only. Each scene's rules carry its prefix: cn canteen, dt dots, sw swapping, pl pools, st street, lp phone, vn van. */
+.ed--community .ed-hero h1 { max-width: 16ch; margin-inline: auto; }
+.ed--community .cm-w { transform-box: view-box; }
+
+/* ── The canteen ── */
+.ed--community .cn { --wall: #f7dfb4; --low: #eecb90; --pane: #bfe4f2; --hill: #8fc07a; --frame: #fff8e8; --floor: #d3a466; }
+:root[data-theme="dark"] .ed--community .cn { --wall: #33406b; --low: #2a3558; --pane: #17203d; --hill: #22395a; --frame: #51608f; --floor: #222b48; }
+.ed--community .cn .cm-w { transform-origin: 28px -130px; visibility: hidden; }
+.ed--community .cn-p { animation: cn-p 1.7s calc(var(--i) * -1s) ease-in-out infinite alternate; }
+@keyframes cn-p { from { transform: rotate(-2.4deg); } to { transform: rotate(2.4deg) translateY(2px); } }
+.ed--community .cn[data-wave] .cm-w { visibility: visible; animation: cn-w .36s calc(var(--i) * -.21s) ease-in-out infinite alternate; transition: visibility 0s calc(var(--x) * .5s + var(--i) * .02s); }
+@keyframes cn-w { from { rotate: -14deg; } to { rotate: 18deg; } }
+.ed--community .cn-call { z-index: 7; background: #ffd34d; } .ed--community .cn-call::after { border-color: #ffd34d transparent transparent #ffd34d; }
+@media (prefers-reduced-motion: reduce) { .ed--community .cn-p { animation: none; } }
+
+/* ── Join the dots ── */
+.ed--community .dt { --paper: #fffdf6; --rule: #dbe8f3; --hole: #c9cfd8; --ink: #22314f; --num: #5b6472; }
+:root[data-theme="dark"] .ed--community .dt { --paper: #232a3d; --rule: #2d3650; --hole: #11151f; --ink: #f4f1e8; --num: #b5bfd4; }
+.ed--community .dt-d circle { fill: var(--num); } .ed--community .dt-d text { fill: var(--num); }
+.ed--community .dt-d[data-s="past"] text { opacity: 0; } .ed--community .dt-d[data-s="past"] circle { fill: var(--ink); }
+.ed--community .dt-d[data-s="next"] circle { fill: #ff5d3a; r: 10px; } .ed--community .dt-d[data-s="next"] text { fill: var(--ink); font-weight: 700; }
+.ed--community .dt[data-full] .dt-d { opacity: 0; transition: opacity .3s; }
+.ed--community .dt-p { animation: cn-p 1.4s calc(var(--i) * -1s) ease-in-out infinite alternate; }
+.ed--community .dt[data-full] .dt-p { animation: dt-hop .42s calc(var(--i) * -.13s) ease-in-out infinite alternate; }
+@keyframes dt-hop { to { transform: translateY(-22px); } }
+.ed--community .dt-col { transition: none; }
+@media (prefers-reduced-motion: reduce) { .ed--community .dt .dt-p { animation: none !important; } }
+
+/* ── Swapping cards ── */
+.ed--community .sw { --bricks: #a9563a; --mortar: #994a30; --yard: #56616f; --kerb: #475260; --mark: #a9b4c0; }
+:root[data-theme="dark"] .ed--community .sw { --bricks: #5a3443; --mortar: #4b2a39; --yard: #333c52; --kerb: #262e42; --mark: #4c5872; }
+.ed--community .sw-p { animation: cn-p 1.5s calc(var(--i) * -1s) ease-in-out infinite alternate; }
+.ed--community .sw-q { z-index: 7; font-weight: 600; background: #ffd34d; } .ed--community .sw-q::after { border-color: #ffd34d transparent transparent #ffd34d; }
+
+/* ── The paddling pool ── */
+.ed--community .pl { --sky: #bfe6f7; --sun: #ffd34d; --glass: #9fd3ea; --lawn: #8ec46f; --hedge: #4f9a58; --kerb: #dcd6cb; --road: #8f98a3; }
+:root[data-theme="dark"] .ed--community .pl { --sky: #1d2b52; --sun: #f4ecd0; --glass: #ffd98a; --lawn: #2f5f4d; --hedge: #21503f; --kerb: #4c546c; --road: #2a3148; }
+@media (prefers-reduced-motion: reduce) { .ed--community .sw-p { animation: none; } }
+
+/* ── The street ── */
+.ed--community .st { --sky: #ffd9c4; --a: #eab4a4; --b: #d9c3e6; --c: #f1cf94; --shop: #f7ead6; --sign: #7a2f26; --glass: #fff4d8; --pave: #d8cfc6; --seam: #c8beb3; }
+:root[data-theme="dark"] .ed--community .st { --sky: #2f2748; --a: #4e3448; --b: #453b66; --c: #57443f; --shop: #5a4349; --sign: #ffe3c4; --glass: #ffcf7a; --pave: #3c3850; --seam: #4b4662; }
+.ed--community .st-do { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 10px; margin: 26px auto 0; font-size: 16px; }
+.ed--community .st-do label { display: flex; align-items: center; gap: 12px; }
+.ed--community .st-do input { width: 176px; height: 46px; padding: 0 16px; border: 1px solid color-mix(in oklab, var(--fg), transparent 45%); border-radius: 13px; background: var(--card); color: var(--fg); font: inherit; font-weight: 500; }
+.ed--community .st-do input:focus-visible { outline: 3px solid var(--azure); outline-offset: 2px; }
+.ed--community .st-do button { height: 46px; padding: 0 20px; border-radius: 13px; background: var(--fill-2); font-weight: 500; }
+
+/* ── The phone ── */
+.ed--community .lp { --wall: #cfe3d8; --floor: #c79a6c; --skirt: #fffaf0; --sofa: #e0725c; --sofa2: #ec8a72; --pad: #f5a48f; --wood: #a8703f; --wood2: #7d5029; }
+:root[data-theme="dark"] .ed--community .lp { --wall: #3d5a62; --floor: #5f4636; --skirt: #8b9ca8; --sofa: #9c4a44; --sofa2: #b45b50; --pad: #c87465; --wood: #7a5230; --wood2: #56371d; }
+
+/* ── The van ── */
+.ed--community .vnn { --sky: #c5e9f5; --hill: #a9d3a0; --grass: #83bd6b; --tree: #4f9a58; --fir: #3d8152; --road: #565e6b; --edge: #f0e6d0; --dash: #fff; --glass: #bfe3f2; --puff: #f3efe6; }
+:root[data-theme="dark"] .ed--community .vnn { --sky: #1f3154; --hill: #26485a; --grass: #285344; --tree: #1d4739; --fir: #1a3d38; --road: #2f364a; --edge: #59617a; --dash: #8a94ad; --glass: #ffd98a; --puff: #a5adc2; }
+.ed--community .vn-tip { background: #ffd34d; font-weight: 600; } .ed--community .vn-tip::after { border-color: #ffd34d transparent transparent #ffd34d; }
+
+/* ── Two chapters in a colour of their own: the brick wall goes up behind the title and the yard down behind the words, and so do the sky and the road ── */
+.ed--community :is(#what, #help) { margin-top: clamp(104px, 11vw, 172px); padding-top: clamp(84px, 7.4vw, 124px); }
+.ed--community #what { background: #a9563a; } :root[data-theme="dark"] .ed--community #what { background: #5a3443; }
+.ed--community #help { background: #c5e9f5; } :root[data-theme="dark"] .ed--community #help { background: #1f3154; }
+.ed--community #what :is(h2, .ed-lede), :root[data-theme="dark"] .ed--community #help :is(h2, .ed-lede) { color: #fff; }
+:root[data-theme="light"] .ed--community #help :is(h2, .ed-lede) { color: #14303c; }
+.ed--community #what > .ed-edge { background: #56616f; } :root[data-theme="dark"] .ed--community #what > .ed-edge { background: #333c52; }
+.ed--community #help > .ed-edge { background: #565e6b; } :root[data-theme="dark"] .ed--community #help > .ed-edge { background: #2f364a; }
+.ed--community :is(#what, #help) > .ed-edge { --fg: #fff; --fg-2: rgba(255, 255, 255, .9); --fg-3: rgba(255, 255, 255, .82); --fill: rgba(0, 0, 0, .22); --fill-2: rgba(0, 0, 0, .4); padding-bottom: clamp(72px, 6.4vw, 108px); }
+.ed--community :is(#what, #help) .sc-facts { border-color: rgba(255, 255, 255, .24); color: var(--fg-2); } .ed--community :is(#what, #help) .sc-facts :is(b, a) { color: #fff; }
+.ed--community :is(#what, #help) .ed-head { margin-bottom: 0; } .ed--community #what .ed-head { padding-bottom: 20px; }
+.ed--community .sg.vnn { --cam: 60; }
+
+/* ── Phones: more of the drawing, and words that can still be read ── */
+.ed--community .sg-q::after { left: calc(50% - 8px + var(--tip, 0px)); }
+@media (max-width: 819px) {
+  .ed--community .sg .sg-q { font-size: calc(14.5px / var(--k)); padding: .4em .8em .5em !important; border-radius: .9em; }
+  .ed--community .sg.dt { --k: .5; } .ed--community .dt .sg-q { left: 0 !important; top: 14px !important; } .ed--community .dt .sg-q::after { display: none; } .ed--community .dt .dt-last { top: 476px !important; }
+  .ed--community .sg:is(.sw, .lp, .st) { --k: .6; } .ed--community .sg.pl { --k: .46; }
+  .ed--community .vnn .vn-oh { top: 26px !important; }
+  .ed--community .sg.vnn { --k: .47; --cam: 26; }
+  .ed--community .lp .lp-r { top: 40px !important; }
+}

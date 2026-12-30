@@ -46,11 +46,13 @@ test.describe('ui e2e: auth + terminal connect', () => {
 
   async function readAccountSecretKeyFromSettings(page: Page, baseUrl: string): Promise<string> {
     await page.goto(`${baseUrl}/settings/account`, { waitUntil: 'domcontentloaded' });
-    await expect(page.getByTestId('settings-account-secret-key-item')).toHaveCount(1, { timeout: 60_000 });
-    await page.getByTestId('settings-account-secret-key-item').click();
-    await expect(page.getByTestId('settings-account-secret-key-value')).toHaveCount(1, { timeout: 60_000 });
-    const value = (await page.getByTestId('settings-account-secret-key-value').innerText()).trim();
-    if (!value) throw new Error('settings-account-secret-key-value is empty');
+    const reveal = page.getByTestId('settings-account-recovery-key-reveal');
+    await expect(reveal).toBeVisible({ timeout: 60_000 });
+    await reveal.press('Enter');
+    await expect(reveal).toHaveAttribute('aria-label', 'Hide recovery key');
+    const value = (await page.getByTestId('settings-account-recovery-key-value').innerText()).trim();
+    await reveal.press('Enter');
+    if (!value) throw new Error('settings-account-recovery-key-value is empty');
     return value.replace(/\s+/g, ' ');
   }
 
@@ -89,6 +91,16 @@ test.describe('ui e2e: auth + terminal connect', () => {
     await gotoDomContentLoadedWithRetries(page, `${baseUrl}${path}`);
   }
 
+  /** Signs in from the page the link opened, without another address, so what follows is the App's own return. */
+  async function signInFromTerminalLink(page: Page, secretKeyFormatted: string): Promise<void> {
+    const visible = (testId: string) => page.getByTestId(testId).filter({ visible: true }).last();
+    await visible('terminal-connect-sign-in').click({ timeout: 120_000 });
+    await visible('welcome-scan-existing-home').click({ timeout: 60_000 });
+    await visible('restore-open-manual').click({ timeout: 60_000 });
+    await visible('restore-manual-secret-input').fill(secretKeyFormatted, { timeout: 60_000 });
+    await visible('restore-manual-submit').click({ timeout: 60_000 });
+  }
+
   async function ensureAuthenticatedAccount(page: Page, baseUrl: string): Promise<void> {
     if (accountSecretKeyFormatted) {
       await restoreAccountUsingSecretKey(page, baseUrl, accountSecretKeyFormatted, { postRestorePath: null });
@@ -110,24 +122,6 @@ test.describe('ui e2e: auth + terminal connect', () => {
 
   function resolveServerLightSqliteDbPath(params: { suiteDir: string }): string {
     return resolve(join(params.suiteDir, 'server-light-data', 'happier-server-light.sqlite'));
-  }
-
-  async function waitForLoggedOutTerminalConnectEntry(page: Page): Promise<void> {
-    await expect.poll(
-      async () => {
-        const counts = await Promise.all([
-          page.locator('[data-testid="welcome-terminal-connect-intent"]:visible').count(),
-          page.locator('[data-testid="welcome-primary-start"]:visible').count(),
-          page.locator('[data-testid="welcome-create-account"]:visible').count(),
-          page.locator('[data-testid="welcome-signup-provider"]:visible').count(),
-          page.getByRole('button', { name: 'Create account' }).count(),
-          page.getByRole('button', { name: 'Get started' }).count(),
-          page.getByTestId('restore-manual-secret-input').count(),
-        ]);
-        return counts.some((count) => count > 0);
-      },
-      { timeout: 60_000 },
-    ).toBe(true);
   }
 
   function readLatestMachineIdFromServerLightDb(params: { suiteDir: string }): string {
@@ -451,7 +445,7 @@ test.describe('ui e2e: auth + terminal connect', () => {
     }
   });
 
-  test('terminal-connect link redirects to welcome when logged out, then can be approved after restore', async ({ page, browser }) => {
+  test('firstOpen.03.F13 | a signed-out terminal link returns to its question after sign-in and reads and answers the request once', async ({ page, browser }) => {
     test.setTimeout(420_000);
     if (!server || !ui) throw new Error('missing server/ui fixtures');
     if (!uiBaseUrl) throw new Error('missing ui base url');
@@ -469,11 +463,19 @@ test.describe('ui e2e: auth + terminal connect', () => {
       }
       ctx = await browser.newContext();
       const loggedOutPage = await ctx.newPage();
+      const connectRequests: string[] = [];
+      loggedOutPage.on('request', (request) => {
+        const { pathname } = new URL(request.url());
+        if (request.method() !== 'OPTIONS' && /^\/v1\/auth\/(?:request|response)(?:\/|$)/.test(pathname)) {
+          connectRequests.push(`${request.method()} ${pathname}`);
+        }
+      });
 
       stage = 'starting CLI sign-in';
       cliLogin = await startCliAuthLoginForTerminalConnect({
         testDir,
-        cliHomeDir,
+        // A computer of its own that never starts its service, so it stays joining.
+        cliHomeDir: resolve(join(testDir, 'cli-home')),
         serverUrl: server.baseUrl,
         webappUrl: uiBaseUrl,
         env: {
@@ -481,28 +483,37 @@ test.describe('ui e2e: auth + terminal connect', () => {
           CI: '1',
           HAPPIER_DISABLE_CAFFEINATE: '1',
           HAPPIER_VARIANT: 'dev',
+          HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
+          HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1',
         },
       });
 
       stage = 'opening the terminal link while signed out';
       const connectUrl = cliLogin.connectUrl;
       await loggedOutPage.goto(connectUrl, { waitUntil: 'domcontentloaded' });
-      await waitForLoggedOutTerminalConnectEntry(loggedOutPage);
 
-      // Restore account. The app should automatically open the pending terminal connect approval screen.
-      stage = 'restoring the fixture Account';
-      await restoreAccountUsingSecretKey(loggedOutPage, uiBaseUrl, accountSecretKeyFormatted, { postRestorePath: null });
+      stage = 'signing in from the terminal link';
+      await signInFromTerminalLink(loggedOutPage, accountSecretKeyFormatted);
 
-      // Some welcome variants return to account settings after restore; revisiting the connect URL is the stable contract.
-      stage = 'reopening the pending terminal approval';
-      await gotoDomContentLoadedWithRetries(loggedOutPage, connectUrl, 120_000);
+      stage = 'returning to the terminal question';
       const approve = loggedOutPage.getByTestId('terminal-connect-approve');
       await expect(approve).toHaveCount(1, { timeout: 120_000 });
+      await expect(loggedOutPage).toHaveURL(/\/terminal\/connect(?:[?#]|$)/);
+      stage = 'reading the request once';
+      expect(connectRequests).toEqual(['GET /v1/auth/request/status']);
 
       stage = 'approving and returning from Connect';
-      await loggedOutPage.getByTestId('terminal-connect-approve').click();
+      await approve.click({ timeout: 60_000 });
       await cliLogin.waitForSuccess();
       await expect(loggedOutPage).not.toHaveURL(/\/terminal(?:\/connect)?(?:\?|$)/);
+      stage = 'answering the request once';
+      expect(connectRequests).toEqual(['GET /v1/auth/request/status', 'POST /v1/auth/response']);
+      stage = 'naming the joining computer on Home';
+      await expect(loggedOutPage.getByText('Joining', { exact: true }).filter({ visible: true }).first()).toBeVisible({ timeout: 30_000 });
+
+      stage = 'opening the used link again';
+      await gotoDomContentLoadedWithRetries(loggedOutPage, connectUrl, 120_000);
+      await expect(loggedOutPage.getByText('This link was already used', { exact: true }).filter({ visible: true }).first()).toBeVisible({ timeout: 60_000 });
     } catch {
       throw new Error(`Terminal Connect witness stopped while ${stage}`);
     } finally {

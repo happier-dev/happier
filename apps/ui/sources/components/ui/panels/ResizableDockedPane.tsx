@@ -35,6 +35,7 @@ export type ResizableDockedPaneProps = Readonly<{
      * so the pane's own resize handle sits inside the landmark rather than beside it.
      */
     landmark?: Readonly<{ role: 'navigation' | 'complementary'; label: string }>;
+    viewRef?: React.Ref<View>;
     children: React.ReactNode;
     testID?: string;
 }>;
@@ -94,6 +95,7 @@ export const ResizableDockedPane = React.memo((props: ResizableDockedPaneProps) 
 
     return (
         <View
+            ref={props.viewRef}
             testID={props.testID}
             {...(Platform.OS === 'web' && props.landmark ? { role: props.landmark.role, 'aria-label': props.landmark.label } : null)}
             style={{

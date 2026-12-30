@@ -23,7 +23,7 @@ const { AppShellPluginUiProjectionValueProvider } = await import('@/components/a
 const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { useHomeHubLayout, useHomeHubLayoutReading } = await import('./useHomeHubLayout');
-const { useHomeHubArtifactLayout } = await import('./useHomeHubArtifactLayout');
+const { useHomeHubArtifactLayout, useHomeHubBuiltinWidgetShown } = await import('./useHomeHubArtifactLayout');
 const { useHomeSetupDismissals } = await import('./useHomeSetupDismissals');
 const { readPresentationNotices, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
@@ -51,6 +51,29 @@ function AccountShell({ children }: React.PropsWithChildren) {
 }
 
 describe('Home widget words', () => {
+    it('does not count a widget inside a hidden group as carrying a Home setup step', async () => {
+        const artifact = createHomeHubArtifactHttpBoundary('account-a');
+        artifact.seed({ v: 1, order: ['usage-group'], hidden: ['usage-group'], items: [{
+            kind: 'group', id: 'usage-group', width: 'full', frameStyle: 'card', dividers: 'hairline',
+            children: [{ kind: 'widget', instance: { v: 1, id: 'capacity', definition: { kind: 'builtin', id: 'usage_capacity' }, bindings: {} } }],
+        }] });
+        restoreActionLoader = await installRealActionExecutorModuleLoader();
+        connection = await restoreServerAccountForTest({
+            serverUrl: 'https://home-hidden-widget-group.test', accountId: 'account-a', request: artifact.request,
+        });
+        const scope = { serverId: connection.home.id, accountId: 'account-a' };
+        storage.setState({ isDataReady: true, profileScope: scope, settingsScope: scope });
+        const hook = await renderHook(() => ({
+            layout: useHomeHubLayout(),
+            shown: useHomeHubBuiltinWidgetShown('usage_capacity'),
+        }), { wrapper: AccountShell });
+
+        await vi.waitFor(() => expect(hook.getCurrent().layout.status).toBe('ready'));
+        expect(hook.getCurrent().shown).toBe(false);
+        await act(async () => { await hook.getCurrent().layout.setHidden('usage-group', false); });
+        expect(hook.getCurrent().shown).toBe(true);
+    });
+
     it("shows a placed plugin widget's choices in the plugin's own words, also under a given name", async () => {
         const surface = { pluginId: 'acme.review', localId: 'triage' };
         const model = widgetProjectionOf([{ ...surface, target: 'app', headerInputPath: 'view',
@@ -82,6 +105,34 @@ describe('Home widget words', () => {
 });
 
 describe('Home layout write feedback without Sections', () => {
+    it('offers the Account layout retry after a setup dismissal fails', async () => {
+        const artifact = createHomeHubArtifactHttpBoundary('account-a');
+        artifact.seed(getHomeHubDefaultLayoutV1());
+        let refuseWrite = true;
+        restoreActionLoader = await installRealActionExecutorModuleLoader();
+        connection = await restoreServerAccountForTest({
+            serverUrl: 'https://home-setup-dismissal-retry.test', accountId: 'account-a',
+            request: async (url, init) => {
+                if (refuseWrite && init?.method === 'POST' && new URL(String(url)).pathname.startsWith('/v1/artifacts')) {
+                    return Response.json({ error: 'forbidden' }, { status: 403 });
+                }
+                return artifact.request(url, init);
+            },
+        });
+        const scope = { serverId: connection.home.id, accountId: 'account-a' };
+        storage.setState({ isDataReady: true, profileScope: scope, settingsScope: scope });
+        const hook = await renderHook(useHomeSetupDismissals, { wrapper: AccountShell });
+        await vi.waitFor(() => expect(hook.getCurrent().hasSnapshot).toBe(true));
+        await act(async () => { await hook.getCurrent().dismiss('askHappier'); });
+
+        expect(artifact.layout().hidden).not.toContain('setup:askHappier');
+        const notice = readPresentationNotices().find(entry => entry.key.startsWith('home-layout-write:'));
+        expect(notice?.undo).toBeDefined();
+        refuseWrite = false;
+        await act(async () => { notice!.undo!.run(); });
+        await vi.waitFor(() => expect(artifact.layout().hidden).toContain('setup:askHappier'));
+    });
+
     it('keeps saved Get set up dismissals stable without a render-time JSON round trip', async () => {
         const artifact = createHomeHubArtifactHttpBoundary('account-a');
         artifact.seed({ ...getHomeHubDefaultLayoutV1(), hidden: ['setup:addPhone'] });

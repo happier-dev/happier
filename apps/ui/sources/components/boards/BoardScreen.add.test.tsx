@@ -13,7 +13,7 @@ import { normalizeSessionListFilterV1, type SessionListFilterV1 } from '@happier
 
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createCompactSessionListFetchBoundary, createSessionListSourceFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
-import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createArtifactListHttpResponse, createArtifactReadBatchHttpResponse, createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installBrowserStorageLockBoundary } from '@/dev/testkit/harness/browserStorageLockBoundary';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createDeferred, createSessionFixture, standardCleanup } from '@/dev/testkit';
@@ -28,7 +28,16 @@ import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { disconnectActiveServerConnection, restoreConnectionToActiveServer } from '@/sync/runtime/orchestration/connectionManager';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
-import { t } from '@/text';
+import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
+import { CurrentUiContextProvider } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
+import { CurrentUiContextActionHost } from '@/components/appShell/currentUiContext/currentUiContextVoiceToolPort';
+import { CommandPaletteProvider } from '@/components/appShell/commandPalette/CommandPaletteProvider';
+import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
+import { ModalProvider } from '@/modal/ModalProvider';
+import { resolveKeyboardPlatform } from '@/keyboard/runtime';
+import { CurrentUiContextCommandsProvider, useCurrentUiContextCommandInventory } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { SideChatContext } from '@/components/sessions/sideChat/SideChatProvider';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { useDispatchWorkBoardIntent, useWorkBoardSaveState } from './model/useWorkBoards';
 import { projectBoardMembership } from './model/boardMembership';
@@ -44,11 +53,16 @@ vi.mock('react-native', async () => ({
 vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: '/boards/qa43-board' }).module);
 
+vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsRealModule());
+// jsdom cannot measure the native recycler. Render its rows through the real palette.
+vi.mock('@legendapp/list/react-native', async () => (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
+
 // Saving a file is the platform's own effect.
 vi.mock('@/sync/runtime/files/saveFileBytes', () => ({ saveFileBytes: vi.fn(async () => 'saved') }));
 
 // The Account fixture's real readiness graph belongs to collection, not a UI interaction deadline.
 await import('@/sync/syncEngine');
+await import('@/components/appShell/search/UniversalSearchModal');
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let home: Awaited<ReturnType<typeof createPlainArtifactHomeFixture>> | undefined;
@@ -64,7 +78,8 @@ afterEach(async () => {
 
 async function mountBoard(source?: WorkBoardV1['source'], prepare?: (serverId: string) => void,
     handleRequest?: (path: string, init?: RequestInit) => Promise<Response | null>, desktop = false, sharedWidget?: WidgetDefinitionV1,
-    sharedAccess: 'view' | 'edit' = 'edit', arrange: (board: WorkBoardV1) => WorkBoardV1 = board => board, observer?: React.ReactNode, alongsideFiltered: boolean | ((serverId: string) => SessionListFilterV1) = false) {
+    sharedAccess: 'view' | 'edit' = 'edit', arrange: (board: WorkBoardV1) => WorkBoardV1 = board => board, observer?: React.ReactNode, alongsideFiltered: boolean | ((serverId: string) => SessionListFilterV1) = false,
+    commandContext?: Readonly<{ sideChat: React.ContextType<typeof SideChatContext>; palette?: true }>) {
     if (desktop) { viewport.width = 1440; viewport.height = 900; }
     // This fixture admits an Account directly instead of starting unrelated cold Sync
     // acquisitions. All Board reads, codecs, navigation and overlay owners remain real.
@@ -109,8 +124,9 @@ async function mountBoard(source?: WorkBoardV1['source'], prepare?: (serverId: s
     const filter = typeof alongsideFiltered === 'function'
         ? alongsideFiltered(home.home.id)
         : normalizeSessionListFilterV1({ show: ['sessions'], scope: 'all_accessible', includeInactive: false, homeServerIds: [home.home.id] });
-    const setFocus = (target: 'saved' | 'filtered') => act(async () => {
-        root.render(<InjectedAuthProvider credentials={credentials}>
+    const authority = commandContext && captureActiveServerAccountScopeLifetime();
+    const setFocus = (target: 'saved' | 'filtered', filteredVisible = true) => act(async () => {
+        const boardPanes = (
             <AppPaneProvider>
                 <DestinationInstanceHost tabId="board" ref={{ kind: 'boards', params: { id: board.id } }}
                     pathname={`/boards/${board.id}`} focused={target === 'saved'} visible phone={!desktop}
@@ -119,13 +135,24 @@ async function mountBoard(source?: WorkBoardV1['source'], prepare?: (serverId: s
                     {observer}
                 </DestinationInstanceHost>
                 {alongsideFiltered ? <DestinationInstanceHost tabId="board-filtered" ref={{ kind: 'boards', params: {} }}
-                    pathname="/boards" focused={target === 'filtered'} visible phone={!desktop} navigation={navigation}>
+                    pathname="/boards" focused={target === 'filtered'} visible={filteredVisible} phone={!desktop} navigation={navigation}>
                     <FilteredBoardScreen filter={filter} />
                 </DestinationInstanceHost> : null}
             </AppPaneProvider>
+        );
+        root.render(<InjectedAuthProvider credentials={credentials}>
+            {commandContext?.palette ? <ModalProvider><MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
+                <CurrentUiContextActionHost />
+                <CommandPaletteProvider><SideChatContext.Provider value={commandContext.sideChat}>
+                    {boardPanes}
+                </SideChatContext.Provider></CommandPaletteProvider>
+            </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider></ModalProvider>
+            : commandContext ? <CurrentUiContextCommandsProvider authority={authority ?? null}>
+                <SideChatContext.Provider value={commandContext.sideChat}>{boardPanes}</SideChatContext.Provider>
+            </CurrentUiContextCommandsProvider> : boardPanes}
         </InjectedAuthProvider>);
     });
-    await setFocus('saved');
+    await setFocus('saved', false);
     // jsdom has no layout engine: deliver the measured widths RNW would, so the real pane policy decides.
     const measure = async () => { for (const node of Array.from(container.querySelectorAll<HTMLElement>('*'))) {
         const handler = (node as HTMLElement & { __reactLayoutHandler?: (event: { nativeEvent: { layout: { x: number; y: number; width: number; height: number } } }) => void }).__reactLayoutHandler;
@@ -239,7 +266,7 @@ it.each(['edit', 'view'] as const)('uses the owner widget key when a person with
     } finally { await screen.dispose(); }
 });
 
-it('moves live demand, drag eligibility and card focus between visible Board panes', async () => {
+it('reads a shown Board before focus while drag and card focus follow the active pane', async () => {
     const session = createSessionFixture({ id: 'filtered-card', active: true, activeAt: Date.now() });
     let requests = 0;
     let key = '';
@@ -266,7 +293,7 @@ it('moves live demand, drag eligibility and card focus between visible Board pan
         const filtered = screen.find('board-filter-view')!;
         expect(filtered).toBeTruthy();
         expect(requests).toBe(0);
-        await screen.setFocus('filtered');
+        await screen.setFocus('saved');
         await waitForHomeGovernance(() => expect(requests).toBeGreaterThan(0));
         const findCard = () => filtered.querySelector<HTMLElement>('[data-testid^="board-status-card:"]');
         await waitForHomeGovernance(async () => { await act(async () => {}); expect(findCard()).not.toBeNull(); });
@@ -282,6 +309,7 @@ it('moves live demand, drag eligibility and card focus between visible Board pan
             const body = decodePlainArtifactStoredContent(storedBody) as { body: string };
             return (JSON.parse(body.body) as WorkBoardV1).positionsByItemRef[key];
         };
+        await screen.setFocus('filtered');
         await moveGrip();
         expect(position()).toEqual({ x: 48, y: 24 });
         const card = findCard()!;
@@ -322,6 +350,121 @@ describe('What a person may do on a Board somebody shared with them', () => {
         } finally { await screen.dispose(); }
     });
 
+    it('publishes the commands for the available Board controls and withdraws them when those controls go away', async () => {
+        let inventory: ReturnType<typeof useCurrentUiContextCommandInventory> | undefined;
+        function ObserveCommands() {
+            inventory = useCurrentUiContextCommandInventory();
+            return null;
+        }
+        const sideChat = { openDraft: vi.fn() } as unknown as NonNullable<React.ContextType<typeof SideChatContext>>;
+        const screen = await mountBoard(undefined, undefined, undefined, true, sharedTextWidget(), 'view',
+            board => board, <ObserveCommands />, false, { sideChat });
+        const commandKeys = () => inventory?.read().map(command => 'key' in command ? command.key : undefined) ?? [];
+        try {
+            await screen.expectReady('board-header.view-only');
+            await screen.expectReady('board-header.ask-agent');
+            expect(screen.find('board-header.settings')).toBeNull();
+            expect(commandKeys()).not.toContain('board.scheduleDigest');
+
+            home!.boundary.seedAccountGrant('qa43-board', 'viewer', 'edit');
+            const account = await captureLazyActionAccountContext(screen.serverId);
+            try {
+                await act(async () => { await account.workflowArtifacts.read('qa43-board', { fresh: true }); });
+            } finally { account.dispose(); }
+            await screen.expectReady('board-header.settings');
+            await screen.press('board-header.settings');
+            await screen.expectReady('board-settings.schedule-digest');
+            expect(inventory?.read()).toEqual(expect.arrayContaining([
+                expect.objectContaining({ key: 'board.askAgent', title: t('sideChat.new') }),
+                expect.objectContaining({ key: 'board.scheduleDigest', title: t('boards.digest.menu') }),
+            ]));
+
+            await screen.setFocus('filtered');
+            await screen.expectReady('board-header.ask-agent', false);
+            await screen.expectReady('board-settings.schedule-digest', false);
+            expect(commandKeys()).not.toContain('board.askAgent');
+            expect(commandKeys()).not.toContain('board.scheduleDigest');
+        } finally { await screen.dispose(); }
+    });
+
+    it.each(['en', 'de'] as const)('opens the current Board commands from Ctrl+K in %s', async language => {
+        const previousLanguage = getPreferredLanguage();
+        await preloadTranslations(language);
+        const openDraft = vi.fn();
+        const sideChat = { openDraft } as unknown as NonNullable<React.ContextType<typeof SideChatContext>>;
+        const screen = await mountBoard(undefined, () => storage.getState().applySettingsLocal({ preferredLanguage: language }),
+            undefined, true, sharedTextWidget(), 'view', board => board, undefined, false, { sideChat, palette: true });
+        const host = () => screen.find('universal-search-host');
+        const row = (key: string) => host()?.querySelector<HTMLElement>(`[data-testid="command-palette:option:${key}"]`) ?? null;
+        const keyDown = async (target: EventTarget, key: string, shortcut = false) => {
+            const meta = ['macos', 'ios'].includes(resolveKeyboardPlatform());
+            await act(async () => target.dispatchEvent(new KeyboardEvent('keydown', {
+                key, code: shortcut ? 'KeyK' : key, bubbles: true, cancelable: true,
+                metaKey: shortcut && meta, ctrlKey: shortcut && !meta,
+            })));
+        };
+        const search = async (title: string) => {
+            if (!host()) await keyDown(document, 'k', true);
+            await screen.expectReady('universal-search-host');
+            await waitForHomeGovernance(() => expect(host()?.querySelector('input')).toBeTruthy());
+            const input = host()!.querySelector('input')!;
+            await act(async () => {
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, title);
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+        };
+        const changeAccess = async (access: 'view' | 'edit') => {
+            home!.boundary.seedAccountGrant('qa43-board', 'viewer', access);
+            const account = await captureLazyActionAccountContext(screen.serverId);
+            try {
+                await act(async () => { await account.workflowArtifacts.read('qa43-board', { fresh: true }); });
+            } finally { account.dispose(); }
+        };
+        try {
+            await screen.expectReady('board-header.view-only');
+            expect(getPreferredLanguage()).toBe(language);
+            await screen.press('board-header.ask-agent');
+            const headerCall = openDraft.mock.calls[0];
+            expect(headerCall).toBeDefined();
+            openDraft.mockClear();
+
+            await search(t('sideChat.new'));
+            await waitForHomeGovernance(() => expect(row('board.askAgent')?.textContent ?? '').toContain(t('sideChat.new')));
+            await act(async () => { row('board.askAgent')!.click(); });
+            await screen.expectReady('universal-search-host', false);
+            await waitForHomeGovernance(() => expect(openDraft).toHaveBeenCalledExactlyOnceWith(...headerCall!));
+
+            await search(t('boards.digest.menu'));
+            expect(row('board.scheduleDigest')).toBeNull();
+            await keyDown(host()!.querySelector('input')!, 'Escape');
+            await screen.expectReady('universal-search-host', false);
+
+            await changeAccess('edit');
+            await screen.expectReady('board-header.settings');
+            await search(t('boards.digest.menu'));
+            await waitForHomeGovernance(() => expect(row('board.scheduleDigest')?.textContent ?? '').toContain(t('boards.digest.menu')));
+            await act(async () => { row('board.scheduleDigest')!.click(); });
+            await screen.expectReady('board-digest-sheet');
+            expect(screen.find('board-digest-sheet')?.textContent).toContain(t('boards.digest.title', { board: 'QA43 Board' }));
+            await keyDown(document.activeElement ?? document, 'Escape');
+            await screen.expectReady('board-digest-sheet', false);
+
+            await screen.press('board-header.settings');
+            await screen.expectReady('board-settings.schedule-digest');
+            await changeAccess('view');
+            await screen.expectReady('board-header.view-only');
+            await search(t('boards.digest.menu'));
+            expect(row('board.scheduleDigest')).toBeNull();
+
+            await screen.setFocus('filtered');
+            await search(t('sideChat.new'));
+            expect(row('board.askAgent')).toBeNull();
+        } finally {
+            await screen.dispose();
+            setPreferredLanguageFromSettings(previousLanguage);
+        }
+    });
+
     it('lets an editor change it, without the Share and Delete only its owner has', async () => {
         const widget = sharedTextWidget();
         const screen = await mountBoard(undefined, undefined, undefined, true, widget, 'edit');
@@ -333,6 +476,68 @@ describe('What a person may do on a Board somebody shared with them', () => {
             await screen.expectReady('board-settings.name');
             expect(screen.find('board-settings.share')).toBeNull();
             expect(screen.find('board-settings.delete')).toBeNull();
+        } finally { await screen.dispose(); }
+    });
+
+    it('shows a withdrawn Board is gone after a failed rename and offers no resend', async () => {
+        const id = 'qa43-board';
+        const edited = 'Private unsaved Board name';
+        const sentDraftTo: string[] = [];
+        let withdrawn = false;
+        const screen = await mountBoard(undefined, undefined, async (path, init) => {
+            const body = String(init?.body ?? '');
+            const url = new URL(path, 'https://board-phone.test');
+            const payload = body ? JSON.parse(body) : {};
+            const stored = [payload.header, payload.body].map(value =>
+                typeof value === 'string' ? decodePlainArtifactStoredContent(value) : null,
+            );
+            if (body.includes(edited) || JSON.stringify(stored).includes(edited)) sentDraftTo.push(url.pathname);
+            if (url.pathname === `/v1/artifacts/${id}` && init?.method === 'POST') {
+                return Response.json({ error: 'unavailable' }, { status: 503 });
+            }
+            if (!withdrawn) return null;
+            if (url.pathname === `/v1/artifacts/${id}` && (init?.method ?? 'GET') === 'GET') {
+                return Response.json({ error: 'Artifact not found' }, { status: 404 });
+            }
+            if (url.pathname === '/v1/artifacts/read' && init?.method === 'POST') {
+                return createArtifactReadBatchHttpResponse(JSON.parse(body), artifactId => ({
+                    artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false,
+                }));
+            }
+            if (url.pathname === '/v1/artifacts' && (init?.method ?? 'GET') === 'GET') {
+                return createArtifactListHttpResponse(url, []);
+            }
+            return null;
+        }, true, sharedTextWidget());
+        try {
+            await screen.expectReady('board-header.settings');
+            await screen.press('board-header.settings');
+            await screen.expectReady('board-settings.name');
+            const input = screen.find('board-settings.name') as HTMLInputElement;
+            await act(async () => {
+                input.focus();
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, edited);
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+            expect(input.value).toBe(edited);
+            await act(async () => { input.blur(); });
+            await screen.expectReady('board-save-failed');
+            const initialSends = sentDraftTo.slice();
+            expect(new Set(initialSends)).toEqual(new Set([`/v1/artifacts/${id}`]));
+
+            withdrawn = true;
+            const account = await captureLazyActionAccountContext(screen.serverId);
+            try {
+                await act(async () => { expect(await account.workflowArtifacts.read(id, { fresh: true })).toBeNull(); });
+            } finally { account.dispose(); }
+            await screen.expectReady('board-not-found');
+            expect(screen.find('board-not-found')?.textContent).toContain(t('boards.notFound.title'));
+            expect(screen.find('board-create-failed')).toBeNull();
+            expect(screen.find('board-save-failed')).toBeNull();
+            expect(screen.find('board-settings.name')).toBeNull();
+            expect(document.body.textContent).not.toContain(edited);
+            expect(sentDraftTo).toEqual(initialSends);
+            expect(home!.boundary.readPlainBody(id)).toContain('QA43 Board');
         } finally { await screen.dispose(); }
     });
 

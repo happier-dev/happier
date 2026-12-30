@@ -125,6 +125,7 @@ afterAll(async () => {
     await harness.close();
 });
 afterEach(async () => {
+    vi.unstubAllEnvs();
     discoveryCapabilities.pkceS256 = true;
     discoveryCapabilities.error = null;
     await closeTrackedApps();
@@ -481,7 +482,8 @@ describe("Home managed identity-provider routes", () => {
         expect(forbidden.json()).toEqual({ error: "oidc_endpoint_forbidden" });
     });
 
-    it("runs the managed OIDC lifecycle in an exact Team owner scope", async () => {
+    it.each(["https://home.example.test", "https://api.happier.dev", "https://api-alpha.happier.dev"])(
+        "settles the Team provider registration at %s", async url => {
         const app = createTestApp();
         const owner = await createAccount("member");
         const outsider = await createAccount("member");
@@ -513,12 +515,19 @@ describe("Home managed identity-provider routes", () => {
 
         expect((await post(app, "/v1/identity/providers/list", outsider.token, { owner: scope })).statusCode)
             .toBe(403);
+        vi.stubEnv("HAPPIER_CANONICAL_SERVER_URL", url);
         const created = await post(app, "/v1/identity/providers/create", owner.token, {
             owner: scope,
             displayName: "Team login",
             config,
             clientSecret: "team-secret-one",
         });
+        if (url !== "https://home.example.test") {
+            expect.soft(created.statusCode, created.body).toBe(503);
+            expect.soft(created.json()).toMatchObject({ error: "broker_operation_unavailable" });
+            expect(await db.identityProviderInstance.count({ where: { ownerTeamId: team.id } })).toBe(0);
+            return;
+        }
         expect(created.statusCode, created.body).toBe(200);
         expect(created.json()).toMatchObject({ owner: scope, displayName: "Team login", revision: 1 });
         const id = created.json().id as string;

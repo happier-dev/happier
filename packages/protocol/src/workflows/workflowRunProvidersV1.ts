@@ -48,7 +48,7 @@ export function readRunProvidersV1(connectionIds: Iterable<ProviderConnectionId>
   });
 }
 
-function withoutBillingKeys(content: RunProviderConnectionV1, definitions: readonly AccountProviderDeclarationV1[]): RunProviderConnectionV1 {
+export function withoutBillingKeys<Content extends RunProviderConnectionV1>(content: Content, definitions: readonly AccountProviderDeclarationV1[]): Content {
   const [connection] = content.catalog.connections;
   const billing = new Set(listProviderBillingSlotsV1(connection!, definitions));
   const slots = content.catalog.secretBindingsByConnectionId[connection!.id];
@@ -76,6 +76,19 @@ export async function lendRunProviderKeysV1(refs: readonly string[],
   return refs.map(ref => {
     const read = values.get(ref);
     return { ref, content: read?.sendable ? { value: read.value } : { refusal: 'provider_secret_unavailable' } };
+  });
+}
+
+export function assertRunProviderPlacementV1(signIns: Pick<WorkflowRunSignInsV1, 'providers' | 'providerKeys'> | undefined): void {
+  const refused = signIns?.providers?.find(({ content }) => 'refusal' in content);
+  const missingKey = signIns?.providerKeys?.some(({ content }) => 'refusal' in content);
+  if (!refused && !missingKey) return;
+  throw createActionExecuteFailureError({
+    ok: false,
+    errorCode: 'placement_cannot_use_provider',
+    error: 'Choose a provider connection shared with this computer or use your own computer with Full access.',
+    ...(refused ? { details: { connectionId: refused.connectionId } } : {}),
+    effectAttempted: false,
   });
 }
 

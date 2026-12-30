@@ -5,4 +5,5 @@ export type PrivateFilesBackend = {
     writePrivateFile(key: string, data: PrivateFileWrite): Promise<void>;
     readPrivateFile(key: string): Promise<Uint8Array>;
     deletePrivateFile?(key: string): Promise<void>;
+    deletePrivateFileTree?(key: string): Promise<void>;
 };

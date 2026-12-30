@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { createServer } from 'node:http';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
@@ -10,6 +10,11 @@ import {
   FeaturesResponseSchema,
 } from '@happier-dev/protocol';
 import { BrowserCommandDispatchResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
+import { configuration } from '@/configuration';
+import { writeStoredCredentialsForServerId } from '@/persistence';
+import { ApiMachineClient } from '@/api/apiMachine';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createDaemonSessionMutationCustody } from '@/daemon/connectedServices/usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
@@ -22,6 +27,7 @@ import {
 } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import type { TrackedSession } from '@/daemon/types';
+import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 import { createDaemonControlApp } from './controlServer';
 import { readGuestRuntimeActionAdmission } from './sessionRuntimeActionAdmission';
 import { buildDaemonControlHttpHeaders } from './controlHttp';
@@ -49,6 +55,7 @@ vi.mock('@/configuration', async (importOriginal) => {
     ...actual,
     configuration: new Proxy(actual.configuration, {
       get(target, key, receiver) {
+        if (environment.home && key === 'installationIdentityFile') return join(environment.home, 'installation.json');
         if (environment.home && key === 'happyHomeDir') return environment.home;
         if (environment.home && key === 'activeServerDir')
           return join(environment.home, 'server');
@@ -66,12 +73,6 @@ const bearerFor = {
   [OWNER_SESSION]: 'owner-fixture',
   [GUEST_SESSION]: 'guest-fixture',
 } as const;
-const guestAttribution = {
-  serverId: 'home-profile',
-  accountId: 'guest',
-  machineId: 'machine',
-  installationId: 'installation',
-};
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -86,12 +87,16 @@ afterEach(async () => {
  * process/CDP, ffmpeg, and the sealed on-disk Session-birth store (`recoverBootstrap`)
  * plus the requester runtime factory that would open Home clients.
  */
-async function createFixture(guest: 'withdrawn' | 'has_access' | 'without_sign_in' | 'own_scoped_start') {
+async function createFixture(guest: 'withdrawn' | 'has_access' | 'without_sign_in' | 'own_scoped_start', withWorkspaceEffects = false, isolationEnabled = false, ownerHasSpawnAttribution = false) {
   const root = await mkdtemp(join(tmpdir(), 'control-requester-ingress-'));
   environment.home = root;
   cleanups.push(async () => {
     await rm(root, { recursive: true, force: true });
   });
+  const { installationId } = await readOrCreateInstallationIdentity();
+  const guestAttribution = { serverId: 'home-profile', accountId: 'guest', machineId: 'machine', installationId };
+  const guestRoot = join(root, 'guest-project');
+  await mkdir(guestRoot);
   const metadata = createTestMetadata({ path: root, machineId: 'machine' });
   const sessionFor = (sessionId: string) => ({
     ...createSessionNotificationContextFixture(sessionId),
@@ -100,9 +105,10 @@ async function createFixture(guest: 'withdrawn' | 'has_access' | 'without_sign_i
     metadata: JSON.stringify({ v: 1 }),
     ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1({
       v: 1,
-      workspace: metadata,
+      workspace: sessionId === GUEST_SESSION ? { ...metadata, path: guestRoot } : metadata,
     }),
   });
+  let denyGuestWorkspace = false;
   const reads: { bearer: string; sessionId: string }[] = [];
   const messages: { bearer: string; sessionId: string }[] = [];
   const server = createServer(async (request, response) => {
@@ -115,6 +121,7 @@ async function createFixture(guest: 'withdrawn' | 'has_access' | 'without_sign_i
       // Home answers only the Session's own Account.
       if (
         bearer !== `Bearer ${bearerFor[sessionId as keyof typeof bearerFor]}`
+        || (denyGuestWorkspace && request.method === 'GET' && sessionId === GUEST_SESSION)
       ) {
         response.statusCode = 404;
         response.end(JSON.stringify({ error: 'Session not found' }));
@@ -142,6 +149,8 @@ async function createFixture(guest: 'withdrawn' | 'has_access' | 'without_sign_i
           }),
         );
       } else response.end(JSON.stringify({ session: sessionFor(sessionId) }));
+    } else if (request.url?.startsWith('/v1/account/profile') && bearer === `Bearer ${bearerFor[OWNER_SESSION]}`) {
+      response.end(JSON.stringify({ id: 'owner' }));
     } else if (request.url?.includes('encryption/currentness')) {
       response.end(
         JSON.stringify({
@@ -190,6 +199,8 @@ async function createFixture(guest: 'withdrawn' | 'has_access' | 'without_sign_i
     startedBy: 'daemon',
     pid: 4242,
     happySessionId: OWNER_SESSION,
+    // A Session created through the signed CLI spawn retains its origin, with no separate requester sign-in.
+    ...(ownerHasSpawnAttribution ? { requesterWorkAttributionV1: { ...guestAttribution, accountId: 'owner' } } : {}),
   } as unknown as TrackedSession;
   const trackedSessions = new Map([
     [ownerTracked.trackingKey, ownerTracked],
@@ -361,10 +372,23 @@ async function createFixture(guest: 'withdrawn' | 'has_access' | 'without_sign_i
         viewTargets: { enabled: true },
         internal: { enabled: true },
         sidecar: { enabled: true },
+        diagnostics: { enabled: true },
         recording: { enabled: true, attachments: { enabled: true } },
       },
     },
   });
+  if (withWorkspaceEffects) await writeStoredCredentialsForServerId(configuration.activeServerId,
+    { token: bearerFor[OWNER_SESSION], encryption: null });
+  const apiMachine = withWorkspaceEffects ? runWithServerHttpBaseUrl(serverBaseUrl, () => new ApiMachineClient(
+    bearerFor[OWNER_SESSION],
+    { id: 'machine', encryptionMode: 'plain', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 },
+    undefined,
+    { resolveCurrentServerIdentityId: () => 'home', withSessionAccountContext: sessionAccounts.withSessionAccountContext,
+      agentIsolation: { read: () => isolationEnabled
+        ? { enabled: true, status: { kind: 'unavailable', code: 'provisioning_unavailable' } }
+        : { enabled: false, status: { kind: 'disabled' } } } },
+  )) : null;
+  if (apiMachine) cleanups.push(() => apiMachine.shutdown());
   const publication = createBrowserRoutePublication({
     params: {
       machineId: 'machine',
@@ -373,7 +397,7 @@ async function createFixture(guest: 'withdrawn' | 'has_access' | 'without_sign_i
       currentMachineHost: metadata.host,
       currentMachineHomeDir: metadata.homeDir,
       processEnv: {},
-      getApiMachineForSessions: () => null,
+      getApiMachineForSessions: () => apiMachine,
       browserSidecarControlAdapterFactory: factory,
       browserRecordingStreamFrameEncoderFactory: encoder,
       daemonSessionMutationCustody: ownerCustody,
@@ -406,6 +430,16 @@ async function createFixture(guest: 'withdrawn' | 'has_access' | 'without_sign_i
     readGuestRuntimeActionAdmission: (tracked, actionId) => readGuestRuntimeActionAdmission({
       tracked, actionId, custodianAccountId: 'owner', readMachineEncryptionMode: () => 'plain',
     }),
+    ...(withWorkspaceEffects ? { externalActionApi: {
+      currentServerId: 'home-profile',
+      currentAccountId: 'owner',
+      receivingCustody: testAccountActionCustody,
+      verifyPat: vi.fn(),
+      executor: { execute: vi.fn() },
+      resolveTarget: vi.fn(),
+      resolveInstallationId: () => installationId,
+      resolvePluginExecutionOriginContext: async () => ({ machineId: 'machine', serverIdentityId: 'home' }),
+    } } : {}),
     runtimeActionExecute: createDaemonRuntimeActionExecutor({
       env: {},
       resolveRouteOwners: () => ({
@@ -479,6 +513,8 @@ async function createFixture(guest: 'withdrawn' | 'has_access' | 'without_sign_i
     });
   return {
     post,
+    root,
+    guestRoot,
     navigatePrivileged,
     openView,
     startRecording,
@@ -487,8 +523,117 @@ async function createFixture(guest: 'withdrawn' | 'has_access' | 'without_sign_i
     recoveries,
     guestTracked,
     ownersProfileId,
+    refuseGuestWorkspace: () => { denyGuestWorkspace = true; },
   };
 }
+
+describe('Session-local Browser Workspace effects', () => {
+  const origin = 'https://example.test';
+  const setRecordingRules = (fixture: Awaited<ReturnType<typeof createFixture>>, sessionId: string, browserSessionId: string) =>
+    fixture.post(sessionId, 'browser.requestRules.set', { browserSessionId, rules: { v: 1, services: [
+      { id: 'catalog', name: 'Catalog', mode: 'answers', origins: [origin], recordingFile: 'answers.har' },
+    ] } });
+
+  const startAndStop = async (fixture: Awaited<ReturnType<typeof createFixture>>, sessionId: string, profileId?: string) => {
+    expect((await fixture.openView(sessionId, profileId)).opened).toMatchObject({ status: 'dispatched' });
+    expect(await fixture.post(sessionId, 'browser.har.record.start', { browserSessionId: sessionId, origins: [origin] }))
+      .toEqual({ ok: true });
+    expect(await fixture.post(sessionId, 'browser.har.record.stop', {})).toMatchObject({ entries: [] });
+  };
+  const closeView = async (fixture: Awaited<ReturnType<typeof createFixture>>, sessionId: string) => {
+    expect(await fixture.post(sessionId, 'browser.view.close', { kind: 'closeView', commandId: `close-${sessionId}`,
+      browserSessionId: sessionId, viewId: `view-${sessionId}` })).toMatchObject({ status: 'dispatched' });
+  };
+
+  it('records with the personal profile, saves to its Session Workspace and reads the saved recording', async () => {
+    const fixture = await createFixture('has_access', true);
+    await startAndStop(fixture, OWNER_SESSION, fixture.ownersProfileId);
+    expect(await fixture.post(OWNER_SESSION, 'browser.har.record.save', { recordingFile: 'answers.har' }))
+      .toMatchObject({ recordingFile: 'answers.har' });
+    expect(JSON.parse(await readFile(join(fixture.root, 'answers.har'), 'utf8'))).toMatchObject({ log: { entries: [] } });
+    await closeView(fixture, OWNER_SESSION);
+    expect(await setRecordingRules(fixture, OWNER_SESSION, OWNER_SESSION)).toEqual({ ok: true });
+  });
+
+  it('saves and reads from a CLI-created owner Session with retained spawn attribution', async () => {
+    const fixture = await createFixture('withdrawn', true, false, true);
+    await startAndStop(fixture, OWNER_SESSION);
+    expect.soft(await fixture.post(OWNER_SESSION, 'browser.har.record.save', { recordingFile: 'answers.har' }))
+      .toMatchObject({ recordingFile: 'answers.har' });
+    const file = join(fixture.root, 'answers.har');
+    const fallback = { log: { version: '1.2', creator: { name: 'fixture', version: '1' }, entries: [] } };
+    const saved = await readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+      return null;
+    });
+    expect.soft(saved && JSON.parse(saved)).toMatchObject({ log: { entries: [] } });
+    // Exercise the Workspace read even when the save regresses.
+    if (!saved) await writeFile(file, JSON.stringify(fallback));
+    await closeView(fixture, OWNER_SESSION);
+    expect(await setRecordingRules(fixture, OWNER_SESSION, OWNER_SESSION)).toEqual({ ok: true });
+  });
+
+  it.skipIf(process.platform !== 'linux')('uses Agent isolation for personal Session Workspace effects', async () => {
+    const fixture = await createFixture('has_access', true, true);
+    await startAndStop(fixture, OWNER_SESSION);
+    const save = await fixture.post(OWNER_SESSION, 'browser.har.record.save', { recordingFile: 'answers.har' });
+    await closeView(fixture, OWNER_SESSION);
+    const file = join(fixture.root, 'answers.har');
+    const wroteOnDaemon = await readFile(file).then(() => true, () => false);
+    await writeFile(file, JSON.stringify({ log: { version: '1.2', creator: { name: 'fixture', version: '1' }, entries: [] } }));
+    const replay = await setRecordingRules(fixture, OWNER_SESSION, OWNER_SESSION);
+    // The test host's native provisioner is unavailable. Neither effect may use the daemon's accessible file.
+    expect.soft(save).toMatchObject({ ok: false, errorCode: 'agent_isolation_unavailable' });
+    expect.soft(wroteOnDaemon).toBe(false);
+    expect(replay).toMatchObject({ ok: false, errorCode: 'agent_isolation_unavailable' });
+  });
+
+  it('refuses Workspace reads and writes when Home refuses the admitted requester', async () => {
+    const fixture = await createFixture('has_access', true);
+    await startAndStop(fixture, GUEST_SESSION);
+    const readsBeforeRefusal = fixture.reads.length;
+    fixture.refuseGuestWorkspace();
+    expect(await fixture.post(GUEST_SESSION, 'browser.har.record.save', { recordingFile: 'answers.har' }))
+      .toMatchObject({ ok: false, errorCode: 'workspace_target_unavailable' });
+    await expect(readFile(join(fixture.root, 'answers.har'))).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(readFile(join(fixture.guestRoot, 'answers.har'))).rejects.toMatchObject({ code: 'ENOENT' });
+    await closeView(fixture, GUEST_SESSION);
+    await writeFile(join(fixture.guestRoot, 'answers.har'), JSON.stringify({ log: {
+      version: '1.2', creator: { name: 'fixture', version: '1' }, entries: [],
+    } }));
+    expect(await setRecordingRules(fixture, GUEST_SESSION, GUEST_SESSION))
+      .toMatchObject({ ok: false, errorCode: 'workspace_target_unavailable' });
+    expect(fixture.reads.slice(readsBeforeRefusal).filter(read => read.sessionId === GUEST_SESSION)).toEqual([
+      { bearer: `Bearer ${bearerFor[GUEST_SESSION]}`, sessionId: GUEST_SESSION },
+      { bearer: `Bearer ${bearerFor[GUEST_SESSION]}`, sessionId: GUEST_SESSION },
+    ]);
+  });
+
+  it('saves the reviewed HAR in the admitted guest Workspace and refuses another Account', async () => {
+    const fixture = await createFixture('has_access', true);
+    expect((await fixture.openView(GUEST_SESSION)).opened).toMatchObject({ status: 'dispatched' });
+    expect(await fixture.post(GUEST_SESSION, 'browser.har.record.start', { browserSessionId: GUEST_SESSION, origins: [origin] }))
+      .toEqual({ ok: true });
+    expect(await fixture.post(GUEST_SESSION, 'browser.har.record.stop', {})).toMatchObject({ entries: [] });
+
+    expect(await fixture.post(OWNER_SESSION, 'browser.har.record.save', { recordingFile: 'answers.har' }))
+      .toMatchObject({ ok: false, errorCode: 'browser_har_unavailable' });
+    expect(await fixture.post(GUEST_SESSION, 'browser.har.record.save', { recordingFile: 'answers.har' }))
+      .toMatchObject({ recordingFile: 'answers.har' });
+    expect(JSON.parse(await readFile(join(fixture.guestRoot, 'answers.har'), 'utf8'))).toMatchObject({ log: { entries: [] } });
+    await expect(readFile(join(fixture.root, 'answers.har'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('reads a replay recording from the admitted guest Workspace and refuses another Account', async () => {
+    const fixture = await createFixture('has_access', true);
+    await writeFile(join(fixture.guestRoot, 'answers.har'), JSON.stringify({ log: {
+      version: '1.2', creator: { name: 'fixture', version: '1' }, entries: [],
+    } }));
+    expect(await setRecordingRules(fixture, OWNER_SESSION, GUEST_SESSION))
+      .toMatchObject({ ok: false, errorCode: 'permission_denied' });
+    expect(await setRecordingRules(fixture, GUEST_SESSION, GUEST_SESSION)).toEqual({ ok: true });
+  });
+});
 
 const ownerBearerReadsOf = (reads: { bearer: string; sessionId: string }[]) =>
   reads.filter(

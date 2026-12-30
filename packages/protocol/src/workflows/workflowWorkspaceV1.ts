@@ -4,7 +4,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
-import { WorkflowAuthoredProducerRefSchema } from './workflowReferenceV1.js';
+import { WorkflowAuthoredProducerRefSchema, WorkflowAuthoredResultReferenceSchema } from './workflowReferenceV1.js';
 import { MachinePoolSelectionOriginV1Schema } from '../machines/pools/selectionOriginV1.js';
 import { SessionPlacementSelectionV1Schema, SessionPresetPlacementV1Schema, SessionProjectFilesSourceV1Schema, SessionProjectFilesV1Schema } from '../sessions/creation/sessionPlacementSelectionV1.js';
 
@@ -51,11 +51,16 @@ export const WorkflowWorkspaceSelectionSchema = lazyZodSchema(() => z.discrimina
   z.strictObject({ kind: z.literal('new_worktree'), source: WorkflowWorktreeSourceSchema,
     displayName: z.optional(z.string().check(z.trim(), z.minLength(1))),
     baseRef: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1)))),
+    /** An absent optional result uses the ordinary configured base. A present result must be a committed revision. */
+    baseRevision: z.optional(WorkflowAuthoredResultReferenceSchema),
   }),
 ]));
 export type WorkflowWorkspaceSelection = z.infer<typeof WorkflowWorkspaceSelectionSchema>;
 
 const WorkflowWorkspacePathSchema = lazyZodSchema(() => z.string().check(z.minLength(1)));
+/** A terminal Workflow result may publish the committed revision for a replay on another computer. */
+export const WORKFLOW_CONTINUATION_REVISION_RESULT_V1 = 'continuationRevision';
+
 export const WorkflowCommittedRevisionV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^[0-9a-f]{40,64}$/)));
 
 /**

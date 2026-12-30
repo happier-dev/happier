@@ -14,6 +14,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { useSkillsLibrary, type SkillsLibrary } from '@/sync/domains/skills/useSkillsLibrary';
@@ -21,7 +22,7 @@ import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { useAppShellPluginUiDeclarationProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 
-import { SKILLS_COLLECTION_ROUTE, skillDisplayDescription, skillSource } from '../skillsCollectionModel';
+import { SKILLS_COLLECTION_ROUTE, skillDisplayDescription, skillDisplayName, skillSource } from '../skillsCollectionModel';
 import { useSkillPlaces } from '../useSkillPlaces';
 import { useSkillsFirstRun, type SkillsFirstRun } from './useSkillsFirstRun';
 import { useSkillSourceNames } from '../useSkillSourceNames';
@@ -103,8 +104,25 @@ export const SkillsChoosePage = React.memo(function SkillsChoosePage(
               : t('capabilities.skillsUpdates.choose.purposeIdle')
           }
         />
+        {library.status === 'unavailable' && firstRun.eligible ? (
+          <SurfaceFreshnessLine
+            testID="skills.choose.loadFailed"
+            tone="warning"
+            reason={t('capabilities.skills.loadFailed')}
+            action={{ label: t('common.retry'), onPress: library.retry }}
+          />
+        ) : null}
         {library.status === 'loading' &&
-        library.items.length === 0 ? null : !firstRun.eligible ? (
+        library.items.length === 0 ? null : library.status === 'unavailable' && !firstRun.eligible ? (
+          <SurfaceStateCard
+            testID="skills.choose.loadFailed"
+            size="page"
+            kind="error"
+            title={t('capabilities.skills.loadFailed')}
+            diagnosticCode={library.errorCode ?? undefined}
+            action={{ label: t('common.retry'), onPress: library.retry }}
+          />
+        ) : !firstRun.eligible ? (
           <SurfaceStateCard
             testID="skills.choose.nothingWaits"
             size="page"
@@ -157,7 +175,7 @@ export const SkillsChoosePage = React.memo(function SkillsChoosePage(
                   <CapabilityRow
                     key={item.skillId}
                     testID={`skills.choose.${item.skillId}`}
-                    title={item.name}
+                    title={skillDisplayName(item.name, item.skillId)}
                     description={skillDisplayDescription(item)}
                     // What the row will be once Turn on runs: Everywhere when ticked, else it stays Off.
                     whereSummary={
@@ -219,7 +237,7 @@ export const SkillsChoosePage = React.memo(function SkillsChoosePage(
             title={t('capabilities.skillsUpdates.choose.turnOn', {
               count: firstRun.selectedCount,
             })}
-            disabled={firstRun.selectedCount === 0 || firstRun.pending}
+            disabled={firstRun.selectedCount === 0 || firstRun.pending || library.status === 'unavailable'}
             loading={firstRun.pending}
             onPress={() => void turnOn()}
           />

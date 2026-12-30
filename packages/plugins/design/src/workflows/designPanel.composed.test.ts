@@ -76,6 +76,7 @@ import { createPluginRuntimeOccurrenceId } from '../../../../../apps/cli/src/plu
 
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
 import { resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
+import { readOpenedDesignBreakpoints } from '../actions/designWorkBreakpoints.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import { createDesignMixFixture, parentMessageRef, pinned, work } from '../../testkit/designMixFixture.js';
 import { createSignedJudgeHome } from '../../testkit/signedJudgeHome.js';
@@ -85,12 +86,13 @@ import { mountDesignPageFixture } from '../testkit/mountDesignPageFixture.js';
 import { designPanelStartAction } from '../actions/designPanelActions.js';
 import { designActions } from '../actions/designActions.js';
 import { designPanelResultActions } from '../actions/designPanelResultActions.js';
+import { projectDesignDiscussionMessage, projectDesignDiscussionRead } from '../actions/designCommentActions.js';
 import { runDesignRenderAction } from '../actions/designRenderActions.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
 import { designPlacements, DESIGN_PANEL_CARD_ID } from '../ui/designPage.js';
 import { mountDesignPanelWidget } from '../ui/mountDesignPanelWidget.js';
 import { designPanelPublication, DESIGN_PANEL_IMPROVE_WORKFLOW, DESIGN_PANEL_WORKFLOW } from './designPanel.js';
-import { DESIGN_PANEL_KEEP_BEST_ID, DESIGN_PANEL_PREPARE_DRAFT_ID, designPanelImproveEvaluationProjection, DesignPanelImproveEvaluationSchema, DesignPanelNoteSchema, DesignPanelSummarySchema, projectDesignImprovementRounds } from './designPanelResults.js';
+import { DESIGN_PANEL_KEEP_BEST_ID, DESIGN_PANEL_PREPARE_DRAFT_ID, designPanelImproveEvaluationProjection, DesignPanelImproveEvaluationSchema, DesignPanelNoteSchema, DesignPanelSummarySchema, designPanelPublishJudgeNoteBlockId, projectDesignImprovementRounds } from './designPanelResults.js';
 
 function loadPanelWidgetCandidates() {
     const locator = BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.find(candidate => candidate.pluginId === DESIGN_PLUGIN_ID);
@@ -110,11 +112,22 @@ it.each([
     { judge: 'setup_widths_changed', allFailed: false },
     { judge: 'arriving', allFailed: false },
     { judge: 'cancelled_while_followed', allFailed: false },
+    { judge: 'publication_stopped', allFailed: false },
     { judge: 'parts_oversize', allFailed: true },
     { judge: 'parts_near_limit', allFailed: false },
     { judge: 'large_seed', allFailed: false },
+    { judge: 'large_candidates', allFailed: false },
+    { judge: 'large_mixed_candidates', allFailed: false },
+    { judge: 'large_mixed_candidates_reversed', allFailed: false },
+    { judge: 'large_captured_candidates', allFailed: false },
+    { judge: 'partial_notes', allFailed: false },
+    { judge: 'activity_notes', allFailed: false },
+    { judge: 'one_unreadable', allFailed: false },
+    { judge: 'omitted_with_unreadable', allFailed: false },
+    { judge: 'invalid_with_unreadable', allFailed: false },
     { judge: 'failed', allFailed: false },
     { judge: 'rendered', allFailed: false },
+    { judge: 'viewer_width_only', allFailed: false },
     { judge: 'signed', allFailed: false },
     { judge: 'signed_replay', allFailed: false },
     { judge: 'signed_improve', allFailed: false },
@@ -127,20 +140,29 @@ it.each([
     { judge: 'save_failed', allFailed: false },
     { judge: 'improve', allFailed: false },
     { judge: 'improve_stopped', allFailed: false },
+    { judge: 'improve_stopped_publishing', allFailed: false },
     { judge: 'improve_keeps_first', allFailed: false },
     { judge: 'improve_saves_twice', allFailed: false },
     { judge: 'improve_older_version', allFailed: false },
     { judge: 'improve_structure', allFailed: false },
+    { judge: 'improve_oversized_scene', allFailed: false },
+    { judge: 'improve_brief_fits', allFailed: false },
+    { judge: 'improve_brief_overflow', allFailed: false },
+    { judge: 'improve_guidance_overflow', allFailed: false },
+    { judge: 'improve_draft_only', allFailed: false },
     { judge: 'improve_sandbox_unavailable', allFailed: false },
     { judge: 'improve_replay_refused', allFailed: false },
     { judge: 'improve_image_requester_refused', allFailed: false },
     { judge: 'improve_save_failed', allFailed: false },
+    { judge: 'improve_concurrent_edit_after_rejection', allFailed: false },
     { judge: 'improve_capture_denied', allFailed: false },
     { judge: 'improve_note_failed', allFailed: false },
 ] as const)('publishes the retained variants and handles the $judge judge when allFailed=$allFailed', async ({ judge, allFailed }) => {
     const runId = randomUUID();
     let boardRunId = runId;
     const changingWidths = judge === 'setup_widths_changed';
+    const publicationStopped = judge === 'publication_stopped';
+    const stoppedPublishingImprovement = judge === 'improve_stopped_publishing';
     const originalWidths = [400, 1100];
     const changedWidths = [500, 1250];
     let projectWidths = originalWidths;
@@ -153,7 +175,10 @@ it.each([
     const workspace = { machineId: signedHome?.machineId ?? 'remote-machine', directory: '/repo', checkoutRootPath: '/repo' };
     const originSessionId = 'coding-session';
     const accountId = signedHome?.accountId ?? 'requester';
-    const rendered = judge === 'rendered' || Boolean(signedHome);
+    const viewerWidthOnly = judge === 'viewer_width_only';
+    const preferences = { breakpoints: [viewerWidthOnly ? 511 : 390], alwaysIncludePersonalBreakpoints: true };
+    const largeCapturedCandidates = judge === 'large_captured_candidates';
+    const rendered = judge === 'rendered' || judge === 'partial_notes' || judge === 'activity_notes' || largeCapturedCandidates || viewerWidthOnly || Boolean(signedHome);
     const session = { serverId: 'home', sessionId: originSessionId };
     const target = { ref: { serverId: 'home', artifactId: 'artifact' }, revision: { headerVersion: 1, bodyVersion: signedImprovement ? 1 : 3 },
         frames: [{ frameId: 'hero', frameRevision: 3 }] };
@@ -175,6 +200,25 @@ it.each([
     const store = { ...journal, async commitFact(input: Parameters<typeof journal.commitFact>[0]) {
         const saved = await journal.commitFact(input);
         if (saved.blockId === 'variant' && saved.lifecycle === 'completed') await publishInvocations?.();
+        if (stoppedPublishingImprovement && saved.blockId === designPanelPublishJudgeNoteBlockId && saved.lifecycle === 'completed') {
+            const card = await openFinishedPanel(undefined, true);
+            await act(async () => card.deliver(await readInvocations()));
+            const statusBeforeStop = card.element.textContent;
+            const stop = [...card.element.querySelectorAll('button')].find(button => button.textContent === 'Stop');
+            try {
+                expect(stop).toBeDefined();
+                await act(async () => stop?.click());
+            } catch (error) {
+                arrivalAssertion = error;
+            } finally {
+                lifetime.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+                await card.close();
+            }
+            if (!statusBeforeStop?.includes('Round 1 of 3')) arrivalAssertion = new Error('The active card did not show round 1: ' + statusBeforeStop);
+        }
+        if (publicationStopped && saved.blockId === designPanelPublishJudgeNoteBlockId && saved.lifecycle === 'completed') {
+            lifetime.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+        }
         return saved;
     } };
     const requests: unknown[] = [];
@@ -183,28 +227,56 @@ it.each([
     const refOnly = judge === 'hallucinated_reference' || judge === 'seed_reference';
     const saveFails = judge === 'save_failed';
     const largeSeed = judge === 'large_seed';
+    const omittedWithUnreadable = judge === 'omitted_with_unreadable';
+    const oneUnreadable = judge === 'one_unreadable' || judge === 'invalid_with_unreadable' || omittedWithUnreadable;
+    const mixedCandidates = judge === 'large_mixed_candidates' || judge === 'large_mixed_candidates_reversed';
+    const unpicturedIndex = judge === 'large_mixed_candidates_reversed' ? 1 : 0;
+    const twoStructuralCandidates = judge === 'large_candidates' || mixedCandidates || oneUnreadable;
     const savedRevision = { headerVersion: signedHome || largeSeed ? 1 : 2, bodyVersion: 1 };
     const sandboxUnavailable = judge === 'improve_sandbox_unavailable';
-    const structureReview = judge === 'improve_structure' || sandboxUnavailable;
-    const improving = signedImprovement || judge === 'improve' || judge === 'improve_stopped' || judge === 'improve_save_failed'
-        || judge === 'improve_capture_denied' || judge === 'improve_note_failed' || judge === 'improve_keeps_first' || judge === 'improve_saves_twice' || judge === 'improve_older_version'
-        || judge === 'improve_replay_refused' || judge === 'improve_image_requester_refused' || structureReview;
+    const oversizedScene = judge === 'improve_oversized_scene';
+    const briefBoundary = judge === 'improve_brief_fits' || judge === 'improve_brief_overflow';
+    const guidanceOverflow = judge === 'improve_guidance_overflow';
+    const structureReview = judge === 'improve_structure' || oversizedScene || sandboxUnavailable || briefBoundary || guidanceOverflow;
+    const brief = briefBoundary ? `LEAVE THE PRICE UNCHANGED. ${'Review the hierarchy. '.repeat(225)} KEEP THE TERMS.` : 'Create a clearer hero';
+    const guidance = `RETAIN THE FIRST LOGO. ${'Align the call to action. '.repeat(500)} CHECK THE FOOTER.`;
+    const draftOnly = judge === 'improve_draft_only';
+    const improving = signedImprovement || judge === 'improve' || judge === 'improve_stopped' || stoppedPublishingImprovement || judge === 'improve_save_failed'
+        || judge === 'improve_concurrent_edit_after_rejection' || judge === 'improve_capture_denied' || judge === 'improve_note_failed' || judge === 'improve_keeps_first' || judge === 'improve_saves_twice' || judge === 'improve_older_version'
+        || judge === 'improve_replay_refused' || judge === 'improve_image_requester_refused' || structureReview || draftOnly;
     const oversizedParts = judge === 'parts_oversize';
     const nearLimit = judge === 'parts_near_limit';
     const keepParts = judge === 'absent' || oversizedParts || nearLimit;
     const cancelledWhileFollowed = judge === 'cancelled_while_followed';
     const arriving = judge === 'arriving' || cancelledWhileFollowed;
-    const originalText = largeSeed ? 'Original pinned hero '.repeat(11_500) : 'Original hero';
+    const originalText = oversizedScene ? 'Compare plans and limits. '.repeat(11_000)
+        : briefBoundary || guidanceOverflow ? '界'.repeat(83_500)
+        : largeSeed ? 'Original pinned hero '.repeat(11_500) : 'Original hero';
     const seed = work(originalText, { ...pinned('artifact'), frameId: 'hero', frameRevision: 3 });
     seed.themeModes = [
         { id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-brand': '#f03' } },
         { id: 'dark', name: 'Dark', kind: 'dark', tokens: { '--sc-brand': '#09f' } },
     ];
-    seed.viewports = [{ id: 'phone', name: 'Phone', width: 390, height: 844 }];
-    seed.frames.hero!.viewportId = 'phone';
+    seed.viewports = viewerWidthOnly ? [] : [{ id: 'phone', name: 'Phone', width: 390, height: 844 }];
+    if (!viewerWidthOnly) seed.frames.hero!.viewportId = 'phone';
     seed.frames.hero!.modeId = 'light';
-    if (!changingWidths) seed.breakpoints = [1024];
+    if (!changingWidths && !viewerWidthOnly) seed.breakpoints = [1024];
     seed.designSystem = { serverId: 'home', artifactId: 'brand-system', bodyVersion: 2 };
+    if (oversizedScene) expect(Buffer.byteLength(JSON.stringify(seed))).toBeGreaterThan(workflowPromptBudget);
+    if (judge === 'improve_structure') {
+        const other = work('Unselected navigation', { ...pinned('artifact'), frameId: 'other' });
+        seed.roots.push('other');
+        Object.assign(seed.nodes, other.nodes);
+        const frame = other.frames.other!;
+        for (let index = 0; index < 405; index++) {
+            const id = `unselected-${index}`;
+            frame.layerTree.roots.push(id);
+            frame.layerTree.nodes[id] = { kind: 'element', namespace: 'html', tag: 'button', children: [`${id}-label`],
+                attributes: {}, styles: {} };
+            frame.layerTree.nodes[`${id}-label`] = { kind: 'text', text: `Unselected navigation ${index}` };
+        }
+        seed.frames.other = frame;
+    }
     if (signedImprovement) expect(await signedHome!.save(target.ref.artifactId,
         { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Seed' }, seed)).toEqual(target.revision);
     if (largeSeed) expect(Buffer.byteLength(JSON.stringify(seed))).toBeGreaterThan(TARGET_ACTION_APPROVAL_LIMITS_V1.artifactJsonBytes);
@@ -219,6 +291,7 @@ it.each([
     const kept = work(keptText, keptFrame);
     const expectedRequest = {
         brief: 'Create a clearer hero',
+        mode: 'approaches',
         note: 'Calmer',
         references: [{ ...keptFrame, nodeIds: ['card', 'copy'] }],
         partLines: [
@@ -346,10 +419,15 @@ it.each([
                             header: artifact.header, body: JSON.stringify(artifact.body) } };
                     },
                     async openRepo() { throw new Error('Expected the saved design to render'); },
+                    readBreakpoints: opened => readOpenedDesignBreakpoints(opened, {
+                        readPreferences: async () => preferences,
+                        readProjectBreakpoints: async () => undefined,
+                    }),
                     async render(frames) {
-                        expect(frames).toMatchObject([{ viewport: { width: 390, height: 844 }, operation: { kind: 'screenshot' } }]);
+                        expect(frames).toMatchObject([{ viewport: { width: viewerWidthOnly ? 511 : 390, height: 844 }, operation: { kind: 'screenshot' } }]);
                         if (sandboxUnavailable) return { ok: false, errorCode: 'sandbox_unavailable' };
-                        if (structureReview || judge === 'retained') {
+                        if (structureReview || (draftOnly && !(input && typeof input === 'object' && 'draftScene' in input)) || judge === 'retained' || publicationStopped
+                            || (mixedCandidates ? saved.get(openedFrame!.artifactId)?.header.title === `Clearer hero ${unpicturedIndex}` : twoStructuralCandidates)) {
                             return { ok: false, errorCode: 'design_renderer_unavailable' };
                         }
                         if (judge === 'rendered') await observeBatch(captureBatch);
@@ -378,7 +456,7 @@ it.each([
             const port = {
                 plugin: { id: DESIGN_PLUGIN_ID, version: PLUGIN_MANIFEST.version }, signal: signal ?? context.signal,
                 accountScope: { serverId: context.serverId, accountId: context.expectedAccountId },
-                services: { storage: { account: { kv: { get: async () => ({ value: { breakpoints: [390], alwaysIncludePersonalBreakpoints: true } }) } } }, actions: { async execute(id: string | { pluginId: string; localId: string }, value: unknown) {
+                services: { storage: { account: { kv: { get: async () => ({ value: preferences }) } } }, actions: { async execute(id: string | { pluginId: string; localId: string }, value: unknown) {
                     expect(context.expectedAccountId).toBe(accountId);
                     if (id === PROJECT_SOURCE_READ_ACTION_ID_V1 && changingWidths) {
                         expect(value).toEqual({ serverId: 'home', sourceId: 'project-source' });
@@ -439,7 +517,7 @@ it.each([
                                 ...(changingWidths ? { projectSourceId: 'project-source' } : {}) }, body: JSON.stringify(work) } : null };
                     }
                     candidateReads.push({ id, input: value });
-                    if (judge === 'unreadable') throw new PluginError({ code: 'artifact_encryption_material_unavailable', message: 'Artifact unavailable' });
+                    if (judge === 'unreadable' || (oneUnreadable && read.artifactId === [...saved.keys()][0])) throw new PluginError({ code: 'artifact_encryption_material_unavailable', message: 'Artifact unavailable' });
                     const artifact = saved.get(read.artifactId);
                     if (!artifact) throw new PluginError({ code: 'artifact_not_found', message: 'Artifact unavailable' });
                     expect(read.revision).toEqual(savedRevision);
@@ -552,7 +630,7 @@ it.each([
     const muse = { kind: 'agent', identity: { pluginId: 'happier.agent.muse', localId: 'muse' } } as const;
     const judgeAgent = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
     const engines = ['meta/muse-spark-1.3-contributor', 'meta/muse-spark-1.2-contributor',
-        ...(arriving ? ['meta/muse-spark-1.3-contributor'] : [])]
+        ...(arriving || largeCapturedCandidates || omittedWithUnreadable ? ['meta/muse-spark-1.3-contributor'] : [])]
         .map(modelId => ({ agentTarget: muse, modelSelection: {
             v: 2, updatedAt: 1, ref: { source: 'team_resource', agentTargetKey: 'agent:happier.agent.muse/muse',
                 modelId, teamId: 'design-team', resourceId: 'muse-share', expectedResourceRevision: 7, deliveryMode: 'brokered' },
@@ -705,7 +783,8 @@ it.each([
                 nativeJudgeInputs.push(value);
                 consumedWorkflowImageCount = undefined;
                 try {
-                    if (judge === 'rendered') {
+                    if (judge === 'rendered' || mixedCandidates) {
+                        getActionSpec('execution.run.start').inputSchema.parse(value);
                         const started = await startRenderedJudge(value, readExecutionRunWorkflowObservationSink(context.executionRunWorkflowObservationSink));
                         return { ok: true, result: started };
                     }
@@ -716,6 +795,11 @@ it.each([
                         ...('structuredInput' in value ? { structuredInput: StrictJsonValueSchema.parse(value.structuredInput) } : {}),
                     } });
                     const blocks = await buildAcpPromptContentBlocks({ inputFiles: judgeInputFiles, acceptsImageInput: true, ...input });
+                    if (largeCapturedCandidates) {
+                        expect(blocks.filter(block => block.type === 'image')).toEqual(rendererFrames.map(data => ({
+                            type: 'image', data, mimeType: 'image/png',
+                        })));
+                    }
                     providerDispatches++;
                     judgeProviderImages.push(...blocks);
                 } catch (error) {
@@ -725,7 +809,7 @@ it.each([
                 return { ok: true, result: { runId: 'run-native-judge', callId: 'call-judge', sidechainId: 'sidechain-judge' } };
             }
             if (id !== 'execution.run.get' || !judgeLocalInputId) throw new Error(`Unexpected Judge effect ${id}`);
-            if (judge === 'rendered') {
+            if (judge === 'rendered' || mixedCandidates) {
                 const { runId, waitForInputId } = getActionSpec('execution.run.get').inputSchema.parse(value);
                 if (waitForInputId) await judgeInputsSettled.get(runId);
                 const run = runs.get(runId);
@@ -783,25 +867,45 @@ it.each([
                         return { kind: 'cancelled', code: 'workflow_cancel_requested' };
                     }
                     return { kind: 'completed', resultEncoding: 'typed', result: {
-                        title: `Round ${round}`, hypothesis: 'Lead with the most important control.', html: `<h1>Improved hero ${round}</h1>`,
+                        title: `Round ${round}`, hypothesis: 'Lead with the most important control.', html: judge === 'improve_brief_overflow'
+                            ? `<h1>${'新'.repeat(2_200)}</h1>`
+                            : judge === 'improve_saves_twice'
+                            ? `<div data-design-repo-frame="">${round === 1 ? '<button>Join</button>' : '<p>Refund policy</p>'}<h2 data-node-id="retained"><!--design-text:"retained-text"-->Terms</h2></div>`
+                            : `<h1>Improved hero ${round}</h1>`,
                     } };
                 }
                 if (params.step.id !== 'improveJudge') throw new Error(`Unexpected improvement step ${params.step.id}`);
+                if (judge === 'improve_structure') {
+                    expect(params.input.text.includes('Original hero')).toBe(true);
+                    expect(params.input.text.includes(`Improved hero ${round}`)).toBe(true);
+                    expect(params.input.text.includes('Unselected navigation')).toBe(false);
+                    expect(params.input.text.includes('--sc-brand')).toBe(true);
+                }
+                if (judge === 'improve_brief_fits') {
+                    expect(params.input.text).toContain(brief);
+                    expect(params.input.text).toContain(originalText);
+                }
                 improvementReviews.push(round);
+                if (judge === 'improve_concurrent_edit_after_rejection' && round === 1) {
+                    const colleagueWork = structuredClone(seed);
+                    colleagueWork.nodes.hero!.title = 'Colleague’s edit';
+                    improvementWorks.set(afterSaveRevision.bodyVersion, colleagueWork);
+                    improvementHead = afterSaveRevision;
+                }
                 const { invocationDetails } = await readInvocations();
                 roundsAtJudgeAdmission.push(projectDesignImprovementRounds({ runId, revision: target.revision,
                     invocations: invocationDetails }));
-                const better = judge === 'improve_keeps_first' ? round === 1
-                    : judge === 'improve_stopped' || judge === 'improve_save_failed' || judge === 'improve_saves_twice' || round === 2;
+                const better = briefBoundary ? true : judge === 'improve_keeps_first' ? round === 1
+                    : judge === 'improve_stopped' || stoppedPublishingImprovement || judge === 'improve_save_failed' || judge === 'improve_saves_twice' || round === 2;
                 const prepared = invocationDetails.find(({ progress }) => progress.invocationPath.blockId === DESIGN_PANEL_PREPARE_DRAFT_ID
                     && progress.invocationPath.scope[0]?.kind === 'iteration' && progress.invocationPath.scope[0].index === round - 1);
                 const draft = DesignWorkV1Schema.parse((prepared?.progress.result as { draft?: unknown })?.draft);
                 const nodeId = draft.frames.hero!.layerTree.roots[0]!;
                 judgeResult = {
-                    decision: round === 2 ? 'done' : 'continue', better,
+                    decision: briefBoundary || stoppedPublishingImprovement || round === 2 ? 'done' : 'continue', better,
                     reason: better ? 'The new hierarchy works.' : 'The original is clearer.',
                     notes: [{ text: `Round ${round} heading`, anchor: { frameId: 'hero', nodeId } },
-                        { text: 'Consider the overall flow', anchor: { frameId: 'hero', nodeId: 'not-in-the-draft' } }],
+                        { text: guidanceOverflow ? guidance : 'Consider the overall flow', anchor: { frameId: 'hero', nodeId: 'not-in-the-draft' } }],
                 };
                 return detachedJudge(params);
             }
@@ -810,6 +914,33 @@ it.each([
                 expect(params.input.values).toContainEqual(expect.objectContaining({ note: 'Calmer' }));
                 critiques.push({ target: params.execution.agentTarget, placement: params.executionTarget.kind });
                 if (judge === 'failed') return { kind: 'failed', code: 'provider_unavailable' };
+                if (largeCapturedCandidates) {
+                    const ids = [...saved.keys()].map(id => {
+                        const { variant, frameIds } = candidate(id);
+                        return { variant, frameIds };
+                    });
+                    expect(ids).toHaveLength(rendererFrames.length);
+                    const savedStructures = ids.flatMap(({ variant, frameIds }) =>
+                        frameIds.map(frameId => saved.get(variant.artifactId)!.body.frames[frameId]!.layerTree));
+                    expect(Buffer.byteLength(JSON.stringify(savedStructures))).toBeGreaterThan(workflowPromptBudget);
+                    expect(params.input.values[2]).toMatchObject({ incomplete: true });
+                    // The model reads the JSON text inside the rendered context entry.
+                    expect(params.input.text.includes(JSON.stringify(JSON.stringify(ids)))).toBe(true);
+                }
+                if (twoStructuralCandidates) {
+                    const visible = [...saved.keys()].filter(artifactId => params.input.text.includes(artifactId));
+                    if (judge === 'large_candidates') throw new Error('The Judge was asked to review oversized structure without images');
+                    if (mixedCandidates) {
+                        expect(params.input.imageInputs).toHaveLength(1);
+                    }
+                    expect(visible).toEqual(oneUnreadable ? [...saved.keys()].slice(1) : [...saved.keys()]);
+                    judgeResult = { reviews: (omittedWithUnreadable ? visible.slice(1) : visible).map(artifactId => {
+                        const { variant } = candidate(artifactId);
+                        return { variant: judge === 'invalid_with_unreadable' ? { ...variant, artifactId: 'unadmitted' } : variant,
+                            notes: omittedWithUnreadable ? [{ text: 'Keep the hierarchy.' }] : [] };
+                    }) };
+                    return detachedJudge(params);
+                }
                 judgeResult = {
                     reviews: [...saved].map(([artifactId, { body }]) => {
                         const { variant, frameIds: [frameId] } = candidate(artifactId);
@@ -837,13 +968,15 @@ it.each([
             await parallel;
             if (arriving && params.item!.index > 0) await remaining;
             if (changingWidths && params.item!.index > 0) await firstSaved.promise;
-            if (allFailed || (!rendered && !changingWidths && params.item!.index > 0)) return { kind: 'failed', code: 'provider_unavailable' };
+            if (allFailed || (!rendered && !changingWidths && !twoStructuralCandidates && params.item!.index > 0)) return { kind: 'failed', code: 'provider_unavailable' };
             // The provider returns a draft or an old-style reference without invoking any tools.
             const reply = refOnly ? {
                 variant: { serverId: 'home', artifactId: judge === 'seed_reference' ? target.ref.artifactId : 'missing',
                     revision: target.revision },
                 frameIds: ['hero'],
-            } : { title: `Clearer hero ${params.item!.index}`, hypothesis: 'Lead with the comparison.', html: `<h1>Clearer hero ${params.item!.index}</h1>` };
+            } : { title: `Clearer hero ${params.item!.index}`, hypothesis: 'Lead with the comparison.', html: `<h1>Clearer hero ${params.item!.index}</h1>`
+                    + (judge === 'large_candidates' || mixedCandidates || largeCapturedCandidates
+                        ? Array.from({ length: largeCapturedCandidates ? 430 : 330 }, (_, index) => `<button>Candidate ${params.item!.index} content ${index}</button>`).join('') : '') };
             const decoded = decodeExecutionRunProfileResult(JSON.stringify(reply), params.step.result);
             return decoded.ok ? { kind: 'completed', result: decoded.value, resultEncoding: 'typed' }
                 : { kind: 'failed', code: 'invalid_output' };
@@ -932,9 +1065,9 @@ it.each([
             return resumeAdmittedRun();
         } } },
     } as unknown as PluginAccountActionContext;
-    const start = { runId, sessionId: originSessionId, brief: 'Create a clearer hero', ...(improving ? {} : { note: 'Calmer' }), target, engines };
+    const start = { runId, sessionId: originSessionId, brief, ...(improving ? {} : { note: 'Calmer' }), target, engines };
     async function openFinishedPanel(result?: unknown, following = false, failFirstNoteRead = false,
-        failFirstPreviewRevision?: number) {
+        failFirstPreviewRevision?: number, partialFirstNoteRead?: 'some' | 'all') {
         const source = result === undefined ? undefined : (await readInvocations()).invocationDetails.find(({ index, progress }) =>
             index.lifecycle === 'completed' && progress.invocationPath.blockId === 'summary');
         if (result !== undefined && !source) throw new Error('Expected the retained Panel output invocation');
@@ -954,6 +1087,7 @@ it.each([
         const noteRunIds: (string | undefined)[] = [];
         const interruptedNotes = new Set<string>();
         const previewReads: typeof target.revision[] = [];
+        let activate: (() => void) | undefined;
         const onOpenInDetails = vi.fn<Parameters<typeof mountDesignPanelWidget>[0]['onOpenInDetails']>();
         let receive: ((page: unknown) => void) | undefined;
         function deliver(page: unknown) {
@@ -967,6 +1101,7 @@ it.each([
                 return { dispose() {} };
             } } : {}),
             onImplement: vi.fn(), onOpenInDetails,
+            onActivity(callback) { activate = callback; return () => { activate = undefined; }; },
             async readCandidate({ artifactId, revision }) {
                 if (artifactId === target.ref.artifactId) {
                     const firstRead = !previewReads.some(previous => previous.bodyVersion === revision.bodyVersion);
@@ -983,6 +1118,11 @@ it.each([
                 return { artifactId, revision, work: variant.body, title: String(variant.header.title) };
             },
             async executeAction(id, value, options) {
+                if (stoppedPublishingImprovement && id === 'workflow.run.cancel') {
+                    expect(value).toEqual({ runId, expectedRevision: 1 });
+                    lifetime.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+                    return {};
+                }
                 if (following && id === 'workflow.run.wait') {
                     return new Promise((_resolve, reject) => {
                         options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true });
@@ -1006,6 +1146,11 @@ it.each([
                         surface: 'cli', authority: 'present_user', serverId: session.serverId, expectedAccountId: accountId,
                     }, signal });
                     const page = discussions.list(artifactId);
+                    if (producerRunId && partialFirstNoteRead && !cursor && !interruptedNotes.has(artifactId)) {
+                        interruptedNotes.add(artifactId);
+                        return { ...page, incomplete: true, discussions: page.discussions.map((thread, index) =>
+                            index === 0 || partialFirstNoteRead === 'all' ? { ...thread, firstMessage: null, keyReadiness: false } : thread) };
+                    }
                     if (judge !== 'improve_saves_twice') return page;
                     // This Home has a newer note from another Run on the same Work. Only scoped reads skip it before paging.
                     const sample = page.discussions[0];
@@ -1024,9 +1169,9 @@ it.each([
                 }
                 expect(id).toBe(WORKFLOW_RUN_GET_ACTION_ID_V1);
                 return { run: { id: runId, sourceArtifactId: null, ownerAccountId: accountId, visibleTeamId: null,
-                    origin: { kind: 'direct', originSessionId }, state: following ? 'running' : 'succeeded', revision: 1, machineId: workspace.machineId,
+                    origin: { kind: 'direct', originSessionId }, state: following ? 'running' : publicationStopped || stoppedPublishingImprovement ? 'cancelled' : 'succeeded', revision: 1, machineId: workspace.machineId,
                     workflowCustodyState: following ? 'pending' : 'settled', originDeliveryAckRevision: null,
-                    availability: { pause: false, resumeBoundary: false, restoreWorkspace: false, cancel: false,
+                    availability: { pause: false, resumeBoundary: false, restoreWorkspace: false, cancel: following && stoppedPublishingImprovement,
                         inspectExecution: false, disabledReasons: [] }, attentionRequired: false, failureUnseen: false,
                     invocationAttentionRequired: false, attentionSeenFailureAt: null, createdAt: at, updatedAt: at, finishedAt: following ? null : at },
                     acceptedContext: { startedBy: 'user', source: { kind: 'catalog', ref: formatWorkflowDefinitionRefV1({
@@ -1041,7 +1186,8 @@ it.each([
         const review = () => element.querySelector<HTMLElement>('[role=group][aria-label="Design review"]');
         const notes = () => [...review()?.querySelectorAll<HTMLElement>('.dpc-note') ?? []];
         const tabs = () => [...element.querySelectorAll<HTMLButtonElement>('[role=tab]')];
-        return { element, review, notes, tabs, reads, notePages, noteRunIds, close, deliver, previewReads, onOpenInDetails };
+        return { element, review, notes, tabs, reads, notePages, noteRunIds, close, deliver, previewReads, onOpenInDetails,
+            activate: () => { if (!activate) throw new Error('Expected the mounted card to observe activity'); activate(); } };
     }
     async function observeArrivals(acceptedInputs: Record<string, unknown>) {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -1136,6 +1282,27 @@ it.each([
             judgeEngine: { agentTarget: judgeAgent }, improve: { ref: target.ref, revision: target.revision, frameId: 'hero', rounds: 3 },
             ...(judge === 'improve' ? { engineLabels: { improve: 'Author at Start', judge: 'Judge at Start' } } : {}),
         }, context));
+        if (judge === 'improve_brief_fits') {
+            await expect(outcome).resolves.toMatchObject({ state: 'succeeded' });
+            expect(improvementLaunches[0]?.values).toContain(brief);
+            expect(improvementReviews).toEqual([1]);
+            expect(improvementSaves).toHaveLength(1);
+            return;
+        }
+        if (judge === 'improve_brief_overflow' || guidanceOverflow) {
+            await expect(outcome).resolves.toMatchObject({ state: 'failed', reason: 'workflow_input_too_large' });
+            expect(improvementLaunches).toHaveLength(1);
+            expect(improvementReviews).toEqual(guidanceOverflow ? [1] : []);
+            expect(improvementSaves).toEqual([]);
+            return;
+        }
+        if (oversizedScene) {
+            await expect(outcome).resolves.toMatchObject({ state: 'failed', reason: 'workflow_input_too_large' });
+            expect(improvementLaunches).toEqual([]);
+            expect(improvementReviews).toEqual([]);
+            expect(improvementSaves).toEqual([]);
+            return;
+        }
         if (judge === 'improve_replay_refused' || judge === 'improve_image_requester_refused') {
             const reason = judge === 'improve_replay_refused' ? 'browser_media_unavailable' : 'artifact_not_found';
             await expect(outcome).resolves.toMatchObject({ state: 'interrupted', reason });
@@ -1186,6 +1353,15 @@ it.each([
             ]));
             return;
         }
+        if (judge === 'improve_concurrent_edit_after_rejection') {
+            await expect(outcome).resolves.toMatchObject({ state: 'interrupted', reason: 'version_mismatch' });
+            expect(improvementLaunches[1]?.values).toContainEqual(seed);
+            expect(improvementSaves).toEqual([]);
+            expect(improvementHead).toEqual(afterSaveRevision);
+            expect(improvementWorks.get(afterSaveRevision.bodyVersion)!.nodes.hero!.title).toBe('Colleague’s edit');
+            expect(seedReads.filter(read => !('revision' in read))).toHaveLength(2);
+            return;
+        }
         if (judge === 'improve_save_failed') {
             await expect(outcome).resolves.toMatchObject({ state: 'interrupted', reason: 'artifact_conflict' });
             expect(improvementReviews).toEqual([1]);
@@ -1198,6 +1374,29 @@ it.each([
                     { round: 1, status: 'failed', reason: { code: 'artifact_conflict' } },
                 ],
             });
+            return;
+        }
+        if (stoppedPublishingImprovement) {
+            await expect(outcome).resolves.toMatchObject({ state: 'cancelled' });
+            expect(improvementLaunches).toHaveLength(1);
+            expect(improvementReviews).toEqual([1]);
+            expect(improvementSaves).toHaveLength(1);
+            expect(noteThreads).toHaveLength(1);
+            const card = await openFinishedPanel();
+            expect(card.tabs().map(tab => tab.getAttribute('aria-label'))).toEqual(['As drawn', 'Round 1']);
+            await act(async () => card.tabs()[1]!.click());
+            const notes = () => card.notes().map(note => note.textContent);
+            await vi.waitFor(() => expect(notes()).toEqual([
+                expect.stringContaining('Round 1 heading'), 'Consider the overall flow',
+            ]));
+            expect(card.element.textContent).toContain('You stopped Keep improving during round 1');
+            expect(card.previewReads).toContainEqual(improvementHead);
+            await card.close();
+            discussions.resolve(noteThreads[0]!);
+            const reopened = await openFinishedPanel();
+            await act(async () => reopened.tabs()[1]!.click());
+            await vi.waitFor(() => expect(reopened.notes().map(note => note.textContent)).toEqual(['Consider the overall flow']));
+            if (arrivalAssertion) throw arrivalAssertion;
             return;
         }
         if (judge === 'improve_stopped') {
@@ -1260,6 +1459,18 @@ it.each([
                 .toMatchObject([{ round: 0, status: 'saved' }, { round: 1, status: 'saved', revision: afterSaveRevision },
                     { round: 2, status: 'saved', revision: { ...afterSaveRevision, bodyVersion: afterSaveRevision.bodyVersion + 1 } }]);
             expect(noteThreads).toHaveLength(4);
+            const firstRevision = improvementWorks.get(afterSaveRevision.bodyVersion)!;
+            const latest = improvementWorks.get(improvementHead.bodyVersion)!;
+            const firstPin = discussions.list(target.ref.artifactId).discussions
+                .find(row => row.firstMessage?.discussionId === noteThreads[0])?.firstMessage;
+            if (!firstPin) throw new Error('Expected the published first-round note');
+            const messages = [projectDesignDiscussionMessage(firstPin, accountId)];
+            expect(projectDesignDiscussionRead(firstPin, messages, target.ref, firstRevision, afterSaveRevision).thread)
+                .toMatchObject({ where: expect.stringContaining('Join'), reviewNote: 'Round 1 heading' });
+            const earlier = projectDesignDiscussionRead(firstPin, messages, target.ref, latest, improvementHead).thread;
+            expect(earlier).toMatchObject({ unpinned: true, earlier: true });
+            expect(earlier?.reviewNote).toBeUndefined();
+            expect(latest.frames.hero!.layerTree.nodes.retained).toEqual(firstRevision.frames.hero!.layerTree.nodes.retained);
             const first = await openFinishedPanel(undefined, false, true);
             const showRound = async (card: typeof first, round: number) => {
                 const tab = card.tabs().find(item => item.getAttribute('aria-label')?.split(',')[0] === `Round ${round}`);
@@ -1282,9 +1493,17 @@ it.each([
             expect(first.notePages).toEqual([null, null, '2']);
             expect(first.noteRunIds).toEqual([runId, runId, runId]);
             expect(retry()).toBeUndefined();
+            discussions.resolve(noteThreads[1]!);
+            await act(async () => first.activate());
+            await vi.waitFor(() => expect(first.notePages).toEqual([null, null, '2', null, '2']));
+            expect(first.notes().map(note => note.textContent)).toEqual([
+                expect.stringContaining('Round 2 heading'), 'Consider the overall flow',
+            ]);
+            await showRound(first, 1);
+            await vi.waitFor(() => expect(first.notes().map(note => note.textContent)).toEqual([expect.stringContaining('Round 1 heading')]));
+            expect(first.noteRunIds).toEqual([runId, runId, runId, runId, runId]);
             await first.close();
 
-            discussions.resolve(noteThreads[1]!);
             const runCount = store.list().length;
             const reopened = await openFinishedPanel(undefined, false, false, afterSaveRevision.bodyVersion);
             const button = (label: string) => [...reopened.element.querySelectorAll('button')]
@@ -1357,16 +1576,17 @@ it.each([
         expect(improvementLaunches.map(({ tools, unlisted }) => ({ tools, unlisted }))).toEqual([
             { tools: [], unlisted: 'deny' }, { tools: [], unlisted: 'deny' },
         ]);
-        expect(improvementLaunches[1]?.values).toContainEqual(seed);
+        expect(improvementLaunches[1]?.values).toContainEqual(expect.objectContaining({ frames: { hero: seed.frames.hero } }));
+        if (judge === 'improve_structure') expect(updatedWork?.frames.other).toEqual(seed.frames.other);
         expect(JSON.stringify(improvementLaunches[1]?.values)).not.toContain('Improved hero 1');
-        expect(capturedFrames).toHaveLength(structureReview ? 0 : 3);
+        expect(capturedFrames).toHaveLength(structureReview ? 0 : draftOnly ? 2 : 3);
         expect(nativeJudgeInputs).toHaveLength(2);
-        const expectedStructuredInput = structureReview ? undefined : { v: 1, workflowImageInputCount: 2 };
+        const expectedStructuredInput = structureReview ? undefined : { v: 1, workflowImageInputCount: draftOnly ? 1 : 2 };
         expect(nativeJudgeInputs.map(input => (input as { structuredInput?: unknown }).structuredInput)).toEqual([
             expectedStructuredInput, expectedStructuredInput,
         ]);
         expect(judgeProviderImages).toEqual(structureReview ? []
-            : [0, 1, 0, 2].map(index => ({ type: 'image', data: rendererFrames[index], mimeType: 'image/png' })));
+            : (draftOnly ? [0, 1] : [0, 1, 0, 2]).map(index => ({ type: 'image', data: rendererFrames[index], mimeType: 'image/png' })));
         expect(improvementSaves).toEqual([{ artifactId: target.ref.artifactId, expectedRevision: target.revision }]);
         expect(saved.size).toBe(0);
         const { invocationDetails } = await readInvocations();
@@ -1388,17 +1608,30 @@ it.each([
         const anchor = { kind: 'canvas', canvas };
         const replyTarget = { kind: 'canvas_node', canvas };
         expect(evaluations[0]?.progress.result).not.toHaveProperty('notePublications');
+        const disclosure = draftOnly ? 'It saw this round as a picture, but only the structure of the best design before it.'
+            : structureReview ? 'No renderer was available, so it read the markup, not the rendering.' : '';
+        const publishedText = (text: string) => disclosure ? `${text}
+
+${disclosure}` : text;
         expect(evaluations[1]?.progress.result).toEqual(expect.objectContaining({
             best: expect.objectContaining(canvas),
             notePublications: [
                 { title: expect.any(String), anchor, firstMessage: { replyTarget, content: { kind: 'canvas_node_comment',
                     node: { v: 1, ref: canvas.ref, baseRevision: canvas.revision,
                         frameId: 'hero', frameRevision: 4, nodeId: updatedWork!.frames.hero!.layerTree.roots[0] },
-                    content: { v: 1, parts: [{ t: 'text', text: 'Round 2 heading' }] } } } },
+                    content: { v: 1, parts: [{ t: 'text', text: publishedText('Round 2 heading') }] } } } },
                 { title: expect.any(String), anchor,
-                    firstMessage: { replyTarget, content: { v: 1, parts: [{ t: 'text', text: 'Consider the overall flow' }] } } },
+                    firstMessage: { replyTarget, content: { v: 1, parts: [{ t: 'text', text: publishedText('Consider the overall flow') }] } } },
             ],
         }));
+        if (disclosure) {
+            const published = discussions.list(target.ref.artifactId).discussions
+                .find(row => row.firstMessage?.discussionId === noteThreads[0])?.firstMessage;
+            if (!published || !updatedWork) throw new Error('Expected the saved Judge note');
+            const messages = [projectDesignDiscussionMessage(published, accountId)];
+            expect(projectDesignDiscussionRead(published, messages, target.ref, updatedWork, afterSaveRevision).thread)
+                .toMatchObject({ reviewNote: publishedText('Round 2 heading'), messages: [{ text: publishedText('Round 2 heading') }] });
+        }
         const rounds = projectDesignImprovementRounds({ runId, revision: target.revision, invocations: invocationDetails });
         expect(rounds).toMatchObject({
             bestRevision: afterSaveRevision,
@@ -1406,10 +1639,10 @@ it.each([
                 { round: 0, status: 'saved', revision: target.revision },
                 { round: 1, status: 'rejected', baseRevision: target.revision,
                     draft: { frames: { hero: { layerTree: { roots: expect.any(Array) } } } },
-                    review: { better: false, decision: 'continue', basis: structureReview ? 'structure' : 'rendered' } },
+                    review: { better: false, decision: 'continue', basis: structureReview ? 'structure' : draftOnly ? 'draft-rendered' : 'rendered' } },
                 { round: 2, status: 'saved', revision: afterSaveRevision,
                     review: { better: true, decision: 'done', reason: 'The new hierarchy works.',
-                        basis: structureReview ? 'structure' : 'rendered' } },
+                        basis: structureReview ? 'structure' : draftOnly ? 'draft-rendered' : 'rendered' } },
             ],
         });
         const firstEvaluation = evaluations[0];
@@ -1422,6 +1655,15 @@ it.each([
         // Earlier retained evaluations carried this authoring scene. The viewer projection consumes only common fields.
         expect(projectDesignImprovementRounds({ runId, revision: target.revision, invocations: legacyInvocations }))
             .toEqual(rounds);
+        if (draftOnly) {
+            const card = await openFinishedPanel();
+            const saved = card.tabs().find(tab => tab.getAttribute('aria-label') === 'Round 2');
+            expect(saved).toBeDefined();
+            await act(async () => saved?.click());
+            expect(card.element.textContent).toContain('The new hierarchy works.');
+            expect(card.element.textContent).toContain('It saw this round as a picture, but only the structure of the best design before it.');
+            await card.close();
+        }
         if (judge === 'improve' || signedImprovement) {
             expect(noteThreads).toHaveLength(2);
             const parseEvaluation = vi.spyOn(designPanelImproveEvaluationProjection, 'safeParse');
@@ -1468,6 +1710,19 @@ it.each([
     const result = designPanelStartAction.run(request, context);
     await expect(result).resolves.toBeDefined();
     let outcome = await result;
+    if (publicationStopped) {
+        expect(outcome).toMatchObject({ state: 'cancelled' });
+        expect(outcome).not.toHaveProperty('finalOutput');
+        expect(noteThreads).toHaveLength(1);
+        const card = await openFinishedPanel();
+        expect(card.tabs()[0]?.textContent).toContain('Clearer hero 0');
+        await vi.waitFor(() => expect(card.notes().map(note => note.textContent)).toEqual([
+            expect.stringContaining('Clearer contrast'),
+        ]));
+        expect(card.noteRunIds).toEqual([runId]);
+        expect(card.reads).toEqual([...saved.keys()]);
+        return;
+    }
     if (signedReplay) {
         expect(outcome).toMatchObject({ state: 'paused', reason: 'approval_required' });
         expect(signedHome!.signedWrites).toHaveLength(0);
@@ -1533,7 +1788,7 @@ it.each([
     expect(launches).toEqual(expect.arrayContaining(engines.map(({ agentTarget, modelSelection }) =>
         ({ target: agentTarget, modelSelection, placement: 'detached_run', tools: [], unlisted: 'deny' }))));
     const candidates = [...saved.keys()].map(candidate);
-    const expectedCount = allFailed || refOnly || saveFails ? 0 : rendered ? 2 : 1;
+    const expectedCount = allFailed || refOnly || saveFails ? 0 : rendered || twoStructuralCandidates ? engines.length : 1;
     const summary = DesignPanelSummarySchema.parse(outcome && typeof outcome === 'object' && 'finalOutput' in outcome
         ? outcome.finalOutput : undefined);
     expect(summary.variants.filter(row => row.status === 'completed').map(row => row.results.variant))
@@ -1542,7 +1797,7 @@ it.each([
     expect(seedReads).toEqual(Array.from({ length: 1 + (saveFails ? 1 : expectedCount) }, () =>
         ({ artifactId: target.ref.artifactId, revision: target.revision })));
     expect(keepReads).toEqual(keepParts ? [{ artifactId: keptFrame.ref.artifactId, revision: keptFrame.revision }] : []);
-    expect(summary.variants.filter(row => row.status === 'failed')).toEqual(expectedCount === 2 ? [] : [
+    expect(summary.variants.filter(row => row.status === 'failed')).toEqual(expectedCount === engines.length ? [] : [
         ...(expectedCount === 0 ? [{ status: 'failed', index: 0,
             reason: allFailed ? 'provider_unavailable' : refOnly ? 'invalid_output' : 'artifact_create_failed' }] : []),
         { status: 'failed', index: 1, reason: 'provider_unavailable' },
@@ -1554,20 +1809,68 @@ it.each([
         expect(artifact.body.themeModes).toEqual(seed.themeModes);
         expect(artifact.body.breakpoints).toEqual(seed.breakpoints);
         expect(artifact.body.designSystem).toEqual(seed.designSystem);
-        expect(frame.viewportId).toBe('phone');
+        expect(frame.viewportId).toBe(viewerWidthOnly ? undefined : 'phone');
         expect(frame.modeId).toBe('light');
-        for (const mode of seed.themeModes) {
-            expect(resolveDesignRenderScene(artifact.body, { frameId: frame.frameId, frameRevision: 1, modeId: mode.id }))
-                .toMatchObject({ ok: true, viewport: { width: 390, height: 844 }, tokens: mode.tokens });
+        if (viewerWidthOnly) {
+            expect(artifact.body.viewports).toEqual([]);
+        } else {
+            for (const mode of seed.themeModes) {
+                expect(resolveDesignRenderScene(artifact.body, { frameId: frame.frameId, frameRevision: 1, modeId: mode.id }))
+                    .toMatchObject({ ok: true, viewport: { width: 390, height: 844 }, tokens: mode.tokens });
+            }
         }
         expect(Object.values(frame.layerTree.nodes)).toContainEqual({ kind: 'text', text: artifact.header.title });
     }
     expect(candidateReads).toEqual(keepParts || largeSeed ? [] : candidates.map(({ variant }) =>
         ({ id: 'artifact.get', input: { artifactId: variant.artifactId, revision: variant.revision } })));
+    if (judge === 'large_candidates') {
+        expect(summary.critique).toEqual({ status: 'failed', reason: 'workflow_input_too_large' });
+        expect(critiques).toEqual([]);
+        expect(noteThreads).toEqual([]);
+        return;
+    }
     const shouldCritique = !keepParts && !largeSeed && judge !== 'unreadable' && expectedCount > 0;
     expect(critiques).toEqual(shouldCritique ? [{ target: judgeAgent, placement: 'detached_run' }] : []);
     if (shouldCritique) {
-        if (rendered || retained || arriving) {
+        if (judge === 'invalid_with_unreadable') {
+            expect(summary.critique).toEqual({ status: 'failed', reason: 'invalid_candidate_reference' });
+        } else if (omittedWithUnreadable) {
+            const [unreadable, omitted, reviewed] = [...saved.keys()];
+            const [first, second, third] = [unreadable, omitted, reviewed].map(id =>
+                summary.variants.find(row => row.status === 'completed' && row.results.variant.variant.artifactId === id)!.index);
+            const card = await openFinishedPanel(summary);
+            const names = [{ index: first, id: unreadable }, { index: second, id: omitted }].sort((a, b) => a.index - b.index)
+                .map(({ id }) => String(saved.get(id!)!.header.title));
+            await vi.waitFor(() => expect(card.element.textContent).toContain(`Not reviewed: ${names.join(', ')}.`));
+            await act(async () => card.tabs()[third]!.click());
+            await vi.waitFor(() => expect(card.notes().map(note => note.textContent)).toEqual([expect.stringContaining('Keep the hierarchy.')]));
+            expect(summary.critique).toMatchObject({ status: 'failed', reason: 'design_content_unavailable',
+                unreviewed: [first, second].sort((a, b) => a - b), reviews: [{ variantIndex: third }] });
+        } else if (twoStructuralCandidates) {
+            const reviews = candidates.flatMap(({ variant }) => {
+                if (judge === 'one_unreadable' && variant.artifactId === [...saved.keys()][0]) return [];
+                const row = summary.variants.find(row => row.status === 'completed' && row.results.variant.variant.artifactId === variant.artifactId);
+                return [{ variant, variantIndex: row?.index,
+                    basis: mixedCandidates && row?.index !== unpicturedIndex ? 'rendered' : 'structure', notes: [] }];
+            });
+            expect(summary.critique).toMatchObject(judge === 'one_unreadable'
+                ? { status: 'failed', reviews, unreviewed: [summary.variants.find(row => row.status === 'completed' && row.results.variant.variant.artifactId === candidates[0]!.variant.artifactId)?.index] }
+                : { status: 'completed', reviews });
+            if (mixedCandidates) {
+                const providerText = judgeProviderImages.flatMap(block =>
+                    block && typeof block === 'object' && 'text' in block && typeof block.text === 'string' ? [block.text] : [],
+                ).join('\n');
+                for (let index = 0; index < 330; index++) {
+                    expect(providerText).toContain(`Candidate ${unpicturedIndex} content ${index}`);
+                }
+                expect(judgeProviderImages.filter(block => (block as { type?: string }).type === 'image'))
+                    .toEqual([...screenshots.values()].map(bytes =>
+                        expect.objectContaining({ type: 'image', data: bytes.toString('base64') })));
+            }
+        } else if (rendered || retained || arriving) {
+            const publishedText = (text: string) => retained ? `${text}
+
+No renderer was available, so it read the markup, not the rendering.` : text;
             expect(summary.critique).toEqual({ status: 'completed', reviews: candidates.map(({ variant, frameIds: [frameId] }) => {
                 const { serverId, artifactId, revision } = variant;
                 const canvas = { ref: { serverId, artifactId }, revision };
@@ -1580,9 +1883,9 @@ it.each([
                     { title: expect.any(String), anchor, firstMessage: { replyTarget, content: { kind: 'canvas_node_comment',
                         node: { v: 1, ref: canvas.ref, baseRevision: revision, frameId, frameRevision: 1,
                             nodeId: saved.get(artifactId)!.body.frames[frameId!]!.layerTree.roots[0] },
-                        content: { v: 1, parts: [{ t: 'text', text: 'Clearer contrast' }] } } } },
+                        content: { v: 1, parts: [{ t: 'text', text: publishedText('Clearer contrast') }] } } } },
                     { title: expect.any(String), anchor,
-                        firstMessage: { replyTarget, content: { v: 1, parts: [{ t: 'text', text: 'Consider the overall flow' }] } } },
+                        firstMessage: { replyTarget, content: { v: 1, parts: [{ t: 'text', text: publishedText('Consider the overall flow') }] } } },
                 ];
                 return { variant, variantIndex, basis: judge === 'retained' ? 'structure' : 'rendered',
                     notes: notes.map(note => ({ note, variantIndex })) };
@@ -1600,12 +1903,16 @@ it.each([
         } else {
             expect(summary.critique).toEqual({ status: 'failed', reason: judge === 'failed' ? 'provider_unavailable' : 'invalid_candidate_reference' });
         }
+    } else if (judge === 'unreadable') {
+        expect(summary.critique).toMatchObject({ status: 'failed', reviews: [], unreviewed: [0] });
     } else expect(summary.critique).toBeUndefined();
+    if (viewerWidthOnly) expect(capturedFrames).toHaveLength(candidates.length);
     if (rendered || retained) {
-        expect(noteThreads).toHaveLength(rendered ? 4 : 2);
+        expect(noteThreads).toHaveLength(2 * candidates.length);
         const card = await openFinishedPanel(summary);
         await vi.waitFor(() => expect(card.notes().map(note => [note.tagName, note.textContent])).toEqual([
-            ['BUTTON', expect.stringContaining('Clearer contrast')], ['SPAN', 'Consider the overall flow'],
+            ['BUTTON', expect.stringContaining('Clearer contrast')], ['SPAN', retained
+                ? 'Consider the overall flow\n\nNo renderer was available, so it read the markup, not the rendering.' : 'Consider the overall flow'],
         ]));
         expect(card.reads).toEqual([candidates[0]!.variant.artifactId]);
         if (signedHome) {
@@ -1641,7 +1948,8 @@ it.each([
             expect(retryReview()).toBeDefined();
             expect(recovery.reads).toEqual([firstArtifactId, secondArtifactId, firstArtifactId]);
             await recovery.close();
-
+        }
+        if (judge === 'rendered' || retained) {
             vi.stubGlobal('AbortController', browser.window.AbortController);
             vi.stubGlobal('AbortSignal', browser.window.AbortSignal);
             vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -1706,7 +2014,8 @@ it.each([
             await vi.waitFor(() => expect(openSideChat).toHaveBeenCalledOnce());
             const request = openSideChat.mock.calls[0]?.[0];
             const detail = request?.kind === 'seed' ? request.seed.currentUiContext?.detail : undefined;
-            expect(request).toMatchObject({ kind: 'seed', seed: { prompt: 'Clearer contrast' } });
+            expect(request).toMatchObject({ kind: 'seed', seed: { prompt: retained
+                ? 'Clearer contrast\n\nNo renderer was available, so it read the markup, not the rendering.' : 'Clearer contrast' } });
             expect(detail).toMatchObject({ parentMessageRef: first.messageRef, target: {
                 ...first.content.node, baseRevision: headRevision, frameRevision: newFrame.frameRevision,
             } });
@@ -1729,13 +2038,51 @@ it.each([
             await act(async () => propose?.click());
             expect(root.querySelector('[aria-label="Proposal"]')?.textContent).toContain('Sharper contrast');
         }
+        if (judge === 'partial_notes') {
+            const locked = await openFinishedPanel(summary, false, false, undefined, 'all');
+            const retryLocked = () => [...locked.element.querySelectorAll('button')].find(button => button.textContent === 'Load again');
+            await vi.waitFor(() => expect(retryLocked()).toBeDefined());
+            expect(locked.review()).toBeNull();
+            await act(async () => retryLocked()!.click());
+            await vi.waitFor(() => expect(locked.notes()).toHaveLength(2));
+            await locked.close();
+
+            const partial = await openFinishedPanel(summary, false, false, undefined, 'some');
+            await vi.waitFor(() => expect(partial.notes().map(note => note.textContent)).toEqual([expect.stringContaining('Clearer contrast')]));
+            const retryPartial = () => [...partial.element.querySelectorAll('button')].find(button => button.textContent === 'Load again');
+            await vi.waitFor(() => expect(retryPartial()).toBeDefined());
+            await act(async () => retryPartial()!.click());
+            await vi.waitFor(() => expect(partial.notes()).toHaveLength(2));
+            expect(retryPartial()).toBeUndefined();
+            await partial.close();
+        }
         if (retained) expect(card.review()?.textContent).toContain('structure only');
         else {
             await act(async () => card.tabs()[1]!.click());
             await vi.waitFor(() => expect(card.notes()).toHaveLength(2));
             await act(async () => card.notes()[0]!.click());
             expect(card.notes()[0]?.getAttribute('aria-pressed')).toBe('true');
-            expect(card.reads).toEqual(candidates.map(({ variant }) => variant.artifactId));
+            expect(card.reads).toEqual(candidates.slice(0, 2).map(({ variant }) => variant.artifactId));
+            if (judge === 'activity_notes') {
+                const artifactId = candidates[1]!.variant.artifactId;
+                const page = discussions.list(artifactId);
+                const anchored = page.discussions.find(row => row.firstMessage?.content && 'kind' in row.firstMessage.content)!;
+                discussions.resolve(anchored.id);
+                await act(async () => card.activate());
+                await vi.waitFor(() => expect(card.notes().map(note => note.textContent)).toEqual(['Consider the overall flow']));
+
+                await act(async () => card.tabs()[0]!.click());
+                await vi.waitFor(() => expect(card.notes()).toHaveLength(2));
+                const general = page.discussions.find(row => row.firstMessage?.content && !('kind' in row.firstMessage.content))!;
+                discussions.resolve(general.id);
+                await act(async () => card.activate());
+                await act(async () => card.tabs()[1]!.click());
+                await vi.waitFor(() => {
+                    expect(card.review()).not.toBeNull();
+                    expect(card.notes()).toHaveLength(0);
+                });
+                expect(card.noteRunIds).toEqual(card.noteRunIds.map(() => runId));
+            }
         }
     }
     if (judge === 'failed') {

@@ -85,8 +85,9 @@ export function useActionApprovalContinuation(input: Readonly<{
     const approvalId = approval?.artifactId ?? null;
     const language = usePreferredLanguage(approvalId !== null);
     const artifactScope = approval?.continuation?.scope;
+    const approvalServerId = artifactScope?.serverId ?? input.serverId;
     const artifactBinding = useApprovalArtifact({ artifactId: approvalId,
-        serverId: approvalId ? (artifactScope?.serverId ?? input.serverId) : null, scope: artifactScope,
+        serverId: approvalId ? approvalServerId : null, scope: artifactScope,
         observeWhileUnfocused: approvalId !== null, onArtifactRead });
     const approvalStatus = artifactBinding.artifact?.header?.approvalStatus;
     const awaitingTypedBody = Boolean(approval?.continuation)
@@ -103,7 +104,9 @@ export function useActionApprovalContinuation(input: Readonly<{
         const matched = approvalArtifactBodyMatchesHeaderV1(artifact.header ?? {}, artifact.body);
         return matched?.family === 'built_in' ? readApprovalPreviewSummary(matched.request.preview, matched.request) : null;
     }, [approvalId, artifactBinding.artifact, language]);
-    const approvalServerId = artifactScope?.serverId ?? input.serverId;
+    const pendingApproval = React.useMemo(() => (
+        approvalPending && approvalId && approvalServerId ? { artifactId: approvalId, serverId: approvalServerId } : null
+    ), [approvalPending, approvalId, approvalServerId]);
     // Answered where it was asked (owner ruling 2026-10-30): Review opens the shared in-place review over
     // the flow, which withdraws when the approval settles or the flow unmounts. It never leaves the page.
     const [reviewRequestedId, setReviewRequestedId] = React.useState<string | null>(null);
@@ -115,5 +118,5 @@ export function useActionApprovalContinuation(input: Readonly<{
         reopen();
     }, [approvalId, reopen]);
     return { ...artifactBinding, approvalId, approvalStatus, approvalPending, approvalSummary,
-        requestApproval, openApproval };
+        pendingApproval, requestApproval, openApproval };
 }

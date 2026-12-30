@@ -3,6 +3,7 @@ import {
   createConnectedAccountEstablishedRuntimeOwner,
   createConnectedAccountPurposeMaterializer,
   type ConnectedAccountEstablishedRuntimeRegistry,
+  type ConnectedAccountRuntimeQuotaBase,
 } from '@happier-dev/cli-common/connectedAccounts';
 import { QualifiedConnectedAccountPurposeBindingsV1Schema, qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { readConnectedAccountAccessOnlyExpiryMsV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
@@ -13,7 +14,7 @@ import { createConnectedAccountPurposeBindingOwner } from '../purposeBindings/Co
 import { createEstablishedAccountReadScope } from '../establishedAccountRead';
 import { observeCurrentConnectedServiceMaterializationPhase } from '../materialize/materializationPhase';
 import type { RestrictedDaemonSessionConnectedServiceGrant, RestrictedDaemonSessionTeamGrant } from '../../spawn/readRestrictedDaemonSessionEnvironment';
-import { materializeOpenedTeamDirectMaterial } from '../purposeBindings/teamDirectMaterialAdmission';
+import { admitOpenedTeamDirectMaterial } from '../purposeBindings/teamDirectMaterialAdmission';
 
 export type SessionGrantConnectedAccountAccess = Readonly<{
   profileId: string;
@@ -28,33 +29,18 @@ function outOfScope(): PluginError {
   });
 }
 
-/**
- * The connected accounts of one Restricted Session birth, read only from the
- * Session's own grants. The incumbent purpose-binding and established-runtime
- * owners run unchanged on top of them: the provider runtime materializes the
- * granted credential, and nothing here lists, reads or writes any Account.
- * The Machine never refreshes a granted credential. A member's direct Team pick materializes from
- * the material their own device opened for this Session; it is never re-read here.
- */
-export function createSessionGrantConnectedAccounts<TRegistry extends ConnectedAccountEstablishedRuntimeRegistry>(input: Readonly<{
-  grants: ReadonlyMap<string, RestrictedDaemonSessionConnectedServiceGrant>;
-  registry: TRegistry;
-  teamCredentials?: readonly Readonly<{
-    pick: Pick<RestrictedDaemonSessionTeamGrant['pick'], 'resourceId' | 'slot'>;
-    disclosedMember: RestrictedDaemonSessionTeamGrant['disclosedMember'];
-    content: RestrictedDaemonSessionTeamGrant['content'];
-  }>[];
-  teamCredentialConsumer?: 'execution_run';
-  reloadController: Readonly<{
-    acquireRuntimeRegistry(): Promise<Readonly<{ registry: TRegistry; release(): Promise<void> }>>;
-    isRuntimeRegistryCurrent(registry: TRegistry): boolean;
-  }>;
-}>) {
-  const grants = [...input.grants.values()];
-  const findGrant = (account: QualifiedConnectedAccountRef) =>
-    grants.find(grant => sameQualifiedConnectedAccountRef(grant.account, account));
-  const established = createConnectedAccountEstablishedRuntimeOwner({
-    reloadController: input.reloadController,
+type SessionGrantRuntimeReloadController<TRegistry> = Readonly<{
+  acquireRuntimeRegistry(): Promise<Readonly<{ registry: TRegistry; release(): Promise<void> }>>;
+  isRuntimeRegistryCurrent(registry: TRegistry): boolean;
+}>;
+
+export function createSessionGrantConnectedAccountRuntime<
+  TQuota extends ConnectedAccountRuntimeQuotaBase,
+  TRegistry extends ConnectedAccountEstablishedRuntimeRegistry<TQuota>,
+>(findGrant: (account: QualifiedConnectedAccountRef) => RestrictedDaemonSessionConnectedServiceGrant | undefined,
+  reloadController: SessionGrantRuntimeReloadController<TRegistry>) {
+  return createConnectedAccountEstablishedRuntimeOwner<TQuota, TRegistry>({
+    reloadController,
     readScope: createEstablishedAccountReadScope({}),
     // Grant content is opened plaintext; it is never an Account envelope.
     getAccountEncryptionMode: async () => 'plain',
@@ -91,6 +77,34 @@ export function createSessionGrantConnectedAccounts<TRegistry extends ConnectedA
     sealCredentialContent: () => { throw outOfScope(); },
     observePhase: observeCurrentConnectedServiceMaterializationPhase,
   });
+}
+
+/**
+ * The connected accounts of one Restricted Session birth, read only from the
+ * Session's own grants. The incumbent purpose-binding and established-runtime
+ * owners run unchanged on top of them: the provider runtime materializes the
+ * granted credential, and nothing here lists, reads or writes any Account.
+ * The Machine never refreshes a granted credential. A member's direct Team pick materializes from
+ * the material their own device opened for this Session; it is never re-read here.
+ */
+export function createSessionGrantConnectedAccounts<TRegistry extends ConnectedAccountEstablishedRuntimeRegistry>(input: Readonly<{
+  grants: ReadonlyMap<string, RestrictedDaemonSessionConnectedServiceGrant>;
+  registry: TRegistry;
+  teamCredentials?: readonly Readonly<{
+    pick: Pick<RestrictedDaemonSessionTeamGrant['pick'], 'resourceId' | 'slot'>;
+    disclosedMember: RestrictedDaemonSessionTeamGrant['disclosedMember'];
+    content: RestrictedDaemonSessionTeamGrant['content'];
+  }>[];
+  teamCredentialConsumer?: 'execution_run';
+  reloadController: Readonly<{
+    acquireRuntimeRegistry(): Promise<Readonly<{ registry: TRegistry; release(): Promise<void> }>>;
+    isRuntimeRegistryCurrent(registry: TRegistry): boolean;
+  }>;
+}>) {
+  const grants = [...input.grants.values()];
+  const findGrant = (account: QualifiedConnectedAccountRef) =>
+    grants.find(grant => sameQualifiedConnectedAccountRef(grant.account, account));
+  const established = createSessionGrantConnectedAccountRuntime(findGrant, input.reloadController);
   const owner = createConnectedAccountPurposeBindingOwner({
     // The lender's own computer renews and pauses a granted account.
     readAccountRuntime: () => null,
@@ -105,18 +119,15 @@ export function createSessionGrantConnectedAccounts<TRegistry extends ConnectedA
       return grant ? Object.freeze({ displayName: grant.account.accountId, account: grant.account }) : null;
     },
     materializeAccount: createConnectedAccountPurposeMaterializer(established),
-    async materializeTeamDirect(materialize) {
-      const grant = materialize.consumer.kind === (input.teamCredentialConsumer ?? 'session') ? input.teamCredentials?.find(({ pick, disclosedMember }) =>
-        pick.resourceId === materialize.origin.resourceId && pick.slot.kind === 'connected_service_purpose'
-        && qualifiedPurposeKey(pick.slot.purpose) === qualifiedPurposeKey(materialize.origin.purpose)
-        && sameQualifiedConnectedAccountRef(disclosedMember, materialize.origin.disclosedMember)) : undefined;
+    async openTeamDirect({ consumer, origin, account, signal }) {
+      signal.throwIfAborted();
+      const grant = consumer.kind === (input.teamCredentialConsumer ?? 'session') ? input.teamCredentials?.find(({ pick, disclosedMember }) =>
+        pick.resourceId === origin.resourceId && pick.slot.kind === 'connected_service_purpose'
+        && qualifiedPurposeKey(pick.slot.purpose) === qualifiedPurposeKey(origin.purpose)
+        && sameQualifiedConnectedAccountRef(disclosedMember, origin.disclosedMember)) : undefined;
       if (!grant) throw outOfScope();
-      return await materializeOpenedTeamDirectMaterial({ establishedRuntimeOwner: established, input: materialize,
-        opened: { ok: true, payload: grant.content.payload },
-        isCurrent: async () => {
-          materialize.signal.throwIfAborted();
-          return true;
-        } });
+      return admitOpenedTeamDirectMaterial({ establishedRuntimeOwner: established, account,
+        opened: { ok: true, payload: grant.content.payload } });
     },
     async projectTargetAccounts() { throw outOfScope(); },
     async assertTargetAccountMaterializable() { throw outOfScope(); },

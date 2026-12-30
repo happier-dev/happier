@@ -1,6 +1,5 @@
-import { SessionBotV1Schema, readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
+import { SessionBotFaceV1Schema, SessionBotV1Schema, readSessionBotFaceV1, readSessionBotV1, writeSessionBotSettingsV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import type { SessionStateBinding } from '../_types.js';
-import { SessionBotFaceV1Schema, readSessionBotFaceV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 
 /** Cosmetic writes preserve marker, memory, birth and all unrelated metadata. */
 export const sessionBotFaceBinding: SessionStateBinding<'display.botFace'> = {
@@ -15,6 +14,7 @@ export const sessionBotFaceBinding: SessionStateBinding<'display.botFace'> = {
 export const sessionBotBinding: SessionStateBinding<'display.bot'> = {
   read: (metadata) => ({ value: readSessionBotV1(metadata.bot), updatedAt: null }),
   write: (metadata, update) => {
+    if (update.value && 'settings' in update.value) return writeSessionBotSettingsV1(metadata, update.value);
     const bot = update.value === null ? null : SessionBotV1Schema.parse(update.value);
     const { bot: _previousBot, ...rest } = metadata;
     const work = metadata.work && typeof metadata.work === 'object' && !Array.isArray(metadata.work)

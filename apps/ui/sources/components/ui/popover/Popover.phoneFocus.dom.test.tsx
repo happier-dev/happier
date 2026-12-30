@@ -6,6 +6,9 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { installPopoverCommonModuleMocks } from './popoverTestHelpers';
 
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+vi.mock('expo-router/build/react-navigation/native/index', async () =>
+    (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock());
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -315,6 +318,109 @@ describe('Popover phone-sheet focus return', () => {
             container.remove();
         }
     });
+});
+
+it.each([
+    { width: 900, opener: 'chip' },
+    { width: 900, opener: 'overflow' },
+    { width: 390, opener: 'chip' },
+    { width: 390, opener: 'overflow' },
+] as const)('returns Escape or Back focus to the $opener that opened Follow at $width px', async ({ width, opener }) => {
+    viewport.width = width;
+    const { installDisconnectedServerSocketBoundary } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+    installDisconnectedServerSocketBoundary();
+    const { serveActionHomes } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+    const { buildServerFeaturesResponse } = await import('@/hooks/server/serverFeaturesTestUtils');
+    const { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    const { useAccountSessionFollowEditorHost } = await import('@/components/sessions/follow/useAccountSessionFollowEditorHost');
+    const { ToolbarButton } = await import('@/components/ui/buttons/ToolbarButton');
+    const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+    const { FocusReturnProvider } = await import('@/keyboard/focusReturn');
+    resetServerFeaturesClientForTests();
+    const homes = await serveActionHomes({
+        homes: [{ key: 'focus', serverUrl: 'https://follow-focus.example', accountId: 'alice', currentAccount: true }],
+        route(request) {
+            if (request.path !== '/v1/features') return undefined;
+            const response = buildServerFeaturesResponse();
+            return Response.json({ ...response, features: { ...response.features,
+                sessions: { ...response.features.sessions, enabled: true, following: { enabled: true } } } });
+        },
+    });
+    const address = { serverId: homes.homes.focus.id, sessionId: 'focus-session' };
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    function Harness() {
+        const [menuOpen, setMenuOpen] = React.useState(false);
+        const host = useAccountSessionFollowEditorHost({ ...address, triggerTestId: 'follow-focus-overflow' });
+        const chip = React.useRef<import('@happier-dev/plugin-ui/presentation').HappierFocusable>(null);
+        const overflow = React.useCallback((node: HTMLButtonElement | null) => {
+            host.triggerRef.current = node as unknown as React.ComponentRef<typeof Pressable>;
+        }, [host.triggerRef]);
+        return <>
+            <View ref={host.anchorRef} collapsable={false}>
+                <ToolbarButton testID="follow-focus-chip" label="Follow"
+                    controlRef={control => { chip.current = control; }}
+                    onPress={() => host.openEditor({ address }, chip, 'follow-focus-chip')} />
+            </View>
+            <button type="button" ref={overflow} data-testid="follow-focus-overflow"
+                onClick={() => setMenuOpen(true)}>More</button>
+            {menuOpen && <button type="button" onClick={() => {
+                setMenuOpen(false);
+                void host.openEditor({ address });
+            }}>Follow from More</button>}
+            {host.editor?.props.frame({
+                title: 'Follow', subtitle: 'Updates', mark: null, footer: null,
+                body: <button type="button" data-testid="follow-focus-choice">Everything</button>,
+            })}
+        </>;
+    }
+    function App() {
+        const [followRouteOpen, setFollowRouteOpen] = React.useState(false);
+        const navigation = React.useMemo(() => ({
+            push: () => setFollowRouteOpen(true),
+            pushRetainingCurrent: () => setFollowRouteOpen(true),
+            replace: () => setFollowRouteOpen(true),
+            back: () => setFollowRouteOpen(false),
+        }), []);
+        return <FocusReturnProvider>
+            <DestinationInstanceHost tabId="phone-follow-focus" ref={{ kind: 'settings', params: {} }}
+                pathname="/settings" focused={!followRouteOpen} visible={!followRouteOpen} navigation={navigation}>
+                <Harness />
+            </DestinationInstanceHost>
+            {followRouteOpen && <button type="button" data-testid="follow-focus-choice" onClick={navigation.back}>Back</button>}
+        </FocusReturnProvider>;
+    }
+    try {
+        await getServerFeaturesSnapshot({ serverId: address.serverId, force: true });
+        await act(async () => root.render(<App />));
+        const control = container.querySelector<HTMLElement>('[data-testid="follow-focus-' + opener + '"]')!;
+        expect(control).not.toBeNull();
+        await act(async () => { control.focus(); control.click(); });
+        if (opener === 'overflow') {
+            const menuItem = Array.from(container.querySelectorAll('button'))
+                .find(button => button.textContent === 'Follow from More')!;
+            await act(async () => { menuItem.focus(); menuItem.click(); });
+        }
+        const choice = () => document.querySelector<HTMLButtonElement>('[data-testid="follow-focus-choice"]');
+        await vi.waitFor(() => expect(choice()).not.toBeNull());
+        await act(async () => {
+            choice()!.focus();
+            if (width === 390) {
+                choice()!.click();
+            } else {
+                choice()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+            }
+        });
+        expect(choice()).toBeNull();
+        await vi.waitFor(() => expect(document.activeElement).toBe(control));
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+        await homes.dispose();
+        resetServerFeaturesClientForTests();
+        viewport.width = 390;
+    }
 });
 
 it('dismisses Session Follow and suppresses the touch click on its separate More focus-return button (J-B21)', async () => {

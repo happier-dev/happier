@@ -605,6 +605,42 @@ describe('retired Automation routes', () => {
         await waitForHomeGovernance(() => expect(href(screen)).toBeDefined());
         expect(href(screen)).not.toEqual({ pathname: '/workflows/[id]', params: { id: oldWorkflowId, intent: 'schedule' } });
     });
+    it('retries an unreadable saved Home credential on the original Automation bookmark', async () => {
+        route.params = { id: 'automation-42', serverId: serverB };
+        homes.answer(serverB, '/v3/automations/automation-42', { body: automation() });
+        const storage = browser!.storage;
+        const storagePrototype: Storage = browser!.window.Storage.prototype;
+        const readStorage = storagePrototype.getItem;
+        const deniedRead = vi.fn();
+        const lockedStorage = vi.spyOn(storagePrototype, 'getItem').mockImplementation(function (this: Storage, key: string) {
+            if (this === storage && key.includes('auth_credentials')) {
+                deniedRead();
+                throw new Error('The operation is insecure.');
+            }
+            return readStorage.call(this, key);
+        });
+        try {
+            const screen = await mount('detail');
+            await waitForHomeGovernance(() => expect(deniedRead).toHaveBeenCalled());
+            const retryId = 'retired-automation-home-unavailable-action';
+            await waitForHomeGovernance(() => {
+                expect(href(screen) !== undefined || screen.findByTestId(retryId) !== null).toBe(true);
+            });
+            expect(href(screen)).toBeUndefined();
+            expect(homes.requests.filter(request => pathnameOf(request) === '/v3/automations/automation-42')).toHaveLength(0);
+
+            lockedStorage.mockRestore();
+            await act(async () => {
+                invokeTestInstanceHandler(screen.findByTestId(retryId), 'onClick',
+                    new browser!.window.MouseEvent('click', { bubbles: true }));
+            });
+            await waitForHomeGovernance(() => expect(href(screen)).toEqual({
+                pathname: '/workflows', params: { trigger: 'automation-42', serverId: serverB },
+            }));
+        } finally {
+            lockedStorage.mockRestore();
+        }
+    });
     it('keeps a transport failure visible with Retry instead of claiming the Automation was deleted', async () => {
         route.params = { id: 'automation-42' };
         read.mockResolvedValueOnce(Response.json({ error: 'unavailable' }, { status: 503 }));

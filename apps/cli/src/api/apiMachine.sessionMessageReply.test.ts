@@ -627,6 +627,9 @@ it('rejoins a lost return receipt after daemon restart and observes hints withou
     if (url.endsWith('/delivery-mutes')) return { status: 200, data: { scopes: [] } };
     if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
       mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+    if (url.endsWith(`/v2/sessions/${requestSessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
+      id: requestSessionId, encryptionMode: 'plain', active: false,
+    }) } };
     if (url.includes(`/v2/sessions/${sourceSessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
       id: sourceSessionId, encryptionMode: 'plain', active: true, metadata: JSON.stringify({ machineId: 'source-machine', path: '/repo' }),
     }) } };

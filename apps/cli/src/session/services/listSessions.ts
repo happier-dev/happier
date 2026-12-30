@@ -10,6 +10,7 @@ import { buildCliSessionRowModel, createCliSessionResumeRowReader, type CliSessi
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import {
   fetchSessionById,
+  fetchSessionRecordsBatch,
   fetchSessionsPage,
   fetchSessionsQueryPage,
   readSessionListAttentionContinuation,
@@ -24,6 +25,7 @@ import { projectCliSessionListFilterFactsFromViewsV1, readCliSessionListOrganiza
 import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import { buildSessionAwarenessListResultV1, markSessionListQueryResultV1 } from '@happier-dev/protocol/sessions/awareness/action';
 import type { SessionAwarenessListResultV1, SessionListQueryV1 } from '@happier-dev/protocol';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { matchSessionBotFilterV1, matchSessionProjectScopeV1, matchSessionListStartedByV1, readSessionListStartedByV1, resolveSessionProjectScopeV1, type SessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import type { FollowRulePreviewCandidateV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRulePreviewV1';
 import type { QualifiedProjectKeyV1, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -32,6 +34,9 @@ import { createSessionProjectKeyResolverV1 } from '@happier-dev/protocol/workspa
 import { openSessionForRead, type readSessionMetadataViews } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
+import { decodeCurrentProjectSessionListCursorV1, encodeCurrentProjectSessionListCursorV1 } from '@happier-dev/protocol/sessions/listing/cursor';
+import { readSessionProjectKeyProjection } from '@/session/metadata/readSessionProjectKeyProjection';
+import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 
 
@@ -92,6 +97,11 @@ export class SessionListAdmittedQueryUnsupportedError extends Error {
     this.name = 'SessionListAdmittedQueryUnsupportedError';
     this.arms = arms;
   }
+}
+
+function currentProjectListRefusal(code: 'invalid_parameters' | 'session_unavailable'
+  | 'session_list_project_missing' | 'session_list_project_unresolved'): Error {
+  return createActionExecuteFailureError({ ok: false, errorCode: code, error: code });
 }
 
 export type AdmittedSessionListQueryAdmission =
@@ -234,6 +244,7 @@ async function readAdmittedSessionsPage(params: Readonly<{
 
 type ListSessionsParams = SessionListRegistryOptions & Readonly<{
   project?: QualifiedProjectKeyV1;
+  currentProject?: Readonly<{ serverId: string; sessionId: string }>;
   workspaceRefs?: readonly WorkspaceRefV1[];
   credentials: StoredCredentials;
   /** Account sign-in already bound to this read, if the transport has its own authorization. */
@@ -268,14 +279,24 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
   const allowedSessionIds = params.allowedSessionIds
     ? new Set(params.allowedSessionIds.map((sessionId) => sessionId.trim()).filter(Boolean))
     : null;
-  const query = params.query;
+  const { currentProject } = params;
+  let { cursor, query } = params;
+  const suppliedCursor = cursor ?? query?.cursor ?? query?.attentionCursor;
+  const scope = currentProject && suppliedCursor ? decodeCurrentProjectSessionListCursorV1(suppliedCursor) : null;
+  if (currentProject && suppliedCursor) {
+    if (!scope || scope.serverId !== currentProject.serverId || scope.sessionId !== currentProject.sessionId) {
+      throw currentProjectListRefusal('invalid_parameters');
+    }
+    if (query) query = { ...query, ...(query.cursor ? { cursor: scope.cursor } : { attentionCursor: scope.cursor }) };
+    else cursor = scope.cursor;
+  }
   const accountEncryptionAuthorizationHeaders = params.resolveAuthorizationHeaders?.({
     method: 'GET', path: '/v1/account/encryption/currentness',
   });
   if (params.resolveAuthorizationHeaders && !accountEncryptionAuthorizationHeaders) {
     throw createExternalActionHeaderRefusalError();
   }
-  const [initialPage, accountSettingsContext, accountEncryptionCurrentness] = await Promise.all([
+  const readInitialPage = () => (
     // A Session-bound principal is not an Account-wide list client: its admitted
     // corpus is read exactly, through the detail route, instead of paging the
     // Account corpus until the admitted row appears.
@@ -284,7 +305,7 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
           token: params.credentials.token,
           sessionIds: [...allowedSessionIds],
           serverFeaturesSnapshot: params.serverFeaturesSnapshot,
-          ...(params.query ? { query: params.query } : {}),
+          ...(query ? { query } : {}),
           ...(params.resolveAuthorizationHeaders
             ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders }
             : {}),
@@ -304,13 +325,16 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
             ...(params.resolveAuthorizationHeaders
               ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders }
               : {}),
-            ...(params.cursor ? { cursor: params.cursor } : {}),
+            ...(cursor ? { cursor } : {}),
             ...(params.limit ? { limit: params.limit } : {}),
             activeOnly: params.activeOnly === true,
             archivedOnly: params.archivedOnly === true,
-            ...(!params.activeOnly && !params.archivedOnly && !params.cursor ? { includePinned: false } : {}),
+            ...(!params.activeOnly && !params.archivedOnly && !cursor ? { includePinned: false } : {}),
             ...(params.signal ? { signal: params.signal } : {}),
-          }),
+          })
+  );
+  const [readyPage, accountSettingsContext, accountEncryptionCurrentness, callerRows] = await Promise.all([
+    !currentProject || scope ? readInitialPage() : undefined,
     Object.hasOwn(params, 'accountSettings')
       ? Promise.resolve({ settings: params.accountSettings ?? null })
       : bootstrapAccountSettingsContext({
@@ -329,6 +353,11 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
         ? { authorizationHeaders: accountEncryptionAuthorizationHeaders! }
         : {}),
     }),
+    currentProject && !scope ? fetchSessionRecordsBatch({
+      token: params.credentials.token, sessionIds: [currentProject.sessionId],
+      resolveAuthorizationHeaders: params.resolveAuthorizationHeaders, signal: params.signal,
+      serverFeaturesSnapshot: params.serverFeaturesSnapshot,
+    }) : undefined,
   ]);
   return await withCliReadRecoveryHistory({
     credentials: params.credentials,
@@ -338,20 +367,50 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
     ...(params.signal ? { signal: params.signal } : {}),
   }, async (history) => {
     params.signal?.throwIfAborted();
+    const sessionProjectKeyResolver = params.project || currentProject || params.filterCandidates
+      ? createSessionProjectKeyResolverV1(params.workspaceRefs) : undefined;
+    let project = params.project;
+    let currentWorkspaceId = scope?.workspaceId;
+    if (scope) project = { serverId: scope.serverId, projectKey: scope.projectKey };
+    else if (currentProject) {
+      const caller = callerRows?.get(currentProject.sessionId);
+      if (!caller) throw currentProjectListRefusal('session_unavailable');
+      const stamp = readSessionProjectKeyProjection(caller);
+      const ownsCaller = readSessionAccessProjectionRoleV1(caller) === 'owner';
+      const needsCheckout = caller.workspaceId == null && params.workspaceRefs?.some(ref => ref.source !== undefined);
+      const metadata = ownsCaller && (stamp === undefined || needsCheckout)
+        ? (await openSessionForRead({ credentials: params.credentials, rawSession: caller, history,
+          accountEncryptionMode: accountEncryptionCurrentness.mode,
+          recipientEnvelopeReadiness: accountEncryptionCurrentness.recipientEnvelopeReadiness })).ownerMetadata
+        : undefined;
+      const resolved = stamp === null ? { kind: 'none' } as const
+        : sessionProjectKeyResolver!(metadata, currentProject.serverId, stamp);
+      if (resolved.kind !== 'resolved') {
+        const code = resolved.kind === 'none' ? 'session_list_project_missing' : 'session_list_project_unresolved';
+        throw currentProjectListRefusal(code);
+      }
+      project = resolved.projectKey;
+      if (ownsCaller) {
+        currentWorkspaceId = caller.workspaceId ?? resolved.ref?.id
+          ?? (typeof metadata?.workspaceId === 'string' ? metadata.workspaceId : undefined);
+      }
+    }
+    const initialPage = readyPage ?? await readInitialPage();
     const resultLimit = normalizeResultLimit(params.limit);
     const includePreviews = params.view !== 'awareness' && params.includeLastMessagePreview === true;
     const displayedRowById = new Map<string, Readonly<{
       rawRow: (typeof initialPage.sessions)[number];
-      views: ReturnType<typeof readSessionMetadataViews>;
+      views: Pick<ReturnType<typeof readSessionMetadataViews>, 'presentation' | 'ownerMetadata'>;
       previewCrypto?: SessionStoredContentCryptoContext;
     }>>();
     const activityAtBySessionId = new Map<string, number>();
     const rowModels: CliSessionRowModel[] = [];
     let botFilterUnavailableCount = 0;
     let projectFilterUnavailableCount = 0;
-    const sessionProjectKeyResolver = params.project || params.filterCandidates
-      ? createSessionProjectKeyResolverV1(params.workspaceRefs) : undefined;
-    const projectScope = params.project ? resolveSessionProjectScopeV1(params.project, params.workspaceRefs) : undefined;
+    const sourceCheckouts = currentProject
+      ? currentWorkspaceId ? { workspaceId: currentWorkspaceId } : undefined
+      : 'project';
+    const projectScope = project ? resolveSessionProjectScopeV1(project, params.workspaceRefs, undefined, sourceCheckouts) : undefined;
     let contributionRegistry: SessionListRegistryOptions['contributionRegistry'];
     const contributionAccountCredentials = params.resolveAuthorizationHeaders
       ? params.contributionAccountCredentials ?? null
@@ -363,14 +422,26 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
       for (const rawRow of rawRows) {
         params.signal?.throwIfAborted();
         if (allowedSessionIds && !allowedSessionIds.has(rawRow.id)) continue;
+        if (rawRow.id === currentProject?.sessionId) continue;
         const candidateFilters = params.filterCandidates?.filters;
         if (candidateFilters?.length) {
           const startedBy = readSessionListStartedByV1({ origin: rawRow.origin, ownerAccountId: rawRow.ownerAccountId,
             viewerAccountId: params.filterCandidates?.viewerAccountId });
           if (candidateFilters.every(filter => matchSessionListStartedByV1(filter.startedBy, startedBy) === 'miss')) continue;
         }
-        if (projectScope && !rawRow.projectKey && readSessionAccessProjectionRoleV1(rawRow) !== 'owner') continue;
-        const { presentation, ownerMetadata, keyCustody, crypto } = await openSessionForRead({
+        let legacyOutcome: 'miss' | 'unavailable' | undefined;
+        if (projectScope) {
+          if (currentProject && readSessionProjectKeyProjection(rawRow) === null) legacyOutcome = 'miss';
+          else if (!rawRow.projectKey && readSessionAccessProjectionRoleV1(rawRow) !== 'owner') {
+            legacyOutcome = currentProject ? 'unavailable' : 'miss';
+          }
+        }
+        const canMatchSource = projectScope?.projectSourceIds && rawRow.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1;
+        if (legacyOutcome && !canMatchSource) {
+          if (legacyOutcome === 'unavailable') projectFilterUnavailableCount += 1;
+          continue;
+        }
+        const { presentation, metadata, ownerMetadata, keyCustody, crypto } = await openSessionForRead({
           credentials: params.credentials,
           accountEncryptionMode: accountEncryptionCurrentness.mode,
           recipientEnvelopeReadiness: accountEncryptionCurrentness.recipientEnvelopeReadiness,
@@ -379,8 +450,9 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
         });
         params.signal?.throwIfAborted();
         if (projectScope) {
+          const projectSourceId = canMatchSource && typeof metadata?.projectSourceId === 'string' ? metadata.projectSourceId : undefined;
           const match = matchSessionProjectScopeV1(ownerMetadata, projectScope.serverId,
-            projectScope, params.workspaceRefs, { projectKey: rawRow.projectKey, sessionProjectKeyResolver });
+            projectScope, params.workspaceRefs, { projectKey: rawRow.projectKey, sessionProjectKeyResolver, projectSourceId, legacyOutcome });
           if (match === 'unavailable') projectFilterUnavailableCount += 1;
           if (match !== 'match') continue;
         }
@@ -446,8 +518,8 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
       && params.activeOnly === false
       && params.query === undefined
       && allowedSessionIds === null;
-    const seekingProjectMatch = params.project !== undefined && allowedSessionIds === null;
-    const seenCursors = new Set([params.cursor, query?.cursor].filter((cursor): cursor is string => Boolean(cursor)));
+    const seekingProjectMatch = project !== undefined && allowedSessionIds === null;
+    const seenCursors = new Set([cursor, query?.cursor].filter((cursor): cursor is string => Boolean(cursor)));
     const seenAttentionCursors = new Set(query?.attentionCursor ? [query.attentionCursor] : []);
     while (
       (seekingProjectMatch && filteredRows().length === 0)
@@ -515,13 +587,18 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
     }
     // A server continuation describes the authenticated Account corpus, not the
     // host-admitted subset. Never expose it to a Session-scoped autonomous caller.
-    const nextCursor = allowedSessionIds ? null : page.nextCursor;
+    const pinCursor = (cursor: string | null) => cursor && currentProject && project
+      ? encodeCurrentProjectSessionListCursorV1({ ...project, sessionId: currentProject.sessionId, cursor,
+        ...(currentWorkspaceId ? { workspaceId: currentWorkspaceId } : {}) })
+      : cursor;
+    const nextCursor = allowedSessionIds ? null : pinCursor(page.nextCursor);
     const hasNext = allowedSessionIds ? false : page.hasNext;
-    const attentionContinuation = allowedSessionIds
+    const attention = allowedSessionIds
       ? query
         ? { attentionNextCursor: null, attentionHasNext: false } as const
         : null
       : readSessionListAttentionContinuation(page);
+    const attentionContinuation = attention && { ...attention, attentionNextCursor: pinCursor(attention.attentionNextCursor) };
     if (params.view === 'awareness') {
       const nowMs = Date.now();
       const sessions = limitedRows.map((row) => {
@@ -533,7 +610,7 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
         }, displayed.views.presentation);
       });
       const pageResult = {
-        ...(params.project ? { project: params.project, projectFilterUnavailableCount } : {}),
+        ...(project ? { project, projectFilterUnavailableCount } : {}),
         sessions,
         nextCursor,
         hasNext,
@@ -581,7 +658,7 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
     }
 
     const result = {
-      ...(params.project ? { project: params.project, projectFilterUnavailableCount } : {}),
+      ...(project ? { project, projectFilterUnavailableCount } : {}),
       sessions,
       nextCursor,
       hasNext,

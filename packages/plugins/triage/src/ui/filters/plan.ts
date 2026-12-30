@@ -192,7 +192,7 @@ function instanceLabel(
   sourceIndex: ConfiguredSourceIndexV1,
   readSourceName?: ReadSourceNameV1,
 ): string {
-  if (value.sourceInstanceId === undefined) return sourceLabel(value.source, sourceIndex, readSourceName);
+  if (value.sourceInstanceId === undefined || sameSource(value.source, INTERNAL_TASK_SOURCE_V1)) return sourceLabel(value.source, sourceIndex, readSourceName);
   const summary = sourceIndex.byInstanceKey.get(configuredInstanceKey(value.source, value.sourceInstanceId));
   const label = summary?.displayLabel || `${value.source.pluginId}/${value.source.localId}`;
   const matchingInstances = sourceIndex.instanceIdsByLabel.get(label);
@@ -205,7 +205,7 @@ function selectedIn(
   filters: SurfaceFilterSelectionV1,
   selection: TriageFilterFacetValueV1,
 ): boolean {
-  if (selection.facet === 'ready') return filters.ready === true;
+  if (selection.facet === 'ready') return filters.ready === true || filters.ready === 'unstarted';
   const current = (filters[selection.facet] ?? []) as readonly TriageFilterFacetValueV1['value'][];
   return current.some((candidate) => sameTriageFilterValueV1(
     { facet: selection.facet, value: candidate } as TriageFilterFacetValueV1,

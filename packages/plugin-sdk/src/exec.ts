@@ -66,6 +66,8 @@ export interface SystemToolsService {
 }
 
 export interface ExecService {
+    /** Whether this host can send Ctrl-C through an Exec process's launch handle. */
+    readonly supportsProcessInterrupt?: true;
     readonly agentCli: AgentCliReadinessService;
     readonly systemTools: SystemToolsService;
     /** Read selected inherited values from this invocation's captured Session

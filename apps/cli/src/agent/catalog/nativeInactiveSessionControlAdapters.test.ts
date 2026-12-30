@@ -826,8 +826,8 @@ describe('native inactive Agent session controls', () => {
         });
         expect(result).toMatchObject({ ok: true, status: 'resumed' });
         expect(post).toHaveBeenCalledWith(expect.stringContaining(`/v2/sessions/${sessionId}/pending`),
-          expect.objectContaining({ deliveryMode: 'continuation_if_no_queued_user_input',
-            requestedAction: { v: 1, kind: 'send_now' } }), expect.anything());
+          expect.objectContaining({ requestedAction: { v: 1, kind: 'send_now' } }), expect.anything());
+        expect(post.mock.calls.find(([url]) => url.endsWith(`/v2/sessions/${sessionId}/pending`))?.[1]).not.toHaveProperty('deliveryMode');
         expect(native.requests.some(request => request.method === 'account/rateLimits/read')).toBe(true);
       } finally { get.mockRestore(); post.mockRestore(); }
     });

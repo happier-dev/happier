@@ -1,16 +1,18 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { SESSION_CONTINUATION_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionAgentTransitionActionIdsV1';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { renderHook, standardCleanup } from '@/dev/testkit';
-import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 
@@ -20,7 +22,6 @@ vi.mock('socket.io-client', async original =>
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 const { machineRpcWithServerScope } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
-const { readSessionContinuationsOnMachine } = await import('@/sync/ops/sessionContinuationInspectionRpc');
 const { resetScopedMachineTransportCacheForTests } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool');
 const { serverScopedRpcSocketPool } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool');
 const { useMachinePresenceSummary } = await import('@/sync/domains/machines/reachability/useMachinePresenceSummary');
@@ -38,12 +39,23 @@ afterEach(async () => {
     installDisconnectedServerSocketBoundary();
 });
 
-it('reuses the active admitted Machine for concurrent handoff and legacy continuation admission', async () => {
-    let row = createPlainMachineRowFixture({ id: 'fanout-machine', accountId: 'fanout-account' });
+it('refreshes one continuation Action batch when the admitted Machine daemon restarts', async () => {
+    const serverUrl = 'https://fanout.example.test';
+    const serverIdentityId = 'srv_fanout';
+    const inspect = vi.fn((input: unknown) => ({
+        status: 'batch',
+        inspections: (input as { selections: readonly unknown[] }).selections.map(() => ({
+            status: 'answered',
+            inspection: { type: 'available', protocolVersion: 1, sameSessionTransition: true },
+        })),
+    }));
+    const action = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId,
+        accountId: 'fanout-account', machineId: 'fanout-machine', actionId: SESSION_CONTINUATION_INSPECT_ACTION_ID_V1,
+        tokenEpoch: 0, execute: inspect });
+    let row = action.machine;
     const methods: string[] = [];
     const sockets: Parameters<typeof configureConnectedServerSocketBoundary>[0][] = [];
     let describeAvailable = true;
-    let batchAvailable = false;
     installDisconnectedServerSocketBoundary(socket => {
         sockets.push(socket);
         configureConnectedServerSocketBoundary(socket);
@@ -55,11 +67,6 @@ it('reuses the active admitted Machine for concurrent handoff and legacy continu
             }
             const method = packet.method.slice(packet.method.indexOf(':') + 1);
             methods.push(method);
-            if (method === RPC_METHODS.SESSION_CONTINUATION_INSPECT_BATCH && batchAvailable) {
-                return { ok: true, result: { v: 1, inspections: Array.from({ length: 18 }, () => ({
-                    type: 'available', protocolVersion: 1, sameSessionTransition: true,
-                })) } };
-            }
             return method === RPC_METHODS.CAPABILITIES_DESCRIBE && describeAvailable
                 ? { ok: true, result: {} }
                 : { ok: false, error: 'RPC method not available', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE };
@@ -71,8 +78,12 @@ it('reuses the active admitted Machine for concurrent handoff and legacy continu
     const sessionHttp = createSessionMetadataHttpBoundary(() => pickerSession ? { [pickerSession.id]: pickerSession } : {});
     const sessionReads = createSessionReadBatchHttpBoundary(request => sessionHttp.handle(request.url) ?? undefined);
     const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, agentSwitching: { enabled: true } } } });
-    const home = await serveAccountHomes({ homes: [{ key: 'resource', serverUrl: 'https://fanout.example.test',
-        accountId: 'fanout-account' }], route: async request => {
+    const home = await serveAccountHomes({ homes: [{ key: 'resource', serverUrl, serverIdentityId,
+        accountId: 'fanout-account', currentAccount: true }], route: async request => {
+        if (request.path.startsWith('/v1/actions/') || request.path.startsWith(`/v1/machines/${row.id}`)) {
+            return await action.handle(request.url, { method: request.method, headers: request.headers,
+                ...(request.method === 'POST' ? { body: JSON.stringify(request.body) } : {}) }) ?? undefined;
+        }
         if (request.path === '/v2/cursor') return Response.json({ cursor: revision, changesFloor: 0 });
         if (request.path === '/v2/changes') return Response.json({ changes: Number(request.url.searchParams.get('after')) < revision
             ? [{ cursor: revision, kind: 'machine', entityId: row.id, changedAt: revision, hint: null }] : [], nextCursor: revision });
@@ -104,25 +115,14 @@ it('reuses the active admitted Machine for concurrent handoff and legacy continu
             payload: {},
             timeoutMs: 2_500,
         }).then(() => 'reachable' as const, () => 'unavailable' as const);
-        const [reachability, inspections] = await Promise.all([
-            probeDescribe(row.id),
-            readSessionContinuationsOnMachine({ serverId, machineId: row.id, sessionId: 'fanout-session',
-                selections }),
-        ]);
-        expect(reachability).toBe('reachable');
-        expect(inspections).toHaveLength(18);
-        expect(inspections.every(result => result.status === 'answered'
-            && result.inspection.type === 'unavailable' && result.inspection.reason === 'operation_unavailable')).toBe(true);
-        expect({ batches: batches.length, methods }).toEqual({ batches: 0, methods: expect.any(Array) });
-        expect(methods.filter(method => method === RPC_METHODS.CAPABILITIES_DESCRIBE)).toHaveLength(1);
-        expect(methods.filter(method => method === RPC_METHODS.SESSION_CONTINUATION_INSPECT_BATCH)).toHaveLength(2);
-        expect(methods.filter(method => method === RPC_METHODS.SESSION_CONTINUATION_INSPECT)).toHaveLength(36);
+        await expect(probeDescribe(row.id)).resolves.toBe('reachable');
+        expect(methods).toEqual([RPC_METHODS.CAPABILITIES_DESCRIBE]);
+        expect(batches).toEqual([]);
         describeAvailable = false;
         await expect(probeDescribe(row.id)).resolves.toBe('unavailable');
         expect(methods.filter(method => method === RPC_METHODS.CAPABILITIES_DESCRIBE)).toHaveLength(3);
         expect(batches).toEqual([]);
         describeAvailable = true;
-        batchAvailable = true;
         const runtimeState = { status: 'running', runtimeId: 'fanout-runtime-one', startedAt: 100, pid: 42 };
         storage.getState().applyMachines([createMachineFixture({ id: row.id, storageMode: 'plain',
             dataEncryptionKey: row.dataEncryptionKey, access: row.access, daemonState: runtimeState })], false,
@@ -146,7 +146,9 @@ it('reuses the active admitted Machine for concurrent handoff and legacy continu
                     daemonGeneration: resolveSessionContinuationDaemonGeneration(machine) }, targetSelections: selections });
             return { availability, inspection: continuation.read(selections[0]!), seq: source?.seq };
         });
-        await vi.waitFor(() => expect(hook.getCurrent().inspection.status).toBe('answered'));
+        await vi.waitFor(() => expect(hook.getCurrent().inspection).toMatchObject({ status: 'answered' }));
+        expect(inspect).toHaveBeenCalledExactlyOnceWith({ sessionId: session.id, selections }, expect.anything());
+        inspect.mockClear();
         methods.length = 0;
         batches.length = 0;
         await act(async () => storage.getState().applySessions([{ ...session, seq: session.seq + 1,
@@ -173,8 +175,7 @@ it('reuses the active admitted Machine for concurrent handoff and legacy continu
             });
         }
         expect(storage.getState().machines[row.id]?.daemonStateVersion).toBe(33);
-        expect(methods.filter(method => method === RPC_METHODS.SESSION_CONTINUATION_INSPECT_BATCH)).toHaveLength(0);
-        expect(methods.filter(method => method === RPC_METHODS.SESSION_CONTINUATION_INSPECT)).toHaveLength(0);
+        expect(inspect).not.toHaveBeenCalled();
         row = { ...row, daemonStateVersion: 34 };
         await act(async () => deliver({ t: 'update-machine', machineId: row.id,
             daemonState: { value: daemonState, version: row.daemonStateVersion },
@@ -188,11 +189,10 @@ it('reuses the active admitted Machine for concurrent handoff and legacy continu
         await vi.waitFor(() => {
             expect(hook.getCurrent().availability.reachability).toBe('reachable');
             expect(hook.getCurrent().inspection.status).toBe('answered');
-            expect(methods.filter(method => method === RPC_METHODS.SESSION_CONTINUATION_INSPECT_BATCH)).toHaveLength(1);
+            expect(inspect).toHaveBeenCalledTimes(1);
         });
-        expect(methods.filter(method => method === RPC_METHODS.SESSION_CONTINUATION_INSPECT)).toHaveLength(0);
+        expect(inspect).toHaveBeenCalledWith({ sessionId: session.id, selections }, expect.anything());
         expect(storage.getState().machines[row.id]?.daemonStateVersion).toBe(row.daemonStateVersion);
-        expect(batches).toEqual([]);
         await hook.unmount();
     } finally { await home.dispose(); }
 });

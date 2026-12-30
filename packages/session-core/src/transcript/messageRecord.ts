@@ -91,6 +91,24 @@ function write(root: TrieNode | undefined, key: string, value: Message): TrieNod
     return writeNode(root, hash(key), 0, key, value);
 }
 
+function removeNode(node: TrieNode | undefined, code: number, shift: number, key: string): TrieNode | undefined {
+    if (!node) return;
+    if (node.kind === 0) return node.key === key ? undefined : node;
+    if (node.kind === 1) {
+        if (node.hash !== code || !node.rows.has(key)) return node;
+        const rows = new Map(node.rows);
+        rows.delete(key);
+        return rows.size > 0 ? {kind: 1, hash: code, rows} : undefined;
+    }
+    const slot = (code >>> shift) & 31;
+    const previous = node.children[slot];
+    const next = removeNode(previous, code, shift + 5, key);
+    if (next === previous) return node;
+    const children = node.children.slice();
+    children[slot] = next;
+    return children.some(Boolean) ? {kind: 2, children} : undefined;
+}
+
 function record(snapshot: Snapshot): Record<string, Message> {
     const target: Record<string, Message> = {};
     const result = new Proxy(target, {
@@ -122,8 +140,8 @@ function record(snapshot: Snapshot): Record<string, Message> {
 
 /** Plain inputs are adopted once; subsequent updates path-copy changed rows.
  * Enumeration/serialization explicitly materializes keys, but point updates do not. */
-export function patchMessageRecord(previous: Record<string, Message>, changed: readonly Message[]): Record<string, Message> {
-    if (!changed.some(message => previous[message.id] !== message)) return previous;
+export function patchMessageRecord(previous: Record<string, Message>, changed: readonly Message[], removed?: ReadonlySet<string>): Record<string, Message> {
+    if (!removed?.size && !changed.some(message => previous[message.id] !== message)) return previous;
     let snapshot = snapshots.get(previous);
     if (!snapshot) {
         snapshot = {root: undefined, keys: null};
@@ -134,6 +152,15 @@ export function patchMessageRecord(previous: Record<string, Message>, changed: r
     }
     let root = snapshot.root;
     let keys = snapshot.keys;
+    if (removed?.size) {
+        const retained: string[] = [];
+        for (let key = keys; key; key = key.previous) {
+            if (!removed.has(key.value)) retained.push(key.value);
+        }
+        keys = null;
+        for (const value of retained.reverse()) keys = {value, previous: keys};
+        for (const key of removed) root = removeNode(root, hash(key), 0, key);
+    }
     for (const message of changed) {
         const old = read(root, message.id);
         if (old === message) continue;

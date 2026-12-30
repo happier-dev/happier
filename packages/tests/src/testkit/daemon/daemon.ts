@@ -25,6 +25,7 @@ import {
 import { inspectWindowsProcessCommand, terminateProcessTreeByPid } from '../process/processTree';
 import { reserveAvailablePort } from '../network/reserveAvailablePort';
 import { sanitizeDaemonSpawnEnv } from '@happier-dev/cli-common/process';
+import type { DaemonHomeRouteObservation } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
 import { isWindowsSystemEnvKey } from '@happier-dev/protocol/env/windowsSystemEnvironment';
 
 export type DaemonState = {
@@ -36,6 +37,8 @@ export type DaemonState = {
   lastHeartbeat?: string;
   daemonLogPath?: string;
   machineControlReady?: boolean;
+  homeRoute?: DaemonHomeRouteObservation;
+  localSessionControl?: import('../../../../../apps/cli/src/persistence').DaemonLocallyPersistedState['localSessionControl'];
 };
 
 export function daemonStatePath(happyHomeDir: string): string {
@@ -310,9 +313,13 @@ export async function waitForDaemonState(
       const readAfterExit = exited.signal.aborted;
       recordDaemonStatePresence(opts?.statePresence, await observeDaemonStatePresence(happyHomeDir));
       const state = await readDaemonState(happyHomeDir);
-      const matchingState = state && state.httpPort > 0 && state.pid > 0
-        && (expectedPid === undefined || state.pid === expectedPid);
-      if (matchingState && (!opts?.requireMachineControlReady || state.machineControlReady === true)) return state;
+      const matchingState = state && state.pid > 0 && (expectedPid === undefined || state.pid === expectedPid);
+      if (matchingState && !readAfterExit) {
+        const refusal = state.homeRoute?.carrier === null && 'waitingReason' in state.homeRoute
+          && state.homeRoute.waitingReason === 'sign_in_refused';
+        if (opts?.requireMachineControlReady ? state.httpPort > 0 && state.machineControlReady === true
+          : state.httpPort > 0 || refusal) return state;
+      }
       if (readAfterExit && proc) {
         const { exitCode, signalCode } = proc.child;
         const detail = signalCode ? `signal=${signalCode}` : `code=${exitCode}`;
@@ -495,13 +502,14 @@ async function waitForPidExit(pid: number, timeoutMs: number): Promise<boolean> 
 async function waitForReplacementDaemonState(
   happyHomeDir: string,
   originalPid: number,
-  opts?: { timeoutMs?: number; requireMachineControlReady?: boolean },
+  opts?: { timeoutMs?: number; requireMachineControlReady?: boolean; acceptStartupLocalControl?: boolean },
 ): Promise<DaemonState> {
   const timeoutMs = opts?.timeoutMs ?? 45_000;
   const startedAt = Date.now();
   while (Date.now() - startedAt < timeoutMs) {
     const state = await readDaemonState(happyHomeDir);
-    if (state && state.httpPort > 0 && state.pid > 0 && state.pid !== originalPid
+    if (state && (state.httpPort > 0 || opts?.acceptStartupLocalControl && (state.localSessionControl?.httpPort ?? 0) > 0)
+        && state.pid > 0 && state.pid !== originalPid
         && (!opts?.requireMachineControlReady || state.machineControlReady === true)) {
       try {
         process.kill(state.pid, 0);
@@ -1178,11 +1186,13 @@ export async function replaceTestDaemonWithoutStoppingSessions(params: {
   env: NodeJS.ProcessEnv;
   snapshotDir?: string;
   originalDaemon?: StartedDaemon;
+  shutdown?: 'graceful';
   stdoutPath?: string;
   stderrPath?: string;
   afterOriginalDaemonExit?: () => void | Promise<void>;
   cleanupDescendantsOnExit?: boolean;
   requireMachineControlReady?: boolean;
+  acceptStartupLocalControl?: boolean;
   cliLaunchSpec?: CliTestLaunchSpec;
 }): Promise<StartedDaemon> {
   await mkdir(params.testDir, { recursive: true });
@@ -1225,10 +1235,20 @@ export async function replaceTestDaemonWithoutStoppingSessions(params: {
         }
       });
 
-  try {
-    process.kill(originalState.pid, 'SIGKILL');
-  } catch (error) {
-    throw new Error(`Failed to terminate daemon PID ${originalState.pid}: ${error instanceof Error ? error.message : String(error)}`);
+  if (params.shutdown === 'graceful') {
+    const response = await fetch(`http://127.0.0.1:${originalState.httpPort}/stop`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-happier-daemon-token': originalState.controlToken ?? '' },
+      body: JSON.stringify({ stopSessions: false }),
+      signal: AbortSignal.timeout(phaseTimeoutMs),
+    });
+    if (!response.ok) throw new Error(`Daemon PID ${originalState.pid} refused to stop: HTTP ${response.status}`);
+  } else {
+    try {
+      process.kill(originalState.pid, 'SIGKILL');
+    } catch (error) {
+      throw new Error(`Failed to terminate daemon PID ${originalState.pid}: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   await runDaemonStartupPhase(
@@ -1322,6 +1342,7 @@ export async function replaceTestDaemonWithoutStoppingSessions(params: {
       'waitForReplacementDaemonState',
       waitForReplacementDaemonState(params.happyHomeDir, originalState.pid, {
         timeoutMs: phaseTimeoutMs, requireMachineControlReady: params.requireMachineControlReady,
+        acceptStartupLocalControl: params.acceptStartupLocalControl,
       }),
       {
         ...baseDiagnostics,

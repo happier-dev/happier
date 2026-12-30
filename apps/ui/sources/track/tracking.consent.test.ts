@@ -1,3 +1,5 @@
+import React from 'react';
+import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // posthog-react-native is the vendor boundary: record what reaches the SDK.
@@ -22,6 +24,11 @@ vi.mock('posthog-react-native', () => ({
     identify(...args: unknown[]) {
       posthog.calls.push(['identify', ...args]);
       posthog.persistedDistinctId = args[0] as string;
+      this.reloadFeatureFlags();
+    }
+    // The SDK posts the distinct id for flags here, also while opted out (@posthog/core 1.14.1).
+    reloadFeatureFlags() {
+      posthog.calls.push(['flags']);
     }
     getDistinctId() {
       return posthog.persistedDistinctId ?? 'generated-anonymous-id';
@@ -32,6 +39,7 @@ vi.mock('posthog-react-native', () => ({
     reset() {
       posthog.calls.push(['reset']);
       posthog.persistedDistinctId = null;
+      this.reloadFeatureFlags();
     }
     async flush() {
       posthog.calls.push(['flush']);
@@ -152,11 +160,13 @@ describe('tracking consent', () => {
   it('does not identify again on a later launch when PostHog already has this person', async () => {
     await persistAcknowledgedAccountSettings({ analyticsOptOut: false });
     const first = await importTracking();
+    first.optIn();
     first.identify('anon-1');
 
     vi.resetModules();
     posthog.calls.length = 0;
     const second = await importTracking();
+    second.optIn();
     second.identify('anon-1');
     second.identify('anon-1', { acct_setting__sessionListDensity: 'cozy' });
 
@@ -211,16 +221,73 @@ describe('tracking consent', () => {
     expect(sentEvents()).toEqual([]);
   });
 
-  it('sends immediately when the active Account settings on this device are already known and allowed', async () => {
+  it('releases held events when the Home confirms the Account allows analytics', async () => {
     await persistAcknowledgedAccountSettings({ analyticsOptOut: false });
     const tracking = await importTracking();
 
     tracking.capture('message_sent');
+    expect(sentEvents()).toEqual([]);
+    tracking.optIn();
 
     expect(sentEvents().map(([, name]) => name)).toEqual([
       'app_opened',
       'message_sent',
     ]);
+  });
+
+  it('sends the first full person and device snapshots only after the Account opts in', async () => {
+    await importTracking();
+    const { initializeTracking } = await import('./index');
+    const { SettingsAnalyticsRuntime } = await import('./settingsAnalytics/SettingsAnalyticsRuntime');
+    const { renderScreen } = await import('@/dev/testkit');
+    const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverProfiles');
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const { settingsDefaults } = await import('@/sync/domains/settings/settings');
+
+    await storage.getState().activateSettingsScope({
+      serverId: getActiveServerSnapshot().serverId,
+      accountId: 'acct_consent',
+    });
+    storage.getState().applySettings({
+      ...settingsDefaults, analyticsOptOut: true, sessionListIdentityDisplay: 'avatar',
+    }, 1);
+    initializeTracking('anon-1');
+    storage.getState().applyLocalSettings({ themePreference: 'dark' }, { persist: false });
+    const screen = await renderScreen(React.createElement(SettingsAnalyticsRuntime));
+    const snapshots = () => sentEvents().filter(([method, , properties]) =>
+      method === 'group' || (method === 'identify' && properties !== undefined));
+    try {
+      expect(sentEvents()).toEqual([]);
+      await act(async () => {
+        storage.getState().applySettingsLocal({ analyticsOptOut: false });
+      });
+      expect(snapshots()).toEqual([
+        ['identify', 'anon-1', expect.objectContaining({
+          acct_setting__analyticsOptOut: false, acct_setting__sessionListIdentityDisplay: 'avatar',
+        })],
+        ['group', 'device_user', expect.stringMatching(/^anon-1:/), expect.objectContaining({
+          local_setting__themePreference: 'dark',
+        })],
+      ]);
+
+      const beforeOptOut = sentEvents().length;
+      await act(async () => {
+        storage.getState().applySettingsLocal({ analyticsOptOut: true, sessionListIdentityDisplay: 'none' });
+        storage.getState().applyLocalSettings({ themePreference: 'light' }, { persist: false });
+      });
+      expect(sentEvents()).toHaveLength(beforeOptOut);
+      await act(async () => {
+        storage.getState().applySettingsLocal({ analyticsOptOut: false });
+      });
+      expect(snapshots().slice(2)).toEqual([
+        ['identify', 'anon-1', expect.objectContaining({ acct_setting__sessionListIdentityDisplay: 'none' })],
+        ['group', 'device_user', expect.stringMatching(/^anon-1:/), expect.objectContaining({
+          local_setting__themePreference: 'light',
+        })],
+      ]);
+    } finally {
+      await screen.unmount();
+    }
   });
 
   it('sends nothing at startup when the known Account settings opt out', async () => {
@@ -278,12 +345,26 @@ describe('tracking consent', () => {
     await persistAcknowledgedAccountSettings({ analyticsOptOut: false });
     const tracking = await importTracking();
 
+    tracking.optIn();
     tracking.reset();
     tracking.capture('account_restored');
 
     expect(sentEvents().map(([, name]) => name)).toEqual(['app_opened']);
     tracking.optOut();
     expect(sentEvents().map(([, name]) => name)).toEqual(['app_opened']);
+  });
+
+  it('asks for no feature flags when the App changes from a Home that allows analytics to one that refuses', async () => {
+    await persistAcknowledgedAccountSettings({ analyticsOptOut: false });
+    const tracking = await importTracking();
+    tracking.optIn();
+    tracking.identify('anon-1');
+
+    tracking.reset();
+    tracking.optOut();
+
+    expect(posthog.calls.map(([method]) => method)).toContain('reset');
+    expect(posthog.calls.filter(([method]) => method === 'flags')).toEqual([]);
   });
 
   describe('server_kind', () => {

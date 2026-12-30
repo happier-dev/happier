@@ -1,0 +1,104 @@
+import { describe, expect, it } from 'vitest';
+
+import { EXPERIMENT_PATH_METRICS, layoutExperimentPath } from './experimentPathLayout';
+import type { ExperimentMeasure, ExperimentTry, ExperimentView } from './experimentView';
+
+const measure = (overrides: Partial<ExperimentMeasure> = {}): ExperimentMeasure => ({
+    lowerIsBetter: true, target: null, targetIncluded: false, aim: null, format: String, formatBare: String, formatSpelled: String,
+    formatChange: (from, to) => String(to - from), formatTarget: String, ...overrides,
+});
+const attempt = (id: string, value: number | null, outcome: ExperimentTry['outcome'], baseId: string | null = null): ExperimentTry =>
+    ({ id, order: 1, name: id, baseId, value, outcome, readings: [] });
+const view = (tries: readonly ExperimentTry[], bestId: string | null, overrides: Partial<ExperimentView> = {}): ExperimentView => ({
+    title: 'Page', measure: measure(), before: { value: 10, readings: [] }, tries, bestId, current: null, maxTries: null, reached: false, paused: false, end: null, confirmed: null, ...overrides,
+});
+const size = { width: 900, height: 500, topRoom: 40 };
+
+describe('layoutExperimentPath', () => {
+    it.each([['a smaller number is better', true, [10, 8, 12]], ['a larger number is better', false, [10, 12, 8]]] as const)(
+        'draws what is better higher and what is worse lower when %s', (_name, lowerIsBetter, [before, better, worse]) => {
+            const layout = layoutExperimentPath(view([attempt('better', better, 'kept'), attempt('worse', worse, 'worse', 'better')], 'better',
+                { measure: measure({ lowerIsBetter }), before: { value: before, readings: [] } }), size)!;
+            const [start, step] = layout.steps;
+            expect(step!.y).toBeLessThan(start!.y);
+            expect(layout.posts[0]!.fromY).toBe(step!.y);
+            expect(layout.posts[0]!.y).toBeGreaterThan(start!.y);
+        });
+
+    it('keeps the true height of a try that broke something, and gives none to one that was not measured', () => {
+        const layout = layoutExperimentPath(view([attempt('broke', 5, 'broke'), attempt('unmeasured', null, 'unmeasured'), attempt('tie', 10, 'tie')], null), size)!;
+        const [broke, unmeasured, tie] = layout.posts;
+        expect(broke!.y).toBeLessThan(broke!.fromY);
+        expect(unmeasured!.y).toBeNull();
+        expect(tie!.y).toBe(tie!.fromY);
+        expect(layout.steps).toHaveLength(1);
+        expect(layout.steps[0]!.best).toBe(true);
+    });
+
+    it('draws a near target to scale and leaves a far one to the edge instead of flattening the picture', () => {
+        const tries = [attempt('one', 9, 'kept'), attempt('two', 8, 'kept', 'one')];
+        expect(layoutExperimentPath(view(tries, 'two', { measure: measure({ target: 7 }) }), size)!.targetY).not.toBeNull();
+        const far = layoutExperimentPath(view(tries, 'two', { measure: measure({ target: 0.1 }) }), size)!;
+        expect(far.targetY).toBeNull();
+        expect(far.targetReached).toBe(false);
+        expect(far.steps.at(-1)!.y).toBe(layoutExperimentPath(view(tries, 'two'), size)!.steps.at(-1)!.y);
+    });
+
+    it('draws a number that only equals the target below its line unless the target itself is good enough', () => {
+        const draw = (targetIncluded: boolean) => layoutExperimentPath(view([attempt('broke', 7, 'broke'), attempt('equal', 7, 'kept')], 'equal', { measure: measure({ target: 7, targetIncluded }) }), size)!;
+        const open = draw(false);
+        expect(open.steps.at(-1)!.y - EXPERIMENT_PATH_METRICS.depthY).toBeGreaterThan(open.targetY!);
+        expect(open.posts[0]!.y).toBeGreaterThan(open.targetY!);
+        expect(draw(true).steps.at(-1)!.y).toBe(open.targetY);
+    });
+
+    it('lets the words of a step reach to the first try that hangs below it, and keeps the figure of every step whole', () => {
+        const tries = [attempt('one', 9, 'kept'), attempt('broke', 8, 'broke', 'one'), attempt('worse', 9.8, 'worse', 'one')];
+        const [start, step] = layoutExperimentPath(view(tries, 'one'), size)!.steps;
+        const worse = layoutExperimentPath(view(tries, 'one'), size)!.posts[1]!;
+        expect(start!.ownWidth).toBe(start!.width);
+        expect(step!.x + step!.ownWidth).toBeLessThan(worse.x + worse.width / 2);
+        expect(step!.x + step!.ownWidth).toBeGreaterThan(worse.x - worse.width);
+        const many = [attempt('one', 9, 'kept'), ...Array.from({ length: 10 }, (_, index) => attempt(`worse-${index}`, 9.8, 'worse', 'one'))];
+        const narrow = layoutExperimentPath(view(many, 'one', { measure: measure({ formatChange: () => '-0.12 s' }) }), { ...size, width: 480 })!;
+        expect(Math.min(...narrow.steps.map(({ ownWidth }) => ownWidth))).toBeGreaterThanOrEqual(77);
+        expect(narrow.posts.at(-1)!.x + narrow.posts.at(-1)!.width).toBeLessThanOrEqual(480);
+    });
+
+    it('keeps a long figure whole, and stands the number of a try only where nothing else stands', () => {
+        const words = measure({ format: (value) => `${value} ms`, formatChange: (from, to) => `−${from - to} ms` });
+        const draw = (rest: readonly ExperimentTry[]) => layoutExperimentPath(view([attempt('kept', 42, 'kept'), attempt('worse', 100, 'worse', 'kept'), ...rest], 'kept',
+            { measure: words, before: { value: 400, readings: [] } }), { ...size, width: 648 })!;
+        const unmeasured = Array.from({ length: 10 }, (_, index) => attempt(`none-${index}`, null, 'unmeasured', 'kept'));
+        const free = draw(unmeasured);
+        expect(free.steps[1]!.ownWidth).toBeGreaterThanOrEqual(105);
+        expect(free.posts.find(({ id }) => id === 'worse')!.value).toMatchObject({ text: '100 ms', side: 'right' });
+        // Beside marks at every column there is no room for a number at its right, and the step's words or the mark before it are at its left.
+        const crowded = draw(unmeasured.map((item) => ({ ...item, value: 100, outcome: 'worse' as const })));
+        expect(crowded.posts.slice(0, -1).map(({ value }) => value)).toEqual(crowded.posts.slice(0, -1).map(() => null));
+    });
+
+    it('says the number of a try above its step in the open air, and keeps the words of the target clear of its mark', () => {
+        const words = measure({ format: (value) => `${value} ms`, target: 50 });
+        const drawn = layoutExperimentPath(view([attempt('quick', 42, 'unresolved')], null, { measure: words, before: { value: 400, readings: [] } }), { ...size, width: 648 })!;
+        const [mark] = drawn.posts;
+        const at = mark!.x + mark!.width / 2;
+        expect(mark!.value).toMatchObject({ text: '42 ms', side: 'right' });
+        expect(drawn.targetWords.every(([from, to]) => to < at || from > at + mark!.value!.width)).toBe(true);
+        expect(drawn.targetWords.map(([from, to]) => to - from > 170)).toEqual([false, true]);
+        expect(drawn.targetLines).toEqual([[0, expect.any(Number)]]);
+    });
+
+    it('keeps room below the ground only for words that are drawn there', () => {
+        const some = layoutExperimentPath(view([attempt('worse', 11, 'worse')], null), size)!;
+        const none = layoutExperimentPath(view([attempt('one', 9, 'kept')], 'one'), size)!;
+        const many = layoutExperimentPath(view(Array.from({ length: 20 }, (_, index) => attempt(`worse-${index}`, 11, 'worse')), null), size)!;
+        expect([some.dense, many.dense]).toEqual([false, true]);
+        expect(none.groundY).toBeGreaterThan(some.groundY);
+        expect(many.groundY).toBe(none.groundY);
+    });
+
+    it('has no path before the first measurement', () => {
+        expect(layoutExperimentPath(view([], null, { before: { value: null, readings: [] } }), size)).toBeNull();
+    });
+});

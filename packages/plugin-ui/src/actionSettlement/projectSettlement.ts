@@ -98,11 +98,14 @@ export function projectPluginActionRejectionV1<Result>(error: unknown, translate
       : diagnostic !== null && typeof diagnostic === 'object'
         && Reflect.get(diagnostic, 'code') === CONFIRMATION_DECLINED_CODE);
   const details = (error as { details?: unknown } | null)?.details;
-  const requestId = readPluginErrorRequestIdV1(error);
+  const actionRequestId = (error as { requestId?: unknown } | null)?.requestId;
+  const requestId = typeof actionRequestId === 'string' ? actionRequestId : readPluginErrorRequestIdV1(error);
   const pluginError = isPluginError(error) ? error : undefined;
   const authoredMessage = readAuthoredMessage(pluginError?.data.message ?? (error as { message?: unknown } | null)?.message, code);
   const message = authoredMessage ?? translateRefusal(code, translate);
-  const authored = pluginError ? { success: true as const, data: pluginError.data } : StrictJsonValueSchema.safeParse(error);
+  // A thrown Action failure carries its public payload on the Error's own enumerable fields.
+  const authored = pluginError ? { success: true as const, data: pluginError.data }
+    : StrictJsonValueSchema.safeParse(error && typeof error === 'object' && !Array.isArray(error) ? { ...error } : error);
   const { details: carriedDetails, ...author } = readPluginActionFailureAuthorPayload(authored.success ? authored.data : undefined);
   // Immediate contributed failures carry PluginError data where recorded failures can carry the author details directly.
   const authorPayload = isPluginErrorData(carriedDetails) && carriedDetails.code === code
@@ -139,7 +142,5 @@ export function projectPluginActionControlExecutionV1(
   translate: PluginTranslate,
 ): PluginActionExecution {
   if (execution.ok) return { status: 'success', result: execution.result };
-  const projected = projectPluginActionRejectionV1({ ...execution, code: execution.errorCode, message: execution.error }, translate);
-  if (execution.requestId === undefined || (projected.status !== 'error' && projected.status !== 'outcomeUnknown')) return projected;
-  return { ...projected, requestId: execution.requestId };
+  return projectPluginActionRejectionV1({ ...execution, code: execution.errorCode, message: execution.error }, translate);
 }

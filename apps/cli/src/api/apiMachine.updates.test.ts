@@ -1048,6 +1048,16 @@ describe('ApiMachineClient updates', () => {
     expect(patch).toHaveBeenCalledTimes(1);
   });
 
+  it('delivers an owed Session key from the owner daemon to the named Account on a pushed share change', async () => {
+    const { key, delivered } = await runShareWakePass(sessionKey => ({
+      transferredKey: sessionKey, metadataLayoutVersion: 1,
+      metadata: encodeBase64(encrypt(sessionKey, 'dataKey', projectSessionSharedMetadataV1({ metadata: {
+        teamShareStatementV1: { v: 1, teamIds: [], accountIds: ['later-team-member'] },
+      } }))),
+    }));
+    expect(delivered).toEqual(key);
+  });
+
   const otherResourceKey = new Uint8Array(32).fill(67);
   const machineContent = { host: 'alice', platform: 'linux', happyCliVersion: '0.3', homeDir: '/home/alice', happyHomeDir: '/home/alice/.happier' };
   const sealedTo = (key: Uint8Array, value: unknown) => encodeBase64(encrypt(key, 'dataKey', value));
@@ -1060,7 +1070,7 @@ describe('ApiMachineClient updates', () => {
       transferredKey: otherResourceKey, metadataLayoutVersion: 1, metadata: sealedTo(sessionKey, { v: 1 }) })],
     ['a Session no key holder shared with a Team', sessionKey => ({
       transferredKey: sessionKey, metadataLayoutVersion: 1, metadata: sealedTo(sessionKey, { v: 1 }) })],
-    ['a Session shared with one person only', sessionKey => ({
+    ['a Session shared with a different Account', sessionKey => ({
       transferredKey: sessionKey, metadataLayoutVersion: 1,
       metadata: sealedTo(sessionKey, { v: 1, teamShareStatementV1: { v: 1, teamIds: [], accountIds: ['someone-else'] } }) })],
   ])('leaves recipients pending and seals nothing when the Home serves %s as the Session key', async (_case, serveSessionRow) => {

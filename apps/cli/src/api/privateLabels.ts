@@ -38,6 +38,7 @@ import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams
 import axios, { accountServiceCredentialAxios } from '@/api/client/credentialAxios';
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import type { AccountEncryptionCredentials, StoredCredentials } from '@/persistence';
+import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
 
 type PrivateLabelCredentials = Pick<StoredCredentials, 'encryption'> & Readonly<{ token?: string }>;
 
@@ -115,7 +116,7 @@ export async function requestCliPrivateLabelRecipientCensus(params: Readonly<{
       ...(params.signal ? { signal: params.signal } : {}),
     });
   } catch (error) {
-    if (error instanceof SignedHomeAuthorizationHttpError) throw error;
+    if (error instanceof SignedHomeAuthorizationHttpError || error instanceof HomeClientCertificateUnavailableError) throw error;
     throw new CliPrivateLabelError();
   }
   const census = PrivateLabelRecipientCensusResponseV1Schema.safeParse(response.data);
@@ -168,7 +169,7 @@ export async function prepareCliPrivateLabels(input: Omit<PrepareCliPrivateLabel
         const prepared = await sealSavedSecretResourceRecipientEnvelopesV1({
           recipients: census.recipients, homeId, purpose: 'private-label', freshKey: true,
           actor: input.accountId ? { accountId: input.accountId, readXWingPublicKey: input.readXWingPublicKey } : null,
-          admits: admitPrivateLabelRecipientsV1(input.owner),
+          admits: admitPrivateLabelRecipientsV1(input.owner, input.accountId),
           resourceDataKey: dataKey,
           randomBytes: tweetnacl.randomBytes,
         });

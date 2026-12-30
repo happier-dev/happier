@@ -615,6 +615,8 @@ export async function readAutomationEventStoredDefinitionsV1(params: Readonly<{
         );
         const readableRows = finitePreviewRead ? pageRows.filter((row) => row.observationTransport !== "durablePush"
             || (row.webhookEndpointId !== null && durablePushEndpointsById.has(row.webhookEndpointId))) : pageRows;
+        const skipMissingEvents = input.definition === undefined
+            && params.previewEnvironmentId === undefined && input.transport.kind !== "durablePush";
         const contributions = await resolveCurrentAutomationEventContributionsTx({
             tx,
             accountId: params.caller.materializationAccountId ?? params.accountId,
@@ -622,6 +624,7 @@ export async function readAutomationEventStoredDefinitionsV1(params: Readonly<{
             version: callerVersion,
             machineId: params.caller.machineId,
             machineInstallationId: params.caller.machineInstallationId,
+            skipMissingEvents,
             ...(callerDeclarationIntent
                 ? { prefetchedIntents: new Map([[params.caller.pluginId, callerDeclarationIntent]]) }
                 : {}),
@@ -636,7 +639,7 @@ export async function readAutomationEventStoredDefinitionsV1(params: Readonly<{
             }),
         });
 
-        const definitions = readableRows.map((row) => {
+        const definitions = readableRows.flatMap((row) => {
             if (
                 row.eventPluginId !== params.caller.pluginId
                 || row.eventLocalId === null
@@ -645,6 +648,7 @@ export async function readAutomationEventStoredDefinitionsV1(params: Readonly<{
                 || row.definitionEnvelope === null
             ) fail("event_contribution_not_current");
             const contribution = contributions.get(row.eventLocalId);
+            if (!contribution && skipMissingEvents) return [];
             if (!contribution || !contribution.payloadSchema) fail("event_contribution_not_current");
             const selectedTransport = finitePreviewRead ? row.observationTransport : input.transport.kind;
             const observationTransport = selectedTransport === "checkpointedPull"
@@ -722,7 +726,7 @@ export async function readAutomationEventStoredDefinitionsV1(params: Readonly<{
             if (envelope.kind !== "available") fail("definition_content_unavailable");
             const observationOnly = parseAutomationObservationOnlyDefinitionV1(row.automation.templateCiphertext);
             if (observationOnly && observationOnly.templateVersion !== row.automation.templateVersion) fail("definition_content_unavailable");
-            return AutomationEventStoredDefinitionProjectionV1Schema.parse({
+            return [AutomationEventStoredDefinitionProjectionV1Schema.parse({
                 ...(observationOnly ? { observationOnly: { kind: "observationOnly" } } : {}),
                 ...(row.automation.deploymentPreviewRole === 'preview_admission' && row.automation.deploymentEnvironmentId
                     ? { deploymentPreview: { serverId: serverIdentityId, environmentId: row.automation.deploymentEnvironmentId } } : {}),
@@ -741,7 +745,7 @@ export async function readAutomationEventStoredDefinitionsV1(params: Readonly<{
                 subjectServerId: serverIdentityId,
                 subjectProjections: contribution.automation.subjects,
                 subjectKinds: contribution.subjectKinds,
-            });
+            })];
         });
         const finalRow = pageRows.at(-1);
         return AutomationEventStoredDefinitionsReadResultV1Schema.parse({

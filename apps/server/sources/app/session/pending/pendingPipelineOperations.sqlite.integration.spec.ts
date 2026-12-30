@@ -1,14 +1,27 @@
+import { INPUT_STOPPED_BEFORE_READ, INPUT_STOPPED_DELIVERY_UNCERTAIN } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import type { Socket } from 'socket.io';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { registerSessionMessageRoutes } from '@/app/api/routes/session/registerSessionMessageRoutes';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { eventRouter } from '@/app/events/eventRouter';
+import { publishAcceptedPendingSettlement, publishPendingInputAdmissionSettlement } from './publishPendingSettlement';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
+import { buildAttachmentMessageMeta, buildUploadedAttachment } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
+import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
+import { encodeSessionTeamCredentialSlotKeyV1 } from '@happier-dev/protocol/teams';
+import { createPlannedSessionTeamCredentialFixture } from '@/app/teams/credentials/sessionBinding.testkit';
 import { readSessionMemoryPushedFactsV1 } from '@happier-dev/protocol/changes';
 import { CONTINUATION_LOCAL_ID_PREFIX } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { db, getActivePrismaRuntime } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
+import { drainHomeCloudPendingInputs } from '@/app/session/cloud/drainHomeCloudPendingInputs';
+import { enqueueAdmittedHomeCloudInput } from '@/app/session/cloud/enqueueAdmittedHomeCloudInput';
+import { createHomeCloudTurnPort } from '@/app/session/cloud/homeCloudTurnPort';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { applySessionTurnMutation } from '@/app/session/sessionWriteService';
 import { readCommittedSessionMessageInTx } from '@/app/session/messages/readCommittedSessionMessage';
 import { inTx } from '@/storage/inTx';
@@ -19,7 +32,8 @@ import { parseAccountStoredContentCompatibilityHttpHeadersV1 } from '@happier-de
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { createFakeSocket } from '@/app/api/testkit/socketHarness';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
-import { blockPendingDelivery, deletePendingMessage, discardPendingMessage, enqueuePendingMessage, listPendingMessages, materializeNextPendingMessage, resolveAcceptedPendingDelivery, restorePendingMessage, settlePendingInputAdmission, updatePendingMessage } from './pendingMessageService';
+import { publishSessionUsageLimitWaitInTx } from '@/app/session/metadata/sessionUsageLimitWait';
+import { blockPendingDelivery, deletePendingMessage, discardPendingMessage, enqueuePendingMessage, listPendingMessages, materializeNextPendingMessage, resolveAcceptedPendingDelivery, restorePendingMessage, sendPendingDeliveryAsNew, settlePendingInputAdmission, updatePendingMessage, updatePendingRequestedAction } from './pendingMessageService';
 
 const SERVER_IDENTITY_ID = 'srv_01234567890123456789012345678901';
 const authentication = createPresentUserSessionAccessAuthentication();
@@ -27,9 +41,12 @@ const authentication = createPresentUserSessionAccessAuthentication();
 /** Prisma operations per hot-turn event on the shipped SQLite light server (real IO, observed at Prisma's request adapter). */
 describe('pending pipeline operations per turn event (real SQLite)', () => {
     let harness: LightSqliteHarness;
+    const statementKinds = new AsyncLocalStorage<string[]>();
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-pending-pipeline-ops-', initAuth: false,
-            env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_SERVER_IDENTITY_ID: SERVER_IDENTITY_ID } });
+            onSqliteStatementAttempt: sql => { statementKinds.getStore()?.push(sql.trimStart().split(/\s+/, 1)[0].toUpperCase()); },
+            env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: '1',
+                HAPPIER_SERVER_IDENTITY_ID: SERVER_IDENTITY_ID } });
     }, 120_000);
     afterAll(async () => { if (harness) await harness.close(); });
     afterEach(() => { harness.resetEnv(); });
@@ -48,6 +65,83 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
         } } });
         return { owner, machine, session };
     }
+
+    it.each(['text', 'picture-only'] as const)('resolves a live %s Message Action reference before and after provider acceptance', async kind => {
+        const { owner, machine, session } = await placedSession();
+        const socket = createFakeSocket() as unknown as Socket;
+        const presence = createSessionPublisherPresence();
+        const binding = { accountId: owner.id, sessionId: session.id, machineId: machine.id };
+        const registered = await presence.registerPublisher({ socket, binding,
+            completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+        if (registered.status !== 'registered') throw new Error('Expected the placed publisher to be admitted');
+        const publisherAuthority = { ...binding, committedFence: registered.committedFence };
+        const localId = randomUUID();
+        const turnId = randomUUID();
+        const context = { actorUserId: owner.id, sessionId: session.id };
+        const picture = buildUploadedAttachment({
+            id: 'uploaded-picture', name: 'Screenshot.png', mimeType: 'image/png',
+            path: 'uploads/Screenshot.png', sizeBytes: 42,
+            attachmentHandle: { v: 1, sessionId: session.id, id: 'picture-storage-handle' },
+        });
+        const content = { t: 'plain', v: { role: 'user',
+            content: { type: 'text', text: kind === 'text' ? 'Follow-up prompt' : 'Agent-facing input' },
+            ...(kind === 'picture-only' ? { meta: {
+                displayText: formatInlineReferenceTokenV1({ label: 'Image #1', ref: `attachment:${picture.id}` }),
+                ...buildAttachmentMessageMeta([picture]),
+            } } : {}),
+        } } as const;
+
+        expect(await enqueuePendingMessage({ ...context, authentication, localId, messageRole: 'user',
+            requestedAction: { v: 1, kind: 'send_now' }, content })).toMatchObject({ ok: true, didWrite: true });
+        expect(await materializeNextPendingMessage({ ...context, publisherAuthority, deliveryState: 'provider',
+            deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' })).toMatchObject({ ok: true, didMaterialize: true });
+        const admitted = await settlePendingInputAdmission({ ...context, publisherAuthority, localId,
+            decision: { kind: 'admit', finalContent: content } });
+        expect(admitted).toMatchObject({ ok: true, result: { status: 'accepted' } });
+        if (!admitted.ok || !admitted.message) throw new Error('Expected admission to publish the transcript input');
+        const messageId = admitted.message.id;
+
+        const emit = vi.spyOn(eventRouter, 'emitUpdate');
+        function readPublishedReference() {
+            const update = emit.mock.calls.map(([event]) => event.payload.body).find(body =>
+                (body.t === 'new-message' || body.t === 'message-updated') && body.delivery === 'full' && body.message.id === messageId);
+            if (!update || !('message' in update) || !update.message?.messageActionReference) {
+                throw new Error('Expected the live transcript update to carry the Message Action reference');
+            }
+            return update.message.messageActionReference;
+        }
+        try {
+            await publishPendingInputAdmissionSettlement({ ...context, result: admitted });
+            const admittedReference = readPublishedReference();
+
+            await withAuthenticatedTestApp(registerSessionMessageRoutes, async app => {
+                async function resolveReference(reference: typeof admittedReference) {
+                    const response = await app.inject({ method: 'POST',
+                        url: `/v1/sessions/${session.id}/messages/action-reference/resolve`,
+                        headers: { 'x-test-user-id': owner.id }, payload: reference });
+                    expect(response.statusCode).toBe(200);
+                    return response.json();
+                }
+                const available = { status: 'available', message: { messageId, messageRole: 'user' } };
+                expect(await resolveReference(admittedReference)).toMatchObject(available);
+                expect(await applySessionTurnMutation({ ...context, authentication, mutation: {
+                    v: 1, sessionId: session.id, mutationId: randomUUID(), action: 'begin', turnId,
+                    startingInputId: localId, observedAt: Date.now(),
+                } })).toMatchObject({ ok: true, didApply: true });
+                expect(await resolveReference(admittedReference)).toMatchObject(available);
+
+                const delivery = { kind: 'newTurn', turnId } as const;
+                const delivered = await resolveAcceptedPendingDelivery({ ...context, publisherAuthority, localId, acceptedTurn: delivery,
+                    acceptedDelivery: { t: 'plain', v: { v: 1, acceptedAtMs: Date.now(), delivery } } });
+                expect(delivered).toMatchObject({ ok: true, didResolve: true, message: { id: messageId } });
+                emit.mockClear();
+                await publishAcceptedPendingSettlement({ ...context, result: delivered });
+                expect(await resolveReference(readPublishedReference())).toMatchObject(available);
+            });
+        } finally {
+            emit.mockRestore();
+        }
+    });
 
     /** Operations caused by `run`, attributed by async context (as the live per-context counter does), so a prior event's after-commit work is excluded. */
     async function operations<T>(run: () => Promise<T>): Promise<{ result: T; operations: string[] }> {
@@ -70,6 +164,226 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
     const count = (operations: readonly string[], predicate: (operation: string) => boolean) => operations.filter(predicate).length;
     const placementRead = (operation: string) => /^(Machine|ManagedMachine|AccessKey)\./.test(operation);
     const sessionRead = (operation: string) => operation.startsWith('Session.find');
+
+    async function bindTeamModel(sessionId: string, mode: 'direct' | 'brokered') {
+        const { team, resource } = await createPlannedSessionTeamCredentialFixture('personal_allowed');
+        if (mode === 'direct') {
+            await db.teamCredentialResource.update({ where: { id: resource.id }, data: { disclosureCeiling: 'direct_allowed' } });
+        }
+        await db.sessionTeamCredentialBinding.create({ data: {
+            sessionId,
+            slotKind: `provider_model:${mode}`,
+            slotKey: Buffer.from(encodeSessionTeamCredentialSlotKeyV1({ kind: 'provider_model' })),
+            resourceId: resource.id,
+            resourceRevision: resource.revision,
+        } });
+        async function grant(accountId: string) {
+            const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId, role: 'member' } });
+            await db.teamCredentialMemberGrant.create({ data: { resourceId: resource.id, teamMembershipId: membership.id, deliveryMode: mode } });
+            return (status: 'active' | 'suspended') => db.teamMembership.update({ where: { id: membership.id }, data: { status } });
+        }
+        return { grant, resourceId: resource.id };
+    }
+
+    async function inviteEditor(ownerId: string, sessionId: string) {
+        const editor = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId, createdByAccountId: ownerId,
+            accountId: editor.id, accessLevel: 'edit', canApprovePermissions: false } });
+        return editor.id;
+    }
+
+    function beginMutation(sessionId: string, turnId: string = randomUUID(), startingInputId?: string) {
+        return { v: 1, action: 'begin', sessionId, turnId, startingInputId, mutationId: randomUUID(), observedAt: Date.now() } as const;
+    }
+
+    async function expectNoWithdrawnEffect(sessionId: string, localId: string) {
+        expect(await db.sessionMessage.findUnique({ where: { sessionId_localId: { sessionId, localId } } })).toBeNull();
+        expect(await db.usageEvent.count({ where: { sessionId } })).toBe(0);
+    }
+
+    async function placedTeamInput(mode: 'direct' | 'brokered', encryptionMode: 'plain' | 'e2ee') {
+        const { owner, machine, session } = await placedSession();
+        await db.session.update({ where: { id: session.id }, data: { encryptionMode } });
+        const { grant, resourceId } = await bindTeamModel(session.id, mode);
+        const setOwnerStatus = await grant(owner.id);
+        const binding = { accountId: owner.id, sessionId: session.id, machineId: machine.id };
+        const registered = await createSessionPublisherPresence().registerPublisher({ socket: createFakeSocket() as unknown as Socket,
+            binding, completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+        if (registered.status !== 'registered') throw new Error('Expected the placed publisher to be admitted');
+        const publisherAuthority = { ...binding, committedFence: registered.committedFence };
+        const context = { actorUserId: owner.id, sessionId: session.id };
+        const content = encryptionMode === 'e2ee' ? { t: 'encrypted', c: 'sealed-by-the-sender' } as const
+            : { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'prompt' } } } as const;
+        const enqueue = async (localId: string, actorUserId = owner.id, reply?: { mode: 'wait' }) => {
+            expect(await enqueuePendingMessage({ ...context, actorUserId, localId, authentication, content, messageRole: 'user',
+                requestedAction: { v: 1, kind: 'send_now' }, ...(reply ? { reply } : {}) })).toMatchObject({ ok: true, didWrite: true });
+        };
+        return {
+            owner, session, context, enqueue, grant, resourceId, setOwnerStatus,
+            begin: (turnId?: string, startingInputId?: string) => applySessionTurnMutation({
+                actorUserId: owner.id, authentication, mutation: beginMutation(session.id, turnId, startingInputId),
+            }),
+            claim: () => materializeNextPendingMessage({ ...context, publisherAuthority, deliveryState: 'provider',
+                deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' }),
+            accept: async (localId: string) => {
+                expect(await settlePendingInputAdmission({ ...context, localId, publisherAuthority,
+                    decision: { kind: 'admit', finalContent: content } })).toMatchObject({ ok: true, result: { status: 'accepted', localId } });
+                expect(await resolveAcceptedPendingDelivery({ ...context, publisherAuthority, localId }))
+                    .toMatchObject({ ok: true, didResolve: true, message: { localId } });
+            },
+        };
+    }
+
+    it.each([
+        ['direct', 'plain'], ['direct', 'e2ee'], ['brokered', 'plain'], ['brokered', 'e2ee'],
+    ] as const)('checks a %s Team binding at the first claim of a %s input', async (mode, encryptionMode) => {
+        const f = await placedTeamInput(mode, encryptionMode);
+        await f.enqueue('handed-out');
+        expect(await f.claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: 'handed-out', providerAction: 'send' } });
+
+        await f.enqueue('withdrawn', f.owner.id, { mode: 'wait' });
+        await f.setOwnerStatus('suspended');
+        expect(await f.claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: 'handed-out', providerAction: 'send' } });
+        await f.accept('handed-out');
+
+        expect(await f.claim()).toMatchObject({ ok: true, didMaterialize: false, pendingStateChanged: true, pendingCount: 0, pendingBlockedCount: 0 });
+        expect(await listPendingMessages({ ...f.context, authentication })).toMatchObject({
+            ok: true,
+            pending: [expect.objectContaining({ localId: 'withdrawn', deliveryStatus: expect.objectContaining({
+                status: 'blocked', reason: 'team_access_removed', disposition: 'rejected_before_effect',
+                runtimeIssueV1: expect.objectContaining({ code: 'team_access_removed', source: 'team_credential',
+                    failureCause: expect.objectContaining({ providerErrorCode: 'access_removed' }) }),
+            }) })],
+        });
+        expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: f.session.id, localId: 'withdrawn' } } }))
+            .toMatchObject({ providerAction: null,
+                replyProgress: { outcome: { kind: 'failed', runtimeIssueV1: { code: 'team_access_removed' } } } });
+
+        if (mode === 'brokered') {
+            const turnId = randomUUID();
+            expect(await f.begin(turnId, 'handed-out')).toMatchObject({ ok: true, didApply: true });
+            expect(await db.sessionTurn.findUniqueOrThrow({ where: { sessionId_turnId: { sessionId: f.session.id, turnId } } }))
+                .toMatchObject({ usageActorAccountId: f.owner.id, teamCredentialResourceId: f.resourceId, credentialDeliveryMode: mode });
+        } else {
+            expect(await f.begin()).toMatchObject({ ok: false, code: 'session_team_credential_binding_rejected', reason: 'access_removed' });
+        }
+        await expectNoWithdrawnEffect(f.session.id, 'withdrawn');
+
+        await f.setOwnerStatus('active');
+        const sentAgain = await sendPendingDeliveryAsNew({ ...f.context, authentication, localId: 'withdrawn' });
+        expect(sentAgain).toMatchObject({ ok: true, didWrite: true });
+        if (!sentAgain.ok) throw new Error('Expected Send Again to create a new input');
+        expect(await f.claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: sentAgain.newLocalId } });
+    });
+
+    it.each(['direct', 'brokered'] as const)('hands out an invited editor’s input on a Machine with the owner’s %s Team access', async mode => {
+        const f = await placedTeamInput(mode, 'plain');
+        const editorId = await inviteEditor(f.owner.id, f.session.id);
+        expect(await applySessionTurnMutation({ actorUserId: editorId, authentication, mutation: beginMutation(f.session.id) }))
+            .toMatchObject({ ok: false, code: 'session_team_credential_binding_rejected', reason: 'session_owner_mismatch' });
+        await f.enqueue('invited-editor', editorId);
+
+        expect(await f.claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: 'invited-editor' } });
+        await f.accept('invited-editor');
+        const turnId = randomUUID();
+        expect(await f.begin(turnId)).toMatchObject({ ok: true, didApply: true });
+        expect(await db.sessionTurn.findUniqueOrThrow({ where: { sessionId_turnId: { sessionId: f.session.id, turnId } } }))
+            .toMatchObject({ usageActorAccountId: f.owner.id, teamCredentialResourceId: f.resourceId, credentialDeliveryMode: mode });
+    });
+
+    it.each(['direct', 'brokered'] as const)('blocks an invited Team member’s input after the Machine publisher loses %s access', async mode => {
+        const f = await placedTeamInput(mode, 'plain');
+        const editorId = await inviteEditor(f.owner.id, f.session.id);
+        await f.grant(editorId);
+        if (mode === 'brokered') {
+            await f.enqueue('accepted', editorId);
+            expect(await f.claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: 'accepted' } });
+            await f.accept('accepted');
+        }
+        await f.enqueue('invited-member', editorId);
+        await f.setOwnerStatus('suspended');
+
+        expect(await f.claim()).toMatchObject({ ok: true, didMaterialize: false, pendingStateChanged: true });
+        expect(await listPendingMessages({ ...f.context, authentication })).toMatchObject({
+            ok: true, pending: [{ localId: 'invited-member', deliveryStatus: { status: 'blocked', reason: 'team_access_removed' } }],
+        });
+        if (mode === 'brokered') {
+            const turnId = randomUUID();
+            expect(await f.begin(turnId, 'accepted')).toMatchObject({ ok: true, didApply: true });
+            expect(await db.sessionTurn.findUniqueOrThrow({ where: { sessionId_turnId: { sessionId: f.session.id, turnId } } }))
+                .toMatchObject({ usageActorAccountId: f.owner.id, teamCredentialResourceId: f.resourceId, credentialDeliveryMode: mode });
+        } else {
+            expect(await f.begin()).toMatchObject({ ok: false, code: 'session_team_credential_binding_rejected', reason: 'access_removed' });
+        }
+        await expectNoWithdrawnEffect(f.session.id, 'invited-member');
+    });
+
+    it.each(['direct', 'brokered'] as const)('uses the admitted requester at claim and begin on Home with a %s Team binding', async mode => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain', active: true } });
+        const placement = { kind: 'home', homeId: await getOrCreateServerIdentityId(), accountId: owner.id, sessionId: session.id } as const;
+        const publisher = { ...placement, publisherGeneration: 4n };
+        const activeAt = new Date();
+        await db.session.update({ where: { id: session.id }, data: { runtimeMachineTarget: placement,
+            lastActiveAt: activeAt, publisherGeneration: publisher.publisherGeneration, publisherGenerationLastActiveAt: activeAt } });
+        const { grant, resourceId } = await bindTeamModel(session.id, mode);
+        await grant(owner.id);
+        const removedId = await inviteEditor(owner.id, session.id);
+        const allowedId = await inviteEditor(owner.id, session.id);
+        const setRemovedStatus = await grant(removedId);
+        await grant(allowedId);
+        const removedRequester = { accountId: removedId, requestId: 'request-removed', authentication };
+        const allowedRequester = { accountId: allowedId, requestId: 'request-allowed', authentication };
+        const reportPublicationFailure = (error: unknown) => { throw error; };
+        const enqueue = async (localId: string, requester: typeof removedRequester) => {
+            expect(await enqueueAdmittedHomeCloudInput({ placement, localId, text: localId, requester, reportPublicationFailure }))
+                .toMatchObject({ ok: true, didWrite: true });
+        };
+        const target = { actorUserId: owner.id, sessionId: session.id, publisherAuthority: publisher };
+        const drain = (dispatchTurn: Parameters<typeof drainHomeCloudPendingInputs>[0]['dispatchTurn']) => drainHomeCloudPendingInputs({
+            publisher, signal: new AbortController().signal, readPermissionCeiling: () => 'default',
+            readDispatchSelection: async admission => ({ ok: true, modelRef: 'automatic', sessionSelection: admission?.sessionSelection }),
+            reportPublicationFailure,
+            dispatchTurn,
+        });
+        if (mode === 'brokered') {
+            await enqueue('accepted', removedRequester);
+            await drain(async ({ turn, localId }) => {
+                expect(localId).toBe('accepted');
+                expect(turn.requester?.accountId).toBe(removedId);
+                expect(await resolveAcceptedPendingDelivery({ ...target, localId }))
+                    .toMatchObject({ ok: true, didResolve: true, message: { localId } });
+            });
+        }
+        await enqueue('removed', removedRequester);
+        await enqueue('allowed', allowedRequester);
+        await setRemovedStatus('suspended');
+
+        const dispatched: string[] = [];
+        await drain(async ({ turn, localId }) => {
+            dispatched.push(localId);
+            const mutation = beginMutation(session.id, randomUUID(), localId);
+            await createHomeCloudTurnPort(publisher, () => turn.requester).enqueueSessionTurnMutation(mutation);
+            expect(await db.sessionTurn.findUniqueOrThrow({ where: { sessionId_turnId: { sessionId: session.id, turnId: mutation.turnId } } }))
+                .toMatchObject({ usageActorAccountId: allowedId, teamCredentialResourceId: resourceId, credentialDeliveryMode: mode });
+            expect(await resolveAcceptedPendingDelivery({ ...target, localId })).toMatchObject({ ok: true, didResolve: true });
+        });
+        expect(dispatched).toEqual(['allowed']);
+        expect(await listPendingMessages({ actorUserId: owner.id, sessionId: session.id, authentication })).toMatchObject({
+            ok: true, pending: [{ localId: 'removed', deliveryStatus: { status: 'blocked', reason: 'team_access_removed' } }],
+        });
+        if (mode === 'brokered') {
+            const mutation = beginMutation(session.id, randomUUID(), 'accepted');
+            expect(await applySessionTurnMutation({ homePublisher: publisher, homeTurnRequester: removedRequester, mutation }))
+                .toMatchObject({ ok: true, didApply: true });
+            expect(await db.sessionTurn.findUniqueOrThrow({ where: { sessionId_turnId: { sessionId: session.id, turnId: mutation.turnId } } }))
+                .toMatchObject({ usageActorAccountId: removedId, teamCredentialResourceId: resourceId, credentialDeliveryMode: mode });
+        } else {
+            expect(await applySessionTurnMutation({ homePublisher: publisher, homeTurnRequester: removedRequester, mutation: beginMutation(session.id) }))
+                .toMatchObject({ ok: false, code: 'session_team_credential_binding_rejected', reason: 'access_removed' });
+        }
+        await expectNoWithdrawnEffect(session.id, 'removed');
+    });
 
     it.each(['provider_rejected_before_acceptance', 'provider_unavailable_before_acceptance'] as const)(
         'clears a claimed automatic Continue on %s and keeps a refused typed input',
@@ -109,12 +423,175 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
         },
     );
 
+    it.each([false, true])('only releases a successor past uncertain steer custody after the person stopped it (%s)', async stopped => {
+        const { owner, machine, session } = await placedSession();
+        const binding = { accountId: owner.id, sessionId: session.id, machineId: machine.id };
+        const registered = await createSessionPublisherPresence().registerPublisher({ socket: createFakeSocket() as unknown as Socket,
+            binding, completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+        if (registered.status !== 'registered') throw new Error('Expected the placed publisher to be admitted');
+        const publisherAuthority = { ...binding, committedFence: registered.committedFence };
+        const actor = { actorUserId: owner.id, sessionId: session.id };
+        const queue = (localId: string, kind: 'enqueue' | 'steer_now' = 'enqueue') => enqueuePendingMessage({ ...actor, localId, authentication,
+            messageRole: 'user', requestedAction: { v: 1, kind },
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: localId } } } });
+        const claim = (foregroundState: 'active_steerable' | 'ready' = 'ready') => materializeNextPendingMessage({ ...actor, deliveryState: 'provider',
+            deliveryTiming: 'after_foreground_ready', foregroundState, publisherAuthority });
+        await queue('second', 'steer_now');
+        expect(await claim('active_steerable')).toMatchObject({ ok: true, didMaterialize: true, message: { localId: 'second' } });
+        expect(await blockPendingDelivery({ ...actor, localId: 'second', publisherAuthority, reason: 'delivery_outcome_uncertain',
+            ...(stopped ? { runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed',
+                source: 'agent_session_error', code: INPUT_STOPPED_DELIVERY_UNCERTAIN, occurredAt: Date.now() } } : {}),
+        })).toMatchObject({ ok: true, didUpdate: true });
+        await queue('third');
+        const next = await claim();
+        expect(next).toMatchObject(stopped
+            ? { ok: true, didMaterialize: true, message: { localId: 'third' } }
+            : { ok: true, didMaterialize: false, deferredReason: 'waiting_for_predecessor' });
+        if (stopped) {
+            const successor = { ...actor, publisherAuthority, localId: 'third' };
+            expect(await settlePendingInputAdmission({ ...successor, decision: { kind: 'admit',
+                finalContent: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'third' } } } } }))
+                .toMatchObject({ ok: true, result: { status: 'accepted' } });
+            expect(await resolveAcceptedPendingDelivery(successor)).toMatchObject({ ok: true, didResolve: true });
+            expect(await claim()).toMatchObject({ ok: true, didMaterialize: false });
+        }
+        expect(await listPendingMessages({ ...actor, authentication })).toMatchObject({ ok: true, pending: expect.arrayContaining([
+            expect.objectContaining({
+                localId: 'second', status: 'queued',
+                deliveryStatus: expect.objectContaining({
+                    status: 'blocked', reason: 'delivery_outcome_uncertain',
+                    ...(stopped ? { runtimeIssueV1: expect.objectContaining({ code: INPUT_STOPPED_DELIVERY_UNCERTAIN }) } : {}),
+                }),
+            }),
+        ]) });
+    });
+
+    it('offers later ordinary input after a definitive attachment refusal and retains exact retry', async () => {
+        const { owner, machine, session } = await placedSession();
+        const binding = { accountId: owner.id, sessionId: session.id, machineId: machine.id };
+        const registered = await createSessionPublisherPresence().registerPublisher({ socket: createFakeSocket() as unknown as Socket,
+            binding, completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+        if (registered.status !== 'registered') throw new Error('Expected the placed publisher to be admitted');
+        const publisherAuthority = { ...binding, committedFence: registered.committedFence };
+        const actor = { actorUserId: owner.id, sessionId: session.id };
+        const queue = (localId: string) => enqueuePendingMessage({ ...actor, localId, authentication,
+            messageRole: 'user', requestedAction: { v: 1, kind: 'enqueue' },
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: localId } } } });
+        const claim = () => materializeNextPendingMessage({ ...actor, deliveryState: 'provider',
+            deliveryTiming: 'after_foreground_ready', foregroundState: 'ready', publisherAuthority });
+        const original = { ...actor, localId: 'attachment', publisherAuthority };
+        const successor = { ...actor, localId: 'ordinary', publisherAuthority };
+        expect(await queue(original.localId)).toMatchObject({ ok: true, didWrite: true });
+        expect(await claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: original.localId } });
+        expect(await blockPendingDelivery({ ...original, reason: 'provider_rejected_before_acceptance',
+            runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', source: 'dependency_failure',
+                code: 'composer_attachment_resolution_failed', occurredAt: Date.now(),
+                failureCause: { phase: 'turn_start', failureReason: 'unknown', code: 'composer_attachment_resolution_failed', retryable: false } },
+        })).toMatchObject({ ok: true, didUpdate: true });
+        expect(await queue(successor.localId)).toMatchObject({ ok: true, didWrite: true });
+        expect(await claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: successor.localId } });
+        expect(await settlePendingInputAdmission({ ...successor, decision: { kind: 'admit',
+            finalContent: { t: 'plain', v: { role: 'user', content: { type: 'text', text: successor.localId } } } } }))
+            .toMatchObject({ ok: true, result: { status: 'accepted' } });
+        expect(await resolveAcceptedPendingDelivery(successor)).toMatchObject({ ok: true, didResolve: true });
+        expect(await claim()).toMatchObject({ ok: true, didMaterialize: false });
+        expect(await listPendingMessages({ ...actor, authentication })).toMatchObject({ ok: true, pending: expect.arrayContaining([
+            expect.objectContaining({ localId: original.localId, status: 'queued',
+                deliveryStatus: expect.objectContaining({ status: 'blocked', reason: 'provider_rejected_before_acceptance' }) }),
+        ]) });
+        expect(await updatePendingRequestedAction({ ...actor, localId: original.localId, authentication,
+            requestedAction: { v: 1, kind: 'send_now' } })).toMatchObject({ ok: true, didUpdate: true });
+        expect(await claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: original.localId } });
+    });
+
+    it.each(['accepted', 'refused before acceptance'] as const)(
+        'offers the waiting person’s input when quota clears without a continuation (%s)', async failure => {
+        const { owner, machine, session } = await placedSession();
+        const binding = { accountId: owner.id, sessionId: session.id, machineId: machine.id };
+        const registered = await createSessionPublisherPresence().registerPublisher({ socket: createFakeSocket() as unknown as Socket,
+            binding, completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+        if (registered.status !== 'registered') throw new Error('Expected the placed publisher to be admitted');
+        const publisherAuthority = { ...binding, committedFence: registered.committedFence };
+        const actor = { actorUserId: owner.id, sessionId: session.id };
+        const original = { ...actor, localId: randomUUID(), publisherAuthority };
+        const person = { ...actor, localId: randomUUID() };
+        const sendInput = (input: typeof person, text: string) => enqueuePendingMessage({ ...input, authentication,
+            messageRole: 'user', requestedAction: { v: 1, kind: 'enqueue' },
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text } } } });
+        const claim = () => materializeNextPendingMessage({ ...actor, deliveryState: 'provider',
+            deliveryTiming: 'after_foreground_ready', foregroundState: 'ready', publisherAuthority });
+        expect(await sendInput(original, 'Workflow input')).toMatchObject({ ok: true, didWrite: true });
+        expect(await claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: original.localId } });
+        const refusal = { v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit',
+            code: 'insufficient_quota', occurredAt: Date.now() } as const;
+        if (failure === 'refused before acceptance') {
+            expect(await blockPendingDelivery({ ...original, reason: 'provider_rejected_before_acceptance',
+                runtimeIssueV1: refusal })).toMatchObject({ ok: true, didUpdate: true });
+        } else {
+            expect(await settlePendingInputAdmission({ ...original, decision: { kind: 'admit',
+                finalContent: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Workflow input' } } } } }))
+                .toMatchObject({ ok: true, result: { status: 'accepted' } });
+            expect(await resolveAcceptedPendingDelivery(original)).toMatchObject({ ok: true, didResolve: true });
+        }
+        const publishWait = (intentRevision: number, wait: Parameters<typeof publishSessionUsageLimitWaitInTx>[1]['wait']) =>
+            inTx(tx => publishSessionUsageLimitWaitInTx(tx, { sessionId: session.id, accountId: owner.id,
+                archived: false, intentRevision, wait }));
+        await publishWait(1, { status: 'armed', dueAtMs: Date.now() + 60_000 });
+        expect(await sendInput(person, 'Person already waiting')).toMatchObject({ ok: true, didWrite: true });
+        expect(await claim()).toMatchObject({ ok: true, didMaterialize: false, deferredReason: 'waiting_for_quota_reset' });
+
+        const stop = (occurredAt: number) => blockPendingDelivery({ ...actor, localId: original.localId, authentication,
+            reason: 'provider_rejected_before_acceptance',
+            runtimeIssueV1: { ...refusal, code: INPUT_STOPPED_BEFORE_READ, occurredAt },
+        });
+        expect(await stop(refusal.occurredAt - 1)).toMatchObject({ ok: false,
+            error: failure === 'accepted' ? 'not-found' : 'delivery-settlement-conflict' });
+        if (failure === 'refused before acceptance') {
+            expect(await stop(refusal.occurredAt)).toMatchObject({ ok: true, didUpdate: true });
+            expect(await stop(refusal.occurredAt)).toMatchObject({ ok: true, didUpdate: false });
+            expect(await listPendingMessages({ ...actor, authentication })).toMatchObject({ ok: true, pending: expect.arrayContaining([
+                expect.objectContaining({ localId: original.localId, deliveryStatus: expect.objectContaining({ runtimeIssueV1: expect.objectContaining({ code: INPUT_STOPPED_BEFORE_READ }) }) }),
+                expect.objectContaining({ localId: person.localId, status: 'queued' }),
+            ]) });
+        } else {
+            expect(await stop(refusal.occurredAt)).toMatchObject({ ok: false, error: 'not-found' });
+        }
+        // Isolate Home's decision after the owner's cancelled wait has reached its projection.
+        await publishWait(2, { status: 'cleared', dueAtMs: null });
+        expect(await claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: person.localId } });
+    });
+
+    it.each([1, 5, 20])('measures a scalar claim with %i waiting messages', async waiting => {
+        const { owner, machine, session } = await placedSession();
+        const binding = { accountId: owner.id, sessionId: session.id, machineId: machine.id };
+        const registered = await createSessionPublisherPresence().registerPublisher({ socket: createFakeSocket() as unknown as Socket,
+            binding, completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+        if (registered.status !== 'registered') throw new Error('Expected the placed publisher to be admitted');
+        const context = { actorUserId: owner.id, sessionId: session.id };
+        for (let index = 0; index < waiting; index++) {
+            const localId = `pending-${index}`;
+            expect(await enqueuePendingMessage({ ...context, authentication, localId, messageRole: 'user',
+                requestedAction: { v: 1, kind: 'enqueue' },
+                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: localId } } },
+            })).toMatchObject({ ok: true, didWrite: true });
+        }
+        const sql: string[] = [];
+        const measured = await statementKinds.run(sql, () => operations(() => materializeNextPendingMessage({ ...context, deliveryState: 'provider',
+            deliveryTiming: 'after_foreground_ready', foregroundState: 'ready',
+            publisherAuthority: { ...binding, committedFence: registered.committedFence } })));
+        expect(measured.result).toMatchObject({ ok: true, didMaterialize: true, message: { localId: 'pending-0' } });
+        expect(sql.length).toBeGreaterThan(0);
+        process.stdout.write(`STEERMANY_SCALAR_SQLITE_OPS waiting=${waiting} sql=${sql.length} requests=${measured.operations.length} statements=${sql.join(',')}\n`);
+    });
+
     it('sends one message deciding the Machine target once', async () => {
         const f = await placedSession();
         await send(f);
         const measured = await operations(() => send(f));
         expect(measured.result).toMatchObject({ ok: true, activationTarget: { machinePublication: { target: { machineId: f.machine.id } } } });
         console.info('PENDING_SEND_OPS', measured.operations.length, JSON.stringify(measured.operations));
+        // A Send without helpers has no return bookkeeping. Count reads and writes across the whole path.
+        expect(measured.operations).toHaveLength(23);
         // The lock audience reads stored placement and its controllers once (single writer: nothing to re-check);
         // Machine admission runs once under the lock and arming reuses it. RED (HEAD 16752d681eb): 26 placement reads.
         expect(count(measured.operations, placementRead)).toBe(7);
@@ -177,6 +654,7 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
         // One read of the fenced Session row serves admission, rejoin and the drain decision (the other three are the
         // publisher fence, the activation reconcile and the post-update publication read). RED (HEAD e4edd8f0a7d): 7.
         expect(count(materialized.operations, operation => /^Session\.findUnique(OrThrow)?$/.test(operation))).toBe(5);
+        expect(count(materialized.operations, operation => operation.startsWith('SessionTeamCredentialBinding.'))).toBeLessThanOrEqual(1);
         // The retained row: one read under the lock that also serves domain validation and the reply check, and
         // one custody carry onto the Message. SQLite's fence locks no rows, so it runs no lock-audience census
         // and reads no row before it. RED: 6, then 3 (HEAD 3ba6310f489).
@@ -186,6 +664,123 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
         expect(count(settled.operations, operation => /^Session\.findUnique(OrThrow)?$/.test(operation))).toBe(3);
         // The resolved row and one custody carry. RED: 3.
         expect(count(accepted.operations, pendingRowRead)).toBe(2);
+    });
+
+    it.each(['accepted', 'returned at quota'] as const)('steers the compatible waiting prefix with separate custody (%s)', async (result) => {
+        const { owner, machine, session } = await placedSession();
+        const editor = await inviteEditor(owner.id, session.id);
+        const binding = { accountId: owner.id, sessionId: session.id, machineId: machine.id };
+        const registered = await createSessionPublisherPresence().registerPublisher({ socket: createFakeSocket() as unknown as Socket,
+            binding, completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+        if (registered.status !== 'registered') throw new Error('Expected the placed publisher to be admitted');
+        const context = { actorUserId: owner.id, sessionId: session.id };
+        const publisherAuthority = { ...binding, committedFence: registered.committedFence };
+        const content = (text: string) => ({ t: 'plain', v: { role: 'user', content: { type: 'text', text } } } as const);
+        const enqueue = async (localId: string, actorUserId = owner.id) => {
+            expect(await enqueuePendingMessage({ ...context, actorUserId, localId, authentication, messageRole: 'user',
+                requestedAction: { v: 1, kind: 'enqueue' }, content: content(localId) })).toMatchObject({ ok: true, didWrite: true });
+        };
+        const claim = (foregroundState: 'ready' | 'active_steerable', togetherWithLocalId?: string) =>
+            materializeNextPendingMessage({ ...context, publisherAuthority, deliveryState: 'provider',
+                deliveryTiming: 'after_foreground_ready', foregroundState, togetherWithLocalId });
+        const turnId = randomUUID();
+        const accept = async (localId: string, kind: 'newTurn' | 'steer', text = localId, acceptedTurnId = turnId) => {
+            expect(await settlePendingInputAdmission({ ...context, publisherAuthority, localId,
+                decision: { kind: 'admit', finalContent: content(text) } })).toMatchObject({ ok: true, result: { status: 'accepted' } });
+            expect(await resolveAcceptedPendingDelivery({ ...context, publisherAuthority, localId,
+                acceptedTurn: { kind, turnId: acceptedTurnId } })).toMatchObject({ ok: true, didResolve: true });
+        };
+
+        for (const localId of ['first', 'second', 'removed', 'third']) await enqueue(localId);
+        await enqueue('from-editor', editor);
+        await enqueue('same-person-after-editor');
+        expect(await claim('ready')).toMatchObject({ ok: true, didMaterialize: true, message: { localId: 'first', providerAction: 'send' } });
+        expect(await applySessionTurnMutation({ ...context, authentication, mutation: {
+            v: 1, sessionId: session.id, mutationId: randomUUID(), action: 'begin', turnId, observedAt: Date.now(),
+        } })).toMatchObject({ ok: true, didApply: true });
+        await accept('first', 'newTurn');
+
+        expect(await claim('active_steerable')).toMatchObject({ ok: true, didMaterialize: false });
+        expect(await updatePendingMessage({ ...context, authentication, localId: 'second', messageRole: 'user',
+            content: content('edited') })).toMatchObject({ ok: true });
+        expect(await deletePendingMessage({ ...context, authentication, localId: 'removed' })).toMatchObject({ ok: true });
+
+        const steer = await operations(() => claim('active_steerable', 'first'));
+        expect(steer.result).toMatchObject({
+            ok: true, didMaterialize: true, message: { localId: 'second', providerAction: 'steer', content: content('edited') },
+        });
+        // The FIFO position and rows also serve steering when the FIFO head can steer.
+        expect.soft(count(steer.operations, operation => operation === 'SessionPendingMessage.findFirst')).toBe(2);
+        expect.soft(count(steer.operations, operation => operation === 'SessionPendingMessage.findMany')).toBe(2);
+        // The opener receipt and the selected input's transcript conflict are separate reads.
+        expect(count(steer.operations, operation => operation === 'SessionMessage.findFirst')).toBe(2);
+        if (result === 'returned at quota') {
+            expect(await blockPendingDelivery({ ...context, publisherAuthority, localId: 'second',
+                reason: 'conditional_steer_unavailable' })).toMatchObject({ ok: true, didUpdate: true });
+            expect(await blockPendingDelivery({ ...context, publisherAuthority, localId: 'second',
+                reason: 'conditional_steer_unavailable' })).toMatchObject({ ok: true, didUpdate: false });
+            expect(await claim('active_steerable', 'first')).toMatchObject({ ok: true, didMaterialize: false });
+            const publishWait = (intentRevision: number, wait: Parameters<typeof publishSessionUsageLimitWaitInTx>[1]['wait']) =>
+                inTx(tx => publishSessionUsageLimitWaitInTx(tx, { sessionId: session.id, accountId: owner.id,
+                    archived: false, intentRevision, wait }));
+            await publishWait(1, { status: 'armed', dueAtMs: Date.now() + 60_000 });
+            expect(await claim('ready')).toMatchObject({ ok: true, didMaterialize: false, deferredReason: 'waiting_for_quota_reset' });
+            const publishTurn = async (action: 'begin' | 'complete', id: string) => {
+                expect(await applySessionTurnMutation({ ...context, authentication, mutation: {
+                    v: 1, sessionId: session.id, mutationId: randomUUID(), action, turnId: id, observedAt: Date.now(),
+                } })).toMatchObject({ ok: true, didApply: true });
+            };
+            await publishTurn('complete', turnId);
+
+            const continuationId = CONTINUATION_LOCAL_ID_PREFIX + randomUUID();
+            const enqueueContinuation = () => enqueuePendingMessage({ ...context, authentication, localId: continuationId,
+                messageRole: 'user', requestedAction: { v: 1, kind: 'send_now' }, content: content('Continue where you left off'),
+            });
+            expect(await enqueueContinuation()).toMatchObject({ ok: true, didWrite: true });
+            await publishWait(2, { status: 'cleared', dueAtMs: null });
+            expect(await claim('ready')).toMatchObject({
+                ok: true, didMaterialize: true, message: { localId: continuationId, providerAction: 'send' },
+            });
+            const continuationTurn = randomUUID();
+            await publishTurn('begin', continuationTurn);
+            await accept(continuationId, 'newTurn', 'Continue where you left off', continuationTurn);
+            expect(await enqueueContinuation()).toMatchObject({ ok: true, didWrite: false });
+            expect(await claim('active_steerable', continuationId)).toMatchObject({ ok: true, didMaterialize: false });
+            await publishTurn('complete', continuationTurn);
+
+            expect(await claim('ready')).toMatchObject({
+                ok: true, didMaterialize: true, message: { localId: 'second', providerAction: 'send', content: content('edited') },
+            });
+            const nextTurn = randomUUID();
+            await publishTurn('begin', nextTurn);
+            await accept('second', 'newTurn', 'edited', nextTurn);
+            expect(await claim('active_steerable', 'second')).toMatchObject({
+                ok: true, didMaterialize: true, message: { localId: 'third', providerAction: 'steer' },
+            });
+            await accept('third', 'steer', 'third', nextTurn);
+            expect(await claim('active_steerable', 'second')).toMatchObject({ ok: true, didMaterialize: false });
+            const recoveredTranscript = await db.sessionMessage.findMany({ where: { sessionId: session.id, messageRole: 'user' },
+                orderBy: { seq: 'asc' }, select: { localId: true, acceptedTurnId: true } });
+            expect(recoveredTranscript).toEqual([
+                { localId: 'first', acceptedTurnId: turnId },
+                { localId: continuationId, acceptedTurnId: continuationTurn },
+                { localId: 'second', acceptedTurnId: nextTurn },
+                { localId: 'third', acceptedTurnId: nextTurn },
+            ]);
+            return;
+        }
+        await accept('second', 'steer', 'edited');
+        expect(await claim('active_steerable', 'first')).toMatchObject({
+            ok: true, didMaterialize: true, message: { localId: 'third', providerAction: 'steer' },
+        });
+        await accept('third', 'steer');
+        expect(await claim('active_steerable', 'first')).toMatchObject({ ok: true, didMaterialize: false });
+        const transcript = await db.sessionMessage.findMany({ where: { sessionId: session.id, messageRole: 'user' },
+            orderBy: { seq: 'asc' }, select: { localId: true, acceptedTurnId: true } });
+        expect(transcript).toEqual(['first', 'second', 'third'].map(localId => ({ localId, acceptedTurnId: turnId })));
+        expect(await claim('ready')).toMatchObject({
+            ok: true, didMaterialize: true, message: { localId: 'from-editor', providerAction: 'send' },
+        });
     });
 
     describe('a Session whose conversation is kept outside the Home', () => {

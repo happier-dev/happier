@@ -18,6 +18,7 @@ import type { AgentInvocationTurnAdmissionWitness } from '@/plugins/runtime/invo
 import { decodeVoiceActionRequest, decodeVoiceAssistantActions, getVoiceActionFunctionTool } from '@happier-dev/protocol/voice/actions';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { VoiceLocalConversationSchema } from '@happier-dev/protocol/voice/settings/localConversation';
+import { readInterruptedVoiceTurnResults, VOICE_TOOL_RESULTS_JSON_PREFIX } from '@happier-dev/protocol/voice/toolResultsChannel';
 import { ExecutionRunTurnStreamEventErrorSchema } from '@happier-dev/protocol/execution/runs/streaming';
 import { createVoiceAgentOutputTurnV1, fitVoiceAgentOutputTextV1, ingestVoiceAgentOutputEventV1, VOICE_HISTORY_CONTEXT_FIT_STATUS_TEXT, VOICE_OUTPUT_INCOMPLETE_TEXT } from '@happier-dev/protocol/voice/outputEvents';
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
@@ -109,6 +110,10 @@ function assertVoiceModelSelectionMatches(
       `${input.role} model selection does not match the Voice Agent target and model`,
     );
   }
+}
+
+function voiceTurnEffectId(streamId: string, index: number): string {
+  return `${streamId}:tool:${index}`;
 }
 
 export class VoiceAgentManager {
@@ -335,7 +340,19 @@ export class VoiceAgentManager {
           if (!runtime.executeAction) {
             return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Native Action execution is unavailable.' };
           }
-          return projectNativeJsonValueForTransport(await runtime.executeAction(decoded.actionId, decoded.input, context.callId));
+          const result = await runtime.executeAction(decoded.actionId, decoded.input, context.callId);
+          const projected = projectNativeJsonValueForTransport(result);
+          if (result.ok) {
+            instance.history.push({
+              role: 'tool',
+              text: JSON.stringify({
+                callId: context.callId,
+                actionId: decoded.actionId,
+                result: redactTranscriptSecrets(projected),
+              }),
+            });
+          }
+          return projected;
         } finally {
           trace?.({ phase: 'native_tool_end', toolName: tool.name });
         }
@@ -422,10 +439,7 @@ export class VoiceAgentManager {
     return fitVoiceAgentHistoryPrompt({ history, contextWindowTokens, render });
   }
 
-  private async buildChatTurnPrompt(voiceAgent: VoiceAgentInstance, userText: string, stream?: VoiceAgentTurnStreamState) {
-    if (voiceAgent.chatSessionSeeded && !voiceAgent.chatInstructionsDirty) {
-      return { prompt: buildVoiceAgentUserTurnPrompt({ userText }), omittedTurns: 0 };
-    }
+  private async buildSeededChatTurnPrompt(voiceAgent: VoiceAgentInstance, userText: string, stream?: VoiceAgentTurnStreamState) {
     const history = voiceAgent.chatSessionSeeded ? [] : voiceAgent.history;
     const render = (history: readonly VoiceAgentTurn[]) => buildVoiceAgentSeededUserTurnPrompt({
       actionTransport: voiceAgent.chatBackend.streamDirectVoiceTurn ? 'direct' : voiceAgent.actionTransport,
@@ -447,7 +461,7 @@ export class VoiceAgentManager {
 
   private async prepareChatTurn(
     voiceAgent: VoiceAgentInstance,
-    userText: string,
+    input: Readonly<{ userText: string; personInput?: true }>,
     stream?: VoiceAgentTurnStreamState,
     durableUserTranscriptLocalId?: string,
     executionRunId?: string,
@@ -458,19 +472,21 @@ export class VoiceAgentManager {
         : voiceAgent.chatBackend.getRuntimeLifetimeSignal(),
     );
     if (voiceAgent.chatSessionSeeded && !voiceAgent.chatInstructionsDirty) {
-      const basePrompt = buildVoiceAgentUserTurnPrompt({ userText });
+      const warmPrompt = buildVoiceAgentUserTurnPrompt(input);
       const [preparation, baseFollowContext] = await Promise.all([
         this.prepareSystemAppendBlocks(voiceAgent, stream),
-        prepareFollow(basePrompt),
+        prepareFollow(warmPrompt),
       ]);
-      const turn = await this.buildChatTurnPrompt(voiceAgent, userText, stream);
+      if (voiceAgent.chatSessionSeeded && !voiceAgent.chatInstructionsDirty) {
+        return { ...preparation, prompt: warmPrompt, omittedTurns: 0, followContext: baseFollowContext };
+      }
       // A changed instruction stack enlarges the prompt and changes Follow's
-      // available context allowance. Only that case requires another preparation.
-      const followContext = turn.prompt === basePrompt ? baseFollowContext : await prepareFollow(turn.prompt);
-      return { ...preparation, ...turn, followContext };
+      // available context allowance, so prepare again with the seeded prompt.
+      const turn = await this.buildSeededChatTurnPrompt(voiceAgent, input.userText, stream);
+      return { ...preparation, ...turn, followContext: await prepareFollow(turn.prompt) };
     }
     const preparation = await this.prepareSystemAppendBlocks(voiceAgent, stream);
-    const turn = await this.buildChatTurnPrompt(voiceAgent, userText, stream);
+    const turn = await this.buildSeededChatTurnPrompt(voiceAgent, input.userText, stream);
     return { ...preparation, ...turn, followContext: await prepareFollow(turn.prompt) };
   }
 
@@ -577,6 +593,8 @@ export class VoiceAgentManager {
       result.status === 'unsupported' ? 'VOICE_AGENT_UNSUPPORTED'
         : result.status === 'rejected' ? result.diagnostic.code : 'VOICE_AGENT_START_FAILED',
       result.diagnostic.message ?? `Voice prompt was not admitted (${result.diagnostic.code})`,
+      undefined,
+      result.diagnostic.details,
     );
   }
 
@@ -600,9 +618,9 @@ export class VoiceAgentManager {
           tools.set(msg.callId, msg.toolName);
           activeStream?.trace?.({ phase: 'native_tool_start', toolName: msg.toolName });
         }
-        // Text before a native tool describes work still to be done. The SDK
-        // publishes that message's snapshot before its tool-call boundary.
-        voiceAgent.chatBuffer = '';
+        // A foreground tool boundary ends procedural narration. A child
+        // can publish tool activity after the foreground answer is complete.
+        if (msg.sidechainId === undefined) voiceAgent.chatBuffer = '';
         return;
       }
       if (msg.type === 'tool-result' && activeStream?.tracedTools) {
@@ -1183,13 +1201,13 @@ export class VoiceAgentManager {
     );
   }
 
-  async sendTurn(params: Readonly<{ voiceAgentId: string; userText: string }>): Promise<VoiceAgentSendTurnResult> {
+  async sendTurn(params: Readonly<{ voiceAgentId: string; userText: string; personInput?: true }>): Promise<VoiceAgentSendTurnResult> {
     const voiceAgent = this.voiceAgents.get(params.voiceAgentId);
     if (!voiceAgent) throw new VoiceAgentError('VOICE_AGENT_NOT_FOUND', 'Voice agent not found');
     if (voiceAgent.lifecycleInFlight || voiceAgent.inFlight) throw new VoiceAgentError('VOICE_AGENT_BUSY', 'Voice agent busy');
 
     const run = (async () => {
-      const { ensureCurrent, prompt, followContext } = await this.prepareChatTurn(voiceAgent, params.userText);
+      const { ensureCurrent, prompt, followContext } = await this.prepareChatTurn(voiceAgent, params);
       voiceAgent.clearChatBuffer();
       ensureCurrent();
       const direct = await voiceAgent.chatBackend.streamDirectVoiceTurn?.({
@@ -1267,12 +1285,14 @@ export class VoiceAgentManager {
   }
 
   getImageDestination(voiceAgentId: string): string | undefined {
-    return this.voiceAgents.get(voiceAgentId)?.chatBackend.streamDirectVoiceTurn?.imageDestination;
+    const backend = this.voiceAgents.get(voiceAgentId)?.chatBackend;
+    return backend?.streamDirectVoiceTurn?.imageDestination ?? backend?.voiceImageDestination;
   }
 
   async startTurnStream(params: Readonly<{
     voiceAgentId: string;
     userText: string;
+    personInput?: true;
     images?: readonly import('@happier-dev/protocol/execution/runs/streaming').ExecutionRunVoiceTurnImage[];
     speechSegmentTargetChars?: number;
     durableUserTranscriptLocalId?: string;
@@ -1333,8 +1353,11 @@ export class VoiceAgentManager {
 
     const run = (async () => {
       try {
+        const directTurn = voiceAgent.chatBackend.streamDirectVoiceTurn;
+        const interruptedResults = directTurn ? readInterruptedVoiceTurnResults(params.userText) : null;
+        const turnInput = interruptedResults ? { ...params, userText: interruptedResults.userText } : params;
         const { ensureCurrent, preparedInstructionsFor, prompt, omittedTurns, followContext } = await this.prepareChatTurn(
-          voiceAgent, params.userText, stream, params.durableUserTranscriptLocalId, params.voiceAgentId,
+          voiceAgent, turnInput, stream, params.durableUserTranscriptLocalId, params.voiceAgentId,
         );
         // Follow hydration is an awaited network read, so a barge-in or explicit
         // cancel can land while it is pending. Delivery is the provider effect
@@ -1354,7 +1377,6 @@ export class VoiceAgentManager {
         const patchSpeech: Parameters<typeof ingestVoiceAgentStreamingDelta>[1] = (next) => {
           Object.assign(stream, next);
         };
-        const directTurn = voiceAgent.chatBackend.streamDirectVoiceTurn;
         let direct: Awaited<ReturnType<NonNullable<typeof directTurn>>> | undefined;
         try {
           if (directTurn) {
@@ -1365,7 +1387,9 @@ export class VoiceAgentManager {
             if (!authority.ok) throw Object.assign(new Error(authority.error), { code: authority.errorCode });
             trace?.({ phase: 'agent_dispatch' });
             direct = await directTurn({
-              userText: params.userText,
+              userText: turnInput.userText,
+              firstEffectId: voiceTurnEffectId(stream.id, 0),
+              ...(interruptedResults ? { interruptedResults } : {}),
               prompt: renderSessionInputContextPromptV1({
                 transformedUserText: prompt,
                 ...(followContext ? { sessionFollowUpdates: followContext.updates } : {}),
@@ -1398,6 +1422,8 @@ export class VoiceAgentManager {
               {
                 ...(params.causalPermissionAuthority ? { causalPermissionAuthority: params.causalPermissionAuthority } : {}),
                 ...(params.actionRequestAttributionV1 ? { actionRequestAttributionV1: params.actionRequestAttributionV1 } : {}),
+                ...(params.images?.length && !params.userText.trimStart().startsWith(VOICE_TOOL_RESULTS_JSON_PREFIX)
+                  ? { voiceTurnImages: params.images } : {}),
               },
               followContext,
               params.durableUserTranscriptLocalId,
@@ -1439,7 +1465,7 @@ export class VoiceAgentManager {
         if (settleCancelled()) return;
         const sideEffects = direct?.actions.map((action, index) => {
           const seq = stream.outputSeq + index;
-          return { v: 1, kind: 'side_effect', turnId: stream.id, seq, effectId: `${stream.id}:tool:${index}`, action } as const;
+          return { v: 1, kind: 'side_effect', turnId: stream.id, seq, effectId: voiceTurnEffectId(stream.id, index), action } as const;
         }) ?? [];
         // Validate the action batch before publishing any part of it.
         const outputBudget = sideEffects.reduce((budget, output) => ingestVoiceAgentOutputEventV1(budget, output).state, stream.outputBudget);
@@ -1458,7 +1484,7 @@ export class VoiceAgentManager {
         if (stream.outputIncomplete) cleanText += VOICE_OUTPUT_INCOMPLETE_TEXT;
         if (settleCancelled()) return;
         appendVoiceAgentHistoryTurn(voiceAgent.history, {
-          userText: params.userText,
+          userText: turnInput.userText,
           assistantText: cleanText,
         });
         if (settleCancelled()) return;

@@ -3,6 +3,7 @@ import { buildTrustedHostSessionInputAdmissionV1, SESSION_MESSAGE_PROVENANCE_MET
 import type { AgentTextMessage, UserTextMessage } from '@happier-dev/session-core/messages';
 import { resolveTranscriptMessageDisplayText } from './messageDisplayText';
 import { t } from '@/text';
+import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { resolveActionTitle } from '@/text/actionTitles';
 import { normalizeRawMessage } from '@happier-dev/session-core/raw';
 import { presentSessionTeamCredentialDenial } from '../presentation/sessionTeamCredentialDenialPresentation';
@@ -123,6 +124,27 @@ describe('resolveTranscriptMessageDisplayText', () => {
         expect(resolveTranscriptMessageDisplayText(agent({ ...message, isThinking: true })).text).toBe(message.text);
     });
 
+    it.each(['Model', 'Variant'])('shows recovery for an OpenCode %s route refusal', unavailable => {
+        const route = 'happier_test/fixture';
+        const raw = `${unavailable} unavailable: ${route}`;
+        const normalized = normalizeRawMessage('route-refusal', 'route-refusal', 100, {
+            role: 'agent', content: { type: 'acp', agentId: 'opencode', data: { type: 'message', message: raw } },
+            meta: { source: 'runtime', runtimeIssueV1: {
+                v: 1, scope: 'primary_session', status: 'failed', code: 'opencode_provider_session_error',
+                source: 'agent_session_error', occurredAt: 100, agentId: 'opencode', sanitizedPreview: raw,
+                failureCause: { phase: 'turn', failureReason: 'model_selection_invalid',
+                    providerErrorCode: 'provider.no-route', providerErrorMessage: raw, retryable: false },
+            } },
+        });
+        const message = agent({ meta: normalized?.meta, text: raw });
+        const issue = presentSessionRuntimeIssue(readRuntimeIssueMessageMeta(message.meta));
+        const text = resolveTranscriptMessageDisplayText(message).text;
+        expect(issue.recoveryAction).toBe('choose_model');
+        expect(issue.details).toContain(raw);
+        expect(text).not.toContain(route);
+        expect(text).toMatch(/check OpenCode/i);
+    });
+
     it('words a refused model change by its transition status; the Agent\'s raw refusal waits in Details', () => {
         // Stored-issue vector from QA-MATRIX CONT4 CP1 (UNSEEN-COORD-B2-SESSION-1117 row 4): a custom ACP Agent refused
         // the model switch; the host recorded the transition status as the code and the Agent's words as the preview.
@@ -193,9 +215,19 @@ describe('resolveTranscriptMessageDisplayText', () => {
             occurredAt: 1000, agentId: 'codex' } }) as AgentTextMessage['meta'];
         const providerText = 'codex turn failed: The Provider endpoint requires a credential. Add a Saved Secret to the Provider connection.';
         expect(resolveTranscriptMessageDisplayText(agent({ meta: issueMeta('auth_error'), text: providerText })).text)
-            .toMatch(/^Codex .+ · Sign in to Codex or choose a Codex account\.$/u);
+            .toMatch(/^Codex .+ · Sign in to Codex or choose an account for Codex\.$/u);
         expect(resolveTranscriptMessageDisplayText(agent({ meta: issueMeta('agent_session_error'), text: providerText })).text)
             .toBe(t('session.providerEndpointFailure.authRequired'));
+    });
+
+    it.each(['provider_not_enabled_on_machine', 'provider_connection_disabled'] as const)('says %s in words, without its code', code => {
+        const text = `codex turn failed: The Provider is off. (${code}) Enable the Provider.`;
+        const shown = resolveTranscriptMessageDisplayText(agent({ text, meta: { source: 'runtime', runtimeIssueV1: {
+            v: 1, scope: 'primary_session', status: 'failed', code, source: 'agent_session_error', occurredAt: 1000, agentId: 'codex',
+            sanitizedPreview: `The Provider is off. (${code}) Enable the Provider.` } } })).text;
+        const { titleKey, descriptionKey } = presentProviderError(code);
+        expect(shown).toBe(formatSessionFailureLine([t(titleKey), t(descriptionKey)]));
+        expect(shown).not.toContain(code);
     });
 
     it('shows readable markers to human readers, but retains tokens for the Markdown chip renderer', () => {
@@ -288,23 +320,31 @@ describe('failure line anatomy', () => {
     });
 });
 
-describe('known-cause failure rows whose Agent line carries only the code', () => {
-    it('reads as the cause the presenter words, never the raw code', () => {
-        // The host writes "<Agent> turn failed: <code>" when the Agent gave no words; the row must say the cause.
-        const text = 'Codex turn failed: codex_continuation_unreachable';
+describe('native conversation missing from the Agent history', () => {
+    it.each(['codex_continuation_unreachable', 'AGENT_RESUME_PROVIDER_STATE_MISSING'])('uses Resume dialog copy for %s', (code) => {
+        const text = `Codex turn failed: ${code}`;
         const normalized = normalizeRawMessage('continuation', 'continuation', 100, {
             role: 'agent', content: { type: 'acp', agentId: 'codex', data: { type: 'message', message: text } },
             meta: { source: 'runtime', runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed',
-                code: 'codex_continuation_unreachable', source: 'agent_session_error', occurredAt: 100, agentId: 'codex' } },
+                code, source: 'agent_session_error', occurredAt: 100, agentId: 'codex' } },
         });
         const message = agent({ meta: normalized?.meta, text });
         const shown = resolveTranscriptMessageDisplayText(message).text;
-        expect(shown).not.toContain('codex_continuation_unreachable');
-        expect(shown).toBe(formatSessionFailureLine([presentSessionRuntimeIssue(readRuntimeIssueMessageMeta(message.meta)).summary]));
+        expect(shown).toBe(t('session.resumeConversationUnavailable'));
     });
 });
 
 describe('rows about what the provider refused', () => {
+    it('shows a private native startup refusal when the public issue only carries its code', () => {
+        const reason = 'Could not load [REDACTED_PATH]: unclosed array';
+        const text = `Codex turn failed: ${reason}`;
+        const meta: AgentTextMessage['meta'] = { source: 'runtime', runtimeIssueHasNativeReason: true,
+            runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', code: 'agent_startup_transport_failed',
+                source: 'agent_session_error', occurredAt: 100, agentId: 'codex',
+                failureCause: { code: 'agent_startup_transport_failed', phase: 'thread_open', failureReason: 'unknown' } } };
+        expect(resolveTranscriptMessageDisplayText(agent({ meta, text })).text).toContain(reason);
+    });
+
     it('says how to recover from a provider authentication refusal in a Run transcript', () => {
         const text = 'Provider turn failed: Authentication failed';
         const meta: AgentTextMessage['meta'] = { source: 'runtime', runtimeIssueHasNativeReason: true,

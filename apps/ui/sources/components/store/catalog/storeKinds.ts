@@ -185,7 +185,7 @@ function usePluginList(input: StoreListInput, demand: StoreDemand): PluginList {
     const catalog = usePluginCatalog({ enabled: demand.presented, browse: true,
         query: { text: input.query, sourceId: null, sourceIds: input.sourceIds } });
     return { items: catalog.discoverEntries, loading: catalog.loadingDiscover, stale: catalog.discoverStale,
-        hasNextPage: catalog.discoverNextCursor !== null, nextPage: catalog.loadMoreDiscover,
+        hasNextPage: catalog.discoverHasNextPage, nextPage: catalog.loadMoreDiscover,
         refresh: catalog.refreshDiscover, sources: catalog.discoverSources,
         sourceStatuses: catalog.discoverSourceStatuses, sourceFailures: catalog.discoverSourceFailures,
         error: catalog.discoverError };

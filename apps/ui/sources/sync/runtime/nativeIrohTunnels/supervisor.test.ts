@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createIrohHomeTunnelSupervisor } from './supervisor';
+import { createDeferred } from '@/dev/testkit';
+import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import {
+    peekServerReachabilityState, recoverServerReachabilityCarrier, resetServerReachabilitySupervisors,
+    setServerReachabilityNetworkAllowed,
+} from '../connectivity/serverReachabilitySupervisorPool';
 import type { IrohHomeTunnelRequest } from './types';
 import { readIrohHomeTransportDiagnostics } from '@/sync/runtime/irohHomeTransportDiagnostics';
 
@@ -52,6 +58,169 @@ function createSupervisorUnderTest() {
         probe: async () => ({ ok: true }),
     });
 }
+
+describe('Iroh Home admission', () => {
+    afterEach(async () => {
+        setServerReachabilityNetworkAllowed(true);
+        await resetServerReachabilitySupervisors();
+        resetRuntimeFetch();
+        vi.useRealTimers();
+    });
+
+    it('lets the starter and joined waiter abandon a held dial before Retry and stops the late listener', async () => {
+        const request = makeRequest(homeIdentity('held_start', 1));
+        const firstStart = createDeferred<void>();
+        const native = createNativeFake();
+        const start = native.ensureHomeTunnel.getMockImplementation()!;
+        native.ensureHomeTunnel.mockImplementationOnce(async input => {
+            // Reserve a distinct native listener before delaying its return to the App.
+            const late = await start(input);
+            await firstStart.promise;
+            return late;
+        });
+        const supervisor = createIrohHomeTunnelSupervisor({ native, probe: async () => ({ ok: true }) });
+        const starter = new AbortController();
+        const joiner = new AbortController();
+        const first = supervisor.ensureTunnel(request, starter.signal).catch(error => error);
+        const joined = supervisor.ensureTunnel(request, joiner.signal).catch(error => error);
+        let retry: ReturnType<typeof supervisor.ensureTunnel> | undefined;
+        try {
+            expect(native.ensureHomeTunnel).toHaveBeenCalledTimes(1);
+            starter.abort();
+            joiner.abort();
+            retry = supervisor.ensureTunnel(request);
+            void retry.catch(() => undefined);
+            await vi.waitFor(() => expect(native.ensureHomeTunnel).toHaveBeenCalledTimes(2));
+            await expect(first).resolves.toMatchObject({ name: 'AbortError' });
+            await expect(joined).resolves.toMatchObject({ name: 'AbortError' });
+            const ready = await retry;
+            expect(ready.localUrl).toBe('http://127.0.0.1:45002');
+            firstStart.resolve();
+            await vi.waitFor(() => expect(native.releaseHomeTunnel.mock.calls).toEqual([['native-lease-1']]));
+            expect(supervisor.listTunnels().leases[0]?.localUrl).toBe(ready.localUrl);
+            await supervisor.releaseTunnel(ready.leaseId);
+        } finally {
+            firstStart.resolve();
+            await Promise.allSettled(retry ? [first, joined, retry] : [first, joined]);
+            await supervisor.dispose();
+        }
+    });
+
+    it('keeps a held native dial for the joined caller after the starter aborts', async () => {
+        const request = makeRequest(homeIdentity('shared_held_start', 1));
+        const allowStart = createDeferred<void>();
+        const native = createNativeFake();
+        const start = native.ensureHomeTunnel.getMockImplementation()!;
+        native.ensureHomeTunnel.mockImplementationOnce(async input => {
+            await allowStart.promise;
+            return start(input);
+        });
+        const supervisor = createIrohHomeTunnelSupervisor({ native, probe: async () => ({ ok: true }) });
+        const starter = new AbortController();
+        const first = supervisor.ensureTunnel(request, starter.signal).catch(error => error);
+        const joined = supervisor.ensureTunnel(request);
+        void joined.catch(() => undefined);
+        try {
+            starter.abort();
+            await expect(first).resolves.toMatchObject({ name: 'AbortError' });
+            allowStart.resolve();
+            const lease = await joined;
+            expect(lease.localUrl).toBe('http://127.0.0.1:45001');
+            expect(native.ensureHomeTunnel).toHaveBeenCalledTimes(1);
+            expect(native.releaseHomeTunnel).not.toHaveBeenCalled();
+            await supervisor.releaseTunnel(lease.leaseId);
+            expect(native.releaseHomeTunnel.mock.calls).toEqual([['native-lease-1']]);
+        } finally {
+            allowStart.resolve();
+            await Promise.allSettled([first, joined]);
+            await supervisor.dispose();
+        }
+    });
+
+    it.each(['second sign-in', 'Retry after retirement'] as const)('proves its own readiness for %s while the first proof is held', async (scenario) => {
+        const request = { ...makeRequest(homeIdentity('shared_proof', 1)), probeReadinessOnce: true };
+        const retired = new AbortController();
+        const firstPing = createDeferred<Response>();
+        const tokens: Array<string | null> = [];
+        const native = createNativeFake();
+        const supervisor = createIrohHomeTunnelSupervisor({ native });
+        setRuntimeFetch(async (input, init) => {
+            if (String(input).endsWith('/v1/features')) {
+                return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: request.homeServerIdentityId } } });
+            }
+            tokens.push(new Headers(init?.headers).get('authorization'));
+            return tokens.length === 1 ? firstPing.promise : Response.json({ ok: true });
+        });
+        const first = supervisor.ensureTunnel(request, retired.signal);
+        void first.catch(() => undefined);
+        let second: typeof first | undefined;
+        try {
+            await vi.waitFor(() => expect(tokens).toEqual(['Bearer token-a']));
+            if (scenario === 'Retry after retirement') retired.abort();
+            const token = scenario === 'second sign-in' ? 'token-b' : 'token-a';
+            second = supervisor.ensureTunnel({ ...request, verification: { kind: 'authenticated', token } });
+            await vi.waitFor(() => expect(tokens).toEqual(['Bearer token-a', `Bearer ${token}`]));
+            await expect(second).resolves.toMatchObject({ status: 'ready' });
+            expect(native.ensureHomeTunnel).toHaveBeenCalledTimes(1);
+            if (scenario === 'Retry after retirement') await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+        } finally {
+            firstPing.resolve(Response.json({ ok: true }));
+            await Promise.allSettled(second ? [first, second] : [first]);
+            await supervisor.dispose();
+        }
+    });
+
+    it.each(['Retry-After', 'background'] as const)('handles %s during admission through existing reachability recovery', async (scenario) => {
+        vi.useFakeTimers();
+        const request = { ...makeRequest(homeIdentity('reachability', scenario === 'background' ? 1 : 2)), probeReadinessOnce: true };
+        const native = createNativeFake();
+        const supervisor = createIrohHomeTunnelSupervisor({ native });
+        const controller = new AbortController();
+        const firstPing = createDeferred<Response>();
+        let pings = 0;
+        setRuntimeFetch(async (input) => {
+            if (String(input).endsWith('/v1/features')) {
+                return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: request.homeServerIdentityId } } });
+            }
+            return ++pings === 1 ? firstPing.promise : Response.json({ ok: true });
+        });
+        const token = 'token-a';
+        const admission = recoverServerReachabilityCarrier({
+            serverUrl: request.canonicalServerUrl,
+            token,
+            signal: controller.signal,
+            admit: signal => supervisor.ensureTunnel(request, signal),
+            isTransient: () => true,
+            release: lease => supervisor.releaseTunnel(lease.leaseId),
+        });
+        void admission.catch(() => undefined);
+        try {
+            await vi.advanceTimersByTimeAsync(0);
+            expect(pings).toBe(1);
+            if (scenario === 'background') {
+                setServerReachabilityNetworkAllowed(false);
+                firstPing.resolve(Response.json({ ok: true }));
+                await vi.advanceTimersByTimeAsync(0);
+                expect(native.releaseHomeTunnel).toHaveBeenCalledWith('native-lease-1');
+                setServerReachabilityNetworkAllowed(true);
+            } else {
+                firstPing.resolve(Response.json({ error: 'overloaded' }, { status: 503, headers: { 'Retry-After': '8' } }));
+                await vi.advanceTimersByTimeAsync(0);
+                expect(peekServerReachabilityState(request.canonicalServerUrl, token)?.nextRetryAt).toBe(Date.now() + 8_000);
+                const { invalidateServerReachabilitySupervisor } = await import('../connectivity/serverReachabilitySupervisorPool');
+                void invalidateServerReachabilitySupervisor({ serverUrl: request.canonicalServerUrl, token, supersede: true });
+            }
+            await vi.advanceTimersByTimeAsync(0);
+            expect(pings).toBe(2);
+            await expect(admission).resolves.toMatchObject({ status: 'ready' });
+        } finally {
+            firstPing.resolve(Response.json({ ok: true }));
+            controller.abort();
+            await Promise.allSettled([admission]);
+            await supervisor.dispose();
+        }
+    });
+});
 
 describe('Iroh Home transport diagnostics retention', () => {
     afterEach(() => {

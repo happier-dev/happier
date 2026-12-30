@@ -10,6 +10,7 @@ import {
     signPinnedInitialAccountMlDsa65Proof,
     verifyAccountMlDsa65,
 } from '../crypto/accountMlDsa65.js';
+import { ScopedWorkProofsV1Schema } from '../crypto/accountKeyProofCreationV1.js';
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import { EnvironmentSecretMarkV1Schema } from './environmentSecretMarkV1.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
@@ -25,6 +26,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { openXWingBoxV1, sealXWingBoxV1 } from '../crypto/xWingBoxV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { ProjectAccountWorkspaceRefKeyV1Schema } from '../projects/workspaceRefKeyV1.js';
 import { AccessProviderRefV1Schema } from '../plugins/contributions/accessProviderSelection.js';
 
 import { DeploymentIdentifierV1Schema as id, DeploymentRevisionV1Schema as revision } from './deploymentIdentifiersV1.js';
@@ -50,15 +52,22 @@ const connectorSubject = z.strictObject({ ...recipient, kind: z.literal('connect
  * (`startSkills`) and the person's own Project (`startProject`). `requesterSignIn` is the person's own sign-in for that
  * Machine, brought again after theirs there ended. A second Session gets its own subject.
  */
+const followSourceCredential = z.strictObject({
+    kind: z.literal('followSource'), sourceSessionId: id,
+    relation: z.enum(['follower', 'manager']), attachedAt: z.number().check(z.int(), z.nonnegative()),
+});
+export const SessionConnectedAccountGrantRefV1Schema = z.strictObject({ kind: z.literal('connectedService'),
+        service: z.strictObject({ pluginId: id, localId: id }), accountId: id });
 const sessionCredential = z.discriminatedUnion('kind', [
+    followSourceCredential,
     z.strictObject({ kind: z.literal('savedSecret'), resourceId: id, resourceRevision: revision }),
-    z.strictObject({ kind: z.literal('connectedService'),
-        service: z.strictObject({ pluginId: id, localId: id }), accountId: id }),
+    SessionConnectedAccountGrantRefV1Schema,
     z.extend(TeamCredentialResourceRefV1Schema, { kind: z.literal('teamCredential'),
         resourceRevision: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)) }),
     z.strictObject({ kind: z.literal('startEnvironment') }),
     z.strictObject({ kind: z.literal('startSkills') }),
-    z.strictObject({ kind: z.literal('startProject') }),
+    // A Project chosen after birth names its checkout while keeping the same one-Project storage slot.
+    z.strictObject({ kind: z.literal('startProject'), workspaceRef: z.optional(ProjectAccountWorkspaceRefKeyV1Schema) }),
     z.strictObject({ kind: z.literal('requesterSignIn') }),
 ]);
 const sessionSubject = z.strictObject({ ...recipient, kind: z.literal('session'), sessionId: id,
@@ -75,8 +84,14 @@ export const MachineConnectorSecretGrantSubjectV1Schema = connectorSubject;
 /** Session grants are a separate family: Environment and Machine connector writers never admit them. */
 export const MachineSessionSecretGrantSubjectV1Schema = sessionSubject;
 export type MachineSessionSecretGrantSubjectV1 = z.infer<typeof sessionSubject>;
-export const MachineSessionSecretGrantV1Schema = z.strictObject({ ...sessionSubject.shape, sealedContent: z.string().check(z.minLength(1)) });
+
+export const MachineSessionSecretGrantV1Schema = z.strictObject({ ...sessionSubject.shape,
+    sealedContent: z.string().check(z.minLength(1)),
+    scopedWorkProofs: z.optional(ScopedWorkProofsV1Schema.check(z.minLength(1))),
+});
 export type MachineSessionSecretGrantV1 = z.infer<typeof MachineSessionSecretGrantV1Schema>;
+export const MachineSessionFollowSourceGrantV1Schema = z.extend(MachineSessionSecretGrantV1Schema, { credential: followSourceCredential });
+export type MachineSessionFollowSourceGrantV1 = z.infer<typeof MachineSessionFollowSourceGrantV1Schema>;
 
 const sealedContent = z.string().check(z.minLength(1));
 /** One closed installation envelope for Saved Secrets, non-secret definitions and Machine connectors. */
@@ -108,6 +123,8 @@ export function machineSecretGrantSubjectKey(subject: MachineSecretGrantSubjectS
                 subject.credential.service.pluginId, subject.credential.service.localId, subject.credential.accountId]);
             case 'teamCredential': return JSON.stringify([...recipientKey, subject.sessionId, subject.credential.kind,
                 subject.credential.teamId, subject.credential.resourceId, subject.credential.resourceRevision]);
+            case 'followSource': return JSON.stringify([...recipientKey, subject.sessionId, subject.credential.kind,
+                subject.credential.sourceSessionId, subject.credential.relation, subject.credential.attachedAt]);
             case 'startEnvironment': case 'startSkills': case 'startProject': case 'requesterSignIn': return JSON.stringify([...recipientKey, subject.sessionId, subject.credential.kind]);
         }
     }

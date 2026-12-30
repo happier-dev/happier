@@ -16,6 +16,7 @@ import { OwnServerDeploymentInputBasisV1Schema, DeploymentOwnServerContentV1Sche
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { DeploymentBindingsSetInputV1Schema, DeploymentEnvironmentGetResultV1Schema, type DeploymentChildRpcV1 } from '@happier-dev/protocol';
+import { environmentSecretMarkV1 } from '@happier-dev/protocol/deployments/environmentSecretAnchorV1';
 import type { PrepareDataRoleBindingsForHost } from '../../secrets/prepareDeploymentBindingsForHost';
 import { sealMachineSecretGrant, openMachineSecretGrant } from '../../secrets/machineSecretGrant';
 import { createOwnServerDataRoleBindingsForHost } from './dataRoleBindings';
@@ -126,6 +127,18 @@ describe('read-role binding producer', () => {
                 expect(scripts).toHaveLength(1);
                 expect(scripts[0]).toContain('CREATE ROLE happier_ro');
                 expect(scripts[0]).toContain('--username=happier_ro');
+
+                // An encrypted Environment's role is set up only with a secret saved for it.
+                const secretAnchor = { value: 'A'.repeat(43) };
+                const anchored = await owner.prepare({ ...request, content: { ...content, secretAnchor } });
+                await expect(anchored.complete([grant])).rejects.toMatchObject({ code: 'client_required' });
+                expect(scripts).toHaveLength(1);
+                await anchored.complete([await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1, kind: 'secret',
+                    environmentId: request.input.environmentId, machineId: installation.machineId, installationId: installation.installationId,
+                    resourceId: 'role-secret', resourceRevision: 1 }, installationXWingPublicKey: installation.xWingPublicKey,
+                    content: { kind: 'secret', value: 'fixture-private-role-password' },
+                    secretMark: environmentSecretMarkV1(secretAnchor, 'grant'), environmentAnchor: secretAnchor })]);
+                expect(scripts).toHaveLength(2);
             } finally { await fixture.dispose(); }
         });
     });

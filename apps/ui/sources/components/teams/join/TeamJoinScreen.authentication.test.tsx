@@ -22,7 +22,6 @@ import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
-import { Modal } from '@/modal';
 import { AuthEntryProjectionV1Schema } from '@happier-dev/protocol/auth/entry';
 import { resolveServerProfileScopeIdForIdentifier, setActiveServerId, setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 import { publishHomeAccountChangeWake, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';

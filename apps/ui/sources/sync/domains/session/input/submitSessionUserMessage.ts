@@ -7,6 +7,7 @@ import type { PendingMessageRequestedActionV1 } from '@happier-dev/protocol/sess
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { readSessionAutoResumeRefusalV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { AccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
 import { core } from 'zod/mini';
 
 import { getPendingQueueWakeResumeOptions } from '@/sync/domains/pending/pendingQueueWake';
@@ -118,7 +119,9 @@ function getSubmitSendFailure(error: unknown, fallback: string): Pick<SubmitSess
     // Keep validation failures typed; the caller owns translated send-failure copy.
     if (error instanceof core.$ZodError) return { errorCode: 'invalid_parameters' };
     const errorCode = getErrorCode(error) ?? readServerUnreachableFetchCode(error);
-    const { details, failureCause: carriedCause, requestId } = error instanceof HappyError ? error : {};
+    const { failureCause: carriedCause, requestId } = error instanceof HappyError ? error : {};
+    const details = error instanceof HappyError || error instanceof AccountModeDowngradeUnverifiedError
+        ? error.details : undefined;
     // An untyped answer keeps its HTTP status: a Home that is down behind its proxy reads differently from a refusal.
     const projectedCause = carriedCause || errorCode ? null : projectActionFailureCauseV1(error, 'session.message.send');
     const failureCause = carriedCause ?? (projectedCause?.httpStatus != null ? projectedCause : undefined);
@@ -284,7 +287,10 @@ function shouldRejectUnsupportedRemoteVoiceTarget(
     return opts.hostAdmissionOrigin === 'voice'
         && !usesExistingDurablePendingMessage(opts)
         && isPendingQueueSubmitKnownUnsupported(opts.session)
-        && port.isSessionTargetRemoteToActiveServer(opts.sessionId);
+        && port.isSessionTargetRemoteToActiveServer(
+            opts.sessionId,
+            opts.accountLifetime?.scope.serverId ?? opts.serverId,
+        );
 }
 
 function rejectUnsupportedRemoteVoiceTarget(): SubmitSessionUserMessageResult {
@@ -610,8 +616,10 @@ async function enqueuePending(
         permissionOverride: opts.permissionOverride,
     }) : null;
 
+    // Home keeps a visitor's input and owns its start decision. Ordinary input stays in FIFO order.
+    const resumeEnqueueAtHome = opts.homeKeepsMessage === true && !isExecutionRun && requestedAction.kind === 'enqueue';
     // "Never automatically" also holds while the Session still looks running: its runner may already be gone.
-    const onlyQueues = !isExecutionRun && decision !== undefined && inactiveResumePolicy === null
+    const onlyQueues = !isExecutionRun && !resumeEnqueueAtHome && decision !== undefined && inactiveResumePolicy === null
         && (requestedAction.kind === 'enqueue' && !isSessionRuntimeRunning(opts.session)
             || opts.sessionInactiveResumePolicy === 'manual' && (requestedAction.kind === 'enqueue' || requestedAction.kind === 'steer_if_active'));
 
@@ -638,7 +646,8 @@ async function enqueuePending(
                 ...(opts.allowedPermissionModes ? { allowedPermissionModes: opts.allowedPermissionModes } : {}),
                 ...(opts.inheritSessionExecutionOptions ? { inheritSessionExecutionOptions: true } : {}),
                 requestedAction,
-                ...(wakeFromUiForWhenAvailable === false ? { resumeWhenAvailable: true } : onlyQueues ? { resumeWhenAvailable: false } : {}),
+                ...(resumeEnqueueAtHome || wakeFromUiForWhenAvailable === false ? { resumeWhenAvailable: true }
+                    : onlyQueues ? { resumeWhenAvailable: false } : {}),
                 ...(inactiveResumePolicy ? { homeResume: inactiveResumePolicy === 'when_available'
                     ? 'when_available' as const : 'while_reachable' as const }
                     : onlyQueues ? { homeResume: 'queue_only' as const } : {}),
@@ -926,7 +935,8 @@ export async function submitSessionUserMessage(
         const localId = effectiveOpts.localId!;
         const requestedAction = effectiveOpts.requestedAction ?? decision.requestedAction ?? { v: 1, kind: 'enqueue' as const };
         const wakeRequested = requestedActionRequiresRuntimeActivation(requestedAction, effectiveOpts);
-        const wakeOpts = wakeRequested ? getPendingQueueWakeResumeOptions({
+        const wakesAtHome = !effectiveOpts.recipient && effectiveOpts.session.runtimePlacement?.kind === 'home';
+        const wakeOpts = wakeRequested && !wakesAtHome ? getPendingQueueWakeResumeOptions({
             sessionId: effectiveOpts.sessionId,
             session: effectiveOpts.session,
             resumeCapabilityOptions: effectiveOpts.resumeCapabilityOptions,
@@ -968,7 +978,7 @@ export async function submitSessionUserMessage(
             };
         }
         if (!wakeOpts) {
-            if (wakeRequested && !isSessionRuntimeRunning(effectiveOpts.session)) return pendingInputWakeUnavailable(localId);
+            if (wakeRequested && !wakesAtHome && !isSessionRuntimeRunning(effectiveOpts.session)) return pendingInputWakeUnavailable(localId);
         } else if (wakesFromUi || ownerStarts) {
             try {
                 const wakeResult = await port.ensureSessionRuntimeForPendingInput({

@@ -1,3 +1,6 @@
+import { ApprovalProfileSessionAttentionDecisionV1Schema } from '../../actions/approvalProfiles.js';
+import { SessionPeerWakeV1Schema } from '../awareness/projectionV1.js';
+import { optionalAnswerSection } from '../../json/storedReadSchema.js';
 import { SessionControlErrorCodeSchema } from './errorCode.js';
 export { SessionControlErrorCodeSchema, type SessionControlErrorCode } from './errorCode.js';
 import { SessionBotPausedAtV1Schema } from '../identity/sessionBotV1.js';
@@ -21,13 +24,13 @@ export { SessionSummarySchema, projectSessionSummaryV1, type SessionSummary, Ses
 import { SessionAwarenessOriginV1Schema, SessionAwarenessProjectionV1Schema } from '../awareness/projectionV1.js';
 import { SessionWorkDepthV1Schema } from '../creation/sessionCreateOriginV1.js';
 import { SessionViewerProjectionV1Schema } from '../personal/viewer.js';
-import { SessionReadinessV1Schema } from './sessionReadinessV1.js';
+import { SessionReadinessV1Schema } from './sessionReadinessSchemaV1.js';
 import { SessionTurnProgressV1Schema } from '../state/valueSchemas/turnProgress.js';
 import { QualifiedProjectKeyV1Schema, SessionAcceptedWorkspaceV2Schema } from '../../workspaces/workspaceRefV1.js';
 import { ProjectContextSourceResolutionV1Schema } from '../../projects/projectListProjectionV1.js';
 import { AgentExecutionTargetV1Schema } from '../../agents/executionTargetV1.js';
-export { SessionReadinessV1Schema, composeSessionReadinessV1 } from './sessionReadinessV1.js';
-export type { SessionReadinessV1, SessionReadinessFactsV1, SessionCredentialReadinessV1, SessionReadinessRepairV1 } from './sessionReadinessV1.js';
+export { SessionReadinessV1Schema, composeSessionReadinessV1 } from './sessionReadinessSchemaV1.js';
+export type { SessionReadinessV1, SessionReadinessFactsV1, SessionCredentialReadinessV1, SessionReadinessRepairV1 } from './sessionReadinessSchemaV1.js';
 
 import { ExecutionRunPublicStateSchema } from '../../execution/runs/responseSchemas.js';
 import {
@@ -39,7 +42,7 @@ import { TurnIdSchema } from '../idsV1.js';
 import { SessionPermissionRequestIdV1Schema } from '../permissions/v1.js';
 import { AgentSessionCompactionAvailabilityV1Schema } from './sessionCompactionAvailabilityV1.js';
 import { SessionRollbackModesSchema } from '../rollback.js';
-import { NativePermissionChoicesV1Schema, NativePermissionChoiceAvailabilityV1Schema } from '../permissions/respondRpcParamsV1.js';
+import { NativePermissionChoicesV1Schema, NativePermissionChoiceAvailabilityV1Schema, SessionQuestionRequestCreatedAtSchema } from '../permissions/respondRpcParamsV1.js';
 import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
 import { SessionOrganizationPlacementV1Schema } from '../creation/sessionSpawnNewResultV1.js';
 import { ExternalSessionStorageStateV1Schema } from '../external/operationV1.js';
@@ -393,9 +396,10 @@ function refineSessionResponsibilityFields(value: {
 }
 
 export const V2SessionRecordSchema = lazyZodSchema(() => z.looseObject({
-    /** Home-projected routing hint for a Session participant who already holds Machine Manage. */
+    peerWake: optionalAnswerSection(SessionPeerWakeV1Schema),
+    /** Home-projected routing hint for an admitted recipient or encrypted Workflow step owner with Machine access. */
     computerMachineBinding: z.optional(z.strictObject({ homeId: z.string().check(z.minLength(1)), machineId: z.string().check(z.minLength(1)) })),
-    displayProjectionV1: z.optional(SessionDisplayProjectionV1Schema),
+    displayProjectionV1: optionalAnswerSection(SessionDisplayProjectionV1Schema),
     /** Owner detail only: Home-written inference selection witness, never caller metadata or current broker authority. */
     acceptedTeamCredentialBinding: z.optional(z.nullable(SessionTeamCredentialBindingIntentV1Schema)),
     /** Owner detail only: the Session's Team context as Home holds it (a Fork child is created in it). */
@@ -471,7 +475,7 @@ export const V2SessionRecordSchema = lazyZodSchema(() => z.looseObject({
     finishedTurnId: z.optional(z.nullable(TurnIdSchema)),
     latestTurnStatus: z.optional(z.nullable(PrimaryTurnStatusV1Schema)),
     latestTurnStatusObservedAt: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
-    lastRuntimeIssue: z.optional(z.nullable(SessionRuntimeIssueV1Schema)),
+    lastRuntimeIssue: optionalAnswerSection(z.nullable(SessionRuntimeIssueV1Schema)),
     runtimeActivityState: z.optional(SessionRuntimeActivityStateSchema),
     lifecycleStateReason: z.optional(HomeSessionLifecycleReasonSchema),
     /** Execution location projected from the committed placement by the admitted detail reader. */
@@ -674,6 +678,37 @@ export type V2SessionByIdResponse = z.infer<typeof V2SessionByIdResponseSchema>;
  */
 export const SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION = 'runtime-snapshot';
 export const SESSION_DETAIL_FINISHED_TURN_PROJECTION = 'finished-turn';
+export const SESSION_DETAIL_STATUS_PROJECTION = 'status';
+
+export function sessionStatusDetailPathV1(sessionId: string): string {
+  return `/v2/sessions/${encodeURIComponent(sessionId)}?projection=${SESSION_DETAIL_STATUS_PROJECTION}`;
+}
+
+const V2SessionStatusRecordSchema = lazyZodSchema(() => z.strictObject({
+    id: z.string(),
+    seq: z.number(),
+    createdAt: z.number(),
+    updatedAt: z.number(),
+    active: z.boolean(),
+    activeAt: z.number(),
+    archivedAt: z.nullable(z.number()),
+    thinking: z.boolean(),
+    thinkingAt: z.number(),
+    encryptionMode: z.enum(['e2ee', 'plain']),
+    dataEncryptionKey: z.nullable(z.string()),
+    metadataVersion: z.number(),
+    agentStateVersion: z.number(),
+    latestTurnId: z.nullable(z.string()),
+    latestTurnStatus: z.nullable(z.string()),
+    pendingCount: z.number(),
+    pendingBlockedCount: z.number(),
+    pendingVersion: z.number(),
+}));
+export const V2SessionStatusByIdResponseSchema = lazyZodSchema(() => z.strictObject({
+    session: V2SessionStatusRecordSchema,
+    accessKey: z.optional(z.strictObject({ machineEnvelope: z.nullable(z.string()) })),
+    restrictedRuntimeAdmission: z.optional(z.strictObject({ v: z.literal(1) })),
+}));
 
 export const V2SessionByIdNotFoundSchema = lazyZodSchema(() => z.strictObject({
   error: z.literal('Session not found'),
@@ -702,6 +737,19 @@ const SessionPendingRequestProjectionV1Schema = lazyZodSchema(() => z.strictObje
   nativeChoiceAvailability: z.optional(z.array(NativePermissionChoiceAvailabilityV1Schema)),
   permissionOwnerLabel: z.optional(z.string()),
 }));
+
+/** Select a pending request while status still has access to its creation time. */
+export const SessionStatusPendingRequestSelectorV1Schema = lazyZodSchema(() => z.strictObject({
+  requestId: SessionPermissionRequestIdV1Schema,
+  turnId: TurnIdSchema,
+  requestCreatedAt: z.optional(SessionQuestionRequestCreatedAtSchema),
+}));
+export type SessionStatusPendingRequestSelectorV1 = z.infer<typeof SessionStatusPendingRequestSelectorV1Schema>;
+
+/** A host can look up a question from an older card and read its occurrence for approval. */
+export type SessionStatusPendingRequestLookup = Readonly<Omit<SessionStatusPendingRequestSelectorV1, 'turnId'>
+  & Partial<Pick<SessionStatusPendingRequestSelectorV1, 'turnId'>>
+  & { readQuestionCreatedAt?: true }>;
 
 export const SessionStatusResultSchema = lazyZodSchema(() => z.looseObject({
   session: SessionSummarySchema,
@@ -735,6 +783,7 @@ export const SessionStatusActionResultV1Schema = lazyZodSchema(() => z.union([
     ...SessionStatusResultSchema.shape,
     ok: z.optional(z.literal(true)),
     triggeringPendingRequest: z.optional(SessionPendingRequestProjectionV1Schema),
+    triggeringQuestionDecision: z.optional(ApprovalProfileSessionAttentionDecisionV1Schema),
   }),
   z.strictObject({ ok: z.literal(false), code: z.string(), candidates: z.optional(z.array(z.string())) }),
 ]));
@@ -874,7 +923,7 @@ export type SessionStopResult = z.infer<typeof SessionStopResultSchema>;
  * reasons are a lossy diagnostic channel and the same string is emitted at
  * opposite depths.
  */
-export function isSessionStopConfirmed(result: SessionStopResult): boolean {
+export function isSessionStopConfirmed(result: Readonly<{ stopped?: boolean; stopOutcome?: SessionStopOutcome }>): boolean {
   return result.stopped ? true : result.stopOutcome?.status === 'already_stopped';
 }
 
@@ -884,6 +933,11 @@ export const SessionArchiveResultSchema = lazyZodSchema(() => z.looseObject({
   stopOutcome: z.optional(SessionStopOutcomeSchema),
 }));
 export type SessionArchiveResult = z.infer<typeof SessionArchiveResultSchema>;
+
+/** Archive and Unarchive use the same permission refusal without identifying the target. */
+export function readSessionArchiveAccessRefusalCode(status: number, error: unknown): 'access_denied' | null {
+  return status === 403 && error === 'Forbidden' ? 'access_denied' : null;
+}
 
 /** Retained archive HTTP body; Action selection and report scope stay separate. */
 export const SessionArchiveHttpBodyV1Schema = lazyZodSchema(() => z.nullish(z.strictObject({

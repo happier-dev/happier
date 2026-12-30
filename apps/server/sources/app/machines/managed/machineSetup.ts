@@ -1,4 +1,5 @@
-import { isStoredOpaquePresetMachine } from './managedMachineProjection';
+import { HOSTED_BOOTSTRAP_LOGIN_RETIREMENT } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { isHostedBootstrapLoginRetirement, isStoredOpaquePresetMachine } from './managedMachineProjection';
 import { MachineSetupResolveResultV1Schema, type MachineSetupResolveInputV1, type MachineSetupPresetApplyInputV1, type MachineSetupReportInputV1, type ManagedMachineActionInputV1, type ManagedMachineReadV1, type MachineSetupOpaquePresetSourceV1, type MachineSetupResolvedSourceEntryV1, type MachineSetupResolvedSourceV1, type MachineSetupSourceApplyEntryV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachineSetupV1Schema, ManagedOpaqueMachineSetupStateV1Schema, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import {
@@ -72,6 +73,7 @@ function requireCreationSetup(row: StoredManagedMachine, input: MachineSetupPres
 /** Opaque preset setup keeps only lifecycle state; its setup recipe is daemon-private content. */
 function requireOpaqueCreationSetup(row: StoredManagedMachine, input: MachineSetupPresetApplyInputV1 | MachineSetupReportInputV1) {
     requireCreationTarget(row, input);
+    if (isHostedBootstrapLoginRetirement(row.machineSetup)) throw new ManagedMachineError('intent_changed');
     return row.machineSetup === null
         ? ManagedOpaqueMachineSetupStateV1Schema.parse({ state: 'pending' })
         : ManagedOpaqueMachineSetupStateV1Schema.parse(row.machineSetup);
@@ -99,6 +101,27 @@ function storedSetupEquality(row: StoredManagedMachine) {
     return row.machineSetup === null
         ? getActivePrismaRuntime().DbNull
         : readManagedJsonEqualityOperand(row.machineSetup);
+}
+
+/** Persist the outcome of the Home's setup step so a later report can retry it. */
+export async function settleHostedBootstrapLoginRetirement(input: Readonly<{
+    homeId: string; managedId: string; enrolledMachineId: string;
+    previous: StoredManagedMachine['machineSetup'];
+    errorCode?: string;
+}>): Promise<void> {
+    const { errorCode, previous } = input;
+    await inManagedMachinePublicationTx(input, async tx => {
+        const row = await tx.managedMachine.findUnique({ where: { id: input.managedId } });
+        if (!row) return;
+        const changed = await tx.managedMachine.updateMany({
+            where: { id: row.id, homeId: input.homeId, enrolledMachineId: input.enrolledMachineId,
+                creationState: 'active', archivedAt: null, desired: { not: 'delete' },
+                machineSetup: { equals: readManagedJsonEqualityOperand(previous) } },
+            data: { machineSetup: { operation: { operationId: HOSTED_BOOTSTRAP_LOGIN_RETIREMENT }, settledAtMs: Date.now(),
+                ...(errorCode ? { state: 'failed', errorCode } : { state: 'succeeded' }) } },
+        });
+        if (changed.count === 1) await invalidateManagedMachineInTx(tx, row);
+    });
 }
 
 /** Creation consumes its admitted snapshot; an independent apply consumes the current accessible preset. */
@@ -153,6 +176,7 @@ export async function resolveMachineSetup(params: Readonly<{
                 const stored = readStoredOpaquePresetLaunch(row.launch);
                 requireOpaquePresetSourceMode(candidate, stored.contentEncryptionMode);
                 readOpaquePresetSourceOverride(candidate, stored.contentEncryptionMode);
+                if (isHostedBootstrapLoginRetirement(row.machineSetup)) return { purpose: 'creationOrigin' as const };
                 const setup = requireOpaqueCreationSetup(row, { homeId: input.homeId, machineId: input.machineId,
                     presetId: candidate.presetId, presetRevision: candidate.presetRevision });
                 if (readManagedEnrollmentAccountId(row) !== target.accountId) throw new ManagedMachineError('permission_denied');

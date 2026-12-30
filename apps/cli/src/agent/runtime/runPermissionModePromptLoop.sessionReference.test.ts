@@ -61,7 +61,6 @@ function createRuntime(): PermissionModePromptLoopTurnOperations & Readonly<{
     readSessionIdentity: vi.fn(() => ({ sessionId: 'runtime-session' })),
     updateSessionRuntimeConfig: vi.fn<RuntimeTurnOperations['updateSessionRuntimeConfig']>(async () => {}),
     resetOrDisposeRuntime: vi.fn(async () => {}),
-    shouldResumeAfterPermissionModeChange: vi.fn(() => true),
   } as unknown as PermissionModePromptLoopTurnOperations & Readonly<{
     sendTurnPrompt: ReturnType<typeof vi.fn>;
     updateSessionRuntimeConfig: RuntimeConfigUpdateMock;
@@ -346,14 +345,10 @@ describe('runPermissionModePromptLoop Session reference dispatch', () => {
       },
     });
 
-    // The provider parses this text with its own command grammar, so the host
-    // must not prepend a context block to it...
     const nativePrompt = result.runtime.sendTurnPrompt.mock.calls[0]?.[0] ?? '';
     expect(nativePrompt.startsWith('/goal fix authentication')).toBe(true);
-    expect(nativePrompt).toContain('PROVENANCE_MARKER');
+    expect(nativePrompt).not.toContain('PROVENANCE_MARKER');
     expect(nativePrompt).toContain('ATTACHMENT_MARKER');
-    // ...but the message was durably accepted with an attachment, so the
-    // resolved envelope still has to reach the Agent input contract.
     const meta = result.runtime.sendTurnPrompt.mock.calls[0]?.[1];
     expect(meta?.structuredInput?.resolvedComposerAttachments).toEqual([
       expect.objectContaining({ instanceId: 'review-comment-1' }),

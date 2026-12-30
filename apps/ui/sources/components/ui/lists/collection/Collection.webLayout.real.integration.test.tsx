@@ -143,9 +143,8 @@ it.each([
     const root = createRoot(host);
     const noop = () => {};
     const Chrome = fOrigin ? FToolbarChrome : React.Fragment;
-    // The Machine chip's row is measured where nothing is left to give: the status is down to its count. The row's own
-    // controls got narrower since (865bb143615 among others), so at 1330 px a readable piece of the sentence stands there again.
-    const render = (label?: string) => <View style={{ width: fOrigin ? 1270 : 1300 }}><CoreCollectionScope renderPageScroller={renderPageScroller}>
+    // At 1300 px, arriving freshness compacts to its count and the Run on chip keeps the machine name.
+    const render = (label?: string) => <View style={{ width: 1300 }}><CoreCollectionScope renderPageScroller={renderPageScroller}>
         <Chrome><CollectionToolbar testID="toolbar" slots={{
             title: <Select label="Page" presentation="segmented" value={tasks ? 'tasks' : 'prs'} onChange={noop}
                 options={[{ value: 'tasks', label: 'Tasks' }, { value: 'prs', label: 'PRs & Issues' }]} />,
@@ -182,7 +181,9 @@ it.each([
         expect(first.rect('toolbar').height).toBe(before.rect('toolbar').height);
         expect(settled.rect('toolbar').height).toBe(first.rect('toolbar').height);
         const action = settled.rect('manage-sources');
-        const copy = settled.textRects(visible)[0]!;
+        const statusText = settled.textRects(visible);
+        expect(statusText).toHaveLength(1);
+        const copy = statusText[0]!;
         expect(action.right).toBeLessThanOrEqual(settled.rect('toolbar').right);
         expect(action.clipped).toBe(false);
         expect(copy.right).toBeLessThan(action.left);

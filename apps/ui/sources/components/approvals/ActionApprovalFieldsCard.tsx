@@ -1,5 +1,7 @@
 import * as React from 'react';
 import { ApprovalPostThreads } from './ApprovalPostThreads';
+import { MessageActionApprovalFields } from './MessageActionApprovalFields';
+import type { MessageActionReferenceV1 } from '@happier-dev/protocol/sessions/messages/messageActionReferenceV1';
 import { View, type LayoutChangeEvent, type TextStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
@@ -36,6 +38,7 @@ import { useWorkflowReferenceDefinition } from '@/components/workflows/presentat
 import { useHeldWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSetsById';
 import {
     describeApprovalRequestFields,
+    readSavedTriggerApproval,
     readTriggerStandingApproval,
     readPluginEventTriggerApprovalEnvironmentId,
     readPluginEventTriggerApprovalSummary,
@@ -63,6 +66,7 @@ import {
     type ApprovalFieldsRequest,
     type ApprovalReference,
     type ApprovalValueSource,
+    isUnansweredRow,
 } from './approvalFieldRows';
 import type { ApprovalHomeAccountSubject } from './approvalRequestTitle';
 import { useAutomation } from '@/sync/store/hooks';
@@ -78,6 +82,8 @@ import { CrewApprovalFields, isCrewWrite } from './CrewApprovalFields';
 import { DeploymentEnvironmentApprovalFields, DeploymentNewEnvironmentApprovalFields, readDeploymentRequestEnvironmentId,
     readDeploymentRequestNewEnvironment } from './DeploymentEnvironmentApprovalFields';
 import { DiscussionReplyApprovalFields } from './DiscussionReplyApprovalFields';
+import { SessionStartApprovalFields } from './SessionStartApprovalFields';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ReviewApplyApprovalFields } from './ReviewApplyApprovalFields';
 import { isDiscussionReplyActionIdV1 } from '@happier-dev/protocol/discussions';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -93,6 +99,13 @@ function isStandingRow(row: ApprovalFieldRow): boolean {
         || row.path === TARGET_ACTION_ANSWERING_APP_FIELD_PATH || row.path === 'agentTarget'
         || row.path === 'enrollmentIdentity.adminAccessAtCreation' || row.path === 'presetAdminAccess'
         || row.path === 'adminAccess.mode' || row.path === 'expectedAdminAccess.mode' || isPermissionRow(row);
+}
+/** An answer means nothing without its question: that comes first, and a decision that answers nothing stands beneath it. */
+function leadWithQuestion(rows: readonly ApprovalFieldRow[]): readonly ApprovalFieldRow[] {
+    const asked = rows.find(row => row.kind === 'structuredAnswers');
+    if (!asked) return rows;
+    const unanswered = isUnansweredRow(asked);
+    return [asked, ...rows.filter(row => row !== asked).map(row => unanswered && row.kind === 'value' && row.path === 'decision' ? { ...row, lead: true } : row)];
 }
 function isPermissionRow(row: ApprovalFieldRow): boolean {
     return row.kind === 'value' && (isPermissionFieldPath(row.path)
@@ -134,6 +147,8 @@ export const ActionApprovalFieldsCard = React.memo(function ActionApprovalFields
     request?: ApprovalFieldsRequest;
     /** The database a retained plugin request changes; a reviewed invocation supplies its own through `request`. */
     databaseTarget?: DatabaseTargetV1 | null;
+    messageActionReference?: MessageActionReferenceV1;
+    homeUnavailable?: boolean;
     anatomy?: 'card' | 'page';
     /** The approval's Home: a value that is one of its sessions (or a Home) reads by its name. */
     serverId?: string | null;
@@ -176,6 +191,14 @@ export const ActionApprovalFieldsCard = React.memo(function ActionApprovalFields
     // Which database changes is what the person decides, so it also leads a folded card.
     const databaseTarget = React.useMemo(() => props.databaseTarget ?? (props.request ? readDatabaseChangeApprovalTarget(props.request) : null),
         [props.databaseTarget, props.request]);
+    if (props.messageActionReference) return (
+        <MessageActionApprovalFields presentation={presentation} reference={props.messageActionReference} serverId={props.serverId ?? null}
+            homeUnavailable={props.homeUnavailable}>
+            {presentation => databaseTarget
+                ? <DatabaseChangeApprovalFields {...reading} presentation={presentation} target={databaseTarget} />
+                : <ApprovalFieldsReading {...reading} presentation={presentation} />}
+        </MessageActionApprovalFields>
+    );
     if (databaseTarget) return <DatabaseChangeApprovalFields {...reading} target={databaseTarget} />;
     const deploymentEnvironmentId = props.request ? readDeploymentRequestEnvironmentId(props.request) : null;
     if (deploymentEnvironmentId && props.serverId) return (
@@ -189,13 +212,17 @@ export const ActionApprovalFieldsCard = React.memo(function ActionApprovalFields
             {presentation => <ApprovalFieldsReading {...reading} presentation={presentation} />}
         </DeploymentNewEnvironmentApprovalFields>
     );
+    // Which Workflow starts now or goes away is what the person decides, so it also leads a folded card.
+    const savedTrigger = props.request ? readSavedTriggerApproval(props.request) : null;
+    if (savedTrigger && props.request && props.serverId) return <TriggerWorkflowApprovalFields {...reading} request={props.request}
+        automationId={savedTrigger.automationId} environmentId={null} showsSteps={savedTrigger.runs} />;
     // What will run without asking again is what the person decides, so it also leads a folded card.
     const standingTrigger = props.request ? readTriggerStandingApproval(props.request) : null;
     if ((props.anatomy === 'page' || detailsOpen || standingTrigger) && props.request && props.serverId) {
         const automationId = readTriggerUpdateApprovalAutomationId(props.request);
         const triggerEnvironmentId = readPluginEventTriggerApprovalEnvironmentId(props.request);
-        if (standingTrigger) return <StandingTriggerApprovalFields {...reading} request={props.request} standing={standingTrigger}
-            automationId={automationId} environmentId={triggerEnvironmentId} />;
+        if (standingTrigger) return <TriggerWorkflowApprovalFields {...reading} request={props.request} standing={standingTrigger}
+            automationId={automationId} environmentId={triggerEnvironmentId} showsSteps />;
         if (automationId || triggerEnvironmentId) {
             return <WorkflowTriggerApprovalFields {...reading} request={props.request}
                 automationId={automationId} environmentId={triggerEnvironmentId} />;
@@ -212,6 +239,12 @@ export const ActionApprovalFieldsCard = React.memo(function ActionApprovalFields
             onPage={props.anatomy === 'page'}>
             {presentation => <ApprovalFieldsReading {...reading} presentation={presentation} />}
         </ReviewApplyApprovalFields>
+    );
+    // What the Session may use is part of what the person decides, so it also leads a folded card.
+    if (props.request?.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1) return (
+        <SessionStartApprovalFields request={props.request} presentation={presentation} serverId={props.serverId ?? null}>
+            {presentation => <ApprovalFieldsReading {...reading} presentation={presentation} />}
+        </SessionStartApprovalFields>
     );
     if (props.request?.actionId === 'machines.guard.sessionCeiling.set' && (props.anatomy === 'page' || detailsOpen)) return (
         <MachineGuardCeilingApprovalFields request={props.request} serverId={props.serverId ?? null}>
@@ -276,11 +309,14 @@ type WorkflowTriggerApprovalFieldsProps = ApprovalFieldsReadingProps & Readonly<
     automationId: string | null;
 }>;
 
-/** The Workflow a trigger will run without asking again: its name, and its steps as a request to run them lists them. */
-function StandingTriggerApprovalFields(props: WorkflowTriggerApprovalFieldsProps & Readonly<{
-    standing: NonNullable<ReturnType<typeof readTriggerStandingApproval>>;
+/** The Workflow a trigger runs: its name, and when it is to run, its steps as a request to run them lists them. */
+function TriggerWorkflowApprovalFields(props: WorkflowTriggerApprovalFieldsProps & Readonly<{
+    /** What the request itself changes; absent when it names only the saved triggers. */
+    standing?: NonNullable<ReturnType<typeof readTriggerStandingApproval>>;
+    showsSteps: boolean;
 }>) {
-    const { automationId, presentation, standing: { added, updated } } = props;
+    const { automationId, presentation, showsSteps } = props;
+    const { added, updated } = props.standing ?? {};
     const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
     const automationIds = React.useMemo(() => automationId ? [automationId] : [], [automationId]);
     const savedTarget = useHeldWorkflowTriggerSets(automationIds, binding).get(automationId ?? '')?.target;
@@ -294,9 +330,9 @@ function StandingTriggerApprovalFields(props: WorkflowTriggerApprovalFieldsProps
         ...(workflow && !presentation.rows.some(row => row.path === 'workflow') ? [{ kind: 'value' as const, path: 'workflow',
             title: localizeBuiltinInputFieldTitle('Workflow'), value: workflow, lead: true, reference: { kind: 'workflow' as const, id: workflow } }] : []),
         ...presentation.rows.map(row => row.path === 'workflow' ? { ...row, lead: true } : row),
-        ...(definition ? describeApprovalRequestFields({ actionId: 'workflow.run.start', actionArgs: { source: { kind: 'inline', definition } } })
+        ...(definition && showsSteps ? describeApprovalRequestFields({ actionId: 'workflow.run.start', actionArgs: { source: { kind: 'inline', definition } } })
             .rows.filter(row => row.path === 'source.definition').map(row => ({ ...row, lead: true })) : []),
-    ], [definition, presentation.rows, workflow]);
+    ], [definition, presentation.rows, showsSteps, workflow]);
     // A saved Workflow is named above; a trigger's own steps go by the name of the trigger.
     return <WorkflowTriggerApprovalFields {...props} automationId={workflow ? null : automationId} presentation={{ ...presentation, rows }} />;
 }
@@ -332,7 +368,7 @@ const ApprovalFieldsReading = React.memo(function ApprovalFieldsReading(props: A
     // A kind with its own human presentation reads through it; its raw structure stays in Technical details.
     const postThreads = props.presentation.postThreads;
     const allRows = React.useMemo((): readonly ApprovalFieldRow[] => {
-        const rows = presentPluginInstallApprovalRows(props.presentation.rows);
+        const rows = leadWithQuestion(presentPluginInstallApprovalRows(props.presentation.rows));
         // The thread reads the operand; a second reading of the same parts as a fact would say it twice.
         if (!postThreads?.length) return rows;
         const threadPaths = new Set(postThreads.map(thread => thread.path));
@@ -594,7 +630,7 @@ function ApprovalValueItem(props: Readonly<{
     const title = (
         <FieldLayout label={label} columns={columns}>
             <FieldValue value={unnamed ? source?.accountIdentity ?? UNNAMED_REFERENCE_VALUE : readableApprovalReferenceText(source?.reference, reading, source?.referenceText)}
-                names={extras.names} note={note} singleLine={extras.singleLine}
+                names={extras.names} namesDisclosure={extras.namesDisclosure} note={note} singleLine={extras.singleLine}
                 code={!reading.named && extras.kind === 'value' && extras.valueFormat === 'code'} />
         </FieldLayout>
     );

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { buildMessageRouteId } from '../messages/messageRouteIds.js';
 import { createReducer, reducer } from './reducer.js';
+import { applyReducedMessages } from '../transcript/orderedMessages.js';
 
 import type { NormalizedMessage } from "../raw/index.js";
 
@@ -18,6 +19,31 @@ function buildStreamSegmentMeta(opts: { segmentKind: 'assistant' | 'thinking'; u
 }
 
 describe('reducer (stream segment snapshots)', () => {
+  it('removes a retracted assistant draft from the live and reopened transcript', () => {
+    const state = createReducer();
+    const draft: NormalizedMessage = {
+      id: 'assistant-segment-1', localId: 'assistant-segment-1', createdAt: 1_000,
+      role: 'agent', isSidechain: false,
+      content: [{ type: 'text', text: 'Cut draft', uuid: 'segment', parentUUID: null }],
+      meta: buildStreamSegmentMeta({ segmentKind: 'assistant', updatedAtMs: 1_000 }) as NormalizedMessage['meta'],
+    };
+    const streamed = reducer(state, [draft], null);
+    const live = applyReducedMessages({ messagesById: {}, messageIdsOldestFirst: [] }, streamed.messages);
+    expect(live.messageIdsOldestFirst).toHaveLength(1);
+    const removed: NormalizedMessage = {
+      ...draft, id: 'stored', seq: 7, isAuthoritativeUpdate: true,
+      meta: { happierStreamSegmentV1: {
+        ...buildStreamSegmentMeta({ segmentKind: 'assistant', updatedAtMs: 2_000 }).happierStreamSegmentV1,
+        segmentState: 'complete', sourceMessageId: 'provider-answer', textGeneration: 1,
+      } },
+      content: [{ type: 'text', text: '', uuid: 'segment', parentUUID: null }],
+    };
+    const update = reducer(state, [removed], null);
+    expect(applyReducedMessages(live, update.messages, update.removedRootMessageIds).messageIdsOldestFirst).toEqual([]);
+    expect(reducer(createReducer(), [removed], null).messages).toEqual([]);
+    expect(reducer(state, [draft], null).messages).toEqual([]);
+  });
+
   it('upserts assistant stream segments by localId and replaces snapshot text', () => {
     const state = createReducer();
 

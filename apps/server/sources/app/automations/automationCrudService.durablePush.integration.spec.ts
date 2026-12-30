@@ -7,8 +7,10 @@ import {
     normalizePluginReleaseFactsV1,
     openAutomationTriggerDefinitionStoredEnvelopeV1,
     PluginWebhookEndpointEnsureInputV1Schema,
+    WORKFLOW_REPOSITORY_SCHEDULE_REQUIRED_V1,
     type PluginJsonSchemaV2,
 } from "@happier-dev/protocol";
+import { connectedAccountActionFormSelectionV1JsonSchema } from "@happier-dev/protocol/connect/connectedAccountPurposeBindings";
 import { createPluginEventAutomationSetupResultV1JsonSchema } from "@happier-dev/protocol/automations/event-setup-result";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -34,6 +36,8 @@ import { ingestPluginWebhookV1 } from "@/app/plugins/webhooks/ingest";
 import { admitAutomationEventV1 } from "./automationEventAdmissionService";
 import { reportAutomationEventSourceStatusV1 } from "./automationEventSourceStatusService";
 import { readAutomationEventStoredDefinitionsV1 } from "./automationEventStoredDefinitionService";
+import { GITHUB_AUTOMATION_EVENT_LOCAL_IDS } from "../../../../../packages/plugins/scm-github/src/githubAutomationEvents";
+import { GITHUB_PLUGIN_ID } from "../../../../../packages/plugins/scm-github/src/observations/githubProviderContracts";
 import { receiveLinearAutomationWebhook } from "../../../../../packages/plugins/linear/src/webhook";
 
 import { readDeclaredPackageAssetsV1 } from "@happier-dev/protocol/plugins/availability/packageAssetV1";
@@ -92,16 +96,23 @@ function executionRecipe(templateVersion: number) {
         directory: "/tmp/automation-durable-push", prompt: `Push recipe ${templateVersion}` });
 }
 
-function releaseFacts(params: Readonly<{ supportsDurablePush: boolean }>) {
-    const { supportsDurablePush } = params;
+function releaseFacts(params: Readonly<{
+    supportsDurablePush: boolean;
+    retainedAccount?: boolean;
+    pluginId?: string;
+    eventLocalIds?: readonly string[];
+}>) {
+    const { supportsDurablePush, retainedAccount, pluginId = PLUGIN_ID, eventLocalIds = [EVENT_LOCAL_ID] } = params;
     const sourceConfigSchema = {
         type: "object",
-        properties: { repositoryId: { type: "string" } },
+        properties: { repositoryId: { type: "string" },
+            ...(retainedAccount ? { account: connectedAccountActionFormSelectionV1JsonSchema({ teamSharesOnly: true }) } : {}),
+        },
         required: ["repositoryId"],
         additionalProperties: false,
     } satisfies PluginJsonSchemaV2;
     return normalizePluginReleaseFactsV1({
-        ref: { pluginId: PLUGIN_ID, version: PLUGIN_VERSION },
+        ref: { pluginId, version: PLUGIN_VERSION },
         archiveDigestSha256: `sha256:${"a".repeat(64)}`,
         packageAssetArchive: {
             archiveDigestSha256: `sha256:${"b".repeat(64)}`,
@@ -109,7 +120,7 @@ function releaseFacts(params: Readonly<{ supportsDurablePush: boolean }>) {
         },
         normalizedManifest: {
             schemaVersion: 2,
-            id: PLUGIN_ID,
+            id: pluginId,
             version: PLUGIN_VERSION,
             displayName: "Durable push fixture",
             engines: { happier: "^1.0.0" },
@@ -133,8 +144,8 @@ function releaseFacts(params: Readonly<{ supportsDurablePush: boolean }>) {
                     dangerLevel: "safe",
                     execution: { target: "daemon" },
                 }],
-                events: [{
-                    id: EVENT_LOCAL_ID,
+                events: eventLocalIds.map(id => ({
+                    id,
                     kind: "event",
                     title: "Repository event",
                     payloadSchema: {
@@ -148,22 +159,22 @@ function releaseFacts(params: Readonly<{ supportsDurablePush: boolean }>) {
                         eligible: true,
                         source: {
                             sourceContractVersion: 1,
-                            supportedObservationTransports: supportsDurablePush
-                                ? ["checkpointedPull", "durablePush"]
-                                : ["checkpointedPull"],
+                            supportedObservationTransports: retainedAccount ? ["durablePush"] : supportsDurablePush
+                                ? ["checkpointedPull", "durablePush"] : ["checkpointedPull"],
+                            ...(retainedAccount ? { connectedAccountPurposeBindings: [{ path: "account", purpose: "observe" }] } : {}),
                             ...(supportsDurablePush
                                 ? {
                                     webhookContributionRef: {
-                                        pluginId: PLUGIN_ID,
+                                        pluginId,
                                         localId: WEBHOOK_LOCAL_ID,
                                     },
                                 }
                                 : {}),
                             sourceConfigSchema,
-                            setupActionRef: { pluginId: PLUGIN_ID, localId: SETUP_ACTION_LOCAL_ID },
+                            setupActionRef: { pluginId, localId: SETUP_ACTION_LOCAL_ID },
                         },
                     },
-                }],
+                })),
                 webhooks: [{
                     id: WEBHOOK_LOCAL_ID,
                     title: "Repository webhook",
@@ -463,6 +474,46 @@ describe("Automation durable-push authoring", () => {
         });
     });
 
+    it("saves a pull request lifecycle event for a checkout Workflow and refuses a checks event", async () => {
+        const { pullRequestLifecycle, checksFailed } = GITHUB_AUTOMATION_EVENT_LOCAL_IDS;
+        const account = await seedAccount({
+            release: releaseFacts({ supportsDurablePush: false, pluginId: GITHUB_PLUGIN_ID,
+                eventLocalIds: [pullRequestLifecycle, checksFailed] }),
+        });
+        await db.machine.update({ where: { id: MACHINE_ID }, data: { active: true, accessClass: "full" } });
+        const workflowDefinitionId = "repo:.happier/workflows/suite.yaml";
+        const recipe = { v: 2, templateVersion: 1, triggerEvidence: null, workflow: { t: "plain", v: {
+            executionTarget: { kind: "session" },
+            workspace: { directory: "/tmp/automation-durable-push", workspaceRefId: "suite-checkout" },
+            workflowTarget: { workflowDefinitionId, owner: null },
+        } } };
+        const headers = { "x-test-user-id": account.id };
+        const lifecycleId = randomUUID();
+        const checksId = randomUUID();
+
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const save = (automationId: string, localId: string) => {
+                const trigger = pullTrigger();
+                return app.inject({ method: "POST", url: "/v3/automations", headers, payload: {
+                    automationId, workflowDefinitionId, name: "Repository suite", enabled: true,
+                    executionRecipe: recipe, assignments: [{ machineId: MACHINE_ID }],
+                    triggers: [triggerInput({ ...trigger, eventRef: { pluginId: GITHUB_PLUGIN_ID, localId },
+                        observationTransport: { ...trigger.observationTransport,
+                            watcherMaterializationRef: { ...MATERIALIZATION_REF, pluginId: GITHUB_PLUGIN_ID } } })],
+                } });
+            };
+            const accepted = await save(lifecycleId, pullRequestLifecycle);
+            expect(accepted.statusCode, accepted.body).toBe(200);
+            const refused = await save(checksId, checksFailed);
+            expect(refused.statusCode, refused.body).toBe(400);
+            expect(refused.json()).toMatchObject({ error: WORKFLOW_REPOSITORY_SCHEDULE_REQUIRED_V1 });
+        });
+        await expect(db.automationTrigger.findFirst({ where: { automationId: lifecycleId } })).resolves.toMatchObject({
+            kind: "pluginEvent", eventPluginId: GITHUB_PLUGIN_ID, eventLocalId: pullRequestLifecycle, watcherMachineId: MACHINE_ID,
+        });
+        await expect(db.automation.findUnique({ where: { id: checksId } })).resolves.toBeNull();
+    });
+
     it("returns a typed refusal for a watcher belonging to another Account", async () => {
         await seedAccount();
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
@@ -637,7 +688,7 @@ describe("Automation durable-push authoring", () => {
                 throw new Error(`Unexpected Automation Event transport Action ${actionId}`);
             } },
         });
-        const execute = async (actionId: string, input: unknown) => {
+        const execute = async (actionId: Parameters<typeof executeEvent>[0]["actionId"], input: unknown) => {
             const result = await executeEvent({ actionId, input, caller: {
                 kind: "plugin", pluginId, contributionLocalId: LINEAR_ACTIONS.automationWebhook,
                 occurrenceId, sourceCustody, materialization,
@@ -741,6 +792,28 @@ describe("Automation durable-push authoring", () => {
             sourceInstanceId: "repository-1",
             webhookRoutingSourceInstanceId: ROUTING_SOURCE_INSTANCE_ID,
         });
+    });
+
+    it("guides a stale personal share to an own or Team Event source before saving", async () => {
+        const account = await seedAccount({ release: releaseFacts({ supportsDurablePush: true, retainedAccount: true }) });
+        const endpoint = await ensureEndpoint(account.id, "ensure-retained-account");
+        const automationId = randomUUID();
+        const trigger = pushTrigger({ webhookEndpointId: endpoint.webhookEndpointId });
+        const selection = { source: "team_resource", resourceId: "shared-resource", deliveryMode: "brokered" };
+        const save = (teamId: string | null) => createAutomation({
+            accountId: account.id,
+            input: {
+                automationId, name: "Repository share", description: null, enabled: true,
+                triggers: [triggerInput({ ...trigger, sourceConfig: {
+                    ...trigger.sourceConfig, account: { teamId, selection },
+                } })],
+                executionRecipe: executionRecipe(1),
+                assignments: [{ machineId: MACHINE_ID }],
+            },
+        });
+        await expect(save(null)).rejects.toThrow("Use your own connected account or an account shared by a Team.");
+        await expect(db.automation.findUnique({ where: { id: automationId } })).resolves.toBeNull();
+        await expect(save("team")).resolves.toMatchObject({ id: automationId });
     });
 
     it("refuses a durable-push trigger whose endpoint no longer corresponds", async () => {

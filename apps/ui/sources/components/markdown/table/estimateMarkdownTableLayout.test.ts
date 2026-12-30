@@ -35,6 +35,19 @@ function bodyColumn(text: string, fontScale = 1) {
     return estimateMarkdownTableLayout({ ...base, fontScale, headers: [''], rows: [[text]] }).columns[0]!;
 }
 
+it('preserves inline emphasis in semantic HTML table headers and cells', async () => {
+    const { serializeMarkdownTableHtml } = await import('./serializeMarkdownTable');
+    const { html } = serializeMarkdownTableHtml({
+        headers: ['*Name*', '**Note**'],
+        rows: [['**Alba**', '*Ready*']],
+        alignments: ['default', 'default'],
+    });
+    expect(html).toContain('<th scope="col"><em>Name</em></th>');
+    expect(html).toContain('<th scope="col"><strong>Note</strong></th>');
+    expect(html).toContain('<td><strong>Alba</strong></td>');
+    expect(html).toContain('<td><em>Ready</em></td>');
+});
+
 describe('estimateMarkdownTableLayout', () => {
     it('sizes every column to its widest single-line cell when the table fits', () => {
         const layout = estimateMarkdownTableLayout({

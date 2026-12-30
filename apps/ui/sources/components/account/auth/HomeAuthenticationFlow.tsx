@@ -43,7 +43,9 @@ import {
 const homeActionTestId = ({ method, action }: HomeAuthenticationAction): string => `home-auth-${method.id}-${action.id}-${action.mode}`;
 const methodPresentationOf = (homeAction: HomeAuthenticationAction, certificate?: HomeAuthenticationCertificate | null) => {
     const providerName = homeAction.method.presentation?.displayName ?? getAuthProvider(homeAction.method.id)?.displayName ?? homeAction.method.id;
-    return describeHomeAuthenticationAction({ execution: homeAction.execution, providerName, certificate });
+    return describeHomeAuthenticationAction({
+        execution: homeAction.execution, providerName, providerPresentation: homeAction.method.presentation, certificate,
+    });
 };
 const methodLayer = 'home-auth-method';
 
@@ -150,11 +152,11 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
     React.useEffect(() => () => abortRef.current.abort(), []);
     const cancellation = React.useMemo(() => mergeAbortSignals([abortRef.current.signal, props.signal]), [props.signal]);
     React.useEffect(() => () => cancellation.dispose(), [cancellation]);
-    const resolvedTarget = resolveHomeAuthenticationTarget(props.target);
+    const resolvedTarget = resolveHomeAuthenticationTarget(props.target, props);
     const observesCertificate = !chosenAction || props.onPrimaryChange !== undefined;
     const observedCertificate = useHomeAuthenticationCertificate(props.target, props.certificate === undefined && observesCertificate
         && !props.chosenCertificateSource && !showKeyEntry && !passwordRequest && !problem && !browserWait
-        && props.actions.some(({ execution, action }) => execution.kind === 'mtls' && action.id !== 'connect'));
+        && props.actions.some(({ execution, action }) => execution.kind === 'mtls' && action.id !== 'connect'), props);
     const certificate = certificateChoice !== null
         ? { label: certificateChoice, browserAvailable: true }
         : props.certificate === undefined ? observedCertificate : props.certificate;
@@ -234,6 +236,7 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
             request,
             offerCertificateSourceChoice,
             chooseAnotherCertificate,
+            confirmCertificateGateway: true,
             loginWithCredentials: auth.loginWithCredentials,
             returnTo: props.returnTo,
             transport: props.transport,
@@ -303,9 +306,11 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
             outcome={outcome}
             onRetry={() => { void admission.run(homeActionTestId(action), () => runHomeAction(action, source)); }}
             onChooseAnotherCertificate={shouldOfferAnotherHomeCertificate(outcome) ? () => {
-                if (home?.serverIdentityId !== resolvedTarget?.serverIdentityId
-                    || home?.certificateTarget.status !== 'ready' || resolvedTarget?.certificateTarget.status !== 'ready'
-                    || home.certificateTarget.applicationUrl !== resolvedTarget.certificateTarget.applicationUrl) return;
+                const previous = home?.certificateTarget;
+                const current = resolvedTarget?.certificateTarget;
+                if (home?.serverIdentityId !== resolvedTarget?.serverIdentityId || previous?.status === 'unavailable'
+                    || current?.status === 'unavailable' || previous?.status !== current?.status
+                    || previous?.applicationUrl !== current?.applicationUrl) return;
                 void admission.run(homeActionTestId(action), () => runHomeAction(action, 'device', undefined, true));
             } : undefined}
             onRestore={() => {

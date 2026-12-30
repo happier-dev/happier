@@ -1,11 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-    sealSavedSecretResourceStoredContentV1} from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+    makeOwnedSavedSecretIdV1,
+    sealSavedSecretResourceStoredContentV1,
+} from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import {
     type SavedSecretCatalogEntryV1,
     type SavedSecretResourceMaterialV1,
 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 
+import { AccountEncryptionMaterialUnavailableError } from '@/sync/encryption/accountEncryptionMaterialUnavailable';
 import { materializeSavedSecretResources } from './materializeSavedSecretResources';
 
 const entry = {
@@ -48,6 +51,59 @@ describe('materializeSavedSecretResources', () => {
         expect(result.materializedSecrets).toEqual([]);
         expect(result.contents.get(entry.ref)).toEqual(content);
         expect(decryptDataKeyEnvelope).toHaveBeenCalledTimes(mode === 'e2ee' ? 1 : 0);
+    });
+    it('projects the opened name for a colleague and keeps the owner when opening is unavailable', async () => {
+        const dataKey = new Uint8Array(32).fill(7);
+        const listed = { ...entry, name: null, encryptionMode: 'e2ee' as const };
+        const material: SavedSecretResourceMaterialV1 = { resourceId: 'resource-a', entry: listed, encryptionMode: 'e2ee',
+            recipientEnvelope: { encryptedDataKey: 'key-envelope', recipientContentPublicKeyFingerprint: 'fingerprint' },
+            storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'resource-a', mode: 'e2ee', resourceDataKey: dataKey,
+                content: { v: 1, name: 'Renamed token', kind: 'apiKey', value: 'fixture-value' },
+                randomBytes: length => new Uint8Array(length).fill(3) }) };
+        const opened = await materializeSavedSecretResources({ resources: [material], decryptDataKeyEnvelope: async () => dataKey.slice() });
+        expect(opened.entries).toEqual([{ ...listed, name: 'Renamed token' }]);
+        const unavailable = await materializeSavedSecretResources({ resources: [material], decryptDataKeyEnvelope: async () => null });
+        expect(unavailable.entries[0]).toMatchObject({ name: null, owner: entry.owner });
+    });
+
+    it('keeps current-key and historical rows usable when recovery history is offline', async () => {
+        const current = new Uint8Array(32).fill(17);
+        const previous = new Uint8Array(32).fill(18);
+        const row = (key: Uint8Array, value: string) => {
+            const resourceId = makeOwnedSavedSecretIdV1(key, length => new Uint8Array(length).fill(3));
+            return { resourceId, encryptionMode: 'plain', recipientEnvelope: null,
+                entry: { ...entry, ref: `happier:shared-secret:v1:${resourceId}` },
+                storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain', ownerKeys: [key],
+                    content: { v: 1, name: entry.name, kind: entry.kind, value } }),
+            } satisfies SavedSecretResourceMaterialV1;
+        };
+        const currentRow = row(current, 'current');
+        const previousRow = row(previous, 'historical');
+        const readOwnerKeys = vi.fn(async (includeHistory = true) => {
+            if (includeHistory) throw new Error('history offline');
+            return [current.slice()];
+        });
+        const read = (resources: SavedSecretResourceMaterialV1[]) => materializeSavedSecretResources({
+            resources, readOwnerKeys, decryptDataKeyEnvelope: async () => null,
+        });
+        expect((await read([currentRow])).contents.get(currentRow.entry.ref)).toMatchObject({ value: 'current' });
+        expect(readOwnerKeys).toHaveBeenCalledExactlyOnceWith(false);
+        expect((await read([previousRow, currentRow])).materializedSecrets.map(secret => secret.encryptedValue.value))
+            .toEqual(['historical', 'current']);
+        expect(readOwnerKeys.mock.calls).toEqual([[false], [false], [true]]);
+    });
+
+    it('opens an ordinary unencrypted row when this device no longer holds the current Account key', async () => {
+        const resourceId = '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d';
+        const content = { v: 1 as const, name: 'Team key', kind: 'apiKey' as const, value: 'fixture-value' };
+        const result = await materializeSavedSecretResources({
+            resources: [{ resourceId, encryptionMode: 'plain', entry, recipientEnvelope: null,
+                storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain', content }) }],
+            readOwnerKeys: async () => { throw new AccountEncryptionMaterialUnavailableError(); },
+            decryptDataKeyEnvelope: async () => null,
+        });
+        expect(result.materialErrors).toEqual({});
+        expect(result.contents.get(entry.ref)).toEqual(content);
     });
     it('keeps external resource metadata without manufacturing an inline secret value', async () => {
         const result = await materializeSavedSecretResources({ resources: [{ resourceId: 'resource-a', encryptionMode: 'plain',

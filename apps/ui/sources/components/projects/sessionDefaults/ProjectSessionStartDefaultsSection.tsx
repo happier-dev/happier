@@ -9,7 +9,7 @@ import { resolveInheritedManagedSessionDefaults } from '@happier-dev/protocol/te
 
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { CrewMark } from '@/agents/presentation/CrewMark';
-import { lockedArtifactLine } from '@/components/artifacts/presentLockedArtifact';
+import { presentProjectCrewReference } from './presentProjectCrewReference';
 import { describeArtifactTeam, readArtifactTeamIds } from '@/components/artifacts/owner/groupArtifactsByOwner';
 import { useDescribePresetTeam } from '@/components/profiles/usePresetOwnerGroups';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -88,10 +88,10 @@ export const ProjectSessionStartDefaultsSection = React.memo(function ProjectSes
     const { theme } = useUnistyles();
     const [open, setOpen] = React.useState<'preset' | 'crew' | 'attach' | null>(null);
     const [failure, setFailure] = React.useState<Readonly<{ cause: unknown; code: string }> | null>(null);
-    const { data, defaults, scope, editable, busy, testID } = props;
+    const { data, defaults, scope, editable, busy, testID, projectName } = props;
     const inherited = React.useMemo(() => resolveInheritedManagedSessionDefaults({ ...data?.context, scope,
-        names: { projectName: data?.source?.name ?? props.projectName, teamName: data?.teamName,
-            organization: data?.context.policyDefaults?.organization } }), [data?.context, data?.source?.name, data?.teamName, scope, props.projectName]);
+        names: { projectName, teamName: data?.teamName,
+            organization: data?.context.policyDefaults?.organization } }), [data?.context, data?.teamName, scope, projectName]);
     const inheritedPreset = inherited.startAsPresetId.value ?? DEFAULT_SESSION_PRESET_ID;
     const inheritedCrew = inherited.subagentsCrewId.value;
     const presetId = defaults.startAsPresetId ?? inheritedPreset;
@@ -108,18 +108,23 @@ export const ProjectSessionStartDefaultsSection = React.memo(function ProjectSes
     const crewReference = crewId ? references.get(crewId) : undefined;
     const presets = useHomeAiLaunchProfileCatalog(props.accountScope, undefined, open === 'preset' || !readBuiltInSessionPreset(presetId)
         || !readBuiltInSessionPreset(inheritedPreset));
-    // A Team's own default its members can't all open: said to whoever sets it, who may still keep it.
-    const team = shared && editable && data?.source?.owner?.kind === 'team' && data.teamName ? data.source.owner : null;
+    // A Team can take a copy of a default it owns. A personal Source only borrows its audience from the grants.
+    const owner = shared && editable ? data?.source?.owner : undefined;
+    const team = owner?.kind === 'team' && data?.teamName ? owner : null;
+    const audienceTeamIds = team ? [team.teamId] : owner?.kind === 'account'
+        ? data?.sourceAudience?.flatMap(({ principal }) => principal.kind === 'team' ? [principal.teamId] : []) ?? []
+        : [];
+    const missingAudienceTeam = (teamIds: readonly string[]) => audienceTeamIds.some(id => !teamIds.includes(id));
     const chosenPreset = presets.profiles.find(row => row.id === defaults.startAsPresetId && !readBuiltInSessionPreset(row.id));
     const describePresetTeam = useDescribePresetTeam(open === 'preset' ? props.accountScope : null);
     const presetArtifact = useProfileCatalogSelection(chosenPreset?.artifactId ? props.accountScope : null,
         snapshot => chosenPreset?.artifactId ? snapshot?.artifactsById.get(chosenPreset.artifactId) : undefined);
-    const foreignPreset = team && chosenPreset && isLaunchProfileV2(chosenPreset)
-        && !(presetArtifact && readArtifactTeamIds(presetArtifact).includes(team.teamId)) ? chosenPreset : null;
-    const foreignCrewId = team && defaults.subagentsCrewId && crewReference?.kind === 'ready'
-        && !crewReference.teamIds.includes(team.teamId) ? defaults.subagentsCrewId : null;
+    const foreignPreset = chosenPreset && isLaunchProfileV2(chosenPreset)
+        && missingAudienceTeam(presetArtifact ? readArtifactTeamIds(presetArtifact) : []) ? chosenPreset : null;
+    const foreignCrewId = defaults.subagentsCrewId && crewReference?.kind === 'ready'
+        && missingAudienceTeam(crewReference.teamIds) ? defaults.subagentsCrewId : null;
     const crewCatalogDemanded = editable && (open === 'crew' || open === 'attach');
-    const execution = useMountedActionExecution(crewCatalogDemanded || foreignPreset || foreignCrewId ? props.accountScope : null);
+    const execution = useMountedActionExecution(crewCatalogDemanded || (team && (foreignPreset || foreignCrewId)) ? props.accountScope : null);
     const { execute } = execution;
     const crewsApi = React.useMemo(() => createCrewEditorActions(execute), [execute]);
     const crews = useCrewCollection(crewsApi, crewCatalogDemanded && execution.ready);
@@ -138,7 +143,6 @@ export const ProjectSessionStartDefaultsSection = React.memo(function ProjectSes
     };
     const managedCrewLabel = inheritedCrew ? crewLabel(inheritedCrew)
         : t(shared ? 'projects.sessionDefaults.eachPersonsSubagents' : 'projects.sessionDefaults.yourSubagents');
-    const projectName = data?.source?.name ?? props.projectName;
     const presetRefused = presetMissing && lockedPreset === null;
     const inheritedLine = (decision: Parameters<typeof describeInheritedDefaultSource>) => {
         const source = describeInheritedDefaultSource(...decision);
@@ -186,6 +190,8 @@ export const ProjectSessionStartDefaultsSection = React.memo(function ProjectSes
         });
     };
     const foreignNotice = (row: 'startAs' | 'subagents', copy: () => void) => {
+        if (!team) return <SurfaceStateCard testID={`${testID}.${row}.sharedAudience`} kind="warning" size="line"
+            title={t('projects.sessionDefaults.sharedAudienceWarning')} />;
         const names = { team: data?.teamName ?? '' };
         return <SurfaceStateCard testID={`${testID}.${row}.notFromTeam`} kind="warning" size="line"
             title={t('projects.sessionDefaults.notFromTeam', names)}
@@ -256,13 +262,16 @@ export const ProjectSessionStartDefaultsSection = React.memo(function ProjectSes
             {attachments?.map(attachment => {
                 const id = attachment.ref.artifactId;
                 const row = references.get(id);
-                const title = row?.kind === 'ready' ? row.title : t('crews.crew');
-                return <Item key={id} testID={`${testID}.crews:${id}`} icon={crewMark(id, 20)} title={title}
-                    subtitle={row?.kind === 'ready' ? [row.description, row.sharedBy && t('secrets.catalog.provenance.sharedBy', { owner: row.sharedBy })]
-                        .filter(Boolean).join(' · ') || undefined : row?.kind === 'locked' ? lockedArtifactLine(row) : crewLabel(id)}
+                const presentation = row?.kind === 'ready' ? {
+                    title: row.title,
+                    reason: [row.description, row.sharedBy && t('secrets.catalog.provenance.sharedBy', { owner: row.sharedBy })]
+                        .filter(Boolean).join(' · ') || undefined,
+                } : presentProjectCrewReference(row);
+                return <Item key={id} testID={`${testID}.crews:${id}`} icon={crewMark(id, 20)} title={presentation.title}
+                    subtitle={presentation.reason}
                     subtitleStyle={row?.kind === 'notShared' ? { color: theme.colors.state.warning.textForeground } : undefined}
                     mode="info" showChevron={false}
-                    rightElement={attach ? <ItemRowActions title={title} overflowOnly
+                    rightElement={attach ? <ItemRowActions title={presentation.title} overflowOnly
                         overflowTriggerTestID={`${testID}.crews:${id}.actions`}
                         actions={[{ id: `${testID}.crews:${id}.detach`, title: t('projects.sessionDefaults.detachCrew'), icon: 'link-break',
                             disabled: busy, onPress: () => save(() => attach({ kind: 'detach', purpose: 'crew', ref: attachment.ref })) }]} /> : undefined}

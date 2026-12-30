@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol';
+import { isHomeApplicationTransportDowngrade } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
+import { readHomeHttpsOrigin } from './homeClientCertificateFiles';
 import { isLocalishServerUrl } from './serverUrlClassification';
 
 export type SavedProfileObservation = Readonly<{
@@ -62,21 +64,31 @@ export function readSavedProfileObservations(settingsFile: string): SavedProfile
   }
 }
 
-/** Resolve the observed canonical URL and the saved explicit or legacy carrier. */
+/** The entered HTTPS route survives an exact observation of a private HTTP address. */
+export function resolveRetainedHttpsProfileUrl(serverUrl: string, canonicalServerUrl: string): string | undefined {
+  return isHomeApplicationTransportDowngrade(serverUrl, canonicalServerUrl) ? serverUrl : undefined;
+}
+
+/** Resolve the saved address and the chosen carrier. */
 export function resolveObservedServerProfileUrls(
   profile: Readonly<Record<string, unknown>>,
   descriptor: HomeConnectionDescriptorV1 | undefined,
   normalize = (value: string) => value.trim(),
-): Readonly<{ serverUrl: string; localServerUrl?: string }> {
+): Readonly<{ serverUrl: string; localServerUrl?: string; keptApplicationUrl?: string }> {
   const asUrl = (value: unknown) => typeof value === 'string' ? normalize(value) : '';
   const savedServerUrl = asUrl(profile.serverUrl);
   const publicServerUrl = asUrl(profile.publicServerUrl);
   const legacyCarrier = publicServerUrl && publicServerUrl !== savedServerUrl && isLocalishServerUrl(savedServerUrl)
     ? savedServerUrl : '';
   const localServerUrl = asUrl(profile.localServerUrl) || legacyCarrier;
+  const canonicalServerUrl = asUrl(descriptor?.canonicalServerUrl);
+  const keptApplicationUrl = profile.homeConnectionDescriptorAuthority !== 'advisory'
+    && publicServerUrl === savedServerUrl && readHomeHttpsOrigin(savedServerUrl) ? savedServerUrl : undefined;
   return {
-    serverUrl: publicServerUrl || asUrl(descriptor?.canonicalServerUrl) || savedServerUrl,
+    serverUrl: publicServerUrl || keptApplicationUrl || resolveRetainedHttpsProfileUrl(savedServerUrl, canonicalServerUrl)
+      || canonicalServerUrl || savedServerUrl,
     ...(localServerUrl ? { localServerUrl } : {}),
+    ...(keptApplicationUrl ? { keptApplicationUrl } : {}),
   };
 }
 

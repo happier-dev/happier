@@ -21,6 +21,7 @@ export const TeamIdentityErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'oidc_issuer_mismatch',
   'workos_platform_unavailable',
   'workos_organization_mismatch',
+  'workos_organization_link_required',
   'workos_connection_mismatch',
 ]));
 export type TeamIdentityErrorCodeV1 = z.infer<typeof TeamIdentityErrorCodeV1Schema>;

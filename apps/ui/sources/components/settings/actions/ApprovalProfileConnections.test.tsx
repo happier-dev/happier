@@ -446,6 +446,8 @@ describe('saving a profile that keys use', () => {
         const beforeOpen = listReads;
         const screen = await openProfile();
         await vi.waitFor(() => expect(rowText(screen, usedBy(ZED))).toContain(`${copy}outOfDate`));
+        // The page's head counts the same keys the list below names.
+        expect(screen.getTextContent()).toContain(`${copy}usedByFact(users=${copy}connections(count=2))`);
         expect(listReads - beforeOpen).toBe(1);
         expect(screen.findAllHostsByTestId(`${CONNECTIONS}:retry`)).toHaveLength(1);
         expect(screen.findAllHostsByTestId(usedBy(CLAUDE))).toHaveLength(1);
@@ -479,6 +481,11 @@ describe('saving a profile that keys use', () => {
         expect(rowText(screen, row)).toContain('Weekly review');
         expect(screen.findAllHostsByTestId(row)).toHaveLength(1);
         expect(screen.findByTestId('settings-actions:approval-profile-used-by:none')).toBeNull();
+        // What the profile does comes first, then who it reaches (lab r5 `n-empty`, r4 `p-edit`).
+        const text = screen.getTextContent();
+        const places = ['approvalProfilePage.defaultTitle', `${copy}usedByTitle`, 'workflows.triggers.guided.profile.defaultOnTitle'].map(key => text.indexOf(key));
+        expect(places[0]).toBeGreaterThanOrEqual(0);
+        expect(places).toEqual([...places].sort((a, b) => a - b));
     });
 
     it('says a profile was shared for editing instead of offering an update, and leads to a key to choose for', async () => {
@@ -507,7 +514,9 @@ describe('before saving a profile that keys use', () => {
             await vi.waitFor(() => expect(screen.findByTestId(turn)).not.toBeNull());
             expect(screen.getTextContent()).not.toContain('approvalProfilePage.stopsEmbeds');
             await screen.pressByTestIdAsync(turn);
-            await vi.waitFor(() => expect(screen.getTextContent()).toContain('approvalProfilePage.stopsEmbeds'));
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('approvalProfilePage.stopsEmbedsTitle(names=Zed,count=2)'));
+            // Only the embed keys end: the connections are named as staying.
+            expect(screen.getTextContent()).toContain('approvalProfilePage.staysConnected(names=Claude and Zed,count=2)');
             expect(updated).toEqual([]);
             await screen.pressByTestIdAsync(`${DRAFT}:cancel`);
             await screen.unmount();

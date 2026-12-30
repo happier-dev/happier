@@ -625,9 +625,10 @@ class ProtocolSchemaLifetime<TOutput> {
 export function isProtocolComposableSchema<TInput, TOutput = TInput>(
   value: unknown,
 ): value is ProtocolComposableSchema<TInput, TOutput> {
+  // Reading `parse` first resolves a deferred definition of our own, which is then known without building its document.
   return isOwnedProtocolComposableSchema(value) || (isProtocolRecord(value)
-    && isProtocolRecord(value.jsonSchema)
     && typeof value.parse === 'function'
+    && (isOwnedProtocolComposableSchema(value) || isProtocolRecord(value.jsonSchema))
     && typeof value.safeParse === 'function'
     && typeof value.optional === 'function'
     && typeof value.nullable === 'function');
@@ -668,6 +669,10 @@ function embedAdmittedProtocolProjection(projection: PluginJsonSchemaV2, path: r
 }
 
 function protocolComposableProjection(schema: ProtocolComposableSchema<unknown, unknown>, path: readonly (string | number)[]): PluginJsonSchemaV2 {
+  const owned = readProtocolSchemaLifetime(schema);
+  // An owned parser already has an admitted fragment. Its standalone document
+  // would only add a dialect marker that the parent immediately removes.
+  if (owned) return embedAdmittedProtocolProjection(owned.readProjection(), path);
   const { $schema: _dialect, ...projection } = normalizePluginJsonSchema(schema.jsonSchema);
   return embedAdmittedProtocolProjection(projection, path);
 }
@@ -739,12 +744,17 @@ function readProtocolStringConstraint(options: ProtocolStringOptions): (value: s
       throw new TypeError('Protocol string pattern must be a valid ECMAScript pattern source');
     }
   }
+  const hasLengthBounds = options.minLength !== undefined || options.maxLength !== undefined;
   return (value: string): boolean => {
     if (options.format === 'byte' && readPaddedBase64DecodedLength(value) === null) return false;
-    const length = options.format === 'byte' ? value.length : codePointLength(value);
-    return !((options.minLength !== undefined && length < options.minLength)
-      || (options.maxLength !== undefined && length > options.maxLength)
-      || (pattern !== undefined && !pattern.test(value)));
+    if (hasLengthBounds) {
+      const length = options.format === 'byte' ? value.length : codePointLength(value);
+      if ((options.minLength !== undefined && length < options.minLength)
+        || (options.maxLength !== undefined && length > options.maxLength)) {
+        return false;
+      }
+    }
+    return pattern === undefined || pattern.test(value);
   };
 }
 

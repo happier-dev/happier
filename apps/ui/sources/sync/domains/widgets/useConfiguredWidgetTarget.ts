@@ -8,11 +8,12 @@ import { readInputPath, resolveEffectiveInputFields, type InputFieldHint } from 
 import { MachineTargetV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { readWidgetInputTargetV1, composeWidgetGroupContextV1, inheritWidgetGroupViewerBindingsV1, resolveConfiguredWidgetInputs, resolveConfiguredWidgetTargetInputV1, resolveWidgetViewerPurposeValuesV1, isSameWidgetDefinitionV1, widgetCandidateDefinitionV1, type WidgetInputBindingsV1, type WidgetInstanceV1, type WidgetSurfaceRefV1, type WidgetInputIssueV1 } from '@happier-dev/protocol/widgets';
 import { readWidgetDescriptor, describeAuthoredWidgetDefinitionV1, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useSessionPluginRuntime } from '@/components/sessions/plugins/useSessionPluginRuntime';
 import type { PluginUiProjectionCurrentness } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { useActiveServerAccountScope, useProfile, useServerScopedMachineRecordSelection, useSession } from '@/sync/domains/state/storage';
+import { useAccountInventoryDemand, useActiveServerAccountScope, useProfile, useServerScopedMachineRecordSelection, useSession } from '@/sync/domains/state/storage';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { isMachineRevoked } from '@/sync/domains/machines/identity/resolveReplacementAwareMachineRpcTarget';
 import { useConnectedAccountCatalog } from '@/sync/store/settings/useConnectedAccountCatalog';
@@ -110,7 +111,7 @@ const NOOP_READ_SESSION: Parameters<typeof resolveConfiguredWidgetTarget>[0]['re
 
 function useConfiguredWidgetMachineInput(
     facts: ConfiguredWidgetTargetResolution,
-    { descriptor, scope }: Pick<ConfiguredWidgetTargetOptions, 'descriptor' | 'scope'>,
+    { accountLifetime, descriptor, scope }: Pick<ConfiguredWidgetTargetOptions, 'accountLifetime' | 'descriptor' | 'scope'>,
 ): ConfiguredWidgetTargetResolution {
     const targets = React.useMemo(() => {
         if (facts.status !== 'ready') return [];
@@ -121,6 +122,8 @@ function useConfiguredWidgetMachineInput(
                 ? [{ ...target.data, path: field.path }] : [];
         });
     }, [facts, descriptor, scope.serverId]);
+    const presented = useLayoutPresentationActive();
+    useAccountInventoryDemand(['machines'], presented && targets.length > 0, accountLifetime);
     // Keep an offline or still-opening binding. Only the exact row's published retirement is a repair.
     const revokedPath = useServerScopedMachineRecordSelection(targets, state =>
         targets.find(({ serverId, machineId }) => isMachineRevoked(resolveServerScopedMachine(state, serverId, machineId)))?.path);
@@ -263,7 +266,9 @@ function useConfiguredWidgetTargetFacts(input: ConfiguredWidgetTargetOptions, is
     const activeViewer = useActiveServerAccountScope();
     const viewer = input.accountLifetime?.scope ?? activeViewer;
     const usesActiveAccount = areServerAccountScopesEqual(activeViewer, viewer);
-    const workspaceRefs = useProjectAccountWorkspaceRefs(enabled && usesActiveAccount && targetDeclaration.kind === 'workspace');
+    const needsWorkspace = enabled && targetDeclaration.kind === 'workspace';
+    const activeWorkspaceRefs = useProjectAccountWorkspaceRefs(needsWorkspace && usesActiveAccount);
+    const workspaceRefs = usesActiveAccount ? activeWorkspaceRefs : input.projectContext?.addressedWorkspaceRefs;
     const profile = useProfile(profile => ({ id: profile.id,
         connectedAccountsV4: profile.connectedAccountsV4, connectedAccountGroupsV4: profile.connectedAccountGroupsV4 }), PROFILE_WIDGET_TARGET_KEYS);
     const purposePaths = React.useMemo(

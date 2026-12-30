@@ -6,6 +6,7 @@ import { NavigationContext, useNavigation, useIsFocused as useNativeIsFocused } 
 import Color from 'color';
 import { useRouter } from 'expo-router';
 
+import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createCommittedFiberRenderCounter, readTestRendererRoot } from '@/dev/testkit/performance/committedFiberCounts';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
@@ -57,6 +58,8 @@ import { GlyphSurface, type GlyphSurfaceProps } from '@/components/atmosphere/gl
 import { HomeCompletedBots } from './HomeCompletedBots';
 import { HomeBotFaces } from './HomeBotFaces';
 import { VoiceBriefButton } from '@/components/voice/brief/VoiceBriefButton';
+import { executeVoiceBriefOperation } from '@/components/voice/brief/voiceBriefActionRuntime';
+import { buildServerFeaturesResponse } from '@/hooks/server/serverFeaturesTestUtils';
 import { HOME_HUB_COMPOSER_SECTION_ID } from './HomeHubSectionList';
 import { setHomeArrivalMotionPending } from './homeArrival';
 import { atmosphereStageStore } from '@/components/atmosphere/atmosphereStage';
@@ -833,9 +836,28 @@ describe('HomeHub', () => {
     it('puts the phone Bot faces under the greeting, before Done while you were away, once', async () => {
         settings.viewport = { width: 390, height: 900 };
         settings.layout = { order: [HOME_HUB_COMPOSER_SECTION_ID], hidden: [] };
-        const screen = await renderHome();
+        let show!: () => void;
+        function PhoneHome({ children }: React.PropsWithChildren) {
+            const [visible, setVisible] = React.useState(false);
+            show = () => setVisible(true);
+            return <DestinationInstanceContext.Provider value={{
+                tabId: 'home', ref: { kind: 'home', params: {} }, pathname: '/home',
+                stackOwned: true, visible, focused: false, isFocused: () => false,
+            }}>{children}</DestinationInstanceContext.Provider>;
+        }
+        const screen = await renderHome(undefined, 'stored', PhoneHome);
         try {
             await vi.waitFor(() => expect(screen.findHostByTestId('home-hub.below-hero')?.findAllByType(HomeCompletedBots.type)).toHaveLength(1));
+            const serverId = connection!.home.id;
+            await act(async () => { storage.getState().applyServerScopedSessionListRows(serverId, [
+                createSessionListRenderableSessionFixture({
+                    id: 'phone-bot', serverId, metadataLayoutVersion: 1,
+                    metadata: { path: '', bot: { kind: 'bot' }, name: 'Helper' },
+                }),
+            ], { source: 'ordinary', mode: 'replace' }); });
+            expect(screen.findHostByTestId('home-bot-faces')).toBeNull();
+            await act(async () => show());
+            await vi.waitFor(() => expect(screen.findHostByTestId('home-bot-faces')).not.toBeNull());
             const below = screen.findHostByTestId('home-hub.below-hero')!;
             const order = below.findAll(node => node.type === HomeBotFaces.type || node.type === HomeCompletedBots.type)
                 .map(node => node.type === HomeBotFaces.type ? 'faces' : 'done');
@@ -1003,6 +1025,38 @@ describe('HomeHub', () => {
         // The composer leads Home by default, so it stands in the hero under the greeting, once.
         await vi.waitFor(() => expect(shownSections(leading.getTextContent())).toEqual(['start', 'attention', 'setup', 'automations']));
         expect(holdsText(hero!, 'section:start')).toBe(true);
+    });
+
+    it.each(['hero', 'brief'] as const)('keeps list moves aligned with the saved order with the %s open', async omitted => {
+        widgets.projection = widgetProjectionOf([{ pluginId: 'acme.ci', localId: 'checks', title: 'Checks', target: 'app' }],
+            { 'acme.ci': widgetInstalledPackage('acme.ci', 'CI') });
+        const copy = (id: string): WidgetInstanceV1 => ({ v: 1, id, definition: { kind: 'installed', surface: { pluginId: 'acme.ci', localId: 'checks' } }, bindings: {} });
+        const first = copy('first-card'), last = copy('last-card');
+        const [leading, following] = omitted === 'hero' ? ['start', 'attention'] : ['attention', 'start'];
+        settings.layout = { order: [leading, first.id, following, 'setup', 'automations', 'reviews', last.id], hidden: [],
+            items: [first, last].map(instance => ({ kind: 'widget', instance, frameStyle: 'card' })) };
+        const screen = await renderHome(async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/v1/features' || path === '/v1/features/authenticated') {
+                return Response.json(buildServerFeaturesResponse({ voiceEnabled: true }));
+            }
+            return artifact.request(url, init);
+        });
+        if (omitted === 'brief') {
+            await vi.waitFor(() => expect(screen.findByTestId('home-brief-me')).toBeTruthy());
+            await act(async () => { expect(executeVoiceBriefOperation('request').ok).toBe(true); });
+            await vi.waitFor(() => expect(shownSections(screen.getTextContent())).not.toContain('attention'));
+        } else {
+            expect(holdsText(screen.findByTestId('home-hero')!, 'section:start')).toBe(true);
+        }
+        await lay(screen, { [first.id]: 300, [last.id]: 550 });
+        const entriesFor = (id: string) => openEntries(screen.findAllByType(ItemRowActions)
+            .find(node => node.props.overflowTriggerTestID === `home-hub.${id}.menuTrigger`)!);
+        expect(entriesFor(last.id).some((entry: { id: string }) => entry.id === 'moveDown')).toBe(false);
+        const move = entriesFor(first.id).find((entry: { id: string }) => entry.id === 'moveUp');
+        expect(move).toBeDefined();
+        await act(async () => move.onPress());
+        await vi.waitFor(() => expect(artifact.layout().order.slice(0, 2)).toEqual([first.id, leading]));
     });
 
     it('keeps the Home look panel open after None, so Planet can be chosen again', async () => {
@@ -1182,7 +1236,8 @@ describe('HomeHub plugin widgets', () => {
         const screen = await renderHome(artifact.request, 'missing');
         const limits = screen.findByTestId('home-hub.section.default:builtin:usage_capacity');
         expect(limits).toBeTruthy();
-        expect(holdsText(limits!, 'usage.board.plans.capacityCaption')).toBe(true);
+        // Home's cards say their name and their figure, without a line under the name.
+        expect(holdsText(limits!, 'usage.board.plans.capacityCaption')).toBe(false);
         expect(holdsText(limits!, 'widgetAdd.inputLabels.bestAvailableCost')).toBe(false);
         expect(screen.findByTestId('home-hub.section.usage')).toBeNull();
         expect(artifact.writes).toEqual([]);
@@ -1606,12 +1661,15 @@ describe('HomeHub plugin widgets', () => {
         }
     });
 
-    it('offers saved groups at the top level and adds only widgets into a Home group slot', async () => {
+    it('offers saved groups at the top level and adds only widgets that fit a Home group slot', async () => {
         widgets.projection = widgetProjectionOf([
-            { pluginId: 'acme.ci', localId: 'checks', title: 'Checks', target: 'app' },
+            { pluginId: 'acme.ci', localId: 'checks', title: 'Checks', target: 'app',
+                sizeDeclaration: { sizes: ['small', 'wide'], defaultSize: 'wide' } },
+            { pluginId: 'acme.ci', localId: 'report', title: 'Wide report', target: 'app',
+                sizeDeclaration: { sizes: ['wide'], defaultSize: 'wide' } },
         ], { 'acme.ci': widgetInstalledPackage('acme.ci', 'CI') });
         const only: WidgetInstanceV1 = { v: 1, id: 'grouped-only', definition: { kind: 'installed', surface: { pluginId: 'acme.ci', localId: 'checks' } }, bindings: {} };
-        settings.layout = { order: ['start', 'attention', 'setup', 'happier'], hidden: [], items: [{ kind: 'group', id: 'happier', width: 'full',
+        settings.layout = { order: ['start', 'attention', 'setup', 'happier'], hidden: [], items: [{ kind: 'group', id: 'happier', width: 'half',
             frameStyle: 'card', dividers: 'hairline', children: [{ kind: 'widget', instance: only, size: 'small' }] }] };
         const { buildWidgetLayoutFragmentArtifactHeaderV1, WidgetLayoutFragmentV1Schema } = await import('@happier-dev/protocol/widgets');
         const { createArtifactStoreBoundary, createPlainArtifactHttpFixture } = await import('@/dev/testkit/harness/artifactStoreBoundary');
@@ -1639,11 +1697,14 @@ describe('HomeHub plugin widgets', () => {
         expect(screen.findAllByType(HomeWidgetAddPopover)).toHaveLength(0);
 
         const openedPicker = () => screen.root.findAllByType(WidgetAddSurface).find(node => node.props.open === true);
+        const pickerEntries = (picker: ReturnType<typeof openedPicker>) => picker?.props.sections
+            .flatMap((section: WidgetAddSection) => section.entries);
         const savedGroup = (picker: ReturnType<typeof openedPicker>) => picker?.props.sections
             .flatMap((section: WidgetAddSection) => section.entries).find((row: { title: string }) => row.title === fragment.name);
         await vi.waitFor(() => expect(screen.findByTestId('home-hub.customizing.add')).not.toBeNull());
         await screen.pressByTestIdAsync('home-hub.customizing.add');
         await vi.waitFor(() => expect(savedGroup(openedPicker())).toBeDefined());
+        expect(pickerEntries(openedPicker())).toEqual(expect.arrayContaining([expect.objectContaining({ title: 'Wide report' })]));
         await act(async () => { openedPicker()!.props.onRequestClose(); });
         expect(screen.findAllByType(HomeWidgetAddPopover)).toHaveLength(0);
 
@@ -1652,13 +1713,16 @@ describe('HomeHub plugin widgets', () => {
         await vi.waitFor(() => expect(openedPicker()?.props.pendingSections).toEqual([]));
         const surface = openedPicker()!;
         expect(savedGroup(surface)).toBeUndefined();
-        const entry = surface.props.sections.flatMap((section: WidgetAddSection) => section.entries)
-            .find((candidate: { title: string }) => candidate.title === 'Checks')!;
+        const entries: WidgetAddSection['entries'] = pickerEntries(surface) ?? [];
+        const entry = entries.find(candidate => candidate.title === 'Checks')!;
         const setup = entry.setup!();
+        expect.soft(entries.find(candidate => candidate.title === 'Wide report')).toBeUndefined();
+        expect.soft(setup.initial).toMatchObject({ size: 'small' });
+        expect.soft(setup.sizeChoices?.sizes).toEqual(['small']);
         await act(async () => { await expect(setup.submit(setup.initial)).resolves.toMatchObject({ ok: true }); });
         await vi.waitFor(() => {
             const group = storedItems().find(item => item.kind === 'group');
-            expect(group?.kind === 'group' ? group.children.length : 0).toBe(2);
+            expect(group).toMatchObject({ kind: 'group', children: [expect.anything(), { kind: 'widget', size: 'small' }] });
         });
     });
 

@@ -3,7 +3,7 @@ import type { SavedSecretUnreadableReferencesWarningV1 } from '@happier-dev/cli-
 import type { ManagedMachinePresetSavedSecretUseV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { formatSavedSecretCatalogReferenceV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { listAccountSettingsSavedSecretReferences, type AccountSettingsSavedSecretReference, type SavedSecretUnreadableImportV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
-import { SharedSavedSecretDeleteOutputV1Schema, SavedSecretResourceActionErrorV1Schema, SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { SharedSavedSecretDeleteOutputV1Schema, SavedSecretResourceMaterialSelectionV1Schema, SavedSecretResourceActionErrorV1Schema, SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { ManagedResourceDependencyV1, ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import type { ConnectedAccountSavedSecretCleanupV1 } from '@happier-dev/protocol/connect/configurationActionsV1';
 
@@ -13,20 +13,23 @@ import { readSavedSecretInUseReferences } from '@/sync/api/home/homeDomainAction
 import { requestHomeDomain } from '@/sync/api/home/homeServerActionTransport';
 
 import { admitProfileAccount, withProfileAccount, type ProfileAccountContext } from '@/sync/api/account/apiProfileCatalog';
-import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { applySavedSecretCatalogDeletion, refreshSavedSecretCatalog } from '@/sync/engine/settings/savedSecretCatalogEngine';
 import { isTeamActionApprovalPendingError, runTeamAction, type HomeDomainFailure } from '@/sync/ops/teams/teamActionClient';
-import { applySavedSecretUpgradeDiagnostics, getSavedSecretCatalogSnapshot } from '@/sync/store/settings/savedSecretCatalogSnapshot';
+import { applySavedSecretUpgradeDiagnostics, getSavedSecretCatalogSnapshot, readSavedSecretCatalogDeletionRevision } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { captureSavedSecretReferenceStateInContext, projectSavedSecretResourceOperationError, projectSavedSecretResourceOperationFailure,
     readSavedSecretResourceApprovalFailure,
     type SavedSecretAdmittedMutationExecute, type SavedSecretResourceOperationResult } from './savedSecretResourceOperations';
+import { resolveUiDeploymentBrokerCustody } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
+import { deploymentSavedSecretBrokerFailure, prepareDeploymentSavedSecretBrokerWithdrawal, readOwnedDeploymentSavedSecretBrokerEntry } from './deploymentSavedSecretBroker';
 import { captureManagedMachinePresetSavedSecretReferencesInContext } from '@/sync/ops/machines/machinePresetCollectionClientImpl';
 
 /** What the person should know before deleting: records that couldn't be checked, and the presets whose cloud runs stop. */
 export type SavedSecretDeletionFacts = Readonly<{
     warning?: SavedSecretUnreadableReferencesWarningV1;
     cloudRunsPresets: readonly ManagedMachinePresetSavedSecretUseV1[];
+    brokerWithdrawalUnavailable?: true;
 }>;
 
 /** Deletion names current references rather than leaving their bindings dangling. */
@@ -83,7 +86,7 @@ export async function deleteSavedSecretResource(params: Readonly<{
     try {
         const remove = async (context: ProfileAccountContext, accountMode: 'plain' | 'e2ee'): Promise<SavedSecretResourceDeleteResult> => {
             const confirmDeletion = params.confirmDeletion;
-            let confirmation: Promise<boolean> | undefined;
+            let confirmation: Readonly<{ brokerWithdrawalUnavailable: boolean; accepted: Promise<boolean> }> | undefined;
             const attempt = async (expectedRevision: number, expectedSettingsVersion?: number): Promise<SavedSecretResourceDeleteResult> => {
                 const captured = await captureSavedSecretReferenceStateInContext(context, accountMode, { expectedSettingsVersion });
                 if (!captured.ok) return captured;
@@ -106,7 +109,42 @@ export async function deleteSavedSecretResource(params: Readonly<{
                 if (opaquePresetReferences.kind === 'unavailable') return { ok: false, reason: 'unavailable' };
                 const warning = opaquePresetReferences.warning;
                 const cloudRunsPresets = opaquePresetReferences.presetUses.filter(use => use.cloudRuns);
-                const ask = confirmDeletion ? () => confirmation ??= confirmDeletion({ warning, cloudRunsPresets }) : undefined;
+                let brokerWithdrawalUnavailable = false;
+                let brokerWithdrawal: Awaited<ReturnType<typeof prepareDeploymentSavedSecretBrokerWithdrawal>> = null;
+                if (SavedSecretResourceMaterialSelectionV1Schema.safeParse({ resourceId: params.resourceId, expectedRevision }).success) {
+                    try {
+                        const entry = await readOwnedDeploymentSavedSecretBrokerEntry(context, {
+                            resourceId: params.resourceId, resourceRevision: expectedRevision, consent: null,
+                        }, context.invocationSignal).catch((error: unknown) => {
+                            context.invocationSignal?.throwIfAborted();
+                            context.assertCurrent();
+                            if (parseActionExecuteFailure(error)?.errorCode === 'broker_signer_unavailable') throw error;
+                            // Catalog metadata has no custody marker. If material cannot be read, Home
+                            // checks the marker itself on the delete without a withdrawal or override.
+                            return null;
+                        });
+                        if (entry) {
+                            const custody = resolveUiDeploymentBrokerCustody(context, context.invocationSignal);
+                            if (custody.kind === 'bound') {
+                                brokerWithdrawal = await prepareDeploymentSavedSecretBrokerWithdrawal(custody.broker, entry);
+                            }
+                            brokerWithdrawalUnavailable = !brokerWithdrawal;
+                        }
+                    } catch (error) {
+                        if (parseActionExecuteFailure(error)?.errorCode !== 'broker_signer_unavailable') {
+                            return projectSavedSecretResourceOperationError(error);
+                        }
+                        brokerWithdrawalUnavailable = true;
+                    }
+                }
+                const ask = confirmDeletion ? () => {
+                    if (!confirmation || confirmation.brokerWithdrawalUnavailable !== brokerWithdrawalUnavailable) {
+                        confirmation = { brokerWithdrawalUnavailable, accepted: confirmDeletion({
+                            warning, cloudRunsPresets, ...(brokerWithdrawalUnavailable ? { brokerWithdrawalUnavailable: true } : {}),
+                        }) };
+                    }
+                    return confirmation.accepted;
+                } : undefined;
                 if (warning && !params.confirmedUnreadableReferences) {
                     // The census owns uncertainty. A present person explicitly accepts its
                     // consequence, even when their ordinary Action policy does not ask.
@@ -115,17 +153,28 @@ export async function deleteSavedSecretResource(params: Readonly<{
                             failure: { code: warning.code, context: { count: warning.count, consequence: warning.consequence } } };
                     }
                 }
+                if (brokerWithdrawalUnavailable && (!ask || !await ask())) {
+                    const errorCode = ask ? 'approval_canceled' : 'broker_signer_unavailable';
+                    return projectSavedSecretResourceOperationError(createActionExecuteFailureError({ ok: false, errorCode, error: errorCode }));
+                }
                 const outcome = await (params.executeAdmittedMutation ?? runTeamAction)({ scope: params.scope, actionId: 'secrets.shared.delete',
                     input: { resourceId: params.resourceId, expectedRevision,
                         expectedSettingsVersion: baseline.source.version,
                         referenceCensus: { ...referenceCensus, opaquePresetReferences: opaquePresetReferences.opaquePresetReferences },
                         ...(params.revokedConnectionContext || params.onlyIfUnshared ? { onlyIfUnshared: true } : {}),
                         ...(params.managedResourceDispositions ? { managedResourceDispositions: params.managedResourceDispositions } : {}),
+                        ...(brokerWithdrawal ? { brokerWithdrawal: brokerWithdrawal.withdrawal } : {}),
+                        ...(brokerWithdrawalUnavailable ? { removeWithoutBrokerWithdrawal: true } : {}),
                     },
                     parse: value => SharedSavedSecretDeleteOutputV1Schema.parse(value),
                     ...(params.confirmedByPresentUser ? { approval: 'surface_confirmed' } : {}),
                     ...(ask ? { executorOptions: { presentUserActionConfirmation: ask } } : {}),
                     onApprovalSucceeded: async receipt => {
+                        if (brokerWithdrawal && !await brokerWithdrawal.verify(receipt.brokerWithdrawalReceipt)) {
+                            const code = 'broker_operation_unavailable';
+                            params.onApprovalFailed?.(code, projectSavedSecretResourceDeleteFailure(...readSavedSecretResourceApprovalFailure(code)));
+                            return;
+                        }
                         await applySavedSecretCatalogDeletion(params.scope, receipt.resourceId, expectedRevision,
                             context.accountLifetime.isCurrent());
                         await params.onApprovalSucceeded?.(receipt);
@@ -135,13 +184,16 @@ export async function deleteSavedSecretResource(params: Readonly<{
                     ) } : {}),
                 });
                 if (outcome.kind === 'succeeded') {
+                    if (brokerWithdrawal && !await brokerWithdrawal.verify(outcome.value.brokerWithdrawalReceipt)) {
+                        return deploymentSavedSecretBrokerFailure('broker_operation_unavailable');
+                    }
                     await applySavedSecretCatalogDeletion(params.scope, outcome.value.resourceId, expectedRevision,
                         context.accountLifetime.isCurrent());
                     return { ok: true };
                 }
                 const failure = projectSavedSecretResourceDeleteFailure(outcome.failure, undefined,
                     outcome.failure.code === 'resource_in_use' && accountMode === 'plain' ? readReferences() : []);
-                if (failure.reason === 'outcome_unknown') {
+                if (failure.reason === 'outcome_unknown' && !brokerWithdrawal && outcome.failure.code !== 'broker_operation_outcome_uncertain') {
                     // A lost reply can follow a committed delete. Only a successful
                     // metadata read proving absence can settle the original write.
                     const catalog = await readSavedSecretCatalogMetadataInContext(context);
@@ -162,11 +214,9 @@ export async function deleteSavedSecretResource(params: Readonly<{
             await refreshSavedSecretCatalog(params.scope, { includeMaterial: false });
             context.assertCurrent();
             const snapshot = getSavedSecretCatalogSnapshot(params.scope);
-            const entry = snapshot?.data?.find(candidate => candidate.ref === resourceRef);
-            if (!snapshot || snapshot.stale || snapshot.error || entry?.revision == null) {
-                return { ok: false, reason: 'unavailable' };
-            }
-            return attempt(entry.revision);
+            if (!snapshot || snapshot.stale || snapshot.error) return { ok: false, reason: 'unavailable' };
+            const revision = readSavedSecretCatalogDeletionRevision(snapshot, params.resourceId);
+            return revision === undefined ? { ok: false, reason: 'unavailable' } : attempt(revision);
         };
         return await (params.revokedConnectionContext ? admitProfileAccount(params.revokedConnectionContext, remove)
             : withProfileAccount(params.scope, undefined, remove));

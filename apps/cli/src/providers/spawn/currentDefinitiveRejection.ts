@@ -3,6 +3,7 @@ import {
   SessionModelRefSchema,
   isSessionModelRefSourceBound,
   projectSessionModelRefToExecutionModelSelection,
+  readSessionModelRefProviderConnectionId,
   type SessionModelRef,
 } from '@happier-dev/protocol/providers/selection/v2';
 import { ProviderModelDescriptorV1Schema } from '@happier-dev/protocol/models/descriptor';
@@ -24,7 +25,10 @@ import {
 } from '@/plugins/runtime/reload/runtimeLease';
 
 import { resolveProviderSpawnDefinitiveRejection } from './resolve';
-import { readProviderSettingsForCli } from '../settings/read';
+import { readProviderProjectionSnapshot, readProviderSettingsForCli } from '../settings/read';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { prepareProviderConnectionsCatalogForCli } from '../settings/hydrate';
 
 export type ProviderLaunchSelectionInput = Readonly<{
   modelSelection?: SessionModelRef;
@@ -33,6 +37,29 @@ export type ProviderLaunchSelectionInput = Readonly<{
   acpSessionModeId?: unknown;
   sessionConfigOptionOverrides?: unknown;
 }>;
+
+/** Prepare only the Account catalog required by this continuation or picker batch. */
+export async function prepareContinuationProviderCatalog(input: Readonly<{
+  selections: readonly ProviderLaunchSelectionInput[];
+  operationContext?: SavedSecretOperationContextV1;
+  signal?: AbortSignal;
+}>): Promise<void> {
+  const operation = input.operationContext;
+  if (!operation || operation.selectedProviderConnection || operation.settingsWithheld) return;
+  if (!input.selections.some(selection => selection.modelSelection
+    ? readSessionModelRefProviderConnectionId(selection.modelSelection) !== null
+    : selection.providerConnectionId != null)) return;
+
+  if (!operation.readSnapshot()) await operation.prepareSettings?.(input.signal);
+  const snapshot = operation.readSnapshot();
+  const scopeKey = snapshot?.scopeKey;
+  if (!scopeKey || snapshot?.providerConnectionsCatalog?.status === 'ready') return;
+  await runWithServerHttpBaseUrl(operation.serverHttpBaseUrl, () => prepareProviderConnectionsCatalogForCli({
+    operationContext: operation,
+    expectedScopeKey: scopeKey,
+    ...(input.signal ? { signal: input.signal } : {}),
+  }));
+}
 
 export type CurrentProviderSpawnDefinitiveRejectionResult =
   | Readonly<{ ok: true; ref: SessionModelRef | null }>
@@ -137,6 +164,7 @@ export async function resolveCurrentProviderSpawnDefinitiveRejection(input: Read
   agentTargetKey: string;
   agentId: AgentId;
   selection: ProviderLaunchSelectionInput;
+  operationContext?: SavedSecretOperationContextV1;
   deps?: Partial<CurrentProviderSpawnDefinitiveRejectionDeps>;
 }>): Promise<CurrentProviderSpawnDefinitiveRejectionResult> {
   const authoredRef = input.selection.modelSelection;
@@ -176,7 +204,8 @@ export async function resolveCurrentProviderSpawnDefinitiveRejection(input: Read
     CurrentProviderSpawnDefinitiveRejectionDeps['tryAcquireAuthoritativePluginRuntimeRegistryLease']
   > = null;
   try {
-    const snapshot = deps.getActiveAccountSettingsSnapshot();
+    const snapshot = input.operationContext ? readProviderProjectionSnapshot(input.operationContext)
+      : deps.getActiveAccountSettingsSnapshot();
     lease = deps.tryAcquireAuthoritativePluginRuntimeRegistryLease();
     if (!snapshot || !lease) return { ok: true, ref: parsed.data };
     const definitive = resolveProviderSpawnDefinitiveRejection({

@@ -5,7 +5,7 @@ import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { readDatabaseErrorCode } from "@/storage/transactionErrors";
 import { readArtifactStorageEnv } from "@/app/features/catalog/readFeatureEnv";
 import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
-import { acquireArtifactPublicationLocksInTx, projectArtifactRevisionMetadata, readArtifactForCallerInTx, readArtifactHeaderForCallerInTx, resolveArtifactAudienceInTx } from "./artifactAccessService";
+import { acquireArtifactPublicationLocksInTx, projectArtifactHistoryWritersInTx, projectArtifactRevisionMetadata, readArtifactForCallerInTx, readArtifactHeaderForCallerInTx, readBodiesForAdmittedArtifactHeadersInTx, resolveArtifactAudienceInTx } from "./artifactAccessService";
 import { deleteArtifactRevisionsOutsideKeepSetInTx, readArtifactStorageUsageInTx, readProjectPinnedArtifactBodyVersionsInTx, storageSize, storageSql, storedDateTimestamp } from "./artifactStorageService";
 import { portableQueryChunks, portableQueryMaxChunkSize } from "@/storage/portableQueryChunks";
 import { getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
@@ -20,6 +20,8 @@ import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import * as privacyKit from 'privacy-kit';
 
+type HistoryWriterBasis = Parameters<typeof projectArtifactHistoryWritersInTx>[2];
+
 /** Reads history under the same current access, mode and recipient envelope admission as the head. */
 async function captureArtifactBodyRevisionsInTx(tx: Tx, input: Readonly<{
     actorAccountId: string;
@@ -27,8 +29,19 @@ async function captureArtifactBodyRevisionsInTx(tx: Tx, input: Readonly<{
     bodyVersion?: number;
     authentication?: SessionAccessAuthentication;
 }>) {
-    const read = await readArtifactForCallerInTx(tx, { ...input, projection: "headers" });
+    let basis: HistoryWriterBasis = undefined;
+    const read = await readArtifactForCallerInTx(tx, { ...input, projection: "headers",
+        captureHistoryWriterBasis: input.bodyVersion === undefined ? value => { basis = value; } : undefined });
     if (!read.ok) return read;
+    if (input.bodyVersion === read.artifact.bodyVersion) {
+        // The current body and the admitted version are read in the same snapshot.
+        const [current] = await readBodiesForAdmittedArtifactHeadersInTx(tx, new Map([[input.artifactId, read.artifact]]));
+        if (!current) return { ok: false as const, error: 'artifact_content_unavailable' as const };
+        return { ok: true as const, revisions: [{
+            bodyVersion: current.bodyVersion, body: current.body, provenance: current.provenance, createdAt: current.updatedAt,
+            sizeBytes: current.body.byteLength + (current.provenance?.byteLength ?? 0),
+        }], retentionCount: readArtifactStorageEnv(await readHomeEffectiveEnv({ tx })).revisionRetentionCount };
+    }
     const revisions = await tx.artifactRevision.findMany({
         where: { artifactId: input.artifactId, bodyVersion: input.bodyVersion },
         orderBy: { bodyVersion: "desc" },
@@ -45,7 +58,8 @@ async function captureArtifactBodyRevisionsInTx(tx: Tx, input: Readonly<{
         projected.push({ bodyVersion: revision.bodyVersion, body, provenance: metadata.artifact.provenance, createdAt: revision.createdAt,
             sizeBytes: revision.body.byteLength + (revision.provenance?.byteLength ?? 0) });
     }
-    return { ok: true as const, revisions: projected,
+    const historyWriters = await projectArtifactHistoryWritersInTx(tx, input, basis, revisions);
+    return { ok: true as const, revisions: projected, ...(historyWriters ? { historyWriters } : {}),
         retentionCount: readArtifactStorageEnv(await readHomeEffectiveEnv({ tx })).revisionRetentionCount };
 }
 
@@ -62,22 +76,27 @@ export async function listArtifactRevisionHeaders(input: Readonly<{
     actorAccountId: string; artifactId: string; authentication?: SessionAccessAuthentication;
 }>) {
     return captureReadSnapshot(async tx => {
-        const access = await readArtifactHeaderForCallerInTx(tx, input);
+        let basis: HistoryWriterBasis = undefined;
+        const access = await readArtifactHeaderForCallerInTx(tx, { ...input,
+            captureHistoryWriterBasis: value => { basis = value; } });
         if (!access.ok) return access;
         if (!getArtifactKindPolicyV1(access.artifact.kindHint).browserListed)
             return { ok: false as const, error: 'artifact_not_found' as const };
         const { sql, identifier: name, bytes } = storageSql();
         const rows = await tx.$queryRaw<Array<{ bodyVersion: number | bigint; createdAt: Date | bigint;
-            sizeBytes: number | bigint | string }>>(sql.sql`
-            SELECT r.${name('bodyVersion')}, r.${name('createdAt')},
+            sizeBytes: number | bigint | string; bodyWrittenBy: string | null }>>(sql.sql`
+            SELECT r.${name('bodyVersion')}, r.${name('createdAt')}, r.${name('bodyWrittenBy')},
                 ${bytes('body', 'r')} + COALESCE(${bytes('provenance', 'r')}, 0)
                 + COALESCE(b.${name('storedSizeBytes')}, 0) AS ${name('sizeBytes')}
             FROM ${name('ArtifactRevision')} r LEFT JOIN ${name('ArtifactBlob')} b
                 ON b.${name('id')} = r.${name('blobId')} AND b.${name('artifactId')} = r.${name('artifactId')}
             WHERE r.${name('artifactId')} = ${input.artifactId}
             ORDER BY r.${name('bodyVersion')} DESC`);
+        const historyWriters = await projectArtifactHistoryWritersInTx(tx, input, basis,
+            rows.map(row => ({ bodyVersion: storageSize(row.bodyVersion), bodyWrittenBy: row.bodyWrittenBy })));
         return { ok: true as const, revisions: rows.map(row => ({ bodyVersion: storageSize(row.bodyVersion),
             createdAt: storedDateTimestamp(row.createdAt), sizeBytes: storageSize(row.sizeBytes) })),
+            ...(historyWriters ? { historyWriters } : {}),
             retentionCount: readArtifactStorageEnv(await readHomeEffectiveEnv({ tx })).revisionRetentionCount };
     });
 }

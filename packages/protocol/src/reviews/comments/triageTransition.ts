@@ -18,7 +18,7 @@ function resolveTargetState(state: ReviewCommentStateV1, decision: ReviewTriageS
 }
 
 /**
- * The one mapping from a finding decision (Implement fix · Ignore · Decide later · Pending) to a
+ * The one mapping from a finding decision (Fix it · Leave it · Later · Pending) to a
  * `reviews.comments.transition` request. The review card and the `review.triage` Action both write
  * a finding's decision through it, so `ReviewComment` stays the only place a decision lives.
  */

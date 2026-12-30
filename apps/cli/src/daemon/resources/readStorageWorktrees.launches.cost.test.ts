@@ -171,6 +171,8 @@ describe('Storage worktree read launches', () => {
                 deps: { happyHomeDir: root, activeServerDir: root },
                 projects: [{ repositoryRoot: root }], worktrees, sessions: [], inUse: { paths: [], reliable: true }, discoveryIssues: [],
             });
+            const checkouts = items.filter(item => [root, ...linkedPaths].some(path => canonicalAbsolutePathsEqual(item.path, path)));
+            expect.soft(checkouts.map(item => item.worktreeBranch)).toEqual(Array(worktreeCount).fill(null));
             return items.find(item => canonicalAbsolutePathsEqual(item.path, root))?.loses?.filter(reason => reason.code === 'unpushed_commits');
         };
 

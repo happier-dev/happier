@@ -7,7 +7,7 @@ type Feature = Extract<VoiceVisualFeatureRegistration, { available: true }>;
 
 function readSelection(feature: Feature, attemptId: string, scope: ServerAccountScope) {
     const computer = feature.readComputerShare();
-    return { feature, scope, browser: feature.readVoiceVisualSelection(attemptId), computer, picture: computer?.marks.read() };
+    return { feature, scope, browser: feature.readVoiceVisualSelection(attemptId), computer };
 }
 
 export async function captureVisualTools(scope: ServerAccountScope) {
@@ -28,25 +28,6 @@ export function finishVoiceVisualTurn(ledger: VoiceSpokenDecisionLedger, seq: nu
     const turn = visualTurns.get(ledger);
     if (turn?.seq !== seq) return;
     visualTurns.delete(ledger);
-    void turn.selection.then(held => {
-        const answered = held?.picture;
-        const marks = held?.computer?.marks;
-        const current = marks?.read();
-        if (!answered || !marks || current?.person !== answered.person) return;
-        const { picture, person } = answered;
-        const covers = person.marks.filter(mark => mark.kind === 'blur');
-        // A cover holds its picture until the person leaves it.
-        if (covers.length) {
-            if (covers.length !== person.marks.length) marks.update(picture, 'person', covers);
-            marks.update(picture, 'voice', []);
-        } else if (person.crop) {
-            marks.present(null);
-        } else if (person.marks.length) {
-            // Keep the picture that the answer points to after clearing the question's marks.
-            if (current.voice.marks.length) marks.update(picture, 'person', []);
-            else marks.present(null);
-        }
-    });
 }
 
 export function admitVoiceVisualTurn(ledger: VoiceSpokenDecisionLedger, seq: number, scope = getStorage().getState().profileScope) {
@@ -69,7 +50,7 @@ export function admitRealtimeVisualTurn(ledger: VoiceSpokenDecisionLedger, seq: 
 function admit(ledger: VoiceSpokenDecisionLedger, seq: number, select: () => Promise<ReturnType<typeof readSelection> | null>) {
     const previous = visualTurns.get(ledger);
     if (previous?.seq === seq) return previous.selection;
-    // Words that follow before the reply finished still refer to the same marks. This turn's end clears them.
+    // Words that follow before the reply finishes still refer to the same admitted share.
     const selection = select().then(held => {
         held?.feature.browserWork.startTurn();
         return held;
@@ -83,4 +64,20 @@ export async function readAdmittedVisualTurn(ledger: VoiceSpokenDecisionLedger, 
     if (turn?.seq !== seq) return null;
     const held = await turn.selection;
     return visualTurns.get(ledger) === turn ? held : null;
+}
+
+/** Consent replaced exactly this share. Continue with it without resampling a different target. */
+export function continueVoiceVisualTurnWithShareUse(
+    ledger: VoiceSpokenDecisionLedger,
+    previous: NonNullable<ReturnType<typeof readSelection>['browser'] | ReturnType<typeof readSelection>['computer']>,
+    next: typeof previous,
+): void {
+    const turn = visualTurns.get(ledger);
+    if (!turn || turn.seq !== ledger.currentPersonTurnSeq()) return;
+    turn.selection = turn.selection.then(held => {
+        if (!held || (held.browser ?? held.computer) !== previous) return held;
+        return 'marks' in next
+            ? { ...held, computer: next }
+            : { ...held, browser: next };
+    });
 }

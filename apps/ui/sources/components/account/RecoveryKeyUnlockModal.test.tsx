@@ -60,7 +60,29 @@ describe('RecoveryKeyUnlockModal', () => {
         await screen.pressByTestIdAsync('recovery-key-unlock-submit');
 
         await vi.waitFor(async () => { await act(async () => {}); expect(runtime.focused).toEqual(['recovery-key-unlock-password']); });
-        expect(screen.findHostByTestId('recovery-key-unlock-password-error')).not.toBeNull();
+        const { t } = await import('@/text');
+        expect(screen.getTextContent()).toContain(t('settingsAccount.nativePassword.signInFailed'));
+    });
+
+    it('shows the password service rate limit during recovery key unlock', async () => {
+        const { t } = await import('@/text');
+        const passwordRequest = await passwordService(new Uint8Array(32).fill(29));
+        const onUnlocked = vi.fn();
+        const screen = await renderScreen(<RecoveryKeyUnlockModal
+            email="person@example.test"
+            request={async (path, init) => path.endsWith('/prelogin')
+                ? await passwordRequest(path, init)
+                : Response.json({ error: 'password_hash_overloaded' }, { status: 429 })}
+            onUnlocked={onUnlocked}
+            onClose={vi.fn()}
+            readAddress={() => null}
+        />);
+
+        await act(async () => screen.findByTestId('recovery-key-unlock-password')?.props.onChangeText('right password value'));
+        await screen.pressByTestIdAsync('recovery-key-unlock-submit');
+
+        await vi.waitFor(async () => { await act(async () => {}); expect(screen.getTextContent()).toContain(t('settingsAccount.nativePassword.rateLimited')); });
+        expect(onUnlocked).not.toHaveBeenCalled();
     });
 
     it('does not call the password wrong when nothing could be sent', async () => {

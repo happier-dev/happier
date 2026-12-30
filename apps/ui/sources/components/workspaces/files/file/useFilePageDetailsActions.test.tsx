@@ -28,4 +28,14 @@ describe('File Info decoding facts', () => {
         else expect(screen.findByTestId('file-info-encoding')).toBeNull();
         await hook.unmount();
     });
+    it.each(['head', 'tail'] as const)('gives the whole size and no line count for the %s of a large file', async slice => {
+        const content = 'one\ntwo\n';
+        const whole = { path: 'logs/build.log', kind: 'text', language: 'text', content: { content, isBinary: false } };
+        const hook = await renderHook(useFilePageDetailsActions, { initialProps: { ...whole, content: { ...whole.content,
+            partial: { slice, offset: slice === 'head' ? 0 : 4_999_992, length: 8, totalBytes: 5_000_000 } } } as Parameters<typeof useFilePageDetailsActions>[0] });
+        expect(hook.getCurrent().info).toMatchObject({ sizeBytes: 5_000_000, lineCount: null });
+        await hook.rerender(whole);
+        expect(hook.getCurrent().info).toMatchObject({ lineCount: 2 });
+        await hook.unmount();
+    });
 });

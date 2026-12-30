@@ -19,7 +19,7 @@ const EMPTY_REVIEW_COMMENT_DRAFTS: readonly ReviewCommentDraft[] = [];
 const EMPTY_REVIEW_COMMENTS: readonly ReviewCommentV1[] = [];
 const EMPTY_REVIEW_COMMENT_DRAFTS_BY_FILE_PATH: ReadonlyMap<string, readonly ReviewCommentDraft[]> = new Map();
 
-type DiffFileFacts = Pick<ChangedFilesReviewDiffBlockProps, 'isBinaryContent' | 'estimatedChangedLines' | 'onOpenFile' | 'imageCompare' | 'snapshotSignature'>;
+type DiffFileFacts = Pick<ChangedFilesReviewDiffBlockProps, 'isBinaryContent' | 'estimatedChangedLines' | 'onOpenFile' | 'imageCompare' | 'snapshotSignature' | 'presentationStyleOverride'>;
 
 export function useChangedFilesReviewDiffBlockRenderer(input: Readonly<{
     theme: any;
@@ -116,6 +116,7 @@ export function useChangedFilesReviewDiffBlockRenderer(input: Readonly<{
                 previousFilePath={input.capturedFileByPath?.get(path)?.previousPath}
                 isBinaryContent={fileFacts.isBinaryContent}
                 estimatedChangedLines={fileFacts.estimatedChangedLines}
+                presentationStyleOverride={fileFacts.presentationStyleOverride}
                 diffStateSource={diffStateSource}
                 onRetryDiff={input.onRetryDiff}
                 reviewCommentsEnabled={reviewCommentsEnabled === true}

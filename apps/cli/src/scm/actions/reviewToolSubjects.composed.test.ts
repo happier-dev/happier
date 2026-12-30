@@ -11,6 +11,7 @@ import type { PluginServices } from '@happier-dev/plugin-sdk';
 import type { AgentExecutionRunEvent, AgentRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { PluginProcessOutput } from '@happier-dev/plugin-sdk/exec';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { reviewStartExecutionRunCompletion } from '../../../../../packages/protocol/src/actions/specs/executionRunCompletion';
 import { createInMemoryReviewRecordPortV1 } from '../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
 import { GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1 } from '../../../../../packages/plugins/scm-github/src/triage/contribution.js';
 import { GITHUB_PLUGIN_ID } from '../../../../../packages/plugins/scm-github/src/observations/githubProviderContracts.js';
@@ -59,7 +60,7 @@ async function startReview(tool: Tool, subject: Readonly<Record<string, unknown>
   readPullRequestComparisonPage?: ReadPullRequestComparisonPage,
   vendor: Readonly<{ codeRabbitEvents?: readonly Readonly<Record<string, unknown>>[]; stderr?: (args: readonly string[]) => string | undefined;
     signedInAgents?: readonly string[]; options?: Readonly<Record<string, unknown>>; clawpatchSlices?: readonly string[];
-    beforeNewRound?: (checkout: Checkout) => Promise<void> }> = {}) {
+    clawpatchFailureCode?: string; beforeNewRound?: (checkout: Checkout) => Promise<void> }> = {}) {
   return runWithScmAccountScope(`review-tool-${tool}`, () => runWithRealGitScmRuntime(async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: `review-tool-${tool}-` });
     const root = fixture.rootPath;
@@ -138,24 +139,28 @@ async function startReview(tool: Tool, subject: Readonly<Record<string, unknown>
         stdoutTruncated: false, stderrTruncated: false,
         termination: { observed: { kind: 'exit' as const, exitCode: 0 }, requestedBy: { kind: 'none' as const } } });
       let deepsecGuidance: string | undefined;
-      const run: PluginServices['exec']['run'] = async ({ args = [], env }) => {
+      const run: PluginServices['exec']['run'] = async ({ args = [] }) => {
         commands.push([...args]);
         const stderr = vendor.stderr?.(args);
         if (stderr !== undefined) return { ...processResult(), stderr: encoder.encode(stderr),
           termination: { observed: { kind: 'exit' as const, exitCode: 1 }, requestedBy: { kind: 'none' as const } } };
         if (tool === 'clawpatch' && args[0] === 'map' && vendor.clawpatchSlices) {
+          const features = join(args[args.indexOf('--state-dir') + 1]!, 'features');
+          await mkdir(features, { recursive: true });
+          for (const featureId of vendor.clawpatchSlices) {
+            await writeFile(join(features, `${featureId}.json`), JSON.stringify({ schemaVersion: 1, featureId, status: 'pending' }));
+          }
           return processResult(JSON.stringify({ features: vendor.clawpatchSlices.length }));
         }
-        // DeepSec puts this file of its project into every prompt.
-        if (tool === 'deepsec' && args[0] === 'process') deepsecGuidance = await readFile(
-          join(env!.DEEPSEC_DATA_ROOT!, args[args.indexOf('--project-id') + 1]!, 'INFO.md'), 'utf8').catch(() => undefined);
-        const list = args.indexOf('--files-from');
-        if (list >= 0) deepsecFiles = (await readFile(args[list + 1]!, 'utf8')).split('\n').filter(Boolean);
+        if (tool === 'deepsec' && args[0] === 'export') {
+          await writeFile(args[args.indexOf('--out') + 1]!, '[]');
+          return processResult();
+        }
         if (args[1] === 'list') return processResult(JSON.stringify([{ id: 3, job_type: 'synthesis' }]));
         if (args[1] === 'show') return processResult(JSON.stringify(selectedReview));
         return processResult();
       };
-      const spawn = (async ({ args = [] }: { args?: readonly string[] }) => {
+      const spawn = (async ({ args = [], env }: Parameters<PluginServices['exec']['spawn']>[0]) => {
         commands.push([...args]);
         let listener: ((chunk: PluginProcessOutput) => void) | undefined;
         const completion = (vendor.codeRabbitEvents ?? [{ type: 'complete', status: 'review_completed', outcome: 'completed', findings: 0 }])
@@ -163,6 +168,14 @@ async function startReview(tool: Tool, subject: Readonly<Record<string, unknown>
         return { dispose: async () => {},
           onOutput(callback: typeof listener) { listener = callback; return { dispose() {} }; },
           async wait() {
+            if (tool === 'deepsec' && args[0] === 'process') {
+              // DeepSec puts this file of its project into every prompt.
+              deepsecGuidance = await readFile(
+                join(env!.DEEPSEC_DATA_ROOT!, args[args.indexOf('--project-id') + 1]!, 'INFO.md'), 'utf8').catch(() => undefined);
+              const list = args.indexOf('--files-from');
+              if (list >= 0) deepsecFiles = (await readFile(args[list + 1]!, 'utf8')).split('\n').filter(Boolean);
+              return processResult();
+            }
             if (tool === 'clawpatch' && args[0] === 'review' && vendor.clawpatchSlices) {
               const selection = args.indexOf('--feature-list');
               const limit = args.indexOf('--limit');
@@ -171,10 +184,15 @@ async function startReview(tool: Tool, subject: Readonly<Record<string, unknown>
                 : vendor.clawpatchSlices.slice(0, limit >= 0 ? Number(args[limit + 1]) : 1);
               const runs = join(args[args.indexOf('--state-dir') + 1]!, 'runs');
               await mkdir(runs, { recursive: true });
+              const nativeCode = vendor.clawpatchFailureCode;
               await writeFile(join(runs, 'native-run.json'), JSON.stringify({
-                schemaVersion: 1, runId: 'native-run', command: 'review', status: 'completed',
-                startedAt: '2026-11-17T00:00:00Z', claimedFeatureIds: clawpatchReviewedSlices, findingIds: [], errors: [],
+                schemaVersion: 1, runId: 'native-run', command: 'review', status: nativeCode ? 'failed' : 'completed',
+                startedAt: '2026-11-17T00:00:00Z', claimedFeatureIds: clawpatchReviewedSlices, findingIds: [],
+                errors: nativeCode ? clawpatchReviewedSlices.map(() => ({ code: nativeCode, message: 'provider unavailable' })) : [],
               }));
+              if (nativeCode) return { ...processResult(),
+                stderr: encoder.encode('clawpatch review start run=native-run features=1 jobs=1\n'),
+                termination: { observed: { kind: 'exit' as const, exitCode: 1 }, requestedBy: { kind: 'none' as const } } };
               return processResult(JSON.stringify({ run: 'native-run' }));
             }
             listener?.({ sequence: 0, stream: 'stdout', data: encoder.encode(completion) });
@@ -204,15 +222,20 @@ async function startReview(tool: Tool, subject: Readonly<Record<string, unknown>
       await opened.dispose();
       const terminal = events.at(-1);
       // What the person reads on the failed Run and its Review round.
-      const failure = terminal?.kind === 'run-failed' && terminal.diagnostic
-        ? projectExecutionRunError(createExecutionRunDiagnosticError(terminal.diagnostic, 1, tool)).message : undefined;
+      const runError = terminal?.kind === 'run-failed' && terminal.diagnostic
+        ? projectExecutionRunError(createExecutionRunDiagnosticError(terminal.diagnostic, 1, tool)) : undefined;
+      const failure = runError?.message;
+      const actionFailure = runError ? reviewStartExecutionRunCompletion.terminal(started.result,
+        reviewStartExecutionRunCompletion.launched(started.result).runs.map(launch => ({ ...launch,
+          outcome: { kind: 'failed', code: runError.code },
+        }))) : undefined;
       // The Run's own reading of the document, as the host does it once the reviewer completed.
       const document = events.flatMap(event => event.kind === 'output-delta' && event.channel === 'assistant' ? [event.text] : []).join('');
       const completion = terminal?.kind === 'run-complete' ? ReviewProfile.onBoundedComplete({ rawText: document, finishedAtMs: 2,
         start: { runId, callId: 'call', sidechainId: 'sidechain', intent: 'review', backendId: tool,
           backendTarget: { kind: 'agent', identity: { pluginId: id, localId: tool } }, startedAtMs: 1,
           intentInput: prepared?.intentInput } } as Parameters<typeof ReviewProfile.onBoundedComplete>[0]) : undefined;
-      return { root, terminal, failure, completion, deepsecFiles, deepsecGuidance, clawpatchReviewedSlices, commands,
+      return { root, terminal, failure, completion, actionFailure, deepsecFiles, deepsecGuidance, clawpatchReviewedSlices, commands,
         // What an ordinary Agent is asked to review for the same start.
         prompt: ReviewProfile.buildPrompt({ instructions: request.instructions ?? '', intentInput: prepared?.intentInput }),
         reviewed: commands.find(args => args[0] === 'review' || args[0] === 'process') };
@@ -368,9 +391,21 @@ describe('review tools with the start sheet\'s subjects', () => {
     ['roborev', PENDING, { stderr: args => args[0] === 'review' ? 'Error: no agent is installed\n' : undefined }, /no agent is installed/],
     ['clawpatch', { scope: 'repository' }, { stderr: args => args[0] === 'map' ? 'clawpatch map start\nerror: codex is not signed in\n' : undefined }, /codex is not signed in/],
     ['deepsec', PENDING, { signedInAgents: [] }, /Claude or Codex/],
-    ['deepsec', PENDING, { options: {} }, /charges/],
   ] satisfies [Tool, Record<string, unknown>, NonNullable<Parameters<typeof startReview>[4]>, RegExp][])('says why %s could not run (%#)', async (tool, subject, vendor, reason) => {
     expect((await startReview(tool, subject, editCheckout, undefined, vendor)).failure).toMatch(reason);
+  }, 60_000);
+
+  it('completes a DeepSec review without a legacy charge response', async () => {
+    const result = await startReview('deepsec', PENDING, editCheckout, undefined, { options: {} });
+    expect(result.terminal).toMatchObject({ kind: 'run-complete' });
+  }, 60_000);
+
+  it('returns the native Clawpatch error code in the Action outcome', async () => {
+    const result = await startReview('clawpatch', { scope: 'repository' }, editCheckout, undefined, {
+      options: { featureIds: ['slice-a'] }, clawpatchSlices: ['slice-a'], clawpatchFailureCode: 'provider-failed',
+    });
+    expect(result.failure).toContain('provider unavailable');
+    expect(result.actionFailure).toMatchObject({ perEngineOutcome: [{ outcome: 'failed', errorCode: 'provider-failed' }] });
   }, 60_000);
 
   it('keeps what CodeRabbit found before it was interrupted, as a partial review', async () => {

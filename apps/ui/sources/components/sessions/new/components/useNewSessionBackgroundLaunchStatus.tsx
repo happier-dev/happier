@@ -98,17 +98,20 @@ export function useNewSessionBackgroundLaunchStatus(actions: Readonly<{
                 ? { message: failureText ?? launchFailure.message, draftId: launchFailure.draftId } : null;
         if (failure) {
             const { draftId } = failure;
+            const openUnusedSession = 'recovery' in failure && failure.recovery
+                ? { ...failure.recovery, testID: 'new-session-start-failure-open-session' } : undefined;
             return {
                 text: failure.message,
                 wrapText: true,
                 color: theme.colors.text.primary,
                 dotColor: theme.colors.state.danger.foreground,
                 transitionKey: `failed:${failure.message}`,
-                ...(draftId ? { action: {
+                action: draftId ? {
                     label: t('sessionDrafts.continueEditing'),
                     onPress: () => { newSessionBackgroundLaunches.dismiss(); openDraft(draftId); },
                     testID: 'new-session-started-open-draft',
-                } } : {}),
+                } : openUnusedSession,
+                secondaryAction: draftId ? openUnusedSession : undefined,
             };
         }
         if (waitingStatus) return waitingStatus;

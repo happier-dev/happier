@@ -48,8 +48,6 @@ export type ProjectSetupShareInput = Readonly<{
   binding: ServerCredentialAccountScopeBinding;
   /** The Source this checkout was opened from: whoever opens it gets the setup. */
   source: Pick<ProjectSourceV1, 'id' | 'name' | 'revision' | 'owner' | 'audience'>;
-  /** Who the Source reaches, in the Source page's own words ("Acme · everyone"). */
-  audience: string;
   /** Opens the Source's own sharing; the setup follows it rather than having its own audience. */
   onOpenSourceSharing: () => void;
 }>;
@@ -95,18 +93,11 @@ export function useProjectSetupShareEntry(
   const read = useProjectSource(binding, sourceId);
   const source = read.source?.source ?? null;
   const manageable = source !== null && read.audience !== undefined;
-  const serverIds = React.useMemo(() => [workspace.serverId], [workspace.serverId]);
-  // Team names only label the audience of a Source this person can share; nobody else's page reads them.
-  const teams = useTeamsDirectory({ serverIds, enabled: manageable });
-  const teamName = React.useCallback((teamId: string) =>
-    teams.rows.find(row => row.address.serverId === workspace.serverId && row.team.id === teamId)?.team.name ?? null,
-  [teams.rows, workspace.serverId]);
   return React.useMemo(() => binding && source && manageable ? () => openProjectSetupShare({
     workspace, binding,
     source: { id: source.id, name: source.name, revision: source.revision, owner: source.owner, audience: source.audience },
-    audience: presentShareAudience({ owner: source.owner, grants: source.audience, teamName }),
     onOpenSourceSharing: () => onOpenSource(source.id),
-  }) : null, [binding, source, manageable, workspace, teamName, onOpenSource]);
+  }) : null, [binding, source, manageable, workspace, onOpenSource]);
 }
 
 function ProjectSetupShareModal(
@@ -128,10 +119,17 @@ function ProjectSetupShareModal(
   const [result, setResult] = React.useState<ProjectSetupShareResult | null>(
     null,
   );
-  const { onClose, source } = props;
-  // The Source read follows pushes, so a retry after a conflict attaches at the revision it now has.
-  const live = useProjectSource(props.binding, source.id).source?.source ?? null;
-  const { revision, audience } = live ?? source;
+  const { onClose } = props;
+  const { serverId } = props.workspace;
+  // The Source read follows pushes: the sheet names the audience it submits, and a retry uses the current revision.
+  const source = useProjectSource(props.binding, props.source.id).source?.source ?? props.source;
+  const serverIds = React.useMemo(() => [serverId], [serverId]);
+  const teams = useTeamsDirectory({ serverIds });
+  const audience = presentShareAudience({
+    owner: source.owner,
+    grants: source.audience,
+    teamName: teamId => teams.rows.find(row => row.address.serverId === serverId && row.team.id === teamId)?.team.name ?? null,
+  });
   const share = React.useCallback(async () => {
     if (!controller) return;
     // The warning sits above the button that shares; pressing it is the acknowledgement.
@@ -139,8 +137,8 @@ function ProjectSetupShareModal(
     const next = await controller.publish({
       sourceId: source.id,
       owner: source.owner,
-      audience,
-      expectedRevision: revision,
+      audience: source.audience,
+      expectedRevision: source.revision,
       title: t('projects.scripts.share.artifactTitle', { source: source.name }),
     });
     setResult(next);
@@ -151,12 +149,12 @@ function ProjectSetupShareModal(
       severity: 'info',
       message: t('projects.scripts.share.shared', { source: source.name }),
     });
-  }, [controller, onClose, source, revision, audience]);
+  }, [controller, onClose, source]);
   return (
     <ProjectSetupShareView
       snapshot={sharing.snapshot}
       sourceName={source.name}
-      audience={props.audience}
+      audience={audience}
       result={result}
       approval={
         approval.approvalPending

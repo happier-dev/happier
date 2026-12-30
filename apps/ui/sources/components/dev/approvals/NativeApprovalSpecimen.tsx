@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { KeptAnswerPage, specimenCall } from '@/components/dev/keptAnswer/KeptAnswerPage';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type {
@@ -28,6 +29,9 @@ export type NativeApprovalSpecimenState =
   | 'child'
   | 'push'
   | 'waiting'
+  | 'waitingOffline'
+  | 'taken'
+  | 'refused'
   | 'asleep'
   | 'asleepStays'
   | 'answered';
@@ -180,6 +184,32 @@ const OFFERS: Readonly<
       reject('reject', 'Reject'),
     ],
   },
+  // A while later: the Session reads as inactive, and its calls keep their answers.
+  waitingOffline: {
+    request: EDIT,
+    choices: [
+      once('once', 'Allow once'),
+      session('session', 'Allow edits this session'),
+      reject('reject', 'Reject'),
+    ],
+  },
+  // The same answer once the agent has it, and once the agent did not accept it.
+  taken: {
+    request: EDIT,
+    choices: [
+      once('once', 'Allow once'),
+      session('session', 'Allow edits this session'),
+      reject('reject', 'Reject'),
+    ],
+  },
+  refused: {
+    request: EDIT,
+    choices: [
+      once('once', 'Allow once'),
+      session('session', 'Allow edits this session'),
+      reject('reject', 'Reject'),
+    ],
+  },
   // Open while the Session's computer sleeps: the answer wakes it, or waits until it is on.
   asleep: {
     request: EDIT,
@@ -230,6 +260,17 @@ const WAITING_ANSWER = {
   turnId: 'dev-turn',
   nativeChoice: { requirementId: 'dev-waiting', choiceId: 'session' },
 };
+
+const WAITING_IDS = Object.freeze([WAITING_ANSWER.id]);
+const APPROVED_ANSWER = { turnId: 'dev-turn', approved: true };
+const OFFLINE_CALLS = [
+  specimenCall({ id: 'dev-plan', tool: 'ExitPlanMode', input: { plan: 'Move the ledger import to its own job, then delete the old one.' },
+    permission: { id: 'dev-plan', status: 'pending', kind: 'user_action', turnId: 'dev-turn' } }),
+  specimenCall({ id: 'dev-confirmation', tool: 'Happier Action confirmation',
+    input: { actionId: 'session.title.set', preview: { summary: 'Rename this session to Ledger import' }, sessionId: SESSION_ID, turnId: 'dev-turn' },
+    permission: { id: 'dev-confirmation', status: 'pending', kind: 'user_action', source: 'happier_action', turnId: 'dev-turn' } }),
+];
+const NO_IDS: readonly string[] = Object.freeze([]);
 
 const ANSWERED = [
   {
@@ -292,16 +333,26 @@ export function NativeApprovalSpecimen(
   const accountScope = useActiveServerAccountScope();
   const serverId = accountScope?.serverId ?? getActiveServerSnapshot().serverId;
   useSeededAskingSession(serverId, props.state === 'push');
+  const { state } = props;
+  // The call's own row beside the composer, for the states an answer the Home keeps goes through.
+  const calls = React.useMemo(() => {
+    if (state !== 'waiting' && state !== 'waitingOffline' && state !== 'taken' && state !== 'refused') return [];
+    const { id, turnId, tool, arguments: input, nativeChoices } = buildRequest(state);
+    return [specimenCall({ id, tool, input, permission: { id, status: state === 'taken' ? 'approved' : 'pending', kind: 'permission', turnId, nativeChoices,
+      ...(state === 'taken' ? { nativeChoice: { requirementId: id, choiceId: 'session' } } : {}) } }), ...(state === 'waitingOffline' ? OFFLINE_CALLS : [])];
+  }, [state]);
   const source = React.useMemo(
     () => ({
       ...createReadOnlySessionTranscriptSource({
         sessionId: SESSION_ID,
         serverId,
-        messages: [],
+        messages: calls,
         agentState: null,
         metadata: null,
         reducerState: null,
-        interaction: { canSendMessages: true, canApprovePermissions: true },
+        interaction: state === 'waitingOffline'
+          ? { canSendMessages: true, canApprovePermissions: true, machineOffline: true }
+          : { canSendMessages: true, canApprovePermissions: true },
         actions: {
           respondToPermission: () =>
             new Promise((resolve) => setTimeout(resolve, 1200)),
@@ -310,11 +361,14 @@ export function NativeApprovalSpecimen(
           submitMessage: async () => {},
         },
       }),
-      useWaitingAnswer: () => props.state === 'waiting' ? WAITING_ANSWER : null,
+      useWaitingAnswer: (request: Readonly<{ id: string }> | null) => !request ? null
+        : state === 'waitingOffline' && request.id !== 'dev-waitingOffline' ? { ...APPROVED_ANSWER, id: request.id }
+        : state === 'waiting' || state === 'waitingOffline' ? WAITING_ANSWER : null,
+      useWaitingAnswerIds: () => props.state === 'waiting' ? WAITING_IDS : NO_IDS,
       useSleepingComputer: (enabled: boolean) => !enabled ? null : props.state === 'asleep' ? ASLEEP
         : props.state === 'asleepStays' ? ASLEEP_STAYS : null,
     }),
-    [serverId, props.state],
+    [calls, serverId, state, props.state],
   );
   // In the composer the tray reads as a Session's own (the answers still go nowhere).
   const composerSource = React.useMemo(() => ({ ...source, kind: 'app' as const }), [source]);
@@ -343,7 +397,9 @@ export function NativeApprovalSpecimen(
   if (props.surface === 'composer') {
     return (
       <SessionTranscriptSourceProvider source={composerSource}>
-        <SpecimenComposer request={buildRequest(props.state)} />
+        <KeptAnswerPage calls={calls} refusedId={state === 'refused' ? calls[0]?.id : null}>
+          <SpecimenComposer request={state === 'taken' || state === 'waitingOffline' ? null : buildRequest(props.state)} />
+        </KeptAnswerPage>
       </SessionTranscriptSourceProvider>
     );
   }
@@ -379,9 +435,9 @@ const MOUNTED_COMPOSER: MountedPermissionComposer = {
 };
 
 /** The real composer with the request waiting in its attention tray, as a Session shows it. */
-function SpecimenComposer(props: Readonly<{ request: PendingPermissionRequest }>) {
+function SpecimenComposer(props: Readonly<{ request: PendingPermissionRequest | null }>) {
   const [value, setValue] = React.useState('');
-  const requests = React.useMemo(() => [props.request], [props.request]);
+  const requests = React.useMemo(() => props.request ? [props.request] : [], [props.request]);
   return (
     <PermissionComposerPlacementContext.Provider value={MOUNTED_COMPOSER}>
     <AgentInput

@@ -1,3 +1,5 @@
+import * as React from 'react';
+
 import { isRuntimeActive } from '@/utils/runtime/isRuntimeActive';
 
 /**
@@ -55,6 +57,14 @@ let position: ((point: Readonly<{ x: number; y: number }>) => boolean) | null = 
 export function registerVoiceGlancePresentation(control: NonNullable<typeof glance>): () => void {
     glance = control;
     return () => { if (glance === control) glance = null; };
+}
+/** A call that is put away takes its glance along; one opened at rest stays until the person closes it. */
+export function useCloseVoiceGlanceWithCall(callPresented: boolean, close: () => void): void {
+    const presented = React.useRef(callPresented);
+    React.useLayoutEffect(() => {
+        if (presented.current && !callPresented) close();
+        presented.current = callPresented;
+    }, [callPresented, close]);
 }
 export function setVoiceGlanceOpen(open: boolean): boolean {
     if (!glance) return false;

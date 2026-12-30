@@ -1,3 +1,9 @@
+import { BROWSER_REQUEST_RULES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { createBrowserDaemonRuntimeActionExecutor } from '@/daemon/browser/actions/runtimeActionExecutor';
+import { createBrowserDaemonControlBroker } from '@/daemon/browser/control/broker';
+import { createBrowserDaemonControlRoutes } from '@/daemon/browser/control/routes';
+import { createBrowserDaemonFeatureGate } from '@/daemon/browser/featureGate';
+import { createBrowserRequestRulesOwner } from '@/daemon/browser/sidecar/requestRulesOwner';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { ApprovalProfileV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
 import { DeploymentReceiptAcceptedResultV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptResultV1';
@@ -48,6 +54,7 @@ import { createLocalServiceActionRoutes } from '@/daemon/local/services/actions/
 import { createLocalServiceInventoryRegistry } from '@/daemon/local/services/inventory/registry';
 import { createLocalServicesDaemonFeatureGate } from '@/daemon/local/services/featureGate';
 import { createLocalServicesDaemonRuntimeActionExecutor } from '@/daemon/local/services/actions/runtimeActionExecutor';
+import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
@@ -889,6 +896,57 @@ describe('createCliActionExecutorHarness', () => {
       expect(effect).not.toHaveBeenCalled();
       expect(request?.status).toBe('open');
       expect(wire.sockets.every(socket => !socket.connected && socket.listenerCount() === 0)).toBe(true);
+    } finally {
+      lifetime.abort();
+      await waiting.catch(() => undefined);
+      Object.defineProperties(process, { stdin, stderr });
+      terminalInput.destroy();
+      terminalOutput.destroy();
+    }
+  });
+
+  it('says in the terminal what a page gets when no daemon runs the request', async () => {
+    const actionId = 'widgets.definition.create';
+    let request: Parameters<NonNullable<ActionExecutorDeps['approvalsUpdate']>>[0]['request'] | undefined;
+    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`, encryption: null };
+    const terminalInput = Object.assign(new PassThrough(), { isTTY: true });
+    const terminalOutput = Object.assign(new PassThrough(), { isTTY: true });
+    const stdin = Object.getOwnPropertyDescriptor(process, 'stdin')!;
+    const stderr = Object.getOwnPropertyDescriptor(process, 'stderr')!;
+    Object.defineProperties(process, {
+      stdin: { configurable: true, value: terminalInput },
+      stderr: { configurable: true, value: terminalOutput },
+    });
+    let shown = '';
+    terminalOutput.on('data', text => { shown += String(text); });
+    const lifetime = new AbortController();
+    const harness = createCliActionExecutorHarness({ token: credentials.token, credentials, sessionId: '', mode: 'plain', ctx: null,
+      serverId: 'home', serverIdentityId: 'srv_home', serverHttpBaseUrl: 'https://approval-home.example.test',
+      actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['cli'] } } }),
+        getAccountSettings: () => accountSettingsParse({}) },
+      onApprovalRequested: createCliActionApprovalPresenter({ actionId, json: false, envelopeKind: 'actions_invoke' }) }, {
+      ...createUnavailableActionTransportDeps(),
+      widgetAccountScope: () => ({ serverId: 'srv_home', accountId: 'owner' }),
+      approvalsCreate: async args => { request = args.request; return { artifactId: 'page-approval' }; },
+      approvalsGet: async () => request ?? null,
+      approvalsUpdate: async args => { request = args.request; return { ok: true as const }; },
+    });
+    const definition = { name: 'Look up messages', sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' },
+      inputs: { fields: [] }, inputSchema: { type: 'object', additionalProperties: false },
+      body: { kind: 'html', source: artifactHtmlBundleFromBodyV1('<p>Messages</p>'),
+        requestedCapabilities: { network: 'none', hostMethods: ['executeAction'], actions: ['session.archive'] } } };
+    // The person's own command: `execute` prepares the request that the question shows.
+    const waiting = harness.executor.execute(actionId, { account: { serverId: 'srv_home', accountId: 'owner' },
+      artifactId: '11111111-1111-4111-8111-111111111111', definition },
+      { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home', serverIdentityId: 'srv_home',
+        actionRequestId: 'page-request', signal: lifetime.signal });
+    let outcome: Awaited<typeof waiting> | undefined;
+    void waiting.then(value => { outcome = value; }, () => {});
+    try {
+      await vi.waitFor(() => expect(shown + JSON.stringify(outcome ?? '')).toContain('[y/N]'));
+      expect(shown).toContain('Actions: Archive Session');
+      terminalInput.write('n\r');
+      await vi.waitFor(() => expect(outcome).toMatchObject({ ok: false, errorCode: 'approval_rejected' }));
     } finally {
       lifetime.abort();
       await waiting.catch(() => undefined);
@@ -1808,6 +1866,43 @@ describe('createCliActionExecutorHarness', () => {
     }
   });
 
+  it('settles a saved Run’s prepared Browser through its local owner', async () => {
+    const browserSessionId = 'saved-test-browser';
+    const workspace = { directory: '/fixture', machineId: 'machine', checkoutRootPath: '/fixture' };
+    let browserOpen = false;
+    const owner = createBrowserRequestRulesOwner({
+      isOpen: () => browserOpen,
+      stop: async () => { browserOpen = false; },
+    });
+    const control = createBrowserDaemonControlRoutes({ broker: createBrowserDaemonControlBroker(), requestRules: owner });
+    const featureGate = createBrowserDaemonFeatureGate({
+      env: { NODE_ENV: 'test' },
+      resolveServerFeaturesSnapshot: () => ({
+        status: 'ready',
+        features: FeaturesResponseSchema.parse({ features: { browser: { enabled: true, internal: { enabled: true },
+          sidecar: { enabled: true }, viewTargets: { enabled: true }, automation: { enabled: true } } } }),
+      }),
+    });
+    await featureGate.refresh();
+    const harness = createCliActionExecutorHarness({ token: 'token', sessionId: browserSessionId, mode: 'plain', ctx: null,
+      browserRuntimeActionExecute: createBrowserDaemonRuntimeActionExecutor({ control, featureGate }),
+    });
+    const finish: Array<Parameters<NonNullable<ActionExecutorContext['browserRequestRulesRun']>['retain']>[0]> = [];
+    const invocation = {
+      actionId: BROWSER_REQUEST_RULES_ACTION_IDS_V1.set,
+      input: { browserSessionId, rules: { v: 1, services: [{ id: 'outside', name: 'Outside', mode: 'answers',
+        origins: ['http://localhost:4000'], answers: [] }] } },
+      context: { defaultSessionId: browserSessionId,
+        browserRequestRulesRun: { workspace, retain: (settle: typeof finish[number]) => { finish.push(settle); } } },
+    };
+    expect(await harness.deps.runtimeActionExecute!(invocation)).toEqual({ ok: true });
+    const [settle] = finish;
+    expect(settle).toBeDefined();
+    browserOpen = true;
+    await settle!();
+    expect(await harness.deps.runtimeActionExecute!(invocation)).toEqual({ ok: true });
+  });
+
   it('lets callers override action approval policy for a specific runtime surface', async () => {
     const approvalsCreate = vi.fn(async () => ({ artifactId: 'approval_1' }));
     const sessionStateFieldSet = vi.fn(async () => ({ ok: true, sessionId: 'sess_1', title: 'Updated' }));
@@ -1982,38 +2077,4 @@ describe('createCliActionExecutorHarness', () => {
       await pending.catch(() => undefined);
     }
   });
-});
-
-
-it('keeps the paid reviewer choice from the enrolled Account at Action preparation', async () => {
-  const { createInMemoryReviewRecordPortV1 } = await import('../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit');
-  const records = createInMemoryReviewRecordPortV1();
-  const engineId = 'agent:happier.review.deepsec/deepsec';
-  const requests: unknown[] = [];
-  let settings = accountSettingsParse({ paidAutomaticWorkV1: { mode: 'manual' } });
-  const { executor } = createCliActionExecutorHarness({ token: 'fixture-token', sessionId: 'review-session',
-    mode: 'plain', ctx: null, actionsSettingsProvider: { getAccountSettings: () => settings,
-      getActionsSettings: () => settings.actionsSettingsV1 } }, {
-    reviewRecords: () => records,
-    sessionStatusGet: async ({ sessionId }) => ({
-      session: { id: sessionId, createdAt: 1, updatedAt: 1, activeAt: 1, active: true, encryption: null },
-    }),
-    reviewEnginesList: async () => ({ items: [{ engineId, value: engineId, label: 'Paid reviewer', enabled: true,
-      costConsent: { optionKey: 'acceptCharge', title: 'Accept charges' } }] }),
-    executionRunStart: async (_sessionId, request) => {
-      requests.push(request.intentInput);
-      return { runId: 'paid-run', callId: 'call', sidechainId: 'call' };
-    },
-  });
-  const prepared = await executor.prepare('review.start', {
-    sessionId: 'review-session', scope: 'repository', instructions: 'Review repository slices.',
-    reviewers: [{ kind: 'engine', engineId }],
-  }, { surface: 'ui' });
-  expect(prepared.kind).toBe('ready');
-  if (prepared.kind !== 'ready') throw new Error('Review Start was not admitted');
-  settings = accountSettingsParse({ paidAutomaticWorkV1: { mode: 'unlimited' } });
-  expect(await prepared.invocation.run()).toMatchObject({ ok: true });
-  expect(requests).toEqual([expect.objectContaining({
-    reviewers: [expect.objectContaining({ engineId, options: { acceptCharge: false } })],
-  })]);
 });

@@ -2,6 +2,7 @@ import * as React from 'react';
 import { createDefaultSshCredentialsDraft } from '@/components/ssh/sshCredentialsDraft';
 import type { SshCredentialsDraft } from '@/components/ssh/SshCredentialsFields';
 import type { SystemTaskRunner } from '@/components/systemTasks/types';
+import type { RemoteHostCompletionPersistResult } from '@/components/onboarding/checklists/remoteSsh/persistRemoteHostAfterRemoteSshCompletion';
 import type { AwaitedMachineArrivalBaseline } from '@/components/onboarding/detection/useAwaitedMachineArrival';
 import type { MachineAddPathId } from './machineAddPaths';
 import type { MachineAddCommandOs } from './machineAddCommand';
@@ -22,6 +23,7 @@ export type MachineAddTaskHandle = Readonly<{
     /** Completion subscription follows the actual task even with no presenter mounted. */
     observeCompletion?: (taskId: string) => (() => void);
     unsubscribeCompletion?: () => void;
+    remoteHostSaveFailure?: Extract<RemoteHostCompletionPersistResult, { ok: false }>;
     /** Original SSH target/ref custody; later form edits cannot retarget a prompt. */
     sshSubmission?: Readonly<{ draft: MachineAddSshDraft; savedHostRevision: number | 'absent' | null }>;
 }>;

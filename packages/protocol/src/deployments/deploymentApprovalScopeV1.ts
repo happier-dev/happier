@@ -17,16 +17,20 @@ import { z } from '../zodRuntimePolicy.js';
 import { DeploymentIdentifierV1Schema } from './deploymentIdentifiersV1.js';
 import { DeploymentActionFailureV1Schema } from './deploymentActionsV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { ProjectSourceOwnerV1Schema } from '../projects/sources/projectSourceIdentityV1.js';
+
+export const VERSION_DRAFT_SOURCE_PROJECTION_V1 = 'source';
 import { DeploymentEnvironmentGetResultV1Schema, DeploymentReceiptGetResultV1Schema,
   type DeploymentActionFailureV1 } from './deploymentActionsV1.js';
 
 export const DeploymentApprovalEnvironmentInputV1Schema = lazyZodSchema(() => z.strictObject({
   serverId: DeploymentIdentifierV1Schema, environmentId: DeploymentIdentifierV1Schema,
-  projection: z.literal('approvalScope'),
+  projection: z.literal('approvalScope'), versionDraft: z.optional(z.enum(['true', VERSION_DRAFT_SOURCE_PROJECTION_V1])),
 }));
 export const DeploymentApprovalEnvironmentResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), environment: z.strictObject({
     id: DeploymentIdentifierV1Schema, projectSourceId: DeploymentIdentifierV1Schema,
+    projectOwner: z.optional(ProjectSourceOwnerV1Schema),
     purpose: z.enum(['standard', 'preview']), previewTemplateEnvironmentId: z.optional(DeploymentIdentifierV1Schema),
     previewCompanionOfEnvironmentId: z.optional(DeploymentIdentifierV1Schema),
   }) }), DeploymentActionFailureV1Schema,
@@ -144,11 +148,13 @@ function isWorktreeCaptureClear(actionId: string, input: unknown): boolean {
 }
 
 type DatabaseTargetV1 = z.infer<typeof DatabaseTargetV1Schema>;
-export type DatabaseMachineLocalTargetV1 = Extract<DatabaseTargetV1, Readonly<{ kind: 'worktree' | 'connection' }>>;
+export type DatabaseMachineLocalTargetV1 = Extract<DatabaseTargetV1, Readonly<{ kind: 'worktree' | 'connection' | 'session_file' }>>;
 
 function readMachineLocalDatabaseTarget(input: unknown): DatabaseMachineLocalTargetV1 | null {
   const target = DatabaseTargetV1Schema.safeParse(readRecord(input).target);
-  return target.success && (target.data.kind === 'worktree' || target.data.kind === 'connection') ? target.data : null;
+  if (!target.success) return null;
+  return target.data.kind === 'worktree' || target.data.kind === 'connection' || target.data.kind === 'session_file'
+    ? target.data : null;
 }
 
 /** The database plugin's own answer for the asking Agent: the level, whether a person chose it, and what it allows. */

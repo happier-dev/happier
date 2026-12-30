@@ -62,8 +62,15 @@ describe('discoverScmRepositories on the real filesystem and Git boundary', () =
     const unrelated = join(folder, 'unrelated');
     const malformed = join(folder, 'invalid-origin');
     const noOrigin = join(folder, 'no-origin');
-    await repository(matching, 'git@github.com:Happier-Dev/Onboarding.git');
-    await repository(unrelated, 'https://github.com/elsewhere/unrelated.git');
+    const matchingOrigin = 'discovery:Happier-Dev/Onboarding.git';
+    const unrelatedOrigin = 'https://github.com/elsewhere/unrelated.git';
+    await repository(matching, matchingOrigin);
+    git(matching, 'config', '--add', 'remote.origin.url', unrelatedOrigin);
+    await repository(unrelated, unrelatedOrigin);
+    git(unrelated, 'config', '--add', 'remote.origin.url', matchingOrigin);
+    for (const checkout of [matching, unrelated]) {
+      git(checkout, 'config', 'url.git@github.com:.insteadOf', 'discovery:');
+    }
     await repository(malformed, 'not a valid remote');
     await repository(noOrigin);
     await repository(join(folder, 'nested', 'too-deep'), 'https://github.com/happier-dev/onboarding.git');
@@ -76,14 +83,15 @@ describe('discoverScmRepositories on the real filesystem and Git boundary', () =
     await writeFile(join(matching, 'tracked.bin'), dirtyBytes);
     await writeFile(join(matching, 'untracked.bin'), untrackedBytes);
     const configBefore = await readFile(join(matching, '.git', 'config'));
+    const unrelatedConfigBefore = await readFile(join(unrelated, '.git', 'config'));
     const indexBefore = await readFile(join(matching, '.git', 'index'));
     const headBefore = git(matching, 'rev-parse', 'HEAD');
     const statusBefore = git(matching, 'status', '--porcelain');
-    // Positive fixture control: Git itself sees both kinds of unfinished work and the configured origin.
     expect(statusBefore).toContain(' M tracked.bin');
     expect(statusBefore).toContain('?? untracked.bin');
-    expect(git(matching, 'config', '--local', '--get', 'remote.origin.url').trim())
+    expect(git(matching, 'remote', 'get-url', 'origin').trim())
       .toBe('git@github.com:Happier-Dev/Onboarding.git');
+    expect(git(unrelated, 'remote', 'get-url', 'origin').trim()).toBe(unrelatedOrigin);
 
     const tracePath = join(directory, 'git-events.jsonl');
     const result = await runAddedHostedSession({
@@ -103,10 +111,11 @@ describe('discoverScmRepositories on the real filesystem and Git boundary', () =
       .map(line => JSON.parse(line) as { event: string; argv?: string[] });
     const commands = events.filter(event => event.event === 'start').map(event => event.argv?.slice(1));
     // One read per immediate-child repository; neither a recursive scan nor a Git writer is admitted.
-    expect(commands).toEqual(Array.from({ length: 4 }, () => ['--no-optional-locks', 'config', '--local', '--get', 'remote.origin.url']));
+    expect(commands).toEqual(Array.from({ length: 4 }, () => ['--no-optional-locks', 'remote', 'get-url', 'origin']));
     expect(await readFile(join(matching, 'tracked.bin'))).toEqual(dirtyBytes);
     expect(await readFile(join(matching, 'untracked.bin'))).toEqual(untrackedBytes);
     expect(await readFile(join(matching, '.git', 'config'))).toEqual(configBefore);
+    expect(await readFile(join(unrelated, '.git', 'config'))).toEqual(unrelatedConfigBefore);
     expect(await readFile(join(matching, '.git', 'index'))).toEqual(indexBefore);
     expect(git(matching, 'rev-parse', 'HEAD')).toBe(headBefore);
     expect(git(matching, 'status', '--porcelain')).toBe(statusBefore);

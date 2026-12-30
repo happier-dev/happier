@@ -1,3 +1,4 @@
+import { usePaneActionRailRightPaneHiddenByDetails } from './PaneActionRailContext';
 import * as React from 'react';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { workspaceScopeFromProject } from '@/sync/domains/workspaces/workspaceScope';
@@ -19,7 +20,6 @@ export function AppPaneScopeControls(props: Readonly<{
     surfaceScope?: PaneSurfaceScope | null;
     descriptor?: PaneMainColumnDescriptor;
     rightOpen: boolean;
-    detailsOpen: boolean;
     sideAvailable: boolean;
     arrangementHonoured: boolean;
     onControlsChange?: (controls: PaneMainColumnState | null) => void;
@@ -32,13 +32,13 @@ export function AppPaneScopeControls(props: Readonly<{
     const detailNavigation = usePresentedDetailNavigationChrome();
     const folded = layout?.layout.main === 'overlay';
     const hidden = layout?.mainHidden === true || (folded && !layout?.mainDrawerOpen);
-    const canHide = props.descriptor !== undefined && layout != null
-        && layout.layout.kind !== 'single' && (props.rightOpen || layout.effectiveDetailsOpen || props.detailsOpen);
+    const canHide = props.descriptor !== undefined && layout?.mainCanHide === true;
     const labels = React.useMemo(() => ({
         hideLabel: props.descriptor?.hideLabel ?? '', showLabel: props.descriptor?.showLabel ?? '',
     }), [props.descriptor?.hideLabel, props.descriptor?.showLabel]);
-    const current = React.useRef({ props, layout, hidden, canHide, labels, detailNavigation });
-    current.current = { props, layout, hidden, canHide, labels, detailNavigation };
+    const sideFolded = usePaneActionRailRightPaneHiddenByDetails() === 'folded';
+    const current = React.useRef({ props, layout, hidden, canHide, labels, detailNavigation, sideFolded });
+    current.current = { props, layout, hidden, canHide, labels, detailNavigation, sideFolded };
     const readPhysicalMain = React.useCallback((): DetailNavigationMainColumnControls => {
         const { props, layout, hidden, canHide, labels } = current.current;
         const checkout = props.surfaceScope?.targetKind === 'project'
@@ -61,10 +61,10 @@ export function AppPaneScopeControls(props: Readonly<{
             : { ...(props.sideActions.current?.main ?? {}), ...readPhysicalMain() };
     }, [readPhysicalMain]);
     const readSide = React.useCallback((): ShellColumnActionOwner => {
-        const { props, layout, detailNavigation } = current.current;
+        const { props, layout, detailNavigation, sideFolded } = current.current;
         if (detailNavigation && detailNavigation.registerSide !== false) return detailNavigation.readColumn('side');
         return {
-            present: true, visible: props.rightOpen,
+            present: true, visible: props.rightOpen && !sideFolded,
             available: props.sideAvailable && layout?.multiPaneEnabled === true && layout.deviceType !== 'phone',
             ...(props.sideActions.current ?? {}), setVisible: props.setSideVisible,
         };
@@ -109,10 +109,10 @@ export function AppPaneScopeControls(props: Readonly<{
         'panes.main.toggle': () => { if (!canHide) return false; void requestToggle(); return true; },
         'panes.side.toggle': () => {
             if (!props.sideAvailable || !layout?.multiPaneEnabled || layout.deviceType === 'phone') return false;
-            void execute('shell.column.set', { column: 'side', visible: !props.rightOpen }, { kind: 'shell.column', column: 'side', read: readSide });
+            void execute('shell.column.set', { column: 'side', visible: !readSide().visible }, { kind: 'shell.column', column: 'side', read: readSide });
             return true;
         },
-    }), [canHide, execute, layout?.deviceType, layout?.multiPaneEnabled, props.rightOpen, props.sideAvailable, readSide, requestToggle]), focus);
+    }), [canHide, execute, layout?.deviceType, layout?.multiPaneEnabled, props.sideAvailable, readSide, requestToggle]), focus);
     const [chipClaims] = React.useState(createPaneMainChipClaims);
     const [hideClaims] = React.useState(createPaneMainHideClaims);
     return <PaneMainColumnContext.Provider value={value}>

@@ -368,6 +368,7 @@ const FoundMachineSection = React.memo(function FoundMachineSection(
       machine={machine}
       body={body}
       failed={scan.failure === 'failed'}
+      scanning={scan.scanning}
       cause={scan.cause}
       hasLastKnown={scan.result !== null}
       count={groups.length}

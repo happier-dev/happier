@@ -84,7 +84,7 @@ import { nativeRegistryPause310 } from '@/daemon/local/services/launch/nativeCom
 import { adoptOwnServerImageArchives, resolveOwnServerImageArchivePathForHost } from '@/deployments/targets/ownServer/releaseProvenance';
 import { resolveOwnServerDeploymentIdentityForHost } from '@/deployments/targets/ownServer/paths';
 import { configuration } from '@/configuration';
-import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { createDeploymentImageArchiveCopyForHost } from '@/deployments/targets/ownServer/imageArchiveCopy';
 import { buildDeploymentChildMachineReadProof, callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
@@ -169,7 +169,7 @@ async function verifiedFilesystemPersonContext(actionId: import('@happier-dev/pr
     authority?: RpcActionExecutorContext['authority']; serverIdentityId?: string }> = {},
 ): Promise<RpcActionExecutorContext> {
   const accountId = options.accountId ?? 'daemon-owner';
-  const installationId = readOrCreateInstallationIdentitySync().installationId;
+  const installationId = (await readOrCreateInstallationIdentity()).installationId;
   const machineId = options.machineId ?? 'machine-test';
   const target = { kind: 'machine' as const, machineId };
   const serverIdentityId = options.serverIdentityId ?? await serverProfiles.resolveServerProfileHomeIdentityId(configuration.activeServerId) ?? 'home';
@@ -206,7 +206,7 @@ describe('exact-machine filesystem Actions', () => {
   beforeEach(async () => {
     // The unit harness owns an isolated Home. Use its real installation store,
     // and replace only the authenticated Account-profile HTTP boundary.
-    readOrCreateInstallationIdentitySync();
+    await readOrCreateInstallationIdentity();
     if (!await serverProfiles.resolveServerProfileHomeIdentityId(configuration.activeServerId)) {
       const serverUrl = configuration.serverUrl;
       await serverProfiles.adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: configuration.activeServerId,
@@ -267,7 +267,7 @@ describe('exact-machine filesystem Actions', () => {
     if (!serverIdentityId) throw new Error('Missing filesystem fixture Home');
     const input = { path: { directory: rootPath, workspace: {
       v: 2, kind: 'managed', rootPath, serverId: serverIdentityId, managedId: 'attached-guest',
-      controller: { machineId: 'machine-test', installationId: readOrCreateInstallationIdentitySync().installationId },
+      controller: { machineId: 'machine-test', installationId: (await readOrCreateInstallationIdentity()).installationId },
     } }, includeFiles: false } as const;
     const accountId = 'daemon-owner';
     const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
@@ -306,7 +306,7 @@ describe('exact-machine filesystem Actions', () => {
     const context = await verifiedFilesystemPersonContext('daemon.filesystem.readFile', input, { serverIdentityId: homeIdentityId });
     const foreignContext: RpcActionExecutorContext = { ...context,
       machineAdmission: { actorAccountId: 'foreign-requester', custodianAccountId: 'daemon-owner', machineId: 'machine-test',
-        installationId: readOrCreateInstallationIdentitySync().installationId, role: 'use', encryptionMode: 'plain' } };
+        installationId: (await readOrCreateInstallationIdentity()).installationId, role: 'use', encryptionMode: 'plain' } };
     // Observe only the real OS read of this unit fixture's installation file.
     // Every read still reaches the real store/parser and filesystem Action owner.
     const installationPath = configuration.installationIdentityFile;
@@ -348,7 +348,7 @@ describe('exact-machine filesystem Actions', () => {
       filesystemActionExecute: client.createFilesystemActionExecutor('home') });
     bindCurrentFilesystemOwner(client, owner);
     const machineAdmission = { actorAccountId: 'daemon-owner', custodianAccountId: 'daemon-owner', machineId: 'machine-test',
-      installationId: readOrCreateInstallationIdentitySync().installationId, role: 'use' as const, encryptionMode: 'plain' as const };
+      installationId: (await readOrCreateInstallationIdentity()).installationId, role: 'use' as const, encryptionMode: 'plain' as const };
     const target = { kind: 'machine' as const, machineId: 'machine-test' };
     const admittedContext = (actionId: import('@happier-dev/protocol').ActionId, input: unknown,
       authority: 'present_user' | 'account_automation'): RpcActionExecutorContext => ({
@@ -447,10 +447,11 @@ describe('exact-machine filesystem Actions', () => {
       serverId: 'home', serverHttpBaseUrl: 'https://home.test', pluginActionExecutionOwner: 'current_process', actionsSettingsProvider: ownerSettings,
       filesystemActionExecute: client.createFilesystemActionExecutor('home') });
     bindCurrentFilesystemOwner(client, owner);
+    const { installationId } = await readOrCreateInstallationIdentity();
     const manager = new RpcHandlerManager({ scopePrefix: 'machine-test', localMachineId: 'machine-test', encryptionMode: 'plain',
       authorizeRequest: request => authorizeMachineRpcRequest(request, {
         machineId: 'machine-test', resolveCustodianAccountId: async () => 'daemon-owner',
-        resolveInstallationId: () => readOrCreateInstallationIdentitySync().installationId, verifyMachineAdmission: async () => true,
+        resolveInstallationId: () => installationId, verifyMachineAdmission: async () => true,
         resolveHomeServerIdentityId: () => serverProfiles.resolveServerProfileHomeIdentityId(configuration.activeServerId),
       }) });
     const registration = registerFileSystemHandlers(manager, directory, { mutationMachineId: 'machine-test',
@@ -531,7 +532,7 @@ describe('exact-machine filesystem Actions', () => {
       const replay = await manager.invokeLocal(RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED, { artifactId: 'filesystem-approval' }, {
         rpcContext: { callerAuthority: 'present_user', verifyMachineAdmissionCurrent: async () => true,
           machineAdmission: { actorAccountId: 'daemon-owner', custodianAccountId: 'daemon-owner',
-            machineId: 'machine-test', installationId: readOrCreateInstallationIdentitySync().installationId,
+            machineId: 'machine-test', installationId: (await readOrCreateInstallationIdentity()).installationId,
             role: 'use', encryptionMode: 'plain' } },
       });
       expect(invokes > beforeReplay, JSON.stringify(replay)).toBe(true);
@@ -565,17 +566,18 @@ describe('exact-machine filesystem Actions', () => {
       serverId: 'home', serverHttpBaseUrl, pluginActionExecutionOwner: 'current_process', actionsSettingsProvider: settings,
       filesystemActionExecute: client.createFilesystemActionExecutor('home') });
     bindCurrentFilesystemOwner(client, owner);
+    const { installationId } = await readOrCreateInstallationIdentity();
     const manager = new RpcHandlerManager({ scopePrefix: 'machine-test', localMachineId: 'machine-test', encryptionMode: 'plain',
       authorizeRequest: request => authorizeMachineRpcRequest(request, {
         machineId: 'machine-test', resolveCustodianAccountId: async () => 'daemon-owner',
-        resolveInstallationId: () => readOrCreateInstallationIdentitySync().installationId, verifyMachineAdmission: async () => true,
+        resolveInstallationId: () => installationId, verifyMachineAdmission: async () => true,
         resolveHomeServerIdentityId: async () => homeIdentityId,
       }) });
     const registration = registerFileSystemHandlers(manager, directory, { mutationMachineId: 'machine-test',
       effectAdmission: createFilesystemEffectAdmission({
         resolveHomeServerIdentityId: async () => homeIdentityId,
         resolveHostIdentity: async () => ({ custodianAccountId: 'daemon-owner', machineId: 'machine-test',
-          installationId: readOrCreateInstallationIdentitySync().installationId }),
+          installationId: (await readOrCreateInstallationIdentity()).installationId }),
       }),
       actionExecutor: { execute: (actionId, input, context) => owner.execute(actionId, input, {
         ...context, serverId: 'home', externalActionTarget: { kind: 'machine', machineId: 'machine-test' },
@@ -1248,7 +1250,7 @@ describe('exact-machine filesystem Actions', () => {
 
   it('keeps a foreign requester closed at the full factory while admitted owner-local effects retain their Account identity', async () => {
     const rootPath = await mkdtemp(join(tmpdir(), 'happier-filesystem-requester-'));
-    const installationId = readOrCreateInstallationIdentitySync().installationId;
+    const installationId = (await readOrCreateInstallationIdentity()).installationId;
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'daemon-owner' })).toString('base64url')}.signature`;
     const client = await createBoundFilesystemMachineClient(token, { id: 'machine-test', encryptionKey: new Uint8Array(32),
       encryptionVariant: 'legacy', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
@@ -1920,10 +1922,11 @@ describe('exact-machine filesystem Actions', () => {
 
   it('reaches the registered daemon filesystem owner without redispatching the full executor', async () => {
     const rootPath = await mkdtemp(join(tmpdir(), 'happier-filesystem-deps-'));
+    const { installationId } = await readOrCreateInstallationIdentity();
     const manager = new RpcHandlerManager({ scopePrefix: 'machine', localMachineId: 'machine', encryptionMode: 'plain',
       authorizeRequest: request => authorizeMachineRpcRequest(request, {
         machineId: 'machine', resolveCustodianAccountId: async () => 'daemon-owner',
-        resolveInstallationId: () => readOrCreateInstallationIdentitySync().installationId,
+        resolveInstallationId: () => installationId,
         resolveHomeServerIdentityId: () => serverProfiles.resolveServerProfileHomeIdentityId(configuration.activeServerId),
         verifyMachineAdmission: async () => true,
       }) });

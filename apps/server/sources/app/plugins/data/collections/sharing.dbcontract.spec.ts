@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { Prisma } from '@prisma/client';
 import { encodeBase64, sealPluginCollectionPrivatePayloadV1 } from '@happier-dev/protocol';
+import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { prepareVerifiedOtherResourceRecipientEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
@@ -454,8 +455,8 @@ describe('Collection sharing database contract', () => {
 
     it.each(['plain', 'e2ee'] as const)('creates, changes and revokes explicit guest grants through stored-content owners (%s)', async mode => {
         const pluginId = `example.sharing.guests.${randomUUID()}`;
-        const account = (): Promise<Readonly<{ id: string }>> => mode === 'e2ee' ? createEnrolledE2eeFixtureAccount()
-            : db.account.create({ data: { encryptionMode: mode } });
+        const account = async () => mode === 'e2ee' ? createEnrolledE2eeFixtureAccount()
+            : { ...await db.account.create({ data: { encryptionMode: mode } }), cliEncryption: null };
         const [owner, teamGuest, groupGuest, directGuest] = await Promise.all(Array.from({ length: 4 }, account));
         const artifactId = randomUUID();
         const keyless = await db.account.create({ data: { encryptionMode: 'e2ee' } });
@@ -502,11 +503,18 @@ describe('Collection sharing database contract', () => {
             let revision = created.results[0]!.revision;
             const resourceContent = mode === 'plain' ? content : { t: 'encrypted' as const, k: 'collection' as const,
                 c: sealPluginCollectionPrivatePayloadV1({ resourceDataKey: dataKey, sealedFor: address, payload: {}, randomBytes }) };
-            const ownerWrap = mode === 'e2ee' ? wrap(owner) : null;
+            const sealOwn = (contentRoot: Uint8Array) => ({
+                recipientAccountId: owner.id,
+                recipientContentPublicKeyFingerprint: recipients.get(owner.id)!.recipient.bindingFingerprint,
+                encryptedDataKey: encodeBase64(sealOwnResourceDataKeyEnvelopeV1({ purpose: 'collection', dataKey, contentRoot, randomBytes })),
+            });
+            const ownerWrap = owner.cliEncryption ? sealOwn(owner.cliEncryption.contentRoot) : null;
+            let ownCopy = ownerWrap?.encryptedDataKey ?? null;
             await setCollectionGrant(owner.id, { ...address, principal: { kind: 'team', teamId: team.id }, accessLevel: 'edit', expectedRevision: revision,
                 ...(ownerWrap ? { promotion: { expectedRevision: revision, content: resourceContent, ownerKeyEnvelope: ownerWrap, recipientKeyEnvelopes: [] } } : {}) }, authentication);
             if (ownerWrap) revision++;
-            const read = (actor: typeof owner) => readSharedCollectionResource(actor.id, { ...address, readerContext: ref });
+            const read = (actor: { id: string }) => readSharedCollectionResource(actor.id, { ...address, readerContext: ref });
+            await expect(read(owner)).resolves.toMatchObject({ encryptedDataKey: ownCopy });
             await expect(read(teamGuest)).rejects.toMatchObject({ code: 'collection_unavailable' });
             const explicit: readonly { principal: PrincipalRefV1; actor: typeof owner }[] = [
                 { principal: { kind: 'group', teamId: team.id, groupId: group.id }, actor: groupGuest },
@@ -556,11 +564,16 @@ describe('Collection sharing database contract', () => {
             expect(census.recipients.map(row => row.recipientAccountId).sort()).toEqual([owner.id, groupGuest.id, directGuest.id, keyless.id].sort());
             expect(census.recipients.find(row => row.recipientAccountId === keyless.id))
                 .toMatchObject({ contentPublicKeyFingerprint: null, encryptedDataKey: null });
-            if (ownerWrap) {
+            if (ownerWrap && owner.cliEncryption) {
                 await expect(read(keyless)).rejects.toMatchObject({ code: 'collection_content_unavailable' });
                 const keys = await commitCollectionRecipientKeys(owner.id, { ...address, expectedDataEncryptionKey: ownerWrap.encryptedDataKey,
                     recipientKeyEnvelopes: [wrap(teamGuest), { ...wrap(directGuest), recipientAccountId: keyless.id }] });
                 expect(keys).toEqual({ appliedRecipientAccountIds: [], skippedRecipientAccountIds: [teamGuest.id, keyless.id] });
+                const refreshed = sealOwn(owner.cliEncryption.contentRoot);
+                await expect(commitCollectionRecipientKeys(owner.id, { ...address, expectedDataEncryptionKey: ownerWrap.encryptedDataKey,
+                    recipientKeyEnvelopes: [refreshed] })).resolves.toEqual({ appliedRecipientAccountIds: [owner.id], skippedRecipientAccountIds: [] });
+                ownCopy = refreshed.encryptedDataKey;
+                await expect(read(owner)).resolves.toMatchObject({ encryptedDataKey: ownCopy });
             } else {
                 expect(await read(keyless)).toMatchObject({ access: 'view', encryptedDataKey: null });
                 expect(census).toMatchObject({ dataEncryptionKey: null, callerDataEncryptionKey: null });
@@ -643,6 +656,7 @@ describe('Collection sharing database contract', () => {
                 revision++;
             }
             for (const { principal } of explicit) await revokeCollectionGrant(owner.id, { ...address, principal });
+            await expect(read(owner)).resolves.toMatchObject({ encryptedDataKey: ownCopy, row: { revision } });
             for (const actor of [teamGuest, groupGuest, directGuest]) await expect(read(actor)).rejects.toMatchObject({ code: 'collection_unavailable' });
             expect((await listSharedCollectionResources(groupGuest.id, { pluginId, collectionId: ref.collectionId, readerContext: ref })).resources).toEqual([]);
             expect(await envelopes()).toEqual(before);

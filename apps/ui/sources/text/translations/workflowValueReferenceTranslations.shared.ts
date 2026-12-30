@@ -7,6 +7,7 @@ export type WorkflowValueReferenceCopy = {
     sessionContext: (params: { turns: number }) => string;
     tokensUsed: string;
     goalTokenBudget: string;
+    goalRevision: string;
     failedStep: string;
     failureErrorCode: string;
     failureCause: string;
@@ -20,7 +21,7 @@ export type WorkflowValueReferenceCopy = {
 export const workflowValueReferenceTranslationsEnglish = { en: {
         workspaceFolder: 'Folder',
         unavailableValue: 'Unavailable value', sessionContext: ({ turns }: { turns: number }) => turns === 0 ? 'Session context' : turns === 1 ? 'Last session turn' : `Last ${turns} session turns`,
-        tokensUsed: 'Tokens used', goalTokenBudget: 'Goal token budget',
+        tokensUsed: 'Tokens used', goalTokenBudget: 'Goal token budget', goalRevision: 'Goal revision',
         failedStep: 'Failed step', failureErrorCode: 'Error code', failureCause: 'Error details',
         trailingCount: ({ source, value }: { source: string; value: string }) => `Consecutive ${source} matching ${value}`,
         stopCondition: 'Stop condition met', stopConditionArm: ({ arm }: { arm: number }) => `Stop condition ${arm} met`,

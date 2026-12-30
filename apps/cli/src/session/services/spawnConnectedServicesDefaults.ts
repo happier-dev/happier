@@ -21,7 +21,7 @@ import { readAccountIdFromToken, sameAccountSignIn } from '@/cloud/decodeJwtPayl
 import { configuration } from '@/configuration';
 import { readDeclaredCatalogConnectedAccountServiceIds, resolveCatalogAgentConnectedAccountServiceIds } from '@/agent/catalog/registry';
 import type { AgentCatalogEntry } from '@/agent/catalog/types';
-import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
+import { readCurrentContributionRegistry, readCurrentLaunchPurposeContributions } from '@/agent/catalog/snapshot';
 import type { AgentSpawnPurposeContributions } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { withoutNamedConnectedAccountAlternatives } from '@happier-dev/protocol/connect/connected-account-purposes';
@@ -272,6 +272,7 @@ type SessionSpawnConnectedServicesDefaultTarget = Readonly<{
   contributions?: AgentSpawnPurposeContributions;
   catalogEntry?: AgentCatalogEntry | null;
   explicitBindings?: ConnectedServiceBindingsV2;
+  defaultServiceIds?: ReadonlySet<string>;
   teamCredentialModel?: TeamCredentialProviderModelSelectionV1 | null;
   onConnectedServicesDefaultWarning?: (warning: ConnectedServicesDefaultUnavailableDetailsV1) => void;
   resolveTeamCredentialResourceCatalog?: ResolveSpawnConnectedServicesTeamResourceCatalog;
@@ -304,12 +305,14 @@ async function applyAdmittedSpawnConnectedServicesDefaults(
   }
   return await materializeSessionSpawnConnectedServicesDefaults({
     agentId: target.agentId,
+    contributions: target.contributions,
     catalogEntry: target.catalogEntry,
     purposeDefaults: withoutNamedConnectedAccountAlternatives(purposeDefaults, entry => {
       const named = target.explicitBindings?.bindingsByServiceId[buildQualifiedPluginContributionKey(entry.service)];
       return named !== undefined && named.source !== 'native';
     }).filter(entry =>
       !target.optionalAgentPurposeKeys?.has(qualifiedPurposeKey(entry.purpose))
+      && (target.defaultServiceIds?.has(buildQualifiedPluginContributionKey(entry.service)) ?? true)
       && !Object.hasOwn(target.explicitBindings?.bindingsByServiceId ?? {}, buildQualifiedPluginContributionKey(entry.service))),
     explicitBindings: target.explicitBindings,
     ...(target.resolveTeamCredentialResourceCatalog ? { resolveTeamCredentialResourceCatalog: target.resolveTeamCredentialResourceCatalog } : {}),
@@ -368,8 +371,12 @@ export async function resolveActiveSessionSpawnConnectedServicesDefaultsPayload(
   modelSelection?: SessionModelSelection;
   signal?: AbortSignal;
 }>) {
+  const agentId = params.agentId.trim();
+  const contributions = readCurrentLaunchPurposeContributions(agentId);
   const target = prepareDefaultingTarget({
-    agentId: params.agentId,
+    agentId,
+    contributions,
+    catalogEntry: contributions.catalogEntriesById[agentId] ?? null,
     teamCredentialModel: readTeamCredentialProviderModelSelection({ modelSelection: params.modelSelection }),
   });
   if (!target) return null;
@@ -432,6 +439,7 @@ export function readAgentPurposeDefaults(params: Readonly<{
 /** Materialize already resolved purposes through the same Team readiness and slot owners. */
 export async function materializeSessionSpawnConnectedServicesDefaults(params: Readonly<{
   agentId: string;
+  contributions?: AgentSpawnPurposeContributions;
   catalogEntry?: AgentCatalogEntry | null;
   purposeDefaults: readonly AgentConnectedAccountPurposeDefault[];
   explicitBindings?: ConnectedServiceBindingsV2;
@@ -456,7 +464,7 @@ export async function materializeSessionSpawnConnectedServicesDefaults(params: R
   }
   const disposition = resolveSpawnConnectedServicesDefaultDisposition({
     agentId: params.agentId, accountSettings: {}, purposeDefaults: params.purposeDefaults,
-    catalogEntry: params.catalogEntry,
+    contributions: params.contributions, catalogEntry: params.catalogEntry,
     explicitBindings: params.explicitBindings,
     ...(teamCredentialResourceCatalog ? { teamCredentialResourceCatalog } : {}),
   });
@@ -494,7 +502,7 @@ function normalizeBindingForSpawn(
  */
 function resolveCurrentTeamResourceDefault(params: Readonly<{
   serviceId: string | readonly string[];
-  teamId: string;
+  teamId: string | null;
   selection: TeamResourceConnectedServiceSelectionV2;
   catalog: Pick<SpawnConnectedServicesTeamResourceCatalog, 'resources'> | undefined;
 }>): Readonly<{
@@ -520,7 +528,7 @@ function resolveCurrentTeamResourceDefault(params: Readonly<{
  */
 export type PurposeTeamResourceSelectionForSession = Readonly<{
   purpose: QualifiedConnectedAccountPurposeV1;
-  teamId: string;
+  teamId: string | null;
   selection: TeamResourceConnectedServiceSelectionV2;
   services: readonly Readonly<{ pluginId: string; localId: string }>[];
 }>;
@@ -601,7 +609,7 @@ export async function resolveTeamConnectedAccountGroupMemberForSession(input: Re
 }
 
 export async function resolvePurposeTeamCredentialBindingIntentsFromHome(params: Readonly<{
-  teamResourceSelections: readonly PurposeTeamResourceSelectionForSession[];
+  teamResourceSelections: readonly (PurposeTeamResourceSelectionForSession & { teamId: string })[];
   resolveTeamCredentialResourceCatalog: ResolveSpawnConnectedServicesTeamResourceCatalog | undefined;
   signal?: AbortSignal;
 }>): Promise<SessionTeamCredentialBindingIntentListV1> {

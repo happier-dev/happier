@@ -2,6 +2,7 @@ import { projectAccountNoticeInboxItemV1 } from '@happier-dev/protocol/activity/
 import { readSessionAwarenessPresentationRankV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
 import { REVIEW_TRIAGE_SOURCE_V1 } from '@happier-dev/triage-protocol';
 
+import { taskAskNoticeTitle } from '@/components/inbox/taskAskNoticeTitle';
 import { resolveInboxItemPageRoute } from '@/components/inbox/inboxItemFocus';
 import type { AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -17,7 +18,7 @@ export function buildAccountNoticeActivityItem(
 ): ActivityAttentionItem | null {
     const source = header.source;
     // Review's publication has the same Triage notice identity as other Triage items.
-    if (source.kind !== 'plugin' || source.pluginId !== REVIEW_TRIAGE_SOURCE_V1.pluginId) return null;
+    if (source.kind === 'plugin' ? source.pluginId !== REVIEW_TRIAGE_SOURCE_V1.pluginId : source.topic !== 'task_ask') return null;
     const activity = header.noticeActivity;
     const review: ActivityAttentionItem['review'] = activity?.kind === 'review' ? {
         verdictOwed: activity.verdictOwed, findingsBySeverity: activity.findingsBySeverity, blockingCount: activity.blockingCount,
@@ -33,11 +34,14 @@ export function buildAccountNoticeActivityItem(
 
     const needsYou = row?.view === 'needs_you' && (row.type === 'decision' || review?.verdictOwed === true);
     const attentionState = needsYou ? 'action_required' : 'ready';
-    const sourceKey = JSON.stringify(['account_notice', source.pluginId, source.itemId]);
+    const subject = source.kind === 'plugin'
+        ? { kind: 'account_notice' as const, artifactId: artifact.id, pluginId: source.pluginId, itemId: source.itemId }
+        : { kind: 'account_notice' as const, artifactId: artifact.id, itemId: artifact.id };
+    const sourceKey = JSON.stringify(['account_notice', subject.pluginId ?? null, subject.itemId]);
     const { kind: _kind, ...triage } = activity?.kind === 'triage' ? activity : { kind: undefined };
     return {
         // Review and Triage share notice custody and keep their own presentation.
-        kind: 'item', glyph: review ? 'review' : 'triage', scope, subject: { kind: 'account_notice', artifactId: artifact.id, pluginId: source.pluginId, itemId: source.itemId },
+        kind: 'item', glyph: review ? 'review' : 'triage', scope, subject,
         ...(review && { review }), ...(activity?.kind === 'triage' && { triage }),
         sourceKey, occurrenceKey: artifact.id, activityInstanceKey: activityItemInstanceKey(scope, sourceKey),
         meaningfulActivityAt: artifact.updatedAt, active: true, hasAttention: needsYou,
@@ -49,7 +53,7 @@ export function buildAccountNoticeActivityItem(
             word: needsYou ? t('reviewWalkthrough.collection.needsYourDecision')
                 : hasReviewResult ? t('workStatus.buckets.finished') : t('inbox.updates'),
             attentionType: needsYou ? 'decision' : 'update' },
-        title: header.title,
+        title: row?.taskAsk ? taskAskNoticeTitle(row.taskAsk) : header.title,
         subtitle: header.reviewAttention?.requestedVerdict ? t('reviewWalkthrough.detail.requestedFromYou') : null,
         openTarget: focus, openRoute: pageRoute, template: needsYou ? 'needs_you' : 'status',
     };

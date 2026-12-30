@@ -1,10 +1,15 @@
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { readAgentInputImageReferences, resolveVerifiedAgentInputImages } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '../../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness';
 import { AccountSettingsV2UpdateRequestSchema, type AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import { MODEL_IMAGE_INPUT_UNSUPPORTED_CODE } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
+import { COMPUTER_NORMALIZED_COORDINATE_SPACE_V1 } from '@happier-dev/protocol/computer/v1';
+import { formatVoiceToolResultsFollowUp } from '@happier-dev/protocol/voice/toolResultsChannel';
 import { createNativeVoiceActionHarness } from '../../../../../ui/sources/dev/testkit/harness/nativeVoiceActionHarness';
 import { UiActionDispatchResultV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { FILE_VIEW_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/scopeActionIdsV1';
+import { DEFAULT_AGENT_ID } from '@happier-dev/protocol/agents/defaultAgent';
 import { ActionSpecSearchResultSchema } from '@happier-dev/protocol/actions/specs/catalog';
 import { createRootLayoutFeaturesResponse } from '../../../../../ui/sources/dev/testkit/fixtures/featureFixtures';
 import { loadSyncSingletonForTests } from '../../../../../ui/sources/dev/testkit/harness/syncSingletonLoader';
@@ -51,6 +56,136 @@ const { setVoiceSessionSnapshot, resetVoiceSessionStoreForTests } = await import
 afterEach(async () => { resetVoiceSessionStoreForTests(); await home.reset(); });
 
 describe('native Voice Actions through the canonical client owner', () => {
+  it('remembers a completed native Voice Action when Stop requires a replacement session', async () => {
+    const execute = vi.fn(async () => ({ ok: true as const, result: { mode: 'changes', blame: true } }));
+    const voice = await createNativeVoiceActionHarness(execute);
+    try {
+      const { voiceAgentId } = await voice.manager.start({ backendTarget: { kind: 'builtInAgent', agentId: DEFAULT_AGENT_ID },
+        chatModelId: 'fixture', commitModelId: 'fixture', permissionIntent: 'read-only', idleTtlSeconds: 60, initialContext: '' });
+      const { streamId } = await voice.manager.startTurnStream({ voiceAgentId, userText: 'How is the current File displayed?' });
+      await voice.native.waitForInputs(1);
+      const tool = voice.native.opens[0]?.functionTools?.[0];
+      if (!tool) throw new Error('Missing native Voice Action function');
+      await expect(tool.call({ t: FILE_VIEW_GET_ACTION_ID_V1, args: {} }, { callId: 'finished-file-view' }))
+        .resolves.toMatchObject({ ok: true, result: { mode: 'changes', blame: true } });
+      voice.native.emit({ kind: 'message-delta', text: 'Interrupted answer.' });
+      const stop = voice.manager.cancelTurnStream({ voiceAgentId, streamId });
+      voice.native.end({ cause: 'connectionLost', retryable: true });
+      await stop;
+
+      const followUp = voice.manager.sendTurn({ voiceAgentId, userText: 'Did you do it?' });
+      void followUp.catch(() => {});
+      await voice.native.waitForInputs(2);
+      const prompt = voice.native.inputs[1]?.input.text;
+      voice.native.complete('Yes, Changes is open.');
+      await followUp;
+      expect(voice.native.opens).toHaveLength(2);
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(prompt).toContain('Did you do it?');
+      expect(prompt).toContain(FILE_VIEW_GET_ACTION_ID_V1);
+      expect(prompt).toContain('"mode":"changes","blame":true');
+      expect(prompt?.match(/finished-file-view/g)).toHaveLength(1);
+      expect(prompt).not.toContain('Interrupted answer.');
+    } finally { await voice.dispose(); }
+  });
+
+  it.each([
+    { agentId: 'codex', modelId: '', supported: true, destination: 'Codex' },
+    { agentId: 'claude', modelId: '', supported: true, destination: 'Claude' },
+    { agentId: 'opencode', modelId: '', supported: true, destination: 'OpenCode' },
+    { agentId: 'codex', modelId: 'fixture', supported: true, destination: 'fixture · Codex' },
+    { agentId: 'claude', modelId: 'fixture', supported: true, destination: 'fixture · Claude' },
+    { agentId: 'codex', modelId: 'fixture', supported: false, destination: undefined },
+  ])('sends shared pixels once for $agentId (model "$modelId", image support $supported)', async ({ agentId, modelId, supported, destination }) => {
+    const native = createNativeSessionBoundary();
+    const pictures: string[][] = [];
+    const manager = new VoiceAgentManager({ createRuntime: options => createVoiceSessionRuntimeThroughNativeFactory({
+      backendId: options.backendId, modelId: options.modelId,
+      capabilities: { open: ['create'], delivery: ['newTurn'], cancel: true },
+      runtime: { sessions: { async open(request, context) {
+        const session = await native.open(request);
+        return { ...session, runtimeCapabilities: { backend: { session: { media: { acceptsImageInput: { supported } } } } },
+          async send(input) {
+            const images = await resolveVerifiedAgentInputImages(readAgentInputImageReferences(input.input.structuredInput),
+              context.session.services.inputFiles);
+            pictures.push(images.map(image => image.base64));
+            return await session.send(input);
+          } };
+      } } },
+    }) });
+    try {
+      const { voiceAgentId } = await manager.start({ backendTarget: { kind: 'builtInAgent', agentId },
+        chatModelId: modelId, commitModelId: modelId, permissionIntent: 'read-only', idleTtlSeconds: 60, initialContext: '' });
+      expect(manager.getImageDestination(voiceAgentId)).toBe(destination);
+      const base64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jCxoAAAAASUVORK5CYII=';
+      const guidance = 'Look at the top corner.';
+      const picture = { kind: 'image', mimeType: 'image/png', base64 } as const;
+      const image = { width: 200, height: 100, scale: 1 };
+      const box = { id: 'my-box', kind: 'rectangle', color: 'blue', size: 'm', rect: { x: 20, y: 30, width: 40, height: 50 } } as const;
+      const arrow = { id: 'voice-arrow', kind: 'arrow', color: 'red', size: 'm', from: { x: 10, y: 20 }, to: { x: 30, y: 40 } } as const;
+      const markedPicture = { ...picture, annotation: {
+        captureId: 'capture', guidance, marks: { v: 1 as const, image, marks: [box] },
+        voiceMarks: { v: 1 as const, image, marks: [arrow] },
+      } };
+      const firstText = 'What is in my box?';
+      const toolResult = formatVoiceToolResultsFollowUp({ toolResults: [] });
+      const followUp = 'Summarize your answer';
+      const turns = [
+        { userText: firstText, images: [markedPicture] },
+        { userText: toolResult, images: [markedPicture] },
+        { userText: followUp },
+        ...(supported ? [{ userText: 'Read this flattened picture.', images: [picture] }] : []),
+      ];
+      for (const [index, turn] of turns.entries()) {
+        const { streamId } = await manager.startTurnStream({ voiceAgentId, ...turn });
+        const rejectsImage = index === 0 && !supported;
+        if (!rejectsImage) {
+          await native.waitForInputs(supported ? index + 1 : index);
+          native.complete('A reply.');
+        }
+        let cursor = 0;
+        const events: unknown[] = [];
+        for (;;) {
+          const result = await manager.readTurnStream({ voiceAgentId, streamId, cursor, waitForEvents: true });
+          events.push(...result.events);
+          if (result.done) break;
+          cursor = result.nextCursor;
+        }
+        if (rejectsImage) {
+          expect(events).toContainEqual(expect.objectContaining({
+            t: 'error',
+            errorCode: 'browser_media_unavailable',
+            runtimeIssueV1: expect.objectContaining({
+              failureCause: expect.objectContaining({ code: MODEL_IMAGE_INPUT_UNSUPPORTED_CODE, retryable: false }),
+            }),
+          }));
+          expect(native.inputs).toHaveLength(0);
+        }
+      }
+      expect(pictures).toEqual(supported ? [[base64], [], [], [base64]] : [[], []]);
+      const [tool, later, flattened] = native.inputs.slice(supported ? 1 : 0).map(input => input.input.text);
+      expect(later).toContain(followUp);
+      expect(tool).toContain(toolResult);
+      for (const prompt of [tool, later, ...(supported ? [flattened] : [])]) {
+        expect(prompt).not.toContain(guidance);
+        expect(prompt).not.toContain(box.id);
+        expect(prompt).not.toContain(arrow.id);
+      }
+      if (supported) {
+        const first = native.inputs[0]?.input.text;
+        expect(first).toContain(firstText);
+        expect(first).toContain(guidance);
+        const marks = first?.split('\n').find(line => line.startsWith('{"coordinateSpace":'));
+        expect(marks, 'separate picture marks in the Agent prompt').toBeDefined();
+        expect(JSON.parse(marks!)).toEqual({
+          coordinateSpace: COMPUTER_NORMALIZED_COORDINATE_SPACE_V1,
+          person: [{ ...box, rect: { x: 100, y: 300, width: 200, height: 500 } }],
+          voice: [{ ...arrow, from: { x: 50, y: 200 }, to: { x: 150, y: 400 } }],
+        });
+      }
+    } finally { await manager.dispose(); }
+  });
+
   it('records one ordered latency stamp per native streamed turn phase with a tool round', async () => {
     const { logger } = await import('@/ui/logger');
     const debug = vi.spyOn(logger, 'debugLocalFile');

@@ -1,10 +1,11 @@
+import { readDeploymentSavedServiceCopiesV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { ActionFailureCauseV1Schema, createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectDeploymentFailure, projectDeploymentReceiptFailure } from '@/deployments/deploymentFailure';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 const isDeepStrictEqual = (left: unknown, right: unknown): boolean => sameStrictJsonValue(left, right, { omitUndefinedObjectMembers: true });
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import type { DeploymentRestoreActivationReferenceV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { isDeploymentBackupInSavedPlaceV1, resolveDeploymentRestoreCaptureV1, type DeploymentRestoreResolvedCaptureV1 } from '@happier-dev/deployments';
+import { canOpenRecordedDeploymentBackupV1, resolveDeploymentRestoreCaptureV1, type DeploymentRestoreResolvedCaptureV1 } from '@happier-dev/deployments';
 import { TELEMETRY_EXPORT_ENVIRONMENT_KEYS_V1, usesOwnTelemetryCollectorV1 } from '@happier-dev/deployments/telemetry';
 import type { DeploymentChildExecutionProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { readHostAdmittedReviewedChildHttpProofV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
@@ -29,11 +30,13 @@ import { createDeploymentPhaseGrantCustodyForHost, prepareEnvironmentSecretBindi
 import { attachDeploymentServiceHealthNotices } from '@/deployments/deploymentServiceHealthNotices';
 import { createDeploymentSettlementNotices, createBackupSettlementNotices, readEnvironmentAlertDeliveryForHost } from '@/deployments/deploymentSettlementNotices';
 import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1,
-    DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1, DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+    DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { selectEnvironmentVariableBindingsForPhaseV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import type { NativeComposeRouteSwitchResult } from '@/daemon/local/services/launch/nativeComposeStartFirst';
 import { createNativeComposeLifecycle, type NativeComposeActivatedProject, type NativeComposeEnvironmentProject, type NativeComposeProjectRender } from '@/daemon/local/services/launch/nativeComposeLifecycle';
 import { NATIVE_COMPOSE_BINDING_LOOKUP } from '@/daemon/local/services/launch/nativeComposeEngine';
+import { readColdNativeComposeTargetsForHost } from '@/daemon/local/services/launch/nativeComposeDiscovery';
+import { authorizePluginExecLaunchForHost } from '@/plugins/runtime/invocation/services/exec';
 import { resolveNativeBackupProjectKeys, withNativeBackupRepositoryForHost } from '@/daemon/local/services/launch/nativeResticCommand';
 import {
     nativeComposeActivationPhases,
@@ -51,7 +54,7 @@ import { isProjectNativeProcessUncertain } from '@/plugins/runtime/lifecycle/con
 import { createDeploymentSourceMaterializationPort, matchesDeploymentSourceIntentForHost, readDeploymentSourceCommitSubjectForHost } from './exactCommitRelease';
 import { readOwnServerAdoptedComposeIdentity, resolveOwnServerDeploymentIdentityForHost } from './paths';
 import { createOwnServerNativeImageAcquisition, reviewOwnServerReceivingImageStagingDisk } from './nativeImageAcquisition';
-import { assertIrohServicePublications } from './privateServicePublication';
+import { selectAppliedServicePublications } from './privateServicePublication';
 import { admitOwnServerDeploymentSource, admitOwnServerDeploymentTargetLink, admitOwnServerDeploymentTargetSource,
     selectOwnServerRetainedServingSource } from './ownServerTargetAdmission';
 import { ownServerDeployRequiresConfirmation, projectOwnServerDeploymentReview } from './ownServerDeploymentReview';
@@ -65,7 +68,7 @@ import { isOwnServerPreviewDataEnvironment, readOwnServerPreviewCleanup } from '
 import { captureOwnServerDeploymentSource, createOwnServerSourceCustodyReader, replaceOwnServerDeploymentSource } from './sourceProvenance';
 import { executeOwnServerNativeRestore, observeOwnServerNativeRestoreDestination, observeOwnServerNativeVolumeRestoreDestination, prepareOwnServerNativeRestore,
     confirmOwnServerNativeRestore, recoverOwnServerNativeRestore, type OwnServerNativeRestoreInputFactory, type OwnServerNativeRestoreInput, type OwnServerNativeUploadRestoreInput,
-    type OwnServerNativeRestoreRecoveryInput,
+    type OwnServerNativeRestoreRecoveryInput, type OwnServerNativeRestoreSafetyInput,
     type OwnServerReceiptContentTransition } from './nativeRestore';
 import { executeOwnServerBackupForHost, executeOwnServerBackupOperationForHost,
     readOwnServerBackupPruneNoopForHost, type AdmittedBackupExecutionForHost } from './backup';
@@ -78,7 +81,7 @@ import { createOwnServerExpectedDownPublisher, createOwnServerExpectedStops } fr
 import { createOwnServerDatabaseUsernameReaderForHost, hasOwnServerBackupDataOperands, resolveOwnServerDatabaseRestoreTargetForHost,
     resolveOwnServerPreMigrationBackupReview, selectRestoreSafetyBackupForHost } from './backupDestination';
 export { admitOwnServerDeploymentTargetLink } from './ownServerTargetAdmission';
-import { executeOwnServerRollout, recordOwnServerCandidateCleanup, projectOwnServerCandidateCleanupFailure, OWN_SERVER_CANDIDATE_CLEANUP_STEP_ID } from './ownServerRollout';
+import { executeOwnServerRollout, readOwnServerRolloutMembers, recordOwnServerCandidateCleanup, projectOwnServerCandidateCleanupFailure, OWN_SERVER_CANDIDATE_CLEANUP_STEP_ID } from './ownServerRollout';
 import type { OwnServerDeploymentRequest, OwnServerDeploymentReviewRequest, OwnServerDeploymentRuntimeRequest, OwnServerDeploymentResult, OwnServerDeploymentReview,
     OwnServerDeploymentTargetForHost, OwnServerDeploymentTargetHostInput, OwnServerDeploymentMemberRequest,
     OwnServerDeploymentMemberReviewRequest, OwnServerDeploymentRuntimeAcquisition, OwnServerDeploymentReceipt,
@@ -91,8 +94,8 @@ function refuse(reason: string | ActionExecuteFailure): never {
 const failure = projectDeploymentFailure;
 /** Only `unknown` leaves the address in doubt; every other answer means it still points where it did. */
 function refuseRouteSwitch({ kind, reason, details, failureCause }: Exclude<NativeComposeRouteSwitchResult, { kind: 'switched' }>): never {
-    if (kind === 'unknown') return refuse('outcome_unknown');
-    throw createActionExecuteFailureError({ ok: false, errorCode: reason, error: reason,
+    const code = kind === 'unknown' ? 'outcome_unknown' : reason;
+    throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code,
         ...(details === undefined ? {} : { details }), ...(failureCause ? { failureCause } : {}) });
 }
 
@@ -161,28 +164,33 @@ const failureCode = (error: unknown, aborted: boolean) => {
     return code === 'outcome_unknown' || isProjectNativeProcessUncertain(error) ? code : aborted ? 'cancelled' : code;
 };
 type DeploymentBindings = NonNullable<DeploymentEnvironmentDetailV1['content']>['bindings'];
-function changedServingRuntimeSecrets(servingBindings: DeploymentBindings, savedBindings: DeploymentBindings) {
+/** Serving values whose exact grant left with the saved change: secrets, and the collector address after telemetry was turned off. */
+function changedServingRuntimeVariables(servingBindings: DeploymentBindings, savedBindings: DeploymentBindings) {
     const saved = selectEnvironmentVariableBindingsForPhaseV1(savedBindings, 'runtime');
-    return selectEnvironmentVariableBindingsForPhaseV1(servingBindings, 'runtime').filter(binding =>
-        binding.source.kind === 'secret' && !saved.some(candidate =>
-            candidate.name === binding.name && isDeepStrictEqual(candidate.source, binding.source)));
+    return selectEnvironmentVariableBindingsForPhaseV1(servingBindings, 'runtime').filter(binding => {
+        const telemetryEndpoint = binding.source.kind === 'deploymentFact' && binding.source.fact === 'telemetryEndpoint';
+        // Turning telemetry off and on again saves the same source under a new grant.
+        return (binding.source.kind === 'secret' || telemetryEndpoint) && !saved.some(candidate =>
+            candidate.name === binding.name && isDeepStrictEqual(candidate.source, binding.source)
+                && (!telemetryEndpoint || candidate.grantRef === binding.grantRef));
+    });
 }
 
-function servingRuntimeVariableLookups(changedSecrets: ReturnType<typeof changedServingRuntimeSecrets>) {
-    return new Map(changedSecrets.map(binding => [binding.name, NATIVE_COMPOSE_BINDING_LOOKUP]));
+function servingRuntimeVariableLookups(changedVariables: ReturnType<typeof changedServingRuntimeVariables>) {
+    return new Map(changedVariables.map(binding => [binding.name, NATIVE_COMPOSE_BINDING_LOOKUP]));
 }
 
-function readServingVariablesRefusal(error: unknown, changedSecrets: DeploymentBindings) {
+function readServingVariablesRefusal(error: unknown, changedVariables: DeploymentBindings, forJoin = false) {
     if (!(error instanceof PluginError) || error.code !== 'secret_missing') return undefined;
     const missing = DeploymentMissingRequiredSecretsV1Schema.safeParse(error.details);
     if (missing.success && missing.data.missingRequiredSecretNames.length && missing.data.missingRequiredSecretNames.every(name =>
-        changedSecrets.some(binding => binding.purpose === 'variable' && binding.name === name))) {
-        return createDeploymentServingReleaseVariablesRefusalV1();
+        changedVariables.some(binding => binding.purpose === 'variable' && binding.name === name))) {
+        return createDeploymentServingReleaseVariablesRefusalV1(forJoin);
     }
     return undefined;
 }
-function servingVariablesError(error: unknown, changedSecrets: DeploymentBindings) {
-    const refusal = readServingVariablesRefusal(error, changedSecrets);
+function servingVariablesError(error: unknown, changedVariables: DeploymentBindings) {
+    const refusal = readServingVariablesRefusal(error, changedVariables);
     return refusal ? createActionExecuteFailureError(refusal) : error;
 }
 const backupFailureOutcome = (error: unknown, code = codeOf(error)): Parameters<ReturnType<typeof createBackupSettlementNotices>>[0]['outcome'] => {
@@ -409,7 +417,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
     }
     async function prepare(request: OwnServerDeploymentRuntimeRequest, snapshot: Snapshot,
         captureOutput?: (runtime: OwnServerDeploymentRuntimeAcquisition) => Promise<StageOutput>,
-        missingRuntimeVariableLookups?: ReadonlyMap<string, string>) {
+        missingRuntimeVariableLookups?: ReadonlyMap<string, string>, observingReceipt?: string) {
         const { environment, content, link, signal } = snapshot;
         const nativeOrigin = environment.targetLinks.find(row => row.targetLink.id === link.id)?.content?.nativeOrigin;
         if (nativeOrigin?.capture && !link.members.some(member => member.installationId === nativeOrigin.capture!.installationId)) refuse('target_mismatch');
@@ -463,6 +471,10 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         }
         const compose = sourceIntent.kind === 'stored' ? { path: 'compose.yaml', ...sourceIntent } : sourceIntent.compose;
         const railpack = sourceIntent.kind === 'repository' ? sourceIntent.railpack : undefined;
+        const copiesPerComputer = await readDeploymentSavedServiceCopiesV1(environment.content.definition);
+        const serving = snapshot.servingReceipt;
+        const servingCopies = serving ? { deploymentId: serving.deployment.id,
+            startFirst: serving.content.ownServer?.approvedInputBasis.ownServer?.rollout === 'startFirst' } : undefined;
         const materializationId = request.materialization.kind === 'review' ? request.materialization.contentArtifactId
             : request.materialization.kind === 'restoration' ? request.materialization.sourceDeploymentId : request.materialization.deploymentId;
         const runtime = await host.runtime.acquire(request, { environment, content, readReferenceEnvironment: host.readEnvironment,
@@ -521,6 +533,10 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 });
                 const referenceAddresses: NonNullable<NonNullable<OwnServerDeploymentReceipt['content']['ownServer']>['referenceAddresses']> = [];
                 const project = createNativeComposeLifecycle({ kind: 'environmentProject', exec: runtime.exec, envPort, source,
+                    ...(request.materialization.kind !== 'review' ? { copyFacts: {
+                        environmentRoot: join(runtime.source.deploymentRoot, source.environmentInstanceId),
+                        receipt: observingReceipt ?? request.materialization.deploymentId,
+                    } } : {}),
                     ...(missingRuntimeVariableLookups?.size ? { existingContainersOnly: true as const } : {}),
                     ...(railpack === undefined ? {} : { railpack, railpackBuilds: content.ownServer?.railpackBuilds,
                         railpackRuntimeVariableNames: selectEnvironmentVariableBindingsForPhaseV1(
@@ -552,6 +568,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         }
                     },
                     files: [compose.path], profiles: compose.profiles, services: content.services ?? compose.services, sourceKind: sourceIntent.kind,
+                    databaseServices: environment.content.template?.data?.map(data => data.service),
+                    copiesPerComputer, servingCopies,
                     ...readOwnServerAdoptedComposeIdentity(nativeOrigin, runtime.source.installationId),
                     // Review a new deployment's current policy. Execution and
                     // restoration consume only their exact captured receipt;
@@ -628,6 +646,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         generation: OwnServerDeploymentReceipt; installationId: string;
         copySource?: Readonly<{ environment: OpenedDeploymentEnvironmentDetailV1; targetLinkId: string; receipt: OwnServerDeploymentReceipt }>;
         operationKind?: OwnServerBackupRequestForHost['actionId'] | 'deployments.backups.restore';
+        operationLabel?: string;
         operationId?: string;
         servingReleaseAccess?: 'existingContainers' | 'createsContainers';
         backupDelivery?: ReturnType<typeof readEnvironmentAlertDeliveryForHost>;
@@ -641,17 +660,19 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         runtime: OwnServerDeploymentRuntimeAcquisition;
         readActivation(): DeploymentRestoreActivationReferenceV1;
         recordActivation(): Promise<void>;
+        refreshObservation(): Promise<void>;
         createBackupInput(operands: Pick<OwnServerNativeRestoreInput, 'execEnv' | 'readAccess'>,
             preparedRuntimeImage?: ReturnType<NativeComposeEnvironmentProject['prepareResticRuntime']>): Promise<OwnServerNativeRestoreInput>;
         prepareResticRuntime(): ReturnType<NativeComposeEnvironmentProject['prepareResticRuntime']>;
+        openSafetyBackup(destination: Parameters<typeof selectRestoreSafetyBackupForHost>[1]): Promise<OwnServerNativeRestoreSafetyInput>;
     }>) => Promise<T>): Promise<T> {
         const generationBasis = input.generation.content.ownServer?.approvedInputBasis;
         if (!generationBasis) refuse('deployment_generation_required');
-        const changedSecrets = input.servingReleaseAccess
-            ? changedServingRuntimeSecrets(generationBasis.bindings, input.snapshot.environment.content.bindings)
+        const changedVariables = input.servingReleaseAccess
+            ? changedServingRuntimeVariables(generationBasis.bindings, input.snapshot.environment.content.bindings)
             : [];
         const missingRuntimeVariableLookups = input.servingReleaseAccess === 'existingContainers'
-            ? servingRuntimeVariableLookups(changedSecrets) : undefined;
+            ? servingRuntimeVariableLookups(changedVariables) : undefined;
         const environment = { ...input.snapshot.environment, content: { ...input.snapshot.environment.content,
             bindings: input.operationKind
                 ? [...generationBasis.bindings.filter(binding => binding.purpose !== 'backupDestination'),
@@ -666,7 +687,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         const recovery = await prepare({ ...input.request, context: actionContext }, { ...input.snapshot, environment,
             get signal() { return readSignal(); },
             content: input.generation.content, servingReceipt: input.generation },
-            undefined, missingRuntimeVariableLookups);
+            undefined, missingRuntimeVariableLookups, input.generation.deployment.id);
         const project = generationBasis.ownServer?.rollout === 'startFirst'
             ? recovery.project.createStartFirstCandidate() : recovery.project;
         let activation: NativeComposeActivatedProject | undefined;
@@ -674,7 +695,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         let copySecrets: Awaited<ReturnType<NonNullable<OwnServerDeploymentRuntimeAcquisition['acquireCopySourceSecrets']>>> | undefined;
         try {
             const render = await project.render({ signal: readSignal() }).catch((error: unknown) => {
-                throw servingVariablesError(error, changedSecrets);
+                throw servingVariablesError(error, changedVariables);
             });
             const run = async (context: MachineNativeEffectContext) => {
                 nativeContext = context;
@@ -690,7 +711,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         deploymentId: input.generation.deployment.id, machineId: host.machineId, installationId: input.installationId,
                         environmentInstanceId: recovery.runtime.source.environmentInstanceId, operation: 'backup', context: input.request.context,
                         readDomains: affectedServices => host.readExpectedDownDomains?.({ environmentId: input.generation.deployment.environmentId,
-                            targetLinkId: input.generation.deployment.targetLinkId, affectedServices, context: input.request.context }) ?? Promise.resolve(null) })
+                            targetLinkId: input.generation.deployment.targetLinkId, affectedServices, context: input.request.context,
+                            environmentOwner: environment.environment.owner }) ?? Promise.resolve(null) })
                     : undefined;
                 const onExpectedDownServicesChanged = async (services: readonly string[]) => {
                     await markExpectedStops(services);
@@ -700,6 +722,20 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     preparation: { ...recovery.runtime.secrets, environmentId: environment.environment.id,
                         machineId: host.machineId, installationId: input.installationId,
                         bindings: environment.content.bindings, assertCurrent: recovery.assertCurrent, useRecordedRuntimeVariables: true } });
+                const appliedServiceExports = generationBasis.ownServer?.serviceExports;
+                async function publishObservation(project: NativeComposeActivatedProject, render: NativeComposeProjectRender) {
+                    const handles = await produceEnvironmentProjectServices({ owner: recovery.runtime.projectManagedServices,
+                        serverId: recovery.homeServerIdentityId, release: recovery.source, specIdentity: generation.deployment.id,
+                        copyFacts: { environmentRoot: join(recovery.runtime.source.deploymentRoot, recovery.source.environmentInstanceId),
+                            receipt: generation.deployment.id },
+                        appliedServiceExports,
+                        signal: readSignal(), isCurrent: () => project.isCurrent(),
+                        nativeEffects: { keys: render.keys, settleNative: recovery.project.settleNative },
+                        io: recovery.runtime.nativeIo, project });
+                    recovery.runtime.retainServiceReferences?.(handles, render.keys);
+                    observeServices({ environment, receipt: generation, deploymentId: generation.deployment.id, runtime: recovery.runtime,
+                        homeServerIdentityId: recovery.homeServerIdentityId, handles, installationId: input.installationId });
+                }
                 const native = { project, render, activation: currentActivation, context, io: recovery.runtime.nativeIo, onExpectedDownServicesChanged,
                     images: input.generation.content.images,
                     retainSource: () => recovery.source.commit(),
@@ -719,18 +755,10 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                                 ownServer: { ...generation.content.ownServer, approvedInputBasis: generationBasis,
                                     sources: replaceOwnServerDeploymentSource(generation.content.ownServer?.sources, source) } },
                             actionContext, host.writeTransition);
-                        const handles = await produceEnvironmentProjectServices({ owner: recovery.runtime.projectManagedServices,
-                            serverId: recovery.homeServerIdentityId, release: recovery.source, specIdentity: generation.deployment.id,
-                            appliedServiceExports: generationBasis.ownServer?.serviceExports,
-                            signal: readSignal(), isCurrent: () => activated.project.isCurrent(),
-                            nativeEffects: { keys: activated.render.keys, settleNative: project.settleNative },
-                            io: recovery.runtime.nativeIo, project: activated.project });
-                        recovery.runtime.retainServiceReferences?.(handles, activated.render.keys);
-                        observeServices({ environment, receipt: generation, deploymentId: generation.deployment.id, runtime: recovery.runtime,
-                            homeServerIdentityId: recovery.homeServerIdentityId, handles, installationId: input.installationId });
+                        await publishObservation(activated.project, activated.render);
                     },
                     readDatabaseUsername: (service: string) => readDatabaseUsername(service).catch((error: unknown) => {
-                        throw servingVariablesError(error, changedSecrets);
+                        throw servingVariablesError(error, changedVariables);
                     }),
                     onIncumbentServicesChanged: input.onIncumbentServicesChanged,
                     onWriterRestartFailed: input.onWriterRestartFailed };
@@ -747,10 +775,11 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                             deploymentId: input.copySource.receipt.deployment.id,
                             actionOperationId: input.copySource.receipt.deployment.actionOperationId });
                     }
+                    const { grants, requiredGrantAnchor } = copySecrets ?? recovery.runtime.secrets;
                     const credentials = createDeploymentBackupEnvironmentForHost({ ...opened, ...capture.repository,
                         backupVaultCredentials: opened.backupVaultCredentials,
                         signal: context.operation.signal!, isCurrent: () => currentActivation.isCurrent(), preparation: {
-                            ...recovery.runtime.secrets, ...(copySecrets ? { grants: copySecrets.grants } : {}),
+                            ...recovery.runtime.secrets, grants, requiredGrantAnchor,
                             environmentId: credentialEnvironment.environment.id,
                             machineId: host.machineId, installationId: input.installationId,
                             bindings: credentialEnvironment.content.bindings,
@@ -760,7 +789,20 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         operationProgress: input.request.context.operationProgress,
                         onStopPending: () => input.onStopPending?.() };
                 };
-                return effect({ native, createInput, runtime: recovery.runtime,
+                const createBackupInput = async (operands: Pick<OwnServerNativeRestoreInput, 'execEnv' | 'readAccess'>,
+                    preparedRuntimeImage?: ReturnType<NativeComposeEnvironmentProject['prepareResticRuntime']>): Promise<OwnServerNativeRestoreInput> => {
+                    return { ...native, ...operands, runtimeImage: await (preparedRuntimeImage ?? project.prepareResticRuntime({ render, context })),
+                        operationProgress: input.request.context.operationProgress,
+                        onStopPending: () => input.onStopPending?.() };
+                };
+                return effect({ native, createInput, createBackupInput, runtime: recovery.runtime,
+                    async refreshObservation() {
+                        const observed = await project.observeActivated({ render, signal: readSignal(), purpose: 'retire' });
+                        if (observed.kind === 'active') {
+                            await recovery.source.commit();
+                            await publishObservation(observed.activation, render);
+                        }
+                    },
                     readActivation: () => ({ deploymentId: generation.deployment.id, revision: generation.deployment.revision }),
                     async recordActivation() {
                         generation = await publishOwnServerDeploymentReceiptContentForHost(generation,
@@ -770,10 +812,10 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         ...(destination.adapter !== 'postgres-v1' ? { runtimeImage: await project.prepareResticRuntime({ render, context }) } : {}), operationProgress: input.request.context.operationProgress,
                         onStopPending: () => input.onStopPending?.() }; },
                     prepareResticRuntime: () => project.prepareResticRuntime({ render, context }),
-                    async createBackupInput(operands, preparedRuntimeImage) {
-                        return { ...native, ...operands, runtimeImage: await (preparedRuntimeImage ?? project.prepareResticRuntime({ render, context })),
-                            operationProgress: input.request.context.operationProgress,
-                            onStopPending: () => input.onStopPending?.() };
+                    async openSafetyBackup(destination) {
+                        const safety = await recovery.runtime.prepareBackupRepositoryOperands?.({ vaultOperation: 'backup' });
+                        if (!safety) refuse('backup_required');
+                        return { backup: selectRestoreSafetyBackupForHost(safety.configuration, destination), input: await createBackupInput(safety) };
                     } })
                     // A stop still marked here never came back through this work: it counts as an outage again.
                     .finally(() => settleCleanup('Expected service stops end', () => markExpectedStops([])));
@@ -782,7 +824,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             const operationId = input.operationId ?? input.request.context.operationAcceptance?.operationId;
             if (!operationId) refuse('operation_unavailable');
             const keys = resolveNativeBackupProjectKeys(input.operationKind, render.keys);
-            return await machineNativeEffectAdmission.run({ operation: { operationId, kind: input.operationKind ?? 'deployments.backups.restore',
+            return await machineNativeEffectAdmission.run({ operation: { operationId, kind: input.operationLabel ?? input.operationKind ?? 'deployments.backups.restore',
                 signal: input.snapshot.signal }, keys, settleNative: project.settleNative }, run);
         } finally {
             await settleCleanup('Restore copy-source secret release', () => copySecrets?.release?.());
@@ -794,6 +836,51 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             await settleCleanup('Restore recovery source abort', () => recovery.source.abort());
             await settleCleanup('Restore recovery runtime release', () => recovery.releaseRuntime());
         }
+    }
+
+    async function setServiceCopies(job: import('@happier-dev/protocol').DeploymentServiceCopiesChildRpcV1, context: ActionExecutorContext) {
+        const { environmentId, service, copies } = job.input;
+        const addresses = { serverId: job.input.serverId, environmentId, targetLinkId: job.targetLinkId };
+        const snapshot = await readEnvironmentSnapshot({ input: addresses, context }, undefined);
+        const member = snapshot.link.members.find(row => row.machineId === job.machineId && row.installationId === job.installationId);
+        if (snapshot.link.targetKind !== 'ownServer' || member?.state !== 'active'
+            || snapshot.link.activeDeploymentId !== job.deploymentId) {
+            refuse('deployment_conflict');
+        }
+        const generation = await host.readReceipt({ environmentId, deploymentId: job.deploymentId, context });
+        const request: OwnServerDeploymentRuntimeRequest = { actionId: 'deployments.rollback', context,
+            input: { ...addresses, expectedRevision: snapshot.environment.environment.revision,
+                expectedTargetLinkRevision: snapshot.link.revision, requestKey: job.actionOperationId,
+                deploymentId: job.deploymentId, contentArtifactId: generation.deployment.contentArtifactId,
+                contentHeaderVersion: generation.deployment.contentHeaderVersion,
+                contentBodyVersion: generation.deployment.contentBodyVersion },
+            materialization: { kind: 'restoration', deploymentId: job.deploymentId, sourceDeploymentId: job.deploymentId } };
+        return withNativeRestoreRuntime({ request, snapshot: { ...snapshot, content: generation.content, deployment: generation.deployment },
+            generation, installationId: job.installationId, operationLabel: job.actionId,
+            operationId: job.actionOperationId, servingReleaseAccess: job.checkOnly ? 'existingContainers' : 'createsContainers' },
+        async ({ native, refreshObservation }) => {
+            if (job.checkOnly) {
+                const { copiesUnavailable: reason } = native.activation.nativeFactsForService(service).configuration;
+                return reason ? { ok: false as const, errorCode: 'deployment_service_copies_unavailable',
+                    error: 'deployment_service_copies_unavailable', details: { reason } } : { checked: true as const };
+            }
+            const signal = native.context.operation.signal ?? snapshot.signal;
+            const docker = await native.project.readNativeDocker({ render: native.render, signal });
+            try {
+                const routes = await host.readStartFirstRoutes?.(request, { docker, installationId: job.installationId,
+                    affectedServices: [service], environmentOwner: snapshot.environment.environment.owner, context: native.context, signal });
+                try {
+                    const running = await native.project.setServiceCopies({
+                        render: native.render, context: native.context, service, copies, routes, signal,
+                    });
+                    return { running };
+                } finally {
+                    await settleCleanup('Observe running service copies', refreshObservation);
+                }
+            } finally {
+                await settleCleanup('Service copies Docker port release', () => docker.dispose());
+            }
+        });
     }
 
     async function backup(request: OwnServerBackupRequestForHost) {
@@ -1088,7 +1175,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 copySource: { environment: copySourceEnvironment, targetLinkId: copy.targetLinkId, receipt: captureReceipt },
             } : {}),
             operationKind: 'deployments.backups.restore' },
-        async ({ native, createInput, createUploadInput, runtime, createBackupInput, readActivation, recordActivation }) => {
+        async ({ native, createInput, createUploadInput, runtime, createBackupInput, openSafetyBackup, readActivation, recordActivation }) => {
             const activated = async (effect: Promise<Awaited<ReturnType<typeof confirmOwnServerNativeRestore>>>) => {
                 const result = await effect;
                 return { ...result, activation: readActivation() };
@@ -1107,12 +1194,6 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         env: launch.env,
                     } });
                 } finally { await settleCleanup('Restore snapshot observer release', () => launch.release()); }
-            };
-            // The recorded repository is only read. The safety copy goes where this Environment's backups go now.
-            const openSafetyBackup = async (destination: Parameters<typeof selectRestoreSafetyBackupForHost>[1]) => {
-                const safety = await runtime.prepareBackupRepositoryOperands?.({ vaultOperation: 'backup' });
-                if (!safety) return refuse('backup_required');
-                return { backup: selectRestoreSafetyBackupForHost(safety.configuration, destination), input: await createBackupInput(safety) };
             };
             const retained = request.prepared;
             if (upload) {
@@ -1320,18 +1401,28 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             // The rendered address is the host's own; what the app got is known only from the serving release.
             const servingReferences = servingReceipt?.content.ownServer?.referenceAddresses;
             const servingBindings = servingReceipt?.content.ownServer?.approvedInputBasis?.bindings;
-            const changedSecrets = servingBindings && content.onFailure === 'rollbackAll'
-                ? changedServingRuntimeSecrets(servingBindings, snapshot.environment.content.bindings) : [];
+            const { joining, enrollAfterActivate } = readOwnServerRolloutMembers(current.link, servingReceipt);
+            const joinNeedsServingVariables = request.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 && !enrollAfterActivate
+                && joining.some(member => member.machineId === host.machineId);
+            const changedVariables = servingBindings && (joinNeedsServingVariables || content.onFailure === 'rollbackAll')
+                ? changedServingRuntimeVariables(servingBindings, snapshot.environment.content.bindings) : [];
             let automaticRecoveryUnavailable: ReturnType<typeof createDeploymentServingReleaseVariablesRefusalV1> | undefined;
-            if (changedSecrets.length) {
+            if (changedVariables.length) {
                 try {
                     const observed = await prepareEnvironmentSecretBindingsForLaunch({ ...prepared.runtime.secrets,
-                        phase: 'runtime', bindings: changedSecrets, environmentId: snapshot.environment.environment.id,
+                        phase: 'runtime', bindings: changedVariables, environmentId: snapshot.environment.environment.id,
                         machineId: host.machineId, installationId: prepared.source.installationId, assertCurrent: prepared.assertCurrent });
-                    observed.dispose();
+                    try {
+                        // Telemetry values are read only when a service takes them; the serving release recorded that it did.
+                        if (servingReceipt?.content.machineResults.some(row => row.telemetryTokenHash)) {
+                            await observed.resolveTelemetry(changedVariables.map(binding => binding.name));
+                        }
+                    } finally { observed.dispose(); }
                 } catch (error) {
-                    automaticRecoveryUnavailable = readServingVariablesRefusal(error, changedSecrets);
-                    if (!automaticRecoveryUnavailable) throw error;
+                    const refusal = readServingVariablesRefusal(error, changedVariables, joinNeedsServingVariables);
+                    if (!refusal) throw error;
+                    if (joinNeedsServingVariables) throw createActionExecuteFailureError(refusal);
+                    automaticRecoveryUnavailable = refusal;
                 }
             }
             const reviewedEffect = projectOwnServerDeploymentReview({
@@ -1450,6 +1541,40 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             refusedRevision = receipt.deployment.revision;
         }
     }
+    async function observeUntouchedMember(projection: Pick<OwnServerDeploymentInputBasisV1, 'physicalProjectName' | 'services'>,
+        selected: OwnServerDeploymentReceipt, request: OwnServerDeploymentRequest, installationId: string, signal: AbortSignal) {
+        if (!host.runtime.acquireNativeRead || !projection.services.length) return undefined;
+        try {
+            const runtime = await host.runtime.acquireNativeRead({ machineId: host.machineId, installationId, request },
+                async () => signal.throwIfAborted());
+            let launch: Awaited<ReturnType<typeof authorizePluginExecLaunchForHost>> | undefined;
+            try {
+                const identity = await resolveOwnServerDeploymentIdentityForHost({ happierHomeDir: cliConfiguration.happyHomeDir,
+                    serverId: host.serverId, environmentId: selected.deployment.environmentId });
+                const tool = await runtime.exec.systemTools.resolve({ toolId: 'docker', purpose: 'deployment-native-compose',
+                    cwd: runtime.deploymentRoot, signal });
+                const tuple = launch = await authorizePluginExecLaunchForHost(runtime.exec, { executable: tool.executable,
+                    args: [], cwd: runtime.deploymentRoot }, { agentIsolation: null, signal });
+                const targets = await readColdNativeComposeTargetsForHost({ ...identity, projectName: projection.physicalProjectName,
+                    candidateForDeploymentId: selected.deployment.id, composeServices: projection.services,
+                    run: args => runtime.nativeIo.run({ command: tuple.command, args: [...tuple.args, ...args],
+                        cwd: tuple.cwd!, env: tuple.env, signal }) });
+                if (!targets?.every(target => target?.deploymentId === selected.deployment.id
+                    && target.containers.every(row => row.state === 'running' && (row.health === 'healthy' || row.health === '')))) return undefined;
+                await runtime.assertCurrent();
+                return targets.every(target => target?.containers.every(row => row.health === 'healthy'))
+                    ? 'healthy' as const : 'unverified' as const;
+            } finally {
+                await settleCleanup('Deployment serving observation launch release', () => launch?.release());
+                await settleCleanup('Deployment serving observation runtime release', () => runtime.release());
+            }
+        } catch (error) {
+            signal.throwIfAborted();
+            logger.warnLocalFile('[Deployment] Serving generation could not be observed before restoration',
+                projectActionFailureCauseV1(error, 'deployment.own_server.restore_observation'));
+            return undefined;
+        }
+    }
     async function executeMember(input: OwnServerDeploymentMemberRequest): Promise<OwnServerDeploymentResult> {
         const { request } = input;
         try {
@@ -1480,15 +1605,16 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             const parentApproval = receipt.content.ownServer?.approvedInputBasis;
             if (!parentApproval || snapshot.link.members.length > 1 && !parentApproval.runtimeProjections) refuse('invalid_parameters');
             const previous = receipt.content.machineResults.find(row => row.machineId === host.machineId);
+            const hasCandidateSource = receipt.content.ownServer?.sources?.some(source => source.role === 'runtime'
+                && source.machineId === host.machineId && source.installationId === input.installationId
+                && source.deploymentId === receipt.deployment.id && !source.restorationForDeploymentId);
             if (input.phase === 'cleanup') {
                 if (input.selectedDeploymentId !== receipt.deployment.id || snapshot.link.activeDeploymentId
                     || receipt.content.onFailure !== 'rollbackAll' || !previous || previous.activation === 'outcome_unknown') refuse('target_mismatch');
                 if (previous.steps.some(step => step.id === OWN_SERVER_CANDIDATE_CLEANUP_STEP_ID && step.state === 'succeeded')) return stageMember(request, previous, undefined, undefined, undefined, undefined, receipt);
                 // Runtime source custody is published before entering native effects.
                 // A preparation refusal before that publication created no candidate.
-                if (!receipt.content.ownServer?.sources?.some(source => source.role === 'runtime'
-                    && source.machineId === host.machineId && source.installationId === input.installationId
-                    && source.deploymentId === receipt.deployment.id && !source.restorationForDeploymentId)) {
+                if (!hasCandidateSource) {
                     return stageMember(request, recordOwnServerCandidateCleanup(previous, 'succeeded'), undefined, undefined, undefined, undefined, receipt);
                 }
                 const runtime = await host.runtime.acquire({ ...request, materialization: { kind: 'deployment', deploymentId: receipt.deployment.id } }, { ...snapshot,
@@ -1568,6 +1694,69 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 domainUrlFacts: selected.content.domainUrlFacts,
                 services: selected.content.services,
                 images: selected.content.images, ownServer: selected.content.ownServer } };
+            const publicationConfiguration = selectedSnapshot.environment.content.ownServer;
+            const publicationServices = selected.content.services;
+            const appliedServiceExports = publicationServices ? publicationConfiguration?.serviceExports
+                ?.filter(exported => publicationServices.includes(exported.service)) : publicationConfiguration?.serviceExports;
+            const publicationEnvironment = publicationServices && publicationConfiguration ? { ...selectedSnapshot.environment,
+                content: { ...selectedSnapshot.environment.content, ownServer: { ...publicationConfiguration,
+                    serviceExports: appliedServiceExports } } } : selectedSnapshot.environment;
+            const needsPrivatePublicationSettlement = async () => {
+                if (appliedServiceExports
+                    ?.some(exported => exported.exposure === 'privateNetwork')) return true;
+                const hadPrivatePublications = (value: OwnServerDeploymentReceipt) => {
+                    const approval = value.content.ownServer?.approvedInputBasis;
+                    return approval?.members.some(member => member.machineId === host.machineId
+                        && member.installationId === input.installationId) === true
+                        && approval.ownServer?.serviceExports?.some(exported => exported.exposure === 'privateNetwork'
+                            && (!value.content.services || value.content.services.includes(exported.service))) === true;
+                };
+                // A failed candidate may have applied permits before activation;
+                // restoration's current receipt is excluded from history below.
+                if (restored && hadPrivatePublications(receipt)) return true;
+                const serving = restored ? selected : snapshot.servingReceipt;
+                if (serving && serving.deployment.id === snapshot.link.activeDeploymentId
+                    && hadPrivatePublications(serving)) return true;
+                const servingBoundsHistory = serving !== null && serving !== undefined
+                    && serving.deployment.id === snapshot.link.activeDeploymentId
+                    && (serving.deployment.state === 'succeeded' || serving.deployment.state === 'running_unverified')
+                    && serving.content.machineResults.some(member => member.machineId === host.machineId
+                        && member.installationId === input.installationId && member.activation === 'succeeded');
+                if (!host.readBuildHistory) refuse('deployment_executor_unavailable');
+                for await (const value of host.readBuildHistory({ environmentId: receipt.deployment.environmentId,
+                    targetLinkId: snapshot.link.id, environment: snapshot.environment, context: request.context,
+                    settledBatchSize: 4,
+                    skip: header => header.id === receipt.deployment.id,
+                    ...(servingBoundsHistory ? { stopBefore: header => header.id === snapshot.link.activeDeploymentId } : {}) })) {
+                    if (value.deployment.id === receipt.deployment.id) continue;
+                    if (hadPrivatePublications(value)) return true;
+                    // The exact successful serving member bounds prior attempts.
+                    // An unshared baseline means older permits already settled.
+                    if (value.deployment.id === snapshot.link.activeDeploymentId
+                        && (value.deployment.state === 'succeeded' || value.deployment.state === 'running_unverified')
+                        && value.content.machineResults.some(member => member.machineId === host.machineId
+                            && member.installationId === input.installationId && member.activation === 'succeeded')) break;
+                }
+                return false;
+            };
+            let privatePublicationSettlement: boolean | undefined;
+            // An untouched member can settle against its running generation without opening the old inputs.
+            const activeMember = snapshot.link.members.find(member => member.machineId === host.machineId
+                && member.installationId === input.installationId);
+            if (input.phase === 'restore' && activeMember?.state === 'active' && !hasCandidateSource
+                && previous?.installationId === input.installationId && !previous.incumbentStopped
+                && previous.currentDeploymentId === selected.deployment.id && selectedBasis) {
+                const projection = selectedBasis.runtimeProjections?.find(value => value.machineId === host.machineId
+                    && value.installationId === input.installationId) ?? selectedBasis;
+                const health = await observeUntouchedMember(projection, selected, request, input.installationId, snapshot.signal);
+                if (health) {
+                    privatePublicationSettlement = await needsPrivatePublicationSettlement();
+                    if (!privatePublicationSettlement) {
+                        return stageMember(request, { ...previous, health, incumbentStopped: false, restoration: 'succeeded',
+                            actionOperationId: receipt.deployment.actionOperationId }, undefined, undefined, undefined, undefined, receipt);
+                    }
+                }
+            }
             const prepared = await prepare({ ...request, materialization: restored ? { kind: 'restoration',
                 deploymentId: receipt.deployment.id, sourceDeploymentId: selected.deployment.id }
                 : { kind: 'deployment', deploymentId: receipt.deployment.id } }, selectedSnapshot,
@@ -1642,7 +1831,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 if (input.phase !== 'activate') await prepared.stageOutput?.beginStep({ stepId: input.phase });
                 const rendered = await prepared.project.render({ signal: snapshot.signal }).catch((error: unknown) => {
                     const refusal = restored && selectedBasis && readServingVariablesRefusal(error,
-                        changedServingRuntimeSecrets(selectedBasis.bindings, snapshot.environment.content.bindings));
+                        changedServingRuntimeVariables(selectedBasis.bindings, snapshot.environment.content.bindings));
                     throw refusal ? createActionExecuteFailureError(refusal) : error;
                 });
                 const expected = parentApproval.runtimeProjections?.find(value => value.machineId === host.machineId
@@ -1670,56 +1859,11 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     purpose: 'serviceCommand', service: migration.service }) : undefined;
                 if (migration && !firstRuntime && !receipt.content.steps.some(step => step.id === MIGRATION_STEP
                     && (step.state === 'succeeded' || step.state === 'skipped'))) refuse('outcome_unknown');
-                const publicationConfiguration = selectedSnapshot.environment.content.ownServer;
-                const publicationServices = selected.content.services;
-                const appliedServiceExports = publicationServices ? publicationConfiguration?.serviceExports
-                    ?.filter(exported => publicationServices.includes(exported.service)) : publicationConfiguration?.serviceExports;
-                const publicationEnvironment = publicationServices && publicationConfiguration ? { ...selectedSnapshot.environment,
-                    content: { ...selectedSnapshot.environment.content, ownServer: { ...publicationConfiguration,
-                        serviceExports: appliedServiceExports } } } : selectedSnapshot.environment;
-                if (input.phase !== 'observe') assertIrohServicePublications({
-                    exports: appliedServiceExports ?? [],
-                    services: activationRender.review.services,
-                    risks: activationRender.review.risks,
-                });
-                const settlePrivatePublications = input.phase !== 'observe' && await (async () => {
-                    if (appliedServiceExports
-                        ?.some(exported => exported.exposure === 'privateNetwork')) return true;
-                    const hadPrivatePublications = (value: OwnServerDeploymentReceipt) => {
-                        const approval = value.content.ownServer?.approvedInputBasis;
-                        return approval?.members.some(member => member.machineId === host.machineId
-                            && member.installationId === input.installationId) === true
-                            && approval.ownServer?.serviceExports?.some(exported => exported.exposure === 'privateNetwork'
-                                && (!value.content.services || value.content.services.includes(exported.service))) === true;
-                    };
-                    // A failed candidate may have applied permits before activation;
-                    // restoration's current receipt is excluded from history below.
-                    if (restored && hadPrivatePublications(receipt)) return true;
-                    const serving = restored ? selected : snapshot.servingReceipt;
-                    if (serving && serving.deployment.id === snapshot.link.activeDeploymentId
-                        && hadPrivatePublications(serving)) return true;
-                    const servingBoundsHistory = serving !== null && serving !== undefined
-                        && serving.deployment.id === snapshot.link.activeDeploymentId
-                        && (serving.deployment.state === 'succeeded' || serving.deployment.state === 'running_unverified')
-                        && serving.content.machineResults.some(member => member.machineId === host.machineId
-                            && member.installationId === input.installationId && member.activation === 'succeeded');
-                    if (!host.readBuildHistory) refuse('deployment_executor_unavailable');
-                    for await (const value of host.readBuildHistory({ environmentId: receipt.deployment.environmentId,
-                        targetLinkId: snapshot.link.id, environment: snapshot.environment, context: request.context,
-                        settledBatchSize: 4,
-                        skip: header => header.id === receipt.deployment.id,
-                        ...(servingBoundsHistory ? { stopBefore: header => header.id === snapshot.link.activeDeploymentId } : {}) })) {
-                        if (value.deployment.id === receipt.deployment.id) continue;
-                        if (hadPrivatePublications(value)) return true;
-                        // The exact successful serving member bounds prior attempts.
-                        // An unshared baseline means older permits already settled.
-                        if (value.deployment.id === snapshot.link.activeDeploymentId
-                            && (value.deployment.state === 'succeeded' || value.deployment.state === 'running_unverified')
-                            && value.content.machineResults.some(member => member.machineId === host.machineId
-                                && member.installationId === input.installationId && member.activation === 'succeeded')) break;
-                    }
-                    return false;
-                })();
+                const activeServiceExports = input.phase !== 'observe' && appliedServiceExports
+                    ? selectAppliedServicePublications({ ...activationRender.review, exports: appliedServiceExports, allowAbsentLoopback: true })
+                    : appliedServiceExports;
+                const settlePrivatePublications = input.phase !== 'observe'
+                    && (privatePublicationSettlement ?? await needsPrivatePublicationSettlement());
                 const nativeEffectAdmission = { operation: { operationId: receipt.deployment.actionOperationId,
                     kind: request.actionId, signal: snapshot.signal },
                     keys: settlePrivatePublications ? [...activationRender.keys, { kind: 'machineSetup' as const }] : activationRender.keys,
@@ -1783,24 +1927,24 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 const prepareIncumbent = async (current: OwnServerDeploymentReceipt, allowAbsent = false) => {
                     const incumbentBasis = current.content.ownServer?.approvedInputBasis;
                     if (!incumbentBasis) refuse('rollback_image_unavailable');
-                    const changedSecrets = changedServingRuntimeSecrets(incumbentBasis.bindings, snapshot.environment.content.bindings);
+                    const changedVariables = changedServingRuntimeVariables(incumbentBasis.bindings, snapshot.environment.content.bindings);
                     retained = await prepare({ ...request, materialization: { kind: 'restoration', deploymentId: receipt.deployment.id,
                         sourceDeploymentId: current.deployment.id } }, { ...snapshot,
                         environment: { ...snapshot.environment, content: { ...snapshot.environment.content,
                             bindings: incumbentBasis.bindings, ownServer: incumbentBasis.ownServer } },
-                        content: current.content }, undefined, servingRuntimeVariableLookups(changedSecrets));
+                        content: current.content }, undefined, servingRuntimeVariableLookups(changedVariables), current.deployment.id);
                     const readDatabaseUsername = createOwnServerDatabaseUsernameReaderForHost({
                         data: snapshot.environment.content.template?.data,
                         preparation: { ...retained.runtime.secrets, environmentId: receipt.deployment.environmentId,
                             machineId: host.machineId, installationId: input.installationId,
                             bindings: incumbentBasis.bindings, assertCurrent: retained.assertCurrent, useRecordedRuntimeVariables: true } });
                     readIncumbentDatabaseUsername = service => readDatabaseUsername(service).catch((error: unknown) => {
-                        throw servingVariablesError(error, changedSecrets);
+                        throw servingVariablesError(error, changedVariables);
                     });
                     retainedProject = incumbentBasis.ownServer?.rollout === 'startFirst'
                         ? retained.project.createStartFirstCandidate() : retained.project;
                     incumbentRender = await retainedProject.render({ signal: snapshot.signal }).catch((error: unknown) => {
-                        throw servingVariablesError(error, changedSecrets);
+                        throw servingVariablesError(error, changedVariables);
                     });
                     const observed = await retainedProject.observeActivated({ render: incumbentRender, signal: snapshot.signal, purpose: 'retire' });
                     if (observed.kind === 'absent' && allowAbsent) return;
@@ -1858,8 +2002,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                             }
                             const backup = current?.content.ownServer?.preMigrationBackup;
                             if (!current || !backup) refuse('backup_required');
-                            // Refused before anything stops: the saved credentials open only the current destination.
-                            if (!isDeploymentBackupInSavedPlaceV1(backup.configuration, snapshot.environment.content.backup)) refuse('backup_destination_changed');
+                            if (!canOpenRecordedDeploymentBackupV1(backup.configuration, snapshot.environment.content.backup)) refuse('backup_destination_changed');
                             const captureReceipt = current;
                             const generationId = previous?.currentDeploymentId ?? snapshot.link.activeDeploymentId;
                             if (!generationId) refuse('deployment_generation_required');
@@ -1875,10 +2018,11 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                             try {
                                 const restored = await withNativeRestoreRuntime({ backupDelivery: delivery, request: { ...request, materialization: { kind: 'restoration',
                                     deploymentId: receipt.deployment.id, sourceDeploymentId: generation.deployment.id } },
-                                    snapshot, generation, installationId: input.installationId, context,
-                                    onIncumbentServicesChanged,
+                                    // Only a logical dump goes back here, into the database container that is running.
+                                    snapshot, generation, installationId: input.installationId, context, servingReleaseAccess: 'existingContainers',
+                                    operationKind: 'deployments.backups.restore', onIncumbentServicesChanged,
                                     onStopPending: () => prepared.stageOutput?.appendRedacted('stderr', Buffer.from('Database recovery: stop_pending\n')) },
-                                async ({ native, createInput }) => {
+                                async ({ native, createInput, openSafetyBackup }) => {
                                     const destination = await observeOwnServerNativeRestoreDestination(native, {
                                         operationId: receipt.deployment.actionOperationId, environmentId: receipt.deployment.environmentId,
                                         revision: snapshot.environment.environment.revision, target: backup.target });
@@ -1886,17 +2030,18 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                                     await prepared.stageOutput?.beginStep({ stepId: restoreStepId });
                                     return executeOwnServerNativeRestore(createInput, { receipt: captureReceipt,
                                         operationId: receipt.deployment.actionOperationId, restoreBackupId, destination,
-                                        safetyBackup: {
-                                            ...selectRestoreSafetyBackupForHost(backup.configuration, destination),
-                                            preMigrationBackup: {
-                                                sourceFormat: 'postgresCustom',
-                                                target: backup.target,
-                                                async writeCapture(preMigrationBackup) {
-                                                    const ownServer = receipt.content.ownServer ?? refuse('backup_required');
-                                                    await publishContent({ ...receipt.content, ownServer: { ...ownServer, preMigrationBackup } });
-                                                },
+                                    }, async () => {
+                                        if (!destination.hasMeaningfulData) return undefined;
+                                        const safety = await openSafetyBackup(destination);
+                                        return { ...safety, backup: { ...safety.backup, preMigrationBackup: {
+                                            sourceFormat: 'postgresCustom',
+                                            target: backup.target,
+                                            async writeCapture(preMigrationBackup) {
+                                                const ownServer = receipt.content.ownServer ?? refuse('backup_required');
+                                                await publishContent({ ...receipt.content, ownServer: { ...ownServer, preMigrationBackup } });
                                             },
-                                        } });
+                                        } } };
+                                    });
                                 });
                                 const integrityWarning = restored.verified ? undefined
                                     : 'Data restored; integrity check unavailable because amcheck is not installed. Ask a database administrator to install amcheck and run pg_amcheck.';
@@ -2029,7 +2174,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                                 if (!observation.lifecycle.nativeDocker) return refuse('native_route_unavailable');
                                 const docker = await observation.lifecycle.nativeDocker({ signal: snapshot.signal });
                                 const routes = await host.readStartFirstRoutes(request, { docker, installationId: input.installationId,
-                                    affectedServices: activationRender.services, context, signal: snapshot.signal });
+                                    affectedServices: activationRender.services, environmentOwner: snapshot.environment.environment.owner, context, signal: snapshot.signal });
                                 let target: NativeComposeActivatedProject | undefined;
                                 if (restored) {
                                     await startActivation();
@@ -2075,7 +2220,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         try {
                             // Capture the installed route before Compose replaces its replica IDs.
                             const routes = await host.readStartFirstRoutes(request, { docker, installationId: input.installationId,
-                                affectedServices: activationRender.services, context, signal: snapshot.signal });
+                                affectedServices: activationRender.services, environmentOwner: snapshot.environment.environment.owner, context, signal: snapshot.signal });
                             const replacement = await activateReplacement();
                             try {
                                 const route = await routes.switch({ candidate: replacement.routingGeneration(),
@@ -2132,7 +2277,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         }
                         const handles = await produceEnvironmentProjectServices({ owner: prepared.runtime.projectManagedServices,
                             serverId: prepared.homeServerIdentityId, release: prepared.source, specIdentity: selected.deployment.id,
-                            appliedServiceExports,
+                            copyFacts: { environmentRoot: join(prepared.runtime.source.deploymentRoot, prepared.source.environmentInstanceId),
+                                receipt: receipt.deployment.id },
+                            appliedServiceExports: activeServiceExports,
                             signal: snapshot.signal, isCurrent: () => project.isCurrent(),
                             nativeEffects: { keys: activationRender.keys, settleNative: prepared.project.settleNative }, io: prepared.runtime.nativeIo, project });
                         prepared.runtime.retainServiceReferences?.(handles, activationRender.keys);
@@ -2305,6 +2452,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     logsAvailable: projectDeploymentReceiptFactsV1(settled.receipt).logs.length > 0,
                     ...(nativeCleanupWarnings.length ? { nativeCleanupWarnings } : {}),
                     ...(cleanupFailure ? { cleanupFailure } : {}),
+                    ...(result.rollbackFailureCode ? { rollbackFailureCode: result.rollbackFailureCode } : {}),
                 });
                 return { ok: false, errorCode,
                     error: `${errorCode} (${knownFailure.phase})${cleanupFailed ? '; candidate cleanup failed' : ''}`,
@@ -2318,5 +2466,5 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             } : result;
         } catch (error) { return failure(failureCode(error, request.context.signal?.aborted === true), error); }
     }
-    return Object.freeze({ review, execute, reviewMember, executeMember, stageMember, retain, restore, backup });
+    return Object.freeze({ review, execute, reviewMember, executeMember, stageMember, retain, restore, backup, setServiceCopies });
 }

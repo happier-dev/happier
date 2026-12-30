@@ -9,6 +9,14 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { t } from '@/text';
+import { NO_STORE_UPDATE_ROWS } from '@/components/store/updates/StoreUpdateRow';
+import { projectMachineAgent } from '@/agents/machineAgents/machineAgentModel';
+import type { InstalledRow } from '@/components/store/catalog/storeKinds';
+import { buildStoreUpdates } from '@/components/store/updates/storeUpdatesModel';
+import { createPluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/reader';
+import { createDeploymentEnvironmentCollectionV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
+import { buildMachineUpdateGroups, readUpdatableInstallables } from '@/updates/buildMachineUpdateGroups';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 
 import type {
   MachineSecurityControls,
@@ -25,6 +33,7 @@ function model(
 ): MachineUpdatesModel {
   return {
     observation,
+    checkedAt: null,
     status: observation?.status ?? 'unknown',
     reason: observation?.reason ?? null,
     backend: observation?.backend ?? null,
@@ -82,6 +91,81 @@ const row = (screen: Awaited<ReturnType<typeof render>>, testID: string) =>
   findTestInstanceByTypeWithProps(screen, Item, { testID });
 
 describe('Machine → Security page', () => {
+  it('shows every counted row plus the plugin and browser extension from its scoped Store reading', async () => {
+    const { MachineSecurityView } = await import('./MachineSecuritySection');
+    const { StoreUpdateRow } = await import('@/components/store/updates/StoreUpdateRow');
+    const scope = { serverId: 'srv_security', accountId: 'account-a' };
+    const machine = createMachineFixture({ id: 'machine-a' });
+    const admission = createPluginAccountAvailabilityReader({ scope, snapshot: {
+      availabilityCursor: 1, inventoryComplete: true, intentReads: [], snapshots: [],
+      materializations: [{ serverIdentityId: scope.serverId, machineId: machine.id, materializationId: 'lint-plugin',
+        pluginId: 'example.lint', version: '1.0.0', sourceClass: 'registryPackage', portableRelease: false,
+        uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: 1 }],
+    } }).readInstalledPlugins();
+    if (admission.kind !== 'available' || !admission.plugins[0]) throw new Error('Expected installed plugin');
+    const plugin = admission.plugins[0];
+    const extensionId = 'a'.repeat(32);
+    const upstream = { state: 'update_available', latest: { kind: 'version', version: '2.0' } } as const;
+    const pluginRow: InstalledRow = { kind: 'plugin', key: 'plugin:lint', scope, native: plugin, installations: plugin.installations };
+    const extensionRow: InstalledRow = { kind: 'browserExtension', subject: 'extension', key: 'extension:passwords',
+      machineId: machine.id, scope, native: { profileId: 'work', restartRequired: false,
+        extension: { id: extensionId, name: 'Passwords', version: '1.0', enabled: true, upstream,
+          source: { kind: 'webStore', extensionId }, directory: '/extensions/passwords', permissions: [], hostPermissions: [] } } };
+    const app = createDeploymentEnvironmentCollectionV1().items[0]!;
+    const appRow: InstalledRow = { kind: 'app', key: 'app:environment', scope, home: '/environment', projectKeys: null,
+      native: { ...app, chip: null, runtimeTargetLink: createDeploymentTargetLinkHeaderV1() } };
+    const appObservation = { kind: 'app', key: app.environment.id, upstream } as const;
+    const scopedStore = buildStoreUpdates([appRow, pluginRow, extensionRow], [appObservation], { checkedAt: 1, failed: false }, [{
+      key: pluginRow.key, pluginId: plugin.pluginId, machineId: machine.id,
+      state: 'available', observation: upstream, from: '1.0.0',
+    }]);
+    const agent = projectMachineAgent({ agentId: 'claude', title: 'Claude Code', checking: false, stale: false,
+      connectedServices: [], job: null, facts: { agentId: 'claude', title: 'Claude Code',
+        installed: true, version: '2.1.3', latestVersion: '2.1.4', update: { supported: true, command: null },
+        signIn: { status: 'signedIn', loginSupport: 'login_terminal' }, platform: { supported: true },
+        install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [] },
+    });
+    const tool = readUpdatableInstallables()[0]!;
+    const params = {
+      machines: [machine], accountScope: scope, thisMachineId: null, thisComputerItem: null,
+      enrolledOnly: true, runs: new Map(),
+      snapshots: new Map([[machine.id, { response: { protocolVersion: 1 as const, results: {
+        [tool.capabilityId]: { ok: true as const, checkedAt: 1,
+          data: { installed: true, installedVersion: '1.0.0', latestVersionCheck: { ok: true, latestVersion: '2.0.0' } } },
+      } } }]]),
+      machineAgents: new Map([[machine.id, [agent]]]), installables: [tool],
+      presetUpdates: new Map([[machine.id, { partial: false, updates: [{
+        kind: 'changed' as const, presetId: 'approved-setup', presetRevision: 4, setupRevision: 2,
+      }] }]]),
+    };
+    const fleet = buildMachineUpdateGroups({
+      ...params, storeUpdates: buildStoreUpdates([appRow, pluginRow], [appObservation]),
+    }).groups[0]!;
+    const security = buildMachineUpdateGroups({ ...params, storeUpdates: scopedStore }).groups[0]!;
+    const onOpenSetup = vi.fn();
+    const host = { ...NO_STORE_UPDATE_ROWS, go: vi.fn() };
+    const props = {
+      updates: model(null), machineName: 'shop-prod', online: true, controls: controls(), canManage: true,
+      appsAndTools: { group: security.appsAndTools!, onOpenSetup, onRun: vi.fn(),
+        presetCatalog: [{ id: 'approved-setup', name: 'Build machine setup' }] },
+      store: { items: security.storeItems!, host },
+    };
+    const screen = await renderScreen(React.createElement(MachineSecurityView, props));
+    const fleetFacts = fleet.appsAndTools!;
+    const countedRows = [
+      ...fleet.storeItems!.map(entry => screen.findByTestId(`machine-security-store-${entry.key}`)),
+      ...fleetFacts.items.map(item => screen.findByTestId(`updates.row.${item.id}`)),
+      ...fleetFacts.presets.map(preset => screen.findByTestId(`machine-security-preset-${preset.presetId}`)),
+    ];
+    expect(fleetFacts.summary.count).toBe(4);
+    expect(countedRows.filter(Boolean)).toHaveLength(fleetFacts.summary.count);
+    expect.soft(screen.tree.findAllByType(StoreUpdateRow).map(row => row.props.entry.row.kind)).toEqual(['app', 'browserExtension', 'plugin']);
+    expect.soft(row(screen, 'machine-security-preset-approved-setup')?.props.title).toBe('Build machine setup');
+    await screen.pressByTestIdAsync('machine-security-preset-approved-setup');
+    expect(onOpenSetup).toHaveBeenCalledOnce();
+    await screen.unmount();
+  });
+
   it('says each fact once: what the grade card above already says, Updates does not repeat', async () => {
     const { MachineSecurityView } = await import('./MachineSecuritySection');
     const view = async (props: Partial<React.ComponentProps<typeof MachineSecurityView>>) => renderScreen(React.createElement(

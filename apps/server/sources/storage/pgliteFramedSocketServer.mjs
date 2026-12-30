@@ -13,7 +13,8 @@ export class FramedPgliteSocketServer {
 
     async start() {
         if (this.#server) throw new Error('PGlite socket server is already started');
-        const server = createServer(socket => this.#accept(socket));
+        // One reply is several small writes: without noDelay TCP holds each query back for 40 ms.
+        const server = createServer({ noDelay: true }, socket => this.#accept(socket));
         this.#server = server;
         try {
             await new Promise((resolve, reject) => {

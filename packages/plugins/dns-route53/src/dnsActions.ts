@@ -97,7 +97,7 @@ async function readRecordSet(call: Route53Call, input: DeploymentDomainDnsRecord
   const page = await read(call, `hostedzone/${encodeURIComponent(input.zoneId)}/rrset`, { name: input.name, type: input.type, maxitems: '1' },
     'ListResourceRecordSetsResponse', 'route53:ListResourceRecordSets');
   const set = elements(page, 'ResourceRecordSet')[0];
-  if (set === undefined || plainName(text(set, 'Name') ?? '') !== input.name.toLowerCase() || text(set, 'Type') !== input.type) return null;
+  if (set === undefined || plainName(text(set, 'Name') ?? '').replace(/\.$/u, '') !== input.name.toLowerCase().replace(/\.$/u, '') || text(set, 'Type') !== input.type) return null;
   // Aliases and weighted, latency or failover records are the person's own routing: never matched, never changed.
   const simple = elements(set, 'AliasTarget').length === 0 && elements(set, 'SetIdentifier').length === 0;
   return { ttl: text(set, 'TTL') ?? '', values: elements(set, 'Value').map(decode), simple };

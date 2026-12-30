@@ -4,6 +4,14 @@ import { z } from '../../../zodRuntimePolicy.js';
 export const EncryptionStoragePolicySchema = lazyZodSchema(() => z.enum(['required_e2ee', 'optional', 'plaintext_only']));
 export type EncryptionStoragePolicy = z.infer<typeof EncryptionStoragePolicySchema>;
 
+/** Typed Home refusal of a Session write or requested Session mode. */
+export const EncryptionPolicyRejectionCodeSchema = lazyZodSchema(() => z.enum([
+  'session_encryption_mode_mismatch',
+  'storage_policy_requires_e2ee',
+  'storage_policy_requires_plaintext',
+]));
+export type EncryptionPolicyRejectionCode = z.infer<typeof EncryptionPolicyRejectionCodeSchema>;
+
 export const AccountEncryptionModeSchema = lazyZodSchema(() => z.enum(['e2ee', 'plain']));
 export type AccountEncryptionMode = z.infer<typeof AccountEncryptionModeSchema>;
 

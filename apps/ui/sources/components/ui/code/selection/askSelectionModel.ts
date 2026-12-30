@@ -11,7 +11,7 @@ export type FilesAskWithoutSessionTarget = Settings['filesAskWithoutSessionTarge
 
 /** One quote format for transcript, terminal and file selections sent outside a Session. */
 export function buildAskSelectionQuote(input: Readonly<{
-    text: string; filePath?: string | null; startLine?: number; endLine?: number;
+    text: string; language?: string | null; filePath?: string | null; startLine?: number; endLine?: number;
 }>): string {
     let longestFence = 0;
     for (const match of input.text.matchAll(/`+/g)) longestFence = Math.max(longestFence, match[0].length);
@@ -19,7 +19,8 @@ export function buildAskSelectionQuote(input: Readonly<{
     const reference = input.filePath
         ? `${input.filePath}${input.startLine ? `:${input.startLine}${input.endLine && input.endLine !== input.startLine ? `-${input.endLine}` : ''}` : ''}\n\n`
         : '';
-    return `${reference}${fence}\n${input.text}\n${fence}`;
+    const language = input.language && !/[`\r\n]/u.test(input.language) ? input.language : '';
+    return `${reference}${fence}${language}\n${input.text}\n${fence}`;
 }
 
 export function resolveAskSelectionDestination(input: Readonly<{

@@ -1,5 +1,15 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { projectConnectedAccountActionFormOptions, readDeclaredConnectedAccountActionSelection } from '@happier-dev/cli-common/connectedAccounts';
+import { ConnectedAccountActionFormSelectionV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
+import { readTeamCredentialDiscoveryInTx } from './resourceRead';
+import { setTeamCredentialAudienceInTx } from './resourceAudience';
 import nacl from 'tweetnacl';
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { createReleaseLessDeclarationV1 } from '@/app/plugins/availability/currentDeclaration';
+import { manifest as vercelManifest } from '@happier-dev/plugins-deploy-vercel/manifest';
+import { manifest as railwayManifest } from '@happier-dev/plugins-deploy-railway/manifest';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -11,6 +21,7 @@ import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access
 import { verifyProviderBrokerActionRouteGrantSignatureV3 } from '@/app/machines/peer/mediation/signProviderBrokerRouteGrantV1';
 import { createTeamDirectActionMaterialFixture } from './directActionMaterial.testkit';
 import { openTeamCredentialActionBroker, admitTeamCredentialActionBrokerRequest } from './actionBrokerAdmission';
+import { upsertTeamCredentialUsageLimitInTx } from './resourceLimits';
 import { updateTeamCredentialResourceInTx } from './resourceUpdate';
 
 describe('finite Team Action single-use Home admission', () => {
@@ -54,16 +65,18 @@ describe('finite Team Action single-use Home admission', () => {
             expect(warn).toHaveBeenCalledWith({ module: 'provider-broker-admission', operation: 'action_open',
                 reasonCode: 'broker_unavailable', refusalReason: 'initiator_presence_unavailable' });
         } finally { warn.mockRestore(); }
+        expect(await db.usageEvent.count({ where: { teamCredentialResourceId: shared.resource.id } })).toBe(0);
         let resourceReads = 0;
         let fullAdmissions = 0;
         const stop = observeSqliteRequests({ before: request => {
             if (request.model === 'TeamCredentialResource' && request.action === 'findUnique') {
                 resourceReads++;
-                if (selectsField(request, 'team')) fullAdmissions++;
+                if (selectsField(request, 'team') && selectsField(request, 'sourceBindingJson')) fullAdmissions++;
             }
         } });
         const opened = await openTeamCredentialActionBroker(openInput).finally(stop);
-        expect(resourceReads).toBe(2);
+        // Usage counter recording and change publication each read resource facts.
+        expect(resourceReads).toBe(4);
         expect(fullAdmissions).toBe(2);
         expect(opened).toMatchObject({ ok: true });
         if (!opened.ok) throw new Error('Positive admission failed');
@@ -81,6 +94,200 @@ describe('finite Team Action single-use Home admission', () => {
         expect(results.find(result => !result.ok)).toEqual({ ok: false, reasonCode: 'operation_not_current' });
         expect(await admitTeamCredentialActionBrokerRequest(admitInput)).toEqual({ ok: false, reasonCode: 'operation_not_current' });
         expect(await openTeamCredentialActionBroker({ ...openInput, grantId: crypto.randomUUID() })).toMatchObject({ ok: false });
+    });
+
+    it.each([
+        { personalShare: false, sameKey: true }, { personalShare: false, sameKey: false },
+        { personalShare: true, sameKey: true }, { personalShare: true, sameKey: false },
+    ])('counts one brokered Action for concurrent opens (personal share $personalShare, same key $sameKey)', async ({ personalShare, sameKey }) => {
+        const shared = await createTeamDirectActionMaterialFixture({ deliveryMode: 'brokered', personalShare });
+        const broker = shared.broker;
+        if (!broker) throw new Error('Missing fixture broker');
+        const keys = nacl.sign.keyPair();
+        const signingKey = { keyId: 'test-home', secretKey: keys.secretKey };
+        const authentication = readSessionAccessAuthenticationFromRequest({ authAuthority: 'present_user', authTokenAuthenticationEvidence: [] });
+        await expect(inTx(tx => upsertTeamCredentialUsageLimitInTx(tx, {
+            actorAccountId: shared.custodian.id, authentication: shared.input.authentication,
+            body: { resourceId: shared.resource.id, expectedRevision: shared.resource.revision, limit: {
+                subjectKind: 'team_member', subjectId: shared.recipient.id, period: 'day', metric: 'inference_requests',
+                maximum: '1', enabled: true,
+            } },
+        }))).resolves.toMatchObject({ ok: true });
+        const nowMs = Date.now();
+        const open = (operationId: string) => openTeamCredentialActionBroker({
+            actorAccountId: shared.recipient.id, rootActionId: shared.consumer.actionId,
+            initiatorInstallation: { accountId: shared.recipient.id, installationId: shared.input.actionAdmission.installationId },
+            authentication, request: { v: 3, resourceId: shared.resource.id, initiatorMachineId: shared.machine.id,
+                consumer: { ...shared.consumer, operationId },
+                inputDigest: computeActionInputApprovalDigestV1(shared.consumer.actionId, {}) },
+            readCurrentPresence: async () => ({ initiatorPresence: { state: 'known', machineIds: new Set([shared.machine.id]) },
+                brokerPresence: { state: 'known', machineIds: new Set([broker.id]) } }),
+            nowMs, grantId: crypto.randomUUID(), signingKey,
+        });
+        const operationIds = [shared.consumer.operationId, sameKey ? shared.consumer.operationId : crypto.randomUUID()];
+        const opens = await Promise.all(operationIds.map(open));
+        const winners = opens.filter(result => result.ok);
+        expect(winners).toHaveLength(1);
+        const opened = winners[0]!;
+        const reopenedOperationId = operationIds[opens.indexOf(opened)]!;
+        expect(opens.find(result => !result.ok)).toMatchObject(sameKey
+            ? { ok: false, reasonCode: 'operation_not_current' }
+            : { ok: false, reasonCode: 'team_credential_usage_limit', usageLimit: { metric: 'inference_requests', remaining: '0' } });
+        const consume = (brokerAccountId = shared.custodian.id) => admitTeamCredentialActionBrokerRequest({ authenticatedBrokerAccountId: brokerAccountId,
+            request: { v: 3, authority: opened.authority },
+            verifyAuthority: authority => verifyProviderBrokerActionRouteGrantSignatureV3({ authority,
+                signingCapability: { keyId: signingKey.keyId, publicKey: Buffer.from(keys.publicKey).toString('base64url'), expiresAt: null },
+                nowMs }) });
+        await expect(consume(shared.recipient.id)).resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+        expect(await db.usageEvent.count({ where: { teamCredentialResourceId: shared.resource.id } })).toBe(1);
+        await expect(consume()).resolves.toEqual({ ok: true });
+        await expect(consume()).resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
+        await expect(open(reopenedOperationId)).resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
+        await expect(open(crypto.randomUUID())).resolves.toMatchObject({
+            ok: false, reasonCode: 'team_credential_usage_limit', usageLimit: { metric: 'inference_requests', remaining: '0' },
+        });
+        expect(await db.usageEvent.findMany({
+            where: { teamCredentialResourceId: shared.resource.id },
+            select: { accountId: true, teamCredentialActorAccountId: true, requestCount: true },
+        })).toEqual([{ accountId: shared.recipient.id, teamCredentialActorAccountId: shared.recipient.id, requestCount: 1 }]);
+    });
+
+    it.each(['direct', 'brokered'] as const)('uses a personal share selected in a finite Action form over %s', async (deliveryMode) => {
+        const shared = await createTeamDirectActionMaterialFixture({ deliveryMode, personalShare: true });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain', publicKey: null } });
+        const service = shared.sourceAccount.service;
+        const listOptions = async (actorAccountId: string) => {
+            const catalog = await inTx(tx => readTeamCredentialDiscoveryInTx(tx, {
+                actorAccountId, authentication: shared.input.authentication, teamIds: [], includeAccountShares: true,
+            }));
+            if (!catalog.ok) throw new Error('Fixture catalog unavailable');
+            return projectConnectedAccountActionFormOptions({
+                inventory: [], serviceRefs: [service], selectOption: option => option, teamResources: catalog.page.resources.map(resource => ({
+                    ...resource, displayName: resource.displayName?.content?.t === 'plain' ? resource.displayName.content.v : null,
+                })),
+            });
+        };
+        expect(await listOptions(outsider.id)).toEqual([]);
+        const options = await listOptions(shared.recipient.id);
+        expect(options).toEqual([expect.objectContaining({ value: {
+            teamId: null, selection: expect.objectContaining({ resourceId: shared.resource.id, deliveryMode }),
+        } })]);
+        const value = { credentialRef: ConnectedAccountActionFormSelectionV1Schema.parse(options[0]!.value) };
+        const choice = readDeclaredConnectedAccountActionSelection(value, { path: 'credentialRef', purpose: shared.purpose.purpose }, [service]);
+        if (choice.kind !== 'team_resource') throw new Error('Expected the shared selection');
+        const authentication = readSessionAccessAuthenticationFromRequest({ authAuthority: 'present_user', authTokenAuthenticationEvidence: [] });
+        const keys = nacl.sign.keyPair();
+        const signingKey = { keyId: 'test-home', secretKey: keys.secretKey };
+        const broker = shared.broker;
+        const run = (actorAccountId: string) => choice.selection.deliveryMode === 'direct'
+            ? shared.readCurrent({
+                recipientAccountId: actorAccountId, teamId: choice.teamId,
+                resourceId: choice.selection.resourceId, disclosedMember: choice.selection.disclosedMember,
+            })
+            : openTeamCredentialActionBroker({ actorAccountId, rootActionId: shared.consumer.actionId,
+                initiatorInstallation: { accountId: actorAccountId, installationId: shared.input.actionAdmission.installationId },
+                authentication, request: { v: 3, resourceId: choice.selection.resourceId, initiatorMachineId: shared.machine.id,
+                    consumer: shared.consumer, inputDigest: computeActionInputApprovalDigestV1(shared.consumer.actionId, value) },
+                readCurrentPresence: async () => ({ initiatorPresence: { state: 'known', machineIds: new Set([shared.machine.id]) },
+                    brokerPresence: { state: 'known', machineIds: new Set(broker ? [broker.id] : []) } }),
+                nowMs: Date.now(), grantId: crypto.randomUUID(), signingKey,
+            });
+        const admitted = await run(shared.recipient.id);
+        if ('authority' in admitted) {
+            expect(admitted.authority.payload).toMatchObject({ teamId: null, resourceId: shared.resource.id,
+                target: { custodianAccountId: shared.custodian.id }, initiator: { accountId: shared.recipient.id } });
+            const consumed = await admitTeamCredentialActionBrokerRequest({ authenticatedBrokerAccountId: shared.custodian.id,
+                request: { v: 3, authority: admitted.authority },
+                verifyAuthority: authority => verifyProviderBrokerActionRouteGrantSignatureV3({ authority,
+                    signingCapability: { keyId: signingKey.keyId, publicKey: Buffer.from(keys.publicKey).toString('base64url'), expiresAt: null },
+                    nowMs: Date.now() }) });
+            expect(consumed).toMatchObject({ ok: true });
+        } else {
+            expect(admitted).toMatchObject({ ok: true, stored: shared.stored });
+        }
+        const expectRefused = (result: Awaited<ReturnType<typeof run>>) => expect(result).toMatchObject(
+            deliveryMode === 'brokered' ? { ok: false } : { ok: false, outcome: 'unavailable', reason: 'access_removed' },
+        );
+        expectRefused(await run(outsider.id));
+        const withdrawn = await inTx(tx => setTeamCredentialAudienceInTx(tx, {
+            actorAccountId: shared.custodian.id, authentication: shared.input.authentication,
+            input: { resourceId: shared.resource.id, expectedRevision: shared.resource.revision,
+                allMembersAllowedRoutes: null, groupGrants: [], memberGrants: [], accountGrants: [] },
+        }));
+        expect(withdrawn).toMatchObject({ ok: true });
+        expect(await listOptions(shared.recipient.id)).toEqual([]);
+        expectRefused(await run(shared.recipient.id));
+    });
+
+    it('lets the sharer select and use a Vercel brokered Team grant when it includes them', async () => {
+        const shared = await createTeamDirectActionMaterialFixture({
+            manifest: PluginManifestV2Schema.parse(vercelManifest),
+            actionId: 'project-create', purposeId: 'deploy.manage',
+            servicePluginId: 'happier.machine.vercel', serviceId: 'vercel-account',
+            deliveryMode: 'brokered',
+        });
+        if (!shared.broker) throw new Error('Missing fixture broker');
+        const broker = shared.broker;
+        const actorAccountId = shared.custodian.id;
+        await db.accountPluginIntent.create({ data: {
+            accountId: actorAccountId, pluginId: vercelManifest.id, enabled: true, writableCollections: [],
+            desiredVersion: null, releaseLessDeclaration: createReleaseLessDeclarationV1(PluginManifestV2Schema.parse(vercelManifest)),
+        } });
+        const listOptions = async () => {
+            const catalog = await inTx(tx => readTeamCredentialDiscoveryInTx(tx, {
+                actorAccountId, authentication: shared.input.authentication, teamIds: [shared.team.id], includeOwnBrokeredTeamShares: true,
+            }));
+            if (!catalog.ok) throw new Error('Fixture catalog unavailable');
+            return projectConnectedAccountActionFormOptions({
+                inventory: [], serviceRefs: [shared.sourceAccount.service], selectOption: option => option,
+                teamResources: catalog.page.resources.map(resource => ({ ...resource, displayName: null })),
+            });
+        };
+        const selection = ConnectedAccountActionFormSelectionV1Schema.parse({
+            teamId: shared.team.id,
+            selection: { source: 'team_resource', resourceId: shared.resource.id, deliveryMode: 'brokered' },
+        });
+        const open = () => openTeamCredentialActionBroker({
+            actorAccountId, rootActionId: shared.consumer.actionId,
+            initiatorInstallation: { accountId: actorAccountId, installationId: shared.input.actionAdmission.installationId },
+            authentication: shared.input.sessionAuthentication,
+            request: { v: 3, resourceId: selection.selection.resourceId, initiatorMachineId: broker.id,
+                consumer: { ...shared.consumer, operationId: crypto.randomUUID() },
+                inputDigest: computeActionInputApprovalDigestV1(shared.consumer.actionId, { credentialRef: selection }) },
+            readCurrentPresence: async () => ({
+                initiatorPresence: { state: 'known', machineIds: new Set([broker.id]) },
+                brokerPresence: { state: 'known', machineIds: new Set([broker.id]) },
+            }),
+            nowMs: Date.now(), grantId: crypto.randomUUID(),
+            signingKey: { keyId: 'test-home', secretKey: nacl.sign.keyPair().secretKey },
+        });
+
+        expect(await listOptions()).toEqual([]);
+        expect(await open()).toMatchObject({ ok: false, reasonCode: 'resource_forbidden' });
+        await expect(inTx(tx => setTeamCredentialAudienceInTx(tx, {
+            actorAccountId, authentication: shared.input.authentication,
+            input: { resourceId: shared.resource.id, expectedRevision: shared.resource.revision,
+                allMembersAllowedRoutes: ['brokered'], groupGrants: [], memberGrants: [] },
+        }))).resolves.toMatchObject({ ok: true });
+
+        const application = {
+            agentTargetKey: 'agent:happier.agent.codex/codex',
+            implementationIdentity: { pluginId: 'happier.provider.openai', localId: 'openai' },
+            endpointTemplateId: 'responses', protocol: 'openai-responses',
+        } as const;
+        const readDiscovery = (options: { applications?: readonly [typeof application] }) => inTx(tx =>
+            readTeamCredentialDiscoveryInTx(tx, {
+                actorAccountId, authentication: shared.input.authentication, teamIds: [shared.team.id], ...options,
+            }));
+        await expect.soft(readDiscovery({})).resolves.toMatchObject({ ok: true, page: { resources: [] } });
+        await expect.soft(readDiscovery({ applications: [application] })).resolves.toMatchObject({
+            ok: true, page: { resources: [] },
+        });
+        expect.soft(await listOptions()).toEqual([expect.objectContaining({ value: selection })]);
+        expect(await open()).toMatchObject({ ok: true, authority: { payload: {
+            teamId: shared.team.id, resourceId: shared.resource.id,
+            initiator: { accountId: actorAccountId }, target: { custodianAccountId: actorAccountId },
+        } } });
     });
 
     it('checks requester and purpose before probing and refuses a source disconnected during the probe', async () => {
@@ -142,10 +349,33 @@ describe('finite Team Action single-use Home admission', () => {
         expect(result).toEqual({ ok: false, reasonCode: 'resource_unavailable' });
     });
 
-    it('admits brokered Team credential open for an already-admitted active deployment after requester Team withdrawal while refusing new opens and cross-Team resources', async () => {
-        const shared = await createTeamDirectActionMaterialFixture({ deliveryMode: 'brokered' });
+    it.each(['member', 'sharer'] as const)('continues an admitted deployment after withdrawal for the %s while refusing new opens and cross-Team resources', async requesterKind => {
+        const shared = await createTeamDirectActionMaterialFixture({
+            manifest: PluginManifestV2Schema.parse(railwayManifest),
+            actionId: 'deploy', servicePluginId: 'happier.machine.railway', serviceId: 'railway-account',
+            deliveryMode: 'brokered',
+        });
         if (!shared.broker) throw new Error('Missing fixture broker');
         const broker = shared.broker;
+        const sharerIsRequester = requesterKind === 'sharer';
+        const requester = sharerIsRequester ? shared.custodian : shared.recipient;
+        const controller = sharerIsRequester ? broker : shared.machine;
+        if (sharerIsRequester) {
+            await db.accountPluginIntent.create({ data: {
+                accountId: requester.id, pluginId: railwayManifest.id, enabled: true, writableCollections: [],
+                desiredVersion: null, releaseLessDeclaration: createReleaseLessDeclarationV1(PluginManifestV2Schema.parse(railwayManifest)),
+            } });
+            const membership = await db.teamMembership.findUniqueOrThrow({
+                where: { teamId_accountId: { teamId: shared.team.id, accountId: requester.id } },
+                select: { id: true },
+            });
+            await expect(inTx(tx => setTeamCredentialAudienceInTx(tx, {
+                actorAccountId: requester.id, authentication: shared.input.authentication,
+                input: { resourceId: shared.resource.id, expectedRevision: shared.resource.revision,
+                    allMembersAllowedRoutes: null, groupGrants: [],
+                    memberGrants: [{ teamMembershipId: membership.id, allowedRoutes: ['brokered'] }] },
+            }))).resolves.toMatchObject({ ok: true });
+        }
         const keys = nacl.sign.keyPair();
         const signingKey = { keyId: 'test-home', secretKey: keys.secretKey };
         const readCurrentPresence = async () => {
@@ -154,7 +384,7 @@ describe('finite Team Action single-use Home admission', () => {
                     { data: { clientType: 'machine-scoped', userId: accountId, machineId } },
                 ] }) },
             });
-            return { initiatorPresence: await presence(shared.recipient.id, shared.machine.id),
+            return { initiatorPresence: await presence(requester.id, controller.id),
                 brokerPresence: await presence(shared.custodian.id, broker.id) };
         };
         const teamSource = await db.projectSource.create({ data: {
@@ -172,12 +402,12 @@ describe('finite Team Action single-use Home admission', () => {
         };
         const teamEnv = await db.deploymentEnvironment.create({ data: {
             projectSourceId: teamSource.id,
-            createdByAccountId: shared.recipient.id,
-            controllerMachineId: shared.machine.id,
+            createdByAccountId: requester.id,
+            controllerMachineId: controller.id,
             protection: 'nonProduction',
             purpose: 'standard',
             deployerMode: 'managers',
-            contentArtifactId: await createEnvArtifact(shared.recipient.id),
+            contentArtifactId: await createEnvArtifact(requester.id),
             contentHeaderVersion: 1,
             contentBodyVersion: 1,
         } });
@@ -190,7 +420,7 @@ describe('finite Team Action single-use Home admission', () => {
             disclosureCeiling: selectedResourceRow.disclosureCeiling,
             sessionUsePolicy: selectedResourceRow.sessionUsePolicy,
             brokerMachineId: selectedResourceRow.brokerMachineId,
-            allMembersDeliveryMode: 'brokered',
+            allMembersDeliveryMode: sharerIsRequester ? null : 'brokered',
             enabled: true,
         } });
         const otherTeam = await db.team.create({ data: { name: 'Other team' } });
@@ -204,7 +434,7 @@ describe('finite Team Action single-use Home admission', () => {
         const otherEnv = await db.deploymentEnvironment.create({ data: {
             projectSourceId: otherSource.id,
             createdByAccountId: shared.custodian.id,
-            controllerMachineId: shared.machine.id,
+            controllerMachineId: controller.id,
             protection: 'nonProduction',
             purpose: 'standard',
             deployerMode: 'managers',
@@ -212,11 +442,20 @@ describe('finite Team Action single-use Home admission', () => {
             contentHeaderVersion: 1,
             contentBodyVersion: 1,
         } });
+        await expect(inTx(tx => upsertTeamCredentialUsageLimitInTx(tx, {
+            actorAccountId: shared.custodian.id, authentication: shared.input.authentication,
+            body: { resourceId: shared.resource.id, expectedRevision: selectedResourceRow.revision, limit: {
+                subjectKind: 'team_member', subjectId: requester.id, period: 'day', metric: 'inference_requests',
+                maximum: '2', enabled: true,
+            } },
+        }))).resolves.toMatchObject({ ok: true });
+
         const deploymentId = crypto.randomUUID();
-        const baseOpen = { actorAccountId: shared.recipient.id, rootActionId: shared.consumer.actionId,
-            initiatorInstallation: { accountId: shared.recipient.id, installationId: shared.input.actionAdmission.installationId },
+        const baseOpen = { actorAccountId: requester.id, rootActionId: DEPLOYMENT_DEPLOY_ACTION_ID_V1,
+            admittedReviewedChildActionId: shared.consumer.actionId,
+            initiatorInstallation: { accountId: requester.id, installationId: shared.input.actionAdmission.installationId },
             authentication: readSessionAccessAuthenticationFromRequest({ authAuthority: 'present_user', authTokenAuthenticationEvidence: [] }),
-            request: { v: 3 as const, resourceId: shared.resource.id, initiatorMachineId: shared.machine.id,
+            request: { v: 3 as const, resourceId: shared.resource.id, initiatorMachineId: controller.id,
                 consumer: shared.consumer, inputDigest: computeActionInputApprovalDigestV1(shared.consumer.actionId, {}) },
             readCurrentPresence, nowMs: Date.now(), signingKey };
         // Before Team withdrawal, a current Team member WITHOUT a grant to this resource MUST be refused even with an active acceptedDeployment.
@@ -227,19 +466,41 @@ describe('finite Team Action single-use Home admission', () => {
             acceptedDeployment: { deploymentId, environmentId: teamEnv.id } }))
             .toMatchObject({ ok: false, reasonCode: 'resource_forbidden' });
         // Before Team withdrawal, the admitted deployment opens and consumes its exact selected credential.
+        const effect = { deploymentId, environmentId: teamEnv.id, reviewedChildRole: 'deploy' };
         const initialOpen = await openTeamCredentialActionBroker({ ...baseOpen, grantId: crypto.randomUUID(),
-            acceptedDeployment: { deploymentId, environmentId: teamEnv.id } });
+            acceptedDeployment: effect });
         expect(initialOpen).toMatchObject({ ok: true });
         if (!initialOpen.ok) throw new Error('Initial deployment open failed');
-        expect(await admitTeamCredentialActionBrokerRequest({
+        const consume = (authority: typeof initialOpen.authority) => admitTeamCredentialActionBrokerRequest({
             authenticatedBrokerAccountId: shared.custodian.id,
-            request: { v: 3, authority: initialOpen.authority },
-            verifyAuthority: authority => verifyProviderBrokerActionRouteGrantSignatureV3({ authority,
+            request: { v: 3, authority },
+            verifyAuthority: candidate => verifyProviderBrokerActionRouteGrantSignatureV3({ authority: candidate,
                 signingCapability: { keyId: signingKey.keyId, publicKey: Buffer.from(keys.publicKey).toString('base64url'), expiresAt: null },
                 nowMs: Date.now() }),
-        })).toEqual({ ok: true });
-        // Remove the recipient from the Team after deployment admission.
-        await db.teamMembership.deleteMany({ where: { teamId: shared.team.id, accountId: shared.recipient.id } });
+        });
+        expect(await consume(initialOpen.authority)).toEqual({ ok: true });
+        const nextEffect = { ...baseOpen, request: { ...baseOpen.request,
+            consumer: { ...shared.consumer, operationId: crypto.randomUUID() } } };
+        const observation = { ...effect, reviewedChildRole: 'observe' };
+        expect(await openTeamCredentialActionBroker({ ...nextEffect, grantId: crypto.randomUUID(),
+            acceptedDeployment: observation })).toMatchObject({ ok: false });
+
+        const observeActionId = formatQualifiedPluginActionId({ pluginId: railwayManifest.id, localId: 'observe' });
+        const observeOpen = { ...baseOpen, admittedReviewedChildActionId: observeActionId,
+            request: { ...baseOpen.request, inputDigest: computeActionInputApprovalDigestV1(observeActionId, {}),
+                consumer: { ...shared.consumer, actionId: observeActionId,
+                    purpose: { ...shared.purpose, consumer: { ...shared.purpose.consumer, localId: 'observe' } } } } };
+        const firstPoll = await openTeamCredentialActionBroker({ ...observeOpen, grantId: crypto.randomUUID(),
+            acceptedDeployment: observation });
+        expect.soft(firstPoll).toMatchObject({ ok: true });
+        if (firstPoll.ok) await expect(consume(firstPoll.authority)).resolves.toEqual({ ok: true });
+
+        // Withdraw the requester's grant. A sharer stays a Team member to keep the broker source available.
+        if (sharerIsRequester) {
+            await db.teamCredentialMemberGrant.deleteMany({ where: { resourceId: shared.resource.id } });
+        } else {
+            await db.teamMembership.deleteMany({ where: { teamId: shared.team.id, accountId: requester.id } });
+        }
         // Ordinary new open without an active admitted deployment is refused.
         expect(await openTeamCredentialActionBroker({ ...baseOpen, grantId: crypto.randomUUID() }))
             .toMatchObject({ ok: false, reasonCode: 'resource_forbidden' });
@@ -252,10 +513,27 @@ describe('finite Team Action single-use Home admission', () => {
             request: { ...baseOpen.request, resourceId: unselectedResource.id },
             acceptedDeployment: { deploymentId, environmentId: teamEnv.id } }))
             .toMatchObject({ ok: false, reasonCode: 'resource_forbidden' });
-        // Same-Team active admitted deployment can finish using its exact admitted brokered Team credential.
-        const admitted = await openTeamCredentialActionBroker({ ...baseOpen, grantId: crypto.randomUUID(),
-            acceptedDeployment: { deploymentId, environmentId: teamEnv.id } });
-        expect(admitted).toMatchObject({ ok: true });
+        // The accepted deployment can finish with the same credential and a fresh signed use.
+        const continued = await openTeamCredentialActionBroker({ ...nextEffect, grantId: crypto.randomUUID(),
+            acceptedDeployment: effect });
+        if (!continued.ok) throw new Error(continued.reasonCode);
+        await expect(consume(continued.authority)).resolves.toEqual({ ok: true });
+        for (const [usedRequest, authority] of [[baseOpen, initialOpen.authority], [nextEffect, continued.authority]] as const) {
+            await expect(consume(authority)).resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
+            await expect(openTeamCredentialActionBroker({ ...usedRequest, grantId: crypto.randomUUID(),
+                acceptedDeployment: effect })).resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
+        }
+        const freshEffect = { ...baseOpen.request, consumer: { ...shared.consumer, operationId: crypto.randomUUID() } };
+        await expect(openTeamCredentialActionBroker({ ...baseOpen, request: freshEffect, grantId: crypto.randomUUID(),
+            acceptedDeployment: effect })).resolves.toMatchObject({ ok: false, reasonCode: 'team_credential_usage_limit' });
+        // The cap is exhausted. An admitted observation can still open without a charge.
+        const admitted = await openTeamCredentialActionBroker({ ...observeOpen, grantId: crypto.randomUUID(),
+            acceptedDeployment: observation });
+        if (!admitted.ok) throw new Error(admitted.reasonCode);
+        await expect(consume(admitted.authority)).resolves.toEqual({ ok: true });
+        expect(await db.usageEvent.findMany({
+            where: { teamCredentialResourceId: shared.resource.id }, select: { requestCount: true },
+        })).toEqual([{ requestCount: 1 }, { requestCount: 1 }]);
         // Disabling the resource itself still stops further broker opens.
         await db.teamCredentialResource.update({ where: { id: shared.resource.id }, data: { enabled: false } });
         expect(await openTeamCredentialActionBroker({ ...baseOpen, grantId: crypto.randomUUID(),

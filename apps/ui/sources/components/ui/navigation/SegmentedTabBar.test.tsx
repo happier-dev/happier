@@ -26,11 +26,12 @@ installNavigationCommonModuleMocks({
         create: (input: unknown) => {
           if (typeof input !== 'function') return boundary.StyleSheet.create(input);
           const { rt } = boundary.useUnistyles();
-          const lightStyles: Record<PropertyKey, unknown> = boundary.StyleSheet.create(input);
+          const lightStyles = boundary.StyleSheet.create(input);
+          if (typeof lightStyles !== 'object' || lightStyles === null) throw new Error('Expected a stylesheet');
           let darkStyles: Record<PropertyKey, unknown> | undefined;
           return new Proxy(lightStyles, {
             get: (target, key) => {
-              if (!materialThemeState.dark) return target[key];
+              if (!materialThemeState.dark) return Reflect.get(target, key);
               darkStyles ??= input(darkTheme, rt);
               return darkStyles?.[key];
             },

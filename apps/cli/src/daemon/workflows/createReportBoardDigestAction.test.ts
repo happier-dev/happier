@@ -11,6 +11,7 @@ import { AUTH_TOKEN_KIND_AUTHORITIES, createActionExecutor, type ActionExecutorC
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { PLUGIN_COLLECTION_GET_HTTP_PATH_V1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { REPORTS_BOARD_DIGEST_ACTION_ID_V1, type ReportsBoardDigestInputV1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
 import { withReopenedWorkbenchEngineQuery } from '@/plugins/runtime/lifecycle/contributions/installedWorkbenchEngine.test-support';
 import { createCliNotificationActionDeps } from '@/session/actions/cliActionDeps/notifications';
@@ -154,6 +155,52 @@ describe('createCliReportBoardDigestAction', () => {
           .resolves.toMatchObject({ attemptedChannels: 1, deliveredChannels: 1 });
         expect(sent).toHaveLength(2);
         expect(sent[1]?.envelope).toEqual({ from: mailbox, to: [mailbox] });
+
+        const encryptedCurrentness = createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' });
+        vi.mocked(axios.get).mockResolvedValue({ status: 200, data: encryptedCurrentness });
+        const requestId = 'guest-digest';
+        const guestRoot = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'requester-root', binding: {
+          serverIdentityId, accountId: requesterId, custodianAccountId: accountId, authentication: { kind: 'account', tokenEpoch: 1 },
+          accountEncryptionMode: 'e2ee', machineId, installationId, actionId: REPORTS_BOARD_DIGEST_ACTION_ID_V1, requestId,
+          requestEnvelopeDigest: 'A'.repeat(43), target,
+        } });
+        const projectedGuest = await projectRequesterAccountActionAuthorization({
+          authorization: guestRoot, serverIdentityId, accountMaterialWithheld: true,
+          bootstrap: { credentials: requesterCredentials, serverHttpBaseUrl, isCurrent,
+            attribution: { serverId: serverIdentityId, accountId: requesterId, machineId, installationId } },
+        });
+        if (!projectedGuest) throw new Error('Expected limited guest custody');
+        const guestAuthorization = rebindRequesterAccountActionContext(projectedGuest, projectedGuest, {
+          authorization: projectedGuest, credentials: requesterCredentials, serverHttpBaseUrl, isCurrent,
+          savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({ credentials: requesterCredentials, snapshot: null,
+            settingsWithheld: true, accountMaterialWithheld: true, serverHttpBaseUrl, isCurrent }),
+          accountSettingsContext: null, accountEncryptionCurrentness: encryptedCurrentness,
+          resolveEncryption: async () => null, refreshAccountSettings: isCurrent,
+          subscribeEnvironmentAccess: () => () => undefined, retain: () => async () => undefined, dispose: async () => undefined,
+        });
+        const guestReportHost = { accountId: requesterId, serverHttpBaseUrl,
+          boardArtifacts: { readBoardAccess: async () => workBoardAccessFixture({ ...board, widgets: [] }, true) },
+          widgetDefinitionArtifacts: { get: async () => null },
+          artifactStore: { readCreateMode: async () => 'e2ee' as const, create: async () => ({ artifactId: 'guest-report' }) },
+          resolveAuthorizationHeaders: async () => ({}), acquirePluginRuntimeRegistryLease: () => runtime.controller.acquireRuntimeRegistry() };
+        const guestDigest = createCliReportBoardDigestAction({ ...guestReportHost, accountId, resolveRequesterHost: () => guestReportHost });
+        vi.mocked(axios.post).mockResolvedValueOnce({ status: 200, data: { html: '<p>Revenue</p>', attachments: [] } });
+        const guestExecutor = createActionExecutor({ reportsBoardDigest: guestDigest, ...notification } as ActionExecutorDeps);
+        const result = await guestExecutor.execute(REPORTS_BOARD_DIGEST_ACTION_ID_V1, {
+          boardId: 'revenue', discloseSnapshotToHomeForRender: true,
+          channelDestinations: [{ channelId, destination: {
+            ...destination, newThread: { ...destination.newThread, recipients: ['guest@example.test'] },
+          } }],
+        }, {
+          surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId: requestId,
+          externalActionContinuation: true, serverIdentityId, externalActionTarget: target,
+          externalActionExecutionAuthorization: guestAuthorization,
+        });
+        expect(sent).toHaveLength(2);
+        expect(result).toMatchObject({
+          ok: false, errorCode: 'requester_account_material_unavailable', details: { requirement: 'requester_account_settings' },
+          effectAttempted: false, failureCause: { nativeErrorReason: REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 },
+        });
       });
     } finally {
       try {

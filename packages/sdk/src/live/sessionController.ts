@@ -125,7 +125,8 @@ export async function createSessionController(params: LiveParams): Promise<Happi
   let metadataLayoutVersion: unknown;
   let capabilities: SessionEffectiveAccessV1['capabilities'] | null = null;
   let lastSeq = params.options?.history?.afterSeq ?? 0;
-  let firstSeq: number | undefined = lastSeq > 0 ? lastSeq + 1 : undefined;
+  // Only history coverage moves this boundary. A pushed or repaired row can be older than it.
+  let olderBeforeSeq = lastSeq > 0 ? lastSeq + 1 : undefined;
   let changesCursor = 0;
   let content: SessionStoredContentContext = { mode: 'plain' };
   let disposeContent: () => void = () => undefined;
@@ -147,8 +148,11 @@ export async function createSessionController(params: LiveParams): Promise<Happi
   const EMPTY_TRANSCRIPT_MESSAGES: readonly TranscriptMessage[] = [];
   let toolCallMessageIds = new Set<string>();
   let transcriptStatesCache: TranscriptRequestStatesCache = {};
-  const noteReducedMessages = (changedMessages: readonly TranscriptMessage[]) => {
+  const noteReducedMessages = (changedMessages: readonly TranscriptMessage[], removedRootMessageIds?: readonly string[]) => {
     let toolCallsChanged = false;
+    for (const id of removedRootMessageIds ?? []) {
+      if (toolCallMessageIds.delete(id)) toolCallsChanged = true;
+    }
     for (let i = 0; i < changedMessages.length; i += 1) {
       const message = changedMessages[i]!;
       if (message.kind === 'tool-call') {
@@ -242,10 +246,10 @@ export async function createSessionController(params: LiveParams): Promise<Happi
   };
   const reduce = (messages: NormalizedMessage[], extraPatch?: SnapshotPatch) => {
     const changed = reducer(reducerState, messages, facts.agentState, [], { requestCoverage: facts.requestCoverage });
-    noteReducedMessages(changed.messages);
+    noteReducedMessages(changed.messages, changed.removedRootMessageIds);
     // The canonical read model preserves prior snapshots and unchanged
     // Message/order references.
-    const transcript = applyReducedMessages(snapshot.transcript, changed.messages);
+    const transcript = applyReducedMessages(snapshot.transcript, changed.messages, changed.removedRootMessageIds);
     refreshPending(transcript, extraPatch);
   };
   const applyRows = (rows: readonly OpenedSessionMessage[], authoritative: boolean) => {
@@ -276,7 +280,6 @@ export async function createSessionController(params: LiveParams): Promise<Happi
         assembler.noteTranscriptStreamSegmentDurableRevision({ sessionId: params.sessionId, localId: row.localId,
           messageId: row.id, updatedAt, record: parsed?.success ? parsed.data : null });
       }
-      firstSeq = firstSeq === undefined ? row.seq : Math.min(firstSeq, row.seq);
       if (!authoritative) lastSeq = Math.max(lastSeq, row.seq);
     }
     const historyPatch = snapshot.history.loading
@@ -425,7 +428,7 @@ export async function createSessionController(params: LiveParams): Promise<Happi
     rawState = createRawMessageNormalizationSequenceState(); reducerState = createReducer();
     assembler = createTranscriptStreamSegmentAssembler(); received = new Map();
     toolCallMessageIds = new Set(); transcriptStatesCache = {};
-    lastSeq = 0; firstSeq = undefined; metadataVersion = -1; agentStateVersion = -1;
+    lastSeq = 0; olderBeforeSeq = undefined; metadataVersion = -1; agentStateVersion = -1;
     facts = { ...facts, agentState: null, sessionTurns: null, requestCoverage: undefined, actionConfirmations: null, presentationCompletedRequests: null };
     publish({ transcript: emptyTranscript(), metadata: null, agentState: null, pendingRequests: [], history: { loading: true, hasMoreOlder: false } });
   };
@@ -721,11 +724,11 @@ export async function createSessionController(params: LiveParams): Promise<Happi
     close,
     loadOlder: async (options) => {
       const captured = AbortSignal.any([actionOptions(options?.signal).signal, interpretation.signal]); assertCurrent(captured);
-      if (!snapshot.history.hasMoreOlder || firstSeq === undefined) return { hasMore: false };
+      const before = olderBeforeSeq;
+      if (!snapshot.history.hasMoreOlder || before === undefined) return { hasMore: false };
       // The Action transport uses the existing finite cursor owner for older pages.
       // Socket pages retain the canonical protocol page parser and content owner.
       if (selected === 'action') {
-        const before = firstSeq;
         let reachedAnchor = false;
         const { followTranscriptSourceWithFiniteActions } = await loadTranscriptSourceModule();
         assertCurrent(captured);
@@ -744,10 +747,13 @@ export async function createSessionController(params: LiveParams): Promise<Happi
         // all older rows are now loaded, even if their sequences are sparse.
         publish({ history: { loading: false, hasMoreOlder: false } }); return { hasMore: false };
       }
-      const page: SessionMessagesPageV1 = await fetchSessionMessagesPage({ sessionId: params.sessionId, scope: 'all', beforeSeq: firstSeq,
+      const page: SessionMessagesPageV1 = await fetchSessionMessagesPage({ sessionId: params.sessionId, scope: 'all', beforeSeq: before,
         signal: captured, requestJson: (path, requestSignal) => params.read(path, requestSignal ?? captured) });
       applyRows(await openRows(page.messages, captured), false); assertCurrent(captured);
-      const hasMore = page.hasMore === true; publish({ history: { loading: false, hasMoreOlder: hasMore } }); return { hasMore };
+      const hasMore = page.hasMore === true;
+      olderBeforeSeq = page.nextBeforeSeq ?? page.messages.reduce((oldest, row) => Math.min(oldest, row.seq), before);
+      publish({ history: { loading: false, hasMoreOlder: hasMore } });
+      return { hasMore };
     },
     send: async (message, options) => {
       const captured = actionOptions(options?.signal).signal; assertCurrent(captured);

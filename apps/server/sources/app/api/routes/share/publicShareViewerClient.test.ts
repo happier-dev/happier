@@ -7,7 +7,9 @@ import { ARTIFACT_HTML_BUNDLE_MIME_V1, encodeBase64 } from "@happier-dev/protoco
 import { workflowPublicLinkCopyIdentityV1, workflowPublicLinkCopyWriterInputV1 } from '@happier-dev/protocol/actions/executor/workflowPublicLinkCopy';
 import { WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { createHash } from 'node:crypto';
-import { loadPublicShareViewerContent, renderPublicShareViewer } from "./publicShareViewerClient";
+import { buildTrustedHostSessionInputAdmissionV1, withSessionInputAuthorityV1, type SessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { deriveManagerNoticeLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { loadPublicShareViewerContent, readPublicSessionTranscriptText, renderPublicShareViewer } from "./publicShareViewerClient";
 import { bundlePublicShareViewerForVm } from './publicShareViewerVmFixture';
 import { readPublicSessionVisualMessages } from './publicSessionVisuals';
 import { normalizeRawMessages } from '@happier-dev/session-core/raw';
@@ -41,6 +43,7 @@ interface ElementBoundary {
     getBoundingClientRect(): { height: number };
     setAttribute(name: string, value: string): void;
     hasAttribute(name: string): boolean;
+    querySelector?(selector: string): ElementBoundary | null;
     toggleAttribute(name: string, force?: boolean): boolean;
     removeAttribute(name: string): void;
     addEventListener(type: string, callback: () => void, options?: AddEventListenerOptions | boolean): void;
@@ -65,6 +68,11 @@ function createBrowserBoundary(delivery?: string) {
         value: '', hidden: false, disabled: false,
         style: { cssText: '' }, attributes: {}, childNodes: [],
         get firstElementChild() { return this.childNodes[0] ?? null; },
+        querySelector(selector) {
+            const attribute = /^\[([\w-]+)\]$/u.exec(selector)?.[1];
+            if (!attribute) throw new Error(`Unsupported test DOM selector: ${selector}`);
+            return attachedElements(this.childNodes).find(child => child.hasAttribute(attribute)) ?? null;
+        },
         append(...children) { this.childNodes.push(...children); },
         replaceChildren(...children) { this.childNodes.splice(0, this.childNodes.length, ...children); },
         insertBefore(child, next) { this.childNodes.splice(this.childNodes.indexOf(next), 0, child); },
@@ -711,6 +719,74 @@ describe("isolated public viewer browser boundary", () => {
             .toEqual({ 'agent-event': true, 'agent-text': false });
     });
 
+    it('gives a reader the words a helper and an Ask left in the Session, and never the cause of a failure', () => {
+        const { root, elements } = createBrowserBoundary();
+        const event = (id: string, seq: number, data: unknown) => ({ id, publishedSessionId: 'session', seq, localId: null, createdAt: seq,
+            reference: null, raw: { role: 'agent', content: { type: 'event', id, data } } });
+        const update = { v: 1, workerKind: 'session', workerId: 'internal-helper-id', ownerState: 'settled', wake: 'finished',
+            headline: 'Footer checked', result: 'It is right on all pages.', canInspect: false };
+        const ask = (reply: string) => ({ type: 'message', message: `Is the footer right? (${reply})`, sessionMessageInvocationV1: { v: 1, localId: 'ask', reply,
+            target: 'internal-helper-id', targets: [{ target: { serverId: 'home', sessionId: 'internal-helper-id' }, localId: 'in', immediate: { status: 'accepted' } }] } });
+        const messages = [
+            event('report', 1, { type: 'worker-report', summary: 'Half of the pages are done.' }),
+            event('finished', 2, { type: 'worker-update', update }),
+            event('failed', 3, { type: 'worker-update', update: { ...update, ownerState: 'failed', headline: 'Failed', result: 'ENOENT /home/private/cause' } }),
+            event('stopped', 8, { type: 'worker-update', update: { ...update, ownerState: 'cancelled', headline: 'Stopped after the first page' } }),
+            event('held', 4, { type: 'worker-update', update: { ...update, workerKind: 'workflow_run', workerId: 'run', ownerState: 'waiting_for_review', wake: 'needs_you',
+                headline: 'Workflow needs your attention', result: 'raw private cause' } }),
+            event('ask', 5, ask('return')), event('sent', 6, ask('none')),
+            event('notice', 7, { type: 'message', message: 'A notice for the owner' }),
+        ];
+        renderPublicShareViewer(root as unknown as HTMLElement, { status: 'ready', title: 'Shared Session', text: '',
+            messages, nextBeforeSeq: null, messagesAccessToken: null });
+        const rows = attachedElements(elements).filter(element => element.attributes['data-message-id'] !== undefined);
+        expect(Object.fromEntries(rows.filter(row => !row.hidden).map(row => [row.attributes['data-message-id'],
+            [...row.childNodes.filter(child => child.tag === 'h2').map(child => child.textContent), ...openedTexts([row])]]))).toEqual({
+            report: ['Published an update', 'Half of the pages are done.'],
+            finished: ['Footer checked', 'It is right on all pages.'],
+            failed: ['Helper failed'],
+            stopped: ['Stopped after the first page'],
+            held: ['Workflow needs your attention'],
+            ask: ['Asked', 'Is the footer right? (return)'],
+            sent: ['Sent', 'Is the footer right? (none)'],
+        });
+        expect(readPublicSessionTranscriptText(messages)).toBe(['Published an update\nHalf of the pages are done.', 'Footer checked\nIt is right on all pages.', 'Helper failed',
+            'Workflow needs your attention', 'Asked\nIs the footer right? (return)', 'Sent\nIs the footer right? (none)', 'Stopped after the first page'].join('\n\n'));
+    });
+
+    it('gives a guest what people and the Agent said, never what the host wrote for the Agent', () => {
+        const admission = buildTrustedHostSessionInputAdmissionV1('agent');
+        const hostLine = (id: string, seq: number, localId: string, text: string, extra: Partial<SessionInputRequestV1> = {}) => {
+            const { permission: _requested, ...request } = { ...admission.request, ...extra };
+            return { id, publishedSessionId: 'session', seq, localId, createdAt: seq, reference: null,
+                raw: { role: 'user', content: { type: 'text', text }, meta: { happierProvenanceV1: admission.provenance,
+                    ...withSessionInputAuthorityV1({}, { ...request, permission: { admittedPermissionCeiling: 'default' } }) } } };
+        };
+        const person = (id: string, seq: number, text: string) => ({ id, publishedSessionId: 'session', seq, localId: id, createdAt: seq, reference: null,
+            raw: { role: 'user', content: { type: 'text', text } } });
+        const receipt = JSON.stringify({ artifactId: 'internal-approval-id', actionId: 'artifact.public_link.create', status: 'executed',
+            execution: { executedAtMs: 2, ok: true, result: { publicShare: { id: 'internal-share-id' } } } });
+        const messages = [
+            person('question', 1, 'Share the page'),
+            hostLine('receipt', 2, 'approval-result:internal-approval-id', receipt),
+            hostLine('follow', 3, 'follow-1', 'Worker internal-worker-id finished.', { followDeliveryV1: { v: 1, delivery: 'next_turn',
+                original: { sourceSessionId: 'internal-worker-id', sourceTurn: { id: 'turn-1', status: 'completed' } }, event: { kind: 'finished' } } }),
+            { ...person('manager', 4, 'Session internal-manager-id manages you now.'),
+                localId: deriveManagerNoticeLocalId({ sessionId: 'session', version: 1, managerSessionId: 'internal-manager-id' }) },
+            hostLine('answer', 5, 'question-reply-v1:1', 'Use the blue one', { returnedAnswer: { requestSessionId: 'session', requestLocalId: 'ask',
+                outcome: 'answer', delivery: 'wake' } }),
+            hostLine('agent-sent', 6, 'action-request:request-1', 'A note from a colleague’s Agent'),
+            // Words that only look like a receipt stay the person's own.
+            person('pasted', 7, '{"status":"executed"}'),
+        ];
+        const { root, elements } = createBrowserBoundary();
+        renderPublicShareViewer(root as unknown as HTMLElement, { status: 'ready', title: 'Shared Session', text: '',
+            messages, nextBeforeSeq: null, messagesAccessToken: null });
+        const said = ['Share the page', 'Use the blue one', 'A note from a colleague’s Agent', '{"status":"executed"}'];
+        expect(openedTexts(elements)).toEqual(said);
+        expect(readPublicSessionTranscriptText(messages)).toBe(said.join('\n\n'));
+    });
+
     it('names the product, offers the app and folds thinking away from the reply of a shared Session', () => {
         const { root, elements } = createBrowserBoundary();
         const block = (id: string, seq: number, content: unknown) => ({ id, publishedSessionId: 'session', seq, localId: null, createdAt: seq,
@@ -740,6 +816,27 @@ describe("isolated public viewer browser boundary", () => {
         const result = await loadPublicShareViewerContent({ location, fetch });
         expect(result).toMatchObject({ status: 'ready', text: 'Published text', messages: [{ id: 'published-message', seq: 3 }], nextBeforeSeq: 3 });
         expect(fetch).toHaveBeenCalledTimes(1);
+    });
+    it('displays a Home picture on its own message using only the public transcript grant', async () => {
+        const payload = { subject: { kind: 'session', id: 'session' }, encryptionMode: 'plain', encryptedDataKey: null,
+            keyDerivation: 'fragment_v1', isConsentRequired: false, messagesAccessToken: 'grant',
+            content: { kind: 'session', metadata: null, metadataVersion: 0, agentState: null, agentStateVersion: 0,
+                messages: [{ id: 'published-message', seq: 1, localId: null, createdAt: 1, messageRole: 'user', content: { t: 'plain', v: {
+                    role: 'user', content: { type: 'text', text: 'Shared picture' }, meta: { homePictureUploadIdsV1: ['picture-key'] },
+                } } }], hasMore: false, nextBeforeSeq: null } };
+        const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL5sAAAAASUVORK5CYII=', 'base64');
+        const fetch = vi.fn<BrowserFetchBoundary>().mockResolvedValueOnce(Response.json(payload))
+            .mockResolvedValueOnce(new Response(new Uint8Array(bytes), { headers: { 'Content-Type': 'image/png' } }));
+        const result = await loadPublicShareViewerContent({ location, fetch });
+        const { root, elements } = createBrowserBoundary();
+        renderPublicShareViewer(root as unknown as HTMLElement, result);
+        const row = elements.find(element => element.attributes['data-message-id'] === 'published-message');
+        expect(row).toBeDefined();
+        await vi.waitFor(() => expect(attachedElements([row!]).find(element => element.tag === 'img')?.src).toMatch(/^blob:/));
+        expect(fetch.mock.calls[1]).toEqual([`${location.origin}/v1/public-shares/lookup/pictures/published-message/picture-key`, expect.objectContaining({
+            credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', headers: { 'x-public-share-messages-access-token': 'grant' },
+        })]);
+        renderPublicShareViewer(root as unknown as HTMLElement, { status: 'unavailable' });
     });
     it.each(['plain', 'e2ee'] as const)('lazily opens a message-anchored %s visual with the fragment key and refuses a substituted item', async mode => {
         const key = new Uint8Array(32).fill(9);
@@ -1005,17 +1102,21 @@ describe("isolated public viewer browser boundary", () => {
         await vi.waitFor(() => expect(elements.find(element => element.tag === 'p')?.textContent).toContain('This link is no longer available.'));
         expect(elements.find(element => element.tag === 'h1')?.textContent).toBe('Shared content');
         expect(openedTexts(elements)).toEqual([]);
+        expect(elements.find(element => element.tag === 'button')).toBeUndefined();
         expect(fetch.mock.calls[0]?.[1]).toMatchObject({ credentials: 'omit', redirect: 'error' });
     });
 
-    it('lets a guest retry a rate-limited visit from the served browser viewer', async () => {
+    it.each([
+        [429, 'Too many requests'],
+        [504, 'The shared content could not be reached'],
+    ] as const)('lets a guest retry a first-open HTTP %s from the served browser viewer', async (status, notice) => {
         const { elements, document } = createBrowserBoundary();
         const fetch = vi.fn<BrowserFetchBoundary>()
-            .mockResolvedValueOnce(new Response('{"error":"public_share_unavailable"}', { status: 429 }))
+            .mockResolvedValueOnce(new Response(null, { status }))
             .mockResolvedValueOnce(new Response(JSON.stringify(plain)));
         runInNewContext(viewerBrowserScript, { document, location, fetch, TextEncoder, TextDecoder, URL, URLSearchParams, crypto: globalThis.crypto, Uint8Array,
             addEventListener() {} });
-        await vi.waitFor(() => expect(elements.find(element => element.tag === 'p')?.textContent).toContain('Too many requests'));
+        await vi.waitFor(() => expect(elements.find(element => element.tag === 'p')?.textContent).toContain(notice));
         const retry = elements.find(element => element.tag === 'button');
         expect(retry?.textContent).toBe('Try again');
         expect(fetch).toHaveBeenCalledOnce();

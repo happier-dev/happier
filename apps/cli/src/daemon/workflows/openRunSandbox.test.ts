@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { HostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/types';
 import { resolveScmHostingConnectedAccountPurposeV1 } from '@happier-dev/protocol/plugins/contributions/scmHostingProviders';
-import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 import { readScmRequesterCredentials, type ScmRequesterConnectedAccounts } from '@/scm/accountScope';
 import type { ManagedSessionTarget } from '@/machines/managed/acquire';
 import { openWorkflowRunSandbox, type RunSandboxRequest } from './openRunSandbox';
@@ -15,7 +14,7 @@ describe('the Run Sandbox handoff', () => {
       const requestedAccounts: string[] = [];
       const accountsFor = (accountId: string): ScmRequesterConnectedAccounts => ({
         getBinding: async () => { requestedAccounts.push(accountId); return null; },
-        listAccounts: async () => [],
+        listAccounts: async () => ({ status: 'complete', accounts: [] }),
         materialize: async () => { throw new Error('unexpected account materialization'); },
       });
       const requesterAccounts = accountsFor('requester');
@@ -63,7 +62,8 @@ describe('the Run Sandbox handoff', () => {
         signal,
       }, host);
       if (scope === 'App without proof') {
-        await expect(clone).rejects.toMatchObject({ code: SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED });
+        // Home admits an App for the requester; a sign-in it can't read names nobody.
+        expect(parseActionExecuteFailure(await clone.catch(error => error))).toMatchObject({ ok: false, errorCode: 'requester_unavailable' });
       } else {
         await expect(clone).rejects.toBe(cloneReached);
       }

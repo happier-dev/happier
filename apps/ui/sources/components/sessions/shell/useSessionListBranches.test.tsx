@@ -7,6 +7,7 @@ import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixture
 import { replacePersistentUiStateForTest } from '@/dev/testkit/harness/persistentUiState';
 import { buildSessionListIndexNodeId, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import { collapsedGroupsState } from '@/sync/domains/state/disclosureUiState';
+import { nestSessionListReports } from '@/sync/domains/session/listing/nestSessionListReports';
 import { storage } from '@/sync/domains/state/storageStore';
 
 import { buildSessionFolderAssignmentKey } from '@/sync/domains/session/folders/assignmentKeys';
@@ -15,6 +16,7 @@ import type { SessionFolderListItem } from '@/sync/domains/session/folders/types
 import { projectSessionsLibraryRows, useSessionsLibraryRows } from '../library/sessionsLibraryRows';
 
 import { filterCollapsedSessionListItems } from './filterCollapsedSessionListItems';
+import { useSessionListPresentedSelection } from './useSessionListPresentedSelection';
 import { useSessionListBranches } from './useSessionListBranches';
 
 vi.mock('react-native', async () =>
@@ -36,6 +38,44 @@ function item(serverId: string, sessionId: string, parent?: SessionItem): Sessio
 }
 
 describe('shared Session branch disclosure', () => {
+    it('shows eleven workflow steps only on request and keeps the Run choice when the list reopens', async () => {
+        const run = { type: 'workflow_run', serverId: 'home-a', runId: 'run' } as const;
+        const accounts = new Map([[run.serverId, 'account-a']]);
+        const steps = Array.from({ length: 11 }, (_, i) => ({
+            type: 'session' as const, serverId: run.serverId, sessionId: `step-${i}`,
+        }));
+        const items = nestSessionListReports([run, ...steps], () => ({ origin: { kind: 'run_step', runId: run.runId } }));
+        const key = buildSessionListIndexNodeId(run);
+        const opened = { sessionId: steps[0]!.sessionId, serverId: run.serverId };
+        let current: ReturnType<typeof useSessionListBranches>;
+        let selection: ReturnType<typeof useSessionListPresentedSelection>;
+        function Presenter() {
+            const branches = useSessionListBranches(items, accounts);
+            const shown = React.useMemo(() => filterCollapsedSessionListItems(items, branches.collapsed), [branches.collapsed]);
+            const presented = useSessionListPresentedSelection(opened, shown, items);
+            React.useLayoutEffect(() => { current = branches; selection = presented; }, [branches, presented]);
+            return null;
+        }
+        const shown = () => filterCollapsedSessionListItems(items, current.collapsed);
+        const first = await renderScreen(<Presenter />);
+        expect(shown().map(buildSessionListIndexNodeId)).toEqual([key]);
+        expect(selection!).toMatchObject({ workflowRunNodeId: key, sessionId: null });
+        await act(async () => current.onOpenChange(key, true));
+        expect(shown().map(buildSessionListIndexNodeId)).toEqual([key, ...steps.map(buildSessionListIndexNodeId)]);
+        expect(selection!).toMatchObject(opened);
+        await first.unmount();
+
+        const reopened = await renderScreen(<Presenter />);
+        expect(shown()).toHaveLength(12);
+        await act(async () => current.onOpenChange(key, false));
+        expect(shown().map(buildSessionListIndexNodeId)).toEqual([key]);
+        await reopened.unmount();
+        const closed = await renderScreen(<Presenter />);
+        expect(shown().map(buildSessionListIndexNodeId)).toEqual([key]);
+        expect(selection!).toMatchObject({ workflowRunNodeId: key, sessionId: null });
+        await closed.unmount();
+    });
+
     it('retains the Library branch result across a leaf activity update and publishes a new parent edge', async () => {
         const serverId = 'home-a';
         const lead = item(serverId, 'lead');

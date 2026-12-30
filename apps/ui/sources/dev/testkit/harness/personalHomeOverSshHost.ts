@@ -8,7 +8,7 @@ export const createdSshHomeDescriptor = {
 } as const;
 
 const resultData: Readonly<Record<string, unknown>> = {
-    'local.ssh.discoverConfiguredHosts.v1': { hosts: [] },
+    'local.ssh.discoverConfiguredHosts.v1': [],
     'remote.ssh.manageHost.v1': {
         action: 'personalHome.create',
         personalHome: {
@@ -23,7 +23,7 @@ const resultData: Readonly<Record<string, unknown>> = {
 let startedTasks = 0;
 
 /** The desktop shell's IPC with a setup program that makes a Personal Home over SSH and answers as the real one does. */
-export function createPersonalHomeOverSshHost() {
+export function createPersonalHomeOverSshHost(options?: Readonly<{ appSignInFailure?: string }>) {
     const tasks = new Map<string, Readonly<{ kind: string; params: unknown }>>();
     const host = createDesktopHostInternals(({ command, args }) => {
         if (command === 'start_system_task') {
@@ -33,9 +33,18 @@ export function createPersonalHomeOverSshHost() {
         }
         if (command === 'get_system_task_snapshot') {
             const taskId = String(args.taskId);
-            const data = resultData[tasks.get(taskId)?.kind ?? ''];
-            return { events: [], result: { protocolVersion: 1, taskId, ...(data
-                ? { ok: true, data } : { ok: false, error: { code: 'unknown_task', message: 'No native answer in this test' } }) } };
+            const kind = tasks.get(taskId)?.kind;
+            const data = resultData[kind ?? ''];
+            const signedInHome = kind === 'remote.ssh.manageHost.v1' && options?.appSignInFailure
+                ? {
+                    ...(data as { personalHome: Record<string, unknown> }),
+                    personalHome: {
+                        ...(data as { personalHome: Record<string, unknown> }).personalHome,
+                        appSignIn: { kind: 'failed', code: options.appSignInFailure },
+                    },
+                } : data;
+            return { events: [], result: { protocolVersion: 1, taskId, ...(signedInHome
+                ? { ok: true, data: signedInHome } : { ok: false, error: { code: 'unknown_task', message: 'No native answer in this test' } }) } };
         }
         if (command.endsWith('_read')) return null;
         throw new Error(`No native answer in this test: ${command}`);

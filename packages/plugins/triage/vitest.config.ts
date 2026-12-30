@@ -20,6 +20,10 @@ const repoRoot = resolve(packageRoot, '../../..');
  * copy of the SDK. Add a package here when this package starts consuming it.
  */
 const workspacePackages: readonly WorkspacePackageSpec[] = [
+  {
+    packageName: '@happier-dev/database-protocol',
+    packageSourceRoot: resolve(repoRoot, 'packages/database-protocol/src'),
+  },
   { packageName: '@happier-dev/deployment-protocol', packageSourceRoot: resolve(repoRoot, 'packages/deployment-protocol/src') },
   { packageName: '@happier-dev/deployments', packageSourceRoot: resolve(repoRoot, 'packages/deployments/src') },
   {

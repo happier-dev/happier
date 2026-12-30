@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { createExecutionRunCodedError, markExecutionRunStartPreparationFailure, projectExecutionRunError, sanitizeExecutionRunError } from './errors';
+import { createExecutionRunCodedError, createExecutionRunDiagnosticError, markExecutionRunStartPreparationFailure, projectExecutionRunError, sanitizeExecutionRunError } from './errors';
 import { logger } from '@/ui/logger';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionOutputDiagnostic, withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
@@ -14,22 +14,64 @@ import { ConnectedServicesDefaultUnavailableError } from '@/session/services/spa
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 
 describe('Run startup failure redaction', () => {
-    it('shows the managed server exit status on the Run read', () => {
+    it('shows the HTTP 404 from a Codex turn on the public Run result', () => {
+        const failure = createCodexAppServerTurnFailure({
+            providerConnectionId: 'pc_fixture',
+            value: { turn: { error: {
+                message: 'unexpected status 404 Not Found: PRIVATE_PROVIDER_PROSE, url: http://127.0.0.1/PRIVATE_ENDPOINT',
+                codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 404 } },
+            } } },
+        });
+        const context = { runId: 'run-codex-404', openingAgentId: 'codex' };
+        const projected = ExecutionRunErrorSchema.parse(projectExecutionRunError(
+            sanitizeExecutionRunError(failure, value => value, context), context,
+        ));
+
+        expect(projected.runtimeIssueV1?.failureCause?.httpStatus).toBe(404);
+        expect(projected.message).toContain('HTTP 404');
+        expect(JSON.stringify(projected)).not.toMatch(/PRIVATE_PROVIDER_PROSE|PRIVATE_ENDPOINT/);
+    });
+
+    it.each([
+        { httpStatus: 500, phase: 'turn', failureReason: 'unclassified_provider_error', message: 'The Provider endpoint is unavailable.' },
+        { httpStatus: 401, phase: 'authentication', failureReason: 'authentication_required', message: 'The Provider rejected the credential.' },
+    ] as const)('reports a Provider refusal with HTTP $httpStatus on the public Run result', ({ httpStatus, phase, failureReason, message }) => {
+        const failure = createExecutionRunDiagnosticError({
+            code: 'claude_provider_error',
+            severity: 'error',
+            message: 'PRIVATE_PROVIDER_PROSE',
+            details: { failureCause: { httpStatus, phase, failureReason } },
+        }, 12, 'claude');
+        const result = ExecutionRunErrorSchema.parse(projectExecutionRunError(sanitizeExecutionRunError(failure, value => value)));
+
+        expect(result).toMatchObject({
+            message: expect.stringContaining(message),
+            runtimeIssueV1: { failureCause: { httpStatus, phase } },
+        });
+        expect(JSON.stringify(result)).not.toContain('PRIVATE_PROVIDER_PROSE');
+    });
+
+    it.each([
+        { stderr: undefined, message: 'Managed server exited with code 23' },
+        { stderr: 'Invalid configuration: PRIVATE_LAUNCH_OUTPUT', message: 'Invalid configuration: [redacted]' },
+    ])('shows the managed server startup failure on the Run read ($message)', ({ stderr, message }) => {
         const failure = new PluginError({
             code: 'plugin_managed_service_establishment_failed',
             message: 'Managed service establishment failed',
             failureCause: { phase: 'managed_service.health', errorClass: 'Error',
                 errorCode: 'plugin_managed_server_process_exited', httpStatus: null },
             details: { establishmentFailure: { cause: 'process_exited', exitCode: 23,
-                lastStderrLine: 'PRIVATE_LAUNCH_OUTPUT' } },
+                ...(stderr ? { lastStderrLine: stderr } : {}) } },
         });
         const context = { runId: 'run-managed-startup', openingAgentId: 'opencode' };
         const projected = ExecutionRunErrorSchema.parse(projectExecutionRunError(
-            sanitizeExecutionRunError(failure, value => value, context), context));
+            sanitizeExecutionRunError(failure, value => value.replaceAll('PRIVATE_LAUNCH_OUTPUT', '[redacted]'), context), context));
         expect(projected).toMatchObject({
             code: 'plugin_managed_service_establishment_failed',
-            message: 'Managed server exited with code 23',
-            runtimeIssueV1: { failureCause: { providerErrorCode: 'plugin_managed_server_process_exited' } },
+            message,
+            runtimeIssueV1: { failureCause: {
+                providerErrorCode: 23, actionCause: { errorCode: 'plugin_managed_server_process_exited' },
+            } },
         });
         expect(JSON.stringify(projected)).not.toContain('PRIVATE_LAUNCH_OUTPUT');
     });
@@ -193,9 +235,9 @@ describe('Run startup failure redaction', () => {
         } } });
         const projected = projectExecutionRunError(sanitizeExecutionRunError(failure, redactBugReportSensitiveText));
         // Named as for a Session, so nobody is sent to the Providers for the Agent's own sign-in.
-        expect(projected).toMatchObject({ code: 'agent_signed_out', message: 'Sign in to Codex or choose a Codex account.' });
+        expect(projected).toMatchObject({ code: 'agent_signed_out', message: 'Sign in to Codex or choose an account for Codex.' });
         expect(projected.runtimeIssueV1).toMatchObject({ code: 'provider_endpoint_auth_required', agentId: 'codex',
-            source: 'auth_error', sanitizedPreview: 'Sign in to Codex or choose a Codex account.',
+            source: 'auth_error', sanitizedPreview: 'Sign in to Codex or choose an account for Codex.',
             failureCause: { phase: 'thread_open', httpStatus: 401 },
         });
         expect(JSON.stringify(projected)).not.toContain('PRIVATE_');

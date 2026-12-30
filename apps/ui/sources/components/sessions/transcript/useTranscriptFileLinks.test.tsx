@@ -124,6 +124,7 @@ describe('transcript file links through workspace navigation', () => {
 
     it.each([
         { link: '/work/repo-task/.scratch/report.md#L5-L8', root: '/work/repo-task/.scratch', path: 'report.md', workspace: '/work/repo' },
+        { link: 'sandbox:/mnt/data/July%20report.md#L5-L8', root: '/mnt/data', path: 'July report.md', workspace: '/work/repo' },
         { link: '../artifacts/report.md', root: '/work/artifacts', path: 'report.md', workspace: '/work/repo' },
         { link: '../report.md', root: null, path: 'report.md', workspace: 'C:/' },
         { link: '../report.md', root: null, path: 'report.md', workspace: '//Server/Share' },

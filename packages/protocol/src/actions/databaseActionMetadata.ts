@@ -31,14 +31,14 @@ const returnedDatabaseFailureSchema = z.looseObject({
     cause: z.optional(z.looseObject({ source: z.string(), code: z.string(), message: z.string() })),
 });
 
-/** The stored proof that an approved database change left nothing behind. */
+/** The stored proof that an approved database transaction did not commit. */
 export function readDatabaseChangeNotAppliedV1(details: unknown) {
     return databaseChangeNotAppliedDetailsSchema.safeParse(details).data;
 }
 
 /**
  * A database Action returns its refusal as a result, so its approval would read as done. This names that result as the
- * failure it is. Only a PostgreSQL SQLSTATE proves a refused change undone: MySQL commits some statements on their own,
+ * failure it is. A PostgreSQL SQLSTATE can establish a transaction did not commit: MySQL commits some statements on their own,
  * and what its triggers write to tables without transactions survives the rollback of a row edit.
  */
 export function projectReturnedDatabaseFailureV1(qualifiedActionId: string, input: unknown, value: unknown):
@@ -288,7 +288,9 @@ const databaseActionDeclarations = {
         ...write, dangerLevel: 'destructive', changesAccount: true, approvalScope: 'environment', title: 'Delete an actor’s product events',
         confirmation: { title: { key: 'bundledPlugins.shared.deleteThisActorsProductEventsQuestion', fallback: 'Delete this actor’s product events?' } },
     },
+    [database.TELEMETRY_GOAL_RATE_READ_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: { key: 'bundledPlugins.shared.readTheProductFunnel', fallback: 'Read the product funnel' } },
     [database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: { key: 'bundledPlugins.shared.readTheProductFunnel', fallback: 'Read the product funnel' } },
+    [database.TELEMETRY_VERSION_COMPARISON_READ_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: 'Read visitor test results' },
     [database.TELEMETRY_FUNNEL_SET_ACTION_ID_V1]: {
         ...write, title: 'Save the product funnel',
         confirmationWhen: { presentUserUi: false },

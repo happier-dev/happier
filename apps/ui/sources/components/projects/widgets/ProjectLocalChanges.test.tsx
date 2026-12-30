@@ -135,6 +135,12 @@ const runtime = installSessionPaneRuntimeTestHarness({
     credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }) },
     request: async (url, init) => {
         const path = new URL(String(url)).pathname;
+        if (path === '/v1/projects/sources/about-source') return Response.json({ ok: true, canManage: true, source: {
+            id: 'about-source', revision: 2, name: 'Project', defaultRef: 'next', audience: [],
+            owner: { kind: 'account', accountId: 'account-a' }, createdByAccountId: 'account-a',
+            repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+                repository: { nameWithOwner: 'example/new-repo', visibility: 'private' }, protocol: 'https' },
+        } });
         const inspection = await projectInspection.handle(new URL(String(url)), init);
         if (inspection) return inspection;
         const directory = await directoryBrowsing.handle(new URL(String(url)), init);
@@ -297,6 +303,19 @@ describe('Project Local Changes', () => {
         expect(screen.findAllByType(ProjectSessionsWidgetBody)).toHaveLength(1);
         expect(screen.findAllByType(SurfaceStateCard).filter(node => node.props.kind === 'unavailable')).toEqual([]);
     });
+    it('shows the edited Source repository and default branch when the checkout still names the old repository', async () => {
+        const { ProjectBuiltinWidgetBody } = await import('./ProjectBuiltinWidgetBody');
+        const checkout = { serverId: runtime.serverId, id: 'wr_1', machineId: 'm1', rootPath: '/repo', createdAtMs: 1,
+            source: { sourceId: 'about-source', revision: 1 },
+            repositoryIdentity: { kind: 'github' as const, deployment: 'https://github.com', repository: 'example/old-repo' } };
+        const screen = await renderScreen(<runtime.Wrapper><ProjectBuiltinWidgetBody id="project_about"
+            checkout={checkout} workspace={{ serverId: runtime.serverId, workspaceId: checkout.id, machineId: 'm1', rootPath: '/repo' }}
+            testID="about" /></runtime.Wrapper>);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('next'));
+        expect(screen.getTextContent()).toContain('example/new-repo');
+        expect(screen.getTextContent()).not.toContain('example/old-repo');
+    });
+
     it('names a folder without a repository where it lives on its machine, home-relative, not as a raw absolute path', async () => {
         const { ProjectBuiltinWidgetBody } = await import('./ProjectBuiltinWidgetBody');
         const screen = await renderScreen(<runtime.Wrapper><ProjectBuiltinWidgetBody id="project_about"
@@ -508,7 +527,8 @@ describe('Project Local Changes', () => {
             ...(relation === 'foreign-project' ? { projectKey: 'other' } : { serverId: 'another-home' }) };
         storage.getState().activateProjectAccountRowsScope(accountScope);
         storage.getState().applyProjectAccountRowsForScope(accountScope, { scope: accountScope, status: 'ready', coverage: 'complete',
-            workspaceRefs: relation === 'same-project' ? [checkout] : [checkout, current],
+            workspaceRefs: [checkout, { ...checkout, id: 'feature-checkout', rootPath: '/repo/feature' },
+                ...(relation === 'same-project' ? [] : [current])],
             relationships: [], organizations: [], revisionsByPhysicalKey: {} });
         boundary.pathname = `/projects/${current.id}/overview`;
         boundary.routeParams = { workspaceRefId: current.id, serverId: current.serverId, layoutId: 'named-dashboard',

@@ -64,7 +64,7 @@ export function useScannedAuthUrlProcessor(options: UseScannedAuthUrlProcessorOp
                     return true;
                 }
                 case 'expired_home_qr_invite':
-                    openPairing(link.direction, buildExpiredHomeQrRestoreRoutePath(options.homeQrEntryIntent, link.direction));
+                    openPairing(link.direction, buildExpiredHomeQrRestoreRoutePath(options.homeQrEntryIntent, link.direction, entry));
                     return true;
                 case 'terminal_connect':
                     return await terminalConnect.openApproval(link.terminal);

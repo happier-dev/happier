@@ -7,13 +7,42 @@ import {
   describeRetention,
   describeRetentionConsequence,
   describeRetentionPolicy,
+  describeScheduledPresetRule,
+  formatRetentionDuration,
   describeDefaultPolicy,
   describeArchiveChoiceConsequence,
   keepOffersWake,
+  offeredWorkflowRunEndEffects,
 } from './managedRetentionPresentation';
 import { formatPriceUnit, formatProviderAmount } from '@/components/ui/presentation/providerCostPresentation';
 
 const HOUR = 3_600_000;
+
+describe('describeScheduledPresetRule', () => {
+  it.each([
+    ['its own stop', { retention: { kind: 'unused', afterMs: 2 * HOUR, effect: 'stop' } }, ['stop', 'delete'], 'presetRuleStops', 2 * HOUR],
+    ['a provider that only suspends', { retention: { kind: 'unused', afterMs: HOUR, effect: 'stop' } }, ['suspend', 'delete'], 'presetRuleSuspends', HOUR],
+    ['a delete, also where the provider suspends', { retention: { kind: 'unused', afterMs: 24 * HOUR, effect: 'delete' } }, ['suspend', 'delete'], 'presetRuleDeletes', 24 * HOUR],
+    ['one kept until it is deleted', { retention: { kind: 'until-delete' } }, ['stop', 'delete'], 'presetRuleKeeps', 0],
+    ['no saved rule: the Home stops it after an hour', {}, ['stop'], 'presetRuleStops', HOUR],
+    ['no stop when quiet', { retention: { kind: 'unused', afterMs: HOUR, effect: 'stop' }, stopWhenQuiet: false }, ['stop'], 'presetRuleKeeps', 0],
+  ] as const)('says what really happens: %s', (_name, preset, intents, key, afterMs) => {
+    expect(describeScheduledPresetRule(preset, [...intents]))
+      .toBe(key === 'presetRuleKeeps' ? t(`managedOneOff.${key}`) : t(`managedOneOff.${key}`, { duration: formatRetentionDuration(afterMs) }));
+  });
+});
+
+describe('offeredWorkflowRunEndEffects', () => {
+  it.each([
+    ['one that can do both', ['stop', 'delete'], ['delete', 'stop', 'keep']],
+    ['one that suspends instead of stopping', ['suspend', 'delete'], ['delete', 'stop', 'keep']],
+    ['one that only deletes', ['delete'], ['delete', 'keep']],
+    ['one that does neither', [], ['keep']],
+    ['a computer the Home provides', 'home', ['delete', 'stop', 'keep']],
+  ] as const)('offers what the provider can do when a Run ends, the usual one first: %s', (_name, provider, effects) => {
+    expect(offeredWorkflowRunEndEffects(provider === 'home' ? provider : [...provider])).toEqual(effects);
+  });
+});
 
 describe('describeRetentionConsequence', () => {
   it('names wake only beside a rule that stops it: never Always on, never after deletion (58d §D4)', () => {

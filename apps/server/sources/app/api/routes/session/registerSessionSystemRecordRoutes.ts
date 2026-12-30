@@ -19,7 +19,7 @@ import {
 } from "@/app/session/systemRecords/sessionSystemRecordService";
 import { isSessionSystemRecordsProtocolV1Active } from "@/app/session/systemRecords/sessionSystemRecordProtocolContract";
 import { sessionSystemRecordV1ErrorStatus, toPublicSessionSystemRecord } from "@/app/session/systemRecords/sessionSystemRecordSerialization";
-import { LegacyHostSessionSystemRecordLatestQuerySchema, LegacyHostSessionSystemRecordLatestResponseSchema, LegacyHostSessionSystemRecordListQuerySchema, LegacyHostSessionSystemRecordLookupQuerySchema, LegacyHostSessionSystemRecordLookupResponseSchema, LegacyHostSessionSystemRecordPageResponseSchema, LegacyHostSessionSystemRecordUpsertRequestSchema, LegacyHostSessionSystemRecordUpsertResponseSchema, SESSION_SYSTEM_RECORDS_PLUGIN_ID_HEADER, SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER, SESSION_SYSTEM_RECORDS_PROTOCOL_V1_HTTP_HEADER_VALUE, SessionSystemRecordErrorResponseSchema, SessionSystemRecordDeleteRequestSchema, SessionSystemRecordDeleteResponseSchema, SessionSystemRecordListQuerySchema, SessionSystemRecordStoredPageResponseSchema, SessionSystemRecordStoredReadResponseSchema, SessionSystemRecordStoredUpsertRequestSchema, SessionSystemRecordStoredUpsertResponseSchema, SessionPermissionMediationRecordListQuerySchema, SessionPermissionMediationRecordListResponseSchema, SessionPermissionMediationRecordReadResponseSchema, SessionPermissionMediationRecordPruneRequestSchema, SessionPermissionMediationRecordPruneResponseSchema, SessionPermissionMediationRecordWriteRequestSchema, SessionPermissionMediationRecordWriteResponseSchema } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
+import { LegacyHostSessionSystemRecordLatestQuerySchema, LegacyHostSessionSystemRecordLatestResponseSchema, LegacyHostSessionSystemRecordListQuerySchema, LegacyHostSessionSystemRecordLookupQuerySchema, LegacyHostSessionSystemRecordLookupResponseSchema, LegacyHostSessionSystemRecordPageResponseSchema, LegacyHostSessionSystemRecordUpsertRequestSchema, LegacyHostSessionSystemRecordUpsertResponseSchema, SESSION_SYSTEM_RECORDS_PLUGIN_ID_HEADER, SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER, SESSION_SYSTEM_RECORDS_PROTOCOL_V1_HTTP_HEADER_VALUE, SESSION_SYSTEM_RECORDS_VIEWER_WRITER_ACCEPT_V1, SessionSystemRecordErrorResponseSchema, SessionSystemRecordDeleteRequestSchema, SessionSystemRecordDeleteResponseSchema, SessionSystemRecordListQuerySchema, SessionSystemRecordStoredPageResponseSchema, SessionSystemRecordStoredReadResponseSchema, SessionSystemRecordStoredUpsertRequestSchema, SessionSystemRecordStoredUpsertResponseSchema, SessionPermissionMediationRecordListQuerySchema, SessionPermissionMediationRecordListResponseSchema, SessionPermissionMediationRecordReadResponseSchema, SessionPermissionMediationRecordPruneRequestSchema, SessionPermissionMediationRecordPruneResponseSchema, SessionPermissionMediationRecordWriteRequestSchema, SessionPermissionMediationRecordWriteResponseSchema } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
 import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
 import { SessionSystemRecordAddressSchema } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordAddress';
 import { SESSION_SYSTEM_RECORDS_BATCH_PATH, SessionSystemRecordStoredBatchUpsertRequestSchema,
@@ -38,11 +38,11 @@ const permissionMediationReadEntityTagOnSend = createAccountScopedHttpEntityTagO
 );
 const systemRecordListEntityTagOnSend = createAccountScopedHttpEntityTagOnSend(
     "session-system-records:v2",
-    [SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER, SESSION_SYSTEM_RECORDS_PLUGIN_ID_HEADER],
+    [SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER, SESSION_SYSTEM_RECORDS_PLUGIN_ID_HEADER, "Accept"],
 );
 const systemRecordReadEntityTagOnSend = createAccountScopedHttpEntityTagOnSend(
     "session-system-record:v2",
-    [SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER, SESSION_SYSTEM_RECORDS_PLUGIN_ID_HEADER],
+    [SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER, SESSION_SYSTEM_RECORDS_PLUGIN_ID_HEADER, "Accept"],
 );
 const systemRecordLatestEntityTagOnSend = createAccountScopedHttpEntityTagOnSend(
     "session-system-record-latest:v2",
@@ -313,6 +313,7 @@ export function registerSessionSystemRecordRoutes(app: Fastify) {
                 sessionId: request.params.sessionId,
                 pluginId: pluginId ?? undefined,
                 query: parsedQuery.data,
+                includeContentWrittenByViewer: request.headers.accept === SESSION_SYSTEM_RECORDS_VIEWER_WRITER_ACCEPT_V1,
                 authentication: readSessionAccessAuthenticationFromRequest(request),
             });
             if (!result.ok) return sendPluginRecordError(reply, result);
@@ -388,6 +389,7 @@ export function registerSessionSystemRecordRoutes(app: Fastify) {
                 sessionId: request.params.sessionId,
                 pluginId: pluginId ?? undefined,
                 address: parsedAddress.data,
+                includeContentWrittenByViewer: request.headers.accept === SESSION_SYSTEM_RECORDS_VIEWER_WRITER_ACCEPT_V1,
                 authentication: readSessionAccessAuthenticationFromRequest(request),
             });
             if (!result.ok) return sendPluginRecordError(reply, result);

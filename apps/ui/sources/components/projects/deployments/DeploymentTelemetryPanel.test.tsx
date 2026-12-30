@@ -35,7 +35,7 @@ import { reportCollectionLayout } from '@/dev/testkit/harness/collectionLayoutHa
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
-import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -196,7 +196,7 @@ async function settle() {
 
 function panel(
   invoke: ReturnType<typeof collector>['invoke'],
-  detail: ReturnType<typeof setUpDetail>,
+  detail: React.ComponentProps<typeof DeploymentTelemetryPanel>['detail'],
   demand?: Partial<Pick<React.ComponentProps<typeof DeploymentTelemetryPanel>,
     'telemetryApplied' | 'servingDeploymentId' | 'active' | 'lifetime' | 'initialTelemetryTab'>> & { announcedOfflineMachineId?: string },
   transport?: ReturnType<typeof createTelemetryCaptureFixtureTransport>,
@@ -2088,6 +2088,162 @@ describe('Environment Telemetry capability views', () => {
     return { ...detail, content: { ...detail.content, telemetry } };
   };
 
+  it('retries Metrics after a refresh fails with a retained empty read', async () => {
+    let result: 'empty' | 'failure' | 'populated' = 'empty';
+    const good = capabilityAnswers({ metrics: now, appLlmCost: null, exceptions: null });
+    const { invoke } = collector(call => {
+      if (call.actionId.endsWith('/capture/metrics/read')) {
+        if (result === 'failure') {
+          return { ok: false, errorCode: 'action_forbidden', error: 'Collector access is unavailable' };
+        }
+        if (result === 'empty') return { view: 'overview', services: [], selected: null, metrics: null };
+      }
+      return good(call);
+    });
+    const transport = createTelemetryCaptureFixtureTransport(invoke);
+    const screen = await renderScreen(panel(invoke, detailWith({ metrics: true, appLlmCost: false, exceptions: false }),
+      { initialTelemetryTab: 'metrics' }, transport));
+    const empty = 'project-deployments.telemetry.metrics.empty';
+    const retry = 'project-deployments.telemetry.metrics.retry';
+    try {
+      await settle();
+      expect(screen.findByTestId(empty)).not.toBeNull();
+      expect(screen.findByTestId(retry)).toBeNull();
+      result = 'failure';
+      await act(async () => transport.invalidate());
+      await settle();
+      expect(screen.findByTestId(empty)).not.toBeNull();
+      expect(screen.findByTestId(retry)).not.toBeNull();
+      result = 'populated';
+      await screen.pressByTestIdAsync(retry);
+      await settle();
+      expect(screen.findByTestId('project-deployments.telemetry.metrics.card')).not.toBeNull();
+      expect(screen.findByTestId(retry)).toBeNull();
+    } finally { await screen.unmount(); }
+  });
+
+  it('explains a withdrawn saved collector and opens its replacement picker', async () => {
+    const home = { ...lifetime, scope: { ...lifetime.scope, serverId: 'collector-withdrawal-home' } };
+    const shared = createMachineFixture({
+      id: 'guest-collector', active: false, presenceProtocolVersion: 1,
+      metadata: createMachineMetadataFixture({ host: 'Garden Studio' }),
+    });
+    const share = createPlainSharedMachineRowFixture({ id: shared.id, custodianAccountId: 'friend', machine: shared });
+    const detail = setUpDetail('manager', shared.id);
+    let pending = createDeferred<unknown>();
+    const { invoke } = collector(call => call.actionId === DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1 ? pending.promise : answers(call));
+    const transport = createTelemetryCaptureFixtureTransport(invoke);
+    const screen = await renderScreen(panel(invoke, detail, { telemetryApplied: false, lifetime: home }, transport));
+    const recovery = 'project-deployments.telemetry.choose-collector';
+    try {
+      expect(screen.findByTestId(recovery)).toBeNull();
+
+      // The Home still lists the shared computer even when it is offline.
+      await act(async () => { await publishMachineInventoryForTest(home.scope, [{ ...shared, access: share.access }]); });
+      expect(screen.getTextContent()).toContain(t('deploymentTelemetry.recording.keptOn', { machine: 'Garden Studio' }));
+      expect(screen.findByTestId(recovery)).toBeNull();
+
+      await act(async () => { await publishMachineInventoryForTest(home.scope, [{ ...shared, access: share.access, metadata: null, availability: undefined }]); });
+      expect(screen.findByTestId(recovery)).toBeNull();
+
+      // The Home's next complete list omits the withdrawn computer.
+      await act(async () => { await publishMachineInventoryForTest(home.scope, []); });
+      expect(screen.getTextContent()).not.toContain(t('deploymentTelemetry.recording.nextDeploy'));
+      expect(screen.getTextContent()).toContain(t('deploymentTelemetry.recording.collectorMissing'));
+      await screen.pressByTestIdAsync(recovery);
+      expect(screen.findByTestId('project-deployments.telemetry.collector.field')).not.toBeNull();
+      expect(screen.getTextContent()).toContain(t('newSession.machineUnavailableStatus'));
+      await screen.pressByTestIdAsync('project-deployments.telemetry.cancel');
+      // Nothing was ever recorded there: an empty answer doesn't bring the computer back.
+      await act(async () => pending.resolve({ ok: true, source, items: [] }));
+      await settle();
+      expect(screen.findByTestId(recovery)).not.toBeNull();
+      pending = createDeferred<unknown>();
+      pending.resolve({ ok: true, source, items: [checkout] });
+      await act(async () => transport.invalidate());
+      await settle();
+      expect(screen.findByTestId('telemetry.capture.endpoint.POST /checkout')).not.toBeNull();
+      expect(screen.findByTestId(recovery)).toBeNull();
+    } finally {
+      try {
+        if (screen.findByTestId('project-deployments.telemetry.cancel')) {
+          await screen.pressByTestIdAsync('project-deployments.telemetry.cancel');
+        }
+      } finally { await screen.unmount(); }
+    }
+  });
+
+  it('keeps view-only Environment capture readable with an unlisted collector, and shows known offline presence', async () => {
+    const home = { ...lifetime, scope: { serverId: 'collector-reader-home', accountId: 'environment-reader' } };
+    const base = setUpDetail('reader');
+    const detail = { ...base, content: { ...base.content, eventsPublicKey: 'pub_collector_reader', telemetry: { events: true } } };
+    const collectorMachine = createMachineFixture({ id: 'collector', active: false, presenceProtocolVersion: 1 });
+    const share = createPlainSharedMachineRowFixture({ id: collectorMachine.id, custodianAccountId: 'collector-owner', machine: collectorMachine });
+    await publishMachineInventoryForTest(home.scope, []);
+    const { invoke } = collector(answers);
+    const screen = await renderScreen(panel(invoke, detail, { telemetryApplied: true, lifetime: home }));
+    try {
+      await settle();
+      expect(screen.findByTestId('telemetry.capture.endpoint.POST /checkout')).not.toBeNull();
+      expect(screen.findByTestId('project-deployments.telemetry.collector-missing')).toBeNull();
+      expect(screen.findByTestId('project-deployments.telemetry.choose-collector')).toBeNull();
+      expect(screen.findByTestId('project-deployments.telemetry.menu')).toBeNull();
+
+      // A separate computer share gives the member a trustworthy offline observation.
+      await act(async () => { await publishMachineInventoryForTest(home.scope, [{ ...collectorMachine, access: share.access }]); });
+      await screen.pressByTestIdAsync('project-deployments.telemetry.tab:product');
+      await settle();
+      expect(screen.findByTestId('project-deployments.telemetry.collector-offline')).not.toBeNull();
+    } finally { await screen.unmount(); }
+  });
+
+  it('only warns an Environment manager with an unlisted collector while the capture read fails', async () => {
+    const home = { ...lifetime, scope: { ...lifetime.scope, serverId: 'collector-manager-capture-home' } };
+    await publishMachineInventoryForTest(home.scope, []);
+    let unreachable = false;
+    const { invoke } = collector(call => unreachable && call.actionId === DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1
+      ? { ok: false, errorCode: 'action_forbidden', error: 'action_forbidden' }
+      : answers(call));
+    const transport = createTelemetryCaptureFixtureTransport(invoke);
+    const screen = await renderScreen(panel(invoke, setUpDetail(), { telemetryApplied: true, lifetime: home }, transport));
+    const missing = () => screen.findByTestId('project-deployments.telemetry.collector-missing');
+    try {
+      await settle();
+      expect(screen.findByTestId('telemetry.capture.endpoint.POST /checkout')).not.toBeNull();
+      expect(missing()).toBeNull();
+      unreachable = true;
+      await act(async () => transport.invalidate());
+      await settle();
+      expect(missing()).not.toBeNull();
+      expect(screen.findByTestId('project-deployments.telemetry.retry')).not.toBeNull();
+      unreachable = false;
+      await screen.pressByTestIdAsync('project-deployments.telemetry.retry');
+      await settle();
+      expect(missing()).toBeNull();
+    } finally { await screen.unmount(); }
+  });
+
+  it('renders the unlisted collector as unavailable and non-editable in a view-only Environment sheet', async () => {
+    const { showDeploymentTelemetrySheet } = await import('./DeploymentTelemetrySheet');
+    const home = { ...lifetime, scope: { serverId: 'collector-reader-sheet-home', accountId: 'environment-reader' } };
+    await publishMachineInventoryForTest(home.scope, []);
+    const screen = await renderScreen(<ModalProvider />);
+    try {
+      await act(async () => { showDeploymentTelemetrySheet({ detail: setUpDetail('reader'), lifetime: home,
+        environmentName: 'Production', setTelemetry: vi.fn(), setBindings: vi.fn(), onSaved: vi.fn() }); });
+      expect(screen.findByTestId('project-deployments.telemetry.no-access')).not.toBeNull();
+      expect(screen.getTextContent()).toContain(t('newSession.machineUnavailableStatus'));
+      const field = screen.findByTestId('project-deployments.telemetry.collector.field');
+      expect(field).not.toBeNull();
+      const rows = screen.findAllByTestId('project-deployments.telemetry.collector');
+      expect(rows.some(row => row.props.disabled === true || row.props['aria-disabled'] === true)).toBe(true);
+      expect(rows.some(row => typeof row.props.onPress === 'function' || typeof row.props.onClick === 'function')).toBe(false);
+    } finally {
+      try { await screen.pressByTestIdAsync('project-deployments.telemetry.cancel'); }
+      finally { await screen.unmount(); }
+    }
+  });
+
   it.each([true, false])('opens Settings with one total status read (panel demand: %s)', async telemetryApplied => {
     const { invoke, calls } = collector(capabilityAnswers({ metrics: null, appLlmCost: now, exceptions: null }));
     const screen = await renderScreen(panel(invoke, setUpDetail(), { telemetryApplied }));
@@ -2105,6 +2261,69 @@ describe('Environment Telemetry capability views', () => {
       });
       await screen.pressByTestIdAsync('project-deployments.telemetry.cancel');
       expect(statusReads()).toBe(1);
+    } finally { await screen.unmount(); }
+  });
+
+  it('shows the binding recipients on Telemetry after Settings closes', async () => {
+    const homes = createHomeGovernanceHarness();
+    installHomeGovernanceBoundaries(homes);
+    const homeId = `srv_${'7'.repeat(32)}`;
+    const serverId = await homes.addHome({ name: 'Telemetry save', serverUrl: 'https://telemetry-save.test',
+      serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
+    const account = await captureLazyActionAccountContext(serverId);
+    const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+    const base = setUpDetail();
+    const environment = { ...base.environment, serverId: account.accountLifetime.scope.serverId };
+    const detail = { ...base, environment };
+    const save = vi.fn(() => ({ ok: true, environmentId: environment.id, revision: environment.revision + 1,
+      secretRecipients: [{ machineId: 'ada-machine', owner: { accountId: 'ada-account', displayName: 'Ada' } }] }));
+    homes.answer(serverId, `GET /v1/deployments/environments/${environment.id}`, { body: {
+      ok: true, environment, targetLinks: detail.targetLinks.map(row => row.targetLink),
+    } });
+    await answerExternalActionAccountForHome(homes, serverId, { machineId: environment.controllerMachineId,
+      actionId: 'deployments.bindings.set', tokenEpoch: 0, deploymentSource: { id: environment.projectSourceId, revision: 1 },
+      execute: save });
+    const { invoke } = collector(capabilityAnswers({ metrics: null, appLlmCost: now, exceptions: null }));
+    vi.mocked(modal.module.Modal.prompt).mockResolvedValueOnce('25');
+    const screen = await renderScreen(panel(invoke, detail, { lifetime: account.accountLifetime }));
+    try {
+      await screen.pressByTestIdAsync('project-deployments.telemetry.menu');
+      await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.telemetry.menu.settings')).not.toBeNull());
+      await screen.pressByTestIdAsync('project-deployments.telemetry.menu.settings');
+      await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.telemetry.sampling')).not.toBeNull());
+      await screen.pressByTestIdAsync('project-deployments.telemetry.sampling');
+      await waitForHomeGovernance(() => {
+        expect(save).toHaveBeenCalled();
+        expect(screen.findByTestId('project-deployments.telemetry.sampling')).toBeNull();
+      });
+      expect(screen.getTextContent()).toContain('Secrets were sent to a computer of Ada.');
+    } finally { await screen.unmount(); account.dispose(); await homes.reset(); }
+  });
+
+  it.each([
+    { entry: 'combined lens with LLM only', combined: true, metrics: false, appLlmCost: true,
+      visible: 'project-deployments.telemetry.llm.calls.frame' },
+    { entry: 'combined lens without either capability', combined: true, metrics: false, appLlmCost: false,
+      visible: 'project-deployments.telemetry.metrics.unavailable' },
+    { entry: 'combined lens with both capabilities', combined: true, metrics: true, appLlmCost: true,
+      visible: 'project-deployments.telemetry.metrics.card' },
+    { entry: 'ordinary navigation', combined: false, metrics: false, appLlmCost: false,
+      visible: 'telemetry.capture.endpoint.POST /checkout' },
+  ])('opens the expected view for $entry', async ({ combined, metrics, appLlmCost, visible }) => {
+    const { telemetryTabForInsights } = await import('./deploymentInsightsNavigation');
+    const capabilities = { metrics, appLlmCost, exceptions: false };
+    const { invoke, calls } = collector(capabilityAnswers({ metrics: now, appLlmCost: now, exceptions: null }));
+    const screen = await renderScreen(panel(invoke, detailWith(capabilities),
+      { initialTelemetryTab: combined ? telemetryTabForInsights('metrics') : undefined }));
+    try {
+      await settle();
+      expect(screen.findByTestId(visible)).not.toBeNull();
+      if (combined) {
+        expect(calls.some(call => call.actionId === DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1)).toBe(false);
+        await screen.pressByTestIdAsync('project-deployments.telemetry.tab:endpoints');
+        await settle();
+        expect(screen.findByTestId('telemetry.capture.endpoint.POST /checkout')).not.toBeNull();
+      }
     } finally { await screen.unmount(); }
   });
 
@@ -2563,14 +2782,16 @@ describe('Environment Telemetry capability views', () => {
   });
 
   it('plots the reported money when there is no catalog price and presents coverage once', async () => {
+    // The collector's hours start on the clock's hour.
+    const hourStart = Math.floor(now / 3_600_000) * 3_600_000 - 3_600_000;
     const base = capabilityAnswers({ metrics: null, appLlmCost: now, exceptions: null });
     const { invoke } = collector(request => {
       if (!request.actionId.endsWith('/capture/costs/read')) return base(request);
       return { ok: true, source, since: now - 86_400_000, until: now,
-        items: [{ bucketStartMs: now - 3_600_000, route: null, provider: 'openai',
+        items: [{ bucketStartMs: hourStart, route: null, provider: 'openai',
           modelId: 'unlisted-for-axis-fixture', requestedModel: null, operation: 'chat', callCount: 1,
           tokens: { input: 900, output: 340, total: null, reasoning: null, cacheRead: null, cacheWrite: null },
-          tokenCategories: null, reportedCost: { amount: 0.06, currency: 'USD' }, firstSeenMs: now - 3_000_000, lastSeenMs: now - 180_000 }],
+          tokenCategories: null, reportedCost: { amount: 0.06, currency: 'USD' }, firstSeenMs: hourStart, lastSeenMs: hourStart + 180_000 }],
         coverage: { lostObservations: 1, reason: 'daemon_database_quota_exceeded', callCount: 1,
           tokenCategoryCallCount: 0, reportedCostCallCount: 1 } };
     });
@@ -2958,7 +3179,7 @@ describe('Environment Telemetry capability views', () => {
     };
     const fixture = createCaptureSqliteFixture();
     onTestFinished(() => fixture.close());
-    await analyticsDatabaseDefinition.migrations[0].up(fixture.db);
+    for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
     const partition = hostedDetail.environment.id;
     let publishCommitted = false;
     const analytics = createSqliteAnalyticsStore(fixture.db, (changedPartition) => {
@@ -3400,7 +3621,7 @@ describe('Environment Telemetry capability views', () => {
       await settle();
       expect(screen.findByTestId(state === 'receiving' ? `${root}.trend` : `${root}.unavailable`)).not.toBeNull();
       await screen.pressByTestIdAsync(`${root}.more`);
-      expect(screen.findByTestId(`${root}.more.export`)).not.toBeNull();
+      await vi.waitFor(() => expect(screen.findByTestId(`${root}.more.export`)).not.toBeNull());
       expect(Boolean(screen.findByTestId(`${root}.more.deleteActor`))).toBe(erase);
     } finally {
       await screen.unmount();

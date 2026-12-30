@@ -1,13 +1,9 @@
+import type { WorkflowRunUpdateNotificationV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import { WorkflowInvocationRecordIdSchema, WorkflowRunIdV1Schema } from '@happier-dev/protocol/workflows/workflowIdsV1';
-import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WorkflowDecimalV1Schema, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
-/** The Workflows collection, whose Saved/Runs views are route-selected. */
-export const WORKFLOWS_ROUTE = '/workflows';
-
-export type WorkflowRunRouteTarget = Readonly<
-    | { kind: 'managed'; runId: string }
-    | { kind: 'occurrence'; automationId: string; runId: string }
->;
+import { createWorkflowInvocationRoute, createWorkflowRunRoute, resolveWorkflowRunOccurrenceTarget, WORKFLOWS_ROUTE, type WorkflowRunRouteTarget } from '@happier-dev/protocol/workflows/workflowRunRouteV1';
+export { createWorkflowInvocationRoute, createWorkflowRunRoute, resolveWorkflowRunOccurrenceTarget, WORKFLOWS_ROUTE, type WorkflowRunRouteTarget };
 
 function routeParam(value: unknown): string | null {
     const first = Array.isArray(value) ? value[0] : value;
@@ -27,26 +23,19 @@ export function readWorkflowRunTarget(params: Readonly<Record<string, unknown>>)
         ? { kind: 'managed', runId } : null;
 }
 
-/**
- * The exact Run route. One owner so a notification tap, an agent result link
- * and a list row all address the same Run the same way, and so no caller has to
- * remember to encode the id.
- */
-export function createWorkflowRunRoute(target: string | WorkflowRunRouteTarget, serverId?: string | null): `/workflows/runs/${string}` {
-    const runId = typeof target === 'string' ? target : target.runId;
-    const route: `/workflows/runs/${string}` = `${WORKFLOWS_ROUTE}/runs/${encodeURIComponent(runId)}`;
-    return appendWorkflowRunHome(typeof target !== 'string' && target.kind === 'occurrence'
-        ? `${route}?target=occurrence&automationId=${encodeURIComponent(target.automationId)}` : route, serverId);
-}
-
 export function createWorkflowFailedStepEditRoute(target: Extract<WorkflowRunRouteTarget, { kind: 'occurrence' }>, serverId: string): `/workflows/runs/${string}` {
     return `${createWorkflowRunRoute(target, serverId)}&editFailedStep=1`;
 }
 
-export function createWorkflowRunUpdateRoute(runId: string, updateKind: string | undefined, serverId?: string | null): ReturnType<typeof createWorkflowRunRoute> {
-    const route = createWorkflowRunRoute(runId, serverId);
-    if (updateKind !== 'review_required') return route;
-    return `${route}${route.includes('?') ? '&' : '?'}review=1`;
+export function createWorkflowRunUpdateRoute(
+    target: Pick<WorkflowRunUpdateNotificationV1, 'runId' | 'review'> & Partial<Pick<WorkflowRunUpdateNotificationV1, 'updateKind'>>,
+    serverId?: string | null,
+): ReturnType<typeof createWorkflowRunRoute> {
+    if (target.review) return createWorkflowInvocationRoute(target.runId, target.review.invocationId, serverId, target.review.attempt);
+    const route = createWorkflowRunRoute(target.runId, serverId);
+    return target.updateKind === 'review_required'
+        ? `${route}${route.includes('?') ? '&' : '?'}review=overview`
+        : route;
 }
 
 export function createWorkflowRunAgainRoute(runId: string, serverId: string): ReturnType<typeof createWorkflowRunRoute> {
@@ -57,23 +46,13 @@ export function readWorkflowRunAgainIntent(params: Readonly<Record<string, unkno
     return routeParam(params.runAgain) === '1';
 }
 
-export function readWorkflowReviewIntent(params: Readonly<Record<string, unknown>>): boolean {
-    return routeParam(params.review) === '1';
+export function readWorkflowReviewOverviewIntent(params: Readonly<Record<string, unknown>>): boolean {
+    const review = routeParam(params.review);
+    return review === 'overview' || review === '1';
 }
 
 export function readWorkflowFailedStepEditIntent(params: Readonly<Record<string, unknown>>): boolean {
     return routeParam(params.editFailedStep) === '1';
-}
-
-/** An Automation occurrence uses the owner-scoped reader. Shared Runs use the managed reader. */
-export function resolveWorkflowRunOccurrenceTarget(
-    runId: string,
-    run: Pick<WorkflowRunSummaryV1, 'origin' | 'ownerAccountId'>,
-    viewerAccountId: string | null | undefined,
-): Extract<WorkflowRunRouteTarget, { kind: 'occurrence' }> | null {
-    return run.origin.kind === 'automation' && run.ownerAccountId === viewerAccountId
-        ? { kind: 'occurrence', automationId: run.origin.automationId, runId }
-        : null;
 }
 
 export function createWorkflowRunListRowRoute(row: Readonly<{
@@ -110,12 +89,6 @@ export function readWorkflowRunRouteTarget(href: unknown): Readonly<{ runId: str
     return { runId, invocationId: invocationId && invocationId.length > 0 ? invocationId : null };
 }
 
-/** An optional exact Home belongs to the route owner, after any invocation query. */
-function appendWorkflowRunHome(route: `/workflows/runs/${string}`, serverId?: string | null): `/workflows/runs/${string}` {
-    if (!serverId) return route;
-    return `${route}${route.includes('?') ? '&' : '?'}serverId=${encodeURIComponent(serverId)}`;
-}
-
 /** The exact saved workflow's editor route (also the link a document share sheet copies). */
 export function createWorkflowDefinitionRoute(definitionId: string, serverId?: string | null): `/workflows/${string}` {
     const route: `/workflows/${string}` = `${WORKFLOWS_ROUTE}/${encodeURIComponent(definitionId)}`;
@@ -138,11 +111,6 @@ export function createAdmittedWorkflowRunRoute(
     if (workflowRun === undefined) return null;
     const runId = readWorkflowRunId(workflowRun.workflowRunId);
     return runId === null ? null : createWorkflowRunRoute(runId, serverId);
-}
-
-/** Address one exact invocation while retaining the Run as the route owner. */
-export function createWorkflowInvocationRoute(runId: string, invocationId: string, serverId?: string | null): ReturnType<typeof createWorkflowRunRoute> {
-    return appendWorkflowRunHome(`${createWorkflowRunRoute(runId)}?invocationId=${encodeURIComponent(invocationId)}`, serverId);
 }
 
 /**
@@ -169,6 +137,12 @@ export function readWorkflowRunId(value: unknown): string | null {
     if (value !== value.trim()) return null;
     const parsed = WorkflowRunIdV1Schema.safeParse(value);
     return parsed.success ? parsed.data : null;
+}
+
+/** An invocation link can omit the attempt. An invalid supplied attempt makes the address invalid. */
+export function readWorkflowInvocationAttempt(value: unknown): string | null | undefined {
+    if (value === undefined) return undefined;
+    return WorkflowDecimalV1Schema.safeParse(routeParam(value)).data ?? null;
 }
 
 export function readWorkflowInvocationId(value: unknown): string | null {

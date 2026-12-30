@@ -1,3 +1,5 @@
+import { ServiceDatabaseFindingStartV1Schema, type ServiceDatabaseFindingStartV1 } from '../automations/serviceDatabaseFindingEvidenceV1.js';
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, LOCAL_SERVICE_START_ACTION_ID_V1 } from './actionIds.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { projectExternalActionBrowserSessionIdV1 } from './executor/browser.js';
 import { projectWorkspaceSyncAdmissionInputV1 } from '../workspaces/workspaceSyncAdmissionV1.js';
@@ -7,10 +9,12 @@ import { z } from '../zodRuntimePolicy.js';
 import { accountApiTokenCanonicalBytesSchema, ApiTokenChildStatementStringV1Schema } from '../auth/accountApiTokenCredentialV1.js';
 import { AccountApiTokenCredentialV1Schema } from '../auth/accountApiTokens.js';
 import { isApiTokenChildGrantWithinOwnersV1, readUnverifiedApiTokenChildStatementV1, verifyApiTokenChildStatementV1, withApiTokenApprovalSettingsV1 } from '../auth/apiTokenChildStatementV1.js';
+import { readApiTokenKeylessSessionStatusTargetV1 } from '../auth/apiTokenGrant.js';
+import { SESSION_STATUS_GET_ACTION_ID_V1 } from './actionIds.js';
 import type { ApiTokenGrantV1 } from '../auth/apiTokenGrantSchemaV1.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { signEd25519Message, verifyEd25519Signature } from '../crypto/ed25519.js';
-import { EmbedSessionRecipientBindingV2StringSchema } from '../embed/embedSessionRecipientBindingV1.js';
+import { EmbedSessionRecipientBindingSchema } from '../embed/embedSessionRecipientBindingSchemasV1.js';
 import { isSameApiTokenGrantV1, verifyEmbedSessionRecipientBindingV2 } from '../embed/embedSessionRecipientBindingV2.js';
 import { sealAdmittedMachineInstallationDataKeyEnvelopeV1 } from '../machines/identity/machineInstallationDataKeyV1.js';
 import {
@@ -52,6 +56,7 @@ import {
   projectExternalActionDiscussionEnvelopeOperandsV1,
   projectExternalActionTeamQuotaEnvelopeResourceIdV1,
   projectExternalActionTeamQuotaResourceIdV1,
+  projectExternalActionSessionDirectTeamModelV1,
   projectExternalActionDiscussionOperandsV1,
   projectExternalActionRunNowAutomationIdV1,
   projectExternalActionSessionBatchEnvelopeOperandsV1,
@@ -61,12 +66,16 @@ import {
   projectExternalActionDeploymentMetadataEnvironmentIdV1,
   projectExternalActionDeploymentMetadataReceiptIdV1, projectExternalActionDeploymentStopReceiptV1,
   projectExternalActionProjectSessionDefaultsAdmissionV1,
+  projectExternalActionQuietReportHomeReadV1,
   projectExternalActionProjectSourceCheckoutIdV1,
   projectExternalActionProjectSourceSetupReadV1,
+  projectExternalActionReviewDocumentSubjectV1,
   projectExternalActionInPlaceWorkspaceIdV1,
   projectExternalActionGitHubAppCloneSelectionV1,
   projectExternalActionTerminalSessionEnvelopeIdV1,
   projectExternalActionContributedActionV1,
+  projectExternalActionDesignBuildArtifactIdV1,
+  projectExternalActionReviewCommentPublicationSelectionV1,
   type ExternalActionRequestEnvelopeV2, type ExternalActionResponseEnvelopeV2, type ExternalActionTargetV1,
   type PreparedExternalActionResponseEnvelope,
 } from './externalActionApi.js';
@@ -86,7 +95,7 @@ export type ExternalActionApiTokenContentAccessV2 = Readonly<z.infer<typeof ApiT
 
 /** A limited token's own proof: what the owner lets it do, the Session key it holds, and its signature on all of it. */
 const LimitedApiTokenProofSchema = lazyZodSchema(() => z.strictObject({
-  binding: EmbedSessionRecipientBindingV2StringSchema,
+  binding: EmbedSessionRecipientBindingSchema,
   /** Only on a token made by another token: what its maker signed about it. `binding` is then about the maker. */
   child: z.optional(ApiTokenChildStatementStringV1Schema),
   sessionDataKey: z.optional(accountApiTokenCanonicalBytesSchema(32, 'base64url')),
@@ -137,10 +146,17 @@ const requestShape = () => ({
   registryThemeContent: ExternalActionRequestEnvelopeV1Schema.shape.registryThemeContent,
   selectedActionInputDigest: ExternalActionRequestEnvelopeV1Schema.shape.selectedActionInputDigest,
   invocationContent: z.optional(InvocationContentSchema),
+  serviceDatabaseFinding: z.optional(ServiceDatabaseFindingStartV1Schema),
 });
 const RequestSchema = lazyZodSchema(() => z.union([
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ApiTokenBindingSchema, { ...requestShape(), apiTokenContentAccess: z.optional(ApiTokenContentAccessSchema), limitedApiToken: z.optional(LimitedApiTokenProofSchema) })), (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AccountBindingSchema, requestShape())),
 ]).check(z.superRefine((value, context) => {
+  if (value.serviceDatabaseFinding && (value.target.kind !== 'machine' || 'credentialId' in value
+    || (value.actionId !== LOCAL_SERVICE_START_ACTION_ID_V1 && (value.actionId !== APPROVAL_REQUEST_DECIDE_ACTION_ID_V1
+      || !value.input || typeof value.input !== 'object' || !('openedAsk' in value.input)
+      || !('decision' in value.input) || value.input.decision !== 'approve')))) {
+    context.addIssue({ code: 'custom', path: ['serviceDatabaseFinding'], message: 'Finding material requires a machine Service Start' });
+  }
   if (!value.workflowPreparation) return;
   const expected = projectExternalActionWorkflowPreparationTargetV1(value.workflowPreparation);
   if (!expected || !externalActionTargetsEqualV1(expected, value.target)) {
@@ -195,7 +211,7 @@ export function projectExternalActionAccountMaterialV2(material: AccountScopedCo
 }
 type RequestSealOptions = Readonly<{
   material: Material;
-  writePolicy: AdmittedAccountWritePolicy | 'invocation';
+  writePolicy: AdmittedAccountWritePolicy | 'invocation' | Readonly<{ requestCiphertext: string }>;
   randomBytes: (length: number) => Uint8Array;
 }>;
 type ResponseSealOptions = Readonly<{ material: Material; randomBytes: (length: number) => Uint8Array }>;
@@ -244,6 +260,24 @@ function open(ciphertext: string, material: Material, maximumPlaintextBytes: num
   return opened?.format === (frame === 'current' ? 'account_scoped_v2' : 'account_scoped_v1') && opened.kindTag === 'canonical' ? opened.value : null;
 }
 
+/** An Action's already authenticated, invocation-only material carries its finite callbacks. */
+export function createExternalActionContinuationCipherV2(
+  request: ExternalActionRequestEnvelopeV2, material: ExternalActionInvocationMaterialV2, randomBytes: (length: number) => Uint8Array,
+) {
+  const shape = z.strictObject({ direction: z.literal('continuation'), payload: StrictJsonValueSchema });
+  return {
+    encryptRaw: async (value: unknown) => sealExternalActionTransportCiphertext({
+      material, payload: { direction: 'continuation', payload: projectNativeJsonValueForTransport(value) }, randomBytes,
+      framing: { requestCiphertext: request.payload.c },
+    }),
+    decryptRaw: async (ciphertext: string) => {
+      if (!isExternalActionResponseInRequestFrameV2(request.payload.c, ciphertext)) return null;
+      const decoded = shape.safeParse(open(ciphertext, material, EXTERNAL_ACTION_ENCRYPTED_RESPONSE_PLAINTEXT_MAX_BYTES_V2));
+      return decoded.success ? decoded.data.payload : null;
+    },
+  };
+}
+
 export function sealExternalActionRequestV2(params: RequestSealOptions & Readonly<{
   binding: ExternalActionEncryptionBindingV2; input: unknown;
   workflowPreparation?: z.infer<typeof ExternalActionWorkflowPreparationV1Schema>;
@@ -257,6 +291,7 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
   pluginInvocation?: ExternalActionRequestEnvelopeV2['pluginInvocation'];
   selectedActionInputDigest?: z.infer<typeof ExternalActionRequestEnvelopeV1Schema>['selectedActionInputDigest'];
   invocationContent?: ExternalActionInvocationContentV1;
+  serviceDatabaseFinding?: ServiceDatabaseFindingStartV1;
   limitedApiToken?: Omit<z.infer<typeof LimitedApiTokenProofSchema>, 'signature'> & Readonly<{ proofSecretKey: Uint8Array }>;
   invocationKeys?: ExternalActionRequestEnvelopeV2['invocationKeys'];
   /** Sender knows the target Machine is another Account's: only then can a terminal session root exist. */
@@ -266,7 +301,8 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
     ...(params.resourceContinuation ? { resourceContinuation: params.resourceContinuation } : {}),
     ...(params.machineServiceLogsGeneration ? { machineServiceLogsGeneration: params.machineServiceLogsGeneration } : {}),
     ...(params.registryThemeContent ? { registryThemeContent: params.registryThemeContent } : {}),
-    ...(params.selectedActionInputDigest ? { selectedActionInputDigest: params.selectedActionInputDigest } : {}) };
+    ...(params.selectedActionInputDigest ? { selectedActionInputDigest: params.selectedActionInputDigest } : {}),
+    ...(params.serviceDatabaseFinding ? { serviceDatabaseFinding: params.serviceDatabaseFinding } : {}) };
   const content = RequestSchema.parse({ ...params.binding, v: 2, direction: 'request',
     input: projectNativeJsonValueForTransport(params.input), ...operands,
     ...(params.invocationContent ? { invocationContent: params.invocationContent } : {}),
@@ -275,7 +311,9 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
   const payload = proofSecretKey ? RequestSchema.parse({ ...content, limitedApiToken: { ...limitedApiToken,
     signature: encodeBase64(signEd25519Message(limitedApiTokenSignedBytes({ ...content, limitedApiToken }), proofSecretKey), 'base64url') } }) : content;
   // Independently keyed invocations use their existing transport frame.
-  const writeRule = params.writePolicy === 'invocation' ? 'predecessor' : params.writePolicy.writeRule;
+  const framing = params.writePolicy;
+  const writeRule = framing === 'invocation' ? 'predecessor'
+    : 'requestCiphertext' in framing ? frameOf(framing.requestCiphertext) : framing.writeRule;
   if (writeRule === 'predecessor' && (params.material.type !== 'dataKey' || params.material.machineKey.length !== 32)) {
     throw new TypeError('Invalid external Action material');
   }
@@ -299,15 +337,21 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
   const deploymentNativeAdmission = projectDeploymentNativeAdmissionV1(payload.actionId, payload.input);
   const registryAppUpdateAdmission = projectRegistryAppUpdateAdmissionV1(payload.actionId, payload.input);
   const projectSessionDefaultsAdmission = projectExternalActionProjectSessionDefaultsAdmissionV1(payload.actionId, payload.input);
+  const quietReportHomeRead = projectExternalActionQuietReportHomeReadV1(payload.actionId, payload.input);
   const projectSourceSetupRead = projectExternalActionProjectSourceSetupReadV1(payload.actionId, payload.input);
+  const reviewDocumentSubject = projectExternalActionReviewDocumentSubjectV1(payload.actionId, payload.input);
   const projectSourceCheckoutId = projectExternalActionProjectSourceCheckoutIdV1(payload.actionId, payload.input);
   const inPlaceWorkspaceId = 'credentialId' in params.binding && payload.target.kind === 'machine'
     ? projectExternalActionInPlaceWorkspaceIdV1(payload.actionId, payload.input) : undefined;
   const gitHubAppCloneSelection = projectExternalActionGitHubAppCloneSelectionV1(payload.actionId, payload.input);
   const teamCredentialResourceId = projectExternalActionTeamQuotaResourceIdV1(payload.actionId, payload.input);
+  const sessionDirectTeamModel = projectExternalActionSessionDirectTeamModelV1(payload.actionId, payload.input);
   const discussionOperands = projectExternalActionDiscussionOperandsV1(payload.actionId, payload.input);
   const sessionBatchOperands = projectExternalActionSessionBatchOperandsV1(payload.actionId, payload.input);
   const contributedAction = projectExternalActionContributedActionV1(payload.actionId, payload.input);
+  const designBuildArtifactId = projectExternalActionDesignBuildArtifactIdV1(contributedAction, payload.input);
+  const reviewCommentPublicationSelection = 'credentialId' in params.binding
+    ? projectExternalActionReviewCommentPublicationSelectionV1(payload.actionId, payload.input) : undefined;
   const machineRuntimeDemand = params.projectMachineRuntimeDemand(payload.actionId, payload.input, payload.target);
   const browserSessionId = projectExternalActionBrowserSessionIdV1(payload.actionId, payload.input);
   const externalSessionCloud = projectExternalSessionCloudActionScopeV1(payload.actionId, payload.input);
@@ -326,8 +370,9 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
     ...discussionOperands,
     ...sessionBatchOperands,
     ...(teamCredentialResourceId === undefined ? {} : { teamCredentialResourceId }),
+    ...(sessionDirectTeamModel === undefined ? {} : { sessionDirectTeamModel }),
     payload: { t: 'encrypted', c: sealExternalActionTransportCiphertext({ material: params.material, randomBytes: params.randomBytes,
-      framing: params.writePolicy, payload }) },
+      framing, payload }) },
     ...(managedAdmission ? { managedAdmission } : {}),
     ...(workspaceSyncAdmission ? { workspaceSyncAdmission } : {}),
     ...(params.sessionSpawnAdmission ? { sessionSpawnAdmission: params.sessionSpawnAdmission } : {}),
@@ -335,6 +380,8 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
     ...(params.pluginInvocation ? { pluginInvocation: params.pluginInvocation } : {}),
     ...(params.invocationKeys ? { invocationKeys: params.invocationKeys } : {}),
     ...(contributedAction ? { contributedAction } : {}),
+    ...(designBuildArtifactId === undefined ? {} : { designBuildArtifactId }),
+    ...(reviewCommentPublicationSelection ? { reviewCommentPublicationSelection } : {}),
     ...(deploymentReadAdmission ? { deploymentReadAdmission } : {}),
     ...(deploymentLinkEnvironmentId === undefined ? {} : { deploymentLinkEnvironmentId }),
     ...(deploymentLinkReplacement === undefined ? {} : { deploymentLinkReplacement }),
@@ -346,8 +393,10 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
     ...(deploymentNativeAdmission ? { deploymentNativeAdmission } : {}),
     ...(registryAppUpdateAdmission ? { registryAppUpdateAdmission } : {}),
     ...(projectSessionDefaultsAdmission ? { projectSessionDefaultsAdmission } : {}),
+    ...(quietReportHomeRead ? { quietReportHomeRead } : {}),
     ...(projectSourceCheckoutId === undefined ? {} : { projectSourceCheckoutId }),
     ...(projectSourceSetupRead === undefined ? {} : { projectSourceSetupRead }),
+    ...(reviewDocumentSubject === undefined ? {} : { reviewDocumentSubject }),
     ...(inPlaceWorkspaceId === undefined ? {} : { inPlaceWorkspaceId }),
     ...(gitHubAppCloneSelection === undefined ? {} : { gitHubAppCloneSelection }),
     ...(payload.actionId === 'approval.request.decide'
@@ -369,6 +418,7 @@ type OpenedExternalActionRequestV2 = Readonly<{ input: z.infer<typeof StrictJson
   registryThemeContent?: z.infer<typeof ExternalActionRequestEnvelopeV1Schema>['registryThemeContent'];
   selectedActionInputDigest?: z.infer<typeof ExternalActionRequestEnvelopeV1Schema>['selectedActionInputDigest'];
   invocationContent?: ExternalActionInvocationContentV1;
+  serviceDatabaseFinding?: ServiceDatabaseFindingStartV1;
   apiTokenContentAccess?: ExternalActionApiTokenContentAccessV2 }>;
 
 /** No error details from unauthenticated plaintext may cross this boundary. */
@@ -379,7 +429,7 @@ export function openExternalActionRequestV2(params: Readonly<{
   onFailure?: (failure: Readonly<{
     phase: 'envelope_parse' | 'envelope_binding' | 'ciphertext_open' | 'plaintext_parse'
       | 'plaintext_binding' | 'limited_api_token' | 'contributed_action_admission' | 'external_session_cloud_binding' | 'browser_session_admission' | 'terminal_session_admission' | 'machine_runtime_demand' | 'reset_admission' | 'approval_decision_admission' | 'deployment_read_admission' | 'deployment_link_admission' | 'deployment_metadata_admission' | 'deployment_preparation_admission'
-      | 'deployment_native_admission' | 'registry_app_update_admission' | 'project_session_defaults_admission' | 'in_place_workspace_admission'
+      | 'deployment_native_admission' | 'registry_app_update_admission' | 'project_session_defaults_admission' | 'in_place_workspace_admission' | 'quiet_report_home_read'
       | 'managed_admission' | 'discussion_admission' | 'session_batch_admission' | 'plaintext_limit';
     error?: unknown;
   }>) => void;
@@ -418,8 +468,11 @@ export function openExternalActionRequestV2(params: Readonly<{
       return limitedApiTokenSignedBytes({ ...decoded.data, limitedApiToken });
     })) return refused();
     phase = 'contributed_action_admission';
-    if (!sameStrictJsonValue(projectExternalActionContributedActionV1(decoded.data.actionId, decoded.data.input),
-      envelope.contributedAction)) return refused();
+    const contributedAction = projectExternalActionContributedActionV1(decoded.data.actionId, decoded.data.input);
+    if (!sameStrictJsonValue(contributedAction, envelope.contributedAction)
+      || projectExternalActionDesignBuildArtifactIdV1(contributedAction, decoded.data.input) !== envelope.designBuildArtifactId) return refused();
+    if (envelope.reviewCommentPublicationSelection !== undefined && envelope.reviewCommentPublicationSelection
+      !== projectExternalActionReviewCommentPublicationSelectionV1(decoded.data.actionId, decoded.data.input)) return refused();
     phase = 'external_session_cloud_binding';
     if (projectExternalSessionCloudActionScopeV1(decoded.data.actionId, decoded.data.input) !== envelope.externalSessionCloud) return refused();
     phase = 'browser_session_admission';
@@ -432,6 +485,9 @@ export function openExternalActionRequestV2(params: Readonly<{
     phase = 'machine_runtime_demand';
     if (params.projectMachineRuntimeDemand(decoded.data.actionId, decoded.data.input, decoded.data.target)
       !== envelope.machineRuntimeDemand) return refused();
+    // Predecessor envelopes had no Home grant publication operand.
+    if (envelope.sessionDirectTeamModel && !sameStrictJsonValue(envelope.sessionDirectTeamModel,
+      projectExternalActionSessionDirectTeamModelV1(decoded.data.actionId, decoded.data.input))) return refused();
     if (projectExternalActionTeamQuotaResourceIdV1(decoded.data.actionId, decoded.data.input)
       !== projectExternalActionTeamQuotaEnvelopeResourceIdV1({ actionId: decoded.data.actionId, envelope })) return refused();
     phase = 'discussion_admission';
@@ -487,8 +543,13 @@ export function openExternalActionRequestV2(params: Readonly<{
     phase = 'project_session_defaults_admission';
     const sessionDefaults = projectExternalActionProjectSessionDefaultsAdmissionV1(decoded.data.actionId, decoded.data.input);
     if (!sameStrictJsonValue(sessionDefaults, envelope.projectSessionDefaultsAdmission)) return refused();
+    phase = 'quiet_report_home_read';
+    if (!sameStrictJsonValue(projectExternalActionQuietReportHomeReadV1(decoded.data.actionId, decoded.data.input),
+      envelope.quietReportHomeRead)) return refused();
     if (projectExternalActionProjectSourceCheckoutIdV1(decoded.data.actionId, decoded.data.input)
       !== envelope.projectSourceCheckoutId) return refused();
+    if (!sameStrictJsonValue(projectExternalActionReviewDocumentSubjectV1(decoded.data.actionId, decoded.data.input),
+      envelope.reviewDocumentSubject)) return refused();
     if (!sameStrictJsonValue(projectExternalActionProjectSourceSetupReadV1(decoded.data.actionId, decoded.data.input),
       envelope.projectSourceSetupRead)) return refused();
     phase = 'in_place_workspace_admission';
@@ -501,7 +562,8 @@ export function openExternalActionRequestV2(params: Readonly<{
       ...(decoded.data.resourceContinuation ? { resourceContinuation: decoded.data.resourceContinuation } : {}),
       ...(decoded.data.machineServiceLogsGeneration ? { machineServiceLogsGeneration: decoded.data.machineServiceLogsGeneration } : {}),
       ...(decoded.data.registryThemeContent ? { registryThemeContent: decoded.data.registryThemeContent } : {}),
-      ...(decoded.data.selectedActionInputDigest ? { selectedActionInputDigest: decoded.data.selectedActionInputDigest } : {}) };
+      ...(decoded.data.selectedActionInputDigest ? { selectedActionInputDigest: decoded.data.selectedActionInputDigest } : {}),
+      ...(decoded.data.serviceDatabaseFinding ? { serviceDatabaseFinding: decoded.data.serviceDatabaseFinding } : {}) };
     return isExternalActionRequestWithinLimit({ v: 1, requestId: decoded.data.requestId,
       target: decoded.data.target, input: decoded.data.input, ...operands }) ? { input: decoded.data.input, ...operands,
         ...(decoded.data.invocationContent ? { invocationContent: decoded.data.invocationContent } : {}),
@@ -523,8 +585,8 @@ export function openLimitedApiTokenRequestV1(params: Omit<Parameters<typeof open
   computer: Readonly<{ machineId: string; installationId: string }>;
   homeGrant: ApiTokenGrantV1;
   nowMs: number;
-}>): Readonly<{ request: OpenedExternalActionRequestV2; sessionDataKey?: Uint8Array }> & LimitedApiTokenRecipientV1 | 'rules_changed' | 'maker_rules_changed' | null {
-  let admitted: LimitedApiTokenRecipientV1 & Readonly<{ sessionDataKey?: Uint8Array }> | undefined;
+}>): Readonly<{ request: OpenedExternalActionRequestV2; sessionDataKey?: Uint8Array; verifiedChild?: true }> & LimitedApiTokenRecipientV1 | 'rules_changed' | 'maker_rules_changed' | null {
+  let admitted: LimitedApiTokenRecipientV1 & Readonly<{ sessionDataKey?: Uint8Array; verifiedChild?: true }> | undefined;
   let rulesChanged: 'rules_changed' | 'maker_rules_changed' | undefined;
   const { binding, computer } = params;
   const ended = (expiresAt: string | null) => expiresAt !== null && Date.parse(expiresAt) <= params.nowMs;
@@ -548,6 +610,7 @@ export function openLimitedApiTokenRequestV1(params: Omit<Parameters<typeof open
       if (rulesChanged) return false;
       admitted = { ...(child?.recipientPublicKey ? { recipientTokenId: child.tokenId, recipientPublicKey: child.recipientPublicKey }
         : { recipientTokenId: allowed.tokenId, recipientPublicKey: allowed.recipientPublicKey }),
+        ...(child ? { verifiedChild: true } : {}),
         ...(proof.sessionDataKey ? { sessionDataKey: decodeBase64(proof.sessionDataKey, 'base64url') } : {}) };
       return true;
     } });
@@ -557,27 +620,51 @@ export function openLimitedApiTokenRequestV1(params: Omit<Parameters<typeof open
 /** Who receives the key of a Session this call starts: the calling token, or the Embed that made it. */
 export type LimitedApiTokenRecipientV1 = Readonly<{ recipientTokenId: string; recipientPublicKey: string }>;
 
+type LimitedApiTokenRequestBinding = Extract<ExternalActionEncryptionBindingV2, { credentialId: string }>;
+
 /** The caller's half: one fresh key, sealed to the computers from the owner's statement. */
 export async function sealLimitedApiTokenRequestV1(params: Omit<Parameters<typeof sealExternalActionRequestV2>[0],
   'material' | 'writePolicy' | 'binding' | 'limitedApiToken' | 'invocationKeys'> & Readonly<{
-  binding: Extract<ExternalActionEncryptionBindingV2, { credentialId: string }>;
+  binding: Omit<LimitedApiTokenRequestBinding, 'target'> & Partial<Pick<LimitedApiTokenRequestBinding, 'target'>>;
   recipientBinding: string;
   /** What the maker signed, for a token made by another token. `recipientBinding` is then about the maker. */
   childStatement?: string;
   permissionPublicKey: string;
   proofSecretKey: Uint8Array;
   sessionDataKey?: Uint8Array;
+  /** Client custody lookup; verified exact Status without Transcript does not need it. */
+  readExactSessionDataKey?: (sessionId: string) => Promise<Uint8Array>;
   nowMs: number;
-}>): Promise<Readonly<{ envelope: ExternalActionRequestEnvelopeV2; material: ExternalActionEncryptionMaterialV2 }> | null> {
-  const { binding, randomBytes, childStatement } = params;
+}>): Promise<Readonly<{
+  envelope: ExternalActionRequestEnvelopeV2;
+  material: ExternalActionEncryptionMaterialV2;
+  binding: LimitedApiTokenRequestBinding;
+}> | null> {
+  const { binding: requestedBinding, randomBytes, childStatement } = params;
   const stated = childStatement === undefined ? undefined : readUnverifiedApiTokenChildStatementV1(childStatement);
   if (stated === null) return null;
   const allowed = verifyEmbedSessionRecipientBindingV2({ binding: params.recipientBinding, permissionPublicKey: params.permissionPublicKey,
-    expected: { homeId: binding.serverIdentityId, accountId: binding.accountId, tokenId: stated?.parentTokenId ?? binding.credentialId } });
-  const { target } = binding;
+    expected: { homeId: requestedBinding.serverIdentityId, accountId: requestedBinding.accountId,
+      tokenId: stated?.parentTokenId ?? requestedBinding.credentialId } });
+  if (!allowed) return null;
+  const [soleComputer] = allowed.computers.length === 1 ? allowed.computers : [];
+  const target = requestedBinding.target ?? (soleComputer && { kind: 'machine' as const, machineId: soleComputer.machineId });
+  if (!target) return null;
+  const binding = { ...requestedBinding, target };
   // A Session doesn't say which computer runs it, so any of the owner's listed computers can open its request.
-  const computers = allowed?.computers.filter(entry => target.kind === 'session' || entry.machineId === target.machineId) ?? [];
+  const computers = allowed.computers.filter(entry => target.kind === 'session' || entry.machineId === target.machineId);
   if (computers.length === 0) return null;
+  let keylessStatus = false;
+  if (target.kind === 'session' && binding.actionId === SESSION_STATUS_GET_ACTION_ID_V1) {
+    const child = childStatement === undefined ? undefined
+      : verifyApiTokenChildStatementV1({ statement: childStatement, tokenId: binding.credentialId, parent: allowed });
+    const ended = (expiresAt: string | null) => expiresAt !== null && Date.parse(expiresAt) <= params.nowMs;
+    if (child === null || ended(allowed.expiresAt) || (child && ended(child.expiresAt))) return null;
+    const grant = child ? withApiTokenApprovalSettingsV1(child.grant) : allowed.grant;
+    keylessStatus = readApiTokenKeylessSessionStatusTargetV1({ ...binding, grant }) !== undefined;
+  }
+  const sessionDataKey = keylessStatus ? undefined : params.sessionDataKey
+    ?? (target.kind === 'session' ? await params.readExactSessionDataKey?.(target.sessionId) : undefined);
   const invocationKey = randomBytes(32);
   const invocationKeys = await Promise.all(computers.map(async computer => {
     const sealed = await sealAdmittedMachineInstallationDataKeyEnvelopeV1({ dataKey: invocationKey, randomBytes,
@@ -588,10 +675,10 @@ export async function sealLimitedApiTokenRequestV1(params: Omit<Parameters<typeo
     return { installationId: computer.installationId, encryptedKey: encodeBase64(sealed) };
   }));
   const material = { type: 'contentRoot' as const, contentRoot: invocationKey };
-  return { material, envelope: sealExternalActionRequestV2({ ...params, material, invocationKeys,
+  return { material, binding, envelope: sealExternalActionRequestV2({ ...params, binding, material, invocationKeys,
     writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 0 }),
     limitedApiToken: { binding: params.recipientBinding, ...(childStatement === undefined ? {} : { child: childStatement }), signedAt: new Date(params.nowMs).toISOString(), proofSecretKey: params.proofSecretKey,
-      ...(params.sessionDataKey ? { sessionDataKey: encodeBase64(params.sessionDataKey, 'base64url') } : {}) } }) };
+      ...(sessionDataKey ? { sessionDataKey: encodeBase64(sessionDataKey, 'base64url') } : {}) } }) };
 }
 
 /** Applies the result limit once and seals the outcome in the frame of its authenticated request. */

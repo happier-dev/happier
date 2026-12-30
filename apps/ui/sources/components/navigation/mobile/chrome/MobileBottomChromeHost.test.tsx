@@ -3,7 +3,7 @@ import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Text } from 'react-native';
 
-import { flushHookEffects, renderScreen } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, renderScreen } from '@/dev/testkit';
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
 import type { SessionRouteHydrationState } from '@/sync/domains/session/sessionRouteHydrationState';
 import type { SessionMobileSurface } from '@/components/workspaceCockpit/session/sessionCockpitState';
@@ -58,16 +58,30 @@ vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/ico
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
-const runtime = installSessionPaneRuntimeTestHarness({ sessionId: 'session-1', request: async url => (
-    new URL(String(url)).pathname === '/v1/kv/bulk' ? Response.json({ values: [] }) : null
-) });
+const sessionSockets: import('socket.io-client').Socket[] = [];
+let refuseSessionRead: (() => Promise<Response>) | undefined;
+beforeEach(() => {
+    sessionSockets.length = 0;
+    refuseSessionRead = undefined;
+});
+const runtime = installSessionPaneRuntimeTestHarness({
+    sessionId: 'session-1',
+    configureSocket: socket => { sessionSockets.push(socket); },
+    request: async url => {
+        const path = new URL(String(url)).pathname;
+        if (path === '/v1/kv/bulk') return Response.json({ values: [] });
+        if (path === '/v2/sessions/session-1' && refuseSessionRead) return refuseSessionRead();
+        return null;
+    },
+});
 const { storage } = await import('@/sync/domains/state/storage');
+const { useReadSessionRouteHydration } = await import('@/hooks/session/useHydrateSessionForRoute');
 const { InboxSummaryProvider } = await import('@/hooks/inbox/useInboxSummary');
 const { MainAppTabStateProvider } = await import('./MainAppTabStateProvider');
 const { MobileBottomChromeHost } = await import('./MobileBottomChromeHost');
 const { MobileBottomChromePortal } = await import('./MobileBottomChromePortal');
 const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
-const { SessionCockpitSurfaceScreen } = await import('@/components/workspaceCockpit/session/SessionCockpitSurfaceScreen');
+const { SessionCockpitSurfaceScreenTestHost: SessionCockpitSurfaceScreen } = await import('@/dev/testkit/fixtures/SessionCockpitSurfaceScreenTestHost');
 const { SessionCockpitSurfaceNavigationProvider } = await import('@/components/workspaceCockpit/session/SessionCockpitSurfaceNavigation');
 const { WorkspaceNavigationProvider } = await import('@/components/appShell/workspace/WorkspaceNavigationContext');
 const { createWorkspaceState } = await import('@/components/appShell/workspace/workspaceState');
@@ -89,6 +103,7 @@ const { SessionCockpitChromeRegistryProvider, useSessionCockpitChromeRegister, u
     '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry'
 );
 const { resolveSessionCockpitMobileCatalog } = await import('@/components/workspaceCockpit/session/sessionCockpitMobileCatalog');
+const { useSessionCockpitRouteProjection } = await import('@/components/workspaceCockpit/session/SessionCockpitTabNavigator');
 const { normalizeSessionMobileSurface } = await import('@/components/workspaceCockpit/session/sessionCockpitState');
 const { createSessionPaneScopeId } = await import('@/components/sessions/panes/sessionPaneScopeId');
 const { createSessionScmReviewDetailsTab } = await import('@/components/sessions/panes/details/sessionDetailsTabBuilders');
@@ -99,6 +114,7 @@ const { buildActiveDetailsRouteParams, parseSessionPaneUrlState } = await import
 function MountedSession(props: Readonly<{ surface: SessionMobileSurface; terminalAvailable: boolean; detailsCount: number }>) {
     const register = useSessionCockpitChromeRegister();
     const [surface, setSurface] = React.useState(props.surface);
+    useSessionCockpitRouteProjection(true, 'session-1', surface, props.terminalAvailable);
     React.useEffect(() => setSurface(props.surface), [props.surface]);
     const catalog = React.useMemo(() => resolveSessionCockpitMobileCatalog({ terminalTabAvailable: props.terminalAvailable }), [props.terminalAvailable]);
     React.useEffect(() => register({ sessionId: 'session-1', serverId: runtime.serverId, activeSurface: surface,
@@ -183,7 +199,98 @@ beforeEach(() => {
     storage.setState(state => ({ settings: { ...state.settings, mobileWorkspaceExperienceV1: 'classic' } }));
 });
 
+function SessionRoute({ sessionId, serverId }: Readonly<{ sessionId: string; serverId: string }>) {
+    const hydration = useReadSessionRouteHydration(sessionId, 'SessionRoute', { serverId, includeTurnsProjection: true });
+    return <SessionCockpitSurfaceNavigationProvider value={{ switchSurface: noop, returnToPreviousSurface: () => false }}>
+        <SessionCockpitSurfaceScreen catalog={resolveSessionCockpitMobileCatalog({ terminalTabAvailable: true })}
+            sessionId={sessionId} scopeId={createSessionPaneScopeId(sessionId, serverId)}
+            surface="chat" routeServerId={serverId} routeHydrationState={hydration} />
+    </SessionCockpitSurfaceNavigationProvider>;
+}
+
+function openSessionPhone(pageTabs: 'top' | 'bottom') {
+    const sessionId = 'session-1';
+    const { serverId } = runtime;
+    route.pathname = `/session/${sessionId}`;
+    enableCockpit();
+    storage.setState(state => ({ localSettings: { ...state.localSettings,
+        navigationSurfacePlacementsV1: { ...state.localSettings.navigationSurfacePlacementsV1,
+            pageTabs: { session: pageTabs }, sessionTabBar: { orderedIds: [], placements: { tabs: 'pinned' } },
+        },
+    } }));
+    return renderScreen(
+        <OverlayPortalProvider><runtime.Wrapper><MainAppTabStateProvider><SessionCockpitChromeRegistryProvider><InboxSummaryProvider>
+            <DestinationInstanceHost tabId={sessionId} ref={{ kind: 'session', params: { id: sessionId, serverId } }}
+                pathname={route.pathname} focused visible phone navigation={{ push: noop, replace: noop, back: noop }}>
+                <SessionRoute sessionId={sessionId} serverId={serverId} />
+            </DestinationInstanceHost>
+            <MobileBottomChromeHost />
+        </InboxSummaryProvider></SessionCockpitChromeRegistryProvider></MainAppTabStateProvider></runtime.Wrapper><OverlayPortalHost /></OverlayPortalProvider>,
+    );
+}
+
+function sessionNotFound() {
+    return Response.json({ error: 'Session not found' }, { status: 404 });
+}
+
 describe('MobileBottomChromeHost mounted chrome', () => {
+    it.each(['top', 'bottom'] as const)('withdraws Session navigation after a live share revocation with %s page tabs', async pageTabs => {
+        const screen = await openSessionPhone(pageTabs);
+        try {
+            expect(screen.findByTestId('session-route-loading')).toBeNull();
+            expect(screen.findByTestId('session-root-unavailable')).toBeNull();
+            expect(screen.findAllByType(SessionCockpitTabBar)).toHaveLength(1);
+            expect(screen.findByTestId('session-phone-page-strip') !== null).toBe(pageTabs === 'top');
+
+            refuseSessionRead = async () => sessionNotFound();
+            const socket = await vi.waitFor(() => {
+                const current = sessionSockets.filter(candidate => candidate.listenersAny().length > 0).at(-1);
+                if (!current) throw new Error('Session socket ingress has not mounted');
+                return current;
+            });
+            await act(async () => {
+                for (const listener of socket.listenersAny()) {
+                    listener('update', { id: 'share-revoked', seq: 20, createdAt: 20,
+                        body: { t: 'session-share-revoked', sessionId: 'session-1', shareId: 'recipient-share' } });
+                }
+            });
+            await vi.waitFor(() => expect(screen.findByTestId('session-root-unavailable')).not.toBeNull());
+            expect(screen.findByTestId('session-header-back')).not.toBeNull();
+            expect(screen.findAllByType(SessionCockpitTabBar)).toHaveLength(0);
+            expect(screen.findByTestId('session-phone-page-strip')).toBeNull();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it.each(['top', 'bottom'] as const)('withdraws Session navigation when a cold read refuses a cached row with %s page tabs', async pageTabs => {
+        const cached = storage.getState().sessions['session-1']!;
+        storage.getState().applySessions([{ ...cached, metadataProjection: 'displayOnly' }]);
+        const exactRead = createDeferred<void>();
+        const response = createDeferred<void>();
+        refuseSessionRead = async () => {
+            exactRead.resolve();
+            await response.promise;
+            return sessionNotFound();
+        };
+        const screen = await openSessionPhone(pageTabs);
+        try {
+            await exactRead.promise;
+            expect(storage.getState().sessions['session-1']).toBeDefined();
+            expect(screen.findByTestId('session-root-unavailable')).toBeNull();
+            await act(async () => response.resolve());
+            await vi.waitFor(() => expect(screen.findByTestId('session-root-unavailable')).not.toBeNull());
+            expect(screen.findByTestId('session-header-back')).not.toBeNull();
+            expect(screen.findAllByType(SessionCockpitTabBar)).toHaveLength(0);
+            expect(screen.findByTestId('session-phone-page-strip')).toBeNull();
+            await finishAnimations();
+            expect(screen.findAllByType(SessionCockpitTabBar)).toHaveLength(0);
+        } finally {
+            response.resolve();
+            await screen.unmount();
+        }
+    });
+
     it.each(['forbidden', 'available'] as const)('renders the correct Session chrome on a cold phone when access is %s', async access => {
         const sessionId = 'session-1';
         const { serverId } = runtime;
@@ -293,7 +400,8 @@ describe('MobileBottomChromeHost mounted chrome', () => {
         route.pathname = '/session/session-1'; enableCockpit();
         // The HTML shell owns this initial class; no Home or Session publisher has mounted yet.
         vi.stubGlobal('document', { body: null, documentElement: { dataset: {}, classList: { contains: () => true, remove() {} } } });
-        const { finishLaunchCurtain } = await import('@/boot/launchCurtain');
+        const { finishLaunchCurtain, resetLaunchCurtainForTests } = await import('@/boot/launchCurtain');
+        resetLaunchCurtainForTests();
         try {
             // A launch on a chrome-less route never gains a band; Home reserves its eventual bar
             // without exposing portal content above the curtain. Exercise each as a fresh mount.
@@ -436,6 +544,16 @@ describe('MobileBottomChromeHost mounted chrome', () => {
         expect(screen.findByType(MainAppTabBar).props.activeTab).toBe('sessions');
         expect(route.navigate).not.toHaveBeenCalled();
         expect(route.replace).not.toHaveBeenCalled();
+    });
+    it('keeps phone navigation mounted after a malformed Session link', async () => {
+        route.pathname = '/session/%E0%A4%A';
+        enableCockpit();
+        const screen = await renderScreen(<Harness />);
+        expect(screen.findHostByTestId('chrome-height')).toBeTruthy();
+        expect(screen.findAllByType(SessionCockpitTabBar)).toHaveLength(0);
+        await navigateTo('/session/session-1');
+        await screen.update(<Harness mounted />);
+        expect(screen.findAllByType(SessionCockpitTabBar)).toHaveLength(1);
     });
     it('reserves a cold mounted Session before the web bar has any measurable node', async () => {
         route.pathname = '/session/session-1'; enableCockpit();
@@ -670,7 +788,7 @@ describe('MobileBottomChromeHost mounted chrome', () => {
     it.each(['browse', 'git', 'terminal'] as const)('a %s tab press on the web replaces the Session route with its surface query', async surface => {
         route.pathname = '/session/session-1'; route.params.mobileSurface = 'chat'; enableCockpit();
         const screen = await renderScreen(<Harness mounted />);
-        // The host mirrors only presses after the cockpit's own registration (a restored deep link is never rewritten).
+        // The mounted navigator publishes a transition after the initial surface is shown.
         await vi.waitFor(() => expect(screen.findByType(SessionCockpitTabBar).props.activeSurface).toBe('chat'));
         // The web bar also draws preview copies of its cells; press the bar the host owns.
         await act(async () => screen.findByType(SessionCockpitTabBar).props.onSurfacePress(surface));
@@ -680,10 +798,10 @@ describe('MobileBottomChromeHost mounted chrome', () => {
             pushes: route.navigate.mock.calls.length })
             .toEqual({ path: '/session/session-1', surface, serverId: runtime.serverId, pushes: 0 });
     });
-    it.each(['browse', 'git', 'terminal'] as const)('a %s tab press on a native phone moves only the Session route query', async surface => {
+    it.each(['companion', 'browse', 'git'] as const)('a %s tab press on a native phone moves only the Session route query', async surface => {
         native.os = 'android'; route.pathname = '/session/session-1'; route.params.mobileSurface = 'chat'; enableCockpit();
         const screen = await renderScreen(<Harness mounted />);
-        // The host mirrors only presses after the cockpit's own registration (a restored deep link is never rewritten).
+        // The mounted navigator publishes a transition after the initial surface is shown.
         await vi.waitFor(() => expect(screen.findByType(SessionCockpitTabBar).props.activeSurface).toBe('chat'));
         await screen.pressByTestIdAsync(`session-cockpit-tab-${surface}`);
         await waitForRouteWrite(route.setParams);
@@ -714,7 +832,7 @@ describe('MobileBottomChromeHost mounted chrome', () => {
         expect(screen.findByType(SessionCockpitTabBar).props.activeSurface).toBe('browse');
         expect(screen.findHostByTestId('mounted-surface')?.props.children).toBe('browse');
     });
-    it('mirrors a Back-selected registered surface without rewriting the initial deep link', async () => {
+    it('projects a Back-selected Session surface without rewriting the initial deep link', async () => {
         route.pathname = '/session/session-1/git'; enableCockpit();
         const screen = await renderScreen(<Harness mounted surface="git" />);
         expect(route.replace).not.toHaveBeenCalled();

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BufferEncodingOption, EncodingOption, PathLike } from 'node:fs';
 import { access, mkdir, readdir, readFile, stat, symlink, writeFile } from 'node:fs/promises';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
@@ -43,6 +44,7 @@ import { createSessionHandoffPrepareTargetJobStore } from '../prepare/sessionHan
 import { readSessionHandoffAgentBundleRecords } from './records';
 
 const memberCli = '/opt/happier-member/current/happier';
+const memberWorkerLifetime = new AsyncLocalStorage<AbortSignal>();
 let onStagedBundleRead: ((path: string) => void | Promise<void>) | undefined;
 /** The one user everybody's Agents run as, when this computer has no users of their own for people. */
 let sharedUserHome: string | undefined;
@@ -84,6 +86,8 @@ function restrictMemberFileReads(actual: typeof import('node:fs/promises')) {
           expect((await actual.stat(path)).mode & 0o777).toBe(0o600);
           boundary.phases.push('member_staged_bundle_open');
           await onStagedBundleRead?.(String(path));
+          // The simulated worker shares this process, so its I/O must stop when its native carrier exits.
+          memberWorkerLifetime.getStore()?.throwIfAborted();
         }
       }
       return actual.open(...args);
@@ -197,7 +201,8 @@ function memberDaemon(backing: string, signal = new AbortController().signal, op
     const previousEnvironment = process.env;
     if (options?.projectChildEnvironment) process.env = { ...previousEnvironment, ...frame.environment, HOME: identity.home };
     try {
-      await runWorkspaceEffectWorker([], { input, output, signal, currentDirectory: () => workspaceRoot });
+      await memberWorkerLifetime.run(signal, () =>
+        runWorkspaceEffectWorker([], { input, output, signal, currentDirectory: () => workspaceRoot }));
     } finally { process.env = previousEnvironment; }
   };
   return { context, agentIsolation, nativeOperationRuntime, workspaceRoot, home: identity.home, identity,
@@ -467,6 +472,7 @@ it.skipIf(process.platform !== 'linux')('retires the staged member bundle withou
       await expect(access(staged)).resolves.toBeUndefined();
       await expect(handlers.get(RPC_METHODS.DAEMON_SESSION_HANDOFF_ABORT_V3)!({ handoffId, reason: 'user_cancelled' }))
         .resolves.toMatchObject({ handoffId, status: { status: 'aborted' } });
+      await vi.waitFor(() => expect(boundary.phases).toContain('native_terminated'));
     } finally {
       resumeRead.resolve();
       await vi.waitFor(async () => { await expect(access(leasePath)).rejects.toMatchObject({ code: 'ENOENT' }); }, { timeout: 10_000 });

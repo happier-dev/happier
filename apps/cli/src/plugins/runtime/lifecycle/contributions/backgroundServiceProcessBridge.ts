@@ -1,6 +1,7 @@
 import type { PluginServices } from '@happier-dev/plugin-sdk';
 import type { HttpStreamResponse } from '@happier-dev/plugin-sdk/http';
 import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
+import { isPluginErrorData } from '@happier-dev/protocol/plugins/errorPredicate';
 import { z } from 'zod/mini';
 
 import { wrapPluginHttpStream } from '../../fetch/stream';
@@ -110,11 +111,8 @@ function createPeer(send: Send, signal?: AbortSignal) {
     }
     function decodeError(error: BridgeError): Error {
         if (error.data !== undefined) {
-            // PluginError owns validation of its public diagnostic data.
             const data = decode(error.data);
-            if (typeof data === 'object' && data !== null && 'code' in data && typeof data.code === 'string' && 'message' in data && typeof data.message === 'string') {
-                return new PluginError(data as ConstructorParameters<typeof PluginError>[0]);
-            }
+            if (isPluginErrorData(data)) return new PluginError(data);
         }
         const result = new Error(error.message);
         result.name = error.name;

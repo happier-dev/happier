@@ -85,16 +85,36 @@ describe('Account Security Action admission', () => {
       expect(spec.serverTransport).toEqual({ method, path });
       expect(resolveActionSurfaceAvailability({ actionId: id, surface: 'ui' }).available).toBe(true);
       expect(resolveActionSurfaceAvailability({ actionId: id, surface: 'cli' }).available).toBe(true);
-      // Agent/MCP/plugin exposure admits an approval request, not present-user
-      // execution authority. Human-secret mutations stay off API-token ingress.
+      // Agent/MCP exposure admits an approval request, not present-user execution authority. The mutations that
+      // carry the password stay the person's: an Agent asks with account.password.request.
+      const carriesPassword = id.startsWith('account.password.');
       for (const surface of ['agent', 'mcp', 'voice', 'rpc'] as const) {
         expect(resolveActionSurfaceAvailability({ actionId: id, surface }).available, `${id} on ${surface}`)
-          .toBe(surface === 'agent' || surface === 'mcp');
+          .toBe((surface === 'agent' || surface === 'mcp') && !carriesPassword);
       }
       for (const surface of ['api', 'plugin'] as const) {
         expect(resolveActionSurfaceAvailability({ actionId: id, surface }).available, `${id} on ${surface}`)
           .toBe(surface === 'plugin' || id === 'account.security.get');
       }
+    }
+  });
+
+  it.each([
+    ['account.password.enroll', 'account.password.request'],
+    ['account.password.change', 'Settings > Account > Security'],
+    ['account.password.remove', 'account.password.request'],
+    ['identity.githubApps.create', 'GitHub App page'],
+    ['identity.githubApps.update', 'GitHub App page'],
+    ['plugin.webhook.endpoint.credential.configure', 'Settings > Plugins > Webhooks'],
+    ['plugin.webhook.endpoint.credential.rotate', 'Settings > Plugins > Webhooks'],
+  ] as const)('keeps %s with the person and tells an Agent where: %s', (actionId, where) => {
+    for (const surface of ['agent', 'mcp'] as const) {
+      const refused = resolveActionSurfaceAvailability({ actionId, surface });
+      expect(refused).toMatchObject({ available: false, reason: 'unsupported_surface' });
+      expect('remedy' in refused ? refused.remedy : '').toContain(where);
+    }
+    for (const surface of ['ui', 'cli'] as const) {
+      expect(resolveActionSurfaceAvailability({ actionId, surface }).available, surface).toBe(true);
     }
   });
 

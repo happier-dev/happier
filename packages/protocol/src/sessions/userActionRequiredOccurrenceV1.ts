@@ -19,12 +19,15 @@ export const SessionNewAgentRequestV1Schema = lazyZodSchema(() => z.strictObject
 }));
 export type SessionNewAgentRequestV1 = z.infer<typeof SessionNewAgentRequestV1Schema>;
 
-/** Content-free occurrence for one newly pending main-turn request. */
-export const SessionUserActionRequiredOccurrenceV1Schema = lazyZodSchema(() => z.strictObject({
+/**
+ * Content-free occurrence for one newly pending main-turn request. It travels with the request
+ * itself, so a Home drops what a newer computer adds instead of refusing the request.
+ */
+export const SessionUserActionRequiredOccurrenceV1Schema = lazyZodSchema(() => z.object({
   ...SessionNewAgentRequestV1Schema.shape,
   occurredAt: z.number().check(z.int(), z.nonnegative()),
-  /** Non-content operational intent projected by the request owner. */
-  followEvent: z.optional(FollowEventV1Schema),
+  /** Non-content operational intent projected by the request owner. An unknown one takes the request kind's default. */
+  followEvent: z.catch(z.optional(FollowEventV1Schema), undefined),
   /** The request asks to approve a plan; the plan itself stays in the Agent state. */
   planProposed: z.optional(z.literal(true)),
 }).check(z.superRefine((value, context) => {

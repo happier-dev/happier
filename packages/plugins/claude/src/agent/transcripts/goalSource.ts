@@ -1,4 +1,5 @@
 import { readClaudeProviderIdentityValue } from '../../protocol/providerIdentity.js';
+import { isClaudeSidechainRuntimeEvidence } from '../hooks/sidechain.js';
 import { readClaudeNativeSlashCommands } from './nativeCommands.js';
 import { isClaudeSyntheticNoResponseRow } from './nativeSemanticProjection.js';
 import { isSlashCommandSupported } from '@happier-dev/plugin-sdk/sessions';
@@ -105,19 +106,10 @@ function readEstablishingClaudeSessionIdFromMessage(message: unknown): string | 
  * deliberately excluding `cache_read_input_tokens` (re-reading the growing context each turn would
  * multiply-count it). The provider's authoritative `goal_status.tokens` WINS on completion, so this
  * mid-run figure is an honest estimate, not a precise accounting.
- *
- * MAIN-CHAIN ONLY. A subagent's assistant rows ride the SAME raw transcript channel as the parent's,
- * distinguished by `isSidechain: true`, and their cost belongs to the CHILD. Refusing them as turn
- * BOUNDARIES (`isCompletedTurnBoundaryRow`) is not enough on its own: without this guard their tokens
- * still accrue into `pendingTurnTokens` and are folded at the next PARENT boundary, billing a
- * subagent's budget to the parent goal's meter (measured on a real transcript: 42,277 sidechain
- * tokens against 13,955 main-chain, a 3x overstatement). The two guards answer different questions —
- * "is this a boundary?" and "whose tokens are these?" — and both are required.
  */
 function readAssistantTurnTokens(message: unknown): number {
   const record = asRecord(message);
   if (!record || record.type !== 'assistant') return 0;
-  if (record.isSidechain === true) return 0;
   const inner = asRecord(record.message);
   const usage = asRecord(inner?.usage);
   if (!usage) return 0;
@@ -148,7 +140,6 @@ function isTranscriptRowNewerThanMs(message: unknown, basisMs: number): boolean 
 function isCompletedTurnBoundaryRow(message: unknown): boolean {
   const record = asRecord(message);
   if (!record) return false;
-  if (record.isSidechain === true) return false;
   if (record.type === 'assistant') {
     const inner = asRecord(record.message);
     const stopReason = inner && typeof inner.stop_reason === 'string' ? inner.stop_reason : '';
@@ -167,7 +158,8 @@ function isCompletedTurnBoundaryRow(message: unknown): boolean {
 export function createClaudeGoalWorkStateSource(params: Readonly<{
   backendId: string;
   agentId?: string;
-  publishWorkStateSnapshot: (snapshot: SessionWorkStateV1, afterGoalCommandAdmission?: boolean) => void | Promise<void>;
+  observeTerminalGoalAdmission?: boolean;
+  publishWorkStateSnapshot: (snapshot: SessionWorkStateV1, goalControl?: 'set' | 'clear') => void | Promise<void>;
   /**
    * Optional seed for the active CLAUDE transcript session id used by the cross-session guard
    * (mirrors happy's `metadata.claudeSessionId`). This MUST be the Claude session id (the transcript
@@ -196,8 +188,12 @@ export function createClaudeGoalWorkStateSource(params: Readonly<{
   // guard is a no-op (accept), matching happy's behavior when the claude session id is still unknown.
   let observedClaudeSessionId: string | null = null;
   let goalCommandUserMessageId: string | null = null;
+  let goalCommandSentAtMs = 0;
   let goalCommandObserved = false;
   let goalCommandEvidencePublished = false;
+  // Claude writes a new Goal's row before the echo of the command that set it. The host saves the
+  // person's conditions with the publication marked 'set', so this Goal waits for its echo instead
+  // of being saved first without them.
   let preEchoGoal: Readonly<{ uuid: string; snapshot: SessionWorkStateV1 }> | null = null;
   let lastInjectedClaudeSessionId = params.getCurrentClaudeSessionId();
   const resolveCurrentClaudeSessionId = (): string | null => {
@@ -207,7 +203,7 @@ export function createClaudeGoalWorkStateSource(params: Readonly<{
     // new file's sentinel, which precedes its establishing command echo.
     if (current !== lastInjectedClaudeSessionId) {
       observedClaudeSessionId = null;
-      preEchoGoal = null;
+      releasePreEchoGoal();
       lastInjectedClaudeSessionId = current;
     }
     return observedClaudeSessionId ?? current;
@@ -231,7 +227,7 @@ export function createClaudeGoalWorkStateSource(params: Readonly<{
     return item.status === 'active' ? 'active' : 'other';
   };
 
-  const publish = (snapshot: SessionWorkStateV1 | null, afterGoalCommandAdmission = false): void => {
+  const publish = (snapshot: SessionWorkStateV1 | null, goalControl?: 'set' | 'clear'): void => {
     if (!snapshot) return;
     // Track the active-goal lifecycle so live usage folds only during an active goal and elapsed is
     // measured from when THIS goal was set. A published active goal (re)starts the wall-time basis on
@@ -247,7 +243,7 @@ export function createClaudeGoalWorkStateSource(params: Readonly<{
       reseedBasisMs = null;
     }
     try {
-      void params.publishWorkStateSnapshot(snapshot, afterGoalCommandAdmission)?.catch((error) => {
+      void params.publishWorkStateSnapshot(snapshot, goalControl)?.catch((error) => {
         params.logError?.('failed to publish Claude goal work-state snapshot (non-fatal)', error);
       });
     } catch (error) {
@@ -255,8 +251,22 @@ export function createClaudeGoalWorkStateSource(params: Readonly<{
     }
   };
 
+  const releasePreEchoGoal = (goalControl?: 'set'): void => {
+    const held = preEchoGoal;
+    preEchoGoal = null;
+    publish(held?.snapshot ?? null, goalControl);
+  };
+
+  /** A refresh of the waiting Goal waits with it. */
+  const publishRefreshedGoal = (snapshot: SessionWorkStateV1 | null): void => {
+    if (snapshot && preEchoGoal) preEchoGoal = { ...preEchoGoal, snapshot };
+    else publish(snapshot);
+  };
+
   // G-3/E: on a turn boundary, fold the accrued turn tokens + elapsed wall-time into the active goal.
   const foldTurnUsageOnBoundary = (message: unknown): void => {
+    // Subagent rows contribute neither tokens nor a completion boundary to the parent Goal.
+    if (isClaudeSidechainRuntimeEvidence(message)) return;
     // Skip turns already accounted for by the reseed floor (historical rows re-fed by transcript
     // initial-replay after a restart). Fail-closed: a row without a parseable timestamp cannot be
     // proven newer than the floor basis, so it is treated as already-counted and does not re-fold.
@@ -279,41 +289,32 @@ export function createClaudeGoalWorkStateSource(params: Readonly<{
       timeUsedSeconds: elapsedSeconds,
     });
     pendingTurnTokens = 0;
-    // NB: bypass the lifecycle-tracking `publish` — a usage fold never changes the goal's active
-    // status, and routing it through `publish` would be harmless but the direct call keeps the
-    // wall-time basis untouched.
-    if (snapshot) {
-      try {
-        void params.publishWorkStateSnapshot(snapshot)?.catch((error) => {
-          params.logError?.('failed to publish Claude goal usage snapshot (non-fatal)', error);
-        });
-      } catch (error) {
-        params.logError?.('failed to publish Claude goal usage snapshot (non-fatal)', error);
-      }
-    }
+    publishRefreshedGoal(snapshot);
   };
 
   const applySlashCommands = (slashCommands: unknown): void => {
     // A non-array carries no capability info: leave the current `/goal` support untouched rather than
     // flipping it off. The `goal`/`/goal` shape parity lives in the shared protocol helper (D2).
     if (!Array.isArray(slashCommands)) return;
-    publish(tracker.setGoalCommandSupported(isSlashCommandSupported(slashCommands, 'goal'), {
+    publishRefreshedGoal(tracker.setGoalCommandSupported(isSlashCommandSupported(slashCommands, 'goal'), {
       updatedAt: Date.now(),
       currentClaudeSessionId: resolveCurrentClaudeSessionId(),
     }));
   };
 
+  let terminalGoalAdmission = false;
   return {
     beginGoalCommandObservation(nativeUserMessageId) {
       goalCommandUserMessageId = nativeUserMessageId;
+      goalCommandSentAtMs = Date.now();
       goalCommandObserved = false;
       goalCommandEvidencePublished = false;
-      preEchoGoal = null;
+      releasePreEchoGoal();
     },
     resetGoalCommandObservation() {
       goalCommandObserved = false;
       goalCommandEvidencePublished = false;
-      preEchoGoal = null;
+      releasePreEchoGoal();
     },
     observeTranscriptMessage(message) {
       resolveCurrentClaudeSessionId();
@@ -333,11 +334,9 @@ export function createClaudeGoalWorkStateSource(params: Readonly<{
         // Claude persists the Set sentinel before the supplied SDK UUID echo.
         // Its parent link proves this is the command's evidence, even when no
         // further active attachment arrives before native completion (R58).
-        if (preEchoGoal && record.parentUuid === preEchoGoal.uuid) {
-          goalCommandEvidencePublished = true;
-          publish(preEchoGoal.snapshot, true);
-        }
-        preEchoGoal = null;
+        const isCommandGoal = preEchoGoal !== null && record.parentUuid === preEchoGoal.uuid;
+        if (isCommandGoal) goalCommandEvidencePublished = true;
+        releasePreEchoGoal(isCommandGoal ? 'set' : undefined);
       }
 
       const event = parseClaudeGoalStatusAttachment(message);
@@ -347,13 +346,19 @@ export function createClaudeGoalWorkStateSource(params: Readonly<{
           currentClaudeSessionId: resolveCurrentClaudeSessionId(),
           republishUnchanged: goalCommandObserved && !goalCommandEvidencePublished,
         });
-        preEchoGoal = goalCommandUserMessageId && !goalCommandObserved
+        // A row from before the command is an earlier Goal, read again.
+        const waitsForEcho = goalCommandUserMessageId !== null && !goalCommandObserved
+          && !(Date.parse(String(record?.timestamp)) < goalCommandSentAtMs)
           && record?.isSidechain !== true && event.attachment.sentinel === true
           && !event.attachment.met && event.sourceSessionId === params.getCurrentClaudeSessionId()
-          && snapshot?.items.some(item => item.kind === 'goal' && item.status === 'active')
-          ? { uuid: event.uuid, snapshot } : null;
+          && snapshot?.items.some(item => item.kind === 'goal' && item.status === 'active');
+        if (snapshot) preEchoGoal = waitsForEcho ? { uuid: event.uuid, snapshot } : null;
         if (snapshot && goalCommandObserved) goalCommandEvidencePublished = true;
-        publish(snapshot, goalCommandObserved);
+        const observedSet = (goalCommandObserved || terminalGoalAdmission)
+          && snapshot?.items.some(item => item.kind === 'goal' && item.status === 'active');
+        if (observedSet) terminalGoalAdmission = false;
+        if (waitsForEcho) goalSetAtMs ??= now();
+        else publish(snapshot, observedSet ? 'set' : undefined);
       }
       // The system/init record carries the `slash_commands` list on the same
       // transcript stream; gate `/goal` capability (fail-closed) from it.
@@ -364,14 +369,16 @@ export function createClaudeGoalWorkStateSource(params: Readonly<{
       foldTurnUsageOnBoundary(message);
     },
     clearGoalWorkState() {
+      terminalGoalAdmission = false;
       tracker.recordGoalControlIntent({ kind: 'clear' });
       publish(buildEmptyClaudeGoalWorkStateSnapshot({
         backendId: params.backendId,
         ...(params.agentId ? { agentId: params.agentId } : {}),
         updatedAt: Date.now(),
-      }));
+      }), 'clear');
     },
     recordGoalSetIntent() {
+      terminalGoalAdmission = params.observeTerminalGoalAdmission === true;
       tracker.recordGoalControlIntent({ kind: 'set' });
     },
     reseedActiveGoalUsageFromPublishedItem(item) {

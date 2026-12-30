@@ -2,6 +2,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { DiscussionIdSchema as DiscussionIdProtocolSchema, SessionIdSchema } from '../sessions/idsV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { defineProtocolObject, defineProtocolString } from '../plugins/actions/protocolComposableSchema.js';
 import { SessionMessageRefV1Schema } from '../sessions/messages/sessionMessageRefV1.js';
 
 const NO_OUTER_WHITESPACE_PATTERN = /^(?!\s)[\s\S]*\S$(?![\s\S])/u;
@@ -24,6 +25,17 @@ export type DiscussionMessageId = z.infer<typeof DiscussionMessageIdSchema>;
 /** Caller-chosen retry identity; never authority to adopt another Account's result. */
 export const DiscussionLocalIdSchema = DiscussionIdSchema;
 export type DiscussionLocalId = z.infer<typeof DiscussionLocalIdSchema>;
+
+const DISCUSSION_NOBODY_LOCAL_ID_PREFIX = 'discussion-nobody:';
+
+export function buildDiscussionNobodyLocalId(uuid: string): string {
+  return `${DISCUSSION_NOBODY_LOCAL_ID_PREFIX}${uuid}`;
+}
+
+export function isDiscussionNobodyLocalId(localId: string): boolean {
+  return localId.startsWith(DISCUSSION_NOBODY_LOCAL_ID_PREFIX) && localId.length > DISCUSSION_NOBODY_LOCAL_ID_PREFIX.length;
+}
+
 export const DiscussionAccountIdSchema = DiscussionIdSchema;
 
 /** Human invitations are grants; this reference does not grant membership. */
@@ -65,8 +77,13 @@ export const DiscussionAddressingV1Schema = lazyZodSchema(() => z.strictObject({
 export type DiscussionAddressingV1 = z.infer<typeof DiscussionAddressingV1Schema>;
 
 /** Captured Home connection; Account scope is carried separately by its owner. */
+export const discussionAddressV1ProtocolFields = {
+  serverId: defineProtocolString({ minLength: 1, pattern: NO_OUTER_WHITESPACE_PATTERN.source }),
+  discussionId: DiscussionIdProtocolSchema,
+};
+export const DiscussionAddressV1ProtocolSchema = defineProtocolObject(discussionAddressV1ProtocolFields, { policy: 'closed' });
 export const DiscussionAddressV1Schema = lazyZodSchema(() => z.strictObject({
-  serverId: z.string().check(z.minLength(1), z.regex(NO_OUTER_WHITESPACE_PATTERN)),
+  serverId: asProtocolZod(discussionAddressV1ProtocolFields.serverId),
   discussionId: DiscussionIdSchema,
 }));
 export type DiscussionAddressV1 = z.infer<typeof DiscussionAddressV1Schema>;

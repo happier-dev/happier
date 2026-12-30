@@ -1,4 +1,4 @@
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
@@ -22,8 +22,11 @@ import type { ConnectedServiceBindingSelectionV2 } from '@happier-dev/protocol/c
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { TeamMembershipV1Schema } from '@happier-dev/protocol/teams/membership';
 import { TeamCredentialSourceCandidateListOutputV1Schema } from '@happier-dev/protocol/teams/credentials/sourceCandidatesV1';
-import { TeamCredentialResourceEntitledPageV1Schema, TeamCredentialResourceSummaryV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { TeamCredentialCreateActionOutputV1Schema } from '@happier-dev/protocol/teams/credentials/actionsV1';
+import { TeamCredentialResourceEntitledPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 
+import { routeDeploymentProviderHttp } from '../../src/testkit/deploymentProvidersHttpPreload.mjs';
+import { readEncryptedAccountWritePolicy } from '../../src/testkit/accountSettings';
 import { startGithubCliBoundary } from '../../src/testkit/githubCliBoundary';
 import type { EnvOverrides } from '../../src/testkit/env';
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -46,6 +49,10 @@ import { DaemonTerminalEnsureResponseSchema } from '@happier-dev/protocol/daemon
 import { TerminalStreamReadResponseSchema, decodeTerminalStreamBytesFrame } from '@happier-dev/protocol/terminal/stream';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { ProjectCommandActionOutputV1Schema } from '@happier-dev/protocol/actions/actionCompletion';
+import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { PROJECT_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
+import { ProjectPrepareInputV1Schema } from '@happier-dev/protocol/actions/projectActionFamily';
+import { ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
 import { ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { consumeDeferredCliApprovalResult } from '../../../../apps/cli/src/session/actions/approvals/deferredResult';
 
@@ -119,6 +126,7 @@ describe('Team setup E: GitHub credential process admission', () => {
   let fixture: TeamSetupFFixture | undefined;
   let postgres: Awaited<ReturnType<typeof startDatabaseWorkbenchPostgres>> | undefined;
   let github: Awaited<ReturnType<typeof startGithubCliBoundary>> | undefined;
+  let stopAppGithubHttp: (() => Promise<void>) | undefined;
   let account: Awaited<ReturnType<TeamSetupFFixture['createAccount']>>;
   let machine: Awaited<ReturnType<TeamSetupFFixture['enrollDaemon']>>;
   let ui: Awaited<ReturnType<typeof connectUiActionClient>> | undefined;
@@ -179,6 +187,24 @@ describe('Team setup E: GitHub credential process admission', () => {
       if (request.method === 'PATCH') taskIssue = { ...taskIssue, ...JSON.parse(request.body) };
       return { statusCode: 200, body: taskIssue };
     } });
+    const appGithubHttp = await routeDeploymentProviderHttp({
+      proxyUrl: github.url, caPath: github.caCertPath, hosts: ['api.github.com'],
+    });
+    const realFetch = globalThis.fetch;
+    const appFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const request = new Request(input, init);
+      if (new URL(request.url).hostname !== 'api.github.com') return realFetch(input, init);
+      return appGithubHttp.fetch(request.url, {
+        method: request.method,
+        headers: Object.fromEntries(request.headers),
+        body: request.body === null ? undefined : await request.arrayBuffer(),
+        signal: request.signal,
+      });
+    });
+    stopAppGithubHttp = async () => {
+      appFetch.mockRestore();
+      await appGithubHttp.stop();
+    };
     isolated = await isolatedNativeEnvironment(directory, github);
     const provider = join(directory, 'claude-with-native-github.mjs');
     // This substitutes only the third-party Agent executable. gh and Git are
@@ -232,9 +258,13 @@ await import(${JSON.stringify(pathToFileURL(fakeClaudeFixturePath()).href)});
 
   afterAll(async () => {
     try { await fixture?.stop(); }
-    finally { try { await github?.stop(); } finally { try { await postgres?.stop(); } finally {
-      try { restoreTaskPackage?.(); } finally { restoreTaskConfirmation?.(); }
-    } } }
+    finally {
+      try { await stopAppGithubHttp?.(); } finally {
+        try { await github?.stop(); } finally { try { await postgres?.stop(); } finally {
+          try { restoreTaskPackage?.(); } finally { restoreTaskConfirmation?.(); }
+        } }
+      }
+    }
   }, 0);
 
   async function importToken(token: string) {
@@ -245,8 +275,10 @@ await import(${JSON.stringify(pathToFileURL(fakeClaudeFixturePath()).href)});
     // authentication UI to validate this deliberately non-real token upstream.
     const payload = projectQualifiedConnectedAccountCredentialPlaintextV1({ ref,
       authenticationModeId: 'fine-grained-pat', payload: { v: 1, values: { token } }, metadata, now: Date.now() });
-    const content = sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'credential', accountMode: 'e2ee',
-      material: { type: 'dataKey', machineKey: account.auth.accountMachineKey }, payload, randomBytes });
+    const writePolicy = await readEncryptedAccountWritePolicy({ baseUrl: fixture!.server.baseUrl, token: account.credentials.token });
+    const content = sealQualifiedConnectedAccountContentEnvelope({ writePolicy, kind: 'credential', accountMode: 'e2ee',
+      material: { type: 'dataKey', machineKey: account.auth.accountMachineKey,
+        contentRoot: deriveAccountContentRootV2(account.auth.accountSigningSeed) }, payload, randomBytes });
     const mutation = QualifiedConnectedAccountCredentialMutationV4Schema.parse({ ref,
       authenticationModeId: 'fine-grained-pat', content, metadata, expectedCredentialRevision: null,
       directExportContract: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 });
@@ -322,15 +354,15 @@ await import(${JSON.stringify(pathToFileURL(fakeClaudeFixturePath()).href)});
     const git = await native('git', ['init', '--quiet', machine.workspaceDir], isolated.env);
     expect(git.code).toBe(0);
     await mkdir(join(machine.workspaceDir, '.happier'), { recursive: true });
+    const setupCommand = [
+      '[ -n "$GH_TOKEN" ] || { printf MISSING_GH_TOKEN > github-setup-result; exit 71; }',
+      'gh auth status --hostname github.com || { printf GH_AUTH_FAILED > github-setup-result; exit 72; }',
+      'git ls-remote https://github.com/team-setup/fixture.git || { printf GIT_AUTH_FAILED > github-setup-result; exit 73; }',
+      'printf TEAM_GH_SETUP_OK > github-setup-result',
+    ].join('\n');
+    const setupMarkerPath = join(machine.workspaceDir, 'github-setup-result');
     await writeFile(join(machine.workspaceDir, '.happier/project.json'), JSON.stringify({ version: 1,
-      workspace: { setup: [{ kind: 'command',
-        command: [
-          '[ -n "$GH_TOKEN" ] || { printf MISSING_GH_TOKEN > github-setup-result; exit 71; }',
-          'gh auth status --hostname github.com || { printf GH_AUTH_FAILED > github-setup-result; exit 72; }',
-          'git ls-remote https://github.com/team-setup/fixture.git || { printf GIT_AUTH_FAILED > github-setup-result; exit 73; }',
-          'printf TEAM_GH_SETUP_OK > github-setup-result',
-        ].join('\n'),
-      }] } }));
+      workspace: { setup: [{ kind: 'command', command: setupCommand }] } }));
     const openedResult = await ui!.executeConfirmed('projects.open', { ...machine.target,
       source: { kind: 'folder', path: machine.workspaceDir }, materialization: { kind: 'attach' } }, context);
     if (!openedResult.ok) throw new Error(`GitHub setup Project open refused (${openedResult.errorCode})`);
@@ -338,36 +370,44 @@ await import(${JSON.stringify(pathToFileURL(fakeClaudeFixturePath()).href)});
     if (opened.kind !== 'opened') throw new Error(`GitHub setup Project not opened (${opened.kind})`);
     const nativeReceipt = await fixture!.executeSessionMcpAction(scope.account, {
       sessionId: session.sessionId, logPath: nativeAgentLogPath,
-    }, 'projects.prepare', { workspace: opened.workspace, phase: 'setup' }, { waitForTerminal: false });
+    }, PROJECT_PREPARE_ACTION_ID_V1, { workspace: opened.workspace, phase: 'setup' }, { waitForTerminal: false });
+    if (!nativeReceipt.ok) throw new Error(`Native GitHub setup request refused (${nativeReceipt.errorCode})`);
+    ActionApprovalRequestCreatedResultSchema.parse(nativeReceipt.result);
     const response = await consumeDeferredCliApprovalResult(nativeReceipt, {
       execute: scope.account.execute,
       token: scope.account.credentials.token,
       serverHttpBaseUrl: fixture!.actionServerApiUrl,
-      onApprovalRequested: (artifactId, signal) => ui.executeConfirmed('approval.request.decide',
-        { artifactId, decision: 'approve' }, { ...context, signal }),
+      onApprovalRequested: async (artifactId, signal) => {
+        const read = await ui.execute('approval.request.get', { artifactId }, { ...context, signal });
+        if (!read.ok) throw new Error(`Native GitHub setup approval read refused (${read.errorCode})`);
+        const { request } = ApprovalRequestGetResultV1Schema.parse(read.result);
+        if (!('actionArgs' in request)) throw new Error('Native GitHub setup approval omitted its Action input');
+        const { expectedEffectDigest } = ProjectPrepareInputV1Schema.parse(request.actionArgs);
+        expect(request).toMatchObject({
+          status: 'open',
+          actionId: PROJECT_PREPARE_ACTION_ID_V1,
+          actionArgs: { workspace: opened.workspace, phase: 'setup', consentScope: 'thisTime' },
+          preview: { setupReview: {
+            reviewedEffectDigest: expectedEffectDigest,
+            reviewedEffect: { commands: [{ kind: 'command', command: setupCommand }] },
+          } },
+        });
+        await expect(readFile(setupMarkerPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+        return ui.executeConfirmed('approval.request.decide', { artifactId, decision: 'approve' }, { ...context, signal });
+      },
     });
     if (!response.ok) throw new Error(`Native GitHub setup refused (${response.errorCode})`);
     const accepted = ProjectCommandActionOutputV1Schema.parse(response.result).operation;
-    const observe = async (includeSetupReview: boolean) => {
-      const result = await ui.execute('action.operations.get', { ...machine.target,
-        operationId: accepted.operationId, waitForTerminal: true,
-        ...(includeSetupReview ? { includeSetupReview: true } : {}) }, context);
-      if (!result.ok) throw new Error(`GitHub setup observation refused (${result.errorCode})`);
-      const found = ActionOperationGetV1ResponseSchema.parse(result.result);
-      if (found.kind !== 'found') throw new Error('GitHub setup admitted operation not found');
-      return found.operation;
-    };
-    const held = await observe(true);
-    if (!held.setupReview) throw new Error(`Native GitHub setup did not hold for review (${held.state})`);
-    const approved = await ui.executeConfirmed('projects.prepare', { workspace: opened.workspace, phase: 'setup',
-      heldOperationId: accepted.operationId, expectedEffectDigest: held.setupReview.reviewedEffectDigest,
-      consentScope: 'untilChanged' }, context);
-    if (!approved.ok) throw new Error(`Native GitHub setup review refused (${approved.errorCode})`);
-    const snapshot = await observe(false);
+    const result = await ui.execute('action.operations.get', { ...machine.target,
+      operationId: accepted.operationId, waitForTerminal: true }, context);
+    if (!result.ok) throw new Error(`GitHub setup observation refused (${result.errorCode})`);
+    const found = ActionOperationGetV1ResponseSchema.parse(result.result);
+    if (found.kind !== 'found') throw new Error('GitHub setup admitted operation not found');
+    const snapshot = found.operation;
     const requests = github!.entries().slice(requestOffset);
     const seenGitCredential = requests.some(request => request.authorizationFingerprint
       === fingerprint(`Basic ${Buffer.from(`x-access-token:${token}`).toString('base64')}`));
-    const setupMarker = await readFile(join(machine.workspaceDir, 'github-setup-result'), 'utf8').catch(error => {
+    const setupMarker = await readFile(setupMarkerPath, 'utf8').catch(error => {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
       throw error;
     });
@@ -498,6 +538,9 @@ await import(${JSON.stringify(pathToFileURL(fakeClaudeFixturePath()).href)});
     const taskControlResult = TriageTaskWriteResultV1Schema.parse(taskControl.result);
     expect(taskControlResult, JSON.stringify(taskControl.result)).toMatchObject({ kind: 'applied',
       observation: { kind: 'present', snapshot: { title: 'Changed through the real Task Action' } } });
+    expect(github!.entries()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ method: 'PATCH', path: '/repos/octo-org/example-app/issues/7' }),
+    ]));
     taskIssue = { ...taskIssue, state: 'closed', state_reason: 'completed' };
     const beforeRefusal = github!.entries().length;
     const taskRefusal = await ui!.execute('action.invoke', {
@@ -543,7 +586,7 @@ await import(${JSON.stringify(pathToFileURL(fakeClaudeFixturePath()).href)});
       requestPolicy: null, allMembersAllowedRoutes: ['direct', 'brokered'], groupGrants: [], memberGrants: [], usageLimits: [],
     }, { presentUserConfirmation: { actionId: 'teams.credentials.create' } });
     if (!shared.ok) throw new Error(`GitHub Team share refused (${shared.errorCode})`);
-    TeamCredentialResourceSummaryV1Schema.parse(shared.result);
+    TeamCredentialCreateActionOutputV1Schema.parse(shared.result);
     let selection: ConnectedServiceBindingSelectionV2 | undefined;
     await waitFor(async () => {
       const listed = await member.execute('teams.credentials.entitled.list', { teamId, resourceId,

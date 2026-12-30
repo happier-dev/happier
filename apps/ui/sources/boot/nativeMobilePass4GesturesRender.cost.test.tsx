@@ -197,7 +197,7 @@ describe('W31-D Native Mobile Pass 4 — Gestures, Worklet Bridge & Render Light
         const { useSessionInlineDrag } = await import('@/components/sessions/shell/useSessionInlineDrag');
         const { TREE_DROP_OVERLAY_KIND_NONE } = await import('@/components/ui/treeDragDrop');
 
-        const overlayShared = {
+        const overlayShared: Parameters<typeof useSessionInlineDrag>[0]['overlayShared'] = {
             overlayVisible: { value: 0 },
             overlayKind: { value: TREE_DROP_OVERLAY_KIND_NONE },
             overlayTop: { value: 0 },
@@ -282,7 +282,7 @@ describe('W31-D Native Mobile Pass 4 — Gestures, Worklet Bridge & Render Light
 
         expect(typeof TreeDropOverlay).toBe('function');
 
-        const shared = {
+        const shared: React.ComponentProps<typeof TreeDropOverlay>['shared'] = {
             overlayVisible: { value: 0 },
             overlayKind: { value: TREE_DROP_OVERLAY_KIND_NONE },
             overlayTop: { value: 0 },
@@ -376,7 +376,7 @@ describe('W31-D Native Mobile Pass 4 — Gestures, Worklet Bridge & Render Light
         const rasterImage = {
             width: 8,
             height: 8,
-            data: new Uint8Array(8 * 8 * 4),
+            data: new Uint8ClampedArray(8 * 8 * 4),
             smooth: false,
         };
 

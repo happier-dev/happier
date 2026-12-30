@@ -10,9 +10,9 @@ import { resolveDaemonServiceNamespace } from '../../service/daemonServiceNamesp
 import { resolveLaunchdServiceDomain } from '../../service/launchd.js';
 import { isBenignServiceAbsenceFailure } from '../../service/manager.js';
 import { resolveHappyHomeDirFromEnvironment } from '../../agents/resolveHappyHomeDir.js';
-import { runWindowsScheduledTaskQuery } from '../../service/runWindowsScheduledTaskQuery.js';
+import { readWindowsScheduledTaskStatuses, runWindowsScheduledTaskQuery } from '../../service/runWindowsScheduledTaskQuery.js';
 import { readDefaultManagedReleaseChannelSync } from '../../firstPartyRuntime/defaultReleaseChannelState.js';
-import { buildListWindowsScheduledTaskFolderPowerShellCommand, buildReadWindowsScheduledTaskStatusPowerShellCommand, parseWindowsScheduledTaskStatusPowerShellJson, parseWindowsScheduledTaskFolderPowerShellJson, splitQualifiedWindowsScheduledTaskName, parseWindowsScheduledTaskDefinitionFromXml, parseWindowsScheduledTaskDefinitionFromTaskToRun, isWindowsScheduledTaskLauncherActionExpected, type WindowsScheduledTaskDefinition } from '../../service/windows.js';
+import { buildListWindowsScheduledTaskFolderPowerShellCommand, parseWindowsScheduledTaskFolderPowerShellJson, splitQualifiedWindowsScheduledTaskName, parseWindowsScheduledTaskDefinitionFromXml, parseWindowsScheduledTaskDefinitionFromTaskToRun, isWindowsScheduledTaskLauncherActionExpected, type WindowsScheduledTaskDefinition } from '../../service/windows.js';
 import { resolveInstalledWindowsServiceLauncherPaths, resolvePackagedWindowsServiceLauncherInstallSpec, validateWindowsServiceLauncherPe, type WindowsServiceLauncherInstallSpec } from '../../service/windowsLauncher.js';
 import {
     listKnownServiceDefinitionFiles,
@@ -289,11 +289,9 @@ function resolveBackend(params: Readonly<{
 }
 
 function resolveInstalledAndRunning(params: Readonly<{
-    platform: HappierServicePlatform;
-    backend: HappierServiceBackend;
+    platform: Exclude<HappierServicePlatform, 'win32'>;
     label: string;
     scope: 'user' | 'system';
-    definitionPath: string;
     runner: DiscoverCommandRunner;
     uid: number | null;
     launchdDisabledByDomain: Map<string, string | null>;
@@ -328,20 +326,6 @@ function resolveInstalledAndRunning(params: Readonly<{
         }
         const enabled = readLaunchdServiceEnabled({ output: disabledOutput, label: params.label });
         return { installed: true, running: absent ? false : status.state === 'unknown' ? null : status.state === 'loaded', enabled };
-    }
-
-    if (params.platform === 'win32') {
-        const output = run({
-            cmd: 'powershell.exe',
-            args: [
-                '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command',
-                buildReadWindowsScheduledTaskStatusPowerShellCommand(splitQualifiedWindowsScheduledTaskName(
-                    params.label.startsWith('Happier\\') ? params.label : `Happier\\${params.label}`,
-                )),
-            ],
-        });
-        const status = parseWindowsScheduledTaskStatusPowerShellJson(output ?? '');
-        return { installed: true, running: status?.exists ? status.active : null, enabled: status?.exists ? status.enabled : null };
     }
 
     const args = [
@@ -517,6 +501,8 @@ export async function discoverHappierServices(params: Readonly<{
     commands?: DiscoverCommandRunner;
     deep?: boolean;
     windowsLauncher?: WindowsServiceLauncherInstallSpec;
+    /** Installed definitions can be discovered without reading task activity. */
+    includeWindowsTaskStatus?: false;
     /** The user whose launchd `gui/<uid>` domain holds user agents; defaults to this process's. */
     uid?: number | null;
     /** A caller's containing operation budget; standalone discovery adds no POSIX deadline. */
@@ -583,16 +569,16 @@ export async function discoverHappierServices(params: Readonly<{
         }
 
         const backend = resolveBackend({ platform, definitionFile });
-        const status = resolveInstalledAndRunning({
-            platform,
-            backend,
-            label: definition.label,
-            scope: definitionFile.scope,
-            definitionPath: definitionFile.path,
-            runner,
-            uid,
-            launchdDisabledByDomain,
-        });
+        const status = platform === 'win32'
+            ? { installed: true, running: null, enabled: null }
+            : resolveInstalledAndRunning({
+                platform,
+                label: definition.label,
+                scope: definitionFile.scope,
+                runner,
+                uid,
+                launchdDisabledByDomain,
+            });
 
         const registeredDefinition = scheduledDefinitions.get(pathKey);
         const service: HappierService = {
@@ -624,5 +610,17 @@ export async function discoverHappierServices(params: Readonly<{
     }
 
     services.sort((left, right) => left.label.localeCompare(right.label) || left.definitionPath.localeCompare(right.definitionPath));
-    return { services };
+    if (platform !== 'win32' || params.includeWindowsTaskStatus === false) return { services };
+
+    const taskNames = services.map(({ label }) => label.startsWith('Happier\\') ? label : `Happier\\${label}`);
+    const statuses = readWindowsScheduledTaskStatuses(taskNames, {
+        run: (args) => runScheduledTaskCommand(runner, args, 'powershell.exe'),
+    });
+    return {
+        services: services.map((service, index) => {
+            const result = statuses.get(taskNames[index]);
+            const status = result && 'status' in result ? result.status : null;
+            return status?.exists ? { ...service, running: status.active, enabled: status.enabled } : service;
+        }),
+    };
 }

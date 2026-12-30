@@ -15,7 +15,7 @@ import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { log } from '@/utils/logging/log';
 import { lapsePurchaseKey, parseBackupVaultLapsePurchase } from './lapsePurchase';
-import { BACKUP_VAULT_GRACE_MS, BACKUP_VAULT_WARNING_MS, backupVaultDeletionDeadline, backupVaultLapseKey } from './lapseWindow';
+import { BACKUP_VAULT_WARNING_MS, backupVaultReadAccessDeadline, backupVaultDeletionDeadline, backupVaultLapseKey } from './lapseWindow';
 
 const logModule = 'backup-vault-notices';
 const source = { kind: 'host', topic: 'backup_vault' } as const;
@@ -56,8 +56,13 @@ export async function readBackupVaultDeletionDeadlineInTx(tx: Tx, accountId: str
         select: { key: true, value: true, createdAt: true },
     });
     const byKey = new Map(receipts.map(row => [row.key, row]));
-    const warningAt = readWarningSentAt(byKey.get(warningInbox), byKey.get(warningEmail));
-    if (!byKey.has(startInbox) || !byKey.has(startEmail) || warningAt === undefined) return null;
+    const startEmailReceipt = byKey.get(startEmail);
+    const warningEmailReceipt = byKey.get(warningEmail);
+    const warningAt = readWarningSentAt(byKey.get(warningInbox), warningEmailReceipt);
+    if (!byKey.has(startInbox) || !startEmailReceipt || warningAt === undefined) return null;
+    // A verified mailbox reopens email delivery even when the delivery sweep could not read it.
+    if ((startEmailReceipt.value === noAddress || warningEmailReceipt?.value === noAddress)
+        && await readAccountVerifiedMailboxInTx(tx, accountId)) return null;
     return backupVaultDeletionDeadline(Date.parse(lapsedAt), warningAt);
 }
 
@@ -113,7 +118,7 @@ export async function deliverDueBackupVaultLapseNotices(input: NoticeDelivery & 
             !sent.has(artifactKey) || !sent.has(pushKey) || sent.get(emailKey)?.value !== 'sent');
         if (phases.length === 0) return [];
         // Erasure can follow this sweep after grace. Keep the point-in-time delivery check there.
-        const mailboxOnly = now < candidate.lapsedMs + BACKUP_VAULT_GRACE_MS
+        const mailboxOnly = now < backupVaultReadAccessDeadline(candidate.lapsedMs)
             && phases.every(({ artifactKey, pushKey, emailKey }) =>
                 sent.has(artifactKey) && sent.has(pushKey) && sent.get(emailKey)?.value === noAddress);
         return [{ ...candidate, phases, mailboxOnly }];
@@ -148,15 +153,14 @@ async function deliverPendingNotices(
     const warningEmail = sent.get(noticeKey(accountId, lapsedAt, 'deletion_warning', 'email'));
     const warningNeedsEmail = warningEmail?.value === noAddress && await readVerified().catch(() => null);
     const warningAt = warningNeedsEmail ? undefined : readWarningSentAt(warningInbox, warningEmail);
+    const readAccessEndsAt = new Date(backupVaultReadAccessDeadline(lapsedMs));
     const deletionAt = new Date(backupVaultDeletionDeadline(lapsedMs, warningAt ?? input.now.getTime()));
     let polarRead: ReturnType<typeof readPolarMailRecipient> | undefined;
     let phonesRead: Promise<Array<{ token: string; clientServerUrl: string | null }>> | undefined;
     let serverIdRead: Promise<string> | undefined;
     for (const { phase, artifactKey, pushKey, emailKey } of lapse.phases) {
-        const title = phase === 'read_only' ? 'Your Backup Vault is now read-only' : 'Your Backup Vault backups are scheduled for deletion';
-        const body = phase === 'read_only'
-            ? `Your Vault subscription has lapsed. New backups are paused and existing backups will be deleted no sooner than ${deletionAt.toISOString()}.`
-            : `Your Vault subscription is still inactive. Backups will be deleted no sooner than ${deletionAt.toISOString()}.`;
+        const title = phase === 'read_only' ? 'Your Backup Vault subscription has lapsed' : 'Your Backup Vault backups are scheduled for deletion';
+        const body = `Read access during the lapse ends at ${readAccessEndsAt.toISOString()}. Backups will be deleted no sooner than ${deletionAt.toISOString()}.`;
         let artifactId = sent.get(artifactKey)?.value ?? null;
         if (!artifactId) {
             try {
@@ -204,7 +208,7 @@ async function deliverPendingNotices(
                     await inTx(tx => tx.simpleCache.deleteMany({ where: { key: emailKey, value: noAddress } }));
                 }
                 const result = await (input.mailDelivery ?? createHomeAuthEmailDelivery()).deliver({
-                    kind: 'backup_vault_lapse_notice', to: recipient, phase, deletionAt,
+                    kind: 'backup_vault_lapse_notice', to: recipient, phase, readAccessEndsAt, deletionAt,
                 });
                 if (result.status === 'sent') await rememberSent(emailKey, 'sent');
                 else log({ module: logModule, level: 'warn', reason: result.reason }, 'Vault notice email pending');

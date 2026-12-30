@@ -76,6 +76,59 @@ describe("Project Trust reserved Account rows", () => {
         } finally { await app.close(); }
     });
 
+    it.each(["plain", "e2ee"] as const)("lists and withdraws every approved Project through the route (%s)", async mode => {
+        const account = await db.account.create({ data: { id: randomUUID(), encryptionMode: mode,
+            ...(mode === "e2ee" ? createSignedAccountContentBinding() : {}) } });
+        const app = await createTestApp();
+        const material = { type: "dataKey" as const, machineKey: new Uint8Array(32).fill(13) };
+        const envelope = (value: object) => mode === "plain" ? { t: "plain", v: value } : { t: "encrypted", c: sealAccountScopedBlobCiphertext({
+            kind: "project_setup_trust", material, payload: value, randomBytes: size => new Uint8Array(size).fill(15),
+            writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
+        }) };
+        const projects = Object.fromEntries(["workflows", "setup", "both", "none"].map(kind => [kind, { serverId: "home", projectId: randomUUID() }]));
+        const post = (path: string, payload: Record<string, unknown> = {}) => app.inject({
+            method: "POST", url: `/v1/account/project-trust/${path}`, headers: { "x-test-user-id": account.id }, payload,
+        });
+        try {
+            for (const [kind, project] of Object.entries(projects)) {
+                if (kind === "setup" || kind === "both") {
+                    expect((await post("mutate", { project, expectedRevision: "absent",
+                        content: envelope({ project, reviewedEffectDigest: "setup-effect", approvedAtMs: 1 }),
+                    })).json()).toMatchObject({ status: "updated", revision: 0 });
+                }
+                if (kind === "workflows" || kind === "both") {
+                    const path = ".happier/workflows/suite.yaml";
+                    expect((await post("mutate", { project, purpose: "workflows", expectedRevision: "absent",
+                        content: envelope({ project, digestsByPath: { [path]: "a".repeat(64) }, earlierDigestsByPath: { [path]: ["b".repeat(64)] } }),
+                    })).json()).toMatchObject({ status: "updated", revision: 0 });
+                }
+            }
+            const list = await post("list?purpose=all");
+            expect(list.statusCode).toBe(200);
+            expect(list.json().rows).toEqual(expect.arrayContaining([
+                expect.objectContaining({ project: projects.workflows, purpose: "workflows" }),
+                expect.objectContaining({ project: projects.setup }), expect.objectContaining({ project: projects.both }),
+            ]));
+            const withdraw = (project: typeof projects.workflows, expectedRevision: "absent" | number) =>
+                post("mutate", { project, expectedRevision, content: null });
+            expect((await withdraw(projects.both, "absent")).json()).toEqual({ status: "conflict", revision: 0 });
+            expect((await withdraw(projects.workflows, "absent")).json()).toMatchObject({ status: "updated", revision: 1 });
+            expect((await post("read", { project: projects.workflows })).json()).toEqual({ status: "absent" });
+            expect((await post("read", { project: projects.workflows, purpose: "workflows" })).json()).toEqual({ status: "deleted", revision: 1 });
+            expect((await post("read", { project: projects.both, purpose: "workflows" })).json()).toMatchObject({ status: "present", revision: 0 });
+            expect((await withdraw(projects.setup, 0)).json()).toMatchObject({ status: "updated", revision: 1 });
+            expect((await post("read", { project: projects.setup })).json()).toEqual({ status: "deleted", revision: 1 });
+            expect((await post("read", { project: projects.setup, purpose: "workflows" })).json()).toEqual({ status: "absent" });
+            expect((await withdraw(projects.both, 0)).json()).toMatchObject({ status: "updated", revision: 1 });
+            for (const scope of [{ project: projects.both }, { project: projects.both, purpose: "workflows" }]) {
+                expect((await post("read", scope)).json()).toEqual({ status: "deleted", revision: 1 });
+            }
+            expect((await withdraw(projects.none, "absent")).json()).toEqual({ status: "notFound" });
+            expect((await withdraw(projects.both, 1)).json()).toEqual({ status: "notFound" });
+            expect((await post("read", { project: projects.none })).json()).toEqual({ status: "absent" });
+        } finally { await app.close(); }
+    });
+
     it("projects additive stored fields, rejects noncanonical writes and binds the plain payload to the qualified row", async () => {
         const account = await db.account.create({ data: { id: randomUUID(), encryptionMode: "plain" } });
         const project = { serverId: "home", projectId: randomUUID() };
@@ -220,7 +273,7 @@ describe("Project Trust reserved Account rows", () => {
                 { project, revision: 0, content: setup }, { ...scope, revision: 0, content },
             ]));
             expect((await post("read", scope, peer.id)).json()).toEqual({ status: "absent" });
-            expect((await post("mutate", { project, expectedRevision: 0, content: null })).statusCode).toBe(200);
+            expect((await post("mutate", { project, expectedRevision: 1, content: null })).json()).toEqual({ status: "conflict", revision: 0 });
             let storageReads = 0;
             const stopObserving = observeSqliteRequests({ before: request => {
                 if (request.transactionId !== undefined) storageReads++;
@@ -237,6 +290,13 @@ describe("Project Trust reserved Account rows", () => {
             const row = rows.find(row => row.key === key);
             expect(row).toBeDefined();
             expect(JSON.parse(new TextDecoder().decode(row!.value!))).toEqual(content);
+            const terminal = { "x-test-user-id": account.id, "x-test-auth-token-kind": "terminal" };
+            const revokeWorkflow = await app.inject({ method: "POST", url: "/v1/account/project-trust/mutate",
+                headers: terminal, payload: { ...scope, expectedRevision: 0, content: null } });
+            expect(revokeWorkflow.statusCode).toBe(200);
+            expect(revokeWorkflow.json()).toMatchObject({ status: "updated", revision: 1 });
+            expect((await post("read", scope)).json()).toEqual({ status: "deleted", revision: 1 });
+            expect((await post("read", { project })).json()).toEqual({ status: "present", revision: 0, content: setup });
             const changes = await db.accountChange.findMany({ where: { accountId: account.id } });
             expect(JSON.stringify({ rows, changes })).not.toContain(privatePath);
         } finally { await app.close(); }

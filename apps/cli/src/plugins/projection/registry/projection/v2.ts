@@ -11,6 +11,7 @@ import type {
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import { readDeclaredAgentTitle } from '@happier-dev/agents/declaredAgentTitle';
 import { readMountedActionContributions } from './mountedActions';
 import { projectPluginContributionSource } from './sourceMetadata';
 import { isDynamicPluginResourceContributionV2, PluginResourceKindV2Schema, PluginDynamicResourceScopeV1Schema } from '@happier-dev/protocol/plugins/contributions/v2';
@@ -112,9 +113,7 @@ function qualifiedProjectionKey(pluginId: string, localId: string): string {
 }
 
 function readAgentTitle(agent: ResolvedAgentContribution): string | undefined {
-    const rich = agent.richDefinition;
-    if (!rich) return undefined;
-    return readLocalizedText(rich.definition.title);
+    return readDeclaredAgentTitle(agent.richDefinition?.definition.title) ?? undefined;
 }
 
 function readAgentSubtitle(agent: ResolvedAgentContribution): string | undefined {
@@ -868,8 +867,13 @@ export function buildResourcesById(
     const resourcesById: PluginProjectionV2['resourcesById'] = {};
     const validatedExecutionOrigins = caches?.validatedExecutionOrigins ?? new Map();
     const purposeScopesByKey = caches?.purposeScopesByKey ?? indexPurposeScopes(purposeScopes);
-    const compiledAccountResources = new Set(registry.pluginDeclarations?.flatMap(plugin =>
-        plugin.compiledAccountResourceIds?.map(id => qualifiedProjectionKey(plugin.pluginId, id)) ?? []));
+    const requestedAccountPlugins = new Set(registry.resources.flatMap(resource =>
+        resource.pluginId && resource.definition.execution?.target === 'account' ? [resource.pluginId] : []));
+    const compiledAccountResources = new Set(registry.pluginDeclarations?.flatMap(plugin => {
+        if (!requestedAccountPlugins.has(plugin.pluginId)) return [];
+        const ids = plugin.compiledAccountResourceIds ?? plugin.readCompiledAccountResourceIds?.();
+        return ids?.map(id => qualifiedProjectionKey(plugin.pluginId, id)) ?? [];
+    }));
     for (const resource of registry.resources) {
         if (!resource.pluginId) {
             continue;

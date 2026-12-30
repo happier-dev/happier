@@ -13,6 +13,7 @@ import { isHealthCheckEventSourceV1 } from '@happier-dev/protocol/deployments/he
 import type { PluginUiOpenAutomationEventRequestV1 } from '@happier-dev/protocol/plugins/ui';
 import type { PluginEventAutomationSetupSeed } from '@/components/automations/editor/pluginEventAutomationSetup';
 import type { PluginEventAutomationEditSeed } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
+import { MACHINE_SERVICE_EXEC_ACTION_ID } from '@happier-dev/protocol/local/services/actionIdsV1';
 import { readManagedMachineTriggerAction } from '@happier-dev/protocol/actions/executor/workflowTriggerActions';
 import { supportedMachineRetentionEffectsV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { buildManagedCreationScopeTriggerTarget } from '@/sync/domains/machines/managedCreationScopeTrigger';
@@ -21,22 +22,26 @@ import { useManagedMachineInventory } from '@/components/settings/machines/manag
 import { useManagedProvisionerPresentation } from '@/components/settings/machines/managed/useManagedProvisionerPresentation';
 
 import { ReviewHabitLaunchProfileField } from '@/components/reviews/habit/ReviewHabitLaunchProfileField';
-import { findAccountReviewHabit, readReviewHabitLaunchProfile, setReviewHabitLaunchProfile } from '@/components/reviews/habit/reviewHabit';
+import { findAccountReviewHabit, readReviewHabitLaunchProfile, REVIEW_HABIT_WHEN_KIND,
+    setReviewHabitLaunchProfile, setReviewHabitWhenKind } from '@/components/reviews/habit/reviewHabit';
 import { CollectionListGroupLabel } from '@/components/ui/lists/collection/CollectionList';
 import { Item } from '@/components/ui/lists/Item';
 import { Modal } from '@/modal';
 import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useStorage } from '@/sync/domains/state/storage';
 import type { AutomationDefinitionUnavailableRow } from '@/sync/domains/automations/automationTypes';
+import { usePrivateBrokerAvailable, usePrivateBrokerConfigured } from '@/sync/domains/plans/accountPlanResource';
+import { gscServiceRef } from '@happier-dev/plugins-seo/identity';
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { areServerAccountScopesEqual, serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { createRepositoryWorkflowEditorRoute } from '@/sync/domains/workflows/workflowRepositoryEditorSeed';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
-import { useGlobalSearchParams } from '@/components/appShell/workspace/destinationRoute';
-import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { useGlobalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { formatWorkflowProblemMessage, hostedWorkflowNeedsNewBrokerConsent } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { publishWorkflowTriggerPostWriteFailure } from '@/components/workflows/presentation/workflowPostWriteNotice';
 import { useAutomationRunNowController } from '@/components/automations/list/useAutomationRunNowController';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -52,24 +57,27 @@ import {
 } from '@/sync/domains/workflows/workflowTriggerActions';
 import { canArmWorkflowAwayFromOwnComputers } from '@/sync/domains/workflows/awayArmingAvailability';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
-import { newHostedDataViewAutomationDraft, prepareHostedDataViewDelivery, saveHostedDataViewAutomation } from '@/sync/domains/workflows/hostedDataViewAutomation';
+import { newHostedDataViewAutomationDraft, readCommittedHostedDataViewSchedule, saveHostedDataViewAutomation } from '@/sync/domains/workflows/hostedDataViewAutomation';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-import { accountTriggerRemoval, projectAccountTriggerRows, readAccountCloudDataViewSchedule, type AccountTriggerRow } from './accountTriggerRows';
-import { isWorkflowTriggerSourceGone } from './sessionTriggerGroups';
+import { accountTriggerRemoval, projectAccountTriggerRows, readAccountCloudDataViewSchedule, readRecurringDataViewDelivery, type AccountTriggerRow } from './accountTriggerRows';
+import { isWorkflowTriggerSourceGone, readRepositoryTriggerFile } from './sessionTriggerGroups';
 import { FieldSelect, TriggerPopover } from './TriggerPopover';
 import { TriggerRow } from './TriggerRow';
 import { DeploymentPushTriggerFields, showDeploymentPushDeliveryResult } from './DeploymentPushTriggerFields';
 import { buildDeploymentPushFilter, readDeploymentPushManagedRepositoryId } from './deploymentPushSetup';
 import { EnvironmentTriggerController, TriggerRunsOnRow } from './TriggerRunsOnRow';
 import { TriggerTurnOffPendingCard } from './TriggerTurnOffPendingCard';
+import { HostedDataViewScheduleEditor } from './HostedDataViewScheduleEditor';
+import { readSavedDataViewSchedules, SavedDataViewSchedules, type SavedDataViewSchedule } from './SavedDataViewSchedules';
 import { HostedDataViewPicker, type HostedDataViewSelection } from './HostedDataViewPicker';
-import { HostedDataViewScheduleFields, initialHostedScheduleDelivery, type HostedScheduleDeliveryDraft } from './HostedDataViewScheduleFields';
+import { HostedDataViewScheduleFields, initialHostedScheduleDelivery, readHostedScheduleDelivery, type HostedScheduleDeliveryDraft } from './HostedDataViewScheduleFields';
 import { buildTriggerExecutionTarget, isSessionLifecycleWhen, readTriggerThen, readWorkflowTriggerSetForm, type SessionTriggerWhenKind, type TriggerWhenValue } from './sessionTriggerForm';
 import { useTriggerThenOptions } from './useTriggerThenOptions';
+import { useWorkflowRunWindow } from '../library/workflowLibraryReads';
 import { useWorkflowTriggerWriteReceipt } from './useWorkflowTriggerWriteReceipt';
 import { useOpenTriggerAsWorkflow } from './useOpenTriggerAsWorkflow';
 import { useWorkflowTriggerSets } from './useWorkflowTriggerSets';
@@ -197,6 +205,24 @@ export function AccountTriggerEditorPopover(props: Readonly<{
     // History reads the current list's occurrence, not the revision kept open for editing.
     const liveSet = open.history ? sets.find(set => set.automationId === open.set.automationId) ?? open.set : undefined;
     const liveTrigger = liveSet?.triggers.find(trigger => trigger.id === open.triggerId);
+    const hosted = !open.refusal && openTrigger && readRecurringDataViewDelivery(open.set)?.id === openTrigger.id;
+    const history = openTrigger && open.history ? { title: t('workflows.destination.history.title'),
+        onBack: () => setOpen({ ...open, history: false }),
+        content: <WorkflowTriggerRunHistory automationId={open.set.automationId} triggerId={openTrigger.id}
+            triggerName={formatTriggerSummary(openTrigger)} {...actionOptions} trigger={liveTrigger ?? openTrigger}
+            nextRunAt={liveSet?.enabled && liveTrigger?.enabled && liveTrigger.kind === 'schedule' ? liveTrigger.nextRunAt : null}
+            hold={liveSet?.enabled && liveTrigger?.enabled ? readTriggerScheduleHold(liveSet, liveTrigger.id) : undefined} /> } : undefined;
+    const onToggleEnabled = openSpent || (open.refusal !== undefined && !open.sourceUnavailable) || open.set.legacy?.lockedReason === 'review_required'
+        ? undefined : { enabled: openEnabled, onPress: () => {
+            setOpen(null);
+            void toggle({ automationId: open.set.automationId, triggerId: open.triggerId }, !openEnabled);
+        } };
+    if (hosted && openTrigger && open.set.hostedDataViewArtifactId) return <HostedDataViewScheduleEditor
+        key={`${open.set.automationId}:${openTrigger.id}`}
+        set={open.set} triggerId={openTrigger.id} artifactId={open.set.hostedDataViewArtifactId}
+        anchorRef={open.anchor} {...actionOptions} onRequestClose={() => setOpen(null)}
+        onHistory={() => setOpen({ ...open, history: true })} pushedPage={history} onToggleEnabled={onToggleEnabled}
+        onWritten={refresh} />;
     return (
         <AccountTriggerPopover
             key={`${open.set.automationId}:${open.triggerId ?? 'manual'}`}
@@ -205,21 +231,14 @@ export function AccountTriggerEditorPopover(props: Readonly<{
             anchorRef={open.anchor}
             workflowOptions={workflowOptions}
             refusal={open.refusal}
+            {...(open.sourceUnavailable ? { sourceUnavailable: true } : {})}
             {...actionOptions}
             onRequestClose={() => setOpen(null)}
             {...(openTrigger ? { onHistory: () => setOpen({ ...open, history: true }) } : {})}
-            {...(openTrigger && open.history ? { pushedPage: { title: t('workflows.destination.history.title'),
-                onBack: () => setOpen({ ...open, history: false }),
-                content: <WorkflowTriggerRunHistory automationId={open.set.automationId} triggerId={openTrigger.id}
-                    triggerName={formatTriggerSummary(openTrigger)} {...actionOptions} trigger={liveTrigger ?? openTrigger}
-                    nextRunAt={liveSet?.enabled && liveTrigger?.enabled && liveTrigger.kind === 'schedule' ? liveTrigger.nextRunAt : null}
-                    hold={liveSet?.enabled && liveTrigger?.enabled ? readTriggerScheduleHold(liveSet, liveTrigger.id) : undefined} /> } } : {})}
+            pushedPage={history}
             onWritten={refresh}
             {...(openSpent ? { subtitle: joinHappierFacts(openSpent.line, t('workflows.triggers.once.runAgain')) } : {})}
-            {...(openSpent || open.refusal !== undefined || open.set.legacy?.lockedReason === 'review_required' ? {} : { onToggleEnabled: { enabled: openEnabled, onPress: () => {
-                setOpen(null);
-                void toggle({ automationId: open.set.automationId, triggerId: open.triggerId }, !openEnabled);
-            } } })}
+            onToggleEnabled={onToggleEnabled}
             onSaveAsWorkflow={(target) => openTriggerAsWorkflow(target, {
                 scope: 'account', automationId: open.set.automationId,
                 ...(open.triggerId === null ? {} : { triggerId: open.triggerId }), expectedRevision: open.set.revision,
@@ -356,6 +375,7 @@ function AccountTriggerPopover(props: Readonly<{
     anchorRef: React.RefObject<View | null>;
     workflowOptions: ReturnType<typeof useTriggerThenOptions>['workflowOptions'];
     refusal?: string;
+    sourceUnavailable?: true;
     onRequestClose: () => void;
     onWritten: (written?: WorkflowTriggerSetV1) => void;
     onToggleEnabled?: React.ComponentProps<typeof TriggerPopover>['onToggleEnabled'];
@@ -372,7 +392,17 @@ function AccountTriggerPopover(props: Readonly<{
     const runNow = useAutomationRunNowController(props.accountLifetime);
     const form = readWorkflowTriggerSetForm(props.set, props.triggerId);
     const { set } = props;
+    const router = useRouter();
     const boundaryRef = usePopoverBoundaryRef();
+    // A file that can't start opens in its own editor, which says what is wrong in it.
+    const file = props.sourceUnavailable ? readRepositoryTriggerFile(set) : null;
+    const fileProject = set.project?.machineId === undefined ? undefined : set.project;
+    const openFile = file && fileProject ? () => {
+        const lifetime = props.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : props.accountLifetime;
+        if (!lifetime?.isCurrent()) return;
+        props.onRequestClose();
+        router.push(createRepositoryWorkflowEditorRoute({ project: fileProject, workflow: file.workflow }, lifetime) as never);
+    } : undefined;
     const project = set.deploymentEnvironment ? set.project ?? null : draftProject;
     const receipt = useWorkflowTriggerWriteReceipt(props.accountLifetime, props.onWritten);
     const needsReview = set.legacy?.lockedReason === 'review_required';
@@ -384,7 +414,7 @@ function AccountTriggerPopover(props: Readonly<{
     const accountReviewHabit = triggerId !== null && findAccountReviewHabit([set], triggerId) !== null;
     const whenKind = form?.when.kind;
     const pullRequestWhen = whenKind === 'prComment' || whenKind === 'ciFailed' ? whenKind : undefined;
-    const whenKinds: readonly SessionTriggerWhenKind[] = accountReviewHabit ? ['turnEnds']
+    const whenKinds: readonly SessionTriggerWhenKind[] = accountReviewHabit ? Object.values(REVIEW_HABIT_WHEN_KIND)
         : set.observationOnly ? ['pluginEvent']
         : pullRequestWhen ? [pullRequestWhen, 'schedule', 'pluginEvent']
         : form !== null && isSessionLifecycleWhen(form.when) ? [form.when.kind, 'schedule', 'pluginEvent']
@@ -397,46 +427,53 @@ function AccountTriggerPopover(props: Readonly<{
     const cloudSchedule = readAccountCloudDataViewSchedule(set);
     const searchConsole = set.cloudGscSchedule;
     const searchConsoleScheduleActive = set.enabled && savedTrigger?.enabled;
-    const canAuthorizeSearchConsole = props.refusal === undefined && Platform.OS !== 'web'
-        && set.triggers.length === 1 && savedTrigger?.kind === 'schedule' && savedTrigger.schedule.kind === 'interval'
-        && (searchConsoleScheduleActive ? searchConsole?.issuer === 'home' : searchConsole?.issuer === 'private_broker');
+    const canEditSearchConsole = props.refusal === undefined && searchConsole !== undefined
+        && set.triggers.length === 1 && savedTrigger?.kind === 'schedule' && savedTrigger.schedule.kind === 'interval';
+    const brokerConfigured = usePrivateBrokerConfigured(props.accountLifetime?.scope.serverId,
+        canEditSearchConsole && props.accountLifetime !== null);
+    const searchConsoleRuns = useWorkflowRunWindow(`trigger:${triggerId ?? ''}`, {
+        accountLifetime: props.accountLifetime,
+        enabled: Boolean(canEditSearchConsole && brokerConfigured && searchConsoleScheduleActive
+            && searchConsole?.brokerPermission && !props.pushedPage),
+        includeFailureDetails: false,
+    });
+    const latestSearchConsoleRun = searchConsoleRuns.rows.find(({ summary }) => {
+        if (summary?.origin.kind !== 'automation' || summary.origin.automationId !== set.automationId) return false;
+        const cause = summary.origin.cause;
+        return cause?.kind === 'trigger' && cause.triggerKind === 'schedule' && cause.triggerId === triggerId
+            && cause.triggerRevision === savedTrigger?.revision;
+    })?.summary;
+    const searchConsoleNeedsConsent = latestSearchConsoleRun?.state === 'failed'
+        && hostedWorkflowNeedsNewBrokerConsent(latestSearchConsoleRun.errorCode);
+    const canAuthorizeSearchConsole = canEditSearchConsole && brokerConfigured
+        && (!searchConsoleScheduleActive || searchConsole.brokerPermission === undefined || searchConsoleNeedsConsent);
     const authorizeSearchConsole = async () => {
         if (!canAuthorizeSearchConsole || triggerId === null || !searchConsole) return;
         const accountLifetime = props.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : props.accountLifetime;
         if (!accountLifetime?.isCurrent()) return;
-        const packageText = await Modal.prompt(t('projects.deployments.platformLink.brokerPilot.package'),
-            t('projects.deployments.platformLink.brokerPilot.packageBody'),
-            { inputType: 'secure-text', confirmText: t('projects.deployments.platformLink.brokerPilot.usePackage') });
-        if (packageText === null || !accountLifetime.isCurrent()) return;
         try {
-            const { PrivateGscOAuthEnrollmentSchema } = await import('@happier-dev/protocol/growth/privateGscOAuth');
-            let input: unknown;
-            try { input = JSON.parse(packageText); } catch { input = undefined; }
-            const enrollment = PrivateGscOAuthEnrollmentSchema.safeParse(input);
-            if (!enrollment.success || enrollment.data.binding.projectId !== searchConsole.siteId
-                || enrollment.data.property !== searchConsole.property) {
-                throw new WorkflowActionError({ rawCode: 'broker_scope_mismatch', message: 'broker_scope_mismatch' });
-            }
+            const { presentConnectSheet } = await import('@/components/settings/connectedServices/setup/ConnectedServiceSetupModal');
+            if (!accountLifetime.isCurrent()) return;
+            const account = searchConsole.connectedAccountId ? { service: gscServiceRef, accountId: searchConsole.connectedAccountId } : undefined;
+            const selected = await presentConnectSheet({
+                scope: accountLifetime.scope,
+                service: gscServiceRef,
+                intent: searchConsole.brokerPermission ? 'link' : account ? 'reconnect' : 'add',
+                ...(account ? { account } : {}),
+            });
+            if (selected.kind === 'dismissed' || !accountLifetime.isCurrent()) return;
             const saved = await updateWorkflowTrigger({
                 automationId: set.automationId,
                 triggerId,
                 expectedRevision: set.revision,
-                privateGscEnrollment: enrollment.data,
                 patch: { cloudGrowth: {
                     siteId: searchConsole.siteId,
                     jobKind: 'gsc_sync',
                     gscProperty: searchConsole.property,
-                    connectedAccountId: enrollment.data.connectedAccountId,
-                    secret: {
-                        issuer: 'private_broker',
-                        resourceId: enrollment.data.binding.resourceId,
-                        revision: enrollment.data.binding.resourceRevision,
-                    },
+                    connectedAccountId: selected.account.accountId,
                 } },
             }, { accountLifetime });
-            if (!accountLifetime.isCurrent()) return;
-            publishWorkflowTriggerPostWriteFailure(saved);
-            props.onWritten(saved.set);
+            if (accountLifetime.isCurrent()) receipt.finish(saved);
         } catch (error) {
             if (accountLifetime.isCurrent()) Modal.alert(t('common.error'), formatWorkflowProblemMessage(error));
         }
@@ -492,11 +529,17 @@ function AccountTriggerPopover(props: Readonly<{
             pushedPage={props.pushedPage}
             triggerSet={set.context}
             whenKinds={whenKinds}
+            changeWhen={accountReviewHabit ? (kind, when) => isSessionLifecycleWhen(when)
+                && (kind === REVIEW_HABIT_WHEN_KIND.eachTurn || kind === REVIEW_HABIT_WHEN_KIND.eachCommit)
+                ? setReviewHabitWhenKind(when, kind) : undefined : undefined}
+            preserveUneditedWorkflowInputs={accountReviewHabit}
             sessionId={pullRequestWhen === undefined ? null : set.scopeSessionId ?? null}
             serverId={props.accountLifetime?.scope.serverId}
             accountLifetime={props.accountLifetime}
             initial={form}
-            newTitle={cloudSchedule ? formatTriggerSummary(cloudSchedule) : undefined}
+            newTitle={cloudSchedule ? formatTriggerSummary(cloudSchedule)
+                : props.sourceUnavailable && savedTrigger ? formatTriggerSummary(savedTrigger) : undefined}
+            onOpenFile={openFile}
             submitRefusal={props.refusal ?? (form === null ? t('workflows.triggers.legacy.changeUnavailable') : undefined)}
             savedNextRunAt={savedTrigger?.kind === 'schedule' ? savedTrigger.nextRunAt : null}
             savedScheduleHold={readTriggerScheduleHold(set, savedTrigger?.id)}
@@ -516,20 +559,18 @@ function AccountTriggerPopover(props: Readonly<{
             hostComplete={project !== null}
             readOnly={set.executionPlacement === 'cloud' ? { notice: t('workflows.triggers.popover.ownerManagedSchedule') } : undefined}
             setRows={(when, onChange) => {
-                const filter = when.kind === 'turnEnds' ? when.filter : undefined;
                 return <>
                 {set.turnOffPending ? <TriggerTurnOffPendingCard testID="workflows-column-trigger-turn-off-pending" set={set}
                     accountLifetime={props.accountLifetime} onTurnedOff={(written) => { props.onWritten(written); props.onRequestClose(); }} /> : null}
-                {accountReviewHabit && when.kind === 'turnEnds' && filter ? <ReviewHabitLaunchProfileField
-                    accountLifetime={props.accountLifetime} profileId={readReviewHabitLaunchProfile(filter)}
-                    onChange={profileId => onChange({ ...when, filter: setReviewHabitLaunchProfile(filter, profileId) })} /> : null}
+                {accountReviewHabit && isSessionLifecycleWhen(when) ? <ReviewHabitLaunchProfileField
+                    accountLifetime={props.accountLifetime} profileId={readReviewHabitLaunchProfile(when.filter)}
+                    onChange={profileId => onChange({ ...when, filter: setReviewHabitLaunchProfile(when.filter, profileId) })} /> : null}
                 {needsReview && placements.length > 1 ? <Item mode="info"
                     title={t('workflows.triggers.row.machines', { count: placements.length })}
                     subtitle={placements.map((placement) => `${placementMachineNames[placement.machineId] ?? getMachineDisplayName({ id: placement.machineId, absence: 'unlisted' })} · ${placement.directory}`).join('\n')}
                     subtitleLines={0} showChevron={false} /> : null}
                 {canAuthorizeSearchConsole && searchConsole ? <Item
-                    title={searchConsole.issuer === 'home' ? t('workflows.triggers.hosted.moveSearchConsoleToBroker')
-                        : t('workflows.triggers.hosted.resumeSearchConsole')}
+                    title={t('workflows.triggers.hosted.resumeSearchConsole')}
                     subtitle={searchConsole.property}
                     testID="workflows-column-trigger-search-console-broker"
                     onPress={authorizeSearchConsole} /> : null}
@@ -538,12 +579,22 @@ function AccountTriggerPopover(props: Readonly<{
                     : <TriggerRunsOnRow testID="workflows-column-trigger-runs-on" target={project}
                         executionPlacement={set.executionPlacement}
                         copyOnceScheduleWarning={when.kind === 'schedule'}
+                        allowRestrictedSchedule={when.kind === 'schedule' && !set.scopeSessionId && !set.context?.visibleTeamId
+                            && set.triggers.every(trigger => trigger.id === triggerId || !trigger.enabled || trigger.kind === 'schedule')}
                         onChange={setProject} accountLifetime={props.accountLifetime}
                         description={t('workflows.triggers.editor.runsOnAccountDescription')} />}
                 {set.executionPlacement === 'cloud' ? controllerField : null}
             </>;
             }}
             showThen={deploymentTrigger ? false : undefined}
+            scheduledActionApproval={deploymentTrigger || set.scopeSessionId ? undefined : {
+                project,
+                saved: savedTrigger?.kind === 'schedule' && form?.kind === 'execution' && form.then.kind === 'doAction'
+                    ? { then: form.then, project: set.project ?? null,
+                        approval: set.context?.actionAsks?.some(id => id === triggerId) ? 'ask' : 'automatic',
+                        askOnEdit: form.then.actionId === MACHINE_SERVICE_EXEC_ACTION_ID }
+                    : undefined,
+            }}
             afterRows={deploymentTrigger ? when => <DeploymentPushTriggerFields branch={branch} onBranchChange={setBranch}
                 approval={actionApproval ?? savedActionApproval} onApprovalChange={setActionApproval}
                 environment={deploymentEnvironment}
@@ -565,29 +616,29 @@ function AccountTriggerPopover(props: Readonly<{
                     receipt.finish(saved);
                     return;
                 }
+                const nextApproval = deploymentTrigger ? actionApproval ?? savedActionApproval : write.actionApproval;
                 const target = write.target ?? (deploymentTrigger ? set.target : null);
                 if (target === null || project === null) return;
                 const definition = write.trigger === null ? null : (({ enabled: _enabled, ...definition }) => definition)(write.trigger);
                 const managedGithubRepositoryId = deploymentTrigger ? readDeploymentPushManagedRepositoryId(write.trigger) : undefined;
                 const executionTarget = buildTriggerExecutionTarget(value.then, base.context?.executionTarget);
                 const inputs = deploymentTrigger ? base.context?.inputs ?? {} : write.inputs;
-                // A new time keeps the approval given for the schedule, so it sends only what changed.
-                // Any other start sends the whole set; the person's own save renews the approval for it.
-                const onlyTimeMayChange = !needsReview && definition?.kind === 'schedule'
-                    && base.triggers.find(trigger => trigger.id === triggerId)?.kind === 'schedule';
-                const changed = (next: unknown, saved: unknown) => !onlyTimeMayChange || !sameStrictJsonValue(next, saved);
+                // Schedule edits and habit cadence edits keep the existing setup. Send only fields the person edited.
+                const patchChangedFields = !needsReview && (accountReviewHabit || (definition?.kind === 'schedule'
+                    && base.triggers.find(trigger => trigger.id === triggerId)?.kind === 'schedule'));
+                const changed = (next: unknown, saved: unknown) => !patchChangedFields || !sameStrictJsonValue(next, saved);
                 const saved = await updateWorkflowTrigger({
                     automationId: set.automationId,
                     ...(triggerId === null ? {} : { triggerId }),
                     expectedRevision,
                     ...(needsReview ? { confirmLegacyConversion: true } : {}),
                     patch: {
-                        ...(!onlyTimeMayChange && base.context ? (({ workspace: _workspace, inlineDefinition: _inlineDefinition, inlineSavedBy: _inlineSavedBy, onComplete: _onComplete,
+                        ...(!patchChangedFields && base.context ? (({ workspace: _workspace, inlineDefinition: _inlineDefinition, inlineSavedBy: _inlineSavedBy, onComplete: _onComplete,
                             actionApprovals: _actionApprovals, actionAsks: _actionAsks, deploymentTriggers: _deploymentTriggers,
                             approvalProfileId: _approvalProfileId, approvalProfileChosen: _approvalProfileChosen,
                             workflowTarget: _workflowTarget, presetTarget: _presetTarget,
                             ...context }) => context)(base.context) : {}),
-                        ...(deploymentTrigger ? { actionApproval: actionApproval ?? savedActionApproval } : {}),
+                        ...(nextApproval === undefined ? {} : { actionApproval: nextApproval }),
                         ...(managedGithubRepositoryId === undefined ? {} : { managedGithubRepositoryId }),
                         ...(deploymentTrigger && branch !== (deploymentTrigger.branch ?? '')
                             ? { deployment: buildDeploymentPushFilter(branch, deploymentTrigger) } : {}),
@@ -623,8 +674,13 @@ type NewAccountTriggerPopoverProps = Readonly<{
     /** Opened from a Machine's own Triggers section: Runs on starts at that Machine. */
     initialProject?: WorkflowRunsOnTargetV1;
     initialActionTargets?: readonly TriggerTargetV1[];
+    askByDefault?: boolean;
     /** The Library's New schedule entry starts at the schedule picker. */
     scheduleOnly?: true;
+    /** The saved Data View New schedule was opened for: chosen for a cloud read, named in the prompt anywhere else. */
+    initialDataView?: HostedDataViewSelection;
+    /** The Account's sets that Data View's own saved schedules are among: listed above the new one. */
+    savedSchedules?: Readonly<{ sets: readonly WorkflowTriggerSetV1[]; onOpen: (schedule: SavedDataViewSchedule) => void }>;
     /** A Machine schedule opened inside a Workflow is added to that Workflow's unsaved draft. */
     onAddWorkflowSchedule?: (when: Extract<TriggerWhenValue, { kind: 'schedule' }>, project: WorkflowRunsOnTargetV1 | null) => void;
 }>;
@@ -712,14 +768,25 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
     const [draftProject, setProject] = React.useState<WorkflowRunsOnTargetV1 | null>(() =>
         deploymentSchedule ? null : props.initialProject ?? null);
     const project = deploymentSchedule ? props.initialProject ?? null : draftProject;
-    const [cloud, setCloud] = React.useState(false);
+    const [wantsCloud, setCloud] = React.useState(props.initialDataView !== undefined);
+    const offersCloudRunner = props.scheduleOnly === true && !deploymentSchedule;
+    const offersProvisioning = () => props.accountLifetime !== null && canArmWorkflowAwayFromOwnComputers()
+        && props.onAddWorkflowSchedule === undefined && Platform.OS !== 'web';
+    const brokerAvailable = usePrivateBrokerAvailable(props.accountLifetime?.scope.serverId,
+        (offersCloudRunner || offersProvisioning()) && props.accountLifetime !== null);
+    const cloud = brokerAvailable && wantsCloud;
     const [fundedProvisioning, setFundedProvisioning] = React.useState(false);
-    const [view, setView] = React.useState<HostedDataViewSelection | null>(null);
+    const [view, setView] = React.useState<HostedDataViewSelection | null>(props.initialDataView ?? null);
     const [delivery, setDelivery] = React.useState<HostedScheduleDeliveryDraft>(initialHostedScheduleDelivery);
     const cloudDraft = React.useRef<ReturnType<typeof newHostedDataViewAutomationDraft> | null>(null);
+    // Once the Home holds the schedule, only that exact save can be retried, for the Account that made it.
+    const [committed, setCommitted] = React.useState<Readonly<{
+        saved: NonNullable<ReturnType<typeof readCommittedHostedDataViewSchedule>>;
+        draft: ReturnType<typeof newHostedDataViewAutomationDraft>;
+        lifetime: ServerAccountScopeLifetime;
+    }> | null>(null);
     const receipt = useWorkflowTriggerWriteReceipt(props.accountLifetime, () => fireAndForget(sync.refreshAutomations()));
-    const offersProvisioning = () => canArmWorkflowAwayFromOwnComputers() && props.onAddWorkflowSchedule === undefined && Platform.OS !== 'web';
-    const canChooseProvisioning = () => offersProvisioning() && !cloud && project?.sessionPlacement?.kind === 'preset';
+    const canChooseProvisioning = () => offersProvisioning() && brokerAvailable && !cloud && project?.sessionPlacement?.kind === 'preset';
     // A computer from the Home starts a Run's Sessions without the person's Before triggers. The answer is
     // asked for when the popover opens and enters the row only with a choice made here, so a late one moves nothing.
     const beforeTriggers = React.useRef(false);
@@ -736,9 +803,16 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
         return () => { active = false; };
     }, [beforeTriggersLifetime]);
     const cloudLifetime = props.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : props.accountLifetime;
+    const { savedSchedules, initialDataView } = props;
+    const saved = savedSchedules && initialDataView && !committed
+        ? readSavedDataViewSchedules(savedSchedules.sets, initialDataView.artifactId) : [];
     return (
         <TriggerPopover
             testID="workflows-column-new-trigger-popover"
+            savedSection={savedSchedules && saved.length > 0 ? {
+                title: t('workflows.triggers.hosted.savedSchedules'),
+                content: <SavedDataViewSchedules schedules={saved} onOpen={savedSchedules.onOpen} />,
+            } : undefined}
             newTitle={t(props.scheduleOnly ? 'workflows.triggers.hosted.newSchedule' : 'workflows.triggers.editor.title')}
             submitNotice={readEnvironmentScheduleAuthoring(props.scheduleEnvironment).notice}
             submitLabel={t(cloud && delivery.outcome === 'alert' ? 'workflows.bi.scheduledCreateAlert'
@@ -752,6 +826,7 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
             initialWhen={eventSeed ? { kind: 'pluginEvent', value: null, eventRef: eventSeed.eventRef } : undefined}
             initialEventSeed={eventSeed}
             initialActionTargets={props.initialActionTargets}
+            initialPrompt={props.initialDataView && t('workflows.triggers.hosted.viewPrompt', { title: props.initialDataView.title })}
             accountLifetime={props.accountLifetime}
             serverId={props.accountLifetime?.scope.serverId}
             workflowOptions={thenOptions.workflowOptions}
@@ -759,17 +834,28 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
             sessionPlacement={project?.sessionPlacement}
             directory={project?.directory ?? null}
             showThen={!cloud && props.onAddWorkflowSchedule === undefined}
+            scheduledActionApproval={{ project, askByDefault: props.askByDefault }}
             recurringScheduleTimezone={cloud ? 'UTC' : undefined}
             hostComplete={cloud ? view !== null && (delivery.outcome === 'read'
-                || (delivery.destination !== null && delivery.credential !== null
-                    && (delivery.outcome === 'digest' || delivery.condition !== null)))
+                || readHostedScheduleDelivery(delivery) !== undefined)
                 : props.onAddWorkflowSchedule !== undefined || project !== null}
-            setRows={(when) => <>
+            lockWhileSubmitting={cloud}
+            committedSchedule={committed ? {
+                ...committed.saved,
+                retry: async () => {
+                    if (!committed.lifetime.isCurrent()) return false;
+                    if (!await saveHostedDataViewAutomation(committed.draft, 'retry_committed', committed.lifetime)) return false;
+                    fireAndForget(sync.refreshAutomations());
+                },
+            } : undefined}
+            setRows={(when) => committed ? <Item testID="workflows-column-new-trigger-committed-view" mode="info"
+                title={t('workflows.triggers.hosted.view')} detail={view?.title} showChevron={false} /> : <>
                 {deploymentSchedule ? <EnvironmentTriggerController testID="workflows-column-new-trigger-runs-on"
                     environment={deploymentSchedule} /> : <TriggerRunsOnRow
                     testID="workflows-column-new-trigger-runs-on"
                     target={project}
                     copyOnceScheduleWarning={when.kind === 'schedule'}
+                    allowRestrictedSchedule={when.kind === 'schedule' && !props.scheduleEnvironment && !props.deploymentEnvironment}
                     onChange={(next) => {
                         setProject(next);
                         setFundedProvisioning(false);
@@ -777,7 +863,7 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                     }}
                     accountLifetime={props.accountLifetime}
                     description={t('workflows.triggers.editor.runsOnAccountDescription')}
-                    cloudPlacement={props.scheduleOnly && when.kind === 'schedule' ? { selected: cloud, onChange: setCloud } : undefined}
+                    cloudPlacement={offersCloudRunner && brokerAvailable && when.kind === 'schedule' ? { selected: cloud, onChange: setCloud } : undefined}
                 />}
                 {cloud && <HostedDataViewPicker testID="workflows-column-new-trigger-data-view"
                     accountLifetime={props.accountLifetime} selected={view} onChange={(selection) => {
@@ -810,15 +896,18 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                     if (write.trigger?.kind !== 'schedule' || view === null) return false;
                     const lifetime = props.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : props.accountLifetime;
                     if (!lifetime?.isCurrent()) return false;
-                    if (!cloudDraft.current && delivery.outcome !== 'read') {
-                        const { destination, credential, condition, outcome } = delivery;
-                        if (!destination || !credential || (outcome === 'alert' && !condition)) return false;
-                        const selection = await prepareHostedDataViewDelivery(destination, credential, lifetime);
-                        cloudDraft.current = newHostedDataViewAutomationDraft(view.artifactId, condition && outcome === 'alert'
-                            ? { kind: 'alert', condition, destination, selection } : { kind: 'digest', destination, selection });
+                    const selectedDelivery = readHostedScheduleDelivery(delivery);
+                    if (delivery.outcome !== 'read' && !selectedDelivery) return false;
+                    const draft = cloudDraft.current ??= newHostedDataViewAutomationDraft(view.artifactId, selectedDelivery);
+                    let created = false;
+                    try {
+                        created = await saveHostedDataViewAutomation(draft, write.trigger, lifetime,
+                            value.then.kind === 'notifyMe' ? value.then.title : undefined);
+                    } finally {
+                        const saved = created ? null : readCommittedHostedDataViewSchedule(draft);
+                        if (saved) setCommitted({ saved, draft, lifetime });
                     }
-                    cloudDraft.current ??= newHostedDataViewAutomationDraft(view.artifactId);
-                    if (!await saveHostedDataViewAutomation(cloudDraft.current, write.trigger, lifetime)) return false;
+                    if (!created) return false;
                     fireAndForget(sync.refreshAutomations());
                     return;
                 }
@@ -845,6 +934,7 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                     executionTarget: buildTriggerExecutionTarget(value.then, receipt.refused?.set.context?.executionTarget
                         ?? (props.initialActionTargets ? { kind: 'detached_run' } : undefined)),
                     inputs: write.inputs,
+                    ...(write.actionApproval === undefined ? {} : { actionApproval: write.actionApproval }),
                     ...(deploymentEnvironment === undefined ? {} : { deploymentEnvironment }),
                     ...(useFundedProvisioning ? { armingCustody: 'hosted', armingIssuer: 'private_provision_broker' } : {}),
                 });

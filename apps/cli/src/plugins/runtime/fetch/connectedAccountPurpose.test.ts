@@ -1,4 +1,6 @@
 import { createServer } from 'node:http';
+import { DatabaseSync } from 'node:sqlite';
+import { QualifiedConnectedAccountMaterialError } from '@happier-dev/cli-common/connectedAccounts/materialError';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createAgentSessionRunnerFactoryBinding } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
 import { createRunnerDaemonPluginServicesHost, projectRunnerDaemonPluginServiceOperationFailure } from '@/daemon/agentRuntime/runnerDaemonPluginServicesHost';
@@ -37,7 +39,8 @@ it.each(['owner', 'origin', 'method', 'stream-withdrawal', 'stream-materializati
     'cancelled-seed', 'cancelled-fragment', 'cancelled-stream-seed', 'cancelled-stream-fragment',
     'request-failure', 'stream-request-failure', 'request-dispatcher-failure',
     'authored-request-failure', 'authored-stream-failure',
-    'cursor-first-refused', 'cursor-follow-up-refused', 'cursor-response-lost', 'cursor-read-refused', 'cursor-computer-read-recovery'] as const)('keeps issued credential custody at the HTTP owner (%s)', async scenario => {
+    'cursor-first-refused', 'cursor-follow-up-refused', 'cursor-response-lost', 'cursor-read-refused', 'cursor-computer-read-recovery',
+    'cursor-computer-key-removed', 'cursor-shared-account-read-recovery'] as const)('keeps issued credential custody at the HTTP owner (%s)', async scenario => {
     const cursor = scenario.startsWith('cursor-');
     const purpose = cursor ? CURSOR_CLOUD_SESSION_PURPOSE : { consumer: { pluginId: 'acme.purpose', localId: 'read' }, purpose: 'read-api' };
     const { consumer } = purpose;
@@ -46,6 +49,10 @@ it.each(['owner', 'origin', 'method', 'stream-withdrawal', 'stream-materializati
     const account = { service, accountId: 'recorded-linker' };
     const origin = cursor ? CURSOR_CLOUD_ORIGIN
         : scenario === 'cloudflare-expiry' ? 'https://api.cloudflare.com' : 'https://api.example.test';
+    const replacementSecret = 'replacement-cursor-boundary-key';
+    let replacementSaved = false;
+    let keyRemoved = false;
+    let missingReads = 0;
     const secret = 'private-"credential\\value';
     const revision = 'csr_abcdefghijklmnopqrstuv';
     const profile: QualifiedConnectedAccountProfileV4 = { ref: account, status: 'connected',
@@ -77,6 +84,10 @@ it.each(['owner', 'origin', 'method', 'stream-withdrawal', 'stream-materializati
             if (scenario === 'stream-materialization-failure' || scenario === 'cancelled-fragment'
                 || scenario === 'cancelled-stream-fragment') throw acquisitionFailure;
             expect(request).toEqual({ kind: 'httpHeaders', origin: origin, headerNames: ['authorization'] });
+            if (keyRemoved) {
+                missingReads += 1;
+                throw new QualifiedConnectedAccountMaterialError('credential_snapshot_unavailable', 'Connected-account credential snapshot is unavailable');
+            }
             credentialRevisionBasis?.captureCredentialRevision(revision);
             if (scenario === 'cloudflare-expiry') {
                 return cloudflareConnectedAccountRuntime.materialize(
@@ -94,7 +105,7 @@ it.each(['owner', 'origin', 'method', 'stream-withdrawal', 'stream-materializati
                     },
                 );
             }
-            return { kind: 'httpHeaders', headers: { authorization: `Bearer ${secret}` } };
+            return { kind: 'httpHeaders', headers: { authorization: `Bearer ${replacementSaved ? replacementSecret : secret}` } };
         }, projectTargetAccounts: unexpected, assertTargetAccountMaterializable: unexpected,
         subscribeInvalidations(listener) {
             invalidations.add(listener);
@@ -124,31 +135,54 @@ it.each(['owner', 'origin', 'method', 'stream-withdrawal', 'stream-materializati
         const followUp = scenario === 'cursor-follow-up-refused';
         const lost = scenario === 'cursor-response-lost';
         const computer = scenario === 'cursor-computer-read-recovery';
-        const readsCursor = computer || scenario === 'cursor-read-refused';
+        const removesKey = scenario === 'cursor-computer-key-removed';
+        const sharesAccount = scenario === 'cursor-shared-account-read-recovery';
+        const readsCursor = computer || removesKey || sharesAccount || scenario === 'cursor-read-refused';
+        const otherAgentId = 'bc-00000000-0000-0000-0000-000000000002';
+        const refusedReadPath = `${firstPath}/${otherAgentId}/runs/older-run`;
         const refusedPath = readsCursor ? null : followUp ? followUpPath : firstPath;
         let runReadStatus = 200;
         const scheduledResponses: number[] = [];
         const automaticReads: number[] = [];
         const submissions: { path: string; authorization: string | null }[] = [];
+        const replacementRequests: { path: string; usesReplacement: boolean }[] = [];
+        let recoveredAfterReopen = false;
+        const vendorRequests: string[] = [];
         const adapter = createFetchPluginHttpRuntime(async (url, init) => {
             const path = new URL(url).pathname;
+            vendorRequests.push(path);
+            if (sharesAccount && !replacementSaved && (path === refusedReadPath || path === followUpPath + '/run-one')) {
+                expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${secret}`);
+                return Response.json({ error: { code: 'invalid_api_key' } }, { status: 401 });
+            }
+            if (sharesAccount && path === refusedReadPath) return Response.json({ id: 'older-run', agentId: otherAgentId, status: 'RUNNING' });
+            if (replacementSaved) {
+                replacementRequests.push({ path, usesReplacement: new Headers(init?.headers).get('authorization') === `Bearer ${replacementSecret}` });
+                if (path === followUpPath + '/run-two/cancel') return Response.json({ id: 'run-two' }, { status: 202 });
+                if (path === followUpPath + '/run-two') return Response.json({
+                    id: 'run-two', agentId, ...(recoveredAfterReopen ? { status: 'FINISHED', result: 'Reply after reopening' } : { status: 'RUNNING' }),
+                });
+            }
             if (init?.method === 'POST') {
                 submissions.push({ path, authorization: new Headers(init.headers).get('authorization') });
                 if (path === refusedPath) {
                     if (lost) throw new TypeError('Connection lost after dispatch');
                     return Response.json({ error: { code: 'invalid_api_key' } }, { status: 401 });
                 }
-                return Response.json({ agent: { id: agentId }, run: { id: 'run-one', agentId, status: 'CREATING' } });
+                return Response.json({ agent: { id: agentId }, run: { id: replacementSaved ? 'run-two' : 'run-one', agentId, status: 'CREATING' } });
             }
             if (path === '/v1/environments/saved-one') return Response.json({ id: 'saved-one', name: 'Named environment' });
             if (readsCursor && path === followUpPath + '/run-one') {
-                expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${secret}`);
+                expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${replacementSaved ? replacementSecret : secret}`);
                 const status = scheduledResponses.shift();
                 if (status !== undefined) automaticReads.push(status);
                 if (status === 200) return Response.json({
                     id: 'run-one', agentId, status: 'FINISHED', result: 'Recovered reply',
                 });
                 return Response.json({ id: 'run-one', agentId, status: 'RUNNING' }, { status: status ?? runReadStatus });
+            }
+            if (sharesAccount && path === refusedReadPath + '/stream') {
+                return new Response(new ReadableStream<Uint8Array>(), { headers: { 'content-type': 'text/event-stream' } });
             }
             if (path.endsWith('/stream')) return new Response(
                 readsCursor ? '' : 'event: result\ndata: {"runId":"run-one","status":"FINISHED","text":"First reply"}\n\n',
@@ -158,9 +192,11 @@ it.each(['owner', 'origin', 'method', 'stream-withdrawal', 'stream-materializati
             throw new Error(`Unexpected Cursor Cloud request ${path}`);
         });
         const unavailable = createUnavailablePluginServices();
+        const connectedAccounts = createStablePluginConnectedAccountsHost(owner).bind(seed, serviceBinding.connectedAccountScopes ?? []);
         const localServices = { ...unavailable,
-            availability: (id: Parameters<typeof unavailable.availability>[0]) => id === 'http'
+            availability: (id: Parameters<typeof unavailable.availability>[0]) => id === 'http' || id === 'connectedAccounts'
                 ? { status: 'available' as const } : unavailable.availability(id),
+            connectedAccounts,
             http: createStablePluginHttpHost({ adapter, purposeHost: host }).bind(seed, serviceBinding) };
         const agent = PluginAgentContributionV2Schema.parse(cursorManifest.contributes.agents?.find(agent => agent.id === consumer.localId));
         const runSession = async (services: typeof localServices) => {
@@ -182,6 +218,138 @@ it.each(['owner', 'origin', 'method', 'stream-withdrawal', 'stream-materializati
                         if (!session.readCloudTranscript) throw new Error('Expected a Cursor cloud transcript reader');
                         const read = session.readCloudTranscript.bind(session, { after: null, signal: seed.signal });
                         const progress = () => events.filter(event => event.kind === 'turn-progress').at(-1);
+
+                        if (removesKey) {
+                            const receipt = events.find(event => event.kind === 'turn-start');
+                            expect(receipt).toMatchObject({ turnId: 'tested', agentTurnId: 'run-one' });
+                            if (!receipt || !receipt.agentTurnId) throw new Error('Expected the retained Cursor turn');
+                            await session.dispose();
+                            keyRemoved = true;
+                            events.length = 0;
+                            const reopened = await runtime.sessions.open({ kind: 'resume', sessionId: 'session', cwd: '/fixture',
+                                providerSessionId: agentId, runtimeDescriptorV1: runtime.sessions.resolveCloudSourceDescriptor({
+                                    kind: 'resume', providerSessionId: agentId,
+                                })!, connectedAccounts: [{ purpose: purpose.purpose, account }],
+                            }, fixture.context);
+                            const turn = new AbortController();
+                            let follow: Promise<void> | undefined;
+                            try {
+                                if (!reopened.readCloudTranscript || !reopened.takeUpCloudTurn) throw new Error('Expected Cursor recovery');
+                                const reportFailure = vi.fn();
+                                const observation = createCloudTranscriptObservation({
+                                    lifetime: seed.signal, committedLocalIds: new Set(),
+                                    readCloudTranscript: reopened.readCloudTranscript.bind(reopened),
+                                    readTurns: async () => ({ latestTurnId: receipt.turnId, turns: [{
+                                        ...receipt, status: 'in_progress' as const,
+                                    }] }),
+                                    async projectReplayEvent() { return true; },
+                                    observeTerminalTurn() {},
+                                });
+                                reopened.watch(event => {
+                                    events.push(event);
+                                    if (event.kind === 'turn-start') follow = observation.followTurn(30, turn.signal, reportFailure);
+                                });
+                                const requestCount = vendorRequests.length;
+                                // The reopened Computer Session hands its stored receipt to this owner on subscription.
+                                reopened.takeUpCloudTurn({ turnId: receipt.turnId, agentTurnId: receipt.agentTurnId });
+                                await vi.waitFor(() => expect(progress()).toMatchObject({
+                                    turnId: 'tested', retry: { reason: 'authentication_required' },
+                                }), { timeout: 1_500, interval: 10 });
+                                // The reopened stream and its trailing GET each try once. The follower must also retry.
+                                await vi.waitFor(() => expect(missingReads).toBeGreaterThanOrEqual(4), { timeout: 1_500, interval: 10 });
+                                expect(vendorRequests).toHaveLength(requestCount);
+                                expect(events.filter(event => event.kind === 'turn-progress' && event.retry)).toHaveLength(1);
+                                keyRemoved = false;
+                                replacementSaved = true;
+                                scheduledResponses.push(200);
+                                await vi.waitFor(() => {
+                                    expect(events).toContainEqual(expect.objectContaining({
+                                        kind: 'transcript-message-committed', role: 'assistant', text: 'Recovered reply',
+                                    }));
+                                    expect(progress()).not.toHaveProperty('retry');
+                                }, { timeout: 1_500, interval: 15 });
+                                expect(replacementRequests).toContainEqual({ path: followUpPath + '/run-one', usesReplacement: true });
+                                expect(reportFailure).not.toHaveBeenCalled();
+                                expect(submissions).toEqual([{ path: firstPath, authorization: `Bearer ${secret}` }]);
+                            } finally {
+                                turn.abort();
+                                await follow;
+                                await reopened.dispose();
+                            }
+                            return;
+                        }
+
+                        if (sharesAccount) {
+                            const otherFixture = createAcpSessionRuntimeContextFixture({ agent, pluginId, sessionId: 'other-session',
+                                directory: '/fixture', signal: seed.signal, services,
+                                protocols: { acp: { open: unexpected, openExecutionRunConversationV1: unexpected } } });
+                            const other = await runtime.sessions.open({ kind: 'resume', sessionId: 'other-session', cwd: '/fixture',
+                                providerSessionId: otherAgentId, runtimeDescriptorV1: runtime.sessions.resolveCloudSourceDescriptor({
+                                    kind: 'resume', providerSessionId: otherAgentId,
+                                })!, connectedAccounts: [{ purpose: purpose.purpose, account }],
+                            }, otherFixture.context);
+                            const store = new DatabaseSync(':memory:');
+                            store.exec('CREATE TABLE reply (id TEXT PRIMARY KEY, text TEXT NOT NULL)');
+                            const writeReply = store.prepare('INSERT INTO reply (id, text) VALUES (?, ?)');
+                            const refusedTurn = new AbortController();
+                            try {
+                                if (!other.takeUpCloudTurn || !other.readCloudTranscript) throw new Error('Expected a Cursor cloud turn reader');
+                                other.takeUpCloudTurn({ turnId: 'older-turn', agentTurnId: 'older-run' });
+                                const makeObservation = (readCloudTranscript: NonNullable<typeof session.readCloudTranscript>) =>
+                                    createCloudTranscriptObservation({
+                                        lifetime: seed.signal, accountKey: `${service.pluginId}/${service.localId}:${account.accountId}`,
+                                        committedLocalIds: new Set(), readCloudTranscript,
+                                        async projectReplayEvent() { return true; },
+                                        observeTerminalTurn() {},
+                                    });
+                                const refused = makeObservation(other.readCloudTranscript.bind(other));
+                                const receiving = makeObservation(session.readCloudTranscript.bind(session));
+                                const reportFailure = vi.fn();
+                                const follow = refused.followTurn(160, refusedTurn.signal, reportFailure);
+                                let receive: Promise<void> | undefined;
+                                const vendorReads = () => vendorRequests.filter(path => path === refusedReadPath || path === followUpPath + '/run-one');
+                                try {
+                                    await vi.waitFor(() => expect(vendorReads()).toContain(refusedReadPath), { timeout: 1_500, interval: 5 });
+                                    const beforePause = vendorReads().length;
+                                    receive = receiving.followTurn(15, refusedTurn.signal, reportFailure);
+                                    // The second follower's first read would fall inside the pause set by the first 401.
+                                    await new Promise(resolve => setTimeout(resolve, 70));
+                                    expect(vendorReads()).toHaveLength(beforePause);
+                                    keyRemoved = true;
+                                    const requestCount = vendorRequests.length;
+                                    await vi.waitFor(() => expect(progress()).toMatchObject({
+                                        turnId: 'tested', retry: { reason: 'authentication_required' },
+                                    }), { timeout: 1_500, interval: 10 });
+                                    expect(vendorRequests).toHaveLength(requestCount);
+                                    session.watch(event => {
+                                        if (event.kind === 'transcript-message-committed' && event.role === 'assistant') {
+                                            writeReply.run(event.messageId, event.text);
+                                        }
+                                    });
+                                    replacementSaved = true;
+                                    scheduledResponses.push(200);
+                                    keyRemoved = false;
+                                    await vi.waitFor(() => expect(store.prepare('SELECT id FROM reply').all()).toEqual([{ id: 'run-one' }]),
+                                        { timeout: 2_000, interval: 10 });
+                                    expect(replacementRequests).toContainEqual({ path: followUpPath + '/run-one', usesReplacement: true });
+                                    expect(store.prepare('SELECT id, text FROM reply').all()).toEqual([{
+                                        id: 'run-one', text: 'Recovered reply',
+                                    }]);
+                                    expect(reportFailure).not.toHaveBeenCalled();
+                                    expect(submissions).toEqual([{ path: firstPath, authorization: `Bearer ${secret}` }]);
+                                } finally {
+                                    refusedTurn.abort();
+                                    await Promise.all([follow, receive]);
+                                }
+                            } finally {
+                                try { await other.dispose(); }
+                                finally {
+                                    store.close();
+                                    await otherFixture.dispose();
+                                }
+                            }
+                            return;
+                        }
 
                         if (computer) {
                             scheduledResponses.push(503, 401, 200);
@@ -213,6 +381,36 @@ it.each(['owner', 'origin', 'method', 'stream-withdrawal', 'stream-materializati
                                 turn.abort();
                                 await follow;
                             }
+
+                            replacementSaved = true;
+                            await expect(send('second')).resolves.toEqual({ status: 'admitted' });
+                            if (!session.cancel) throw new Error('Expected the cloud Session to support cancellation');
+                            await expect(session.cancel({ turnId: 'second', reason: 'user' })).resolves.toMatchObject({
+                                status: 'requested', providerStopAccepted: true,
+                            });
+                            await session.dispose();
+                            recoveredAfterReopen = true;
+                            const reopened = await runtime.sessions.open({ kind: 'resume', sessionId: 'session', cwd: '/fixture',
+                                providerSessionId: agentId, runtimeDescriptorV1: runtime.sessions.resolveCloudSourceDescriptor({
+                                    kind: 'resume', providerSessionId: agentId,
+                                })!, connectedAccounts: [{ purpose: purpose.purpose, account }],
+                            }, fixture.context);
+                            try {
+                                if (!reopened.readCloudTranscript) throw new Error('Expected a Cursor cloud transcript reader');
+                                await expect(reopened.readCloudTranscript({ after: null, signal: seed.signal,
+                                    retainedTurn: { turnId: 'second', agentTurnId: 'run-two' },
+                                })).resolves.toMatchObject({ status: 'replay', events: expect.arrayContaining([
+                                    expect.objectContaining({ text: 'Reply after reopening' }),
+                                ]) });
+                            } finally { await reopened.dispose(); }
+                            expect(submissions.map(({ path }) => path)).toEqual([firstPath, followUpPath]);
+                            expect(replacementRequests).toEqual(expect.arrayContaining([
+                                { path: followUpPath, usesReplacement: true },
+                                { path: followUpPath + '/run-two/stream', usesReplacement: true },
+                                { path: followUpPath + '/run-two/cancel', usesReplacement: true },
+                                { path: followUpPath + '/run-two', usesReplacement: true },
+                            ]));
+                            expect(replacementRequests.every(request => request.usesReplacement)).toBe(true);
                             return;
                         }
 
@@ -250,7 +448,7 @@ it.each(['owner', 'origin', 'method', 'stream-withdrawal', 'stream-materializati
                 } finally { await session.dispose(); }
             } finally { await fixture.dispose(); }
         };
-        if (computer) {
+        if (computer || removesKey) {
             await withTempDir('cursor-runner-http-', async happyHomeDir => {
                 const retainedAgent = createAgentSessionRunnerFactoryBinding({
                     v: 1, pluginId, pluginVersion: '1.0.0', agentId: `${pluginId}/${consumer.localId}`,

@@ -337,7 +337,7 @@ export function ServicesSpecimen(props: Readonly<{ phone: boolean; scan?: 'denie
                                     details: { establishmentFailure: START_FAILURES[props.startFailure!] } }) : NOOP}
                                 onTerminateDetectedService={NOOP}
                                 onForgetDetectedService={onForget}
-                                onCopyServiceUrl={async () => true}
+                                onCopyServiceUrl={async () => ({ kind: 'succeeded' })}
                                 publicPreviewState={props.temporary ? TEMPORARY_PREVIEWS[props.temporary] : PUBLIC_PREVIEW}
                                 {...(props.temporary ? { publicPreviewCapabilityDisabledReasons: props.temporary === 'publicAddress' ? HOME_PUBLIC_ADDRESS_SHARING : HOME_QUICK_TUNNEL_SHARING } : {})}
                                 {...(props.remote ? { previewState: PREVIEWS_UNREACHABLE } : {})}

@@ -68,7 +68,7 @@ export const ArtifactSharedFolderReparentResponseV1Schema = lazyZodSchema(() => 
 
 const placementAudience = lazyZodSchema(() => z.strictObject({ accountId: id, displayName: z.nullable(z.string()) }));
 export type ArtifactSharedFolderPersonV1 = z.infer<typeof placementAudience>;
-/** Everybody who can open an item now and couldn't before, also through a parent folder the caller can't see. */
+/** Newly eligible people the mover can see, using the same audience projection as the preview. */
 const accessGained = lazyZodSchema(() => z.optional(z.array(placementAudience)));
 /** The Home lists them for the folder, but the owner's record doesn't name them. They wait until the owner shares the item or the folder with them. */
 const accessWaiting = accessGained;
@@ -79,10 +79,15 @@ const gainedResult = lazyZodSchema(() => z.object({ accessGained }));
 export const readGainedAccessV1 = (result: unknown): string[] =>
   gainedResult.safeParse(result).data?.accessGained?.map(person => person.accountId) ?? [];
 
-/** Placement stays invisible to Artifact-only readers. */
+/** Placement and its audience follow the existing folder grants reader scope. */
 export const ArtifactSharedFolderPlacementV1Schema = lazyZodSchema(() => z.strictObject({
   folder: z.nullable(ArtifactSharedFolderV1Schema),
+  inheritedAudience: z.optional(z.array(z.strictObject({
+    folderId: id, folderName: name,
+    grants: z.array(z.pick(grant, { principal: true, display: true, groupName: true, accessLevel: true })),
+  }))),
 }));
+export type ArtifactSharedFolderPlacementV1 = z.infer<typeof ArtifactSharedFolderPlacementV1Schema>;
 export const ArtifactSharedFolderPlaceArtifactResponseV1Schema = lazyZodSchema(() => z.extend(ArtifactSharedFolderPlacementV1Schema, {
   prepare: preparation, accessGained, insideOthersFolder,
 }));
@@ -91,7 +96,8 @@ export const ArtifactSharedFolderPlacementPreviewQueryV1Schema = lazyZodSchema((
   includeAccessDowngrade: z.optional(z.literal('1')),
 }));
 export const ArtifactSharedFolderPlacementPreviewV1Schema = lazyZodSchema(() => z.strictObject({
-  currentFolderId: z.nullable(id),
+  /** Omitted when the current folder is hidden. Null means outside all folders. */
+  currentFolderId: z.optional(z.nullable(id)),
   accessGained,
   accessWaiting,
   insideOthersFolder,
@@ -106,12 +112,11 @@ export const ArtifactSharedFolderPlacementPreviewV1Schema = lazyZodSchema(() => 
 }));
 
 export const ArtifactSharedFolderReparentPreviewV1Schema = lazyZodSchema(() => z.extend(ArtifactSharedFolderPlacementPreviewV1Schema, {
-  currentFolderId: z.optional(z.nullable(id)),
   losesAccess: z.boolean(),
 }));
 
 export const ArtifactSharedFolderFailureV1Schema = lazyZodSchema(() => z.strictObject({ error: z.enum([
-  'artifact_folder_not_found', 'artifact_folder_access_forbidden', 'artifact_folder_cycle',
+  'artifact_folder_not_found', 'artifact_folder_access_forbidden', 'artifact_folder_item_sharing_restricted', 'artifact_folder_cycle',
   'artifact_folder_owner_grant_invalid', 'artifact_folder_subject_not_found', 'artifact_folder_subject_ineligible',
 ]) }));
 export type ArtifactSharedFolderFailureV1 = z.infer<typeof ArtifactSharedFolderFailureV1Schema>;

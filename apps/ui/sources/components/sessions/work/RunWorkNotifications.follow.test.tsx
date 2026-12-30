@@ -366,8 +366,10 @@ describe('Run Notify me through personal Follow', () => {
         let currentHeader = header;
         network.setRpcAckResponder(async request => ({ ok: true,
             result: request.method === RPC_METHODS.CAPABILITIES_DESCRIBE ? executionRunCapabilities : currentHeader }));
+        const followReads = owner.reads();
         await act(async () => readDetail()?.markOpened(source));
         expect(owner.writes).toEqual([{ clearOnceDeliveries: true }]);
+        expect(owner.reads()).toBe(followReads);
         expect(owner.follow()).toMatchObject({ policy: { preset: 'quiet' }, persistent: false, once: [remaining], onceDeliveries: [] });
         await vi.waitFor(() => expect(count).toBe(0));
         owner.setOnce([]);

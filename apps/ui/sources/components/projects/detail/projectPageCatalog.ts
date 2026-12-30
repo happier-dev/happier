@@ -38,6 +38,7 @@ export type ProjectPageDescriptor = Readonly<{
 }>;
 
 type ProjectPageCatalogInput = Readonly<{
+    deploymentsVisible?: boolean;
     sidebar?: Omit<ResolveRightSidebarTabsInput, 'scope' | 'activePage'>;
     activePage?: import('@/components/workspaceCockpit/project/projectCockpitState').ProjectPageV1;
     target: Extract<PluginPageTarget, { kind: 'project' }>;
@@ -64,8 +65,9 @@ export function resolveProjectPageCatalogState(input: ProjectPageCatalogInput & 
         const icon = projectPageGlyph(page);
         const href = resolveProjectRoutePathForSurface({ ...input.target, surface: page });
         const prior = previous.get(page);
-        return prior?.kind === 'builtin' && prior.title === title && prior.icon === icon && prior.href === href ? prior
-            : Object.freeze({ id: page, title, icon, href, kind: 'builtin' as const, disabledReason: null, visible: true,
+        const visible = page !== 'deployments' || input.deploymentsVisible !== false;
+        return prior?.kind === 'builtin' && prior.title === title && prior.icon === icon && prior.href === href && prior.visible === visible ? prior
+            : Object.freeze({ id: page, title, icon, href, kind: 'builtin' as const, disabledReason: null, visible,
                 ...(page === 'overview' ? { allowedPlacements: OVERVIEW_PLACEMENTS } : {}),
                 ...(HEADER_PAGES.has(page) ? {} : { defaultPlacement: 'overflow' as const }),
                 selection: Object.freeze({ kind: 'builtin' as const, page }) });

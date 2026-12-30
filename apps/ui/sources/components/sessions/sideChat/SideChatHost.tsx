@@ -3,21 +3,31 @@ import { useShallow } from 'zustand/react/shallow';
 import { Keyboard, Platform, TextInput, View, useWindowDimensions, type LayoutChangeEvent, type ViewStyle } from 'react-native';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { HAPPIER_ICON_BUTTON_SIZE, resolveFloatingWindowRect, resolveHappierTitleRowInsetPx, type FrameRect } from '@happier-dev/plugin-ui/presentation';
 
 import { useCurrentRoutePathnameSelector } from '@/components/appShell/workspace/currentRouteLocation';
-import { claimSideChatCurrentUiRoute } from '@/components/appShell/currentUiContext/sideChatCurrentUiRoute';
+import {
+    claimSideChatCurrentUiRoute,
+    readClaimedSideChatRenderer,
+    readSideChatRendererBinding,
+    readSideChatRendererId,
+    subscribeSideChatRendererId,
+} from '@/components/appShell/currentUiContext/sideChatCurrentUiRoute';
 import { useOptionalCurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import type { CurrentUiContextRecordRef } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import { AppShellTailSlot } from '@/components/navigation/shell/appShellTail';
 import { DESKTOP_SIDEBAR_CHROME_ICON_GLYPH_SIZE_PX } from '@/components/navigation/shell/desktopChrome/desktopChromeMetrics';
 import { useComposerKeyboardLayout } from '@/components/sessions/keyboardAvoidance';
+import { resolveKeyboardHeightWithinScaffold } from '@/components/sessions/keyboardAvoidance/composerKeyboardGeometry';
 import { ReportComposerBandHeightContext, ReportComposerBottomSheetHeightContext } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardContext';
-import { useSideChatBodyTakenOver } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
+import { findLast } from '@/utils/findLast';
+import { appendHostComposerAttachment, useSideChatBodyTakenOver } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { ChromeGlyph } from '@/components/ui/icons/chromeGlyphInk';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
+import { useHorizontalSafeAreaContentPadding } from '@/components/navigation/safeArea/HorizontalSafeArea';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { DEFAULT_RIGHT_PREFERRED_PX, DEFAULT_SESSION_MIN_PX } from '@/components/ui/panels/paneBreakpoints';
@@ -26,8 +36,15 @@ import { resolveOverlayPointerEvents } from '@/components/ui/overlays/resolveOve
 import { ResizableDockedPane } from '@/components/ui/panels/ResizableDockedPane';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { VOICE_ORB_Z_INDEX } from '@/components/voice/presence/voicePresenceGeometry';
-import { useReportSessionCockpitComposerChromeHeight, useReportSessionCockpitPageFloatingCover, useSessionCockpitPageBottomClearance } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
+import { resolveVoicePresenceContentBottom, VOICE_ORB_Z_INDEX } from '@/components/voice/presence/voicePresenceGeometry';
+import {
+    useReportSessionCockpitComposerChromeHeight,
+    useReportSessionCockpitPageFloatingCover,
+    useSessionCockpitComposerChromeHeight,
+    useSessionCockpitComposerChromeTop,
+    useSessionCockpitPageBottomClearance,
+    useSessionCockpitTranscriptBottomClearance,
+} from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { readDocumentFocusReturnTarget, readPressFocusReturnTarget, restoreFocusToBestTarget, type FocusReturnTarget } from '@/keyboard/focusReturn';
 import { Modal } from '@/modal';
 import { resolveSideChatFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -43,8 +60,10 @@ import { storage } from '@/sync/domains/state/storageStore';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { t } from '@/text';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { useKeyboardHeight } from '@/hooks/ui/useKeyboardHeight';
 import { EntityDragDropLayerProvider, TreeDropOutline, useEntityDragDropRuntime, useEntityDropDomBinding, useEntityDropTargetState,
     type WindowBounds } from '@/components/ui/treeDragDrop';
 import { useOptionalWorkspaceNavigation, useWorkspaceRouterFacts, type WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
@@ -68,11 +87,11 @@ import { resolveSideChatFloatingMinHeight } from './sideChatFloatingMinHeight';
 import { SIDE_CHAT_CONTEXT_CHIP_MIN_HEIGHT, SideChatContextChip, SideChatSessionContext, SideChatSheetGrabber, SideChatWindowSurface, SideChatWindowTitle, type SideChatDraftIdentity, type SideChatPinTitle } from './SideChatWindowChrome';
 import { SIDE_CHAT_SHEET_LARGE as SHEET_LARGE, SIDE_CHAT_SHEET_MEDIUM as SHEET_MEDIUM, type SideChatSheetDetentChange } from './sideChatSheetDetent';
 import { useKeyboardShortcutHandlers } from '@/keyboard/KeyboardShortcutProvider';
-import { registerSideChatActionOwner } from './sideChatActionOwner';
+import { isPresentedSideChatBody, registerSideChatActionOwner } from './sideChatActionOwner';
 import { createSideChatLauncherDropTarget } from './sideChatEntityDrop';
 import { subscribeSideChatSessionRetirement } from '@/sync/domains/session/sideChatDeviceState';
 import { readSideChatDeviceState, saveSideChatDeviceState } from './sideChatDeviceState';
-import { createSideChatPresentation, isSideChatBodyVisible, isSideChatOpenPresented, isSideChatOverlayPresented, sideChatFloatingDragLayer, type SideChat, type SideChatFrame, type SideChatOpenResult, type SideChatPlacement, type SideChatPresentation } from './sideChatPresentation';
+import { createSideChatPresentation, isSideChatBodyVisible, isSideChatOpenPresented, isSideChatOverlayPresented, isSideChatPinnedToOtherRecord, sideChatFloatingDragLayer, type SideChat, type SideChatFrame, type SideChatOpenResult, type SideChatPlacement, type SideChatPresentation } from './sideChatPresentation';
 import { openSideChatFromUi } from './openSideChatFromUi';
 import { useSideChatSwitcherShortcut } from './useSideChatSwitcherShortcut';
 
@@ -270,6 +289,27 @@ function useSideChatPresentationHost(enabled: boolean, desktop: boolean) {
     React.useLayoutEffect(() => {
         if (lifetime && presentation) return subscribeSideChatSessionRetirement(lifetime.scope, presentation.retireSession);
     }, [lifetime, presentation]);
+    React.useLayoutEffect(() => {
+        if (!lifetime || !presentation) return;
+        let lastConnectedRendererId = readSideChatRendererId();
+        return subscribeSideChatRendererId(rendererId => {
+            if (!rendererId || rendererId === lastConnectedRendererId) return;
+            const reconnectFromRendererId = lastConnectedRendererId;
+            lastConnectedRendererId = rendererId;
+            if (!reconnectFromRendererId || !lifetime.isCurrent()) return;
+
+            const { sessions } = storage.getState();
+            for (const { address } of presentation.read()) {
+                if (readClaimedSideChatRenderer(sessions[address.sessionId]) !== reconnectFromRendererId) continue;
+                void claimSideChatCurrentUiRoute({
+                    ...lifetime.scope,
+                    sessionId: address.sessionId,
+                    reconnectFromRendererId,
+                    isCallerCurrent: lifetime.isCurrent,
+                });
+            }
+        });
+    }, [lifetime, presentation]);
     return { lifetime, presentation };
 }
 
@@ -287,6 +327,8 @@ function selectSideChatRecordBinding(session: Session | null) {
 }
 
 type SwitcherAnchor = React.RefObject<unknown>;
+type SwitcherRecordDraft = Readonly<{ draftId: string; record: CurrentUiContextRecordRef }>;
+type ToggleSwitcher = (anchor: SwitcherAnchor, origin?: FocusReturnTarget, fromDraft?: boolean) => void;
 type SeededDraft = Parameters<NonNullable<React.ContextType<typeof SideChatContext>>['openDraft']>[1];
 type ActiveSideChatDraft = Readonly<{
     owner: SideChatPresentation;
@@ -321,7 +363,7 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
     const registerLauncherControl = React.useCallback((target: FocusReturnTarget) => { launcherControl.current = target; }, []);
     const focusOrigin = React.useRef<FocusReturnTarget>(null);
     const switcherOrigin = React.useRef<{ owner: SideChatPresentation; target: FocusReturnTarget } | null>(null);
-    const [switcher, setSwitcher] = React.useState<{ owner: SideChatPresentation; anchor: SwitcherAnchor } | null>(null);
+    const [switcher, setSwitcher] = React.useState<{ owner: SideChatPresentation; anchor: SwitcherAnchor; recordDraft?: SwitcherRecordDraft } | null>(null);
     const [draft, setDraft] = React.useState<ActiveSideChatDraft | null>(null);
     const uiContext = useOptionalCurrentUiContextReader();
     const draftPresented = React.useRef<typeof draft>(null);
@@ -348,13 +390,17 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
         switcherOrigin.current = null;
         setSwitcher(null);
     }, []);
-    const toggleSwitcher = React.useCallback((anchor: SwitcherAnchor = launcher, origin?: FocusReturnTarget) => {
+    const toggleSwitcher = React.useCallback((anchor: SwitcherAnchor = launcher, origin?: FocusReturnTarget, fromDraft = false) => {
         if (!presentation || !lifetime?.isCurrent()) return;
         switcherOrigin.current = { owner: presentation, target: origin
             ?? (typeof document === 'undefined' ? null : readDocumentFocusReturnTarget(document))
             ?? launcherControl.current };
+        const seed = fromDraft ? draftPresented.current?.seed : undefined;
+        const draftId = seed?.params.draftId;
+        const record = seed?.recordRef;
+        const recordDraft = typeof draftId === 'string' && record ? { draftId, record } : undefined;
         setSwitcher(current => current?.owner === presentation && current.anchor === anchor
-            ? null : { owner: presentation, anchor });
+            ? null : { owner: presentation, anchor, recordDraft });
     }, [lifetime, presentation]);
     const toggleFromShell = React.useCallback(() => toggleSwitcher(), [toggleSwitcher]);
     useSideChatSwitcherShortcut(presentation ? toggleFromShell : undefined);
@@ -373,19 +419,21 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
     }, [coverDraft, presentation]);
     const claimRecord = React.useCallback(async (
         target: SideChatTarget, pin: CurrentUiContextRecordRef | undefined, isCurrent: () => boolean,
+        preserveExistingRecordPin?: boolean,
     ) => {
         if (!lifetime) return { status: 'unavailable' as const, reason: 'side_chat_scope_retired' };
         const session = storage.getState().sessions[target.sessionId];
         // Recipients may read the Session but cannot write its owner's private routing metadata.
-        if (session && !isSessionAccessOwner(session.access, session.accessLevel)) return { status: 'applied' as const };
+        if (session && !isSessionAccessOwner(session.access, session.accessLevel)) return null;
         return claimSideChatCurrentUiRoute({
-            ...target, accountId: lifetime.scope.accountId, recordPin: pin, isCallerCurrent: isCurrent,
+            ...target, accountId: lifetime.scope.accountId, recordPin: pin, preserveExistingRecordPin, isCallerCurrent: isCurrent,
         });
     }, [lifetime]);
     const open = React.useCallback(async (
         target: SideChatTarget,
         recordRef?: CurrentUiContextRecordRef,
         isCallerCurrent: () => boolean = () => true,
+        requireSavedRecord?: true,
     ): Promise<SideChatOpenResult> => {
         if (!presentation || !lifetime || !areServerProfileIdentifiersEquivalent(target.serverId, lifetime.scope.serverId)) {
             return { status: 'unavailable', reason: 'side_chat_target_unavailable' };
@@ -406,8 +454,11 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
                 if (hydrated.kind === 'available') return null;
                 return hydrated.kind === 'awaiting_push' ? hydrated.errorCode : hydrated.errorCode ?? hydrated.cause;
             },
-            claim: (target, pin) => claimRecord(target, pin, isCurrent),
+            claim: (target, pin) => claimRecord(target, pin, isCurrent, requireSavedRecord),
             readSavedRecord: readSavedSideChatRecord,
+            readCurrentRouteClaim: ({ sessionId }) => readSideChatRendererBinding(
+                readClaimedSideChatRenderer(storage.getState().sessions[sessionId]), readSideChatRendererId(),
+            ),
         });
         if (isSideChatOpenPresented(result)) {
             if (fromOutsideOverlay) focusOrigin.current = origin;
@@ -471,10 +522,12 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
         current.seed.onCreated?.(target);
     }, [draftWindowId, lifetime, presentation]);
     const placeDraft = useEventCallback((placement: SideChatPlacement, options?: { remember: boolean }) => {
-        if (!desktopRef.current || !draftVisible) return false;
-        if (options?.remember !== false) presentation?.choosePlacement(placement);
-        setDraft(current => current?.owner === presentation && current.frame.stagger === draftWindowId
-            ? { ...current, frame: { ...current.frame, placement } } : current);
+        const current = draftPresented.current;
+        if (!desktopRef.current || !current || current.owner !== presentation) return false;
+        const { owner, frame } = current;
+        if (options?.remember !== false) owner.choosePlacement(placement);
+        setDraft(draft => draft?.owner === owner && draft.frame.stagger === frame.stagger
+            ? { ...draft, frame: { ...draft.frame, placement } } : draft);
         return true;
     });
     const placeActionDraft = React.useCallback((placement: SideChatPlacement) =>
@@ -503,11 +556,11 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
         if (!presentation || !desktopRef.current) return;
         const current = draftPresented.current;
         const draftFrame = draftVisible && current?.owner === presentation ? current.frame : null;
-        const front = presentation.read().filter(chat => !chat.collapsed).at(-1);
+        const front = findLast(presentation.read(), chat => isPresentedSideChatBody(chat, isWindowPresented));
         const flip = (placement: SideChatPlacement) => placement === 'floating' ? 'docked' : 'floating';
         if (draftFrame && (!front || draftFrame.zOrder >= front.zOrder)) placeDraft(flip(draftFrame.placement));
         else if (front) placeChat(front.address.sessionId, flip(front.placement));
-    }, [draftVisible, placeChat, placeDraft, presentation]);
+    }, [draftVisible, isWindowPresented, placeChat, placeDraft, presentation]);
     useKeyboardShortcutHandlers(React.useMemo(() => presentation && desktop
         ? { 'sideChat.window.togglePlacement': toggleFrontPlacement } : NO_SHORTCUTS, [desktop, presentation, toggleFrontPlacement]));
     const setDraftCollapsed = React.useCallback((collapsed: boolean) => {
@@ -546,9 +599,10 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
                 ? { ...draft, frame: { ...draft.frame, zOrder: raised.zOrder } } : draft);
         }
     });
+    const draftRecordRef = activeDraft?.seed.recordRef ?? null;
     const value = React.useMemo(() => lifetime && presentation ? {
-        serverId: lifetime.scope.serverId, presentation, open, openDraft, resumeDraft, toggleSwitcher,
-    } : null, [lifetime, presentation, open, openDraft, resumeDraft, toggleSwitcher]);
+        serverId: lifetime.scope.serverId, presentation, draftRecordRef, open, openDraft, resumeDraft, toggleSwitcher,
+    } : null, [lifetime, presentation, draftRecordRef, open, openDraft, resumeDraft, toggleSwitcher]);
     const openActionDraft = React.useCallback((options: Readonly<{ draftId: string; recordRef?: CurrentUiContextRecordRef }>) => (
         lifetime ? openDraft(lifetime.scope, {
             params: { draftId: options.draftId },
@@ -570,6 +624,7 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
     // phone page that draws its own title row claims it for that row (R4-11).
     const inTitleStrip = launcherSlot !== null;
     const phoneLauncher = !desktop && !inTitleStrip;
+    // Outside the strip it floats over the page's corner at any width, a phone held sideways too, so headers keep room.
     const titleRow = useSideChatTitleRowClaims(Boolean(presentation && lifetime && phoneLauncher));
     const titleRowClaimant = titleRow.claimant;
     const inTitleRow = titleRowClaimant !== null;
@@ -604,7 +659,7 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
                 <View style={styles.page} testID="side-chat-page">
                     <SideChatDockedContext.Provider value={sideChatDocked}>
                         <SideChatLauncherSlotContext.Provider value={attachLauncherSlot}>
-                            <SideChatLauncherReserveBoundary reserveActive={Boolean(presentation && lifetime && phoneLauncher)}>
+                            <SideChatLauncherReserveBoundary reserveActive={Boolean(presentation && lifetime && !inTitleStrip)}>
                                 <SideChatInFlowLauncherContext.Provider value={inFlowLauncher}>
                                     {children}
                                 </SideChatInFlowLauncherContext.Provider>
@@ -647,7 +702,7 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
                 </View>
                 {activeSwitcher ? <OpenSideChatSwitcher anchor={activeSwitcher.anchor} close={closeSwitcher}
                     presentation={presentation} scope={lifetime.scope}
-                    onNew={openNew} /> : null}
+                    recordDraft={activeSwitcher.recordDraft} onNew={openNew} /> : null}
             </> : null}
         </View>
     </SideChatContext.Provider>;
@@ -721,14 +776,16 @@ const SideChatLauncherButton = React.memo(function SideChatLauncherButton(props:
     /** In a phone page's own title row, its last trailing control (`SideChatTitleRowLauncherSlot`), in that row's flow. */
     inTitleRow?: boolean;
 }>): React.ReactElement {
-    const insets = useChromeSafeAreaInsets();
+    const { top: topInset } = useChromeSafeAreaInsets();
+    // The App's root already keeps the page column inside the side insets of a phone held sideways.
+    const { paddingRight: sideInset } = useHorizontalSafeAreaContentPadding();
     const { theme } = useUnistyles();
     const { inTitleStrip, inTitleRow = false } = props;
     const launcherStyle = React.useMemo(
         () => inTitleStrip ? styles.launcherInTitleStrip
             : inTitleRow ? undefined
-            : [styles.launcher, { top: insets.top + TITLE_ROW_LAUNCHER_TOP_PX, right: insets.right + theme.space.s8 }],
-        [inTitleRow, inTitleStrip, insets.right, insets.top, theme.space.s8],
+            : [styles.launcher, { top: topInset + TITLE_ROW_LAUNCHER_TOP_PX, right: sideInset + theme.space.s8 }],
+        [inTitleRow, inTitleStrip, sideInset, theme.space.s8, topInset],
     );
     // A Session dragged onto the launcher opens in Side Chat; the switcher and menu stay the keyboard path.
     const runtime = useEntityDragDropRuntime();
@@ -890,7 +947,7 @@ const SideChatActiveOverlay = React.memo(function SideChatActiveOverlay(props: R
     dockHost: HTMLElement | null;
     barHost: HTMLElement | null;
     desktop: boolean;
-    toggleSwitcher: (anchor: SwitcherAnchor, origin?: FocusReturnTarget) => void;
+    toggleSwitcher: ToggleSwitcher;
     minimizeChat: (sessionId: string) => void;
     placeChat: SideChatPresentation['place'];
     openChat: (target: SideChatTarget) => Promise<SideChatOpenResult>;
@@ -954,12 +1011,39 @@ function OpenSideChatSwitcher(props: Readonly<{
     presentation: SideChatPresentation;
     scope: ServerAccountScope;
     onNew: (recordRef?: CurrentUiContextRecordRef) => void;
+    recordDraft?: SwitcherRecordDraft;
 }>) {
-    const { presentation } = props;
+    const { presentation, scope, recordDraft } = props;
     const openFromUi = React.useCallback(async (target: SideChatTarget, record?: CurrentUiContextRecordRef) => {
         const execute = await loadFrontDoorActionExecute();
-        return openSideChatFromUi(execute, target, { expectedAccountId: props.scope.accountId }, record);
-    }, [props.scope.accountId]);
+        const result = await openSideChatFromUi(execute, target, { expectedAccountId: scope.accountId }, record);
+        if (isSideChatOpenPresented(result) && recordDraft
+            && (!record || (record.kind === recordDraft.record.kind && record.id === recordDraft.record.id))
+            && !isSideChatPinnedToOtherRecord(presentation.read(), target.sessionId, recordDraft.record)) {
+            const [{ readNewSessionDraftProjectionFromRepository }, {
+                isCurrentUiContextAttachment, resolveCurrentUiContextAttachmentSeed,
+            }] = await Promise.all([
+                import('../composer/newSessionDraftRepositoryAdapter'),
+                import('../new/attachments/currentUiContextAttachmentSeed'),
+            ]);
+            const draft = readNewSessionDraftProjectionFromRepository({ scope, draftId: recordDraft.draftId })?.draft;
+            const attachment = draft?.composerAttachments?.find(item => isCurrentUiContextAttachment(item.attachment))
+                ?? draft?.composerAttachmentSeeds?.map(resolveCurrentUiContextAttachmentSeed).find(item => item !== null);
+            if (attachment) {
+                // A fresh draft for the same record can have a different attachment instance.
+                const { kind, id } = recordDraft.record;
+                const key = computeCanonicalDomainSeparatedDigest('happier.composer.current-screen.record.v1', [kind, id]);
+                const appended = appendHostComposerAttachment({
+                    scope, ref: { kind: 'session', sessionId: target.sessionId }, attachment: { ...attachment, key },
+                });
+                if (appended.status === 'limitExceeded') {
+                    Modal.alert(t('common.error'), t('plugins.triage.picker.refusal.attachmentLimit')
+                        .replace('{maximum}', formatWithCachedNumberFormatter(appended.maximum)));
+                }
+            }
+        }
+        return result;
+    }, [presentation, recordDraft, scope]);
     const snapshotCache = React.useRef<SwitcherSnapshot>(EMPTY_SWITCHER_SNAPSHOT);
     const readSwitcherSnapshot = React.useCallback((): SwitcherSnapshot => {
         const chats = presentation.read();
@@ -1022,15 +1106,15 @@ const SideChatWindowHeader = React.memo(function SideChatWindowHeader(props: Rea
         testID="side-chat-window-header">
         <SideChatWindowTitle address={props.address} serverId={props.serverId} draftIdentity={props.draftIdentity}
             note={props.pageTookSeat ? t('sideChat.composerOnPage') : null} compact={props.collapsed} renderSettled={renderSettled} />
-        {!props.collapsed ? <IconButton iconName="caret-down" variant="plain" accessibilityLabel={t('sideChat.openSwitcher')}
+        {!props.collapsed ? <IconButton iconName="caret-down" iconSize={ICON_SIZE.xs} variant="plain" accessibilityLabel={t('sideChat.openSwitcher')}
             hasPopup="dialog" testID="side-chat-window-switcher"
             onPress={props.openWindowSwitcher} /> : null}
         {props.desktop && !props.collapsed ? <IconButton iconName={props.placement === 'floating' ? 'sidebar-right-open' : 'arrow-square-out'}
-            variant="plain" accessibilityLabel={t(props.placement === 'floating' ? 'sideChat.dock' : 'sideChat.float')}
+            iconSize={ICON_SIZE.sm} variant="plain" accessibilityLabel={t(props.placement === 'floating' ? 'sideChat.dock' : 'sideChat.float')}
             onPress={props.changePlacement} /> : null}
-        {props.canCollapse && !props.pageTookSeat ? <IconButton iconName={props.collapsed ? 'caret-up' : 'minus'} variant="plain"
+        {props.canCollapse && !props.pageTookSeat ? <IconButton iconName={props.collapsed ? 'caret-up' : 'minus'} iconSize={ICON_SIZE.sm} variant="plain"
             accessibilityLabel={t(props.collapsed ? 'sideChat.restore' : 'sideChat.minimize')} onPress={props.collapsed ? props.restore : props.collapse} /> : null}
-        <IconButton iconName="x" variant="plain" accessibilityLabel={t('common.close')} onPress={props.close} />
+        <IconButton iconName="x" iconSize={ICON_SIZE.sm} variant="plain" accessibilityLabel={t('common.close')} onPress={props.close} />
     </View>;
 });
 
@@ -1066,7 +1150,7 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
     docked: boolean;
     dockHost: HTMLElement | null;
     barHost: HTMLElement | null;
-    toggleSwitcher: (anchor: SwitcherAnchor, origin?: FocusReturnTarget) => void;
+    toggleSwitcher: ToggleSwitcher;
     minimizeChat: (sessionId: string) => void;
     placeChat: SideChatPresentation['place'];
     openChat: (target: SideChatTarget) => Promise<SideChatOpenResult>;
@@ -1143,8 +1227,8 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
         return current ? reclaimProp(current) : undefined;
     }, [reclaimProp]);
     const openWindowSwitcher = React.useCallback(
-        (event: Parameters<typeof readPressFocusReturnTarget>[0]) => toggleSwitcher(anchor, readPressFocusReturnTarget(event)),
-        [toggleSwitcher],
+        (event: Parameters<typeof readPressFocusReturnTarget>[0]) => toggleSwitcher(anchor, readPressFocusReturnTarget(event), sessionId === null),
+        [sessionId, toggleSwitcher],
     );
     const focusOnDockCapture = React.useCallback(() => {
         focus();
@@ -1253,7 +1337,22 @@ const SideChatPhoneBar = React.memo(function SideChatPhoneBar({ header }: { head
     const insets = useChromeSafeAreaInsets();
     const { theme } = useUnistyles();
     const bottomChrome = useSessionCockpitPageBottomClearance();
-    return <View style={[styles.phoneCollapsed, { bottom: Math.max(insets.bottom, bottomChrome) + theme.space.s8 }]}>
+    const composerChromeHeight = useSessionCockpitComposerChromeHeight();
+    const composerTopFromBottom = useSessionCockpitComposerChromeTop();
+    const keyboardHeight = useKeyboardHeight();
+    const transcriptClearance = useSessionCockpitTranscriptBottomClearance();
+    const reservedChrome = Math.max(0, bottomChrome - insets.bottom);
+    const keyboardLift = resolveKeyboardHeightWithinScaffold(keyboardHeight, reservedChrome);
+    const composerClearance = resolveVoicePresenceContentBottom({
+        safeAreaBottom: insets.bottom,
+        bottomChromeHeight: reservedChrome,
+        composerChromeHeight,
+        composerTopFromBottom: composerTopFromBottom > 0 ? composerTopFromBottom + keyboardLift : 0,
+        keyboardHeight,
+        petOffset: 0,
+    });
+    // The docked Island is in bottomChrome. A floating Voice presence reports above the composer.
+    return <View style={[styles.phoneCollapsed, { bottom: composerClearance + transcriptClearance + theme.space.s8 }]}>
         <SideChatWindowSurface shape="bar" focused>{header}</SideChatWindowSurface>
     </View>;
 });

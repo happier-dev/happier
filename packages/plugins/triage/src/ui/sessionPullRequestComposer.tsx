@@ -25,12 +25,14 @@ function PullRequestStatus(props: Readonly<{
   const [open, setOpen] = React.useState(false);
   const model = projectPullRequestGlanceV1(props.binding);
   const unavailable = text('plugins.triage.surface.merge.line.unavailable', 'Status unavailable');
-  const fact = model.freshness.kind === 'unavailable' ? unavailable
-    : model.freshness.kind === 'stale' ? text('plugins.triage.surface.row.stale', 'Stale')
-      : model.checks.kind === 'failing' || model.checks.kind === 'running' ? checksFact(text, model.checks).value
-        : model.merge.kind !== 'unknown' ? mergeFact(text, model.merge, model.branch?.base ?? null).value
-          : model.review.kind === 'changesRequested' || model.review.kind === 'reviewRequired' ? reviewFact(text, model.review).value
-            : model.checks.kind !== 'unknown' ? checksFact(text, model.checks).value : unavailable;
+  const merge = model.merge;
+  const fact = merge.kind === 'merged' || merge.kind === 'closed' ? mergeFact(text, merge, model.branch?.base ?? null).value
+    : model.freshness.kind === 'unavailable' ? unavailable
+      : model.freshness.kind === 'stale' ? text('plugins.triage.surface.row.stale', 'Stale')
+        : model.checks.kind === 'failing' || model.checks.kind === 'running' ? checksFact(text, model.checks).value
+          : merge.kind !== 'unknown' ? mergeFact(text, merge, model.branch?.base ?? null).value
+            : model.review.kind === 'changesRequested' || model.review.kind === 'reviewRequired' ? reviewFact(text, model.review).value
+              : model.checks.kind !== 'unknown' ? checksFact(text, model.checks).value : unavailable;
   const watch = model.watch;
   const watchDetail = watch.kind === 'fixing' || watch.kind === 'exhausted'
     || watch.kind === 'credentials' || watch.kind === 'paused'

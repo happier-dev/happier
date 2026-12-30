@@ -18,7 +18,7 @@ const { Modal } = await import('@/modal');
 let serverId: string;
 const project = { serverId: 'foreign-project-home', projectId: 'qualified-project' };
 const value = { project, reviewedEffectDigest: 'reviewed-effect', approvedAtMs: 17 };
-const listPath = `${PROJECT_TRUST_ROUTE_V1}/list`;
+const listPath = `${PROJECT_TRUST_ROUTE_V1}/list?purpose=all`;
 const readPath = `${PROJECT_TRUST_ROUTE_V1}/read`;
 const mutatePath = `${PROJECT_TRUST_ROUTE_V1}/mutate`;
 beforeEach(async () => {
@@ -80,6 +80,23 @@ describe('Project Trust through the canonical UI Action policy', () => {
         })).toEqual({ ok: true, result: { trust: [{ project, revision: 4, value }] } });
         expect(homes.requestsFor(listPath).map(row => ({ serverId: row.serverId, token: row.token, input: row.input })))
             .toEqual([{ serverId, token: createAccountTokenForTests('approver'), input: { project } }]);
+    });
+    it('lists a Workflow-only Project and withdraws its approvals without setup review data', async () => {
+        homes.answer(serverId, listPath, { body: { rows: [{ project, purpose: 'workflows', revision: 7,
+            content: { t: 'plain', v: { project, digestsByPath: { '.happier/workflows/suite.yaml': 'a'.repeat(64) } } },
+        }] } });
+        homes.answer(serverId, readPath, { body: { status: 'deleted', revision: 5 } });
+        homes.answer(serverId, mutatePath, { select: input => {
+            expect(ProjectTrustMutationRequestV1Schema.parse(input)).toEqual({ project, expectedRevision: 5, content: null });
+            return { body: { status: 'updated', revision: 8, cursor: 9 } };
+        } });
+        const executor = createDefaultActionExecutor();
+        const context = { serverId, expectedAccountId: 'approver', surface: 'ui', authority: 'present_user',
+            presentUserConfirmation: { actionId: 'projects.trust.revoke' } } as const;
+        expect(await executor.execute('projects.trust.list', { project }, { ...context, presentUserConfirmation: undefined }))
+            .toEqual({ ok: true, result: { trust: [{ project, purpose: 'workflows', revision: 7 }] } });
+        expect(await executor.execute('projects.trust.revoke', { project }, context))
+            .toEqual({ ok: true, result: { project, status: 'removed' } });
     });
     it('honors configurable Ask first and exact reviewed revision/digest before Forget', async () => {
         const input = { project, expectedRevision: 4, expectedEffectDigest: value.reviewedEffectDigest };

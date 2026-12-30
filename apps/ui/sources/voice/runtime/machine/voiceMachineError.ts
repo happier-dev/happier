@@ -1,3 +1,4 @@
+import { CODEX_REALTIME_SHARED_ACCOUNT_UNAVAILABLE } from '@happier-dev/protocol/voice/realtime/agentSession';
 import { isHostedVoiceStartFailure } from '@/voice/minutes/hostedVoiceStartCopy';
 import { isMicrophoneUnavailableError, isPermissionDeniedMicrophoneError } from '@/utils/platform/microphonePermissions';
 import type { MicSessionFailure } from '@/voice/runtime/mic/MicSession';
@@ -14,6 +15,7 @@ import { CONNECTED_SERVICE_BINDING_UNSUPPORTED } from '@happier-dev/protocol/ses
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { redactVoicePathLikeString } from '@/voice/shared/redactVoicePathLikeData';
 
+import { VoiceMachineFailure } from './VoiceMachineFailure';
 import type {
     VoiceMachineError,
     VoiceMachineErrorPhase,
@@ -29,22 +31,21 @@ import { isAbortError } from '@/sync/http/abortError';
 
 export type { VoiceMachineError, VoiceMachineErrorKind };
 
-/** Carries a failure's typed identity from its producer to the lifecycle owner. */
-export class VoiceMachineFailure extends Error {
-    constructor(
-        readonly kind: VoiceMachineErrorKind,
-        readonly code: string,
-        cause: unknown,
-    ) {
-        super(code, { cause });
-    }
-}
-
 const durableFailureKinds = new Set<VoiceMachineErrorKind>([
     'mic_permission_denied', 'mic_unavailable', 'mic_permission_revoked', 'mic_ended', 'mic_plateau',
     'speech_recognition_unavailable', 'audio_context_suspended', 'turn_aborted', 'provider_auth_invalid',
     'provider_setup_required', 'authentication_required', 'unsupported_runtime', 'update_required', 'feature_unavailable',
 ]);
+
+const missingSpeechModelReasons = new Set<string>([
+    'daemon_voice_inference_model_not_installed', 'daemon_streaming_stt_model_not_installed',
+    'daemon_streaming_stt_pack_missing', 'local_neural_pack_missing', 'stt_model_not_installed', 'voice_missing',
+    'voice_inference_tts_voice_unavailable',
+]);
+
+export function isVoiceSpeechModelMissing(reason: string | null | undefined): boolean {
+    return !!reason && missingSpeechModelReasons.has(reason);
+}
 
 /** Positive, typed refusals and local failures already explain the end of the call. */
 function retainsVoiceFailureDuringMachineOutage(
@@ -65,8 +66,9 @@ function retainsVoiceFailureDuringMachineOutage(
         || isHostedVoiceConversationStopCause(error.reason)
         || error.uxDiagnostic !== undefined
         || code === RPC_ERROR_CODES.METHOD_NOT_FOUND || code === RPC_ERROR_CODES.FORBIDDEN || code === RPC_ERROR_CODES.MACHINE_REACH_DENIED
-        || code === 'model_not_installed' || code === 'voice_missing' || code === 'runtime_unavailable' || code === 'provider_unavailable'
-        || error.reason === 'daemon_streaming_stt_model_not_installed' || error.reason === 'daemon_voice_inference_model_not_installed'
+        || code === 'model_not_installed' || code === 'runtime_unavailable' || code === 'provider_unavailable'
+        || error.reason === 'stt_language_unavailable'
+        || isVoiceSpeechModelMissing(code) || isVoiceSpeechModelMissing(error.reason)
         || error.providerError?.action === 'choose_model'
         || error.providerError?.action === 'load_model'
         || error.providerError?.action === 'enable_on_machine'
@@ -130,10 +132,12 @@ export function isVoiceMachineErrorKind(value: unknown): value is VoiceMachineEr
 /** Shared typed-refusal and retained reason classification for Local Voice and unknown-error ingress. */
 export function resolveVoiceMachineErrorKind(reason: string, preferredKind?: VoiceMachineErrorKind): VoiceMachineErrorKind {
     if (reason === 'audio_user_gesture_required') return 'service_temporarily_unavailable';
+    if (reason === CODEX_REALTIME_SHARED_ACCOUNT_UNAVAILABLE) return 'feature_unavailable';
     if (reason === 'agent_signed_out') return 'authentication_required';
     if (readSessionInputHeldCauseV1(reason) !== null || reason === 'VOICE_AGENT_TARGET_SESSION_INACTIVE'
         || reason === 'scoped_session_encryption_unavailable'
-        || reason === 'session_encryption_not_found') return 'session_unavailable';
+        || reason === 'session_encryption_not_found'
+        || reason === 'session_access_forbidden') return 'session_unavailable';
     if (reason === CONNECTED_SERVICE_BINDING_UNSUPPORTED
         || reason === 'provider_setup_required' || reason === 'realtime_byo_not_configured' || reason === 'realtime_agent_update_required'
         || reason === 'voice_provider_agent_unavailable'
@@ -208,6 +212,8 @@ export function createVoiceMachineError(params: Readonly<{
             ? { usageLimit: { usageLimitRecovery: quota.data.usageLimitRecovery,
                 usageLimitResetAtMs: quota.data.usageLimitResetAtMs } } : {}),
         ...policy,
+        ...(reason === 'stt_language_unavailable' || isVoiceSpeechModelMissing(reason) || (kind === 'tts_failed' && reason === 'model_not_installed')
+            ? { recoveryAction: 'select_speech_engine' as const, retryPolicy: 'never' as const } : {}),
         ...(unsupportedBinding
             ? { recoveryAction: 'none' as const, retryPolicy: 'never' as const } : {}),
         // These failures open Voice provider settings on every platform.

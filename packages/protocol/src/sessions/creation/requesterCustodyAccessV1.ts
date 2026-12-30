@@ -20,10 +20,17 @@ export async function requireMachineRequesterCustodyAccessV1(input: Readonly<{
   requesterAccountId: string;
   accountEncryptionMode: 'plain' | 'e2ee' | (() => Promise<'plain' | 'e2ee'>);
   scopedStart?: boolean;
+  keptStartRefusal?: string;
   machine: Readonly<{ access?: AccessibleMachineAccessV1 | null; accessClass?: unknown;
     kind?: 'persistent' | 'ephemeral_session_runner' }> | null | undefined;
 }>): Promise<'unavailable' | 'local' | 'deliver'> {
   if (!input.machine) return 'unavailable';
+  const refuseKeptStart = (code: string): never => {
+    throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code });
+  };
+  if (input.machine.accessClass === 'restricted' && input.keptStartRefusal) refuseKeptStart(input.keptStartRefusal);
+  if (input.scopedStart && input.machine.kind !== 'ephemeral_session_runner' && input.machine.accessClass === 'restricted'
+    && input.machine.access?.sessionStart === 'scoped') return 'deliver';
   if (input.machine.kind === 'ephemeral_session_runner' || input.machine.accessClass !== 'full') {
     const restricted = input.machine.kind !== 'ephemeral_session_runner' && input.machine.accessClass === 'restricted';
     throw Object.assign(restricted ? new RpcError(RESTRICTED_MACHINE_MESSAGE, 'access_denied', { phase: 'execution_authorization',
@@ -33,6 +40,7 @@ export async function requireMachineRequesterCustodyAccessV1(input: Readonly<{
   if (input.machine.access?.custodian.accountId === input.requesterAccountId) return 'local';
   const mode = typeof input.accountEncryptionMode === 'function'
     ? await input.accountEncryptionMode() : input.accountEncryptionMode;
+  if (mode === 'e2ee' && input.keptStartRefusal) refuseKeptStart(input.keptStartRefusal);
   const startsScoped = input.machine.access?.sessionStart === 'scoped';
   if (mode === 'e2ee' && !(startsScoped && input.scopedStart)) throw createActionExecuteFailureError(
     startsScoped ? createPqAccountForeignMachineFailure() : createAccountUpgradeRequiredFailure());

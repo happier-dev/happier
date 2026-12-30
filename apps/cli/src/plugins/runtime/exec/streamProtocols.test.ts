@@ -155,6 +155,54 @@ describe('A.13p.1 stream protocol clients', () => {
         expect(writes).toEqual([]);
     });
 
+    it('reports complete JSON-stream EOF only after delivering the last record', async () => {
+        const stdout = new PassThrough();
+        const protocol = createJsonStreamProcessClient({
+            process: createInMemoryProcess([]),
+            stdout,
+            drainOnExit: true,
+            write: async () => undefined,
+        });
+        const { promise, resolve } = Promise.withResolvers<void>();
+        const received: unknown[] = [];
+        protocol.client.subscribe(async record => {
+            await promise;
+            received.push(record);
+        });
+
+        const eof = once(stdout, 'end');
+        stdout.end('{"last":true}\n');
+        await eof;
+        const beforeDelivery = await Promise.race([protocol.client.closed, 'still delivering']);
+        expect(beforeDelivery).toEqual('still delivering');
+        resolve();
+        await protocol.client.closed;
+        expect(received).toEqual([{ last: true }]);
+    });
+
+    it('reports an interrupted JSON stream as incomplete', async () => {
+        const stdout = new PassThrough();
+        const protocol = createJsonStreamProcessClient({
+            process: createInMemoryProcess([]),
+            stdout,
+            drainOnExit: true,
+            write: async () => undefined,
+        });
+        stdout.destroy();
+        await expect(protocol.client.closed).rejects.toMatchObject({ code: 'PLUGIN_EXEC_CLIENT_PROTOCOL_ERROR' });
+    });
+
+    it('keeps close as EOF for clients that do not require a drained stream', async () => {
+        const stdout = new PassThrough();
+        const protocol = createJsonStreamProcessClient({
+            process: createInMemoryProcess([]),
+            stdout,
+            write: async () => undefined,
+        });
+        stdout.destroy();
+        await expect(protocol.client.closed).resolves.toBeUndefined();
+    });
+
     it('keeps clean JSON-stream EOF authoritative after process exit zero', async () => {
         const stdout = new PassThrough();
         const protocol = createJsonStreamProcessClient({

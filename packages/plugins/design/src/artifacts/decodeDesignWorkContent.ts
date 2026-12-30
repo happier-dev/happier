@@ -25,19 +25,27 @@ function decodeSnapshot(snapshot: string) {
     return { work: result.data, snapshot };
 }
 
+type PackageContent = ReturnType<typeof decodeDesignPackageV1>;
+type DecodedDesignWork<T> = Readonly<{
+    artifact: T;
+    work: DesignWorkV1;
+    snapshot: string;
+    media?: PackageContent;
+}> & Partial<Pick<PackageContent, 'mimeByAssetId' | 'sha256ByImageId' | 'fontFaces'>>;
+
 export function decodeDesignWorkContent<T extends Readonly<{
     header: Readonly<Record<string, unknown>>;
     body: unknown;
 }>>(artifact: T, bytes?: Uint8Array, options?: DesignPackageReadOptionsV1 & Readonly<{
     /** A frozen preview carries a Work snapshot too; only a viewer admits it, so no writer ever opens one as a Work. */
     admit?: 'work' | 'work-or-preview';
-}>) {
+}>): DecodedDesignWork<T> {
     const kind = artifact.header.kind;
     if (kind !== DESIGN_WORK_ARTIFACT_KIND_V1 && !(options?.admit === 'work-or-preview' && kind === DESIGN_PREVIEW_ARTIFACT_KIND_V1)) {
         fail('design_invalid_snapshot', 'The selected Artifact is not a Design work.');
     }
     if (typeof artifact.body === 'string') {
-        return { artifact, ...decodeSnapshot(artifact.body), media: undefined };
+        return { artifact, ...decodeSnapshot(artifact.body), media: undefined, sha256ByImageId: undefined };
     }
     if (!artifact.body || typeof artifact.body !== 'object' || !('mime' in artifact.body)
         || artifact.body.mime !== DESIGN_PACKAGE_MIME_V1 || !bytes) {
@@ -49,5 +57,7 @@ export function decodeDesignWorkContent<T extends Readonly<{
     if (work.assets.some(id => !packageContent.mimeByAssetId.has(id))) {
         fail('design_invalid_snapshot', 'The Design package is missing a referenced asset.');
     }
-    return { artifact, work, media: options?.includeAssets === false && !packageContent.rewriteSnapshot ? undefined : packageContent, snapshot };
+    return { artifact, work, snapshot, mimeByAssetId: opened.mimeByAssetId,
+        sha256ByImageId: opened.sha256ByImageId, fontFaces: opened.fontFaces,
+        media: options?.includeAssets === false && !packageContent.rewriteSnapshot ? undefined : packageContent };
 }

@@ -102,6 +102,20 @@ describe('outbound tool body normalization', () => {
 });
 
 describe('normalizeAcpSessionMessageBody', () => {
+  it.each(['claude', 'pi'])('persists only supplied MCP tool arguments from %s', provider => {
+    const normalize = normalizeAcpTool(provider, NATIVE_SOURCE);
+    const name = 'mcp__walk18__show_card';
+    const callWithoutLocations = normalize({ type: 'tool-call', id: 'empty', callId: 'empty', name, input: {} });
+    const callWithLocations = normalize({
+      type: 'tool-call', id: 'present', callId: 'present', name, input: { locations: [] },
+    });
+    if (callWithoutLocations.type !== 'tool-call' || callWithLocations.type !== 'tool-call') {
+      throw new Error('Expected tool calls');
+    }
+    expect(callWithoutLocations.input).not.toHaveProperty('locations');
+    expect(callWithLocations.input).toHaveProperty('locations', []);
+  });
+
   it('preserves a native Script result for the transcript readers after outbound normalization', () => {
     const projector = createCodexAppServerToolEventProjector();
     const project = (item: Record<string, unknown>) => projector.project({

@@ -135,7 +135,7 @@ describe('W30-O hot-path V8 CPU & narrow-select cost contracts', () => {
             for (let i = 0; i < 30; i += 1) {
                 const bytes = encodeTeamCredentialRecipientMaterial(key, stored);
                 const decoded = decodeTeamCredentialRecipientMaterial({ ...key, recipientMode: 'e2ee' }, bytes);
-                expect(decoded).toEqual(stored);
+                expect(decoded).toEqual({ ok: true, stored });
             }
         } finally {
             vi.stubGlobal('TextEncoder', OrigEncoder);

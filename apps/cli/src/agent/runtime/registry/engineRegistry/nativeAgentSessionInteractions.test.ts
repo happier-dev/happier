@@ -325,7 +325,8 @@ describe('native Agent current-session interactions', () => {
         const { createClaudeNativeAgentSdkContext } = await import('../../../../../../../packages/plugins/claude/src/agent/runtime/nativeServices');
         const { createClaudePermissionHookHandler } = await import('../../../../../../../packages/plugins/claude/src/agent/runtime/shared/permissionHookHandler');
         const fixture = createFixture({ interactionDeadlineMs: undefined,
-            applyPermissionModeIntent: async permissionMode => {
+            preparePermissionModeIntent: () => async ({ mode: permissionMode }) => {
+                if (permissionMode === undefined) return;
                 fixture.session.updateMetadata(metadata => metadata
                     ? applyPermissionModeIntentSessionMetadata(metadata, { v: 1, permissionMode, updatedAt: 42 }) : metadata);
             },
@@ -388,7 +389,8 @@ describe('native Agent current-session interactions', () => {
     });
     it('applies an offered read-only stop through the current Session mode owner', async () => {
         const fixture = createFixture({ interactionDeadlineMs: undefined,
-            applyPermissionModeIntent: async permissionMode => {
+            preparePermissionModeIntent: () => async ({ mode: permissionMode }) => {
+                if (permissionMode === undefined) return;
                 fixture.session.updateMetadata(metadata => metadata
                     ? applyPermissionModeIntentSessionMetadata(metadata, { v: 1, permissionMode, updatedAt: 42 }) : metadata);
             },
@@ -929,7 +931,7 @@ it('settles a runtime-native question through the guarded public Session handle'
     const source = 'fixture.native.question';
     const pending = permissions.requestDecision({
         requestId: 'native-question-A', source, toolName: 'AskUserQuestion',
-        input: { questions: [{ question: 'Continue?', options: [{ label: 'Yes' }, { label: 'No' }] }] },
+        input: { questions: [{ question: 'Continue?', allowNote: true, options: [{ label: 'Yes' }, { label: 'No' }] }] },
     });
     const { id, request } = await fixture.publishedRequest();
     expect(id).toBe('native-question-A');

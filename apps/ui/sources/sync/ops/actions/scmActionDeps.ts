@@ -1,11 +1,14 @@
+import { readScmLiveReviewedMarksSource } from '@happier-dev/protocol/scm/reviewedMarks';
 import { buildFileDiffRequest } from '@/scm/diff/fetchUnifiedDiffForPath';
 import { getActionSpec, requiresExplicitScmMachineTarget, isScmDiffSummaryRunAction } from '@happier-dev/protocol/actions/actionSpecs';
 import { getScmRpcSideEffectClass, type ScmCommitCreateActionInput } from '@happier-dev/protocol/actions/scmGitActionSpecs';
 import { SCM_HOSTING_REPOSITORY_RESOLVE_ADDRESS_ACTION_ID_V1, SCM_WORKTREE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/scmActionIdsV1';
 import { parseScmHostingRepositoryAddressV1, projectScmHostingRepositoryAddressV1, type ScmHostingRepositoryResolveAddressRequestV1 } from '@happier-dev/protocol/scm/repositoryClone';
 import { ScmDiffSummaryResultClearInputSchema, ScmDiffSummaryResultResponseSchema } from '@happier-dev/protocol/scm/diffSummaryResult';
+import { ScmWorktreeRemoveResponseSchema } from '@happier-dev/protocol/scm/worktrees';
+import { createUiProjectAccountRowsClient } from '@/sync/api/projects/projectAccountRowsClient';
 import { executeScmDiffSummaryClear } from '@happier-dev/protocol/scm';
-import { ScmComparisonCaptureOutputSchema, ScmReviewedMarkInputSchema, ScmReviewedUnmarkInputSchema, buildScmReviewedMarksKey, createScmReviewedMarksRecordPort, buildScmComparisonSourceKey, buildScmReviewScopeId, buildReviewUnits, ScmStatusSnapshotResponseSchema, ScmDiffFileResponseSchema, type ScmReviewedMarksSource } from '@happier-dev/protocol/scm';
+import { ScmComparisonCaptureOutputSchema, ScmReviewedMarkInputSchema, ScmReviewedUnmarkInputSchema, buildScmReviewedMarksKey, createScmReviewedMarksRecordPort, buildScmComparisonSourceKey, buildScmReviewScopeId, ScmStatusSnapshotResponseSchema, ScmDiffFileResponseSchema, type ScmReviewedMarksSource } from '@happier-dev/protocol/scm';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { ScmComparison, ScmReviewedUnmarkInput } from '@happier-dev/protocol/scm';
 import { RPC_METHODS, resolveSocketRpcSessionAuthorization } from '@happier-dev/protocol/rpc';
@@ -114,15 +117,15 @@ export function createUiScmAction(
                     const repositoryRootPath = snapshot.repo.rootPath;
                     if (repositoryRootPath === null || repositoryRootPath !== selection.cwd) return null;
                     if ('reset' in selection) return { repositoryRootPath, source: selection.source, changeKeys: [] } satisfies ScmReviewedMarksSource;
-                    const groups = await Promise.all(snapshot.entries.map(async entry => (await Promise.all(snapshot.capabilities.supportedDiffAreas.map(async area => {
-                        const request = buildFileDiffRequest({ path: entry.path, diffArea: area, file: { oldPath: entry.previousPath ?? undefined } });
-                        const diff = ScmDiffFileResponseSchema.safeParse(await read(RPC_METHODS.SCM_DIFF_FILE, { cwd: selection.cwd, ...request }));
-                        account.assertCurrent();
-                        if (!diff.success || !diff.data.success) throw new Error('Live change evidence is unavailable.');
-                        const layer = area === 'both' ? 'combined' : area === 'included' ? 'staged' : entry.kind === 'untracked' ? 'untracked' : 'unstaged';
-                        return buildReviewUnits(entry.path, layer, diff.data.diff ?? '').map(unit => unit.key);
-                    }))).flat()));
-                    return { repositoryRootPath, source: selection.source, changeKeys: groups.flat() } satisfies ScmReviewedMarksSource;
+                    return readScmLiveReviewedMarksSource({ repositoryRootPath, source: selection.source, snapshot,
+                        readDiff: async (entry, diffArea) => {
+                            const request = buildFileDiffRequest({ path: entry.path, diffArea, file: { oldPath: entry.previousPath ?? undefined } });
+                            const diff = ScmDiffFileResponseSchema.safeParse(await read(RPC_METHODS.SCM_DIFF_FILE, { cwd: selection.cwd, ...request }));
+                            account.assertCurrent();
+                            if (!diff.success || !diff.data.success) throw new Error('Live change evidence is unavailable.');
+                            return diff.data.diff ?? '';
+                        },
+                    });
                 }
                 if ('v' in selection && selection.comparisonId) {
                     const captured = ScmComparisonCaptureOutputSchema.safeParse(await read(RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE, {
@@ -189,8 +192,14 @@ export function createUiScmAction(
             options?.onDispatched?.();
             const result = await requesterAction({ actionId, input: requesterInput, context: requesterContext });
             if (actionId !== SCM_WORKTREE_REMOVE_ACTION_ID_V1 || !account) return result;
+            const settleRemoval = async (result: unknown) => {
+                const removal = ScmWorktreeRemoveResponseSchema.safeParse(result);
+                if (!removal.success || !removal.data.success || !removal.data.removedWorkspace) return result;
+                const forgotten = await createUiProjectAccountRowsClient(account).forgetWorkspace(removal.data.removedWorkspace, requesterContext);
+                return forgotten.ok ? result : { ...removal.data, checkoutRowCleanupErrorCode: forgotten.errorCode };
+            };
             const receipt = ActionOperationAcceptedResultSchema.safeParse(result);
-            if (!receipt.success) return result;
+            if (!receipt.success) return settleRemoval(result);
             const address = { serverId: account.serverId, machineId: receipt.data.machineId, operationId: receipt.data.operationId };
             const unavailable = { ok: false as const, errorCode: 'action_operation_unavailable', error: 'action_operation_unavailable' };
             const observed = await executeCanonicalAction(ACTION_OPERATION_GET_ACTION_ID_V1, address);
@@ -198,7 +207,7 @@ export function createUiScmAction(
             const found = ActionOperationGetV1ResponseSchema.safeParse(observed.result);
             if (!found.success || found.data.kind !== 'found') return unavailable;
             const alreadySettled = readActionOperationTerminalResultV1(found.data.operation);
-            if (alreadySettled) return alreadySettled.ok ? alreadySettled.result : alreadySettled;
+            if (alreadySettled) return alreadySettled.ok ? settleRemoval(alreadySettled.result) : alreadySettled;
             if (found.data.operation.setupReview) {
                 const { openActionOperationDetail } = await import('@/components/inbox/actionOperations/openActionOperationDetail');
                 throwIfAborted(context.signal);
@@ -211,7 +220,7 @@ export function createUiScmAction(
             if (!completed.success || completed.data.kind !== 'found') return unavailable;
             actionOperationStore.mergeSnapshots({ serverId: address.serverId, snapshots: [completed.data.operation], snapshotComplete: true });
             const terminal = readActionOperationTerminalResultV1(completed.data.operation);
-            return terminal?.ok ? terminal.result : terminal ?? unavailable;
+            return terminal?.ok ? settleRemoval(terminal.result) : terminal ?? unavailable;
         }
         if (target?.kind === 'machine') {
             const cwd = actionId === 'scm.repository.clone' ? request.destinationParentPath : request.cwd;

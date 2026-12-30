@@ -541,7 +541,7 @@ describe('ActionSpec-generated plugin action types', () => {
     for (const actionId of WORKFLOW_ACTION_IDS_V1) {
       const spec = getActionSpec(actionId);
       expect(spec, actionId).toMatchObject({
-        executionPlacement: actionId === 'workflow.run.start' ? 'machine' : 'account',
+        executionPlacement: actionId === 'workflow.run.start' || actionId === 'workflow.run.edit' ? 'machine' : 'account',
         requiredAuthority: 'account_automation',
         safety: dangerActionIds.has(actionId) ? 'danger' : 'safe',
         sideEffectClass: dangerActionIds.has(actionId)

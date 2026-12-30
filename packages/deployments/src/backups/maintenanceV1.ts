@@ -40,19 +40,20 @@ export async function pruneDeploymentBackupsV1(input: DeploymentBackupPruneInput
     if (noop) return noop;
     const manifest = requirePruneVerification(input);
     let removedSnapshotIds: string[] = [], uncertainSnapshotIds: string[] = [];
+    const repository = { ...input, destinationRef: input.configuration.destinationRef };
     try {
-        const config = await executeBackupOperationStepV1(input, { kind: 'config' }, 'repository');
+        const config = await executeBackupOperationStepV1(repository, { kind: 'config' }, 'repository');
         await backupOperationStepV1('repository', () => {
             if (readResticRepositoryConfigV1(config.stdout, config.exitCode, config.stdoutTruncated).repositoryId !== manifest.repositoryId) {
                 return backupOperationFailureV1('backup_integrity_failed', 'repository');
             }
         });
-        const inventory = await executeBackupOperationStepV1(input, { kind: 'snapshots', snapshotId: manifest.snapshot.snapshotId }, 'inventory');
+        const inventory = await executeBackupOperationStepV1(repository, { kind: 'snapshots', snapshotId: manifest.snapshot.snapshotId }, 'inventory');
         const snapshots = await backupOperationStepV1('inventory', () => readResticSnapshotsV1(inventory.stdout, inventory.exitCode, inventory.stdoutTruncated));
         if (!snapshots.some(snapshot => isResticSnapshotBoundToManifestV1(snapshot, manifest))) {
             return backupOperationFailureV1('backup_integrity_failed', 'verification');
         }
-        const decision = await executeBackupOperationStepV1(input, { kind: 'forget', retention: input.configuration.retention, dryRun: true }, 'retention');
+        const decision = await executeBackupOperationStepV1(repository, { kind: 'forget', retention: input.configuration.retention, dryRun: true }, 'retention');
         const candidates = await backupOperationStepV1('retention', () => {
             if (decision.stdoutTruncated) return backupOperationFailureV1('outcome_unknown', 'retention');
             return selectResticForgetCandidatesV1({ stdout: decision.stdout, exitCode: decision.exitCode, environmentId: input.environmentId,
@@ -62,11 +63,11 @@ export async function pruneDeploymentBackupsV1(input: DeploymentBackupPruneInput
         // Candidates are native dry-run facts, not client-selected deletion operands.
         if (input.signal.aborted) return backupOperationFailureV1('cancelled', 'forget');
         uncertainSnapshotIds = candidates;
-        await executeBackupOperationStepV1(input, { kind: 'forgetExact', snapshotIds: [candidates[0]!, ...candidates.slice(1)] }, 'forget');
+        await executeBackupOperationStepV1(repository, { kind: 'forgetExact', snapshotIds: [candidates[0]!, ...candidates.slice(1)] }, 'forget');
         removedSnapshotIds = candidates;
         uncertainSnapshotIds = [];
-        await executeBackupOperationStepV1(input, { kind: 'prune' }, 'prune');
-        await executeBackupOperationStepV1(input, { kind: 'check' }, 'repositoryCheck');
+        await executeBackupOperationStepV1(repository, { kind: 'prune' }, 'prune');
+        await executeBackupOperationStepV1(repository, { kind: 'check' }, 'repositoryCheck');
         return { kind: 'pruned', removedSnapshotIds };
     } catch (error) {
         const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : 'outcome_unknown';

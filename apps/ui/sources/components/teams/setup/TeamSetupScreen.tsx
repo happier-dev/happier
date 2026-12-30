@@ -6,6 +6,7 @@ import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteFailure } f
 
 import type { ProjectSourceOnboardingTaskSelectionV1 } from '@happier-dev/protocol/projects/sources/projectSourceOnboardingTaskV1';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { projectOpenRefusalPresentation } from '@/components/projects/activation/projectOpenRefusalPresentation';
 import { buildProjectRouteHref } from '@/components/projects/detail/projectRouteState';
 import { PROJECT_USE_SHARED_SETUP_PARAM } from '@/components/projects/projectSetup/sharedSetupRoute';
 import { useMachinePresetUpdates } from '@/components/machines/setup/useMachinePresetUpdates';
@@ -101,6 +102,10 @@ export type TeamSetupRunState =
       failure: ActionExecuteFailure | null;
     }>
   | Readonly<{ kind: 'done'; operationId: string | null; completed: boolean }>;
+
+function resolveTeamSetupAdoptedPath(clones: TeamSetupExistingClones, sourceId: string, checkout: WorkspaceRefV1 | null): string | null {
+  return checkout && clones.matches?.get(sourceId)?.length === 1 ? null : clones.adopted.get(sourceId) ?? null;
+}
 
 function readTeamSetupRunState(batch: TeamSetupBatch | null): TeamSetupRunState {
   if (!batch) return { kind: 'idle' };
@@ -382,7 +387,7 @@ function TeamSetupPlanPage(
     // Included Sources reserve their destinations in run order. Excluded rows can preview without reserving a path.
     for (const source of [...included, ...repositories.filter(source => excluded.has(source.id))]) {
       const checkout = checkouts.get(source.id) ?? null;
-      const adopted = clones.matches?.get(source.id)?.length === 1 && checkout ? null : clones.adopted.get(source.id) ?? null;
+      const adopted = resolveTeamSetupAdoptedPath(clones, source.id, checkout);
       const repository = buildTeamSetupRepository(source, target, adopted, checkout, occupiedPaths);
       if (!repository) continue;
       const selected = !excluded.has(source.id);
@@ -477,7 +482,8 @@ function TeamSetupPlanPage(
     return entry?.revision === source.revision && entry.read.status !== 'loading';
   })) && (!machineId || (machineLabelState !== undefined && checkoutLookupSettled))
     && (!showsSignIns || signInsSettledFor === machineId);
-  const sourceIssue = sourcesFailed ? presentProjectSourceIssue(sourcesState.issue, context.homeName) : null;
+  const sourceIssue = sourcesFailed ? presentProjectSourceIssue(sourcesState.issue, context.homeName,
+    undefined, undefined, t('teams.newMembers.repositories.loadFailed')) : null;
   // Keys the Team already shares: sessions on any of the member's Machines use them without the value
   // reaching the member, so they need no step here. Keys a repository asks each member for are owed.
   const sharedKeys = resources.credentialsEnabled ? resources.credentials.resources : NO_KEYS;
@@ -999,7 +1005,7 @@ export function TeamSetupPageView(
               destination={props.destinations?.get(source.id)}
               onReviewFailure={run.kind === 'done' && !run.completed ? props.onReturnToReview : undefined}
               included={!props.excluded.has(source.id)}
-              adoptedPath={props.clones.adopted.get(source.id) ?? null}
+              adoptedPath={resolveTeamSetupAdoptedPath(props.clones, source.id, props.checkouts?.get(source.id) ?? null)}
               clonePaths={props.clones.matches?.get(source.id)}
               onChooseClone={props.clones.onChoose}
               checkout={props.checkouts?.get(source.id) ?? null}
@@ -1148,19 +1154,19 @@ const TeamSetupRepositoryRow = React.memo(function TeamSetupRepositoryRow(
   React.useEffect(() => {
     if (checkoutId && checkoutSetup.settled) onCheckoutSetupSettled?.(checkoutId);
   }, [checkoutId, checkoutSetup.settled, onCheckoutSetupSettled]);
-  const checkoutReady = !progress && !heldReview && !!checkout && checkoutSetup.ready
-    && (!props.adoptedPath || checkout.rootPath === props.adoptedPath);
+  const matchingCheckout = !props.adoptedPath || checkout?.rootPath === props.adoptedPath ? checkout : null;
+  const checkoutReady = !progress && !heldReview && !!matchingCheckout && checkoutSetup.ready;
   const opened: TeamSetupSessionTarget | null | undefined = progress?.readyProject
-    ?? (checkoutReady ? { workspace: { serverId: checkout.serverId }, directory: checkout.rootPath } : null);
+    ?? (checkoutReady ? { workspace: { serverId: matchingCheckout.serverId }, directory: matchingCheckout.rootPath } : null);
   const cloneChoice = props.clonePaths && props.clonePaths.length > 1 ? props.clonePaths : null;
-  const existingPath = cloneChoice ? props.adoptedPath ?? checkout?.rootPath : checkout?.rootPath ?? props.adoptedPath;
+  const existingPath = props.adoptedPath ?? checkout?.rootPath;
   const projectResult = progress?.openedProject;
   const setupOperation = heldReview ?? progress?.progress.setupOperation ?? progress?.progress.openOperation;
   const phase = heldReview ? 'approval' : progress?.phase ?? (checkoutReady ? 'ready' : undefined);
   const workspace = projectResult && 'machineId' in projectResult.workspace
     ? projectResult.workspace : null;
-  const bindingsProject = workspace ?? (checkout && (!props.adoptedPath || checkout.rootPath === props.adoptedPath)
-    ? { serverId: checkout.serverId, workspaceId: checkout.id, rootPath: checkout.rootPath } : null);
+  const bindingsProject = workspace ?? (matchingCheckout
+    ? { serverId: matchingCheckout.serverId, workspaceId: matchingCheckout.id, rootPath: matchingCheckout.rootPath } : null);
   const bindingsSourceId = projectResult?.facts?.source?.sourceId
     ?? (bindingsProject?.workspaceId === checkout?.id ? checkout?.source?.sourceId : undefined);
   const requiredNames = props.included && props.requirements?.status === 'ready' ? props.requirements.names : [];
@@ -1178,6 +1184,16 @@ const TeamSetupRepositoryRow = React.memo(function TeamSetupRepositoryRow(
   const bindingTitle = t('projects.scripts.environment.title');
   const nameWithOwner =
     props.source.repository?.repository.nameWithOwner ?? props.source.name;
+  const refusal = phase === 'failed' ? progress?.openRefusal : null;
+  const reason = refusal ? projectOpenRefusalPresentation(
+    refusal.code, props.source.defaultRef ?? null, refusal.remediation, nameWithOwner,
+    refusal.failureCause, props.source.subdir, undefined, refusal.message,
+  ) : null;
+  const destination = existingPath
+    ? t('teams.join.setupPage.repositoryExisting', { path: existingPath })
+    : props.destination && !cloneChoice
+      ? t('teams.join.setupPage.repositoryInto', { path: props.destination })
+      : undefined;
   useCurrentUiContextLocalCommands(openBindings && props.navigationContextKey ? [{
     key: `team-setup-bindings:${props.source.id}`,
     title: bindingTitle,
@@ -1190,13 +1206,7 @@ const TeamSetupRepositoryRow = React.memo(function TeamSetupRepositoryRow(
       testID={`team-setup-repository:${props.source.id}`}
       icon={<Icon name="git-branch" size={20} color={props.iconColor} />}
       title={nameWithOwner}
-      subtitle={
-        existingPath
-          ? t('teams.join.setupPage.repositoryExisting', { path: existingPath })
-          : props.destination && !cloneChoice
-            ? t('teams.join.setupPage.repositoryInto', { path: props.destination })
-            : undefined
-      }
+      subtitle={reason ? [destination, reason.title, reason.description].filter(Boolean).join('\n') : destination}
       onPress={setupOperation && !opened ? () => openActionOperationDetail({
         serverId: setupOperation.serverId, operationId: setupOperation.snapshot.operationId,
       }) : undefined}
@@ -1256,7 +1266,7 @@ const TeamSetupRepositoryRow = React.memo(function TeamSetupRepositoryRow(
         itemTrigger={{ title: t('projects.open.chooseCheckout', { count: cloneChoice.length }) }}
       />
     ) : null}
-    {checkoutSetup.pending ? (
+    {matchingCheckout && checkoutSetup.pending ? (
       <TeamSetupSourceChangeNotice sourceId={props.source.id} teamName={props.teamName} repositoryName={nameWithOwner}
         pending={checkoutSetup.pending} onReview={checkoutSetup.onReview}
         navigationContextKey={props.navigationContextKey && checkout

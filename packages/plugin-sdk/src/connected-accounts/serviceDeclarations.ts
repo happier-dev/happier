@@ -1,3 +1,4 @@
+import { FORGE_REVIEW_PUBLICATION_ACTIONS_V1 } from '@happier-dev/protocol/reviews/comments/forgePublicationActionsV1';
 /** Public identity and environment facts for authors consuming contributed Connected Account services. */
 import { CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1 } from '@happier-dev/protocol/agents/claude/connected-account-materialization';
 
@@ -52,8 +53,8 @@ export const META_API_KEY_ENV_KEY = 'META_API_KEY';
 export const OPENAI_CONNECTED_ACCOUNT_SERVICE = Object.freeze({ pluginId: 'happier.voice.openai', localId: 'openai' } as const);
 export const OPENAI_SELECTED_API_KEY_ENV = 'HAPPIER_CONNECTED_OPENAI_API_KEY';
 
-export const GITHUB_CONNECTED_ACCOUNT_SERVICE = Object.freeze({ pluginId: 'happier.scm.forge.github', localId: 'github-account' } as const);
-export const GITLAB_CONNECTED_ACCOUNT_SERVICE = Object.freeze({ pluginId: 'happier.scm.forge.gitlab', localId: 'gitlab-account' } as const);
+export const GITHUB_CONNECTED_ACCOUNT_SERVICE = Object.freeze({ pluginId: FORGE_REVIEW_PUBLICATION_ACTIONS_V1.github.pluginId, localId: 'github-account' } as const);
+export const GITLAB_CONNECTED_ACCOUNT_SERVICE = Object.freeze({ pluginId: FORGE_REVIEW_PUBLICATION_ACTIONS_V1.gitlab.pluginId, localId: 'gitlab-account' } as const);
 /** A selected Machine may offer its existing Happier profiles during native import. */
 export const HAPPIER_PROFILE_IMPORT_FIELD = {
   id: 'legacyProfile', title: 'Happier profile', schema: { type: 'string' },

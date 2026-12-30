@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { constants } from 'node:fs';
-import { chmod, lstat, mkdtemp, open, rm, writeFile, type FileHandle } from 'node:fs/promises';
+import { lstat, mkdtemp, open, rm, writeFile, type FileHandle } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { execFileWithDeadline } from '@happier-dev/cli-common/process';
@@ -90,8 +90,8 @@ export async function observeUnqualifiedAgentIsolationNativeReadiness(input: Rea
     check = (async () => {
       const status: MachineAgentIsolationStatusV1 = effects.sharedCliRuntime && !await isAgentIsolationMemberCliCurrent(effects.sharedCliRuntime)
         ? { kind: 'unavailable', code: 'payload_not_accessible' }
-        : await observeAgentIsolationNativeReadiness({ installedCli: resolveAgentIsolationSharedLaunchCli(effects),
-          roots: roots.map(root => root.path), privateRoots: nativeReadiness.privateRoots, system: nativeReadiness.system });
+        : (await observeAgentIsolationNativeReadiness({ installedCli: resolveAgentIsolationSharedLaunchCli(effects),
+          roots: roots.map(root => root.path), privateRoots: nativeReadiness.privateRoots, system: nativeReadiness.system })).status;
       if (retry) {
         // All waiters share publication. Startup or retirement cannot publish this result on a different basis.
         await retry(status);
@@ -203,10 +203,14 @@ while [ "$private_count" -gt 0 ]; do
   shift
   private_count=$((private_count - 1))
 done
+workspace_index=0
 for root do
-  [ -r "$root/daemon" ] && [ -w "$root/daemon" ] || exit ${probeExits.workspace}
-  printf agent >> "$root/daemon"
-  printf agent > "$root/agent"
+  [ -r "$root/daemon" ] && [ -w "$root/daemon" ] &&
+    printf agent >> "$root/daemon" && printf agent > "$root/agent" || {
+      printf '%s\\n' "$workspace_index"
+      exit ${probeExits.workspace}
+    }
+  workspace_index=$((workspace_index + 1))
 done
 cat "$READINESS_CHALLENGE"
 `;
@@ -270,6 +274,28 @@ export async function observeAgentIsolationMemberLaunchReadiness(input: Readonly
   }
 }
 
+/** Probe work must release its resources before the caller can clean up scratch. */
+async function settleProbeWork<Value>(work: readonly Promise<Value>[]): Promise<Value[]> {
+  try {
+    return await Promise.all(work);
+  } catch (error) {
+    await Promise.allSettled(work);
+    throw error;
+  }
+}
+
+class WorkspaceProbeError extends Error {
+  constructor(readonly workspacePath: string, cause: unknown) {
+    super('Workspace readiness probe failed', { cause });
+  }
+}
+
+type NativeReadinessObservation = Readonly<{
+  status: MachineAgentIsolationStatusV1;
+  /** Only the manager's setup response carries the affected Workspace path. */
+  workspacePath?: string;
+}>;
+
 /** Finite native qualification, demanded by startup, explicit CHECK or Apply. No Session is invented: this
  * endpoint has no tools or Account authority and retires before publication.
  * Actual Sessions still supply their own live MCP/materialization lease. */
@@ -279,10 +305,10 @@ export async function observeAgentIsolationNativeReadiness(input: Readonly<{
   privateRoots: readonly string[];
   signal?: AbortSignal;
   system?: AgentIsolationReadinessSystem;
-}>): Promise<MachineAgentIsolationStatusV1> {
+}>): Promise<NativeReadinessObservation> {
   const unavailable = (code: Unavailable['code']): Unavailable => ({ kind: 'unavailable', code });
-  if (process.platform !== 'linux') return unavailable('unsupported_platform');
-  if (!process.getuid?.()) return unavailable('provisioning_unavailable');
+  if (process.platform !== 'linux') return { status: unavailable('unsupported_platform') };
+  if (!process.getuid?.()) return { status: unavailable('provisioning_unavailable') };
   input.signal?.throwIfAborted();
   const run = input.system?.run ?? execFileWithDeadline;
   let identity: { uid: number; home: string; groups: readonly number[] };
@@ -297,9 +323,9 @@ export async function observeAgentIsolationNativeReadiness(input: Readonly<{
     const workspaceGid = Number(group[2]);
     if (!Number.isSafeInteger(gid) || gid <= 0
       || primary.length !== 4 || primary[0] !== 'happier-agent' || Number(primary[2]) !== gid
-      || group.length !== 4 || group[0] !== 'happier-workspace' || !Number.isSafeInteger(workspaceGid) || workspaceGid <= 0) return unavailable('agent_user_missing');
+      || group.length !== 4 || group[0] !== 'happier-workspace' || !Number.isSafeInteger(workspaceGid) || workspaceGid <= 0) return { status: unavailable('agent_user_missing') };
     identity = { uid, home, groups: [gid, workspaceGid] };
-  } catch { input.signal?.throwIfAborted(); return unavailable('agent_user_missing'); }
+  } catch { input.signal?.throwIfAborted(); return { status: unavailable('agent_user_missing') }; }
   let transport: SessionMcpLocalTransport | undefined;
   const scratch: { root: string; path: string; directory: FileHandle }[] = [];
   let authenticated = false, anonymousDenied = false;
@@ -312,7 +338,7 @@ export async function observeAgentIsolationNativeReadiness(input: Readonly<{
   let phase: Unavailable['code'] = 'mcp_socket_access_unavailable';
   let selected: MachineAgentIsolationProbeFailureV1['identity'] | undefined;
   let observed: MachineAgentIsolationStatusV1;
-  let cleanupFailure: Unavailable['code'] | undefined;
+  let workspacePath: string | undefined;
   const qualify = async (): Promise<MachineAgentIsolationStatusV1> => {
     // Only finite native qualification loads the transport/client graph.
     const { prepareSessionMcpLocalTransport } = await import('@/mcp/runtime/sessionMcpLocalTransport');
@@ -323,18 +349,25 @@ export async function observeAgentIsolationNativeReadiness(input: Readonly<{
     const privateFile = join(dirname(context.socketPath), 'daemon-private');
     await writeFile(privateFile, randomBytes(32), { mode: 0o600, flag: 'wx' });
     phase = 'workspace_not_ready';
-    const orderedScratch = (await Promise.all(input.roots.map(async (root) => {
-      const path = await mkdtemp(join(root, '.happier-isolation-probe-')).catch(error => {
-        // A deleted folder has nothing to check. A launch in it is refused until it exists again.
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-        throw error;
-      });
-      if (path === null) return null;
-      const entry = { root, path, directory: await open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW) };
-      scratch.push(entry);
-      await chmod(path, 0o2770);
-      await writeFile(join(path, 'daemon'), 'daemon', { mode: 0o660, flag: 'wx' });
-      return entry;
+    const orderedScratch = (await settleProbeWork(input.roots.map(async (root) => {
+      try {
+        const path = await mkdtemp(join(root, '.happier-isolation-probe-')).catch(error => {
+          // A deleted folder has nothing to check. A launch in it is refused until it exists again.
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+          throw error;
+        });
+        if (path === null) return null;
+        const entry = { root, path, directory: await open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW) };
+        scratch.push(entry);
+        await entry.directory.chmod(0o2770);
+        const file = await open(`/proc/self/fd/${entry.directory.fd}/daemon`, 'wx', 0o600);
+        try {
+          await file.writeFile('daemon');
+          // The probe needs the intended Workspace group write bit even under daemon umask 0022.
+          await file.chmod(0o660);
+        } finally { await file.close(); }
+        return entry;
+      } catch (error) { throw new WorkspaceProbeError(root, error); }
     }))).filter(entry => entry !== null);
     const cwd = orderedScratch[0]?.root ?? '/srv/happier';
     phase = 'launch_probe_failed';
@@ -353,24 +386,35 @@ export async function observeAgentIsolationNativeReadiness(input: Readonly<{
     selected = { username: 'happier-agent', uid: identity.uid, gid: identity.groups[0]!, home: identity.home,
       cwd };
     const result = await run(launch.command, launch.args, { encoding: null, env: launch.env, inputBytes: launch.stdinPreamble,
-      signal: input.signal, terminateOnAbort: terminateProcessTree });
+      signal: input.signal, terminateOnAbort: terminateProcessTree }).catch((error: unknown) => {
+        if (error && typeof error === 'object' && Reflect.get(error, 'code') === probeExits.workspace) {
+          // Resolve the probe's index against the host's ordered candidates. No native path crosses the boundary.
+          const output = String(Reflect.get(error, 'stdout') ?? '');
+          const index = Number(output);
+          if (Number.isSafeInteger(index) && index >= 0 && output === `${index}\n`) workspacePath = orderedScratch[index]?.root;
+        }
+        throw error;
+      });
     if (!Buffer.from(result.stdout).equals(challenge)) return probeUnavailable({ check: 'output', exitCode: 0, identity: selected });
     if (!authenticated || !anonymousDenied) return probeUnavailable({ check: !authenticated ? 'mcp_authentication' : 'mcp_anonymous',
       exitCode: 0, identity: selected });
-    const verifiedRoots = await Promise.all(orderedScratch.map(async (entry) => {
+    const verifiedRoots = await settleProbeWork(orderedScratch.map(async (entry) => {
       // Agent-writable names cannot grant the daemon authority over a symlink
       // or replaced ancestor. Pin our own directory and open only regular files.
-      const files = await Promise.all(([['daemon', 'daemonagent'], ['agent', 'agent']] as const).map(async ([name, expected]) => {
-        const file = await open(`/proc/self/fd/${entry.directory.fd}/${name}`, constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-        try {
-          if (!(await file.stat()).isFile() || await file.readFile('utf8') !== expected) return false;
-          if (name === 'agent') await file.appendFile('daemon');
-          return true;
-        } finally { await file.close(); }
-      }));
-      return files.every(Boolean);
+      try {
+        const files = await settleProbeWork(([['daemon', 'daemonagent'], ['agent', 'agent']] as const).map(async ([name, expected]) => {
+          const file = await open(`/proc/self/fd/${entry.directory.fd}/${name}`, constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+          try {
+            if (!(await file.stat()).isFile() || await file.readFile('utf8') !== expected) return false;
+            if (name === 'agent') await file.appendFile('daemon');
+            return true;
+          } finally { await file.close(); }
+        }));
+        return files.every(Boolean) ? undefined : entry.root;
+      } catch (error) { throw new WorkspaceProbeError(entry.root, error); }
     }));
-    if (verifiedRoots.some(ok => !ok)) return probeUnavailable({ check: 'workspace', exitCode: 0, identity: selected });
+    workspacePath = verifiedRoots.find(path => path !== undefined);
+    if (workspacePath !== undefined) return probeUnavailable({ check: 'workspace', exitCode: 0, identity: selected });
     input.signal?.throwIfAborted();
     return { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' };
   };
@@ -378,7 +422,13 @@ export async function observeAgentIsolationNativeReadiness(input: Readonly<{
     observed = await qualify();
   } catch (error) {
     input.signal?.throwIfAborted();
-    observed = selected ? probeUnavailable(probeFailure(selected, error)) : unavailable(phase);
+    if (error instanceof WorkspaceProbeError) {
+      workspacePath = error.workspacePath;
+      observed = selected ? probeUnavailable({ check: 'workspace', exitCode: 0, identity: selected })
+        : unavailable('workspace_not_ready');
+    } else {
+      observed = selected ? probeUnavailable(probeFailure(selected, error)) : unavailable(phase);
+    }
   } finally {
     server.closeAllConnections();
     const cleanup = await Promise.allSettled([new Promise<void>(resolve => server.close(() => resolve())),
@@ -393,7 +443,6 @@ export async function observeAgentIsolationNativeReadiness(input: Readonly<{
     })]);
     for (const [index, result] of cleanup.entries()) {
       if (result.status !== 'rejected') continue;
-      cleanupFailure = index < 2 ? 'mcp_socket_access_unavailable' : 'workspace_not_ready';
       // Keep cleanup observable without disclosing paths, native output or
       // replacing the original refusal/cancellation with a cleanup exception.
       logger.warn('[AGENT ISOLATION] Native readiness cleanup failed', {
@@ -402,5 +451,5 @@ export async function observeAgentIsolationNativeReadiness(input: Readonly<{
     }
   }
   input.signal?.throwIfAborted();
-  return observed.kind === 'effective' && cleanupFailure ? unavailable(cleanupFailure) : observed;
+  return { status: observed, ...(workspacePath !== undefined ? { workspacePath } : {}) };
 }

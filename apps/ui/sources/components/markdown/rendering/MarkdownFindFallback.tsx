@@ -4,7 +4,8 @@ import { EnrichedMarkdownTextAdapter } from '../enriched/EnrichedMarkdownTextAda
 import { MarkdownBlockView } from '../MarkdownBlockView';
 import type { MarkdownBlock, MarkdownSpan } from '../parseMarkdown';
 import { parseMarkdownSyntax } from '../markdownSyntax';
-import { markdownReferenceDefinitionPrefix, readMarkdownReferenceDefinitions } from '../streaming/splitMarkdownIntoBlockSources';
+import { markdownReferenceDefinitionPrefix } from '../streaming/splitMarkdownIntoBlockSources';
+import { readMarkdownReferenceDefinitions } from '../markdownReferenceSyntax';
 import { projectFindTextThroughSourceMap, projectFindTextThroughSourceOffsets, projectMarkdownFindSpans } from '@/components/markdown/rendering/markdownFindProjection';
 import type { FindTextRange } from '@happier-dev/plugin-ui/presentation';
 import { markdownProfileToLegacyVariant } from './MarkdownRenderingProfile';

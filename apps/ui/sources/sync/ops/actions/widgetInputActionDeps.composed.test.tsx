@@ -964,6 +964,53 @@ it('resolves installed Board Count choices and input admission on the consumer S
     }
 });
 
+it('reads a saved widget definition when its Home placements are unavailable', async () => {
+    const { buildWidgetDefinitionArtifactHeaderV1, WIDGET_DEFINITION_ARTIFACT_KIND_V1, WidgetDefinitionV1Schema } =
+        await import('@happier-dev/protocol/widgets');
+    const { createHomeHubArtifactPortV1 } = await import('@happier-dev/protocol/home/homeHubArtifactV1');
+    const { createWidgetDefinitionActionDepsV1 } = await import('./widgetDefinitionActionDeps');
+    const artifactId = 'c9631a66-49b3-4f90-b042-d448cf6ff2bd';
+    const accountId = 'widget-owner';
+    const definition: WidgetDefinitionV1 = { v: 1, id: artifactId, name: 'Public widget',
+        sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' }, inputs: { fields: [] },
+        inputSchema: { type: 'object', additionalProperties: false },
+        body: { kind: 'declarative', document: { version: 1, root: { kind: 'text', text: 'Public content' } } },
+        provenance: { source: { kind: 'authored' }, authorAccountId: accountId } };
+    const saved = createLayoutArtifactHttpBoundary(accountId, { artifactId, kind: WIDGET_DEFINITION_ARTIFACT_KIND_V1,
+        defaultLayout: definition, parseLayout: WidgetDefinitionV1Schema.parse, buildHeader: buildWidgetDefinitionArtifactHeaderV1 });
+    saved.seed(definition);
+    const home = createHomeHubArtifactHttpBoundary(accountId);
+    home.seed({ v: 1, order: [], hidden: [], items: [] });
+    home.setCallerAccess(null);
+    const reads: string[] = [];
+    const connection = await restoreServerAccountForTest({ serverUrl: 'https://widget-placement-read.test', accountId,
+        request: (input, init) => {
+            const path = new URL(String(input)).pathname;
+            const batchIds: string[] = path === '/v1/artifacts/read' ? JSON.parse(String(init?.body)).artifactIds : [];
+            if (path.startsWith('/v1/artifacts/')) reads.push([path, ...batchIds].join(' '));
+            const requestedDefinition = path.startsWith(`/v1/artifacts/${artifactId}`) || batchIds.includes(artifactId);
+            return requestedDefinition ? saved.request(input, init) : home.request(input, init);
+        } });
+    const account = await captureLazyActionAccountContext(connection.home.id);
+    try {
+        const base = createActionExecutorBoundaryFixture({
+            widgetAccountScope: () => ({ serverId: account.serverId, accountId }),
+            homeHubArtifacts: createHomeHubArtifactPortV1(account.homeHubArtifactTransport, {
+                accountId, shouldContinue: account.accountLifetime.isCurrent,
+            }),
+        });
+        const executor = createActionExecutor({ ...base, ...createWidgetDefinitionActionDepsV1(account, base) });
+        const read = (id: string) => executor.execute('widgets.definition.get', { artifactId: id, account: { serverId: account.serverId, accountId } },
+            { surface: 'ui', serverId: account.serverId });
+        const outcome = await read(artifactId);
+        expect(outcome, JSON.stringify({ outcome, reads })).toMatchObject({ ok: true, result: { definition,
+            placementSummary: { placements: [], unavailableScopes: expect.arrayContaining(['home']) } } });
+        expect(await read('60cb5354-e4ca-4636-8ca1-f354da6cbcef')).toMatchObject({ ok: false, errorCode: 'widget_definition_not_found' });
+    } finally {
+        account.dispose(); await connection.dispose();
+    }
+});
+
 it('reads one retained public declaration without reading saved layouts or Account Artifact inventories', async () => {
     const http = createHomeHubArtifactHttpBoundary('viewer');
     const contentReads: string[] = [];

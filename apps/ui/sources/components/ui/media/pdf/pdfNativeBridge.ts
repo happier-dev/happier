@@ -1,6 +1,7 @@
 import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { decodeBase64 } from '@/encryption/base64';
 import type { PdfPasswordReason } from './pdfDocumentLoader';
+import type { PdfIncompleteFindCoverage } from './pdfFindModel';
 import type { PdfZoom } from './pdfZoom';
 
 /** PDF.js imports its bundled worker from a local Blob on opaque WebView origins. */
@@ -11,7 +12,9 @@ export type PdfWebViewMessage =
     | Readonly<{ type: 'page'; page: number }>
     | Readonly<{ type: 'location'; page: number; top: number; left: number }>
     | Readonly<{ type: 'zoom'; zoom: PdfZoom }>
-    | Readonly<{ type: 'find'; current: number; total: number; complete: boolean }>
+    | Readonly<{ type: 'find'; current: number; total: number } & (
+        { complete: false } | { complete: true; coverage?: PdfIncompleteFindCoverage }
+    )>
     | Readonly<{ type: 'password'; reason: PdfPasswordReason }>
     | Readonly<{ type: 'state'; state: 'loading' | 'protected' | 'invalid' | 'error' }>;
 
@@ -55,16 +58,18 @@ export function parsePdfWebViewMessage(raw: unknown, documentId: string): PdfWeb
                 return { type: 'zoom', zoom: record.zoom };
             }
             return null;
-        case 'find':
-            if (
-                keyCount === 5
-                && integer(record.current, 0) && integer(record.total, 0)
-                && record.current <= record.total && (record.total > 0 || record.current === 0)
-                && typeof record.complete === 'boolean'
-            ) {
-                return { type: 'find', current: record.current, total: record.total, complete: record.complete };
+        case 'find': {
+            if (!integer(record.current, 0) || !integer(record.total, 0) || record.current > record.total) return null;
+            const counts = { current: record.current, total: record.total };
+            if (record.complete === false && keyCount === 5) return { type: 'find', ...counts, complete: false };
+            if (record.complete === true) {
+                if (keyCount === 5) return { type: 'find', ...counts, complete: true };
+                if (keyCount === 6 && (record.coverage === 'partialErrors' || record.coverage === 'limited')) {
+                    return { type: 'find', ...counts, complete: true, coverage: record.coverage };
+                }
             }
             return null;
+        }
         case 'password':
             if (keyCount === 3 && (record.reason === 'required' || record.reason === 'incorrect')) {
                 return { type: 'password', reason: record.reason };

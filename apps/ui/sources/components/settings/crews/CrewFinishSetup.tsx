@@ -30,10 +30,13 @@ export function CrewFinishSetup({ crewId, needs, scope, agentIds, testID }: Read
     const installing = accepted?.crewId === crewId && accepted.machineId === machineId && accepted.binding === binding
         ? accepted.installs : NO_INSTALLS;
     const skipped = setup.softwareChoices?.filter(choice => choice.action === 'skip').map(choice => choice.key) ?? [];
-    const software = reachability === 'reachable' ? needs.software.filter(need => !skipped.includes(need.key)) : [];
+    const software = needs.software.filter(need => !skipped.includes(need.key));
+    const softwareUnavailable = !machineId ? t('crews.softwareChooseMachine')
+        : reachability === 'unreachable' ? t('crews.softwareMachineOffline')
+        : reachability === 'unknown' ? t('botTemplateRecipient.softwareChecking') : undefined;
     return <CrewSetupNeeds needs={{ ...needs, software }}
         scope={scope} connect agentIds={agentIds} title={t('botTemplates.finishSetup')} testID={testID}
-        missing={{ readiness: setup.readiness, installing, retryAccounts: setup.retryAccounts,
+        missing={{ readiness: setup.readiness, installing, softwareUnavailable, retryAccounts: setup.retryAccounts,
             onSetUp: (kind, key) => showCrewNeedSetupSheet({ crewId, scope, machineId,
                 needs: { connectedAccounts: [], software: [], mcpServers: [], [kind]: needs[kind].filter(need => need.key === key) },
                 onInstalling: operationId => {

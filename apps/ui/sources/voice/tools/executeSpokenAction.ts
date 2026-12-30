@@ -1,5 +1,5 @@
-import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1, APPROVAL_REQUEST_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
-import { VOICE_WATCH_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
+import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1, APPROVAL_REQUEST_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_PERMISSION_RESPOND_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { VOICE_END_ACTION_ID_V1, VOICE_WATCH_START_ACTION_ID_V1, VOICE_WATCH_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
 import { mayStartAgentOrChangeWorkflowV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -13,10 +13,12 @@ import {
   recordVoiceSpokenDecisionRequestsFromResult,
   resolveVoiceSpokenDecisionRequestKey,
   mayVoiceApproveBySpokenConsent,
+  isVoiceShareUseApprovalId,
   type VoiceApprovalAsk,
   type VoiceApprovalGuidance,
   type VoiceSpokenDecisionLedger,
 } from '@/sync/ops/actions/voiceActionApprovalAuthority';
+import { resolveSpokenPermissionDecision } from '@/sync/domains/permissions/resolveSpokenPermissionDecision';
 import { t } from '@/text';
 import { isVoiceBrowserReviewId, type VoiceBrowserActionResult } from '@/voice/visual/voiceBrowserWork';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
@@ -24,6 +26,8 @@ import { getStorage } from '@/sync/domains/state/storageStore';
 import { selectVoiceCanApproveRequests } from '@/voice/context/voiceContextPrefs';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { getRegisteredVoiceVisualFeature, getVoiceSessionSnapshot, getVoiceSessionSpokenActionConfirmation } from '@/voice/session/voiceSessionStore';
+
+import { mergeAbortSignals } from '@happier-dev/protocol/abortSignal';
 
 export type SpokenActionTurnOrigin = 'person' | 'synthetic' | 'before_person_input';
 
@@ -61,21 +65,37 @@ export function announceVoiceApprovalTap(
 }
 
 /** A Session may answer only after minutes. This doesn't say "sent": the message can still be refused. */
-export function announceVoiceReplyAwaited(playHostText: VoiceHostTextPlayback | undefined, signal?: AbortSignal): void {
-  announceWhileToolWaits(t('voiceSurface.sessionReplyAwaited'), playHostText, signal);
+export function announceVoiceReplyAwaited(
+  playHostText: VoiceHostTextPlayback,
+  presentation: Readonly<{ title?: string; waitingBehindBlockedMessage?: boolean }>,
+  signal?: AbortSignal,
+): void {
+  const text = presentation.waitingBehindBlockedMessage
+    ? t('voiceSurface.sessionReplyBlocked')
+    : t('voiceSurface.sessionReplyAwaited', { title: presentation.title });
+  announceWhileToolWaits(text, playHostText, signal);
 }
 
 /** A no only takes back, so it counts whether or not the question was read out. */
 const isNo = (decision: unknown): boolean => decision === 'reject' || decision === 'cancel';
 
 /** A form Voice wants to send lives with this call, not with an approval record; the ordinary spoken consent settles it. */
-async function decideBrowserReview(input: unknown): Promise<VoiceBrowserActionResult | null> {
+async function decideMountedReview(input: unknown): Promise<VoiceBrowserActionResult | null> {
   const { artifactId, decision } = readRecord(input);
-  if (!isVoiceBrowserReviewId(artifactId) || (decision !== 'approve' && !isNo(decision))) return null;
+  const shareUse = isVoiceShareUseApprovalId(artifactId);
+  if (!shareUse && !isVoiceBrowserReviewId(artifactId)) return null;
+  if (decision !== 'approve' && decision !== 'reject' && decision !== 'cancel') {
+    return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+  }
   if (decision === 'approve' && !mayVoiceApproveBySpokenConsent(selectVoiceCanApproveRequests(getStorage().getState().settings), 'present_user')) {
     return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
   }
   const feature = await getRegisteredVoiceVisualFeature();
+  if (shareUse) {
+    const answer = feature?.available ? await feature.waitingRequests.decideLocal(artifactId, decision) : undefined;
+    return answer
+      ?? { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+  }
   return feature?.available ? feature.browserWork.decide(artifactId, decision === 'approve' ? 'approve' : 'reject', 'voice')
     : { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
 }
@@ -100,6 +120,20 @@ export async function includeBrowserReview(actionId: ActionId, input: unknown, r
   if (!result.ok || !Array.isArray(listed.items) || (asked.status ?? 'open') !== 'open' || (asked.actionId ?? open.actionId) !== open.actionId
     || asked.workflowRunId !== undefined || asked.cursor !== undefined) return result;
   return { ...result, result: { ...listed, items: [request, ...listed.items] }, voiceApprovalGuidance };
+}
+
+/** Binds a bare answer to the question just heard. The Action still consumes the answer. */
+export async function resolveSpokenApprovalAnswer(text: string, ledger: VoiceSpokenDecisionLedger, personTurnSeq: number) {
+  const answer = resolveSpokenPermissionDecision(text, { yes: t('common.yes'), no: t('common.no') });
+  if (answer !== 'approved' && answer !== 'denied') return null;
+  const waiting = (await getRegisteredVoiceVisualFeature())?.waitingRequests;
+  const request = waiting?.read().find(({ artifactId, guidance, sending }) => {
+    if (guidance !== 'spoken_decision' || sending) return false;
+    const key = resolveVoiceSpokenDecisionRequestKey(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, { artifactId });
+    return key !== null && ledger.canAnswerOnlyQuestionJustHeard(key, personTurnSeq);
+  });
+  return request ? { actionId: APPROVAL_REQUEST_DECIDE_ACTION_ID_V1,
+    input: { artifactId: request.artifactId, decision: answer === 'approved' ? 'approve' : 'reject' } } as const : null;
 }
 
 /** A request that needs the person's own tap takes no spoken yes. A spoken no takes it back. */
@@ -130,6 +164,7 @@ export async function executeSpokenAction(
   turnOrigin?: SpokenActionTurnOrigin,
   playHostText?: VoiceHostTextPlayback,
   decisionTurn?: SpokenActionDecisionTurn,
+  reply?: Readonly<{ endInReply?: boolean; stopFurtherEffects?: () => void; stopSignal?: AbortSignal }>,
 ): Promise<ActionExecuteResult & VoiceApprovalAsk> {
   // A reply the App opened, such as the greeting or the report of a Session's answer, sends no message and starts no
   // Agent, Workflow or watch by itself: these run without an approval, so Voice asks and the person's next words decide.
@@ -140,7 +175,7 @@ export async function executeSpokenAction(
     return { ok: false, errorCode: 'voice_tool_requires_user_input', error: 'voice_tool_requires_user_input',
       details: { nextStep: 'Nothing was done, because the person did not ask for it now. If it fits what they wanted, ask them, for example "Shall I tell it to run the tests?", and call this again only after they say yes. Otherwise leave it.' } };
   }
-  const decisionKey = resolveVoiceSpokenDecisionRequestKey(actionId, input);
+  const decisionKey = resolveVoiceSpokenDecisionRequestKey(actionId, input, context.serverId);
   const answeringReadQuestion = actionId === SESSION_USER_ACTION_ANSWER_ACTION_ID_V1
     && Array.isArray(readRecord(input).answers)
     && !!decisionKey && decisionTurn?.ledger.hasObservedRequest(decisionKey) === true;
@@ -150,37 +185,66 @@ export async function executeSpokenAction(
     const admitted = !!decisionKey && !!decisionTurn?.ledger.consumeDecision(decisionKey, turnOrigin, decisionTurn.personTurnSeq);
     const saidNo = !!decisionKey && actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 && turnOrigin === 'person' && isNo(readRecord(input).decision);
     if (!admitted && !saidNo) {
-      // The person is speaking but hasn't answered this request yet: Voice should ask, not send them to tap.
       const mayAsk = decisionKey && decisionTurn && turnOrigin === 'person';
       const asked = mayAsk && actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 ? await askOpenRequestAgain(input) : null;
       if (asked) return asked;
+      let nextStep: string | undefined;
+      if (mayAsk && actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1) {
+        nextStep = 'Nothing was decided. Read this request with approval_request_get now, ask its question, and wait for the answer.';
+      } else if (mayAsk && actionId === SESSION_PERMISSION_RESPOND_ACTION_ID_V1) {
+        nextStep = selectVoiceCanApproveRequests(getStorage().getState().settings) && decisionTurn.ledger.hasObservedRequest(decisionKey)
+          ? 'Nothing was decided. Ask the person this permission question again now, and wait for the answer.'
+          : 'Nothing was decided. Ask the person to answer the permission request on the Session’s card.';
+      }
       const errorCode = mayAsk ? 'spoken_decision_required' : 'present_user_required';
-      return { ok: false, errorCode, error: errorCode };
+      return { ok: false, errorCode, error: errorCode, ...(nextStep ? { details: { nextStep } } : {}) };
     }
     if (actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1) {
-      const reviewed = await decideBrowserReview(input);
+      const reviewed = await decideMountedReview(input);
       if (reviewed) return reviewed;
     }
   }
   const recordResult = async (result: ActionExecuteResult): Promise<ActionExecuteResult> => {
-    if (actionId === VOICE_WATCH_START_ACTION_ID_V1 && result.ok && playHostText) {
+    if (actionId === VOICE_WATCH_START_ACTION_ID_V1 && result.ok) {
       const body = readRecord(result.result);
-      const target = readRecord(readRecord(input).target);
-      if (body.notification === 'armed' && target.hangUp === true) {
+      const canEnd = body.notification === 'armed' || body.notification === 'already_finished';
+      if (reply?.endInReply && !canEnd) reply.stopFurtherEffects?.();
+      if (reply?.endInReply || (playHostText && (body.notification === 'notifications_off' || body.notification === 'no_device'))) {
+        const target = readRecord(readRecord(input).target);
         const { voiceSessionManager } = await import('@/voice/session/voiceSession');
         const { readVoiceAfterCallFollowText } = await import('@/voice/context/spokenActionOutcome');
         const attemptId = readRecord(body.voice).attemptId;
         const { sessionId } = getVoiceSessionSnapshot();
-        const text = readVoiceAfterCallFollowText(body.notification, target.afterCall);
-        if (text && typeof attemptId === 'string' && sessionId && voiceSessionManager.matchesAttempt(attemptId) && !context.signal?.aborted) {
-          const played = await playHostText({ text, signal: context.signal ?? new AbortController().signal }).catch(() => null);
-          if (played?.status === 'completed') {
-            if (voiceSessionManager.matchesAttempt(attemptId) && !context.signal?.aborted) {
-              fireAndForget(voiceSessionManager.stop(sessionId), { tag: 'voice.followHangUp' });
+        const text = readVoiceAfterCallFollowText(body.notification, target.afterCall, body.watchingInCall);
+        const isCurrent = () => typeof attemptId === 'string' && voiceSessionManager.matchesAttempt(attemptId);
+        if (text && sessionId && isCurrent()) {
+          const merged = mergeAbortSignals([context.signal, reply?.stopSignal]);
+          const signal = merged.signal ?? new AbortController().signal;
+          try {
+            if (!signal.aborted) {
+              const played = await playHostText?.({ text, signal });
+              if (played?.status === 'completed') {
+                return { ...result, result: { ...body, notificationTold: true } };
+              }
+              if (reply?.endInReply && (!played || played.status === 'unavailable')) {
+                // Direct providers without exact tool playback use the same device speech as host announcements.
+                const { speakDeviceText } = await import('@/voice/local/speakDeviceText');
+                let heard = false;
+                await speakDeviceText(text, () => { heard = true; }, {
+                  signal, isCurrent, onPlaybackCancelled: () => { heard = false; },
+                });
+                if (heard && !signal.aborted && isCurrent()) {
+                  return { ...result, result: { ...body, notificationTold: true } };
+                }
+              }
             }
-            return { ...result, result: { ...body, notificationTold: true } };
+          } catch {
+            // The readout disposition still carries the outcome if exact playback failed.
+          } finally {
+            merged.dispose();
           }
         }
+        if (reply?.endInReply) reply.stopFurtherEffects?.();
       }
     }
     if (decisionTurn && !isVoiceApprovalLookup(actionId) && !(decisionTurn.unasked && isVoiceActionApprovalPending(result.ok ? result.result : null))) {
@@ -190,7 +254,10 @@ export async function executeSpokenAction(
   };
   const invocationContext = withSpokenActionAuthority(context, turnOrigin);
   const carrier = getVoiceSessionSpokenActionConfirmation();
-  if (!carrier || decisionTurn?.reviewOnCard) return recordResult(await execute(actionId, input, invocationContext));
+  // These call controls bind the App's attempt directly through the Action executor.
+  if (!carrier || decisionTurn?.reviewOnCard || actionId === VOICE_END_ACTION_ID_V1 || actionId === VOICE_WATCH_STOP_ACTION_ID_V1) {
+    return recordResult(await execute(actionId, input, invocationContext));
+  }
 
   const prepared = await execute.prepare(actionId, input, invocationContext, { reviewOnly: true });
   if (prepared.kind === 'settled') return recordResult(prepared.result);

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -74,3 +75,49 @@ it.each(['cancelled', 'closed-store', 'missing-requester'] as const)('releases t
     await cleanup?.dispose();
     expect(closes).toBe(1);
 });
+
+it.each(['committed', 'replaced-by-another-writer', 'ordinary-write'] as const)(
+    'settles a %s write when Stop arrives before the helper reply', async outcome => {
+        const root = await mkdtemp(join(tmpdir(), 'worktree-write-outcome-'));
+        const path = join(root, 'draft');
+        const initial = Buffer.from('initial');
+        const edited = Buffer.from('edited');
+        const competing = Buffer.from('new workspace edit');
+        const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+        const store = new TransferSessionStore({ ttlMs: configuration.filesTransferSessionTtlMs });
+        const host = createWorktreeReadTransferHost(store);
+        onTestFinished(async () => { await store.dispose(); await rm(root, { force: true, recursive: true }); });
+        await writeFile(path, initial);
+        const context: ActionExecutorContext = { surface: 'ui', authority: 'account_automation', runtimeAccountId: 'owner' };
+        const invocation = new AbortController();
+        const replyLost = new Error('native helper reply lost');
+        let cleanup: { dispose(): Promise<void> } | undefined;
+        const checkout = await host.open({
+            context, signal: invocation.signal, retainCleanup: value => { cleanup = value; },
+            async open(signal) {
+                const local = await openLocalWorktreeCheckout({ rootPath: root, signal, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
+                if (!local) throw new Error('Fixture checkout unavailable');
+                return { ...local, async replaceFile(params) {
+                    const result = await local.replaceFile(params);
+                    expect(result.success).toBe(true);
+                    if (outcome === 'replaced-by-another-writer') await writeFile(path, competing);
+                    invocation.abort();
+                    throw replyLost;
+                } };
+            },
+        });
+        if (!checkout?.replaceFile || !cleanup) throw new Error('Fixture write not available');
+        try {
+            const write = checkout.replaceFile({ path: 'draft', expectedHash: digest(initial), bytes: edited,
+                ...(outcome === 'ordinary-write' ? {} : { confirmOnError: true as const }) });
+            if (outcome === 'committed') {
+                await expect(write).resolves.toEqual({ success: true, hash: digest(edited) });
+            } else {
+                await expect(write).rejects.toBe(replyLost);
+            }
+            await expect(checkout.readFiles(['draft'])).rejects.toMatchObject({ name: 'AbortError' });
+        } finally {
+            await cleanup.dispose();
+        }
+    },
+);

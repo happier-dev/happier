@@ -56,6 +56,10 @@ export type CreateOutboundFetchInput = Omit<CreateOutboundIdentityFetchInput, "p
     policy: OutboundNetworkPolicy;
     /** Return the original response's status without its headers, body or redirects. */
     statusOnly?: true;
+    /** Let the caller's HTTP adapter own streaming and response-body limits. */
+    streamBody?: true;
+    /** Network fixture used after the real URL and resolved-address checks. */
+    fetchAtBoundary?: typeof globalThis.fetch;
 }>;
 
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 204, 205, 304]);
@@ -118,7 +122,7 @@ export function createOutboundFetch(input: CreateOutboundFetchInput): OutboundId
         },
     });
 
-    async function boundedFetch(target: string | URL, init?: RequestInit): Promise<Response> {
+    const boundedFetch: OutboundIdentityFetch["fetch"] = async (target, init) => {
         const url = target instanceof URL ? target : safeParseUrl(target);
         const endpoint = redactEndpoint(url);
 
@@ -140,12 +144,10 @@ export function createOutboundFetch(input: CreateOutboundFetchInput): OutboundId
             });
             pinnedAddresses.set(urlDecision.hostname, { addresses, signal });
 
-            const response = await undiciFetch(url, {
-                ...(init as Record<string, unknown> | undefined),
-                signal,
-                redirect: "manual",
-                dispatcher,
-            } as Parameters<typeof undiciFetch>[1]);
+            const options = { ...init, signal, redirect: "manual" as const };
+            const response = input.fetchAtBoundary
+                ? await input.fetchAtBoundary(url, options)
+                : await undiciFetch(url, { ...options, dispatcher } as Parameters<typeof undiciFetch>[1]);
 
             if (input.statusOnly) {
                 await response.body?.cancel();
@@ -157,7 +159,10 @@ export function createOutboundFetch(input: CreateOutboundFetchInput): OutboundId
                 throw new OutboundIdentityEndpointError("outbound_unexpected_redirect", endpoint, "redirects are not followed for identity endpoints");
             }
 
-            const body = await readBoundedBody(response, policy.maxResponseBytes, endpoint);
+            const body = input.streamBody
+                // Undici supplies the same web stream at runtime via the Node type declaration.
+                ? response.body as ReadableStream<Uint8Array> | null
+                : await readBoundedBody(response, policy.maxResponseBytes, endpoint);
             // The dispatcher's `undici` instance is not the one backing the global
             // `Response`, so headers are copied as entries rather than handed over.
             return new Response(NULL_BODY_STATUSES.has(response.status) ? null : body, {
@@ -170,7 +175,7 @@ export function createOutboundFetch(input: CreateOutboundFetchInput): OutboundId
         } finally {
             clearTimeout(timer);
         }
-    }
+    };
 
     return Object.freeze({
         fetch: boundedFetch,
@@ -205,13 +210,8 @@ async function resolveOutboundTargetAddresses(input: Readonly<{
 export async function probeOutboundTcp(input: Readonly<{
     host: string; port: number; signal: AbortSignal;
 }>): Promise<void> {
-    const hostname = normalizeOutboundHostname(input.host);
     const endpoint = "<tcp probe>";
-    if (!hostname) throw new OutboundIdentityEndpointError("outbound_host_forbidden", endpoint);
-    const [address] = await resolveOutboundTargetAddresses({
-        hostname, endpoint, signal: input.signal, requiresLoopbackAddresses: false,
-        policy: publicMonitorNetworkPolicy,
-    });
+    const address = await resolvePublicMonitorAddress(input.host, input.signal);
     input.signal.throwIfAborted();
     await new Promise<void>((resolve, reject) => {
         const socket = createConnection({ host: address, port: input.port, signal: input.signal });
@@ -268,11 +268,22 @@ export function assertPublicMonitorAddresses(addresses: readonly string[], endpo
     if (!decision.allowed) throw new OutboundIdentityEndpointError(decision.code, endpoint, decision.reason);
 }
 
+/** Resolve under the public monitor policy and return the literal address to dial. */
+export async function resolvePublicMonitorAddress(host: string, signal: AbortSignal): Promise<string> {
+    const hostname = normalizeOutboundHostname(host);
+    const endpoint = "<monitor host>";
+    if (!hostname) throw new OutboundIdentityEndpointError("outbound_host_forbidden", endpoint);
+    const [address] = await resolveOutboundTargetAddresses({
+        hostname, endpoint, signal, requiresLoopbackAddresses: false, policy: publicMonitorNetworkPolicy,
+    });
+    if (!address) throw new OutboundIdentityEndpointError("outbound_dns_unresolved", endpoint);
+    return address;
+}
+
 /** Whether the monitor policy refuses where a host points. A name without an answer is not refused: that is a failing check. */
 export async function isMonitorHostRefused(host: string, signal: AbortSignal): Promise<boolean> {
     try {
-        await resolveOutboundTargetAddresses({ policy: publicMonitorNetworkPolicy, hostname: normalizeOutboundHostname(host),
-            endpoint: "<monitor host>", signal, requiresLoopbackAddresses: false });
+        await resolvePublicMonitorAddress(host, signal);
         return false;
     } catch (error) {
         return error instanceof OutboundIdentityEndpointError && error.code === "outbound_address_forbidden";
@@ -360,7 +371,7 @@ function safeParseUrl(raw: string): URL {
 }
 
 async function readBoundedBody(
-    response: Awaited<ReturnType<typeof undiciFetch>>,
+    response: Awaited<ReturnType<typeof undiciFetch>> | Response,
     maxBytes: number | undefined,
     endpoint: string,
 ): Promise<Buffer<ArrayBuffer> | null> {

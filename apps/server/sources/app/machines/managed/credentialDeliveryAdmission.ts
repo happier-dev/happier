@@ -23,7 +23,7 @@ import { ManagedMachineActionInputSchemasV1 } from '@happier-dev/protocol/machin
 
 import { hasBoundManagedLifecycle, ManagedMachineError, readManagedController, readManagedEnrollmentAccountId, readManagedLaunchReadableByHome,
     readManagedProjectionFactsInTx, requireManagedControllerFromFacts,
-    type ManagedProjectionController, type ManagedProjectionFacts, type StoredManagedMachine } from './managedRows';
+    type ManagedControllerFacts, type ManagedProjectionFacts, type StoredManagedMachine } from './managedRows';
 
 const MANAGED_NATIVE_TARGET_CONTROLLER_SELECT = {
     id: true, accountId: true, kind: true, installationId: true, installationPublicKey: true, active: true,
@@ -174,7 +174,7 @@ export async function readManagedNativeCredentialTargetsInTx(
     if (sameHomeCandidates.length === 0) return resolved;
 
     // Validate controller custody/availability before reading launch snapshots or plugin projections.
-    const controllersById = new Map<string, ManagedProjectionController>();
+    const controllersById = new Map<string, ManagedControllerFacts>();
     const controllerMachineIds = [...new Set(sameHomeCandidates.map(candidate => candidate.controller.machineId))];
     for (const chunk of portableQueryChunks({ values: controllerMachineIds, bindingsPerValue: 1, fixedBindings: 2 })) {
         const rows = await tx.machine.findMany({

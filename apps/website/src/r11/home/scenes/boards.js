@@ -18,9 +18,9 @@ export function mount(el) {
   const close = (b, on) => { b.setAttribute('aria-pressed', String(on)); set(open, String(bugs.filter((x) => x.getAttribute('aria-pressed') !== 'true').length)); };
   bugs.forEach((b) => { b.onclick = () => { touched = true; close(b, b.getAttribute('aria-pressed') !== 'true'); }; });
   timeline({ el, still: 12, frame(t) {
-    typed(ask, ASK, (t - 0.4) / 2.6); cards.forEach((c, i) => fadeUp(c, ease((t - 3.4 - i * 0.5) / 0.6), 18));
-    const drawn = ease((t - 3.8) / 1.6), paid = ease((t - 4.3) / 1.2); chart.style.clipPath = `inset(0 ${((1 - drawn) * 100).toFixed(1)}% 0 0)`; set(signUps, String(Math.round(SIGN_UPS * drawn))); set(cost, `€${Math.round(SUM * paid)}`);
+    typed(ask, ASK, (t + 0.2) / 1.5); cards.forEach((c, i) => fadeUp(c, ease((t - 0.9 - i * 0.35) / 0.5), 18));
+    const drawn = ease((t - 1.2) / 1.6), paid = ease((t - 1.6) / 1.2); chart.style.clipPath = `inset(0 ${((1 - drawn) * 100).toFixed(1)}% 0 0)`; set(signUps, String(Math.round(SIGN_UPS * drawn))); set(cost, `€${Math.round(SUM * paid)}`);
     bars.forEach(([bar, euro], i) => { bar.style.transform = `scaleX(${((COST[i][2] / COST[0][2]) * paid).toFixed(3)})`; set(euro, `€${Math.round(COST[i][2] * paid)}`); });
-    if (!STILL && t > 7 && !touched) { touched = true; close(bugs[1], true); }
+    if (!STILL && t > 4.4 && !touched) { touched = true; close(bugs[1], true); }
   } });
 }

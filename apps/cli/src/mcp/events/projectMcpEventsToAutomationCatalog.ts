@@ -3,6 +3,7 @@ import {
   projectAutomationEligibleEventsCatalogV1,
   type AutomationEligibleEventCatalogEntryV1,
 } from '@happier-dev/protocol/daemon/automationEligibleEvents';
+import { MAX_AUTOMATION_SOURCE_DISPLAY_LABEL_CODE_POINTS } from '@happier-dev/protocol/automations/automationEventV1';
 import type { AutomationObservationTransportKindV1 } from '@happier-dev/protocol/automations/automationEventDeclarationV1';
 import { PluginEventAutomationHistoryGapResetActionInputV1JsonSchema } from '@happier-dev/protocol/automations/automationEventHistoryGapResetActionV1';
 import {
@@ -20,6 +21,7 @@ import {
 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
 import type { PluginSourceCustodyV1 } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import type { PluginWebhookEndpointAuthoringSetupV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { embedProtocolJsonSchema } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 
@@ -56,10 +58,38 @@ function mapDeliveryModesToObservationTransports(
   return result;
 }
 
+function isSchemaObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Keeps the constraints of a peer's schema that Happier can represent. Leaving one out may only widen
+ * what is accepted (the peer still checks), so references, `not` and `oneOf` stay whole or go.
+ */
+function keepRepresentableConstraints(schema: unknown): Record<string, unknown> {
+  const kept: Record<string, unknown> = {};
+  if (!isSchemaObject(schema)) return kept;
+  for (const [key, member] of Object.entries(schema)) {
+    // Without its sibling, the closed remainder would refuse members the peer accepts.
+    if (key === 'additionalProperties' && 'patternProperties' in schema || key === 'items' && 'prefixItems' in schema) continue;
+    if (key === 'properties' && isSchemaObject(member)) {
+      kept.properties = Object.fromEntries(Object.entries(member).map(([name, child]) => [name, keepRepresentableConstraints(child)]));
+    } else if (key === 'items' && isSchemaObject(member)) {
+      kept.items = keepRepresentableConstraints(member);
+    } else if ((key === 'allOf' || key === 'anyOf') && Array.isArray(member) && member.length > 0) {
+      kept[key] = member.map(keepRepresentableConstraints);
+    } else if (key !== '$ref' && !JSON.stringify(member).includes('"$ref"')
+      && PluginJsonSchemaV2Schema.safeParse({ [key]: member }).success) {
+      kept[key] = member;
+    }
+  }
+  return kept;
+}
+
 function parseOptionalJsonSchema(raw: Record<string, unknown> | undefined): PluginJsonSchemaV2 | undefined {
   if (!raw) return undefined;
   const parsed = PluginJsonSchemaV2Schema.safeParse(raw);
-  return parsed.success ? parsed.data : undefined;
+  return parsed.success ? parsed.data : PluginJsonSchemaV2Schema.parse(keepRepresentableConstraints(raw));
 }
 
 /** Automation admits the wrapped observation, with the upstream schema under `data`. */
@@ -74,6 +104,16 @@ function buildUntrustedEventSchema(data: PluginJsonSchemaV2 = {}): PluginJsonSch
   };
 }
 
+function requiresSourceArguments(inputSchema: PluginJsonSchemaV2 | undefined): boolean {
+  if (!inputSchema) return false;
+  try {
+    return !compilePluginJsonSchema(inputSchema)({});
+  } catch {
+    // Preserve the catalog when a provider's schema cannot be compiled.
+    return Boolean(inputSchema.required?.length);
+  }
+}
+
 function buildSourceConfigSchema(
   serverId: string,
   eventName: string,
@@ -86,7 +126,7 @@ function buildSourceConfigSchema(
       eventName: { type: 'string', const: eventName },
       input: inputSchema ? embedProtocolJsonSchema(inputSchema, ['properties', 'input']) : { type: 'object' },
     },
-    required: ['serverId', 'eventName'],
+    required: ['serverId', 'eventName', ...(requiresSourceArguments(inputSchema) ? ['input'] : [])],
     additionalProperties: false,
   };
 }
@@ -141,6 +181,7 @@ export function projectMcpEventsToAutomationCatalog(
     const payloadSchema = buildUntrustedEventSchema(parseOptionalJsonSchema(event.payloadSchema));
     const sourceConfigSchema = buildSourceConfigSchema(params.serverId, event.name, inputSchema);
     const description = event.description?.trim() ? event.description.trim() : null;
+    const title = `MCP event · ${serverLabel}: ${event.title?.trim() || event.name}`;
 
     const setupActionRef = { pluginId, localId: setupActionLocalId };
     const historyGapResetActionRef = supportsHistoryGapReset
@@ -153,7 +194,7 @@ export function projectMcpEventsToAutomationCatalog(
         identity: { pluginId, localId },
         occurrenceId,
         sourceCustody,
-        title: `MCP event · ${serverLabel}: ${event.title?.trim() || event.name}`,
+        title: Array.from(title.normalize('NFC')).slice(0, MAX_AUTOMATION_SOURCE_DISPLAY_LABEL_CODE_POINTS).join(''),
         description,
         payloadSchema,
         automation: {
@@ -232,9 +273,8 @@ export async function discoverMcpEventDefinitions(params: Readonly<{ transport: 
       params.signal,
     );
     discovered.push(...result.events);
-    if (!result.nextCursor || seenCursors.has(result.nextCursor)) {
-      break;
-    }
+    if (!result.nextCursor) break;
+    if (seenCursors.has(result.nextCursor)) throw new SyntaxError('MCP event catalog repeated a cursor.');
     seenCursors.add(result.nextCursor);
     cursor = result.nextCursor;
   }

@@ -64,6 +64,7 @@ export const english = {
             openToResume: "Open to resume",
             section: "Section",
             sectionNone: "None",
+            automationsNone: "None",
             addToSessionTitle: "Add to this session",
             aHabit: "An automation",
             aHabitDetail: "When a turn ends, on a schedule…",

@@ -170,7 +170,7 @@ describe('createQualifiedConnectedAccountGroupsClient', () => {
                 runtimeStateRevision: 9,
             },
         };
-        network.responses.push(switched, switched);
+        network.responses.push(switched);
         const client = createQualifiedConnectedAccountGroupsClient({
             service,
             mutation,
@@ -193,12 +193,12 @@ describe('createQualifiedConnectedAccountGroupsClient', () => {
             group: group!,
             policy: { autoSwitch: true },
         });
-        await client.setActiveAccount({
+        await expect(client.setActiveAccount({
             group: group!,
             account: { service, accountId: 'account-a' },
             overrideRuntimeCooldown: true,
-        });
-        expect(executedActions).toEqual(['connectedServices.pools.patch', 'connectedServices.pools.switchNow', 'connectedServices.pools.get']);
+        })).resolves.toEqual({ applied: true });
+        expect(executedActions).toEqual(['connectedServices.pools.patch', 'connectedServices.pools.switchNow']);
 
         expect(network.requests[0]).toEqual({ method: 'PATCH', path: '/v4/connect/qualified/group', body: {
             service,

@@ -37,7 +37,8 @@ function destinationTitle(purpose: SheetProps['purpose']) {
 function ArtifactCopyDestinationSheet({ scope, purpose, initialOwner, confirm, onClose }: SheetProps & CustomModalInjectedProps) {
     const { choices, more, notice, retry } = useArtifactOwnerChoices(scope.serverId, true);
     const action = useMountedActionExecution(scope);
-    const [selectedId, setSelectedId] = React.useState<string | null>(initialOwner?.kind === 'team' ? initialOwner.teamId : purpose === 'create' ? 'yours' : null);
+    // Your own library is always offered, so it stands chosen and Copy works at once.
+    const [selectedId, setSelectedId] = React.useState<string | null>(initialOwner?.kind === 'team' ? initialOwner.teamId : 'yours');
     const [copying, setCopying] = React.useState(false);
     const activeCopy = React.useRef(false);
     const rootStep = React.useMemo<SelectionListStep>(() => ({

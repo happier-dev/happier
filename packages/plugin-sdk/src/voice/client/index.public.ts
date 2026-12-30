@@ -23,6 +23,7 @@ export type { VoiceMicrophoneMode } from '../client.js';
 export type { VoiceOutputInterruptionResolution } from '../client.js';
 export type { VoiceOutputDrainResult, VoiceOutputPlayback, VoiceHostTextPlayback } from '../client.js';
 export type { VoiceProviderConversationService } from '../client.js';
+export type { PrepareVoiceConversationReplay, VoiceReplayTextTurn } from '../client.js';
 export type { VoiceProviderExecutionAuthority } from '../client.js';
 export type { VoiceRealtimeCanonicalEvent } from '../client.js';
 export type { VoiceRealtimeConnection } from '../client.js';
@@ -55,6 +56,7 @@ export {
   createOpenAiRealtimeTurnMapper,
   decodeOpenAiRealtimeResponseTools,
   decodeOpenAiRealtimeToolCall,
+  encodeOpenAiRealtimeTextTurn,
   encodeOpenAiRealtimeTruncate,
   normalizeOpenAiRealtimeEventType,
   readOpenAiRealtimeIdentity,
@@ -68,3 +70,5 @@ export { isVoiceSdkSafeActionSpec } from '../client.js';
 export { listVoiceSdkSafeToolActionSpecs } from '../client.js';
 export { normalizeVoiceFailureCode } from '../client.js';
 export { projectVoiceRealtimeToolResultOutput } from '../client.js';
+export { COMPUTER_NORMALIZED_COORDINATE_SPACE_V1, NORMALIZED_IMAGE_SIZE_V1, resizeImageMark } from './media.js';
+export type { VoiceMediaImagePart, VoiceRealtimeToolDelivery } from './media.js';

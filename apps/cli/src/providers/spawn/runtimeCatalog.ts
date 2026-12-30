@@ -161,7 +161,14 @@ async function readProviderRuntimeCatalogSelectionProjection(
     ...(local ? {} : { sourceCatalog: true as const }) }, input.signal,
   ));
   input.signal.throwIfAborted();
-  if (response.status === 'error') throw response.error;
+  if (response.status === 'error') {
+    const { code, v: _version, retryable: _retryable, action: _action, ...details } = response.error;
+    // Only the saved remote Gateway placement reads a projection from another machine.
+    if (!local && (code === 'machine_offline' || code === 'provider_machine_unavailable')) {
+      throw createProviderErrorV1('provider_gateway_machine_offline', { ...details, connectionId, machineId });
+    }
+    throw response.error;
+  }
   if (response.agentTargetKey !== input.selection.ref.agentTargetKey) throw unavailable();
   const group = response.groups.find(candidate => candidate.connectionId === connectionId
     && (record.source.kind !== 'contribution' || (candidate.sourceAuthority?.connectionSecurityFingerprint === record.connectionSecurityFingerprint

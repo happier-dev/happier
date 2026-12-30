@@ -12,7 +12,7 @@ import type { ConnectedServiceQuotaSummary } from '@/hooks/server/connectedServi
 import { presentConnectedAccountIdentity } from '@/sync/domains/connectedServices/maskAccountEmail';
 import { AccountDetailFactsSections } from '../account/AccountDetailSections';
 import { createHydratedPlainMachineFixture, createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -49,6 +49,7 @@ import { AccountUsageResetsLine } from './AccountUsageFacts';
 import { useAccountUsageResetAction } from './useAccountUsageResetAction';
 import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 import { UsageWidgetBody } from '@/components/settings/usage/widgets/UsageWidgetBody';
+import { UsageSessionPageHost } from '@/components/settings/usage/widgets/usageBodyKit';
 import { UsageResetPlannerWidget } from '@/components/settings/usage/widgets/UsageResetPlannerWidget';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { ConnectedServiceQuotaGetResultV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
@@ -70,7 +71,9 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOrigina
 
 afterEach(() => { standardCleanup(); vi.restoreAllMocks(); });
 
-it.each([true, false])('uses only the Home shown in Resets (Machine known: %s)', async (machineKnown) => {
+it.each(['known Machine', 'no Machine', 'opened Session', 'approved reset from opened Session'] as const)('uses only the Home shown in Resets (%s)', async (scenario) => {
+    const admitsReset = scenario === 'approved reset from opened Session';
+    const openedSession = scenario === 'opened Session' || admitsReset;
     const bridge = await loadSyncSingletonForTests();
     const previous = storage.getState();
     const home = createHomeGovernanceHarness();
@@ -79,6 +82,9 @@ it.each([true, false])('uses only the Home shown in Resets (Machine known: %s)',
     const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
     const accountId = 'personal';
     const attempts: Array<{ serverId: string; machineId: string; input: unknown }> = [];
+    const spends: string[] = [];
+    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const resetPath = `/v1/actions/${CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1}`;
     async function addResetHome(name: string) {
         const serverUrl = `https://${name}-reset-wallet.test`;
         const serverIdentityId = `srv_${name}_reset_wallet`;
@@ -86,22 +92,58 @@ it.each([true, false])('uses only the Home shown in Resets (Machine known: %s)',
         const serverId = await home.addHome({ name, serverUrl, serverIdentityId, accountId: homeAccountId, currentAccount: true });
         const machine = createHydratedPlainMachineFixture({ id: `${name}-machine`, accountId: homeAccountId, machine: {
             activeAt: now, presenceProtocolVersion: 1, installationId: `${name}-installation`,
-            installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3)).publicKey),
+            installationPublicKey: encodeBase64(installation.publicKey),
         } });
         const row = createPlainMachineRowFixture({ id: machine.id, accountId: homeAccountId, machine });
         home.answer(serverId, '/v1/machines', { body: [row] });
         home.answer(serverId, `/v1/machines/${machine.id}`, { body: { machine: row } });
-        home.answer(serverId, `POST /v1/actions/${CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1}/execution-authorization`, {
+        home.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+        const installationId = `${name}-installation`;
+        home.answer(serverId, `POST ${resetPath}/execution-authorization`, {
             select(input) {
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(input);
                 attempts.push({ serverId, machineId: request.machineId, input: 'input' in request.envelope ? request.envelope.input : undefined });
-                return { status: 403, body: { error: 'test_refused' } };
+                if (!admitsReset || name !== 'other') return { status: 403, body: { error: 'test_refused' } };
+                return { body: ExternalActionExecutionAuthorizationV1Schema.parse({
+                    v: 1, token: 'other-reset-authorization',
+                    installationRecipient: installationRecipientAnswerFixture(installation, installationId), binding: {
+                        accountId: homeAccountId, authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId,
+                        machineId: machine.id, installationId, custodianAccountId: homeAccountId, accountEncryptionMode: 'plain',
+                        actionId: CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1, requestId: request.envelope.requestId, target: request.envelope.target,
+                        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
+                    },
+                }) };
             },
         });
+        if (admitsReset && name === 'other') home.answer(serverId, `POST ${resetPath}`, { select(input) {
+            const relay = ExternalActionExecutionAuthorizationRequestV1Schema.parse(input);
+            expect(relay.executionAuthorization?.token).toBe('other-reset-authorization');
+            const request = ExternalActionRequestEnvelopeV1Schema.parse(relay.envelope);
+            if (!relay.executionAuthorization) throw new Error('Missing Home B reset authorization');
+            const invocation = openExternalActionRequesterAccountContextV1({ authorization: relay.executionAuthorization,
+                purpose: { kind: 'external_action' }, machineId: machine.id, installationId, serverIdentityId,
+                installationXWing: installationXWingFixture(installation.secretKey), includeInvocation: true })?.invocation;
+            if (!invocation) throw new Error('Missing Home B reset invocation');
+            const review = { actionArgs: request.input, preview: { summary: 'Use a Connected Account reset' } };
+            const reviewDigest = computeActionReviewDigestV1(CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1, review);
+            if (invocation.presentUserConfirmation) {
+                expect(invocation.presentUserConfirmation).toMatchObject({ accountId: homeAccountId, reviewDigest, target: request.target });
+                spends.push(serverId);
+            }
+            const execution = invocation.presentUserConfirmation
+                ? { ok: true, result: { ok: true, receipt: { idempotencyKey: 'fixture-receipt', providerCreditId: 'fixture-credit', status: 'consumed' }, snapshot: null } }
+                : { ok: false, errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required',
+                    effectAttempted: false, details: { review, reviewDigest } };
+            return { body: ExternalActionResponseEnvelopeV1Schema.parse({
+                v: 1, actionId: CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1, requestId: request.requestId, execution,
+            }) };
+        } });
         const session = createSessionFixture({ id: `${name}-session`, serverId, active: true, activeAt: now, metadata: {
             path: '/repo', host: name, machineId: machine.id, flavor: 'codex',
             connectedServices: { v: 2, bindingsByServiceId: {
-                'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: accountId },
+                'happier.agent.codex/openai-codex': name === 'other' && openedSession
+                    ? { source: 'connected', selection: 'group', groupId: 'pool', profileId: 'other-member', appliedProfileId: accountId }
+                    : { source: 'connected', selection: 'profile', profileId: accountId },
             } },
         } });
         return { serverId, serverUrl, serverIdentityId, accountId: homeAccountId, machine, session };
@@ -119,11 +161,25 @@ it.each([true, false])('uses only the Home shown in Resets (Machine known: %s)',
     await storage.getState().activateSettingsScope(frontScope);
     storage.getState().applyProfile({ ...profileDefaults, id: front.accountId });
     storage.getState().applyMachines([front.machine], true, { sourceServerId: frontScope.serverId });
-    storage.getState().applyMachines(machineKnown ? [other.machine] : [], true, { sourceServerId: other.serverId });
+    if (!openedSession) {
+        storage.getState().applyMachines(scenario === 'known Machine' ? [other.machine] : [], true, { sourceServerId: other.serverId });
+    }
     storage.setState(state => ({
-        sessions: { ...state.sessions, [front.session.id]: { ...front.session, serverId: frontScope.serverId }, [other.session.id]: other.session },
+        sessions: {
+            ...state.sessions,
+            [front.session.id]: { ...front.session, serverId: frontScope.serverId },
+            ...(openedSession ? {} : { [other.session.id]: other.session }),
+        },
         isDataReady: true,
     }));
+    if (openedSession) {
+        // The Session route reads its full row from the background Home, without hydrating that Home's Fleet.
+        home.answer(other.serverId, `/v2/sessions/${other.session.id}`, { body: createPlainSessionByIdResponseFixture(other.session) });
+        const { sync } = await import('@/sync/sync');
+        await expect(sync.ensureSessionVisibleForMessageRoute(other.session.id, {
+            serverId: other.serverId, hydrateMessages: false, includeTurnsProjection: false,
+        })).resolves.toMatchObject({ kind: 'available', sessionId: other.session.id });
+    }
     const query = normalizeUsageQuery({ session: other.session.id });
     const recordKey = { providerId: 'openai', accountSubjectId: accountId, subjectKind: 'account', quotaScope: 'account' } as const;
     const quota = ConnectedServiceQuotaGetResultV1Schema.parse({
@@ -140,12 +196,35 @@ it.each([true, false])('uses only the Home shown in Resets (Machine known: %s)',
     });
     const slice = resolveUsagePageAggregation({ queries: [query], nowMs: now, quota: { status: 'available', value: [quota] } },
         bundledUsageModelPriceCatalog).results[0]!;
-    const screen = await renderScreen(<UsageResetPlannerWidget id="usage_resets" testID="reset" serverId={other.serverId}
-        query={query} slice={slice} model={{ refresh: async () => {} }} />);
+    const screen = await renderScreen(<UsageSessionPageHost value={openedSession ? other.session.id : null}>
+        <UsageResetPlannerWidget id="usage_resets" testID="reset" serverId={other.serverId}
+            query={query} slice={slice} model={{ refresh: async () => {} }} />
+    </UsageSessionPageHost>);
     try {
+        if (admitsReset) {
+            vi.mocked(Modal.confirm).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+            const consent = vi.mocked(Modal.show).mock.calls.length;
+            await screen.pressByTestIdAsync('reset.credits.personal:use');
+            await waitForHomeGovernance(() => {
+                expect(Modal.show).toHaveBeenCalledTimes(consent + 1);
+                expect(screen.findByTestId('reset.credits.personal:waiting')).toBeNull();
+            });
+            expect(spends).toEqual([]);
+            await screen.pressByTestIdAsync('reset.credits.personal:use');
+            await waitForHomeGovernance(() => expect(spends).toEqual([other.serverId]));
+            expect(Modal.show).toHaveBeenCalledTimes(consent + 2);
+            for (const [presentation] of vi.mocked(Modal.show).mock.calls.slice(consent)) {
+                expect(presentation).toMatchObject({ chrome: { testID: 'actions.confirmation-review.modal' }, props: {
+                    serverId: other.serverIdentityId, actionArgs: { machineId: other.machine.id, sessionId: other.session.id, providerCreditId: 'fixture-credit' },
+                } });
+            }
+            expect(attempts.map(attempt => attempt.serverId)).toEqual([other.serverId, other.serverId, other.serverId]);
+            expect(getActiveServerSnapshot().serverId).toBe(front.serverIdentityId);
+            return;
+        }
         await screen.pressByTestIdAsync('reset.credits.personal:use');
         await waitForHomeGovernance(() => expect(Modal.alert).toHaveBeenCalled());
-        if (machineKnown) {
+        if (scenario !== 'no Machine') {
             expect(attempts).toEqual([{ serverId: other.serverId, machineId: other.machine.id, input: expect.objectContaining({
                 machineId: other.machine.id, sessionId: other.session.id, profileId: accountId, providerCreditId: 'fixture-credit',
             }) }]);

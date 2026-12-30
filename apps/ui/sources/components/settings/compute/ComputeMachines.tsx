@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { useDestinationFocusSignal, useDestinationVisibilitySignal } from '@/components/appShell/workspace/destinationInstanceContext';
 import { formatMachineDuration } from '@/components/machines/durationWords';
+import { managedLifecycleActionLabel } from '@/components/settings/machines/managed/managedLifecyclePresentation';
 import { cloudComputerSizeText } from '@/components/settings/machines/managed/managedSizePresentation';
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -24,10 +25,13 @@ import { Modal } from '@/modal';
 import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
+import { fireAndForget } from '@/utils/system/fireAndForget';
+import { openExternalUrl } from '@/utils/url/openExternalUrl';
 
 import { ComputeCell } from './ComputeCell';
+import { ComputeLeftoverNotes, ComputeLeftovers, useComputeLeftovers } from './ComputeLeftovers';
 import { alertComputeFailure, type ComputeOutcome, type ComputeOwner } from './computeOwner';
-import { computeProviderName, formatComputeHours, formatComputeUsd, type ComputeMachine, type ComputeRead } from './computePresentation';
+import { computeExistenceUnsure, computeHourRate, computeProviderName, formatComputeHours, formatComputeUsd, type ComputeInventory, type ComputeMachine, type ComputeRead } from './computePresentation';
 
 /** The computers on the owner’s providers, with the person, provider, size, paying Team and time on. */
 export function ComputeMachines(props: Readonly<{
@@ -40,10 +44,13 @@ export function ComputeMachines(props: Readonly<{
   const { testID, subscribeMachineChanges } = owner;
   const phone = useDeviceType() === 'phone';
   const visibility = useDestinationVisibilitySignal();
-  const list = useHomePagedList<ComputeMachine>({
+  const list = useHomePagedList<ComputeMachine, ComputeInventory>({
     key: owner.listKey,
     ...(owner.lifetime === undefined ? {} : { lifetime: owner.lifetime }),
-    read: owner.listMachines,
+    read: async (cursor) => {
+      const outcome = await owner.listMachines(cursor);
+      return outcome.kind === 'succeeded' ? { kind: 'succeeded', value: { ...outcome.value, pageData: outcome.value.inventory } } : outcome;
+    },
     canRefresh: visibility.get,
   });
   const { refresh } = list;
@@ -85,19 +92,36 @@ export function ComputeMachines(props: Readonly<{
     if (owner.deleteMachine && await Modal.confirm(t('homeGovernance.compute.deleteTitle', { name }), t('homeGovernance.compute.deleteBody'),
       { cancelText: t('common.keep'), confirmText: t('common.delete'), destructive: true })) await end(machine, owner.deleteMachine);
   });
+  const leftovers = useComputeLeftovers(list.pageData);
+  const isLeftBehind = leftovers.rows.length > 0;
+  const notes = <ComputeLeftoverNotes inventory={list.pageData} read={read} testID={testID} />;
+  // Above the list: a long one would bury what still costs money.
+  const leftBehind = isLeftBehind ? (
+    <>
+      <ComputeLeftovers owner={owner} read={read} rows={leftovers.rows} onGone={leftovers.drop} refresh={refresh}
+        disabled={!owner.canChangeMachines || list.failure !== null} />
+      {notes}
+    </>
+  ) : null;
   const hasCosts = list.rows.some((machine) => machine.estimatedCostUsd !== undefined);
   if (list.rows.length === 0) {
     return (
-      <ItemGroup {...title}>
-        {list.failure ? (
-          owner.machinesReadFailure.render({ testID: `${testID}-running-failed`, failure: list.failure, reload: refresh })
-        ) : list.status !== 'ready' ? (
-          <ItemLoadStateRows testID={`${testID}-running-loading`} state={{ kind: 'loading' }} rows={3} accessibilityLabel={t('homeGovernance.loading')} />
-        ) : (
-          <SurfaceStateCard testID={`${testID}-running-empty`} kind="empty" size="details" iconName="desktop"
-            title={owner.words().machinesEmptyTitle} reason={owner.words().machinesEmptyBody} />
+      <>
+        {leftBehind}
+        {isLeftBehind && !list.failure ? null : (
+          <ItemGroup {...title}>
+            {list.failure ? (
+              owner.machinesReadFailure.render({ testID: `${testID}-running-failed`, failure: list.failure, reload: refresh })
+            ) : list.status !== 'ready' ? (
+              <ItemLoadStateRows testID={`${testID}-running-loading`} state={{ kind: 'loading' }} rows={3} accessibilityLabel={t('homeGovernance.loading')} />
+            ) : (
+              <SurfaceStateCard testID={`${testID}-running-empty`} kind="empty" size="details" iconName="desktop"
+                title={owner.words().machinesEmptyTitle} reason={owner.words().machinesEmptyBody} />
+            )}
+          </ItemGroup>
         )}
-      </ItemGroup>
+        {isLeftBehind ? null : notes}
+      </>
     );
   }
   return (
@@ -109,11 +133,12 @@ export function ComputeMachines(props: Readonly<{
             action={{ label: t('homeGovernance.retry'), onPress: refresh }} />
         </ItemGroup>
       ) : null}
-      <ItemGroup {...title}>
+      {leftBehind}
+      <ItemGroup {...title ?? (isLeftBehind ? { title: t('homeGovernance.compute.running') } : {})}>
         <CollectionRows>
           {list.rows.map((machine) => (
             <MachineRow key={machine.managedId} machine={machine} provider={computeProviderName(read, machine.providerId)}
-              testID={testID} phone={phone} hasCosts={hasCosts}
+              rate={computeHourRate(read, machine.providerId, machine.size)} testID={testID} phone={phone} hasCosts={hasCosts}
               viewerAccountId={owner.scope.accountId} readAt={list.readAt ?? Date.now()} isEnding={ending.has(machine.managedId)}
               disabled={!owner.canChangeMachines || list.failure !== null} onStop={stop} {...(owner.deleteMachine ? { onDelete: remove } : {})} />
           ))}
@@ -127,6 +152,7 @@ export function ComputeMachines(props: Readonly<{
           </SectionButtonRow>
         </ItemGroup>
       ) : null}
+      {isLeftBehind ? null : notes}
     </>
   );
 }
@@ -134,6 +160,8 @@ export function ComputeMachines(props: Readonly<{
 type RowProps = Readonly<{
   machine: ComputeMachine;
   provider: string;
+  /** What an hour of this size costs there, where the operator set a price. */
+  rate: string | null;
   testID: string;
   phone: boolean;
   /** Some computer in the list has a price, so every row keeps the column. */
@@ -157,8 +185,12 @@ const MachineRow = React.memo(function MachineRow(props: RowProps) {
       : t('homeGovernance.compute.since', { time: formatMachineDuration(props.readAt - machine.since) });
   const hours = machine.standardHoursThisMonth === undefined ? null : t('cloudComputers.hours', { hours: formatComputeHours(machine.standardHoursThisMonth) });
   const cost = machine.estimatedCostUsd === undefined ? null : formatComputeUsd(machine.estimatedCostUsd);
-  const what = `${props.provider} · ${cloudComputerSizeText(machine.size)}${machine.teamName ? ` · ${machine.teamName}` : ''}`;
+  // A list with what each computer used shows that; one without says what an hour costs.
+  const rate = hours === null ? props.rate : null;
+  const what = [props.provider, cloudComputerSizeText(machine.size), ...(rate ? [rate] : []), ...(machine.teamName ? [machine.teamName] : [])].join(' · ');
   const used = hours === null ? null : [`${hours} ${t('homeGovernance.compute.inMonth')}`, ...(cost === null ? [] : [`${cost} ${t('homeGovernance.compute.estimated')}`])].join(' · ');
+  const unsure = computeExistenceUnsure(machine, props.provider);
+  const subtitle = [what, ...(phone && used ? [used] : []), ...(unsure ? [unsure] : [])].join('\n');
   const action = <MachineAction {...props} name={person.name} />;
   return (
     <Item
@@ -166,14 +198,14 @@ const MachineRow = React.memo(function MachineRow(props: RowProps) {
       mode="info"
       title={person.name}
       leftElement={<Avatar id={machine.accountId} size={PAGE_LIST_METRICS.rowIdentityMarkPx} imageUrl={machine.profile.avatarUrl ?? null} />}
-      subtitle={phone && used ? `${what}\n${used}` : what}
+      subtitle={subtitle}
       subtitleAccessory={(
         <View style={styles.state}>
           <StatusDot size={6} color={machine.status === 'running' ? theme.colors.status.connected : theme.colors.text.tertiary} />
           <Text variant="meta" style={styles.quiet}>{state}</Text>
         </View>
       )}
-      subtitleLines={phone && used ? 3 : 2}
+      subtitleLines={(phone && used ? 3 : 2) + (unsure ? 4 : 0)}
       showChevron={false}
       rightElement={phone || hours === null ? action : (
         <View style={styles.cells}>
@@ -191,8 +223,17 @@ function MachineAction(props: RowProps & Readonly<{ name: string }>) {
   const { machine, name, onStop, onDelete, testID } = props;
   const disabled = props.disabled || props.isEnding;
   const id = `:${machine.managedId}`;
-  if (!onDelete) {
-    return machine.canStop ? (
+  const consoleUrl = machine.recovery?.consoleUrl;
+  const openLabel = managedLifecycleActionLabel('openProvider', props.provider);
+  const open = () => fireAndForget(openExternalUrl(consoleUrl!), { tag: 'ComputeMachines.openProvider' });
+  if (!onDelete || machine.status === 'deleting') {
+    if (consoleUrl) return (
+      <View>
+        <RoundButton testID={`${testID}-open${id}`} size="small" display="secondary" title={openLabel}
+          accessibilityLabel={`${openLabel}: ${name}`} onPress={open} />
+      </View>
+    );
+    return machine.canStop && !onDelete ? (
       <View>
         <RoundButton testID={`${testID}-stop${id}`} size="small" display="secondary" title={t('homeGovernance.compute.stop')}
           accessibilityLabel={`${t('homeGovernance.compute.stop')}: ${name}`} loading={props.isEnding}
@@ -200,13 +241,13 @@ function MachineAction(props: RowProps & Readonly<{ name: string }>) {
       </View>
     ) : null;
   }
-  if (machine.status === 'deleting') return null;
   return (
     <ItemRowActions
       title={name}
       overflowOnly
       overflowTriggerTestID={`${testID}-actions${id}`}
       actions={[
+        ...(consoleUrl ? [{ id: 'open', title: openLabel, icon: 'arrow-square-out' as const, inlineTestID: `${testID}-open${id}`, onPress: open }] : []),
         ...(machine.canStop ? [{ id: 'stop', title: t('homeGovernance.compute.stop'), icon: 'stop' as const, inlineTestID: `${testID}-stop${id}`,
           disabled, onPress: () => onStop(machine, name) }] : []),
         { id: 'delete', title: t('common.delete'), icon: 'trash' as const, inlineTestID: `${testID}-delete${id}`, destructive: true,

@@ -266,6 +266,43 @@ describe('Project deployment defaults', () => {
         } finally { standardCleanup(); context.dispose(); await account.dispose(); }
     });
 
+    it('keeps the newer Team manager decision when the older Source answer finishes last', async () => {
+        const { createDeferred } = await import('@/dev/testkit');
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } = await import('@happier-dev/protocol/changes');
+        const older = createDeferred<Response>();
+        const source = { id: 'source-team', revision: 1, name: 'Team app', owner: { kind: 'team', teamId: 'team-a' }, audience: [], createdByAccountId: 'owner' };
+        const answer = (canManage: boolean) => Response.json({ ok: true, source, canManage });
+        let sourceReads = 0;
+        let oldSignal: AbortSignal | null | undefined;
+        const account = await createSecretSettingsTestHarness({ handleRequest: async (path, init) => {
+            if (path.startsWith('/v1/projects/sources/source-team')) {
+                if (++sourceReads === 2) { oldSignal = init?.signal; return older.promise; }
+                return answer(sourceReads === 1);
+            }
+            if (path.startsWith('/v1/projects/source-team/deployment-defaults')) return Response.json({ ok: true,
+                projectSourceId: source.id, sourceRevision: source.revision, revision: 0, content: null });
+            return null;
+        } });
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { ProjectDeploymentDefaultsSettings } = await import('./ProjectDeploymentDefaultsSettings');
+        const context = await captureLazyActionAccountContext(account.scope.serverId);
+        try {
+            const screen = await renderScreen(<InjectedAuthProvider credentials={account.credentials}><ProjectDeploymentDefaultsSettings
+                lifetime={context.accountLifetime} sourceId={source.id} demand={{ mounted: true, visible: true, focused: true }} /></InjectedAuthProvider>);
+            const retention = () => screen.findAllByType(FieldValueItem).find(row => row.props.testID === 'deployment-defaults.retention');
+            const wake = () => publishHomeAccountChange(account.scope.serverId, [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1], { changeKinds: ['account'] });
+            await vi.waitFor(() => expect(retention()?.props.disabled).toBe(false));
+            await act(async () => wake());
+            await vi.waitFor(() => expect(sourceReads).toBe(2));
+            await act(async () => wake());
+            await vi.waitFor(() => expect(retention()?.props.disabled).toBe(true));
+            await act(async () => { older.resolve(answer(true)); });
+            expect(oldSignal?.aborted).toBe(true);
+            expect(retention()?.props.disabled).toBe(true);
+        } finally { older.resolve(answer(true)); standardCleanup(); context.dispose(); await account.dispose(); }
+    });
+
     it('shows Team builtins without borrowing the viewer’s Account preferences and prevents viewer writes', async () => {
         const reads: string[] = [];
         const account = await createSecretSettingsTestHarness({ settings: settingsParse({ deploymentDefaultsV1: { retainPreviousDeployments: 99 } }),

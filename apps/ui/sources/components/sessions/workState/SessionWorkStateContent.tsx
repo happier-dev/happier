@@ -63,6 +63,7 @@ export function SessionWorkStateContent(props: Readonly<{
         showEmptyGoalControls: props.showEmptyGoalControls,
         continuation: props.continuation ?? null,
         onRequestClose: submenu?.returnToMenu ?? props.requestClose,
+        onDone: props.requestClose,
         onSetGoal: props.onSetGoal,
         onClearGoal: props.onClearGoal,
     });

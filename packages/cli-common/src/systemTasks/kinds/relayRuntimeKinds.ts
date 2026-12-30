@@ -24,6 +24,7 @@ import type {
   PersonalHomeRelocationDestinationOwner,
   PersonalHomeRelocationDestinationStageInput,
 } from '../../firstPartyRuntime/personalHome/relocationDestination.js';
+import type { PreviousPersonalHomeVersion } from '../../firstPartyRuntime/personalHome/updateRecovery.js';
 
 export interface SystemTaskSshConnectionConfig {
   target: string;
@@ -59,6 +60,8 @@ export interface RelayRuntimeTaskParams {
   mode?: 'user' | 'system';
   env?: Record<string, string>;
   selfHostRelayBinaryOverride?: string;
+  /** Ends an unfinished update by putting back the version and the data from before it. */
+  goBackToPreviousVersion?: true;
   purpose?: ManagedRelayPurpose;
   expectedPersonalHomeState?: Readonly<{
     installed: boolean;
@@ -84,6 +87,9 @@ export interface RelayRuntimeStatusSnapshot {
   layout?: PersonalHomeRuntimeLayout;
   dataPresent?: boolean;
   anonymousSignupEnabled?: boolean | null;
+  personalHomeBootstrap?: 'install-with-signup';
+  /** Present while an update of this Home is not finished; `previous` is what it can go back to. */
+  unfinishedUpdate?: Readonly<{ previous: PreviousPersonalHomeVersion | null }>;
 }
 
 type RelayRuntimeStatusResult = Readonly<{
@@ -100,6 +106,8 @@ type RelayRuntimeStatusResult = Readonly<{
   layout?: PersonalHomeRuntimeLayout;
   dataPresent?: boolean;
   anonymousSignupEnabled?: boolean | null;
+  personalHomeBootstrap?: 'install-with-signup';
+  unfinishedUpdate?: RelayRuntimeStatusSnapshot['unfinishedUpdate'];
 }>;
 
 export type RelayRuntimeKindDeps = Readonly<{
@@ -242,6 +250,8 @@ const PERSONAL_HOME_DOMAIN_ERROR_CODES: ReadonlySet<string> = new Set([
   'hash_mismatch',
   'unsupported_archive',
   'personal_home_update_retry_required',
+  'personal_home_update_returned',
+  'personal_home_go_back_unavailable',
   'personal_home_artifact_update_required',
   'claim_owner_failed',
   'RELAY_RUNTIME_INSTALL_ROLLBACK_INCOMPLETE',
@@ -844,6 +854,8 @@ async function buildRelayRuntimeStatusResult(
     ...(snapshot.anonymousSignupEnabled !== undefined
       ? { anonymousSignupEnabled: snapshot.anonymousSignupEnabled }
       : {}),
+    ...(snapshot.personalHomeBootstrap ? { personalHomeBootstrap: snapshot.personalHomeBootstrap } : {}),
+    ...(snapshot.unfinishedUpdate ? { unfinishedUpdate: snapshot.unfinishedUpdate } : {}),
   };
 }
 
@@ -917,6 +929,10 @@ export function parseRelayRuntimeTaskParams(params: unknown): RelayRuntimeTaskPa
     );
   }
 
+  if (value.goBackToPreviousVersion === true && kind !== 'local') {
+    throw new SystemTaskExecutionError('unsupported', 'Go back to the previous version on the computer the Home runs on.');
+  }
+
   return {
     target: kind === 'local'
       ? { kind: 'local' }
@@ -928,6 +944,7 @@ export function parseRelayRuntimeTaskParams(params: unknown): RelayRuntimeTaskPa
     mode,
     ...(env ? { env } : {}),
     ...(selfHostRelayBinaryOverride ? { selfHostRelayBinaryOverride } : {}),
+    ...(value.goBackToPreviousVersion === true ? { goBackToPreviousVersion: true as const } : {}),
     ...(purpose ? { purpose } : {}),
     ...(expectedPersonalHomeState ? { expectedPersonalHomeState } : {}),
   };

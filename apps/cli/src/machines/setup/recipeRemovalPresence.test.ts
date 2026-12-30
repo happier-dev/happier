@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { applyMachineSetupEffectPlan, type MachineSetupBackend } from '@happier-dev/cli-common/machineSetup';
-import { MachineRecipeV1Schema } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
+import { MachineRecipeSelectionV1Schema, MachineRecipeV1Schema, type MachineSetupStepObservationV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import { machineSetupItemKeyV1, reviewMachineSetupSourceChangeV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import { auditLogging } from '../../../../../packages/plugins/machine-recipes/src/auditLogging';
 import { BACKUP_RECEIVER_RECIPE } from '../../../../../packages/plugins/machine-recipes/src/backupReceiver';
@@ -32,7 +32,7 @@ const scenarios = [
 it.each(scenarios)('applies and removes fresh $id while retaining prerequisites and protecting earlier origins', async scenario => {
     const recipe = MachineRecipeV1Schema.parse({ id: scenario.id, ...scenario.declaration });
     const pluginId = 'happier.machine.recipes';
-    const selection = { ref: { pluginId, recipeId: recipe.id, revision: recipe.revision }, inputs: scenario.inputs };
+    const selection = MachineRecipeSelectionV1Schema.parse({ ref: { pluginId, recipeId: recipe.id, revision: recipe.revision }, inputs: scenario.inputs });
     const item = { kind: recipe.software ? 'softwareRecipe' as const : 'setupRecipe' as const, selection };
     const itemKey = machineSetupItemKeyV1(item);
     const currentSources = [{ kind: 'direct' as const, setup: { items: [item] } }];
@@ -43,17 +43,23 @@ it.each(scenarios)('applies and removes fresh $id while retaining prerequisites 
     const removed = new Set<string>();
     let modifiedFile: string | undefined;
     let origin: 'fresh' | 'present' | 'unknown' = 'fresh';
+    let auditInstalled = scenario.id !== 'audit-logging';
 
     // Simulate the native OS only. Declaration expansion, reviewed Plan, the
     // effect interpreter, stored first presence and detachment all use their real owners.
     const backend: MachineSetupBackend = {
-        async observe(step) {
+        async observe(step): Promise<MachineSetupStepObservationV1> {
             if (step.kind === 'package') {
                 const available = step.manager === 'apt';
-                return { stepId: step.id, status: available ? 'satisfied' : 'unsupported',
+                const installed = available && auditInstalled;
+                return { stepId: step.id, status: available ? (step.state === 'absent') === installed ? 'drifted' : 'satisfied' : 'unsupported',
                     ...(!available ? { reason: 'required_fact_unavailable' } : {}),
-                    facts: { manager: step.manager, ...(!available ? { requiredFact: 'packageManager' } : {}), packages: step.packages.map(pkg => ({ ...pkg, present: available })) } };
+                    facts: { manager: step.manager, ...(!available ? { requiredFact: 'packageManager' } : {}), packages: step.packages.map(pkg => ({ ...pkg, present: installed })) } };
             }
+            if (!auditInstalled && (step.id === 'audit-kernel' || step.id === 'audit-load')) return {
+                stepId: step.id, status: 'unsupported', reason: 'required_fact_unavailable',
+                facts: { requiredFact: 'commandExecutable', executable: 'auditctl' },
+            };
             if (step.kind === 'serviceUnit' && step.id !== 'server') return {
                 stepId: step.id, status: 'satisfied', facts: { present: true },
             };
@@ -69,10 +75,11 @@ it.each(scenarios)('applies and removes fresh $id while retaining prerequisites 
             };
             const isPresent = !removed.has(step.id) && (present.has(id) || origin === 'present' && scenario.removed.includes(id));
             return { stepId: step.id, status: isPresent !== removing ? 'satisfied' : 'drifted',
-                facts: origin === 'unknown' && scenario.removed.includes(id) ? {} : { present: isPresent } };
+                facts: origin === 'unknown' && (scenario.removed.includes(id) || id === 'audit-load') ? {} : { present: isPresent } };
         },
         async apply(step) {
             mutations.push(step.id);
+            if (step.kind === 'package' && step.manager === 'apt') auditInstalled = true;
             if (scenario.removed.includes(step.id) && (('state' in step && step.state === 'absent')
                 || step.kind === 'serviceUnit' && !step.running || step.id.startsWith('audit-remove-'))) removed.add(step.id);
             else present.add(step.id);
@@ -117,6 +124,7 @@ it.each(scenarios)('applies and removes fresh $id while retaining prerequisites 
     scenario.retained.forEach(id => present.add(id));
     for (const protectedOrigin of ['present', 'unknown'] as const) {
         origin = protectedOrigin;
+        auditInstalled = scenario.id !== 'audit-logging';
         const protectedApply = await apply();
         const protectedFacts = observeMachineSetupInitialPresence(currentSources, [protectedApply]);
         expect(detach(protectedFacts)).toMatchObject({ ok: false, errorCode: 'remove_unsupported' });

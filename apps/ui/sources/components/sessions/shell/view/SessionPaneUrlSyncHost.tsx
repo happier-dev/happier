@@ -5,6 +5,7 @@ import { useDestinationInstanceKey, useDestinationRouter } from '@/components/ap
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { useSessionPaneUrlState } from '@/components/sessions/panes/url/useSessionPaneUrlState';
 import { useSessionPaneUrlSync } from '@/components/sessions/panes/url/useSessionPaneUrlSync';
+import { useSessionCockpitSurfaceNavigation } from '@/components/workspaceCockpit/session/SessionCockpitSurfaceNavigation';
 
 /**
  * The Session pane's URL mirror and its default-open rule. It is the one reader of the whole pane
@@ -23,6 +24,7 @@ export const SessionPaneUrlSyncHost = React.memo(function SessionPaneUrlSyncHost
 }>) {
     const router = useDestinationRouter();
     const hosted = useDestinationInstanceKey() !== null;
+    const cockpitNavigation = useSessionCockpitSurfaceNavigation();
     const pane = useAppPaneScope(props.paneScopeId);
     const urlState = useSessionPaneUrlState();
     const paneEffectsEnabled = props.paneEffectsEnabled;
@@ -41,6 +43,7 @@ export const SessionPaneUrlSyncHost = React.memo(function SessionPaneUrlSyncHost
             && props.multiPaneEnabled
             && Platform.OS === 'web',
         browserMirrorsEnabled: paneEffectsEnabled && !hosted,
+        routeParamWriteEnabled: !cockpitNavigation,
         routeParamSyncEnabled: paneEffectsEnabled && (hosted || props.paneUrlSyncRouteActive),
         defaultRightTabId: shouldOpenDefaultRightPane ? 'files' : undefined,
         scopeKey: props.paneScopeId,

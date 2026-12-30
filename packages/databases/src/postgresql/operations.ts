@@ -288,7 +288,10 @@ async function readRelationMetadata(query: PostgresqlQuery, relation: DatabaseRe
          WHERE a.attrelid=selected.oid AND a.attnum>0 AND NOT a.attisdropped),
         (SELECT ${primaryColumns} FROM pg_catalog.pg_index i WHERE i.indrelid=selected.oid AND i.indisprimary)
         ${options.full ? `,${fullIndexes},${fullForeign},
-            CASE WHEN selected.relkind IN ('v','m') THEN pg_catalog.pg_get_viewdef(selected.oid,true) END` : ''}
+            CASE WHEN selected.relkind IN ('v','m') THEN pg_catalog.pg_get_viewdef(selected.oid,true) END` : `,
+            (selected.relkind='r' AND selected.relhassubclass AND EXISTS (
+                SELECT 1 FROM pg_catalog.pg_inherits h WHERE h.inhparent=selected.oid
+            ))::text`}
         FROM pg_catalog.pg_class selected JOIN pg_catalog.pg_namespace ns ON ns.oid=selected.relnamespace
         WHERE ns.nspname=$1 AND selected.relname=$2 AND selected.relkind IN ('r','p','v','m')`), values: [relation.schema, relation.name] });
     const row = native.rows[0];
@@ -298,14 +301,19 @@ async function readRelationMetadata(query: PostgresqlQuery, relation: DatabaseRe
     }
     const nativeKind = scalar(row, 0);
     const kind: DatabaseRelationStructureV1['kind'] = nativeKind === 'v' ? 'view' : nativeKind === 'm' ? 'materialized_view' : 'table';
+    const primaryKey = row[2] == null ? [] : stringArray(row[2]);
+    // An ordinary inheritance parent's index covers only its own rows. A partitioned index covers its partitions.
+    const hasInheritedRows = !options.full && row[3] === 'true';
     return {
         kind,
         columns: catalogRows(row[1]).map(row => ({ name: scalar(row, 0), nativeType: scalar(row, 2),
             semanticType: postgresqlSemanticType(Number(scalar(row, 1))), nullable: scalar(row, 3) !== 'true',
             defaultExpression: row[4] ?? null, generated: scalar(row, 5) === 'true',
             ...(row[6] == null ? {} : { allowedValues: stringArray(row[6]) }) })),
-        primaryKey: row[2] == null ? [] : stringArray(row[2]),
-        indexes: catalogRows(row[3]),
+        primaryKey,
+        rowKey: hasInheritedRows ? [] : primaryKey,
+        hasInheritedRows,
+        indexes: options.full ? catalogRows(row[3]) : [],
         foreign: catalogRows(row[4]),
         viewDefinition: row[5],
     };
@@ -368,7 +376,7 @@ async function readRows(query: PostgresqlQuery, input: DatabaseRowsReadInputV1):
     }
     const output = [...selected];
     const outputSet = new Set(output);
-    for (const column of metadata.primaryKey) {
+    for (const column of metadata.rowKey) {
         if (!outputSet.has(column)) { output.push(column); outputSet.add(column); }
     }
     for (const item of order) {
@@ -380,22 +388,28 @@ async function readRows(query: PostgresqlQuery, input: DatabaseRowsReadInputV1):
     const continuation = input.page.continuation;
     if (continuation && JSON.stringify(databaseRowsBindingV1(continuation.binding)) !== JSON.stringify(databaseRowsBindingV1(input))) invalid('invalid_page_continuation');
     const backward = continuation?.kind === 'keyset' && continuation.direction === 'backward';
-    if (continuation?.kind === 'keyset') where.push(keysetPredicate(order, continuation.values, statement, backward));
+    if (continuation?.kind === 'keyset') {
+        if (metadata.hasInheritedRows) invalid('invalid_page_continuation');
+        where.push(keysetPredicate(order, continuation.values, statement, backward));
+    }
     statement.text = `SELECT ${output.map(quotePostgresqlIdentifier).join(',')} FROM ${qualified(input.relation)}${where.length ? ` WHERE ${where.join(' AND ')}` : ''}`;
-    if (order.length) statement.text += ` ORDER BY ${order.map(item => `${quotePostgresqlIdentifier(item.column)} ${(item.direction === 'asc') !== backward ? 'ASC' : 'DESC'} NULLS ${(item.nulls === 'first' || (!item.nulls && item.direction === 'desc')) !== backward ? 'FIRST' : 'LAST'}`).join(',')}`;
+    const sort = order.map(item => `${quotePostgresqlIdentifier(item.column)} ${(item.direction === 'asc') !== backward ? 'ASC' : 'DESC'} NULLS ${(item.nulls === 'first' || (!item.nulls && item.direction === 'desc')) !== backward ? 'FIRST' : 'LAST'}`);
+    // Break ties across and within physical tables for repeatable offsets on static rows.
+    if (metadata.hasInheritedRows) sort.push('tableoid', 'ctid');
+    if (sort.length) statement.text += ` ORDER BY ${sort.join(',')}`;
     statement.values.push(String(input.page.rows + 1)); statement.text += ` LIMIT $${statement.values.length}`;
     if (continuation?.kind === 'offset') { statement.values.push(String(continuation.offset)); statement.text += ` OFFSET $${statement.values.length}`; }
     const native = await query({ ...statement, text: postgresqlWorkbenchReadSql(statement.text) });
     const decoded = decodePostgresqlResult(native);
-    return fitDatabaseRowsRead(input, decoded.rows, { output, primaryKey: metadata.primaryKey, order: order.map(item => item.column), backward,
+    return fitDatabaseRowsRead(input, decoded.rows, { output, primaryKey: metadata.rowKey, order: order.map(item => item.column), backward,
         columns: selected.map(column => columnByName.get(column)!),
     });
 }
 
 async function readCell(query: PostgresqlQuery, input: DatabaseCellReadInputV1): Promise<DatabaseOperationResultV1> {
     const metadata = await readRelationMetadata(query, input.relation);
-    if (!metadata.primaryKey.length || input.key.length !== metadata.primaryKey.length
-        || metadata.primaryKey.some(column => !input.key.some(item => item.column === column))) invalid('primary_key_required');
+    if (!metadata.rowKey.length || input.key.length !== metadata.rowKey.length
+        || metadata.rowKey.some(column => !input.key.some(item => item.column === column))) invalid('primary_key_required');
     const definition = metadata.columns.find(column => column.name === input.column);
     if (!definition) invalid('unknown_column');
     const binary = definition.semanticType === 'binary';
@@ -417,11 +431,11 @@ async function readCell(query: PostgresqlQuery, input: DatabaseCellReadInputV1):
         binary ? 'binary' : definition.semanticType === 'json' ? 'json' : 'text', invalid);
 }
 
-function compileEdit(relation: DatabaseRelationV1, change: DatabaseEditV1, metadata: Pick<DatabaseRelationStructureV1, 'columns' | 'primaryKey'>): PostgresqlCompiledStatement {
+function compileEdit(relation: DatabaseRelationV1, change: DatabaseEditV1, metadata: Pick<Awaited<ReturnType<typeof readRelationMetadata>>, 'columns' | 'rowKey'>): PostgresqlCompiledStatement {
     const statement: PostgresqlCompiledStatement = { text: '', values: [] };
     if (change.kind !== 'insert') {
-        if (!metadata.primaryKey.length) unavailable('primary_key_required');
-        if (change.key.length !== metadata.primaryKey.length || metadata.primaryKey.some(column => !change.key.some(item => item.column === column))) invalid('invalid_row_identity');
+        if (!metadata.rowKey.length) unavailable('primary_key_required');
+        if (change.key.length !== metadata.rowKey.length || metadata.rowKey.some(column => !change.key.some(item => item.column === column))) invalid('invalid_row_identity');
     }
     const columnByName = new Map(metadata.columns.map(item => [item.name, item] as const));
     const write = (column: string, value: Extract<DatabaseEditV1, { kind: 'insert' }>['values'][number]['value']) => {

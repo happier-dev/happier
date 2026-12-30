@@ -1,6 +1,7 @@
 import { VoiceRunActionDispatchRequestV1Schema, UiActionDispatchResultV1Schema,
   voiceRunActionClientRpcMethod } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -16,13 +17,13 @@ import { projectVoiceActionExecutionResult } from '@/voice/tools/voiceActionResu
 import { resolveToolSessionAddress, resolveToolSessionId } from '@/voice/tools/resolveToolSessionId';
 import { redactVoiceActionExecutionResultForProvider } from '@/voice/context/redactVoiceToolResult';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
-import { createActionApprovalContinuationObserver, resumeActionExecutionResult } from '@/components/approvals/actionApprovalContinuation';
-import { observeActionApprovalContinuation } from '@/components/approvals/observeActionApprovalContinuation';
+import { waitForDeferredActionResult } from '@/components/approvals/observeActionApprovalContinuation';
 import { showApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
 import { Modal } from '@/modal';
 import { captureLazyActionAccountContext, withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { isVoiceBrowserReviewId } from '@/voice/visual/voiceBrowserWork';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { VoiceAgentHandle } from './types';
 
 /** The Machine-authenticated per-Run room owns provenance; the request carries only operands. */
@@ -44,7 +45,9 @@ export function createVoiceRunActionReverseHandler(handle: VoiceAgentHandle, con
     const target = binding ? await resolveToolSessionAddress({ binding }) : null;
     const serverId = handle.accountLifetime.scope.serverId;
     const turn = handle.toolTurnContext?.current;
+    let pendingApproval: Readonly<{ artifactId: string; scope: ServerAccountScope }> | undefined;
     const tools = createVoiceToolHandlers({
+      onPendingApproval: approval => { pendingApproval = approval; },
       voiceSessionBinding: binding, currentSessionAddress: target,
       resolveCurrentSessionAddress: async () => target, currentServerId: serverId,
       currentExecutionTarget: binding ? readAdmittedVoiceSessionExecutionTarget({ adapterId: binding.adapterId,
@@ -66,43 +69,38 @@ export function createVoiceRunActionReverseHandler(handle: VoiceAgentHandle, con
       reviewId = null;
       Modal.hide(id);
     };
-    let stopApprovalObservation: (() => void) | undefined;
-    let approvalAccount: ReturnType<typeof captureLazyActionAccountContext> | undefined;
     try {
       return await withActionAccountRequestSignal(handle, cancellation.signal, async signal => {
         const execution: unknown = JSON.parse(await tools.action_execute!({ actionId: request.actionId, input: request.input }, {
-          signal, serverId, turnOrigin, personTurnSeq: turn?.personTurnSeq, effectId: request.voiceRun.actionRequestId, approvalStaysWithCaller: true,
+          signal, serverId, turnOrigin, personTurnSeq: turn?.personTurnSeq, effectId: request.voiceRun.actionRequestId,
+          ...(request.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 ? {} : { approvalStaysWithCaller: true }),
         }));
         const { ask, body: canonicalExecution } = splitVoiceApprovalAsk(readRecord(projectVoiceActionExecutionResult(request.actionId, execution)));
         const result = UiActionDispatchResultV1Schema.safeParse({ v: 1, execution: canonicalExecution });
         if (!result.success) return failure('invalid_action_output');
         const initial = result.data.execution;
         const approval = initial.ok ? ActionApprovalRequestCreatedResultSchema.safeParse(initial.result) : null;
-        const resumeHome = () => resumeActionExecutionResult({ result: initial, actionId: request.actionId,
-          scope: handle.accountLifetime.scope, signal,
-          aborted: () => failure(dismissal.signal.aborted ? 'cancelled' : 'action_account_scope_changed').execution,
-          requestId: request.voiceRun.actionRequestId,
-          onApprovalPending: registration => {
-            const observer = createActionApprovalContinuationObserver({ onExecuted: () => {} });
-            const deliver = observer.subscribe(() => observer.deliverSettlement());
-            const observe = observeActionApprovalContinuation({ observer, scope: handle.accountLifetime.scope,
-              isCurrent: () => !signal?.aborted && handle.accountLifetime.isCurrent(),
-              fetchArtifact: async artifactId => {
-                approvalAccount ??= captureLazyActionAccountContext(serverId, signal);
-                return (await approvalAccount).fetchArtifact(artifactId, { signal });
+        const resumeHome = async (scope: ServerAccountScope) => {
+          const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
+          try {
+            return await waitForDeferredActionResult({ result: initial, actionId: request.actionId,
+              lifetime: account.accountOnlyLifetime, signal, requestId: request.voiceRun.actionRequestId,
+              fetchArtifact: (artifactId, approvalSignal) => account.fetchArtifact(artifactId, { signal: approvalSignal }),
+              onApprovalPending: registration => {
+                let answered = false;
+                reviewId = showApprovalReview({ artifactId: registration.artifactId, serverId: scope.serverId,
+                  onDecisionRecorded: () => { answered = true; },
+                  onDismissed: () => {
+                    closeReview();
+                    if (!registration.signal?.aborted && !answered) dismissal.abort();
+                  },
+                });
+                announceVoiceApprovalTap(ask.voiceApprovalGuidance, turn?.playHostText, registration.signal);
               } });
-            stopApprovalObservation = () => { observe(); deliver(); observer.dispose(); };
-            observer.requestApproval(registration);
-            let answered = false;
-            reviewId = showApprovalReview({ artifactId: registration.artifactId, serverId,
-              onDecisionRecorded: () => { answered = true; },
-              onDismissed: () => {
-                closeReview();
-                if (!answered && !signal?.aborted) dismissal.abort();
-              },
-            });
-            announceVoiceApprovalTap(ask.voiceApprovalGuidance, turn?.playHostText, signal);
-          } });
+          } finally {
+            account.dispose();
+          }
+        };
         const artifactId = approval?.success ? approval.data.artifactId : undefined;
         const feature = artifactId ? await getRegisteredVoiceVisualFeature() : null;
         let settled: ActionExecuteResult = initial;
@@ -114,7 +112,8 @@ export function createVoiceRunActionReverseHandler(handle: VoiceAgentHandle, con
             settled = await answer;
           }
         } else if (artifactId && !feature?.waitingRequests.readAsked(artifactId)) {
-          settled = await resumeHome();
+          settled = pendingApproval?.artifactId === artifactId
+            ? await resumeHome(pendingApproval.scope) : failure('approval_origin_unavailable').execution;
         }
         if (!handle.accountLifetime.isCurrent()) {
           const receipt = projectKnownAccountAuthorityRetirementReceipt(spec, settled);
@@ -122,16 +121,18 @@ export function createVoiceRunActionReverseHandler(handle: VoiceAgentHandle, con
             ? 'action_account_scope_changed' : 'outcome_uncertain');
           return { v: 1 as const, execution: receipt };
         }
-        return UiActionDispatchResultV1Schema.parse({ v: 1, execution: redactVoiceActionExecutionResultForProvider(
+        const response = UiActionDispatchResultV1Schema.parse({ v: 1, execution: redactVoiceActionExecutionResultForProvider(
           request.actionId, settled === initial ? { ...settled, ...ask } : settled,
           readVoicePrivacySettings(storage.getState().settings)) });
+        if (handle.toolTurnContext?.current === turn) {
+          turn?.onNativeActionResult?.(request.actionId, request.input, settled);
+        }
+        return response;
       });
     } catch (error) {
       return { v: 1 as const, execution: { ok: false as const, ...normalizeActionExecutorThrownError(error) } };
     } finally {
       closeReview();
-      stopApprovalObservation?.();
-      if (approvalAccount) void approvalAccount.then(account => account.dispose(), () => {});
       cancellation.dispose();
     }
   };

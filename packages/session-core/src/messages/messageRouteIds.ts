@@ -2,7 +2,7 @@ import type { Message } from "./messageTypes.js";
 import type { ReducerState } from "../reducer/reducer.js";
 import { ReducerMessageIdMap } from "../reducer/helpers/messageIdMap.js";
 
-type RouteLookupState = Pick<ReducerState, 'toolIdToMessageId' | 'sidechainToolIdToMessageId' | 'messageIds' | 'localIds'>;
+type RouteLookupState = Pick<ReducerState, 'toolIdToMessageId' | 'sidechainToolIdToMessageId' | 'messageIds' | 'localIds' | 'transcriptMetadataIndex'>;
 
 function normalizeNonEmptyString(value: unknown): string | null {
     if (typeof value !== 'string') return null;
@@ -177,7 +177,16 @@ export function resolveSessionMessageRouteId(params: Readonly<{
         // messageIds is also the reducer's processed-message/deduplication map
         // and does not index every assistant block. Reverse the same stable
         // identity used by buildMessageRouteId without changing reducer dedupe.
-        return params.reducerState?.messageIds.get(stableRef.value)
+        const mappedId = params.reducerState?.messageIds.get(stableRef.value);
+        if (mappedId && mappedId !== stableRef.value) return mappedId;
+        const transcriptIndex = params.reducerState?.transcriptMetadataIndex;
+        const indexedRows = transcriptIndex?.byId.get(stableRef.value);
+        if (indexedRows && transcriptIndex) {
+            for (const row of indexedRows) {
+                if (row.tool && transcriptIndex.sidechainByMessageId.has(row.id)) return row.id;
+            }
+        }
+        return mappedId
             ?? Object.values(params.messagesById).find(message => readStableServerMessageId(message) === stableRef.value)?.id
             ?? null;
     }

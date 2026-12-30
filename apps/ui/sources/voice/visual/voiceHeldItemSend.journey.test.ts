@@ -17,8 +17,10 @@ import { ApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalR
 import { ComputerRecordingCapturePreparedV1Schema } from '@happier-dev/protocol/computer/recording';
 import { DaemonComputerActionExecuteRequestV1Schema, type ComputerProviderIdV1 } from '@happier-dev/protocol/computer/v1';
 import { PreparedTransferRpcRequestV1Schema } from '@happier-dev/protocol/machines/transfer/preparedTransferRpcV1';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { createRpcCallError, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { SessionAttachmentHandleV1Schema } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentHandleV1';
+import { DELIVERY_MUTE_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { decodeVoiceAssistantActions } from '@happier-dev/protocol/voice/actions';
 import type { VoiceRealtimeJsonValue, VoiceRealtimeToolResultV1 } from '@happier-dev/protocol/voice/realtime/events';
 import type { VoiceRealtimeCanonicalEvent } from '@happier-dev/plugin-sdk/voice/client';
@@ -31,6 +33,8 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createSessionListSourceFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installImageAnnotationCanvasBoundary } from '@/dev/testkit/mocks/imageAnnotationCanvas';
 
@@ -40,6 +44,9 @@ vi.mock('@/sync/domains/transfers/ops/uploadSessionAttachment', async importOrig
     ...await importOriginal<typeof import('@/sync/domains/transfers/ops/uploadSessionAttachment')>(),
     sessionAttachmentsUploadFile: upload,
 }));
+
+vi.mock('socket.io-client', async original =>
+    (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
 
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
@@ -51,6 +58,8 @@ const { storage } = await import('@/sync/domains/state/storage');
 const { createVoiceConversationController } = await import('../runtime/controller/VoiceConversationController');
 const { createSdkHandleConnection } = await import('../runtime/connection/VoiceRealtimeConnection');
 const { createRealtimeToolBarrierForVoiceHandlers } = await import('../tools/defaultRealtimeToolBarrier');
+const { voiceHooks } = await import('../context/voiceHooks');
+const { useVoiceTargetStore } = await import('../runtime/voiceTargetStore');
 const { readVoicePrivacySettings } = await import('@/sync/domains/settings/readVoicePrivacySettings');
 const { createOpenAiRealtimeProtocolAdapter } = await import('../../../../../packages/plugins/openai/src/ui/voice/protocol');
 const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
@@ -70,9 +79,11 @@ const initial = storage.getState();
 const visualPackage = [join(process.cwd(), '../../packages/voice-visual'), join(process.cwd(), 'packages/voice-visual')].some(existsSync);
 
 const OPEN = 'open-session', DRAFTED = 'drafted-session', TARGET = 'target-session';
+const TARGET_TITLE = 'Blue notes';
 const SOURCE_MACHINE = 'source-machine', TARGET_MACHINE = 'target-machine';
 
-async function startCall({ recordingAsks = false, captureAsks = false, useComputer = false, answerIsLost = false, targetSleeps = false } = {}) {
+async function startCall({ recordingAsks = false, captureAsks = false, useComputer = false, answerIsLost = false,
+    targetSleeps = false, unnamed = true, secondHome = false } = {}) {
     const { createComputerRoutes } = await import('../../../../cli/src/daemon/computer/routes');
     const { createComputerRecording } = await import('../../../../cli/src/daemon/computer/recording');
     const { createComputerCaptureSource } = await import('../../../../cli/src/daemon/computer/source');
@@ -89,38 +100,84 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
     } });
     home.answer(serverId, '/v1/features', { body: features });
     home.answer(serverId, '/v1/features/authenticated', { body: features });
+    home.answer(serverId, DELIVERY_MUTE_HTTP_PATHS_V1.account, { body: { scopes: [] } });
     const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
     primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
     storage.setState({ profileScope: scope });
 
-    const metadata = { path: '/work', host: 'target', machineId: TARGET_MACHINE, summary: { text: 'Blue notes', updatedAt: 1 } };
-    const sessions = Object.fromEntries([OPEN, DRAFTED, TARGET].map(id => [id, createSessionFixture({ id, serverId, active: true, encryptionMode: 'plain', metadata })]));
+    const otherAccountId = 'other-account';
+    const otherIdentityId = 'srv_voice_held_other';
+    const otherServerId = secondHome ? await home.addHome({ name: 'Other', serverUrl: 'https://voice-held-other.test',
+        serverIdentityId: otherIdentityId, accountId: otherAccountId, currentAccount: true }) : undefined;
+    const otherTitle = 'Other Home notes';
+    const metadataFor = (id: string) => ({ path: '/work', host: 'target', machineId: TARGET_MACHINE,
+        summary: { text: id === TARGET ? TARGET_TITLE : id === OPEN ? 'Open notes' : 'Drafted notes', updatedAt: 1 } });
+    const targetId = unnamed ? TARGET : OPEN;
+    const recipient = { sessionTitle: unnamed ? null : TARGET_TITLE };
+    const ids = [OPEN, DRAFTED, TARGET];
+    const sessions = Object.fromEntries(ids.map(id => [id, createSessionFixture({ id, serverId, active: true,
+        encryptionMode: 'plain', metadata: metadataFor(id) })]));
     const sourceMachine = createMachineFixture({ id: SOURCE_MACHINE, kind: 'persistent', daemonState: { transfer: {
         supported: { import: true, export: true },
         listenerClasses: { loopback_http: { enabled: true, configured: true, active: false },
             tailscale_serve_https: { enabled: false, configured: false, active: false } },
         lifecycle: { mode: 'lazy_idle_shutdown', version: 1 },
     } } });
+    const listed = ids.map(id => createPlainSessionCurrentProjectionRecordFixture({
+        id, active: !(targetSleeps && id === TARGET),
+        metadata: targetSleeps && id === TARGET ? { ...metadataFor(id), flavor: 'claude' } : metadataFor(id),
+    }));
+    home.answer(serverId, '/v2/sessions', { body: createSessionListSourceFixture({ sessions: listed, hasNext: false }) });
+    for (const session of listed) {
+        for (const query of ['', '?accessProjectionVersion=1']) home.answer(serverId, `/v2/sessions/${session.id}${query}`, { body: { session } });
+    }
+    if (otherServerId) {
+        home.answer(otherServerId, '/v1/features', { body: features });
+        home.answer(otherServerId, '/v1/features/authenticated', { body: features });
+        primeServerFeaturesSnapshot({ serverId: otherServerId, snapshot: { status: 'ready', features } });
+        const session = createPlainSessionCurrentProjectionRecordFixture({
+            id: TARGET, active: true, metadata: { ...metadataFor(TARGET), summary: { text: otherTitle, updatedAt: 1 } },
+        });
+        home.answer(otherServerId, '/v2/sessions', { body: createSessionListSourceFixture({ sessions: [session], hasNext: false }) });
+        for (const query of ['', '?accessProjectionVersion=1']) {
+            home.answer(otherServerId, `/v2/sessions/${TARGET}${query}`, { body: { session } });
+        }
+    }
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const credentials = unnamed ? null : await TokenStorage.getCredentialsForServerUrl('https://voice-held.test', { serverId });
+    if (!unnamed && !credentials) throw new Error('Expected the held-item test Home credentials');
+    const connection = credentials ? await restoreServerAccountForTest({
+        serverUrl: 'https://voice-held.test', serverIdentityId: 'srv_voice_held', accountId,
+        credentials, credentialsFromStorage: true,
+        request: home.request, configureSocket: configureConnectedServerSocketBoundary,
+    }) : null;
+    if (connection) {
+        const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+        setRuntimeFetch(home.request);
+        storage.setState({ socketStatus: 'connected', profileScope: scope });
+    }
     storage.setState(state => ({ ...state, sessions: { ...state.sessions, ...sessions },
         machines: { [SOURCE_MACHINE]: sourceMachine },
         machineListByServerId: { ...state.machineListByServerId, [serverId]: [sourceMachine] } }));
-    for (const id of [OPEN, DRAFTED, TARGET]) {
-        const session = createPlainSessionCurrentProjectionRecordFixture({ id, active: true, metadata });
-        for (const query of ['', '?accessProjectionVersion=1']) home.answer(serverId, `/v2/sessions/${id}${query}`, { body: { session } });
-    }
     const started: string[] = []; // The Sessions whose Machine was asked to start them.
-    if (targetSleeps) {
-        const session = createPlainSessionCurrentProjectionRecordFixture({ id: TARGET, active: false, metadata: { ...metadata, flavor: 'claude' } });
-        for (const query of ['', '?accessProjectionVersion=1']) home.answer(serverId, `/v2/sessions/${TARGET}${query}`, { body: { session } });
-    }
 
     const directory = await mkdtemp(join(tmpdir(), 'happier-voice-held-'));
     const transfers = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
     const registry = createMachineLiveStreamCaptureRegistry();
+    let nativeCaptureId = 0;
     const source = createComputerCaptureSource({ sourceIdentity: { kind: 'machine-person', personId: accountId },
         target: { kind: 'window', displayId: ':0', pid: 10, windowId: 20 }, ...(useComputer ? { access: 'use' } : {}),
         // The native program: a status read asks it for the grants of the desktop.
-        createDriver: async () => ({ checkPermissions: async () => ({ capture: 'granted', input: 'granted' }), close: async () => {} }) as unknown as
+        createDriver: async () => ({
+            checkPermissions: async () => ({ capture: 'granted', input: 'granted' }),
+            async capture() {
+                return { captureId: `still-${++nativeCaptureId}`, png: Buffer.from([1, 2, 3]),
+                    geometry: { captureWidth: 40, captureHeight: 30, nativeWidth: 40, nativeHeight: 30,
+                        originX: 0, originY: 0, scaleX: 1, scaleY: 1, crop: { x: 0, y: 0, width: 40, height: 30 } },
+                    accessibility: { complete: true, nodes: [] } };
+            },
+            close: async () => {},
+        }) as unknown as
             Awaited<ReturnType<NonNullable<Parameters<typeof createComputerCaptureSource>[0]['createDriver']>>> });
     registry.register({ sourceId: source.sourceId, streamFamily: 'screen', computer: source,
         capabilities: { v: 1, sourceId: source.sourceId, sourceKind: 'screen', supportedCodecs: ['image.frame.v1'],
@@ -160,6 +217,7 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
     } });
     const recorder = makeRecorder(SOURCE_MACHINE);
     const machineStops: string[] = [];
+    let stopFailure: 'request' | 'reply' | 'forbidden' | undefined;
     let transferId = '';
     const homeId = resolvePortableServerIdentityForRoutingId(serverId)!;
     // The network hop only: the source Machine's real recorder answers, and the caller reads its real prepared transfer.
@@ -168,7 +226,7 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
             expect(request.machineId).toBe(TARGET_MACHINE);
             const { sessionId } = request.payload as { sessionId: string };
             started.push(sessionId);
-            const session = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true, metadata });
+            const session = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true, metadata: metadataFor(sessionId) });
             for (const query of ['', '?accessProjectionVersion=1']) home.answer(serverId, `/v2/sessions/${sessionId}${query}`, { body: { session } });
             return { type: 'success', sessionId };
         }
@@ -182,10 +240,22 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
         }
         const recordingAction = actionId as ComputerRecordingActionIdV1;
         if (recordingAction === recordingIds.stop) {
+            if (stopFailure === 'forbidden') {
+                stopFailure = undefined;
+                throw createRpcCallError({ error: 'Stop forbidden', errorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false });
+            }
+            if (stopFailure === 'request') {
+                stopFailure = undefined;
+                throw new RpcError('Machine disconnected before Stop', RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE);
+            }
             machineStops.push(COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS[recordingIds.stop].parse(input).recordingId);
         }
         const result = await recorder.dispatch(recordingAction, COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS[recordingAction].parse(input), source.sourceIdentity, undefined,
             { surface: 'ui', authority: 'present_user', actionRequestId: undefined }, accountId);
+        if (recordingAction === recordingIds.stop && stopFailure === 'reply') {
+            stopFailure = undefined;
+            throw new RpcError('Machine disconnected after Stop', RPC_ERROR_CODES.OUTCOME_UNKNOWN);
+        }
         const prepared = ComputerRecordingCapturePreparedV1Schema.safeParse(result);
         if (prepared.success) transferId = prepared.data.prepared.transferId;
         return { protocolVersion: 1, result };
@@ -266,12 +336,12 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
         execute: (input: unknown, context: Readonly<{ requestId?: string }>) => unknown) =>
         answerExternalActionAccountForHome(home, serverId, { ...shared, machineId: SOURCE_MACHINE,
             additionalMachines: [{ machineId: TARGET_MACHINE }], actionId, execute });
+    await answerOnSource(COMPUTER_CAPTURE_ACTION_ID, (input, { requestId }) => onDaemon(COMPUTER_CAPTURE_ACTION_ID, input, requestId));
+    await home.setActionPolicy(serverId, COMPUTER_CAPTURE_ACTION_ID, 'voice', captureAsks ? 'ask' : 'allowed');
     if (captureAsks) {
         // The native input is acknowledged by the Machine. The App must initiate the next capture itself.
         await answerOnSource(COMPUTER_INPUT_ACTION_ID, () => ({ sourceId: source.sourceId, target: source.target, provider: source.provider, status: 'dispatched' }));
-        await answerOnSource(COMPUTER_CAPTURE_ACTION_ID, (input, { requestId }) => onDaemon(COMPUTER_CAPTURE_ACTION_ID, input, requestId));
         await home.setActionPolicy(serverId, COMPUTER_INPUT_ACTION_ID, 'voice', 'allowed');
-        await home.setActionPolicy(serverId, COMPUTER_CAPTURE_ACTION_ID, 'voice', 'ask');
     }
     if (useComputer && !captureAsks) {
         await answerOnSource(COMPUTER_INPUT_ACTION_ID, input => routes.dispatch(COMPUTER_INPUT_ACTION_ID, input,
@@ -279,26 +349,42 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
         await home.setActionPolicy(serverId, COMPUTER_INPUT_ACTION_ID, 'voice', 'allowed');
     }
     const received: Record<string, any>[] = []; // The JSON the Session's Machine receives.
-    for (const actionId of ['action.spec.get', 'session.message.send'] as const) {
-        await answerExternalActionAccountForHome(home, serverId, { ...shared, machineId: TARGET_MACHINE,
+    const receivedByHome: string[] = [];
+    let responseAfter: Promise<void> | undefined;
+    const sendingHomes = [{ serverId, identityId: 'srv_voice_held', accountId },
+        ...(otherServerId ? [{ serverId: otherServerId, identityId: otherIdentityId, accountId: otherAccountId }] : [])];
+    for (const destination of sendingHomes) for (const actionId of ['action.spec.get', 'session.message.send'] as const) {
+        await answerExternalActionAccountForHome(home, destination.serverId, { ...shared, machineId: TARGET_MACHINE,
             additionalMachines: [{ machineId: SOURCE_MACHINE }], actionId,
             async execute(input, { requestId, invocation }) {
                 if (actionId === 'action.spec.get') {
                     // The Session's Machine describes Send in the form of the surface the App names.
-                    const described = await daemon.execute(actionId, input, { serverId, serverIdentityId: 'srv_voice_held', runtimeAccountId: accountId,
+                    const described = await daemon.execute(actionId, input, { serverId: destination.serverId,
+                        serverIdentityId: destination.identityId, runtimeAccountId: destination.accountId,
                         actionCaller: { kind: 'host' }, surface: invocation?.surface ?? 'ui', authority: 'account_automation',
                         actionsSettings: normalizeActionsSettingsV1({ v: 1, actions: {} }) });
                     return described.ok ? described.result : described;
                 }
                 const message = input as Record<string, any>;
                 received.push(message);
+                receivedByHome.push(destination.serverId);
+                if (responseAfter) await responseAfter;
                 // What the Home answers when it lost the Session's Machine while it waited.
                 if (answerIsLost) return { ok: false, errorCode: 'action_outcome_unknown', error: 'daemon_acknowledgement_lost' };
                 return { status: 'replied', localId: requestId, outcome: { kind: 'answer', text: 'It is the Save button.',
-                    messageRef: { kind: 'session', session: { serverId, sessionId: message.sessionId }, messageId: 'answer-1' } } };
+                    messageRef: { kind: 'session', session: { serverId: destination.serverId, sessionId: message.sessionId }, messageId: 'answer-1' } } };
             } });
     }
 
+    if (otherServerId) {
+        const { startConcurrentSessionCacheSync, stopConcurrentSessionCacheSync } = await import('@/sync/runtime/orchestration/concurrentSessionCache');
+        const { isSessionListQueryHomeOnline } = await import('@/sync/domains/session/listing/sessionListQueryRuntime');
+        vi.stubEnv('EXPO_PUBLIC_HAPPY_MULTI_SERVER_CONCURRENT', '1');
+        startConcurrentSessionCacheSync();
+        onTestFinished(stopConcurrentSessionCacheSync);
+        await home.selectHomes([serverId, otherServerId]);
+        await vi.waitFor(() => expect(isSessionListQueryHomeOnline(otherServerId)).toBe(true));
+    }
     const snapshot = { adapterId: 'local_conversation', sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, status: 'connecting', mode: 'idle', canStop: true } as const;
     const preparation = beginVoiceSessionRuntimePreparation(snapshot, { accountScope: scope, conversationScope: null });
     const feature = await preparation.visualFeature;
@@ -325,8 +411,8 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
         } }) } as unknown as Parameters<typeof registerVoiceAdapters>[0][number]]);
     const waiting = () => feature.waitingRequests.read().map(({ artifactId }) => artifactId); // The cards beside the call.
     const spoken: string[] = []; // What the host says aloud, outside the model's reply.
-    const handlers = createVoiceToolHandlers({ playHostText: async ({ text }) => { spoken.push(text); return { status: 'completed' }; }, resolveSessionId: () => OPEN, currentServerId: serverId,
-        currentSessionAddress: { serverId, sessionId: OPEN }, decisionLedger: ledger });
+    const handlers = createVoiceToolHandlers({ playHostText: async ({ text }) => { spoken.push(text); return { status: 'completed' }; }, resolveSessionId: () => targetId, currentServerId: serverId,
+        currentSessionAddress: { serverId, sessionId: targetId }, decisionLedger: ledger });
     let turn = 0, effect = 0;
     /** The model's tool call, decoded and run as the call admits it. */
     const call = async (name: string, args: Record<string, unknown>, turnOrigin: 'person' | 'synthetic' = 'person'): Promise<Record<string, any>> => { // Untyped tool-result JSON.
@@ -334,10 +420,10 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
         const action = decoded.actions[0];
         if (!action) throw new Error(`The tool call was not admitted: ${JSON.stringify(decoded.failure)}`);
         return JSON.parse(await handlers[action.t]!(action.args,
-            { personTurnSeq: turn, turnOrigin, effectId: `effect-${++effect}` }));
+            { serverId, personTurnSeq: turn, turnOrigin, effectId: `effect-${++effect}` }));
     };
     /** The same tool call inside a running reply: the call's own controller takes the person's words and their Stop. */
-    const inReply = async (name: string, args: Record<string, unknown>) => {
+    const inReply = async (name: string, args: Record<string, unknown>, afterReply = false) => {
         let deliver: (event: VoiceRealtimeJsonValue) => void = () => {};
         let answer: (results: readonly VoiceRealtimeToolResultV1[]) => void = () => {};
         const answered = new Promise<readonly VoiceRealtimeToolResultV1[]>(resolve => { answer = resolve; });
@@ -353,8 +439,15 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
             onPersonTurnAdmitted: (ledger, seq) => admitVoiceVisualTurn(ledger, seq, scope),
             createToolBarrier: ({ decisionLedger }) => createRealtimeToolBarrierForVoiceHandlers({
                 handlers: createVoiceToolHandlers({ playHostText: async ({ text }) => { spoken.push(text); return { status: 'completed' }; },
-                    resolveSessionId: () => TARGET, currentServerId: serverId, currentSessionAddress: { serverId, sessionId: TARGET }, decisionLedger }),
+                    resolveSessionId: () => targetId, currentServerId: serverId, currentSessionAddress: { serverId, sessionId: targetId }, decisionLedger }),
                 readRedactionPrefs: () => readVoicePrivacySettings(storage.getState().settings),
+                ...(afterReply ? {
+                    queueSessionReply: read => { const result = read(); if (result) answer([result]); },
+                    beginSessionReply: address => {
+                        const settle = voiceHooks.onSessionReplyAwaited(address);
+                        return result => settle?.(result.status === 'success' ? result.output : undefined);
+                    },
+                } satisfies Pick<Parameters<typeof createRealtimeToolBarrierForVoiceHandlers>[0], 'queueSessionReply' | 'beginSessionReply'> : {}),
                 submitResults: async (_id, results) => { answer(results); }, continueResponse: async () => {} }),
         });
         expect(await controller.start({ controlSessionId: 'held' })).toEqual({ status: 'connected' });
@@ -380,6 +473,7 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
     return {
         inReply, worksWith, startsRecording, saysStop: () => call('action_execute', { actionId: recordingIds.stop, input: {} }), hangUp, stopSharing: () => feature.stopSharing(), shown: () => feature.readComputerRecording(),
         machineStops,
+        failNextStop(failure: 'request' | 'reply' | 'forbidden') { stopFailure = failure; },
         async openOtherMachineViewer() {
             const { renderHook } = await import('@/dev/testkit/hooks/renderHook');
             const { useSessionComputerRecording } = await import('@/components/computer/useSessionComputerRecording');
@@ -415,6 +509,15 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
         spokenContinue: () => feature.controlSharedWork('continue', { continueOnlyIfHeld: true }),
         canStop: () => feature.canStopSharedWork(),
         captures: () => captures,
+        async automaticPicture() {
+            const result = await feature.executeComputerAction(COMPUTER_CAPTURE_ACTION_ID, {}, scope,
+                async input => {
+                    const captured = await routes.dispatch(COMPUTER_CAPTURE_ACTION_ID, input,
+                        { surface: 'ui', authority: 'present_user', machineAdmission });
+                    return { ok: true, result: captured };
+                }, viewer.signal, share, 'automatic');
+            return result;
+        },
         hearApprovalQuestion: () => ledger.markReadoutBegun(),
         holdStopAnswer() {
             const received = createDeferred<void>();
@@ -427,8 +530,13 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
         stop: (recordingId: string) => presses(recordingIds.stop, recordingId),
         /** Holds the Machine's start until released, as a slow capture does. */
         holdStart() { let release = () => {}; beforeStart = new Promise(resolve => { release = resolve; }); return () => release(); },
-        scope, serverId, share, started, received, spoken, told, waiting, clip: new Uint8Array(mp4HeaderFixture), personSpeaks,
-        /** The reply is over, so the marks of its question leave the screen. */
+        scope, serverId, otherServerId, otherTitle, otherIdentityId, otherAccountId, share, started, received, receivedByHome, spoken, told, waiting,
+        holdSessionAnswer() {
+            const release = createDeferred<void>();
+            responseAfter = release.promise;
+            return () => release.resolve();
+        },
+        clip: new Uint8Array(mp4HeaderFixture), personSpeaks,
         replyEnds: () => finishVoiceVisualTurn(ledger, turn),
         /** How the request ended, as the model hears it: once. */
         async ending() {
@@ -445,18 +553,19 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
             return recordingId;
         },
         /** The card that always comes before the send; answers it when asked to. */
-        async card() {
-            const artifacts = home.artifacts(serverId);
+        async card(approvalServerId = serverId) {
+            const artifacts = home.artifacts(approvalServerId);
             const open = () => artifacts.list().map(({ id }) => ({ artifactId: id, request: ApprovalRequestSchema.parse(JSON.parse(artifacts.readPlainBody(id)!)) }))
                 .find(({ request }) => request.status === 'open' && request.actionId === 'session.message.send');
             await vi.waitFor(() => expect(open()).toBeTruthy());
             const card = open()!;
             await vi.waitFor(() => expect(waiting()).toEqual([card.artifactId]));
             const decide = (decision: 'approve' | 'reject') => createDefaultActionExecutor().execute('approval.request.decide', { artifactId: card.artifactId, decision },
-                { surface: 'ui', authority: 'present_user', serverId });
-            return { ...card, status: () => ApprovalRequestSchema.parse(JSON.parse(artifacts.readPlainBody(card.artifactId)!)).status, approve: () => decide('approve'), decline: () => decide('reject') };
+                { surface: 'ui', authority: 'present_user', serverId: approvalServerId });
+            const read = () => ApprovalRequestSchema.parse(JSON.parse(artifacts.readPlainBody(card.artifactId)!));
+            return { ...card, read, status: () => read().status, approve: () => decide('approve'), decline: () => decide('reject') };
         },
-        call, send: (heldItem: unknown) => call('sendSessionMessage', { sessionId: TARGET, message: 'What is this?', reply: 'wait', heldItem }),
+        call, send: (heldItem: unknown) => call('sendSessionMessage', { ...recipient, message: 'What is this?', reply: 'wait', heldItem }),
         drafts() {
             const document = getSessionDraftSnapshot(scope, { kind: 'session', sessionId: DRAFTED })?.document;
             return { text: document && 'composer' in document ? document.composer.text.value : undefined,
@@ -473,6 +582,7 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
             await routes.dispose();
             await recorder.service.dispose();
             await transfers.stop();
+            await connection?.dispose();
             await rm(directory, { recursive: true, force: true });
         },
     };
@@ -513,7 +623,11 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         expect(held.drafts()).toEqual({ text: 'Unsent words', files: [] });
     }
 
-    it('sends the finished recording with the words and brings the answer back', async () => {
+    it.each(['named', 'unnamed'] as const)('sends the finished recording with the words and brings the answer back (%s)', async route => {
+        if (route === 'named') {
+            await held.end();
+            held = await startCall({ unnamed: false });
+        }
         const recordingId = await held.record();
         const card = await asks({ kind: 'recording', recordingId });
         await held.personSpeaks();
@@ -522,9 +636,19 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         expectOneMessage({ kind: 'memory', bytes: held.clip, name: 'Computer recording.mp4', mimeType: 'video/mp4' });
     });
 
-    it('sends the reviewed recording to the stopped Session on its own Machine after an interrupted upload is retried', async () => {
+    it.each([
+        { kind: 'recording', destination: 'a stopped Session' },
+        { kind: 'recording', destination: 'another Home with the same Session ID' },
+        { kind: 'picture', destination: 'another Home with the same Session ID' },
+    ] as const)('sends the reviewed $kind to $destination after an interrupted upload is retried', async ({ kind, destination }) => {
         await held.end();
-        held = await startCall({ targetSleeps: true });
+        const targetSleeps = destination === 'a stopped Session';
+        held = await startCall({ targetSleeps, unnamed: false, secondHome: !targetSleeps });
+        const destinationServerId = targetSleeps ? held.serverId : held.otherServerId!;
+        const destinationScope = {
+            serverId: resolveServerProfileScopeIdForIdentifier(destinationServerId),
+            accountId: targetSleeps ? held.scope.accountId : held.otherAccountId,
+        };
         const { registerSessionHandlers } = await import('../../../../cli/src/rpc/handlers/registerSessionHandlers');
         const { sessionAttachmentsUploadFile } = await vi.importActual<typeof import('@/sync/domains/transfers/ops/uploadSessionAttachment')>(
             '@/sync/domains/transfers/ops/uploadSessionAttachment',
@@ -534,9 +658,9 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         const receiver = registerSessionHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, directory, {
             sessionId: TARGET,
             readSessionAttachmentNativeRuntime: () => ({ requester: {
-                sessionId: TARGET, homeServerIdentityId: 'srv_voice_held',
+                sessionId: TARGET, homeServerIdentityId: targetSleeps ? 'srv_voice_held' : held.otherIdentityId,
                 identity: { kind: 'isolated', separationRequired: true, requester: {
-                    serverId: held.serverId, accountId: held.scope.accountId, machineId: TARGET_MACHINE, installationId: 'target-installation',
+                    serverId: destinationServerId, accountId: destinationScope.accountId, machineId: TARGET_MACHINE, installationId: 'target-installation',
                 } },
             } }),
         });
@@ -544,14 +668,33 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
             try { await receiver.dispose(); }
             finally { await rm(directory, { recursive: true, force: true }); }
         });
-        const recordingId = await held.record();
-        const card = await asks({ kind: 'recording', recordingId });
-        expect(await held.record()).not.toBe(recordingId);
+        const recordingId = kind === 'recording' ? await held.record() : undefined;
+        if (kind === 'picture') {
+            installImageAnnotationCanvasBoundary();
+            expect(await held.call('action_execute', { actionId: COMPUTER_CAPTURE_ACTION_ID, input: {} }))
+                .toMatchObject({ ok: true, result: { status: 'captured' } });
+        }
+        const requestedFile = kind === 'recording'
+            ? { bytes: held.clip, name: 'Computer recording.mp4', mimeType: 'video/mp4' }
+            : { bytes: new Uint8Array([9, 8, 7]), name: 'Picture.png', mimeType: 'image/png' };
+        async function askForSend() {
+            const answer = await held.call('sendSessionMessage', {
+                sessionTitle: targetSleeps ? TARGET_TITLE : held.otherTitle,
+                message: 'What is this?',
+                reply: 'wait',
+                heldItem: kind === 'recording' ? { kind, recordingId } : { kind },
+            });
+            expect(answer, JSON.stringify(answer)).toMatchObject({ ok: true, kind: 'approval_request_created', voiceApprovalGuidance: 'tap_required' });
+            if (!targetSleeps) expect(home.artifacts(held.serverId).list()).toEqual([]);
+            return held.card(destinationServerId);
+        }
+        const card = await askForSend();
+        if (recordingId) expect(await held.record()).not.toBe(recordingId);
         let interrupted = false;
         const finalized: unknown[] = [];
         const transfers: Array<Awaited<ReturnType<typeof sessionAttachmentsUploadFile>>> = [];
         upload.mockImplementation(async (request: Parameters<typeof sessionAttachmentsUploadFile>[0]) => {
-            if (!held.started.includes(TARGET)) throw new Error('The receiving Session has not started');
+            if (targetSleeps && !held.started.includes(TARGET)) throw new Error('The receiving Session has not started');
             const result = await sessionAttachmentsUploadFile({ ...request, transferContext: {
                 kind: 'sessionBound', sessionId: request.sessionId,
                 async call<T>(method: string, payload: unknown): Promise<T> {
@@ -571,6 +714,7 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
             return result;
         });
 
+        expect(upload).not.toHaveBeenCalled();
         await card.approve();
         await held.ending();
         expect(upload).toHaveBeenCalledTimes(1);
@@ -580,20 +724,30 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         expect(held.received).toEqual([]);
 
         await held.personSpeaks();
-        const retry = await asks({ kind: 'recording', recordingId });
+        const retry = await askForSend();
+        expect(retry.artifactId).not.toBe(card.artifactId);
         await retry.approve();
         await vi.waitFor(() => expect(held.told).toHaveLength(2));
         expect(held.told[1]?.text).toContain('It is the Save button.');
-        expect(upload.mock.calls.map(([request]) => ({ target: request.sessionTarget, bytes: request.file.bytes })))
-            .toEqual(Array.from({ length: 2 }, () => ({ target: { ...held.scope, sessionId: TARGET }, bytes: held.clip })));
+        expect(upload).toHaveBeenCalledTimes(2);
+        for (const [request] of upload.mock.calls) {
+            expect(request).toMatchObject({
+                sessionTarget: { ...destinationScope, sessionId: TARGET },
+                file: { kind: 'memory', ...requestedFile },
+            });
+        }
+        expect(held.receivedByHome).toEqual([destinationServerId]);
         expect(held.received).toHaveLength(1);
-        expect(held.received[0]).toMatchObject({ sessionId: TARGET, structuredInput: { v: 1, sessionAttachments: [expect.anything()] } });
+        expect(held.received[0]).toMatchObject({
+            sessionId: TARGET, message: 'What is this?', reply: 'wait',
+            structuredInput: { v: 1, sessionAttachments: [expect.anything()] },
+        });
         const handle = SessionAttachmentHandleV1Schema.parse(held.received[0]?.structuredInput.sessionAttachments[0]);
         expect(finalized).toEqual([expect.objectContaining({ success: true, attachmentHandle: handle })]);
         const issued = receiver.resolveSessionAttachment(handle);
         expect(issued).not.toBeNull();
-        expect(await readFile(issued!.filePath)).toEqual(Buffer.from(held.clip));
-        expect(held.started).toEqual([TARGET]);
+        expect(await readFile(issued!.filePath)).toEqual(Buffer.from(requestedFile.bytes));
+        expect(held.started).toEqual(targetSleeps ? [TARGET] : []);
     });
 
     it('starts a sleeping Session before it hands over the recording', async () => {
@@ -620,7 +774,11 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         expect(text).toContain('Settings, Voice, Privacy & data');
     });
 
-    it('sends the marked picture with covers and marks drawn in, and brings the answer back', async () => {
+    it.each(['named', 'unnamed'] as const)('sends the marked picture with covers and marks drawn in, and brings the answer back (%s)', async route => {
+        if (route === 'named') {
+            await held.end();
+            held = await startCall({ unnamed: false });
+        }
         const canvas = installImageAnnotationCanvasBoundary();
         held.share.marks.present({ id: 'still', image: { width: 40, height: 30, scale: 1 }, uri: 'data:image/png;base64,AQID' });
         held.share.marks.update(held.share.marks.read()!.picture, 'person', [
@@ -635,6 +793,50 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         expect(canvas.encodeCount()).toBe(1);
         expect(canvas.events).toEqual(['drawImage', 'vectorStroke', 'opaqueFill']);
         expectOneMessage({ kind: 'memory', bytes: new Uint8Array([9, 8, 7]), mimeType: 'image/png' });
+    });
+
+    it('reviews an explicitly requested unmarked picture and refuses a picture from ordinary conversation', async () => {
+        installImageAnnotationCanvasBoundary();
+        expect(await held.automaticPicture()).toMatchObject({ ok: true, result: { status: 'captured' } });
+        expect(await held.send({ kind: 'picture' })).toMatchObject({
+            ok: false, details: { reason: 'held_item_unavailable' },
+        });
+        expect(upload).not.toHaveBeenCalled();
+        expect(await held.call('action_execute', { actionId: COMPUTER_CAPTURE_ACTION_ID, input: {} }))
+            .toMatchObject({ ok: true, result: { status: 'captured' } });
+        const card = await asks({ kind: 'picture' });
+        expect(card.request).toMatchObject({ preview: { summary: t('voicePresence.heldPicture.screen') } });
+        expect(upload).not.toHaveBeenCalled();
+        await card.approve();
+        expect((await held.ending()).text).toContain('It is the Save button.');
+        expectOneMessage({ kind: 'memory', bytes: new Uint8Array([9, 8, 7]), name: 'Picture.png', mimeType: 'image/png' });
+    });
+
+    it.each(['text', 'picture'] as const)('keeps equal %s sends to the same Session ID on two Homes independently reviewable', async kind => {
+        await held.end();
+        held = await startCall({ unnamed: false, secondHome: true });
+        const otherServerId = held.otherServerId!;
+        await home.setActionPolicy(held.serverId, 'session.message.send', 'voice', 'ask');
+        await home.setActionPolicy(otherServerId, 'session.message.send', 'voice', 'ask');
+        const input = { message: 'What is this?', ...(kind === 'picture' ? { heldItem: { kind: 'picture' } } : {}) };
+        if (kind === 'picture') {
+            installImageAnnotationCanvasBoundary();
+            expect(await held.call('action_execute', { actionId: COMPUTER_CAPTURE_ACTION_ID, input: {} }))
+                .toMatchObject({ ok: true, result: { status: 'captured' } });
+        }
+        const source = await held.call('sendSessionMessage', { ...input, sessionTitle: TARGET_TITLE });
+        expect(source).toMatchObject({ ok: true, kind: 'approval_request_created', artifactId: expect.any(String) });
+        const destination = await held.call('sendSessionMessage', { ...input, sessionTitle: held.otherTitle });
+        expect(destination).toMatchObject({ ok: true, kind: 'approval_request_created', artifactId: expect.any(String) });
+        expect(destination.artifactId).not.toBe(source.artifactId);
+        expect(held.waiting()).toEqual([source.artifactId, destination.artifactId]);
+        expect(upload).not.toHaveBeenCalled();
+        for (const [serverId, artifactId] of [[held.serverId, source.artifactId], [otherServerId, destination.artifactId]] as const) {
+            expect(ApprovalRequestSchema.parse(JSON.parse(home.artifacts(serverId).readPlainBody(artifactId) ?? 'null'))).toMatchObject({ status: 'open' });
+            expect(await createDefaultActionExecutor().execute('approval.request.decide', { artifactId, decision: 'reject' },
+                { surface: 'ui', authority: 'present_user', serverId })).toMatchObject({ ok: true, result: { status: 'rejected' } });
+        }
+        expect(held.received).toEqual([]);
     });
 
     it.each([{ kind: 'picture' }, { kind: 'recording', recordingId: 'never-recorded' }])('refuses when the call holds no such item: %j', async heldItem => {
@@ -658,7 +860,7 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
 
     it('takes the card back on Stop, so a later tap sends nothing', async () => {
         const recordingId = await held.record();
-        const reply = await held.inReply('sendSessionMessage', { sessionId: TARGET, message: 'What is this?', reply: 'wait',
+        const reply = await held.inReply('sendSessionMessage', { sessionTitle: null, message: 'What is this?', reply: 'wait',
             heldItem: { kind: 'recording', recordingId } });
         const card = await held.card();
         // Answered with the words that say nothing was sent yet, while the card waits.
@@ -681,7 +883,7 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         const uploading = new Promise<void>(resolve => { uploadDone = resolve; });
         const finish = upload.getMockImplementation()!;
         upload.mockImplementation(async request => { await uploading; return finish(request); });
-        const reply = await held.inReply('sendSessionMessage', { sessionId: TARGET, message: 'What is this?', reply: 'wait',
+        const reply = await held.inReply('sendSessionMessage', { sessionTitle: null, message: 'What is this?', reply: 'wait',
             heldItem: { kind: 'recording', recordingId } });
         const approving = (await held.card()).approve();
         await vi.waitFor(() => expect(upload).toHaveBeenCalled());
@@ -690,6 +892,66 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         await approving;
         expect(await held.ending()).toEqual({ text: expect.stringContaining('It is the Save button.'), continues: false });
         expectOneMessage({ kind: 'memory', bytes: held.clip, name: 'Computer recording.mp4', mimeType: 'video/mp4' });
+    });
+
+    it.each(['stay on the call', 'hang up'] as const)('sends and settles a late approval for the named Session after changing views (%s)', async next => {
+        await held.end();
+        voiceHooks.onVoiceStopped();
+        held = await startCall({ unnamed: false, secondHome: true });
+        const address = { serverId: held.serverId, sessionId: TARGET };
+        const ready = async (id: string, text: string) => {
+            await voiceHooks.onReady(address, [{ kind: 'agent-text', id, localId: null, text, createdAt: Date.now() }]);
+        };
+        const finishUpload = createDeferred<void>();
+        const releaseAnswer = next === 'stay on the call' ? held.holdSessionAnswer() : () => {};
+        const finish = upload.getMockImplementation()!;
+        upload.mockImplementation(async request => { await finishUpload.promise; return finish(request); });
+        try {
+            held.worksWith(OPEN);
+            useVoiceTargetStore.getState().setPrimaryActionSessionAddress(address);
+            if (next === 'stay on the call') {
+                await ready('before', 'The previous turn got through.');
+                expect(held.told).toEqual([{ text: expect.stringContaining('The previous turn got through.'), continues: false }]);
+                held.told.length = 0;
+            }
+            const recordingId = await held.record();
+            const reply = await held.inReply('sendSessionMessage', { sessionTitle: TARGET_TITLE, message: 'What is this?', reply: 'wait',
+                heldItem: { kind: 'recording', recordingId } }, true);
+            const card = await held.card();
+            expect(await reply.answer).toMatchObject({ status: 'success', output: { kind: 'approval_request_created' } });
+            expect(held.received).toEqual([]);
+            held.worksWith(DRAFTED);
+            voiceHooks.onSessionFocus({ serverId: held.serverId, sessionId: DRAFTED });
+            const approving = card.approve();
+            await vi.waitFor(() => expect(upload).toHaveBeenCalledTimes(1));
+            if (next === 'hang up') held.hangUp();
+            finishUpload.resolve();
+            await vi.waitFor(() => expect(held.receivedByHome).toEqual([held.serverId]));
+            expectOneMessage({ kind: 'memory', bytes: held.clip, name: 'Computer recording.mp4', mimeType: 'video/mp4' });
+            if (next === 'hang up') {
+                expect(await approving).toMatchObject({ ok: true });
+                await vi.waitFor(() => expect(card.read().execution).toMatchObject({ ok: true, result: { status: 'replied', outcome: {
+                    kind: 'answer', text: 'It is the Save button.', messageRef: { session: address },
+                } } }));
+                expect(held.told).toEqual([]);
+                return;
+            }
+            await ready('answer-1', 'It is the Save button.');
+            expect(held.told).toEqual([]);
+            releaseAnswer();
+            expect(await approving).toMatchObject({ ok: true });
+            expect((await held.ending()).text).toContain('It is the Save button.');
+            await voiceHooks.onMessages(address, [{ kind: 'user-text', id: 'later-input', localId: null,
+                text: 'Do something else.', createdAt: Date.now() }]);
+            useVoiceTargetStore.getState().setPrimaryActionSessionAddress(address);
+            await ready('later-answer', 'A different turn is finished.');
+            expect(held.told).toHaveLength(2);
+            expect(held.told[1]?.text).toContain('A different turn is finished.');
+        } finally {
+            finishUpload.resolve();
+            releaseAnswer();
+            voiceHooks.onVoiceStopped();
+        }
     });
 
     it('names the recording and destination in the approval even when ordinary Voice sends are allowed', async () => {
@@ -814,7 +1076,7 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         try {
             await vi.waitFor(() => expect(bar.getTextContent()).toContain(t('voicePresence.captions.muted')));
             const heldItem = { kind: 'recording', recordingId: await held.record() };
-            await act(async () => { await held.call('sendSessionMessage', { sessionId: TARGET, message: 'What is this?', reply: 'none', heldItem }); });
+            await act(async () => { await held.call('sendSessionMessage', { sessionTitle: null, message: 'What is this?', reply: 'none', heldItem }); });
             const card = await held.card();
             await vi.waitFor(() => expect(bar.getTextContent()).toContain(t('voicePresence.captions.needsYou')));
             expect(bar.getTextContent()).not.toContain(t('voicePresence.captions.muted'));
@@ -1045,6 +1307,59 @@ describe.runIf(visualPackage)('A recording Voice starts', () => {
         held[ending]();
         await expectFinishedAndShown();
         expect(held.machineStops).toEqual([recordingId]);
+    });
+
+    it.each([
+        ['hangUp', 'request'],
+        ['stopSharing', 'request'],
+        ['hangUp', 'reply'],
+    ] as const)('lets the person retry the same Stop after %s loses the %s', async (ending, lost) => {
+        await begin();
+        const { Modal } = await import('@/modal');
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        try {
+            const recordingId = idOf(await held.startsRecording());
+            expect(recordingId).toBeTruthy();
+            held.failNextStop(lost);
+            held[ending]();
+            const retry = await vi.waitFor(() => {
+                const failure = alert.mock.calls.find(([title]) => title === t('browserRecording.failure.stopTitle'));
+                expect(failure).toBeDefined();
+                expect(held.share.signal.aborted).toBe(true);
+                expect(held.recorded()).toEqual([expect.objectContaining({ recordingId, status: lost === 'request' ? 'recording' : 'finalized' })]);
+                expect(held.machineStops).toEqual(lost === 'request' ? [] : [recordingId]);
+                const button = failure?.[2]?.find(action => action.text === t('common.retry'));
+                expect(button?.onPress).toBeTypeOf('function');
+                return button!;
+            });
+            retry.onPress?.();
+            await expectFinishedAndShown();
+            expect(held.machineStops).toEqual(lost === 'request' ? [recordingId] : [recordingId, recordingId]);
+            expect(held.recorded()).toEqual([expect.objectContaining({ recordingId, status: 'finalized' })]);
+        } finally {
+            alert.mockRestore();
+        }
+    });
+
+    it('shows an explicit Stop refusal without retry', async () => {
+        await begin();
+        const { Modal } = await import('@/modal');
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        try {
+            const recordingId = idOf(await held.startsRecording());
+            expect(recordingId).toBeTruthy();
+            held.failNextStop('forbidden');
+            held.stopSharing();
+            await vi.waitFor(() => {
+                const failure = alert.mock.calls.find(([title]) => title === t('browserRecording.failure.stopTitle'));
+                expect(failure).toBeDefined();
+                expect(failure?.[2]?.map(action => action.text) ?? []).not.toContain(t('common.retry'));
+            });
+            expect(held.recorded()).toEqual([expect.objectContaining({ recordingId, status: 'recording' })]);
+            expect(held.machineStops).toEqual([]);
+        } finally {
+            alert.mockRestore();
+        }
     });
 
     it.each([2, 20])('hangs up without stopping any of %i finished clips again', async count => {

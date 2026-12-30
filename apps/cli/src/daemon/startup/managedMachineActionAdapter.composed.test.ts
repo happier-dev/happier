@@ -8,6 +8,8 @@ import * as fsPromises from 'node:fs/promises';
 import { createCliPayloadFixture } from '../../../../../packages/cli-common/src/systemTasks/testkit/createCliPayloadFixture';
 import { join } from 'node:path';
 import axios from 'axios';
+import fastify from 'fastify';
+import { Agent, MockAgent } from 'undici';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { afterEach, beforeEach, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import { FeaturesResponseSchema, normalizeActionsSettingsV1, createActionExecutor, deriveSessionCreationTagV1, ExternalActionExecutionAuthorizationRequestV1Schema, type ActionExecuteResult, type ActionExecutorContext, type ActionExecutorDeps } from '@happier-dev/protocol';
@@ -17,7 +19,7 @@ import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGran
 import { ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, AccountApiTokensListActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { ACCOUNT_SECURITY_PATH_V1, AccountSecurityGetResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
-import { installAxiosRequestMethodAdapter } from '@/testkit/http/axiosAdapter';
+import { installAxiosFastifyAdapter, installAxiosRequestMethodAdapter } from '@/testkit/http/axiosAdapter';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
 
 import { configuration } from '@/configuration';
@@ -27,6 +29,11 @@ import { createResolvedContributionRegistry } from '@/plugins/projection/registr
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import * as accountExecutionRuntime from '@/plugins/runtime/accountExecutionRuntime';
+import { registerAuthoredAccountActionRelease } from '@/plugins/runtime/accountPluginActions.testkit';
+import { DeclaredEventSubscriptionBindings, createStablePluginEventsBroker } from '@/plugins/runtime/invocation/services/events';
+import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
+import { MANAGED_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { dispatchActionFromRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
@@ -84,7 +91,7 @@ import { AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/cat
 import { refreshActiveAcpCatalog } from '@/agent/acp/catalog/hydrateAcpCatalog';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ManagedMachineFullV1Schema, ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { managedMachineActionEndpointPathV1, MachineSetupApplyInputV1Schema, MachineSetupPlanResultV1Schema, ManagedAdmissionInputV1Schema, ManagedControllerReportV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { managedMachineActionEndpointPathV1, MachineSetupApplyInputV1Schema, MachineSetupPlanResultV1Schema, ManagedAdmissionInputV1Schema, ManagedControllerIntentReportV1Schema, ManagedControllerReportV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedConfigurationFactsV1Schema } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { createManagedMachinePresetAcquireOverrideV1, projectManagedMachinePresetForRecipientV1,
     replaceManagedMachinePresetLaunchNameV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
@@ -314,6 +321,87 @@ describe('daemon managed Machine Action factory', () => {
         }
     });
 
+    it.each([
+        { branch: 'refs/heads/project-branch', recipeFrom: 'Run' },
+        { branch: 'refs/heads/project-branch', recipeFrom: 'preset' },
+        { branch: null, recipeFrom: 'Run' },
+        { branch: null, recipeFrom: 'preset' },
+    ] as const)('prepares a named $recipeFrom clone with folder branch $branch before Run Sandbox admission', async ({ branch, recipeFrom }) => {
+        await storeHome('srv_home');
+        const provisioner = { pluginId: 'acme.compute', localId: 'vm' };
+        const selection = { kind: 'sandbox', configuredSandboxId: 'development', lifecycle: 'fresh',
+            presetId: 'run-preset', provisioner } as const;
+        const source = { provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub',
+            baseUrl: 'https://github.com' }, repository: { nameWithOwner: 'fixture/named-project' }, protocol: 'https' } as const;
+        const projectFiles = { kind: 'git_clone', source } as const;
+        const preset = ManagedMachinePresetV1Schema.parse({
+            id: selection.presetId, homeId: 'srv_home', owner: { kind: 'account', accountId: 'custodian' },
+            revision: 1, setupRevision: 1, recipients: [], contentEncryptionMode: 'plain',
+            content: { t: 'plain', v: { v: 1, name: 'Run preset',
+                launch: { provider: provisioner, schemaVersion: 1, name: 'Run preset', choices: {} },
+                projectFiles: recipeFrom === 'preset' ? projectFiles : { kind: 'none' } } },
+        });
+        const native = nativeFixture({ privateNative: true, credentialPurposes: [],
+            sessionPlacement: { kind: 'controller-local', supportsAgentNativeSandbox: true } });
+        const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.signature`;
+        const custodianCredentials = { token, encryption: null };
+        const managed = adapter(true, undefined, undefined, nacl.sign.keyPair().secretKey, custodianCredentials,
+            undefined, undefined, undefined, native.runtimeRegistry);
+        const retainProjectFiles = vi.fn(async () => {});
+        const admit = vi.fn(() => {
+            expect(retainProjectFiles).toHaveBeenCalledExactlyOnceWith({ ...projectFiles, branch });
+            return { status: 403, data: { code: 'permission_denied' } };
+        });
+        const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+            expect(url).toBe(`${serverUrl}/v1/account/encryption/currentness`);
+            return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+        });
+        const post = vi.spyOn(axios, 'post').mockImplementation(async url => {
+            if (url.endsWith('/v1/machines/presets/get')) return { status: 200, data: { kind: 'found', preset } };
+            expect(new URL(String(url)).pathname).toBe('/v1/machines/managed/controller/admit');
+            return admit();
+        });
+        const directory = '/chosen/project';
+        const signal = new AbortController().signal;
+        const { openWorkflowRunSandbox } = await import('../workflows/openRunSandbox');
+        try {
+            const result = openWorkflowRunSandbox({
+                runId: 'run', requesterAccountId: 'requester', requesterCredentials: { token: 'requester-token', encryption: null },
+                selection, project: { machineId: 'project-machine', directory },
+                ...(recipeFrom === 'Run' ? { projectFiles } : {}),
+                invokeProjectFilesSource: async child => {
+                    expect(child.input).toMatchObject({ serverId: 'srv_home', machineId: 'project-machine',
+                        source: { kind: 'folder', path: directory }, cloneSource: true });
+                    return { ok: true, result: { kind: 'opened', directory, setup: 'notRequired',
+                        workspace: { workspaceId: 'project', serverId: 'srv_home', machineId: 'project-machine', rootPath: directory },
+                        cloneSource: { source: null, branch } } };
+                },
+                retainProjectFiles, signal,
+            }, {
+                serverId: 'srv_home', installationId: 'installation', machineId: 'controller', adapter: managed, signal,
+                activeServerDir: '/active-server',
+                holder: { version: 'test', resolveArtifacts: async () => { throw new Error('unexpected holder installation'); } },
+                readMachineMetadata: () => ({ isolationPolicyV1: {
+                    configuredSandboxes: { development: { provisioner, presetId: preset.id } },
+                    workKinds: { sessions: { kind: 'directly' }, botsChannels: { kind: 'directly' }, automationsWorkflows: { kind: 'directly' } },
+                } }),
+            });
+            if (branch) {
+                await expect(result).rejects.toMatchObject({ code: 'permission_denied' });
+                expect(admit).toHaveBeenCalledTimes(1);
+            } else {
+                const failure = await result.catch(error => error);
+                expect(admit).not.toHaveBeenCalled();
+                expect(failure).toMatchObject({ ok: false, errorCode: 'ref_unavailable' });
+                expect(retainProjectFiles).not.toHaveBeenCalled();
+            }
+            expect(native.effects()).toBe(0);
+        } finally {
+            post.mockRestore();
+            get.mockRestore();
+        }
+    });
+
     it.each(['ready', 'ready-cloud', 'inspected', 'cancelled', 'stop-during-preset-read', 'replaced', 'interrupted-adopt', 'interrupted-replace', 'interrupted-reconnected', 'trust-approved', 'trust-declined', 'native-failed', 'native-failed-code-only', 'ask-first', 'custody-granted', 'custody-denied'] as const)('prepares a private preset beneath its original public Action (%s)', async outcome => {
         const actionId = MACHINE_PRESET_PREPARE_ACTION_ID_V1;
         const cloud = outcome === 'ready-cloud';
@@ -433,6 +521,7 @@ describe('daemon managed Machine Action factory', () => {
         const nativeRoles: string[] = [];
         const artifact = { contributionRef: provider, schemaVersion: 1, value: { launch: { name: 'prepared' } } };
         const replacementArtifact = { ...artifact, contributionRef: { ...provider, localId: 'replacement' } };
+        const rebuiltArtifact = { ...artifact, value: { launch: { name: 'rebuilt' } } };
         const interrupted = outcome.startsWith('interrupted-');
         if (interrupted) {
             preset = ManagedMachinePresetV1Schema.parse({ ...preset, content: { t: 'plain', v: { v: 1,
@@ -504,6 +593,7 @@ describe('daemon managed Machine Action factory', () => {
                     builds++;
                     if (outcome === 'native-failed') return { kind: 'unknown', code: 'setup_failed', nativeCause, nativeOperationRef };
                     if (outcome === 'native-failed-code-only') return { kind: 'pending', nativeOperationRef };
+                    if (outcome === 'interrupted-replace') return { kind: 'ready', artifact: rebuiltArtifact };
                     return completesDuringBuild || interrupted ? { kind: 'ready', artifact } : { kind: 'pending', nativeOperationRef };
                 }
                 if (action.id === 'prepare-inspect') {
@@ -735,11 +825,14 @@ describe('daemon managed Machine Action factory', () => {
             if (reconnected) expect(prepared?.binding.credentialConfigurations).toEqual([
                 { account, revision: 'configuration-after-reconnect' },
             ]);
-            expect(prepared).toMatchObject({ status: 'ready', artifact,
+            expect(prepared).toMatchObject({ status: 'ready', artifact: outcome === 'interrupted-replace' ? rebuiltArtifact : artifact,
                 operationId: outcome === 'interrupted-adopt' ? 'lost-original-operation' : 'prepare-operation' });
             expect(builds).toBe(outcome === 'interrupted-adopt' ? 0 : 1);
             expect(nativeRoles).toEqual(outcome === 'interrupted-adopt' ? ['options', 'prepare-inspect']
-                : ['options', 'prepare-inspect', 'prepare-destroy', 'prepare-build']);
+                // An automatic rebuild keeps the old image until its replacement is ready.
+                : outcome === 'interrupted-replace' ? ['options', 'prepare-inspect', 'prepare-build', 'prepare-destroy']
+                    : ['options', 'prepare-inspect', 'prepare-destroy', 'prepare-build']);
+            if (outcome === 'interrupted-replace') expect(prepared).not.toHaveProperty('previousImage');
             return;
         }
         if (!cancelled) {
@@ -1852,7 +1945,8 @@ describe('daemon managed Machine Action factory', () => {
         }
     });
     it.each([
-        { command: 'a command that starts no computer by itself', actionId: 'projects.script.run', home: 'none', outcome: 'refused' },
+        { command: 'a command that starts no computer by itself', actionId: 'projects.prepare', home: 'none', outcome: 'refused' },
+        { command: 'a Project script the Home accepts', actionId: 'projects.script.run', home: 'accepts', outcome: 'started' },
         { command: 'a terminal the Home accepts', actionId: 'machines.terminal.open', home: 'accepts', outcome: 'started' },
         { command: 'a Run the Home accepts', actionId: 'execution.run.start', home: 'accepts', outcome: 'started' },
         { command: 'a Session they resume, which the Home accepts', actionId: 'session.open', home: 'accepts', outcome: 'started' },
@@ -1879,7 +1973,7 @@ describe('daemon managed Machine Action factory', () => {
         const actionOrigin = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-bob-finite-origin', binding: {
             accountId: 'bob', custodianAccountId: 'alice', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
             machineId: 'guest', installationId: 'guest-installation', serverIdentityId: 'srv_home', actionId,
-            ...(actionId === 'projects.script.run' ? {} : { machineRuntimeDemand: 'required' }),
+            ...(actionId === 'projects.prepare' || actionId === 'projects.script.run' ? {} : { machineRuntimeDemand: 'required' }),
             requestId: 'original-finite', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'guest' },
         } });
         const target = { homeId: machine.homeId, managedId: machine.id, enrolledMachineId: 'guest', expectedIntentRevision: machine.intentRevision,
@@ -3486,6 +3580,127 @@ describe('daemon managed Machine Action factory', () => {
             kind: 'found', operation: { state: 'succeeded' },
         });
         expect(destroys).toBe(1);
+    });
+
+    it.each(['confirmed', 'refused'] as const)('preserves a %s Account Delete when host teardown fails', async outcome => {
+        const accountId = 'account';
+        const token = 'fixture.' + Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url') + '.signature';
+        const accountCredentials = { token, encryption: null, credentialProvenance: 'stored_session' } as const;
+        const requestId = 'delete-with-account-teardown';
+        const vendorOrigin = 'https://managed-provider.example';
+        const fixtureOptions = { privateNative: true, credentialPurposes: [] } as const;
+        const base = nativeFixture(fixtureOptions).manifest;
+        const manifest = normalizePluginManifestV2({
+            ...base,
+            hostAccess: { ...base.hostAccess, required: [{ id: 'vendor', capability: 'network', reason: 'Delete the test resource',
+                scope: { targets: [{ kind: 'fixedOrigin', origin: vendorOrigin }], methods: ['DELETE'] } }] },
+            contributes: { ...base.contributes, actions: base.contributes.actions.map(action => action.id === 'destroy' ? {
+                ...action, hostAccess: ['vendor'], execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
+            } : action) },
+        });
+        const native = nativeFixture({ ...fixtureOptions, fixtureManifest: manifest });
+        let machine = ManagedMachineV1Schema.parse({ id: 'managed-delete', homeId: 'srv_home', custodianAccountId: accountId,
+            launch: { provider: { pluginId: manifest.id, localId: 'vm' }, schemaVersion: 1, name: 'guest', choices: {} },
+            controller: { machineId: 'controller', installationId: 'installation' }, allocation: 'bound',
+            resource: { contributionRef: { pluginId: manifest.id, localId: 'vm' }, schemaVersion: 1, value: {} },
+            creationState: 'active', desired: 'delete', desiredWhen: 'now', intentRevision: 1,
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
+        const providerCalls: string[] = [];
+        const teardown: string[] = [];
+        const directory = await mkdtemp(join(tmpdir(), 'managed-account-delete-'));
+        const app = fastify();
+        const transport = new Agent();
+        transport.dispatch = transport.dispatch.bind(transport);
+        const vendor = new MockAgent({ agent: transport });
+        vendor.disableNetConnect();
+        vendor.get(vendorOrigin).intercept({ path: '/resource', method: 'DELETE' }).reply(() => {
+            providerCalls.push('delete');
+            return { statusCode: outcome === 'confirmed' ? 200 : 403 };
+        }).persist();
+        const dispatch = vi.spyOn(Agent.prototype, 'dispatch').mockImplementation(vendor.dispatch.bind(vendor));
+        onTestFinished(async () => {
+            dispatch.mockRestore();
+            await vendor.close();
+            await app.close();
+            await rm(directory, { recursive: true, force: true });
+        });
+        const entryPath = join(directory, 'account.mjs');
+        await writeFile(join(directory, 'package.json'), JSON.stringify({ name: manifest.id }));
+        await writeFile(entryPath, `
+            export function activateAccount(api) {
+                api.actions.register('destroy', async (_input, context) => {
+                    const response = await context.services.http.request({
+                        method: 'DELETE', url: '${vendorOrigin}/resource', redirect: 'error',
+                    }, { signal: context.signal });
+                    return response.status === 200 ? { kind: 'confirmed' } : { kind: 'refused', code: 'native_permission_denied' };
+                });
+            }
+        `);
+        const features = registerAccountHomeHttp(app, { accountId, serverId: machine.homeId });
+        await registerAuthoredAccountActionRelease(app, accountId, { primary: { manifest, projectRoot: directory, entryPath, manifestExport: null } });
+        vi.mocked(globalThis.fetch).mockImplementation(async () => Response.json(features));
+        app.post('/v1/machines/managed/controller/admit-control', async () => ({ machine, replayed: false }));
+        app.post('/v1/machines/managed/controller/submit-intent', async () => {
+            machine = ManagedMachineV1Schema.parse({ ...machine, submittedNativeEffect: {
+                intent: 'delete', intentRevision: machine.intentRevision, requestId, controller: machine.controller,
+            } });
+            return { machine, submitted: true };
+        });
+        const reports: unknown[] = [];
+        app.post('/v1/machines/managed/controller/current', async () => ({ machine }));
+        app.post('/v1/machines/managed/controller/report-intent', async request => {
+            const { result } = ManagedControllerIntentReportV1Schema.parse(request.body);
+            reports.push(result);
+            machine = ManagedMachineV1Schema.parse({ ...machine, submittedNativeEffect: undefined,
+                ...(result.kind === 'confirmed' ? { allocation: 'confirmed-absent', resource: undefined,
+                    observation: { observedAt: 2, availability: 'absent' } } : {}) });
+            return { machine };
+        });
+        await app.ready();
+        onTestFinished(installAxiosFastifyAdapter({ app, origin: serverUrl }));
+
+        const resolveAccountRuntime = accountExecutionRuntime.resolveAccountExecutionRuntime;
+        // Keep Account composition and disposal real. A failing host cancellation is the
+        // injected boundary, and goes through the registry's own cleanup aggregation.
+        vi.spyOn(accountExecutionRuntime, 'resolveAccountExecutionRuntime').mockImplementation(async input => {
+            const runtime = await resolveAccountRuntime(input);
+            const subscriptionLifetime = new AbortController();
+            subscriptionLifetime.abort = () => {
+                teardown.push('account');
+                throw new Error('Host subscription cancellation failed');
+            };
+            runtime.registry.declaredEventSubscriptionBindings.set('fixture', new DeclaredEventSubscriptionBindings(
+                createStablePluginEventsBroker(), [subscriptionLifetime], [],
+            ));
+            return runtime;
+        });
+        const warnings = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => undefined);
+        const operations = createHostActionOperationRuntime({ machineId: 'controller', resolveAccountId: async () => accountId,
+            generateOperationId: () => 'durable-account-delete' });
+        const managed = createDaemonManagedMachineActionAdapter({ credentials: accountCredentials, machineId: 'controller', serverBaseUrl: serverUrl,
+            serverId: configuration.activeServerId, installationIdentity: { installationId: 'installation', privateKey: nacl.sign.keyPair().secretKey },
+            managedProviderOperationAuthority: authority,
+            resolveCurrentMachineExecutionOriginContext: createCurrentMachineExecutionOriginContextResolver({
+                serverUrl, resolveCurrentMachineId: () => 'controller',
+            }),
+            acquireRuntimeRegistryLease: async () => ({ registry: native.runtimeRegistry, source: 'active', durableRevision: 1,
+                release: async () => { teardown.push('machine'); } }),
+            observeActionExecution: request => operations.observeExecution({ ...request, response: 'terminal' }),
+        });
+        const [reply] = await Promise.allSettled([managed({ actionId: MANAGED_DELETE_ACTION_ID_V1, input: { homeId: machine.homeId, managedId: machine.id,
+            when: 'now', expectedRevision: 0, intent: 'delete', reviewedDependencies: true },
+            context: { actionRequestId: requestId, surface: 'ui', authority: 'present_user', serverId: configuration.activeServerId } })]);
+
+        expect(providerCalls).toEqual(['delete']);
+        expect(reports).toEqual([outcome === 'confirmed' ? { kind: 'confirmed' } : { kind: 'refused', code: 'native_permission_denied' }]);
+        expect(teardown).toEqual(['account', 'machine']);
+        if (outcome === 'confirmed') {
+            expect(reply).toEqual({ status: 'fulfilled', value: { kind: 'accepted', managedId: machine.id,
+                intentRevision: 1, operation: { operationId: 'durable-account-delete' } } });
+        } else {
+            expect(reply).toMatchObject({ status: 'rejected', reason: { code: 'native_permission_denied' } });
+        }
+        expect(warnings).toHaveBeenCalledWith('[managed] Failed to dispose the bound Account runtime');
     });
 
     it('refuses an unavailable managed-operation authority before admitting any compute', async () => {

@@ -58,6 +58,15 @@ export function parseCustomCeilingBytes(raw: string): number | null {
     return bytes > 0 && Number.isSafeInteger(bytes) ? bytes : null;
 }
 
+/** A prefill uses the parser's units and retains every byte of the saved ceiling. */
+export function formatCustomCeilingInput(bytes: number | null): string {
+    if (bytes === null) return '';
+    const gibibytes = bytes / 1024 ** 3;
+    if (Number.isInteger(gibibytes)) return `${gibibytes} GB`;
+    const mebibytes = (bytes / 1024 ** 2).toFixed(20).replace(/0+$/u, '').replace(/\.$/u, '');
+    return `${mebibytes} MB`;
+}
+
 /** A whole percent between 1 and 99 ("85", "85 %"). */
 export function parseCustomWarnPercent(raw: string): number | null {
     const value = Number(raw.trim().replace(/\s*%$/u, ''));
@@ -145,6 +154,16 @@ export function describeMemoryGuardLine(row: MemoryGuardRowState, policy: Machin
         return { lead, detail: t('machineGuard.lineOnDetail', { level: guardLevelWord(policy.memoryGuard.actAt), sustain: formatGuardDuration(policy.memoryGuard.sustainMs) }) };
     }
     return { lead, detail: describeMemoryGuardRow(row, policy, machine) };
+}
+
+/**
+ * The Guard setting in one short line (the machine page's How it's set up tile). Saved rules cannot prove what a machine
+ * can see, so it stays silent where the machine reports no memory pressure, and while the memory rule is off or paused.
+ */
+export function describeMemoryGuardTile(policy: MachineGuardPolicyV1, reportsPressure: boolean, nowMs: number): string | null {
+    const guard = policy.memoryGuard;
+    if (!reportsPressure || !guard.enabled || (guard.pausedUntil !== null && guard.pausedUntil > nowMs)) return null;
+    return t(guard.actAt === 'critical' ? 'machineDetailPage.setupTiles.guardAtCritical' : 'machineDetailPage.setupTiles.guardAtElevated');
 }
 
 // ── The ladder ───────────────────────────────────────────────────────────────────────────────────────

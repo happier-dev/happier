@@ -380,7 +380,7 @@ describe.skipIf(process.platform !== 'linux' || !holderExecutable || !helperExec
                         },
                         apply,
                     }),
-                }))).rejects.toMatchObject({ code: 'workspace_target_unavailable', details: { appliedPaths: [], path: file } });
+                }))).rejects.toMatchObject({ code: 'agent_cli_target_unavailable', details: { appliedPaths: [], path: file } });
                 await expect(readFile(join(guest, file), 'utf8')).resolves.toBe(before);
                 await expect(readFile(join(original, file), 'utf8')).resolves.toBe(before);
             } finally {
@@ -548,6 +548,21 @@ describe.skipIf(process.platform !== 'linux' || !holderExecutable || !helperExec
         } finally {
             await rm(folder, { recursive: true, force: true });
             await rm(moved, { recursive: true, force: true });
+        }
+    });
+
+    it('creates a guarded file below a missing parent through the helper and holder', async () => {
+        const source = createHolderWorkspaceSource({ id: 'target:test', rootPath: root, holder, helperPath: helperExecutable! });
+        const directory = await mkdtemp(join(root, 'first-save-'));
+        const destPath = join(directory, '.happier/workflows/first.yaml');
+        try {
+            const write = (value: string) => source.replaceFile({ destPath, expectation: null,
+                source: { kind: 'bytes', bytes: Buffer.from(value) } });
+            await expect(write('first')).resolves.toMatchObject({ success: true });
+            await expect(write('second')).resolves.toMatchObject({ success: false, errorCode: 'expected_file_absent' });
+            await expect(source.readFile(destPath)).resolves.toEqual(Buffer.from('first'));
+        } finally {
+            await rm(directory, { recursive: true, force: true });
         }
     });
 
@@ -723,14 +738,14 @@ describe.skipIf(process.platform !== 'linux' || !holderExecutable || !helperExec
         const source = createHolderWorkspaceSource({ id: 'target:dropped', rootPath: root,
             holder: workspaceHolder, helperPath: helperExecutable! });
         const attached = Promise.withResolvers<void>();
-        let failure: unknown;
+        const failure = Promise.withResolvers<Error>();
         const dispose = source.watchTree([{ directory: root, onStructuralChange() {} }],
-            { onReady: attached.resolve, onUnavailable: error => { failure = error; } });
+            { onReady: attached.resolve, onUnavailable: failure.resolve });
         try {
             await attached.promise;
             channel.destroy();
-            await expect.poll(() => workspaceHolder.holderConnectionFailed).toBe(true);
-            await expect.poll(() => failure).toMatchObject({ code: 'holder_disconnected' });
+            expect(await failure.promise).toMatchObject({ code: 'agent_cli_target_unavailable' });
+            expect(workspaceHolder.holderConnectionFailed).toBe(true);
         } finally {
             dispose();
             channel.destroy();

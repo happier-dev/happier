@@ -26,6 +26,12 @@ export function newProfileFromComposerRoute(draftId: string, scope: ServerAccoun
     return `${newProfileRoute()}?${query}`;
 }
 
+/** Opens an unsaved Account Preset from a Session's retained start. */
+export function newProfileFromSessionRoute(sessionId: string, scope: ServerAccountScope): string {
+    const query = new URLSearchParams({ fromSession: sessionId, draftServerId: scope.serverId, draftAccountId: scope.accountId });
+    return `${newProfileRoute()}?${query}`;
+}
+
 export type ProfileCollectionSelection =
     | Readonly<{ kind: 'none' }>
     | Readonly<{ kind: 'draft' }>

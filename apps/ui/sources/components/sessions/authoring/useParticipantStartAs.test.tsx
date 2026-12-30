@@ -150,6 +150,22 @@ it('names a Preset without its own Agent by the Agent and model its start takes:
     await act(async () => storage.setState(state => ({ settings: { ...state.settings,
         providerDefaultModelSelectionsByAgentTargetKeyV1: { [codexKey]: model('own-default') } } })));
     expect(start()).toBe(named('own-default'));
+    const placement = { executionTarget: { serverId: scope.serverId, machineId: 'review-machine' },
+        directory: { kind: 'path', path: '/project' } } as const;
+    const search = await renderHook((query: string) => {
+        const sources = useParticipantStartAsSources(lifetime, placement.executionTarget.machineId);
+        return useParticipantStartAsSections({ sources, kinds: ['preset'], placement }, query, [], () => {})[0]?.section;
+    }, { initialProps: '' });
+    for (const query of ['', 'Review computer', 'own-default']) {
+        await search.rerender(query);
+        const section = search.getCurrent();
+        if (section?.kind !== 'static') throw new Error('Expected Preset options');
+        expect(section.options).toContainEqual(expect.objectContaining({
+            id: `preset:${DEFAULT_SESSION_PRESET_ID}`, subtitle: named('own-default'),
+        }));
+    }
+    await search.unmount();
+    await hook.unmount();
 });
 
 it('keeps a saved Preset pending until its Home can read the catalog', async () => {

@@ -88,6 +88,8 @@ export function WidgetSetupStep(props: Readonly<{
      * instead of writing: a second copy is a deliberate choice of a widget, never a repeated press.
      */
     onAddAnother?: () => void;
+    /** The containing gallery announces the completion through its live status. */
+    announceCompletion?: boolean;
     /** After the Action acknowledged the write or retained it for approval. */
     onDone: (result: Extract<WidgetSetupSubmitResult, { ok: true }>) => void;
     /** The Action refused; the step keeps the reason on its line and the button retries. */
@@ -221,7 +223,9 @@ export function WidgetSetupStep(props: Readonly<{
             const result = await submission.current(submitted);
             if (result.ok) {
                 submission.current = null;
-                AccessibilityInfo.announceForAccessibility?.(result.approvalPending ? t('widgetAdd.areaApprovalPending') : t('widgetAdd.saved', { widget: setup.title }));
+                if (props.announceCompletion !== false) {
+                    AccessibilityInfo.announceForAccessibility?.(result.approvalPending ? t('widgetAdd.areaApprovalPending') : t('widgetAdd.saved', { widget: setup.title }));
+                }
                 setCompletion(result.approvalPending ? 'approvalPending' : 'added');
                 props.onDone(result);
                 return;

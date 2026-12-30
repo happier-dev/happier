@@ -17,7 +17,19 @@ installSettingsViewCommonModuleMocks({
 });
 afterEach(() => standardCleanup());
 
-const { MachineSetupPlanReview } = await import('./MachineSetupPlanReview');
+const { MachineSetupPlanReview, MachineSetupReviewFooter } = await import('./MachineSetupPlanReview');
+
+it('discloses visibility of applied setup to a guest at the Apply button', async () => {
+    const screen = await renderScreen(<>
+        <MachineSetupReviewFooter prepared={{ facts: [{ homeId: 'home', machineId: 'shared', support: [],
+            appliedSetupVisibleToOwner: true }] }} cancelTestID="guest-cancel" onCancel={() => {}}
+            primary={{ label: 'Apply shared setup', testID: 'guest-apply', onPress: () => {} }} />
+        <MachineSetupReviewFooter prepared={{ facts: [{ homeId: 'home', machineId: 'own', support: [] }] }}
+            cancelTestID="owner-cancel" onCancel={() => {}}
+            primary={{ label: 'Apply own setup', testID: 'owner-apply', onPress: () => {} }} />
+    </>);
+    expect(screen.getTextContent().split('The owner of this computer can see the setup you apply.')).toHaveLength(2);
+});
 
 it('presents a refused setup read with the shared Action sentence instead of a raw envelope diagnostic', async () => {
   const { describeMachineSetupPlanFailure } = await import('./MachineSetupPlanReview');

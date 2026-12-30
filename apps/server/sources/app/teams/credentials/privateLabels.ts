@@ -81,7 +81,8 @@ function toEnvelopeRows(label: PrivateLabelStoredV1): readonly ResourceRecipient
 export async function prepareTeamCredentialResourceDisplayNameForWriteInTx(params: Readonly<{
     tx: Tx;
     ownerAccountId: string;
-    teamId: string;
+    teamId: string | null;
+    recipientAccountIds?: readonly string[];
     label: PrivateLabelStoredV1;
 }>): Promise<TeamCredentialResourceDisplayNameWriteResult> {
     const owner = await params.tx.account.findUnique({
@@ -98,7 +99,8 @@ export async function prepareTeamCredentialResourceDisplayNameForWriteInTx(param
     if (mode.mode === 'e2ee') {
         const { recipientAccountIds: expectedRecipientAccountIds, accountsById: recipientsById } =
             await readSavedSecretAudienceRecipientAccountsInTx(params.tx, {
-                ownerAccountId: params.ownerAccountId, teamIds: [params.teamId],
+                ownerAccountId: params.ownerAccountId,
+                ...(params.teamId === null ? { accountIds: params.recipientAccountIds ?? [] } : { teamIds: [params.teamId] }),
             });
         const envelopes = toEnvelopeRows(validated.stored);
         if (envelopes === null || readRequiredPrivateLabelRecipientEnvelopeRejectionV1({

@@ -4,7 +4,7 @@ import { relayAccess, systemTasks } from '@happier-dev/cli-common';
 import { TailscaleCommandError } from '@happier-dev/cli-common/tailscale';
 import { resolveHappyHomeDirFromEnvironment } from '@happier-dev/cli-common/agents';
 import type { RelayAccessExecutionContext } from '@happier-dev/cli-common/relayAccess';
-import { runOpenSshRemoteCommand, safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
+import { readKnownHostsText, runOpenSshRemoteCommand, safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
 import { SystemTaskJsonValueSchema, type SystemTaskJsonObject, type SystemTaskJsonValue } from '@happier-dev/protocol';
 
 import { createSecureAccessTailscaleHandler } from './kinds/secureAccessTailscale.js';
@@ -43,7 +43,7 @@ import {
   readRelayRuntimeStatusDefault,
 } from './relayRuntimeTasks.js';
 import { createRelayAccessConfigStore } from './relayAccessConfigStore.js';
-import { runCommandCapture, uploadBootstrapSshFile } from './taskRuntime.js';
+import { resolveBootstrapSshKnownHosts, runCommandCapture, uploadBootstrapSshFile } from './taskRuntime.js';
 
 function stableStringify(value: SystemTaskJsonValue): string {
   if (value === null) return 'null';
@@ -470,6 +470,18 @@ function createRemoteSshManageHostDeps(
   };
 }
 
+/** A computer the person trusted in the App is known in the App's own file. Any other one is known to the person's own SSH, or not at all. */
+async function resolveRelayAccessKnownHosts(ssh: systemTasks.SystemTaskSshConnectionConfig) {
+  const app = resolveBootstrapSshKnownHosts(ssh, 'app');
+  if (ssh.knownHostsPath) return { knownHostsMode: app.mode, knownHostsPath: app.path };
+  const entries = systemTasks.parseKnownHostsText(await readKnownHostsText(app.path));
+  if (entries.length === 0) return { knownHostsMode: 'system' as const };
+  const { host, port } = await systemTasks.resolveSshEndpoint({ ssh });
+  const known = port && port !== 22 ? `[${host}]:${port}` : host;
+  return entries.some(entry => entry.host.split(',').includes(known))
+    ? { knownHostsMode: app.mode, knownHostsPath: app.path } : { knownHostsMode: 'system' as const };
+}
+
 function createRelayAccessDeps(overrides?: Partial<RelayAccessDeps>): RelayAccessDeps {
   const store = createRelayAccessConfigStore({
     resolveHappyHomeDir: () => resolveHappyHomeDirFromEnvironment(process.env),
@@ -484,13 +496,14 @@ function createRelayAccessDeps(overrides?: Partial<RelayAccessDeps>): RelayAcces
             : ssh.auth === 'password'
               ? { mode: 'password', password: String(ssh.password ?? '') }
               : { mode: 'agent' },
-          knownHostsMode: ssh.knownHostsPath ? 'app' : 'system',
-          knownHostsPath: ssh.knownHostsPath,
+          ...await resolveRelayAccessKnownHosts(ssh),
           remoteCommand: ['bash', '-lc', safeBashSingleQuote(remoteCommand)],
           errorPrefix: `Relay access SSH command failed for ${ssh.target}`,
         });
       },
-      copyLocalFileToRemote: uploadBootstrapSshFile,
+      copyLocalFileToRemote: async (params) => await uploadBootstrapSshFile({
+        ...params, knownHostsMode: (await resolveRelayAccessKnownHosts(params.ssh)).knownHostsMode,
+      }),
     },
   });
 
@@ -525,8 +538,7 @@ function createRelayAccessDeps(overrides?: Partial<RelayAccessDeps>): RelayAcces
                 : ssh.auth === 'password'
                   ? { mode: 'password', password: String(ssh.password ?? '') }
                   : { mode: 'agent' },
-              knownHostsMode: ssh.knownHostsPath ? 'app' : 'system',
-              knownHostsPath: ssh.knownHostsPath,
+              ...await resolveRelayAccessKnownHosts(ssh),
               remoteCommand: ['bash', '-lc', safeBashSingleQuote(remoteCommand)],
               timeoutMs,
               rejectOnNonZero: false,

@@ -157,6 +157,7 @@ config.cacheVersion = JSON.stringify([
   createHash('sha256').update(fs.readFileSync(path.join(__dirname, 'babel.config.js'))).digest('hex'),
   workletsBundleModeEnabled,
   webProductionDevRoutesExcluded,
+  process.env.HAPPIER_CONTROLLER_BUILD_ORIGIN === 'official',
   process.env.HAPPIER_UI_METRO_CACHE_IDENTITY ?? '',
 ]);
 
@@ -540,7 +541,12 @@ if (privatePluginUiInventory && !path.isAbsolute(privatePluginUiInventory)) {
   throw new Error('HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY must be an absolute path');
 }
 if (privatePluginUiInventory) config.watchFolders.push(path.dirname(privatePluginUiInventory));
-const pluginUiAvailabilityRoot = path.resolve(__dirname, 'sources/sync/domains/plugins/availability');
+const { nativeBundledPluginUiInventoryPath } = require('./scripts/bundledPluginUiInventoryPaths.cjs');
+const isTauriExport = process.env.HAPPIER_UI_TAURI_EXPORT === '1';
+const bundledPluginUiInventoryModule = 'generatedBundledPluginUiArtifacts';
+const defaultPluginUiInventory = path.resolve(
+  __dirname, 'sources/sync/domains/plugins/availability', `${bundledPluginUiInventoryModule}.js`,
+);
 // React Native can be hoisted even when its own dependencies are private.
 // Derive both watch roots and lookup paths from the active installation.
 const appReactNativeRoot = path.join(appNodeModules, "react-native");
@@ -982,7 +988,7 @@ const resolveAppRequest = (context, moduleName, platform) => {
     return { type: 'sourceFile', filePath: path.join(__dirname,
       'sources/components/ui/code/highlighting/shiki/shikiGrammarRegistry.web.ts') };
   }
-  const inventoryImportPath = privatePluginUiInventory
+  const inventoryImportPath = moduleName.endsWith(bundledPluginUiInventoryModule) || moduleName.endsWith(`${bundledPluginUiInventoryModule}.js`)
     ? moduleName.startsWith('@/')
       ? path.resolve(__dirname, 'sources', moduleName.slice(2))
       : path.isAbsolute(moduleName)
@@ -991,13 +997,16 @@ const resolveAppRequest = (context, moduleName, platform) => {
           ? path.resolve(path.dirname(context.originModulePath), moduleName)
           : null
     : null;
-  if (privatePluginUiInventory
-    && [path.join(pluginUiAvailabilityRoot, 'generatedBundledPluginUiArtifacts'),
-      path.join(pluginUiAvailabilityRoot, 'generatedBundledPluginUiArtifacts.js')].includes(inventoryImportPath)) {
-    if (!fs.existsSync(privatePluginUiInventory)) {
+  if (inventoryImportPath === defaultPluginUiInventory || inventoryImportPath === defaultPluginUiInventory.slice(0, -3)) {
+    const inventory = privatePluginUiInventory || defaultPluginUiInventory;
+    const nativeInventory = nativeBundledPluginUiInventoryPath(inventory);
+    if ((platform === 'ios' || platform === 'android' || isTauriExport) && fs.existsSync(nativeInventory)) {
+      return { type: 'sourceFile', filePath: nativeInventory };
+    }
+    if (!fs.existsSync(inventory)) {
       throw createModuleNotFoundError('Prepared Plugin UI inventory is missing', context?.originModulePath);
     }
-    return { type: 'sourceFile', filePath: privatePluginUiInventory };
+    return { type: 'sourceFile', filePath: inventory };
   }
   // Unistyles' Babel-generated component requires otherwise select its source
   // exports, while theme setup imports the packaged ESM runtime. Both must use

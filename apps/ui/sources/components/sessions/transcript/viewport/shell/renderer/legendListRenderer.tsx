@@ -14,6 +14,8 @@ import {
     type LegendListRef,
 } from '@legendapp/list/react-native';
 
+import { closeTranscriptRowTouchActions } from '@/components/sessions/transcript/messageActions/transcriptRowTouchReveal';
+
 import { TranscriptLayoutCommitObserver } from './TranscriptLayoutCommitObserver';
 import { TranscriptNativeItemRevealProvider } from './TranscriptNativeItemReveal';
 import { readNativeFindMarkPlace, type NativeFindMark } from '@/components/ui/text/nativeFindMark';
@@ -106,6 +108,7 @@ const LEGEND_TRANSCRIPT_ESTIMATED_ITEM_SIZE_PX = 240;
 // descends to the scrollable, so the adapter must own the identity on a wrapper
 // View that is an ancestor of the Legend scroller.
 const LEGEND_IDENTITY_HOST_STYLE = { flex: 1, minHeight: 0 } as const;
+const RETAINED_ENTRY_PLACING_STYLE = { ...LEGEND_IDENTITY_HOST_STYLE, opacity: 0 } as const;
 
 /** Keep the mounted list while hidden and present pending rows and their cell source in the reveal commit. */
 function PresentedLegendList<TItem>({ cellSource, cellStore, legendProps, listRef, onCommit }: Readonly<{
@@ -1240,6 +1243,7 @@ function LegendListTranscriptRendererInner<TItem>(
             });
         }
         if (!isWebFrame) {
+            closeTranscriptRowTouchActions();
             // A genuine native drag is the analog of the web wheel release: it overrides
             // any held-tail intent and cancels the in-flight settle window so the user's drag
             // detaches normally. Ending the drag at the tail re-latches through the next
@@ -1404,12 +1408,8 @@ function LegendListTranscriptRendererInner<TItem>(
         }
         const index = data.findIndex((item, index) => props.keyExtractor(item, resolveSourceIndex(index)) === snapshot.anchor.itemId);
         if (index < 0) return;
-        if (isWebFrame) {
-            holdWebEntryAnchor({ ...snapshot.anchor, reason: 'entry-restore' });
-            return;
-        }
-        // Remount and reveal consume the same keyed placement owner. The library may
-        // still be reconciling its hidden-window measurements when reveal is observed.
+        // Restore against the same Legend container used to capture the reading row.
+        // Discussion rows do not carry the Session transcript's DOM anchor marker.
         holdIndexTarget(index, snapshot.anchor.itemOffsetPx, 0, {
             ...snapshot.anchor,
             reason: 'entry-restore',
@@ -1424,15 +1424,34 @@ function LegendListTranscriptRendererInner<TItem>(
             return;
         }
         requestHeldIntentSettle({ deferFirstVerification: true });
-    }, [data, holdIndexTarget, holdWebEntryAnchor, isWebFrame, props.keyExtractor, requestHeldIntentSettle, resolveSourceIndex, scrollRendererToEnd]);
+    }, [data, holdIndexTarget, props.keyExtractor, requestHeldIntentSettle, resolveSourceIndex, scrollRendererToEnd]);
     useCommittedTranscriptRef(restoreRetainedViewportRef, restoreRetainedViewport);
+    const observeRetainedEntrySettlementRef = React.useRef(observeInitialPresentationSettlement);
+    useCommittedTranscriptRef(observeRetainedEntrySettlementRef, observeInitialPresentationSettlement);
+    const [retainedWebPlacement, setRetainedWebPlacement] = React.useState(() => (
+        isWebFrame && retainedEntry?.anchor && retainedEntryIndex >= 0
+            ? { entry: retainedEntry, seed: { index: retainedEntryIndex, viewOffset: retainedEntry.anchor.itemOffsetPx }, pending: true }
+            : null
+    ));
+    const retainedWebMount = retainedWebPlacement?.entry === retainedEntry ? retainedWebPlacement : null;
+    const placingRetainedWebEntry = retainedWebMount?.pending === true;
+    const canConsumeRetainedEntry = isWebFrame || retainedEntryIndex >= 0;
     React.useLayoutEffect(() => {
-        if (!retainedEntry?.anchor || retainedEntryIndex < 0 || restoredEntryRef.current === retainedEntry) return;
-        restoredEntryRef.current = retainedEntry;
-        // Use the SAME keyed entry-placement transaction as the Session entry driver. Legend's
-        // initial index materializes the row; its existing hold owns late measurement correction.
-        restoreRetainedViewportRef.current(retainedEntry);
-    }, [retainedEntry, retainedEntryIndex]);
+        if (!retainedEntry?.anchor || !canConsumeRetainedEntry) return;
+        if (restoredEntryRef.current !== retainedEntry) {
+            // A web remount gets one initial placement. A row arriving after first paint
+            // belongs to the live list and cannot open another presentation hold.
+            restoredEntryRef.current = retainedEntry;
+            if (!isWebFrame || placingRetainedWebEntry) restoreRetainedViewportRef.current(retainedEntry);
+        }
+        // Observe again whenever this effect is set up again, so a placing list is always shown.
+        if (!isWebFrame || !placingRetainedWebEntry) return;
+        return observeRetainedEntrySettlementRef.current({
+            dataKey: props.dataKey,
+            revision: 0,
+            onSettled: () => setRetainedWebPlacement(current => current?.pending ? { ...current, pending: false } : current),
+        });
+    }, [canConsumeRetainedEntry, isWebFrame, placingRetainedWebEntry, props.dataKey, retainedEntry]);
 
     const captureRetainedViewport = React.useCallback(() => {
         const lifetime = props.viewportRetention;
@@ -1683,9 +1702,10 @@ function LegendListTranscriptRendererInner<TItem>(
         const held = heldScrollIntentRef.current;
         if (held !== null && held.kind !== 'end') {
             heldScrollIntentRef.current = { ...held, identityExpiresAtMs: Date.now() + LEGEND_HELD_TARGET_IDENTITY_MS };
+            if (isWebFrame && hasActiveEntryPlacement()) requestHeldIntentSettle({ deferFirstVerification: true });
         }
         props.onStartReached?.();
-    }, [heldScrollIntentRef, props.onStartReached]);
+    }, [hasActiveEntryPlacement, heldScrollIntentRef, isWebFrame, props.onStartReached, requestHeldIntentSettle]);
 
     const handleLegendItemSizeChanged = React.useCallback(() => {
         invalidateNativePhysicalViewportCapture();
@@ -1919,13 +1939,16 @@ function LegendListTranscriptRendererInner<TItem>(
             : false
     ), [heldEndOwnership, heldScrollIntentRef]);
     const retainedAnchorOffsetPx = retainedEntry?.anchor?.itemOffsetPx;
-    const legendInitialScrollIndex = React.useMemo(() => (
-        retainedEntryIndex >= 0 && retainedAnchorOffsetPx !== undefined
+    const legendInitialScrollIndex = React.useMemo(() => {
+        // Reveal only changes presentation. Clearing Legend's startup input mid-bootstrap
+        // enables its web contentOffset effect to replay the stale startup offset.
+        if (isWebFrame) return retainedWebMount?.seed;
+        return retainedEntryIndex >= 0 && retainedAnchorOffsetPx !== undefined
             ? { index: retainedEntryIndex, viewOffset: retainedAnchorOffsetPx }
-            : undefined
-    ), [retainedAnchorOffsetPx, retainedEntryIndex]);
+            : undefined;
+    }, [isWebFrame, retainedWebMount?.seed, retainedEntryIndex, retainedAnchorOffsetPx]);
     const legendListHeaderSlot = toLegendSlot(projectChronologicalIndex ? props.footer : props.header);
-    const alignItemsAtEnd = props.frame.capability.kind !== 'sidechain';
+    const isSidechain = props.frame.capability.kind === 'sidechain';
     const keyboardDismissMode = props.frame.rendererOptions.interaction.keyboardDismissMode;
     const keyboardShouldPersistTaps = props.frame.rendererOptions.interaction.keyboardShouldPersistTaps;
     const maintainScrollAtEndThreshold = props.frame.rendererOptions.continuousFollow.endThresholdRatio;
@@ -1961,7 +1984,8 @@ function LegendListTranscriptRendererInner<TItem>(
             // Tail alignment hugs rows to the bottom edge, which suits a chat with its composer. A
             // sidechain is a detail page (a Run's result, a subagent's transcript): short content reads
             // from the top under its header instead of sinking to the bottom edge under a void.
-            alignItemsAtEnd,
+            alignItemsAtEnd: !isSidechain,
+            ...(isWebFrame && isSidechain ? { showsHorizontalScrollIndicator: false } : {}),
             data,
             dataKey: props.dataKey,
             dataVersion: legendDataVersion,
@@ -2014,7 +2038,6 @@ function LegendListTranscriptRendererInner<TItem>(
             viewabilityConfig: props.viewabilityConfig,
         };
     }, [
-        alignItemsAtEnd,
         data,
         handleLegendItemSizeChanged,
         handleLegendMomentumScrollBegin,
@@ -2030,6 +2053,7 @@ function LegendListTranscriptRendererInner<TItem>(
         handleLegendViewableItemsChanged,
         handleLegendWheel,
         initialPlacementAtEnd,
+        isSidechain,
         isWebFrame,
         keyboardDismissMode,
         keyboardShouldPersistTaps,
@@ -2068,7 +2092,7 @@ function LegendListTranscriptRendererInner<TItem>(
                 nativeID={props.frame.rendererOptions.identity.nativeID}
                 onLayout={handleLegendLayout}
                 testID={props.frame.rendererOptions.identity.testID}
-                style={LEGEND_IDENTITY_HOST_STYLE}
+                style={placingRetainedWebEntry ? RETAINED_ENTRY_PLACING_STYLE : LEGEND_IDENTITY_HOST_STYLE}
             >
                 {/* Layout-commit signalling for the viewport ownership stack. The same commit signal
                     drives synthesized content size and finally the shell callback, after the child

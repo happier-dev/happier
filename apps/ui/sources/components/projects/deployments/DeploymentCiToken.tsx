@@ -72,7 +72,7 @@ export function DeploymentCiSheet(props: Readonly<{ input: DeploymentCiInput; co
   return <View testID="project-deployments.environment.ci.sheet">
     {!encrypted && (creating || state.reveal || state.phase === 'ready' && tokens.length === 0) ? (
       <ApiTokenCreateModal controller={props.controller} deploymentTitle={props.input.name}
-        onClose={props.onClose} setChrome={props.setChrome} revealAccessory={<DeploymentCiStep input={props.input} controller={props.controller} />} />
+        onClose={props.onClose} setChrome={props.setChrome} revealSteps={<DeploymentCiStep input={props.input} controller={props.controller} />} />
     ) : <DeploymentCiSummary {...props} tokens={tokens} onCreate={() => setCreating(true)} />}
   </View>;
 }

@@ -8,6 +8,7 @@ import { MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/mcp/s
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { configuration } from '@/configuration';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createCliActionDeps } from './createCliActionDeps';
@@ -25,7 +26,8 @@ describe('CLI MCP Actions through admitted catalog persistence', () => {
     const base = 'https://mcp-explicit-machine.example.test';
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'mcp-explicit-machine-account' })).toString('base64url')}.signature`,
       encryption: null, credentialProvenance: 'stored_session' as const };
-    await runWithServerHttpBaseUrl(base, async () => {
+    const serverId = configuration.activeServerId;
+    await runWithServerHttpBaseUrl({ serverId, serverApiUrl: base }, async () => {
       const settings = accountSettingsParse({ actionsSettingsV1: { v: 1,
         approvalWaivedSurfaces: { 'mcp.servers.signIn.start': ['cli'] } } });
       setActiveAccountSettingsSnapshot({ source: 'network', settings, rawSettings: { actionsSettingsV1: settings.actionsSettingsV1 },
@@ -52,7 +54,7 @@ describe('CLI MCP Actions through admitted catalog persistence', () => {
         destinations.push(parsed.machineId);
         return { status: 'unavailable', code: 'connected_account_service_unavailable' };
       });
-      const executor = createCliActionExecutorFromCredentials({ credentials, serverId: 'mcp-home', serverApiUrl: base,
+      const executor = createCliActionExecutorFromCredentials({ credentials, serverId, serverApiUrl: base,
         serverIdentityId: 'stable-home', machineId: 'selected-machine',
         actionsSettingsProvider: { getActionsSettings: () => settings.actionsSettingsV1, getAccountSettings: () => settings },
         machineActionDirectTargetTransport: { machineId: 'selected-machine', async invoke(method) {
@@ -60,7 +62,7 @@ describe('CLI MCP Actions through admitted catalog persistence', () => {
         } },
       });
       const result = await executor.execute('mcp.servers.signIn.start', { serverId: 'server' }, {
-        surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'mcp-home',
+        surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, serverId,
       });
       expect(result).toMatchObject({ ok: false, errorCode: 'mcp_sign_in_not_supported' });
       expect(destinations).toEqual(['selected-machine']);

@@ -334,6 +334,50 @@ it('reconciles an admitted binding for a credentialless external connection on t
   } finally { await fixture.cleanup(); }
 });
 
+it('explains why a saved local OpenCode model is missing from the Machine picker', async () => {
+  const runtime = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.agent.opencode'] } });
+  try {
+    await runtime.registry.acquireAgentCatalogEntry?.('opencode');
+    const { lease, happyHomeDir, registry: { contributes: registry } } = runtime;
+    const machineId = 'machine-a';
+    const agentTargetKey = 'agent:happier.agent.opencode/opencode';
+    const connectionId = ProviderConnectionIdSchema.parse('pc_local_chat');
+    const template = normalizeCustomProviderTemplateV1({
+      name: 'Local chat', protocol: 'openai-chat', baseUrl: 'http://127.0.0.1:1234/v1', catalog: 'manual',
+    });
+    let catalog = splitProviderSettingsV1(DEFAULT_PROVIDER_SETTINGS_V1).catalog;
+    const save = createAccountProviderActionExecuteV1({
+      assertCurrent() {}, now: () => 1, readDefinitions: async () => [],
+      readCatalog: async () => ({ status: 'ready', revision: 1, catalog }),
+      writeCatalog: async input => { catalog = input.catalog; return { status: 'updated' }; },
+    });
+    expect(await save({ actionId: 'providers.connections.create_custom', input: {
+      action: 'createCustom', connectionId, template, savedSecretId: null, enable: true, manualModels: [{ id: 'local-chat' }],
+    } }, { surface: 'ui' })).toMatchObject({ ok: true, result: { status: 'success',
+      connection: { grants: { accountEnabled: true, enabledMachineIds: [] } },
+    } });
+    const snapshot: ActiveAccountSettingsSnapshot = { ...providerSnapshot(DEFAULT_PROVIDER_SETTINGS_V1),
+      providerConnectionsCatalog: { status: 'ready', revision: 1, catalog },
+    };
+    const services = createRuntimeProviderModelManagementServices({
+      machineId, happyHomeDir, registry, featureGate: { isEnabled: () => true },
+      getAccountSettingsSnapshot: () => snapshot,
+      acquireRuntimeLease: async () => ({ ...lease, release: async () => undefined }),
+      client: createProviderProbeHttpClient({ transport: async () => { throw new Error('An ungranted endpoint must not be probed'); } }),
+      modelSettingsMutation: async () => { throw new Error('Unexpected model-settings effect'); },
+    });
+
+    const request = { machineId, agentTargetKey };
+    const refusal = { code: 'provider_not_enabled_on_machine', connectionId, machineId };
+    await expect(services.projectModels({ ...request, sourceConnectionId: connectionId, mode: 'management' }))
+      .resolves.toMatchObject({ status: 'success', groups: [{ connectionId, authorization: { authorized: false, error: refusal } }] });
+    for (const picker of [{ mode: 'picker' }, {}, { mode: 'picker', forceRefresh: true }] as const) {
+      await expect(services.projectModels({ ...request, ...picker }))
+        .resolves.toMatchObject({ status: 'success', groups: [], refreshFailures: [{ connectionId, error: refusal }] });
+    }
+  } finally { await runtime.dispose(); }
+});
+
 it.each(['allowed', 'catalog-only'] as const)(
   'reopens a saved Codex model after a successful empty custom catalog probe with policy %s', async manualModelPolicy => {
     const runtime = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.agent.codex'] } });
@@ -662,7 +706,7 @@ it('settles steady source-any eligibility across three Agents without replaying 
   const calls: Promise<unknown>[] = [];
   const poll = () => {
     const call = services.resolveTeamCredentialBrokerEligibility(request).then(result => {
-      expect(result).toEqual({ status: 'unavailable', reason: 'source_unavailable' });
+      expect(result).toEqual({ status: 'unavailable', reason: 'shared_connection_changed' });
     });
     void call.catch(() => {});
     calls.push(call);
@@ -1174,6 +1218,57 @@ describe('runtime provider model-management composition', () => {
       listProfiles.mockResolvedValue([]);
       const native = await services.projectModels({ ...request, connectedServices: { v: 2, bindingsByServiceId: {} } });
       expect(native).toMatchObject({ status: 'success', groups: [] });
+    } finally { await fixture.cleanup(); }
+  });
+
+  it('retains the healthy catalog beside the unreadable connected account in the combined picker', async () => {
+    const fixture = await createManagedRunLaunchFixture({ physicalGateway: true,
+      connectedAccountModels: [{ id: 'healthy-model', name: 'Healthy model' }] });
+    const healthy = { service: { pluginId: 'acme.shared-registry', localId: 'accounts' }, accountId: 'healthy-account' };
+    const unreadable = { service: { pluginId: 'acme.shared-registry', localId: 'unreadable' }, accountId: 'unreadable-account' };
+    const target = { kind: 'account' as const, account: unreadable };
+    try {
+      const contributes = fixture.lease.registry.contributes;
+      const providersByContributionKey = new Map(contributes.providersByContributionKey);
+      const gateway = providersByContributionKey.get('acme.shared-registry/gateway')!;
+      const definition = ProviderContributionV1Schema.parse({ ...gateway.definition,
+        connectedAccounts: [...gateway.definition.connectedAccounts ?? [], {
+          purpose: 'unreadable-upstream', service: unreadable.service, endpointTemplateIds: ['api'],
+          catalogObservation: { agent: contributes.agentDefinitionsById.get(fixture.agentId)!.identity },
+        }],
+      });
+      providersByContributionKey.set('acme.shared-registry/gateway', { ...gateway, definition,
+        connectedAccountDeclarations: resolveProviderConnectedAccountDeclarationsV1({ identity: gateway.identity, definition }),
+      });
+      const lease = { ...fixture.lease, registry: { ...fixture.lease.registry,
+        contributes: { ...contributes, providersByContributionKey },
+      } };
+      const snapshot = savedPickerConnectionSnapshot(fixture);
+      const services = createRuntimeProviderModelManagementServices({
+        teamCredentialShareAdmission: plainShareAdmission(), machineId: fixture.machineId,
+        featureGate: { isEnabled: () => true }, acquireRuntimeLease: async () => lease,
+        happyHomeDir: fixture.happyHomeDir, getAccountSettingsSnapshot: () => snapshot,
+        resolveManagedPurposeBindingIntentSelection: fixture.gateway!.purposeBindingOwner.resolveBindingIntentSelection,
+        // The native capability can answer without a dynamic catalog for this account.
+        invokeConnectedAccountNativeModels: async () => ({ ok: true, result: {
+          agentId: fixture.agentId, source: 'static', availableModels: [], supportsFreeform: false,
+        } }),
+        modelSettingsMutation: unexpectedModelSettingsMutation,
+      });
+      const bindingsByServiceId = Object.fromEntries([healthy, unreadable].map(({ service, accountId }) => [
+        `${service.pluginId}/${service.localId}`, { source: 'connected', selection: 'profile', profileId: accountId },
+      ]));
+      const picker = await services.projectModels(parseCombinedPickerProjectionRequest({
+        machineId: fixture.machineId, agentTargetKey: fixture.agentTargetKey,
+        connectedServices: { v: 2, bindingsByServiceId }, includeSavedConnections: true,
+      }));
+      expect(picker.status === 'success' ? picker.combinedProjection?.managedSources : picker).toMatchObject({ status: 'success' });
+      if (picker.status !== 'success') throw new Error('Expected combined picker projection');
+      expect(picker.groups.map(group => group.connectionId)).toContain('pc_saved_picker');
+      expect(picker.groups.flatMap(group => group.rows.map(row => row.descriptor.id))).toContain('healthy-model');
+      expect(picker.refreshFailures).toMatchObject([{ error: {
+        code: 'provider_catalog_unavailable', connectedAccountTarget: target,
+      } }]);
     } finally { await fixture.cleanup(); }
   });
 

@@ -35,6 +35,7 @@ import { InputTypePickerHostProvider } from '@/components/sessions/actions/Input
 import { useWorkspaceScmDiffSummaryBinding } from '@/components/projects/scm/useWorkspaceScmDiffSummaryBinding';
 import { ScmWalkthroughEntry } from '@/components/sessions/files/walkthrough/ScmWalkthroughEntry';
 import { useCapturedScmComparison } from '@/components/sessions/files/comparison/useCapturedScmComparison';
+import type { ScmComparisonReadHost } from '@/sync/ops/scmDiffSummary/generate';
 import { CapturedComparisonFilesView } from '@/components/sessions/files/comparison/CapturedComparisonFilesView';
 import { listFilesComparisonScopeOptions, resolveFilesComparisonLabel } from '@/components/sessions/files/comparison/filesComparison';
 import { useCapturedComparisonEvidence } from '@/components/sessions/files/comparison/useCapturedComparisonEvidence';
@@ -57,7 +58,6 @@ import { useSessionScmDiffSummaryBinding } from '@/components/sessions/files/com
 import { createComparisonReviewExecutionRunDraftDetailsTab } from '@/components/sessions/runs/launcher/executionRunLauncherModel';
 import { WorkspaceCommitsView } from '@/components/projects/scm/WorkspaceCommitsView';
 import { ScmComparisonProposeCommits } from '@/components/sessions/files/comparison/ScmComparisonBar';
-import type { ScmDiffSummaryHost } from '@/sync/ops/scmDiffSummary/results';
 import { readSessionScmReviewTarget } from '@/components/sessions/panes/url/sessionPaneUrlState';
 import { openWorkspaceScmAuthoringDraft } from '@/components/projects/scm/workspaceScmAuthoring';
 import { useScmWalkthrough } from '@/components/sessions/files/walkthrough/useSessionScmWalkthrough';
@@ -102,12 +102,16 @@ function pendingComparisonBranch(comparison: Readonly<{ kind: string }>, snapsho
     return snapshot.branch.head?.trim() || null;
 }
 
+export function workspaceScmReviewRouteKey(target?: Partial<WorkspaceReviewTarget> | null): string {
+    return JSON.stringify([target?.comparison, target?.view, target?.explain, target?.evidenceSessionId]);
+}
+
 export const WorkspaceScmReviewDetailsView = React.memo((props: WorkspaceScmReviewDetailsViewProps) => {
     const pane = useAppPaneScope(props.scopeId, scope => scope?.details.tabState[SESSION_DETAILS_SCM_REVIEW_TAB_KEY]);
     const hostKey = props.workspace ? tryBuildWorkspaceCacheKey(props) ?? '' : JSON.stringify([props.serverId, props.machineId, props.rootPath]);
     const { persistedReviewTabState, setPersistedReviewTabState } = useScmReviewTabState(hostKey,
         { patchDetailsTabState: pane.patchDetailsTabState }, SESSION_DETAILS_SCM_REVIEW_TAB_KEY, pane.scopeState);
-    const routeKey = JSON.stringify([props.comparison, props.view, props.explain, props.evidenceSessionId]);
+    const routeKey = workspaceScmReviewRouteKey(props);
     const target = React.useMemo<WorkspaceReviewTarget>(() => {
         const saved = !props.onSelectTarget && persistedReviewTabState?.workspaceReviewHost === hostKey
             && persistedReviewTabState.workspaceReviewRouteKey === routeKey
@@ -132,7 +136,8 @@ export const WorkspaceScmReviewDetailsView = React.memo((props: WorkspaceScmRevi
     const evidenceSessionId = (props.evidenceSessions ? admittedChoice : hasEvidenceSession) && sessionMachine?.machineId === props.machineId
         && normalizeWorkspaceRootPath(sessionMachine.basePath) === normalizeWorkspaceRootPath(props.rootPath) ? target.evidenceSessionId : undefined;
     if (props.workspace) return <MachineBoundWorkspaceReview {...props}
-        comparison={{ kind: 'workingTree' }} view="files" evidenceSessionId={undefined} evidenceSessions={undefined}
+        comparison={target.comparison.kind === 'workingTree' && target.comparison.area === 'included' && target.comparison.comparisonId
+            ? target.comparison : { kind: 'workingTree' }} view="files" evidenceSessionId={undefined} evidenceSessions={undefined}
         onLoadMoreEvidenceSessions={undefined} />;
     const boundProps = { ...props, ...target, evidenceSessionId, onSelectTarget: selectTarget };
     return privateEvidence && evidenceSessionId ? <SessionBoundWorkspaceReview {...boundProps} evidenceSessionId={evidenceSessionId} />
@@ -145,7 +150,7 @@ function MachineBoundWorkspaceReview(props: WorkspaceScmReviewDetailsViewProps) 
         serverId: props.serverId, paneScopeId: props.scopeId, comparison: props.workspace ? null : comparison, output: 'walkthrough',
         restoreSelections: props.workspace ? undefined
             : [{ comparison: comparison.kind === 'workingTree' ? comparison : null, output: 'commitPlan' }] });
-    return <WorkspaceReviewBody {...props} bound={bound} host={{ machineId: props.machineId }} />;
+    return <WorkspaceReviewBody {...props} bound={bound} host={{ machineId: props.machineId, workspace: props.workspace }} />;
 }
 
 function SessionBoundWorkspaceReview(props: WorkspaceScmReviewDetailsViewProps & Readonly<{ evidenceSessionId: string }>) {
@@ -155,7 +160,7 @@ function SessionBoundWorkspaceReview(props: WorkspaceScmReviewDetailsViewProps &
 }
 
 const WorkspaceReviewBody = React.memo((props: WorkspaceScmReviewDetailsViewProps & Readonly<{
-    bound: ReturnType<typeof useWorkspaceScmDiffSummaryBinding>; host: ScmDiffSummaryHost;
+    bound: ReturnType<typeof useWorkspaceScmDiffSummaryBinding>; host: ScmComparisonReadHost;
 }>) => {
     const { theme } = useUnistyles();
     const language = usePreferredLanguage();
@@ -242,7 +247,7 @@ const WorkspaceReviewBody = React.memo((props: WorkspaceScmReviewDetailsViewProp
     const capture = useCapturedScmComparison({ host: props.host, machine: bound.machine,
         indexPageSize,
         identity: { machineId: props.machineId, basePath: props.rootPath }, serverId: props.serverId, comparison,
-        active: !props.workspace && presented && (comparison.kind !== 'workingTree' || Boolean(comparison.comparisonId)) && bound.restoreState !== 'restoring',
+        active: presented && (comparison.kind !== 'workingTree' || Boolean(comparison.comparisonId)) && bound.restoreState !== 'restoring',
         knownComparison: bound.capturedComparison });
     const displayedComparison = view === 'walkthrough' ? bound.capturedComparison
         : comparison.kind !== 'workingTree' || comparison.comparisonId ? capture.comparison : null;
@@ -463,7 +468,7 @@ const WorkspaceReviewBody = React.memo((props: WorkspaceScmReviewDetailsViewProp
                     active={presented} renderBar={() => renderBar()} onShowInGit={props.onShowInGit} />}
                 filesState={comparison.kind === 'workingTree' && !comparison.comparisonId
                     ? (loading || (liveFiles && indexPageSize === null)) && !snapshot ? (reachability.unreachable ? <CheckoutUnreachableState reachability={reachability} testID="scm-review-unreachable" /> : <PaneLoadingFallback />)
-                        : error && (!snapshot || stoppedWithNothingKept) ? <SourceControlUnavailableState details={error.message} errorCode={error.errorCode} workspaceScope={scope} onRetry={() => { void refresh(); }} />
+                        : error && (!snapshot || stoppedWithNothingKept) ? <SourceControlUnavailableState details={error.message} errorCode={error.errorCode} failure={error.failure} workspaceScope={scope} onRetry={() => { void refresh(); }} />
                             : snapshot?.repo.isRepo === false ? <NotSourceControlRepositoryState /> : null
                     : !capture.comparison ? capture.loading ? <PaneLoadingFallback />
                         : <SourceControlUnavailableState details={capture.error ?? t('scmComparison.unsupportedReason')} onRetry={capture.retry} /> : null}

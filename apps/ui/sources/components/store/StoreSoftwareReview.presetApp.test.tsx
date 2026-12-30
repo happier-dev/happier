@@ -23,7 +23,7 @@ vi.mock('@/components/settings/machines/managed/machineSetupApply', () => ({
   prepareMachineSetupSourcesAdditionApplyInput: vi.fn(),
 }));
 
-const scope = createServerAccountScope('srv-store', 'acct-store');
+const scope = createServerAccountScope('srv-store', 'acct-store')!;
 const binding = { scope, accountId: scope.accountId, isCurrent: () => true, onRetire: () => ({ dispose: () => {} }) };
 
 vi.mock('@/sync/domains/scope/useServerCredentialAccountScopes', async (importOriginal) => {

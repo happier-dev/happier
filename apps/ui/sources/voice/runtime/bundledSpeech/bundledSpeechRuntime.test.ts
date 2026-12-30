@@ -317,6 +317,42 @@ describe('bundledSpeechRuntime', () => {
     expect(speech.getAudioSessionCoordinator().getSnapshot().leaseCount).toBe(0);
   });
 
+  it('stops a registered speech request while the voice catalog is still loading', async () => {
+    const entered = createDeferred<void>();
+    const retired = createDeferred<void>();
+    const completeCatalog = createDeferred<unknown>();
+    const respond = reply;
+    reply = async (request, signal) => {
+      if (request.method !== 'daemon.voice.speech.catalog') return respond(request, signal);
+      entered.resolve();
+      signal.addEventListener('abort', () => {
+        retired.resolve();
+        completeCatalog.reject(signal.reason);
+      }, { once: true });
+      return completeCatalog.promise;
+    };
+    const preparation = await prepare(null);
+    const playback = createVoicePlaybackController();
+    const speaking = runtimeFor([CATALOG_TTS_DECLARATION]).speak(CATALOG_TTS_ID, {
+      text: 'Do not play a stopped request.', providerConfig: config,
+      preparation, registerPlaybackStopper: playback.registerStopper,
+    });
+    try {
+      await entered.promise;
+      playback.interrupt();
+      const outcome = await Promise.race([
+        retired.promise.then(() => 'aborted'),
+        new Promise(resolve => setTimeout(() => resolve('pending'), 0)),
+      ]);
+      expect(outcome).toBe('aborted');
+      await expect(speaking).resolves.toBeUndefined();
+    } finally {
+      completeCatalog.resolve(VoiceProviderCatalogResponseSchema.parse({ ok: true, items: [] }));
+      await speaking.catch(() => {});
+    }
+    expect(speech.encodedAudio.start).not.toHaveBeenCalled();
+  });
+
   it('drops a synthesis completed after its captured target retires', async () => {
     const pending = createDeferred<typeof wav>();
     const synthesisEntered = createDeferred<void>();
@@ -481,11 +517,12 @@ describe('bundledSpeechRuntime', () => {
   });
 
   it.each([
-    { mode: 'plain', plugin: 'happier.voice.openai-compat', stt: 'stt', tts: 'tts' },
-    { mode: 'e2ee', plugin: 'happier.voice.google', stt: 'gemini-stt', tts: 'google-cloud-tts' },
-  ] as const)('dictates to a draft and reads aloud with zero Machines on a $mode Account', async ({ plugin, stt, tts }) => {
+    { platform: 'ios', mode: 'plain', plugin: 'happier.voice.openai-compat', stt: 'stt', tts: 'tts' },
+    { platform: 'web', mode: 'plain', plugin: 'happier.voice.openai-compat', stt: 'stt', tts: 'tts' },
+    { platform: 'ios', mode: 'e2ee', plugin: 'happier.voice.google', stt: 'gemini-stt', tts: 'google-cloud-tts' },
+  ] as const)('dictates to a draft and reads aloud with zero Machines on a $mode Account ($platform)', async ({ platform, plugin, stt, tts }) => {
     const { getBundledBaseVoiceProviderRegistry } = await import('@/voice/registry/internalContributions');
-    const { pushRuntimeFetchOverlay } = await import('@/utils/system/runtimeFetch');
+    const { pushRuntimeFetchOverlay, runtimeFetch } = await import('@/utils/system/runtimeFetch');
     const { createRecordedAudioTranscriptionController } = await import('@/voice/runtime/input/recordedAudioTranscriptionController');
     const { createVoiceDictationController } = await import('@/voice/dictation/VoiceDictationController');
     const { applyDictationToComposer } = await import('@/components/sessions/agentInput/applyDictationToComposer');
@@ -514,7 +551,10 @@ describe('bundledSpeechRuntime', () => {
         heldSynthesis.resolve();
         return;
       }
-      if (path === '/v1/audio/speech') {
+      if (path === '/v1/voices?languageCode=en-US') {
+        response.setHeader('content-type', 'application/json');
+        response.end(JSON.stringify({ voices: [{ name: 'en-US-Test-A', languageCodes: ['en-US'] }] }));
+      } else if (path === '/v1/audio/speech') {
         response.setHeader('content-type', 'audio/wav');
         response.end(Buffer.from(wav.bytes));
       } else {
@@ -529,7 +569,13 @@ describe('bundledSpeechRuntime', () => {
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('Missing loopback server address');
     const origin = `http://127.0.0.1:${address.port}`;
+    const recordingUri = platform === 'web' ? 'blob:https://bundled-runtime.test/browser-recording' : 'file:///recording.wav';
+    let recordingReads = 0;
     const disposeFetch = pushRuntimeFetchOverlay(next => (url, init) => {
+      if (String(url) === recordingUri && platform === 'web') {
+        recordingReads += 1;
+        return Promise.resolve(new Response(new Uint8Array([1, 2, 3, 4]), { headers: { 'content-type': 'audio/wav' } }));
+      }
       const target = new URL(String(url));
       if (target.origin === origin) return globalThis.fetch(url, init);
       if (target.hostname === 'generativelanguage.googleapis.com' || target.hostname === 'texttospeech.googleapis.com') {
@@ -564,20 +610,37 @@ describe('bundledSpeechRuntime', () => {
         },
       });
       accountStore.applySettingsForScope(scope, settings, (accountStore.settingsVersion ?? 0) + 1);
+      const transcription = createRecordedAudioTranscriptionController();
+      let admittedBlob: Blob | null = null;
       const controller = createVoiceDictationController({
         captureOwner: {
           startCapture: async () => {},
-          stopCapture: async () => ({ provider: 'recorded_audio', uri: 'file:///recording.wav' }),
+          stopCapture: async () => ({ provider: 'recorded_audio', uri: recordingUri }),
           stopSession: async () => {},
         },
         getSettings: () => storage.getState().settings,
-        transcribeRecordedAudio: createRecordedAudioTranscriptionController().transcribe,
-        measureRecordedAudioBytes: async () => 4,
+        transcribeRecordedAudio: params => transcription.transcribe({ ...params, webBlob: admittedBlob }),
+        measureRecordedAudioBytes: async uri => {
+          if (platform !== 'web') return 4;
+          admittedBlob = await (await runtimeFetch(uri)).blob();
+          return admittedBlob.size;
+        },
         deleteRecordedAudio: async () => {},
       });
-      await expect(controller.toggle('composer')).resolves.toEqual({ kind: 'started' });
-      const result = await controller.toggle('composer');
+      // The Web SDK replaces capture and the recording URL, while the
+      // registered provider and upload run through the production controller.
+      const priorPlatform = speech.platform.value;
+      speech.platform.value = platform;
+      const result = await (async () => {
+        try {
+          await expect(controller.toggle('composer')).resolves.toEqual({ kind: 'started' });
+          return await controller.toggle('composer');
+        } finally {
+          speech.platform.value = priorPlatform;
+        }
+      })();
       expect(result.kind).toBe('completed');
+      if (platform === 'web') expect(recordingReads).toBe(1);
       if (result.kind !== 'completed' || !result.text) throw new Error(JSON.stringify(controller.getSnapshot()));
       const draft = applyDictationToComposer({ input: null, state: { text: 'Draft:', selection: { start: 6, end: 6 } }, text: result.text });
       expect(draft.text).toBe('Draft: recorded on this device');
@@ -595,6 +658,15 @@ describe('bundledSpeechRuntime', () => {
       expect(requests.map(request => request.key)).toEqual([google ? key : `Bearer ${key}`, google ? key : `Bearer ${key}`]);
       expect(speech.encodedAudio.start).toHaveBeenCalledOnce();
 
+      if (google) {
+        const preference = { providerContributionId: ttsId, settingFieldPath: 'voiceName', value: 'fr-FR-Test-A' };
+        await runtime.speak(ttsId, { ...playbackOptions, text: 'Read with my Session voice.', preparation: await prepare(preference) });
+        const [catalog, synthesis] = requests.slice(-2);
+        expect(catalog?.path).toBe('/v1/voices?languageCode=en-US');
+        expect(JSON.parse(synthesis!.body).voice).toEqual({ name: 'fr-FR-Test-A', languageCode: 'en-US' });
+        expect(speech.encodedAudio.start).toHaveBeenCalledTimes(2);
+      }
+
       const pending = runtime.speak(ttsId, { ...playbackOptions, text: 'Stop this reply.' });
       await expect(Promise.race([
         heldSynthesis.promise.then(() => 'request entered'),
@@ -604,7 +676,7 @@ describe('bundledSpeechRuntime', () => {
       playback.interrupt();
       await stopped;
       await closedSynthesis.promise;
-      expect(speech.encodedAudio.start).toHaveBeenCalledOnce();
+      expect(speech.encodedAudio.start).toHaveBeenCalledTimes(google ? 2 : 1);
 
       const { invokeVoiceSettingsOperation } = await import('@/voice/settings/voiceSettingsOperationInvoker');
       const hearSample = () => invokeVoiceSettingsOperation('tts_test', 'conversation', {
@@ -612,7 +684,7 @@ describe('bundledSpeechRuntime', () => {
       });
       await expect(hearSample()).resolves.toEqual({ status: 'completed' });
       expect(requests.at(-1)?.body).toContain(t('settingsVoice.local.testTtsSample'));
-      expect(speech.encodedAudio.start).toHaveBeenCalledTimes(2);
+      expect(speech.encodedAudio.start).toHaveBeenCalledTimes(google ? 3 : 2);
       server.closeAllConnections();
       server.close();
       await expect(hearSample()).resolves.toEqual({ status: 'unavailable', reason: 'speech_endpoint_unreachable' });

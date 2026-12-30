@@ -29,6 +29,7 @@ import {
   type SessionTransportEncryptionMaterial,
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import { resolveExternalActionServerRequestHeaders, type ExternalActionHomeBinding } from '@/api/externalActionExecutionAuthorization';
+import { AUTHORITY_CEILING_HEADER_V1, shouldSendBoardWriteAutomationCeiling } from '@happier-dev/protocol/actions/invocationAuthority';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 
 /** This carrier's issuance witness only: whether axios itself coded the failure. */
@@ -126,7 +127,12 @@ export function createSessionBoardActionDeps(options: Readonly<{
     if (signal?.aborted) return createSessionBoardFailureV1('cancelled');
     let response;
     try { response = await axios.request<unknown>({ url: `${serverUrl}${path}`, method: declared.method,
-      data: mutation, headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...authorization.headers, 'Content-Type': 'application/json' },
+      data: mutation, headers: {
+        ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+        ...authorization.headers,
+        'Content-Type': 'application/json',
+        ...(shouldSendBoardWriteAutomationCeiling(context) ? { [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' } : {}),
+      },
       timeout: configuration.sessionControlHttpTimeoutMs, validateStatus: () => true, signal,
     }); } catch (error) {
       // This carrier owns only its axios witness; whether an issued mutation may have committed
@@ -355,7 +361,8 @@ export function createSessionBoardActionDeps(options: Readonly<{
       ...(layout ? { placement: { expectedLayoutRevision, layoutContent: sealSessionSystemRecordContent(crypto,
         validateSessionSystemRecordOpenedContent(layoutAddress, layout, 'plugin_session_record_invalid_request')) } } : {}),
     });
-    const result = await put(actionId, sessionId, request, args, boardContext, signal);
+    const result = await put(actionId, sessionId, request, args,
+      args.copySource ? { ...boardContext, authority: 'account_automation' } : boardContext, signal);
     if (!result.ok) return result;
     return SessionBoardMutationActionResultV1Schema.parse({ v: 1, serverId, sessionId, result: result.result,
       itemDestination,

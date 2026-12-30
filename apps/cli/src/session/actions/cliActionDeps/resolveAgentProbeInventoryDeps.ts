@@ -1,8 +1,22 @@
-import { resolveAgentProbeRuntimeCacheKey } from '@/capabilities/probes/agentProbeRuntimeCacheKey';
+import { resolveAgentProbeAccountScope, resolveAgentProbeRuntimeCacheKey } from '@/capabilities/probes/agentProbeRuntimeCacheKey';
 import { withAgentPreflightCatalog } from '@/capabilities/probes/withAgentPreflightCatalog';
 import type { probeAgentModelsBestEffort as probeModels, ProbedAgentModelsResult } from '@/capabilities/probes/agentModelsProbe';
 import type { probeAgentModesBestEffort as probeModes, ProbedAgentModesResult } from '@/capabilities/probes/agentModesProbe';
 import type { probeAgentConfigOptionsBestEffort as probeConfigOptions, ProbedAgentConfigOptionsResult } from '@/capabilities/probes/agentConfigOptionsProbe';
+
+function resolveLocalProbeScope(
+  args: Pick<Parameters<typeof probeModels>[0], 'credentials' | 'machineAdmission' | 'savedSecretOperationContext' | 'withholdAccount'>,
+  occurrenceKey: string | undefined,
+) {
+  const { machineAdmission, withholdAccount, guestCacheKey } = resolveAgentProbeAccountScope(args);
+  return {
+    machineAdmission,
+    withholdAccount,
+    runtimeCacheKey: resolveAgentProbeRuntimeCacheKey(
+      occurrenceKey, args.savedSecretOperationContext?.credentials ?? args.credentials, guestCacheKey,
+    ),
+  };
+}
 
 export async function probeAgentModelsBestEffort(
   args: Parameters<typeof probeModels>[0],
@@ -11,9 +25,7 @@ export async function probeAgentModelsBestEffort(
   return await withAgentPreflightCatalog(args, async (catalog) => await mod.probeAgentModelsBestEffort({
     ...args,
     catalogEntry: catalog.catalogEntry,
-    runtimeCacheKey: resolveAgentProbeRuntimeCacheKey(
-      catalog.runtimeCacheKey, args.savedSecretOperationContext?.credentials ?? args.credentials,
-    ),
+    ...resolveLocalProbeScope(args, catalog.runtimeCacheKey),
   }));
 }
 
@@ -24,7 +36,7 @@ export async function probeAgentModesBestEffort(
   return await withAgentPreflightCatalog(args, async (catalog) => await mod.probeAgentModesBestEffort({
     ...args,
     catalogEntry: catalog.catalogEntry,
-    runtimeCacheKey: catalog.runtimeCacheKey,
+    ...resolveLocalProbeScope(args, catalog.runtimeCacheKey),
   }));
 }
 
@@ -35,6 +47,6 @@ export async function probeAgentConfigOptionsBestEffort(
   return await withAgentPreflightCatalog(args, async (catalog) => await mod.probeAgentConfigOptionsBestEffort({
     ...args,
     catalogEntry: catalog.catalogEntry,
-    runtimeCacheKey: catalog.runtimeCacheKey,
+    ...resolveLocalProbeScope(args, catalog.runtimeCacheKey),
   }));
 }

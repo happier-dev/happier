@@ -124,7 +124,7 @@ it('leaves a finite Project Open link between the installed Account’s own mach
   expect(f.adapter.resolvePrivateExecution?.({ relationshipId: 'own-open-link' })).toBeNull();
   expect(f.waitingLinks.has('own-open-link')).toBe(false);
   expect(await f.recover('team-open-link')).toBe(true);
-  expect(f.adapter.resolvePrivateExecution?.({ relationshipId: 'team-open-link' })?.execution.credentials.token).toBe('requester-custodian');
+  expect(f.adapter.resolvePrivateExecution?.({ relationshipId: 'team-open-link' })?.execution.credentials?.token).toBe('requester-custodian');
 });
 
 it('recovers a shared Source under its exact Use admission and refuses a changed link or a Manage downgrade', async () => {
@@ -157,7 +157,7 @@ it('recovers a shared Source under its exact Use admission and refuses a changed
   f.setAgentIsolation({ enabled: false, status: { kind: 'disabled' } });
   await f.recover();
   const retained = f.adapter.resolvePrivateExecution?.({ relationshipId });
-  expect(retained?.execution.credentials.token).toBe('requester-guest');
+  expect(retained?.execution.credentials?.token).toBe('requester-guest');
   await expect(retained?.execution.assertTransferCurrent()).resolves.toBeUndefined();
   expect(f.adapter.resolvePrivateExecution?.({ relationshipId: changedLink })).toBeNull();
   expect(f.adapter.resolvePrivateExecution?.({ relationshipId: downgraded })).toBeNull();
@@ -181,7 +181,7 @@ it('recovers an exact private Sync relationship with zero directory scans and re
   const unrelated = await f.add('bob', 'unrelated');
   const scans = vi.spyOn(fs, 'readdir');
   expect(await f.recover('wanted')).toBe(true);
-  expect(f.adapter.resolvePrivateExecution?.({ relationshipId: 'wanted' })?.execution.credentials.token).toBe('requester-bob');
+  expect(f.adapter.resolvePrivateExecution?.({ relationshipId: 'wanted' })?.execution.credentials?.token).toBe('requester-bob');
   expect(f.adapter.resolvePrivateExecution?.({ relationshipId: 'unrelated' })).toBeNull();
   expect(scans.mock.calls.filter(([path]) => String(path).includes('requester-session-credentials'))).toHaveLength(0);
   await replacePrivateBearerFile({ path: unrelated.custody.path, contents: '{unreadable' });
@@ -202,7 +202,7 @@ it('reads Project rows once per requester Account in one startup recovery and re
   for (const accountId of ['bob', 'carol']) {
     for (const suffix of ['one', 'two']) {
       const retained = f.adapter.resolvePrivateExecution?.({ relationshipId: `${accountId}-${suffix}` });
-      expect(retained?.execution.credentials.token).toBe(`requester-${accountId}`);
+      expect(retained?.execution.credentials?.token).toBe(`requester-${accountId}`);
       expect(retained?.execution.getSnapshot?.()?.workspaceRefs.every(ref => ref.rootPath.startsWith(`/${accountId}/`))).toBe(true);
     }
     expect(f.httpReads.mock.calls.filter(([url, , config]) => url.endsWith('/list')
@@ -222,12 +222,13 @@ it('recovers every other person when one Account cannot be read, and keeps that 
 
   const unread = String(f.httpReads.mock.calls[0]?.[2]?.headers?.Authorization).replace('Bearer requester-', '');
   for (const accountId of ['bob', 'carol', 'dave']) {
-    expect(f.adapter.resolvePrivateExecution?.({ relationshipId: accountId })?.execution.credentials.token)
-      .toBe(accountId === unread ? undefined : `requester-${accountId}`);
+    const retained = f.adapter.resolvePrivateExecution?.({ relationshipId: accountId });
+    if (accountId === unread) expect(retained).toBeNull();
+    else expect(retained?.execution.credentials?.token).toBe(`requester-${accountId}`);
   }
   expect(f.httpReads).toHaveBeenCalledTimes(3);
   await expect(f.recover(unread)).resolves.toBe(true);
-  expect(f.adapter.resolvePrivateExecution?.({ relationshipId: unread })?.execution.credentials.token).toBe(`requester-${unread}`);
+  expect(f.adapter.resolvePrivateExecution?.({ relationshipId: unread })?.execution.credentials?.token).toBe(`requester-${unread}`);
 });
 
 it('recovers every other link when one person\'s access cannot be checked, and tries that one again at the next start', async () => {

@@ -1,4 +1,5 @@
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer, request as httpRequest, type IncomingMessage, type RequestOptions } from 'node:http';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
@@ -11,6 +12,15 @@ import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol
 import { DaemonAgentInstallStartResponseSchema, DaemonAgentInstallReadResponseSchema } from '@happier-dev/protocol/daemon/agent-install-jobs';
 import { createAgentInstallJobOwner } from '@/capabilities/installJobs/agentInstallJobOwner';
 import { ensureAcpLaunchForSession, resolveAcpLaunch } from './resolveAcpLaunch';
+
+const uvRelease = vi.hoisted(() => ({ origin: '' }));
+vi.mock('node:https', async importOriginal => ({
+  ...await importOriginal<typeof import('node:https')>(),
+  request(url: URL, options: RequestOptions, callback: (response: IncomingMessage) => void) {
+    if (url.hostname !== 'releases.astral.sh' || !uvRelease.origin) throw new Error('Unexpected release transport');
+    return httpRequest(new URL(url.pathname, uvRelease.origin), options, callback);
+  },
+}));
 
 describe('managed uv through the canonical launch and install job owners', () => {
   it.skipIf(process.platform === 'win32')('installs through jobs, first-use keeps side-by-side pins and Accounts, and uninstall is guarded', async () => {
@@ -100,6 +110,20 @@ if(process.env.UV_FIXTURE_PYTHON==='1') { fs.mkdirSync(process.env.UV_PYTHON_INS
       expect((await promisify(execFile)(pythonLaunch.command, [...pythonLaunch.args], {
         env: { ...env, ...pythonLaunch.runtimeEnv },
       })).stdout.trim()).toBe('python-ready');
+
+      const release = createServer((_request, response) => response.writeHead(503).end());
+      await new Promise<void>(resolve => release.listen(0, '127.0.0.1', resolve));
+      try {
+        const address = release.address();
+        if (!address || typeof address === 'string') throw new Error('Missing fixture address');
+        uvRelease.origin = `http://127.0.0.1:${address.port}`;
+        expect(await run('install')).toMatchObject({ outcome: { kind: 'failed', message: expect.stringContaining('failed to download asset (503)') } });
+        await expect(access(uv)).rejects.toMatchObject({ code: 'ENOENT' });
+      } finally {
+        uvRelease.origin = '';
+        release.closeAllConnections();
+        await new Promise<void>(resolve => release.close(() => resolve()));
+      }
     } finally { await owner.shutdown(); await rm(root, { recursive: true, force: true }); }
   });
 });

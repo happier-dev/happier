@@ -1,6 +1,6 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { hasDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
-import { deploymentOperationForRootActionV1, isDeploymentDataSizeActionIdV1, isDeploymentDomainChildActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, deploymentOperationForRootActionV1, isDeploymentDataSizeActionIdV1, isDeploymentDomainChildActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { createDeploymentEnvironmentOwnerDeployRefusalV1, createDeploymentOwnEnvironmentClosedToComputerRefusalV1, deploymentEnvironmentNeedsOwnerV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { createActionExecuteFailureError, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
@@ -108,7 +108,7 @@ export function createEnvironmentDatabaseReaderAdmission(input: Readonly<{
 }
 
 /**
- * Where a deployment that somebody else starts on this computer finds its content, when that person's own keys stay
+ * Where a deployment, or a change of the variables, that somebody else starts on this computer finds its content, when that person's own keys stay
  * away: what it can't open is read with the computer owner's keys, if the owner lets that person deploy the
  * Environment named in the content's own encrypted header. The deployment's record belongs to the person and can be
  * opened again here after a restart. Null when this computer has nothing to open for them.
@@ -118,16 +118,25 @@ export function createEnvironmentDeployerArtifactStore(input: Readonly<{
     installed?: StoredCredentials;
     serverHttpBaseUrl: string;
     context: ActionExecutorContext;
+    /** Only the caller reading this existing Environment may opt in from Create. */
+    createSourceEnvironmentId?: string;
 }>): AccountArtifactStore | null {
-    const { requester, installed, serverHttpBaseUrl, context } = input;
+    const { requester, installed, serverHttpBaseUrl, context, createSourceEnvironmentId } = input;
     const binding = context.externalActionExecutionAuthorization?.binding;
     const accountId = installed ? readAccountIdFromToken(installed.token) : null;
     // A Plain Account would keep a readable record of the owner's encrypted Environment.
     if (!binding || !installed?.encryption || !accountId || accountId === binding.accountId || requester.encryption
-        || binding.accountEncryptionMode !== 'e2ee' || !hasResourceContentRoot(installed.encryption)
-        || !deploymentOperationForRootActionV1(binding.actionId, binding.deploymentPreparationAdmission)) return null;
+        || binding.accountEncryptionMode !== 'e2ee' || !hasResourceContentRoot(installed.encryption)) return null;
+    const preparation = binding.deploymentPreparationAdmission;
+    if (createSourceEnvironmentId !== undefined) {
+        if (binding.actionId !== DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 || preparation?.operation !== 'create'
+            || (createSourceEnvironmentId !== preparation.copyFrom?.environmentId
+                && createSourceEnvironmentId !== preparation.preview?.templateEnvironmentId
+                && createSourceEnvironmentId !== preparation.previewCompanionOfEnvironmentId)) return null;
+    // Saving the variables also starts from what the Environment and its target hold now.
+    } else if (binding.actionId !== DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 && !deploymentOperationForRootActionV1(binding.actionId, preparation)) return null;
     const native = binding.deploymentNativeAdmission;
-    const environmentId = binding.environmentId ?? binding.deploymentCandidatePublication?.environmentId;
+    const environmentId = createSourceEnvironmentId ?? binding.environmentId ?? binding.deploymentCandidatePublication?.environmentId;
     if (!environmentId) return null;
     const admittedIds = [environmentId, ...(native && 'kind' in native && native.kind === 'promote' ? [native.sourceEnvironmentId] : [])];
     const { signal } = context;
@@ -140,7 +149,7 @@ export function createEnvironmentDeployerArtifactStore(input: Readonly<{
     };
     const own = createCredentialedAccountArtifactStore(installed, { serverIdentityId: binding.serverIdentityId });
     const requested = createCredentialedAccountArtifactStore(requester, { serverIdentityId: binding.serverIdentityId,
-        deploymentReceipts: { accountId, encryption: installed.encryption, environmentId } });
+        ...(createSourceEnvironmentId === undefined ? { deploymentReceipts: { accountId, encryption: installed.encryption, environmentId } } : {}) });
     /** The Home has just answered the person's own request for this content, so only its key is missing. */
     const openWithOwnKeys = async <T>(openOwn: (artifactId: string, options: Parameters<AccountArtifactStore['read']>[1]) => Promise<T | null>,
         artifactId: string, locked: unknown, options?: Parameters<AccountArtifactStore['read']>[1]) => {
@@ -210,6 +219,7 @@ export async function openEnvironmentArtifactWithCustodianFallback(input: Readon
     serverId: string;
     serverHttpBaseUrl: string;
     context: ActionExecutorContext;
+    expectedOwner?: ArtifactOwnerV1;
     openAsRequester: () => Promise<DeploymentArtifactDocumentV1 | null>;
     assertRequesterCurrent: () => Promise<void>;
     custodian?: CustodianEnvironmentArtifactFallback;
@@ -256,7 +266,7 @@ export async function openEnvironmentArtifactWithCustodianFallback(input: Readon
         signal: context.signal,
         prepareRecipients: false,
         includeSharedAudience: false,
-        admitOpened: input.admitOpened,
+        admitOpened: input.admitOpened, expectedOwner: input.expectedOwner,
         authorizationHeaders: async () => ({
             ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
             Authorization: `Bearer ${custodian!.credentials.token}`,

@@ -1,9 +1,9 @@
 import { definePlugin } from '@happier-dev/plugin-sdk';
 
 const castViewer = { extensions: ['.cast'], contentClasses: ['text'], defaultForExtensions: true } as const;
-const recordingView = { title: 'Asciinema', container: 'detailsTab', renderer: 'player', instancePolicy: 'singleton' } as const;
+const recordingView = { title: 'Asciinema', icon: 'terminal', container: 'detailsTab', renderer: 'player', instancePolicy: 'singleton' } as const;
 
-export const { manifest, activate } = definePlugin({
+const plugin = definePlugin({
     id: 'happier.asciinema',
     version: '0.1.0',
     engines: { happier: '>=0.3.0-0' },
@@ -24,3 +24,7 @@ export const { manifest, activate } = definePlugin({
         }],
     },
 });
+
+export const PLUGIN_MANIFEST = plugin.manifest;
+export const manifest = PLUGIN_MANIFEST;
+export const activate = plugin.activate;

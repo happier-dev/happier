@@ -11,8 +11,8 @@ import { TeamCredentialResourceErrorV1Schema } from '@happier-dev/protocol/teams
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { logger } from '@/ui/logger';
 import { TeamCredentialDirectMaterialHttpContractError } from './teamCredentialDirectMaterialContractError';
-import { TeamCredentialNativeBindingReadRequestV1Schema, TeamCredentialNativeBindingReadResponseV1Schema,
-  type TeamCredentialNativeBindingReadRequestV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
+import { teamCredentialDirectMaterialPathV1, TeamCredentialNativeBindingReadRequestV1Schema, TeamCredentialNativeBindingReadResponseV1Schema,
+  type TeamCredentialDirectMaterialMineResponseV1, type TeamCredentialNativeBindingReadRequestV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 
 export { TeamCredentialDirectMaterialHttpContractError } from './teamCredentialDirectMaterialContractError';
 
@@ -28,9 +28,9 @@ function materialTransportFailure(error: unknown, phase: 'providers.team_credent
   return new TeamCredentialDirectMaterialHttpTransportError();
 }
 
-function route(params: Readonly<{ serverUrl?: string; teamId: string; resourceId: string }>): string {
+function route(params: Readonly<{ serverUrl?: string; teamId: string | null; resourceId: string }>): string {
   const base = (params.serverUrl ?? resolveServerHttpBaseUrl()).replace(/\/+$/, '');
-  return `${base}/v2/teams/${encodeURIComponent(params.teamId)}/credential-resources/${encodeURIComponent(params.resourceId)}/direct-material`;
+  return `${base}${teamCredentialDirectMaterialPathV1(params)}`;
 }
 
 function config(token: string, signal?: AbortSignal) {
@@ -46,21 +46,26 @@ export type TeamCredentialOperationRequestHeaders = ConnectedAccountActionOperat
 export async function fetchTeamCredentialDirectMaterial(params: Readonly<{
   token: string;
   serverUrl?: string;
-  teamId: string;
+  teamId: string | null;
   resourceId: string;
   request: TeamCredentialDirectMaterialOpenRequestV1;
   resolvePlatformOperationRequestHeaders?: TeamCredentialOperationRequestHeaders;
+  resolveSessionRequestHeaders?: TeamCredentialOperationRequestHeaders;
   signal?: AbortSignal;
-}>) {
+}>): Promise<TeamCredentialDirectMaterialMineResponseV1 | {
+  status: 'operation_error';
+  error: ReturnType<typeof TeamCredentialResourceErrorV1Schema.parse>;
+}> {
   const request = TeamCredentialDirectMaterialOpenRequestV1Schema.safeParse(params.request);
   if (!request.success) throw new TeamCredentialDirectMaterialHttpContractError();
   const url = route(params);
   const consumer = request.data.consumer;
   const requiresSignedOperation = consumer.kind === 'platform_operation' || consumer.kind === 'action_operation';
-  const operationHeaders = requiresSignedOperation
-    ? await params.resolvePlatformOperationRequestHeaders?.({ method: 'POST', path: new URL(url).pathname,
-      body: request.data, ...(params.signal ? { signal: params.signal } : {}) }) : undefined;
-  if (requiresSignedOperation && !operationHeaders)
+  const sessionHeaders = consumer.kind === 'session' ? params.resolveSessionRequestHeaders : undefined;
+  const resolveHeaders = requiresSignedOperation ? params.resolvePlatformOperationRequestHeaders : sessionHeaders;
+  const operationHeaders = await resolveHeaders?.({ method: 'POST', path: new URL(url).pathname,
+    body: request.data, ...(params.signal ? { signal: params.signal } : {}) });
+  if ((requiresSignedOperation || sessionHeaders) && !operationHeaders)
     return { status: 'unavailable' as const, reason: 'access_removed' as const };
   let response: AxiosResponse<unknown>;
   try {
@@ -117,7 +122,7 @@ export async function fetchTeamCredentialNativeBinding(params: Readonly<{
 export async function fetchTeamCredentialDirectMaterialPreparation(params: Readonly<{
   token: string;
   serverUrl?: string;
-  teamId: string;
+  teamId: string | null;
   resourceId: string;
   sourceMemberKey: string;
   cursor?: string;
@@ -134,7 +139,7 @@ export async function fetchTeamCredentialDirectMaterialPreparation(params: Reado
 export async function fetchTeamCredentialDirectMaterialCensus(params: Readonly<{
   token: string;
   serverUrl?: string;
-  teamId: string;
+  teamId: string | null;
   resourceId: string;
   cursor?: string;
   signal?: AbortSignal;
@@ -150,7 +155,7 @@ export async function fetchTeamCredentialDirectMaterialCensus(params: Readonly<{
 export async function upsertTeamCredentialDirectMaterial(params: Readonly<{
   token: string;
   serverUrl?: string;
-  teamId: string;
+  teamId: string | null;
   resourceId: string;
   body: TeamCredentialDirectMaterialUpsertRequestV1;
   signal?: AbortSignal;
@@ -174,7 +179,7 @@ export async function upsertTeamCredentialDirectMaterial(params: Readonly<{
 export async function withdrawTeamCredentialDirectMaterial(params: Readonly<{
   token: string;
   serverUrl?: string;
-  teamId: string;
+  teamId: string | null;
   resourceId: string;
   body: TeamCredentialDirectMaterialWithdrawRequestV1;
   signal?: AbortSignal;

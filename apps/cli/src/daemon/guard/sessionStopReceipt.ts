@@ -3,6 +3,9 @@ import { buildSessionStopSystemRecordLocalId } from '@happier-dev/protocol/sessi
 import { createSessionSystemRecordPayloadService } from '@/session/systemRecords/sessionSystemRecordPayloadService';
 
 export type GuardSessionStopReceipt = Readonly<{
+  admitStop(): void;
+  withdrawStopAdmission(): void;
+  settleOnRunnerExit(): Promise<void>;
   settle(status: Exclude<SessionStopRecordV1['status'], 'requested'>): Promise<void>;
 }>;
 
@@ -21,7 +24,17 @@ export function createGuardSessionStopReceipt(input: Readonly<{
   const localId = buildSessionStopSystemRecordLocalId({ at: input.at });
   let settled: SessionStopRecordV1['status'] = 'requested';
   let pending: Promise<void> | undefined;
-  return {
+  let stopAdmitted = false;
+  const receipt: GuardSessionStopReceipt = {
+    admitStop() {
+      stopAdmitted = true;
+    },
+    withdrawStopAdmission() {
+      stopAdmitted = false;
+    },
+    settleOnRunnerExit() {
+      return receipt.settle(stopAdmitted ? 'stopped' : 'cancelled');
+    },
     async settle(status) {
       if (pending) await pending;
       if (settled === 'stopped' || settled === 'cancelled' || settled === status || settled !== 'requested' && status !== 'stopped') return;
@@ -45,4 +58,5 @@ export function createGuardSessionStopReceipt(input: Readonly<{
       try { await pending; } finally { pending = undefined; }
     },
   };
+  return receipt;
 }

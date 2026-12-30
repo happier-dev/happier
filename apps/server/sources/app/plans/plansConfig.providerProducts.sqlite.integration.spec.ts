@@ -352,7 +352,9 @@ describe("Cloud deployment product mappings at checkout", () => {
                 });
                 const changePlan = (planId: string) => app.inject({
                     method: "POST", url: BILLING_PLAN_CHANGE_PATH_V1, headers: { "x-test-user-id": subscriber.id },
-                    payload: { offerId: planId },
+                    payload: { offerId: planId, renewalShown: true,
+                        reviewedSource: { subscriptionId: "plus-sub", planId: "plus", interval: "month",
+                            endsAt: Date.parse(periodEnd), renews: false } },
                 });
                 expect((await checkout(applicant.id, "plus")).statusCode).toBe(200);
                 expect((await checkout(applicant.id, "plus")).statusCode).toBe(200);

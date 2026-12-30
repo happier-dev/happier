@@ -8,7 +8,7 @@ import {
   useProcessesCollectionAnatomy,
 } from '@/components/machines/processes/processesCollectionAnatomy';
 import { useProcessOwnerTitles } from '@/components/machines/processes/processOwnerIdentity';
-import { PROCESSES_TABLE_MIN_WIDTH_PX } from '@/components/machines/processes/ProcessesCollection';
+import { PROCESSES_PHONE_TABLE_MIN_WIDTH_PX, PROCESSES_TABLE_MIN_WIDTH_PX } from '@/components/machines/processes/ProcessesCollection';
 import {
   buildMachineProcessesView,
   selectMachineProcessesTotals,
@@ -93,6 +93,7 @@ export const MachineUsingTheMost = React.memo(function MachineUsingTheMost(
       titles,
       cpuCapacityCores: props.cpuCapacityCores,
       compact,
+      phoneTable: true,
       readOnly: true,
     }),
     [
@@ -147,6 +148,8 @@ export const MachineUsingTheMost = React.memo(function MachineUsingTheMost(
       title={t('machineVitals.usingTheMost.title')}
       description={t('machineVitals.usingTheMost.byWhatStartedIt')}
       descriptionPlacement="inline"
+      // One short destination: it keeps the title's line on a phone too (lab b1 at 390).
+      actionLayout="trailing"
       action={
         <SectionActionButton
           testID="machine-using-the-most-open"
@@ -168,10 +171,10 @@ export const MachineUsingTheMost = React.memo(function MachineUsingTheMost(
           accessibilityLabel={t('machineVitals.usingTheMost.tableLabel', {
             machine: props.machineName,
           })}
-          presentation={compact ? 'list' : 'table'}
+          presentation="table"
           detail="none"
           scroll="page"
-          minListWidth={PROCESSES_TABLE_MIN_WIDTH_PX}
+          minListWidth={compact ? PROCESSES_PHONE_TABLE_MIN_WIDTH_PX : PROCESSES_TABLE_MIN_WIDTH_PX}
           minDetailWidth={PROCESSES_TABLE_MIN_WIDTH_PX}
           preferredListRatio={1}
           summaryRows={summaryRows}

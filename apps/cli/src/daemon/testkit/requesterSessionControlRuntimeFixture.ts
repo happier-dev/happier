@@ -126,7 +126,7 @@ export async function createRequesterSessionControlRuntimeFixture(input: Readonl
       requestShutdown: () => { throw new Error('Unexpected daemon shutdown request'); },
       processEnv: input.processEnv ?? {},
     }));
-    return { runtime, installation, dispose };
+    return { runtime, installation, dispose, api };
   } catch (error) {
     await dispose();
     throw error;

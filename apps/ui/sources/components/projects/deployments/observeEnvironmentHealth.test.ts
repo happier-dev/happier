@@ -445,6 +445,34 @@ it.each([true, false])('keeps selected Domain facts on unavailability, with acti
     expect(retirementCallbacks.size).toBe(0);
 });
 
+it('keeps Domain metadata without observing a withdrawn runtime through a surviving controller', async () => {
+    const link = createDeploymentTargetLinkHeaderV1({ machines: [], members: [] });
+    const environment = createDeploymentEnvironmentHeaderV1({
+        id: link.environmentId, serverId, controllerMachineId: 'surviving-controller', runtimeTargetLinkId: link.id,
+    });
+    homes.answer(serverId, `/v1/deployments/environments/${environment.id}`, {
+        body: { ok: true, environment, targetLinks: [link] },
+    });
+    const domain = DeploymentDomainHeaderV1Schema.parse({
+        v: 1, id: 'preserved-domain', environmentId: environment.id, targetLinkId: link.id, revision: 1,
+        state: 'active', contentArtifactId: 'domain-content', contentHeaderVersion: 1,
+        contentBodyVersion: 1, createdByAccountId: 'account', createdAtMs: 1, updatedAtMs: 1,
+    });
+    const item: DeploymentDomainReadItemV1 = { domain, title: 'Application', content: {
+        hostname: 'app.test', target: { service: 'web', containerPort: 80 },
+    } };
+    const scope = { serverId, accountId: 'account' };
+    const transport = createDeploymentReadTransport({ scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) });
+    const publish = vi.fn();
+    const close = transport.observeDomainHealth!(scope, environment.id, [item], publish, { signal: new AbortController().signal });
+    try {
+        await vi.waitFor(() => expect(publish).toHaveBeenLastCalledWith([
+            { ...item, health: undefined, healthUnavailableReason: 'coverage_unavailable' },
+        ]));
+        expect(homes.requests.some(request => request.path.startsWith('/v1/actions/'))).toBe(false);
+    } finally { close(); }
+});
+
 it('has nothing to read on a computer for an app that runs on a platform', async () => {
     const link = createDeploymentTargetLinkHeaderV1({ targetKind: 'workers', machines: [], members: [],
         source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.cloudflare', localId: 'workers' } } });

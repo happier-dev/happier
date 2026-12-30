@@ -2,7 +2,9 @@ import { buildWorktreeRelativePath as canonicalBuildWorktreeRelativePath, hasFor
 import { createScmCapabilities as canonicalCreateScmCapabilities } from '@happier-dev/protocol/scm/capabilities';
 import { evaluateScmRemoteMutationPolicy as canonicalEvaluateScmRemoteMutationPolicy, isScmPatchBoundToPath as canonicalIsScmPatchBoundToPath, normalizeScmOperationOutcome as canonicalNormalizeScmOperationOutcome, SCM_COMMIT_MESSAGE_MAX_LENGTH as canonicalScmCommitMessageMaxLength, SCM_COMMIT_PATCH_MAX_COUNT as canonicalScmCommitPatchMaxCount, SCM_COMMIT_PATCH_MAX_LENGTH as canonicalScmCommitPatchMaxLength, ScmOperationOutcomeSchema as canonicalScmOperationOutcomeSchema } from '@happier-dev/protocol/scm';
 import { normalizeScmBranchSourceRef as canonicalNormalizeScmBranchSourceRef, normalizeScmRemoteName as canonicalNormalizeScmRemoteName, normalizeScmRemoteRequest as canonicalNormalizeScmRemoteRequest, normalizeScmRemoteUrl as canonicalNormalizeScmRemoteUrl } from '@happier-dev/protocol/scm/remoteNormalization';
-import { normalizeScmHostingRepositoryIdentity as canonicalNormalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity as canonicalSameScmHostingRepositoryIdentity, gitlabRepositoryEventSourceInstanceId as canonicalGitlabRepositoryEventSourceInstanceId } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
+import { ScmCommitOidSchema as canonicalScmCommitOidSchema } from '@happier-dev/protocol/scm/commitPublication';
+import { ScmComparisonCaptureOutputSchema as canonicalScmComparisonCaptureOutputSchema, type ScmComparisonCaptureOutput } from '@happier-dev/protocol/scm/diffSummary';
+import { buildScmHostingPullRequestWebUrl as canonicalBuildScmHostingPullRequestWebUrl, readScmHostingRepositoryIdentityFromWebUrl as canonicalReadScmHostingRepositoryIdentityFromWebUrl, normalizeScmHostingRepositoryIdentity as canonicalNormalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity as canonicalSameScmHostingRepositoryIdentity, gitlabRepositoryEventSourceInstanceId as canonicalGitlabRepositoryEventSourceInstanceId } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { resolveScmScopedChangedPaths as canonicalResolveScmScopedChangedPaths } from '@happier-dev/protocol/scm/pathScope';
 import { SCM_OPERATION_ERROR_CODES as canonicalScmOperationErrorCodes } from './operationError.js';
 import type { ScmRepositoryCloneOutput } from '@happier-dev/protocol/scm/repositoryClone';
@@ -103,7 +105,7 @@ export const ScmComparisonSchema: {
 } = canonicalScmComparisonSchema;
 
 export const buildWorktreeRelativePath: (branchName: string) => string = canonicalBuildWorktreeRelativePath;
-export const hasForbiddenGitRefName: (value: string) => boolean = canonicalHasForbiddenGitRefName;
+export const hasForbiddenGitRefName: (value: string, branchMode?: 'new' | 'existing') => boolean = canonicalHasForbiddenGitRefName;
 export const normalizeWorktreeDisplayName: (value: string) => string = canonicalNormalizeWorktreeDisplayName;
 import type {
     ScmHostingProviderKind,
@@ -1426,3 +1428,27 @@ export { splitUnifiedDiffByFile } from '@happier-dev/protocol/diff/splitUnifiedD
 export { resolveScmReviewBranchPushTarget, reviewBranchNameFor } from '@happier-dev/protocol/scm';
 export { parseScmPatchPaths, ScmSuggestionV1Schema, ScmSuggestionV1ProtocolSchema, ScmSuggestionApplyResponseSchema } from '@happier-dev/protocol/scm';
 export type { ScmSuggestionV1 } from '@happier-dev/protocol/scm';
+
+export const ScmCommitOidSchema: {
+    parse(value: unknown): string;
+    safeParse(value: unknown): Readonly<{ success: true; data: string }> | Readonly<{ success: false; error: unknown }>;
+} = canonicalScmCommitOidSchema;
+
+export const ScmComparisonCaptureOutputSchema: {
+    parse(value: unknown): ScmComparisonCaptureOutput;
+    safeParse(value: unknown):
+        | Readonly<{ success: true; data: ScmComparisonCaptureOutput }>
+        | Readonly<{ success: false; error: unknown }>;
+} = canonicalScmComparisonCaptureOutputSchema;
+
+export const buildScmHostingPullRequestWebUrl: (
+    identity: ScmHostingRepositoryIdentityV1,
+    number: number,
+    repositoryPath?: string,
+) => string | null = canonicalBuildScmHostingPullRequestWebUrl;
+
+export const readScmHostingRepositoryIdentityFromWebUrl: (
+    identity: ScmHostingRepositoryIdentityV1,
+    value: string,
+    kind: 'project' | 'pullRequest',
+) => ScmHostingRepositoryIdentityV1 | null = canonicalReadScmHostingRepositoryIdentityFromWebUrl;

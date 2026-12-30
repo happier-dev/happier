@@ -31,7 +31,13 @@ describe('native title bar Settings binding', () => {
         try {
             expect(await desktopWindowChromeBinding.commit(localSettingsDefaults, true, writeLocal, context)).toBeUndefined();
             expect(await desktopWindowChromeBinding.read()).toBe(true);
-            expect(published).toEqual([{ strategy: 'native-windows-frame', canSetNativeTitleBar: true, useNativeTitleBar: true }]);
+            expect(published).toEqual([
+                {
+                    strategy: 'native-windows-frame', canSetNativeTitleBar: true, useNativeTitleBar: false,
+                    nativeTitleBarRestartRequired: true,
+                },
+                { strategy: 'native-windows-frame', canSetNativeTitleBar: true, useNativeTitleBar: true },
+            ]);
             expect(writeLocal).not.toHaveBeenCalled();
             expect(host.invoke).toHaveBeenCalledWith('desktop_set_native_title_bar', { useNativeTitleBar: true });
         } finally { unsubscribe(); }

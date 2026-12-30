@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createServer, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import type { ManagedServiceResponse } from '@happier-dev/plugin-sdk/managed-services';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createOpenCodeServerClient } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/server/openCodeServerClient';
 import { createOpenCodeServerTransport } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/server/transport';
@@ -65,11 +66,11 @@ describe('OpenCode native transcript order', () => {
       const event = dialect === 'v2' ? { type, location: { directory: '/repo' }, data } : { type, properties: data };
       stream.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
     };
-    const transport = createOpenCodeServerTransport({ managedService: managedServiceHandle({ baseUrl, request: async request => {
+    const transport = createOpenCodeServerTransport({ managedService: managedServiceHandle({ baseUrl, request: async (request): Promise<ManagedServiceResponse> => {
       const { pathname } = new URL(request.pathAndQuery, baseUrl);
       if (pathname === '/api/event' || pathname === '/event') {
         return { ok: true, status: 200, statusText: 'OK', headers: { 'content-type': 'text/event-stream' },
-          body: new ReadableStream({ start(controller) { stream = controller; publish('server.connected'); } }) };
+          body: new ReadableStream<Uint8Array>({ start(controller) { stream = controller; publish('server.connected'); } }) };
       }
       const messageId = pathname.split('/message/')[1];
       if (messageId) messageReads.push(messageId);
@@ -227,12 +228,14 @@ describe('OpenCode native transcript order', () => {
 });
 
 describe('native cold history reconciliation at the admitted Session scope', () => {
-  it.each(['plain', 'e2ee', 'streamed-plain', 'streamed-e2ee', 'opaque-spaces', 'stopped-host', 'stopped-turn', 'moved', 'legacy-incomplete', 'failed-read', 'malformed-native'] as const)('reconciles exact predecessor identities on cold resume (%s)', async (kind) => {
+  it.each(['plain', 'e2ee', 'streamed-plain', 'streamed-e2ee', 'streamed-retry-plain', 'opaque-spaces', 'stopped-host', 'stopped-turn', 'moved', 'legacy-incomplete', 'failed-read', 'malformed-native'] as const)('reconciles exact predecessor identities on cold resume (%s)', async (kind) => {
     const streamed = kind.startsWith('streamed-');
     const e2ee = kind.endsWith('e2ee');
     // The answer's last write before its host died, or was stopped, never got its native message id.
     const cutOffState = kind === 'stopped-host' ? 'streaming' : kind === 'stopped-turn' ? 'interrupted' : null;
     const nativeSessionId = kind === 'opaque-spaces' ? ' ses:old ' : 'ses:old';
+    const streamedIdentity = buildOpenCodeRuntimeTranscriptLocalId(nativeSessionId, 'msg:ui:assistant')
+      + (kind === 'streamed-retry-plain' ? ':retry:2' : '');
     const encryptionKey = new Uint8Array(32).fill(7);
     let unavailable = kind === 'failed-read';
     let malformedNative = kind === 'malformed-native';
@@ -245,7 +248,7 @@ describe('native cold history reconciliation at the admitted Session scope', () 
       { id: 'h_assistant', seq: 3, localId: 'agent-local', createdAt: 2, updatedAt: 2, messageRole: 'agent', sidechainId: null,
         content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', provider: 'opencode', data: { type: 'message', message: 'ui answer' } },
           meta: cutOffState ? { happierStreamSegmentV1: { v: 1, segmentKind: 'assistant', segmentState: cutOffState, segmentLocalId: 'agent-local' } } : streamed ? { happierStreamSegmentV1: { v: 1, segmentKind: 'assistant', segmentState: 'complete', segmentLocalId: 'agent-local',
-            sourceMessageId: buildOpenCodeRuntimeTranscriptLocalId(nativeSessionId, 'msg:ui:assistant') } }
+            sourceMessageId: streamedIdentity } }
             : kind === 'legacy-incomplete' ? {} : { opencodeMessageId: 'msg:ui:assistant', opencodeRemoteSessionId: nativeSessionId } } } },
       ...['user', 'assistant'].map((role, index) => ({ id: `h_imported_${role}`, seq: 2 - index,
         localId: role === 'user' ? kind === 'plain' ? buildOpenCodeRuntimeTranscriptLocalId(nativeSessionId, 'msg:imported:user')
@@ -358,7 +361,7 @@ describe('native cold history reconciliation at the admitted Session scope', () 
         }));
         expect(baseline.complete).toBe(true);
         expect(baseline.localIds.has('agent-local')).toBe(true);
-        expect(baseline.localIds.has(buildOpenCodeRuntimeTranscriptLocalId(nativeSessionId, 'msg:ui:assistant'))).toBe(true);
+        expect(baseline.localIds.has(streamedIdentity)).toBe(true);
       }
       await operations.openSession({ kind: 'resume', providerSessionId: nativeSessionId });
       if (kind === 'malformed-native') {

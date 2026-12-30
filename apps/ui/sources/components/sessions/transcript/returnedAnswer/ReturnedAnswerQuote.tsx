@@ -98,6 +98,7 @@ export function ReturnedAnswerQuote(
         ? () => navigate(buildScopedSessionRouteHref({
             sessionId: requestRef.session.sessionId,
             serverId: requestRef.session.serverId,
+            messageId: requestRef.messageId,
           }))
         : undefined,
     };

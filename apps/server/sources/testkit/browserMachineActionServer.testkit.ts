@@ -1,4 +1,5 @@
-import { installationRecipientAnswerFixture, installationXWingPublicKeyFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationXWingKeyV1 } from '@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1';
+import { installationXWingPublicKeyFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import Fastify from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
@@ -13,6 +14,7 @@ import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { enableErrorHandlers } from '@/app/api/utils/enableErrorHandlers';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
+import { registerAutomationActionIndexRoutes } from '@/app/api/routes/automations/registerAutomationActionIndexRoutes';
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
 import { registerAccountProfileRoute } from '@/app/api/routes/account/registerAccountProfileRoute';
 import { registerAccountSettingsRoutes } from '@/app/api/routes/account/registerAccountSettingsRoutes';
@@ -31,6 +33,8 @@ import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness } from './lightSqliteHarness';
+import { createMachineTerminalTokenForTests } from './machineTerminal.testkit';
+import { plainPrivateLabel } from './privateLabelFixture';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { buildRpcMethodRoom } from '@/app/api/socket/rpc/rpcMethodRoom';
 import { PLUGIN_MANIFEST as LIMA_MANIFEST } from '../../../../packages/plugins/machine-lima/src/manifest';
@@ -38,7 +42,8 @@ import { limaAcquisitionResource, LIMA_PROVISIONER_ID } from '../../../../packag
 
 /** Real Home HTTP, SQLite, installation verification and Socket.IO forwarding. */
 export async function startBrowserMachineActionServer(input: Readonly<{
-    machineId: string; installation: MachineInstallationIdentityV1; happyHomeDir: string; publicEndpoint?: string;
+    machineId: string; installation: MachineInstallationIdentityV1; installationXWingPublicKey: string;
+    happyHomeDir: string; publicEndpoint?: string;
 }>) {
     const harness = await createLightSqliteHarness({ tempDirPrefix: 'browser-machine-action-', initAuth: true,
         initEncrypt: true, env: { AUTH_REQUIRED_LOGIN_PROVIDERS: '', AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS: '0',
@@ -61,13 +66,16 @@ export async function startBrowserMachineActionServer(input: Readonly<{
         startSocket(app);
         // Use startSocket's production dispatcher and its real forwardRpcCall.
         registerExternalActionRoutes(app);
+        registerAutomationActionIndexRoutes(app);
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const member = await db.account.create({ data: { encryptionMode: 'plain' } });
         await db.machine.create({ data: { id: input.machineId, accountId: owner.id, active: true, lastActiveAt: new Date(),
             installationId: input.installation.installationId,
-            installationPublicKey: Uint8Array.from(decodeBase64(input.installation.publicKey, 'base64url')), installationXWingPublicKey: installationXWingPublicKeyFixture(decodeBase64(input.installation.publicKey, 'base64url')),
-            installationXWingKeySignature: Uint8Array.from(decodeBase64(installationRecipientAnswerFixture(input.installation,
-                input.installation.installationId).installationXWingKeySignature!, 'base64url')),
+            installationPublicKey: Uint8Array.from(decodeBase64(input.installation.publicKey, 'base64url')),
+            installationXWingPublicKey: Uint8Array.from(decodeBase64(input.installationXWingPublicKey, 'base64url')),
+            installationXWingKeySignature: Uint8Array.from(decodeBase64(signMachineInstallationXWingKeyV1({
+                installationId: input.installation.installationId, installationXWingPublicKey: input.installationXWingPublicKey,
+            }, decodeBase64(input.installation.privateKey, 'base64url')), 'base64url')),
             metadata: encodePlainMachineStoredContent({ host: 'installed-browser-fixture', platform: 'linux', happyCliVersion: 'test',
                 homeDir: input.happyHomeDir, happyHomeDir: input.happyHomeDir }),
             dataEncryptionKey: Uint8Array.from(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
@@ -78,11 +86,11 @@ export async function startBrowserMachineActionServer(input: Readonly<{
         const grant = await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: owner.id, machineId: input.machineId,
             principal: { kind: 'account', accountId: member.id }, level: 'view' }));
         if (grant.kind !== 'saved') throw new Error('Browser Machine member grant unavailable');
-        const token = (accountId: string, authority: 'present_user' | 'account_automation') => auth.createToken(accountId,
-            undefined, { signIn: { none: "readiness" }, kind: authority === 'present_user' ? 'account' : 'terminal', authority });
-        const ownerToken = await token(owner.id, 'present_user');
-        const installedToken = await token(owner.id, 'account_automation');
-        const memberToken = await token(member.id, 'present_user');
+        const browserToken = (accountId: string) => auth.createToken(accountId,
+            undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        const ownerToken = await browserToken(owner.id);
+        const installedToken = await createMachineTerminalTokenForTests({ accountId: owner.id, machineId: input.machineId });
+        const memberToken = await browserToken(member.id);
         const homeId = await getOrCreateServerIdentityId();
         const baseUrl = await app.listen({ host: '127.0.0.1', port: 0 });
         // Canonical and public transports address this same Home authority.
@@ -156,6 +164,10 @@ export async function startBrowserMachineActionServer(input: Readonly<{
                     claimedPublicKeyMatches: claimed.installationPublicKey === input.installation.publicKey,
                     proofStatus: !proof.ok ? proof.reason : proof.identity ? 'verified' : 'missing',
                     externalRegistered: socket !== undefined && io.sockets.adapter.rooms.get(room)?.has(socket.id) === true };
+            },
+            createOwnerApiToken: async (label: string) => {
+                const { token } = await auth.createApiToken({ accountId: owner.id, tokenId: randomUUID(), label: plainPrivateLabel(label) });
+                return token;
             },
             close, setProtectedSupport: async (supported: boolean) => {
                 await db.machine.update({ where: { id: input.machineId }, data: { operationProtocolCapabilitiesRevision: { increment: 1 },

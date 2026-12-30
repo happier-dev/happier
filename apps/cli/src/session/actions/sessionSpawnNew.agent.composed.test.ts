@@ -22,16 +22,17 @@ import { createSessionRoleContext } from '../roles/sessionRoleContext';
 import { createRoleSourceReader } from '../roles/roleSources';
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { resetActiveAccountSettingsSnapshotForTests } from '../../settings/accountSettings/activeAccountSettingsSnapshot';
-import type { ExecutionRunAppliedParentSelection } from '../../agent/runtime/bridges/executionRun/runtime/openInputs';
+import type { ExecutionRunAppliedParentSelection, ExecutionRunAppliedParentSelectionReader } from '../../agent/runtime/bridges/executionRun/runtime/openInputs';
 import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { HELPER_QUIET_REPORT_SETTING_ID } from '@happier-dev/protocol/teams/leveledSettingsV1';
 
 const network = vi.hoisted(() => ({ io: vi.fn() }));
 vi.mock('socket.io-client', () => ({ io: network.io }));
 
 afterEach(() => { vi.restoreAllMocks(); network.io.mockReset(); resetActiveAccountSettingsSnapshotForTests(); });
 
-it.each([false, true])('admits cont6 inherited MCP spawn from real CLI caller facts (observed=%s)', async observed => {
+it.each([false, true])('admits cont6 inherited MCP spawn and carries a Bot quiet choice (observed=%s)', async observed => {
   const sessionId = 'cmvd7yezo007vmcol3pu0sjus';
   const serverId = 'stack_agent-qa-orc__id_default';
   const machineId = '230d042f-545c-4245-b269-b3ac209add77';
@@ -43,9 +44,33 @@ it.each([false, true])('admits cont6 inherited MCP spawn from real CLI caller fa
   let backendAvailable = true;
   let roleSourceAvailable = true;
   let botPausedAt: number | null = null;
+  const guestRequester = { serverId, accountId: 'qa-guest' };
+  let isBot = false;
+  const teamModel = {
+    kind: 'team_credential_provider_model', teamId: 'team-1', resourceId: 'shared-codex-model',
+    expectedResourceRevision: 7, deliveryMode: 'brokered',
+    agentTargetKey: inheritedCodexInput.modelSelection.ref.agentTargetKey, modelId: 'shared-codex',
+  } as const;
+  let useTeamModel = false;
+  const pool = { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
+    source: 'connected', selection: 'group', groupId: 'lead-pool',
+  } } } as const;
+  let savedPlainModel: string | null | undefined;
+  const readMetadata = () => ({ ...metadata, ...(useTeamModel && savedPlainModel !== null ? {
+    modelSelectionIntentV2: { v: 2, updatedAt: 1, ref: savedPlainModel !== undefined
+      ? { source: 'native', agentTargetKey: teamModel.agentTargetKey, modelId: savedPlainModel }
+      : { source: 'team_resource', teamId: teamModel.teamId, resourceId: teamModel.resourceId,
+          expectedResourceRevision: teamModel.expectedResourceRevision, deliveryMode: teamModel.deliveryMode,
+          agentTargetKey: teamModel.agentTargetKey, modelId: teamModel.modelId } },
+  } : {}) });
+  const readSharedMetadata = () => isBot ? { ...readMetadata(), bot: { kind: 'bot' } } : readMetadata();
+  const readOwnerMetadata = () => isBot ? { ...readSharedMetadata(), work: { settings: {
+    [HELPER_QUIET_REPORT_SETTING_ID]: { afterMinutes: 3 },
+  } } } : readMetadata();
   const readAppliedChildSelection = (): ExecutionRunAppliedParentSelection => selectionAvailable
-    ? { status: 'applied', backendTarget, modelId: inheritedCodexInput.modelSelection.ref.modelId,
-      modelSelection: inheritedCodexInput.modelSelection.ref, connectedServices: null }
+    ? { status: 'applied', backendTarget, connectedServices: useTeamModel ? pool : null,
+      ...(useTeamModel ? { modelId: teamModel.modelId, teamCredentialModel: teamModel }
+        : { modelId: inheritedCodexInput.modelSelection.ref.modelId, modelSelection: inheritedCodexInput.modelSelection.ref }) }
     : { status: 'unavailable' };
   const roles = createSessionRoleContext({ readMetadata: () => metadata,
     readOrganization: async () => ({ manager: null, origin: null }),
@@ -60,7 +85,7 @@ it.each([false, true])('admits cont6 inherited MCP spawn from real CLI caller fa
   vi.spyOn(axios, 'get').mockImplementation(async url => {
     const path = new URL(String(url)).pathname;
     if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: {
-      session: createSessionRecordFixture({ id: sessionId, metadata: JSON.stringify(metadata), encryptionMode: 'plain', botPausedAt }),
+      session: createSessionRecordFixture({ id: sessionId, metadata: JSON.stringify(readSharedMetadata()), encryptionMode: 'plain', botPausedAt }),
     } };
     if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
     if (path === '/v1/account/encryption') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
@@ -69,7 +94,7 @@ it.each([false, true])('admits cont6 inherited MCP spawn from real CLI caller fa
   });
   const deps = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId,
     mode: 'plain', ctx: null, serverId, serverHttpBaseUrl: 'https://spawn-owner.test',
-    getCurrentSessionMetadata: () => backendAvailable ? metadata : { machineId, path: metadata.path },
+    getCurrentSessionMetadata: () => backendAvailable ? readOwnerMetadata() : { machineId, path: metadata.path },
     getCurrentSessionBackendTarget: () => backendAvailable ? backendTarget : null,
     getCurrentSessionWorkDepth: () => 0, getCurrentTurnWorkDepth: id => id === 'cont6-turn-2' ? 0 : undefined,
     getSessionRoleContext: () => roles,
@@ -86,7 +111,11 @@ it.each([false, true])('admits cont6 inherited MCP spawn from real CLI caller fa
   const bridge = createActionToolExecutorBridge({ surface: 'agent', defaultSessionMachineId: machineId,
     resolveCallerPermissionMode: () => 'default',
     resolveActiveTurnPermissionWitness: () => ({ turnId: 'cont6-turn-2',
-      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' } }),
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+      ...(isBot ? { actionRequestAttributionV1: {
+        requestRef: 'bot-guest-turn', requester: guestRequester, persona: { serverId, sessionId }, origin: null,
+      } } : {}),
+    }),
     executor: { execute: (id, value, context) => executor.execute(id, value, { ...context,
       serverId, runtimeAccountId: 'qa-owner',
       actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
@@ -117,6 +146,51 @@ it.each([false, true])('admits cont6 inherited MCP spawn from real CLI caller fa
     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
   expect(await invoke(explicit)).toMatchObject(expected);
   sessionSpawnNew.mockClear();
+  useTeamModel = true;
+  const initialInput = { text: 'Write the helper report.' };
+  const teamChild = await invoke({ creationKey: 'same-agent-team-child', directory: inheritedCodexInput.directory, initialInput });
+  expect(teamChild, JSON.stringify(teamChild)).toMatchObject(expected);
+  expect(sessionSpawnNew.mock.calls[0]?.[0]).toMatchObject({ initialInput, modelSelection: { v: 2, ref: {
+    source: 'team_resource', teamId: teamModel.teamId, resourceId: teamModel.resourceId,
+    expectedResourceRevision: teamModel.expectedResourceRevision, deliveryMode: teamModel.deliveryMode,
+    agentTargetKey: teamModel.agentTargetKey, modelId: teamModel.modelId,
+  } } });
+  expect(sessionSpawnNew.mock.calls[0]?.[0]?.connectedServices).toBeUndefined();
+  for (const [creationKey, modelId] of [
+    ['same-agent-pool-child', teamModel.modelId],
+    ['same-agent-default-pool-child', null],
+  ] as const) {
+    savedPlainModel = modelId;
+    sessionSpawnNew.mockClear();
+    const poolChild = await invoke({ creationKey, directory: inheritedCodexInput.directory, initialInput });
+    expect(poolChild, JSON.stringify(poolChild)).toMatchObject(expected);
+    expect(sessionSpawnNew.mock.calls[0]?.[0], creationKey).toMatchObject({ initialInput, connectedServices: pool, modelSelection: { ref: {
+      agentTargetKey: teamModel.agentTargetKey, modelId: teamModel.modelId, providerConnectionId: null,
+    } } });
+  }
+  useTeamModel = false;
+  sessionSpawnNew.mockClear();
+
+  const helper = { directory: inheritedCodexInput.directory, initialInput };
+  const control = await invoke({ ...helper, creationKey: 'same-agent-default-quiet' });
+  expect(control, JSON.stringify(control)).toMatchObject(expected);
+  expect(sessionSpawnNew.mock.lastCall?.[0].context?.sessionCreationDefaults?.quietReport)
+    .toMatchObject({ status: 'available', source: 'default', value: { afterMinutes: 10 } });
+
+  isBot = true;
+  const botHelper = await invoke({ ...helper, creationKey: 'same-agent-bot-quiet' });
+  expect(botHelper, JSON.stringify(botHelper)).toMatchObject(expected);
+  expect(sessionSpawnNew.mock.lastCall?.[0]).toMatchObject({
+    executionTarget: { serverId, machineId },
+    manager: { sessionId },
+    context: {
+      actionRequestAttributionV1: { requester: guestRequester },
+      sessionCreationDefaults: { quietReport: { status: 'available', source: 'bot', value: { afterMinutes: 3 } } },
+    },
+  });
+  isBot = false;
+  sessionSpawnNew.mockClear();
+
   for (const malformed of [{ ...inheritedCodexInput, agentTarget: null },
     { ...inheritedCodexInput, agentTarget: backendTarget },
     { ...inheritedCodexInput, executionTarget: {} }, { ...inheritedCodexInput, unknown: true }]) {
@@ -153,12 +227,13 @@ it('admits a J6 Account-default child without inheriting the unavailable parent 
   let appliedSelection: ExecutionRunAppliedParentSelection = {
     status: 'applied', backendTarget, modelId: 'applied-model', connectedServices: parentBindings,
   };
+  const readAppliedChildSelection = vi.fn<ExecutionRunAppliedParentSelectionReader>(() => appliedSelection);
   const roles = createSessionRoleContext({
     readMetadata: () => metadata,
     readOrganization: async () => ({ manager: null, origin: null }),
     readRoleSources: createRoleSourceReader({}),
     readAccountRoleOverrides: () => ({ status: 'ready', overrides: {} }),
-    readAppliedChildSelection: vi.fn(() => appliedSelection),
+    readAppliedChildSelection,
   });
   vi.spyOn(axios, 'get').mockImplementation(async url => {
     const path = new URL(String(url)).pathname;
@@ -184,7 +259,11 @@ it('admits a J6 Account-default child without inheriting the unavailable parent 
     if (input.childSelection === 'agentDefault') expect(selection.connectedServices).toBeUndefined();
     return { runId: 'native-admission', callId: 'call', sidechainId: 'sidechain' };
   });
-  const executor = createActionExecutor({ executionRunStart, resolveAgentStartContext: deps.resolveAgentStartContext,
+  const executionRunEnsureOrStart = vi.fn<NonNullable<ActionExecutorDeps['executionRunEnsureOrStart']>>(
+    async () => ({ ok: true, runId: 'native-admission', created: true }),
+  );
+  const executor = createActionExecutor({ executionRunStart, executionRunEnsureOrStart,
+    resolveAgentStartContext: deps.resolveAgentStartContext,
     executionRunCheckProtocolV2: async () => ({ ok: true }),
     reviewEnginesList: async () => ({ items: [{ value: 'agent:happier.agent.claude/claude', label: 'Claude' }] }),
   } as ActionExecutorDeps);
@@ -197,16 +276,51 @@ it('admits a J6 Account-default child without inheriting the unavailable parent 
       actionCaller: { kind: 'session', sessionId, starterDepth: 1, turnDepth: 2 },
     }) },
   });
-  const invoke = (selection: Record<string, unknown>) => bridge.executeActionByToolName('action_execute', {
-    actionId: 'execution.run.start', input: { sessionId, intent: 'agent', backendTarget,
+  const invoke = (selection: Record<string, unknown>,
+    actionId: 'execution.run.start' | 'execution.run.ensure_or_start' = 'execution.run.start') => {
+    const start = { intent: 'agent', backendTarget,
       instructions: 'Confirm the explicit child selection reaches the Agent.', permissionMode: 'read_only',
-      retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', ...selection },
-  }, sessionId);
+      retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', ...selection };
+    return bridge.executeActionByToolName('action_execute', {
+      actionId, input: actionId === 'execution.run.start' ? { sessionId, ...start } : { sessionId, start },
+    }, sessionId);
+  };
   const accepted = { ok: true, result: { runId: 'native-admission' } };
   const control = await invoke({ childSelection: 'agentDefault' });
   expect(control, JSON.stringify(control.ok ? null : { errorCode: control.errorCode, details: control.details })).toMatchObject(accepted);
-  expect(roles.readAppliedChildSelection).not.toHaveBeenCalled();
-  executionRunStart.mockClear();
+  expect(readAppliedChildSelection).not.toHaveBeenCalled();
+
+  const connectedServices = { v: 2, bindingsByServiceId: {
+    'happier.agent.claude/claude-subscription': { source: 'connected', selection: 'group', groupId: 'review-pool' },
+  } } as const;
+  const readySelection = appliedSelection;
+  for (const actionId of ['execution.run.start', 'execution.run.ensure_or_start'] as const) {
+    expect(await invoke({ connectedServices }, actionId), actionId).toMatchObject(accepted);
+    const parentWait = Promise.withResolvers<'waiting for the parent'>();
+    const parentReady = Promise.withResolvers<ExecutionRunAppliedParentSelection>();
+    appliedSelection = { status: 'unavailable', reason: 'not_registered' };
+    readAppliedChildSelection.mockImplementation(options => {
+      if (!options?.waitForReady) return appliedSelection;
+      parentWait.resolve('waiting for the parent');
+      return parentReady.promise;
+    });
+    try {
+      const admission = invoke({ connectedServices }, actionId);
+      const first = await Promise.race([admission, parentWait.promise]);
+      expect.soft(first, actionId).toMatchObject(accepted);
+      parentReady.resolve(appliedSelection);
+      expect.soft(await admission, actionId).toMatchObject(accepted);
+      const routedStart = actionId === 'execution.run.start' ? executionRunStart.mock.lastCall?.[1]
+        : executionRunEnsureOrStart.mock.lastCall?.[1].start;
+      expect.soft(routedStart, actionId).toMatchObject({ connectedServices });
+    } finally {
+      parentReady.resolve(appliedSelection);
+      appliedSelection = readySelection;
+      readAppliedChildSelection.mockImplementation(() => appliedSelection);
+      executionRunStart.mockClear();
+      executionRunEnsureOrStart.mockClear();
+    }
+  }
   // A Role with no model of its own runs on the Session's model, so it takes the Session's level too.
   appliedSelection = { ...appliedSelection, reasoningEffort: { optionId: 'reasoning_effort', value: 'low' } };
   const effortOf = async (selection: Record<string, unknown>) => {

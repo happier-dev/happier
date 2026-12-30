@@ -1,0 +1,36 @@
+{
+  "name": "@happier-dev/plugins-qa",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "QA overview for Workflow tests and suites.",
+  "license": "MIT",
+  "keywords": ["happier-plugin"],
+  "exports": {
+    "./happier-plugin-ui/qa-page": "./src/QaPage.tsx"
+  },
+  "files": ["dist", "src", "skills", ".happier-plugin", ".happier-plugin-build"],
+  "scripts": {
+    "build": "happier plugins dev build .",
+    "build:ui": "happier-plugin-build-ui",
+    "test": "../../../apps/stack/bin/hstack-exec -- pnpm exec vitest run",
+    "typecheck": "../../../apps/stack/bin/hstack-exec --script=typecheck:local",
+    "typecheck:local": "node ../../../scripts/workspaces/runTypeScriptCli.mjs --noEmit -p tsconfig.json",
+    "pack:plugin": "happier plugins pack ."
+  },
+  "dependencies": {
+    "@happier-dev/plugin-sdk": "0.0.0",
+    "@happier-dev/plugin-ui": "0.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "~19.3.0",
+    "react": "19.3.0",
+    "react-native": "0.88.2",
+    "typescript": "^5.9.2",
+    "vitest": "5.1.2"
+  },
+  "happier": {
+    "bundled": false,
+    "manifest": ".happier-plugin/plugin.json"
+  },
+  "publishConfig": { "access": "public" }
+}

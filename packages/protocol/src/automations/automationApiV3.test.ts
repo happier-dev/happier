@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES } from '../crypto/accountMlDsa65.js';
 import { projectAutomationSessionLifecycleStructuralTrigger } from './automationTriggerDefinition.js';
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from './automationTriggerDefinitionStoredContent.js';
 import { AutomationTriggerIdSchema } from './automationTriggerIdentity.js';
@@ -38,6 +39,29 @@ it('accepts a revision-pinned Home delivery arm without a fixed expiry', () => {
   expect(schema.safeParse({ ...arm, hostedEscrowKeys: { recipientSeed: 'client-seed' } }).success).toBe(false);
   expect(schema.safeParse({ ...arm, armingDelegation: { accountSignature: 'arm-signature' } }).success).toBe(false);
   expect(schema.safeParse({ ...arm, recipientBindingDigest: 'A'.repeat(43) }).success).toBe(false);
+});
+
+it('retains the exact signed Broker rental input and binds the permission to the armed Workflow', () => {
+  const accountKey = Buffer.alloc(ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, 7).toString('base64url');
+  const armingGrantId = '39a83d13-855f-48ae-be88-d67404f2f47d';
+  const descriptor = { v: 1, homeServerIdentityId: 'srv_home', canonicalServerUrl: 'https://home.example',
+    revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example' }] };
+  const brokerRental = {
+    brokerId: 'broker-1', permission: { permissionId: armingGrantId, permissionDigest: 'A'.repeat(43) },
+    permissionReceiptPublicKey: accountKey,
+    triggerId: 'schedule', triggerRevision: 0, presetId: 'preset', intervalStartsAt: timestamp,
+    input: { kind: 'rental-start', entries: [{ entryDigest: 'B'.repeat(42) + 'A', providerId: 'provider' }],
+      renterSigningPublicKey: accountKey, funding: { kind: 'home', size: 'small' }, retention: { kind: 'scheduled-run', durationMs: 60_000 },
+      home: descriptor, sealedOperand: { keyId: 'key-1', ciphertext: 'sealed' } },
+  };
+  const request = { v: 1, homeId: 'srv_home', automationId: 'automation', templateVersion: 1,
+    issuerMode: 'private_provision_broker', armingGrantId, resources: [], brokerRental };
+  expect(Api.AutomationArmingGrantV1Schema.parse(request)).toEqual(request);
+  expect(Api.AccountArmedWorkflowGrantV1Schema.parse({ ...request, accountId: 'account', tokenEpoch: 0,
+    recipientBindingDigest: 'A'.repeat(43) })).toMatchObject({ brokerRental });
+  expect(Api.AutomationArmingGrantV1Schema.safeParse({ ...request,
+    armingGrantId: '291cc497-790c-48af-a22f-b4f3bc7692c0' }).success).toBe(false);
+  expect(Api.AutomationArmingGrantV1Schema.safeParse({ ...request, homeId: 'srv_other' }).success).toBe(false);
 });
 
 it('prepares the hosted Channels arm without generating client cryptographic material', async () => {

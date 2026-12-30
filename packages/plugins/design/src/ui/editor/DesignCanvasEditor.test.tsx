@@ -12,6 +12,9 @@ import {
 } from '../../testkit/designResults.js';
 import { insertChoice, openInsertPanel } from '../../testkit/insertPanel.js';
 import { createPricingWork, layerIdByName } from '../../testkit/pricingWork.js';
+import { blockSandboxedFormSubmission } from '../../testkit/sandboxedFormSubmission.js';
+import german from '../../i18n/de.json';
+import { setDesignTranslations } from '../designText.js';
 import {
   DesignCanvasEditor,
   type DesignCanvasEditorProps,
@@ -57,16 +60,18 @@ async function mount(
   const onEdit = vi.fn();
   const commits = vi.fn();
   const root = createRoot(container);
-  await act(async () => {
+  const render = (overrides: Partial<DesignCanvasEditorProps> = {}) => act(async () => {
     root.render(
       <Profiler id="Design canvas" onRender={commits}><DesignCanvasEditor
         title="Pricing hero"
         onEdit={onEdit}
         readCode={async () => ''}
         {...props}
+        {...overrides}
       /></Profiler>,
     );
   });
+  await render();
   const button = (name: string) =>
     [...container.querySelectorAll('button')].find((candidate) =>
       (
@@ -80,12 +85,76 @@ async function mount(
     root,
     onEdit,
     commits,
+    render,
     button,
     unmount: () => act(async () => root.unmount()),
   };
 }
 
 describe('DesignCanvasEditor', () => {
+  it('keeps Details setup and its refusal visible when Escape is pressed during start', async () => {
+    const pending = Promise.withResolvers<void>();
+    const start = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValueOnce(undefined);
+    const editor = await mount({
+      work: createPricingWork(), chrome: 'details',
+      keepImproving: {
+        setup: () => ({ name: 'Pricing hero', start }),
+        listEngines: async () => [{ value: 'agent:happier.agent.codex/codex', label: 'Codex' }],
+        watchReconnect: undefined,
+      },
+    });
+    const dialog = () => editor.container.querySelector<HTMLElement>('.dce-improve');
+    try {
+      await act(async () => editor.container.querySelector<HTMLButtonElement>('.dce-dfoot [aria-label=More]')!.click());
+      await act(async () => editor.container.querySelector<HTMLButtonElement>('[role=menuitem]')!.click());
+      await act(async () => editor.button('Start 3 rounds')!.click());
+      expect(start).toHaveBeenCalledTimes(1);
+      await act(async () => dialog()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+      expect.soft(dialog()?.textContent ?? '').toContain('Pricing hero');
+      await act(async () => pending.reject(new Error('Details could not start.')));
+      expect(dialog()?.querySelector('[role=alert]')?.textContent ?? '').toContain('Details could not start.');
+      await act(async () => editor.button('Start 3 rounds')!.click());
+      expect(dialog()).toBeNull();
+    } finally { await editor.unmount(); }
+  });
+
+  it('keeps canvas shortcuts out of Keep improving and restores them on dismissal', async () => {
+    const work = createPricingWork();
+    const frameId = 'pricing-page';
+    const layerId = layerIdByName(work, frameId, 'Headline');
+    const undo = vi.fn();
+    const editor = await mount({
+      work, chrome: 'details', canEdit: true, canUndo: true, onUndo: undo,
+      initialSelection: { frameId, layerId },
+      keepImproving: {
+        setup: () => ({ name: 'Pricing hero', start: async () => {} }),
+        listEngines: async () => [{ value: 'agent:happier.agent.codex/codex', label: 'Codex' }],
+        watchReconnect: undefined,
+      },
+    });
+    const focusKey = (key: string, ctrlKey = false) => act(async () => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key, ctrlKey, bubbles: true, cancelable: true }));
+    });
+    const dialog = () => editor.container.querySelector('.dce-improve');
+    const more = editor.container.querySelector<HTMLButtonElement>('.dce-dfoot [aria-label=More]')!;
+    try {
+      await act(async () => more.click());
+      await act(async () => editor.container.querySelector<HTMLButtonElement>('[role=menuitem]')!.click());
+      await focusKey('Delete');
+      await act(async () => dialog()!.querySelector<HTMLButtonElement>('[aria-label=Close]')!.focus());
+      await focusKey('Delete');
+      await focusKey('d', true);
+      await focusKey('z', true);
+      expect.soft(editor.onEdit).not.toHaveBeenCalled();
+      expect.soft(undo).not.toHaveBeenCalled();
+      await focusKey('Escape');
+      expect(dialog()).toBeNull();
+      expect(document.activeElement).toBe(more);
+      await focusKey('Delete');
+      expect(editor.onEdit).toHaveBeenLastCalledWith(frameId, [{ op: 'delete', nodeId: layerId }]);
+    } finally { await editor.unmount(); }
+  });
+
   it('leaves Space to the export pane button and temporarily pans from the canvas', async () => {
     const editor = await mount({ work: createPricingWork(), chrome: 'studio', canEdit: true });
     const tool = () => editor.container.querySelector('.dce-tools .tb[aria-pressed=true]')?.getAttribute('aria-label');
@@ -140,13 +209,105 @@ describe('DesignCanvasEditor', () => {
     }
   });
 
-  it('opens the hidden Figma picker from the toolbar without replacing Export / Code', async () => {
+  it('refits an untouched phone canvas after its width settles and preserves manual zoom', async () => {
+    let resize: ResizeObserverCallback | undefined;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: ResizeObserverCallback) { resize = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 62, 844));
+    const work = createPricingWork();
+    const editor = await mount({ work, chrome: 'touch' });
+    try {
+      const canvas = editor.container.querySelector<HTMLElement>('.dce-canvas')!;
+      const world = editor.container.querySelector<HTMLElement>('.dce-world')!;
+      const reportSize = async (width: number, height: number) => {
+        const rect = new DOMRect(0, 0, width, height);
+        bounds.mockReturnValue(rect);
+        await act(async () => resize?.([{ contentRect: rect } as ResizeObserverEntry], {} as ResizeObserver));
+      };
+      await reportSize(390, 844);
+      const fitted = world.style.transform;
+      const [, x, scale] = /translate3d\((-?[\d.]+)px, [^)]+\) scale\(([\d.]+)\)/u.exec(fitted)!;
+      const mobile = designFramePlacements(work, work.roots[0]!).find(({ viewport }) => viewport.width === 390)!;
+      expect(mobile.viewport.width * Number(scale)).toBeCloseTo(240);
+      expect(Number(x) + mobile.x * Number(scale)).toBeCloseTo(75);
+      await reportSize(390, 470);
+      expect(world.style.transform).toBe(fitted);
+      await act(async () => canvas.dispatchEvent(new WheelEvent('wheel', { ctrlKey: true, deltaY: -120, cancelable: true })));
+      const zoomed = world.style.transform;
+      expect(zoomed).not.toBe(fitted);
+      await reportSize(420, 844);
+      expect(world.style.transform).toBe(zoomed);
+    } finally {
+      await editor.unmount();
+      bounds.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('preserves a manually moved canvas when the window switches to phone chrome', async () => {
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 580, 840));
+    const editor = await mount({ work: createPricingWork(), chrome: 'studio' });
+    try {
+      const worldTransform = () => editor.container.querySelector<HTMLElement>('.dce-world')!.style.transform;
+      const fitted = worldTransform();
+      const canvas = editor.container.querySelector<HTMLElement>('.dce-canvas')!;
+      await act(async () => canvas.dispatchEvent(new WheelEvent('wheel', { ctrlKey: true, deltaY: -120, cancelable: true })));
+      const zoomed = worldTransform();
+      expect(zoomed).not.toBe(fitted);
+
+      bounds.mockReturnValue(new DOMRect(0, 0, 390, 844));
+      await editor.render({ chrome: 'touch' });
+      expect(worldTransform()).toBe(zoomed);
+    } finally {
+      await editor.unmount();
+      bounds.mockRestore();
+    }
+  });
+
+  it('mounts newly visible Layers rows when the scrollport grows without scrolling', async () => {
+    let height = 280;
+    const callbacks = new Map<Element, () => void>();
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly callback: () => void) {}
+      observe(target: Element) { callbacks.set(target, this.callback); }
+      disconnect() {}
+    });
+    const clientHeight = Object.getOwnPropertyDescriptor(Element.prototype, 'clientHeight')!.get!;
+    const size = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (this: Element) {
+      return this.classList.contains('dce-layers') ? height : clientHeight.call(this);
+    });
+    const work = createPricingWork();
+    work.frames['pricing-page']!.layerTree = importDesignHtml(
+      Array.from({ length: 60 }, (_, i) => `<div data-name="Card ${i + 1}"></div>`).join(''),
+    );
+    const editor = await mount({ work, chrome: 'studio', canEdit: true });
+    try {
+      const tree = editor.container.querySelector('[role=tree]')!;
+      const shown = () => [...tree.querySelectorAll('[role=treeitem] .t')].map(row => row.textContent);
+      expect(shown()).toContain('Card 1');
+      expect(shown()).not.toContain('Card 29');
+      height = 840;
+      await act(async () => callbacks.get(tree)?.());
+      expect(shown()).toContain('Card 29');
+      expect(shown()).not.toContain('Card 60');
+    } finally {
+      await editor.unmount();
+      size.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('opens the hidden Figma picker from the More menu without replacing Export / Code', async () => {
     const onImportFigma = vi.fn();
     const editor = await mount({ work: createPricingWork(), chrome: 'studio', onImportFigma });
     try {
       const input = editor.container.querySelector<HTMLInputElement>('input[type=file]')!;
       expect(input.hidden).toBe(true);
       const open = vi.spyOn(input, 'click');
+      await act(async () => editor.container.querySelector<HTMLButtonElement>('.dce-band-more')!.click());
       await act(async () => editor.button('Import Figma')!.click());
       expect(open).toHaveBeenCalledOnce();
       expect(editor.button('Export / Code')?.disabled).toBe(false);
@@ -246,7 +407,12 @@ describe('DesignCanvasEditor', () => {
     const encode = vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((done, mime) => {
       done(Object.assign(new Blob([png], { type: mime }), { arrayBuffer: async () => png.buffer }));
     });
-    const onSendMarkup = vi.fn<NonNullable<DesignCanvasEditorProps['onSendMarkup']>>(async () => ({ delivered: false, outcome: 'Keep this draft' }));
+    let capturedFrames: readonly string[] = [];
+    const onSendMarkup = vi.fn<NonNullable<DesignCanvasEditorProps['onSendMarkup']>>(async (_strokes, _note, capture) => {
+      const result = await capture({ work, title: 'Pricing', revision: 9 });
+      capturedFrames = result.frames.map(frame => frame.frameId);
+      return { delivered: false, outcome: 'Keep this draft' };
+    });
     const editor = await mount({ work, chrome: 'details', showLevels: true, exportRevision: 9, onSendMarkup,
       focusNodeId: 'payment-error-card-declined-v1', initialSelection: null });
     const pointer = (type: string, wx: number, wy: number) => {
@@ -277,7 +443,7 @@ describe('DesignCanvasEditor', () => {
       });
       await act(async () => editor.button('Tell the agent')!.click());
       expect(onSendMarkup).toHaveBeenCalledOnce();
-      expect(onSendMarkup.mock.calls[0]?.[2].frames.map(frame => frame.frameId)).toEqual(['welcome']);
+      expect(capturedFrames).toEqual(['welcome']);
       expect(renderedSvg).toContain('Welcome');
       expect(renderedSvg).not.toContain('Try again');
     } finally {
@@ -322,6 +488,22 @@ describe('DesignCanvasEditor', () => {
     const offsets = [...editor.container.querySelectorAll<HTMLElement>('.dce-pin')].map(pin => pin.style.marginTop);
     expect(offsets).toHaveLength(3);
     expect(new Set(offsets).size).toBe(3);
+    await editor.unmount();
+  });
+
+  it('says on the pin how long a thread is, and marks the open thread in the list', async () => {
+    const work = createPricingHeroResult();
+    const message = { id: 'first', author: { name: 'Mika Tanaka', initials: 'MT', color: '#E0567A', agent: false }, at: '10:42', text: 'Two lines?' };
+    const thread = (id: string, messageCount: number) => ({ id, frameId: 'f1', nodeId: layerIdByName(work, 'f1', 'Header'), where: 'Header',
+      resolved: false, messages: [message], messageCount, parent: null });
+    const editor = await mount({ work, chrome: 'studio', comments: [thread('long', 4), thread('single', 1)] });
+    const pins = [...editor.container.querySelectorAll<HTMLButtonElement>('.dce-pin')];
+    expect(pins.map(pin => pin.querySelector('em')?.textContent ?? null)).toEqual(['4', null]);
+    await act(async () => [...editor.container.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+      .find(tab => tab.textContent?.startsWith('Comments'))!.click());
+    const rows = () => [...editor.container.querySelectorAll<HTMLButtonElement>('.dce-cm')];
+    await act(async () => rows()[1]!.click());
+    expect(rows().map(row => row.getAttribute('aria-current'))).toEqual([null, 'true']);
     await editor.unmount();
   });
 
@@ -437,6 +619,13 @@ describe('DesignCanvasEditor', () => {
     } finally {
       await none.unmount();
     }
+    // A phone on its side gets the Studio band, under the same host control.
+    const wide = await mount({ work: createPricingWork(), chrome: 'studio', headerEndInsetPx: 52 });
+    try {
+      expect(wide.container.querySelector<HTMLElement>('.dce-studio')!.style.getPropertyValue('--dce-ttop-end')).toBe('52px');
+    } finally {
+      await wide.unmount();
+    }
   });
 
   it('names a repo-backed Work\u2019s checkout by Project and folder, with its save and Commit, in the band and the phone strip', async () => {
@@ -522,6 +711,30 @@ describe('DesignCanvasEditor', () => {
     await editor.unmount();
   });
 
+  it('the Work title menu says what each row does, opens Projects in its place and leads to Version history', async () => {
+    const onPlace = vi.fn();
+    const web = { projectKey: 'web', label: 'Website', listed: true } as never;
+    const editor = await mount({
+      work: createPricingWork(), chrome: 'studio', initialSelection: null, onImportFigma: vi.fn(),
+      history: { list: async () => ({ current: { headerVersion: 1, bodyVersion: 1 }, versions: [] }), read: vi.fn(), restore: vi.fn() },
+      place: { projectKey: 'web', listProjects: async () => ({ projects: [web], complete: true }), onRename: vi.fn(), onPlace, onDuplicate: vi.fn() },
+    });
+    const open = () => act(async () => editor.button('Pricing hero: rename or link to a Project')!.click());
+    const rows = () => [...editor.container.querySelectorAll('.dce-workmenu [role="menuitem"]')].map(row => row.getAttribute('aria-label'));
+    await open();
+    expect(rows()).toEqual(['Rename', 'Project · Website', 'Copy to', 'Version history']);
+    await act(async () => editor.button('Project · Website')!.click());
+    expect(rows()).toEqual([]);
+    await act(async () => editor.button('Back')!.click());
+    await act(async () => editor.button('Project · Website')!.click());
+    await act(async () => [...editor.container.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')][0]!.click());
+    expect(onPlace).toHaveBeenCalledExactlyOnceWith(null);
+    await open();
+    await act(async () => editor.button('Version history')!.click());
+    expect(editor.container.querySelector('[role="dialog"][aria-label="History"]')).not.toBeNull();
+    await editor.unmount();
+  });
+
   it('Phone: the Work title in the top bar opens Name and Project, as the Studio band title does', async () => {
     const onRename = vi.fn();
     const editor = await mount({
@@ -531,11 +744,12 @@ describe('DesignCanvasEditor', () => {
     const title = editor.container.querySelector<HTMLButtonElement>('.dce-ttop button[aria-label="Pricing hero: rename or link to a Project"]');
     expect(title).not.toBeNull();
     await act(async () => title!.click());
-    // The bottom sheet the editor's other phone panels use, and no keyboard over it until the name is pressed.
+    // The bottom sheet the editor's other phone panels use, and no keyboard over it until Rename is pressed.
     const sheet = editor.container.querySelector<HTMLElement>('.dce-sheet[role="dialog"][aria-label="Name and Project"]');
-    const input = sheet?.querySelector<HTMLInputElement>('input[name="title"]');
-    expect(input).not.toBeNull();
-    expect(document.activeElement).not.toBe(input);
+    expect(sheet?.querySelector('input')).toBeNull();
+    await act(async () => sheet!.querySelector<HTMLButtonElement>('button[aria-label="Rename"]')!.click());
+    const input = sheet!.querySelector<HTMLInputElement>('input[name="title"]');
+    expect(document.activeElement).toBe(input);
     input!.value = 'Pricing hero v2';
     await act(async () => input!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
     expect(onRename).toHaveBeenCalledWith('Pricing hero v2');
@@ -719,6 +933,20 @@ describe('DesignCanvasEditor', () => {
         'connect:desktop', 'connect:mobile',
       ]);
       expect(tiles().every(tile => tile.querySelector('.dpc-preview'))).toBe(true);
+      // Every frame stands whole inside the same box, whatever its shape.
+      for (const tile of tiles()) {
+        const page = tile.querySelector<HTMLElement>('.pg')!;
+        const [frameKey, viewportId] = tile.dataset.exportPlacement!.split(':');
+        const { width, height } = work.viewports.find(viewport => viewport.id === viewportId)!;
+        const drawn = { width: parseFloat(page.style.width), height: parseFloat((page.firstElementChild as HTMLElement).style.height) };
+        expect(drawn.width, frameKey).toBeLessThanOrEqual(96);
+        expect(drawn.height, frameKey).toBeLessThanOrEqual(120);
+        expect(Math.abs(drawn.width / drawn.height - width / height), frameKey).toBeLessThan(0.02);
+      }
+      // A frame drawn at several sizes is named by its size first; one with a single size by its title alone.
+      const names = (key: string) => [...tiles().find(tile => tile.dataset.exportPlacement === key)!.querySelectorAll('.cap')].map(cap => cap.textContent);
+      expect(names('pricing-page:mobile')).toEqual(['Mobile', names('pricing-page:desktop')[1]]);
+      expect(names('checkout:mobile')).toHaveLength(1);
       expect(tiles().filter(tile => tile.getAttribute('aria-checked') === 'true')).toHaveLength(1);
       // Said before the press: the draft's images are made on a Machine, the PNGs here.
       expect(editor.container.querySelector('.dce-xnote')?.textContent).toContain('connected Machine');
@@ -968,6 +1196,20 @@ describe('DesignCanvasEditor', () => {
     await editor.unmount();
   });
 
+  it('Export shows the code scope with no layer selected, as Frame, and takes a selection once there is one', async () => {
+    const editor = await mount({ work: createPricingWork(), chrome: 'studio', initialSelection: null });
+    const scopes = () => [...editor.container.querySelectorAll<HTMLButtonElement>('[aria-label="Code scope"] button')]
+      .map(scope => [scope.textContent, scope.getAttribute('aria-checked'), scope.disabled]);
+    try {
+      await act(async () => editor.button('Export / Code')!.click());
+      expect(scopes()).toEqual([['Selection', 'false', true], ['Frame', 'true', true]]);
+      await act(async () => editor.button('Export / Code')!.click());
+      await act(async () => [...editor.container.querySelectorAll<HTMLElement>('[role=treeitem]')][1]!.click());
+      await act(async () => editor.button('Export / Code')!.click());
+      expect(scopes()).toEqual([['Selection', 'true', false], ['Frame', 'false', false]]);
+    } finally { await editor.unmount(); }
+  });
+
   it('switches the Inspector export from frame code to Work tokens', async () => {
     const work = createPricingWork();
     const editor = await mount({
@@ -1002,7 +1244,7 @@ describe('DesignCanvasEditor', () => {
     try {
       const body = () => editor.container.querySelector<HTMLElement>('.dce-ins .dce-ibody')!;
       const field = (lead: string) => [...body().querySelectorAll<HTMLElement>('.dce-f')]
-        .find((candidate) => (candidate.querySelector(':scope > i')?.textContent ?? '') === lead);
+        .find((candidate) => (candidate.querySelector('i')?.textContent ?? '') === lead);
       // At rest every value field carries a value: unset properties wait behind their section's +.
       expect([...body().querySelectorAll<HTMLInputElement>('.dce-f input')].filter((input) => input.value === '')).toEqual([]);
       for (const unset of ['Gradient', 'Blend', 'Rotate', 'Filter', 'Backdrop', 'Stroke']) expect(field(unset)).toBeUndefined();
@@ -1022,13 +1264,10 @@ describe('DesignCanvasEditor', () => {
       expect(body().querySelector('input[type="range"][aria-label="Angle"]')).not.toBeNull();
       expect(editor.button('Add effect')).toBeDefined();
       for (const replaced of ['Rotate', 'Filter', 'Backdrop', 'Shadow']) expect(field(replaced)).toBeUndefined();
-      // The section's + reveals every property it can still take, so the full Inspector stays one press away.
-      // Blend is an effect (Effects owns it); Fill's + reveals its Opacity.
+      // Blend is an effect (Effects owns it), with the layer's opacity beside it.
       expect(field('Blend')).toBeUndefined();
-      expect(field('Opacity')).toBeUndefined();
-      await act(async () => editor.button('Add fill property')!.click());
-      expect(field('Opacity')).toBeDefined();
-      expect(field('Blend')).toBeUndefined();
+      expect(editor.button('Add fill property')).toBeUndefined();
+      expect(body().querySelector<HTMLInputElement>('input[aria-label="Opacity"]')?.value).toBe('100');
     } finally {
       await editor.unmount();
     }
@@ -1082,6 +1321,47 @@ describe('DesignCanvasEditor', () => {
       ),
     ).toEqual([{ 'z-index': null, filter: 'blur(4px)' }]);
   });
+
+  it.each(['display:-webkit-box;display:flex;color:blue', 'color: /* brand */blue'])(
+    'keeps lossy Edit CSS input open until corrected (%s)', async css => {
+      const frameId = 'pricing-page';
+      let work = createPricingWork();
+      const layerId = layerIdByName(work, frameId, 'Start a Team');
+      const open = () => mount({ work, chrome: 'studio', initialSelection: { frameId, layerId }, onEdit: (id, operations) => {
+        work = editDesignWorkLayers(work, id, operations, work.frames[id]!.frameRevision + 1).work;
+      } });
+      const before = work;
+      const editor = await open();
+      try {
+        await act(async () => editor.button('Edit CSS')!.click());
+        const input = editor.container.querySelector<HTMLTextAreaElement>('textarea[aria-label="CSS"]')!;
+        const apply = async (value: string) => {
+          await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, value);
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+          });
+          await act(async () => editor.button('Apply')!.click());
+        };
+        await apply(css);
+        expect(work).toBe(before);
+        expect(input.isConnected).toBe(true);
+        expect(input.value).toBe(css);
+        expect(input.getAttribute('aria-invalid')).toBe('true');
+        await apply('color:blue');
+        expect(input.isConnected).toBe(false);
+      } finally {
+        await editor.unmount();
+      }
+      const reopened = await open();
+      try {
+        await act(async () => reopened.button('Edit CSS')!.click());
+        const input = reopened.container.querySelector<HTMLTextAreaElement>('textarea[aria-label="CSS"]')!;
+        expect(input.value).toBe('color: blue;');
+      } finally {
+        await reopened.unmount();
+      }
+    },
+  );
 
   it('reopens a layer with blank Blend as Normal and can change it again', async () => {
     const frameId = 'pricing-page';
@@ -1303,7 +1583,7 @@ mix-blend-mode: ;`);
     expect(onSetTokens).not.toHaveBeenCalled();
     await act(async () => slider.dispatchEvent(new Event('change', { bubbles: true })));
     expect(onSetTokens).toHaveBeenCalledTimes(1);
-    expect(onSetTokens).toHaveBeenCalledWith('light', expect.objectContaining({ '--sc-radius': '16px' }));
+    expect(onSetTokens).toHaveBeenCalledWith([{ modeId: 'light', tokens: { '--sc-radius': '16px' } }]);
     await editor.unmount();
   });
 
@@ -1326,20 +1606,21 @@ mix-blend-mode: ;`);
       expect(roots().length).toBeGreaterThan(1);
       await act(async () => [...editor.container.querySelectorAll<HTMLButtonElement>('.dce-toklist [role="option"]')]
         .find(row => row.querySelector('.n')?.textContent === '--primary')!.click());
-      const well = editor.container.querySelector<HTMLInputElement>('.dce-tokcap input[type="color"]')!;
+      const well = editor.container.querySelector<HTMLInputElement>('.dce-tokform input[type="color"]')!;
       expect(well.value).toBe('#2d4a3e');
       await scrub(well, '#112233');
       for (const root of roots()) expect(root.style.getPropertyValue('--sc-primary')).toBe('#112233');
       expect(onSetTokens).not.toHaveBeenCalled();
-      await act(async () => well.dispatchEvent(new Event('change', { bubbles: true })));
+      expect(editor.container.querySelector<HTMLInputElement>('input[aria-label="Light value"]')!.value).toBe('#112233');
+      await act(async () => editor.button('Save token')!.click());
       expect(onSetTokens).toHaveBeenCalledTimes(1);
-      expect(onSetTokens).toHaveBeenLastCalledWith('light', expect.objectContaining({ '--sc-primary': '#112233' }));
+      expect(onSetTokens).toHaveBeenLastCalledWith([{ modeId: 'light', tokens: { '--sc-primary': '#112233' } }]);
 
       const slider = (token: string) => editor.container.querySelector<HTMLInputElement>(`input[type="range"][aria-label="${token}"]`)!;
       await scrub(slider('--radius'), '20');
       for (const root of roots()) expect(root.style.getPropertyValue('--sc-radius')).toBe('20px');
       await act(async () => slider('--radius').dispatchEvent(new Event('change', { bubbles: true })));
-      expect(onSetTokens).toHaveBeenLastCalledWith('light', expect.objectContaining({ '--sc-radius': '20px' }));
+      expect(onSetTokens).toHaveBeenLastCalledWith([{ modeId: 'light', tokens: { '--sc-radius': '20px' } }]);
 
       expect(slider('--font-weight').step).toBe('100');
       await scrub(slider('--font-weight'), '700');
@@ -1348,7 +1629,69 @@ mix-blend-mode: ;`);
       for (const root of roots()) expect(root.style.getPropertyValue('--sc-text-size')).toBe('1.25rem');
       await act(async () => slider('--text-size').dispatchEvent(new Event('change', { bubbles: true })));
       expect(onSetTokens).toHaveBeenCalledTimes(3);
-      expect(onSetTokens).toHaveBeenLastCalledWith('light', expect.objectContaining({ '--sc-text-size': '1.25rem' }));
+      expect(onSetTokens).toHaveBeenLastCalledWith([{ modeId: 'light', tokens: { '--sc-text-size': '1.25rem' } }]);
+    } finally {
+      await editor.unmount();
+    }
+  });
+
+  it('Tokens: a colour’s Light and Dark values are saved as one edit, and leaving the form puts the canvas back', async () => {
+    const work = createPricingWork();
+    const light = work.themeModes[0]!;
+    work.themeModes = [light, { id: 'dark', name: 'Dark', kind: 'dark', tokens: { ...light.tokens, '--sc-primary': '#9fd3b8' } }];
+    const onSetTokens = vi.fn();
+    const editor = await mount({ work, chrome: 'studio', initialSelection: null, onSetTokens });
+    const root = () => editor.container.querySelector<HTMLElement>('[data-dce-placement]')!.shadowRoot!.querySelector<HTMLElement>('[data-sc-frame]')!;
+    const row = () => [...editor.container.querySelectorAll<HTMLButtonElement>('.dce-toklist [role="option"]')]
+      .find(option => option.querySelector('.n')?.textContent === '--primary')!;
+    const value = (name: string) => editor.container.querySelector<HTMLInputElement>(`input[aria-label="${name} value"]`)!;
+    const type = (name: string, next: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(value(name), next);
+      value(name).dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const sandbox = blockSandboxedFormSubmission();
+    try {
+      await act(async () => row().click());
+      expect(value('Dark').value).toBe('#9fd3b8');
+      expect(editor.container.querySelector('.dce-tokform p')?.textContent).toMatch(/^Used by \d+ layers? on \d+ frames?\. Changing it repaints them\.$/u);
+      await type('Light', '#102030');
+      expect(root().style.getPropertyValue('--sc-primary')).toBe('#102030');
+      await act(async () => editor.button('Cancel')!.click());
+      expect(root().style.getPropertyValue('--sc-primary')).toBe('#2D4A3E');
+      expect(value('Light')).toBeNull();
+      expect(onSetTokens).not.toHaveBeenCalled();
+
+      await act(async () => row().click());
+      await type('Light', '#1020');
+      await type('Dark', '#10203');
+      await act(async () => editor.button('Save token')!.click());
+      expect(onSetTokens).not.toHaveBeenCalled();
+      expect(value('Dark').getAttribute('aria-invalid')).toBe('true');
+      await type('Light', '#102030');
+      await type('Dark', '#a0b0c0');
+      await act(async () => editor.button('Save token')!.click());
+      expect(onSetTokens).toHaveBeenCalledExactlyOnceWith([
+        { modeId: 'light', tokens: { '--sc-primary': '#102030' } },
+        { modeId: 'dark', tokens: { '--sc-primary': '#a0b0c0' } },
+      ]);
+    } finally {
+      sandbox.dispose();
+      await editor.unmount();
+    }
+  });
+
+  it('Tokens: an imported design keeps its own values reachable once it has Dark', async () => {
+    const work = createPricingWork();
+    work.themeModes = [{ ...work.themeModes[0]!, id: 'figma', name: 'Figma styles', kind: 'custom' },
+      { ...work.themeModes[0]!, id: 'dark', name: 'Dark', kind: 'dark' }];
+    const editor = await mount({ work, chrome: 'studio', initialSelection: null });
+    try {
+      const modes = () => [...editor.container.querySelectorAll<HTMLButtonElement>('.dce-toktheme [role="radio"]')];
+      expect(modes().map(mode => mode.textContent)).toEqual(['Figma styles', 'Dark']);
+      await act(async () => modes()[1]!.click());
+      expect(modes()[1]!.getAttribute('aria-checked')).toBe('true');
+      await act(async () => modes()[0]!.click());
+      expect(modes()[0]!.getAttribute('aria-checked')).toBe('true');
     } finally {
       await editor.unmount();
     }
@@ -1362,7 +1705,7 @@ mix-blend-mode: ;`);
     try {
       await act(async () => [...editor.container.querySelectorAll<HTMLButtonElement>('.dce-toklist [role="option"]')]
         .find(row => row.querySelector('.n')?.textContent === '--primary')!.click());
-      const lightness = editor.container.querySelector<HTMLInputElement>('.dce-tokcap input[type="range"][aria-label="Lightness"]')!;
+      const lightness = editor.container.querySelector<HTMLInputElement>('.dce-tokform input[type="range"][aria-label="Lightness"]')!;
       await act(async () => {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(lightness, '0.5');
         lightness.dispatchEvent(new Event('input', { bubbles: true }));
@@ -1371,7 +1714,9 @@ mix-blend-mode: ;`);
       expect(root.style.getPropertyValue('--sc-primary')).toBe('oklch(0.5 0.14 152)');
       expect(onSetTokens).not.toHaveBeenCalled();
       await act(async () => lightness.dispatchEvent(new Event('change', { bubbles: true })));
-      expect(onSetTokens).toHaveBeenCalledWith('light', expect.objectContaining({ '--sc-primary': 'oklch(0.5 0.14 152)' }));
+      expect(onSetTokens).not.toHaveBeenCalled();
+      await act(async () => editor.button('Save token')!.click());
+      expect(onSetTokens).toHaveBeenCalledExactlyOnceWith([{ modeId: 'light', tokens: { '--sc-primary': 'oklch(0.5 0.14 152)' } }]);
     } finally {
       await editor.unmount();
     }
@@ -1687,13 +2032,17 @@ mix-blend-mode: ;`);
   });
 });
 
+function canvasPointer(target: Element, type: string, x: number, y: number, pointerType = 'mouse', pointerId = 1) {
+  const event = new MouseEvent(type, { bubbles: true, composed: true, cancelable: true, clientX: x, clientY: y, button: 0,
+    buttons: type === 'pointerup' || type === 'pointercancel' ? 0 : 1 });
+  Object.defineProperties(event, { pointerType: { value: pointerType }, pointerId: { value: pointerId } });
+  target.dispatchEvent(event);
+}
+
 /** One pointer press (down then up) at a viewport point, as the canvas receives it. */
-function pressAt(target: Element, x: number, y: number) {
-  for (const type of ['pointerdown', 'pointerup'] as const) {
-    const event = new MouseEvent(type, { bubbles: true, composed: true, cancelable: true, clientX: x, clientY: y, button: 0, buttons: type === 'pointerdown' ? 1 : 0 });
-    Object.defineProperty(event, 'pointerId', { value: 1 });
-    target.dispatchEvent(event);
-  }
+function pressAt(target: Element, x: number, y: number, pointerType = 'mouse') {
+  canvasPointer(target, 'pointerdown', x, y, pointerType);
+  canvasPointer(target, 'pointerup', x, y, pointerType);
 }
 function key(init: KeyboardEventInit) {
   document.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }));
@@ -1702,6 +2051,62 @@ function key(init: KeyboardEventInit) {
 describe('Studio canvas tools', () => {
   const pressed = (editor: Awaited<ReturnType<typeof mount>>) =>
     editor.container.querySelector('.dce-tools .tb[aria-pressed=true]')?.getAttribute('aria-label');
+
+  it('keeps a posted thread and a new comment on its layer in separate drafts', async () => {
+    const work = createPricingWork();
+    const frameId = 'pricing-page';
+    const layerId = layerIdByName(work, frameId, 'Start a Team');
+    const target = { frameId, nodeId: layerId };
+    const parent = { messageId: 'message-1' };
+    const posted = Promise.withResolvers<{ accepted: true; threadId: string }>();
+    const onComment = vi.fn<NonNullable<DesignCanvasEditorProps['onComment']>>()
+      .mockReturnValueOnce(posted.promise).mockResolvedValue({ accepted: true });
+    const onAskAgent = vi.fn(async () => ({ accepted: true }));
+    const saved = new Map<string, Record<string, JsonValue>>();
+    const request: NonNullable<DesignCanvasEditorProps['commentDraftDevice']>['request'] = async mutation => {
+      if (mutation.operation === 'update') {
+        saved.set(mutation.key, { ...saved.get(mutation.key), ...mutation.set });
+      }
+      return { status: 'ready', value: saved.get(mutation.key) ?? null };
+    };
+    const editor = await mount({ work, chrome: 'studio', initialSelection: null, initialTool: 'comment',
+      initialFeedback: { frameId, layerId, audience: 'discussion' }, onComment, onAskAgent,
+      commentDraftDevice: { key: 'pricing-draft', request } });
+    onTestFinished(editor.unmount);
+    const field = () => editor.container.querySelector<HTMLTextAreaElement>('.dce-thread textarea')!;
+    const write = (value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field(), value);
+      field().dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const recipient = () => editor.container.querySelector('.dce-thread [role=radio][aria-checked=true]')?.textContent;
+    await write('Start a new discussion.');
+    await act(async () => editor.button('Send')!.click());
+    expect(onComment).toHaveBeenCalledExactlyOnceWith(target, 'Start a new discussion.', null, undefined, undefined, expect.any(String));
+    await editor.render({ comments: [{ id: 't1', ...target, where: 'Start a Team', resolved: false, parent,
+      messages: [{ id: 'message-1', author: { name: 'Jules', initials: 'J', color: '#888', agent: false },
+        text: 'Start a new discussion.', at: '10:14' }],
+    }] });
+    await act(async () => posted.resolve({ accepted: true, threadId: 't1' }));
+    await write('A reply still in progress.');
+    const pin = () => editor.container.querySelector<HTMLButtonElement>('.dce-pin')!;
+    await act(async () => pin().click());
+    expect(recipient()).toBe('Comment on design');
+    expect(field().value).toBe('A reply still in progress.');
+    await act(async () => editor.container.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Close"]')!.click());
+    await act(async () => pin().click());
+    expect(field().value).toBe('A reply still in progress.');
+
+    const layer = editor.container.querySelector('[data-dce-placement]')!.shadowRoot!
+      .querySelector(`[data-sc-layer="${layerId}"]`)!;
+    await act(async () => pressAt(layer, 110, 110));
+    expect(field().value).toBe('');
+    await act(async () => editor.button('Comment on design')!.click());
+    await write('A separate new comment.');
+    await act(async () => editor.button('Send')!.click());
+    expect(onComment).toHaveBeenCalledTimes(2);
+    expect(onComment).toHaveBeenLastCalledWith(target, 'A separate new comment.', null, undefined, undefined, expect.any(String));
+    expect(onAskAgent).not.toHaveBeenCalled();
+  });
 
   it('Frame: a press on the canvas makes a frame (no page yet: null) and hands back Select', async () => {
     const onCreateFrame = vi.fn(async () => undefined);
@@ -1742,22 +2147,114 @@ describe('Studio canvas tools', () => {
     await editor.unmount();
   });
 
-  it('Comment: a press on the empty part of a frame comments on the frame as a whole', async () => {
+  it.each(['mouse', 'touch'])('Comment: a %s press on the empty part of a frame comments on the frame as a whole', async (pointerType) => {
     const work = createPricingWork();
     const onComment = vi.fn(async () => ({ accepted: true }));
-    const editor = await mount({ work, chrome: 'studio', initialSelection: null, comments: [], onComment });
-    await act(async () => key({ key: 'c' }));
-    await act(async () => pressAt(editor.container.querySelector('.dce-canvas')!, 76, 134));
-    const thread = editor.container.querySelector('.dce-thread')!;
-    expect(thread).not.toBeNull();
-    const field = thread.querySelector('textarea')!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'More room here?');
-      field.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    await act(async () => thread.querySelector<HTMLButtonElement>('.send')!.click());
-    expect(onComment).toHaveBeenCalledWith({ frameId: 'pricing-page', nodeId: work.frames['pricing-page']!.layerTree.roots[0] }, 'More room here?', null);
-    await editor.unmount();
+    const editor = await mount({ work, chrome: pointerType === 'touch' ? 'touch' : 'studio', initialSelection: null, comments: [], onComment });
+    try {
+      if (pointerType === 'touch') {
+        await act(async () => [...editor.container.querySelectorAll<HTMLButtonElement>('.dce-tpill button')]
+          .find(button => button.textContent?.trim() === 'Comment')!.click());
+      } else {
+        await act(async () => key({ key: 'c' }));
+      }
+      await act(async () => pressAt(editor.container.querySelector('.dce-canvas')!, 76, 134, pointerType));
+      const thread = editor.container.querySelector('.dce-thread')!;
+      expect(thread).not.toBeNull();
+      const field = thread.querySelector('textarea')!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'More room here?');
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await act(async () => editor.button(pointerType === 'touch' ? 'Post comment' : 'Send')!.click());
+      expect(onComment).toHaveBeenCalledWith({ frameId: 'pricing-page', nodeId: work.frames['pricing-page']!.layerTree.roots[0] }, 'More room here?', null, undefined, undefined, expect.any(String));
+    } finally { await editor.unmount(); }
+  });
+
+  it.each(['Text', 'Frame'])('%s places on a touch tap after a pinch, drag and cancellation place nothing', async (tool) => {
+    const onCreateFrame = vi.fn(async () => undefined);
+    const editor = await mount({ work: createPricingWork(), chrome: 'studio', initialSelection: null, onCreateFrame });
+    try {
+      const canvas = editor.container.querySelector('.dce-canvas')!;
+      const world = canvas.querySelector<HTMLElement>('.dce-world')!;
+      const transform = world.style.transform;
+      const touch = (type: string, x: number, id = 1) => canvasPointer(canvas, type, x, 134, 'touch', id);
+      await act(async () => editor.button(tool)!.click());
+      await act(async () => {
+        touch('pointerdown', 70);
+        touch('pointerdown', 82, 2);
+        touch('pointermove', 64);
+        touch('pointermove', 88, 2);
+        touch('pointerup', 64);
+        touch('pointerup', 88, 2);
+        touch('pointerdown', 76);
+        touch('pointermove', 96);
+        touch('pointerup', 96);
+        touch('pointerdown', 76);
+        touch('pointercancel', 76);
+      });
+      expect(world.style.transform).not.toBe(transform);
+      expect(editor.onEdit).not.toHaveBeenCalled();
+      expect(onCreateFrame).not.toHaveBeenCalled();
+      expect(pressed(editor)).toBe(tool);
+
+      await act(async () => pressAt(canvas, 76, 134, 'touch'));
+      if (tool === 'Text') {
+        expect(editor.onEdit).toHaveBeenCalledExactlyOnceWith('pricing-page', [expect.objectContaining({ op: 'insert_layers' })]);
+      } else {
+        expect(onCreateFrame).toHaveBeenCalledExactlyOnceWith('pricing');
+      }
+      expect(pressed(editor)).toBe('Select');
+    } finally { await editor.unmount(); }
+  });
+
+  it('replies in the posted canvas thread even when the comment draft cannot be cleared', async () => {
+    const work = createPricingWork();
+    const parent = { messageId: 'published-canvas-comment' };
+    const discussion = { id: 'new-thread', where: 'Pricing', resolved: false, parent,
+      messages: [{ id: 'first', author: { name: 'Pat', initials: 'PA', color: '#446688' }, at: 'now', text: 'More space?' }] };
+    const onComment = vi.fn<NonNullable<DesignCanvasEditorProps['onComment']>>();
+    type Thread = NonNullable<DesignCanvasEditorProps['comments']>[number];
+    type Device = NonNullable<DesignCanvasEditorProps['commentDraftDevice']>;
+    const stored = new Map<string, Record<string, JsonValue>>();
+    const request: Device['request'] = async input => {
+      if (input.operation === 'update') {
+        if (input.set.text === '') return { status: 'unavailable', reason: 'storage_unavailable' };
+        stored.set(input.key, { ...stored.get(input.key), ...input.set });
+      }
+      return { status: 'ready', value: stored.get(input.key) ?? null };
+    };
+    function Editor() {
+      const [comments, setComments] = useState<readonly Thread[]>([]);
+      onComment.mockImplementation(async (target, _draft, replyTo) => {
+        if (replyTo) return { accepted: true };
+        setComments([{ ...discussion, ...target }]);
+        return { accepted: true, threadId: discussion.id };
+      });
+      return <DesignCanvasEditor title="Pricing" work={work} chrome="studio" initialSelection={null}
+        onEdit={() => {}} readCode={async () => ''} comments={comments}
+        commentDraftDevice={{ request, key: 'pricing' }} onComment={onComment} />;
+    }
+    const editor = await mount({ work, chrome: 'studio' });
+    try {
+      await act(async () => editor.root.render(<Editor />));
+      await act(async () => key({ key: 'c' }));
+      await act(async () => pressAt(editor.container.querySelector('.dce-canvas')!, 76, 134));
+      const thread = () => editor.container.querySelector('.dce-thread')!;
+      const post = async (value: string) => {
+        await act(async () => {
+          const field = thread().querySelector('textarea')!;
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, value);
+          field.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await act(async () => thread().querySelector<HTMLButtonElement>('.send')!.click());
+      };
+      await post('More space?');
+      expect(thread().querySelector('[role="alert"]')?.textContent).toContain('Not saved');
+      expect.soft(thread().textContent).toContain('More space?');
+      await post('Above the heading.');
+      expect(onComment.mock.lastCall?.slice(1, 3)).toEqual(['Above the heading.', parent]);
+    } finally { await editor.unmount(); }
   });
 
   it.each(['text', 'sticker'] as const)('reopens the companion reply under the thread started by %s', async (firstPost) => {
@@ -2087,6 +2584,36 @@ it('toggles a shared Canvas/Layers selection and marquee-selects only the frame 
       expect.objectContaining({ op: 'set_styles', nodeId: leaf }),
       expect.objectContaining({ op: 'set_styles', nodeId: sibling }),
     ]);
+  } finally { await editor.unmount(); }
+});
+
+it('shows selection handles on a layer promoted above its former parent', async () => {
+  const work = createPricingWork();
+  const frameId = 'pricing-page';
+  const frame = work.frames[frameId]!;
+  frame.layerTree = importDesignHtml('<div data-name="Parent"><div data-name="Promoted"></div></div>');
+  const child = layerIdByName(work, frameId, 'Promoted');
+  const parent = layerIdByName(work, frameId, 'Parent');
+  const editor = await mount({ work, chrome: 'studio', canEdit: true });
+  try {
+    const changed = editDesignWorkLayers(work, frameId, [
+      { op: 'move', nodeId: child, parentId: null },
+      { op: 'move', nodeId: parent, parentId: child },
+    ], frame.frameRevision + 1).work;
+    await act(async () => editor.root.render(
+      <Profiler id="Design canvas" onRender={editor.commits}><DesignCanvasEditor title="Pricing" chrome="studio"
+        canEdit work={changed} onEdit={editor.onEdit} readCode={async () => ''} /></Profiler>,
+    ));
+    const host = editor.container.querySelector('[data-dce-placement]')!;
+    host.getBoundingClientRect = () => new DOMRect(0, 0, 600, 500);
+    const promoted = host.shadowRoot!
+      .querySelector(`[data-sc-layer="${child}"]`)!;
+    promoted.getBoundingClientRect = () => new DOMRect(100, 100, 200, 120);
+    const row = [...editor.container.querySelectorAll<HTMLElement>('[role=treeitem]')]
+      .find(item => item.querySelector('.t')?.textContent === 'Promoted')!;
+    await act(async () => row.click());
+    expect(editor.container.querySelector<HTMLElement>('.dce-selbox:not(.twin)')?.style.display).toBe('block');
+    expect(editor.container.querySelector<HTMLElement>('.dce-selbox:not(.twin) [data-design-handle=nw]')).not.toBeNull();
   } finally { await editor.unmount(); }
 });
 
@@ -2634,15 +3161,21 @@ describe('Studio visible controls', () => {
 
   it('a Fill dial drag in the Inspector previews on the canvas layer live with no write, and writes once on release', async () => {
     const work = createPricingWork();
-    const layerId = layerIdByName(work, frameId, 'Team card');
-    const layer = work.frames[frameId]!.layerTree.nodes[layerId]!;
-    if (layer.kind !== 'element') throw new Error('Expected element');
-    layer.styles = { ...layer.styles, 'background-image': 'linear-gradient(90deg, #000000 0%, #ffffff 100%)' };
+    const layerId = 'card"selected';
+    const siblingId = 'card';
+    work.frames[frameId]!.layerTree = importDesignHtml(
+      '<div data-node-id="card&quot;selected" style="background-image:linear-gradient(90deg, #000000 0%, #ffffff 100%)"></div>'
+      + '<div data-node-id="card" style="background-image:linear-gradient(90deg, #000000 0%, #ffffff 100%)"></div>',
+      { repo: { issue: (_offset, message) => { throw new Error(message); }, frameStyles: () => {} } },
+    );
+    expect(work.frames[frameId]!.layerTree.roots).toEqual([layerId, siblingId]);
     const editor = await mount({ work, chrome: 'studio', canEdit: true, initialSelection: { frameId, layerId } });
     try {
-      const drawn = () => [...editor.container.querySelectorAll<HTMLElement>('[data-dce-placement]')]
-        .map(host => host.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${layerId}"]`)).filter(Boolean) as HTMLElement[];
-      expect(drawn().length).toBeGreaterThan(0);
+      const drawn = (id: string) => [...editor.container.querySelectorAll<HTMLElement>('[data-dce-placement]')]
+        .flatMap(host => [...(host.shadowRoot?.querySelectorAll<HTMLElement>('[data-sc-layer]') ?? [])])
+        .filter(node => node.getAttribute('data-sc-layer') === id);
+      expect(drawn(layerId).length).toBeGreaterThan(0);
+      expect(drawn(siblingId)).toHaveLength(drawn(layerId).length);
       const row = editor.container.querySelector<HTMLButtonElement>('button.dce-fillrow')!;
       expect(row.textContent).toContain('Linear · 90°');
       await act(async () => row.click());
@@ -2655,14 +3188,15 @@ describe('Studio visible controls', () => {
       };
       const committed = editor.commits.mock.calls.length;
       await act(async () => { fire('pointerdown', dial, 40, 20); fire('pointermove', window, 20, 40); });
-      for (const node of drawn()) {
+      for (const node of drawn(layerId)) {
         expect(node.style.getPropertyValue('background-image')).toMatch(/^linear-gradient\(180deg,/u);
         expect(node.style.getPropertyPriority('background-image')).toBe('important');
       }
+      for (const node of drawn(siblingId)) expect(node.style.getPropertyValue('background-image')).toMatch(/^linear-gradient\(90deg,/u);
       expect(editor.onEdit).not.toHaveBeenCalled();
       expect(editor.commits.mock.calls.length).toBe(committed);
       await act(async () => fire('pointerup', window, 20, 40));
-      for (const node of drawn()) expect(node.style.getPropertyPriority('background-image')).toBe('');
+      for (const node of drawn(layerId)) expect(node.style.getPropertyPriority('background-image')).toBe('');
       expect(editor.onEdit).toHaveBeenCalledExactlyOnceWith(frameId, [
         { op: 'set_styles', nodeId: layerId, styles: { 'background-image': 'linear-gradient(180deg, #000000 0%, #ffffff 100%)' } },
       ]);
@@ -2678,23 +3212,72 @@ describe('Studio visible controls', () => {
       // The header says what the layer is and where it sits, not its tag and child count.
       expect(text.container.querySelector('.dce-ih .x span')?.textContent).toBe('Text · in Team card');
       const typography = [...text.container.querySelectorAll<HTMLElement>('.dce-sec')].find(section => section.textContent?.includes('Typography'))!;
-      // A text layer that sets no font still leads Typography with the one it inherits.
-      expect(typography.querySelector('[aria-label="Font: Inherited"]')?.textContent).toBe('Inherited');
+      // A text layer that sets no font still leads Typography with the one it inherits, by name.
+      const font = typography.querySelector('[aria-label="Font: system-ui · Inherited"]');
+      expect(font?.querySelector('.v')?.textContent).toBe('system-ui');
+      expect(font?.querySelector('.s')?.textContent).toBe('Inherited');
       // Its size and weight read once, in Typography, not again as raw CSS under Other styles.
       expect(typography.querySelector('input[aria-label="Size"]')).not.toBeNull();
       const otherStyles = [...text.container.querySelectorAll<HTMLElement>('.dce-sec')].find(section => section.textContent?.startsWith('Other styles'));
       expect(otherStyles?.textContent ?? '').not.toMatch(/font-size|font-weight/);
-      expect(typography.querySelector('input[aria-label="Text"]')).not.toBeNull();
-      await act(async () => typography.querySelector<HTMLButtonElement>('button[aria-label="Text token"]')!.click());
+      const words = [...text.container.querySelectorAll<HTMLElement>('.dce-sec')].find(section => section.querySelector('.dce-sh')?.textContent === 'Text')!;
+      expect(words.querySelector('input[aria-label="Text"]')).not.toBeNull();
+      await act(async () => words.querySelector<HTMLButtonElement>('button[aria-label="Text token"]')!.click());
       const rows = [...menu(text.container, 'Text tokens')!.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
       expect(rows.find(row => row.textContent?.includes('--foreground'))?.getAttribute('aria-checked')).toBe('true');
       await act(async () => rows.find(row => row.textContent?.includes('--primary'))!.click());
       expect(text.onEdit).toHaveBeenLastCalledWith(frameId, [{ op: 'set_styles', nodeId: name, styles: { color: 'var(--sc-primary)' } }]);
-      const well = typography.querySelector<HTMLInputElement>('input[type="color"][aria-label="Text colour"]')!;
+      const well = words.querySelector<HTMLInputElement>('input[type="color"][aria-label="Text colour"]')!;
       well.value = '#112233';
       await act(async () => well.dispatchEvent(new Event('change', { bubbles: true })));
       expect(text.onEdit).toHaveBeenLastCalledWith(frameId, [{ op: 'set_styles', nodeId: name, styles: { color: '#112233' } }]);
     } finally { await text.unmount(); }
+  });
+
+  it('heads a box that holds only text with Typography, then Text and its own position', async () => {
+    const work = createPricingWork();
+    const name = layerIdByName(work, frameId, 'Name');
+    const { nodes } = work.frames[frameId]!.layerTree;
+    const layer = nodes[name]!;
+    if (layer.kind !== 'element') throw new Error('Name is an element');
+    // An imported design writes its text as absolutely placed `div`s.
+    nodes[name] = { ...layer, tag: 'div', styles: { ...layer.styles, position: 'absolute', left: '36px', top: '88px' } };
+    const editor = await mount({ work, chrome: 'studio', canEdit: true, initialSelection: { frameId, layerId: name } });
+    try {
+      const heads = [...editor.container.querySelectorAll('.dce-rail.r .dce-sec > .dce-sh > span:first-child')].map(head => head.textContent);
+      expect(heads.slice(0, 3)).toEqual(['Typography', 'Text', 'Position']);
+      expect(editor.container.querySelector<HTMLInputElement>('input[aria-label="X"]')?.value).toBe('36');
+      expect(editor.container.querySelector<HTMLInputElement>('input[aria-label="Y"]')?.value).toBe('88');
+    } finally { await editor.unmount(); }
+  });
+
+  it('Tokens: names the design, adds a colour token to the shown theme and offers the Dark side it lacks', async () => {
+    const work = createPricingWork();
+    work.themeModes = work.themeModes.filter(mode => mode.kind === 'light');
+    const onSetTokens = vi.fn();
+    const onAddDarkMode = vi.fn();
+    const editor = await mount({ work, chrome: 'studio', initialSelection: null, onSetTokens,
+      place: { listProjects: async () => ({ projects: [], complete: true }), onRename: vi.fn(), onPlace: vi.fn(), onAddDarkMode } });
+    const sandbox = blockSandboxedFormSubmission();
+    try {
+      const head = editor.container.querySelector('.dce-rail.r .dce-ih .x')!;
+      expect(head.querySelector('b')?.textContent).toBe('Pricing hero');
+      expect(head.querySelector('span')?.textContent).toBe('Nothing selected · theme tokens');
+      await act(async () => editor.button('Add Dark mode')!.click());
+      expect(onAddDarkMode).toHaveBeenCalledOnce();
+      await act(async () => editor.button('Add a colour token')!.click());
+      const field = editor.container.querySelector<HTMLInputElement>('input[aria-label="Token name"]')!;
+      const type = (value: string) => act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value);
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      // A name the theme already has would silently repaint it.
+      await type('primary');
+      expect(editor.button('Add token')?.disabled).toBe(true);
+      await type('brand glow');
+      await act(async () => editor.button('Add token')!.click());
+      expect(onSetTokens).toHaveBeenCalledExactlyOnceWith([{ modeId: 'light', tokens: { '--sc-brand-glow': '#808080' } }]);
+    } finally { sandbox.dispose(); await editor.unmount(); }
   });
 
   it('orders the Details foot like the card and lets a viewer draw only where the drawing reaches an agent', async () => {
@@ -2705,7 +3288,7 @@ describe('Studio visible controls', () => {
     try {
       const foot = details.container.querySelector<HTMLElement>('.dce-dfoot')!;
       const names = () => [...foot.querySelectorAll<HTMLButtonElement>('button')].map(b => b.getAttribute('aria-label') ?? b.textContent?.trim());
-      expect(names()).toEqual(['Refine', 'More', expect.stringMatching(/^Implement/)]);
+      expect(names()).toEqual(['Refine', 'More', expect.stringMatching(/^Build this/)]);
       // One Refine: the header leaves it to the foot.
       expect(details.container.querySelector('.dce-dhead')!.textContent).not.toContain('Refine');
       await act(async () => foot.querySelector<HTMLButtonElement>('[aria-label=More]')!.click());
@@ -2986,7 +3569,9 @@ describe('Studio visible controls', () => {
     const work = createPricingWork();
     const frame = work.frames[frameId]!;
     const layerId = layerIdByName(work, frameId, 'Team card');
-    const graded = editDesignWorkLayers(work, frameId, addDesignGrading(frame.layerTree, layerId, DESIGN_NEUTRAL_LEVELS)!, 2).work;
+    let id = 0;
+    const graded = editDesignWorkLayers(work, frameId,
+      addDesignGrading(frame.layerTree, layerId, DESIGN_NEUTRAL_LEVELS, () => `level"${++id}`)!, 2).work;
     const studio = await live({ work: graded, initialSelection: { frameId, layerId } });
     try {
       const black = studio.element.querySelector<HTMLInputElement>('[aria-label="Black point"]')!;
@@ -3050,6 +3635,34 @@ describe('Studio visible controls', () => {
       await choose('Release mask');
       expect(current()).toEqual(frame.layerTree);
       expect(studio.onEdit).toHaveBeenCalledTimes(3);
+    } finally { await studio.unmount(); }
+  });
+
+  it('stores the layout box of a rotated HTML mask relative to its target', async () => {
+    const work = createPricingWork();
+    work.frames[frameId]!.layerTree = { roots: ['source', 'target'], nodes: {
+      source: { kind: 'element', namespace: 'html', tag: 'div', children: [], attributes: { 'data-name': 'Rectangle' },
+        styles: { position: 'absolute', left: '40px', top: '30px', width: '100px', height: '60px', transform: 'rotate(90deg)', background: '#000' } },
+      target: { kind: 'element', namespace: 'html', tag: 'div', children: [], attributes: { 'data-name': 'Artwork' },
+        styles: { position: 'absolute', left: '10px', top: '20px', width: '200px', height: '100px' } },
+    } };
+    const studio = await live({ work, initialSelection: { frameId, layerId: 'source' } });
+    try {
+      await zoomToActualSize(studio.element);
+      const canvas = studio.element.querySelector('[data-dce-placement]')!.shadowRoot!;
+      const source = canvas.querySelector<HTMLElement>('[data-sc-layer="source"]')!;
+      const target = canvas.querySelector<HTMLElement>('[data-sc-layer="target"]')!;
+      // jsdom provides no layout. A 90° turn swaps the browser's bounding dimensions about the center.
+      vi.spyOn(source, 'getBoundingClientRect').mockImplementation(() => source.style.transform === 'none'
+        ? new DOMRect(40, 30, 100, 60)
+        : new DOMRect(60, 10, 60, 100));
+      vi.spyOn(target, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 20, 200, 100));
+
+      await act(async () => studio.element.querySelector<HTMLButtonElement>('[aria-label="Add effect"]')!.click());
+      await act(async () => item(studio.element, 'Add effect', 'Use as mask')!.click());
+      expect(Object.values(studio.work().frames[frameId]!.layerTree.nodes)).toContainEqual(expect.objectContaining({
+        tag: 'mask', attributes: expect.objectContaining({ 'data-design-mask-box': '30 10 100 60' }),
+      }));
     } finally { await studio.unmount(); }
   });
 
@@ -3199,6 +3812,101 @@ describe('Inspector v2: arrange, vectors, image framing and layer shortcuts', ()
       const tree = view.work().frames[frameId]!.layerTree;
       expect(tree.roots).toEqual(ungroup ? ['child'] : ['child', 'box']);
       expect(tree.nodes.child).toMatchObject({ styles: { left: '180px', top: '150px', rotate: '105deg' } });
+    } finally { await view.unmount(); }
+  });
+
+  it('draws text alignment as four marks that keep their names', async () => {
+    const work = createPricingWork();
+    const view = await studio({ work, initialSelection: { frameId, layerId: name(work, 'Headline') } });
+    try {
+      const buttons = [...view.element.querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="Align"] button')];
+      expect(buttons.map(button => button.getAttribute('aria-label'))).toEqual(['Left', 'Center', 'Right', 'Justify']);
+      expect(buttons.map(button => button.textContent)).toEqual(['', '', '', '']);
+      expect(new Set(buttons.map(button => button.querySelector('svg')?.innerHTML)).size).toBe(4);
+    } finally { await view.unmount(); }
+  });
+
+  it('names the font of the nearest layer around, and only says Inherited when no layer names one', async () => {
+    const work = createPricingWork();
+    const frame = work.frames[frameId]!;
+    frame.layerTree = importDesignHtml('<div style="font-family:Georgia, serif"><div><p data-name="Paragraph">A heading</p></div></div><p data-name="Outside">Text</p>');
+    delete (frame.styles as Record<string, string>)['font-family'];
+    for (const [layer, label] of [['Paragraph', 'Font: Georgia · Inherited'], ['Outside', 'Font: Inherited']] as const) {
+      const view = await studio({ work, initialSelection: { frameId, layerId: name(work, layer) } });
+      try {
+        expect(view.element.querySelector(`[aria-label="${label}"]`), layer).not.toBeNull();
+      } finally { await view.unmount(); }
+    }
+  });
+
+  it('reads the nearest inherited text alignment without writing it into the selected layer', async () => {
+    const work = createPricingWork();
+    work.frames[frameId]!.layerTree = importDesignHtml(
+      '<div style="text-align:right"><div style="text-align:center"><div><p data-name="Paragraph">A heading</p></div></div></div>',
+    );
+    const paragraph = name(work, 'Paragraph');
+    const view = await studio({ work, initialSelection: { frameId, layerId: paragraph } });
+    try {
+      expect(view.button('Center').getAttribute('aria-pressed')).toBe('true');
+      expect(view.button('Right').getAttribute('aria-pressed')).toBe('false');
+      expect(view.onEdit).not.toHaveBeenCalled();
+      await act(async () => view.button('Right').click());
+      expect(view.onEdit).toHaveBeenCalledExactlyOnceWith(frameId, [
+        { op: 'set_styles', nodeId: paragraph, styles: { 'text-align': 'right' } },
+      ]);
+    } finally { await view.unmount(); }
+  });
+
+  it('shows text nobody aligned as left, where the canvas draws it', async () => {
+    const work = createPricingWork();
+    work.frames[frameId]!.layerTree = importDesignHtml('<p data-name="Paragraph">A heading</p>');
+    const view = await studio({ work, initialSelection: { frameId, layerId: name(work, 'Paragraph') } });
+    try {
+      expect(view.button('Left').getAttribute('aria-pressed')).toBe('true');
+    } finally { await view.unmount(); }
+  });
+
+  it('keeps inline text alignment in Other styles without a Typography alignment group', async () => {
+    const work = createPricingWork();
+    work.frames[frameId]!.layerTree = importDesignHtml('<p><span data-name="Inline text" style="text-align:justify">Hello</span></p>');
+    const view = await studio({ work, initialSelection: { frameId, layerId: name(work, 'Inline text') } });
+    try {
+      expect(view.element.querySelector('[role="group"][aria-label="Align"]')).toBeNull();
+      const other = [...view.element.querySelectorAll('.dce-sec')].find(section => section.textContent?.startsWith('Other styles'));
+      expect(other?.querySelector('.dce-css')?.textContent).toContain('text-alignjustify');
+    } finally { await view.unmount(); }
+  });
+
+  it('distinguishes justified text from flex distribution in German', async () => {
+    setDesignTranslations({ locale: 'de', translations: german });
+    try {
+      const work = createPricingWork();
+      const view = await studio({ work, initialSelection: { frameId, layerId: name(work, 'Headline') } });
+      try {
+        expect(view.button('Blocksatz')).toBeDefined();
+        await act(async () => view.button('Blocksatz').click());
+        expect(view.lastOps()).toEqual([{ op: 'set_styles', nodeId: name(work, 'Headline'), styles: { 'text-align': 'justify' } }]);
+      } finally { await view.unmount(); }
+    } finally { setDesignTranslations({ locale: 'en', translations: {} }); }
+  });
+
+  it('aligns the selected text from Typography in one undoable edit', async () => {
+    const work = createPricingWork();
+    const headline = name(work, 'Headline');
+    const subhead = name(work, 'Subhead');
+    const view = await studio({ work, initialSelection: { frameId, layerId: headline } });
+    try {
+      const align = () => view.element.querySelector('[role="group"][aria-label="Align"]');
+      expect(align()).not.toBeNull();
+      await view.shiftClick('Subhead');
+      const control = align()?.querySelector<HTMLButtonElement>('button[aria-label="Justify"]');
+      expect(control).toBeTruthy();
+      await act(async () => control!.click());
+      for (const id of [headline, subhead]) expect(view.layerNode(id).style.textAlign).toBe('justify');
+      expect(view.onEdit).toHaveBeenCalledTimes(1);
+      const result = editDesignWorkLayers(work, frameId, view.lastOps(), work.frames[frameId]!.frameRevision + 1);
+      const undone = editDesignWorkLayers(result.work, frameId, result.inverse, result.work.frames[frameId]!.frameRevision + 1).work;
+      expect(undone.frames[frameId]!.layerTree).toEqual(work.frames[frameId]!.layerTree);
     } finally { await view.unmount(); }
   });
 
@@ -3368,6 +4076,23 @@ describe('Inspector v2: arrange, vectors, image framing and layer shortcuts', ()
     } finally { await view.unmount(); }
   });
 
+  it('dismisses the quick shapes menu when the Insert panel closes from the keyboard', async () => {
+    const view = await studio();
+    try {
+      const trigger = view.element.querySelector<HTMLButtonElement>('button[aria-label="Insert"]')!;
+      await act(async () => trigger.click());
+      expect(view.element.querySelector('[role=menu][aria-label=Insert]')).not.toBeNull();
+      const close = view.element.querySelector<HTMLButtonElement>('button[aria-label="Close insert"]')!;
+      // Keyboard activation clicks without an outside pointerdown.
+      await act(async () => { close.focus(); close.click(); });
+      expect(view.element.querySelector('.dci')).toBeNull();
+      expect(view.element.querySelector('[role=menu][aria-label=Insert]')).toBeNull();
+      await act(async () => trigger.click());
+      expect(view.element.querySelector('.dci')).not.toBeNull();
+      expect(view.element.querySelector('[role=menu][aria-label=Insert]')).not.toBeNull();
+    } finally { await view.unmount(); }
+  });
+
   it('inserts Line, Arrow, Star and Badge from Insert and edits a dashed stroke on the vector', async () => {
     const view = await studio();
     try {
@@ -3418,6 +4143,34 @@ describe('Inspector v2: arrange, vectors, image framing and layer shortcuts', ()
       await act(async () => chooser.dispatchEvent(new Event('change', { bubbles: true })));
       expect(onInsertImage).toHaveBeenCalledWith(file, { frameId, replace: 'hero-image' });
       expect(view.element.querySelector('.dci')).toBeNull();
+    } finally { await view.unmount(); }
+  });
+
+  it('draws crossing Fill stops in the same order on the bar and canvas before release', async () => {
+    const work = createPricingWork();
+    const layerId = name(work, 'Team card');
+    const card = work.frames[frameId]!.layerTree.nodes[layerId]!;
+    if (card.kind !== 'element') throw new Error('Expected Team card element');
+    card.styles.background = 'linear-gradient(90deg, red 20%, gold 60%)';
+    const view = await studio({ work, initialSelection: { frameId, layerId } });
+    try {
+      await act(async () => [...view.element.querySelectorAll<HTMLButtonElement>('.dce-itabs button')]
+        .find(tab => tab.textContent === 'Style')!.click());
+      await act(async () => view.element.querySelector<HTMLButtonElement>('button[aria-label^="Fill"]')!.click());
+      const bar = view.element.querySelector<HTMLElement>('[data-design-fill-bar]')!;
+      bar.getBoundingClientRect = () => new DOMRect(0, 0, 100, 10);
+      await act(async () => {
+        bar.querySelector('[aria-label="Stop 1"]')!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 20 }));
+        window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 80 }));
+      });
+      const expected = 'linear-gradient(90deg, gold 60%, red 80%)';
+      expect(view.layerNode(layerId).style.background).toBe(expected);
+      expect(bar.style.background).toBe(expected);
+      expect(view.onEdit).not.toHaveBeenCalled();
+      await act(async () => window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 80 })));
+      expect(view.onEdit).toHaveBeenCalledExactlyOnceWith(frameId, [
+        { op: 'set_styles', nodeId: layerId, styles: { background: expected } },
+      ]);
     } finally { await view.unmount(); }
   });
 

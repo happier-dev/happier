@@ -15,6 +15,7 @@ import { MainScreenHeader } from '@/components/navigation/shell/MainScreenHeader
 import { useSessionListViewFilterController } from '@/components/sessions/shell/search/useSessionListViewFilterController';
 import { useSessionListSpaceChrome } from '@/components/sessions/shell/search/useSessionListSpaceChrome';
 import { useSessionListBranches } from '@/components/sessions/shell/useSessionListBranches';
+import { describeSessionRowReportsAttention, SessionRowProgressChip } from '@/components/sessions/shell/row/SessionRowReportsChip';
 import { useSessionListFoldCommands } from '@/components/sessions/shell/useSessionListFoldCommands';
 import { buildSessionListProjectHeaderViewModels } from '@/components/sessions/shell/sessionListProjectHeaderViewModels';
 import { filterSessionListItemsForHeaderControls } from '@/components/sessions/shell/sessionListFilters';
@@ -26,6 +27,7 @@ import { SessionListSurfaceDataActiveProvider, useSessionListSurfaceDataActiveSi
 import { ActionListSection } from '@/components/ui/lists/ActionListSection';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { CollectionColumnsMenuButton, collectionColumnsMenuColumns, useCollectionColumnsFit } from '@/components/ui/lists/collection/CollectionColumnsMenu';
 import { useSessionsCollectionDisplayOptions } from '@/components/ui/lists/collection/useCollectionDisplayOptions';
@@ -70,10 +72,11 @@ const rowKey = (row: SessionsLibraryRow) => row.key;
 const parentKey = (row: SessionsLibraryRow) => row.parentKey;
 const treeLevel = (row: SessionsLibraryRow) => row.treeLevel;
 const groupKey = (row: SessionsLibraryRow) => row.groupKey;
-const byUpdated = (left: SessionsLibraryRow, right: SessionsLibraryRow) => {
+const byUpdated = (left: SessionsLibraryRow, right: SessionsLibraryRow, direction: 'ascending' | 'descending' = 'descending') => {
     if (left.item.type === 'header') return right.item.type === 'header' ? 0 : -1;
     if (right.item.type === 'header') return 1;
-    return right.sortActivityAt - left.sortActivityAt;
+    if (!left.sortActivityAt || !right.sortActivityAt) return Number(!left.sortActivityAt) - Number(!right.sortActivityAt);
+    return direction === 'ascending' ? left.sortActivityAt - right.sortActivityAt : right.sortActivityAt - left.sortActivityAt;
 };
 
 function SessionsLibraryScm({ row, field }: Readonly<{ row: SessionsLibraryRow; field: 'pullRequest' | 'changes' }>) {
@@ -97,12 +100,12 @@ export function SessionsLibrary() {
     const [tab, setTab] = React.useState<SessionsLibraryTab>('active');
     const focused = useIsFocused();
     const presented = useLayoutPresentationActive();
-    const active = focused && presented;
+    const interactive = focused && presented;
     const corpusStorage = tab === 'archived' ? 'archived' : 'active';
     const filters = useSessionListViewFilterController(corpusStorage, SESSIONS_LIBRARY_VIEW);
     const display = useSessionsCollectionDisplayOptions();
-    const viewerHomeIds = React.useMemo(() => active && filters.viewerAccountIdByServerId
-        ? [...filters.viewerAccountIdByServerId.keys()] : EMPTY, [active, filters.viewerAccountIdByServerId]);
+    const viewerHomeIds = React.useMemo(() => presented && filters.viewerAccountIdByServerId
+        ? [...filters.viewerAccountIdByServerId.keys()] : EMPTY, [presented, filters.viewerAccountIdByServerId]);
     const homeLifetimes = useServerCredentialAccountScopeBindings(viewerHomeIds);
     const pane = useVisibleSessionListPaneState('all', {
         corpusStorage,
@@ -111,20 +114,20 @@ export function SessionsLibrary() {
         queryHomes: filters.pagingHomes,
         organizationFilterHomes: filters.homeOptions,
         emptyQuerySelectionComplete: filters.emptyQuerySelectionComplete,
-        sessionListSurfaceDataActive: active,
+        sessionListSurfaceDataActive: presented,
         queryOnly: true,
     });
     const commands = useSessionListPaneCommands(pane, true);
     const items = pane.visibleSessionListIndex ?? EMPTY;
     const searchQuery = filters.filters.searchQuery;
     const searching = searchQuery.trim().length > 0;
-    const searchText = useSessionListSearchTextByKey(items, active && searching, undefined, pane);
+    const searchText = useSessionListSearchTextByKey(items, presented && searching, undefined, pane);
     const searchedItems = React.useMemo(() => searching ? filterSessionListItemsForHeaderControls(items, {
         ...searchText, searchQuery, selectedTagIds: NO_TAG_SELECTION,
     }) : items, [items, searchQuery, searchText, searching]);
-    useAccountInventoryDemand(['projectRows'], active);
-    const workspaceRefs = useWorkspaceRefs(active);
-    const projectOrganizations = useProjectAccountOrganizations(active);
+    useAccountInventoryDemand(['projectRows'], presented);
+    const workspaceRefs = useWorkspaceRefs(presented);
+    const projectOrganizations = useProjectAccountOrganizations(presented);
     const projectHeaders = React.useMemo(() => buildSessionListProjectHeaderViewModels({
         listItems: items,
         workspaceRefs,
@@ -135,23 +138,6 @@ export function SessionsLibrary() {
     const pruneForLibraryFilters = searching || (filters.isSpaceModified && !sameStrictJsonValue(
         toStoredSessionListFilter({ ...filters.filters, show: filters.defaultFilters.show }), toStoredSessionListFilter(filters.defaultFilters),
     ));
-    const projection = useSessionsLibraryRows(
-        searchedItems,
-        active ? filters.displayFilters.homeServerIds : undefined,
-        tab === 'active',
-        projectHeaders,
-        pane.folderProjection, grouped, pruneForLibraryFilters,
-    );
-    const branches = useSessionListBranches(active ? items : null, filters.viewerAccountIdByServerId, active ? projection.parentKeysByRow : undefined);
-    const groups = React.useMemo(() => display.groupBy === 'none' ? undefined : {
-        axis: projection.groups, groupOf: groupKey, retainEmpty: !pruneForLibraryFilters && tab !== 'active',
-    }, [display.groupBy, projection.groups, pruneForLibraryFilters, tab]);
-    // CPU and Memory sort on the readings delivered when the person sorts (lab r3b `t-sorthelp`); arrivals never reorder.
-    const { readings: resourceReadings, order, sort } = useSessionsLibraryResourceSort(
-        filters.viewerAccountIdByServerId, byUpdated,
-    );
-    const router = useRouter();
-    const navigateToSession = useNavigateToSession();
     const runWindow = pane.workflowRunWindow;
     const addressedRunWindows = pane.addressedWorkflowRunWindows;
     const runsByHome = React.useMemo(() => {
@@ -166,6 +152,25 @@ export function SessionsLibrary() {
     }, [addressedRunWindows, runWindow?.accountLifetime, runWindow?.rows, runWindow?.serverId]);
     const runOf = React.useCallback((item: SessionListIndexItem) => item.type === 'workflow_run'
         ? runsByHome.get(normalizeCredentialScopeServerId(item.serverId))?.rows.get(item.runId) : undefined, [runsByHome]);
+    const readRunUpdatedAt = React.useCallback((item: Extract<SessionListIndexItem, { type: 'workflow_run' }>) =>
+        runOf(item)?.updatedAt, [runOf]);
+    const projection = useSessionsLibraryRows(
+        searchedItems,
+        presented ? filters.displayFilters.homeServerIds : undefined,
+        tab === 'active',
+        projectHeaders,
+        pane.folderProjection, grouped, pruneForLibraryFilters, readRunUpdatedAt,
+    );
+    const branches = useSessionListBranches(presented ? items : null, filters.viewerAccountIdByServerId, presented ? projection.parentKeysByRow : undefined);
+    const groups = React.useMemo(() => display.groupBy === 'none' ? undefined : {
+        axis: projection.groups, groupOf: groupKey, retainEmpty: !pruneForLibraryFilters && tab !== 'active',
+    }, [display.groupBy, projection.groups, pruneForLibraryFilters, tab]);
+    // CPU and Memory sort on the readings delivered when the person sorts (lab r3b `t-sorthelp`); arrivals never reorder.
+    const { readings: resourceReadings, order, sort } = useSessionsLibraryResourceSort(
+        filters.viewerAccountIdByServerId, byUpdated, !phone,
+    );
+    const router = useRouter();
+    const navigateToSession = useNavigateToSession();
     const runTitle = React.useCallback((item: SessionListIndexItem) => {
         const run = runOf(item);
         return formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(run?.metadata), run?.summary?.state);
@@ -196,10 +201,16 @@ export function SessionsLibrary() {
         const titleOf = (row: SessionsLibraryRow) => row.item.type === 'header' ? row.item.title : row.session ? getSessionName(row.session, row.item.serverId, { snapshotOnly: true })
             : row.item.type === 'workflow_run' ? runTitle(row.item)
             : t('sessionsList.sessionFallbackLabel');
+        const reportsNeedYou = (row: SessionsLibraryRow) => row.item.type === 'workflow_run' && branches.collapsed[row.key]
+            ? row.item.reportsNeedYou : undefined;
         const date = (timestamp: number | undefined) => timestamp ? formatWithCachedDateTimeFormatter(timestamp, undefined, { dateStyle: 'short' }) : null;
         return {
         title: titleOf,
-        accessibilityLabel: titleOf,
+        accessibilityLabel: row => {
+            const title = titleOf(row);
+            const attention = describeSessionRowReportsAttention(reportsNeedYou(row));
+            return attention ? `${title}. ${attention}` : title;
+        },
         // Only folder headings become rows here (Sections and Projects are groups), so a heading row is a folder.
         glyph: row => {
             if (row.session) return <SessionsLibraryGlyph session={row.session} serverId={row.item.serverId ?? null} />;
@@ -207,12 +218,16 @@ export function SessionsLibrary() {
             if (row.item.type !== 'workflow_run') return null;
             return <WorkflowRunRowMark serverId={row.item.serverId} scope={runsByHome.get(normalizeCredentialScopeServerId(row.item.serverId))?.scope ?? null}
                 originSessionId={runOf(row.item)?.summary?.origin.originSessionId}
-                dataActive={active} size={HAPPIER_COLLECTION_LIST_METRICS.rowGlyph} />;
+                dataActive={presented} size={HAPPIER_COLLECTION_LIST_METRICS.rowGlyph} />;
         },
         columnTitles: { title: t('sessionsList.library.session') },
         byline: row => row.session?.metadata?.path ? formatSessionPath(row.session.metadata.path, row.session.metadata.homeDir ?? undefined)
             : row.session ? <SessionsLibraryStatus session={row.session} labelOnly /> : null,
-        titleSuffix: row => row.session ? <SessionsLibraryLeadStatus session={row.session} occurrenceId={row.key} /> : null,
+        titleSuffix: row => {
+            if (row.session) return <SessionsLibraryLeadStatus session={row.session} occurrenceId={row.key} />;
+            const needsYou = reportsNeedYou(row);
+            return needsYou ? <SessionRowProgressChip sessionId={row.key} progress={null} reportsNeedYou={needsYou} /> : null;
+        },
         testID: row => `sessions-library-row:${row.key}`,
         treeLevel,
         fields: [
@@ -232,10 +247,8 @@ export function SessionsLibrary() {
                 }
                 return starter ? t(`sessionsList.library.starter.${starter}`) : null;
             } },
-            { key: 'updated', title: t('sessionsList.library.updated'), minWidth: 72, priority: 3, align: 'end', render: row => {
-                const at = row.sortActivityAt || runOf(row.item)?.updatedAt;
-                return at ? <SessionsLibraryAge at={at} /> : null;
-            } },
+            { key: 'updated', title: t('sessionsList.library.updated'), minWidth: 72, priority: 3, align: 'end', sortable: true,
+                render: row => row.sortActivityAt ? <SessionsLibraryAge at={row.sortActivityAt} /> : null },
             { key: 'engine', title: t('sessionsList.library.engineAndModel'), minWidth: 110, priority: 1, defaultHidden: true,
                 render: row => row.session ? readSessionsLibraryEngine(row.session) : null },
             { key: 'branch', title: t('sessionsList.library.branch'), minWidth: 100, priority: 1, defaultHidden: true, render: row => row.session?.metadata?.branch },
@@ -279,7 +292,7 @@ export function SessionsLibrary() {
                         readings={resourceReadings} /> : null })),
         ],
         };
-    }, [active, filters.viewerAccountIdByServerId, grouped, homeLifetimes, language, pane.sessionTags, resourceReadings, runOf, runsByHome, runTitle]);
+    }, [branches.collapsed, presented, filters.viewerAccountIdByServerId, grouped, homeLifetimes, language, pane.sessionTags, resourceReadings, runOf, runsByHome, runTitle]);
     const foldBranches = React.useMemo(() => {
         const tree = model.tree;
         if (!tree) return undefined;
@@ -290,9 +303,9 @@ export function SessionsLibrary() {
         return { ...branches, items, title: (item: SessionListIndexItem) =>
             item.type === 'session' ? branches.title(item) : runTitle(item) };
     }, [branches, model.openBranches, model.tree, runTitle, searchedItems]);
-    useSessionListFoldCommands({ branches: foldBranches, collapseContextKey: filters.retentionScopeKey, active });
+    useSessionListFoldCommands({ branches: foldBranches, collapseContextKey: filters.retentionScopeKey, active: interactive });
     const columnsFit = useCollectionColumnsFit();
-    const resourceColumnsFitted = active && !phone && RESOURCE_FIELDS.some(metric => columnsFit.fit?.fittedIds?.includes(metric));
+    const resourceColumnsFitted = presented && !phone && RESOURCE_FIELDS.some(metric => columnsFit.fit?.fittedIds?.includes(metric));
     const rowsByKey = projection.rowsByKey;
     const rowsByKeyRef = React.useRef(rowsByKey);
     rowsByKeyRef.current = rowsByKey;
@@ -325,18 +338,16 @@ export function SessionsLibrary() {
     });
     const startSession = useTabBarNewSessionPress();
     const openBrowse = useOpenUnscopedExternalSessionsBrowse();
-    // The page's purpose, then where sessions started outside Happier live (lab row 33), when Browse is available.
-    const description = React.useMemo(() => (
-        <Text variant="reading" style={styles.description}>
-            {t('sessionsList.library.pageDescription')}
-            {openBrowse ? <>
-                {' '}{t('sessionsList.library.externalBefore')}
-                <Text variant="reading" accessibilityRole="link" onPress={openBrowse} style={styles.link}
-                    testID="sessions-library:external-link">{t('externalSessions.browseHeaderTitle')}</Text>
-                {t('sessionsList.library.externalAfter')}
-            </> : null}
+    // Where sessions started outside Happier live (lab row 33), when Browse is available: after the page's purpose
+    // on a wide page. A phone's head carries no description: there the sentence closes the list, and all of it is the link.
+    const externalLink = { accessibilityRole: 'link', onPress: openBrowse, testID: 'sessions-library:external-link' } as const;
+    const external = openBrowse ? <>
+        {t('sessionsList.library.externalBefore')}
+        <Text variant={phone ? 'meta' : 'reading'} style={styles.link} {...(phone ? {} : externalLink)}>
+            {t('externalSessions.browseHeaderTitle')}
         </Text>
-    ), [openBrowse]);
+        {t('sessionsList.library.externalAfter')}
+    </> : null;
     const presentation = pane.queryPresentation;
     const hasNext = commands.canContinue;
     const pending = pane.showLoading || presentation?.kind === 'initial_loading' || presentation?.kind === 'refreshing';
@@ -355,7 +366,7 @@ export function SessionsLibrary() {
         onPress: () => { void continuePage(); },
         testID: 'sessions-library:continue',
     } : undefined;
-    const lifetime = useActiveServerAccountScopeLifetime(active);
+    const lifetime = useActiveServerAccountScopeLifetime(interactive);
     const mountedActionController: SessionListScopeActionController = {
         ...filters,
         coverage: pane.filterResult?.coverage ?? 'unavailable',
@@ -371,12 +382,12 @@ export function SessionsLibrary() {
     const actionController = React.useRef(mountedActionController);
     React.useLayoutEffect(() => { actionController.current = mountedActionController; });
     React.useLayoutEffect(() => {
-        if (!active) return;
+        if (!interactive) return;
         return registerSessionListScopeActionOwner(() => actionController.current);
-    }, [active, filters.corpusStorage, filters.retentionScopeKey]);
+    }, [interactive, filters.corpusStorage, filters.retentionScopeKey]);
     const showEmptyFolders = grouped && !pruneForLibraryFilters && tab !== 'active'
         && (projection.hasFolderRows || projection.groups.some(group => isSessionSectionGroupKey(group.key)));
-    const base = useSessionsLibraryCoverage(active);
+    const base = useSessionsLibraryCoverage(presented);
     const phoneContinuation = phone && presentation?.kind === 'ready' && !presentation.historicalSharesWithheld
         && recovery?.mode === 'empty' && recovery.action === 'load_more' && continueAction
         ? { title: t(recovery.titleKey), action: { ...continueAction, invitation: false } }
@@ -401,7 +412,9 @@ export function SessionsLibrary() {
         : scene === 'loading' ? <SurfaceStateCard kind="loading" title={t('common.loading')} /> : null;
     return (
         <ItemList pageColumn="wide" testID="sessions-library">
-            <MainScreenHeader title={title} alwaysShowTitle description={phone ? undefined : description}
+            <MainScreenHeader title={title} alwaysShowTitle description={phone ? undefined : <Text variant="reading" style={styles.description}>
+                {t('sessionsList.library.pageDescription')}{external ? <>{' '}{external}</> : null}
+            </Text>}
                 create={showCreate ? { label: t('commandPalette.commands.newSessionTitle'), onPress: startSession, testID: 'sessions-library:new' } : null}
                 search={{ value: filters.filters.searchQuery, onChangeText: filters.setSearchQuery, placeholder: t('sessionsList.searchSessionsPlaceholder'), testID: 'sessions-library:search' }}
                 actions={<>{chrome.filterMenu}<CollectionColumnsMenuButton testID="sessions-library:view" trigger="labelled" phoneSheet
@@ -425,7 +438,7 @@ export function SessionsLibrary() {
             {chrome.overlays}
             <PageContentColumn>
                 <CoreCollectionScope renderPageScroller={passThroughPageScroller}>
-                    <SessionListSurfaceDataActiveProvider dataActive={active}>
+                    <SessionListSurfaceDataActiveProvider dataActive={presented}>
                     {state}
                     {(!state || showEmptyFolders) && <Collection testID="sessions-library:collection" model={model} anatomy={anatomy} useRowItem={useSessionsLibraryRowItem} accessibilityLabel={title} presentation={phone ? 'list' : 'table'} responsiveBranches
                         detail="none" scroll="page-virtualized" columns={{ collectionId: COLLECTION_ID }} sort={sort}
@@ -441,6 +454,9 @@ export function SessionsLibrary() {
                                     ? { label: t('sessionsList.filtersClear'), onPress: filters.resetFilters, testID: 'sessions-library:clear-filters' }
                                     : continueAction}
                             secondaryAction={retry || recoveryAction === 'clear_filters' ? continueAction : undefined} /> : null}
+                    {/* The first-run scene offers them itself. */}
+                    {phone && external && scene !== 'firstRun' && scene !== 'loading'
+                        ? <Text variant="meta" style={[styles.description, styles.phoneExternal]} {...externalLink}>{external}</Text> : null}
                 </CoreCollectionScope>
             </PageContentColumn>
         </ItemList>
@@ -450,4 +466,5 @@ export function SessionsLibrary() {
 const styles = StyleSheet.create(theme => ({
     description: { color: theme.colors.text.secondary },
     link: { color: theme.colors.text.primary, textDecorationLine: 'underline' },
+    phoneExternal: { paddingHorizontal: PAGE_LIST_METRICS.pageTextInsetPx, paddingVertical: theme.space.s16 },
 }));

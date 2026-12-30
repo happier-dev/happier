@@ -328,6 +328,69 @@ describe('capture demanded Resource through real public Actions', () => {
         } finally { vi.useRealTimers(); lifetime.abort(); await host.dispose(); await lease.release(); fixture.close(); }
     });
 
+    it('shows HTTP counts without latency from histograms with mixed units', async () => {
+        const fixture = createCaptureSqliteFixture();
+        for (const migration of captureMigrations) await migration.up(fixture.db);
+        const storage = { daemon: { database: async () => fixture.db } } as unknown as PluginServices['storage'];
+        const deploymentDatabases = { admitTelemetryRead: async ({ environmentId }: { environmentId: string }) => ({
+            environment: { serverId: 'home', environmentId, revision: 1 }, collectorMachineId: 'collector',
+            capabilities: { metrics: true },
+        }) } as unknown as PluginServices['deploymentDatabases'];
+        const lifetime = new AbortController();
+        const lease = await localCaptureBackground.acquireRuntime({ signal: lifetime.signal, services: { storage } });
+        const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN,
+            services: { storage, deploymentDatabases } });
+        const since = 1000;
+        const until = since + database.TELEMETRY_REQUESTS_WINDOW_MS_V1;
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(until);
+        try {
+            const { normalizeOtlpEnvelope } = await import('./otlp/normalization.js');
+            for (const [environmentId, units] of [
+                ['matching', ['s', 's']], ['seconds-first', ['s', 'ms']], ['milliseconds-first', ['ms', 's']],
+            ] as const) {
+                const { metrics } = normalizeOtlpEnvelope('metrics', { resourceMetrics: units.map((unit, index) => ({
+                    resource: { attributes: [
+                        { key: 'service.name', value: { stringValue: 'api' } },
+                        { key: 'service.instance.id', value: { stringValue: `replica-${index}` } },
+                    ] },
+                    scopeMetrics: [{ metrics: [{ name: 'http.server.request.duration', unit,
+                        histogram: { aggregationTemporality: 1, dataPoints: [{
+                            startTimeUnixNano: String(BigInt(since) * 1_000_000n),
+                            timeUnixNano: String(BigInt(until) * 1_000_000n),
+                            count: '100', explicitBounds: [1], bucketCounts: ['100', '0'],
+                        }] } }] }],
+                })) }, unavailable);
+                await lease.runtime.store.write(metrics.map(metric => ({ worktree: `environment:${environmentId}`, kind: 'metric', metric })));
+            }
+            const resource = host.registration('resources', database.DATABASE_CAPTURE_RESOURCE_ID_V1);
+            if (!resource?.createProducer) throw new Error('Resource registration missing');
+            const options = createTestResourceInvocationContext({ signal: lifetime.signal, deploymentDatabases, daemonStorage: storage.daemon,
+                context: { kind: 'surface', mountInstanceKey: 'requests', launchInput: {
+                    entity: 'service', serverId: 'home', environmentIds: ['matching', 'seconds-first', 'milliseconds-first'],
+                } },
+            });
+            const producer = await resource.createProducer(options);
+            try {
+                const result = PluginServiceListFieldResourceResultV1Schema.parse(JSON.parse(String(await producer.read(options))));
+                expect(result.items).toMatchObject([
+                    { environmentId: 'matching', value: 200, facts: { 'http-p95': { value: 950 } } },
+                    { environmentId: 'seconds-first', value: 200, facts: { 'http-p95': { value: null } } },
+                    { environmentId: 'milliseconds-first', value: 200, facts: { 'http-p95': { value: null } } },
+                ]);
+                for (const environmentId of ['seconds-first', 'milliseconds-first']) {
+                    const latency = await host.invokeAction(databaseActionLocalIdV1(database.TELEMETRY_METRICS_READ_ACTION_ID_V1), {
+                        serverId: 'home', environmentId, since, until, measure: { kind: 'http', statistic: 'p95' },
+                    });
+                    expect(latency).toMatchObject({ result: { status: 'unknown',
+                        measurements: { reasons: ['incompatible_series'], completeness: 'unknown' } }, trend: [] });
+                    expect(latency).not.toHaveProperty('result.measurements.p50Ms');
+                    expect(latency).not.toHaveProperty('result.measurements.p95Ms');
+                }
+            } finally { await producer.dispose(); }
+        } finally { vi.useRealTimers(); lifetime.abort(); await host.dispose(); await lease.release(); fixture.close(); }
+    });
+
     it.each(['environment', 'worktree'] as const)('keeps one admitted rolling capture list live for %s', async kind => {
         const fixture = createCaptureSqliteFixture();
         const lifetime = new AbortController();

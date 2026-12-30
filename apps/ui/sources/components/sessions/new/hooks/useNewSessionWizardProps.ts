@@ -48,8 +48,12 @@ export function useNewSessionWizardProps(params: Readonly<{
 
     // Profiles section
     startAsLabel?: NewSessionWizardProfilesProps['startAsLabel'];
+    startAsFolder?: NewSessionWizardProfilesProps['startAsFolder'];
+    startAsPermissionLabel?: NewSessionWizardProfilesProps['startAsPermissionLabel'];
+    readStartSetup?: NewSessionWizardProfilesProps['readStartSetup'];
     roleSelection?: NewSessionWizardProfilesProps['roleSelection'];
     crewSelection?: NewSessionWizardProfilesProps['crewSelection'];
+    onUseRequest?: NewSessionWizardProfilesProps['onUseRequest'];
     useOwnAccountForThisStart?: NewSessionWizardProfilesProps['useOwnAccountForThisStart'];
     openStartAs?: NewSessionWizardProfilesProps['openStartAs'];
     closeStartAs?: NewSessionWizardProfilesProps['closeStartAs'];
@@ -99,6 +103,7 @@ export function useNewSessionWizardProps(params: Readonly<{
     selectedBackendEntry?: NewSessionWizardAgentProps['selectedBackendEntry'];
     modelOptions: ReadonlyArray<{ value: ModelMode; label: string; description: string }>;
     modelOptionsProbe?: NewSessionWizardAgentProps['modelOptionsProbe'];
+    modelCatalogReadsOnOpen?: NewSessionWizardAgentProps['modelCatalogReadsOnOpen'];
     onModelPickerOpenChange?: NewSessionWizardAgentProps['onModelPickerOpenChange'];
     onAgentPickerVisibilityChange?: NewSessionWizardAgentProps['onAgentPickerVisibilityChange'];
     modelPickerPresentation?: NewSessionWizardAgentProps['modelPickerPresentation'];
@@ -169,7 +174,6 @@ export function useNewSessionWizardProps(params: Readonly<{
     favoriteMachines: ReadonlyArray<string>;
     selectedPath: string;
     recentPaths: ReadonlyArray<string>;
-    usePathPickerSearch: boolean;
     favoriteDirectories: ReadonlyArray<string>;
     setFavoriteDirectories: (dirs: string[]) => void;
 
@@ -308,8 +312,12 @@ export function useNewSessionWizardProps(params: Readonly<{
     const wizardProfilesProps = React.useMemo((): NewSessionWizardProfilesProps => {
         return {
             startAsLabel: params.startAsLabel,
+            startAsFolder: params.startAsFolder,
+            startAsPermissionLabel: params.startAsPermissionLabel,
+            readStartSetup: params.readStartSetup,
             roleSelection: params.roleSelection,
             crewSelection: params.crewSelection,
+            onUseRequest: params.onUseRequest,
             useOwnAccountForThisStart: params.useOwnAccountForThisStart,
             openStartAs: params.openStartAs,
             closeStartAs: params.closeStartAs,
@@ -351,8 +359,12 @@ export function useNewSessionWizardProps(params: Readonly<{
         params.setFavoriteProfileIds,
         params.suppressNextSecretAutoPromptKeyRef,
         params.startAsLabel,
+        params.startAsFolder,
+        params.startAsPermissionLabel,
+        params.readStartSetup,
         params.roleSelection,
         params.crewSelection,
+        params.onUseRequest,
         params.useOwnAccountForThisStart,
         params.openStartAs,
         params.closeStartAs,
@@ -438,6 +450,7 @@ export function useNewSessionWizardProps(params: Readonly<{
             selectedBackendEntry: params.selectedBackendEntry,
             modelOptions: params.modelOptions,
             modelOptionsProbe: params.modelOptionsProbe,
+            modelCatalogReadsOnOpen: params.modelCatalogReadsOnOpen,
             onModelPickerOpenChange: params.onModelPickerOpenChange,
             onAgentPickerVisibilityChange: params.onAgentPickerVisibilityChange,
             modelPickerPresentation: params.modelPickerPresentation,
@@ -520,6 +533,7 @@ export function useNewSessionWizardProps(params: Readonly<{
         params.hiddenNativeModelKeys,
         params.modelOptions,
         params.modelOptionsProbe,
+        params.modelCatalogReadsOnOpen,
         params.onModelPickerOpenChange,
         params.onAgentPickerVisibilityChange,
         params.modelPickerPresentation,
@@ -581,7 +595,6 @@ export function useNewSessionWizardProps(params: Readonly<{
             favoriteMachines: params.favoriteMachines,
             selectedPath: params.selectedPath,
             recentPaths: params.recentPaths,
-            usePathPickerSearch: params.usePathPickerSearch,
             favoriteDirectories: params.favoriteDirectories,
             setFavoriteDirectories: params.setFavoriteDirectories,
         };
@@ -605,7 +618,6 @@ export function useNewSessionWizardProps(params: Readonly<{
         params.setDraftSelectedPath,
         params.temporaryComputerProjection,
         params.useMachinePickerSearch,
-        params.usePathPickerSearch,
     ]);
 
     const wizardFooterProps = React.useMemo((): NewSessionWizardFooterProps => {

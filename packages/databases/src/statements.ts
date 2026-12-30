@@ -1,12 +1,14 @@
-import { projectDatabaseParameterSlots, scanSqlStatements, type DatabaseLexicalToken,
+import { DatabaseStatementError, projectDatabaseParameterSlots, scanSqlStatements, type DatabaseLexicalToken,
     type DatabaseStatementParameterSlotV1, type DatabaseStatementRange, type MysqlLexicalOptions } from './lexer.js';
 import { psqlInputScanner } from './postgresql/input.js';
 
-export { DatabaseStatementError, type DatabaseStatementParameterSlotV1 } from './lexer.js';
+export { DatabaseStatementError, type DatabaseStatementParameterSlotV1 };
 export { PostgresqlInputError } from './postgresql/input.js';
 export type DatabaseConsoleStatementV1 = DatabaseStatementRange & Readonly<{
     parameterSlots: readonly DatabaseStatementParameterSlotV1[];
 }>;
+
+export { databaseStatementDiagnostic } from '@happier-dev/plugin-sdk/database';
 
 /** Browser-safe Console projection of the native operation lexers. */
 export function databaseStatementRangesV1(sql: string, engine: string, options?: MysqlLexicalOptions): readonly DatabaseStatementRange[] {
@@ -47,6 +49,17 @@ export function postgresqlStatementRanges(sql: string): readonly DatabaseStateme
     const ranges: DatabaseStatementRange[] = [];
     psqlInputScanner('statements', { statement: range => ranges.push(range) }).write(sql, true);
     return ranges;
+}
+
+/** Read BigQuery bind identities for saved definitions while leaving statement admission to BigQuery. */
+export function bigQueryParameterSlots(sql: string): readonly DatabaseStatementParameterSlotV1[] | undefined {
+    try {
+        const { tokens } = scanSqlStatements(sql, 'bigquery');
+        return projectDatabaseParameterSlots(sql, 'bigquery', tokens);
+    } catch (error) {
+        if (error instanceof DatabaseStatementError) return undefined;
+        throw error;
+    }
 }
 
 /** Contributed engines own their parser. Keep the editor draft intact for that parser. */

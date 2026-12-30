@@ -50,6 +50,8 @@ export type DocThreadListItem = Readonly<{
   preview: string | null;
   replies: number;
   changed: boolean;
+  /** When the thread's newest message was written. */
+  lastActivityAt: number;
 }>;
 
 export type DocCollaboration = Readonly<{
@@ -420,6 +422,8 @@ export function useDocCollaboration(
           replies: Math.max(thread.replies.length, (summary?.messageSeq ?? 0) - root.seq)
             - (thread.proposal && thread.proposal !== root ? 1 : 0),
           changed: thread.location.state === 'detached' && thread.quote !== '',
+          lastActivityAt: Math.max(root.createdAt, summary?.latestMessage?.createdAt ?? 0,
+            ...thread.replies.map((reply) => reply.createdAt)),
         };
       });
     },

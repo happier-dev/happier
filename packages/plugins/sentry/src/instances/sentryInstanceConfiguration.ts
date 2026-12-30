@@ -24,7 +24,7 @@ import { createProtocolStoredReadSchema, defineProtocolArray, defineProtocolLite
 import { SENTRY_SCOPE_SEPARATOR } from '../sentryContracts.js';
 
 import { normalizeSentryOrigin } from '../auth/sentryOrigin.js';
-import { isSentryNumericId, type SentryInvokedInstanceV1 } from './sentryCollisionScope.js';
+import { deriveSentryCollisionScope, isSentryNumericId, type SentryInvokedInstanceV1 } from './sentryCollisionScope.js';
 
 export type SentryInstanceConfigurationV1 = Readonly<{
   v: 1;
@@ -119,14 +119,7 @@ export function decodeSentryInstanceConfiguration(
 }
 
 export function encodeSentryLocalInstanceKey(instance: SentryInvokedInstanceV1): string {
-  const normalized = normalizeSentryOrigin(instance.deploymentOrigin);
-  if (!normalized.ok || normalized.origin !== instance.deploymentOrigin) {
-    throw new Error('A Sentry localInstanceKey requires an already-normalized canonical origin.');
-  }
-  if (!isSentryNumericId(instance.organizationId)) {
-    throw new Error('A Sentry localInstanceKey requires the numeric organization id.');
-  }
-  return `${normalized.origin}${SENTRY_SCOPE_SEPARATOR}${instance.organizationId}`;
+  return deriveSentryCollisionScope(instance);
 }
 
 export function decodeSentryLocalInstanceKey(key: string): SentryLocalInstanceKeyResultV1 {

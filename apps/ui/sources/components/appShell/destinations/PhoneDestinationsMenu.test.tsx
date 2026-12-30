@@ -7,6 +7,7 @@ import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/ui';
 import { createSessionListRenderableSessionFixture, createSessionViewerFixture, flushHookEffects, renderScreen } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createModalModuleMock } from '@/dev/testkit/mocks/modal';
 import { act } from 'react-test-renderer';
 import { storage } from '@/sync/domains/state/storageStore';
 import { AppShellPluginUiProjectionValueProvider } from '@/components/appShell/plugins/AppShellPluginUiProjection';
@@ -59,6 +60,13 @@ vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
     return createUnistylesMock();
 });
+vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOriginal) => {
+    const original = await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>();
+    const { createFrontDoorActionExecuteForVitest } = await import('@/dev/testkit/harness/frontDoorActionExecutorBoundary');
+    return { ...original, createFrontDoorActionExecute: createFrontDoorActionExecuteForVitest(original) };
+});
+// Set the platform before the runtime harness restores the Account into its credential backend.
+beforeEach(() => { surfaceState.platformOS = 'web'; });
 // The Home's real feature answer, through the transport boundary: Search and Bots are catalog destinations only when it enables them.
 const runtime = installSessionPaneRuntimeTestHarness({
     scopeId: 'app',
@@ -161,7 +169,6 @@ describe('PhoneDestinationsMenu', () => {
         routeState.pathname = '/';
         surfaceState.windowWidth = 390;
         openUniversalSearch.mockReset();
-        surfaceState.platformOS = 'web';
         surfaceState.isTablet = false;
         setCatalog({ pages: [page('notes', { requestedPlacement: { kind: 'column', column: 'sessions' } })] });
     });
@@ -172,6 +179,7 @@ describe('PhoneDestinationsMenu', () => {
             navigationPlacements: { phoneLauncher: { orderedIds: [], placements: { bots: 'pinned', 'plugin:acme.notes:notes': 'pinned' } } } });
         const bot = createSessionListRenderableSessionFixture({ id: 'needs-person',
             metadata: { path: '/repo', bot: { kind: 'bot' } },
+            hasPendingPermissionRequests: true, pendingRequestObservedAt: Date.now(),
             viewer: createSessionViewerFixture({ attention: { needsAttention: true,
                 reasons: ['permission_required'], primary: 'permission_required', presentation: 'full' } }),
         });
@@ -187,12 +195,92 @@ describe('PhoneDestinationsMenu', () => {
         expect(nativeItems().find((item: { id: string }) => item.id === 'bots').badge).toBeUndefined();
     });
 
+    it('offers only moves that the phone bar can show when customizing its order', async () => {
+        const localStorage = typeof window === 'undefined' ? globalThis.localStorage : window.localStorage ?? globalThis.localStorage;
+        vi.stubGlobal('window', { localStorage, location: { pathname: '/', search: '', hash: '' },
+            addEventListener: () => {}, removeEventListener: () => {} });
+        onTestFinished(() => { vi.unstubAllGlobals(); });
+        const first = 'plugin:acme.first:first';
+        const second = 'plugin:acme.second:second';
+        const preferences = { orderedIds: ['tab:sessions', 'tab:projects', first, second],
+            placements: { [first]: 'pinned' as const, [second]: 'pinned' as const } };
+        setCatalog({ pages: [page('first', RAIL), page('second', RAIL)],
+            navigationPlacements: { phoneLauncher: preferences } });
+        const { Modal } = await import('@/modal');
+        const { module: modal } = createModalModuleMock({ renderCustomModals: true });
+        const show = vi.spyOn(Modal, 'show').mockImplementation(modal.Modal.show);
+        onTestFinished(() => { show.mockRestore(); });
+        const menu = await renderMenu();
+        await select(menu, 'phone-launcher-customize');
+        await vi.waitFor(() => expect(show).toHaveBeenCalled());
+        const { NavigationPlacementCustomizer } = await import('@/components/ui/navigation/NavigationPlacementCustomizer');
+        const { CockpitTabBar } = await import('@/components/navigation/mobile/chrome/bars/CockpitTabBar');
+        const shown = show.mock.calls.at(-1)?.[0];
+        expect(shown?.component).toBe(NavigationPlacementCustomizer);
+        const { useSettingActionWriter } = await import('@/components/settings/catalog/useSettingActionWriter');
+        const { View } = await import('react-native');
+        function AccountReady() {
+            const writer = useSettingActionWriter();
+            return <View testID="phone-placement-account-ready" accessibilityState={{ busy: !writer.ready }} />;
+        }
+        const screen = await render(<><modal.ModalProvider /><AccountReady /></>);
+        const placementItems: readonly NavigationPlacementItem[] = screen.findByType(NavigationPlacementCustomizer).props.items;
+        await vi.waitFor(() => expect(screen.findHostByTestId('phone-placement-account-ready')?.props.accessibilityState.busy).toBe(false));
+        const pinnedOrder = () => (menu.findByType(CockpitTabBar).props.tabs as readonly { id: string }[])
+            .map(tab => tab.id).filter(id => id === first || id === second);
+        expect(pinnedOrder()).toEqual([first, second]);
+        vi.useFakeTimers();
+        try {
+            await screen.pressByTestIdAsync(`phone-launcher-customizer.move:${second}`);
+            await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+        } finally {
+            vi.useRealTimers();
+        }
+        const move = screen.findAllByType(DropdownMenu).find(node => node.props.open === true);
+        if (!move) throw new Error('Expected the pinned destination Move menu');
+        const available = (move.props.items as readonly DropdownMenuItem[]).filter(item => !item.disabled);
+        const above = (id: string) => {
+            const item = placementItems.find(item => item.id === id);
+            if (!item) throw new Error(`Missing placement for ${id}`);
+            return t('entityDragDrop.preview.moveAbove', { target: item.title });
+        };
+        expect.soft(available.map(item => item.title)).not.toContain(above('tab:sessions'));
+        const allowed = available.find(item => item.title === above(first));
+        if (!allowed) throw new Error('Expected the same-group move to be available');
+        const savedOrder = () => storage.getState().localSettings.navigationSurfacePlacementsV1.phoneLauncher?.orderedIds
+            .filter(id => id === first || id === second);
+        await act(async () => { move.props.onSelect(allowed.id); });
+        await vi.waitFor(() => {
+            expect(savedOrder()).toEqual([second, first]);
+            expect(pinnedOrder()).toEqual([second, first]);
+        }, { timeout: 15_000 });
+    });
+
     // The trigger is the tab bar's last slot, named More, so the menu rises from it and ends at its edge.
     it('is the tab bar More: named More and rising from its slot', async () => {
         const screen = await renderMenu();
         expect(screen.findByTestId('phone-launcher-button')!.props.accessibilityLabel).toBe(t('common.more'));
         expect(menuOf(screen).props.placement).toBe('top');
         expect(menuOf(screen).props.popoverAnchorAlign).toBe('end');
+    });
+
+    // Lab first-open final-1212, third phone (owner 12-30): the open More is a sheet over the dimmed page, under half
+    // its height, and More is the one marked control of the bar.
+    it('opens over a dimmed page as the marked control, scrolling its own list', async () => {
+        const { TabBarSelectionPill } = await import('@/components/ui/navigation/TabBarSelectionPill');
+        const screen = await renderMenu();
+        const marked = (testID: string) => screen.findByTestId(testID)!.findAllByType(TabBarSelectionPill).length;
+        expect({ veil: screen.findByTestId('phone-more-veil'), more: marked('phone-launcher-button'), tab: marked('tabbar-tab-sessions') })
+            .toEqual({ veil: null, more: 0, tab: 1 });
+        await act(async () => { menuOf(screen).props.onOpenChange(true); });
+        expect(screen.findByTestId('phone-more-veil')).not.toBeNull();
+        expect({ more: marked('phone-launcher-button'), tab: marked('tabbar-tab-sessions') }).toEqual({ more: 1, tab: 0 });
+        // The open page is still announced as the selected tab: More only shows as open.
+        expect(screen.findHostByTestId('tabbar-tab-sessions')?.props['aria-selected']).toBe(true);
+        expect(menuOf(screen).props.maxHeightCap).toBeLessThan(900 / 2);
+        await act(async () => { menuOf(screen).props.onOpenChange(false); });
+        expect(screen.findByTestId('phone-more-veil')).toBeNull();
+        expect({ more: marked('phone-launcher-button'), tab: marked('tabbar-tab-sessions') }).toEqual({ more: 0, tab: 1 });
     });
 
     it("leads with decision 15's More order and keeps plugin destinations under the hairline, then Customize", async () => {
@@ -206,11 +294,11 @@ describe('PhoneDestinationsMenu', () => {
         const { onBar, ...sections } = groups(menu);
         expect(onBar?.every(id => id.startsWith('phone-launcher-main:'))).toBe(true);
         expect(sections).toEqual({
-            // Home leads More, then Search in its existing role, then decision 15's order: Sessions, External sessions,
+            // Home leads the one list, then Search in its existing role, then decision 15's order: Sessions, External sessions,
             // Reviews, Boards, Machines and Settings. A phone has no rail, so Machines is an ordinary row.
             // The rest follow in catalog order; every destination stays in More until the person places it on Bar.
-            home: ['phone-launcher-home'],
             more: [
+                'phone-launcher-home',
                 'sessions-search-all-button',
                 'compact-app-destination:sessionsLibrary',
                 'external-sessions-browse-button',
@@ -301,7 +389,7 @@ describe('PhoneDestinationsMenu', () => {
         setCatalog({ pages: [], navigationPlacements: { phoneLauncher: { orderedIds: [], placements: { artifacts: 'pinned' } } } });
         const menu = await renderMenu();
         const sections = groups(menu);
-        expect(Object.keys(sections)).toEqual(['home', 'more', 'onBar', 'customize']);
+        expect(Object.keys(sections)).toEqual(['more', 'onBar', 'customize']);
         // The bar's own tabs lead Pinned (open only: they are the fixed tabs), then what the person pinned.
         expect(sections.onBar?.[0]).toBe('phone-launcher-main:sessions');
         expect(sections.onBar?.at(-1)).toBe('compact-app-destination:artifacts');
@@ -390,7 +478,33 @@ describe('PhoneDestinationsMenu', () => {
         );
     });
 
-    it('names why a pinned destination is unavailable, and dims an unavailable one in More without repeating it', async () => {
+    it('announces when the Plugins column App Pages menu opens and closes', async () => {
+        surfaceState.platformOS = 'web';
+        vi.stubGlobal('window', { location: { pathname: '/', search: '', hash: '' }, addEventListener: () => {}, removeEventListener: () => {} });
+        onTestFinished(() => { vi.unstubAllGlobals(); });
+        setCatalog({ pages: [page('notes', RAIL)] });
+        const { PluginsNavigationColumn } = await import('@/components/settings/plugins/PluginsNavigationColumn');
+        const screen = await render(<PluginsNavigationColumn />);
+        const id = 'plugins-column:pages.trigger';
+        const isExpanded = () => {
+            const trigger = screen.findHostByTestId(id);
+            expect(trigger).not.toBeNull();
+            return trigger?.props['aria-expanded'] ?? trigger?.props.accessibilityState?.expanded;
+        };
+        expect(isExpanded()).toBe(false);
+        vi.useFakeTimers();
+        try {
+            await screen.pressByTestIdAsync(id);
+            await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+        } finally {
+            vi.useRealTimers();
+        }
+        expect(isExpanded()).toBe(true);
+        await screen.pressByTestIdAsync(id);
+        expect(isExpanded()).toBe(false);
+    });
+
+    it('opens unavailable plugin pages from the pinned tab and from More', async () => {
         surfaceState.platformOS = 'web';
         setCatalog({
             pages: [page('pinned', { ...RAIL, disabledReason: 'feature_disabled' }), page('later', { ...RAIL, disabledReason: 'feature_disabled' })],
@@ -398,12 +512,39 @@ describe('PhoneDestinationsMenu', () => {
         });
         const menu = await renderMenu();
         const pinned = menu.findHostByTestId('tabbar-tab-plugin:acme.pinned:pinned');
-        expect(pinned?.props.disabled).toBe(true);
         expect(pinned?.props.accessibilityHint).toEqual(expect.any(String));
         expect(pinned?.props.accessibilityHint).not.toBe('feature_disabled');
-        const later = itemFor(menu, 'compact-app-destination:plugin:acme.later:later');
-        expect(later?.disabled).toBe(true);
-        expect(later?.subtitle).toBeUndefined();
+        expect(itemFor(menu, 'compact-app-destination:plugin:acme.later:later')?.subtitle).toBeUndefined();
+
+        await menu.pressByTestIdAsync('tabbar-tab-plugin:acme.pinned:pinned');
+        expect.soft(routeState.push).toHaveBeenLastCalledWith('/plugins/acme.pinned/pinned');
+        await act(async () => { menuOf(menu).props.onOpenChange(true); });
+        await menu.pressByTestIdAsync('compact-app-destination:plugin:acme.later:later');
+        expect(routeState.push).toHaveBeenLastCalledWith('/plugins/acme.later/later');
+    });
+
+    it('keeps the declared reason when opening the pinned plugin page from More', async () => {
+        surfaceState.platformOS = 'web';
+        const pinned = page('pinned', RAIL);
+        const reason = 'Connect this project.';
+        setCatalog({
+            pages: [{ ...pinned, availability: { ...pinned.availability,
+                disabledWhen: { fact: 'project.exists', operator: 'equals', value: true },
+                disabledReason: { key: 'pinned.setup', fallback: reason },
+            } }],
+            navigationPlacements: { phoneLauncher: { orderedIds: [], placements: { 'plugin:acme.pinned:pinned': 'pinned' } } },
+        });
+        const menu = await renderMenu();
+        const tab = menu.findHostByTestId('tabbar-tab-plugin:acme.pinned:pinned');
+        expect(tab?.props.accessibilityHint).toBe(reason);
+        const id = 'compact-app-destination:plugin:acme.pinned:pinned';
+        const row = itemFor(menu, id);
+        expect(row?.subtitle).toBe(reason);
+        expect(row?.accessibilityLabel).toContain(reason);
+
+        await act(async () => { menuOf(menu).props.onOpenChange(true); });
+        await menu.pressByTestIdAsync(id);
+        expect(routeState.push).toHaveBeenLastCalledWith('/plugins/acme.pinned/pinned');
     });
 
     it('opens Search over the page in the active Account, and navigates every other shortcut through the one activation', async () => {
@@ -470,7 +611,8 @@ describe('PhoneDestinationsMenu', () => {
         const needsYou = createSessionViewerFixture({ attention: { needsAttention: true,
             reasons: ['permission_required'], primary: 'permission_required', presentation: 'full' } });
         const rows = [
-            createSessionListRenderableSessionFixture({ id: 'gardener', metadata: { path: '/repo', name: 'Gardener', bot: { kind: 'bot' } }, viewer: needsYou }),
+            createSessionListRenderableSessionFixture({ id: 'gardener', metadata: { path: '/repo', name: 'Gardener', bot: { kind: 'bot' } },
+                hasPendingPermissionRequests: true, pendingRequestObservedAt: Date.now(), viewer: needsYou }),
             createSessionListRenderableSessionFixture({ id: 'reviewer', metadata: { path: '/repo', name: 'Reviewer', bot: { kind: 'bot' } } }),
             createSessionListRenderableSessionFixture({ id: 'triage', metadata: { path: '/repo', name: 'Triage', bot: { kind: 'bot' } } }),
         ];

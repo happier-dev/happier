@@ -39,7 +39,7 @@ import { isWebPlanReturnUrl, parsePlanReturnUrl } from "@/app/plans/planReturnUr
 import { readAccountReferral } from "./accountReferralAttribution";
 import { preparePolarCustomerFirstMonthDiscount, type PolarCustomerFirstMonthClient } from './customerReferralEligibility';
 import { isPolarSubscriptionPastDue } from "./billingFacts";
-import { confirmPendingTeamSeatRequest, readMonthlyTeamPlanSubscriptions, readNextTeamSeatQuote, readTeamSeatConfirmationRefusal } from "./reconcileTeamBilling";
+import { confirmPendingTeamSeatRequest, readMonthlyTeamPlanSubscriptions, readNextTeamSeatQuote, readTeamSeatConfirmationRefusal, selectTeamPlanSubscription } from "./reconcileTeamBilling";
 import { enqueueTeamBillingCancellationInTx, processTeamBillingCancellation, readLivePolarTeamSubscriptions, readPendingTeamBillingCancellation } from "./teamBillingCancellation";
 import { readSubscriberIntakeInTx, TEAM_SUBSCRIBER_OFFER_ID } from "./subscriberIntake";
 import { countActiveTeamSeats, resolveTeamSubscriptionUnits, scheduleReleasedTeamSeatInTx } from "./teamSeats";
@@ -164,7 +164,7 @@ export function registerTeamBillingRoutes(
         if (request.validationError) return reply.code(400).send({ error: "invalid_team_input" });
         const env = await readHomeEffectiveEnv({ env: input.env, request });
         if (!isServerFeatureEnabledForRequest("plans", env)) return reply.code(503).send({ error: "teams_unavailable" });
-        const { teamId, requestId, decision, renewalShown } = request.body;
+        const { teamId, requestId, decision, renewalShown, purchaseShown } = request.body;
         const decided = await inTx(async tx => {
             const qualified = await qualifyTeamBillingOwnerInTx(tx, {
                 teamId, actorAccountId: request.userId,
@@ -182,12 +182,10 @@ export function registerTeamBillingRoutes(
                     ? { ok: false, error: "team_seat_request_conflict" } as const
                     : { ok: true, status: "confirmed" } as const;
             }
-            if (decision === "reject" || seatRequest.status === "pending_approval") {
-                // Acquire the Team publication audience before the request row, in confirmation order.
-                await acquireTeamMutationAccountAdmissionInTx(tx, {
-                    teamId, accountIds: [seatRequest.accountId], intent: "exclusive", discussions: "unchanged",
-                });
-            }
+            // Acquire the Team publication audience before the request row, in confirmation order.
+            await acquireTeamMutationAccountAdmissionInTx(tx, {
+                teamId, accountIds: [seatRequest.accountId], intent: "exclusive", discussions: "unchanged",
+            });
             if (decision === "reject") {
                 const declined = await tx.teamSeatRequest.updateMany({
                     where: { id: requestId, status: { in: ["pending_approval", "pending_confirmation"] } },
@@ -202,26 +200,26 @@ export function registerTeamBillingRoutes(
                 await publishTeamChangedInTx(tx, { teamId, additionalAccountIds: [seatRequest.accountId], discussions: "unchanged" });
                 return { ok: true, status: "cancelled" } as const;
             }
-            if (seatRequest.status === "pending_approval") {
-                // The request can be corrected or withdrawn at the same moment; this yes was for what the owner saw.
-                const approved = await approveWaitingTeamSeatRequestInTx(tx, { teamId, requestId });
-                if (!approved) {
-                    // Another owner's yes at the same moment is the same yes.
-                    const now = await tx.teamSeatRequest.findUnique({ where: { id: requestId }, select: { status: true } });
-                    if (now?.status !== "pending_confirmation" && now?.status !== "confirmed") {
-                        return { ok: false, error: "team_seat_request_conflict" } as const;
-                    }
+            const approved = await approveWaitingTeamSeatRequestInTx(tx, {
+                teamId, requestId, status: seatRequest.status, planSubscriptionId: qualified.team.planSubscriptionId,
+            });
+            if (!approved) {
+                const now = await tx.teamSeatRequest.findUnique({ where: { id: requestId }, select: { status: true } });
+                if (now?.status !== "pending_confirmation" && now?.status !== "confirmed") {
+                    return { ok: false, error: "team_seat_request_conflict" } as const;
                 }
             }
             return { ok: true, status: "pending_confirmation" } as const;
         });
         if (!decided.ok) return reply.code(teamErrorHttpStatusV1(decided.error)).send({ error: decided.error });
         if (decided.status !== "pending_confirmation") return reply.send({ requestId, status: decided.status });
-        const confirmed = await confirmPendingTeamSeatRequest({ teamId, requestId, env, polar: input.polar, mayRenew: renewalShown });
+        const confirmed = await confirmPendingTeamSeatRequest({ teamId, requestId, env, polar: input.polar, mayRenew: renewalShown, approval: { purchaseShown } });
         const refusal = readTeamSeatConfirmationRefusal(confirmed);
         if (refusal?.status === 402) return reply.code(402).send({ error: refusal.error });
         if (refusal?.status === 502) return reply.code(502).send({ error: refusal.error });
-        if (refusal) return reply.code(refusal.status).send({ error: refusal.error });
+        if (refusal) return reply.code(refusal.status).send({
+            error: refusal.error, ...("details" in refusal ? { details: refusal.details } : {}),
+        });
         return reply.send({ requestId, status: confirmed.ok ? "confirmed" : "pending_confirmation" });
     });
     teams.post(homeDomainActionPathForMethod(TEAM_SEATS_GET_ACTION_ID_V1, "POST"), {
@@ -271,6 +269,7 @@ export function registerTeamBillingRoutes(
                 hadPaidSeats: hasPaidTeamSeats(qualified.team),
                 planEndsAt: hasPaidTeamSeats(qualified.team) ? qualified.team.planEndsAt : null,
                 planCancellationScheduled: qualified.team.planCancellationScheduled === true,
+                planSubscriptionId: qualified.team.planSubscriptionId,
                 paymentOverdue: qualified.team.planVoiceBillingBlocked === true,
                 checkoutConfigured: billing.checkoutConfigured,
                 intakeFull: billing.intakeFull,
@@ -296,15 +295,22 @@ export function registerTeamBillingRoutes(
             : subscriptions.every(subscription => subscription.cancel_at_period_end === true));
         const eligibleForCheckout = subscriptions !== null && result.checkoutConfigured && !hasObligation && !result.cancellationPending;
         const { activeMemberCount, activeGuestCount, monthlyPrice } = result.seats;
-        const [subscription] = readMonthlyTeamPlanSubscriptions(subscriptions ?? [], teamId, result.productId);
-        const nextBillSeatCount = subscription?.pending_update?.units ?? subscription?.units ?? undefined;
+        const subscription = selectTeamPlanSubscription(
+            readMonthlyTeamPlanSubscriptions(subscriptions ?? [], teamId, result.productId), result.planSubscriptionId,
+        );
+        // The funding subscription still owns the seat quote. One quantity cannot describe several live renewals.
+        const nextBillSeatCount = subscriptions?.length === 1
+            ? subscription?.pending_update?.units ?? subscription?.units ?? undefined
+            : undefined;
         const nextSeatQuote = subscription && monthlyPrice ? readNextTeamSeatQuote(subscription, {
-            seated: activeMemberCount - activeGuestCount, seatAmountMinor: monthlyPrice.amountMinor, now: new Date(),
+            seated: activeMemberCount - activeGuestCount, price: monthlyPrice, now: new Date(),
         }) : undefined;
-        // Every paid period runs out before the Team loses its plan.
         const periodEnds = (subscriptions ?? []).map(item => Date.parse(item.current_period_end ?? ""));
-        const periodEndsAt = periodEnds.length > 0 ? Math.max(...periodEnds)
-            : subscriptions === null || !result.active ? result.planEndsAt?.getTime() ?? Number.NaN : Number.NaN;
+        const periodEndsAt = subscription ? Date.parse(subscription.current_period_end ?? "")
+            : periodEnds.length > 0 ? Math.max(...periodEnds)
+                : subscriptions === null || !result.active ? result.planEndsAt?.getTime() ?? Number.NaN : Number.NaN;
+        const paymentOverdue = subscription ? isPolarSubscriptionPastDue(subscription)
+            : subscriptions === null ? result.paymentOverdue : subscriptions.some(isPolarSubscriptionPastDue);
         return reply.send({
             ...result.seats,
             ...nextSeatQuote,
@@ -313,12 +319,12 @@ export function registerTeamBillingRoutes(
             ...(eligibleForCheckout && result.intakeFull ? { full: true as const } : {}),
             billingActions: {
                 portalAvailable: result.hadPaidSeats || hasObligation,
-                cancellationAvailable: result.cancellationPending || (hasObligation && !scheduled),
+                // The stored ending belongs to the paying subscription alone. While Polar can't be read, another one may still renew.
+                cancellationAvailable: result.cancellationPending || (hasObligation && (subscriptions === null || !scheduled)),
                 cancellationPending: result.cancellationPending,
-                cancellationScheduled: scheduled,
+                cancellationScheduled: subscription ? subscription.cancel_at_period_end === true : scheduled,
                 ...(Number.isNaN(periodEndsAt) ? {} : { periodEndsAt: new Date(periodEndsAt).toISOString() }),
-                ...((subscriptions === null ? result.paymentOverdue : subscriptions.some(isPolarSubscriptionPastDue))
-                    ? { paymentOverdue: true as const } : {}),
+                ...(paymentOverdue ? { paymentOverdue: true as const } : {}),
             },
         });
     });

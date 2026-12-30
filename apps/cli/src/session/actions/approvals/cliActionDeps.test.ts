@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { SessionSpawnNewActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { createCliApprovalActionDeps } from './cliActionDeps';
 
 function createDeps() {
@@ -22,6 +24,28 @@ function homeAdmittedSpawn(requesterAccountId: string, restrictedTarget: boolean
     requestEnvelopeDigest: 'a'.repeat(43), ...(restrictedTarget ? { restrictedTarget: true as const } : {}),
   } };
 }
+
+it('creates an inventory Delete Ask from an Agent without a retained Machine census', async () => {
+  const input = {
+    homeId: 'home', providerInventory: { providerId: 'provider', managedId: 'unrecorded', nativeId: 'native' },
+    intent: 'delete', reviewedDependencies: true,
+  };
+  let stored: ApprovalRequestV2 | undefined;
+  const executor = createActionExecutor({
+    ...createDeps(),
+    approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'inventory-ask' }; },
+    managedInventoryDelete: async () => { throw new Error('unexpected_unapproved_delete'); },
+  });
+  const result = await executor.execute('machines.managed.delete', input, {
+    surface: 'agent', authority: 'account_automation', serverId: 'server', serverIdentityId: 'home',
+    runtimeAccountId: 'requester', actionRequestId: 'agent-inventory-delete',
+    defaultSessionId: 'agent-session', defaultSessionMachineId: 'agent-machine',
+    actionCaller: { kind: 'session', sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 },
+  });
+
+  expect(result).toEqual({ ok: true, result: { kind: 'approval_request_created', artifactId: 'inventory-ask', actionId: 'machines.managed.delete' } });
+  expect(stored).toMatchObject({ status: 'open', actionArgs: input });
+});
 
 describe('Daemon-created Session creation Approval preview', () => {
   const input = SessionSpawnNewActionInputV2Schema.parse({ directory: { kind: 'path', path: '/repo' },

@@ -395,6 +395,7 @@ export const txSessionUpdate = txDbMocks.db.session.update;
 export const txSessionUpdateMany = txDbMocks.db.session.updateMany;
 export const txSessionMessageFindMany = txDbMocks.db.sessionMessage.findMany;
 export const txSessionMessageFindFirst = txDbMocks.db.sessionMessage.findFirst;
+export const txSessionPendingMessageFindUnique = txDbMocks.db.sessionPendingMessage.findUnique;
 export const txSessionShareFindMany = txDbMocks.db.sessionGrant.findMany;
 export const txSessionTurnFindFirst = txDbMocks.db.sessionTurn.findFirst;
 export const txSessionTurnFindMany = txSessionTurnFindManyDelegate;

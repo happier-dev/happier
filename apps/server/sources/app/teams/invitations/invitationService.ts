@@ -36,6 +36,7 @@ import { digestTeamInvitationToken, mintTeamInvitationToken, tryDigestTeamInvita
 import { isTeamMembershipAdmissionEnabled } from "../memberships/membershipService";
 import { assertTeamCanGrowInTx, hasActiveTeamPlan, type TeamGrowthRefusal } from "../memberships/teamGrowth";
 import { isServerFeatureEnabledForHome, readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
+import { readTeamSeatPurchaseTermsV1 } from "@happier-dev/protocol/teams";
 import type { TeamSeatsRequiredDetailsV1 } from "@happier-dev/protocol/teams/errors";
 
 /**
@@ -223,6 +224,7 @@ export async function createTeamInvitationForActorInTx(
         historyAccess: SessionHistoryAccess;
         /** The actor agrees to the seat's charge at acceptance; it counts only from someone who may decide the Team's seats. */
         approveSeat?: boolean;
+        purchaseShown?: string;
         recipientEmailNormalized: string | null;
         /** The caller's retry identity, so a lost response cannot mint two bearers. */
         requestKey: string;
@@ -253,7 +255,7 @@ export async function createTeamInvitationForActorInTx(
         input.role,
         historyAccess,
         input.recipientEmailNormalized,
-        ...(input.approveSeat === true ? ["seat_approved"] : []),
+        ...(input.approveSeat === true ? ["seat_approved", ...(input.purchaseShown ? [input.purchaseShown] : [])] : []),
     ]);
 
     const recorded = await replayRecordedInvitationInTx(tx, { dedupeKey, digest, now });
@@ -283,6 +285,7 @@ export async function createTeamInvitationForActorInTx(
         role: input.role,
         historyAccess,
         seatApproved,
+        seatPurchaseShown: readTeamSeatPurchaseTermsV1(input.purchaseShown) ? input.purchaseShown : null,
         recipientEmailNormalized: input.recipientEmailNormalized,
         createdByAccountId: input.actorAccountId,
         tokenHash: digestTeamInvitationToken(token),

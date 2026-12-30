@@ -27,6 +27,20 @@ const pullRequestSourceFacts = {
 };
 
 describe('GitHub webhook normalization', () => {
+  it.each(['issue_comment', 'workflow_run', undefined])('projects a push from its signed body with event header %s', eventType => {
+    const delivery = normalizeGithubWebhookDelivery({
+      eventType, providerDeliveryId: 'body-identity', receivedAtMs: defaultReceivedAtMs,
+      rawBody: new TextEncoder().encode(JSON.stringify({
+        repository: { id: 77, full_name: 'acme/widgets' },
+        ref: 'refs/heads/main', before: 'a'.repeat(40), after: 'b'.repeat(40),
+      })),
+    });
+    expect(delivery.eventType).toBe('push');
+    expect(delivery.automationEvent?.payload).toMatchObject({
+      repository: { repositoryId: '77' }, ref: 'refs/heads/main', after: 'b'.repeat(40),
+    });
+  });
+
   it('carries explicit draft status to project automation without guessing when GitHub omits it', () => {
     const facts = { ...pullRequestSourceFacts, id: 455, number: 33 };
     const draft = normalizeGithubPullRequestLifecycle({ ...facts, draft: true }, 'opened');
@@ -83,6 +97,7 @@ describe('GitHub webhook normalization', () => {
         payload: { repository: { repositoryId: '77', nameWithOwner: 'acme/widgets' }, pullRequest: {
           id: '455', number, title: 'Preview', action, headSha: 'a'.repeat(40), headRef: 'preview', baseRef: 'main',
           baseRepository: { kind: 'github', deployment: 'https://github.com', repository: 'acme/widgets' },
+          baseRepositoryId: '77',
           headRepository: { kind: 'github', deployment: 'https://github.com', repository: 'octocat/widgets' },
           author: { id: '99', login: 'octocat', kind: 'human' },
           authorAssociation: 'unknown',
@@ -160,8 +175,13 @@ describe('GitHub webhook normalization', () => {
 
   it('does not reinterpret inline review comments as top-level issue comments', () => {
     const normalized = normalizeGithubWebhookDelivery({
-      rawBody: new TextEncoder().encode(JSON.stringify(issueCommentPayload)),
-      eventType: 'pull_request_review_comment',
+      rawBody: new TextEncoder().encode(JSON.stringify({
+        action: 'created',
+        pull_request: issueCommentPayload.issue,
+        repository: issueCommentPayload.repository,
+        comment: issueCommentPayload.comment,
+      })),
+      eventType: 'issue_comment',
       providerDeliveryId: 'delivery-inline',
       receivedAtMs: defaultReceivedAtMs,
     });

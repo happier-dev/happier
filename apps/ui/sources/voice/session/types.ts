@@ -150,7 +150,7 @@ export type VoiceAdapterController = Readonly<{
   id: VoiceAdapterId;
   engineKind: VoiceAdapterEngineKind;
   /** Exact provider contribution persisted on synthetic realtime turns. */
-  transcriptSource?: Readonly<{ pluginId: string; contributionId: string }>;
+  transcriptSource?: import('@/voice/transcript/voiceConversationTranscript').RealtimeConversationTurnSource;
   /**
    * Normalized execution-owned navigation semantics. Agent-session attachments
    * open their exact bound conversation; route-target providers may re-resolve

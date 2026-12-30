@@ -4,9 +4,9 @@ import type { ReviewCommentAnchorV1 } from './comments/v1.js';
 import type { ReviewFinding } from './ReviewFinding.js';
 import type { ScmChangeOccurrence, ScmComparison, ScmComparisonFile, ScmDiffSummaryWalkthrough } from '../scm/index.js';
 
-/** Durable comments retain finding content and severity, but not the original category. Display only. */
+/** Legacy comments may omit structured finding content. Display only. */
 export type ReviewOverlayFinding = Pick<ReviewFinding,
-    'id' | 'title' | 'severity' | 'summary' | 'filePath' | 'startLine' | 'endLine' | 'comment'
+    'id' | 'title' | 'severity' | 'summary' | 'filePath' | 'startLine' | 'endLine' | 'comment' | 'suggestion' | 'patch'
 > & { category?: ReviewFinding['category'] };
 
 export type ReviewFindingsOverlayReview = Readonly<{

@@ -6,6 +6,7 @@ import type { PlanChecklistItem } from '@/components/systemTasks/planChecklist';
 import { PlanChecklistCard } from '@/components/systemTasks/planChecklist';
 
 import type { RemoteSshChecklistCopy } from './copy';
+import { SavedSshHostNotice } from './SavedSshHostNotice';
 import { remoteSshChecklistStyles } from './styles';
 
 export type RemoteSshChecklistCompletePhaseProps = Readonly<{
@@ -13,6 +14,8 @@ export type RemoteSshChecklistCompletePhaseProps = Readonly<{
     copy: RemoteSshChecklistCopy;
     planItems: readonly PlanChecklistItem[];
     selectedIds: readonly string[];
+    /** The set-up finished, but its saved SSH host was not saved or updated. */
+    savedHostNotice: string | null;
     /** False when a host draws this phase's title and subtitle in its own head (the Add a Home sheet). */
     showHeading?: boolean;
 }>;
@@ -45,6 +48,11 @@ export const RemoteSshChecklistCompletePhase = React.memo(function RemoteSshChec
                 variant="onboarding"
                 items={completedItems}
                 selectedIds={props.selectedIds}
+            />
+
+            <SavedSshHostNotice
+                testID={props.testID ? `${props.testID}-saved-host-notice` : 'remote-ssh-checklist-saved-host-notice'}
+                notice={props.savedHostNotice}
             />
         </View>
     );

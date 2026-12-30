@@ -56,6 +56,7 @@ export type RuntimeInstallableInstallResult =
   | Readonly<{ ok: false; errorMessage: string; logPath: string | null; errorCode?: RuntimeInstallableInstallErrorCode }>;
 
 export type RuntimeInstallableInstallErrorCode =
+  | 'archive-expanded-byte-limit'
   | 'download-failed'
   | 'rate-limited'
   | 'verification-failed'

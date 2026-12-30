@@ -11,7 +11,7 @@ import type { DesignBreakpointProjection, DesignTokenModeV1 } from '../artifacts
 import { isDesignRepoPlaceId, sameDesignInlineStyles, sameDesignLayer, sameDesignLayerTree, type DesignLayerTreeV1 } from '../artifacts/designMarkup.js';
 import { DesignWorkV1Schema, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { DesignForm } from './DesignForm.js';
-import { readableDesignMessage } from './designMessages.js';
+import { designCheckoutOfflineMessage, isDesignCheckoutOffline, readableDesignMessage } from './designMessages.js';
 import type { DesignEditorMountInput } from './mountDesignEditor.js';
 import { say } from './designText.js';
 import { sayNodes } from './designTextNodes.js';
@@ -116,6 +116,8 @@ function applyDraftChanges(previous: unknown, draft: unknown, refreshed: unknown
     return changed ? Object.fromEntries(merged) : refreshed;
   }
   if (pluginJsonValuesEqual(previous, draft)) return refreshed;
+  // A removal takes everything inside with it, so it may only remove what the draft had seen.
+  if (draft === undefined && isRecord(previous) && refreshed !== undefined && !pluginJsonValuesEqual(previous, refreshed)) checkoutDraftOverlap();
   if ((Array.isArray(previous) || Array.isArray(draft) || Array.isArray(refreshed))
     && !pluginJsonValuesEqual(previous, refreshed) && !pluginJsonValuesEqual(draft, refreshed)) checkoutDraftOverlap();
   return draft;
@@ -161,6 +163,7 @@ export type DesignRepoEditorFailure = Readonly<{
 export function RepoDesignEditorNotice(props: Readonly<{
   diagnostics?: readonly DesignRepoMarkupDiagnostic[];
   failure?: DesignRepoEditorFailure;
+  machineName?: string;
   hasDraft: boolean;
   refreshing?: boolean;
   copying?: boolean;
@@ -169,7 +172,8 @@ export function RepoDesignEditorNotice(props: Readonly<{
   onCopy?(): void;
 }>) {
   const presentation = props.failure?.presentation;
-  const reason = readableDesignMessage(presentation?.reason) ?? props.failure?.message;
+  const reason = isDesignCheckoutOffline(props.failure?.cause) ? designCheckoutOfflineMessage(props.machineName)
+    : readableDesignMessage(presentation?.reason) ?? props.failure?.message;
   const nextStep = readableDesignMessage(presentation?.nextStep ?? undefined);
   if (props.failure) return <aside className="dce-repo-notice">
     <div role="alert">
@@ -220,10 +224,11 @@ export type CopyRepoCheckout = Readonly<Pick<DesignRepoRef, 'workspaceId' | 'mac
 /** The folder a design's name suggests; the person can type another. */
 const repoFolderName = (title: string) => title.normalize('NFKD').toLowerCase().replace(/[^a-z0-9]+/gu, '-').replace(/^-|-$/gu, '');
 
-export function CopyToRepoForm({ checkout, title, pending, onCancel, onCopy }: Readonly<{
+export function CopyToRepoForm({ checkout, title, pending, error, onCancel, onCopy }: Readonly<{
   checkout: CopyRepoCheckout;
   title: string;
   pending: boolean;
+  error?: string | undefined;
   onCancel(): void;
   onCopy(target: DesignRepoRef): void;
 }>) {
@@ -246,6 +251,7 @@ export function CopyToRepoForm({ checkout, title, pending, onCancel, onCopy }: R
       <p>{sayNodes('plugins.design.ui.theCopyIsSavedUnder', 'The copy is saved under {folder}.', { folder: <code>{DESIGN_REPO_DIRECTORY}/</code> })}</p>
       <input id="design-copy-repo-folder" name="folder" type="text" required autoFocus defaultValue={repoFolderName(title)} disabled={pending}
         onChange={event => event.currentTarget.setCustomValidity('')} />
+      {error ? <p role="alert">{error}</p> : null}
     </div>
     <div className="dce-repo-notice-actions">
       <button className="dce-btn ghost" type="button" disabled={pending} onClick={onCancel}>{say('plugins.design.ui.cancel', 'Cancel')}</button>

@@ -282,6 +282,20 @@ describe('project definition Actions through registered Machine RPC', () => {
     expect(declaredElsewhere.importCandidates).toHaveLength(0);
     expect(declaredElsewhere.detectionSummary).toMatchObject({ total: 0, scripts: 0, services: 0 });
   });
+  it('shows a declared package script once when its source uses either checkout-relative spelling', async () => {
+    const h = await setup({ resolveTool: async () => ({ executablePath: '/installed/npm' }) });
+    await writeFile(join(h.root, 'package.json'), JSON.stringify({ scripts: { check: 'echo checked', extra: 'echo extra' } }));
+    await mkdir(join(h.root, '.happier'));
+    const inspect = h.handlers.get('daemon.projects.inspect.v1')!;
+    for (const file of ['./package.json', 'package.json']) {
+      const scripts = { verify: { source: { kind: 'native', tool: 'package_script', file, target: 'check' } } };
+      await writeFile(join(h.root, '.happier/project.json'), JSON.stringify({ version: 1, scripts }));
+      const result = ProjectDefinitionInspectOutputSchema.parse(await inspect({ workspace: h.workspace, read: { kind: 'scripts' } }));
+      expect(result.definition.document).toMatchObject({ status: 'valid', manifest: { scripts } });
+      expect(result.detection.entries.map(entry => entry.source.target)).toEqual(['extra']);
+    }
+  });
+
   it('keeps unrelated declared Services out of compact Scripts reads while preserving their own consumers', async () => {
     const h = await setup();
     const services = Object.fromEntries(Array.from({ length: 64 }, (_, index) => [`worker-${index}`,
@@ -516,7 +530,8 @@ describe('project definition Actions through registered Machine RPC', () => {
     await expect(readFile(join(root, 'must-not-execute'))).rejects.toMatchObject({ code: 'ENOENT' });
     await writeFile(join(root, 'package.json'), JSON.stringify({ packageManager: 'yarn@99.0.0', scripts: { test: 'touch must-not-execute' } }));
     expect(await handlers.get('daemon.projects.inspect.v1')!({ workspace, read: { kind: 'create' } })).toMatchObject({
-      commands: [{ availability: 'unavailable', code: 'native_tool_version_mismatch', invocation: { tool: 'yarn', args: ['run', 'test'] } }],
+      commands: [{ availability: 'available', invocation: { tool: 'yarn', args: ['run', 'test'],
+        packageManagerVersion: { tool: 'yarn', requestedVersion: '99.0.0', installedVersion: '4.6.0' } } }],
       tools: expect.arrayContaining([{ tool: 'yarn', file: 'package.json', requestedVersion: '99.0.0', availability: 'available', version: '4.6.0' }]),
     });
   });

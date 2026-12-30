@@ -11,7 +11,7 @@ import {
 
 /** Project the already resolved Home source into the custodian's catalog request. */
 export function projectTeamCredentialSourceCatalogQuery(source: TeamCredentialSourceBindingV1,
-    share?: Readonly<{ teamId: string; resourceId: string; modelId?: string; sourceRevision?: string }>): Pick<
+    share?: Readonly<{ teamId: string | null; resourceId: string; modelId?: string; sourceRevision?: string }>): Pick<
     DaemonProviderModelProjectionRequestV1, 'providerConnection' | 'connectedAccountTarget' | 'connectedAccountSourcePurpose' | 'connectedPoolShare'
 > {
     if (source.kind === 'provider_connection') return { providerConnection: {
@@ -163,7 +163,7 @@ export function selectPoolBackedTeamCredentialProviderModels(
 
 type TeamCredentialProviderModelInput = Readonly<{
     resourceId: string;
-    teamId: string;
+    teamId: string | null;
     resourceRevision: number;
     agentTargetKey: string;
     application: TeamCredentialProviderApplicationQueryV1;
@@ -186,7 +186,7 @@ export function isTeamCredentialModelAllowed(allowedModelIds: readonly string[] 
     return allowedModelIds === null || allowedModelIds.includes(modelId);
 }
 
-function projectMemberReasoningEffort(
+export function projectMemberReasoningEffort(
     descriptor: ProviderModelDescriptorV1,
     policy: NonNullable<TeamCredentialRequestPolicyV1['reasoningEffort']>,
 ): ProviderModelDescriptorV1 {

@@ -1,9 +1,11 @@
 import { writeThemeProfileLegacyAccountScope } from '@/sync/domains/state/themeProfileMigrationUiState';
 import * as React from 'react';
+import { Dimensions } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { installBrowserClipboardBoundary } from '@/dev/testkit';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/reactDom';
 import { measureMountedCollections } from '@/dev/testkit/render/renderInCollectionLayout';
 import 'fake-indexeddb/auto';
 
@@ -17,7 +19,7 @@ import type { ThemeProfilesLocalStateV1, ThemeProfileV1 } from '@/theme/profiles
 import { exportThemeProfileToJson } from '@/theme/profiles/themeProfileImportExport';
 import { isBuiltInThemeProfilePresetId } from '@/theme/profiles/builtInThemeProfiles';
 import { parseThemeProfilesLocalState, readThemeProfileReferenceSelection } from '@/theme/profiles/themeProfilePersistence';
-import { parseThemeProfileDocument, ThemeProfileV1Schema } from '@happier-dev/protocol/account/settings/themeProfiles';
+import { parseThemeProfileDocument, THEME_PROFILE_NAME_MAX_LENGTH, ThemeProfileV1Schema } from '@happier-dev/protocol/account/settings/themeProfiles';
 import { THEME_ARTIFACT_KIND, ThemeProfileArtifactHeaderSchema } from '@happier-dev/protocol/account/settings/themeProfileArtifact';
 import { THEME_ACTION_IDS } from '@happier-dev/protocol/actions/themeActionIdsV1';
 import { ThemeProfileRuntimeSync } from '@/theme/ThemeProfileRuntimeSync';
@@ -294,8 +296,8 @@ async function renderProfilesScreen() {
     return screen;
 }
 
-async function renderEditorScreen(profileId: string) {
-    shared.params = { profileId };
+async function renderEditorScreen(profileId: string, view?: 'css') {
+    shared.params = { profileId, view };
     return renderSettingsView(React.createElement(React.Fragment, null, React.createElement(ThemeProfileRuntimeSync), React.createElement(ThemeProfileEditorScreen)), { flushOptions: { cycles: 0 } });
 }
 
@@ -333,6 +335,7 @@ beforeEach(async () => {
     account = await createSecretSettingsTestHarness({ settings: settingsParse({}) });
     writeThemeProfileLegacyAccountScope(null);
     installBrowserClipboardBoundary(async text => { await shared.clipboardSetStringAsync(text); });
+    onTestFinished(installReactDomPortalBoundaryForTests().restore);
     storage.getState().applyLocalSettings({ ...localSettingsDefaults, themePreference: 'light', themeProfiles: emptyThemeProfiles() });
 });
 afterEach(async () => {
@@ -593,6 +596,28 @@ describe('Theme profile settings screen', () => {
         } });
     });
 
+    it('uses the saved name in Publish before and after the editor saves a rename', async () => {
+        const profile = { ...baseProfile('ocean'), name: 'Ocean at dusk' };
+        const renamed = 'Ocean at dawn';
+        setThemeProfiles({ activeProfileIds: { light: null, dark: null }, profiles: [profile] });
+        const screen = await renderEditorScreen(profile.id);
+        await act(async () => { screen.changeTextByTestId('settings-theme-profile-name', renamed); });
+
+        const publish = async (name: string) => {
+            const action = await findHeaderMenuAction(screen, 'publish-store');
+            const callCount = vi.mocked(Modal.show).mock.calls.length;
+            await act(async () => { action!.onSelect(); });
+            await vi.waitFor(() => expect(vi.mocked(Modal.show).mock.calls.length).toBeGreaterThan(callCount));
+            expect(vi.mocked(Modal.show).mock.calls.at(-1)?.[0]).toMatchObject({
+                props: { artifactId: profile.id },
+                chrome: { title: expect.stringContaining(name) },
+            });
+        };
+        await publish(profile.name);
+        await saveEditor(screen);
+        await publish(renamed);
+    });
+
     it('names the contributing plugin in the library and in-use slot', async () => {
         const pluginId = 'sample.palette';
         const contributionId = 'paper';
@@ -732,16 +757,47 @@ describe('Theme profile editor', () => {
         expect(view().picker!.active).toBe(true);
         await act(async () => { view().picker!.onToggle(); view().onViewChange('css'); });
         expect(view().css.surfaces?.some(surface => surface.id === 'composer')).toBe(true);
+        const beforeSelection = view().css.value;
         await screen.pressByTestIdAsync('settings-theme-surface-composer');
+        const rootOption = 'settings-theme-surface-composer-root-base';
+        await vi.waitFor(() => expect(screen.findByTestId(rootOption)).not.toBeNull());
+        expect(view().css.value).toBe(beforeSelection);
+        await screen.pressByTestIdAsync(rootOption);
+        await vi.waitFor(() => expect(view().css.value).toContain('[data-surface="composer"][data-part="root"] {'));
         await flushHookEffects();
-        expect(view().css.value).toContain('[data-surface="composer"]');
-        expect(view().css.value).toContain('{');
         await act(async () => {
             const { prepareThemeCssAsync } = await import('@/theme/css/prepareThemeCss');
             await prepareThemeCssAsync(view().css.value);
         });
         await flushHookEffects();
         expect(view().css.coverage?.total).toBe(1);
+    });
+
+    it('inserts a supported selector into an existing CSS draft at phone width', async () => {
+        const { JSDOM } = await import('jsdom');
+        const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
+        vi.stubGlobal('window', dom.window);
+        vi.stubGlobal('document', dom.window.document);
+        const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+        onTestFinished(() => { dimensions.mockRestore(); vi.unstubAllGlobals(); dom.window.close(); });
+        const css = '/* existing draft */';
+        setThemeProfiles({ activeProfileIds: { light: null, dark: null }, profiles: [{ ...baseProfile('ocean'), css }] });
+        const screen = await renderEditorScreen('ocean', 'css');
+
+        expect(screen.findByTestId('settings-theme-profile-css-surfaces')).not.toBeNull();
+        await screen.pressByTestIdAsync('settings-theme-profile-css-surfaces');
+        await screen.pressByTestIdAsync('settings-theme-surface-composer');
+        const rootOption = 'settings-theme-surface-composer-root-base';
+        await vi.waitFor(() => expect(screen.findByTestId(rootOption)).not.toBeNull());
+        await screen.pressByTestIdAsync(rootOption);
+        await vi.waitFor(() => expect(
+            (screen.findAllByType(ThemeProfileEditorView)[0]!.props as ThemeProfileEditorViewProps).css.value,
+        ).toContain('[data-surface="composer"][data-part="root"]'));
+        await flushHookEffects();
+
+        const draft = (screen.findAllByType(ThemeProfileEditorView)[0]!.props as ThemeProfileEditorViewProps).css.value;
+        expect(draft.startsWith(css)).toBe(true);
+        expect(draft).toContain('[data-surface="composer"]');
     });
 
     it('labels an installed Store starting preset by its source', async () => {
@@ -1447,6 +1503,17 @@ describe('Theme profile editor', () => {
         expect(shared.routerBack).toHaveBeenCalled();
     });
 
+    it('clears a Dark-only assignment while keeping explicit Light appearance', async () => {
+        setThemeProfiles({ activeProfileIds: { light: null, dark: 'ocean' }, profiles: [baseProfile('ocean')] });
+        const screen = await renderEditorScreen('ocean');
+
+        const deactivate = await findHeaderMenuAction(screen, 'deactivate');
+        await act(async () => { await deactivate!.onSelect(); });
+
+        expect(getThemeProfiles().activeProfileIds.dark).toBeNull();
+        expect(storage.getState().localSettings.themePreference).toBe('light');
+    });
+
     it('shows Save and use as busy until one press saves and selects a built-in duplicate', async () => {
         setThemeProfiles({ activeProfileIds: { light: null, dark: 'premiumDark' }, profiles: [] });
         const themes = await renderProfilesScreen();
@@ -1577,6 +1644,26 @@ describe('Theme profile editor', () => {
         expect(getThemeProfiles().profiles).toHaveLength(51);
         expect(getThemeProfiles().profiles[50]?.name).toBe('settingsAppearance.themeProfiles.presets.premiumDark copy');
     });
+    it('duplicates a maximum-length name and opens the stored copy by its new ID', async () => {
+        const profile = { ...baseProfile('ocean'), name: 'A'.repeat(THEME_PROFILE_NAME_MAX_LENGTH) };
+        setThemeProfiles({ activeProfileIds: { light: null, dark: null }, profiles: [profile] });
+        const screen = await renderEditorScreen(profile.id);
+        const duplicate = await findHeaderMenuAction(screen, 'duplicate');
+        await act(async () => { await duplicate!.onSelect(); });
+
+        expect(shared.routerPush).toHaveBeenLastCalledWith({
+            pathname: '/settings/appearance/themes/[profileId]',
+            params: { profileId: expect.any(String) },
+        });
+        const copyId = shared.routerPush.mock.lastCall?.[0].params.profileId;
+        expect(copyId).not.toBe(profile.id);
+        await screen.unmount();
+        const reopened = await renderEditorScreen(copyId);
+        const copyName = 'A'.repeat(THEME_PROFILE_NAME_MAX_LENGTH - ' copy'.length) + ' copy';
+        expect(reopened.findByTestId('settings-theme-profile-name')?.props.value).toBe(copyName);
+        expect(getThemeProfiles().profiles.find(entry => entry.id === profile.id)?.name).toBe(profile.name);
+    });
+
     it('saves corner shape and a bundled typeface from Style while preserving Appearance preferences', async () => {
         const before = storage.getState().localSettings;
         const screen = await renderEditorScreen('new');

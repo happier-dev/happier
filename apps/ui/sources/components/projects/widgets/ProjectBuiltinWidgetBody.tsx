@@ -4,10 +4,12 @@ import type { BuiltinWidgetIdV1, ProjectSurfaceBuiltinWidgetIdV1 } from '@happie
 import type { ProjectSurfaceTargetV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
 import { ProjectReadinessWidgetBody } from './ProjectReadinessWidgetBody';
 import { ProjectAutomationsWidgetBody } from './ProjectAutomationsWidgetBody';
+import { ProjectSinceYouWereHereWidgetBody } from './ProjectSinceYouWereHereWidgetBody';
 import type { WorkspaceAddressV2, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
 import { useLocalSearchParams, usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useDestinationPaneScopeId, useDestinationVisibility } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { acceptProjectWorktreeCheckout } from '@/components/projects/detail/acceptProjectWorktreeCheckout';
 import { buildProjectPaneScopeId } from '@/components/projects/detail/projectPaneScope';
 import { buildProjectCheckoutOpenRoute } from '@/components/projects/activation/projectOpenRoute.mjs';
 import { useNavigateToProjectOpen } from '@/components/projects/activation/projectOpenPresentation';
@@ -53,6 +55,7 @@ import { useProjectsTreeCheckoutFacts } from '@/components/projects/useProjectsT
 import { labelProjectCheckouts, projectsTreeCheckoutKey } from '@/components/projects/projectsTreeRows';
 import { useTeamsDirectory } from '@/hooks/teams/useTeamsDirectory';
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { useProjectAccountLifetime } from '@/components/projects/useProjectContext';
 import { WorkspaceLocalChangesBody } from '@/components/projects/scm/WorkspaceLocalChangesBody';
 import { activeReviewFileKeyForWorkspace, requestActiveReviewFileForComparison } from '@/components/workspaces/scm/review/activeReviewFile';
 import { captureActiveServerAccountScopeLifetime, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
@@ -65,9 +68,16 @@ type Props = Readonly<{ id: Exclude<BuiltinWidgetIdV1, ProjectSurfaceBuiltinWidg
 
 /** Native Project bodies consume only the generic binder's admitted exact checkout, or the Project surface itself. */
 export function ProjectBuiltinWidgetBody(props: Props | Readonly<{ id: ProjectSurfaceBuiltinWidgetIdV1; target: ProjectSurfaceTargetV1; serverId: string; testID: string }>): React.ReactElement {
-    if ('target' in props) return props.id === 'project_readiness'
-        ? <ProjectReadinessWidgetBody target={props.target} serverId={props.serverId} testID={props.testID} />
-        : <ProjectAutomationsWidgetBody target={props.target} serverId={props.serverId} />;
+    if ('target' in props) {
+        switch (props.id) {
+            case 'project_readiness':
+                return <ProjectReadinessWidgetBody target={props.target} serverId={props.serverId} testID={props.testID} />;
+            case 'project_automations':
+                return <ProjectAutomationsWidgetBody target={props.target} serverId={props.serverId} />;
+            case 'project_since_you_were_here':
+                return <ProjectSinceYouWereHereWidgetBody target={props.target} serverId={props.serverId} testID={props.testID} />;
+        }
+    }
     if (props.id === 'project_about') return <AboutBody {...props} />;
     if (props.id === 'project_code') return <CodeBody {...props} />;
     if (props.id === 'project_readme') return <ReadmeBody {...props} />;
@@ -137,10 +147,12 @@ function AboutBody(props: Props): React.ReactElement {
     const teamServerIds = React.useMemo(() => (teamId ? [scope.serverId] : []), [scope.serverId, teamId]);
     const teams = useTeamsDirectory({ serverIds: teamServerIds, enabled: teamId != null });
     const teamName = teamId ? teams.rows.find(row => row.team.id === teamId)?.team.name ?? null : null;
-    const repository = source && !source.repository ? null : props.checkout.repositoryIdentity?.repository
-        ?? (source?.repository ? formatProjectSourceAddress(source.repository) : null);
+    const checkoutRepository = props.checkout.repositoryIdentity?.repository ?? null;
+    const repository = source ? (source.repository ? formatProjectSourceAddress(source.repository) : null) : checkoutRepository;
     const snapshot = useWorkspaceScmSummarySnapshot(scope);
-    const defaultBranch = source && !source.repository ? null : source?.defaultRef ?? snapshot?.repo.defaultBranch ?? null;
+    // The folder's own default branch counts only while it is a checkout of the repository named above.
+    const defaultBranch = (source?.repository ? source.defaultRef : null)
+        ?? (!source || (checkoutRepository !== null && source.repository?.repository.nameWithOwner === checkoutRepository) ? snapshot?.repo.defaultBranch : null) ?? null;
     // A folder without a repository is named where it lives, home-relative on its own machine (`~/code/x`).
     const machine = useMachinePresenceSummary(scope.serverId, scope.machineId);
     const folder = formatPathRelativeToHome(scope.rootPath, machine.homeDir ?? undefined);
@@ -286,7 +298,11 @@ function CheckoutsBody(props: Props): React.ReactElement {
     const rows = [
         ...worktrees.map(worktree => ({ rank: needsYou(refAt(worktree.path)), row: <WidgetGlanceRow key={worktree.path} testID={`${props.testID}.worktree:${worktree.id ?? worktree.path}`} mark="desktop"
             title={labels[1 + worktrees.indexOf(worktree)]!} {...fact(scope.machineId, refAt(worktree.path))}
-            onPress={() => navigation.router.push(navigation.href('overview', undefined, worktree.path, worktree.id) as Parameters<typeof navigation.router.push>[0])} /> })),
+            onPress={async () => {
+                if (await acceptProjectWorktreeCheckout(checkout, worktree)) {
+                    navigation.router.push(navigation.href('overview', undefined, worktree.path, worktree.id) as Parameters<typeof navigation.router.push>[0]);
+                }
+            }} /> })),
         ...others.map(ref => ({ rank: needsYou(ref), row: <WidgetGlanceRow key={projectsTreeCheckoutKey({ refId: ref.id, workspaceAddress: workspaceAddressFromRefV2(ref) })} testID={`${props.testID}.checkout:${ref.id}`} mark="desktop"
             title={labels[1 + worktrees.length + others.indexOf(ref)]!} {...fact(workspaceScopeFromProject(ref, ref.rootPath).machineId, ref)}
             onPress={() => fireAndForget(openProject(ref.id, { serverId: ref.serverId }), { tag: 'ProjectWidget.openCheckout' })} /> })),
@@ -307,7 +323,7 @@ function CheckoutsBody(props: Props): React.ReactElement {
 function ChangesBody(props: Props): React.ReactElement {
     const scope = useScope(props.checkout);
     const navigation = useProjectNavigation(props.workspace, props.checkout);
-    const lifetime = captureActiveServerAccountScopeLifetime();
+    const { lifetime } = useProjectAccountLifetime(props.checkout.serverId);
     const scopeKey = tryBuildWorkspaceCacheKey(scope);
     const currentScopeKey = React.useRef(scopeKey);
     currentScopeKey.current = scopeKey;
@@ -318,7 +334,7 @@ function ChangesBody(props: Props): React.ReactElement {
     }, []);
     const isCurrent = () => Boolean(lifetime?.isCurrent()) && currentScopeKey.current === scopeKey;
     const openReview = (path?: string) => {
-        if (!mounted.current || !isCurrent() || !lifetime || !areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, scope.serverId)) return;
+        if (!mounted.current || !isCurrent()) return;
         const href = navigation.href('changes', undefined, scope.rootPath, undefined,
             { kind: 'scmReview', comparison: { kind: 'workingTree' }, view: 'files' });
         navigation.router.push(href as Parameters<typeof navigation.router.push>[0]);

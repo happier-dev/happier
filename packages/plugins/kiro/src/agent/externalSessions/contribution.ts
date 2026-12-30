@@ -497,7 +497,7 @@ export function createKiroExternalSessionsContribution(options: Readonly<{ env?:
         }
       }
 
-      // Full-scan fallback (for legacy v1 cursors or backward pages with cross-window ToolResults)
+      // Resolve legacy cursors and backward pages the bounded window could not settle.
       const snapshot = await readKiroTranscript(source.root, request.remoteSessionId, request.signal, metadata);
       if (snapshot.missing || !snapshot.snapshot) return fail('unavailable', 'Kiro native transcript has not been written.');
       let endIdx: number;

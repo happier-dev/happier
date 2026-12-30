@@ -45,7 +45,8 @@ function CrewSoftwareInstallRow({ receipt, renderRow }: Readonly<{
 export function CrewSetupNeeds({ needs, scope, title, description, connect = false, agentIds, missing, onLater, testID }: Readonly<{
     needs: SetupNeedsV1;
     scope: ServerAccountScope | null;
-    title: string;
+    /** Left out where the place around it already names this section. */
+    title?: string;
     description?: string;
     /** Offers Connect on an account that is not connected yet. */
     connect?: boolean;
@@ -55,6 +56,7 @@ export function CrewSetupNeeds({ needs, scope, title, description, connect = fal
     missing?: Readonly<{
         readiness: CrewNeedReadinessByKind;
         installing: ReadonlyMap<string, CrewSoftwareInstall>;
+        softwareUnavailable?: string;
         retryAccounts: () => void;
         onSetUp: (kind: 'software' | 'mcpServers', key: string) => void;
     }>;
@@ -78,13 +80,15 @@ export function CrewSetupNeeds({ needs, scope, title, description, connect = fal
         return !missing || readiness === 'missing' || (kind === 'software' && readiness === 'unknown');
     });
     if (rows.length === 0) return null;
-    return <ItemGroup title={title} description={description} action={onLater
+    return <ItemGroup title={title} header={title ? undefined : 'none'} description={description} action={onLater
         ? <SectionActionButton testID={`${testID}.later`} title={t('crews.setUpLater')} onPress={onLater} /> : undefined}>
         {rows.map(({ key, kind, icon, need, service, connected }) => {
             const offer = connect && connected === false;
             const receipt = kind === 'software' ? missing?.installing.get(need.key) : undefined;
+            const unavailable = kind === 'software' ? missing?.softwareUnavailable : undefined;
+            const subtitle = [botTemplateNeedLine(need), unavailable].filter(Boolean).join('\n');
             const renderRow = (installing: boolean) => <Item key={key} testID={`${testID}.${key}`} mode="info" showChevron={false}
-                title={need.name} subtitle={botTemplateNeedLine(need)} subtitleLines={0}
+                title={need.name} subtitle={subtitle} subtitleLines={0}
                 icon={'serviceId' in need ? <ConnectedServiceMark legacyServiceId={need.serviceId} service={service} size="card" />
                     : <Icon name={icon} />}
                 detail={installing ? t('machineAgents.installing') : connected === null || offer ? undefined : t(connected ? 'crews.connected' : 'crews.notConnected')}
@@ -95,7 +99,7 @@ export function CrewSetupNeeds({ needs, scope, title, description, connect = fal
                             setSettled({ key, completion: result });
                             (missing?.retryAccounts ?? accounts.retry)();
                         });
-                    }} /> : missing && kind !== 'connectedAccounts' && !installing ? <RoundButton testID={`${testID}.${key}.setUp`}
+                    }} /> : missing && kind !== 'connectedAccounts' && !installing && !unavailable ? <RoundButton testID={`${testID}.${key}.setUp`}
                         size="small" display="secondary" title={t('machineAgents.setUp')}
                         accessibilityLabel={`${t('machineAgents.setUp')}: ${need.name}`} onPress={() => missing.onSetUp(kind, need.key)} /> : undefined} />;
             if (receipt) return <CrewSoftwareInstallRow key={key} receipt={receipt} renderRow={renderRow} />;

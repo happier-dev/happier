@@ -204,7 +204,7 @@ async function renderPhoneSessionScreen(options: Readonly<{ fromHome?: boolean; 
     }
     const navigation = {
         getRootState: () => currentStack.getRootState()?.routes[0]?.state,
-        getCurrentRoute: () => currentStack.getCurrentRoute(),
+        getCurrentRoute: (): { name: string } | undefined => currentStack.getCurrentRoute(),
         dispatch: (action: Parameters<typeof currentStack.dispatch>[0]) => currentStack.dispatch(action),
     };
     const open = async (sessionId: string, options?: Readonly<{ leafFirst?: boolean }>) => {
@@ -262,7 +262,7 @@ it('keeps hidden Session views only within the transcript retention keep count o
         extra: { ...Constants.expoConfig?.extra, syncTuningJson: JSON.stringify({ sessionTranscriptRetentionRecentKeepCount: 0 }) } } });
     try {
         const open = await renderPhoneSessionScreen();
-        const mounted = () => open.screen.tree.root.findAll(node => node.type === 'SessionBody').map(node => String(node.props.id)).sort();
+        const mounted = () => open.screen.tree.root.findAll(({ type }: { type: unknown }) => type === 'SessionBody').map(node => String(node.props.id)).sort();
         await open('session-2');
         expect(mounted()).toEqual(['session-2']);
         await open('session-1');

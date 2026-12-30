@@ -33,6 +33,12 @@ export type ActionAutomationTriggerReferenceV1 = z.infer<typeof ActionAutomation
 }>;
 export type ActionAutomationConsentReferenceV1 = z.infer<typeof ActionAutomationConsentReferenceV1Schema>;
 export type ActionAutomationIndexRowV1 = ActionAutomationTriggerReferenceV1 | ActionAutomationConsentReferenceV1;
+/** The structural references for one Account's own rules around an Action. */
+export function readOwnActionTriggerReferencesV1(accountId: string, actionId: string,
+  rows: readonly ActionAutomationIndexRowV1[]): ActionAutomationTriggerReferenceV1[] {
+  return rows.flatMap(row => 'phase' in row && row.ownerAccountId === accountId && row.actionIds.includes(actionId) ? [row] : []);
+}
+
 export type ActionAutomationIndexChangeV1 = Readonly<{
   automationId: string;
   /** One complete replacement of this Automation's structural rows; empty means removal. */
@@ -241,7 +247,7 @@ function projectActionAutomationSubjectsWithKeysV1(args: ActionAutomationSelectA
     && (!sessionTargets || (sessionTargets.length === 1 && sessionTargets[0]?.sessionId === externalTarget.sessionId))) subjects.push({ role: 'context', subject: {
     kind: 'machine', serverId, machineId: sessionMachineId,
   } });
-  if (serverId && args.approvalScope) {
+  if (serverId && args.approvalScope && args.approvalScope.kind !== 'artifact') {
     const scope = args.approvalScope;
     subjects.push({ role: 'operand', subject: scope.kind === 'machine'
       ? { kind: 'machine', serverId, machineId: scope.machineId }
@@ -325,7 +331,8 @@ export function createActionAutomationPortV1(options: Readonly<{
   allowConsent?: ActionAutomationPortV1['allowConsent'];
 }>): ActionAutomationPortV1 & Readonly<{ dispose(): void; reconnect(): void; invalidate(selection?: ActionAutomationIndexSelectionV1): void; apply(change: ActionAutomationIndexChangeV1): void;
   refreshChanges(changes: readonly Pick<ChangeEntry, 'kind' | 'entityId' | 'hint'>[]): Promise<void>;
-  retainConsent(row: ActionAutomationTriggerReferenceV1): void }> {
+  retainConsent(row: ActionAutomationTriggerReferenceV1): void;
+  readOwnActionTriggers(actionId: string, signal?: AbortSignal): Promise<ActionAutomationTriggerReferenceV1[]> }> {
   const buckets = new Map<string, ActionBucket>();
   const rowsByAutomation = new Map<string, readonly ActionAutomationIndexRowV1[]>();
   const automationsByWorkflowId = new Map<string, Set<string>>();
@@ -598,6 +605,12 @@ export function createActionAutomationPortV1(options: Readonly<{
     return availability.status === 'ready' && actionIds.some(actionId => (buckets.get(actionId)?.[count] ?? 0) > 0);
   };
   return {
+    async readOwnActionTriggers(actionId, signal) {
+      const availability = await ensureLoaded(signal);
+      if (availability.status === 'unavailable') throw new Error(availability.reason);
+      if (availability.status === 'disabled') return [];
+      return [...rowsByAutomation.values()].flatMap(rows => readOwnActionTriggerReferencesV1(options.accountId, actionId, rows));
+    },
     hasAfterActions: (actionIds: readonly string[]) => hasActions(actionIds, 'afterTotal'),
     hasBeforeActions: (actionIds: readonly string[]) => hasActions(actionIds, 'beforeSelectableTotal'),
     async select(args) {

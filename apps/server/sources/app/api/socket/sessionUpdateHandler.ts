@@ -87,10 +87,11 @@ import { readSessionAccessAuthenticationFromSocket } from "@/app/session/access/
 import { parseSessionMessageSidechainId } from "@/app/session/parseSessionMessageSidechainId";
 import { SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2, SESSION_PENDING_EXECUTION_RUN_ACCEPTED_EVENT_V2, SESSION_PENDING_EXECUTION_RUN_BLOCK_EVENT_V2, SessionPendingExecutionRunMaterializeNextRequestV2Schema, SessionPendingExecutionRunMaterializeNextResponseV2Schema, SessionPendingExecutionRunAcceptedRequestV2Schema, SessionPendingExecutionRunAcceptedResponseV2Schema, SessionPendingExecutionRunBlockRequestV2Schema, SessionPendingExecutionRunBlockResponseV2Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
 import { ACCEPTED_PENDING_SETTLEMENT_EVENT_V1, AcceptedPendingSettlementRequestV1Schema, AcceptedPendingSettlementResponseV1Schema } from '@happier-dev/protocol/sessions/pending/acceptedPendingSettlementV1';
+import { UsageSessionWriteTimingV1Schema, UsageWriteTimingBoundsV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { ExecutionRunSessionUpdateStateSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { parseSessionRuntimeActivityProjectionFields } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import { isSessionAgentTransitionDividerLocalId } from '@happier-dev/protocol/sessions/agentTransitionDivider';
-import { PendingClaimCustodySchema } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
+import { PendingClaimCustodySchema, PendingTogetherClaimSchema } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { SessionMessageRoleSchema } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { RetainedPendingContextV1Schema, type RetainedPendingContextV1 } from '@happier-dev/protocol/sessions/pending/retainedPendingContextV1';
@@ -912,7 +913,7 @@ export function sessionUpdateHandler(
                 });
             }));
             if (registrationActiveAt !== null) {
-                publishSessionOnline({ sessionId: sid, accountId: session?.accountId ?? userId, activeAt: registrationActiveAt });
+                await publishSessionOnline({ sessionId: sid, accountId: session?.accountId ?? userId, activeAt: registrationActiveAt });
             }
         }
         if (result.status === "applied" && result.becameIdle === true) {
@@ -1141,7 +1142,7 @@ export function sessionUpdateHandler(
                 authentication: readSessionAccessAuthenticationFromSocket(socket),
                 expectedVersion,
                 metadataCiphertext: metadata,
-                usageTimingV1: data.usageTimingV1,
+                usageTimingV1: UsageSessionWriteTimingV1Schema.parse(data.usageTimingV1),
                 ...(typeof lastViewedSessionSeqHint === "number"
                     ? { readCursorHintV1: { lastViewedSessionSeq: lastViewedSessionSeqHint } }
                     : {}),
@@ -1350,7 +1351,7 @@ export function sessionUpdateHandler(
                     sessionId: sid,
                     expectedVersion,
                     agentStateCiphertext: agentState,
-                usageTimingV1: data.usageTimingV1,
+                usageTimingV1: UsageSessionWriteTimingV1Schema.parse(data.usageTimingV1),
                     ...(typeof pendingPermissionRequestCount === "number" ? { pendingPermissionRequestCount } : {}),
                     ...(typeof pendingUserActionRequestCount === "number" ? { pendingUserActionRequestCount } : {}),
                     ...(pendingRequestNewestCreatedAt !== undefined ? { pendingRequestNewestCreatedAt } : {}),
@@ -1414,6 +1415,7 @@ export function sessionUpdateHandler(
                 || typeof result.pendingUserActionRequestCount === "number"
                 || result.pendingRequestObservedAt !== undefined
                 || result.newAgentRequests !== undefined
+                || result.remainingNativeRequestCountsV1 !== undefined
             )
                 ? {
                     ...(typeof result.pendingPermissionRequestCount === "number"
@@ -1434,7 +1436,9 @@ export function sessionUpdateHandler(
                                 result.pendingRequestObservedAt,
                         }
                         : {}),
+                    remainingNativeRequestCountsV1: result.remainingNativeRequestCountsV1,
                     newAgentRequests: result.newAgentRequests,
+                    newAgentRequestCreatedAtById: result.newAgentRequestCreatedAtById,
                 }
                 : undefined;
             await publishSessionCurrentViewUpdates({
@@ -2012,7 +2016,7 @@ export function sessionUpdateHandler(
                         actorUserId: userId,
                         sessionId: sid,
                         content,
-                        usageTimingV1: data.usageTimingV1,
+                        usageTimingV1: UsageWriteTimingBoundsV1Schema.parse(data.usageTimingV1),
                         localId,
                         messageRole: admission?.principalKind === "api-token-session-viewer" ? "user" : parsedMessageRole?.data,
                         sidechainId,
@@ -2110,7 +2114,9 @@ export function sessionUpdateHandler(
         try {
             const result = await trustedSessionPublisher.presence.runAsCurrentPublisherInTx({
                 socket, isolationLevel: 'ReadCommitted',
-                operation: (authority, tx) => readPendingNativeAnswerForPublisherInTx(tx, { authority }),
+                operation: (authority, tx) => readPendingNativeAnswerForPublisherInTx(tx, {
+                    authority, waitingLocalIds: request.data.waitingLocalIds,
+                }),
             });
             acknowledge?.(result ?? { ok: false, error: 'forbidden' });
         } catch { acknowledge?.({ ok: false, error: 'unavailable' }); }
@@ -2250,7 +2256,7 @@ export function sessionUpdateHandler(
                     operation: (publisherAuthority) => blockPendingDelivery({
                         authentication: readSessionAccessAuthenticationFromSocket(socket),
                         actorUserId: userId, sessionId, localId, reason, runtimeIssueV1: parsed.data.runtimeIssueV1,
-                        targetExecutionRunId: recipient.runId, publisherAuthority,
+                        claimUpdatedAt: parsed.data.claimUpdatedAt, targetExecutionRunId: recipient.runId, publisherAuthority,
                     }),
                 });
                 if (!result) { respond({ ok: false, error: "forbidden" }); return; }
@@ -2275,7 +2281,7 @@ export function sessionUpdateHandler(
                 const respond = (response: unknown) => {
                     const result = AcceptedPendingSettlementResponseV1Schema.parse(response);
                     if (!executionRunTarget) { callback?.(result); return; }
-                    if (!parsed.success || !("recipient" in parsed.data)) {
+                    if (!parsed.success || parsed.data.v !== 2) {
                         callback?.({ v: 2, result });
                         return;
                     }
@@ -2309,7 +2315,7 @@ export function sessionUpdateHandler(
                             usageTimingV1: parsed.data.usageTimingV1,
                             ...('acceptedTurn' in parsed.data && parsed.data.acceptedTurn !== undefined ? { acceptedTurn: parsed.data.acceptedTurn } : {}),
                             ...('localCommandFailure' in parsed.data ? { localCommandFailure: parsed.data.localCommandFailure } : {}),
-                            ...("recipient" in parsed.data ? { targetExecutionRunId: parsed.data.recipient.runId, expectedSidechainId: parsed.data.sidechainId } : {}),
+                            ...(parsed.data.v === 2 ? { targetExecutionRunId: parsed.data.recipient.runId, expectedSidechainId: parsed.data.sidechainId } : {}),
                         }),
                     });
                     if (result === null) {
@@ -2318,7 +2324,7 @@ export function sessionUpdateHandler(
                     }
                     try {
                         await publishAcceptedPendingSettlement({ actorUserId: userId, sessionId, result,
-                            ...("recipient" in parsed.data ? { executionRunId: parsed.data.recipient.runId } : {}) });
+                            ...(parsed.data.v === 2 ? { executionRunId: parsed.data.recipient.runId } : {}) });
                     } catch (error) {
                         log(
                             { module: "accepted-pending-settlement", level: "warn", sessionId, localId },
@@ -2369,7 +2375,7 @@ export function sessionUpdateHandler(
                 }));
             };
             const refuseClaim = (refusalCause: PendingMaterializationRefusalCause) => {
-                log({ module: 'websocket', event: 'pending-materialization-refused', socketId: socket.id,
+                log({ module: 'websocket', level: 'warn', event: 'pending-materialization-refused', socketId: socket.id,
                     sessionId: trustedSessionPublisher?.binding.sessionId, refusalCause }, 'Pending materialization refused');
                 respond({ ok: false, error: 'forbidden' });
             };
@@ -2421,7 +2427,8 @@ export function sessionUpdateHandler(
                     // The claiming host's held main-route custody: their statuses ride on this reply
                     // instead of a separate Pending list read before the claim.
                     const claimCustody = PendingClaimCustodySchema.safeParse(executionRunTarget || retained ? {} : raw);
-                    if (!claimCustody.success) {
+                    const together = PendingTogetherClaimSchema.safeParse(retained ? {} : targetRequest?.success ? targetRequest.data : raw);
+                    if (!claimCustody.success || !together.success) {
                         respond({ ok: false, error: "invalid-params" });
                         return;
                     }
@@ -2435,11 +2442,13 @@ export function sessionUpdateHandler(
                             deliveryTiming,
                             foregroundState,
                             ...claimCustody.data,
+                            ...together.data,
                             ...(retained ? { retainedContext: retained.retainedContext } : {}),
                             ...(expectedRuntimeActivityRevision != null ? { expectedRuntimeActivityRevision } : {}),
                             publisherAuthority,
                             targetExecutionRunId: targetRequest?.success ? targetRequest.data.recipient.runId : null,
                             expectedSidechainId: targetRequest?.success ? targetRequest.data.sidechainId : null,
+                            waitingSendNowLocalIds: targetRequest?.success ? targetRequest.data.waitingSendNowLocalIds : undefined,
                             tx,
                         });
                     const publisher = trustedSessionPublisher;
@@ -2497,6 +2506,7 @@ export function sessionUpdateHandler(
                         didWrite: result.didWriteMessage,
                         ...(executionRunTarget ? { authorAccountId: result.authorAccountId ?? null } : {}),
                         message: serializePendingMaterializedMessage(result.message, { nativeAdmission: true }),
+                        ...(result.waitingSendNowLocalIds ? { waitingSendNowLocalIds: result.waitingSendNowLocalIds } : {}),
                         ...toPendingSocketState(result),
                         ...(result.deliveryState ? { deliveryState: result.deliveryState } : {}),
                         ...custody,

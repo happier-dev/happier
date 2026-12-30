@@ -1,5 +1,7 @@
 export { DEFAULT_CONNECTED_SERVICE_QUOTA_FRESHNESS_MS } from '@happier-dev/protocol/connect/account-usage-primitives';
 
+export const DEFAULT_CONNECTED_SERVICE_QUOTA_PROBE_INTERVAL_MS = 60_000;
+
 function parsePositiveInt(raw: unknown, maximum = 2_147_483_647): number | null {
   const value = String(raw ?? '').trim();
   if (!value) return null;
@@ -20,7 +22,7 @@ export function resolveConnectedServiceQuotasDaemonOptions(env: NodeJS.ProcessEn
     Number.MAX_SAFE_INTEGER,
   );
 
-  const probeIntervalMs = parsePositiveInt(env.HAPPIER_CONNECTED_SERVICES_QUOTAS_TICK_MS) ?? 60_000;
+  const probeIntervalMs = parsePositiveInt(env.HAPPIER_CONNECTED_SERVICES_QUOTAS_TICK_MS) ?? DEFAULT_CONNECTED_SERVICE_QUOTA_PROBE_INTERVAL_MS;
 
   return {
     ...(timeoutMs === null ? {} : { fetchTimeoutMs: timeoutMs }),

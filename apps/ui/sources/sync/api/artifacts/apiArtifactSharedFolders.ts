@@ -16,6 +16,7 @@ import {
   type ArtifactSharedFolderGrantsV1,
   type ArtifactSharedFolderKeyPreparationV1,
   type ArtifactSharedFolderPersonV1,
+  type ArtifactSharedFolderPlacementV1,
   type ArtifactSharedFolderV1,
 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
 import {
@@ -408,7 +409,7 @@ export function readArtifactSharedFolderPlacement(
   scope: ServerAccountScope,
   artifactId: string,
   signal?: AbortSignal,
-): Promise<ArtifactSharedFolderResult<Readonly<{ folder: ArtifactSharedFolderV1 | null }>>> {
+): Promise<ArtifactSharedFolderResult<ArtifactSharedFolderPlacementV1>> {
   return requestSharedFolder(scope, action.readPlacement, { artifactId }, ArtifactSharedFolderPlacementV1Schema, signal);
 }
 
@@ -426,7 +427,7 @@ export async function placeArtifactInSharedFolder(
   artifactId: string,
   folderId: string | null,
   options: SharedFolderKeyPreparationOptions = {},
-): Promise<ArtifactSharedFolderResult<SharedFolderAudienceChange & Readonly<{ folder: ArtifactSharedFolderV1 | null; keyPreparation: SharedFolderKeyPreparationOutcome }>>> {
+): Promise<ArtifactSharedFolderResult<ArtifactSharedFolderPlacementV1 & SharedFolderAudienceChange & Readonly<{ keyPreparation: SharedFolderKeyPreparationOutcome }>>> {
   return executeSharedFolderMutation(scope, action.setPlacement, { artifactId, folderId },
     ARTIFACT_SHARED_FOLDER_ACTION_OUTPUT_SCHEMAS_V1[action.setPlacement], options);
 }

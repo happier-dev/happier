@@ -1,5 +1,5 @@
 import type { HappierStorageSummaryV1, MachineStorageCategoryListResultV1, MachineStoragePileResultV1, StorageItemRefV1, MachineStorageScanGetResultV1, DiskScanStateV1,
-    MachineStorageItemsListResultV1, PileApplyResultV1, PileReviewV1, StorageItemV1, TrashEmptyResultV1, TrashRestoreResultV1 } from '@happier-dev/protocol/storage/storageV1';
+    MachineStorageItemsListResultV1, PileApplyResultV1, PileItemRefV1, PileReviewV1, StorageItemV1, TrashEmptyResultV1, TrashRestoreResultV1 } from '@happier-dev/protocol/storage/storageV1';
 import type { MachineResourcesPolicyMutationResultV1 } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 import type { MachineStorageClients, MachineStorageKey, MachineStorageCategoryInput, MachineStorageRefreshInput, MachineStoragePileSetInput, MachineStorageResult, MachineStorageFailure } from './machineRpc';
 import type { MachineStorageScanInput, MachineStorageScanStartInput, MachineStorageScanCancelInput, MachineStorageScanSkipInput,
@@ -21,7 +21,8 @@ export type MachineStorageCategoryState = Readonly<{ status: MachineStorageState
  * The pile as rows read it: the machine's own refs (identity and who collected each, daemon-resolved) plus
  * any delta still on its way, which carries only the served reference until the machine answers.
  */
-export type MachineStoragePileView = Omit<MachineStoragePileResultV1, 'items'> & Readonly<{ items: readonly Readonly<StorageItemRefV1>[] }>;
+export type MachineStoragePileRef = Readonly<StorageItemRefV1 & Partial<Pick<PileItemRefV1, 'collectedAt'>> & { explicitlyPicked?: true }>;
+export type MachineStoragePileView = Omit<MachineStoragePileResultV1, 'items'> & Readonly<{ items: readonly MachineStoragePileRef[] }>;
 export type MachineStoragePileState = Readonly<{ status: MachineStorageState['status']; page: MachineStoragePileView | null; pending: boolean; failure?: MachineStorageFailure }>;
 export type MachineStorageScanState = Readonly<{ status: MachineStorageState['status']; page: MachineStorageScanGetResultV1 | null; failure?: MachineStorageFailure }>;
 export type MachineStorageRestoreOutcomes = Readonly<Record<string, TrashRestoreResultV1['outcomes'][number]>>;
@@ -106,13 +107,16 @@ function reconcileCategory(previous: MachineStorageCategoryListResultV1 | null, 
         ...(incoming.groups === undefined ? {} : { groups: retainRows(previous.groups, incoming.groups, group => group.id) }),
     }) : incoming;
 }
-function reconcilePile(previous: MachineStoragePileView | null, incoming: MachineStoragePileView): MachineStoragePileView {
-    if (!previous) return incoming;
+function reconcilePile(previous: MachineStoragePileView, incoming: MachineStoragePileView, picks?: ReadonlySet<string>): MachineStoragePileView {
     const byId = new Map(previous.items.map(item => [item.itemId, item]));
-    return retainDeep(previous, { ...incoming,
-        items: retainDeep(previous.items, incoming.items.map(item => retainDeep(byId.get(item.itemId), item))),
-        summary: retainDeep(previous.summary, incoming.summary),
+    const items = incoming.items.map(item => {
+        const old = byId.get(item.itemId);
+        // Keep this window's row intent with the same collection, including across pile refreshes.
+        const samePick = old?.explicitlyPicked && item.collectedAt !== undefined
+            && item.collectedAt === old.collectedAt && item.path === old.path;
+        return retainDeep(old, samePick || picks?.has(item.itemId) ? { ...item, explicitlyPicked: true as const } : item);
     });
+    return retainDeep(previous, { ...incoming, items });
 }
 function reconcileScan(previous: MachineStorageScanGetResultV1 | null, incoming: MachineStorageScanGetResultV1): MachineStorageScanGetResultV1 {
     return previous ? retainDeep(previous, { ...incoming,
@@ -141,7 +145,7 @@ function failureUpdate(failure: MachineStorageFailure) {
 }
 
 export function createMachineStorageStore(clients: MachineStorageClients) {
-    const agentSessionDemands = new Map<string, number>();
+    const agentSessionDemands = new Map<string, { count: number; opening: boolean }>();
     const storageOpenDemands = new Map<string, { count: number; opening: boolean }>();
     const categoryDemands = new Map<string, { input: CategoryReadInput; count: number }>();
     const daemonVersions = new Map<string, number | null | undefined>();
@@ -151,17 +155,17 @@ export function createMachineStorageStore(clients: MachineStorageClients) {
     const receipts = createKeyedValue<MachineStorageReceipt>();
     const restoreOutcomes = createKeyedValue<MachineStorageRestoreOutcomes>();
     const scanStartFailures = createKeyedValue<MachineStorageScanStartFailure>();
-    type PileWrite = { input: MachineStoragePileSetInput };
+    type PileWrite = { input: MachineStoragePileSetInput; explicitlyPicked: boolean };
     type PileWriteQueue = { base: MachineStoragePileView; writes: PileWrite[]; tail: Promise<void> };
     const pileWrites = new Map<string, PileWriteQueue>();
     const projectPile = (input: MachineStorageKey, base: MachineStoragePileView): MachineStoragePileView => {
         const writes = pileWrites.get(machineKey(input))?.writes;
         if (!writes?.length) return base;
         let items = base.items;
-        for (const { input: delta } of writes) {
-            const byId = new Map<string, Readonly<StorageItemRefV1>>((delta.clear ? [] : items).map(item => [item.itemId, item]));
+        for (const { input: delta, explicitlyPicked } of writes) {
+            const byId = new Map<string, MachineStoragePileRef>((delta.clear ? [] : items).map(item => [item.itemId, item]));
             for (const itemId of delta.remove ?? []) byId.delete(itemId);
-            for (const ref of delta.add ?? []) byId.set(ref.itemId, ref);
+            for (const ref of delta.add ?? []) byId.set(ref.itemId, explicitlyPicked ? { ...ref, explicitlyPicked: true } : ref);
             items = [...byId.values()];
         }
         // Membership is optimistic; byte reclamation remains the daemon's measured fact.
@@ -238,9 +242,10 @@ export function createMachineStorageStore(clients: MachineStorageClients) {
             if (update.kind === 'summary') refreshChangedDetails(input, previous, update.summary);
         },
         watch: async ({ input, state, watchClient, signal }) => {
-            const agentSessions = state.summary?.agentSessionsAvailable === true && agentSessionDemands.has(machineKey(input));
+            const agentSessions = state.summary?.agentSessionsAvailable === true ? agentSessionDemands.get(machineKey(input)) : undefined;
             const storageOpen = state.summary?.storageOpenAvailable === true ? storageOpenDemands.get(machineKey(input)) : undefined;
-            const result = await watchClient({ ...input, sinceRevision: storageOpen?.opening ? undefined : state.summary?.revision, signal,
+            const opening = agentSessions?.opening || storageOpen?.opening;
+            const result = await watchClient({ ...input, sinceRevision: opening ? undefined : state.summary?.revision, signal,
                 ...(agentSessions ? { agentSessions: true } : {}), ...(storageOpen ? { storageOpen: true } : {}) });
             if (signal?.aborted) return { status: 'unavailable' };
             if (storageOpen && result.ok) storageOpen.opening = false;
@@ -249,6 +254,7 @@ export function createMachineStorageStore(clients: MachineStorageClients) {
                 return { status: 'unavailable' };
             }
             if (!result.value.changed) return { status: 'idle' };
+            if (agentSessions) agentSessions.opening = false;
             const current = summaries.getState(input);
             if (current.summary !== state.summary && current.summary && result.value.summary.revision < current.summary.revision) return { status: 'idle' };
             return { status: 'changed', snapshot: { kind: 'summary', summary: overlaySummary(input, result.value.summary) } };
@@ -299,16 +305,23 @@ export function createMachineStorageStore(clients: MachineStorageClients) {
         normalizeInput: input => ({ ...input, serverId: input.serverId ?? null, expectedAccountId: input.expectedAccountId ?? null }),
         storeKey: machineKey, defaultSnapshotClient: pileClient, retainState: true,
         refresh: async ({ input, state, snapshotClient, signal }): Promise<MachineStoragePileState> => {
+            const key = machineKey(input);
+            const receipt = receipts.get(key);
             const response = await snapshotClient({ ...input, ...storagePageRead(input), signal });
             if (signal?.aborted) return state;
             const current = piles.getState(input);
+            const latestReceipt = receipts.get(key);
+            // An in-flight read can describe the pile before the move that just settled.
+            if (latestReceipt?.kind === 'applied' && (receipt?.kind !== 'applied' || latestReceipt.result !== receipt.result)) return current;
             if (!response.ok) return retainDeep(current, { ...current, status: failureStatus(response.reason), failure: response });
             const queue = pileWrites.get(machineKey(input));
-            if (queue) queue.base = response.value;
-            const page = projectPile(input, response.value);
+            const previous = queue?.base ?? current.page;
+            const base = previous ? reconcilePile(previous, response.value) : response.value;
+            if (queue) queue.base = base;
+            const page = projectPile(input, base);
             const report = summaries.getState(input).summary;
             if (report) summaries.publish(input, { kind: 'summary_overlay', summary: { ...report, pile: page.summary } });
-            return retainDeep(current, { status: 'ready', page: reconcilePile(current.page, page), pending: !!queue?.writes.length });
+            return retainDeep(current, { status: 'ready', page, pending: !!queue?.writes.length });
         },
         failRefresh: state => retainDeep(state, { status: 'error', page: state.page, pending: state.pending }),
         applySnapshot: (_state, update) => update,
@@ -316,7 +329,7 @@ export function createMachineStorageStore(clients: MachineStorageClients) {
     const publishPile = (input: MachineStorageKey, base: MachineStoragePileView) => {
         const page = projectPile(input, base);
         const current = piles.getState(input);
-        piles.publish(input, retainDeep(current, { ...current, page: reconcilePile(current.page, page), pending: !!pileWrites.get(machineKey(input))?.writes.length }));
+        piles.publish(input, retainDeep(current, { ...current, page, pending: !!pileWrites.get(machineKey(input))?.writes.length }));
         const report = summaries.getState(input).summary;
         if (report) summaries.publish(input, { kind: 'summary_overlay', summary: { ...report, pile: page.summary, pileRevision: base.revision } });
     };
@@ -375,6 +388,16 @@ export function createMachineStorageStore(clients: MachineStorageClients) {
     const acceptApplyReceipt = (input: MachineStorageKey, result: PileApplyResultV1, paths: Readonly<Record<string, string>>) => {
         setReceipt(input, { kind: 'applied', result, at: Date.now(), paths,
             ...(result.mode === 'trash' ? { trash: createStorageTrashReceipt(result) } : {}) });
+        const queue = pileWrites.get(machineKey(input));
+        const base = queue?.base ?? piles.getState(input).page;
+        if (!base) return;
+        const acted = new Set(result.outcomes.filter(outcome => outcome.status === 'moved' || outcome.status === 'deleted').map(outcome => outcome.itemId));
+        const items = base.items.filter(item => !acted.has(item.itemId));
+        if (items.length === base.items.length) return;
+        // The Action knows what went. The next pile snapshot will supply the remaining bytes.
+        const updated = { ...base, items, summary: { ...base.summary, count: items.length, freesBytes: 0 } };
+        if (queue) queue.base = updated;
+        publishPile(input, updated);
     };
     /** Explicit cleanup still refreshes retained pages if the summary read is unavailable. */
     const refreshEffectSummary = async (input: MachineStorageKey) => {
@@ -406,9 +429,9 @@ export function createMachineStorageStore(clients: MachineStorageClients) {
         reportPolicyFailure(input, response);
         return response;
     }
-    const moveToTrash = (input: MachineStorageTrashMoveInput) => effect(input,
-        clients.trashMoveClient ?? (async value => (await rpc()).moveMachineStorageToTrashViaAction(value)));
-    async function setPile(input: MachineStoragePileSetInput): Promise<MachineStorageResult<MachineStoragePileResultV1>> {
+    const trashMoveClient = clients.trashMoveClient ?? (async (input: MachineStorageTrashMoveInput) => (await rpc()).moveMachineStorageToTrashViaAction(input));
+    const moveToTrash = (input: MachineStorageTrashMoveInput) => effect(input, trashMoveClient);
+    async function setPile(input: MachineStoragePileSetInput, explicitlyPicked = false): Promise<MachineStorageResult<MachineStoragePileResultV1>> {
         const key = machineKey(input);
         if (!piles.getState(input).page) await piles.read(input);
         const { page, failure } = piles.getState(input);
@@ -419,7 +442,7 @@ export function createMachineStorageStore(clients: MachineStorageClients) {
             return response;
         }
         const queue: PileWriteQueue = pileWrites.get(key) ?? { base: page, writes: [], tail: Promise.resolve() };
-        const write: PileWrite = { input };
+        const write: PileWrite = { input, explicitlyPicked };
         queue.writes.push(write); pileWrites.set(key, queue); publishPile(input, queue.base);
         const pending = queue.tail.then(() => pileSetClient(input));
         queue.tail = pending.then(() => {}, () => {});
@@ -427,7 +450,10 @@ export function createMachineStorageStore(clients: MachineStorageClients) {
         try { response = await pending; } catch { response = { ok: false, reason: 'request_failed' }; }
         if (pileWrites.get(key) !== queue) return response;
         queue.writes.splice(queue.writes.indexOf(write), 1);
-        if (response.ok) queue.base = response.value;
+        if (response.ok) {
+            const picks = write.explicitlyPicked ? new Set(write.input.add?.map(ref => ref.itemId)) : undefined;
+            queue.base = reconcilePile(queue.base, response.value, picks);
+        }
         publishPile(input, queue.base);
         if (!queue.writes.length) pileWrites.delete(key);
         if (!response.ok && response.reason === 'policy_unavailable') {
@@ -512,15 +538,15 @@ export function createMachineStorageStore(clients: MachineStorageClients) {
         },
         demandAgentSessions(input: MachineStorageKey) {
             const key = machineKey(input);
-            const previous = agentSessionDemands.get(key) ?? 0;
-            agentSessionDemands.set(key, previous + 1);
+            const demand = agentSessionDemands.get(key) ?? { count: 0, opening: true };
+            agentSessionDemands.set(key, demand);
+            const first = ++demand.count === 1;
             const release = summaries.subscribe(input, () => {});
-            if (previous === 0 && summaries.getState(input).summary?.agentSessionsAvailable) summaries.renewWatch(input);
+            if (first && summaries.getState(input).summary?.agentSessionsAvailable) summaries.renewWatch(input);
             return () => {
                 release();
                 const current = agentSessionDemands.get(key);
-                if (current === undefined) return;
-                if (current > 1) { agentSessionDemands.set(key, current - 1); return; }
+                if (current !== demand || --demand.count > 0) return;
                 agentSessionDemands.delete(key);
                 if (summaries.getState(input).summary?.agentSessionsAvailable) summaries.renewWatch(input);
             };
@@ -611,10 +637,12 @@ export function createMachineStorageStore(clients: MachineStorageClients) {
             // Review selects exact operands and is the person's one confirmation of a permanent delete; Action settings still win.
             const { mode, items, ...rest } = input;
             const response = mode === 'trash'
-                ? await moveToTrash({ ...rest, items: items.map(item => ({ ...item, claimedVerdict: item.claimedVerdict ?? 'safe' })) })
+                ? await trashMoveClient({ ...rest, items: items.map(item => ({ ...item, claimedVerdict: item.claimedVerdict ?? 'safe' })) })
                 : await (clients.deleteNowClient ?? (async value => (await rpc()).deleteMachineStorageNowViaAction(value)))({ ...rest, reviewedByPerson: true, items: items.map(item => ({ ref: item.ref, expect: item.expect })) });
-            if (response.ok) { acceptApplyReceipt(input, response.value, Object.fromEntries(items.map(item => [item.ref.itemId, item.ref.path]))); if (mode === 'delete') void afterEffect(input); }
-            else reportPolicyFailure(input, response);
+            if (response.ok) {
+                acceptApplyReceipt(input, response.value, Object.fromEntries(items.map(item => [item.ref.itemId, item.ref.path])));
+                void afterEffect(input);
+            } else reportPolicyFailure(input, response);
             return response;
         },
         acceptTrashMove(input: MachineStorageKey, result: PileApplyResultV1) {

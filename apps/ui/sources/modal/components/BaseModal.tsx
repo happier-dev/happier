@@ -86,6 +86,8 @@ interface BaseModalProps {
     testID?: string;
     closeOnBackdrop?: boolean;
     showBackdrop?: boolean;
+    /** A clear native bottom sheet can still close on a tap outside its card. */
+    dismissOnClearBackdrop?: boolean;
     zIndexBase?: number;
     webPlacement?: 'auto' | 'top';
     /** With `webPlacement: 'top'`: how many top-placed cards lie under this one; each steps it down. */
@@ -120,6 +122,7 @@ export function BaseModal({
     testID,
     closeOnBackdrop = true,
     showBackdrop = true,
+    dismissOnClearBackdrop = false,
     zIndexBase,
     webPlacement = 'auto',
     topPlacementDepth = 0,
@@ -225,7 +228,7 @@ export function BaseModal({
 
     const goBack = onBack ?? onClose;
     const escapeLayer = useEscapeLayer({
-        enabled: isWeb && presented && Boolean(goBack),
+        enabled: presented && (!isWeb || Boolean(goBack)),
         priority: ESCAPE_LAYER_PRIORITIES.modal,
         allowEditableTarget: true,
         onEscape: () => { goBack?.(); },
@@ -536,7 +539,7 @@ export function BaseModal({
                                 centerContent={placement === 'center'}
                             >
                                 {/* A tap outside the card lands on this full-screen scroll host, never on the scrim behind it. */}
-                                {showPresentedBackdrop ? (
+                                {showPresentedBackdrop || (dismissOnClearBackdrop && presented && sheetDismiss !== null) ? (
                                     <Pressable
                                         testID="modal-scrim-target"
                                         accessible={false}

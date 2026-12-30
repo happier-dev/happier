@@ -47,6 +47,7 @@ export function BuiltInProviderAuthoringView(props: Readonly<{
     contributionKey?: string | null;
     provenance: 'first_party' | 'external' | null;
     keyUrl?: string;
+    websiteUrl?: string;
     previewCredential: PreviewCredential | null;
     endpointTemplates: readonly Readonly<Pick<ProviderEndpointTemplateV1,
         'requiresEndpointOverride' | 'addressConstraint' | 'modelIdPattern' | 'requiredPublicHeaders' | 'publicHeaders' | 'publicHeaderHints'> & {
@@ -169,6 +170,7 @@ export function BuiltInProviderAuthoringView(props: Readonly<{
                             ? t('settingsProvidersCollection.addKeyDescription')
                             : t('settingsProviders.authoring.apiKeyOptionalDescription')}
                         keyUrl={props.keyUrl}
+                        websiteUrl={props.websiteUrl}
                         secretSelected={props.secretSelected}
                         selectedSecretName={props.selectedSecretName}
                         savedSecretSelectionEnabled={props.savedSecretSelectionEnabled}

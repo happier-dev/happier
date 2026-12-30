@@ -141,10 +141,20 @@ it.each([false, true, 'git-grant', 'pages-permission', 'builds-permission', 'bra
       failure: result => result !== null && typeof result === 'object' && 'error' in result && typeof result.error === 'string'
         ? { errorCode: result.error, error: result.error, details: 'details' in result ? result.details : result, effectAttempted: true } : null,
     });
+    // Variables saved before the link go out by the bindings Save, unchanged: accepted with a created branch, partly refused otherwise.
+    const variableSaves: unknown[] = [];
+    await answerExternalActionAccountForHome(homes, serverId, { actionId: 'deployments.bindings.set',
+      machineId: environment.controllerMachineId, installationId: 'controller-installation', tokenEpoch: 0,
+      execute: raw => {
+        variableSaves.push(raw);
+        return { ok: true, environmentId: environment.id, revision: 6, providerVariables: { v: 1, variables: [], persisted: true,
+          failures: ambiguous ? [] : [{ key: 'MODE', code: 'deployment_conflict' }] } };
+      } });
+    const onLinked = vi.fn();
     const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
     await act(async () => showDeploymentPlatformTargetSheet({ name: 'Site', environment: { ...environment, definition: { kind: 'repository' } }, ownerAccountId: 'owner',
       lifetime: context.accountLifetime, actions: createDeploymentActions(context.accountLifetime, environment.projectSourceId), onApproval: () => {},
-      initialTargetKey: `${pluginId}/beta` }));
+      initialTargetKey: `${pluginId}/beta`, hasSavedVariables: true, onLinked }));
     const mode = () => screen.root.findAllByType(SegmentedChoiceItem).find(node => node.props.testID === 'project-deployments.platform.mode');
     await waitForHomeGovernance(async () => { await act(async () => {}); expect(mode()).toBeDefined(); });
     const chooser = () => screen.root.findByType(ConnectedAccountPurposeTargetChooser);
@@ -225,6 +235,8 @@ it.each([false, true, 'git-grant', 'pages-permission', 'builds-permission', 'bra
         expect(screen.findByTestId('project-deployments.platform.create')).toBeNull(); });
       await screen.pressByTestIdAsync('project-deployments.platform.done');
       expect(screen.findByTestId('project-deployments.platform')).toBeNull();
+      expect(variableSaves).toEqual([expect.objectContaining({ environmentId: environment.id, expectedRevision: 5, set: [], remove: [] })]);
+      expect(onLinked).toHaveBeenCalledWith({ variablesLeft: false });
       await act(async () => actionOperationStore.reset());
       return;
     }
@@ -270,6 +282,10 @@ it.each([false, true, 'git-grant', 'pages-permission', 'builds-permission', 'bra
       requestKey: (creates[0] as { requestKey: string }).requestKey,
       provider: { providerIdentity: { providerResourceId: 'created-beta' } },
     });
+    // The platform kept one of its own values: the sheet closes and hands the page to Variables, where that is chosen.
+    await waitForHomeGovernance(async () => { await act(async () => {}); expect(onLinked).toHaveBeenCalledWith({ variablesLeft: true }); });
+    expect(variableSaves).toEqual([expect.objectContaining({ environmentId: environment.id, expectedRevision: 5, set: [], remove: [] })]);
+    expect(screen.findByTestId('project-deployments.platform')).toBeNull();
   } finally { await installed.dispose(); context.dispose(); }
 });
 
@@ -1617,12 +1633,13 @@ it('does not republish the modal footer after an unrelated editor render', async
   }
 });
 
-it.each(['vercel', 'pages', 'pages-checkout', 'pages-git', 'workers', 'workers-upload-card', 'workers-settings'] as const)('reads the declared pre-Create fields for %s', async fixture => {
+it.each(['vercel', 'pages', 'pages-checkout', 'pages-git', 'pages-git-setup', 'workers', 'workers-upload-card', 'workers-settings'] as const)('reads the declared pre-Create fields for %s', async fixture => {
   const settings = fixture === 'workers-settings';
   const uploadCard = fixture === 'workers-upload-card';
   const card = settings || uploadCard;
   const pagesCheckout = fixture === 'pages-checkout';
-  const pagesGit = fixture === 'pages-git';
+  const pagesGitSetup = fixture === 'pages-git-setup';
+  const pagesGit = fixture === 'pages-git' || pagesGitSetup;
   const provider = pagesCheckout || pagesGit ? 'pages' : fixture === 'vercel' || fixture === 'pages' ? fixture : 'workers';
   const plugin = provider === 'vercel' ? await import('../../../../../../packages/plugins/deploy-vercel/src/index')
     : await import('../../../../../../packages/plugins/deploy-cloudflare/src/index');
@@ -1664,12 +1681,13 @@ it.each(['vercel', 'pages', 'pages-checkout', 'pages-git', 'workers', 'workers-u
   receiverRpc.call.mockResolvedValue({ protocolVersion: 1, projection });
   const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
   const noticeReply = createDeferred<void>();
+  const { isPluginError } = await import('@happier-dev/plugin-sdk/errors');
   const inspectPlatformTarget = vi.fn<ReturnType<typeof createDeploymentActions>['inspectPlatformTarget']>(async (_id, input) => {
     if (uploadCard) await noticeReply.promise;
     try { return { ok: true, value: await kit.invokeAction(target.actions.inspect, input as JsonValue) }; }
     catch (error) {
-      const code = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'invalid_parameters';
-      return { ok: false, code };
+      if (!isPluginError(error)) throw error;
+      return { ok: false, code: error.code, details: error.data?.details };
     }
   });
   const prepared = vi.fn();
@@ -1723,8 +1741,11 @@ it.each(['vercel', 'pages', 'pages-checkout', 'pages-git', 'workers', 'workers-u
       });
     }
     const { View } = await import('react-native');
-    const screen = await renderScreen(<DeploymentPlatformTargetEditor name="Site"
-      environment={{ projectSourceId, definition: { kind: 'repository' }, controllerMachineId: machineId, repositoryBranch: 'main' }}
+    const { createHappierNodeOutlet, HappierNodeOutletView } = await import('@happier-dev/plugin-ui/presentation');
+    const place = createHappierNodeOutlet();
+    const renderEditor = (where: boolean) => <DeploymentPlatformTargetEditor name="Site"
+      environment={{ projectSourceId, definition: { kind: 'repository' }, controllerMachineId: machineId, repositoryBranch: 'main',
+        ...(pagesGit && !pagesGitSetup ? { id: 'existing-environment', revision: 1 } : {}) }}
       ownerAccountId={accountId} lifetime={context.accountLifetime} initialTargetKey={qualified(target.id)}
       actions={{ ...createDeploymentActions(context.accountLifetime, projectSourceId), inspectPlatformTarget }}
       {...(card ? { sourceMethod: settings ? 'gitIntegration' as const : 'upload' as const, presentation: 'card' as const,
@@ -1732,15 +1753,20 @@ it.each(['vercel', 'pages', 'pages-checkout', 'pages-git', 'workers', 'workers-u
           <View testID="regular-setup">{content}</View><View testID="more-settings">{moreSettings}</View>
         </>,
       } : {})}
-      onPrepared={prepared} onClose={() => {}} onApproval={() => {}} />);
+      {...(pagesGit && !pagesGitSetup ? {} : { onPrepared: prepared })}
+      {...(pagesGitSetup ? { placeSlot: place,
+        renderSetup: (content: React.ReactNode, _moreSettings: React.ReactNode, repositoryAccessNotice?: React.ReactNode) =>
+          where ? <HappierNodeOutletView outlet={place} /> : <View testID="pages-setup">{repositoryAccessNotice}{content}</View>,
+      } : {})} onClose={() => {}} onApproval={() => {}} />;
+    const screen = await renderScreen(renderEditor(true));
     await waitForHomeGovernance(() => expect(screen.root.findAllByType(ConnectedAccountPurposeTargetChooser)).toHaveLength(1));
     await act(async () => screen.root.findByType(ConnectedAccountPurposeTargetChooser).props.onChange({ kind: 'account', account }, null));
     if (card) {
       // The account has no Worker to pick, so Setup's card opens on New by itself (R3 D8); nothing to press.
     } else {
-      const mode = screen.root.findAllByType(SegmentedChoiceItem).find(node => node.props.testID === 'project-deployments.platform.mode');
-      if (!mode) throw new Error('Expected the provider creation mode');
-      await act(async () => mode.props.onChange('create'));
+      const mode = () => screen.root.findAllByType(SegmentedChoiceItem).find(node => node.props.testID === 'project-deployments.platform.mode');
+      await waitForHomeGovernance(() => expect(mode()).toBeDefined());
+      await act(async () => mode()!.props.onChange('create'));
     }
     if (card) {
       // Setup's card draws the new name as one field holding the mark, the name and its New badge.
@@ -1780,13 +1806,28 @@ it.each(['vercel', 'pages', 'pages-checkout', 'pages-git', 'workers', 'workers-u
       const choice = () => screen.root.findAllByType(ActionInputFields).find(node => node.props.fields[0]?.path === 'sourceMethod');
       await waitForHomeGovernance(() => expect(choice()).toBeDefined());
       await act(async () => choice()!.props.onPatch({ ...choice()!.props.input, sourceMethod: 'gitIntegration' }));
+      if (pagesGitSetup) {
+        await waitForHomeGovernance(() => expect(prepared).toHaveBeenLastCalledWith(expect.objectContaining({
+          kind: 'create', providerCreate: expect.objectContaining({ sourceMethod: 'gitIntegration' }),
+        })));
+        await screen.update(renderEditor(false));
+      }
       await waitForHomeGovernance(() => {
-        expect(screen.root.findAllByType(SurfaceStateCard)).toContainEqual(expect.objectContaining({
-          props: expect.objectContaining({ diagnosticCode: 'repository_access_unobservable' }),
-        }));
+        if (!pagesGitSetup) expect(screen.findByTestId('project-deployments.platform.create')?.props.disabled).toBe(false);
+        const notice = screen.root.findAllByType(SurfaceStateCard)
+          .find(node => node.props.testID === 'project-deployments.platform.repositoryAccessUnobservable');
+        expect(notice?.props.kind).toBe('warning');
+        expect(notice?.props.action?.label).toBe('Give access');
       });
-      expect(prepared).toHaveBeenLastCalledWith(null);
-      await act(async () => choice()!.props.onPatch({ ...choice()!.props.input, sourceMethod: 'upload' }));
+      const notice = screen.root.findAllByType(SurfaceStateCard)
+        .find(node => node.props.testID === 'project-deployments.platform.repositoryAccessUnobservable');
+      const browserOpen = vi.fn();
+      vi.stubGlobal('open', browserOpen);
+      await act(async () => { await surfaceAction(notice).onPress(); });
+      await waitForHomeGovernance(() => expect(browserOpen.mock.calls.map(call => call[0]))
+        .toEqual(['https://dash.cloudflare.com/?to=/:account/workers-and-pages']));
+      await screen.unmount();
+      return;
     }
     if (provider === 'pages') {
       const outputFolder = () => screen.root.findAllByType(ActionInputFields).find(node => node.props.fields[0]?.path === 'outputDirectory');
@@ -1836,7 +1877,7 @@ it.each(['vercel', 'pages', 'pages-checkout', 'pages-git', 'workers', 'workers-u
       await waitForHomeGovernance(() => expect(prepared).toHaveBeenLastCalledWith(expect.objectContaining({
         reviewNotice: cloudflareReviewNotice(provider, 'upload'),
       })));
-      if (!pagesGit) expect(inspectPlatformTarget).toHaveBeenCalledTimes(1);
+      expect(inspectPlatformTarget).toHaveBeenCalledTimes(1);
       expect(inspectPlatformTarget).toHaveBeenLastCalledWith(
         formatQualifiedPluginActionId({ pluginId: plugin.manifest.id, localId: target.actions.inspect }),
         expect.not.objectContaining({ providerAccountId: expect.anything() }),

@@ -12,7 +12,8 @@ import { DeploymentEnvironmentListInputV1Schema, DeploymentEnvironmentListResult
   DeploymentAccountChangeHintV1Schema, buildDeploymentAccountChangeV1, readDeploymentAccountChangeV1,
   isDeploymentPreviewActionOperationBypassV1,
   readDeploymentActionOperationRequestIdV1, readDeploymentEnvironmentOperationRequestIdV1 } from './deploymentActionsV1.js';
-import { isDeploymentEnvironmentPlacementActionV1, resolveDeploymentEnvironmentExecutionMachineIdV1 } from './deploymentActionsV1.js';
+import { isDeploymentEnvironmentPlacementActionV1, resolveDeploymentEnvironmentExecutionMachineIdV1,
+  resolveDeploymentEnvironmentExecutionPlacementV1 } from './deploymentActionsV1.js';
 import { bindHomeDomainHttpRequestV1 } from '../actions/homeDomainHttpBinding.js';
 import { getActionSpec, listActionSpecsForSurface, resolveActionPermissionChangingV1,
   resolveActionExecutionPlacementForInput } from '../actions/actionSpecs.js';
@@ -27,12 +28,14 @@ import { buildDeploymentPromoteInputV1 } from './promoteInput.js';
 import { buildDeploymentPreviewEnvironmentQueryV1 } from './deploymentPreviewProvenanceV1.js';
 import { projectDeploymentPreparationAdmissionV1 } from './deploymentPreparationAdmissionV1.js';
 import { selectDeploymentReviewedChildPlanV1 } from '../actions/specs/deploymentPreparationScope.js';
-import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, deploymentChildEffectActionIdForRootV1 } from './deploymentActionIdsV1.js';
+import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1,
+  deploymentChildEffectActionIdForRootV1 } from './deploymentActionIdsV1.js';
 import { RPC_METHODS } from '../rpc/methods.js';
 import { DeploymentChildRoutingV1Schema, projectDeploymentChildRoutingV1 } from './deploymentChildRoutingV1.js';
 import { DeploymentBindingsPreparedInputV1Schema } from './deploymentActionsV1.js';
 import { captureDeploymentBindingSavedSecretRevisionsV1, matchesDeploymentBindingSavedSecretCapturesV1 } from './deploymentBindingPatchV1.js';
-import { EnvironmentSecretBindingV1Schema } from './storedAppInputV1.js';
+import { applyDeploymentServiceDefinitionEditV1 } from './deploymentEnvironmentContentPatchV1.js';
+import { EnvironmentSecretBindingV1Schema, readDeploymentSavedServiceCopiesV1 } from './storedAppInputV1.js';
 import { DeploymentTargetLinkProviderContentV1Schema, DeploymentTargetRoleInputSchemasV1,
   DeploymentTargetRoleInputProtocolSchemasV1 } from '../plugins/contributions/deploymentTargetRolesV1.js';
 import { PluginUiHostReadReferenceV1Schema } from '../plugins/ui/subscriptions.js';
@@ -41,6 +44,73 @@ import { projectExternalActionDeploymentNativeEnvelopeAdmissionV1, ExternalActio
 import { computeExternalActionRequestEnvelopeDigestV1, isExternalActionAuthorizationBoundToEnvelope } from '../actions/externalActionExecutionAuthorization.js';
 import { createDeploymentDomainContentArtifactIdV1, projectDeploymentNativeAdmissionV1,
   isDeploymentDomainNativeAdmissionV1 } from './deploymentCandidatePublicationV1.js';
+
+it('admits one reviewed copies request on the controller and binds its count to the installed child', async () => {
+  const actionId = 'deployments.services.copies';
+  const input = { serverId: 'home', environmentId: 'environment', service: 'web', copies: 4, expectedRevision: 7 };
+  expect(ActionIdSchema.safeParse(actionId).success).toBe(true);
+  const spec = getActionSpec(actionId);
+  expect(resolveActionApprovalRouting({ actionId, spec, input, context: { surface: 'ui', authority: 'present_user' } }))
+    .toMatchObject({ uiConfirmationRequired: true });
+  expect(spec.operation?.cancellation).toBe('supported');
+  expect(await resolveDeploymentEnvironmentExecutionMachineIdV1(actionId, input, {
+    readEnvironmentController: async () => ({ ok: true, machineId: 'controller' }),
+  })).toEqual({ ok: true, machineId: 'controller' });
+  const forAction = DeploymentActionInputSchemasV1 as Readonly<Record<string, typeof DeploymentEnvironmentUpdateInputV1Schema>>;
+  expect(forAction[actionId]?.safeParse(input).success).toBe(true);
+  expect(forAction[actionId]?.safeParse({ ...input, copies: 0 }).success).toBe(false);
+  const admission = projectDeploymentNativeAdmissionV1(actionId, input);
+  const job = DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'serviceCopies', actionId, input, targetLinkId: 'own-server',
+    deploymentId: 'serving', machineId: 'member', installationId: 'member-installation', actionOperationId: 'root-operation' });
+  const root = { rootActionId: actionId, rootInput: input };
+  expect(doesDeploymentChildInputMatchRootV1({ ...root, child: job })).toBe(true);
+  expect(doesDeploymentChildInputMatchRootV1({ ...root, child: { ...job, input: { ...input, copies: 5 } } } as typeof root & { child: typeof job })).toBe(false);
+  expect(admission).toMatchObject({ kind: 'serviceCopies', environmentId: 'environment', copies: 4 });
+  expect(DeploymentChildRoutingV1Schema.parse(projectDeploymentChildRoutingV1(job))).toEqual(job);
+  const envelope = { v: 1 as const, requestId: 'set-copies', target: { kind: 'machine' as const, machineId: 'controller' }, input };
+  const binding = ExternalActionExecutionAuthorizationBindingV1Schema.parse({
+    accountId: 'member', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 },
+    serverIdentityId: 'home', machineId: 'controller', installationId: 'controller-installation',
+    actionId, requestId: envelope.requestId, environmentId: input.environmentId, target: envelope.target,
+    admittedMachineRole: 'use', deploymentChildRoot: true, deploymentNativeAdmission: admission,
+    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+  });
+  const invocation = { actionId, machineId: 'controller', envelope };
+  expect(isExternalActionAuthorizationBoundToEnvelope(binding, invocation)).toBe(true);
+  expect(isExternalActionAuthorizationBoundToEnvelope(binding, { ...invocation, envelope: {
+    ...envelope, input: { ...input, copies: 5 },
+  } })).toBe(false);
+});
+
+it('saves one automatic rule in Compose and binds the rule to the installed Action child', async () => {
+  const actionId = 'deployments.services.copies';
+  const copies = { least: 2, most: 4, targetCpu: 80 };
+  const input = { serverId: 'home', environmentId: 'environment', service: 'web', copies, expectedRevision: 7 };
+  const parseInput = DeploymentActionInputSchemasV1[actionId];
+  expect(parseInput.safeParse({ ...input, copies: { ...copies, most: 1 } }).success).toBe(false);
+  expect(parseInput.safeParse({ ...input, copies: { ...copies, targetCpu: 101 } }).success).toBe(false);
+
+  const job = DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'serviceCopies', actionId, input, targetLinkId: 'own-server',
+    deploymentId: 'serving', machineId: 'member', installationId: 'installed', actionOperationId: 'root' });
+  if (job.kind !== 'serviceCopies') throw new Error(job.kind);
+  const root = { rootActionId: actionId, rootInput: input };
+  expect(doesDeploymentChildInputMatchRootV1({ ...root, child: job })).toBe(true);
+  expect(doesDeploymentChildInputMatchRootV1({ ...root, child: { ...job, input: { ...input, copies: { ...copies, most: 5 } } } }))
+    .toBe(false);
+
+  const document = 'services:\n  web:\n    image: nginx\n    scale: 3\n    deploy:\n      replicas: 3\n      labels: {keep: yes}\n';
+  const definition = { kind: 'stored' as const, contentRevision: 1, composeDigest: 'a'.repeat(64), profiles: [], services: ['web'] };
+  const change = { service: 'web', change: { kind: 'copiesPerComputer' as const, copies } };
+  const saved = await applyDeploymentServiceDefinitionEditV1(document, change);
+  if (!saved.ok) throw new Error(saved.reason);
+  expect(saved.document).toContain('keep: yes');
+  expect(saved.document).not.toMatch(/scale:|replicas:/);
+  expect(await readDeploymentSavedServiceCopiesV1({ ...definition, document: saved.document })).toEqual([{ service: 'web', copies }]);
+  expect(await applyDeploymentServiceDefinitionEditV1(saved.document, change)).toEqual({ ok: true, document: saved.document, changed: false });
+  const fixed = await applyDeploymentServiceDefinitionEditV1(saved.document, { ...change, change: { ...change.change, copies: 1 } });
+  if (!fixed.ok) throw new Error(fixed.reason);
+  expect(await readDeploymentSavedServiceCopiesV1({ ...definition, document: fixed.document })).toEqual([{ service: 'web', copies: 1 }]);
+});
 
 it('preserves the Managed Server capacity refusal at Deployment placement boundaries', () => {
   const refusal = {
@@ -127,12 +197,12 @@ describe('Environment controller placement', () => {
       .resolves.toEqual({ ok: true, machineId: 'member-b' });
   });
 
-  it('preserves a Home refusal before placing an addressed native read', async () => {
+  it('preserves a Home refusal and records that no native effect was attempted', async () => {
     const refusal = { ok: false, errorCode: 'deployment_access_denied', error: 'deployment_access_denied' } as const;
     const input = { serverId: 'home', environmentId: 'environment', machineId: 'member' };
     await expect(resolveDeploymentEnvironmentExecutionMachineIdV1('deployments.drift.read', input, {
       readEnvironmentController: async () => refusal,
-    })).resolves.toEqual(refusal);
+    })).resolves.toEqual({ ...refusal, effectAttempted: false });
   });
 
   it('uses the exact service receiver already carried by a Restart', async () => {
@@ -171,7 +241,40 @@ describe('Environment controller placement', () => {
     expect(isDeploymentEnvironmentPlacementActionV1(actionId, variable, 'account')).toBe(true);
   });
 
-  it.each(['set', 'remove'] as const)('places a managed provider role %s on the Environment controller', (edit) => {
+  it('sends an authored Variables edit to Home if the Environment has no controller', async () => {
+    const actionId = DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1;
+    const input = getActionSpec(actionId).inputSchema.parse({ serverId: 'home', environmentId: 'environment',
+      expectedRevision: 7, set: [{ purpose: 'variable', name: 'PORT', phase: 'runtime',
+        source: { kind: 'value', value: '3000' } }], remove: [] });
+    const select = (machineId: string | null) => resolveDeploymentEnvironmentExecutionPlacementV1(actionId, input, {
+      readEnvironmentController: async () => ({ ok: true, machineId }),
+    });
+    await expect(select('controller')).resolves.toEqual({ ok: true, machineId: 'controller' });
+    await expect(select(null)).resolves.toEqual({ ok: true, machineId: null, environmentId: 'environment' });
+  });
+
+  it('reads only the variables-only observation on Home when there is no controller', async () => {
+    const actionId = DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1;
+    const spec = getActionSpec(actionId);
+    const address = { serverId: 'home', environmentId: 'environment', targetLinkId: 'runtime' };
+    const variables = spec.inputSchema.parse({ ...address, variables: true });
+    const controlled = { readEnvironmentController: async () => ({ ok: true as const, machineId: 'controller' }) };
+    const hosted = { readEnvironmentController: async () => ({ ok: true as const, machineId: null }) };
+    await expect(resolveDeploymentEnvironmentExecutionPlacementV1(actionId, variables, controlled))
+      .resolves.toEqual({ ok: true, machineId: 'controller' });
+    for (const extra of [{ deploymentId: 'receipt' }, { live: true }]) {
+      const observation = spec.inputSchema.parse({ ...variables, ...extra });
+      await expect(resolveDeploymentEnvironmentExecutionPlacementV1(actionId, observation, hosted))
+        .resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action' });
+    }
+    await expect(resolveDeploymentEnvironmentExecutionPlacementV1(actionId, variables, hosted))
+      .resolves.toEqual({ ok: true, machineId: null, environmentId: address.environmentId });
+    // The full observation Action includes controller-only receipt and live reads. Its
+    // variables-only route must not advertise that Action as a general storage read.
+    expect(spec.serverTransport).toBeUndefined();
+  });
+
+  it.each(['set', 'remove'] as const)('places a managed provider role %s on the Environment controller', async (edit) => {
     const actionId = DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1;
     const role = { purpose: 'dataRole', targetLinkId: 'managed-provider', role: 'readOnlyPassword' };
     const input = DeploymentActionInputSchemasV1[actionId].parse({
@@ -184,6 +287,9 @@ describe('Environment controller placement', () => {
     expect(isDeploymentEnvironmentPlacementActionV1(actionId, input, 'account', {
       canPrepareAccountBindings: true,
     })).toBe(true);
+    await expect(resolveDeploymentEnvironmentExecutionPlacementV1(actionId, input, {
+      readEnvironmentController: async () => ({ ok: true, machineId: null }),
+    })).resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action' });
   });
 });
 
@@ -794,6 +900,19 @@ describe('repository-free create intent', () => {
     expect(DeploymentActionInputSchemasV1['deployments.environments.create'].safeParse({ ...input, projectSourceId: 'existing' }).success).toBe(false);
     expect(DeploymentActionInputSchemasV1['deployments.environments.create'].safeParse({ ...input,
       newProject: { ...input.newProject, owner: undefined } }).success).toBe(false);
+  });
+
+  it('carries the owner shown to the requester for an existing Project only', () => {
+    const input = { serverId: 'home', requestKey: 'create-app', name: 'App', mode: 'preview',
+      protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+      definition: { from: 'repository', ref: 'main' } };
+    const expectedOwner = { kind: 'team', teamId: 'team' };
+    expect(DeploymentActionInputSchemasV1['deployments.environments.create'].parse({
+      ...input, projectSourceId: 'existing', expectedOwner,
+    })).toMatchObject({ projectSourceId: 'existing', expectedOwner });
+    expect(DeploymentActionInputSchemasV1['deployments.environments.create'].safeParse({ ...input, expectedOwner,
+      newProject: { name: 'App project', owner: expectedOwner, requestKey: 'create-app-project' },
+    }).success).toBe(false);
   });
 });
 

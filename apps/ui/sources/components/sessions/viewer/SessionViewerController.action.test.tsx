@@ -115,6 +115,8 @@ const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useA
 const { createSessionPaneScopeId } = await import('@/components/sessions/panes/sessionPaneScopeId');
 const { useOpenSessionComputerScreen } = await import('@/components/computer/useOpenSessionComputerScreen');
 const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
 const initialState = storage.getState();
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
 let boundarySnapshot: unknown;
@@ -141,6 +143,11 @@ describe('Session viewer semantic Action ingress', () => {
       name: 'Viewer Home', serverUrl: 'https://viewer-action.test', accountId: 'alice', serverIdentityId, currentAccount: true,
     });
     const token = home.findByServerUrl('https://viewer-action.test')!.token!;
+    // The viewer offers the Browser only when the Session's own Home has it.
+    const features = createRootLayoutFeaturesResponse({ features: { browser: { enabled: true } } });
+    home.answer(serverId, '/v1/features', { body: features });
+    home.answer(serverId, '/v1/features/authenticated', { body: features });
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
     let serverPresentation: CurrentSessionPresentationStateV1 = { v: 1, hostNonce: 'viewer-host', revision: 0, statuses: [], widgets: [] };
     const ownerMetadata = createPlainSessionOwnerMetadataEnvelopeV1(SessionOwnerMetadataV1Schema.parse({
       v: 1, workspace: { path: '/viewer/project', machineId: 'machine-1' },
@@ -243,7 +250,9 @@ describe('Session viewer semantic Action ingress', () => {
       };
       const version = (loadAccountSettings(scope).version ?? 0) + 1;
       home.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: settings }, version } });
-      await act(async () => current.applySettingsForScope(scope, settings, version));
+      await act(async () => {
+          current.applySettingsForScope(scope, settings, version);
+      });
     };
     try {
       stage = 'exact binding';

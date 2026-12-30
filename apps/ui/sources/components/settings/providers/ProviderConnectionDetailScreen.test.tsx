@@ -4,7 +4,8 @@ import { StyleSheet } from 'react-native';
 import { act } from 'react-test-renderer';
 import { NavigationContext, useNavigation } from 'expo-router/build/react-navigation/native/index';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { createProviderErrorV1, providerErrorFromRpcFailure } from '@happier-dev/protocol/providers/errors';
+import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { ProviderProbeObservationIdentityV1Schema } from '@happier-dev/protocol/providers/fingerprints';
 import { SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedSavedSecretCreateInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
@@ -1249,6 +1250,43 @@ describe('ProviderConnectionDetailScreen', () => {
         expect(screen.findByTestId('provider-error-action:provider_own_machine_required')).toBeNull();
     });
 
+    it('shows the shared-machine refusal on a saved gateway even when its Account grant is on', async () => {
+        installBundledProviderDeclarationsRpcBoundary(providerHarness);
+        const saved = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_gateway',
+            source: { kind: 'contribution', contributionKey: 'happier.provider.cliproxyapi/cliproxyapi' },
+            role: 'named', displayName: 'Subscriptions', displayNameMode: 'custom',
+            deployment: { kind: 'managedLocal' }, revision: 3, createdAt: 1, updatedAt: 1 });
+        state.connection = createProviderConnectionViewFixture({ connectionId: saved.id,
+            contributionKey: 'happier.provider.cliproxyapi/cliproxyapi', revision: saved.revision, displayName: saved.displayName,
+            displayNameMode: saved.displayNameMode, role: saved.role,
+            deployment: { kind: 'managedLocal', targetMachineId: 'machine-a', effects: null } });
+        let catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [saved] });
+        const { readAccountProviderDeclarations } = await import('@/providers/catalog/accountProviderDeclarations');
+        expect(await createAccountProviderActionExecuteV1({ assertCurrent() {}, now: () => 10,
+            readCatalog: async () => ({ status: 'ready', revision: 1, catalog }),
+            readDefinitions: async () => readAccountProviderDeclarations({ kind: 'account' }),
+            writeCatalog: async (input) => { catalog = input.catalog; return { status: 'updated' }; },
+        })(parseProviderActionRequestV1('providers.connections.enabled.set', { action: 'setEnabled', connectionId: saved.id,
+            scope: 'account', enabled: true }), {})).toMatchObject({ ok: true });
+        await account.restore({ accountId: 'account-gateway-withheld', catalog, machines });
+        await account.home.selectHomes([account.serverId]);
+        await account.selectMachine(account.serverId, 'machine-a');
+        providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE, async () => ({
+            status: 'error',
+            error: providerErrorFromRpcFailure({
+                ok: false, errorCode: 'requester_account_material_unavailable', error: 'requester_account_material_unavailable',
+                details: { requirement: 'requester_account_settings' },
+                failureCause: { phase: 'requester.settings', errorCode: 'requester_account_material_unavailable',
+                    errorClass: 'Error', httpStatus: null, nativeErrorReason: REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 },
+            }, { connectionId: saved.id, machineId: 'machine-a' }),
+        }));
+        const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId={saved.id} />);
+        await waitForHomeGovernance(() => {
+            const notice = screen.findAll(node => node.props.diagnosticCode === 'requester_account_material_unavailable')[0];
+            expect(notice?.props.reason).toBe('settingsProviders.errors.encryptedProviderOnSharedMachine');
+        });
+    });
+
     it('explains why a Restricted Machine cannot check the saved connection', async () => {
         const template = buildCustomProviderTemplate({
             ...createCustomProviderDraft('openai-chat'), name: 'Acme', baseUrl: 'https://acme.test/v1',
@@ -1920,8 +1958,9 @@ describe('ProviderConnectionDetailScreen', () => {
         expect(probeProviderConnection).not.toHaveBeenCalled();
     });
 
-    it('moves Get API key into the menu once a key is saved (P2-6)', async () => {
+    it('opens both projected links beside a saved API key', async () => {
         state.connection = connection({
+            websiteUrl: 'https://provider.example.test',
             credential: {
                 required: true,
                 accountBound: true,
@@ -1931,12 +1970,16 @@ describe('ProviderConnectionDetailScreen', () => {
         });
         const { ProviderConnectionDetailScreen } = await import('./ProviderConnectionDetailScreen');
         const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId="pc_a" />);
-        const getKeyRow = screen.findAllByType(Item)
-            .find((item) => item.props.accessibilityLabel === 'settingsProviders.links.getApiKey');
-
-        expect(getKeyRow).toBeUndefined();
-        await pressAndFlush(findMenuAction(screen, 'getApiKey'));
-        expect(openUrl).toHaveBeenCalledWith('https://provider.example.test/keys');
+        const getKey = findProviderExternalLink(screen, 'settingsProviders.links.getApiKey');
+        const website = findProviderExternalLink(screen, 'settingsProviders.links.providerWebsite');
+        expect(getKey).toBeDefined();
+        expect(website).toBeDefined();
+        await pressAndFlush(getKey);
+        await pressAndFlush(website);
+        expect(openUrl.mock.calls).toEqual([
+            ['https://provider.example.test/keys'],
+            ['https://provider.example.test'],
+        ]);
         expect(run).not.toHaveBeenCalled();
     });
 
@@ -2154,7 +2197,7 @@ describe('ProviderConnectionDetailScreen', () => {
         });
     });
 
-    it.each([503, 403] as const)('reads the canonical %s Test result when the prior description has no observation identity', async status => {
+    it.each([503, 403, 402] as const)('reads the canonical %s Test result when the prior description has no observation identity', async status => {
         state.connection = connection({ probeCapability: 'catalog', probeObservationIdentity: 'probe-observation:v1:checked',
             authorized: true, grants: { accountEnabled: true, enabledMachineIds: [],
                 accountState: 'valid', machineState: 'absent', effectiveState: 'valid' },
@@ -2169,16 +2212,19 @@ describe('ProviderConnectionDetailScreen', () => {
         providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_MODELS, async () => ({
             status: 'error', error: createProviderErrorV1('provider_endpoint_unreachable'),
         }));
-        const errorCode = status === 503 ? 'provider_endpoint_unavailable' : 'provider_endpoint_unauthorized';
+        const errorCode = status === 503 ? 'provider_endpoint_unavailable'
+            : status === 403 ? 'provider_endpoint_unauthorized' : 'provider_probe_response_invalid';
+        const failureCause = { phase: 'providers.probe.request', errorClass: 'HttpStatusError', errorCode, httpStatus: status } as const;
         probeProviderConnection.mockImplementationOnce(async () => {
             checked = true;
             state.connection = connection({ ...state.connection, probeObservationIdentity: 'probe-observation:v1:checked',
                 runtime: { health: 'needs_attention', modelCount: 466, checkedAt: 200, endpoints: [{
-                    endpointTemplateId: 'openai-chat', status: status === 503 ? 'temporarily_unavailable' : 'unauthorized',
-                    activity: 'idle', observedAt: 200, errorCode, retryAt: null,
+                    endpointTemplateId: 'openai-chat',
+                    status: status === 503 ? 'temporarily_unavailable' : status === 403 ? 'unauthorized' : 'invalid_response',
+                    activity: 'idle', observedAt: 200, errorCode, retryAt: null, failureCause,
                 }] },
             });
-            return { status: 'error', error: createProviderErrorV1(errorCode) };
+            return { status: 'error', error: createProviderErrorV1(errorCode, { failureCause }) };
         });
         const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId="pc_a" />);
         await waitForHomeGovernance(() => {
@@ -2199,6 +2245,7 @@ describe('ProviderConnectionDetailScreen', () => {
             expect(meta?.find(fact => fact.key === 'status')?.text).toBe('settingsProviders.status.needsAttention');
             expect(findTestRow(screen)?.props.subtitle).toContain('connectedServicesCollection.checkedAt');
             if (status === 403) expect(findTestRow(screen)?.props.subtitle).toContain('settingsProviders.errors.unauthorizedDescription');
+            if (status === 402) expect(findTestRow(screen)?.props.subtitle).toContain('session.runtimeFailure.providerCreditRequired');
         });
     });
 
@@ -3115,6 +3162,25 @@ describe('ProviderConnectionDetailScreen', () => {
         const codex = screen.findAllByType(Item).find((item) => item.props.title === 'Codex');
         expect(codex?.props.rightElement.props.label).toBe('settingsProviders.compatibility.experimental');
         expect(codex?.props.subtitle).toBe('settingsProviders.compatibility.reasons.evidenceMissing');
+    });
+
+    it.each(['own', 'shared'] as const)('shows the saved connection compatibility reason on the %s computer', async scope => {
+        if (scope === 'shared') {
+            const shared = createMachineFixture({ ...machines.find(entry => entry.id === 'machine-a')!,
+                isShared: true, access: { custodian: { accountId: 'other-person', displayName: 'Machine owner' },
+                    role: 'use', resourceMode: 'plain', accessState: 'ready' } });
+            await account.restore({ serverIdentityId: 'srv_provider_detail', machines: [shared] });
+            await account.selectMachine(account.serverId, shared.id);
+        }
+        // The socket only reports operational status. Compatibility comes from
+        // the connection read over the Account boundary.
+        installDetailCatalog();
+        const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId="pc_a" />);
+        const disclosure = 'provider-connection-compatibility-incompatible.header';
+        await waitForHomeGovernance(() => expect(screen.findByTestId(disclosure)).not.toBeNull());
+        await screen.pressByTestIdAsync(disclosure);
+        expect(screen.findAllByType(Item).map(item => item.props.subtitle))
+            .toContain('settingsProviders.compatibility.reasons.noCompatibleProtocol');
     });
 
     it('keeps unknown compatibility fallback coverage at the presentation boundary', () => {
@@ -4377,6 +4443,54 @@ describe('ProviderConnectionDetailScreen', () => {
         expect(run).not.toHaveBeenCalled();
         expect(prompt).not.toHaveBeenCalled();
     });
+    it.each(['account', 'machine'] as const)('retries an unchanged %s header after declining the edit', async (scope) => {
+        await account.home.requireUiApproval(account.serverId, 'providers.connections.endpoint.set');
+        const template = buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-chat'),
+            name: 'Acme', baseUrl: 'https://acme.test/v1', requiresApiKey: false, catalog: 'manual' });
+        const endpointId = template.endpointTemplates[0]!.id;
+        state.connection = connection({ revision: 3, endpoints: [{
+            endpointTemplateId: endpointId, protocol: 'openai-chat', baseUrl: 'https://acme.test/v1',
+            defaultBaseUrl: 'https://acme.test/v1', accountOverrideBaseUrl: null,
+            machineOverrideBaseUrl: null, effectiveSource: 'template', defaultPublicHeaders: { 'x-request-policy': 'low' },
+        }] });
+        const stored = installDetailCatalog({ saved: ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_a',
+            source: { kind: 'custom', template }, role: 'named', displayName: 'Acme', displayNameMode: 'custom',
+            revision: 3, createdAt: 1, updatedAt: 1 }) });
+        const decision = createDeferred<boolean>();
+        confirm.mockImplementationOnce(() => decision.promise).mockResolvedValueOnce(true);
+        const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId="pc_a" />);
+        await openAdvanced(screen);
+        const editorId = `provider-connection-endpoint.${endpointId}.${scope}`;
+        await screen.pressByTestIdAsync(`${editorId}.headers.header`);
+        const fieldId = `${editorId}.header.x-request-policy`;
+        const field = () => screen.findAllByTestId(fieldId).find((node) =>
+            typeof node.props.onChangeText === 'function' && typeof node.props.onSubmitEditing === 'function');
+        expect(field()?.props.value).toBe('low');
+        await act(async () => { field()!.props.onChangeText('high'); });
+        await act(async () => { field()!.props.onSubmitEditing(); });
+        await waitForHomeGovernance(() => expect(confirm).toHaveBeenCalledOnce());
+        await act(async () => { decision.resolve(false); });
+        expect(stored.writes).toBe(0);
+        expect(run).not.toHaveBeenCalled();
+        expect(field()?.props.value).toBe('high');
+
+        await act(async () => { field()!.props.onSubmitEditing(); });
+        await waitForHomeGovernance(() => expect(confirm).toHaveBeenCalledTimes(2));
+        const edit = { endpointTemplateId: endpointId, publicHeaders: { 'x-request-policy': 'high' } };
+        if (scope === 'account') {
+            await waitForHomeGovernance(() => expect(stored.writes).toBe(1));
+            expect(stored.catalog.connections[0]?.endpointOverrides).toEqual([edit]);
+            expect(run).not.toHaveBeenCalled();
+        } else {
+            await waitForHomeGovernance(() => expect(run).toHaveBeenCalledOnce());
+            expect(run).toHaveBeenCalledWith(expect.objectContaining({
+                ...edit, action: 'setEndpointOverride', connectionId: 'pc_a', scope: 'machine', machineId: 'machine-a',
+                expectedRevision: 3,
+            }), `endpoint:machine:${endpointId}`);
+            expect(stored.writes).toBe(0);
+        }
+    });
+
     it('renames the connection through its update write, with the owner validation inline', async () => {
         state.connection = connection({ displayName: 'Acme', revision: 3 });
         const stored = installDetailCatalog();

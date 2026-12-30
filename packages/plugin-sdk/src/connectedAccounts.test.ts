@@ -214,6 +214,7 @@ const EXPECTED_EXPORTS = [
     'ClaudeSubscriptionSetupTokenEnvironmentRequestV1',
     'ConnectedAccountAuthFailureRequestV1',
     'ConnectedAccountAuthFailureRequestV1Schema',
+    'ConnectedAccountActionFormOwnOrTeamSelectionV1Schema',
     'ConnectedAccountActionFormSelectionV1',
     'ConnectedAccountActionFormSelectionV1Schema',
     'ConnectedAccountConnectionTestResult',
@@ -345,6 +346,7 @@ const EXPECTED_EXPORTS = [
     'defineAuthMaterialization',
     'findConflictingConnectedAccountAlternative',
     'isAuthenticateResult',
+    'isLongProviderRateLimitWait',
     'normalizeConnectedServiceLimitCategoryV1',
     'normalizeNonNegativeSafeMilliseconds',
     'parseCompactDurationMs',
@@ -818,6 +820,7 @@ describe('Connected Accounts final package-local projection', () => {
         expectTypeOf<Awaited<ReturnType<PublicRecoveryCredits['consume']>>>()
             .toEqualTypeOf<Readonly<{
                 status: Exclude<ProtocolConnectedServiceQuotaRecoveryCreditConsumeReceiptStatusV1, 'unknown_after_timeout'>;
+                clearedProviderLimitIds?: readonly string[];
             }>>();
         expectTypeOf<SdkConnectedAccountHttpHeadersRequest>()
             .toEqualTypeOf<ProtocolConnectedAccountHttpHeadersRequest>();

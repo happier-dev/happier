@@ -2,11 +2,11 @@ import { MMKV } from 'react-native-mmkv';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { isHomeApplicationTransportDowngrade, isHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
+import { isHomeApplicationTransportDowngrade, isHttpHomeApplicationUrl, isPrivateHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 import { HomeConnectionDescriptorV1Schema, StoredHomeConnectionDescriptorV1Schema, type HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { normalizeServerIdentityIdCapability, areServerProfileIdentifiersEquivalent as areProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
-import { resolveHomeCertificateTarget } from '@happier-dev/cli-common/homeTarget';
-import { DEFAULT_HAPPIER_CLOUD_SERVER_URL, isHappierCloudServerUrl, resolveBuildDefaultProfile } from '@happier-dev/cli-common/happierCloud';
+import { resolveHomeCertificateTarget, type HomeCertificateTarget } from '@happier-dev/cli-common/homeTarget';
+import { DEFAULT_HAPPIER_CLOUD_SERVER_URL, isHappierCloudAlphaWebapp, isHappierCloudServerUrl, resolveBuildDefaultProfile } from '@happier-dev/cli-common/happierCloud';
 import { readStorageScopeFromEnv, scopedStorageId } from '@/utils/system/storageScope';
 import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import { homeTransportFields, type HomeCarrier, type HomeTransportFields } from '@/sync/runtime/homeCarrier';
@@ -28,7 +28,7 @@ import { withHomeMutationAuthority, type HomeMutationAuthority } from './homeMut
 import { parseHomeAddressSelection, readHomeAddressSelection, resolveHomeConnectionAddress, resolveRetainedHomeAddresses, type HomeAddressSelection } from './homeAddressSelection';
 import { readOrganizationPolicy, assertOrganizationHomeSelectionAllowed, subscribeToMobileOrganizationHomeSelection } from '@/sync/domains/organizationPolicy/organizationPolicy';
 import { assertOrganizationPolicyEndpointAllowed, getOrganizationPolicyLock } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
-import { resolveDescriptorApplicationOrigin } from '@happier-dev/cli-common/homeEnrollment';
+import { resolveDescriptorApplicationOrigin, resolveHomeCarrierPreferredTransport } from '@happier-dev/cli-common/homeEnrollment';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { retainIfEqual } from '@/sync/domains/state/structuralSharing';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
@@ -166,6 +166,8 @@ let activeRuntimeTargetGeneration = 0;
 /** Another tab chose the Home this one now follows: nobody asked for it here. */
 type ActiveServerChange = Readonly<{ followsOtherTab: boolean }>;
 const activeServerListeners = new Set<(snapshot: ActiveServerSnapshot, change?: ActiveServerChange) => void>();
+// A getter can see another tab's write before storage event delivery.
+let lastPublishedActiveServerSnapshot: ActiveServerSnapshot | null = null;
 let activeServerSnapshotCache: ActiveServerSnapshot | null = null;
 /**
  * The one focused-Home transport publication. It is either URL-addressed (an
@@ -240,11 +242,21 @@ function ensureWebPersistedStateObserver(): void {
     if (!eventTarget || typeof eventTarget.addEventListener !== 'function') return;
     webPersistedStateObserverInstalled = true;
     eventTarget.addEventListener('storage', (event: StorageEvent) => {
-        if (event.key !== `${storageId()}:${STATE_KEY}` && event.key !== `${storageId()}:${HOME_DESCRIPTOR_CACHE_KEY}`) return;
+        const key = event.key === `${storageId()}:${STATE_KEY}` ? STATE_KEY
+            : event.key === `${storageId()}:${HOME_DESCRIPTOR_CACHE_KEY}` ? HOME_DESCRIPTOR_CACHE_KEY : null;
+        if (!key) return;
 
-        const previousState = persistedStateParseCache?.state ?? null;
+        const cached = persistedStateParseCache;
         const previousSnapshot = activeServerSnapshotCache;
         const nextState = readPersistedState();
+
+        // A read can advance the cache before this event arrives, even if a later write
+        // has since landed. Compare from before the event; publish from current storage.
+        const cachedValue = key === STATE_KEY ? cached?.raw : cached?.observationsRaw;
+        const previousState = event.newValue !== undefined && event.oldValue !== event.newValue
+            && event.oldValue !== (cachedValue ?? null)
+            ? readPersistedState({ key, oldValue: event.oldValue })
+            : cached?.state ?? null;
 
         const serversChanged = !previousState
             || JSON.stringify(previousState.servers) !== JSON.stringify(nextState.servers);
@@ -264,7 +276,7 @@ function ensureWebPersistedStateObserver(): void {
             || previousState.activeServerId !== nextState.activeServerId
             || previousState.activeServerIdIsExplicit !== nextState.activeServerIdIsExplicit
         ) {
-            emitActiveServerChanged(previousSnapshot, { fromOtherTab: true });
+            emitActiveServerChanged(lastPublishedActiveServerSnapshot ?? previousSnapshot, { fromOtherTab: true });
         }
     });
 }
@@ -1375,6 +1387,7 @@ function cacheProfileState(
     base: Required<PersistedServerState>,
     observationsRaw: string | undefined,
     managedHomeUrl: string | undefined,
+    remember: boolean,
 ): Required<PersistedServerState> {
     const previous = persistedStateParseCache;
     const observations = previous && previous.observationsRaw === observationsRaw
@@ -1403,13 +1416,16 @@ function cacheProfileState(
         servers[id] = projected;
     }
     const state = servers === base.servers ? base : { ...base, servers };
-    persistedStateParseCache = { raw, managedHomeUrl, base, observationsRaw, observations, state };
+    if (remember) persistedStateParseCache = { raw, managedHomeUrl, base, observationsRaw, observations, state };
     return state;
 }
 
-function readPersistedState(): Required<PersistedServerState> {
+function readPersistedState(previous?: Readonly<{
+    key: typeof STATE_KEY | typeof HOME_DESCRIPTOR_CACHE_KEY;
+    oldValue: string | null;
+}>): Required<PersistedServerState> {
     const storage = getPersistedStateStorage();
-    const raw = storage.getString(STATE_KEY);
+    const raw = previous?.key === STATE_KEY ? previous.oldValue : storage.getString(STATE_KEY);
     if (!raw) {
         const seeded = applyRuntimeSeedPolicy({});
         return {
@@ -1421,12 +1437,14 @@ function readPersistedState(): Required<PersistedServerState> {
             homeViewStateInitialized: false,
         };
     }
-    const observationsRaw = storage.getString(HOME_DESCRIPTOR_CACHE_KEY);
+    const observationsRaw = previous?.key === HOME_DESCRIPTOR_CACHE_KEY
+        ? previous.oldValue ?? undefined
+        : storage.getString(HOME_DESCRIPTOR_CACHE_KEY);
     const organizationPolicy = readOrganizationPolicy();
     const managedHomeUrl = organizationPolicy.status === 'loaded' ? organizationPolicy.policy.home?.url : undefined;
     if (persistedStateParseCache?.raw === raw && persistedStateParseCache.managedHomeUrl === managedHomeUrl) {
         if (persistedStateParseCache.observationsRaw === observationsRaw) return persistedStateParseCache.state;
-        return cacheProfileState(raw, persistedStateParseCache.base, observationsRaw, managedHomeUrl);
+        return cacheProfileState(raw, persistedStateParseCache.base, observationsRaw, managedHomeUrl, !previous);
     }
 
     try {
@@ -1509,7 +1527,7 @@ function readPersistedState(): Required<PersistedServerState> {
         // Cache even a not-yet-persisted canonical projection: mounted external-store
         // readers require stable identity for unchanged bytes. Reads stay side-effect
         // free; the next explicit mutation persists it under the existing write lock.
-        return cacheProfileState(raw, state, observationsRaw, managedHomeUrl);
+        return cacheProfileState(raw, state, observationsRaw, managedHomeUrl, !previous);
     } catch (error) {
         if (error instanceof ServerProfilesPersistenceError) throw error;
         const seeded = applyRuntimeSeedPolicy({});
@@ -1715,6 +1733,7 @@ function getWebSameOriginServerUrl(): string | null {
         if (home?.webappUrl && new URL(home.webappUrl).origin === parsed.origin) {
             return home.url;
         }
+        if (isHappierCloudAlphaWebapp(parsed.origin)) return null;
         // In stack context, the UI can be served by an Expo/Metro dev server (e.g. http://localhost:8081).
         // Do not treat the UI origin as a relay server. Only allow same-origin fallback for stack-served
         // hosts (happier-<stack>.localhost).
@@ -1756,9 +1775,12 @@ function buildActiveSnapshotFromState(
     // Navigating to a Home's own web UI names that Home, just as ?server= does.
     // Static Cloud/Metro and desktop bundle origins are not serving Homes.
     // This is ephemeral entry context; it does not persist another selection.
-    const servingHomeSelected = sameOriginUrl !== null
-        && comparableUrlKey(sameOriginUrl) === comparableUrlKey(window.location.origin)
-        && comparableUrlKey(sameOriginUrl) === comparableUrlKey(selected?.canonicalServerUrl ?? selected?.serverUrl ?? '');
+    // The web deployment can name its Home under a path on the same origin. Match that whole
+    // address, so a sibling Home never inherits the selection.
+    const configuredHome = readConfiguredServerUrlEnv();
+    const servingHomeKeys = sameOriginUrl === null || comparableUrlKey(sameOriginUrl) !== comparableUrlKey(window.location.origin) ? []
+        : [sameOriginUrl, ...(resolveHomeClientCertificateOrigin(configuredHome) === window.location.origin ? [configuredHome] : [])].map(comparableUrlKey);
+    const servingHomeSelected = servingHomeKeys.includes(comparableUrlKey(selected?.canonicalServerUrl ?? selected?.serverUrl ?? ''));
     const isSelectionExplicit = tabExplicit || state.activeServerIdIsExplicit === true || servingHomeSelected;
 
     if (selected) {
@@ -1869,7 +1891,7 @@ export function publishActiveServerRuntimeOrigin(params: Readonly<{
     };
     activeServerSnapshotCache = null;
     const snapshot = getActiveServerSnapshot();
-    notifyIndependentListeners(activeServerListeners, [snapshot], 'active_server_changed');
+    publishActiveServerSnapshot(snapshot);
     notifyIndependentListeners(runtimeOriginListeners, [snapshot], 'runtime_origin_changed');
     return true;
 }
@@ -1891,7 +1913,7 @@ export function releaseActiveServerRuntimeOrigin(params: Readonly<{
     activeRuntimeOriginLease = null;
     activeServerSnapshotCache = null;
     const snapshot = getActiveServerSnapshot();
-    notifyIndependentListeners(activeServerListeners, [snapshot], 'active_server_changed');
+    publishActiveServerSnapshot(snapshot);
     notifyIndependentListeners(runtimeOriginListeners, [snapshot], 'runtime_origin_changed');
     return true;
 }
@@ -1990,6 +2012,27 @@ function getStableActiveServerSnapshot(next: ActiveServerSnapshot): ActiveServer
     return next;
 }
 
+/**
+ * A first descriptor may change the signed audience while the selected Home keeps
+ * the exact address that supplied it. Holders of that Home can follow this publication.
+ */
+export function captureAcceptedHomeDescriptorSuccessor(
+    previous: ActiveServerSnapshot,
+    reachedAddress = previous.runtimeOrigin ?? previous.selectedConnectionAddress ?? previous.serverUrl,
+): (current: ActiveServerSnapshot) => boolean {
+    const revision = getServerProfileById(previous.serverId)?.homeConnectionDescriptor?.revision;
+    return current => current.serverId === previous.serverId
+        && (current.serverUrl === previous.serverUrl
+            || (revision === undefined && current.selectedConnectionAddress === reachedAddress))
+        && current.generation === previous.generation + 1
+        && (getServerProfileById(current.serverId)?.homeConnectionDescriptor?.revision ?? 0) > (revision ?? 0);
+}
+
+function publishActiveServerSnapshot(...args: [snapshot: ActiveServerSnapshot, change?: ActiveServerChange]): void {
+    lastPublishedActiveServerSnapshot = args[0];
+    notifyIndependentListeners(activeServerListeners, args, 'active_server_changed');
+}
+
 function emitActiveServerChanged(
     previous: ActiveServerSnapshot | null,
     options: Readonly<{ force?: boolean; fromOtherTab?: boolean }> = {},
@@ -2032,14 +2075,14 @@ function emitActiveServerChanged(
         || previous.isSelectionPolicyProvided !== next.isSelectionPolicyProvided
         || invalidateRuntimeOrigin;
     if (!materiallyChanged && !options.force) {
-        if (revisionChanged) notifyIndependentListeners(activeServerListeners, [next], 'active_server_changed');
+        if (revisionChanged) publishActiveServerSnapshot(next);
         return;
     }
     activeServerGeneration += 1;
     const emitted: ActiveServerSnapshot = getStableActiveServerSnapshot({ ...next, generation: activeServerGeneration });
     const followsOtherTab = options.fromOtherTab === true && previous !== null
         && !areServerProfileIdentifiersEquivalent(previous.serverId, emitted.serverId);
-    notifyIndependentListeners(activeServerListeners, [emitted, { followsOtherTab }], 'active_server_changed');
+    publishActiveServerSnapshot(emitted, { followsOtherTab });
 }
 
 export function listServerProfiles(): ServerProfile[] {
@@ -2097,7 +2140,12 @@ function resolveSavedHomeConnectionProfile(target: SavedHomeConnectionTarget): S
 /** The carrier policy consumes the profile owner's one selected-address reader. */
 export function getSavedHomeConnectionAddress(target: SavedHomeConnectionTarget, fallbackAddress = target.canonicalServerUrl): string {
     const profile = resolveSavedHomeConnectionProfile(target);
-    return profile ? resolveWebServerEntryOrigin(profile) ?? resolveHomeConnectionAddress(profile) : fallbackAddress;
+    return profile ? resolveSavedProfileConnectionAddress(profile) : fallbackAddress;
+}
+
+export function resolveSavedProfileConnectionAddress(profile: ServerProfile): string {
+    return readChosenHomeRuntimeOrigin(profile) ?? resolveLinkedHomeApplicationOrigin(profile)
+        ?? resolveHomeConnectionAddress(profile);
 }
 
 /** The address the web app was opened with for this Home, whether or not the Home is reached there. */
@@ -2143,21 +2191,56 @@ function projectHomeRuntimeOrigin(
         ? { runtimeOrigin, carrier: 'https' } : {};
 }
 
+function resolveLinkedHomeApplicationOrigin(profile: ServerProfile): string | undefined {
+    if (!profile.homeConnectionDescriptor || readHomeAddressSelection(profile)
+        || (profile.source !== 'qr' && profile.source !== 'url' && profile.source !== 'account-directory')) return undefined;
+    const origin = resolveDescriptorApplicationOrigin(profile.homeConnectionDescriptor);
+    return origin && isHomeApplicationTransportDowngrade(origin, profile.serverUrl) ? origin : undefined;
+}
+
+function readAnnouncedHomeAddress(profile: ServerProfile): string | null {
+    return profile.homeConnectionDescriptor ? resolveHomeRequestOrigin(profile.homeConnectionDescriptor) : null;
+}
+
+function followsDeclaredHomeAddress(profile: ServerProfile, address: string, declaredOrigin: string | null): boolean {
+    return address === declaredOrigin && isHomeApplicationTransportDowngrade(address, profile.serverUrl);
+}
+
+export function isKeptHomeAddress(profile: ServerProfile, address: string | undefined): boolean {
+    const selection = readHomeAddressSelection(profile);
+    if (selection?.useCanonical !== false || selection.enteredUrl !== address) return false;
+    return selection.selectedBy
+        ? selection.selectedBy === 'person'
+        : !followsDeclaredHomeAddress(profile, selection.enteredUrl, readAnnouncedHomeAddress(profile));
+}
+
+function readChosenHomeRuntimeOrigin(profile: ServerProfile): string | undefined {
+    return projectHomeRuntimeOrigin(profile).runtimeOrigin
+        ?? (readHomeAddressSelection(profile) ? resolveHomeConnectionAddress(profile) : undefined);
+}
+
 /** Secondary targets consume the saved descriptor or the focused snapshot's URL-only projection. */
 export function getSavedHomeConnectionSnapshot(target: SavedHomeConnectionTarget): Readonly<{
     homeConnectionDescriptor?: HomeConnectionDescriptorV1;
     runtimeOrigin?: string;
+    chosenRuntimeOrigin?: string;
+    runtimeOriginWasKept?: true;
     personalHomeBootstrapCompleted?: true;
 }> | null {
     const profile = resolveSavedHomeConnectionProfile(target);
-    const homeConnectionDescriptor = profile ? resolveHomeCarrierDescriptor(profile) : null;
-    return profile ? {
+    if (!profile) return null;
+    const homeConnectionDescriptor = resolveHomeCarrierDescriptor(profile);
+    const chosenRuntimeOrigin = readChosenHomeRuntimeOrigin(profile);
+    const runtimeOrigin = chosenRuntimeOrigin ?? resolveLinkedHomeApplicationOrigin(profile);
+    return {
         ...(homeConnectionDescriptor ? { homeConnectionDescriptor } : {}),
-        ...projectHomeRuntimeOrigin(profile),
+        ...(runtimeOrigin ? { runtimeOrigin } : {}),
+        ...(chosenRuntimeOrigin ? { chosenRuntimeOrigin } : {}),
+        ...(isKeptHomeAddress(profile, chosenRuntimeOrigin) ? { runtimeOriginWasKept: true as const } : {}),
         ...(isServerProfilePersonalHomeBootstrapCompleted(profile) && profile.serverIdentityId === target.serverIdentityId
             ? { personalHomeBootstrapCompleted: true as const }
             : {}),
-    } : null;
+    };
 }
 
 export function getServerProfilesGeneration(): number {
@@ -2214,13 +2297,20 @@ export function subscribeAccountServiceEndpoint(listener: (endpoint: AccountServ
 }
 
 export function setAccountServiceEndpoint(endpoint: AccountServiceEndpointV1): Promise<'managed' | 'saved'> {
+    return prepareAccountServiceEndpointSelection(endpoint)();
+}
+
+// Check the endpoint before credential custody changes. Publish the selection only when the caller commits it.
+export function prepareAccountServiceEndpointSelection(
+    endpoint: AccountServiceEndpointV1,
+): () => Promise<'managed' | 'saved'> {
     const policy = readOrganizationPolicy();
     assertOrganizationPolicyEndpointAllowed(policy, 'accountService', endpoint.url);
     const parsed = parseAccountServiceEndpoint(endpoint);
     if (!parsed) throw new Error('Invalid Account Service endpoint');
     // The policy already selects this service. Keep the underlying preference for policy removal.
-    if (getOrganizationPolicyLock(policy, 'accountService')) return Promise.resolve('managed');
-    return withPersistedStateMutation(() => {
+    if (getOrganizationPolicyLock(policy, 'accountService')) return () => Promise.resolve('managed');
+    return () => withPersistedStateMutation(() => {
         const state = readPersistedState();
         writePersistedState({ ...state, accountServiceEndpoint: parsed });
         notifyIndependentListeners(accountServiceEndpointListeners, [parsed], 'account_service_endpoint_changed');
@@ -2270,6 +2360,45 @@ export function buildHomeConnectionDescriptorForProfile(profile: ServerProfile):
     if (profile.descriptorProvenance === 'advisory-only') return null;
     const parsed = StoredHomeConnectionDescriptorV1Schema.safeParse(profile.homeConnectionDescriptor);
     return parsed.success ? parsed.data : null;
+}
+
+/** Project sign-in and certificate destinations from the saved Home's chosen address. */
+export function resolveSavedHomeAuthenticationAddresses(
+    profile: ServerProfile,
+    currentObservation?: (endpointUrl: string) => HomeConnectionDescriptorV1 | undefined,
+): Readonly<{
+    endpointUrl: string;
+    certificateTarget: HomeCertificateTarget;
+    certificateTargetFromObservation?: true;
+}> {
+    const endpointUrl = resolveSavedProfileConnectionAddress(profile);
+    const selection = readHomeAddressSelection(profile);
+    const savedDescriptor = buildHomeConnectionDescriptorForProfile(profile);
+    const observed = currentObservation?.(endpointUrl);
+    const useObservation = observed !== undefined && observed.homeServerIdentityId === profile.serverIdentityId
+        && comparableUrlKey(observed.canonicalServerUrl) === comparableUrlKey(profile.canonicalServerUrl ?? profile.serverUrl)
+        && (!savedDescriptor || observed.revision > savedDescriptor.revision);
+    const descriptor = useObservation ? observed : savedDescriptor;
+    const advisoryOnly = profile.descriptorProvenance === 'advisory-only' && !useObservation;
+    const keptEnteredAddress = selection?.enteredUrl === endpointUrl
+        && (!selection.useCanonical || selection.canonicalServerUrl === endpointUrl);
+    const declaredCertificateTarget = descriptor ? resolveHomeCertificateTarget({ descriptor }) : null;
+    const applicationUrlWasKept = isKeptHomeAddress(profile, endpointUrl);
+    const useKeptHttps = keptEnteredAddress && resolveHomeClientCertificateOrigin(endpointUrl) !== null
+        && (advisoryOnly || (endpointUrl !== selection.canonicalServerUrl
+            && (!descriptor || declaredCertificateTarget?.status !== 'ready'
+                || (normalizeUrl(declaredCertificateTarget.applicationUrl) === normalizeUrl(descriptor.canonicalServerUrl)
+                    && resolveHomeCarrierPreferredTransport(descriptor) === 'https'
+                    && (!applicationUrlWasKept || descriptor.endpoints.length > 1)))));
+    return {
+        endpointUrl,
+        ...(useObservation && !useKeptHttps ? { certificateTargetFromObservation: true as const } : {}),
+        certificateTarget: resolveHomeCertificateTarget({
+            applicationUrl: advisoryOnly && !useKeptHttps ? null : endpointUrl,
+            descriptor: useKeptHttps ? null : descriptor,
+            applicationUrlWasKept,
+        }),
+    };
 }
 
 /** The saved descriptor’s approved certificate gateway, if distinct from the chosen connection origin. */
@@ -2326,6 +2455,7 @@ type HomeProfileAdoptionParams = Readonly<{
     descriptorAuthority?: HomeProfileDescriptorAuthority;
     suggestedName?: string;
     addressSelection?: HomeAddressSelection;
+    reachedApplicationOrigin?: string;
 }>;
 
 export type HomeProfileAdoptionPreflight = Readonly<{
@@ -2388,8 +2518,9 @@ function adjudicateDescriptorRevision(
 const resolveHomeRequestOrigin = (descriptor: HomeConnectionDescriptorV1): string =>
     resolveDescriptorApplicationOrigin(descriptor) ?? descriptor.canonicalServerUrl;
 
-const connectionChoice = ({ createdAt, homeConnectionDescriptor, addressSelection }: ServerProfile): string =>
-    JSON.stringify([createdAt, homeConnectionDescriptor, addressSelection]);
+export const getServerProfileConnectionChoice = (profile: ServerProfile): string =>
+    JSON.stringify([profile.createdAt, profile.serverUrl, profile.canonicalServerUrl, profile.serverIdentityId,
+        profile.descriptorProvenance, profile.homeConnectionDescriptor, profile.addressSelection]);
 
 type HomeConnectionDescriptorObservation = Readonly<{
     serverUrl: string;
@@ -2454,13 +2585,18 @@ function reconcileServerProfileHomeConnectionDescriptorUnlocked(
 
     // An address the person chose stays the one in use, whatever address the Home announces.
     const selection = readHomeAddressSelection(profile);
-    const keptAddress = selection?.useCanonical === false ? selection.enteredUrl : null;
+    const retainedAddress = selection?.useCanonical === false ? selection.enteredUrl : null;
     const announcesAnotherAddress = normalizeUrl(descriptor.canonicalServerUrl) !== (profile.canonicalServerUrl ?? profile.serverUrl);
     // The Home names the address it was configured with, which need not be reachable from here. The saved one
     // works, so it stays until the announced one has answered as this Home.
     const announcedOrigin = resolveHomeRequestOrigin(descriptor);
-    if (askAnnouncedAddress && !keptAddress && !params.reachedDirectly && profile.homeConnectionDescriptor
-        && (announcesAnotherAddress || announcedOrigin !== resolveHomeRequestOrigin(profile.homeConnectionDescriptor))) {
+    const previousOrigin = readAnnouncedHomeAddress(profile);
+    const followsNewOrigin = retainedAddress !== null && !isKeptHomeAddress(profile, retainedAddress)
+        && previousOrigin !== null && announcedOrigin !== previousOrigin && announcedOrigin !== retainedAddress
+        && resolveHomeClientCertificateOrigin(retainedAddress) !== null
+        && !isHomeApplicationTransportDowngrade(retainedAddress, announcedOrigin);
+    if (askAnnouncedAddress && previousOrigin && (followsNewOrigin
+        || (!retainedAddress && !params.reachedDirectly && (announcesAnotherAddress || announcedOrigin !== previousOrigin)))) {
         if (announcesAnotherAddress) assertOrganizationHomeSelectionAllowed(descriptor.canonicalServerUrl);
         askAnnouncedAddress(announcedOrigin, profile);
         return { kind: 'unchanged', profile };
@@ -2471,8 +2607,13 @@ function reconcileServerProfileHomeConnectionDescriptorUnlocked(
     const retainEnteredAddress = profile.homeConnectionDescriptor === undefined
         && !selection
         && normalizeUrl(params.serverUrl) === profile.serverUrl
-        && profile.serverUrl !== descriptor.canonicalServerUrl;
-    const addressInUse = retainEnteredAddress ? profile.serverUrl : announcesAnotherAddress ? keptAddress : null;
+        && profile.serverUrl !== descriptor.canonicalServerUrl
+        && (!isPrivateHttpHomeApplicationUrl(profile.serverUrl) || previouslyChosePrivateHttpHomeAddress(profile));
+    // The Home just answered at this computer's own address, however that address was first opened.
+    const answeredOnThisComputer = !profile.homeConnectionDescriptor && !selection && !params.reachedDirectly
+        && !announcesAnotherAddress && normalizeUrl(params.serverUrl) === profile.serverUrl && isLoopbackServerUrl(profile.serverUrl);
+    const addressInUse = followsNewOrigin ? announcedOrigin
+        : retainEnteredAddress || answeredOnThisComputer ? profile.serverUrl : announcesAnotherAddress ? retainedAddress : null;
     const updated = adoptHomeProfileWithOptionsUnlocked({
         descriptor,
         source: profile.source ?? 'manual',
@@ -2484,7 +2625,10 @@ function reconcileServerProfileHomeConnectionDescriptorUnlocked(
                 serverIdentityId: observedIdentity,
                 enteredUrl: addressInUse,
                 canonicalServerUrl: descriptor.canonicalServerUrl,
-                useCanonical: false,
+                useCanonical: answeredOnThisComputer,
+                ...(retainEnteredAddress ? {} : {
+                    selectedBy: isKeptHomeAddress(profile, addressInUse) ? 'person' : 'automatic',
+                }),
             },
         } : {}),
     }, { cacheObservedDescriptor: true });
@@ -2507,7 +2651,7 @@ export async function reconcileServerProfileHomeConnectionDescriptor(
             await withPersistedStateMutation(() => {
                 // The answer can take long. What the person did with this Home meanwhile outranks the announcement.
                 const current = getServerProfileById(askedFor.id);
-                if (current && connectionChoice(current) === connectionChoice(askedFor)) {
+                if (current && getServerProfileConnectionChoice(current) === getServerProfileConnectionChoice(askedFor)) {
                     reconcileServerProfileHomeConnectionDescriptorUnlocked(params);
                 }
             });
@@ -2520,6 +2664,7 @@ type ResolvedHomeProfileAdoption = Readonly<{
     serverIdentityId: string | null;
     state: Required<PersistedServerState>;
     existing: ServerProfile | null;
+    reachedAddressSelection?: HomeAddressSelection;
     descriptorAdjudication: DescriptorRevisionAdjudication | null;
 }>;
 
@@ -2560,6 +2705,16 @@ function resolveHomeProfileAdoption(
     const byUrlProfiles = findProfilesByEquivalentUrl(state.servers, url).filter(
         (profile) => !isOtherIdentifiedHomeAtLoopbackUrl(url, identity, profile),
     );
+    const reached = params.reachedApplicationOrigin ? normalizeUrl(params.reachedApplicationOrigin) : '';
+    const reachedHttps = identity && strictDescriptor && params.descriptorAuthority !== 'advisory'
+        && isHomeApplicationTransportDowngrade(reached, url) ? reached : undefined;
+    if (reachedHttps) {
+        const savedAtReached = findProfilesByEquivalentUrl(state.servers, reachedHttps);
+        byUrlProfiles.push(...savedAtReached);
+        if (savedAtReached.length && byUrlProfiles.length > 1) {
+            throw new HomeProfileAdoptionConflictError('identity_mismatch');
+        }
+    }
     const byUrl = byUrlProfiles[0] ?? null;
     if (identity && byIdentity.length > 1) throw new Error('Ambiguous Home identity');
     const conflictingProfile = identity ? byUrlProfiles.find((profile) => (
@@ -2582,15 +2737,28 @@ function resolveHomeProfileAdoption(
     ) {
         throw new Error('Exact Home descriptor is required to change this Home connection');
     }
+    // Enrollment can confirm the saved HTTPS route or reach a moved gateway that was selected automatically.
+    const previousSelection = existing ? readHomeAddressSelection(existing) : undefined;
+    const reachedAddressSelection: HomeAddressSelection | undefined = !params.addressSelection && identity && reachedHttps && existing
+        && (comparableUrlKey(resolveHomeConnectionAddress(existing)) === comparableUrlKey(reachedHttps)
+            || (previousSelection?.selectedBy === 'automatic' && previousSelection.useCanonical === false
+                && resolveHomeClientCertificateOrigin(previousSelection.enteredUrl) !== null
+                && 'endpoints' in descriptor && reachedHttps === resolveHomeRequestOrigin(descriptor)))
+        ? {
+            serverIdentityId: identity, canonicalServerUrl: url, enteredUrl: reachedHttps, useCanonical: false,
+            selectedBy: isKeptHomeAddress(existing, reachedHttps) ? 'person' : 'automatic',
+        }
+        : undefined;
+    const addressSelection = params.addressSelection ?? reachedAddressSelection;
     let descriptorAdjudication: DescriptorRevisionAdjudication | null;
     const selectedUrl = resolveHomeConnectionAddress({
         serverUrl: url,
         serverIdentityId: identity,
-        addressSelection: params.addressSelection ?? existing?.addressSelection,
+        addressSelection: addressSelection ?? existing?.addressSelection,
     });
     // An address passed with the adoption is the person's choice; only an offered one may not lower the transport.
     if (existing && ((!params.addressSelection && isHomeApplicationTransportDowngrade(resolveHomeConnectionAddress(existing), selectedUrl))
-        || (existing.homeConnectionDescriptor
+        || (!reachedAddressSelection && existing.homeConnectionDescriptor
             && isHomeApplicationTransportDowngrade(existing.homeConnectionDescriptor.canonicalServerUrl, url)))) {
         descriptorAdjudication = 'unchanged';
     } else if (parsedCanonicalDescriptor.success && existing) {
@@ -2620,10 +2788,10 @@ function resolveHomeProfileAdoption(
     const retainedCanonicalUrl = existing && (descriptorAdjudication === 'unchanged' || descriptorAdjudication === 'stale')
         ? existing.canonicalServerUrl ?? existing.serverUrl
         : url;
-    if (params.addressSelection && !readHomeAddressSelection({
+    if (addressSelection && !readHomeAddressSelection({
         serverUrl: retainedCanonicalUrl,
         serverIdentityId: identity,
-        addressSelection: params.addressSelection,
+        addressSelection,
     })) {
         throw new HomeProfileAdoptionConflictError('address_selection_mismatch');
     }
@@ -2633,6 +2801,7 @@ function resolveHomeProfileAdoption(
         serverIdentityId: identity,
         state,
         existing,
+        reachedAddressSelection,
         descriptorAdjudication,
     };
 }
@@ -2668,6 +2837,40 @@ export function preflightHomeProfileAdoption(
     };
 }
 
+function previouslyChosePrivateHttpHomeAddress(profile: ServerProfile): boolean {
+    return profile.lastUsedAt > 0 || profile.source === 'manual' || profile.source === 'legacy' || profile.source === 'preconfigured'
+        || resolveWebServerEntryOrigin(profile) === resolveHomeConnectionAddress(profile);
+}
+
+function retainFirstHomeApplicationAddress(params: Readonly<{
+    serverIdentityId: string;
+    canonicalServerUrl: string;
+    reachedApplicationOrigin?: string;
+    existing: ServerProfile | null;
+    applicationOrigin: string | null;
+}>): { addressSelection?: HomeAddressSelection } {
+    const savedOrigin = params.existing ? resolveHomeConnectionAddress(params.existing) : undefined;
+    // Anonymous identity discovery also writes URL-only profiles. An address the device used
+    // or the person configured can retain HTTP when its first descriptor arrives.
+    const keepsSavedHttp = params.existing && savedOrigin && (isPrivateHttpHomeApplicationUrl(savedOrigin) || isLoopbackServerUrl(savedOrigin))
+        && previouslyChosePrivateHttpHomeAddress(params.existing)
+        // On this computer the Home stays reachable without its private connection.
+        && (params.applicationOrigin ? isHomeApplicationTransportDowngrade(params.applicationOrigin, savedOrigin) : isLoopbackServerUrl(savedOrigin))
+        && !(params.reachedApplicationOrigin && isHomeApplicationTransportDowngrade(params.reachedApplicationOrigin, savedOrigin));
+    const reachedOrigin = params.reachedApplicationOrigin ?? savedOrigin;
+    const applicationOrigin = reachedOrigin && isHomeApplicationTransportDowngrade(reachedOrigin, params.canonicalServerUrl)
+        ? reachedOrigin : params.applicationOrigin;
+    const enteredUrl = normalizeUrl((keepsSavedHttp ? savedOrigin : applicationOrigin) ?? '');
+    if (!enteredUrl || (!keepsSavedHttp && !isHomeApplicationTransportDowngrade(enteredUrl, params.canonicalServerUrl))) return {};
+    return { addressSelection: {
+        serverIdentityId: params.serverIdentityId,
+        canonicalServerUrl: params.canonicalServerUrl,
+        enteredUrl,
+        useCanonical: enteredUrl === params.canonicalServerUrl,
+        ...(keepsSavedHttp ? {} : { selectedBy: 'automatic' }),
+    } };
+}
+
 function adoptHomeProfileWithOptionsUnlocked(
     params: HomeProfileAdoptionParams,
     options: Readonly<{ completePersonalHomeBootstrap?: true; cacheObservedDescriptor?: true }> = {},
@@ -2678,11 +2881,12 @@ function adoptHomeProfileWithOptionsUnlocked(
         serverIdentityId: identity,
         state,
         existing,
+        reachedAddressSelection,
         descriptorAdjudication,
     } = resolveHomeProfileAdoption(params);
     // A refresh of an established address only advances observed transport facts.
     // Initial authority and address changes still commit to the saved profile.
-    if (options.cacheObservedDescriptor && descriptorAdjudication === 'apply' && 'endpoints' in descriptor
+    if (options.cacheObservedDescriptor && !params.addressSelection && descriptorAdjudication === 'apply' && 'endpoints' in descriptor
         && existing?.homeConnectionDescriptor && existing.descriptorProvenance !== 'advisory-only'
         && existing.canonicalServerUrl === url && existing.serverUrl === url) {
         const previousSnapshot = getActiveServerSnapshot();
@@ -2753,6 +2957,7 @@ function adoptHomeProfileWithOptionsUnlocked(
     // An unbound configured URL still needs its first identity adoption, and a newly opened link brings its own facts.
     const selectionOnly = existing && existing.serverIdentityId === identity && params.addressSelection
         && !(params.descriptorAuthority === 'advisory' && acceptsDescriptorSnapshot)
+        && !(options.cacheObservedDescriptor && descriptorAdjudication === 'apply')
         && comparableUrlKey(existing.canonicalServerUrl ?? existing.serverUrl) === comparableUrlKey(url);
     const updated: ServerProfile = selectionOnly ? {
         ...profile, addressSelection: params.addressSelection,
@@ -2781,6 +2986,18 @@ function adoptHomeProfileWithOptionsUnlocked(
             : {}),
         ...publicEndpointFacts,
         ...transportFacts,
+        ...(reachedAddressSelection && acceptsDescriptorSnapshot ? { addressSelection: reachedAddressSelection } : {}),
+        ...(!reachedAddressSelection && !params.addressSelection && !readHomeAddressSelection(profile) && !profile.homeConnectionDescriptor
+            && identity && acceptsDescriptorSnapshot && descriptorEndpoints
+            && params.descriptorAuthority !== 'advisory' && !options.completePersonalHomeBootstrap
+            ? retainFirstHomeApplicationAddress({
+                serverIdentityId: identity,
+                canonicalServerUrl: url,
+                reachedApplicationOrigin: params.reachedApplicationOrigin,
+                existing,
+                applicationOrigin: resolveDescriptorApplicationOrigin({ endpoints: descriptorEndpoints, canonicalServerUrl: url }),
+            })
+            : {}),
         // Provenance marker: advisory authority minting a fresh placeholder records it; an establishing
         // authority clears it with the description it brings. An address alone, or the stored description
         // handed back, confirms nothing about what a link said.
@@ -3352,9 +3569,10 @@ export function getActiveServerSnapshot(): ActiveServerSnapshot {
 }
 
 export function subscribeActiveServer(listener: (snapshot: ActiveServerSnapshot, change?: ActiveServerChange) => void): () => void {
-    // Establish the comparison basis before the web storage observer can receive
-    // its first cross-tab write. Subscription itself does not publish.
-    getActiveServerSnapshot();
+    // The first listener starts from the current Home. Later subscribers leave
+    // any pending storage event for the existing listeners to observe.
+    const snapshot = getActiveServerSnapshot();
+    if (activeServerListeners.size === 0) lastPublishedActiveServerSnapshot = snapshot;
     activeServerListeners.add(listener);
     ensureWebPersistedStateObserver();
     return () => {
@@ -3478,6 +3696,7 @@ export function resetServerProfilesRuntimeForTests(options?: Readonly<{ preserve
         serverProfilesGeneration = 0;
     }
     activeServerSnapshotCache = null;
+    lastPublishedActiveServerSnapshot = null;
     activeServerSnapshotBasis = null;
     activeRuntimeOriginLease = null;
     admittedWebServerEntry = null;

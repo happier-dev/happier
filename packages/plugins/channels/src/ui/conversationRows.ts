@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { isPluginError } from '@happier-dev/plugin-sdk';
+import type { ChannelsCollectionUpdateRequired } from '../collectionUpdateRequired.js';
 import type { ResourceContent } from '@happier-dev/plugin-sdk/ui';
 import {
   useLivePluginResource,
@@ -10,6 +12,7 @@ import {
 } from '@happier-dev/plugin-ui';
 import {
   CONVERSATION_CORE_PLUGIN_ID_V1,
+  ConversationCloudEmailConnectionV1Schema,
   conversationSessionBindingDeliveryModeForOmittedFieldV1,
   ConversationRecommendedRecoveryV1Schema,
 } from '@happier-dev/channels-protocol/v1';
@@ -101,18 +104,14 @@ export type ParsedConnections =
   | Readonly<{ kind: 'ready'; connections: readonly ChannelsConnection[] }>
   | Readonly<{
     kind: 'invalid';
-    /**
-     * The Resource's own typed status. `updateRequired`: this machine must update before it can read connections.
-     * `contractConflict`: the Account saved the same data version in another format, which updating this machine alone may not repair.
-     */
-    reason: 'contentType' | 'invalidJson' | 'shape' | 'connection' | 'updateRequired' | 'contractConflict';
+    reason: 'contentType' | 'invalidJson' | 'shape' | 'connection' | ChannelsCollectionRefusal;
   }>;
 
 export type ParsedBindings =
   | Readonly<{ kind: 'ready'; bindings: readonly ChannelsBinding[] }>
   | Readonly<{
     kind: 'invalid';
-    reason: 'contentType' | 'invalidJson' | 'shape' | 'binding' | 'updateRequired' | 'contractConflict';
+    reason: 'contentType' | 'invalidJson' | 'shape' | 'binding' | ChannelsCollectionRefusal;
   }>;
 
 /**
@@ -285,6 +284,7 @@ export function parseConnection(value: unknown): ChannelsConnection | undefined 
   const sharedEndpointInputModes = parseSharedEndpointInputModes(value.sharedEndpointInputModes);
   const privateChatPairing = value.privateChatPairing;
   const webhookEndpointId = value.webhookEndpointId;
+  const cloudEmail = ConversationCloudEmailConnectionV1Schema.optional().safeParse(value.cloudEmail);
   const bestEffortBeforeDurableAdmission = value.attention.bestEffortBeforeDurableAdmission;
   const oldTransportStopUnconfirmed = value.attention.oldTransportStopUnconfirmed;
   const acceptedPossibleLoss = value.attention.acceptedPossibleLoss;
@@ -323,6 +323,7 @@ export function parseConnection(value: unknown): ChannelsConnection | undefined 
     ...(sharedEndpointInputModes === undefined ? {} : { sharedEndpointInputModes }),
     ...(privateChatPairing === undefined ? {} : { privateChatPairing }),
     ...(webhookEndpointId === undefined ? {} : { webhookEndpointId }),
+    ...(cloudEmail.success && cloudEmail.data ? { cloudEmail: cloudEmail.data } : {}),
     enabled,
     deletionState,
     attention: {
@@ -476,11 +477,20 @@ export function parseBinding(value: unknown): ChannelsBinding | undefined {
 }
 
 /** The typed Collection refusal a Channels Resource returns in place of its rows (collectionUpdateRequired.ts). */
-function parseCollectionRefusal(decoded: unknown): 'updateRequired' | 'contractConflict' | undefined {
+function parseCollectionRefusal(decoded: unknown): ChannelsCollectionRefusal | undefined {
   if (!isRecord(decoded) || !isRecord(decoded.status) || decoded.status.kind !== 'updateRequired') return undefined;
-  if (decoded.status.code === 'collection_update_required') return 'updateRequired';
-  if (decoded.status.code === 'plugin_collection_contract_conflict') return 'contractConflict';
-  return undefined;
+  return readChannelsCollectionRefusal(decoded.status.code);
+}
+
+export type ChannelsCollectionRefusal = ChannelsCollectionUpdateRequired['code'];
+
+export function readChannelsCollectionRefusal(code: unknown): ChannelsCollectionRefusal | undefined {
+  return code === 'collection_update_required' || code === 'plugin_collection_contract_conflict' ? code : undefined;
+}
+
+export function projectAccountCollectionReadError(error: unknown, message: string): NonNullable<ResourcePresentation['error']> {
+  // Retain the stable refusal without displaying transport diagnostics.
+  return isPluginError(error) ? { message, code: error.code, retryable: error.retryable } : { message };
 }
 
 export function parseBindingsValue(decoded: unknown): ParsedBindings {
@@ -549,6 +559,7 @@ export function useAccountLocalBindingRows(
   signal: AbortSignal,
   sessionId?: string,
 ): Readonly<AccountLocalBindingReadState & { refresh: () => void; publishBinding: (binding: ChannelsBinding) => void }> {
+  const dataClient = usePluginUiDataClient();
   const [refreshRevision, setRefreshRevision] = React.useState(0);
   const [state, setState] = React.useState<AccountLocalBindingReadState>(
     ACCOUNT_LOCAL_BINDING_INITIAL_STATE,
@@ -558,6 +569,33 @@ export function useAccountLocalBindingRows(
   if (useReplacedAccountCollectionScope([collection, sessionId])) {
     setState(ACCOUNT_LOCAL_BINDING_INITIAL_STATE);
   }
+
+  const refresh = React.useCallback(() => {
+    setRefreshRevision((current) => current + 1);
+  }, []);
+
+  React.useEffect(() => {
+    if (signal.aborted) return;
+    let watch: Readonly<{ dispose(): void }> | undefined;
+    const controller = new AbortController();
+    const dispose = () => {
+      controller.abort();
+      watch?.dispose();
+    };
+    signal.addEventListener('abort', dispose, { once: true });
+    void dataClient.watchAccountData({ kind: 'collection', collectionId: CHANNEL_STATE_COLLECTION.id }, () => {
+      if (!controller.signal.aborted) refresh();
+    }, { signal: controller.signal }).then(opened => {
+      if (controller.signal.aborted) opened.dispose();
+      else watch = opened;
+    }, () => {
+      // The direct reader and its explicit refresh still work without observation.
+    });
+    return () => {
+      signal.removeEventListener('abort', dispose);
+      if (!controller.signal.aborted) dispose();
+    };
+  }, [dataClient, refresh, signal]);
 
   React.useEffect(() => {
     let retired = false;
@@ -585,7 +623,7 @@ export function useAccountLocalBindingRows(
           },
         });
       },
-      () => {
+      (error) => {
         if (retired || signal.aborted) return;
         setState((previous) => {
           const hasLastKnownGood = previous.bindings !== undefined;
@@ -595,9 +633,7 @@ export function useAccountLocalBindingRows(
               pending: 'idle',
               freshness: hasLastKnownGood ? 'stale' : 'unknown',
               subscription: 'unsupported',
-              // The underlying Data diagnostic can include transport facts.
-              // This consumer exposes only its stable user-facing state.
-              error: { message: 'Account-local binding policy could not be read.' },
+              error: projectAccountCollectionReadError(error, 'Account-local binding policy could not be read.'),
             },
           };
         });
@@ -609,9 +645,6 @@ export function useAccountLocalBindingRows(
     };
   }, [collection, refreshRevision, sessionId, signal]);
 
-  const refresh = React.useCallback(() => {
-    setRefreshRevision((current) => current + 1);
-  }, []);
   const publishBinding = React.useCallback((binding: ChannelsBinding) => {
     if (signal.aborted) return;
     setState((previous) => {
@@ -658,6 +691,7 @@ export function useAccountLocalConnectionRows(input: Readonly<{
     void readConversationConnectionManagementRows({
       collection: input.stateCollection,
       signal: input.signal,
+      includeEmailConsentEndpoint: true,
     }).then(async (result) => {
       if (retired || input.signal.aborted) return;
       const connections: ChannelsConnection[] = await projectConversationConnectionDeliveryAttention({
@@ -674,7 +708,7 @@ export function useAccountLocalConnectionRows(input: Readonly<{
           subscription: 'unsupported',
         },
       });
-    }).catch(() => {
+    }).catch((error) => {
       if (retired || input.signal.aborted) return;
       setState((previous) => {
         const hasLastKnownGood = previous.connections !== undefined;
@@ -684,7 +718,7 @@ export function useAccountLocalConnectionRows(input: Readonly<{
             pending: 'idle',
             freshness: hasLastKnownGood ? 'stale' : 'unknown',
             subscription: 'unsupported',
-            error: { message: 'Account-local connection policy could not be read.' },
+            error: projectAccountCollectionReadError(error, 'Account-local connection policy could not be read.'),
           },
         };
       });

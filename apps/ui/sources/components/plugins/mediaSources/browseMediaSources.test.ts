@@ -67,7 +67,10 @@ it('lists, searches and acquires installed packs and Home photos for the mounted
         rights: { label: 'CC BY 4.0', termsUrl: 'https://creativecommons.org/licenses/by/4.0/' }, credit: { text: 'Ada Example' } }, { storeCopy: { lineage: {
         source: { sourceId: 'community', itemId: 'ships', version: '2' }, baseContentHash: 'a'.repeat(64) } } });
     const faces = pack('11111111-1111-4111-8111-000000010002', 'Faces', { itemType: 'sticker', items: members('face', 1) });
-    fixture.inventory.push(ships, faces);
+    const sharedPack = { ...pack('11111111-1111-4111-8111-000000010003', 'Shared faces', {
+        itemType: 'sticker', items: members('shared face', 1),
+    }), ownerAccountId: 'another-account', access: 'view' as const };
+    fixture.inventory.push(ships, faces, sharedPack);
     let serverId: string | undefined;
     try {
         const accountLifetime = captureActiveServerAccountScopeLifetime();
@@ -96,6 +99,7 @@ it('lists, searches and acquires installed packs and Home photos for the mounted
         if (first.kind !== 'results') throw new Error('Expected installed stickers');
         expect(packBodies()).toEqual([ships.id]);
         expect(first.items[0]).toMatchObject({ label: 'ship 0', collection: ships.id, previewUrl: 'data:image/png;base64,Z2lm', credit: { text: 'Ada Example' } });
+        expect(first.collections?.find(entry => entry.id === sharedPack.id)).toEqual({ id: sharedPack.id, title: 'Shared faces' });
         const rest = await browse({ op: 'search', ...packs, query: 'ship', collection: ships.id, cursor: first.nextCursor });
         if (rest.kind !== 'results') throw new Error('Expected the next sticker page');
         expect(new Set([...first.items, ...rest.items].map(item => item.label)).size).toBe(60);
@@ -109,7 +113,9 @@ it('lists, searches and acquires installed packs and Home photos for the mounted
         const all = await browse({ op: 'search', ...packs, query: '' });
         if (all.kind !== 'results') throw new Error('Expected the pack collection list');
         expect([...all.collections ?? []].sort((a, b) => a.id.localeCompare(b.id))).toMatchObject([
-            { id: ships.id, title: 'Ships', itemCount: 60, rights: { label: 'CC BY 4.0' } }, { id: faces.id, title: 'Faces', own: true }]);
+            { id: ships.id, title: 'Ships', itemCount: 60, rights: { label: 'CC BY 4.0' } },
+            { id: faces.id, title: 'Faces', own: true }, { id: sharedPack.id, title: 'Shared faces', itemCount: 1 } ]);
+        expect(all.collections?.find(entry => entry.id === sharedPack.id)).not.toHaveProperty('own');
         expect(all.collections?.find(entry => entry.id === ships.id)).not.toHaveProperty('own');
         expect(await browse({ op: 'acquire', ...packs, itemRef: first.items[0]!.itemRef })).toEqual({ kind: 'bytes', mediaType: 'image/png',
             contentBase64: 'Z2lm', rights: { label: 'CC BY 4.0', termsUrl: 'https://creativecommons.org/licenses/by/4.0/' }, credit: { text: 'Ada Example' } });
@@ -158,10 +164,13 @@ it('browses Store art before installing anything and places one credited member 
         expect(await browse({ op: 'search', ...art, query: 'tulip' })).toMatchObject({
             kind: 'refused', code: 'unreachable', message: expect.stringContaining(t('settingsPlugins.surfaces.storeTitle')),
         });
+        expect(await browse({ op: 'search', ...art, query: 'Humaaans' })).toMatchObject({
+            kind: 'results', collections: expect.arrayContaining([expect.objectContaining({ title: 'Humaaans' })]),
+        });
         unavailable = false;
         const page = await browse({ op: 'search', ...art, query: 'tulip' });
         expect(page).toMatchObject({ kind: 'results', items: [{ label: 'Red tulip', previewUrl: 'data:image/png;base64,Z2lm' }],
-            collections: [{ title: 'flora', rights: { label: 'CC BY' } }] });
+            collections: expect.arrayContaining([expect.objectContaining({ title: 'flora', rights: { label: 'CC BY' } })]) });
         if (page.kind !== 'results') throw new Error('Expected Store art');
         expect(reads).toEqual(['/v1/community-index/listings/flora/versions/2']);
         const itemRef = page.items[0]!.itemRef;

@@ -1,12 +1,12 @@
 import type { ResolvedAgentCatalogEntry } from '@/agents/backendCatalog/agentCatalogProjection';
 import type { MachineAgent, MachineAgentState } from '@/agents/machineAgents/machineAgentTypes';
 import type { MachineAgentsSnapshot } from '@/agents/machineAgents/machineAgentInventoryStore';
-import { resolveMachineAgentPickerPlacement } from '@/components/machines/agents/machineAgentPresentation';
+import { resolveMachineAgentPickerPlacement, wasMachineAgentLastSeenAbsent } from '@/components/machines/agents/machineAgentPresentation';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import type { AcpBackendDefinitionV1 } from '@happier-dev/protocol/acp/catalog/settingsV1';
 
 /** `installsOnFirstUse`: a registry agent not on this machine yet; a session's first start installs it. */
-export type AgentCollectionRowStatus = MachineAgentState | 'disabled' | 'installsOnFirstUse';
+export type AgentCollectionRowStatus = MachineAgentState | 'disabled' | 'installsOnFirstUse' | 'lastSeenNotInstalled';
 
 /** An Account ACP definition listed with the agents (a registry agent), with its resolved catalog presentation. */
 export type AgentCollectionDefinition = Readonly<{ definition: AcpBackendDefinitionV1; entry: ResolvedAgentCatalogEntry }>;
@@ -18,6 +18,7 @@ export type AgentCollectionRow = Readonly<{
     /** Set for a registry agent: it opens its definition, not a catalog agent route. */
     definition?: AcpBackendDefinitionV1;
     status: AgentCollectionRowStatus;
+    unplaced?: boolean;
     signIn: MachineAgent['signIn'] | null;
     /** The own connection the Agent starts through here, while its sign-in is missing. */
     ownConnection?: MachineAgent['ownConnection'];
@@ -60,19 +61,23 @@ export function buildAgentCollection(params: Readonly<{
     const entries = params.entries.filter((entry) => !isCustomAcpAgentEntry(entry));
     for (const entry of entries) {
         const agent = agentsById.get(entry.agentId);
-        if (entry.agentId !== params.selectedAgentId
-            && resolveMachineAgentPickerPlacement(agent ?? null, null, inventory).group === 'pending') {
-            waiting.push({ key: entry.agentId, entry, status: 'unknown', signIn: null, trouble: false });
+        const placement = resolveMachineAgentPickerPlacement(agent ?? null, null, entry.agentId === params.selectedAgentId ? undefined : inventory);
+        if (placement.group === 'pending') {
+            waiting.push({ key: entry.agentId, entry, status: 'checking', signIn: null, trouble: false });
             continue;
         }
         if (agent?.state === 'notInstalled' || agent?.state === 'unsupported') {
             available.push({ key: entry.agentId, entry, status: agent.state, signIn: agent.signIn, trouble: false });
             continue;
         }
+        if (agent && wasMachineAgentLastSeenAbsent(agent)) {
+            available.push({ key: entry.agentId, entry, status: 'lastSeenNotInstalled', signIn: agent.signIn, trouble: false });
+            continue;
+        }
         const status: AgentCollectionRowStatus = entry.enabled === false
             ? 'disabled'
             : agent?.state ?? 'unknown';
-        onMachine.push({ key: entry.agentId, entry, status, signIn: agent?.signIn ?? null, ownConnection: agent?.ownConnection, trouble: status !== 'disabled' && agent?.signInTrouble === true });
+        onMachine.push({ key: entry.agentId, entry, status, unplaced: placement.group === 'unplaced', signIn: agent?.signIn ?? null, ownConnection: agent?.ownConnection, trouble: status !== 'disabled' && agent?.signInTrouble === true });
     }
     const definitions = (params.definitions ?? []).filter(({ definition }) => !isCommandAgentDefinition(definition));
     const agentsByDefinition = new Map(params.agents.flatMap((agent) => (agent.definitionId ? [[agent.definitionId, agent] as const] : [])));
@@ -80,22 +85,27 @@ export function buildAgentCollection(params: Readonly<{
         const key = `definition:${definition.id}`;
         const agent = agentsByDefinition.get(definition.id);
         // A registry Agent waits like any other: with no answer yet it is neither on the Machine nor to install.
-        if (key !== params.selectedAgentId && entry.agentId !== params.selectedAgentId
-            && resolveMachineAgentPickerPlacement(agent ?? null, null, inventory).group === 'pending') {
-            waiting.push({ key, entry, definition, status: 'unknown', signIn: null, trouble: false });
+        const selected = key === params.selectedAgentId || entry.agentId === params.selectedAgentId;
+        const placement = resolveMachineAgentPickerPlacement(agent ?? null, null, selected ? undefined : inventory);
+        if (placement.group === 'pending') {
+            waiting.push({ key, entry, definition, status: 'checking', signIn: null, trouble: false });
             continue;
         }
         if (!agent || agent.state === 'notInstalled' || agent.state === 'unsupported') {
-            available.push({ key, entry, definition, status: agent?.state === 'unsupported' ? 'unsupported' : 'installsOnFirstUse', signIn: agent?.signIn ?? null, trouble: false });
+            available.push({ key, entry, definition, status: agent?.state === 'unsupported' ? 'unsupported' : 'installsOnFirstUse', unplaced: placement.group === 'unplaced', signIn: agent?.signIn ?? null, trouble: false });
+            continue;
+        }
+        if (wasMachineAgentLastSeenAbsent(agent)) {
+            available.push({ key, entry, definition, status: 'lastSeenNotInstalled', signIn: agent.signIn, trouble: false });
             continue;
         }
         const status: AgentCollectionRowStatus = entry.enabled === false ? 'disabled' : agent.state;
-        onMachine.push({ key, entry, definition, status, signIn: agent.signIn, ownConnection: agent.ownConnection, trouble: status !== 'disabled' && agent.signInTrouble === true });
+        onMachine.push({ key, entry, definition, status, unplaced: placement.group === 'unplaced', signIn: agent.signIn, ownConnection: agent.ownConnection, trouble: status !== 'disabled' && agent.signInTrouble === true });
     }
     return filterAgentCollectionByQuery({ onMachine, available, waiting, total: entries.length + definitions.length }, params.query);
 }
 
-export type AgentCollectionGroupKey = 'onMachine' | 'available' | 'enabled' | 'more' | 'waiting';
+export type AgentCollectionGroupKey = 'onMachine' | 'available' | 'enabled' | 'more' | 'waiting' | 'late';
 export type AgentCollectionGroup = Readonly<{ key: AgentCollectionGroupKey; rows: readonly AgentCollectionRow[] }>;
 
 /**

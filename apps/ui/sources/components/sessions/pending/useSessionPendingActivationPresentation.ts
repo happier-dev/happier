@@ -4,8 +4,8 @@ import { readSessionStopHoldCauseV1, resolveSessionAutoResumeAdmissionV1 } from 
 import type { ManagedWakeProjection } from '@/sync/domains/pending/managedWakeProjection';
 import { useStorage } from '@/sync/domains/state/storage';
 import type { PendingMessage, Session } from '@/sync/domains/state/storageTypes';
-import { resolvePendingActivationBanner } from './resolvePendingActivationBanner';
-import { resolveSessionDeliveryFailure } from './pendingMessageVisualState';
+import { readReplacedMachinePendingActivation, resolvePendingActivationBanner } from './resolvePendingActivationBanner';
+import { findSessionDeliveryFailureMessage, resolveSessionDeliveryFailure } from './pendingMessageVisualState';
 
 const EMPTY_STORAGE_SCOPE = Object.freeze({});
 
@@ -17,7 +17,7 @@ const EMPTY_STORAGE_SCOPE = Object.freeze({});
  */
 export function useSessionPendingActivationPresentation(input: Readonly<{
     sessionId: string;
-    session: Pick<Session, 'active' | 'activeAt' | 'archivedAt' | 'pendingActivationAuthorization' | 'pendingActivationFailureDetails' | 'lastRuntimeIssue' | 'runtimePlacement'>;
+    session: Pick<Session, 'active' | 'activeAt' | 'archivedAt' | 'pendingActivationAuthorization' | 'pendingActivationFailureDetails' | 'lastRuntimeIssue' | 'runtimePlacement' | 'replacementContinuation'>;
     /** The Session's owner metadata view (explicit stop lives there); null when unreadable. */
     ownerMetadata: unknown;
     /** Canonical Machine reachability; `null` while unknown. */
@@ -25,6 +25,7 @@ export function useSessionPendingActivationPresentation(input: Readonly<{
     canWrite: boolean;
     /** Whether the viewer may start this Session (`canStartSession`). */
     canStart: boolean;
+    viewerRentsMachine?: boolean;
     pendingMessages: readonly PendingMessage[];
     /** Shared acquisition already decided the observed wake and pending custody. */
     managedWakeProjection: ManagedWakeProjection | null;
@@ -37,20 +38,25 @@ export function useSessionPendingActivationPresentation(input: Readonly<{
         [input.sessionId],
     );
     const resumingAt = useStorage(state => state.sessions[input.sessionId]?.resumingAt ?? null, resumingScope);
-    const { session, ownerMetadata, canWrite, canStart, pendingMessages, suppressed } = input;
+    const { session, ownerMetadata, canWrite, canStart, viewerRentsMachine, pendingMessages, suppressed } = input;
     // A cloud Session on the Home has no Machine to reach.
     const machineReachable = session.runtimePlacement?.kind === 'home' ? true : input.machineReachable;
-    const deliveryFailure = React.useMemo(() => resolveSessionDeliveryFailure(pendingMessages, session, input.machineAccessRemoved === true),
+    const [deliveryFailure, deliveryFailureMessage] = React.useMemo(() => [
+        resolveSessionDeliveryFailure(pendingMessages, session, input.machineAccessRemoved === true),
+        findSessionDeliveryFailureMessage(pendingMessages, session, input.machineAccessRemoved === true),
+    ] as const,
         [input.machineAccessRemoved, pendingMessages, session.active, session.activeAt, session.pendingActivationAuthorization,
             session.pendingActivationFailureDetails, session.lastRuntimeIssue]);
     const managedWakeProjection = deliveryFailure?.recovery === 'new_session' ? null : input.managedWakeProjection;
     const autoResumeAdmission = resolveSessionAutoResumeAdmissionV1({ metadata: ownerMetadata, archivedAt: session.archivedAt,
         machineAvailable: machineReachable === true, authorityAvailable: ownerMetadata !== null });
     const holdCause = readSessionStopHoldCauseV1(ownerMetadata);
+    const authorization = machineReachable && readReplacedMachinePendingActivation(session)
+        ? null : session.pendingActivationAuthorization;
     const presentation = React.useMemo(() => suppressed || deliveryFailure?.recovery === 'new_session' ? null : resolvePendingActivationBanner({
-        authorization: session.pendingActivationAuthorization, activeAt: session.activeAt, active: session.active,
-        machineReachable, canWrite, canStart, resumingAt, pendingMessages, managedWakeProjection, autoResumeAdmission, holdCause,
-    }), [autoResumeAdmission, holdCause, canWrite, canStart, deliveryFailure?.recovery, machineReachable, managedWakeProjection, pendingMessages, resumingAt,
-        session.active, session.activeAt, session.pendingActivationAuthorization, suppressed]);
-    return { presentation, deliveryFailure, managedWakeProjection, autoResumeAdmission, resumingAt };
+        authorization, activeAt: session.activeAt, active: session.active,
+        machineReachable, canWrite, canStart, viewerRentsMachine, resumingAt, pendingMessages, managedWakeProjection, autoResumeAdmission, holdCause,
+    }), [autoResumeAdmission, holdCause, canWrite, canStart, viewerRentsMachine, deliveryFailure?.recovery, machineReachable, managedWakeProjection, pendingMessages, resumingAt,
+        session.active, session.activeAt, authorization, suppressed]);
+    return { presentation, deliveryFailure, deliveryFailureMessage, managedWakeProjection, autoResumeAdmission, resumingAt };
 }

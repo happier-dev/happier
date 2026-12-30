@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
+import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import { installHostedWebPluginUiHostApiClientBootstrap, type HostedWebPluginUiClientRealm } from '../../../../plugin-sdk/src/ui/hostedWebClientBootstrapCore.js';
 
 import { createFillTemplate } from '../testkit/fillTemplate.js';
 import { DESIGN_LAYER_ATTRIBUTE } from '../render/renderDesignFrame.js';
@@ -57,6 +60,31 @@ const tabs = (container: HTMLElement) => [...container.querySelectorAll<HTMLElem
 const drawnText = (container: HTMLElement) => container.querySelector('.dpc-host')?.shadowRoot?.textContent;
 
 describe('Design panel card', () => {
+    it('builds every design of a visitor test together, once none is still being drawn', async () => {
+        const buildThese = vi.fn();
+        const card = await mount({ visitorTest: true, variants: [VARIANTS[0]!, VARIANTS[1]!, { id: 'v3', index: 3, title: 'Bold band', status: 'building' }] });
+        expect(card.button('Build these').disabled).toBe(true);
+        await card.render({ visitorTest: true, variants: VARIANTS, onBuildThese: buildThese });
+        await card.press('Build these');
+        expect(buildThese).toHaveBeenCalledTimes(1);
+        expect(card.calls.implement).not.toHaveBeenCalled();
+    });
+
+    it('says how the designs get to visitors in the Agent’s words, and lets the person choose the other way until they are handed over', async () => {
+        const onReach = vi.fn();
+        const reachReason = 'This form talks to your server, so it goes out with your next release.';
+        const card = await mount({ visitorTest: true, variants: VARIANTS, reach: 'release', reachReason, onReach });
+        expect(card.container.textContent).toContain(reachReason);
+        await card.press('Change');
+        const ways = [...document.querySelectorAll<HTMLElement>('[role=menuitemradio]')];
+        expect(ways.map(way => way.getAttribute('aria-checked'))).toEqual(['false', 'true']);
+        await act(async () => ways[0]!.click());
+        expect(onReach).toHaveBeenCalledWith('page');
+        await card.render({ visitorTest: true, variants: VARIANTS, reach: 'page' });
+        expect(card.container.textContent).not.toContain(reachReason);
+        expect(card.button('Change')).toBeUndefined();
+    });
+
     it('fits a portrait variant and Mix inside the resized card while keeping the bottom layer selectable', async () => {
         const receivers = new Map<Element, (width: number, height: number) => void>();
         vi.stubGlobal('ResizeObserver', class {
@@ -128,7 +156,7 @@ describe('Design panel card', () => {
     it('acts on the design in view and recovers each kind of failure its own way', async () => {
         const card = await mount();
         expect(drawnText(card.container)).toContain('Pricing that grows with your team');
-        await card.press('Implement');
+        await card.press('Build this');
         await card.press('Refine');
         await card.press('Open in Details');
         await card.press('Select parts');
@@ -142,7 +170,7 @@ describe('Design panel card', () => {
 
         await card.render({ focusVariantId: 'v3' });
         expect(card.container.querySelector('[role=alert]')?.textContent).toContain('The model stopped.');
-        expect(card.button('Implement').disabled).toBe(true);
+        expect(card.button('Build this').disabled).toBe(true);
         await card.press('Try Bold band again');
         expect(card.calls.retry).toHaveBeenCalledWith('v3');
         // A saved design that couldn't be read is opened again, never drawn again.
@@ -164,6 +192,22 @@ describe('Design panel card', () => {
         await card.key(tabs(card.container)[2]!, 'Home');
         expect(card.calls.focus).toHaveBeenLastCalledWith('v1');
         await card.unmount();
+    });
+
+    it('changes preview mode from the arrow keys without switching designs', async () => {
+        const card = await mount();
+        try {
+            const [light, dark] = card.container.querySelectorAll<HTMLButtonElement>('[aria-label="Preview mode"] [role=radio]');
+            expect(light?.getAttribute('aria-checked')).toBe('true');
+            light!.focus();
+            await card.key(light!, 'ArrowRight');
+            expect(dark?.getAttribute('aria-checked')).toBe('true');
+            expect(document.activeElement).toBe(dark);
+            expect([light!.tabIndex, dark!.tabIndex]).toEqual([-1, 0]);
+            expect(card.calls.focus).not.toHaveBeenCalled();
+        } finally {
+            await card.unmount();
+        }
     });
 
     it('keeps the open design’s tab whole in a narrow strip when its count of selected parts appears', async () => {
@@ -210,6 +254,24 @@ describe('Design panel card', () => {
         await card.unmount();
     });
 
+    it('restores the design hypothesis reference when keyboard selection ends', async () => {
+        const variants = VARIANTS.map(row => ({ ...row, hypothesis: 'Lead with the plans' }));
+        const card = await mount({ variants });
+        try {
+            const tab = tabs(card.container)[1]!;
+            const description = () => tab.getAttribute('aria-describedby');
+            expect(document.getElementById(description()!)?.textContent).toBe(variants[1]!.hypothesis);
+            const selecting = { onToggle: vi.fn(), onCancel: vi.fn(), onMix: vi.fn(), onExplore: vi.fn() };
+            card.button('Select parts').focus();
+            await card.render({ variants, selecting });
+            expect(description()).toBeNull();
+            await card.render({ variants });
+            expect(document.getElementById(description()!)?.textContent).toBe(variants[1]!.hypothesis);
+        } finally {
+            await card.unmount();
+        }
+    });
+
     it('opens a part’s menu on the design and returns the keyboard to it', async () => {
         const root = WORK.frames.f2!.layerTree.roots[0]!;
         const keep = (locked: boolean) => ({ ...WORK, frames: { ...WORK.frames, f2: { ...WORK.frames.f2!, layerTree: { ...WORK.frames.f2!.layerTree, nodes: {
@@ -247,11 +309,94 @@ describe('Design panel card', () => {
         await card.unmount();
     });
 
+    it('opens the sheet at 390px only with a coarse primary pointer', async () => {
+        const identity = { instanceId: 'panel-part', mountNonce: 'phone' };
+        vi.stubGlobal('parent', { postMessage() {} });
+        vi.stubGlobal('__HAPPIER_UI_FRAME_BOOTSTRAP_V1__', { identity, frameOrigin: window.location.origin, hostOrigin: 'https://host.test' });
+        expect(installHostedWebPluginUiHostApiClientBootstrap(window as unknown as HostedWebPluginUiClientRealm)).toBe(true);
+        let pointer: 'fine' | 'coarse' = 'fine';
+        vi.stubGlobal('matchMedia', (media: string) => ({
+            media,
+            matches: media === `(pointer: ${pointer})` || media === (pointer === 'coarse' ? '(hover: none)' : '(hover: hover)'),
+            addEventListener() {},
+            removeEventListener() {},
+        }));
+        const width = vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(390);
+        const height = vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(844);
+        window.dispatchEvent(new Event('resize'));
+        // jsdom has no dialog top layer. The production presenter still owns the modal.
+        const dialog = HTMLDialogElement.prototype;
+        const saved = ['showModal', 'close'].map(key => [key, Object.getOwnPropertyDescriptor(dialog, key)] as const);
+        Object.defineProperties(dialog, {
+            showModal: { configurable: true, value(this: HTMLDialogElement) { this.open = true; } },
+            close: { configurable: true, value(this: HTMLDialogElement) { this.open = false; } },
+        });
+        let cleanup = async () => {};
+        onTestFinished(async () => {
+            try { await cleanup(); }
+            finally {
+                width.mockRestore();
+                height.mockRestore();
+                window.dispatchEvent(new Event('resize'));
+                vi.unstubAllGlobals();
+                for (const [key, descriptor] of saved) {
+                    if (descriptor) Object.defineProperty(dialog, key, descriptor);
+                    else Reflect.deleteProperty(dialog, key);
+                }
+            }
+        });
+        const ui = await createPluginUiTestkit({
+            identity, authorPlugin: { id: 'happier.design', version: '0.0.0' }, surface: () => null,
+            surfaceContext: createSurfaceContextFixture({ reducedMotion: true }),
+            adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+        });
+        cleanup = () => ui.dispose();
+        const onLockPart = vi.fn();
+        const onFeedbackPart = vi.fn();
+        const props = { onLockPart, onFeedbackPart, partPresentation: ui.context };
+        const card = await mount(props);
+        cleanup = async () => {
+            try { await card.unmount(); }
+            finally { await ui.dispose(); }
+        };
+        const layerId = WORK.frames.f2!.layerTree.roots[0]!;
+        const layer = card.container.querySelector('.dpc-host')!.shadowRoot!.querySelector(`[${DESIGN_LAYER_ATTRIBUTE}="${layerId}"]`)!;
+        const pressPart = () => act(async () => layer.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true })));
+        await pressPart();
+        expect(card.container.querySelector('[role=menu]')).not.toBeNull();
+        expect(card.container.querySelector('dialog[open]')).toBeNull();
+        await card.press('Keep unchanged');
+        expect(onLockPart).toHaveBeenCalledWith('v2', expect.objectContaining({ frameId: 'f2', layerId }), true);
+        onLockPart.mockClear();
+        pointer = 'coarse';
+        const open = async () => {
+            await pressPart();
+            const sheet = card.container.querySelector<HTMLDialogElement>('dialog[open]');
+            expect(sheet).not.toBeNull();
+            expect(sheet!.style.alignItems).toBe('flex-end');
+            expect(card.container.querySelector('[role=menu]')).toBeNull();
+            return sheet!;
+        };
+        const sheet = await open();
+        expect(sheet.textContent).toContain('Ask the agent about this');
+        expect(sheet.textContent).toContain('Select this part');
+        expect(sheet.querySelector('[role=switch][aria-checked=false]')).not.toBeNull();
+        await act(async () => [...sheet.querySelectorAll<HTMLElement>('[role=button],button')].find(button => button.textContent === 'Done')!.click());
+        expect(card.container.querySelector('dialog[open]')).toBeNull();
+        expect(onLockPart).not.toHaveBeenCalled();
+        await open();
+        await card.press('Keep unchanged');
+        expect(onLockPart).toHaveBeenCalledWith('v2', expect.objectContaining({ frameId: 'f2', layerId }), true);
+        await open();
+        await card.press('Comment');
+        expect(onFeedbackPart).toHaveBeenCalledWith('v2', expect.objectContaining({ layerId }), 'discussion');
+    });
+
     it('leaves the Mix preview when the person opens one of the designs', async () => {
         const mix = { work: WORK, frameId: 'f2', destination: 'Split', parts: [], onBack: vi.fn(), onApply: vi.fn(), onImplement: vi.fn() };
         const card = await mount({ mix });
         expect(tabs(card.container).filter((tab) => tab.getAttribute('aria-selected') === 'true').map((tab) => tab.textContent)).toEqual(['MixPreview']);
-        await card.press('Implement');
+        await card.press('Build this');
         expect(mix.onImplement).toHaveBeenCalledTimes(1);
         // The Mix isn't one of the designs, so its Implement never sends the design underneath.
         expect(card.calls.implement).not.toHaveBeenCalled();
@@ -368,7 +513,7 @@ describe('Design panel card', () => {
         const card = await mount({ variants: rounds, focusVariantId: 'r1', onKeepImproving,
             rounds: { name: 'Plan picker', running: { text: 'Round 2 of 3 · Improving with Codex…', onStop } } });
         expect(tabs(card.container).map(tab => tab.getAttribute('aria-label'))).toEqual(['As drawn', 'Round 1', 'Round 2']);
-        expect(card.button('Implement')).toBeUndefined();
+        expect(card.button('Build this')).toBeUndefined();
         expect(card.button('Refine')).toBeUndefined();
         await card.press('Stop');
         expect(onStop).toHaveBeenCalledTimes(1);
@@ -376,11 +521,11 @@ describe('Design panel card', () => {
         const failed = [rounds[0]!, rounds[1]!, round('r2', 'Round 2', 'failed', 3)];
         await card.render({ variants: failed, focusVariantId: 'r1', onKeepImproving,
             rounds: { name: 'Plan picker', ended: { tone: 'failed', text: 'Keep improving stopped' } } });
-        await card.press('Implement');
+        await card.press('Build this');
         expect(card.calls.implement).toHaveBeenLastCalledWith('r1');
         await card.render({ variants: failed, focusVariantId: 'r2', onKeepImproving,
             rounds: { name: 'Plan picker', ended: { tone: 'failed', text: 'Keep improving stopped' } } });
-        expect(card.button('Implement').disabled).toBe(true);
+        expect(card.button('Build this').disabled).toBe(true);
         expect(card.button('Refine').disabled).toBe(true);
         await card.press('Keep improving from round 1');
         expect(onKeepImproving).toHaveBeenLastCalledWith('r1');

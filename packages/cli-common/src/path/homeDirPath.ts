@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { posix, win32 } from 'node:path';
 
@@ -44,19 +45,37 @@ export function expandHomeDirPath(
   return value;
 }
 
-/** Windows stable setup persists its default home for every new terminal. */
+/**
+ * Whether another channel's Happier keeps its program or its sign-in in this folder. 0.2 writes its
+ * computer's identity into settings.json; the present line keeps it in a file of its own.
+ * install.sh and install.ps1 read the same signs.
+ */
+function isFolderOfAnotherHappier(folder: string): boolean {
+  const api = process.platform === 'win32' ? win32 : posix;
+  if (['cli', 'cli-preview', 'cli-dev'].some((root) => existsSync(api.join(folder, root, 'current')))) return true;
+  try {
+    return readFileSync(api.join(folder, 'settings.json'), 'utf8').includes('"machineIdByServerId');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The state folder a person chose. Stable's installers persist theirs for every new terminal, so the
+ * alpha leaves out the stock stable folder and any folder another Happier uses.
+ */
 export function readHappierHomeDirOverride(
   processEnv: Readonly<Record<string, string | undefined>>,
   ring: PublicReleaseRingId,
 ): string {
   const override = processEnv.HAPPIER_HOME_DIR?.trim() ?? '';
-  if (!override || process.platform !== 'win32' || ring !== 'alpha') return override;
+  if (!override || ring !== 'alpha') return override;
 
-  const stableDefault = win32.join(
-    resolveHomeDirFromEnvironment(processEnv),
-    getReleaseRingCatalogEntry('stable').defaultHomeDirName ?? '.happier',
-  );
-  return normalizePathForComparison(expandHomeDirPath(override, processEnv)) === normalizePathForComparison(stableDefault)
-    ? ''
-    : override;
+  const userHome = resolveHomeDirFromEnvironment(processEnv);
+  const expanded = expandHomeDirPath(override, processEnv);
+  if (process.platform === 'win32') {
+    const stockFolder = win32.join(userHome, getReleaseRingCatalogEntry('stable').defaultHomeDirName ?? '.happier');
+    if (normalizePathForComparison(expanded) === normalizePathForComparison(stockFolder)) return '';
+  }
+  return isFolderOfAnotherHappier(expanded) ? '' : override;
 }

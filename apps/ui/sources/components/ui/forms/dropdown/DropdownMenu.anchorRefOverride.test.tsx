@@ -17,7 +17,8 @@ vi.mock('react-native-unistyles', async () => {
     return createUnistylesMock();
 });
 
-vi.mock('@/components/ui/popover', () => ({
+vi.mock('@/components/ui/popover', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/components/ui/popover')>(),
     Popover: (props: any) => React.createElement('Popover', props, null),
     PopoverScope: ({ children }: any) => React.createElement(React.Fragment, null, children),
 }));

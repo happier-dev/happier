@@ -4,7 +4,7 @@ import type { PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plug
 import { resolvePluginActionConnectedAccountUseRequestsV2 } from '@happier-dev/protocol/plugins/manifest/v2';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { isQualifiedConnectedAccountProfileActiveV4, isQualifiedConnectedAccountProfileUsableV4, type QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
-import { projectConnectedAccountHostAccessScopes } from '@happier-dev/cli-common/connectedAccounts';
+import { projectConnectedAccountHostAccessScopes } from '@happier-dev/cli-common/connectedAccounts/hostAccessScopes';
 
 type ManagedProvisionerAccountConnection = 'ready' | 'connected' | 'missing' | 'unknown';
 

@@ -130,3 +130,36 @@ describe('recorded Herdr restoration through shared native attachment', () => {
       }
     });
 });
+
+describe('foreground provider terminal restoration through happier attach', () => {
+  it.each([
+    { flavor: 'pi', topology: 'exclusive' },
+    { flavor: 'codex', topology: 'shared' },
+    { flavor: 'opencode', topology: 'shared' },
+  ] as const)('restores a detached $flavor to its original terminal', async ({ flavor, topology }) => {
+    const sessionId = `foreground-${flavor}`;
+    const row = createSessionRecordFixture({ id: sessionId, active: true, encryptionMode: 'plain',
+      metadata: JSON.stringify({
+        flavor, machineId: 'this-machine', startedBy: 'terminal', terminal: { mode: 'plain' },
+        agentRuntimeCapabilitiesV1: { localControl: { supported: true, topology, attachStrategy: 'provider_attach' } },
+      }) });
+    transport.rpc.mockClear();
+    transport.rpc.mockResolvedValueOnce(true);
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => { throw new Error('Attach exited'); }) as typeof process.exit);
+    try {
+      await handleAttachCommand([sessionId], {
+        readCredentialsFn: async () => ({ token: 'fixture-token', encryption: null }),
+        fetchSessionByIdFn: async () => row,
+        getAccountEncryptionCurrentnessFn: async () => createAccountEncryptionCurrentnessFixture({ mode: 'plain' }),
+        readActiveMachineIdFn: async () => 'this-machine',
+        readTerminalAttachmentInfoFn: async () => null,
+        isTmuxAvailableFn: async () => false,
+      });
+      expect(transport.rpc).toHaveBeenCalledWith(expect.objectContaining({
+        sessionId, method: 'switch', request: { to: 'local', includeRefusal: true },
+      }));
+    } finally {
+      exit.mockRestore();
+    }
+  });
+});

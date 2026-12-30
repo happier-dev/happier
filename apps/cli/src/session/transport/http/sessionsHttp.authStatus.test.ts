@@ -290,6 +290,7 @@ describe('sessionControl.sessionsHttp authentication status handling', () => {
       agentState: null,
       agentStateVersion: 0,
       dataEncryptionKey: null,
+      encryptionMode: 'plain',
     };
     const post = vi.spyOn(axios, 'post')
       .mockResolvedValueOnce({ status: 200, data: { session, created: false } } as never)

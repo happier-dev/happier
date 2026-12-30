@@ -212,6 +212,17 @@ describe('previewSourceSections', () => {
     expect(preview.capped).toBe(true);
   });
 
+  it('keeps a short catalog reachable when its sibling preview suppresses global pagination', () => {
+    const onSeeSource = vi.fn();
+    const preview = previewSourceSections({ rows: [...many('source:a', over), ...many('source:b', 2)],
+      groups: groups('source:a', 'source:b'), pages: pages({ a: null, b: 'next' }), onSeeSource });
+    expect(preview.capped).toBe(true);
+    const action = preview.groupAction?.('source:b');
+    expect(action).toMatchObject({ kind: 'link' });
+    action?.onPress();
+    expect(onSeeSource).toHaveBeenCalledWith('b');
+  });
+
   it('says a section\'s count only when its catalog has no further page', () => {
     const preview = previewSourceSections({ rows: [...many('source:a', over), ...many('source:b', over)], groups: groups('source:a', 'source:b'),
       pages: pages({ a: 'next', b: null }), onSeeSource: () => {} });

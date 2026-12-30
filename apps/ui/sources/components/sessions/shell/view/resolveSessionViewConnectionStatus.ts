@@ -1,11 +1,11 @@
 import type { SessionConnectedServicesAuthSwitchRestartState } from '@/components/sessions/agentInput/hooks/useSessionConnectedServicesAuthSwitch';
-import type { SessionInstrumentStripLineAction } from '@/components/sessions/agentInput/instrumentStrip/SessionInstrumentStrip';
+import type { SessionInstrumentStripConnectionStatus, SessionInstrumentStripLineAction } from '@/components/sessions/agentInput/instrumentStrip/SessionInstrumentStrip';
 import type { SessionAwarenessPresentationStateV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
 import { readSessionStopHoldAdmission } from '@/sync/domains/session/control/sessionStopHold';
 
 import type { SessionGuardComposerState } from './resolveSessionGuardComposerState';
 
-export type SessionViewConnectionStatus = Readonly<{
+export type SessionViewConnectionStatus = Pick<SessionInstrumentStripConnectionStatus, 'nextRetryAtMs' | 'retryStatusSuffix'> & Readonly<{
     text: string;
     color: string;
     dotColor: string;
@@ -19,11 +19,15 @@ export type SessionViewConnectionStatus = Readonly<{
     transitionKey?: 'warning' | 'stopped' | 'waking';
     /** The longer explanation behind a short line, read on hover/focus and by assistive tech. */
     detail?: string;
+    /** The Agent works on a turn: the word that opens `text`, and when the turn started where that is known. */
+    working?: Readonly<{ word: string; sinceMs: number | null }>;
     /** The line carries a reason the person must read whole: it wraps instead of cutting off. */
     wrapText?: boolean;
     wrapAction?: boolean;
     /** The Provider binding's recovery, including beside a current request, when the viewer can take it. */
     providerBindingAction?: SessionViewProviderBindingAction;
+    /** The message whose refusal this is: the line and its recovery are said under that message, not here. */
+    pendingRowId?: string;
     /** The pending queue's one recovery, when its waiting state won the line. */
     pendingQueueAction?: SessionViewPendingQueueAction;
     /** Recovery for an inactive Session, even when there is no queued input. */
@@ -32,8 +36,8 @@ export type SessionViewConnectionStatus = Readonly<{
     accountAction?: 'sign_in';
     /** This Session's Home can't be used: the line offers the Home notice's own way out. */
     homeAction?: 'recover';
-    /** The Session's sleeping machine: the line offers the step that starts it. */
-    machineAction?: 'start';
+    /** Recovery for the Machine this Session uses. */
+    machineAction?: 'start' | 'pair_again' | 'open';
 }>;
 
 export type SessionViewPendingQueueAction = 'resume' | 'retry' | 'process_when_online' | 'keep_queued'
@@ -56,6 +60,9 @@ export type SessionViewPendingQueueLine = Readonly<{
     wrapAction?: boolean;
     /** Null when the queue offers no recovery the viewer can take. */
     action: SessionViewPendingQueueAction | null;
+    /** The message in this transcript that carries the cause, where one does. */
+    rowId?: string;
+    machineAction?: 'pair_again' | 'open';
     color: string;
 }>;
 
@@ -66,6 +73,8 @@ export type SessionViewProviderBindingLine = Readonly<{
     text: string;
     detail?: string;
     wrapText?: boolean;
+    /** The message under "Not sent" this connection refused, where there is one. */
+    rowId?: string;
     /** Null when the viewer cannot take the recovery (view-only, or a turn is running). */
     action: SessionViewProviderBindingAction | null;
     /** "Needs you": the attention ink. */
@@ -74,28 +83,33 @@ export type SessionViewProviderBindingLine = Readonly<{
 
 /**
  * Whether a permission request waits on the person, decided once from the Session's status and its
- * open requests: `card` (the approval card shows it), `unreachable` (one waits, but no card can
- * show it while the machine is offline or asleep), `owner` (somebody else answers it: the
- * ordinary status line says so) or `none` (nothing to answer).
+ * open requests: `card` (the approval card shows it), `unreachable` (one waits while the
+ * machine is offline or asleep: its card takes the answer, and the line says what the agent still needs), `owner` (somebody else answers it: the
+ * ordinary status line says so), `answered` (the Home keeps every answer until the machine is back:
+ * only the machine is waited for) or `none` (nothing to answer).
  * The composer's card and this line both read it, so they never disagree.
  */
-export type PermissionRequestWait = 'card' | 'unreachable' | 'owner' | 'none';
+export type PermissionRequestWait = 'card' | 'unreachable' | 'owner' | 'answered' | 'none';
 
 export function resolvePermissionRequestWait(input: Readonly<{
     /** The presented Session state is `permission_required` (`presentSessionAwarenessV1`). */
     statusSaysPermission: boolean;
-    /** Permission requests the Session still holds while its machine is away and its status went quiet with it. */
+    /** Permission requests that still wait for this person while the machine is away and the status went quiet with it. */
     openRequestCount?: number;
     /** Permission requests the transcript source can present as a card. */
     presentedRequestCount: number;
+    /** The Home keeps an answer to every request the Session still holds; the two counts leave those out. */
+    requestsAnswered?: boolean;
     /** The machine running the Session answers now. */
     machineReachable: boolean;
     /** Only the owner (or an approver) may answer it, not this person (`waitsForOwner`). */
     waitsForOwner?: boolean;
 }>): PermissionRequestWait {
+    if ((input.openRequestCount ?? 0) > 0 && !input.machineReachable) return 'unreachable';
     if (input.presentedRequestCount > 0) return 'card';
+    if (input.requestsAnswered) return 'answered';
     if (input.statusSaysPermission && input.waitsForOwner) return 'owner';
-    return (input.statusSaysPermission || (input.openRequestCount ?? 0) > 0) && !input.machineReachable ? 'unreachable' : 'none';
+    return input.statusSaysPermission && !input.machineReachable ? 'unreachable' : 'none';
 }
 
 export type SessionComposerNotice = 'blocking_question' | 'start_failure' | 'footer';
@@ -141,8 +155,11 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     /** The canonical presented Session state (`presentSessionAwarenessV1`). */
     sessionStatusState: SessionAwarenessPresentationStateV1;
     sessionStatusText: string;
+    /** When the turn in progress started (`readSessionTurnStartedAtMs`), the fact every elapsed clock reads. */
+    turnStartedAtMs?: number | null;
+    nextRetryAtMs?: number;
     /** Recovery for the Cloud reading refusal shown by the working status. */
-    cloudSignInAction?: SessionInstrumentStripLineAction;
+    cloudSignInAction?: SessionInstrumentStripLineAction & Readonly<{ detail?: string }>;
     /** A Run's setup wait speaks in the line independently of transcript permission cards. */
     waitingForRunSetupAnswer?: true | undefined;
     /** The last turn failed while the Session works on (`describeSessionLastTurnFailure`); said beside the work. */
@@ -151,14 +168,17 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     sessionStatusDotColor: string;
     sessionStatusPulsing: boolean;
     /** The guard's word for this Session (warning, stopped, waking), with the attention and quiet inks. */
-    guard?: Readonly<{ state: SessionGuardComposerState | null; attentionColor: string; quietColor: string }>;
+    guard?: Readonly<{ state: SessionGuardComposerState | null; idleStopShownInTranscript?: boolean; attentionColor: string; quietColor: string }>;
     /** The machine or runtime cannot serve this Session (`isAskHappierStatusOfferState`); that cause outranks the binding. */
     sessionUnservable?: boolean;
     /** The Machine this Session runs on is known to be offline: nothing there answers now. */
     machineOfflineText?: string | null;
+    machinePairingText?: string | null;
     /** The person's Stop holds this Session: nothing answers until they resume it. */
     stoppedByPersonText?: string | null;
     providerBinding?: SessionViewProviderBindingLine | null;
+    /** A colleague's Session (`useSessionPeerWake`): what sending does while it is stopped, and who pays. */
+    peerWake?: Readonly<{ running: boolean; effect: string; payer: string | null }> | null;
     /**
      * The transcript's queued input, stated here rather than as a header over the queue: its waiting
      * state as the line, or its size ("2 queued") after an ordinary status.
@@ -170,7 +190,7 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     permissionRequest?: PermissionRequestWait;
     /** An Action approval ask is open in the composer's approval cards (their own source); its card says it. */
     approvalAskWaiting?: boolean;
-    /** The line when a request waits on a machine that is offline: what it is and why it can't be answered here. */
+    /** The line when a request waits while its machine is away, with that machine's start when it sleeps. */
     permissionUnreachableLine?: Readonly<{ text: string; detail?: string; wrapText?: boolean; machineAction?: 'start' }>;
     composerNotice?: SessionComposerNotice | null;
     /** A new Session's first message states its launch outcome (starting, failed or unresolved). */
@@ -199,6 +219,7 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     // A refused start's notice says why the Session is not running, with its Retry (the same Resume): a queue line
     // that only says it is stopped, or offers that Resume again, defers to it. A different cause with its own step speaks.
     const queueLineStatedByStartFailure = input.composerNotice === 'start_failure'
+        && !input.pendingQueue?.line?.machineAction
         && (input.pendingQueue?.line?.action == null || input.pendingQueue.line.action === 'resume' || input.pendingQueue.line.action === 'retry');
     const queueLine = input.usageLimitRecoveryCardShown === true || queueLineStatedByStartFailure ? null : input.pendingQueue?.line ?? null;
     // A message that waits says so, with its recovery: it outranks the promise that a message wakes the Session.
@@ -209,6 +230,7 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
                 countdownTo: guard.countdownTo, guardAction: guard.action, transitionKey: 'warning' };
         }
         if (guard.kind === 'stopped') {
+            if (input.guard.idleStopShownInTranscript) return null;
             return { text: guard.text, color: input.sessionStatusColor, dotColor: input.guard.quietColor, isPulsing: false, transitionKey: 'stopped' };
         }
         return { text: guard.text, color: input.sessionStatusColor, dotColor: input.sessionStatusDotColor, isPulsing: true, transitionKey: 'waking' };
@@ -224,7 +246,9 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
             color: queueLine.color,
             dotColor: queueLine.color,
             isPulsing: false,
+            ...(queueLine.rowId ? { pendingRowId: queueLine.rowId } : {}),
             ...(queueLine.action ? { pendingQueueAction: queueLine.action } : {}),
+            ...(queueLine.machineAction ? { machineAction: queueLine.machineAction } : {}),
         };
     }
     const queueCountText = input.pendingQueue?.countText ?? null;
@@ -245,8 +269,11 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     // binding; the binding outranks inactive and ordinary status, and speaks even before the runtime
     // has been observed.
     const binding = input.providerBinding ?? null;
-    const sessionNeedsPersonNow = input.sessionStatusState === 'permission_required'
+    const statusNamesRequest = input.sessionStatusState === 'permission_required'
         || input.sessionStatusState === 'action_required';
+    // The status still names a request whose answer the Home keeps: the machine is waited for, not the person.
+    const requestAnswered = statusNamesRequest && input.permissionRequest === 'answered' && !input.waitingForRunSetupAnswer;
+    const sessionNeedsPersonNow = statusNamesRequest && !requestAnswered;
     const sessionFailed = input.sessionStatusState === 'failed';
     if (binding && !restartActive && !input.sessionStatusResuming && input.sessionUnservable !== true && !sessionNeedsPersonNow && !sessionFailed) {
         return {
@@ -256,10 +283,11 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
             color: binding.color,
             dotColor: binding.color,
             isPulsing: false,
+            ...(binding.rowId ? { pendingRowId: binding.rowId } : {}),
             ...(binding.action ? { providerBindingAction: binding.action } : {}),
         };
     }
-    // A request that waits on an offline machine has no card: the line says so and why, with the attention ink.
+    // A request that waits while its machine is away: the line says both, with the attention ink; its card takes the answer.
     if ((input.sessionStatusState === 'permission_required' || input.sessionStatusState === 'disconnected' || input.sessionStatusState === 'unknown')
         && input.permissionRequest === 'unreachable'
         && input.permissionUnreachableLine && !restartActive && !input.sessionStatusResuming) {
@@ -272,6 +300,7 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
         || (input.sessionStatusState === 'permission_required'
             && !input.waitingForRunSetupAnswer
             && (input.permissionRequest === 'card' || input.permissionRequest === 'none'))
+        || (requestAnswered && !input.inactiveStatusText && !input.machineOfflineText && !input.stoppedByPersonText)
         // "Ready" would read as nothing waiting while an approval card asks the person.
         || (input.sessionStatusState === 'ready' && input.approvalAskWaiting === true))
         && !restartActive && !input.sessionStatusResuming) {
@@ -279,12 +308,29 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
             ? { text: queueCountText, color: input.sessionStatusColor, dotColor: input.sessionStatusDotColor, isPulsing: false }
             : null;
     }
+    // A stopped Session's own words would only say that it is stopped; this says what sending does about it, with an
+    // offline computer beside it. A request and a failure still speak for themselves. A running one keeps its status, with who pays.
+    const stoppedPeer = input.peerWake?.running === false && !sessionNeedsPersonNow && !sessionFailed
+        ? input.peerWake : null;
+    if (stoppedPeer && !restartActive && !input.sessionStatusResuming) {
+        return { text: [stoppedPeer.effect, stoppedPeer.payer, queueCountText].filter(Boolean).join(' · '), wrapText: true,
+            ...(input.machineOfflineText ? { detail: input.machineOfflineText } : {}),
+            color: input.sessionStatusColor, dotColor: input.sessionStatusDotColor, isPulsing: false };
+    }
+    const peerPayer = input.peerWake?.running ? input.peerWake.payer : null;
+    if (input.machinePairingText && !restartActive && !input.sessionStatusResuming
+        && (input.sessionStatusState === 'disconnected' || input.sessionStatusState === 'unknown'
+            || input.sessionStatusState === 'ready' || input.sessionStatusState === 'waiting')) {
+        const color = input.guard?.attentionColor ?? input.sessionStatusColor;
+        return { text: [input.machinePairingText, queueCountText].filter(Boolean).join(' · '),
+            color, dotColor: color, isPulsing: false, wrapText: true, machineAction: 'pair_again' };
+    }
     // Inactive recovery wording explains missing reachability; it must not replace the
     // canonical presenter's more specific failure, current request or process-terminal fact.
-    const inactiveStatusText = input.sessionStatusState === 'disconnected' || input.sessionStatusState === 'unknown'
+    const inactiveStatusText = input.sessionStatusState === 'disconnected' || input.sessionStatusState === 'unknown' || requestAnswered
         ? input.inactiveStatusText : null;
     // "Ready" and "Online" promise an answer now, which an offline Machine or a stopped Session can't give.
-    const notAnsweringText = input.sessionStatusState === 'ready' || input.sessionStatusState === 'waiting'
+    const notAnsweringText = input.sessionStatusState === 'ready' || input.sessionStatusState === 'waiting' || requestAnswered
         ? input.machineOfflineText || input.stoppedByPersonText : null;
     // Before the runtime has been observed there is no status to state: the line stays empty
     // rather than reading "unknown". A restart, a failed switch, an inactive Session or queued
@@ -295,8 +341,10 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
         && input.connectedServicesRestartState?.status !== 'failed'
         && !inactiveStatusText
     ) {
-        return queueCountText
-            ? { text: queueCountText, color: input.sessionStatusColor, dotColor: input.sessionStatusDotColor, isPulsing: false }
+        // A colleague's Session runs before its status is known here; that much is said.
+        const known = [input.peerWake?.running ? input.peerWake.effect : null, peerPayer, queueCountText].filter(Boolean).join(' · ');
+        return known
+            ? { text: known, color: input.sessionStatusColor, dotColor: input.sessionStatusDotColor, isPulsing: false, ...(peerPayer ? { wrapText: true } : {}) }
             : null;
     }
     const showsInactive = !restartPending
@@ -320,14 +368,29 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
                 : (wakeOnMessageText || inactiveStatusText || notAnsweringText || input.sessionStatusText);
     const lastTurnFailureText = input.sessionStatusState === 'background_active' || input.sessionStatusState === 'thinking'
         ? input.lastTurnFailureText : null;
+    const retryCountdown = input.nextRetryAtMs !== undefined && !restartActive && !input.sessionStatusResuming
+        && !wakeOnMessageText && !inactiveStatusText && !notAnsweringText;
+    const statusDetails = [lastTurnFailureText, queueCountText, peerPayer].filter(Boolean);
+    // Only the ordinary working status turns the ring; a restart, a countdown or a missing sign-in keeps its own line.
+    const works = input.sessionStatusState === 'thinking' && statusText === input.sessionStatusText && !restartActive
+        && !input.sessionStatusResuming && !retryCountdown && !input.cloudSignInAction;
+    const sinceMs = works ? input.turnStartedAtMs ?? null : null;
+    // "Working…" reads "Working · 1m 12s" once the time follows it.
+    const leadText = sinceMs === null ? statusText : statusText.replace(/\s*(?:…|\.{3})$/u, '');
     return {
+        ...(works ? { working: { word: leadText, sinceMs } } : {}),
         // The queue's size rides the ordinary status. A restart or failed switch keeps its own words,
         // and resuming speaks alone: the resume is what delivers the queue.
         text: restartActive || input.sessionStatusResuming ? statusText
-            : [statusText, lastTurnFailureText, queueCountText].filter(Boolean).join(' · '),
-        ...((lastTurnFailureText || wakeOnMessageText) && !restartActive && !input.sessionStatusResuming ? { wrapText: true } : {}),
+            : [leadText, ...statusDetails].filter(Boolean).join(' · '),
+        ...(retryCountdown ? {
+            nextRetryAtMs: input.nextRetryAtMs,
+            ...(statusDetails.length ? { retryStatusSuffix: ` · ${statusDetails.join(' · ')}` } : {}),
+        } : {}),
+        ...((lastTurnFailureText || wakeOnMessageText || peerPayer) && !restartActive && !input.sessionStatusResuming ? { wrapText: true } : {}),
         ...(!restartActive && input.sessionStatusState === 'thinking' && input.cloudSignInAction
-            ? { action: input.cloudSignInAction } : {}),
+            ? { action: input.cloudSignInAction, ...(input.cloudSignInAction.detail ? { detail: input.cloudSignInAction.detail } : {}) }
+            : {}),
         ...(showsInactive && input.inactiveDetail ? { detail: input.inactiveDetail } : {}),
         // A failed turn keeps its news, with the binding's specific recovery beside it. Generic
         // help eligibility for `failed` must not hide that recovery; offline states still win.
@@ -335,8 +398,9 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
             ? { providerBindingAction: binding.action, detail: binding.detail ?? binding.text } : {}),
         // The usage-limit card owns resuming while it shows; the line offers no second Resume.
         ...(inactiveRecoveryAvailable ? { inactiveAction: unheldStop?.canStop ? 'stop' as const : 'resume' as const } : {}),
-        color: input.sessionStatusColor,
-        dotColor: input.sessionStatusDotColor,
+        // An answered request's status keeps the attention ink, which this line no longer asks for.
+        color: requestAnswered ? input.guard?.quietColor ?? input.sessionStatusColor : input.sessionStatusColor,
+        dotColor: requestAnswered ? input.guard?.quietColor ?? input.sessionStatusDotColor : input.sessionStatusDotColor,
         isPulsing: restartPending
             || input.sessionStatusPulsing,
     };

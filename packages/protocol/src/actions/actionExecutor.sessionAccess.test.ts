@@ -78,6 +78,21 @@ describe('createActionExecutor (Session access)', () => {
       });
   });
 
+  it('preserves the guarded removal operand through Action and HTTP binding', async () => {
+    const input = { sessionId: 'session-1', subject: grant.subject, onlyUnapprovedView: true };
+    const executor = createActionExecutor({
+      sessionAccessAction: async args => {
+        const request = bindSessionAccessActionHttpRequestV1('session.access.grant.remove', args.input);
+        expect(request).toEqual({ method: 'POST', path: '/v2/sessions/access-grants/remove', body: input });
+        return { changed: false, subject: grant.subject };
+      },
+    } as ActionExecutorDeps);
+    await expect(executor.execute('session.access.grant.remove', input, {
+      surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+    })).resolves.toEqual({ ok: true, result: { changed: false, subject: grant.subject } });
+    expect(() => bindSessionAccessActionHttpRequestV1('session.access.grant.remove', { ...input, onlyUnapprovedView: false })).toThrow();
+  });
+
   it('refuses to bind an input the declared row rejects', () => {
     expect(() => bindSessionAccessActionHttpRequestV1('session.access.grants.list', { sessionId: '' }))
       .toThrow();

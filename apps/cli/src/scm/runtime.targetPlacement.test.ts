@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { createWriteStream, renameSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Duplex } from 'node:stream';
@@ -135,10 +135,55 @@ describe.skipIf(process.platform !== 'linux' || !holderExecutable || !helperExec
             expect(result).toMatchObject({ success: true, worktrees: [{ path: worktree, mergedIntoDefault: true,
                 mergedByPatchId: true, mergeStatus: 'merged_patch_id' }] });
             const commands = downstream.mock.calls.flatMap(([request]) => 'argv' in request ? [request.argv.slice(2)] : []);
-            expect(commands).toContainEqual(['patch-id', '--stable']);
+            expect(commands).toContainEqual(['patch-id', '--verbatim']);
             expect(commands.filter(args => args[0] === 'patch-id')).toHaveLength(2);
             expect(requester).not.toHaveBeenCalled();
         } finally { downstream.mockRestore(); }
+    });
+
+    it.each(['local', 'holder'] as const)('compares archive patches byte for byte on %s', async placement => {
+        const repository = join(root, `archive-${placement}`);
+        const worktree = join(root, `archive-${placement}-feature`);
+        await mkdir(repository);
+        runGit(repository, ['init', '-q', '-b', 'main']);
+        runGit(repository, ['config', 'user.name', 'Test']);
+        runGit(repository, ['config', 'user.email', 'test@example.invalid']);
+        runGit(repository, ['commit', '--allow-empty', '-m', 'initial']);
+        runGit(repository, ['worktree', 'add', '-b', 'feature', worktree, 'main']);
+        const change = Buffer.from([0x61, 0x80, 0x0a]);
+        await writeFile(join(worktree, 'file.txt'), 'first\n');
+        runGit(worktree, ['add', 'file.txt']);
+        runGit(worktree, ['commit', '-m', 'first']);
+        await writeFile(join(worktree, 'file.txt'), change);
+        runGit(worktree, ['commit', '-am', 'second']);
+        const origin = 'https://example.invalid/team/repo.git';
+        runGit(repository, ['remote', 'add', 'origin', origin]);
+        await writeFile(join(repository, 'file.txt'), Buffer.from([0x61, 0x81, 0x0a]));
+        runGit(repository, ['add', 'file.txt']);
+        runGit(repository, ['commit', '-m', 'different bytes']);
+        runGit(repository, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+        const registration = createGitScmBackendRuntimeRegistration();
+        if (!registration.runtime) throw new Error('Git backend unavailable');
+        const backend = createRegisteredScmBackendAdapter({
+            definition: { id: 'git', kind: 'git' }, qualifiedId: 'happier.scm.git/git',
+            executableDefinition: registration.runtime, registration,
+            hostingProviderRuntimeServices: createScmHostingProviderRuntimeServicesForTest(),
+        });
+        const source = createHolderWorkspaceSource({ id: `archive-${placement}`, rootPath: root, holder, helperPath: helperExecutable! });
+        const archive = () => backend.worktreeRemoveArchivedClean!({
+            context: { cwd: repository, projectKey: repository, detection: { isRepo: true, rootPath: repository, mode: '.git' },
+                beforeFilesystemMutation: async () => {} },
+            request: { worktreePath: worktree, expectedBranchName: 'feature', expectedRemoteUrl: origin },
+        });
+        const remove = () => placement === 'holder' ? runWithWorkspaceSource(source, archive) : archive();
+        expect(await remove()).toEqual({ status: 'retained', reason: 'unpublished_commits' });
+        expect(await readFile(join(worktree, 'file.txt'))).toEqual(change);
+
+        await writeFile(join(repository, 'file.txt'), change);
+        runGit(repository, ['commit', '--amend', '-am', 'squashed change']);
+        runGit(repository, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+        expect(await remove()).toEqual({ status: 'removed' });
+        await expect(access(worktree)).rejects.toMatchObject({ code: 'ENOENT' });
     });
 
     it.each([false, true])('settles stdout files only after the asynchronous filesystem write finishes (cancel=%s)', async cancel => {

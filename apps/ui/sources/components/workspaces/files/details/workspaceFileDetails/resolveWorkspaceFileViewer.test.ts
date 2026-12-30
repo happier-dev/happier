@@ -9,13 +9,20 @@ import type {
 } from '@happier-dev/protocol/account/settings/workspaceFileViewerPreferencesV1';
 import { accountSettingsParse} from '@happier-dev/protocol/account/settings/accountSettings';
 import { serializeOpenableContentPreferenceSelectorV1 } from '@happier-dev/protocol/plugins/openableContentViewerV1';
-import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/ui';
+import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
+import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui';
+import {
+    computePluginUiArtifactFileSetSha256DigestV1,
+    computePluginUiArtifactSha256DigestV1,
+    normalizePluginUiDestinationBindingV1,
+    PluginUiArtifactsManifestEntryV2Schema,
+} from '@happier-dev/protocol/plugins/ui';
 
 import type {
     PluginUiOpenableContentViewerProjection,
     PluginUiSurfacePlacementProjection,
 } from '@/sync/domains/plugins/ui/projection';
-import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
+import { EMPTY_PLUGIN_UI_PROJECTION, normalizePluginInstalledUiDeclarations } from '@/sync/domains/plugins/ui/projection';
 import { createPluginUiProjectionUnionPublication, mergeInstalledPluginUiProjections, readPluginUiContributionSupplies } from '@/sync/domains/plugins/ui/projectionUnion';
 
 import {
@@ -95,6 +102,42 @@ function preferences(selections: WorkspaceFileViewerPreferencesV1['selections'])
 }
 
 describe('resolveWorkspaceFileViewer', () => {
+    it.each(['ios', 'android', 'desktop'] as const)('opens the Office quick previews from Files on %s without hosted engines', async platform => {
+        const { manifest: sourceManifest } = await import('../../../../../../../../packages/plugins/document-previews/src/manifest');
+        const manifest = PluginPortableReleaseManifestV1Schema.parse(sourceManifest);
+        // Only the React Native preview assets are delivered in this package.
+        const artifacts = ['docx', 'xlsx', 'pptx'].map(artifactId => {
+            const entry = `react-native/${artifactId}/entry.cjs.bundle`;
+            const bytes = new TextEncoder().encode('exports.renderSurface = () => null;');
+            return PluginUiArtifactsManifestEntryV2Schema.parse({
+                artifactId, tier: 'reactNative', entry, hostUiApiRange: '^1.0.0',
+                files: [{ relativePath: entry, byteSize: bytes.byteLength, digest: computePluginUiArtifactSha256DigestV1(bytes) }],
+                digest: computePluginUiArtifactFileSetSha256DigestV1([{ relativePath: entry, bytes }]),
+                builtWith: { bundler: 'esbuild', version: '0.27.2' },
+                executable: { exports: ['renderSurface'] },
+            });
+        });
+        const projection = normalizePluginInstalledUiDeclarations(projectPluginPortableUiDeclarationsV1(manifest, artifacts), platform);
+
+        for (const targetKind of ['project', 'session'] as const) {
+            const availablePluginViewers = resolveWorkspaceFileViewerCandidates({ projection, targetKind, platform, formFactor: 'tablet' });
+            for (const [extension, format] of [['.docx', 'docx'], ['.xlsx', 'xlsx'], ['.xlsm', 'xlsx'], ['.pptx', 'pptx']]) {
+                const selected = resolveWorkspaceFileViewer({
+                    metadata: { contentClass: 'binary', extension },
+                    availablePluginViewers,
+                    preferences: preferences({}),
+                });
+                expect(selected, `${targetKind} ${extension}`).toMatchObject({
+                    kind: 'plugin',
+                    candidate: {
+                        identity: { pluginId: manifest.id, localId: `${format}-${targetKind}-file-viewer` },
+                        candidate: { placement: { renderer: { kind: 'reactNative', contributionId: format }, availability: { state: 'available' } } },
+                    },
+                });
+            }
+        }
+    });
+
     it.each([
         { pluginId: 'happier.asciinema', format: 'cast', contentClass: 'text' as const,
             sessionId: 'cast-session', projectId: 'cast-project' },
@@ -222,6 +265,19 @@ describe('resolveWorkspaceFileViewer', () => {
         });
         expect(model.selected).toMatchObject({ kind: 'plugin', candidate: { candidate: sqlite } });
         expect(model.choices).not.toContainEqual(expect.objectContaining({ kind: 'plugin', candidate: expect.objectContaining({ candidate: snapshot }) }));
+    });
+
+    it('opens a file position in its admitted viewer despite a saved built-in preference', () => {
+        const addressedViewer = candidate({ pluginId: 'example.notes', viewer: viewer({ id: 'notes', extensions: ['.md'] }) });
+        const input = {
+            metadata: markdownMetadata,
+            preferences: preferences({ 'extension:.md': { kind: 'builtin' } }),
+            filePosition: { pluginId: 'example.notes', position: { section: 'references' } },
+        } as const;
+        expect(resolveWorkspaceFileViewerChoiceModel({ ...input, availablePluginViewers: [addressedViewer] }).selected)
+            .toMatchObject({ kind: 'plugin', candidate: { candidate: addressedViewer } });
+        expect(resolveWorkspaceFileViewerChoiceModel({ ...input, availablePluginViewers: [] }).selected)
+            .toEqual({ kind: 'builtin' });
     });
 
     it('offers a tab-local built-in text alternative without changing the Account preference', () => {

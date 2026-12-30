@@ -3,6 +3,8 @@ import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { storage } from '@/sync/domains/state/storage';
 import { buildReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { buildReviewTriageTransitionRequestV1 } from '@happier-dev/protocol/reviews/comments/triageTransition';
@@ -263,6 +265,8 @@ it('shows an edited current comment body beside its original finding evidence an
 });
 
 it('answers the selected reviewer question even when another reviewer cannot take follow-ups', async () => {
+    const serverId = 'retained-home';
+    storage.getState().applySessions([createSessionFixture({ id: 'retained-session', serverId })]);
     const question = { id: 'session-question', text: 'Which Account?', status: 'open' as const, findingIds: [] };
     const available: ReviewFindingsMember = { runId: 'session-run', backendId: 'claude', reviewerLabel: 'Claude',
         sessionId: 'retained-session', followUp: { available: true }, questions: [question], assumptions: [],
@@ -270,7 +274,7 @@ it('answers the selected reviewer question even when another reviewer cannot tak
     const unavailable: ReviewFindingsMember = { ...available, runId: 'detached-run', sessionId: null, reviewerLabel: 'Detached reviewer',
         followUp: { available: false, reason: 'No retained Session' }, questions: [] };
     const hook = await renderHook(() => useReviewFindingsModel({ members: [available, unavailable], reviewerCount: 2,
-        scope: null, accountLifetime: null, serverId: null, sessionId: null, canAct: true, pending: {},
+        scope: null, accountLifetime: null, serverId, sessionId: null, canAct: true, pending: {},
         onDecideComment: async () => false }));
     try {
         expect(hook.getCurrent().followUp.available).toBe(false);

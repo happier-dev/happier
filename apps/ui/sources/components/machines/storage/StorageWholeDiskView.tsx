@@ -34,7 +34,7 @@ import { usageSignatureAccent } from '@/components/settings/usage/usageAccent';
 import { PolicyValueSelect } from '@/components/machines/policy/PolicyValueSelect';
 import { openMachinePathBrowserModal } from '@/components/ui/pathBrowser/openMachinePathBrowserModal';
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
-import { parseCustomDiskThreshold } from '@/components/machines/vitals/machineAlertsPresentation';
+import { formatEditableDiskThreshold, parseCustomDiskThreshold } from '@/components/machines/vitals/machineAlertsPresentation';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
@@ -199,7 +199,7 @@ export const StorageWholeDiskView = React.memo(function StorageWholeDiskView(
   const customSize = React.useCallback(() => {
     fireAndForget((async () => {
       const raw = await Modal.prompt(t('machineStorage.disk.largerThan'), t('machineStorage.disk.customSize.body'), {
-        defaultValue: largeMin === null ? '' : formatMachineBytes(largeMin, 'storage'), confirmText: t('common.save'),
+        defaultValue: largeMin === null ? '' : formatEditableDiskThreshold({ freeBytes: largeMin }), confirmText: t('common.save'),
       });
       if (raw === null) return;
       const value = parseCustomDiskThreshold(/^\s*\d+(?:[.,]\d+)?\s*$/u.test(raw) ? `${raw} B` : raw, null);
@@ -637,7 +637,7 @@ export const StorageWholeDiskView = React.memo(function StorageWholeDiskView(
             root={root}
             // A folder scan's first page may still be on its way: the path already names the folder it reads.
             targetPath={'folderPath' in scan.target ? scan.target.folderPath : null}
-            homeDir={facts.homeDir}
+            nodeId={props.params.nodeId}
             reading={reading}
             compact={layout.compact}
             onOpen={open}
@@ -913,9 +913,9 @@ function DiskPath(
     capacityKey: MachineStorageKey;
     volume: StorageVolume | null;
     root: DiskNodeV1 | null;
-    /** The folder a folder scan reads, named in the path until its page names the open level. */
+    /** The indexed navigation starts at the folder target, or the mount for a volume scan. */
     targetPath: string | null;
-    homeDir: string | undefined;
+    nodeId: string | undefined;
     /** The level is still being read: its size and count so far are not a result, so no figures yet. */
     reading: boolean;
     /** A phone folds the ancestors into one "…" that goes up a level. */
@@ -927,23 +927,27 @@ function DiskPath(
   const mount = props.volume?.volume.mountPath ?? '/';
   const name = props.volume ? storageVolumeName(props.volume) : mount;
   const crumbs = React.useMemo(() => {
-    const items: StorageDiskCrumb[] = [
-      { key: '', label: name, nodeId: undefined },
-    ];
-    const levelPath = props.root?.nodeId ?? props.targetPath;
-    if (levelPath) {
-      const rest = levelPath.startsWith(mount)
-        ? levelPath.slice(mount.length)
-        : levelPath;
-      const separator = levelPath.includes('\\') ? '\\' : '/';
-      let acc = mount.replace(/[\\/]+$/u, '');
-      for (const part of rest.split(/[\\/]/u).filter(Boolean)) {
-        acc = `${acc}${separator}${part}`;
-        items.push({ key: acc, label: part, nodeId: acc });
+    const start = (props.targetPath ?? mount).replace(/[\\/]+$/u, '');
+    const volumeRoot = start === mount.replace(/[\\/]+$/u, '');
+    const rootLabel = volumeRoot ? name : start.split(/[\\/]/u).at(-1) || name;
+    const items: StorageDiskCrumb[] = [{ key: '', label: rootLabel, nodeId: undefined }];
+    const levelPath = props.root?.nodeId ?? props.nodeId;
+    if (props.nodeId && levelPath) {
+      const rest = levelPath.slice(start.length);
+      if (levelPath.startsWith(start) && /^[\\/]/u.test(rest)) {
+        for (const part of rest.matchAll(/[^\\/]+/gu)) {
+          const label = part[0];
+          const nodeId = levelPath.slice(0, start.length + part.index + label.length);
+          items.push({ key: nodeId, label, nodeId });
+        }
+      } else {
+        // The daemon may resolve the chosen path to a different physical path.
+        // The scan root is still addressable without a node ID.
+        items.push({ key: levelPath, label: props.root ? storageDiskNodeName(props.root) : levelPath, nodeId: levelPath });
       }
     }
     return foldStorageDiskCrumbs(items, props.compact);
-  }, [mount, name, props.compact, props.root, props.targetPath]);
+  }, [mount, name, props.compact, props.nodeId, props.root, props.targetPath]);
   const last = crumbs.length - 1;
   const volume = useMachineStorageVolume(props.capacityKey, props.root || props.targetPath ? null : props.volume);
   const meta = props.root

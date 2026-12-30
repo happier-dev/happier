@@ -3,14 +3,14 @@ import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources'
 import { CanvasEditOperationV1Schema, CanvasInsertLayersV1Schema } from '@happier-dev/plugin-sdk/resources';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
-import { DESIGN_BLOCK_BASE_ATTRIBUTE, designCssPropertyNames, designId, designLayerCanContainChildren, designTreeHasBlockProvenance, DesignLayerTreeV1Schema, DesignLayerV1Schema, DesignStylesV1Schema, DesignStylesheetV1Schema, importDesignHtml, isDesignCssValue, isDesignForest, renameDesignCssVariables, replaceDesignCssValue, sameDesignInlineStyles, sameDesignLayer,
+import { DESIGN_BLOCK_BASE_ATTRIBUTE, designCssPropertyNames, designId, designLayerCanContainChildren, designTreeHasBlockProvenance, DesignLayerTreeV1Schema, DesignLayerV1Schema, DesignStylesV1Schema, DesignStylesheetV1Schema, importDesignHtml, isDesignCssValue, isDesignForest, mapDesignSvgPresentationAttributes, renameDesignCssVariables, replaceDesignCssValue, sameDesignInlineStyles, sameDesignLayer, sameDesignLayerTree,
     type DesignLayerTreeV1, type DesignLayerV1 } from './designMarkup.js';
-import { DESIGN_MEDIA_CREDIT_ATTRIBUTES } from './designUnsplashPhoto.js';
+import { DESIGN_MEDIA_CREDIT_ATTRIBUTES, remapDesignMediaAsset } from './designUnsplashPhoto.js';
 import { DesignBreakpointsV1Schema, DesignTokenModesV1Schema, DesignTokensV1Schema, type DesignTokenModeV1 } from './designSystemV1.js';
 import { DesignParameterKeyV1Schema, DesignParametersV1Schema, type DesignParameterV1 } from './designParameterSchema.js';
 export { DesignParameterV1Schema, DesignParametersV1Schema, isDesignParameterRangeValue, type DesignParameterV1 } from './designParameterSchema.js';
-import { inlineDesignCascade } from './designCode.js';
-import { designGradeId, designGradeReference, isDesignGradeId, remapDesignGradeReference } from './designReferences.js';
+import { inlineDesignCascade, projectDesignStylesheetForLocks } from './designCode.js';
+import { designDefinitionSvg, designGradeId, designGradeReference, isDesignGradeId, readDesignLayerMaskReferenceIds, remapDesignCopyMasks, remapDesignGradeReference, resolveDesignCopyMasks } from './designReferences.js';
 
 export { DesignLayerTreeV1Schema, type DesignLayerTreeV1, type DesignLayerV1 } from './designMarkup.js';
 
@@ -105,6 +105,11 @@ export function advanceDesignFrameRevisions(work: DesignWorkV1, bodyVersion: num
         [id, affected(frame) ? { ...frame, frameRevision: Math.max(frame.frameRevision, bodyVersion) } : frame])) };
 }
 
+export function setDesignWorkPages(work: DesignWorkV1, { roots, nodes }: Pick<DesignWorkV1, 'roots' | 'nodes'>): DesignWorkV1 {
+    const frames = Object.fromEntries(Object.entries(work.frames).filter(([id]) => nodes[id]?.kind === 'frame'));
+    return { ...work, roots, nodes, frames };
+}
+
 export function setDesignWorkViewports(work: DesignWorkV1, viewports: DesignWorkV1['viewports'], bodyVersion: number): DesignWorkV1 {
     const previous = new Map(work.viewports.map(viewport => [viewport.id, viewport]));
     const changed = new Set(viewports.filter(viewport => !pluginJsonValuesEqual(viewport, previous.get(viewport.id)))
@@ -159,6 +164,20 @@ export const DesignLayerEditBatchV1Schema = z.array(DesignLayerEditV1Schema).min
 
 export function designLayerEditUsesMode(edit: DesignLayerEditV1): boolean {
     return edit.op === 'make_token' || edit.op === 'restore_token_binding';
+}
+
+export function designLayerEditRemovesToken(edit: DesignLayerEditV1):
+    edit is Extract<DesignLayerEditV1, { op: 'restore_token_binding' }> & { value: null } {
+    return edit.op === 'restore_token_binding' && edit.value === null;
+}
+
+export function designLayerEditUsesParameters(edit: DesignLayerEditV1): boolean {
+    return edit.op === 'set_parameters' || edit.op === 'rename_parameter';
+}
+
+/** These edits use the Work as their basis even when sent through a single frame. */
+export function designLayerEditRequiresWorkRevision(edit: DesignLayerEditV1): boolean {
+    return designLayerEditUsesMode(edit) || designLayerEditUsesParameters(edit);
 }
 
 /** The mistake furthest inside the input: a union reports its own place, which says nothing about the layer or field to correct. */
@@ -255,13 +274,8 @@ export function locateDesignGrade(tree: DesignLayerTreeV1, layerId: string) {
     let fallback: { filterId: string; holderId: string; url: string } | undefined;
     for (const [filterId, definition] of Object.entries(tree.nodes)) {
         if (definition.kind !== 'element' || definition.tag !== 'filter' || definition.attributes.id !== url) continue;
-        const defsId = designLayerLocation(tree, filterId)?.parentId;
-        const defs = defsId ? tree.nodes[defsId] : undefined;
-        if (!defsId || defs?.kind !== 'element' || defs.tag !== 'defs') continue;
-        const maybeSvg = designLayerLocation(tree, defsId)?.parentId;
-        const svg = maybeSvg ? tree.nodes[maybeSvg] : undefined;
-        const holderId = maybeSvg && svg?.kind === 'element' && svg.tag === 'svg'
-            && svg.attributes.width === '0' && svg.attributes.height === '0' ? maybeSvg : defsId;
+        const holderId = designDefinitionHolder(tree, filterId);
+        if (!holderId) continue;
         const located = { filterId, holderId, url };
         if (designLayerLocation(tree, holderId)?.parentId === parentId) return located;
         fallback ??= located;
@@ -269,14 +283,54 @@ export function locateDesignGrade(tree: DesignLayerTreeV1, layerId: string) {
     return fallback;
 }
 
+/** The reusable definition travels with its defs and the zero-size SVG that hosts HTML effects. */
+export function designDefinitionHolder(tree: DesignLayerTreeV1, definitionId: string): string | undefined {
+    const defsId = designLayerLocation(tree, definitionId)?.parentId;
+    const defs = defsId ? tree.nodes[defsId] : undefined;
+    if (!defsId || defs?.kind !== 'element' || defs.tag !== 'defs') return;
+    const maybeSvg = designLayerLocation(tree, defsId)?.parentId;
+    const svg = maybeSvg ? tree.nodes[maybeSvg] : undefined;
+    return maybeSvg && svg?.kind === 'element' && svg.tag === 'svg'
+        && svg.attributes.width === '0' && svg.attributes.height === '0' ? maybeSvg : defsId;
+}
+
 export function collectDesignLayerCopy(tree: DesignLayerTreeV1, root: string): DesignLayerTreeV1 {
     const subtree = collectDesignLayerSubtree(tree, root);
-    for (const layerId of Object.keys(subtree.nodes)) {
-        const grade = locateDesignGrade(tree, layerId);
-        if (!grade || Object.hasOwn(subtree.nodes, grade.holderId)) continue;
-        const dependency = collectDesignLayerSubtree(tree, grade.holderId);
+    const pending = Object.keys(subtree.nodes);
+    const masks = resolveDesignCopyMasks(tree, subtree);
+    const include = (holder: string | undefined) => {
+        if (!holder || Object.hasOwn(subtree.nodes, holder)) return;
+        const dependency = collectDesignLayerSubtree(tree, holder);
         Object.assign(subtree.nodes, dependency.nodes);
-        subtree.roots.unshift(grade.holderId);
+        pending.push(...Object.keys(dependency.nodes));
+        const holderLayer = subtree.nodes[holder]!;
+        if (holderLayer.kind === 'element' && holderLayer.tag === 'defs') {
+            const parentId = designLayerLocation(tree, root)?.parentId;
+            const parent = parentId ? tree.nodes[parentId] : undefined;
+            if (parent?.kind !== 'element' || parent.namespace !== 'svg') {
+                // A bare defs loses its SVG meaning when the copy is placed in HTML.
+                const prefix = `${holder}-svg`;
+                let svgId = prefix;
+                for (let suffix = 2; Object.hasOwn(tree.nodes, svgId) || Object.hasOwn(subtree.nodes, svgId); suffix++) {
+                    svgId = `${prefix}-${suffix}`;
+                }
+                subtree.nodes[svgId] = designDefinitionSvg(holder);
+                subtree.roots.unshift(svgId);
+                return;
+            }
+        }
+        subtree.roots.unshift(holder);
+    };
+    for (const layerId of pending) {
+        include(locateDesignGrade(tree, layerId)?.holderId);
+        if (!masks) continue;
+        const refs = readDesignLayerMaskReferenceIds(tree.nodes[layerId]!);
+        if (!refs.length) continue;
+        const resolve = masks.resolveFrom(layerId);
+        for (const id of refs) {
+            const definition = resolve(id);
+            if (definition !== undefined && !Object.hasOwn(subtree.nodes, definition)) include(designDefinitionHolder(tree, definition));
+        }
     }
     return subtree;
 }
@@ -314,21 +368,23 @@ function remapPlacementParametersInLayer(layer: DesignLayerV1, oldSuffix: string
     if (param && param.endsWith(oldSuffix)) {
         layer.attributes[designParameterAttribute] = remapBinding(param);
     }
+    const remapValue = (value: string) => renameDesignCssVariables(value, token =>
+        token.startsWith(designParameterTokenPrefix) ? remapBinding(token, designParameterTokenPrefix.length) : token);
+    layer.attributes = mapDesignSvgPresentationAttributes(layer.namespace, layer.attributes, remapValue);
     const styles: Record<string, string> = {};
     let changed = false;
     for (const [name, rawValue] of Object.entries(layer.styles)) {
         const nextName = name.startsWith(designParameterTokenPrefix) && name.endsWith(oldSuffix)
             ? remapBinding(name, designParameterTokenPrefix.length)
             : name;
-        const nextValue = renameDesignCssVariables(rawValue, token =>
-            token.startsWith(designParameterTokenPrefix) ? remapBinding(token, designParameterTokenPrefix.length) : token);
+        const nextValue = remapValue(rawValue);
         if (nextName !== name || nextValue !== rawValue) changed = true;
         styles[nextName] = nextValue;
     }
     if (changed) layer.styles = styles;
 }
 
-function remapFrameParameter(frame: DesignFrameV1, from: string, to: string): DesignFrameV1 {
+export function remapDesignFrameParameter(frame: DesignFrameV1, from: string, to: string): DesignFrameV1 {
     const oldToken = `${designParameterTokenPrefix}${from}`;
     const newToken = `${designParameterTokenPrefix}${to}`;
     const remapCss = (value: string) => value.replace(/--param-[a-zA-Z0-9_-]+/gu,
@@ -344,9 +400,10 @@ function remapFrameParameter(frame: DesignFrameV1, from: string, to: string): De
     for (const [id, layer] of Object.entries(nodes)) {
         if (layer.kind !== 'element') continue;
         const styles = remapStyles(layer.styles);
-        const attributes = layer.attributes[designParameterAttribute] === from
+        const bindings = layer.attributes[designParameterAttribute] === from
             ? { ...layer.attributes, [designParameterAttribute]: to }
             : layer.attributes;
+        const attributes = mapDesignSvgPresentationAttributes(layer.namespace, bindings, remapCss);
         if (attributes === layer.attributes && styles === layer.styles) continue;
         if (nodes === frame.layerTree.nodes) nodes = { ...nodes };
         nodes[id] = { ...layer, attributes, styles };
@@ -392,14 +449,20 @@ export function remapDesignLayerIds(subtree: DesignLayerTreeV1, nextId: (index: 
     return remapDesignLayerCopy(subtree, nextId).layerTree;
 }
 
-export function remapDesignLayerCopy(subtree: DesignLayerTreeV1, nextId: (index: number) => string) {
-    const ids = new Map(Object.keys(subtree.nodes).map((id, index) => [id, nextId(index)]));
+export function remapDesignLayerCopy(
+    subtree: DesignLayerTreeV1,
+    // Media-only transfers keep the existing layer IDs and their local mask and grade references.
+    nextId: ((index: number) => string) | undefined,
+    mapAssetId?: (assetId: string) => string,
+) {
+    const ids = new Map(Object.keys(subtree.nodes).map((id, index) => [id, nextId?.(index) ?? id]));
     let nextExtraIndex = ids.size;
     const grades = new Map<string, string>();
     for (const [id, layer] of Object.entries(subtree.nodes)) {
-        if (layer.kind !== 'element' || layer.tag !== 'filter' || !isDesignGradeId(layer.attributes.id)) continue;
+        if (!nextId || layer.kind !== 'element' || layer.tag !== 'filter' || !isDesignGradeId(layer.attributes.id)) continue;
         grades.set(id, designGradeId(ids.get(id)!));
     }
+    const remapMasks = nextId && remapDesignCopyMasks(subtree, ids);
     const placements = new Map<string, { oldSuffix: string; newSuffix: string; base: z.infer<typeof designBlockBaseSchema> }>();
     const nodeSuffixRemaps = new Map<string, Array<{ oldSuffix: string; newSuffix: string }>>();
     for (const [id, layer] of Object.entries(subtree.nodes)) {
@@ -429,6 +492,8 @@ export function remapDesignLayerCopy(subtree: DesignLayerTreeV1, nextId: (index:
             const copy = structuredClone(layer);
             if (copy.kind === 'element') {
                 copy.children = copy.children.map(child => ids.get(child)!);
+                if (mapAssetId && copy.assetId !== undefined) remapDesignMediaAsset(copy, mapAssetId(copy.assetId));
+                remapMasks?.(id, copy);
                 const definition = grades.get(id);
                 if (definition) copy.attributes.id = definition;
                 const grade = grades.size ? locateDesignGrade(subtree, id) : undefined;
@@ -446,14 +511,19 @@ export function remapDesignLayerCopy(subtree: DesignLayerTreeV1, nextId: (index:
                     const { oldSuffix, newSuffix, base } = placement;
                     const baseIds = new Map<string, string>();
                     for (const baseNodeId of Object.keys(base.tree.nodes)) {
-                        baseIds.set(baseNodeId, ids.get(baseNodeId) ?? nextId(nextExtraIndex++));
+                        baseIds.set(baseNodeId, ids.get(baseNodeId) ?? nextId?.(nextExtraIndex++) ?? baseNodeId);
                     }
+                    const remapBaseMasks = nextId && remapDesignCopyMasks(base.tree, baseIds);
                     const remappedBaseTree: DesignLayerTreeV1 = {
                         roots: base.tree.roots.map(rootId => baseIds.get(rootId)!),
                         nodes: Object.fromEntries(Object.entries(base.tree.nodes).map(([baseNodeId, baseLayer]) => {
                             const baseCopy = structuredClone(baseLayer);
                             if (baseCopy.kind === 'element') {
                                 baseCopy.children = baseCopy.children.map(child => baseIds.get(child)!);
+                                if (mapAssetId && baseCopy.assetId !== undefined && ids.has(baseNodeId)) {
+                                    remapDesignMediaAsset(baseCopy, mapAssetId(baseCopy.assetId));
+                                }
+                                remapBaseMasks?.(baseNodeId, baseCopy);
                                 const baseGradeDef = grades.get(baseNodeId);
                                 if (baseGradeDef) baseCopy.attributes.id = baseGradeDef;
                                 const baseGrade = grades.size ? locateDesignGrade(base.tree, baseNodeId) : undefined;
@@ -517,7 +587,7 @@ function applyInlineStyleEdit(
     ];
 }
 
-const designLockAttribute = 'data-design-lock';
+export const designLockAttribute = 'data-design-lock';
 /** What an image shows and credits is content, which a Style lock leaves editable. */
 const contentAttributes: ReadonlySet<string> = new Set(['alt', ...DESIGN_MEDIA_CREDIT_ATTRIBUTES]);
 type DesignLayerLock = 'full' | 'content';
@@ -595,8 +665,9 @@ function assertDesignLayerUnlocked(tree: DesignLayerTreeV1, id: string, changesC
 }
 
 /** A whole-frame write cannot remove or change layers that direct editing protects. */
-export function assertDesignFrameReplacementPreservesLocks(before: DesignLayerTreeV1, after: DesignLayerTreeV1) {
-    const locks = designLayerLocks(before);
+export function assertDesignFrameReplacementPreservesLocks(
+    before: DesignLayerTreeV1, after: DesignLayerTreeV1, locks = designLayerLocks(before),
+) {
     if (!locks.size) return;
     const lockedDescendants = new Map<string, string>();
     for (const [id, lock] of locks) {
@@ -640,6 +711,32 @@ export function assertDesignFrameReplacementPreservesLocks(before: DesignLayerTr
             last = index;
         }
     }
+}
+
+function assertDesignStylesheetPreservesLocks(
+    before: DesignFrameV1, after: DesignFrameV1, locks?: ReadonlyMap<string, DesignLayerLock>,
+) {
+    if ((!before.stylesheet && !after.stylesheet) || (before.stylesheet === after.stylesheet && before.layerTree === after.layerTree)) return;
+    const lockedLayers = locks ?? designLayerLocks(before.layerTree);
+    if (!lockedLayers.size) return;
+    const beforeStyles = projectDesignStylesheetForLocks(before, lockedLayers);
+    const afterStyles = projectDesignStylesheetForLocks(after, lockedLayers);
+    for (const [id, lock] of lockedLayers) {
+        const previous = beforeStyles.get(id);
+        const replacement = afterStyles.get(id);
+        if (previous && replacement && !pluginJsonValuesEqual(previous, replacement)) {
+            assertDesignLockAllows(lock, id, false);
+        }
+    }
+}
+
+/** A frame write protects both its locked layers and the styles authored for them. */
+export function assertDesignFrameWritePreservesLocks(before: DesignFrameV1, after: DesignFrameV1) {
+    const locks = designLayerLocks(before.layerTree);
+    if (!locks.size) return;
+    const sameTree = sameDesignLayerTree(before.layerTree, after.layerTree);
+    if (!sameTree) assertDesignFrameReplacementPreservesLocks(before.layerTree, after.layerTree, locks);
+    if (!sameTree || before.stylesheet !== after.stylesheet) assertDesignStylesheetPreservesLocks(before, after, locks);
 }
 
 type DesignLayerEditForLock = Pick<Extract<DesignLayerEditV1, { op: 'set_attributes' }>, 'op' | 'attributes'>
@@ -844,6 +941,10 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
             case 'set_stylesheet': {
                 const parsed = DesignStylesheetV1Schema.safeParse(edit.stylesheet);
                 if (!parsed.success) invalidEdit('The stylesheet is invalid.');
+                if (!allowLocked) {
+                    const current = { ...frame, stylesheet, layerTree: tree };
+                    assertDesignStylesheetPreservesLocks(current, { ...current, stylesheet: parsed.data });
+                }
                 inverse.push([{ ...edit, stylesheet }]);
                 stylesheet = parsed.data;
                 break;
@@ -959,8 +1060,12 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
     if (structuralChanged && !isDesignForest(tree.roots, nodes, layer => layer.kind === 'element' ? layer.children : [])) {
         invalidEdit('The batch contains invalid layer properties.');
     }
+    const replacement = { ...frame, frameRevision, styles: frameStyles, stylesheet, layerTree: tree };
+    if (!allowLocked && (structuralChanged || operations.some(edit => edit.op === 'set_attributes' || edit.op === 'set_text'))) {
+        assertDesignStylesheetPreservesLocks(frame, replacement);
+    }
     return {
-        frame: { ...frame, frameRevision, styles: frameStyles, stylesheet, layerTree: { roots: tree.roots, nodes } },
+        frame: replacement,
         inverse: inverse.reverse().flat(),
         changedModes,
         parametersChanged,
@@ -988,7 +1093,7 @@ export function editDesignWorkLayers(work: DesignWorkV1, frameId: string, operat
     };
     if (parameterRenames.length) {
         nextWork.frames = Object.fromEntries(Object.entries(nextWork.frames).map(([id, original]) => {
-            const renamed = parameterRenames.reduce((frame, edit) => remapFrameParameter(frame, edit.from, edit.to), original);
+            const renamed = parameterRenames.reduce((frame, edit) => remapDesignFrameParameter(frame, edit.from, edit.to), original);
             return [id, renamed === original || id === frameId ? renamed
                 : { ...renamed, frameRevision: Math.max(revision, original.frameRevision + 1) }];
         }));
@@ -1003,12 +1108,101 @@ export function editDesignWorkLayers(work: DesignWorkV1, frameId: string, operat
     };
 }
 
+/** Revision numbers order saves but do not describe the content of a frame. */
+export function sameDesignFrameContent(before: DesignFrameV1, after: DesignFrameV1): boolean {
+    const { frameRevision: _beforeRevision, styles: beforeStyles, layerTree: beforeTree, ...beforeFrame } = before;
+    const { frameRevision: _afterRevision, styles: afterStyles, layerTree: afterTree, ...afterFrame } = after;
+    return pluginJsonValuesEqual(beforeFrame, afterFrame) && sameDesignInlineStyles(beforeStyles, afterStyles)
+        && sameDesignLayerTree(beforeTree, afterTree);
+}
+
+export function designLayerInversePassesLock(inverse: readonly DesignLayerEditV1[], tree?: DesignLayerTreeV1): boolean {
+    return inverse.some(edit => designLayerEditChangesBrandLock(edit)
+        || (edit.op === 'delete' && tree && Object.hasOwn(tree.nodes, edit.nodeId)
+            && designLayerLocks(collectDesignLayerSubtree(tree, edit.nodeId)).size > 0));
+}
+
+/** Recover an ordinary layer inverse only when it can restore a single saved frame exactly. */
+export function deriveObservedDesignLayerUndo(previous: DesignWorkV1, saved: DesignWorkV1) {
+    const { frames: beforeFrames, assets: beforeAssets, ...beforeWork } = previous;
+    const { frames: afterFrames, assets: afterAssets, ...afterWork } = saved;
+    if (!pluginJsonValuesEqual(beforeWork, afterWork) || Object.keys(beforeFrames).length !== Object.keys(afterFrames).length) return;
+    const changed = Object.keys(afterFrames).filter(id => !beforeFrames[id] || !sameDesignFrameContent(beforeFrames[id], afterFrames[id]));
+    const frameId = changed[0];
+    if (changed.length !== 1 || frameId === undefined || !beforeFrames[frameId]) return;
+    const before = beforeFrames[frameId];
+    const after = afterFrames[frameId]!;
+    const { layerTree: wanted } = before;
+    const { layerTree: current } = after;
+    const originalAssets = new Set(beforeAssets);
+    if (!pluginJsonValuesEqual(afterAssets.filter(id => originalAssets.has(id)), beforeAssets)) return;
+    if (afterAssets.length > beforeAssets.length) {
+        const used = new Set(Object.values(current.nodes).flatMap(node => node.kind === 'element' && node.assetId ? [node.assetId] : []));
+        if (afterAssets.some(id => !originalAssets.has(id) && !used.has(id))) return;
+    }
+
+    const inverse: DesignLayerEditV1[] = [];
+    function patchStyles(original: Record<string, string>, savedStyles: Record<string, string>,
+        target: { op: 'set_frame_styles' } | { op: 'set_styles'; nodeId: string }) {
+        if (sameDesignInlineStyles(original, savedStyles)) return;
+        // Restoring the declaration order matters for shorthand/longhand pairs.
+        if (!pluginJsonValuesEqual(Object.keys(original), Object.keys(savedStyles)) && Object.keys(savedStyles).length) {
+            inverse.push({ ...target, styles: Object.fromEntries(Object.keys(savedStyles).map(key => [key, null])) });
+        }
+        if (Object.keys(original).length) inverse.push({ ...target, styles: original });
+    }
+    function restoreChildren(parentId: string | null, children: readonly string[], savedChildren: readonly string[]) {
+        const siblings = savedChildren.filter(id => Object.hasOwn(wanted.nodes, id));
+        for (const nodeId of savedChildren) {
+            if (!Object.hasOwn(wanted.nodes, nodeId)) inverse.push({ op: 'delete', nodeId });
+        }
+        for (const [index, nodeId] of children.entries()) {
+            if (!Object.hasOwn(current.nodes, nodeId)) {
+                inverse.push({ op: 'insert_layers', parentId, index, layerTree: collectDesignLayerSubtree(wanted, nodeId) });
+                siblings.splice(index, 0, nodeId);
+            } else if (siblings[index] !== nodeId) {
+                const from = siblings.indexOf(nodeId);
+                // A reparented layer can fall back to the existing whole-version step.
+                if (from === -1) return false;
+                inverse.push({ op: 'move', nodeId, parentId, index });
+                siblings.splice(from, 1);
+                siblings.splice(index, 0, nodeId);
+            }
+        }
+        return true;
+    }
+    if (!restoreChildren(null, wanted.roots, current.roots)) return;
+    patchStyles(before.styles, after.styles, { op: 'set_frame_styles' });
+    if (before.stylesheet !== after.stylesheet) inverse.push({ op: 'set_stylesheet', stylesheet: before.stylesheet });
+    for (const [nodeId, original] of Object.entries(wanted.nodes)) {
+        const layer = current.nodes[nodeId];
+        if (!layer || sameDesignLayer(original, layer)) continue;
+        if (original.kind === 'text' && layer.kind === 'text') inverse.push({ op: 'set_text', nodeId, text: original.text });
+        if (original.kind !== 'element' || layer.kind !== 'element') continue;
+        if (!restoreChildren(nodeId, original.children, layer.children)) return;
+        patchStyles(original.styles, layer.styles, { op: 'set_styles', nodeId });
+        if (original.assetId !== layer.assetId) inverse.push(designImageBindingEdit(nodeId, original.assetId));
+        const attributes = Object.fromEntries([...new Set([...Object.keys(original.attributes), ...Object.keys(layer.attributes)])]
+            .filter(name => original.attributes[name] !== layer.attributes[name])
+            .map(name => [name, original.attributes[name] ?? null]));
+        if (Object.keys(attributes).length) inverse.push({ op: 'set_attributes', nodeId, attributes });
+    }
+    if (!inverse.length) return;
+    const allowLocked = designLayerInversePassesLock(inverse, current);
+    try {
+        const restored = editDesignWorkLayers(saved, frameId, inverse, after.frameRevision + 1, { allowLocked }).work.frames[frameId]!;
+        if (sameDesignFrameContent(before, restored)) return { frameId, inverse, allowLocked, frameRevision: after.frameRevision };
+    } catch (error) {
+        if (!(error instanceof PluginError)) throw error;
+    }
+}
+
 /** Admit the asset edit on the opened Work before the replacement bytes are available. */
 export function prepareDesignWorkAssetReplacement(work: DesignWorkV1, frameId: string, nodeId: string, revision: number) {
     const frame = readDesignFrame(work, frameId);
     const edit = { op: 'set_asset', nodeId } as const;
     assertDesignLayerUnlocked(frame.layerTree, nodeId, designLayerEditChangesContent(edit));
-    return (assetId: string, assets: DesignWorkV1['assets'], attributes?: Readonly<Record<string, string>>) =>
+    return (assetId: string, assets: DesignWorkV1['assets'], attributes?: Readonly<Record<string, string | null>>) =>
         editDesignWorkLayers({ ...work, assets }, frameId, [{ ...edit, assetId },
             ...(attributes ? [{ op: 'set_attributes', nodeId, attributes } as const] : [])], revision, { allowLocked: true });
 }

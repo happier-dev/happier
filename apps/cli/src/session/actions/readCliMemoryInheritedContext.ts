@@ -51,7 +51,7 @@ function createCliMemoryAccountContextReader(input: Readonly<{
     });
     const record = read.record;
     return { entries: record.value.entries, safety: 'safe',
-      attachMemory: async ref => {
+      attachMemory: async (ref) => {
         store.assertCurrent();
         if (record.value.entries.some(entry => entry.id === 'account.memory')) return false;
         const result = await store.writeRecord({ record: { ...record, value: { ...record.value, entries: [...record.value.entries,

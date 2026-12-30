@@ -10,7 +10,7 @@ import { resolveAccountSettingsCachePath } from '@/settings/accountSettings/acco
 import { getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { McpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { withCliApiToken } from '@/auth/cliApiToken';
-import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { AccountApiTokenSelfV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { createServer } from 'node:http';
@@ -143,7 +143,7 @@ describe('happier tools --json', () => {
     const sessionId = 'c0d863a4-cc25-4bdb-a56b-0b64506a8de9';
     const sessionPrefix = sessionId.slice(0, 8);
     const session = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadata: '{}' });
-    const installation = readOrCreateInstallationIdentitySync();
+    const installation = await readOrCreateInstallationIdentity();
     const credentialId = 'afbc64cb-68d1-4a57-b55d-4096ab268c80';
     const signIn = scriptScoped ? await createBaseDeps().readCredentials() : undefined;
     const token = signIn?.token ?? `hap_v1_${credentialId}_${'A'.repeat(43)}`;

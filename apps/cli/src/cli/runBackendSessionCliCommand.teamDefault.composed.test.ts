@@ -69,15 +69,19 @@ it.each(['direct Team default', 'exact Team model', 'no default', 'personal defa
         if (request.kind !== 'files') throw new Error('Expected file materialization for Codex');
         return { kind: 'files', files: { 'auth.json': Buffer.from('{}') } };
       },
-      async materializeTeamDirect({ consumer, origin, request, captureAdmittedResource, credentialRevisionBasis }) {
+      async openTeamDirect({ consumer, origin }) {
         expect(consumer).toEqual({ kind: 'session', sessionId: session?.id });
         expect(origin.teamId).toBe(teamId);
         expect(admittedSlots).toContainEqual(expect.objectContaining(directSlot));
-        captureAdmittedResource?.({ teamId, displayName: null, resourceRevision });
-        credentialRevisionBasis?.captureCredentialRevision('csr_0123456789ABCDEFGHJKMNPQRS');
         events.push(['direct', consumer, origin.resourceId]);
-        if (request.kind !== 'files') throw new Error('Expected file materialization for Codex');
-        return { kind: 'files', files: { 'auth.json': Buffer.from('{}') } };
+        return {
+          sourceVersion: 'shared-codex-source-revision',
+          async materialize({ request, captureAdmittedResource }) {
+            if (request.kind !== 'files') throw new Error('Expected file materialization for Codex');
+            captureAdmittedResource?.({ teamId, displayName: null, resourceRevision });
+            return { kind: 'files', files: { 'auth.json': Buffer.from('{}') } };
+          },
+        };
       },
     });
     const directSlot = { slot: { kind: 'connected_service_purpose', purpose: connectedAccounts.purpose },

@@ -17,6 +17,8 @@ import { ArtifactPublicShareUpdateRequestV1Schema, ArtifactPublicShareUpdateResp
   PublicShareReviewOwnerReplyV1Schema, PublicShareReviewMutationResultV1Schema, PublicShareReviewCommentResultV1Schema,
   PublicShareReviewOwnerOpenedCommentsV1Schema } from '../sharing/storedContentPublicShareV1.js';
 import { ArtifactBlobReferenceV1Schema, ArtifactBodyV1Schema, ArtifactRevisionProvenanceV1Schema } from './artifactBinaryV1.js';
+import { ReturnedCheckV1Schema } from './artifactReturnedV1.js';
+import { ArtifactHistoryWritersV1Schema, ArtifactBodySavedByV1Schema, type ArtifactBodySavedByV1 } from './artifactSavedByV1.js';
 import { ARTIFACT_ACTION_IDS_V1, ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1, STORAGE_INVENTORY_READ_ACTION_ID_V1 } from './artifactActionIdsV1.js';
 export { ARTIFACT_ACTION_IDS_V1, STORAGE_INVENTORY_READ_ACTION_ID_V1 } from './artifactActionIdsV1.js';
 import { ArtifactSharedFolderV1Schema } from './artifactSharedFolderV1.js';
@@ -60,12 +62,20 @@ const anonymousCloudLink = z.refine<z.infer<typeof publicLinkScope>>(value =>
   value.audience !== 'signed_in' || value.cloudDestination === undefined, { message: 'Cloud publication requires an anonymous link' });
 export const ArtifactPublicLinkListInputV1Schema = z.strictObject({ ...publicLinkScope.shape,
   additionalPreviewArtifactIds: z.optional(z.array(subject.shape.artifactId).check(z.minLength(1))),
-}).check(anonymousCloudLink, z.refine(value => value.additionalPreviewArtifactIds === undefined || value.audience !== 'signed_in'));
+  preferredPreviewArtifactId: z.optional(subject.shape.artifactId),
+}).check(anonymousCloudLink,
+  z.refine(value => value.additionalPreviewArtifactIds === undefined || value.audience !== 'signed_in'),
+  z.refine(value => value.preferredPreviewArtifactId === undefined || Boolean(value.cloudDestination
+    && value.additionalPreviewArtifactIds
+    && (value.artifactId === value.preferredPreviewArtifactId || value.additionalPreviewArtifactIds.includes(value.preferredPreviewArtifactId)))));
 const acknowledgement = (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { revision: ArtifactRevisionV1Schema }));
 export const ArtifactPublicLinkCreateInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { ...z.pick(StoredContentPublicShareCreateRequestV1Schema, {
   expiresAt: true, maxUses: true, isConsentRequired: true,
-}).shape, ...PublicShareCommentSettingsV1Schema.shape, networkOff: z.optional(z.boolean()), preserveExisting: z.optional(z.literal(true)), ...linkAudience, ...cloudSelection })).check(
-  anonymousCloudLink, z.refine(value => value.preserveExisting === undefined || value.audience === 'signed_in',
+}).shape, designSourceArtifactId: z.optional(subject.shape.artifactId), ...PublicShareCommentSettingsV1Schema.shape, networkOff: z.optional(z.boolean()), preserveExisting: z.optional(z.literal(true)), ...linkAudience, ...cloudSelection })).check(
+  anonymousCloudLink, z.refine(value => value.designSourceArtifactId === undefined
+    || (value.audience !== 'signed_in' && value.cloudDestination === undefined),
+  { message: 'A stored Design source requires an anonymous Home link' }),
+  z.refine(value => value.preserveExisting === undefined || value.audience === 'signed_in',
     { message: 'Only signed-in links support preserving an existing publication' }), z.refine(value => value.audience !== 'signed_in'
   || value.expiresAt === undefined && value.maxUses === undefined && value.isConsentRequired === undefined && value.networkOff === undefined
     && value.commentMode === undefined && value.commentVisibility === undefined,
@@ -94,10 +104,20 @@ export const ArtifactSignedInLinkJoinResultV1Schema = lazyZodSchema(() => z.stri
   artifactId: z.string().check(z.minLength(1)), authorAccountId: z.string().check(z.minLength(1)), follow: z.boolean(),
 }));
 const upload = { uploadPath: z.string().check(z.minLength(1)), mime: z.optional(z.string().check(z.minLength(1))) };
+const visualSnapshotSource = z.strictObject({
+  sessionId: subject.shape.artifactId,
+  itemId: subject.shape.artifactId,
+  revision: subject.shape.artifactId,
+  at: z.int().check(z.nonnegative()),
+  unavailablePlaces: z.int().check(z.nonnegative()),
+});
+/** What the caller checked on the version it saves, or on the current one when it saves only the header. */
+const makerChecks = z.optional(z.array(ReturnedCheckV1Schema));
 export const ArtifactCreateInputV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ artifactId: z.optional(ArtifactCreateIdV1Schema), owner: z.optional(ArtifactOwnerV1Schema), header: ArtifactHeaderMetadataV1Schema, body: z.string() }),
-  z.strictObject({ artifactId: z.optional(ArtifactCreateIdV1Schema), owner: z.optional(ArtifactOwnerV1Schema), header: ArtifactHeaderMetadataV1Schema, ...upload }),
-  z.strictObject({ artifactId: ArtifactCreateIdV1Schema, owner: z.optional(ArtifactOwnerV1Schema), header: ArtifactHeaderMetadataV1Schema, uploadHandle: z.uuid() }),
+  z.strictObject({ artifactId: z.optional(ArtifactCreateIdV1Schema), owner: z.optional(ArtifactOwnerV1Schema), header: ArtifactHeaderMetadataV1Schema, checks: makerChecks,
+    body: z.string(), visualSnapshot: z.optional(visualSnapshotSource) }),
+  z.strictObject({ artifactId: z.optional(ArtifactCreateIdV1Schema), owner: z.optional(ArtifactOwnerV1Schema), header: ArtifactHeaderMetadataV1Schema, checks: makerChecks, ...upload }),
+  z.strictObject({ artifactId: ArtifactCreateIdV1Schema, owner: z.optional(ArtifactOwnerV1Schema), header: ArtifactHeaderMetadataV1Schema, checks: makerChecks, uploadHandle: z.uuid() }),
 ]));
 export const ArtifactListInputV1Schema = lazyZodSchema(() => z.strictObject({
   /** Exact selected headers; cannot be combined with inventory selectors. */
@@ -118,12 +138,18 @@ export const ArtifactListInputV1Schema = lazyZodSchema(() => z.strictObject({
   { message: 'Team resource kind requires a Team scope' }),
   z.refine(input => input.artifactIds === undefined || Object.entries(input).every(([key, value]) => key === 'artifactIds' || value === undefined),
     { message: 'Selected Artifact identities cannot be combined with inventory selectors' })));
+const artifactUpdateRestoreSource = { restoredFromBodyVersion: ArtifactRevisionProvenanceV1Schema.shape.restoredFromBodyVersion };
 export const ArtifactUpdateInputV1Schema = lazyZodSchema(() => z.union([
-  (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { expectedRevision: ArtifactRevisionV1Schema, header: ArtifactHeaderMetadataV1Schema, body: z.string() })),
-  (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { expectedRevision: ArtifactRevisionV1Schema, header: ArtifactHeaderMetadataV1Schema, ...upload })),
-  z.strictObject({ ...subject.shape, expectedRevision: ArtifactRevisionV1Schema, header: ArtifactHeaderMetadataV1Schema, uploadHandle: z.uuid() }),
-  z.strictObject({ ...subject.shape, expectedRevision: ArtifactRevisionV1Schema, header: ArtifactHeaderMetadataV1Schema }),
+  (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { expectedRevision: ArtifactRevisionV1Schema, header: ArtifactHeaderMetadataV1Schema, checks: makerChecks, body: z.string(), ...artifactUpdateRestoreSource })),
+  (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { expectedRevision: ArtifactRevisionV1Schema, header: ArtifactHeaderMetadataV1Schema, checks: makerChecks, ...upload, ...artifactUpdateRestoreSource })),
+  z.strictObject({ ...subject.shape, expectedRevision: ArtifactRevisionV1Schema, header: ArtifactHeaderMetadataV1Schema, checks: makerChecks, uploadHandle: z.uuid(), ...artifactUpdateRestoreSource }),
+  z.strictObject({ ...subject.shape, expectedRevision: ArtifactRevisionV1Schema, header: ArtifactHeaderMetadataV1Schema, checks: makerChecks }),
 ]));
+// A Design restore transforms the retained snapshot. Its private restore note travels with that content update.
+export function readArtifactUpdateRestoreSourceV1(currentKind: unknown, nextKind: unknown, bodyVersion: number | undefined): number | undefined {
+  return currentKind === DESIGN_WORK_ARTIFACT_KIND_V1 && nextKind === DESIGN_WORK_ARTIFACT_KIND_V1 ? bodyVersion : undefined;
+}
+
 export function isArtifactHeaderOnlyUpdateV1(value: unknown): boolean {
   const update = ArtifactUpdateInputV1Schema.safeParse(value);
   return update.success && !('body' in update.data || 'uploadPath' in update.data || 'uploadHandle' in update.data);
@@ -136,9 +162,11 @@ export function isDesignWorkArtifactUploadV1(actionId: string, input: unknown): 
 }
 export const ArtifactDeleteInputV1Schema = (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { expectedRevision: ArtifactRevisionV1Schema }));
 export const ArtifactExportInputV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ ...subject.shape, path: z.string().check(z.minLength(1)), overwrite: z.optional(z.boolean()) }),
+  z.strictObject({ ...subject.shape, path: z.string().check(z.minLength(1)), overwrite: z.optional(z.boolean()),
+    bodyVersion: z.optional(ArtifactRevisionV1Schema.shape.bodyVersion) }),
   z.strictObject({ ...subject.shape, destination: z.literal('client'),
-    fileName: z.optional(z.string().check(z.minLength(1))), reference: z.optional(ArtifactBlobReferenceV1Schema) }),
+    fileName: z.optional(z.string().check(z.minLength(1))), reference: z.optional(ArtifactBlobReferenceV1Schema),
+    bodyVersion: z.optional(ArtifactRevisionV1Schema.shape.bodyVersion) }),
   z.strictObject({ portable: z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('role'), document: RoleArtifactV1Schema }),
     z.strictObject({ kind: z.literal('launch-profile'), document: LaunchProfileArtifactV1Schema }),
@@ -146,6 +174,7 @@ export const ArtifactExportInputV1Schema = lazyZodSchema(() => z.union([
 ]));
 export const ArtifactPublishFromFileInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ArtifactWorkspacePublicationSourceV1Schema, {
   title: z.optional(z.string()), mime: z.optional(z.string().check(z.minLength(1))), kind: z.optional(z.string().check(z.minLength(1))),
+  checks: makerChecks,
   requestedCapabilities: z.optional(UiSurfaceCapabilityRequestV1Schema),
   expectedSha256: z.optional(z.string().check(z.regex(/^[a-f0-9]{64}$/u))),
 })));
@@ -193,12 +222,15 @@ export const ArtifactDocumentV1Schema = lazyZodSchema(() => (<T extends z.ZodMin
   body: z.nullable(ArtifactBodyV1Schema), revision: ArtifactRevisionV1Schema,
   storageMode: z.optional(z.enum(['plain', 'e2ee'])),
   provenance: z.optional(ArtifactRevisionProvenanceV1Schema),
+  /** Author for version display and document undo. This claim never grants authority. */
+  displaySavedBy: z.optional(ArtifactBodySavedByV1Schema),
   /** Diagnostic projection from an admitted current audience, not caller authority. */
   shared: z.optional(z.boolean()),
 })));
 /** Project admitted native document rows onto the ordinary Action's strict document DTO. */
-export function projectArtifactDocumentV1(value: unknown): z.output<typeof ArtifactDocumentV1Schema> {
-  return (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: undefined }) as z.ZodMiniObject<T['shape'], z.core.$strip>)(ArtifactDocumentV1Schema).parse(projectArtifactActionOwner(value));
+export function projectArtifactDocumentV1(value: unknown, bodySavedBy?: ArtifactBodySavedByV1): z.output<typeof ArtifactDocumentV1Schema> {
+  const { displaySavedBy: _displaySavedBy, ...document } = (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: undefined }) as z.ZodMiniObject<T['shape'], z.core.$strip>)(ArtifactDocumentV1Schema).parse(projectArtifactActionOwner(value));
+  return bodySavedBy && !document.provenance?.savedBy ? { ...document, displaySavedBy: bodySavedBy } : document;
 }
 export const ArtifactQuotaExceededV1Schema = lazyZodSchema(() => z.strictObject({
   error: z.literal('quota_exceeded'), budget: z.enum(['document', 'account']),
@@ -329,9 +361,11 @@ export const ArtifactStoredBodyRevisionV1Schema = lazyZodSchema(() => z.strictOb
   provenance: z.optional(z.nullable(z.string())),
 }));
 export const ArtifactRevisionListResponseV1Schema = lazyZodSchema(() => z.strictObject({
+  historyWriters: z.optional(ArtifactHistoryWritersV1Schema),
   revisions: z.array(ArtifactStoredBodyRevisionV1Schema), retentionCount: z.number().check(z.int(), z.nonnegative()),
 }));
 export const ArtifactRevisionHeadersResponseV1Schema = lazyZodSchema(() => z.strictObject({
+  historyWriters: z.optional(ArtifactHistoryWritersV1Schema),
   revisions: z.array(z.strictObject({
     bodyVersion: z.number().check(z.int(), z.positive()), createdAt: z.number().check(z.int(), z.nonnegative()),
     sizeBytes: ArtifactStoredSizeBytesV1Schema.def.innerType,
@@ -340,6 +374,7 @@ export const ArtifactRevisionHeadersResponseV1Schema = lazyZodSchema(() => z.str
 }));
 export const ArtifactBodyRevisionV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ArtifactStoredBodyRevisionV1Schema, {
   body: z.nullable(ArtifactBodyV1Schema), provenance: z.optional(ArtifactRevisionProvenanceV1Schema),
+  bodySavedBy: z.optional(ArtifactBodySavedByV1Schema),
 })));
 
 export const ArtifactActionInputSchemasV1 = {
@@ -404,9 +439,11 @@ export const ArtifactActionOutputSchemasV1 = {
   'artifact.create': acknowledgement,
   'artifact.get': z.strictObject({ artifact: z.nullable(ArtifactDocumentV1Schema) }),
   'artifact.export': lazyZodSchema(() => z.union([
-    z.strictObject({ ...subject.shape, path: z.string().check(z.minLength(1)), sizeBytes: z.number().check(z.int(), z.nonnegative()) }),
+    z.strictObject({ ...subject.shape, path: z.string().check(z.minLength(1)), sizeBytes: z.number().check(z.int(), z.nonnegative()),
+      bodyVersion: z.optional(ArtifactRevisionV1Schema.shape.bodyVersion) }),
     z.strictObject({ ...subject.shape, destination: z.literal('client'), status: z.enum(['saved', 'canceled']),
-      fileName: z.string().check(z.minLength(1)), sizeBytes: z.number().check(z.int(), z.nonnegative()) }),
+      fileName: z.string().check(z.minLength(1)), sizeBytes: z.number().check(z.int(), z.nonnegative()),
+      bodyVersion: z.optional(ArtifactRevisionV1Schema.shape.bodyVersion) }),
     z.strictObject({ exported: z.literal(true), fileName: z.string().check(z.minLength(1)) }),
   ])),
   // Loading the shared folder contract first reaches this module before that contract exists.
@@ -419,7 +456,7 @@ export const ArtifactActionOutputSchemasV1 = {
   'artifact.delete': (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { deleted: z.literal(true) })),
   'artifact.publish_from_file': acknowledgement,
   'artifact.revisions.list': lazyZodSchema(() => z.union([
-    z.strictObject({ ...subject.shape, revisions: z.array(ArtifactBodyRevisionV1Schema),
+    z.strictObject({ ...subject.shape, historyWriters: z.optional(ArtifactHistoryWritersV1Schema), revisions: z.array(ArtifactBodyRevisionV1Schema),
       retentionCount: z.number().check(z.int(), z.nonnegative()) }),
     z.strictObject({ ...subject.shape, ...ArtifactRevisionHeadersResponseV1Schema.shape }),
   ])),
@@ -431,6 +468,7 @@ export const ArtifactActionOutputSchemasV1 = {
   'artifact.public_link.update': lazyZodSchema(() => z.strictObject({ ...ArtifactPublicShareUpdateResponseV1Schema.shape,
     publishedVersion: z.optional(DesignPreviewPublishedVersionV1Schema), frozen: z.optional(DesignPreviewFrozenV1Schema) })),
   'artifact.public_link.list': lazyZodSchema(() => z.strictObject({ ...StoredContentPublicSharesListResponseV1Schema.shape,
+    selectedShareId: z.optional(StoredContentPublicShareV1Schema.shape.id),
     unsplashPhotoDelivery: z.optional(z.enum(DESIGN_PREVIEW_PHOTO_DELIVERY_V1)),
     frozen: z.optional(DesignPreviewFrozenV1Schema),
     publishedVersion: z.optional(DesignPreviewPublishedVersionV1Schema),

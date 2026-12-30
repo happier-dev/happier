@@ -1,6 +1,7 @@
 import type { Message } from "../messages/messageTypes.js";
 import type { AgentState } from "../state/agentState.js";
 import { isRequestInterruptedPlaceholder } from "./requestInterruptedPlaceholder.js";
+import { matchesPendingRequestTranscript, pendingRequestOccurrenceFacts } from "./pendingRequestOccurrence.js";
 import { isAgentStateRequestCoveredByCompletedRequests, type AgentStateRequestCoverageOptions } from '@happier-dev/agents/runtime/agent-state-request-coverage';
 import { SessionPublicCompletedRequestV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { isSessionActionConfirmationRequest } from '@happier-dev/protocol/sessions/metadata/sessionActionConfirmationsV1';
@@ -8,11 +9,12 @@ import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/se
 import { isStructuredAgentQuestion, resolveAgentRequestKind } from '@happier-dev/protocol/activity/agentRequestSummary';
 import type { AgentRequestKind, SessionActionConfirmationsV1, SessionStatusResult } from '@happier-dev/protocol';
 import { ResolvedMcpToolIdentityV1Schema, type ResolvedMcpToolIdentityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
-import { SessionQuestionContextV1Schema, SessionQuestionHandlerV1Schema, type SessionQuestionContextV1, type SessionQuestionHandlerV1 } from '@happier-dev/protocol/sessions/permissions/v1';
+import { SessionQuestionContextV1Schema, SessionQuestionHandlerV1Schema, type SessionQuestionKindV1, type SessionQuestionContextV1, type SessionQuestionHandlerV1 } from '@happier-dev/protocol/sessions/permissions/v1';
 import type { NativePermissionChoicesV1, NativePermissionChoiceAvailabilityV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { evaluatePermissionResponseAuthorityV1 } from '@happier-dev/agents/permissions';
 import type { SessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import type { SessionTurnLifecycleStatusV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnLifecycleStatusV1';
+import type { SessionStatusPendingRequestLookup } from '@happier-dev/protocol/sessions/control/contract';
 
 export type PendingRequestFacts = Readonly<{
     sessionId: string;
@@ -42,8 +44,11 @@ export type SessionPendingRequest = Readonly<{
     permissionOwnerLabel?: string;
     id: string;
     turnId?: string;
+    /** The request belongs to a sidechain, even before its call appears in the transcript. */
+    inSidechain?: true;
     source?: string;
     questionV1?: SessionQuestionContextV1;
+    questionKind?: SessionQuestionKindV1;
     currentHandler?: SessionQuestionHandlerV1;
     responseTarget?: SessionActionConfirmationsV1['requests'][string]['responseTarget'];
     tool: string;
@@ -53,6 +58,18 @@ export type SessionPendingRequest = Readonly<{
     permissionSuggestions?: unknown;
     mcpTool?: ResolvedMcpToolIdentityV1;
 }>;
+
+export function findSessionStatusPendingRequestIndex(
+    requests: readonly SessionPendingRequest[],
+    selector: SessionStatusPendingRequestLookup,
+    kind?: AgentRequestKind,
+): number {
+    return requests.findIndex(request => request.id === selector.requestId
+        && (selector.turnId === undefined || request.turnId === selector.turnId
+            || (selector.requestCreatedAt === undefined && request.turnId == null))
+        && (selector.requestCreatedAt === undefined || request.createdAt === selector.requestCreatedAt)
+        && (kind === undefined || request.kind === kind));
+}
 
 /** Status projects opened pending content, including native operands before transcript publication. */
 export function projectSessionStatusPendingRequestsV1(
@@ -163,9 +180,11 @@ function mergePendingRequestMetadata(
 ): SessionPendingRequest {
     return {
         ...preferred,
+        ...(secondary.inSidechain ? { inSidechain: true } : {}),
         ...(secondary.nativeChoices ?? preferred.nativeChoices ? { nativeChoices: secondary.nativeChoices ?? preferred.nativeChoices } : {}),
         ...(secondary.nativeChoiceAvailability ?? preferred.nativeChoiceAvailability ? { nativeChoiceAvailability: secondary.nativeChoiceAvailability ?? preferred.nativeChoiceAvailability } : {}),
         ...(preferred.questionV1 ?? secondary.questionV1 ? { questionV1: preferred.questionV1 ?? secondary.questionV1 } : {}),
+        ...(secondary.questionKind ?? preferred.questionKind ? { questionKind: secondary.questionKind ?? preferred.questionKind } : {}),
         // AgentState is the current-handler authority, even beside a retained transcript row.
         ...(secondary.currentHandler ?? preferred.currentHandler ? { currentHandler: secondary.currentHandler ?? preferred.currentHandler } : {}),
         ...(preferred.mcpTool ?? secondary.mcpTool ? { mcpTool: preferred.mcpTool ?? secondary.mcpTool } : {}),
@@ -182,9 +201,10 @@ function mergePendingRequestMetadata(
             : secondary.source
                 ? { source: secondary.source }
                 : {}),
-        arguments: typeof preferred.arguments !== 'undefined' ? preferred.arguments : secondary.arguments,
+        // A question is answered as AgentState publishes it (its own-words field, for one); the row keeps what the Agent sent.
+        arguments: (secondary.kind === 'user_action' ? secondary.arguments ?? preferred.arguments : preferred.arguments ?? secondary.arguments),
         // An answer names the question by the time AgentState holds; a transcript row is written later.
-        createdAt: secondary.createdAt ?? preferred.createdAt,
+        createdAt: secondary.kind === 'user_action' ? secondary.createdAt : secondary.createdAt ?? preferred.createdAt,
         ...(preferred.permissionSuggestions
             ? { permissionSuggestions: preferred.permissionSuggestions }
             : secondary.permissionSuggestions
@@ -277,6 +297,7 @@ export function collectTranscriptRequestStates(
     completedRequests: Record<string, unknown> | null | undefined,
     states: Map<string, TranscriptRequestState>,
     requestCoverage?: AgentStateRequestCoverageOptions,
+    inSidechain = false,
 ): void {
     if (!Array.isArray(messages) || messages.length === 0) return;
 
@@ -306,6 +327,7 @@ export function collectTranscriptRequestStates(
                     kind: permission?.kind,
                     arguments: message.tool?.input,
                     createdAt,
+                    nativeChoices: permission?.nativeChoices,
                 }, requestCoverage)
             ) {
                 updateTranscriptRequestState(states, requestId, {
@@ -314,6 +336,7 @@ export function collectTranscriptRequestStates(
                     ...(transcriptOnly ? { transcriptOnly: true } : {}),
                     request: {
                         id: requestId,
+                        ...(inSidechain ? { inSidechain: true } : {}),
                         ...(turnId !== undefined ? { turnId } : {}),
                         ...(permission?.source !== undefined ? { source: permission.source } : {}),
                         ...(permission?.nativeChoices ? { nativeChoices: permission.nativeChoices } : {}),
@@ -342,7 +365,7 @@ export function collectTranscriptRequestStates(
             }
         }
 
-        collectTranscriptRequestStates(message.children ?? [], completedRequests, states, requestCoverage);
+        collectTranscriptRequestStates(message.children ?? [], completedRequests, states, requestCoverage, true);
     }
 }
 
@@ -386,7 +409,7 @@ export function listPendingTranscriptRequests(
 type PendingAgentStateRequestFacts = Readonly<{
     requests?: Readonly<Record<string, Pick<NonNullable<AgentState['requests']>[string],
         'tool' | 'kind' | 'source' | 'arguments' | 'createdAt' | 'turnId' | 'sidechainId'
-        | 'questionV1' | 'currentHandler' | 'permissionSuggestions' | 'mcpTool'> & Readonly<{ nativeChoices?: NativePermissionChoicesV1 | null; nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[] }>>> | null;
+        | 'questionV1' | 'questionKind' | 'currentHandler' | 'permissionSuggestions' | 'mcpTool'> & Readonly<{ nativeChoices?: NativePermissionChoicesV1 | null; nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[] }>>> | null;
     completedRequests?: Readonly<Record<string, unknown>> | null;
 }>;
 
@@ -409,6 +432,7 @@ function listPendingAgentStateRequests(
         const handler = SessionQuestionHandlerV1Schema.safeParse('currentHandler' in request ? request.currentHandler : undefined);
         return [{
             id,
+            ...('sidechainId' in request && request.sidechainId ? { inSidechain: true as const } : {}),
             ...(typeof request.turnId === 'string' && request.turnId.trim().length > 0
                 ? { turnId: request.turnId.trim() }
                 : {}),
@@ -426,6 +450,7 @@ function listPendingAgentStateRequests(
             arguments: request.arguments,
             ...(mcpTool.success ? { mcpTool: mcpTool.data } : {}),
             ...(question.success ? { questionV1: question.data } : {}),
+            ...(request.questionKind ? { questionKind: request.questionKind } : {}),
             ...(handler.success ? { currentHandler: handler.data } : {}),
             ...('nativeChoices' in request && request.nativeChoices ? { nativeChoices: request.nativeChoices } : {}),
             ...('nativeChoiceAvailability' in request && request.nativeChoiceAvailability ? { nativeChoiceAvailability: request.nativeChoiceAvailability } : {}),
@@ -596,9 +621,9 @@ export function listPendingRequests(
 
     for (const request of pendingAgentStateRequests) {
         if (!isPendingRequestCurrent(facts, request, transcriptStates.get(request.id), isQuestionOpen)) continue;
-        // A transcript row carries the id of its question.
         const transcriptRequest = pending.get(request.id);
-        pending.set(request.id, transcriptRequest ? mergePendingRequestMetadata(transcriptRequest, request) : request);
+        const canMerge = transcriptRequest && matchesPendingRequestTranscript(pendingRequestOccurrenceFacts(request), transcriptRequest);
+        pending.set(request.id, canMerge ? mergePendingRequestMetadata(transcriptRequest, request) : request);
     }
 
     return Array.from(pending.values(), request => projectNativeChoiceAvailability(request, facts));
@@ -761,6 +786,7 @@ export function derivePendingRequestFlags(
                 || agentPermissionRequired
                 || actionFlags.hasPendingPermissionRequests,
             hasPendingUserActionRequests:
+                // Terminal transcript records carry IDs; the projected count does not.
                 projectedFlags.hasPendingUserActionRequests
                 || pendingTranscriptRequests.some((request) => resolvePendingRequestAttentionReasonV1(request) === 'user_action_required')
                 || actionFlags.hasPendingUserActionRequests,

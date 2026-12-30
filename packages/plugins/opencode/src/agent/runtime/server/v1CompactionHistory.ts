@@ -19,6 +19,7 @@ export function readOpenCodeV1CompactionHistory(messages: readonly unknown[], se
   const requests = new Set<string>();
   const continuations = new Map<string, string>();
   const summaryErrors = new Map<string, unknown>();
+  const directlyCompletedPrompts = new Set<string>();
   let prompt: Prompt | undefined;
   let interruptedPrompt: Prompt | undefined;
   let request: Readonly<{ id: string; overflow: boolean }> | undefined;
@@ -29,13 +30,15 @@ export function readOpenCodeV1CompactionHistory(messages: readonly unknown[], se
     const { info, messageId } = projection;
     if (!messageId || readNonBlankOpaqueIdentifier(info?.sessionID) !== sessionId) continue;
     if (projection.kind === 'compaction_internal' && prompt) {
+      const succeeded = info?.finish === 'stop' && info.error == null;
+      if (succeeded && info?.parentID === prompt.id) directlyCompletedPrompts.add(prompt.id);
       // After an interrupted overflow, the next prompt can parent the retry summary directly.
       if (interruptedPrompt && !request && info?.parentID === prompt.id) {
         request = { id: prompt.id, overflow: true };
         summarySucceeded = false;
       }
       if (request && info?.parentID === request.id) {
-        summarySucceeded = info.finish === 'stop' && info.error == null;
+        summarySucceeded = succeeded;
         if (info.error != null) summaryErrors.set(prompt.id, info.error);
       }
       continue;
@@ -68,5 +71,5 @@ export function readOpenCodeV1CompactionHistory(messages: readonly unknown[], se
     prompt = { id: messageId, parts };
     request = undefined;
   }
-  return { requests, continuations, summaryErrors };
+  return { requests, continuations, summaryErrors, directlyCompletedPrompts };
 }

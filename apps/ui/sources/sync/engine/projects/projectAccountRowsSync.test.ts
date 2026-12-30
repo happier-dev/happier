@@ -105,6 +105,21 @@ describe('Project Account row sync owner', () => {
         await expect(h.owner.readSessionDefaults(project)).rejects.toMatchObject({ code: 'project_account_scope_retired' });
         expect(h.exactReads).toHaveLength(before);
     });
+    it.each(['plain', 'e2ee'] as const)('keeps newer private Project choices through a legacy edit in %s', async mode => {
+        const h = harness(mode);
+        const project = { serverId: 'home', projectKey: 'anchor' };
+        const settings = { coordinationHelperQuietReport: { afterMinutes: null }, futureChoice: { enabled: true } };
+        expect(await h.owner.mutateSessionDefaults({ ...project, expectedRevision: 'absent', defaults: { settings, approvalProfileId: null } }))
+            .toMatchObject({ status: 'updated', revision: 0 });
+        const opened = await h.owner.readSessionDefaults(project);
+        expect(opened).toEqual({ revision: 0, defaults: { settings, approvalProfileId: null } });
+        const defaults = { preferredLocalCheckout: 'own_worktree' as const };
+        expect(await h.owner.mutateSessionDefaults({ ...project, expectedRevision: 0, defaults }))
+            .toMatchObject({ status: 'updated', revision: 1 });
+        expect(await h.owner.readSessionDefaults(project)).toEqual({ revision: 1, defaults: { ...defaults, settings } });
+        await h.owner.mutateSessionDefaults({ ...project, expectedRevision: 1, defaults: { ...defaults, settings: { futureChoice: settings.futureChoice } } });
+        expect(await h.owner.readSessionDefaults(project)).toEqual({ revision: 2, defaults: { ...defaults, settings: { futureChoice: settings.futureChoice } } });
+    });
     it('rejects an invalid defaults acknowledgement and preserves a validated captured receipt after retirement', async () => {
         const h = harness();
         const input = { serverId: 'home', projectKey: 'anchor', expectedRevision: 'absent' as const, defaults: {} };
@@ -115,7 +130,10 @@ describe('Project Account row sync owner', () => {
         };
         await expect(h.owner.mutateSessionDefaults(input)).rejects.toMatchObject({ code: 'project_account_row_acknowledgement_invalid' });
         expect(h.projection()).toBeNull();
+        expect(h.exactReads).toEqual([]);
+        const key = buildProjectAccountRowPhysicalKeyV1({ kind: 'project-session-defaults', serverId: 'home', projectKey: 'anchor' });
         h.transport.mutate = async request => {
+            expect(h.exactReads).toEqual([key]);
             const result = await mutate(request);
             h.retire();
             return result;
@@ -124,7 +142,7 @@ describe('Project Account row sync owner', () => {
             .toEqual({ status: 'updated', revision: 1, value: null });
         expect(h.projection()).toBeNull();
         expect(h.listReads()).toBe(0);
-        expect(h.exactReads).toHaveLength(0);
+        expect(h.exactReads).toEqual([key]);
     });
     it.each(['plain', 'e2ee'] as const)('awaits protected detail preparation before organization CAS in %s', async mode => {
         const h = harness(mode);
@@ -180,7 +198,9 @@ describe('Project Account row sync owner', () => {
         h.rows.set(physicalKey, { key, revision: 0, content: h.cipher.seal({ key, value: ref }) });
         await h.owner.refreshKeys([physicalKey]);
         expect(await waiting).toEqual(ref);
+        const exactReadsAfterMaterialization = h.exactReads.length;
         expect(await h.owner.waitForWorkspaceRef(address)).toEqual(ref);
+        expect(h.exactReads).toHaveLength(exactReadsAfterMaterialization);
 
         const missing = { ...address, workspaceId: 'missing' };
         const missingKey = buildProjectAccountRowPhysicalKeyV1({ ...key, id: missing.workspaceId });

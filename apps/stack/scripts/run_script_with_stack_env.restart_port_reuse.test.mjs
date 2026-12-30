@@ -1,4 +1,3 @@
-// @happier-test-preparation source-condition
 import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 import test from 'node:test';
 import net from 'node:net';
@@ -1195,10 +1194,10 @@ for (const scriptPath of ['run.mjs', 'dev.mjs']) {
       },
     });
     assert.equal(await readFile(markerPath, 'utf8'), 'started');
-    // agent-qa-usage-insights reload 201: the replacement's ~10 min sync wait ran
-    // after retirement. A source reload flushes the placed target before retiring.
+    // A committed source runtime ships its whole source, so run.mjs has no sync to
+    // flush; dev.mjs runs from the synced copy and flushes it before retiring.
     assert.deepEqual(probes, scriptPath === 'run.mjs'
-      ? ['placement', 'sync:list', 'sync:list', 'sync:flush'] : ['sync:list', 'sync:list', 'sync:flush']);
+      ? ['placement'] : ['sync:list', 'sync:list', 'sync:flush']);
   });
 }
 
@@ -1243,7 +1242,7 @@ test('a source reload waits for an active dependency refresh before any retireme
   }
   await restart;
   assert.equal(await readFile(markerPath, 'utf8'), 'started');
-  assert.deepEqual(probes, ['placement', 'sync:list', 'sync:list', 'sync:flush']);
+  assert.deepEqual(probes, ['placement']);
 });
 
 for (const [outcome, title] of [

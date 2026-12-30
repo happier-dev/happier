@@ -79,12 +79,12 @@ export function ReviewBar(props: ReviewBarProps) {
           {props.complete.title ?? t('hunkReview.fileReviewed')}
         </Text>
       )}
-      {nextFileName && props.complete.onNextFile ? (
+      {props.complete.onNextFile ? (
         <RoundButton
           testID="review-bar-next-file"
           size="normal"
           title={t('hunkReview.nextFile')}
-          accessibilityHint={nextFileName}
+          accessibilityHint={nextFileName ?? undefined}
           onPress={props.complete.onNextFile}
         />
       ) : null}
@@ -138,7 +138,7 @@ export function ReviewBar(props: ReviewBarProps) {
           display="secondary"
           title={t('hunkReview.discard')}
           disabled={Boolean(props.discardDisabledReason)}
-          accessibilityHint={props.discardDisabledReason ?? undefined}
+          disabledReason={props.discardDisabledReason ?? undefined}
           onPress={() => {
             hapticsLight();
             props.onDiscard?.();
@@ -151,7 +151,7 @@ export function ReviewBar(props: ReviewBarProps) {
           size="normal"
           title={props.keepLabel ?? t('hunkReview.keep')}
           disabled={Boolean(props.keepDisabledReason)}
-          accessibilityHint={props.keepDisabledReason ?? undefined}
+          disabledReason={props.keepDisabledReason ?? undefined}
           onPress={() => {
             hapticsSelection();
             props.onKeep?.();

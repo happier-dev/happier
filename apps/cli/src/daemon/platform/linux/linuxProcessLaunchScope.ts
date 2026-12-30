@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 
 import { buildHappyCliSubprocessLaunchSpec, type HappyCliSubprocessLaunchOptions, type HappyCliSubprocessLaunchSpec } from '@/utils/spawnHappyCLI';
 import { configuration } from '@/configuration';
-import { parseHappierLinuxScopeName, resolveProcessOwnerScopeKey } from '@/processes/ownerTag';
 import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision/processCustody';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
@@ -26,13 +25,10 @@ export type ExecutableLaunchSpec = Readonly<{
 
 export type LinuxProcessLaunchScope = SystemdUserScopeLaunch;
 
-export async function readCurrentLinuxDaemonScopeUnit(): Promise<string | undefined> {
+/** The user-manager unit this process runs in, whoever made it; a system or login unit cannot be bound from there. */
+export async function readOwnUserUnit(): Promise<string | undefined> {
   const cgroup = await readUnifiedProcessCgroupRelativePath(process.pid, '/proc');
-  const unit = cgroup?.split('/').at(-1);
-  const tag = unit && parseHappierLinuxScopeName(unit);
-  if (tag && tag.owner.kind === 'happier' && tag.ownerId === 'daemon'
-    && tag.daemonScopeKey === resolveProcessOwnerScopeKey(configuration.happyHomeDir, 'linux')) return unit;
-  return undefined;
+  return cgroup?.split(/\/user@[0-9]+\.service\//).at(1)?.split('/').findLast(part => /\.(?:scope|service)$/.test(part));
 }
 
 export async function prepareCgroupProcessLaunchScope(params: Readonly<{
@@ -76,13 +72,15 @@ export function buildCgroupProcessLaunchSpec(params: Readonly<{
       restoreTargetEnvironment.push(`${key}="$${targetKey}"; export ${key}; unset ${targetKey};`);
     }
   }
+  // systemd-run unquotes this property value; a unit name escapes characters with a backslash of its own.
+  const bindsToUnit = params.bindsToUnit?.replaceAll('\\', '\\\\');
   const scoped = buildSystemdUserScopedLaunchSpec({
     purpose: params.purpose,
     unit: params.unit,
     sessionExitCapture: params.sessionExitCapture,
     supportsScopeOomPolicy: params.scope.supportsScopeOomPolicy,
     properties: [
-      ...(params.bindsToUnit ? [`BindsTo=${params.bindsToUnit}`, `After=${params.bindsToUnit}`] : []),
+      ...(bindsToUnit ? [`BindsTo=${bindsToUnit}`, `After=${bindsToUnit}`] : []),
       ...(params.memoryHighBytes === undefined || params.memoryHighBytes === null
         ? [] : ['MemoryAccounting=yes', `MemoryHigh=${params.memoryHighBytes}`]),
     ],

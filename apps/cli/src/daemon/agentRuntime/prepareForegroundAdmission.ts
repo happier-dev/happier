@@ -1,7 +1,9 @@
+import { buildTrackedSessionRespawnEnvironmentVariables } from '../processSupervision/sessionRunnerRespawnDescriptor';
 import { createRequesterLaunchCatalogDemand } from './requesterLaunchCatalogs';
 import { buildConnectedServiceCredentialSpawnErrorResult } from '@/daemon/connectedServices/diagnostics/buildConnectedServiceDiagnosticSpawnErrorResult';
 import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
 import type { PrepareAgentIsolationMember } from '../spawn/prepareDaemonConnectedServices';
+import { resolveOrdinaryNativeHome } from '@/agent/runtime/resolveAgentNativeHomeLaunchEnvironment';
 import type { AgentLaunchMaterialization } from '../agentIsolation/agentLaunchMaterials';
 import { projectSessionCommandSecretCustody } from '../sessions/sessionSecretRequests';
 import { readSettledMachineIsolationPolicy } from '../agentIsolation/sessionPreparation';
@@ -160,6 +162,7 @@ import type {
 } from './foregroundAdmissionContract';
 import { projectConnectedAccountPoolSpawnRefusal } from '../spawn/projectConnectedAccountPoolSpawnRefusal';
 import { admitOrganizationPolicyLaunch } from '../spawn/admitOrganizationPolicyLaunch';
+import { refuseSpawnLaunchProfile } from '../spawn/resolveSpawnLaunchProfileDefaults';
 import type { OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import type { PreparedForegroundAgentRuntimeAdmission } from './foregroundAdmission';
 
@@ -239,7 +242,7 @@ function readExactForegroundProfileSnapshot(
       expectedProfileRecordRevision: request.profileRecordRevision,
       explicitLegacyProviderSettings: settingsSnapshot.providerConnectionsCatalog?.status === 'ready'
         ? settingsSnapshot.providerConnectionsCatalog.catalog : undefined });
-    if (!resolved.ok) return null;
+    if (!resolved.ok) return { ...resolved, profileId: request.profileId };
     profile = resolved.kind === 'none' ? undefined : resolved.profile
       ?? readProfilesFromAccountSettings(source, artifactsById, undefined, settingsSnapshot.profileCatalog)
         .visibleProfiles.find((candidate) => candidate.id === request.profileId);
@@ -248,7 +251,7 @@ function readExactForegroundProfileSnapshot(
     return null;
   }
   return profile && profile.enabled !== false
-    ? Object.freeze({ settingsSnapshot, profile, scopeKey: settingsSnapshot.scopeKey })
+    ? Object.freeze({ ok: true as const, settingsSnapshot, profile, scopeKey: settingsSnapshot.scopeKey })
     : null;
 }
 
@@ -621,34 +624,6 @@ export async function prepareForegroundAgentRuntimeAdmission(
   if (dependencies.requesterSessionRuntimeContext && dependencies.requesterSessionRuntimeContext.bootstrap !== requester) {
     return refusal(createProviderErrorV1('provider_authorization_changed', { machineId: request.machineId }));
   }
-  if (!request.existingSessionId && !request.vendorResumeId && dependencies.readMachineMetadataSnapshot) {
-    // The first command after sign-in can arrive before this Machine is connected. A Session birth has
-    // room to wait for that; the short control deadline of another start does not.
-    const snapshot = await readSettledMachineIsolationPolicy({
-      read: dependencies.readMachineMetadataSnapshot,
-      isUnread: read => read.status !== 'ready',
-      ...(request.sessionBirth ? { awaitReadable: dependencies.agentIsolation?.awaitReadable } : {}),
-      signal: dependencies.signal,
-    });
-    if (snapshot.status !== 'ready') {
-      return refuseUnreadMachineIsolationPolicy(
-        'Machine isolation policy is unavailable. Wait for the Machine to reconnect and try again. If it still fails, ask the Machine manager to check the daemon.',
-      );
-    }
-    const { readMachineIsolationPolicyV1 } = await import('@happier-dev/protocol/machines/machineIsolationV1');
-    try {
-      const policy = readMachineIsolationPolicyV1(snapshot.metadata);
-      if (request.nativeFork && policy?.workKinds.sessions.kind === 'sandbox') return { ok: false,
-        error: { kind: 'launch_error', code: 'target_unavailable', message: 'Native forks cannot relocate into a Machine sandbox.' } };
-      if (policy && !request.nativeFork) return { ok: false,
-        error: { kind: 'launch_error', code: 'target_unavailable', message: 'This Machine starts new Sessions through its daemon.' },
-        sessionSpawnRequired: { machineId: request.machineId } };
-    } catch {
-      return refuseUnreadMachineIsolationPolicy(
-        'Machine isolation policy is unreadable. Ask the Machine manager to check its isolation settings.',
-      );
-    }
-  }
   const readAccountSettingsSnapshot = () => readForegroundAccountSnapshot(dependencies);
   const withAccountHome = <T>(operation: () => Promise<T>): Promise<T> => requester
     ? runWithServerHttpBaseUrl(requester.serverHttpBaseUrl, operation) : operation();
@@ -671,20 +646,54 @@ export async function prepareForegroundAgentRuntimeAdmission(
   const assertSessionAccountCurrent = async (canonicalSessionId?: string) => {
     if (!await isSessionAccountCurrent(canonicalSessionId)) throw new ForegroundSessionAccountAdmissionError('requester_session_not_current');
   };
-  if (!await isSessionAccountCurrent()) {
-    return refusal(createProviderErrorV1('provider_authorization_changed', { machineId: request.machineId }));
+  const refuseAccountChange = () => refusal(createProviderErrorV1('provider_authorization_changed', { machineId: request.machineId }));
+  const ordinaryNewSession = !requester && !request.existingSessionId && !request.vendorResumeId;
+  if (ordinaryNewSession && !await isSessionAccountCurrent()) return refuseAccountChange();
+  let waitedForMachinePolicy = false;
+  if (!request.existingSessionId && !request.vendorResumeId && dependencies.readMachineMetadataSnapshot) {
+    const awaitMachinePolicy = request.sessionBirth ? dependencies.agentIsolation?.awaitReadable : undefined;
+    // The first command after sign-in can arrive before this Machine is connected. A Session birth has
+    // room to wait for that; the short control deadline of another start does not.
+    const snapshot = await readSettledMachineIsolationPolicy({
+      read: dependencies.readMachineMetadataSnapshot,
+      isUnread: read => read.status !== 'ready',
+      awaitReadable: awaitMachinePolicy ? () => {
+        waitedForMachinePolicy = true;
+        return awaitMachinePolicy();
+      } : undefined,
+      signal: dependencies.signal,
+    });
+    if (snapshot.status !== 'ready') {
+      return refuseUnreadMachineIsolationPolicy(
+        'Machine isolation policy is unavailable. Wait for the Machine to reconnect and try again. If it still fails, ask the Machine manager to check the daemon.',
+      );
+    }
+    const { readMachineIsolationPolicyV1 } = await import('@happier-dev/protocol/machines/machineIsolationV1');
+    try {
+      const policy = readMachineIsolationPolicyV1(snapshot.metadata);
+      if (request.nativeFork && policy?.workKinds.sessions.kind === 'sandbox') return { ok: false,
+        error: { kind: 'launch_error', code: 'target_unavailable', message: 'Native forks cannot relocate into a Machine sandbox.' } };
+      if (policy && !request.nativeFork) return { ok: false,
+        error: { kind: 'launch_error', code: 'target_unavailable', message: 'This Machine starts new Sessions through its daemon.' },
+        sessionSpawnRequired: { machineId: request.machineId } };
+    } catch {
+      return refuseUnreadMachineIsolationPolicy(
+        'Machine isolation policy is unreadable. Ask the Machine manager to check its isolation settings.',
+      );
+    }
   }
+  if ((!ordinaryNewSession || waitedForMachinePolicy) && !await isSessionAccountCurrent()) return refuseAccountChange();
   let launchProfileArtifacts: ReadonlyMap<string, ArtifactSharingResourceV1> | undefined;
   const profileCredentials = request.profileId ? (requester ? requester.credentials : await readStoredCredentials()) : null;
   if (request.profileId) {
     const credentials = profileCredentials;
     const scopeKey = request.accountSettingsScopeKey;
     if (credentials && scopeKey && await withAccountHome(async () => resolveAccountSettingsScopeKey(credentials)) === scopeKey) {
-      // A cold requester bootstrap has Settings, not a demanded Profile catalog.
-      // Hydrate through its existing private Account owner before exact selection.
-      if (requester && !readAccountSettingsSnapshot()?.profileCatalog) {
+      // The terminal's selection does not demand the catalog in the daemon's Account lifetime.
+      if (!readAccountSettingsSnapshot()?.profileCatalog) {
         const { reobserveActiveProfileCatalog } = await import('@/settings/profiles/hydrateProfileCatalog');
-        await reobserveActiveProfileCatalog({ credentials, operationContext: requester.savedSecretOperationContext });
+        await reobserveActiveProfileCatalog({ credentials, signal: dependencies.signal,
+          operationContext: requester?.savedSecretOperationContext });
       }
       const accountSnapshot = readAccountSettingsSnapshot();
       if (request.profileRecordRevision === undefined && isLegacyProviderMigrationSourceProfileId(request.profileId)
@@ -701,6 +710,10 @@ export async function prepareForegroundAgentRuntimeAdmission(
     }
   }
   const initialExactProfileSnapshot = readExactForegroundProfileSnapshot(request, launchProfileArtifacts, readAccountSettingsSnapshot);
+  if (initialExactProfileSnapshot?.ok === false) {
+    const { profileId, reason, message } = initialExactProfileSnapshot;
+    return refusal(refuseSpawnLaunchProfile({ profileId, reason }, message).errorDetail);
+  }
   if (request.profileId && !initialExactProfileSnapshot) {
     return refusal(unsupportedForegroundRuntime(
       'foreground.profile_selection',
@@ -993,6 +1006,14 @@ export async function prepareForegroundAgentRuntimeAdmission(
         : providerLaunch.error);
     }
     const activeProviderLaunch = providerLaunch?.ok && providerLaunch.kind !== 'native' ? providerLaunch : null;
+    const providerModelId = activeProviderLaunch?.kind === 'managedPurpose'
+      ? activeProviderLaunch.selection.modelId
+      : activeProviderLaunch?.kind === 'runnerManagedPurpose'
+        ? activeProviderLaunch.admission.selection.modelId
+        : activeProviderLaunch?.bindingMetadata.model?.id;
+    const providerBindingContext = activeProviderLaunch && providerModelId
+      ? { v: 1 as const, agentTargetKey: activeProviderLaunch.agentTargetKey, modelId: providerModelId }
+      : undefined;
     if (activeProviderLaunch) {
       providerCleanup = activeProviderLaunch.cleanupOnExit;
       if (activeProviderLaunch.kind === 'provider') transferProviderLaunchMaterializationCleanupOwnership =
@@ -1228,12 +1249,12 @@ export async function prepareForegroundAgentRuntimeAdmission(
         ...(admittedPreset ? { admittedPresetSecretBindingsV1: admittedPreset } : {}),
       }, initialTriggerDrafts: start.fields.initialTriggers,
         ...(start.role ? projectSessionBirthRole(start.role) : {}) }
-        // The first queued prompt reads the birth before the native runner can publish its identity.
-        : request.sessionBirth && !retainedRecipe && routing && request.selection ? {
+        // The Session client and first queued prompt read the admitted Agent before the runner publishes metadata.
+        : request.sessionBirth && !retainedRecipe && routing ? {
             startRecipe: {
               agentTarget: routing.target,
               profileId: request.profileId ?? null,
-              modelSelection: request.selection,
+              modelSelection: request.selection ?? null,
               connectedServices: request.connectedServices ?? null,
               requestedPermissionMode: permissionMode ?? null,
               agentModeId: request.sessionBirth.agentModeId ?? null,
@@ -1314,6 +1335,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
       materializedConnectedServices = connectedServiceAuth?.connectedServicesBindings
         ?? effectiveConnectedServices;
       const childEnvironment = await resolveSpawnChildEnvironment({
+        providerBindingContext,
         memberAgentCliLaunch: createMemberAgentCliLaunchContext({ material: agentLaunchMaterials,
           managedHappierBinaryPath: selectManagedHappierBinaryPath(dependencies.agentIsolation,
               agentLaunchMaterials?.memberIdentity, dependencies.agentIsolation?.managedHappierBinaryPath), signal: dependencies.signal }),
@@ -1473,8 +1495,9 @@ export async function prepareForegroundAgentRuntimeAdmission(
         ...(!requester && stateSharingDescriptor?.providerSupportStatus === 'supported'
           && stateSharingDescriptor.nativeHome
           ? {
-              nativeHomeSourceEnvironmentKey:
-                stateSharingDescriptor.nativeHome.environmentKey,
+              nativeHomeSourceEnvironmentKey: stateSharingDescriptor.nativeHome.fallbackEnvironmentKeys?.length
+                ? [stateSharingDescriptor.nativeHome.environmentKey, ...stateSharingDescriptor.nativeHome.fallbackEnvironmentKeys]
+                : stateSharingDescriptor.nativeHome.environmentKey,
             }
           : {}),
         ...(allowsNativeAccountCredentials(dependencies) ? {} : { withholdsHostEnvironment: true as const }),
@@ -1879,9 +1902,6 @@ export async function prepareForegroundAgentRuntimeAdmission(
             const memberAgentCliLaunch = createMemberAgentCliLaunchContext({ material: agentLaunchMaterials,
               managedHappierBinaryPath: selectManagedHappierBinaryPath(dependencies.agentIsolation,
                 agentLaunchMaterials?.memberIdentity, dependencies.agentIsolation?.managedHappierBinaryPath), signal: registration.retirementSignal });
-            const providerModel = activeProviderLaunch?.kind === 'managedPurpose'
-              ? activeProviderLaunch.selection
-              : activeProviderLaunch?.kind === 'runnerManagedPurpose' ? activeProviderLaunch.admission.selection : request.selection?.ref;
             let admittedConfiguredAcp: AdmittedConfiguredAcpLaunch | undefined;
             let configuredAcpLaunchSpec: AgentCliLaunchSpec | undefined;
             if (configuredAcp) {
@@ -1909,9 +1929,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
               memberAgentCliLaunch,
               ...(memberAgentCliLaunch ? { admittedAgentCliLaunchSpec: admittedAgentCliLaunchSpec }
                 : configuredAcpLaunchSpec ? { admittedAgentCliLaunchSpec: configuredAcpLaunchSpec } : {}),
-              ...(memberAgentCliLaunch && activeProviderLaunch && providerModel ? {
-                providerBindingContext: { v: 1, agentTargetKey: activeProviderLaunch.agentTargetKey, modelId: providerModel.modelId },
-              } : {}),
+              providerBindingContext: memberAgentCliLaunch ? providerBindingContext : undefined,
               happyHomeDir: configuration.happyHomeDir,
               pluginRuntimeRegistry: lease.registry,
               resolvedAgentId: request.agentId,
@@ -2132,9 +2150,15 @@ export async function prepareForegroundAgentRuntimeAdmission(
                   ...(materialized?.accountStatusConsented === true ? { accountStatusConsented: true as const } : {}),
                 }] : [];
               });
+            const material = activeProviderLaunch?.kind === 'provider' ? activeProviderLaunch.launchMaterialization : undefined;
+            const ordinaryNativeHome = material?.kind === 'spawnEnv' && material.nativeSignInStandInEnvKeys?.length
+              && allowsNativeAccountCredentials(dependencies) && !agentLaunchMaterials && !requestAuthMaterializedRoot
+              ? resolveOrdinaryNativeHome(stateSharingDescriptor?.nativeHome, hostEnvironment)
+              : undefined;
             return {
               ok: true as const,
               environment: mergedEnvironment.environment,
+              ...(ordinaryNativeHome ? { ordinaryNativeHome } : {}),
               ...(agentLaunchMaterials ? { agentLaunchMaterials } : {}),
               ...(sessionConnectedAccounts.length > 0
                 ? { sessionConnectedAccounts: Object.freeze(sessionConnectedAccounts) }
@@ -2161,6 +2185,14 @@ export async function prepareForegroundAgentRuntimeAdmission(
               spawnOptions: {
                 directory: request.directory,
                 backendTarget: request.backendTarget,
+                environmentVariables: buildTrackedSessionRespawnEnvironmentVariables({
+                  expandedEnvironmentVariables: {},
+                  extraEnvForChild: {
+                    ...(stateSharingDescriptor?.nativeHome && nativeHomeSourceEnvironmentValue
+                      ? { [stateSharingDescriptor.nativeHome.environmentKey]: nativeHomeSourceEnvironmentValue } : {}),
+                    ...mergedEnvironment.environment,
+                  },
+                }),
                 ...(request.selection ? { modelSelection: request.selection } : {}),
                 ...(activeProviderLaunch?.kind === 'provider' || activeProviderLaunch?.kind === 'runnerManaged'
                   ? { providerBindingMetadataV1: activeProviderLaunch.bindingMetadata } : {}),

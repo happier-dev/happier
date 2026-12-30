@@ -1,7 +1,7 @@
 import { createPluginTestkit, createPluginHttpFixture } from '@happier-dev/plugin-sdk/testing';
 import type { BackgroundServiceContext } from '@happier-dev/plugin-sdk/background-services';
-import { computeCanonicalDomainSeparatedDigest, PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { buildTriageEntryRouteSegmentV1 } from '@happier-dev/triage-protocol/v1';
+import { PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { TriageIssueTransitionV1Schema } from '@happier-dev/triage-sources/runtime';
 import type { PluginCollectionMutation, PluginCollectionQuery } from '@happier-dev/plugin-sdk/collections';
 import { PLUGIN_COLLECTION_DEFAULT_DEPLOYMENT_LIMITS_V1 } from '@happier-dev/protocol/plugins/data/collectionLimitsV1';
 import { describe, expect, it, vi } from 'vitest';
@@ -193,9 +193,8 @@ describe('Sentry issue observer through plugin activation', () => {
       const openingNotice = send.mock.calls[0]![0];
       const openingEntry = openingNotice.investigation?.entry.entryRef;
       if (!openingEntry) throw new Error('The source must publish the exact issue reference');
-      expect(openingNotice.itemId).toBe(computeCanonicalDomainSeparatedDigest('happier.triage.attention.v1', [
-        buildTriageEntryRouteSegmentV1(openingEntry), 'watchedAlert',
-      ]));
+      const openingTransition = TriageIssueTransitionV1Schema.parse(admitted[0]);
+      expect(openingNotice.itemId).toBe(`${sourceInstanceId}:${openingTransition.issueFingerprint}`);
       const expectedAttempts = automatic && investigationOutcome !== 'missingChoice' && investigationOutcome !== 'catalogUnavailable' ? 1 : 0;
       expect(handoffAttempts).toHaveLength(expectedAttempts);
       if (automatic && investigationOutcome !== 'started') {

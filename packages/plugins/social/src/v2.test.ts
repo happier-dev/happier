@@ -183,6 +183,11 @@ describe('Creator setup', () => {
             + 'Skip https://growth.example.evil/guide/setup_(Linux) and https://growth.example/guidebook/setup_(Linux).',
         );
     });
+    it('tags a URL query with an unmatched opening parenthesis inside surrounding brackets', () => {
+        const tracking = { site: 'https://growth.example', network: 'mastodon', publicToken: 'post-key' };
+        expect(tagGrowthLinks('Read [https://growth.example/search?q=family(other].', tracking))
+            .toBe('Read [https://growth.example/search?q=family%28other&utm_source=mastodon&utm_medium=social&happier_post=post-key].');
+    });
     it('keeps square brackets of a path and still ends a link at the brackets around it', () => {
         const tracking = { site: 'https://growth.example', network: 'mastodon', publicToken: 'post-key' };
         const tags = '?utm_source=mastodon&utm_medium=social&happier_post=post-key';

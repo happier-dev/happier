@@ -3,7 +3,7 @@ title: What ships in the box
 description: Every plugin Happier bundles — agents, model providers, voice engines, source control and channels — generated from their projected manifests.
 ---
 
-The 0.3 development source bundles 108 plugins. Each declares
+The 0.3 development source bundles 112 plugins. Each declares
 its contributions in a manifest that Happier can read for catalogs before
 loading plugin code.
 
@@ -97,9 +97,9 @@ Pull requests, issues and repository events, per forge.
 
 | Plugin | Id | What it does |
 | --- | --- | --- |
-| **Azure DevOps SCM hosting provider** | `happier.scm.forge.azure-devops` | Detects Azure DevOps remotes, provides Azure Repos operations, and brings its pull requests into PRs & Issues. |
-| **Bitbucket SCM hosting provider** | `happier.scm.forge.bitbucket` | Detects Bitbucket Cloud remotes, provides repository operations, and brings its pull requests into PRs & Issues. |
-| **GitHub SCM hosting provider** | `happier.scm.forge.github` | Detects GitHub remotes and provides GitHub repository operations. |
+| **Azure DevOps** | `happier.scm.forge.azure-devops` | Detects Azure DevOps remotes, provides Azure Repos operations, and brings its pull requests into PRs & Issues. |
+| **Bitbucket** | `happier.scm.forge.bitbucket` | Detects Bitbucket Cloud remotes, provides repository operations, and brings its pull requests into PRs & Issues. |
+| **GitHub** | `happier.scm.forge.github` | Detects GitHub remotes and provides GitHub repository operations. |
 | **GitLab** | `happier.scm.forge.gitlab` | Detects GitLab remotes and provides GitLab repository operations. |
 
 ### Conversation channels
@@ -190,6 +190,8 @@ Database workbenches and capture tools in the 0.3 development source.
 
 | Plugin | Id | What it does |
 | --- | --- | --- |
+| **BigQuery** | `happier.database.bigquery` | Read BigQuery queries from Database Workbench. |
+| **ClickHouse** | `happier.database.clickhouse` | Read ClickHouse queries from Database Workbench. |
 | **Database** | `happier.database` | — |
 
 ### Document previews
@@ -200,6 +202,14 @@ Office documents, EPUB books and ZIP archives in Files in the 0.3 development so
 | --- | --- | --- |
 | **Document previews** | `happier.document-previews` | Preview Word documents, workbooks, presentations, ZIP archives, and EPUB books in Files. |
 
+### Connected Office editor
+
+Open Word, Excel and PowerPoint files in a Collabora server you run, in the 0.3 development source.
+
+| Plugin | Id | What it does |
+| --- | --- | --- |
+| **Office editor** | `happier.office-editor` | Connect an office editor you run. |
+
 ### SEO and growth
 
 Site crawling, technical SEO and Search Console reporting, plus optional keyword research.
@@ -208,7 +218,9 @@ In Keywords, choose **New list** to name a reusable list and enter one keyword p
 
 On a site’s Keywords tab, attached terms show clicks, impressions and position from retained Search Console and Bing Webmaster data. Search Console compares the current and prior finalized windows when both contain the term. The tab identifies missing observations and shows competing pages when retained Audit evidence links queries to pages.
 
-In the 0.3 development source, choose **Country** in a site’s Overview when Google Search Console has reported country data. The selection applies to the Overview chart and both windows in Search impact.
+In the 0.3 development source, choose **Country** in a site’s Overview when Google Search Console has reported country data. The selection applies to the Overview chart and the Google Search Console comparison in Search impact.
+
+In the 0.3 development source, Search impact shows Bing Webmaster site-wide clicks and impressions when retained daily totals cover both seven-day windows. Google and Bing each have their own results. Microsoft updates Bing's top-page statistics weekly, which gives them a different date basis. [Microsoft's page statistics reference](https://learn.microsoft.com/en-us/dotnet/api/microsoft.bing.webmaster.api.interfaces.iwebmasterapi.getpagestats)
 
 In the 0.3 development source, daily Search Console sync can run from Home while your Machines are offline. In a plaintext Account, turn on daily sync for a site kept at Home, select the connected Google account, and choose **Allow daily Search Console sync** when no eligible credential is listed.
 
@@ -217,6 +229,8 @@ In the 0.3 development source, Search Console sync sends a critical search notic
 Link the site to a deployment Environment, enable the post-deploy crawl and publish the site’s IndexNow key file. For a Cloud-placed site, Home checks that file on the serving site before submitting changed URLs, even while your Machines are offline. The public key travels with the Cloud crawl inputs when you move the site.
 
 Enable the optional **SEO deploy-impact learning** Workflow for a Cloud-placed site to review retained deploy evidence while your Machines are offline. After an eligible run completes, its result links to editable takeaways in Artifacts. The review shows which observations were comparable and flags evidence that is too sparse to draw a conclusion.
+
+In the 0.3 development source, Deploy learning includes lab results and, for sites linked to an Analytics Environment, p75 LCP, INP and CLS with visitor sample counts for the 14 days on each side of the deploy. A measured zero appears as zero. Missing samples and unavailable data are labeled. The latest retained Chrome UX Report appears with its own 28-day rolling period as context. [Chrome UX Report History API](https://developer.chrome.com/docs/crux/history-api/)
 
 | Plugin | Id | What it does |
 | --- | --- | --- |
@@ -301,6 +315,7 @@ Single-purpose plugins that do not belong to a family.
 | Plugin | Id | What it does |
 | --- | --- | --- |
 | **App context** | `happier.app-context` | Attach captured app context and transcript annotations to an Agent message. |
+| **Asciinema** | `happier.asciinema` | Play terminal recordings from .cast files. |
 | **Bot templates** | `happier.bot.templates` | Ready-made Bots from Happier. |
 | **Channels** | `happier.channels` | Connects external conversations to Happier sessions and workflows. |
 | **Data Views** | `happier.analytics-views` | Read saved queries and place results on existing work boards. |
@@ -321,19 +336,19 @@ useful to know before you build on it.
 
 | Family | Plugins |
 | --- | --- |
-| `mcp` | 108 |
-| `ui` | 108 |
-| `resources` | 92 |
-| `actions` | 57 |
-| `connectedAccountDescriptors` | 53 |
-| `systemTools` | 32 |
+| `mcp` | 112 |
+| `ui` | 112 |
+| `resources` | 93 |
+| `actions` | 61 |
+| `connectedAccountDescriptors` | 54 |
+| `systemTools` | 33 |
 | `agents` | 25 |
 | `machineProvisioners` | 22 |
-| `settings` | 21 |
-| `managedDependencies` | 16 |
+| `settings` | 20 |
+| `managedDependencies` | 17 |
 | `events` | 15 |
+| `inputTypes` | 14 |
 | `targetedPluginContributions` | 14 |
-| `inputTypes` | 13 |
 | `providers` | 12 |
 | `webhooks` | 11 |
 | `accountCollections` | 10 |
@@ -344,14 +359,14 @@ useful to know before you build on it.
 | `hooks` | 6 |
 | `machineRoles` | 6 |
 | `voiceProviders` | 6 |
+| `composerAttachments` | 5 |
 | `notificationChannels` | 5 |
 | `workflows` | 5 |
-| `composerAttachments` | 4 |
 | `executionRunProfiles` | 4 |
+| `openableContentViewers` | 4 |
 | `promptAssets` | 4 |
 | `scmHostingProviders` | 4 |
 | `languageServers` | 3 |
-| `openableContentViewers` | 3 |
 | `registrySources` | 3 |
 | `secretSources` | 3 |
 | `skills` | 3 |
@@ -359,6 +374,8 @@ useful to know before you build on it.
 | `composerControls` | 2 |
 | `composerReferences` | 2 |
 | `daemonDatabases` | 2 |
+| `databaseEngines` | 2 |
+| `dragSources` | 2 |
 | `healthCheckKinds` | 2 |
 | `machineRecipes` | 2 |
 | `scmBackends` | 2 |
@@ -367,7 +384,6 @@ useful to know before you build on it.
 | `botTemplates` | 1 |
 | `composerRegions` | 1 |
 | `crews` | 1 |
-| `dragSources` | 1 |
 | `dropTargets` | 1 |
 | `machineSetupPresets` | 1 |
 | `mediaSource` | 1 |

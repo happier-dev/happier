@@ -15,7 +15,10 @@ const proposalFacts = {
     designName: z.string().min(1), changeCount: z.number().int().positive(), round: DesignImprovementRoundIdentitySchema.optional(),
 };
 
-export const DesignProposalCreateResultSchema = z.union([
+export const DesignProposalCreateResultSchema: z.ZodUnion<[
+    z.ZodObject<typeof DiscussionCreateResultV1Schema.shape & typeof proposalFacts, z.core.$strict>,
+    z.ZodObject<typeof DiscussionPostResultV1Schema.shape & typeof proposalFacts, z.core.$strict>,
+]> = z.union([
     z.strictObject({ ...DiscussionCreateResultV1Schema.shape, ...proposalFacts }),
     z.strictObject({ ...DiscussionPostResultV1Schema.shape, ...proposalFacts }),
 ]);

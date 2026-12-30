@@ -18,6 +18,8 @@ import { t } from '@/text';
 import type { createDeploymentActions } from './deploymentActions';
 import { useDeploymentPress } from './deploymentActionOutcome';
 import { deploymentSheetStyles, showDeploymentSheet } from './deploymentSheet';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+
 import { DeploymentEnvironmentChooser } from './DeploymentEnvironmentCollection';
 import { DeployOutcomeBanner, type DeploymentReviewHandle } from './DeploymentEnvironmentDetail';
 import { deploymentEnvironmentRoute } from './deploymentNavigation';
@@ -32,6 +34,7 @@ const SHEET_DEMAND = { mounted: true, visible: true, focused: true } as const;
 
 export type DeploymentPromotionSheetInput = Readonly<{
   controller: DeploymentReadControllerV1;
+  lifetime?: ServerAccountScopeLifetime | null;
   serverId: string;
   sourceEnvironmentId: string;
   sourceDeploymentId: string;
@@ -157,7 +160,7 @@ function DeploymentPromotionSheet(props: DeploymentPromotionSheetInput & CustomM
           controller={props.controller} environmentId={props.sourceEnvironmentId} deploymentId={props.sourceDeploymentId} demand={SHEET_DEMAND}
           onOpenAddress={(url) => { void requestOpenExternalUrl(url, { serverId: props.serverId, expectedAccountId: props.controller.scope.accountId }); }} />
           : null}
-        <DeploymentEnvironmentChooser controller={props.controller} testID="project-deployments.promote.destination"
+        <DeploymentEnvironmentChooser controller={props.controller} lifetime={props.lifetime} testID="project-deployments.promote.destination"
           title={t('projects.deployments.promotion.destination')} eligible={isDestination}
           selectedId={destination} onSelect={selectDestination} disabled={busy}
           loadFailedTitle={t('projects.deployments.promotion.loadFailed')}

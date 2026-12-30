@@ -11,6 +11,7 @@ import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testin
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { BITBUCKET_PLUGIN_ID } from '../../bitbucketContracts.js';
+import { BITBUCKET_DETAIL_BOUNDS_V1, projectBitbucketDiffstatRows } from '../../triage/detail/projection.js';
 import { BITBUCKET_TRIAGE_DETAIL_ACTION_IDS } from '../../triage/source/detailContracts.js';
 
 import { renderSurface } from '../renderSurface.js';
@@ -143,6 +144,20 @@ describe('the mounted Bitbucket pull-request detail tablist', () => {
     expect(reads).toBe(2);
   });
 
+  it('says once what the merged Activity could not show, and never how much was read', async () => {
+    const detail = await mountDetail({ ...FIXTURE.detailInput, panel: 'activity' } as unknown as JsonValue, {
+      [BITBUCKET_TRIAGE_DETAIL_ACTION_IDS.listActivity]: {
+        kind: 'activity', rows: [{ key: 'approval:Anouk', kind: 'approval', rawKind: 'approval', actor: 'Anouk', atMs: 1_700_000_000_000 }],
+        omittedRowCount: 2, projectionTruncated: false,
+      },
+      [BITBUCKET_TRIAGE_DETAIL_ACTION_IDS.listComments]: {
+        kind: 'comments', rows: [], omittedRowCount: 1, projectionTruncated: false,
+      },
+    });
+    await expect(detail.getByText('Entries that couldn’t be shown: 3.')).resolves.toBeDefined();
+    expect(document.body.textContent).not.toMatch(/\bread\./u);
+  });
+
   it('reads comments and activity as one chronological stream, each remark once', async () => {
     const detail = await mountDetail({ ...FIXTURE.detailInput, panel: 'activity' } as unknown as JsonValue, {
       [BITBUCKET_TRIAGE_DETAIL_ACTION_IDS.listActivity]: {
@@ -257,58 +272,52 @@ describe('the mounted Bitbucket pull-request detail tablist', () => {
       .resolves.toBeDefined();
   });
 
-  it('draws the diffstat through the shared Files rows, each file opening onto its part of the one raw diff', async () => {
-    const raw = [
-      'diff --git a/src/provider.ts b/src/provider.ts',
-      '--- a/src/provider.ts',
-      '+++ b/src/provider.ts',
-      '@@ -1 +1,2 @@',
-      '-providerBefore',
-      '+providerAfter',
-      '+providerAdded',
-      'diff --git a/src/new.ts b/src/new.ts',
-      'new file mode 100644',
-      '--- /dev/null',
-      '+++ b/src/new.ts',
-      '@@ -0,0 +1 @@',
-      '+newAfter',
-    ].join('\n');
+  it.each([false, true])('opens exact diffstat paths in the shared Files viewer (only double-space row: %s)', async (onlyDouble) => {
+    const single = { path: 'src/foo bar.ts', hunk: 'singleAfter', added: false };
+    const double = { path: 'src/foo  bar.ts', hunk: 'doubleAfter', added: true };
+    const raw = [single, double].flatMap(({ path, hunk, added }) => [
+      `diff --git "a/${path}" "b/${path}"`,
+      added ? '--- /dev/null' : `--- "a/${path}"`,
+      `+++ "b/${path}"`,
+      ...(added ? ['@@ -0,0 +1 @@'] : ['@@ -1 +1,2 @@', '-before', '+extra']),
+      `+${hunk}`,
+    ]).join('\n');
+    const entries = onlyDouble ? [double] : [single, double];
+    const { rows, omittedRowCount, projectionTruncated } = projectBitbucketDiffstatRows(entries.map(({ path, added }) => ({
+      new: { path },
+      ...(added ? { status: 'added', lines_added: 1, lines_removed: 0 }
+        : { old: { path }, status: 'modified', lines_added: 2, lines_removed: 1 }),
+    })), BITBUCKET_DETAIL_BOUNDS_V1);
     let reads = 0;
     const detail = await mountDetail(FIXTURE.detailInput as unknown as JsonValue, {}, (localId) => {
       if (localId !== BITBUCKET_TRIAGE_DETAIL_ACTION_IDS.readDiff) return undefined;
       reads += 1;
       return {
         kind: 'diff',
-        files: [
-          { path: 'src/provider.ts', status: 'modified', linesAdded: 2, linesRemoved: 1 },
-          { path: 'src/new.ts', status: 'added', linesAdded: 1, linesRemoved: 0 },
-        ],
-        omittedRowCount: 0,
-        projectionTruncated: false,
+        files: rows,
+        omittedRowCount,
+        projectionTruncated,
         raw: { kind: 'available', text: raw, truncated: false },
-      } as unknown as JsonValue;
+      };
     });
 
     await detail.press(await detail.getByRole('tab', { name: 'Diff' }));
     const list = document.querySelector(FILES_LIST);
-    expect(list).not.toBeNull();
-    const content = list!.textContent ?? '';
-    expect(content).toContain('src/provider.ts');
-    expect(content).toContain('+2');
-    // Bitbucket's status reads as a word, not its enum; a plain modification needs none. The tab counts the files.
-    expect(content).toContain('Added');
-    expect(content).not.toContain('modified');
+    expect(list?.querySelectorAll('[aria-label="More actions"]')).toHaveLength(entries.length);
+    expect(list?.textContent).toContain('Added');
+    if (!onlyDouble) expect(list?.textContent).toContain('+2');
+    expect(list?.textContent).not.toContain('modified');
     expect(document.body.textContent).not.toContain('Changed files');
-    expect(list!.querySelectorAll('[aria-label="More actions"]')).toHaveLength(2);
-    // The diff is not dumped under the rows: a file opens onto its own part.
-    expect(document.body.textContent).not.toContain('providerAfter');
+    expect(document.body.textContent).not.toContain(single.hunk);
+    expect(document.body.textContent).not.toContain(double.hunk);
 
-    const file = (await detail.queryAllByRole('button')).find(button => button.name?.startsWith('src/provider.ts'));
-    expect(file).toBeDefined();
-    await act(async () => { await detail.press(file!); });
-    expect(document.body.textContent).toContain('providerAfter');
-    expect(document.body.textContent).not.toContain('newAfter');
-    // The open file reads the diff already read with the diffstat; there is no second provider read.
+    for (const [index, entry] of entries.entries()) {
+      const file = (await detail.queryAllByRole('button')).filter(button => /^src\/foo +bar\.ts/u.test(button.name ?? ''))[index];
+      if (!file) throw new Error(`Files did not render row ${index + 1}`);
+      await act(async () => { await detail.press(file); });
+      expect(document.body.textContent).toContain(entry.hunk);
+      expect(document.body.textContent).not.toContain(entry === single ? double.hunk : single.hunk);
+    }
     expect(reads).toBe(1);
   });
 

@@ -81,7 +81,7 @@ export type ManagedLifecycleState =
   | Readonly<{ kind: 'controllerRequired'; controller: string }>
   | Readonly<{ kind: 'stoppedCharges'; charges: string }>
   | Readonly<{ kind: 'resumeUnsupported' }>
-  | Readonly<{ kind: 'mayExist'; name: string }>;
+  | Readonly<{ kind: 'mayExist'; name: string; deletable?: boolean }>;
 
 export function describeManagedNativePower(power: NonNullable<ProviderObservationV1['power']>): string {
   return power === 'unknown' ? t('status.unknown') : t(`managedMachines.detail.power.${power}`);
@@ -261,7 +261,7 @@ export function describeManagedLifecycleState(
       );
     case 'stoppedStorage': {
       const startable = canStartAsleepManagedMachine(state.wake);
-      // Without hours the line itself says why nothing starts it; an earlier refusal would only repeat it.
+      // The current offer can explain why nothing starts it, superseding an earlier refusal.
       const refusal = startable ? state.refusal : undefined;
       return { ...present(
         refusal ? 'warning' : 'neutral',
@@ -290,7 +290,7 @@ export function describeManagedLifecycleState(
           'remove',
         ]), word: t('managedMachines.creation.canceledShort') };
     case 'notCreated':
-      return { ...present(state.refusal ? 'warning' : 'neutral', { cause: state.refusal, detail: t('managedMachines.inspect.notCreated') }, ['remove']),
+      return { ...present(state.refusal ? 'warning' : 'neutral', { cause: state.refusal, detail: t('managedMachines.inspect.notCreated') }, ['remove', 'createAnother']),
         word: t('managedMachines.inspect.notCreated') };
     // An ended resource can't come back; creating another is its own step through the configurator.
     case 'absent':
@@ -475,7 +475,7 @@ export function describeManagedLifecycleState(
           }),
           detail: t('managedMachines.creation.unknownDetail'),
         },
-        ['checkNow', 'openProvider'],
+        state.deletable ? ['checkNow', 'openProvider', 'deleteNow'] : ['checkNow', 'openProvider'],
       ), word: t('managedMachines.creation.mayExistShort') };
   }
 }
@@ -521,6 +521,7 @@ function describeAsleepLine(wake: ManagedAsleepWake | undefined): string {
     case 'waitsForController': return wake.controller === null ? t('managedPower.asleepWaitsForControllerUnnamed')
       : t('managedPower.asleepWaitsForController', { controller: wake.controller });
     case 'hoursUsedUp': return [t('managedPower.asleep'), t('cloudComputers.noneUntil', { date: formatCloudComputerHoursReset(Date.now()) })].join(' · ');
+    case 'acquisition_disabled': return [t('managedPower.asleep'), t('session.startFailure.cause.acquisition_disabled')].join(' · ');
     case 'hoursGone':
     case 'off': return t('managedPower.asleepNoWake');
     case undefined: return t('managedPower.asleep');

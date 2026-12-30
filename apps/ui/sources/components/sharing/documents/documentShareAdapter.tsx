@@ -105,7 +105,7 @@ export function documentShareOffersOnlyView(kind: DocumentShareKind | undefined)
 
 /** One recipient-level vocabulary for the sheet and compact document summaries. */
 export function documentShareAccessLabel(artifactId: string, kind: DocumentShareKind, access: ArtifactAccessLevelV1): string {
-    return access === 'view' ? documentViewLabel(artifactId, kind)
+    return access === 'view' || documentShareOffersOnlyView(kind) ? documentViewLabel(artifactId, kind)
         : access === 'edit' ? t('shareSheet.documents.levels.canEdit') : t('shareSheet.documents.levels.admin');
 }
 

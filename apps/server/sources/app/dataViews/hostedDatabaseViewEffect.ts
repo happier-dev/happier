@@ -39,12 +39,13 @@ function alertStatementSql(engine: HostedDatabaseViewEngine, sql: string,
     const quote = postgres ? quotePostgresqlIdentifier : quoteMysqlIdentifier;
     const period = `saved_view.${quote(mapping.periodColumn)}`;
     const measure = `saved_view.${quote(mapping.measureColumn)}`;
+    const count = mapping.countColumn === undefined ? '' : `, saved_view.${quote(mapping.countColumn)}`;
     // Match the series reader: timestamps with offsets are instants, and timestamps without offsets represent UTC.
     const epochMs = postgres ? `EXTRACT(EPOCH FROM ${period}) * 1000`
         : `TIMESTAMPDIFF(MICROSECOND, '1970-01-01 00:00:00', ${period}) / 1000`;
     // Compare the period a row falls into, so the series reader still reports starts that are not aligned.
     const filter = periods.length ? `FLOOR((${epochMs} - ${epoch}) / ${duration}) * ${duration} + ${epoch} IN (${periods.join(', ')})` : '1 = 0';
-    return `SELECT ${period}, ${measure} FROM (
+    return `SELECT ${period}, ${measure}${count} FROM (
 ${sql.slice(range.start, range.end)}
 ) AS saved_view WHERE ${filter} ORDER BY ${period} DESC LIMIT ${maxPeriods}`;
 }
@@ -66,7 +67,7 @@ export async function runHostedDatabaseViewEffect(input: HostedDatabaseViewEffec
         const { scheduledFor, seasonality } = input.alertSeries;
         const alignment = mappedPeriodAlignment(series.granularity);
         const { duration } = alignment;
-        const { range, maxPeriods } = planMetricAlertSeries(scheduledFor, series.granularity, seasonality);
+        const { range, completeTo, maxPeriods } = planMetricAlertSeries(scheduledFor, series.granularity, seasonality);
         try {
             const rebound = bindSavedDatabaseQueryParametersV1({
                 range: { ...range, binding: 'if-declared' }, parameters: statement.parameters,
@@ -76,7 +77,7 @@ export async function runHostedDatabaseViewEffect(input: HostedDatabaseViewEffec
         } catch (error) {
             return refuse(409, isPluginError(error) ? error.code : 'data_view_source_unavailable');
         }
-        const latest = range.to - duration;
+        const latest = completeTo - duration;
         const periods: number[] = [];
         for (let at = range.from; at <= latest; at += duration) {
             if (areComparableMetricPeriods(at, latest, seasonality)) periods.push(at);
@@ -136,13 +137,14 @@ export async function runHostedDatabaseViewEffect(input: HostedDatabaseViewEffec
             outcome = refuse(422, 'data_view_result_unavailable');
         } else {
             const whole = result.results[0]!;
+            const provenance = input.queryRef === undefined ? {} : { sourceRevision: input.queryRef.revision };
             const fitting = (projection: DatabaseStatementResultV1) =>
-                hostedDataViewProjectionBytes({ sourceKind: 'database_query', projection }) <= view.outputBytesLimit ? projection : null;
+                hostedDataViewProjectionBytes({ sourceKind: 'database_query', projection, ...provenance }) <= view.outputBytesLimit ? projection : null;
             // A chart or alert needs every period; a table may lose its last rows.
             const projection = series ? fitting(whole) : fitHostedTable(whole, fitting);
             outcome = !projection
                 ? refuse(413, 'data_view_output_limit_exceeded')
-                : { status: 200, body: { ok: true, projection, rowCount: projection.rows.length,
+                : { status: 200, body: { ok: true, projection, rowCount: projection.rows.length, ...provenance,
                     ...(projectionInput ? { metricSeries: projectAnalyticsViewSeries({
                         ...projectionInput,
                         result: projection.completeness.complete && result.completeness?.complete === false

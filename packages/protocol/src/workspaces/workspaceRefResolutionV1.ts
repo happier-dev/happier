@@ -160,17 +160,15 @@ export function normalizeWorkspaceRootPathV1(value: unknown, platform?: 'win32' 
   const device = /^\/\/\?\/unc\//i.test(path) ? `//${path.slice(8)}` : path.replace(/^\/\/\?\//, '');
   const unc = device.startsWith('//');
   const collapsed = unc ? `//${device.slice(2).replace(/\/{2,}/g, '/')}` : device.replace(/\/{2,}/g, '/');
-  const trimmed = collapsed.replace(/\/+$/, '') || collapsed;
-  const caseInsensitive = platform === 'win32' || (platform == null && (/^[a-z]:\//i.test(collapsed) || unc));
+  const trimmed = /^[a-z]:\/$/i.test(collapsed) ? collapsed : collapsed.replace(/\/+$/, '') || collapsed;
+  const caseInsensitive = platform === 'win32' || (platform == null && (/^[a-z]:(?:\/|$)/i.test(collapsed) || unc));
   return caseInsensitive ? trimmed.toLowerCase() : trimmed;
 }
 
 /** Absolute-root admission shares normalization, including drive roots and device prefixes. */
 export function isAbsoluteWorkspaceRootPathV1(value: unknown): boolean {
   const normalized = normalizeWorkspaceRootPathV1(value);
-  if (normalized === null || typeof value !== 'string') return false;
-  return normalized.startsWith('/') || /^[a-z]:\//i.test(normalized)
-    || /^[a-z]:$/i.test(normalized) && /[\\/]$/.test(value.trim());
+  return normalized !== null && (normalized.startsWith('/') || /^[a-z]:\//i.test(normalized));
 }
 
 /** Comparison only: roots and display values retain their original spelling. */
@@ -343,6 +341,17 @@ function resolveWorkspaceRefCandidatesV1<T extends WorkspaceRefV1>(candidates: r
 
 export function projectWorkspaceRefV1(ref: WorkspaceRefV1): QualifiedProjectKeyV1 {
   return { serverId: ref.serverId, projectKey: ref.projectKey ?? ref.id };
+}
+
+/** Find the one checkout this Machine already has in the exact accepted Project. */
+export function resolveProjectCheckoutOnMachineV1(
+  refs: readonly WorkspaceRefV1[],
+  project: QualifiedProjectKeyV1,
+  machineId: string,
+): WorkspaceRefResolutionV1<MachineWorkspaceRefV1> {
+  return resolveWorkspaceRefCandidatesV1(refs.filter((ref): ref is MachineWorkspaceRefV1 =>
+    !isManagedWorkspaceRefV2(ref) && ref.machineId === machineId
+      && ref.serverId === project.serverId && projectWorkspaceRefV1(ref).projectKey === project.projectKey));
 }
 
 export type SessionProjectKeyResolutionV1<T extends WorkspaceRefV1 = WorkspaceRefV1> =

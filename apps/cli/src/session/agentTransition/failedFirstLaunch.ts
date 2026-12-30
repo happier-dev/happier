@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { readSessionRuntimeIssueNativeAuthAgentId, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { ConnectedServiceSpawnAdmission } from '@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn';
+import type { MissingConnectedServiceMaterializationIdentityRepair } from '@/daemon/spawn/prepareDaemonConnectedServices';
 
 import { readPendingQueueV2ActivationEligibilityFromServer } from '@/api/session/pendingQueueV2Transport';
 
@@ -17,6 +18,7 @@ export type TransitionConnectedServiceAdmission = Readonly<{
   agentId: string;
   bindings: ConnectedServiceBindingsV2;
   materializationId: string;
+  missingIdentityRepair?: MissingConnectedServiceMaterializationIdentityRepair;
   retainAdmittedAccount: boolean;
   auth: ConnectedServiceSpawnAdmission;
 }>;

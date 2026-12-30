@@ -1,3 +1,4 @@
+import type { ApiTokenSessionActionQueryMode } from '@/app/api/types';
 import { z } from "zod/mini";
 import { isMachineCliSignIn } from "@/app/auth/accountSignIns";
 import { encodeBase64 } from "privacy-kit";
@@ -12,7 +13,7 @@ import type { AuthTokenAuthenticationEvidenceV1, AuthTokenAuthority, AuthTokenKi
 import { evaluateApiTokenGrantV1, isApiTokenGrantRestrictedV1, type ApiTokenGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { canCredentialDecideV1 } from "@happier-dev/protocol/actions/decisionAuthority";
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { SESSION_SPAWN_NEW_ACTION_ID_V1, isSessionSpawnHomeDefaultsReadEffectV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, isSessionSpawnHomeDefaultsReadEffectV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability/actions';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MACHINE_MAINTENANCE_GET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/maintenanceWindowV1';
@@ -21,6 +22,8 @@ import type { SessionAccessAuthentication } from "@/app/session/access/sessionAc
 import { readCurrentSessionAccessForOperation, type AdmittedSessionRoutingFacts, type EffectiveSessionAccess, type SessionCapability } from "@/app/session/access/sessionAccess";
 import { readExternalActionPendingResetStartPurpose } from '@/app/auth/externalActionPendingResetStartPurpose';
 import { isExternalActionApprovalReplyPurpose } from '@/app/auth/externalActionApprovalReplyPurpose';
+import { PluginInstallationPublisherProofError, readPluginInstallationPublisherHeader } from "@/app/plugins/installations/publisherProof";
+import { readActivePressedWorkflowRunInTx, readPressedWorkflowStepRecordId, readWorkflowFilmRequesterInTx } from "@/app/workflows/pressedWorkflowRunAdmission";
 import type { ExternalActionApprovalDecisionAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { VerifiedExternalActionExecutionRequest } from "@/app/auth/externalActionExecutionAuthorization";
 import type { VerifiedRequestPrincipal } from "./verifyRequestPrincipal";
@@ -29,7 +32,7 @@ import { ManagedRestrictedRunDeliveryV1Schema } from "@happier-dev/protocol/mach
 import { HostedRestrictedRunDeliveryV2Schema } from "@happier-dev/protocol/automations/automationApiV3";
 import type { HostedRestrictedWorkflowClaimTarget } from "@/app/automations/automationArmingGrant";
 import { WORKFLOW_START_FILTERED_V1, WorkflowStartRefusalCodeV1Schema } from "@happier-dev/protocol/workflows/triggers/triggerTargetV1";
-import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from "@happier-dev/protocol/workflows/workflowRunStorageV1";
+import { bindWorkflowRunFilmHttpPathV1, PRESSED_WORKFLOW_RUN_HEADER_V1, WORKFLOW_RUN_FILM_HTTP_PATH, WORKFLOW_RUN_STORAGE_HTTP_PATH } from "@happier-dev/protocol/workflows/workflowRunStorageV1";
 import {
     AUTOMATION_WORKER_CLAIM_HTTP_PATH,
     DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES,
@@ -38,23 +41,25 @@ import {
 } from "@/app/api/routes/automations/automationWorkerPublisher";
 import { db } from "@/storage/db";
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
-import { createStoredReadSchema } from "@happier-dev/protocol/json/storedReadSchema";
 import { homeDomainActionTransportV1 } from "@happier-dev/protocol/actions/homeDomainActionFamily";
 import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1 } from "@happier-dev/protocol/providers/brokerRouteGrantV1";
+import { TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1 } from "@happier-dev/protocol/teams/credentials/actionIdsV1";
 import { TEAM_CREDENTIAL_ACTION_PATHS_V1 } from "@happier-dev/protocol/teams/credentials/actionsV1";
+import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1 } from "@happier-dev/protocol/teams/credentials/resourceV1";
 import { readAcceptedSessionTeamCredentialProviderModelBindingInTx } from "@/app/teams/credentials/sessionBinding";
-import { deriveWorkflowSessionInputLocalIdV2 } from "@happier-dev/protocol/sessions/messages/sessionInputAdmission";
-import { SessionMessageReplyProgressV1Schema } from "@happier-dev/protocol/sessions/messages/sessionMessageReplyV1";
+import type { SessionInputMachineTargetV1 } from "@happier-dev/protocol/sessions/messages/sessionInputAdmission";
+import { SessionWorkDepthV1Schema } from "@happier-dev/protocol/sessions/creation/sessionCreateOriginV1";
 import { bindExternalActionExecutionAuthorizationHttpPathV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HTTP_PATH_TEMPLATE_V1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readMachineIdsMadeForOneRunInTx } from "@/app/machines/machineAccess";
 import { isWorkflowRunHeldByMachine, workflowRunHeldByMachineWhere } from "@/app/workflows/workflowRunHeldByMachine";
 import { readSessionMachineBindingStateInTx, readSessionMachineEnvelopeInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
-import { isCurrentSessionInputMachineTargetInTx, readRetainedSessionMachineBinding } from "@/app/session/messages/sessionInputAdmission";
+import { isCurrentSessionInputMachineTargetInTx, readPlacedWorkflowInputInvocation, readRetainedSessionMachineBinding } from "@/app/session/messages/sessionInputAdmission";
 import { bindRestrictedSessionSocketSigningPathV1, deriveRestrictedSpawnSessionCreationTagV1, readRestrictedSessionRuntimeCallV1,
     readRestrictedSpawnSessionIdentityV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { MANAGED_SESSION_BIRTH_HEADER_V1, readSessionLaunchHeaderV1,
     SESSION_LAUNCH_HEADER_V1, SessionManagedCreationV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { SESSION_BIRTH_PROJECT_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionBirthLaunchWitnessV1';
+import { SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 export type RestrictedMachineSessionPlacement = Readonly<{
@@ -68,17 +73,21 @@ export type RestrictedMachineSessionAdmission =
     | Readonly<{ kind: "envelope" | "selected_grants"; custodianAccountId: string; installationId: string;
         /** A start by API key that names saved secrets, which the Home itself seals. */
         apiTokenStart?: VerifiedExternalActionExecutionRequest["binding"] }>
-    | Readonly<{ kind: "runtime-detail" | "runtime-socket" | "runtime-call" } & RestrictedMachineSessionPlacement>;
+    | Readonly<{ kind: "runtime-detail" | "runtime-socket" | "runtime-quota-retry" | "follow-inactive-observation" } & RestrictedMachineSessionPlacement>
+    | Readonly<{ kind: "runtime-call"; stepReplyUnavailable?: true } & RestrictedMachineSessionPlacement>;
 
 export type RestrictedMachineSessionRoute = RestrictedMachineSessionAdmission["kind"];
 
-const TEAM_MODEL_OFFER_ROUTE = TEAM_CREDENTIAL_ACTION_PATHS_V1["teams.credentials.entitled.list"];
+const TEAM_MODEL_OFFER_ROUTE = TEAM_CREDENTIAL_ACTION_PATHS_V1[TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1];
 
 /** Identify the installed Session transports for the signed proof adapter. Scope is checked after verification. */
 export function readRestrictedMachineSessionRoute(request: AuthenticatedRouteRequest): RestrictedMachineSessionRoute | undefined {
     const path = request.routeOptions?.url;
     if (path === "/v1/sessions" && request.method === "POST") return "birth";
     if (path === "/v2/sessions/:sessionId" && request.method === "GET") return "runtime-detail";
+    if (path === SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1.inactiveObservations && request.method === "POST") return "follow-inactive-observation";
+    if (path === "/v2/sessions/:sessionId/pending/:localId/action" && request.method === "PATCH"
+        && readRecord(request.body)?.expectedQuotaRefusalAtMs !== undefined) return "runtime-quota-retry";
     // Only an installed sign-in sends a bearer beside its proof; every other signed read keeps its exact URL.
     if (path !== undefined && readRestrictedSessionRuntimeCallV1(request.method ?? "", path)
         && request.headers?.authorization !== undefined) return "runtime-call";
@@ -86,8 +95,9 @@ export function readRestrictedMachineSessionRoute(request: AuthenticatedRouteReq
     if (path === "/v1/access-keys/:sessionId/:machineId" && request.method === "POST"
         || path === "/v1/access-keys/:sessionId/:machineId/machine-envelope" && request.method === "PUT") return "session_key";
     if (path === "/v1/sessions/:sessionId/machine-secret-grants" && request.method === "POST") return "selected_grants";
-    if (path === TEAM_MODEL_OFFER_ROUTE && request.method === "POST" && readRecord(request.body)?.sessionId !== undefined) return "team_model";
     const body = readRecord(request.body);
+    if ((path === TEAM_MODEL_OFFER_ROUTE || path === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1)
+        && request.method === "POST" && body?.sessionId !== undefined) return "team_model";
     if (path === PROVIDER_BROKER_OPEN_HTTP_PATH_V1 && request.method === "POST" && body?.v === 1 && body.consumer !== undefined) return "team_model";
     return undefined;
 }
@@ -123,8 +133,9 @@ export async function admitRestrictedMachineActionRoute(
     if (opensTeamBroker && (action.binding.enrolledWorkflowRunStep || !("authentication" in action.binding))) return false;
     // Another Action of the enrolled Run, which the Home signed for this step. It works like any Action, while this computer runs the Run.
     if (action.binding.enrolledWorkflowRunStep && action.binding.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1) {
-        return action.boundMachineSigned === true && await isWorkflowRunHeldByMachine({ accountId: action.binding.accountId,
-            runId: action.binding.enrolledWorkflowRunStep.runId, machineId: action.binding.machineId });
+        return action.boundMachineSigned === true && (action.binding.enrolledWorkflowRunStep.pressed
+            || await isWorkflowRunHeldByMachine({ accountId: action.binding.accountId,
+                runId: action.binding.enrolledWorkflowRunStep.runId, machineId: action.binding.machineId }));
     }
     if (!installation && action.restrictedMachineSpawn !== true) return true;
     if (action.restrictedMachineSpawn !== true || action.boundMachineSigned !== true) return false;
@@ -151,14 +162,20 @@ export async function admitRestrictedMachineActionRoute(
     if (binding.accountEncryptionMode === "e2ee"
         && (binding.restrictedSessionSpawnCodec !== true || binding.restrictedSpawnBeforeActionSelection === undefined)) return false;
     if (action.admittedRootRelay === true) return true;
-    // A cold computer's step starts with the Home's defaults, as on every other computer. The verifier allows only that projection.
-    if (binding.enrolledWorkflowRunStep && isSessionSpawnHomeDefaultsReadEffectV1(binding.actionId, action.effectActionId)) {
-        return await isWorkflowRunHeldByMachine({ accountId: binding.accountId, runId: binding.enrolledWorkflowRunStep.runId, machineId });
+    // Every start reads the Home's defaults, as on the person's own computer. The verifier allows only that projection.
+    if (isSessionSpawnHomeDefaultsReadEffectV1(binding.actionId, action.effectActionId)) {
+        return !binding.enrolledWorkflowRunStep || binding.enrolledWorkflowRunStep.pressed === true
+            || await isWorkflowRunHeldByMachine({ accountId: binding.accountId, runId: binding.enrolledWorkflowRunStep.runId, machineId });
     }
     if (!sessionRoute || !exactMachineEffect || binding.target.kind !== "machine" || binding.target.machineId !== machineId
         || binding.sessionActionOrigin || binding.workflowActionOrigin || binding.handoffContinuation || binding.managedContinuation) return false;
 
     const start = readRestrictedSpawnSessionIdentityV1(binding);
+    if (sessionRoute === "follow-inactive-observation") {
+        if (!installation || binding.accountId === binding.custodianAccountId || binding.accountEncryptionMode !== "e2ee"
+            || binding.nativeCredentialSpawnChild || binding.enrolledWorkflowRunStep || binding.movesSession) return false;
+        return { kind: sessionRoute, accountId: binding.accountId, homeId: binding.serverIdentityId, machineId, installationId, start };
+    }
     const body = readRecord(request.body);
     if (sessionRoute === "birth") {
         // A start that moves a Session creates none.
@@ -167,6 +184,10 @@ export async function admitRestrictedMachineActionRoute(
         const launchHeader = request.headers?.[SESSION_LAUNCH_HEADER_V1];
         const launch = readSessionLaunchHeaderV1(launchHeader);
         const stepRunId = body?.originKind === "run_step" && typeof body.originRunId === "string" ? body.originRunId : undefined;
+        // A requester-sealed birth carries the admitted depth without identifying the parent Session.
+        const hasScopedWorkDepth = body?.workDepth !== undefined
+            && binding.accountEncryptionMode === "e2ee" && binding.accountId !== binding.custodianAccountId
+            && SessionWorkDepthV1Schema.safeParse(body.workDepth).success;
         // The signed Session writer checks the allocation for plain births and fresh controller-backed births.
         // A Home-rented encrypted birth also requires the exact allocation in the guest's pairing.
         if (body?.managedCreation !== undefined && binding.accountEncryptionMode !== "plain") {
@@ -177,7 +198,7 @@ export async function admitRestrictedMachineActionRoute(
                 || !scope || !creation.success || creation.data.homeId !== scope.homeId) return false;
             if (scope.managedEnrollment) {
                 if (creation.data.controller || creation.data.managedId !== scope.managedEnrollment.managedId) return false;
-            } else if (!creation.data.controller || creation.data.inPlace) return false;
+            } else if (!creation.data.controller) return false;
         }
         if (request.url !== "/v1/sessions" || !body || body.metadataLayoutVersion !== SESSION_METADATA_LAYOUT_VERSION_V1
             || body.tag !== tag || !Object.keys(body).every(field => restrictedBirthFields.has(field) || stepRunId !== undefined
@@ -185,13 +206,14 @@ export async function admitRestrictedMachineActionRoute(
                 // The person's device names an encrypted Session: it seals the owner record to that id.
                 || field === "preparedFinalSessionId" && binding.accountEncryptionMode === "e2ee")
             || stepRunId === undefined && (body.originKind !== undefined && body.originKind !== "none"
-                || body.workDepth !== undefined && body.workDepth !== 0)
+                || body.workDepth !== undefined && body.workDepth !== 0 && !hasScopedWorkDepth)
             || request.headers?.[SESSION_BIRTH_PROJECT_HEADER_V1] !== undefined
             || request.headers?.[MANAGED_SESSION_BIRTH_HEADER_V1] !== undefined
             || launchHeader !== undefined && (launch?.machineId !== machineId || launch?.installationId !== installationId)) return false;
         // A computer starts step Sessions only for a Run of this person that it is running itself.
         if (binding.enrolledWorkflowRunStep && stepRunId !== binding.enrolledWorkflowRunStep.runId) return false;
-        if (stepRunId !== undefined && !await isWorkflowRunHeldByMachine({ accountId: binding.accountId, runId: stepRunId, machineId })) return false;
+        if (stepRunId !== undefined && !binding.enrolledWorkflowRunStep?.pressed
+            && !await isWorkflowRunHeldByMachine({ accountId: binding.accountId, runId: stepRunId, machineId })) return false;
         return { kind: "birth" };
     }
 
@@ -201,16 +223,25 @@ export async function admitRestrictedMachineActionRoute(
         const consumer = opensTeamBroker ? readRecord(body.consumer) : undefined;
         const teamSessionId = opensTeamBroker ? consumer?.sessionId : body.sessionId;
         if (typeof teamSessionId !== "string") return false;
+        let teamId = body.teamId;
+        let resourceId = body.resourceId;
         if (opensTeamBroker) {
             if (request.url !== PROVIDER_BROKER_OPEN_HTTP_PATH_V1 || consumer?.kind !== "session" || body.initiatorMachineId !== machineId) return false;
-        } else if (request.url !== TEAM_MODEL_OFFER_ROUTE || body.executionMachineId !== machineId
-            || body.cursor !== undefined || body.observeSource !== undefined) return false;
+        } else {
+            if (body.executionMachineId !== machineId || body.cursor !== undefined || body.observeSource !== undefined) return false;
+            if (request.url === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1) {
+                if (body.plannedSession !== undefined || !Array.isArray(body.teamIds) || body.teamIds.length !== 1
+                    || !Array.isArray(body.resourceIds) || body.resourceIds.length !== 1) return false;
+                [teamId] = body.teamIds;
+                [resourceId] = body.resourceIds;
+            } else if (request.url !== TEAM_MODEL_OFFER_ROUTE) return false;
+        }
         return await inReadSnapshot(async tx => {
             if (!await readRunningRestrictedMachineSessionInTx(tx, { accountId: binding.accountId, homeId: binding.serverIdentityId, machineId, installationId, start },
                 teamSessionId, { admittedWork: true })) return false;
             const recorded = await readAcceptedSessionTeamCredentialProviderModelBindingInTx(tx, teamSessionId);
-            return !!recorded && recorded.resourceId !== null && recorded.resourceId === body.resourceId
-                && (opensTeamBroker ? recorded.deliveryMode === "brokered" : recorded.teamId === body.teamId);
+            return !!recorded && recorded.resourceId !== null && recorded.resourceId === resourceId
+                && (opensTeamBroker ? recorded.deliveryMode === "brokered" : recorded.teamId === teamId);
         }) ? { kind: sessionRoute } : false;
     }
 
@@ -224,14 +255,24 @@ export async function admitRestrictedMachineActionRoute(
         if (request.method !== "GET" || request.body !== undefined || request.url !== path) return false;
         return { kind: sessionRoute, accountId: binding.accountId, homeId: binding.serverIdentityId, machineId, installationId, start };
     }
-    if (sessionRoute === "runtime-call") {
-        // The route's own Session access check still runs, as this Session's owner.
-        const call = readRestrictedSessionRuntimeCallV1(request.method ?? "", request.routeOptions?.url ?? "");
-        if (!call || call.bodyMode !== undefined && body?.mode !== call.bodyMode) return false;
-        if (call.enrolledStepInput && !await isEnrolledStepInput(binding, sessionId, params.localId)) return false;
+    if (sessionRoute === "runtime-call" || sessionRoute === "runtime-quota-retry") {
+        const quotaRetry = sessionRoute === "runtime-quota-retry";
+        const call = quotaRetry ? undefined : readRestrictedSessionRuntimeCallV1(request.method ?? "", request.routeOptions?.url ?? "");
+        if (quotaRetry ? typeof params.localId !== "string"
+            || request.url !== `/v2/sessions/${encodedSessionId}/pending/${encodeURIComponent(params.localId)}/action`
+            : !call || call.bodyMode !== undefined && body?.mode !== call.bodyMode) return false;
         const scope = { accountId: binding.accountId, homeId: binding.serverIdentityId, machineId, installationId, start };
-        return await inReadSnapshot(tx => readRunningRestrictedMachineSessionInTx(tx, scope, sessionId, { admittedWork: true }))
-            ? { kind: sessionRoute, ...scope } : false;
+        const checksStepInput = call?.enrolledStepInput || quotaRetry && binding.enrolledWorkflowRunStep !== undefined;
+        return await inReadSnapshot(async tx => {
+            if (!await readRunningRestrictedMachineSessionInTx(tx, scope, sessionId, { admittedWork: true })) return false;
+            const stepInput = checksStepInput
+                ? await admitEnrolledStepInput(tx, binding, { ...scope, sessionId }, params.localId, call?.method === "GET")
+                : true;
+            if (stepInput === false) return false;
+            return stepInput === "reply-unavailable"
+                ? { kind: sessionRoute, ...scope, stepReplyUnavailable: true }
+                : { kind: sessionRoute, ...scope };
+        });
     }
     if (sessionRoute === "session_key") {
         // Everybody else's key comes from their own device. A cold computer made this Session for its enrolled Run itself.
@@ -253,20 +294,22 @@ export async function admitRestrictedMachineActionRoute(
     // The birth writes this placement with the Session. A Machine the Session has left reads its key and secrets no more.
     const placement = session && readRetainedSessionMachineBinding(session);
     return sessionRoute === "session_key" || placement?.machineId !== machineId || placement.installationId !== installationId ? false : { kind: sessionRoute, custodianAccountId: binding.custodianAccountId,
-        installationId, ...(binding.startSavedSecrets ? { apiTokenStart: binding } : {}) };
+        installationId, ...(binding.startSavedSecrets || binding.startConnectedAccounts ? { apiTokenStart: binding } : {}) };
 }
 
-/** The signed start names one Run, which this computer must be running. An input nobody sent has no row; the route itself says so. */
-async function isEnrolledStepInput(binding: VerifiedExternalActionExecutionRequest["binding"], sessionId: string, localId: unknown): Promise<boolean> {
+/** The signed start binds placement. The retained input binds the invocation within the Run. */
+async function admitEnrolledStepInput(tx: Tx, binding: VerifiedExternalActionExecutionRequest["binding"], placement: SessionInputMachineTargetV1,
+    localId: unknown, readsReply: boolean): Promise<boolean | "reply-unavailable"> {
     const step = binding.enrolledWorkflowRunStep;
     if (!step || typeof localId !== "string") return false;
-    if (!await isWorkflowRunHeldByMachine({ accountId: binding.accountId, runId: step.runId,
-        machineId: binding.machineId })) return false;
-    const address = { where: { sessionId_localId: { sessionId, localId } }, select: { replyProgress: true } };
-    const original = await db.sessionPendingMessage.findUnique(address) ?? await db.sessionMessage.findUnique(address);
-    if (!original) return true;
-    const workflow = createStoredReadSchema(SessionMessageReplyProgressV1Schema).safeParse(original.replyProgress).data?.workflow;
-    return workflow?.runId === step.runId && localId === deriveWorkflowSessionInputLocalIdV2(workflow);
+    if (!readPressedWorkflowStepRecordId(step.runId, step.creationKey)) return false;
+    if (!step.pressed && !await isWorkflowRunHeldByMachine({ accountId: binding.accountId, runId: step.runId,
+        machineId: binding.machineId }, tx)) return false;
+    const address = { where: { sessionId_localId: { sessionId: placement.sessionId, localId } },
+        select: { replyProgress: true, inputAdmissionReceipt: true } };
+    const input = await tx.sessionPendingMessage.findUnique(address) ?? await tx.sessionMessage.findUnique(address);
+    if (!input) return readsReply ? "reply-unavailable" : true;
+    return readPlacedWorkflowInputInvocation(input, step.runId, placement) !== undefined;
 }
 
 export const PRESENT_USER_REQUIRED_ERROR = "present_user_required" as const;
@@ -402,7 +445,7 @@ type AuthenticatedRouteRequest = Readonly<{
             allowScopedApiToken?: unknown;
             allowOAuthMcpToken?: unknown;
             apiTokenSessionAction?: unknown;
-            apiTokenSessionActionWhen?: Readonly<{ field: 'withdraw'; equals: 'true'; actionId: ActionId }>;
+            apiTokenSessionActionWhen?: ApiTokenSessionActionQueryMode;
             apiTokenSessionActionByBodyOp?: Readonly<Record<string, ActionId>>;
             allowAccountDirectoryToken?: unknown;
             allowCommunityIndexPublisherToken?: unknown;
@@ -505,19 +548,22 @@ async function readRetainedRestrictedMachineSessionPlacementInTx(
 }
 
 type RestrictedMachineRunRoute = "claim" | "accepted-snapshot.resolve" | "initialize"
-    | "invocations.record_admission" | "invocations.read_admission" | "started" | "named-plugins" | "run-team";
+    | "invocations.record_admission" | "invocations.read_admission" | "started" | "named-plugins" | "run-team" | "film";
 
 const RESTRICTED_RUN_HEARTBEAT_ROUTE = "/v3/automations/runs/:runId/heartbeat";
 const RESTRICTED_RUN_FAIL_ROUTE = "/v3/automations/runs/:runId/fail";
 const TEAM_READ_ROUTE = homeDomainActionTransportV1("teams.get").path;
 /** What a started Run's own step loop reads and writes. It lists no Runs and hands the Run key to nobody. */
 const startedRestrictedRunOperations: ReadonlySet<unknown> = new Set(["get", "run-key.census", "invocations.current", "invocations.get",
-    "invocations.list", "invocations.admit", "invocations.fact", "observation.reserve", "transition", "usage.month", "usage.settle"]);
+    "invocations.list", "invocations.admit", "invocations.fact", "invocations.recover", "observation.reserve", "transition", "usage.month", "usage.settle"]);
 
 export type RestrictedMachineRunAdmission = Readonly<{
     route: RestrictedMachineRunRoute;
     publisher: ExactAutomationWorkerPublisher;
     hostedClaim?: HostedRestrictedWorkflowClaimTarget;
+    filmRequesterAccountId?: string;
+    pressedClaim?: Readonly<{ custodianAccountId: string; rental?: Readonly<{ requestId: string; managedId: string }> }>;
+    pressedRun?: Readonly<{ runId: string }> & NonNullable<Awaited<ReturnType<typeof readActivePressedWorkflowRunInTx>>>;
 }>;
 
 /** The Action a cold computer asks the Home to sign for one step of the Run it was enrolled for. The route checks that the person's start holds it. */
@@ -541,6 +587,7 @@ function readRestrictedMachineRunRoute(request: AuthenticatedRouteRequest): Rest
     if (readEnrolledRunStepActionId(request) !== undefined) return "started";
     if (isNamedPluginRead(request)) return "named-plugins";
     if (request.routeOptions?.url === TEAM_READ_ROUTE) return "run-team";
+    if (request.routeOptions?.url === WORKFLOW_RUN_FILM_HTTP_PATH) return "film";
     if (request.routeOptions?.url !== WORKFLOW_RUN_STORAGE_HTTP_PATH) return undefined;
     const operation = readRecord(request.body)?.operation;
     if (startedRestrictedRunOperations.has(operation)) return "started";
@@ -555,12 +602,98 @@ async function holdsRun(accountId: string, runId: string, machineId: string, beg
         ...(begun ? { workflowCheckpointEnvelope: { not: null } } : {}), ...(visibleTeamId === undefined ? {} : { visibleTeamId }) } }) !== null;
 }
 
+/** The existing Machine proof authenticates the installer; the leased assignment supplies the requester. */
+async function resolvePressedMachineRunAdmission(
+    request: FastifyRequest, route: RestrictedMachineRunRoute, body: Record<string, unknown>,
+    scope?: NonNullable<VerifiedAuthToken["restrictedMachine"]>,
+): Promise<RestrictedMachineRunAdmission | undefined> {
+    const sign = async (machineId: string, path: string, captureVerifiedMachine = false) => {
+        const publisher = await resolveExactAutomationWorkerPublisher({ dependencies: DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES,
+            accountId: request.userId, request, machineId, path, captureVerifiedMachine });
+        if (scope && publisher?.machineInstallationId !== scope.installationId) return undefined;
+        return publisher ?? undefined;
+    };
+    if (route === "claim") {
+        if (!scope || body.scope !== "workflow" || body.machineId !== scope.machineId || body.restrictedRunGrant !== undefined) return undefined;
+        const publisher = await sign(scope.machineId, AUTOMATION_WORKER_CLAIM_HTTP_PATH, true);
+        return publisher && { route, publisher, pressedClaim: { custodianAccountId: request.userId,
+            ...(scope.managedEnrollment ? { rental: scope.managedEnrollment } : {}) } };
+    }
+    if (route !== "started" && route !== "initialize" && route !== "accepted-snapshot.resolve") return undefined;
+    const heartbeat = request.routeOptions?.url === RESTRICTED_RUN_HEARTBEAT_ROUTE;
+    const refusal = request.routeOptions?.url === RESTRICTED_RUN_FAIL_ROUTE;
+    const stepActionId = readEnrolledRunStepActionId(request);
+    const step = stepActionId === undefined ? undefined : readRecord(body.enrolledWorkflowRunStep);
+    const runId = heartbeat || refusal ? readRecord(request.params)?.runId : step ? step.runId : body.runId;
+    const machineId = heartbeat || refusal || step ? body.machineId : body.publisherMachineId;
+    if (typeof runId !== "string" || typeof machineId !== "string" || (scope && machineId !== scope.machineId)
+        || (scope?.managedEnrollment && scope.managedEnrollment.requestId !== runId)
+        || body.prepareAdmission !== undefined || body.retainedHistory !== undefined
+        || body.restrictedRunGrant !== undefined) return undefined;
+    if (refusal && (!(body.terminalState === "skipped" ? body.errorCode === WORKFLOW_START_FILTERED_V1
+        : body.terminalState === undefined && WorkflowStartRefusalCodeV1Schema.safeParse(body.errorCode).success)
+        || body.errorDetailEnvelope !== null || body.producedSessionId != null)) return undefined;
+    if (!scope && !step && request.headers[PRESSED_WORKFLOW_RUN_HEADER_V1] !== runId) return undefined;
+    let installationId = scope?.installationId;
+    if (!installationId) {
+        try {
+            installationId = readPluginInstallationPublisherHeader(request.headers)?.proof.installationId;
+        } catch (error) {
+            if (error instanceof PluginInstallationPublisherProofError) return undefined;
+            throw error;
+        }
+    }
+    if (!installationId) return undefined;
+    const keptStartOnly = route === "accepted-snapshot.resolve";
+    const beforeBegin = heartbeat || refusal || route === "initialize" || keptStartOnly
+        || body.operation === "get" || body.operation === "run-key.census";
+    const stepRecordId = readPressedWorkflowStepRecordId(runId, step?.creationKey);
+    if (step && !stepRecordId) return undefined;
+    const authorization = await readActivePressedWorkflowRunInTx(db, {
+        runId, custodianAccountId: request.userId, machineId, installationId, beforeBegin, keptStartOnly, stepRecordId, stepActionId,
+    });
+    if (!authorization || scope && authorization.binding.serverIdentityId !== scope.homeId) return undefined;
+    const publisher = await sign(machineId, heartbeat ? `/v3/automations/runs/${encodeURIComponent(runId)}/heartbeat`
+        : refusal ? `/v3/automations/runs/${encodeURIComponent(runId)}/fail`
+        : stepActionId ? bindExternalActionExecutionAuthorizationHttpPathV1(stepActionId) : WORKFLOW_RUN_STORAGE_HTTP_PATH);
+    return publisher?.machineInstallationId === installationId
+        ? { route, publisher, pressedRun: { ...authorization, runId } } : undefined;
+}
+
+async function resolveWorkflowFilmMachineAdmission(
+    request: FastifyRequest, scope?: NonNullable<VerifiedAuthToken["restrictedMachine"]>,
+): Promise<RestrictedMachineRunAdmission | undefined> {
+    const { runId, invocationId } = readRecord(request.params) ?? {};
+    const machineId = readRecord(request.body)?.publisherMachineId;
+    if (typeof runId !== "string" || typeof invocationId !== "string" || typeof machineId !== "string") return undefined;
+    if (scope ? scope.machineId !== machineId
+        || (scope.managedEnrollment && scope.managedEnrollment.requestId !== runId)
+        : request.headers[PRESSED_WORKFLOW_RUN_HEADER_V1] !== runId) return undefined;
+    const publisher = await resolveExactAutomationWorkerPublisher({ dependencies: DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES,
+        accountId: request.userId, request, machineId, path: bindWorkflowRunFilmHttpPathV1(runId, invocationId) });
+    if (!publisher || (scope && publisher.machineInstallationId !== scope.installationId)) return undefined;
+    const filmRequesterAccountId = await readWorkflowFilmRequesterInTx(db, {
+        runId, custodianAccountId: request.userId, machineId, installationId: publisher.machineInstallationId,
+        homeId: scope?.homeId, hostedForAccount: Boolean(scope?.managedEnrollment && !scope.managedEnrollment.pressedWorkflow),
+    });
+    return filmRequesterAccountId ? { route: "film", publisher, filmRequesterAccountId } : undefined;
+}
+
+export async function resolvePressedFullMachineRunAdmission(request: FastifyRequest): Promise<RestrictedMachineRunAdmission | undefined> {
+    const route = readRestrictedMachineRunRoute(request);
+    if (route === "film") return resolveWorkflowFilmMachineAdmission(request);
+    if (route !== "started" && route !== "initialize" && route !== "accepted-snapshot.resolve") return undefined;
+    const body = readRecord(request.body);
+    return body ? resolvePressedMachineRunAdmission(request, route, body) : undefined;
+}
+
 /** Bind the signed request to the Run frozen in the managed enrollment. The Run owner rechecks its arm, assignment and lease in the transaction. */
 export async function resolveRestrictedMachineRunAdmission(request: FastifyRequest): Promise<RestrictedMachineRunAdmission | undefined> {
     if (request.authTokenKind !== "restricted_machine") return undefined;
     const route = readRestrictedMachineRunRoute(request);
     const scope = resolveEnrolledRestrictedMachineScope(request.authRestrictedMachine, request.authMachineId);
     if (!route || !scope) return undefined;
+    if (route === "film") return resolveWorkflowFilmMachineAdmission(request, scope);
     if (route === "named-plugins") {
         // This read names no Run and no computer: the sign-in does. One made for a Run asks only while it holds that Run.
         if ((await readMachineIdsMadeForOneRunInTx(db, [scope.machineId])).size > 0
@@ -569,10 +702,12 @@ export async function resolveRestrictedMachineRunAdmission(request: FastifyReque
             accountId: request.userId, request, machineId: scope.machineId, path: ACCOUNT_PLUGIN_LIST_HTTP_PATH });
         return publisher?.machineInstallationId === scope.installationId ? { route, publisher } : undefined;
     }
-    if (!scope.managedEnrollment) return undefined;
     const body = readRecord(request.body);
-    const enrollment = scope.managedEnrollment;
     if (!body) return undefined;
+    if (!scope.managedEnrollment || scope.managedEnrollment.pressedWorkflow) {
+        return resolvePressedMachineRunAdmission(request, route, body, scope);
+    }
+    const enrollment = scope.managedEnrollment;
     if (route === "run-team") {
         // The Sessions of its Run are shown to the Team that sees the Run. It reads that one Team, and only while it holds the Run.
         if (typeof body.teamId !== "string" || !await holdsRun(request.userId, enrollment.requestId, scope.machineId, true, body.teamId)) return undefined;
@@ -652,7 +787,7 @@ export function resolveApiTokenSessionActionForRoute(request: AuthenticatedRoute
     if (mode) {
         const value = readRecord(request.query)?.[mode.field];
         if (value === mode.equals) return mode.actionId;
-        if (value !== undefined && value !== 'false') return undefined;
+        if (value !== undefined && !(mode.field === 'withdraw' && value === 'false')) return undefined;
     }
     return typeof action === 'string' ? action as ActionId : undefined;
 }
@@ -886,6 +1021,18 @@ export function isRestrictedAuthTokenDeniedForRoute(
                     || readRecord(request.params)?.id !== scope.machineId;
             }
             const body = readRecord(request.body);
+            if (request.method === "POST" && request.routeOptions?.url === EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HTTP_PATH_TEMPLATE_V1
+                && readRecord(request.params)?.actionId === SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1) {
+                if (!resolveEnrolledRestrictedMachineScope(scope, request.authMachineId)) return true;
+                if (body?.kind === 'owned_handoff_finite_carrier') {
+                    return body.targetMachineId !== scope.machineId || body.targetInstallationId !== scope.installationId;
+                }
+                if (body?.kind === 'handoff_finite_carrier') {
+                    const binding = readRecord(readRecord(body.authorization)?.binding);
+                    return binding?.machineId !== scope.machineId || binding?.installationId !== scope.installationId;
+                }
+                return true;
+            }
             // It carries out the maintenance choices its custodian made for it, so it reads its own.
             if (request.method === "POST" && request.routeOptions?.url === getActionSpec(MACHINE_MAINTENANCE_GET_ACTION_ID_V1).serverTransport?.path) {
                 return !resolveEnrolledRestrictedMachineScope(scope, request.authMachineId) || body?.machineId !== scope.machineId;

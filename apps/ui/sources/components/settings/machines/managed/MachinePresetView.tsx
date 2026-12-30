@@ -4,6 +4,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { useHappierCollectionLayout } from '@happier-dev/plugin-ui/presentation';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { showStoreSoftwarePresetReview } from '@/components/store/StoreSoftwareReview';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -48,9 +49,10 @@ import { useManagedControllerScope } from './useManagedControllerScope';
 import { describeControllerPresence, managedFromField } from './managedFromField';
 import { buildManagedConfigurationReceipt, readDeclaredManagedBilling, managedCredentialReceiptTargets } from './managedConfigurationPresentation';
 import { cloudComputerSizeText } from './managedSizePresentation';
-import { describeCloudComputerHours } from './cloudComputerPresentation';
+import { describeCloudComputerHours, describeCloudComputerSizeRefusal } from './cloudComputerPresentation';
 import { useCloudComputerOffer } from './useCloudComputerOffer';
 import { useCloudComputerHoldsHours } from './useRunningCloudComputers';
+import { describePresetArchiveShareRecordFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { describeManagedPresetAvailabilityFailure, describeManagedPresetUnopened, describeManagedPresetReadFailure } from './managedNativeFailurePresentation';
 import { describeMachinePresenceLine, projectMachineManagedPresence } from '@/utils/sessions/machinePresenceLine';
 import { findPresetLastSavedFacts } from './managedPresetHistory';
@@ -99,13 +101,13 @@ function MachinePresetPrepareSection(props: Readonly<{
     const operation = preparation.operation;
     const active = !preparation.interrupted && (preparation.awaitingOperation
         || operation !== null && !isActionOperationTerminal(operation.snapshot.state));
-    const retry = preparation.interrupted || preparation.reportedStatus === 'failed' || preparation.reportedStatus === 'cancelled'
+    const retry = preparation.error !== null || preparation.interrupted || preparation.reportedStatus === 'failed' || preparation.reportedStatus === 'cancelled'
         || operation?.snapshot.state === 'failed' || operation?.snapshot.state === 'cancelled';
     // The image's reported state in the one owner's words (the Presets table says the same): "Image ready", "Image out
     // of date", "Not built yet". A live operation, an interruption or a failed request says its own word first.
     const image = describePresetImage({ ...props.preset, preparation: props.preparation }, preparation.readySummary);
     const settledReady = preparation.reportedStatus === 'ready' && !active && !retry;
-    const status = preparation.error ? t('ui.pluginUi.actionFailed') : preparation.interrupted ? t('voiceAssistant.interrupted')
+    const status = preparation.interrupted ? t('voiceAssistant.interrupted')
         : settledReady ? image.word
         : operation
             ? describeActionOperationStatusLabel(resolveActionOperationStatus(operation.snapshot, operation.observation).label)
@@ -118,7 +120,7 @@ function MachinePresetPrepareSection(props: Readonly<{
             title={t('common.stop')} disabled={disabled || preparation.stopControl.pending || preparation.stopControl.stopRequested}
             loading={preparation.stopControl.pending} onPress={preparation.stopControl.requestStop} />
         : !active ? <SectionActionButton testID={retry ? 'machine-preset.preparation.retry' : 'machine-preset.preparation.prepare'}
-            title={retry || preparation.error ? t('common.retry') : built ? t('machinePresets.prepareRebuild') : t('machinePresets.prepareBuild')}
+            title={retry ? t('common.retry') : built ? t('machinePresets.prepareRebuild') : t('machinePresets.prepareBuild')}
             disabled={disabled || machineId === null} loading={preparation.pending}
             onPress={() => fireAndForget(preparation.prepare(), { tag: 'MachinePresetView.prepare' })} /> : null;
     // Turning the switch on is asking for an image: once a revision that wants one is saved, its build starts through the
@@ -144,8 +146,8 @@ function MachinePresetPrepareSection(props: Readonly<{
     const statusLine = building ? startedAt != null ? t('machinePresets.prepareStarted', { time: formatAsOfTime(startedAt) }) : null
         : describePreparedImageBuilt(summary);
     // A failed build says why in one line, with its typed cause behind Details and Retry in the same place.
-    const failure = active || preparation.interrupted || preparation.error ? null
-        : describePresetPreparationFailure(preparation.prepared, operation?.snapshot ?? null);
+    const failure = preparation.error || !active && !preparation.interrupted
+        ? describePresetPreparationFailure(preparation.prepared, operation?.snapshot ?? null, preparation.error) : null;
     const steps = building || retry ? projectPresetPreparationSteps(preparation.steps) : [];
     return <ItemGroup testID="machine-preset.prepare" title={t('machinePresets.prepareSection')}
         description={t(props.bills ? 'machinePresets.prepareSectionHelp' : 'machinePresets.prepareSectionHelpLocal')}>
@@ -245,7 +247,7 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
     type EditPatch = Parameters<typeof detail.update>[0];
     const [pendingEdit, setPendingEdit] = React.useState<EditPatch | null>(null);
     const [savingEdit, setSavingEdit] = React.useState<EditPatch | null>(null);
-    const [mutationError, setMutationError] = React.useState<string | null>(null);
+    const [mutationError, setMutationError] = React.useState<{ code: string; details?: unknown } | null>(null);
     const revealArchiveFeedback = React.useRef(false);
     const busy = mutating || approval.approvalPending;
     const teamDenied = preset?.owner.kind === 'team' && (teamState?.team.capabilities.viewTeam === false
@@ -288,12 +290,12 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
         setMutationError(null);
         try {
             const result = await mutation();
-            if (result.kind === 'failed') setMutationError(result.code);
+            if (result.kind === 'failed') setMutationError({ code: result.code, details: result.failure?.details });
             if (result.kind === 'failed' || (result.kind === 'succeeded' && result.value.kind !== 'saved')) {
                 setPendingEdit(null);
             }
         } catch {
-            setMutationError('request_failed');
+            setMutationError({ code: 'request_failed' });
             setPendingEdit(null);
         }
         finally { setMutating(false); }
@@ -442,7 +444,8 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
             {conflict || mutationError || refusal ? <SurfaceStateCard testID="machine-preset.mutation-error" kind="error" size="line"
                 title={conflict ? t('machinePresets.conflict') : refusal === 'permission_denied' ? t('machinePresets.accessLost')
                     : revealArchiveFeedback.current ? t('machinePresets.archiveFailed') : t('machinePresets.loadFailed')}
-                diagnosticCode={mutationError ?? refusal ?? undefined} action={{ label: t(conflict ? 'managedMachines.actions.review' : 'common.retry'), onPress: () => { setMutationError(null); detail.refresh(); } }} /> : null}
+                reason={describePresetArchiveShareRecordFailure(mutationError?.code, mutationError?.details) ?? undefined}
+                diagnosticCode={mutationError?.code ?? refusal ?? undefined} action={{ label: t(conflict ? 'managedMachines.actions.review' : 'common.retry'), onPress: () => { setMutationError(null); detail.refresh(); } }} /> : null}
         </ItemGroup> : null}
         </>
     </RowArrivalReveal>;
@@ -468,11 +471,13 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
             row.presetRevision !== visiblePreset.revision ? t('machinePresets.historyRevision', { revision: row.presetRevision }) : null,
             row.subtitle ?? joinedPresence(row)].filter(Boolean).join(' · '),
         mark, onPress: () => navigate(row.href) }));
+    const setupScope = detail.scope;
     // Setup-only and Home-funded presets share the editor for presets without a provider launch.
     if (!visibleCreation) return <MachinePresetDetail compact={layout?.mode !== 'split'} testID="machine-preset.detail" model={{
         name: visiblePreset.name, setup,
         mark: <ManagedPresetMark serverId={props.serverId} preset={visiblePreset} size={MANAGED_PROVISIONER_MARK_SIZE.header} />,
-        description: cloudFunding ? archived ? undefined : t('machinePresets.purposePersonal', { what: t('common.machine') }) : t('machinePresets.setupOnlyPurpose'),
+        description: cloudFunding ? archived ? undefined : describeCloudComputerSizeRefusal(cloudComputerOffer.offer, cloudFunding)
+            ?? t('machinePresets.purposePersonal', { what: t('common.machine') }) : t('machinePresets.setupOnlyPurpose'),
         meta: [{ key: 'home', text: homeName }, { key: 'owner', text: visiblePreset.owner.kind === 'account' ? t('machinePresets.ownerPersonal') : ownerTitle }],
         audience,
         ...(cloudFunding ? { machines: madeMachines(<ManagedPresetMark serverId={props.serverId} preset={visiblePreset} size={MANAGED_PROVISIONER_MARK_SIZE.row} />) } : {}),
@@ -481,6 +486,10 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
             mark: <ManagedPresetMark serverId={props.serverId} preset={visiblePreset} size={MANAGED_PROVISIONER_MARK_SIZE.receipt} />,
             spec: cloudFunding ? cloudComputerSizeText(cloudFunding.size) : '',
             facts: cloudFunding && !archived ? describeCloudComputerHours(cloudFunding, cloudComputerOffer, hoursHeld) : [], cost: null, ...(visiblePreset.setup ? { setup: visiblePreset.setup } : {}),
+            ...(!cloudFunding && !archived && canUse && visiblePreset.setup && setupScope ? { primary: {
+                label: t('machinePresets.setUpMachines'),
+                onPress: () => showStoreSoftwarePresetReview({ name: visiblePreset.name, preset: visiblePreset, scope: setupScope }),
+            } } : {}),
             // The same Edit as a preset that creates Machines, into the one editor.
             ...(editSetup ? { secondary: [{ label: t('machinePresets.editSetup'), testID: 'machine-preset.edit',
                 onPress: editSetup,

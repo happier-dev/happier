@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ToolCall } from '../messages/index.js';
-import { resolveToolRowPresentation } from './toolRowPresentation.js';
+import { firstToolFailureLine, resolveToolRowPresentation } from './toolRowPresentation.js';
 
 describe('tool row presentation', () => {
     it('uses a Script’s declared purpose and falls back to its canonical title', () => {
@@ -46,5 +46,17 @@ describe('tool row presentation', () => {
         expect(resolveToolRowPresentation({ ...tool, result: { type: 'other', status: 'declined' } }).statusKind).toBe('completed');
         expect(resolveToolRowPresentation({ ...tool, result: { type: 'commandExecution', status: 'completed', stdout: 'Permission denied' } }).statusKind).toBe('completed');
         expect(resolveToolRowPresentation({ ...tool, result: { type: 'commandExecution', status: 'declined', isError: true } }).statusKind).toBe('error');
+    });
+});
+
+describe('first line of a tool failure', () => {
+    it.each([
+        ['Invalid arguments for tool "read":\n- filePath: Required\n- limit: Expected number', 'Invalid arguments for tool "read": filePath: Required'],
+        ['Invalid arguments for tool "read":\r\n\r\n  filePath: Required', 'Invalid arguments for tool "read": filePath: Required'],
+        ['Invalid arguments for tool "read":', 'Invalid arguments for tool "read"'],
+        ['  File not found: a.txt\nat read', 'File not found: a.txt'],
+        ['', ''],
+    ])('says what follows an announcing colon, or drops the colon: %j', (text, line) => {
+        expect(firstToolFailureLine(text)).toBe(line);
     });
 });

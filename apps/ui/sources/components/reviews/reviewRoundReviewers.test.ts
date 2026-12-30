@@ -1,15 +1,59 @@
 import { expect, it } from 'vitest';
 import { ExecutionRunPublicStateSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { createReviewRecordPortV1, ReviewArtifactBodyV1Schema, type ReviewArtifactTransportV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
-import { ReviewReviewerOutcomeV1Schema } from '@happier-dev/protocol/reviews/reviewPublicationEvidence';
+import { createReviewRecordPortV1, projectReviewRoundReviewerOutcomeV1, ReviewArtifactBodyV1Schema, type ReviewArtifactTransportV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { projectReviewRunReasonV1, ReviewReviewerOutcomeV1Schema } from '@happier-dev/protocol/reviews/reviewPublicationEvidence';
 import settledRound from '@/dev/testkit/fixtures/settledReviewRound.json';
 import historicalRound from '@/dev/testkit/fixtures/historicalReviewRound.json';
 import twoStepRound from '@/dev/testkit/fixtures/twoStepPartialReviewRound.json';
 import nativeModelReviewer from '@/dev/testkit/fixtures/nativeModelReviewReviewer.json';
+import { presentExecutionRunFailure, presentExecutionRunFailureSummary } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { ReviewStartInputSchema, reviewReviewerIdentitiesForStartV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { projectReviewRoundReviewers, reviewRosterOf, reviewRoundReviewerName, reviewRoundReviewerOutcomeLabel, reviewRoundReviewerReasonWords, reviewRoundReviewerStateLabel,
   reviewRoundReviewerRowCount, reviewRoundUnfinishedReviewers } from './reviewRoundReviewers';
+
+it('shows the Codex HTTP status on both the Run and the settled Review', async () => {
+  const error = {
+    code: 'codex_app_server_turn_failed',
+    message: 'Provider session failed',
+    runtimeIssueV1: {
+      v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error', occurredAt: 5,
+      code: 'codex_app_server_turn_failed', sanitizedPreview: 'Provider session failed',
+      failureCause: {
+        phase: 'turn', failureReason: 'unclassified_provider_error', providerErrorCode: 'HttpConnectionFailed', httpStatus: 404,
+      },
+    },
+  } as const;
+  let row: Awaited<ReturnType<Parameters<typeof createReviewRecordPortV1>[0]['read']>> = null;
+  const records = createReviewRecordPortV1({
+    read: async () => row,
+    create: async input => (row = { ...input, revision: { headerVersion: 1, bodyVersion: 1 } }),
+    update: async input => {
+      row = { ...row!, header: input.header, body: input.body, revision: { headerVersion: 2, bodyVersion: 1 } };
+      return { ok: true, revision: row.revision };
+    },
+  });
+  const reviewerId = 'step-1-reviewer-1';
+  const { reviewRound } = await records.start({ reviewId: 'refused-review', title: 'Review', subjectKind: 'repository',
+    sourceKind: 'workflow', reviewerIds: [reviewerId], startedAt: 1 });
+  await records.settle({ ...reviewRound, outcome: 'failed', finishedAt: 9, runs: [], reviewerOutcomes: [
+    ReviewReviewerOutcomeV1Schema.parse({ key: reviewerId, outcome: 'failed',
+      ...projectReviewRunReasonV1({ status: 'failed', error }, 'failed') }),
+  ] });
+  const [reviewer] = projectReviewRoundReviewers((await records.read('refused-review'))!.rounds[0]!, undefined);
+  const { summary } = presentExecutionRunFailureSummary(error);
+
+  expect(summary).toContain('HTTP 404');
+  expect(presentExecutionRunFailure(error)?.message).toContain('HTTP 404');
+  expect(reviewer?.reason).toBe(summary);
+});
+
+it('uses the typed Provider key refusal when the Run also carries a generic HTTP status', () => {
+  expect(reviewRoundReviewerReasonWords({ run: 'failed', errorCode: 'provider_endpoint_unauthorized',
+    error: 'Authentication failed', runtimeIssue: { source: 'agent_session_error', code: 'codex_app_server_turn_failed',
+      failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus: 401 } } }))
+    .toContain('Replace the Saved Secret with a valid key');
+});
 
 it('shows the settled reviewer owner refusal rather than a generic launch failure', () => {
   expect(reviewRoundReviewerReasonWords({ run: 'launch_failed', errorCode: 'review_engine_not_available',
@@ -295,6 +339,22 @@ it('names the runtime issue a generic run failure carries, never the composed pr
   expect(reason).not.toBeNull();
   expect(reason).not.toContain('provider_endpoint_rate_limited');
   expect(reason).not.toContain('Reload current Provider state');
+});
+
+it('names the reviewer usage limit carried by a generic Run failure', async () => {
+  const { t } = await import('@/text');
+  const round = ReviewArtifactBodyV1Schema.parse(twoStepRound).rounds[0]!;
+  const reviewerId = round.reviewerIds[0]!;
+  const receipt = ReviewReviewerOutcomeV1Schema.parse({ key: reviewerId, outcome: 'failed',
+    ...projectReviewRunReasonV1({ status: 'failed', error: {
+      code: 'execution_run_failed', message: 'Execution failed',
+      runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', occurredAt: 5,
+        code: 'usage_limit_reached', source: 'usage_limit' },
+    } }, 'failed'),
+  });
+  const result = projectReviewRoundReviewerOutcomeV1(reviewerId, round, { outcome: 'failed', reviewerOutcomes: [receipt] });
+  const [reviewer] = projectReviewRoundReviewers({ ...round, reviewerOutcomes: [result] }, undefined);
+  expect(reviewer).toMatchObject({ reason: t('session.usageLimitRecovery.banner.title'), engineStopped: true });
 });
 
 it('says a reviewer stopped on its Agent sign-in, from the typed cause its Run settled with', async () => {

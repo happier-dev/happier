@@ -70,6 +70,11 @@ export function bindMemoryWriteApprovalInputV1(actionId: string, input: unknown,
     ...('ref' in request ? {} : { reviewedTarget: admission.target }) };
 }
 function refuse(code: string): never { throw new MemoryDocFailureV1(code); }
+/** The same answer `resolveActionSurfaceAvailability` gives where the Session's memory choice is known up front. */
+function refuseSessionMemoryOff(): never {
+  const refusal: ActionExecuteFailure = { ok: false, errorCode: 'action_disabled', error: 'action_disabled', details: { reason: 'session_memory_off' } };
+  throw new Error(refusal.error, { cause: refusal });
+}
 export function assertMemoryHomeV1(port: MemoryLibraryActionPortV1, serverId?: string | null): void {
   if (serverId != null && !(port.isSameServerId ? port.isSameServerId(serverId) : serverId === port.serverId)) refuse('server_target_mismatch');
 }
@@ -175,7 +180,7 @@ export async function readMemoryWriteAdmissionV1(port: MemoryLibraryActionPortV1
     const snapshot = await port.readSession(sessionRef, context);
     // Runtime metadata advances independently of the memory choice and target.
     // Re-read those below; the reviewed document revision remains the write CAS.
-    if (!readSessionMemoryEnabledV1(snapshot.metadata)) refuse('action_disabled');
+    if (!readSessionMemoryEnabledV1(snapshot.metadata)) refuseSessionMemoryOff();
     // A durable replay cannot silently resolve a new target/revision from an old Session-only request.
     if (context.bypassApprovals === true && request.reviewedTarget === undefined) refuse('approval_stale');
     const work = snapshot.metadata.work;

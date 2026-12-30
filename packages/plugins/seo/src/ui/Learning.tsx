@@ -1,6 +1,7 @@
 /**
  * Learning shows deploy takeaways and the Home's Always-On offer for scheduled work.
  */
+import { SECTION_AIR } from './parts.js';
 import { useSeoWords } from './useSeoWords.js';
 import { ENGLISH_WORDS, type SeoWords } from './words.js';
 import { useState, type ReactNode } from 'react';
@@ -95,7 +96,7 @@ function AlwaysOnNote(
       testID="seo-learning-always-on"
     >
       <ContentInset>
-        <Stack gap="xsmall">
+        <Stack gap="xsmall" style={SECTION_AIR}>
           <Text variant="meta" tone="secondary" value={offerLine} />
           {hosted?.status === 'available' && props.seatLine ? (
             <Text variant="meta" tone="secondary" value={props.seatLine} testID="seo-learning-seat-line" />
@@ -114,7 +115,7 @@ export type SeoLearningProps = Readonly<{
   seatLine: string | null;
   machineName: string;
   takeaways: Readonly<{ title: string; onOpen: () => void }> | null;
-  result: SeoLearningResult;
+  result: SeoLearningResult | null;
 }>;
 
 export function SeoLearning(props: SeoLearningProps) {
@@ -148,9 +149,9 @@ export function SeoLearning(props: SeoLearningProps) {
         testID="seo-learning-result"
       >
         <ContentInset>
-          <Stack gap="small">
+          <Stack gap="small" style={SECTION_AIR}>
             {props.reviewAction}
-            {result.kind === 'none' ? (
+            {result === null ? null : result.kind === 'none' ? (
               props.takeaways ? null : <Text variant="meta" tone="secondary" value={text('plugins.seo.ui.noRunYet', 'No run yet.')} />
             ) : result.kind === 'noEligibleDeploys' ? (
               <Text
@@ -165,6 +166,7 @@ export function SeoLearning(props: SeoLearningProps) {
                   value={
                     result.insufficientSample
                       ? text('plugins.seo.ui.tooFewSamplesYet', 'Too few samples yet')
+                      : result.changedPages === 1 ? text('plugins.seo.ui.1ChangedPageCompared', '1 changed page compared')
                       : text('plugins.seo.ui.changedPagesCompared', '{count} changed pages compared', { count: result.changedPages })
                   }
                 />
@@ -172,7 +174,9 @@ export function SeoLearning(props: SeoLearningProps) {
                   <Text
                     variant="meta"
                     tone="secondary"
-                    value={text('plugins.seo.ui.pagesChangedButTooFew', "{count} pages changed, but too few searches or visits came in to conclude anything. A dash is a signal that wasn't measured, never a zero.", { count: result.changedPages })}
+                    value={result.changedPages === 1
+                      ? text('plugins.seo.ui.1PageChangedButTooFew', "1 page changed, but too few searches or visits came in to conclude anything. A dash is a signal that wasn't measured, never a zero.")
+                      : text('plugins.seo.ui.pagesChangedButTooFew', "{count} pages changed, but too few searches or visits came in to conclude anything. A dash is a signal that wasn't measured, never a zero.", { count: result.changedPages })}
                   />
                 ) : null}
               </Stack>
@@ -206,7 +210,7 @@ export function SeoSiteLearning({ site, machineName, connectedAccount, placement
 }>) {
   const words = useSeoWords();
   const { text } = words;
-  const { id: siteId, latestLearningArtifactId, workspaceTarget, gscProperty, environmentId, conversionGoalEvent } = site;
+  const { id: siteId, latestLearningArtifactId, workspaceTarget, gscProperty, bingProperty, environmentId, conversionGoalEvent } = site;
   const host = usePluginHostApi();
   const [manualResult, setManualResult] = useState<SeoLearningResult>({ kind: 'none' });
   const [schedulesRead, retrySchedules] = useSeoRead(
@@ -240,7 +244,8 @@ export function SeoSiteLearning({ site, machineName, connectedAccount, placement
   const conversionGoal = environmentId && conversionGoalEvent ? { environmentId, event: conversionGoalEvent } : undefined;
   // The Home cannot read the private Site settings, so its schedule carries what the report needs from them.
   const cloudGrowth = { jobKind: 'workflow_template' as const, workflow, siteId, ...(gscProperty ? { gscProperty } : {}),
-    ...(conversionGoal ? { conversionGoal } : {}) };
+    ...(bingProperty ? { bingProperty } : {}),
+    ...(conversionGoal ? { conversionGoal } : environmentId ? { analyticsEnvironmentId: environmentId } : {}) };
 
   async function enableSchedule() {
     if (!cadence) return;
@@ -270,7 +275,7 @@ export function SeoSiteLearning({ site, machineName, connectedAccount, placement
     [host],
   );
   const plan = planRead.kind === 'ready' ? planRead.value : null;
-  const offer = resolveAlwaysOnOffer({ plan, homeName: text('plugins.seo.ui.yourHome', 'your Home') });
+  const offer = resolveAlwaysOnOffer({ plan, locale: words.locale, homeName: text('plugins.seo.ui.yourHome', 'your Home') });
   const review = useExecutePluginAction({ pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.deployLearning });
 
   async function runReview() {
@@ -286,10 +291,13 @@ export function SeoSiteLearning({ site, machineName, connectedAccount, placement
   }
 
   const hostedResult: HostedDeployLearningResult | undefined = hostedRead.kind === 'ready' ? hostedRead.value : undefined;
-  const result: SeoLearningResult = manualResult.kind !== 'none' ? manualResult
+  const result: SeoLearningResult | null = manualResult.kind !== 'none' ? manualResult
     : hostedResult?.status === 'written' ? { ...hostedResult, kind: 'written' }
-      : hostedResult?.status === 'no_eligible_deploys' ? { kind: 'noEligibleDeploys' } : { kind: 'none' };
-  const artifactId = (result.kind === 'written' ? result.artifactId : undefined) ?? hostedResult?.artifactId ?? latestLearningArtifactId;
+      : hostedResult?.status === 'no_eligible_deploys' ? { kind: 'noEligibleDeploys' }
+        : schedulesRead.kind === 'ready' && hostedRead.kind === 'ready' && !latestLearningArtifactId ? { kind: 'none' } : null;
+  const artifactId = (result?.kind === 'written' ? result.artifactId : undefined) ?? hostedResult?.artifactId ?? latestLearningArtifactId;
+  const reviewReadFailure = schedulesRead.kind === 'failed' ? { failure: schedulesRead.failure, retry: retrySchedules }
+    : hostedRead.kind === 'failed' ? { failure: hostedRead.failure, retry: retryHostedRead } : null;
   return (
     <SeoLearning
       offer={offer}
@@ -318,11 +326,13 @@ export function SeoSiteLearning({ site, machineName, connectedAccount, placement
             </Stack> : <Button title={text('plugins.seo.ui.scheduleDeployReviews', 'Schedule deploy reviews')} variant="secondary" onPress={() => setChoosingCadence(true)} /> : null}
           {conversionGoal && (savedSchedule || choosingCadence) ? <Text variant="meta" tone="secondary"
             value={text('plugins.seo.ui.toCountConversionsYourHome', "To count conversions, your Home can read this Site's Analytics environment and goal event. If you change the goal, turn deploy reviews off and on.")} /> : null}
-          {schedulesRead.kind === 'failed' ? <Action.Failure layout="centered" execution={schedulesRead.failure} onRetry={retrySchedules} /> : null}
+          {reviewReadFailure ? <Action.Failure layout="centered" execution={reviewReadFailure.failure}
+            title={text('plugins.seo.ui.deployReviewsCouldNotBeRead', 'Deploy reviews could not be read')}
+            onRetry={reviewReadFailure.retry} /> : null}
           {schedules && !savedSchedule && placementRead.kind === 'failed'
-            ? <Action.Failure layout="centered" execution={placementRead.failure} onRetry={retryPlacement} /> : null}
+            ? <Action.Failure layout="centered" execution={placementRead.failure}
+                title={text('plugins.seo.ui.sitePlacementCouldNotBe', 'Site placement could not be read')} onRetry={retryPlacement} /> : null}
           {scheduleFailure ? <Action.Failure layout="centered" execution={scheduleFailure} /> : null}
-          {hostedRead.kind === 'failed' ? <Action.Failure layout="centered" execution={hostedRead.failure} onRetry={retryHostedRead} /> : null}
           {review.execution.status === 'error' || review.execution.status === 'outcomeUnknown'
             ? <Action.Failure layout="centered" execution={review.execution} />
             : null}

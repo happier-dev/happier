@@ -1,3 +1,9 @@
+import {
+    SessionMarkReadBatchRequestV1Schema,
+    SessionMarkReadBatchResponseV1Schema,
+} from '@happier-dev/protocol/sessions/readState/api';
+import { applyViewerMarkReadBatch } from "@/app/session/personal/readState";
+import { requirePresentUser, PresentUserRequiredResponseSchema } from "@/app/api/utils/requirePresentUser";
 import { z } from "zod/mini";
 import { SESSION_READ_STATE_HTTP_PATHS_V1, SessionReadStateRouteRequestBodyV1Schema, SessionReadStateRouteSuccessResponseV1Schema, SessionReadStateRouteInvalidRequestResponseV1Schema, SessionReadStateRouteForbiddenResponseV1Schema, SessionReadStateRouteNotTrackedResponseV1Schema, SessionReadStateRouteNotFoundResponseV1Schema, SessionReadStateRouteFailureResponseV1Schema } from '@happier-dev/protocol/sessions';
 
@@ -69,5 +75,44 @@ export function registerSessionReadStateRoutes(app: Fastify) {
             didChange: result.didChange,
             ...(viewer ? { viewer } : {}),
         });
+    });
+
+    app.post(SESSION_READ_STATE_HTTP_PATHS_V1.markReadBatch, {
+        attachValidation: true,
+        preHandler: [
+            async (request, reply) => {
+                if (request.validationError) return reply.code(400).send({ error: "invalid-read-state" });
+            },
+            app.authenticate,
+            requirePresentUser,
+        ],
+        schema: {
+            body: SessionMarkReadBatchRequestV1Schema,
+            response: {
+                200: SessionMarkReadBatchResponseV1Schema,
+                400: SessionReadStateRouteInvalidRequestResponseV1Schema,
+                403: z.union([PresentUserRequiredResponseSchema, AccountRouteAuthenticationForbiddenResponseSchema]),
+                500: SessionReadStateRouteFailureResponseV1Schema,
+            },
+        },
+    }, async (request, reply) => {
+        const sessionIds = [...new Set(request.body.sessionIds)];
+        try {
+            const outcomes = await applyViewerMarkReadBatch({
+                accountId: request.userId, sessionIds, authentication: readSessionAccessAuthenticationFromRequest(request),
+                shownSessionSeqs: request.body.shownSessionSeqs ? new Map(Object.entries(request.body.shownSessionSeqs)) : undefined,
+            });
+            return reply.send({ results: sessionIds.map(sessionId => {
+                const outcome = outcomes.get(sessionId)!;
+                if (!outcome.ok) return { sessionId, error: outcome.error === "forbidden" ? "Forbidden" as const
+                    : outcome.error === "session-not-tracked" ? "session_not_tracked" as const
+                    : "Failed to update session read state" as const };
+                return { sessionId, success: true as const, state: outcome.readState,
+                    lastViewedSessionSeq: outcome.lastViewedSessionSeq, didChange: outcome.didChange,
+                    ...(outcome.viewer ? { viewer: outcome.viewer } : {}) };
+            }) });
+        } catch {
+            return reply.code(500).send({ error: "Failed to update session read state" });
+        }
     });
 }

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import type { BrowserCommandV1} from '@happier-dev/protocol/browser/control/v1';
 import type { BrowserEventV1 } from '@happier-dev/protocol/browser/events/v1';
-import { StyleSheet } from 'react-native';
+import { Animated, StyleSheet } from 'react-native';
 import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -302,6 +302,23 @@ describe('BrowserShell on a phone', () => {
         expect(screen.findByTestId('browser-shell-launchpad-url-entry')).toBeTruthy();
         expect(screen.findByTestId('browser-shell-address')).toBeFalsy();
         expect(screen.findByTestId('browser-shell-bottom-bar')).toBeFalsy();
+    });
+
+    it('swaps the start page for the opened page at once, since the bars that come with it would push it down', async () => {
+        const { createBrowserControlState } = await import('@/sync/domains/browser/control/reducer');
+        const shell = (state: BrowserControlState) => <BrowserShell browserSessionId="browser_session_1" platform="web" state={state}
+            onCommand={vi.fn()} testID="browser-shell" />;
+        const screen = await renderScreen(shell(createBrowserControlState()));
+        expect(screen.findByTestId('browser-shell-launchpad')).toBeTruthy();
+        // The platform animation runs for its own length; the test one would land in the same tick.
+        const timing = vi.spyOn(Animated, 'timing').mockImplementation(() => ({ start: () => {}, stop: () => {}, reset: () => {} }) as unknown as Animated.CompositeAnimation);
+        try {
+            await screen.update(shell(await createPageState()));
+            expect(screen.findByTestId('browser-shell-top-bar')).toBeTruthy();
+            expect(screen.findByTestId('browser-shell-launchpad-layer')).toBeNull();
+        } finally {
+            timing.mockRestore();
+        }
     });
 
     it('keeps its controls and the annotator above the tab bar and the Voice bar floating over it', async () => {

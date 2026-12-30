@@ -68,6 +68,7 @@ export const screenCaptureCopy = {
       wholeWindowText: 'Whole window text',
       addToDraft: 'Add to draft',
       send: 'Send',
+      sendIncludesDraftText: 'Send with draft',
       discard: 'Discard',
       copy: 'Copy image',
       showInFolder: 'Show in folder',

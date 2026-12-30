@@ -14,6 +14,8 @@ import { readNewSessionDraftFromRepository } from '@/components/sessions/compose
 import { createArtifactStoreBoundary, projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
+import { invalidateAllServerReachabilitySupervisors } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
+import { pushRuntimeFetchOverlay } from '@/utils/system/runtimeFetch';
 
 import { createCrewEditorActions, type CrewDetail } from './crewEditorActions';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -215,6 +217,12 @@ it('opens an extracted Team branch and starts it from a teammate’s Account', a
     const { draftId } = navigation.push.mock.calls.at(-1)![0].params;
     expect(readNewSessionDraftFromRepository({ scope: { serverId, accountId: 'teammate' }, draftId }))
         .toMatchObject({ authoredAgentChoice: { kind: 'crew', crewId } });
+
+    await screen.update(<></>);
+    await act(async () => served.switchAccount('home', 'stranger'));
+    await screen.update(<CrewDetailScreen serverId={serverId} crewId={crewId} />);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('You don’t have access to this'));
+    expect(screen.getTextContent()).toContain('Ask the person who sent you the link');
 });
 
 it('commits a keyboard move once and blocks a branch that would exceed the work-depth limit', async () => {
@@ -255,4 +263,96 @@ it('commits a keyboard move once and blocks a branch that would exceed the work-
     await key('builder', ' ');
     expect(api.update).toHaveBeenCalledTimes(1);
     expect(view.findByTestId('crew.move.failure')).toBeTruthy();
+});
+
+it.each([
+    ['description', 'crew.description', false],
+    ['name', 'crew.name', false],
+    ['member name', 'crew.row.writer.label', true],
+    ['member job', 'crew.row.writer.job', true],
+] as const)('warns on immediate reload and reopens the saved Crew %s after reconnect', async (_label, field, member) => {
+    onTestFinished(await installRealActionExecutorModuleLoader());
+    let offline = false;
+    let attempts = 0;
+    const store = createArtifactStoreBoundary({ ownerAccountId: () => 'editor', encryptionMode: 'plain' });
+    for (const [id, name] of [['release', 'Release'], ['docs', 'Docs']] as const) {
+        const crew = { name, description: `${name} notes`, members: [{ rowId: 'writer', as: 'session' as const, label: `${name} writer`, job: `${name} job` }] };
+        store.replaceStoredRow({
+            id, owner: { kind: 'account', accountId: 'editor' }, ownerAccountId: 'editor', access: 'owner', publicAudience: 'none',
+            encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            header: encodePlainArtifactStoredContent(buildCrewArtifactHeaderV1(crew)),
+            body: encodePlainArtifactStoredContent({ body: JSON.stringify(crew) }),
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        });
+    }
+    const served = await serveActionHomes({
+        homes: [{ key: 'home', serverUrl: 'https://crew-draft.test', accountId: 'editor', currentAccount: true }],
+        route: async request => {
+            return await store.handle(request.path + request.url.search, {
+                method: request.method, ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}),
+            }) ?? undefined;
+        },
+    });
+    onTestFinished(served.dispose);
+    const home = served.homes.home!;
+    onTestFinished(pushRuntimeFetchOverlay(next => async (input, init) => {
+        const url = new URL(String(input));
+        if (url.origin === home.serverUrl) {
+            if (url.pathname === '/v1/artifacts/release' && (init?.method ?? 'GET') !== 'GET') attempts++;
+            if (offline) throw new TypeError('Network request failed');
+        }
+        return next(input, init);
+    }));
+    const setHomeOffline = (next: boolean) => act(async () => {
+        offline = next;
+        await invalidateAllServerReachabilitySupervisors();
+    });
+    const browser = new EventTarget();
+    vi.stubGlobal('window', browser);
+    onTestFinished(() => {
+        vi.unstubAllGlobals();
+    });
+    const warned = () => {
+        const event = new Event('beforeunload', { cancelable: true });
+        Object.defineProperty(event, 'returnValue', { writable: true });
+        return !browser.dispatchEvent(event);
+    };
+    const screen = await renderScreen(<CrewDetailScreen serverId={served.homes.home!.id} crewId="release" />);
+    const open = async () => {
+        await vi.waitFor(() => expect(screen.findByTestId('crew.name'), screen.getTextContent()).not.toBeNull());
+        if (member) await screen.pressByTestIdAsync('crew.row.writer');
+    };
+    await open();
+    expect(warned()).toBe(false);
+    const text = 'Keep these release words through the interruption.';
+    await act(async () => {
+        screen.findByTestId(field)!.props.onChangeText(text);
+        // Browser close may come before React renders the keystroke.
+        expect.soft(warned()).toBe(true);
+    });
+    await setHomeOffline(true);
+    await vi.waitFor(() => expect(screen.findByTestId('crew.offline')).not.toBeNull());
+    const input = screen.findByTestId(field);
+    expect.soft(input?.props.value === text || screen.getTextContent().includes(text)).toBe(true);
+    expect.soft(input == null || input.props.editable === false).toBe(true);
+    expect.soft(attempts).toBe(0);
+    expect.soft(warned()).toBe(true);
+    if (member) {
+        await screen.pressByTestIdAsync('crew.row.writer.close');
+        expect(screen.findByTestId(field)?.props.value).toBe(text);
+        expect(attempts).toBe(0);
+    }
+
+    await setHomeOffline(false);
+    await vi.waitFor(() => expect(screen.findByTestId('crew.offline')).toBeNull());
+    await vi.waitFor(() => expect(store.read('release')?.bodyVersion).toBe(2));
+    await vi.waitFor(() => expect(warned()).toBe(false));
+    expect(attempts).toBe(1);
+    expect(store.read('docs')?.bodyVersion).toBe(1);
+    await screen.update(<></>);
+    await screen.update(<CrewDetailScreen serverId={served.homes.home!.id} crewId="release" />);
+    await open();
+    expect(screen.findByTestId(field)?.props.value).toBe(text);
+    expect(attempts).toBe(1);
+    await screen.unmount();
 });

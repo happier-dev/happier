@@ -334,6 +334,8 @@ describe('web Shiki worker_wasm off-main-thread highlighting', () => {
             bundle: true,
             format: 'cjs',
             platform: 'browser',
+            // Workspace packages are read from source: a test computer has no built copy of them.
+            conditions: ['happier-source'],
             write: false,
             metafile: true,
             resolveExtensions: ['.web.ts', '.web.tsx', '.ts', '.tsx', '.mjs', '.js', '.json'],

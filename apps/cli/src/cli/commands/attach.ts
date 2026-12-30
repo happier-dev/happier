@@ -1,3 +1,4 @@
+import { SessionAgentTerminalOpenResponseSchema } from '@happier-dev/protocol/terminal';
 import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import chalk from 'chalk';
 import { ATTACH_USAGE, printAttachHelp } from './attachHelp';
@@ -48,6 +49,7 @@ import { explainAttachIneligibility, type AgentAttachStrategyForExplainer } from
 
 import type { CommandContext } from '@/cli/commandRegistry';
 import { cmd, fail, neutral } from '@happier-dev/cli-common/output';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 function spawnTmux(params: {
   args: string[];
@@ -312,7 +314,7 @@ async function resolveAttachContext(
       const predecessorHistory = await readSessionRowsPredecessorHistory({ ...read, rows: [session], history: lease });
       if (predecessorHistory) metadata = tryDecryptSessionOwnerMetadataViewFn({ ...read, predecessorHistory });
     }
-    if (!metadata || resolveSessionStoredContentEncryptionMode(session) === 'plain') return { metadata, rawSession: session };
+    if (!metadata || resolveSessionStoredContentEncryptionMode(session, false, { credentials }) === 'plain') return { metadata, rawSession: session };
     const { openEncryptedSessionForWrite } = await import('@/session/services/resolveSessionTransportContext');
     const prepared = await openEncryptedSessionForWrite({
       credentials, rawSession: session, accountEncryptionCurrentness, history: lease,
@@ -351,7 +353,7 @@ async function selectAttachableSessionId(params: Readonly<{
   return await runSessionActionSelector({
     title: 'Attach to a running session',
     actionVerb: 'attach',
-    footerHint: params.footerHint ?? 'Use `happier resume` for stopped sessions.',
+    footerHint: params.footerHint ?? `Use \`${readCliToolName()} resume\` for stopped sessions.`,
     rows: params.rows,
     onProbe: params.probeSessionIdFn,
   });
@@ -393,16 +395,16 @@ export async function handleAttachCommand(
   const runProviderAttachFn = deps.runProviderAttachFn ?? (async ({ backendId, sessionId, metadata, managedObservation }) => {
     const { getSessionHostBridge } = await import('@/agent/runtime/bridges/session/SessionHostBridge');
     const providerAttachSurface = (await getSessionHostBridge().resolveExecutionSurfaces(backendId)).attach;
-    if (!providerAttachSurface) return 1;
+    if (!providerAttachSurface) throw new Error('This Agent has no native terminal attach surface.');
     const { isHostProviderCliAttachSurface, attachObservedNativeClient } = await import('@/session/attach/providerCliAttach');
     const result = managedObservation
       ? isHostProviderCliAttachSurface(providerAttachSurface)
         ? await attachObservedNativeClient({ surface: providerAttachSurface, request: { sessionId, metadata }, ...managedObservation })
-        : { ok: false as const }
+        : { ok: false as const, code: 'attach_failed', message: 'This Agent cannot restore a managed native terminal.' }
       : await providerAttachSurface.attach({ sessionId, metadata });
-    return result.ok && typeof result.value.exitCode === 'number'
-      ? result.value.exitCode
-      : 1;
+    if (!result.ok) throw Object.assign(new Error(result.message), { code: result.code });
+    if (typeof result.value.exitCode !== 'number') throw new Error('The native terminal client ended without an exit status.');
+    return result.value.exitCode;
   });
   const selectAttachableSessionIdFn = deps.selectAttachableSessionIdFn ?? selectAttachableSessionId;
   const getAccountEncryptionCurrentnessFn = deps.getAccountEncryptionCurrentnessFn
@@ -429,13 +431,13 @@ export async function handleAttachCommand(
     if (!canUseInkSelectorFn()) {
       console.error(fail('Interactive attach is not available (raw TTY mode not supported).'));
       console.log('');
-      console.log('Hint: run `happier session list --active` and then `happier attach <session-id>`.');
+      console.log(`Hint: run \`${readCliToolName()} session list --active\` and then \`${readCliToolName()} attach <session-id>\`.`);
       process.exit(1);
     }
 
     credentialsForInteractive = await readCredentialsFn();
     if (!credentialsForInteractive) {
-      console.error(fail(`Not signed in. Run ${cmd('happier auth login')} first.`));
+      console.error(fail(`Not signed in. Run ${cmd(`${readCliToolName()} auth login`)} first.`));
       process.exit(1);
     }
 
@@ -475,7 +477,7 @@ export async function handleAttachCommand(
       });
       const choice = await selectAttachableSessionIdFn({
         rows: selectionModel.rows,
-        footerHint: formatAttachIneligibilityFooter(selectionModel.hint) ?? 'Use `happier resume` for stopped sessions.',
+        footerHint: formatAttachIneligibilityFooter(selectionModel.hint) ?? `Use \`${readCliToolName()} resume\` for stopped sessions.`,
         probeSessionIdFn: selectionModel.probeSessionIdFn,
       });
       if (choice.type !== 'selected') return choice;
@@ -488,7 +490,7 @@ export async function handleAttachCommand(
     }
     if (selected.type === 'none') {
       console.log('No active sessions on this machine.');
-      console.log('Hint: use `happier resume` for stopped sessions, or `happier session list --active` to see remote sessions.');
+      console.log(`Hint: use \`${readCliToolName()} resume\` for stopped sessions, or \`${readCliToolName()} session list --active\` to see remote sessions.`);
       return;
     }
     sessionIdOrPrefix = selected.sessionId;
@@ -502,11 +504,38 @@ export async function handleAttachCommand(
     process.exit(1);
   }
 
-  const context = isInteractive ? pickedContext : await resolveAttachContext(sessionIdOrPrefix, await readCredentialsFn(), {
-    ...deps,
-    getAccountEncryptionCurrentnessFn:
-      getCommandAccountEncryptionCurrentness,
-  });
+  const context = isInteractive ? pickedContext : await (async () => {
+    const credentials = await readCredentialsFn();
+    const tryLocalAttach = async (duringStartup: boolean) => {
+      if (!credentials || deps.admittedForegroundMachineId) return false;
+      const { hasSessionMcpContext } = await import('@/mcp/runtime/sessionMcpLocalContext');
+      if (hasSessionMcpContext()) return false;
+      const [{ loadSignedRootActionSpecAsync }, { SESSION_STATUS_GET_ACTION_ID_V1 },
+        { tryExecuteLiveDaemonSignedRootAction }, { readLocalSessionControlResult }] = await Promise.all([
+        import('@happier-dev/protocol/actions/actionSpecsAsync'), import('@happier-dev/protocol/actions/actionIds'),
+        import('@/session/actions/liveDaemonSignedRootAction'), import('@/session/actions/localSessionControl'),
+      ]);
+      const spec = await loadSignedRootActionSpecAsync(SESSION_STATUS_GET_ACTION_ID_V1);
+      if (!spec) return false;
+      const local = await tryExecuteLiveDaemonSignedRootAction({ spec, input: { sessionId: sessionIdOrPrefix },
+        credentials, readCredentials: readCredentialsFn, requestId: globalThis.crypto.randomUUID(),
+        ...(duringStartup ? { duringStartup: true } : { afterHomeUnavailable: true }) });
+      return local.kind === 'handled' && local.result.ok
+        && readLocalSessionControlResult(local.result.result)?.localSessions.some(session => session.id === sessionIdOrPrefix) === true;
+    };
+    if (await tryLocalAttach(true)) return null;
+    try {
+      return await resolveAttachContext(sessionIdOrPrefix, credentials, {
+        ...deps, getAccountEncryptionCurrentnessFn: getCommandAccountEncryptionCurrentness,
+      });
+    } catch (error) {
+      const { classifyServerEndpointError } = await import('@/api/client/classifyServerEndpointError');
+      const failure = classifyServerEndpointError(error, { allowMessageHeuristics: false });
+      if ((failure.kind === 'network' || failure.kind === 'timeout' || failure.kind === 'server_error')
+        && await tryLocalAttach(false)) return null;
+      throw error;
+    }
+  })();
   const resolvedSessionId = context?.sessionId ?? sessionIdOrPrefix;
   const localInfo = await readTerminalAttachmentInfoFn({
     happyHomeDir: configuration.happyHomeDir,
@@ -551,7 +580,7 @@ export async function handleAttachCommand(
     }
 
     const getRestorationEncryption = () => {
-      if (resolveSessionStoredContentEncryptionMode(context.rawSession) === 'plain') return { mode: 'plain' as const, ctx: null };
+      if (resolveSessionStoredContentEncryptionMode(context.rawSession, false, { credentials: context.credentials }) === 'plain') return { mode: 'plain' as const, ctx: null };
       const ctx = resolveSessionEncryptionContextFromCredentials(context.credentials, context.rawSession);
       if (!ctx) throw new Error('Session encryption context is unavailable for terminal restoration.');
       return { mode: 'e2ee' as const, ctx };
@@ -625,14 +654,23 @@ export async function handleAttachCommand(
       return;
     }
 
-    const restoreManagedTerminal = async (expectedTerminal?: NonNullable<TerminalAttachmentInfo['terminal']>) => {
+    const requestManagedTerminalRestore = async () => {
       const encryption = getRestorationEncryption();
       const { callSessionRpc } = await import('@/session/transport/rpc/sessionRpc');
       const restored = await callSessionRpc({ token: context.credentials.token, sessionId: resolvedSessionId,
-        method: 'switch', request: { to: 'local' },
+        method: 'switch', request: { to: 'local', includeRefusal: true },
         ...encryption,
       });
-      if (restored !== true) throw new Error('The managed terminal could not be restored.');
+      if (restored !== true) {
+        const refusal = SessionAgentTerminalOpenResponseSchema.safeParse(restored);
+        if (refusal.success && !refusal.data.ok) {
+          throw Object.assign(new Error(refusal.data.message), { code: refusal.data.code });
+        }
+        throw new Error('The managed terminal could not be restored.');
+      }
+    };
+    const restoreManagedTerminal = async (expectedTerminal?: NonNullable<TerminalAttachmentInfo['terminal']>) => {
+      await requestManagedTerminalRestore();
       const current = await readTerminalHostAttachmentState({ happyHomeDir: configuration.happyHomeDir, sessionId: resolvedSessionId });
       if (current.status === 'present' && current.info.version !== 1
         && current.info.handle.attachmentId === current.info.attachmentId) {
@@ -648,6 +686,11 @@ export async function handleAttachCommand(
       throw new Error('The restored managed terminal has no exact attachment.');
     };
     if (eligibility.attachStrategy === 'managed_provider_attach') {
+      if (!eligibility.terminal) {
+        await requestManagedTerminalRestore();
+        console.log('Continue in the original terminal.');
+        return;
+      }
       const terminal = await restoreManagedTerminal();
       const exitCode = await runTerminalHostAttach({ sessionId: resolvedSessionId, terminal, refreshRemoteControl: true },
         { runTmuxAttachFn, runZellijAttachFn, runHerdrAttachFn: runSessionHerdrAttach, runPtyAttachFn });

@@ -47,6 +47,11 @@ describe('the owner\'s event rows in a visitor\'s frame', () => {
         expect(await read([question, textRow('f', 'agent-text', { source: 'runtime', runtimeIssueCode: 'usage_limit' }), eventRow('e', event)])).toBe('');
     });
 
+    it('still says that nobody can answer where the App leaves the wait to its card', async () => {
+        const { groupId: _groupId, reason: _reason, ...oneAccount } = OWNER_WAITS.usageLimitRetry;
+        expect(await read([textRow('q', 'user-text'), eventRow('e', oneAccount)])).toBe(NOBODY);
+    });
+
     it('keeps the rows that name nothing of the owner\'s', async () => {
         expect(await read([eventRow('e', { type: 'goal-changed' })])).not.toBe('');
         expect(await read([eventRow('e', { type: 'message', message: SESSION_FOLLOW_WAKE_EVENT_MESSAGE })])).not.toBe('');

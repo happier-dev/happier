@@ -58,12 +58,12 @@ describe('retained SSH task', () => {
     it('hands admitted credentials to the task without reusing them for a later UI password prompt', async () => {
         const manual = createManualSystemTaskRunner('native');
         const form = { sshUsername: '', sshHost: 'build-box', sshPort: '', sshAuth: 'password' as const,
-            sshPassword: 'private-reference-value', identityFilePath: '', identityPrivateKey: '', installRelayRuntime: false };
+            sshPassword: '  private-reference-value  ', passwordSource: 'saved_host' as const, identityFilePath: '', identityPrivateKey: '', installRelayRuntime: false };
         const hook = await renderHook(() => useRemoteSshBootstrapTask({ runner: manual.runner, relayUrl: 'https://home.example.test' }));
         let taskId = '';
         await act(async () => { taskId = await hook.getCurrent().start(form, spec => manual.runner.start(spec)); });
         expect(manual.bridge.start).toHaveBeenCalledWith(expect.objectContaining({
-            params: expect.objectContaining({ ssh: expect.objectContaining({ password: 'private-reference-value' }) }),
+            params: expect.objectContaining({ ssh: expect.objectContaining({ password: '  private-reference-value  ' }) }),
         }));
         await act(async () => manual.emitEvent(taskId, { type: 'prompt', message: 'Password needed',
             data: { kind: 'ssh.password', target: 'build-box' } }));
@@ -71,7 +71,31 @@ describe('retained SSH task', () => {
         expect(manual.bridge.respond).not.toHaveBeenCalled();
     });
 
-    it('resumes a native password prompt and observes completion after presenter remount', async () => {
+    it.each([
+        { label: 'padded', password: '  fixture-ssh  ' },
+        { label: 'spaces only', password: '   ' },
+        { label: 'empty', password: '' },
+    ])('handles a $label draft at bootstrap admission and on automatic response', async ({ password }) => {
+        const manual = createManualSystemTaskRunner('native');
+        const form = { sshUsername: '', sshHost: 'build-box', sshPort: '', sshAuth: 'password' as const,
+            sshPassword: password, passwordSource: 'draft' as const, identityFilePath: '', identityPrivateKey: '', installRelayRuntime: false };
+        const hook = await renderHook(() => useRemoteSshBootstrapTask({ runner: manual.runner, relayUrl: 'https://home.example.test' }));
+        let taskId = '';
+        await act(async () => { taskId = await hook.getCurrent().start(form); });
+        const spec = manual.bridge.start.mock.calls[0]?.[0];
+        if (password === '') expect(spec?.params).not.toHaveProperty('ssh.password');
+        else expect(spec?.params).toHaveProperty('ssh.password', password);
+        await act(async () => manual.emitEvent(taskId, { type: 'prompt', message: 'Password needed',
+            data: { kind: 'ssh.password', target: 'build-box' } }));
+        if (password === '') expect(manual.bridge.respond).not.toHaveBeenCalled();
+        else expect(manual.bridge.respond).toHaveBeenCalledExactlyOnceWith(taskId, { password });
+        await hook.unmount();
+    });
+
+    it.each([
+        { label: 'padded', password: '  fixture-ssh  ' },
+        { label: 'spaces only', password: '   ' },
+    ])('resumes a native prompt and sends a $label password manually', async ({ password }) => {
         const manual = createManualSystemTaskRunner('native');
         const form = {
             sshUsername: '', sshHost: 'build-box', sshPort: '', sshAuth: 'password' as const,
@@ -88,8 +112,10 @@ describe('retained SSH task', () => {
             type: 'prompt', message: 'Password needed', data: { kind: 'ssh.password', target: 'build-box' },
         }));
         expect(resumed.getCurrent().prompt?.kind).toBe('ssh.password');
-        await act(async () => resumed.getCurrent().answerPasswordPrompt({ ...form, sshPassword: 'secret' }));
-        expect(manual.bridge.respond).toHaveBeenCalledWith(taskId, { password: 'secret' });
+        await expect(resumed.getCurrent().answerPasswordPrompt(form)).rejects.toThrow('SSH password is required.');
+        expect(manual.bridge.respond).not.toHaveBeenCalled();
+        await act(async () => resumed.getCurrent().answerPasswordPrompt({ ...form, sshPassword: password }));
+        expect(manual.bridge.respond).toHaveBeenCalledWith(taskId, { password });
         await act(async () => manual.emitResult(taskId, { protocolVersion: 1, taskId, ok: true, data: { machineId: 'ssh-machine' } }));
         expect(resumed.getCurrent().completedMachineId).toBe('ssh-machine');
         expect(resumed.getCurrent().prompt).toBeNull();

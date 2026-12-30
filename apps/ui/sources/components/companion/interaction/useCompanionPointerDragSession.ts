@@ -44,9 +44,9 @@ const pointerHost: CompanionPointerListenerHost = {
         const node = pointerTarget(target);
         const win = pointerTarget((globalThis as { window?: unknown }).window);
         const listeners = [
-            ['pointermove', handlers.move], ['mousemove', handlers.move], ['touchmove', handlers.move],
-            ['pointerup', handlers.end], ['mouseup', handlers.end], ['touchend', handlers.end],
-            ['pointercancel', handlers.cancel], ['touchcancel', handlers.cancel],
+            ['pointermove', handlers.move],
+            ['pointerup', handlers.end],
+            ['pointercancel', handlers.cancel],
         ] as const;
         for (const [name, handler] of listeners) win?.addEventListener?.(name, handler as EventListener);
         node?.addEventListener?.('lostpointercapture', handlers.cancel as EventListener);

@@ -8,11 +8,14 @@ import {
     readAcpSessionModeIntentFromMetadata,
     readMetadataAliasValue,
     resolveSessionAgentModeId,
+    resolveSessionModeKind,
+    resolvePermissionIntentFromSessionMetadata,
     SESSION_MODE_OVERRIDE_KEY,
 } from '@happier-dev/agents';
 import { resolveRequestedSessionModeId } from '@happier-dev/protocol/actions/sessionModeIds';
 import { tLoose } from '@/text';
 
+import { getPermissionModeLabel } from '../permissions/permissionModeOptions';
 import { parseSessionModeOverrideState } from './schema';
 import { readSessionModesState } from './readSessionControlMetadata';
 
@@ -154,7 +157,8 @@ function computeStaticSessionModePickerControl(params: {
     const currentModeId = 'default';
     const currentModeName = defaultOption.name;
     const effectiveModeId = requestedModeId ?? currentModeId;
-    const effectiveMode = options.find((mode) => mode.id === effectiveModeId) ?? defaultOption;
+    const requestedModeName = requestedMode?.name
+        ?? (requestedModeId === 'acceptEdits' ? getPermissionModeLabel('acceptEdits') : null);
 
     // Static modes have no provider-ack current mode signal, so we cannot report a meaningful pending state.
     const isPending = false;
@@ -166,9 +170,9 @@ function computeStaticSessionModePickerControl(params: {
         currentModeName,
         requestedModeId,
         isExplicitOverride: modeOverride?.modeId != null,
-        requestedModeName: requestedMode?.name ?? requestedModeId,
+        requestedModeName: requestedModeName ?? requestedModeId,
         effectiveModeId,
-        effectiveModeName: effectiveMode?.name ?? effectiveModeId,
+        effectiveModeName: requestedModeName ?? currentModeName,
         isPending,
     };
 }
@@ -192,7 +196,8 @@ function computeDynamicSessionModePickerControlInternal(params: {
     }
 
     // A splitting agent projects its native approval levels onto Build (the empty id).
-    const split = readAgentModeDescriptor(params.agentId)?.agentModeIds !== undefined;
+    const descriptor = readAgentModeDescriptor(params.agentId);
+    const split = descriptor?.agentModeIds !== undefined;
     const options = filterAgentModeOptions(state.availableModes, params.agentId, params.permissionMode);
     // Build alone is no choice: an agent whose advertised modes are all approval levels has no Mode control.
     if (options.length === 0) return null;
@@ -203,13 +208,17 @@ function computeDynamicSessionModePickerControlInternal(params: {
 
     const legacy = computeLegacyRequestedModeIdFromPermissionMode(params.metadata, options);
     const requestedModeId = modeOverride ? modeOverride.modeId : legacy;
-    const effectiveModeId = requestedModeId ?? currentModeId;
+    const pickerOptions = getSessionModePickerOptions(options, params.agentId, params.permissionMode);
+    const completedPlan = modeOverride?.modeId === null && state.currentModeId === descriptor?.planModeId
+        && resolveSessionModeKind(params.metadata) !== 'plan';
+    const defaultMode = completedPlan ? pickerOptions.find((mode) => mode.id === '' || mode.id === 'default') : undefined;
+    const effectiveModeId = requestedModeId ?? defaultMode?.id ?? currentModeId;
 
     // The running mode keeps its name even when it can't be chosen under this permission mode.
-    const currentMode = [...namedOptions, ...state.availableModes,
-        ...getSessionModePickerOptions(options, params.agentId, params.permissionMode)].find((mode) => mode.id === currentModeId) ?? null;
+    const currentMode = [...namedOptions, ...state.availableModes, ...pickerOptions].find((mode) => mode.id === currentModeId) ?? null;
     const requestedMode = requestedModeId ? options.find((mode) => mode.id === requestedModeId) ?? null : null;
-    const effectiveMode = effectiveModeId === currentModeId ? currentMode : namedOptions.find((mode) => mode.id === effectiveModeId) ?? null;
+    const effectiveMode = defaultMode ?? (effectiveModeId === currentModeId
+        ? currentMode : namedOptions.find((mode) => mode.id === effectiveModeId) ?? null);
     const isPending = Boolean(requestedModeId && requestedModeId !== currentModeId);
 
     return {
@@ -241,8 +250,12 @@ export function computeSessionModePickerControl(params: {
     // A stored choice that doesn't count (an approval level, or a stricter permission mode since) is shown as Build.
     const descriptor = readAgentModeDescriptor(agentId);
     const split = descriptor?.agentModeIds !== undefined;
+    const staleAcceptEdits = storedModeOverride?.modeId === 'acceptEdits'
+        && descriptor?.runtimeSwitch === 'provider-native'
+        && storedModeOverride.updatedAt < (resolvePermissionIntentFromSessionMetadata(params.metadata)?.updatedAt ?? 0);
     const modeOverride = storedModeOverride && storedModeOverride.modeId !== null
-        ? { ...storedModeOverride, modeId: resolveSessionAgentModeId(descriptor, storedModeOverride.modeId, permissionMode) }
+        ? { ...storedModeOverride, modeId: staleAcceptEdits
+            ? null : resolveSessionAgentModeId(descriptor, storedModeOverride.modeId, permissionMode) }
         : storedModeOverride;
     const control = currentState
         ? computeDynamicSessionModePickerControlInternal({ ...params, state: currentState, modeOverride, permissionMode }) : null;

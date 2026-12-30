@@ -1,4 +1,3 @@
-// @happier-test-preparation source
 // Uses installed Expo/Metro sources and synthetic module graphs.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

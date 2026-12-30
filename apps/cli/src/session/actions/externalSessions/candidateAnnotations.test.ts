@@ -56,7 +56,7 @@ const plainAccountEncryptionCurrentness = createAccountEncryptionCurrentnessFixt
 const getPlainAccountEncryptionCurrentness = async () => plainAccountEncryptionCurrentness;
 
 describe('annotateExternalSessionCandidates', () => {
-    it('annotates only the exact Claude project in an unscoped Browse page', async () => {
+    it.each(['legacy link', 'hosted Session'] as const)('annotates Claude projects when the config-root tag belongs to a %s', async rootKind => {
         const source = { kind: 'claudeConfig', configDir: '/fixture/claude' } as const;
         const project = { ...source, projectId: 'native-project' };
         const otherProject = { ...source, projectId: 'other-project' };
@@ -89,15 +89,19 @@ describe('annotateExternalSessionCandidates', () => {
         });
         const lookupByTags = vi.fn(async ({ tags }: { tags: readonly string[] }) => ({
             state: 'available' as const, tags,
-            sessions: [...(tags.includes(tag) ? [row] : []), ...(tags.includes(configTag) ? [legacy] : [])],
+            sessions: [...(tags.includes(configTag) ? [root] : []), ...(tags.includes(tag) ? [row] : [])],
             externalIdentities: [
+                ...(tags.includes(configTag) ? [{ sessionId: root.id, externalIdentityTag: configTag, tagMatched: true }] : []),
                 ...(tags.includes(tag) ? [{ sessionId: row.id, externalIdentityTag: tag, tagMatched: true }] : []),
-                ...(tags.includes(configTag) ? [{ sessionId: legacy.id, externalIdentityTag: configTag, tagMatched: true }] : []),
             ],
         }));
-        const legacy = createSessionRecordFixture({ id: 'legacy-config-only', encryptionMode: 'plain', metadata: JSON.stringify({
-            machineId, externalSessionV1: { v: 1, agentId, machineId, remoteSessionId, source },
-        }) });
+        const hosted = rootKind === 'hosted Session';
+        const root = createSessionRecordFixture({
+            id: 'config-root', encryptionMode: 'plain', currentStorageState: 'hosted',
+            metadata: JSON.stringify(hosted
+                ? { machineId, flavor: agentId, claudeSessionId: remoteSessionId }
+                : { machineId, externalSessionV1: { v: 1, agentId, machineId, remoteSessionId, source } }),
+        });
         const candidates = [project, otherProject].map(resolvedSource => ({
             remoteSessionId, updatedAtMs: 1, linkData: { projectId: resolvedSource.projectId }, resolvedSource,
         }));
@@ -109,8 +113,10 @@ describe('annotateExternalSessionCandidates', () => {
             getAccountEncryptionCurrentness: getPlainAccountEncryptionCurrentness, lookupByTags });
 
         expect(result).toEqual({ annotationsIncomplete: false, candidates: [
-            { remoteSessionId, updatedAtMs: 1, linkData: { projectId: project.projectId }, linkedSessionId: row.id, imported: true },
-            { remoteSessionId, updatedAtMs: 1, linkData: { projectId: otherProject.projectId } },
+            { remoteSessionId, updatedAtMs: 1, linkData: { projectId: project.projectId },
+                ...(hosted ? { linkedSessionId: root.id } : { linkedSessionId: row.id, imported: true }) },
+            { remoteSessionId, updatedAtMs: 1, linkData: { projectId: otherProject.projectId },
+                ...(hosted ? { linkedSessionId: root.id } : {}) },
         ] });
         expect(lookupByTags).toHaveBeenCalledTimes(1);
     });

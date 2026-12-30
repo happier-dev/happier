@@ -29,7 +29,7 @@ export const SESSION_AGENT_TRANSITION_ACTION_OUTPUT_SCHEMAS = {
 } as const;
 const common = {
   requiredAuthority: 'account_automation', executionPlacement: 'session', placements: [],
-  originalExecution: { accountRoot: 'allowed' },
+  originalExecution: { accountRoot: 'allowed', machineAdmission: 'requester_own_work' },
   surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
   approval: { result: 'required' },
 } as const;

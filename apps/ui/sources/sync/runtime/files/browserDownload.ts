@@ -74,5 +74,5 @@ export async function saveBrowserDownloadRanges(input: Readonly<{
         if (shared.status === 'canceled') return { status: 'canceled' };
         retain = shared.retainCacheFile;
         return { status: 'saved' };
-    } finally { if (!retain) await allocated.sink.cleanup(); }
+    } finally { if (!retain) await allocated.sink.cleanup().catch(() => undefined); }
 }

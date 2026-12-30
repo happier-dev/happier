@@ -71,6 +71,46 @@ async function renderContent(overrides: Partial<ContentProps> = {}) {
     });
 }
 
+describe('a Wait with a date', () => {
+    const waitEndsAt = '2035-02-04T09:00:00.000Z';
+    const document = { text: 'Read again', references: [], attachments: [] };
+    const waiting = (extra: { dateOnly?: true }) => ({
+        run: createWorkflowRunSummaryFixture({ id: 'run-1', state: 'waiting_for_review', attentionRequired: extra.dateOnly !== true }),
+        definition: createWorkflowDefinitionFixture({ blocks: [{ kind: 'wait', id: 'pause', document, waitEndsAt, ...extra }] }),
+        invocations: [
+            createWorkflowInvocationIndexFixture({ id: 'root', lifecycle: 'running' }),
+            createWorkflowInvocationIndexFixture({ id: 'inv-a', parentRecordId: 'root', sequence: '1', memberOrdinal: '0', lifecycle: 'waiting_for_review',
+                ...(extra.dateOnly ? { waitDateOnly: true as const } : {}) }),
+        ],
+    });
+
+    it('asks nobody when only the date ends it, and says until when before its progress is opened', async () => {
+        // Before its steps arrive the Run is already known to ask nobody.
+        const early = await renderContent({ ...waiting({ dateOnly: true }), invocations: [], invocationsLoaded: false });
+        expect(early.getTextContent()).toContain('workStatus.words.waiting');
+        expect(early.getTextContent()).not.toMatch(/waiting_for_review|waitTitle|attentionWait/);
+        const screen = await renderContent(waiting({ dateOnly: true }));
+        expect(screen.findHostByTestId('workflow-run-needs-you')).toBeNull();
+        expect(screen.getTextContent()).toContain('workflows.review.waitingUntil');
+    });
+
+    it('promises no recovery while its computer is away: the wait ends by itself or with an answer', async () => {
+        const away = { machineReachable: false, machineName: 'Build box' };
+        const forDate = (await renderContent({ ...waiting({ dateOnly: true }), ...away })).getTextContent();
+        expect(forDate).toContain('workflows.review.waitGoesOnThenOffline');
+        expect(forDate).not.toMatch(/choicesOnReconnect|machineUnavailable/);
+        const forYou = (await renderContent({ ...waiting({}), ...away })).getTextContent();
+        expect(forYou).toContain('workflows.run.machineUnavailable');
+        expect(forYou).not.toMatch(/choicesOnReconnect|machineUnavailableBody/);
+    });
+
+    it('says in Needs you until when it takes an answer', async () => {
+        const screen = await renderContent(waiting({}));
+        expect(screen.findHostByTestId('workflow-run-needs-you')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('workflows.review.waitUntil');
+    });
+});
+
 describe('attention partial count truth', () => {
     it('opens the child Session from an exact permission hold before invocation history loads', async () => {
         const onOpenSession = vi.fn();

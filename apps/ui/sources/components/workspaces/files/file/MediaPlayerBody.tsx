@@ -42,6 +42,8 @@ export type MediaPlayerBodyProps = Readonly<{
   onPreviewChange?: (preview: FilePreviewSourceState) => void;
   /** Held-player access for controlled seek and canvas PNGs; retired on hide/source change. */
   onVideoControls?: (controls: MediaPlayerVideoControls | null) => void;
+  /** Where a video opens when its host already stood at a moment; it needs `onVideoControls`. */
+  initialTimeSeconds?: number;
   testID?: string;
 }>;
 
@@ -296,6 +298,7 @@ export function MediaPlayerBody(props: MediaPlayerBodyProps) {
         onError={setPlaybackError}
         onMediaInfo={props.onMediaInfo}
         onVideoControls={props.onVideoControls}
+        initialTimeSeconds={props.initialTimeSeconds}
       />
     ) : (
       <AudioRow

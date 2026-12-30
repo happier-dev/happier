@@ -29,6 +29,19 @@ it('reserves the effective-value summary for the closed settings group', async (
     expect(text().some((node) => node.children.includes('Configured engine'))).toBe(true);
 });
 
+it('says what a step inherits on its one line, only while that line is closed', async () => {
+    const group = (disclosure: ReadonlyMap<string, boolean>) => (<WorkflowInspectorGroup presentation="line"
+        groupId="where" title="Inherited" summary="Session" attention={false} valueSet={false}
+        disclosure={disclosure} testID="settings-group"
+    ><Text>Place controls</Text></WorkflowInspectorGroup>);
+    const screen = await renderScreen(group(new Map()));
+    expect(screen.findByTestId('settings-group-summary')?.props.children).toBe('Session');
+    expect(screen.getTextContent()).not.toContain('Place controls');
+    await screen.update(group(new Map([['where', true]])));
+    expect(screen.findByTestId('settings-group-summary')).toBeNull();
+    expect(screen.getTextContent()).toContain('Place controls');
+});
+
 it('does not open a closed group when a value arrives after the first render', async () => {
     // A late initialization (the contextual Agent seeding a new workflow) is not the person's intent.
     const group = (valueSet: boolean) => (<WorkflowInspectorGroup

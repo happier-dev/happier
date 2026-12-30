@@ -42,6 +42,7 @@ vi.mock('expo-router', async () => {
 const { RoleSettingsIndex } = await import('./RoleSettingsIndex');
 const { t } = await import('@/text');
 const { RoleCollectionRail } = await import('./RoleCollectionRail');
+const { invalidateRoleCatalog } = await import('@/components/roles/catalog/useRoleCatalog');
 const { RolesRailDetail } = await import('@/components/roles/rail/RolesRailDetail');
 const { CollectionList } = await import('@/components/ui/lists/collection/CollectionList');
 const { OptionPickerOverlay } = await import('@/components/sessions/pickers/OptionPickerOverlay');
@@ -176,6 +177,27 @@ describe('Settings › Roles collection landing', () => {
         else expect(screen.findHostByTestId('settings.roles.page.failed')).toBeNull();
         await screen.pressByTestIdAsync(createId);
         expect(boundary.push).toHaveBeenCalledWith('/settings/roles/new');
+    });
+
+    it.each(['split', 'stacked'] as const)('keeps saved roles visible and offers Retry when the catalog refresh fails (%s)', async (mode) => {
+        const saved = {
+            roleId: 'orchestrator', role: BUILT_IN_ROLES_V1.orchestrator,
+            shared: false, viewOnly: false, migratedFromV0_2: false,
+        };
+        boundary.list.mockResolvedValue({ ok: true, result: { items: [saved] } });
+        const screen = await renderInCollectionLayout(mode === 'split' ? <RoleCollectionRail /> : <RoleSettingsIndex />, mode);
+        const row = mode === 'split' ? 'settings.roles.row.orchestrator' : 'settings.roles.page.row.orchestrator';
+        const retry = mode === 'split' ? 'settings.roles.rail.failed-action' : 'settings.roles.page.failed-action';
+        expect(screen.findHostByTestId(row)).toBeTruthy();
+
+        boundary.list.mockRejectedValueOnce(new Error('Roles transport unavailable'));
+        await act(async () => { invalidateRoleCatalog(); });
+        expect(screen.findHostByTestId(row)).toBeTruthy();
+        expect(screen.findByTestId(retry)?.props.accessibilityLabel).toBe(t('common.retry'));
+
+        await screen.pressByTestIdAsync(retry);
+        expect(screen.findByTestId(retry)).toBeNull();
+        expect(screen.findHostByTestId(row)).toBeTruthy();
     });
 
     it('never labels the collection or open role picker empty before the first shared catalog answer', async () => {

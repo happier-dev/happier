@@ -3,6 +3,7 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { ProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
 import { describe, expect, it } from 'vitest';
 
+import { TRIAGE_DETAIL_ACTIONS_PANEL_V1 } from '../../v1/bounds.js';
 import { TriageSourcesContributionProtocolV1 } from '../../v1/contribution.js';
 import {
     TriageSourceConnectedAccountInputsV1,
@@ -43,7 +44,7 @@ type MutableSourceManifest = {
             operations: Record<string, string>;
             protocol: { id: string; version: number };
             descriptor?: unknown;
-            surfaces?: Record<string, { renderer?: string }>;
+            surfaces?: Record<string, { renderer?: string; fallbackRenderers?: string[] }>;
         }>;
     };
 };
@@ -304,9 +305,30 @@ describe('Triage sources V1 contribution conformance', () => {
             ],
         };
 
-        const result = checkTriageSourceContributionV1(manifest);
-        expect(result.ok).toBe(false);
-        expect(result.ok === false && result.errors.join(' ')).toContain('unique');
+        expect(() => assertTriageSourceContributionV1(manifest)).toThrow('duplicateKindId');
+    });
+
+    it('reports an unknown Session relation kind in the manifest assertion', () => {
+        const manifest = mutableManifest();
+        manifest.contributes.targetedPluginContributions[0]!.descriptor = {
+            ...fixture.descriptor,
+            sessionRelations: { kindIds: ['unknown-kind'] },
+        };
+
+        expect(() => assertTriageSourceContributionV1(manifest)).toThrow('invalidSessionRelationKindIds');
+    });
+
+    it('reports a reserved detail tab id in the manifest assertion', () => {
+        const manifest = mutableManifest();
+        manifest.contributes.targetedPluginContributions[0]!.descriptor = {
+            ...fixture.descriptor,
+            kinds: [{
+                ...fixture.descriptor.kinds[0]!,
+                detailTabs: [{ kind: 'source', id: TRIAGE_DETAIL_ACTIONS_PANEL_V1, title: 'Source tab' }],
+            }],
+        };
+
+        expect(() => assertTriageSourceContributionV1(manifest)).toThrow('duplicateDetailTabId');
     });
 
     it('rejects a source that declares no descriptor at all', () => {
@@ -416,6 +438,17 @@ describe('Triage sources V1 contribution conformance', () => {
         const result = checkTriageSourceContributionV1(manifest);
         expect(result.ok).toBe(false);
         expect(result.ok === false && result.errors.join(' ')).toContain('incompatible surface');
+    });
+
+    it('reports the path of a missing detail fallback renderer', () => {
+        const manifest = mutableManifest();
+        manifest.contributes.targetedPluginContributions[0]!.surfaces!.detail!.fallbackRenderers = ['missing'];
+
+        const result = checkTriageSourceContributionV1(manifest);
+        expect(result.ok).toBe(false);
+        expect(result.ok === false && result.errors.join(' ')).toContain(
+            'contributes.targetedPluginContributions.0.surfaces.detail.fallbackRenderers.0',
+        );
     });
 
     it('rejects a surface role this protocol does not define', () => {

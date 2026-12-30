@@ -8,9 +8,8 @@ service in the launchpad. The page loads. That is a **local service preview**: t
 reaches a port bound to `127.0.0.1` on a machine, through your relay, without that port
 being exposed to anything else.
 
-This page is about turning that on for a self-hosted relay. It also covers **public
-exposure** — the shareable-link feature that puts one of those services on the open
-internet — which is disabled by default and remains a development feature.
+This page explains how to set up previews on a self-hosted relay and how people
+can share a running preview in 0.3 development builds.
 
 ## Availability
 
@@ -18,11 +17,10 @@ internet — which is disabled by default and remains a development feature.
 | --- | --- | --- |
 | Detecting local services and listing them in the launchpad | Current 0.3 development source | On |
 | Opening a private preview from the app | Current 0.3 development source, with a usable signer and relay tunnel | On; a preview address for other devices also needs a preview domain |
-| Sharing a running service with specific people, or through a secret link | Development only | Off |
+| Sharing a running service with specific people, or through a secret link | Unreleased 0.3 development builds. Unavailable in released 0.2. | On for a new 0.3 Home |
 
 Private previews are the normal path and the rest of this page is mostly about them.
-The table describes the current checkout; it does not certify stable or preview
-release availability.
+The 0.3 entries describe development builds.
 
 In development CLI builds, `services copy-url` prints the selected destination;
 with `--json`, read `data.destinationUrl`. `services open` and
@@ -60,7 +58,7 @@ self-hosted Homes. Explicit signing variables remain an operator override. This 
 default is a development-source contract, not a stable or preview availability claim.
 
 <Callout type="info">
-  In unreleased 0.3 builds, people on your Home can share a running preview with chosen people or by a secret link.
+  In unreleased 0.3 builds, a new Home allows people to share a running preview with chosen people or by a secret link.
   Nothing is shared until somebody presses Share. To keep previews private on your Home, set
   `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED=0`.
 </Callout>
@@ -144,7 +142,12 @@ under another site retain its admission. Browsers that support
 [partitioned cookies](https://privacysandbox.google.com/cookies/chips) keep that admission
 scoped to the top-level viewer site; opening under another site needs a fresh admission.
 Older browsers that block cross-site cookies and do not support partitioning may still
-refuse the embedded preview.
+refuse the embedded preview. On browsers that support
+partitioned cookies, signing in to a service inside the Browser pane creates a session
+separate from signing in to the service in its own tab. In HTTPS previews, services that set
+`SameSite=None; Secure; Partitioned` can stay signed in on browsers that support partitioned cookies,
+including Safari 26.2 and later. If an embedded sign-in does not persist, open the service in its
+own tab.
 
 Unreleased 0.3 local-service previews also accept plain HTTP when the Home and its
 isolated preview domain are `localhost` or subdomains of it. The preview retains the
@@ -404,8 +407,9 @@ Two more that look alike and are not:
 ## Sharing a preview
 
 A person can give a running preview its own address for a limited time: for specific signed-in people, or for anyone
-who holds a secret link. In unreleased 0.3 builds this is on by default, and each share starts with the person's own
-press. A secret link makes that one service reachable without sign-in until it ends.
+who holds a secret link. Sharing is available in unreleased 0.3 builds and defaults to on for a new Home.
+Each link is created when a person presses Share. A secret link makes that one service reachable without
+sign-in until it ends.
 Set `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED=0` to turn sharing off for your whole Home.
 
 `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES` lists the modes people may choose,
@@ -460,7 +464,7 @@ and remove the exposure from the live list. The Home's audit log keeps the withd
 history. If the audit write fails, the Home still closes the link and logs the error.
 Under your own domain, a guest who opens an ended link sees a page saying it is no longer
 available, the same page as for a link that never existed. A quick tunnel closes with its
-share, so its guest sees Cloudflare's own error page. An explicit revoke also returns the audit failure. New access still requires working
+share, so its guest sees Cloudflare's own error page. An explicit revoke confirms the withdrawal even if the Home cannot record the audit event. New access still requires working
 audit storage.
 
 The Home's data folder must be writable and must survive an update. In a container without a

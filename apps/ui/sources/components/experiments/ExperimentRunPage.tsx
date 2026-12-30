@@ -1,0 +1,125 @@
+import * as React from 'react';
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+
+import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigationTitleChrome';
+import { PageLoadingRows } from '@/components/ui/layout/PageLoadingRows';
+import { openOrdinaryNewSessionSeed } from '@/components/sessions/new/newSessionSeedNavigation';
+import { sendNoteToLead } from '@/components/sessions/work/sendNoteToLead';
+import { Modal } from '@/modal';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useWorkspaceRefs } from '@/sync/domains/state/storage';
+import { resolveWorkflowProjectWorkspaceRefId } from '@/sync/domains/workflows/workflowProjectTarget';
+import { t } from '@/text';
+import { fireAndForget } from '@/utils/system/fireAndForget';
+
+import { ExperimentMessageField, type ExperimentMessageFieldHandle } from './ExperimentMessageField';
+import { describeExperimentTime, writeExperimentReadingLine } from './experimentCopy';
+import { readExperimentMeasurement, readExperimentRunBefore } from './experimentStartInputs';
+import { writeExperimentKeepInputs } from './experimentKeepInputs';
+import { ExperimentRunMovedNote } from './ExperimentMovedNote';
+import { ExperimentPage } from './ExperimentPage';
+import { useExperimentAnswer } from './useExperimentAnswer';
+import { useExperimentRunView } from './useExperimentRunView';
+
+/**
+ * The page of one experiment over its Workflow Run. Control, title and spending come from the Run screen, whose own
+ * page is `steps`; what a person says goes to the Session the experiment came from, which goes on with it.
+ */
+export function ExperimentRunPage(props: Readonly<{
+    run: WorkflowRunSummaryV1;
+    accountLifetime: ServerAccountScopeLifetime;
+    title: string;
+    maxTries: number | null;
+    spending?: string;
+    /** The Run's own page, which stands alone when the tries can't be read. */
+    steps: React.ReactNode;
+    stepsUnderTitle: React.ReactNode;
+    /** What the Run was started with. */
+    inputs: Readonly<Record<string, JsonValue>>;
+    /** Starts this Run's Workflow again with other inputs and opens it. */
+    onMeasure?: (inputs: Readonly<Record<string, JsonValue>>) => void;
+    /** Starts another round with the same agreement, which knows what this one learned, and opens it. */
+    onAnotherRound?: () => void;
+    canAnswer: boolean;
+    /** What the start of either says: on its way, waiting for an approval, or why it was refused. */
+    startStatus?: React.ReactNode;
+    initialOpenId?: string;
+    onOpenSession: (sessionId: string) => void;
+    /** Opens what a try changed; coming back shows that try again. */
+    onOpenCommit: (sessionId: string, revision: string, tryId: string) => void;
+    onBack: () => void;
+    /** Where the Run was started to work. */
+    project?: Readonly<{ machineId: string; directory: string; workspaceRefId?: string }>;
+    onOpenExperiments: (project: Readonly<{ workspaceRefId: string; directory: string }>) => void;
+    onPause?: () => void;
+    onResume?: () => void;
+    onStop?: () => void;
+}>) {
+    const { run, accountLifetime, title, maxTries, spending, inputs, onMeasure, onAnotherRound, canAnswer, startStatus, project, onOpenSession, onOpenCommit, onOpenExperiments, steps, stepsUnderTitle, ...page } = props;
+    const { view, experiment, failure } = useExperimentRunView({ run, accountLifetime, title, maxTries, spending });
+    const question = useExperimentAnswer({ experiment, accountLifetime, canAnswer });
+    const workspaceRefs = useWorkspaceRefs();
+    // An experiment that an Agent started names only the folder; that folder's Project holds the list it belongs to.
+    const workspaceRefId = project && (project.workspaceRefId
+        ?? resolveWorkflowProjectWorkspaceRefId({ ...project, serverId: accountLifetime.scope.serverId, workspaceRefs }));
+    const sessionId = run.origin.originSessionId;
+    const field = React.useRef<ExperimentMessageFieldHandle>(null);
+    const [sending, setSending] = React.useState(false);
+    const send = (message: string) => {
+        if (sessionId === undefined || sending) return;
+        setSending(true);
+        fireAndForget(sendNoteToLead({ sessionId, serverId: accountLifetime.scope.serverId, expectedAccountId: accountLifetime.scope.accountId, unconfirmedTitle: t('experiments.messageUnconfirmed'), message }).then((failure) => {
+            if (failure === null) onOpenSession(sessionId);
+            else Modal.alert(failure.title, failure.message);
+        }).finally(() => setSending(false)), { tag: 'ExperimentRunPage.hand' });
+    };
+    const hand = (message: 'keep' | 'review' | 'keepAnyway', id: string | null) => {
+        const item = view?.tries.find((candidate) => candidate.id === id);
+        if (item) send(t(`experiments.messages.${message}`, { title, version: t('experiments.messageVersion', { name: item.name, revision: item.revision ?? null }) }));
+    };
+    const measurement = readExperimentMeasurement(inputs);
+    const runBefore = readExperimentRunBefore(inputs);
+    /** The Session the experiment came from repairs its measurement; one that a person started asks a new one, in the same place. */
+    const repair = (problem: string, asked: NonNullable<typeof measurement>) => {
+        const message = t('experiments.repairRequest', { title: view?.title ?? title, problem, command: asked.command, prints: writeExperimentReadingLine(asked.asked) });
+        if (sessionId !== undefined) return send(message);
+        fireAndForget(openOrdinaryNewSessionSeed({ scope: accountLifetime.scope, isCurrent: () => accountLifetime.isCurrent(),
+            seed: { prompt: message, ...(project ? { placement: { kind: 'exactTarget', serverId: accountLifetime.scope.serverId, machineId: project.machineId, directory: project.directory } } : {}) } }), { tag: 'ExperimentRunPage.repair' });
+    };
+    const problem = view?.before.problem;
+    const begin = (message: 'messageDifferently' | 'messageDontTry') => (id: string) => {
+        const item = view?.tries.find((candidate) => candidate.id === id);
+        if (item) field.current?.begin(t(`experiments.${message}`, { name: item.name }));
+    };
+    /** Keep it: this version is measured once more, in a Run of its own that says whether it holds. */
+    const keep = (id: string | null) => {
+        const next = id === null || view === null || experiment === null ? null : writeExperimentKeepInputs(experiment, view, id, inputs, t('experiments.before'));
+        if (next) onMeasure?.(next);
+    };
+    const keepAnyway = (id: string) => hand(view?.tries.find((candidate) => candidate.id === id)?.outcome === 'broke' ? 'keepAnyway' : 'keep', id);
+    const fellId = view?.tries.find((item) => item.outcome === 'not_confirmed')?.id ?? null;
+
+    // Until every try is read there is nothing true to draw. When that fails, the Run's own page says why.
+    if (view === null) return failure === null ? <PageLoadingRows testID="experiment-loading" /> : <>{steps}</>;
+    return (
+        <ExperimentPage key={JSON.stringify([run.id, page.initialOpenId])} {...page} steps={<NavigationTitleChromeProvider showsTitle>{stepsUnderTitle}</NavigationTitleChromeProvider>} view={view} tryEvidence={{ experiment, accountLifetime }} onOpenExperiments={project && workspaceRefId ? () => onOpenExperiments({ workspaceRefId, directory: project.directory }) : undefined}
+            onOpenSession={sessionId === undefined ? undefined : () => onOpenSession(sessionId)}
+            note={view.moved && runBefore !== null ? <ExperimentRunMovedNote view={view} runId={runBefore} accountLifetime={accountLifetime} /> : undefined}
+            question={question} more={onAnotherRound && maxTries !== null && typeof inputs.maxElapsedMs === 'number' ? { tries: maxTries, time: describeExperimentTime(inputs.maxElapsedMs / 3_600_000), onStart: onAnotherRound } : undefined}
+            {...(onMeasure === undefined ? {} : { onKeep: () => keep(view.bestId), onKeepVersion: keep, onMeasureAgain: () => keep(fellId), onMeasureToday: () => onMeasure(inputs) })}
+            {...(problem === undefined || measurement === null ? {} : { onRepair: () => repair(problem, measurement) })}
+            {...(sessionId === undefined ? { messageField: startStatus } : {
+                messageField: <>{startStatus}<ExperimentMessageField ref={field} runId={run.id} sessionId={sessionId} accountLifetime={accountLifetime}
+                    placeholder={view.end === null ? t('experiments.sayNext') : t('experiments.sayAfter')} /></>,
+                onReview: () => hand('review', view.bestId),
+                onKeepAnyway: keepAnyway,
+                onSeeChange: (id: string) => {
+                    const revision = view.tries.find((item) => item.id === id)?.revision;
+                    if (revision) onOpenCommit(sessionId, revision, id);
+                },
+                onTryDifferently: begin('messageDifferently'),
+                onDontTryAgain: begin('messageDontTry'),
+            })} />
+    );
+}

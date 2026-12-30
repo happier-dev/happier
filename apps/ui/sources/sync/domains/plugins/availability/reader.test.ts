@@ -141,10 +141,12 @@ describe('Plugin Account Availability reader', () => {
         const bundles = ['seo', 'social'].map(packageId => {
             const manifest = PluginPortableReleaseManifestV1Schema.parse(readIndexedBundledDeclarationManifest(
                 resolve('../../apps/cli/assets/bundled-plugin-manifests', `${packageId}.json`)));
-            const artifactGraphs = manifest.contributes.ui.renderers.filter(renderer => renderer.kind === 'reactNative').map(renderer =>
-                PluginUiArtifactsManifestEntryV2Schema.parse({ artifactId: renderer.artifact, tier: 'reactNative',
-                    entry: `react-native/${renderer.artifact}/entry.cjs.bundle`, digest: artifactDigest,
-                    files: [{ relativePath: `react-native/${renderer.artifact}/entry.cjs.bundle`, digest: artifactDigest, byteSize: 1 }],
+            const artifactIds = new Set(manifest.contributes.ui.renderers.flatMap(renderer =>
+                renderer.kind === 'reactNative' ? [renderer.artifact] : []));
+            const artifactGraphs = Array.from(artifactIds, artifactId =>
+                PluginUiArtifactsManifestEntryV2Schema.parse({ artifactId, tier: 'reactNative',
+                    entry: `react-native/${artifactId}/entry.cjs.bundle`, digest: artifactDigest,
+                    files: [{ relativePath: `react-native/${artifactId}/entry.cjs.bundle`, digest: artifactDigest, byteSize: 1 }],
                     builtWith: { bundler: 'esbuild', version: '0.27.2' }, executable: { exports: ['renderSurface'] },
                     hostUiApiRange: '^1.0.0' }));
             return { pluginId: manifest.id, pluginVersion: manifest.version, packageName: `@happier-dev/plugins-${packageId}`,
@@ -1590,6 +1592,61 @@ describe('Plugin Account Availability reader', () => {
         expect(action?.secretInputPaths).toEqual(['tone']);
     });
 
+    it('resolves Account Action and Resource slots with the same contribution ID on different artifacts', () => {
+        const actionId = 'resources/status';
+        const resourceId = 'status';
+        const makeGraph = (artifactId: string, digest: string) => {
+            const entry = `react-native/${artifactId}/entry.cjs.bundle`;
+            return PluginUiArtifactsManifestEntryV2Schema.parse({
+                artifactId, tier: 'reactNative', entry, digest,
+                files: [{ relativePath: entry, digest, byteSize: 1 }],
+                builtWith: { bundler: 'esbuild', version: '1.0.0' },
+                executable: { exports: ['activate'] }, hostUiApiRange: '^1.0.0',
+            });
+        };
+        const actionGraph = makeGraph('account-actions', artifactDigest);
+        const resourceGraph = makeGraph('account-resources', `sha256:${'d'.repeat(64)}`);
+        const current = intentRead();
+        const release = current.release!;
+        const manifest = PluginPortableReleaseManifestV1Schema.parse({
+            ...release.normalizedManifest,
+            contributes: {
+                actions: [{
+                    id: actionId, title: 'Read', scopes: ['global'], surfaces: ['ui'],
+                    placementBindings: [], dangerLevel: 'safe',
+                    execution: { target: 'account', account: { artifactId: actionGraph.artifactId, exportName: 'activate' } },
+                    inputSchema: { type: 'object' }, resultSchema: { type: 'object' },
+                }],
+                resources: [{
+                    id: resourceId, source: 'dynamic', scope: 'session', kind: 'config', contentType: 'application/json',
+                    execution: { target: 'account', account: { artifactId: resourceGraph.artifactId, exportName: 'activate' } },
+                }],
+            },
+        });
+        const response = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({
+            ...current,
+            release: {
+                ...release,
+                normalizedManifest: manifest,
+                uiSlots: [actionGraph, resourceGraph].map(artifactGraph => ({
+                    contributionId: actionId, artifactId: artifactGraph.artifactId, tier: artifactGraph.tier,
+                    platform: 'web', artifactDigest: artifactGraph.digest,
+                    hostUiApiRange: artifactGraph.hostUiApiRange, artifactGraph,
+                })),
+            },
+            uiArtifacts: [],
+        });
+        const store = createPluginAccountAvailabilityReaderStore();
+        store.replace({ scope, snapshot: snapshot({ intentReads: [{ pluginId: manifest.id, response }], materializations: [], snapshots: [] }) });
+        const projection = store.bind(scope).readAccountUiProjection();
+        if (!projection) throw new Error('Missing published Account UI');
+        const targets = resolveProjectedPluginUiClientExecutables({ actionProjection: { projection }, platform: 'web' });
+        expect(targets.find(entry => entry.artifactGraph.artifactId === actionGraph.artifactId)?.actions)
+            .toEqual([expect.objectContaining({ id: actionId })]);
+        expect(targets.find(entry => entry.artifactGraph.artifactId === resourceGraph.artifactId)?.contributes.resources)
+            .toEqual([expect.objectContaining({ id: resourceId })]);
+    });
+
     it.each([
         { target: 'account', actionId: 'read', resourceSlot: 'resources/status' },
         { target: 'client', actionId: 'read', resourceSlot: 'resources/status' },
@@ -1775,7 +1832,7 @@ describe('Plugin Account Availability reader', () => {
 
     it('classifies a fleet census with linear rather than quadratic read cost', () => {
         const absent = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({ ...intentRead(), intent: null, release: null, uiArtifacts: [] });
-        const measure = (count: number) => {
+        const createCensus = (count: number) => {
             const base = snapshot().materializations[0]!;
             const rows = Array.from({ length: count }, (_, index) => ({ ...base,
                 machineId: `machine-${index}`, materializationId: `install-${index}`,
@@ -1783,21 +1840,31 @@ describe('Plugin Account Availability reader', () => {
             const reader = createPluginAccountAvailabilityReader({ scope, snapshot: snapshot({
                 intentReads: [{ pluginId: base.pluginId, response: absent }], materializations: rows, snapshots: [],
             }) });
-            // Warm both the real classification and its immutable snapshot projection.
-            reader.classifyRelease(rows[0]!);
-            let unexpected = 0;
+            return () => {
+                let unexpected = 0;
+                for (let pass = 0; pass < 4; pass += 1) for (const row of rows) {
+                    if (reader.classifyRelease(row).releaseContent !== 'unknown') unexpected += 1;
+                }
+                return unexpected;
+            };
+        };
+        const smallCensus = createCensus(500);
+        const largeCensus = createCensus(2_000);
+        // Warm both census sizes before comparing read cost, after projection construction.
+        expect(smallCensus()).toBe(0);
+        expect(largeCensus()).toBe(0);
+        const measure = (classify: () => number) => {
             const start = performance.now();
-            for (let pass = 0; pass < 4; pass += 1) for (const row of rows) {
-                if (reader.classifyRelease(row).releaseContent !== 'unknown') unexpected += 1;
-            }
+            const unexpected = classify();
             const elapsed = performance.now() - start;
             expect(unexpected).toBe(0);
             return elapsed;
         };
         // The live QA Account has 1,889 installations. Compare scaling at that
         // order of magnitude instead of imposing a machine-specific time limit.
-        const small = Math.min(...Array.from({ length: 3 }, () => measure(500)));
-        const large = Math.min(...Array.from({ length: 3 }, () => measure(2_000)));
+        const samples = Array.from({ length: 3 }, () => ({ small: measure(smallCensus), large: measure(largeCensus) }));
+        const small = Math.min(...samples.map(sample => sample.small));
+        const large = Math.min(...samples.map(sample => sample.large));
         expect(large / small).toBeLessThan(8);
     });
 
@@ -2904,7 +2971,7 @@ describe('Plugin Account Availability reader', () => {
             hostBundledUi: [{
                 pluginId: manifest.id,
                 pluginVersion: manifest.version,
-                displayName: manifest.displayName,
+                displayName: typeof manifest.displayName === 'string' ? manifest.displayName : manifest.displayName.fallback,
                 packageName: '@happier-dev/plugins-fixture',
                 normalizedManifest: declaredManifest,
                 entriesById: {},
@@ -2916,10 +2983,10 @@ describe('Plugin Account Availability reader', () => {
             kind: 'available', availabilityCursor: 42,
         });
         expect(readerFor(true).readCurrentAccountDataCapability({ pluginId: manifest.id }).kind).toBe('unavailable');
-        const optionalStorage = {
+        const optionalStorage = PluginPortableReleaseManifestV1Schema.parse({
             ...manifest,
             hostAccess: { required: [], optional: manifest.hostAccess.required },
-        };
+        });
         expect(readerFor(false, optionalStorage).readCurrentAccountDataCapability({ pluginId: manifest.id }).kind).toBe('unavailable');
     });
 

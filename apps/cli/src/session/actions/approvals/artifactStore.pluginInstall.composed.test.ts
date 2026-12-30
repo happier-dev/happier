@@ -105,6 +105,7 @@ vi.mock('@/configuration', () => ({ configuration: {
   activeServerDir: '/tmp/happier-plugin-approval-test',
   settingsFile: '/tmp/happier-plugin-approval-test/settings.json',
   buildDefaultProfile: {},
+  readHomeClientCertificateForUrl: () => undefined,
   organizationPolicy: { status: 'absent' },
 } }));
 

@@ -110,14 +110,14 @@ function load(key: string, entry: Entry): Promise<void> {
     return entry.loading;
 }
 
-async function persist(key: string, entry: Entry): Promise<void> {
+async function persist(key: string, entry: Entry, append: readonly AttachmentDraft[] = EMPTY_DRAFTS): Promise<void> {
     if (!entry.scope) return;
     const scope = entry.scope;
     await load(key, entry);
     if (entry.loadError) throw entry.loadError;
     try {
         const { writeAttachmentDraftRecord } = await import('./attachmentDraftPersistence');
-        await writeAttachmentDraftRecord(key, scope, entry.drafts);
+        await writeAttachmentDraftRecord(key, scope, append.length === 0 ? entry.drafts : [...entry.drafts, ...append]);
     } catch (error) {
         const { t } = await import('@/text');
         const failureCause = projectActionFailureCauseV1(error, 'attachment.draft.persist');
@@ -158,6 +158,22 @@ function save(key: string, entry: Entry): void {
     })());
 }
 
+/** Save admitted sources before the composer publishes references to them. */
+export function appendDurableAttachmentDraftsForKey(key: string, drafts: readonly AttachmentDraft[]): Promise<void> {
+    const entry = entryFor(key);
+    const previous = entry.saving;
+    const saving = (async () => {
+        await previous?.catch(() => {});
+        await persist(key, entry, drafts);
+        entry.drafts = [...entry.drafts, ...drafts];
+        notify(key, 'changed');
+    })();
+    // A refused append had no in-memory effect. The delivery receives the
+    // refusal directly. Only a previous ordinary save can still need recovery.
+    observeSave(key, entry, saving.catch(() => previous));
+    return saving;
+}
+
 export async function loadAttachmentDraftsForKey(key: string): Promise<void> {
     const entry = entryFor(key);
     await load(key, entry);
@@ -188,28 +204,33 @@ export async function flushAttachmentDraftsForKey(key: string, retryFailedSave =
 export function moveAttachmentDraftsForKey(fromKey: string, toKey: string): Promise<void> {
     if (fromKey === toKey) return flushAttachmentDraftsForKey(toKey);
     const releaseSource = retainAttachmentDraftsForKey(fromKey);
-    const releaseDestination = retainAttachmentDraftsForKey(toKey);
-    const sourceReady = flushAttachmentDraftsForKey(fromKey);
     const source = entryFor(fromKey);
+    const carried = flushAttachmentDraftsForKey(fromKey).then(() => source.drafts);
+    return preserveAttachmentDraftsForKey(toKey, carried).then(async () => {
+        // Retire only sources accepted by the durable destination.
+        settleAttachmentDraftsForKey(fromKey, await carried);
+    }).finally(releaseSource);
+}
+
+/** Preserve a submitted occurrence alongside any newer destination intake. */
+export function preserveAttachmentDraftsForKey(
+    toKey: string,
+    drafts: readonly AttachmentDraft[] | Promise<readonly AttachmentDraft[]>,
+): Promise<void> {
+    const releaseDestination = retainAttachmentDraftsForKey(toKey);
     const destination = entryFor(toKey);
     const previousSave = destination.saving;
     const moving = (async () => {
-        await Promise.all([sourceReady, load(toKey, destination), previousSave]);
+        // Persist the full merged snapshot even if an earlier destination write failed.
+        const [carried] = await Promise.all([drafts, load(toKey, destination), previousSave?.catch(() => {})]);
         if (destination.loadError) throw destination.loadError;
-        const carried = source.drafts;
         const destinationIds = new Set(destination.drafts.map(draft => draft.id));
         destination.drafts = [...carried.filter(draft => !destinationIds.has(draft.id)), ...destination.drafts];
         notify(toKey, 'changed');
         await persist(toKey, destination);
-        // Retire only sources accepted by the destination. Its durable write
-        // precedes this cleanup, which follows the source's existing save queue.
-        settleAttachmentDraftsForKey(fromKey, carried);
     })();
     observeSave(toKey, destination, moving);
-    return moving.finally(() => {
-        releaseSource();
-        releaseDestination();
-    });
+    return moving.finally(releaseDestination);
 }
 
 /** A delivery owns the exact sources from preparation through receipt settlement. */

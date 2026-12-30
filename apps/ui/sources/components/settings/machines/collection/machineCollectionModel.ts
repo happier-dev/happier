@@ -16,8 +16,8 @@ import { isManagedMachineBootstrapIncomplete } from '@/sync/domains/actionOperat
 import type { ManagedMachinePresetListEntryV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 import { readManagedMachineIncludedHours } from '@/sync/ops/machines/managedMachineReadBasis';
 import { canPresentManagedMachineControl, canStartManagedMachine, canRetryManagedInstallation, describeManagedCreation, isManagedCloudComputer, isManagedMachineListArchived, managedMachineEnrolledDetailId,
-    isManagedMachineBeingDeleted, managedReceiptPowerIntents, readManagedDeletionController } from '../managed/managedCreationPresentation';
-import { describeManagedProvisionerKind, readManagedProvisionerDescriptor } from '../managed/managedProvisionerKind';
+    isManagedMachineBeingDeleted, managedReceiptPowerIntents, readManagedDeletionController, readManagedMachineRetentionCapabilities } from '../managed/managedCreationPresentation';
+import { describeManagedProvisionerKind } from '../managed/managedProvisionerKind';
 import { describeCloudComputerPayer } from '../managed/cloudComputerPresentation';
 import { describeRetention, isDeleteNobodyCarriesOut, isManagedMachineLeftToItsPerson, retentionParking } from '../managed/managedRetentionPresentation';
 import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
@@ -91,6 +91,7 @@ type MachineCollectionRowPresentation = Readonly<{
     lastSeenAt?: number;
     /** A machine issue the person needs to see in the row. */
     reason: string | null;
+    pairingRequired?: true;
     enrollmentRecovery?: MachineEnrollmentRecovery;
     ownership: string | null;
     /** Whose machine it is, when someone shared it with you (their display name). */
@@ -214,8 +215,7 @@ function readCloudFacts(machine: ManagedMachineV1, input: Readonly<{
     const manages = canPresentManagedMachineControl(input.accountId, machine, controller);
     if (!manages && !canStartManagedMachine(input.accountId, machine, controller)) return undefined;
     const provider = machine.launch?.provider;
-    const supported = machine.reviewedFacts?.retentionCapabilities.supportedIntents
-        ?? (provider ? readManagedProvisionerDescriptor(provider)?.retention.supportedIntents : undefined) ?? [];
+    const supported = readManagedMachineRetentionCapabilities(machine)?.supportedIntents ?? [];
     const power = machine.creationState === 'active' ? managedReceiptPowerIntents(machine, supported, input.enrolled)[0] : undefined;
     // Who pays and when it stops is for whoever manages it.
     if (!manages) return power === 'start' || power === 'resume' ? { managedId: machine.id, power } : undefined;
@@ -373,7 +373,9 @@ export function buildMachineCollection(input: Omit<MachinePresetCollectionInput,
                     online: presence.online,
                     status: presence.status,
                     presence: presence.label,
-                    reason: describeMachineLockedReason(machine) ?? resolveSessionCliVersionNotice({
+                    ...(machine.pairingRequired ? { pairingRequired: machine.pairingRequired } : {}),
+                    reason: machine.pairingRequired ? t('machineDetailPage.pairAgain.signedOut')
+                        : describeMachineLockedReason(machine) ?? resolveSessionCliVersionNotice({
                         machineVersion: machine.metadata?.happyCliVersion,
                         machineLabel: title,
                     })?.title ?? null,

@@ -7,6 +7,8 @@
  * evaluates first holding `undefined`, so the two shared strings are declared once here and both
  * modules import them.
  */
-export const AZURE_DEVOPS_PLUGIN_ID = 'happier.scm.forge.azure-devops';
+import { FORGE_REVIEW_PUBLICATION_ACTIONS_V1 } from '@happier-dev/plugin-sdk/reviews';
+
+export const AZURE_DEVOPS_PLUGIN_ID = FORGE_REVIEW_PUBLICATION_ACTIONS_V1.azureDevOps.pluginId;
 export const AZURE_DEVOPS_PULL_REQUEST_EVENT_ID = 'automation/pull-request-lifecycle-v1';
 export const AZURE_DEVOPS_SCM_HOSTING_PROVIDER_LOCAL_ID = 'azure-devops';

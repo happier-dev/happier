@@ -110,7 +110,7 @@ async function mountHome(rows: readonly Record<string, unknown>[]) {
 }
 
 describe('DESIGN-C2 unified 7-starter and anchored New design popover flow', () => {
-  it.each([['Choose image', 'image'], ['Capture app window', 'window']])('hands off %s through the saved Session destination', async (label, mediaSource) => {
+  it.each([['Image', 'image'], ['App', 'window']])('hands off %s through the saved Session destination', async (label, mediaSource) => {
     const view = await mountHome([]);
     await view.pressStarting('Redesign a live page');
     await view.pressStarting(label, 'radio');

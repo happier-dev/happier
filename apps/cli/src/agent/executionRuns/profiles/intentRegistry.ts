@@ -11,7 +11,12 @@ import { PluginSourceCustodyV1Schema, pluginSourceCustodyV1Equal } from '@happie
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { ReviewEngineScope } from '@happier-dev/protocol/reviews/reviewEngines';
-import { readReviewEngineOptionsV1 } from '@happier-dev/protocol/reviews/reviewStart';
+import {
+  projectReviewRunnerOptionContextV1,
+  readHiddenReviewRunnerOptionPathsV1,
+  readReviewEngineOptionsV1,
+} from '@happier-dev/protocol/reviews/reviewStart';
+import { readPersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 
 import type { ExecutionRunIntentProfile } from './ExecutionRunIntentProfile';
@@ -244,6 +249,16 @@ function withDescriptorBehavior(
         : input && typeof input === 'object' && !Array.isArray(input)
         && 'engines' in input && input.engines && typeof input.engines === 'object' && !Array.isArray(input.engines)
         ? (input.engines as Record<string, unknown>)[agentId] : undefined;
+      if (baseProfile.intent === 'review' && descriptor.optionsInputHints) {
+        const target = readPersistedBackendTargetRefV2(params.request.backendTarget);
+        const context = projectReviewRunnerOptionContextV1(params.request,
+          target.kind === 'agent' && 'identity' in target ? target.identity : options.resolveAgentIdentity?.(agentId),
+          params.hasExplicitReviewRunnerBinding);
+        if (readHiddenReviewRunnerOptionPathsV1(descriptor.optionsInputHints, engineOptions, context).length > 0) {
+          return failProfileSelection('execution_run_profile_options_invalid',
+            `Engine options do not match the reviewer for execution-run profile '${ownedDescriptor.qualifiedId}'`);
+        }
+      }
       if (descriptor.optionsSchema) {
         const validate = compilePluginJsonSchema(descriptor.optionsSchema);
         if (!isValidPluginJsonSchemaValue(validate, engineOptions === undefined ? {} : engineOptions)) {

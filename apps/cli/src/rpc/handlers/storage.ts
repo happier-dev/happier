@@ -32,8 +32,8 @@ import type { ActionId } from '@happier-dev/protocol/actions';
 import { isExternalSessionProviderFailureError } from '@/session/external/providerOps';
 import { LOCAL_HISTORY_ACTION } from '@happier-dev/protocol/actions/specs/localHistoryActionIdsV1';
 import {
-    LocalHistoryDueListInputV1Schema,
-    LocalHistoryItemsInputV1Schema, LocalHistoryRetentionSetInputV1Schema, LocalHistorySessionsListInputV1Schema,
+    LocalHistoryCleanupPreviewInputV1Schema, LocalHistoryCleanupSetInputV1Schema, LocalHistoryDueListInputV1Schema,
+    LocalHistoryItemsInputV1Schema, LocalHistoryManagementCapabilityV1Schema, LocalHistoryRetentionSetInputV1Schema, LocalHistorySessionsListInputV1Schema,
     LocalHistoryStatusInputV1Schema, type LocalHistorySessionRowV1,
 } from '@happier-dev/protocol/storage/localHistoryV1';
 
@@ -121,10 +121,12 @@ function projectSummary(summary: HappierStorageSummaryV1, canManage: boolean): H
         wholeDisk: { enabled: false, scans: [] } };
 }
 
-function projectLocalHistoryRows<T extends Readonly<{ rows: LocalHistorySessionRowV1[] }>>(
-    result: T, actor: StorageOperationActor,
-): T {
-    if (actor.accountId === actor.custodianAccountId) return result;
+async function projectLocalHistoryRows<T extends Readonly<{ rows: LocalHistorySessionRowV1[] }>>(
+    read: () => Promise<T>, isCustodian: boolean, linkedOnly?: boolean,
+): Promise<T> {
+    if (linkedOnly && !isCustodian) throw new RpcError('Machine access denied', RPC_ERROR_CODES.FORBIDDEN);
+    const result = await read();
+    if (isCustodian) return result;
     // Link lookup uses the daemon's custodian Account credentials. Manage
     // admits the native Machine records, but does not grant that Account's Sessions.
     return { ...result, rows: result.rows.map(({ externalSource: _externalSource, ...row }) => ({ ...row, linkedSessionId: null })) };
@@ -135,7 +137,8 @@ async function callStorageOwner<T>(invoke: () => Promise<T>, beforeDisclosure: (
     catch (error) {
         if (isExternalSessionProviderFailureError(error)) throw new RpcError(error.code, error.code);
         if (typeof error === 'object' && error !== null && 'code' in error
-            && typeof error.code === 'string' && error.code.startsWith('local_history_')) {
+            && typeof error.code === 'string' && (error.code.startsWith('local_history_')
+                || LocalHistoryManagementCapabilityV1Schema.safeParse({ allowed: false, reason: error.code }).success)) {
             throw new RpcError(error.code, error.code);
         }
         if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'unauthorized') {
@@ -244,40 +247,50 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
         const request = MachineStorageWatchInputV1Schema.parse(raw);
         const access = admission(request, context);
         const signal = context?.signal;
-        return callStorageOwner(async (): Promise<MachineStorageWatchResultV1> => {
-            const [actor, service] = await Promise.all([
-                readActor(access, context), options.getService(access.target),
-            ]);
-            const releaseHistory = access.canManage && request.agentSessions ? await service.retainAgentSessionsView(signal) : undefined;
-            try {
-                await access.assertCurrent();
-                const cursor = request.sinceRevision ?? service.revision();
-                const storageOpen = request.storageOpen === true;
-                const opening = request.sinceRevision === undefined;
-                const measured = await service.waitForWatchMeasurement(storageOpen, opening, signal);
-                // Acknowledge a clean opening before parking subsequent watches on their cursor.
-                if (measured || (storageOpen && opening)) {
-                    return { changed: true, summary: projectSummary(await service.summary({ actor, signal }), access.canManage) };
+        const opening = request.sinceRevision === undefined;
+        let settleHistory: ((handoff: boolean) => void) | undefined;
+        let handoff = false;
+        try {
+            const result = await callStorageOwner(async (): Promise<MachineStorageWatchResultV1> => {
+                const [actor, service] = await Promise.all([
+                    readActor(access, context), options.getService(access.target),
+                ]);
+                try {
+                    await access.assertCurrent();
+                    if (access.canManage && request.agentSessions) settleHistory = await service.retainAgentSessionsView(opening, signal);
+                    const cursor = request.sinceRevision ?? service.revision();
+                    const storageOpen = request.storageOpen === true;
+                    const measured = await service.waitForWatchMeasurement(storageOpen, opening, signal);
+                    // Acknowledge a clean opening before parking subsequent watches on their cursor.
+                    if (measured || (storageOpen && opening)) {
+                        return { changed: true, summary: projectSummary(await service.summary({ actor, signal }), access.canManage) };
+                    }
+                    const parked = await parkWatch({
+                        isNewer: () => service.revision() !== cursor,
+                        read: async () => {
+                            await service.waitForWatchMeasurement(storageOpen, false, signal);
+                            return service.summary({ actor, signal });
+                        },
+                        subscribe: service.subscribe, signal,
+                    });
+                    if (!parked.changed) return { changed: false };
+                    return { changed: true, summary: projectSummary(await parked.snapshot, access.canManage) };
+                } catch (error) {
+                    if (signal?.aborted) return { changed: false };
+                    throw error;
                 }
-                const parked = await parkWatch({
-                    isNewer: () => service.revision() !== cursor,
-                    read: async () => {
-                        await service.waitForWatchMeasurement(storageOpen, false, signal);
-                        return service.summary({ actor, signal });
-                    },
-                    subscribe: service.subscribe, signal,
-                });
-                if (!parked.changed) return { changed: false };
-                return { changed: true, summary: projectSummary(await parked.snapshot, access.canManage) };
-            } catch (error) {
-                if (signal?.aborted) return { changed: false };
-                throw error;
-            } finally { releaseHistory?.(); }
-        }, access.assertCurrent);
+            }, access.assertCurrent);
+            handoff = result.changed && !signal?.aborted;
+            return result;
+        } finally {
+            settleHistory?.(handoff);
+        }
     });
     function registerOperation<I extends Readonly<{ serverId?: string; machineId: string; skipCleanup?: boolean; storageOpen?: true }>, O>(
         method: string, requestSchema: Readonly<{ parse(raw: unknown): I }>,
-        invoke: (service: StorageService, request: I, options: Readonly<{ actor: StorageOperationActor; signal?: AbortSignal }>) => Promise<O>,
+        invoke: (service: StorageService, request: I, options: Readonly<{
+            actor: StorageOperationActor; isCustodian: boolean; signal?: AbortSignal;
+        }>) => Promise<O>,
         manageOnly = false, effect = false, removalActionId?: ActionId,
     ) {
         register(method, async (raw, context) => {
@@ -300,7 +313,7 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
                         serverId: access.target.serverId });
                     const outcome = await runHostActionOperation(options.observeActionExecution, {
                         actionId: removalActionId, input: request, context: actionContext,
-                        execute: async current => ({ ok: true, result: await invoke(service, request, { actor: { ...actor,
+                        execute: async current => ({ ok: true, result: await invoke(service, request, { isCustodian: access.isCustodian, actor: { ...actor,
                             removalContext: { ingress: context, context: current, operation: requireProjectCheckoutRemovalOperation(current),
                                 skipCleanup: request.skipCleanup === true },
                         } }) }),
@@ -309,7 +322,7 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
                     return outcome.result;
                 }
                 if (request.storageOpen) await service.waitForActiveMeasurement(context?.signal);
-                return invoke(service, request, { actor, ...(effect ? {} : { signal: context?.signal }) });
+                return invoke(service, request, { actor, isCustodian: access.isCustodian, ...(effect ? {} : { signal: context?.signal }) });
             }, effect ? access.assertTarget : access.assertCurrent);
             return result;
         });
@@ -320,13 +333,17 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
         return history;
     }
     registerOperation(LOCAL_HISTORY_ACTION.status, LocalHistoryStatusInputV1Schema,
-        async (service, request, { signal }) => (await requireLocalHistory(service)).status(request, signal), true);
+        (service, request, { signal }) => service.localHistoryStatus(request, signal), true);
+    registerOperation(LOCAL_HISTORY_ACTION.preview, LocalHistoryCleanupPreviewInputV1Schema,
+        (service, request, operation) => service.localHistoryCleanupPreview(request, operation), true);
+    registerOperation(LOCAL_HISTORY_ACTION.setCleanup, LocalHistoryCleanupSetInputV1Schema,
+        (service, request, operation) => service.localHistoryCleanupSet(request, operation), true, true);
     registerOperation(LOCAL_HISTORY_ACTION.due, LocalHistoryDueListInputV1Schema,
-        async (service, request, { actor, signal }) =>
-            projectLocalHistoryRows(await (await requireLocalHistory(service)).due(request, signal), actor), true);
+        (service, request, { isCustodian, signal }) =>
+            projectLocalHistoryRows(async () => (await requireLocalHistory(service)).due(request, signal), isCustodian), true);
     registerOperation(LOCAL_HISTORY_ACTION.list, LocalHistorySessionsListInputV1Schema,
-        async (service, request, { actor, signal }) =>
-            projectLocalHistoryRows(await (await requireLocalHistory(service)).list(request, signal), actor), true);
+        (service, request, { isCustodian, signal }) =>
+            projectLocalHistoryRows(async () => (await requireLocalHistory(service)).list(request, signal), isCustodian, request.linked), true);
     registerOperation(LOCAL_HISTORY_ACTION.keep, LocalHistoryItemsInputV1Schema,
         async (service, request, { signal }) => (await requireLocalHistory(service)).keep(request, signal), true, true);
     registerOperation(LOCAL_HISTORY_ACTION.letGo, LocalHistoryItemsInputV1Schema,

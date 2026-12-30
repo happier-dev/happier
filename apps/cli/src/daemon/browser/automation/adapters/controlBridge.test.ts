@@ -34,6 +34,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionExecutorBoundaryFixture } from '../../../../../../../packages/tests/src/testkit/actionExecutorBoundary';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { createTestWorkflowCoordinator, createInMemoryWorkflowCoordinatorStore } from '../../../workflows/workflowCoordinator.testkit';
 import { createBrowserDaemonRuntimeActionExecutor } from '../../actions/runtimeActionExecutor';
 import { createConfidentialSecretFillExecutor } from '../../../surfaces/confidentialSecretFill';
 import axios from 'axios';
@@ -103,7 +104,7 @@ async function inputSettlementBoundary(
       }
       const result = command.method === 'Target.createTarget' ? { targetId: HANDLE.targetId }
         : command.method === 'Target.attachToTarget' ? { sessionId: HANDLE.sessionId }
-        : command.method === 'Page.getFrameTree' ? { frameTree: { frame: { id: 'main-frame' } } }
+        : command.method === 'Page.getFrameTree' ? { frameTree: { frame: { id: 'main-frame', loaderId: 'opened-document', url: 'https://example.test/' } } }
         : command.method === 'Page.createIsolatedWorld' ? { executionContextId: 7 }
         : command.method === 'DOMSnapshot.captureSnapshot' ? createSnapshotMaskingFixture()
         : command.method === 'Runtime.evaluate' ? cdpEvaluateValue(command.params?.expression === browserContextSensitiveFieldsExpression
@@ -158,7 +159,7 @@ it('activates only the unique submit control on the reviewed Browser generation 
     type = 'submit';
     disabled = false;
     matches(selector: string) { return selector === ':disabled' && this.disabled; }
-    getClientRects() { return [{}]; }
+    getClientRects() { return [{ width: 10, height: 10 }]; }
     click() { delivered.push(field.value); }
   }
   class HTMLInputElement extends HTMLElement {
@@ -172,6 +173,7 @@ it('activates only the unique submit control on the reviewed Browser generation 
   let buttons = [button];
   const boundary = await inputSettlementBoundary(expression => runInNewContext(expression, {
     HTMLElement, HTMLInputElement, HTMLButtonElement, HTMLTextAreaElement,
+    getComputedStyle: () => ({ visibility: 'visible' }),
     document: { querySelectorAll: (selector: string) => selector === '#recipient' ? [field] : buttons },
   }));
   const payload = { reviewedClick: { locator: '#submit', field: { locator: '#recipient', value: 'reviewed@example.test' } } };
@@ -188,7 +190,7 @@ it('activates only the unique submit control on the reviewed Browser generation 
     field.value = 'reviewed@example.test';
     await expect(click(boundary.readGeneration() + 1)).resolves.toMatchObject({ status: 'failed', errorCode: 'stale_navigation' });
     buttons = [button, new HTMLButtonElement()];
-    await expect(click()).resolves.toMatchObject({ status: 'failed', errorCode: 'selector_not_found' });
+    await expect(click()).resolves.toMatchObject({ status: 'failed', errorCode: 'selector_ambiguous' });
     buttons = [button];
     button.disabled = true;
     await expect(click()).resolves.toMatchObject({ status: 'failed', errorCode: 'policy_denied' });
@@ -216,7 +218,7 @@ function confidentialBoundary(nativeObservation?: 'not_observable' | 'unknown') 
   const listeners = new Set<BrowserSidecarCdpEventSubscriber>();
   const state = { generation: 3, documentId: 'document', origin: 'https://example.test', fieldId: 41,
     focused: true, allowFocus: true, inserted: false, failInsert: false, submitted: false, controlId: 51, stableLocator: '#password', viewOpen: true,
-    empty: false, originalConnected: true,
+    empty: false, originalConnected: true, duplicateField: false, duplicateSubmit: false,
     beforeCommand: (_method: string, _params?: Record<string, unknown>) => {} };
   // The network boundary executes the actual isolated-world function; no internal target proof
   // or fill implementation is mocked. Instance overrides model hostile page-world hooks.
@@ -224,6 +226,7 @@ function confidentialBoundary(nativeObservation?: 'not_observable' | 'unknown') 
     get isConnected() { return state.originalConnected; }
     get ownerDocument(): object { return documentValue; }
     getAttribute(name: string) { return name === 'id' ? this.id : null; }
+    getClientRects() { return [{ width: 10, height: 10 }]; }
     id = '';
     tagName = 'INPUT';
     textContent = '';
@@ -238,18 +241,24 @@ function confidentialBoundary(nativeObservation?: 'not_observable' | 'unknown') 
     type = 'password';
   }
   class NativeTextarea extends NativeInput {}
-  class NativeButton extends NativeHTMLElement { disabled = false; tagName = 'BUTTON'; }
+  class NativeButton extends NativeHTMLElement {
+    disabled = false;
+    tagName = 'BUTTON';
+    matches(selector: string) { return selector === ':disabled' && this.disabled; }
+  }
   const field = new NativeInput(); field.id = 'password';
   const control = new NativeButton(); control.id = 'submit';
   const other = new NativeInput(); other.id = 'other';
   const body = new NativeHTMLElement(); body.tagName = 'BODY';
+  const duplicateField = new NativeInput(); duplicateField.id = field.id;
+  const duplicateSubmit = new NativeButton(); duplicateSubmit.id = control.id;
   const documentValue = {
     get activeElement() { return state.focused ? field : body; },
     hasFocus: () => true,
     querySelector: (selector: string) => selector === '#password' || selector === 'input[type="password"]'
       ? field : selector === '#submit' ? control : selector === '#other' ? other : null,
-    querySelectorAll: (selector: string) => selector === state.stableLocator ? [field]
-      : selector === '#submit' ? [control] : selector === '#other' ? [other] : [],
+    querySelectorAll: (selector: string) => selector === state.stableLocator ? (state.duplicateField ? [field, duplicateField] : [field])
+      : selector === '#submit' ? (state.duplicateSubmit ? [control, duplicateSubmit] : [control]) : selector === '#other' ? [other] : [],
   };
   Object.defineProperty(field, 'value', { get() { throw new Error('Page value getter must not run'); },
     set() { throw new Error('Page value setter must not run'); } });
@@ -262,9 +271,9 @@ function confidentialBoundary(nativeObservation?: 'not_observable' | 'unknown') 
       const entry = argument as { objectId?: string; value?: unknown };
       return entry.objectId ? nodes[entry.objectId] : entry.value;
     }) : [];
-    return Function('document', 'location', 'Element', 'HTMLElement', 'HTMLInputElement',
+    return Function('document', 'getComputedStyle', 'location', 'Element', 'HTMLElement', 'HTMLInputElement',
       'HTMLTextAreaElement', 'HTMLButtonElement', 'Event', 'EventTarget', 'CSS', 'receiver', 'args',
-      `return (${String(params?.functionDeclaration)}).apply(receiver, args);`)(documentValue,
+      `return (${String(params?.functionDeclaration)}).apply(receiver, args);`)(documentValue, () => ({ visibility: 'visible' }),
       { get origin() { return state.origin; } }, NativeElement, NativeHTMLElement, NativeInput,
       NativeTextarea, NativeButton, Event, EventTarget, { escape: (value: string) => value }, nodes[String(params?.objectId)], args);
   }
@@ -278,7 +287,7 @@ function confidentialBoundary(nativeObservation?: 'not_observable' | 'unknown') 
         return cdpEvaluateValue(Function('document', `return ${String(params.expression)};`)(documentValue));
       }
       const expression = String(params?.expression);
-      const element: unknown = Function('document', `return ${expression};`)(documentValue);
+      const element: unknown = Function('document', 'getComputedStyle', `return ${expression};`)(documentValue, () => ({ visibility: 'visible' }));
       nodes.active = documentValue.activeElement;
       const objectId = expression === 'document.activeElement' ? 'active'
         : element === field ? 'field' : element === control ? 'control' : element === other ? 'other' : undefined;
@@ -368,6 +377,7 @@ type FakeBridgeElement = Readonly<{
   innerText: string;
   children: readonly FakeBridgeElement[];
   getAttribute(name: string): string | null;
+  hasAttribute(name: string): boolean;
   getBoundingClientRect(): Readonly<{ left: number; top: number; width: number; height: number }>;
   getClientRects(): readonly Readonly<{ left: number; top: number; width: number; height: number }>[];
   scrollIntoView(): void;
@@ -391,6 +401,9 @@ function bridgeElement(input: Readonly<{
     getAttribute(name) {
       return input.attributes?.[name] ?? null;
     },
+    hasAttribute(name) {
+      return input.attributes?.[name] !== undefined;
+    },
     getBoundingClientRect() {
       return input.rect;
     },
@@ -407,7 +420,20 @@ function bridgeElement(input: Readonly<{
 }
 
 function evaluateBridgeExpression(expression: string, documentValue: Readonly<{ querySelectorAll(selector: string): readonly FakeBridgeElement[] }>): unknown {
-  return Function('document', 'getComputedStyle', `return ${expression};`)(documentValue, () => ({ visibility: 'visible' }));
+  class PageElement {
+    static [Symbol.hasInstance](element: unknown): boolean {
+      return !!element && typeof element === 'object' && 'tagName' in element;
+    }
+  }
+  class PageSelectElement {
+    static [Symbol.hasInstance](element: unknown): boolean {
+      return element instanceof PageElement && (element as FakeBridgeElement).tagName === 'SELECT';
+    }
+  }
+  const getComputedStyle = () => ({ visibility: 'visible', getPropertyValue: () => 'none' });
+  return Function('document', 'getComputedStyle', 'window', 'Element', 'HTMLElement', 'HTMLSelectElement', `return ${expression};`)(
+    documentValue, getComputedStyle, { getComputedStyle }, PageElement, PageElement, PageSelectElement,
+  );
 }
 
 function cdpEvaluateValue(value: unknown): Readonly<{ result: { type: string; value: unknown } }> {
@@ -684,11 +710,13 @@ describe('control adapter automation transport bridge', () => {
       ...bridgeElement({ tagName: 'button', textContent: name, attributes: { 'aria-label': name },
         rect: { left: 0, top: 0, width: 40, height: 20 } }),
       id: `button-${index}`, nodeType: 1, parentElement: null,
+      matches: (selector: string) => selector === 'a,button,input,select,textarea,[role],h1,h2,h3,[aria-label]',
+      closest: () => null,
     }));
     const documentValue = { querySelectorAll: (selector: string) => selector.startsWith('#')
       ? nodes.filter(node => `#${node.id}` === selector) : nodes };
-    const boundary = await inputSettlementBoundary(expression => Function('document', 'window', 'CSS',
-      `return ${expression};`)(documentValue, { CSS: true }, { escape: String }));
+    const boundary = await inputSettlementBoundary(expression => Function('document', 'window',
+      `return ${expression};`)(documentValue, { CSS: { escape: String } }));
     const routes = createBrowserAutomationRoutes({ service: boundary.service });
     const query = (selector: string, automationRequestId: string) => routes.dispatch('browser.automation.queryElements', {
       v: 1, ...view, automationRequestId, requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'agent' }, navigationGeneration: 0,
@@ -1099,6 +1127,38 @@ describe('control adapter automation transport bridge', () => {
     }
   });
 
+  it('refuses duplicate protected fields and separately approved submit controls before any effect', async () => {
+    const { bridge, state, calls } = confidentialBoundary();
+    const request = { ...confidentialRequest, submit: { controlId: '51', locator: '#submit',
+      label: 'Sign in', consequence: 'Send credential' } };
+    const prepare = async () => {
+      const prepared = await bridge.prepareConfidentialFill!(request);
+      if ('status' in prepared) throw new Error('Expected confidential delivery setup');
+      return prepared;
+    };
+    const value = () => new TextEncoder().encode('fixture-credential');
+    const control = await prepare();
+    try {
+      expect(await control.fill(value()), JSON.stringify(calls.map(call => call.method))).toEqual({ status: 'filled', code: 'filled' });
+    } finally { await control.finish(); }
+    state.inserted = false;
+    state.duplicateField = true;
+    const ambiguous = await prepare();
+    try {
+      expect.soft(await ambiguous.fill(value())).toEqual({ status: 'refused', code: 'target_changed' });
+      expect.soft(state.inserted).toBe(false);
+    } finally { await ambiguous.finish(); }
+
+    state.duplicateField = false;
+    const clear = await prepare();
+    try {
+      expect(await clear.fill(value())).toEqual({ status: 'filled', code: 'filled' });
+      state.duplicateSubmit = true;
+      expect.soft(await clear.submit?.()).toEqual({ status: 'refused', code: 'submit_refused' });
+      expect.soft(state.submitted).toBe(false);
+    } finally { await clear.finish(); }
+  });
+
   it.each([false, true])('composes confidential delivery and observation hold through the real route/service/CDP owners (ambiguous=%s)', async ambiguous => {
     const { bridge, state, calls } = confidentialBoundary();
     state.failInsert = ambiguous;
@@ -1257,6 +1317,10 @@ describe('control adapter automation transport bridge', () => {
     const listeners = new Set<BrowserSidecarCdpEventSubscriber>();
     const { surface, calls } = fakeContextCapture(method => {
       if (method === 'Page.navigate') for (const listener of listeners) listener({ method: 'Page.javascriptDialogOpening', sessionId: HANDLE.sessionId, params: { type: 'alert', message: 'private' } });
+      if (method === 'Page.handleJavaScriptDialog') for (const listener of listeners) listener({
+        method: 'Page.frameNavigated', sessionId: HANDLE.sessionId,
+        params: { frame: { id: 'main-frame', loaderId: 'navigated-document', url: 'https://example.test' } },
+      });
       return {};
     });
     const boundary = { ...surface.transport, openPage: async () => HANDLE, dispatchBrowserCommand: async () => ({}), subscribeCdpEvents: (listener: BrowserSidecarCdpEventSubscriber) => { listeners.add(listener); return () => { listeners.delete(listener); }; } };
@@ -1384,6 +1448,180 @@ describe('control adapter automation transport bridge', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('watches the visible status and refuses a second visible match through the daemon route', async () => {
+    const status = (text: string, width = 10) => bridgeElement({
+      tagName: 'span', textContent: text, rect: { left: 0, top: 0, width, height: 10 },
+    });
+    let matches = [status('12')];
+    const { surface } = fakeContextCapture((_method, params) => cdpEvaluateValue(
+      evaluateBridgeExpression(String(params?.expression), { querySelectorAll: selector => selector === '.status' ? matches : [] }),
+    ));
+    const service = createBrowserAutomationDaemonService({ adapter: createBrowserAutomationCdpAdapter({
+      transport: createControlAdapterAutomationTransport({ adapter: controlAdapter(), contextCapture: surface }),
+    }) });
+    try {
+      const routes = createBrowserAutomationRoutes({ service });
+      const wait = async (label: string, since?: number) => BrowserAutomationActionResultV1Schema.parse(
+        await routes.dispatch('browser.automation.waitFor', {
+          ...view, v: 1, automationRequestId: 'watch-status-' + label, actionKind: 'waitFor', navigationGeneration: 0,
+          requestedBy: 'agent', requesterRef: { kind: 'account', id: 'tester' }, timeoutMs: 1000,
+          payload: { locator: '.status', condition: { kind: 'text_changed', since } },
+        }, { authority: 'account_automation' }),
+      );
+      const baseline = await wait('baseline');
+      expect(baseline).toMatchObject({ status: 'succeeded', resultSummary: { text: '12' } });
+      const revision = baseline.resultSummary.revision;
+      if (typeof revision !== 'number') throw new Error('Expected the observed status revision');
+      matches = [status('another row', 0), status('23')];
+      const changed = await wait('hidden-first', revision);
+      expect.soft(changed).toMatchObject({ status: 'succeeded', resultSummary: { text: '23' } });
+      const changeRevision = changed.resultSummary.revision;
+      if (typeof changeRevision !== 'number') throw new Error('Expected the changed status revision');
+      matches = [status('another visible row'), status('24')];
+      expect.soft(await wait('ambiguous', changeRevision)).toMatchObject({
+        status: 'failed', errorCode: 'selector_ambiguous', resultSummary: {},
+      });
+      matches = [status('24')];
+      expect(await wait('unique-again', changeRevision)).toMatchObject({ status: 'succeeded', resultSummary: { text: '24' } });
+    } finally { service.dispose(); }
+  });
+
+  it.each([
+    { kind: 'text', initial: 'ready', met: true, observed: 'ready' },
+    { kind: 'text', initial: 'pending', later: 'ready', met: true, observed: 'ready' },
+    { kind: 'text', initial: 'pending', met: false, observed: 'pending' },
+    { kind: 'visible', initial: null, met: false, observed: 'no matching element' },
+    { kind: 'hidden', initial: null, met: true, observed: 'no matching element' },
+  ] as const)('reports a page check for $kind ($initial → $observed)', async test => {
+    let text: string | null = test.initial;
+    const firstRead = Promise.withResolvers<void>();
+    const { surface } = fakeContextCapture((_method, params) => {
+      const observation = evaluateBridgeExpression(String(params?.expression), {
+        querySelectorAll: selector => selector === '#state' && text !== null
+          ? [bridgeElement({ tagName: 'span', textContent: text, rect: { left: 0, top: 0, width: 10, height: 10 } })] : [],
+      });
+      firstRead.resolve();
+      return cdpEvaluateValue(observation);
+    });
+    const service = createBrowserAutomationDaemonService({ adapter: createBrowserAutomationCdpAdapter({
+      transport: createControlAdapterAutomationTransport({ adapter: controlAdapter(), contextCapture: surface }),
+    }) });
+    try {
+      const expectInput = test.kind === 'text' ? { kind: 'text', match: 'equals', value: 'ready' } : { kind: test.kind };
+      const pending = createBrowserAutomationRoutes({ service }).dispatch('browser.automation.check', {
+        ...view, v: 1, automationRequestId: 'check-state', actionKind: 'check', navigationGeneration: 0,
+        requestedBy: 'agent', requesterRef: { kind: 'account', id: 'tester' },
+        ...('later' in test || test.kind === 'text' && !test.met ? { timeoutMs: 300 } : {}),
+        payload: { locator: '#state', expect: expectInput },
+      }, { authority: 'account_automation' });
+      if ('later' in test && test.later !== undefined) {
+        await Promise.race([firstRead.promise, pending]);
+        text = test.later;
+      }
+      expect(await pending).toMatchObject({ status: 'succeeded', check: { met: test.met, observed: test.observed } });
+    } finally { service.dispose(); }
+  });
+
+  it.each([true, false])('stores the page check verdict %s and branches on it in a Workflow', async met => {
+    const { surface } = fakeContextCapture((_method, params) => cdpEvaluateValue(
+      Function('location', `return ${String(params?.expression)};`)({ href: 'https://example.test/ready?session=private' }),
+    ));
+    const service = createBrowserAutomationDaemonService({ adapter: createBrowserAutomationCdpAdapter({
+      transport: createControlAdapterAutomationTransport({ adapter: controlAdapter(), contextCapture: surface }),
+    }) });
+    try {
+      const routes = createBrowserAutomationRoutes({ service });
+      const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+        runtimeActionExecute: args => routes.dispatch(args.actionId, args.input, args.context),
+        machinesList: async () => ({ items: [] }),
+      }));
+      const store = createInMemoryWorkflowCoordinatorStore();
+      const coordinator = createTestWorkflowCoordinator({
+        store,
+        executeStep: async () => { throw new Error('No Agent step in this workflow'); },
+        resolveWorkspace: async () => ({ ok: true, workspace: { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' } }),
+        action: {
+          executor,
+          buildContext: async () => ({ surface: 'cli', authority: 'account_automation', bypassApprovals: true }),
+          observeRun: async () => { throw new Error('Immediate Action has no awaited Run'); },
+        },
+      });
+      const outcome = await coordinator.run({
+        runId: 'browser-check-workflow', inputs: {}, executionTarget: { kind: 'session' },
+        authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+        definition: { version: 1, inputs: [], defaults: {}, blocks: [
+          { kind: 'action', id: 'check', actionId: 'browser.automation.check', input: {
+            v: { kind: 'literal', value: 1 },
+            browserSessionId: { kind: 'literal', value: view.browserSessionId },
+            viewId: { kind: 'literal', value: view.viewId },
+            navigationGeneration: { kind: 'literal', value: 0 },
+            automationRequestId: { kind: 'literal', value: 'workflow-check' },
+            requestedBy: { kind: 'literal', value: 'agent' },
+            requesterRef: { kind: 'literal', value: { kind: 'account', id: 'tester' } },
+            actionKind: { kind: 'literal', value: 'check' },
+            payload: { kind: 'literal', value: { expect: { kind: 'url', match: 'equals',
+              value: met ? 'https://example.test/ready' : 'https://example.test/other' } } },
+          } },
+          { kind: 'if', id: 'branch', when: { kind: 'compare', operator: 'eq',
+            left: { kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: ['check', 'met'] },
+            right: { kind: 'literal', value: true } },
+            then: [{ kind: 'action', id: 'matched', actionId: 'machines.list', input: {} }],
+            otherwise: [{ kind: 'action', id: 'missed', actionId: 'machines.list', input: {} }],
+          },
+        ] },
+      });
+      expect(outcome).toMatchObject({ state: 'succeeded' });
+      expect(store.list().find(row => row.blockId === 'check')).toMatchObject({
+        lifecycle: 'completed', result: { status: 'succeeded', check: { met, observed: 'https://example.test/ready' } },
+      });
+      expect(store.list().filter(row => row.lifecycle === 'completed').map(row => row.blockId))
+        .toContain(met ? 'matched' : 'missed');
+    } finally { service.dispose(); }
+  });
+
+  it.each([
+    { actionKind: 'waitFor', payload: { locator: '#never-created-live50' } },
+    { actionKind: 'check', payload: { locator: '#never-created-live50', expect: { kind: 'visible' } } },
+  ] as const)('settles Agent $actionKind when a person takes over a waiting page', async ({ actionKind, payload }) => {
+    vi.useFakeTimers();
+    const firstRead = Promise.withResolvers<void>();
+    const { surface, calls } = fakeContextCapture((method, params) => {
+      if (method !== 'Runtime.evaluate') return {};
+      if (params?.expression === browserContextSensitiveFieldsExpression) return cdpEvaluateValue(false);
+      firstRead.resolve();
+      const value = evaluateBridgeExpression(String(params?.expression), { querySelectorAll: () => [] });
+      return cdpEvaluateValue(value);
+    });
+    const service = createBrowserAutomationDaemonService({ adapter: createBrowserAutomationCdpAdapter({
+      transport: createControlAdapterAutomationTransport({ adapter: controlAdapter(), contextCapture: surface,
+        browserContext: contextRoutes(surface) }),
+    }) });
+    try {
+      const routes = createBrowserAutomationRoutes({ service });
+      const caller = { authority: 'account_automation' } as const;
+      const request = { ...view, v: 1, automationRequestId: 'live50-wait', navigationGeneration: 0,
+        requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'tester' }, timeoutMs: 30_000 };
+      const pending = routes.dispatch(`browser.automation.${actionKind}`, { ...request, actionKind, payload }, caller);
+      await Promise.race([firstRead.promise, pending]);
+      await vi.advanceTimersByTimeAsync(5_000);
+      const takeover = service.recordHumanInput({ ...view, authority: 'present_user' });
+      const beforeNextTick = new Promise<'pending'>(resolve => setTimeout(() => resolve('pending'), 1));
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await Promise.race([pending, beforeNextTick])).toMatchObject({
+        status: 'canceled', errorCode: 'human_interrupted', controlEpochBefore: 0, controlEpochAfter: 1,
+      });
+      expect(await takeover).toEqual({ ok: true, completion: 'stopped' });
+      expect(service.getStatus(view).controller).toBe('human');
+      const reads = calls.filter(call => call.method === 'Runtime.evaluate').length;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(calls.filter(call => call.method === 'Runtime.evaluate')).toHaveLength(reads);
+      expect(await service.handBack({ ...view, authority: 'present_user' })).toEqual({ ok: true });
+      expect(await routes.dispatch('browser.automation.snapshot', {
+        ...request, automationRequestId: 'live50-after-handback', actionKind: 'snapshot', payload: {},
+      }, caller)).toMatchObject({ status: 'succeeded' });
+    } finally { service.dispose(); vi.useRealTimers(); }
+  });
+
   it('settles a pending wait when its view closes without a page reply', async () => {
     let hold = false;
     const entered = Promise.withResolvers<AbortSignal | undefined>();
@@ -1445,7 +1683,8 @@ describe('control adapter automation transport bridge', () => {
     const started = new Promise<void>((resolve) => { entered = resolve; });
     const blocked = new Promise<void>((resolve) => { release = resolve; });
     const { surface, calls } = fakeContextCapture((method, params) => {
-      if (method === 'Runtime.evaluate') return cdpEvaluateValue({ x: 60, y: 40 });
+      if (method === 'Runtime.evaluate') return cdpEvaluateValue(actionKind === 'drag'
+        ? { from: { x: 60, y: 40 }, to: { x: 100, y: 80 } } : { x: 60, y: 40 });
       if (params?.type === 'mousePressed' || params?.type === 'keyDown') {
         entered();
         return blocked;
@@ -1473,7 +1712,8 @@ describe('control adapter automation transport bridge', () => {
     expect(service.getStatus(view).activeAutomationRequestId).toBe('cancel_input');
     release();
     expect(await cancel).toMatchObject({ outcome: 'canceled', completion: 'stopped' });
-    expect(await pending).toMatchObject({ status: 'canceled', resultSummary: { completion: 'stopped' } });
+    expect(await pending).toMatchObject({ status: 'canceled', errorCode: 'user_canceled', resultSummary: { completion: 'stopped' } });
+    expect(service.getTimeline(view).entries.at(-1)).toMatchObject({ status: 'canceled', reasonCode: 'user_canceled' });
     const effectsAtAck = calls.length;
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(calls).toHaveLength(effectsAtAck);
@@ -1503,18 +1743,31 @@ describe('control adapter automation transport bridge', () => {
     expect(result).toMatchObject({ status: 'canceled', interruptionCompletion: 'stopped' });
     expect(calls.some((call) => call.method === 'Input.insertText')).toBe(false);
   });
-  it('reports uncertain interruption when Chromium cannot confirm held-input release', async () => {
-    const controller = new AbortController();
-    const { surface } = fakeContextCapture((method, params) => {
+  it('reports takeover with uncertain completion when Chromium cannot confirm held-input release', async () => {
+    const pressed = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const { surface, calls } = fakeContextCapture((method, params) => {
       if (method === 'Runtime.evaluate') return cdpEvaluateValue({ x: 10, y: 10 });
-      if (params?.type === 'mousePressed') controller.abort('user_canceled');
+      if (params?.type === 'mousePressed') {
+        pressed.resolve();
+        return release.promise;
+      }
       if (params?.type === 'mouseReleased') throw new Error('CDP disconnected');
       return {};
     });
-    const adapter = createBrowserAutomationCdpAdapter({ transport: createControlAdapterAutomationTransport({ adapter: controlAdapter(), contextCapture: surface }) });
-    expect(await adapter.execute({ v: 1, ...view, automationRequestId: 'uncertain', actionKind: 'click', navigationGeneration: 0, timeoutMs: 5000,
+    const service = createBrowserAutomationDaemonService({ adapter: createBrowserAutomationCdpAdapter({
+      transport: createControlAdapterAutomationTransport({ adapter: controlAdapter(), contextCapture: surface }),
+    }) });
+    const pending = service.execute({ v: 1, ...view, automationRequestId: 'uncertain', actionKind: 'click', navigationGeneration: 0, timeoutMs: 5000,
       requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'agent_1' }, payload: { selector: '#go' },
-    }, { signal: controller.signal })).toMatchObject({ status: 'canceled', interruptionCompletion: 'uncertain' });
+    });
+    await pressed.promise;
+    const takeover = service.recordHumanInput({ ...view, authority: 'present_user' });
+    release.resolve();
+    expect(await pending).toMatchObject({ status: 'canceled', errorCode: 'human_interrupted', resultSummary: { completion: 'uncertain' } });
+    expect(await takeover).toEqual({ ok: true, completion: 'uncertain' });
+    expect(calls.at(-1)?.params?.type).toBe('mouseReleased');
+    expect(service.getTimeline(view).entries.at(-1)).toMatchObject({ status: 'canceled', reasonCode: 'human_interrupted' });
   });
   it('requires explicit hand back and a fresh observation before agent input resumes', async () => {
     const { surface } = fakeContextCapture((method, params) => method === 'Runtime.evaluate'
@@ -1728,6 +1981,7 @@ describe('control adapter automation transport bridge', () => {
     try {
       await adapter.dispatchCommand({ kind: 'openView', commandId: 'open', ...view, platform: 'web', focus: false,
         target: { kind: 'externalUrl', targetId: 'external', url: 'https://example.test/' } });
+      navigate('opened', 'Opened page');
       navigate('shared', 'Shared page');
       expect(await service.execute({ ...request, automationRequestId: 'shared-page', navigationGeneration: 1 }))
         .toMatchObject({ status: 'succeeded', resultSummary: { title: 'Shared page', navigationGeneration: 1 } });
@@ -1766,6 +2020,39 @@ describe('control adapter automation transport bridge', () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.errorCode).toBe('view_closed');
+  });
+
+  it('masks query names in the Action result and timeline regardless of the locator', async () => {
+    const protectedValue = 'fixture-private-name';
+    const rect = { left: 0, top: 0, width: 20, height: 20 };
+    const protectedButton = bridgeElement({ tagName: 'button', textContent: protectedValue, rect });
+    const ordinary = bridgeElement({ tagName: 'button', textContent: 'Ordinary choice', rect });
+    const documentValue = { querySelectorAll: (selector: string) => selector === '#private-label'
+      ? [protectedButton] : [protectedButton, ordinary] };
+    const { surface, calls } = fakeContextCapture((method, params) => method === 'DOMSnapshot.captureSnapshot'
+      ? createSnapshotMaskingFixture([{ type: 'password', value: protectedValue }])
+      : method === 'Runtime.evaluate'
+        ? cdpEvaluateValue(evaluateBridgeExpression(String(params?.expression), documentValue)) : {});
+    const transport = createControlAdapterAutomationTransport({ adapter: controlAdapter(), contextCapture: surface });
+    const service = createBrowserAutomationDaemonService({ adapter: createBrowserAutomationCdpAdapter({ transport }) });
+    const routes = createBrowserAutomationRoutes({ service });
+    try {
+      for (const [locator, names] of [
+        ['read-only=#private-label', ['[MASKED]']],
+        ['button', ['[MASKED]', 'Ordinary choice']],
+        ['role=button', ['[MASKED]', 'Ordinary choice']],
+      ] as const) {
+        const result = await routes.dispatch('browser.automation.queryElements', {
+          v: 1, ...view, automationRequestId: locator, requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'agent' },
+          navigationGeneration: 0, actionKind: 'queryElements', payload: { selector: locator }, timeoutMs: 10_000,
+        }, { authority: 'account_automation' });
+        const elements = names.map(name => ({ tag: 'button', name }));
+        expect.soft(result, locator).toMatchObject({ status: 'succeeded', resultSummary: { elements } });
+        expect.soft(service.getTimeline(view).entries.find(entry => entry.automationRequestId === locator), locator)
+          .toMatchObject({ resultSummary: { elements } });
+      }
+      expect(calls.filter(call => call.method === 'DOMSnapshot.captureSnapshot')).toHaveLength(3);
+    } finally { service.dispose(); }
   });
 
   it('resolves semantic and CSS locators through the production query and wait paths', async () => {
@@ -1909,9 +2196,9 @@ describe('control adapter automation transport bridge', () => {
 
   it.each([
     { targets: ['hidden', 'visible'], expected: { x: 60, y: 30 } },
-    { targets: ['hidden'], expected: null },
-    { targets: ['visible', 'duplicate'], expected: null },
-  ] as const)('taps only a single rendered text match ($targets)', async ({ targets, expected }) => {
+    { targets: ['hidden'], expected: null, errorCode: 'selector_not_found' },
+    { targets: ['visible', 'duplicate'], expected: null, errorCode: 'selector_ambiguous' },
+  ] as const)('taps only a single rendered text match ($targets)', async ({ targets, expected, errorCode }) => {
     const hidden = bridgeElement({ tagName: 'span', textContent: 'Continue', rect: { left: 0, top: 0, width: 0, height: 0 } });
     const visible = bridgeElement({ tagName: 'span', textContent: 'Continue', rect: { left: 50, top: 20, width: 100, height: 40 } });
     const matches = {
@@ -1933,7 +2220,7 @@ describe('control adapter automation transport bridge', () => {
       expect(result).toEqual({ ok: true });
       expect(input.find(call => call.params?.type === 'mousePressed')?.params).toMatchObject(expected);
     } else {
-      expect(result).toEqual({ ok: false, errorCode: 'selector_not_found' });
+      expect(result).toEqual({ ok: false, errorCode });
       expect(input).toEqual([]);
     }
   });

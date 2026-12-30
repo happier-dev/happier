@@ -269,7 +269,7 @@ export function projectDeploymentReadAdmissionV1(actionId: string, input: unknow
       } } : undefined;
     }
     const sourceKind = telemetryCollectorActionSourceV1(qualifiedId);
-    // Home admits issue status using Environment deploy access. Assignment and tracker edits use their existing authorization.
+    // Home admits issue status for Environment members and deployers. Assignment and tracker edits use their existing authorization.
     if (qualifiedId === TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1) {
       const transition = readRecord(invoked.data.input).action;
       if (!TELEMETRY_EXCEPTION_STATUS_TRANSITIONS_V1.some(status => status === transition)) return undefined;

@@ -8,7 +8,7 @@ import { parseSessionPaneScopeId } from '@/components/sessions/panes/sessionPane
 import { parseProjectPaneScopeId } from '@/components/projects/detail/projectPaneScope';
 import { SessionDetailsPanel } from '@/components/sessions/panes/SessionDetailsPanelHost';
 import { WorkspaceDetailsPanel } from '@/components/projects/panes/WorkspaceDetailsPanel';
-import { useAddressedWorkspaceRefResolutionById } from '@/components/projects/detail/useWorkspaceRefById';
+import { ProjectCheckoutSelectionContext, useAddressedWorkspaceRefResolutionById } from '@/components/projects/detail/useWorkspaceRefById';
 import { ProjectOpenResolutionPage } from '@/components/projects/ProjectOpenResolution';
 import { useProjectSelectionUiState } from '@/sync/domains/state/projectSelectionUiState';
 import { resolveProjectSelectionPreferenceKeys } from '@/sync/domains/settings/projectSelectionPersistence';
@@ -52,14 +52,13 @@ function ProjectPaneTab(props: Readonly<{ address: PaneTabAddress; tab: DetailsT
     const resolved = useAddressedWorkspaceRefResolutionById(props.workspaceRefId, props.address.serverId);
     const ref = resolved.kind === 'resolved' ? resolved.ref : null;
     // Changes and Stash belong to the checkout the Project shows; without it they would act on the main one.
-    const selection = useProjectSelectionUiState(React.useMemo(() => {
-        const keys = ref ? resolveProjectSelectionPreferenceKeys([ref], ref) : null;
-        // One checkout alone can't prove which Home an old unqualified value belongs to.
-        return keys && { ...keys, predecessorStorageKey: null };
-    }, [ref]));
+    const selection = useProjectSelectionUiState(React.useMemo(() =>
+        ref ? resolveProjectSelectionPreferenceKeys([ref], ref, false) : null, [ref]));
     return resolved.kind === 'resolved'
-        ? <WorkspaceDetailsPanel workspaceRef={resolved.ref} activeRootPath={selection.activeRootPath ?? undefined}
-            activeWorktreeId={selection.worktreeId ?? undefined} scopeId={props.address.scopeId} destinationTab={props.tab} />
+        ? <ProjectCheckoutSelectionContext.Provider value={resolved.checkoutSelection}>
+            <WorkspaceDetailsPanel workspaceRef={resolved.ref} activeRootPath={selection.activeRootPath ?? undefined}
+                activeWorktreeId={selection.worktreeId ?? undefined} scopeId={props.address.scopeId} destinationTab={props.tab} />
+        </ProjectCheckoutSelectionContext.Provider>
         : <ProjectOpenResolutionPage resolution={resolved} />;
 }
 

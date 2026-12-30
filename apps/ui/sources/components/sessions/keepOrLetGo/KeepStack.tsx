@@ -1,13 +1,7 @@
 import * as React from 'react';
-import { Platform, Pressable, View, type LayoutChangeEvent } from 'react-native';
-import { Gesture, GestureDetector } from 'react-native-gesture-handler';
-import Animated, {
-    runOnJS,
-    useAnimatedStyle,
-    useSharedValue,
-    withSpring,
-    withTiming,
-} from 'react-native-reanimated';
+import { Platform, Pressable, View } from 'react-native';
+import { GestureDetector } from 'react-native-gesture-handler';
+import Animated from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { AgentIcon } from '@/agents/registry/AgentIcon';
@@ -16,13 +10,9 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { KeyboardShortcutHint } from '@/components/ui/keyboard/KeyHint';
 import { VirtualizedList } from '@/components/ui/lists/virtualized';
 import { SegmentedTabBar, type SegmentedTab } from '@/components/ui/navigation/SegmentedTabBar';
-import { reanimatedMotionTokens as motionTokens } from '@/components/ui/motion/reanimatedMotionTokens';
+import { useCardExit, useSwipedCard, type CardExit } from '@/components/ui/storyDeck/useSwipedCard';
 import { StoryDeckA11yAnnouncements } from '@/components/ui/storyDeck/StoryDeckA11yAnnouncements';
 import { StoryDeckKeyboardShortcuts } from '@/components/ui/storyDeck/StoryDeckKeyboardShortcuts';
-import {
-    DRAG_DISMISS_FRACTION as DRAG_RELEASE_FRACTION,
-    DRAG_VELOCITY_THRESHOLD,
-} from '@/components/ui/storyDeck/StorySheetFrame';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
@@ -76,7 +66,7 @@ export type KeepStackProps = Readonly<{
     items: readonly KeepStackItem[];
     onKeep: (item: KeepStackItem) => Promise<KeepStackKeepResult>;
     /** The cloud batch records this choice locally. Other sources can settle it asynchronously. */
-    onLetGo?: (item: KeepStackItem) => Promise<KeepStackKeepResult> | void;
+    onLetGo?: (items: readonly KeepStackItem[]) => Promise<KeepStackKeepResult> | void;
     /** Every card handled and every write settled. */
     onComplete: (outcome: KeepStackOutcome) => void;
     onDismiss?: () => void;
@@ -447,64 +437,16 @@ const TopCard = React.memo(function TopCard(props: Readonly<{
     onSwipe: (decision: Decision, fromX: number) => void;
 }>) {
     const styles = stylesheet;
-    const translateX = useSharedValue(0);
-    const width = useSharedValue(1);
-    const arrive = useSharedValue(props.reducedMotion ? 1 : 0.96);
-    const onSwipeRef = React.useRef(props.onSwipe);
-    onSwipeRef.current = props.onSwipe;
-    const triggerSwipe = React.useCallback((decision: Decision, fromX: number) => {
-        onSwipeRef.current(decision, fromX);
-    }, []);
-
-    React.useEffect(() => {
-        arrive.value = withTiming(1, { duration: motionTokens.durationMs.base, easing: motionTokens.easing.standard });
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, []);
-
-    const handleLayout = React.useCallback((event: LayoutChangeEvent) => {
-        width.value = Math.max(1, event.nativeEvent.layout.width);
-    }, [width]);
-
-    const reducedMotion = props.reducedMotion;
-    const pan = React.useMemo(() => Gesture.Pan()
-        .activeOffsetX([-10, 10])
-        .failOffsetY([-12, 12])
-        .onUpdate((event) => {
-            'worklet';
-            translateX.value = event.translationX;
-        })
-        .onEnd((event) => {
-            'worklet';
-            const fast = Math.abs(event.velocityX) > DRAG_VELOCITY_THRESHOLD;
-            const far = Math.abs(event.translationX) > width.value * DRAG_RELEASE_FRACTION;
-            if (fast || far) {
-                const towardKeep = fast ? event.velocityX > 0 : event.translationX > 0;
-                runOnJS(triggerSwipe)(towardKeep ? 'kept' : 'letGo', event.translationX);
-                return;
-            }
-            // Let go short of the threshold, the card springs home carrying the finger's speed.
-            translateX.value = reducedMotion
-                ? withTiming(0, { duration: motionTokens.durationMs.fast })
-                : withSpring(0, { ...motionTokens.spring.travel, velocity: event.velocityX });
-        }), [reducedMotion, translateX, triggerSwipe, width]);
-
-    const animatedStyle = useAnimatedStyle(() => {
-        const progress = translateX.value / width.value;
-        return {
-            transform: [
-                { translateX: translateX.value },
-                { rotate: `${reducedMotion ? 0 : progress * KEEP_TILT_DEG}deg` },
-                { scale: arrive.value },
-            ],
-        };
-    }, [arrive, reducedMotion, translateX, width]);
+    const { onSwipe } = props;
+    const swipe = useSwipedCard({ reducedMotion: props.reducedMotion, tiltDegrees: KEEP_TILT_DEG,
+        onSwipe: (direction, fromX) => onSwipe(direction === 'right' ? 'kept' : 'letGo', fromX) });
 
     return (
-        <GestureDetector gesture={pan}>
+        <GestureDetector gesture={swipe.gesture}>
             <Animated.View
                 testID={`keep-stack-card-${props.item.id}`}
-                onLayout={handleLayout}
-                style={[styles.card, styles.topCard, animatedStyle]}
+                onLayout={swipe.onLayout}
+                style={[styles.card, styles.topCard, swipe.style]}
             >
                 <KeepStackCardBody item={props.item} preview={props.preview} refusal={props.refusal} open={props.open} />
             </Animated.View>
@@ -516,32 +458,9 @@ const TopCard = React.memo(function TopCard(props: Readonly<{
 const DepartingCard = React.memo(function DepartingCard(props: Readonly<{ departing: Departing; preview: React.ReactNode; reducedMotion: boolean }>) {
     const styles = stylesheet;
     const { decision, fromX } = props.departing;
-    const translateX = useSharedValue(fromX);
-    const translateY = useSharedValue(0);
-    const opacity = useSharedValue(1);
-
-    React.useEffect(() => {
-        const timing = { duration: motionTokens.durationMs.slow, easing: motionTokens.easing.standard };
-        opacity.value = withTiming(0, props.reducedMotion ? { duration: motionTokens.durationMs.fast } : timing);
-        if (props.reducedMotion) return;
-        if (decision === 'kept') {
-            translateX.value = withTiming(Math.max(fromX, 0) + 320, timing);
-        } else {
-            translateX.value = withTiming(Math.min(fromX, 0) - 96, timing);
-            translateY.value = withTiming(LET_GO_SINK_PX, timing);
-        }
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, []);
-
-    const reducedMotion = props.reducedMotion;
-    const animatedStyle = useAnimatedStyle(() => ({
-        opacity: opacity.value,
-        transform: [
-            { translateX: translateX.value },
-            { translateY: translateY.value },
-            { rotate: `${reducedMotion || decision !== 'kept' ? 0 : KEEP_TILT_DEG}deg` },
-        ],
-    }), [decision, opacity, reducedMotion, translateX, translateY]);
+    const [exit] = React.useState<CardExit>(() => decision === 'kept' ? { x: Math.max(fromX, 0) + 320, y: 0, tiltDegrees: KEEP_TILT_DEG }
+        : { x: Math.min(fromX, 0) - 96, y: LET_GO_SINK_PX, tiltDegrees: 0 });
+    const animatedStyle = useCardExit({ exit, from: fromX, reducedMotion: props.reducedMotion });
 
     return (
         <Animated.View pointerEvents="none" style={[styles.card, styles.deckCard, animatedStyle]}>
@@ -579,16 +498,26 @@ export function KeepStack(props: KeepStackProps) {
         return cache.get(item.id) ?? null;
     }, [renderPreview]);
 
-    const decideItem = React.useCallback((item: KeepStackItem, decision: Decision, departFromX: number | null) => {
+    const decideItems = React.useCallback((items: readonly KeepStackItem[], decision: Decision, departFromX: number | null) => {
+        const [item] = items;
+        if (!item) return;
         if (departFromX !== null) {
             departingSeqRef.current += 1;
             setDeparting({ item, decision, fromX: departFromX, seq: departingSeqRef.current });
         }
-        setDecisions((current) => new Map(current).set(item.id, decision));
-        setRefusal((current) => (current?.itemId === item.id ? null : current));
-        const pending = decision === 'kept' ? onKeep(item) : onLetGo?.(item);
+        setDecisions((current) => {
+            const next = new Map(current);
+            for (const decided of items) next.set(decided.id, decision);
+            return next;
+        });
+        setRefusal((current) => (items.some(decided => decided.id === current?.itemId) ? null : current));
+        const pending = decision === 'kept' ? onKeep(item) : onLetGo?.(items);
         if (!pending) return;
-        setPendingDecisions((current) => new Set(current).add(item.id));
+        setPendingDecisions((current) => {
+            const next = new Set(current);
+            for (const decided of items) next.add(decided.id);
+            return next;
+        });
         void pending.then(
             (result) => result,
             (error: unknown): KeepStackKeepResult => ({
@@ -598,14 +527,14 @@ export function KeepStack(props: KeepStackProps) {
         ).then((result) => {
             setPendingDecisions((current) => {
                 const next = new Set(current);
-                next.delete(item.id);
+                for (const decided of items) next.delete(decided.id);
                 return next;
             });
             if (result.ok) return;
-            // A refused decision brings the item back undecided: the first card, or an open row.
+            // A refused decision returns all affected items to the review.
             setDecisions((current) => {
                 const next = new Map(current);
-                next.delete(item.id);
+                for (const decided of items) next.delete(decided.id);
                 return next;
             });
             setRefusal({ ...result, itemId: item.id });
@@ -613,14 +542,12 @@ export function KeepStack(props: KeepStackProps) {
     }, [onKeep, onLetGo]);
 
     const decide = React.useCallback((decision: Decision, fromX = 0) => {
-        if (top) decideItem(top, decision, fromX);
-    }, [decideItem, top]);
+        if (top) decideItems([top], decision, fromX);
+    }, [decideItems, top]);
     const keep = React.useCallback(() => decide('kept'), [decide]);
     const letGo = React.useCallback(() => decide('letGo'), [decide]);
-    const keepRow = React.useCallback((item: KeepStackItem) => decideItem(item, 'kept', null), [decideItem]);
-    const letRestGo = React.useCallback(() => {
-        for (const item of remaining) decideItem(item, 'letGo', null);
-    }, [decideItem, remaining]);
+    const keepRow = React.useCallback((item: KeepStackItem) => decideItems([item], 'kept', null), [decideItems]);
+    const letRestGo = React.useCallback(() => decideItems(remaining, 'letGo', null), [decideItems, remaining]);
 
     const open = React.useCallback((item: KeepStackItem) => onOpen?.(item), [onOpen]);
     const canOpen = Boolean(onOpen);

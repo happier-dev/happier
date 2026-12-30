@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { usePluginHostApi } from '@happier-dev/plugin-ui';
-import type { ConversationPairingCreateResultV1 } from '@happier-dev/channels-protocol/v1';
+import type { ConversationPairingCreateResultV1, ConversationResolvedEndpointV1 } from '@happier-dev/channels-protocol/v1';
 import { isPluginActionApprovalRequestCreated, type PluginActionInputById, type PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
+import { readTelegramPairingLink } from '../pairingLink';
 
 export type WebhookPairing = NonNullable<Extract<ConversationPairingCreateResultV1, { kind: 'created' }>['webhookPairing']>;
 const UPDATE = 'plugin.webhook.endpoint.routingPolicy.update';
@@ -9,7 +10,7 @@ type PairingStep = Extract<PluginActionInputById[typeof UPDATE], { pairing: unkn
 
 /**
  * What the Home does with a message that carries the current code. `chat` means an earlier message already chose the
- * one private chat it admits; the person can replace it until they confirmed it.
+ * one place it admits; the person can replace it until they confirmed it.
  */
 export type WebhookPairingOfferState =
   | Readonly<{ kind: 'accepts' | 'offering' | 'failed' }>
@@ -42,6 +43,7 @@ export function useWebhookPairingOffer(signal: AbortSignal) {
 
   const offer = React.useCallback(async (input: Readonly<{
     pairing: WebhookPairing | undefined;
+    deepLinkUrl: string | null;
     expiresAt: number;
     /** The person's explicit "not this person". */
     replacePairedSender?: true;
@@ -49,10 +51,12 @@ export function useWebhookPairingOffer(signal: AbortSignal) {
     const request = ++latest.current;
     const settle = (next: WebhookPairingOfferState) => { if (latest.current === request) setState(next); };
     if (input.pairing === undefined) return settle(ACCEPTS);
+    const telegramLink = readTelegramPairingLink(input.deepLinkUrl);
     setState({ kind: 'offering' });
     try {
       const policy = await take(input.pairing.webhookEndpointId, {
         kind: 'offerCode', codeDigest: input.pairing.codeDigest, expiresAtMs: input.expiresAt,
+        ...(telegramLink === null ? {} : { botUsername: telegramLink.botUsername }),
         ...(input.replacePairedSender === undefined ? {} : { replacePairedSender: input.replacePairedSender }),
       });
       settle(policy.kind === 'telegramSenderAllowListV1' ? { kind: 'chat', chatId: policy.chatId, confirmed: true }
@@ -63,10 +67,12 @@ export function useWebhookPairingOffer(signal: AbortSignal) {
   }, [take]);
 
   /** The person approved this chat: from here on only the allowed-sender list changes it. */
-  const confirm = React.useCallback(async (pairing: WebhookPairing | undefined, chatId: string): Promise<boolean> => {
+  const confirm = React.useCallback(async (pairing: WebhookPairing | undefined, endpoint: ConversationResolvedEndpointV1, senderId: string): Promise<boolean> => {
     if (pairing === undefined) return true;
     try {
-      await take(pairing.webhookEndpointId, { kind: 'confirm', chatId });
+      await take(pairing.webhookEndpointId, endpoint.audience === 'direct'
+        ? { kind: 'confirm', chatId: endpoint.id }
+        : { kind: 'confirm', endpointId: endpoint.id, senderId });
       return true;
     } catch {
       return false;

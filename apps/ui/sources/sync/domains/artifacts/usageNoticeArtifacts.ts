@@ -1,6 +1,8 @@
 import {
+    canAcknowledgeAccountNoticeV1,
     readOwnedNoticeArtifactAdmissionV1,
     readOwnedAccountNoticeHeaderV1,
+    readOwnedNoticeMetricCurveV1,
     normalizeAccountNoticeArtifactV1,
     projectOpenUsageNoticeHeaderV1,
     type UsageNoticeArtifactHeaderV1,
@@ -14,6 +16,12 @@ import type { InboxExpectedHealthOperationV1 } from '@happier-dev/protocol/actio
 export type ExpectedHealthOperation = InboxExpectedHealthOperationV1;
 export type AccountNoticeArtifact = Readonly<{ artifact: DecryptedArtifact; header: AccountNoticeArtifactHeaderV1;
     expectedDuring?: ExpectedHealthOperation }>;
+
+/** Read the captured curve from the opened notice body, using the active Account scope. */
+export function readAccountNoticeMetricCurve(artifact: DecryptedArtifact, accountId: string | null | undefined) {
+    if (!artifact.isDecrypted || artifact.draft) return undefined;
+    return readOwnedNoticeMetricCurveV1({ ...artifact, header: artifact.rawHeader ?? artifact.header }, accountId);
+}
 
 export function readAccountNoticeArtifactHeader(
     artifact: Parameters<typeof readOpenUsageNoticeArtifactHeader>[0],
@@ -42,8 +50,7 @@ export function isOpenAccountNotice(header: AccountNoticeArtifactHeaderV1): bool
 }
 
 export function isUnreadAccountNotice(header: AccountNoticeArtifactHeaderV1): boolean {
-    return isOpenAccountNotice(header) && (header.type === 'decision' || header.type === 'approval'
-        || header.type === 'blocked' || header.readAt === undefined);
+    return isOpenAccountNotice(header) && (header.readAt === undefined || !canAcknowledgeAccountNoticeV1(header));
 }
 
 /** Header content never establishes Account ownership or the authenticated audience. */

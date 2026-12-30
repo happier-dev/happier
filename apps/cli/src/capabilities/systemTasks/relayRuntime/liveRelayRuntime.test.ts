@@ -251,6 +251,9 @@ describe('liveRelayRuntime adapter delegation', () => {
       env: { PORT: '4123' },
     });
 
+    const [engineDeps] = harness.engineFactoryDeps as RelayHostEngineDeps[];
+    expect(harness.ensureLocalRelayServerInstallCommand).not.toHaveBeenCalled();
+    await expect(engineDeps.resolveLocalInstallPayload?.()).resolves.toMatchObject({ command: '/resolved/happier-server' });
     expect(harness.ensureLocalRelayServerInstallCommand).toHaveBeenCalledWith(expect.objectContaining({
       installedVersion: 'happier-server-v9',
       envVarNames: ['HAPPIER_SELF_HOST_SERVER_BINARY'],
@@ -261,7 +264,7 @@ describe('liveRelayRuntime adapter delegation', () => {
       channel: 'dev',
       mode: 'user',
       env: { PORT: '4123' },
-      selfHostRelayBinaryOverride: '/resolved/happier-server',
+      selfHostRelayBinaryOverride: undefined,
     }));
   });
 
@@ -287,11 +290,11 @@ describe('liveRelayRuntime adapter delegation', () => {
 
     await adapter.installOrUpdateLiveRelayRuntime({ target: { kind: 'local' }, channel: 'stable', mode: 'user' });
 
-    const [{ selfHostRelayBinaryOverride: serverBinaryPath }] = harness.engine.installOrUpdate.mock.calls[0];
     const [engineDeps] = harness.engineFactoryDeps as RelayHostEngineDeps[];
-    expect(serverBinaryPath).toBe(external ? externalCommand : layout.binaryPath);
-    await expect(engineDeps.resolveLocalInstallVersion?.({ serverBinaryPath, channel: 'stable', mode: 'user' }))
-      .resolves.toBe(external ? null : '1.0.0');
+    await expect(engineDeps.resolveLocalInstallPayload?.()).resolves.toEqual({
+      command: external ? externalCommand : layout.binaryPath,
+      versionId: external ? null : '1.0.0',
+    });
   });
 
   it('probes health at the engine-resolved base URL instead of reconstructed defaults', async () => {

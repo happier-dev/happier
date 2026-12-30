@@ -278,6 +278,20 @@ describe('mounted current-context descendant commands', () => {
         expect(JSON.parse(await handlers.revealCurrentUiTarget!({ settingAnchor: 'nowhere.unknown' }, { turnOrigin: 'person' })))
             .toMatchObject({ ok: false });
         expect(push).toHaveBeenCalledTimes(1);
+
+        let modalId = '';
+        await act(async () => { modalId = Modal.show({ component: () => <View /> }); });
+        try {
+            expect(observed.port?.readCurrentUiContext()?.navigation.area).toBe('modal');
+            expect(JSON.parse(await handlers.revealCurrentUiTarget!({ settingAnchor: setting.anchor }, { turnOrigin: 'person' })))
+                .toMatchObject({ ok: false });
+            expect(push).toHaveBeenCalledTimes(1);
+        } finally {
+            await act(async () => { Modal.hide(modalId); });
+        }
+        expect(JSON.parse(await handlers.revealCurrentUiTarget!({ settingAnchor: setting.anchor }, { turnOrigin: 'person' })))
+            .toEqual({ ok: true, opening: true });
+        expect(push).toHaveBeenCalledTimes(2);
     });
 
     it('names the open terminal to Voice and points at it without focusing its input', async () => {
@@ -618,18 +632,30 @@ describe('mounted current-context descendant commands', () => {
     });
     it('opens the highlighted occurrence and keeps the selected Sessions available for triage', async () => {
         home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://list-open.test', accountId: 'account-a', currentAccount: true }],
-            route: () => undefined });
+            route: request => {
+                if (request.path !== '/v2/session-organization/batch') return undefined;
+                const body = request.body as { sessionIds: string[]; op: { request: { remindAt: number } } };
+                const sessionId = body.sessionIds[0]!;
+                return Response.json({ results: [sessionId === 'highlighted'
+                    ? { sessionId, ok: false, error: 'session_attention_changed' }
+                    : { sessionId, ok: true, result: { standing: {
+                        sessionId, standing: false, updatedAt: 1, remindAt: body.op.request.remindAt,
+                    } } }] });
+            } });
         const serverId = home.homes.a!.id;
         const { useSessionListActionCommands } = await import('@/components/sessions/shell/selection/useSessionListActionCommands');
         const { readFocusedSessionActionCommandSource } = await import('@/components/sessions/actions/focusedSessionActionTargets');
-        const { HAPPIER_LIST_MULTI_SELECTION_INERT_SNAPSHOT } = await import('@happier-dev/plugin-ui/presentation');
+        const { CustomModal } = await import('@/modal/components/CustomModal');
+        const { HAPPIER_LIST_MULTI_SELECTION_INERT_SNAPSHOT, HappierRadioChoiceList } = await import('@happier-dev/plugin-ui/presentation');
         const { buildVisibleSessionNavigationEntries } = await import('@/sync/domains/session/navigation/sessionNavigationOrder');
         const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
         const { SideChatContext } = await import('@/components/sessions/sideChat/SideChatProvider');
         const { registerSideChatActionOwner } = await import('@/components/sessions/sideChat/sideChatActionOwner');
         const { createSideChatPresentation } = await import('@/components/sessions/sideChat/sideChatPresentation');
         publishAppliedActiveServerSnapshot({ serverId, serverUrl: home.homes.a!.serverUrl, generation: 0 });
-        const sessions = ['first', 'highlighted'].map(id => createSessionFixture({ id, serverId, encryptionMode: 'plain' }));
+        const sessions = ['first', 'highlighted'].map((id, index) => createSessionFixture({
+            id, serverId, encryptionMode: 'plain', agentStateVersion: 7 + index,
+        }));
         getStorage().setState({
             sessions: Object.fromEntries(sessions.map(session => [session.id, session])),
             sessionListRowsByServerId: {
@@ -646,10 +672,10 @@ describe('mounted current-context descendant commands', () => {
             return useSessionListActionCommands({
                 focused: true, entries, items, selection, pinnedKeys, navigate,
                 visibleEntries: present ? entries : entries.slice(0, 1),
-                currentKey: entries[1]!.occurrenceKey, currentUserId: 'account-a', hideInactiveSessions: false,
+                currentKey: entries[1]!.occurrenceKey ?? null, currentUserId: 'account-a', hideInactiveSessions: false,
             });
         }
-        const tree = (present: boolean) => <SideChatContext.Provider value={sideChat}><List present={present} /></SideChatContext.Provider>;
+        const tree = (present: boolean) => <SideChatContext.Provider value={sideChat}><ModalProvider><List present={present} /></ModalProvider></SideChatContext.Provider>;
         const screen = await renderScreen(tree(true));
         const presentation = createSideChatPresentation(serverId, true);
         const open = vi.fn(async (_target: { serverId: string; sessionId: string }) => ({ status: 'applied' as const }));
@@ -657,6 +683,7 @@ describe('mounted current-context descendant commands', () => {
             lifetime: { scope: { serverId, accountId: 'account-a' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
             presentation, isWindowPresented: () => true, open, close: presentation.close,
         });
+        const alert = vi.spyOn(Modal, 'alert');
         try {
             const source = () => readFocusedSessionActionCommandSource()!;
             expect(source().read().map(target => target.sessionId)).toEqual(['first', 'highlighted']);
@@ -667,6 +694,24 @@ describe('mounted current-context descendant commands', () => {
                 await vi.waitFor(() => expect(open.mock.calls.map(([target]) => target)).toEqual([{ serverId, sessionId: 'highlighted' }]));
             });
 
+            await act(async () => { void source().keyboardCommands?.['sessions.triage.snooze']?.(); });
+            const cards = () => screen.findAllByType(HappierRadioChoiceList).filter(node => node.props.testIDPrefix === 'later-choices');
+            await vi.waitFor(() => expect(cards()).toHaveLength(1));
+            const chosen = cards()[0]!.props.options[0].id;
+            await act(async () => { await cards()[0]!.props.onChange(chosen); });
+            const writes = home.requests.filter(request => request.path === '/v2/session-organization/batch');
+            expect(writes.map(request => request.body)).toEqual([
+                { sessionIds: ['first'], op: { kind: 'attentionStanding', request: { remindAt: expect.any(Number), expectedAgentStateVersion: 7 } } },
+                { sessionIds: ['highlighted'], op: { kind: 'attentionStanding', request: { remindAt: expect.any(Number), expectedAgentStateVersion: 8 } } },
+            ]);
+            expect(screen.findAllByType(CustomModal).filter(node => node.props.visible
+                && node.props.config.chrome?.testID === 'later-choices-modal')).toHaveLength(0);
+            const details = alert.mock.calls.at(-1)?.[2]?.find(button => button.text === t('approvals.technicalDetails'));
+            expect(details).toBeDefined();
+            await act(async () => { details?.onPress?.(); });
+            expect(alert.mock.calls.at(-1)?.[1]).toContain('session_attention_changed');
+            await act(async () => { Modal.hideAll(); });
+
             await screen.update(tree(false));
             navigate.mockClear();
             source().keyboardCommands?.['sessions.triage.open']?.();
@@ -674,6 +719,7 @@ describe('mounted current-context descendant commands', () => {
             expect(source().keyboardCommands?.['sessions.triage.openInSideChat']).toBeUndefined();
             expect(source().read().map(target => target.sessionId)).toEqual(['first', 'highlighted']);
         } finally {
+            alert.mockRestore();
             release();
             await screen.unmount();
         }
@@ -1516,6 +1562,39 @@ describe('mounted current-context descendant commands', () => {
         await screen.pressByTestIdAsync(slot);
         expect(screen.findByTestId(`${slot}:peek`)).toBeNull();
         expect(await executor.execute('ui.current_context.command.invoke', { commandId: second.id }, { surface: 'agent' })).toMatchObject({ ok: false });
+    });
+    it('shows a rail preview its status without a Review it cannot open, and offers Review on the full surface', async () => {
+        home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://peek-preview.test', accountId: 'account-a' }],
+            route: request => request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined });
+        const server = home.homes.a!;
+        publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const credentials = (await TokenStorage.getCredentialsForServerUrl(server.serverUrl))!;
+        // A preview is on screen and may take the keyboard, but it is never the page's current surface (AppShellPeekLayer).
+        const tree = (current: boolean) => <InjectedAuthProvider credentials={credentials}>
+            <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
+                <PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
+                    <Publication />
+                    <PluginSurfaceFocusEligibilityProvider active presentationActive currentUiContextActive={current}>
+                        <CollectionRequestPeek request={{ kind: 'permission', serverId: server.id,
+                            sessionId: 'session', requestId: 'request', turnId: 'turn' }} testID="preview-slot">
+                            <View testID="preview-status" />
+                        </CollectionRequestPeek>
+                    </PluginSurfaceFocusEligibilityProvider>
+                </PluginSurfaceFocusEligibilityProvider>
+            </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
+        </InjectedAuthProvider>;
+        const screen = await renderScreen(tree(false));
+        const review = () => screen.tree.findAll(node => node.props.accessibilityLabel === t('sessionsList.reviewRequest'));
+        expect(screen.findByTestId('preview-status')).not.toBeNull();
+        expect(review()).toHaveLength(0);
+        await screen.pressByTestIdAsync('preview-slot');
+        expect(screen.findByTestId('preview-slot:peek')).toBeNull();
+
+        await screen.update(tree(true));
+        expect(review().length).toBeGreaterThan(0);
+        await screen.pressByTestIdAsync('preview-slot');
+        expect(screen.findByTestId('preview-slot:peek')).not.toBeNull();
     });
     it.each(['press', 'hover'] as const)('retires a %s request peek on replacement, hiding and scope loss, then permits a fresh open', async (entry) => {
         home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://peek-lifetime.test', accountId: 'account-a' }],

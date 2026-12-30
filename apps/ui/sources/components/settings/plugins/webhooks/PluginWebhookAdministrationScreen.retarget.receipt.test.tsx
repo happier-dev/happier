@@ -129,11 +129,12 @@ it('refreshes mounted webhook readiness and queue facts after their Home publica
 });
 
 it.each([
+    { refused: false, declineMove: true, machineCount: 1, pin: 'replacement' },
     { refused: false, machineCount: 1, pin: 'replacement' },
     { refused: false, machineCount: 1, pin: 'unavailable' },
     { refused: true, machineCount: 1, pin: 'none' },
     { refused: false, machineCount: 100, pin: 'none' },
-])('retargets through the current origin without mounting every target (refused=$refused, machines=$machineCount, pin=$pin)', ({ refused, machineCount, pin }) => withPopoverWebGlobals(async () => {
+])('retargets through the current origin without mounting every target (refused=$refused, machines=$machineCount, pin=$pin, declineMove=$declineMove)', ({ refused, declineMove, machineCount, pin }) => withPopoverWebGlobals(async () => {
     const pluginId = 'acme.github';
     const serverIdentityId = 'srv_webhook_receipt';
     const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } });
@@ -207,6 +208,12 @@ it.each([
         replayDelivery: vi.fn(async () => ({ kind: 'unavailable' as const })),
         discardDelivery: vi.fn(async () => ({ kind: 'unavailable' as const })),
     };
+    if (declineMove) {
+        vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+        vi.mocked(Modal.alertAsync).mockClear();
+        vi.mocked(client.executeAction).mockImplementationOnce(vi.mocked(client.executeAction).getMockImplementation()!);
+        vi.mocked(client.executeAction).mockRejectedValueOnce(new HappyError('Declined', false, { code: 'approval_rejected' }));
+    }
     if (refused) {
         vi.mocked(client.executeAction).mockRejectedValueOnce(new HappyError('private diagnostic', false, { code: 'revision_conflict' }));
         vi.mocked(client.readStatus).mockResolvedValue(initialStatus);
@@ -273,6 +280,12 @@ it.each([
         const status = screen.findAllByTestId(`settings.plugins.webhooks.endpoint.${initialStatus.endpoints[0]!.webhookEndpointId}.status`)
             .find(node => typeof node.props.subtitle === 'string');
         expect(status?.props.subtitle).toContain(target.machineId);
+        if (declineMove) {
+            expect(client.executeAction).toHaveBeenCalledWith('plugin.webhook.delivery.movePending', expect.objectContaining({ endpointRevision: 2 }));
+            expect(Modal.alertAsync).not.toHaveBeenCalled();
+            await act(async () => { revalidation.resolve(); });
+            await vi.waitFor(() => expect(screen.findHostByTestId(`${endpointPrefix}.copyUrl`)?.props.disabled).toBeFalsy());
+        }
     } finally {
         revalidation.resolve();
         await screen.unmount();

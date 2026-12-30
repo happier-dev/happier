@@ -112,7 +112,9 @@
 .ed--scenes .mk--codex { color: var(--codex); }
 .ed--scenes .mk--antigravity { color: var(--antigravity); }
 .ed--scenes .go { background: var(--btn); color: var(--on-btn); }
-.ed--scenes .ed-hero__scene { margin-top: clamp(20px, 3svh, 44px); }
+/* Room between an opening's buttons and its scene, the same on every page. */
+.ed--scenes { --hero-gap: clamp(52px, 8.5svh, 96px); }
+.ed--scenes .ed-hero__scene { margin-top: var(--hero-gap); }
 /* A chapter's scene, then its details close behind it */
 .ed--scenes .ed-sec--custom + .ed-sec--spots { padding-top: clamp(72px, 8vw, 120px); }
 .ed--scenes .ed-more { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 28px; margin: 44px 0 0; font-size: 15px; font-weight: 500; }
@@ -122,3 +124,9 @@
   .ed--scenes .ed-tabs__rail { gap: 0; }
   .ed--scenes .ed-tabs__tab { padding: 0 12px; font-size: 14.5px; }
 }
+/* Facts under a scene (facts() in markup.js). The scene has the stage: they start well below it, behind a thin line, in small quiet columns. */
+.ed--scenes .sc-facts { list-style: none; box-sizing: border-box; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 24px 44px; width: min(1040px, 100% - 2 * var(--gutter)); margin: clamp(64px, 6.4vw, 104px) auto 0; padding: 28px 0 0; border-top: 1px solid var(--line); font-size: 14.5px; line-height: 1.5; color: var(--fg-2); }
+.ed--scenes .sc-facts li > b { display: block; margin-bottom: 4px; font-size: 15.5px; font-weight: 500; line-height: 1.35; letter-spacing: -.01em; color: var(--fg); }
+.ed--scenes .sc-facts span b { font-weight: 500; color: var(--fg); }
+.ed--scenes .sc-facts a { color: var(--fg); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line-2); }
+@media (max-width: 819px) { .ed--scenes .sc-facts { gap: 18px; margin-top: 52px; } }

@@ -52,7 +52,7 @@ export type DaemonServiceServersKindDeps = Readonly<{
   resolveReleaseRing: (params: DaemonServiceTaskParams) => PublicReleaseRingId;
   /** Whether a CLI is already on this computer; this read never acquires one. */
   hasLocalCli: (releaseRing: PublicReleaseRingId) => boolean;
-  happierHomeDir: () => string | null;
+  happierHomeDir: (releaseRing: PublicReleaseRingId) => string | null;
   readServices: () => Promise<readonly HappierService[]>;
   /** One service's own daemon: scoped to `relayUrl` for a pinned service, unscoped for the default one. */
   readStatus: (
@@ -121,7 +121,7 @@ export async function readDaemonServiceInventory(
       const params = parseDaemonServiceTaskParams(ctx.params);
       const releaseRing = deps.resolveReleaseRing(params);
       if (!deps.hasLocalCli(releaseRing)) return { servers: [], serviceRows: [], serviceRowsComplete: true };
-      const happierHomeDir = deps.happierHomeDir();
+      const happierHomeDir = deps.happierHomeDir(releaseRing);
       const services = (await deps.readServices()).filter((service) =>
         isInstalledDaemonServiceOfHappierHomeAndRing(service, { happierHomeDir, releaseRing }));
 

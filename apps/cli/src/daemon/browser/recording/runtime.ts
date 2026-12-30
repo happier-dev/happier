@@ -43,6 +43,7 @@ const STARTUP_DISABLED_RECORDING_CAPABILITIES = {
 export type BrowserRecordingDaemonRuntime = Readonly<{
   service: BrowserRecordingDaemonService;
   routes: BrowserRecordingRoutes;
+  readMediaSessionId: (recordingId: string) => string | undefined;
   attachToComposer: NonNullable<BrowserRecordingMediaWriter['attachToComposer']>;
   stop: () => Promise<void>;
 }>;
@@ -59,6 +60,7 @@ export type BrowserRecordingDaemonRuntimeOptions = Readonly<{
   resolveWorkingDirectory?: BrowserRecordingSessionMediaWriterOptions['resolveWorkingDirectory'];
   commitAttachment?: BrowserRecordingSessionMediaWriterOptions['commitAttachment'];
   resolveInputControl?: BrowserRecordingInputControlResolver;
+  subscribeActionChapters?: Parameters<typeof createBrowserRecordingDaemonService>[0]['subscribeActionChapters'];
   resolveStartContext?: (input: Parameters<BrowserRecordingRoutes['startRecording']>[0]) =>
     | BrowserRecordingStartContext
     | Promise<BrowserRecordingStartContext>;
@@ -173,6 +175,7 @@ export function createBrowserRecordingDaemonRuntime(
     captureAdapters: createRuntimeCaptureAdapters(options),
     mediaWriter,
     resolveInputControl: options.resolveInputControl,
+    subscribeActionChapters: options.subscribeActionChapters,
     now: options.now,
   });
   const baseRoutes = createBrowserRecordingRoutes({
@@ -209,7 +212,7 @@ export function createBrowserRecordingDaemonRuntime(
       if (result.status !== 'unavailable' && result.status !== 'finalized') {
         commandMediaTargetsByRecordingId?.delete(stopInput.recordingId);
       } else if (
-        result.status === 'unavailable' && result.reason.code === 'browser_recording_missing'
+        stopInput.expectedView === undefined && result.status === 'unavailable' && result.reason.code === 'browser_recording_missing'
       ) {
         commandMediaTargetsByRecordingId?.delete(stopInput.recordingId);
       }
@@ -226,6 +229,7 @@ export function createBrowserRecordingDaemonRuntime(
       return result;
     },
 
+    beginRunFilm: baseRoutes.beginRunFilm,
     getRecordingStatus: baseRoutes.getRecordingStatus,
     listRecordingsForView: baseRoutes.listRecordingsForView,
 
@@ -240,6 +244,7 @@ export function createBrowserRecordingDaemonRuntime(
   return {
     service,
     routes,
+    readMediaSessionId: recordingId => commandMediaTargetsByRecordingId?.get(recordingId)?.sessionId,
     attachToComposer: input => mediaWriter.attachToComposer?.(input)
       ?? Promise.resolve({ ok: false, reason: 'recording_attachment_unavailable' }),
     async stop() {

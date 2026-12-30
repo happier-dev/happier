@@ -1,10 +1,28 @@
 import * as React from 'react';
+import { z } from 'zod';
+import { Text } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { clearPendingNavigationState, usePendingNavigationLanding } from '@/activity/source/pendingNavigationRuntime';
+import type { SessionTranscriptActions } from '@/components/sessions/transcript/source/types';
+import { InternalTaskListOutputSchema, InternalTaskReadOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { executeInternalTaskAction } from '@happier-dev/protocol/todos/todoActionOperationsV1';
+import { PENDING_INPUT_PROTOCOL_VERSION_V5 } from '@happier-dev/protocol/clientCompatibility/primitives';
+import { createServerRequestForExplicitServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
+import { createTodoAccountKvTransport } from '@/sync/domains/todos/todoAccountKvTransport';
+import { installSessionActionFixture } from '@/dev/testkit/harness/sessionActionRpcBoundary';
+import { createSessionPendingHttpBoundary } from '@/dev/testkit/harness/sessionPendingHttpBoundary';
+import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import type { PlanOutputTaskV1 } from '@happier-dev/protocol/messages/structured/planOutputV1';
 import { TodoItemV1StoredSchema } from '@happier-dev/protocol/todos/todoSessionLinkV1';
-import { collectHostText, createSessionFixture, createTestSessionTranscriptSource, makeToolCall, makeToolViewProps, renderWithSessionTranscriptSource, standardCleanup } from '@/dev/testkit';
+import { collectHostText, createSessionFixture, createTestSessionTranscriptSource, makeToolCall, makeToolViewProps, renderScreen, renderWithSessionTranscriptSource, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
+import type { KvItem } from '@/sync/api/account/apiKv';
+import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
 vi.mock('react-native', async () =>
@@ -23,7 +41,10 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOrigina
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
+const { renderExecutionRunStructuredMeta } = await import('@/components/sessions/runs/renderExecutionRunStructuredMeta');
 const { ExitPlanToolView } = await import('./ExitPlanToolView');
+const { renderToolPermissionFooter } = await import('@/components/tools/shell/permissions/renderToolPermissionFooter');
+const { changedPlanAnswer } = await import('@/components/sessions/plans/offeredPlanAnswer');
 const { PermissionPromptCard } = await import('@/components/tools/shell/permissions/PermissionPromptCard');
 // The card loads its body on demand; load it here so the first render already draws the plan.
 await import('@/components/tools/shell/views/ToolInlineBody');
@@ -38,97 +59,848 @@ const tasks = [
 ];
 
 beforeEach(async () => { await homes.reset(); await loadSyncSingletonForTests(); });
-afterEach(async () => { await standardCleanup(); await homes.reset(); });
+afterEach(async () => { await standardCleanup(); await homes.reset(); clearPendingNavigationState(); });
 
-async function renderPlan(options: { graph?: unknown; offered?: boolean } = {}) {
+function readPlainInputText(content: unknown): string {
+    return z.object({ t: z.literal('plain'), v: z.object({ content: z.object({ type: z.literal('text'), text: z.string() }) }) })
+        .parse(content).v.content.text;
+}
+
+async function renderPlan(options: { graph?: unknown; receiveReferences?: boolean; runTasks?: PlanOutputTaskV1[]; incomplete?: boolean; offered?: boolean; revisesPlanRequestId?: string; colleague?: boolean; refused?: boolean; milestones?: readonly unknown[]; watchOut?: readonly string[] } = {}) {
     const serverUrl = 'https://native-plan-tasks.test';
-    const serverId = await homes.addHome({ name: 'Plan Tasks', serverUrl, accountId: 'owner', currentAccount: true });
+    const serverIdentityId = 'srv_native_plan_tasks';
+    const acrossHomes = Boolean(options.runTasks || options.receiveReferences);
+    const serverId = await homes.addHome({ name: 'Plan Tasks', serverUrl, accountId: 'owner', currentAccount: true,
+        ...(acrossHomes ? { serverIdentityId, active: false } : {}) });
+    if (acrossHomes) {
+        const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } });
+        features.capabilities.session.pendingInput = { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V5 };
+        homes.answer(serverId, '/v1/features', { body: features });
+        homes.answer(serverId, '/v1/features/authenticated', { body: features });
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+    }
     const credentials = await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId });
     if (!credentials) throw new Error('Home credentials unavailable');
-    await restoreConnectionToActiveServer(credentials);
-    homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
-    homes.answer(serverId, 'GET /v1/kv', { body: { items: [] } });
-    homes.answer(serverId, 'POST /v1/kv', { select: input => {
-        const { mutations } = input as { mutations: { key: string; version: number }[] };
-        return { body: { success: true, results: mutations.map(({ key, version }) => ({ key, version: version + 1 })) } };
-    } });
+    if (acrossHomes) {
+        const focusedUrl = 'https://other-plan-home.test';
+        const focusedId = await homes.addHome({ name: 'Focused Home', serverUrl: focusedUrl,
+            serverIdentityId: 'srv_other_plan_home', accountId: 'other-owner', currentAccount: true });
+        const focused = await TokenStorage.getCredentialsForServerUrl(focusedUrl, { serverId: focusedId });
+        if (!focused) throw new Error('Focused Home credentials unavailable');
+        await restoreConnectionToActiveServer(focused);
+    } else {
+        await restoreConnectionToActiveServer(credentials);
+    }
+    const rows = new Map<string, KvItem>();
+    const kv = createAccountKvHttpFixture({ rows });
+    let beforeKvReply: (() => Promise<void>) | undefined;
+    const answerKv = async (_input: unknown, { url, init }: { url: string; init?: RequestInit }) => {
+        const response = await kv.handleFetch(url, init);
+        if (!response) throw new Error('Expected KV route');
+        for (const key of rows.keys()) {
+            if (key === 'todo.index') continue;
+            const path = `/v1/tasks/owner/${encodeURIComponent(key.slice('todo.'.length))}`;
+            homes.answer(serverId, `GET ${path}`, { status: 404,
+                body: { statusCode: 404, error: 'Not Found', message: `Route GET:${path} not found` } });
+        }
+        if (init?.method === 'POST' && new URL(url).pathname === '/v1/kv') await beforeKvReply?.();
+        return { status: response.status, body: await response.json() };
+    };
+    homes.answer(serverId, 'POST /v1/kv/bulk', options.refused ? { status: 503, body: { error: 'unavailable' } } : { select: answerKv });
+    homes.answer(serverId, 'GET /v1/kv', { select: answerKv });
+    homes.answer(serverId, 'GET /v1/tasks', { status: 404,
+        body: { statusCode: 404, error: 'Not Found', message: 'Route GET:/v1/tasks not found' } });
+    homes.answer(serverId, 'POST /v1/kv', { select: answerKv });
+    const readTasks = () => [...rows.values()].filter(row => row.key !== 'todo.index').map(row => ({
+        ...TodoItemV1StoredSchema.parse(JSON.parse(Buffer.from(row.value, 'base64').toString('utf8')).v), version: row.version,
+    }));
 
-    const respondToPermission = vi.fn(async () => {});
-    const input = { plan: 'Prepare the project, then verify the result.', ...(options.graph === undefined ? {} : { tasks: options.graph }) };
-    const request = { tool: 'ExitPlanMode', arguments: input, createdAt: 1,
+    const respondToPermission = vi.fn<SessionTranscriptActions['respondToPermission']>(async () => {});
+    const input = { plan: 'Prepare the project, then verify the result.', checks: [{ name: 'Review complete', measure: 'All checks green' }], ...(options.graph === undefined ? {} : { tasks: options.graph }), ...(options.milestones ? { milestones: options.milestones } : {}), ...(options.watchOut ? { watchOut: options.watchOut } : {}) };
+    const request = { tool: 'ExitPlanMode', arguments: input, createdAt: 1, turnId: 'original-turn',
+        ...(options.revisesPlanRequestId ? { revisesPlanRequestId: options.revisesPlanRequestId } : {}),
         ...(options.offered ? { kind: 'permission' as const, nativeChoices: { requirementId: 'plan-offer', source: 'native-test', choices: [
-            { id: 'approve', label: 'Approve for session', decision: 'approved_for_session' as const, scope: 'session' as const, response: { approved: true as const } },
-            { id: 'deny', label: 'Keep planning', decision: 'denied' as const, scope: 'once' as const, response: { approved: false as const } },
+            { id: 'approve-session', label: 'Approve for session', decision: 'approved_for_session' as const, scope: 'session' as const, response: { approved: true as const } },
+            { id: 'approve', label: 'Approve', decision: 'approved' as const, scope: 'once' as const, response: { approved: true as const } },
+            { id: 'stop', label: 'Stop', decision: 'abort' as const, scope: 'once' as const, response: { approved: false as const } },
+            { id: 'deny', label: 'Keep planning', decision: 'denied' as const, scope: 'once' as const, allowsFeedback: true, response: { approved: false as const } },
         ] } } : {}),
     };
+    const navigate = vi.fn();
     const source = createTestSessionTranscriptSource({
         serverId, sessionId: 'lead-session', interaction: { canSendMessages: true, canApprovePermissions: true },
         agentState: { requests: { 'native-plan-request': request } },
+        navigate,
         actions: { respondToPermission, answerUserAction: async () => {}, abort: async () => {}, submitMessage: async () => {} },
     });
-    const session = createSessionFixture({ id: 'lead-session', serverId });
-    storage.getState().applySessions([{ ...session, metadata: { ...session.metadata!, approvalProfileId: 'lead-review' } }]);
+    const session = createSessionFixture({ id: 'lead-session', serverId,
+        ...(options.colleague ? { accessLevel: 'edit' as const, canApprovePermissions: true } : {}) });
+    storage.getState().applySessions([{ ...session, metadata: { ...session.metadata!, summary: { text: 'Move the project', updatedAt: 1 } } }]);
+    const pending = createSessionPendingHttpBoundary(source.sessionId);
+    let refuseReferences = false;
+    const pendingPath = `/v2/sessions/${source.sessionId}/pending`;
+    let beforeRunDelivery: (() => Promise<void | { status: number; body: unknown }>) | undefined;
+    if (acrossHomes || options.incomplete) {
+        const exact = installSessionActionFixture({ homes, storage, serverId, session: {
+            ...session, active: true,
+            metadata: acrossHomes ? { ...session.metadata!, machineId: 'planning-machine' } : session.metadata,
+            agentState: { requests: { 'native-plan-request': request } }, pendingVersion: 2,
+        } });
+        if (options.incomplete) {
+            storage.setState(state => ({
+                sessions: { ...state.sessions, [session.id]: { ...exact, access: null } },
+                sessionListRowsByServerId: { ...state.sessionListRowsByServerId,
+                    [serverId]: { ...state.sessionListRowsByServerId[serverId], [session.id]: { ...exact, access: null } } },
+            }));
+        }
+    }
+    if (acrossHomes) {
+        await import('fake-indexeddb/auto');
+        await (await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage')).prepareSessionDraftPersistenceStorage();
+        storage.setState(state => ({ settings: { ...state.settings, sessionMessageSendMode: 'server_pending', sessionInactiveResumePolicy: 'manual' } }));
+        const machine = createMachineFixture({ id: 'planning-machine', storageMode: 'plain', active: false,
+            managedInputRuntime: { state: 'starting', nativeReady: false, wakeState: null } });
+        const machineRow = createPlainMachineRowFixture({ id: machine.id, accountId: 'owner', machine });
+        storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { [serverId]: [machine] } });
+        homes.answer(serverId, '/v1/machines', { body: [machineRow] });
+        homes.answer(serverId, `/v1/machines/${machine.id}`, { body: { machine: machineRow } });
+        homes.answer(serverId, `GET ${pendingPath}`, { body: { pending: [], discarded: [], pendingVersion: 2, pendingCount: 0 } });
+        homes.answer(serverId, `POST ${pendingPath}`, { select: async (_body, request) => {
+            if (refuseReferences) return { status: 403, body: { error: 'forbidden' } };
+            const refusal = await beforeRunDelivery?.();
+            if (refusal) return refusal;
+            const response = pending.handle(request.url, request.init);
+            if (!response) throw new Error('Expected plan adoption at the Pending endpoint');
+            return { status: response.status, body: await response.json() };
+        } });
+    }
     const tool = makeToolCall({ name: 'ExitPlanMode', state: 'running', input,
-        id: 'native-tool-call', completedAt: null, permission: { id: 'native-plan-request', status: 'pending' } });
-    const screen = await renderWithSessionTranscriptSource(<ModalProvider>
-        {options.offered
-            // An Agent's own choices are a permission: its card answers it, as for every other tool.
-            ? <PermissionPromptCard sessionId={source.sessionId} location={null} metadata={null} canApprovePermissions={true}
-                request={{ id: 'native-plan-request', ...request, kind: 'permission' }} />
-            : <ExitPlanToolView {...makeToolViewProps(tool, { sessionId: source.sessionId })} />}
-    </ModalProvider>, source);
-    return { screen, respondToPermission, serverId };
+        id: 'native-tool-call', completedAt: null, permission: { id: 'native-plan-request', status: 'pending', turnId: request.turnId } });
+    function Landing() {
+        const landing = usePendingNavigationLanding({ serverId, sessionId: source.sessionId });
+        return <Text>{landing?.requestId}</Text>;
+    }
+    const mount = () => options.runTasks
+        ? renderScreen(renderExecutionRunStructuredMeta({
+            sessionId: source.sessionId, serverId, interaction: { canSendMessages: true, canApprovePermissions: true },
+            presentation: 'page', meta: { kind: 'plan_output.v1', payload: {
+                runRef: { runId: 'planning-run', callId: 'plan-call', backendId: 'codex' },
+                generatedAtMs: 1, summary: input.plan, sections: [], tasks: options.runTasks,
+            } },
+        })!)
+        : renderWithSessionTranscriptSource(<ModalProvider>
+            <Landing />
+            {options.offered
+                ? <PermissionPromptCard sessionId={source.sessionId} location={null} metadata={null} canApprovePermissions={true}
+                    request={{ id: 'native-plan-request', ...request, kind: 'permission' }} />
+                : <ExitPlanToolView {...makeToolViewProps(tool, { sessionId: source.sessionId })} />}
+        </ModalProvider>, options.receiveReferences ? { ...source, kind: 'app' } : source);
+    const screen = await mount();
+    function publishReplacement() {
+        source.update({ messages: [], reducerState: null, metadata: null, agentState: { requests: {
+            'newer-question': { tool: 'AskUserQuestion', arguments: {}, createdAt: 4 },
+            'replacement-request': { ...request, createdAt: 3, turnId: 'new-turn' },
+            'earlier-request': { ...request, createdAt: 2 },
+        } } });
+    }
+    async function openLaterOffer(requestId: string, graph: PlanOutputTaskV1[], options: { root?: string; answered?: true } = {}) {
+        const input = { plan: 'The later plan', tasks: graph };
+        const later = { ...request, arguments: input, createdAt: 3, turnId: 'later-turn',
+            ...(options.root ? { revisesPlanRequestId: options.root } : {}) };
+        const answered = { ...later, completedAt: 4, status: 'denied' as const };
+        await act(async () => source.update({ messages: [], reducerState: null, metadata: null, agentState: options.answered
+            ? { completedRequests: { [requestId]: answered } } : { requests: { [requestId]: later } } }));
+        const laterTool = makeToolCall({ name: 'ExitPlanMode', input, id: 'later-tool-call',
+            state: options.answered ? 'completed' : 'running', completedAt: options.answered ? 4 : null,
+            permission: { id: requestId, status: options.answered ? 'denied' : 'pending',
+                turnId: later.turnId, requestCreatedAt: later.createdAt } });
+        return renderWithSessionTranscriptSource(<ModalProvider>
+            <ExitPlanToolView {...makeToolViewProps(laterTool, { sessionId: source.sessionId })} />
+        </ModalProvider>, { ...source, kind: 'app' });
+    }
+    const reopenStarted = async () => {
+        await screen.unmount();
+        const started = { ...tool, state: 'completed' as const, completedAt: 2, permission: { ...tool.permission!, status: 'approved' as const } };
+        return renderWithSessionTranscriptSource(<ModalProvider>
+            <ExitPlanToolView {...makeToolViewProps(started, { sessionId: source.sessionId })} />
+        </ModalProvider>, { ...source, kind: 'app' });
+    };
+    /** The row in the conversation and the card in the composer, each with its own view of the saved Tasks. */
+    const startBesideRow = async () => {
+        await screen.unmount();
+        const place = (waiting: boolean) => <ModalProvider>
+            <ExitPlanToolView {...makeToolViewProps(tool, { sessionId: source.sessionId })} />
+            {waiting ? <PermissionPromptCard sessionId={source.sessionId} location={null} metadata={null} canApprovePermissions={true}
+                request={{ id: 'native-plan-request', ...request, kind: 'permission' }} /> : null}
+        </ModalProvider>;
+        const both = await renderWithSessionTranscriptSource(place(true), { ...source, kind: 'app' });
+        // The row looks for saved Tasks while the plan still waits, and finds none.
+        await waitForHomeGovernance(() => expect(both.findByTestId('plan-card-start')).toBeTruthy());
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+        await both.pressByTestIdAsync('plan-card-start');
+        expect(respondToPermission).toHaveBeenCalledTimes(1);
+        await act(async () => { source.update({ messages: [], reducerState: null, metadata: null, agentState: { requests: {} } }); });
+        // An answered plan leaves the composer; only its row stays.
+        await act(async () => { both.update(place(false)); });
+        return both;
+    };
+    const takeForAutomation = async (task: ReturnType<typeof readTasks>[number]) => {
+        const requireCurrent = () => {};
+        const request = createServerRequestForExplicitServerScope({ serverUrl, serverId, credentials, token: credentials.token });
+        return executeInternalTaskAction({
+            actionId: 'tasks.internal.transition', scope: { serverId, accountId: 'owner' },
+            input: { taskId: task.id, expectedVersion: task.version, state: 'started', claim: { kind: 'take' } },
+            claimant: { sessionId: 'automation-session', runId: 'task-ready-run' },
+            port: createTodoAccountKvTransport({ credentials, request, serverId, requireCurrent }),
+            createId: () => { throw new Error('The task-ready Workflow only takes existing Tasks'); }, requireCurrent,
+        });
+    };
+    const publishApproved = () => source.update({ messages: [], reducerState: null, metadata: null, agentState: { requests: {}, completedRequests: {
+        'native-plan-request': { ...request, status: 'approved' as const, completedAt: 2 },
+    } } });
+    const deliveries = () => homes.requests.filter(entry => entry.method === 'POST' && entry.path === pendingPath);
+    return { screen, mount, readTasks, startBesideRow, respondToPermission, serverId, navigate, publishReplacement, reopenStarted, openLaterOffer,
+        takeForAutomation, pending, publishApproved, deliveries, refuseReferences: (refuse: boolean) => { refuseReferences = refuse; },
+        onKvReply: (hook: () => Promise<void>) => { beforeKvReply = hook; },
+        refuseNextRunDelivery: () => {
+            beforeRunDelivery = async () => { beforeRunDelivery = undefined; return { status: 403, body: { error: 'forbidden' } }; };
+        },
+        onDelivery: (hook: () => Promise<void>) => {
+            if (options.runTasks) beforeRunDelivery = hook;
+            else respondToPermission.mockImplementationOnce(hook);
+        },
+    };
 }
 
 const taskWrites = () => homes.requests.filter(request => request.method === 'POST' && request.path === '/v1/kv');
 
-it.each([false, true])('writes linked plan Tasks only after a positive answer succeeds (offered: %s)', async offered => {
-    const { screen, respondToPermission, serverId } = await renderPlan({ graph: tasks, offered });
+it.each([false, true])('writes linked plan Tasks before answering the open plan (offered: %s)', async offered => {
+    const { screen, readTasks, respondToPermission, serverId } = await renderPlan({ graph: tasks, offered });
+    await waitForHomeGovernance(() => {
+        expect(screen.findByTestId('plan-card')).toBeTruthy();
+        expect(collectHostText(screen.tree)).toContain('Review complete');
+    });
+    if (offered) {
+        await screen.pressByTestIdAsync('plan-card-save');
+        expect(respondToPermission).not.toHaveBeenCalled();
+        expect(readTasks().every(row => !row.assignee)).toBe(true);
+    }
     let approve!: () => void;
     respondToPermission.mockImplementationOnce(() => new Promise<void>(resolve => { approve = resolve; }));
-    const button = offered ? 'permission-footer.choice.approve' : 'exit-plan-approve';
-    let decision: Promise<void> | undefined;
-    await act(async () => { decision = screen.findByTestId(button)!.props.onPress(); });
-    expect(respondToPermission).toHaveBeenCalledWith(offered
-        ? { id: 'native-plan-request', nativeChoice: { requirementId: 'plan-offer', choiceId: 'approve' } }
-        : { id: 'native-plan-request', approved: true });
-    expect(taskWrites()).toHaveLength(0);
-    await act(async () => { approve(); await decision; });
-    await waitForHomeGovernance(() => expect(taskWrites()).toHaveLength(1));
+    const button = 'plan-card-start';
+    let decisions: Promise<void>[] = [];
+    await act(async () => {
+        const pressStart = screen.findByTestId(button)!.props.onPress;
+        decisions = [pressStart(), pressStart()];
+    });
+    await waitForHomeGovernance(() => expect(respondToPermission).toHaveBeenCalledWith({
+        id: 'native-plan-request',
+        turnId: 'original-turn',
+        requestCreatedAt: 1,
+        ...(offered ? { nativeChoice: { requirementId: 'plan-offer', choiceId: 'approve' } } : { approved: true }),
+    }));
+    const rows = readTasks();
+    await act(async () => { approve(); await Promise.all(decisions); });
+    expect(respondToPermission).toHaveBeenCalledTimes(1);
+    expect(taskWrites()).toHaveLength(2);
     expect(taskWrites()[0]?.serverId).toBe(serverId);
-    const { mutations } = taskWrites()[0]!.input as { mutations: { key: string; value: string }[] };
-    const rows = mutations.filter(row => row.key !== 'todo.index').map(row =>
-        TodoItemV1StoredSchema.parse(JSON.parse(Buffer.from(row.value, 'base64').toString('utf8')).v));
-    expect(rows).toHaveLength(2);
+    expect(rows).toHaveLength(3);
+    const job = rows.find(row => row.group);
     const prepare = rows.find(row => row.title === tasks[0]!.title);
     const verify = rows.find(row => row.title === tasks[1]!.title);
-    expect(prepare?.planWorker).toEqual({ approvalProfileId: 'lead-review' });
+    expect(job).toMatchObject({ title: 'Move the project' });
+    expect(job?.assignee).toBeUndefined();
+    expect(prepare).toMatchObject({ parentId: job?.id, attemptBinding: { sessionId: 'lead-session' },
+        assignee: { kind: 'session', sessionId: 'lead-session' } });
     expect(verify?.blockedBy).toEqual([prepare?.id]);
-    expect(verify?.planWorker).toEqual({ approvalProfileId: 'lead-review', baseFromTaskId: prepare?.id });
-    if (!offered) expect(collectHostText(screen.tree)).toContain('tools.exitPlanMode.responded');
+    expect(verify?.planWorker).toEqual({ baseFromTaskId: prepare?.id });
+    expect(verify?.assignee).toBeUndefined();
+    expect(collectHostText(screen.tree)).toContain('session.planOutput.youStarted');
 });
 
-it('asks once in the request card: the plan above, one row of answers below', async () => {
-    const { screen } = await renderPlan({ graph: tasks, offered: true });
+it.each([
+    ['the plan names', [{ id: 'try', title: 'Try it' }]],
+    ['the plan leaves out', undefined],
+])('saves a Task into the phase %s', async (_case, milestones) => {
+    const { screen, readTasks } = await renderPlan({ offered: true, milestones,
+        graph: [{ ...tasks[0]! }, { ...tasks[1]!, milestoneId: 'try' }] });
+    await waitForHomeGovernance(() => expect(screen.findByTestId('plan-card-save')).toBeTruthy());
+    await screen.pressByTestIdAsync('plan-card-save');
+    await waitForHomeGovernance(() => expect(readTasks()).toHaveLength(milestones ? 4 : 3));
+    const id = (title: string) => readTasks().find(row => row.title === title)!.id;
+    const parent = (title: string) => readTasks().find(row => row.title === title)!.parentId;
+    expect(parent(tasks[1]!.title)).toBe(id(milestones ? 'Try it' : 'Move the project'));
+    if (milestones) expect(parent('Try it')).toBe(id('Move the project'));
+});
+
+it('sends a revision through the permission and leaves Tasks unsaved', async () => {
+    const { screen, respondToPermission } = await renderPlan({ graph: tasks });
+    await screen.pressByTestIdAsync('exit-plan-request-changes');
+    await act(async () => {
+        screen.findByTestId('exit-plan-request-changes-input')!.props.onChangeText('Use a smaller change');
+    });
+    await screen.pressByTestIdAsync('exit-plan-request-changes-send');
+    expect(respondToPermission).toHaveBeenCalledExactlyOnceWith({
+        id: 'native-plan-request', approved: false, reason: 'Use a smaller change',
+        turnId: 'original-turn',
+        requestCreatedAt: 1,
+    });
+    expect(taskWrites()).toHaveLength(0);
+});
+
+it('submits the edited detail and the full plan for the original request', async () => {
+    const graph = [tasks[0]!, { ...tasks[1]!, details: 'Use the current check' }];
+    const milestones = [{ title: 'Reviewed change', details: 'Keep this milestone' }];
+    const { screen, respondToPermission } = await renderPlan({ graph, milestones, watchOut: ['Existing risk'] });
+    await screen.pressByTestIdAsync('plan-card-edit');
+    await act(async () => {
+        screen.changeTextByTestId('plan-card-edit-step-task-verify-detail', 'Run the focused check');
+        screen.changeTextByTestId('plan-card-edit-risk-0', 'Updated risk');
+    });
+    await screen.pressByTestIdAsync('plan-card-edit-done');
+
+    expect(respondToPermission).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        approved: false,
+        id: 'native-plan-request',
+        turnId: 'original-turn',
+        requestCreatedAt: 1,
+    }));
+    const answer = respondToPermission.mock.calls[0]?.[0].reason ?? '';
+    // A real Claude took the bare fields for a failed call and never offered the changed plan.
+    expect(answer.slice(0, answer.indexOf('{'))).toContain('ExitPlanMode');
+    expect(JSON.parse(answer.slice(answer.indexOf('{')))).toEqual({
+        plan: 'Prepare the project, then verify the result.',
+        tasks: [graph[0], { ...graph[1], details: 'Run the focused check' }],
+        milestones,
+        watchOut: ['Updated risk'],
+        checks: [{ name: 'Review complete', measure: 'All checks green' }],
+    });
+    expect(taskWrites()).toHaveLength(0);
+});
+
+it('shows the saved Tasks on the conversation row once the plan was started from the card in the composer', async () => {
+    const { startBesideRow } = await renderPlan({ graph: tasks, offered: true });
+    const screen = await startBesideRow();
+    await waitForHomeGovernance(() => expect(screen.findByTestId('plan-task-save-open')).toBeTruthy());
+    expect(screen.findByTestId('plan-card-start')).toBeNull();
+});
+
+it('says Started and keeps the way to the job in sight when the conversation is opened again', async () => {
+    const { screen, navigate, reopenStarted } = await renderPlan({ graph: tasks });
+    await screen.pressByTestIdAsync('plan-card-start');
+    const reopened = await reopenStarted();
+    await waitForHomeGovernance(() => expect(reopened.findByTestId('plan-task-save-open')).toBeTruthy());
+    const shown = collectHostText(reopened.tree);
+    expect(shown).toContain('session.planOutput.tasksSaved');
+    expect(shown).not.toContain('session.askRecord.sent');
+    expect(shown).not.toContain(tasks[1]!.title);
+    // The closed line tells a screen reader that it opens.
+    expect(reopened.root.findAll(node => typeof node.type === 'string'
+        && (node.props.accessibilityState?.expanded ?? node.props['aria-expanded']) === false)).toHaveLength(1);
+    await reopened.pressByTestIdAsync('plan-task-save-open');
+    expect(navigate).toHaveBeenCalledTimes(1);
+});
+
+it.each([false, true])('shows the newest open plan and keeps the saved Tasks after Start is overtaken (offered: %s)', async offered => {
+    const { screen, readTasks, respondToPermission, navigate, publishReplacement } = await renderPlan({ graph: tasks, offered });
+    const button = 'plan-card-start';
+    let claimAtAnswer: unknown;
+    respondToPermission.mockImplementationOnce(async () => {
+        claimAtAnswer = readTasks().find(row => row.title === tasks[0]!.title)?.attemptBinding;
+        throw Object.assign(new Error('Request ended'), { code: 'permission_request_not_found' });
+    });
+
+    await screen.pressByTestIdAsync(button);
+
+    expect(respondToPermission).toHaveBeenCalledTimes(1);
+    expect(claimAtAnswer).toEqual({ sessionId: 'lead-session' });
+    expect(taskWrites()).toHaveLength(3);
+    const released = readTasks().find(row => row.title === tasks[0]!.title);
+    expect(released?.attemptBinding).toBeUndefined();
+    expect(released?.assignee).toBeUndefined();
+    expect(screen.findByTestId(button)).toBeNull();
+    expect(collectHostText(screen.tree)).toContain('session.planOutput.overtaken');
+    expect(collectHostText(screen.tree)).toContain('session.planOutput.savedFromEarlier');
+    const { mutations } = taskWrites()[0]!.input as { mutations: { key: string; value: string }[] };
+    const saved = mutations.filter(row => row.key !== 'todo.index').map(row =>
+        TodoItemV1StoredSchema.parse(JSON.parse(Buffer.from(row.value, 'base64').toString('utf8')).v))
+        .find(row => row.group);
+    expect(saved).toBeDefined();
+    await screen.pressByTestIdAsync('plan-task-save-open');
+    expect(navigate).toHaveBeenCalledWith(expect.stringContaining(saved!.id));
+    expect(screen.findByTestId('plan-card-open-current')).toBeNull();
+    await act(async () => { publishReplacement(); });
+    await screen.pressByTestIdAsync('plan-card-open-current');
+    expect(collectHostText(screen.tree)).toContain('replacement-request');
+});
+
+it('asks once: the plan card holds Start, decline and Edit, and no permission row stands beside it', async () => {
+    const { screen, respondToPermission } = await renderPlan({ graph: tasks, offered: true });
     await waitForHomeGovernance(() => expect(collectHostText(screen.tree)).toContain(tasks[0]!.title));
-    for (const choice of ['approve', 'deny']) {
-        expect(screen.root.findAll(node => typeof node.type === 'string' && node.props.testID === `permission-footer.choice.${choice}`)).toHaveLength(1);
-    }
+    const shown = screen.root.findAll(node => typeof node.type === 'string' && typeof node.props.testID === 'string')
+        .map(node => node.props.testID as string);
+    expect(shown.filter(id => id.startsWith('permission-footer'))).toEqual([]);
+    expect(shown.filter(id => id === 'plan-card-start' || id === 'plan-card-decline')).toHaveLength(2);
+
+    await screen.pressByTestIdAsync('plan-card-edit');
+    expect(screen.findByTestId('plan-card-start')).toBeNull();
+    await act(async () => { screen.changeTextByTestId('plan-card-edit-step-task-verify', 'Verify it twice'); });
+    await screen.pressByTestIdAsync('plan-card-edit-done');
+    expect(respondToPermission).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        nativeChoice: { requirementId: 'plan-offer', choiceId: 'deny', feedback: expect.stringContaining('Verify it twice') },
+    }));
+    expect(taskWrites()).toHaveLength(0);
+});
+
+it.each([false, true])('leaves the request open after a refused Task save (offered: %s)', async offered => {
+    const { screen, respondToPermission } = await renderPlan({ graph: tasks, offered, refused: true });
+    const button = 'plan-card-start';
+    await screen.pressByTestIdAsync(button);
+    // The Home didn't answer, so the save may have happened: Start waits until the person checks.
+    expect(collectHostText(screen.tree)).toContain('session.planOutput.saveUnsure');
+    expect(taskWrites()).toHaveLength(0);
+    expect(respondToPermission).not.toHaveBeenCalled();
+    const start = screen.findByTestId(button);
+    expect(start?.props.disabled).toBe(true);
+    expect(screen.findByTestId('plan-task-save-check')).toBeTruthy();
 });
 
 it('keeps an offered plan with a malformed Task graph open and says so', async () => {
     const { screen, respondToPermission } = await renderPlan({ graph: [{ id: 'verify' }], offered: true });
-    await screen.pressByTestIdAsync('permission-footer.choice.approve');
+    await screen.pressByTestIdAsync('plan-card-start');
     expect(respondToPermission).not.toHaveBeenCalled();
     expect(collectHostText(screen.tree)).toContain('errors.invalidFormat');
 });
 
 it.each([
-    { name: 'denies an offered choice', graph: tasks, offered: true, button: 'permission-footer.choice.deny' },
-    { name: 'approves legacy prose', graph: undefined, offered: false, button: 'exit-plan-approve' },
+    { name: 'denies an offered choice', graph: tasks, offered: true, button: 'plan-card-decline' },
+    { name: 'approves legacy prose', graph: undefined, offered: false, button: 'plan-card-start' },
 ])('does not write Tasks when the person $name', async ({ graph, offered, button }) => {
     const { screen } = await renderPlan({ graph, offered });
     await screen.pressByTestIdAsync(button);
-    if (!offered) expect(collectHostText(screen.tree)).toContain('tools.exitPlanMode.responded');
+    expect(collectHostText(screen.tree)).toContain('session.askRecord.sent');
     expect(taskWrites()).toHaveLength(0);
+});
+
+// A phone keeps its last row for the two answers and what stands beside them, so declining stands in the card's head.
+it('declines an offered plan on a phone', async () => {
+    const { Dimensions } = await import('react-native');
+    const window = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+    try {
+        const { screen, respondToPermission } = await renderPlan({ graph: tasks, offered: true });
+        expect(collectHostText(screen.tree)).toContain('session.planOutput.nothingStarted');
+        await screen.pressByTestIdAsync('plan-card-decline');
+        expect(respondToPermission.mock.calls[0]![0].nativeChoice?.choiceId).toBe('deny');
+        expect(taskWrites()).toHaveLength(0);
+    } finally { window.mockRestore(); }
+});
+
+// Seen live 12-30: "Don't do this" read "Starting…", with the Start button turning, until the Agent had the answer.
+it('does not say that a declined plan starts while the answer is on its way', async () => {
+    const { screen, respondToPermission } = await renderPlan({ graph: tasks, offered: true });
+    let arrive = () => {};
+    respondToPermission.mockImplementationOnce(() => new Promise<void>(resolve => { arrive = resolve; }));
+    await act(async () => { void screen.findByTestId('plan-card-decline')!.props.onPress(); });
+    expect(collectHostText(screen.tree)).toContain('session.planOutput.sending');
+    expect(collectHostText(screen.tree)).not.toContain('session.planOutput.starting');
+    await act(async () => { arrive(); });
+    expect(collectHostText(screen.tree)).toContain('session.askRecord.sent');
+});
+
+// Seen live 12-30: after a reload the stored answer names no person, and a changed plan read "Permission denied" in red.
+it.each([
+    { name: 'a started plan', status: 'approved', result: undefined, shown: 'session.planOutput.youStarted' },
+    { name: 'a changed plan', status: 'denied', result: changedPlanAnswer('ExitPlanMode', { plan: 'Check tablets too' }), shown: 'session.planOutput.changed' },
+    { name: 'a plan changed earlier', status: 'denied', result: JSON.stringify({ plan: 'Check tablets too' }), shown: 'session.planOutput.changed' },
+    { name: 'a declined plan', status: 'denied', result: 'Permission denied', shown: 'approvals.status.rejected' },
+    // Seen live 12-30: after a restarted computer the plan could no longer be read.
+    { name: 'a plan nobody answered in time', status: 'canceled', result: undefined, shown: 'session.planOutput.closed' },
+] as const)('folds $name to one line that says what became of it, and opens it again', async ({ status, result, shown }) => {
+    const tool = makeToolCall({ name: 'ExitPlanMode', state: 'completed', input: { plan: 'Check phones' }, result, permission: { id: 'native-plan-request', status } });
+    const source = createTestSessionTranscriptSource();
+    const screen = await renderWithSessionTranscriptSource(<ModalProvider>
+        <ExitPlanToolView {...makeToolViewProps(tool, { sessionId: source.sessionId })} />
+    </ModalProvider>, source);
+    expect(collectHostText(screen.tree)).toEqual(['session.planOutput.title', shown, 'tools.fullView.show']);
+    await act(async () => { screen.root.findAll(node => node.props.accessibilityState?.expanded === false || node.props['aria-expanded'] === false)[0]!.props.onPress?.(); });
+    expect(collectHostText(screen.tree)).toContain('session.planOutput.hide');
+    expect(screen.root.findAll(node => node.props.markdown === 'Check phones').length).toBeGreaterThan(0);
+});
+
+// A real Claude read a bare refusal as "awaiting your approval" and told the person so.
+it.each([{ offered: true }, { offered: false }])('tells the Agent that the person decided against its plan, and keeps those words out of the chat (offered choices: $offered)', async ({ offered }) => {
+    const { screen, respondToPermission } = await renderPlan({ graph: tasks, offered });
+    await screen.pressByTestIdAsync('plan-card-decline');
+    expect(respondToPermission).toHaveBeenCalledTimes(1);
+    const { approved, reason, nativeChoice } = respondToPermission.mock.calls[0]![0];
+    expect(offered ? nativeChoice?.choiceId : approved).toBe(offered ? 'deny' : false);
+    const words = (offered ? nativeChoice?.feedback : reason) ?? '';
+    expect(words).toContain('decided against this plan');
+    const tool = makeToolCall({ name: 'ExitPlanMode', state: 'completed', permission: { id: 'native-plan-request', status: 'denied',
+        nativeChoice: { requirementId: 'plan-offer', choiceId: 'deny', feedback: words } } });
+    const row = await renderWithSessionTranscriptSource(<>{renderToolPermissionFooter({ tool, toolName: 'ExitPlanMode',
+        sessionId: 'lead-session', showPrompt: false, metadata: null, canApprovePermissions: true })}</>, createTestSessionTranscriptSource());
+    expect(collectHostText(row.tree)).toEqual([]);
+});
+
+it.each([
+    { name: 'nothing more for a changed plan', feedback: changedPlanAnswer('ExitPlanMode', { plan: 'Check tablets too', tasks }), shown: [] },
+    { name: 'nothing more for an earlier changed plan', feedback: JSON.stringify({ plan: 'Check tablets too', tasks }), shown: [] },
+    { name: 'a note in plain words', feedback: 'Use a smaller change', shown: ['Use a smaller change'] },
+])('shows $name below the answered call', async ({ feedback, shown }) => {
+    const tool = makeToolCall({ name: 'ExitPlanMode', state: 'completed', permission: { id: 'native-plan-request', status: 'denied',
+        nativeChoice: { requirementId: 'plan-offer', choiceId: 'deny', feedback } } });
+    const screen = await renderWithSessionTranscriptSource(<>{renderToolPermissionFooter({ tool, toolName: 'ExitPlanMode',
+        sessionId: 'lead-session', showPrompt: false, metadata: null, canApprovePermissions: true })}</>, createTestSessionTranscriptSource());
+    // The person's own words stand there as their message; what only the agent needs never shows.
+    expect(collectHostText(screen.tree)).toEqual([]);
+    const message = screen.findByTestId('plan-change-message');
+    expect(message === null).toBe(shown.length === 0);
+    if (message) expect(message.findAll(node => node.props.markdown === shown[0]).length).toBeGreaterThan(0);
+});
+
+it('names the computer in the closed Options row and its folder only once it is open', async () => {
+    const { PlanCard } = await import('@/components/sessions/plans/PlanCard');
+    const screen = await renderScreen(<PlanCard model={{
+        content: { text: '', steps: [], groups: [], watchOut: [], checks: [] }, state: { kind: 'waiting' }, lead: null, primary: 'start', startSaves: false,
+        options: [{ id: 'where', value: 'Nora’s laptop · ~/shop', brief: 'Nora’s laptop' }],
+    }} />);
+    expect(screen.getTextContent()).toContain('Nora’s laptop');
+    expect(screen.getTextContent()).not.toContain('~/shop');
+    await screen.pressByTestIdAsync('plan-card-options');
+    expect(screen.getTextContent()).toContain('~/shop');
+});
+
+it('starts the plan in somebody else’s Session and leaves the Tasks not started in the list of the person who pressed', async () => {
+    const { screen, readTasks, respondToPermission } = await renderPlan({ graph: tasks, colleague: true });
+    const { sync } = await import('@/sync/sync');
+    const sent = vi.spyOn(sync, 'submitMessage');
+    try {
+        await screen.pressByTestIdAsync('plan-card-start');
+        expect(sent).not.toHaveBeenCalled();
+    } finally {
+        sent.mockRestore();
+    }
+    expect(respondToPermission).toHaveBeenCalledTimes(1);
+    expect(respondToPermission).toHaveBeenCalledWith(expect.objectContaining({ id: 'native-plan-request', approved: true }));
+    // That Session's agent can neither read nor finish them, so it must not hold them either.
+    const saved = readTasks().filter(row => !row.group);
+    expect(saved.map(row => row.title).sort()).toEqual(tasks.map(task => task.title).sort());
+    for (const row of saved) {
+        expect(row.assignee).toBeUndefined();
+        expect(row.attemptBinding).toBeUndefined();
+        expect(row.state ?? 'unstarted').toBe('unstarted');
+    }
+});
+
+it('keeps the winning approval’s Task when the device that first took it loses', async () => {
+    const { screen, mount, readTasks, respondToPermission } = await renderPlan({ graph: tasks });
+    const otherDevice = await mount();
+    let lose!: () => void;
+    respondToPermission.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => {
+        lose = () => reject(Object.assign(new Error('Already answered'), {
+            code: 'permission_request_not_found', details: { decision: 'approved' },
+        }));
+    }));
+    let first!: Promise<void>;
+    await act(async () => { first = screen.findByTestId('plan-card-start')!.props.onPress(); });
+    await waitForHomeGovernance(() => expect(respondToPermission).toHaveBeenCalledTimes(1));
+    await otherDevice.pressByTestIdAsync('plan-card-start');
+    expect(respondToPermission).toHaveBeenCalledTimes(2);
+    await act(async () => { lose(); await first; });
+    expect(readTasks().find(row => row.title === tasks[0]!.title)?.attemptBinding).toEqual({ sessionId: 'lead-session' });
+    expect(taskWrites()).toHaveLength(2);
+});
+
+it('leaves the plan waiting while the job is held and starts after Allow new work', async () => {
+    const { screen, readTasks, respondToPermission, serverId } = await renderPlan({ graph: tasks });
+    await screen.pressByTestIdAsync('plan-card-save');
+    const job = readTasks().find(row => row.group)!;
+    const execute = createFrontDoorActionExecute();
+    const held = await execute.confirmed('tasks.internal.edit', {
+        taskId: job.id, expectedVersion: job.version, fields: { hold: { reason: 'Existing hold' } },
+    }, { surface: 'ui', serverId });
+    expect(held).toMatchObject({ ok: true, result: { status: 'applied' } });
+
+    await screen.pressByTestIdAsync('plan-card-start');
+    expect(respondToPermission).not.toHaveBeenCalled();
+    expect(readTasks().filter(row => !row.group).every(row => row.attemptBinding === undefined)).toBe(true);
+
+    const pausedJob = readTasks().find(row => row.id === job.id)!;
+    const allowed = await execute.confirmed('tasks.internal.edit', {
+        taskId: job.id, expectedVersion: pausedJob.version, fields: { hold: null },
+    }, { surface: 'ui', serverId });
+    expect(allowed).toMatchObject({ ok: true, result: { status: 'applied' } });
+    await screen.pressByTestIdAsync('plan-card-start');
+    expect(respondToPermission).toHaveBeenCalledTimes(1);
+});
+
+it('leaves the plan waiting when another Session already took its ready Task', async () => {
+    const { screen, readTasks, respondToPermission, serverId } = await renderPlan({ graph: tasks });
+    await screen.pressByTestIdAsync('plan-card-save');
+    const task = readTasks().find(row => row.title === tasks[0]!.title)!;
+    const execute = createFrontDoorActionExecute();
+    const taken = await execute.confirmed('tasks.internal.transition', {
+        taskId: task.id, expectedVersion: task.version, state: 'started',
+        claim: { kind: 'take', attemptBinding: { sessionId: 'other-session' }, takeKey: 'other-start' },
+    }, { surface: 'ui', serverId });
+    expect(taken).toMatchObject({ ok: true, result: { status: 'applied' } });
+
+    await screen.pressByTestIdAsync('plan-card-start');
+    expect(respondToPermission).not.toHaveBeenCalled();
+    expect(collectHostText(screen.tree)).toContain('session.planOutput.taskTaken');
+    expect(readTasks().find(row => row.id === task.id)?.attemptBinding).toEqual({ sessionId: 'other-session' });
+});
+
+it.each([
+    { surface: 'native', incomplete: false },
+    { surface: 'native', incomplete: true },
+    { surface: 'Run', incomplete: false },
+    { surface: 'Run', incomplete: true },
+])('$surface Start claims ready work before the Automation can take it (incomplete: $incomplete)', async ({ surface, incomplete }) => {
+    const [readyTask] = tasks;
+    const independent = [readyTask!];
+    const plan = await renderPlan({ graph: independent, offered: surface === 'native' && incomplete, incomplete,
+        ...(surface === 'Run' ? { runTasks: independent } : {}) });
+    await plan.screen.pressByTestIdAsync('plan-card-save');
+    const ready = plan.readTasks().find(row => row.title === tasks[0]!.title)!;
+    expect(ready).toBeDefined();
+    let automation: Awaited<ReturnType<typeof plan.takeForAutomation>> | undefined;
+    plan.onDelivery(async () => { automation = await plan.takeForAutomation(ready); });
+
+    await plan.screen.pressByTestIdAsync('plan-card-start');
+
+    await waitForHomeGovernance(() => {
+        const leadStarts = surface === 'Run' ? plan.pending.enqueued.size : plan.respondToPermission.mock.calls.length;
+        expect(leadStarts, JSON.stringify({ view: collectHostText(plan.screen.tree), requests: homes.requests.slice(-12).map(row => [row.method,row.path]) })).toBe(1);
+        expect(automation).toBeDefined();
+    });
+    if (surface === 'Run') {
+        expect([...plan.pending.enqueued.values()][0]?.content).toMatchObject({
+            t: 'plain', v: { content: { text: expect.stringMatching(/^@happier\/plan\.adopt\n/) } },
+        });
+    }
+    expect({
+        automationResult: automation?.status === 'applied' ? 'applied' : automation && 'reason' in automation ? automation.reason : automation?.status,
+        readyOwner: plan.readTasks().find(row => row.id === ready.id)?.attemptBinding?.sessionId,
+    }).toEqual({ automationResult: 'task_version_conflict', readyOwner: 'lead-session' });
+});
+
+it.each(['native', 'Run'])('%s Start releases the first Take after the second Take is refused', async surface => {
+    const independent = [tasks[0]!, { id: 'verify', title: tasks[1]!.title }];
+    const plan = await renderPlan({ graph: independent, ...(surface === 'Run' ? { runTasks: independent } : {}) });
+    await plan.screen.pressByTestIdAsync('plan-card-save');
+    const first = plan.readTasks().find(row => row.title === independent[0]!.title)!;
+    const second = plan.readTasks().find(row => row.title === independent[1]!.title)!;
+    expect(first).toBeDefined();
+    expect(second).toBeDefined();
+    let automation: Awaited<ReturnType<typeof plan.takeForAutomation>> | undefined;
+    let raced = false;
+    plan.onKvReply(async () => {
+        if (raced || plan.readTasks().find(row => row.id === first.id)?.attemptBinding?.sessionId !== 'lead-session') return;
+        raced = true;
+        automation = await plan.takeForAutomation(second);
+    });
+    // The landed Run takes nothing. Still let the waiting Workflow take the second Task at delivery.
+    plan.onDelivery(async () => { if (!raced) automation = await plan.takeForAutomation(second); });
+
+    await plan.screen.pressByTestIdAsync('plan-card-start');
+
+    await waitForHomeGovernance(() => expect(
+        /session\.planOutput\.(?:saveConflict|taskTaken)/.test(plan.screen.getTextContent()) || plan.pending.enqueued.size,
+    ).toBeTruthy());
+    const leadStarts = surface === 'Run' ? plan.pending.enqueued.size : plan.respondToPermission.mock.calls.length;
+    expect({
+        leadStarts,
+        leadTookFirst: raced,
+        automationTook: automation?.status === 'applied',
+        firstOwner: plan.readTasks().find(row => row.id === first.id)?.attemptBinding?.sessionId,
+        secondOwner: plan.readTasks().find(row => row.id === second.id)?.attemptBinding?.sessionId,
+    }).toEqual({ leadStarts: 0, leadTookFirst: true, automationTook: true, firstOwner: undefined, secondOwner: 'automation-session' });
+});
+
+it('Run Start rejoins the Tasks it already took after its message was refused', async () => {
+    const independent = [tasks[0]!, { id: 'verify', title: tasks[1]!.title }];
+    const plan = await renderPlan({ graph: independent, runTasks: independent });
+    plan.refuseNextRunDelivery();
+    const owners = () => plan.readTasks().filter(row => !row.group).map(row => row.attemptBinding?.sessionId);
+
+    await plan.screen.pressByTestIdAsync('plan-card-start');
+    await waitForHomeGovernance(() => expect(collectHostText(plan.screen.tree)).toContain('errors.permissionDenied'));
+    expect(plan.pending.enqueued.size).toBe(0);
+    expect(owners()).toEqual(['lead-session', 'lead-session']);
+
+    await plan.screen.pressByTestIdAsync('plan-card-start');
+    await waitForHomeGovernance(() => expect(plan.pending.enqueued.size).toBe(1));
+    expect(owners()).toEqual(['lead-session', 'lead-session']);
+});
+
+it.each(['native', 'Run'])('%s plan says in one row that its Tasks are saved, beside the way to them and Start', async surface => {
+    const { screen } = await renderPlan({ graph: tasks, offered: surface === 'native', ...(surface === 'Run' ? { runTasks: [{ id: 'prepare', title: 'Prepare' }, { id: 'verify', title: 'Verify' }] } : {}) });
+    await waitForHomeGovernance(() => expect(collectHostText(screen.tree)).toContain('session.planOutput.tasksPreview'));
+    await screen.pressByTestIdAsync('plan-card-save');
+    await waitForHomeGovernance(() => expect(collectHostText(screen.tree)).toContain('session.planOutput.tasksSavedSentence'));
+    // The Run's page here belongs to another Home, whose Tasks this App can't open.
+    expect(screen.findByTestId('plan-task-save-open') === null).toBe(surface === 'Run');
+    expect(screen.findByTestId('plan-task-save')).toBeNull();
+    expect(screen.findByTestId('plan-card-state')).toBeTruthy();
+    expect(collectHostText(screen.tree)).toContain('session.planOutput.startWork');
+    expect(screen.findByTestId('plan-card-edit')).toBeNull();
+});
+
+it.each([false, true])('hands off the saved references once after approval, including on reopen (offered: %s)', async offered => {
+    const { screen, readTasks, respondToPermission, deliveries, pending, reopenStarted, publishApproved } =
+        await renderPlan({ graph: tasks, offered, receiveReferences: true });
+    let approve!: () => void;
+    respondToPermission.mockImplementationOnce(() => new Promise<void>(resolve => { approve = resolve; }));
+    let presses: Promise<void>[] = [];
+    await act(async () => {
+        const press = screen.findByTestId('plan-card-start')!.props.onPress;
+        presses = [press(), press()];
+    });
+    await waitForHomeGovernance(() => expect(respondToPermission).toHaveBeenCalledTimes(1));
+    expect(deliveries()).toHaveLength(0);
+    expect(readTasks()).toHaveLength(3);
+    await act(async () => { approve(); await Promise.all(presses); });
+    await waitForHomeGovernance(() => expect(pending.enqueued.size, JSON.stringify({
+        requests: homes.requests.map(({ method, path }) => [method, path]),
+    })).toBe(1));
+    const [row] = pending.enqueued.values();
+    expect(row?.localId).toBe('plan-native-start:native-plan-request');
+    const [command, body] = readPlainInputText(row?.content).split('\n');
+    expect(command).toBe('@happier/plan.adopt');
+    expect(JSON.parse(body!)).toMatchObject({
+        kind: 'plan_output.v1',
+        jobTaskId: readTasks().find(task => task.group)?.id,
+        taskIds: tasks.map(task => ({
+            planTaskId: task.id, taskId: readTasks().find(row => row.title === task.title)?.id,
+        })),
+        taskInstructions: expect.stringContaining('completed'),
+    });
+    await act(async () => publishApproved());
+    const reopened = await reopenStarted();
+    expect(collectHostText(reopened.tree)).toContain('session.planOutput.youStarted');
+    expect(reopened.findByTestId('plan-card-start')).toBeNull();
+    expect(deliveries()).toHaveLength(1);
+});
+
+it('waits for a retained native answer to be applied before handing off its Task links', async () => {
+    const { screen, respondToPermission, publishApproved, pending, deliveries } =
+        await renderPlan({ graph: tasks, receiveReferences: true });
+    respondToPermission.mockResolvedValueOnce('waiting');
+    await screen.pressByTestIdAsync('plan-card-start');
+    expect(deliveries()).toHaveLength(0);
+    await act(async () => publishApproved());
+    await waitForHomeGovernance(() => expect(pending.enqueued.size, JSON.stringify({
+        requests: homes.requests.map(({ method, path }) => [method, path]),
+    })).toBe(1));
+});
+
+it.each([false, true])('finds the original job on a revised card (completed on reload: %s)', async (answered) => {
+    const { screen, openLaterOffer, readTasks } = await renderPlan({ graph: tasks });
+    await screen.pressByTestIdAsync('plan-card-save');
+    const before = readTasks();
+    if (answered) await screen.unmount();
+    const later = await openLaterOffer('later-plan', [{ id: 'new', title: 'Review the revised plan' }],
+        { root: 'native-plan-request', ...(answered ? { answered: true } : {}) });
+    await waitForHomeGovernance(() => expect(later.findByTestId('plan-task-save-compare')).toBeTruthy());
+    expect(readTasks()).toEqual(before);
+    expect(later.findByTestId('plan-card-save')).toBeNull();
+});
+
+it('saves a chain first saved on its second offer and gives an independent later offer its own job', async () => {
+    const { screen, openLaterOffer, readTasks } = await renderPlan({ graph: tasks });
+    await screen.unmount();
+    const second = await openLaterOffer('second-offer', tasks, { root: 'native-plan-request' });
+    await waitForHomeGovernance(() => expect(second.findByTestId('plan-card-save')).toBeTruthy());
+    await second.pressByTestIdAsync('plan-card-save');
+    const firstJob = readTasks().find(row => !row.parentId);
+    expect(firstJob).toBeDefined();
+    await second.unmount();
+
+    const third = await openLaterOffer('third-offer', tasks, { root: 'native-plan-request' });
+    await waitForHomeGovernance(() => expect(third.findByTestId('plan-task-save-open')).toBeTruthy());
+    expect(readTasks().filter(row => !row.parentId).map(row => row.id)).toEqual([firstJob!.id]);
+    await third.unmount();
+
+    const afterApproval = await openLaterOffer('independent-offer', tasks);
+    await waitForHomeGovernance(() => expect(afterApproval.findByTestId('plan-card-save')).toBeTruthy());
+    await afterApproval.pressByTestIdAsync('plan-card-save');
+    expect(readTasks().filter(row => !row.parentId)).toHaveLength(2);
+});
+
+it('keeps Start successful and retries only the Task links under the same identity', async () => {
+    const { startBesideRow, respondToPermission, deliveries, pending, refuseReferences } =
+        await renderPlan({ graph: tasks, offered: true, receiveReferences: true, revisesPlanRequestId: 'first-native-plan' });
+    refuseReferences(true);
+    const screen = await startBesideRow();
+    await waitForHomeGovernance(() => expect(screen.findByTestId('plan-task-links-retry')).toBeTruthy());
+    expect(collectHostText(screen.tree)).toContain('session.planOutput.youStarted');
+    expect(screen.findByTestId('plan-card-start')).toBeNull();
+    expect(taskWrites()).toHaveLength(2);
+    refuseReferences(false);
+    await screen.pressByTestIdAsync('plan-task-links-retry');
+    await waitForHomeGovernance(() => expect(pending.enqueued.size, JSON.stringify({
+        requests: homes.requests.map(({ method, path }) => [method, path]),
+    })).toBe(1));
+    expect(screen.findByTestId('plan-task-links-retry')).toBeNull();
+    expect(deliveries().map(entry => entry.input)).toEqual([
+        expect.objectContaining({ localId: 'plan-native-start:native-plan-request' }),
+        expect.objectContaining({ localId: 'plan-native-start:native-plan-request' }),
+    ]);
+    expect(respondToPermission).toHaveBeenCalledTimes(1);
+    expect(taskWrites()).toHaveLength(2);
+});
+
+it('uses the delivered addresses to finish three dependent Tasks in order as the lead Session', async () => {
+    const graph = [...tasks, { id: 'report', title: 'Report the result', blockedBy: ['verify'] }];
+    const { screen, serverId, pending, readTasks } = await renderPlan({ graph, receiveReferences: true });
+    await screen.pressByTestIdAsync('plan-card-start');
+    await waitForHomeGovernance(() => expect(pending.enqueued.size, JSON.stringify({
+        requests: homes.requests.map(({ method, path }) => [method, path]),
+    })).toBe(1));
+    const [row] = pending.enqueued.values();
+    const { taskIds, jobTaskId } = JSON.parse(readPlainInputText(row?.content).split('\n')[1]!) as
+        { taskIds: { planTaskId: string; taskId: string }[]; jobTaskId: string };
+    const execute = createFrontDoorActionExecute();
+    const context = { surface: 'agent', authority: 'account_automation', serverId, defaultSessionId: 'lead-session',
+        approvalProfileId: null, actionCaller: { kind: 'session', sessionId: 'lead-session', starterDepth: 0, turnDepth: 0 } } as const;
+    async function read(taskId: string) {
+        const result = await execute('tasks.internal.read', { taskId }, context);
+        expect(result).toMatchObject({ ok: true });
+        if (!result.ok) throw new Error(result.error);
+        const value = InternalTaskReadOutputSchema.parse(result.result);
+        if (value.status !== 'applied') throw new Error(`Could not open ${taskId}`);
+        return value;
+    }
+    const ids = graph.map(task => taskIds.find(link => link.planTaskId === task.id)!.taskId);
+    expect((await read(ids[1]!)).todo.readiness?.ready).toBe(false);
+    expect((await read(ids[2]!)).todo.readiness?.ready).toBe(false);
+    for (const [index, taskId] of ids.entries()) {
+        let { todo, scope } = await read(taskId);
+        if (index === 0) {
+            expect(todo.attemptBinding).toEqual({ sessionId: 'lead-session' });
+        } else {
+            expect(todo.readiness?.ready).toBe(true);
+            expect(await execute.confirmed('tasks.internal.transition', {
+                taskId, scope, expectedVersion: todo.version, state: 'started', claim: { kind: 'take' },
+            }, context)).toMatchObject({ ok: true, result: { status: 'applied', todo: { attemptBinding: { sessionId: 'lead-session' } } } });
+            ({ todo, scope } = await read(taskId));
+        }
+        expect(await execute.confirmed('tasks.internal.transition', {
+            taskId, scope, expectedVersion: todo.version, state: 'completed', claim: { kind: 'result' },
+        }, context)).toMatchObject({ ok: true, result: { status: 'applied', todo: { state: 'completed' } } });
+    }
+    expect(readTasks().filter(task => task.parentId === jobTaskId)).toHaveLength(3);
+    const children = await Promise.all(ids.map(read));
+    expect(children.map(child => child.todo.readiness)).toEqual(ids.map(() => ({ ready: false, reason: 'task_terminal' })));
+    const listed = await execute('tasks.internal.list', {}, context);
+    if (!listed.ok) throw new Error(listed.error);
+    const list = InternalTaskListOutputSchema.parse(listed.result);
+    if (list.status !== 'ok') throw new Error('Expected the Home’s saved Job and Tasks');
+    const { buildTriageJob } = await import('../../../../../../../packages/plugins/triage/src/ui/detail/job/jobModel');
+    const { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } = await import('@happier-dev/triage-protocol/v1');
+    const job = buildTriageJob(list, { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(jobTaskId) });
+    expect(job?.pieces.map(piece => [piece.ref.entryId, piece.state]).sort()).toEqual(ids.map(id => [id, 'completed']).sort());
+    expect(job?.pieces.filter(piece => piece.group === 'can_start')).toEqual([]);
 });

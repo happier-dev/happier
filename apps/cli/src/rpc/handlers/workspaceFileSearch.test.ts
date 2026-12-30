@@ -39,6 +39,15 @@ describe('workspace file content search through the registered daemon owner', ()
     });
     afterEach(async () => { lifetime.abort(); vi.restoreAllMocks(); await rm(root, { recursive: true, force: true }); });
 
+    it.skipIf(process.platform === 'win32')('searches the folder whose name ends in a space, not its sibling', async () => {
+        for (const name of ['project ', 'project']) {
+            await mkdir(join(root, name));
+            await writeFile(join(root, name, 'a.txt'), `needle in [${name}]`);
+        }
+        expect(await handler({ rootPath: join(root, 'project '), query: 'needle' }))
+            .toMatchObject({ ok: true, files: [{ path: 'a.txt', matches: [{ text: 'needle in [project ]' }] }] });
+    });
+
     it('refuses an arbitrary member root before native search and preserves the typed search envelope', async () => {
         await writeFile(join(root, 'private.txt'), 'needle');
         const handlers = new Map<string, RpcHandler>();

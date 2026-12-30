@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { GH_DEP_ID } from '@happier-dev/protocol/installables';
+import { GH_DEP_ID, INSTALLABLE_KEYS } from '@happier-dev/protocol/installables';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { flushHookEffects, renderSettingsView } from '@/dev/testkit';
 import {
@@ -119,6 +119,23 @@ describe('MachineToolRow', () => {
         await act(async () => { current.screen.pressRow('machine-tool-tool'); });
         await vi.waitFor(() => expect(current.screen.findRowByTitle('reinstall-label')).not.toBeNull());
         await current.screen.unmount();
+    });
+
+    it.each([false, true])('offers installation only when the exact first-party runtime is absent (installed: %s)', async (installed) => {
+        const { getInstallablesRegistryEntries } = await import('@/capabilities/installablesRegistry');
+        const runtime = getInstallablesRegistryEntries().find(entry => entry.key === INSTALLABLE_KEYS.IROH_NATIVE);
+        if (!runtime) throw new Error('Expected the Iroh runtime in the installables registry');
+        const { screen } = await renderRow({ entry: runtime, status: dep({
+            installed, installedVersion: installed ? '1.0.0' : null, sourceKind: 'first_party_runtime',
+        }) });
+        const row = `machine-tool-${runtime.key}`;
+        try {
+            await act(async () => { screen.pressRow(row); });
+            expect(screen.findRow(`${row}.reinstall`)).toBeNull();
+            expect(Boolean(screen.findRow(`${row}.action`))).toBe(!installed);
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it.each(['1.0.0', '2.0.0'])('keeps the selected system GitHub CLI visible when latest is %s', async (latestVersion) => {

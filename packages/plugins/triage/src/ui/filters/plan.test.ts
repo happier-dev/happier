@@ -45,6 +45,16 @@ describe('the filter rail facet plan', () => {
     expect(readTriageRefineCountV1(plan)).toBe(2);
   });
 
+  it('names the built-in tasks source in the reader’s language', () => {
+    const plan = planTriageFilterFacetsV1({
+      configuredSources: [configured(INTERNAL_TASK_SOURCE_V1, 'tasks', 'Happier tasks'), configured(GITHUB, 'github', 'octocat')],
+      facetCensus: { types: [], scopes: [], scopeNames: {}, labels: [], coverage: 'complete' as const },
+      filters: { ...TRIAGE_LIST_NO_FILTERS_V1, sources: [{ source: INTERNAL_TASK_SOURCE_V1, sourceInstanceId: 'tasks' }] },
+      readSourceName: source => source.localId === INTERNAL_TASK_SOURCE_V1.localId ? 'Happier-Aufgaben' : 'GitHub',
+    });
+    expect(facetOf(plan, 'sources').options.map(option => option.label).sort()).toEqual(['Happier-Aufgaben', 'octocat']);
+  });
+
   it('offers Ready on Tasks only, as one claimable choice that reads as selected from the lens', () => {
     const configuredSources = [configured(INTERNAL_TASK_SOURCE_V1, 'tasks', 'Happier tasks')];
     expect(planTriageFilterFacetsV1({ configuredSources, filters: TRIAGE_LIST_NO_FILTERS_V1 })

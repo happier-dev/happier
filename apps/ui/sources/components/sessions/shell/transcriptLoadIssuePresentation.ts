@@ -8,6 +8,7 @@ const MACHINE_READ_FAILURE_CODES: ReadonlySet<string> = new Set([
   'agent_unavailable',
   'agent_timeout',
   'agent_error',
+  'agent_format_unsupported',
 ]);
 
 /** Where the failed transcript read went: the Machine that holds an external transcript, or the Home. */

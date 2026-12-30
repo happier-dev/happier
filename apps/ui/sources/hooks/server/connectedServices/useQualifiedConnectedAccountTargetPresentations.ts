@@ -40,6 +40,8 @@ export function useQualifiedConnectedAccountTargetPresentations(input: Readonly<
     targets: readonly QualifiedConnectedAccountPresentationTarget[];
     /** Demand scoped connection facts without resolving target names or metadata labels. */
     readAccounts?: boolean;
+    /** A passive surface can observe the matching synced Profile without fetching an addressed Profile. */
+    allowProfileFetch?: boolean;
 }>): Readonly<{
     presentationsByKey: Readonly<Record<string, QualifiedConnectedAccountTargetPresentation>>;
     /** Exact captured Account facts for consumers presenting several historical targets together. */
@@ -60,6 +62,7 @@ export function useQualifiedConnectedAccountTargetPresentations(input: Readonly<
     const scopeKey = `${binding?.serverId ?? ''}\u0000${binding?.accountId ?? ''}\u0000${binding?.revision ?? ''}`;
     const hasTargets = targets.length > 0;
     const readsSource = hasTargets || input.readAccounts === true;
+    const canReadAddressedProfile = readsSource && input.allowProfileFetch !== false;
     // Sync and update-account already publish these display facts. Reading a
     // matching Profile must not wait on a second Account request per route.
     const syncedSource = useStorage(useShallow(state => binding && readsSource
@@ -76,19 +79,19 @@ export function useQualifiedConnectedAccountTargetPresentations(input: Readonly<
     const readsSynced = syncedSource !== null;
     const refreshSource = React.useCallback(() => {
         if (readsSynced) fireAndForget(sync.refreshProfile(), { tag: 'useQualifiedConnectedAccountTargetPresentations.refresh' });
-        else if (binding?.isCurrent() && readsSource) {
+        else if (binding?.isCurrent() && canReadAddressedProfile) {
             setState(current => ({ scopeKey, source: current.scopeKey === scopeKey ? current.source : null, loading: true, error: null }));
             refresh();
         }
-    }, [binding, readsSource, readsSynced, scopeKey]);
+    }, [binding, canReadAddressedProfile, readsSynced, scopeKey]);
     React.useEffect(() => {
-        if (!binding || !readsSource || syncedSource) return;
+        if (!binding || !canReadAddressedProfile || syncedSource) return;
         return subscribeHomeAccountChange(event => {
             if (event.connectedAccountProfileAffects) refreshSource();
         }, { serverIds: [binding.serverId], reconnect: { readNotCurrent: () => stateRef.current.source === null || stateRef.current.error !== null } });
-    }, [binding, readsSource, refreshSource, syncedSource]);
+    }, [binding, canReadAddressedProfile, refreshSource, syncedSource]);
     React.useEffect(() => {
-        if (!binding?.isCurrent() || !readsSource) return;
+        if (!binding?.isCurrent() || !canReadAddressedProfile) return;
         const abort = new AbortController();
         const current = () => !abort.signal.aborted && binding.isCurrent();
         const retirement = binding.onRetire(() => {
@@ -118,9 +121,9 @@ export function useQualifiedConnectedAccountTargetPresentations(input: Readonly<
             if (current()) setState({ scopeKey, source: null, loading: false, error: 'qualified_account_profile_unavailable' });
         });
         return () => { abort.abort(); retirement.dispose(); };
-    }, [binding, scopeKey, readsSource, revision, syncedSource]);
-    const visible = binding?.isCurrent() && readsSource && state.scopeKey === scopeKey ? state : null;
-    const loading = Boolean(binding?.isCurrent() && readsSource && !syncedSource && (!visible || visible.loading));
+    }, [binding, scopeKey, canReadAddressedProfile, revision, syncedSource]);
+    const visible = binding?.isCurrent() && canReadAddressedProfile && state.scopeKey === scopeKey ? state : null;
+    const loading = Boolean(binding?.isCurrent() && canReadAddressedProfile && !syncedSource && (!visible || visible.loading));
     const source = binding?.isCurrent() && readsSource ? syncedSource ?? visible?.source : null;
     const presentationsByKey = React.useMemo(() => presentQualifiedConnectedAccountTargets({
         targets,

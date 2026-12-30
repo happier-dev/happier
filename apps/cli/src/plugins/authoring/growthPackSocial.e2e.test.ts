@@ -13,6 +13,8 @@ import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { AutomationDefinitionDetailSchema, type AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
 import { openAutomationStoredWorkflowDefinitionV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createActionExecutor, createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
@@ -28,6 +30,7 @@ import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedSer
 import { buildTargetActionInvocationRegistry } from '@/plugins/runtime/invocation/buildTargetActionRegistry';
 import { createCommittedContributedActionInvoker } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { createStablePluginHttpHost } from '@/plugins/runtime/fetch/service';
+import { readResolvedActionContribution } from '@/plugins/projection/registry/actions';
 import { readCanonicalPluginManifest } from '@/plugins/manifest/normalize';
 import { createProductionPluginInvocationServiceOwners } from '@/plugins/runtime/invocation/services/production';
 import { createDefaultPluginAccessScopeRegistry } from '@/plugins/store/install/accessScopeRegistry';
@@ -183,16 +186,16 @@ async function createSocialFixture(send: SocialFixtureRequest, options: Readonly
             instantiateCommittedModule: () => ({ activate: plugin.activate }) }],
     });
     onTestFinished(() => fixture.dispose());
-    const owners = createProductionPluginInvocationServiceOwners({ actionExecutor, invokeContributedAction: unexpected, connectedAccounts: accounts,
+    const owners = { invokeContributedAction: unexpected, connectedAccounts: accounts,
         storagePaths: resolvePluginStorePaths({ happyHomeDir: fixture.happyHomeDir }),
-        accountStorage: { bind: () => ({ collection: definition => {
+        accountStorage: { bind: () => ({ collection: (definition: Parameters<PluginAccountStorageScope['collection']>[0]) => {
             if (definition.id === socialDrafts.id) return drafts;
             expect(definition.id).toBe(scheduledPosts.id);
             return collection;
         } }) as PluginAccountStorageScope },
-        http: createStablePluginHttpHost({ adapter: { request: send, openWebSocket: unexpected } }) });
-    const targets = buildTargetActionInvocationRegistry({
-        ...owners,
+        http: createStablePluginHttpHost({ adapter: { request: send, openWebSocket: unexpected } }) };
+    const targetConfig = {
+
         contributes: fixture.registry.contributes,
         readMachineLocalDatabaseAgentLevel: async () => undefined,
         targetActivationFacts: fixture.registry.targetActivationFacts,
@@ -206,18 +209,53 @@ async function createSocialFixture(send: SocialFixtureRequest, options: Readonly
         readCurrentPluginSourceCustody: fixture.registry.readPluginSourceCustody,
         actionFormConnectedAccounts: accounts,
         resolveOptionalAccess: () => [optionalAccess],
-        resolveAuthorizationFacts: ({ occurrenceId }) => ({
+        resolveAuthorizationFacts: ({ occurrenceId }: { occurrenceId: string }) => ({
             generation: { targetGeneration: occurrenceId, desiredGeneration: occurrenceId, appliedGeneration: occurrenceId },
             resourceSelections: [], scopedGrants: [], operatingSystemAuthorization: [],
         }),
+    };
+    const computer = buildTargetActionInvocationRegistry({
+        ...targetConfig, ...createProductionPluginInvocationServiceOwners({ ...owners, actionExecutor }),
     });
-    onTestFinished(() => targets.dispose());
-    const invoke = createCommittedContributedActionInvoker({
-        acquireRuntimeRegistryLease: async () => {
-            const lease = await fixture.controller.acquireRuntimeRegistry();
-            return { ...lease, registry: { ...lease.registry, targetActionInvocations: targets } };
-        },
+    const createInvoker = (targetActionInvocations: typeof computer, executionRealm?: 'account') =>
+        createCommittedContributedActionInvoker({
+            acquireRuntimeRegistryLease: async () => {
+                const lease = await fixture.controller.acquireRuntimeRegistry();
+                return { ...lease, registry: { ...lease.registry, targetActionInvocations, executionRealm } };
+            },
+        });
+    const invokeOnComputer = createInvoker(computer);
+    const accountBindings = manifest.contributes.actions.flatMap(action => action.execution.target === 'account'
+        ? [{ family: 'actions' as const, localId: action.id }] : []);
+    const socialDaemon = fixture.registry.targetActivationFacts.find(fact =>
+        fact.pluginId === plugin.manifest.id && fact.status === 'active');
+    if (!socialDaemon) throw new Error('Social occurrence did not activate');
+    const accountHost = buildTargetActionInvocationRegistry({
+        ...targetConfig, executionRealm: 'account',
+        targetActivationFacts: [{ ...socialDaemon, required: accountBindings, bound: accountBindings }],
+        targetRegistrations: accountBindings.map(binding => {
+            const handler = kit.registration(binding.family, binding.localId);
+            if (!handler) throw new Error(`Account Action did not activate: ${binding.localId}`);
+            return { pluginId: socialDaemon.pluginId, occurrenceId: socialDaemon.occurrenceId, registration: { ...binding, value: handler } };
+        }),
+        ...createProductionPluginInvocationServiceOwners({
+            ...owners,
+            actionExecutor: { async execute(actionId, operands, context) {
+                if (actionId !== ACTION_INVOKE_ACTION_ID_V1) return actionExecutor.execute(actionId, operands, context);
+                const invocation = ActionInvokeInputSchema.parse(operands);
+                if (invocation.action.pluginId !== plugin.manifest.id) return actionExecutor.execute(actionId, operands, context);
+                if (!context) throw new Error('Social Computer continuation must carry the Account approval context');
+                expect(context.actionCaller).toMatchObject({ kind: 'plugin', pluginId: plugin.manifest.id });
+                return invokeOnComputer({ ...invocation, context });
+            } },
+        }),
     });
+    onTestFinished(() => Promise.all([computer.dispose(), accountHost.dispose()]));
+    const invokeOnAccount = createInvoker(accountHost, 'account');
+    const invoke: FixtureActionTransport = call => {
+        const action = readResolvedActionContribution(fixture.registry.contributes, call.action);
+        return (action?.definition.execution?.target === 'account' ? invokeOnAccount : invokeOnComputer)(call);
+    };
 
     const address = (localId: string) => ({ pluginId: plugin.manifest.id, localId });
     const human = { surface: 'ui', authority: 'present_user', runtimeAccountId: owner,

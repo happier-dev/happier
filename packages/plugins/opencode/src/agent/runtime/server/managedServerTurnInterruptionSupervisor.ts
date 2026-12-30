@@ -20,7 +20,7 @@ export type OpenCodeManagedServerTurnInterruptionDeps = Readonly<{
   logger: OpenCodeRuntimeContext['logger'];
   readActiveTurnSignal: () => AbortSignal | null;
   readManagedServiceSnapshot: () => ManagedServiceSnapshot | null;
-  failTurnForTerminalService: (snapshot: ManagedServiceSnapshot, source: ManagedServiceTerminalSource) => Promise<void>;
+  failTurnForTerminalService: (snapshot: ManagedServiceSnapshot, source: ManagedServiceTerminalSource, occurrenceEnded: boolean) => Promise<void>;
   reconcileLiveKnownToolStateFromHistory: (signal: AbortSignal) => Promise<void>;
   hasUnreconciledActiveLiveKnownToolWork: () => boolean;
   failActiveTurnDueToManagedServiceLoss: (input: Readonly<{ sanitizedPreview: string }>) => Promise<void>;
@@ -108,12 +108,13 @@ export function createOpenCodeManagedServerTurnInterruptionSupervisor(
   const observeManagedServiceSnapshot: OpenCodeManagedServerTurnInterruptionSupervisor['observeManagedServiceSnapshot'] = (input) => {
     const current = input?.snapshot ?? deps.readManagedServiceSnapshot();
     if (current) {
-      // The managed process owner publishes a confirmed exit as unhealthy.
-      // Settle from this proof even if the provider can no longer answer.
       const terminal = current.state === 'failed' || current.state === 'stopped';
-      const processExited = hasOpenCodeManagedProcessExited(current);
-      if (processExited || (terminal && input?.statusRequestFailed)) {
-        return deps.failTurnForTerminalService(current, processExited ? 'agent_process_exit' : 'agent_session_error')
+      const processUnavailable = hasOpenCodeManagedProcessExited(current);
+      if (processUnavailable || (terminal && input?.statusRequestFailed)) {
+        // A failed observation ends the local turn without proving the process exited.
+        const confirmedExit = processUnavailable && current.diagnostics.some(({ code }) => code === 'plugin_managed_server_process_exited');
+        return deps.failTurnForTerminalService(current, confirmedExit ? 'agent_process_exit' : 'agent_session_error',
+          processUnavailable && input?.snapshot?.state === 'unhealthy')
           .catch(error => {
             deps.logger.debug('[OpenCodeServer] managed-service terminal publication failed', { error });
           });

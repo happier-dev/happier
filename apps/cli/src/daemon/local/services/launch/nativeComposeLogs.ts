@@ -1,13 +1,10 @@
-import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
+import { streamDockerLogs, type DockerLogTransport } from '@happier-dev/plugin-sdk/managed-services/native';
 import type { ManagedServiceNativeLogResultV1 } from '@happier-dev/protocol';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ManagedServiceNativeLogReadForHost, ManagedServiceNativeLogWatchForHost } from '@/plugins/runtime/invocation/services/managedServiceNativeLogs';
 import { createProviderRedactionLease, type ProviderRedactionLease } from '@/providers/spawn/redaction';
 import { logger } from '@/ui/logger';
-import type { ProjectNativeToolchainIo } from '@/workspaces/toolchain/prepareProjectNativeToolchain';
-
-type NativeLogCapture = Pick<Parameters<ProjectNativeToolchainIo['run']>[0],
-    'output' | 'maxStdoutBytes' | 'maxStderrBytes' | 'allowTruncatedStdout' | 'follow'>;
 
 type NativeComposeLogSource = Readonly<{
     containerIds: readonly string[];
@@ -16,7 +13,8 @@ type NativeComposeLogSource = Readonly<{
     redactionLease?: ProviderRedactionLease;
     redactionComplete?: boolean;
     inspectContainerLog?: Readonly<{ id: string; read(text: string): void }>;
-    run(args: readonly string[], signal?: AbortSignal, capture?: NativeLogCapture): Promise<Readonly<{ exitCode: number | null }>>;
+    open: DockerLogTransport;
+    run(args: readonly string[], signal?: AbortSignal): Promise<Readonly<{ exitCode: number | null; stdout: string }>>;
 }>;
 
 function assertRedaction(input: NativeComposeLogSource, allowIncompleteSecretMasking?: true): boolean {
@@ -38,6 +36,7 @@ function assertRedaction(input: NativeComposeLogSource, allowIncompleteSecretMas
 
 function readLogSource(input: NativeComposeLogSource, options: Pick<ManagedServiceNativeLogReadForHost, 'cursor'>):
     Readonly<{ sourceRevision: string; kind?: never }> | Exclude<ManagedServiceNativeLogResultV1, { kind: 'page' }> {
+    if (input.observedIds?.length === 0) throw new PluginError({ code: 'service_not_running' });
     if (!input.containerIds.length) return { kind: 'unavailable', reason: 'admission_unavailable' };
     const sourceRevision = JSON.stringify([...input.containerIds].sort());
     const observedRevision = input.observedIds ? JSON.stringify([...input.observedIds].sort()) : sourceRevision;
@@ -45,6 +44,26 @@ function readLogSource(input: NativeComposeLogSource, options: Pick<ManagedServi
         return { kind: 'source-changed' as const, sourceRevision: observedRevision };
     }
     return { sourceRevision };
+}
+
+async function streamNativeComposeLog(input: NativeComposeLogSource, redaction: ProviderRedactionLease,
+    request: Readonly<{ id: string; tail: number; follow?: true; signal?: AbortSignal }>,
+    emit: (bytes: Uint8Array) => void): Promise<void> {
+    const sanitizer = redaction.createStreamingSanitizer();
+    const assertActive = () => {
+        if (!redaction.isActive()) throw new PluginError({ code: 'secret_redaction_unavailable' });
+    };
+    await streamDockerLogs({ ...request, async tty() {
+        const result = await input.run(['inspect', '--type', 'container', '--format', '{{.Config.Tty}}', request.id], request.signal);
+        const value = result.stdout.trim();
+        if (result.exitCode !== 0 || (value !== 'true' && value !== 'false')) throw new Error('Docker log encoding unavailable');
+        return value === 'true';
+    } }, input.open, (_stream, bytes) => {
+        assertActive();
+        emit(sanitizer.pushBytes(bytes));
+    });
+    assertActive();
+    emit(sanitizer.flushBytes());
 }
 
 /** Warm and cold readers share the same generation page and masking owner. */
@@ -95,11 +114,15 @@ export async function readNativeComposeLogsForHost(input: NativeComposeLogSource
             // and the process result buffers none.
             const start = used;
             const tailLines = bytes.byteLength - used;
-            const result = await input.run(['logs', '--tail', String(tailLines), id], options.signal, {
-                maxStdoutBytes: 0, maxStderrBytes: 0, allowTruncatedStdout: true,
-                output: { redaction, onChunk(_stream, chunk) { append(chunk, start); } },
-            });
-            if (result.exitCode !== 0) return { kind: 'unavailable', reason: 'unavailable' };
+            try {
+                await streamNativeComposeLog(input, redaction, { id, tail: tailLines, signal: options.signal },
+                    chunk => append(chunk, start));
+            } catch (error) {
+                options.signal?.throwIfAborted();
+                assertRedaction(input, options.allowIncompleteSecretMasking);
+                if (isPluginError(error)) throw error;
+                return { kind: 'unavailable', reason: 'unavailable' };
+            }
             // Dropping older bytes can leave the rest of a split character in front.
             let head = start;
             while (head < used && (bytes[head]! & 0xc0) === 0x80) head++;
@@ -139,26 +162,19 @@ export function watchNativeComposeLogsForHost(input: NativeComposeLogSource, opt
         finally { lifetime.abort(); }
     };
     const settled = Promise.allSettled(input.containerIds.map(async id => {
-        const decoders = { stdout: new TextDecoder(), stderr: new TextDecoder() };
+        const decoder = new TextDecoder();
         try {
-            const result = await input.run(['logs', '--follow', '--tail', '0', id], signal, {
-                follow: true, maxStdoutBytes: 0, maxStderrBytes: 0, allowTruncatedStdout: true,
-                output: { redaction, onChunk(stream, chunk) {
-                    if (signal.aborted) return;
-                    if (!redaction.isActive()) { end('secret_redaction_unavailable'); return; }
-                    for (let offset = 0; offset < chunk.length && !signal.aborted; offset += options.maxBytes) {
-                        const text = decoders[stream].decode(chunk.subarray(offset, offset + options.maxBytes), { stream: true });
-                        if (text) options.emit({ kind: 'page', page: { sourceRevision: source.sourceRevision,
-                            text, nextCursor: null, truncated: false, rowId: String(++sequence),
-                            ...(incomplete ? { secretMasking: 'incomplete' as const } : {}) } });
-                    }
-                } },
+            await streamNativeComposeLog(input, redaction, { id, tail: 0, follow: true, signal }, chunk => {
+                for (let offset = 0; offset < chunk.length && !signal.aborted; offset += options.maxBytes) {
+                    const text = decoder.decode(chunk.subarray(offset, offset + options.maxBytes), { stream: true });
+                    if (text) options.emit({ kind: 'page', page: { sourceRevision: source.sourceRevision,
+                        text, nextCursor: null, truncated: false, rowId: String(++sequence),
+                        ...(incomplete ? { secretMasking: 'incomplete' as const } : {}) } });
+                }
             });
-            if (!signal.aborted && result.exitCode !== 0) {
-                logger.warnLocalFile('[Native Compose] Log follower exited', { exitCode: result.exitCode });
-            }
         } catch (error) {
-            if (error instanceof PluginError && error.code === 'plugin_exec_termination_incomplete') throw error;
+            if (isPluginError(error) && error.code === 'plugin_exec_termination_incomplete') throw error;
+            if (isPluginError(error) && error.code === 'secret_redaction_unavailable') end('secret_redaction_unavailable');
             if (!signal.aborted) {
                 logger.warnLocalFile('[Native Compose] Log follower failed',
                     projectActionFailureCauseV1(error, 'native_compose.logs.follow', { allowUnknownErrorCode: false }));

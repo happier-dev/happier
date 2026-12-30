@@ -52,6 +52,7 @@ export async function resolveSavedSecretEnvironmentLabelsV1(
     if (!generic) return references;
 
     const named = new Map<string, AccountSettingsSavedSecretReference>();
+    let unread = false;
     let cursor: string | undefined;
     do {
         const page = DeploymentEnvironmentListResultV1Schema.safeParse(await port.listEnvironments(cursor));
@@ -62,6 +63,8 @@ export async function resolveSavedSecretEnvironmentLabelsV1(
         const byId = new Map(ids.map((id, index) => [id, artifacts[index]]));
         for (const row of readable) {
             const artifact = byId.get(row.contentArtifactId);
+            // It may use this secret too, so the unnamed line stays beside the named ones.
+            if (artifact?.status === 'rejected') unread = true;
             const opened = readDeploymentEnvironmentArtifactV1(row, artifact?.status === 'fulfilled' ? artifact.value : null);
             if (opened.ok && opened.content.bindings.some(binding => binding.source.kind === 'secret' && binding.source.ref === ref)) {
                 named.set(row.id, { ...generic, referrer: { kind: 'deploymentEnvironment', id: row.id, displayName: opened.title } });
@@ -70,5 +73,5 @@ export async function resolveSavedSecretEnvironmentLabelsV1(
         cursor = page.data.nextCursor ?? undefined;
     } while (cursor);
 
-    return named.size ? references.flatMap(row => row === generic ? [...named.values()] : [row]) : references;
+    return named.size ? references.flatMap(row => row === generic ? [...named.values(), ...(unread ? [row] : [])] : [row]) : references;
 }

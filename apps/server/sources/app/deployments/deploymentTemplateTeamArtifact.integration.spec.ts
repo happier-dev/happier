@@ -627,10 +627,14 @@ describe('signed deployment preparation for a Team Project Source', () => {
             dataEncryptionKey } })).id;
         const content = async (kind: string) => ({ contentArtifactId: await stored(kind), contentHeaderVersion: 1, contentBodyVersion: 1 });
         const receiptKind = 'v1:other:deployment-receipt.v1';
-        const deploymentEnvironment = async (preview?: Readonly<{ previewTemplateEnvironmentId: string }>) => {
+        const deploymentEnvironment = async (template?: Readonly<{ environment: { id: string }; link: { id: string } }>) => {
             const environmentContent = await content(DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1);
+            const preview = template ? {
+                previewTemplateEnvironmentId: template.environment.id, previewRepositoryId: projectSourceId,
+                previewPullRequestId: randomUUID(), previewTargetLinkId: template.link.id,
+            } : {};
             const environment = await db.deploymentEnvironment.create({ data: { projectSourceId, createdByAccountId: account.id,
-                protection: 'nonProduction', purpose: preview ? 'preview' : 'standard', ...preview, deployerMode: 'managers',
+                protection: 'nonProduction', purpose: template ? 'preview' : 'standard', ...preview, deployerMode: 'managers',
                 controllerMachineId: machineId, ...environmentContent } });
             const runtimeLink = async (removed: boolean, predecessorTargetLinkId?: string) => db.deploymentTargetLink.create({ data: {
                 environmentId: environment.id, createdByAccountId: account.id, role: 'runtime', state: 'configured', sourceKind: 'host',
@@ -659,7 +663,7 @@ describe('signed deployment preparation for a Team Project Source', () => {
                 'accepted Domain Environment': captured.contentArtifactId } };
         };
         const template = await deploymentEnvironment();
-        const own = await deploymentEnvironment({ previewTemplateEnvironmentId: template.environment.id });
+        const own = await deploymentEnvironment(template);
         const promoted = await deploymentEnvironment();
         const foreign = await deploymentEnvironment();
         const defaults = await stored('v1:other:project-deployment-defaults.v1');

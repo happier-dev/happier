@@ -476,6 +476,7 @@ describe('ordinary session route layout', () => {
                 folderFeatureEnabledServerIds: [],
                 query: {
                     active: true,
+                    hasContinuation: false,
                     statesByServerId: { 'home-a': queryState('home-a'), 'home-b': queryState('home-b') },
                     byServerId: {}, source: [], coverageComplete: true,
                     loadNext: async () => {}, refresh: async () => {}, retry: async () => {},
@@ -500,6 +501,7 @@ describe('ordinary session route layout', () => {
                 folderFeatureEnabledServerIds: [],
                 query: {
                     active: true,
+                    hasContinuation: false,
                     statesByServerId: {
                         'home-b': {
                             requestedQueryKey: 'query-home-b', appliedQueryKey: 'query-home-b',

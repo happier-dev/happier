@@ -155,3 +155,19 @@ it('says which input machines carry a real name, so a checkout on any other mach
     for (const id of ['runner', 'removed', 'hydrating']) expect(byId.get(id), id).toMatchObject({ named: false });
     expect(result.unlistedLabel).toBe('Unavailable machine');
 });
+
+it('projects New Session eligibility for the requesting Account in the placement inventory', async () => {
+    const { serverId } = account.scope;
+    const own = createMachineFixture({ id: 'own' });
+    const runOnly = createMachineFixture({ id: 'run-only', isShared: true,
+        access: { custodian: { accountId: 'other-owner', displayName: 'Owner' }, role: 'use',
+            resourceMode: 'plain', accessState: 'ready', sessionStart: 'run_only' } });
+    const revoked = createMachineFixture({ id: 'revoked', revokedAt: 1 });
+    storage.setState({ machineListByServerId: { [serverId]: [own, runOnly, revoked] }, machineListStatusByServerId: { [serverId]: 'idle' } });
+
+    expect(await listMachinesForVoiceTool({ serverId, purpose: 'placement' })).toMatchObject({ items: [
+        { machineId: 'own', sessionStartEligible: true },
+        { machineId: 'run-only', sessionStartEligible: false },
+        { machineId: 'revoked', sessionStartEligible: false },
+    ] });
+});

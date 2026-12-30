@@ -11,7 +11,7 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 function evaluate(expression, context) {
   if (expression === undefined) return true;
   const body = String(expression).replace(/^\$\{\{\s*|\s*\}\}$/gu, '')
-    .replace(/\b(?:inputs|github|steps|matrix|env)(?:\.[A-Za-z0-9_-]+)+/gu, (path) => JSON.stringify(
+    .replace(/\b(?:inputs|github|needs|steps|matrix|env)(?:\.[A-Za-z0-9_-]+)+/gu, (path) => JSON.stringify(
       path.split('.').reduce((value, key) => (value == null ? undefined : value[key]), context) ?? ''))
     .replace(/\b(always|failure|cancelled)\(\)/gu, (_, name) => String(name === 'always'))
     .replace(/!=/gu, '!==').replace(/([^!=])==/gu, '$1===');
@@ -22,6 +22,7 @@ function evaluate(expression, context) {
 const schedule = {
   inputs: { select_jobs_explicitly: false },
   github: { event_name: 'schedule', ref_name: 'v0.3' },
+  needs: { ci_plan: { result: 'success', outputs: { whole_tree: 'false' } } },
   steps: { changes: { outputs: {} } },
   matrix: { shard: 1 },
   env: { UI_E2E_SPECS: '' },

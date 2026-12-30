@@ -143,6 +143,9 @@ export function registerMachineSessionRpcHandlers(params: MachineSessionRpcFamil
   });
   registerSessionAgentTransitionRpcHandlers(params.rpcHandlerManager, {
     readCredentials: readStoredCredentials,
+    ...(params.deps?.currentServerId && params.deps.withSessionAccountContext ? {
+      requester: { serverId: params.deps.currentServerId, withSessionAccountContext: params.deps.withSessionAccountContext },
+    } : {}),
   });
   // New Session is open on this Machine: the call is held while the intent lasts (its caller cancels
   // it when New Session closes or disconnects) and the daemon keeps its session host ready meanwhile.

@@ -627,6 +627,7 @@ describe('happier service list --json', () => {
 
         const childProcess = await import('node:child_process');
         const spawnSyncMock = vi.mocked(childProcess.spawnSync);
+        const taskName = win32.basename(paths.taskName ?? '');
         spawnSyncMock.mockImplementation(((cmd: string, args?: readonly string[]) => {
           const argv = Array.isArray(args) ? args.map((a) => String(a ?? '')) : [];
           if (cmd === 'powershell.exe' && argv.some((arg) => arg.includes('.GetFolder("\\Happier")'))) {
@@ -634,12 +635,12 @@ describe('happier service list --json', () => {
           }
           if (
             cmd === 'powershell.exe'
-            && argv.some((arg) => arg.includes('Get-ScheduledTask ') && arg.includes(`$taskName = "${win32.basename(paths.taskName ?? '')}"`))
+            && argv.some((arg) => arg.includes('Get-ScheduledTask ') && arg.includes(`$taskNames = @("${taskName}")`))
           ) {
             return {
               pid: 0,
               output: [],
-              stdout: JSON.stringify({ exists: true, enabled: true, stateValue: 4, stateLabel: 'Wird ausgeführt' }),
+              stdout: JSON.stringify([{ taskName, status: { exists: true, enabled: true, stateValue: 4, stateLabel: 'Wird ausgeführt' } }]),
               stderr: '',
               status: 0,
               signal: null,

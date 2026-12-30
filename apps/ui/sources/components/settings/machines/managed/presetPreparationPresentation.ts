@@ -1,13 +1,14 @@
 import { readManagedMachinePresetPreparationPreferenceV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ManagedNativeFailureDetailsV1Schema, type ActionOperationProgressStepV1, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
-import { readManagedMachinePresetPreparationV1 } from '@happier-dev/cli-common/machines/managed/presetPreparation';
+import { hasManagedMachinePresetPreviousImageCleanupFailureV1, readManagedMachinePresetPreparationV1 } from '@happier-dev/cli-common/machines/managed/presetPreparation';
 
 import { formatElapsedDuration } from '@/components/machines/durationWords';
 import type { SetupStep } from '@/components/ui/setupBlocks/SetupSteps';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import type { OpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
-import { describeManagedAcquisitionRefusal, describeManagedNativeFailureDiagnostic, describeManagedOperationDiagnostic } from './managedNativeFailurePresentation';
+import { describeManagedAcquisitionRefusal, describeManagedActionFailureDiagnostic, describeManagedNativeCause, describeManagedNativeFailureDiagnostic, describeManagedOperationDiagnostic } from './managedNativeFailurePresentation';
 
 const STEP_STATE = {
   pending: 'upcoming',
@@ -94,18 +95,29 @@ export function readPresetPreparedSummary(
 }
 
 /**
- * Why the last build failed, in one sentence, with its typed cause for Details. The preset's own record keeps the
- * builder's original cause, so it wins over its operation's error; a newer operation speaks for itself. `null` when
- * nothing failed: a build the person stopped or that lost its computer has its own word.
+ * A failed Prepare request speaks first. For an admitted build, the matching preset record
+ * keeps the builder's original cause and wins over the operation's error.
  */
 export function describePresetPreparationFailure(
   prepared: PresetPreparedImage | null,
   operation: Pick<ActionOperationSnapshotV1, 'operationId' | 'state' | 'error'> | null,
+  requestFailure: ActionExecuteFailure | null = null,
 ): Readonly<{ reason: string; detail: string | null }> | null {
-  if (prepared?.status === 'failed' && (operation === null || operation.operationId === prepared.operationId)) {
+  if (requestFailure) {
+    const { errorCode, details, requestId, failureCause } = requestFailure;
+    const native = ManagedNativeFailureDetailsV1Schema.safeParse(details);
     return {
-      reason: describePreparationCause(prepared.code, prepared.nativeCause),
-      detail: prepared.code ? describeManagedNativeFailureDiagnostic(prepared.code, prepared.nativeCause) : null,
+      reason: describePreparationCause(errorCode, native.success ? native.data.nativeCause : undefined),
+      detail: describeManagedActionFailureDiagnostic(errorCode, details, requestId, failureCause),
+    };
+  }
+  const cleanupFailed = hasManagedMachinePresetPreviousImageCleanupFailureV1(prepared);
+  if (prepared && (cleanupFailed || prepared.status === 'failed'
+    && (operation === null || operation.operationId === prepared.operationId))) {
+    return {
+      reason: cleanupFailed ? t('machinePresets.preparePreviousImageCleanupFailed') : describePreparationCause(prepared.code, prepared.nativeCause),
+      detail: prepared.code ? describeManagedNativeFailureDiagnostic(prepared.code, prepared.nativeCause)
+        : prepared.nativeCause ? describeManagedNativeCause(prepared.nativeCause) : null,
     };
   }
   if (operation?.state !== 'failed') return null;
@@ -124,7 +136,8 @@ function describePreparationCause(
   if (refusal) return refusal;
   if (cause && 'localCause' in cause && cause.localCause === 'native_command_failed') {
     if (cause.exitCode === null && cause.failureCause) return t('machinePresets.prepareFailedConnection');
-    if (cause.exitCode !== null && cause.command === 'run') return t('machinePresets.prepareFailedCommand');
+    if (cause.exitCode !== null && (cause.command === 'run' || code === 'native_build_failed'))
+      return t('machinePresets.prepareFailedCommand');
   }
   return cause && 'httpStatusClass' in cause && cause.httpStatusClass === '4xx'
     ? t('machinePresets.prepareFailedRefused') : t('machinePresets.prepareFailedStopped');
@@ -138,7 +151,7 @@ export type PresetImageState = Readonly<{
   tone: 'quiet' | 'warning' | 'danger' | 'running';
   /** When and from what it was built ("Built 10:45 from revision 7"); `null` when unknown or not built. */
   line: string | null;
-  /** The one next step a row offers beside it; a healthy image keeps Rebuild in its "…" menu. */
+  /** The next step available for this image; null when the preset cannot offer one. */
   next: 'build' | 'rebuild' | 'retry' | null;
 }>;
 
@@ -153,6 +166,7 @@ export function describePresetImage(
 ): PresetImageState {
   const enabled = readManagedMachinePresetPreparationPreferenceV1(preset.launch?.provider, preset.preparation)?.enabled;
   const status = preset.prepared?.status ?? null;
+  const active = preset.archivedAt === undefined;
   if (enabled !== true && status === null)
     return enabled === false
       ? { kind: 'off', word: t('machinePresets.imageOff'), tone: 'quiet', line: null, next: null }
@@ -163,18 +177,18 @@ export function describePresetImage(
     case 'building':
       return { kind: 'building', word: t('machinePresets.prepareBuilding'), tone: 'running', line: null, next: null };
     case 'failed':
-      return { kind: 'failed', word: t('inbox.actionOperations.status.failed'), tone: 'danger', line: null, next: 'retry' };
+      return { kind: 'failed', word: t('inbox.actionOperations.status.failed'), tone: 'danger', line: null, next: active ? 'retry' : null };
     case 'cancelled':
       // The person stopped it, so it reads as not built yet, quietly, with Build in the row's "…" (ruling 11-19 10:38Z).
-      return { kind: 'notBuilt', word: t('machinePresets.prepareNotBuilt'), tone: 'quiet', line: null, next: 'build' };
+      return { kind: 'notBuilt', word: t('machinePresets.prepareNotBuilt'), tone: 'quiet', line: null, next: active ? 'build' : null };
     case 'ready': {
       const line = describePreparedImageBuilt(summary);
       return summary?.stale
-        ? { kind: 'stale', word: t('machinePresets.prepareStale'), tone: 'warning', line, next: 'rebuild' }
-        : { kind: 'ready', word: t('machinePresets.prepareReady'), tone: 'quiet', line, next: null };
+        ? { kind: 'stale', word: t('machinePresets.prepareStale'), tone: 'warning', line, next: active ? 'rebuild' : null }
+        : { kind: 'ready', word: t('machinePresets.prepareReady'), tone: 'quiet', line, next: active ? 'rebuild' : null };
     }
     default:
-      return { kind: 'notBuilt', word: t('machinePresets.prepareNotBuilt'), tone: 'quiet', line: null, next: 'build' };
+      return { kind: 'notBuilt', word: t('machinePresets.prepareNotBuilt'), tone: 'quiet', line: null, next: active ? 'build' : null };
   }
 }
 

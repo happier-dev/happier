@@ -2,7 +2,7 @@ import type {
   SessionHandoffPrepareTargetRequest,
 } from '@happier-dev/protocol';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { bindTransferEnvelope, selectTransferEnvelopeFormat } from '@happier-dev/transfers';
+import { bindTransferEnvelope } from '@happier-dev/transfers';
 import { copyFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { withPinnedUnixDirectory, type PinnedUnixDirectoryAccess } from '@/utils/fs/unixPathAccess';
@@ -57,7 +57,6 @@ export async function acquireHandoffPayloadTransport(input: Readonly<{
   prepare(carrierPublicKey: string): ReturnType<typeof prepareAdmittedExternalActionHandoffCarrier>;
 }>): Promise<HandoffPayloadTransport> {
   const { request, transferTimeoutMs, signal } = input;
-  const format = selectTransferEnvelopeFormat();
   const invalidExport = (message: string) => Object.assign(new Error(message), { code: 'handoff_admission_mismatch' });
   let prepared: ReturnType<typeof parsePreparedDirectTransferExport> | undefined;
   try {
@@ -86,7 +85,7 @@ export async function acquireHandoffPayloadTransport(input: Readonly<{
       await release();
       throw invalidExport('Handoff carrier has no admitted source export');
     }
-    const envelope = bindTransferEnvelope(tunnel.finiteAdmission, format);
+    const envelope = bindTransferEnvelope(tunnel.finiteAdmission);
     if (envelope.format === 'unavailable') {
       await release();
       throw handoffTransportUnavailable({ stage: 'envelope_binding', error: envelope });

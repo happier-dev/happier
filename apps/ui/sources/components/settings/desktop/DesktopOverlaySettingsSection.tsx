@@ -128,19 +128,18 @@ export const DesktopOverlaySettingsSection = React.memo(function DesktopOverlayS
             });
         };
 
-        void getDesktopActivityOverlayWindowState()
-            .then((state) => {
-                applyDisplayFacts(state);
-            })
-            .catch(() => {});
+        const refreshDisplayFacts = () => getDesktopActivityOverlayWindowState().then(applyDisplayFacts).catch(() => {});
         void listenDesktopActivityOverlayWindowState((state) => {
-            applyDisplayFacts(state);
+            if ('displayPlacementChanged' in state && state.displayPlacementChanged) void refreshDisplayFacts();
         })
             .then((dispose) => {
-                if (cancelled) dispose();
-                else unlisten = dispose;
-            })
-            .catch(() => {});
+                if (cancelled) {
+                    dispose();
+                    return;
+                }
+                unlisten = dispose;
+                void refreshDisplayFacts();
+            }, () => { if (!cancelled) void refreshDisplayFacts(); });
 
         return () => {
             cancelled = true;

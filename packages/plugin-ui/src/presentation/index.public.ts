@@ -73,6 +73,7 @@ export {
   type HappierComposerChipProps,
 } from './interaction/ComposerChip.js';
 export {
+  HAPPIER_APPROVAL_PROMPT_MARK_COLUMN,
   HappierApprovalPromptChrome,
   type HappierApprovalPromptChromeProps,
   type HappierApprovalPromptTextRender,
@@ -269,6 +270,14 @@ export {
 } from './content/storedImageLayout.js';
 export { HappierImageCheckerboard } from './media/ImageBacking.js';
 export { isHappierAlphaCapableImageMimeType } from './media/imageMimeAlpha.js';
+export {
+  HappierPictureComparison,
+  type HappierPictureComparisonColors,
+  type HappierPictureComparisonMark,
+  type HappierPictureComparisonProps,
+  type HappierPictureComparisonSide,
+  type HappierPictureComparisonView,
+} from './media/PictureComparison.js';
 export { HappierLiveStreamInputLayer } from './media/LiveStreamInputLayer.js';
 export {
   HappierLiveStream,
@@ -541,6 +550,7 @@ export {
   normalizeHappierPageOperations,
   readHappierPageOperation,
   splitHappierPagePrimaryOperation,
+  splitHappierPageTextOperations,
   type HappierPageOperation,
   type HappierPageOperationTextResolver,
 } from './layout/pageOperations.js';
@@ -626,6 +636,7 @@ export {
 export {
   HappierPageChromeProvider,
   useHappierPageChrome,
+  type HappierDetailPlaceItem,
   type HappierPageChrome,
 } from './layout/pageChrome.js';
 export {
@@ -726,6 +737,7 @@ export {
 export {
   HAPPIER_PRESS_FEEDBACK_V1,
   happierPressTransitionStyle,
+  happierInteractionTransitionStyle,
 } from './interaction/pressFeedback.js';
 export {
   HAPPIER_SKELETON_PULSE_V1,
@@ -1439,6 +1451,7 @@ export {
   type HappierSwitchProps,
   type HappierSwitchSize,
 } from './form/Switch.js';
+export { HappierValueField, stepHappierValue, type HappierValueFieldColors, type HappierValueFieldNumber, type HappierValueFieldProps } from './form/ValueField.js';
 // The slider's geometry, drawn by Happier core's Slider and the hosted HTML kit's slider.
 export { HAPPIER_SLIDER_METRICS } from './form/sliderMetrics.js';
 // The raised edge (one side of a bordered control's or surface's own border, lit on dark and
@@ -1533,6 +1546,22 @@ export {
   type HappierWorkStatusTone,
 } from './work/workStatus.js';
 export {
+  PIECE_GROUP_ORDER,
+  readPieceAgentFacts,
+  resolvePieceGroup,
+  type PieceAgentFacts,
+  type PieceGroup,
+  type PieceGroupInput,
+} from './work/pieces/pieceGroup.js';
+export {
+  PieceMark,
+  PiecePicture,
+  PiecePictureMini,
+  type PiecePictureGroup,
+  type PiecePictureProps,
+  type PiecePictureWords,
+} from './work/pieces/PiecePicture.js';
+export {
   HAPPIER_WORK_PANE_METRICS,
   HAPPIER_WORK_TEXT,
   resolveHappierWorkTextStep,
@@ -1556,6 +1585,28 @@ export {
   type HappierWorkMapPlacement,
   type HappierWorkMapRelationships,
 } from './work/workMap.js';
+export {
+  buildHappierWorkTimeline,
+  focusHappierWorkTimeline,
+  type HappierWorkTimeline,
+  type HappierWorkTimelineActor,
+  type HappierWorkTimelineBranch,
+  type HappierWorkTimelineEnd,
+  type HappierWorkTimelineEvent,
+  type HappierWorkTimelineInput,
+  type HappierWorkTimelineLine,
+  type HappierWorkTimelineRow,
+} from './work/workTimeline.js';
+export {
+  HappierWorkTimelineLegendGlyph,
+  HappierWorkTimelineView,
+  readHappierWorkTimelineRoom,
+  type HappierWorkTimelineItem,
+  type HappierWorkTimelineLegendMark,
+  type HappierWorkTimelineSize,
+  type HappierWorkTimelineViewProps,
+  type HappierWorkTimelineWords,
+} from './work/WorkTimelineView.js';
 export {
   HAPPIER_WORK_MAP_LANE_MIN_WIDTH,
   HappierWorkMapView,
@@ -1634,6 +1685,7 @@ export {
 } from './sharing/ShareGrantRow.js';
 export {
   HappierShareSheet,
+  HappierShareSummary,
   HappierShareHelp,
   type HappierShareSheetProps,
   type HappierShareSheetButtonProps,
@@ -1858,3 +1910,4 @@ export * from './content/CodeEditor.js';
 
 export { resolveHappierBarFit } from './navigation/barFit.js';
 export { HappierDraftComparison } from './content/DraftComparison.js';
+export { type PiecePictureMark } from './work/pieces/piecePictureLayout.js';

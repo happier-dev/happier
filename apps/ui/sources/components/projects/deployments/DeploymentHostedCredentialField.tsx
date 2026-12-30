@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { View } from 'react-native';
 import { HomeTokenInformation } from '@happier-dev/plugin-ui/components';
 import type { HostedWorkerSecretConsentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 
@@ -7,6 +8,7 @@ import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Item } from '@/components/ui/lists/Item';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
+import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
@@ -18,12 +20,7 @@ import type { DeploymentHostedCredentialPin } from './platformTargetLink';
 export const HOME_DEPLOY_TOKEN_CONSENT = { service: 'always_on', purpose: 'api_deploy' } as const satisfies HostedWorkerSecretConsentV1;
 const NEW_TOKEN = 'new-token';
 
-/**
- * The token a Home deploy uses, in place of a Machine's connected account: one of the person's saved tokens they let
- * the Home read to deploy, or a new one saved with that consent. A new token is saved readable by the Home (not end to
- * end encrypted) only after the person read that here and pressed Save; an existing end-to-end encrypted secret is
- * never offered or converted.
- */
+/** Select or save a deployment token using the configured Home or Broker custody. */
 export function DeploymentHostedCredentialField(props: Readonly<{
   lifetime: ServerAccountScopeLifetime;
   /** The platform's name ("Vercel"). */
@@ -31,6 +28,8 @@ export function DeploymentHostedCredentialField(props: Readonly<{
   value: DeploymentHostedCredentialPin | null;
   onChange: (next: DeploymentHostedCredentialPin) => void;
   disabled?: boolean;
+  brokerCustody?: boolean;
+  checkRefused?: boolean;
 }>) {
   const { lifetime } = props;
   const [menuOpen, setMenuOpen] = React.useState(false);
@@ -38,13 +37,13 @@ export function DeploymentHostedCredentialField(props: Readonly<{
   const [token, setToken] = React.useState('');
   const { read, retry, choose, save: saveToken, saving, saveFailed, offer, sessionsEndToEndEncrypted } = useHostedWorkerSecretChoice({
     lifetime, consent: HOME_DEPLOY_TOKEN_CONSENT, value: props.value, onChange: props.onChange,
-    discloseSessionEncryption: true,
+    ...(props.brokerCustody ? {} : { discloseSessionEncryption: true }),
   });
   const value = props.value;
 
   const save = async () => {
     if (await saveToken(token, t('projects.deployments.platformLink.homeTokenName', { platform: props.platform }))) {
-      setToken('');
+      if (!props.brokerCustody) setToken('');
       setAdding(false);
     }
   };
@@ -59,7 +58,8 @@ export function DeploymentHostedCredentialField(props: Readonly<{
       action={{ label: t('common.retry'), onPress: retry,
         testID: 'project-deployments.platform.homeToken.retry' }} />;
   }
-  const showForm = adding || read.choices.length === 0;
+  const showForm = adding || (!read.choices.length && (!props.brokerCustody || !value))
+    || (props.brokerCustody && props.checkRefused && token.length > 0);
   const items: DropdownMenuItem[] = [
     ...read.choices.map(choice => ({ id: choice.resourceId, title: choice.name,
       testID: `project-deployments.platform.homeToken.choice:${choice.resourceId}` })),
@@ -80,6 +80,7 @@ export function DeploymentHostedCredentialField(props: Readonly<{
           const choice = read.choices.find(entry => entry.resourceId === id);
           if (!choice) return;
           setAdding(false);
+          setToken('');
           choose(choice);
         }}
         itemTrigger={{
@@ -91,19 +92,22 @@ export function DeploymentHostedCredentialField(props: Readonly<{
       {showForm ? <>
         <Item testID="project-deployments.platform.homeToken.form" showChevron={false} accessoryLayout="adaptive"
           title={t('projects.deployments.platformLink.homeTokenNewTitle', { platform: props.platform })}
-          rightElement={<FieldTextInput value={token} onChangeText={setToken} secureTextEntry autoCapitalize="none"
+          rightElement={<FieldTextInput testID="project-deployments.platform.homeToken.value" value={token} onChangeText={setToken} secureTextEntry autoCapitalize="none"
             editable={!disabled} placeholder={t('projects.deployments.platformLink.homeTokenPlaceholder', { platform: props.platform })}
             accessibilityLabel={t('projects.deployments.platformLink.homeTokenNewTitle', { platform: props.platform })} />} />
-        {/* Read before Save: the Home must read this one token to deploy, so it is the stated exception to E2EE. */}
-        <CorePluginUiPresentationScope>
-          <HomeTokenInformation testID="project-deployments.platform.homeToken.information" offer={offer}
-            providerName={props.platform} purpose="deploy" sessionsEndToEndEncrypted={sessionsEndToEndEncrypted} />
-        </CorePluginUiPresentationScope>
+        {props.brokerCustody
+          ? <Item mode="info" title={t('projects.deployments.platformLink.brokerPilot.savedSecretConsent')} />
+          : <SectionContentRow showDivider={false}><CorePluginUiPresentationScope>
+            <HomeTokenInformation testID="project-deployments.platform.homeToken.information" offer={offer}
+              providerName={props.platform} purpose="deploy" sessionsEndToEndEncrypted={sessionsEndToEndEncrypted} />
+          </CorePluginUiPresentationScope></SectionContentRow>}
         {saveFailed ? <SurfaceStateCard testID="project-deployments.platform.homeToken.saveFailed" size="line" kind="error"
           title={t('projects.deployments.platformLink.homeTokenSaveFailed')} diagnosticCode={saveFailed} /> : null}
-        <SectionActionButton testID="project-deployments.platform.homeToken.save" icon="lock"
-          title={t('projects.deployments.platformLink.homeTokenSave')} loading={saving}
-          disabled={disabled || token.trim().length === 0} onPress={() => { void save(); }} />
+        <SectionContentRow showDivider={false} continuesRow><View style={{ alignItems: 'flex-start' }}>
+          <SectionActionButton testID="project-deployments.platform.homeToken.save" icon="lock"
+            title={t('projects.deployments.platformLink.homeTokenSave')} loading={saving}
+            disabled={disabled || token.trim().length === 0} onPress={() => { void save(); }} />
+        </View></SectionContentRow>
       </> : null}
     </>
   );

@@ -1046,8 +1046,7 @@ test.describe('ui e2e: automations authoring', () => {
             ...address, expectedDraftRevision: beforeAdd.draftRevision,
             settings: { triggers: beforeAdd.settings.triggers },
         });
-        expect(stale.ok).toBe(true);
-        expect(WorkflowDraftMutationResultV1Schema.parse(stale.data)).toMatchObject({ status: 'refused', reason: 'stale_draft_revision' });
+        expect(stale).toMatchObject({ ok: false, error: { code: 'stale_draft_revision' } });
         await expect(pending).toHaveCount(1);
         const beforeSave = await invokeP04Action(context, 'f2-before-save', 'workflow.definition.get', { definitionId });
         expect(WorkflowDefinitionGetResultV1Schema.parse(beforeSave.data).metadata.title).toBe('Companion workflow');

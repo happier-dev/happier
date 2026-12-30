@@ -216,7 +216,7 @@ describe('remote enrollment carrier composition', () => {
             }
             if (!approved) {
               const [, refusal] = stdout.trim().split('\n').map(line => JSON.parse(line) as unknown);
-              expect(refusal).toMatchObject({ ok: false, error: { code: 'AUTH_ENROLL_REMOTE_REQUEST_EXPIRED' } });
+              expect(refusal).toMatchObject({ ok: false, error: { code: 'AUTH_REQUEST_DECLINED' } });
               expect(exitSpy.mock.calls).toEqual([[1]]);
             } else if (exitSpy.mock.calls.length > 0) {
               expect(registeredRow?.id, 'Machine was registered before the guest exited').toEqual(expect.any(String));
@@ -227,7 +227,7 @@ describe('remote enrollment carrier composition', () => {
             executor, homeTargetInput, approvePairingRequest: async request => { if (approved) approve(request); },
           });
           if (approved) await expect(enrollment).resolves.toMatchObject({ success: true, encryptionType: 'tokenOnly' });
-          else await expect(enrollment).rejects.toMatchObject({ code: 'remote_command_failed' });
+          else await expect(enrollment).rejects.toMatchObject({ code: 'AUTH_REQUEST_DECLINED' });
         } else {
           const requestOutput = captureStdoutJsonOutput<Parameters<typeof approve>[0]>();
           let request: Parameters<typeof approve>[0];
@@ -310,7 +310,7 @@ describe('remote enrollment carrier composition', () => {
       const envelope = JSON.parse(chunks.join(''));
       const code = carrier === 'acquisition' || carrier === 'fallback' ? 'AUTH_ENROLL_REMOTE_CARRIER_UNAVAILABLE' : 'HOME_FEATURES_NETWORK';
       const attemptedCarrier = carrier === 'fallback' ? 'https' : 'iroh';
-      const reason = carrier === 'acquisition' ? 'identity_mismatch' : carrier === 'fallback' ? 'unavailable' : 'transport';
+      const reason = carrier === 'acquisition' ? 'identity_mismatch' : carrier === 'fallback' ? 'home_unreachable' : 'transport';
       const irohAttempt = carrier === 'fallback'
         ? { outcome: 'unavailable', reason: 'home_unreachable' } : undefined;
       expect(envelope).toMatchObject({ ok: false, error: { code, carrierFailure: { attemptedCarrier, reason,

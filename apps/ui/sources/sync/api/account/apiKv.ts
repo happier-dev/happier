@@ -1,3 +1,4 @@
+import { ACCOUNT_KV_LEGACY_MUTATION_BATCH_MAX, AccountKvMutationRequestSchema } from '@happier-dev/protocol/account/accountJsonKv';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
 
@@ -6,12 +7,16 @@ import { backoff } from '@/utils/timing/time';
 import { HappyError } from '@/utils/errors/errors';
 import { createNotAuthenticatedError, isAuthenticationResponseStatus } from '@/sync/runtime/connectivity/authErrors';
 import { RetryableServerResponseError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
-import { createServerFetchForActiveServer, type ServerFetch } from '@/sync/http/client';
+import { createServerFetchForActiveServer, type ServerFetch, type ServerFetchOptions } from '@/sync/http/client';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 
-async function readTerminalKvResponseError(response: Response, fallback: string): Promise<Error> {
+async function readTerminalKvResponseError(
+    response: Response,
+    fallback: string,
+    classify?: (message: string) => Error | undefined,
+): Promise<Error> {
     const payload: unknown = await response.json().catch(() => undefined);
     if (isAuthenticationResponseStatus(response.status)) {
         const denial = readActionCredentialScopeDeniedHttpFailureV1(response.status, payload);
@@ -22,7 +27,7 @@ async function readTerminalKvResponseError(response: Response, fallback: string)
     }
     const message = payload && typeof payload === 'object' && 'error' in payload && typeof payload.error === 'string'
         ? payload.error : '';
-    return new HappyError(message || fallback, false);
+    return classify?.(message) ?? new HappyError(message || fallback, false);
 }
 
 //
@@ -148,6 +153,8 @@ export async function kvList(
     return await backoff(run);
 }
 
+export const ACCOUNT_KV_BULK_READ_MAX = 100;
+
 const bulkReads = createScopedResolutionSingleFlight<KvBulkGetResponse>();
 
 /** A committed KV observation separates new demand from any pre-change response. */
@@ -167,8 +174,8 @@ export async function kvBulkGet(
         return { values: [] };
     }
 
-    if (keys.length > 100) {
-        throw new Error('Cannot bulk get more than 100 keys at once');
+    if (keys.length > ACCOUNT_KV_BULK_READ_MAX) {
+        throw new Error(`Cannot bulk get more than ${ACCOUNT_KV_BULK_READ_MAX} keys at once`);
     }
 
     const active = getActiveServerSnapshot();
@@ -201,6 +208,8 @@ export async function kvBulkGet(
     return options.retry === 'none' ? await run() : await backoff(run);
 }
 
+export const ACCOUNT_KV_HOME_UPDATE_REQUIRED = 'account_kv_home_update_required';
+
 /**
  * Atomically mutate multiple key-value pairs
  * Supports create, update, and delete operations
@@ -209,14 +218,10 @@ export async function kvBulkGet(
 export async function kvMutate(
     credentials: AuthCredentials,
     mutations: KvMutation[],
-    options: Pick<KvListParams, 'request' | 'retry'> = {},
+    options: Pick<ServerFetchOptions, 'retry' | 'onIssued'> & Pick<KvListParams, 'request'> = {},
 ): Promise<KvMutateResponse> {
     if (mutations.length === 0) {
         return { success: true, results: [] };
-    }
-
-    if (mutations.length > 100) {
-        throw new Error('Cannot mutate more than 100 keys at once');
     }
 
     const request = options.request ?? createServerFetchForActiveServer();
@@ -228,7 +233,8 @@ export async function kvMutate(
                 'Content-Type': 'application/json'
             },
             body: JSON.stringify({ mutations })
-        }, { includeAuth: false, ...(options.retry ? { retry: options.retry } : {}) });
+        }, { includeAuth: false, ...(options.retry ? { retry: options.retry } : {}),
+            ...(options.onIssued ? { onIssued: options.onIssued } : {}) });
 
         if (response.status === 409) {
             const data = await response.json() as KvMutateErrorResponse | { error: string };
@@ -239,7 +245,17 @@ export async function kvMutate(
 
         if (!response.ok) {
             if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
-                throw await readTerminalKvResponseError(response, 'Failed to mutate KV values');
+                throw await readTerminalKvResponseError(response, 'Failed to mutate KV values', (message) => {
+                    // Older Homes reject the count in request validation, before any write.
+                    if (response.status === 400 && message === 'invalid-params'
+                        && mutations.length > ACCOUNT_KV_LEGACY_MUTATION_BATCH_MAX
+                        && AccountKvMutationRequestSchema.safeParse({ mutations }).success) {
+                        return new HappyError(ACCOUNT_KV_HOME_UPDATE_REQUIRED, false, {
+                            status: response.status, code: ACCOUNT_KV_HOME_UPDATE_REQUIRED, effectAttempted: false,
+                        });
+                    }
+                    return undefined;
+                });
             }
             throw new Error(`Failed to mutate KV values: ${response.status}`);
         }

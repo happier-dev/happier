@@ -1,17 +1,116 @@
+import { randomBytes } from 'node:crypto';
+import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
+import { PluginWorkItemsFindLinkedRequestV1Schema, PluginWorkItemsResolveResultV1Schema } from '@happier-dev/protocol/plugins/contributions/workItems';
+import { applyTodoSessionLinkV1, createTodoItemV1, resolveTodoSessionLinkInputV1, selectTodoStatusSessionsV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import type { TaskResourceV1 } from '@happier-dev/protocol/todos/taskResourceV1';
 import { describe, expect, it } from 'vitest';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { PluginAccountApi, PluginServices } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
-import { InternalTaskActionIdSchema } from '@happier-dev/protocol/actions/internalTaskActions';
-import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
+import { InternalTaskActionIdSchema, InternalTaskCreateOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { executeInternalTaskAction, executeInternalTaskReorder, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { buildTriageEntryRouteSegmentV1, TriageSourceDescriptorV1Schema } from '@happier-dev/triage-protocol/v1';
 import { PLUGIN_MANIFEST, TRIAGE_PLUGIN, TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1 } from '../manifest.js';
 import { createTestkitCorpusCollections } from '../corpus/testkit/corpusCollections.test-support.js';
+import { internalTaskRef } from '../internalTasks/source.js';
 import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../internalTasks/configuration.js';
 import { findLinkedTriageWorkItems, resolveTriageWorkItems, TRIAGE_WORK_ITEMS_TRANSITION_ACTION_LOCAL_ID_V1 } from './runtime.js';
 
 describe('internal task Work Items batch', () => {
-    it('shares one 1,000-Task surface read across Board Session-set discovery and resolution', async () => {
+    it.each(['saved plan', 'single creates'] as const)('uses the stored phase and piece order from %s, then honors a fresh reorder', async kind => {
+        const scope = { serverId: 'home', accountId: 'account' };
+        const lead = 'lead';
+        const rows = new Map<string, { value: unknown; version: number }>();
+        const port: AccountJsonKvCollectionPort = {
+            read: async key => rows.get(key) ?? { value: null, version: -1 },
+            list: async prefix => [...rows].reverse().flatMap(([key, row]) => key.startsWith(prefix) ? [{ key, ...row }] : []),
+            mutate: async mutations => ({
+                success: true,
+                results: mutations.map(({ key, value, version }) => {
+                    expect(rows.get(key)?.version ?? -1).toBe(version);
+                    rows.set(key, { value, version: version + 1 });
+                    return { key, version: version + 1 };
+                }),
+            }),
+        };
+        let nextId = 0;
+        const execute = (actionId: Parameters<typeof executeInternalTaskAction>[0]['actionId'], input: unknown) =>
+            executeInternalTaskAction({ actionId, input, scope, port, requireCurrent() {}, createId: () => `task-${++nextId}` });
+        let firstPhase: string;
+        let secondPhase: string;
+        let firstPiece: string;
+        let secondPiece: string;
+        let lastPiece: string;
+        if (kind === 'saved plan') {
+            const saved = InternalTaskCreateOutputSchema.parse(await execute('tasks.internal.create', { plan: {
+                source: { kind: 'session_work', id: 'authored-order' }, sessionId: lead, title: 'Release',
+                milestones: [{ id: 'build', title: 'Build' }, { id: 'ship', title: 'Ship' }],
+                tasks: [
+                    { id: 'compile', title: 'Compile', milestoneId: 'build' },
+                    { id: 'test', title: 'Test', milestoneId: 'build' },
+                    { id: 'publish', title: 'Publish', milestoneId: 'ship' },
+                ],
+            } }));
+            if (saved.status !== 'plan_applied') throw new Error(JSON.stringify(saved));
+            const phase = (id: string) => saved.phases!.find(({ milestoneId }) => milestoneId === id)!.taskId;
+            const piece = (id: string) => saved.tasks.find(({ planTaskId }) => planTaskId === id)!.taskId;
+            [firstPhase, secondPhase] = [phase('build'), phase('ship')];
+            [firstPiece, secondPiece, lastPiece] = [piece('compile'), piece('test'), piece('publish')];
+        } else {
+            const create = async (title: string, parentId?: string) => {
+                const result = InternalTaskCreateOutputSchema.parse(await execute('tasks.internal.create', {
+                    fields: { title, ...(parentId === undefined ? {} : { parentId }) },
+                }));
+                if (result.status !== 'applied') throw new Error(JSON.stringify(result));
+                return result.todo.id;
+            };
+            firstPhase = await create('Build');
+            secondPhase = await create('Ship');
+            firstPiece = await create('Compile', firstPhase);
+            secondPiece = await create('Test', firstPhase);
+            lastPiece = await create('Publish', secondPhase);
+        }
+        // Some parts already have helpers; the saved plan's other parts come only from the lead's membership.
+        for (const taskId of kind === 'saved plan' ? [lastPiece, secondPiece] : [lastPiece, secondPiece, firstPiece]) {
+            const key = `todo.${taskId}`;
+            await applyTodoSessionLinkV1(resolveTodoSessionLinkInputV1({ taskId, session: { sessionId: lead } }, scope), {
+                read: () => port.read(key),
+                compareAndSet: async (value, version) => {
+                    const result = await port.mutate([{ key, value, version }]);
+                    if (!result.success) throw new Error('test task link could not be written');
+                    return { success: true, version: result.results[0]!.version };
+                },
+            }, { requireCurrent() {} });
+        }
+        const { kit, onInvoke, invoke } = await createWorkItemsTestkit({
+            execute: (id: string, input: unknown) => execute(InternalTaskActionIdSchema.parse(id), input),
+        } as unknown as PluginServices['actions']);
+        const request = { serverId: scope.serverId, sessionIds: [lead], includeNativeTaskFacts: true as const };
+        try {
+            onInvoke(async context => {
+                const readWork = async (readContext: PluginAccountActionContext) => {
+                    const { itemIds } = await findLinkedTriageWorkItems(request, readContext);
+                    const resolved = await resolveTriageWorkItems({ ...request, itemIds }, readContext);
+                    return itemIds.flatMap(id => {
+                        const item = resolved[id];
+                        return item?.task && !item.task.group ? [[item.task.parent?.title, item.title]] : [];
+                    });
+                };
+                expect(await readWork(context)).toEqual([['Build', 'Compile'], ['Build', 'Test'], ['Ship', 'Publish']]);
+                const reorder = (sourceId: string, anchorId: string) => executeInternalTaskReorder({
+                    input: { scope, sourceId, position: { anchorId, placement: 'before' } }, scope, port, requireCurrent() {},
+                });
+                await expect(reorder(secondPhase, firstPhase)).resolves.toEqual({ status: 'applied' });
+                await expect(reorder(secondPiece, firstPiece)).resolves.toEqual({ status: 'applied' });
+                expect(await readWork({ ...context })).toEqual([['Ship', 'Publish'], ['Build', 'Test'], ['Build', 'Compile']]);
+            });
+            await invoke();
+        } finally { await kit.dispose(); }
+    });
+
+    it('shares one Task inventory across discovery and resolution, including saved work before and after transfer', async () => {
         const scope = { serverId: 'home', accountId: 'account' };
         const source = INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance.source;
         // The existing Board census observed 57 singleton task reads. Include
@@ -19,7 +118,12 @@ describe('internal task Work Items batch', () => {
         const todos = Array.from({ length: 1_000 }, (_, index) => ({
             id: `task-${index}`, title: `Task ${index}`, done: false, createdAt: index, updatedAt: 100,
             ...(index === 0 ? { parentId: 'task-1' } : {}),
-            linkedSessions: { session: { title: 'Current work', linkedAt: 3, session: { ...scope, sessionId: index < 3 ? 'session' : 'unrelated' } },
+            ...(index === 1 ? { state: 'started', claimedAt: 5, attemptBinding: { sessionId: 'current' },
+                settledClaim: { attempt: { sessionId: 'session', runId: 'previous-run' } } } : {}),
+            ...(index === 2 ? { state: 'ready_for_review', assignee: { kind: 'session', sessionId: 'session' },
+                runLink: { sessionId: 'session', runId: 'returned-run' },
+                settledClaim: { attempt: { sessionId: 'session', runId: 'returned-run' }, expectedVersion: 0 } } : {}),
+            linkedSessions: index === 2 ? {} : { session: { title: 'Current work', linkedAt: 3, session: { ...scope, sessionId: index < 3 ? 'session' : 'unrelated' } },
                 foreign: { title: 'Other Home', linkedAt: 4, session: { ...scope, serverId: 'other-home', sessionId: 'foreign' } } },
         }));
         const rows = new Map<string, { value: unknown; version: number }>(todos.map(todo => [`todo.${todo.id}`, { value: todo, version: 1 }]));
@@ -35,7 +139,7 @@ describe('internal task Work Items batch', () => {
             },
             mutate: async mutations => {
                 const results = mutations.map(({ key, value, version }) => {
-                    expect(['todo.task-0', 'todo.index']).toContain(key);
+                    expect(key).toMatch(/^todo\.(task-0$|index$|plan-)/);
                     expect(rows.get(key)?.version ?? -1).toBe(version);
                     rows.set(key, { value: structuredClone(value), version: version + 1 });
                     return { key, version: version + 1 };
@@ -51,57 +155,53 @@ describe('internal task Work Items batch', () => {
                 actionId: InternalTaskActionIdSchema.parse(id), input, scope, port, requireCurrent: () => {}, createId: () => 'unused',
             });
         } } as unknown as PluginServices['actions'];
-        const { collections } = createTestkitCorpusCollections();
-        const storage = { account: { collection: (definition: { id: string }) => {
-            if (definition.id === 'source-instances') return collections.sourceInstances;
-            if (definition.id === 'session-links') return collections.sessionLinks;
-            if (definition.id === 'user-marks') return collections.userMarks;
-            throw new Error(`Unexpected Collection ${definition.id}`);
-        } } } as unknown as PluginServices['storage'];
-        let run: ((context: PluginAccountActionContext) => Promise<void>) | undefined;
-        let kit: Awaited<ReturnType<typeof createPluginTestkit>>;
-        const targetedContributions = { observeForSelf: () => ({ readCurrent: async () => {
-            const snapshot = kit.readTargetedContributionFixture(TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1);
-            return { ...snapshot, contributions: snapshot.contributions.map(entry => ({ ...entry,
-                descriptor: TriageSourceDescriptorV1Schema.parse(PLUGIN_MANIFEST.contributes.targetedPluginContributions
-                    .find(candidate => candidate.id === entry.contributor.contributionId)?.descriptor), surfaces: {},
-            })) };
-        }, dispose() {} }) } as unknown as PluginServices['targetedContributions'];
-        kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { ...TRIAGE_PLUGIN,
-            activateAccount(api: PluginAccountApi) {
-                TRIAGE_PLUGIN.activateAccount({ ...api, actions: { register(id, handler, options) {
-                    api.actions.register(id, async (input, context) => {
-                        const invoke = run; run = undefined;
-                        const current = { ...context, services: { ...context.services, targetedContributions } };
-                        if (invoke) await invoke(current);
-                        return handler(input, current);
-                    }, options);
-                } } });
-            },
-        }, services: { actions, storage } });
+        const { kit, onInvoke, invoke } = await createWorkItemsTestkit(actions);
         const itemIds = todos.slice(0, 3).map(todo => buildTriageEntryRouteSegmentV1({ source,
             kindId: 'task', collisionScope: 'personal', entryId: todo.id }));
         try {
-            run = async context => {
+            onInvoke(async context => {
                 const sessionIds = ['session', ...Array.from({ length: 59 }, (_, index) => `empty-${index}`)];
                 const linked = await findLinkedTriageWorkItems({ serverId: scope.serverId, sessionIds }, context);
                 expect(linked).toEqual({ itemIds, complete: true });
                 expect({ inventories, bodiesOpened, exactReads }).toEqual({ inventories: 1, bodiesOpened: 1_000, exactReads: 0 });
-                const first = await resolveTriageWorkItems({ serverId: scope.serverId, itemIds }, context);
+                const first = await resolveTriageWorkItems({ serverId: scope.serverId, itemIds, includeNativeTaskFacts: true }, context);
                 expect(itemIds.map(id => first[id]?.title)).toEqual(['Task 0', 'Task 1', 'Task 2']);
                 expect(first[itemIds[0]!]!.parentItemId).toBe(itemIds[1]);
                 // The state a Task is already in isn't offered; every other one is.
                 expect(first[itemIds[0]!]!.categoryLabel).toBe('To do');
                 expect(first[itemIds[0]!]!.transitions?.map(({ label }) => label)).toEqual(['Backlog', 'In progress', 'Ready for review', 'Done', 'Canceled']);
                 expect(first[itemIds[0]!]!.linkedSessions).toEqual([{ serverId: scope.serverId, sessionId: 'session' }]);
+                expect(first[itemIds[1]!]!).toMatchObject({
+                    task: { claim: { sessionId: 'current' } },
+                    linkedSessions: [{ serverId: scope.serverId, sessionId: 'session' }, { serverId: scope.serverId, sessionId: 'current' }],
+                });
                 expect({ inventories, bodiesOpened, exactReads }).toEqual({ inventories: 1, bodiesOpened: 1_000, exactReads: 0 });
+                expect(first[itemIds[1]!]!.task?.hasEarlierWork).toBe(true);
+                expect(first[itemIds[1]!]!.task).not.toHaveProperty('returnedBy');
+                expect(first[itemIds[2]!]!).toMatchObject({ linkedSessions: [],
+                    task: { assigneeSessionId: 'session', hasEarlierWork: true,
+                        returnedBy: { sessionId: 'session', runId: 'returned-run' }, version: 1, returnToAccept: 1 } });
+                expect(first[itemIds[1]!]!.task).not.toHaveProperty('returnToAccept');
                 rows.set('todo.task-0', { value: { ...todos[0]!, title: 'Updated task', linkedSessions: {} }, version: 2 });
+                const { claimedAt: _activeAt, attemptBinding: _attempt, ...former } = todos[1]!;
+                rows.set('todo.task-1', { value: { ...former, state: 'ready_for_review',
+                    settledClaim: { attempt: { sessionId: 'current' } },
+                }, version: 2 });
                 // A refresh creates a new surface-load context, as the Board host does.
-                const second = await resolveTriageWorkItems({ serverId: scope.serverId, itemIds }, { ...context });
+                const second = PluginWorkItemsResolveResultV1Schema.parse(
+                    await resolveTriageWorkItems({ serverId: scope.serverId, itemIds }, { ...context }),
+                );
                 expect(second[itemIds[0]!]!).toMatchObject({ title: 'Updated task', linkedSessions: [] });
+                expect(second[itemIds[1]!]!.task).toMatchObject({
+                    hasEarlierWork: true,
+                });
+                expect(second[itemIds[1]!]!.task?.claim).toBeUndefined();
+                expect(second[itemIds[1]!]!.linkedSessions).toEqual([
+                    { serverId: scope.serverId, sessionId: 'session' }, { serverId: scope.serverId, sessionId: 'current' },
+                ]);
                 expect({ inventories, bodiesOpened, exactReads }).toEqual({ inventories: 2, bodiesOpened: 2_000, exactReads: 0 });
-            };
-            await kit.invokeAction('sources/read-configured-v1', { v: 1 }, { surface: 'agent' });
+            });
+            await invoke();
 
             expect(transitions).toBe(0);
             const beforeTransition = { inventories, bodiesOpened };
@@ -118,6 +218,265 @@ describe('internal task Work Items batch', () => {
                 .rejects.toMatchObject({ data: { code: 'unsupportedTransition', effectAttempted: false } });
             expect({ inventories, bodiesOpened }).toEqual(beforeTransition);
             expect(transitions).toBe(1);
+
+            const executeTask = (actionId: Parameters<typeof executeInternalTaskAction>[0]['actionId'], input: unknown) =>
+                executeInternalTaskAction({ actionId, input, scope, port, requireCurrent() {}, createId: () => 'unused' });
+            const saved = InternalTaskCreateOutputSchema.parse(await executeTask('tasks.internal.create', { plan: {
+                source: { kind: 'session_work', id: 'authored-work' }, sessionId: 'original-lead', title: 'Saved work',
+                tasks: [{ id: 'one', title: 'First task', blockedBy: [] }, { id: 'two', title: 'Second task', blockedBy: ['one'] }],
+            } }));
+            if (saved.status !== 'plan_applied' || !saved.jobTaskId) throw new Error('Expected the saved job');
+            const rootId = saved.jobTaskId;
+            const toItemId = (id: string) => buildTriageEntryRouteSegmentV1({
+                source, kindId: 'task', collisionScope: 'personal', entryId: id,
+            });
+            const itemId = toItemId(rootId);
+            const jobItemIds = new Set([itemId, ...saved.tasks.map(({ taskId }) => toItemId(taskId))]);
+            const revision = rows.get(`todo.${rootId}`)!.version;
+            onInvoke(async context => {
+                const original = { serverId: scope.serverId, sessionIds: ['original-lead'] };
+                const forSessionWork = { ...original, includeNativeTaskFacts: true as const };
+                const before = { inventories, exactReads };
+                expect(await findLinkedTriageWorkItems(original, context)).toEqual({ itemIds: [], complete: true });
+                const beforeTransfer = await findLinkedTriageWorkItems(forSessionWork, context);
+                expect(beforeTransfer.complete).toBe(true);
+                expect(new Set(beforeTransfer.itemIds)).toEqual(jobItemIds);
+                const resolved = PluginWorkItemsResolveResultV1Schema.parse(await resolveTriageWorkItems({
+                    serverId: scope.serverId, itemIds: [itemId], includeNativeTaskFacts: true,
+                }, context));
+                expect(resolved[itemId]).toMatchObject({ title: 'Saved work', linkedSessions: [], task: {
+                    address: { ownerAccountId: scope.accountId, taskId: rootId },
+                    savedTaskHandover: { leadSessionId: 'original-lead', expectedVersion: revision },
+                } });
+                expect({ inventories, exactReads }).toEqual({ ...before, inventories: before.inventories + 1 });
+
+                await expect(executeTask('tasks.internal.edit', {
+                    ownerAccountId: scope.accountId, taskId: rootId, expectedVersion: revision, expectedLeadSessionId: 'original-lead',
+                    fields: { assignee: { kind: 'session', sessionId: 'new-lead' } },
+                })).resolves.toMatchObject({ status: 'applied' });
+                const refreshed = { ...context };
+                const destination = { ...forSessionWork, sessionIds: ['new-lead'] };
+                expect((await findLinkedTriageWorkItems(forSessionWork, refreshed)).itemIds).toEqual([]);
+                const afterTransfer = await findLinkedTriageWorkItems(destination, refreshed);
+                expect(afterTransfer.complete).toBe(true);
+                expect(new Set(afterTransfer.itemIds)).toEqual(jobItemIds);
+                const moved = PluginWorkItemsResolveResultV1Schema.parse(await resolveTriageWorkItems({
+                    serverId: scope.serverId, itemIds: [itemId], includeNativeTaskFacts: true,
+                }, refreshed));
+                const movedJob = moved[itemId];
+                expect(movedJob?.task).toMatchObject({ savedTaskHandover: {
+                    leadSessionId: 'new-lead', expectedVersion: revision + 1,
+                } });
+                const key = `todo.${rootId}`;
+                await applyTodoSessionLinkV1({ scope, taskId: rootId, session: { ...scope, sessionId: 'original-lead' } }, {
+                    read: () => port.read(key),
+                    compareAndSet: async (value, version) => {
+                        const current = await port.read(key);
+                        if (current.version !== version) return { success: false, ...current };
+                        rows.set(key, { value, version: version + 1 });
+                        return { success: true, version: version + 1 };
+                    },
+                }, { requireCurrent() {} });
+                // The normal Board read still sees the link, but status follows the edited lead.
+                const withFormerLink = PluginWorkItemsResolveResultV1Schema.parse(await resolveTriageWorkItems({
+                    serverId: scope.serverId, itemIds: [itemId],
+                }, { ...context }))[itemId];
+                expect(withFormerLink?.linkedSessions).toEqual([{ serverId: scope.serverId, sessionId: 'original-lead' }]);
+                const facts = withFormerLink?.task;
+                expect(selectTodoStatusSessionsV1(facts?.claim?.sessionId,
+                    () => withFormerLink?.linkedSessions.map(({ sessionId }) => sessionId) ?? [],
+                    facts?.hasEarlierWork, facts?.savedJobLeadSessionId)).toEqual(['new-lead']);
+            });
+            await invoke();
+        } finally { await kit.dispose(); }
+    });
+    it.each([
+        { encryptionMode: 'plain', size: 6 },
+        { encryptionMode: 'e2ee', size: 6 },
+        { encryptionMode: 'plain', size: 240 },
+    ] as const)('opens a $size-piece $encryptionMode job in one read and hides the parent from a child-only recipient', async ({ encryptionMode, size }) => {
+        const ownerAccountId = 'owner';
+        const lead = 'lead';
+        const scope = { serverId: 'home', accountId: ownerAccountId };
+        const workSpendingLimit = { amount: '100', unit: 'total_tokens', basis: 'tokens', response: 'pause', period: { kind: 'job' } } as const;
+        const hold = { at: 4, by: { kind: 'person' as const, accountId: ownerAccountId }, reason: 'Existing hold' };
+        const spending = { workSpendingLimit, workSpendingLimitReachedAt: 4, hold };
+        const root = { ...createTodoItemV1({ id: 'job', title: 'Private job', group: true }, 1), createdBy: ownerAccountId, ...spending,
+            planOrigin: { sessionId: lead, source: { kind: 'session', id: lead }, digest: 'plan' } };
+        const phase = createTodoItemV1({ id: 'phase', title: 'Private phase', parentId: root.id, group: true }, 1);
+        const kids = Array.from({ length: size }, (_, i) => ({
+            ...createTodoItemV1({ id: `piece-${i}`, title: `Piece ${i}`, parentId: i < 2 ? root.id : phase.id }, 1),
+            ...(i === 0 ? spending : {}),
+            ...(i === 0 || i === 1 ? { linkedSessions: { [lead]: {
+                title: 'Lead', linkedAt: 2, session: { ...scope, sessionId: lead },
+            } } } : {}),
+            ...(i === 2 ? { state: 'completed' as const, done: true, completedAt: 3 } : {}),
+        }));
+        const isolated = { ...createTodoItemV1({ id: 'isolated', title: 'Standalone' }, 1),
+            assignee: { kind: 'session' as const, sessionId: 'solo' } };
+        const unrelated = createTodoItemV1({ id: 'unrelated', title: 'Unrelated' }, 1);
+        const accountKey = randomBytes(32);
+        const sharedTaskKey = randomBytes(32);
+        const recipientAccountId = 'recipient';
+        const envelopes = encryptionMode === 'e2ee' ? await (async () => {
+            const [kem, owner, recipient] = await Promise.all([
+                loadXWingDraft11(), createXWingDraft11Recipient(randomBytes(32)), createXWingDraft11Recipient(randomBytes(32)),
+            ]);
+            const wrap = (recipientPublicKey: Uint8Array) => Buffer.from(sealEncryptedDataKeyEnvelopeV1({
+                purpose: 'task', suite: 'other', kem, dataKey: sharedTaskKey, recipientPublicKey, randomBytes,
+            })).toString('base64');
+            return {
+                owner: wrap(owner.publicKey),
+                recipient: wrap(recipient.publicKey),
+                open: (envelope: string, accountId: string) => openEncryptedDataKeyEnvelopeV1({
+                    envelope: Buffer.from(envelope, 'base64'), purpose: 'task', kem,
+                    recipient: accountId === ownerAccountId ? owner : recipient,
+                }),
+            };
+        })() : undefined;
+        const seal = async (value: unknown, key: Uint8Array) =>
+            Buffer.from(await sealSessionDataKeyBundleV0(value, key)).toString('base64');
+        const open = async (sealed: string, key: Uint8Array) => {
+            const result = await openSessionDataKeyBundleV0(Buffer.from(sealed, 'base64'), key);
+            return result.status === 'authenticated' ? result.value : null;
+        };
+        const rows = await Promise.all([root, ...kids, phase, isolated, unrelated].map(async (task): Promise<TaskResourceV1> => ({
+            ownerAccountId, taskId: task.id, version: 1, access: 'owner', encryptionMode,
+            content: encryptionMode === 'plain' ? { t: 'plain', v: task }
+                : task.id === kids[0]!.id ? { t: 'encrypted', k: 'task', c: await seal(task, sharedTaskKey) }
+                : { t: 'encrypted', c: await seal(task, accountKey) },
+            encryptedDataKey: task.id === kids[0]!.id ? envelopes?.owner ?? null : null,
+        })));
+        // Home grants only the child. The child's stored content still points to the job.
+        let viewer = ownerAccountId;
+        let unavailable = false;
+        let listReads = 0;
+        const port: AccountJsonKvCollectionPort = {
+            read: async () => ({ value: null, version: -1 }),
+            list: async () => { throw new Error('Expected Task Resources'); },
+            mutate: async () => { throw new Error('Expected read only'); },
+        };
+        const actions = { execute: async (id: string, input: unknown) => executeInternalTaskAction({
+            actionId: InternalTaskActionIdSchema.parse(id), input, scope: { ...scope, accountId: viewer },
+            port, requireCurrent() {}, createId: () => 'unused',
+            resources: {
+                accountId: viewer, requireCurrent() {},
+                request: async ({ method, path }) => {
+                    expect([method, path]).toEqual(['GET', '/v1/tasks']);
+                    listReads++;
+                    return { status: 200, body: { tasks: viewer === ownerAccountId
+                        ? rows.filter(row => !unavailable || row.taskId !== kids[2]!.id)
+                        : [{ ...rows[1]!, access: 'view', encryptedDataKey: envelopes?.recipient ?? null }],
+                    ...(unavailable ? { unavailableTasks: [{ ownerAccountId, taskId: kids[2]!.id,
+                        error: 'task_content_unavailable', reason: 'task_content_invalid' }] } : {}) } };
+                },
+                crypto: { randomBytes, seal, open, sealAccount: value => seal(value, accountKey),
+                    openAccount: async ciphertext => ({ value: viewer === ownerAccountId ? await open(ciphertext, accountKey) : null }),
+                    openKey: async envelope => envelopes?.open(envelope, viewer) ?? null },
+            },
+        }) } as unknown as PluginServices['actions'];
+        const { kit, onInvoke, invoke } = await createWorkItemsTestkit(actions);
+        const itemId = (id: string, viewerAccountId = ownerAccountId) =>
+            buildTriageEntryRouteSegmentV1(internalTaskRef(id, ownerAccountId, viewerAccountId));
+        try {
+            onInvoke(async context => {
+                const sessionIds = [lead];
+                const direct = await findLinkedTriageWorkItems({ serverId: scope.serverId, sessionIds }, context);
+                expect(direct).toEqual({ itemIds: kids.slice(0, 2).map(task => itemId(task.id)), complete: true });
+                const discovery = PluginWorkItemsFindLinkedRequestV1Schema.parse({ serverId: scope.serverId, sessionIds, includeNativeTaskFacts: true });
+                const linked = await findLinkedTriageWorkItems(discovery, context);
+                expect(new Set(linked.itemIds)).toEqual(new Set([root, ...kids].map(task => itemId(task.id))));
+                expect(linked.complete).toBe(true);
+                const items = PluginWorkItemsResolveResultV1Schema.parse(await resolveTriageWorkItems({
+                    serverId: scope.serverId, itemIds: linked.itemIds, includeNativeTaskFacts: true,
+                }, context));
+                expect(items[itemId(root.id)]).toMatchObject({ task: {
+                    group: true, ...spending,
+                } });
+                expect(items[itemId(kids[2]!.id)]).toMatchObject({
+                    task: { state: 'completed', parent: { itemId: itemId(phase.id), title: phase.title } },
+                    linkedSessions: [],
+                });
+                expect(await findLinkedTriageWorkItems({ serverId: scope.serverId, sessionIds: ['solo'], includeNativeTaskFacts: true }, context))
+                    .toEqual({ itemIds: [itemId(isolated.id)], complete: true });
+                expect(listReads).toBe(1);
+
+                unavailable = true;
+                const partial = await findLinkedTriageWorkItems({ serverId: scope.serverId, sessionIds, includeNativeTaskFacts: true }, { ...context });
+                expect(partial.complete).toBe(false);
+                expect(partial.itemIds).toHaveLength(size);
+                expect(listReads).toBe(2);
+
+                unavailable = false;
+                viewer = recipientAccountId;
+                const sharedId = itemId(kids[0]!.id, viewer);
+                const shared = PluginWorkItemsResolveResultV1Schema.parse(await resolveTriageWorkItems({
+                    serverId: scope.serverId, itemIds: [sharedId], includeNativeTaskFacts: true,
+                }, { ...context }));
+                expect(shared[sharedId]).toMatchObject({ title: kids[0]!.title, task: { address: { ownerAccountId, taskId: kids[0]!.id } } });
+                expect(shared[sharedId]).not.toHaveProperty('parentItemId');
+                expect(shared[sharedId]).not.toHaveProperty('task.parent');
+                expect(shared[sharedId]).not.toHaveProperty('task.workSpendingLimit');
+                expect(shared[sharedId]).not.toHaveProperty('task.workSpendingLimitReachedAt');
+                expect(shared[sharedId]).not.toHaveProperty('task.hold');
+                expect(JSON.stringify(shared)).not.toContain(root.title);
+                expect(listReads).toBe(3);
+            });
+            await invoke();
         } finally { await kit.dispose(); }
     });
 });
+
+async function createWorkItemsTestkit(actions: PluginServices['actions']) {
+    const { collections } = createTestkitCorpusCollections();
+    const storage = { account: { collection: (definition: { id: string }) => {
+        if (definition.id === 'source-instances') return collections.sourceInstances;
+        if (definition.id === 'session-links') return collections.sessionLinks;
+        if (definition.id === 'user-marks') return collections.userMarks;
+        throw new Error(`Unexpected Collection ${definition.id}`);
+    } } } as unknown as PluginServices['storage'];
+    let run: ((context: PluginAccountActionContext) => Promise<void>) | undefined;
+    let assertionFailed = false;
+    let assertionError: unknown;
+    let kit: Awaited<ReturnType<typeof createPluginTestkit>>;
+    const targetedContributions = { observeForSelf: () => ({ readCurrent: async () => {
+        const snapshot = kit.readTargetedContributionFixture(TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1);
+        return { ...snapshot, contributions: snapshot.contributions.map(entry => ({ ...entry,
+            descriptor: TriageSourceDescriptorV1Schema.parse(PLUGIN_MANIFEST.contributes.targetedPluginContributions
+                .find(candidate => candidate.id === entry.contributor.contributionId)?.descriptor), surfaces: {},
+        })) };
+    }, dispose() {} }) } as unknown as PluginServices['targetedContributions'];
+    kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { ...TRIAGE_PLUGIN,
+        activateAccount(api: PluginAccountApi) {
+            TRIAGE_PLUGIN.activateAccount({ ...api, actions: { register(id, handler, options) {
+                api.actions.register(id, async (input, context) => {
+                    const invoke = run; run = undefined;
+                    const current = { ...context, services: { ...context.services, targetedContributions } };
+                    if (invoke) {
+                        try {
+                            await invoke(current);
+                        } catch (error) {
+                            assertionFailed = true;
+                            assertionError = error;
+                        }
+                    }
+                    return handler(input, current);
+                }, options);
+            } } });
+        },
+    }, services: { actions, storage } });
+    return {
+        kit,
+        onInvoke: (next: NonNullable<typeof run>) => { run = next; },
+        async invoke() {
+            assertionFailed = false;
+            assertionError = undefined;
+            try {
+                await kit.invokeAction('sources/read-configured-v1', { v: 1 }, { surface: 'agent' });
+            } finally {
+                // Keep failures from the composed probe visible outside Action error projection.
+                if (assertionFailed) throw assertionError;
+            }
+        },
+    };
+}

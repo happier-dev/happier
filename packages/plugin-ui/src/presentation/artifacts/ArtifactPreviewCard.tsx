@@ -1,3 +1,4 @@
+import { stripMarkdown } from '@happier-dev/protocol/messages/markdownPlainText';
 import * as React from 'react';
 import { View, type LayoutChangeEvent } from 'react-native';
 import type { HappierPortableStyle } from '../portableTypes.js';
@@ -7,6 +8,8 @@ import type { WorkBoardPreviewLayoutV1 } from '@happier-dev/plugin-sdk/ui';
 export type HappierArtifactPreview =
   | Readonly<{ kind: 'markdown'; text: string }>
   | Readonly<{ kind: 'code'; text: string; language: string }>
+  /** A saved table: only its first rows and columns are drawn. */
+  | Readonly<{ kind: 'table'; headers: readonly string[]; rows: readonly (readonly string[])[]; alignments: readonly ('default' | 'left' | 'center' | 'right')[] }>
   | Readonly<{ kind: 'image' | 'html'; name: string }>
   | Readonly<{ kind: 'file'; name: string; mime: string; sizeBytes: number }>
   | Readonly<{ kind: 'workflow'; steps: readonly Readonly<{ title: string }>[] }>
@@ -29,6 +32,7 @@ export type HappierArtifactPreviewCardProps = Readonly<{
 
 type PreviewLine = Readonly<{ kind: 'heading' | 'text' | 'bullet' | 'check'; text: string; done?: boolean }>;
 const PREVIEW_LINES = 7;
+const PREVIEW_COLUMNS = 3;
 const STRUCTURE_TOP = HAPPIER_PAGE_METRICS.cardPaddingPx;
 const STRUCTURE_GAP = HAPPIER_PAGE_METRICS.rowCompactGapPx;
 
@@ -67,24 +71,22 @@ function useVisibleStructure(rows: readonly unknown[] | undefined, hasSummary: b
     },
   };
 }
-function stripInline(text: string): string {
-  return text.replace(/`([^`]*)`/g, '$1').replace(/\*\*([^*]*)\*\*/g, '$1').replace(/[*_]([^*_]+)[*_]/g, '$1').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1');
-}
 /** A one-line text run collapses leading spaces; non-breaking ones keep a code excerpt's indentation on every host. */
 function keepIndentation(line: string): string {
   const indent = /^[ \t]*/.exec(line)![0];
   return indent.length === 0 ? line : indent.replace(/\t/g, '  ').replace(/ /g, '\u00a0') + line.slice(indent.length);
 }
 function readMarkdownPreviewLines(markdown: string): readonly PreviewLine[] {
+  const inlineText = (text: string) => stripMarkdown(text, { preservePipes: true });
   const lines: PreviewLine[] = [];
   for (const raw of markdown.split('\n')) {
     const line = raw.trim();
     if (line.length === 0 || line.startsWith('```')) continue;
     const check = /^[-*]\s+\[( |x|X)\]\s+(.*)$/.exec(line);
-    if (check) lines.push({ kind: 'check', text: stripInline(check[2]!), done: check[1] !== ' ' });
-    else if (/^#{1,6}\s/.test(line)) lines.push({ kind: 'heading', text: stripInline(line.replace(/^#{1,6}\s+/, '')) });
-    else if (/^([-*]|\d+\.)\s/.test(line)) lines.push({ kind: 'bullet', text: stripInline(line.replace(/^([-*]|\d+\.)\s+/, '')) });
-    else lines.push({ kind: 'text', text: stripInline(line) });
+    if (check) lines.push({ kind: 'check', text: inlineText(check[2]!), done: check[1] !== ' ' });
+    else if (/^#{1,6}\s/.test(line)) lines.push({ kind: 'heading', text: inlineText(line.replace(/^#{1,6}\s+/, '')) });
+    else if (/^([-*]|\d+\.)\s/.test(line)) lines.push({ kind: 'bullet', text: inlineText(line.replace(/^([-*]|\d+\.)\s+/, '')) });
+    else lines.push({ kind: 'text', text: inlineText(line) });
     if (lines.length >= PREVIEW_LINES) break;
   }
   return lines;
@@ -112,6 +114,20 @@ export const HappierArtifactPreviewCard = React.memo(function HappierArtifactPre
       {text(line.length > 0 ? keepIndentation(line) : ' ', { flexShrink: 0, fontSize: 10.5, lineHeight: 16, color: colors.primary }, 1, 'mono')}
     </React.Fragment>)}
   </View>;
+  if (preview.kind === 'table') {
+    const shown = [preview.headers, ...preview.rows.slice(0, PREVIEW_LINES)];
+    // A column takes room as its values do, so a short number leaves it to the name beside it.
+    const widths = preview.headers.slice(0, PREVIEW_COLUMNS).map((_, column) => Math.min(14, Math.max(4, ...shown.map(row => row[column]?.length ?? 0))));
+    return <View style={{ flex: 1, overflow: 'hidden' }} testID={props.testID} aria-hidden accessible={false} importantForAccessibility="no-hide-descendants">
+    {shown.map((row, rowIndex) => <View key={rowIndex} style={{ flexDirection: 'row', gap: HAPPIER_PAGE_METRICS.rowCompactGapPx,
+      paddingHorizontal: STRUCTURE_GAP * 2, paddingVertical: 2, flexShrink: 0, borderBottomWidth: 1, borderBottomColor: colors.paperBorder,
+      ...(rowIndex === 0 ? { backgroundColor: colors.paperBorder } : {}) }}>
+      {widths.map((width, column) => <View key={column} style={{ flex: width, minWidth: 0 }}>
+        {text(row[column] ?? '', { fontSize: 11, lineHeight: 15, color: colors.primary, textAlign: preview.alignments[column] === 'right' ? 'right' : 'left' }, 1, rowIndex === 0 ? 'semiBold' : undefined)}
+      </View>)}
+    </View>)}
+  </View>;
+  }
   if (preview.kind === 'workflow') return <View style={[band, { gap: STRUCTURE_GAP }]} testID={props.testID} onLayout={structure.onBandLayout}
     aria-hidden accessible={false} importantForAccessibility="no-hide-descendants">
     {preview.steps.slice(0, structure.count).map((step, index) => <View key={index} onLayout={event => structure.onRowLayout(index, event)} style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>

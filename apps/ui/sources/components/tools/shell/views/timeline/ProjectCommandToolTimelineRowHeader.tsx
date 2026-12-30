@@ -1,12 +1,12 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ToolCall } from '@happier-dev/session-core/messages';
 
 import { presentProjectRun } from '@/components/projects/projectSetup/projectScriptPresentation';
 import { RunClock } from '@/components/projects/projectSetup/ProjectRunMarks';
 import {
+  formatTranscriptProjectCommandStartTitle,
   readTranscriptProjectCommandAcceptance,
   type TranscriptProjectCommandCall,
 } from '@/components/sessions/transcript/references/transcriptProjectCommandReference';
@@ -71,9 +71,7 @@ export const ProjectCommandToolTimelineRowHeader = React.memo(
 
     const title =
       call.kind === 'start'
-        ? t('projects.scripts.agentRan', {
-            command: describeProjectCommandInvocation(call),
-          })
+        ? formatTranscriptProjectCommandStartTitle(call)
         : name
           ? tool.state === 'running'
             ? t('projects.scripts.agentWaitingFor', { name })
@@ -102,6 +100,7 @@ export const ProjectCommandToolTimelineRowHeader = React.memo(
         : null;
     const rightElement =
       call.kind === 'wait' &&
+      tool.state === 'running' &&
       live &&
       !isActionOperationTerminal(live.snapshot.state) ? (
         <LiveRunAccessory startedAt={startedAt} />
@@ -130,45 +129,6 @@ function LiveRunAccessory(props: Readonly<{ startedAt: number | null }>) {
       <ActivitySpinner size="small" color={theme.colors.text.secondary} />
     </View>
   );
-}
-
-/** The call as its CLI projection reads (`happier project script run test`), from the spec's canonical path. */
-function describeProjectCommandInvocation(
-  call: Extract<TranscriptProjectCommandCall, { kind: 'start' }>,
-): string {
-  const path = getActionSpec(call.actionId).cli?.commands?.[0]?.path ?? [];
-  const head = ['happier', ...path].join(' ');
-  const input =
-    call.input && typeof call.input === 'object'
-      ? (call.input as Record<string, unknown>)
-      : {};
-  if (call.actionId === 'projects.script.run') {
-    const selection =
-      input.selection && typeof input.selection === 'object'
-        ? (input.selection as Record<string, unknown>)
-        : null;
-    const source =
-      selection?.source && typeof selection.source === 'object'
-        ? (selection.source as Record<string, unknown>)
-        : null;
-    const target =
-      typeof selection?.name === 'string'
-        ? selection.name
-        : source &&
-            typeof source.file === 'string' &&
-            typeof source.target === 'string'
-          ? `${source.file}#${source.target}`
-          : null;
-    return target ? `${head} ${target}` : head;
-  }
-  if (call.actionId === 'projects.compute.exec') {
-    const argv = [
-      input.executable,
-      ...(Array.isArray(input.argv) ? input.argv : []),
-    ].filter((part): part is string => typeof part === 'string');
-    return argv.length > 0 ? `${head} -- ${argv.join(' ')}` : head;
-  }
-  return head;
 }
 
 const styles = StyleSheet.create(() => ({

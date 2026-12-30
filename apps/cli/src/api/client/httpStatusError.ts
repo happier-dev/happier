@@ -1,8 +1,10 @@
 import { readHttpStatus } from '@happier-dev/plugin-sdk/http';
+import { isRecord } from '@happier-dev/protocol/common/records';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 export { readHttpStatus } from '@happier-dev/plugin-sdk/http';
 
-export const NOT_AUTHENTICATED_MESSAGE = 'Not authenticated. Run "happier auth login" first.';
+export const NOT_AUTHENTICATED_MESSAGE = `Not authenticated. Run "${readCliToolName()} auth login" first.`;
 
 export class HttpStatusError extends Error {
   readonly response: Readonly<{ status: number }>;
@@ -14,6 +16,11 @@ export class HttpStatusError extends Error {
     // without carrying request config/headers that may include secrets.
     this.response = { status };
   }
+}
+
+/** Request timeouts and rate limits describe availability. */
+export function isHomeHttpRefusal(status: number): boolean {
+  return status >= 400 && status < 500 && status !== 408 && status !== 429;
 }
 
 export function isAuthenticationStatus(status: number | null | undefined): status is 401 | 403 {
@@ -37,6 +44,14 @@ export function createHttpStatusError(status: number, message: string, code?: st
   return error;
 }
 
+/** A gateway page received in place of a Home read response. Call after decoding the Home's result. */
+export function readHomeGatewayPageError(status: number, body: unknown): HttpStatusError | undefined {
+  if ((status === 502 || status === 503 || status === 504) && !isRecord(body)) {
+    return new HttpStatusError(status, 'The Home did not answer');
+  }
+  return undefined;
+}
+
 const SERVER_REFUSAL_CODE_PATTERN = /^[A-Za-z][A-Za-z0-9_.:-]{0,127}$/u;
 
 /** The server's typed refusal code from a `{ error: '<code>' }` response body, or null. */
@@ -49,15 +64,19 @@ export function readServerRefusalCode(responseBody: unknown): string | null {
 /**
  * The one CLI owner that turns a 401/403 response into an error. A 403 that
  * carries the server's typed refusal is a refusal, not a sign-in failure: it
- * keeps that code and names it. Everything else is `not_authenticated`. The
- * status is kept either way, so status-based stop conditions are unchanged.
+ * keeps that code and names it. Callers admitting a signed operation can
+ * also carry a typed 401 refusal into the operation's failure receipt.
+ * Other responses use `not_authenticated`. The HTTP status is preserved.
  */
 export function createAuthenticationHttpStatusError(
   status: 401 | 403,
   message: string,
   responseBody?: unknown,
+  options?: Readonly<{ preserveUnauthorizedRefusal: boolean }>,
 ): HttpStatusError & { code?: string } {
-  const refusalCode = status === 403 ? readServerRefusalCode(responseBody) : null;
+  const refusalCode = status === 403 || options?.preserveUnauthorizedRefusal
+    ? readServerRefusalCode(responseBody)
+    : null;
   if (refusalCode) return createHttpStatusError(status, `Happier server refused this request: ${refusalCode}`, refusalCode);
   return createHttpStatusError(status, message, 'not_authenticated');
 }

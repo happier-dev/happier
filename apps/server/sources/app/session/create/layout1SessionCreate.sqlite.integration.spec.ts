@@ -74,6 +74,9 @@ import {
     type FreshBoundLayout1SessionCreateRejection,
     type PreparedLayout1SessionCreate,
 } from "./prepareLayout1SessionCreate";
+import { FollowPolicyV1Schema, resolveSessionFollowSelectedDeliveryV1, type FollowEventV1, type FollowPolicyV1 }
+    from "@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1";
+import { updateAccountFollowCreationPreferencesInTx } from "@/app/session/follow/accountFollowCreationPreferences";
 import type { Layout1SessionCreateOutcome } from "./layout1SessionRowWrite";
 import { admitWorkflowRun } from "@/app/workflows/workflowRunService";
 import { fetchAutomationAccountCurrentnessWitnessTx } from "@/app/automations/automationAccountCurrentness";
@@ -833,9 +836,22 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
         expect(await db.session.count({ where: { accountId: owner.id } })).toBe(0);
     });
 
-    it("accepts an admitted Workflow origin only for its owning Account", async () => {
+    it.each(["important", "quiet", "explicit-custom"] as const)(
+        "limits a fresh Workflow step's reporting to its admitted origin under %s Follow", async choice => {
         const owner = await createPlainAccount("pk-admitted-workflow-owner");
         const other = await createPlainAccount("pk-admitted-workflow-other");
+        const lead = await inTx(tx => createOrRejoinLayout1SessionByTagInTx(tx,
+            prepared({ accountId: owner.id, tag: "workflow-lead" })));
+        if (lead.kind !== "created") throw new Error("Workflow lead was not created");
+        const accountPolicy = { preset: choice === "important" ? "important" : "quiet" } as const;
+        await inTx(tx => updateAccountFollowCreationPreferencesInTx(tx, {
+            accountId: owner.id, patch: { managerPolicy: accountPolicy },
+        }));
+        const explicit: FollowPolicyV1 | undefined = choice === "explicit-custom" ? { preset: "custom", events: {
+            update_posted: { delivery: "interrupt" }, finished: { delivery: "quiet" },
+            failed_or_stopped: { delivery: "quiet", voice: true },
+            needs_you: { decision: { delivery: "off" }, approval: { delivery: "interrupt" } },
+        } } : undefined;
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: "{}" } });
         const runId = randomUUID();
         const accountCurrentness = await inTx((tx) => fetchAutomationAccountCurrentnessWitnessTx(tx, owner.id));
@@ -861,9 +877,43 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
             data: { state: "running", claimedByMachineId: machine.id, attempt: 1, workflowCustodyState: "pending" },
         });
         const child = await inTx((tx) => createOrRejoinLayout1SessionByTagInTx(tx,
-            prepared({ accountId: owner.id, tag: "workflow-child", originKind: "run_step", originRunId: runId, workDepth: 31 })));
+            prepared({ accountId: owner.id, tag: "workflow-child", originKind: "run_step", originRunId: runId,
+                originSessionId: lead.session.id, workDepth: 31, manager: { sessionId: lead.session.id, policy: explicit } })));
         if (child.kind !== "created") throw new Error("Workflow child was not created");
         expect(child.session).toMatchObject({ originKind: "run_step", originRunId: runId, workDepth: 31 });
+
+        const edge = await db.sessionFollowEdge.findUniqueOrThrow({ where: { managerSourceSessionId: child.session.id } });
+        expect(edge.destinationSessionId).toBe(lead.session.id);
+        const policy = FollowPolicyV1Schema.parse(JSON.parse(edge.policyJson));
+        const delivery = (event: FollowEventV1) => resolveSessionFollowSelectedDeliveryV1({ policies: [policy], event, ownWorker: true });
+        const report = { kind: "update_posted" } as const;
+        const success = { kind: "finished" } as const;
+        const failure = { kind: "failed_or_stopped" } as const;
+        const question = { kind: "needs_you", type: "decision", mode: "wait" } as const;
+        const approval = { kind: "needs_you", type: "approval" } as const;
+        if (choice === "quiet") {
+            expect(policy).toEqual({ preset: "quiet" });
+            for (const event of [report, success, failure, question, approval, { kind: "helper_quiet" }] as const) {
+                expect(delivery(event)).toBe("next_turn");
+            }
+        } else {
+            expect.soft(delivery(report), "routine step report").toBeNull();
+            expect.soft(delivery(success), "routine step success").toBeNull();
+            if (choice === "important") {
+                expect(delivery(failure)).toBe("wake");
+                expect(delivery(question)).toBe("wake");
+                expect(delivery({ ...question, mode: "continue" })).toBe("wake");
+                expect(delivery(approval)).toBe("wake");
+            } else {
+                expect(delivery(failure)).toBe("next_turn");
+                expect(delivery(question)).toBeNull();
+                expect(delivery(approval)).toBe("wake");
+                expect(policy).toEqual({ preset: "custom", events: {
+                    failed_or_stopped: { delivery: "quiet", voice: true },
+                    needs_you: { decision: { delivery: "off" }, approval: { delivery: "interrupt" } },
+                } });
+            }
+        }
         expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId }, select: { producedSessionId: true } }))
             .toMatchObject({ producedSessionId: child.session.id });
         await expect(inTx((tx) => createOrRejoinLayout1SessionByTagInTx(tx,

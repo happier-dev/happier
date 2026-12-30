@@ -10,6 +10,7 @@ import {
   WorkflowDefinitionSavedByV1Schema,
 } from '../workflows/workflowDefinitionV1.js';
 import { WorkflowDefinitionV1Schema, WorkflowStepSchema } from '../workflows/workflowV1.js';
+import { WorkflowTriggerTestSelectionV1Schema } from '../workflows/workflowTestSelectionV1.js';
 import { ArmedWorkflowVersionsV1Schema } from '../workflows/armedWorkflowCopyV1.js';
 import { WorkflowAutomationDefinitionRefV1StringSchema } from '../workflows/workflowDefinitionRefV1.js';
 import { ArtifactOwnerV1Schema } from '../artifacts/artifactOwnerV1.js';
@@ -20,6 +21,8 @@ import { WorkflowPoolPlacementV1Schema } from '../workflows/workflowWorkspaceV1.
 import { AutomationTriggerIdSchema } from './automationTriggerIdentity.js';
 import { WorkflowApprovedOperationV1Schema } from '../actions/approvedOperationV1.js';
 import { StrictJsonValueSchema, isJsonObject } from '../json/strictJsonValue.js';
+import { LeveledSettingChoicesV1Schema } from '../teams/leveledSettingChoicesV1.js';
+import { BrokerDataViewDeliveryPinV1Schema } from '../dataViews/brokerDataViewDeliveryPinV1.js';
 import { WorkflowSeriesConditionV1Schema } from '../workflows/workflowReferenceV1.js';
 import {
   addAutomationStoredEnvelopeUtf8LimitIssue,
@@ -52,6 +55,8 @@ export type AutomationManagedTargetV1 = z.infer<typeof AutomationManagedTargetV1
 const observationFields = () => ({
   kind: z.literal('observationOnly'),
   deploymentEnvironment: z.optional(DeploymentEnvironmentRefV1Schema),
+  brokerDelivery: z.optional(BrokerDataViewDeliveryPinV1Schema),
+  brokerDeliveryReview: z.optional(z.string().check(z.minLength(1))),
   hostedDataViewAlert: z.optional(z.strictObject({
     condition: WorkflowSeriesConditionV1Schema,
     // The Channels owner parses its registered destination on receipt at Home.
@@ -61,8 +66,11 @@ const observationFields = () => ({
     destination: StrictJsonValueSchema.check(z.refine(isJsonObject)),
   })),
 });
-const hasSingleViewDelivery = (value: { hostedDataViewDigest?: unknown; hostedDataViewAlert?: unknown }) =>
-  value.hostedDataViewDigest === undefined || value.hostedDataViewAlert === undefined;
+const hasSingleViewDelivery = (value: {
+  hostedDataViewDigest?: unknown; hostedDataViewAlert?: unknown; brokerDelivery?: unknown; brokerDeliveryReview?: unknown;
+}) => value.brokerDelivery === undefined
+  ? value.brokerDeliveryReview === undefined && (value.hostedDataViewDigest === undefined || value.hostedDataViewAlert === undefined)
+  : value.hostedDataViewDigest === undefined && value.hostedDataViewAlert === undefined;
 
 export const AutomationObservationOnlyDraftV1Schema = lazyZodSchema(() =>
   z.strictObject(observationFields()).check(z.refine(hasSingleViewDelivery)));
@@ -124,6 +132,8 @@ defineStoredReadProjection(WorkflowTriggerActorConsentV1Schema, () => WorkflowTr
 
 export const AutomationStoredWorkflowDefinitionV2Schema = lazyZodSchema(() => z.strictObject({
   ...AutomationWorkflowTriggerContextV1Schema.shape,
+  settings: z.optional(LeveledSettingChoicesV1Schema),
+  testSelection: z.optional(WorkflowTriggerTestSelectionV1Schema),
   /** Lifetime Session selected when this Trigger was saved. Earlier definitions omit it. */
   scopeSessionId: z.optional(z.string().check(z.minLength(1))),
   /** Preview Environment selected when this Trigger was saved, including whose it is. */
@@ -131,6 +141,8 @@ export const AutomationStoredWorkflowDefinitionV2Schema = lazyZodSchema(() => z.
     ...DeploymentPreviewTemplateRefV1Schema.shape,
     owner: z.optional(ArtifactOwnerV1Schema),
   })),
+  // Encrypted triggers remember who owned each fixed Environment when it was saved.
+  fixedEnvironmentOwners: z.optional(z.record(z.string().check(z.minLength(1)), ArtifactOwnerV1Schema)),
   /** Explicit choice on the trigger set, including Account settings. Older values may be inherited. */
   approvalProfileChosen: z.optional(z.literal(true)),
   workspace: z.optional(z.strictObject({
@@ -184,8 +196,8 @@ function createAutomationStoredWorkflowDefinitionRecipeV2Schema(definitionSchema
     v: z.literal(2),
     templateVersion: z.number().check(z.int(), z.nonnegative(), z.int()),
     workflow: AutomationStoredContentEnvelopeV1Schema,
-    /** An Account Action Link has no definition assignment. Its occurrence supplies the Machine. */
-    placement: z.optional(z.literal('action_invocation')),
+    /** Account triggers that take their Machine from an Action invocation or the source Session. */
+    placement: z.optional(z.enum(['action_invocation', 'source_session'])),
     managedTarget: z.optional(z.nullable(AutomationManagedTargetV1Schema)),
     /** Content-free managed preset placement for unattended/scheduled sandbox acquisition. */
     presetTarget: z.optional(z.strictObject({
@@ -207,9 +219,13 @@ function createAutomationStoredWorkflowDefinitionRecipeV2Schema(definitionSchema
       context,
       'Automation workflow definition recipe exceeds its UTF-8 byte limit',
     );
+    if (value.placement === 'source_session'
+      && (value.presetTarget || value.poolTarget || value.deploymentEnvironment || value.privateProvisionArm || value.managedTarget)) {
+      context.addIssue({ code: 'custom', path: ['placement'], message: 'A source Session supplies the entire placement' });
+    }
     if (value.workflow.t === 'plain') {
       const definition = definitionSchema.safeParse(value.workflow.v);
-      if (!definition.success || (definition.data.workspace === undefined) !== (value.placement === 'action_invocation')) {
+      if (!definition.success || (definition.data.workspace === undefined) !== (value.placement !== undefined)) {
         context.addIssue({
           code: "custom",
           path: ['workflow'],

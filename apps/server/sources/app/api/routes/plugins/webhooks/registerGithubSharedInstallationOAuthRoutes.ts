@@ -4,7 +4,9 @@ import { z } from "zod/mini";
 
 import { resolveManagedIdentityNetworkPolicyInTx } from "@/app/auth/providers/managed/managedIdentityNetworkPolicy";
 import { readHomeGovernancePolicyInTx } from "@/app/home/governance/governancePolicy";
-import { readGitHubRepositoryInstallation, verifyGitHubOrganizationAdministrator } from "@/app/integrations/github/githubAppInstallationClient";
+import {
+    readGitHubAppAccess, readGitHubAppUserSignIn, readGitHubRepositoryInstallation, verifyGitHubOrganizationAdministrator,
+} from "@/app/integrations/github/githubAppHomeClient";
 import { isManagedGitHubHostApprovedByHome } from "@/app/integrations/github/githubAppInstallationEligibility";
 import { readGitHubAppRegistrationRuntime } from "@/app/integrations/github/githubManagedAppLifecycle";
 import { createManagedGitHubUserOAuthProvider, parseManagedGitHubUserProfile } from "@/app/integrations/github/githubManagedUserOAuth";
@@ -18,12 +20,13 @@ import { db } from "@/storage/db";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 
 import type { Fastify } from "../../../types";
-import { registerHomeAppInstallationRoutes } from "./homeAppInstallationRoutes";
+import { registerHomeAppInstallationRoutes, type HomeAppBrokerAttempt } from "./homeAppInstallationRoutes";
 
 const githubSharedWebhook = { ...GITHUB_APP_WEBHOOK_CONTRIBUTION_V1, routingKind: "providerInstallation", verifierKind: "github_hmac_sha256_v1" } as const;
 
 /** The first visit proves who the person is; one that then has to install the app returns as the person already proved. */
 const carrySchema = z.union([
+    z.strictObject({ broker: z.literal(true) }),
     z.strictObject({ codeVerifier: z.string() }),
     z.strictObject({ person: z.strictObject({ id: z.number(), login: z.string() }) }),
 ]);
@@ -35,9 +38,12 @@ async function readGithubInstallationConfig(env: NodeJS.ProcessEnv, starting: bo
     const { publicUrl, registrationId, opaqueRouteId } = configuration;
     const app = await readGitHubAppRegistrationRuntime(registrationId);
     if (app.status !== "resolved") return null;
-    const { registration, secrets: { clientSecret, privateKey, webhookSecret } } = app.runtime;
+    const { registration, secrets } = app.runtime;
+    const { webhookSecret } = secrets;
+    const access = readGitHubAppAccess(secrets);
+    const canSignIn = secrets.broker ? secrets.broker.secretHealth.clientSecretConfigured : !!secrets.clientSecret;
     const { githubHost, githubAppId, githubClientId, githubAppSlug } = registration;
-    if (registration.owner.kind !== "home" || !githubAppSlug || !clientSecret || !privateKey) return null;
+    if (registration.owner.kind !== "home" || !githubAppSlug || !canSignIn || !access) return null;
     const resolve = async (tx: Tx) => {
         if (!isManagedGitHubHostApprovedByHome(await readHomeGovernancePolicyInTx(tx), githubHost)) return null;
         const route = await resolveSignedSharedWebhookRouteInTxV1(tx, {
@@ -48,24 +54,46 @@ async function readGithubInstallationConfig(env: NodeJS.ProcessEnv, starting: bo
         return route && { routeId: route.id, networkPolicy: network.policy };
     };
     const resolved = starting ? await inTx(resolve) : await inReadSnapshot(resolve);
-    return resolved && { ...resolved, publicUrl, env, registrationId, githubHost, githubAppId, githubClientId, githubAppSlug, clientSecret, privateKey };
+    return resolved && { ...resolved, publicUrl, env, registrationId, githubHost, githubAppId, githubClientId, githubAppSlug, secrets, access };
 }
 type GithubInstallationConfig = NonNullable<Awaited<ReturnType<typeof readGithubInstallationConfig>>>;
 
+/** What asks GitHub about this App's installations. */
+const appRequest = ({ githubHost, githubAppId, networkPolicy, access }: GithubInstallationConfig) =>
+    ({ githubHost, githubAppId, networkPolicy, ...access });
+
 function userProvider(config: GithubInstallationConfig, redirectUri: string) {
     return createManagedGitHubUserOAuthProvider({
-        providerId: "github", githubHost: config.githubHost, clientId: config.githubClientId, clientSecret: config.clientSecret,
+        providerId: "github", githubHost: config.githubHost, clientId: config.githubClientId,
+        ...readGitHubAppUserSignIn(config.secrets, { purpose: "shared-installation", githubHost: config.githubHost, returnUrl: redirectUri })!,
         redirectUrl: redirectUri, networkPolicy: config.networkPolicy,
     });
 }
 
 /** Who approved: GitHub's answer to the code, or the person it already named before they installed the app. */
-async function readPerson(config: GithubInstallationConfig, redirectUri: string, carry: Carry, code: string | undefined) {
+async function readPerson(config: GithubInstallationConfig, redirectUri: string, carry: Carry, code: string | undefined,
+    brokerAttempt: HomeAppBrokerAttempt | undefined, signal: AbortSignal) {
     if ("person" in carry) return carry.person;
-    if (!code) return null;
-    const { profile } = await exchangeOAuthCodeForProfile({
-        provider: userProvider(config, redirectUri), env: config.env, code, pkceCodeVerifier: carry.codeVerifier,
-    });
+    const provider = userProvider(config, redirectUri);
+    let profile: unknown;
+    if ("broker" in carry) {
+        if (!brokerAttempt || !provider.brokerSignIn) return null;
+        const { attemptDigest, returnValue } = brokerAttempt;
+        const answer = await provider.brokerSignIn.read({ attemptDigest, returnValue }, signal);
+        if (!answer.ok) {
+            switch (answer.errorCode) {
+                case "connected_account_oauth_denied": return "access_denied" as const;
+                case "oauth_state_unavailable": return null;
+                default: return "github_administrator_evidence_unavailable" as const;
+            }
+        }
+        profile = answer.profile;
+    } else {
+        if (!code || provider.brokerSignIn) return null;
+        ({ profile } = await exchangeOAuthCodeForProfile({
+            provider, env: config.env, code, pkceCodeVerifier: carry.codeVerifier,
+        }));
+    }
     const { id, login } = parseManagedGitHubUserProfile(profile);
     return { id, login };
 }
@@ -78,7 +106,7 @@ export function registerGithubSharedInstallationOAuthRoutes(app: Fastify, option
         readConfig: readGithubInstallationConfig,
         identity: ({ registrationId, githubClientId, routeId }) => ({ registrationId, githubClientId, routeId }),
         async alreadyConnected({ config, accountId, ask }) {
-            const found = await readGitHubRepositoryInstallation({ ...config, repository: ask.repository });
+            const found = await readGitHubRepositoryInstallation({ ...appRequest(config), repository: ask.repository });
             if (found.status !== "installed") return null;
             const connected = await findConnectedProviderInstallationV1(db, githubSharedWebhook, String(found.githubInstallationId), accountId);
             return connected
@@ -87,6 +115,7 @@ export function registerGithubSharedInstallationOAuthRoutes(app: Fastify, option
         },
         async visit({ config, redirectUri, state }) {
             const provider = userProvider(config, redirectUri);
+            if (provider.brokerSignIn) return { brokerSignIn: provider.brokerSignIn, carry: { broker: true } satisfies Carry };
             const codeVerifier = generatePkceVerifier(64);
             return {
                 url: await provider.resolveAuthorizeUrl({
@@ -96,16 +125,17 @@ export function registerGithubSharedInstallationOAuthRoutes(app: Fastify, option
                 carry: { codeVerifier } satisfies Carry,
             };
         },
-        async finish({ config, redirectUri, accountId, ask, carry: carried, code, expiresAt, log }) {
+        async finish({ config, redirectUri, accountId, ask, carry: carried, code, brokerAttempt, signal, expiresAt, log }) {
             const carry = carrySchema.safeParse(carried);
-            const person = carry.success ? await readPerson(config, redirectUri, carry.data, code).catch((error: unknown) => {
+            const person = carry.success ? await readPerson(config, redirectUri, carry.data, code, brokerAttempt, signal).catch((error: unknown) => {
                 // Only what kind of failure: the exchange handles the person's code and token.
                 log.warn({ errorName: error instanceof Error ? error.name : typeof error }, "GitHub app approval: the person could not be read");
-                return null;
+                return "github_administrator_evidence_unavailable" as const;
             }) : null;
+            if (typeof person === "string") return { error: person };
             if (!carry.success || !person) return { error: "installation_conflict" };
             // The address the person returns with names an installation too, but anyone could type that number.
-            const found = await readGitHubRepositoryInstallation({ ...config, repository: ask.repository });
+            const found = await readGitHubRepositoryInstallation({ ...appRequest(config), repository: ask.repository });
             if (found.status === "unavailable") return { error: "github_administrator_evidence_unavailable" };
             if (found.status === "not_installed") {
                 if ("person" in carry.data) return { error: "github_app_not_installed" };
@@ -118,7 +148,7 @@ export function registerGithubSharedInstallationOAuthRoutes(app: Fastify, option
             const { githubInstallationId, account } = found;
             const administrator = account.type === "Organization"
                 ? await verifyGitHubOrganizationAdministrator({
-                    ...config, githubInstallationId, githubOrganizationLogin: account.login,
+                    ...appRequest(config), githubInstallationId, githubOrganizationLogin: account.login,
                     githubUserId: BigInt(person.id), githubUserLogin: person.login,
                 })
                 : account.id === BigInt(person.id) ? { ok: true } as const : { ok: false, code: "github_administrator_mismatch" } as const;

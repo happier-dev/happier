@@ -20,6 +20,7 @@ import { useStartAsRoleSource } from '@/components/sessions/new/startAs/useStart
 import { useStartAsRowOption } from '@/components/sessions/new/startAs/useStartAsRowOption';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import type { SelectionListSectionDescriptor } from '@/components/ui/selectionList';
+import { rankOptionsByQuery } from '@/components/ui/selectionList/SelectionListRenderPlan';
 import { useProviderDefaultModelSelections } from '@/providers/hooks/useProviderSettings';
 import { projectAiLaunchProfileForLegacyUi } from '@/sync/domains/profiles/aiLaunchProfileCollection';
 import { readProfileEnabledById } from '@/sync/domains/profiles/profileEnablement';
@@ -154,9 +155,6 @@ export function useParticipantStartAsSections(input: ParticipantStartAsInput | u
         const { sources, placement, kinds, answersOnly, canStart, unavailableReason, includePresetEngineFallback } = input;
         const readPlacement = () => typeof placement === 'function' ? placement() : placement;
         const startMachineId = readPlacement()?.executionTarget.machineId;
-        const needle = query.trim().toLocaleLowerCase();
-        const matches = (row: StartAsRow) => needle.length === 0
-            || [row.title, row.summary, row.searchText].filter(Boolean).join(' ').toLocaleLowerCase().includes(needle);
         const section = (category: Choice['kind'], title: string, source: StartAsSource,
             toChoice: (row: StartAsRow) => Choice): SelectionListSectionDescriptor => {
             const id = `participant-${category}s`;
@@ -171,11 +169,15 @@ export function useParticipantStartAsSections(input: ParticipantStartAsInput | u
                 mark: <Icon name={choice.kind === 'preset' ? 'sliders-horizontal' : 'user-circle'} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
                 unavailable: { reason: t('roles.rail.unavailableRole') }, details: { sections: [] },
             }));
-            const options = [...gone, ...rows].filter(matches).map(row => {
+            const options = [...gone, ...rows].map(row => {
                 const saved = chosen.get(startAsChoiceKey(row));
                 const start = row.kind === 'preset' && startMachineId ? sources.presetStart(row.id, startMachineId) : null;
                 const summary = unavailableReason ?? start?.label ?? row.summary;
-                return { ...present({ ...row, summary }), disabled: (row.unavailable !== undefined || unavailableReason !== undefined) && !saved,
+                const option = present({ ...row, summary });
+                const searchText = [option.searchText, row.summary, start?.label]
+                    .filter(fact => fact && fact !== option.subtitle).join(' ');
+                return { ...option, ...(searchText ? { searchText } : {}),
+                    disabled: (row.unavailable !== undefined || unavailableReason !== undefined) && !saved,
                     pick: row.unavailable === undefined && canStart !== false
                     && (!answersOnly || row.kind !== 'role' || row.handsOff === true),
                     detailContent: () => <StartAsDetailsBody row={row} composerFacts={[]} />,
@@ -188,7 +190,7 @@ export function useParticipantStartAsSections(input: ParticipantStartAsInput | u
                         });
                     } };
             });
-            return { kind: 'static', id, title, options, ...(source.status === 'failed'
+            return { kind: 'static', id, title, options: rankOptionsByQuery(options, query), ...(source.status === 'failed'
                 ? { status: { kind: 'failed' as const, hint: source.message, retry: { label: t('common.retry'), onPress: source.retry } } }
                 : source.status === 'loading' ? { status: { kind: 'loading' as const, skeletonRows: 2 } } : {}) };
         };

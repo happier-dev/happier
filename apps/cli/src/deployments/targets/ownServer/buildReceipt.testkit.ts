@@ -241,7 +241,7 @@ export async function withOwnServerBuildFixture(run: (value: Readonly<{
     referenceRemoteConsumer?: boolean; referenceBindAddress?: string; referenceContainerName?: string;
     /** The app service's Compose build context, as authored. */ appBuildContext?: string;
     /** Whose admitted Deploy this is on the builder Machine. */ requester?: 'custodian' | 'another_account';
-    /** Who put this app on the builder Machine. */ placedBy?: 'owner-account' | 'colleague-account';
+    /** Who put this app on the builder Machine. */ placedBy?: 'owner-account' | 'colleague-account' | null;
     /** Carry a reviewed workspace folder as the approved source instead of the repository. */ source?: 'folder'; referencePublishedPort?: number; referenceIroh?: boolean; referenceDualPublication?: boolean; referenceNetworkObserved?: boolean }> = {}) {
     const root = await mkdtemp(join(tmpdir(), 'happier-build-receipt-'));
     const homeServerIdentityId = 'srv_build_receipt';
@@ -281,7 +281,7 @@ export async function withOwnServerBuildFixture(run: (value: Readonly<{
         git('commit', '--quiet', '-m', 'Reviewed build source');
         const environment = createDeploymentEnvironmentDetailV1();
         environment.environment.buildMachineId = 'builder-c';
-        if (options.placedBy) environment.targetLinks[0]!.targetLink = { ...environment.targetLinks[0]!.targetLink, createdByAccountId: options.placedBy };
+        if (options.placedBy !== undefined) environment.targetLinks[0]!.targetLink = { ...environment.targetLinks[0]!.targetLink, createdByAccountId: options.placedBy };
         const link = environment.targetLinks[0].targetLink;
         link.machines.push('machine-b');
         link.members.push({ machineId: 'machine-b', installationId: 'installation-b', state: 'active' });

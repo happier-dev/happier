@@ -52,9 +52,11 @@ import { NAMED_AGENTS } from '../r11/agentRoster';
  * back. And a string that is only wrong once JSX has joined it to its
  * neighbours is invisible to any check that reads the string.
  */
+/** The pages' own words. A person's sentence from the wall of quotes (r11/shared/said.js) is left out: it carries its author and its source, and it may not be reworded. */
 const RENDERED_PAGES: ReadonlyArray<{ path: string; text: string }> = ROUTES.map((route) => ({
     path: route.path,
     text: renderToStaticMarkup(route.render())
+        .replace(/<blockquote cite="https:[^>]*>.*?<\/blockquote>/gs, ' ')
         .replace(/<[^>]+>/g, ' ')
         .replace(/&#x27;|&#39;/g, '’')
         .replace(/&quot;/g, '"')
@@ -400,9 +402,9 @@ describe('every rendered page, swept for the two things a data-only guard cannot
      * "the very", "that exact"), and the label being interpolated into that
      * slot brings its own article. Matching only adjacent articles would have
      * let the live defect through, which it did while this regex was being
-     * written. A capital letter before a capitalized title ("A The cause") marks a chapter.
+     * written. A capital letter before a capitalized title ("A The cause") marks a chapter, and an A/B test is a name.
      */
-    const DOUBLED_ARTICLE = /\b(?!A [AT])([Aa]n?|[Tt]he)(\s+(same|very|exact|identical|only))?\s+([Aa]n?|[Tt]he)\b/;
+    const DOUBLED_ARTICLE = /\b(?!A [AT])([Aa]n?|[Tt]he)(\s+(same|very|exact|identical|only))?\s+([Aa]n?|[Tt]he)\b(?!\/B\b)/;
 
     it('never renders two articles in a row', () => {
         for (const page of RENDERED_PAGES) {

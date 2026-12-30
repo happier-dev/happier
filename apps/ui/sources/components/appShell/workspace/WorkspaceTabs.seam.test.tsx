@@ -1242,7 +1242,11 @@ describe('workspace tabs production composition', () => {
         const catalog = catalogModule.resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
         const geometry = geometryModule.createWorkspaceBarGeometry();
         geometry.setGroupFrame('group:1', { x: 220, width: 1000 });
-        const { WorkspaceWindowTitle } = await import('./WorkspaceWindowTitle');
+        const { WorkspaceWindowTitle, useWorkspaceFocusedDestinationTitle } = await import('./WorkspaceWindowTitle');
+        const { WorkspaceNavigationProvider } = await import('./WorkspaceNavigationContext');
+        function DetachedWindowTitle() {
+            return React.createElement('DetachedWindowTitle', { title: useWorkspaceFocusedDestinationTitle() });
+        }
         const { setScreenSharingPrivacyActive } = await import('@/desktop/capture/useNativeRecordingActive');
         let navigation!: WorkspaceNavigationContextValue;
         const [{ InjectedAuthProvider }, { TokenStorage }] = await Promise.all([
@@ -1258,6 +1262,11 @@ describe('workspace tabs production composition', () => {
                     <WorkspaceKeyboardShortcuts />
                     <WorkspaceTitleBar catalog={catalog} clusterEndPx={200} stripHeightPx={40} />
                     <WorkspaceWindowTitle />
+                    <WorkspaceNavigationProvider value={{ ...owner, desktopPresentation: {
+                        serverId: homeId, accountId: 'alice', windowId: 'detached',
+                    } }}>
+                        <DetachedWindowTitle />
+                    </WorkspaceNavigationProvider>
                     {detail ? <DestinationInstanceHost tabId={detail.id} ref={detail.target} pathname={route.pathname}
                         focused={detailActive} visible={detailActive} navigation={owner.navigationForTab(detail.id)}><SessionInfoRoute /></DestinationInstanceHost> : null}
                 </geometryModule.WorkspaceBarGeometryContext.Provider>;
@@ -1312,6 +1321,22 @@ describe('workspace tabs production composition', () => {
             await act(async () => { setScreenSharingPrivacyActive(false); });
             expect(label()).toContain('Workspace tabs renamed');
             expect(document.title).toBe('Workspace tabs renamed');
+            const detached = createSessionFixture({ id: 'detached', serverId: homeId });
+            await act(async () => { storage.getState().applySessions([{ ...detached,
+                metadata: { ...detached.metadata!, summary: { text: 'Detached Session', updatedAt: 1 } },
+            }]); });
+            const elsewhere = await open(`/session/detached?serverId=${homeId}`);
+            await act(async () => {
+                navigation.dispatch({ type: 'setPresentation', tabId: elsewhere, presentation: { windowId: 'detached' } });
+            });
+            expect(group().activeTabId).toBe(elsewhere);
+            expect(screen.findByTestId(`workspace-tab-${elsewhere}`)).toBeNull();
+            expect.soft(document.title).toBe('Workspace tabs renamed');
+            expect(screen.root.findByType('DetachedWindowTitle').props.title).toBe('Detached Session');
+            await act(async () => {
+                navigation.dispatch({ type: 'setPresentation', tabId: elsewhere, presentation: null });
+            });
+            await action('workspace.tabs.close', { tabId: elsewhere });
             await action('workspace.tabs.pin', { tabId: sessionTab, pinned: true });
             const middle = await open(`/session/middle?serverId=${homeId}`);
             const right = await open(`/session/right?serverId=${homeId}`);

@@ -16,6 +16,7 @@ import { readPluginManifest } from '@/plugins/manifest/read';
 import type { CanonicalPluginManifest } from '@/plugins/manifest/types';
 import type { PluginCompatibilityDiagnostic } from '@/plugins/validation/diagnostics/types';
 import { projectPluginAttributedCompatibilityFailure } from '@/plugins/manifest/diagnostics';
+import { logger } from '@/ui/logger';
 
 import {
   cleanupExtractedPortableArchive,
@@ -654,6 +655,9 @@ export async function stageNpmCompatiblePluginArchive(
   params: StageNpmCompatiblePluginArchiveParams,
 ): Promise<StageNpmCompatiblePluginArchiveResult> {
   let extracted: Awaited<ReturnType<typeof extractPortableTarGzipArchive>> | undefined;
+  const reportCleanupFailure = (error: unknown) => {
+    logger.warnLocalFile('[PLUGIN ARCHIVE] Could not clean up a rejected staging directory', { error: error instanceof Error ? error.message : String(error) });
+  };
   try {
     const archiveDigestSha256 = PluginUiArtifactDigestV1Schema.parse(params.archiveDigestSha256);
     extracted = await extractPortableTarGzipArchive({
@@ -673,7 +677,7 @@ export async function stageNpmCompatiblePluginArchive(
       signal: params.signal,
     });
     if (!validatedResult.ok) {
-      await cleanupExtractedPortableArchive(extracted);
+      await cleanupExtractedPortableArchive(extracted).catch(reportCleanupFailure);
       return validatedResult;
     }
     const { validated } = validatedResult;
@@ -690,8 +694,9 @@ export async function stageNpmCompatiblePluginArchive(
     ownedStagedCandidates.set(staged, { extracted, cleanupPromise: null });
     return Object.freeze({ ok: true, candidate: staged });
   } catch (cause) {
-    if (extracted) await cleanupExtractedPortableArchive(extracted);
-    return Object.freeze({ ok: false, rejection: rejectionFromCause(cause, params.signal) });
+    const rejection = rejectionFromCause(cause, params.signal);
+    if (extracted) await cleanupExtractedPortableArchive(extracted).catch(reportCleanupFailure);
+    return Object.freeze({ ok: false, rejection });
   }
 }
 

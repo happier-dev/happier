@@ -4,25 +4,11 @@
  */
 export type McpOAuthConsentCopy = Readonly<{
     notYou: string;
-    notYouTitle: string;
-    notYouBody: string;
-    signOut: string;
+    /** Under the app's end of the picture: its name is its own claim, and approving sends the person back to `{host}`. */
     nameFromApp: string;
-    /** One short clause per end of the picture: what it does, never a host (FO caption ruling 19:43). */
-    captionYou: string;
-    captionHome: string;
-    captionApp: string;
-    /** The request's security facts under the subtitle. */
-    factAccount: string;
-    factHome: string;
-    factName: string;
-    factReturnsTo: string;
-    onThisDevice: string;
+    returnsTo: string;
     title: string;
     lead: string;
-    openUntil: string;
-    factLasts: string;
-    lastsDays: string;
     accessLabel: string;
     readOnly: Readonly<{ title: string }>;
     full: Readonly<{ title: string; description: string }>;
@@ -31,9 +17,11 @@ export type McpOAuthConsentCopy = Readonly<{
     profiles: Readonly<{ notOwnerExclusive: string; profileUnavailable: string }>;
     approveOn: string;
     approveOnWithBackgroundRuns: string;
+    approveOff: string;
     /** The one line beside Connect that restates the answer while the choices are scrolled away (lab r5 `a-phone-summary`). */
     summaryApprove: string;
     summaryChoose: string;
+    summaryFull: string;
     /** Limited's Action step (lab r4 `a-chooser`). */
     stepTitle: string;
     stepLead: string;
@@ -45,6 +33,8 @@ export type McpOAuthConsentCopy = Readonly<{
     connect: string;
     deny: string;
     checking: string;
+    /** Signed out, before Welcome (lab r2 `a-signedout`). Home names the app only to an Account, so these words don't. */
+    signedOut: Readonly<{ title: string; body: string; you: string }>;
     refusals: Readonly<{ chooseAccess: string; encryptedContentUnavailable: string; other: string }>;
     problems: Readonly<{
         expiredTitle: string; expiredBody: string;
@@ -61,18 +51,16 @@ export type McpOAuthConsentCopy = Readonly<{
 
 export function createMcpOAuthConsentTranslations(copy: McpOAuthConsentCopy) {
     const format = (value: string, parameters: Readonly<Record<string, string>>) =>
-        value.replace(/\{(app|home|host|time|count)\}/g, (match, name: string) => parameters[name] ?? match);
+        value.replace(/\{(app|home|host|count)\}/g, (match, name: string) => parameters[name] ?? match);
     const app = (value: string) => (parameters: Readonly<{ app: string }>) => format(value, parameters);
     const home = (value: string) => (parameters: Readonly<{ home: string }>) => format(value, parameters);
     const host = (value: string) => (parameters: Readonly<{ host: string }>) => format(value, parameters);
-    const count = (value: string) => (parameters: Readonly<{ count: string }>) => format(value, parameters);
     return {
         mcpOAuthConsent: {
             ...copy,
             title: app(copy.title),
-            notYouTitle: home(copy.notYouTitle),
-            openUntil: (parameters: Readonly<{ time: string }>) => format(copy.openUntil, parameters),
-            lastsDays: count(copy.lastsDays),
+            returnsTo: host(copy.returnsTo),
+            lead: (parameters: Readonly<{ app: string; count: string }>) => format(copy.lead, parameters),
             accessLabel: app(copy.accessLabel),
             stepTitle: app(copy.stepTitle),
             approveOn: app(copy.approveOn),

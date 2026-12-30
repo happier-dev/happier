@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { readConnectedAccountListLimit } from '@happier-dev/cli-common/connectedAccounts';
 import { projectActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { QualifiedConnectedAccountCredentialSecretUnavailableError } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
 import { logger } from '@/ui/logger';
 import { readActionOutputDiagnostic, withActionFailureCauseDiagnostic, withActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
@@ -89,6 +90,7 @@ export type StablePluginConnectedAccountsOwner = Readonly<{
             /** Host launch reads require a classified refusal; SDK reads keep their null contract. */
             requireSelected?: true;
             observation?: true;
+            expectedAccount?: PluginConnectedAccountRef;
             signal: AbortSignal;
         }>,
     ): Promise<PluginConnectedAccountBindingSummary | null>;
@@ -231,7 +233,9 @@ function materializationFailure(error: unknown, seed: PluginInvocationServicesSe
     const failureCause = { ...projected, errorCode: projected.errorCode ?? code };
     // Typed custody errors retain their identity. Untyped adapter failures leave
     // the host with a code and sanitized cause, never arbitrary exception prose.
-    const failure = authoredCode ? error : new PluginError({
+    const failure = error instanceof QualifiedConnectedAccountCredentialSecretUnavailableError
+        ? new PluginError({ code: error.code }, { cause: error })
+        : authoredCode ? error : new PluginError({
         code, message: 'Connected Account materialization failed', retryable: true, failureCause,
     }, { cause: error });
     if (failure instanceof Error) {
@@ -762,6 +766,7 @@ export function createStablePluginConnectedAccountsHost(
                 } : {}),
                 async getBinding(purpose, options = {}) {
                     assertCurrent(seed);
+                    const expectedAccount = snapshotAccount(options.expectedAccount, 'binding account');
                     const scope = resolveScope(scopes, purpose);
                     return withConnectedAccountBindingDiagnostic({
                         correlationId: seed.correlationId, ...(seed.session ? { sessionId: seed.session.id } : {}),
@@ -773,6 +778,7 @@ export function createStablePluginConnectedAccountsHost(
                             const summary = await owner.getBinding({
                                 ...authorizedPurpose(seed, scope),
                                 ...(options.observation ? { observation: true } : {}),
+                                ...(expectedAccount ? { expectedAccount } : {}),
                                 ...(exactPurposeBindingSubjectId
                                     ? { exactPurposeBindingSubjectId }
                                     : {}),

@@ -30,6 +30,7 @@ import { renderSessionWorkflowActivitySection } from './SessionWorkflowActivityS
 import type { SessionManagedWorkflowRunsState } from '@/components/workflows/run/useContextManagedWorkflowRuns';
 import type { GoalActionCapabilities } from './goalActionVisibility';
 import type { SessionWorkflowActivityState } from './useSessionWorkflowActivity';
+import type { SessionGoalContinuationContext } from './sessionGoalContinuation';
 import {
     useSessionWorkStateGoalController,
     type SessionWorkStateGoalOperationResult,
@@ -46,6 +47,7 @@ import {
 export function SessionWorkStatePopover(props: Readonly<{
     open: boolean;
     anchorRef: React.RefObject<any>;
+    session?: SessionAddress;
     snapshot: SessionWorkStateSnapshot | null;
     /**
      * The workers this Session leads, by state (Work's own `groupWorkByState`): the popover names each one that
@@ -82,6 +84,8 @@ export function SessionWorkStatePopover(props: Readonly<{
     // Provider goal-action profile for the "Set goal" form (no goal item yet) so the Codex-only
     // budget editor stays hidden on providers that don't support it (e.g. Claude). QA-CHIP-2.
     goalActionCapabilityProfile?: GoalActionCapabilities | null;
+    /** The Goal control's continuation owner, as the "+" menu gives it: where the Goal stands and how it goes on. */
+    continuation?: SessionGoalContinuationContext | null;
     onRequestClose: () => void;
     onSetGoal?: (request: SessionWorkStateGoalSetRequest, signal?: AbortSignal) => Promise<SessionWorkStateGoalOperationResult>;
     onClearGoal?: (signal?: AbortSignal) => Promise<SessionWorkStateGoalOperationResult>;
@@ -103,6 +107,11 @@ export function SessionWorkStatePopover(props: Readonly<{
         </>
     ) : null;
     const { bot, work } = props;
+    const managedRunIds = managedWorkflowSection
+        ? new Set(props.managedWorkflowRuns?.runs.map(run => run.id))
+        : null;
+    const needsYou = work?.needsYou.filter(item =>
+        item.open.kind !== 'workflow_run' || !managedRunIds?.has(item.open.runId)) ?? [];
     const running = work?.running.filter((item) => item.kind !== 'workflow_run') ?? [];
     const { onRequestClose } = props;
     const onOpenWork = work?.onOpenWork;
@@ -114,11 +123,11 @@ export function SessionWorkStatePopover(props: Readonly<{
         onRequestClose();
         openActionOperationDetail(item.open);
     }, [onOpenWork, onRequestClose]);
-    const workersSection = work && (work.needsYou.length > 0 || running.length > 0) ? (
+    const workersSection = work && (needsYou.length > 0 || running.length > 0) ? (
         <>
             {/* Named as Work names its state sections, so the popover and the pane read the same words. */}
             <SessionWorkStateWorkers testID="session-work-state-needs-you" title={describeWorkStatusBucket('needs_you')}
-                items={work.needsYou} onOpen={openItem} />
+                items={needsYou} onOpen={openItem} />
             <SessionWorkStateWorkers testID="session-work-state-running-workers" title={describeWorkStatusBucket('working')}
                 items={running} onOpen={openItem} />
         </>
@@ -126,12 +135,14 @@ export function SessionWorkStatePopover(props: Readonly<{
     const { content, guardedRequestClose } = useSessionWorkStateGoalController({
         open: props.open,
         snapshot: props.snapshot,
+        session: props.session,
         editableGoal: props.editableGoal === true,
         goalActionCapabilityProfile: props.goalActionCapabilityProfile ?? null,
         workersSection,
         workflowSection,
         showEmptyGoalControls: false,
         goalStatusShownByAnchor: props.anchorNamesGoalStatus === true,
+        continuation: props.continuation ?? null,
         onRequestClose: props.onRequestClose,
         onSetGoal: props.onSetGoal,
         onClearGoal: props.onClearGoal,

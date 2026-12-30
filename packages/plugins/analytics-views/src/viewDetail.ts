@@ -17,7 +17,7 @@ export const databaseViewQueryFailure = {
     code: 'database_engine_error',
     title: {
         key: 'happier.plugin-ui.state.dataViewQueryFailed',
-        fallback: 'The database couldn’t run the query. Check the saved query and its columns.',
+        fallback: 'The database refused the query. Check the saved query, its columns and what the saved login may read.',
     },
 } as const;
 

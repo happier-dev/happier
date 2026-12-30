@@ -178,7 +178,8 @@ it.skipIf(process.platform === 'win32').for([
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: custodian,
       provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`, encryption: null };
     const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, attachAgent, undefined, {
-      credentials, externalActionAccountId: custodian, homeServerIdentityId: home,
+      ...(member || unknown ? { credentials } : { accountActionCredentials: credentials }),
+      externalActionAccountId: custodian, homeServerIdentityId: home,
       ordinaryAccountSession: !member && !unknown,
       ...(unknown ? { retainIncompleteRequesterCustody: true } : {}),
       machineAccess: { custodianAccountId: custodian, role: 'manage' },

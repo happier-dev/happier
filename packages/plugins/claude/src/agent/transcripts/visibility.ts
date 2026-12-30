@@ -26,6 +26,17 @@ export function stripClaudeAnsiControlSequences(value: string): string {
     return value.replace(/\u001b\[[0-?]*[ -/]*[@-~]/gu, '');
 }
 
+const COMMAND_STDOUT = /^<local-command-stdout>([\s\S]*?)<\/local-command-stdout>/iu;
+
+export function hasClaudeSystemLocalCommandStdout(value: RawJSONLines): boolean {
+    return value.type === 'system' && value.subtype === 'local_command' && typeof value.content === 'string'
+        && COMMAND_STDOUT.test(stripClaudeAnsiControlSequences(value.content).trim());
+}
+
+export function readClaudeLocalCommandStderr(value: string): string | null {
+    return /^<local-command-stderr>([\s\S]*)<\/local-command-stderr>$/u.exec(value)?.[1] ?? null;
+}
+
 export function isClaudeCompactHookLocalCommandStdout(value: unknown): boolean {
     const text = readClaudeTranscriptMessageText(value);
     if (!text) return false;
@@ -42,22 +53,37 @@ export function isClaudeLocalCommandCaveatTranscriptMessage(value: RawJSONLines)
     return trimmed.startsWith('<local-command-caveat>');
 }
 
-export function isClaudeLocalCommandTranscriptMessage(value: RawJSONLines): boolean {
-    return isClaudeLocalCommandCaveatTranscriptMessage(value) || isClaudeSlashCommandTranscriptRow(value);
+type ClaudeLocalCommandRow = Readonly<{
+    kind: 'slash_command' | 'local_command_output';
+    text: string;
+}>;
+
+const COMMAND_MESSAGE_END = '</command-message>';
+
+// Skills and custom commands lead with a command-message wrapper but remain ordinary user input for routing.
+function readClaudeLocalCommandRow(value: RawJSONLines): (ClaudeLocalCommandRow & { internal: boolean }) | null {
+    const text = value.type === 'user'
+        ? readClaudeTranscriptMessageText(value)
+        : value.type === 'system' && value.subtype === 'local_command' && typeof value.content === 'string'
+            ? value.content
+            : null;
+    if (!text) return null;
+    const trimmed = stripClaudeAnsiControlSequences(text).trim();
+    if (trimmed.startsWith('<local-command-stdout>')) return { kind: 'local_command_output', text: trimmed, internal: true };
+
+    const hasCommandMessage = trimmed.startsWith('<command-message>');
+    let command = trimmed;
+    if (hasCommandMessage) {
+        const end = trimmed.indexOf(COMMAND_MESSAGE_END);
+        if (end === -1) return null;
+        command = trimmed.slice(end + COMMAND_MESSAGE_END.length).trimStart();
+    }
+    if (command.startsWith('<command-name>')) return { kind: 'slash_command', text: command, internal: !hasCommandMessage };
+    return null;
 }
 
-/**
- * Generic slash-command transcript row shape: the `<command-name>…` echo row and the
- * `<local-command-stdout>…` output row Claude writes for ANY slash command. The raw
- * session-message path treats these rows as internal; provider transcript projection may
- * relabel them into sanitized visible `slash_command` / `local_command_output` events.
- */
-export function isClaudeSlashCommandTranscriptRow(value: RawJSONLines): boolean {
-    if (value.type !== 'user') return false;
-    const text = readClaudeTranscriptMessageText(value);
-    if (!text) return false;
-    const trimmed = stripClaudeAnsiControlSequences(text).trim();
-    return trimmed.startsWith('<command-name>') || trimmed.startsWith('<local-command-stdout>');
+export function isClaudeLocalCommandTranscriptMessage(value: RawJSONLines): boolean {
+    return isClaudeLocalCommandCaveatTranscriptMessage(value) || readClaudeLocalCommandRow(value)?.internal === true;
 }
 
 function decodeXmlEntities(value: string): string {
@@ -70,7 +96,7 @@ function decodeXmlEntities(value: string): string {
 }
 
 const SLASH_COMMAND_TAG_PATTERNS = {
-    'command-name': /<command-name>([\s\S]*?)<\/command-name>/iu,
+    'command-name': /^<command-name>([\s\S]*?)<\/command-name>/iu,
     'command-args': /<command-args>([\s\S]*?)<\/command-args>/iu,
 } as const;
 
@@ -78,34 +104,29 @@ function readXmlTag(source: string, tag: keyof typeof SLASH_COMMAND_TAG_PATTERNS
     const match = SLASH_COMMAND_TAG_PATTERNS[tag].exec(source);
     const value = match?.[1];
     if (value === undefined) return null;
-    const normalized = decodeXmlEntities(stripClaudeAnsiControlSequences(value)).replace(/\s+/gu, ' ').trim();
+    const normalized = decodeXmlEntities(value).replace(/\s+/gu, ' ').trim();
     return normalized.length > 0 ? normalized : null;
 }
 
-export function readClaudeVisibleSlashCommandText(value: RawJSONLines): string | null {
-    if (value.type !== 'user') return null;
-    const text = readClaudeTranscriptMessageText(value);
-    if (!text) return null;
-    const commandName = readXmlTag(text, 'command-name');
-    if (!commandName) return null;
-    const args = readXmlTag(text, 'command-args');
-    return args ? `${commandName} ${args}` : commandName;
-}
-
-export function readClaudeVisibleLocalCommandOutputText(value: RawJSONLines): string | null {
-    if (value.type !== 'user') return null;
-    const text = readClaudeTranscriptMessageText(value);
-    if (!text) return null;
-    const match = text.match(/<local-command-stdout>([\s\S]*?)<\/local-command-stdout>/iu);
+export function readClaudeVisibleLocalCommand(value: RawJSONLines): ClaudeLocalCommandRow | null {
+    const row = readClaudeLocalCommandRow(value);
+    if (!row) return null;
+    if (row.kind === 'slash_command') {
+        const name = readXmlTag(row.text, 'command-name');
+        if (!name) return null;
+        const args = readXmlTag(row.text, 'command-args');
+        return { kind: row.kind, text: args ? `${name} ${args}` : name };
+    }
+    const match = COMMAND_STDOUT.exec(row.text);
     const valueText = match?.[1];
     if (valueText === undefined) return null;
-    const output = decodeXmlEntities(stripClaudeAnsiControlSequences(valueText))
+    const output = decodeXmlEntities(valueText)
         .split(/\r?\n/u)
         .map((line) => line.trim())
         .filter((line) => line.length > 0)
         .join('\n')
         .trim();
-    return output.length > 0 ? output : null;
+    return output ? { kind: row.kind, text: output } : null;
 }
 
 export function readClaudeVisibleCompactSummaryText(value: RawJSONLines): string | null {

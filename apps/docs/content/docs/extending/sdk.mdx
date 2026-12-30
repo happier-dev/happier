@@ -140,6 +140,17 @@ rejects with a `HappierTransportError` with code
 For Session discovery, `client.sessions.list({ folderIds, tagIds })` matches
 any supplied folder and any supplied tag, combining the two selectors with AND.
 Folders match exact membership, without including descendants.
+
+On an encrypted Account, a token that grants named Sessions and no computers
+gets one lookup per granted Session. If some lookups fail, `unavailableSources`
+lists the affected Session IDs and their typed errors. Deleted Sessions and
+Sessions excluded by the query are omitted. If every remaining lookup fails,
+the call throws the first refusal.
+
+For this joined result, `hasNext: true` means more matching Sessions exist.
+Run the same query with a larger `limit`, or omit `limit` to return all rows
+the lookups produced. The joined result returns `nextCursor: null`.
+
 If an encrypted Session Action read with an Account API token returns `client_required`,
 use a keyed Happier client such as the signed-in CLI or daemon, or an Agent in a Session.
 
@@ -230,8 +241,9 @@ Session, and closes the client.
 1. In **Settings → Account → Sign-in & security → API tokens**, create a token and copy it when
    it is shown. The SDK does not load this token from a CLI profile or any other
    credential store.
-2. Start a signed-in daemon, then read its current HTTP port. The port is not
-   fixed.
+2. Start a signed-in daemon, then read its current HTTP port and Machine ID.
+   Creating a Session with an encryption-enabled token requires that exact
+   Machine ID.
 3. Choose an Agent installed and enabled on this machine. Discover the exact
    ids through the existing read-only catalog Action instead of guessing
    (`agents.backends.list` is the same inventory `sessions.spawn()` resolves
@@ -251,16 +263,19 @@ Session, and closes the client.
 
 ```bash
 hdev daemon start
-DAEMON_PORT="$(hdev daemon status --json | jq -er '.daemon.httpPort')"
+DAEMON_STATUS="$(hdev daemon status --json)"
+DAEMON_PORT="$(printf '%s\n' "$DAEMON_STATUS" | jq -er '.daemon.httpPort')"
+DAEMON_MACHINE_ID="$(printf '%s\n' "$DAEMON_STATUS" | jq -er '.auth.machineId')"
 HAPPIER_API_ENDPOINT="http://127.0.0.1:$DAEMON_PORT" \
 HAPPIER_TOKEN='hap_v1_…' \
+HAPPIER_MACHINE_ID="$DAEMON_MACHINE_ID" \
 HAPPIER_AGENT_ID='codex' \
 yarn tsx packages/sdk/examples/basic/index.ts
 ```
 
 The example prints the most recent assistant text, or its explicit placeholder
 when no assistant text is available. Its `finally` blocks stop the
-demonstration Session and await `happier.close()` even when a later step fails.
+demonstration Session and close the client even when a later step fails.
 The example's environment lookup is caller code: `connect()` itself requires
 `endpoint` and `token` and never reads environment variables implicitly.
 
@@ -444,12 +459,11 @@ The SDK offers three capabilities over the same Action API:
   to existing Sessions at either origin, or `machine(machineId).sessions` when
   an exact remote/server machine must stay bound to the workflow.
 
-At a daemon-local endpoint, `happier.sessions.spawn(...)` omits the routing
-target and the daemon uses its current machine. It does not perform machine
-discovery or choose a fallback. A server endpoint has no default machine: an
-unbound `happier.sessions.spawn(...)` rejects with `HappierActionError` whose
-`code` is `target_required`, so select an exact id and use
-`happier.machine(machineId).sessions`.
+Use `happier.machine(machineId).sessions` to create a Session at a server
+endpoint or with an encryption-enabled token at a daemon-local endpoint. An
+unbound `happier.sessions.spawn(...)` in either case rejects with
+`target_required`. For daemon-local calls that can run without client-side
+encryption, the unbound helper uses the daemon's current Machine.
 
 `machine(id)` returns a target-bound view that shares the root client's
 lifecycle. Calling `await close()` on either view aborts outstanding work for both.
@@ -469,8 +483,8 @@ await happier.actions.execute('action.spec.search', { query: 'session', limit: 5
 // Typed Action method bound to the same target
 await happier.machine('machine-id').actions.search({ query: 'session', limit: 5 });
 
-// Fluent Session creation on a daemon-local endpoint uses its current machine.
-const created = await happier.sessions.spawn({
+// Use the intended Machine for Session creation at either origin.
+const created = await happier.machine('machine-id').sessions.spawn({
   directory: { kind: 'path', path: '/path/to/project' },
   agent: 'codex',
   initialMessage: 'Inspect the failing tests.',
@@ -596,12 +610,10 @@ scope](/plugins/guides/composer#discussion-integration-development) remain
 integration work; their schemas and generated bindings alone do not establish
 a completed live journey.
 
-### Follow transcript and execution-run streams
+### Follow a Session transcript
 
-Streaming helpers compose the existing finite Actions rather than opening a
-second streaming protocol. Transcript iteration fetches only while the consumer
-asks for another item. Leaving the loop, aborting, or closing the client releases
-the follow lease.
+Transcript iteration fetches only while you ask for another item. Leaving the
+loop, aborting, or closing the client releases the follow lease.
 
 ```ts
 const session = happier.sessions.get('session-id');
@@ -615,23 +627,10 @@ for await (const item of session.followTranscript({
 }
 ```
 
-Execution runs use the same pattern. A machine-bound client keeps start, read,
-and cancel on that machine. Normal completion and early loop exit both cancel
-the canonical stream handle. On a root client, an input with `sessionId`
-automatically binds start, read, and cancel to that Session. A detached run still
-needs an explicit machine target at a server endpoint.
-
-```ts
-const stream = await happier.machine('machine-id').runs.startStream({
-  sessionId: 'session-id',
-  runId: 'run-id',
-  message: 'Continue the review.',
-});
-
-for await (const event of stream) {
-  console.log(event);
-}
-```
+For a Run in a Session, use `session.runs.get(runId)` as shown in the Run
+example above. Call `run.sendAndWait()` to get the reply to a message,
+`run.wait()` to wait for the Run to end, or `run.history()` to read its saved
+messages.
 
 ### Retry a pending Session creation
 
@@ -1197,9 +1196,9 @@ return Artifact references, use an existing stream Action, or design bounded or
 paginated reads instead of one oversized inline result.
 
 The SDK supports `AbortSignal`; `await close()` is idempotent and aborts
-outstanding calls. During shutdown, it gives active transcript and execution-run
-cleanup requests up to one second to settle before destroying its transport. It
-does not replay a mutation or move a failed mutation to another endpoint. For
+outstanding calls. During shutdown, it gives transcript cleanup requests up to
+one second to settle before destroying its transport. The SDK does not replay a
+mutation or move a failed mutation to another endpoint. For
 mutating Actions, the SDK generates a request ID when you do not supply one.
 To retain an ID before calling a mutation, generate it in your own code and
 pass it as `options.requestId`. The Action's contract determines whether the ID
@@ -1207,18 +1206,7 @@ can also be used for idempotent retry.
 
 `session.followTranscript()` is a finite, demand-driven async iterator. It
 pauses between pages while the consumer is not awaiting another item, and an
-early loop exit or `await close()` releases its canonical follow lease. For a
-genuine execution-run stream, use `client.runs.startStream(...)`. The returned
-handle has `runId`, `streamId`, `cancel()`, and an async iterator; normal
-completion, early return, caller abort, and `await close()` cancel that stream.
-On a machine-bound client, stream start, read, and cancel remain on its selected
-machine. Snapshot Actions remain ordinary methods.
-
-In development source, execution-run iterators wait for producer events through
-the existing stream-read Action, including detached runs and daemon-local endpoints.
-An idle read remains pending until events arrive, the stream finishes, or you cancel.
-There is no interval. A finite-only older producer reports
-`execution_run_stream_update_required`; update that daemon to use the iterator.
+early loop exit or `await close()` releases its follow lease.
 
 ## Server relay, readability, and revocation
 

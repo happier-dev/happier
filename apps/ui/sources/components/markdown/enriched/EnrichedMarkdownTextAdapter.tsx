@@ -25,6 +25,8 @@ import {
     type MarkdownInlineReferences,
 } from '../markdownInlineReferences';
 import { useEnrichedMarkdownRuntimeStatus } from './preloadEnrichedMarkdownRuntime';
+import { hasMarkdownEntity } from '../markdownEntities';
+import { prepareEnrichedMarkdownEntities } from './prepareEnrichedMarkdownEntities';
 import { resolveEnrichedMarkdownFlavor } from './resolveEnrichedMarkdownFlavor';
 import { useEnrichedMarkdownStyle, type EnrichedMarkdownStyleBundle } from './useEnrichedMarkdownStyle';
 import { isAssistantMarkdownProfile, type MarkdownRenderingProfile } from '../rendering/MarkdownRenderingProfile';
@@ -188,7 +190,15 @@ const WebInlineReferenceStyleEffect = React.memo(function WebInlineReferenceStyl
     references: ReadonlyMap<string, MarkdownInlineReference>;
     ink: string;
 }>) {
-    const readIconSvgCssUrl = useIconSvgCssUrlReader(true);
+    const { references, iconNames } = React.useMemo(() => {
+        const references = [...props.references.entries()].map(([href, reference]) => {
+            const icon = reference.severity ? null
+                : resolveReferenceChipIconName({ ref: href.slice(INLINE_REFERENCE_HREF_PREFIX_V1.length), glyph: reference.glyph });
+            return { href, reference, icon };
+        });
+        return { references, iconNames: references.flatMap(({ icon }) => icon === null ? [] : [icon]) };
+    }, [props.references]);
+    const readIconSvgCssUrl = useIconSvgCssUrlReader(iconNames);
     const { theme } = useUnistyles();
     const secondary = theme.colors.text.secondary;
     const tertiary = theme.colors.text.tertiary;
@@ -197,10 +207,9 @@ const WebInlineReferenceStyleEffect = React.memo(function WebInlineReferenceStyl
     const inks = React.useMemo<ReferenceChipInks>(() => ({
         secondary, tertiary, accent, focus,
     }), [accent, focus, secondary, tertiary]);
-    const css = React.useMemo(() => [...props.references.entries()].map(([href, reference]) => {
+    const css = React.useMemo(() => references.map(({ href, reference, icon }) => {
         const selector = `[data-happier-md-refs="${props.scope}"] a[href="${href.replace(/["\\]/g, (char) => `\\${char}`)}"]`;
         if (!reference.severity) {
-            const icon = resolveReferenceChipIconName({ ref: href.slice(INLINE_REFERENCE_HREF_PREFIX_V1.length), glyph: reference.glyph });
             return referenceChipLinkRule(selector, {
                 color: reference.foreground,
                 background: reference.background,
@@ -220,7 +229,7 @@ const WebInlineReferenceStyleEffect = React.memo(function WebInlineReferenceStyl
             ? `${rule}\n${selector}::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 4px;`
                 + ` margin-right: 5px; vertical-align: 1px; background-color: ${reference.foreground}; }`
             : rule;
-    }).join('\n'), [props.ink, inks, props.references, props.scope, readIconSvgCssUrl, theme]);
+    }).join('\n'), [props.ink, inks, references, props.scope, readIconSvgCssUrl, theme]);
     React.useLayoutEffect(() => {
         if (Platform.OS !== 'web' || typeof document === 'undefined' || !css) return undefined;
         const style = document.createElement('style');
@@ -261,8 +270,12 @@ export const EnrichedMarkdownTextAdapter = React.memo((props: EnrichedMarkdownTe
         preset: props.streamingRevealPreset,
     });
     const sanitized = React.useMemo(
-        () => sanitizeEnrichedMarkdownWithInlineReferences(props.markdown, inlineReferences, { workspaceFileLinks }),
-        [inlineReferences, props.markdown, workspaceFileLinks],
+        () => {
+            const sanitized = sanitizeEnrichedMarkdownWithInlineReferences(props.markdown, inlineReferences, { workspaceFileLinks });
+            if (!hasMarkdownEntity(sanitized.markdown)) return sanitized;
+            return { ...sanitized, markdown: prepareEnrichedMarkdownEntities(sanitized.markdown, props.agentTexMath) };
+        },
+        [inlineReferences, props.markdown, props.agentTexMath, workspaceFileLinks],
     );
     const sanitizedMarkdown = sanitized.markdown;
     const referenceScope = React.useId();

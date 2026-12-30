@@ -67,13 +67,14 @@ export function buildBitbucketScanContinuationScope(
  * `review-evidence-unprojected` leads it because it is the one reason that changes what an
  * apparently clean review lane means: every other reason narrows a result the caller can still read
  * at face value, while this one says the lane could not see what it exists to report.
+ * A repository omission in this walk takes precedence over lanes the forge never provides.
  */
 export const BITBUCKET_WALK_HEALTH_REASONS = [
   'review-evidence-unprojected',
   'undecodable-items',
   'lane-unresolved',
-  'lane-unavailable',
   'repository-enumeration-incomplete',
+  'lane-unavailable',
 ] as const;
 
 export type BitbucketWalkHealthReason = (typeof BITBUCKET_WALK_HEALTH_REASONS)[number];

@@ -11,13 +11,13 @@ import type { RpcLocalActionContext } from '../../api/rpc/types';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import type { StoredCredentials } from '../../persistence';
 import type { MachineActionDirectTargetTransport } from '../../session/actions/createCliActionDeps';
+import type { RequesterAccountActionContext } from '../sessionEncryption/requesterAccountActionContext';
 import type { RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
 import type { prepareRequesterSessionBootstrap } from '../sessionEncryption/requesterSessionCredentials';
 import { readRequesterHomeWithinActionLifetime } from '../sessionEncryption/requesterCurrentness';
 import { requiresWorkflowMachineActionAdmission } from '../../session/actions/cliActionDeps/machineTransport';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { MachineSetupApplyInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { readMachineSetupNativeTarget } from '../../machines/setup/composeMachineSetup';
+import { MachineSetupApplyInputV1Schema, readMachineSetupNativeTarget } from '@happier-dev/protocol/machines/managed/actionsV1';
 
 /** The person who started the Workflow reads this on the step that couldn't run. */
 export const WORKFLOW_REQUESTER_UNAVAILABLE_MESSAGE =
@@ -159,10 +159,16 @@ export function createWorkflowRunMachineTransport(input: Readonly<{
       } : null;
     },
     invokeProjectFilesSource: async (child, signal) => {
-      const source = SESSION_PROJECT_FILES_OPEN_CHILDREN_V1.source;
+      const { source, target } = SESSION_PROJECT_FILES_OPEN_CHILDREN_V1;
       const parsed = OpenProjectInputV1Schema.safeParse(child.input);
-      if (child.action !== source.action || child.role !== source.role || !parsed.success
-        || !parsed.data.cloneSource || parsed.data.source.kind !== 'folder') {
+      const materialization = parsed.data?.materialization;
+      const checkout = materialization?.kind === 'clone' && materialization.managedSessionCheckout ? materialization : undefined;
+      // Either the folder that names a repository, or this Run's own checkout of one on this computer.
+      const opensSource = child.action === source.action && child.role === source.role
+        && parsed.data?.cloneSource && parsed.data.source.kind === 'folder';
+      const opensCheckout = child.action === target.action && child.role === target.role
+        && checkout && parsed.data?.machineId === input.transport.machineId;
+      if (!parsed.success || !opensSource && !opensCheckout) {
         return { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' };
       }
       const prepared = await prepare({ executionRunWorkflowRunId: input.runId,
@@ -170,20 +176,34 @@ export function createWorkflowRunMachineTransport(input: Readonly<{
       if (!prepared || !machineAdmission) return { ok: false, errorCode: 'project_requester_credentials_unavailable',
         error: WORKFLOW_REQUESTER_UNAVAILABLE_MESSAGE };
       const requester = prepared.admitted;
+      // Home admits a checkout for another person, or with a chosen App. The admission carries whose Git sign-in it uses.
+      let requesterAccount: RequesterAccountActionContext | null | undefined;
+      if (checkout && (checkout.gitHubApp || machineAdmission.actorAccountId !== machineAdmission.custodianAccountId)) {
+        const { admitRunRepositoryOpen } = await import('@/providers/broker/githubAppCloneCredential');
+        const opened = await admitRunRepositoryOpen({ credentials: input.credentials, requesterAccountId: requester.attribution.accountId,
+          runId: input.runId, serverIdentityId: parsed.data.serverId, project: parsed.data, signal });
+        if (!opened.ok) return opened;
+        requesterAccount = await requester.projectRetainedActionAccountContext(opened.authorization, parsed.data.serverId, signal);
+        if (!requesterAccount) return { ok: false, errorCode: 'project_requester_credentials_unavailable',
+          error: WORKFLOW_REQUESTER_UNAVAILABLE_MESSAGE };
+      }
       // This exact folder attachment belongs to the claimed Run. Project Open
       // still decides native folder access and owns the clone-source facts.
-      const result = await input.transport.invoke(RPC_METHODS.PROJECTS_OPEN, parsed.data, {
-        signal, admissionResult: { ok: true },
-        localActionContext: { actionRequestId: input.runId, executionRunWorkflowRunId: input.runId,
-          requesterWorkAttributionV1: requester.attribution },
-        rpcContext: { requesterSessionBootstrap: requester, callerAuthority: 'account_automation',
-          machineAdmission, verifyMachineAdmissionCurrent: input.isCurrent,
-          sessionProjectOpenRows: { credentials: requester.credentials, serverId: parsed.data.serverId,
-            sessionCustody: { serverId: requester.attribution.serverId, accountId: machineAdmission.actorAccountId,
-              serverHttpBaseUrl: requester.serverHttpBaseUrl, isCurrent: () => requester.isCurrent(signal) } },
-        },
-      });
-      return { ok: true, result };
+      try {
+        const result = await input.transport.invoke(RPC_METHODS.PROJECTS_OPEN, parsed.data, {
+          signal, admissionResult: { ok: true },
+          localActionContext: { actionRequestId: input.runId, executionRunWorkflowRunId: input.runId,
+            requesterWorkAttributionV1: requester.attribution,
+            ...(requesterAccount ? { externalActionExecutionAuthorization: requesterAccount.authorization } : {}) },
+          rpcContext: { requesterSessionBootstrap: requester, callerAuthority: 'account_automation',
+            machineAdmission, verifyMachineAdmissionCurrent: input.isCurrent,
+            sessionProjectOpenRows: { credentials: requester.credentials, serverId: parsed.data.serverId,
+              sessionCustody: { serverId: requester.attribution.serverId, accountId: machineAdmission.actorAccountId,
+                serverHttpBaseUrl: requester.serverHttpBaseUrl, isCurrent: () => requester.isCurrent(signal) } },
+          },
+        });
+        return { ok: true, result };
+      } finally { await requesterAccount?.dispose(); }
     },
     transport: {
       machineId: input.transport.machineId,
@@ -231,10 +251,16 @@ export function createWorkflowRunMachineTransport(input: Readonly<{
           && machineAdmission?.role === 'manage'
           && machineAdmission.actorAccountId === machineAdmission.custodianAccountId
           && isDetachedComparisonCapture(request, input.transport.machineId);
+        // Only this transport holds the active local claim validated by prepare.
+        // The Run owner still selects records for the admitted requester and scope.
+        const admittedDetachedRun = method.startsWith('execution.run.') && machineAdmission
+          && !options?.rpcContext?.sessionActionOrigin;
         // The Run's captured Home admission is the receiving Machine admission
         // native owners require, as Home's stamp is for the same direct Action.
         return await input.transport.invoke(method, request, { ...options,
-          ...(admittedComparison ? { admissionResult: { ok: true as const, admittedHostWorkflowRequester: machineAdmission } } : {}),
+          ...(admittedDetachedRun ? { localActionContext: { ...options?.localActionContext, ...local } } : {}),
+          ...(admittedComparison || admittedDetachedRun
+            ? { admissionResult: { ok: true as const, admittedHostWorkflowRequester: machineAdmission } } : {}),
           rpcContext: { requesterSessionBootstrap: prepared.admitted, callerAuthority: 'account_automation',
             machineAdmission, verifyMachineAdmissionCurrent: input.isCurrent } });
       },

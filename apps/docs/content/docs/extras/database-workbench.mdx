@@ -64,8 +64,8 @@ Workbench uses the MySQL connection type and detects MariaDB when it connects.
 
 ### Read from ClickHouse
 
-In 0.3 development, enable the optional ClickHouse engine plugin on the Machine
-that will run the query. Enter a read login using
+In 0.3 development, the ClickHouse engine is included and enabled by default.
+You can turn it off in **Settings → Plugins**. Enter a read login using
 `clickhouse://USERNAME:PASSWORD@HOST:PORT/DATABASE`. Workbench uses HTTPS with
 port 8443 by default. For a server using plain HTTP, add `?transport=http`
 and use its HTTP port, which defaults to 8123.
@@ -76,8 +76,8 @@ connection.
 
 ### Run a BigQuery read
 
-In 0.3 development, enable the optional BigQuery engine plugin on the Machine
-that will run the query. Use a confidential connection address in the form
+In 0.3 development, the BigQuery engine is included and enabled by default.
+You can turn it off in **Settings → Plugins**. Use a confidential connection address in the form
 `bigquery://ACCESS_TOKEN@PROJECT_ID?location=LOCATION`. Run GoogleSQL reads in
 **Console**. Use **Estimate** to preview query cost. Google can return an
 upper-bound estimate for clustered tables. A successful run shows billed bytes
@@ -101,7 +101,8 @@ For a Data View series, use GoogleSQL positional `?` parameters with saved
 
 In 0.3 development, enable the optional DuckDB engine plugin on the Machine
 that holds the file. Enter an absolute file address such as `duckdb:///data/report.duckdb`
-or `duckdb:///C:/data/report.duckdb` on Windows. Run and page read-only queries in **Console**.
+or `duckdb:///C:/data/report.duckdb` on Windows. Browse schemas and tables, open a table
+to inspect its columns and rows, or run read-only queries in **Console**.
 
 ### Connect once
 
@@ -141,6 +142,8 @@ it in Saved Secrets.
 
 Saved query revisions can be shared for viewing. An agent can request approval
 to share a revision you own.
+Open **More → Stop sharing with all Teams** on a saved query you own to withdraw
+Team access to every revision of that query.
 The owner and people with edit access to the saved query can deprecate a revision.
 To verify a revision, they also need editor access to its database. Saving edits to
 SQL or parameters creates a new Draft revision. Renaming a query updates the
@@ -154,8 +157,9 @@ revisions go, people you shared it with lose it, and Data Views that use it stop
 working. The SQL stays in the Console until you clear it.
 
 To change the defaults for a query you own, open it in the Console and choose
-**More → Edit parameter defaults**. The saved defaults apply when a run leaves
-those parameters unset. To let a chart fill in its period, name two **integer**
+**More → Edit parameter defaults**. If a newer revision exists, the Console opens
+it first. If that revision has parameters, choose **Edit parameter defaults** again.
+The saved defaults apply when a run leaves those parameters unset. To let a chart fill in its period, name two **integer**
 parameters `from` and `to` there and give each a value; they receive Unix time in
 milliseconds.
 

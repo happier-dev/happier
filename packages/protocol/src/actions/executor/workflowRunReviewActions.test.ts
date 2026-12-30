@@ -43,6 +43,7 @@ function harness(options: Readonly<{
   loseResponse?: boolean;
   canContinue?: boolean;
   e2ee?: boolean;
+  encryptedCaller?: boolean;
   unavailableKeyReason?: 'history_not_readable' | 'encryption_setup_required' | 'waiting_for_keys';
   materializedLeaves?: WorkflowMaterializedLeafV1[];
   access?: 'view' | 'edit';
@@ -53,7 +54,7 @@ function harness(options: Readonly<{
 }> = {}) {
   const runDataKey = options.e2ee ? randomBytes(32) : undefined;
   const ownerMachineKey = options.e2ee ? randomBytes(32) : undefined;
-  const callerMachineKey = options.e2ee ? randomBytes(32) : undefined;
+  const callerMachineKey = options.e2ee || options.encryptedCaller ? randomBytes(32) : undefined;
   const ownerMaterial = ownerMachineKey && createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
     material: { type: 'dataKey', machineKey: ownerMachineKey }, dataKeyPublicKey: x25519.getPublicKey(ownerMachineKey) });
   const callerMaterial = callerMachineKey && createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
@@ -186,7 +187,7 @@ function harness(options: Readonly<{
 }
 
 describe('Account review Actions', () => {
-  const richWait = () => harness({
+  const richWait = (options?: Parameters<typeof harness>[0]) => harness({
     definition: WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [{ kind: 'wait', id: 'release',
       document: { text: 'Ready to deploy?', references: [], attachments: [] },
       waitKind: 'Deployment approval',
@@ -196,6 +197,7 @@ describe('Account review Actions', () => {
     }] }),
     callerAccountId: 'editor', e2ee: true,
     progress: { timing: { startedAt: timestamp }, result: 'hold', review: { resultSource: { kind: 'published', by: 'agent' } } },
+    ...options,
   });
 
   it('requires an authored reason and stamps the authenticated rich answer once', async () => {
@@ -226,6 +228,17 @@ describe('Account review Actions', () => {
     } });
     await expect(finish()).resolves.toMatchObject({ invocation: { lifecycle: 'completed' } });
     expect(h.operations.filter(row => row.operation === 'invocations.complete_review')).toHaveLength(1);
+  });
+
+  it('reads an old plain Run but sends no answer with the owning Account in encrypted mode', async () => {
+    const h = richWait({ e2ee: false, encryptedCaller: true, callerAccountId: 'owner' });
+    await expect(h.owner.execute({ actionId: 'workflow.run.invocations.get',
+      input: { runId, invocationId: heldId }, context: actor }))
+      .resolves.toMatchObject({ invocation: { index: { lifecycle: 'waiting_for_review' } } });
+    await expect.soft(h.owner.execute({ actionId: 'workflow.run.invocations.complete_review',
+      input: { ...target, mode: 'use_result', value: 'hold', note: 'Waiting for the preview' }, context: actor }))
+      .rejects.toMatchObject({ code: 'waiting_for_keys' });
+    expect(h.operations.filter(row => row.operation === 'invocations.complete_review')).toHaveLength(0);
   });
 
   it('does not take a withdrawal as the yes that opens a pull request after a second opinion disagreed', async () => {
@@ -730,14 +743,14 @@ describe('Account review Actions', () => {
       blocks: [{
         kind: 'code',
         id: 'draft',
-        code: 'return "continue";',
+        code: 'return { decision: "continue" };',
         output: { kind: 'decision', decisions: ['continue', 'stop'] },
         pauseForReview: true,
       }],
     });
-    const codeHarness = harness({
+    const codeReview = (result: NonNullable<WorkflowProgressEnvelopeV1['result']>) => harness({
       definition: codeDef,
-      progress: { blockKind: 'code', result: 'continue' },
+      progress: { blockKind: 'code', result },
       materializedLeaves: [{
         sourceKey: '$root',
         blockId: 'draft',
@@ -747,15 +760,95 @@ describe('Account review Actions', () => {
         executionTarget: { kind: 'session' },
       }],
     });
+    const codeHarness = codeReview({ decision: 'continue' });
     await expect(codeHarness.owner.execute({
       actionId: 'workflow.run.invocations.publish_draft',
       input: { ...target, value: 'invalid-choice' },
       context: actor,
     })).rejects.toMatchObject({ code: 'invalid_input' });
-    await expect(codeHarness.owner.execute({
+    const complete = () => codeHarness.owner.execute({
       actionId: 'workflow.run.invocations.complete_review',
       input: { ...target, mode: 'use_result', value: 'stop' },
       context: actor,
-    })).resolves.toMatchObject({ disposition: 'completed', invocation: { lifecycle: 'completed' } });
+    });
+    await expect(complete()).resolves.toMatchObject({ disposition: 'completed', invocation: { lifecycle: 'completed' } });
+    expect(codeHarness.progress().result).toEqual({ decision: 'stop' });
+    await expect(complete()).resolves.toMatchObject({ disposition: 'completed' });
+
+    const publication = codeReview({ decision: 'continue' });
+    await publication.owner.execute({
+      actionId: 'workflow.run.invocations.publish_draft',
+      input: { ...target, value: 'stop' },
+      context: actor,
+    });
+    expect(publication.progress().result).toEqual({ decision: 'stop' });
+    await expect(publication.owner.execute({
+      actionId: 'workflow.run.invocations.complete_review',
+      input: { ...target, expectedContentRevision: publication.rows.get(heldId)!.index.contentRevision, mode: 'use_result' },
+      context: actor,
+    })).resolves.toMatchObject({ disposition: 'completed' });
+    expect(publication.progress().result).toEqual({ decision: 'stop' });
+
+    const legacy = codeReview('stop');
+    await expect(legacy.owner.execute({
+      actionId: 'workflow.run.invocations.complete_review',
+      input: { ...target, mode: 'use_result' },
+      context: actor,
+    })).resolves.toMatchObject({ disposition: 'completed' });
+    expect(legacy.progress().result).toEqual({ decision: 'stop' });
+  });
+
+  it.each([
+    { title: 'without a declaration', output: undefined },
+    { title: 'with a legacy Text declaration', output: { kind: 'text' } },
+    { title: 'with an explicit open JSON declaration', output: { kind: 'json', schema: { type: 'object', additionalProperties: true } } },
+  ])('uses the Code object contract in Review $title', async ({ output }) => {
+    const definition = WorkflowDefinitionV1Schema.parse({
+      version: 1,
+      inputs: [],
+      defaults: {},
+      blocks: [{ kind: 'code', id: 'draft', code: 'return { outcome: "no_work" };', ...(output === undefined ? {} : { output }), pauseForReview: true }],
+    });
+    const result = { outcome: 'no_work', summary: 'Original' };
+    const codeReview = () => harness({
+      definition,
+      progress: { blockKind: 'code', result },
+      materializedLeaves: [{
+        sourceKey: '$root',
+        blockId: 'draft',
+        kind: 'code',
+        selection: {},
+        authoredWorkspace: { kind: 'inherit' },
+        executionTarget: { kind: 'session' },
+      }],
+    });
+    const unchanged = codeReview();
+    await expect(unchanged.owner.execute({
+      actionId: 'workflow.run.invocations.complete_review',
+      input: { ...target, mode: 'use_result' },
+      context: actor,
+    })).resolves.toMatchObject({ disposition: 'completed' });
+    expect(unchanged.progress().result).toEqual(result);
+
+    const publication = codeReview();
+    const publish = (value: string | Record<string, string | boolean>) => publication.owner.execute({
+      actionId: 'workflow.run.invocations.publish_draft',
+      input: { ...target, value },
+      context: actor,
+    });
+    await expect(publish(JSON.stringify(result))).rejects.toMatchObject({ code: 'invalid_input' });
+    await expect(publish({ outcome: false })).rejects.toMatchObject({ code: 'invalid_input' });
+    const edited = { outcome: 'done', summary: 'Edited' };
+    await publish(edited);
+    expect(publication.progress().result).toEqual(edited);
+
+    const usePublished = () => publication.owner.execute({
+      actionId: 'workflow.run.invocations.complete_review',
+      input: { ...target, expectedContentRevision: '5', mode: 'use_result' },
+      context: actor,
+    });
+    await expect(usePublished()).resolves.toMatchObject({ disposition: 'completed' });
+    await expect(usePublished()).resolves.toMatchObject({ disposition: 'completed' });
+    expect(publication.progress().result).toEqual(edited);
   });
 });

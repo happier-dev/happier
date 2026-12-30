@@ -2,6 +2,8 @@ import type {
     AcpConfigOptionOverridesV1} from '@happier-dev/protocol/sessions/metadata/overrides';
 import type { MachineAgentExecutionStateV1 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
+import type { SessionInitialAccessDraftV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
+import type { ProjectSessionDefaultsContextSelectionV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
 import type {
     AgentExecutionTargetV1} from '@happier-dev/protocol/agents/executionTargetV1';
 import type {
@@ -12,6 +14,7 @@ import type {
     WindowsRemoteSessionLaunchMode,
 } from '@happier-dev/protocol/sessions/metadata/windowsRemoteSessionLaunchMode';
 import type { ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
+import type { LeveledSettingChoicesV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
 import { buildAcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/overrides';
 import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/executionTargetV1';
@@ -85,12 +88,10 @@ export type SessionAuthoringFieldUnavailableReason =
     | 'differs_between_targets';
 
 /**
- * The Machine, folder and Account scope an MCP selection is previewed against.
- * The incumbent New Session MCP owner reads the same three facts; a host that
- * cannot name them leaves the field explicitly unavailable.
+ * The Account for capability authoring and the optional Machine and folder for an exact preview.
  */
 export type SessionAuthoringMcpContext = Readonly<{
-    machineId: string;
+    machineId: string | null;
     machineName: string | null;
     directory: string;
     serverId: string | null;
@@ -109,6 +110,16 @@ export type SessionAuthoringConnectedServicesContext = Readonly<{
     serverId: string | null;
     /** The execution target, when this authoring surface already has one. */
     machineId?: string | null;
+    machineName?: string | null;
+    /**
+     * What the start will carry, where this surface authors exactly that start: its Team's (or Home's) and Project's
+     * default accounts then stand in for an unset value, as they do at the start. Omitted, none is claimed.
+     */
+    sessionDefaults?: Readonly<{
+        primaryTeamId: string | null;
+        access?: SessionInitialAccessDraftV1 | null;
+        projectContext?: ProjectSessionDefaultsContextSelectionV1 | null;
+    }>;
 }>;
 
 export type SessionAuthoringFieldControlModel =
@@ -178,6 +189,10 @@ export type SessionAuthoringFieldControlModel =
         agentId: string;
         /** The Agent's contribution identity: it keys the Agent's default authentication. */
         agentIdentity: AgentExecutionTargetV1['identity'] | null;
+        agentTarget: AgentExecutionTargetV1;
+        agentTargetKey: string;
+        /** The Agent on the computer that will run it, while that computer's answer holds. */
+        machineAgent?: MachineAgent;
         connectedAccounts: readonly PluginProjectedAgentConnectedAccountPurposeV2[];
         unavailableNativeSignInServiceIds: readonly string[];
         context: SessionAuthoringConnectedServicesContext;
@@ -269,7 +284,8 @@ export type SessionAuthoringControlFacts = Readonly<{
     contextualDefaultAgentTarget?: AgentExecutionTargetV1 | null;
     /** The host is waiting for this Machine to say which Agents can run, to preselect one: nobody needs to choose yet. */
     defaultAgentPending?: boolean;
-    profiles?: ReadonlyArray<Readonly<{ id: string; label: string; subtitle?: string }>>;
+    /** `settings`: the work settings a preset brings, for a host that says which value counts. */
+    profiles?: ReadonlyArray<Readonly<{ id: string; label: string; subtitle?: string; settings?: LeveledSettingChoicesV1 }>>;
     /** The reader's Profiles setting; `false` means profiles are turned off, not merely absent. */
     /** The Account's profile read has not answered yet: an empty list is not an answer. */
     profilesLoading?: boolean;
@@ -738,6 +754,12 @@ export function resolveSessionAuthoringFieldControl(params: Readonly<{
                 kind: 'connectedServices',
                 agentId: selectedAgentTarget.agentId,
                 agentIdentity: selectedAgentTarget.target.identity,
+                agentTarget: selectedAgentTarget.target,
+                agentTargetKey: selectedAgentTarget.id,
+                // Only an answer that still holds says the Agent is signed out. A workflow step may inherit its account,
+                // and the workflow says itself which Agents wait for a sign-in.
+                ...(selectedAgentTarget.machineAgent && !selectedAgentTarget.machineAgent.stale && !facts.forWorkflowStep
+                    ? { machineAgent: selectedAgentTarget.machineAgent } : {}),
                 connectedAccounts: declarations,
                 unavailableNativeSignInServiceIds: resolveUnavailableNativeSignInServiceIds(
                     selectedAgentTarget.connectedToNativeSwitchUnsupported,

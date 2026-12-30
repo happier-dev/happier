@@ -115,7 +115,7 @@ async function scanSessionSelectorPages(
   return ambiguousSessionMatches(prefixMatches);
 }
 
-export async function resolveSessionIdOrPrefix(params: Readonly<{
+type ResolveSessionIdParams = Readonly<{
   reason: SessionSnapshotRefreshReason;
   credentials: StoredCredentials;
   idOrPrefix: string;
@@ -127,14 +127,30 @@ export async function resolveSessionIdOrPrefix(params: Readonly<{
   signal?: AbortSignal;
   /** Snapshot already bound to this exact Home; absence preserves released detail semantics. */
   serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
-}>): Promise<ResolveSessionIdResult> {
+}>;
+
+export function resolveSessionIdOrPrefix(params: ResolveSessionIdParams): Promise<ResolveSessionIdResult> {
+  return resolveSessionSelector(params);
+}
+
+export function resolveSessionIdForResume(
+  params: ResolveSessionIdParams,
+  readResumeDetail: typeof fetchSessionById,
+): Promise<ResolveSessionIdResult> {
+  return resolveSessionSelector(params, readResumeDetail);
+}
+
+async function resolveSessionSelector(
+  params: ResolveSessionIdParams,
+  readResumeDetail?: typeof fetchSessionById,
+): Promise<ResolveSessionIdResult> {
   params.signal?.throwIfAborted();
   const input = normalizeIdOrPrefix(params.idOrPrefix);
   if (!input) return { ok: false, code: 'session_not_found' };
 
-  // Prefer exact matches for long inputs, while retaining fallback tag and prefix resolution.
-  if (params.exact || input.length >= 12) {
-    const exact = await fetchSessionById({
+  // Resume also gives short exact IDs precedence over tags and prefixes.
+  if (params.exact || readResumeDetail || input.length >= 12) {
+    const exact = await (readResumeDetail ?? fetchSessionById)({
       reason: params.reason,
       token: params.credentials.token,
       sessionId: input,
@@ -167,7 +183,10 @@ export async function resolveSessionIdOrPrefix(params: Readonly<{
     if (indexedMatches.size === 1) {
       const rawSession = indexedMatches.values().next().value;
       if (rawSession) {
-        return { ok: true, sessionId: rawSession.id, rawSession };
+        // Resume needs the detail projection for runtime placement when opening owner metadata.
+        return readResumeDetail
+          ? { ok: true, sessionId: rawSession.id }
+          : { ok: true, sessionId: rawSession.id, rawSession };
       }
     }
     if (indexedMatches.size > 1) {

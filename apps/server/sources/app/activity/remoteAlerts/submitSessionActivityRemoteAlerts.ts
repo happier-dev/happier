@@ -81,6 +81,7 @@ export function resolveSessionActivityRemoteAlertDisposition(
     committedMessage?: ActivityRemoteAlertCommittedMessageV2,
     committedTurnId?: string,
     committedRequestId?: string,
+    committedRequestCreatedAt?: number,
 ): SessionActivityRemoteAlertDisposition {
     if (event === "directly_shared") return PERSONAL_ONLY_DISPOSITION;
     const alertEvent = resolveActivityRemoteAlertEventForPersonalEventV2(
@@ -88,6 +89,7 @@ export function resolveSessionActivityRemoteAlertDisposition(
         committedMessage,
         committedTurnId,
         committedRequestId,
+        committedRequestCreatedAt,
     );
     return alertEvent ? { kind: "alert", event: alertEvent } : NO_ALERT_EVENT_DISPOSITION;
 }
@@ -107,6 +109,7 @@ export type SubmitSessionActivityRemoteAlertsParams = Readonly<{
      * exactly one alert for one request, whichever leg observed it first.
      */
     committedRequestId?: string;
+    committedRequestCreatedAt?: number;
     /** Exact committed source witness; never dated from a later Session snapshot. */
     onceOccurrence?: PersonalFollowOnceOccurrenceV1;
     /** Terminal success supplements the existing ready producer only for an armed one-shot. */
@@ -162,6 +165,7 @@ export async function submitSessionActivityRemoteAlerts(
         params.committedMessage,
         params.committedTurnId,
         params.committedRequestId,
+        params.committedRequestCreatedAt,
     );
     // The exact source-backed Inbox effect does not require an OS-alert
     // transcript pointer. A successful turn may legitimately have no message.
@@ -170,6 +174,7 @@ export async function submitSessionActivityRemoteAlerts(
         ? { ...disposition.event, stalledOccurrence: params.stalledOccurrence } : disposition.event : null;
 
     const acceptedOnceAccountIds = new Set(params.acceptedOnceAccountIds ?? []);
+    const targets = new Set([...(params.targetAccountIds ?? []), ...acceptedOnceAccountIds]);
 
     const readDevices = async (accountIds: readonly string[]) => {
         const uniqueIds = [...new Set(accountIds)];
@@ -193,8 +198,10 @@ export async function submitSessionActivityRemoteAlerts(
         onceOccurrence: params.onceOccurrence,
         followEvent: params.followEvent,
         settledFinished: params.settledFinished,
-        targetAccountIds: [...new Set([...(params.targetAccountIds ?? []), ...acceptedOnceAccountIds])],
-    }, alertEvent !== null && !params.finishedOccurrence && !params.onceOccurrence && acceptedOnceAccountIds.size === 0 ? {
+        targetAccountIds: [...targets],
+    }, params.onceOnly && params.targetAccountIds ? {
+        narrowCandidates: async accountIds => accountIds.filter(accountId => targets.has(accountId)),
+    } : alertEvent !== null && !params.finishedOccurrence && !params.onceOccurrence && acceptedOnceAccountIds.size === 0 ? {
         narrowCandidates: async accountIds => {
             const eligibleAccountIds = params.sourceAccountId !== undefined || excluded.size > 0
                 ? accountIds.filter(accountId => accountId !== params.sourceAccountId && !excluded.has(accountId))

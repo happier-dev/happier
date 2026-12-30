@@ -78,6 +78,26 @@ describe('mounted file Find surface', () => {
         expect(remember).toHaveBeenLastCalledWith({ query: 'needle', open: true,
             options: { matchCase: false, regex: false }, line: 2 });
     });
+    it.each(['head', 'tail'] as const)('shows which loaded slice Find searched (%s)', async (slice) => {
+        const container = document.createElement('div'); document.body.appendChild(container);
+        const root = createRoot(container);
+        const page = (partial?: { slice: 'head' | 'tail'; length: number }) => <PluginSurfaceFocusEligibilityProvider active>
+            <FileViewerFindSurface surfaceId="file:partial" active content={{ path: 'a.ts', mode: 'file', text, partial }} initialFind={{ query: 'needle', open: true }}>
+                {() => null}
+            </FileViewerFindSurface>
+        </PluginSurfaceFocusEligibilityProvider>;
+        try {
+            await act(async () => { root.render(page({ slice, length: 2048 })); });
+            const note = () => container.querySelector('[data-testid="file-viewer-find.note"]');
+            expect(note()).not.toBeNull();
+            expect(note()?.textContent).toContain('2');
+            expect(note()?.textContent).toContain(slice === 'head' ? 'first' : 'last');
+            expect(container.querySelector('[data-testid="file-viewer-find.status"]')?.textContent).toContain('2');
+            await act(async () => { root.render(page()); });
+            expect(note()).toBeNull();
+        } finally { await act(async () => { root.unmount(); }); container.remove(); }
+    });
+
     it('rebuilds with the bar and query its last page left open, and says what it leaves behind', async () => {
         const remember = vi.fn();
         const openChange = vi.fn();

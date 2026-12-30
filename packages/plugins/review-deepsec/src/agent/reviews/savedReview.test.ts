@@ -31,6 +31,6 @@ it('preserves a native revalidation verdict and reason in the saved finding', ()
 
   expect(createDeepSecExecutionRunFactory().readSavedReview?.(document)).toMatchObject({
     reviewOutcome: 'partial',
-    findings: [{ filePath: 'src/settings.ts', startLine: 4, endLine: 6, summary: expect.stringContaining(revalidation) }],
+    findings: [{ filePath: 'src/settings.ts', startLine: 4, endLine: 4, summary: expect.stringContaining(revalidation) }],
   });
 });

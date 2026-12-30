@@ -1,0 +1,193 @@
+import { createHash, generateKeyPairSync } from 'node:crypto';
+import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { strToU8, zipSync } from 'fflate';
+import { afterEach, expect, it, vi } from 'vitest';
+
+import { OFFICE_EDITOR_PLUGIN_ID } from '../src/connection.js';
+import { openOfficeDocument } from '../src/openAction.js';
+import { officeEditorLaunch, officeEditorOutcome, type OfficeEditorOpenInput } from '../src/openContract.js';
+import { signWopiRequest } from './signWopiRequest.js';
+
+const destination = 'https://code.test/';
+const title = 'Team Collabora';
+const proofKey = '<proof-key modulus="AQ==" exponent="AQ==" oldmodulus="AQ==" oldexponent="AQ=="/>';
+function discovery({ ext = 'docx', host = 'code.test', proof = proofKey } = {}) {
+    return '<wopi-discovery><net-zone><app>' +
+        `<action name="edit" ext="${ext}" urlsrc="https://${host}/browser/cool.html?"/>` +
+        '</app></net-zone>' + proof + '</wopi-discovery>';
+}
+const docx = zipSync({
+    '[Content_Types].xml': strToU8('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+        '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'),
+    'word/document.xml': strToU8('<doc/>'),
+});
+
+function admitted(bytes = docx, provider = 'collabora', server = destination) {
+    const selection = { service: { pluginId: OFFICE_EDITOR_PLUGIN_ID, localId: provider }, accountId: 'connection' };
+    const digest = createHash('sha256').update(bytes).digest('hex');
+    const input: OfficeEditorOpenInput = {
+        source: { kind: 'workspaceFile', workspaceId: 'work', machineId: 'machine', path: 'Letter.docx' },
+        edition: { revision: 'workspace-file:' + bytes.byteLength + ':' + digest, sha256: digest },
+        parentOrigin: 'http://app.test', title, destination: server, selection,
+    };
+    const route = new AbortController();
+    const publish = vi.fn(async () => ({
+        url: 'https://private-route.test/', expiresAt: 12345, signal: route.signal, close: async () => route.abort(),
+    }));
+    const accept = vi.fn((_result: unknown) => route.abort('connector_exited'));
+    const replaceFile = vi.fn();
+    const checkout = vi.fn(async () => ({ readFiles: async () => [bytes], replaceFile }));
+    const update = vi.fn();
+    const connectedAccount = { account: selection, state: 'connected', connectedAccountBases: [server],
+        connectedAccountOrigins: [URL.canParse(server) ? new URL(server).origin : 'https://code.test'], displayName: title } as const;
+    const listAccounts = vi.fn<PluginInvocationContext['services']['connectedAccounts']['listAccounts']>();
+    listAccounts.mockResolvedValue({ status: 'complete', accounts: [connectedAccount] });
+    const context = {
+        signal: new AbortController().signal,
+        surface: 'ui',
+        requesterAccount: { accountId: 'guest' },
+        chosenMachine: { machineId: 'machine', installationId: 'owner-installation' },
+        operation: { accept, documentListener: { isRequesterCurrent: async () => true, publish }, update },
+        services: {
+            connectedAccounts: { listAccounts },
+            worktreeEnvironment: { admitCheckout: checkout },
+            fs: { getPluginDataDirectory: async () => '/unused-office-stage' },
+        },
+    } as unknown as PluginInvocationContext; // Only the real Open handler's OS and connected-account boundaries are supplied.
+    return { input, context, checkout, accept, publish, replaceFile, update, listAccounts, connectedAccount };
+}
+
+afterEach(() => vi.unstubAllGlobals());
+
+it('accepts a mounted Workspace edition and strips the launch from its route-stop outcome and progress', async () => {
+    const { input, context, accept, publish, update, replaceFile } = admitted();
+    vi.stubGlobal('fetch', async () => new Response(discovery()));
+    const result = await openOfficeDocument(input, context);
+    expect(publish).toHaveBeenCalledOnce();
+    expect(officeEditorLaunch.parse(accept.mock.calls[0]?.[0]).editorUrl).toContain('private-route.test');
+    expect(result).toEqual({ kind: 'stopped', edition: input.edition, lastSave: 'none', review: { title, destination } });
+    expect(JSON.stringify({ result, updates: update.mock.calls })).not.toContain('private-route.test');
+    expect(replaceFile).not.toHaveBeenCalled();
+});
+
+it.each([['Alice Kiln', 'Alice Kiln'], [undefined, 'Happier']])('signs what the person %s writes there as %s, never as their Account', async (authorName, shown) => {
+    const { input, context, accept, publish } = admitted();
+    const key = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const { n, e } = key.publicKey.export({ format: 'jwk' });
+    const [modulus, exponent] = [n!, e!].map(value => Buffer.from(value, 'base64url').toString('base64'));
+    const request = globalThis.fetch;
+    vi.stubGlobal('fetch', async () => new Response(discovery({
+        proof: `<proof-key modulus="${modulus}" exponent="${exponent}" oldmodulus="${modulus}" oldexponent="${exponent}"/>`,
+    })));
+    const asked = new Promise<unknown>((resolve, reject) => {
+        const stopRoute = accept.getMockImplementation()!;
+        accept.mockImplementation(result => {
+            const { editorUrl, form } = officeEditorLaunch.parse(result);
+            const url = new URL(new URL(editorUrl).searchParams.get('WOPISrc')!);
+            url.searchParams.set('access_token', form.access_token);
+            const [{ port }] = publish.mock.calls[0] as unknown as [{ port: number }];
+            void request('http://127.0.0.1:' + port + url.pathname + url.search, {
+                headers: { 'x-forwarded-host': url.host, ...signWopiRequest(key.privateKey, form.access_token, url.href) },
+            }).then(response => response.json()).then(resolve, reject).finally(() => stopRoute(result));
+        });
+    });
+    await openOfficeDocument({ ...input, ...(authorName ? { authorName } : {}) }, context);
+    expect(await asked).toMatchObject({ UserId: 'guest', UserFriendlyName: shown });
+});
+
+it('refuses a failed connection with the unchanged edition before publishing a route', async () => {
+    const { input, context, accept, publish, replaceFile } = admitted();
+    vi.stubGlobal('fetch', async () => { throw new TypeError('connection failed'); });
+    await expect(openOfficeDocument(input, context)).resolves.toEqual({
+        kind: 'refused', code: 'office_editor_discovery_unreachable', edition: input.edition, review: { title, destination },
+    });
+    expect(publish).not.toHaveBeenCalled();
+    expect(accept).not.toHaveBeenCalled();
+    expect(replaceFile).not.toHaveBeenCalled();
+});
+
+it('keeps the existing file admission refusal for a guest and never opens a route', async () => {
+    const { input, context, checkout, accept, publish } = admitted();
+    checkout.mockRejectedValue(new PluginError({ code: 'access_denied' }));
+    await expect(openOfficeDocument(input, context)).rejects.toMatchObject({ code: 'access_denied' });
+    expect(publish).not.toHaveBeenCalled();
+    expect(accept).not.toHaveBeenCalled();
+});
+
+it('keeps the typed refusal for an already-saved unsupported editor connection', async () => {
+    const { input, context, checkout, accept, publish } = admitted(docx, 'onlyoffice');
+    await expect(openOfficeDocument(input, context)).resolves.toEqual({
+        kind: 'refused', code: 'office_editor_provider_unavailable', edition: input.edition, review: { title, destination },
+    });
+    expect(checkout).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+    expect(accept).not.toHaveBeenCalled();
+});
+
+it.each([
+    ['https://private:fixture@code.test/', 'http://app.test', 'office_editor_destination_invalid'],
+    [destination, 'https://app.test/path', 'office_editor_parent_origin_invalid'],
+    [destination, 'https://code.test', 'office_editor_same_origin_refused'],
+])('reports the address refusal for %s and parent %s without echoing either', async (server, parentOrigin, code) => {
+    const { input, context } = admitted(docx, 'collabora', server);
+    await expect(openOfficeDocument({ ...input, parentOrigin }, context)).resolves.toEqual({
+        kind: 'refused', code, edition: input.edition, review: { title, destination: 'Unavailable' },
+    });
+});
+
+it('preserves the account owner refusal code without exposing its diagnostic message', async () => {
+    const { input, context, listAccounts } = admitted();
+    const code = 'plugin_connected_account_binding_unavailable';
+    listAccounts.mockRejectedValue(new PluginError({ code, message: 'private account diagnostic' }));
+    expect(officeEditorOutcome.parse(await openOfficeDocument(input, context))).toEqual({
+        kind: 'refused', code, edition: input.edition, review: { title, destination },
+    });
+});
+
+it.each([
+    ['different server', 'office_editor_account_not_connected'],
+    ['reconnect', 'office_editor_account_reconnect_required'],
+    ['multiple', 'office_editor_account_ambiguous'],
+] as const)('reports the account refusal for %s', async (scenario, code) => {
+    const { input, context, listAccounts, connectedAccount } = admitted();
+    const accounts = scenario === 'different server'
+        ? [{ ...connectedAccount, connectedAccountBases: ['https://other.test/'], connectedAccountOrigins: ['https://other.test'] }]
+        : scenario === 'reconnect'
+            ? [{ ...connectedAccount, state: 'reconnectRequired' as const }]
+            : [connectedAccount, { ...connectedAccount, account: { ...connectedAccount.account, accountId: 'other' } }];
+    listAccounts.mockResolvedValue({ status: 'complete', accounts });
+    await expect(openOfficeDocument(input, context)).resolves.toMatchObject({
+        kind: 'refused', code, edition: input.edition,
+    });
+});
+
+it.each([
+    [503, '', 'office_editor_discovery_http_error'],
+    [200, '<html/>', 'office_editor_discovery_unavailable'],
+    [200, discovery({ proof: '' }), 'office_editor_discovery_proof_missing'],
+    [200, discovery({ ext: 'xlsx' }), 'office_editor_discovery_format_unavailable'],
+    [200, discovery({ host: 'different.test' }), 'office_editor_discovery_host_mismatch'],
+])('reports discovery HTTP %s, body %s, as %s without opening a route', async (status, body, code) => {
+    const { input, context, accept, publish, replaceFile } = admitted();
+    vi.stubGlobal('fetch', async () => new Response(body, { status }));
+    expect(officeEditorOutcome.parse(await openOfficeDocument(input, context))).toEqual({
+        kind: 'refused', code, edition: input.edition, review: { title, destination },
+    });
+    expect(publish).not.toHaveBeenCalled();
+    expect(accept).not.toHaveBeenCalled();
+    expect(replaceFile).not.toHaveBeenCalled();
+});
+
+it('refuses HTTP for the editor server before it discovers or publishes a route', async () => {
+    const { input, context, publish, accept, replaceFile } = admitted(docx, 'collabora', 'http://code.test/');
+    const discover = vi.fn(async () => new Response(''));
+    vi.stubGlobal('fetch', discover);
+    await expect(openOfficeDocument(input, context)).resolves.toMatchObject({
+        kind: 'refused', code: 'office_editor_https_required', edition: input.edition,
+    });
+    expect(discover).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+    expect(accept).not.toHaveBeenCalled();
+    expect(replaceFile).not.toHaveBeenCalled();
+});

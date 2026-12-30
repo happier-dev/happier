@@ -230,7 +230,11 @@ export function createCliConnectedServiceAction(params: Readonly<{
           ? sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain', payload, randomBytes })
           : sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee', payload, material: current.material, writePolicy: current.admittedWritePolicy, randomBytes });
       },
-      createSavedSecretResourceId: randomUUID,
+      async createSavedSecretResourceId() {
+        const current = await resolveCredentialStorage();
+        const { allocateSavedSecretResourceIdForOperation } = await import('@/settings/secrets/hydrateSavedSecretCatalog');
+        return allocateSavedSecretResourceIdForOperation(params.credentials, current.mode);
+      },
       prepareAccountCredentialSecretRotations: async ({ secrets }) => {
         const { prepareOwnedSavedSecretCredentialRotationsForOperation } = await import('@/settings/secrets/personalSavedSecretActionHost');
         return prepareOwnedSavedSecretCredentialRotationsForOperation({ credentials: params.credentials, secrets, serverHttpBaseUrl, signal,
@@ -433,9 +437,13 @@ export function createCliConnectedServiceAction(params: Readonly<{
           const catalog = { status: 'ready' as const, revision: result.revision, record: { key: 'purposes' as const, value } };
           if (params.operationContext) await params.operationContext.commitConnectedAccountCatalog({ key: 'purposes', catalog });
           else {
-            const [{ commitActiveConnectedAccountCatalog }, { resolveAccountSettingsScopeKey }] = await Promise.all([import("@/settings/accountSettings/activeAccountSettingsSnapshot"), import("@/settings/accountSettings/accountSettingsScopeKey")]);
+            const [{ commitActiveConnectedAccountCatalog }, { resolveAccountSettingsScopeKey }, { connectedAccountStartIdentity }] = await Promise.all([
+              import('@/settings/accountSettings/activeAccountSettingsSnapshot'),
+              import('@/settings/accountSettings/accountSettingsScopeKey'),
+              import('@/settings/connectedAccounts/purposeCatalogStartControl'),
+            ]);
             commitActiveConnectedAccountCatalog({ scopeKey: resolveAccountSettingsScopeKey(params.credentials), lifetimeToken,
-            key: 'purposes', catalog });
+              key: 'purposes', catalog, startIdentity: connectedAccountStartIdentity(params.credentials) });
           }
         } catch {
           // An acknowledged effect is not a failed mutation when its private

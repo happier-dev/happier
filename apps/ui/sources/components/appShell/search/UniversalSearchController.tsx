@@ -294,6 +294,7 @@ export type UniversalSearchControllerProps = Readonly<{
     commands: readonly Command[];
     /** An imperative modal receives the opener captured by its retained Workspace owner. */
     openWorkspaceFile?: ReturnType<typeof useWorkspaceFileOpener>['open'];
+    navigateToSession?: ReturnType<typeof useNavigateToSession>;
     /** P7/PAGE supplies the existing active document holder; Search never loads a second document. */
     symbols?: WorkspaceSymbolSearchInput;
     initialQuery?: string;
@@ -407,7 +408,8 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
         pluginAccount.lifetime,
         pluginAccount.revision,
     );
-    const navigateToSession = useNavigateToSession();
+    const inheritedNavigateToSession = useNavigateToSession();
+    const navigateToSession = props.navigateToSession ?? inheritedNavigateToSession;
     const paneContext = useOptionalAppPaneContext();
     const router = useRouter();
     const openProject = useOpenProject();
@@ -1105,9 +1107,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
         accountLifetime: selectedCredentialIsCurrent ? selectedCredentialBinding : null,
         matcher: replaceMatcher, unsavedPaths,
     });
-    useReplaceUndoOnClose(replaceModel, replaceModel.undoOnClose
-        ? machineNameById.get(replaceModel.undoOnClose.machineId) ?? t('universalSearch.thisMachine')
-        : machineLabel);
+    useReplaceUndoOnClose(replaceModel, machineNameById);
     const reviewActive = replaceMatcher !== null;
     const commits = React.useMemo<UniversalSearchSource>(() => {
         // An offline folder is said once, under Text in files (lab ST "Machine offline"); this group steps aside.
@@ -1618,13 +1618,13 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                             });
                         },
                         navigateToSession: (sessionId, options) => {
-                            const { find, ...destination } = options ?? {};
+                            const { find, query, ...destination } = options ?? {};
                             return openChatWithFindSeed({
                                 handoff: paneContext?.fileFindSeedHandoff,
                                 destination: { sessionId, serverId: destination.serverId ?? '' }, seed: find,
                                 // The destination owns launch custody after Search dismisses.
                                 authority: paneContext?.fileFindSeedAccountBindings.get(resolveServerProfileScopeIdForIdentifier(destination.serverId)),
-                                open: () => navigateToSession(sessionId, destination),
+                                query, open: routeQuery => navigateToSession(sessionId, { ...destination, query: routeQuery }),
                             });
                         },
                         push: (path) => { router.push(path as never); },

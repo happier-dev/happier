@@ -1,5 +1,5 @@
 import '@happier-dev/protocol/workflows/workflowV1';
-import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -8,7 +8,12 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () => (
     import('@/plugins/projection/registry/builtIn/locators.testkit')
 ));
-import { ExternalSessionsCandidatesListResponseSchema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
+import {
+    ExternalSessionLinkEnsureResponseSchema,
+    ExternalSessionsCandidatesListResponseSchema,
+    ExternalSessionTranscriptPageResponseSchema,
+    ExternalSessionTranscriptReadAfterResponseSchema,
+} from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { resolveBuiltInContributions } from '@/plugins/projection/registry/resolveBuiltInContributions';
@@ -18,8 +23,9 @@ import { registerMachineExternalSessionsRpcHandlers } from '@/api/machine/rpcHan
 import { resolveExternalSessionSourceSurface } from './providerOpsResolution';
 import { mergeConversationSearchHits } from '../../../../../ui/sources/sync/domains/search/mergeConversationSearchHits';
 import type { ConversationSearchHit } from '../../../../../ui/sources/sync/domains/search/searchConversations';
+import { readExternalSessionLink } from '../../../../../ui/sources/sync/domains/session/external/readExternalSessionLink';
 
-const fixture = vi.hoisted(() => ({ activeServerDir: '', nativeUnavailable: false, statCostMs: 0, nowMs: 0 }));
+const fixture = vi.hoisted(() => ({ activeServerDir: '', nativeUnavailable: false, statCostMs: 0, nowMs: 0, linkedMetadata: undefined as unknown }));
 // Model slow native discovery at the filesystem boundary, retaining real files,
 // codecs, cursor production, registration, host admission and response schemas.
 vi.mock('node:fs/promises', async (original) => {
@@ -56,10 +62,23 @@ vi.mock('@/api/client/accountEncryptionCurrentness', async (original) => ({
     ...await original<typeof import('@/api/client/accountEncryptionCurrentness')>(),
     fetchAccountEncryptionCurrentnessFromServer: async () => ({ mode: 'plain' as const }),
 }));
-vi.mock('@/session/transport/http/sessionsHttp', async (original) => ({
-    ...await original<typeof import('@/session/transport/http/sessionsHttp')>(),
-    lookupSessionsByTags: async ({ tags }: { tags: readonly string[] }) => ({ state: 'available' as const, tags, sessions: [] }),
+vi.mock('@/api/client/connectedServiceCredentialApi', async (original) => ({
+    ...await original<typeof import('@/api/client/connectedServiceCredentialApi')>(),
+    fetchAccountEncryptionCurrentness: async () => ({ mode: 'plain' as const }),
 }));
+vi.mock('@/session/transport/http/sessionsHttp', async (original) => {
+    const actual = await original<typeof import('@/session/transport/http/sessionsHttp')>();
+    const { createSessionRecordFixture } = await import('@/testkit/backends/sessionFixtures');
+    return {
+        ...actual,
+        fetchSessionsPage: async () => ({ sessions: [], nextCursor: null, hasNext: false }),
+        lookupSessionsByTags: async ({ tags }: { tags: readonly string[] }) => ({ state: 'available' as const, tags, sessions: [] }),
+        getOrCreateSessionByTag: async ({ metadata }: Parameters<typeof actual.getOrCreateSessionByTag>[0]) => {
+            fixture.linkedMetadata = metadata;
+            return { session: createSessionRecordFixture({ id: 'linked-profile-a', encryptionMode: 'plain', currentStorageState: 'machine_only' }), created: true };
+        },
+    };
+});
 vi.mock('node:fs', async (original) => {
     const actual = await original<typeof import('node:fs')>();
     return createBundledPluginPublicationFsFixture(actual);
@@ -188,6 +207,107 @@ describe('Codex History source RPC', () => {
             expect(merged[0]).toBe(hits[0]);
         } finally {
             await registration?.dispose();
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('reopens the linked Codex profile after append and rewrite with a newer same-title profile present', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-codex-linked-profiles-'));
+        const target = { machineId: 'fixture-machine', agentId: 'codex' };
+        const source = (connectedServiceProfileId: string) => ({
+            kind: 'codexHome', home: 'connectedService', connectedServiceId: 'openai-codex', connectedServiceProfileId,
+        } as const);
+        const title = 'An ordinary title';
+        const row = (timestamp: string, type: string, payload: object) => JSON.stringify({ timestamp, type, payload }) + '\n';
+        const message = (timestamp: string, role: 'user' | 'assistant', text: string) => row(timestamp, 'response_item', {
+            type: 'message', role, content: [{ type: role === 'user' ? 'input_text' : 'output_text', text }],
+        });
+        const firstAt = '2026-10-15T10:00:00.000Z';
+        const nextAt = '2026-10-15T10:00:01.000Z';
+        const createRollout = async (profile: string, id: string, timestamp: string, answer: string) => {
+            const admitted = await resolveExternalSessionSourceSurface('codex', source(profile), { activeServerDir: fixture.activeServerDir });
+            if (!admitted.ok || typeof admitted.source.homePath !== 'string') throw new Error('Expected native connected home');
+            const dir = join(admitted.source.homePath, 'sessions', '2026', '10', '15');
+            await mkdir(dir, { recursive: true });
+            const path = join(dir, `rollout-${timestamp.slice(0, 19).replaceAll(':', '-')}-${id}.jsonl`);
+            const header = row(timestamp, 'session_meta', { id, timestamp, cwd: '/repo', source: 'cli' });
+            await writeFile(path, header + message(timestamp, 'user', title) + message(timestamp, 'assistant', answer));
+            return { path, header };
+        };
+        const open = () => {
+            const rpc = new RpcHandlerManager({ scopePrefix: target.machineId, encryptionMode: 'plain' });
+            return {
+                registration: registerMachineExternalSessionsRpcHandlers({ rpcHandlerManager: rpc }),
+                call: (method: string, params: object) => rpc.handleRequest({
+                    method: `${target.machineId}:daemon.externalSessions.${method}`, timeoutMs: null, params: { ...target, ...params },
+                }),
+            };
+        };
+        let client: ReturnType<typeof open> | undefined;
+        try {
+            fixture.activeServerDir = join(root, 'server');
+            fixture.linkedMetadata = undefined;
+            fixture.nativeUnavailable = true;
+            vi.stubEnv('HOME', root);
+            vi.stubEnv('CODEX_HOME', undefined);
+            const a = '019a1234-1234-7123-8123-123456789abc';
+            const b = '019a1234-1234-7123-8123-123456789abd';
+            const rolloutA = await createRollout('a', a, firstAt, 'Original answer in A');
+            await createRollout('b', b, nextAt, 'Independent answer in B');
+            client = open();
+            const candidates = ExternalSessionsCandidatesListResponseSchema.parse(await client.call('candidates.list', {
+                source: source('a'), searchTarget: 'content', searchTerm: title,
+            }));
+            expect(candidates).toMatchObject({ ok: true, candidates: [{ remoteSessionId: a }] });
+            const candidate = candidates.ok ? candidates.candidates[0] : undefined;
+            if (!candidate) throw new Error('Expected candidate from profile A');
+            const linked = ExternalSessionLinkEnsureResponseSchema.parse(await client.call('link.ensure', {
+                source: source('a'), remoteSessionId: candidate.remoteSessionId, linkData: candidate.linkData,
+            }));
+            expect(linked).toMatchObject({ ok: true, sessionId: 'linked-profile-a' });
+            const link = readExternalSessionLink(fixture.linkedMetadata);
+            expect(link).toMatchObject({ remoteSessionId: a, source: { connectedServiceProfileId: 'a' } });
+            if (!link) throw new Error('Expected the persisted link');
+
+            const readPage = async (remoteSessionId: string, requestedSource: typeof link.source) => {
+                if (!client) throw new Error('Expected machine RPC');
+                const page = ExternalSessionTranscriptPageResponseSchema.parse(await client.call('transcript.page', {
+                    remoteSessionId, source: requestedSource, direction: 'older',
+                }));
+                if (!page.ok) throw new Error(JSON.stringify(page));
+                return page;
+            };
+            const readAfter = async (cursor: string) => {
+                if (!client) throw new Error('Expected machine RPC');
+                return ExternalSessionTranscriptReadAfterResponseSchema.parse(await client.call('transcript.readAfter', {
+                    remoteSessionId: link.remoteSessionId, source: link.source, cursor,
+                }));
+            };
+            const before = await readPage(link.remoteSessionId, link.source);
+            expect(before.items).toHaveLength(2);
+            expect(JSON.stringify(before.items)).toContain('Original answer in A');
+            if (!before.tailCursor) throw new Error('Expected the original tail cursor');
+            await appendFile(rolloutA.path, message(nextAt, 'assistant', 'Appended answer in A'));
+            const appended = await readAfter(before.tailCursor);
+            expect(appended).toMatchObject({ ok: true, truncated: false, items: [expect.any(Object)] });
+            if (!appended.ok || !appended.nextCursor) throw new Error('Expected appended tail cursor');
+            expect(JSON.stringify(appended.items)).toContain('Appended answer in A');
+            expect(await readAfter(appended.nextCursor)).toMatchObject({ ok: true, items: [], truncated: false });
+
+            await writeFile(rolloutA.path, rolloutA.header + message(nextAt, 'user', title) + message(nextAt, 'assistant', 'Rewritten answer in A'));
+            await client.registration.dispose();
+            client = open();
+            expect(await readAfter(appended.nextCursor)).toMatchObject({ ok: true, items: [], truncated: true });
+            const reopened = await readPage(link.remoteSessionId, link.source);
+            const independent = await readPage(b, source('b'));
+            expect(reopened.items).toHaveLength(2);
+            expect(JSON.stringify(reopened.items)).toContain('Rewritten answer in A');
+            expect(JSON.stringify(reopened.items)).not.toMatch(/Original answer in A|Appended answer in A|Independent answer in B/);
+            expect(independent.items).toHaveLength(2);
+            expect(JSON.stringify(independent.items)).toContain('Independent answer in B');
+        } finally {
+            fixture.linkedMetadata = undefined;
+            await client?.registration.dispose();
             await rm(root, { recursive: true, force: true });
         }
     });

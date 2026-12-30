@@ -164,9 +164,12 @@ it.each([
           node.props.testID === 'newApp.code.address' &&
           typeof node.props.onChangeText === 'function',
       )[0]!;
-    await act(async () => {
-      field().props.onChangeText(address);
-    });
+    await act(async () => { field().props.onChangeText('invoices'); });
+    await act(async () => { field().props.onSubmitEditing(); });
+    expect(screen.findByTestId('newApp.code:source-invoices')).not.toBeNull();
+    expect(field().props.error).toBeFalsy();
+    expect(asked).toEqual([]);
+    await act(async () => { field().props.onChangeText(address); });
     await act(async () => {
       field().props.onSubmitEditing();
     });

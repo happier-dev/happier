@@ -1,6 +1,7 @@
 import * as React from 'react';
-import { Platform, View } from 'react-native';
+import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
+import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import {
     communityIndexCatalogUrlV1,
     communityStoreListingPageUrlV1,
@@ -10,20 +11,20 @@ import {
 } from '@happier-dev/protocol/registries';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { buildStoreListingRoute, storeListingRoutePath } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
+import { buildStoreListingRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { storeListingShareUrl } from '../storeListingShareUrl';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { Modal } from '@/modal';
 import { readHomeCommunityIndexUrl, useHomeCommunitySource } from '@/registries/homeCommunitySource';
-import { APP_HAPPIER_COMMUNITY_SOURCE, listAppRegistrySources } from '@/registries/appRegistrySources';
+import { listAppRegistrySources } from '@/registries/appRegistrySources';
 import type { StorePublishDestination } from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import type { PromptLibraryCatalogValueSnapshot } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
 import { usePromptLibraryCatalogSelection } from '@/sync/store/usePromptLibraryCatalog';
 import { t } from '@/text';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
-import { resolveAppUrlProtocol } from '@/utils/url/appScheme';
 import { openExternalUrl } from '@/utils/url/openExternalUrl';
 
 function publicationIndexEndpoint(destination: StorePublishDestination): string | undefined {
@@ -42,7 +43,7 @@ type Publication = Readonly<{
 export function usePublishedListingTarget(publication: Publication | null) {
     const { destination, listingKind, slug, version } = publication ?? {};
     const endpoint = destination && publicationIndexEndpoint(destination);
-    const website = endpoint !== undefined && communityIndexCatalogUrlV1(endpoint) === APP_HAPPIER_COMMUNITY_SOURCE.url;
+    const website = endpoint !== undefined && communityIndexCatalogUrlV1(endpoint) === communityIndexCatalogUrlV1(HAPPIER_CLOUD_ORIGIN);
     const homeCommunitySource = useHomeCommunitySource(destination?.scope ?? null, endpoint !== undefined && !website);
     const selectSource = React.useCallback((snapshot: PromptLibraryCatalogValueSnapshot<'registry-sources'>) => {
         if (!endpoint || !snapshot.value || !listingKind) return undefined;
@@ -95,15 +96,7 @@ export function StorePublishedListingActions(props: Readonly<{
         {canCopy ? <RoundButton display={display} title={t(copied ? 'shareSheet.linkCopied' : 'shareSheet.copyLink')}
             leading={<Icon name={copied ? 'check' : 'link'} size={ICON_SIZE.xs} color={theme.colors.text.secondary} />}
             testID={`${testIDPrefix}.copyLink`} action={async () => {
-                let href: string;
-                if (target.kind === 'website') {
-                    href = target.href;
-                } else {
-                    const path = storeListingRoutePath(target.route);
-                    const origin = Platform.OS === 'web' && globalThis.location?.origin;
-                    href = origin && origin !== 'null' ? new URL(path, origin).href : `${resolveAppUrlProtocol()}//${path}`;
-                }
-                const success = await copy(href);
+                const success = await copy(target.kind === 'website' ? target.href : storeListingShareUrl(target.route));
                 setCopied(success);
                 if (!success) Modal.alert(t('common.error'), t('shareSheet.copyLinkFailed'));
             }} /> : null}

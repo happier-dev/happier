@@ -296,6 +296,56 @@ function daemonResponse(record: ReturnType<typeof fixture>) {
 }
 
 describe('Artifact selected handle lease', () => {
+    it('opens the exact bundled directory without reading files and reads only declared bytes on demand', async () => {
+        const current = fixture(true);
+        const store = createPluginAccountAvailabilityReaderStore();
+        store.replace({ scope, snapshot: current.snapshot });
+        const reads: string[] = [];
+        const corruptedPath = current.graph.files.find(({ relativePath }) => relativePath !== current.graph.entry)!.relativePath;
+        const corruptedBytes = new Uint8Array(current.bytesByPath.get(corruptedPath)!);
+        corruptedBytes[0] ^= 0x01;
+        const { createBundledPluginUiAppExactArtifactSourceFromInventory } = await import('./bundledAppExactArtifactSource');
+        const source = createBundledPluginUiAppExactArtifactSourceFromInventory({
+            inventory: [{
+                pluginId: slot.pluginId,
+                artifactId: current.artifact.artifactId,
+                tier: slot.tier,
+                digest: current.artifact.digest,
+                releaseVersion: current.artifact.releaseVersion,
+                artifactGraph: current.graph,
+                files: current.graph.files.map(({ relativePath }) => ({ relativePath, asset: relativePath })),
+            }],
+            readBundledAssetBytes: async (asset) => {
+                if (typeof asset !== 'string') throw new Error('Expected file path');
+                reads.push(asset);
+                if (asset === corruptedPath) return corruptedBytes;
+                return current.bytesByPath.get(asset) ?? null;
+            },
+        });
+        const acquired = await acquirePluginSelectedArtifactLease({
+            reader: store.bind(scope), slot, artifactGraph: current.graph, sources: [source],
+            readAppExactOnDemand: true,
+        });
+        if (acquired.kind !== 'available') throw new Error(acquired.code);
+        expect(reads).toEqual([]);
+        await expect(acquired.lease.readFile('outside.js')).resolves.toMatchObject({
+            kind: 'unavailable', code: 'artifact_file_not_declared',
+        });
+        await expect(acquired.lease.readFile(current.graph.entry)).resolves.toMatchObject({
+            kind: 'available', bytes: current.bytesByPath.get(current.graph.entry),
+        });
+        expect(reads).toEqual([current.graph.entry]);
+
+        await expect(acquired.lease.readFile(corruptedPath)).resolves.toMatchObject({
+            kind: 'unavailable', code: 'artifact_source_integrity_invalid',
+        });
+        acquired.lease.dispose();
+        await expect(acquired.lease.readFile(corruptedPath)).resolves.toMatchObject({
+            kind: 'unavailable', code: 'artifact_lease_revoked',
+        });
+        expect(reads).toEqual([current.graph.entry, corruptedPath]);
+    });
+
     it.each(['appExact', 'persistentCache', 'daemon', 'accountHosted'] as const)(
         'hashes only external ingress when loading %s bytes, including a changed selected graph',
         async (kind) => {

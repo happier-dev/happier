@@ -145,6 +145,46 @@ describe('public PageHeader composition', () => {
     }
   });
 
+  it('keeps focus on a source link as completion adds a fact and the facts wrap', async () => {
+    const context = createSurfaceContext();
+    const hostApi = createHostApiStub(context);
+    const open = () => {};
+    const header = (finished: boolean) => <PluginUiProvider hostApi={hostApi} context={context}>
+      <HappierPageHeader testID="run" title="Publish" meta={[
+        { key: 'started', text: 'Started at 10:00', testID: 'started' },
+        { key: 'source', text: 'Source session', onPress: open, testID: 'source' },
+        ...(finished ? [{ key: 'finished', text: 'Finished at 10:10', testID: 'finished' }] : []),
+      ]} />
+    </PluginUiProvider>;
+    const view = mountThroughReactNativeWeb(header(false));
+    try {
+      const fact = (id: string) => view.container.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
+      const link = fact('source').querySelector<HTMLElement>('[role="link"]')!;
+      act(() => link.focus());
+      expect(document.activeElement).toBe(link);
+
+      await view.render(header(true));
+      expect(document.activeElement).toBe(link);
+      const lineRoom = fact('source').parentElement!.parentElement!;
+      const layout = (node: HTMLElement, width: number, y = 0) => act(() => {
+        const handler = Reflect.get(node, '__reactLayoutHandler') as (event: HappierLayoutChangeEvent) => void;
+        handler({ nativeEvent: { layout: { x: 0, y, width, height: 20 } } });
+      });
+      // Supply the viewport geometry at the DOM boundary that jsdom does not lay out.
+      for (const [id, top] of [['started', 0], ['source', 0], ['finished', 20]] as const) {
+        const node = fact(id);
+        Object.defineProperties(node, { offsetTop: { get: () => top }, offsetHeight: { get: () => 20 } });
+        layout(node, 85);
+      }
+      layout(lineRoom, 180);
+      expect(fact('source').querySelector('[role="link"]')).toBe(link);
+      expect(document.activeElement).toBe(link);
+      const separator = (id: string) => [...fact(id).children].find(node => node.textContent === '·')!;
+      expect(getComputedStyle(separator('started')).opacity).not.toBe('0');
+      expect(getComputedStyle(separator('source')).opacity).toBe('0');
+    } finally { view.unmount(); }
+  });
+
   it('moves a hanging header\'s controls after the identity once they would squeeze out the name', () => {
     const context = createSurfaceContext();
     const view = mountThroughReactNativeWeb(<PluginUiProvider hostApi={createHostApiStub(context)} context={context}>

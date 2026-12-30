@@ -13,6 +13,7 @@ import { readAdmittedHomeCloudOwnerMetadata } from './homeCloudOwnerMetadata';
 import { projectHomeCloudActionContext, type HomeCloudRequester } from './homeCloudRequester';
 import { readHomeCloudRunningTurns } from './homeCloudTurnPort';
 import { prepareAdmittedHomeCloudRuntime, readRetainedHomeCloudSelection } from './prepareAdmittedHomeCloudRuntime';
+import { recoverAdmittedHomeCloudStart } from './retryAdmittedHomeCloudStart';
 import type { OpenHomeCloudPublisher } from './registerAdmittedHomeCloudPublisher';
 
 /** Reopen after Session admission using the committed Session's runtime and credential selection. */
@@ -21,6 +22,7 @@ export async function reopenAdmittedHomeCloudSession(params: Readonly<{
     requester: HomeCloudRequester;
     context: ActionExecutorContext;
     manager: Readonly<{ sessionId: string }> | null;
+    continuingAdmittedBrokerWork?: true;
     signal: AbortSignal;
     openPublisher: OpenHomeCloudPublisher;
     reportCleanupFailure(error: unknown): void;
@@ -45,6 +47,9 @@ export async function reopenAdmittedHomeCloudSession(params: Readonly<{
         return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${SESSION_OPEN_ACTION_ID_V1}`,
             details: { cause: 'action_scope_restricted' } } as const;
     }
+    const opened = { ok: true, result: { ok: true, status: 'opened', sessionId, serverId: homeId,
+        address: { sessionId, serverId: homeId } } } as const;
+    if (!metadata.active && await recoverAdmittedHomeCloudStart({ ...params, metadata })) return opened;
     const selection = readRetainedHomeCloudSelection(metadata.ownerEnvelope.v, metadata.hasTurn);
     if (!selection) throw new PluginError({ code: 'target_unavailable', effectAttempted: false });
     const [runningTurn] = !metadata.active && metadata.runningTurnId
@@ -52,16 +57,24 @@ export async function reopenAdmittedHomeCloudSession(params: Readonly<{
         : [];
     const prepared = await prepareAdmittedHomeCloudRuntime({
         ...selection, ownerAccountId, signal, reportCleanupFailure,
+        accountEncryptionMode: metadata.accountEncryptionMode,
+        continuingAdmittedBrokerWork: params.continuingAdmittedBrokerWork,
     });
     // The publisher owns the prepared Agent when Open starts, including on failure.
     const stop = readSessionExplicitStopV1FromMetadata(runtimeMetadata);
     await params.openPublisher({
         placement, expectedPublisherGeneration: metadata.publisherGeneration, prepared,
-        metadata, requester, openSignal: signal, runningTurn,
+        metadata, requester, openSignal: signal,
+        runningTurn: runningTurn && { turnId: runningTurn.turnId, agentTurnId: runningTurn.agentTurnId },
         ...(stop && 'requestId' in stop ? { resumedStopRequestId: stop.requestId } : {}),
     });
-    return { ok: true, result: { ok: true, status: 'opened', sessionId, serverId: homeId,
-        address: { sessionId, serverId: homeId } } } as const;
+    return opened;
+}
+
+/** The saved Pending row outlives the HTTP request that released it. */
+export function scheduleIdleHomeCloudWake(params: Omit<Parameters<typeof wakeIdleHomeCloudSession>[0], 'signal'>): void {
+    const { signal } = new AbortController();
+    void wakeIdleHomeCloudSession({ ...params, signal, context: { ...params.context, signal } }).catch(params.reportCleanupFailure);
 }
 
 /**
@@ -102,7 +115,10 @@ export async function wakeIdleHomeCloudSession(
     }
 
     async function sayWhyItWaits(why: Pick<Parameters<typeof blockPendingDelivery>[0], 'reason' | 'runtimeIssueV1'>) {
-        const result = await blockPendingDelivery({ actorUserId: ownerAccountId, sessionId, localId: params.localId, ...why });
+        const result = await blockPendingDelivery({
+            actorUserId: ownerAccountId, sessionId, localId: params.localId, onlyIfUnclaimed: true, ...why,
+        });
+        if (!result.ok && (result.error === 'delivery-settlement-conflict' || result.error === 'not-found')) return;
         await publishBlockedPendingDelivery({ actorUserId: ownerAccountId, sessionId, result });
         if (!result.ok) throw new PluginError({ code: result.error, effectAttempted: false });
     }

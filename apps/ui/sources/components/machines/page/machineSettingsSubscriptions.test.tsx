@@ -1,9 +1,10 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { decodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
+import { MachineUpdateMetadataRequestSchema } from '@happier-dev/protocol/machines/metadataUpdate';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { machineIsolationMetadataFieldV1, mutateMachineIsolationV1 } from '@happier-dev/protocol/machines/machineIsolationPolicyV1';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
-import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createMachineFixture, renderScreen, standardCleanup, waitForTestEvent } from '@/dev/testkit';
@@ -26,6 +27,9 @@ function MachineThisMachineSection(props: Parameters<typeof useMachineThisMachin
     summarized = useMachineThisMachineSummaries(props);
     return null;
 }
+const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+const { Switch } = await import('@/components/ui/forms/Switch');
+const { resolveEffectiveWindowsRemoteSessionLaunchMode } = await import('@/sync/domains/session/spawn/windowsRemoteSessionLaunchMode');
 const { MachineWindowsLaunchSection } = await import('../windows/MachineWindowsLaunchSection');
 const { MachineTerminalSettingsSection } = await import('../terminal/MachineTerminalSettingsSection');
 const { MachineComputerUseSection } = await import('../computer/MachineComputerUseSection');
@@ -33,6 +37,7 @@ const { MachineInstallablesSection } = await import('../installables/MachineInst
 const { MachineRolesSection } = await import('../security/MachineRolesSection');
 const { MachineIsolationPage } = await import('../security/isolation/MachineIsolationPage');
 const { MachineIsolationPageView } = await import('../security/isolation/MachineIsolationPageView');
+const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
 const { Modal } = await import('@/modal');
 const { t } = await import('@/text');
 const { MachineToolRow } = await import('../installables/MachineToolRow');
@@ -79,6 +84,53 @@ describe('Machine settings subscriptions', () => {
             await act(async () => { await findControl()?.onValueChange(!value); });
             await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith(expect.any(String), t('actionConfirmations.turnedOffUnnamedMessage')));
             expect(findControl()?.value).toBe(value);
+        } finally { await screen.unmount(); }
+    });
+
+    it('waits for an available Windows launch mode before writing a Machine override', async () => {
+        const machine = createHydratedPlainMachineFixture({ id: 'windows-shop', accountId: 'account-a', machine: {
+            isShared: false, active: true, activeAt: Date.now(),
+            metadata: { ...createMachineFixture().metadata!, platform: 'win32' },
+        } });
+        const inheritedMode = 'windows_terminal';
+        const writes: unknown[] = [];
+        await account.restore({ currentAccount: true, machines: [machine],
+            settings: { sessionWindowsRemoteSessionLaunchMode: inheritedMode },
+            waivedActions: ['machines.metadata.update'],
+            captureSocket: socket => {
+                const emitWithAck = socket.emitWithAck.bind(socket);
+                socket.emitWithAck = async (event, ...args) => {
+                    if (event !== 'machine-update-metadata') return emitWithAck(event, ...args);
+                    const request = MachineUpdateMetadataRequestSchema.parse(args[0]);
+                    writes.push(decodePlainMachineStoredContent(request.metadata));
+                    return { result: 'success', version: request.expectedVersion + 1, metadata: request.metadata };
+                };
+            },
+        });
+        const screen = await renderScreen(<MachineWindowsLaunchSection
+            serverId={account.serverId} machine={machine} windowsTerminalAvailable={false}
+        />);
+        const overrideSwitch = () => {
+            const row = screen.findAllByType(Item).find(node => node.props.title === t('machine.windows.remoteSessionModeOverrideTitle'))!;
+            return (row.props.rightElement as React.ReactElement<React.ComponentProps<typeof Switch>>).props;
+        };
+        try {
+            await act(async () => { await resolveServerCredentialAccountScope(account.serverId); });
+            expect(overrideSwitch().value).toBe(false);
+            await act(async () => { await overrideSwitch().onValueChange?.(true); });
+            expect(writes).toEqual([]);
+            expect(overrideSwitch().value).toBe(false);
+            const [menu] = screen.findAllByType(DropdownMenu);
+            expect(menu?.props.open).toBe(true);
+            expect(menu.props.items.find((item: { id: string }) => item.id === inheritedMode)?.disabled).toBe(true);
+            await act(async () => { menu.props.onOpenChange(false); menu.props.onSelect('console'); });
+            await vi.waitFor(() => {
+                expect(writes).toEqual([expect.objectContaining({ windowsRemoteSessionLaunchMode: 'console' })]);
+                const { machines, settings } = storage.getState();
+                expect(resolveEffectiveWindowsRemoteSessionLaunchMode({
+                    machineMetadata: machines[machine.id]?.metadata, settings,
+                }).mode).toBe('console');
+            });
         } finally { await screen.unmount(); }
     });
 

@@ -16,27 +16,17 @@ import { SESSION_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/proje
 import type { parsePermissionIntentAlias } from '@happier-dev/agents';
 import type { buildCausalSessionInputAdmissionV1, buildPluginSessionInputAdmissionV1 } from '@/session/services/sessionInputAdmissionIdentity';
 import type { setSessionArchivedState } from '@/session/services/setSessionArchivedState';
-import type { AdmittedResumeReplacement, InactiveSessionResumeResult } from '@/session/services/requestInactiveSessionResume';
+import type { AdmittedResumeReplacement } from '@/session/services/requestInactiveSessionResume';
 import { SessionResumeRequestV1Schema } from '@happier-dev/protocol/sessions/control/sessionResumeRequestV1';
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import type { callMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { isPresentPersonResumeRoot, type CliMachineActionCall } from '@/session/actions/cliActionDeps/machineTransport';
-import type { CliSessionActionTransport } from '@/session/transport/cliActionTransport';
+import { projectSessionResumeActionFailure, type CliSessionActionTransport } from '@/session/transport/cliActionTransport';
 import { isFullSessionId } from '@/session/query/resolveSessionId';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 type FamilyActionDeps = Pick<ActionExecutorDeps, 'sessionDelete' | 'sessionOpen' | 'sessionFork' | 'sessionContinueWithReplay' | 'sessionRollback' | 'checkpointCodeRollback' | 'sessionContinuationInspect' | 'sessionAgentTransition' | 'sessionArchiveSet'> & Required<Pick<ActionExecutorDeps, 'sessionOpen' | 'sessionFork' | 'sessionRollback'>>;
-
-function projectSessionResumeActionFailure(failure: Extract<InactiveSessionResumeResult, { ok: false }>) {
-  return {
-    ok: false as const, errorCode: failure.code, error: failure.message,
-    ...(failure.failureCause ? { failureCause: failure.failureCause } : {}),
-    ...(failure.effectAttempted === undefined ? {} : { effectAttempted: failure.effectAttempted }),
-    ...(failure.details !== undefined ? { details: failure.details }
-      : failure.errorDetail ? { details: { errorDetail: failure.errorDetail } } : {}),
-  };
-}
 
 export function createCliSessionLifecycleActionDeps(
   params: CliActionDepsParams,
@@ -125,17 +115,20 @@ export function createCliSessionLifecycleActionDeps(
       if (!transport.ok) {
         return { ok: false, errorCode: transport.code, error: transport.code };
       }
-      let admittedReplacement: AdmittedResumeReplacement | undefined;
+      const direct = params.machineActionDirectTargetTransport;
       if (resumeRequest) {
         const request = SessionResumeRequestV1Schema.safeParse(resumeRequest);
-        const direct = params.machineActionDirectTargetTransport;
         if (!request.success || request.data.sessionId !== transport.sessionId || !direct) {
           return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
         }
+      }
+      const replacement = transport.rawSession.replacementContinuation;
+      let admittedReplacement: AdmittedResumeReplacement | undefined;
+      // Pending Resume carries just the Session and request IDs. The same signed root admits its replacement.
+      if (direct && (resumeRequest || (replacement && context?.externalActionExecutionAuthorization))) {
         const machineId = normalizeStringValue(transport.rawSession.machineId)
           ?? normalizeStringValue(readTransportSessionOwnerMetadata(transport, context)?.machineId);
         if (direct.machineId !== machineId) {
-          const replacement = transport.rawSession.replacementContinuation;
           const receivingContext: RpcActionExecutorContext | undefined = context;
           const verified = receivingContext?.verifiedExternalActionRequester?.authorization;
           const binding = verified?.binding;
@@ -273,19 +266,24 @@ export function createCliSessionLifecycleActionDeps(
       request,
       signal,
     ),
-    sessionContinuationInspect: async ({ input }) => {
+    sessionContinuationInspect: async ({ input, context }) => {
+      const operationContext = params.savedSecretOperationContext;
       if ('selections' in input) {
         const { selections } = input;
         if (!params.credentials) return { status: 'batch', inspections: selections.map(() => ({ status: 'answered',
           inspection: { type: 'unavailable', reason: 'operation_unavailable' } })) };
         const { inspectSessionContinuations } = await import('@/session/agentTransition/sessionContinuationInspection');
         const batch = await inspectSessionContinuations({ credentials: params.credentials,
+          ...(operationContext ? { operationContext } : {}),
+          ...(context.signal ? { signal: context.signal } : {}),
           request: { v: 1, sourceSessionId: input.sessionId, selections } });
         return { status: 'batch', inspections: batch.inspections.map(inspection => ({ status: 'answered', inspection })) };
       }
       if (!params.credentials) return { status: 'answered', inspection: { type: 'unavailable', reason: 'operation_unavailable' } };
       const invocation: Parameters<typeof import('@/session/agentTransition/sessionContinuationInspection').inspectSessionContinuation>[0] = {
         credentials: params.credentials, request: { v: 1, sourceSessionId: input.sessionId, selection: input.selection },
+        ...(operationContext ? { operationContext } : {}),
+        ...(context.signal ? { signal: context.signal } : {}),
       };
       const { inspectSessionContinuation } = await import('@/session/agentTransition/sessionContinuationInspection');
       return { status: 'answered', inspection: await inspectSessionContinuation(invocation) };
@@ -367,6 +365,22 @@ export function createCliSessionLifecycleActionDeps(
             const { projectSessionStopActionCommandResult } = await import('@/session/services/requestSessionStop');
             return projectSessionStopActionCommandResult(idOrPrefix, stop);
           },
+          ...(root && params.machineActionDirectTargetTransport?.machineId === root.binding.machineId ? {
+            requestInactiveSessionResume: async (resume) => {
+              const { requestInactiveSessionResume } = await import('@/session/services/requestInactiveSessionResume');
+              const machineId = normalizeStringValue(resume.rawSession.machineId) ?? normalizeStringValue(resume.metadata.machineId);
+              if (machineId !== root.binding.machineId) return requestInactiveSessionResume(resume);
+              // Activate through the same installed Action admission as Stop.
+              const { externalAction: _externalAction, ...admittedResume } = resume;
+              return requestInactiveSessionResume({
+                ...admittedResume, machineRpcTransportMachineId: machineId,
+                machineRpcTransport: (method, request, options) => callMachineAction({
+                  machineId, method, request, ...options, context, effectActionId: root.binding.actionId,
+                  exactMachine: true, requireCurrentMachine: true,
+                }),
+              });
+            },
+          } : {}),
           ...(params.actionsSettingsProvider?.getAccountSettings
             ? { readAccountSettings: () => params.actionsSettingsProvider!.getAccountSettings!() ?? null } : {}),
         },

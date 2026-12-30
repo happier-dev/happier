@@ -286,7 +286,8 @@ server.listen(endpoint.slice('unix://'.length));
                 { id: 'fixture-model', model: 'fixture-model', displayName: 'Fixture Model', isDefault: true },
                 { id: 'fixture-model-two', model: 'fixture-model-two', displayName: 'Fixture Model Two', isDefault: false },
             ], nextCursor: null },
-            onTurnStart: async ({ socket, params, turnId }) => {
+            onTurnStart: async ({ socket, params, turnId, emitNotification }) => {
+                emitNotification('turn/started', { threadId: params.threadId, turn: { id: turnId, status: 'inProgress' } });
                 // Vendor persistence is part of this native-process boundary.
                 // Host resume admission still runs the real declared-file hook.
                 if (!nativeHome) throw new Error('Host admission did not prepare a native home');

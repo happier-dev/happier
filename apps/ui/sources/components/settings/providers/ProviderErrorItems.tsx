@@ -7,7 +7,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 
 import { SurfaceStateCard, type SurfaceStateSize } from '@/components/ui/surfaces/SurfaceStateCard';
-import { presentProviderError, presentProviderRecoveryAction } from '@/providers/connection/errorPresentation';
+import { isProviderRequesterSettingsWithheld, presentProviderError, presentProviderRecoveryAction } from '@/providers/connection/errorPresentation';
 import { dispatchProviderRecoveryAction } from '@/providers/connection/recovery';
 import { readMachineAdministrationTargetRouteParams } from '@/sync/domains/machines/administration/targetSelection';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
@@ -111,7 +111,7 @@ export const ProviderErrorItems = React.memo(function ProviderErrorItems(props: 
                 iconColor={iconColor}
                 tooltip={t(presentation.descriptionKey)}
                 subject={props.subject}
-                title={t(presentation.titleKey)}
+                title={t(isProviderRequesterSettingsWithheld(typedError.data) ? presentation.descriptionKey : presentation.titleKey)}
                 action={actionTitle ? {
                     testID: `provider-error-action:${code}`,
                     label: actionTitle,

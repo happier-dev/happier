@@ -5,7 +5,11 @@ import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet } from 'react-native-unistyles';
 import { BotTemplateActionOutputSchemasV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { projectBotTemplateContentV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import { projectBotTemplateContentV1, projectBotTemplateFaceV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import { NewBotDraftFace } from '@/components/sessions/bots/NewBotDraftHeader';
+import type { BotFaceChangeHandler, BotFacePickerStatus } from '@/components/sessions/bots/BotFacePicker';
+import { PAGE_HEADER_MARK_SLOT_SIZE_PX } from '@/components/ui/layout/PageHeaderMarkSlot';
+import { BotTemplateFace, botTemplateFaceSeed } from './BotTemplateFace';
 import { BotTemplateHeader } from './BotTemplateHeader';
 import { BotTemplateDisclosure, BotTemplatePreview } from './BotTemplatePreview';
 import { BotTemplatePinnedFooter, BotTemplateWhatYouGet } from './BotTemplatePageLayout';
@@ -41,11 +45,12 @@ import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveAc
 import { t } from '@/text';
 import { useUnsavedChangesBeforeRemoveGuard } from '@/utils/navigation/useUnsavedChangesBeforeRemoveGuard';
 import { promptUnsavedChangesAlert } from '@/utils/ui/promptUnsavedChangesAlert';
-import { readUiBotTemplateAuthorDraft } from '@/sync/ops/actions/botTemplateActionDeps';
+import { readUiBotTemplateAuthorDraft, readUiBotTemplatePet } from '@/sync/ops/actions/botTemplateActionDeps';
 import { BotTemplateMemorySection, BotTemplateSkillsSection } from './BotTemplateCandidateSections';
 import { BotTemplateNeedsSection } from './BotTemplateNeedsSection';
 import { BotTemplateAgentSection } from './BotTemplateAgentSection';
 import { requestBotTemplateDraft } from './openBotTemplate';
+import { describeBotTemplateOpenRefusal } from './botTemplateOpenRefusal';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { showBotTemplateDraftCopy } from './botTemplateDraftDestination';
 import { useDeleteBotTemplateDraft } from './useDeleteBotTemplate';
@@ -77,6 +82,9 @@ export function BotTemplateEditor(props: Readonly<{ artifactId: string; serverId
             const result = session ? await requestBotTemplateDraft(editor.execute, session, props.serverId) : null;
             if (!result?.ok) Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(result, t('botTemplates.unavailable'), { closedCodesOnly: true }));
         } } : null;
+    // Retrying can't open it: the person reads what this Account needs instead.
+    if (editor.needsEncryption) return <SurfaceStateCard testID="bot-template-load" kind="unavailable" iconName="lock"
+        title={t('botTemplates.unavailable')} reason={describeBotTemplateOpenRefusal('plain_account')} />;
     if (!editor.buffer || !editor.scope) return <SurfaceStateCard testID="bot-template-load" kind={editor.failed ? 'error' : 'loading'}
         title={editor.errorCode === 'update_required' ? t('connect.updateRequiredTitle')
             : editor.failed ? t('botTemplates.unavailable') : t('common.loading')}
@@ -143,7 +151,7 @@ function useBotTemplateCopy(props: Pick<LoadedProps, 'artifactId' | 'scope' | 's
         showBotTemplateDraftCopy(props.scope, async () => {
             const { draft } = await readUiBotTemplateAuthorDraft({ serverId: props.serverId, artifactId: props.artifactId,
                 expectedAccountId: props.scope.accountId, allowTeamView: true }, execution.getSignal());
-            return projectBotTemplateContentV1(draft);
+            return draft;
         }, address => router.pushRetainingCurrent(buildBotTemplateEditorRoute(address) as never), execution.isCurrent);
     };
 }
@@ -225,11 +233,37 @@ function AuthorAside({ buffer }: Readonly<{ buffer: BotTemplateEditorBuffer }>) 
     return <BotTemplateWhatYouGet content={content} />;
 }
 
+/** The template's face is its own control, as on the New bot draft: press it to choose another. */
+function EditorFace({ buffer, save, serverId }: Pick<LoadedProps, 'buffer' | 'save' | 'serverId'>) {
+    const identity = useBotTemplateEditorValue(buffer, state => state.draft.content.identity);
+    const pet = useBotTemplateEditorValue(buffer, state => state.draft.content.pet);
+    const [status, setStatus] = React.useState<BotFacePickerStatus>('idle');
+    const choice = React.useRef(0);
+    const change: BotFaceChangeHandler = async (next, travellingPet) => {
+        const current = ++choice.current;
+        let travels = travellingPet;
+        if (next?.pet?.kind === 'accountPet') {
+            // Only this Account can read its own pet, so the template takes the pet itself along, as its first draft does.
+            setStatus('saving');
+            const read = await readUiBotTemplatePet(serverId, next.pet.accountPetId).catch(() => null);
+            if (current !== choice.current) return;
+            if (!read?.ok) { setStatus('failed'); return; }
+            travels = read.pet;
+        }
+        setStatus('idle');
+        buffer.edit(draft => ({ ...draft, content: { ...draft.content, pet: travels,
+            identity: { ...draft.content.identity, face: next ? projectBotTemplateFaceV1(next) : undefined } } }));
+        void buffer.commit(save);
+    };
+    return <NewBotDraftFace face={identity.face ?? null} seed={botTemplateFaceSeed(identity)} travellingPet={pet} status={status} onFaceChange={change}>
+        <BotTemplateFace identity={identity} pet={pet} size={PAGE_HEADER_MARK_SLOT_SIZE_PX.page} />
+    </NewBotDraftFace>;
+}
+
 const FIRST_TEMPLATE_VERSION = '1.0.0';
 
 function EditorIdentity(props: BodyProps) {
     const identity = useBotTemplateEditorValue(props.buffer, state => state.draft.content.identity);
-    const pet = useBotTemplateEditorValue(props.buffer, state => state.draft.content.pet);
     const version = useBotTemplateEditorValue(props.buffer, state => state.releaseOptions.version);
     const released = props.released;
     const source = useBotTemplateEditorValue(props.buffer, state => state.draft.sourceSessionRef);
@@ -244,7 +278,7 @@ function EditorIdentity(props: BodyProps) {
     const edit = (key: 'name' | 'description', value: string) => props.buffer.edit(draft => ({ ...draft,
         content: { ...draft.content, identity: { ...draft.content.identity, [key]: value } } }));
     // Once a version is shared, the header names that version and says so; until then it is the private draft.
-    return <BotTemplateHeader identity={identity} pet={pet} author={team ? team.name ?? undefined : author} version={released?.version ?? version ?? FIRST_TEMPLATE_VERSION}
+    return <BotTemplateHeader identity={identity} leading={<EditorFace {...props} />} author={team ? team.name ?? undefined : author} version={released?.version ?? version ?? FIRST_TEMPLATE_VERSION}
         sharing={t(team ? 'botTemplates.draftKind' : released ? 'botTemplates.shared' : 'botTemplates.privateDraft')}
         titleEditor={{ value: identity.name, placeholder: t('common.name'), accessibilityLabel: t('common.name'),
             onChangeText: value => edit('name', value), onCommit: () => { void props.buffer.commit(props.save); }, testID: 'bot-template-name' }}

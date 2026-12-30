@@ -1,3 +1,9 @@
+import {
+    BROKER_RENTAL_CLOSE_PREVIEW_PATH_V1, BrokerRentalClosePreviewResponseV1Schema, type BrokerRentalClosePreviewV1,
+} from '@happier-dev/protocol/broker/brokerRentalCloseV1';
+import type { BrokerJobV1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { z } from 'zod/mini';
+
 import { DEPLOYMENT_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1, DeploymentBrokerCredentialResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { RetainedDeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import {
@@ -10,7 +16,7 @@ import { plainDeploymentTargetLinkReadInput, readPlainDeploymentContentsInTx } f
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import type { Tx } from '@/storage/inTx';
 
-import { submitPrivateBrokerRequest } from './submitPrivateBrokerOperation';
+import { readPrivateDeploymentBrokerOrigin, submitPrivateBrokerRequest } from './submitPrivateBrokerOperation';
 
 /**
  * The Broker grant closes these Links' dispositions owe, in Link order. Home reads the grant
@@ -47,14 +53,26 @@ export async function settleDeploymentBrokerGrantCloses<T extends Readonly<{ ok:
     return pending.length ? { ...result, pendingBrokerGrantCloses: pending } : result;
 }
 
+export async function readBrokerRentalClosePreview(accountId: string, env: NodeJS.ProcessEnv,
+    signal: AbortSignal): Promise<BrokerRentalClosePreviewV1 | null> {
+    if (!readPrivateDeploymentBrokerOrigin(env)) return null;
+    const homeId = await readCurrentServerIdentityId(env);
+    if (!homeId) return { kind: 'unavailable', errorCode: 'broker_operation_unavailable' };
+    const result = await submitPrivateBrokerRequest(BROKER_RENTAL_CLOSE_PREVIEW_PATH_V1, { homeId, accountId },
+        BrokerRentalClosePreviewResponseV1Schema, signal, env);
+    return result.ok ? result.rentalClose : { kind: 'unavailable', errorCode: result.errorCode };
+}
+
 /**
  * Account erasure participant: the Broker withdraws every grant, credential and Data View arm for this Home and Account.
  * The erasure registry decides when no Broker is configured; once invoked, only the Broker's acknowledgement settles the step.
  */
-export async function closeDeploymentBrokerAccount(accountId: string, env: NodeJS.ProcessEnv): Promise<boolean> {
+export async function closeDeploymentBrokerAccount(accountId: string, env: NodeJS.ProcessEnv, rentalPress?: BrokerJobV1): Promise<boolean> {
     const homeId = await readCurrentServerIdentityId(env);
     if (!homeId) return false;
     const result = await submitPrivateBrokerRequest(DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1,
-        { operation: 'account.close', homeId, accountId }, DeploymentBrokerAccountCloseResultV1Schema, new AbortController().signal, env);
-    return result.ok;
+        { operation: 'account.close', homeId, accountId, ...(rentalPress ? { rentalPress } : {}) },
+        z.object({ ...DeploymentBrokerAccountCloseResultV1Schema.shape, rentalCleanupPending: z.optional(z.literal(true)) }),
+        new AbortController().signal, env);
+    return result.ok && !result.rentalCleanupPending;
 }

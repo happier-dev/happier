@@ -695,12 +695,11 @@ describe('ReviewFindingsMessageCard', () => {
         await act(async () => {
             await screen.pressByTestIdAsync('review-findings-walk-me-through');
         });
-        await flush();
+        await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith(expect.stringContaining('view=walkthrough')));
         // The host decides continue-or-narrate; the card only names the review and its captured comparison.
         expect(sessionExecutionRunActionSpy).toHaveBeenCalledWith('sess_1', expect.objectContaining({
             runId: 'run_1', actionId: 'review.walkthrough', input: { reviewRunIds: ['run_1'], comparisonId: 'cmp_1' },
         }), expect.anything());
-        expect(navigate).toHaveBeenCalledWith(expect.stringContaining('view=walkthrough'));
         expect(navigate).toHaveBeenCalledWith(expect.stringContaining('comparison=turnCheckpoint'));
         expect(navigate).toHaveBeenCalledWith(expect.stringContaining(capturedBy === 'turn' ? 'turnId=turn-4' : 'checkpointReceiptId=receipt-4'));
         expect(navigate).toHaveBeenCalledWith(expect.stringContaining('comparisonId=cmp_1'));
@@ -778,23 +777,28 @@ describe('ReviewFindingsMessageCard', () => {
         await card.unmount();
     });
 
-    it('highlights a finding title in the shared compact Review summary', async () => {
+    it.each(['Title f1', 'f1.ts:3'])('finds and highlights %s in the shared compact Review summary', async (query) => {
         serveComments([]);
         const store = createTranscriptFindRowStore();
+        const payload = payloadFor([finding('f1', 'high')]);
         const source = createTestSessionTranscriptSource({ sessionId: 'sess_1', serverId: home.serverId, navigate: vi.fn() });
         const card = await renderWithSessionTranscriptSource(<TranscriptFindProvider store={store}>
             <StructuredFindMessageProvider messageId="compact-review-message">
-                <ReviewFindingsMessageCard serverId={home.serverId} payload={payloadFor([finding('f1', 'high')])}
+                <ReviewFindingsMessageCard serverId={home.serverId} payload={payload}
                     sessionId="sess_1" canSendMessages={false} />
             </StructuredFindMessageProvider>
         </TranscriptFindProvider>, source);
-        await act(() => store.publish(new Map([['compact-review-message', {
-            blocks: [{ id: 'structured-review-finding:f1:title', sourceRanges: [{ start: 0, end: 3, current: true }] }],
-            reveal: { blockId: 'structured-review-finding:f1:title', requestId: 1 },
-        }]])));
-        expect(card.findByTestId('review-summary')).not.toBeNull();
-        expect(card.findByTestId('find-match-current')).not.toBeNull();
-        await card.unmount();
+        try {
+            expect(card.getTextContent()).toContain(query);
+            const block = projectReviewFindingsFindText(payload, { canNavigate: true }).find((item) => item.text === query);
+            expect(block).toBeDefined();
+            await act(() => store.publish(new Map([['compact-review-message', {
+                blocks: [{ id: block!.id, sourceRanges: [{ start: 0, end: query.length, current: true }] }],
+                reveal: { blockId: block!.id, requestId: 1 },
+            }]])));
+            expect(card.findByTestId('review-summary')).not.toBeNull();
+            expect(card.findByTestId('find-match-current')).not.toBeNull();
+        } finally { await card.unmount(); }
     });
 
     it('offers no decision, question or fix once the transcript is read-only', async () => {

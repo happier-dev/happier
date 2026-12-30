@@ -18,7 +18,7 @@ import { createDefaultWorkspaceExecutionSettingsV1 } from '@happier-dev/protocol
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
-import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createMachinePoolPrivateViewFixture, createMachinePoolViewFixture } from '@/dev/testkit/fixtures/machinePoolFixtures';
 import { createProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createProjectSetupReviewFixture } from '@/dev/testkit/fixtures/projectSetupReview';
@@ -26,7 +26,7 @@ import { ProjectSetupConsentFailureDetailsV1Schema } from '@happier-dev/protocol
 import { ProjectWorkerActionOutputSchemasV1 } from '@happier-dev/protocol/actions/specs/projectWorkers';
 import { PROJECT_TRUST_ROUTE_V1, ProjectTrustMutationRequestV1Schema } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
-import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
+import { publishMachineActivityForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { createDeferred } from '@/dev/testkit';
 import { waitForNetworkResponseForTests } from '@/dev/testkit/mocks/runtimeFetch';
@@ -449,6 +449,9 @@ describe('Project finite delivery through the default UI Action host', () => {
                         } });
                 }
                 homes.answer(requesterHomeId, '/v1/machines', { body: [sourceComputer!.machine] });
+                await publishMachineInventoryForTest(account.accountLifetime.scope, [createMachineFixture({
+                    id: 'source', active: true, activeAt: Date.now(), installationId: 'source-installation',
+                })]);
                 const { createPlainSessionWithDisplayRecordFixture } = await import('@/dev/testkit/fixtures/sessionDisplayFixtures');
                 const sessionAnswer = { body: { session: createPlainSessionWithDisplayRecordFixture({ id: caller.sessionId,
                     active: true, metadata: { machineId: 'source', path: '/repo', host: 'tester.local' } }) } };
@@ -523,6 +526,9 @@ describe('Project finite delivery through the default UI Action host', () => {
                 expect(ApprovalRequestV2Schema.parse(JSON.parse(settled.body))).toMatchObject({ status: 'executed', execution: { ok: true } });
             }
             if (signed) {
+                expect(decided).toMatchObject({ ok: true, result: { delivery: {
+                    status: 'accepted', localId: `approval-result:${created.artifactId}`,
+                } } });
                 expect(deliveries).toEqual([expect.objectContaining({ sessionId: caller.sessionId,
                     localId: `approval-result:${created.artifactId}`, requestedAction: { v: 1, kind: 'enqueue' } })]);
                 expect(homes.requestsFor(`/v2/sessions/${caller.sessionId}/pending`)).toEqual([]);

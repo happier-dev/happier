@@ -510,7 +510,7 @@ export function useUserMessageHistoryEntries(opts: UserMessageHistoryEntriesOpti
                 if (!Object.prototype.hasOwnProperty.call(sessionLocal, msgKey)) continue;
                 const message = sessionLocal[msgKey]!;
                 const text = message.text;
-                if (!text.trim()) continue;
+                if (!text.trim() || message.hostWritten) continue;
                 const messageId = message.realID ?? message.id;
                 const key = makeRowKey(serverId, id, messageId);
                 const existingLocal = localSourceByKey.get(key);
@@ -530,7 +530,7 @@ export function useUserMessageHistoryEntries(opts: UserMessageHistoryEntriesOpti
             const state = sessions[id]!;
             for (let i = 0; i < state.rows.length; i += 1) {
                 const row = state.rows[i]!;
-                if (row.role !== 'user') continue;
+                if (row.role !== 'user' || row.hostWritten) continue;
                 const key = makeRowKey(serverId, id, row.messageId);
                 if (!rows.has(key)) {
                     rows.set(key, { serverId, sessionId: id, messageId: row.messageId, seq: row.seq, createdAtMs: row.createdAt, text: row.text });

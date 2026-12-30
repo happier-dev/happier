@@ -44,7 +44,6 @@ import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveAc
 
 import type { ProjectManifestEditorModel } from './projectManifestEditorModel';
 import type { ProjectManifestActionClient } from './projectManifestActionClient';
-import { getProjectManifestImportSelection } from './projectManifestImportSelection';
 import { ProjectManifestForm, type ProjectManifestFormSection } from './ProjectManifestForm';
 import type { ProjectDefinitionInspection } from './useProjectDefinitionInspection';
 import { useProjectManifestEditorSnapshot } from './useProjectManifestEditorSnapshot';
@@ -97,27 +96,8 @@ export function ProjectManifestEditor(props: ProjectManifestEditorProps) {
     inheritedRequirements: props.inheritedRequirements,
   });
   const repository = document.target === 'repository' ? document.model : null;
-  const seeded = React.useRef(false);
   React.useEffect(() => {
-    if (!repository || !props.seedFromDetection || seeded.current) return;
-    seeded.current = true;
-    const draft = repository.getSnapshot().draft;
-    if (
-      draft.status !== 'valid' ||
-      Object.keys(draft.manifest.scripts ?? {}).length > 0
-    )
-      return;
-    for (const candidate of getProjectManifestImportSelection(
-      props.importCandidates,
-    ).selected) {
-      repository.importNative({
-        usage: candidate.usage,
-        ...(candidate.usage === 'setup'
-          ? {}
-          : { name: candidate.source.target }),
-        source: candidate.source,
-      });
-    }
+    if (props.seedFromDetection) repository?.seedFromDetection(props.importCandidates);
   }, [repository, props.importCandidates, props.seedFromDetection]);
   const initialMode = React.useRef(false);
   React.useEffect(() => {
@@ -509,7 +489,9 @@ function ProjectManifestEditorLeaf(
           testID="project-manifest-editor.unknownKeys"
           tone="neutral"
           title={t('projects.scripts.editor.unknownKeys')}
-          description={t('projects.scripts.editor.unknownKeysBody', {
+          description={t(personal
+            ? 'projects.scripts.editor.unknownKeysPersonalBody'
+            : 'projects.scripts.editor.unknownKeysBody', {
             keys: unknownKeys
               .map((diagnostic) => diagnostic.path.join('.'))
               .join(', '),

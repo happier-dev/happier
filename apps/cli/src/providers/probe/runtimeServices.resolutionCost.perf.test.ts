@@ -166,8 +166,10 @@ describe('provider describe and probe resolution cost contracts', () => {
       loadSnapshot: async () => serviceSnapshot,
       updateProviderSettings: async () => settings,
       collectDnsEvidence: async () => dnsEvidence,
-      collectDnsEvidenceForConnections: async ({ connectionIds: ids }) =>
-        new Map(ids.map((id) => [id, dnsEvidence] as const)),
+      collectDnsEvidenceForConnections: async ({ connectionIds, onConnectionResolved }) => {
+        for (const id of connectionIds) onConnectionResolved(id, { evidence: dnsEvidence });
+        return new Map(connectionIds.map(id => [id, dnsEvidence] as const));
+      },
       resolveConnection: ({ providerSettings, connectionId: id, machineId: mId, registry: reg, dnsEvidence: dns }) =>
         resolveProviderConnectionForMachine({
           providerSettings,

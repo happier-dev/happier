@@ -22,7 +22,7 @@ import { kiloProviderModelControls } from '../providerBinding/models.js';
 import { openKiloCloudSession } from './cloud.js';
 import { readKiloCloudRepository } from './cloudRepository.js';
 import { readKiloCloudTaskId } from './cloudCli.js';
-import { prepareKiloConnectedAccount } from './connectedAccounts.js';
+import { prepareKiloConnectedAccount, type KiloConnectedAccountLaunch } from './connectedAccounts.js';
 import { describeOpenedKiloTranscriptSource } from '../externalSessions/source.js';
 export { kiloExternalSessionsContribution } from '../externalSessions/contribution.js';
 
@@ -104,7 +104,7 @@ function composeKiloConfigContent(
 }
 
 async function createKiloAcpOptions(
-  request: Pick<AgentSessionOpenRequest, 'launchEnvironment' | 'mcpServers' | 'mcpToolPolicy' | 'providerBinding' | 'connectedAccounts'> & Readonly<{
+  request: KiloConnectedAccountLaunch & Pick<AgentSessionOpenRequest, 'mcpServers' | 'mcpToolPolicy'> & Readonly<{
     configuration?: AgentSessionConfigurationSnapshot;
   }>,
   services: AgentRuntimeContext['services'],

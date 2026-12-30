@@ -330,6 +330,21 @@ describe('SessionListFilterV1', () => {
         expect([...resolveSessionProjectScopeV1(project, undefined).projectKeys]).toEqual(['anchor']);
         expect([...resolveSessionProjectScopeV1(project, [ref('joined', 'anchor')].map(r => ({ ...r, serverId: 'home-b' }))).projectKeys]).toEqual(['anchor']);
     });
+    it('matches a shared Source only on the selected Home and the asker’s exact checkout', () => {
+        const project = { serverId: 'home-a', projectKey: 'anchor' };
+        const checkout = { id: 'checkout', ...project, machineId: 'machine', rootPath: '/checkout', createdAtMs: 1,
+            source: { sourceId: 'same-source', revision: 1 } };
+        const sibling = { ...checkout, id: 'sibling', source: { sourceId: 'sibling-source', revision: 1 } };
+        const scope = resolveSessionProjectScopeV1(project, [checkout, sibling], undefined, { workspaceId: checkout.id });
+        const context = { projectKey: 'colleague-anchor', projectSourceId: checkout.source.sourceId };
+        expect(matchSessionProjectScopeV1(null, 'home-a', scope, undefined, context)).toBe('match');
+        expect(matchSessionProjectScopeV1(null, 'home-b', scope, undefined, context)).toBe('miss');
+        expect(matchSessionProjectScopeV1(null, 'home-a', scope, undefined,
+            { ...context, projectSourceId: sibling.source.sourceId })).toBe('miss');
+        expect(matchSessionProjectScopeV1(null, 'home-a', scope, undefined, { projectKey: 'anchor' })).toBe('match');
+        const noCheckout = resolveSessionProjectScopeV1(project, [sibling], undefined, { workspaceId: checkout.id });
+        expect(matchSessionProjectScopeV1(null, 'home-a', noCheckout, undefined, context)).toBe('miss');
+    });
     it('matches Bot identity only from authorized canonical metadata and distinguishes unavailable metadata', () => {
         expect(matchSessionBotFilterV1({ bot: { kind: 'bot', future: true } }, 'bot')).toBe('match');
         expect(matchSessionBotFilterV1({ title: 'Bot', tag: 'bot', pinned: true }, 'bot')).toBe('miss');

@@ -13,6 +13,7 @@ import { SESSION_DRAFT_V2_ROUTE_MUTATE, SESSION_DRAFT_V2_ROUTE_READ, SessionDraf
     SessionDraftRecordV2Schema } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { SESSION_DRAFT_ROUTE_MUTATE } from '@happier-dev/protocol/drafts/sessionDrafts';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { deleteNewSessionDraft } from '@/components/sessions/drafts/deleteNewSessionDraft';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 
@@ -142,10 +143,10 @@ vi.mock('@/components/sessions/new/hooks/useNewSessionScreenModel', () => ({
         draftId: string;
         renderStatusTrailingActions?: (state: Readonly<{
             isCreating: boolean;
-            draftAction: Pick<ReturnType<typeof useMountedActionExecution>, 'execute' | 'isCurrent'>;
+            draftAction: Readonly<{ deleteDraft: () => Promise<boolean>; isCurrent: () => boolean }>;
         }>) => React.ReactNode;
     }>) => {
-        // The real screen model gives the status actions its draft's mounted Action execution.
+        // The real screen model gives the status actions the deletion of its own draft.
         const { serverId, accountId } = { serverId: mockState.localSearchParams.draftServerId, accountId: mockState.localSearchParams.draftAccountId };
         const authoringExecution = useMountedActionExecution(serverId && accountId ? { serverId, accountId } : mockState.serverId);
         return {
@@ -161,7 +162,10 @@ vi.mock('@/components/sessions/new/hooks/useNewSessionScreenModel', () => ({
             footer: {
                 composerTopContent: input.composerTopContent,
                 statusTrailingActions: input.renderStatusTrailingActions?.({ isCreating: mockState.isCreating,
-                    draftAction: { execute: authoringExecution.execute, isCurrent: authoringExecution.isCurrent } }),
+                    draftAction: {
+                        deleteDraft: () => deleteNewSessionDraft({ execute: authoringExecution.execute, draftId: input.draftId }),
+                        isCurrent: authoringExecution.isCurrent,
+                    } }),
             },
         },
         };

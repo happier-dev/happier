@@ -23,7 +23,8 @@ export type HappierReplyQuoteSource = Readonly<{
 }>;
 
 export type HappierReplyQuoteTextProps = Readonly<{
-  role: 'source' | 'quote' | 'detail';
+  /** `author` and `words` belong to a `full` quote: a name over running text, at reading size. */
+  role: 'source' | 'quote' | 'detail' | 'author' | 'words';
   color: string;
   testID?: string;
   /** The quote is one line: a reminder of what is answered, not a second copy of it. */
@@ -48,9 +49,14 @@ export type HappierReplyQuoteProps = Readonly<{
   /**
    * `reply` (default): one line of mark, source and words on a left rule. `passage`: the quoted words
    * alone, up to two lines, in their own filled box (lab T3-A), where the surface already names the
-   * source (a second opinion on one answer, a note on selected messages).
+   * source (a second opinion on one answer, a note on selected messages). `full`: the author over their
+   * whole words, for something made from what several people said (a task from selected messages).
    */
-  form?: 'reply' | 'passage';
+  form?: 'reply' | 'passage' | 'full';
+  /** `full` only: the words rendered by the host's own Markdown owner; plain text without it. */
+  words?: ReactNode;
+  /** `full` only: one control at the quote's end, such as leaving it out. */
+  trailing?: ReactNode;
 }>;
 
 /**
@@ -69,7 +75,16 @@ export function HappierReplyQuote(props: HappierReplyQuoteProps): ReactElement {
     : { borderLeftWidth: 2, borderLeftColor: colors.border,
       paddingHorizontal: space.s8, paddingVertical: space.s2, gap: space.s2, minWidth: 0 };
   const passage = boxed && source.state === 'available';
-  const content = <>
+  const full = props.form === 'full' && source.state === 'available';
+  const content = full ? <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: space.s8, minWidth: 0 }}>
+    {props.leading}
+    <View style={{ flex: 1, minWidth: 0, gap: space.s2 }}>
+      <Text role="author" color={colors.text} numberOfLines={1}>{source.label}</Text>
+      {props.words ?? <Text role="words" color={colors.text} testID={props.testID ? `${props.testID}.text` : undefined}>{source.text}</Text>}
+      {source.detail ? <Text role="detail" color={colors.secondaryText}>{source.detail}</Text> : null}
+    </View>
+    {props.trailing}
+  </View> : <>
     <View style={{ flexDirection: 'row', alignItems: passage ? 'flex-start' : 'center', gap: space.s6, minWidth: 0 }}>
       {props.leading}
       {passage ? null : <Text role="source" color={colors.text} numberOfLines={1} style={{ flexShrink: 0, maxWidth: '45%' }}>{source.label}</Text>}

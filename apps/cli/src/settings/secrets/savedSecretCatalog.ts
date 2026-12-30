@@ -297,6 +297,10 @@ export function createSavedSecretMaterializerV1(input: Readonly<{
       };
     }
     if (!installedContent && !resource.storedContent) return { status: 'corrupt' };
+    // This Plain record leaves the key with the Broker; local use has no material to acquire.
+    if (resource.encryptionMode === 'plain' && resource.storedContent?.t === 'plain' && resource.storedContent.v.v === 4) {
+      return { status: 'mode_incompatible' };
+    }
     return {
       status: 'ready',
       fingerprint: `saved-secret-record:v1:${digest({
@@ -350,12 +354,7 @@ export function createSavedSecretMaterializerV1(input: Readonly<{
         })
         : null);
     if (!content) return { status: 'corrupt' };
-    // The Home projects display metadata separately so an encrypted resource
-    // remains identifiable while access is preparing. Once opened, the
-    // authenticated payload must agree with that projection; otherwise a
-    // stale or tampered snapshot must never be materialized. An absent
-    // projected name states nothing to contradict, so it is not a mismatch.
-    if ((resource.displayName !== null && content.name !== resource.displayName)
+    if ((resource.encryptionMode === 'plain' && resource.displayName !== null && content.name !== resource.displayName)
       || content.kind !== resource.kind) {
       return { status: 'corrupt' };
     }
@@ -380,14 +379,14 @@ export function createSavedSecretMaterializerV1(input: Readonly<{
   const resolve = (ref: string): SavedSecretResolutionV1 => {
     const resolved = resolveContent(ref);
     if (resolved.status !== 'ready') return resolved;
-    if (resolved.content.v !== 1) {
-      if (resolved.content.source.kind !== 'external') return { status: 'mode_incompatible' };
+    if (resolved.content.v === 2 && resolved.content.source.kind === 'external') {
       const acquisition = input.externalAcquisitions?.get(ref);
       if (!acquisition) return { status: 'temporarily_unavailable' };
       return acquisition.status === 'ready'
         ? { status: 'ready', value: acquisition.value, source: resolved.source, fingerprint: resolved.fingerprint }
         : acquisition;
     }
+    if (resolved.content.v !== 1) return { status: 'mode_incompatible' };
     const { content, ...metadata } = resolved;
     return { ...metadata, value: content.value };
   };
@@ -408,9 +407,9 @@ export function createSavedSecretMaterializerV1(input: Readonly<{
       const resolved = resolveContent(ref);
       if (resolved.status !== 'ready') return resolved;
       const parsed = parseSavedSecretCatalogReferenceV1(ref);
-      const displayName = resolved.source === 'personal'
-        ? personal.get(ref)?.name ?? null
-        : parsed?.kind === 'shared_resource' ? resources.get(parsed.id)?.displayName ?? null : null;
+      const resource = parsed?.kind === 'shared_resource' ? resources.get(parsed.id) : undefined;
+      const displayName = resource?.encryptionMode === 'e2ee' ? resolved.content.name
+        : resource ? resource.displayName : personal.get(ref)?.name ?? null;
       return { status: 'ready', source: resolved.source, displayName };
     },
     matchesSharedResourceRevision,

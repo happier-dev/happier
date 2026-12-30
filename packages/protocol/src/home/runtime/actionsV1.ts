@@ -54,7 +54,9 @@ export const HOME_RUNTIME_ACTION_INPUT_SCHEMAS_V1 = {
   })),
   'relay.access.disable': Empty,
   'relay.runtime.status': RuntimeInput,
-  'relay.runtime.install_or_update': RuntimeInput,
+  'relay.runtime.install_or_update': lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(RuntimeInput, {
+    goBackToPreviousVersion: z.optional(z.literal(true)),
+  }))),
   'relay.runtime.start': RuntimeInput,
   'relay.runtime.stop': RuntimeInput,
   'relay.runtime.restart': RuntimeInput,

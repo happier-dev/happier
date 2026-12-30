@@ -6,12 +6,12 @@ import {
     TELEMETRY_EVENTS_TREND_ACTION_ID_V1,
     TELEMETRY_EVENTS_WEB_VITALS_ACTION_ID_V1,
     TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
+    TELEMETRY_VERSION_COMPARISON_READ_ACTION_ID_V1,
 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import {
     DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 as hostedAnalytics,
     DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 as getEnvironment,
 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import type { PluginActionInputById as ProtocolActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { isPluginActionApprovalRequestCreated } from '../actions/approvalRequestCreated.js';
 import type { ActionsService, PluginActionInputById } from '../actions/service.js';
@@ -35,13 +35,14 @@ export const productAnalyticsCollectorActions = {
     referralChannels: parseQualifiedPluginActionId(TELEMETRY_EVENTS_REFERRAL_CHANNELS_ACTION_ID_V1)!,
     trend: parseQualifiedPluginActionId(TELEMETRY_EVENTS_TREND_ACTION_ID_V1)!,
     webVitals: parseQualifiedPluginActionId(TELEMETRY_EVENTS_WEB_VITALS_ACTION_ID_V1)!,
+    versionComparison: parseQualifiedPluginActionId(TELEMETRY_VERSION_COMPARISON_READ_ACTION_ID_V1)!,
     funnel: parseQualifiedPluginActionId(TELEMETRY_FUNNEL_READ_ACTION_ID_V1)!,
 };
 
 type DaemonHost = Pick<ActionsService, 'execute'>;
 type UiHost = Pick<PluginUiHostApi, 'executeAction'>;
 type AccountQuery = Extract<PluginActionInputById[typeof hostedAnalytics], { operation: 'referralChannels' | 'webVitals' | 'trend' }>;
-type Query = AccountQuery | Extract<ProtocolActionInputById[typeof hostedAnalytics], { operation: 'botTraffic' }>;
+type Query = AccountQuery | Extract<PluginActionInputById[typeof hostedAnalytics], { operation: 'botTraffic' | 'versionComparison' }>;
 type EnvironmentAddress = Pick<PluginActionInputById[typeof getEnvironment], 'serverId' | 'environmentId'>;
 type CollectorRouting = Readonly<{
     localMachineId?: string;
@@ -76,11 +77,9 @@ export function deploymentProductAnalyticsReader(
             throw new PluginError({ code: 'events_disabled' });
         }
         if (source.kind === 'hosted') {
-            // The canonical Action already admits botTraffic while its generated SDK DTO is refreshed.
-            const input = query as PluginActionInputById[typeof hostedAnalytics];
             const result = 'execute' in host
-                ? await host.execute(hostedAnalytics, input, { signal })
-                : await host.executeAction(hostedAnalytics, input, { signal });
+                ? await host.execute(hostedAnalytics, query, { signal })
+                : await host.executeAction(hostedAnalytics, query, { signal });
             if (isPluginActionApprovalRequestCreated(result)) throw new PluginError({ code: 'approval_required' });
             return result.result;
         }
@@ -100,3 +99,4 @@ export function deploymentProductAnalyticsReader(
         return result;
     };
 }
+export { TELEMETRY_EVENTS_BOT_TRAFFIC_ACTION_ID_V1 };

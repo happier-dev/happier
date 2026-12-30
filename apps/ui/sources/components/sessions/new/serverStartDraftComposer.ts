@@ -20,12 +20,20 @@ import { z as mini } from 'zod/mini';
 import { isPermissionMode, type PermissionMode } from '@/sync/domains/permissions/permissionTypes';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 
+const PreviousSessionAgentChoiceSchema = z.strictObject({
+    serverId: SessionServerStartSpawnDraftV1Schema.shape.executionTarget.shape.serverId,
+    agentTarget: SessionServerStartSpawnDraftV1Schema.shape.agentTarget,
+    modelSelection: SessionServerStartSpawnDraftV1Schema.shape.modelSelection,
+});
+
 const SessionServerStartDraftSeedSchema = z.strictObject({
+    previousAgentChoice: z.optional(PreviousSessionAgentChoiceSchema),
     existingDraft: mini.optional(SessionServerStartSpawnDraftV1Schema),
     directory: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(4_096))),
     directoryIntent: z.optional(SessionDirectoryIntentV1Schema),
     // Host Agent routing id: qualified `<pluginId>/<localId>` for an installed
     // Agent, so the seed bound is that contract rather than a bare local id.
+    agentTarget: z.optional(SessionServerStartSpawnDraftV1Schema.shape.agentTarget),
     agentId: z.optional(z.string().check(z.trim(), z.minLength(1), maxCodeUnits(MAX_AGENT_ROUTING_ID_BYTES))),
     permissionMode: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(64))),
     profileId: z.optional(z.string().check(z.trim(), z.minLength(1))),
@@ -33,6 +41,7 @@ const SessionServerStartDraftSeedSchema = z.strictObject({
         serverId: z.string().check(z.trim(), z.minLength(1)),
         machineId: z.string().check(z.trim(), z.minLength(1)),
     })),
+    subjectLabel: z.optional(z.string()),
     checkoutIntent: mini.optional(PluginUiSessionCheckoutIntentV1Schema),
     candidates: z.optional(z.array(PluginUiSessionPlacementCandidateV1Schema)),
 }).check(z.refine(seed => seed.directory === undefined || seed.directoryIntent === undefined, {
@@ -41,6 +50,8 @@ const SessionServerStartDraftSeedSchema = z.strictObject({
 
 export type SessionServerStartDraftSeed = Readonly<{
     existingDraft?: SessionServerStartSpawnDraftV1;
+    /** Prior Agent and model from this press, independent of the next checkout. */
+    previousAgentChoice?: z.infer<typeof PreviousSessionAgentChoiceSchema>;
     directory?: string;
     directoryIntent?: SessionDirectoryIntentV1;
     agentId?: string;
@@ -48,6 +59,7 @@ export type SessionServerStartDraftSeed = Readonly<{
     agentTarget?: PersistedBackendTargetRefV2;
     permissionMode?: PermissionMode;
     profileId?: string;
+    subjectLabel?: string;
     checkoutIntent?: PluginUiSessionCheckoutIntentV1;
     candidates?: readonly PluginUiSessionPlacementCandidateV1[];
 }>;
@@ -115,11 +127,14 @@ function readSeed(draft: PluginUiJsonObjectV1 | undefined): ReadSeed | null {
     return {
         seed: {
             ...(existingDraft ? { existingDraft } : {}),
+            ...(parsed.data.previousAgentChoice ? { previousAgentChoice: parsed.data.previousAgentChoice } : {}),
             ...(parsed.data.directory ? { directory: parsed.data.directory } : {}),
             ...(parsed.data.directoryIntent ? { directoryIntent: parsed.data.directoryIntent } : {}),
             ...(parsed.data.agentId ? { agentId: parsed.data.agentId } : {}),
+            ...(parsed.data.agentTarget ? { agentTarget: parsed.data.agentTarget } : {}),
             ...(parsed.data.permissionMode ? { permissionMode: parsed.data.permissionMode as PermissionMode } : {}),
             ...(parsed.data.profileId ? { profileId: parsed.data.profileId } : {}),
+            ...(parsed.data.subjectLabel === undefined ? {} : { subjectLabel: parsed.data.subjectLabel }),
             ...(parsed.data.checkoutIntent ? { checkoutIntent: parsed.data.checkoutIntent } : {}),
             ...(parsed.data.candidates ? { candidates: parsed.data.candidates.map(candidate => ({
                 ...candidate, serverId: resolveServerProfileScopeIdForIdentifier(candidate.serverId),

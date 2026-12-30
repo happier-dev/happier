@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { SystemTaskResult, SystemTaskSpec } from '@happier-dev/protocol/system/tasks/spec';
 import { redactSensitiveSystemTaskJsonValue } from '@happier-dev/cli-common/systemTasks/interactiveTaskKinds';
+import { isRecord } from '@happier-dev/protocol/common/records';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { getDefaultSystemTaskRunner, useSystemTaskSnapshot, waitForSystemTaskResult } from '@/components/systemTasks';
@@ -455,34 +456,6 @@ export function useLocalRelayRuntimeControl(options: Readonly<{
         }
     }, [statusSnapshot]);
 
-    React.useEffect(() => {
-        if (!actionSnapshot?.result || handledActionTaskIdRef.current === actionSnapshot.taskId) {
-            return;
-        }
-
-        handledActionTaskIdRef.current = actionSnapshot.taskId;
-        if (!actionSnapshot.result.ok) {
-            const message = readErrorMessage(actionSnapshot.result) ?? t('errors.operationFailed');
-            if (!actionTask?.kind) {
-                setLastErrorMessage(message);
-                return;
-            }
-            // A failed install or restart can leave the Home stopped: keep the cause and re-read the state.
-            setActionFailure({ kind: actionTask.kind, message });
-            void refreshStatus().catch(() => {});
-            return;
-        }
-
-        const inlineStatus = readRelayRuntimeStatusData(actionSnapshot.result);
-        if (inlineStatus) {
-            lastStatusRef.current = inlineStatus;
-            setLastStatus(inlineStatus);
-            setLastErrorMessage(null);
-        }
-
-        if (actionTask?.refreshStatusOnSuccess) void refreshStatus().catch(() => {});
-    }, [actionSnapshot, actionTask?.kind, actionTask?.refreshStatusOnSuccess, refreshStatus]);
-
     const activeTaskSnapshot = React.useMemo<SystemTaskRunState | null>(() => {
         const snapshot = actionSnapshot?.result ? null : actionSnapshot ?? (statusSnapshot?.result ? null : statusSnapshot);
         return snapshot ?? null;
@@ -594,6 +567,52 @@ export function useLocalRelayRuntimeControl(options: Readonly<{
         setInspection(facts);
         return { status: 'inspected', inspection: facts };
     }, [runPersonalHomeTask]);
+
+    React.useEffect(() => {
+        if (!actionSnapshot?.result || handledActionTaskIdRef.current === actionSnapshot.taskId) {
+            return;
+        }
+
+        handledActionTaskIdRef.current = actionSnapshot.taskId;
+        if (!actionSnapshot.result.ok) {
+            const message = readErrorMessage(actionSnapshot.result) ?? t('errors.operationFailed');
+            if (!actionTask?.kind) {
+                setLastErrorMessage(message);
+                return;
+            }
+            // A failed install or restart can leave the Home stopped: keep the cause and re-read the state.
+            setActionFailure({ kind: actionTask.kind, message });
+            void refreshStatus().catch(() => {});
+            return;
+        }
+
+        const data = actionSnapshot.result.data;
+        const returned = isRecord(data) && data.action === 'personalHome.relocate' ? data.personalHome : null;
+        const currentInspection = inspectionRef.current;
+        const recovery = currentInspection?.relocationRecovery;
+        if (isRecord(returned) && returned.status === 'returned') {
+            if (returned.destinationTransferCleanupNeedsAttention === true) {
+                // The coordinator still owns the recovery and projects which action can finish it.
+                void refreshInspection().catch(() => {});
+            } else if (currentInspection && recovery
+                && returned.operationId === recovery.operationId
+                && returned.destinationMachineId === recovery.destinationMachineId
+                && returned.sourceDescriptorRevision === recovery.sourceDescriptorRevision) {
+                const nextInspection = { ...currentInspection, relocationRecovery: null };
+                inspectionRef.current = nextInspection;
+                setInspection(nextInspection);
+            }
+        }
+
+        const inlineStatus = readRelayRuntimeStatusData(actionSnapshot.result);
+        if (inlineStatus) {
+            lastStatusRef.current = inlineStatus;
+            setLastStatus(inlineStatus);
+            setLastErrorMessage(null);
+        }
+
+        if (actionTask?.refreshStatusOnSuccess) void refreshStatus().catch(() => {});
+    }, [actionSnapshot, actionTask?.kind, actionTask?.refreshStatusOnSuccess, refreshInspection, refreshStatus]);
 
     const inspectAfterMutation = React.useCallback(() => {
         void refreshInspection().catch(() => {});
@@ -780,6 +799,9 @@ export function useLocalRelayRuntimeControl(options: Readonly<{
         }, [runner]),
         installOrUpdate: React.useCallback(async () => {
             await runAction('relay.runtime.installOrUpdate.v1');
+        }, [runAction]),
+        goBackToPreviousVersion: React.useCallback(async () => {
+            await runAction('relay.runtime.installOrUpdate.v1', { goBackToPreviousVersion: true });
         }, [runAction]),
         isBusy,
         isUnavailable,

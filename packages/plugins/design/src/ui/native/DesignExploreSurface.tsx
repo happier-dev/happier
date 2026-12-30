@@ -120,7 +120,7 @@ function DesignExplorePopover({ instanceId, launched, signal }: Readonly<{
               </HappierComposerChip>
             ))}
           </Row>
-        ) : (
+        ) : value.previous.editBrief ? null : (
           <Text variant="meta" tone="secondary"
             value={say('plugins.design.ui.itStartsFromTheLast', 'It starts from the last round’s brief. Select parts in a design to build on them.')} />
         )}

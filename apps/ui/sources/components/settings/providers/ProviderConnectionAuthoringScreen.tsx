@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { providerConnectionDetailRoute } from './collection/providerCollectionModel';
-import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
+import { useIsFocused, useIsPresented } from '@/components/appShell/workspace/destinationRoute';
 import type { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Redirect, useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useUnistyles } from 'react-native-unistyles';
@@ -214,12 +214,14 @@ export function useProviderConnectionEditor(
     presented = true,
     hosted = false,
 ) {
+    const routePresented = useIsPresented();
+    const shown = presented && routePresented;
     const router = useRouter();
     const navigation = useNavigation();
     const { theme } = useUnistyles();
     const { enabled, presentation: availabilityPresentation } = useProviderFeatureAvailability();
     // Managed gateway drafts author slots/placement, never Saved Secret credentials.
-    const savedSecretCatalog = useSavedSecretCatalog(!presented || props.managedDeployment ? { scope: null } : undefined);
+    const savedSecretCatalog = useSavedSecretCatalog(!shown || props.managedDeployment ? { scope: null } : undefined);
     const providerTarget = useProviderSettingsTarget({
         rows: props.renderManagedDeployment ? 'choices' : undefined,
         initialTarget: props.initialTarget,
@@ -242,7 +244,7 @@ export function useProviderConnectionEditor(
     // A preview the Machine refuses describes no Provider, so one only the Machine declares needs its list to show its form.
     const [machineListNeeded, setMachineListNeeded] = React.useState(false);
     // Built-in drafts already receive the Machine facts in their exact preview response.
-    const query = useProviderConnections({ enabled: enabled && accountAddressAvailable, active: focused, machineId, serverId,
+    const query = useProviderConnections({ enabled: enabled && accountAddressAvailable, active: shown, machineId, serverId,
         machineConnectionChecks: !props.contributionKey || Boolean(props.managedDeployment) || machineListNeeded });
     const refreshConnections = React.useCallback(async (scope?: ProviderConnectionRefreshScope): Promise<void> => {
         await query.refresh(scope);
@@ -536,7 +538,7 @@ export function useProviderConnectionEditor(
     React.useEffect(() => {
         const generation = authoringPreviewGenerationRef.current + 1;
         authoringPreviewGenerationRef.current = generation;
-        if (!focused) {
+        if (!shown) {
             setAuthoringPreviewLoading(false);
             return;
         }
@@ -588,7 +590,7 @@ export function useProviderConnectionEditor(
             authoringPreviewGenerationRef.current += 1;
             controller.abort();
         };
-    }, [accountLifetime, accountStillCurrent, describeProviderConnections, authoringPreviewRefreshNonce, bundledDefinition, connectionId, connectionName === null, contributionEndpointOverridesKey, enabled, focused, invalidAddress, managed, previewDefinition, previewMachineId, props.contributionKey, selectedCandidateId, serverId]);
+    }, [accountLifetime, accountStillCurrent, describeProviderConnections, authoringPreviewRefreshNonce, bundledDefinition, connectionId, connectionName === null, contributionEndpointOverridesKey, enabled, shown, invalidAddress, managed, previewDefinition, previewMachineId, props.contributionKey, selectedCandidateId, serverId]);
     const retryAuthoringPreview = React.useCallback(async (): Promise<void> => {
         if (!accountStillCurrent()) return;
         setAuthoringPreviewRefreshNonce((current) => current + 1);
@@ -1015,6 +1017,7 @@ export function useProviderConnectionEditor(
                     ? null : configuredContribution?.provenance ?? null)}
 
                 keyUrl={contribution?.credential?.keyUrl}
+                websiteUrl={contribution?.websiteUrl}
                 previewCredential={previewCredential}
                 endpointTemplates={managed ? [] : contributionEndpointTemplates}
                 endpointValues={contributionEndpointValues}

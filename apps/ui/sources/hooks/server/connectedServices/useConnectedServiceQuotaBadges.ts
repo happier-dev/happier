@@ -18,7 +18,7 @@ type UseConnectedServiceQuotaBadgesOptions = Readonly<{
 }>;
 
 const DEFAULT_QUOTA_BADGE_LIMIT = 3;
-const EMPTY_QUOTA_SNAPSHOTS = Object.freeze({});
+const EMPTY_QUOTA_SNAPSHOTS: Readonly<Record<string, never>> = Object.freeze({});
 
 export function useConnectedServiceQuotaBadges(
   profiles: ReadonlyArray<ConnectedServiceQuotaProfileRefInput>,
@@ -44,7 +44,7 @@ export function useConnectedServiceQuotaBadgeState(
   const fetchPolicy = options.fetchPolicy ?? 'poll';
   // The snapshots hook is the single normalizer for these refs: badges read the
   // keys it already resolved rather than normalizing the same input again.
-  const { profiles: normalizedProfiles, snapshotsByKey, errorsByKey } =
+  const { profiles: normalizedProfiles, snapshotsByKey, errorsByKey, usageRecordIdsByKey } =
     useConnectedServiceQuotaSnapshots(profiles, { fetchPolicy });
 
   const badgesByKey = React.useMemo(() => {
@@ -89,5 +89,6 @@ export function useConnectedServiceQuotaBadgeState(
     strategyByKey,
   ]);
   return { badgesByKey, snapshotsByKey: quotasEnabled ? snapshotsByKey : EMPTY_QUOTA_SNAPSHOTS,
+    usageRecordIdsByKey: quotasEnabled ? usageRecordIdsByKey : EMPTY_QUOTA_SNAPSHOTS,
     errorsByKey: quotasEnabled ? errorsByKey : EMPTY_QUOTA_SNAPSHOTS };
 }

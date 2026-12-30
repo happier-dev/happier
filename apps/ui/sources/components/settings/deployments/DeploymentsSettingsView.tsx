@@ -27,6 +27,7 @@ import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { useHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { t } from '@/text';
 import { DEPLOYMENTS_SETTINGS } from './deploymentsSettings';
+import { UnboundSessionHomeScopeCard } from '@/components/sessions/access/UnboundSessionHomeScopeCard';
 import { DeploySuggestionRunnerSetting } from './DeploySuggestionRunnerSetting';
 
 export function DeploymentsSettingsView() {
@@ -34,12 +35,13 @@ export function DeploymentsSettingsView() {
     const activeScope = useAccountSettingsScope();
     const serverId = readProjectRouteStringParam(params.serverId) ?? activeScope?.serverId ?? null;
     const homeLabel = useHomeDisplayLabel(serverId ? getServerProfileById(serverId) : null);
-    const { binding } = useServerCredentialAccountScopeBinding(serverId);
+    const { binding, resolution } = useServerCredentialAccountScopeBinding(serverId);
     return <DeploymentDefaultsEditor key={binding ? `${binding.scope.serverId}:${binding.scope.accountId}` : 'unbound'}
-        binding={binding} serverId={serverId} homeLabel={homeLabel} />;
+        binding={binding} resolution={resolution} serverId={serverId} homeLabel={homeLabel} />;
 }
 
-function DeploymentDefaultsEditor({ binding, serverId, homeLabel }: Readonly<{
+function DeploymentDefaultsEditor({ binding, resolution, serverId, homeLabel }: Readonly<{
+    resolution: ReturnType<typeof useServerCredentialAccountScopeBinding>['resolution'];
     binding: ReturnType<typeof useServerCredentialAccountScopeBinding>['binding'];
     serverId: string | null;
     homeLabel: string;
@@ -90,7 +92,10 @@ function DeploymentDefaultsEditor({ binding, serverId, homeLabel }: Readonly<{
                 inheritLabel: t('projects.deployments.defaultsEditor.useBuiltin'),
                 resetLabel: t('projects.deployments.defaultsEditor.resetBuiltin'), disabled: !execution.ready,
                 onChange: next => { void save(next); } })}
-        </SettingAnchor> : <SurfaceStateCard kind={defaults.error ? 'error' : 'loading'} title={t('projects.deployments.creationDefaults')}
+        </SettingAnchor> : serverId && resolution.kind !== 'bound' && resolution.kind !== 'resolving'
+            ? <UnboundSessionHomeScopeCard resolution={resolution} serverId={serverId} homeLabel={homeLabel}
+                testIDPrefix="settings-deployments" />
+            : <SurfaceStateCard kind={defaults.error ? 'error' : 'loading'} title={t('projects.deployments.creationDefaults')}
             {...(defaults.error ? { action: { label: t('common.retry'), onPress: defaults.retry } } : {})} />}
         {serverId && binding ? <SettingAnchor setting={DEPLOYMENTS_SETTINGS.settings.suggestionAgent}>
             <DeploySuggestionRunnerSetting serverId={serverId} execution={execution} testIDPrefix="settings.deployments.suggestionAgent" />

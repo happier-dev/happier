@@ -12,6 +12,7 @@ import { PluginContributionIdentityV1Schema } from '../contributionIdentity.js';
 import { StoredPluginWebhookDeliveryContentV1Schema } from './deliveryV1.js';
 import {
   PluginWebhookEndpointIdV1Schema,
+  PluginWebhookSourceInstanceIdV1Schema,
   PluginWebhookEndpointReadinessV1Schema,
   PluginWebhookPublicUrlV1Schema,
   PluginWebhookDeliveryIdV1Schema,
@@ -47,6 +48,15 @@ export const PLUGIN_WEBHOOK_ACCOUNT_STATUS_HTTP_PATH_V1 = '/v1/plugins/webhooks/
 export const PLUGIN_WEBHOOK_ACCOUNT_SAFE_STATUS_HTTP_PATH_V1 = '/v1/plugins/webhooks/status';
 export const PLUGIN_WEBHOOK_DELIVERY_WAKE_READ_HTTP_PATH_V1 = '/v1/plugins/webhooks/delivery/wake/read';
 
+export const PluginWebhookAccountWakeStatusQueryV1Schema = lazyZodSchema(() => z.object({
+  wakeSourceInstanceId: z.optional(PluginWebhookSourceInstanceIdV1Schema),
+}));
+
+export const PluginWebhookDeliveryWakeQueryV1Schema = lazyZodSchema(() => z.object({
+  connectionWake: z.optional(z.literal('1')),
+  rentalWakeHold: z.optional(z.literal('1')),
+}));
+
 export const PluginWebhookDeliveryWakeReadInputV1Schema = lazyZodSchema(() => z.strictObject({
   deliveryId: PluginWebhookDeliveryIdV1Schema,
 }));
@@ -62,6 +72,7 @@ export const PluginWebhookDeliveryWakeReadResultV1Schema = lazyZodSchema(() => z
     machineId: z.nullable(z.string()),
     managedId: z.nullable(z.string()),
     power: z.nullable(ProviderObservedPowerV1Schema),
+    rentalWakeOwnerAccountId: z.optional(z.string()),
   }),
   incoming: z.nullable(StoredPluginWebhookDeliveryContentV1Schema),
   incomingConversation: z.nullable(AutomationStoredContentEnvelopeV1Schema),
@@ -73,11 +84,18 @@ export const PluginWebhookDeliveryWakeReadResultV1Schema = lazyZodSchema(() => z
   automationRunId: z.nullable(z.string()),
   repliedAt: z.nullable(TimestampSchema),
   reply: z.nullable(AutomationRunResultStoredV1Schema),
+  connectionWake: z.optional(z.strictObject({
+    receivedAt: TimestampSchema,
+    agentStartedAt: z.nullable(TimestampSchema),
+    wakeFailed: z.boolean(),
+    endToEndEncrypted: z.boolean(),
+  })),
 }));
 
 export type PluginWebhookDeliveryWakeReadResultV1 = z.infer<typeof PluginWebhookDeliveryWakeReadResultV1Schema>;
 
 export const PluginWebhookAccountStatusRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  includeBrokerVerifier: z.optional(z.literal(true)),
   endpointCursor: z.optional(PluginWebhookEndpointIdV1Schema),
   pageSize: z._default(z.number().check(z.int(), z.minimum(1), z.maximum(100)), 50),
   deadLetterPageSize: z._default(z.number().check(z.int(), z.minimum(0), z.maximum(100)), 50),
@@ -88,8 +106,9 @@ const PluginWebhookEndpointSafeStatusV1Schema = lazyZodSchema(() => z.strictObje
   revision: RevisionSchema,
   contribution: asProtocolZod(PluginContributionIdentityV1Schema),
   targetMaterialization: PluginMachineMaterializationRefV1Schema,
-  sourceInstanceId: z.string().check(z.regex(/^[A-Za-z0-9._:-]{1,128}$/u)),
+  sourceInstanceId: PluginWebhookSourceInstanceIdV1Schema,
   routing: z.enum(['accountEndpoint', 'providerInstallation']),
+  providerSigningSecretRequired: z.optional(z.literal(true)),
   readiness: PluginWebhookEndpointReadinessV1Schema,
   targetStatus: z.enum(['current', 'unavailable']),
   createdAt: TimestampSchema,
@@ -110,6 +129,7 @@ const PluginWebhookEndpointSafeStatusV1Schema = lazyZodSchema(() => z.strictObje
   pendingTargetTransfer: z.optional(z.strictObject({
     eligibleDeliveryCount: CountSchema,
   })),
+  brokerVerifier: z.optional(z.enum(['available', 'enrolled'])),
   privateCredential: z.optional(z.discriminatedUnion('status', [
     z.strictObject({ status: z.literal('available'), reEnrollment: z.optional(z.literal(true)) }),
     z.strictObject({ status: z.literal('enrolled'), resourceRevision: RevisionSchema }),
@@ -122,7 +142,10 @@ const PluginWebhookEndpointSafeStatusV1Schema = lazyZodSchema(() => z.strictObje
 }));
 
 export const PluginWebhookEndpointStatusV1Schema = lazyZodSchema(() => z.extend(
-  PluginWebhookEndpointSafeStatusV1Schema, { publicUrl: PluginWebhookPublicUrlV1Schema },
+  PluginWebhookEndpointSafeStatusV1Schema, {
+    publicUrl: PluginWebhookPublicUrlV1Schema,
+    latestDeliveryId: z.optional(PluginWebhookDeliveryIdV1Schema),
+  },
 ));
 
 const PluginWebhookAutomationAdmissionUnresolvedEntryV1Schema = lazyZodSchema(() => z.strictObject({

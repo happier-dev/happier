@@ -16,6 +16,7 @@ import { getPathBrowserRowTestId } from '@/components/ui/pathBrowser/pathBrowser
 import { NewSessionMachineSelectionContent } from '@/components/sessions/new/components/NewSessionMachineSelectionContent';
 import { AgentInputSelectionListPopover } from '@/components/sessions/agentInput/components/AgentInputSelectionListPopover';
 import { createWorkflowActionHttpTransport } from '@/dev/testkit/fixtures/workflowActionHttpTransport';
+import { createMachinePoolPrivateViewFixture, createMachinePoolViewFixture } from '@/dev/testkit/fixtures/machinePoolFixtures';
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -100,6 +101,7 @@ const RECENT_MACHINE_PATHS = [{ machineId: 'machine-2', path: '/home/me/service'
 const browserReadRequests: Array<Readonly<{ actionId: string; requestId?: string; surface: string; authority: string }>> = [];
 const cloneSourceRequests: unknown[] = [];
 const presetRows: unknown[] = [];
+const poolRows: ReturnType<typeof createMachinePoolPrivateViewFixture>[] = [];
 let cloudOffer: unknown = null;
 
 /** A saved cloud preset, managed by the Home unless a computer is named. */
@@ -141,6 +143,7 @@ beforeEach(async () => {
     browserReadRequests.length = 0;
     cloneSourceRequests.length = 0;
     presetRows.length = 0;
+    poolRows.length = 0;
     cloudOffer = null;
     const { clearCachedMachineFileBrowserRoots, clearCachedMachineFileBrowserEntries } = await import('@/sync/domains/input/machineFileBrowser');
     for (const machine of MACHINES) {
@@ -204,6 +207,7 @@ beforeEach(async () => {
         if (path === CLOUD_COMPUTER_OFFER_PATH_V1 && cloudOffer) return Response.json(cloudOffer);
         if (path === '/v1/projects/sources/source-app') return Response.json({ ok: true, canManage: false, source: { id: 'source-app', revision: 1,
             name: 'App', owner: { kind: 'team', teamId: 'team-a' }, audience: [], createdByAccountId: 'account-b' } });
+        if (path === '/v1/machines/pools/list') return Response.json({ pools: poolRows });
         if (path === '/v1/machines/presets/list') return Response.json({ kind: 'listed', presets: presetRows });
         if (path === '/v1/identity/github-apps/clone-sources/list' && init?.method === 'POST') {
             const body = JSON.parse(String(init.body)) as Readonly<{ kind: string; installationId?: string }>;
@@ -454,7 +458,12 @@ describe('workflow project target control', () => {
             })).not.toBeNull();
         });
 
+        const worktreeStatusReads = () => machineRpc.mock.calls.filter(([request]) =>
+            request.method === RPC_METHODS.SCM_WORKTREES_ENRICHMENT);
+        expect(worktreeStatusReads()).toHaveLength(0);
+
         await screen.pressByTestIdAsync('workflow-editor-project-checkout');
+        await vi.waitFor(() => expect(worktreeStatusReads().length).toBeGreaterThan(0));
         const popover = screen.findAllByType(AgentInputSelectionListPopover).find(node => node.props.open)!;
         const rootStep = popover.props.rootStep as SelectionListStep;
 
@@ -811,6 +820,35 @@ describe('workflow project target control', () => {
         await vi.waitFor(() => expect(onChange).toHaveBeenCalledWith(target));
     });
 
+    it('only offers Pools a Trigger can resolve', async () => {
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit');
+        const home = account!.home.id;
+        const own = createMachinePoolViewFixture({ name: 'My computers' });
+        const team = createMachinePoolViewFixture({ id: 'a90d550b-c573-4af4-95d8-6aca4aff1526', name: 'Team computers' });
+        poolRows.push(createMachinePoolPrivateViewFixture(own), createMachinePoolPrivateViewFixture({
+            ...team,
+            pool: { ...team.pool, audience: { kind: 'team', teamId: 'team-a' } },
+            access: { canManage: false, canResolve: false, canViewMembers: false },
+        }));
+        primeServerFeaturesSnapshot({ serverId: home, snapshot: { status: 'ready',
+            features: createRootLayoutFeaturesResponse({ features: { machines: { pools: { enabled: true } } } }) } });
+        await act(async () => { storage.getState().applyMachines(MACHINES, true, { sourceServerId: home }); });
+        const screen = await renderControl({
+            purpose: 'trigger',
+            machines: undefined,
+            machineEditable: true,
+            target: { machineId: 'machine-1', directory: '/repo/payments' },
+            onChange: vi.fn(),
+            onChangePool: vi.fn(),
+        });
+        try {
+            await screen.pressByTestIdAsync('agent-input-machine-chip');
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('My computers'));
+            expect(screen.getTextContent()).not.toContain('Team computers');
+        } finally { await screen.unmount(); }
+    });
+
     it.each([
         ['trigger', false], ['workflow', false], ['workflow', true],
     ] as const)('selects a preset for a %s without a visible computer (Team controller: %s)', async (purpose, teamController) => {
@@ -868,6 +906,18 @@ describe('workflow project target control', () => {
         expect(onChange).toHaveBeenCalledWith({ machineId: 'machine-2', directory: '/home/me/service' });
     });
 
+    it('selects an existing Restricted Machine for a pressed Workflow', async () => {
+        const onChange = vi.fn();
+        const restricted = { ...MACHINES[1]!, accessClass: 'restricted' as const };
+        const screen = await renderControl({ purpose: 'workflow', machines: [MACHINES[0]!, restricted],
+            target: { machineId: 'machine-1', directory: '/repo/payments' }, onChange });
+
+        await screen.pressByTestIdAsync('agent-input-machine-chip');
+        await screen.pressByTestIdAsync('workflow-editor-machine-option:machine-2');
+
+        expect(onChange).toHaveBeenCalledWith({ machineId: 'machine-2', directory: '/home/me/service' });
+    });
+
     it('shows a Restricted Machine with its reason and never takes it', async () => {
         const onChange = vi.fn();
         const restricted = { ...MACHINES[1]!, accessClass: 'restricted' as const };
@@ -880,6 +930,18 @@ describe('workflow project target control', () => {
         expect(screen.getTextContent()).toContain(t('errors.restrictedMachineOperationUnsupported'));
         expect(screen.findHostByTestId('workflow-editor-machine-option:machine-1')?.props.accessibilityState?.disabled).not.toBe(true);
         expect(onChange).not.toHaveBeenCalled();
+    });
+
+    it('can select an existing Restricted Machine for an Account schedule', async () => {
+        const onChange = vi.fn();
+        const restricted = { ...MACHINES[1]!, accessClass: 'restricted' as const };
+        const screen = await renderControl({ purpose: 'trigger', allowRestrictedSchedule: true, machines: [MACHINES[0]!, restricted],
+            target: { machineId: 'machine-1', directory: '/repo/payments' }, onChange });
+
+        await screen.pressByTestIdAsync('agent-input-machine-chip');
+        await screen.pressByTestIdAsync('workflow-editor-machine-option:machine-2');
+
+        expect(onChange).toHaveBeenCalledWith({ machineId: 'machine-2', directory: '/home/me/service' });
     });
 
     it('returns a Workflow Project from the mounted Machine and folder picker without starting a Run', async () => {

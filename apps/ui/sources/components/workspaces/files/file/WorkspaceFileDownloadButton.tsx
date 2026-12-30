@@ -18,19 +18,50 @@ function normalizeWorkspaceScope(scope: WorkspaceScopeBase | null): WorkspaceSco
     return { ...scope, serverId, machineId, rootPath };
 }
 
+const DOWNLOAD_ACTIONS = ['save', 'open', 'share'] as const satisfies readonly WorkspaceFileDownloadAction[];
+
+/** One press to download; on Android it first asks where the file goes. `actions` narrows that to what the caller has a use for: one alone asks nothing. */
+export function WorkspaceDownloadTrigger(props: Readonly<{
+    actions?: readonly WorkspaceFileDownloadAction[];
+    disabled?: boolean;
+    onDownload: (action?: WorkspaceFileDownloadAction) => void | Promise<void>;
+    children: (press: () => void | Promise<void>, menu: Readonly<{ open: boolean }> | null) => React.ReactNode;
+}>) {
+    const [open, setOpen] = React.useState(false);
+    const { actions = DOWNLOAD_ACTIONS, disabled = false, onDownload, children } = props;
+    if (actions.length === 1) return children(() => onDownload(actions[0]), null);
+    if (Platform.OS !== 'android') return children(() => onDownload(), null);
+    const titles = { save: t('common.saveAs'), open: t('files.repositoryTree.actions.openWith'), share: t('files.repositoryTree.actions.share') };
+    return (
+        <DropdownMenu
+            open={open}
+            onOpenChange={setOpen}
+            items={actions.map(id => ({ id, testID: `workspace-file-download-action-${id}`, title: titles[id], disabled }))}
+            onSelect={async (selected) => {
+                setOpen(false);
+                const action = actions.find(id => id === selected);
+                if (!disabled && action) await onDownload(action);
+            }}
+            search={false}
+            matchTriggerWidth={false}
+            placement="bottom"
+            popoverAnchorAlign="end"
+            trigger={({ toggle }) => children(toggle, { open })}
+        />
+    );
+}
+
 export const WorkspaceFileDownloadButton = React.memo((props: Readonly<{
     workspaceScope: WorkspaceScopeBase | null;
     path: string;
     asZip?: boolean;
     testID?: string;
 }>) => {
-    const [menuOpen, setMenuOpen] = React.useState(false);
     const normalizedScope = React.useMemo(() => normalizeWorkspaceScope(props.workspaceScope), [props.workspaceScope]);
     const transfers = useWorkspaceFileTransfers({
         workspaceScope: normalizedScope,
     });
 
-    const android = Platform.OS === 'android';
     const busy = transfers.downloadState.status === 'downloading';
     const disabled = !normalizedScope || busy;
     const label = t('files.repositoryTree.actions.download');
@@ -41,14 +72,14 @@ export const WorkspaceFileDownloadButton = React.memo((props: Readonly<{
         if (!result.ok && result.canceled !== true) Modal.alert(t('common.error'), result.error);
     };
 
-    const renderButton = (onPress: () => void | Promise<void>) => (
+    const renderButton = (onPress: () => void | Promise<void>, menu: Readonly<{ open: boolean }> | null) => (
         <IconButton
             testID={props.testID}
             accessibilityLabel={label}
             tooltip={label}
-            tooltipHidden={menuOpen}
-            hasPopup={android ? 'menu' : undefined}
-            expanded={android ? menuOpen : undefined}
+            tooltipHidden={menu?.open}
+            hasPopup={menu ? 'menu' : undefined}
+            expanded={menu?.open}
             {...(busy ? { icon: <ActivitySpinner size={iconMatchedSpinnerSize(14)} /> } : { iconName: 'download' as const })}
             iconSize={14}
             size={28}
@@ -62,27 +93,5 @@ export const WorkspaceFileDownloadButton = React.memo((props: Readonly<{
         />
     );
 
-    if (!android) return renderButton(() => download());
-
-    return (
-        <DropdownMenu
-            open={menuOpen}
-            onOpenChange={setMenuOpen}
-            items={[
-                { id: 'save', testID: 'workspace-file-download-action-save', title: t('common.saveAs'), disabled },
-                { id: 'open', testID: 'workspace-file-download-action-open', title: t('files.repositoryTree.actions.openWith'), disabled },
-                { id: 'share', testID: 'workspace-file-download-action-share', title: t('files.repositoryTree.actions.share'), disabled },
-            ]}
-            onSelect={async (action) => {
-                setMenuOpen(false);
-                if (disabled) return;
-                if (action === 'save' || action === 'open' || action === 'share') await download(action);
-            }}
-            search={false}
-            matchTriggerWidth={false}
-            placement="bottom"
-            popoverAnchorAlign="end"
-            trigger={({ toggle }) => renderButton(toggle)}
-        />
-    );
+    return <WorkspaceDownloadTrigger disabled={disabled} onDownload={download}>{renderButton}</WorkspaceDownloadTrigger>;
 });

@@ -1312,10 +1312,8 @@ describe('the mounted GitHub write controls', () => {
       await actionHost(detail).press('Publish 1 comment');
     });
     await expect(detail.getByText(
-      '1 comment is on GitHub. Unconfirmed comments: 1. Reload this entry before deciding whether to try again.',
-    )).resolves.toMatchObject({
-      content: '1 comment is on GitHub. Unconfirmed comments: 1. Reload this entry before deciding whether to try again.',
-    });
+      '1 comment was posted to GitHub. Unconfirmed comments: 1. Reload this entry before deciding whether to try again.',
+    )).resolves.toBeDefined();
     await expect(detail.getByText('Publication outcome unknown')).resolves.toBeDefined();
   });
 

@@ -48,6 +48,9 @@ describe('registerCommonHandlers preview-env', () => {
     const trackedEnvKeys = [
         'PATH',
         'DEPLOY_ENV',
+        'APP_CONFIG',
+        'APP_MODE',
+        'APP_LITERAL',
         'HAPPIER_ENV_PREVIEW_SECRETS',
         'npm_config_registry',
         'SECRET_TOKEN',
@@ -120,6 +123,41 @@ describe('registerCommonHandlers preview-env', () => {
         expect.soft(previewEnv).toEqual(expected);
         expect.soft(childEnv).toMatchObject(expected);
         expect(childEnv).toMatchObject(previewEnv);
+    });
+
+    it.each(['machine override', undefined])('round-trips an object fallback when the Machine value is %s', async machineValue => {
+        if (machineValue === undefined) delete process.env.APP_CONFIG;
+        else process.env.APP_CONFIG = machineValue;
+        delete process.env.APP_MODE;
+        delete process.env.APP_LITERAL;
+        process.env.HAPPIER_ENV_PREVIEW_SECRETS = 'none';
+        const machineEnv = machineValue === undefined ? {} : { APP_CONFIG: machineValue };
+        const presetEnv = {
+            APP_SETTINGS: '${APP_CONFIG:-{"outer":{"mode":"${APP_MODE:-dev}","label":"closing }"}}}/suffix',
+            LITERAL: '${APP_LITERAL:-an opening {} suffix',
+        };
+        const { call } = createTestRpcManager();
+        const preview = await call<PreviewEnvResponse, PreviewEnvRequest>(RPC_METHODS.PREVIEW_ENV, {
+            keys: Object.keys(presetEnv), extraEnv: presetEnv,
+        });
+        const spawn = await resolveSpawnChildEnvironment({
+            options: { directory: '.' },
+            profileEnvironmentVariables: presetEnv,
+            daemonSpawnHooks: null,
+            processEnv: machineEnv,
+            logDebug() {},
+            logInfo() {},
+            logWarn() {},
+        });
+        if (!spawn.ok) throw new Error(spawn.errorMessage);
+        const childEnv = buildSpawnChildProcessEnv({
+            processEnv: machineEnv, extraEnv: spawn.extraEnvForChild, unsetEnvKeys: spawn.unsetEnvKeys,
+        });
+        const expected = machineValue ?? '{"outer":{"mode":"dev","label":"closing }"}}';
+        expect.soft(preview.values.APP_SETTINGS.value).toBe(expected + '/suffix');
+        expect.soft(childEnv.APP_SETTINGS).toBe(expected + '/suffix');
+        expect(preview.values.LITERAL.value).toBe('an opening { suffix');
+        expect(childEnv.LITERAL).toBe('an opening { suffix');
     });
 
     it('accepts lowercase env var keys', async () => {

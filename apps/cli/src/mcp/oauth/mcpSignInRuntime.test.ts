@@ -9,7 +9,7 @@ import { createConnectedAccountConfigurationOwner, type ConnectedAccountConfigur
 import { authorizationServer, registeredRuntime } from './mcpOAuthFixture.testkit';
 
 describe('MCP server sign-in runtime', () => {
-    async function begin(options: Parameters<typeof authorizationServer>[0] = {}, values: Readonly<Record<string, JsonValue>> = {}, controller = new AbortController(), secretValues: Readonly<Record<string, string>> = {}, existingFixture?: Awaited<ReturnType<typeof authorizationServer>>) {
+    async function prepare(options: Parameters<typeof authorizationServer>[0] = {}, values: Readonly<Record<string, JsonValue>> = {}, controller = new AbortController(), secretValues: Readonly<Record<string, string>> = {}, existingFixture?: Awaited<ReturnType<typeof authorizationServer>>) {
         const fixture = existingFixture ?? await authorizationServer(options);
         const lease = await registeredRuntime();
         const mode = lease.runtime.authentication.modes.oauth;
@@ -37,8 +37,13 @@ describe('MCP server sign-in runtime', () => {
                 staged.content = await configurationOwner.stageAccountConfiguration({ snapshot: admission.snapshot, replacement }) ?? null;
             },
         };
-        const result = await mode.begin({ callbackUrl: 'https://cloud.happier.dev/oauth/mcp/callback', state: 'attempt-failure.state', pkce: { challenge: 'canonical-challenge', method: 'S256' } }, context);
-        return { fixture, lease, mode, context, result, entries, controller, staged };
+        const signIn = () => mode.begin({ callbackUrl: 'https://cloud.happier.dev/oauth/mcp/callback', state: 'attempt-failure.state', pkce: { challenge: 'canonical-challenge', method: 'S256' } }, context);
+        return { fixture, lease, mode, context, entries, controller, staged, signIn };
+    }
+
+    async function begin(...args: Parameters<typeof prepare>) {
+        const fixture = await prepare(...args);
+        return { ...fixture, result: await fixture.signIn() };
     }
 
     it('prefers client metadata and unions challenge, granted and step-up scopes', async () => {
@@ -149,7 +154,15 @@ describe('MCP server sign-in runtime', () => {
         expect(entries.size).toBe(0);
     });
 
-    it.each(['resource', 'metadata', 'issuer', 'authorization', 'registration'] as const)('refuses a non-loopback HTTP %s endpoint before fetching it, registering, staging or publishing a browser URL', async insecureEndpoint => {
+    it('refuses an HTTPS resource redirect to HTTP before following it or staging credentials', async () => {
+        const { fixture, staged, entries, signIn } = await prepare({ insecureEndpoint: 'resource' });
+        await expect(signIn()).rejects.toMatchObject({ code: 'credential_request_redirect_refused', status: 307 });
+        expect(fixture.fetches).toEqual([fixture.resource]);
+        expect(staged.content).toBeNull();
+        expect(entries.size).toBe(0);
+    });
+
+    it.each(['metadata', 'issuer', 'authorization', 'registration'] as const)('refuses a non-loopback HTTP %s endpoint before fetching it, registering, staging or publishing a browser URL', async insecureEndpoint => {
         const { result, fixture, staged, entries } = await begin({ insecureEndpoint });
         expect(result).toMatchObject({ status: 'rejected', diagnostic: { code: 'mcp_oauth_endpoints_require_https' } });
         expect(fixture.fetches.some(url => url.startsWith(fixture.insecureBase))).toBe(false);

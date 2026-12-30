@@ -1,6 +1,8 @@
 import { discussionParticipantSessionId, resolveDiscussionParticipantPresentation, resolveDiscussionParticipantPresentations } from './discussionParticipantPresentation';
 import { useShareGrantRowPresentation } from '@/components/sharing/sharePresentationHost';
+import { isDiscussionCrewParticipantLaunch } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import type { DiscussionParticipantRoster } from './useDiscussionParticipantManagement';
+import { answerPolicyDescription, answerPolicyLabel } from './discussionAnswerPolicyLabels';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import * as React from 'react';
 import type { TranscriptAccountActor } from '@happier-dev/session-core/messages';
@@ -37,6 +39,8 @@ import { t } from '@/text';
 import { resolveAccountActorAvatar } from '@/sync/domains/account/accountActorPresentation';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
+import type { useInviteDraftDiscussionAgents } from './draftDiscussionAgents';
+import { useDiscussionCrewGroups } from './useDiscussionCrewGroups';
 import type { useDiscussionParticipantManagement } from './useDiscussionParticipantManagement';
 import { ShareRowAction } from '@happier-dev/plugin-ui/components';
 import type { SharePrincipalPresentation } from '@/components/sharing/shareSheetTypes';
@@ -57,6 +61,7 @@ import {
   resolveSessionSpawnNewResultFailureMessage,
 } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import {
+  DISCUSSION_AGENT_START_AS,
   DiscussionParticipantOperationLine,
   DiscussionParticipantsSheet,
   DiscussionSheetHeader,
@@ -67,7 +72,6 @@ const NO_MACHINES: readonly never[] = [];
 const NO_SECTIONS: readonly SelectionListSectionDescriptor[] = Object.freeze([]);
 const NO_AGENT_SELECTIONS: readonly ExecutableParticipantSelectionV1[] = Object.freeze([]);
 const noAgentChange = () => undefined;
-const AGENTS_TAB_START_AS = { kinds: ['role', 'preset'], answersOnly: true } as const;
 /** The Agents tab adds Sessions, Bots and new agents, saved Roles and Presets included; people join through the participants sheet. */
 const AGENTS_TAB_ADMISSIBLE = {
   who: ['role', 'preset', 'newAgent', 'session', 'bot'], machine: 'fixed', folder: 'fixed',
@@ -269,46 +273,16 @@ export function formatDiscussionRosterLine(
 
 const ANSWER_POLICIES = DiscussionAnswerPolicyV1Schema.options;
 
-export function answerPolicyLabel(policy: DiscussionAnswerPolicyV1): string {
-  switch (policy) {
-    case 'when_addressed':
-      return t(
-        'session.collaboration.discussion.participants.policyWhenAddressed',
-      );
-    case 'reads_only':
-      return t('session.collaboration.discussion.participants.policyReadsOnly');
-    case 'drafts_for_approval':
-      return t('session.collaboration.discussion.participants.policyDrafts');
-    case 'watches_and_speaks_up':
-      return t('session.collaboration.discussion.participants.policyWatches');
-    case 'when_mentioned':
-      return t('botTemplates.roomWhenMentioned');
-    case 'every_message':
-      return t('botTemplates.roomEveryMessage');
-  }
-}
-
-/** What each answer policy does, said where it is chosen (lab T2-S); watching names its turn cost. */
-export function answerPolicyDescription(policy: DiscussionAnswerPolicyV1): string {
-  switch (policy) {
-    case 'when_addressed':
-      return t('session.collaboration.discussion.manage.policyWhenAddressedBody');
-    case 'reads_only':
-      return t('session.collaboration.discussion.manage.policyReadsOnlyBody');
-    case 'drafts_for_approval':
-      return t('session.collaboration.discussion.manage.policyDraftsBody');
-    case 'watches_and_speaks_up':
-      return t('session.collaboration.discussion.manage.policyWatchesBody');
-    case 'when_mentioned':
-      return t('botTemplates.roomWhenMentionedBody');
-    case 'every_message':
-      return t('botTemplates.roomEveryMessageBody');
-  }
-}
-
 export type DiscussionParticipantManagement = ReturnType<
   typeof useDiscussionParticipantManagement
->;
+> & Readonly<{
+  /** Inviting a Crew's members, one after the other; absent where nothing invites them. */
+  crews?: Pick<ReturnType<typeof useInviteDraftDiscussionAgents>, 'inviteCrew' | 'queuedAgents'>
+    /** Who answers what names nobody (null: no one); absent where this person can't choose. */
+    & Readonly<{ defaultResponder?: string | null;
+      /** Keeps that choice read while a list to invite from is open. */
+      watchDefaultResponder?: () => () => void }>;
+}>;
 type RosterParticipant =
   DiscussionParticipantRoster['participants'][number];
 
@@ -634,6 +608,7 @@ function useDiscussionRosterAgentSections(
   const agentTitles = useSessionDisplayTitles(agentSessions);
   const agentIds = useSessionDisplayNameProjections(agentSessions, useDiscussionSessionAgentIdProjection());
   const isSessionVisible = useSessionRecordingVisibility();
+  const crewGroups = useDiscussionCrewGroups(roster, props.accountLifetime?.scope);
   const namesMachine = roster.participants.some(participant => 'launch' in participant);
   const machines = useMachineListForServer(props.serverId, namesMachine) ?? NO_MACHINES;
   const modelViews = management?.modelParticipants;
@@ -643,6 +618,7 @@ function useDiscussionRosterAgentSections(
   const afterAccess = React.useMemo<readonly SelectionListSectionDescriptor[]>(() => {
     const agents: SelectionListOption[] = [];
     const started: SelectionListOption[] = [];
+    const byCrew = new Map<string, SelectionListOption[]>();
     const modelViewBySlotId = modelViews && modelViews.length > 0
       ? new Map(modelViews.map((row) => [row.participantSlotId, row]))
       : null;
@@ -668,7 +644,9 @@ function useDiscussionRosterAgentSections(
           : machineId ? getMachineSentenceName(machineById?.get(machineId) ?? { id: machineId, absence: 'unlisted' }) : null;
         const birth = sessionId ? 'started' : view?.birth.kind ?? 'unknown';
         const state =
-          machine === null ? null : birth === 'started'
+          machine === null ? birth === 'reserved' || (birth === 'unknown' && !sessionId)
+            ? t('session.collaboration.discussion.controls.crewNotStarted') : null
+            : birth === 'started'
             ? t('session.collaboration.discussion.manage.modelSessionOn', { machine })
             : birth === 'starting'
               ? t('session.collaboration.discussion.manage.modelStartingOn', { machine })
@@ -687,10 +665,14 @@ function useDiscussionRosterAgentSections(
           if (!launch) return;
           void manager?.inviteExecutable(
             { kind: 'model', launch },
-            { participantSlotId: slotId, answerPolicy: participant.answerPolicy },
+            { participantSlotId: slotId, answerPolicy: participant.answerPolicy, startNow: true },
           );
         };
-        started.push({
+        // Only the person who invited a Crew's member knows its Crew; anybody else reads it with the other agents.
+        const crewId = 'launch' in participant && isDiscussionCrewParticipantLaunch(participant.launch) ? participant.launch.crewId : null;
+        const group = crewId !== null && crewGroups.has(crewId) ? byCrew.get(crewId) ?? [] : started;
+        if (crewId !== null && group !== started) byCrew.set(crewId, group);
+        group.push({
           id: `model:${slotId}`,
           testID,
           label,
@@ -753,7 +735,7 @@ function useDiscussionRosterAgentSections(
       });
     });
     const sections: SelectionListSectionDescriptor[] = [];
-    if (agents.length > 0 || started.length === 0)
+    if (agents.length > 0 || (started.length === 0 && byCrew.size === 0))
       sections.push({
         kind: 'static',
         id: 'agents',
@@ -765,6 +747,17 @@ function useDiscussionRosterAgentSections(
         options: agents,
         ...(agents.length === 0 ? { resultHint: t('session.collaboration.discussion.participants.noAgents') } : {}),
       });
+    for (const [crewId, options] of byCrew) {
+      const crew = crewGroups.get(crewId)!;
+      sections.push({
+        kind: 'static',
+        id: `crew:${crewId}`,
+        title: t('session.collaboration.discussion.controls.crewAgentsGroup', { name: crew.name }),
+        titleLeading: crew.mark,
+        note: t('session.collaboration.discussion.controls.crewKeeps'),
+        options,
+      });
+    }
     if (started.length > 0)
       sections.push({
         kind: 'static',
@@ -773,7 +766,7 @@ function useDiscussionRosterAgentSections(
         options: started,
       });
     return sections;
-  }, [accountLifetime, agentIds, agentSessions, agentTitles, isSessionVisible, machines, manager, modelViews, mutedScopes, phone, props.serverId, roster.participants, theme]);
+  }, [accountLifetime, agentIds, agentSessions, agentTitles, crewGroups, isSessionVisible, machines, manager, modelViews, mutedScopes, phone, props.serverId, roster.participants, theme]);
   return afterAccess;
 }
 
@@ -941,8 +934,11 @@ function DiscussionAgentMenu(
         ? [{
             id: RESTART_ID,
             testID: `${props.testID}:restart`,
-            title: t('session.collaboration.discussion.manage.startAgain'),
-            subtitle: t('session.collaboration.discussion.manage.startAgainBody'),
+            // A Crew's member may never have started: it waits for its first question.
+            ...(isDiscussionCrewParticipantLaunch(participant.launch)
+              ? { title: t('session.collaboration.discussion.controls.crewStartNow') }
+              : { title: t('session.collaboration.discussion.manage.startAgain'),
+                  subtitle: t('session.collaboration.discussion.manage.startAgainBody') }),
             icon: <Icon name="arrow-clockwise" size={ICON_SIZE.sm} color={iconColor} />,
             category,
           }]
@@ -1003,10 +999,10 @@ function DiscussionAgentMenu(
           return;
         }
         if (id === RESTART_ID) {
-          if ('launch' in participant && participant.participant.kind === 'model')
+          if ('launch' in participant)
             void management.inviteExecutable(
               { kind: 'model', launch: participant.launch },
-              { participantSlotId: participant.participant.participantSlotId, answerPolicy: participant.answerPolicy },
+              { participantSlotId: participant.participant.participantSlotId, answerPolicy: participant.answerPolicy, startNow: true },
             );
           return;
         }
@@ -1171,7 +1167,7 @@ function DiscussionAgentsList(
   // Who answers here is the roster; who can be added is chosen in the one shared Who picker under it.
   const source = useContextualStartParticipantSource({ accountLifetime: props.accountLifetime, enabled: manager !== null,
     roster: props.roster, busy: manager?.operation.kind === 'working',
-    sessionsContext: t('session.collaboration.discussion.manage.sessionCandidate'), onChoose, startAs: AGENTS_TAB_START_AS,
+    sessionsContext: t('session.collaboration.discussion.manage.sessionCandidate'), onChoose, startAs: DISCUSSION_AGENT_START_AS,
     selected: NO_AGENT_SELECTIONS, onReplace: noAgentChange, question: '', onQuestionChange: noAgentChange,
     showWhere: false, onProject: noAgentChange });
   const picker = useContextualStartComposer({ ...source, question: undefined }, AGENTS_TAB_ADMISSIBLE);

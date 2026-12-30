@@ -16,16 +16,17 @@ import { unloadAppShellProjectedClientExecutables } from '@/components/appShell/
 import { derivePluginReactNativeBundleCacheKey } from '@/components/plugins/reactNative/bundleCache';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { createHydratedPlainMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture, createPlainMachineRowFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { ModalProvider } from '@/modal';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
-import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { pluginArtifactTransferDaemonState } from '@/dev/testkit/harness/pluginArtifactTransferBoundary';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { replacePluginAccountAvailabilityProjection } from '@/sync/domains/plugins/availability/projection';
 import { resolvePluginUiClientExecutablePlatform } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { storage } from '@/sync/domains/state/storageStore';
+import { sync } from '@/sync/sync';
+import { t } from '@/text';
 import { useMachineServiceActions } from './useMachineServiceActions';
 
 const boundary = vi.hoisted(() => ({ homeId: 'srv_watched_health', accountId: 'watched-health-account',
@@ -67,10 +68,15 @@ afterEach(async () => {
 });
 
 it.each([
-    { watched: true, baseUrl: 'https://service.example.test', useServiceMachine: false },
-    { watched: true, baseUrl: 'http://[::1]:8080', useServiceMachine: true },
-    { watched: false, baseUrl: null, useServiceMachine: false },
-])('opens Health setup for the Service with endpoint $baseUrl', async ({ watched, baseUrl, useServiceMachine }) => {
+    { audience: 'owner', watched: true, baseUrl: 'https://service.example.test', useServiceMachine: false },
+    { audience: 'owner', watched: true, baseUrl: 'http://[::1]:8080', useServiceMachine: true },
+    { audience: 'owner', watched: false, baseUrl: null, useServiceMachine: false },
+    { audience: 'manage', watched: true, baseUrl: 'https://service.example.test', useServiceMachine: false, refusal: 'projects.deployments.monitoring.addCheckCollectorOwnership' },
+    { audience: 'manage with owned peer', watched: true, baseUrl: 'http://[::1]:8080', useServiceMachine: true, refusal: 'errors.custodianOnly' },
+    { audience: 'manage with owned peer', watched: true, baseUrl: 'https://service.example.test', useServiceMachine: false },
+    { audience: 'use', watched: true, baseUrl: null, useServiceMachine: false },
+] as const)('offers Health setup for $audience with endpoint $baseUrl only where a watcher can be owned', async (scenario) => {
+    const { audience, watched, baseUrl, useServiceMachine } = scenario;
     const { homeId: serverIdentityId, accountId, machineId } = boundary;
     const { pluginId, localId: actionId } = HEALTH_CHECK_SETUP_OPEN_ACTION_REF_V1;
     const occurrenceId = 'health-install';
@@ -119,11 +125,22 @@ it.each([
         uiArtifacts: [{ contributionId: actionId, artifactId, tier: 'reactNative' as const, platform, artifactDigest, hostUiApiRange: '^1.0.0' }],
         enabled: true, trustState: 'trusted' as const, observedAt: 1 };
     const snapshots = [{ serverIdentityId, machineId, materializations: [materialization] }];
-    const machine = createHydratedPlainMachineFixture({ id: machineId, accountId, machine: {
-        activeAt: Date.now(), daemonState: pluginArtifactTransferDaemonState, presenceProtocolVersion: 1,
+    const custodianAccountId = audience === 'owner' ? accountId : 'service-owner-account';
+    const machine = createHydratedPlainMachineFixture({ id: machineId, accountId: custodianAccountId, machine: {
+        active: true, activeAt: Date.now(), daemonState: pluginArtifactTransferDaemonState, presenceProtocolVersion: 1,
     } });
+    const role = audience === 'use' ? 'use' : 'manage';
+    const row = audience === 'owner' ? createPlainMachineRowFixture({ id: machineId, accountId, machine })
+        : createPlainSharedMachineRowFixture({ id: machineId, custodianAccountId, role, machine });
+    const rows = [row];
+    if (audience === 'manage with owned peer') {
+        const peer = createHydratedPlainMachineFixture({ id: 'my-watcher', accountId, machine: {
+            active: true, activeAt: Date.now(), daemonState: pluginArtifactTransferDaemonState, presenceProtocolVersion: 1,
+        } });
+        rows.push(createPlainMachineRowFixture({ id: 'my-watcher', accountId, machine: peer }));
+    }
     const http = createHomeHubArtifactHttpBoundary(accountId, undefined, {
-        machines: [createPlainMachineRowFixture({ id: machineId, accountId, machine })],
+        machines: rows,
         pluginMaterializations: { availabilityCursor: 1, snapshots },
     });
     connection = await restoreServerAccountForTest({ serverUrl: 'https://watched-health.test', serverIdentityId, accountId,
@@ -143,7 +160,10 @@ it.each([
     storage.setState({ profileScope: lifetime.scope, settingsScope: lifetime.scope, endpointStatus: 'online', isDataReady: true });
     replacePluginAccountAvailabilityProjection({ scope: lifetime.scope, snapshot: { availabilityCursor: 1,
         snapshots, materializations: [materialization], intentReads: [] } });
-    await publishMachineInventoryForTest(lifetime.scope, [machine]);
+    await sync.refreshMachines();
+    expect(storage.getState().machines[machineId]).toMatchObject({
+        access: { role, custodian: { accountId: custodianAccountId } },
+    });
     const service = MachineServiceRowV1Schema.parse({ serviceId: watched ? 'watched-web' : 'caddy', name: 'Web',
         authority: watched ? 'machine' : 'infrastructure',
         ...(watched ? {} : { identity: { kind: 'infrastructure', machineId, serviceId: 'caddy', declarationRevision: '1' } }),
@@ -157,7 +177,20 @@ it.each([
         return null;
     }
     const screen = await renderScreen(<AppShellPluginUiProjectionProvider><ModalProvider><WatchedService /></ModalProvider></AppShellPluginUiProjectionProvider>);
+    if (scenario.refusal !== undefined) {
+        expect(actions).toMatchObject({ addCheck: null, addCheckRefusal: t(scenario.refusal) });
+        expect(screen.findByTestId('health-check-setup')).toBeNull();
+        return;
+    }
+    if (audience === 'use') {
+        expect(actions).toMatchObject({ addCheck: null, addCheckRefusal: null });
+        return;
+    }
     await vi.waitFor(() => expect(actions?.addCheck).toBeTypeOf('function'));
+    if (audience === 'manage with owned peer') {
+        expect(actions?.addCheckRefusal).toBeNull();
+        return;
+    }
     await act(async () => { await actions?.addCheck?.(); });
     expect(actions?.outcome).toBeNull();
     expect(navigation.push).not.toHaveBeenCalled();

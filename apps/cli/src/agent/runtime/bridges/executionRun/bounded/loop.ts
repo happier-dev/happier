@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH } from '@happier-dev/protocol/execution/runs/completionInputV1';
+import { readExecutionRunStartedByV1 } from '@happier-dev/protocol/execution/runs/startRequest';
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
 
 import { withRunShellGuidance } from '../profileStart';
@@ -36,8 +37,8 @@ import {
 import { logger } from '@/ui/logger';
 import { isCommittedTranscriptAdmissionSatisfied } from '@happier-dev/agent-session-host/transcriptPort';
 import { createExecutionRunTranscriptCustodyError, awaitHomeUntilExecutionRunEnds, endExecutionRunHomeDeliveryWait, readExecutionRunAnswerAdmission, projectSideQuestionTranscriptMeta, type ExecutionRunTranscriptPublisher } from '../executionRunTranscriptPublisher';
-import { isExecutionRunControllerCurrent, settleExecutionRunController } from '../settleExecutionRunController';
-import type { ExecutionRunTurnResultV1, JsonValue } from '@happier-dev/protocol';
+import { cancelExecutionRunController, isExecutionRunControllerCurrent, settleExecutionRunController } from '../settleExecutionRunController';
+import type { ExecutionRunError, ExecutionRunTurnResultV1, JsonValue } from '@happier-dev/protocol';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { AgentSessionInput } from '@happier-dev/plugin-sdk/agents/runtime';
 import { isRecordOutput, redactTerminalProse } from '../finishExecutionRun';
@@ -62,6 +63,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
   callId: string;
   sidechainId: string;
   startedAtMs: number;
+  interruptedInputIds?: readonly string[];
   params: ExecutionRunManagerStartParams;
   profileCatalog?: ExecutionRunProfileContributionCatalog;
   controllers: Map<string, ExecutionRunController>;
@@ -89,9 +91,14 @@ export async function executeBoundedBackendRun(args: Readonly<{
   initialInputAdmission?: Readonly<{
     resolve: () => void;
     reject: (error: Error) => void;
+    checkpointInputWork: () => Promise<void>;
+    requestLocalId?: string;
   }>;
 }>): Promise<void> {
   const { runId, callId, sidechainId, startedAtMs, params } = args;
+  const requestLocalId = args.initialInputAdmission
+    ? args.initialInputAdmission.requestLocalId
+    : readExecutionRunStartedByV1(params)?.requestLocalId;
   const profile = args.profileCatalog
     ? resolveExecutionRunIntentProfileFromCatalog(
         args.profileCatalog,
@@ -164,7 +171,11 @@ export async function executeBoundedBackendRun(args: Readonly<{
 
     const dispatchTarget = { runs: args.runs, runId, backend: backendCtrl.backend };
 
-    async function sendTurnPrompt(input: AgentSessionInput, context?: ExecutionRunNativeInputContext) {
+    async function sendTurnPrompt(
+      input: AgentSessionInput,
+      context?: ExecutionRunNativeInputContext,
+      checkpointInputWork?: () => Promise<void>,
+    ) {
       beginExecutionRunTurn(backendCtrl, context?.resultContract ?? params.resultContract);
       const result = await dispatchExecutionRunInput({
         ...dispatchTarget,
@@ -172,6 +183,13 @@ export async function executeBoundedBackendRun(args: Readonly<{
         runtimeId: backendCtrl.runtimeId!,
         input: { ...input, ...(outputSchema ? { outputSchema } : {}) },
         context,
+        ...(checkpointInputWork ? { checkpointInputWork: async () => {
+          await checkpointInputWork();
+          throwIfExecutionRunControllerFailed(backendCtrl);
+          if (!isExecutionRunControllerCurrent({ runId, controller: backendCtrl, controllers: args.controllers })) {
+            throw createExecutionRunCodedError('execution_run_not_allowed', 'Execution run is no longer running');
+          }
+        } } : {}),
       });
       if (result.status === 'admitted') resolveInitialInputAdmission();
       return result;
@@ -189,7 +207,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
     async function waitForTurnComplete(
       send?: ReturnType<typeof sendTurnPrompt>,
       replacement?: ExecutionRunLiveIntervention,
-    ): Promise<void> {
+    ): Promise<ExecutionRunError | void> {
       let sendError: unknown;
       try {
         const outcome = await waitForTurnAdmission<ExecutionRunHostInputResult | undefined>(send ?? Promise.resolve(undefined), replacement);
@@ -209,12 +227,13 @@ export async function executeBoundedBackendRun(args: Readonly<{
         replacement?.reject(error instanceof Error ? error : new Error('Execution run replacement failed'));
         throw error;
       }
-      await waitForPublishedExecutionRunTurn(backendCtrl, 'bounded');
+      return await waitForPublishedExecutionRunTurn(backendCtrl, 'bounded');
     }
 
     const allowsFollowUp = profile.permitsBoundedFollowUp?.(start) === true;
 
     let continuing = false;
+    let completionNotice: ExecutionRunError | void = undefined;
     let streamedAnswer: Readonly<{ turnId: string; localId: string | null; awaitsHome?: true }> | undefined;
     // A recovery input belongs to the Session's queue too, so its sender is owed this Run's answer.
     let recoveredTurnOpen = backendCtrl.pendingInputAcceptance !== undefined;
@@ -322,12 +341,14 @@ export async function executeBoundedBackendRun(args: Readonly<{
       const { summary, structuredMeta, toolResultOutput } = completion;
       backendCtrl.finishedAnswer = { settled: Promise.withResolvers<void>(),
         state: redactTerminalProse({ summary, structuredMeta, finishedAtMs,
+          ...(completionNotice ? { error: completionNotice } : {}),
           latestToolResult: isRecordOutput(toolResultOutput) ? redactTerminalProse(toolResultOutput) : toolResultOutput }) };
       args.onPublicStateUpdated?.(runId);
     }
 
     /** The Run goes on, so its last answer is no longer the one it ends with. */
     function dropFinishedAnswer(): void {
+      completionNotice = undefined;
       if (!backendCtrl.finishedAnswer) return;
       backendCtrl.finishedAnswer.settled.resolve();
       backendCtrl.finishedAnswer = undefined;
@@ -343,7 +364,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
         await flushEndedTurn();
         await replyToEndedTurn();
         if (!keepAnswerUntilAdmission) dropFinishedAnswer();
-        return { ...input, text: profile.buildFollowUpPrompt?.(input.text) ?? input.text, ...(outputSchema ? { outputSchema } : {}) };
+        return { ...input, text: profile.buildFollowUpPrompt?.(input.text, start) ?? input.text, ...(outputSchema ? { outputSchema } : {}) };
       }
 
       dropFinishedAnswer();
@@ -389,15 +410,17 @@ export async function executeBoundedBackendRun(args: Readonly<{
       const causalPermissionAuthority = latestWork?.workPermissionAuthority ?? params.causalPermissionAuthority;
       const senderLimits = continuing ? undefined : args.initialSenderLimits;
       const sendPromptPromise = sendTurnPrompt(input,
-        causalPermissionAuthority || localInputId || managedChildJobWake || actionRequestAttributionV1 || senderLimits
+        causalPermissionAuthority || localInputId || requestLocalId || managedChildJobWake || actionRequestAttributionV1 || senderLimits
           ? { ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
               ...(localInputId ? { localId: localInputId } : {}),
+              ...(requestLocalId ? { requestLocalId } : {}),
               ...(localInputId && !continuing && exactTurnId ? { turnId: exactTurnId } : {}),
               ...(localInputId && params.resultContract ? { resultContract: params.resultContract } : {}),
               ...(managedChildJobWake ? { managedChildJobWake } : {}),
               ...(senderLimits ? { senderLimits } : {}),
               ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}) }
-          : undefined);
+          : undefined,
+        continuing ? undefined : args.initialInputAdmission?.checkpointInputWork);
       continuing = true;
       let turnEpoch = backendCtrl.turnEpoch;
       let completionPromise = waitForTurnComplete(sendPromptPromise);
@@ -407,13 +430,13 @@ export async function executeBoundedBackendRun(args: Readonly<{
       while (true) {
         if (backendCtrl.cancelled) return;
         const raced = await Promise.race([
-          completionPromise.then(() => ({ t: 'complete' as const })).catch((e) => ({ t: 'error' as const, e })),
+          completionPromise.then((notice) => ({ t: 'complete' as const, notice })).catch((e) => ({ t: 'error' as const, e })),
           waitForLiveIntervention(waitingFollowUps).then(() => ({ t: 'external' as const })),
         ]);
 
         if (backendCtrl.cancelled) return;
         if (raced.t === 'error' && raced.e instanceof ExecutionRunTurnCancelledError && raced.e.outcome !== 'failed') {
-          backendCtrl.cancelled = true;
+          cancelExecutionRunController(backendCtrl);
           endExecutionRunHomeDeliveryWait(backendCtrl);
           backendCtrl.boundedInput = undefined;
           backendCtrl.turnInFlight = false;
@@ -450,7 +473,10 @@ export async function executeBoundedBackendRun(args: Readonly<{
         if (raced.t === 'error' && !replacingFailedTurn
           && !(drainSessionInput && raced.e instanceof ExecutionRunTurnCancelledError)) throw raced.e;
         const completed = raced.t !== 'external' && !replacingFailedTurn;
-        if (raced.t === 'complete') keepFinishedAnswer();
+        if (raced.t === 'complete') {
+          completionNotice = raced.notice;
+          keepFinishedAnswer();
+        }
         if (completed && drainSessionInput) {
           // Ending the visible answer can wait for the Home. The last look for messages comes after it, so
           // nothing is handed to the Agent between that look and the end of the Run.
@@ -622,7 +648,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
     if (params.localInputId && occurrenceId && exactTurnId) {
       backendCtrl.currentInputTurn = {
         turnId: exactTurnId,
-        inputIds: [params.localInputId],
+        inputIds: [...new Set([...(args.interruptedInputIds ?? []), params.localInputId])],
         state: 'active',
       };
       const permissionBinding = backendCtrl.currentInputPermissionRequestStore;
@@ -643,7 +669,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
       args.onPublicStateUpdated?.(runId);
     }
     if (allowsFollowUp) {
-      backendCtrl.boundedInput = { prepareNextTurn };
+      backendCtrl.boundedInput = { prepareNextTurn, keepFinishedAnswer };
       backendCtrl.turnInFlight = true;
       args.attachFollowUpInput?.();
       // The start was told before the Run took messages; a page opened meanwhile gets its message box from this.
@@ -813,14 +839,15 @@ export async function executeBoundedBackendRun(args: Readonly<{
     const answeredTurnId = readUnansweredTurnId();
     const publishReply = answeredTurnId ? args.publishInputReply : undefined;
     const publishFinalLine = (!streamed || shouldEmitFinalSidechainMessageWhenStreamed) && storedAnswerEpoch !== backendCtrl.turnEpoch;
-    let storingError: ReturnType<typeof createExecutionRunTranscriptCustodyError> | undefined;
+    let storingError: ExecutionRunError | undefined;
     /** The work is done: a row this computer can't store is reported beside the result, not instead of it. */
     const storeAnswer = async (store: () => Promise<void>): Promise<void> => {
       try {
         await store();
       } catch (error) {
         if (backendCtrl.cancelled) throw error;
-        storingError = createExecutionRunTranscriptCustodyError();
+        const { code, message } = createExecutionRunTranscriptCustodyError();
+        storingError = { code, message };
         logger.warn('[ExecutionRuns] A finished answer could not be stored in the transcript', {
           runId, code: projectExecutionRunError(error, { runId }).code,
         });
@@ -875,14 +902,14 @@ export async function executeBoundedBackendRun(args: Readonly<{
       });
     }
 
+    const terminalError = completionError ?? storingError ?? completionNotice;
     await args.finishRun(
       runId,
       {
         status: completion.status,
         summary,
         finishedAtMs,
-        ...(completionError ? { error: completionError }
-          : storingError ? { error: { code: storingError.code, message: storingError.message } } : {}),
+        ...(terminalError ? { error: terminalError } : {}),
       },
       {
         output: settledOutput,
@@ -924,7 +951,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
     }
     const message = error.message;
     if (isExecutionRunTimeoutError(e)) {
-      backendCtrl.cancelled = true;
+      cancelExecutionRunController(backendCtrl);
       // As with explicit Stop, provider cancellation cannot gate host terminal
       // truth or budget retirement after the timeout has already been decided.
       const runtimeId = backendCtrl.runtimeId;

@@ -23,14 +23,17 @@ import { isTerminalHandoffStatus, readPersistedPrepareJob } from './prepareTarge
 import { acquireHandoffPayloadTransport } from './prepareTransport';
 
 
-const request: SessionHandoffPrepareTargetRequest = {
+const request = {
   handoffId: 'handoff-finite-transfer', sessionId: 'session', sourceMachineId: 'source', targetMachineId: 'target',
   targetPath: '/repo', sourceSessionStorageMode: 'persisted', negotiatedTransportStrategy: 'direct_peer', endpointCandidates: [],
-};
+} satisfies SessionHandoffPrepareTargetRequest;
 const bundleId = buildSessionHandoffAgentBundleTransferId(request.handoffId);
 const managedSeedId = buildSessionHandoffWorkspaceSeedTransferId(request.handoffId);
 const bundle = createBufferTransferPayloadSource(Buffer.from('agent bundle'));
 const seed = createBufferTransferPayloadSource(Buffer.from('managed workspace seed'));
+
+const tokenFor = (claims: Readonly<Record<string, unknown>>) =>
+  `e30.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.fixture`;
 
 async function expectPayloads(transport: Awaited<ReturnType<typeof acquireHandoffPayloadTransport>>) {
   const directory = await mkdtemp(join(tmpdir(), 'happier-handoff-transport-'));
@@ -48,32 +51,137 @@ async function expectPayloads(transport: Awaited<ReturnType<typeof acquireHandof
 }
 
 describe('handoff finite payload transport', () => {
-  it('refuses another handoff, Session, or receiving Machine before publishing the stored export', async () => {
+  it.each(['encrypted Full', 'plain', 'Restricted', 'guest'] as const)(
+    'honors receiver custody with a %s exporter', async exporter => {
+      const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-handoff-export-custody-'));
+      const sourceExportStore = createSessionHandoffSourceExportStore({ activeServerDir });
+      const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
+      const root = { requestId: 'root-request', requestEnvelopeDigest: 'a'.repeat(43) };
+      const installedAccountId = 'installed-account';
+      const actorAccountId = exporter === 'guest' ? 'guest-account' : installedAccountId;
+      const encryptionMode = exporter === 'plain' ? 'plain' : 'e2ee';
+      const token = tokenFor({ sub: installedAccountId, ...(exporter === 'Restricted' ? { sid: 'restricted-sign-in',
+        provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
+        restrictedMachine: { v: 1, homeId: 'srv_home', machineId: 'source', installationId: 'export-installation' },
+      } : {}) });
+      const credentials = exporter === 'plain' || exporter === 'Restricted'
+        ? { token, encryption: null }
+        : { token, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(8) } };
+      const claim: HandoffFiniteExportPrepareV1 = {
+        handoffId: request.handoffId, sessionId: request.sessionId, root, t: 'session_handoff_finite_export_v1',
+        actorAccountId, carrierGrantId: 'grant',
+        exporter: { machineId: 'source', installationId: 'export-installation', custodianAccountId: installedAccountId },
+        receiver: { machineId: 'target', installationId: 'receiving-installation', custodianAccountId: 'other-account' },
+      };
+      try {
+        const agentBundle = await sourceExportStore.writeAgentBundleFile({ handoffId: request.handoffId,
+          agentBundle: { agentId: 'claude', remoteSessionId: 'native-session', transcriptBase64: 'e30K' } });
+        await sourceExportStore.save({ handoffId: request.handoffId, sessionId: request.sessionId, sourceMachineId: 'source',
+          sourceInstallationId: claim.exporter.installationId, targetMachineId: 'target', exportedAtMs: Date.now(), agentBundle,
+          acceptedHandoffAuthorization: { v: 1, token: 'admitted-root', binding: {
+            ...root, accountId: actorAccountId, authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: 'srv_home',
+            machineId: 'source', custodianAccountId: installedAccountId, installationId: claim.exporter.installationId,
+            actionId: 'session.handoff', target: { kind: 'machine', machineId: 'source' },
+            handoffAdmission: { sessionId: request.sessionId, sourceMachineId: 'source', targetMachineId: 'target',
+              sourceInstallationId: claim.exporter.installationId, targetInstallationId: claim.receiver.installationId,
+              targetCustodianAccountId: claim.receiver.custodianAccountId },
+          } },
+        });
+        const input = {
+          request: claim, sourceExportStore, lifecycle, credentials, readMachineEncryptionMode: () => encryptionMode,
+          context: { machineAdmission: { actorAccountId, ...claim.exporter, role: 'manage', encryptionMode },
+            authorization: HANDOFF_FINITE_EXPORT_SERVER_ORIGIN, signal: new AbortController().signal },
+          readExpectedReceiverEndpoint: async () => { throw new Error('No receiver lookup is needed'); },
+        } satisfies Parameters<typeof prepareSessionHandoffFiniteSourceExport>[0];
+        const prepared = prepareSessionHandoffFiniteSourceExport(input);
+        if (exporter === 'encrypted Full') {
+          await expect(prepared).rejects.toMatchObject({ code: 'handoff_export_forbidden' });
+          expect(lifecycle.getState().publishedTransferCount).toBe(0);
+        } else {
+          await expect(prepared).resolves.toMatchObject({ transferId: agentBundle.transferId });
+        }
+      } finally {
+        await lifecycle.stop();
+        await rm(activeServerDir, { recursive: true, force: true });
+      }
+    });
+
+  it.each(['owned', 'signed'] as const)('checks retained receiver custody on the %s export path', async (authority) => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-handoff-export-authority-'));
     const sourceExportStore = createSessionHandoffSourceExportStore({ activeServerDir });
     const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
-    const claim: HandoffFiniteExportPrepareV1 = { t: 'session_handoff_finite_export_v1', handoffId: request.handoffId,
+    const root = { requestId: 'root-request', requestEnvelopeDigest: 'a'.repeat(43) };
+    const claim: HandoffFiniteExportPrepareV1 = { ...(authority === 'signed' ? { root } : {}), t: 'session_handoff_finite_export_v1', handoffId: request.handoffId,
       sessionId: 'session', actorAccountId: 'owner', carrierGrantId: 'grant',
       exporter: { machineId: 'source', installationId: 'export-installation', custodianAccountId: 'owner' },
       receiver: { machineId: 'target', installationId: 'receiving-installation', custodianAccountId: 'owner' },
     };
     const context: NonNullable<Parameters<typeof prepareSessionHandoffFiniteSourceExport>[0]['context']> = {
       machineAdmission: { actorAccountId: 'owner', machineId: 'source', installationId: 'export-installation',
-        custodianAccountId: 'owner', role: 'manage', encryptionMode: 'plain' },
+        custodianAccountId: 'owner', role: 'manage', encryptionMode: 'e2ee' },
       authorization: HANDOFF_FINITE_EXPORT_SERVER_ORIGIN, signal: new AbortController().signal,
     };
     try {
       const agentBundle = await sourceExportStore.writeAgentBundleFile({ handoffId: request.handoffId,
         agentBundle: { agentId: 'claude', remoteSessionId: 'native-session', transcriptBase64: 'e30K' } });
       await sourceExportStore.save({ handoffId: request.handoffId, sessionId: 'session', sourceMachineId: 'source',
-        sourceInstallationId: 'export-installation', targetMachineId: 'target', exportedAtMs: Date.now(), agentBundle });
+        sourceInstallationId: 'export-installation', targetMachineId: 'target', exportedAtMs: Date.now(), agentBundle,
+        ...(authority === 'signed' ? { acceptedHandoffAuthorization: { v: 1, token: 'admitted-root', binding: {
+          ...root, accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: 'srv_home',
+          machineId: 'source', custodianAccountId: 'owner', installationId: 'export-installation',
+          actionId: 'session.handoff', target: { kind: 'machine', machineId: 'source' },
+          handoffAdmission: { sessionId: 'session', sourceMachineId: 'source', targetMachineId: 'target',
+            sourceInstallationId: 'export-installation', targetInstallationId: 'receiving-installation', targetCustodianAccountId: 'owner' },
+        } } } : {}),
+      });
+      let expectedEndpoint = 'a'.repeat(64);
+      const input = {
+        request: claim, context, sourceExportStore, lifecycle,
+        credentials: { token: tokenFor({ sub: 'owner' }), encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(8) } },
+        readMachineEncryptionMode: () => 'e2ee' as const,
+        readExpectedReceiverEndpoint: async (target: HandoffFiniteExportPrepareV1['receiver']) => {
+          expect(target.machineId).toBe('target');
+          return expectedEndpoint;
+        },
+      };
       for (const mismatch of [{ ...claim, handoffId: 'other-handoff' }, { ...claim, sessionId: 'other-session' },
-        { ...claim, receiver: { ...claim.receiver, machineId: 'other-machine' } }]) {
-        await expect(prepareSessionHandoffFiniteSourceExport({ request: mismatch, context, sourceExportStore, lifecycle }))
+        { ...claim, receiver: { ...claim.receiver, machineId: 'other-machine' } },
+        { ...claim, receiver: { ...claim.receiver, custodianAccountId: 'other-account' } }]) {
+        await expect(prepareSessionHandoffFiniteSourceExport({ ...input, request: mismatch }))
           .rejects.toMatchObject({ code: 'handoff_export_forbidden' });
       }
-      const prepared = await prepareSessionHandoffFiniteSourceExport({ request: claim, context, sourceExportStore, lifecycle });
-      expect(prepared).toMatchObject({ transferId: agentBundle.transferId, sizeBytes: agentBundle.sizeBytes, manifestHash: agentBundle.manifestHash });
+      await expect(prepareSessionHandoffFiniteSourceExport({ ...input, readExpectedReceiverEndpoint: async () => undefined }))
+        .rejects.toMatchObject({ code: 'machine_carrier_unavailable' });
+      expect(lifecycle.getState().publishedTransferCount).toBe(0);
+      const actor = { homeId: 'home', accountId: 'owner' };
+      for (const [carrierGrantId, endpointId, oldEndpointId] of [
+        [claim.carrierGrantId, 'a'.repeat(64), 'b'.repeat(64)],
+        ['after-receiver-restart', 'c'.repeat(64), 'a'.repeat(64)],
+      ]) {
+        expectedEndpoint = endpointId;
+        const prepared = await prepareSessionHandoffFiniteSourceExport({ ...input, request: { ...claim, carrierGrantId } });
+        await expect(lifecycle.resolveFiniteTransferApplicationTarget(carrierGrantId, context.signal, actor, oldEndpointId))
+          .rejects.toMatchObject({ code: 'transport_identity_mismatch' });
+        const transport = await acquireHandoffPayloadTransport({ request,
+          openCarrier: async input => {
+            if (input.flow !== 'file_transfer') throw new Error('Expected finite transfer');
+            await input.prepareAdmittedFiniteTransfer?.('receiver-proof-key');
+            const tunnel = await startAdmittedTransferTcpProxy(() =>
+              lifecycle.resolveFiniteTransferApplicationTarget(carrierGrantId, context.signal, actor, endpointId));
+            return { ...tunnel, finiteAdmission: { ...actor, grantId: carrierGrantId } };
+          },
+          prepare: async () => ({ kind: 'ready', allowServerRelay: false, carrier: {} as never,
+            prepared: { success: true, ...prepared, endpointCandidates: [...prepared.endpointCandidates] } }),
+        });
+        try {
+          const destinationPath = join(activeServerDir, carrierGrantId);
+          await transport.requestPayload({ transferId: agentBundle.transferId, destinationPath,
+            expectedSizeBytes: agentBundle.sizeBytes, expectedManifestHash: agentBundle.manifestHash });
+          expect(await readFile(destinationPath)).toEqual(await readFile(agentBundle.filePath));
+        } finally {
+          await transport.release();
+        }
+      }
     } finally {
       await lifecycle.stop();
       await rm(activeServerDir, { recursive: true, force: true });
@@ -117,7 +225,9 @@ describe('handoff finite payload transport', () => {
           if (input.flow !== 'file_transfer') throw new Error('Expected finite transfer');
           await input.prepareAdmittedFiniteTransfer?.('receiver-proof-key');
           if (mode === 'carrier closed') throw Object.assign(new Error(activeServerDir), { code: 'transport_closed' });
-          if (mode === 'missing admission') return { localPort: 0, close: async () => {} };
+          if (mode === 'missing admission') return {
+            localPort: 0, observedPath: 'unknown', finiteAdmission: { ...admission, grantId: '' }, close: async () => {},
+          };
           tunnel = await startAdmittedTransferTcpProxy(() => listener.resolveFiniteTransferApplicationTarget(admission.grantId, new AbortController().signal, admission));
           return { ...tunnel, finiteAdmission: admission,
             ...(mode === 'stream closed' ? { readFailureDiagnostic: async () => ({

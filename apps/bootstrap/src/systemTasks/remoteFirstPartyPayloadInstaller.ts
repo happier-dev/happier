@@ -9,8 +9,8 @@ import {
 } from '@happier-dev/cli-common/systemTasks';
 import { runOpenSshRemoteCommand, safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
 
-import { buildScpCommand, redactSshText } from '../ssh/index.js';
-import { parseFirstJsonObject, resolveBootstrapSshKnownHosts, runCommandCapture } from './taskRuntime.js';
+import { redactSshText } from '../ssh/index.js';
+import { parseFirstJsonObject, resolveBootstrapSshKnownHosts, uploadBootstrapSshFile } from './taskRuntime.js';
 type SshConnectionConfig = SystemTaskSshConnectionConfig;
 type SshConnectionWithPasswordConfig = SshConnectionConfig & Readonly<{ password?: string }>;
 
@@ -19,6 +19,7 @@ export { resolveRemoteInstalledFirstPartyBinaryPath };
 async function runRemoteTextDefault(params: Readonly<{
   ssh: SshConnectionConfig;
   remoteCommand: string;
+  timeoutMs?: number | null;
   knownHostsMode?: 'app' | 'system';
   signal?: AbortSignal;
 }>): Promise<RemoteFirstPartyCommandResult> {
@@ -37,6 +38,7 @@ async function runRemoteTextDefault(params: Readonly<{
     knownHostsPath: knownHosts.mode === 'app' ? knownHosts.path : undefined,
     remoteCommand: ['bash', '-lc', safeBashSingleQuote(params.remoteCommand)],
     ...(params.signal ? { signal: params.signal } : {}),
+    timeoutMs: params.timeoutMs,
     rejectOnNonZero: false,
     errorPrefix: `SSH command failed for ${params.ssh.target}`,
   });
@@ -53,28 +55,7 @@ async function copyLocalDirectoryToRemoteDefault(params: Readonly<{
   knownHostsMode?: 'app' | 'system';
   signal?: AbortSignal;
 }>): Promise<void> {
-  const ssh = params.ssh as SshConnectionWithPasswordConfig;
-  const invocation = buildScpCommand({
-    target: ssh.target,
-    remotePath: params.remotePath,
-    localPath: params.localPath,
-    port: ssh.port,
-    auth: {
-      kind: ssh.auth,
-      identityFile: ssh.identityFile,
-      ...(ssh.auth === 'password' ? { password: ssh.password } : {}),
-    },
-    knownHosts: resolveBootstrapSshKnownHosts(ssh, params.knownHostsMode),
-  });
-  const result = await runCommandCapture({
-    command: invocation.command,
-    args: invocation.args,
-    ...(invocation.env ? { env: invocation.env } : {}),
-    ...(params.signal ? { signal: params.signal } : {}),
-  });
-  if (result.status !== 0) {
-    throw new Error(redactSshText(result.stderr || result.stdout || `SCP command failed for ${params.ssh.target}.`));
-  }
+  await uploadBootstrapSshFile({ ...params, recursive: true });
 }
 
 async function resolveRemoteReleaseTargetDefault(params: Readonly<{

@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { PLUGIN_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol';
+import { executeInternalTaskAction } from '@happier-dev/protocol/todos/todoActionOperationsV1';
+import { createTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { internalTaskRef } from '../../internalTasks/source.js';
 import { createTestkitCorpusCollections } from '../../corpus/testkit/corpusCollections.test-support.js';
-import { createTestkitEntrySessionLinkWriter, testkitTriageActionId } from '../../sessions/testkit/entrySessionTestkit.test-support.js';
+import {
+    createTestkitEntrySessionLinkWriter,
+    createTestkitPrepareReviewWorkspace,
+    createTriageSelectedPrStartApprovalInput,
+    testkitTriageActionId,
+} from '../../sessions/testkit/entrySessionTestkit.test-support.js';
 
 import { startTriageEntrySession } from '../../actions/entrySession.js';
 import {
@@ -14,6 +22,7 @@ import type { TriageActionV1 } from '../../settings/actions.js';
 import type { TriageBulkSelectedEntryV1 } from './bulkSelectionEntries.js';
 import type { TriageBulkSessionUnitV1 } from './bulkSessionPlan.js';
 import {
+    projectTriageBulkEntrySessionStartInputV1,
     runTriageBulkEntrySessionStartsV1,
     type TriageBulkSessionExecutionHostV1,
 } from './bulkEntrySessionExecution.js';
@@ -85,11 +94,19 @@ function unit(
  */
 function executionHarness(input: Readonly<{
     spawnSessionIds: readonly string[];
-    sendResults?: readonly ('accepted' | 'rejected')[];
+    sendResults?: readonly ('accepted' | 'rejected' | 'outcomeUnknown')[];
+    failFirstOpen?: boolean;
+    preparation?: ReturnType<typeof createTriageSelectedPrStartApprovalInput>['prepareReviewWorkspaceSelection'];
     failLinkAttempt?: number;
 }>) {
     const lifecycle: string[] = [];
     const startInputs: TriageStartEntrySessionInputV1[] = [];
+    const sendKeys: unknown[] = [];
+    let failOpen = input.failFirstOpen ?? false;
+    const source = createTestkitPrepareReviewWorkspace({ results: [{
+        kind: 'prepared', repositoryPath: '/workspaces/example-review', branch: 'pr-17', created: true,
+        pullRequest: { number: 17 }, currentness: { kind: 'currentAtObservedHead' },
+    }] });
     const sessions = [...input.spawnSessionIds];
     const sends = [...(input.sendResults ?? [])];
     let linkAttempt = 0;
@@ -107,7 +124,7 @@ function executionHarness(input: Readonly<{
             return await storedLinks.batch(...args);
         },
     };
-    const execute = (async (actionId: string, actionInput: Readonly<{ initialInput?: unknown }>) => {
+    const execute = (async (actionId: string, actionInput: Readonly<{ idempotencyKey?: unknown }>) => {
         if (retired) throw new Error('triage:test:mountRetired');
         if (actionId === 'session.spawn_new') {
             PLUGIN_ACTION_INPUT_SCHEMAS['session.spawn_new'].parse(actionInput);
@@ -125,18 +142,31 @@ function executionHarness(input: Readonly<{
         }
         if (actionId === 'session.message.send') {
             lifecycle.push('send');
-            return sends.shift() === 'rejected'
+            sendKeys.push(actionInput.idempotencyKey);
+            const outcome = sends.shift();
+            if (outcome === 'outcomeUnknown') throw new Error('Send reply lost');
+            return outcome === 'rejected'
                 ? { status: 'rejected', code: 'session_input_archived' }
                 : { status: 'accepted', localId: 'local-a' };
         }
         if (actionId === 'session.open') {
             lifecycle.push('open');
+            if (failOpen) {
+                failOpen = false;
+                throw new Error('Navigation unavailable');
+            }
             retired = true;
             return null;
         }
         throw new Error(`triage:test:unexpectedGenericAction:${actionId}`);
     }) as unknown as TriageSessionActionInvokerV1;
     const host = {
+        selectActionInput: async () => ({
+            kind: 'submitted',
+            selection: input.preparation?.selection,
+            input: input.preparation?.input,
+            connectedAccount: { kind: 'selected', ref: input.preparation?.credentialRef },
+        }),
         executeAction: async (actionRef: unknown, actionInput: unknown, options?: Readonly<{ signal?: AbortSignal }>) => {
             const actionId = testkitTriageActionId(actionRef);
             if (retired) throw new Error('triage:test:mountRetired');
@@ -147,6 +177,7 @@ function executionHarness(input: Readonly<{
                     {
                         linkSession: createTestkitEntrySessionLinkWriter({ ...collections, sessionLinks }),
                         execute,
+                        ...(input.preparation === undefined ? {} : { prepareReviewWorkspace: source.deps }),
                     },
                 );
             }
@@ -160,11 +191,65 @@ function executionHarness(input: Readonly<{
         host,
         lifecycle,
         startInputs,
+        sendKeys,
+        preparations: source.calls,
+        remount() { retired = false; },
         get retired() { return retired; },
     };
 }
 
 describe('bulk Session execution lifecycle', () => {
+    it('checks one job before any selected piece can start a Session', async () => {
+        const scope = { accountId: 'owner', serverId: 'server-a' };
+        const job = createTodoItemV1({ id: 'job', title: 'Job', group: true, workSpendingLimit: {
+            amount: '10', unit: 'total_tokens', basis: 'tokens', period: { kind: 'job' }, response: 'pause',
+        } }, 1);
+        const pieces = ['first', 'second'].map(id => ({
+            ...createTodoItemV1({ id, title: id, parentId: job.id }, 1),
+            linkedSessions: { helper: { title: 'Helper', linkedAt: 1 } },
+        }));
+        const rows = new Map([job, ...pieces].map(value =>
+            ['todo.' + value.id, { key: 'todo.' + value.id, value, version: 1 }]));
+        const execute = async (input: unknown) => executeInternalTaskAction({
+            actionId: 'tasks.internal.list', input, scope, createId: () => 'unused', requireCurrent() {},
+            port: {
+                list: async () => [...rows.values()],
+                read: async key => rows.get(key) ?? { value: null, version: -1 },
+                mutate: async writes => ({ success: true, results: writes.map(({ key, version }) => ({ key, version: version + 1 })) }),
+            },
+            spending: {
+                check: async ({ members }) => {
+                    expect(members).toEqual([{ kind: 'session', sessionId: 'helper' }]);
+                    lifecycle.push('check');
+                    return { status: 'reached', response: 'pause', amount: 10, bound: 'exact' };
+                },
+                notice: async () => { throw new Error('Pause should not send a notice'); },
+            },
+        });
+        const lifecycle: string[] = [];
+        const harness = executionHarness({ spawnSessionIds: ['unexpected-1', 'unexpected-2'] });
+        const result = await runTriageBulkEntrySessionStartsV1({
+            host: { ...harness.host, executeAction: async (id, input, options) => {
+                if (id === 'tasks.internal.list') return await execute(input);
+                lifecycle.push('start');
+                return await harness.host.executeAction(id, input, options);
+            } },
+            units: pieces.map(piece => unit(piece.id, [{
+                ...selectedEntry(piece.id), entryRef: internalTaskRef(piece.id, scope.accountId, scope.accountId),
+            }])),
+            action: action('send'),
+            destination: 'oneSessionPerEntry',
+            promptText: 'Start each piece',
+            settlement: SETTLEMENT,
+            signal: new AbortController().signal,
+        });
+        expect(lifecycle).toEqual(['check']);
+        expect(result).toHaveLength(2);
+        for (const answer of result) expect(answer).toMatchObject({
+            status: 'settled', outcome: { start: { type: 'creationFailed', failureCode: 'on_hold' } },
+        });
+    });
+
     it('refuses an attachment-only direct start before creating a Session', async () => {
         const harness = executionHarness({ spawnSessionIds: ['must-not-start'] });
 
@@ -292,6 +377,61 @@ describe('bulk Session execution lifecycle', () => {
             }),
         ]);
         expect(harness.retired).toBe(false);
+    });
+
+    it.each(['navigation failure', 'lost send reply'] as const)('reuses the prepared Session after a %s', async (failure) => {
+        const fixture = createTriageSelectedPrStartApprovalInput();
+        if (fixture.destination.kind !== 'new' || fixture.destination.materialization.kind !== 'reviewWorkspace') {
+            throw new Error('Expected the prepared pull request request');
+        }
+        const { instance, entryRef, lastKnownLocator, observed, workspace } = fixture.destination.materialization.request;
+        const entry: TriageBulkSelectedEntryV1 = {
+            ...selectedEntry(entryRef.entryId),
+            entryRef,
+            display: fixture.display,
+            sourceInstance: instance.instance,
+            lastKnownLocator,
+            reviewWorkspace: {
+                operation: {} as NonNullable<TriageBulkSelectedEntryV1['reviewWorkspace']>['operation'],
+                preparation: { instance, entryRef, lastKnownLocator, observed, workspace },
+            },
+        };
+        const harness = executionHarness({
+            spawnSessionIds: ['session-17'],
+            preparation: fixture.prepareReviewWorkspaceSelection,
+            failFirstOpen: failure === 'navigation failure',
+            sendResults: failure === 'lost send reply' ? ['outcomeUnknown', 'accepted'] : ['accepted'],
+        });
+        const request = {
+            host: harness.host,
+            units: [unit('bulk-17', [entry])],
+            action: { ...action('send'), workspaceMode: 'pull_request' as const },
+            destination: 'oneSessionForAllEntries' as const,
+            promptText: 'Review the change.',
+            settlement: SETTLEMENT,
+            signal: new AbortController().signal,
+        };
+        const initial = await runTriageBulkEntrySessionStartsV1(request);
+        expect(initial[0]).toMatchObject({
+            status: 'settled',
+            outcome: { start: {
+                type: failure === 'navigation failure' ? 'openPending' : 'opened',
+                sessionId: 'session-17',
+                delivery: failure === 'navigation failure' ? 'accepted' : 'outcomeUnknown',
+            } },
+        });
+        harness.remount();
+
+        const retried = await runTriageBulkEntrySessionStartsV1({ ...request, previousResults: initial });
+
+        expect(retried[0]).toMatchObject({
+            status: 'settled',
+            outcome: { start: { type: 'opened', sessionId: 'session-17', delivery: 'accepted' } },
+        });
+        expect(harness.preparations).toHaveLength(1);
+        expect(harness.lifecycle.filter((step) => step === 'spawn')).toHaveLength(1);
+        expect(harness.sendKeys).toEqual(failure === 'navigation failure' ? ['bulk-17'] : ['bulk-17', 'bulk-17']);
+        expect(harness.retired).toBe(true);
     });
 
     it('retries a pending phase through the incumbent resume arm', async () => {
@@ -423,5 +563,28 @@ describe('bulk Session execution lifecycle', () => {
             sessionId: 'session-17',
             disposition: 'created',
         }]);
+    });
+
+    it('asks a lost send again without taking the Task its Session already holds', async () => {
+        const entry = selectedEntry('17');
+        const units = [unit('bulk-17', [entry])];
+        const submitted: TriageStartEntrySessionInputV1[] = [];
+        const answers = [
+            { v: 1, type: 'linked', sessionId: 'session-17', disposition: 'created', delivery: 'outcomeUnknown', finalOpen: 'suppressed' },
+            { v: 1, type: 'linked', sessionId: 'session-17', disposition: 'created', delivery: 'accepted', finalOpen: 'suppressed' },
+        ];
+        const host = { executeAction: async (_action: unknown, input: unknown) => {
+            submitted.push(TriageStartEntrySessionInputV1Schema.parse(input));
+            return answers.shift();
+        } } as unknown as TriageBulkSessionExecutionHostV1;
+        const retained = projectTriageBulkEntrySessionStartInputV1({ action: action('send'), unit: units[0]!,
+            destination: 'oneSessionPerEntry', sessionDestination: { kind: 'existing', sessionId: 'session-17' }, promptText: 'Start work.',
+            take: { expectedVersion: 3 } });
+        const run = (previousResults?: Awaited<ReturnType<typeof runTriageBulkEntrySessionStartsV1>>) => runTriageBulkEntrySessionStartsV1({
+            host, units, action: action('send'), destination: 'oneSessionPerEntry', promptText: 'Start work.', settlement: SETTLEMENT,
+            inputForUnit: () => retained, signal: new AbortController().signal, ...(previousResults === undefined ? {} : { previousResults }),
+        });
+        await run(await run());
+        expect(submitted.map(input => input.take)).toEqual([{ expectedVersion: 3 }, undefined]);
     });
 });

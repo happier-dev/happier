@@ -15,7 +15,7 @@ vi.mock('@/text', async () => {
     });
 });
 
-import { hasWorkingWorkflowLibraryRun, projectWorkflowRunStrip, WORKFLOW_RUN_STRIP_LENGTH } from './workflowRunStrip';
+import { describeWorkflowLastTestStop, hasWorkingWorkflowLibraryRun, projectWorkflowRunStrip, WORKFLOW_RUN_STRIP_LENGTH } from './workflowRunStrip';
 import { createWorkflowRunRecentSummaryFixture as recent } from '@/dev/testkit/fixtures/workflowRunFixtures';
 
 describe('working workflow summaries', () => {
@@ -30,7 +30,27 @@ describe('working workflow summaries', () => {
     });
 });
 
+describe('describeWorkflowLastTestStop', () => {
+    const failed = { state: 'failed', errorCode: 'workflow_tests_failed' } as const;
+    it.each([
+        ['a named step', [{ ...failed, failedStepTitle: 'Pay the order' }], 'workflowSuites.headline.failedAt'],
+        ['no named step', [failed], 'workflowSuites.word.failed'],
+        ['a setup that stopped', [{ ...failed, errorCode: 'workflow_not_set_up' }], 'workflowSuites.word.notSetUp'],
+        ['the last settled Run while the next one runs', [{ state: 'running' } as const, failed], 'workflowSuites.word.failed'],
+        ['a reason that is not read yet', [{ state: 'failed' } as const], null],
+        ['a pass after a failure', [{ state: 'succeeded' } as const, failed], null],
+    ])('says %s', (_case, recent, expected) => expect(describeWorkflowLastTestStop(recent)).toBe(expected));
+});
+
 describe('projectWorkflowRunStrip', () => {
+    it('counts a Run whose tests were not set up apart from the failed ones', () => {
+        const strip = projectWorkflowRunStrip({ needsYouCount: 0, needsYouRunId: null, recent: [
+            { ...recent({ runId: 'r2', state: 'failed', failureUnseen: true, attentionRequired: true }), errorCode: 'workflow_not_set_up' },
+            { ...recent({ runId: 'r1', state: 'failed', failureUnseen: true, attentionRequired: true }), errorCode: 'workflow_tests_failed' }] });
+        expect(strip.cells.slice(-2).map(cell => cell.kind)).toEqual(['failed', 'ok']);
+        expect(strip.accessibilityLabel).toBe('Last 2 runs: 1 failed, workflowSuites.counts.countNotSetUp');
+    });
+
     it('draws the most recent runs oldest to newest, holding its width with empty cells', () => {
         const strip = projectWorkflowRunStrip({
             recent: [

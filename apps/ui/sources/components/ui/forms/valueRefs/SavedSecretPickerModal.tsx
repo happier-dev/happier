@@ -8,8 +8,9 @@ import { useActionApprovalContinuation } from '@/components/approvals/useActionA
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SavedSecretChoiceList, type SavedSecretChoiceRow } from '@/components/secrets/SavedSecretChoiceList';
 import { SavedSecretCreateEditor } from '@/components/secrets/SavedSecretCreateEditor';
+import { SavedSecretReplaceButton } from '@/components/secrets/SavedSecretReplaceButton';
 import { savedSecretEntryKindLabel, savedSecretHoldsValue, sharedSecretStatusLabel } from '@/components/secrets/savedSecretRowCopy';
-import { isOwnedSavedSecretReferenceEntry, useSavedSecretCatalog } from '@/components/secrets/useSavedSecretCatalog';
+import { isOwnedSavedSecretReferenceEntry, isPrivateSavedSecretEntry, useSavedSecretCatalog } from '@/components/secrets/useSavedSecretCatalog';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
@@ -28,8 +29,7 @@ export type SavedSecretPickerModalProps = CustomModalInjectedProps & Readonly<{
 }>;
 
 /**
- * The saved-secret picker's body: the shared secrets this Account can bind, by name, in the one choice list, and the one
- * Saved Secret create form for when the one it needs doesn't exist yet. Rename, replace and delete live in Saved Secrets.
+ * The saved-secret picker lets this Account bind a secret by name, create one, or replace the selected personal value.
  */
 export function SavedSecretPickerModal(props: SavedSecretPickerModalProps) {
     const { onSelect } = props.referenceSelection;
@@ -109,6 +109,9 @@ export function SavedSecretReferenceChoice(props: Readonly<{
     // With nothing saved yet, the form is the way in; with saved secrets, it is one tab away.
     const [chosenMode, setChosenMode] = React.useState<ChoiceMode | null>(null);
     const mode: ChoiceMode = rows.length === 0 && !stale ? 'new' : chosenMode ?? 'saved';
+    const replaceable = mode === 'saved' && catalog.personalMutationsAvailable && props.selectedRef
+        ? rows.find(({ entry, disabled }) => entry.ref === props.selectedRef && !disabled && isPrivateSavedSecretEntry(entry))
+        : undefined;
     // A new secret is chosen as soon as the catalog reads it ready, with the revision the reference needs.
     const [createdRef, setCreatedRef] = React.useState<string | null>(null);
     React.useEffect(() => {
@@ -163,22 +166,32 @@ export function SavedSecretReferenceChoice(props: Readonly<{
             ) : null}
             {mode === 'new' ? <ScrollView testID={`${prefix}:new`} style={styles.create} keyboardShouldPersistTaps="handled">
                 {create}</ScrollView> : (
-        <SavedSecretChoiceList
-            rows={rows}
-            referenceCommands
-            selectedRef={props.selectedRef}
-            onChoose={(ref) => { choose(ref); }}
-            testIDPrefix={prefix}
-            notice={stale ? (
-                <SurfaceStateCard
-                    testID={`${prefix}:stale`}
-                    size="line"
-                    kind="unavailable"
-                    title={resolveActionExecutionErrorMessage(catalog.errorCause, t('secrets.catalog.operationFailed'), { safeToRetry: true })}
-                    action={{ label: t('common.retry'), onPress: retry, testID: `${prefix}:retry` }}
-                />
-            ) : null}
-        />
+                <>
+                    <SavedSecretChoiceList
+                        rows={rows}
+                        referenceCommands
+                        selectedRef={props.selectedRef}
+                        onChoose={(ref) => { choose(ref); }}
+                        testIDPrefix={prefix}
+                        notice={stale ? (
+                            <SurfaceStateCard
+                                testID={`${prefix}:stale`}
+                                size="line"
+                                kind="unavailable"
+                                title={resolveActionExecutionErrorMessage(catalog.errorCause, t('secrets.catalog.operationFailed'), { safeToRetry: true })}
+                                action={{ label: t('common.retry'), onPress: retry, testID: `${prefix}:retry` }}
+                            />
+                        ) : null}
+                    />
+                    {replaceable ? (
+                        <View style={styles.replace}>
+                            <SavedSecretReplaceButton
+                                testID={`${prefix}:replace`}
+                                onPress={() => { void catalog.personalMutations.rotate({ id: replaceable.entry.ref }); }}
+                            />
+                        </View>
+                    ) : null}
+                </>
             )}
         </>
     );
@@ -199,5 +212,8 @@ const styles = StyleSheet.create((theme) => ({
         flexGrow: 0,
         flexShrink: 1,
         minHeight: 0,
+    },
+    replace: {
+        alignSelf: 'flex-start',
     },
 }));

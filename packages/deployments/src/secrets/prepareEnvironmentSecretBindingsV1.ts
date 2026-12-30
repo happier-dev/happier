@@ -167,11 +167,11 @@ export async function prepareEnvironmentSecretBindingsV1(input: Destinations & R
     }
     for (const binding of bindings) {
         const destinations = destinationsFor(binding, input, operational);
-        // Runtime variables and backup references may be authored before placement;
+        // Variables and backup references may be authored before placement;
         // their current installations alone determine whether anything is sealed.
         const needsBackupController = binding.purpose === 'backupDestination' && binding.managedTargetLinkId !== undefined;
         if (!destinations.length && (binding.purpose !== 'backupDestination' || needsBackupController)
-            && (binding.purpose !== 'variable' || binding.phase !== 'runtime')) return refuse('secret_missing', 'deployment.bindings.prepare.destination');
+            && binding.purpose !== 'variable') return refuse('secret_missing', 'deployment.bindings.prepare.destination');
         for (const { installation, use } of destinations) {
             const subject = subjectFor(use, installation);
             const key = machineSecretGrantSubjectKey(subject);

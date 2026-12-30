@@ -61,6 +61,33 @@ describe('portable HTTP finite custody', () => {
         expect(JSON.stringify(failure)).not.toMatch(/PRIVATE_NATIVE_CAUSE|PRIVATE_DIAGNOSTIC|fixture-selected-token/);
     });
 
+    it('retains the native refusal code and redacts the provider message on a finite credentialed 401', async () => {
+        const token = 'fixture-selected-token';
+        const host = createStablePluginHttpHost({
+            purposeHost: createConnectedAccountHttpPurposeHost({ bind: () => ({
+                async materialize() { return { kind: 'httpHeaders', headers: { authorization: `Bearer ${token}` } }; },
+            }) }),
+            adapter: { async request(request) {
+                return { status: 401, headers: {}, finalUrl: request.url, body: new TextEncoder().encode(JSON.stringify({
+                    success: false, errors: [{ code: 8000011, message: `Git installation refused ${token}` }],
+                    privateData: 'fixture-private-body',
+                })) };
+            }, async openWebSocket() { throw new Error('Not used'); } },
+        });
+        const http = host.bind({ plugin: { id: 'example.portable' }, signal: new AbortController().signal,
+            isOccurrenceCurrent: () => true }, {});
+        let failure: unknown;
+        try { await http.request({ url: 'https://api.example.test/project', redirect: 'error', credentialBinding: {
+            kind: 'connectedAccountPurpose', purpose: 'read', origin: 'https://api.example.test',
+            method: 'GET', headerNames: ['authorization'],
+        } }); } catch (error) { failure = error; }
+        expect(failure).toMatchObject({ code: 'credential_unavailable', data: {
+            details: { httpStatus: 401, providerMessage: 'Git installation refused [REDACTED]' },
+            failureCause: { httpStatus: 401, nativeErrorCode: '8000011' },
+        } });
+        expect(JSON.stringify(failure)).not.toMatch(/fixture-selected-token|fixture-private-body/);
+    });
+
     it.each(['request', 'requestStream'] as const)('applies a matching request interceptor without a Node operation context (%s)', async method => {
         const contribution = { id: 'headers', origins: ['https://api.example.test'] };
         const host = createStablePluginHttpHost({ adapter: {

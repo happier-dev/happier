@@ -67,8 +67,13 @@ it('keeps every row model stable across a minute rollover and unrelated parent r
 });
 
 it('says Deployed only while a version runs on the present link, as the Environment page does', async () => {
-  const item = (id: string, operation: 'deploy' | 'teardown', runtimeTargetLink: { id: string; activeDeploymentId?: string } | null) => ({
-    environment: createDeploymentEnvironmentHeaderV1({ id, runtimeTargetLinkId: runtimeTargetLink?.id }),
+  const item = (
+    id: string,
+    operation: 'deploy' | 'teardown',
+    runtimeTargetLink: { id: string; activeDeploymentId?: string } | null,
+    retainedLinkId?: string,
+  ) => ({
+    environment: createDeploymentEnvironmentHeaderV1({ id, runtimeTargetLinkId: runtimeTargetLink?.id ?? retainedLinkId }),
     title: id,
     runtimeTargetLink: runtimeTargetLink && { v: 1, revision: 1, environmentId: id, targetKind: 'ownServer', source: { kind: 'native' },
       members: [{ machineId: 'machine-a', installationId: 'installation-a', role: 'runtime' }], ...runtimeTargetLink },
@@ -79,6 +84,7 @@ it('says Deployed only while a version runs on the present link, as the Environm
     // Stopped and removed, then linked again: the removal is the latest receipt and nothing runs on the new link.
     item('linked-again', 'teardown', { id: 'link-new' }),
     item('unlinked', 'teardown', null),
+    item('withdrawn', 'deploy', null, 'withdrawn-link'),
     // An old link's removal can settle after the new link's deploy.
     item('moved', 'teardown', { id: 'link-new', activeDeploymentId: 'moved-deploy' }),
   ];
@@ -90,9 +96,10 @@ it('says Deployed only while a version runs on the present link, as the Environm
   const screen = await renderScreen(<Capture />);
   const deployed = t('projects.deployments.stateSucceeded');
   const none = t('projects.deployments.services.filterNotDeployed');
-  expect(parts.map(part => part.stateWord?.text)).toEqual([deployed, none, none, deployed]);
+  expect(parts.map(part => part.stateWord?.text)).toEqual([deployed, none, none, none, deployed]);
+  expect(parts.map(part => part.unlinked)).toEqual([false, false, true, true, false]);
   expect(items.map(row => deploymentEnvironmentListFilterFacts(row).state))
-    .toEqual(['deployed', 'notDeployed', 'notDeployed', 'deployed']);
+    .toEqual(['deployed', 'notDeployed', 'notDeployed', 'notDeployed', 'deployed']);
   await screen.unmount();
 });
 

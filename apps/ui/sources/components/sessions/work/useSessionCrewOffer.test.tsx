@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { acknowledgeSessionCrewUpdateV1, applySessionCrewRowEditV1, readSessionRolesV1, snapshotSessionRolesAtSpawnV1,
     type SessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
+import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { CREW_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/sessions';
 import { buildCrewArtifactHeaderV1, CrewRowV1Schema, type CrewArtifactV1, type CrewRowV1 } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -18,11 +20,15 @@ import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { SessionMetadataTuplePatchSuccessV1Schema, SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { createSessionCreationActionHttpBoundary } from '@/dev/testkit/harness/sessionCreationActionHttpBoundary';
+import { CrewDetailScreen } from '@/components/settings/crews/CrewDetailScreen';
 import { CrewEditor } from '@/components/settings/crews/CrewEditor';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { NewCrewRoute } from '@/app/(app)/settings/crews/new';
 import { createCrewEditorActions } from '@/components/settings/crews/crewEditorActions';
 import { readCrewDraft } from '@/components/settings/crews/useOpenCrewDraft';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
@@ -31,18 +37,24 @@ import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccoun
 import { listSpawnConnectedServicesForActions } from '@/sync/ops/actions/agentInventoryActionDeps';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { storage } from '@/sync/domains/state/storageStore';
+import type { Session } from '@/sync/domains/state/storageTypes';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
+import { clearTempData } from '@/utils/sessions/tempDataStore';
+import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { buildCommittedLaunchMetadata } from '../../../../../cli/src/agent/runtime/createSessionMetadata';
 import { createPrepareSessionSpawnInput } from '../../../../../cli/src/session/creation/prepareSessionSpawnInput';
 
 import { SessionCrewLine } from './SessionCrewLine';
 import { SessionCrewUpdateSheet } from './SessionCrewUpdateSheet';
 import { useSessionWorkMenuActions } from './sessionWorkMenuActions';
 import { useSessionCrewOffer } from './useSessionCrewOffer';
+import { useSessionUseAgain } from './useSessionUseAgain';
 
-const navigation = vi.hoisted(() => ({ push: vi.fn() }));
+const navigation = vi.hoisted(() => ({ push: vi.fn(), params: {} as Record<string, string> }));
 const modal = vi.hoisted(() => ({ show: vi.fn(), alert: vi.fn() }));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
-vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: navigation }).module);
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: navigation.push }, params: () => navigation.params }).module);
 // The modal host is the presentation boundary: the sheet it would draw is rendered by the test.
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ spies: { show: modal.show, alert: modal.alert } }).module);
 
@@ -94,14 +106,21 @@ function crewStore(access: 'owner' | 'view' | 'gone') {
     return store;
 }
 
-async function serveCrew(access: 'owner' | 'view' | 'gone' = 'owner') {
+async function serveCrew(access: 'owner' | 'view' | 'gone' = 'owner', readSession?: () => Session | null | Promise<Session | null>) {
     onTestFinished(await installRealActionExecutorModuleLoader());
     const store = crewStore(access);
     const served = await serveActionHomes({
         homes: [{ key: 'home', serverUrl: 'https://session-crew-offer.test', accountId: 'account', currentAccount: true }],
-        route: request => store.handle(request.path, {
-            method: request.method, ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}),
-        }) ?? undefined,
+        route: createSessionReadBatchHttpBoundary(async request => {
+            if (request.path === '/v2/sessions/lead-session' && readSession) {
+                const session = await readSession();
+                return session ? Response.json(createPlainSessionByIdResponseFixture(session))
+                    : Response.json({ error: 'Session not found' }, { status: 404 });
+            }
+            return store.handle(request.path, {
+                method: request.method, ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}),
+            }) ?? undefined;
+        }).handle,
     });
     onTestFinished(served.dispose);
     return { store, served, serverId: served.homes.home!.id };
@@ -114,7 +133,7 @@ const leadSession = createSessionFixture({ id: 'lead-session', metadata: { path:
     modelSelectionIntentV1: SessionModelSelectionIntentV1Schema.parse({ v: 1, updatedAt: 20, selection: glm }) } });
 
 function Panel(props: Readonly<{ serverId: string; roles: SessionRolesV1 | null; onActions: (actions: readonly ItemAction[]) => void }>) {
-    const offer = useSessionCrewOffer({ sessionId: 'lead-session', serverId: props.serverId, title: 'Ship 3.0', session: leadSession, roles: props.roles, presented: true });
+    const offer = useSessionCrewOffer({ sessionId: 'lead-session', serverId: props.serverId, title: 'Ship 3.0', name: 'Ship 3.0', own: true, session: leadSession, roles: props.roles, presented: true });
     props.onActions(useSessionWorkMenuActions({ sessionId: 'lead-session', serverId: props.serverId, hasReports: false, crewOffer: offer }));
     return offer ? <SessionCrewLine offer={offer} /> : null;
 }
@@ -127,12 +146,211 @@ async function renderPanel(serverId: string, roles: SessionRolesV1 | null) {
 }
 
 /** The draft the Crew page would open from the route the offer pushed. */
-function openedDraft(): CrewArtifactV1 | null {
+function openedDraftSeed() {
     const params = navigation.push.mock.calls.at(-1)?.[0]?.params as { crewDraftId: string; serverId: string } | undefined;
-    return params ? readCrewDraft(params.crewDraftId, { serverId: params.serverId, accountId: 'account' })?.crew ?? null : null;
+    return params ? readCrewDraft(params.crewDraftId, { serverId: params.serverId, accountId: 'account' }) ?? null : null;
 }
 
+function openedDraft(): CrewArtifactV1 | null {
+    return openedDraftSeed()?.crew ?? null;
+}
+
+describe('Use again in the Session menu', () => {
+    const openWork = vi.fn();
+    async function openUseAgain(session: Session, serverId: string) {
+        openWork.mockReset();
+        let latest: ReturnType<typeof useSessionUseAgain> | undefined;
+        function Host() {
+            latest = useSessionUseAgain({ sessionId: session.id, serverId, session, iconColor: 'black', openWork, accountLifetime: null,
+                accountScope: { serverId, accountId: 'account' } });
+            return null;
+        }
+        await renderScreen(<Host />);
+        return { choices: () => latest?.item?.submenu?.readChoices?.() ?? [], select: (id: string) => act(async () => { latest!.select(id); }) };
+    }
+    const finished = (roles: SessionRolesV1 | null, start = true) => {
+        const correspondence = buildSessionCreationCorrespondence({
+            identity: { callerCreationNamespace: 'fixture', creationKey: 'finished' },
+            recipe: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+                execution: { machineId: 'old-machine', directory: { kind: 'path', path: '/work/app' } },
+                organization: { folderId: null, tagIds: [] } },
+        });
+        return createSessionFixture({ id: 'lead-session', active: false, metadata: { ...leadSession.metadata!, path: '/tmp/project', host: 'home',
+            ...(start ? buildCommittedLaunchMetadata({ options: { sessionCreationCorrespondence: correspondence }, directory: '/work/app' }) : {}),
+            ...(roles ? { work: { sessionRolesV1: roles } } : {}) } });
+    };
+
+    it('opens the unsaved Preset and the unsaved Crew, which says what stays with the Session', async () => {
+        const { serverId } = await serveCrew();
+        const menu = await openUseAgain(finished(editRoles(snapshotSessionRolesAtSpawnV1({ roles: {} }), builder)), serverId);
+        await vi.waitFor(() => expect(menu.choices().map(row => [row.title, row.disabled]).slice(0, 2)).toEqual([
+            [t('crews.useAgainPreset'), false], [t('crews.useAgainCrew'), false],
+        ]));
+        await menu.select('header.useAgain.preset');
+        expect(navigation.push.mock.calls.at(-1)?.[0]).toContain('fromSession=lead-session');
+
+        await menu.select('header.useAgain.crew');
+        await vi.waitFor(() => expect(openedDraft()?.members).toMatchObject([{ label: 'Builder', job: 'Fix blockers' }]));
+        const { crewDraftId } = navigation.push.mock.calls.at(-1)![0].params;
+        const page = await renderScreen(<CrewDetailScreen crewId={null} crewDraftId={crewDraftId} serverId={serverId} />);
+        await vi.waitFor(() => expect(page.findByTestId('crew.staysBehind')).not.toBeNull());
+        const said = page.getTextContent();
+        expect(said).toContain(t('crews.staysBehindConversation'));
+        expect(said).toContain(t('newSession.wizardSection.model'));
+    });
+
+    /** What a reload leaves: the address, and no unsaved draft in memory. */
+    async function reloadCrewPage(params: Record<string, string>) {
+        clearTempData();
+        navigation.params = params;
+        onTestFinished(() => { navigation.params = {}; });
+        return await renderScreen(<NewCrewRoute />);
+    }
+
+    it('makes the unsaved Crew from its Session again after a reload', async () => {
+        const session = finished(editRoles(snapshotSessionRolesAtSpawnV1({ roles: {} }), builder));
+        let answer = (_session: Session) => {};
+        const { serverId } = await serveCrew('owner', () => new Promise(resolve => { answer = resolve; }));
+        const menu = await openUseAgain(session, serverId);
+        await menu.select('header.useAgain.crew');
+        await vi.waitFor(() => expect(openedDraft()).not.toBeNull());
+        const { params } = navigation.push.mock.calls.at(-1)![0];
+        expect(params).toMatchObject({ serverId, fromSession: 'lead-session' });
+
+        const page = await reloadCrewPage(params);
+        expect(page.getTextContent()).toContain(t('common.loading'));
+        expect(page.getTextContent()).not.toContain(t('crews.draftUnavailable'));
+        await act(async () => { answer(session); });
+        await vi.waitFor(() => expect(page.findByTestId('crew.staysBehind')).not.toBeNull());
+        expect(page.findByType(CrewEditor).props.initial.crew.members).toMatchObject([{ label: 'Builder', job: 'Fix blockers' }]);
+        expect(page.getTextContent()).toContain(t('newSession.wizardSection.model'));
+    });
+
+    it('puts the edits of the Session on the newest saved Crew again after a reload', async () => {
+        const session = finished(startedRoles(scout));
+        const { serverId } = await serveCrew('view', () => session);
+        const page = await reloadCrewPage({ crewDraftId: 'gone', serverId, fromSession: 'lead-session' });
+        await vi.waitFor(() => expect(page.findByTestId('crew.editor')).not.toBeNull());
+        expect(page.findByType(CrewEditor).props.initial).toMatchObject({ saved: null,
+            crew: { name: crew.name, lead: crew.lead, members: [builder, scout] } });
+    });
+
+    it('says the Session is gone after a reload and can try again', async () => {
+        let session: Session | null = null;
+        const { serverId } = await serveCrew('owner', () => session);
+        const page = await reloadCrewPage({ crewDraftId: 'gone', serverId, fromSession: 'lead-session' });
+        await vi.waitFor(() => expect(page.getTextContent()).toContain(t('errors.sessionNotFound')));
+        session = finished(editRoles(snapshotSessionRolesAtSpawnV1({ roles: {} }), builder));
+        const { action } = page.findByType(SurfaceStateCard).props;
+        expect(action?.label).toBe(t('common.retry'));
+        await act(async () => { action!.onPress(); });
+        await vi.waitFor(() => expect(page.findByTestId('crew.editor')).not.toBeNull());
+    });
+
+    it('says why a Session without a recorded start has no setup, and offers no team when it had none', async () => {
+        const { serverId } = await serveCrew();
+        const menu = await openUseAgain(finished(null, false), serverId);
+        await vi.waitFor(() => expect(menu.choices()).not.toEqual([]));
+        expect(menu.choices().find(row => row.id === 'header.useAgain.preset')).toMatchObject({
+            disabled: true, subtitle: t('crews.useAgainPresetUnavailable'),
+        });
+        expect(menu.choices().some(row => row.id === 'header.useAgain.crew')).toBe(false);
+    });
+
+    it('claims nothing about a cached Session that is still loading, and an open menu then shows what it loaded', async () => {
+        const { serverId } = await serveCrew();
+        // The open menu reads its rows while rendering, as the shared menu does.
+        const OpenMenu = ({ item }: Readonly<{ item: ReturnType<typeof useSessionUseAgain>['item'] }>) => {
+            const rows = React.useMemo(() => item?.submenu?.readChoices?.() ?? [], [item]);
+            return <>{rows.map(row => `[${String(row.title)}: ${String(row.subtitle)}]`).join('')}</>;
+        };
+        function Host({ session, loading }: Readonly<{ session: Session; loading: boolean }>) {
+            return <OpenMenu item={useSessionUseAgain({ sessionId: session.id, serverId, session, iconColor: 'black', openWork, accountLifetime: null, loading,
+                accountScope: { serverId, accountId: 'account' } }).item} />;
+        }
+        const text = (screen: Awaited<ReturnType<typeof renderScreen>>) => JSON.stringify(screen.tree.toJSON());
+        const screen = await renderScreen(<Host session={finished(null, false)} loading />);
+        expect(text(screen)).toContain(`[${t('crews.useAgainPreset')}: ${t('common.loading')}]`);
+        await screen.update(<Host session={finished(startedRoles())} loading={false} />);
+        await vi.waitFor(() => expect(text(screen)).toContain(`[${t('crews.useAgainPreset')}: ${t('crews.useAgainPresetHint')}]`));
+        // It started from this Crew and nothing changed: the row brings the team back by opening it.
+        expect(text(screen)).toContain(`[${t('crews.useAgainCrew')}: ${t('crews.openNamed', { name: 'Release crew' })}]`);
+    });
+
+    it('opens the Crew the Session started from, or its Work when the Session changed it', async () => {
+        const { serverId } = await serveCrew();
+        const same = await openUseAgain(finished(startedRoles()), serverId);
+        await same.select('header.useAgain.crew');
+        expect(navigation.push.mock.calls.at(-1)?.[0]).toMatchObject({ pathname: '/settings/crews/release', params: { serverId } });
+        expect(openWork).not.toHaveBeenCalled();
+
+        navigation.push.mockReset();
+        const changed = await openUseAgain(finished(startedRoles(scout)), serverId);
+        await changed.select('header.useAgain.crew');
+        expect(openWork).toHaveBeenCalledTimes(1);
+        expect(navigation.push).not.toHaveBeenCalled();
+    });
+});
+
 describe('what a session list can become (lab saveCrew, updateCrew)', () => {
+    it('opens a Session that lists nobody as a one-agent draft, and the page says which Session it came from', async () => {
+        const { serverId } = await serveCrew();
+        const panel = await renderPanel(serverId, null);
+        await vi.waitFor(() => expect(panel.actions().map(action => action.id)).toEqual(['crew.saveAsNew']));
+        expect(panel.actions()[0]!.title).toBe(t('crews.saveSession'));
+        await act(async () => { panel.actions()[0]!.onPress?.(); });
+        await vi.waitFor(() => expect(openedDraft()).toMatchObject({ name: 'Ship 3.0', members: [], lead: {
+            label: 'Ship 3.0', setup: { kind: 'custom', setup: { preferredAgentTargetKey: claude } },
+        } }));
+        expect(openedDraftSeed()?.portability?.removed).toContain('model');
+        const { crewDraftId } = navigation.push.mock.calls.at(-1)![0].params;
+        const page = await renderScreen(<CrewDetailScreen crewId={null} crewDraftId={crewDraftId} serverId={serverId} />);
+        await vi.waitFor(() => expect(page.getTextContent()).toContain(t('crews.fromNamedSession', { name: 'Ship 3.0' })));
+        const link = page.find(node => node.props.testID === 'crew.fromSession' && node.findAll(child => typeof child.props.onPress === 'function').length > 0)
+            .findAll(child => typeof child.props.onPress === 'function')[0]!;
+        await act(async () => { link.props.onPress(); });
+        expect(JSON.stringify(navigation.push.mock.calls.at(-1))).toContain('lead-session');
+    });
+
+    it('stages an ordinary Session Role until the Crew draft is saved', async () => {
+        const { store, serverId } = await serveCrew();
+        const scope = { serverId, accountId: 'account' };
+        const role = { ...BUILT_IN_ROLES_V1.builder, name: 'Release coordinator' };
+        const result = await scopedHomeActionExecutor(scope).confirmed('roles.create', { role },
+            { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+        if (!result.ok) throw new Error(result.errorCode);
+        const { roleId } = RoleActionOutputSchemasV1['roles.create'].parse(result.result);
+        const roles = editRoles(snapshotSessionRolesAtSpawnV1({ roles: {} }), { ...builder, roleId });
+        const before = store.list().map(row => row.id);
+        const panel = await renderPanel(serverId, roles);
+        await panel.screen.pressByTestIdAsync('session-crew-save-open');
+        await vi.waitFor(() => expect(openedDraftSeed()).not.toBeNull());
+
+        const seed = openedDraftSeed();
+        const copiedRoleId = seed?.crew.members[0]?.roleId;
+        expect(copiedRoleId).not.toBe(roleId);
+        expect(seed?.roles).toEqual([{ roleId: copiedRoleId, role }]);
+        expect(store.list().map(row => row.id)).toEqual(before);
+        expect(seed?.save && await seed.save(seed.crew)).toMatchObject({ ok: true });
+        expect(store.list().filter(row => !before.includes(row.id))).toHaveLength(2);
+    });
+
+    it('names the Session on the Crew page opened right after its update', async () => {
+        const { serverId } = await serveCrew();
+        const panel = await renderPanel(serverId, startedRoles(scout));
+        await vi.waitFor(() => expect(panel.screen.findByTestId('session-crew-update-open')?.props.disabled).toBeFalsy());
+        await panel.screen.pressByTestIdAsync('session-crew-update-open');
+        await act(async () => modal.show.mock.calls[0]![0].props.onUpdated(crew.name, true));
+        await panel.screen.pressByTestIdAsync('session-crew-updated-open');
+        const { pathname, params } = navigation.push.mock.calls.at(-1)![0];
+        expect(pathname).toBe('/settings/crews/release');
+        const page = await renderScreen(<CrewDetailScreen crewId="release" serverId={params.serverId} crewUpdateId={params.crewUpdateId} />);
+        await vi.waitFor(() => expect(page.getTextContent()).toContain(t('crews.updatedFromNamedSession', { name: 'Ship 3.0' })));
+        const reopened = await renderScreen(<CrewDetailScreen crewId="release" serverId={params.serverId} crewUpdateId={params.crewUpdateId} />);
+        await vi.waitFor(() => expect(reopened.findByTestId('crew.editor')).not.toBeNull());
+        expect(reopened.findByTestId('crew.fromSession')).toBeNull();
+    });
+
     it('offers nothing while the list is the Crew as it started, and no read is made for it', async () => {
         const { serverId, served } = await serveCrew();
         const panel = await renderPanel(serverId, startedRoles());
@@ -148,13 +366,16 @@ describe('what a session list can become (lab saveCrew, updateCrew)', () => {
         await vi.waitFor(() => expect(panel.screen.findByTestId('session-crew-save-open')).not.toBeNull());
         expect(panel.actions().map(action => [action.id, action.title])).toEqual([['crew.saveAsNew', t('crews.saveFromSession')]]);
         await panel.screen.pressByTestIdAsync('session-crew-save-open');
-        expect(openedDraft()).toMatchObject({ name: 'Ship 3.0', lead: { label: 'Ship 3.0', setup: { kind: 'custom', setup: {
-            preferredAgentTargetKey: claude, preferredModelSelection: { ref: glm },
-        } } }, members: [builder, scout] });
+        await vi.waitFor(() => expect(openedDraft()).toMatchObject({ name: 'Ship 3.0', lead: {
+            label: 'Ship 3.0', setup: { kind: 'custom', setup: { preferredAgentTargetKey: claude } },
+        }, members: [
+            { as: builder.as, label: builder.label, job: builder.job },
+            { as: scout.as, label: scout.label, job: scout.job },
+        ] }));
     });
 
     it('counts the edits, reviews them from the line and the menu, and keeps the result until the next edit', async () => {
-        const { serverId } = await serveCrew();
+        const { serverId, served } = await serveCrew();
         const roles = startedRoles({ ...builder, job: 'Fix blockers and flakes' }, scout);
         const panel = await renderPanel(serverId, roles);
         await vi.waitFor(() => expect(panel.screen.findByTestId('session-crew-update-open')?.props.disabled).toBeFalsy());
@@ -163,9 +384,15 @@ describe('what a session list can become (lab saveCrew, updateCrew)', () => {
             ['crew.update', t('crews.updateNamed', { name: crew.name }), t('crews.changesSinceStart', { count: 2 })],
             ['crew.saveAsNew', t('crews.saveAsNew'), undefined],
         ]);
+        const crewReads = () => served.requests.filter(request => request.path.includes('release')).length;
+        const readsBeforeReview = crewReads();
         await act(async () => { panel.actions()[0]!.onPress?.(); });
         const { component, props } = modal.show.mock.calls[0]![0];
         expect(component).toBe(SessionCrewUpdateSheet);
+        const summary = await renderScreen(<SessionCrewUpdateSheet {...props} onClose={() => {}} />);
+        await vi.waitFor(() => expect(summary.findByTestId('session-crew-update-row:scout')).not.toBeNull());
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+        expect(crewReads()).toBe(readsBeforeReview);
 
         const acknowledged = readSessionRolesV1(acknowledgeSessionCrewUpdateV1({ work: { sessionRolesV1: roles } }, {
             sessionId: 'lead-session', crewId: 'release', revision: { headerVersion: 1, bodyVersion: 2 },
@@ -202,9 +429,11 @@ describe('what a session list can become (lab saveCrew, updateCrew)', () => {
         if (source?.kind !== 'session_edit' || !source.crew) throw new Error('Expected Session edits to a Crew');
         const request = { actionId: CREW_UPDATE_ACTION_ID_V1, status: 'open', actionArgs: { crewId: 'release', expectedRevision: { headerVersion: 2, bodyVersion: 2 },
             crew: { ...crew, members: [builder, partner, { ...authoredScout, job: 'Read overnight CI failures' }] } }, preview: undefined } satisfies ApprovalFieldsRequest;
+        const read = await createCrewEditorActions((id, input) => scopedHomeActionExecutor({ serverId, accountId: 'account' })(id, input)).get('release');
+        if (!read.ok) throw new Error(read.error);
         const reviewed = surface === 'update summary'
             ? await renderScreen(<SessionCrewUpdateSheet sessionId="lead-session" scope={{ serverId, accountId: 'account' }}
-                roster={roles.crew!} source={source.crew} onUpdated={() => {}} onCopy={() => {}} onClose={() => {}} />)
+                roster={roles.crew!} source={source.crew} opened={read.value} onUpdated={() => {}} onCopy={() => {}} onClose={() => {}} />)
             : await renderScreen(<ActionApprovalFieldsCard serverId={serverId} request={request}
                 presentation={describeApprovalActionFields(request)} testID="crew-approval" />);
         await vi.waitFor(() => expect(reviewed.getTextContent()).toContain('Read overnight CI failures'));
@@ -232,8 +461,8 @@ describe('what a session list can become (lab saveCrew, updateCrew)', () => {
         expect(openedDraft()?.members).toEqual([builder, scout]);
     });
 
-    it('opens a copy with the latest Crew and the Session edits reviewed in the sheet', async () => {
-        const { store, serverId } = await serveCrew();
+    it.each(['the sheet', 'the menu'] as const)('opens a copy from %s with the latest Crew and the Session edits', async entry => {
+        const { store, served, serverId } = await serveCrew();
         const panel = await renderPanel(serverId, startedRoles(scout));
         await vi.waitFor(() => expect(panel.screen.findByTestId('session-crew-update-open')?.props.disabled).toBeFalsy());
         const partner: CrewRowV1 = { ...builder, rowId: 'partner', label: 'Release partner' };
@@ -244,11 +473,20 @@ describe('what a session list can become (lab saveCrew, updateCrew)', () => {
             body: encodePlainArtifactStoredContent({ body: JSON.stringify(updatedCrew) }),
             headerVersion: 2, bodyVersion: 2, seq: 2, updatedAt: 2,
         });
-        await panel.screen.pressByTestIdAsync('session-crew-update-open');
-        const { component: Sheet, props } = modal.show.mock.calls[0]![0];
-        const sheet = await renderScreen(<Sheet {...props} onClose={() => {}} />);
-        await vi.waitFor(() => expect(sheet.findByTestId('session-crew-update-changed')).not.toBeNull());
-        await sheet.pressByTestIdAsync('session-crew-update-copy');
+        // Another device saved that Crew: the Home tells every reader of it.
+        const reads = served.requests.length;
+        await act(async () => { publishHomeAccountChange(serverId, ['release'], { changeKinds: ['artifact'] }); });
+        await vi.waitFor(() => expect(served.requests.length).toBeGreaterThan(reads));
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+        if (entry === 'the menu') {
+            await act(async () => { panel.actions().find(action => action.id === 'crew.saveAsNew')!.onPress?.(); });
+        } else {
+            await panel.screen.pressByTestIdAsync('session-crew-update-open');
+            const { component: Sheet, props } = modal.show.mock.calls[0]![0];
+            const sheet = await renderScreen(<Sheet {...props} onClose={() => {}} />);
+            await vi.waitFor(() => expect(sheet.findByTestId('session-crew-update-changed')).not.toBeNull());
+            await sheet.pressByTestIdAsync('session-crew-update-copy');
+        }
         expect(openedDraft()?.members).toEqual([builder, partner, scout]);
     });
 
@@ -321,6 +559,29 @@ describe('what a session list can become (lab saveCrew, updateCrew)', () => {
         expect(JSON.parse(store.readPlainBody('release')!).members).toEqual(latest.members);
     });
 
+    it('acknowledges a pending job edit after the operator puts the original job back', async () => {
+        const roles = startedRoles({ ...builder, job: 'Read overnight CI failures' }, builder);
+        const { serverId, readLead } = await serveLead({ shown: roles, stored: roles, crewStore: crewStore('owner'), active: false });
+        const panel = await renderPanel(serverId, roles);
+        await vi.waitFor(() => expect(panel.screen.findByTestId('session-crew-update-open')).not.toBeNull());
+        await panel.screen.pressByTestIdAsync('session-crew-update-open');
+        const { props } = modal.show.mock.calls[0]![0];
+        const sheet = await renderScreen(<SessionCrewUpdateSheet {...props} onClose={() => {}} />);
+        const confirm = sheet.findByTestId('session-crew-update-confirm');
+        expect(confirm?.props.disabled).toBe(false);
+        await sheet.pressByTestIdAsync('session-crew-update-confirm');
+        await vi.waitFor(() => {
+            const saved = readLead();
+            const owner = saved.ownerMetadata;
+            expect(owner?.t).toBe('plain');
+            if (owner?.t !== 'plain') return;
+            const savedRoles = readSessionRolesV1(projectSessionOwnerCompatibilityViewV1({
+                sharedMetadata: JSON.parse(saved.metadata ?? 'null'), ownerMetadata: owner.v,
+            }));
+            expect(savedRoles?.crew?.editedRowIds).toEqual([]);
+        });
+    });
+
     it('clears a saved edit rebased under the lead while retaining a later move', async () => {
         const branch = { ...builder, rowId: 'branch', label: 'Branch' };
         const original = snapshotSessionRolesAtSpawnV1({ roles: {}, crew: {
@@ -340,8 +601,10 @@ describe('what a session list can become (lab saveCrew, updateCrew)', () => {
         const onUpdated = vi.fn();
         const source = roles.crew!.source;
         if (source.kind !== 'session_edit' || !source.crew) throw new Error('Expected an edited Crew list');
+        const read = await createCrewEditorActions((id, input) => execute(id, input)).get('release');
+        if (!read.ok) throw new Error(read.error);
         const sheet = await renderScreen(<SessionCrewUpdateSheet sessionId="lead-session" scope={{ serverId, accountId: 'account' }}
-            roster={roles.crew!} source={source.crew} onUpdated={onUpdated} onCopy={() => {}} onClose={() => {}} />);
+            roster={roles.crew!} source={source.crew} opened={read.value} onUpdated={onUpdated} onCopy={() => {}} onClose={() => {}} />);
         await vi.waitFor(() => expect(sheet.findByTestId('session-crew-update-row:scout')).not.toBeNull());
         await sheet.pressByTestIdAsync('session-crew-update-confirm');
         await vi.waitFor(() => expect([sheet.findByTestId('session-crew-update-failed') !== null, onUpdated.mock.calls.length > 0]).not.toEqual([false, false]));

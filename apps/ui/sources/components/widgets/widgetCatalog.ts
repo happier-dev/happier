@@ -14,9 +14,8 @@ import { BUILTIN_WIDGET_DESCRIPTORS_V1, readBuiltinWidgetDescriptorV1, readWidge
 import { t } from '@/text';
 import { readUsageBreakdownsInstanceTitle } from '@/components/settings/usage/usageBreakdownTitle';
 import { isUsageBuiltinWidgetId } from '@/components/settings/usage/widgets/usageBuiltinWidgetId';
-import type { WidgetSurfaceContext } from './surface/widgetSurfaceSetup';
 
-import { isUsageCardScopeSaidByPage, isUsageWidgetCaptionNamed, readUsageWidgetCaptionKind, type UsagePageCaptionFacts } from '@/components/settings/usage/widgets/usageWidgetCaption';
+import { isUsageWidgetCaptionNamed } from '@/components/settings/usage/widgets/usageWidgetCaption';
 import { localizeBuiltinInputHints, localizeBuiltinInputLabel } from '@/text/builtinInputPrompts';
 import { isAtmosphereMomentOn, readAtmosphereMoments } from '@/components/atmosphere/atmosphereMoments';
 
@@ -172,39 +171,21 @@ export function readWidgetFrameSourcePolicy(
     return 'bodyCaption';
 }
 
-/**
- * Whether a frame whose body names its source holds that line before the body mounts: only when the widget's
- * definition declares words there for this Style (`readUsageWidgetCaptionKind`), and, for words that only name the
- * widget's period or measure, only when the page does not already say them (`readWidgetFrameScopeSaidByPage`). A card with nothing to
- * say keeps its header from the first paint.
- */
-export function readWidgetFrameCaptionNamed(
-    definition: WidgetDefinitionRefV1,
-    bindings: WidgetInstanceV1['bindings'],
-    scopeSaidByPage: boolean,
-): boolean {
-    if (definition.kind !== 'builtin' || !isUsageBuiltinWidgetId(definition.id)) return false;
-    const style = bindings.style?.kind === 'value' && typeof bindings.style.value === 'string' ? bindings.style.value : undefined;
-    return isUsageWidgetCaptionNamed(readUsageWidgetCaptionKind(definition.id, style), scopeSaidByPage);
+/** Whether a frame whose body names its source holds that line before the body mounts (`isUsageWidgetCaptionNamed`). */
+export function readWidgetFrameCaptionNamed(definition: WidgetDefinitionRefV1): boolean {
+    return definition.kind === 'builtin' && isUsageBuiltinWidgetId(definition.id) && isUsageWidgetCaptionNamed(definition.id);
 }
 
 /**
  * How a built-in's Home card keeps still while its first read settles (UI SYSTEM ORCH p289): `holdsFootprint`, an
- * empty or loading body keeps the size's rows; `keepsTitle`, its body's lent name never replaces the title.
+ * empty or loading body keeps the size's rows; `restingTitle`, the name its body will lend (30 days of bars are "Daily
+ * use"), said from the start; `bareName`, a card whose figure says what it shows, so no line is held for a caption.
  */
-export function readWidgetHomeFrameHold(definition: WidgetDefinitionRefV1): Readonly<{ holdsFootprint: boolean; keepsTitle: boolean }> {
+export function readWidgetHomeFrameHold(definition: WidgetDefinitionRefV1): Readonly<{ holdsFootprint: boolean; restingTitle: string | null; bareName: boolean }> {
     const id = definition.kind === 'builtin' ? definition.id : null;
-    return { holdsFootprint: id === 'usage_daily' || id === 'local_services_app', keepsTitle: id === 'usage_daily' };
-}
-
-/** Whether the Usage page already says this card's period and Session (`isUsageCardScopeSaidByPage`); its body reads the same answer. */
-export function readWidgetFrameScopeSaidByPage(
-    definition: WidgetDefinitionRefV1,
-    bindings: WidgetInstanceV1['bindings'],
-    slots: WidgetSurfaceContext['slots'],
-    page: UsagePageCaptionFacts | null,
-): boolean {
-    return definition.kind === 'builtin' && isUsageBuiltinWidgetId(definition.id) && isUsageCardScopeSaidByPage(bindings, slots, page);
+    return { holdsFootprint: id === 'usage_daily' || id === 'local_services_app',
+        restingTitle: id === 'usage_daily' ? t('usage.board.page.dailyUsage') : null,
+        bareName: id === 'usage_daily' || id === 'usage_capacity' || id === 'usage_resets' || id === 'usage_parallel' };
 }
 
 /** The one decision for a built-in withdrawn by the person's own switch. */
@@ -229,7 +210,27 @@ export function describeBuiltinWidgetInstance(candidate: WidgetCandidate, instan
     return title === null || title === candidate.title ? candidate : Object.freeze({ ...candidate, title });
 }
 
+type WidgetInstallationInventory = Readonly<{
+    pluginUiProjection: PluginUiProjectionModel | null;
+    phase: import('@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness').PluginUiProjectionPhase;
+    hasEstablishingMembers?: boolean;
+    accountCensusPending?: boolean;
+    unavailableReasonCode?: string;
+}>;
+
+/** An empty inventory is evidence of absence only after the Account's installation sources settle. */
+export function readWidgetPluginAbsence(
+    definition: WidgetDefinitionRefV1, inventory: WidgetInstallationInventory | undefined,
+): 'plugin_not_installed' | undefined {
+    if (definition.kind !== 'installed' || inventory?.phase !== 'current' || inventory.unavailableReasonCode
+        || inventory.accountCensusPending || inventory.hasEstablishingMembers) return;
+    const projection = inventory.pluginUiProjection;
+    if (projection && projection.generation !== null
+        && !Object.hasOwn(projection.installedPackagesById, definition.surface.pluginId)) return 'plugin_not_installed';
+}
+
 type WidgetInstanceTitleContext = Readonly<{
+    installationInventory?: WidgetInstallationInventory;
     definitionState?: 'loading' | 'available' | 'unavailable';
     pluginUiProjection?: PluginUiProjectionModel | null;
     projectionPending?: boolean;
@@ -260,6 +261,7 @@ export function resolveWidgetInstanceTitle(instance: NamedWidgetInstance | null 
     if (name !== undefined) return name;
     if (context?.fallbackTitle !== undefined) return context.fallbackTitle;
     if (definition?.kind === 'installed') {
+        if (readWidgetPluginAbsence(definition, context?.installationInventory)) return t('projects.widgets.pluginNotSetUp');
         const pluginName = resolveInstalledPluginText(definition.surface.pluginId, 'displayName',
             context?.pluginUiProjection?.installedPackagesById[definition.surface.pluginId]?.displayName.trim());
         if (pluginName) return pluginName;

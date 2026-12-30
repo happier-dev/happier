@@ -86,8 +86,8 @@ it('reads the folders in use once for a whole page of Agent Session logs', async
         const one = await reads(rows.slice(0, 1)); const all = await reads(rows);
         expect(one.used).toBeGreaterThan(0);
         expect(all.used).toBe(one.used);
-        expect(all.items.map(row => row?.item.reason.code)).toEqual(['in_use', ...Array(5).fill('facts_unavailable')]);
-        expect(all.items.every(row => row?.item.verdict === 'forbidden' && !row.item.collectable)).toBe(true);
+        expect(all.items.map(row => row?.item.reason.code)).toEqual(['in_use', ...Array(5).fill('not_rebuildable')]);
+        expect(all.items.map(row => row?.item.collectable)).toEqual([false, ...Array(5).fill(true)]);
     } finally { service.dispose(); }
 });
 

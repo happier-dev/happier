@@ -89,11 +89,13 @@ vi.mock('@/keyboard/escape', () => ({
 }));
 
 vi.mock('expo-router/build/react-navigation/native/index', async () => {
-    const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
+    const { createNavigationPropMock, createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
     return {
         ...createReactNavigationNativeMock(),
         // This fixture renders an installed route, not a navigator-free preview.
-        NavigationContext: React.createContext({}),
+        NavigationContext: React.createContext(createNavigationPropMock({
+            isFocused: () => routeFocusState.value,
+        })),
         useIsFocused: () => routeFocusState.value,
     };
 });

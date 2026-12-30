@@ -115,6 +115,7 @@ export function publishStagedDirectoryMountedSync(params: Readonly<{
 
 export function vendorRuntimeDependencyTree(params: Readonly<{
   excludeRootDependencies?: readonly string[];
+  omitOptionalDependencies?: ReadonlySet<string>;
   inspectOnly?: boolean;
   packageJsonPath: string;
   resolveFromPackageJsonPath?: string;

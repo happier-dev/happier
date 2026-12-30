@@ -1,5 +1,5 @@
 import type { MachineVitalsSnapshotV1, MachineVitalsWatchResultV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsRpcV1';
-import type { MachineVitalsHistoryV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsHistoryV1';
+import type { MachineVitalsHistoryResultV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsHistoryV1';
 import type { MachineVitalsHostFactsV1, MachineVitalsSampleV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsSampleV1';
 import { appendMachineVitalsSeriesV1, projectMachineVitalsSeriesV1, projectMachineResourceSummaryV1, type MachineResourceSummaryV1, type MachineResourceAttentionV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
@@ -31,11 +31,11 @@ export type MachineResourceState = Readonly<{
     failure?: MachineDaemonRpcFailure;
 }>;
 export type MachineResourceStoreInput = MachineResourceKey & Readonly<{ view: MachineVitalsView }>;
-export type MachineResourceHistoryState = Readonly<{ status: MachineResourceState['status']; history: MachineVitalsHistoryV1 | null; errorCode?: string; failure?: MachineDaemonRpcFailure }>;
+export type MachineResourceHistoryState = Readonly<{ status: MachineResourceState['status']; history: MachineVitalsHistoryResultV1 | null; errorCode?: string; failure?: MachineDaemonRpcFailure }>;
 export type MachineResourceClients = Readonly<{
     snapshotClient: (input: MachineVitalsReadInput) => Promise<MachineResourceRpcResult<MachineVitalsSnapshotV1>>;
     watchClient: (input: MachineVitalsWatchInput) => Promise<MachineResourceRpcResult<MachineVitalsWatchResultV1>>;
-    historyClient: (input: MachineVitalsHistoryReadInput) => Promise<MachineResourceRpcResult<MachineVitalsHistoryV1>>;
+    historyClient: (input: MachineVitalsHistoryReadInput) => Promise<MachineResourceRpcResult<MachineVitalsHistoryResultV1>>;
     streamClient?: typeof openMachineVitalsStream;
 }>;
 
@@ -54,7 +54,7 @@ type ResourceUpdate =
 type HistoryInput = Omit<MachineVitalsHistoryReadInput, 'signal'>;
 
 function machineKey(input: MachineResourceKey): string { return JSON.stringify([input.serverId ?? null, input.expectedAccountId ?? null, input.machineId]); }
-function historyKey(input: HistoryInput): string { return JSON.stringify([machineKey(input), input.serviceId ?? null, input.range]); }
+function historyKey(input: HistoryInput): string { return JSON.stringify([machineKey(input), input.serviceId ?? null, input.replica ?? null, input.range]); }
 /** Children have already been reconciled; a changed live tail must never be deep-walked here. */
 function retainState<T extends object>(previous: T, next: T): T {
     const keys = Object.keys(next) as (keyof T)[];
@@ -353,7 +353,7 @@ export function createMachineResourceStore(clients: MachineResourceClients, nowM
             return { dispatched, outcome };
         },
     });
-    const histories = createSharedSubscriptionStore<HistoryInput, MachineResourceHistoryState, MachineVitalsHistoryV1, MachineResourceClients['historyClient']>({
+    const histories = createSharedSubscriptionStore<HistoryInput, MachineResourceHistoryState, MachineVitalsHistoryResultV1, MachineResourceClients['historyClient']>({
         emptyState: EMPTY_MACHINE_RESOURCE_HISTORY_STATE, createState: () => EMPTY_MACHINE_RESOURCE_HISTORY_STATE,
         normalizeInput: input => ({ ...input, serverId: input.serverId ?? null }),
         storeKey: historyKey,

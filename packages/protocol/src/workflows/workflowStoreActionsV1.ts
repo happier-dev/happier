@@ -1,3 +1,4 @@
+import { WorkflowDefinitionGetResultV1Schema } from './actionsV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { RegistryItemPointerV1Schema } from '../registries/registryContentRefV1.js';
@@ -8,8 +9,29 @@ import { WorkflowDefinitionIdV1Schema } from './workflowIdsV1.js';
 import { RegistryCopyMemberKeyV1Schema } from '../registries/registryCopyLineageV1.js';
 import { StoreWorkflowAutomationRecipeV1Schema } from '../registries/storeWorkflowAutomationRecipeV1.js';
 
-export const WorkflowStoreAdoptInputV1Schema = lazyZodSchema(() => z.strictObject({ source: RegistryItemPointerV1Schema }));
-export const WorkflowStoreAdoptResultV1Schema = lazyZodSchema(() => z.strictObject({ definitionId: WorkflowDefinitionIdV1Schema }));
+export const WorkflowStoreSetupV1Schema = lazyZodSchema(() => {
+  const identity = z.string().check(z.uuid());
+  const copyIds = z.record(RegistryCopyMemberKeyV1Schema, identity);
+  return z.strictObject({
+    definitionId: identity,
+    definition: WorkflowDefinitionV1Schema,
+    title: WorkflowDefinitionMetadataV1Schema.shape.title,
+    description: WorkflowDefinitionMetadataV1Schema.shape.description,
+    memberIds: copyIds,
+    promptIds: copyIds,
+  });
+});
+export const WORKFLOW_STORE_SETUP_ROOT_CONFLICT_V1 = 'store_workflow_setup_root_conflict';
+
+export type WorkflowStoreSetupV1 = z.infer<typeof WorkflowStoreSetupV1Schema>;
+export const WorkflowStoreAdoptInputV1Schema = lazyZodSchema(() => z.strictObject({
+  source: RegistryItemPointerV1Schema,
+  setup: z.optional(WorkflowStoreSetupV1Schema),
+}));
+export const WorkflowStoreAdoptResultV1Schema = lazyZodSchema(() => z.strictObject({
+  definitionId: WorkflowDefinitionIdV1Schema,
+  receipt: z.optional(WorkflowDefinitionGetResultV1Schema),
+}));
 export const WorkflowStoreVersionInputV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ lineage: RegistryCopyLineageV1Schema, latestVersion: z.string() }),
   z.strictObject({ definitionId: WorkflowDefinitionIdV1Schema, latestVersion: z.string() }),
@@ -43,6 +65,7 @@ export const WorkflowStoreUpdateCheckResultV1Schema = lazyZodSchema(() => create
 export const WorkflowStoreApplyInputV1Schema = lazyZodSchema(() => z.strictObject({
   definitionId: WorkflowDefinitionIdV1Schema, expectedRevision: WorkflowArtifactRevisionV1Schema,
   latestVersion: z.string(), mode: z.enum(['replace_unedited', 'replace_confirmed', 'copy_separate']),
+  setup: z.optional(WorkflowStoreSetupV1Schema),
 }));
 export const WorkflowStoreCheckResultV1Schema = lazyZodSchema(() => z.nullable(WorkflowStoreUpdateCheckResultV1Schema));
 export type WorkflowStoreUpdateCheckResultV1 = z.infer<typeof WorkflowStoreUpdateCheckResultV1Schema>;

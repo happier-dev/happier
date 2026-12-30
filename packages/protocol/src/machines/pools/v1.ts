@@ -87,6 +87,12 @@ export type MachinePoolRoutingV1 = z.infer<typeof MachinePoolRoutingV1Schema>;
 
 const MachinePoolCountV1Schema = lazyZodSchema(() => z.number().check(z.int(), z.positive(), z.maximum(2_147_483_647)));
 
+const MachinePoolPercentageV1Schema = lazyZodSchema(() => z.number().check(z.int(), z.gte(1), z.lte(100)));
+const MachinePoolLoadLimitsV1Schema = lazyZodSchema(() => z.strictObject({
+  maximumCpuBusyPercent: z.optional(z.nullable(MachinePoolPercentageV1Schema)),
+  minimumFreeMemoryPercent: z.optional(z.nullable(MachinePoolPercentageV1Schema)),
+}));
+
 export const MachinePoolMachineMemberInputV1Schema = lazyZodSchema(() => z.strictObject({
   machineId: z.string().check(z.minLength(1)),
   priorityTier: MachinePoolPriorityTierV1Schema,
@@ -191,6 +197,7 @@ export const MachinePoolSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   audience: z.optional(MachinePoolAudienceV1Schema),
   /** Omitted: least busy. */
   routing: z.optional(MachinePoolRoutingV1Schema),
+  ...MachinePoolLoadLimitsV1Schema.shape,
   members: z.array(MachinePoolMemberV1Schema),
 }));
 export type MachinePoolSummaryV1 = z.infer<typeof MachinePoolSummaryV1Schema>;
@@ -206,6 +213,7 @@ export const MachinePoolPrivateSummaryV1Schema = lazyZodSchema(() => z.strictObj
   audience: z.optional(MachinePoolAudienceV1Schema),
   /** Omitted: least busy. */
   routing: z.optional(MachinePoolRoutingV1Schema),
+  ...MachinePoolLoadLimitsV1Schema.shape,
   members: z.array(MachinePoolMemberV1Schema),
 }));
 export type MachinePoolPrivateSummaryV1 = z.infer<typeof MachinePoolPrivateSummaryV1Schema>;
@@ -355,6 +363,8 @@ const machinePoolTeamUnavailableCodes = [
 ] as const satisfies ReadonlyArray<TeamErrorCodeV1>;
 export const MachinePoolListOutputV1Schema = lazyZodSchema(() => z.strictObject({
   pools: z.array(MachinePoolPrivateViewV1Schema),
+  /** Present on an opted-in definition list, including an empty collection. */
+  loadLimitsSupported: z.optional(z.literal(true)),
   memberEligibility: z.optional(z.array(MachinePoolMemberEligibilityV1Schema)),
   teamUnavailable: z.optional(z.enum(machinePoolTeamUnavailableCodes)),
 }));
@@ -389,6 +399,8 @@ export const MachinePoolCreateInputV1Schema = lazyZodSchema(() => z.strictObject
   audience: z.optional(MachinePoolAudienceV1Schema),
   /** Omitted: least busy. */
   routing: z.optional(MachinePoolRoutingV1Schema),
+  /** Omitted: keep the saved limit on update. Null clears it. */
+  ...MachinePoolLoadLimitsV1Schema.shape,
   members: MachinePoolMembersInputV1Schema,
 }));
 export type MachinePoolCreateInputV1 = z.infer<typeof MachinePoolCreateInputV1Schema>;
@@ -402,6 +414,8 @@ export const MachinePoolUpdateInputV1Schema = lazyZodSchema(() => z.strictObject
   audience: z.optional(MachinePoolAudienceV1Schema),
   /** Omitted: keep the saved choice. */
   routing: z.optional(MachinePoolRoutingV1Schema),
+  /** Omitted: keep the saved limit on update. Null clears it. */
+  ...MachinePoolLoadLimitsV1Schema.shape,
   members: MachinePoolMembersInputV1Schema,
 }));
 export type MachinePoolUpdateInputV1 = z.infer<typeof MachinePoolUpdateInputV1Schema>;
@@ -464,10 +478,14 @@ const MachinePoolManagedPresetResolveInputV1Schema = lazyZodSchema(() => z.stric
     repository: z.optional(ScmHostingRepositoryIdentityV1Schema),
 }));
 
+/** The requester places one press on an eligible Computer, without taking Pool custody. */
+export const MachinePoolPressPurposeV1Schema = lazyZodSchema(() => z.enum(['workflow', 'run', 'review']));
+export type MachinePoolPressPurposeV1 = z.infer<typeof MachinePoolPressPurposeV1Schema>;
+
 const machinePoolSessionResolveFields = () => ({
     poolId: MachinePoolIdV1Schema,
     requestKey: z.string().check(z.minLength(1)),
-    purpose: z.optional(z.literal('session')),
+    purpose: z.optional(z.union([z.literal('session'), MachinePoolPressPurposeV1Schema])),
     repository: z.optional(ScmHostingRepositoryIdentityV1Schema),
     localRepositoryMachineIds: z.optional(z.array(z.string())),
 });

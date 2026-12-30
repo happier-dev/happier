@@ -263,7 +263,7 @@ function selectSchemaRows(protocol, keys, readSource) {
         : ts.isExportDeclaration(node) ? node.exportClause : undefined;
       if (bindings && (ts.isNamedImports(bindings) || ts.isNamedExports(bindings))
         && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier) && node.moduleSpecifier.text.startsWith('.')
-        && bindings.elements.some(n => /ACTION_SPECS(?:_V\d+)?$/u.test((n.propertyName ?? n.name).text))) {
+        && bindings.elements.some(n => /(?:ACTION_SPECS(?:_V\d+)?|ActionSpecsV\d+)$/u.test((n.propertyName ?? n.name).text))) {
         addImportedSpecOwners(resolve(dirname(path), node.moduleSpecifier.text.replace(/\.js$/u, '.ts')));
       }
     }

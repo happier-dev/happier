@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { expect, it, vi, beforeEach } from 'vitest';
 import { ActionsSettingsV1Schema, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
+import { EXECUTION_RUN_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { db } from '@/storage/db';
@@ -21,13 +23,11 @@ import { readMachineSecretGrantTestSeedForIdentity } from '../../../../../../cli
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
-it('starts a computer for the message, terminal or Run of somebody with Use only while its owner lets it, never for another command', () => {
-    expect(hasManagedWakeAuthority('use', true, 'finite-command', 'session.message.send')).toBe(true);
-    expect(hasManagedWakeAuthority('use', false, 'finite-command', 'session.message.send')).toBe(false);
-    expect(hasManagedWakeAuthority('use', true, 'finite-command', 'execution.run.start')).toBe(true);
-    expect(hasManagedWakeAuthority('use', false, 'finite-command', 'execution.run.start')).toBe(false);
-    expect(hasManagedWakeAuthority('use', true, 'finite-command', 'projects.script.run')).toBe(false);
-});
+it.each([SESSION_MESSAGE_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, PROJECT_SCRIPT_RUN_ACTION_ID_V1])(
+    'honors the owner’s wake preference for an admitted %s request with Use', actionId => {
+        expect(hasManagedWakeAuthority('use', true, 'finite-command', actionId)).toBe(true);
+        expect(hasManagedWakeAuthority('use', false, 'finite-command', actionId)).toBe(false);
+    });
 
 it.each([
     ...[true, false].flatMap(managed => (['default', 'enqueue', 'send_now'] as const)

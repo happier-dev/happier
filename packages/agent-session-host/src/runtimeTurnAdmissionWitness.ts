@@ -23,6 +23,7 @@ export type RuntimeTurnAdmissionInput =
     inputId: string;
     /** Accepted steer input supplying causal facts, separate from the admission identity. Null: no message started this turn. */
     sourceInputId?: string | null;
+    requestLocalId?: string;
     nativeRealtimeAdmission?: NativeRealtimeInputAdmissionV1;
     discussionAddressing?: DiscussionAddressingV1;
     userMessageSeq: number | null;
@@ -38,8 +39,14 @@ export type RuntimeTurnAdmissionInput =
   }>;
 
 /** Names the message that caused the turn; nothing when the Agent went on by itself or somebody typed in its terminal. */
-export function readTurnSourceInput(turn: Pick<RuntimeTurnAdmissionInput, 'inputId' | 'sourceInputId'>): Readonly<{ sourceInputId?: string }> {
-  return turn.sourceInputId === null ? {} : { sourceInputId: turn.sourceInputId ?? turn.inputId };
+export function readTurnSourceInput(turn: Pick<RuntimeTurnAdmissionInput, 'inputId' | 'sourceInputId' | 'requestLocalId'>): Readonly<{
+  sourceInputId?: string;
+  requestLocalId?: string;
+}> {
+  return {
+    ...(turn.sourceInputId === null ? {} : { sourceInputId: turn.sourceInputId ?? turn.inputId }),
+    ...(turn.requestLocalId ? { requestLocalId: turn.requestLocalId } : {}),
+  };
 }
 
 export type AgentInvocationTurnAdmissionWitness =

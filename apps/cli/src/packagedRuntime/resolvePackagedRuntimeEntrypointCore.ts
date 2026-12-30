@@ -6,7 +6,7 @@ import { readRecordedCliDistBuildManifestFingerprint } from '@happier-dev/cli-co
 import { resolveInstalledFirstPartyComponentPaths } from '@happier-dev/cli-common/firstPartyRuntime/resolveInstalledComponentPaths';
 import { readDefaultManagedReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel';
 import { PUBLIC_RELEASE_RING_IDS, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
-import { projectPath } from '@/projectPath';
+import { projectPath, resolveCliProjectTree } from '@/projectPath';
 import { isEmbeddedBunBundlePath } from '@/packagedRuntime/js/isEmbeddedBunBundlePath';
 import {
   isRunnerSnapshotRuntimeRoot,
@@ -116,15 +116,10 @@ export function resolveExecutingPackagedRuntimeTree(
     const modulePath = normalizePathLike(fileURLToPath(moduleUrl));
     if (!modulePath || isEmbeddedBunBundlePath(modulePath)) return null;
     if (resolveRunnerSnapshotRuntimeRootFromPath(modulePath)) return null;
-    let innermost: { root: string; tree: PackagedRuntimeTree } | null = null;
-    let innermostIndex = -1;
-    for (const tree of PACKAGED_RUNTIME_TREES) {
-      const markerIndex = modulePath.lastIndexOf(`/${tree}/`);
-      if (markerIndex < 0 || markerIndex <= innermostIndex) continue;
-      innermostIndex = markerIndex;
-      innermost = { root: modulePath.slice(0, markerIndex), tree };
+    const runtime = resolveCliProjectTree(modulePath);
+    if (runtime?.root && (runtime.tree === 'dist' || runtime.tree === 'package-dist')) {
+      return { root: runtime.root, tree: runtime.tree };
     }
-    if (innermost) return innermost.root ? innermost : null;
   } catch {
     // Module evidence is unavailable; the caller falls back to candidate probing.
   }

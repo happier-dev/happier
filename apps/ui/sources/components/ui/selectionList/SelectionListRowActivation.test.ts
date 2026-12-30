@@ -35,6 +35,13 @@ describe('activateSelectionListRow', () => {
         expect(callbacks.events).toEqual([event, { selected: 'pick', option }]);
     });
 
+    it('consumes activation of a refused choice and keeps the list open', () => {
+        const callbacks = activation();
+        const option = { id: 'pick', label: 'Pick', onSelect: () => false };
+        expect(activateSelectionListRow({ ...callbacks, option })).toBe(true);
+        expect(callbacks.events).toEqual([]);
+    });
+
     it('toggles a collapsible section without telling the consumer a value was picked (owner 11-16 F2)', () => {
         const callbacks = activation();
         const option = buildSelectionListSectionDisclosureOption({

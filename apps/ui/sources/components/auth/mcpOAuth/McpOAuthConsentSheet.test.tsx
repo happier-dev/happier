@@ -23,7 +23,7 @@ vi.mock('react-native-unistyles', async () => {
 });
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return createTextModuleMock({ translate: (key) => key });
+    return createTextModuleMock({ translate: (key, values) => (values && 'host' in values ? `${key} ${String(values.host)}` : key) });
 });
 vi.mock('@legendapp/list/react-native', async () =>
     (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true, memoizeItems: true }));
@@ -60,13 +60,12 @@ describe('Connect an assistant consent sheet', () => {
         expect(submit).toHaveBeenCalledTimes(1);
         const choice = submit.mock.calls[0]![0] as { decision: 'approve'; grant: unknown };
         expect(choice.decision).toBe('approve');
-        expect(screen.getTextContent()).toContain('mcpOAuthConsent.factLasts');
         const grant = ApiTokenGrantV1Schema.parse(choice.grant);
         expect(grant.approvalProfile).toEqual({ profileId: READ_ONLY_APPROVAL_PROFILE_ID });
         expect(grant.approve).toBe(false);
-        // The return address is a visible fact of the request, with the device it returns to.
-        expect(screen.getTextContent()).toContain('localhost:33418');
-        expect(screen.getTextContent()).toContain('mcpOAuthConsent.factReturnsTo');
+        // Who asks, and where approving sends the person back to, stand under the picture.
+        expect(screen.getTextContent()).toContain('mcpOAuthConsent.nameFromApp');
+        expect(screen.getTextContent()).toContain('mcpOAuthConsent.returnsTo localhost:33418');
     });
 
     it('sends Full access with permission answering when the person chooses both', async () => {
@@ -287,9 +286,9 @@ describe('consent sheet ways on', () => {
     });
 
     it.each([
-        { window: 'a short phone', width: 390, height: 667, noteScrolls: true },
-        { window: 'a wide window', width: 1440, height: 900, noteScrolls: false },
-    ])('keeps access choices visible and consent answers pinned on $window', async ({ width, height, noteScrolls }) => {
+        { window: 'a short phone', width: 390, height: 667 },
+        { window: 'a wide window', width: 1440, height: 900 },
+    ])('keeps access choices visible and consent answers pinned on $window', async ({ width, height }) => {
         Object.assign(windowDimensions, { width, height });
         const { state } = review();
         const screen = await renderScreen(
@@ -305,15 +304,11 @@ describe('consent sheet ways on', () => {
         expect(footer).not.toBeNull();
         expect(body).not.toBeNull();
         const choice = 'mcp-oauth-consent-read-only';
-        const facts = 'mcp-oauth-consent-facts';
-        const bodyOrder = body?.findAll(node => node.props.testID === choice || node.props.testID === facts)
-            .map(node => node.props.testID) ?? [];
-        expect(bodyOrder).toContain(choice);
-        expect(bodyOrder).toContain(facts);
-        expect(bodyOrder.indexOf(choice) < bodyOrder.indexOf(facts)).toBe(noteScrolls);
+        expect(body?.findAll(node => node.props.testID === choice).length).toBeGreaterThan(0);
+        // The standing limit reads with the switch it belongs to; the summary beside Connect still says the answer.
         const encryptedNote = 'mcp-oauth-consent-encrypted';
-        expect(footer?.findAll(node => node.props.testID === encryptedNote).length !== 0).toBe(!noteScrolls);
-        expect(body?.findAll(node => node.props.testID === encryptedNote).length !== 0).toBe(noteScrolls);
+        expect(footer?.findAll(node => node.props.testID === encryptedNote)).toHaveLength(0);
+        expect(body?.findAll(node => node.props.testID === encryptedNote).length).toBeGreaterThan(0);
         for (const id of ['summary', 'connect', 'deny']) {
             expect(footer?.findAll(node => node.props.testID === `mcp-oauth-consent-${id}`).length).toBeGreaterThan(0);
         }
@@ -361,7 +356,7 @@ describe('consent sheet ways on', () => {
 
     it('names the Home another request belongs to', async () => {
         const screen = await renderScreen(<McpOAuthConsentProblemSheet cause={{ kind: 'other_home' }} retry={vi.fn()}
-            homeName="Mira’s Home" requestHost="other.example.test" onGoHome={vi.fn()} />);
+            {...context} requestHost="other.example.test" onGoHome={vi.fn()} />);
         expect(screen.getTextContent()).toContain('mcpOAuthConsent.problems.otherHomeBody');
     });
 
@@ -369,7 +364,7 @@ describe('consent sheet ways on', () => {
         const retry = vi.fn();
         const screen = await renderScreen(<McpOAuthConsentProblemSheet
             cause={{ kind: 'oauth', error: 'invalid_client', reason: 'client_metadata_timeout' }}
-            retry={retry} homeName="Home" onGoHome={vi.fn()} />);
+            retry={retry} {...context} onGoHome={vi.fn()} />);
         expect(screen.getTextContent()).toContain('mcpOAuthConsent.problems.clientMetadataTimeoutTitle');
         await screen.pressByTestIdAsync('mcp-oauth-consent-retry');
         expect(retry).toHaveBeenCalledOnce();
@@ -377,11 +372,11 @@ describe('consent sheet ways on', () => {
 
     it('blames the app only for app-side codes', async () => {
         const appFault = await renderScreen(<McpOAuthConsentProblemSheet cause={{ kind: 'oauth', error: 'invalid_client' }}
-            retry={vi.fn()} homeName="Home" onGoHome={vi.fn()} />);
+            retry={vi.fn()} {...context} onGoHome={vi.fn()} />);
         expect(appFault.getTextContent()).toContain('mcpOAuthConsent.problems.refusedTitle');
         standardCleanup();
         const untyped = await renderScreen(<McpOAuthConsentProblemSheet cause={{ kind: 'oauth', error: 'server_error' }}
-            retry={vi.fn()} homeName="Home" onGoHome={vi.fn()} />);
+            retry={vi.fn()} {...context} onGoHome={vi.fn()} />);
         expect(untyped.getTextContent()).toContain('mcpOAuthConsent.problems.brokenTitle');
         expect(untyped.getTextContent()).not.toContain('mcpOAuthConsent.problems.refusedTitle');
     });

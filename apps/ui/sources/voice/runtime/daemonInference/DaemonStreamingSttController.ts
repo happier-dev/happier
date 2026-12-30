@@ -39,7 +39,7 @@ export type DaemonStreamingSttControllerDeps = Readonly<{
     endpointController?: TurnEndpointController;
     webVad?: Readonly<{
         controller: WebVadController;
-        getPolicy: (sessionId: string) => TurnEndpointPolicy | null;
+        getPolicy: () => TurnEndpointPolicy | null;
     }>;
     recordStartFailure?: (error: unknown, context: Readonly<{ step: DaemonSpeechStreamStartStep }>) => void;
 }>;
@@ -101,6 +101,7 @@ function resolveDaemonStreamingSttMachineFailureReason(code: string | null): str
 
 function resolveDaemonStreamingSttStartErrorReason(error: unknown): string {
     const code = readSafeVoiceRuntimeFailureCode(error);
+    if (code === 'stt_language_unavailable') return code;
     const machineReason = resolveDaemonStreamingSttMachineFailureReason(code);
     if (machineReason) return machineReason;
     if (code && DAEMON_STT_START_ERROR_REASONS.has(code)) {
@@ -374,11 +375,11 @@ export function createDaemonStreamingSttController(
                 },
             });
             const vadPolicy = sessionId && capturePurpose === 'conversation'
-                ? deps.webVad?.getPolicy(sessionId)
+                ? deps.webVad?.getPolicy()
                 : null;
             const vad = deps.webVad?.controller;
-            // The acoustic detector borrows the physical mic and retires with
-            // this capture on finish, mute, cancellation and reconnection.
+            // The acoustic detector follows this turn's PCM capture while its
+            // model belongs to the shared microphone lifetime.
             const capture: DaemonSpeechPcmCapture = vad && sessionId && vadPolicy ? {
                 ...pcm,
                 async start() {

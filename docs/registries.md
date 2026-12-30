@@ -13,6 +13,15 @@ outside the listing's gallery with `unknown_gallery_key`. The first image is
 the default cover. A metadata update changes the gallery without creating a
 version. The Account's artifact storage budget includes the gallery bytes.
 
+A metadata update that supplies `galleryKeys` also supplies
+`expectedGalleryKeys` from the listing read used to prepare the replacement.
+The Index compares that order in the publisher transaction. A missing or
+changed base returns HTTP 409 with `gallery_changed` before applying any
+metadata edits or deleting media. My listings keeps the draft and reads the
+current gallery on the next Save. Action and SDK callers can read the current
+gallery, reapply their edits and submit again. Cover-only and other metadata
+updates use the existing request shape.
+
 Read an image at `GET /v1/community-index/listings/:slug/assets/:key`. The
 Index checks that the listing is live before answering a conditional read.
 Live images send an ETag and require revalidation. A missing, restricted, or
@@ -29,7 +38,12 @@ listing-scoped operator grant. `moderateCommunityIndex` authorizes
 records the reason in Home audit, and publishes the existing Community Index
 event. The Actions are
 `operator.community_index.listing.verification.grant` and
-`operator.community_index.listing.verification.revoke`, both with `{ slug, reason }`.
+`operator.community_index.listing.verification.revoke`. Both take `slug` and
+`reason`. Grant also takes `reviewedPublication: { version, publisherByline }`,
+which an operator can read through the existing reports Action with `{ slug }`.
+Grant compares those facts in the moderation transaction, including approval
+replay. A mismatch returns `community_index_publication_changed` without
+recording a grant. Review the current publication before granting again.
 The CLI path is `happier operator community-index listing verification grant|revoke`.
 These are Account-automation Actions, including admitted agent callers; they do
 not borrow the installed Account's operator authority. Native operator routes
@@ -40,7 +54,8 @@ The public read owner projects a true grant as
 `summary.publisher.verification: 'happier-reviewed'`; false or revoked grants
 omit that field. `publish.ts` clears the grant when the publisher adds a new
 version or changes the publisher name; an identical re-publish and other
-metadata edits keep it. Catalog and listing-detail consumers preserve that projection.
+metadata edits keep it. Purging the newest version clears it too, because an
+older one takes its place; purging an older version keeps it. Catalog and listing-detail consumers preserve that projection.
 The Website's `verifiedLabel` presents it as **Verified** with the existing check
 icon. An absent fact produces no badge or negative verification row. Publisher
 name and linked public profiles do not establish verification, and a listing's
@@ -85,7 +100,9 @@ the source using the ref before writing the row; clients delegate that operation
 through the existing authenticated Action transport, not a fetch request carrying
 credentials or a caller-supplied source list.
 
-The registry request validator requires HTTPS links without embedded credentials.
+The Add form accepts HTTP and HTTPS registry links without embedded credentials.
+Hosts can be domain names, single-label names such as `localhost`, or IP
+addresses. Put IPv6 addresses in brackets, as in `http://[::1]:3000/catalog.json`.
 Its typed input refusal passes through the Action failure projection to the Add
 form's existing registry presenter, so these refusals explain how to correct the
 link separately from a source that could not be reached.
@@ -826,8 +843,9 @@ nothing. A registry Agent update remains an explicitly approved
 `definitionId` and the jobs that started. A partial failure also reports each refused
 Machine's error code and any typed recovery instruction. Read the Agent definition
 from the Account catalog. Plugins retain their existing update policy.
-Store Updates binds that Action and its installed inventory to the Store's selected
-Machine through the shared Store Machine owner. Browser extension observations
+Store Updates opens with Account-wide inventory. An explicit Machine in the
+Updates link scopes the inventory and the check to that Machine through the shared
+Store Machine owner. Browser extension observations
 keep their Machine, profile and extension identity. Current browser extensions
 remain visible with their installed version and do not contribute to the update
 badge; source failures remain typed, per-item unchecked results. When the
@@ -835,9 +853,9 @@ Machine refuses a check, the host keeps completed Account theme observations
 in the Action failure’s `details.partialUpdateCheck` and reports the Machine’s
 original error code.
 A selected Project filters the Updates list through the same inventory adapters
-as Store Installed. Browser extension inventory and copied document checks run in
-the all-Projects view. The badge includes copies and keeps its last settled count
-while a Project is selected.
+as Store Installed. Browser extension inventory runs outside Project scope.
+Copied document checks run in the Account-wide view. The badge includes copies
+and keeps its last settled Account count while a Project or Machine is selected.
 The Store's passive column/phone count projects the same held Updates review
 entries only after a complete check and complete inventory coverage. Before a
 check or after an unchecked/failed result, the count is unknown. Its transient
@@ -933,7 +951,7 @@ UI pass; these development contracts do not establish stable-release availabilit
 
 ## Chrome Web Store source (unreleased 0.3)
 
-The built-in `Chrome Web Store` source is an informational browser-extension registry. Home, the Google collection and the Extensions category are projected from the store’s SSR listing callbacks into the existing marketplace discovery model. Search and detail use form-POST through `RegistryHttpV1.postForm` to the store's private batchexecute endpoints (`zTyKYc`, `xY2Ddd`) and parse defensively; update checks use the existing update2 XML endpoint. The web client uses the existing daemon carrier because the store does not allow browser CORS. Search forwards the store's opaque continuation cursor through the existing registry paging contract. These endpoints are unofficial and have no SLA. A non-200, rate limit, shape change or parse failure is surfaced as the existing typed unavailable source state, while paste-link/ID installation remains usable. The adapter never downloads or installs a package: acquisition continues through the browser-extension owner and CRX3 verification.
+The built-in `Chrome Web Store` source is an informational browser-extension registry. Home, the Google collection and the Extensions category are projected from the store’s SSR listing callbacks into the existing marketplace discovery model. Search and detail use form-POST through `RegistryHttpV1.postForm` to the store's private batchexecute endpoints (`zTyKYc`, `xY2Ddd`) and parse defensively; update checks use the existing update2 XML endpoint. The web client uses the existing daemon carrier because the store does not allow browser CORS. Home and Extensions also advertise named extension categories and collections from their links and navigation data. Discovery marks those categories as deferred. Opening one sends its `categoryId` to the existing list Action for that source. The Chrome format resolves the ID against its advertised Store routes and returns `invalid_source` for an unknown ID. The category page offers Retry if its listing fails. Its siblings and direct installation remain available. Search forwards the store's opaque continuation cursor through the existing registry paging contract. These endpoints are unofficial and have no SLA. A non-200, rate limit, shape change or parse failure is surfaced as the existing typed unavailable source state, while paste-link/ID installation remains usable. The adapter never downloads or installs a package: acquisition continues through the browser-extension owner and CRX3 verification.
 
 Listing detail retains the upstream Store publisher (organization or Offered-by name, falling back to a supplied manifest author), plus manifest display version, declared permissions and website patterns alongside the named source. These are informational listing facts: the content digest remains the pinned registry version. Install and update consent use the acquired manifest returned by the browser-extension owner, presented through the shared Store review with labelled version and permission rows. Known manifest permissions have plain-language labels; unknown identifiers and site patterns stay visible.
 

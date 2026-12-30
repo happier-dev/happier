@@ -2,6 +2,17 @@ import type { SessionPendingQueueDeliveryTiming } from '@happier-dev/protocol/ac
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { AccountSettings, ConnectedAccountServiceKey, ConnectedServiceBindingsV2, ConnectedServiceId, SessionContinuationResumePromptModeV1, SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
 import { resolveRoutedUsageLimitRecoveryResumePromptMode } from '@/session/usageLimitRecoveryControls/resolveRoutedUsageLimitRecoveryResumePromptMode';
+import { isPendingUsageLimitRecoveryStatus, readSessionUsageLimitWaitFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readPendingQueueV2DeliveryEntryByLocalIdFromServer } from '@/api/session/pendingQueueV2Transport';
+import { findTranscriptEncryptedMessageByLocalIdV2 } from '@/api/session/transcriptMessageLookup';
+import { readPendingWaitForReplacedAccount } from '@/daemon/connectedServices/sessionAuthSwitch/bindingPersistence';
+import { hasSameUsageLimitRecoveryIdentity } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
+import { readLatestUsageLimitFailureIssue } from '@/session/usageLimitRecoveryControls/readLatestUsageLimitFailureIssue';
+import { isSessionRuntimeIssueSignInFailure, SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { resolveSessionAutoResumeAdmissionV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
+import { resolveUsageLimitContinuationOriginId, usageLimitContinuationAttemptId } from './continuationLocalId';
 import type { TrackedSession } from "@/daemon/types";
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { sendSessionContinuationMessage } from '@/daemon/connectedServices/continuation/sendSessionContinuationMessage';
@@ -47,6 +58,31 @@ export function readContinuationCustomResumePrompt(
   return settings?.usageLimitRecoverySettingsV1?.customResumePrompt ?? null;
 }
 
+type SignInChange = Readonly<{ serviceIds: ReadonlySet<ConnectedAccountServiceKey>; previousBindings: ConnectedServiceBindingsV2 }>;
+
+/**
+ * The Session's latest Turn, when it ended because the account it had until this change needed a sign-in.
+ * Another account, a lent one, another error or anything newer leaves nothing here to go on with.
+ */
+function readTurnEndedBySignIn(
+  session: Awaited<ReturnType<typeof fetchSessionByIdCompat>>,
+  { serviceIds, previousBindings }: SignInChange,
+): string | null {
+  if (!session || session.archivedAt != null || session.latestTurnStatus !== 'failed') return null;
+  const issue = SessionRuntimeIssueV1Schema.safeParse(session.lastRuntimeIssue).data;
+  if (!issue || !isSessionRuntimeIssueSignInFailure(issue)) return null;
+  // A Turn that names no account ran on the one the Session had.
+  const named = issue.usageLimit?.connectedService;
+  const account = named?.profileId || named?.groupId ? named : null;
+  const interrupted = [...serviceIds].some(serviceId => {
+    const binding = previousBindings.bindingsByServiceId[serviceId];
+    if (binding?.source !== 'connected' || !account) return binding?.source === 'connected';
+    return account.serviceId === serviceId && (binding.selection === 'group'
+      ? account.groupId === binding.groupId : account.profileId === binding.profileId);
+  });
+  return interrupted ? session.latestTurnId ?? null : null;
+}
+
 export function createConnectedServiceContinuationHandler(
   params: Readonly<{
     credentials: Parameters<
@@ -73,36 +109,62 @@ export function createConnectedServiceContinuationHandler(
       sessionId: string;
       attemptId: string;
       endedWait?: SessionUsageLimitRecoveryV1;
+      serviceIds?: ReadonlySet<ConnectedAccountServiceKey>;
+      previousBindings?: ConnectedServiceBindingsV2;
       action: 'hot_applied' | 'restart_requested';
       switchReason?: ConnectedServiceSessionAuthSwitchReason;
     }>) => Promise<Awaited<ReturnType<ReturnType<typeof createConnectedServiceContinuationMessageDispatcher>['enqueueInterruptedOriginContinuation']>> | void> {
-  const continuationMessageDispatcher =
-    createConnectedServiceContinuationMessageDispatcher({
-      credentials: params.credentials,
-      sendMessage: async message => {
-        if (params.isCurrent && !(await params.isCurrent()))
-          throw new Error('requester_session_not_current');
-        return await sendSessionContinuationMessage(message);
-      },
-    });
   return async (
     input: Readonly<{
       sessionId: string;
       attemptId: string;
       /** The usage-limit wait that identifies the interrupted turn and its saved prompt mode. */
       endedWait?: SessionUsageLimitRecoveryV1;
+      serviceIds?: ReadonlySet<ConnectedAccountServiceKey>;
+      previousBindings?: ConnectedServiceBindingsV2;
       action: 'hot_applied' | 'restart_requested';
       switchReason?: ConnectedServiceSessionAuthSwitchReason;
     }>,
   ) => {
-    const { endedWait } = input;
-    const interruptedOriginId = (endedWait?.issueFingerprint ?? params.interruptedOriginId)?.trim() ?? '';
+    const { endedWait, serviceIds, previousBindings } = input;
+    const { sessionId } = input;
+    const { token } = params.credentials;
+    // A Turn that a sign-in ended is no longer running, so only the Session's own record still names it.
+    const afterSignIn = !endedWait && !params.interruptedOriginId?.trim() && input.switchReason === 'manual'
+      && serviceIds && previousBindings ? { serviceIds, previousBindings } : null;
+    const interruptedSession = endedWait || afterSignIn
+      ? await fetchSessionByIdCompat({ reason: 'session-control', token, sessionId }) : null;
+    const signInTurnId = afterSignIn ? readTurnEndedBySignIn(interruptedSession, afterSignIn) : null;
+    if (endedWait && !interruptedSession) throw new Error('continued_turn_session_unavailable');
+    const interruptedOriginId = endedWait && interruptedSession
+      ? resolveUsageLimitContinuationOriginId(interruptedSession.latestTurnId,
+        readLatestUsageLimitFailureIssue(interruptedSession)?.agentTurnId, endedWait.issueFingerprint)
+      : signInTurnId ?? params.interruptedOriginId?.trim();
     if (!interruptedOriginId) return;
+    const continuationMessageDispatcher = createConnectedServiceContinuationMessageDispatcher({
+      credentials: params.credentials,
+      sendMessage: async message => {
+        if (params.isCurrent && !(await params.isCurrent())) throw new Error('requester_session_not_current');
+        const sent = await sendSessionContinuationMessage(message);
+        // The old reset can have admitted this same turn with different prompt text.
+        if (endedWait && !sent.ok && sent.admissionResult?.status === 'rejected'
+          && sent.admissionResult.code === 'session_input_idempotency_conflict') {
+          const { localId } = message;
+          // Read Pending before the transcript, following the direction in which Home moves input.
+          const pending = await readPendingQueueV2DeliveryEntryByLocalIdFromServer({ token, sessionId, localId });
+          if ((pending && pending.status !== 'discarded')
+            || (await findTranscriptEncryptedMessageByLocalIdV2({ token, serverUrl: resolveServerHttpBaseUrl(), sessionId, localId })).type === 'found') {
+            return { ok: true, sessionId, localId, waited: false };
+          }
+        }
+        return sent;
+      },
+    });
     return await continuationMessageDispatcher.enqueueInterruptedOriginContinuation({
-      sessionId: input.sessionId,
-      attemptId: input.attemptId,
+      sessionId,
+      attemptId: endedWait ? usageLimitContinuationAttemptId(endedWait) : input.attemptId,
       interruptedOriginId,
-      interruption: endedWait ? 'provider_failed_turn' : params.resolveInterruption({
+      interruption: endedWait || signInTurnId ? 'provider_failed_turn' : params.resolveInterruption({
         sessionId: input.sessionId,
         action: input.action,
         switchReason: input.switchReason,
@@ -111,11 +173,21 @@ export function createConnectedServiceContinuationHandler(
         ?? await params.resolveResumePromptMode?.() ?? params.resumePromptMode,
       customResumePrompt: params.customResumePrompt,
       ...(params.pendingQueueDeliveryTiming ? { pendingQueueDeliveryTiming: params.pendingQueueDeliveryTiming } : {}),
-      recoveryKind: params.recoveryKind,
+      recoveryKind: endedWait ? 'usage_limit' : params.recoveryKind,
       runtimeAuthRecovery: params.runtimeAuthRecovery,
-      // Work that went on, or an archived Session, has nothing left to continue.
-      ...(endedWait ? { isCurrent: ({ rawSession }) => rawSession.archivedAt == null
-        && (rawSession.latestTurnStatus ?? 'failed') === 'failed' } : {}),
+      ...(endedWait ? { isCurrent: ({ rawSession, metadata }) => {
+        if (rawSession.archivedAt != null || (rawSession.latestTurnStatus ?? 'failed') !== 'failed'
+          || rawSession.latestTurnId !== interruptedSession?.latestTurnId) return false;
+        if (!metadata) return false;
+        const current = readSessionUsageLimitWaitFromMetadata(metadata);
+        return Boolean(current && isPendingUsageLimitRecoveryStatus(current.status)
+          && (hasSameUsageLimitRecoveryIdentity(current, endedWait)
+            || readPendingWaitForReplacedAccount(metadata, endedWait)));
+      } } : {}),
+      ...(afterSignIn && signInTurnId ? {
+        isCurrent: ({ rawSession, metadata }) => readTurnEndedBySignIn(rawSession, afterSignIn) === signInTurnId
+          && resolveSessionAutoResumeAdmissionV1({ metadata, machineAvailable: true, authorityAvailable: true }) === 'eligible',
+      } : {}),
     });
   };
 }
@@ -124,7 +196,7 @@ export function createSelectionPostSwitchRecoveryHandler(): (input: Readonly<{
       tracked: TrackedSession;
       sessionId: string;
       normalizedBindings: ConnectedServiceBindingsV2;
-      serviceIds: ReadonlySet<ConnectedServiceId>;
+      serviceIds: ReadonlySet<ConnectedAccountServiceKey>;
       action: 'hot_applied' | 'restart_requested';
       runtimeAuthSelectionsByServiceId?: ReadonlyMap<
         ConnectedServiceId,
@@ -136,7 +208,7 @@ export function createSelectionPostSwitchRecoveryHandler(): (input: Readonly<{
       tracked: TrackedSession;
       sessionId: string;
       normalizedBindings: ConnectedServiceBindingsV2;
-      serviceIds: ReadonlySet<ConnectedServiceId>;
+      serviceIds: ReadonlySet<ConnectedAccountServiceKey>;
       action: 'hot_applied' | 'restart_requested';
       runtimeAuthSelectionsByServiceId?: ReadonlyMap<
         ConnectedServiceId,

@@ -4,7 +4,9 @@ import { useLocalSetting } from '@/sync/domains/state/storage';
 import { readNavigationPlacementPreferences, resolveNavigationPlacements, type NavigationPlacement, type NavigationSurfacePlacementsV1 } from '@/sync/domains/settings/navigationPlacement';
 import { useAppShellPluginUiDeclarationSources } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
-import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
+import { useDeploymentAccountHasEnvironments } from '@/components/projects/deployments/useDeploymentProject';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useBotNewWorkEnabled, useDeploymentNewWorkEnabled, useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { useInboxAvailable } from '@/hooks/inbox/useInboxAvailable';
 import { useFriendsEnabled } from '@/hooks/server/useFriendsEnabled';
 import { useWorkflowsDestinationAccess } from '@/components/workflows/gating/workflowsDestinationAccess';
@@ -16,13 +18,16 @@ import {
     type CompactAppDestinationSources, type CompactAppDestination,
 } from './compactAppDestinationCatalog';
 
-function useAppBuiltinDestinationAvailability(owners: AppDestinationActivationOwners): AppBuiltinDestinationAvailability {
+function useAppBuiltinDestinationAvailability(owners: AppDestinationActivationOwners, lifetime: ServerAccountScopeLifetime | null): AppBuiltinDestinationAvailability {
     // The external-session feature decision also controls the Sessions list source condition.
     const externalSessions = useFeatureDecision('sessions.direct')?.state === 'enabled';
     const inbox = useInboxAvailable();
     const discussions = useFeatureDecision('sessions.conversations')?.state === 'enabled';
-    const bots = useFeatureDecision('bots')?.state === 'enabled';
+    const bots = useBotNewWorkEnabled();
     const search = useFeatureDecision('search')?.state === 'enabled';
+    const deploymentWorkEnabled = useDeploymentNewWorkEnabled(lifetime?.scope.serverId);
+    const hasEnvironments = useDeploymentAccountHasEnvironments(deploymentWorkEnabled ? null : lifetime);
+    const deployments = deploymentWorkEnabled || hasEnvironments;
     // Listed while discoverable, including a local-policy disablement whose repair it leads to.
     const workflows = useWorkflowsDestinationAccess().discoverable;
     const friends = useFriendsEnabled();
@@ -30,8 +35,8 @@ function useAppBuiltinDestinationAvailability(owners: AppDestinationActivationOw
     const botsRosterRuntime = useOptionalBotsRosterRuntime();
     const botsRoster = (owners.openBotsRoster ?? botsRosterRuntime?.open) !== undefined;
     return React.useMemo(
-        () => ({ externalSessions, inbox, discussions, workflows, friends, bots, botsRoster, search }),
-        [externalSessions, friends, inbox, discussions, workflows, bots, botsRoster, search],
+        () => ({ externalSessions, inbox, discussions, workflows, friends, bots, botsRoster, deployments, search }),
+        [externalSessions, friends, inbox, discussions, workflows, bots, botsRoster, deployments, search],
     );
 }
 
@@ -39,7 +44,7 @@ function useAppBuiltinDestinationAvailability(owners: AppDestinationActivationOw
 function useCompactDestinationSource(owners: AppDestinationActivationOwners) {
     const { projection, accountLifetime, ready } = useAppShellPluginUiDeclarationSources();
     const locale = usePreferredLanguage();
-    const builtins = useAppBuiltinDestinationAvailability(owners);
+    const builtins = useAppBuiltinDestinationAvailability(owners, accountLifetime ?? null);
     const source = React.useMemo<CompactAppDestinationSources>(() => ({ projection, accountLifetime, ready, locale, builtins }),
         [projection, accountLifetime, ready, locale, builtins]);
     const subscribe = React.useCallback((listener: () => void) => subscribeCompactAppDestinations(source, listener), [source]);

@@ -34,7 +34,7 @@ it.each([0, 1, 2])('distinguishes %i reviewed revisions from the two the Judge r
         reviews: judgeCandidates.slice(0, reviewed).map(({ variant }, variantIndex) => ({
             variant, variantIndex, basis: 'structure',
             notes: variantIndex === 0 ? [{ variantIndex, note: expect.objectContaining({
-                firstMessage: expect.objectContaining({ content: { v: 1, parts: [{ t: 'text', text: 'Keep the earlier hierarchy.' }] } }),
+                firstMessage: expect.objectContaining({ content: { v: 1, parts: [{ t: 'text', text: 'Keep the earlier hierarchy.\n\nNo renderer was available, so it read the markup, not the rendering.' }] } }),
             }) }] : [],
         })),
     } });

@@ -8,7 +8,6 @@ import {
   type ReviewCommentPublicationResultV1,
 } from '@happier-dev/plugin-sdk/reviews';
 import type {
-  TriageGetResultV1,
   TriageSourceEntryLocalRefV1,
   TriageSourceFailureV1,
 } from '@happier-dev/triage-protocol/v1';
@@ -61,7 +60,7 @@ import {
   type BitbucketMutationResultV1,
   type BitbucketReviewPublicationResultV1,
 } from './mutationContracts.js';
-import { observeBitbucketEntryWithFacts } from './observeEntry.js';
+import { observeBitbucketEntryWithFacts, type BitbucketEntryObservationV1 } from './observeEntry.js';
 import type { BitbucketTriageApiClient } from '../apiClient.js';
 
 /**
@@ -487,7 +486,7 @@ export async function mergeBitbucketPullRequestAction(
 
   const write = await settleAtMostOnceProviderWrite<
     BitbucketWriteOutcomeV1,
-    TriageGetResultV1,
+    BitbucketEntryObservationV1['observation'],
     Readonly<{ cause: TriageSourceFailureV1; rejected?: true }>
   >({
     dispatch: () => mergeBitbucketPullRequest({

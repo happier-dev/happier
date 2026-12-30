@@ -363,7 +363,7 @@ type ProjectedHistoryPoints = Readonly<{
   lastMeasuredT: number;
 }>;
 
-const projectedHistoryCache = new WeakMap<MachineVitalsHistoryV1, ProjectedHistoryPoints>();
+const projectedHistoryCache = new WeakMap<Pick<MachineVitalsHistoryV1, 'points' | 'bucketMs'>, ProjectedHistoryPoints>();
 
 function isMeasuredTimelinePoint(point: MachineVitalsTimelinePoint): boolean {
   return point.cpu !== null || point.usedBytes !== null || point.rxBps !== null || point.txBps !== null;
@@ -371,7 +371,7 @@ function isMeasuredTimelinePoint(point: MachineVitalsTimelinePoint): boolean {
 
 function projectHistoryPoints(
   range: MachineVitalsRange,
-  history: MachineVitalsHistoryV1,
+  history: Pick<MachineVitalsHistoryV1, 'points' | 'bucketMs'>,
 ): ProjectedHistoryPoints {
   const cached = projectedHistoryCache.get(history);
   if (cached) return cached;
@@ -648,13 +648,13 @@ export function buildMachineVitalsTimeline(
 export function buildMachineServiceTimeline(input: Readonly<{
   range: MachineVitalsRange;
   serviceId: string;
-  history: MachineVitalsHistoryV1 | null;
+  history: Pick<MachineVitalsHistoryV1, 'range' | 'bucketMs' | 'service'> | null;
 }>): MachineVitalsTimeline | null {
   const { history, range, serviceId } = input;
   const service = history?.service;
   if (history?.range !== range || service?.serviceId !== serviceId) return null;
   const { points, lastMeasuredT } = projectHistoryPoints(range, {
-    ...history,
+    bucketMs: history.bucketMs,
     points: service.points.map((point) => point && {
       t: point.t, cpu: point.cpuPercent, cpuMax: point.cpuMaxPercent, mem: point.memoryBytes, memMax: point.memoryMaxBytes,
       lvl: 'not_reported' as const, swp: null, rx: null, tx: null,

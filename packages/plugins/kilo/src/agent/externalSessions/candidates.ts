@@ -1,14 +1,13 @@
 import { createExternalSessionCandidateMetadataMatcher } from '@happier-dev/plugin-sdk/sessions/external';
 import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
-import { readdir } from 'node:fs/promises';
 import { basename, dirname, join, relative } from 'node:path';
 import type { AgentExternalSessionCandidate, AgentExternalSessionsListCandidatesRequest, AgentExternalSessionsListCandidatesResult } from '@happier-dev/plugin-sdk/sessions/external';
 import { createExternalSessionContentSearchControl, ExternalSessionContentSearchYield,
   prefilterExternalSessionContentPaths, searchExternalSessionContent,
   type ExternalSessionContentSearchPageProgress } from '@happier-dev/plugin-sdk/sessions/file-stores';
-import { computeKiloPrefixStatDigest, messageIds, readMessage, resolveKiloSessionDirs, searchText, type KiloConfinedDirs } from './messages.js';
+import { computeKiloPrefixStatDigest, listKiloMessagePartFiles, messageIds, readMessage, resolveKiloSessionDirs, searchText, type KiloConfinedDirs } from './messages.js';
 import {
-  confinedChildDir, confinedPath, decode, encode, fingerprint, isId, KILO_IO_CONCURRENCY,
+  confinedPath, decode, encode, fingerprint, KILO_IO_CONCURRENCY,
   KiloStoreError, listKiloDatabaseSessions, readSession, record, sessionPaths, statConfinedLeaf, supportsKiloTranscript,
   type KiloSession, type KiloStore,
 } from './source.js';
@@ -45,15 +44,14 @@ async function revision(
       localFacts.push([join('message', session.id, `${id}.json`), msgStat.info.dev.toString(), msgStat.info.ino.toString(),
         Number(msgStat.info.size), msgStat.info.mtimeNs.toString(), msgStat.info.ctimeNs.toString()]);
     }
-    if (!dirs.partRoot) {
+    const files = await listKiloMessagePartFiles(dirs.partRoot, id);
+    if (!files) {
       localFacts.push([id, 'missing_parts']);
       return localFacts;
     }
     try {
-      const partDir = await confinedChildDir(dirs.partRoot, id);
-      const names = (await readdir(partDir)).sort().filter(name => name.endsWith('.json') && isId(name.slice(0, -5)));
-      const partFacts = await mapWithConcurrency(names, KILO_IO_CONCURRENCY, async (name) => {
-        const ps = await statConfinedLeaf(partDir, name);
+      const partFacts = await mapWithConcurrency(files.names, KILO_IO_CONCURRENCY, async (name) => {
+        const ps = await statConfinedLeaf(files.directory, name);
         return [join('part', id, name), ps.info.dev.toString(), ps.info.ino.toString(),
           Number(ps.info.size), ps.info.mtimeNs.toString(), ps.info.ctimeNs.toString()];
       }, { signal: signal });
@@ -171,11 +169,16 @@ export async function listKiloCandidates(store: KiloStore, request: AgentExterna
       const dirs = await resolveKiloSessionDirs(store, session);
       const ids = await messageIds(store, session, dirs);
       if (matchingMessageIds !== null && (!scan.pending || scan.pending.path !== key)) {
-        const hasPossibleHit = ids.some(id => (!session.revert || id < session.revert.messageID) && matchingMessageIds!.has(id));
-        if (!hasPossibleHit) {
-          scan.after = key;
-          delete scan.pending;
-          continue;
+        const activeIds = ids.filter(id => !session.revert || id < session.revert.messageID);
+        if (!activeIds.some(id => matchingMessageIds!.has(id))) {
+          const parts = await mapWithConcurrency(activeIds, KILO_IO_CONCURRENCY,
+            id => listKiloMessagePartFiles(dirs.partRoot, id), { signal: request.signal });
+          // A native miss only covers messages with part files to search.
+          if (parts.every(files => files && files.names.length > 0)) {
+            scan.after = key;
+            delete scan.pending;
+            continue;
+          }
         }
       }
       const stamp = await revision(store, session, ids, dirs, request.signal);

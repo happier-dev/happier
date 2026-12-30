@@ -65,7 +65,7 @@ import { applyCliRuntimeLaunchProvenanceEnv, resolveCliRuntimeLaunchSpec } from 
 import { sourceDaemonCommandEnv } from './runtime/launch/sourceDaemonCommandEnv.mjs';
 import { omitServerOnlyEnv } from '@happier-dev/cli-common/daemonEnvironment';
 import { recordSourceReloadRecovery } from './runtime/shared/source_reload_refusal.mjs';
-import { isRecordedStackProcessRetired, killPidOwnedByStack, listPidsWithEnvNeedles } from './utils/proc/ownership.mjs';
+import { getPsEnvLine, isRecordedStackProcessRetired, killPidOwnedByStack, listPidsWithEnvNeedles } from './utils/proc/ownership.mjs';
 import { isPidAlive, observePidLiveness } from './utils/proc/pids.mjs';
 import { readProcessInstanceFingerprintSync } from '@happier-dev/cli-common/processInstance';
 import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
@@ -642,20 +642,6 @@ export function resolveAttendedStartupTimeoutMs({ isTui, timeoutMs } = {}) {
   return isTui === true ? Number.POSITIVE_INFINITY : timeoutMs;
 }
 
-async function readDaemonPsEnv(pid) {
-  const n = Number(pid);
-  if (!Number.isFinite(n) || n <= 1) return null;
-  if (process.platform === 'win32') return null;
-  try {
-    const out = await runCapture('ps', ['eww', '-p', String(n)]);
-    const lines = out.split('\n').map((l) => l.trim()).filter(Boolean);
-    // Usually: header + one line.
-    return lines.length >= 2 ? lines[1] : lines[0] ?? null;
-  } catch {
-    return null;
-  }
-}
-
 export function matchDaemonEnvLine({ line, cliHomeDir, internalServerUrl, publicServerUrl }) {
   const raw = String(line ?? '');
   if (!raw) return null;
@@ -702,7 +688,7 @@ export function matchDaemonEnvLine({ line, cliHomeDir, internalServerUrl, public
 }
 
 async function readDaemonEnvMatch({ pid, cliHomeDir, internalServerUrl, publicServerUrl }) {
-  const line = await readDaemonPsEnv(pid);
+  const line = await getPsEnvLine(pid);
   if (!line) return null; // unknown
   return matchDaemonEnvLine({ line, cliHomeDir, internalServerUrl, publicServerUrl });
 }
@@ -2490,7 +2476,7 @@ export async function startLocalDaemonWithAuth({
   // Source replacement readiness belongs to the existing startup wait. Catalog
   // introspection reports bound runtime contributions, not installed manifests.
   const sourceReloadReadiness = sourceRuntimeLaunchUpdate !== null;
-  let authenticatedReloadReadiness;
+  let authenticatedReloadRead = false;
   const readLoadedAgentCount = async () => {
     const control = await readDaemonControlState({ cliHomeDir, serverUrl: internalServerUrl, env: daemonEnv });
     if (!control.ok) throw new Error('loaded Agent catalog unavailable');
@@ -2901,19 +2887,17 @@ export async function startLocalDaemonWithAuth({
           const count = await readLoadedAgentCount();
           if (count < incumbentAgentCount) return `declared Agent count dropped from ${incumbentAgentCount} to ${count}`;
         } catch { return 'loaded Agent catalog unavailable'; }
-        // One read per replacement, using the same server-scoped identity as
-        // this daemon. Preserve its failure through the existing readiness wait.
-        authenticatedReloadReadiness ??= (async () => {
-          const token = readAuthTokenFromCredentialFile(credentialPaths.serverScopedPath);
-          const route = '/v2/sessions';
-          if (!token) return `authenticated read ${route} failed: missing stack credentials`;
-          const observation = await fetchHappierHealth(internalServerUrl, {
-            path: route, headers: { Authorization: `Bearer ${token}` },
-          });
-          return observation.status >= 200 && observation.status < 300 ? null
-            : `authenticated read ${route} failed: status=${observation.status ?? 'unavailable'}`;
-        })();
-        return await authenticatedReloadReadiness;
+        // One good read per replacement, using the same server-scoped identity as this daemon. A Home that is
+        // starting again answers a moment later, so a failure is read again until the readiness wait ends.
+        if (authenticatedReloadRead) return null;
+        const token = readAuthTokenFromCredentialFile(credentialPaths.serverScopedPath);
+        const route = '/v2/sessions';
+        if (!token) return `authenticated read ${route} failed: missing stack credentials`;
+        const observation = await fetchHappierHealth(internalServerUrl, {
+          path: route, headers: { Authorization: `Bearer ${token}` },
+        });
+        authenticatedReloadRead = observation.status >= 200 && observation.status < 300;
+        return authenticatedReloadRead ? null : `authenticated read ${route} failed: status=${observation.status ?? 'unavailable'}`;
       } : null,
       shouldStop: () => isShuttingDown?.() === true || excerptIndicatesInstalledServiceConflict(startOutput),
       shouldFail: (state) => startWrapperFailed() && state.status === 'stopped',

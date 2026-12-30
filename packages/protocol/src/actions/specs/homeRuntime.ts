@@ -11,7 +11,7 @@ const homeRuntimeActionCopy = {
   'relay.access.configure': ['Configure relay access', 'Set how this Home can be reached through a relay.'],
   'relay.access.disable': ['Disable relay access', 'Turn off relay access for this Home.', { titleKey: 'settings.relayAccess.disableAction' }],
   'relay.runtime.status': ['Get local runtime status', 'See whether this device’s local Home runtime is installed and running.'],
-  'relay.runtime.install_or_update': ['Install or update local runtime', 'Install or update the local Home runtime on this device.'],
+  'relay.runtime.install_or_update': ['Install or update local runtime', 'Install or update the local Home runtime on this device. With goBackToPreviousVersion, an unfinished update is undone instead: the previous version and its data return, and everything saved since that update began is lost.'],
   'relay.runtime.start': ['Start local runtime', 'Start the local Home runtime on this device.'],
   'relay.runtime.stop': ['Stop local runtime', 'Stop the local Home runtime. This Home may become temporarily unavailable.'],
   'relay.runtime.restart': ['Restart local runtime', 'Restart the local Home runtime on this device.'],

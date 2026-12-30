@@ -11,7 +11,7 @@ import type { AppTextProps, AppTextInputProps } from '@/components/ui/text/Text'
 import { ModalPortalTargetProvider } from '@/modal/portal/ModalPortalTarget';
 import { installSessionOpsNetworkBoundary, type SessionOpsRpcRequest } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
-import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createMachineMetadataFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
 import { DaemonFilesystemListDirectoryRequestSchema, DaemonFilesystemListDirectoryResponseSchema,
@@ -403,6 +403,64 @@ describe('PathSelectionList', () => {
         act(() => screen.tree.unmount());
     });
 
+    it('commits a folder once when picked from the New Session popover', async () => {
+        const { useSessionPathChoicePopover } = await import('../placement/sessionPlacementPopovers');
+        const setSelectedPath = vi.fn();
+        const requestClose = vi.fn();
+        function Picker() {
+            const { renderContent } = useSessionPathChoicePopover({
+                selectedMachine: null, targetServerId: null, selectedPath: '',
+                setSelectedPath, recentPaths: ['/work'],
+                favoriteDirectories: [], setFavoriteDirectories: () => {},
+            });
+            return typeof renderContent === 'function'
+                ? renderContent({ maxHeight: 420, requestClose }) : renderContent;
+        }
+        const screen = await renderScreen(<Picker />);
+        try {
+            await screen.pressByTestIdAsync('path-selection-list:path-root:option:recent:/work');
+            expect(setSelectedPath.mock.calls).toEqual([['/work']]);
+            expect(requestClose).toHaveBeenCalledOnce();
+        } finally { await screen.unmount(); }
+    });
+
+    it('browses and selects a rooted Windows folder from the New Session popover', async () => {
+        const { useSessionPathChoicePopover } = await import('../placement/sessionPlacementPopovers');
+        const parent = '\\work\\';
+        const folder = `${parent}repo`;
+        const machine = createMachineFixture({ id: 'm-1', metadata: createMachineMetadataFixture({
+            platform: 'win32', homeDir: 'C:\\Users\\tester', happyHomeDir: 'C:\\Users\\tester\\.happy-dev',
+        }) });
+        listMachineFileBrowserDirectoryEntriesMock.mockImplementation(async ({ payload }) => ({
+            ok: true,
+            entries: DaemonFilesystemListDirectoryRequestSchema.parse(payload).path === parent
+                ? [{ type: 'directory', name: 'repo', path: folder }]
+                : [],
+        }));
+        const setSelectedPath = vi.fn();
+        const setDraftSelectedPath = vi.fn();
+        const requestClose = vi.fn();
+        function Picker() {
+            const { renderContent } = useSessionPathChoicePopover({
+                selectedMachine: machine, targetServerId: 'srv_1', selectedPath: 'C:\\Users\\tester',
+                setSelectedPath, setDraftSelectedPath,
+                favoriteDirectories: [], setFavoriteDirectories: () => {},
+            });
+            return typeof renderContent === 'function'
+                ? renderContent({ maxHeight: 420, requestClose }) : renderContent;
+        }
+        const screen = await renderScreen(<Picker />);
+        try {
+            await act(async () => { screen.changeTextByTestId('path-selection-list:header:input', `${parent}re`); });
+            await flushPathSelectionDynamicResolver();
+            const rowId = `path-selection-list:path-root:option:in-folder:${folder}`;
+            expect(screen.findByTestId(rowId)).not.toBeNull();
+            await screen.pressByTestIdAsync(rowId);
+            expect(setDraftSelectedPath).toHaveBeenLastCalledWith(folder);
+            expect(setSelectedPath).toHaveBeenCalledWith(folder);
+        } finally { await screen.unmount(); }
+    });
+
     it('names and finds saved Projects on this computer before any Session uses them', async () => {
         const { storage } = await import('@/sync/domains/state/storage');
         const { NewSessionPathSelectionContent } = await import('./NewSessionPathSelectionContent');
@@ -424,7 +482,6 @@ describe('PathSelectionList', () => {
                 machineHomeDir="/Users/leeroy" selectedPath="~" initialSuggestionMode="history"
                 onChangeSelectedPath={onChangeSelectedPath}
                 recentPaths={['/Users/leeroy/used']} favoriteDirectories={['~/starred']} onChangeFavoriteDirectories={() => {}}
-                usePickerSearch={false} searchQuery="" onChangeSearchQuery={() => {}}
                 machineBrowse={{ enabled: true, machineId: 'm-1', serverId: scope.serverId }}
             />,
         );
@@ -603,10 +660,13 @@ describe('PathSelectionList', () => {
 
         await flushPathSelectionDynamicResolver();
 
-        const rows = screen.tree.root.findAll(node => typeof node.type === 'string'
+        const rows = () => screen.tree.root.findAll(node => typeof node.type === 'string'
             && /^path-selection-list:path-root:option:in-folder:[^:]+$/.test(String(node.props.testID ?? '')))
             .map(node => String(node.props.testID).split(':').at(-1));
-        expect([...new Set(rows)]).toEqual(['/Users/leeroy/harbour-notes', '/Users/leeroy/.npm']);
+        await vi.waitFor(async () => {
+            await flushPathSelectionDynamicResolver();
+            expect([...new Set(rows())]).toEqual(['/Users/leeroy/harbour-notes', '/Users/leeroy/.npm']);
+        }, { timeout: 5_000 });
         act(() => screen.tree.unmount());
     });
 
@@ -699,6 +759,35 @@ describe('PathSelectionList', () => {
         act(() => screen.tree.unmount());
     });
 
+    it.each([
+        { machinePlatform: 'windows', root: 'C:\\', machineHomeDir: 'D:\\Users\\me' },
+        { machinePlatform: 'unix', root: '/', machineHomeDir: '/home/me' },
+        { machinePlatform: 'unix', root: '/', machineHomeDir: '/Users/me' },
+    ] as const)('searches a capped $root from $machineHomeDir using the absolute root', async ({ machinePlatform, root, machineHomeDir }) => {
+        listMachineFileBrowserDirectoryEntriesMock.mockResolvedValue({ ok: true, truncated: true,
+            entries: [{ type: 'directory', name: 'first', path: root + 'first' }] });
+        listWorkspaceFilesMock.mockImplementation(async ({ rootPath }) => ({
+            ok: true, paths: rootPath === root ? ['target/'] : [], truncated: false,
+        }));
+        const { PathSelectionList } = await import('./PathSelectionList');
+        const screen = await renderScreen(
+            <PathSelectionList initialValue={root} initialSuggestionMode="browse" favorites={[]} recents={[]}
+                machineHomeDir={machineHomeDir} machineId="m-1" serverId="srv_1" machinePlatform={machinePlatform}
+                onCommit={() => {}} onRequestClose={() => {}} />,
+        );
+        try {
+            await act(async () => { screen.changeTextByTestId('path-selection-list:header:input', root); });
+            await flushPathSelectionDynamicResolver();
+            await act(async () => { screen.changeTextByTestId('path-selection-list:header:input', root + 'tar'); });
+            await vi.waitFor(async () => {
+                await flushPathSelectionDynamicResolver();
+                expect(screen.findByTestId('path-selection-list:path-root:option:in-folder:' + root + 'target')).not.toBeNull();
+            });
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('finds a typed name past the first listing page of a capped folder by asking the Machine (QA-BREADTH Q11)', async () => {
         // `/tmp` lists more folders than one page carries (`truncated`); the typed one is not on the page.
         listMachineFileBrowserDirectoryEntriesMock.mockResolvedValue({ ok: true, truncated: true,
@@ -753,7 +842,14 @@ describe('PathSelectionList', () => {
         act(() => screen.tree.unmount());
     });
 
-    it('tells the person that Enter uses a typed folder that does not exist yet, instead of a bare "No matches"', async () => {
+    it.each([
+        ['Enter uses it at a keyboard', true, 'newSession.pathPicker.emptyNewFolder'],
+        ['it can be used, without a word about Enter, on touch', false, 'newSession.pathPicker.emptyNewFolderTouch'],
+    ] as const)('says for a typed folder that does not exist yet, instead of a bare "No matches", that %s', async (_case, keyboard, key) => {
+        // The device's pointer decides whether a keyboard is there; `matchMedia` is the browser's own answer.
+        vi.stubGlobal('window', Object.assign(Object.create(globalThis.window ?? null), {
+            matchMedia: () => ({ matches: keyboard, addEventListener: () => {}, removeEventListener: () => {} }),
+        }));
         // Live 2026-10-16 (PLUGVIS r2k/r2l): typing a new folder name showed only "No matches".
         listMachineFileBrowserDirectoryEntriesMock.mockResolvedValue({
             ok: true,
@@ -781,9 +877,10 @@ describe('PathSelectionList', () => {
         await flushPathSelectionDynamicResolver();
 
         const { t } = await import('@/text');
-        expect(screen.getTextContent()).toContain(t('newSession.pathPicker.emptyNewFolder'));
+        expect(screen.getTextContent()).toContain(t(key));
         expect(screen.getTextContent()).not.toContain(t('selectionList.emptyMatch'));
         act(() => screen.tree.unmount());
+        vi.unstubAllGlobals();
     });
 
     it('opens the machine path browser modal with the authored home intent as initialPath', async () => {
@@ -1361,9 +1458,6 @@ describe('PathSelectionList', () => {
                 selectedPath: '',
                 onChangeSelectedPath: vi.fn(),
                 recentPaths: ['/other'],
-                usePickerSearch: true,
-                searchQuery: '',
-                onChangeSearchQuery: vi.fn(),
                 onChangeFavoriteDirectories: (paths: string[]) => { persisted = paths; },
             };
             const screenA = await renderScreen(

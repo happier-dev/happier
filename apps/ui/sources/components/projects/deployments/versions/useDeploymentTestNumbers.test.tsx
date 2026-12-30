@@ -1,0 +1,84 @@
+import * as React from 'react';
+import type { VersionComparisonInputV1 } from '@happier-dev/database-protocol';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
+import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { HOSTED_ANALYTICS_QUERY_PATH_V1, HostedAnalyticsQueryInputV1Schema } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { afterEach, expect, it, vi } from 'vitest';
+
+import { act, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createVisitorChanges, createVisitorReading, createVisitorVersionActions, VISITOR_VERSIONS_NOW } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+
+const router = await vi.hoisted(async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock());
+vi.mock('expo-router', () => router.module);
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
+const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+const { t } = await import('@/text');
+const { readDeploymentReadRefusalRecovery } = await import('../deploymentPresentation');
+const { DeploymentTestPage } = await import('./DeploymentTestPage');
+
+afterEach(async () => { standardCleanup(); await homes.reset(); });
+
+it('shows who stands behind the numbers and the way to the goal, reads another kind when it is picked, and opens Product on this test', async () => {
+    const serverIdentityId = `srv_${'e'.repeat(32)}`;
+    const serverId = await homes.addHome({ serverIdentityId, currentAccount: true, name: 'Shop Home', serverUrl: 'https://numbers.test', accountId: 'sam', accountEncryptionMode: 'plain' });
+    const account = await captureLazyActionAccountContext(serverId);
+    const change = createVisitorChanges()[1]!, four = change.environments[0]!;
+    const environment = createDeploymentEnvironmentHeaderV1({ id: four.environmentId, serverId: serverIdentityId, projectSourceId: 'site', owner: { kind: 'account', accountId: 'sam' },
+        createdByAccountId: 'sam', contentArtifactId: 'art-production', telemetryPlacement: 'hosted' });
+    await account.createArtifactDocument({ artifactId: environment.contentArtifactId, header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Production' },
+        body: JSON.stringify(createDeploymentEnvironmentDetailV1({ environment }).content) });
+    homes.answer(serverId, `/v1/deployments/environments/${environment.id}`, { body: { ok: true, environment, targetLinks: [] } });
+    const ids = four.choices.map(({ id }) => id), started = VISITOR_VERSIONS_NOW - 9 * 86_400_000;
+    const comparison: VersionComparisonInputV1 = { testId: four.test!.id, round: 1, allocationRevision: 1, enrollmentStartsAt: started, enrollmentEndsAt: started + 28 * 86_400_000, evidenceEndsAt: started + 35 * 86_400_000,
+        state: 'running', mode: 'concurrent', versions: ids.map((version) => ({ version, share: 2500, needed: 400 })),
+        goal: { id: 'signup', kind: 'rate', unit: 'rate', direction: 'higher', windowMs: 1, step: { event: 'signed_up' } }, furtherGoals: [], limits: [], gaps: [] };
+    const reading = createVisitorReading('collecting', ids);
+    const version = { ...four, test: { ...four.test!, startedAtMs: started, reading: { state: 'live' as const, comparison, measures: { signup: { title: 'Sign-ups', kind: 'rate' as const } } } },
+        pageEvents: [{ ruleId: 'field', name: 'field_pressed', meaning: 'Pressed the field', address: 'https://shop.test/' }] } as unknown as typeof four;
+    const kinds: string[] = [];
+    let wayRefused = true;
+    homes.answer(serverId, `POST ${HOSTED_ANALYTICS_QUERY_PATH_V1}`, { select: (raw) => {
+        const query = HostedAnalyticsQueryInputV1Schema.parse(raw);
+        if (query.operation !== 'versionComparison') throw new Error('Expected the version comparison operation');
+        const { detail }: VersionComparisonInputV1 = query.input;
+        if (detail?.kind === 'way' && wayRefused) return { status: 404, body: { ok: false, code: 'deployment_content_unavailable' } };
+        if (detail?.kind === 'way') return { body: { ok: true, result: { kind: 'way', status: 'ready', steps: [['$pageview', 900], ['field_pressed', 300], ['signed_up', 90]].map(([event, reached]) =>
+            ({ step: { event }, versions: ids.map((id) => ({ version: id, reached })) })) } } };
+        if (detail?.kind !== 'breakdown') throw new Error('Expected a detail');
+        kinds.push(detail.dimension);
+        return { body: { ok: true, result: { kind: 'breakdown', status: 'ready', hasMore: false, rows: [{ key: detail.dimension === 'device' ? 'mobile' : `a ${detail.dimension}`, versions: ids.map((id) => ({ version: id, assigned: 400, value: 0.04 })) }] } } };
+    } });
+    const nothing = () => {};
+    const screen = await renderScreen(<DeploymentTestPage lifetime={account.accountLifetime} projectSourceId="site" demand={{ mounted: true, visible: true, focused: true }} change={change} version={version}
+        reading={reading} actions={createVisitorVersionActions()} counted nowMs={VISITOR_VERSIONS_NOW} onBack={nothing} onStart={nothing} onTurnOnInsights={nothing} onOpenApproval={nothing} />);
+    const shown = (check: () => void) => waitForHomeGovernance(async () => { await act(async () => {}); check(); });
+    try {
+        await shown(() => expect(screen.getTextContent()).toContain(t('visitorVersions.phones')));
+        // Refused steps say why in their own card; every number stays, and trying again reads only the steps.
+        await shown(() => expect(screen.findByTestId('visitor-test.way.retry')).not.toBeNull());
+        expect(screen.getTextContent()).toContain(readDeploymentReadRefusalRecovery('deployment_content_unavailable')!.remedy);
+        expect(screen.findByTestId('visitor-test.goals')).not.toBeNull();
+        expect(screen.findByTestId('visitor-test.part.devices.row.mobile')).not.toBeNull();
+        wayRefused = false;
+        await screen.pressByTestIdAsync('visitor-test.way.retry');
+        await shown(() => expect(screen.getTextContent()).toContain(t('visitorVersions.sawPage')));
+        expect(screen.findByTestId('visitor-test.way.retry')).toBeNull();
+        // The page is said once, a step in the words somebody gave it, the goal as the test calls it.
+        expect(screen.getTextContent()).toContain(t('visitorVersions.sawPage'));
+        expect(screen.getTextContent()).toContain('Pressed the field');
+        expect(screen.getTextContent()).not.toContain('$pageview');
+        expect(kinds.sort()).toEqual(['device', 'entry', 'referrer']);
+        await screen.pressByTestIdAsync('visitor-test.part.devices:browser');
+        await shown(() => expect(screen.findByTestId('visitor-test.part.devices.row.a browser')).not.toBeNull());
+        await screen.pressByTestIdAsync('visitor-test.part.devices.row.a browser');
+        const href = String(router.spies.push.mock.lastCall?.[0]);
+        expect(JSON.parse(new URL(href, 'https://app.test').searchParams.get('productFilters')!)).toEqual([
+            { dimension: 'test', operator: 'is', value: four.test!.id }, { dimension: 'browser', operator: 'is', value: 'a browser' }]);
+    } finally {
+        await screen.unmount();
+        account.dispose();
+    }
+});

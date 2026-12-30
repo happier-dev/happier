@@ -419,7 +419,7 @@ export function readPromptLibraryCatalogRecordV1(input: Readonly<{
 }
 
 export type PromptLibraryStackActionPortV1 = Pick<ArtifactFolderActionPortV1,
-  'serverId' | 'matchesServerId' | 'assertCurrent' | 'readCatalog' | 'writeRecord'>;
+  'serverId' | 'matchesServerId' | 'assertCurrent' | 'readCatalog' | 'writeRecord' | 'readLibraryItem'>;
 
 /** Registry edits share the incumbent Account catalog and its single-row revision CAS. */
 export async function updatePromptLibraryRegistrySourcesV1(port: PromptLibraryStackActionPortV1,

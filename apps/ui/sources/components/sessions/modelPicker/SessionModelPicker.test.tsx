@@ -3,7 +3,7 @@ import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 import { mergeProviderCatalogV1, resolveProviderCatalogReferenceV1 } from '@happier-dev/protocol/providers/catalog/merge';
 import { BUNDLED_ACCOUNT_PROVIDER_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
-import { createProviderErrorV1} from '@happier-dev/protocol/providers/errors';
+import { createProviderErrorV1, providerErrorFromRpcFailure } from '@happier-dev/protocol/providers/errors';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 
@@ -120,7 +120,7 @@ describe('SessionModelPicker', () => {
     ] as const)('uses the %s model catalog in the %s picker', async (region, agent, protocol) => {
         const contribution = BUNDLED_ACCOUNT_PROVIDER_DECLARATIONS[`happier.provider.minimax/${region}`].definition;
         const { rows, staleRows } = mergeProviderCatalogV1({
-            staticModels: contribution.catalog.staticModels ?? [], manualModels: [],
+            staticModels: 'staticModels' in contribution.catalog ? contribution.catalog.staticModels ?? [] : [], manualModels: [],
             probeState: { snapshot: null, staleProbeModels: [] },
         });
         const { providerGroups: [fixture], connectionId } = experimentalProviderGroup(`pc_${region}`);
@@ -297,6 +297,27 @@ describe('SessionModelPicker', () => {
         await screen.pressByTestIdAsync(`model-picker-overlay-option:${sessionModelSelectionKey(selected)}`);
         expect(onSelect).toHaveBeenCalledExactlyOnceWith(selected);
     });
+    it('shows the friend who shared a model and selects it for a personal Session', async () => {
+        const { selection, active, resource } = brokeredTeamModelFixture();
+        const sharedModel = { ...active.teamCredentialModel, teamId: null };
+        const friendShare = TeamCredentialResourceCatalogEntryV1Schema.parse({
+            ...resource,
+            teamId: null,
+            sourceOwnerDisplayName: 'Grace Hopper',
+            providerModels: resource.providerModels.map(row => ({ ...row, selection: sharedModel })),
+        });
+        const onSelectSharedModel = vi.fn();
+        const screen = await renderScreen(<SessionModelPicker agentTargetKey={selection.agentTargetKey}
+            declarationContext={{ kind: 'account' }} nativeModels={[]} providerGroups={[]} providerProjectionAuthoritative
+            teamCredentialResources={[friendShare]} teamNameById={{}} selected={null}
+            onSelectTeamCredentialModel={onSelectSharedModel} onSelect={() => {}} />);
+        const row = screen.findByTestId(`model-picker-overlay-option:${sessionModelSelectionKey(sharedModel)}`);
+        expect(row?.props.accessibilityLabel).toContain(t('session.sharing.sharedBy', { name: 'Grace Hopper' }));
+        expect(row?.props.accessibilityLabel).not.toContain(t('teams.title'));
+        await screen.pressByTestIdAsync(`model-picker-overlay-option:${sessionModelSelectionKey(sharedModel)}`);
+        expect(onSelectSharedModel).toHaveBeenCalledExactlyOnceWith(sharedModel);
+    });
+
     it('stars and selects a brokered Team model and retains its withdrawal reason', async () => {
         const { selection, active, resource } = brokeredTeamModelFixture();
         const backend = { backendTargetKey: selection.agentTargetKey };
@@ -341,6 +362,21 @@ describe('SessionModelPicker', () => {
         expect(withdrawn?.props.accessibilityLabel).toContain(t('teams.credentials.detail.notFound'));
         await favoriteScreen.unmount();
     });
+    it('shows the full reason under a shared connection when its computer is offline', async () => {
+        const { selection, resource } = brokeredTeamModelFixture();
+        const screen = await renderScreen(<SessionModelPicker agentTargetKey={selection.agentTargetKey}
+            declarationContext={{ kind: 'account' }} nativeModels={[]} providerGroups={[]} providerProjectionAuthoritative
+            teamCredentialResources={[{ ...resource, readiness: { kind: 'broker_unavailable' }, providerModels: [],
+                sourceOwnerDisplayName: 'Grace Hopper' }]}
+            teamCredentialDisplayNames={{ [resource.id]: 'Shared connection' }} teamNameById={{ team: 'Studio' }}
+            selected={null} onSelect={() => {}} />);
+        await screen.pressByTestIdAsync('selection-list-section-disclosure:unavailable');
+        const reason = t('teams.credentials.errors.brokerUnavailable');
+        const visibleReason = findTestInstanceByTypeContainingText(screen.root, Text, reason);
+        expect(visibleReason).toBeTruthy();
+        expect(visibleReason?.props.numberOfLines).not.toBe(1);
+    });
+
     it.each([
         ['team_context_required', 'session.startFailure.teamCredentialBinding.runTeamContextRequired'],
         ['team_visibility_required', 'session.startFailure.teamCredentialBinding.runTeamVisibilityRequired'],
@@ -352,7 +388,7 @@ describe('SessionModelPicker', () => {
             teamCredentialResources={[{ ...resource, allowedRoutes: ['direct'], mayReceiveDirect: true,
                 mayBroker: false, directMaterialState: 'current', readiness, providerModels: [], recoveryAction: null }]}
             onRecoverTeamCredentialResource={vi.fn()}
-            teamCredentialDisplayNames={{ [resource.id]: 'Shared connection' }} teamNameById={{ [resource.teamId]: 'Studio' }}
+            teamCredentialDisplayNames={{ [resource.id]: 'Shared connection' }} teamNameById={{ team: 'Studio' }}
             selected={null} onSelect={() => {}} />);
         await screen.pressByTestIdAsync('selection-list-section-disclosure:unavailable');
         expect(screen.getTextContent()).toContain(t(messageKey));
@@ -674,11 +710,14 @@ describe('SessionModelPicker', () => {
         expect(screen.getTextContent()).not.toContain(t('agentInput.model.unavailable'));
     });
 
-    it('says once that one of the person\'s own computers must be turned on', async () => {
-        const reason = t('settingsProviders.errors.ownComputerNeededDescription');
-        const error: ReturnType<typeof createProviderErrorV1> = { ...createProviderErrorV1('agent_error'), failureCause: { phase: 'requester.settings',
-            errorCode: 'requester_account_material_unavailable', errorClass: 'Error', httpStatus: null,
-            nativeErrorReason: REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } };
+    it('explains why an encrypted Account cannot use its Provider on a shared machine', async () => {
+        const reason = "An encrypted Account can’t use this Provider on someone else’s machine.";
+        const error = providerErrorFromRpcFailure({
+            ok: false, errorCode: 'requester_account_material_unavailable', error: 'requester_account_material_unavailable',
+            details: { requirement: 'requester_account_settings' },
+            failureCause: { phase: 'requester.settings', errorCode: 'requester_account_material_unavailable',
+                errorClass: 'Error', httpStatus: null, nativeErrorReason: REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 },
+        });
         const render = async (probe: React.ComponentProps<typeof SessionModelPicker>['probe']) => await renderScreen(
             <SessionModelPicker
                 agentTargetKey="agent:happier.agent.droid/droid"
@@ -687,7 +726,7 @@ describe('SessionModelPicker', () => {
                 providerProjectionAuthoritative={false}
                 projectionError={error}
                 probe={probe}
-                selected={null}
+                selected={{ agentTargetKey: 'agent:happier.agent.droid/droid', providerConnectionId: null, modelId: 'native' }}
                 onSelect={vi.fn()}
             />,
         );
@@ -697,7 +736,8 @@ describe('SessionModelPicker', () => {
         await failed.unmount();
 
         const listed = await render({ phase: 'idle' });
-        expect(listed.findByTestId('provider-error:agent_error')).toBeTruthy();
+        expect(listed.getTextContent()).toContain(reason);
+        expect(listed.findByTestId('provider-error-action:agent_error')).toBeNull();
     });
 
     it('emits an exact native structured ref for native freeform entry', async () => {

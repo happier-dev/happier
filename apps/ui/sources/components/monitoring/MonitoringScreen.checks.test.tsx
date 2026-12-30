@@ -348,3 +348,35 @@ it('scopes Monitoring Domain reads to the referenced domainIds instead of readin
   await vi.waitFor(() => expect(domainQueries.length).toBeGreaterThan(0));
   expect(domainQueries).toEqual([[domain.id]]);
 });
+
+it('shows a number’s check with its stored looks on Monitoring’s own route', async () => {
+  const { AutomationDefinitionDetailSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+  const { createWorkflowAutomationDetailFixture } = await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+  const { WorkspaceRouteBody } = await import('@/app/(app)/monitoring/index');
+  const triggerId = 'c0aecc53-6cca-4a2d-b103-f3d0947abedf';
+  const { executionRecipe: _recipe, ...stored } = createWorkflowAutomationDetailFixture({ id: 'signups', revision: 1, triggerId });
+  const automation = AutomationDefinitionDetailSchema.parse({ ...stored, enabled: true, name: 'Newsletter signups', assignments: [],
+    hostedDataViewArtifactId: 'view-signups', observationOnly: { kind: 'observationOnly', templateVersion: 1, hostedDataViewAlert: {
+      condition: { kind: 'threshold', threshold: 50, direction: 'below', seasonality: 'none', cooldownMs: 900_000,
+        series: { kind: 'result', producer: { blockId: 'data-view', scope: { kind: 'current' } }, path: [] } },
+      destination: { connectionId: '38ab58f5-3db7-4e56-8e55-741a57e2cc16', endpoint: { kind: 'direct', audience: 'direct', id: '12345' } } } } });
+  const at = Date.now() - 60_000;
+  await account.restore({ serverIdentityId: 'srv_monitoring_numbers', currentAccount: true, machines: [], httpAnswers: {
+    'POST /v3/automations/query': { select: body => ({ body: (body as { savedHealthWatchers?: unknown }).savedHealthWatchers
+      ? { savedHealthWatchers: [], nextCursor: null } : { automations: [automation], nextCursor: null } }) },
+    'GET /v3/automations': { body: { automations: [automation], nextCursor: null } },
+    'POST /v3/automations/runs/workflow-storage': { select: body => {
+      expect(body).toEqual({ operation: 'readings', triggerIds: [triggerId] });
+      return { body: { readingsByTriggerId: { [triggerId]: [
+        { runId: 'run-2', reading: { at, outcome: 'crossed', value: 44, limits: [50] } },
+        { runId: 'run-1', reading: { at: at - 86_400_000, outcome: 'good', value: 61, limits: [50] } },
+      ] } } };
+    } },
+  } });
+  const screen = await renderScreen(<InboxArtifactSourceBoundary>
+    <AppPaneProvider><WorkspaceRouteBody /></AppPaneProvider>
+  </InboxArtifactSourceBoundary>);
+  const needYou = () => screen.root.findAll(node => node.props.testID === 'monitoring.glance.needYou')[0]?.props.children;
+  await waitForHomeGovernance(() => expect(needYou()).toBe('1 needs you'));
+  expect(screen.getTextContent()).toMatch(/Newsletter signups.*44/s);
+}, 60_000);

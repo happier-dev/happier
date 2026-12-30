@@ -73,15 +73,15 @@ export function createHerdrTerminalMetadataSchema(zod: typeof z, context: Termin
   return context === 'owner' ? zod.strictObject(shape) : zod.object(shape);
 }
 
-type HerdrCoreTerminalIdentity = Readonly<{
+type HerdrTerminalIdentity = Readonly<{
   sessionName: string;
   socketPath: string;
   terminalId: string;
 }>;
 
-export function normalizeHerdrCoreTerminalIdentity(
+export function normalizeHerdrTerminalIdentity(
   identity: unknown,
-): HerdrCoreTerminalIdentity | null {
+): HerdrTerminalIdentity | null {
   if (!isRecord(identity)) return null;
   if (typeof identity.sessionName !== 'string'
     || typeof identity.socketPath !== 'string'
@@ -90,6 +90,24 @@ export function normalizeHerdrCoreTerminalIdentity(
   const socketPath = identity.socketPath.trim();
   const terminalId = identity.terminalId.trim();
   return sessionName && socketPath && terminalId ? { sessionName, socketPath, terminalId } : null;
+}
+
+export const normalizeHerdrCoreTerminalIdentity = normalizeHerdrTerminalIdentity;
+
+/** A 0.2 borrowed Core terminal has a process-qualified identity and cannot be attached by Happier. */
+export function isLegacyAdoptedHerdrCoreTerminal(terminal: SessionTerminalMetadata | null | undefined): boolean {
+  if (terminal?.mode !== 'herdr_core') return false;
+  const identity = normalizeHerdrCoreTerminalIdentity(terminal.herdrCore);
+  return identity !== null && /^adopted-(.+)-(\d+)-(\d+)$/.test(identity.sessionName);
+}
+
+export function readZellijTerminalIdentity(identity: unknown) {
+  if (!isRecord(identity) || typeof identity.sessionName !== 'string') return null;
+  const sessionName = identity.sessionName.trim();
+  if (!sessionName) return null;
+  const paneId = typeof identity.paneId === 'string' ? identity.paneId.trim() : undefined;
+  const socketDir = typeof identity.socketDirV1 === 'string' ? identity.socketDirV1.trim() : undefined;
+  return { sessionName, ...(paneId ? { paneId } : {}), ...(socketDir ? { socketDir } : {}) };
 }
 
 export const AGENT_MANAGER_TERMINAL_ID_PATTERN = /^[0-9a-f]{8}$/;

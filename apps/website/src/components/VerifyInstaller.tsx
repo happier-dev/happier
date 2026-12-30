@@ -31,10 +31,10 @@ import type { ReactNode } from 'react';
  * prerendered HTML, readable with JavaScript disabled, and findable with the
  * browser's own in-page search.
  */
-export function VerifyInstaller({ windowsShell = false }: { windowsShell?: boolean }) {
+export function VerifyInstaller({ windowsShell = false }: { windowsShell?: boolean | 'both' }) {
     const { pageProse: { PAGE_PROSE } } = useSiteData();
 
-    const scriptUrl = windowsShell ? INSTALL_SCRIPT_PS1_URL : INSTALL_SCRIPT_URL;
+    const shells = windowsShell === 'both' ? ['Bash', 'PowerShell'] : [windowsShell ? 'PowerShell' : 'Bash'];
 
     return (
         <details className="group max-w-[560px]">
@@ -98,30 +98,38 @@ export function VerifyInstaller({ windowsShell = false }: { windowsShell?: boole
                     >{c}</a> })}</p>
 
                 <p className="mt-3">{rich(PAGE_PROSE.verifyInstaller.p4)}</p>
-                <pre
-                    className="mt-1.5 overflow-x-auto rounded-xl border px-3 py-2 font-mono text-[11.5px] leading-[1.6]"
-                    style={{ borderColor: 'var(--card-border)', color: 'var(--fg)' }}
-                >
-                    <code>
-                        {windowsShell
-                            ? `iwr ${scriptUrl} -useb -OutFile install.ps1\nnotepad install.ps1   # read it first\n.\\install.ps1`
-                            : `curl -fsSL ${scriptUrl} -o happier-install.sh\nless happier-install.sh   # read it first\nbash happier-install.sh`}
-                    </code>
-                </pre>
+                {shells.map((shell) => {
+                    const scriptUrl = shell === 'PowerShell' ? INSTALL_SCRIPT_PS1_URL : INSTALL_SCRIPT_URL;
+                    return (
+                        <div key={shell} className="mt-3">
+                            {shells.length > 1 && <p className="font-medium">{shell}</p>}
+                            <pre
+                                className="mt-1.5 overflow-x-auto rounded-xl border px-3 py-2 font-mono text-[11.5px] leading-[1.6]"
+                                style={{ borderColor: 'var(--card-border)', color: 'var(--fg)' }}
+                            >
+                                <code>
+                                    {shell === 'PowerShell'
+                                        ? `iwr ${scriptUrl} -useb -OutFile install.ps1\nnotepad install.ps1   # read it first\n.\\install.ps1`
+                                        : `curl -fsSL ${scriptUrl} -o happier-install.sh\nless happier-install.sh   # read it first\nbash happier-install.sh`}
+                                </code>
+                            </pre>
 
-                <p className="mt-3">{rich(PAGE_PROSE.verifyInstaller.p5, { 1: (c: ReactNode) => <a
-                        href={scriptUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="underline underline-offset-2"
-                        style={{ color: 'var(--fg)' }}
-                    >{c}</a>, 2: (c: ReactNode) => <a
-                        href="https://docs.happier.dev/security"
-                        target="_blank"
-                        rel="noreferrer"
-                        className="underline underline-offset-2"
-                        style={{ color: 'var(--fg)' }}
-                    >{c}</a> })}</p>
+                            <p className="mt-3">{rich(PAGE_PROSE.verifyInstaller.p5, { 1: (c: ReactNode) => <a
+                                    href={scriptUrl}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="underline underline-offset-2"
+                                    style={{ color: 'var(--fg)' }}
+                                >{c}</a>, 2: (c: ReactNode) => <a
+                                    href="https://docs.happier.dev/security"
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="underline underline-offset-2"
+                                    style={{ color: 'var(--fg)' }}
+                                >{c}</a> })}</p>
+                        </div>
+                    );
+                })}
             </div>
         </details>
     );

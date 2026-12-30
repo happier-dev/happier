@@ -3,7 +3,10 @@ import { z } from '../zodRuntimePolicy.js';
 import { PluginJsonSchemaV2Schema } from '../plugins/contributions/publicTypes.js';
 import { zodSchemaToJsonSchemaObject } from '../actions/actionInputJsonSchema.js';
 import { AutomationActionRunEvidenceV1Schema, type AutomationActionRunEvidenceV1 } from '../automations/automationActionOccurrenceV1.js';
-import { WorkflowTriggerEventReferenceV1Schema } from './workflowReferenceV1.js';
+import { AutomationOccurredAtV1Schema } from '../automations/automationOccurrenceV1.js';
+import { AutomationSessionLifecycleRequestKindSchema } from '../automations/automationSessionLifecycle.js';
+import { readSessionAttentionRunCauseV1, type AutomationRunCause } from '../automations/automationRunCause.js';
+import { WORKFLOW_SESSION_ATTENTION_EVENT_V1, WorkflowTriggerEventReferenceV1Schema } from './workflowReferenceV1.js';
 import type { PluginJsonSchemaV2 } from '../plugins/contributions/publicTypes.js';
 import type { JsonValue } from '../json/strictJsonValue.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
@@ -55,8 +58,47 @@ export function projectWorkflowActionTriggerEventOccurrenceV1(evidence: Automati
   return { event: { kind: 'action', phase: evidence.phase }, payload: evidence };
 }
 
+const workflowSessionAttentionPayloadSchema = lazyZodSchema(() => z.strictObject({
+  sourceSessionId: z.string(),
+  sourceTurnId: z.string(),
+  requestId: z.string(),
+  requestKind: AutomationSessionLifecycleRequestKindSchema,
+  occurredAt: AutomationOccurredAtV1Schema,
+}));
+
+type WorkflowSessionAttentionPayload = z.infer<typeof workflowSessionAttentionPayloadSchema>;
+
+type WorkflowSessionAttentionTrigger = Readonly<{ kind: string; events?: readonly string[] }>;
+
+export function isWorkflowSessionAttentionTriggerV1(trigger: WorkflowSessionAttentionTrigger | null | undefined): boolean {
+  return trigger?.kind === WORKFLOW_SESSION_ATTENTION_EVENT_V1.kind
+    && trigger.events?.includes(WORKFLOW_SESSION_ATTENTION_EVENT_V1.event) === true;
+}
+
+export function readWorkflowSessionAttentionEventDeclarationV1(trigger: WorkflowSessionAttentionTrigger
+  | null | undefined): WorkflowTriggerEventDeclarationV1 | undefined {
+  if (!isWorkflowSessionAttentionTriggerV1(trigger)) return undefined;
+  return { event: WORKFLOW_SESSION_ATTENTION_EVENT_V1, payloadSchema: PluginJsonSchemaV2Schema.parse(
+    zodSchemaToJsonSchemaObject(workflowSessionAttentionPayloadSchema, { target: 'draft-7' }),
+  ) };
+}
+
+export function workflowSessionAttentionFieldV1(field: keyof WorkflowSessionAttentionPayload): WorkflowTriggerEventReferenceV1 {
+  return { kind: 'trigger_event', event: WORKFLOW_SESSION_ATTENTION_EVENT_V1, path: [field] };
+}
+
+export function projectWorkflowSessionAttentionEventOccurrenceV1(cause: AutomationRunCause): WorkflowTriggerEventOccurrenceV1 | undefined {
+  const attention = readSessionAttentionRunCauseV1(cause);
+  if (!attention) return undefined;
+  const { sourceSessionId, sourceTurnId, requestId, requestKind } = attention.evidence;
+  return { event: WORKFLOW_SESSION_ATTENTION_EVENT_V1, payload: {
+    sourceSessionId, sourceTurnId, requestId, requestKind, occurredAt: attention.occurredAt,
+  } satisfies WorkflowSessionAttentionPayload };
+}
+
 export function formatWorkflowTriggerEventIdentityV1(event: WorkflowTriggerEventIdentityV1): string {
-  return 'kind' in event ? `action/${event.phase}` : `${event.pluginId}/${event.localId}`;
+  if (!('kind' in event)) return `${event.pluginId}/${event.localId}`;
+  return event.kind === 'action' ? `action/${event.phase}` : `sessionLifecycle/${event.event}`;
 }
 
 /** Reference eligibility follows its authored operand, never the incoming payload's shape. */
@@ -78,7 +120,12 @@ function visitWorkflowTriggerEventReferencesV1(
     });
   };
   for (const block of workflowDefinitionInvocationBlocksV1(definition)) visit(block);
-  if (definition.observationFingerprint?.kind === 'trigger_event') consume(definition.observationFingerprint, true);
+  const observation = definition.observationFingerprint;
+  let reference = observation;
+  while (reference && 'producer' in reference && reference.producer.scope.kind === 'item') {
+    reference = reference.producer.scope.index;
+  }
+  if (reference?.kind === 'trigger_event') consume(reference, reference === observation);
 }
 
 /** Uses the definition owner's reference map, including nested control-flow operands. */

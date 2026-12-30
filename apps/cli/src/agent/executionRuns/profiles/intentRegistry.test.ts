@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { ExecutionRunIntentSchema } from '@happier-dev/protocol';
+import { EXECUTION_RUN_INTENT_POLICY_MATRIX } from '@happier-dev/protocol/execution/runs/index';
 
 import {
   buildExecutionRunProfileCatalog,
@@ -112,12 +113,48 @@ describe('executionRun intent profile registry', () => {
     await expect(prepare({ effort: 'unsupported' })).rejects.toMatchObject({ code: 'execution_run_profile_options_invalid' });
   });
 
+  it('rejects a supplied reviewer option when the actual runner hides it', async () => {
+    const promptRead = new Error('prompt asset boundary reached');
+    const catalog = buildExecutionRunProfileCatalog([{
+      pluginId: 'acme.review', sourceCustody: managedProfileCustody,
+      definition: {
+        id: 'review', intent: 'review', title: 'Review', promptAsset: 'review-prompt', compatibleAgents: ['reviewer'],
+        defaults: { retention: 'ephemeral', runClass: 'bounded', io: 'streaming' },
+        optionsSchema: { type: 'object', additionalProperties: false, properties: { effort: { type: 'string' } } },
+        optionsInputHints: { fields: [{ path: 'effort', widget: 'text', title: 'Effort',
+          visibleWhen: { op: 'eq', path: 'reviewRunnerAgent', value: 'acme.runner/main' } }] },
+      },
+    }], { resolvePromptAssetBlocks: async () => { throw promptRead; } });
+    const profile = resolveExecutionRunIntentProfileFromCatalog(catalog, 'review', 'acme.review/review', managedProfileCustody);
+    const prepare = (localId: string) => profile.prepareStartParams!({ cwd: process.cwd(), request: {
+      intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'reviewer' },
+      runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'acme.runner', localId } },
+      instructions: 'Review.', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'streaming',
+      profileSourceCustody: managedProfileCustody, intentInput: {
+        reviewers: [{ kind: 'engine', engineId: 'agent:acme.review/reviewer', options: { effort: 'deep' } }],
+      },
+    } });
+    await expect(prepare('other')).rejects.toMatchObject({ code: 'execution_run_profile_options_invalid' });
+    await expect(prepare('main')).rejects.toBe(promptRead);
+  });
+
   it('keeps profile coverage aligned with the protocol intent surface', () => {
     expect(listExecutionRunSupportedIntents().slice().sort()).toEqual(ExecutionRunIntentSchema.options.slice().sort());
 
     for (const intent of ExecutionRunIntentSchema.options) {
+      expect(EXECUTION_RUN_INTENT_POLICY_MATRIX).toHaveProperty(intent);
       expect(resolveExecutionRunIntentProfile(intent).intent).toBe(intent);
     }
+  });
+
+  it('keeps execution policies for voice and memory hints', () => {
+    expect(EXECUTION_RUN_INTENT_POLICY_MATRIX.voice_agent.allowedRunClasses).toEqual(['long_lived']);
+    expect(EXECUTION_RUN_INTENT_POLICY_MATRIX.voice_agent.allowedIoModes).toEqual(['streaming']);
+    expect(EXECUTION_RUN_INTENT_POLICY_MATRIX.voice_agent.allowedRetentionPolicies).toEqual(['resumable']);
+
+    expect(EXECUTION_RUN_INTENT_POLICY_MATRIX.memory_hints.allowedRunClasses).toEqual(['bounded']);
+    expect(EXECUTION_RUN_INTENT_POLICY_MATRIX.memory_hints.allowedIoModes).toEqual(['request_response']);
+    expect(EXECUTION_RUN_INTENT_POLICY_MATRIX.memory_hints.allowedRetentionPolicies).toEqual(['ephemeral']);
   });
 
   it('does not expose the built-in profile map as an unmanaged registry bypass', () => {

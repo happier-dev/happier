@@ -23,6 +23,76 @@ function deferred<T>() {
 }
 
 describe.skipIf(process.platform !== 'linux')('computer source status projection', () => {
+  it('refuses a late picture after Hand Back while the fresh picture and live viewer keep working', async () => {
+    const oldEntered = deferred<void>();
+    const oldReply = deferred<ReturnType<typeof observation>>();
+    const liveEntered = deferred<void>();
+    const liveReply = deferred<ReturnType<typeof observation>>();
+    const picture = (captureId: string, width: number) => {
+      const result = observation();
+      const png = Buffer.from(result.content[0]!.data, 'base64');
+      png.writeUInt32BE(width, 16);
+      return { content: [{ type: 'image', mimeType: 'image/png', data: png.toString('base64') }],
+        structuredContent: { ...result.structuredContent, capture_id: captureId, screenshot_width: width } };
+    };
+    const first = picture('viewer-first', 180);
+    const old = picture('before-hand-back', 100);
+    const fresh = picture('after-hand-back', 200);
+    const live = picture('viewer-next', 220);
+    let agentReads = 0;
+    let viewerReads = 0;
+    native.call.mockImplementation(async ({ name, arguments: args }, transport) => {
+      if (name === 'check_permissions') return { structuredContent: { x11: true, xsend_event: true } };
+      if (name !== 'get_window_state') return { structuredContent: { effect: 'unverifiable' } };
+      if (transport === native.instances[1]) {
+        if (viewerReads++ === 0) return first;
+        liveEntered.resolve(undefined);
+        return liveReply.promise;
+      }
+      if (args.display_only !== true && agentReads++ === 0) {
+        oldEntered.resolve(undefined);
+        return oldReply.promise;
+      }
+      return fresh;
+    });
+    const source = createComputerCaptureSource({ sessionId: 'late-picture', target, executablePath: '/managed/cua-driver' });
+    const frames: string[] = [];
+    const streamId = 'late-picture';
+    const viewer = await source.adapter.start({ streamId, streamFamily: 'screen',
+      sourceMachineId: 'machine', targetMachineId: 'machine', caps: {},
+      startRequest: { v: 1, streamId, streamFamily: 'screen', sourceId: source.sourceId,
+        codecId: 'image.frame.v1', routeKind: 'loopback_direct', sourceMachineId: 'machine', targetMachineId: 'machine' },
+      startedAtMs: 0, expiresAtMs: 60_000, nowMs: () => 0,
+      offerFrame(frame) {
+        if (frame.payloadKind === 'image_keyframe') frames.push(frame.payloadBase64);
+        return { ok: true };
+      }, applyControl: () => ({ ok: true }), emitReceipt() {} });
+    if (!viewer.ok) throw new Error(viewer.reasonCode);
+    const nextFrame = (eventId: string) => viewer.session.applySidebandControl?.({
+      v: 1, streamId, sourceId: source.sourceId, eventId, kind: 'request_keyframe',
+    });
+    try {
+      const late = source.observe().catch((error: unknown) => error);
+      await oldEntered.promise;
+      await source.interrupt();
+      expect(source.handBack()).toBe(true);
+      nextFrame('fresh-demand');
+      await liveEntered.promise;
+      const accepted = await source.observe();
+      expect(accepted).toMatchObject({ captureId: 'after-hand-back', geometry: { captureWidth: 200 } });
+      expect(frames).toEqual([first.content[0]!.data, fresh.content[0]!.data]);
+      nextFrame('live-demand');
+      oldReply.resolve(old);
+      expect.soft(await late).toMatchObject({ code: 'stale_capture' });
+      expect.soft(frames).toEqual([first.content[0]!.data, fresh.content[0]!.data]);
+      expect(await source.input(accepted.captureId, { kind: 'press', key: 'Return' }, 'agent'))
+        .toMatchObject({ status: 'dispatched' });
+      expect(native.tools.filter(tool => tool.name === 'press_key')).toMatchObject([{ arguments: { key: 'Return' } }]);
+      liveReply.resolve(live);
+      await vi.waitFor(() => expect(frames).toEqual([first.content[0]!.data, fresh.content[0]!.data, live.content[0]!.data]));
+    } finally { oldReply.resolve(old); liveReply.resolve(live); await viewer.session.stop(); await source.close(); }
+  });
+
   it.each([
     [1440, 900, { kind: 'click', x: 220, y: 540 }, 'click', { x: 317, y: 485 }],
     [2560, 1440, { kind: 'move', x: 1000, y: 0 }, 'move_cursor', { x: 2559, y: 0 }],
@@ -452,6 +522,94 @@ describe.skipIf(process.platform !== 'linux')('computer source status projection
       await source.close();
     }
   });
+  it('reports takeover before native input without making a native call', async () => {
+    native.call.mockImplementation(async ({ name }) => {
+      if (name === 'get_window_state') return observation();
+      throw new Error(`Unexpected native method ${name}`);
+    });
+    const source = createComputerCaptureSource({ sessionId: 'before-input', target, executablePath: '/managed/cua-driver' });
+    try {
+      const capture = await source.observe();
+      const clicking = source.input(capture.captureId, { kind: 'click', x: 30, y: 15 }, 'agent');
+      const takeover = source.interrupt();
+      expect(ComputerActionResultV1Schema.parse(await clicking)).toMatchObject({
+        status: 'interrupted', completion: 'known', interruptionCause: 'human_interrupted', inputResult: null,
+      });
+      await takeover;
+      expect(native.tools.filter(tool => tool.name === 'click')).toHaveLength(0);
+    } finally { await source.close(); }
+  });
+
+  it.each([
+    ['during', { effect: 'confirmed', evidence: [{ kind: 'window_change' }] }, { status: 'verified', property: 'window_change' }],
+    ['after', { effect: 'unverifiable' }, { status: 'dispatched' }],
+    ['during', { effect: 'refused', code: 'capture_expired' }, { status: 'failed', code: 'capture_expired' }],
+  ] as const)('retains the native click settlement when takeover arrives %s delivery (%j)', async (timing, reply, expected) => {
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    const source = createComputerCaptureSource({ sessionId: 'settled-input', target, executablePath: '/managed/cua-driver' });
+    let takeover: ReturnType<typeof source.interrupt> | undefined;
+    native.call.mockImplementation(async ({ name }) => {
+      if (name === 'get_window_state') return observation();
+      if (name !== 'click') throw new Error(`Unexpected native method ${name}`);
+      entered.resolve(undefined);
+      await release.promise;
+      return { structuredContent: reply };
+    });
+    try {
+      const capture = await source.observe();
+      const operation = { kind: 'click', x: 30, y: 15 } as const;
+      const clicking = source.input(capture.captureId, operation, 'agent');
+      await entered.promise;
+      if (timing === 'after') {
+        release.resolve(undefined);
+        // Let the native boundary return its reply before taking control while the source drains.
+        await release.promise;
+      }
+      takeover = source.interrupt();
+      release.resolve(undefined);
+      const result = ComputerActionResultV1Schema.parse(await clicking);
+      expect(result).toMatchObject({ status: 'interrupted', completion: 'known', interruptionCause: 'human_interrupted', inputResult: expected });
+      if (expected.status === 'failed') expect(result).toMatchObject({ code: expected.code });
+      await takeover;
+      expect(await source.input(capture.captureId, operation, 'agent')).toMatchObject({ status: 'failed', code: 'human_interrupted' });
+      expect(native.tools.filter(tool => tool.name === 'click')).toHaveLength(1);
+    } finally { release.resolve(undefined); await takeover; await source.close(); }
+  });
+
+  it('reports the second native typing settlement and drops the third piece on takeover', async () => {
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    const pieces: unknown[] = [];
+    native.call.mockImplementation(async ({ name, arguments: args }) => {
+      if (name === 'get_window_state') return observation();
+      if (name !== 'type_text') throw new Error(`Unexpected native method ${name}`);
+      pieces.push(args.text);
+      if (pieces.length === 2) {
+        entered.resolve(undefined);
+        await release.promise;
+        return { structuredContent: { effect: 'confirmed', evidence: [{ kind: 'value_readback' }] } };
+      }
+      return { structuredContent: { effect: 'unverifiable' } };
+    });
+    const source = createComputerCaptureSource({ sessionId: 'interrupted-group', target, executablePath: '/managed/cua-driver' });
+    try {
+      const capture = await source.observe();
+      const first = 'a'.repeat(24);
+      const second = 'b'.repeat(24);
+      const typing = source.input(capture.captureId, { kind: 'type', text: first + second + 'c' }, 'agent');
+      await entered.promise;
+      const takeover = source.interrupt();
+      release.resolve(undefined);
+      expect(ComputerActionResultV1Schema.parse(await typing)).toMatchObject({
+        status: 'interrupted', completion: 'known', interruptionCause: 'human_interrupted', code: 'text_partially_typed',
+        inputResult: { status: 'verified', property: 'value_readback' },
+      });
+      await takeover;
+      expect(pieces).toEqual([first, second]);
+    } finally { release.resolve(undefined); await source.close(); }
+  });
+
   it('streams actual agent activity and takeover settlement without using image cadence', async () => {
     const captured = deferred<ReturnType<typeof observation>>();
     const dispatched = deferred<void>();
@@ -494,7 +652,8 @@ describe.skipIf(process.platform !== 'linux')('computer source status projection
       const interrupt = source.interrupt();
       expect(statuses().at(-1)).toMatchObject({ controller: 'human', stopping: true });
       dispatched.resolve(undefined);
-      await input;
+      expect(ComputerActionResultV1Schema.parse(await input)).toMatchObject({ status: 'interrupted', completion: 'unknown' });
+      expect(await input).not.toHaveProperty('inputResult');
       await interrupt;
       expect(statuses().at(-1)).toMatchObject({ controller: 'human', stopping: false, uncertain: true });
       expect(statuses().at(-1)?.activity).toBeUndefined();

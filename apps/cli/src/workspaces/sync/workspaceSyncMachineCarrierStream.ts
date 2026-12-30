@@ -19,6 +19,7 @@ export type WorkspaceSyncMachineTunnelOpenInput =
   | (WorkspaceSyncMachineTunnelTarget & Readonly<{
       flow: 'workspace_sync';
       operationId: string;
+      targetCustodianAccountId?: string;
     }>);
 
 type MachineTunnelLifecycle = Readonly<{

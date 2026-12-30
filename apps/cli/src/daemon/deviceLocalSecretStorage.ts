@@ -20,7 +20,7 @@ const DEVICE_LOCAL_CIPHERTEXT_PREFIX = 'v1';
 const DeviceLocalKeyFileSchema = z.strictObject({ version: z.literal(1), key: z.string() });
 const DeviceLocalKeyFileStoredReadSchema = createStoredReadSchema(DeviceLocalKeyFileSchema);
 
-export type DeviceLocalSecretPurpose = 'session_respawn_environment' | 'session_scheduled_wakes' | 'execution_run_worker_update' | 'execution_run_state' | 'usage_accounting_capture' | 'agent_state_request_settlement' | 'project_open_receipt' | 'backup_vault_repository_password' | 'workflow_run_birth';
+export type DeviceLocalSecretPurpose = 'session_respawn_environment' | 'session_scheduled_wakes' | 'execution_run_worker_update' | 'execution_run_state' | 'execution_run_transcript' | 'usage_accounting_capture' | 'agent_state_request_settlement' | 'project_open_receipt' | 'backup_vault_repository_password' | 'workflow_run_birth';
 export type DeviceLocalOpaqueIdentityPurpose =
   'external_session_transcript_refresh_cursor' | 'usage_accounting_identity';
 export type DeviceLocalDerivedSecretKeyPurpose =
@@ -192,9 +192,13 @@ export async function readOrCreateDeviceLocalSecretStorage(input: DeviceLocalSec
   }
 }
 
+export async function readExistingDeviceLocalSecretStorage(path: string): Promise<DeviceLocalSecretStorage> {
+  return createStorage(parseKeyFile(await readPrivateBearerFile(path), path));
+}
+
 async function openDeviceLocalSecretStorage(input: DeviceLocalSecretStorageInput): Promise<DeviceLocalSecretStorage> {
   try {
-    return createStorage(parseKeyFile(await readPrivateBearerFile(input.path), input.path));
+    return await readExistingDeviceLocalSecretStorage(input.path);
   } catch (error) {
     if (!isMissingFileError(error)) throw error;
   }

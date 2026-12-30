@@ -1,7 +1,8 @@
 import * as React from 'react';
 
 import { createUiProjectAccountRowsClient } from '@/sync/api/projects/projectAccountRowsClient';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useActiveServerAccountScope, useProjectAccountRows } from '@/sync/domains/state/storage';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { ProjectAccountRowsSnapshot } from '@/sync/store/domains/projectAccountRows';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
@@ -19,6 +20,21 @@ export async function withAddressedProjectCheckoutRows<T>(lifetime: ServerAccoun
             return await read(createUiProjectAccountRowsClient(account), request.signal);
         } finally { account.dispose(); }
     } finally { request.dispose(); retirement.dispose(); }
+}
+
+/** Read the census for an admitted scope without subscribing to a different active Home's rows. */
+export function useProjectCheckoutCensus<T>(
+    scope: ServerAccountScope | null,
+    lifetime: ServerAccountScopeLifetime | null,
+    select: (census: Readonly<{ snapshot: ProjectAccountRowsSnapshot | null; pending: boolean }>) => T,
+): T {
+    const activeScope = useActiveServerAccountScope(undefined, scope !== null);
+    const active = areServerAccountScopesEqual(activeScope, scope);
+    const activeCensus = useProjectAccountRows(snapshot => select({
+        snapshot, pending: snapshot === null || snapshot.status === 'idle' || snapshot.status === 'loading',
+    }), active);
+    const { result } = useAddressedProjectCheckoutCensus(active ? null : lifetime);
+    return active ? activeCensus : select({ snapshot: result?.snapshot ?? null, pending: lifetime !== null && result === null });
 }
 
 function readAddressedProjectCheckoutCensus(lifetime: ServerAccountScopeLifetime, signal: AbortSignal) {

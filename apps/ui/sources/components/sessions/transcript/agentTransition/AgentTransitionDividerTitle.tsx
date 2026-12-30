@@ -119,7 +119,9 @@ export function buildAgentTransitionTitleParts(params: Readonly<{
  * WIDTH is a hierarchy decision. The chip cannot always hold the sentence on a
  * phone, and the two Agents are the only part of it that carries information —
  * so the prose yields first and the names survive, instead of the previous
- * single run whose tail ellipsis hid the destination Agent entirely.
+ * single run whose tail ellipsis hid the destination Agent entirely. The word
+ * between the two Agents says which one it was and which one it is now, so it
+ * stays whole with them.
  */
 export function AgentTransitionDividerTitle(props: Readonly<{
     testID?: string;
@@ -134,7 +136,11 @@ export function AgentTransitionDividerTitle(props: Readonly<{
                 ? (
                     <Text
                         key={`prose-${index}`}
-                        style={[styles.prose, { color: theme.colors.text.secondary }]}
+                        style={[
+                            styles.prose,
+                            props.parts[index - 1]?.kind === 'agent' && props.parts[index + 1]?.kind === 'agent' ? styles.connector : null,
+                            { color: theme.colors.text.secondary },
+                        ]}
                         numberOfLines={1}
                     >
                         {part.text}
@@ -177,11 +183,14 @@ const styles = StyleSheet.create((_theme) => ({
         ...TRANSCRIPT_SEPARATOR_TITLE_TEXT_STYLE,
         minWidth: 0,
         // The prose is the part of the sentence a reader can lose and still know
-        // what the boundary is, so it absorbs almost the whole deficit before an
-        // Agent's name gives up a single character. Yoga weighs shrink by
-        // basis × factor, so the longer clause also yields before the shorter
-        // connector — one ellipsis, at the front, where the words are filler.
-        flexShrink: 20,
+        // what the boundary is, so it absorbs the whole deficit before an Agent's
+        // name gives up a pixel: one missing pixel already costs a name its last
+        // letters to the ellipsis, so the factor leaves less than the layout can
+        // resolve. Only when no prose is left do the names share the rest.
+        flexShrink: 1_000_000,
+    },
+    connector: {
+        flexShrink: 0,
     },
     agent: {
         flexDirection: 'row',

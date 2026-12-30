@@ -116,7 +116,7 @@ describe('workspace navigation delivery of shared tab records', () => {
         stored = sharedRecord('account'); version++;
         const readsBefore = reads;
         await act(async () => { await dispatchKvBatchUpdate({ kvUpdate: { changes: [{ key: 'workspace:tabs:v1', value: null, version }] },
-            credentials, shouldContinue: () => true, applyTodoSocketUpdates: async () => {}, invalidateTodosSync: () => {}, log: { log: () => {} } }); });
+            credentials, shouldContinue: () => true }); });
         await vi.waitFor(() => expect(reads).toBe(readsBefore + 1));
         await act(async () => {});
 

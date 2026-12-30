@@ -32,6 +32,7 @@ import { createConnectedPurposeCatalogHttpBoundary } from '@/dev/testkit/harness
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { answerVoiceRealtimePreparationHttpRequest } from '@/dev/testkit/harness/voiceRealtimePreparationHttpBoundary';
 import { createSessionFixture } from '@/dev/testkit';
+import * as surfaceTarget from '@/components/voice/surface/useVoiceSurfaceTargetState';
 import { createPlainSessionByIdResponseFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES } from '@/voice/registry/generatedBundledVoiceRuntimeEntries';
@@ -188,10 +189,18 @@ function transport() {
             await waitForTestEvent(lifecycle!.subscribe, lifecycle!.getSnapshot, value => value.status === 'error');
             expect(lifecycle?.getSnapshot().status).toBe('error');
         },
-        async startOutput() {
-            peers.at(-1)!.channel.message(JSON.stringify({ type: 'output_audio_buffer.started', event_id: 'brief-output-started', response_id: 'brief-response' }));
+        async startOutput(id = 'brief-response') {
+            const channel = peers.at(-1)!.channel;
+            channel.message(JSON.stringify({ type: 'response.created', event_id: `${id}-created`, response: { id, status: 'in_progress' } }));
+            channel.message(JSON.stringify({ type: 'output_audio_buffer.started', event_id: `${id}-output-started`, response_id: id }));
             await waitForTestEvent(lifecycle!.subscribe, lifecycle!.getSnapshot, value => value.mode === 'speaking');
             expect(lifecycle?.getSnapshot().mode).toBe('speaking');
+        },
+        async finishOutput(id = 'brief-response') {
+            const channel = peers.at(-1)!.channel;
+            channel.message(JSON.stringify({ type: 'response.done', event_id: `${id}-done`, response: { id, status: 'completed', output: [] } }));
+            channel.message(JSON.stringify({ type: 'output_audio_buffer.stopped', event_id: `${id}-output-stopped`, response_id: id }));
+            await waitForTestEvent(lifecycle!.subscribe, lifecycle!.getSnapshot, value => value.mode !== 'speaking');
         },
     };
 }
@@ -711,10 +720,12 @@ describe('mounted Voice Brief request', () => {
             expect(message.messagePublications).toBeGreaterThan(0);
             const attention = await capture('new permission request', async () => {
                 const target = storage.getState().sessions[targetId]!;
+                const now = Date.now();
                 const changed = { ...target, viewer: undefined, agentStateVersion: target.agentStateVersion + 1,
+                    active: true, activeAt: now, pendingRequestObservedAt: now,
                     pendingPermissionRequestCount: 1, pendingVersion: (target.pendingVersion ?? 0) + 1,
-                    updatedAt: Date.now(), agentState: { requests: {
-                        req_1: { tool: 'Bash', kind: 'permission' as const, arguments: {}, createdAt: Date.now() },
+                    updatedAt: now, agentState: { requests: {
+                        req_1: { tool: 'Bash', kind: 'permission' as const, arguments: {}, createdAt: now },
                     }, completedRequests: {} } };
                 const next = { ...changed, viewer: createSessionOwnerViewerFixture(changed) };
                 const record = SessionCurrentProjectionRecordV1Schema.parse({ ...createPlainSessionByIdResponseFixture(next).session, viewer: next.viewer });
@@ -738,7 +749,7 @@ describe('mounted Voice Brief request', () => {
             expect(message.metadataRowsRead).toBeLessThanOrEqual(1);
             expect(message.replacedCandidates).toBeLessThanOrEqual(1);
             expect(message.targetCandidateSeq).toBe(message.targetSessionSeq);
-            expect(attention).toMatchObject({ sourceCensus: sessionCount, candidates: sessionCount, needsYou: 1 });
+            expect(attention).toMatchObject({ sourceCensus: sessionCount, candidates: sessionCount, inboxNeedsYou: 1, needsYou: 1 });
             expect(attention.overviewRowsRead).toBeLessThanOrEqual(1);
             expect(attention.metadataRowsRead).toBeLessThanOrEqual(1);
             expect(attention.replacedCandidates).toBeLessThanOrEqual(1);
@@ -940,6 +951,25 @@ describe('mounted Voice Brief request', () => {
         await pressBriefControl('voice-brief.close');
         await waitForTestEvent(screen!.subscribe, () => expect(screen?.findByTestId('voice-brief')).toBeNull());
         expect(lifecycle?.getSnapshot().status).toBe('connected');
+    });
+
+    it('keeps a later answer speaking when Stop comes from the earlier Brief', async () => {
+        const speech = await installTransport();
+        await selectService();
+        void lifecycle?.toggle(null);
+        await speech.connect();
+        screen = await renderScreen(renderHome());
+        await act(async () => { executeVoiceBriefOperation('request'); });
+        await speech.waitForSpoken();
+        await act(async () => speech.startOutput());
+        expect(screen.findByTestId('voice-brief.stop')).toBeTruthy();
+        await act(async () => speech.finishOutput());
+        await act(async () => speech.startOutput('later-answer'));
+        expect(executeVoiceBriefOperation('stop', { expectedAttemptId: getVoiceSessionAttemptId()! }))
+            .toEqual({ ok: false, errorCode: 'voice_brief_stop_unavailable' });
+        expect(screen.findByTestId('voice-brief.stop')).toBeNull();
+        expect(speech.interrupted).toHaveLength(0);
+        expect(lifecycle?.getSnapshot().mode).toBe('speaking');
     });
 
     it('renders real Inbox identities through the Brief projection and opens their exact Home destinations', async () => {
@@ -1156,7 +1186,7 @@ describe('mounted Voice Brief request', () => {
         expect(JSON.parse(context![1]!)).toMatchObject({
             counts: { needs_you: 1 },
             items: [expect.objectContaining({ category: 'needs_you', title: 'Review queued deployment',
-                reason: t('session.pendingMessages.deliveryBlockedReasons.unknown') })],
+                reason: t('inbox.messageMaybeNotArrived') })],
         });
         expect(speech.spoken).toEqual([t('voiceMoments.briefMe')]);
         vi.mocked(router.push).mockReset();
@@ -1259,9 +1289,17 @@ describe('mounted Voice Brief request', () => {
         await selectService();
         void lifecycle?.toggle(null);
         await speech.connect();
-        await openBrief();
+        const extraTargetResolution = vi.spyOn(surfaceTarget, 'useVoiceSurfaceTargetState');
+        try {
+            await openBrief();
+            expect(extraTargetResolution).not.toHaveBeenCalled();
+        } finally {
+            extraTargetResolution.mockRestore();
+        }
         const attemptId = getVoiceSessionAttemptId();
         await speech.waitForSpoken();
+        await act(async () => speech.startOutput('initial-brief'));
+        await act(async () => speech.finishOutput('initial-brief'));
         let outcome;
         const decoded = decodeVoiceAssistantActions([{ t: 'requestVoiceBrief', args: { clientId: 'voice-client', expectedAttemptId: 'brief-request' } }]);
         expect(decoded.invalidActionBlock).toBeUndefined();
@@ -1278,6 +1316,7 @@ describe('mounted Voice Brief request', () => {
         expect(outcome).toEqual({ ok: true, result: { status: 'waiting', attemptId } });
         await speech.waitForInterrupted();
         expect(lifecycle?.getSnapshot().status).toBe('connected');
+        expect(getVoiceSessionAttemptId()).toBe(attemptId);
         expect(executeVoiceBriefOperation('retry')).toEqual({ ok: false, errorCode: 'voice_brief_not_retryable' });
         await screen!.unmount(); screen = null;
         // Request now navigates to Home; non-request controls still require their mounted owner.

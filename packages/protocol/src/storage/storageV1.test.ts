@@ -23,6 +23,15 @@ const summary: HappierStorageSummaryV1 = {
 };
 
 describe('storage V1 contract', () => {
+  it('distinguishes a checked-out branch, a detached checkout, and an older Worktree row', () => {
+    const worktree = { ...item, categoryId: 'worktrees', kind: 'worktree' };
+    for (const worktreeBranch of ['feature/storage', null]) {
+      const row = { ...worktree, worktreeBranch };
+      expect(StorageItemV1Schema.parse(row)).toEqual(row);
+    }
+    expect(StorageItemV1Schema.parse(worktree)).toEqual(worktree);
+    expect(StorageItemV1Schema.safeParse({ ...worktree, worktreeBranch: '' }).success).toBe(false);
+  });
   it('defaults automatic Agent session cleanup off and admits only positive per-Agent periods', () => {
     expect(storage.MachineStoragePolicyV1Schema.parse({}).agentSessionCleanup).toEqual({});
     const agentSessionCleanup = { codex: { olderThanDays: 90 } };

@@ -7,6 +7,7 @@ import { createMachineFixture, createPlainMachineRowFixture, renderScreen, stand
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { getLanguageDisplayNameForCode } from '@/constants/Languages';
 import { t } from '@/text';
 import { DaemonVoiceInferenceModelStatusSchema, DaemonVoiceInferenceModelsListResponseSchema,
     DaemonVoiceInferenceModelsStatusResponseSchema } from '@happier-dev/protocol/daemon/voiceInference';
@@ -120,6 +121,9 @@ describe('LocalNeuralTtsSettings (web)', () => {
         expect(daemonModelSections).toHaveLength(1);
         expect(daemonModelSections[0]?.props.packId).toBe('kokoro-82m-v1.0-onnx-q8-wasm');
         expect(daemonModelSections[0]?.props.kind).toBe('tts_sherpa');
+        const voiceMenu = tree.root.findAllByType(DropdownMenu).find(node =>
+            node.props.itemTrigger?.title === t('settingsVoice.local.kokoro.voice.titleWeb'));
+        expect(voiceMenu?.props.itemTrigger?.subtitle).toBe(getLanguageDisplayNameForCode('en'));
         expect(tree.root.findAll((node) => node.props?.title === t('settingsVoice.local.kokoro.model.title'))).toHaveLength(0);
         expect(tree.root.findAll((node) => node.props?.title === t('settingsVoice.local.kokoro.web.cache.title'))).toHaveLength(0);
         expect(tree.root.findAll((node) => node.props?.title === t('settingsVoice.local.kokoro.runtime.title'))).toHaveLength(0);

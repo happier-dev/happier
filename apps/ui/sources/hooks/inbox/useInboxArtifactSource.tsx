@@ -9,11 +9,13 @@ import { isArtifactInventoryLoaded, type ArtifactInventorySelection } from '@/sy
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { countInboxArtifactRows, INBOX_NOTICE_ARTIFACT_KINDS, projectInboxArtifactItems, type InboxArtifactItems } from '@/sync/domains/artifacts/inboxArtifacts';
 import { BADGE_COUNT_MAX } from '@/components/ui/navigation/tabBadge/tabBadgeModel';
+import { useFailedApprovalDismissal } from '@/components/tools/shell/approvals/failedApprovalDismissal';
 import { useStorage, useArtifactsLoaded, useInboxArtifactBodyHydration } from '@/sync/domains/state/storage';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { ListedOpenApproval } from '@/sync/domains/artifacts/approvalArtifactAdmission';
 import { InboxOtherHomeApprovalReaders, type InboxOtherHomeApprovalRead } from './useInboxOtherHomeApprovals';
+import { useExpectedHealthActionOperations } from '@/sync/domains/actionOperations/useActionOperations';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 
 export type InboxArtifactSource = Readonly<{
@@ -57,16 +59,20 @@ function SourceProvider(props: Readonly<{ children: React.ReactNode }>) {
     const order = useStorage(state => state.artifactInboxOrder);
     const incomplete = useStorage(state => state.artifactIncompleteInboxArtifacts);
     const scope = useStorage(state => state.profileScope);
+    const healthOperations = useExpectedHealthActionOperations(scope);
     // The list leaves out the notice about this device's own sign-in, so the count does too.
     const token = useOptionalAuth()?.credentials?.token;
     const ownSignInId = React.useMemo(() => token ? readOwnSignInId(token) : null, [token]);
+    // A failed step put away on its Session's card, or here, is put away in both places.
+    const { dismissed: dismissedReceipts } = useFailedApprovalDismissal();
     // A page that changes no list member republishes none of the lists (nor the value when nothing moved).
     const published = React.useRef<InboxArtifactItems | null>(null);
     const [boundaryRevision, refreshBoundary] = React.useReducer((revision: number) => revision + 1, 0);
     const items = React.useMemo(() => {
-        published.current = projectInboxArtifactItems(order, scope?.accountId, published.current, ownSignInId);
+        published.current = projectInboxArtifactItems(order, scope?.accountId, published.current, ownSignInId,
+            scope && healthOperations.length ? { scope, operations: healthOperations } : undefined, dismissedReceipts);
         return published.current;
-    }, [order, scope?.accountId, ownSignInId, boundaryRevision, presented]);
+    }, [order, scope, ownSignInId, dismissedReceipts, boundaryRevision, presented, healthOperations]);
     useActivityBoundaryRefresh(presented ? items.nextBoundaryMs : null, refreshBoundary);
     const exhausted = useArtifactsLoaded('inboxOpen');
     const loaded = useStorage(state => state.isDataReady && isArtifactInventoryLoaded(state, 'inboxOpen'));
@@ -85,9 +91,9 @@ function SourceProvider(props: Readonly<{ children: React.ReactNode }>) {
     const accountId = scope?.accountId;
     const countWindow = React.useMemo(() => ({
         isSatisfied: (read: readonly DecryptedArtifact[]) =>
-            rowsWantedNow.current === 0 && countInboxArtifactRows(read, accountId, ownSignInId) > BADGE_COUNT_MAX,
+            rowsWantedNow.current === 0 && countInboxArtifactRows(read, accountId, ownSignInId, dismissedReceipts) > BADGE_COUNT_MAX,
         readFirstPageLimit: () => rowsWantedNow.current === 0 ? BADGE_COUNT_MAX + 1 : undefined,
-    }), [accountId, ownSignInId]);
+    }), [accountId, ownSignInId, dismissedReceipts]);
     const onSettled = React.useCallback((outcome: 'success' | 'failed') => {
         if (outcome === 'success') setSettledWindowScope(scope);
     }, [scope]);
@@ -117,14 +123,18 @@ function SourceProvider(props: Readonly<{ children: React.ReactNode }>) {
     const bodiesDue = presented && (noticeDemand > 0 || presentingApprovals);
     const bodies = useInboxArtifactBodyHydration(bodiesDue ? incomplete : NO_ARTIFACTS, scope?.serverId, scope?.accountId,
         presentingApprovals, { retainedRows: bodiesDue ? items.artifacts : NO_ARTIFACTS });
+    // Only its body says whether a Run's own row tells a failed step, so the badge asks for these few too.
+    const receiptBodies = useInboxArtifactBodyHydration(readsAdmitted ? items.unreadReceipts : NO_ARTIFACTS,
+        scope?.serverId, scope?.accountId);
     const bodiesComplete = (!bodiesDue || items.unreadNoticeBodies === 0)
         && (!presentingApprovals || items.unreadApprovalBodies === 0);
-    const phase: InboxArtifactSource['phase'] = inventory.failed || bodies.failed ? 'failed'
+    const phase: InboxArtifactSource['phase'] = inventory.failed || bodies.failed || receiptBodies.failed ? 'failed'
         // The badge's count is certified past its 99+ limit by the leading census window.
         : windowSatisfied && !bodies.pending && bodiesComplete ? 'current'
-        : (!exhausted && (rowsWanted || !windowSettled)) || bodies.pending ? 'loading'
+        : (!exhausted && (rowsWanted || !windowSettled)) || bodies.pending || receiptBodies.pending ? 'loading'
         : loaded && items.complete && bodiesComplete ? 'current' : 'partial';
-    const retry = React.useCallback(() => { inventory.retry(); bodies.retry(); }, [inventory.retry, bodies.retry]);
+    const retry = React.useCallback(() => { inventory.retry(); bodies.retry(); receiptBodies.retry(); },
+        [inventory.retry, bodies.retry, receiptBodies.retry]);
     const [otherHomeDemand, setOtherHomeDemand] = React.useState(0);
     const demandOtherHomes = React.useCallback(() => {
         setOtherHomeDemand(value => value + 1);

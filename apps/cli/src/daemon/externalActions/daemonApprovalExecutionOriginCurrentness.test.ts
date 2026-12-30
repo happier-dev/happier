@@ -21,9 +21,16 @@ import {
   type ApprovalRequestV2,
 } from '@happier-dev/protocol';
 import { buildApprovalExecutionOriginV1, createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { resolveApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/executor/approvalOrigins';
 import { APPROVED_ASK_REPLAY_VERIFY_HEADER_V1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { DISCUSSION_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/idsV1';
 import { DiscussionCreateInputV1Schema } from '@happier-dev/protocol/discussions/actions';
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DeploymentDeployInputV1Schema } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
+import { WorkflowAcceptedSnapshotV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1,
+  serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { projectApprovalExecutionForObservation } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { createActionAutomationHttpPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
@@ -32,10 +39,12 @@ import { PrivateLabelReadV1Schema } from '@happier-dev/protocol/crypto/privateLa
 
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
-import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { createWorkflowActionAdmissionReader } from '../workflows/workflowActionAdmission';
+import { createWorkflowRunStorageTestkit } from '../workflows/workflowRunStorage.testkit';
 import { createDaemonApprovalExecutionOriginCurrentness, createDaemonApprovalExecutionOriginCurrentnessFromCredentials, createDaemonExternalActionTargetResolver } from './daemonExternalActionTargetResolver';
 
 const origin: ApprovalExecutionOriginV1 = {
@@ -94,6 +103,121 @@ describe('daemon approval execution-origin currentness', () => {
     const admitted = await check(accountId)(replay);
     expect({ admitted, stale }).toEqual({ admitted: true, stale: ['account_changed'] });
     expect(publish).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { scenario: 'the admitted Environment', hasOwner: true, environmentId: 'environment' },
+    { scenario: 'an older snapshot', hasOwner: false, environmentId: 'environment' },
+    { scenario: 'a different Environment', hasOwner: true, environmentId: 'other-environment' },
+  ])('replays a detached Workflow Deploy Ask for $scenario', async ({ hasOwner, environmentId }) => {
+    const actionId = DEPLOYMENT_DEPLOY_ACTION_ID_V1;
+    const runId = 'c3c4a751-00d5-4e8d-a3ab-480685ccf34b';
+    const accountId = 'workflow-requester';
+    const machineId = 'controller';
+    const serverId = 'home';
+    const artifactId = 'deploy-ask';
+    const invocationId = 'deploy-invocation';
+    const actionRequestId = `${runId}/${invocationId}/0`;
+    const owner = { kind: 'team' as const, teamId: 'admitted-team' };
+    const authorization = { admittedPermissionCeiling: 'default' as const, principal: { kind: 'host' as const } };
+    const actionInput = { serverId, environmentId: 'environment', targetLinkId: 'target', requestKey: 'deploy-occurrence' };
+    const approvedInput = DeploymentDeployInputV1Schema.parse({ ...actionInput, environmentId, expectedRevision: 1,
+      expectedTargetLinkRevision: 1, contentArtifactId: 'candidate', contentHeaderVersion: 1, contentBodyVersion: 1 });
+    const definition = { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'action', id: 'deploy', actionId, input: {} }] };
+    const acceptedSnapshot = WorkflowAcceptedSnapshotV1Schema.parse({ startedBy: 'trigger',
+      definition, authoredDefinition: definition, frozenChildren: {}, metadata: null, workDepth: 0,
+      source: { kind: 'automation', automationId: 'deploy-trigger' }, inputs: {}, machineId,
+      executionTarget: { kind: 'detached_run' },
+      workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+      origin: { kind: 'direct' }, authorization,
+      materializedLeaves: [{ sourceKey: '$root', blockId: 'deploy', kind: 'action', actionId, actionInput, selection: {},
+        authoredWorkspace: { kind: 'inherit' }, executionTarget: { kind: 'detached_run' },
+        ...(hasOwner ? { automaticDeploymentOwner: owner } : {}) }],
+    });
+    const storage = createWorkflowRunStorageTestkit({ runId, accountId, machineId,
+      origin: { kind: 'automation', automationId: 'deploy-trigger' },
+      acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot,
+      })),
+    });
+    const rootEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+      binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: 'root', sequence: '0',
+        parentRecordId: null, memberOrdinal: '0', attempt: '0' },
+      progress: { kind: 'happier.workflow-progress.v1', blockKind: 'root', logicalInvocationRecordId: 'root',
+        invocationPath: { blockId: '$root', scope: [] }, attempt: '0' },
+    }));
+    const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+      binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: invocationId, sequence: '1',
+        parentRecordId: 'root', memberOrdinal: '0', attempt: '0' },
+      progress: { kind: 'happier.workflow-progress.v1', blockKind: 'action', logicalInvocationRecordId: invocationId,
+        invocationPath: { blockId: 'deploy', scope: [] }, attempt: '0',
+        execution: { kind: 'action', actionId, actionRequestId, localInputId: 'local', input: actionInput,
+          output: { kind: 'approval_request_created', artifactId, actionId } } },
+    }));
+    await storage.execute({ operation: 'initialize', runId, expectedRevision: 0, checkpointEnvelope: '{}',
+      rootInvocation: { id: 'root', contentEnvelope: rootEnvelope } });
+    await storage.execute({ operation: 'invocations.admit', runId, parentAttempt: 0, expectedRevision: storage.run().revision,
+      checkpointEnvelope: '{}', invocations: [{ id: invocationId, sequence: '1', parentRecordId: 'root', memberOrdinal: '0', contentEnvelope }] });
+    await storage.execute({ operation: 'invocations.fact', runId, invocationId, invocationAttempt: '0',
+      expectedContentRevision: '0', expectedLifecycle: 'pending', lifecycle: 'waiting_for_approval', contentEnvelope });
+    await storage.execute({ operation: 'transition', runId, expectedRevision: storage.run().revision,
+      state: 'paused', checkpointEnvelope: '{}' });
+
+    const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(81));
+    const target = { kind: 'machine', machineId } as const;
+    const originalActionEnvelope = { v: 1 as const, target, requestId: actionRequestId, input: actionInput };
+    const externalAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+      v: 1, token: 'workflow-effective-authorization',
+      binding: { serverIdentityId: serverId, accountId, custodianAccountId: accountId, machineId,
+        installationId: 'installation', authentication: { kind: 'account', tokenEpoch: 1 }, admittedMachineRole: 'manage',
+        actionId, requestId: actionRequestId, target, workflowActionOrigin: { runId, requestId: actionRequestId },
+        accountEncryptionMode: 'plain', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope) },
+    });
+    const approvalOrigin = resolveApprovalExecutionOriginV1({ actionId, input: approvedInput, targetSessionId: null,
+      context: { surface: 'agent', authority: 'account_automation', serverId, serverIdentityId: serverId,
+        runtimeAccountId: accountId, defaultSessionMachineId: machineId, actionRequestId,
+        externalActionTarget: target, externalActionExecutionAuthorization: externalAuthorization, executionRunWorkflowRunId: runId,
+        signExternalActionApprovalInput: ({ input, target: signedTarget }) => signExternalActionApprovalInputV1({
+          authorizationToken: externalAuthorization.token, actionId, input, target: signedTarget, privateKey: keys.secretKey }),
+        callerPermissionMode: 'default', actionCaller: { kind: 'workflowRun', runId, authorization } } });
+    if (!approvalOrigin.ok) throw new Error(approvalOrigin.failureCause?.phase ?? approvalOrigin.error);
+    const executionOriginV1 = approvalOrigin.origin;
+    let request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+      createdBy: { surface: 'system' }, actionId, actionArgs: approvedInput, summary: 'Deploy',
+      executionOriginV1, approval: { flow: 'deferred', result: 'required' } });
+    const currentness = createDaemonApprovalExecutionOriginCurrentness({
+      accountId, machineId, serverId, resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId: serverId }),
+      resolveTarget: async ({ target }) => target ?? null, isAccountCurrent: async () => true,
+      listAccountApiTokens: async () => ({ tokens: [] }),
+      externalActionMachinePublicKey: keys.publicKey,
+      verifyExternalExecutionAuthorization: async () => true,
+      readWorkflowActionAdmission: createWorkflowActionAdmissionReader({
+        storage, nativeAccountId: accountId, resolveEncryption: async () => ({ witness: { mode: 'plain' } }),
+      }),
+    });
+    // Stop at the native Deployment provider boundary after capturing the replay's admitted context.
+    const prepareDeploymentAction = vi.fn<NonNullable<ActionExecutorDeps['prepareDeploymentAction']>>(async () =>
+      ({ ok: false, errorCode: 'deployment_unavailable', error: 'deployment_unavailable' }));
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), isApprovalExecutionOriginCurrent: currentness,
+      actionAutomations: createEmptyActionAutomationPort(accountId), prepareDeploymentAction, approvalsGet: async () => request,
+      approvalsUpdate: async ({ request: next }) => {
+        const transition = decideApprovalRequestTransition(request, next);
+        if (!transition.ok) return transition;
+        request = ApprovalRequestV2Schema.parse(next);
+        return { ok: true };
+      },
+    });
+    const result = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' },
+      { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: accountId,
+        serverId, serverIdentityId: serverId });
+    if (environmentId !== actionInput.environmentId) {
+      expect(result).toMatchObject({ ok: false, errorCode: 'approval_stale', effectAttempted: false });
+      expect(prepareDeploymentAction).not.toHaveBeenCalled();
+      return;
+    }
+    expect(request, JSON.stringify(result)).toMatchObject({ status: 'failed', execution: { ok: false, errorCode: 'deployment_unavailable' } });
+    expect(prepareDeploymentAction.mock.calls.map(([prepared]) => prepared.context.automaticDeploymentOwner))
+      .toEqual([hasOwner ? { environmentId, owner } : undefined]);
   });
 
   it('authenticates the retained publisher identity with the original signed plugin permission request', async () => {
@@ -158,6 +282,54 @@ describe('daemon approval execution-origin currentness', () => {
       accountId: 'account-1', machineId: 'machine-1', ...changed }, reportStale: value => reasons.push(value) })).toBe(false);
     expect(reasons).toEqual([reason]);
   });
+
+  it('replays a guest Archive on the exact placement verified by Home without the guest owner key', async () => {
+    const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(58));
+    const actionId = 'session.archive';
+    const accountId = 'guest-account';
+    const machineId = 'lending-machine';
+    const installationId = 'lending-installation';
+    const homeId = 'home-1';
+    const target = { kind: 'session' as const, sessionId: 'guest-target' };
+    const actionArgs = { sessionId: target.sessionId };
+    const caller = { kind: 'session' as const, sessionId: 'guest-asker', starterDepth: 0, turnDepth: 0 };
+    const sessionActionOrigin = SessionActionRpcOriginV1Schema.parse({ v: 1, caller,
+      sourceTurnId: 'source-turn', requestId: 'archive-ask', callerPermissionMode: 'default' });
+    const check = async (placementSessionId: string, homeCurrent: boolean) => {
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-archive-proof', binding: {
+        accountId, serverIdentityId: homeId, machineId, installationId, custodianAccountId: 'lender-account',
+        authentication: { kind: 'account', tokenEpoch: 1 }, actionId, requestId: sessionActionOrigin.requestId,
+        requestEnvelopeDigest: 'a'.repeat(43), target, sessionActionOrigin, sessionActionSource: { machineId, installationId },
+        sessionStopAdmission: { sessionId: placementSessionId, accountId, homeId, machineId, installationId },
+      } });
+      const executionOrigin = buildApprovalExecutionOriginV1({ actionId, input: actionArgs, targetSessionId: target.sessionId, context: {
+        surface: 'agent', authority: 'account_automation', actionCaller: caller, serverId: 'profile', serverIdentityId: homeId,
+        runtimeAccountId: accountId, actionRequestId: sessionActionOrigin.requestId, externalActionTarget: target,
+        externalActionExecutionAuthorization: authorization, callerPermissionMode: sessionActionOrigin.callerPermissionMode,
+        sessionInputSource: { sourceSessionId: caller.sessionId, sourceTurnId: sessionActionOrigin.sourceTurnId, via: 'action' },
+        signExternalActionApprovalInput: ({ input, target: signedTarget }) => signExternalActionApprovalInputV1({
+          authorizationToken: authorization.token, actionId, input, target: signedTarget, privateKey: keys.secretKey }),
+      } });
+      const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+        createdBy: { surface: 'agent', sessionId: caller.sessionId }, actionId, actionArgs, summary: 'Archive a Session',
+        executionOriginV1: executionOrigin, approval: { flow: 'deferred', result: 'required' } });
+      const currentness = createDaemonApprovalExecutionOriginCurrentness({
+        accountId, machineId, serverId: 'profile', externalActionMachinePublicKey: keys.publicKey,
+        resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId: homeId }),
+        // The lending Machine cannot open the guest's private owner metadata.
+        resolveTarget: async () => null,
+        verifyExternalExecutionAuthorization: async () => homeCurrent,
+        resolveCurrentPermissionMode: async () => 'default', isAccountCurrent: async () => true,
+        listAccountApiTokens: async () => ({ tokens: [] }),
+      });
+      return currentness({ origin: request.executionOriginV1, request });
+    };
+
+    expect(await check(target.sessionId, true)).toBe(true);
+    expect(await check('other-session', true)).toBe(false);
+    expect(await check(target.sessionId, false)).toBe(false);
+  });
+
   it.each([
     { source: 'controller', locallyTracked: false, homeCurrent: true, staleReason: null },
     { source: 'receiver', locallyTracked: true, homeCurrent: true, staleReason: null },
@@ -361,8 +533,9 @@ describe('daemon approval execution-origin currentness', () => {
     expect(publications).toEqual(kind === 'session' ? [caller.sessionId] : []);
     expect(approved).toEqual([expect.objectContaining({ actionArgs, executionOriginV1: executionOrigin,
       decision: expect.objectContaining({ authority: 'present_user', narrowedInput }) })]);
-    // Settled history drops operands the Action declares no projection for (ddbce367980).
-    expect(request).toMatchObject({ status: 'executed', actionArgs: null });
+    // Private approval history keeps the original request and the person's narrowed choice.
+    expect(request).toMatchObject({ status: 'executed', actionArgs,
+      decision: { authority: 'present_user', narrowedInput } });
   });
   it('rechecks signed ordinary Account approval without requiring descriptive PAT fields', async () => {
     const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
@@ -494,6 +667,57 @@ describe('daemon approval execution-origin currentness', () => {
     callerIsCurrent = false;
     await expect(isCurrent({ origin: sessionOrigin })).resolves.toBe(false);
   });
+  it('replays a file publish Ask from a Session using the default permission mode', async () => {
+    const target = { kind: 'machine' as const, machineId: 'machine-1' };
+    const actionId = 'artifact.publish_from_file';
+    const actionArgs = { path: 'window.png', title: 'Preview' };
+    const caller = { kind: 'session' as const, sessionId: 'asker', starterDepth: 0, turnDepth: 0 };
+    const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(59));
+    const sessionActionOrigin = SessionActionRpcOriginV1Schema.parse({
+      v: 1, caller, sourceTurnId: 'turn', requestId: 'file-ask', callerPermissionMode: null,
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+    });
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+      v: 1, token: 'home-file-proof', binding: {
+        accountId: 'account-1', custodianAccountId: 'account-1', serverIdentityId: 'home-1',
+        machineId: target.machineId, installationId: 'installation',
+        authentication: { kind: 'account', tokenEpoch: 1 }, actionId, requestId: sessionActionOrigin.requestId,
+        requestEnvelopeDigest: 'a'.repeat(43), target, sessionActionOrigin,
+        sessionActionSource: { machineId: target.machineId, installationId: 'installation' },
+      },
+    });
+    const executionOrigin = buildApprovalExecutionOriginV1({ actionId, input: actionArgs, targetSessionId: null, context: {
+      surface: 'agent', authority: 'account_automation', actionCaller: caller, serverId: 'profile', serverIdentityId: 'home-1',
+      runtimeAccountId: 'account-1', actionRequestId: sessionActionOrigin.requestId, externalActionTarget: target,
+      externalActionExecutionAuthorization: authorization, callerPermissionMode: sessionActionOrigin.callerPermissionMode,
+      causalPermissionAuthority: sessionActionOrigin.causalPermissionAuthority,
+      sessionInputSource: { sourceSessionId: caller.sessionId, sourceTurnId: sessionActionOrigin.sourceTurnId, via: 'action' },
+      signExternalActionApprovalInput: ({ input, target: signedTarget }) => signExternalActionApprovalInputV1({
+        authorizationToken: authorization.token, actionId, input, target: signedTarget, privateKey: keys.secretKey }),
+    } });
+    const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'approved', createdAtMs: 1, updatedAtMs: 2,
+      createdBy: { surface: 'agent', sessionId: caller.sessionId }, actionId, actionArgs, summary: 'Save a preview',
+      executionOriginV1: executionOrigin, approval: { flow: 'deferred', result: 'required' },
+      decision: { kind: 'approve', decidedAtMs: 2, authority: 'present_user', decidingAccountId: 'account-1' },
+    });
+    let mode: string | null = 'default';
+    const currentness = createDaemonApprovalExecutionOriginCurrentness({
+      accountId: 'account-1', machineId: target.machineId, serverId: 'profile', externalActionMachinePublicKey: keys.publicKey,
+      resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: target.machineId, serverIdentityId: 'home-1' }),
+      resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'receiver-token', encryption: null } }),
+      verifyExternalExecutionAuthorization: async () => true,
+      resolveCurrentPermissionMode: async () => mode, isAccountCurrent: async () => true,
+      listAccountApiTokens: async () => ({ tokens: [] }),
+    });
+    const reportStale = vi.fn();
+    const check = () => currentness({ origin: request.executionOriginV1, request, reportStale });
+    await expect(check(), 'the signed null mode means the default mode used at admission').resolves.toBe(true);
+    for (mode of ['read-only', null]) {
+      await expect(check()).resolves.toBe(false);
+      expect(reportStale).toHaveBeenLastCalledWith('permission_changed');
+    }
+  });
+
   it('binds an unsigned origin to its current local Home profile without conflating it with the cryptographic Home id', async () => {
     const resolveCurrentMachineExecutionOriginContext = vi.fn(async () => ({
       serverIdentityId: 'srv-cryptographic-home', machineId: 'machine-1',

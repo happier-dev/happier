@@ -1,3 +1,5 @@
+import { PROJECT_STARTER_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectStartersActionIdsV1';
+import { ProjectStarterReceiptRetryV1Schema } from '@happier-dev/protocol/projects/starters/createV1';
 import { readForeignSessionCollectorRelaySourceV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { recordFailureCause } from '@/diagnostics/recordFailureCause';
 import { logger } from '@/ui/logger';
@@ -56,7 +58,7 @@ import { runWithServerHttpBaseUrl } from "@/api/client/serverHttpBaseUrl";
 import { fetchChangesAccountId } from "@/api/changes";
 import type { RequesterSessionRuntimeContext } from "@/daemon/sessionEncryption/requesterSessionCredentials";
 import { isGuestApiTokenActionCustody, projectInstalledCredentialsForCall, readRequesterDeploymentArtifactStore, startsOnComputerSignIn } from "@/daemon/sessionEncryption/requesterAccountActionProjection";
-import { readRequesterAccountActionContext, rebindRequesterAccountActionContext, settleRequesterActionCleanup, type RequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
+import { readRequesterAccountActionContext, readRestrictedProjectCopySourceSeal, rebindRequesterAccountActionContext, settleRequesterActionCleanup, type RequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
 import { withAgentPreflightCatalog } from '@/capabilities/probes/withAgentPreflightCatalog';
 import { modelCatalogUnavailable, readNativeExecutionRunOfferedModel } from '@/agent/runtime/bridges/executionRun/structuredOutputAdmission';
 import { resolveExecutionRunRuntimeBackendId } from '@/agent/runtime/bridges/executionRun/backendTargets';
@@ -863,8 +865,8 @@ resolveServerFeaturesSnapshot?: () =>
           return observe ? (context: ActionExecutorContext) => observe(withDeploymentIngress(context)) : undefined;
         }, readOperation: (operationId: string, context: ActionExecutorContext) => apiMachineForSessions.readRestorePreparation({
           operationId, context: withDeploymentIngress(context),
-        }), readBackupOperations: (target, context) => apiMachineForSessions.readDeploymentBackupOperations({
-          target, context: withDeploymentIngress(context),
+        }), readBackupOperations: (target, context, admittedEnvironment) => apiMachineForSessions.readDeploymentBackupOperations({
+          target, context: withDeploymentIngress(context), admittedEnvironment,
         }), acquireUpload: (input, context) => apiMachineForSessions.acquireDeploymentRestoreUpload(input,
           withDeploymentIngress(context)) } : {}),
         ...(requesterAccountContext ? { savedSecretOperationContext: requesterAccountContext.savedSecretOperationContext }
@@ -918,10 +920,11 @@ resolveServerFeaturesSnapshot?: () =>
           && sameStoredCredentials(custodyCredentials, runtime.credentials) && await runtime.isCurrent?.());
       };
       const observeRecordedApprovalExecution = (args: RecordedApprovalExecutionObservationArgs): Promise<ActionExecuteResult> => executor.observeRecordedApprovalExecution(args);
-      const invocationApprovalCurrentness = requesterAccountContext
+      const invocationApprovalCurrentness = requesterAccountContext || (requesterRuntime && executionContext?.requesterApprovalDecision)
         ? createDaemonApprovalExecutionOriginCurrentnessFromCredentials({
             credentials, machineId: params.machineId, serverId: params.serverId,
-            serverApiUrl: requesterAccountContext.serverHttpBaseUrl, isSessionCallerCurrent,
+            serverApiUrl: requesterAccountContext?.serverHttpBaseUrl ?? requesterRuntime?.bootstrap.serverHttpBaseUrl ?? params.serverBaseUrl,
+            isSessionCallerCurrent,
             ...(params.resolveServerFeaturesSnapshot
               ? { resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot } : {}),
           })
@@ -981,7 +984,9 @@ resolveServerFeaturesSnapshot?: () =>
       // The deciding requester's own App carried this one Ask's key inside the call sealed to this installation.
       const openedAsk = actionId === 'approval.request.decide' && requesterAccountContext?.accountEncryptionCurrentness.mode === 'e2ee'
         ? readCarriedOpenedAsk(input) : undefined;
-      const decisionApprovalStore = actionId === 'approval.request.decide'
+      const retainedApprovalStore = !requesterAccountContext
+        ? await requesterRuntime?.bootstrap.readOwnApprovalStore?.(params.resolveServerFeaturesSnapshot) : undefined;
+      const decisionApprovalStore = retainedApprovalStore ?? (actionId === 'approval.request.decide'
         && (requesterAccountContext || externalActionContributedApprovalReplay)
         ? createCliApprovalsArtifactStore({ credentials, serverId: params.serverId,
             ...(openedAsk ? { openedAsk } : {}),
@@ -989,7 +994,7 @@ resolveServerFeaturesSnapshot?: () =>
             serverHttpBaseUrl: requesterAccountContext?.serverHttpBaseUrl ?? params.serverBaseUrl,
             operationContext: requesterAccountContext?.savedSecretOperationContext,
             resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot,
-            retainTargetDecisionBasis: true }) : undefined;
+            retainTargetDecisionBasis: true }) : undefined);
       const invocationContributedApprovalReplay = requesterAccountContext || externalActionContributedApprovalReplay
         ? createDaemonExternalActionContributedApprovalReplay({ credentials,
             ...(decisionApprovalStore ? { targetActionApprovals: decisionApprovalStore } : {}),
@@ -1389,6 +1394,8 @@ resolveServerFeaturesSnapshot?: () =>
         usageHistoryPort,
         consumeConnectedServiceRecoveryCredit,
         readHostedSessionMetadata,
+        ...(requesterRuntime?.resolveExactSessionEncryptionMaterial
+          ? { resolveExactSessionEncryptionMaterial: requesterRuntime.resolveExactSessionEncryptionMaterial } : {}),
         ...(observeGuardApprovalActivity ? { observeHostActionExecution: observeGuardApprovalActivity } : {}),
         ...(decisionApprovalStore ? { decisionApprovalStore } : {}),
         readRequesterWorkspaceScope: async () => {
@@ -1525,6 +1532,15 @@ resolveServerFeaturesSnapshot?: () =>
           }, ...(moveExecutor ? { execute: operation => moveExecutor.execute('projects.service.relocate', request.input, operation) } : {}) });
         } } : {}),
         prepareHostReviewedChildren: async request => {
+          if (request.actionId === PROJECT_STARTER_CREATE_ACTION_ID_V1) {
+            const retry = ProjectStarterReceiptRetryV1Schema.safeParse(request.input).data;
+            if (retry) {
+              const ingress = resolveRequesterIngress(request.context);
+              const prepared = await apiMachineForSessions?.prepareStarterReceiptRetry(retry, ingress ?? request.context,
+                request.context.runtimeAccountId);
+              return prepared || { ok: false as const, errorCode: 'action_operation_unavailable', error: 'action_operation_unavailable' };
+            }
+          }
           if (request.actionId === 'localServices.actions.restartManaged') {
             const ingress = resolveRequesterIngress(request.context);
             await localServicesActionFeatureGate.refresh();
@@ -1898,20 +1914,13 @@ resolveServerFeaturesSnapshot?: () =>
                         verifyMachineAdmissionCurrent: ingress.verifyMachineAdmissionCurrent } : {}) } });
                 },
                 machineSetupApply: async request => {
-                  const target = request.input.targets[0];
-                  if (request.input.targets.length !== 1 || !target || target.machineId !== params.machineId
-                    || request.input.machineId !== target.machineId || request.input.homeId !== target.homeId) {
-                    return { ok: false as const, errorCode: 'target_mismatch', error: 'target_mismatch' };
-                  }
-                  const origin = await params.resolveCurrentMachineExecutionOriginContext?.(request.signal ?? request.context.signal);
-                  if (!origin || !externalActionInstallationIdentity || origin.machineId !== params.machineId)
-                    return { ok: false as const, errorCode: 'target_unavailable', error: 'target_unavailable' };
-                  const ingress = resolveRequesterIngress(request.context);
-                  const { createMachineSetupAction } = await import('@/machines/setup/machineSetupAction');
-                  return createMachineSetupAction({ apiMachine: apiMachineForSessions, machineId: params.machineId,
-                    homeId: origin.serverIdentityId, installation: externalActionInstallationIdentity, ownerRemainder, ingress })({ ...request, input: target,
-                      context: { ...request.context, ...(ingress?.machineAdmission ? { machineAdmission: ingress.machineAdmission,
-                        verifyMachineAdmissionCurrent: ingress.verifyMachineAdmissionCurrent } : {}) } });
+                  const { createInstalledMachineSetupApply } = await import('@/machines/setup/machineSetupAction');
+                  return createInstalledMachineSetupApply({ apiMachine: apiMachineForSessions, machineId: params.machineId,
+                    installation: externalActionInstallationIdentity, ownerRemainder, resolveIngress: resolveRequesterIngress,
+                    resolveHomeId: async signal => {
+                      const origin = await params.resolveCurrentMachineExecutionOriginContext?.(signal);
+                      return origin?.machineId === params.machineId ? origin.serverIdentityId : undefined;
+                    } })(request);
                 },
                 machineServiceAction: request => apiMachineForSessions.executeMachineServiceAction(request),
                 // Same receiving lifecycle owner as the startup factory; never re-enter Machine RPC,
@@ -1927,7 +1936,11 @@ resolveServerFeaturesSnapshot?: () =>
                   if (!ingress?.machineAdmission || !ingress.verifyMachineAdmissionCurrent) {
                     return { kind: 'refused', code: 'machine_admission_required' };
                   }
-                  return await apiMachineForSessions.callProjectOpen({ input, rpcContext: ingress,
+                  const authorization = context.externalActionExecutionAuthorization;
+                  const rpcContext = readRestrictedProjectCopySourceSeal(authorization)
+                    ? { ...ingress, callerInputAuthorization: authorization }
+                    : ingress;
+                  return await apiMachineForSessions.callProjectOpen({ input, rpcContext,
                     context: { ...context, machineAdmission: ingress.machineAdmission,
                       verifyMachineAdmissionCurrent: ingress.verifyMachineAdmissionCurrent } });
                 },

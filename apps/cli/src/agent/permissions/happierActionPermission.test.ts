@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import type { ActionId } from '@happier-dev/protocol';
+import { ReviewVerificationScopeV1Schema, type ReviewVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
+import { readToolPermissionFacts, resolveImmediateToolPermission, type ToolPermissionCallContext } from './providerEnforced/immediatePolicy';
 import { createHappierActionIngressExecutor } from './happierActionPermission';
 
 const callerSession = { sessionId: 'caller-session', serverId: 'home' };
@@ -10,6 +12,89 @@ const ownSessionControls = [
   ['session.goal.set', { objective: 'Review the patch' }],
   ['session.goal.clear', {}],
 ] as const;
+
+describe('Try it Action ingress', () => {
+  const view = { browserSessionId: callerSession.sessionId, viewId: 'attempt-view' };
+  const scope = { reviewId: 'review', verify: true as const,
+    tryIt: { browserSessionId: view.browserSessionId, viewIds: [view.viewId], origin: 'https://ledger.example.test' } };
+  const open = { ...view, kind: 'openView', commandId: 'open', platform: 'web', engineOverride: 'managed',
+    target: { kind: 'externalUrl', targetId: 'ledger', url: 'https://ledger.example.test/app' } };
+  const refused = { ok: false, errorCode: 'permission_exceeds_ceiling' };
+  function ingressFor(readScope: () => ReviewVerificationScopeV1 | undefined = () => scope) {
+    return createHappierActionIngressExecutor({
+      executor: { execute: async () => targetResult },
+      readPermission: () => ({ mode: 'read-only', witness: { causalPermissionAuthority: {
+        kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only', reviewVerification: readScope(),
+      } } }),
+      callerSession,
+    });
+  }
+
+  it('lets the admitted turn open its view and expires the exception on the next turn', async () => {
+    let current: typeof scope | undefined = scope;
+    const ingress = ingressFor(() => current);
+    expect(await ingress.execute('browser.view.open', open)).toEqual(targetResult);
+    current = undefined;
+    expect(await ingress.execute('browser.view.open', open)).toMatchObject(refused);
+  });
+
+  it('reloads only the admitted Try it view', async () => {
+    const ingress = ingressFor();
+    expect(await ingress.execute('browser.automation.reload', view)).toEqual(targetResult);
+    expect(await ingress.execute('browser.automation.reload', { ...view, viewId: 'other-attempt' })).toMatchObject(refused);
+  });
+
+  it.each(['browser.view.list', 'browser.recording.status', 'browser.diagnostics.snapshot'] as const)(
+    'retains the ordinary read-only Action %s during Try it', async actionId => {
+      expect(await ingressFor().execute(actionId, view)).toEqual(targetResult);
+    },
+  );
+
+  it('keeps Browser effects inside the admitted attempt and preserves the workspace ceiling', async () => {
+    const ingress = ingressFor();
+    expect(await ingress.execute('browser.automation.check', { ...view })).toEqual(targetResult);
+    expect(await ingress.execute('browser.view.open', { ...open, viewId: 'other-attempt' })).toMatchObject(refused);
+    expect(await ingress.execute('browser.view.open', { ...open, target: { ...open.target, url: 'https://other.example.test' } })).toMatchObject(refused);
+    expect(await ingress.execute('browser.view.open', { ...open, currentUrl: 'https://other.example.test' })).toMatchObject(refused);
+    expect(await ingress.execute('browser.automation.check', { ...view, browserSessionId: 'other-session' })).toMatchObject(refused);
+    expect(await ingress.execute('browser.recording.stop', { recordingId: 'recording' })).toMatchObject({
+      ...refused, error: expect.stringContaining('Pass expectedView with the recording view’s browserSessionId and viewId.'),
+    });
+    expect(await ingress.execute('browser.diagnostics.eval', view)).toMatchObject(refused);
+    expect(await ingress.execute('scm.suggestion.apply', { path: '/repo/file', content: 'changed' })).toMatchObject(refused);
+    expect(await ingress.execute('reviews.comments.setDisposition', { reviewId: scope.reviewId, disposition: 'suggest_fix' })).toMatchObject(refused);
+  });
+  it('confines locator repair to its admitted Browser and preserves the native read-only ceiling', async () => {
+    const repair = ReviewVerificationScopeV1Schema.parse({ verify: true,
+      tryIt: { browserSessionId: view.browserSessionId, viewIds: [view.viewId], profileIdsByView: { [view.viewId]: 'saved' } } });
+    const ingress = ingressFor(() => repair);
+    const repairOpen = { ...open, profileId: 'saved', target: { ...open.target, url: 'http://localhost:3000/test' } };
+    expect(await ingress.execute('browser.view.open', repairOpen)).toEqual(targetResult);
+    for (const actionId of ['browser.automation.click', 'browser.automation.check'] as const) {
+      expect(await ingress.execute(actionId, view)).toEqual(targetResult);
+      expect(await ingress.execute(actionId, { ...view, viewId: 'another-view' })).toMatchObject(refused);
+      expect(await ingress.execute(actionId, { ...view, browserSessionId: 'another-session' })).toMatchObject(refused);
+      expect(await ingress.execute(actionId, { ...view, viewerId: 'another-viewer' })).toMatchObject(refused);
+    }
+    expect(await ingress.execute('browser.view.open', { ...repairOpen, openerViewId: 'opener' })).toMatchObject(refused);
+    expect(await ingress.execute('browser.view.open', { ...repairOpen, profileId: 'another-profile' })).toMatchObject(refused);
+    expect(await ingress.execute('browser.recording.start', { ...view, captureKind: 'cdpScreencast' })).toMatchObject(refused);
+    expect(await ingress.execute('reviews.comments.setDisposition', { reviewId: scope.reviewId, disposition: 'suggest_fix' })).toMatchObject(refused);
+
+    for (const [toolName, toolInput, origin] of [
+      ['Bash', { command: 'touch changed.txt' }, 'host_acp_terminal'],
+      ['writeTextFile', { path: '/repo/file', content: 'changed' }, 'host_acp_fs_write'],
+    ] as const) {
+      const context: ToolPermissionCallContext = { origin, causalPermissionAuthority: {
+        kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only', reviewVerification: repair,
+      } };
+      const facts = readToolPermissionFacts({ toolName, context, currentMode: 'default', readMcpToolContext: () => null });
+      expect(resolveImmediateToolPermission({ toolName, toolInput, context, facts })).toMatchObject({
+        decision: 'denied', reasonCode: 'permission_exceeds_ceiling',
+      });
+    }
+  });
+});
 
 describe('Happier Action ingress in native Plan', () => {
   it('lets a host-admitted verifier only suggest a disposition for findings of its Review', async () => {
@@ -34,7 +119,27 @@ describe('Happier Action ingress in native Plan', () => {
     }
   });
 
-  it('forwards ordinary reads and only the three caller-Session controls', async () => {
+  it('lets a fix checker reopen only a resolved finding admitted for that group, with a reason', async () => {
+    const reviewVerification = { reviewId: 'bound-review', verify: true as const, commentIds: ['fixed'] };
+    const ingress = createHappierActionIngressExecutor({
+      executor: { execute: async () => targetResult },
+      readPermission: () => ({ mode: 'read-only', witness: null, reviewVerification }),
+    });
+    const reopen = { reviewId: 'bound-review', commentId: 'fixed', expectedState: 'resolved', toState: 'open',
+      expectedServerRevision: 7, clientMutationId: 'reopen', reason: 'Retrying still duplicates the result.' };
+    expect(await ingress.execute('reviews.comments.transition', reopen)).toEqual(targetResult);
+    for (const change of [{ reviewId: 'other-review' }, { commentId: 'another-group' }, { reason: ' ' },
+      { toState: 'dismissed' }, { expectedState: 'open' }, { reviewTriageStatus: 'reject' }]) {
+      expect(await ingress.execute('reviews.comments.transition', { ...reopen, ...change }))
+        .toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+    }
+    const suggestion = { reviewId: 'bound-review', commentId: 'fixed', disposition: 'suggest_ignore' };
+    expect(await ingress.execute('reviews.comments.setDisposition', suggestion)).toEqual(targetResult);
+    expect(await ingress.execute('reviews.comments.setDisposition', { ...suggestion, commentId: 'another-group' }))
+      .toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+  });
+
+  it('forwards ordinary reads and refuses even the caller’s own mode and Goal controls', async () => {
     const ingress = createHappierActionIngressExecutor({
       executor: { execute: async () => targetResult },
       callerSession,
@@ -44,7 +149,8 @@ describe('Happier Action ingress in native Plan', () => {
 
     expect(await ingress.execute('session.transcript.get', { limit: 10 }, context)).toEqual(targetResult);
     for (const [actionId, input] of ownSessionControls) {
-      expect(await ingress.execute(actionId, input, context)).toEqual(targetResult);
+      expect(await ingress.execute(actionId, input, context))
+        .toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling', error: expect.stringContaining('wait for the person') });
       expect(await ingress.execute(actionId, { ...input, sessionId: 'other-session' }, context))
         .toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
     }
@@ -89,6 +195,19 @@ describe('a Read only or Plan member reporting to its lead', () => {
     expect(await ingress(mode, true).execute('session.message.send', { sessionId: callerSession.sessionId, message: 'Go', reply: 'none' }, own))
       .toMatchObject(refused);
   });
+});
+
+it('allows a read-only turn to enter its own Session’s Plan', async () => {
+  const ingress = createHappierActionIngressExecutor({
+    executor: { execute: async (_id, input) => ({ ok: true, result: input }) },
+    callerSession, callerIsSession: true, readPlanModeId: () => 'native-plan',
+    readPermission: () => ({ mode: 'yolo', witness: { callerPermissionMode: 'read-only' } }),
+  });
+  const input = { modeId: 'plan' };
+  const context = { defaultSessionId: callerSession.sessionId };
+  expect(await ingress.execute('session.mode.set', input, context)).toEqual({ ok: true, result: { modeId: 'native-plan' } });
+  expect(await ingress.execute('session.mode.set', { ...input, sessionId: 'other-session' }, context))
+    .toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
 });
 
 describe('Happier Action ingress under a tool list', () => {

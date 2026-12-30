@@ -78,6 +78,35 @@ test('alpha no-op requires the previous exact run and every peeled rolling tag; 
   }), { needed: true });
 });
 
+test('the alpha takes a candidate branch only when it was cut from v0.3', async (t) => {
+  const { resolveAlphaSource } = await import('./release-alpha.mjs');
+  const dir = await mkdtemp(join(tmpdir(), 'happier-alpha-candidate-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { cwd: dir, encoding: 'utf8' }).trim();
+  const commit = (message) => { git('commit', '-q', '--allow-empty', '-m', message); return git('rev-parse', 'HEAD'); };
+  const publish = (branch, sha) => git('update-ref', `refs/remotes/origin/${branch}`, sha);
+  git('init', '-q', '-b', 'dev');
+  publish('dev', commit('released line'));
+  git('checkout', '-q', '-b', 'candidate/from-dev');
+  publish('candidate/from-dev', commit('not of v0.3'));
+  git('checkout', '-q', '-b', 'v0.3', 'dev');
+  commit('cut here');
+  git('checkout', '-q', '-b', 'candidate/alpha-1');
+  const candidate = commit('repair');
+  publish('candidate/alpha-1', candidate);
+  git('checkout', '-q', 'v0.3');
+  const tip = commit('v0.3 moved on');
+  publish('v0.3', tip);
+  const resolve = (branch, resumeSha) => resolveAlphaSource({ branch, controlSha: tip, resumeSha, cwd: dir });
+  assert.equal(resolve('v0.3'), tip);
+  assert.equal(resolve('candidate/alpha-1'), candidate);
+  assert.throws(() => resolve('candidate/from-dev'), /must start from a commit of v0\.3/u);
+  assert.throws(() => resolve('candidate/alpha-1', git('rev-parse', 'origin/candidate/from-dev')), /must start from a commit of v0\.3/u);
+  for (const branch of ['dev', 'hotfix/1', 'candidate/', 'candidate/../dev', 'candidate/--upload']) {
+    assert.throws(() => resolve(branch), /alpha source must be/u);
+  }
+});
+
 test('alpha status records independent progress when another candidate fails verification', async (t) => {
   const { main } = await import('./release-alpha.mjs');
   const dir = await mkdtemp(join(tmpdir(), 'happier-alpha-status-'));
@@ -124,6 +153,7 @@ if (args[0] === 'run' && args[1] === 'download') {
 } else if (line.includes('/dispatches')) {
   const { inputs } = JSON.parse(fs.readFileSync(0, 'utf8'));
   fs.appendFileSync(process.env.GH_EFFECTS, inputs.deploy_targets + ' ' + inputs.hmaint_attempt_id + '\\n');
+  fs.appendFileSync(process.env.GH_EFFECTS + '.json', JSON.stringify(inputs) + '\\n');
   process.stdout.write('{"workflow_run_id":999}');
 } else if (line.includes('/workflows/release.yml/runs')) { process.stdout.write(JSON.stringify([{ workflow_runs: prior }]));
 } else if (/actions\\/runs\\/[0-9]+/.test(line)) {
@@ -187,6 +217,49 @@ test('an alpha run cancelled after its first publication resumes with that versi
     RELEASE_BOT_APP_ID: '1', RELEASE_BOT_PRIVATE_KEY: privateKey.export({ type: 'pkcs8', format: 'pem' }) });
   assert.equal(results['cli:publish'].run.id, 902);
   assert.deepEqual((await readFile(join(dir, 'effects'), 'utf8')).trim().split('\n'), [`cli-graph/cli:verify ${version}`]);
+});
+
+test('npm and Docker publish a candidate branch from that branch', { skip: process.platform === 'win32' }, async (t) => {
+  const { main } = await import('./release-alpha.mjs');
+  const dir = await mkdtemp(join(tmpdir(), 'happier-alpha-branch-'));
+  const cwd = process.cwd();
+  t.after(async () => { process.chdir(cwd); await rm(dir, { recursive: true, force: true }); });
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'candidate/alpha-1');
+  git('commit', '-q', '--allow-empty', '-m', 'source');
+  git('remote', 'add', 'origin', dir);
+  const sourceSha = git('rev-parse', 'HEAD');
+  t.mock.method(globalThis, 'fetch', async (url) => Response.json(String(url).endsWith('/installation')
+    ? { id: 7 } : { token: 'app-token-for-test', expires_at: '2999-01-01T00:00:00Z' }));
+  await writeFile(join(dir, 'gh'), ghStub, { mode: 0o700 });
+  await writeFile(join(dir, 'fixture.json'), JSON.stringify({ identity: {}, prior: [] }));
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const slug = 'happier-dev/happier';
+  const products = ['cli', 'stack', 'server', 'runner', 'ui-web'];
+  const each = (value) => JSON.stringify(Object.fromEntries(products.map((product) => [product, value])));
+  process.chdir(dir);
+  await assert.rejects(() => main(['finalize'], { ...process.env,
+    GITHUB_REPOSITORY: slug, WORKFLOW_REPOSITORY: slug, GITHUB_REF: 'refs/heads/v0.3',
+    GITHUB_WORKFLOW_REF: `${slug}/.github/workflows/nightly-alpha.yml@refs/heads/v0.3`,
+    GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_ACTOR: 'release-admin', GITHUB_TRIGGERING_ACTOR: 'release-admin',
+    CONTROL_SHA: 'd'.repeat(40), SOURCE_SHA: sourceSha, SOURCE_REF: 'candidate/alpha-1', SOURCE_CONTRACTS_RESULT: 'success',
+    GITHUB_RUN_ID: '62', RUNNER_TEMP: dir, GITHUB_STEP_SUMMARY: join(dir, 'summary'), REHEARSAL: 'false', RESUME_RUN_ID: '',
+    ALPHA_RELEASE_EVIDENCE: JSON.stringify({ validatedSourceSha: sourceSha, ciResult: 'success', mutagenResult: 'success', risks: [],
+      gates: { mysql: 'skipped', platform: 'skipped', trustRoots: 'success' } }),
+    ALPHA_CANDIDATES: each({ result: 'success', version: '0.3.0-alpha.218', buildRunId: '900' }),
+    ALPHA_VERIFIED_PRODUCTS: each('true'), ALPHA_RESUME_COMPLETION: each(true),
+    ALPHA_VERIFICATION_RISKS: '{"cliUpgrade":false,"sessionContinuity":false,"relayUpgrade":false}',
+    PATH: dir + delimiter + process.env.PATH, GH_FIXTURE: join(dir, 'fixture.json'), GH_EFFECTS: join(dir, 'effects'),
+    RELEASE_BOT_APP_ID: '1', RELEASE_BOT_PRIVATE_KEY: privateKey.export({ type: 'pkcs8', format: 'pem' }),
+  }), /alpha ended/u);
+  const sent = (await readFile(join(dir, 'effects.json'), 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
+  const request = (node) => {
+    const inputs = sent.find((entry) => entry.deploy_targets === `cli-graph/${node}`);
+    assert.equal(inputs?.authorized_promotion_source_sha, sourceSha, node);
+    return JSON.parse(inputs.public_sdk_release_approval);
+  };
+  assert.equal(request('npm:publish').npm.promotionSourceRef, 'candidate/alpha-1');
+  assert.equal(request('docker:publish').delivery.docker.promotionSourceRef, 'candidate/alpha-1');
 });
 
 test('a second interruption keeps the versions and deliveries the first resume already knew', async (t) => {

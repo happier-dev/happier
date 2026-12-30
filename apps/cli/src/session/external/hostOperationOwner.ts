@@ -135,6 +135,7 @@ export type ExternalSessionHostOperationOwner = Readonly<{
      * runnability from the presence of a `followTranscript` function reference.
      */
     canFollowNow(): boolean;
+    waitForInstallation(signal?: AbortSignal): Promise<boolean>;
     retire(): Promise<void>;
 }>;
 
@@ -280,6 +281,31 @@ export function createExternalSessionHostOperationOwner(): ExternalSessionHostOp
         for (const notify of [...generationWaiters]) notify();
     };
 
+    async function waitForGeneration(
+        matches: () => boolean,
+        signal?: AbortSignal,
+    ): Promise<boolean> {
+        if (retired || signal?.aborted) return false;
+        const isReady = () => currentGeneration !== null
+            && !currentGeneration.retirement.signal.aborted
+            && matches();
+        if (isReady()) return true;
+        return await new Promise<boolean>((resolve) => {
+            const finish = (ready: boolean): void => {
+                generationWaiters.delete(onGenerationChanged);
+                signal?.removeEventListener('abort', onAbort);
+                resolve(ready);
+            };
+            const onGenerationChanged = (): void => {
+                if (retired) finish(false);
+                else if (isReady()) finish(true);
+            };
+            const onAbort = (): void => finish(false);
+            generationWaiters.add(onGenerationChanged);
+            signal?.addEventListener('abort', onAbort, { once: true });
+        });
+    }
+
     const owner: ExternalSessionHostOperationOwner = Object.freeze({
         bind(identityInput) {
             const accountRevision = readCurrentAccountRevision(
@@ -361,49 +387,16 @@ export function createExternalSessionHostOperationOwner(): ExternalSessionHostOp
             const port: ReturnType<ExternalSessionHostOperationOwner['bind']> = Object.freeze({
                 isCurrent: isBindingCurrent,
                 async waitForRebind(signal) {
-                    const rebindIsReady = (): boolean => (
-                        !retired
-                        && currentGeneration !== null
-                        && !currentGeneration.retirement.signal.aborted
-                        && (
-                            currentGeneration !== boundGeneration
-                            || !isBindingCurrent()
-                        )
+                    const waitSignal = AbortSignal.any([
+                        bindingRetirement.signal,
+                        ...(identity.sessionSignal ? [identity.sessionSignal] : []),
+                        ...(identity.occurrenceRetirementSignal ? [identity.occurrenceRetirementSignal] : []),
+                        ...(signal ? [signal] : []),
+                    ]);
+                    return await waitForGeneration(
+                        () => currentGeneration !== boundGeneration || !isBindingCurrent(),
+                        waitSignal,
                     );
-                    if (
-                        retired
-                        || bindingRetirement.signal.aborted
-                        || identity.sessionSignal?.aborted
-                        || identity.occurrenceRetirementSignal?.aborted
-                        || signal?.aborted
-                    ) {
-                        return false;
-                    }
-                    if (rebindIsReady()) return true;
-                    return await new Promise<boolean>((resolve) => {
-                        let settled = false;
-                        const finish = (value: boolean): void => {
-                            if (settled) return;
-                            settled = true;
-                            generationWaiters.delete(onGenerationChanged);
-                            bindingRetirement.signal.removeEventListener('abort', onAbort);
-                            identity.sessionSignal?.removeEventListener('abort', onAbort);
-                            identity.occurrenceRetirementSignal?.removeEventListener('abort', onAbort);
-                            signal?.removeEventListener('abort', onAbort);
-                            resolve(value);
-                        };
-                        const onGenerationChanged = (): void => {
-                            if (rebindIsReady()) finish(true);
-                            else if (retired) finish(false);
-                        };
-                        const onAbort = (): void => finish(false);
-                        generationWaiters.add(onGenerationChanged);
-                        bindingRetirement.signal.addEventListener('abort', onAbort, { once: true });
-                        identity.sessionSignal?.addEventListener('abort', onAbort, { once: true });
-                        identity.occurrenceRetirementSignal?.addEventListener('abort', onAbort, { once: true });
-                        signal?.addEventListener('abort', onAbort, { once: true });
-                        onGenerationChanged();
-                    });
                 },
                 async executeFollow(request) {
                     if (request.ref.agentId !== identity.agentId) {
@@ -723,6 +716,9 @@ export function createExternalSessionHostOperationOwner(): ExternalSessionHostOp
                 && currentGeneration !== null
                 && !currentGeneration.retirement.signal.aborted
                 && currentGeneration.operations.followOperation != null;
+        },
+        async waitForInstallation(signal) {
+            return await waitForGeneration(() => true, signal);
         },
         async install(operations) {
             if (retired) {

@@ -70,6 +70,7 @@ export const OLLAMA_PROVIDER_CONTRIBUTION = {
     { id: 'next-edit', mode: 'next-edit-codec', codec: 'rewrite-window-v1', endpointTemplateId: 'ollama-native', path: '/api/generate', wireFormat: 'ollama-generate' }],
   managedRuntime: {
     kind: 'managed',
+    sharing: 'connectionMachine',
     endpointTemplateIds: [
       'ollama-native',
       'ollama-openai-chat',

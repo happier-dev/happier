@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { configuration } from '@/configuration';
@@ -273,6 +273,56 @@ describe('native computer route authority', () => {
         .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
     } finally { await routes.dispose(); }
   });
+  it('preserves the selected window label, identity and PNG through the Session capture Action', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'computer-selected-window-'));
+    const homeDescriptor = Object.getOwnPropertyDescriptor(configuration, 'happyHomeDir')!;
+    Object.defineProperty(configuration, 'happyHomeDir', { ...homeDescriptor, value: home });
+    const targetLabel = 'Fixture design';
+    const selected = { pid: cuaTarget.pid, window_id: cuaTarget.windowId, title: targetLabel };
+    const neighbour = { ...selected, window_id: 456 };
+    const image = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+    let selectedAvailable = true;
+    let captureNumber = 0;
+    native.call.mockImplementation(async ({ name, arguments: args }) => {
+      if (name === 'list_windows') {
+        return { structuredContent: { windows: selectedAvailable ? [neighbour, selected] : [neighbour] } };
+      }
+      if (name !== 'get_window_state') return { structuredContent: { x11: true, xsend_event: true } };
+      if (args.window_id !== selected.window_id) throw new Error('Expected the exact selected window');
+      return { content: [{ type: 'image', mimeType: 'image/png', data: image }],
+        structuredContent: { ...captureResult().structuredContent, capture_id: `capture-${++captureNumber}`,
+          screenshot_width: 1, screenshot_height: 1 } };
+    });
+    const routes = createComputerRoutes({ machineId: 'machine', registry: createMachineLiveStreamCaptureRegistry(),
+      executablePath: '/managed/cua-driver', defaultDisplayId: ':73' });
+    try {
+      const request = { machineId: 'machine' };
+      const human = { ...agentContext, surface: 'ui' as const, authority: 'present_user' as const };
+      expect(await routes.dispatch('computer.target.select', { ...request, target: cuaTarget, access: 'see' }, human))
+        .toMatchObject({ consentGranted: true });
+      const { executor, requests } = policyExecutor(routes);
+      const context = { ...agentContext, surface: 'mcp' as const };
+      for (const captureId of ['capture-1', 'capture-2']) {
+        const captured = await executor.execute('computer.capture', request, context);
+        if (!captured.ok) throw new Error(JSON.stringify(captured));
+        const result = ComputerCaptureResponseV1Schema.parse(captured.result);
+        if (result.status !== 'captured' || !('media' in result)) throw new Error('Expected Session capture media');
+        expect(result).toMatchObject({ captureId, target: cuaTarget, provider: 'cua', targetLabel,
+          media: { width: 1, height: 1, file: { mimeType: 'image/png' } } });
+        expect(await readFile(join(home, result.media.file.path))).toEqual(Buffer.from(image, 'base64'));
+      }
+      expect(requests).toHaveLength(0);
+
+      selectedAvailable = false;
+      expect(await executor.execute('computer.capture', request, context))
+        .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+      expect(requests[0]).toMatchObject({ preview: { computerApprovalDisplay: { requiresTargetSelection: true } } });
+    } finally {
+      await routes.dispose();
+      Object.defineProperty(configuration, 'happyHomeDir', homeDescriptor);
+      await rm(home, { recursive: true, force: true });
+    }
+  });
   it.each(['see', 'control'] as const)('replays an unchanged MCP clipboard Ask on its admitted Machine with %s access', async access => {
     const registry = createMachineLiveStreamCaptureRegistry();
     const source = createComputerCaptureSource({ sessionId: 'session', target: cuaTarget, access: access === 'see' ? 'see' : 'use', executablePath: '/managed/cua-driver' });
@@ -353,7 +403,7 @@ describe('native computer route authority', () => {
         'computer.clipboard.read': [surface], 'computer.clipboard.write': [surface],
       } });
       expect(await executor.execute('computer.clipboard.read', { machineId: 'machine' }, { ...context, actionsSettings }))
-        .toMatchObject({ ok: false, errorCode: 'computer_consent_required' });
+        .toMatchObject({ ok: false, errorCode: 'computer_consent_required', error: expect.stringContaining('person') });
       await source.observe();
       // A source's first admitted invocation grants its existing per-source consent.
       expect(await routes.dispatch('computer.clipboard.read', { machineId: 'machine' }, { ...context, bypassApprovals: true }))

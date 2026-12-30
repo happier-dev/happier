@@ -1,40 +1,41 @@
-import { countClaudeCliOptionValues } from '@happier-dev/agents/cli/claude-argv';
+import { PluginError } from '@happier-dev/plugin-sdk';
+import { countClaudeCliOptionValues } from '@happier-dev/plugin-sdk/agents';
+import { claudeCliNativeOptions } from '../../../cli/command.js';
 
 export type ClaudeUnifiedTerminalLaunchIntent =
   | Readonly<{ kind: 'new_session' }>
   | Readonly<{ kind: 'resume_native'; providerSessionId: string }>;
 
-/**
- * Makes provider-session identity singular at the Claude CLI boundary. Every launch
- * removes competing continuation/session flags; resume then appends the exact ID.
- */
-export function applyClaudeUnifiedTerminalLaunchIntent(
-  args: readonly string[],
-  intent: ClaudeUnifiedTerminalLaunchIntent,
-): readonly string[] {
-  const argsWithoutSessionIdentity: string[] = [];
-  const terminator = args.indexOf('--');
-  const end = terminator < 0 ? args.length : terminator;
-  for (let index = 0; index < end; index += 1) {
-    const arg = args[index];
-    const valueCount = countClaudeCliOptionValues(args, index, 'terminalPositionalPrompt');
-    if (arg === '--continue' || arg === '-c' || arg === '--fork-session') continue;
-    if (arg === '--resume' || arg === '-r' || arg === '--session-id') {
-      index += valueCount;
-      continue;
+/** Retain native options for this runtime, with conversation selectors available for its first launch only. */
+export function createClaudeNativeLaunchArgs(args: readonly string[] = []) {
+  const repeatArgs: string[] = [];
+  for (let index = 0; index < args.length;) {
+    const arg = args[index]!;
+    if (arg === '--') {
+      repeatArgs.push(...args.slice(index));
+      break;
     }
-    if (
-      arg.startsWith('--resume=')
-      || arg.startsWith('-r=')
-      || arg.startsWith('--session-id=')
-      || arg.startsWith('--fork-session=')
-    ) {
-      continue;
-    }
-    argsWithoutSessionIdentity.push(...args.slice(index, index + valueCount + 1));
-    index += valueCount;
+    const next = index + 1 + countClaudeCliOptionValues(args, index);
+    if (!claudeCliNativeOptions.isExistingConversationFlag(arg.split('=', 1)[0]!)) repeatArgs.push(...args.slice(index, next));
+    index = next;
   }
 
-  if (intent.kind === 'resume_native') argsWithoutSessionIdentity.push('--resume', intent.providerSessionId);
-  return [...argsWithoutSessionIdentity, ...args.slice(end)];
+  let firstLaunch = true;
+  return {
+    read(hasManagedIdentity: boolean): readonly string[] {
+      if (hasManagedIdentity) return repeatArgs;
+      if (firstLaunch) return args;
+      if (repeatArgs.length !== args.length) {
+        throw new PluginError({
+          code: 'agent_startup_transport_failed',
+          retryable: false,
+          message: 'Happier cannot restart Claude until it can identify the conversation from the first launch.',
+        });
+      }
+      return repeatArgs;
+    },
+    consumeStartupSelectors(): void {
+      firstLaunch = false;
+    },
+  };
 }

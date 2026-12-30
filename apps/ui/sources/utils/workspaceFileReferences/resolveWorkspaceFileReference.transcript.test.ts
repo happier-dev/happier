@@ -68,6 +68,18 @@ describe('transcript workspace file references', () => {
         });
     });
 
+    it.each(['src/spec%23L4.md#L7-L9', 'file:///work/repo/src/spec%23L4.md#L7-L9'])(
+        'keeps the encoded hash in %s separate from its line range',
+        (url) => {
+            expect(resolveWorkspaceFileReference({ url, workspacePath: '/work/repo' })).toEqual({
+                filePath: 'src/spec#L4.md',
+                line: 7,
+                endLine: 9,
+                anchor: { kind: 'range', filePath: 'src/spec#L4.md', startLine: 7, endLine: 9 },
+            });
+        },
+    );
+
     it('maps Windows drive links to workspace-relative paths', () => {
         expect(resolveWorkspaceFileReference({
             url: 'C:\\Users\\Alice\\project\\src\\index.ts',
@@ -124,6 +136,39 @@ describe('transcript workspace file references', () => {
 });
 
 describe('transcript machine file references opt-in', () => {
+    it.each(['sandbox:/', 'sandbox://', 'sandbox:///'])('resolves %s artifact links through the normal file opener', prefix => {
+        const url = `${prefix}mnt/data/July%20report%23L3.md#L8`;
+        const filePath = '/mnt/data/July report#L3.md';
+        expect(resolveWorkspaceFileReference({ url, workspacePath: '/work/repo', allowOutsideWorkspace: true })).toEqual({
+            filePath,
+            line: 8,
+            anchor: { kind: 'line', filePath, line: 8 },
+        });
+        expect(resolveWorkspaceFileReference({ url, workspacePath: '/mnt/data' })?.filePath).toBe('July report#L3.md');
+        expect(resolveWorkspaceFileReference({ url, workspacePath: '/work/repo' })).toBeNull();
+    });
+
+    it.each(['sandbox:', '', 'file://'])('keeps an encoded colon in the filename of %s file references', prefix => {
+        expect(resolveWorkspaceFileReference({
+            url: `${prefix}/mnt/data/notes%3A4`, workspacePath: '/mnt/data', allowOutsideWorkspace: true,
+        })).toEqual({ filePath: 'notes:4' });
+        expect(resolveWorkspaceFileReference({
+            url: `${prefix}/mnt/data/notes%3A4#%4C8`, workspacePath: '/mnt/data', allowOutsideWorkspace: true,
+        })).toEqual({
+            filePath: 'notes:4',
+            line: 8,
+            anchor: { kind: 'line', filePath: 'notes:4', line: 8 },
+        });
+    });
+
+    it.each([
+        'sandbox://host/mnt/data/file', 'sandbox:/mnt/data/', 'sandbox:/mnt/database/file',
+        'sandbox:/mnt/data/%2e%2e:4', 'sandbox:/mnt/data/..%5Cfile',
+        'sandbox:/mnt/data/file%ZZ', 'sandbox:/mnt/data/file?download=1',
+    ])('leaves invalid artifact references inert: %s', url => {
+        expect(resolveWorkspaceFileReference({ url, workspacePath: '/work/repo', allowOutsideWorkspace: true })).toBeNull();
+    });
+
     it.each([
         ['README.md:4', { filePath: 'README.md', line: 4, anchor: { kind: 'line', filePath: 'README.md', line: 4 } }],
         ['README.md:4:2', { filePath: 'README.md', line: 4, column: 2, anchor: { kind: 'line', filePath: 'README.md', line: 4 } }],

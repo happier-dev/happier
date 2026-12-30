@@ -162,6 +162,9 @@ export type ScmRepositoryActionResultById = {
         failureCause?: ActionFailureCauseV1 | undefined;
     } | {
         success: true;
+        kind: 'not_found';
+    } | {
+        success: true;
         kind: 'private';
     } | {
         success: true;

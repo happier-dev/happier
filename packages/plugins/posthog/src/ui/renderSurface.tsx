@@ -219,6 +219,10 @@ function useLiveEntry(
                 return;
             }
             const result = parsed.data;
+            if (result.observation.kind === 'present_content_withheld') {
+                setLive({ kind: 'failed', failure: LIVE_RESULT_UNREADABLE });
+                return;
+            }
             setLive({ kind: 'settled', ...result,
                 observation: result.observation.kind === 'unresolved'
                     ? { ...result.observation, failure: projectTriageSourceReadFailureV1(execution, result.observation.failure.code, 'posthog/detail-get-not-dispatched', result.observation.failure) }
@@ -644,6 +648,17 @@ function SampledFailureNotice({
     );
 }
 
+function OmittedSampleRows({ count }: Readonly<{ count: number }>): React.ReactElement | null {
+    if (count === 0) return null;
+    return <Text variant="micro" tone="warning" valueKey="plugins.posthog.ui.sampleDisclosureUnreadable"
+        fallback="Rows omitted from this sample: {count}." values={{ count }} />;
+}
+
+function NoSampledOccurrences(): React.ReactElement {
+    return <EmptyState title="No sampled occurrences" titleKey="plugins.posthog.ui.noSamples"
+        description={SAMPLE_DISCLOSURE} descriptionKey="plugins.posthog.ui.sampleDisclosure" />;
+}
+
 function SampleFooter({
     controller,
 }: Readonly<{ controller: PosthogOccurrenceControllerV1 }>): React.ReactElement {
@@ -658,17 +673,8 @@ function SampleFooter({
     }, commands);
     return (
         <Stack gap="small">
-            <Text
-                variant="micro"
-                tone="neutral"
-                valueKey={controller.state.omittedRowCount === 0
-                    ? 'plugins.posthog.ui.sampleDisclosure'
-                    : 'plugins.posthog.ui.sampleDisclosureUnreadable'}
-                fallback={controller.state.omittedRowCount === 0
-                    ? SAMPLE_DISCLOSURE
-                    : `${SAMPLE_DISCLOSURE} Unreadable rows in this sample: {count}.`}
-                values={{ count: controller.state.omittedRowCount }}
-            />
+            <Text variant="micro" tone="neutral" valueKey="plugins.posthog.ui.sampleDisclosure" fallback={SAMPLE_DISCLOSURE} />
+            <OmittedSampleRows count={controller.state.omittedRowCount} />
             {/*
                 The sample disclosure above says PostHog returns a sample, which is
                 always true. This says something else: PostHog offered MORE of that
@@ -744,14 +750,7 @@ function OccurrencesPanel({
             {...(controller.state.failure === null
                 ? {}
                 : { header: <SampledFailureNotice failure={controller.state.failure} /> })}
-            empty={(
-                <EmptyState
-                    title="No sampled occurrences"
-                    titleKey="plugins.posthog.ui.noSamples"
-                    description={SAMPLE_DISCLOSURE}
-                    descriptionKey="plugins.posthog.ui.sampleDisclosure"
-                />
-            )}
+            empty={controller.state.omittedRowCount === 0 ? <NoSampledOccurrences /> : undefined}
             footer={<SampleFooter controller={controller} />}
             renderItem={(row) => (
                 <Item
@@ -856,23 +855,17 @@ function StackTracePanel({
                     {controller.state.failure === null
                         ? null
                         : <SampledFailureNotice failure={controller.state.failure} />}
-                    {trace.exceptionLabel === null
-                        ? (
-                            <Text
-                                variant="micro"
-                                tone="neutral"
-                                valueKey="plugins.posthog.ui.selectSampleForStack"
-                                fallback="Select a sampled occurrence to read its stack."
-                            />
-                        )
-                        : <Text variant="micro" tone="neutral" value={trace.exceptionLabel} />}
-                    <Text
-                        variant="micro"
-                        tone="neutral"
-                        valueKey="plugins.posthog.ui.sampleStackCounts"
-                        fallback="This stack belongs to one sampled occurrence, not to the latest one. Application frames: {application}; other frames: {other}."
-                        values={{ application: trace.appFrameCount, other: trace.otherFrameCount }}
-                    />
+                    <OmittedSampleRows count={controller.state.omittedRowCount} />
+                    {trace.exceptionLabel === null ? null : <Text variant="micro" tone="neutral" value={trace.exceptionLabel} />}
+                    {controller.selectedEvent === undefined ? null : (
+                        <Text
+                            variant="micro"
+                            tone="neutral"
+                            valueKey="plugins.posthog.ui.sampleStackCounts"
+                            fallback="This stack belongs to one sampled occurrence, not to the latest one. Application frames: {application}; other frames: {other}."
+                            values={{ application: trace.appFrameCount, other: trace.otherFrameCount }}
+                        />
+                    )}
                     <SelectedEvidenceDisclosure input={input} controller={controller} />
                     {!codeVariables.available
                         ? null
@@ -922,14 +915,14 @@ function StackTracePanel({
                                         )}
                 </Stack>
             )}
-            empty={(
-                <EmptyState
+            empty={controller.selectedEvent === undefined
+                ? (controller.state.omittedRowCount === 0 ? <NoSampledOccurrences /> : undefined)
+                : <EmptyState
                     title="No frames in this sample"
                     titleKey="plugins.posthog.ui.noFrames"
                     description="The selected sampled occurrence carried no readable stack frames."
                     descriptionKey="plugins.posthog.ui.noFrames.description"
-                />
-            )}
+                />}
             renderItem={(frame) => (
                 <Item
                     title={frame.label}
@@ -987,6 +980,7 @@ function AffectedSessionsPanel({
                     {controller.state.failure === null
                         ? null
                         : <SampledFailureNotice failure={controller.state.failure} />}
+                    <OmittedSampleRows count={controller.state.omittedRowCount} />
                     <Text
                         variant="micro"
                         tone="neutral"
@@ -1003,7 +997,7 @@ function AffectedSessionsPanel({
                     )}
                 </Stack>
             )}
-            empty={(
+            empty={controller.state.omittedRowCount > 0 ? undefined : (
                 <EmptyState
                     title="No sessions in this sample"
                     titleKey="plugins.posthog.ui.noSessions"

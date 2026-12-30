@@ -1,6 +1,7 @@
 import { TeamArtifactCustodyLossV1Schema } from '../artifacts/artifactOwnerV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
+import { TeamSeatPurchaseReferenceV1Schema } from './teamSeatsV1.js';
 
 import { AccountDisplayProfileV1Schema } from '../account/accountDisplayProfileV1.js';
 import {
@@ -116,6 +117,7 @@ export const TeamMemberAddInputV1Schema = lazyZodSchema(() => z.strictObject({
   approveSeat: z.optional(z.literal(true)),
   /** Whether that price said the seat renews an ending plan. Without it the plan keeps ending and nobody is charged. */
   renewalShown: z.optional(z.boolean()),
+  purchaseShown: z.optional(TeamSeatPurchaseReferenceV1Schema),
 }));
 export type TeamMemberAddInputV1 = z.infer<typeof TeamMemberAddInputV1Schema>;
 
@@ -212,6 +214,11 @@ export const TeamMemberMutationResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ outcome: z.literal('seat_pending'), requestId: z.string().check(z.minLength(1)) }),
 ]));
 export type TeamMemberMutationResultV1 = z.infer<typeof TeamMemberMutationResultV1Schema>;
+/** The Home kept the request: the change takes effect once the paid seat is confirmed. */
+export function isTeamSeatPendingV1(value: unknown): boolean {
+  const result = TeamMemberMutationResultV1Schema.safeParse(value);
+  return result.success && 'outcome' in result.data;
+}
 
 /**
  * The compact, current-purpose roster filters from the Members screen. This is
@@ -267,6 +274,7 @@ export const TeamMemberReactivateInputV1Schema = lazyZodSchema(() => z.strictObj
   ...TeamMemberRefInputV1Schema.shape,
   approveSeat: TeamMemberAddInputV1Schema.shape.approveSeat,
   renewalShown: TeamMemberAddInputV1Schema.shape.renewalShown,
+  purchaseShown: TeamMemberAddInputV1Schema.shape.purchaseShown,
 }));
 
 export const TeamMemberGetInputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -318,7 +326,10 @@ export type TeamMemberManagementSetInputV1 = z.infer<typeof TeamMemberManagement
  * The server still rechecks authorization before answering `unchanged`.
  */
 export const TeamMemberRemoveResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
-  z.strictObject({ status: z.literal('removed'), membershipId: TeamMembershipIdSchema }),
+  z.strictObject({
+    status: z.literal('removed'),
+    membershipId: TeamMembershipIdSchema,
+  }),
   z.strictObject({ status: z.literal('unchanged') }),
 ]));
 export type TeamMemberRemoveResultV1 = z.infer<typeof TeamMemberRemoveResultV1Schema>;

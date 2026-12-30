@@ -223,6 +223,7 @@ describe('MongoDB logical restore', () => {
                 producer: expect.objectContaining({ argv: expect.arrayContaining(['dump', snapshotId, '/db.archive.gz']) }) }),
             { kind: 'writers', operation: 'start', services: ['api'] },
             { kind: 'health', service: 'db' },
+            { kind: 'health', service: 'api' },
         ]);
     });
 
@@ -356,6 +357,40 @@ it('restarts SQLite writers when the incumbent snapshot fails before activation'
     expect(native.writersRunning).toBe(true);
 });
 
+it('restores a saved SQLite snapshot into its missing file and skips the safety copy', async () => {
+    const source = { ...manifest, snapshot: { ...manifest.snapshot, paths: ['/db.sqlite'] } };
+    const destination = { environmentId: 'target', revision: 2, service: 'db', adapter: 'sqlite-v1',
+        path: '/data/app.sqlite', stagingVolume: 'sqlite-stage', hasMeaningfulData: false, writerServices: [] } as const;
+    const native = boundary({ source });
+    let stagedSnapshot: string | undefined;
+    let liveFile: string | undefined;
+    const capture = { source, destination, sourceFormat: 'sqlite' as const, access, signal: new AbortController().signal,
+        async execute(request: DeploymentRestoreNativeRequestV1) {
+            if (request.kind === 'sqliteStage') {
+                expect(request.source).toEqual(source);
+                stagedSnapshot = source.snapshot.snapshotId;
+                return complete();
+            }
+            if (request.kind === 'sqlite') {
+                if (request.operation === 'admitStage') expect(stagedSnapshot).toBe(source.snapshot.snapshotId);
+                else if (request.operation === 'requireAbsent') expect(liveFile).toBeUndefined();
+                else if (request.operation === 'activate') liveFile = stagedSnapshot;
+                else throw new Error(`Unexpected native SQLite operation: ${request.operation}`);
+                return complete();
+            }
+            return native.execute(request);
+        },
+    };
+    const prepare = await owners.prepareDeploymentRestoreV1({ ...capture, operationId: 'saved-sqlite-restore' });
+    expect(prepare.steps).toEqual([{ id: 'safety', status: 'skipped' }]);
+    expect(liveFile).toBeUndefined();
+    const result = await owners.confirmDeploymentRestoreV1({ ...capture, prepare, runProtectedStage: effect => effect() });
+    expect(result).toMatchObject({ kind: 'restored', verified: true, steps: expect.arrayContaining([
+        { id: 'safety', status: 'skipped' }, { id: 'restore', status: 'completed' },
+    ]) });
+    expect(liveFile).toBe(source.snapshot.snapshotId);
+});
+
 it('replaces no SQLite database the app created after the restore found none', async () => {
     const source = { kind: 'upload', transferId: 'sqlite-upload', sizeBytes: 123, sha256: checksum } as const;
     const none = { environmentId: 'target', revision: 2, service: 'db', adapter: 'sqlite-v1', path: '/data/app.sqlite',
@@ -439,7 +474,7 @@ describe('exact PostgreSQL restore semantic owner', () => {
             return;
         }
         expect(result).toMatchObject({ kind: 'recoveryRequired', verified: false, nextAction: 'restorePreviousVolume',
-            destination: { currentVolume: 'old-content', stagingVolume: 'new-content' }, code: 'restore_failed',
+            destination: { currentVolume: 'old-content', stagingVolume: 'new-content' }, code: 'restore_failed', replacedCopy: { name: 'new-content' },
             failureCause: { phase: 'deployment.native.compose.native_compose_command_failed',
                 errorCode: 'native_compose_command_failed' } });
         expect(switches).toEqual(['new-content', 'old-content']);
@@ -533,6 +568,71 @@ describe('exact PostgreSQL restore semantic owner', () => {
         expect(events).toEqual([]);
     });
 
+    it.each((['postgres-v1', 'sqlite-v1', 'volume-v1'] as const).flatMap(adapter => (['crashes', 'startRefused', 'cannotBeRead'] as const).map(how => ({ adapter, how }))))(
+        'keeps restored $adapter data and names a service that only connects to it and does not come up ($how)', async ({ adapter, how }) => {
+        const service = 'db', app = ['db', 'web', 'worker'], volume = adapter === 'volume-v1', file = adapter === 'sqlite-v1' ? 'db.sqlite' : 'db.dump';
+        const own = { environmentId: 'target', revision: 2, service, hasMeaningfulData: false };
+        const target = adapter === 'postgres-v1' ? { ...destination, ...own, adapter, writerServices: ['web', 'worker'] }
+            : adapter === 'sqlite-v1' ? { ...own, adapter, path: '/data/app.sqlite', stagingVolume: 'sqlite-stage', writerServices: app }
+                : { ...own, adapter, volume: 'content', currentVolume: 'old-content', stagingVolume: 'new-content', writerServices: app, runningServices: app };
+        const source: DeploymentBackupManifestV1 = volume ? { ...manifest, kind: 'volume', producerChecksumSha256: undefined, snapshot: { ...manifest.snapshot,
+            paths: ['/happier/source'], tags: ['happier', 'env:source', 'src:main', 'kind:volume'] } }
+            : { ...manifest, snapshot: { ...manifest.snapshot, paths: [`/${file}`] } };
+        const native = boundary({ source });
+        const switched: string[] = [], control: string[] = [];
+        const input = { source, sourceFormat: volume ? 'volume' as const : adapter === 'sqlite-v1' ? 'sqlite' as const : 'postgresCustom' as const,
+            destination: target, operationId: 'restore-client', access, signal: new AbortController().signal,
+            async execute(request: DeploymentRestoreNativeRequestV1): Promise<DeploymentRestoreNativeResultV1> {
+                if (request.kind === 'switchVolume') { switched.push(request.physicalName); return { kind: 'health', status: 'unverified', notStarted: ['web'] }; }
+                if (request.kind === 'writers') {
+                    control.push(request.operation);
+                    if (request.operation === 'start' && how === 'startRefused') { await native.execute(request); return { kind: 'outcome_unknown' }; }
+                }
+                if (request.kind === 'health' && request.service === 'web') {
+                    if (how === 'cannotBeRead') throw Object.assign(new Error('gone'), { code: 'deployment_generation_unavailable' });
+                    return { kind: 'health', status: 'unhealthy' };
+                }
+                if (request.kind === 'sqlite') control.push(request.operation);
+                return request.kind === 'stageVolume' || request.kind === 'sqliteStage' || request.kind === 'sqlite' ? complete() : native.execute(request);
+            } };
+        const prepared = await owners.prepareDeploymentRestoreV1(input);
+        const result = await owners.confirmDeploymentRestoreV1({ ...input, prepare: prepared, runProtectedStage: effect => effect() });
+        expect(result).toMatchObject({ kind: 'restored', notStarted: ['web'] });
+        // It doesn't read as a full success, and nothing went back to the replaced data.
+        expect(result.steps).toContainEqual({ id: 'health', status: 'failed' });
+        if (volume) expect(switched).toEqual(['new-content']);
+        else expect(control.filter(step => step === 'stop' || step === 'recover')).toEqual(['stop']);
+    });
+
+    it.each(['unhealthy', 'refused'] as const)('names the restored volume when its own service makes the restore go back (%s)', async how => {
+        const target = { environmentId: 'target', revision: 2, service: 'db', hasMeaningfulData: false, adapter: 'volume-v1' as const, volume: 'content',
+            currentVolume: 'old-content', stagingVolume: 'new-content', writerServices: ['db', 'web'], runningServices: ['db', 'web'] };
+        const source: DeploymentBackupManifestV1 = { ...manifest, kind: 'volume', producerChecksumSha256: undefined, snapshot: { ...manifest.snapshot,
+            paths: ['/happier/source'], tags: ['happier', 'env:source', 'src:main', 'kind:volume'] } };
+        const native = boundary({ source });
+        const input = { source, sourceFormat: 'volume' as const, destination: target, operationId: 'restore-undone', access, signal: new AbortController().signal,
+            async execute(request: DeploymentRestoreNativeRequestV1): Promise<DeploymentRestoreNativeResultV1> {
+                if (request.kind !== 'switchVolume') return request.kind === 'stageVolume' ? complete() : native.execute(request);
+                if (request.physicalName === 'old-content') return { kind: 'health', status: 'unverified' };
+                if (how === 'refused') throw Object.assign(new Error('db stopped'), { code: 'restore_failed' });
+                return { kind: 'health', status: 'unhealthy' };
+            } };
+        const prepared = await owners.prepareDeploymentRestoreV1(input);
+        // What the app wrote before it went back is in that volume, so the result says where it is.
+        expect(await owners.confirmDeploymentRestoreV1({ ...input, prepare: prepared, runProtectedStage: effect => effect() }))
+            .toMatchObject({ kind: 'rolledBack', replacedCopy: { name: 'new-content' } });
+    });
+
+    it('names the restored database when going back to the one before fails halfway', async () => {
+        const native = boundary({ healthFails: true });
+        const review = await prepare(native);
+        const result = await confirm(native, review, { execute: async request => request.kind === 'service'
+            && request.argv.at(-1)?.includes('ALTER DATABASE "restore_old" RENAME TO "app"')
+            ? { ...complete(), exitCode: 1, stderr: 'refused', stderrTruncated: false } : native.execute(request) });
+        expect(native.names).toEqual(['restore_old', 'restore_stage']);
+        expect(result).toMatchObject({ kind: 'recoveryRequired', nextAction: 'restoreRecoveryDatabase', replacedCopy: { name: 'restore_stage' } });
+    });
+
     const mark = (copy: string, restoredAt: string, of: object = {}) => JSON.stringify({ mark: 'happier.restoreCopy',
         environmentId: 'target', service: 'db', database: 'app', copy, restoredAt, ...of });
     it.each(['first', 'earlierRemoved', 'removalFails', 'appNotHealthy', 'appNotChecked', 'databaseNotChecked', 'restoreUndone',
@@ -561,8 +661,9 @@ describe('exact PostgreSQL restore semantic owner', () => {
             } });
         const left = mode === 'first' ? [] : others;
         if (mode === 'restoreUndone') {
-            expect(result).toMatchObject({ kind: 'rolledBack' });
-            expect(result).not.toHaveProperty('replacedCopy');
+            // The app may have written to the restored data before it was taken out again: the result names where that stays.
+            expect(result).toMatchObject({ kind: 'rolledBack', replacedCopy: { name: 'restore_stage' } });
+            expect(result).not.toHaveProperty('earlierCopies');
             expect(native.names).toEqual(['app', 'happier_1_old', 'happier_2_old', 'restore_stage', ...left].sort());
             return;
         }
@@ -786,7 +887,8 @@ describe('exact PostgreSQL restore semantic owner', () => {
                 return backup.execute(request, source);
             } };
         const result = await confirm(native, await prepare(native, { destination: target, safetyBackup: safety }), { destination: target, safetyBackup: safety });
-        expect(result).toMatchObject(outcome === 'refuses' ? { kind: 'notActivated', nextAction: 'none' }
+        expect(result).toMatchObject(outcome === 'refuses' ? { kind: 'notActivated', nextAction: 'none',
+            code: 'backup_source_not_running', missingServices: ['db'] }
             : { kind: 'restored', safetyBackup: { kind: 'verified', missingServices: ['db-2'] } });
         expect(native.names).toEqual(['app', outcome === 'refuses' ? 'restore_stage' : 'restore_old']);
         expect(native.writersRunning).toBe(true);
@@ -980,9 +1082,9 @@ describe('exact PostgreSQL restore semantic owner', () => {
         expect(native.effects.some(effect => effect.includes('createdb') || effect.startsWith('restoreStream:'))).toBe(false);
     });
 
-    it('stops possibly resumed writers again before recovery after a lost start acknowledgement', async () => {
+    it('keeps the restored data after a lost start acknowledgement, because the app may already write to it', async () => {
         const native = boundary({ unknownFirstWriterStart: true }); const receipt = await prepare(native);
-        expect(await confirm(native, receipt)).toMatchObject({ kind: 'rolledBack', verified: false });
-        expect(native.names).toEqual(['app', 'restore_stage']);
+        expect(await confirm(native, receipt)).toMatchObject({ kind: 'restored', verified: true });
+        expect(native.names).toEqual(['app', 'restore_old']);
     });
 });

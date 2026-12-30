@@ -52,6 +52,13 @@ describe('Step', () => {
     expect(mount.container.textContent).toContain('src/cart/totals.ts');
   });
 
+  it('is a section of its page without a marker, and a step of a count with one', () => {
+    const level = (element: React.ReactElement) => mountStep(element).container.querySelector('[role="heading"], h2, h3')!;
+    const section = level(<Step title="Notes" />);
+    const numbered = level(<Step marker={{ kind: 'number', value: 1 }} title="The ask" />);
+    expect([section, numbered].map(node => node.getAttribute('aria-level') ?? node.tagName.slice(1))).toEqual(['2', '3']);
+  });
+
   it('maps a checks state to its glyph and says it in the author\'s words', () => {
     const passed = mountStep(<Step marker={{ kind: 'state', state: 'passed', label: 'Passed' }} title="Checks" testID="step" />);
     expect(marker(passed.container).getAttribute('aria-label')).toBe('Passed');

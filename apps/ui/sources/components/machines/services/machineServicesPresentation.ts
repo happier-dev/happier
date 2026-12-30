@@ -1,4 +1,5 @@
 import { machineServiceNativeIdentityKeyV1 } from '@happier-dev/protocol/machines/machineServiceWatchesV1';
+import { isListenerAdapter, listenerAdapter } from '@happier-dev/deployment-protocol/v1/machineServiceAdapters';
 import { type DeploymentReviewServiceV1, type MachineServiceNativeRuntimeFactsV1 } from '@happier-dev/protocol/local/services/nativeRuntimeFactsV1';
 import { type MachineServiceDiscoveryCandidateV1, type MachineServiceRowV1 } from '@happier-dev/protocol/actions/specs/machine/services';
 import { deploymentStrategyLabel } from '@/components/projects/deployments/deploymentPresentation';
@@ -103,8 +104,14 @@ export function machineServiceKind(
 }
 
 export function machineServiceKindLabel(kind: string): string {
+  if (kind === listenerAdapter.localId) return t('machineServices.kind.listener');
   return kind === 'systemd' || kind === 'compose' ? t(`machineServices.kind.${kind}`)
     : kind === 'docker-container' ? t('machineServices.kind.dockerContainer') : kind;
+}
+
+export function isMachineServiceListener(row: Pick<MachineServiceRowV1, 'nativeInstance'>): boolean {
+  const adapter = row.nativeInstance?.adapter;
+  return adapter !== undefined && isListenerAdapter(adapter);
 }
 
 /**
@@ -181,7 +188,7 @@ export function machineServiceStateSpeaks(state: MachineServiceRowV1['state']): 
  */
 export type MachineServiceHealthQualifier = 'noCheck' | 'notVerified' | 'failing' | 'degraded';
 export function machineServiceHealthQualifier(
-  row: Pick<MachineServiceRowV1, 'state' | 'health' | 'native'>,
+  row: Pick<MachineServiceRowV1, 'state' | 'health' | 'native' | 'nativeInstance'>,
 ): MachineServiceHealthQualifier | null {
   if (row.state !== 'running' || (!row.health && !row.native) || row.health?.expectedDown) return null;
   switch (row.health?.status) {
@@ -189,6 +196,7 @@ export function machineServiceHealthQualifier(
     case 'down': return 'failing';
     case 'degraded': return 'degraded';
   }
+  if (isMachineServiceListener(row)) return null;
   if (row.native?.readiness === 'ready') return null;
   return row.native?.readiness === 'not_ready' ? 'notVerified' : 'noCheck';
 }
@@ -266,7 +274,7 @@ function healthTest(test: readonly string[]): string | null {
   return kind === 'CMD' || kind === 'CMD-SHELL' ? rest.join(' ') : test.join(' ');
 }
 
-/** Distinct entries in order: replicas of one service report the same configuration once. */
+/** Distinct entries in order: replicas of one service each report the same configuration, ports and mounts included. */
 function distinct(entries: readonly (MachineServiceConfigurationEntry | null)[]): readonly MachineServiceConfigurationEntry[] {
   const seen = new Set<string>();
   return entries.filter((entry): entry is MachineServiceConfigurationEntry => {
@@ -292,17 +300,17 @@ export function machineServiceConfigurationRows(
   const s = 'machineServices.configuration' as const;
   const none: readonly MachineServiceConfigurationEntry[] = [{ value: t(`${s}.none`), note: null }];
   const reported = details.length > 0;
-  const ports = configuration.ports.map((port): MachineServiceConfigurationEntry => ({
+  const ports = distinct(configuration.ports.map((port): MachineServiceConfigurationEntry => ({
     value: `${port.target ?? '?'}${port.protocol ? `/${port.protocol}` : ''}`,
     note: port.published === null ? t(`${s}.notPublished`)
       : t(`${s}.publishedOn`, { address: `${port.bindAddress ?? '0.0.0.0'}:${port.published}` }),
     literal: true,
-  }));
-  const mounts = configuration.mounts.map((mount): MachineServiceConfigurationEntry => {
+  })));
+  const mounts = distinct(configuration.mounts.map((mount): MachineServiceConfigurationEntry => {
     // A mount with no named source is named by its kind, so its kind isn't said twice.
     const note = [mount.source !== null ? mount.type : null, mount.readOnly ? t(`${s}.readOnly`) : null].filter(Boolean).join(' · ');
     return { value: `${mount.source ?? mount.type ?? '?'} → ${mount.target ?? '?'}`, note: note || null, literal: true };
-  });
+  }));
   const images = distinct(details.map((detail) => detail.image === null ? null
     : { value: detail.image, note: detail.imageDigest ? t(`${s}.imageId`, { id: shortImageId(detail.imageDigest) }) : null, literal: true as const }));
   const commands = distinct(details.map((detail) => detail.command && detail.command.length > 0
@@ -342,6 +350,7 @@ export type MachineServiceWatchChoice = Readonly<{
   /** The line a person can read for this identity; a Compose or container tuple has none and stays an operand. */
   identityLine: string | null;
   phase: MachineServiceDiscoveryCandidateV1['observation']['phase'];
+  listenerPresence?: string;
   /** Already on this page as a watched service: shown, never picked twice. */
   watched: boolean;
 }>;
@@ -363,10 +372,14 @@ export function machineServiceWatchChoices(
   // An unresolved container is named only by a generated hash: nothing here lets a person choose it.
   return candidates.filter(candidate => candidate.nameResolution !== 'unresolved_environment').map((candidate): MachineServiceWatchChoice => {
     const identity = machineServiceNativeIdentityKeyV1(candidate);
+    const listener = isMachineServiceListener({ nativeInstance: candidate });
     return {
       candidateId: candidate.candidateId, revision: candidate.revision, name: candidate.name,
       kind: candidate.adapter.localId, nativeResourceId: candidate.nativeResourceId,
-      identityLine: candidate.adapter.localId === 'compose' || candidate.adapter.localId === 'docker-container' ? null : candidate.nativeResourceId, phase: candidate.observation.phase,
+      identityLine: listener || candidate.adapter.localId === 'compose' || candidate.adapter.localId === 'docker-container'
+        ? null : candidate.nativeResourceId,
+      phase: candidate.observation.phase,
+      ...(listener ? { listenerPresence: listenerPresenceLabel(candidate.observation.phase) } : {}),
       watched: watched.has(identity),
     };
   }).sort((left, right) => left.kind.localeCompare(right.kind) || left.name.localeCompare(right.name));
@@ -407,8 +420,14 @@ export function machineServiceExpectedStop(
   }
 }
 
+function listenerPresenceLabel(phase: MachineServiceDiscoveryCandidateV1['observation']['phase'] | undefined): string {
+  const presence = phase === 'running' ? 'present' : phase === 'stopped' ? 'gone' : 'stale';
+  return t(`machineServices.listener.${presence}`);
+}
+
 /** A service's state word: a stop the person asked for reads as that stop, otherwise the service's own state. */
-export function machineServiceStateLabel(row: Pick<MachineServiceRowV1, 'state' | 'health'>): string {
+export function machineServiceStateLabel(row: Pick<MachineServiceRowV1, 'state' | 'health' | 'native' | 'nativeInstance'>): string {
+  if (isMachineServiceListener(row)) return listenerPresenceLabel(row.native?.phase);
   const expectedStop = machineServiceExpectedStop(row);
   return expectedStop ? t(`machineServices.expectedDown.${expectedStop}`) : t(`machineServices.state.${row.state}`);
 }
@@ -441,5 +460,6 @@ export function machineServiceLogReadFailureReason(error: unknown, machine: stri
     return t('machineServices.logs.error.machineNotAnswering', { machine });
   }
   if (code === 'terminal_forbidden') return t('machineServices.logs.unavailable.denied', { machine });
+  if (code === 'service_not_running') return t('machineServices.logs.error.noContainer');
   return resolveActionExecutionErrorMessage(error, '', { safeToRetry: true, closedCodesOnly: true }) || undefined;
 }

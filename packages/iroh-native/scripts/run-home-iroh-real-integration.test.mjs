@@ -93,22 +93,23 @@ test('runs fixture journeys before rebuilding the ordinary addon immediately bef
   });
 
   assert.equal(calls.length, 10);
-  assert.deepEqual(calls[0].args, ['run', '--silent', 'build']);
-  assert.deepEqual(calls[1].args, ['-s', 'build:native:test-relay']);
-  assert.match(calls[2].args.join(' '), /homeIrohEndpoint\.composed\.real\.integration\.test\.ts/u);
-  assert.match(calls[3].args.join(' '), /workspaceMachineCarrierLane08\.real\.integration\.test\.ts/u);
-  assert.match(calls[4].args.join(' '), /machineCarrierHttp\.real\.integration\.test\.ts/u);
+  // The package build reads Protocol output, which a clean checkout does not have yet.
+  assert.deepEqual(calls[0].args, ['-s', '--filter', '@happier-dev/server', 'run', 'build:shared']);
+  assert.deepEqual(calls[1].args, ['run', '--silent', 'build']);
+  assert.deepEqual(calls[2].args, ['-s', 'build:native:test-relay']);
+  assert.match(calls[3].args.join(' '), /homeIrohEndpoint\.composed\.real\.integration\.test\.ts/u);
+  assert.match(calls[4].args.join(' '), /workspaceMachineCarrierLane08\.real\.integration\.test\.ts/u);
   assert.match(calls[5].args.join(' '), /machineCarrierHttp\.real\.integration\.test\.ts/u);
-  assert.deepEqual(calls[6].args, ['-s', '--filter', '@happier-dev/server', 'run', 'build:shared']);
+  assert.match(calls[6].args.join(' '), /machineCarrierHttp\.real\.integration\.test\.ts/u);
   assert.deepEqual(calls[7].args, ['-s', '--filter', '@happier-dev/cli', 'run', 'build:shared', '--source-dev', 'protocol']);
   assert.deepEqual(calls[8].args, ['-s', 'build:native']);
   assert.match(calls[9].args.join(' '), /home\.iroh\.composedPersonalHome\.real\.e2e\.test\.ts/u);
-  assert.equal(calls[2].options.env.EXISTING_VALUE, 'preserved');
-  assert.equal(calls[2].options.env.HAPPIER_IROH_REQUIRE_NODE_ADDON, '1');
-  assert.equal(calls[3].options.env.HAPPIER_RUN_HOME_IROH_REAL_INTEGRATION, '1');
-  assert.equal(calls[4].options.env.HAPPIER_RUN_MACHINE_TRANSFER_REAL_INTEGRATION, '1');
-  assert.equal(calls[4].options.env.HAPPIER_MACHINE_TRANSFER_TEST_TOPOLOGY, 'direct');
-  assert.equal(calls[5].options.env.HAPPIER_MACHINE_TRANSFER_TEST_TOPOLOGY, 'relay');
+  assert.equal(calls[3].options.env.EXISTING_VALUE, 'preserved');
+  assert.equal(calls[3].options.env.HAPPIER_IROH_REQUIRE_NODE_ADDON, '1');
+  assert.equal(calls[4].options.env.HAPPIER_RUN_HOME_IROH_REAL_INTEGRATION, '1');
+  assert.equal(calls[5].options.env.HAPPIER_RUN_MACHINE_TRANSFER_REAL_INTEGRATION, '1');
+  assert.equal(calls[5].options.env.HAPPIER_MACHINE_TRANSFER_TEST_TOPOLOGY, 'direct');
+  assert.equal(calls[6].options.env.HAPPIER_MACHINE_TRANSFER_TEST_TOPOLOGY, 'relay');
   assert.equal(calls[9].options.env.HAPPIER_RUN_HOME_IROH_REAL_INTEGRATION, '1');
   assert.equal(copied.length, 1);
   assert.match(copied[0].source, /native-test[/\\]happier-iroh-native-lifecycle-test\.[^.]+-[^.]+\.node$/u);
@@ -116,13 +117,14 @@ test('runs fixture journeys before rebuilding the ordinary addon immediately bef
   assert.deepEqual(events, [
     calls[0].args,
     calls[1].args,
+    calls[2].args,
     'copy:relay-fixture.node',
-    ...calls.slice(2).map(({ args }) => args),
+    ...calls.slice(3).map(({ args }) => args),
   ]);
-  assert.equal(calls[2].options.env.HAPPIER_TEST_IROH_NODE_ADDON_PATH, copied[0].destination);
   assert.equal(calls[3].options.env.HAPPIER_TEST_IROH_NODE_ADDON_PATH, copied[0].destination);
   assert.equal(calls[4].options.env.HAPPIER_TEST_IROH_NODE_ADDON_PATH, copied[0].destination);
   assert.equal(calls[5].options.env.HAPPIER_TEST_IROH_NODE_ADDON_PATH, copied[0].destination);
+  assert.equal(calls[6].options.env.HAPPIER_TEST_IROH_NODE_ADDON_PATH, copied[0].destination);
   assert.equal(calls[8].options.env.HAPPIER_TEST_IROH_NODE_ADDON_PATH, undefined);
   // The composed parent test process owns the shared stock test relay through
   // the stable fixture addon; the journey strips this path from production
@@ -142,11 +144,11 @@ test('Docker source journey runs Home HTTP and Socket.IO against the stock relay
     removeDirImpl: () => {},
   });
   assert.equal(calls.length, 8);
-  assert.match(calls[2].args.join(' '), /homeIrohEndpoint\.composed\.real\.integration\.test\.ts/u);
-  assert.equal(calls[2].options.env.HAPPIER_TEST_IROH_EXTERNAL_RELAY_URL, 'http://127.0.0.1:49123');
-  assert.match(calls[3].args.join(' '), /machineCarrierHttp\.real\.integration\.test\.ts/u);
-  assert.equal(calls[3].options.env.HAPPIER_MACHINE_TRANSFER_TEST_TOPOLOGY, 'relay');
+  assert.match(calls[3].args.join(' '), /homeIrohEndpoint\.composed\.real\.integration\.test\.ts/u);
   assert.equal(calls[3].options.env.HAPPIER_TEST_IROH_EXTERNAL_RELAY_URL, 'http://127.0.0.1:49123');
+  assert.match(calls[4].args.join(' '), /machineCarrierHttp\.real\.integration\.test\.ts/u);
+  assert.equal(calls[4].options.env.HAPPIER_MACHINE_TRANSFER_TEST_TOPOLOGY, 'relay');
+  assert.equal(calls[4].options.env.HAPPIER_TEST_IROH_EXTERNAL_RELAY_URL, 'http://127.0.0.1:49123');
   assert.deepEqual(calls[5].args, ['-s', '--filter', '@happier-dev/cli', 'run', 'build:shared', '--source-dev', 'protocol']);
   assert.match(calls[7].args.join(' '), /home\.iroh\.composedPersonalHome\.real\.e2e\.test\.ts/u);
   assert.equal(calls[7].options.env.HAPPIER_TEST_IROH_EXTERNAL_RELAY_URL, 'http://127.0.0.1:49123');

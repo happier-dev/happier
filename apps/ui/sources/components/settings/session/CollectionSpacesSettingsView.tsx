@@ -9,7 +9,7 @@ import {
 
 import { useLocalSearchParams, useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
-import { SettingAnchor } from '@/components/settings/shell/SettingRow';
+import { SettingAnchor, SettingSection } from '@/components/settings/shell/SettingRow';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
@@ -22,7 +22,7 @@ import { useSetting, useSettingMutable } from '@/sync/domains/state/storage';
 import { CollectionSpacesSettingsList } from './CollectionSpacesSettingsList';
 import { t } from '@/text';
 
-import { collectionSpaceSettingRefs, collectionSpacesManageHref } from './collectionSpaceSettings';
+import { collectionSpaceManagementSection, collectionSpaceSettingRefs, collectionSpacesManageHref } from './collectionSpaceSettings';
 import { COLLECTION_SPACE_KIND_PRESENTATION } from './collectionSpaceKindPresentation';
 
 function defaultName(entityKind: CollectionEntityKindV1) {
@@ -66,38 +66,40 @@ function SpacesSwitches<K extends CollectionEntityKindV1>(props: Readonly<{
   listEnabled: boolean;
 }>) {
   const { entityKind } = props;
-  const refs = collectionSpaceSettingRefs(entityKind);
+  const { settings: refs, section } = collectionSpaceManagementSection(entityKind);
   const [masterEnabled, setMasterEnabled] = useSettingMutable('collectionSpacesEnabled');
   const setListEnabled = useSetCollectionSpacesEnabled(entityKind);
   const listValue = props.spacesEnabled;
   const showList = entityKind !== 'sessionWork' || masterEnabled;
   return (
-    <ItemGroup>
-      {entityKind === 'sessionWork' ? (
-        <SettingAnchor setting={refs.masterEnabled}>
-          <Item
-            testID="collection-spaces-settings.master"
-            title={t(refs.masterEnabled.titleKey)}
-            subtitle={masterEnabled ? t('sessionsList.spacesEnabledDescription') : t('sessionsList.spacesDisabledDescription')}
-            rightElement={<Switch testID="collection-spaces-settings.master-switch" value={masterEnabled} onValueChange={setMasterEnabled} />}
-            showChevron={false}
-            onPress={() => setMasterEnabled(!masterEnabled)}
-          />
-        </SettingAnchor>
-      ) : null}
-      {showList ? (
-        <SettingAnchor setting={refs.enabled}>
-          <Item
-            testID="collection-spaces-settings.list"
-            title={t(refs.enabled.titleKey)}
-            subtitle={listSwitchDescription(masterEnabled, props.listEnabled)}
-            rightElement={<Switch testID="collection-spaces-settings.list-switch" value={listValue} onValueChange={setListEnabled} />}
-            showChevron={false}
-            onPress={() => setListEnabled(!listValue)}
-          />
-        </SettingAnchor>
-      ) : null}
-    </ItemGroup>
+    <SettingSection section={section}>
+        <ItemGroup>
+          {entityKind === 'sessionWork' ? (
+            <SettingAnchor setting={refs.masterEnabled}>
+              <Item
+                testID="collection-spaces-settings.master"
+                title={t(refs.masterEnabled.titleKey)}
+                subtitle={masterEnabled ? t('sessionsList.spacesEnabledDescription') : t('sessionsList.spacesDisabledDescription')}
+                rightElement={<Switch testID="collection-spaces-settings.master-switch" value={masterEnabled} onValueChange={setMasterEnabled} />}
+                showChevron={false}
+                onPress={() => setMasterEnabled(!masterEnabled)}
+              />
+            </SettingAnchor>
+          ) : null}
+          {showList ? (
+            <SettingAnchor setting={refs.enabled}>
+              <Item
+                testID="collection-spaces-settings.list"
+                title={t(refs.enabled.titleKey)}
+                subtitle={listSwitchDescription(masterEnabled, props.listEnabled)}
+                rightElement={<Switch testID="collection-spaces-settings.list-switch" value={listValue} onValueChange={setListEnabled} />}
+                showChevron={false}
+                onPress={() => setListEnabled(!listValue)}
+              />
+            </SettingAnchor>
+          ) : null}
+        </ItemGroup>
+    </SettingSection>
   );
 }
 

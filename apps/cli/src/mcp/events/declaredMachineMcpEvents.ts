@@ -23,7 +23,7 @@ import { ingestCanonicalPluginManifest } from '@/plugins/manifest/ingest';
 import { projectLoadedPluginRegistry } from '@/plugins/projection/registry/loadedProjection';
 import type { ResolvedContributionInputs } from '@/plugins/projection/registry/types';
 import { projectPluginContributionRegistry } from '@/plugins/projection/registry/normalize/registry';
-import { readCurrentPluginWebhookInvocationReferenceV1 } from '@/plugins/runtime/webhooks/pluginWebhookInvocationReference';
+import { readCurrentBrokerWebhookWorkflowTriggers, readCurrentPluginWebhookInvocationReferenceV1 } from '@/plugins/runtime/webhooks/pluginWebhookInvocationReference';
 import {
     buildMcpEventContributionLocalId,
     DEFAULT_MCP_EVENTS_HISTORY_GAP_RESET_ACTION_LOCAL_ID,
@@ -94,10 +94,15 @@ export function declareMachineMcpEvents(input: Readonly<{
             ...source.sourceConfigSchema.properties,
             ...(hasWatcherAlternative ? { delivery } : {}),
         } };
-        const inputSchema: PluginJsonSchemaV2 = { type: 'object', additionalProperties: false, properties: {
-            ...(descriptor.inputSchema && sourceConfigSchema.properties?.input ? { input: sourceConfigSchema.properties.input } : {}),
-            ...(hasWatcherAlternative ? { delivery } : {}),
-        } };
+        const required = sourceConfigSchema.required?.filter(field => field === 'input');
+        const inputSchema: PluginJsonSchemaV2 = {
+            type: 'object', additionalProperties: false,
+            properties: {
+                ...(descriptor.inputSchema && sourceConfigSchema.properties?.input ? { input: sourceConfigSchema.properties.input } : {}),
+                ...(hasWatcherAlternative ? { delivery } : {}),
+            },
+            ...(required?.length ? { required } : {}),
+        };
         return [{ entry, setupId, serverId: server.id, name: descriptor.name,
             source,
             sourceConfigSchema, inputSchema, delivery: hasWatcherAlternative ? delivery : undefined, webhook }];
@@ -182,6 +187,7 @@ export function declareMachineMcpEvents(input: Readonly<{
                     const { webhookEndpointId, sourceInstanceId } = reference.endpoint;
                     const event = McpEventEnvelopeV1Schema.parse(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(decodePluginWebhookActionRawBody(input))));
                     const observationReceivedAt = input.delivery.receivedAtMs;
+                    const brokerWorkflowTriggers = readCurrentBrokerWebhookWorkflowTriggers();
                     const disposition = await admitDurablePushPluginEventObservationForSourcesV1(definitions => {
                         const addressed = definitions.find(definition => {
                             if (definition.eventRef.pluginId !== pluginId || definition.sourceInstanceId !== sourceInstanceId) return false;
@@ -194,6 +200,12 @@ export function declareMachineMcpEvents(input: Readonly<{
                             eventRef: addressed.eventRef,
                             sourceContractVersion: addressed.sourceContractVersion,
                             sourceInstanceIds: [sourceInstanceId],
+                            ...(brokerWorkflowTriggers === undefined ? {} : {
+                                selectDefinition: definition => brokerWorkflowTriggers.some(target =>
+                                    target.automationId === definition.automationId
+                                    && target.triggerId === definition.triggerId
+                                    && target.triggerRevision === definition.triggerRevision),
+                            }),
                             buildObservation: ([definition]) => {
                                 const source = McpSep3415AutomationEventSourceConfigV1Schema.parse(definition?.sourceConfig);
                                 const sourceIdentity = buildMcpEventSourceIdentity(source);

@@ -21,13 +21,13 @@ import { agentRoutingIdAddressesContributionIdentityV1, parseQualifiedPluginCont
 import { ExternalActionTargetV1Schema } from '../actions/externalActionTargetV1.js';
 import { ScmComparisonCaptureInputSchema } from '../scm/diffSummary.js';
 import { ReviewEngineIdSchema, type ReviewEngineId } from './reviewKindsV1.js';
-import type { ReviewRoundBindingV1 } from './reviewRoundBindingV1.js';
-export { ReviewRoundBindingV1Schema } from './reviewRoundBindingV1.js';
-export type { ReviewRoundBindingV1 } from './reviewRoundBindingV1.js';
+import type { ReviewRoundBindingV1 } from './reviewRoundAddressV1.js';
+export { ReviewRoundBindingV1Schema } from './reviewRoundAddressV1.js';
+export type { ReviewRoundBindingV1 } from './reviewRoundAddressV1.js';
 export { REVIEW_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
 
-import { ReviewRoundStateV1Schema, ReviewSourceKindV1Schema, ReviewSubjectKindV1Schema } from './reviewKindsV1.js';
-import type { ReviewRoundStateV1, ReviewSourceKindV1, ReviewSubjectKindV1 } from './reviewKindsV1.js';
+import { ReviewDocumentSubjectV1Schema, ReviewRoundStateV1Schema, ReviewSourceKindV1Schema, ReviewSubjectKindV1Schema } from './reviewKindsV1.js';
+import type { ReviewDocumentSubjectV1, ReviewRoundStateV1, ReviewSourceKindV1, ReviewSubjectKindV1 } from './reviewKindsV1.js';
 export {
   ReviewRoundStateV1Schema, ReviewSourceKindV1Schema, ReviewSubjectKindV1ProtocolSchema, ReviewSubjectKindV1Schema,
   type ReviewRoundStateV1, type ReviewSourceKindV1, type ReviewSubjectKindV1,
@@ -96,6 +96,7 @@ export const ReviewArtifactHeaderV1Schema = z.strictObject({ kind: z.literal(REV
   reviewId: z.string(), title: z.string(), requestedBy: z.optional(ActionActorV1Schema),
   // Only the subject's kind goes in the sealed header. Branch names and commit IDs stay in the round.
   comparisonSubjectKind: z.optional(z.enum(['branch', 'commit'])),
+  implementationRunIds: z.optional(z.array(z.string().check(z.minLength(1)))),
   /** On an encrypted Account the Project's people get this Review's key, as far as the Home lets them read it. */
   projectSource: z.optional(ArtifactProjectSourceV1Schema) });
 const ReviewRoundReviewerQualityV1Schema = lazyZodSchema(() => z.strictObject({
@@ -122,21 +123,37 @@ export const ReviewRoundReviewerOutcomeV1Schema = lazyZodSchema(() => z.strictOb
     failureCause: ReviewReviewerOutcomeV1Schema.shape.failureCause,
     details: ReviewReviewerOutcomeV1Schema.shape.details,
     effectAttempted: ReviewReviewerOutcomeV1Schema.shape.effectAttempted,
-    // The issue's typed failure reason (its phase and reason only, no provider text), so a reader can say the cause.
+    // The issue's typed cause and HTTP status, without native text.
     runtimeIssue: z.optional(z.strictObject({ source: SessionRuntimeIssueSourceV1Schema, code: z.string().check(z.minLength(1)),
       failureCause: z.optional(z.strictObject({ phase: SessionRuntimeFailureCauseV1Schema.shape.phase,
-        failureReason: SessionRuntimeFailureCauseV1Schema.shape.failureReason })) })),
+        failureReason: SessionRuntimeFailureCauseV1Schema.shape.failureReason, httpStatus: SessionRuntimeFailureCauseV1Schema.shape.httpStatus })) })),
     reviewOutcome: ReviewReviewerOutcomeV1Schema.shape.reviewOutcome,
     materialization: z.optional(z.enum(['partial', 'failed'])),
   })),
+  /** What this reviewer tried in the running app, when it was a tester. */
+  tryIt: ReviewReviewerOutcomeV1Schema.shape.tryIt,
 }));
 export type ReviewRoundReviewerOutcomeV1 = z.infer<typeof ReviewRoundReviewerOutcomeV1Schema>;
+/** File coverage and independence recorded by the round's settlement owner. */
+const ReviewSubjectCoverageV1Schema = z.strictObject({
+  filesRead: z.number().check(z.int(), z.nonnegative()),
+  totalFiles: z.number().check(z.int(), z.nonnegative()),
+  scope: z.enum(['whole', 'partial']),
+  independent: z.boolean(),
+}).check(z.refine(({ filesRead, totalFiles, scope }) => filesRead <= totalFiles
+  && (scope !== 'whole' || filesRead === totalFiles)));
+
 export const ReviewArtifactBodyV1Schema = z.strictObject({ v: z.literal(1), rounds: z.array(z.strictObject({
+  subject: z.optional(ReviewDocumentSubjectV1Schema),
   ordinal: z.number().check(z.int(), z.minimum(1)), comparisonId: z.optional(z.string()),
   comparisonCapture: z.optional(ReviewRoundComparisonCaptureV1Schema),
   reviewedHead: z.optional(z.string().check(z.minLength(1))),
+  subjectCoverage: z.optional(ReviewSubjectCoverageV1Schema),
   state: ReviewRoundStateV1Schema, startedAt: z.number(), finishedAt: z.nullable(z.number()),
   reviewerIds: z.array(z.string()), runs: z.array(ReviewRunReferenceV1Schema),
+  partialTranscriptReviewerIds: z.optional(z.array(z.string())),
+  /** The reviewers that try the running app; absent when the round has none. */
+  tryItReviewerIds: z.optional(z.array(z.string())),
   reviewerDisplayNames: z.optional(z.record(z.string(), z.string().check(z.minLength(1)))),
   reviewerAgentIds: z.optional(z.record(z.string(), ReviewerAgentIdSchema)),
   reviewerEngineIds: z.optional(z.record(z.string(), ReviewEngineIdSchema)),
@@ -150,6 +167,16 @@ export const ReviewArtifactBodyV1Schema = z.strictObject({ v: z.literal(1), roun
 })) });
 export type ReviewArtifactBodyV1 = z.infer<typeof ReviewArtifactBodyV1Schema>;
 export type ReviewArtifactV1 = Readonly<z.infer<typeof ReviewArtifactHeaderV1Schema> & ReviewArtifactBodyV1>;
+
+export function readLatestReviewRoundForWorkflowV1(review: ReviewArtifactV1 | null | undefined,
+  workflowRunId: string): ReviewArtifactV1['rounds'][number] | undefined {
+  if (!review) return undefined;
+  for (let index = review.rounds.length - 1; index >= 0; index -= 1) {
+    const round = review.rounds[index];
+    if (round?.runs.some(run => run.kind === 'workflow' && run.runId === workflowRunId)) return round;
+  }
+  return undefined;
+}
 
 /** A Workflow reference records the round's source. Executable reviewers and their Runs determine how it repeats. */
 export function isPersonOnlyReviewRoundV1(round: Pick<ReviewArtifactBodyV1['rounds'][number], 'reviewerIds' | 'runs'>): boolean {
@@ -232,10 +259,10 @@ export interface ReviewArtifactTransportV1 {
   create(input: Readonly<{ artifactId: string; header: Readonly<Record<string, unknown>>; body: string; reviewMetadata: ReviewMetadataWriteV1; signal?: AbortSignal }>): Promise<Opened>;
   /** Older Homes reject the metadata-only form before applying an effect. */
   linkWorkflowRun?(input: ReviewWorkflowLinkV1): Promise<ReviewWorkflowLinkResultV1>;
-  update(input: Readonly<{ artifactId: string; expectedRevision: Revision; header: Readonly<Record<string, unknown>>; body: string; reviewMetadata: ReviewMetadataWriteV1; signal?: AbortSignal }>): Promise<Readonly<{ ok: true; revision: Revision } | { ok: false; errorCode: string }>>;
+  update(input: Readonly<{ artifactId: string; expectedRevision: Revision; header: Readonly<Record<string, unknown>>; body: string; reviewMetadata?: ReviewMetadataWriteV1; signal?: AbortSignal }>): Promise<Readonly<{ ok: true; revision: Revision } | { ok: false; errorCode: string }>>;
 }
 export type ReviewRoundStartV1 = Readonly<{ reviewId: string; title: string; subjectKind: ReviewSubjectKindV1;
-  requestedBy?: ActionActorV1;
+  requestedBy?: ActionActorV1; subject?: ReviewDocumentSubjectV1;
   sourceKind: ReviewSourceKindV1; projectSourceId?: string; projectOwner?: ArtifactOwnerV1;
   workflowId?: string; workflowRunId?: string; comparisonId?: string;
   /** The composed round can run in a child of the source Workflow. */
@@ -244,7 +271,10 @@ export type ReviewRoundStartV1 = Readonly<{ reviewId: string; title: string; sub
   reviewerIds: readonly string[]; reviewerDisplayNames?: Readonly<Record<string, string>>;
   reviewerAgentIds?: Readonly<Record<string, string>>; reviewerEngineIds?: Readonly<Record<string, ReviewEngineId>>;
   startedAt: number; initialState?: 'running' | 'completed'; newRound?: boolean;
-  retryWorkflowRunId?: string; signal?: AbortSignal }>;
+  partialTranscriptReviewerIds?: readonly string[];
+  tryItReviewerIds?: readonly string[];
+  replayOfRoundOrdinal?: number;
+  replayWorkflowRunId?: string; retryReviewerOutcomes?: true; signal?: AbortSignal }>;
 export type ReviewRoundSettlementV1 = Readonly<ReviewRoundBindingV1 & {
   outcome: Exclude<ReviewRoundStateV1, 'running'>; finishedAt: number; runs: readonly ReviewRunReferenceV1[];
   /** Reserved composed Workflow whose launch was never attempted. */
@@ -286,21 +316,27 @@ function reviewRoundStartMetadata(input: Omit<ReviewRoundStartV1, 'title'>, ordi
         ...(input.workflowRunId ? { workflowRunId: input.workflowRunId } : {}),
         ...(sourceSessionId ? { sourceSessionId } : {}) };
 }
+export function selectReviewReviewerFailureReceiptV1(own: readonly ReviewReviewerOutcomeV1[]): ReviewReviewerOutcomeV1 | undefined {
+  return own.find(item => item.outcome !== 'completed'
+    || item.reviewOutcome !== 'complete' || item.materialization?.kind !== 'complete') ?? own[0];
+}
+
 export function projectReviewRoundReviewerOutcomeV1(reviewerId: string, round: ReviewArtifactV1['rounds'][number],
   input: Pick<ReviewRoundSettlementV1, 'outcome' | 'reviewerOutcomes'>): ReviewRoundReviewerOutcomeV1 {
   const own = (input.reviewerOutcomes ?? []).filter(item => item.key === reviewerId);
   const cancelled = own.length === 0 ? input.outcome === 'cancelled' : own.every(item => item.outcome === 'cancelled');
   const runId = own.find(item => item.runId)?.runId;
   const outcome = cancelled ? 'cancelled' : projectReviewReviewerOutcomeV1(own);
-  const receipt = outcome === 'completed' ? undefined : own.find(item => item.outcome !== 'completed'
-    || item.reviewOutcome !== 'complete' || item.materialization?.kind !== 'complete') ?? own[0];
+  const receipt = outcome === 'completed' ? undefined : selectReviewReviewerFailureReceiptV1(own);
   const starts = own.flatMap(item => item.startedAt === undefined ? [] : [item.startedAt]);
   const finishes = own.flatMap(item => item.finishedAt === undefined ? [] : [item.finishedAt]);
   const displayName = round.reviewerDisplayNames?.[reviewerId];
   const agentId = round.reviewerAgentIds?.[reviewerId];
   const engineId = round.reviewerEngineIds?.[reviewerId];
+  const tryIt = own.find(item => item.tryIt)?.tryIt;
   return { reviewerId, ...(displayName ? { displayName } : {}), ...(agentId ? { agentId } : {}), ...(engineId ? { engineId } : {}),
     outcome,
+    ...(tryIt ? { tryIt } : {}),
     ...(runId ? { runId } : {}),
     ...(receipt ? { reason: { run: receipt.outcome,
       ...(receipt.errorCode ? { errorCode: receipt.errorCode } : {}),
@@ -311,7 +347,8 @@ export function projectReviewRoundReviewerOutcomeV1(reviewerId: string, round: R
       ...(receipt.effectAttempted === undefined ? {} : { effectAttempted: receipt.effectAttempted }),
       ...(receipt.runtimeIssueV1 ? { runtimeIssue: { source: receipt.runtimeIssueV1.source, code: receipt.runtimeIssueV1.code,
         ...(receipt.runtimeIssueV1.failureCause ? { failureCause: { phase: receipt.runtimeIssueV1.failureCause.phase,
-          failureReason: receipt.runtimeIssueV1.failureCause.failureReason } } : {}) } } : {}),
+          failureReason: receipt.runtimeIssueV1.failureCause.failureReason,
+          ...(receipt.runtimeIssueV1.failureCause.httpStatus === undefined ? {} : { httpStatus: receipt.runtimeIssueV1.failureCause.httpStatus }) } } : {}) } } : {}),
       ...(receipt.reviewOutcome && receipt.reviewOutcome !== 'complete' ? { reviewOutcome: receipt.reviewOutcome } : {}),
       ...(receipt.materialization && receipt.materialization.kind !== 'complete' ? { materialization: receipt.materialization.kind } : {}),
     } } : {}),
@@ -338,11 +375,19 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
       const start = async (row: Opened | null, update: ReviewArtifactTransportV1['update']): Promise<ReviewRecordStartResultV1> => {
         if (input.newRound && !row) refused('artifact_not_found');
         const previous = row ? openReviewArtifactV1(row) : null;
-        const retrySource = input.retryWorkflowRunId && previous?.rounds.find(round => round.runs.some(run =>
-          run.kind === 'workflow' && run.runId === input.retryWorkflowRunId));
+        const previousSubject = previous?.rounds.at(-1)?.subject;
+        if (previous && previousSubject?.artifactId !== input.subject?.artifactId) refused('invalid_parameters');
+        const workflowReplaySource = input.replayWorkflowRunId
+          ? readLatestReviewRoundForWorkflowV1(previous, input.replayWorkflowRunId) : undefined;
+        const retrySource = input.retryReviewerOutcomes ? workflowReplaySource : undefined;
         const retryFromRuns = retrySource && Object.fromEntries((retrySource.reviewerOutcomes ?? [])
           .flatMap(outcome => outcome.runId && outcome.outcome !== 'completed' && input.reviewerIds.includes(outcome.reviewerId)
             ? [[outcome.reviewerId, outcome.runId]] : []));
+        const replaySource = workflowReplaySource ?? (input.replayOfRoundOrdinal === undefined ? undefined
+          : previous?.rounds.find(round => round.ordinal === input.replayOfRoundOrdinal));
+        const partialTranscriptReviewerIds = (input.partialTranscriptReviewerIds ?? replaySource?.partialTranscriptReviewerIds)
+          ?.filter(id => input.reviewerIds.includes(id));
+        const tryItReviewerIds = input.tryItReviewerIds?.filter(id => input.reviewerIds.includes(id));
         const lastOrdinal = previous?.rounds.at(-1)?.ordinal ?? 0;
         const ordinal = lastOrdinal + 1;
         // A selected retry omits other slots; their admitted identities still belong to
@@ -390,11 +435,15 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
           // Later writers and rounds cannot replace the person who requested this Review.
           ...(requestedBy ? { requestedBy } : {}),
           ...(comparisonSubjectKind ? { comparisonSubjectKind } : {}),
+          ...(previous?.implementationRunIds ? { implementationRunIds: previous.implementationRunIds } : {}),
           title: previous?.title ?? input.title, rounds: [...previous?.rounds ?? [], { ordinal,
+            ...(input.subject ? { subject: input.subject } : {}),
             ...(comparisonId ? { comparisonId } : {}),
             ...(input.reviewedHead ? { reviewedHead: input.reviewedHead } : {}),
             ...(input.comparisonCapture ? { comparisonCapture: input.comparisonCapture } : {}), state: reviewMetadata.state, startedAt: input.startedAt,
             finishedAt: reviewMetadata.finishedAt, reviewerIds: [...input.reviewerIds],
+            ...(partialTranscriptReviewerIds?.length ? { partialTranscriptReviewerIds } : {}),
+            ...(tryItReviewerIds?.length ? { tryItReviewerIds } : {}),
             runs: workflowRunId ? [{ kind: 'workflow', runId: workflowRunId }] : [],
             ...(Object.keys(reviewerDisplayNames).length ? { reviewerDisplayNames } : {}),
             ...(Object.keys(reviewerAgentIds).length ? { reviewerAgentIds } : {}),
@@ -430,6 +479,25 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
           updateHandle: { artifactId: input.reviewId, ...nextContent, revision, reviewMetadata } };
       };
       return input.newRound ? withUpdate(input.reviewId, start, input.signal) : start(null, transport.update);
+    },
+    /** The follow-up Workflow is linked separately from the reviewer's round and its lifecycle. */
+    async linkImplementationRun(reviewId: string, runId: string, signal?: AbortSignal): Promise<void> {
+      function refuseLink(errorCode: string): never {
+        throw createActionExecuteFailureError({ ok: false, errorCode, error: errorCode });
+      }
+      const link = async (row: Opened | null, update: ReviewArtifactTransportV1['update']) => {
+        if (!row || typeof row.body !== 'string') refuseLink('artifact_content_unavailable');
+        const record = openReviewArtifactV1(row);
+        const linked = record.implementationRunIds ?? [];
+        if (linked.includes(runId)) return;
+        return update({ artifactId: reviewId, expectedRevision: row.revision, body: row.body,
+          header: { ...row.header, implementationRunIds: [...linked, runId] }, signal });
+      };
+      const result = await withUpdate(reviewId, link, signal);
+      if (!result || result.ok) return;
+      if (result.errorCode !== 'version_mismatch') refuseLink(result.errorCode);
+      const retried = await withUpdate(reviewId, link, signal);
+      if (retried && !retried.ok) refuseLink(retried.errorCode);
     },
     /** The composed Workflow exists before its identity becomes visible in the Review. */
     async linkWorkflowRun(input: Omit<ReviewRoundStartV1, 'title'> & ReviewRoundBindingV1
@@ -507,7 +575,14 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
           && !round.reviewerOutcomes?.some(reviewer => reviewer.runId)
           && input.reviewerOutcomes?.some(reviewer => reviewer.runId) === true
           && (round.runs.length === 0 || input.runs.some(({ runId }) => round.runs.some(run => run.runId === runId)));
-        const reviewerCoverage = projectReviewRoundOutcomeV1(round.reviewerIds, input.reviewerOutcomes ?? []);
+        const receipts = input.reviewerOutcomes ?? [];
+        // A reviewer can report on the text it received, but cannot recover the portion omitted at admission.
+        const partialTranscriptReviewers = new Set(round.partialTranscriptReviewerIds);
+        const coverageReceipts = partialTranscriptReviewers.size === 0 ? receipts : receipts.map(receipt =>
+          partialTranscriptReviewers.has(receipt.key) && receipt.outcome === 'completed'
+            && (receipt.reviewOutcome === undefined || receipt.reviewOutcome === 'complete')
+            ? { ...receipt, reviewOutcome: 'partial' as const } : receipt);
+        const reviewerCoverage = projectReviewRoundOutcomeV1(round.reviewerIds, coverageReceipts);
         // A resumed Run can replace a failed round when it brings review coverage.
         const resumedResult = round.state === 'failed' && round === current.rounds.at(-1)
           && input.outcome === 'completed' && matchesLinkedExecution(round.runs) && reviewerCoverage !== 'failed';
@@ -525,7 +600,7 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
           return quality ? [{ reviewerId, ...(displayName ? { displayName } : {}), ...quality }] : [];
         });
         const reviewerOutcomes = round.reviewerIds.map(reviewerId =>
-          projectReviewRoundReviewerOutcomeV1(reviewerId, round, input));
+          projectReviewRoundReviewerOutcomeV1(reviewerId, round, { outcome: input.outcome, reviewerOutcomes: coverageReceipts }));
         // Reviewer receipts own coverage even when the containing Workflow failed.
         // With no executable reviewers, the lifecycle owner supplies the result.
         const outcome = reviewerOutcomes.length === 0 ? input.outcome

@@ -141,6 +141,20 @@ describe.each([{ name: 'source', api: tiptapWebViewApi }, { name: 'generated bun
         }
     });
 
+    it('reveals the selected occurrence on the first Find update', () => {
+        const root = document.body.appendChild(document.createElement('div'));
+        const messages: Array<{ type: string; payload?: unknown }> = [];
+        const runtime = api.createRuntime({ root, postEnvelope: message => messages.push(message), config: { readOnly: false, changeDebounceMs: 0 } });
+        try {
+            runtime.onEnvelope({ v: 1, type: 'init', payload: { doc: 'Try **again** soon.\r\n\r\n## Try again later.\r\n' } });
+            const request = { query: 'Try again', options: { matchCase: false, regex: false } };
+            runtime.onEnvelope({ v: 1, type: 'find.set', payload: { ...request, match: { current: 2, total: 2 } } });
+            const status = readCodeMirrorFindStatus(messages.filter(message => message.type === 'find.status').at(-1)?.payload, request);
+            expect(status).toMatchObject({ current: 2, total: 2 });
+            expect(root.querySelector('h2 [data-rich-find="current"]')?.textContent).toBe('Try again');
+        } finally { runtime.destroy(); root.remove(); }
+    });
+
     it('sets the selected list inside a quote to paragraphs through the bridge', () => {
         const messages: Array<{ type: string; payload?: unknown }> = [];
         const root = document.body.appendChild(document.createElement('div'));
@@ -159,6 +173,29 @@ describe.each([{ name: 'source', api: tiptapWebViewApi }, { name: 'generated bun
             runtime.onEnvelope({ v: 1, type: 'requestDoc', payload: { requestId: 'save' } });
             expect(messages.filter(message => message.type === 'docSnapshot').at(-1)?.payload)
                 .toEqual({ requestId: 'save', doc: expect.stringMatching(/^Water\n\nFood\n*$/) });
+        } finally {
+            runtime.destroy();
+            root.remove();
+        }
+    });
+
+    it('keeps a line break between words within the same paragraph when finding text', () => {
+        const messages: Array<{ type: string; payload?: unknown }> = [];
+        const root = document.body.appendChild(document.createElement('div'));
+        const runtime = api.createRuntime({ root, postEnvelope: message => messages.push(message), config: { readOnly: false, changeDebounceMs: 0 } });
+        const find = (query: string) => {
+            const request = { query, options: { matchCase: false, regex: false } };
+            runtime.onEnvelope({ v: 1, type: 'find.set', payload: request });
+            return readCodeMirrorFindStatus(messages.filter(message => message.type === 'find.status').at(-1)?.payload, request);
+        };
+        try {
+            runtime.onEnvelope({ v: 1, type: 'init', payload: { doc: 'coral  \nreef' } });
+            expect(root.querySelector('.ProseMirror p br')).not.toBeNull();
+            expect(find('coralreef')).toMatchObject({ total: 0 });
+            for (const word of ['coral', 'reef']) {
+                expect(find(word)).toMatchObject({ current: 1, total: 1 });
+                expect(root.querySelector('[data-rich-find="current"]')?.textContent).toBe(word);
+            }
         } finally {
             runtime.destroy();
             root.remove();

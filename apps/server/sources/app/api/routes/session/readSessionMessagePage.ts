@@ -1,6 +1,6 @@
 import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import { decodeSessionMessageContentFromStorage, decodeStoredSessionMessages } from "@/storage/sessionMessageContent";
-import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
+import { canReadSessionConnectedAccountReferences, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { Prisma } from "@prisma/client";
 import type { FastifyRequest } from "fastify";
 import { catchupFollowupFetchesCounter } from "@/app/monitoring/metrics/index";
@@ -165,7 +165,7 @@ export async function readSessionMessagePage(input: Readonly<{
     const externalShareableProjection = query?.projection === "externalShareableV1";
     const turnProjection = query?.projection === "turns";
     const activityProjection = query?.projection === "activity";
-    const { beforeSeq, afterSeq, messageSeq } = query ?? {};
+    const { beforeSeq, afterSeq, messageSeq, targetExecutionRunId } = query ?? {};
     const limit = messageSeq === undefined
         ? query?.limit ?? (externalShareableProjection
             ? EXTERNAL_SHAREABLE_TRANSCRIPT_MAX_PAGE_ROWS_V1
@@ -197,6 +197,7 @@ export async function readSessionMessagePage(input: Readonly<{
         sessionId,
         ...(query?.messageId === undefined ? {} : { id: query.messageId }),
         ...(messageSeq === undefined ? {} : { seq: messageSeq }),
+        ...(targetExecutionRunId === undefined ? {} : { targetExecutionRunId }),
     };
     if (scope === "main")
         where.sidechainId = null;
@@ -245,6 +246,10 @@ export async function readSessionMessagePage(input: Readonly<{
         if (query?.messageId !== undefined) {
             params.push(query.messageId);
             filterClauses.push(`m."id" = $${params.length}`);
+        }
+        if (targetExecutionRunId !== undefined) {
+            params.push(targetExecutionRunId);
+            filterClauses.push(`m."targetExecutionRunId" = $${params.length}`);
         }
         if (scope === "main") {
             filterClauses.push('m."sidechainId" IS NULL');
@@ -417,6 +422,7 @@ export async function readSessionMessagePage(input: Readonly<{
                     ? groupStoredMessageReactionFacts(storedReactionFacts) : undefined;
                 return projectSessionMessagePage({
                     sessionId,
+                    isOwner: accessDecision.access.level === 'owner',
                     resultMessages,
                     hasMore,
                     publicationBlocked: false,
@@ -494,6 +500,10 @@ export async function readSessionMessagePage(input: Readonly<{
                 if (query?.messageId !== undefined) {
                     params.push(query.messageId);
                     clauses.push(`"id" = $${params.length}`);
+                }
+                if (targetExecutionRunId !== undefined) {
+                    params.push(targetExecutionRunId);
+                    clauses.push(`"targetExecutionRunId" = $${params.length}`);
                 }
                 if (scope === "main") {
                     clauses.push('"sidechainId" IS NULL');
@@ -688,7 +698,10 @@ export async function readSessionMessagePage(input: Readonly<{
                 turnSnapshotExhausted,
                 hasInconsistentTurnProjection,
             });
-            const visibleTurns = parseStoredSessionTurns(consistentTurnRows.filter((row) => isExternalShareableSessionTurnVisible({ row, publication })));
+            const visibleTurns = parseStoredSessionTurns(
+                consistentTurnRows.filter((row) => isExternalShareableSessionTurnVisible({ row, publication })),
+                accessDecision.access.level === 'owner' && canReadSessionConnectedAccountReferences(authentication),
+            );
             const pageSeqSet = new Set(pageSeqs);
             const referencedUserSeqs = new Set<number>();
             let exactInputWitnessBlockedFromSeq: number | null = null;
@@ -824,7 +837,7 @@ export async function readSessionMessagePage(input: Readonly<{
     if (messageSeq !== undefined && resultMessages.length === 0) {
         return { status: 404, body: { error: SESSION_MESSAGE_NOT_FOUND_ERROR } };
     }
-    const page = projectSessionMessagePage({ sessionId, resultMessages, hasMore, publicationBlocked, externalShareableSnapshot,
+    const page = projectSessionMessagePage({ sessionId, isOwner: accessDecision.access.level === 'owner', resultMessages, hasMore, publicationBlocked, externalShareableSnapshot,
         turnProjectionNextBeforeSeq, pageAccountActors, activity, pendingOwnsTranscriptLocalIds, availableToolOutputIds, toolOutputParts, reactionFactsByTarget, sessionListPreviewProjection, externalShareableProjection, turnProjection, afterSeq, selectedMessageSeq: messageSeq });
     if (!externalShareableProjection || page.status !== 200 || isExternalShareableTranscriptWirePayloadWithinLimitV1(page.body)) return page;
     // Its reader refuses a page this large, so read a shorter one, with that page's own witnesses and cursor.

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/plugin-sdk/scm';
 
 import {
-    buildGitPullArgs,
+    buildGitPullCommand,
     buildGitPublishArgs,
     buildGitPushArgs,
     mapGitErrorCode,
@@ -29,7 +29,7 @@ describe('git remote arg builders', () => {
     });
 
     it('uses explicit remote + branch for pull when both are provided', () => {
-        expect(buildGitPullArgs({ remote: 'upstream', branch: 'feature/x' } as any)).toEqual([
+        expect(buildGitPullCommand({ remote: 'upstream', branch: 'feature/x' }).args).toEqual([
             'pull',
             '--ff-only',
             '--no-rebase',
@@ -40,7 +40,10 @@ describe('git remote arg builders', () => {
     });
 
     it('defaults to origin when pull has branch without remote', () => {
-        expect(buildGitPullArgs({ branch: 'feature/x' } as any)).toEqual(['pull', '--ff-only', '--no-rebase', '--no-autostash', 'origin', 'feature/x']);
+        expect(buildGitPullCommand({ branch: 'feature/x' })).toEqual({
+            remote: 'origin',
+            args: ['pull', '--ff-only', '--no-rebase', '--no-autostash', 'origin', 'feature/x'],
+        });
     });
 });
 

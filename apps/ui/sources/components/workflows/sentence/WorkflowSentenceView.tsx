@@ -32,11 +32,12 @@ import { addWorkflowEditorBlock } from '../editor/WorkflowBlockListEditor';
 import { WorkflowAddBlockMenu } from '../editor/WorkflowAddBlockMenu';
 import { WorkflowFinalOutputEditor } from '../editor/WorkflowFinalOutputEditor';
 import { WorkflowProjectTargetControl } from '../editor/WorkflowProjectTargetControl';
+import { WorkflowMachinePresetReviewProvider } from '../editor/WorkflowRunEndEffectField';
 import {
   useWorkflowEditorSelector,
   type WorkflowEditorDraftStore,
 } from '../editor/workflowEditorDraftStore';
-import { WORKFLOW_BLOCK_KIND_GLYPH } from '../presentation/workflowBlockKindGlyph';
+import { WORKFLOW_BLOCK_KIND_GLYPH, workflowBlockGlyph } from '../presentation/workflowBlockKindGlyph';
 import { formatWorkflowSummaryStepName } from '../presentation/workflowSummaryLine';
 import {
   WorkflowSentenceChip,
@@ -81,6 +82,7 @@ export type WorkflowSentenceViewProps = Readonly<{
   renderStepCard: (blockId: string) => React.ReactNode;
   /** The How card as the one card. Absent (an "Automate this…" host): no Workflow options chip. */
   renderOptionsCard?: () => React.ReactNode;
+  onOpenWorkflowSettings?: () => void;
   /**
    * A one-step host ("Automate this…", D10): what the workflow does, as one verb chip. It leads the line
    * its Machine and folder finish ("run a command on ⟨Machine⟩ in ⟨folder⟩") and replaces the step list
@@ -177,10 +179,12 @@ export function WorkflowSentenceView(
           testID={`${props.testIDPrefix}-sentence-where`}
         >
           {props.verbClause}
-          <WorkflowSentencePlace
-            {...props.place}
-            testIDPrefix={props.testIDPrefix}
-          />
+          <WorkflowMachinePresetReviewProvider draftStore={props.draftStore}>
+            <WorkflowSentencePlace
+              {...props.place}
+              testIDPrefix={props.testIDPrefix}
+            />
+          </WorkflowMachinePresetReviewProvider>
         </View>
         {props.placeNote === undefined ? null : (
           <Text testID={`${props.testIDPrefix}-sentence-where-note`} style={styles.placeNote}>{props.placeNote}</Text>
@@ -204,6 +208,7 @@ export function WorkflowSentenceView(
                 draftStore={props.draftStore}
                 onChange={onChange}
                 editable={props.documentEditable}
+                onOpenWorkflowSettings={props.onOpenWorkflowSettings}
                 testIDPrefix={props.testIDPrefix}
               />
             </WorkflowSentenceUnit>
@@ -414,7 +419,7 @@ function useWorkflowSentenceLine(props: WorkflowSentenceLineProps) {
   return (line: WorkflowSentenceLine): SentenceLine => ({
     depth: line.depth,
     ...(line.clause === undefined ? {} : { testID: `${props.testIDPrefix}-sentence-clause:${line.clause.blockId}:${line.clause.list}` }),
-    nodes: line.parts.map((part) => {
+    nodes: line.parts.map((part, index) => {
       if (part.kind === 'word') return <WorkflowSentenceWord key={part.key}>{part.text}</WorkflowSentenceWord>;
       if (part.kind === 'condition') {
         const shown = part.topLevel ? part.block.id === props.shownBlockId : props.shownBlockId !== null;
@@ -435,6 +440,10 @@ function useWorkflowSentenceLine(props: WorkflowSentenceLineProps) {
         );
       }
       const chip = stepChip(part.block, part.topLevel ? part.block.id === props.shownBlockId : nestedSelected(part.block.id));
+      // A lane's line opens with the lane's own name, not with a word of the sentence.
+      if (part.word !== null && index === 0 && line.clause?.list.startsWith('branches.') === true) {
+        return <WorkflowSentenceUnit key={part.key}><Text style={styles.laneName}>{part.word}</Text>{chip}</WorkflowSentenceUnit>;
+      }
       return part.word === null
         ? <React.Fragment key={part.key}>{chip}</React.Fragment>
         : <WorkflowSentenceUnit key={part.key} word={part.word}>{chip}</WorkflowSentenceUnit>;
@@ -467,9 +476,11 @@ function useWorkflowSentenceStepChip(
     return (
       <WorkflowSentenceChip
         kind="step"
-        label={formatWorkflowSummaryStepName(block)}
+        label={block.kind === 'parallel'
+          ? `${formatWorkflowSummaryStepName(block)} · ${t('workflows.page.inspector.laneCount', { count: block.branches.length })}`
+          : formatWorkflowSummaryStepName(block)}
         {...(mark === null
-          ? { icon: WORKFLOW_BLOCK_KIND_GLYPH[block.kind] }
+          ? { icon: workflowBlockGlyph(block) }
           : { mark })}
         selected={selected}
         onPress={() => props.onSelectStep(block.id)}
@@ -490,12 +501,12 @@ function WorkflowSentenceEndRows(
   const toSentenceLine = useWorkflowSentenceLine(props);
   return (
     <>
-      {projectWorkflowSentenceEndLines(props, props.conditionalDraft ?? { blocks: NO_BLOCKS }).map((section) => (
+      {projectWorkflowSentenceEndLines(props, props.conditionalDraft ?? { blocks: NO_BLOCKS }).map((section, sectionIndex) => (
         <React.Fragment key={section.list}>
           {section.lines.map(toSentenceLine).map((line, index) => (
             <View
               key={index}
-              style={line.depth === 0 ? workflowSentenceStyles.line : [workflowSentenceStyles.line, workflowSentenceStyles.nested(line.depth)]}
+              style={line.depth === 0 ? [workflowSentenceStyles.line, sectionIndex === 0 && index === 0 ? workflowSentenceStyles.endLead : null] : [workflowSentenceStyles.line, workflowSentenceStyles.nested(line.depth)]}
               testID={index === 0 ? `${props.testIDPrefix}-sentence-end:${section.list}` : line.testID}
             >
               {line.nodes}
@@ -512,7 +523,8 @@ const readOnRunFailure = (draft: WorkflowEditorDraft) => draft.onRunFailure ?? N
 const readAlwaysAtEnd = (draft: WorkflowEditorDraft) => draft.alwaysAtEnd ?? NO_BLOCKS;
 
 const readConditionalDraft = (draft: WorkflowEditorDraft) =>
-  walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(draft)).some((block) => block.kind === 'if') ? draft : null;
+  walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(draft)).some((block) =>
+    block.kind === 'if' || ('onlyWhen' in block && block.onlyWhen !== undefined)) ? draft : null;
 
 /** "→ reports ⟨…⟩": the page-foot Result's owner, as a chip. */
 const WorkflowSentenceResult = React.memo(function WorkflowSentenceResult(
@@ -520,6 +532,7 @@ const WorkflowSentenceResult = React.memo(function WorkflowSentenceResult(
     draftStore: WorkflowEditorDraftStore;
     onChange: (next: WorkflowEditorDraft) => void;
     editable: boolean;
+    onOpenWorkflowSettings?: () => void;
     testIDPrefix: string;
   }>,
 ) {
@@ -530,6 +543,7 @@ const WorkflowSentenceResult = React.memo(function WorkflowSentenceResult(
       draft={draft}
       editable={props.editable}
       presentation="chip"
+      onOpenWorkflowSettings={props.onOpenWorkflowSettings}
       onChange={(finalOutput) =>
         onChange(setWorkflowFinalOutput(draftStore.get(), finalOutput))
       }
@@ -570,5 +584,6 @@ const styles = StyleSheet.create((theme) => ({
   card: {
     marginTop: theme.space.s24,
   },
+  laneName: { ...Typography.variant('reading', 'semiBold'), color: theme.colors.text.primary },
   placeNote: { ...Typography.variant('meta'), color: theme.colors.text.tertiary },
 }));

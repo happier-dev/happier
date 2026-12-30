@@ -3,7 +3,9 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { AgentCatalogIdentityIcon } from '@/agents/presentation/AgentCatalogIdentityIcon';
+import { formatBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { getResolvedBackendCatalogEntries, type ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
+import { resolvePreferredBackendTarget } from '@/agents/backendCatalog/resolvePreferredBackendTarget';
 import { getEnabledAgentIds } from '@/agents/catalog/enabled';
 import { EMPTY_MACHINE_AGENTS } from '@/agents/machineAgents/machineAgentInventoryStore';
 import { useMachineAgentsByMachine } from '@/agents/machineAgents/useMachineAgents';
@@ -34,6 +36,7 @@ import { resolveMachinePickerPresence } from '@/sync/domains/machines/identity/r
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+import { readLastUsedBackendSelection } from '@/sync/domains/state/newSessionTargetUiState';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useAcpCatalogForServer } from '@/sync/store/useAcpCatalog';
 import { t } from '@/text';
@@ -276,8 +279,14 @@ export const EmbedSessionsSection = React.memo(function EmbedSessionsSection(pro
             changeCreation(null);
             return;
         }
-        const agent = agents[0];
-        if (!defaultMachine || !agent) return;
+        if (!defaultMachine || agents.length === 0) return;
+        const remembered = scope ? readLastUsedBackendSelection(scope) : null;
+        const preferred = remembered && (remembered.lastUsedBackendTarget || remembered.lastUsedAgent)
+            ? resolvePreferredBackendTarget({ ...remembered, availableBackendTargets: agents.map(agent => agent.backendTarget) })
+            : null;
+        const preferredKey = preferred ? formatBackendTargetKeyV2(preferred) : null;
+        const agent = agents.find(entry => entry.backendTargetKey === preferredKey) ?? agents[0];
+        if (!agent) return;
         changeCreation({ machineId: defaultMachine.id, agentTargetKey: agent.backendTargetKey });
     };
 

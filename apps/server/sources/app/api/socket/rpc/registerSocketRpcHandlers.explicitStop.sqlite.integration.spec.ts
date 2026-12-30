@@ -7,6 +7,7 @@ import tweetnacl from "tweetnacl";
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from "@happier-dev/protocol";
 import { RPC_ERROR_CODES, RPC_METHODS } from "@happier-dev/protocol/rpc";
 import { SOCKET_RPC_EVENTS } from "@happier-dev/protocol/socketRpc";
+import { INPUT_STOPPED_BEFORE_READ, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from "@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason";
 import { SessionForkRpcResultSchema } from "@happier-dev/protocol/sessions/fork";
 import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, buildAccountStoredContentCompatibilitySocketAuthV1 } from "@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1";
 
@@ -24,6 +25,8 @@ import { setEligibleMachineAccessGrantInTx } from "@/testkit/machineAccessGrant.
 
 import { createFakeSocket, createSocketRoomDiscoveryHarness, triggerSocketHandler } from "../../testkit/socketHarness";
 import { registerSocketRpcHandlers } from "./registerSocketRpcHandlers";
+import { sessionPendingRoutes } from "../../routes/session/pendingRoutes";
+import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 
 describe("explicit machine stop RPC on SQLite", () => {
     let harness: LightSqliteHarness;
@@ -107,21 +110,72 @@ describe("explicit machine stop RPC on SQLite", () => {
             if (isGuest) {
                 expect(callback).toHaveBeenCalledWith({ ok: true, result: null });
                 expect(latest).toMatchObject({ latestTurnId: turnId, latestTurnStatus: "cancelled", lastRuntimeIssue: null });
-                const continuationLocalId = `connected-service-continuation:${randomUUID().replaceAll("-", "")}`;
-                const continueAfterStop = () => enqueuePendingMessage({
-                    ...pendingInput, localId: continuationLocalId,
-                    content: { t: "plain", v: { role: "user", content: { type: "text", text: "Continue" } } },
-                    admissionMode: "continuation_if_no_queued_user_input", requestedAction: { v: 1, kind: "send_now" },
+                const readPending = () => db.sessionPendingMessage.findMany({
+                    where: { sessionId: session.id }, orderBy: { position: "asc" },
+                    select: { localId: true, status: true, deliveryState: true, deliveryBlockedReason: true, deliveryFailure: true },
                 });
-                expect(await continueAfterStop()).toMatchObject({
-                    ok: true, suppressed: true, didWrite: false, activationTarget: { requestId: pendingInput.localId },
+                const stoppedInput = {
+                    localId: pendingInput.localId, status: "queued", deliveryState: "blocked",
+                    deliveryBlockedReason: PROVIDER_REJECTED_BEFORE_ACCEPTANCE,
+                    deliveryFailure: expect.objectContaining({ code: INPUT_STOPPED_BEFORE_READ }),
+                };
+                expect(await readPending()).toEqual([stoppedInput]);
+
+                const laterLocalId = randomUUID();
+                await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
+                    const continuationLocalId = `connected-service-continuation:${randomUUID().replaceAll("-", "")}`;
+                    const postPending = (payload: Record<string, unknown>) => app.inject({
+                        method: "POST",
+                        url: `/v2/sessions/${session.id}/pending`,
+                        headers: { "x-test-user-id": owner.id },
+                        payload,
+                    });
+                    const continueAfterStop = () => postPending({
+                        localId: continuationLocalId,
+                        messageRole: "user", requestedAction: { v: 1, kind: "send_now" },
+                        content: { t: "plain", v: { role: "user", content: { type: "text", text: "Continue" } } },
+                    });
+
+                    const refusal = await continueAfterStop();
+                    expect(refusal.statusCode, refusal.body).toBe(400);
+                    expect(refusal.json()).toMatchObject({ code: "session_input_cancelled" });
+
+                    const queued = await postPending({
+                        localId: laterLocalId, messageRole: "user", requestedAction: { v: 1, kind: "enqueue" },
+                        content: pendingInput.content,
+                    });
+                    expect(queued.statusCode, queued.body).toBe(200);
+
+                    const takeover = await continueAfterStop();
+                    expect(takeover.statusCode, takeover.body).toBe(200);
+                    expect(takeover.json()).toMatchObject({ suppressed: true });
+                    const readActivation = () => db.session.findUniqueOrThrow({
+                        where: { id: session.id },
+                        select: { pendingActivationRequestId: true, pendingActivationStatus: true, pendingActivationRequestedAt: true },
+                    });
+                    const activation = await readActivation();
+                    expect(activation).toMatchObject({
+                        pendingActivationRequestId: laterLocalId, pendingActivationStatus: "waiting",
+                    });
+
+                    const replay = await continueAfterStop();
+                    expect(replay.statusCode, replay.body).toBe(200);
+                    expect(replay.json()).toMatchObject({ suppressed: true });
+                    expect(await readActivation()).toEqual(activation);
+
+                    const conditional = await enqueuePendingMessage({
+                        ...pendingInput,
+                        localId: `connected-service-continuation:${randomUUID().replaceAll("-", "")}`,
+                        requestedAction: { v: 1, kind: "send_now" },
+                        admissionMode: "continuation_if_no_queued_user_input",
+                        content: { t: "plain", v: { role: "user", content: { type: "text", text: "Continue" } } },
+                    });
+                    expect(conditional).toMatchObject({ ok: true, suppressed: true, didWrite: false });
+                    expect(await readActivation()).toEqual(activation);
                 });
-                const replay = await continueAfterStop();
-                expect(replay).toMatchObject({ ok: true, suppressed: true, didWrite: false });
-                expect(replay).not.toHaveProperty("activationTarget");
-                expect(await db.sessionPendingMessage.findMany({
-                    where: { sessionId: session.id }, select: { localId: true, status: true },
-                })).toEqual([{ localId: pendingInput.localId, status: "queued" }]);
+                expect(await readPending()).toEqual([stoppedInput, {
+                    localId: laterLocalId, status: "queued", deliveryState: null, deliveryBlockedReason: null, deliveryFailure: null,
+                }]);
             } else {
                 expect(callback).toHaveBeenCalledWith(expect.objectContaining({
                     ok: false, errorCode: "target_unavailable", effectAttempted: false,

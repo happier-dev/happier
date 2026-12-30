@@ -6,12 +6,13 @@ import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { t } from '@/text';
 
+import { WorkflowStepIoFrame } from '../editor/stepIo/WorkflowStepIoOverlay';
 import { WorkflowTriggerSection } from './WorkflowTriggerSection';
 import { projectWorkflowTriggerEvents } from './workflowTriggerDraft';
 
 afterEach(standardCleanup);
 
-// Lifecycle match facts are not a browsable Event payload. Declared Workflow inputs are separate.
+// Turn completion does not expose a browsable Event payload.
 it.each([
   { label: 'without declared inputs', inputs: [] },
   { label: 'with a declared source Session input', inputs: [{ name: 'sourceSessionId', valueType: 'string' as const, required: true }] },
@@ -72,11 +73,11 @@ it.each([
   }
 });
 
-it('names the specific turn in the details chip', async () => {
+it.each(['parentTurnCompleted', 'userActionRequired'] as const)('names the specific turn in the details chip for %s', async event => {
   const screen = await renderScreen(
     <WorkflowTriggerSection testIDPrefix="session-input" set={null} presentation="sentence" status="ready"
       draft={{ adds: [{ clientId: 'exact-turn', trigger: {
-        kind: 'sessionLifecycle', enabled: true, events: ['parentTurnCompleted'],
+        kind: 'sessionLifecycle', enabled: true, events: [event],
         subject: { kind: 'session', serverId: 'srv_00000000000000000000000000000000', sessionId: 'session' },
         policy: { kind: 'currentTurn', sourceTurnId: 'turn' },
       } }], updates: {}, removes: [] }}
@@ -86,6 +87,15 @@ it('names the specific turn in the details chip', async () => {
     const chip = screen.findHostByTestId('session-input-sentence-trigger:new:exact-turn-detail');
     expect(chip!.findAll(node =>
       node.children.includes(t('workflows.triggers.card.howOftenKind.thisTurn').toLocaleLowerCase()))).not.toHaveLength(0);
+    await screen.pressByTestIdAsync('session-input-sentence-trigger:new:exact-turn-detail');
+    const frame = screen.findAllByType(WorkflowStepIoFrame).find(node =>
+      node.props.testID === 'session-input-sentence-trigger:new:exact-turn-detail-step-io');
+    expect(frame).toBeDefined();
+    if (event === 'userActionRequired') {
+      expect(frame?.props.inputPane).not.toBeNull();
+    } else {
+      expect(frame?.props.inputPane).toBeNull();
+    }
   } finally {
     await screen.unmount();
   }

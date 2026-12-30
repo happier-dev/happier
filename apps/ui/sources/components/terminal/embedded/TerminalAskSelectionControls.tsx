@@ -1,8 +1,8 @@
 import * as React from 'react';
 
 import { useOptionalDetailsTabOpener, type AppPaneScopeApi } from '@/components/appShell/panes/hooks/useAppPaneScope';
-import { usePaneMainColumn } from '@/components/appShell/panes/mainColumn/usePaneMainColumn';
-import type { XtermTerminalHandle } from '@/components/terminal/xterm/XtermTerminalView.web';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useAskSessionReveal } from '@/components/ui/code/selection/useAskSessionReveal';
 import { AskSelectionControls } from '@/components/ui/code/selection/AskSelectionControls';
 import type { AskSelection } from '@/components/ui/code/selection/useAskSelection';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
@@ -14,38 +14,31 @@ export type TerminalAskSelectionTarget = Readonly<{
   sessionId: string | null;
 }>;
 
-/**
- * Ask about a terminal selection (web): the same controls as the editor's, fed by xterm's selection.
- * The quote is unanchored (fenced text), so it lands in the composer through the canonical append.
- */
 const NOOP_OPEN_DETAILS_TAB: AppPaneScopeApi['openDetailsTab'] = () => {};
+
+export function useTerminalSelectionNotifications() {
+  const listeners = React.useRef(new Set<() => void>());
+  const notifySelection = React.useCallback(() => {
+    for (const listener of listeners.current) listener();
+  }, []);
+  const subscribeSelection = React.useCallback((listener: () => void) => {
+    listeners.current.add(listener);
+    return () => { listeners.current.delete(listener); };
+  }, []);
+  return { notifySelection, subscribeSelection };
+}
 
 export function TerminalAskSelectionControls(
   props: Readonly<{
     target: TerminalAskSelectionTarget;
-    terminalRef: React.MutableRefObject<XtermTerminalHandle | null>;
+    getSelection: () => AskSelection | null;
     subscribeSelection: (listener: () => void) => () => void;
     active: boolean;
   }>,
 ): React.ReactElement | null {
   const openDetailsTab = useOptionalDetailsTabOpener(props.target.scopeId) ?? NOOP_OPEN_DETAILS_TAB;
-  const mainColumn = usePaneMainColumn();
-  const { terminalRef } = props;
-  const getSelection = React.useCallback((): AskSelection | null => {
-    const handle = terminalRef.current;
-    const text = handle?.hasSelection() ? handle.getSelectionText() : '';
-    const range = text.trim().length > 0 ? handle?.getSelectionRange?.() : null;
-    if (!range) return null;
-    return {
-      startLine: range.startRow,
-      endLine: range.endRow,
-      text,
-      rect: range.rect,
-    };
-  }, [terminalRef]);
-  const revealSessionColumn = React.useCallback(() => {
-    if (mainColumn?.hidden) mainColumn.setHidden(false);
-  }, [mainColumn]);
+  const revealSessionColumn = useAskSessionReveal();
+  const presented = useLayoutPresentationActive();
   const sessionTarget = React.useMemo(
     () =>
       props.target.sessionId
@@ -58,11 +51,11 @@ export function TerminalAskSelectionControls(
       scopeId={props.target.scopeId}
       workspaceScope={props.target.workspaceScope}
       source="terminal"
-      getSelection={getSelection}
+      getSelection={props.getSelection}
       subscribeSelection={props.subscribeSelection}
       sessionTarget={sessionTarget}
       openDetailsTab={openDetailsTab}
-      active={props.active}
+      active={props.active && presented}
       testID="terminal-selection-toolbar"
     />
   );

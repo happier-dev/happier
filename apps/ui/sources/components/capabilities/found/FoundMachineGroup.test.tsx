@@ -28,12 +28,20 @@ const machine = { machineId: 'm1', name: 'build-box', online: true, offline: fal
 
 async function renderFailed(cause: string | null) {
   return renderScreen(
-    <FoundMachineGroup machine={machine} body={{ kind: 'failed' }} failed hasLastKnown={false} count={null}
+    <FoundMachineGroup machine={machine} body={{ kind: 'failed' }} failed scanning={false} hasLastKnown={false} count={null}
       copy={copy} cause={cause} onTryAgain={() => {}} testIDPrefix="found" />,
   );
 }
 
 describe('FoundMachineGroup failed machine', () => {
+  it('disables Try again while the machine is scanning', async () => {
+    const screen = await renderScreen(
+      <FoundMachineGroup machine={machine} body={{ kind: 'failed' }} failed scanning hasLastKnown={false} count={null}
+        copy={copy} onTryAgain={() => {}} testIDPrefix="found" />,
+    );
+    expect(screen.findByTestId('found.failed.m1-action')?.props.accessibilityState).toMatchObject({ disabled: true, busy: true });
+  });
+
   it('says in plain words that the machine did not answer, keeps the typed cause under Details and offers Try again', async () => {
     const screen = await renderFailed('RPC_TRANSPORT_UNAVAILABLE');
     expect(screen.getTextContent()).toContain('It didn’t answer, or the connection dropped before it did.');

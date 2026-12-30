@@ -36,7 +36,7 @@ afterEach(() => vi.restoreAllMocks());
 
 describe('production Review round lifecycle', () => {
   it.each(['cancelled', 'cancelled_by_recovery', 'cancelled_after_review_deleted', 'cancelled_with_review_write_failure', 'cancelled_then_recovered',
-    'cancelled_before_prepare', 'prepare_failed', 'failed', 'failed_with_review_write_failure', 'failed_with_invocation_list_failure', 'interrupted', 'outcome_uncertain',
+    'cancelled_before_prepare', 'prepare_failed', 'later_prepare_failed', 'failed', 'failed_with_review_write_failure', 'failed_with_invocation_list_failure', 'interrupted', 'outcome_uncertain',
     'partial_interrupted', 'partial_uncertain', 'resume_interrupted', 'resume_paused', 'waiting_for_review', 'session_review', 'recovered_session_review', 'reviewer_startup_lost'] as const)(
     'settles only terminal Review execution after %s, using the actual prepared round', async state => {
       const records = createInMemoryReviewRecordPortV1();
@@ -63,14 +63,16 @@ describe('production Review round lifecycle', () => {
         reviewerOutcomes: [{ key: 'reviewer', outcome: 'completed', reviewOutcome: 'complete', materialization: { kind: 'complete' } }] });
       const preparedRecord = beforePrepare ? undefined : await records.start({ reviewId: 'review', title: 'Review', subjectKind: 'comparison',
         sourceKind: 'workflow', reviewerIds: partial ? ['finished', 'reviewer', 'not-started'] : ['reviewer'], startedAt: 3, newRound: true,
-        ...(state === 'prepare_failed' ? { workflowRunId: runId } : {}) });
+        ...(state === 'prepare_failed' || state === 'later_prepare_failed' ? { workflowRunId: runId } : {}) });
       const prepared = preparedRecord?.reviewRound ?? first;
-      const prepareFailed = state === 'prepare_failed';
+      const laterPrepareFailed = state === 'later_prepare_failed';
+      const prepareFailed = state === 'prepare_failed' || laterPrepareFailed;
       const sessionStep = retainedSessionCustody || reviewerFailed || interrupted || uncertain
         || state === 'resume_interrupted' || state === 'session_review' || recoveredSessionReview || startupLost;
       const resultContract = { kind: 'json' as const, schema: zodSchemaToJsonSchemaObject(ReviewStartTerminalValueV1Schema, { target: 'draft-7' }) };
       const definition: WorkflowDefinitionV1 = { version: 1,
         inputs: [{ name: 'reviewRound', valueType: 'json', required: true }], defaults: {}, blocks: [
+          ...(laterPrepareFailed ? [{ kind: 'action' as const, id: 'earlier-prepare', actionId: 'review.prepare_round' as const, input: {} }] : []),
           { kind: 'action', id: 'prepare', actionId: 'review.prepare_round', input: {} },
           ...(partial ? [{ kind: 'step' as const, id: 'finished', document: { text: 'Review', references: [], attachments: [] },
             input: [], result: resultContract }] : []),
@@ -93,6 +95,8 @@ describe('production Review round lifecycle', () => {
           authorization: { principal: recoveredSessionReview ? { kind: 'session', sessionId: originSessionId } : { kind: 'host' },
             admittedPermissionCeiling: 'default' },
           materializedLeaves: [
+            ...(laterPrepareFailed ? [{ authoredWorkspace: { kind: 'inherit' as const }, sourceKey: '$root', blockId: 'earlier-prepare', kind: 'action' as const,
+              actionId: 'review.prepare_round' as const, selection: {}, executionTarget: { kind: 'session' as const } }] : []),
             { authoredWorkspace: { kind: 'inherit' }, sourceKey: '$root', blockId: 'prepare', kind: 'action',
               actionId: 'review.prepare_round', selection: {}, executionTarget: { kind: 'session' } },
             ...(partial ? [{ authoredWorkspace: { kind: 'inherit' as const }, sourceKey: '$root', blockId: 'finished', kind: 'step' as const,
@@ -117,7 +121,7 @@ describe('production Review round lifecycle', () => {
       const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({ mode: 'plain',
         binding: { v: 1, purpose: 'checkpoint', accountId, runId }, checkpoint: {
           kind: 'happier.workflow-checkpoint.v1', rootRecordId, nextSequence: partial ? '4' : '3',
-          frontier: { nextBlockOrdinal: beforePrepare || prepareFailed ? 0 : partial ? 2 : 1, paused: false },
+          frontier: { nextBlockOrdinal: beforePrepare || state === 'prepare_failed' ? 0 : partial ? 2 : 1, paused: false },
         } }));
       const serialize = (id: string, sequence: string, parentRecordId: string | null, memberOrdinal: string,
         progress: Omit<WorkflowProgressEnvelopeV1, 'logicalInvocationRecordId'>) =>
@@ -129,9 +133,22 @@ describe('production Review round lifecycle', () => {
           contentEnvelope: serialize(rootRecordId, '0', null, '0', { kind: 'happier.workflow-progress.v1',
             invocationPath: { blockId: '$root', scope: [] }, blockKind: 'root', attempt: '0' }) } });
       if (!beforePrepare) {
+        if (laterPrepareFailed) {
+          await boundary.execute({ operation: 'invocations.admit', runId, parentAttempt: 0, accountCurrentness: witness,
+            expectedRevision: boundary.run().revision, checkpointEnvelope, invocations: [{ id: 'earlier-prepare', sequence: '1',
+              parentRecordId: rootRecordId, memberOrdinal: '0', contentEnvelope: serialize('earlier-prepare', '1', rootRecordId, '0', {
+                kind: 'happier.workflow-progress.v1', invocationPath: { blockId: 'earlier-prepare', scope: [] }, blockKind: 'action', attempt: '0',
+                execution: { kind: 'action', actionId: 'review.prepare_round', localInputId: 'earlier-prepare', actionRequestId: 'earlier-prepare', input: {} },
+                result: { reviewRound: first, retryFromRuns: {} },
+              }) }] });
+          const earlierPrepare = boundary.rowById('earlier-prepare')!;
+          earlierPrepare.index = { ...earlierPrepare.index, lifecycle: 'completed' };
+        }
+        const prepareSequence = laterPrepareFailed ? '2' : '1';
+        const prepareOrdinal = laterPrepareFailed ? '1' : '0';
         await boundary.execute({ operation: 'invocations.admit', runId, parentAttempt: 0, accountCurrentness: witness,
-        expectedRevision: boundary.run().revision, checkpointEnvelope, invocations: [{ id: 'prepare', sequence: '1',
-          parentRecordId: rootRecordId, memberOrdinal: '0', contentEnvelope: serialize('prepare', '1', rootRecordId, '0', {
+        expectedRevision: boundary.run().revision, checkpointEnvelope, invocations: [{ id: 'prepare', sequence: prepareSequence,
+          parentRecordId: rootRecordId, memberOrdinal: prepareOrdinal, contentEnvelope: serialize('prepare', prepareSequence, rootRecordId, prepareOrdinal, {
             kind: 'happier.workflow-progress.v1', invocationPath: { blockId: 'prepare', scope: [] }, blockKind: 'action', attempt: '0',
             execution: { kind: 'action', actionId: 'review.prepare_round', localInputId: 'prepare', actionRequestId: 'prepare', input: {} },
             // A step that fails after it made its round has no answer that names the round.

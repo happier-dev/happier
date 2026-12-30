@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { parseLocator } from '@happier-dev/protocol';
 
-import { synthesizeLocatorElementExpression } from './locators';
+import { synthesizeFirstLocatorReadExpression } from './locators';
 
 type FakeElement = Readonly<{
   tagName: string;
@@ -38,10 +38,10 @@ describe('serialized browser locators', () => {
     const documentValue = { querySelectorAll: (selector: string) => selector === '*' ? [checkbox, radio, textbox] : [] };
 
     for (const [role, node] of [['checkbox', checkbox], ['radio', radio], ['textbox', textbox]] as const) {
-      const expression = synthesizeLocatorElementExpression(parseLocator('role=' + role + '[name="Choice"]'));
+      const expression = synthesizeFirstLocatorReadExpression(parseLocator('role=' + role + '[name="Choice"]'));
       expect(executeElementExpression(expression, documentValue)).toBe(node);
     }
-    const missing = synthesizeLocatorElementExpression(parseLocator('role=radio[name="Other"]'));
+    const missing = synthesizeFirstLocatorReadExpression(parseLocator('role=radio[name="Other"]'));
     expect(executeElementExpression(missing, documentValue)).toBeNull();
   });
 
@@ -56,10 +56,10 @@ describe('serialized browser locators', () => {
     };
 
     for (const locator of ['nav > a[href="/next"]', 'data-testid=next']) {
-      const expression = synthesizeLocatorElementExpression(parseLocator(locator));
+      const expression = synthesizeFirstLocatorReadExpression(parseLocator(locator));
       expect(executeElementExpression(expression, documentValue)).toBe(link);
     }
-    const missing = synthesizeLocatorElementExpression(parseLocator('.does-not-exist'));
+    const missing = synthesizeFirstLocatorReadExpression(parseLocator('.does-not-exist'));
     expect(executeElementExpression(missing, documentValue)).toBeNull();
   });
 
@@ -74,7 +74,7 @@ describe('serialized browser locators', () => {
       },
     };
 
-    const expression = synthesizeLocatorElementExpression(parseLocator('text=Continue'));
+    const expression = synthesizeFirstLocatorReadExpression(parseLocator('text=Continue'));
 
     expect(executeElementExpression(expression, documentValue)).toBe(button);
   });

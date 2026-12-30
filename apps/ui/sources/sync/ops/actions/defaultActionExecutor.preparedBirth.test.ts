@@ -3,6 +3,7 @@ import { PROFILE_REFERENCE_GUARD_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, PROFILE_REC
     ProfileRowMutationV1Schema, ProfileRowReadRequestV1Schema, openProfileRecordContentV1,
     type ProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { readRoleInlineInstructionsV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
@@ -164,7 +165,8 @@ it.each([
     { recoveryKey: 'replaced', target: 'cloud', accessClass: 'full', expected: ENCRYPTED_DATA_KEY_SELF_TAG },
     { recoveryKey: 'replaced', target: 'cloud', accessClass: 'restricted', expected: 'access_denied' },
     { recoveryKey: 'replaced', target: 'persistent', accessClass: 'full', expected: ENCRYPTED_DATA_KEY_SELF_TAG },
-    { recoveryKey: 'original', target: 'cloud', accessClass: 'full', expected: ENCRYPTED_DATA_KEY_LEGACY_TAG },
+    { recoveryKey: 'original', target: 'cloud', accessClass: 'full', expected: ENCRYPTED_DATA_KEY_SELF_TAG },
+    { recoveryKey: 'unenrolled', target: 'cloud', accessClass: 'full', expected: ENCRYPTED_DATA_KEY_LEGACY_TAG },
 ] as const)('starts on the person\'s own Machine only in a key format it can open ($recoveryKey/$target/$accessClass)', async ({ recoveryKey, target, accessClass, expected }) => {
     const serverId = await homes.addHome({ name: 'Birth Home', serverUrl: 'https://browser-birth.test',
         serverIdentityId: 'srv_birth', accountId: 'recipient', currentAccount: true, accountEncryptionMode: 'e2ee' });
@@ -177,10 +179,10 @@ it.each([
     const currentRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(secret)));
     const locatorFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(locator);
     homes.answer(serverId, 'GET /v1/account/encryption/currentness', { body: {
-        ...createAccountEncryptionCurrentnessFixtureForCredentials(credentials), pqEnrollmentAvailable: true,
+        ...createAccountEncryptionCurrentnessFixtureForCredentials(credentials),
+        ...(recoveryKey !== 'unenrolled' ? { pqEnrollmentAvailable: true, accountScopedWriteV2At: 12 } : {}),
         ...(recoveryKey === 'replaced' ? { signingKeyFingerprint: locatorFingerprint, contentKeyFingerprint: locatorFingerprint,
-            rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(currentRecipient.publicKey),
-            accountScopedWriteV2At: 12 } : {}),
+            rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(currentRecipient.publicKey) } : {}),
     } });
     await homes.switchAccount(serverId, 'recipient', credentials);
     homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async raw => {
@@ -227,7 +229,7 @@ it.each([
     { mode: 'plain', outcome: 'rejoined' }, { mode: 'plain', outcome: 'retired' },
     { mode: 'e2ee', outcome: 'accepted' }, { mode: 'e2ee', outcome: 'unconfirmed_installation' }, { mode: 'e2ee', outcome: 'team' },
     { mode: 'e2ee', outcome: 'own_root' }, { mode: 'e2ee', outcome: 'own_root_known_folder' },
-    { mode: 'e2ee', outcome: 'own_root_team' },
+    { mode: 'e2ee', outcome: 'own_root_team' }, { mode: 'e2ee', outcome: 'plain_rejoin_receipt' },
     { mode: 'e2ee', outcome: 'unrelated_key' },
     { mode: 'e2ee', outcome: 'own_root_current' },
     { mode: 'e2ee', outcome: 'restricted' }, { mode: 'e2ee', outcome: 'ephemeral' },
@@ -238,7 +240,8 @@ it.each([
     const teamAudience = outcome === 'team' || outcome === 'own_root_team' || outcome === 'unrelated_key';
     const currentOwner = outcome === 'own_root_current';
     const knownOwnFolder = outcome === 'own_root_known_folder';
-    const ownRoot = outcome === 'own_root' || outcome === 'own_root_team' || currentOwner || knownOwnFolder;
+    const ownRoot = outcome === 'own_root' || outcome === 'own_root_team' || currentOwner || knownOwnFolder
+        || outcome === 'plain_rejoin_receipt';
     const initialTrigger = buildBotMemoryUpkeepInitialTriggerV1(false);
     const protectedBirth = ownRoot;
     let targetAccount = 'recipient';
@@ -451,6 +454,12 @@ it.each([
             body.session.dataEncryptionKey = other.dataEncryptionKey;
             body.session.metadata = other.metadata;
         }
+        if (outcome === 'plain_rejoin_receipt') {
+            body.created = false;
+            body.session.encryptionMode = 'plain';
+            body.session.dataEncryptionKey = null;
+            body.session.metadata = JSON.stringify({ v: 1 });
+        }
         sessionDataEncryptionKey = body.session.dataEncryptionKey;
         return { status: response.status, body, headers: Object.fromEntries(response.headers) };
     } });
@@ -496,6 +505,11 @@ it.each([
         await expect(run()).rejects.toMatchObject({ code: 'access_denied' });
         expect(events).toEqual([]);
         expect(postedBootstraps).toEqual([]);
+        return;
+    }
+    if (outcome === 'plain_rejoin_receipt') {
+        await expect(run()).rejects.toMatchObject({ code: 'account_mode_downgrade_unverified' });
+        expect(events).toEqual(['birth']);
         return;
     }
     if (outcome === 'unrelated_key') {
@@ -670,8 +684,11 @@ it('greets with the Session\'s own key where an encrypted Account gives the comp
     } finally { account.dispose(); }
 });
 
-async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian }: Readonly<{ mode: 'plain' | 'e2ee'; requireApproval: boolean;
-    refused?: true; /** Whose computer runs this start without the person's sign-in. */ scopedCustodian?: 'recipient' | 'somebody-else' }>) {
+it('aaw-ao-starts a template without a greeting on another Account’s computer', () =>
+    runTemplateCopy({ mode: 'plain', requireApproval: true, scopedCustodian: 'somebody-else', personWillSendFirstInput: true }));
+
+async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian, personWillSendFirstInput }: Readonly<{ mode: 'plain' | 'e2ee'; requireApproval: boolean;
+    personWillSendFirstInput?: true; refused?: true; /** Whose computer runs this start without the person's sign-in. */ scopedCustodian?: 'recipient' | 'somebody-else' }>) {
     const serverId = await homes.addHome({ name: 'Template Home', serverUrl: 'https://browser-template.test',
         serverIdentityId: 'srv_template_birth', accountId: 'recipient', currentAccount: true, accountEncryptionMode: mode, botsEnabled: true,
         ...(scopedCustodian ? { hostedEscrowEnabled: false } : {}) });
@@ -730,6 +747,7 @@ async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian
     const catalogMaterial = mode === 'e2ee' ? resolveAccountScopedCryptoMaterialFromCredentials(credentials) : null;
     const presetRows = new Map<string, { id: string; revision: number; content: ProfileRecordContentV1 }>();
     let profileGuard = 0;
+    homes.answer(serverId, `GET ${PROMPT_LIBRARY_ROWS_ROUTE_V1}/role-overrides`, { body: { status: 'absent' } });
     homes.answer(serverId, PROFILE_ROWS_ROUTE_V1, { select: () => ({ body: { status: 'listed', rows: [...presetRows.values()],
         nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: profileGuard, transferControl: { status: 'absent' } } }) });
     homes.answer(serverId, PROFILE_REFERENCE_GUARD_ROUTE_V1, { select: () => ({ body: { status: 'ready', revision: profileGuard } }) });
@@ -908,6 +926,7 @@ async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian
     } });
     const copy = () => executor.execute('template.instantiate', {
         source: { kind: 'artifact', serverId, artifactId: sourceId }, expectedVersion: '1.0.0', expectedRevision: source.revision,
+        ...(personWillSendFirstInput ? { personWillSendFirstInput } : {}),
         setup: { software: [], accounts: [], mcpServers: [{ key: 'docs', selection: { action: 'bind',
             inputs: { topic: { t: 'literal', v: 'guide' } } } }] },
         creation: { creationKey: 'full-browser-template', executionTarget: { serverId, machineId: 'offline-template-machine' },
@@ -925,7 +944,8 @@ async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian
         expect(JSON.stringify(roles.result)).not.toContain('Help carefully.');
         return;
     }
-    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'success', sessionId, initialInput: { status: 'accepted' } } });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'success', sessionId,
+        initialInput: { status: personWillSendFirstInput ? 'notRequested' : 'accepted' } } });
     const response = boundary.handle(`https://browser-template.test/v2/sessions/${sessionId}`, {});
     const stored = await response!.json();
     const owner = readOwnerMetadata(stored.session.ownerMetadata);
@@ -956,6 +976,11 @@ async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian
     expect(owner.work?.templateInstance).toMatchObject({ skillIds: { guide: selections.skills.forceIncludeSkillIds[0] },
         mcpServerIds: { docs: server.id } });
     expect(events[0]).toBe('birth');
+    if (personWillSendFirstInput) {
+        expect(startRequests).toHaveLength(1);
+        expect(events).toEqual(['birth', 'content', 'content', 'automation']);
+        return;
+    }
     if (scopedCustodian) {
         // Its own steps come after the ordinary start, which knows nothing of the template.
         expect(JSON.stringify(startRequests)).not.toMatch(/template\.instantiate|initialTriggers/);

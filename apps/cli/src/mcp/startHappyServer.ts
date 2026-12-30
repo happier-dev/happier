@@ -31,7 +31,7 @@ import type { RuntimeActiveTurnPermissionWitness } from '@happier-dev/agent-sess
 import {
     createMcpActionSettingsProvider,
 } from '@/mcp/server/createMcpActionEnablement';
-import { readCurrentPluginToolCatalog, readMcpToolExecutionSignal, resolveSessionMcpRequiredDirectActionIds } from './sessionMcpToolContext';
+import { readMcpToolExecutionSignal, resolveSessionMcpRequiredDirectActionIds } from './sessionMcpToolContext';
 import type { RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { SessionClientServerBinding } from '@/api/session/client/transport/sessionClientTransport';
@@ -71,6 +71,7 @@ export type HappyMcpSessionClient = {
     /** Installed host identity, supplied by runtime startup rather than Session target metadata. */
     runtimeActionMachineId?: string;
     getProjectKey?: import('@/api/session/sessionClient').ApiSessionClient['getProjectKey'];
+    readCurrentManagedDefaults?: import('@/api/session/sessionClient').ApiSessionClient['readCurrentManagedDefaults'];
     /** Immutable context from this exact Run's signed Account Voice admission. */
     getRunActionInvocation?(): import('@happier-dev/protocol/sessions/creation/externalActionRequesterInvocationBaseV1').ExternalActionRequesterInvocationBaseV1 | undefined;
     getSessionRoleContext?: import('@/mcp/runtime/applyRunnerMcpSessionContext').RunnerMcpSessionContextAccessors['getSessionRoleContext'];
@@ -82,6 +83,7 @@ export type HappyMcpSessionClient = {
     getCurrentResolvedRoles?(): import('@happier-dev/protocol').ResolvedRolesSnapshotV1;
     readRoleSources?: import('@/session/roles/roleSources').RoleSourceReader;
     getCurrentWorkspaceWrites?(): 'allow' | 'deny' | undefined;
+    applySessionPlanConfinement?: import('@/mcp/runtime/applyRunnerMcpSessionContext').RunnerMcpSessionContextAccessors['applySessionPlanConfinement'];
     prepareWorkspaceWritesPolicy?: import('@/mcp/runtime/applyRunnerMcpSessionContext').RunnerMcpSessionContextAccessors['prepareWorkspaceWritesPolicy'];
     sessionId: string;
     /** The Account this Session belongs to. */
@@ -89,9 +91,12 @@ export type HappyMcpSessionClient = {
     getServerBinding(): SessionClientServerBinding;
     /** False when another person started this Session without a sign-in on this Machine. */
     hasOwnerMetadataAuthority?: import('@/api/session/sessionClient').ApiSessionClient['hasOwnerMetadataAuthority'];
+    canWriteOwnerMetadata?: import('@/api/session/sessionClient').ApiSessionClient['canWriteOwnerMetadata'];
+    updateMetadataAsCurrentPublisher?: import('@/api/session/sessionClient').ApiSessionClient['updateMetadataAsCurrentPublisher'];
     getMachineAdmissionTransport?: import('@/api/session/sessionClient').ApiSessionClient['getMachineAdmissionTransport'];
     mutateSessionMessageReply?: import('@/api/session/sessionClient').ApiSessionClient['mutateSessionMessageReply'];
     publishSessionMessageReply?: import('@/api/session/sessionClient').ApiSessionClient['publishSessionMessageReply'];
+    getRestrictedCurrentSessionList?: import('@/api/session/sessionClient').ApiSessionClient['getRestrictedCurrentSessionList'];
     getMcpRequestAuthPort?: import('@/api/session/sessionClient').ApiSessionClient['getMcpRequestAuthPort'];
     rpcHandlerManager: RpcHandlerManagerLike;
     updateMetadata(updater: (metadata: Metadata) => Metadata): void | Promise<void>;
@@ -99,6 +104,8 @@ export type HappyMcpSessionClient = {
     enqueueRegisteredSessionStateFieldMutation?: import('@/api/session/sessionClient').ApiSessionClient['enqueueRegisteredSessionStateFieldMutation'];
     enqueueSessionEventCommitted?: import('@/api/session/sessionClient').ApiSessionClient['enqueueSessionEventCommitted'];
     getMetadataSnapshot?(): Metadata | null;
+    readActiveExecutionRunCount?(): number | undefined;
+    readWorkingManagedSessionCount?(signal?: AbortSignal): Promise<number | null>;
     getPermissionMode?(): PermissionMode | null | undefined;
     /** Host-owned absolute starter depth, never a tool request field. */
     getWorkDepth?(): number;
@@ -109,6 +116,7 @@ export type HappyMcpSessionClient = {
     getActiveTurnPermissionWitness?(): RuntimeActiveTurnPermissionWitness | null | undefined;
     /** Full host admission identity for the existing authenticated daemon channel. */
     getActiveTurnAdmissionWitness?(): import('@/plugins/runtime/invocation/services/types').AgentInvocationTurnAdmissionWitness | null;
+    returnedFollowAnswers?: Pick<import('@/agent/runtime/session/follow/returnedFollowAnswers').ReturnedFollowAnswers, 'wrapActionExecutor'>;
     getRuntimeLifetimeSignal?(): AbortSignal | null | undefined;
     /** Existing host prompt/turn cancellation scope; capture before asynchronous tool admission. */
     getHostTurnAbortSignal?(): AbortSignal | null | undefined;
@@ -198,7 +206,7 @@ export async function startHappyServer(
     const startupSignal = bridgeSignal;
     let initialPluginToolCatalog: readonly ProjectedPluginToolCatalogEntry[];
     try {
-        initialPluginToolCatalog = opts?.managedNativeOnly ? [] : await readCurrentPluginToolCatalog(client, readToolInventory, startupSignal)
+        initialPluginToolCatalog = opts?.managedNativeOnly ? [] : await readToolInventory.readPluginToolCatalog(startupSignal)
             .catch(async (error: unknown) => {
                 startupSignal?.throwIfAborted();
                 if (!(error instanceof DaemonPluginToolCatalogUnavailableError) || !client.enqueueSessionEventCommitted) throw error;
@@ -324,7 +332,7 @@ export async function startHappyServer(
     const createRelayRequestServer = async (request: Readonly<{ kind: ForwardingMcpUpstreamKind; watchSession: McpWatchSession }>) => {
         // Same per-request binding as an HTTP POST: tool calls inherit turn cancellation.
         const toolExecutionSignal = request.kind === 'call' ? readMcpToolExecutionSignal(client, bridgeSignal) : bridgeSignal;
-        const pluginToolCatalog = await readCurrentPluginToolCatalog(client, readToolInventory, toolExecutionSignal)
+        const pluginToolCatalog = await readToolInventory.readPluginToolCatalog(toolExecutionSignal)
             .catch(() => { throw new DaemonPluginToolCatalogUnavailableError(); });
         return createRequestServer({
             watchSession: request.watchSession,
@@ -413,7 +421,7 @@ export async function startHappyServer(
             // POST requests still bind the current executable catalog.
             pluginToolCatalog = req.method === 'GET'
                 ? initialPluginToolCatalog
-                : await readCurrentPluginToolCatalog(client, readToolInventory, toolExecutionSignal);
+                : await readToolInventory.readPluginToolCatalog(toolExecutionSignal);
         } catch (error) {
             stopKeepAlive();
             const cancelled = toolExecutionSignal?.aborted === true;
@@ -624,7 +632,7 @@ export async function startHappyServer(
             if (opts?.managedNativeOnly) return [];
             const operationSignal = signal ? AbortSignal.any([bridgeSignal, signal]) : bridgeSignal;
             operationSignal?.throwIfAborted();
-            const catalog = await readCurrentPluginToolCatalog(client, readToolInventory, operationSignal);
+            const catalog = await readToolInventory.readPluginToolCatalog(operationSignal);
             operationSignal?.throwIfAborted();
             return happierToolsEnabled ? listHappierMcpToolNames(readToolInventory(catalog).tools.map(tool => tool.name)) : [];
         },

@@ -139,15 +139,20 @@ function boundaryFor(fixture: ProcfsFixture, readPaths: string[] = []) {
 }
 
 describe('readLinuxLocalServiceListeners', () => {
-    it('accepts an absent optional IPv6 socket table while retaining IPv4 listeners', async () => {
+    it.each([
+        { tcp6: undefined, establishedConnections: 0 },
+        { tcp6: '', establishedConnections: null },
+        { tcp6: 'invalid procfs data', establishedConnections: null },
+    ])('counts IPv4 clients given optional tcp6 content $tcp6', async ({ tcp6, establishedConnections }) => {
         const boundary = boundaryFor(procfsFixture());
         const result = await readLinuxLocalServiceListeners({ ...boundary, includeProcessFacts: false,
             readFile: async path => {
-                if (path === '/proc/net/tcp6') throw Object.assign(new Error('IPv6 is unavailable'), { code: 'ENOENT' });
-                return boundary.readFile(path);
+                if (path !== '/proc/net/tcp6') return boundary.readFile(path);
+                if (tcp6 === undefined) throw Object.assign(new Error('IPv6 is unavailable'), { code: 'ENOENT' });
+                return tcp6;
             } });
         expect(result.diagnostics).toEqual([]);
-        expect(result.listeners).toEqual(expect.arrayContaining([expect.objectContaining({ port: 5173, pid: 321 })]));
+        expect(result.listeners).toContainEqual(expect.objectContaining({ port: 5173, pid: 321, establishedConnections }));
     });
 
     it('defers process census for listener-only demand without losing its later detailed observation', async () => {

@@ -25,9 +25,11 @@ import type { SystemTaskEvent, SystemTaskJsonObject, SystemTaskJsonValue, System
 
 import { type CliSystemTasksRunnerAdapter, runSystemTaskToCompletion } from './systemTaskCliRunner';
 import type { CliDirectHomeQrResult } from '@/auth/directHomeQr/runCliDirectHomeQr';
-import type { CliHomeLinkResult, CliHomeLinkUnavailableReason } from '@/auth/accountService/linkCliHomeToAccountService';
+import type { CliHomeLinkResult, CliHomeLinkUnavailableReason, linkCliHomeToAccountService } from '@/auth/accountService/linkCliHomeToAccountService';
+import type { CliAccountServiceSelectionAuthority } from '@/auth/accountService/cliAccountServiceSession';
 import type { resolveCliSelectedAccountServicePresentation } from '@/auth/accountService/cliAccountServicePresentation';
 import { getRestoreOutcomeFailure } from '@/capabilities/systemTasks/relayRuntime/personalHomeRestoreOutcome';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 type PersonalHomePurpose = Readonly<{
   kind: 'personal-home';
@@ -61,6 +63,17 @@ export type PersonalHomeCreateResult = Readonly<{
 }>;
 
 export type HomePairDeviceResult = CliDirectHomeQrResult;
+const HOME_MOVE_STEP_TEXT: Readonly<Record<string, string>> = {
+  'personal_home.preflight': 'Checking both computers',
+  'personal_home.stopping_source': 'Stopping the Home on this computer',
+  'personal_home.creating_final_backup': 'Backing up the Home',
+  'personal_home.staging_destination': 'Restoring the Home on the other computer',
+  'personal_home.quarantining_source': 'Setting the old Home aside',
+  'personal_home.returning_to_source': 'Returning to the original Home',
+  'personal_home.publishing_destination': 'Switching to the new computer',
+  'personal_home.finishing_move': 'Starting the Home on the new computer',
+};
+
 type RemoteHomePairingResult = HomePairDeviceResult | Readonly<{ kind: 'not_requested' }>;
 
 export type HomeLinkAccountResult = CliHomeLinkResult;
@@ -112,12 +125,7 @@ export type HomeCommandDeps = Readonly<{
     signal?: AbortSignal;
     onInvite?: (input: Readonly<{ link: string }>) => void;
   }>) => Promise<HomePairDeviceResult>;
-  linkAccount?: (input: Readonly<{
-    homeServerIdentityId?: string;
-    relink: boolean;
-    signal?: AbortSignal;
-    expectedAccountServiceSelection?: Readonly<{ endpoint: string; serverIdentityId: string }>;
-  }>) => Promise<HomeLinkAccountResult>;
+  linkAccount?: typeof linkCliHomeToAccountService;
   unlinkAccount?: (input: Readonly<{
     homeServerIdentityId?: string;
     signal?: AbortSignal;
@@ -158,9 +166,10 @@ const DEFAULT_DEPS: HomeCommandDeps = {
   promptInput,
   sleep: async (ms) => await new Promise((resolve) => setTimeout(resolve, ms)),
   resolveDefaultChannel: () => 'stable',
-  resolveSelectedAccountServicePresentation: async (...args) => (
-    await import('@/auth/accountService/cliAccountServicePresentation')
-  ).resolveCliSelectedAccountServicePresentation(...args),
+  resolveSelectedAccountServicePresentation: async (...args) => {
+    const { resolveCliSelectedAccountServicePresentation } = await import('@/auth/accountService/cliAccountServicePresentation');
+    return await resolveCliSelectedAccountServicePresentation(...args);
+  },
   readApprovalInput: async () => {
     process.stdin.setEncoding('utf8');
     let input = '';
@@ -333,7 +342,7 @@ async function resolvePostCreateHomeLink(params: Readonly<{
   homeServerIdentityId: string;
   linkAccount?: HomeCommandDeps['linkAccount'];
   signal?: AbortSignal;
-  expectedAccountServiceSelection?: Readonly<{ endpoint: string; serverIdentityId: string }>;
+  expectedAccountServiceSelection?: CliAccountServiceSelectionAuthority;
 }>): Promise<HomePostCreateLinkResult> {
   if (params.mode === 'never' || !params.canAttempt || !params.linkAccount) {
     return { kind: params.mode === 'never' ? 'not_requested' : 'unable_to_attempt' };
@@ -358,7 +367,7 @@ async function resolvePostCreateHomeLink(params: Readonly<{
  */
 async function signInCommand(selectedEndpoint: string | undefined): Promise<string> {
   const endpoint = selectedEndpoint ?? (await import('@/configuration')).configuration.buildDefaultProfile.accountService?.url ?? '<url>';
-  return `happier auth service use ${endpoint}`;
+  return `${readCliToolName()} auth service use ${endpoint}`;
 }
 
 /** One human sentence per typed reason a link or unlink could not start. */
@@ -371,7 +380,7 @@ async function describeHomeLinkUnavailable(
     case 'account_service_credentials_unavailable':
       return operation === 'link'
         ? `Sign in first with \`${await signInCommand(selectedEndpoint)}\`, then run this command again.`
-        : 'No sign-in service is selected on this computer. Select the service this Home is linked to with `happier auth service use <address>`, then run this command again.';
+        : `No sign-in service is selected on this computer. Select the service this Home is linked to with \`${readCliToolName()} auth service use <address>\`, then run this command again.`;
     case 'home_profile_unavailable':
       return 'This computer has no verified connection to that Home. Connect to the Home first, then run this command again.';
     case 'home_credentials_unavailable':
@@ -398,17 +407,17 @@ async function printPersonalHomeCreateJson(result: PersonalHomeCreateResult): Pr
 async function renderPostCreateHomeLink(
   result: HomePostCreateLinkResult,
   homeServerIdentityId: string,
-  reentryCommand = `happier home link-account --home ${homeServerIdentityId}`,
+  reentryCommand = `${readCliToolName()} home link-account --home ${homeServerIdentityId}`,
   knownAccountServiceEndpoint?: string,
 ): Promise<void> {
   if (result.kind === 'linked' || result.kind === 'not_requested') return;
   if (result.kind === 'unavailable' && result.reason === 'account_service_credentials_unavailable') {
     const endpoint = result.selectedEndpoint ?? knownAccountServiceEndpoint;
-    console.log(`This Home is not linked to your account. Sign in first with \`${await signInCommand(endpoint)}\`, then run \`happier home link-account --home ${homeServerIdentityId}\`.`);
+    console.log(`This Home is not linked to your account. Sign in first with \`${await signInCommand(endpoint)}\`, then run \`${readCliToolName()} home link-account --home ${homeServerIdentityId}\`.`);
     return;
   }
   if (result.kind === 'relink_required') {
-    console.log(`This Home is linked using different trust facts. Review and rerun \`happier home link-account --home ${homeServerIdentityId} --relink\`.`);
+    console.log(`This Home is linked using different trust facts. Review and rerun \`${readCliToolName()} home link-account --home ${homeServerIdentityId} --relink\`.`);
     return;
   }
   if (result.kind === 'failed' && result.refusal) {
@@ -440,7 +449,9 @@ async function runTask(params: Readonly<{
           params.onEvent?.(event);
           if (!params.visible) return;
           if (params.json) await writeJsonStdout(event);
-          else if (event.type !== 'prompt' && (event.message || event.stepId)) console.log(event.message ?? event.stepId);
+          else if (event.type !== 'prompt' && (event.message || event.stepId)) {
+            console.log(event.message ?? HOME_MOVE_STEP_TEXT[event.stepId ?? ''] ?? event.stepId);
+          }
         }
       : undefined,
   });
@@ -484,12 +495,20 @@ type PersonalHomePurposeReadParams = Readonly<{
 
 async function readPersonalHomePurpose(params: PersonalHomePurposeReadParams): Promise<PersonalHomePurpose> {
   const purpose = await readPersonalHomePurposeIfInstalled(params);
-  if (!purpose) throw purposeNotPersonalHome();
+  if (!purpose) throw noHomeOnThisComputer();
   return purpose;
 }
 
 function purposeNotPersonalHome(): Error {
-  return Object.assign(new Error('The installed managed runtime is not a Personal Home.'), { code: 'purpose_not_personal_home' });
+  const cli = readCliToolName();
+  return Object.assign(new Error([
+    `The Home on this computer was set up with \`${cli} relay host install\`. This command works only for a Home made with \`${cli} home create\`.`,
+    'To back it up or move it, stop it and copy its configuration and data: https://docs.happier.dev/self-hosting/self-host-runtime#moving-a-managed-home-to-another-computer',
+  ].join('\n')), { code: 'purpose_not_personal_home' });
+}
+
+function noHomeOnThisComputer(): Error {
+  return Object.assign(new Error(`There is no Home on this computer. Create one with \`${readCliToolName()} home create\`.`), { code: 'purpose_not_personal_home' });
 }
 
 /** Null when this computer has no Home runtime at all. */
@@ -723,10 +742,10 @@ export async function handleHomeCommand(
     throw Object.assign(new Error('Do not combine --approval-stdin with --yes.'), { code: 'invalid_params' });
   }
   if (targetFlag.value !== null && subcommand !== 'relocate') {
-    throw Object.assign(new Error('--target is supported only by `happier home relocate`.'), { code: 'invalid_params' });
+    throw Object.assign(new Error(`--target is supported only by \`${readCliToolName()} home relocate\`.`), { code: 'invalid_params' });
   }
   if (recoveryActionFlag.value !== null && subcommand !== 'relocate') {
-    throw Object.assign(new Error('--recovery-action is supported only by `happier home relocate`.'), { code: 'invalid_params' });
+    throw Object.assign(new Error(`--recovery-action is supported only by \`${readCliToolName()} home relocate\`.`), { code: 'invalid_params' });
   }
   /** The exact known_hosts line to accept without a prompt, for an unattended run
    * against a host whose key legitimately changed. */
@@ -741,7 +760,7 @@ export async function handleHomeCommand(
   }
   const sshHostTrust: SystemTaskJsonObject = trustedHostKey ? { trustedHostKey } : {};
   if ((backupFirstFlag.present || backupOutputFlag.value !== null) && subcommand !== 'erase') {
-    throw Object.assign(new Error('--backup-first and --backup-output are supported only by `happier home erase`.'), { code: 'invalid_params' });
+    throw Object.assign(new Error(`--backup-first and --backup-output are supported only by \`${readCliToolName()} home erase\`.`), { code: 'invalid_params' });
   }
   if (backupOutputFlag.value !== null && !backupFirstFlag.present) {
     throw Object.assign(new Error('--backup-output requires --backup-first.'), { code: 'invalid_params' });
@@ -754,7 +773,7 @@ export async function handleHomeCommand(
   }
   if ((replaceServicesFlag.present || switchChannelFlag.present) && subcommand !== 'create') {
     throw Object.assign(
-      new Error('--replace-services and --switch-channel are supported only by `happier home create`.'),
+      new Error(`--replace-services and --switch-channel are supported only by \`${readCliToolName()} home create\`.`),
       { code: 'invalid_params' },
     );
   }
@@ -869,6 +888,9 @@ export async function handleHomeCommand(
     const selectedAccountService = !json && linkAccountMode === 'auto'
         ? await deps.resolveSelectedAccountServicePresentation?.({ signal, timeoutMs: 6_000 })
         : null;
+    const expectedAccountServiceSelection = selectedAccountService?.selection;
+    const serviceDisplayName = selectedAccountService?.displayName;
+    const displayedServiceEndpoint = serviceDisplayName ? expectedAccountServiceSelection?.endpoint : undefined;
     if (!json) {
       const place = sshFlag.value ?? 'this computer';
       console.log([
@@ -876,8 +898,8 @@ export async function handleHomeCommand(
         `What it stores is readable on ${place}.`,
         linkAccountMode === 'never'
           ? 'Your other devices will not find it by themselves.'
-          : selectedAccountService
-            ? `Your other devices find it through ${selectedAccountService.displayName} (${selectedAccountService.endpoint}).`
+          : serviceDisplayName
+            ? `Your other devices find it through ${serviceDisplayName} (${displayedServiceEndpoint}).`
             : 'Your other devices find it once your sign-in service answers.',
         'This installs or reuses the managed server, creates its first account, closes signup, and sets up the background service.',
       ].join('\n'));
@@ -903,7 +925,7 @@ export async function handleHomeCommand(
           },
         },
         json,
-        visible: false,
+        visible: !json,
         signal,
         sleep: deps.sleep,
         onPrompt: async (prompt, message) => {
@@ -975,12 +997,7 @@ export async function handleHomeCommand(
         homeServerIdentityId: created.homeServerIdentityId,
         linkAccount: deps.linkAccount,
         signal,
-        ...(selectedAccountService
-          ? { expectedAccountServiceSelection: {
-              endpoint: selectedAccountService.endpoint,
-              serverIdentityId: selectedAccountService.serverIdentityId,
-            } }
-          : {}),
+        ...(expectedAccountServiceSelection ? { expectedAccountServiceSelection } : {}),
       });
       const result: PersonalHomeCreateResult = {
         ...createdFacts,
@@ -994,8 +1011,8 @@ export async function handleHomeCommand(
       } else {
         console.log(`Remote Personal Home ready at ${created.canonicalServerUrl}`);
         const pairingReentry = invokingClientEnrollment.kind === 'enrolled'
-          ? `happier home pair-device --home ${created.homeServerIdentityId}`
-          : `happier home create --ssh ${sshFlag.value} --link-account ${linkAccountMode}`;
+          ? `${readCliToolName()} home pair-device --home ${created.homeServerIdentityId}`
+          : `${readCliToolName()} home create --ssh ${sshFlag.value} --link-account ${linkAccountMode}`;
         if (pairing.kind === 'carrier_failed' || pairing.kind === 'features_failed') {
           const { describeCliHomeQrAcquisitionFailure } = await import('@/auth/directHomeQr/runCliDirectHomeQr');
           console.log(describeCliHomeQrAcquisitionFailure(pairing));
@@ -1011,8 +1028,8 @@ export async function handleHomeCommand(
             created.homeServerIdentityId,
             invokingClientEnrollment.kind === 'enrolled'
               ? undefined
-              : `happier home create --ssh ${sshFlag.value} --link-account auto`,
-            selectedAccountService?.endpoint,
+              : `${readCliToolName()} home create --ssh ${sshFlag.value} --link-account auto`,
+            displayedServiceEndpoint,
           );
         }
       }
@@ -1034,13 +1051,13 @@ export async function handleHomeCommand(
     if (interactive && deps.pairDevice) {
       const paired = await deps.pairDevice({ profileRef: created.profileId, copyLink: false, signal });
       if (paired.kind === 'update_required') {
-        console.log('This Home requires an update before another device can be paired. Retry with `happier home pair-device`.');
+        console.log(`This Home requires an update before another device can be paired. Retry with \`${readCliToolName()} home pair-device\`.`);
       } else if (paired.kind === 'carrier_failed' || paired.kind === 'features_failed') {
         const { describeCliHomeQrAcquisitionFailure } = await import('@/auth/directHomeQr/runCliDirectHomeQr');
         console.log(describeCliHomeQrAcquisitionFailure(paired));
-        console.log('Retry with `happier home pair-device`.');
+        console.log(`Retry with \`${readCliToolName()} home pair-device\`.`);
       } else if (paired.kind !== 'completed' && paired.kind !== 'cancelled' && paired.kind !== 'expired') {
-        console.log('Device pairing did not complete. Retry with `happier home pair-device`.');
+        console.log(`Device pairing did not complete. Retry with \`${readCliToolName()} home pair-device\`.`);
       }
     }
     const accountServiceLink = await resolvePostCreateHomeLink({
@@ -1049,12 +1066,7 @@ export async function handleHomeCommand(
       homeServerIdentityId: created.homeServerIdentityId,
       linkAccount: deps.linkAccount,
       signal,
-      ...(selectedAccountService
-        ? { expectedAccountServiceSelection: {
-            endpoint: selectedAccountService.endpoint,
-            serverIdentityId: selectedAccountService.serverIdentityId,
-          } }
-        : {}),
+      ...(expectedAccountServiceSelection ? { expectedAccountServiceSelection } : {}),
     });
     const result: PersonalHomeCreateResult = {
       status: 'complete',
@@ -1070,7 +1082,7 @@ export async function handleHomeCommand(
       await printPersonalHomeCreateJson(result);
     } else {
       console.log(`Personal Home ready at ${created.canonicalServerUrl}`);
-      await renderPostCreateHomeLink(accountServiceLink, created.homeServerIdentityId, undefined, selectedAccountService?.endpoint);
+      await renderPostCreateHomeLink(accountServiceLink, created.homeServerIdentityId, undefined, displayedServiceEndpoint);
     }
     return;
   }
@@ -1078,7 +1090,7 @@ export async function handleHomeCommand(
     throw Object.assign(new Error('--approval-stdin is reserved for remote destructive Home execution.'), { code: 'invalid_params' });
   }
   if (linkAccountModeFlag.value !== null) {
-    throw Object.assign(new Error('--link-account is supported only by `happier home create`.'), { code: 'invalid_params' });
+    throw Object.assign(new Error(`--link-account is supported only by \`${readCliToolName()} home create\`.`), { code: 'invalid_params' });
   }
   if (subcommand === 'pair-device') {
     if (sshFlag.value) throw Object.assign(new Error('--ssh is not supported by home pair-device.'), { code: 'invalid_params' });
@@ -1116,7 +1128,7 @@ export async function handleHomeCommand(
       return;
     }
     if (outcome.kind === 'cancelled') throw Object.assign(new Error('Device pairing was cancelled.'), { code: 'cancelled' });
-    if (outcome.kind === 'expired') throw Object.assign(new Error('The pairing session expired. Run `happier home pair-device` to start a new session.'), { code: 'pairing_expired' });
+    if (outcome.kind === 'expired') throw Object.assign(new Error(`The pairing session expired. Run \`${readCliToolName()} home pair-device\` to start a new session.`), { code: 'pairing_expired' });
     if (outcome.kind === 'update_required') throw Object.assign(new Error('This Home does not advertise the required bound-qr-v2 capability. Update the Home and retry.'), { code: 'update_required' });
     if (outcome.kind === 'invalid_request') throw Object.assign(new Error('The joining device request did not match this Home QR session.'), { code: 'invalid_pairing_request' });
     if (outcome.kind === 're_link_required') {
@@ -1292,8 +1304,8 @@ export async function handleHomeCommand(
           ssh: { target, auth: 'agent', ...sshHostTrust },
         },
       },
-      json: false,
-      visible: false,
+      json,
+      visible: !json,
       signal,
       sleep: deps.sleep,
       onPrompt: async (prompt, message) => {
@@ -1348,7 +1360,7 @@ export async function handleHomeCommand(
       throw Object.assign(new Error('Personal Home relocation returned an invalid result.'), { code: 'invalid_cli_response' });
     }
     if (relocationResult.status === 'pending') {
-      const recoveryCommand = `happier home relocate --target ${target} --recovery-action ${relocationResult.recoveryAction}`;
+      const recoveryCommand = `${readCliToolName()} home relocate --target ${target} --recovery-action ${relocationResult.recoveryAction}`;
       throw Object.assign(
         new Error(`Personal Home relocation is pending; both Homes remain stopped. Continue with \`${recoveryCommand}\`.`),
         {
@@ -1364,7 +1376,7 @@ export async function handleHomeCommand(
     } else {
       console.log(`Personal Home relocation ${relocationResult.status}.`);
       if (relocationResult.destinationCleanupNeedsAttention === true) {
-        console.log(`Destination cleanup needs attention. Retry with \`happier home relocate --target ${target} --recovery-action finish_move\`.`);
+        console.log(`Destination cleanup needs attention. Retry with \`${readCliToolName()} home relocate --target ${target} --recovery-action finish_move\`.`);
       }
     }
     return;
@@ -1540,7 +1552,7 @@ export async function handleHomeCommand(
     if (!json) {
       printSafeFacts(remoteData.personalHome,
         subcommand === 'backup' ? 'Backup' : subcommand === 'restore' ? 'Restore' : subcommand === 'erase' ? 'Erase' : undefined,
-        subcommand === 'status' ? `happier home recover-restore --channel ${runtime.channel} --mode ${runtime.mode} --ssh ${sshFlag.value}` : undefined);
+        subcommand === 'status' ? `${readCliToolName()} home recover-restore --channel ${runtime.channel} --mode ${runtime.mode} --ssh ${sshFlag.value}` : undefined);
     }
     if (restoreFailure) throw restoreFailure;
     if (json) {
@@ -1821,13 +1833,13 @@ export async function handleHomeCommand(
     });
     return;
   }
-  if (!purpose) throw purposeNotPersonalHome();
+  if (!purpose) throw noHomeOnThisComputer();
 
   if (subcommand === 'status') {
     if (args.length > 0) throw new Error(`Unknown home status arguments: ${args.join(' ')}`);
     await run(taskSpec(PERSONAL_HOME_SYSTEM_TASK_KINDS.inspect, purpose, runtime), true, undefined, (data) => (
       isRecord(data) ? { ...data, purpose } : data
-    ), `happier home recover-restore --channel ${runtime.channel} --mode ${runtime.mode}`);
+    ), `${readCliToolName()} home recover-restore --channel ${runtime.channel} --mode ${runtime.mode}`);
     return;
   }
 

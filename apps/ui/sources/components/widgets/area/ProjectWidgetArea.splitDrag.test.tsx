@@ -35,22 +35,29 @@ const { AppShellPluginUiProjectionValueProvider } = await import('@/components/a
 const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
 const { useEntityDragDropRuntime } = await import('@/components/ui/treeDragDrop');
 const { ProjectWidgetArea, useProjectWidgetAreaBinding } = await import('./ProjectWidgetArea');
+const { ProjectOverviewDocument } = await import('@/components/projects/detail/ProjectOverviewWidgets');
+const { WidgetArea } = await import('./WidgetArea');
 
 it.each([
-    { scenario: 'missing Machine', machine: 'missing', drop: true },
-    { scenario: 'matching Machine', machine: 'matching', drop: true },
-    { scenario: 'cancelled native drag over a matching Machine', machine: 'matching', drop: false },
-] as const)('settles a split Project drag while checking the group ($scenario)', async ({ machine, drop }) => {
+    { scenario: 'missing Machine', machine: 'missing', drop: true, overview: null },
+    { scenario: 'matching Machine', machine: 'matching', drop: true, overview: null },
+    { scenario: 'cancelled native drag over a matching Machine', machine: 'matching', drop: false, overview: null },
+    { scenario: 'two Overview areas', machine: 'matching', drop: false, overview: { width: 900, areas: 2 } },
+    { scenario: 'three Overview areas', machine: 'matching', drop: false, overview: { width: 690, areas: 3 } },
+] as const)('settles a split Project drag while checking the group ($scenario)', async ({ machine, drop, overview }) => {
     const accountId = 'viewer';
     const fallback = createHomeHubArtifactHttpBoundary(accountId);
     const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'plain' });
     const admissionRead = createDeferred<void>();
     const homeResponse = createDeferred<void>();
     let holdAdmission = false;
+    let targetPath: string | null = null;
+    let targetReads = 0;
     const connection = await restoreServerAccountForTest({
         accountId, serverUrl: `https://split-widget-${machine}.test`,
         request: (input, init) => {
             const path = new URL(String(input)).pathname;
+            if (path === targetPath && (init?.method ?? 'GET') === 'GET') targetReads++;
             const response = artifacts.handle(path, init) ?? fallback.request(input, init);
             if (holdAdmission && path.startsWith('/v1/artifacts/')
                 && ((init?.method ?? 'GET') === 'GET' || path === '/v1/artifacts/read')) {
@@ -70,6 +77,7 @@ it.each([
         const machineId = 'shared-machine';
         const machineContext = { machine: { kind: 'value' as const, value: { serverId, machineId } } };
         const surface = (projectId: string): WidgetSurfaceRefV1 => ({ serverId, accountId, owner: { kind: 'project', projectId } });
+        targetPath = `/v1/artifacts/${buildWidgetSurfaceArtifactIdV1(surface('target'))}`;
         const itemsAt = (projectId: string, items: WidgetAreaLayoutV1['items']) => {
             const layout = WidgetAreaLayoutV1Schema.parse({ v: 1, surface: surface(projectId), items });
             const id = buildWidgetSurfaceArtifactIdV1(layout.surface);
@@ -89,23 +97,41 @@ it.each([
             source: { id: 'source', serverId, machineId, rootPath: '/source', projectKey: 'source', createdAtMs: 1 },
             target: { id: 'target', serverId, machineId, rootPath: '/target', projectKey: 'target', createdAtMs: 1 },
         };
-        function Board({ id, focused }: Readonly<{ id: keyof typeof refs; focused: boolean }>) {
+        let destinationReads = 0;
+        function Board({ id, focused, visible = true }: Readonly<{ id: keyof typeof refs; focused: boolean; visible?: boolean }>) {
             const binding = useProjectWidgetAreaBinding({ serverId, projectName: id, projectRef: refs[id] });
+            const port = React.useMemo(() => {
+                if (id !== 'target' || !overview || !binding.port?.movement) return binding.port;
+                const movement = binding.port.movement;
+                return { ...binding.port, movement: {
+                    ...movement,
+                    readAdmission: (...args: Parameters<typeof movement.readAdmission>) => {
+                        destinationReads++;
+                        return movement.readAdmission(...args);
+                    },
+                } };
+            }, [binding.port, id]);
             return <DestinationInstanceContext.Provider value={{ tabId: id, ref: { kind: 'project', params: { id } },
-                pathname: `/projects/${id}`, visible: true, focused, isFocused: () => focused, navigation }}>
-                <ProjectWidgetArea {...binding} projectName={id} testID={id} />
+                pathname: `/projects/${id}`, visible, focused, isFocused: () => focused, navigation }}>
+                {id === 'target' && overview && port
+                    ? <ProjectOverviewDocument port={port} context={binding.context} projectName={id} />
+                    : <ProjectWidgetArea {...binding} projectName={id} testID={id} />}
             </DestinationInstanceContext.Provider>;
         }
         let runtime: ReturnType<typeof useEntityDragDropRuntime> | undefined;
         let focusTarget: () => void;
+        let showTarget: () => void;
         function Split() {
             runtime = useEntityDragDropRuntime();
             const [targetFocused, setTargetFocused] = React.useState(false);
             focusTarget = () => setTargetFocused(true);
-            return <><Board id="source" focused={!targetFocused} /><Board id="target" focused={targetFocused} /></>;
+            const [targetVisible, setTargetVisible] = React.useState(false);
+            showTarget = () => setTargetVisible(true);
+            return <><Board id="source" focused={!targetFocused} /><Board id="target" focused={targetFocused} visible={targetVisible} /></>;
         }
         const sourceId = 'source.widget.vitals';
-        const groupId = 'target.group.into.group';
+        const targetId = overview ? 'project-overview-main' : 'target';
+        const groupId = `${targetId}.group.into.group`;
         screen = await renderScreen(<AppShellPluginUiProjectionValueProvider value={{
             pluginUiProjection: null, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
             machineId: null, serverId, platform: 'web', accountLifetime: captureActiveServerAccountScopeLifetime(),
@@ -123,11 +149,18 @@ it.each([
                 return node;
             },
         });
-        await vi.waitFor(async () => {
-            await act(async () => {});
-            expect(nodes.get(sourceId)?.draggable).toBe(true);
+        await vi.waitFor(() => expect(nodes.get(sourceId)?.draggable).toBe(true));
+        expect(targetReads).toBe(0);
+        expect(nodes.has(groupId)).toBe(false);
+        await act(async () => showTarget());
+        await vi.waitFor(() => {
             expect(nodes.has(groupId)).toBe(true);
+            if (!overview) expect(screen!.findHostByTestId('target.widget.about.bodyHeight')).not.toBeNull();
         });
+        if (overview) {
+            await act(async () => screen!.findHostByTestId('project-overview')!.props.onLayout({ nativeEvent: { layout: { width: overview.width } } }));
+            await vi.waitFor(() => expect(screen!.findAllByType(WidgetArea).filter(area => area.props.testID?.startsWith('project-overview-'))).toHaveLength(overview.areas));
+        }
         await screen.pressByTestIdAsync('source.organize');
         expect(screen.findByTestId(`${sourceId}.move`)).not.toBeNull();
         stopCancellation = installEntityDragCancellation(runtime!, window);
@@ -137,6 +170,7 @@ it.each([
         holdAdmission = true;
         await act(async () => { drag(sourceId, 'dragstart', 50); });
         await admissionRead.promise;
+        if (overview) expect(destinationReads).toBe(1);
         expect(runtime?.getSnapshot()).toMatchObject({ phase: 'carrying', item: { ref: { instanceId: 'vitals' } } });
         await act(async () => {
             // Chromium delivers drop only when the target accepts native drag delivery.

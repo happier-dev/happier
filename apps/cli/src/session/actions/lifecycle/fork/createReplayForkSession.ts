@@ -174,6 +174,14 @@ export async function createReplayForkSession(params: Readonly<{
             ...(params.inheritedForkOverrides.spawn.primaryTeamId
                 ? { primaryTeamId: params.inheritedForkOverrides.spawn.primaryTeamId } : {}),
             ...(params.history ? { history: params.history } : {}),
+            sourceContext: {
+                v: 1,
+                kind: 'session_replay',
+                sourceSessionId: params.parentSessionId,
+                forkPoint: params.forkPointType === 'latest'
+                    ? { type: 'latest' }
+                    : { type: 'seq', upToSeqInclusive: params.effectiveCutoffSeqInclusive },
+            },
             replaySeededCreation: {
                 tag: forkBirth?.sessionCreationTag ?? params.spawnNonce,
                 flavor: params.forkBackendResolution.replayFlavor,

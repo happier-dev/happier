@@ -2,7 +2,7 @@ import { readSessionAwarenessPresentationRankV1 } from '@happier-dev/protocol/se
 import { followDeliveryMuteScopeKeyV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import type { OtherAccountFollowV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { projectWorkflowActivityForm } from '@happier-dev/protocol/activity/live/remoteUpdates';
-import { resolveInboxItemPageRoute, type InboxItemFocus } from '@/components/inbox/inboxItemFocus';
+import { resolveInboxItemPageRoute, resolveInboxWorkflowRunFocus } from '@/components/inbox/inboxItemFocus';
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
 import { isTerminalWorkflowRunState, resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
@@ -30,9 +30,7 @@ export function buildWorkflowActivityItem(
     const attentionState = hold ? holdType === 'approval' ? 'permission_required' : 'action_required'
         : workStatus.tone === 'danger' ? 'failed'
             : workStatus.bucket === 'working' ? 'thinking' : 'ready';
-    const openTarget: InboxItemFocus = hold?.kind === 'child_session_permission'
-        ? { kind: 'session', serverId: scope.serverId, id: hold.sessionId }
-        : { kind: 'workflow_run', serverId: scope.serverId, id: row.id, ...(hold ? { invocationId: hold.invocationId } : {}) };
+    const openTarget = resolveInboxWorkflowRunFocus(scope.serverId, row.id, hold);
     const subject = { kind: 'workflow_run', runId: row.id } as const;
     const sourceKey = followDeliveryMuteScopeKeyV1({ kind: 'source', source: subject });
     const progress = summary.stepProgress && summary.stepProgress.total > 0

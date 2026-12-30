@@ -88,7 +88,7 @@ describe('Machine vitals Machine admission', () => {
                     } : {}),
                 },
                 minuteCounters: { monotonicMs: input.monotonicMs, cpu: { busy: input.monotonicMs / 4, total: input.monotonicMs },
-                    network: { interfaceIds: ['eth0'], rxBytes: input.monotonicMs, txBytes: input.monotonicMs / 2 } },
+                    network: { 'eth0:rx': input.monotonicMs, 'eth0:tx': input.monotonicMs / 2 } },
             };
         } };
         const result = await setup({ readers, monitoring });
@@ -273,6 +273,45 @@ describe('Machine vitals Machine admission', () => {
         await expect(handlers.get(RPC_METHODS.MACHINES_VITALS_HISTORY_GET)!(
             { machineId: 'm', range: '1h', serviceId: 'private' }, context('recipient', 'use')))
             .rejects.toMatchObject({ rpcErrorCode: 'RPC_FORBIDDEN' });
+    });
+    it.each(['plain', 'e2ee'] as const)('returns only the admitted service from %s history for a separate Account', async encryptionMode => {
+        vi.useFakeTimers();
+        vi.setSystemTime(initialTime + 60_000);
+        const { sampler, historyStore } = await setup();
+        await historyStore.append({
+            t: Date.now(), cpu: 20, cpuMax: 50, mem: 10, memMax: 20, lvl: 'calm', swp: null, rx: 30, tx: 40,
+            services: [{ serviceId: 'shared', cpuPercent: 12, memoryBytes: 123 },
+                { serviceId: 'private', cpuPercent: 79, memoryBytes: 987 }],
+        });
+        const { selectVisibleMachineProjectServices } = await import('@/daemon/local/services/launch/machineServiceDisclosure');
+        const services = ['shared', 'private'].map(serviceId => ({
+            kind: 'environment' as const, serverId: 's', machineId: 'm', serviceId, environmentId: serviceId,
+            isCurrent: () => true, retirementSignal: new AbortController().signal,
+        }));
+        const handlers: RpcHandlerMap = new Map();
+        registerDaemonMachineVitalsRpcHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
+            machineId: 'm', sampler, target: () => identity,
+            canReadServiceHistory: async (serviceId, admitted) => (await selectVisibleMachineProjectServices(identity, services, {
+                requesterAccountId: admitted.accountId, machineAdmission: admitted,
+                // The remote Home access result is the system boundary.
+                canReadEnvironments: async ids => new Set(ids.filter(id => id === 'shared' || admitted.accountId === 'owner')),
+            }, { serviceId })).length > 0,
+        });
+        const read = (actor: string, serviceId: string) => {
+            const ingress = context(actor, actor === 'owner' ? 'manage' : 'use');
+            return handlers.get(RPC_METHODS.MACHINES_VITALS_HISTORY_GET)!({ machineId: 'm', range: '1h', serviceId },
+                { ...ingress, machineAdmission: { ...ingress.machineAdmission!, encryptionMode } });
+        };
+        const shared = await read('recipient', 'shared');
+        expect(shared).toMatchObject({ service: { serviceId: 'shared', points: expect.arrayContaining([
+            expect.objectContaining({ cpuPercent: 12, memoryBytes: 123 }),
+        ]) } });
+        expect(shared).not.toHaveProperty('points');
+        expect(shared).not.toHaveProperty('today');
+        await expect(read('recipient', 'private')).rejects.toMatchObject({ rpcErrorCode: 'RPC_FORBIDDEN' });
+        expect(MachineVitalsHistoryV1Schema.parse(await read('owner', 'private'))).toMatchObject({
+            today: { rxBytes: 30, txBytes: 40 }, service: { serviceId: 'private' },
+        });
     });
     it('admits custodians and Use recipients to content-free machine facts', async () => {
         const { handlers } = await setup();

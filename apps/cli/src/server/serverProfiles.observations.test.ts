@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
+import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol';
 import { withTempDir } from '@/testkit/fs/tempDir';
 
 describe('server profile observations', () => {
@@ -10,6 +11,92 @@ describe('server profile observations', () => {
     env.restore();
     vi.restoreAllMocks();
     vi.resetModules();
+  });
+
+  it('reopens and refreshes an exact record behind an HTTPS proxy at the saved HTTPS address', async () => {
+    await withTempDir('happier-profile-https-proxy-', async homeDir => {
+      env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: undefined,
+        HAPPIER_WEBAPP_URL: undefined, HAPPIER_ACTIVE_SERVER_ID: undefined });
+      const proxy = 'https://proxy.example.test';
+      const profile = await (await import('./serverProfiles')).addServerProfile({
+        name: 'Proxy Home', serverUrl: proxy, webappUrl: proxy, use: true,
+      });
+      const first: HomeConnectionDescriptorV1 = {
+        v: 1, homeServerIdentityId: 'srv_behind_proxy', canonicalServerUrl: 'http://home.local:3005',
+        revision: 1, endpoints: [{ kind: 'iroh', endpointId: 'a'.repeat(64) }],
+      };
+      const second: HomeConnectionDescriptorV1 = { ...first, revision: 2,
+        endpoints: [...first.endpoints, { kind: 'https', url: 'https://announced.example.test' }] };
+      for (const descriptor of [first, second]) {
+        vi.resetModules();
+        const { adoptServerProfileHomeConnectionDescriptor } = await import('./serverProfiles');
+        expect(await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: profile.id, observation: 'exact', descriptor }))
+          .toMatchObject({ outcome: 'updated', profile: { serverUrl: proxy, homeConnectionDescriptor: descriptor } });
+        vi.resetModules();
+        const { listServerProfiles } = await import('./serverProfiles');
+        expect(await listServerProfiles()).toContainEqual(expect.objectContaining({
+          id: profile.id, serverUrl: proxy, homeConnectionDescriptor: descriptor,
+        }));
+        const { configuration } = await import('@/configuration');
+        expect(configuration.apiServerUrl).toBe(proxy);
+        const { resolveCurrentCliHomeTargetWithProfile } = await import('./homeTarget');
+        expect(await resolveCurrentCliHomeTargetWithProfile()).toMatchObject({
+          applicationUrl: proxy,
+          target: { applicationUrl: proxy, canonicalAuthUrl: descriptor.canonicalServerUrl, descriptor },
+        });
+      }
+    });
+  });
+
+  it('reopens the observed Tailscale address and loopback route after saving the first exact record', async () => {
+    await withTempDir('happier-profile-tailscale-', async homeDir => {
+      env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: undefined,
+        HAPPIER_WEBAPP_URL: undefined, HAPPIER_ACTIVE_SERVER_ID: undefined });
+      const { addServerProfile, adoptServerProfileHomeConnectionDescriptor, getServerProfile } = await import('./serverProfiles');
+      const { recordServerProfileTailscaleServe } = await import('@/persistence');
+      const localServerUrl = 'http://127.0.0.1:3005';
+      const serverUrl = 'https://home.example.test';
+      const profile = await addServerProfile({
+        name: 'Tailscale Home', serverUrl: localServerUrl, webappUrl: localServerUrl, use: true,
+      });
+      await recordServerProfileTailscaleServe(profile.id, localServerUrl, serverUrl);
+      const route = { serverUrl, localServerUrl };
+      expect(await getServerProfile(profile.id)).toMatchObject(route);
+
+      const descriptor: HomeConnectionDescriptorV1 = {
+        v: 1, homeServerIdentityId: 'srv_tailscale', canonicalServerUrl: 'http://home.local:3005',
+        revision: 1, endpoints: [{ kind: 'iroh', endpointId: 'a'.repeat(64) }],
+      };
+      expect(await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: profile.id, observation: 'exact', descriptor }))
+        .toMatchObject({ outcome: 'updated', profile: { ...route, homeConnectionDescriptor: descriptor } });
+
+      vi.resetModules();
+      const reopened = await (await import('./serverProfiles')).getServerProfile(profile.id);
+      expect(reopened).toMatchObject({ ...route, homeConnectionDescriptor: descriptor, homeConnectionDescriptorAuthority: 'exact' });
+    });
+  });
+
+  it('keeps the existing HTTPS record even when the saved and advertised HTTPS addresses differ', async () => {
+    await withTempDir('happier-profile-https-downgrade-', async homeDir => {
+      env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: undefined,
+        HAPPIER_WEBAPP_URL: undefined, HAPPIER_ACTIVE_SERVER_ID: undefined });
+      const { addServerProfile, adoptServerProfileHomeConnectionDescriptor } = await import('./serverProfiles');
+      const proxy = 'https://proxy.example.test';
+      const profile = await addServerProfile({ name: 'Proxy Home', serverUrl: proxy, webappUrl: proxy, use: true });
+      const previous: HomeConnectionDescriptorV1 = {
+        v: 1, homeServerIdentityId: 'srv_known_https', canonicalServerUrl: 'https://home.example.test',
+        revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example.test' }],
+      };
+      const observe = (descriptor: HomeConnectionDescriptorV1, observation: 'exact' | 'advisory') =>
+        adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: profile.id, observation, descriptor });
+      await observe(previous, 'exact');
+      const downgrade: HomeConnectionDescriptorV1 = { ...previous, revision: 2, canonicalServerUrl: 'http://home.local:3005' };
+      for (const observation of ['advisory', 'exact'] as const) {
+        expect(await observe(downgrade, observation)).toMatchObject({
+          outcome: 'unchanged', profile: { serverUrl: previous.canonicalServerUrl, homeConnectionDescriptor: previous },
+        });
+      }
+    });
   });
 
   it('imports the 0.2 timestamp once before retiring it from a settings publication', async () => {

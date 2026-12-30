@@ -12,7 +12,7 @@ import { decodeDesignWorkContent } from '../artifacts/decodeDesignWorkContent.js
 import { designFramePlacements } from '../ui/editor/designWorkProjection.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 
-it.each(['image', 'image-src', 'font', 'font-token', 'font-token-mixed-style', 'both', 'neither', 'missing'] as const)('saves and reopens only the %s media referenced by the variant', async kind => {
+it.each(['image', 'image-src', 'font', 'font-token', 'font-token-mixed-style', 'font-shorthand', 'font-shorthand-line-height', 'font-x-large', 'font-oblique-angle', 'personal-width', 'both', 'neither', 'missing'] as const)('saves and reopens only the %s media referenced by the variant', async kind => {
     const image = createDesignPackageAssetV1('image/png', Uint8Array.of(137, 80, 78, 71));
     const font = createDesignPackageAssetV1('font/woff2', Uint8Array.of(119, 79, 70, 50));
     const unused = createDesignPackageAssetV1('image/png', Uint8Array.of(1, 2, 3));
@@ -28,16 +28,18 @@ it.each(['image', 'image-src', 'font', 'font-token', 'font-token-mixed-style', '
     const ref = { serverId: 'home', artifactId: 'seed' };
     const frameId = kind === 'image' || kind === 'image-src' ? 'checkout' : Object.keys(seed.frames)[0]!;
     const wantsImage = kind === 'image' || kind === 'image-src' || kind === 'both' || kind === 'missing';
-    const wantsFont = kind === 'font' || kind === 'font-token' || kind === 'font-token-mixed-style' || kind === 'both';
+    const shorthand = kind === 'font-shorthand' || kind === 'font-shorthand-line-height';
+    const wantsFont = kind === 'font-x-large' || kind === 'font-oblique-angle' || shorthand || kind === 'font' || kind === 'font-token' || kind === 'font-token-mixed-style' || kind === 'both';
+    const inheritsWidth = kind === 'personal-width';
     const expectedIds = [...(wantsImage ? [image.assetId] : []), ...(wantsFont ? [font.assetId] : [])];
     const reads: unknown[] = [];
     let saved: { body: unknown; header: Record<string, unknown>; bytes?: Uint8Array } | undefined;
     const context = {
         accountScope: { serverId: 'home', accountId: 'requester' }, signal: new AbortController().signal,
         services: { storage: { account: { kv: { async get() {
-            return { value: { breakpoints: [390], alwaysIncludePersonalBreakpoints: true } };
+            return { value: { breakpoints: [511], alwaysIncludePersonalBreakpoints: true } };
         } } } }, actions: { async execute(id: string, value: unknown, options?: ActionExecutionOptions) {
-            if (id === 'projects.sources.read') return { ok: true, source: { id: 'brand-source', designBreakpoints: [1024] } };
+            if (id === 'projects.sources.read') return { ok: true, source: { id: 'brand-source', ...(inheritsWidth ? {} : { designBreakpoints: [1024] }) } };
             if (id === 'artifact.get') {
                 const read = ArtifactActionInputSchemasV1['artifact.get'].parse(value);
                 reads.push(read);
@@ -55,10 +57,15 @@ it.each(['image', 'image-src', 'font', 'font-token', 'font-token-mixed-style', '
     const family = kind === 'font-token' || kind === 'font-token-mixed-style'
         ? 'var(--sc-panel-font)' : '&quot;Brand Face&quot;';
     const extraStyle = kind === 'font-token-mixed-style' ? '; -webkit-font-smoothing: antialiased' : '';
-    const html = `<section${wantsFont ? ` style="font-family: ${family}${extraStyle}"` : ''}>Hello${wantsImage ? `<img ${kind === 'image-src' ? 'src' : 'data-design-asset-id'}="${kind === 'missing' ? 'missing-asset' : image.assetId}">` : ''}</section>`;
+    const fontStyle = kind === 'font-x-large' ? 'font: x-large Brand Face'
+        : kind === 'font-oblique-angle' ? 'font: oblique 10deg 16px Brand Face'
+        : shorthand
+        ? `--sc-size: 16px; font: 600 var(--sc-size)${kind === 'font-shorthand-line-height' ? '/1.2' : ''} Brand Face, sans-serif`
+        : `font-family: ${family}${extraStyle}`;
+    const html = `<section${wantsFont ? ` style="${fontStyle}"` : ''}>Hello${wantsImage ? `<img ${kind === 'image-src' ? 'src' : 'data-design-asset-id'}="${kind === 'missing' ? 'missing-asset' : image.assetId}">` : ''}</section>`;
     const seedResult = await designActions[DESIGN_ACTION_IDS.read].run({ ref, revision }, context);
-    expect(seedResult).toMatchObject({ breakpoints: [1024, 390],
-        breakpointProjection: { breakpoints: [1024], personalBreakpoints: [390] } });
+    expect(seedResult).toMatchObject({ breakpoints: inheritsWidth ? [511] : [1024, 511],
+        breakpointProjection: { breakpoints: inheritsWidth ? [511] : [1024], personalBreakpoints: [511] } });
     reads.length = 0;
     const pending = designPanelResultActions[DESIGN_ACTION_IDS.panelSaveVariant].run({ title: 'Variant', html,
         target: { ref, revision, frames: [{ frameId, frameRevision: seed.frames[frameId]!.frameRevision }] },
@@ -74,7 +81,7 @@ it.each(['image', 'image-src', 'font', 'font-token', 'font-token-mixed-style', '
     const reopened = decodeDesignWorkContent(saved, saved.bytes);
     expect([...reopened.work.assets].sort()).toEqual(expectedIds.sort());
     expect(reopened.media?.fontFaces ?? []).toEqual(wantsFont ? [face] : []);
-    expect(reopened.work.breakpoints).toEqual([1024]);
+    expect(reopened.work.breakpoints).toEqual(inheritsWidth ? undefined : [1024]);
     const reopenWidths = (personalBreakpoints: number[]) =>
         designFramePlacements(reopened.work, 'variant', { breakpoints: [1024], personalBreakpoints })
             .map(({ viewport }) => viewport.width);

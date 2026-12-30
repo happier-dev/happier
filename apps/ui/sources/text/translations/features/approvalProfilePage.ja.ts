@@ -1,4 +1,5 @@
 import { createApprovalProfilePageTranslations } from '../approvalProfilePageTranslations.shared';
+import { fillCount } from '../fillTranslation';
 export const approvalProfilePage = createApprovalProfilePageTranslations({
     sectionDescription: "プロファイルは、それを使うセッションにできることを決めます。",
     offDescription: "ここにあるアクションだけを実行できます。それ以外はすべてオフです。",
@@ -16,7 +17,7 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     emptyExceptionsBody: "アクションを追加するまで、{name} はアカウント設定と同じように動きます。",
     defaultTitle: "その他のアクションの既定",
     defaultOff: "オフ（追加したものだけ）",
-    defaultOffDescription: "後から追加されるアクションも含め、ここにないものはすべてオフです。",
+    defaultOffDescription: fillCount('ja', { other: "後から追加されるアクションも含め、ここにないもの（{count}）はすべてオフです。" }),
     defaultInherit: "アカウント設定を引き継ぐ",
     defaultInheritDescription: "ここにないものはすべてアカウント設定に従います。",
     remove: "このプロファイルから削除",
@@ -34,6 +35,8 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     conflictTitle: "このプロファイルは別の場所で変更されました",
     conflictBody: "変更を上書き保存することはできません。キャンセルして現在のプロファイルを確認し、もう一度変更してください。",
     widenTitle: "許可を広げますか？",
+    widenTitleCount: fillCount('ja', { other: "さらに {count} 件のアクションを許可しますか？" }),
+    widenConnectionsNamed: "このプロファイルを使っている接続: {names}。引き続きアカウント設定と各キーの制限が適用されます。",
     widenBody: "{names}: {profile} を使うすべての場所で、アカウント設定では先に確認する場合でも、できることが増えます。",
     widenNamesMore: "{names} ほか {count} 件",
     widenDefault: "ここにないアクションは、オフではなくアカウント設定に従うようになります。",
@@ -54,6 +57,9 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     copyFrom: "コピー元",
     affects: "影響を受ける接続: {count}",
     stopsEmbeds: "{names} から作成した埋め込みキーは、保存すると使えなくなります（{count}）。その後、「埋め込み」で新しく作成してください。接続自体はそのままです。",
+    stopsEmbedsTitle: fillCount('ja', { other: "保存すると、{names} から作成した埋め込みキー {count} 個が使えなくなります。" }),
+    stopsEmbedsAfter: "その後、「埋め込み」で新しく作成してください。",
+    staysConnected: fillCount('ja', { other: "{names} の接続はそのままです。" }),
     stopsEmbedsUnknown: "接続を読み取れませんでした。このプロファイルを使う接続から作成した埋め込みキーは、保存すると使えなくなります。その後、「埋め込み」で新しく作成してください。",
     widenConnections: "接続には、引き続きアカウント設定と各キーの制限が適用されます。",
     saveAsTitle: "プロファイルとして保存",

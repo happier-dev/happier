@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { FollowNeedsYouTypeV1Schema } from '../sessions/follow/sessionFollowPolicyV1.js';
+import { SessionQuestionKindV1Schema } from '../sessions/permissions/questionV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ApprovalProfileIdV1Schema } from './approvalProfileIdV1.js';
 import { ActionSurfaceSchema } from './metadata.js';
@@ -15,6 +16,7 @@ export const ApprovalProfileSurfaceListV1Schema = lazyZodSchema(() => z.array(z.
  */
 export const ApprovalProfileSessionAttentionBoundsV1Schema = lazyZodSchema(() => z.strictObject({
   allowedAttentionKinds: z.optional(z.array(FollowNeedsYouTypeV1Schema)),
+  allowedQuestionKinds: z.optional(z.array(SessionQuestionKindV1Schema)),
   allowDanger: z.optional(z.boolean()),
   allowedProjectIds: z.optional(z.array(z.string().check(z.trim(), z.minLength(1)))),
 }));

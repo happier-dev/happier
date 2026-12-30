@@ -1676,6 +1676,7 @@ describe('createCliActionExecutor', () => {
       ok: false,
       errorCode: 'action_disabled',
       error: 'action_disabled',
+      effectAttempted: false,
       details: expect.objectContaining({
         actionId: 'review.start',
         surface: 'cli',

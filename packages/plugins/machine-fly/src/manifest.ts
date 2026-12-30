@@ -181,7 +181,7 @@ export const PLUGIN = definePlugin({
       inputHints: optionsInputHints,
       async run(input, context) {
         const organizationSlug = await organization(context);
-        const facts = await runtime(context).options({ organizationSlug,
+        const facts = await runtime(context).options({ organizationSlug, includeVolumes: input.volume?.kind === 'attach',
           ...(input.app?.ownership === 'existing' ? { appName: input.app.name } : input.appName ? { appName: input.appName } : {}) });
         if (facts.kind !== 'available') return projectMachineProvisionerOptionsFailure(
           readMachineProvisionerCredentialRefusal(facts.status), facts.nativeCause);
@@ -321,7 +321,7 @@ export const PLUGIN = definePlugin({
         else if ('nativeOperation' in input && 'operation' in input.nativeOperation) {
           const { operation, launch } = input.nativeOperation;
           result = await runtime(context, launch.app.organizationSlug).destroyPending(operation);
-          retained = { operation: result.operation ?? operation, launch };
+          retained = result.resource ?? { operation: result.operation ?? operation, launch };
         }
         else return { kind: 'refused', code: 'native_cleanup_unavailable' };
         if (result.kind === 'pending') {

@@ -18,6 +18,26 @@ const deploymentReceiptTrigger = (event: 'deployment-succeeded' | 'deployment-fa
 };
 
 describe('workflow trigger Action boundary', () => {
+  it('lets an Account-wide lifecycle trigger use the source Session placement', () => {
+    const schema = WorkflowActionInputSchemasV1['workflow.trigger.add'];
+    const workflow = '9e1aa639-784a-4be7-80e9-bfa16ee8fbdc';
+    const trigger = {
+      kind: 'sessionLifecycle', enabled: true, events: ['userActionRequired'],
+      policy: { kind: 'everyMatch' },
+    };
+    expect(schema.parse({ workflow, trigger })).toEqual({ workflow, trigger });
+  });
+  it('still requires placement for a Machine lifecycle trigger and an ordinary schedule', () => {
+    const schema = WorkflowActionInputSchemasV1['workflow.trigger.add'];
+    const workflow = '9e1aa639-784a-4be7-80e9-bfa16ee8fbdc';
+    expect(schema.safeParse({ workflow, trigger: { kind: 'sessionLifecycle', enabled: true,
+      events: ['userActionRequired'], policy: { kind: 'everyMatch' },
+      subject: { kind: 'machine', serverId: 'home', machineId: 'machine' },
+    } }).success).toBe(false);
+    expect(schema.safeParse({ workflow, trigger: { kind: 'schedule', enabled: true,
+      schedule: { kind: 'cron', scheduleExpr: '0 9 * * 1', everyMs: null, timezone: 'UTC' },
+    } }).success).toBe(false);
+  });
   it('accepts a saved Workflow schedule attached to an Environment', () => {
     const request = {
       workflow: '9e1aa639-784a-4be7-80e9-bfa16ee8fbdc',

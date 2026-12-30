@@ -93,6 +93,7 @@ export function planEntrySessionInput(
                 sourceInstanceId: entry.sourceInstanceId,
             },
             presentation: buildTriageEntryAttachmentPresentation({
+                entryRef: entry.entryRef,
                 title: entry.title,
                 scopeLabel: entry.display.scopeLabel,
             }),

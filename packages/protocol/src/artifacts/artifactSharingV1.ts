@@ -11,7 +11,7 @@ import { isArtifactHtmlHeaderV1 } from './artifactHtmlV1.js';
 import type { ActionId } from '../actions/actionIds.js';
 import { APPROVAL_ARTIFACT_KINDS_V1, SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1 } from '../approvals/approvalArtifactKindV1.js';
 import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
-  DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_KIND_V1,
+  DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_KIND_V1,
   SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1 } from './deploymentArtifactKindsV1.js';
 import { WIDGET_SURFACE_ARTIFACT_KIND_V1, readWidgetSurfaceArtifactV1 } from '../widgets/widgetSurfaceArtifactV1.js';
 import { HOME_HUB_ARTIFACT_KIND_V1 } from '../home/homeHubArtifactV1.js';
@@ -359,6 +359,7 @@ const kindPolicies: readonly Readonly<Omit<ArtifactKindPolicyV1, keyof ArtifactC
   // existing content through the ordinary authenticated grant writer.
   ...[DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1]
     .map(kind => ({ ...privatePolicy, kind, peopleSharingAllowed: true, useKind: 'open' as const, requiresTextBody: true })),
+  { ...privatePolicy, kind: DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, useKind: 'open', requiresTextBody: true },
   { ...privatePolicy, kind: PROJECT_SETUP_ARTIFACT_KIND_V1, peopleSharingAllowed: true,
     registryKind: 'projectSetup', storePublishAllowed: true, useKind: 'open', requiresTextBody: true },
   { ...privatePolicy, kind: SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1, useKind: 'open', requiresTextBody: true },
@@ -488,6 +489,10 @@ export const ARTIFACT_PEOPLE_SHARING_DISALLOWED_KINDS_V1: readonly string[] = Ob
 export const STORE_COPY_UPDATE_ARTIFACT_KINDS_V1: readonly string[] = Object.freeze(kindPolicies
   .filter(({ registryKind }) => registryKind && registryKind !== 'crew' && registryKind !== 'botTemplate' && isWave2CommunityArtifactKindV1(registryKind))
   .map(policy => policy.kind));
+
+export function storePublishArtifactKindsForRegistryKindV1(kind: unknown): readonly string[] {
+  return kindPolicies.filter(policy => policy.storePublishAllowed && policy.registryKind === kind).map(policy => policy.kind);
+}
 
 export function isStorePublishAllowedRegistryKindV1(kind: unknown): boolean {
   return kindPolicies.some(policy => policy.storePublishAllowed && policy.registryKind === kind);

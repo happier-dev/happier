@@ -101,6 +101,7 @@ async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
     nativeText?: string;
     appCredential?: boolean;
     providerRefusalStatus?: number | null;
+    keyRefusal?: 'before_effect' | 'also_refuses_replacement' | 'after_turn_start';
     claudeCreditRefusal?: 'typed' | 'untyped';
     detachedRun?: boolean;
     cwd?: string;
@@ -116,6 +117,9 @@ async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
     const credentials = { token: 'provider-recovery-test-account', encryption: null };
     const scopeKey = options.appCredential ? resolveAccountSettingsScopeKeyForToken(credentials.token) : 'recovery-account';
     const nativeTurnCredentials: boolean[] = [];
+    const nativeInputs: string[][] = [];
+    const acceptedNativeInputs: string[][] = [];
+    let corrected = false;
     const open = async (request: AgentSessionOpenRequest | AgentExecutionRunOpenRequest): Promise<AgentSessionRuntime> => {
         nativeRequests.push(request);
         const sessionId = 'sessionId' in request ? request.sessionId : request.runId;
@@ -130,13 +134,20 @@ async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
             },
             async send(input) {
                 const turnId = input.delivery.turnId;
-                emit?.({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery,
-                    sessionId, sequence: ++sequence, emittedAtMs: sequence });
-                emit?.({ kind: 'turn-start', turnId, startedBy: 'host',
-                    sessionId, sequence: ++sequence, emittedAtMs: sequence });
                 const correctedCredential = request.launchEnvironment?.values.FIXTURE_PROVIDER_KEY === 'fixture-corrected';
                 if (options.appCredential) nativeTurnCredentials.push(correctedCredential);
-                if (options.appCredential && !correctedCredential) {
+                nativeInputs.push(input.inputIds);
+                const refusesKey = options.appCredential
+                    && (!correctedCredential || options.keyRefusal === 'also_refuses_replacement');
+                const refusesBeforeEffect = refusesKey && options.keyRefusal && options.keyRefusal !== 'after_turn_start';
+                if (!refusesBeforeEffect) {
+                    acceptedNativeInputs.push(input.inputIds);
+                    emit?.({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery,
+                        sessionId, sequence: ++sequence, emittedAtMs: sequence });
+                    emit?.({ kind: 'turn-start', turnId, startedBy: 'host',
+                        sessionId, sequence: ++sequence, emittedAtMs: sequence });
+                }
+                if (refusesKey) {
                     const status = options.providerRefusalStatus === undefined ? 401 : options.providerRefusalStatus;
                     const error = status === null
                         ? { name: 'ProviderAuthError', data: { message: 'Incorrect API key provided.' } }
@@ -147,8 +158,15 @@ async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
                         : projectOpenCodeRuntimeIssueDiagnostic(buildOpenCodeProviderErrorIssue({
                             code: 'opencode_provider_session_error', error, occurredAt: sequence,
                         }));
-                    emit?.({ kind: 'turn-failed', turnId, diagnostic,
-                        sessionId, sequence: ++sequence, emittedAtMs: sequence });
+                    // The replacement becomes visible after dispatch with the old key and before the refusal reaches the host.
+                    if (options.keyRefusal) corrected = true;
+                    if (refusesBeforeEffect) {
+                        emit?.({ kind: 'input-rejected', inputIds: input.inputIds, diagnostic, retryable: false,
+                            sessionId, sequence: ++sequence, emittedAtMs: sequence });
+                    } else {
+                        emit?.({ kind: 'turn-failed', turnId, diagnostic,
+                            sessionId, sequence: ++sequence, emittedAtMs: sequence });
+                    }
                 } else if (!options.appCredential && request.kind === 'create' && !publishCatalog) {
                     emit?.({ kind: 'turn-failed', turnId, diagnostic: { code: 'fixture_provider_failed', severity: 'error' },
                         sessionId, sequence: ++sequence, emittedAtMs: sequence });
@@ -250,7 +268,6 @@ async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
         v: 1, connectionId: 'pc_recovery', machineId: 'machine', connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint,
         endpointSetFingerprint: resolved.record.endpointSetFingerprint, confirmedAt: 1,
     }] });
-    let corrected = false;
     if (options.appCredential) {
         const featureReads = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify(
             FeaturesResponseSchema.parse({ features: { teams: { enabled: true } }, capabilities: {} }),
@@ -340,6 +357,7 @@ async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
                     readDurableProviderInputAcceptanceV1: async (localId) => accepted.has(localId) ? 'accepted' : 'unknown',
                     readHomeConnection: () => 1,
                     waitForHomeConnection: async () => {},
+                    runPendingInputWithAdmission: async (signal, operation) => signal.aborted ? undefined : await operation(),
                     releaseUndeliveredInput(localId) {
                         const input = claimed.get(localId);
                         if (!input) return;
@@ -364,7 +382,8 @@ async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
             ...(hasPinnedService ? { providerLaunch } : {}) }) });
     const input = { selection, backendTarget, agentId, runId: 'exact-recovery-run', machineId: 'machine',
         featureEnabled: true, happyHomeDir: fixture.happyHomeDir, accountSettingsSnapshot: snapshot };
-    return { fixture, bridge, input, nativeRequests, nativeTurnCredentials, requests, services, engineRegistry, admitStart, enqueueInput,
+    return { fixture, bridge, input, nativeRequests, nativeTurnCredentials, nativeInputs, acceptedNativeInputs,
+        requests, services, engineRegistry, admitStart, enqueueInput,
         correctSavedKey() { corrected = true; },
         removePinnedService() { hasPinnedService = false; },
         async cleanup() { await bridge.dispose(); await resources.release(); await fixture.dispose(); } };
@@ -935,6 +954,53 @@ describe('real custom Provider Run recovery', () => {
             expect(test.nativeTurnCredentials).toEqual([false, true, true]);
             expect(test.nativeRequests).toHaveLength(2);
             expect(test.requests).toHaveLength(preparationsAfterRecovery);
+        } finally { await test.cleanup(); }
+    });
+
+    it.each([
+        { keyRefusal: 'before_effect', opens: ['create', 'resume'], keys: [false, true], accepted: [['key-input']] },
+        { keyRefusal: 'also_refuses_replacement', opens: ['create', 'resume'], keys: [false, true], accepted: [] },
+        { keyRefusal: 'after_turn_start', opens: ['create'], keys: [false], accepted: [['key-input']] },
+    ] as const)('settles the same kept Run input when the Provider refuses its key ($keyRefusal)', async row => {
+        const test = await createRecoveryFixture(false, { appCredential: true, keyRefusal: row.keyRefusal });
+        try {
+            const started = await test.bridge.start({ sessionId: 'parent', intent: 'agent', backendTarget: test.input.backendTarget,
+                modelSelection: test.input.selection, instructions: 'Answer this message.', localInputId: 'key-input',
+                permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming' });
+            const refusal = { runtimeIssueV1: { code: 'provider_endpoint_unauthorized', failureCause: { httpStatus: 401 } } };
+            if (row.keyRefusal === 'also_refuses_replacement') {
+                await test.bridge.waitForTerminal(started.runId);
+                expect(test.bridge.getPublic(started.runId)).toMatchObject({ status: 'failed', error: refusal });
+            } else {
+                await vi.waitFor(() => {
+                    const run = test.bridge.getPublic(started.runId);
+                    expect(run?.inputTurns?.last, JSON.stringify({
+                        status: run?.status, error: run?.error, opens: test.nativeRequests.map(request => request.kind),
+                        sent: test.nativeInputs, accepted: test.acceptedNativeInputs,
+                    })).toMatchObject({
+                        inputIds: ['key-input'],
+                        ...(row.keyRefusal === 'before_effect' ? {
+                            state: 'completed', result: { kind: 'text', value: 'Recovered with the selected Provider.' },
+                        } : { state: 'failed', error: refusal }),
+                    });
+                }, { timeout: 15_000 });
+            }
+            expect(test.nativeRequests.map(request => request.kind)).toEqual(row.opens);
+            if (row.keyRefusal !== 'after_turn_start') {
+                expect(test.nativeRequests.at(-1)).toMatchObject({ kind: 'resume', providerSessionId: 'custom-provider-thread' });
+            }
+            expect(test.nativeTurnCredentials).toEqual(row.keys);
+            expect(test.nativeInputs).toEqual(row.keys.map(() => ['key-input']));
+            expect(test.acceptedNativeInputs).toEqual(row.accepted);
+
+            if (row.keyRefusal === 'after_turn_start') {
+                test.enqueueInput('Answer the next message.', 'next-input');
+                await vi.waitFor(() => expect(test.bridge.getPublic(started.runId)?.inputTurns?.last).toMatchObject({
+                    inputIds: ['next-input'], state: 'completed',
+                }), { timeout: 15_000 });
+                expect(test.nativeInputs).toEqual([['key-input'], ['next-input']]);
+                expect(test.nativeTurnCredentials).toEqual([false, true]);
+            }
         } finally { await test.cleanup(); }
     });
 

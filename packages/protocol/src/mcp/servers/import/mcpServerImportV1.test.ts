@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { McpServerCatalogEntryV1Schema } from '../settingsV1.js';
-import { encodeMcpServerInstallLinkV1, parseMcpServerImportV1 } from './parseMcpServerImportV1.js';
+import { canEncodeMcpServerInstallLinkV1, encodeMcpServerInstallLinkV1, parseMcpServerImportV1 } from './parseMcpServerImportV1.js';
 import { materializeMcpServerImportV1, prepareMcpServerImportV1, prepareDetectedMcpServerImportV1,
     McpImportPreviewV1Schema, McpImportCommitV1Schema, McpImportValueChoiceV1Schema } from './mcpServerImportV1.js';
 
@@ -41,6 +41,18 @@ describe('MCP import preparation', () => {
                     tenant: { t: 'literal', v: 'example' }, key: { t: 'savedSecret', secretId: 'key-ref' },
                 } } }, env: {}, createdAt: 0, updatedAt: 0 });
         expect(() => encodeMcpServerInstallLinkV1(server, 'https://web.example.test')).toThrow();
+    });
+
+    it.each([
+        { t: 'path', path: '/checkout/orders' },
+        { t: 'session' },
+    ])('refuses an install link that would lose a $t working folder', cwd => {
+        const server = McpServerCatalogEntryV1Schema.parse({ id: 'source', name: 'one', transport: 'stdio',
+            stdio: { command: './tool', args: ['serve'], cwd },
+            env: {}, createdAt: 0, updatedAt: 0 });
+        expect(canEncodeMcpServerInstallLinkV1(server)).toBe(false);
+        expect(() => encodeMcpServerInstallLinkV1(server, 'https://web.example.test')).toThrow();
+        expect(canEncodeMcpServerInstallLinkV1({ ...server, stdio: { command: 'tool', args: ['serve'] } })).toBe(true);
     });
 
     it('exposes the inferred transport in the strict preview and commits a revised explicit choice', async () => {
@@ -157,6 +169,33 @@ describe('MCP import preparation', () => {
         const repeat = parseMcpServerImportV1(JSON.stringify({ servers: { anotherName: { ...config, cwd: '/checkout/two' } } }));
         expect(prepareMcpServerImportV1({ ...base, parsed: repeat, catalog: { servers: saved.entries } }).duplicates)
             .toEqual([{ name: 'anotherName', serverId: 'server-2' }]);
+    });
+
+    it('keeps registry URL templates with different fixed query values distinct', async () => {
+        const registryServer = (name: string, profile: string) => parseMcpServerImportV1(JSON.stringify({
+            name, description: 'Orders', version: '1.2.3', remotes: [{
+                type: 'streamable-http', url: `https://mcp.example.test/mcp?profile=${profile}&region={region}`,
+                variables: { region: { isRequired: true } },
+            }],
+        }));
+        const first = registryServer('dev.example/one', 'one');
+        const second = registryServer('dev.example/two', 'two');
+        expect(first.errors).toEqual([]);
+        expect(second.errors).toEqual([]);
+        const firstSaved = await materializeMcpServerImportV1({ ...base, parsed: first,
+            values: { 'dev.example/one:url-variable:region': { t: 'literal', v: 'us-east' } },
+        });
+        if (!firstSaved.ok) throw new Error('Expected the first template to save');
+        expect(firstSaved.entries[0]?.remote?.url).toBe('https://mcp.example.test/mcp');
+        const catalog = { servers: firstSaved.entries };
+        expect(prepareMcpServerImportV1({ ...base, parsed: second, catalog }).duplicates).toEqual([]);
+        const secondSaved = await materializeMcpServerImportV1({ ...base, parsed: second, catalog, newId: () => 'server-2',
+            values: { 'dev.example/two:url-variable:region': { t: 'literal', v: 'us-east' } },
+        });
+        expect(secondSaved.ok && secondSaved.entries[0]?.remote?.urlTemplate?.template)
+            .toBe('https://mcp.example.test/mcp?profile=two&region={region}');
+        expect(prepareMcpServerImportV1({ ...base, parsed: first, catalog }).duplicates)
+            .toEqual([{ name: 'dev.example/one', serverId: 'server-1' }]);
     });
 
     it('rejects unsafe remote addresses and invalid env names before creating secrets', async () => {

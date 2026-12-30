@@ -14,7 +14,8 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { MachinePublishedResourceSummaryV1Schema } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
 import { storage } from '@/sync/domains/state/storageStore';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { subscribeHomeCredentialMutations } from '@/auth/storage/tokenStorage';
 import { subscribeMachineUpdates } from '@/sync/store/domains/machines';
 
 import { getActionOperation, listActionOperations } from '@/sync/ops/actionOperations';
@@ -266,6 +267,7 @@ export async function reconcileActionOperationsOnce(params: Readonly<{
         machineId: params.scope.machineId,
         snapshots: listedSnapshots,
         knownOperationKeys,
+        ...(params.managedId ? { managedId: params.managedId } : {}),
     });
     // A managed-allocation query owns only that resource, not the controller's
     // unrelated Machine reboot receipts or their service reads.
@@ -486,6 +488,11 @@ export const ActionOperationRuntime = React.memo(function ActionOperationRuntime
             sharedMachineIds: new Set(sharedMachineIds) });
         return () => follower.dispose();
     }, [accountId, serverId, sharedMachineIdsKey, socket.status]);
+
+    React.useEffect(() => subscribeHomeCredentialMutations(event => {
+        if (event.kind !== 'credentials_removed' || getServerProfileById(event.serverId)) return;
+        actionOperationStore.retainAccountMachines({ serverId: event.serverId, accountId: null, machineIds: new Set() });
+    }), []);
 
     React.useEffect(() => {
         if (!accountId || !serverId || !isMachineListSettled) return;

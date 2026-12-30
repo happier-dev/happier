@@ -64,7 +64,7 @@ function hasConversationRollbackCapability(
     });
 }
 
-function readPublishedRollbackModes(session: Session | null | undefined): readonly SessionRollbackMode[] | null {
+export function readPublishedRollbackModes(session: Session | null | undefined): readonly SessionRollbackMode[] | null {
     if (!session || session.access?.capabilities.submitAgentInput !== true) return null;
     const metadata = readSessionOwnerMetadataView(session);
     const modes = readAgentSessionRollbackModes({ agentId: resolveAgentIdFromSessionMetadata(metadata), metadata });
@@ -176,6 +176,7 @@ export function resolveTranscriptRollbackActions(params: Readonly<{
     messageIdsOldestFirst: readonly string[];
     messagesById: Readonly<Record<string, Message>>;
     turnChangeSets?: readonly TurnChangeSet[];
+    rollbackModes?: readonly SessionRollbackMode[] | null;
     currentAgentCapabilities?: CurrentProjectedAgentCapabilities | null;
 }>): Readonly<Record<string, TranscriptRollbackAction>> {
     if (params.session?.access?.capabilities.submitAgentInput !== true) return EMPTY_TRANSCRIPT_ROLLBACK_ACTIONS;
@@ -192,10 +193,17 @@ export function resolveTranscriptRollbackActions(params: Readonly<{
     const conversationRollbackSupported = support.supportsRollbackToPoint
         || support.supportsLatestTurnRollback
         || capabilitySupportsConversationRollback;
-    const rollbackModes = readPublishedRollbackModes(params.session);
+    const rollbackModes = params.rollbackModes === undefined ? readPublishedRollbackModes(params.session) : params.rollbackModes;
     if (capabilitySupportsConversationRollback || rollbackModes) {
         const trustedTurnStartSeqs = listTrustedRuntimeTurnStartSeqs(params.session);
         if (trustedTurnStartSeqs.size === 0) return EMPTY_TRANSCRIPT_ROLLBACK_ACTIONS;
+        // A combined rewind can restore one turn's files. Later file changes still need their own recovery.
+        let lastFileChangeStart = -Infinity;
+        for (const turn of turnChangeSets) {
+            if (turn.sessionId === sessionId && turn.files.length > 0) {
+                lastFileChangeStart = Math.max(lastFileChangeStart, turn.seqRange.startSeqInclusive);
+            }
+        }
         const actions: Record<string, TranscriptRollbackAction> = {};
         for (const messageId of params.messageIdsOldestFirst) {
             const message = params.messagesById[messageId];
@@ -212,7 +220,7 @@ export function resolveTranscriptRollbackActions(params: Readonly<{
             } satisfies TranscriptRollbackAction;
             actions[messageId] = withCheckpointRollbackEvidence(
                 action,
-                sessionId
+                sessionId && turnChangeSets.length > 0 && seq >= lastFileChangeStart
                     ? resolveCheckpointRollbackEvidence({
                         conversationRollbackSupported,
                         messageSeq: seq,

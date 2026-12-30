@@ -1,0 +1,64 @@
+/* The app and a computer's screen in the scenes of Voice and Voice control (scenes/voice/shell.js). Sizes are the app's own. */
+.ed { --vx-side: #191918; --vx-pane: #22211f; --vx-card: #2b2a28; --vx-hair: rgba(255, 255, 255, .085); --vx-fill: rgba(255, 255, 255, .07); --vx-ink: #f1efec; --vx-ink-2: #aaa6a0; --vx-ink-3: #85817b; --vx-me: #8fb0ff; --vx-on: #10141f; --vx-edge: #0e0e10; --vx-red: #ff6b61; --vx-green: #52c98a; --vx-amber: #f0b45a; }
+:root[data-theme="light"] .ed { --vx-side: #f5f4f2; --vx-pane: #ffffff; --vx-card: #ffffff; --vx-hair: rgba(20, 16, 10, .1); --vx-fill: rgba(20, 16, 10, .055); --vx-ink: #1b1a18; --vx-ink-2: #6a665f; --vx-ink-3: #77736b; --vx-me: #2f6bff; --vx-on: #fff; --vx-edge: #fff; --vx-red: #d3281f; --vx-green: #15804c; --vx-amber: #a35f00; }
+:is(.vx, .vx-bar, .vx-mac, p.vx-mac) :where(p, ul, li, h4), p.vx-mac { margin: 0; padding: 0; list-style: none; }
+.ed .vx { position: relative; display: grid; grid-template: 38px minmax(0, 1fr) / 42px 188px minmax(0, 1fr) auto; box-sizing: border-box; overflow: hidden; border-radius: 14px; text-align: left; font-size: 13.5px; line-height: 1.4; letter-spacing: -.005em; color: var(--vx-ink); background: var(--vx-side); box-shadow: 0 0 0 1px var(--vx-hair), 0 44px 80px -40px rgba(0, 0, 0, .7); }
+:root[data-theme="light"] .ed .vx { box-shadow: 0 0 0 1px var(--vx-hair), 0 40px 70px -44px rgba(30, 20, 10, .45); }
+.ed .vx svg { display: block; flex: none; }
+.ed .vx b { font-weight: 550; }
+.ed .vx__top { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; padding: 0 12px; color: var(--vx-ink-3); }
+.ed .vx__top > svg { width: 18px; height: 18px; color: var(--vx-ink); }
+.ed .vx__top > b { display: flex; align-items: center; gap: 7px; margin-left: 165px; padding: 4px 11px; border-radius: 8px; font-size: 12.5px; color: var(--vx-ink); background: var(--vx-fill); white-space: nowrap; }
+.ed .vx__rail { display: grid; align-content: start; justify-items: center; gap: 5px; padding-top: 4px; color: var(--vx-ink-3); }
+.ed .vx__rail li { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; }
+.ed .vx__rail li[data-on] { color: var(--vx-ink); background: var(--vx-fill); }
+.ed .vx__list { padding: 8px 10px 0 4px; }
+.ed .vx__list > p { padding: 0 9px 9px; font-weight: 550; font-size: 14px; }
+.ed .vx__list li { display: flex; align-items: center; gap: 9px; height: 30px; padding: 0 9px; border-radius: 8px; color: var(--vx-ink-2); white-space: nowrap; }
+.ed .vx__list li[data-on] { color: var(--vx-ink); background: var(--vx-fill); }
+.ed .vx__list li span { overflow: hidden; text-overflow: ellipsis; }
+.ed .vx__list li small { margin-left: auto; font-size: 11.5px; color: var(--vx-ink-3); }
+.ed .vx__page { position: relative; min-width: 0; overflow: hidden; border-radius: 12px 0 0; background: var(--vx-pane); box-shadow: 0 0 0 1px var(--vx-hair); }
+.ed .vx-h { display: flex; align-items: center; gap: 12px; padding: 18px 24px 14px; }
+.ed .vx-h > span { min-width: 0; }
+.ed .vx-h b { display: block; font-size: 17px; line-height: 1.3; letter-spacing: -.015em; }
+.ed .vx-h small { display: block; font-size: 12.5px; color: var(--vx-ink-3); }
+.ed .vx-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 30px; padding: 0 12px; border-radius: 9px; font-size: 12.5px; font-weight: 500; white-space: nowrap; color: var(--vx-ink); background: var(--vx-fill); }
+.ed .vx-btn--on { color: var(--vx-pane); background: var(--vx-ink); }
+/* The bar over any program */
+.ed .vx-bar { box-sizing: border-box; width: min(440px, 100%); border-radius: 16px; text-align: left; font-size: 14.5px; line-height: 1.42; letter-spacing: -.008em; color: var(--vx-ink); background: var(--vx-card); box-shadow: 0 0 0 1px var(--vx-hair), 0 22px 44px -16px rgba(0, 0, 0, .55); }
+:root[data-theme="light"] .ed .vx-bar { box-shadow: 0 0 0 1px var(--vx-hair), 0 22px 44px -18px rgba(30, 20, 10, .4); }
+.ed .vx-bar__you { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 0 16px 0 11px; color: var(--vx-ink-2); }
+.ed .vx-bar > * + .vx-bar__you { border-top: 1px solid var(--vx-hair); }
+.ed .vx-bar__a { padding: 13px 16px; }
+.ed .vx-bar button { min-height: 36px; padding: 0 14px; border-radius: 10px; font-size: 14px; font-weight: 500; color: var(--vx-ink); background: var(--vx-fill); }
+.ed .vx-bar button.is-on { color: var(--vx-pane); background: var(--vx-ink); }
+.ed .vx-bar button[data-off] { opacity: 0; }
+.ed :is(.vx, .vx-bar) button:focus-visible { outline: 2px solid var(--azure); outline-offset: 2px; }
+/* The pointer that is not yours */
+.ed .vx-me { position: absolute; left: 0; top: 0; z-index: 6; display: flex; align-items: flex-start; pointer-events: none; }
+.ed .vx-me em { margin: 15px 0 0 -3px; padding: 3px 9px; border-radius: 7px; font-size: 12.5px; font-style: normal; font-weight: 500; line-height: 1.35; white-space: nowrap; color: var(--vx-on); background: var(--vx-me); }
+/* A Mac's menu bar */
+.ed .vx-mac { display: flex; align-items: center; gap: 18px; height: 30px; padding: 0 18px; font-size: 13px; color: #fff; background: rgba(0, 0, 0, .34); }
+.ed .vx-mac b { font-weight: 600; }
+.ed .vx-mac time { margin-left: auto; font-variant-numeric: tabular-nums; }
+/* Things to say or press: one quiet row */
+.ed .v-keys { position: relative; display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; width: fit-content; max-width: calc(100% - 2 * var(--gutter)); margin: 0 auto; padding: 5px; border-radius: 16px; background: var(--fill); }
+.ed .v-keys button { display: inline-flex; align-items: center; gap: 9px; min-height: 42px; padding: 0 18px; border-radius: 12px; font-size: 15.5px; font-weight: 500; color: var(--fg-3); transition: color .2s, background .2s; }
+.ed .v-keys button:hover { color: var(--fg); }
+.ed .v-keys button:is([aria-pressed="true"], [aria-selected="true"]) { background: var(--fill-2); color: var(--fg); }
+.ed .vx-bar .vfi__a { display: flex; align-items: center; gap: 14px; min-height: 58px; padding: 0 12px 0 16px; }
+.ed .vx-bar .vfi__a p { flex: 1; }
+.ed .vx-bar .vfi__a button { flex: none; align-content: center; transition: opacity .2s; }
+.ed .v-keys button:focus-visible { outline: 2px solid var(--azure); outline-offset: 2px; }
+.ed .v-keys button:disabled { opacity: .45; }
+@media (max-width: 819px) {
+  .ed .vx { grid-template: 40px minmax(0, 1fr) / minmax(0, 1fr); border-radius: 18px; }
+  .ed :is(.vx__rail, .vx__list) { display: none; }
+  .ed .vx__top > b { margin: 0 auto; background: none; }
+  .ed .vx__page { border-radius: 0; }
+  .ed .vx-h { padding: 14px 16px 10px; }
+  .ed .vx-mac span:nth-of-type(n + 3) { display: none; }
+  .ed .vx-bar .vfi__a { flex-wrap: wrap; justify-content: flex-end; gap: 4px 10px; padding: 11px 12px 10px 16px; }
+  .ed .vx-bar .vfi__a p { flex-basis: 100%; }
+}

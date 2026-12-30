@@ -374,7 +374,11 @@ describe("Session access grant service (SQLite integration)", () => {
                     { subject: { kind: "account", accountId: stranger.id }, accessLevel: "view", canApprovePermissions: false },
                 ] },
             });
-            expect(result).toEqual({ ok: false, error: "session_access_subject_ineligible" });
+            expect(result).toEqual({
+                ok: false,
+                error: "session_access_subject_ineligible",
+                ineligibleSubjects: [{ kind: "account", accountId: stranger.id }],
+            });
             expect(await tx.sessionGrant.count({ where: { principalKind: 'account', sessionId } })).toBe(0);
             expect(await tx.accountChange.count({ where: { entityId: sessionId } })).toBe(0);
             throw abort;
@@ -732,6 +736,94 @@ describe("Session access grant service (SQLite integration)", () => {
         expect(await db.sessionDataKeyEnvelope.count({ where: { sessionId: fixture.session.id } })).toBe(0);
         expect(await inTx(tx => putSessionAccessGrantInTx(tx, supplied))).toEqual({ ok: false, error: "recipient_key_unavailable" });
         expect(await db.sessionDataKeyEnvelope.count({ where: { sessionId: fixture.session.id } })).toBe(0);
+    });
+
+    it("leaves a pending Edit grant untouched and never reports it as openable", async () => {
+        const fixture = await createEncryptedFixture();
+        await db.account.update({ where: { id: fixture.collaborator.id }, data: { encryptionMode: "plain" } });
+        expect(await inTx(tx => putSessionAccessGrantInTx(tx, {
+            ...fixture.input, grant: { accessLevel: "edit", canApprovePermissions: true },
+        }))).toMatchObject({ ok: true, changed: true });
+        const result = await inTx(tx => putSessionAccessGrantInTx(tx, { ...fixture.input, atLeastView: true }));
+        expect(result).toMatchObject({
+            ok: true, changed: false, value: { accessLevel: "edit", canApprovePermissions: true }, canOpen: false,
+        });
+        expect(await db.sessionDataKeyEnvelope.count({ where: { sessionId: fixture.session.id } })).toBe(0);
+    });
+
+    it.each(["team", "group", "restrictedTeam"] as const)(
+        "keeps existing %s access collective when asked for at least View",
+        async (kind) => {
+            const { owner, collaborator, session, team } = await createFixture();
+            const grant = { accessLevel: "view" as const, canApprovePermissions: false };
+            let subject: PutInput["subject"] = { kind: "team", teamId: team.id };
+            if (kind === "group") {
+                const teamMembership = await db.teamMembership.findUniqueOrThrow({
+                    where: { teamId_accountId: { teamId: team.id, accountId: collaborator.id } },
+                });
+                const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel("Readers") } });
+                await db.teamGroupMembership.create({ data: {
+                    teamId: team.id, teamGroupId: group.id, teamMembershipId: teamMembership.id,
+                } });
+                subject = { kind: "group", teamId: team.id, groupId: group.id };
+            }
+            const input = { actorAccountId: owner.id, sessionId: session.id, subject };
+            expect(await inTx(tx => putSessionAccessGrantInTx(tx, { ...input, grant }))).toMatchObject({ ok: true, changed: true });
+            if (kind === "restrictedTeam") {
+                await db.team.update({ where: { id: team.id }, data: { authenticationPolicy: {
+                    v: 1, mode: "restricted", accepted: [{ kind: "home_method", methodId: "key_challenge" }],
+                } } });
+            }
+            const read = () => inTx(tx => resolveSessionAccessForOperation(tx, {
+                accountId: collaborator.id, sessionId: session.id,
+                authentication: {
+                    env: { HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1" },
+                    authority: "present_user", authenticationEvidence: [],
+                },
+            }));
+            const status = kind === "restrictedTeam" ? "authentication_required" : "allowed";
+            expect(await read()).toMatchObject({ status });
+
+            const minimum = await inTx(tx => putSessionAccessGrantInTx(tx, {
+                ...input, subject: { kind: "account", accountId: collaborator.id }, grant, atLeastView: true,
+            }));
+            expect(await db.sessionGrant.count({ where: { sessionId: session.id, principalKind: "account" } })).toBe(0);
+            expect(minimum).toMatchObject({ ok: true, changed: false, alreadyHadAccess: true });
+            expect(await read()).toMatchObject({ status });
+            expect(await inTx(tx => deleteSessionAccessGrantInTx(tx, input))).toMatchObject({ ok: true, changed: true });
+            expect(await read()).toEqual({ status: "unavailable" });
+        },
+    );
+
+    it("creates one read-only direct grant for a recipient without access", async () => {
+        const { owner, collaborator, session } = await createFixture();
+        const minimum = () => inTx(tx => putSessionAccessGrantInTx(tx, {
+            actorAccountId: owner.id, sessionId: session.id,
+            subject: { kind: "account", accountId: collaborator.id },
+            grant: { accessLevel: "view", canApprovePermissions: false }, atLeastView: true,
+        }));
+        expect(await minimum()).toMatchObject({ ok: true, changed: true });
+        expect(await minimum()).toMatchObject({ ok: true, changed: false, alreadyHadAccess: true });
+        expect(await db.sessionGrant.findMany({ where: { sessionId: session.id, principalKind: "account" }, select: {
+            accessLevel: true, canApprovePermissions: true,
+        } })).toEqual([{ accessLevel: "view", canApprovePermissions: false }]);
+    });
+
+    it("reports an existing openable envelope and keeps its bytes", async () => {
+        const fixture = await createEncryptedFixture();
+        const supplied = { ...fixture.input, accountEnvelopeInput: fixture.accountEnvelopeInput };
+        expect(await inTx(tx => putSessionAccessGrantInTx(tx, supplied))).toMatchObject({ ok: true, changed: true });
+        const where = { sessionId_recipientAccountId: {
+            sessionId: fixture.session.id, recipientAccountId: fixture.collaborator.id,
+        } };
+        const before = await db.sessionDataKeyEnvelope.findUniqueOrThrow({ where });
+        const minimum = () => inTx(tx => putSessionAccessGrantInTx(tx, { ...fixture.input, atLeastView: true }));
+        expect(await minimum()).toMatchObject({ ok: true, changed: false, canOpen: false });
+        await db.session.update({ where: { id: fixture.session.id }, data: {
+            metadataLayoutVersion: 1, ownerMetadata: JSON.stringify({ t: "plain", v: { v: 1 } }),
+        } });
+        expect(await minimum()).toMatchObject({ ok: true, changed: false, canOpen: true });
+        expect((await db.sessionDataKeyEnvelope.findUniqueOrThrow({ where })).encryptedDataKey).toEqual(before.encryptedDataKey);
     });
 
     it("rejects a new direct grant when friendship was removed in the deciding transaction", async () => {
@@ -1131,6 +1223,7 @@ describe("Session access grant service (SQLite integration)", () => {
         expect(repeat.ok).toBe(true);
         if (!repeat.ok) return;
         expect(repeat.changed).toBe(false);
+        if (!("transition" in repeat)) throw new Error("Expected the stored grant");
         expect(repeat.transition).toBe("unchanged");
         expect(await db.accountChange.count()).toBe(changesAfterFirst);
     });
@@ -1302,7 +1395,7 @@ describe("Session access grant service (SQLite integration)", () => {
             await db.accountChange.deleteMany();
             const changed = await mutate();
             expect(changed).toMatchObject({ ok: true, changed: true });
-            if (!changed.ok) throw new Error("Expected grant mutation to succeed");
+            if (!changed.ok || !("effects" in changed)) throw new Error("Expected grant mutation to succeed");
             expect([...changed.effects.rosterManagerAccountIds].sort()).toEqual(expectedManagers);
             const rosterChanges = await db.accountChange.findMany({
                 where: { kind: "share", entityId: fixture.session.id }, select: { accountId: true },

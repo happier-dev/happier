@@ -1,11 +1,18 @@
+import { serializeModelVisibilityRefV1 } from '@happier-dev/protocol/providers/selection/v1';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
-import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
-import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV2Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, type ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { openExternalActionRequestV2, prepareExternalActionResponseV2, projectExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { openExternalActionInvocationTransportKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
+import { getRandomBytes } from '@/platform/cryptoRandom';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
@@ -478,21 +485,33 @@ describe('SessionModelPicker source browsing', () => {
     });
   });
 
-  it('offers the guest their own saved models for a Restricted computer without asking it, once they turned the Provider on there', async () => {
+  it('offers only the encrypted Team member’s enabled Provider models in New Session', async () => {
     await account.reset();
     const connectionId = ProviderConnectionIdSchema.parse('pc_guest_restricted');
     const template = buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-responses'),
       name: 'Guest models', baseUrl: 'https://models.example/v1', requiresApiKey: false });
+    const e2eeSecret = new Uint8Array(32).fill(17);
     const guestMachineKeys = nacl.sign.keyPair();
     const machine = createMachineFixture({ id: CUSTOM_PROVIDER_MACHINE, activeAt: Date.now(), installationId: 'restricted-installation',
-      ...somebodyElsesMachine(), installationPublicKey: encodeBase64(guestMachineKeys.publicKey) });
+      ...somebodyElsesMachine(), accessClass: 'restricted',
+      managedMachineRef: { homeId: 'srv_provider_restricted_picker', managedId: 'team-container' },
+      installationPublicKey: encodeBase64(guestMachineKeys.publicKey) });
+    const custodianConnection = ProviderConnectionIdSchema.parse('pc_custodian_models');
+    const otherMemberConnection = ProviderConnectionIdSchema.parse('pc_other_member_models');
+    describeProviderModels.mockResolvedValue(createProviderModelProjectionFixture({ agentTargetKey: AGENT, groups:
+      [custodianConnection, otherMemberConnection].map(id => createProviderModelProjectionGroupFixture({
+        connectionId: id, rows: [{ ...gatewayRow('private-model', 'Private model'),
+          ref: { agentTargetKey: AGENT, providerConnectionId: id, modelId: 'private-model' } }],
+      })),
+    }));
     rpc.state.machines.splice(0, rpc.state.machines.length, machine);
     const serverIdentityId = 'srv_provider_restricted_picker';
-    const guest = await account.restore({ accountId: 'picker-guest', currentAccount: true, serverIdentityId,
+    const guest = await account.restore({ accountId: 'picker-guest', currentAccount: true, serverIdentityId, e2eeSecret,
       machines: [machine], waivedActions: ['providers.connections.enabled.set'], catalog: { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [{
         v: 1, id: connectionId, source: { kind: 'custom', template }, role: 'named',
         displayName: 'Guest models', displayNameMode: 'custom', deployment: { kind: 'external' }, revision: 1, createdAt: 1, updatedAt: 1,
-      }], manualModelsByConnectionId: { [connectionId]: [{ id: 'guest-model', name: 'Guest model', addedAt: 1 }] } } });
+      }], modelPickerVisibilityByConnectionId: { [connectionId]: true },
+      manualModelsByConnectionId: { [connectionId]: [{ id: 'deepseek-guest', name: 'DeepSeek guest', addedAt: 1 }] } } });
     const actionIds = ['providers.models.projection', 'providers.connections.describe', 'providers.connections.enabled.set'] as const;
     for (const actionId of actionIds) {
       account.home.answer(guest.serverId, bindExternalActionExecutionAuthorizationHttpPathV1(actionId), { select: body => {
@@ -501,7 +520,7 @@ describe('SessionModelPicker source browsing', () => {
           installationRecipient: installationRecipientAnswerFixture(guestMachineKeys, 'restricted-installation'), binding: {
           accountId: guest.accountId, authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId,
           machineId: machine.id, installationId: machine.installationId, custodianAccountId: 'picker-owner', restrictedTarget: true,
-          accountEncryptionMode: 'plain', actionId, requestId: envelope.requestId,
+          accountEncryptionMode: 'e2ee', actionId, requestId: envelope.requestId,
           target: envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
         } }) };
       } });
@@ -514,27 +533,298 @@ describe('SessionModelPicker source browsing', () => {
     expect(await run('providers.models.projection', { agentTargetKey: AGENT, sourceConnectionId: connectionId })).toMatchObject({ ok: true,
       result: { groups: [{ authorization: { authorized: false, error: { code: 'provider_not_enabled_on_machine' } } }] } });
     expect(await run('providers.connections.describe', { connectionId })).toMatchObject({ ok: true,
-      result: { connections: [{ scope: 'machine', authorized: false, grants: { machineState: 'absent' } }] } });
+      result: { connections: [{ scope: 'machine', authorized: false, grants: { machineState: 'absent' },
+        authorizationError: { code: 'provider_not_enabled_on_machine', connectionId, machineId: machine.id } }] } });
+    const entry = getResolvedBackendCatalogEntries({ enabledAgentIds: ['codex'] })
+      .find(candidate => candidate.backendTargetKey === AGENT);
+    const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
+    const profile = getServerProfileById(guest.serverId);
+    const token = profile && account.home.findByServerUrl(profile.serverUrl)?.token;
+    if (!entry || !token) throw new Error('Expected the Team member New Session fixture');
+    const { NewSessionEngineOptionDetail } = await import('../new/components/NewSessionEngineOptionDetail');
+    const screen = await renderScreen(<InjectedAuthProvider credentials={{ token, secret: encodeBase64(e2eeSecret, 'base64url') }}>
+      <NewSessionEngineOptionDetail backendTarget={entry.backendTarget}
+        selectedMachineId={machine.id} capabilityServerId={guest.serverId} includeProviderConnectedAccounts
+        selectedModelId="gpt-5.4" />
+    </InjectedAuthProvider>);
+    const moreSourceId = `model-picker-hidden-source:${connectionId}`;
+    const model = { agentTargetKey: AGENT, providerConnectionId: connectionId, modelId: 'deepseek-guest' };
+    const row = `model-picker-overlay-option:${sessionModelSelectionKey(model)}`;
+    await waitForHomeGovernance(() => expect(screen.findByTestId(moreSourceId)).not.toBeNull());
+    expect(screen.findByTestId(row)).toBeNull();
+    await waitForHomeGovernance(() => {
+      expect(screen.getTextContent()).toContain(t('settingsProviders.errors.notEnabledOnMachineTitle'));
+      const enable = screen.findByTestId('provider-error-action:provider_not_enabled_on_machine');
+      expect(enable?.props.accessibilityLabel).toBe(t('settingsProviders.errors.actions.enableOnMachine'));
+    });
+    await screen.pressByTestIdAsync(moreSourceId);
+    await waitForHomeGovernance(() => {
+      expect(screen.getTextContent()).toContain(t('settingsProviders.errors.notEnabledOnMachineTitle'));
+      expect(screen.getTextContent()).toContain(t('settingsProviders.errors.actions.enableOnMachine'));
+    });
+    await screen.pressByTestIdAsync('model-picker-source-scope-back');
+
+    const { ExistingSessionModelPicker } = await import('./ExistingSessionModelPicker');
+    const connectedServices = { v: 2 as const, bindingsByServiceId: {} };
+    function RunningSessionPicker() {
+      const currentSelection = { agentTargetKey: AGENT, providerConnectionId: null, modelId: 'gpt-5.4' };
+      const projection = useProviderModelProjection({ enabled: true, machineId: machine.id, serverId: guest.serverId,
+        agentTargetKey: AGENT, connectedServices, includeSavedConnections: true, currentSelection });
+      return <ExistingSessionModelPicker agentTargetKey={AGENT} backend={entry} canEditFavorites={false}
+        sessionAccountScope={{ serverId: guest.serverId, accountId: guest.accountId }}
+        connectedServices={connectedServices} includeProviderConnectedAccounts nativeModels={[{ label: 'GPT-5.4', value: 'gpt-5.4' }]}
+        providerGroups={projection.data?.groups ?? []} providerProjectionAuthoritative={projection.status === 'success'}
+        combinedProjectionRequested={projection.combinedProjectionRequested} projectionFailures={projection.refreshFailures}
+        projectionError={projection.error} sourceBrowse={{ machineId: machine.id, serverId: guest.serverId }}
+        selected={currentSelection} onSelect={() => {}} />;
+    }
+    const running = await renderScreen(<InjectedAuthProvider credentials={{ token, secret: encodeBase64(e2eeSecret, 'base64url') }}>
+      <RunningSessionPicker />
+    </InjectedAuthProvider>);
+    await waitForHomeGovernance(() => {
+      expect(running.getTextContent()).toContain(t('settingsProviders.errors.notEnabledOnMachineTitle'));
+      expect(running.findByTestId('provider-error-action:provider_not_enabled_on_machine')?.props.accessibilityLabel)
+        .toBe(t('settingsProviders.errors.actions.enableOnMachine'));
+    });
+    expect(running.findByTestId(row)).toBeNull();
+    await running.unmount();
+
     expect(await run('providers.connections.enabled.set', { action: 'setEnabled', scope: 'machine', enabled: true, connectionId }))
       .toMatchObject({ ok: true, result: { connection: { authorized: true, grants: { machineState: 'valid', enabledMachineIds: [machine.id] } } } });
 
-    const choose = vi.fn();
-    const screen = await renderScreen(<SessionModelSourceBrowseHandoffContext.Provider value={{
-      request: { agentTargetKey: AGENT, scope: { connectionId, label: 'Guest models' }, key: 1 }, taken: () => {}, browse: () => {},
-    }}><SessionModelPicker agentTargetKey={AGENT} nativeModels={[]} providerGroups={[]}
-      providerProjectionAuthoritative selected={null} sourceBrowse={{ machineId: machine.id, serverId: guest.serverId }} onSelect={choose} />
-    </SessionModelSourceBrowseHandoffContext.Provider>);
-    const model = { agentTargetKey: AGENT, providerConnectionId: connectionId, modelId: 'guest-model' };
-    const row = `model-picker-overlay-option:${sessionModelSelectionKey(model)}`;
     await waitForHomeGovernance(() => expect(screen.findByTestId(row)).not.toBeNull());
-    expect(screen.getTextContent()).toContain(t('agentInput.model.sourceNotChecked'));
-    expect(screen.findAllByType(SurfaceStateCard)).toHaveLength(0);
-    await screen.pressByTestIdAsync(row);
-    expect(choose.mock.calls[0]?.[0]).toEqual(model);
+    await act(async () => { await screen.findByType(SessionModelPicker).props.retryProjection(); });
+    expect(screen.findByType(SessionModelPicker).props.projectionError).toBeNull();
+    expect(screen.findByTestId(row)).not.toBeNull();
+    for (const id of [custodianConnection, otherMemberConnection]) {
+      const privateModel = { ...model, providerConnectionId: id, modelId: 'private-model' };
+      expect(screen.findByTestId(`model-picker-overlay-option:${sessionModelSelectionKey(privateModel)}`)).toBeNull();
+      expect(screen.findByTestId(`model-picker-hidden-source:${id}`)).toBeNull();
+    }
     // None of the three questions was sent on to that computer, so nothing of the person's went with them.
     for (const actionId of actionIds) expect(account.home.requestsFor(`/v1/actions/${actionId}`), actionId).toHaveLength(0);
     expect(projectionRequests).toHaveLength(0);
   });
+
+  it.each([
+    { label: 'without a binding', signedIn: false, ownOnline: false, scenario: 'standard' },
+    { label: 'with a default Codex binding', signedIn: true, ownOnline: false, scenario: 'standard' },
+    { label: 'with a default Codex binding and an online own computer', signedIn: true, ownOnline: true, scenario: 'standard' },
+    { label: 'with an unavailable saved catalog', signedIn: true, ownOnline: true, scenario: 'catalog-unavailable' },
+    { label: 'through a socket reconnect', signedIn: true, ownOnline: false, scenario: 'reconnect' },
+    { label: 'when refreshing saved models alone', signedIn: false, ownOnline: false, scenario: 'saved-only' },
+  ])(
+    'reads the Full guest picker $label', async ({ signedIn, ownOnline, scenario }) => {
+      await account.reset();
+      const connectedServices = ConnectedServiceBindingsV2Schema.parse({ v: 2, bindingsByServiceId: signedIn ? {
+        'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'default' },
+      } : {} });
+      const connectionId = ProviderConnectionIdSchema.parse('pc_guest_full');
+      const template = buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-responses'),
+        name: 'Guest models', baseUrl: 'https://models.example/v1', requiresApiKey: false });
+      const disabledId = ProviderConnectionIdSchema.parse('pc_guest_disabled');
+      const e2eeSecret = new Uint8Array(32).fill(17);
+      const keys = nacl.sign.keyPair();
+      const machine = createMachineFixture({ id: CUSTOM_PROVIDER_MACHINE, activeAt: Date.now(),
+        ...somebodyElsesMachine(), accessClass: 'full', installationId: 'full-installation',
+        installationPublicKey: encodeBase64(keys.publicKey) });
+      let catalog: ProviderConnectionsCatalogV1 = { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [{
+        v: 1, id: connectionId, source: { kind: 'custom', template }, role: 'named',
+        displayName: 'Guest models', displayNameMode: 'custom', deployment: { kind: 'external' }, revision: 1, createdAt: 1, updatedAt: 1,
+      }, {
+        v: 1, id: disabledId, source: { kind: 'custom', template }, role: 'named',
+        displayName: 'Disabled models', displayNameMode: 'custom', deployment: { kind: 'external' }, revision: 1, createdAt: 1, updatedAt: 1,
+      }], modelPickerVisibilityByConnectionId: { [connectionId]: true, [disabledId]: true },
+      manualModelsByConnectionId: {
+        [connectionId]: [{ id: 'guest-model', name: 'Guest model', addedAt: 1 }],
+        [disabledId]: [{ id: 'disabled-model', name: 'Disabled model', addedAt: 1 }],
+      } };
+      // Persist the grant through the Account action owner before reopening the picker.
+      const { createAccountProviderActionExecuteV1 } = await import('@happier-dev/protocol/providers/connections/accountProviderActionV1');
+      const { refuseActionOnSessionWithoutRequesterSignInV1 } = await import('@happier-dev/protocol/auth/restrictedMachineCredentialScope');
+      const enable = createAccountProviderActionExecuteV1({
+        assertCurrent() {},
+        readCatalog: async () => ({ status: 'ready', revision: 1, catalog }),
+        writeCatalog: async update => { catalog = update.catalog; return { status: 'updated' }; },
+        readDefinitions: async () => [],
+        now: () => 2,
+      });
+      expect(await enable({ actionId: 'providers.connections.enabled.set', input: {
+        action: 'setEnabled', scope: 'machine', enabled: true, machineId: machine.id, connectionId,
+      } }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } },
+      { machineId: machine.id, cause: refuseActionOnSessionWithoutRequesterSignInV1().failureCause })).toMatchObject({ ok: true });
+
+      const own = createMachineFixture({ id: '84c20253-d83b-4777-a81d-c624a5439587', activeAt: Date.now() });
+      const machines = ownOnline ? [machine, own] : [machine];
+      rpc.state.machines.splice(0, rpc.state.machines.length, ...machines);
+      const connectedModel = ConnectedAccountSessionModelRefV2Schema.parse({ source: 'connected_account', agentTargetKey: AGENT,
+        modelId: 'connected-model', purpose: { consumer: { pluginId: 'happier.provider.openrouter', localId: 'openrouter' }, purpose: 'model-inference' },
+        endpointTemplateId: 'responses' });
+      const target = { kind: 'account', account: { service: { pluginId: 'happier.provider.openrouter', localId: 'openrouter-api-key' }, accountId: 'default' } } as const;
+      if (ownOnline) {
+        describeProviderModels.mockImplementation((payload: { includeSavedConnections?: true }) => ({
+          ...createProviderModelProjectionFixture({ agentTargetKey: AGENT,
+            groups: [createProviderModelProjectionGroupFixture({ connectionId: 'connected-source:responses', providerName: 'OpenRouter',
+              connectionName: 'OpenRouter default', connectedAccountTarget: target,
+              rows: [{ ...gatewayRow(connectedModel.modelId, 'Connected model'), ref: connectedModel, gatewaySlots: [{ purpose: connectedModel.purpose, target }] }] })] }),
+          ...(payload.includeSavedConnections ? { combinedProjection: {
+            savedConnections: { status: 'success', groupCount: 0 }, managedSources: { status: 'success' },
+          } } : {}),
+        }));
+        rpc.intercept(RPC_METHODS.CAPABILITIES_INVOKE, request => {
+          if (request.machineId !== own.id) throw new Error('Expected the selected account to be probed on its own computer');
+          return (request.payload as { method: string }).method === 'probeModels'
+            ? { ok: true, result: { agentId: 'codex', source: 'dynamic', supportsFreeform: false,
+              availableModels: [{ id: 'signed-in-native', name: 'Signed-in native model' }] } }
+            : { ok: false, error: { code: 'unsupported', message: 'No config options' } };
+        });
+      }
+      const serverIdentityId = 'srv_provider_full_picker';
+      const sockets: import('socket.io-client').Socket[] = [];
+      const guest = await account.restore({ accountId: 'picker-guest', currentAccount: true, serverIdentityId, e2eeSecret,
+        machines, catalog,
+        ...(scenario === 'reconnect' ? { captureSocket: socket => { sockets.push(socket); } } : {}),
+        ...(scenario === 'catalog-unavailable' ? { httpAnswers: {
+          [PROVIDER_CONNECTIONS_ROWS_ROUTE_V1]: { status: 503, body: { error: 'unavailable' } },
+        } } : {}),
+        waivedActions: ['providers.models.refresh', 'agents.models.list', 'agents.config_options.list'] });
+      const actionId = 'providers.models.projection';
+      const relayPath = `/v1/actions/${actionId}`;
+      const mintPath = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
+      for (const actionId of ['providers.models.projection', 'providers.models.refresh'] as const) {
+        account.home.answer(guest.serverId, bindExternalActionExecutionAuthorizationHttpPathV1(actionId), { select: body => {
+          const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+          return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'full-root',
+            installationRecipient: installationRecipientAnswerFixture(keys, 'full-installation'), binding: {
+              accountId: guest.accountId, authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId,
+              machineId: machine.id, installationId: machine.installationId, custodianAccountId: 'picker-owner', admittedMachineRole: 'use',
+              accountEncryptionMode: 'e2ee', actionId, requestId: envelope.requestId,
+              target: envelope.target,
+              ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
+              requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+            } }) };
+        } });
+        account.home.answer(guest.serverId, `/v1/actions/${actionId}`, { select: async body => {
+          const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+          if (!executionAuthorization || !machine.installationId) throw new Error('Expected the Home-admitted projection');
+          const request = ExternalActionRequestEnvelopeV2Schema.parse(envelope);
+          const binding = projectExternalActionEncryptionBindingV2(executionAuthorization.binding);
+          const material = openExternalActionInvocationTransportKeyV1({ authorization: executionAuthorization,
+            machineId: machine.id, installationId: machine.installationId, serverIdentityId,
+            installationXWing: installationXWingFixture(keys.secretKey) });
+          if (!material) throw new Error('Expected the installation-sealed invocation key');
+          const input = openExternalActionRequestV2({ envelope: request, binding, material, projectMachineRuntimeDemand:
+            projectExternalActionMachineRuntimeDemandV1 })?.input;
+          if (actionId === 'providers.models.projection') {
+            expect(input).toMatchObject({ includeSavedConnections: true, connectedServices });
+          } else {
+            expect(input).toMatchObject({ forceRefresh: true });
+            expect(input).not.toHaveProperty('includeSavedConnections');
+          }
+          expect(input).not.toHaveProperty('sourceConnectionId');
+          const code = 'requester_account_material_unavailable';
+          return { body: prepareExternalActionResponseV2({ request, binding, executedMachineId: machine.id, material,
+            randomBytes: getRandomBytes, execution: { ok: false, errorCode: code, error: code, effectAttempted: false,
+              details: { requirement: 'requester_account_settings' },
+              failureCause: { phase: 'requester.settings', errorClass: 'Error', errorCode: code, httpStatus: null,
+                nativeErrorReason: REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } },
+          }).response };
+        } });
+      }
+
+      const entry = getResolvedBackendCatalogEntries({ enabledAgentIds: ['codex'] }).find(candidate => candidate.backendTargetKey === AGENT);
+      const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
+      const profile = getServerProfileById(guest.serverId);
+      const token = profile && account.home.findByServerUrl(profile.serverUrl)?.token;
+      if (!entry || !token) throw new Error('Expected the Full guest New Session fixture');
+      const { NewSessionEngineOptionDetail } = await import('../new/components/NewSessionEngineOptionDetail');
+      const onSelectionChange = vi.fn();
+      const screen = await renderScreen(<InjectedAuthProvider credentials={{ token, secret: encodeBase64(e2eeSecret, 'base64url') }}>
+        <NewSessionEngineOptionDetail backendTarget={entry.backendTarget} selectedMachineId={machine.id}
+          capabilityServerId={guest.serverId}
+          {...(scenario === 'saved-only' ? {} : { includeProviderConnectedAccounts: true,
+            capabilityProbeContext: { capabilityParams: { connectedServices } } })}
+          selectedModelId="gpt-5.4" onSelectionChange={onSelectionChange} />
+      </InjectedAuthProvider>);
+      const model = { agentTargetKey: AGENT, providerConnectionId: connectionId, modelId: 'guest-model' };
+      const row = `model-picker-overlay-option:${sessionModelSelectionKey(model)}`;
+      const connectedRow = `model-picker-overlay-option:${sessionModelSelectionKey(connectedModel)}`;
+      if (ownOnline) await waitForHomeGovernance(() => {
+        expect(screen.findByType(SessionModelPicker).props.nativeModels)
+          .toEqual(expect.arrayContaining([expect.objectContaining({ value: 'signed-in-native' })]));
+        expect(screen.findByTestId(connectedRow)).not.toBeNull();
+      });
+      expect(screen.findByType(SessionModelPicker).props.connectedServices).toEqual(scenario === 'saved-only' ? undefined : connectedServices);
+      if (scenario === 'catalog-unavailable') {
+        expect(screen.findByType(SessionModelPicker).props.combinedProjection).toMatchObject({
+          savedConnections: { status: 'error' }, managedSources: { status: 'success' },
+        });
+        expect(screen.findByTestId(`model-picker-overlay-option:${sessionModelSelectionKey(model)}`)).toBeNull();
+        expect(account.home.requestsFor(relayPath)).toHaveLength(0);
+        return;
+      }
+      await waitForHomeGovernance(() => {
+        const picker = screen.findByType(SessionModelPicker);
+        const cause = picker.props.projectionError?.failureCause;
+        expect({
+          modelVisible: screen.findByTestId(row) !== null,
+          error: picker.props.projectionError?.code,
+          reason: cause && 'nativeErrorReason' in cause ? cause.nativeErrorReason : undefined,
+          mints: account.home.requestsFor(mintPath).length,
+          relays: account.home.requestsFor(relayPath).length,
+        }).toEqual({ modelVisible: true, error: undefined, reason: undefined, mints: 0, relays: 0 });
+      });
+      expect(screen.findByTestId(`model-picker-overlay-option:${sessionModelSelectionKey({
+        ...model, providerConnectionId: disabledId, modelId: 'disabled-model',
+      })}`)).toBeNull();
+      if (scenario === 'reconnect') {
+        const socket = sockets.find(candidate => candidate.connected && candidate.listenersAny().length > 0);
+        if (!socket) throw new Error('Expected the active guest Account socket');
+        const { subscribeAccountEncryptionModeCacheInvalidation } = await import('@/sync/api/account/apiAccountEncryptionMode');
+        const transportEvents: string[] = [];
+        const unsubscribe = subscribeAccountEncryptionModeCacheInvalidation(event => {
+          if (event.reason) transportEvents.push(event.reason);
+        }, guest.serverId);
+        try {
+          act(() => {
+            socket.connected = false;
+            for (const listener of socket.listeners('disconnect')) listener('transport close');
+          });
+          expect(transportEvents).toContain('transport-withdrawal');
+          const visibleWhileDisconnected = screen.findByTestId(row) !== null;
+          act(() => { socket.connect(); });
+          expect(transportEvents.filter(event => event === 'transport-withdrawal').length).toBeGreaterThan(1);
+          expect({ visibleWhileDisconnected, visibleAfterReconnect: screen.findByTestId(row) !== null })
+            .toEqual({ visibleWhileDisconnected: true, visibleAfterReconnect: true });
+        } finally {
+          unsubscribe();
+        }
+      }
+      await screen.pressByTestIdAsync(row);
+      expect(onSelectionChange).toHaveBeenLastCalledWith(expect.objectContaining({ modelId: model.modelId,
+        modelSelection: expect.objectContaining({ ref: expect.objectContaining(model) }) }));
+      await act(async () => { await screen.findByType(SessionModelPicker).props.retryProjection(); });
+      expect({
+        refreshMints: account.home.requestsFor(bindExternalActionExecutionAuthorizationHttpPathV1('providers.models.refresh')).length,
+        refreshRelays: account.home.requestsFor('/v1/actions/providers.models.refresh').length,
+        error: screen.findByType(SessionModelPicker).props.projectionError?.code,
+        modelVisible: screen.findByTestId(row) !== null,
+      }).toEqual({ refreshMints: 0, refreshRelays: 0, error: undefined, modelVisible: true });
+      expect(account.home.requestsFor(mintPath)).toHaveLength(0);
+      expect(account.home.requestsFor(relayPath)).toHaveLength(0);
+      expect(account.home.requestsFor('/v1/account/sign-ins/other-computer')).toHaveLength(0);
+      const connectedReads = rpc.state.requests.filter(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION);
+      if (ownOnline) {
+        expect(connectedReads.length).toBeGreaterThan(0);
+        expect(connectedReads).toEqual(connectedReads.map(() => expect.objectContaining({ machineId: own.id,
+          payload: expect.objectContaining({ connectedServices }),
+        })));
+        expect(connectedReads.every(read => !('includeSavedConnections' in (read.payload as object)))).toBe(true);
+        expect(screen.findByTestId(connectedRow)).not.toBeNull();
+      } else {
+        expect(connectedReads).toHaveLength(0);
+      }
+    });
 
   it('retains a hidden gateway model through the real Agent panel and target-scoped New Session owner', async () => {
     const row = gatewayRow('gateway-codex-model', 'Codex');
@@ -661,6 +951,39 @@ describe('SessionModelPicker source browsing', () => {
     expect(screen.findByTestId('model-picker-overlay-empty')).toBeNull();
     expect(screen.findByTestId('model-picker-source-scope-back')).not.toBeNull();
     expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it.each(['own', 'shared'] as const)('shows the resolver reason on a disabled saved model on the %s computer', async scope => {
+    const { projectAccountProviderModelsV1 } = await import('@happier-dev/protocol/providers/catalog/accountModelProjectionV1');
+    const { readAccountAgentProviderRequirements } = await import('@/providers/catalog/accountProviderDeclarations');
+    const connectionId = GATEWAY;
+    const template = buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-chat'),
+      name: 'Chat gateway', baseUrl: 'https://models.example/v1', requiresApiKey: false });
+    const model = { agentTargetKey: AGENT, providerConnectionId: connectionId, modelId: 'chat-only' };
+    const catalog: ProviderConnectionsCatalogV1 = { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+      connections: [{ v: 1, id: connectionId, source: { kind: 'custom', template },
+        role: 'named', displayName: 'Chat gateway', displayNameMode: 'custom', deployment: { kind: 'external' },
+        revision: 1, createdAt: 1, updatedAt: 1 }],
+      manualModelsByConnectionId: { [connectionId]: [{ id: model.modelId, addedAt: 1 }, { id: 'hidden', addedAt: 1 }] },
+      modelVisibilityByRef: { [serializeModelVisibilityRefV1({ scope: 'allAgents', providerConnectionId: connectionId, modelId: 'hidden' })]: 'hidden' },
+    };
+    const declarationContext = { kind: 'account' } as const;
+    const projection = projectAccountProviderModelsV1({ catalog, definitions: [],
+      agent: readAccountAgentProviderRequirements(AGENT, declarationContext),
+      request: { agentTargetKey: AGENT, mode: 'picker' },
+      machine: { machineId: scope === 'own' ? 'own-machine' : CUSTOM_PROVIDER_MACHINE, readError: () => null },
+    });
+    if (projection.status !== 'success') throw new Error(projection.error.code);
+    const choose = vi.fn();
+    const screen = await renderScreen(<SessionModelPicker agentTargetKey={AGENT}
+      declarationContext={declarationContext} nativeModels={[]} providerGroups={projection.groups}
+      providerProjectionAuthoritative selected={null} onSelect={choose} />);
+    const row = `model-picker-overlay-option:${sessionModelSelectionKey(model)}`;
+    await screen.pressByTestIdAsync('selection-list-section-disclosure:unavailable');
+    expect(screen.findByTestId(row)?.props.disabled).toBe(true);
+    expect(screen.getTextContent()).toContain(t('settingsProviders.compatibility.reasons.noCompatibleProtocol'));
+    expect(screen.findByTestId(`model-picker-overlay-option:${sessionModelSelectionKey({ ...model, modelId: 'hidden' })}`)).toBeNull();
+    expect(choose).not.toHaveBeenCalled();
   });
 
   it('explains why an existing Provider cannot be used by the selected Agent', async () => {

@@ -3,7 +3,7 @@ import * as React from 'react';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { PROVIDER_DETAIL_SETTINGS } from './providersSettings';
 import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
-import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
+import { useIsFocused, useIsPresented } from '@/components/appShell/workspace/destinationRoute';
 import { areProviderContributionKeysEqualV1, parseProviderContributionIdentityV1 } from '@happier-dev/protocol/providers/contribution-identity';
 import type { PluginLocalizedStringV2 } from '@happier-dev/protocol/plugins/contributions/public-types';
 import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
@@ -54,7 +54,7 @@ import {
 import { resolveQualifiedConnectedServiceRegistryDisplayName } from '@/components/settings/connectedServices/model/resolveConnectedServiceDisplayName';
 import { Modal } from '@/modal';
 import { randomUUID } from '@/platform/randomUUID';
-import { presentProviderError } from '@/providers/connection/errorPresentation';
+import { isProviderRequesterSettingsWithheld, presentProviderError } from '@/providers/connection/errorPresentation';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import {
     presentProviderConnectionDetail,
@@ -90,7 +90,6 @@ import { t } from '@/text';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { CredentialShareButton, useCredentialShareAction } from '@/components/sharing/credentials/CredentialShareSheet';
 import { useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/navigationTitleChrome';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { SharedWithTeamsForSource } from '@/components/settings/teams/credentials/SharedWithTeamsSourceAdministration';
 import { useUnsavedChangesBeforeRemoveGuard } from '@/utils/navigation/useUnsavedChangesBeforeRemoveGuard';
 import { promptUnsavedChangesAlert } from '@/utils/ui/promptUnsavedChangesAlert';
@@ -231,7 +230,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
         connectedAccountGroupsV4: profile.connectedAccountGroupsV4,
     }), ['connectedAccountsV4', 'connectedAccountGroupsV4']);
     const { present } = useConnectedAccountIdentityPrivacy();
-    const layoutPresented = useLayoutPresentationActive();
+    const presented = useIsPresented();
     const connectedServicesRegistry = useProjectedConnectedServicesRegistry();
     const localizePluginText = useProjectedPluginLocalizedTextResolver();
     const connectedAccountUiNegotiation = resolveConnectedAccountUiNegotiation(
@@ -261,7 +260,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
     const selectedMachine = connectionRouteTarget.machine;
     const selectedMachineId = selectedMachine?.machineId ?? null;
     const focused = useIsFocused();
-    const query = useProviderConnections({ enabled: enabled && accountAddressAvailable, active: focused, machineId, serverId, connectionId: props.connectionId });
+    const query = useProviderConnections({ enabled: enabled && accountAddressAvailable, active: presented, machineId, serverId, connectionId: props.connectionId });
     const connection = query.data?.connections.find((item) => item.connectionId === props.connectionId) ?? null;
     const refreshConnectionQuery = React.useCallback(async (scope?: ProviderConnectionRefreshScope): Promise<void> => {
         await query.refresh(scope);
@@ -304,7 +303,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
     const models = useProviderConnectionModels({
         connectionId: props.connectionId,
         enabled: enabled && accountAddressAvailable,
-        active: focused,
+        active: presented,
         open: connection !== null && (helperModelsOpen
             || (connection.deployment.kind === 'external' && connection.probeCapability === 'catalog' && connection.authorized)),
         machineId,
@@ -312,7 +311,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
     });
     const catalogCount = useProviderConnectionCatalogCount({
         scope: addressedScope, declarationContext: query.declarationContext, connectionId: props.connectionId,
-        enabled: enabled && accountAddressAvailable && focused && connection !== null,
+        enabled: enabled && accountAddressAvailable && presented && connection !== null,
         models: models.models, retainedModelCount: connection?.runtime?.modelCount,
     });
     const helperModels = React.useMemo(() => models.snapshot === null || models.catalogUnobserved ? null
@@ -807,7 +806,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
     );
     const machineViews = useProviderConnectionMachineViews({
         enabled,
-        active: focused, open: advancedShown && machineSectionVisible,
+        active: presented, open: advancedShown && machineSectionVisible,
         connectionId: props.connectionId,
         targets: readableMachineRows,
         selectedTarget: selectedMachine ?? null,
@@ -828,7 +827,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
         );
     const hasConnectedEntities = profile.connectedAccountsV4.length > 0 || profile.connectedAccountGroupsV4.length > 0;
     const labelsByKey = useConnectedMetadataCatalog(undefined, selectConnectedMetadataLabels, {
-        enabled: layoutPresented && connectedAccountScopeMatchesTarget && showsSelectedPurpose && hasConnectedEntities,
+        enabled: presented && connectedAccountScopeMatchesTarget && showsSelectedPurpose && hasConnectedEntities,
     });
     const gatewayConfiguration = useProviderGatewayConfiguration({ connection: gatewaySaved, machineId, mutation });
     // The page shows the Account's saved row, so a write is followed by reading that row again.
@@ -884,7 +883,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
     const gatewayHubQuery = useProviderConnections({
         enabled: enabled && selectedTargetServerMatchesActiveAccount && gateway !== null
             && gatewayHubOnline && gatewayHubMachineId !== machineId,
-        active: focused,
+        active: presented,
         machineId: gatewayHubMachineId,
         serverId,
         connectionId: props.connectionId,
@@ -1049,6 +1048,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
     if (!connection && !query.data && !query.error) {
         return <ItemList>{machineSection(null)}</ItemList>;
     }
+    const machineSettingsWithheld = isProviderRequesterSettingsWithheld(query.machineError) ? query.machineError : null;
     const displayFailure = pickerVisibility?.error
         ? { error: providerErrorFromRpcFailure(pickerVisibility.error, { connectionId: props.connectionId }),
             reviewCurrentState: pickerVisibility.reviewCurrentState }
@@ -1060,9 +1060,11 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
         }
         : query.error
             ? { error: query.error, retry: refreshConnectionQuery }
-            : connection?.authorizationError
-                ? { error: connection.authorizationError, retry: refreshConnectionQuery }
-                : null;
+            : machineSettingsWithheld
+                ? { error: machineSettingsWithheld, retry: undefined }
+                : connection?.authorizationError
+                    ? { error: connection.authorizationError, retry: refreshConnectionQuery }
+                    : null;
     // A stale Account grant is repaired by Use on all machines, so it is said once, under that switch (the
     // page is where its "Review account access" leads); only a failed write keeps its own card and Retry.
     const accountGrantStaleShownAtControl = accountGrantStale && displayFailure !== null
@@ -1255,8 +1257,9 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
     );
     const onThisComputerRows = machineId ? (
         <>
-            {query.machineError ? <ProviderErrorItems error={query.machineError} layout="inline" retry={refreshConnectionQuery} /> : null}
-            {focused && serverId && addressedScope && usageDeclaration?.definition.batch ? (
+            {query.machineError && query.machineError !== displayError
+                ? <ProviderErrorItems error={query.machineError} layout="inline" retry={refreshConnectionQuery} /> : null}
+            {presented && serverId && addressedScope && usageDeclaration?.definition.batch ? (
                 <ProviderConnectionBatchRows key={JSON.stringify([serverId, addressedScope.accountId, machineId, connection.connectionId])}
                     connectionId={connection.connectionId} machineId={machineId} serverId={serverId} runBatch={runProviderBatch} />
             ) : null}
@@ -1660,7 +1663,8 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                                 subtitleLines={0}
                             />
                         ) : null}
-                        {keyUrl && !keySaved ? <ProviderExternalLinkItem kind="getApiKey" url={keyUrl} /> : null}
+                        {websiteUrl ? <ProviderExternalLinkItem kind="providerWebsite" url={websiteUrl} /> : null}
+                        {keyUrl ? <ProviderExternalLinkItem kind="getApiKey" url={keyUrl} /> : null}
                     </>
                 ) : null}
                 {accountProbe ? connectionTestRow : null}
@@ -1687,7 +1691,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                     serverId={serverId}
                     scope={addressedScope}
                     sources={usageSources}
-                    active={focused}
+                    active={presented}
                     onChooseBillingKey={apiKeyActionsDisabled ? null : chooseBillingKey}
                     keyUrl={keyUrl}
                     onChooseApiKey={apiKeyActionsDisabled || !connection.credential ? null : chooseApiKey}
@@ -1870,16 +1874,16 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                                     && machineView?.grants.machineState === 'valid';
                                 // On or off for all machines together (a public address, a gateway that is on for the Account): no switch of its own here.
                                 const gatewayOnForAccount = gateway !== null && machineView?.grants.accountState === 'valid';
-                                const sharedAccess = (machineView?.scope === 'account' || gatewayOnForAccount)
+                                const machineError = machineViewState?.status === 'error' ? machineViewState.error : null;
+                                const settingsWithheld = isProviderRequesterSettingsWithheld(machineError);
+                                const cannotRunHere = settingsWithheld || machineView?.authorizationError?.code === 'provider_own_machine_required';
+                                const sharedAccess = !cannotRunHere && (machineView?.scope === 'account' || gatewayOnForAccount)
                                     && machineView?.authorizationError?.code !== 'provider_not_enabled_on_machine'
                                     ? machineView?.authorized || gatewayOnForAccount ? t('settingsProviders.detail.onForAllMachines') : t('common.off') : undefined;
                                 const machineEndpoint = machineView?.endpoints
                                     .flatMap((endpoint) => endpoint.baseUrl ? [endpoint.baseUrl] : [])
                                     .join(' · ');
-                                const machineError = machineViewState?.status === 'error' ? machineViewState.error : null;
-                                // This gateway can't run there whatever the person answers, so the row says why and asks nothing.
-                                const cannotRunHere = machineView?.authorizationError?.code === 'provider_own_machine_required';
-                                const machineErrorPresentation = presentProviderError(cannotRunHere ? machineView?.authorizationError : machineError);
+                                const machineErrorPresentation = presentProviderError(machineError ?? (cannotRunHere ? machineView?.authorizationError : null));
                                 return (
                                     <React.Fragment key={rowKey}>
                                         <Item
@@ -1906,7 +1910,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                                             showChevron={!selected}
                                             onPress={!selected ? () => machineChoices.selectTarget(row.target) : undefined}
                                         />
-                                        {machineError ? (
+                                        {machineError && !settingsWithheld ? (
                                             <ProviderErrorItems
                                                 error={machineError}
                                                 layout="inline"
@@ -1935,7 +1939,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                         machineSelected={machineId !== null}
                         keySaved={connection !== null && hasSavedProviderConnectionKeyV1(connection)}
                         onSetOverride={setEndpointOverride}
-                        onSetHeaders={(input) => { void endpointConfiguration.patch(input); }}
+                        onSetHeaders={endpointConfiguration.patch}
                         localizeText={(value) => localizePluginText(contributionAuthorPluginId, value)}
                     /> : null}
                 </>

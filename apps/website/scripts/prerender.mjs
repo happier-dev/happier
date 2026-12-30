@@ -156,7 +156,10 @@ async function waitForFile(file, timeoutMs = 5000) {
  * the time this runs and are pure noise in the shipped file.
  */
 function stripAuthoringComments(html) {
-    return html.replace(/<!--(?!\$|\/\$)[\s\S]*?-->/g, '');
+    return html
+        .replace(/<!--(?!\$|\/\$)[\s\S]*?-->/g, '')
+        // The same for the notes in a page's own <style>: 2.4 KB gzipped on Home.
+        .replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/g, (_, open, css, close) => open + css.replace(/\/\*[\s\S]*?\*\//g, '') + close);
 }
 
 /**

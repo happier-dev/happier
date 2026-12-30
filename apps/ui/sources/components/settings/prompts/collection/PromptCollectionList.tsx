@@ -4,9 +4,10 @@ import { View } from 'react-native';
 import { Redirect, usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import type { ArtifactOwnerGroupFacts } from '@happier-dev/plugin-ui';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { SettingsCollectionLayout } from '@/components/settings/shell/SettingsCollectionLayout';
-import { groupArtifactsByOwner, type ArtifactOwnerGroup } from '@/components/artifacts/owner/groupArtifactsByOwner';
+import { groupArtifactsByOwner, readArtifactRowOwnerCaption, type ArtifactOwnerGroup } from '@/components/artifacts/owner/groupArtifactsByOwner';
 import { useArtifactOwnerFilter } from '@/components/artifacts/owner/useArtifactOwnerFilter';
 import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
@@ -21,8 +22,12 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
-import { useArtifacts, useArtifactsLoaded } from '@/sync/domains/state/storage';
-import { PROMPT_LIBRARY_ARTIFACT_KINDS } from '@/sync/domains/artifacts/artifactInventory';
+import { useArtifacts, useStorage } from '@/sync/domains/state/storage';
+import {
+    isArtifactInventoryLoaded,
+    isArtifactInventoryReady,
+    PROMPT_LIBRARY_ARTIFACT_KINDS,
+} from '@/sync/domains/artifacts/artifactInventory';
 import { usePromptLibraryCatalogValue } from '@/sync/store/usePromptLibraryCatalog';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { invalidatePromptLibraryCatalogProjection } from '@/sync/engine/settings/promptLibraryCatalogEngine';
@@ -48,9 +53,11 @@ import {
     type PromptCollectionGroup,
     groupRowsByFolder,
 } from './promptCollectionModel';
+import { PromptInventoryRetryContext } from './PromptInventoryRetryContext';
 import { CollectionDraftRow, CollectionList, CollectionListGroupLabel, collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
 import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
 import {
+    joinHappierFacts,
     useHappierCollectionIndexView,
     useHappierCollectionLayout,
 } from '@happier-dev/plugin-ui/presentation';
@@ -103,8 +110,7 @@ function collectionCopy(kind: PromptCollectionKind) {
     }
 }
 
-const EMPTY_ARTIFACT_KINDS: readonly string[] = Object.freeze([]);
-type FiledPrompt = Readonly<{ row: PromptCollectionRow; folder: Readonly<{ id: string | null; title: string | null }> }>;
+type FiledPrompt = Readonly<{ row: PromptCollectionRow; folder: Readonly<{ id: string | null; title: string | null }>; owner: ArtifactOwnerGroupFacts }>;
 const EMPTY_OWNERS: readonly ArtifactOwnerGroup<FiledPrompt>[] = Object.freeze([]);
 
 /** The items of one prompt collection, filtered by `query`, grouped by folder where that says something. */
@@ -112,11 +118,17 @@ export function usePromptCollection(kind: PromptCollectionKind, query: string): 
     status: 'loading' | 'ready' | 'unavailable';
     stale: boolean;
     ownerGroups: readonly ArtifactOwnerGroup<FiledPrompt>[];
-    retry?: () => Promise<void>;
+    retry?: () => void | Promise<void>;
 }> {
     const isTemplate = kind === 'template';
     const artifacts = useArtifacts(isTemplate ? 'none' : 'promptLibrary');
-    const artifactsLoaded = useArtifactsLoaded(isTemplate ? EMPTY_ARTIFACT_KINDS : PROMPT_LIBRARY_ARTIFACT_KINDS);
+    const inventoryStatus = useStorage(state => {
+        if (isTemplate) return 'ready';
+        if (!state.isDataReady) return 'loading';
+        if (isArtifactInventoryLoaded(state, PROMPT_LIBRARY_ARTIFACT_KINDS)) return 'ready';
+        return isArtifactInventoryReady(state, PROMPT_LIBRARY_ARTIFACT_KINDS) ? 'unavailable' : 'loading';
+    });
+    const retryInventory = React.useContext(PromptInventoryRetryContext);
     const scope = useAccountSettingsScope();
     const { value: folders } = usePromptLibraryCatalogValue('folders', isTemplate ? null : scope);
     const invocations = usePromptLibraryCatalogValue('invocations', isTemplate ? scope : null);
@@ -132,20 +144,23 @@ export function usePromptCollection(kind: PromptCollectionKind, query: string): 
     const ownerGroups = React.useMemo(() => {
         if (!allDocuments) return EMPTY_OWNERS;
         const byId = new Map(artifacts.map(artifact => [artifact.id, artifact]));
-        return groupArtifactsByOwner(allDocuments.groups.flatMap(group => group.rows.map(row => ({ row, folder: group }))),
-            ({ row }) => {
-                const artifact = byId.get(row.id);
-                return { teamId: artifact?.owner?.kind === 'team' ? artifact.owner.teamId : null,
-                    teamName: artifact?.ownerDisplayName, yours: readArtifactAccessCapabilities(artifact).isOwner };
-            });
+        return groupArtifactsByOwner(allDocuments.groups.flatMap(group => group.rows.map((row): FiledPrompt => {
+            const artifact = byId.get(row.id);
+            return { row, folder: group, owner: { teamId: artifact?.owner?.kind === 'team' ? artifact.owner.teamId : null,
+                teamName: artifact?.ownerDisplayName, yours: readArtifactAccessCapabilities(artifact).isOwner } };
+        })), ({ owner }) => owner).map(group => ({ ...group, items: group.items.map(item => {
+            const caption = readArtifactRowOwnerCaption(item.owner, item.owner.teamName, group.key);
+            return caption ? { ...item, row: { ...item.row, subtitle: joinHappierFacts(caption, item.row.subtitle) } } : item;
+        }) }));
     }, [allDocuments, artifacts]);
-    const retry = React.useCallback(async () => {
+    const retryCatalog = React.useCallback(async () => {
         if (scope) await invalidatePromptLibraryCatalogProjection(scope);
     }, [scope]);
-    const status = isTemplate ? invocations.status : artifactsLoaded ? 'ready' : 'loading';
-    const stale = isTemplate ? invocations.stale : !artifactsLoaded;
-    return React.useMemo(() => ({ ...collection, status, stale, ownerGroups, retry: isTemplate && scope ? retry : undefined }),
-        [collection, status, stale, ownerGroups, isTemplate, scope, retry]);
+    const status = isTemplate ? invocations.status : inventoryStatus;
+    const stale = isTemplate ? invocations.stale : inventoryStatus !== 'ready';
+    const retry = isTemplate ? (scope ? retryCatalog : undefined) : retryInventory;
+    return React.useMemo(() => ({ ...collection, status, stale, ownerGroups, retry }),
+        [collection, status, stale, ownerGroups, retry]);
 }
 
 type VisiblePromptGroup = PromptCollectionGroup & Readonly<{ ownerTitle?: string; title: string | null }>;

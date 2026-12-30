@@ -19,13 +19,15 @@ import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationH
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { billingRoutes } from "./registerBillingRoutes";
 import { createPolarClient, type PolarUnitProration } from "./polarClient";
-import { confirmPendingTeamSeatRequest, reconcileTeamBilling } from "./reconcileTeamBilling";
+import { confirmPendingTeamSeatRequest, readNextTeamSeatQuote, reconcileTeamBilling } from "./reconcileTeamBilling";
+import { readTeamSeatPurchaseTermsV1, TeamSeatsV1Schema } from "@happier-dev/protocol/teams/teamSeatsV1";
 import { ACCOUNT_PLAN_CHANGE_ENTITY_ID } from "@happier-dev/protocol/plans/accountPlanV1";
 import { registerTeamBillingRoutes } from "./registerTeamBillingRoutes";
 import { drainTeamBillingCancellationOutbox } from "./teamBillingCancellation";
 import { countActiveTeamSeats } from "./teamSeats";
 
 const productId = "34c6bbff-168b-45a7-a383-d9a54ea1cdad";
+const monthlySeatPrice = { interval: "month", amountMinor: 2400, currency: "usd" } as const;
 const signingKey = Buffer.from("team-polar-webhook-signing-key");
 
 describe("Team seats and checkout (database integration)", () => {
@@ -36,6 +38,7 @@ describe("Team seats and checkout (database integration)", () => {
     afterAll(async () => { if (harness) await harness.close(); });
 
     it("shares run allowances across seated members after Polar confirms a promotion", async () => {
+        const periodStart = new Date(Date.now() - 3_600_000).toISOString();
         const periodEnd = new Date(Date.now() + 30 * 86_400_000);
         const team = await db.team.create({ data: { name: "Team with a shared turn allowance", paidSeats: 1, planEndsAt: periodEnd } });
         const createAccount = () => db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
@@ -51,7 +54,7 @@ describe("Team seats and checkout (database integration)", () => {
                     sessionRetentionDays: null, subagentRetentionDays: null, toolOutputRetentionDays: null,
                     pinnedSessions: null, artifactStorageBytes: null, concurrentInteractiveRuns: 2, automationConcurrentRuns: 1,
                 } }],
-                teams: { freeSeats: 3, limitsFromPlanId: "plus", polarProductId: productId, seatPrices: [] },
+                teams: { freeSeats: 3, limitsFromPlanId: "plus", polarProductId: productId, seatPrices: [monthlySeatPrice] },
             }),
         };
         let providerUnits = 1;
@@ -63,7 +66,7 @@ describe("Team seats and checkout (database integration)", () => {
             }
             if (path === "/v1/subscriptions/") return Response.json({
                 items: [{ id: "pool-subscription", product_id: productId, status: "active", units: providerUnits,
-                    recurring_interval: "month", current_period_end: periodEnd.toISOString(), metadata: { team_id: team.id },
+                    recurring_interval: "month", current_period_start: periodStart, current_period_end: periodEnd.toISOString(), metadata: { team_id: team.id },
                     product: { metadata: { happier_kind: "team" } } }],
                 pagination: { max_page: 1, total_count: 1 },
             });
@@ -79,9 +82,15 @@ describe("Team seats and checkout (database integration)", () => {
             }));
             expect(request).toMatchObject({ ok: true, outcome: "seat_pending" });
             const pending = await db.teamSeatRequest.findFirstOrThrow({ where: { teamId: team.id, accountId: guest.id } });
+            const seatReview = await app.inject({
+                method: "POST", url: "/v1/teams/billing/seats", headers: { "x-test-user-id": owner.id },
+                payload: { v: 1, teamId: team.id },
+            });
+            expect(seatReview.statusCode, seatReview.body).toBe(200);
+            const { nextSeatPurchase: purchaseShown } = TeamSeatsV1Schema.parse(seatReview.json());
             const decision = (accountId: string) => app.inject({
                 method: "POST", url: "/v1/teams/seats/requests/decide", headers: { "x-test-user-id": accountId },
-                payload: { v: 1, teamId: team.id, requestId: pending.id, decision: "approve" },
+                payload: { v: 1, teamId: team.id, requestId: pending.id, decision: "approve", purchaseShown },
             });
             expect((await decision(guest.id)).statusCode).toBe(403);
             expect(providerUnits).toBe(1);
@@ -192,8 +201,11 @@ describe("Team seats and checkout (database integration)", () => {
         });
     });
 
-    it("confines the Team portal to its own customer and retries an ambiguous cancellation through the same endpoint", async () => {
-        const team = await db.team.create({ data: { name: "Team billing owner", paidSeats: 2 } });
+    it.each(["lost response", "payer fails", "other subscription fails"] as const)("retries Team cancellation when %s", async (failure) => {
+        const payer = "team-polar-sub";
+        const sibling = "other-team-polar-sub";
+        const failedSubscription = failure === "payer fails" ? payer : sibling;
+        const team = await db.team.create({ data: { name: "Team billing owner", paidSeats: 2, planSubscriptionId: payer } });
         const [owner, member] = await Promise.all([0, 1].map(() => db.account.create({
             data: { publicKey: randomUUID(), encryptionMode: "plain" },
         })));
@@ -201,13 +213,22 @@ describe("Team seats and checkout (database integration)", () => {
             { teamId: team.id, accountId: owner.id, role: "owner" },
             { teamId: team.id, accountId: member.id, role: "member" },
         ] });
-        let scheduled = false;
-        let revoked = false;
+        let failFirstAttempt = true;
+        const scheduled = new Set<string>();
+        const revoked = new Set<string>();
         const portalCustomers: string[] = [];
         const cancellations: string[] = [];
+        const ownIds = failure === "lost response" ? [payer] : [payer, sibling];
+        const periodStart = new Date(Date.now() - 3_600_000).toISOString();
+        const periodEnd = new Date(Date.now() + 30 * 86_400_000).toISOString();
         const subscriptions = () => [
-            { id: "team-polar-sub", status: revoked ? "canceled" : "active", product_id: productId, cancel_at_period_end: scheduled,
-                metadata: { team_id: team.id }, product: { metadata: { happier_kind: "team" } } },
+            ...ownIds.map(id => ({
+                id, status: revoked.has(id) ? "canceled" : "active", product_id: productId,
+                units: id === payer ? 2 : 5, recurring_interval: "month", recurring_interval_count: 1,
+                current_period_start: periodStart, current_period_end: periodEnd,
+                cancel_at_period_end: scheduled.has(id),
+                metadata: { team_id: team.id }, product: { metadata: { happier_kind: "team" } },
+            })),
             { id: "foreign-team-sub", status: "active", product_id: productId,
                 metadata: { team_id: "another-team" }, product: { metadata: { happier_kind: "team" } } },
         ];
@@ -218,25 +239,32 @@ describe("Team seats and checkout (database integration)", () => {
                 return Response.json({ customer_portal_url: "https://polar.sh/team-portal" });
             }
             if (path === "/v1/subscriptions/") return Response.json({
-                items: subscriptions(), pagination: { max_page: 1, total_count: 2 },
+                items: subscriptions(), pagination: { max_page: 1, total_count: ownIds.length + 1 },
             });
+            const id = path.split("/").at(-1) ?? "";
             if (init?.method === "DELETE") {
-                revoked = true;
+                revoked.add(id);
                 return new Response(null, { status: 204 });
             }
             if (init?.method !== "PATCH") return new Response(null, { status: 404 });
             expect(JSON.parse(String(init.body))).toEqual({ cancel_at_period_end: true });
-            cancellations.push(path);
-            scheduled = true;
-            throw new Error("Polar scheduled cancellation and the response was lost");
+            cancellations.push(id);
+            if (failure !== "lost response" && id === failedSubscription && failFirstAttempt) {
+                failFirstAttempt = false;
+                return Response.json({}, { status: 503 });
+            }
+            scheduled.add(id);
+            if (failure === "lost response") throw new Error("Polar scheduled cancellation and the response was lost");
+            return Response.json({});
         };
         const app = createAuthenticatedTestApp();
         billingRoutes(app, { env: {
             POLAR_ACCESS_TOKEN: "polar_oat_team_fixture",
+            POLAR_WEBHOOK_SECRET: `whsec_${signingKey.toString("base64")}`,
             HAPPIER_FEATURE_PLANS__ENABLED: "true",
             HAPPIER_PLANS__CONFIG: JSON.stringify({
                 v: 1, graceDays: 90, plans: HAPPIER_CLOUD_PLANS_CONFIG_V1.plans, supporter: null,
-                teams: { freeSeats: 3, limitsFromPlanId: "plus", polarProductId: productId, seatPrices: [] },
+                teams: { freeSeats: 3, limitsFromPlanId: "plus", polarProductId: productId, seatPrices: [monthlySeatPrice] },
             }),
         }, fetchImpl });
         try {
@@ -266,12 +294,23 @@ describe("Team seats and checkout (database integration)", () => {
                 payload: { v: 1, teamId: team.id },
             });
             expect((await post(owner.id, "cancel")).json()).toEqual({ status: "pending" });
-            expect((await seats()).json()).toMatchObject({ billingActions: { cancellationPending: true } });
+            const duringRetry = await seats();
+            expect(duringRetry.statusCode, duringRetry.body).toBe(200);
+            const duringRetrySeats = TeamSeatsV1Schema.parse(duringRetry.json());
+            expect(duringRetrySeats).toMatchObject({
+                paidSeats: 2,
+                billingActions: {
+                    cancellationAvailable: true, cancellationPending: true, cancellationScheduled: failure !== "payer fails",
+                },
+            });
+            expect(duringRetrySeats.nextBillSeatCount).toBe(failure === "lost response" ? 2 : undefined);
+            expect(readTeamSeatPurchaseTermsV1(duringRetrySeats.nextSeatPurchase)).toMatchObject({ subscriptionId: payer });
             expect((await post(owner.id, "cancel")).json()).toEqual({ status: "scheduled" });
-            expect((await seats()).json()).toMatchObject({ billingActions: {
+            expect(TeamSeatsV1Schema.parse((await seats()).json())).toMatchObject({ billingActions: {
                 portalAvailable: true, cancellationAvailable: false, cancellationPending: false, cancellationScheduled: true,
             } });
-            expect(cancellations).toEqual(["/v1/subscriptions/team-polar-sub"]);
+            expect(cancellations).toEqual(failure === "lost response" ? [payer] : [...ownIds, failedSubscription]);
+            expect(scheduled).toEqual(new Set(ownIds));
             await expect(db.team.findUniqueOrThrow({ where: { id: team.id } })).resolves.toMatchObject({
                 planEndsAt: null, planCancellationScheduled: true,
             });
@@ -280,7 +319,7 @@ describe("Team seats and checkout (database integration)", () => {
             }))).resolves.toMatchObject({ ok: true });
             const polar = createPolarClient({ accessToken: "fixture", baseUrl: "https://api.polar.sh", webhookSecret: null }, fetchImpl);
             await expect(drainTeamBillingCancellationOutbox(polar)).resolves.toMatchObject({ completed: 1, pending: 0 });
-            expect(revoked).toBe(true);
+            expect(revoked).toEqual(new Set(ownIds));
             await expect(db.team.findUniqueOrThrow({ where: { id: team.id } })).resolves.toMatchObject({
                 planEndsAt: expect.any(Date), planCancellationScheduled: true,
             });
@@ -304,6 +343,7 @@ describe("Team seats and checkout (database integration)", () => {
     });
 
     it("does not restore a guest removed while their paid seat is being confirmed", async () => {
+        const periodStart = new Date(Date.now() - 3_600_000).toISOString();
         const periodEnd = new Date(Date.now() + 30 * 86_400_000);
         const team = await db.team.create({ data: { name: "Withdraw pending promotion", paidSeats: 1, planEndsAt: periodEnd } });
         const [owner, guest] = await Promise.all([0, 1].map(() => db.account.create({
@@ -325,9 +365,16 @@ describe("Team seats and checkout (database integration)", () => {
                     sessionRetentionDays: null, subagentRetentionDays: null, toolOutputRetentionDays: null,
                     pinnedSessions: null, artifactStorageBytes: null,
                 } }], supporter: null,
-                teams: { freeSeats: 3, limitsFromPlanId: "plus", polarProductId: productId, seatPrices: [] },
+                teams: { freeSeats: 3, limitsFromPlanId: "plus", polarProductId: productId, seatPrices: [monthlySeatPrice] },
             }),
         };
+        const subscription = {
+            id: "removed-guest-subscription", product_id: productId, status: "active", units: 1,
+            recurring_interval: "month", current_period_start: periodStart,
+            current_period_end: periodEnd.toISOString(), metadata: { team_id: team.id },
+            product: { metadata: { happier_kind: "team" } },
+        };
+        const purchaseShown = readNextTeamSeatQuote(subscription, { seated: 1, price: monthlySeatPrice, now: new Date() })?.nextSeatPurchase;
         let pendingBillingReads = 0;
         let overlappingBillingReads = 0;
         let providerStarted = false;
@@ -339,15 +386,11 @@ describe("Team seats and checkout (database integration)", () => {
             overlappingBillingReads = Math.max(overlappingBillingReads, pendingBillingReads);
             pendingBillingReads--;
         } });
-        const result = await confirmPendingTeamSeatRequest({ teamId: team.id, requestId: request.id, env, polar: {
+        const result = await confirmPendingTeamSeatRequest({ teamId: team.id, requestId: request.id, env,
+            approval: { purchaseShown }, polar: {
             listSubscriptionsForTeam: async () => {
                 providerStarted = true;
-                return [{
-                    id: "removed-guest-subscription", product_id: productId, status: "active", units: 1,
-                    recurring_interval: "month",
-                    current_period_end: periodEnd.toISOString(), metadata: { team_id: team.id },
-                    product: { metadata: { happier_kind: "team" } },
-                }];
+                return [subscription];
             },
             changeTeamSubscriptionUnits: async (_id, units) => {
                 await expect(inTx((tx) => removeTeamMemberForActorInTx(tx, memberInput)))
@@ -364,6 +407,7 @@ describe("Team seats and checkout (database integration)", () => {
     });
 
     it.each(["retry", "decline"] as const)("reconciles an unacknowledged Team seat purchase on %s", async (decision) => {
+        const periodStart = new Date(Date.now() - 3_600_000).toISOString();
         const periodEnd = new Date(Date.now() + 30 * 86_400_000);
         const team = await db.team.create({ data: { name: "Pending paid seat", paidSeats: 1, planEndsAt: periodEnd } });
         const [owner, guest] = await Promise.all([0, 1].map(() => db.account.create({
@@ -381,19 +425,21 @@ describe("Team seats and checkout (database integration)", () => {
             POLAR_ACCESS_TOKEN: "polar_oat_team_fixture",
             HAPPIER_PLANS__CONFIG: JSON.stringify({
                 v: 1, graceDays: 90, plans: HAPPIER_CLOUD_PLANS_CONFIG_V1.plans, supporter: null,
-                teams: { freeSeats: 3, limitsFromPlanId: "plus", polarProductId: productId, seatPrices: [] },
+                teams: { freeSeats: 3, limitsFromPlanId: "plus", polarProductId: productId, seatPrices: [monthlySeatPrice] },
             }),
         };
         let providerUnits = 1;
         let failPatch = true;
         let losePatchResponse = true;
+        const subscription = {
+            id: "pending-seat-subscription", product_id: productId, status: "active", units: 1,
+            recurring_interval: "month", current_period_start: periodStart,
+            current_period_end: periodEnd.toISOString(), metadata: { team_id: team.id },
+            product: { metadata: { happier_kind: "team" } },
+        };
+        const purchaseShown = readNextTeamSeatQuote(subscription, { seated: 1, price: monthlySeatPrice, now: new Date() })?.nextSeatPurchase;
         const polar = {
-            listSubscriptionsForTeam: vi.fn(async () => [{
-                id: "pending-seat-subscription", product_id: productId, status: "active", units: providerUnits,
-                recurring_interval: "month",
-                current_period_end: periodEnd.toISOString(), metadata: { team_id: team.id },
-                product: { metadata: { happier_kind: "team" } },
-            }]),
+            listSubscriptionsForTeam: vi.fn(async () => [{ ...subscription, units: providerUnits }]),
             changeTeamSubscriptionUnits: vi.fn(async (_id: string, units: number, proration?: PolarUnitProration) => {
                 if (failPatch) throw new Error("Polar unavailable");
                 if (proration === "next_period") return { units: providerUnits };
@@ -408,7 +454,8 @@ describe("Team seats and checkout (database integration)", () => {
         };
         const confirm = () => confirmPendingTeamSeatRequest({ teamId: team.id, requestId: request.id, env, polar });
 
-        await expect(confirm()).resolves.toEqual({ ok: false, reason: "provider_unavailable" });
+        await expect(confirmPendingTeamSeatRequest({ teamId: team.id, requestId: request.id, env, polar,
+            approval: { purchaseShown } })).resolves.toEqual({ ok: false, reason: "provider_unavailable" });
         await expect(db.teamSeatRequest.findUniqueOrThrow({ where: { id: request.id } })).resolves.toMatchObject({ status: "pending_confirmation" });
         await expect(db.teamMembership.findFirstOrThrow({ where: { teamId: team.id, accountId: guest.id } })).resolves.toMatchObject({ role: "guest" });
         expect(await countActiveTeamSeats(db, team.id)).toBe(1);
@@ -1005,16 +1052,17 @@ describe("Team seats and checkout (database integration)", () => {
             });
             expect((await seats()).json()).toMatchObject({
                 paidSeats: 1, checkoutAvailable: false,
-                billingActions: { portalAvailable: true, cancellationAvailable: true, cancellationScheduled: false },
+                billingActions: { portalAvailable: true, cancellationAvailable: true, cancellationScheduled: true },
             });
 
             providerAvailable = false;
             const mixedDuringOutage = await seats();
             expect(mixedDuringOutage.statusCode).toBe(200);
-            // Only the Team plan's own state is stored; the odd second subscription is unknown until Polar answers.
+            // Only the Team plan's own ending is stored. Whether another subscription renews is unknown until Polar
+            // answers, so Seats keeps the way to cancel instead of telling the Team that nothing renews.
             expect(mixedDuringOutage.json()).toMatchObject({
                 paidSeats: 1, checkoutAvailable: false,
-                billingActions: { portalAvailable: true, cancellationAvailable: false, cancellationScheduled: true },
+                billingActions: { portalAvailable: true, cancellationAvailable: true, cancellationPending: false, cancellationScheduled: true },
             });
             expect((await post("/v1/teams/billing/cancel", { v: 1, teamId: team.id })).json()).toEqual({ status: "pending" });
             await expect(db.teamBillingCancellation.count({ where: { teamId: team.id, completedAt: null } })).resolves.toBe(1);

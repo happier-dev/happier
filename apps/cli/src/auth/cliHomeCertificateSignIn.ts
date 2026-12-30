@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
-import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal, resolveHomeCertificateTarget, type ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
+import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal, resolveHomeCertificateTarget, type HomeCertificateTarget, type ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import {
   createKeyChallengeProofSigningInputV3,
@@ -18,6 +18,7 @@ import { assertRecoveryKeySignInAllowed } from '@/auth/assertRecoveryKeySignInAl
 import { createExternalAuthProof } from '@/auth/externalAuthProof';
 import { presentNewRecoveryKey } from '@/auth/presentNewRecoveryKey';
 import { readKeyChallengeRefusal } from '@/auth/readKeyChallengeRefusal';
+import { signInWithUnansweredKey } from '@/auth/signInWithUnansweredKey';
 import { resolveCliHomeCertificateTarget } from '@/auth/resolveCliHomeCertificateTarget';
 import type { TerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentClient';
 import type { OpenTerminalProvisioningResponseResult } from '@/auth/terminalProvisioningResponse';
@@ -30,27 +31,45 @@ export type CliHomeCertificateMethod = 'certificate' | 'certificate-enroll';
 
 export async function readCliHomeCertificateMethods(input: Readonly<{
   target: ResolvedHomeTarget;
-  runtime: TerminalAuthEnrollmentRuntime;
+  plan?: HomeCertificateTarget;
+  runtime: Pick<TerminalAuthEnrollmentRuntime, 'runtimeOrigin'>;
+  redirect?: 'error';
   signal?: AbortSignal;
 }>): Promise<Readonly<{
   methods: readonly CliHomeCertificateMethod[];
   automatic: CliHomeCertificateMethod | null;
+  oauthAutomatic?: Readonly<{ kind: 'provider'; providerId: string; action: 'login' | 'provision'; mode: 'keyed' | 'keyless' }>;
   unavailable?: 'destination_unavailable';
 }>> {
   const ordinary = { methods: [], automatic: null };
-  const gateway = resolveHomeCertificateTarget({
+  const gateway = input.plan ?? resolveHomeCertificateTarget({
     applicationUrl: input.target.applicationUrl,
     descriptor: input.target.descriptor,
     credentialDestination: input.target.credentialDestination,
   });
-  const entry = await fetchCliHomeAuthEntry({ serverUrl: input.runtime.runtimeOrigin, purpose: 'home', signal: input.signal })
+  const entry = await fetchCliHomeAuthEntry({
+    serverUrl: input.runtime.runtimeOrigin,
+    purpose: 'home',
+    ...(input.redirect ? { redirect: input.redirect } : {}),
+    signal: input.signal,
+  })
     .catch(error => {
       // The catalog read is optional for pairing when this Home has no certificate destination.
-      if (gateway.status !== 'ready' && error instanceof CredentialRequestRedirectError) return null;
+      if (gateway.status === 'unavailable' && error instanceof CredentialRequestRedirectError) return null;
       throw error;
     });
   if (entry?.kind !== 'ready' || entry.projection.state !== 'ready') return ordinary;
   const { actions, autoRedirect } = entry.projection;
+  const oauth = actions.find(action => action.kind === 'authenticate' && action.origin === 'home'
+    && (action.methodId === 'github' || action.presentation?.providerKind === 'github_app_identity'
+      || action.presentation?.providerKind === 'oidc')
+    && action.methodId === autoRedirect?.methodId && action.action === autoRedirect.action && action.mode === autoRedirect.mode);
+  const oauthAutomatic = oauth?.kind === 'authenticate' && autoRedirect ? {
+    kind: 'provider' as const, providerId: autoRedirect.methodId, action: autoRedirect.action,
+    mode: autoRedirect.mode === 'keyed' || (autoRedirect.mode === 'either' && oauth.recommendedProvisionMode === 'e2ee')
+      ? 'keyed' as const : 'keyless' as const,
+  } : undefined;
+  const offered = { ...ordinary, ...(oauthAutomatic ? { oauthAutomatic } : {}) };
   const methods = new Set<CliHomeCertificateMethod>();
   let automatic: CliHomeCertificateMethod | null = null;
   for (const action of actions) {
@@ -64,10 +83,11 @@ export async function readCliHomeCertificateMethods(input: Readonly<{
       automatic = method;
     }
   }
-  if (gateway.status !== 'ready') return methods.size ? { ...ordinary, unavailable: 'destination_unavailable' } : ordinary;
+  if (gateway.status === 'unavailable') return methods.size ? { ...offered, unavailable: 'destination_unavailable' } : offered;
   return {
+    ...offered,
     methods: Array.from(methods),
-    automatic: automatic && hasConfiguredHomeCertificateForUrl(gateway.applicationUrl) ? automatic : null,
+    automatic: automatic && gateway.status === 'ready' && hasConfiguredHomeCertificateForUrl(gateway.applicationUrl) ? automatic : null,
   };
 }
 
@@ -78,8 +98,9 @@ type CertificateResponse = Readonly<{
   createdWith?: Uint8Array;
 }>;
 type CertificateOutcome =
-  | Readonly<{ kind: 'authenticated'; response: CertificateResponse }>
-  | Readonly<{ kind: 'restore' | 'cancelled' | 'declined' | 'destination_unavailable' | 'connection_unavailable' | 'refused' }>;
+  | Readonly<{ kind: 'authenticated'; response: CertificateResponse; runtime: TerminalAuthEnrollmentRuntime }>
+  | Readonly<{ kind: 'destination_unavailable'; gatewayUrl?: string }>
+  | Readonly<{ kind: 'restore' | 'cancelled' | 'declined' | 'connection_unavailable' | 'refused' }>;
 
 type CertificatePayload = Readonly<{ success?: unknown; error?: unknown; token?: unknown; pending?: unknown }>;
 async function readPayload(response: Response): Promise<CertificatePayload> {
@@ -95,46 +116,26 @@ function readRefusal(response: Response, payload: CertificatePayload): Certifica
   return { kind: response.status === 409 && payload.error === 'restore-required' ? 'restore' : 'refused' };
 }
 
-/**
- * The Home may have created the Account without its answer arriving. The new key is itself a way to sign in, so ask
- * with it; this never creates an Account. Without a `token` the Home has none for this key, or the person gave up. While the
- * Home cannot be reached the key is shown before the first question, because the person may close the terminal instead of answering.
- */
-async function signInWithUnansweredKey(secret: Uint8Array, home: Readonly<{
-  runtimeOrigin: string;
-  canonicalServerUrl: string;
-  serverIdentityId: string;
+export async function confirmCliCertificateAccountCreation(input: Readonly<{
+  keyed: boolean;
+  hosted: boolean;
   signal?: AbortSignal;
-}>): Promise<Readonly<{ token: string | null; keyShown: boolean }>> {
-  const { authenticateExistingAccountWithLegacySecret } = await import('@/cli/commands/auth/nativeEmail');
-  let keyShown = false;
-  for (;;) {
-    try {
-      const token = await runWithServerHttpBaseUrl(home.runtimeOrigin, () => authenticateExistingAccountWithLegacySecret({
-        secret, serverApiUrl: home.runtimeOrigin, serverIdentityId: home.serverIdentityId, canonicalServerUrl: home.canonicalServerUrl,
-        signal: home.signal,
-      }));
-      return { token, keyShown };
-    } catch (error) {
-      if (error instanceof Error && 'code' in error && error.code === 'account-not-found') return { token: null, keyShown };
-      if (!keyShown) {
-        console.log('The Home did not answer, so your Account may already exist. If it does, this key opens it:');
-        presentNewRecoveryKey(secret);
-        keyShown = true;
-      }
-      // A cancelled question is the same answer as no.
-      const again = await promptInput('Check again [Y/n]? ', { signal: home.signal })
-        .catch(() => 'n');
-      if (/^n(?:o)?$/iu.test(again.trim())) return { token: null, keyShown };
-    }
-  }
+  prompt?: typeof promptInput;
+}>): Promise<boolean> {
+  const terms = 'accept the Happier Terms of Service (https://docs.happier.dev/legal/terms)';
+  const question = input.keyed
+    ? `Create an Account for this certificate with end-to-end encryption${input.hosted ? ` and ${terms}` : ''}`
+    : `New here? This makes an Account without end-to-end encryption.${input.hosted ? ` To continue, ${terms}.` : ''}`;
+  const decision = await input.prompt?.(`${question} [y/N]? `, { signal: input.signal });
+  return decision !== undefined && /^y(?:es)?$/iu.test(decision.trim());
 }
 
 /** Runs once this computer is registered. The Account exists and its key was shown, so a failure never undoes the sign-in. */
-export async function finishCertificateAccountSetup(input: Readonly<{
+export async function finishCreatedHomeAccountSetup(input: Readonly<{
   token: string;
   secret: Uint8Array;
   runtimeOrigin: string;
+  redirect?: 'error';
   canonicalServerUrl: string;
   serverIdentityId: string;
   signal?: AbortSignal;
@@ -150,19 +151,33 @@ export async function finishCertificateAccountSetup(input: Readonly<{
 export async function signInWithCliHomeCertificate(input: Readonly<{
   method: CliHomeCertificateMethod;
   target: ResolvedHomeTarget;
-  runtime: TerminalAuthEnrollmentRuntime;
+  plan?: HomeCertificateTarget;
+  runtime?: TerminalAuthEnrollmentRuntime;
   canonicalServerUrl: string;
   serverId: string;
   serverIdentityId: string;
   automatic: boolean;
+  confirmGateway?: (applicationUrl: string) => Promise<boolean>;
   current: () => boolean;
   signal?: AbortSignal;
 }>): Promise<CertificateOutcome> {
-  const gateway = await resolveCliHomeCertificateTarget({
-    target: input.target, serverIdentityId: input.serverIdentityId, signal: input.signal,
-    verifiedEndpointUrl: input.runtime.carrier === 'https' ? input.runtime.runtimeOrigin : undefined,
+  const target = await resolveCliHomeCertificateTarget({
+    target: input.target, plan: input.plan, serverIdentityId: input.serverIdentityId, signal: input.signal,
+    verifiedEndpointUrl: input.runtime?.carrier === 'https' ? input.runtime.runtimeOrigin : undefined,
+    ...(!input.automatic && input.confirmGateway ? { confirmGateway: input.confirmGateway } : {}),
   });
-  if (!gateway || !input.current()) return { kind: 'destination_unavailable' };
+  if (target.status === 'unavailable') {
+    return { kind: 'destination_unavailable', ...(target.gatewayUrl ? { gatewayUrl: target.gatewayUrl } : {}) };
+  }
+  if (!input.current()) return { kind: 'destination_unavailable' };
+  const gateway = target.applicationUrl;
+  const runtime: TerminalAuthEnrollmentRuntime = input.runtime ?? {
+    runtimeOrigin: gateway,
+    carrier: 'https',
+    authenticatedCredentialDestination: { kind: 'https', applicationUrl: gateway },
+    featuresRedirect: 'error',
+  };
+  const { runtimeOrigin } = runtime;
   const post = (base: string, path: string, body: object, signal?: AbortSignal) =>
     fetchWithCredentialRedirectRefusal(`${base.replace(/\/+$/u, '')}${path}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal, redirect: 'error',
@@ -178,16 +193,29 @@ export async function signInWithCliHomeCertificate(input: Readonly<{
 
   const keyed = input.method === 'certificate-enroll';
   const proof = keyed ? createExternalAuthProof() : undefined;
-  const credentialKind = 'terminal';
+  const credentialKind = 'account';
+  // The wire only sends a credential kind when requesting a terminal sign-in.
   input.signal?.throwIfAborted();
-  const started = await postBeforeClaim(gateway, '/v1/auth/mtls', proof
-    ? { purpose: 'mtls_account_enrollment', proofHash: proof.proofHash, credentialKind }
-    : { credentialKind });
+  let started = await postBeforeClaim(gateway, '/v1/auth/mtls', proof
+    ? { purpose: 'mtls_account_enrollment', proofHash: proof.proofHash }
+    : {});
   if (!started) return { kind: 'connection_unavailable' };
-  const pending = await readPayload(started);
+  let pending = await readPayload(started);
+  if (!keyed && started.status === 403 && pending.error === 'keyed-authentication-required' && !input.automatic) {
+    input.signal?.throwIfAborted();
+    if (!input.current()) return { kind: 'cancelled' };
+    if (!await confirmCliCertificateAccountCreation({
+      keyed: false, hosted: false, signal: input.signal, prompt: promptInput,
+    })) return { kind: 'declined' };
+    input.signal?.throwIfAborted();
+    if (!input.current()) return { kind: 'cancelled' };
+    started = await postBeforeClaim(gateway, '/v1/auth/mtls', { provisionPlain: true });
+    if (!started) return { kind: 'connection_unavailable' };
+    pending = await readPayload(started);
+  }
   if (!started.ok) return readRefusal(started, pending);
   const existingToken = readToken(pending);
-  if (existingToken) return { kind: 'authenticated', response: {
+  if (existingToken) return { kind: 'authenticated', runtime, response: {
     token: existingToken, opened: { type: 'tokenOnly', authenticated: true },
   } };
   if (!proof || pending.success !== true || typeof pending.pending !== 'string' || !pending.pending) return { kind: 'refused' };
@@ -207,7 +235,7 @@ export async function signInWithCliHomeCertificate(input: Readonly<{
   if (!input.current()) return { kind: 'cancelled' };
   const code = pending.pending;
   const operation = createMtlsAccountEnrollmentContinuationV1(code);
-  const issued = await postBeforeClaim(input.runtime.runtimeOrigin, '/v1/auth/challenge', { continuation: operation });
+  const issued = await postBeforeClaim(runtimeOrigin, '/v1/auth/challenge', { continuation: operation });
   if (!issued) return { kind: 'connection_unavailable' };
   if (!issued.ok) return { kind: 'refused' };
   const challenge = KeyChallengeV2IssueResponseSchema.safeParse(await readPayload(issued));
@@ -215,7 +243,7 @@ export async function signInWithCliHomeCertificate(input: Readonly<{
   if (!challenge.success) return { kind: 'refused' };
   if (await readKeyChallengeRefusal({
     challenge: challenge.data, serverIdentityId: input.serverIdentityId,
-    serverUrl: input.canonicalServerUrl, endpointUrl: input.runtime.runtimeOrigin, signal: input.signal,
+    serverUrl: input.canonicalServerUrl, endpointUrl: runtimeOrigin, redirect: runtime.featuresRedirect, signal: input.signal,
   })) return { kind: 'destination_unavailable' };
 
   const secret = randomBytes(32);
@@ -235,8 +263,8 @@ export async function signInWithCliHomeCertificate(input: Readonly<{
     if (!input.current()) return { kind: 'cancelled' };
     // A sent claim can commit even if the terminal is cancelled. Read it and
     // show its recovery key before returning to the normal custody checks.
-    const answer = await post(input.runtime.runtimeOrigin, '/v1/auth/mtls/claim', {
-      purpose: operation.kind, code, proof: proof.proof, challengeId: challenge.data.challengeId, proofSuite: 'ed25519', credentialKind,
+    const answer = await post(runtimeOrigin, '/v1/auth/mtls/claim', {
+      purpose: operation.kind, code, proof: proof.proof, challengeId: challenge.data.challengeId, proofSuite: 'ed25519',
       publicKey: encodeBase64(signing.publicKey, 'base64'), signature: encodeBase64(signature, 'base64'),
       contentPublicKey: encodeBase64(contentPublicKey, 'base64'), contentPublicKeySig: encodeBase64(contentPublicKeySig, 'base64'),
       ...(hosted ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}),
@@ -250,9 +278,13 @@ export async function signInWithCliHomeCertificate(input: Readonly<{
       // A claim works once. A used code can mean this same request arrived twice and the first one created the Account.
       const spent = 'response' in answer && answer.response.status === 401 && answer.payload.error === 'invalid-code';
       if ('response' in answer && !answer.response.ok && answer.response.status < 500 && !spent) return readRefusal(answer.response, answer.payload);
-      ({ token, keyShown } = await signInWithUnansweredKey(secret, {
-        runtimeOrigin: input.runtime.runtimeOrigin, canonicalServerUrl: input.canonicalServerUrl,
-        serverIdentityId: input.serverIdentityId, signal: input.signal,
+      const { authenticateExistingAccountWithLegacySecret } = await import('@/cli/commands/auth/nativeEmail');
+      ({ signedIn: token, keyShown } = await signInWithUnansweredKey(secret, {
+        name: 'Home', signal: input.signal,
+        signIn: () => runWithServerHttpBaseUrl(runtimeOrigin, () => authenticateExistingAccountWithLegacySecret({
+          secret, serverApiUrl: runtimeOrigin, serverIdentityId: input.serverIdentityId, canonicalServerUrl: input.canonicalServerUrl,
+          signal: input.signal, credentialKind,
+        })),
       }));
       if (!token) {
         if ('failure' in answer) throw answer.failure;
@@ -262,7 +294,7 @@ export async function signInWithCliHomeCertificate(input: Readonly<{
     if (!keyShown) presentNewRecoveryKey(secret);
     const contentRoot = deriveAccountContentRootV2(secret);
     keepMachineKey = true;
-    return { kind: 'authenticated', response: { token,
+    return { kind: 'authenticated', runtime, response: { token,
       opened: { type: 'dataKey', key: machineKey, contentRoot, authenticated: true }, createdWith: new Uint8Array(secret),
     } };
   } finally {

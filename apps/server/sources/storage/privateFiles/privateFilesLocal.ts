@@ -70,7 +70,9 @@ async function ensureSafeParentDirectories(resolved: ResolvedPrivateFilePath): P
         current = join(current, part);
         const stats = await readOptionalPathStats(current);
         if (!stats) {
-            await mkdir(current);
+            await mkdir(current).catch((error: NodeJS.ErrnoException) => {
+                if (error.code !== "EEXIST") throw error;
+            });
             await assertSafeDirectory(current);
             continue;
         }
@@ -80,7 +82,7 @@ async function ensureSafeParentDirectories(resolved: ResolvedPrivateFilePath): P
     }
 }
 
-async function assertSafeExistingFile(resolved: ResolvedPrivateFilePath): Promise<void> {
+async function assertSafeExistingPath(resolved: ResolvedPrivateFilePath, kind: "file" | "directory"): Promise<void> {
     await assertSafeDirectory(resolved.root);
     let current = resolved.root;
     for (const [index, part] of resolved.parts.entries()) {
@@ -89,10 +91,8 @@ async function assertSafeExistingFile(resolved: ResolvedPrivateFilePath): Promis
         if (stats.isSymbolicLink()) {
             throw privateFilePathError();
         }
-        if (index < resolved.parts.length - 1 && !stats.isDirectory()) {
-            throw privateFilePathError();
-        }
-        if (index === resolved.parts.length - 1 && !stats.isFile()) {
+        const needsDirectory = index < resolved.parts.length - 1 || kind === "directory";
+        if (needsDirectory ? !stats.isDirectory() : !stats.isFile()) {
             throw privateFilePathError();
         }
     }
@@ -116,17 +116,26 @@ export function createLocalPrivateFilesBackend(options: LocalPrivateFilesBackend
         },
         async readPrivateFile(key) {
             const resolved = resolvePrivateFilePath(rootDir, key);
-            await assertSafeExistingFile(resolved);
+            await assertSafeExistingPath(resolved, "file");
             const data = await readFile(resolved.path);
             return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
         },
         async deletePrivateFile(key) {
             const resolved = resolvePrivateFilePath(rootDir, key);
-            await assertSafeExistingFile(resolved).catch((error: NodeJS.ErrnoException) => {
+            await assertSafeExistingPath(resolved, "file").catch((error: NodeJS.ErrnoException) => {
                 if (error.code === "ENOENT") return;
                 throw error;
             });
             await rm(resolved.path, { force: true });
+        },
+        async deletePrivateFileTree(key) {
+            const resolved = resolvePrivateFilePath(rootDir, key);
+            try {
+                await assertSafeExistingPath(resolved, "directory");
+                await rm(resolved.path, { recursive: true, force: true });
+            } catch (error) {
+                if (!(error && typeof error === "object" && "code" in error && error.code === "ENOENT")) throw error;
+            }
         },
     };
 }

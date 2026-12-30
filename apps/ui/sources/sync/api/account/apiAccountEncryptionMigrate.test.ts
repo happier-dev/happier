@@ -67,6 +67,8 @@ describe('migrateAccountEncryptionMode', () => {
   it.each([
     { status: 400, body: { error: 'invalid-params', reason: 'migration_inventory_changed' },
       code: 'migration_inventory_changed', messageKey: 'settingsAccount.encryptionInventoryChanged' },
+    { status: 400, body: { error: 'invalid-params', reason: 'broker_operation_unavailable' },
+      code: 'broker_operation_unavailable', messageKey: 'settingsAccount.encryptionCloudItemsBlock' },
     { status: 413, body: { error: 'migration_too_large' }, code: 'migration_too_large', messageKey: 'settingsAccount.encryptionRequestTooLarge' },
     { status: 400, body: { error: 'pets_not_empty' }, code: 'pets_not_empty', messageKey: 'settingsAccount.encryptionPetBlocks' },
     { status: 400, body: { error: 'artifacts_not_empty' }, code: 'artifacts_not_empty', messageKey: 'settingsAccount.encryptionInventoryChanged' },
@@ -74,10 +76,12 @@ describe('migrateAccountEncryptionMode', () => {
     { status: 403, body: { error: 'plaintext-only' }, code: 'plaintext-only', messageKey: 'settingsAccount.encryptionPlainOnlyHome' },
     { status: 400, body: { error: 'plugin_webhooks_pending' }, code: 'plugin_webhooks_pending', messageKey: 'settingsAccount.encryptionPluginWebhooksPending' },
   ] as const)('presents the typed $code refusal without losing its code or status', async ({ status, body, code, messageKey }) => {
-    fetchBoundary.mockResolvedValueOnce(jsonResponse(body, status));
+    const response = jsonResponse(body, status);
+    response.headers.set('x-request-id', 'migration-request');
+    fetchBoundary.mockResolvedValueOnce(response);
     await expect(migrateAccountEncryptionMode({ token: 't' }, PLAIN_REQUEST, { retry: 'none' }))
       .rejects.toSatisfy((error: unknown) => error instanceof HappyError && error.code === code
-        && error.status === status && error.message === t(messageKey));
+        && error.status === status && error.message === t(messageKey) && error.requestId === 'migration-request');
   });
 
   it('reads both plugin inventories and refuses a malformed Home response', async () => {

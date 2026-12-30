@@ -1,5 +1,5 @@
+import { projectSessionDiagnosticContentForRecipient } from '@/app/session/sessionTranscriptPublicationPolicy';
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
-import { decodeStoredSessionMessages } from "@/storage/sessionMessageContent";
 import { type Fastify } from "../../types";
 import { z } from "zod/mini";
 import { logPublicShareAccess, getUserAgent } from "@/app/share/accessLogger";
@@ -13,7 +13,7 @@ import { readOptionalPublicAuthDisposition } from "@/app/api/utils/optionalPubli
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { parseSessionMessageRole } from "@/app/session/messageRole/resolveSessionMessageRole";
 import {
-    buildShareableSessionMessagePublicationWhere,
+    readPublicLinkSessionMessagePage,
     isSessionTranscriptShareable,
     projectSessionTranscriptPublicationPreview,
     SESSION_TRANSCRIPT_PUBLICATION_SELECT,
@@ -473,30 +473,25 @@ export function registerPublicShareReadRoutes(app: Fastify): void {
                 }
             }
 
-            const fetchedMessages = await tx.sessionMessage.findMany({
-                where: buildShareableSessionMessagePublicationWhere({
-                    where: {
-                        sessionId: publicShare.sessionId,
-                        sidechainId: null,
-                        ...(beforeSeq === undefined ? {} : { seq: { lt: beforeSeq } }),
+            const { messages, hasMore } = await readPublicLinkSessionMessagePage({
+                sessionId: publicShare.sessionId,
+                publication: session,
+                limit,
+                beforeSeq,
+                readRows: query => tx.sessionMessage.findMany({
+                    ...query,
+                    select: {
+                        contentBytes: true,
+                        id: true,
+                        seq: true,
+                        localId: true,
+                        messageRole: true,
+                        content: true,
+                        createdAt: true,
+                        updatedAt: true,
                     },
-                    publication: session,
                 }),
-                orderBy: { seq: 'desc' },
-                // One extra row so `hasMore` is observed rather than guessed.
-                take: limit + 1,
-                select: { contentBytes: true,
-                    id: true,
-                    seq: true,
-                    localId: true,
-                    messageRole: true,
-                    content: true,
-                    createdAt: true,
-                    updatedAt: true
-                }
-            }).then(row => decodeStoredSessionMessages(row));
-            const hasMore = fetchedMessages.length > limit;
-            const messages = hasMore ? fetchedMessages.slice(0, limit) : fetchedMessages;
+            });
             if (!publicShareMessagesMatchSessionMode(messages, sessionEncryptionMode)) return { error: 'Public share not found or expired' };
             return {
                 success: true,
@@ -529,7 +524,7 @@ export function registerPublicShareReadRoutes(app: Fastify): void {
                     id: v.id,
                     seq: v.seq,
                     ...(messageRole ? { messageRole } : {}),
-                    content: v.content,
+                    content: projectSessionDiagnosticContentForRecipient(v.content, false),
                     localId: v.localId,
                     createdAt: v.createdAt.getTime(),
                     updatedAt: v.updatedAt.getTime()

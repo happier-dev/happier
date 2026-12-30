@@ -96,7 +96,7 @@ export function MachinePresetsIndex() {
       const sandboxes = projectSandboxPresetHostCounts(group.machines);
       for (const preset of presetInventory.presetsByServerId?.[group.serverId] ?? []) {
         const count = (cloud.get(preset.id)?.allocated ?? 0) + (sandboxes.counts.get(preset.id) ?? 0);
-        if (count > 0 || (managedSettled && sandboxes.complete)) result.set(machinePresetCollectionRowKey({ serverId: group.serverId, presetId: preset.id }), count);
+        if (count > 0 || (group.status === 'idle' && managedSettled && sandboxes.complete)) result.set(machinePresetCollectionRowKey({ serverId: group.serverId, presetId: preset.id }), count);
       }
     }
     return result;

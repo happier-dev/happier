@@ -45,6 +45,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
+import { RepositoryWorkflowFileReview } from '@/components/workflows/presentation/RepositoryWorkflowFileReview';
 import { DiffViewer } from '@/components/ui/code/diff/DiffViewer';
 import { useServerScopedMachineLabel, useSessionSelector } from '@/sync/store/hooks';
 import { SESSION_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -76,6 +77,7 @@ import { ComputerActionApprovalCard, describeComputerActionApproval, type Comput
 import { ComputerApprovalCapture } from './ComputerApprovalCapture';
 import { describeDeploymentFolderReviewFiles, NamedMachines, readDeploymentReviewMachineIds } from './DeploymentReviewApprovalFacts';
 import { DeploymentRequestFacts, readDeploymentRequest } from './DeploymentRequestFacts';
+import { readPlatformDeploySubject } from '@/components/projects/deployments/deploymentSetupDeployReview';
 import { ProjectCommandApprovalFacts, readProjectCommandApproval } from './ProjectCommandApprovalFacts';
 import { ReviewApplyCoverageFact } from './ReviewApplyCoverageFact';
 import { describeApprovalRequestFields, resolveApprovalVisualPreview } from './approvalFieldValues';
@@ -140,6 +142,7 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
     ? PluginSessionHookInstallPreparedInputV1Schema.safeParse(actionArgs).data?.installPreview
     : undefined, [actionId, actionArgs]);
   const deploymentRequest = React.useMemo(() => readDeploymentRequest(request), [request]);
+  const platformRevision = readPlatformDeploySubject(request)?.revision;
   const deployment = deploymentRequest?.kind === 'review' ? deploymentRequest.approval : null;
   const template = React.useMemo(() => readDeploymentTemplateApprovalReview(preview), [preview]);
   const generatedSecretRecipients = React.useMemo(() => readGeneratedSecretRecipients(actionArgs), [actionArgs]);
@@ -186,14 +189,7 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
   return <>
     {botRelease ? <BotTemplatePreview content={botRelease.content} /> : null}
     {hasSourceMove ? <ProjectSourceMoveFacts review={sourceMove} serverId={serverId} /> : null}
-    {repositoryReview ? <ItemGroup title={t('workflows.destination.repository.title')}>
-      {repositoryReview.files.map(file => <React.Fragment key={file.workflow}>
-        <Item title={file.path} subtitle={t(`workflows.destination.repository.${file.consent}`)} />
-        <SectionContentRow continuesRow>
-          <CodeBlockView code={file.yaml} language="yaml" wrap showCopyButton />
-        </SectionContentRow>
-      </React.Fragment>)}
-    </ItemGroup> : null}
+    {repositoryReview ? <RepositoryWorkflowFileReview files={repositoryReview.files} /> : null}
     <ApprovalPreviewFacts request={request} preview={preview} serverId={serverId} />
     {storeCancellations?.length ? <AttentionBanner testID={`${testID}.store-cancellation-warning`}
       title={t('settingsAccount.storeCancellationBillingContinues')} /> : null}
@@ -221,6 +217,9 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
     {visual ? <ApprovalVisualPreview preview={visual} artifactId={props.artifactId ?? testID} serverId={serverId} testID={`${testID}.visual`} /> : null}
     {deploymentRequest ? <DeploymentRequestFacts reading={deploymentRequest} request={request} serverId={serverId}
       technical={props.technical} testID={testID} decided={props.decided} /> : null}
+    {platformRevision?.kind === 'folder' ? <ItemGroup header="none">
+      <DeploymentFolderFileRows folder={platformRevision} testID={testID} />
+    </ItemGroup> : null}
     {domainSetup?.length ? <ItemGroup title={t('projects.deployments.review.domainSetupTitle')}>
       {domainSetup.map(machine => <DomainSetupMachineRow key={machine.machineId} machine={machine}
         serverId={serverId} testID={`${testID}.domain-setup.${machine.machineId}`} />)}
@@ -390,6 +389,16 @@ export function deploymentCreationNextSteps(plan: DeploymentCreationReviewPlan):
   ];
 }
 
+function DeploymentFolderFileRows({ folder, testID }: Readonly<{
+  folder: Parameters<typeof describeDeploymentFolderReviewFiles>[0];
+  testID: string;
+}>) {
+  return describeDeploymentFolderReviewFiles(folder).map((row) => row.names?.length
+    ? <Item key={row.key} testID={`${testID}.${row.key}`} title={row.label} accessoryLayout="stacked" showChevron={false}
+        rightElement={<FieldValue value={row.value} names={row.names} namesDisclosure={row.namesDisclosure} />} />
+    : <Item key={row.key} testID={`${testID}.${row.key}`} mode="info" title={row.label} subtitle={row.value} />);
+}
+
 /**
  * Both prepared drafts and carried reviews show the resolver's exact frozen defaults. A stepped draft also passes
  * its plan, and the defaults then read as the review's groups: what Happier creates, how it deploys, what happens next.
@@ -417,10 +426,7 @@ export function DeploymentCreationReviewFacts(props: Readonly<{
   const copyIncluded = (review.copy?.included ?? []).filter(value => !(value.startsWith('retainPreviousDeployments:copy')
     && review.creationDefaults.values.retainPreviousDeployments !== undefined));
   // What is left out reads as the same names the Deploy review lists, collapsed past a handful by the shared value.
-  const folderRows = review.folder ? describeDeploymentFolderReviewFiles(review.folder).map((row) => 'names' in row
-    ? <Item key={row.key} testID={`${testID}.${row.key}`} title={row.label} accessoryLayout="stacked" showChevron={false}
-        rightElement={<FieldValue value={row.value} names={row.names} />} />
-    : <Item key={row.key} testID={`${testID}.${row.key}`} mode="info" title={row.label} subtitle={row.value} />) : null;
+  const folderRows = review.folder ? <DeploymentFolderFileRows folder={review.folder} testID={testID} /> : null;
   return <>
     {plan || newProjectName ? <ItemGroup testID={`${testID}.creates`} title={t('newApp.deploy.plan.createsTitle')}>
       {newProjectName ? <Item testID={`${testID}.creates.project`} mode="info" icon={<Icon name="folder" />}

@@ -113,6 +113,7 @@ export function applySessionModePermissionCeiling(
   permissionMode: PermissionMode,
   sessionModeKind: SessionModeKind | null | undefined,
 ): PermissionMode {
+  if (sessionModeKind === 'plan' && permissionMode !== 'read-only') return 'plan';
   if (sessionModeKind !== 'ask-first') return permissionMode;
   const resolved = resolveEffectivePermissionMode({ currentMode: permissionMode, admittedPermissionCeiling: 'default' });
   return resolved.ok ? resolved.effectiveMode : permissionMode;

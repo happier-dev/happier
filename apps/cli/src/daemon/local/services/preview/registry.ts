@@ -168,10 +168,14 @@ export function unregisterLocalServicePreview(
     return { ok: true };
 }
 
+export function listLocalServicePreviewRows(registry: LocalServicePreviewRegistry) {
+    return [...registry.previewsById.values()].filter(preview => !preview.occurrence?.ended);
+}
+
 export function listLocalServicePreviewResources(
     registry: LocalServicePreviewRegistry,
 ): readonly LocalServicePreviewResourceV1[] {
-    return [...registry.previewsById.values()].filter(preview => !preview.occurrence?.ended).map(preview => preview.resource);
+    return listLocalServicePreviewRows(registry).map(preview => preview.resource);
 }
 
 export function previewIdForInventoryEntry(accountId: string, machineId: string, sessionId: string | undefined, entryId: string): string {

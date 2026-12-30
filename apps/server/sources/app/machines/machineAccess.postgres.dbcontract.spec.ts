@@ -1,5 +1,5 @@
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import tweetnacl from 'tweetnacl';
@@ -14,7 +14,13 @@ import { createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding, se
 import { acquireMachineAccessPublicationLocksInTx, readMachineRecipientCensusInTx, resolveMachineAdmissionInTx, resolveMachineAdmissionsInTx } from './machineAccess';
 import { observePrismaReads } from '@/testkit/observePrismaReads';
 import { readArtifactRecipientCensusInTx, commitArtifactRecipientKeyEnvelopesInTx, readArtifactHeaderForCallerInTx } from '@/app/artifacts/artifactAccessService';
-import { removeTeamMemberForActorInTx } from '@/app/teams/memberships/memberAdministration';
+import { reactivateTeamMemberForActorInTx, removeTeamMemberForActorInTx, suspendTeamMemberForActorInTx } from '@/app/teams/memberships/memberAdministration';
+import { addTeamGroupMemberForActorInTx, removeTeamGroupMemberForActorInTx } from '@/app/teams/groups/groupService';
+import { accessSessionSecretGrantsInTx, readSessionProjectSelectionInTx } from '@/app/session/secretGrants/sessionSecretGrants';
+import { setAccountStatusInTx } from '@/app/home/governance/accountLifecycle';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { mutateProjectAccountRows } from '@/app/projects/projectAccountRowService';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 
 async function fixture() {
     const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -131,6 +137,136 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
         expect(await db.artifactKeyEnvelope.count({ where: { artifactId: artifact.id, recipientAccountId: recipient.id } })).toBe(0);
         expect(await inTx(tx => readArtifactHeaderForCallerInTx(tx, { ...actor, actorAccountId: recipient.id })))
             .toEqual({ ok: false, error: 'artifact_not_found' });
+    });
+
+    it.each([
+        ['group removal', 'save first'],
+        ['group removal', 'withdrawal first'],
+        ['Team suspension', 'save first'],
+        ['Team suspension', 'withdrawal first'],
+        ['Home Account suspension', 'save first'],
+        ['Home Account suspension', 'withdrawal first'],
+    ] as const)('clears the private Session Project after %s and regrant (%s)', async (loss, order) => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain',
+            ...(loss === 'Home Account suspension' ? { homeRole: 'owner' } : {}),
+        } });
+        const member = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Project access withdrawal' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
+        const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: member.id, role: 'member' } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel('Machine users') } });
+        const groupActor = { teamId: team.id, actorAccountId: owner.id, groupId: group.id, accountId: member.id };
+        const memberActor = { teamId: team.id, actorAccountId: owner.id, membershipId: membership.id };
+        const addToGroup = (tx: Tx) => addTeamGroupMemberForActorInTx(tx, { ...groupActor, historyAccess: 'from_membership' });
+        expect(await inTx(addToGroup)).toMatchObject({ ok: true, value: { status: 'added' } });
+
+        const homeId = await getOrCreateServerIdentityId();
+        const machineData = {
+            metadata: encodePlainMachineStoredContent({ host: 'shared', platform: 'linux', happyCliVersion: 'test',
+                homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+        };
+        const firstMachine = await db.machine.create({ data: {
+            ...machineData, id: randomUUID(), accountId: member.id, installationId: randomUUID(),
+        } });
+        const machineId = randomUUID();
+        const installationId = randomUUID();
+        await db.machine.create({ data: { ...machineData, id: machineId, accountId: owner.id, installationId,
+            installationPublicKey: Buffer.from(tweetnacl.sign.keyPair().publicKey),
+            installationXWingPublicKey: Buffer.from((await createXWingDraft11Recipient(randomBytes(32))).publicKey),
+        } });
+        await db.machineGrant.create({ data: {
+            ...(loss === 'group removal' ? { principalKind: 'group', teamGroupId: group.id }
+                : { principalKind: 'team', teamId: team.id }),
+            machineId, accessLevel: 'view', createdByAccountId: owner.id,
+        } });
+        const { id: sessionId } = await db.session.create({ data: { accountId: member.id, tag: randomUUID(),
+            encryptionMode: 'plain', metadata: '{}' } });
+        await db.session.update({ where: { id: sessionId }, data: {
+            runtimeMachineTarget: { homeId, sessionId, machineId, installationId, accountId: member.id },
+        } });
+        await db.accessKey.createMany({ data: [firstMachine.id, machineId].map(id => ({
+            accountId: member.id, sessionId, machineId: id, data: 'session-machine-binding',
+        })) });
+
+        const project = { kind: 'workspace-ref', serverId: 'home-profile', id: randomUUID() } as const;
+        const graph = { kind: 'relationship-graph' } as const;
+        expect(await mutateProjectAccountRows({ accountId: member.id, request: {
+            topologyChange: true, expectedRefs: [], mutations: [
+                { key: graph, expectedRevision: 'absent', content: { t: 'plain', v: { key: graph, value: { relationships: [] } } } },
+                { key: project, expectedRevision: 'absent', content: { t: 'plain', v: { key: project,
+                    value: { id: project.id, serverId: project.serverId, machineId, rootPath: '/project', createdAtMs: 1 } } } },
+            ],
+        } })).toMatchObject({ status: 'updated' });
+        const target = { sessionId, machineId, installationId };
+        const save = (tx: Tx) => accessSessionSecretGrantsInTx(tx, { accountId: member.id, presentUserIssuer: true }, {
+            operation: 'set', ...target, project, grants: [
+                { v: 1, kind: 'session', ...target, credential: { kind: 'startProject', workspaceRef: project }, sealedContent: 'sealed-project' },
+            ],
+        });
+        const setHomeStatus = (tx: Tx, status: 'active' | 'suspended') => setAccountStatusInTx(tx, {
+            actorAccountId: owner.id, targetAccountId: member.id, status, authority: 'home_administration',
+        });
+        const withdraw = (tx: Tx) => loss === 'group removal'
+            ? removeTeamGroupMemberForActorInTx(tx, groupActor)
+            : suspendTeamMemberForActorInTx(tx, memberActor);
+        const selection = () => inTx(async tx => {
+            const selected = await readSessionProjectSelectionInTx(tx, { accountId: member.id, sessionId });
+            return selected && { machineId: selected.machineId, installationId: selected.installationId,
+                hasProject: selected.hasProject, workspaceRef: selected.workspaceRef };
+        });
+        expect(await selection()).toMatchObject({ machineId, installationId, hasProject: false, workspaceRef: null });
+
+        const saveFirst = order === 'save first';
+        let saveResult: Awaited<ReturnType<typeof save>> | undefined;
+        const operations = [
+            async (tx: Tx) => { saveResult = await save(tx); },
+            async (tx: Tx) => {
+                if (loss === 'Home Account suspension') {
+                    expect(await setHomeStatus(tx, 'suspended')).toEqual({ status: 'applied' });
+                } else {
+                    expect(await withdraw(tx)).toMatchObject({ ok: true, value: { status: loss === 'group removal' ? 'removed' : 'suspended' } });
+                }
+            },
+        ] as const;
+        const [first, second] = saveFirst ? operations : [operations[1], operations[0]] as const;
+        let peer: Promise<void> | undefined;
+        let peerPid: number | undefined;
+        let peerSettled = false;
+        try {
+            await inTx(async tx => {
+                const [{ pid }] = await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
+                await first(tx);
+                // Keep the first write uncommitted until the second transaction finishes or PostgreSQL
+                // confirms it is waiting on the first. A write that slips through is part of the test.
+                peer = inTx(async other => {
+                    [{ pid: peerPid }] = await other.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
+                    await second(other);
+                }, { isolationLevel: 'ReadCommitted' }).finally(() => { peerSettled = true; });
+                void peer.catch(() => undefined);
+                while (!peerSettled) {
+                    const [{ blocked }] = await db.$queryRaw<Array<{ blocked: boolean }>>`
+                        SELECT ${pid} = ANY(pg_blocking_pids(COALESCE(${peerPid ?? null}::int, 0))) AS blocked`;
+                    if (blocked) break;
+                }
+            }, { isolationLevel: 'ReadCommitted' });
+        } finally {
+            await peer;
+        }
+
+        expect(await selection()).toBeNull();
+        if (loss === 'Home Account suspension') {
+            if (!saveFirst) expect(saveResult).toEqual({ ok: false, error: 'machine_unavailable' });
+            expect(await inTx(tx => setHomeStatus(tx, 'active'))).toEqual({ status: 'applied' });
+        } else {
+            expect(await inTx(async tx => loss === 'group removal'
+                ? addToGroup(tx)
+                : reactivateTeamMemberForActorInTx(tx, memberActor))).toMatchObject({ ok: true });
+        }
+        expect(await selection()).toMatchObject({ machineId, installationId, hasProject: false, workspaceRef: null });
+        if (saveFirst) expect(saveResult).toMatchObject({ ok: true });
+        expect(await inTx(save)).toMatchObject({ ok: true });
+        expect(await selection()).toMatchObject({ machineId, installationId, hasProject: true, workspaceRef: project });
     });
 
     it('admits owned Machines without waiting for the unrelated foreign-grant graph', async () => {

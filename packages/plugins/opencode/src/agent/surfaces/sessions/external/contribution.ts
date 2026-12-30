@@ -1,3 +1,4 @@
+import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import type {
   AgentExternalSessionCandidate,
   AgentExternalSessionLinkData,
@@ -16,6 +17,7 @@ import type {
 import {
   createAgentExternalSessionsProducerOverflowFailure,
   getAgentExternalSessionsInvocationFailure,
+  isAgentExternalSessionsFailureCode,
   isAgentExternalSessionsResultWithinByteBudget,
 } from '@happier-dev/plugin-sdk/sessions/external';
 import {
@@ -26,7 +28,7 @@ import {
 import type { OpenCodeServerDialect } from '../../../runtime/server/dialect.js';
 import {
   createOpenCodeExternalSessionClient,
-  OpenCodeExternalSessionHttpError,
+  OpenCodeExternalSessionNotFoundError,
   type OpenCodeExternalSessionSource,
   projectOpenCodeExternalSessionSource,
   validateOpenCodeExternalSessionsSource,
@@ -305,17 +307,7 @@ async function canonicalizeMissingOpenCodeDirectory(params: Readonly<{
   });
 }
 
-/**
- * Which OpenCode surface this call's reads must speak, from the host-stamped
- * execution authority every External Sessions invocation carries.
- *
- * It is the same question, asked of the same owner, as the readiness route of the
- * server the host declares for this source — so a browse-owned `opencode2`
- * server is declared healthy on `/api/health` and then read over `/api/*`. The
- * two resolutions are independent calls because the host owns the declaration
- * boundary, but they read one deterministic fact: where the OpenCode system tool
- * resolves for this Agent.
- */
+/** Select request routes from the server serving this invocation. */
 async function resolveRequestDialect(
   source: OpenCodeExternalSessionSource,
   invocation: AgentExternalSessionsInvocation,
@@ -332,12 +324,12 @@ function operationFailure(
   error: unknown,
   fallbackMessage: string,
 ): AgentExternalSessionsResult<never> {
-  return invocationFailure(invocation)
-    ?? failed(
-      'agent_unavailable',
-      error instanceof Error ? error.message : fallbackMessage,
-      true,
-    );
+  const refusal = invocationFailure(invocation);
+  if (refusal) return refusal;
+  if (isPluginError(error) && isAgentExternalSessionsFailureCode(error.code)) {
+    return failed(error.code, error.message, error.retryable);
+  }
+  return failed('agent_unavailable', error instanceof Error ? error.message : fallbackMessage, true);
 }
 
 /**
@@ -389,7 +381,7 @@ export function createOpenCodeExternalSessionsContribution(params: Readonly<{
               if (asRecord(row)?.id !== remoteSessionId) throw new Error('OpenCode returned different session metadata.');
               return true;
             }, (error: unknown) => {
-              if (error instanceof OpenCodeExternalSessionHttpError && error.status === 404) return false;
+              if (error instanceof OpenCodeExternalSessionNotFoundError) return false;
               throw error;
             });
             return { remoteSessionId, exists, paths: null, sizeBytes: null, subagentTranscripts: null, mtimeMs: null };
@@ -500,7 +492,7 @@ export function createOpenCodeExternalSessionsContribution(params: Readonly<{
             await client.dispose().catch(() => undefined);
           }
         } catch (error) {
-          if (error instanceof OpenCodeExternalSessionHttpError && error.status === 404) {
+          if (error instanceof OpenCodeExternalSessionNotFoundError) {
             return failed('candidate_not_found', 'The native OpenCode Session was not found.');
           }
           return operationFailure(request, error, 'OpenCode database session metadata is unavailable.');
@@ -594,6 +586,9 @@ export function createOpenCodeExternalSessionsContribution(params: Readonly<{
           'OpenCode transcript result byte budget cannot fit the page envelope.',
         );
       } catch (error) {
+        if (error instanceof OpenCodeExternalSessionNotFoundError) {
+          return invocationFailure(request) ?? failed('candidate_not_found', 'The native OpenCode Session was not found.');
+        }
         return operationFailure(request, error, 'OpenCode external-session transcript operation failed.');
       }
     },
@@ -627,7 +622,9 @@ export function createOpenCodeExternalSessionsContribution(params: Readonly<{
         );
       } catch (error) {
         const after = invocationFailure(request);
-        return after ?? ok({ outcome: 'read_failed' });
+        return after ?? ok({
+          outcome: error instanceof OpenCodeExternalSessionNotFoundError ? 'source_unavailable' : 'read_failed',
+        });
       }
     },
   });

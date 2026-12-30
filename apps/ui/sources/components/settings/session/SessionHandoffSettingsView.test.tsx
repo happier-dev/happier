@@ -2,7 +2,9 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderSettingsView } from '@/dev/testkit/harness/settingsViewHarness';
-import { standardCleanup } from '@/dev/testkit';
+import { createDeferred, standardCleanup } from '@/dev/testkit';
+import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { readSettingWithPreview } from '@/sync/store/settingsPreview';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -122,6 +124,49 @@ describe('SessionHandoffSettingsView', () => {
         expect(advanced?.props.expanded).toBe(true);
         expect(screen.findAll((node) => String(node.type) === 'TextInput'
             && node.props?.accessibilityLabel === 'settingsSession.handoff.includeIgnoredMode.globsTitle')).toHaveLength(1);
+    });
+
+    it('keeps refused glob edits for retry and shows the normalized patterns after saving', async () => {
+        const serverId = account.serverId;
+        if (!serverId) throw new Error('Expected mounted Account settings');
+        const firstWrite = createDeferred<void>();
+        const refuse = createDeferred<void>();
+        let attempts = 0;
+        account.home.answer(serverId, 'POST /v2/account/settings', { select: async input => {
+            const mutation = AccountSettingsV2UpdateRequestSchema.parse(input);
+            if (++attempts === 1) {
+                firstWrite.resolve();
+                await refuse.promise;
+                return { status: 403, body: { error: 'forbidden' } };
+            }
+            const version = mutation.expectedVersion + 1;
+            account.home.answer(serverId, 'GET /v2/account/settings', { body: { version, content: mutation.content } });
+            return { body: { success: true, version } };
+        } });
+        const { default: View } = await import('./SessionHandoffSettingsView');
+        const screen = await renderSettingsView(<View />);
+        const field = () => screen.findAll((node) => String(node.type) === 'TextInput'
+            && node.props?.accessibilityLabel === 'settingsSession.handoff.includeIgnoredMode.globsTitle')[0];
+        const draft = 'dist/**,   .env.local';
+        const patterns = ['dist/**', '.env.local'];
+        const preview = () => readSettingWithPreview('sessionHandoffDefaultsV1').ignoredIncludeGlobs;
+        const persisted = () => storage.getState().settings.sessionHandoffDefaultsV1.ignoredIncludeGlobs;
+
+        try {
+            await act(async () => { field().props.onChangeText(draft); });
+            await act(async () => { field().props.onBlur(); await firstWrite.promise; });
+            expect(preview()).toEqual(patterns);
+            expect(persisted()).toEqual([]);
+        } finally {
+            await act(async () => { refuse.resolve(); });
+        }
+        await vi.waitFor(() => expect(preview()).toEqual([]));
+        expect(field().props.value).toBe(draft);
+
+        await act(async () => { field().props.onBlur(); });
+        await vi.waitFor(() => expect(persisted()).toEqual(patterns));
+        expect(field().props.value).toBe('dist/**, .env.local');
+        expect(attempts).toBe(2);
     });
 
     it('shows the stored patterns again when they change elsewhere while the page is open', async () => {

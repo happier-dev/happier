@@ -2649,14 +2649,14 @@ describe('external session operation record store integrity', () => {
       },
     )).rejects.toMatchObject({
       name: 'ExternalSessionOperationRecordAdmissionError',
-      reason: 'conflicting_operation',
+      reason: 'session_operation_active',
     });
     await expect(writeExternalSessionOperationRecord(
       activeServerDir,
       nextRecord,
     )).rejects.toMatchObject({
       name: 'ExternalSessionOperationRecordAdmissionError',
-      reason: 'conflicting_operation',
+      reason: 'session_operation_active',
     });
     await expect(readExternalSessionOperationRecord(
       activeServerDir,

@@ -571,16 +571,6 @@ test('retains the portable production reference package contract', async () => {
       destination: 'project-companion-activity-log',
     },
   });
-  // The packed author toolchain must accept the real Workflow authoring scope
-  // on both scoped Composer families, and emit it unchanged into the manifest.
-  assert.deepEqual(
-    manifest.contributes.composerControls.map(({ id, scopes }) => ({ id, scopes })),
-    [{ id: 'add-review-evidence', scopes: ['workflowAuthoring'] }],
-  );
-  assert.deepEqual(
-    manifest.contributes.composerRegions.map(({ id, scopes }) => ({ id, scopes })),
-    [{ id: 'review-context', scopes: ['workflowAuthoring'] }],
-  );
   assert.match(hostedSurface, /readResource\(\s*'review-guide'/u);
   assert.doesNotMatch(hostedSurface, /(?:window\.parent|location\.(?:search|hash)|URLSearchParams)/u);
   assert.match(

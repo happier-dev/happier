@@ -12,6 +12,8 @@ import { createActionExecuteFailureError } from './actionExecutionResult.js';
 import type { ActionExecutorDeps } from './executor/types.js';
 import type { ActionOperationSnapshotV1 } from './operations/v1.js';
 import { createRpcCallError, RPC_ERROR_CODES } from '../rpc/errors.js';
+import { encodeBase64 } from '../crypto/base64.js';
+import { sealSessionMessageDataKeyBundle } from '../crypto/sessionDataKeyBundleWebCrypto.js';
 
 type Delivery = NonNullable<ActionExecutorDeps['sessionSendMessage']>;
 type DeliveryArgs = Parameters<Delivery>[0];
@@ -38,6 +40,7 @@ async function askAndDecide(
     checkSettlement?: 'interrupted' | 'cancelled';
     /** The asking computer delivers its own answer; this is the Home's route to it, which may refuse by throwing. */
     reachComputer?: () => void;
+    publicationWithoutReceipt?: true | 'afterPublishing';
     /** The deciding person's page, which goes away while the approved work runs. */
     decidingPage?: AbortController;
   }>,
@@ -98,11 +101,16 @@ async function askAndDecide(
   } satisfies Partial<ActionExecutorDeps>;
   const computer = createActionExecutor(deps);
   const currentAccount = { accountId: 'account', serverId: 'home', serverIdentityId: 'home' };
-  const executor = options.reachComputer ? createActionExecutor({ ...deps,
+  const executor = options.reachComputer || options.publicationWithoutReceipt ? createActionExecutor({ ...deps,
     approvalRequestOutcomePublication: async ({ artifactId, context }) => {
-      options.reachComputer!();
-      return await computer.replayApprovedApprovalRequest({ artifactId, currentAccount,
+      options.reachComputer?.();
+      if (options.publicationWithoutReceipt === true) return { ok: true, result: { status: stored?.status } };
+      const publication = await computer.replayApprovedApprovalRequest({ artifactId, currentAccount,
         callerAuthority: context.authority === 'present_user' ? 'present_user' : 'account_automation' });
+      if (options.publicationWithoutReceipt === 'afterPublishing' && publication.ok) {
+        return { ok: true, result: { status: stored?.status } };
+      }
+      return publication;
     } }) : computer;
   expect(
     await executor.execute(
@@ -162,7 +170,10 @@ async function askAndDecide(
   /** The same repeat on the deciding device, without a person. */
   const replayFromDevice = () => executor.replayApprovedApprovalRequest({
     artifactId: 'title-proposal', callerAuthority: 'account_automation', currentAccount });
-  return { decide, effects, deliveries, updates, refresh, replay, replayFromDevice, read: () => stored };
+  /** What the asking computer does when its Account feed names the finished request; nobody asks for it. */
+  const feedPass = () => computer.replayApprovedApprovalRequest({
+    artifactId: 'title-proposal', currentAccount, publishRecordedResultForMachineId: 'machine' });
+  return { decide, effects, deliveries, updates, refresh, replay, replayFromDevice, feedPass, read: () => stored };
 }
 
 describe('approval result delivery is a receipt beside the run record', () => {
@@ -328,6 +339,62 @@ describe('approval result delivery is a receipt beside the run record', () => {
     expect(flow.effects).toEqual(['origin-session']);
   });
 
+  it.each([
+    { receipt: 'a refusal because the route was away', sends: 2, first: async () => ({
+      ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' }) },
+    { receipt: 'an unknown outcome', sends: 1, first: async () => { throw new Error('socket closed after dispatch'); } },
+    { receipt: 'a refusal of the message itself', sends: 1, first: async () => ({
+      ok: false, errorCode: 'session_input_target_unavailable', error: 'session_input_target_unavailable',
+      failureCause: { phase: 'session.message.input_schema', errorClass: 'Error', errorCode: null, httpStatus: null } }) },
+    { receipt: 'an archived Session', sends: 1, first: async () => ({ status: 'rejected', code: 'session_input_archived' }) },
+  ] as const)('lets the asking computer repeat $receipt: $sends sends in all', async ({ first, sends }) => {
+    let attempts = 0;
+    const flow = await askAndDecide({ deliver: async ({ localId }) =>
+      ++attempts === 1 ? await first() : { status: 'accepted', localId: localId! } });
+    await flow.decide();
+    const refused = flow.read()!.v === 2 ? ApprovalRequestV2Schema.parse(flow.read()).delivery : undefined;
+    expect(refused?.status).toMatch(/^(rejected|outcomeUnknown)$/u);
+    for (let pass = 0; pass < 2; pass++) await flow.feedPass();
+    expect(flow.deliveries.map(({ localId }) => localId)).toEqual(Array(sends).fill('approval-result:title-proposal'));
+    expect(flow.read()).toMatchObject({ status: 'executed', delivery: sends === 2 ? { status: 'accepted' } : refused });
+    expect(flow.effects).toEqual(['origin-session']);
+  });
+
+  it.each([['approve', 'executed'], ['reject', 'rejected']] as const)(
+    'sends the %s result once when the computer acknowledges the decision without a delivery receipt',
+    async (decision, status) => {
+      const localId = 'approval-result:title-proposal';
+      const delivery = { status: 'accepted', localId } as const;
+      const flow = await askAndDecide({ decision, publicationWithoutReceipt: true, deliver: async () => delivery });
+      expect(await flow.decide()).toMatchObject({ ok: true, result: { status, delivery } });
+      expect(flow.read()).toMatchObject({ status, delivery });
+      expect(await flow.decide()).toMatchObject({ ok: true, result: { status, delivery } });
+      expect(flow.deliveries).toMatchObject([{ sessionId: 'origin-session', localId }]);
+    },
+  );
+
+  it('keeps one encrypted result when the computer sends before acknowledging without a receipt', async () => {
+    const key = crypto.getRandomValues(new Uint8Array(32));
+    const attemptedCiphertexts: string[] = [];
+    const admitted = new Map<string, string>();
+    const flow = await askAndDecide({
+      decision: 'reject',
+      publicationWithoutReceipt: 'afterPublishing',
+      deliver: async ({ localId, message }) => {
+        if (!localId) throw new Error('Approval result reached Pending without a local ID');
+        const ciphertext = encodeBase64(await sealSessionMessageDataKeyBundle(message, key), 'base64');
+        attemptedCiphertexts.push(ciphertext);
+        // Home's Pending transport rejects different bytes at the same input identity.
+        if (admitted.has(localId)) return { status: 'rejected', code: 'session_input_idempotency_conflict' };
+        admitted.set(localId, ciphertext);
+        return { status: 'accepted', localId };
+      },
+    });
+    expect(await flow.decide()).toMatchObject({ ok: true, result: { status: 'rejected' } });
+    expect(new Set(attemptedCiphertexts).size).toBe(2);
+    expect([...admitted.keys()]).toEqual(['approval-result:title-proposal']);
+  });
+
   describe('when the Home refuses the call to the asking computer before forwarding it', () => {
     // The real Home answers with these two causes in registerSocketRpcHandlers.authorizationRace and the app's real-Home suite.
     const refusedByHome = (errorCode: 'machine_unavailable' | 'access_denied') => createRpcCallError({ error: 'Forbidden',
@@ -481,6 +548,35 @@ describe('approval result delivery is a receipt beside the run record', () => {
       expect(checks, JSON.stringify(stored)).toEqual([{ stopped: stops, admitted: !stops }]);
       if (!stops) expect(stored).toMatchObject({ status: 'executed', execution: { ok: true }, delivery: { status: 'accepted' } });
     });
+
+  it('records a Session start refusal after admission without losing the executed approval', async () => {
+    const flow = await askAndDecide({ deliver: async ({ localId }) => ({
+      status: 'failed',
+      localId,
+      code: 'resume_failed',
+      admissionResult: { status: 'accepted', localId },
+      errorDetail: { kind: 'launch_error', code: 'agent_signed_out', message: 'The Agent is signed out.' },
+    }) });
+    const delivery = { status: 'rejected', code: 'session_input_target_unavailable',
+      failureCause: { phase: 'approval.result.delivery', errorCode: 'agent_signed_out' } };
+    expect(await flow.decide()).toMatchObject({ ok: true, result: { status: 'executed', delivery } });
+    expect(await flow.refresh()).toMatchObject({ ok: true, result: { request: { status: 'executed', delivery } } });
+    expect(flow.effects).toEqual(['origin-session']);
+  });
+
+  it('keeps the typed Agent refusal thrown as a public Action failure', async () => {
+    const flow = await askAndDecide({ deliver: async () => {
+      throw createActionExecuteFailureError({
+        ok: false, errorCode: 'resume_failed', error: 'Could not start the Session',
+        effectAttempted: false,
+        details: { errorDetail: { kind: 'launch_error', code: 'agent_signed_out', message: 'Sign in' } },
+      });
+    } });
+    const delivery = { status: 'rejected', code: 'session_input_target_unavailable',
+      failureCause: { errorCode: 'agent_signed_out' } };
+    expect(await flow.decide()).toMatchObject({ ok: true, result: { status: 'executed', delivery } });
+    expect(await flow.refresh()).toMatchObject({ ok: true, result: { request: { status: 'executed', delivery } } });
+  });
 
   it('keeps an unknown Session-sender code as a refused receipt with its cause, and a lost acknowledgement as unknown', async () => {
     const unreachable = await askAndDecide({

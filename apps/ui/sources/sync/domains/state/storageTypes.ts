@@ -2,12 +2,13 @@ import { MACHINE_OWNER_SHARE_REQUIRED } from '@happier-dev/protocol/machines/mac
 import type { SessionRuntimeScheduledWake } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import type { HomeSessionLifecycleReason } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import type { TranscriptAccountActorMetadata } from "@happier-dev/session-core/messages";
+import type { AdmittedRawRecord } from "@happier-dev/session-core/raw";
 import type { V2SessionRecord } from '@happier-dev/protocol/sessions/control/contract';
 import { z } from "zod/mini";
 import type { PermissionMode, ModelMode } from "@/sync/domains/permissions/permissionTypes";
 import type {
     PendingDeliveryBlockedReason} from "@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason";
-import type { PreDispatchInputRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
+import type { PreDispatchInputRejectionCodeV1, SessionInputAdmissionRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import type {
     PendingActivationAuthorizationV1, PendingActivationFailureDetailsV1} from "@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1";
 import type {
@@ -212,13 +213,6 @@ export interface Session {
      */
     encryptedContentAvailability?: import('@/sync/domains/session/encryptedContentAvailability').SessionContentAvailability | null;
     owner?: string; // User ID of the session owner (for shared sessions)
-    ownerProfile?: {
-        id: string;
-        username: string | null;
-        firstName: string | null;
-        lastName: string | null;
-        avatar: string | null;
-    }; // Owner profile information (for shared sessions)
     accessLevel?: 'view' | 'edit' | 'admin'; // Access level for shared sessions
     canApprovePermissions?: boolean; // Whether the current user can approve permission prompts for this shared session
 }
@@ -247,15 +241,24 @@ export interface PendingMessage extends TranscriptAccountActorMetadata {
      * open its retained New Session draft. On a committed Session, `sendState: 'failed'` offers a
      * retry of the original Message identity after rejection or an unconfirmed outcome.
      */
-    pendingLaunch?: Readonly<{ state: 'starting' }> | Readonly<{ state: 'unresolved' }>
+    pendingLaunch?: Readonly<{ state: 'starting' }> | (Readonly<{
+        /** The originating send can recover its first message after its surface closes. */
+        sourceKey?: string;
+        /** The failed Home first turn owns these exact occurrences in the Session draft. */
+        homePictures?: Readonly<{ draftIds: readonly string[]; uploadIds?: readonly string[] }>;
+    }> & (Readonly<{ state: 'unresolved' }>
         | Readonly<{ state: 'failed'; message: string; draftId: string | null;
             /** The producer's refusal, including its recovery remedy; never inferred from display copy. */
-            failure?: Extract<import('@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1').SessionSpawnNewResultV1, { type: 'error' }> }>;
+            failure?: Extract<import('@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1').SessionSpawnNewResultV1, { type: 'error' }> }>));
+    /** The captured author of a local display row that has no durable outbox operation. */
+    localAuthorScope?: import('@/sync/domains/scope/serverAccountScope').ServerAccountScope;
     /** Durable-outbox authority for local outbound rows; never inferred from the active server. */
     pendingOutboxScope?: import('@/sync/domains/scope/serverAccountScope').ServerAccountScope;
     /** Durable local outbox operation; `cancel` must never be presented or retried as a send. */
     pendingOutboxOperation?: 'enqueue' | 'cancel';
     sendState?: 'unconfirmed' | 'failed';
+    /** The Home's admission refusal for this failed local outbox send. */
+    sendFailureCode?: SessionInputAdmissionRejectionCodeV1;
     pendingDeliveryStatus?: PendingDeliveryStatus;
     /** Server-owned reply-custody eligibility; never inferred from message content. */
     pendingRecovery?: import('@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1').PendingDeliveryRecoveryV1;
@@ -271,13 +274,14 @@ export interface PendingMessage extends TranscriptAccountActorMetadata {
     /** This device could not settle the external delivery with its Home. */
     pendingExternalHandoffUnconfirmed?: true;
     pendingDeliveryBlockedReason?: PendingDeliveryBlockedReason;
+    pendingDeliveryDisposition?: 'rejected_before_effect';
     pendingDeliveryBlockedReasonRaw?: string;
     /** Typed runtime refusal for this input's current blocked delivery. */
     pendingDeliveryRuntimeIssue?: SessionRuntimeIssueV1;
     /** Server-owned action intent for this durable Pending row. */
     pendingRequestedAction?: import('@happier-dev/protocol/sessions/pending/pendingRequestedActionV1').PendingRequestedActionV1;
-    /** The answer this row keeps for the Agent's waiting request; absent when this device can't open it. */
-    pendingNativeAnswer?: PendingNativeAnswerContent;
+    /** A kept answer or handover, when this device can open the row. */
+    pendingNativeAnswer?: PendingNativeAnswerContent | import('@happier-dev/protocol/sessions/permissions/respondRpcParamsV1').SessionUserActionHandoverRpcParamsV1;
     /** Corrupt non-null action data is visible and never treated as ordinary enqueue. */
     pendingRequestedActionMalformed?: boolean;
     /** Protocol-owned role for eligibility decisions; null means an older/unknown row. */
@@ -304,6 +308,7 @@ export interface DecryptedMessage {
     messageRole?: SessionMessageRole | null,
     acceptedDelivery?: SessionMessageAcceptedDeliveryFactsV1,
     content: any,
+    admittedRawRecord?: AdmittedRawRecord,
     createdAt: number,
 }
 
@@ -322,6 +327,7 @@ export const MachineLockedReasonSchema = z.enum([
     'content_unreadable',
     'recipient_key_pending',
     'recipient_access_refused',
+    'recipient_encryption_incompatible',
     'content_unpublished',
     'custodian_only',
     'daemon_upgrade_required',
@@ -344,6 +350,7 @@ export interface Machine {
     deploymentApp?: import('@happier-dev/protocol/machines/enrollmentV1').DeploymentAppMachineAssociationV1 | null;
     /** Home's native qualification and owner-enabled wake presentation; absence makes no claim. */
     managedInputRuntime?: import('@happier-dev/protocol/machines/managed/managedMachineV1').ManagedMachineInputRuntimeV1 | null;
+    rentalWakeOwnerAccountId?: string | null;
     access?: import('@happier-dev/protocol/machines/machineAccessV1').AccessibleMachineAccessV1;
     /** Inventory scope derived from the authenticated requester and projected custodian. */
     isShared?: boolean;
@@ -364,6 +371,8 @@ export interface Machine {
     replacementReason?: string | null;
     replacementSource?: string | null;
     replacementActorUserId?: string | null;
+    /** The Home observed that this Machine's sign-in ended and it needs pairing again. */
+    pairingRequired?: true;
     /** Home-projected access class; absent means the Home does not project it, never that the Machine is Restricted. */
     accessClass?: import('@happier-dev/protocol/machines/machineAccessV1').MachineAccessClassV1;
     installationId?: string | null;

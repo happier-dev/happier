@@ -68,7 +68,7 @@ describe('Bots that visited', () => {
     const openDeployment = vi.fn(async () => {});
     const site = { ...FATHOM, ...address };
     const page = mounted = await mountSeo(() => <SeoSiteReferrals site={site} now={TODAY} report={null}
-      searchRevision={null} onAgent={() => {}} onChooseGoal={() => {}} />, {
+      bingRead={{ kind: 'loading' }} onAgent={() => {}} onChooseGoal={() => {}} />, {
       openDeployment,
       executeAction: async ({ action }) => {
         if (action === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1)
@@ -85,7 +85,7 @@ describe('Bots that visited', () => {
   it('shows Collector traces when product events are turned off', async () => {
     const site = { ...FATHOM, ...address };
     const page = mounted = await mountSeo(() => <SeoSiteReferrals site={site} now={TODAY} report={null}
-      searchRevision={null} onAgent={() => {}} onChooseGoal={() => {}} />, {
+      bingRead={{ kind: 'loading' }} onAgent={() => {}} onChooseGoal={() => {}} />, {
       executeAction: async ({ action }) => {
         if (action === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1)
           return { ok: true, environment: { telemetryMachineId: 'collector' } };
@@ -99,12 +99,38 @@ describe('Bots that visited', () => {
     expect(page.text()).toContain("Happier Analytics isn't on this site");
   });
 
+  it('keeps the bots on the page while product events cannot be read and after Retry', async () => {
+    let failing = true;
+    const site = { ...FATHOM, ...address };
+    const page = mounted = await mountSeo(() => <SeoSiteReferrals site={site} now={TODAY} report={null}
+      bingRead={{ kind: 'loading' }} onAgent={() => {}} onChooseGoal={() => {}} />, {
+      executeAction: async ({ action }) => {
+        if (action === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1)
+          return { ok: true, environment: { telemetryMachineId: 'collector' } };
+        if ((action as { localId?: string }).localId === referralChannelsAction.localId) {
+          if (failing) throw new PluginError({ code: 'analytics_store_unavailable', message: 'The event store is stopped' });
+          return { rows: [{ channel: 'ai_referrals', entries: 17 }] } as unknown as JsonValue;
+        }
+        expect(action).toEqual(collectorAction);
+        return { source: 'traces', requestTracesEnabled: true, rows: [row(TODAY - DAY, 'gptbot', 'training', 1)], hasMore: false };
+      },
+    });
+    await vi.waitFor(() => {
+      expect(page.text()).toContain('The event store is stopped');
+      expect(group(page, 'ai')).toContain('GPTBot');
+    });
+    failing = false;
+    await page.pressByName('Retry');
+    await vi.waitFor(() => expect(page.byTestId('seo-referrals-ai')?.textContent).toContain('17'));
+    expect(group(page, 'ai')).toContain('GPTBot');
+  });
+
   it.each([true, false])('shows one saved GPTBot visit when request traces enabled is %s', async requestTracesEnabled => {
     const { page } = await mountBots(() => ({
       source: 'traces', requestTracesEnabled, hasMore: false, rows: [row(TODAY, 'gptbot', 'training', 1)],
     }));
     await vi.waitFor(() => expect(group(page, 'ai')).toContain('GPTBot'));
-    expect(group(page, 'ai')).toContain('1requests');
+    expect(group(page, 'ai')).toMatch(/1request(?!s)/u);
     expect(page.text()).not.toContain('Request traces are off');
   });
 
@@ -143,9 +169,9 @@ describe('Bots that visited', () => {
 
   it('says that most AI crawlers are missing when only the page script counts, and opens Telemetry to see them', async () => {
     const { page, openDeployment } = await mountBots(() => ({
-      source: 'script', hasMore: false, rows: [row(TODAY, 'googlebot', 'traditional_search', 9)],
+      source: 'script', hasMore: false, rows: [row(TODAY, 'googlebot', 'traditional_search', 1)],
     }), 'script');
-    await vi.waitFor(() => expect(group(page, 'search')).toContain('9page views'));
+    await vi.waitFor(() => expect(group(page, 'search')).toMatch(/1page view(?!s)/u));
     expect(group(page, 'ai')).toContain('None seen in these 28 days.');
     expect(page.byTestId('seo-bots-source')?.textContent).toContain('Most AI crawlers don\'t, so they are missing here.');
     await page.pressByName('Open Telemetry');

@@ -8,6 +8,7 @@ import { QualifiedConnectedAccountPurposeV1Schema } from '../../connect/connecte
 import { ProviderConnectionIdSchema, ProviderLocalIdSchema } from '../../providers/ids.js';
 import { ShareStatementV1Schema, shareStatementNamesRecipientV1 } from '../shareStatementV1.js';
 import { TeamCredentialAllowedRoutesV1Schema, type TeamCredentialRouteV1 } from './deliveryV1.js';
+import { TeamCredentialResourceAccountGrantV1Schema } from './resourceV1.js';
 import type { TeamCredentialSourceBindingV1 } from './sourceBindingV1.js';
 import { editShareRecordV1, type ShareRecordTransportV1 } from '../shareRecordStoreV1.js';
 
@@ -33,6 +34,8 @@ export const TeamCredentialShareEntryV1Schema = lazyZodSchema(() => z.strictObje
   source: TeamCredentialShareSourceV1Schema,
   routes: TeamCredentialAllowedRoutesV1Schema,
   unencryptedRecipients: z.boolean(),
+  alsoLaterMembers: z.optional(z.literal(true)),
+  accountGrants: z.optional(z.array(TeamCredentialResourceAccountGrantV1Schema)),
 }));
 export type TeamCredentialShareEntryV1 = z.infer<typeof TeamCredentialShareEntryV1Schema>;
 
@@ -65,14 +68,27 @@ export type TeamCredentialShareRefusalV1 =
 
 /** The one decision whether the Home may use what the person shared. A null route asks for the share itself, over any route. */
 export function admitTeamCredentialShareV1(document: TeamCredentialSharesV1, request: Readonly<{
-  teamId: string; resourceId: string; source: TeamCredentialSourceBindingV1; route: TeamCredentialRouteV1 | null;
+  teamId: string | null; resourceId: string; source: TeamCredentialSourceBindingV1; route: TeamCredentialRouteV1 | null;
+  recipientAccountId?: string;
 }>): Readonly<{ ok: true; share: TeamCredentialShareEntryV1 }> | Readonly<{ ok: false; reason: TeamCredentialShareRefusalV1 }> {
   const share = document.shares.find(candidate => candidate.resourceId === request.resourceId
-    && shareStatementNamesRecipientV1(candidate.statement, { kind: 'team', teamId: request.teamId }));
+    && (request.teamId === null
+      ? candidate.statement.teamIds.length === 0 && Boolean(candidate.statement.accountIds?.length)
+      : shareStatementNamesRecipientV1(candidate.statement, { kind: 'team', teamId: request.teamId })));
   if (!share) return { ok: false, reason: 'not_shared' };
   if (!sameSource(share.source, request.source)) return { ok: false, reason: 'source_not_shared' };
   if (request.route !== null && !share.routes.includes(request.route)) return { ok: false, reason: 'route_not_shared' };
+  if (request.teamId === null && request.recipientAccountId !== undefined
+    && !teamCredentialShareAllowsAccountRecipientV1(share, request.recipientAccountId, request.route)) {
+    return { ok: false, reason: 'route_not_shared' };
+  }
   return { ok: true, share };
+}
+
+/** Private Account consent for the exact route to the exact recipient. */
+export function teamCredentialShareAllowsAccountRecipientV1(share: TeamCredentialShareEntryV1, accountId: string, route: TeamCredentialRouteV1 | null): boolean {
+  return shareStatementNamesRecipientV1(share.statement, { kind: 'account', accountId })
+    && Boolean(share.accountGrants?.some(grant => grant.accountId === accountId && (route === null || grant.allowedRoutes.includes(route))));
 }
 
 /** Applied to the account chosen for one use, because a pool can gain accounts after it was shared. */
@@ -95,7 +111,7 @@ export type TeamCredentialShareStateV1 =
 export function readTeamCredentialShareStateV1(input: Readonly<{
   /** Null for a Plain Account, which has no record. */
   document: TeamCredentialSharesV1 | null;
-  teamId: string; resourceId: string; source: TeamCredentialSourceBindingV1 | null;
+  teamId: string | null; resourceId: string; source: TeamCredentialSourceBindingV1 | null;
   routes: readonly TeamCredentialRouteV1[]; poolAccountIds: readonly string[];
 }>): TeamCredentialShareStateV1 {
   if (!input.document) return { kind: 'shared', recorded: null };
@@ -130,8 +146,8 @@ export function createTeamCredentialShareStoreV1(transport: ShareRecordTransport
   const change = (current: TeamCredentialSharesV1, resourceId: string, next: TeamCredentialShareEntryV1 | null,
     expected?: Readonly<{ entry: TeamCredentialShareEntryV1 | null }>): TeamCredentialSharesV1 | boolean => {
     const existing = current.shares.find(share => share.resourceId === resourceId);
-    if (next ? sameStrictJsonValue(existing, next) : !existing) return true;
     if (expected && (expected.entry ? !sameStrictJsonValue(existing, expected.entry) : existing)) return false;
+    if (next ? sameStrictJsonValue(existing, next) : !existing) return true;
     return { ...current, shares: [...current.shares.filter(share => share.resourceId !== resourceId), ...(next ? [next] : [])] };
   };
   const edit = (resourceId: string, next: TeamCredentialShareEntryV1 | null,
@@ -156,6 +172,9 @@ export function createTeamCredentialShareStoreV1(transport: ShareRecordTransport
     /** Writes only over the entry the caller last saw, so it never revives a share another device ended. */
     replace: (seen: TeamCredentialShareEntryV1 | null, share: TeamCredentialShareEntryV1) =>
       edit(share.resourceId, TeamCredentialShareEntryV1Schema.parse(share), { entry: seen }),
+    /** A stale editor cannot remove consent it did not read. */
+    removeIfCurrent: (seen: TeamCredentialShareEntryV1) =>
+      edit(seen.resourceId, null, { entry: seen }),
     /** A single record write that skips ended shares and refuses changed terms. */
     replaceMany,
     /** Returns the entry removed by the successful write, including after a rebase. */

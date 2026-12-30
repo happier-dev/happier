@@ -183,7 +183,7 @@ const SESSION_LIFECYCLE_CANDIDATE_SELECT = {
     subjectKey: true,
     sourceSessionId: true,
     sourceTurnId: true,
-    automation: { select: { accountId: true, enabled: true, scopeSessionId: true } },
+    automation: { select: { accountId: true, enabled: true, scopeSessionId: true, workflowDefinitionId: true } },
 } as const;
 export type SessionLifecycleCandidateRow = Prisma.AutomationTriggerGetPayload<{
     select: typeof SESSION_LIFECYCLE_CANDIDATE_SELECT;
@@ -213,7 +213,7 @@ export async function readSessionLifecyclePoolCandidatesInTx(
         demand.event,
         ...(demand.event === 'parentTurnFailed' ? ['usageLimitOrAuthFailed' as const] : []),
         ...(demand.event === 'parentTurnCompleted' || demand.event === 'parentTurnFailed' || demand.event === 'parentTurnCancelled'
-            ? ['sessionPrUpdated' as const, 'turnTestsFailed' as const, 'contextNearLimit' as const] : []),
+            ? ['sessionPrUpdated' as const, 'turnCommitted' as const, 'turnTestsFailed' as const, 'contextNearLimit' as const] : []),
         ...(demand.event === 'userActionRequired' && demand.requests.some(request => request.planProposed)
             ? ['planProposed' as const] : []),
     ];

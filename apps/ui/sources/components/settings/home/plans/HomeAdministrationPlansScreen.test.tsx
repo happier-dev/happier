@@ -413,9 +413,14 @@ describe('HomeAdministrationPlansScreen', () => {
       expect(inputs(PREVIEW_PATH)).toHaveLength(1),
     );
 
-    expect(inputs(PREVIEW_PATH)).toEqual([
-      { changes: [{ path: PRO_PINS, value: 750 }], resetAll: true },
-    ]);
+    // The Home gets a reset for each limit the review names, not its full reset.
+    const [input] = inputs(PREVIEW_PATH) as { changes: unknown[] }[];
+    expect(Object.keys(input!)).toEqual(['changes']);
+    expect(input!.changes).toHaveLength(5);
+    expect(input!.changes).toEqual(expect.arrayContaining([
+      { path: PRO_PINS, value: 750 },
+      ...Object.keys(OVERRIDES).map((path) => ({ path, reset: true })),
+    ]));
     await sheet.unmount();
   });
 

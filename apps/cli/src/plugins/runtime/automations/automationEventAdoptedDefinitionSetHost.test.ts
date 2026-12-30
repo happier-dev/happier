@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { admitCheckpointedPluginEventObservationV1 } from '@happier-dev/plugin-sdk/events';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { AutomationEventAdmitInputV1Schema, AutomationEventSourceStatusReportV1Schema, type AutomationEventSourceStatusReportV1 } from '@happier-dev/protocol/automations/event';
@@ -349,7 +350,9 @@ describe('Automation Event adopted-definition host factory', () => {
         }
       },
     });
-    const kit = await createPluginTestkit({ manifest: declared.module.manifest, module: declared.module });
+    const manifest = parsePluginManifest(declared.module.manifest);
+    if (!manifest.ok) throw new Error('Expected a valid MCP event manifest');
+    const kit = await createPluginTestkit({ manifest: manifest.manifest, module: declared.module });
     const sent: AutomationEventAdmitHttpRequestV1[] = [];
     try {
       const handle = kit.registration('actions', SEP3415_WEBHOOK_HANDLER_ACTION_LOCAL_ID_V1);
@@ -513,13 +516,13 @@ describe('Automation Event adopted-definition host factory', () => {
     if ('input' in request) throw new Error('Expected encrypted admission');
     const priorRequest = beforeEnrichment[0]!;
     if ('input' in priorRequest) throw new Error('Expected encrypted admission before enrichment');
-    expect(priorRequest.hostEvidence.definitions[0]!.outcome).toEqual({ kind: 'skipped', reason: 'filtered' });
+    expect(priorRequest.hostEvidence.definitions[0]!.outcome).toEqual({ kind: 'skipped', reason: 'subjectMismatch' });
     expect(request.hostEvidence.definitions[0]!.occurrenceKey)
       .toBe(priorRequest.hostEvidence.definitions[0]!.occurrenceKey);
     expect(request.hostEvidence.definitions[0]!.occurrenceEvidenceEqualityTag)
       .toBe(priorRequest.hostEvidence.definitions[0]!.occurrenceEvidenceEqualityTag);
     expect(request.hostEvidence.definitions[0]!.outcome).toEqual(testCase.matched
-      ? { kind: 'matched' } : { kind: 'skipped', reason: 'filtered' });
+      ? { kind: 'matched' } : { kind: 'skipped', reason: 'subjectMismatch' });
     if (testCase.matched) {
       expect(openAccountScopedBlobCiphertext({
         kind: AUTOMATION_TRIGGER_EVIDENCE_ACCOUNT_SCOPED_BLOB_KIND_V1, material: snapshot.material,

@@ -79,7 +79,7 @@ export async function openOwnServerDatabaseConnectionForHost(input: Readonly<{
             const seed = await readOrCreateInstallationXWingSeed(installation);
             const prepared = await prepareEnvironmentSecretBindingsForLaunch({ environmentId: target.environment.environmentId,
                 machineId: host.machineId, installationId: input.installationId, installationXWingSeed: seed,
-                bindings: scope.environment.content.bindings, grants: admission.grants, use: scope.use, assertCurrent: admission.assertCurrent })
+                bindings: scope.environment.content.bindings, grants: admission.grants, requiredGrantAnchor: admission.requiredGrantAnchor, use: scope.use, assertCurrent: admission.assertCurrent })
                 .finally(() => seed.fill(0));
             try {
                 const password = prepared.operationalValues.get(environmentSecretBindingIdentityV1(scope.use));

@@ -33,6 +33,8 @@ export const ReviewFindingSchema = lazyZodSchema(() => z.looseObject({
   comment: z.optional(ReviewFindingCommentReferenceV1Schema),
   attributionConfidence: z.optional(z.string().check(z.minLength(1))),
   scopeAttribution: z.optional(ReviewFindingScopeAttributionSchema),
+  /** Opaque reviewer-tool identifier for this occurrence, independent of how the finding is worded. */
+  toolFindingKey: z.optional(z.string().check(z.minLength(1))),
   /** Reviewers word one problem anew each time, so a later round's reviewer names the finding it saw instead. */
   earlierFindingId: z.optional(z.string().check(z.describe(
     'Only when the review lists earlier findings: the id of the listed finding that is this same problem. Omit it for a different problem, even a similar one.'))),
@@ -51,7 +53,7 @@ export type ReviewFindingContent = z.infer<typeof ReviewFindingContentSchema>;
 /** Model-authored content excludes host references and plugin-owned evidence namespaces. */
 export const ReviewModelFindingSchema = lazyZodSchema(() => z.strictObject({
   ...z.omit(ReviewFindingSchema, {
-    comment: true, attributionConfidence: true, scopeAttribution: true, extensions: true,
+    comment: true, attributionConfidence: true, scopeAttribution: true, extensions: true, toolFindingKey: true,
   }).shape,
   patch: z.optional(z.string().check(z.minLength(1),
     z.describe('The suggested fix as a unified diff against the reviewed file, with @@ hunk headers and - and + lines. Omit it when there is no exact fix.'))),

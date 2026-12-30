@@ -17,6 +17,11 @@ export type UpdatesSummaryPhase = 'none' | 'available' | 'running' | 'ready' | '
  * re-read; `pendingRemote` counts only once its row reports the new version.
  */
 export type UnseenUpdateCompletions = ReadonlyMap<string, 'done' | 'pendingRemote'>;
+
+export function isUpdateCompletionVisible(item: UpdateItem, completion: 'done' | 'pendingRemote' | undefined): boolean {
+    return completion === 'done' || (completion === 'pendingRemote' && item.updateCompleted === true);
+}
+
 /** `unchecked`: an online machine's tools have not been asked yet — "No known updates", not "up to date". */
 export type UpdatesSummaryStatus = UpdatesSummaryPhase | 'upToDate' | 'unknown' | 'unchecked' | 'offline' | 'checking';
 
@@ -62,8 +67,7 @@ export function buildUpdatesSummary(
         if (item.state === 'offline') offline = true;
         if (item.state === 'checking') checking = true;
         if (item.state === 'unchecked') unchecked = true;
-        const completion = completions.get(item.id);
-        if (completion === 'done' || (completion === 'pendingRemote' && item.updateCompleted === true)) completed = true;
+        if (isUpdateCompletionVisible(item, completions.get(item.id))) completed = true;
     }
 
     // One ranking for every entry (pill, header, Settings, tray): what needs the person first —

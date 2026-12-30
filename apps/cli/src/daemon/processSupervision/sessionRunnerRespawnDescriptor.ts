@@ -88,8 +88,7 @@ function pickPersistedEnvironmentVariables(value: unknown): Record<string, strin
   const persisted = Object.fromEntries(
     Object.entries(value as Record<string, unknown>).flatMap(([key, raw]) => {
       if (typeof key !== 'string' || typeof raw !== 'string') return [];
-      const trimmed = raw.trim();
-      return trimmed ? [[key, trimmed]] : [];
+      return [[key, raw]];
     }),
   );
 
@@ -106,8 +105,7 @@ function pickSafeRespawnEnvironmentVariables(value: unknown): Record<string, str
     SAFE_RESPAWN_ENVIRONMENT_VARIABLE_KEYS.flatMap((key) => {
       const raw = record[key];
       if (typeof raw !== 'string') return [];
-      const trimmed = raw.trim();
-      return trimmed ? [[key, trimmed]] : [];
+      return [[key, raw]];
     }),
   );
 
@@ -604,9 +602,14 @@ export function buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(
   // Session keeps the choice, and a restart decides the account again from it.
   const chosenRef = spawnOptions.modelSelection?.ref;
   const paidBinding = spawnOptions.teamCredentialBindings?.find(binding => binding.slot.kind === 'provider_model');
-  // Options restored from such a record hold no choice, only the binding that names the model.
-  const sharedAccount = (chosenRef ? isSessionModelRefSourceBound(chosenRef) && !('source' in chosenRef && chosenRef.source === 'team_resource')
-    : paidBinding?.resourceId && paidBinding.deliveryMode === 'brokered' && paidBinding.providerModelSelection) ? paidBinding : undefined;
+  const brokeredBinding = paidBinding?.resourceId && paidBinding.deliveryMode === 'brokered' ? paidBinding : undefined;
+  // A native pool choice also needs its applied broker route when the runner survives the daemon.
+  // A restored gateway can have only the binding, which must name the model in that case.
+  const keepAppliedBinding = chosenRef
+    ? !('source' in chosenRef && chosenRef.source === 'team_resource')
+      && (isSessionModelRefSourceBound(chosenRef) || brokeredBinding !== undefined)
+    : brokeredBinding?.providerModelSelection !== undefined;
+  const sharedAccount = keepAppliedBinding ? paidBinding : undefined;
   const startedOnSharedAccount = chosenProviderConnectionId !== null && !spawnOptions.providerBindingMetadataV1 && Boolean(sharedAccount?.resourceId);
   const modelSelection = startedOnSharedAccount ? undefined : spawnOptions.modelSelection;
   const selectedProviderConnectionId = startedOnSharedAccount ? null : chosenProviderConnectionId;

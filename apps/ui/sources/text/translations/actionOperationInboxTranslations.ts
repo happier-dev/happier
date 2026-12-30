@@ -13,6 +13,7 @@ export const actionOperationInboxTranslations = {
         clearRecent: 'Clear recent',
         dismiss: 'Dismiss',
         followUpNeedsAttention: 'Session created; setup needs attention',
+        taskAlreadyClaimed: 'Somebody already works on this task. Nothing was sent.',
         status: {
             accepted: 'Starting',
             running: 'In progress',

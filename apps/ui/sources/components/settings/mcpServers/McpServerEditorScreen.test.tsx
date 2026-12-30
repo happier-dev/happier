@@ -122,6 +122,7 @@ let catalogRevision = 3;
 let readsAfterMcpCommit: { catalog: number; savedSecrets: number };
 let rowMutationOutcome: 'updated' | 'conflict' = 'updated';
 let rowMutationGate: Promise<void> | null = null;
+let rowMutationReplyGate: Promise<void> | null = null;
 let releaseRowMutation: (() => void) | null = null;
 let postWriteReadGate: Promise<void> | null = null;
 let releasePostWriteRead: (() => void) | null = null;
@@ -192,6 +193,7 @@ function resetLiveSettings() {
   readsAfterMcpCommit = { catalog: 0, savedSecrets: 0 };
   rowMutationOutcome = 'updated';
   rowMutationGate = null;
+  rowMutationReplyGate = null;
   releaseRowMutation = null;
   postWriteReadGate = null;
   releasePostWriteRead = null;
@@ -378,6 +380,7 @@ async function renderEditorScreen(
     installLink?: string;
     initialSelection?: McpAddSelection;
     storeListing?: boolean;
+    otherHome?: Readonly<{ serverUrl: string; catalog: unknown }>;
     beforeRegistryRead?: (path: string) => Promise<Response | void>;
     dismissGuard?: { current: CustomModalDismissGuard | null };
     registry?: Readonly<{
@@ -544,6 +547,14 @@ async function renderEditorScreen(
   storage.setState({ machines: machineRows });
   const request: Parameters<typeof setRuntimeFetch>[0] = async (url, init) => {
     const path = new URL(String(url)).pathname;
+    if (options.otherHome && new URL(String(url)).origin === options.otherHome.serverUrl) {
+      if (path === '/v1/account/entity-rows/mcp')
+        return Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: options.otherHome.catalog } });
+      if (path === '/v1/features' || path === '/v1/features/authenticated')
+        return Response.json(createRootLayoutFeaturesResponse({
+          capabilities: { serverIdentity: { serverIdentityId: `srv_${new URL(String(url)).hostname.replace(/\./g, '-')}` } },
+        }));
+    }
     if (String(url) === DEFAULT_CURATED_MARKETPLACE_SOURCE_URL)
       return Response.json(
         MarketplaceIndexSourceSnapshotV1Schema.parse({
@@ -799,11 +810,13 @@ async function renderEditorScreen(
         catalogRevision = expectedRevision === 'absent' ? 0 : expectedRevision + 1;
         if (loseCompoundAcknowledgement)
           throw new TypeError('Connection lost after the catalog commit');
-        return Response.json({
+        const response = Response.json({
           status: 'updated',
           revision: catalogRevision,
           cursor: catalogRevision,
         });
+        await rowMutationReplyGate;
+        return response;
       }
       if (expectedRevision === 'absent') return Response.json({ status: 'absent' });
       if (catalogRevision > 3) readsAfterMcpCommit.catalog++;
@@ -845,6 +858,7 @@ async function renderEditorScreen(
       additionalRequestOrigins: [
         DEFAULT_CURATED_MARKETPLACE_SOURCE_URL,
         ...(options.registry ? [options.registry.url] : []),
+        ...(options.otherHome ? [options.otherHome.serverUrl] : []),
       ],
       request,
     });
@@ -1202,6 +1216,45 @@ function createMcpAddRegistryFixture() {
 }
 
 describe('McpServerEditorScreen', () => {
+  it('names a server of the Home its link carries and opens nothing when the switch there fails', async () => {
+    const serverUrl = 'https://mcp-editor-other-home.test';
+    const profile = await upsertServerProfileOnly({ serverUrl, name: 'Studio' });
+    const other = (await setServerProfileIdentityForUrl(profile.serverUrl, 'srv_mcp-editor-other-home-test'))!;
+    await TokenStorage.setCredentialsForServerUrl(other.serverUrl, { serverId: other.id }, {
+      token: `e30.${Buffer.from(JSON.stringify({ sub: 'mcp-editor-account' })).toString('base64url')}.signature`,
+    });
+    // Both Homes hold a server under this id, so a page that reads the wrong one shows the wrong name.
+    mcpServersModuleState.routerSearchParams = { serverId: 'server-1', homeId: other.id };
+    const screen = await renderEditorScreen({ otherHome: { serverUrl, catalog: { v: 1, bindings: [], servers: [{
+      id: 'server-1', name: 'orders', transport: 'stdio', stdio: { command: 'node', args: [] }, env: {}, createdAt: 1, updatedAt: 1,
+    }] } } });
+    const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+    const before = getActiveServerSnapshot().serverId;
+
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('orders'));
+    expect(screen.getTextContent()).toContain('settings.mcpServersOtherHome');
+    expect(screen.getTextContent()).toContain('Studio');
+    expect(screen.getTextContent()).not.toContain('hard-drives');
+    expect(screen.findAllByTestId('mcp.server.editor.command')).toHaveLength(0);
+    expect(getActiveServerSnapshot().serverId).toBe(before);
+
+    // The Home switch keeps its choice in the browser tab, which this harness doesn't have: a switch that
+    // doesn't take effect says so and never opens this Home's server of the same id.
+    await screen.pressByTestIdAsync('mcp.server.other-home.switch');
+    await vi.waitFor(() => expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'common.unavailable'));
+    expect(routerReplaceSpy).not.toHaveBeenCalled();
+    expect(getActiveServerSnapshot().serverId).toBe(before);
+    expect(screen.getTextContent()).toContain('orders');
+  });
+
+  it('opens the editor as usual when the link carries the Home that is open', async () => {
+    const home = await upsertServerProfileOnly({ serverUrl: 'https://mcp-editor-row.test', name: 'MCP editor' });
+    mcpServersModuleState.routerSearchParams = { serverId: 'server-1', homeId: home.id };
+    const screen = await renderEditorScreen();
+    await vi.waitFor(() => expect(configField(screen, 'mcp.server.editor.command')).toBeDefined());
+    expect(screen.findAllByTestId('mcp.server.other-home.switch')).toHaveLength(0);
+  });
+
   it('mounts the editable Custom form on the first visit from Catalog', async () => {
     const screen = await renderEditorScreen({
       addModal: true,
@@ -1561,6 +1614,53 @@ describe('McpServerEditorScreen', () => {
     expect(rowMutationRequests).toHaveLength(1);
   });
 
+  it.each(['catalog', 'paste'] as const)('locks the open %s reach picker while adding and edits again after refusal', async mode => {
+    const registry = createMcpAddRegistryFixture();
+    const screen = await renderEditorScreen(mode === 'catalog' ? {
+      addModal: true, addMode: mode, registry,
+    } : {
+      addModal: true, addMode: mode,
+      installLink: JSON.stringify({ mcpServers: { alpha: { command: 'alpha-mcp' } } }),
+    });
+    const stage = screen.findAllByTestId('mcp.add:collection:stage')
+      .find(node => typeof node.props.onLayout === 'function')!;
+    await act(async () => stage.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 1080, height: 600 } } }));
+    const where = mode === 'catalog' ? 'mcp.add.detail.where' : 'mcp.add.paste.where';
+    const submit = mode === 'catalog' ? 'mcp.add:primary' : 'mcp.add.paste.add';
+    await vi.waitFor(() => expect(screen.findByTestId(`${where}:sentence`)).not.toBeNull());
+    await screen.pressByTestIdAsync(`${where}:sentence`);
+    const everywhere = () => screen.findAllByTestId(`${where}:everywhere`)
+      .find(node => typeof node.props.onChange === 'function');
+    expect(everywhere()?.props.disabled).toBe(false);
+    await vi.waitFor(() => expect(screen.findAllByTestId(submit).some(node => node.props.disabled === false)).toBe(true));
+
+    rowMutationOutcome = 'conflict';
+    let acknowledge: (() => void) | undefined;
+    rowMutationGate = new Promise<void>(resolve => { acknowledge = resolve; });
+    await act(async () => { screen.pressByTestId(submit); });
+    try {
+      await vi.waitFor(() => expect(rowMutationRequests.length).toBeGreaterThan(0));
+      expect(everywhere()?.props.disabled).toBe(true);
+      expect(screen.findByTestId(`${where}:readOnly`)).not.toBeNull();
+    } finally {
+      await act(async () => { acknowledge?.(); });
+    }
+    await vi.waitFor(() => expect(everywhere()?.props.disabled).toBe(false));
+    await act(async () => { everywhere()!.props.onChange('off'); });
+    expect(everywhere()?.props.value).toBe('off');
+    rowMutationOutcome = 'updated';
+    const writes = rowMutationRequests.length;
+    await act(async () => { screen.pressByTestId(submit); });
+    await vi.waitFor(() => expect(rowMutationRequests).toHaveLength(writes + 1));
+    expect(rowMutationRequests.at(-1)?.content).toMatchObject({
+      t: 'plain', v: { bindings: expect.arrayContaining([expect.objectContaining({ target: { t: 'allMachines' }, enabled: false })]) },
+    });
+    if (mode === 'catalog') {
+      await vi.waitFor(() => expect(screen.findByTestId('mcp.add:open-added')).not.toBeNull());
+      expect(everywhere()).toBeUndefined();
+    }
+  });
+
   it('retains a catalog result reach draft while visiting another Add mode', async () => {
     const registry = createMcpAddRegistryFixture();
     const screen = await renderEditorScreen({
@@ -1901,6 +2001,46 @@ describe('McpServerEditorScreen', () => {
     } finally {
       observation.mockRestore();
     }
+  });
+
+  it('keeps transport fixed for a registry document without an editable endpoint', async () => {
+    const screen = await renderEditorScreen({ addModal: true, addMode: 'paste',
+      installLink: JSON.stringify({ name: 'example.test/docs', description: 'Docs', version: '1.0.0',
+        remotes: [{ type: 'streamable-http', url: 'https://docs.example.test/mcp' }] }) });
+    await measureAddStage(screen);
+    await waitForPasteResult(screen, 'mcp.add.paste.server.example.test/docs.transport');
+    expect(screen.findByTestId('mcp.add.paste.server.example.test/docs.transport.transport.sse')).toBeNull();
+    expect(screen.getTextContent()).toContain('capabilities.mcpAdd.paste.http');
+  });
+
+  it.each(['flat', 'wrapped'] as const)('updates the transport of a %s configuration', async (shape) => {
+    const remote = { name: 'docs', url: 'https://docs.example.test/mcp' };
+    const screen = await renderEditorScreen({ addModal: true, addMode: 'paste',
+      installLink: JSON.stringify(shape === 'flat' ? remote : { mcp: { servers: { docs: remote } } }) });
+    await measureAddStage(screen);
+    const sse = 'mcp.add.paste.server.docs.transport.transport.sse';
+    await waitForPasteResult(screen, sse);
+    await act(async () => { screen.pressByTestId(sse); });
+    await vi.waitFor(() => {
+      expect(screen.findAllByTestId(sse).some(node => node.props.accessibilityState?.selected)).toBe(true);
+    });
+  });
+
+  it('names the invalid entry and enables Add when the whole configuration is corrected', async () => {
+    const good = { url: 'https://docs.example.test/mcp' };
+    const paste = (issues: object) => JSON.stringify({ mcpServers: { docs: good, issues } });
+    const screen = await renderEditorScreen({ addModal: true, addMode: 'paste', installLink: paste({ args: ['--serve'] }) });
+    await measureAddStage(screen);
+    await waitForPasteResult(screen, 'mcp.add.paste.detail.docs');
+    const add = () => screen.findAllByTestId('mcp.add.paste.add').find(node => typeof node.props.action === 'function')!;
+    expect(add().props.disabled).toBe(true);
+    expect(screen.getTextContent()).toContain('issues ·');
+    await typeConfig(screen, 'mcp.add.paste.input', paste({ url: 'https://issues.example.test/mcp' }));
+    await vi.waitFor(() => expect(add().props.disabled).toBe(false));
+    await act(async () => { screen.pressByTestId('mcp.add.paste.add'); });
+    await waitForPasteResult(screen, 'mcp.add.paste.done');
+    expect(McpServersSettingsV1Schema.parse(liveMcpSettings).servers.map(server => server.name))
+      .toEqual(expect.arrayContaining(['docs', 'issues']));
   });
 
   it('names browser sign-in for a pasted OAuth server instead of saying nothing is needed', async () => {
@@ -3546,6 +3686,51 @@ describe('McpServerEditorScreen', () => {
     ).toEqual(['server-1']);
     expect(routerReplaceSpy).not.toHaveBeenCalled();
     expect(modalAlertSpy).not.toHaveBeenCalled();
+  });
+
+  it('keeps a newer conflict visible after a pending save is acknowledged', async () => {
+    const screen = await renderEditorScreen();
+    const { McpServerDetailPage } = await import('./detail/McpServerDetailPage');
+    let releaseReply!: () => void;
+    rowMutationReplyGate = new Promise((resolve) => {
+      releaseReply = resolve;
+    });
+    try {
+      await typeConfig(screen, 'mcp.server.editor.command', 'first-command');
+      await leaveConfig(screen, 'mcp.server.editor.command');
+      await vi.waitFor(() => expect(catalogRevision).toBe(4));
+      expect(screen.findByType(McpServerDetailPage).props.configurationSaveState).toBe('saving');
+
+      await typeConfig(screen, 'mcp.server.editor.command', 'later-command');
+      const current = McpServersSettingsV1Schema.parse(liveMcpSettings);
+      liveMcpSettings = {
+        ...current,
+        servers: current.servers.map((server) => ({
+          ...server,
+          stdio: { ...server.stdio!, command: 'remote-command' },
+          updatedAt: 10,
+        })),
+      };
+      catalogRevision = 5;
+      await act(async () => {
+        await refreshMcpServerCatalog(accountScope!);
+      });
+      expect(screen.findByTestId('mcp.server.conflict.line')).not.toBeNull();
+
+      await act(async () => {
+        releaseReply();
+      });
+      await vi.waitFor(() =>
+        expect(screen.findByType(McpServerDetailPage).props.configurationSaveState).toBe('idle'),
+      );
+      expect(screen.findByTestId('mcp.server.conflict.line')).not.toBeNull();
+      expect(configField(screen, 'mcp.server.editor.command').props.value).toBe('later-command');
+      expect(rowMutationRequests).toHaveLength(1);
+      expect(McpServersSettingsV1Schema.parse(liveMcpSettings).servers[0]?.stdio?.command)
+        .toBe('remote-command');
+    } finally {
+      releaseReply();
+    }
   });
 
   it('keeps typing made during its own pending save without treating the acknowledgement as a concurrent edit', async () => {

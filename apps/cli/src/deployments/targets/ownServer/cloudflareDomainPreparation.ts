@@ -52,6 +52,7 @@ type Prepared = { kind: 'prepared' | 'unknown' | 'refused'; code?: string; provi
 /** One Account operation prepares a shared tunnel; each real target receives its own sealed grant. */
 export async function prepareCloudflareDomainForHost(input: Readonly<{
     domain: DeploymentDomainHeaderV1; content: DeploymentDomainContentV1;
+    environmentOwner?: Parameters<ReturnType<typeof createOwnServerDomainContentWriter>>[0]['environmentOwner'];
     membershipReconciliation: boolean;
     reconcileTunnelConnectorsOnly?: true;
     topology: DeploymentDomainTopologyV1; context: ActionExecutorContext;
@@ -81,7 +82,7 @@ export async function prepareCloudflareDomainForHost(input: Readonly<{
         // The existing Domain job reads the already sealed grant on each target.
         // A count edit has no provider, token, or origin changes to approve.
         const updated = { ...content, cloudflarePreparation: { ...previous, connectorsPerMachine: origin.connectorsPerMachine } };
-        return { domain: await host.persistPreparedContent({ domain, capture, context, content: updated }), content: updated };
+        return { domain: await host.persistPreparedContent({ domain, capture, context, environmentOwner: input.environmentOwner, content: updated }), content: updated };
     }
     const identity = readInstallationIdentityIfExistsSync();
     const child = context.hostReviewedChild;
@@ -151,7 +152,7 @@ export async function prepareCloudflareDomainForHost(input: Readonly<{
                         dnsOwnership: [...(prepared?.dnsOwnership ?? previous?.dnsOwnership ?? selected.controller.dnsOwnership)],
                         connectors: [...(previous?.connectors ?? []).filter(old => !connectors.some(current =>
                             old.machineId === current.machineId && old.installationId === current.installationId)), ...connectors] } };
-                updated = await host.persistPreparedContent({ domain, capture, context, content: preparedContent, priorEffectAttempted: true,
+                updated = await host.persistPreparedContent({ domain, capture, context, environmentOwner: input.environmentOwner, content: preparedContent, priorEffectAttempted: true,
                     ...(createdTunnel ? { createdTunnel } : {}) });
             } catch (error) {
                 const failure = parseActionExecuteFailure(error);

@@ -250,11 +250,12 @@ function compile(layers: readonly Readonly<{ source: string; kind: ThemeCssKind 
             };
             const states: Record<string, NativeDeclarationStyle> = {};
             const base = resolved('default');
-            for (const state of THEME_SURFACE_REGISTRY[surface].states) {
+            const supportedStates = THEME_SURFACE_REGISTRY[surface].states.filter((state) => isThemeSurfaceAddress(surface, part, state));
+            for (const state of supportedStates) {
                 if (state !== 'default') states[state] = resolved(state);
             }
             const defaultDisplay = finalDisplays.get('default');
-            const uniformlyHidden = defaultDisplay?.value === 'none' && THEME_SURFACE_REGISTRY[surface].states.every((state) => {
+            const uniformlyHidden = defaultDisplay?.value === 'none' && supportedStates.every((state) => {
                 const display = finalDisplays.get(state);
                 return display?.value === 'none' && display.candidate.range.start === defaultDisplay.candidate.range.start;
             });

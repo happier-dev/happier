@@ -25,7 +25,7 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { Modal } from '@/modal';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { isExecutionRunMutationCancelled } from '@/sync/ops/sessionExecutionRuns';
+import { isExecutionRunMutationCancelled, isExecutionRunMutationForbidden } from '@/sync/ops/sessionExecutionRuns';
 import { t } from '@/text';
 import { showDaemonUnavailableAlert, tryShowDaemonUnavailableAlertForRpcFailure } from '@/utils/errors/daemonUnavailableAlert';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
@@ -171,10 +171,10 @@ export const MachineRunsSection = React.memo(function MachineRunsSection(props: 
                                             : resolveActionExecutionErrorMessage(stopResult, t('runs.stop.failedToStopSession')));
                                     }
                                 };
-                                const showStopFailure = async (error: string) => {
+                                const showStopFailure = async (failure: unknown) => {
                                     if (!stopExecution.isCurrent()) return;
-                                    if (!issued || sessionId === null) {
-                                        Modal.alert(t('common.error'), error);
+                                    if (!issued || sessionId === null || isExecutionRunMutationForbidden(failure)) {
+                                        Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(failure, t('runs.stop.failedToStopRun')));
                                         return;
                                     }
                                     let stopSessionRequested = false;
@@ -195,12 +195,12 @@ export const MachineRunsSection = React.memo(function MachineRunsSection(props: 
                                             onTransportIssued: () => { issued = true; } });
                                     refreshRuns = res.ok || issued;
                                     if (!res.ok && !isExecutionRunMutationCancelled(res)) {
-                                        await showStopFailure(resolveActionExecutionErrorMessage(res, t('runs.stop.failedToStopRun')));
+                                        await showStopFailure(res);
                                     }
                                 } catch (error) {
                                     refreshRuns = issued;
                                     if (!isExecutionRunMutationCancelled(error)) {
-                                        await showStopFailure(resolveActionExecutionErrorMessage(error, t('runs.stop.failedToStopRun')));
+                                        await showStopFailure(error);
                                     }
                                 } finally {
                                     setStoppingRunId(null);
@@ -216,6 +216,7 @@ export const MachineRunsSection = React.memo(function MachineRunsSection(props: 
                                     index={runIndex++}
                                     addressKey={run.runId}
                                     run={run}
+                                    sessionId={sessionId}
                                     serverId={machineServerId}
                                     machineId={machineId}
                                     subtitle={formatDaemonRunProcessFacts(run)}

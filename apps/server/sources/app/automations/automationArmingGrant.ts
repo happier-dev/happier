@@ -1,9 +1,11 @@
+import { BrokerRentalStartV1Schema } from '@happier-dev/protocol/broker/brokerRentalStartV1';
 import { derivePrivateProvisionBrokerIdsV1, type PrivateProvisionBrokerOccurrenceV1, type PrivateProvisionBrokerPressV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { approvedWorkflowTriggerAdmissionSelect, approvedWorkflowTriggerAdmissionWhere } from '@/app/workflows/workflowTriggerAdmission';
 import { readPrivateProvisionBrokerReceiptInTx } from '@/app/machines/managed/readPrivateProvisionBrokerReceipt';
 import { randomBytes } from 'node:crypto';
 import { CHANNEL_STATE_COLLECTION_ID, CONVERSATION_CORE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/channelManagementActionIdsV1';
 import { WorkflowSeriesConditionV1Schema } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { readDeploymentCredentialCustody } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import type { HostedDataViewPrepareDeliveryInputV1, HostedDataViewPrepareDeliveryResultV1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import { ConversationNotificationDestinationV1Schema, HOSTED_DATA_VIEW_DELIVERY_CHANNEL_V1, type ConversationNotificationDestinationV1 } from '@happier-dev/channels-protocol/v1';
 import { HostedTelegramDeliveryMaterialV1Schema } from '@happier-dev/plugins-channel-telegram/hosted';
@@ -31,6 +33,7 @@ import {
     type AccountArmedWorkflowGrantV1,
     type ArmedWorkflowRunFrozenInputsV1,
     type AutomationArmingGrantV1,
+    type AutomationScheduledBrokerRentalArmV1,
     type AutomationCloudDataViewTarget,
     type AutomationDefinitionDetail,
     type HostedRestrictedRunDeliveryV2,
@@ -73,7 +76,9 @@ import { fetchAutomationAccountCurrentnessWitnessTx } from './automationAccountC
 import { hasExplicitAutomationRunTarget, readAdmittedPrivateProvisionPress, readAutomationRunPresetPlacement } from './automationRunPresetPlacement';
 import { failAutomationRunWithoutContentInTx } from './automationRunSucceeded';
 import { automationTriggerHasPrivateDefinition, readAutomationTriggerDefinitionBinding, validateAutomationTriggerDefinitionEnvelopeOuterForMode } from './automationStoredContentRead';
+import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
 import { AutomationValidationError } from './automationValidation';
+import { isAutomationKeptStartGrant, prepareAutomationKeptStartGrantInTx } from './automationKeptStart';
 
 async function readGrantAccountBindingInTx(
     tx: Tx,
@@ -93,7 +98,8 @@ async function readGrantAccountBindingInTx(
     const recipientBindingDigest = computeAccountPqBindingDigestV1(signing.proof);
     if ('recipientBindingDigest' in grant && grant.recipientBindingDigest !== undefined
         && grant.recipientBindingDigest !== recipientBindingDigest) return null;
-    return { tokenEpoch: account.tokenEpoch, mlDsa65Pk: signing.binding.mlDsa65Pk, recipientBindingDigest, proof: signing.proof };
+    return { tokenEpoch: account.tokenEpoch, mlDsa65Pk: signing.binding.mlDsa65Pk,
+        xWingDraft11Pk: signing.binding.xWingDraft11Pk, recipientBindingDigest, proof: signing.proof };
 }
 
 type HostedEscrowArm = Extract<AccountArmedWorkflowGrantV1, { issuerMode: 'hosted_escrow' }>;
@@ -151,6 +157,7 @@ export async function assertPlainHostedDataViewDeliveryInTx(tx: Tx, input: Reado
 }>) {
     const subject = readPlainHostedDataViewDeliverySubject(input.observation);
     if (!subject) return;
+    if (readDeploymentCredentialCustody() === 'broker') throw new AutomationValidationError('automation_rearm_required');
     if (input.accountMode !== 'plain' || !input.target
         || !await readCurrentPlainHostedDataViewDeliveryInTx(tx, { accountId: input.accountId, target: input.target, subject })) {
         throw new AutomationValidationError('automation_resource_consent_required');
@@ -202,6 +209,7 @@ async function readHostedChannelsConnectionInTx(tx: Tx, accountId: string, conne
 
 /** Prepare pins for the present person's selected destination and separately consented credential. */
 export async function prepareHostedDataViewDelivery(accountId: string, input: HostedDataViewPrepareDeliveryInputV1): Promise<HostedDataViewPrepareDeliveryResultV1> {
+    if (readDeploymentCredentialCustody() === 'broker') return { ok: false, code: 'offline_delivery_requires_home_custody' };
     const parsed = ConversationNotificationDestinationV1Schema.safeParse(input.destination);
     const destinationMismatch = { ok: false, code: 'offline_delivery_destination_mismatch' } as const;
     if (!parsed.success || parsed.data.newThread !== undefined) return destinationMismatch;
@@ -235,8 +243,14 @@ function hostedEscrowStoragePath(fields: Omit<HostedEscrowArm, 'sealedContent'>)
 
 const HOSTED_ARM_KEY_BYTES = 32;
 
+function readHostedWorkflowArmRefusal(arm: HostedEscrowArm | HostedEscrowRequest) {
+    return !arm.hostedDelivery && isHappierCloudCredentialDeployment() ? 'broker_operation_unavailable' as const : undefined;
+}
+
 async function useHostedEscrowContent<T>(arm: HostedEscrowArm,
     use: (plaintext: Uint8Array, key: Uint8Array) => T | Promise<T>): Promise<T | null> {
+    const refusal = readHostedWorkflowArmRefusal(arm);
+    if (refusal) throw new ManagedMachineError(refusal);
     const { sealedContent, ...fields } = arm;
     let opened: Uint8Array;
     try {
@@ -326,12 +340,19 @@ export async function readHostedDataViewDeliveryReviewInTx(tx: Tx, input: Readon
     accountMode: AutomationAccountCurrentnessWitnessV1['mode'];
     observation: AutomationObservationOnlyDefinitionV1;
     target: AutomationCloudDataViewTarget;
-}>): Promise<NonNullable<AutomationDefinitionDetail['hostedDataViewDeliveryReview']>> {
+}>): Promise<AutomationDefinitionDetail['hostedDataViewDeliveryReview']> {
     const { accountId, automationId, target } = input;
     const view = await tx.dataView.findFirst({ where: { accountId, id: target.dataViewId },
-        select: { revision: true, sourceRef: true, invalidatedAt: true, consentedAt: true } });
+        select: { revision: true, sourceKind: true, sourceRef: true, invalidatedAt: true, consentedAt: true } });
     if (!view) return { kind: 'unavailable' };
     const current = view.revision === target.revision && !view.invalidatedAt && view.consentedAt !== null;
+    if (input.observation.brokerDelivery) {
+        if (!current) return { kind: 'view_changed' };
+        const { brokerDelivery, brokerDeliveryReview } = input.observation;
+        if (view.sourceKind !== 'broker_delivery') return { kind: 'unavailable' };
+        if (brokerDeliveryReview === undefined) return undefined;
+        return { kind: 'broker_delivery', target, brokerDelivery, brokerDeliveryReview };
+    }
     const binding = parseHostedDataViewDeliveryBinding(view.sourceRef);
     if (!current && (binding || await isHostedDataViewDeliveryInTx(tx, input))) return { kind: 'view_changed' };
     if (!binding) return { kind: 'source_only' };
@@ -595,7 +616,8 @@ export async function readAutomationTriggerRecipientContextInTx(tx: Tx, input: R
     });
     if (!trigger?.definitionEnvelope) return null;
     const arm = AccountArmedWorkflowGrantV1Schema.safeParse(trigger.automation.armedWorkflowGrant);
-    if (!arm.success || arm.data.issuerMode === 'hosted_escrow' || arm.data.issuerMode === 'private_provision_broker') return null;
+    if (!arm.success || arm.data.issuerMode === 'hosted_escrow' || arm.data.issuerMode === 'private_provision_broker'
+        || arm.data.issuerMode === 'kept_start') return null;
     const grant = arm.data;
     const recipe = parseAutomationStoredWorkflowDefinitionRecipeV2(trigger.automation.templateCiphertext);
     const preset = recipe.kind === 'available' ? recipe.recipe.presetTarget : undefined;
@@ -643,11 +665,18 @@ export async function prepareArmedWorkflowGrantInTx(tx: Tx, input: Readonly<{
     grant: AutomationArmingGrantV1;
     termsAcceptance?: HostedTermsAcceptance;
     retainedGrant?: unknown;
+    assignments?: readonly Readonly<{ machineId: string; enabled?: boolean }>[];
 }>): Promise<AccountArmedWorkflowGrantV1> {
     const { accountId, automationId, grant } = input;
+    if (grant.issuerMode === 'kept_start') return prepareAutomationKeptStartGrantInTx(tx, { ...input, grant });
     // A Home without a storage sealing keyring holds nothing; it publishes the same fact as `workflows.hostedEscrow`.
-    if (grant.issuerMode === 'hosted_escrow' && !hasActiveServerSealingKey()) {
-        throw new AutomationValidationError('automation_hosted_escrow_not_supported');
+    if (grant.issuerMode === 'hosted_escrow') {
+        if (grant.hostedDelivery && readDeploymentCredentialCustody() === 'broker') {
+            throw new AutomationValidationError('automation_rearm_required');
+        }
+        const refusal = readHostedWorkflowArmRefusal(grant);
+        if (refusal) throw new AutomationValidationError(refusal);
+        if (!hasActiveServerSealingKey()) throw new AutomationValidationError('automation_hosted_escrow_not_supported');
     }
     const delivery = grant.issuerMode === 'hosted_escrow' ? grant.hostedDelivery : undefined;
     const recipe = delivery ? null : parseAutomationStoredWorkflowDefinitionRecipeV2(input.templateCiphertext);
@@ -664,12 +693,18 @@ export async function prepareArmedWorkflowGrantInTx(tx: Tx, input: Readonly<{
     if (grant.issuerMode === 'private_provision_broker') {
         // Home retains this signed arm only as a projection. The broker verifies its signature
         // and every due time before any provider effect. Whose key signed it is for Home to say.
-        if (!preset || preset.controllerMachineId || grant.brokerArm.accountId !== accountId
-            || grant.brokerArm.presetId !== preset.presetId) {
+        const { brokerArm, brokerRental } = grant;
+        const rental = brokerRental && BrokerRentalStartV1Schema.parse(brokerRental.input);
+        if (!preset || preset.controllerMachineId || (brokerArm && brokerArm.accountId !== accountId)
+            || (brokerArm?.presetId ?? brokerRental?.presetId) !== preset.presetId
+            || (brokerRental && !await isHostedMachinePresetTargetInTx(tx, { accountId, ...preset }))) {
             throw new AutomationValidationError('automation_rearm_required');
         }
         const account = await readGrantAccountBindingInTx(tx, accountId, grant);
-        if (account?.mlDsa65Pk !== grant.brokerArm.accountSigningPublicKey) throw new AutomationValidationError('automation_rearm_required');
+        if (!account || account.mlDsa65Pk !== (brokerArm?.accountSigningPublicKey ?? rental?.renterSigningPublicKey)
+            || (rental && account.xWingDraft11Pk !== rental.renterEncryptionPublicKey)) {
+            throw new AutomationValidationError('automation_rearm_required');
+        }
         const resourceRefusal = await selectedResourceRefusalInTx(tx, accountId, grant.resources);
         if (resourceRefusal !== null) throw new AutomationValidationError(resourceRefusal.code);
         await acceptHostedTermsOptInInTx(tx, { accountId, context: 'hosted_secret_delegation',
@@ -751,11 +786,12 @@ export function queuedArmedWorkflowRunsWhere(accountId: string, automationId: st
 }
 
 async function withdrawQueuedArmedWorkflowStartsForAutomationsInTx(
-    tx: Tx, input: Readonly<{ accountId: string; automationIds: readonly string[]; now: Date }>,
+    tx: Tx, input: Readonly<{ accountId: string; automationIds: readonly string[]; now: Date; triggerIds?: readonly string[] }>,
 ): Promise<void> {
     const { accountId, now } = input;
     const uniqueAutomationIds = [...new Set(input.automationIds)].sort();
-    if (uniqueAutomationIds.length === 0) return;
+    if (uniqueAutomationIds.length === 0 || input.triggerIds?.length === 0) return;
+    const source = input.triggerIds ? { triggerId: { in: [...input.triggerIds] } } : {};
     const runs: Array<{ id: string; automationId: string | null; revision: number }> = [];
     for (const chunk of portableQueryChunks({ values: uniqueAutomationIds, bindingsPerValue: 1, fixedBindings: 6 })) {
         const where: Prisma.AutomationRunWhereInput = chunk.length === 1
@@ -766,7 +802,7 @@ async function withdrawQueuedArmedWorkflowStartsForAutomationsInTx(
                 automation: { is: { armedWorkflowGrant: { not: prismaRuntime.DbNull } } },
             };
         runs.push(...await tx.automationRun.findMany({
-            where,
+            where: { ...where, ...source },
             select: { id: true, automationId: true, revision: true },
             orderBy: [{ automationId: 'asc' }, { id: 'asc' }],
         }));
@@ -775,7 +811,7 @@ async function withdrawQueuedArmedWorkflowStartsForAutomationsInTx(
         if (run.automationId === null) continue;
         await failAutomationRunWithoutContentInTx({
             tx, accountId, runId: run.id, previousState: 'queued', now,
-            where: { ...queuedArmedWorkflowRunsWhere(accountId, run.automationId), revision: run.revision },
+            where: { ...queuedArmedWorkflowRunsWhere(accountId, run.automationId), ...source, revision: run.revision },
             errorCode: rearmRequired.status, settleWorkflowCustody: true,
         });
     }
@@ -783,12 +819,13 @@ async function withdrawQueuedArmedWorkflowStartsForAutomationsInTx(
 
 /** Retire pending work while the previous arm is still identifiable in its locked definition. */
 export async function withdrawQueuedArmedWorkflowStartsInTx(
-    tx: Tx, input: Readonly<{ accountId: string; automationId: string; now: Date }>,
+    tx: Tx, input: Readonly<{ accountId: string; automationId: string; now: Date; triggerIds?: readonly string[] }>,
 ): Promise<void> {
     await withdrawQueuedArmedWorkflowStartsForAutomationsInTx(tx, {
         accountId: input.accountId,
         automationIds: [input.automationId],
         now: input.now,
+        triggerIds: input.triggerIds,
     });
 }
 
@@ -832,7 +869,12 @@ export async function loadAutomationArmingReadbacks(
 ): Promise<ReadonlyMap<string, AutomationArmingReadbackV1> | undefined> {
     if (rows.length === 0) return undefined;
     const armed = await db.automation.findMany({
-        where: { accountId, id: { in: rows.map(row => row.id) }, armedWorkflowGrant: { not: prismaRuntime.DbNull } },
+        where: { accountId, id: { in: rows.map(row => row.id) }, armedWorkflowGrant: { not: prismaRuntime.DbNull },
+            OR: [
+                // Older device arms omit issuerMode. SQL NOT alone drops missing JSON paths.
+                { armedWorkflowGrant: jsonPathEquals(['issuerMode'], prismaRuntime.AnyNull) },
+                { NOT: { armedWorkflowGrant: jsonPathEquals(['issuerMode'], 'kept_start') } },
+            ] },
         select: { id: true },
     });
     if (armed.length === 0) return undefined;
@@ -914,7 +956,18 @@ function matchesFirstArmedWorkflowClaim(run: Readonly<{
 /** No start here now, but the Run keeps waiting: it is another computer's to start, or an account it needs isn't settled. */
 const privateStartRequired = { ...rearmRequired, privateStartRequired: true } as const;
 export type PrivateProvisionStart = PrivateProvisionBrokerOccurrenceV1 & Readonly<{ press?: PrivateProvisionBrokerPressV1 }>;
-type PrivateArmedWorkflowStart = typeof privateStartRequired & Readonly<{ privateProvision?: PrivateProvisionStart }>;
+export type ScheduledBrokerRentalStart = Readonly<{
+    arm: AutomationScheduledBrokerRentalArmV1;
+    scheduledFor: number;
+    automationId: string;
+    templateVersion: number;
+    resources: AccountArmedWorkflowGrantV1['resources'];
+    accountSigningPublicKey: string;
+}>;
+type PrivateArmedWorkflowStart = typeof privateStartRequired & Readonly<{
+    privateProvision?: PrivateProvisionStart;
+    scheduledBrokerRental?: ScheduledBrokerRentalStart;
+}>;
 type AvailableArmedWorkflowStart = Readonly<{
     status: 'available';
     grant: AccountArmedWorkflowGrantV1;
@@ -955,7 +1008,7 @@ export async function readArmedWorkflowStartForRunInTx(
     if (!run) return { status: 'no_run' };
     if (run.state === 'failed' && run.attempt === 0 && run.errorCode === rearmRequired.status) return rearmRequired;
     const row = run.automation;
-    if (!row || row.armedWorkflowGrant === null) return { status: 'unarmed' };
+    if (!row || row.armedWorkflowGrant === null || isAutomationKeptStartGrant(row.armedWorkflowGrant)) return { status: 'unarmed' };
     // Sent to one computer, not to the Preset: the sealed start is for the Preset's computers, so this Run starts without it.
     if (!placedTarget && hasExplicitAutomationRunTarget(run.admittedPresetPlacement)) return { status: 'unarmed' };
     const approvedOccurrence = hasApprovedArmedOccurrence(run);
@@ -974,8 +1027,30 @@ export async function readArmedWorkflowStartForRunInTx(
     const parsed = AccountArmedWorkflowGrantV1Schema.safeParse(row.armedWorkflowGrant);
     if (!parsed.success) return rearmRequired;
     const grant = parsed.data;
+    if (grant.issuerMode === 'kept_start') return { status: 'unarmed' };
     if (grant.issuerMode === 'private_provision_broker') {
         const arm = grant.brokerArm;
+        if (!arm) {
+            const rental = grant.brokerRental;
+            const scheduledFor = run.causeScheduledFor?.getTime();
+            const placement = readAutomationRunPresetPlacement(run);
+            if (!firstStart || placedTarget || !placement || placement.controllerMachineId
+                || placement.homeId !== grant.homeId || placement.presetId !== rental.presetId
+                || grant.accountId !== accountId || grant.automationId !== run.automationId || grant.templateVersion !== row.templateVersion
+                || run.causeKind !== 'trigger' || run.causeTriggerKind !== 'schedule'
+                || run.triggerId !== rental.triggerId || run.causeTriggerRevision !== rental.triggerRevision || scheduledFor === undefined
+                || derivePrivateProvisionBrokerIdsV1({ homeId: grant.homeId, accountId,
+                    armId: rental.permission.permissionId }, scheduledFor).runId !== runId) return rearmRequired;
+            const { renterSigningPublicKey: accountSigningPublicKey, renterEncryptionPublicKey } = BrokerRentalStartV1Schema.parse(rental.input);
+            const account = await readCurrentAccountPqBindingInTx(tx, accountId);
+            if (!account || account.binding.mlDsa65Pk !== accountSigningPublicKey
+                || account.binding.xWingDraft11Pk !== renterEncryptionPublicKey) {
+                return rearmRequired;
+            }
+            return { ...privateStartRequired, scheduledBrokerRental: { arm: rental, scheduledFor,
+                automationId: grant.automationId, templateVersion: grant.templateVersion,
+                resources: grant.resources, accountSigningPublicKey } };
+        }
         const press = run.causeKind === 'manual' ? readAdmittedPrivateProvisionPress(run.admittedPresetPlacement) : undefined;
         const scheduledFor = press?.pressedAt ?? (run.causeKind === 'trigger' && run.causeTriggerKind === 'schedule'
             && arm.triggerId === run.triggerId ? run.causeScheduledFor?.getTime() : undefined);
@@ -1122,15 +1197,18 @@ export async function verifyHostedRestrictedWorkflowRunGrantInTx(tx: Tx, input: 
     if (grant.homeId !== target.homeId || grant.accountId !== target.accountId || grant.runId !== target.runId
         || grant.automationRunId !== target.runId || grant.managedId !== target.managedId
         || grant.machineId !== target.machineId || grant.installationId !== target.installationId) return false;
-    const privateReceipt = await readPrivateProvisionBrokerReceiptInTx(tx, { ...target, admittedInput: input.admittedInput });
-    if (privateReceipt.kind !== 'absent') {
-        if (privateReceipt.kind !== 'verified' || !sameManagedInput(privateReceipt.receipt.hostedRunDelivery, grant)) return false;
+    const scheduledRental = readManagedAdmissionState(input.admittedInput).scheduledBrokerRental;
+    const privateReceipt = scheduledRental ? undefined
+        : await readPrivateProvisionBrokerReceiptInTx(tx, { ...target, admittedInput: input.admittedInput });
+    if (scheduledRental || (privateReceipt && privateReceipt.kind !== 'absent')) {
+        const delivery = scheduledRental ?? (privateReceipt?.kind === 'verified' ? privateReceipt.receipt : undefined);
+        if (!delivery || !sameManagedInput(delivery.hostedRunDelivery, grant)) return false;
         const guest = await tx.machine.findFirst({
             where: { id: target.machineId, accountId: target.accountId, installationId: target.installationId,
                 ...persistentMachineWhere, accessClass: 'restricted', signInId: { not: null }, revokedAt: null, replacedByMachineId: null },
             select: { installationBinding: true },
         });
-        return guest !== null && sameManagedInput(guest.installationBinding, privateReceipt.receipt.installationBinding);
+        return guest !== null && sameManagedInput(guest.installationBinding, delivery.installationBinding);
     }
     const arm = await readCurrentHostedArmedWorkflowGrantInTx(tx, target, {
         machineId: target.machineId, now, ...(firstAttempt ? { requireClaim: firstAttempt } : {}),
@@ -1219,7 +1297,7 @@ export async function prepareHostedRestrictedWorkflowReadyGrant(
         if (!managed || guest?.accessClass !== 'restricted') return undefined;
         const admission = readManagedAdmissionState(managed.admittedInput);
         // The Broker that made this computer sealed its start in the receipt. Binding verifies that receipt.
-        if (admission.privateProvisionBroker?.receipt) return undefined;
+        if (admission.privateProvisionBroker?.receipt || admission.scheduledBrokerRental) return undefined;
 
         const { presetId } = managed;
         if (!presetId || placement.automationRunId !== runId

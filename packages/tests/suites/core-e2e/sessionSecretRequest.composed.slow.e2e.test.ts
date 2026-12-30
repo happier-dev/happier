@@ -82,7 +82,7 @@ it.runIf(process.platform === 'linux')('delivers an Agent request through a real
         expect(JSON.stringify({ opened, answered, approval, settled }).includes(canary)).toBe(false);
 
         const crypto = await readDecryptedSessionMetadataV2({ baseUrl, token: account.auth.token,
-            sessionId, machineKeys: [account.auth.accountMachineKey] });
+            sessionId, credentials: account.credentials });
         if (!crypto.selectedSecret) throw new Error('Session did not use E2EE');
         const sessionKey = crypto.selectedSecret;
         const decrypt = crypto.selectedUsesDataKeyVariant ? decryptDataKeyBase64 : decryptLegacyBase64;

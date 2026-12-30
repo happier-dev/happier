@@ -8,13 +8,13 @@ import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken'
 import { createRotatedRecoveryAccountFixture } from '@/dev/testkit/fixtures/rotatedRecoveryAccount';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { encodeBase64 } from '@/encryption/base64';
-import { renderScreen as renderFixtureScreen } from '@/dev/testkit';
+import { createDeferred, renderScreen as renderFixtureScreen } from '@/dev/testkit';
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import * as enrolledHomeOpening from '@/auth/pairing/openEnrolledHome';
 import { AuthProvider } from '@/auth/context/AuthContext';
 import { useAuth } from '@/auth/context/AuthContext';
-import { initializeTerminalRouteRuntimeForTests } from '@/__tests__/routes/(app)/terminal/terminalRouteTestHelpers';
+import { initializeAuthRouteRuntimeForTests } from '@/dev/testkit/harness/authRouteRuntimeHarness';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
@@ -61,19 +61,10 @@ vi.mock('@/modal', async (importOriginal) => ({
     ...(await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module,
 }));
 import { Modal } from '@/modal';
+import type { CustomModalInjectedProps } from '@/modal/types';
 
-await initializeTerminalRouteRuntimeForTests();
+await initializeAuthRouteRuntimeForTests();
 const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
-// The terminal route helper also hoists its router boundary. Install this
-// screen's observer after that initialization, before importing the screen.
-vi.doMock('expo-router', async () => {
-    const router = (await import('@/dev/testkit/mocks/router')).createExpoRouterMock();
-    routerHarness.replace = router.spies.replace;
-    return router.module;
-});
-// The terminal helper hoists a key-only route mock. Withdraw that boundary
-// before importing this copy-bearing continuation and use the real text owner.
-vi.doUnmock('@/text');
 await (await import('@/text')).preloadTranslations('en');
 const { t } = await import('@/text');
 const { AccountServiceContinuation } = await import('./AccountServiceContinuation');
@@ -673,7 +664,7 @@ describe('exact invoking-surface continuation', () => {
                 return boundary.request(requestUrl.origin, requestUrl.pathname, init);
             });
             await act(async () => {
-                HostedModal.update<React.ComponentProps<typeof AccountServiceContinuation>>(modalId, {
+                HostedModal.update<React.ComponentProps<typeof AccountServiceContinuation> & CustomModalInjectedProps>(modalId, {
                     input: { ...input, intent: { kind: 'refresh' },
                         session: new AccountDirectorySession(credentialScope, { capability: fixture.service.capability }) },
                     result: { kind: 'failure', stage: 'refresh', code: { source: 'local', code: 'refresh_failed' },
@@ -691,6 +682,76 @@ describe('exact invoking-surface continuation', () => {
             await connection.dispose();
         }
     });
+
+    it('asks the Home again when Retry is pressed after it came back, instead of refusing on its last known state', async () => {
+        // An App page over plain HTTP: a browser lets no other page reach a Home at an http address.
+        browserRuntime?.restore();
+        browserRuntime = await installBrowserRuntimeForTests({ url: 'http://127.0.0.1:43906' });
+        const { service, home } = fixture;
+        const { peekServerReachabilityState, setServerReachabilityNetworkAllowed, waitForServerReachable } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
+        await TokenStorage.accountDirectoryAuthCredentials.set({ endpoint: service.endpointUrl, serverIdentityId: service.serverIdentityId }, { token: fixture.directoryToken });
+        // A Home opened by its address: signed in, its connection details not read yet.
+        const homeUrl = 'http://127.0.0.1:43905';
+        const identity = 'srv_opened_by_address';
+        await adoptHomeProfile({ descriptor: { serverUrl: homeUrl, canonicalServerUrl: homeUrl, homeServerIdentityId: identity }, source: 'manual' });
+        expect(await TokenStorage.setCredentialsForServerUrl(homeUrl, { serverId: identity }, { token: fixture.token })).toBe(true);
+        let away = true;
+        let answerMode!: () => void;
+        const modeHeld = new Promise<void>((resolve) => { answerMode = resolve; });
+        let modeReads = 0;
+        boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+            if (endpoint !== homeUrl) return fixture.request(endpoint, path, init);
+            if (away) throw new TypeError('Failed to fetch');
+            if (path === '/v1/auth/ping' || path === '/health') return Response.json({ ok: true });
+            if (path === '/v1/features' || path === '/v1/features/authenticated') {
+                return Response.json({
+                    ...createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: identity } } }),
+                    homeConnectionDescriptor: { ...home.connectionDescriptor, homeServerIdentityId: identity,
+                        canonicalServerUrl: homeUrl, endpoints: [{ kind: 'https', url: homeUrl }] },
+                });
+            }
+            if (path === '/v1/account/encryption/currentness') { modeReads += 1; await modeHeld; }
+            return fixture.request(endpoint, path, init);
+        });
+        const input = { service, credentialTokenDigest: accountCredentialTokenDigest,
+            session: new AccountDirectorySession({ endpoint: service.endpointUrl, serverIdentityId: service.serverIdentityId }, { capability: service.capability }),
+            intent: { kind: 'enroll' as const, homeServerIdentityId: identity } };
+        const outcomes: AccountPostAuthResult[] = [];
+        screen = await renderScreen(<AccountServiceContinuation input={input} onBack={() => {}} onResult={(next) => { outcomes.push(next); }}
+            result={{ kind: 'failure', stage: 'material', code: { source: 'home', code: 'transport_unavailable' }, recovery: 'retry_stage',
+                accountCredentialCommitted: true, homeCredentialCommitted: true, targetHomeServerIdentityId: identity }} />);
+        // The innermost control, as a finger reaches it: a button that refuses presses while it works refuses this one too.
+        const press = () => act(async () => {
+            screen!.findAllByTestId('account-service-continuation-failure-action')
+                .filter((node) => typeof node.props.onPress === 'function').at(-1)!.props.onPress();
+        });
+        const nextTryIn = () => (peekServerReachabilityState(homeUrl, fixture.token)?.nextRetryAt ?? 0) - Date.now();
+        // The connection owner has watched this Home since it went away; its next try is now seconds off.
+        setServerReachabilityNetworkAllowed(true);
+        const watch = new AbortController();
+        const watched = waitForServerReachable({ serverUrl: homeUrl, runtimeOrigin: homeUrl, token: fixture.token, signal: watch.signal }).catch(() => undefined);
+        try {
+            await vi.waitFor(() => expect(nextTryIn(), JSON.stringify(peekServerReachabilityState(homeUrl, fixture.token))).toBeGreaterThan(4_000), { timeout: 20_000 });
+            await press();
+            await vi.waitFor(() => expect(outcomes).toMatchObject([{ kind: 'failure', code: { code: 'transport_unavailable' }, recovery: 'retry_stage' }]));
+            outcomes.length = 0;
+
+            away = false;
+            await press();
+            await vi.waitFor(() => expect({ modeReads, outcomes }).toEqual({ modeReads: 1, outcomes: [] }), { timeout: 2_000 });
+            expect(screen.getTextContent()).toContain(t('status.tryingAgain'));
+            await press();
+            expect(modeReads).toBe(1);
+            await act(async () => { answerMode(); });
+            await vi.waitFor(() => expect(outcomes).toEqual([{ kind: 'home_enrolled', homeServerIdentityId: identity }]));
+            // The press made while the attempt ran added no second one, and the person is still signed in.
+            expect(await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: identity })).toMatchObject({ token: fixture.token });
+            await vi.waitFor(() => expect(screen!.getTextContent()).not.toContain(t('status.tryingAgain')));
+        } finally {
+            watch.abort();
+            await watched;
+        }
+    }, 60_000);
 
     it('stops offering Open when the enrolled Home has no saved profile to open', async () => {
         const input = { service: fixture.service,
@@ -856,6 +917,55 @@ describe('exact invoking-surface continuation', () => {
         expect(screen.findByTestId('restore-manual-secondary')).toBeTruthy();
         await screen.pressByTestIdAsync('restore-manual-secondary');
         await vi.waitFor(() => expect(screen!.findByTestId('restore-manual-secondary')).toBeNull());
+    });
+
+    it('shows the refusal after a same-Home QR returns another Account', async () => {
+        const { home, service, token, homeRecoverySecret } = fixture;
+        const { homeServerIdentityId, canonicalServerUrl: endpoint } = home;
+        await adoptHomeProfile({ descriptor: home.connectionDescriptor, source: 'account-directory',
+            descriptorAuthority: 'current_connection_observation' });
+        const target = { serverId: homeServerIdentityId };
+        await TokenStorage.setCredentialsForServerUrl(endpoint, target, { token });
+        const intent = { kind: 'enroll' as const, homeServerIdentityId };
+        const input = { service, credentialTokenDigest: accountCredentialTokenDigest, intent,
+            session: new AccountDirectorySession({ endpoint: service.endpointUrl, serverIdentityId: service.serverIdentityId },
+                { capability: service.capability }) };
+        const received = vi.fn();
+        const publishResult = createDeferred<void>();
+        function Recovery() {
+            const [result, setResult] = React.useState<AccountPostAuthResult>({
+                kind: 'home_material_required', homeServerIdentityId, homeAccountId: 'account-home', intent, reason: 'missing_material',
+            });
+            return <AccountServiceContinuation input={input} result={result} onBack={() => {}}
+                onResult={async (next) => {
+                    received(next);
+                    await publishResult.promise;
+                    setResult(next);
+                }} />;
+        }
+        screen = await renderScreen(<Recovery />);
+        await screen.pressByTestIdAsync('restore-manual-secondary');
+        const scan = () => screen!.findAll((node) =>
+            node.props.expectedHomeServerIdentityId === homeServerIdentityId && typeof node.props.onCredentials === 'function')[0];
+        await vi.waitFor(() => expect(scan()).toBeDefined());
+        let pairing: Promise<void> | undefined;
+        await act(async () => {
+            pairing = scan().props.onCredentials({ homeServerIdentityId, credentials: {
+                token: createAccountTokenForTests('other-account'), secret: encodeBase64(homeRecoverySecret, 'base64url'),
+            } });
+        });
+        try {
+            await vi.waitFor(() => expect(received).toHaveBeenCalledWith(
+                expect.objectContaining({ kind: 'home_material_required', reason: 'invalid_material' })));
+            expect(screen.findByTestId('restore-manual-secondary')).toBeNull();
+        } finally {
+            await act(async () => {
+                publishResult.resolve(undefined);
+                await pairing;
+            });
+        }
+        expect(await TokenStorage.getCredentialsForServerUrl(endpoint, target)).toEqual({ token });
+        expect(screen.getTextContent()).toContain(t('connect.invalidSecretKey'));
     });
 
     it('restores a rotated Home Account from its recovery key in the continuation', async () => {

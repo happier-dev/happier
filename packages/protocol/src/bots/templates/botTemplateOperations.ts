@@ -13,7 +13,8 @@ import { readSessionCapabilitySelectionFromMetadataV1 } from '../../reach/sessio
 import { readSessionCapabilityOverrideV1 } from '../../reach/sessionCapabilitySelectionV1.js';
 import { prepareBotTemplateInstantiationV1, type BotTemplateRecipientPortV1 } from './templateInstantiationOperations.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
-import { readBotTemplateArtifactV1, projectBotTemplateReleaseV1, projectBotTemplateArtifactHeaderV1, projectBotTemplateDraftPublicationV1,
+import { readSessionBotFaceV1 } from '../../sessions/identity/sessionBotFaceV1.js';
+import { readBotTemplateArtifactV1, projectBotTemplateFaceV1, projectBotTemplateReleaseV1, projectBotTemplateArtifactHeaderV1, projectBotTemplateDraftPublicationV1,
   BOT_TEMPLATE_ARTIFACT_KIND_V1, BotTemplateArtifactHeaderV1StoredSchema, resolveBotTemplateArtifactReleaseSourceV2,
   type BotTemplateArtifactV1, type BotTemplateDraftV1, type BotTemplateReleaseV1, type BotTemplateReleaseSourceV1, type BotTemplateReleaseSourceV2,
   type ResolvedBotTemplateReleaseV1 } from './botTemplateV1.js';
@@ -53,8 +54,9 @@ const failure = (code: string): never => { throw Object.assign(new Error(code), 
 function readOperationFailure(error: unknown): ActionExecuteFailure | null {
   const observed = readActionFailureEnvelope(error);
   if (observed) return observed;
-  const code = error && typeof error === 'object' ? Reflect.get(error, 'code') : undefined;
-  return typeof code === 'string' ? { ok: false, errorCode: code, error: code } : null;
+  if (!error || typeof error !== 'object') return null;
+  const code: unknown = Reflect.get(error, 'code');
+  return typeof code === 'string' ? readActionFailureEnvelope({ ...error, ok: false, errorCode: code, error: code }) : null;
 }
 /** The authoring boundary consumes the Artifact owner's admitted access. */
 export function readBotTemplateAuthorDraftV1(resource: HomeHubArtifactV1 | null, purpose: 'edit' | 'release' = 'edit'): BotTemplateDraftV1 {
@@ -245,8 +247,12 @@ export function createBotTemplateActionExecuteV1(port: BotTemplateOperationPortV
         if (!portableDraft && isDefaultDraft && !existing && !input.expectedRevision && !candidates.skills.length && !input.content.startsAs.skills.length) {
           candidates = { ...candidates, skills: await readRecreatedDraftSkills(port, metadata, { ...args.context, signal }) };
         }
+        // A first draft starts with the Bot's own face; later saves and copies say what the author chose.
+        const sourceFace = input.copy || previous || input.content.identity.face ? null : readSessionBotFaceV1(metadata.botFace);
+        const content = sourceFace
+          ? { ...input.content, identity: { ...input.content.identity, face: projectBotTemplateFaceV1(sourceFace) } } : input.content;
         let draft: BotTemplateDraftV1 = { v: 1, state: 'draft', sourceSessionRef,
-          releaseArtifactId: previous?.releaseArtifactId ?? port.randomId(), content: input.content, candidates };
+          releaseArtifactId: previous?.releaseArtifactId ?? port.randomId(), content, candidates };
         if (portableDraft) {
           draft = { ...draft, content: projectBotTemplateDraftPublicationV1(draft).content, candidates: emptyCandidates };
         }

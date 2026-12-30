@@ -73,6 +73,7 @@ export function useTriageListWindow(publication?: TriageListPublicationV1): Tria
     () => readTargetedContributionAccountDataSourcesV1(surface.targetedContributions),
     [surface.targetedContributions],
   );
+  const committedLens = useRef<TriageListLensV1 | undefined>(undefined);
   const committedReadiness = useRef(clientReadiness);
   const committedAccountDataSources = useRef(accountDataSources);
   useLayoutEffect(() => {
@@ -93,6 +94,7 @@ export function useTriageListWindow(publication?: TriageListPublicationV1): Tria
       active,
       committedAccountDataSources.current,
     );
+    if (committedLens.current !== undefined) setTriageListWindowLens(committedLens.current, hostApi, sharedScope);
     const unsubscribe = active ? subscribeToTriageListWindow(hostApi, change => {
       publication?.synchronize(readTriageMountedWindowReadState(hostApi, sharedScope).snapshot, change);
       listener();
@@ -134,7 +136,10 @@ export function useTriageListWindow(publication?: TriageListPublicationV1): Tria
     [hostApi, sharedScope, readiness.pending, readiness.ready],
   );
   const setLens = useCallback(
-    (lens: TriageListLensV1) => { setTriageListWindowLens(lens, hostApi, sharedScope); },
+    (lens: TriageListLensV1) => {
+      committedLens.current = lens;
+      setTriageListWindowLens(lens, hostApi, sharedScope);
+    },
     [hostApi, sharedScope],
   );
 

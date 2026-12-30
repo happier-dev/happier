@@ -16,6 +16,8 @@ function sha256Base64Url(input: Buffer): string {
 }
 
 const HOME_ID = 'srv_auth_claim_home';
+const HOME_URL = 'https://happier-auth.test:9499';
+const APP_URL = 'https://happier-auth.test:9501';
 
 type ClaimRequestRow = { claimSecretHash: string; response: string | null; statusChecks: number };
 
@@ -34,6 +36,9 @@ describe('authAndSetupMachineIfNeeded (non-TTY) (status+claim)', () => {
     'HAPPIER_NO_BROWSER_OPEN',
     'HAPPIER_AUTH_METHOD',
     'HAPPIER_AUTH_POLL_INTERVAL_MS',
+    'HAPPIER_ACTIVE_SERVER_ID',
+    'HAPPIER_LOCAL_SERVER_URL',
+    'HAPPIER_PUBLIC_SERVER_URL',
     'HAPPIER_SERVER_URL',
     'HAPPIER_WEBAPP_URL',
   ] as const;
@@ -71,7 +76,23 @@ describe('authAndSetupMachineIfNeeded (non-TTY) (status+claim)', () => {
     await removeTempDir(homeDir);
   });
 
-  it('returns null with a clear message when claim returns 410 consumed', async () => {
+  it.each([
+    { name: 'the announced App', expected: APP_URL, advertised: APP_URL },
+    { name: 'the Home when no App is announced', expected: HOME_URL },
+    { name: 'an explicit App', expected: HOME_URL, advertised: APP_URL, override: HOME_URL, prefix: true },
+    { name: 'the saved App with --persist', expected: 'https://saved.example.test', advertised: APP_URL, saved: 'https://saved.example.test' },
+    { name: 'an explicit App with --persist', expected: 'https://chosen.example.test', advertised: APP_URL,
+      saved: 'https://saved.example.test', override: 'https://chosen.example.test' },
+  ])('prints $name and reports a consumed approval from auth login', async ({ expected, advertised, override, prefix, saved }) => {
+    envScope.patch({ HAPPIER_SERVER_URL: HOME_URL });
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      features: {},
+      capabilities: {
+        ...CURRENT_HOME_CAPABILITIES,
+        serverIdentity: { serverIdentityId: HOME_ID },
+        server: { webappUrl: advertised },
+      },
+    })));
     const requests = new Map<string, ClaimRequestRow>();
     const app = fastify({ logger: false });
 
@@ -108,19 +129,29 @@ describe('authAndSetupMachineIfNeeded (non-TTY) (status+claim)', () => {
       origin: process.env.HAPPIER_SERVER_URL ?? '',
     });
     vi.resetModules();
-    const { doAuth } = await import('./auth');
-
+    const { dispatchCli } = await import('@/cli/dispatch');
+    const { addServerProfile, getServerProfile } = await import('@/server/serverProfiles');
     const output = captureConsoleLogAndMuteStdout();
+    const reportError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const failure = new Error('login exited');
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => { throw failure; });
     try {
-      const result = await doAuth();
-      expect(result).toBeNull();
+      const profile = saved ? await addServerProfile({ name: 'Test Home', serverUrl: HOME_URL, webappUrl: saved }) : null;
+      const selection = ['--server-url', HOME_URL, ...(override ? ['--webapp-url', override] : [])];
+      const args = prefix ? [...selection, 'auth', 'login'] : ['auth', 'login', ...selection, ...(saved ? ['--persist'] : [])];
+      await expect(dispatchCli({ args, terminalRuntime: null, rawArgv: args })).rejects.toBe(failure);
       expect(output.logs.join('\n').toLowerCase()).toContain('claimed');
+      const approval = /https?:\S+\/terminal\/connect#/u.exec(output.logs.join('\n').replace(/\u001b\[[0-9;]*m/gu, ''))?.[0];
+      expect(approval ? new URL(approval).origin : null).toBe(expected);
+      if (profile) expect((await getServerProfile(profile.id)).webappUrl).toBe(override ?? saved);
     } finally {
+      exit.mockRestore();
+      reportError.mockRestore();
       output.restore();
       restoreAxios();
       await app.close().catch(() => {});
     }
-  }, 15_000);
+  });
 
   it('takes the Account key from a response sealed with the pairing this terminal printed', async () => {
     const requests = new Map<string, ClaimRequestRow>();

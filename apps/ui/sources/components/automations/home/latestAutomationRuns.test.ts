@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { AutomationDefinitionListItemSchema, AutomationV3RunListItemSchema } from '@happier-dev/protocol/automations/automationApiV3';
 
 import { createAutomationDefinitionSummary } from '@/sync/domains/automations/automationDefinitionProjection';
@@ -8,6 +8,7 @@ import {
     automationRunStatusTone,
     automationRunTone,
     projectLatestAutomationRuns,
+    resolveNextRunToday,
     summarizeLatestAutomationRuns,
 } from './latestAutomationRuns';
 
@@ -73,9 +74,9 @@ describe('latest Automation runs', () => {
         ]);
     });
 
-    it('counts this window’s runs started inside the Usage day and falls back to recent when a start is unknown', () => {
-        const now = Date.UTC(2026, 8, 29, 0, 30);
-        const start = Date.UTC(2026, 8, 28, 22);
+    it('counts this window’s runs started inside the local calendar day and falls back to recent when a start is unknown', () => {
+        const now = new Date(2026, 8, 29, 0, 30).getTime();
+        const start = new Date(2026, 8, 29).getTime();
         const known = projectLatestAutomationRuns({
             automations: [],
             runs: [
@@ -86,17 +87,41 @@ describe('latest Automation runs', () => {
             count: 4,
         });
         const unknown = projectLatestAutomationRuns({ automations: [], runs: [run('unknown', 'triage', start + 700)], count: 1 });
-        expect(summarizeLatestAutomationRuns(known, now, 120, true)).toEqual({
-            period: 'today', succeededCount: 1, runCount: 2, longestDurationMs: 200, sinceMs: start,
+        expect(summarizeLatestAutomationRuns(known, now, true)).toEqual({
+            period: 'today', succeededCount: 1, runCount: 2, longestDurationMs: 200, sinceMs: start, untilMs: new Date(2026, 8, 30).getTime(),
         });
-        expect(summarizeLatestAutomationRuns([...known, ...unknown], now, 120, true)).toEqual({
-            period: 'recent', succeededCount: 3, runCount: 4, longestDurationMs: 600, sinceMs: start - 1,
+        expect(summarizeLatestAutomationRuns([...known, ...unknown], now, true)).toEqual({
+            period: 'recent', succeededCount: 3, runCount: 4, longestDurationMs: 600, sinceMs: start - 1, untilMs: null,
         });
     });
 
+    it.each([
+        ['spring', '2026-03-08T05:00:00Z', '2026-03-09T04:00:00Z'],
+        ['fall', '2026-11-01T04:00:00Z', '2026-11-02T05:00:00Z'],
+    ])('uses both local midnights on the %s clock-change day', (_season, start, end) => {
+        vi.stubEnv('TZ', 'America/New_York');
+        onTestFinished(() => { vi.unstubAllEnvs(); });
+        const first = Date.parse(start);
+        const tomorrow = Date.parse(end);
+        const beforeChange = first + 30 * 60_000;
+        const afterChange = first + 12 * 60 * 60_000;
+        const projected = projectLatestAutomationRuns({
+            automations: [],
+            runs: [first - 1, first, tomorrow - 1, tomorrow].map((at, index) => ({
+                ...run(`boundary-${index}`, 'triage', at), startedAt: at,
+            })),
+            count: 4,
+        });
+        expect.soft(summarizeLatestAutomationRuns(projected, afterChange, true))
+            .toMatchObject({ period: 'today', sinceMs: first, untilMs: tomorrow, runCount: 2 });
+        const schedule = (nextRunAt: number) => ({ enabled: true, triggers: [{ kind: 'schedule', enabled: true, nextRunAt }] });
+        expect.soft(resolveNextRunToday([schedule(tomorrow - 1)], beforeChange)).toBe(tomorrow - 1);
+        expect.soft(resolveNextRunToday([schedule(tomorrow)], beforeChange)).toBeNull();
+    });
+
     it('keeps a full page recent even when an older start was visible in the creation-ordered window', () => {
-        const now = Date.UTC(2026, 8, 29, 12);
-        const dayStart = Date.UTC(2026, 8, 29);
+        const now = new Date(2026, 8, 29, 12).getTime();
+        const dayStart = new Date(2026, 8, 29).getTime();
         // The server's page is the newest four: a fifth Run today, which failed, is outside it.
         const page = (starts: readonly number[]) => projectLatestAutomationRuns({
             automations: [],
@@ -104,15 +129,15 @@ describe('latest Automation runs', () => {
             count: 4,
         });
         const busy = page([now - 60_000, now - 120_000, now - 180_000, now - 240_000]);
-        expect(summarizeLatestAutomationRuns(busy, now, 0, false)).toMatchObject({ period: 'recent', succeededCount: 4, runCount: 4, sinceMs: now - 240_000 });
+        expect(summarizeLatestAutomationRuns(busy, now, false)).toMatchObject({ period: 'recent', succeededCount: 4, runCount: 4, sinceMs: now - 240_000 });
         // A late start on an older-created Run can be outside this page, even though a visible Run started yesterday.
         const mixedStarts = page([now - 60_000, now - 120_000, now - 180_000, dayStart - 1]);
-        expect(summarizeLatestAutomationRuns(mixedStarts, now, 0, false)).toMatchObject({ period: 'recent', runCount: 4, sinceMs: dayStart - 1 });
-        expect(summarizeLatestAutomationRuns(mixedStarts, now, 0, true)).toMatchObject({ period: 'today', runCount: 3, sinceMs: dayStart });
+        expect(summarizeLatestAutomationRuns(mixedStarts, now, false)).toMatchObject({ period: 'recent', runCount: 4, sinceMs: dayStart - 1 });
+        expect(summarizeLatestAutomationRuns(mixedStarts, now, true)).toMatchObject({ period: 'today', runCount: 3, sinceMs: dayStart });
     });
 
     it('keeps running, paused and review-pending Runs out of the outcome totals', () => {
-        const now = Date.UTC(2026, 8, 29, 12);
+        const now = new Date(2026, 8, 29, 12).getTime();
         const rows = projectLatestAutomationRuns({
             automations: [],
             runs: [
@@ -123,8 +148,8 @@ describe('latest Automation runs', () => {
             ],
             count: 4,
         });
-        expect(summarizeLatestAutomationRuns(rows, now, 0, true)).toEqual({
-            period: 'today', succeededCount: 1, runCount: 1, longestDurationMs: 300, sinceMs: Date.UTC(2026, 8, 29),
+        expect(summarizeLatestAutomationRuns(rows, now, true)).toEqual({
+            period: 'today', succeededCount: 1, runCount: 1, longestDurationMs: 300, sinceMs: new Date(2026, 8, 29).getTime(), untilMs: new Date(2026, 8, 30).getTime(),
         });
     });
 

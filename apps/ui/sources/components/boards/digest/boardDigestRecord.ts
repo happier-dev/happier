@@ -3,6 +3,7 @@ import { pluginDeclarativeDocumentShowsTextV1 } from '@happier-dev/protocol/plug
 import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
 import type { WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import type { AccountEncryptionModeResponse } from '@happier-dev/protocol/account/encryptionMode';
 import type { WidgetInstanceV1 } from '@happier-dev/protocol/widgets';
 import { widgetBodyFreezesV1 } from '@happier-dev/protocol/widgets/widgetDeclarativeSnapshotCaptureV1';
 import type { WidgetDefinitionV1 } from '@happier-dev/protocol/widgets/widgetDefinitionV1';
@@ -33,7 +34,7 @@ export type BoardDigestValue = Readonly<{
     widgets: readonly string[];
     /** Sends the report as a PDF file too. */
     attachPdf: boolean;
-    /** Only offered on an end-to-end encrypted Account; plain Homes already read what they render. */
+    /** Required unless the Account is known to be plain. */
     discloseToHome: boolean;
 }>;
 
@@ -72,17 +73,17 @@ function buildDigestInput(boardId: string, value: BoardDigestValue): DigestInput
 export type BoardDigestMissing = 'widgets' | 'machine' | 'schedule' | 'disclosure';
 
 /** The one write the sheet makes, for both Start sending (add) and Save (update of the same set), or what it still needs. */
-export function buildBoardDigestWrite(boardId: string, value: BoardDigestValue, encrypted: boolean) {
-    const missing = (part: BoardDigestMissing) => ({ ready: false as const, missing: part });
+export function buildBoardDigestWrite(boardId: string, value: BoardDigestValue, mode: AccountEncryptionModeResponse['mode'] | null) {
+    const requiresDisclosure = mode !== 'plain';
+    const missing = (part: BoardDigestMissing) => ({ ready: false as const, missing: part, requiresDisclosure });
     if (value.widgets.length === 0) return missing('widgets');
     if (value.project === null) return missing('machine');
     const then = { kind: 'doAction', actionId: REPORTS_BOARD_DIGEST_ACTION_ID_V1, input: buildDigestInput(boardId, value) } as const;
     const target = buildTriggerTarget(then, 'account');
     const trigger = buildTriggerDefinition({ when: value.when, enabled: true, sessionId: null });
     if (target === null || trigger === null) return missing('schedule');
-    // Home refuses to render an encrypted Account's digest it may not read. Asked last: the consent only matters once there is a digest to send.
-    if (encrypted && !value.discloseToHome) return missing('disclosure');
-    return { ready: true as const, write: { target, trigger, project: value.project, executionTarget: buildTriggerExecutionTarget(then), inputs: {},
+    if (requiresDisclosure && !value.discloseToHome) return missing('disclosure');
+    return { ready: true as const, requiresDisclosure, write: { target, trigger, project: value.project, executionTarget: buildTriggerExecutionTarget(then), inputs: {},
         // Start sending is the person's consent to every scheduled send of exactly these steps.
         actionApproval: 'automatic' as const } };
 }
@@ -120,7 +121,7 @@ function readSheetValue(set: WorkflowTriggerSetV1, boardId: string): Readonly<{ 
     };
     // Exactly what the sheet writes, or it is someone's edit: compare with the sheet's own write.
     // A record saved without the consent is still this sheet's own; the sheet asks for it.
-    const rebuilt = buildBoardDigestWrite(boardId, value, false);
+    const rebuilt = buildBoardDigestWrite(boardId, value, 'plain');
     const approved = set.context?.actionApprovals?.some(approval => approval.triggerId === trigger.id) === true;
     if (!rebuilt.ready || !approved || !set.enabled || !trigger.enabled || !sameStrictJsonValue(rebuilt.write.target, set.target)) return null;
     return { triggerId: trigger.id, value };

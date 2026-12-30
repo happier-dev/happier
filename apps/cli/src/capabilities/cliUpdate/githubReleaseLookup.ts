@@ -56,7 +56,6 @@ export function fetchGitHubLatestRelease(
 
 type StableReleaseFamily = Readonly<{
   tagPrefix: string;
-  maxPages?: number;
   // Cua Driver marks its vendor stable tags as GitHub prereleases.
   allowStableFormPrereleases?: boolean;
   withdrawnVersions?: ReadonlySet<string>;
@@ -70,7 +69,6 @@ export async function fetchGitHubLatestReleaseForInstall(
   if (!family) return await fetchGitHubLatestRelease({ ...params, bypassCache: true });
   const releases = await requestReleases({
     ...params,
-    maxPages: family.maxPages,
     fetchImpl: params.fetchImpl ?? globalThis.fetch,
   });
   let latest: { version: string; release: object } | undefined;

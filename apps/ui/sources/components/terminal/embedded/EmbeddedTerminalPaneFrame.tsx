@@ -123,6 +123,11 @@ function resolveTerminalFrameState(props: EmbeddedTerminalPaneFrameProps, retry:
                 kind: 'line',
                 reason: describeActionOperationStatusLabel({ kind: 'host', value: controller.operationState }),
             };
+            if (controller.exitDetached) return {
+                kind: 'line', reason: t('terminalWorkspace.states.detached'),
+                ...(canOfferTerminalRestart(controller)
+                    ? { action: { label: t('terminalWorkspace.states.emptyAction'), onPress: () => controller.requestRestart() } } : {}),
+            };
             return {
                 kind: 'line',
                 // Native PTYs may pair a signal with a placeholder zero exit code. A signal
@@ -131,8 +136,8 @@ function resolveTerminalFrameState(props: EmbeddedTerminalPaneFrameProps, retry:
                     ? joinHappierFacts(props.title, t('localServices.rowStatus.stopped'))
                     : joinHappierFacts(t('terminalWorkspace.states.exited', { title: props.title }),
                         controller.exitCode == null ? null : `${t('tools.structuredResult.exit')}: ${controller.exitCode}`),
-                // A borrowed view cannot restart a process it does not own.
-                ...(controller.readOnly ? {} : { action: { label: t('terminalWorkspace.states.restart'), onPress: () => controller.requestRestart() } }),
+                ...(canOfferTerminalRestart(controller)
+                    ? { action: { label: t('terminalWorkspace.states.restart'), onPress: () => controller.requestRestart() } } : {}),
             };
         }
         case 'error': {
@@ -179,6 +184,10 @@ function resolveTerminalFrameState(props: EmbeddedTerminalPaneFrameProps, retry:
 }
 
 /** A writable Shell retains its input route across disconnection; its session queue holds keys until reattach. */
+function canOfferTerminalRestart(controller: EmbeddedTerminalPaneController): boolean {
+    return !controller.readOnly && controller.canRestart !== false;
+}
+
 export function terminalAcceptsKeys(controller: Pick<EmbeddedTerminalPaneController, 'status' | 'readOnly' | 'inputRecoveryAvailable' | 'connectionLost'>): boolean {
     if (controller.readOnly || controller.inputRecoveryAvailable) return false;
     return controller.status === 'idle' || controller.status === 'connecting' || controller.status === 'connected'
@@ -288,7 +297,7 @@ export const EmbeddedTerminalPaneFrame = React.memo(function EmbeddedTerminalPan
                                     iconSize={18}
                                     onPress={props.controller.clearTerminal}
                                 />
-                                <IconButton
+                                {canOfferTerminalRestart(props.controller) ? <IconButton
                                     testID={testId('restart')}
                                     iconName="arrow-clockwise"
                                     accessibilityLabel={t('common.refresh')}
@@ -297,7 +306,7 @@ export const EmbeddedTerminalPaneFrame = React.memo(function EmbeddedTerminalPan
                                     size={28}
                                     iconSize={18}
                                     onPress={() => props.controller.requestRestart()}
-                                />
+                                /> : null}
                             </>
                         )}
                         {props.onRequestClose ? (

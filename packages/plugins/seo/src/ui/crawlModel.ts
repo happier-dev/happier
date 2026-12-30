@@ -4,8 +4,8 @@
  */
 import { crawlerPurposes } from '../robots.js';
 import { seoCrawlGroup, type SeoFindingGroup } from '../checkRegistry.js';
-import type { SeoIssue } from './model.js';
-import { formatSeoTimeUtc, formatSeoDateUtc } from './seoIntlCache.js';
+import { pagesText, type SeoIssue } from './model.js';
+import { formatSeoTime, formatSeoDate } from './seoIntlCache.js';
 import { ENGLISH_WORDS, type SeoWords } from './words.js';
 
 type Text = SeoWords['text'];
@@ -122,8 +122,11 @@ export const llmsStatus = (text: Text): Readonly<Record<SeoLlmsDocument['status'
 
 /** Search Console URL Inspection, read only. Google offers no API to request indexing for a normal page. */
 export type SeoInspection = Readonly<{
-  verdict: string;
-  coverage: string | null;
+  /** Can Google show this page: yes, no, or null while Google hasn't said. */
+  shown: boolean | null;
+  answer: string;
+  /** Why, in one line: what stands in the way, else what Google says about the page. */
+  reason: string | null;
   declaredCanonical: string | null;
   googleCanonical: string | null;
   canonicalDiffers: boolean;
@@ -132,12 +135,34 @@ export type SeoInspection = Readonly<{
 
 const stringOf = (value: unknown) =>
   typeof value === 'string' && value.trim() ? value : null;
-const verdicts = (text: Text): Readonly<Record<string, string>> => ({
-  PASS: text('plugins.seo.ui.onGoogle', 'On Google'),
-  PARTIAL: text('plugins.seo.ui.onGoogleWithProblems', 'On Google, with problems'),
-  FAIL: text('plugins.seo.ui.notOnGoogle', 'Not on Google'),
-  NEUTRAL: text('plugins.seo.ui.excluded', 'Excluded'),
-});
+function inspectionState(code: string, text: Text): string {
+  switch (code) {
+    case 'MOBILE': return text('plugins.seo.ui.mobileCrawler', 'Mobile crawler');
+    case 'DESKTOP': return text('plugins.seo.ui.desktopCrawler', 'Desktop crawler');
+    case 'SUCCESSFUL': return text('plugins.seo.ui.fetchedSuccessfully', 'Fetched successfully');
+    case 'SOFT_404': return text('plugins.seo.ui.soft404', 'Page treated as missing (soft 404)');
+    case 'NOT_FOUND': return text('plugins.seo.ui.pageNotFound', 'Page not found (404)');
+    case 'ACCESS_DENIED': return text('plugins.seo.ui.fetchNeedsAuthentication', 'Authentication required (401)');
+    case 'ACCESS_FORBIDDEN': return text('plugins.seo.ui.fetchForbidden', 'Access forbidden (403)');
+    case 'BLOCKED_4XX': return text('plugins.seo.ui.fetchClientError', 'Client error (4xx)');
+    case 'SERVER_ERROR': return text('plugins.seo.ui.fetchServerError', 'Server error (5xx)');
+    case 'REDIRECT_ERROR': return text('plugins.seo.ui.fetchRedirectError', 'Redirect error');
+    case 'INTERNAL_CRAWL_ERROR': return text('plugins.seo.ui.fetchInternalCrawlError', 'Internal crawl error');
+    case 'INVALID_URL': return text('plugins.seo.ui.invalidInspectionUrl', 'Invalid URL');
+    case 'INDEXING_ALLOWED': return text('plugins.seo.ui.indexingAllowed', 'Indexing allowed');
+    case 'BLOCKED_BY_META_TAG': return text('plugins.seo.ui.indexingBlockedByMetaTag', 'Blocked by a meta tag');
+    case 'BLOCKED_BY_HTTP_HEADER': return text('plugins.seo.ui.indexingBlockedByHttpHeader', 'Blocked by an HTTP header');
+    case 'ALLOWED': return text('plugins.seo.ui.crawlAllowed', 'Crawling allowed');
+    case 'ROBOTS_TXT_STATE_UNSPECIFIED':
+    case 'INDEXING_STATE_UNSPECIFIED':
+    case 'PAGE_FETCH_STATE_UNSPECIFIED':
+    case 'CRAWLING_USER_AGENT_UNSPECIFIED': return text('plugins.seo.ui.unknown', 'Unknown');
+    case 'DISALLOWED':
+    case 'BLOCKED_BY_ROBOTS_TXT':
+    case 'BLOCKED_ROBOTS_TXT': return text('plugins.seo.ui.blockedByRobotsTxt', 'Blocked by robots.txt');
+    default: return code;
+  }
+}
 
 export function inspectionView(result: unknown, { text, locale }: SeoWords = ENGLISH_WORDS): SeoInspection {
   const root =
@@ -158,22 +183,34 @@ export function inspectionView(result: unknown, { text, locale }: SeoWords = ENG
     : [];
   const fact = (label: string, value: unknown) => {
     const shown = stringOf(value);
-    return shown ? [{ label, value: shown }] : [];
+    return shown ? [{ label, value: inspectionState(shown, text) }] : [];
   };
+  const verdict = stringOf(index.verdict);
+  const canonicalDiffers = declared !== null && google !== null && declared !== google;
+  // The first thing that keeps Google out, in the order Google meets them.
+  const obstacle = [
+    [index.robotsTxtState, 'ALLOWED'], [index.pageFetchState, 'SUCCESSFUL'], [index.indexingState, 'INDEXING_ALLOWED'],
+  ].flatMap(([state, open]) => {
+    const code = stringOf(state);
+    return code && code !== open && !code.endsWith('_UNSPECIFIED') ? [inspectionState(code, text)] : [];
+  })[0];
   return {
-    verdict:
-      verdicts(text)[stringOf(index.verdict) ?? ''] ?? text('plugins.seo.ui.unknown', 'Unknown'),
-    coverage: stringOf(index.coverageState),
+    shown: verdict === 'PASS' || verdict === 'PARTIAL' ? true : verdict === 'FAIL' || verdict === 'NEUTRAL' ? false : null,
+    answer: verdict === 'PASS' ? text('plugins.seo.ui.googleCanShow', 'Google can show this page')
+      : verdict === 'PARTIAL' ? text('plugins.seo.ui.googleCanShowWithProblems', 'Google can show this page, with problems')
+        : verdict === 'FAIL' || verdict === 'NEUTRAL' ? text('plugins.seo.ui.googleDoesNotShow', 'Google doesn’t show this page')
+          : text('plugins.seo.ui.googleHasNotSaid', 'Google hasn’t said whether it shows this page'),
+    reason: obstacle ?? (canonicalDiffers ? text('plugins.seo.ui.googleShowsAnotherAddress', 'Google uses another address for this page.')
+      : stringOf(index.coverageState)),
     declaredCanonical: declared,
     googleCanonical: google,
-    canonicalDiffers:
-      declared !== null && google !== null && declared !== google,
+    canonicalDiffers,
     facts: [
       ...(lastCrawl
         ? [
             {
               label: text('plugins.seo.ui.lastCrawl', 'Last crawl'),
-              value: `${formatSeoDateUtc(Date.parse(lastCrawl), locale)} ${formatSeoTimeUtc(Date.parse(lastCrawl), locale)}`,
+              value: `${formatSeoDate(Date.parse(lastCrawl), locale)} ${formatSeoTime(Date.parse(lastCrawl), locale)}`,
             },
           ]
         : []),
@@ -272,13 +309,15 @@ export function indexNowReceipts(
 /** One host's receipt in words, and whether the person can retry it. 202 means accepted for processing, not indexed. */
 export function receiptLine(
   host: SeoIndexNowHost,
-  { text }: SeoWords = ENGLISH_WORDS,
+  words: SeoWords = ENGLISH_WORDS,
 ): Readonly<{
   text: string;
   tone: 'neutral' | 'warning' | 'danger';
   retry: boolean;
 }> {
-  const pages = text('plugins.seo.ui.ofPages2', '{part} of {total} pages', { part: host.submitted, total: host.total });
+  const { text } = words;
+  const pages = host.total === 1 ? text('plugins.seo.ui.of1Page2', '{part} of 1 page', { part: host.submitted })
+    : text('plugins.seo.ui.ofPages2', '{part} of {total} pages', { part: host.submitted, total: host.total });
   switch (host.code) {
     case 'indexnow_key_mismatch':
       return { text: text('plugins.seo.ui.thePublishedIndexnowKeyDoes', 'The published IndexNow key does not match the site setting.'), tone: 'danger', retry: true };
@@ -290,7 +329,7 @@ export function receiptLine(
   switch (host.status) {
     case 'accepted':
       return {
-        text: `${text('plugins.seo.ui.pages2', '{count} pages', { count: host.total })} · ${host.httpStatus === 200 ? '200 OK' : text('plugins.seo.ui.acceptedForProcessing', 'Accepted for processing')}`,
+        text: `${pagesText(host.total, words)} · ${host.httpStatus === 200 ? '200 OK' : text('plugins.seo.ui.acceptedForProcessing', 'Accepted for processing')}`,
         tone: 'neutral',
         retry: false,
       };

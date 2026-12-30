@@ -54,6 +54,7 @@ it('keeps the fake Home health route aligned with authenticated server statuses 
         exportProjection: { directExportContract: 'happier.team-credential-manual-connected-account-direct.v1',
             contributionContractVersion: 'current-declaration' },
     });
+    if (patch.expectedCredentialRevision === null) throw new Error('Expected the current credential revision');
     const cases = [
         { name: 'malformed input', status: 400, body: { ...patch, unexpected: true } },
         { name: 'foreign provider account', status: 404, body: { ...patch, ref: { ...ref, accountId: 'foreign-provider-account' } } },

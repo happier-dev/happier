@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
-import { ACTION_INVOKE_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, COMPUTER_INPUT_ACTION_ID, REVIEW_START_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { DATABASE_EDITS_APPLY_ACTION_ID_V1, DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '../actions/actionIdsDatabaseV1.js';
 import { readWorkflowActionOutputRefusalV1 } from './workflowActionOutputRefusalV1.js';
+import { GITHUB_CONVERSATION_COMMENT_CREATE_ACTION_ID_V1 } from './workflowEffectActionIdsV1.js';
 
 const id = (letter: string) => letter.repeat(43);
 const published = { kind: 'published', externalRef: 'review:1' };
@@ -24,6 +25,27 @@ function publish(outcomes: readonly unknown[], verdict?: unknown, extra: object 
   });
 }
 
+describe('a person interrupts shared input', () => {
+  it.each(['human_interrupted', 'user_canceled'] as const)('settles a Browser stop with its cause %s', errorCode => {
+    const result = {
+      v: 1, automationRequestId: 'click', status: 'canceled', errorCode, durationMs: 1,
+      adapterKind: 'chromiumSidecar', fidelity: 'cdp', trustedInput: true,
+      navigationGenerationBefore: 1, navigationGenerationAfter: 1, controlEpochBefore: 0, controlEpochAfter: 1,
+      resultSummary: { completion: 'uncertain' },
+    };
+    expect(readWorkflowActionOutputRefusalV1('browser.automation.click', result))
+      .toEqual({ code: errorCode, lifecycle: 'cancelled' });
+  });
+
+  it('settles partial Computer input with the cause beside the native receipt', () => {
+    expect(readWorkflowActionOutputRefusalV1(COMPUTER_INPUT_ACTION_ID, {
+      status: 'interrupted', completion: 'known', interruptionCause: 'human_interrupted', code: 'text_partially_typed',
+      target: { kind: 'window', displayId: ':21', pid: 12, windowId: 31 }, sourceId: 'source',
+      inputResult: { status: 'verified', property: 'value_readback' },
+    })).toEqual({ code: 'human_interrupted', lifecycle: 'cancelled' });
+  });
+});
+
 describe('a SQL statement the database refused', () => {
   it('fails Explain with the engine diagnostic and lets a valid plan complete', () => {
     const message = 'no such table: missing_table';
@@ -38,6 +60,16 @@ describe('a SQL statement the database refused', () => {
     const plan = { ok: true, operation: 'statement.explain', format: 'text', plan: 'SCAN items', completeness: { complete: true } };
     expect(readWorkflowActionOutputRefusalV1(DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1, plan, input)).toBeNull();
     expect(readWorkflowActionOutputRefusalV1(ACTION_INVOKE_ACTION_ID_V1, plan, invocation)).toBeNull();
+  });
+
+  it('retains the unknown outcome of a dispatched SQL write', () => {
+    const input = { mode: 'write', statement: { sql: 'DELETE FROM items' } };
+    const output = { ok: false, status: 'outcome_unknown', code: 'database_outcome_unknown' };
+    const expected = { lifecycle: 'outcome_uncertain', code: 'outcome_unknown', message: 'outcome_unknown' };
+    expect.soft(readWorkflowActionOutputRefusalV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1, output, input)).toEqual(expected);
+    expect(readWorkflowActionOutputRefusalV1(ACTION_INVOKE_ACTION_ID_V1, output, {
+      action: parseQualifiedPluginActionId(DATABASE_STATEMENT_RUN_ACTION_ID_V1), input,
+    })).toEqual(expected);
   });
 
   it('fails an edit where the database reports the row changed', () => {
@@ -110,6 +142,28 @@ describe('a source control operation that did not happen', () => {
   });
 });
 
+describe('repository Review completion', () => {
+  const cancelled = { key: 'reviewer-1', outcome: 'cancelled' };
+  const failed = { key: 'reviewer-2', outcome: 'failed', errorCode: 'native_review_failed' };
+  const receipt = (...perEngineOutcome: readonly unknown[]) => ({ reviewedFingerprint: null, commentIds: [], perEngineOutcome });
+  const input = { scope: 'repository' };
+
+  it('settles a stopped Hunt as cancelled and retains a native stop reason when present', () => {
+    expect.soft(readWorkflowActionOutputRefusalV1(REVIEW_START_ACTION_ID_V1, receipt(cancelled), input))
+      .toEqual({ code: 'cancelled', lifecycle: 'cancelled' });
+    expect(readWorkflowActionOutputRefusalV1(REVIEW_START_ACTION_ID_V1,
+      receipt({ ...cancelled, errorCode: 'turn_interrupted', error: 'The reviewer was stopped.' }), input))
+      .toEqual({ code: 'turn_interrupted', message: 'The reviewer was stopped.', lifecycle: 'cancelled' });
+  });
+
+  it('keeps a failed Hunt distinct from a prepared Review with its own settlement', () => {
+    expect(readWorkflowActionOutputRefusalV1(REVIEW_START_ACTION_ID_V1, receipt(cancelled, failed), input))
+      .toEqual({ code: 'review_output_unavailable' });
+    expect(readWorkflowActionOutputRefusalV1(REVIEW_START_ACTION_ID_V1, receipt(cancelled),
+      { ...input, reviewRoundSettlement: 'workflow' })).toBeNull();
+  });
+});
+
 describe('a review publication that did not arrive', () => {
   it('fails with the service refusal when nothing was published', () => {
     expect(publish([failed, skipped], skipped, { failure })).toEqual({ code: failure.code, message: failure.detail });
@@ -162,5 +216,24 @@ describe('a review publication that did not arrive', () => {
   it('leaves other results of that kind alone', () => {
     expect(readWorkflowActionOutputRefusalV1('acme.forge/actions/labels', { kind: 'settled', failure })).toBeNull();
     expect(readWorkflowActionOutputRefusalV1('acme.forge/actions/labels', { kind: 'settled', publication: { url: 'x' }, failure })).toBeNull();
+  });
+});
+
+describe('GitHub conversation comment receipts', () => {
+  const comment = GITHUB_CONVERSATION_COMMENT_CREATE_ACTION_ID_V1;
+
+  it('settles a refused comment with the provider reason', () => {
+    const output = { kind: 'failed', failure: { class: 'permission', code: 'forge_forbidden', detail: 'The issue is locked.' } };
+    expect(readWorkflowActionOutputRefusalV1(comment, output)).toEqual({ code: 'forge_forbidden', message: 'The issue is locked.' });
+    expect(readWorkflowActionOutputRefusalV1('acme.forge/actions/comment', output)).toBeNull();
+  });
+
+  it('keeps lost comment responses uncertain, including when no provider detail is available', () => {
+    const output = { kind: 'uncertain', failure: { class: 'network', code: 'forge_network', detail: 'No response from GitHub.' } };
+    expect(readWorkflowActionOutputRefusalV1(comment, output))
+      .toEqual({ code: 'forge_network', message: 'No response from GitHub.', lifecycle: 'outcome_uncertain' });
+    expect(readWorkflowActionOutputRefusalV1(comment, { kind: 'uncertain' }))
+      .toEqual({ code: 'action_outcome_unknown', lifecycle: 'outcome_uncertain' });
+    expect(readWorkflowActionOutputRefusalV1(comment, { kind: 'applied', effect: 'changed', comment: { id: '1', body: 'Fixed' } })).toBeNull();
   });
 });

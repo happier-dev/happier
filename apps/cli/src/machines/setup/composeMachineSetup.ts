@@ -1,7 +1,8 @@
-import { isReviewedMachineSetupCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { isPressedMachineSetupStepV1, isReviewedMachineSetupCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, MACHINE_SETUP_APPLY_ACTION_ID_V1, isMachineSetupOperationActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { MachineSetupApplyInputV1Schema, MachineSetupCombinedPlanInputV1Schema, MachineSetupCombinedPlanResultV1Schema, MachineSetupPlanResultV1Schema, buildMachineSetupTargetApplyInput, machineSetupPlanInputFromApplyTargetV1, type MachineSetupApplyInputV1, type MachineSetupApplyTargetV1, type MachineSetupCombinedPlanResultV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MachineSetupApplyInputV1Schema, MachineSetupCombinedPlanInputV1Schema, MachineSetupCombinedPlanResultV1Schema, MachineSetupPlanResultV1Schema, buildMachineSetupTargetApplyInput, machineSetupPlanInputFromApplyTargetV1, machineSetupTargetHasApps, readMachineSetupNativeTarget, type MachineSetupApplyInputV1, type MachineSetupApplyTargetV1, type MachineSetupCombinedPlanResultV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { isMachineSetupIndependentOfRequesterAccountV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { resolveCombinedActionWorkflowHostV1, prepareWorkflowRunStartV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import { deriveBackupReceiverSetupRunIdV1, deriveMachineSetupCombinedRunIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import type { ActionApprovedOperationAdmissionV1, ActionExecutorContext, ActionExecutorDeps, WorkflowActionExecuteArgs } from '@happier-dev/protocol/actions/executor/types';
@@ -48,26 +49,12 @@ export function readMachineSetupWorkflowRetry(input: MachineSetupRetryV1, result
 
 export { buildMachineSetupTargetApplyInput } from '@happier-dev/protocol/machines/managed/actionsV1';
 
-/** Authored apps and their reviewed children both require the Setup app flow. */
-export function machineSetupTargetHasApps(target: MachineSetupApplyTargetV1): boolean {
-  return Boolean(target.appChildren?.length)
-    || target.sources.some(source => source.kind !== 'accountPresetOpaque'
-      && source.setup.items?.some(item => item.kind === 'app' || item.kind === 'agent'));
-}
-
 /** The accepted Setup's installed Run and the signed receiving leaf carry the same origin. */
 export function readMachineSetupAcceptedRunId(context: ActionExecutorContext): string | undefined {
   const caller = context.actionCaller;
   if (caller?.kind === 'workflowRun' && context.executionRunWorkflowRunId === caller.runId) return caller.runId;
   const origin = context.externalActionExecutionAuthorization?.binding.workflowActionOrigin;
   return origin && origin.requestId === context.actionRequestId ? origin.runId : undefined;
-}
-
-/** Native Setup accepts a single target addressed by the Apply itself. */
-export function readMachineSetupNativeTarget(input: MachineSetupApplyInputV1) {
-  const [target] = input.targets;
-  return input.targets.length === 1 && target && target.machineId === input.machineId && target.homeId === input.homeId
-    ? target : undefined;
 }
 
 /** A Workflow's Setup step comes back to this computer as a signed request; a second operation here would wait for itself. */
@@ -95,6 +82,10 @@ async function isNativeMachineSetupApply(input: MachineSetupApplyInputV1, contex
     && binding.requestId === context.actionRequestId && binding.machineId === target.machineId
     && binding.serverIdentityId === target.homeId && binding.target.kind === 'machine'
     && binding.target.machineId === target.machineId) return true;
+  // The started Run's own signed step: its question, if any, was answered before the Home signed it.
+  if (!hasApps && binding && isPressedMachineSetupStepV1(binding) && context.actionCaller?.kind === 'workflowRun'
+    && binding.enrolledWorkflowRunStep?.runId === context.actionCaller.runId
+    && binding.machineId === target.machineId && binding.serverIdentityId === target.homeId) return true;
   const admittedChild = readHostAdmittedReviewedChildV1(context);
   // Home has already bound this install-only child to its accepted Run.
   // Spend that exact leaf without reading the requester's Run as the custodian.
@@ -128,6 +119,20 @@ async function isNativeMachineSetupApply(input: MachineSetupApplyInputV1, contex
     && parent.data.targets.some(reviewed => sameStrictJsonValue(buildMachineSetupTargetApplyInput(reviewed), input)));
 }
 
+/** Another person who may manage this computer asked it for their own Setup, which preparation has just reviewed. Starting a Run
+ * for them takes their Account keys, which never come to somebody else's computer, so a Setup that needs nothing of their Account
+ * is applied here. Any other one still goes to that Run and is refused there. */
+function isOtherPersonsLocalSetupApply(input: MachineSetupApplyInputV1, context: ActionExecutorContext): boolean {
+  const target = readMachineSetupNativeTarget(input);
+  const binding = context.externalActionExecutionAuthorization?.binding;
+  return target !== undefined && binding !== undefined && 'authentication' in binding && binding.accountId !== binding.custodianAccountId
+    && binding.actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1 && binding.requestId === context.actionRequestId
+    && !binding.workflowActionOrigin && context.actionCaller?.kind !== 'workflowRun'
+    && binding.admittedMachineRole === 'manage'
+    && binding.machineId === target.machineId && binding.serverIdentityId === target.homeId
+    && isMachineSetupIndependentOfRequesterAccountV1(target);
+}
+
 /** Forward the source host's reviewed Backup receiver Setup Apply over Machine RPC
  * so the named receiver composes and owns its combined Setup Workflow Run. */
 function isBackupReceiverSetupApplyRemoteForward(
@@ -152,16 +157,24 @@ function isBackupReceiverSetupApplyRemoteForward(
     });
 }
 
-/** Only a freshly opened exact reviewed leaf, issued creation continuation, or remote Backup receiver child dispatches via native. */
+/** Only a freshly opened exact reviewed leaf, issued creation continuation, remote Backup receiver child, or another person's local Setup dispatches via native. */
 export function createMachineSetupApplyDispatcher(params: Readonly<{
   readDeps(): ActionExecutorDeps;
   localMachineId?: string;
   native: NonNullable<ActionExecutorDeps['machineSetupApply']>;
   compose: NonNullable<ActionExecutorDeps['machineSetupApply']>;
 }>): NonNullable<ActionExecutorDeps['machineSetupApply']> {
-  return async request => isBackupReceiverSetupApplyRemoteForward(request.input, request.context, params.localMachineId)
-    || await isNativeMachineSetupApply(request.input, request.context, params.readDeps, request.approvedOperation)
-    ? params.native(request) : params.compose(request);
+  return async request => {
+    if (isOtherPersonsLocalSetupApply(request.input, request.context)) {
+      // They get the operation at once, as from a started Run, and read its outcome there.
+      const acceptance = request.context.operationAcceptance;
+      acceptance?.accept({ operationId: acceptance.operationId });
+      return params.native(request);
+    }
+    return isBackupReceiverSetupApplyRemoteForward(request.input, request.context, params.localMachineId)
+      || await isNativeMachineSetupApply(request.input, request.context, params.readDeps, request.approvedOperation)
+      ? params.native(request) : params.compose(request);
+  };
 }
 
 /** Setup leaves release their native custody before independently admitted app leaves. */
@@ -216,6 +229,7 @@ export function createCombinedMachineSetupActionDeps(host: Readonly<{
       resolvedSources?: MachineSetupPlanResultV1['resolvedSources'] }>[] = [];
     for (const [targetIndex, target] of input.targets.entries()) {
       if (context.signal?.aborted) return failure('cancelled');
+      if (target.repair) continue;
       let exclusions = target.exclusions ?? [];
       let observedPlan: MachineSetupPlanResultV1 | undefined;
       const opaqueSources = target.sources.some(source => source.kind === 'accountPresetOpaque');
@@ -320,8 +334,7 @@ export function createCombinedMachineSetupActionDeps(host: Readonly<{
       const facts = await host.readHostFacts(request.context, input.selectedMachineId, input.targets.map(target => target.machineId));
       if (request.signal?.aborted || request.context.signal?.aborted) return failure('cancelled');
       const offline = new Set(facts.offlineMachineIds ?? []);
-      // Distinct Machines can start their read-only plans together. Consume them
-      // in the requested order so a refusal can settle before later plans.
+      // Start independent reads together and keep the result in selection order.
       const observations = input.targets.map(target =>
         offline.has(target.machineId) ? undefined : targetPlan({ ...request, input: target }));
       const targets: MachineSetupCombinedPlanResultV1['targets'] = [];
@@ -340,7 +353,7 @@ export function createCombinedMachineSetupActionDeps(host: Readonly<{
           const { errorCode } = refused.data;
           if (errorCode === 'machine_offline') targets.push({ ...unavailable, reason: 'offline', errorCode });
           else if (errorCode === 'machine_recipe_unavailable') targets.push({ ...unavailable, reason: 'recipe_unavailable', errorCode });
-          else return refused.data;
+          else targets.push({ ...unavailable, reason: 'refused', errorCode, failure: refused.data });
           continue;
         }
         const plan = MachineSetupPlanResultV1Schema.safeParse(result);

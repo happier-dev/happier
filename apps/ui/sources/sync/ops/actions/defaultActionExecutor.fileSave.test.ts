@@ -55,7 +55,7 @@ describe('file exports through answering-client Action composition', () => {
       return { canceled: false };
     });
     expect(await exportMachineServiceLogIndex({ index, fileName: 'worker.log',
-      scope: { serverId, accountId: 'alice' }, isCurrent: () => true })).toBe('saved');
+      scope: { serverId, accountId: 'alice' }, isCurrent: () => true })).toMatchObject({ status: 'saved' });
     const receive = createUiClientActionReverseHandler({ serverId, accountId: 'alice', isCurrent: () => true });
     const request = UiActionDispatchRequestV1Schema.parse({ v: 1, actionId: 'files.save',
       input: { fileName: 'agent.log', source: { kind: 'text', text } },
@@ -267,7 +267,7 @@ describe('file exports through answering-client Action composition', () => {
     const index = buildLogIndexV1({ sourceKey: 'log', positionBasis: 'page',
       log: { logId: 'source', text: '***', startLine: 1, startByte: 0, complete: true, continuation: null } });
     expect(await exportMachineServiceLogIndex({ index, fileName: 'worker.log',
-      scope: { serverId, accountId: 'alice' }, isCurrent: () => true })).toBe('failed');
+      scope: { serverId, accountId: 'alice' }, isCurrent: () => true })).toMatchObject({ status: 'failed' });
     expect(native.handoff).not.toHaveBeenCalled();
     expect(native.fileSystem!.files.size).toBe(0);
   });

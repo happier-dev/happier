@@ -289,7 +289,7 @@ ${HOSTED_HTML_GUEST_BOOTSTRAP_SCRIPT}`, realm);
                 documentElement: {
                     style: { setProperty: (key: string, value: string) => {
                         styles.set(key, value);
-                        if (key === 'color') presented();
+                        if (key === '--happier-plugin-color-text') presented();
                     } },
                     getBoundingClientRect: () => ({ height: 1 }),
                 },
@@ -589,7 +589,7 @@ describe('hosted-web host->frame push channel (§3.12, EU-8)', () => {
                 documentElement: {
                     style: { setProperty: (key: string, value: string) => {
                         styles.set(key, value);
-                        if (key === 'color') presented();
+                        if (key === '--happier-plugin-color-text') presented();
                     } },
                     // Simulate font/theme changing intrinsic height once theme vars are applied.
                     getBoundingClientRect: () => ({ height: styles.has('--happier-plugin-color-text') ? 140 : 100 }),
@@ -599,8 +599,7 @@ describe('hosted-web host->frame push channel (§3.12, EU-8)', () => {
                 const envelope = JSON.parse(raw);
                 sentEnvelopes.push(envelope);
                 if (envelope.kind === 'heightChanged' && themeAppliedAtFirstHeight === null) {
-                    themeAppliedAtFirstHeight = styles.get('--happier-plugin-color-text') === surface.theme.colors.text
-                        && styles.get('color') === surface.theme.colors.text;
+                    themeAppliedAtFirstHeight = styles.get('--happier-plugin-color-text') === surface.theme.colors.text;
                 }
                 if (envelope.kind === 'error') failed(new Error(envelope.payload.code));
                 void handler(envelope).then(dispatch);

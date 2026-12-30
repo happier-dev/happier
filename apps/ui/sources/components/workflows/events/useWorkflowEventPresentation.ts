@@ -5,8 +5,10 @@ import { buildDeploymentEnvironmentHref } from '@/components/projects/deployment
 import { resolveExecutionRunTitle } from '@/components/sessions/runs/resolveExecutionRunTitle';
 import { useExecutionRunHeaders } from '@/hooks/session/useExecutionRunHeaders';
 import { resolvePluginTriggerGlyph, TRIGGER_LIFECYCLE_GLYPHS } from '@/components/workflows/triggers/triggerEventGroups';
+import { readBundledPluginName } from '@/sync/domains/plugins/ui/installedPluginText';
+import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { formatWorkflowTriggerEventLabel } from '@/components/workflows/presentation/workflowValuePresentation';
-import { formatWorkflowRunStateLabel } from '@/components/workflows/run/workflowRunDetailPresentation';
+import { formatWorkflowRunStateLabel, readQuietWorkflowRunRowSubtitle } from '@/components/workflows/run/workflowRunDetailPresentation';
 import {
   formatWorkflowRunDisplayName,
   resolveWorkflowRunDisplayName,
@@ -191,19 +193,24 @@ export function useWorkflowEventPresentation(
   const runState = fact?.kind === 'run' && fact.coverage !== 'retained_cause' ? fact.state : run?.summary?.state;
   const workflowName = run === null && !sourceTitle ? null
     : formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(run?.metadata, undefined, sourceTitle), runState);
+  const skippedReason = fact?.kind === 'run' && fact.coverage !== 'retained_cause' && fact.state === 'skipped'
+    ? readQuietWorkflowRunRowSubtitle(run?.summary) : null;
   return React.useMemo((): WorkflowEventPresentation | null => {
     if (fact === undefined) return null;
     const runsStarted = retainedRuns === undefined ? NO_RUNS : readWorkflowEventStartedRuns(fact, retainedRuns);
     switch (fact.kind) {
       case 'pluginEvent': {
-        const kindTitle = formatWorkflowTriggerEventLabel(fact.cause.evidence.eventRef, eventName);
+        const eventRef = fact.cause.evidence.eventRef;
+        const kindTitle = formatWorkflowTriggerEventLabel(eventRef, eventName);
+        const provider = isFolderFileArrivedEventRefV1(eventRef) || eventRef.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1
+          ? null : readBundledPluginName(eventRef.pluginId);
         const locked = arrival?.kind === 'locked' ? t('workflows.events.contentLocked') : null;
         return {
           fact, runsStarted, agentId: null, rowTitle: null, needsYou: false, kindTitle,
           glyph: resolvePluginTriggerGlyph(fact.cause.evidence.eventRef) ?? 'lightning',
           title: arrival?.kind === 'opened' ? t('workflows.events.fileArrived', { file: arrival.name }) : kindTitle,
           subtitle: showDetails ? pluginSource.kind === 'ready' ? pluginSource.label : null
-            : joinHappierFacts(locked, workflowName) || null,
+            : joinHappierFacts(locked, provider, workflowName) || null,
           lines: showDetails ? [
             ...(arrival === null ? [] : [{ key: 'file', label: t('workflows.events.eventFile'),
               value: arrival.kind === 'opened' ? arrival.file
@@ -305,7 +312,7 @@ export function useWorkflowEventPresentation(
       }
       case 'run': {
         const workflow = executionSource === null ? workflowName ?? t('workflows.events.someWorkflow') : executionTitle!;
-        const result = fact.coverage === 'retained_cause' ? null : formatWorkflowRunStateLabel(fact);
+        const result = fact.coverage === 'retained_cause' ? null : skippedReason ?? formatWorkflowRunStateLabel(fact);
         // The row is named by its workflow (lab events-A, "Nightly dependency check"); the line under it says how it
         // ended, or that it needs you, and where a retained native cause ran. A long name truncates; the outcome never does (F3).
         const outcome = result ?? t(fact.event === 'needs_attention' ? 'workflows.events.needsYouLine' : 'workflows.events.finishedLine');
@@ -338,7 +345,7 @@ export function useWorkflowEventPresentation(
         };
       }
     }
-  }, [fact, executionSource, machineLabel, machineName, sessionName, sessionMachineId, sessionPath, sessionAgentId, workflowName, executionTitle, serverId, retainedRuns, pluginSource, showDetails, eventName, arrival]);
+  }, [fact, executionSource, machineLabel, machineName, sessionName, sessionMachineId, sessionPath, sessionAgentId, workflowName, executionTitle, serverId, retainedRuns, pluginSource, showDetails, eventName, arrival, skippedReason]);
 }
 
 type SessionEvent = Extract<WorkflowActivityFact, { kind: 'session' }>['event'];

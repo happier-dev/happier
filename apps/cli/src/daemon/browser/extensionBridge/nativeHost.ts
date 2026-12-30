@@ -293,8 +293,8 @@ export async function connectNativeMessagingHostToDaemon(input: Readonly<{
   }
 
   const replyAgent = new http.Agent({ keepAlive: true, maxSockets: 1 });
-  // A capture or handoff waits for a UI recipient. Keep lifecycle and command replies moving.
-  const popupReplyAgent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+  // UI delivery and drag policy can wait on another process. Keep lifecycle and command replies moving.
+  const interactiveReplyAgent = new http.Agent({ keepAlive: true, maxSockets: 1 });
   let connectionId: string | undefined;
 
   async function postToDaemon(message: unknown, agent: http.Agent): Promise<Record<string, unknown> | null> {
@@ -357,7 +357,7 @@ export async function connectNativeMessagingHostToDaemon(input: Readonly<{
     eventsReq?.destroy();
     eventsReq = null;
     replyAgent.destroy();
-    popupReplyAgent.destroy();
+    interactiveReplyAgent.destroy();
     resolveClosed();
   }
 
@@ -373,7 +373,7 @@ export async function connectNativeMessagingHostToDaemon(input: Readonly<{
       const isDragInAuthorize = msgRecord?.kind === 'drag_in_authorize' && typeof msgRecord.requestId === 'string';
       const dragInRequestId = isDragInAuthorize ? (msgRecord.requestId as string) : null;
 
-      void postToDaemon(message, popupAck ? popupReplyAgent : replyAgent).then(
+      void postToDaemon(message, popupAck || isDragInAuthorize ? interactiveReplyAgent : replyAgent).then(
         (responseBody) => {
           if (dragInRequestId) {
             writeToExtension({
@@ -381,6 +381,8 @@ export async function connectNativeMessagingHostToDaemon(input: Readonly<{
               requestId: dragInRequestId,
               ...(typeof responseBody?.allowed === 'boolean' ? { allowed: responseBody.allowed } : {}),
               ...(typeof responseBody?.policy === 'string' ? { policy: responseBody.policy } : {}),
+              ...(typeof responseBody?.errorCode === 'string' ? { errorCode: responseBody.errorCode } : {}),
+              ...(typeof responseBody?.error === 'string' ? { error: responseBody.error } : {}),
             });
             return;
           }

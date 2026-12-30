@@ -11,7 +11,7 @@ import { WorkflowAddBlockMenu } from './WorkflowAddBlockMenu';
 import { WorkflowEditorCanvas } from '../flow/WorkflowEditorCanvas';
 import { projectWorkflowFlow } from '../flow/workflowFlowProjection';
 import { buildWorkflowDefinitionCandidate } from '@/sync/domains/workflows/workflowAuthoring';
-import { createWorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+import { createWorkflowEditorDraft, type WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { createWorkflowEditorReadable } from './workflowEditorDraftStore';
 import { storage } from '@/sync/domains/state/storageStore';
 import { SelectionList } from '@/components/ui/selectionList';
@@ -117,7 +117,7 @@ describe('workflow Add Action picker', () => {
 
     it('adds and moves steps into the intended lists on the stacked Canvas', async () => {
         const wait = (id: string) => ({ kind: 'wait' as const, id, document: { text: id, references: [], attachments: [] } });
-        const draftStore = createWorkflowEditorReadable({
+        const draftStore = createWorkflowEditorReadable<WorkflowEditorDraft>({
             ...createWorkflowEditorDraft({ draftId: 'handlers', blocks: [] }),
             onRunFailure: [wait('notify')],
             alwaysAtEnd: [wait('cleanup')],
@@ -310,6 +310,15 @@ describe('workflow Add Action picker', () => {
             expect(rows()[0]).toBe(`selection-list:${step}:option:${option}`);
         });
         expect(rows()).not.toContain(`selection-list:${step}:option:add-action:machines.command.run`);
+    });
+    it('offers a suite every workflow but itself', async () => {
+        onTestFinished(await serveDefinitions('http://workflow-add-tests.test', ['checkout', 'nightly'].map(definitionId => ({ ...unavailableDefinition, definitionId }))));
+        const { Pressable } = await import('react-native');
+        const screen = await renderScreen(<WorkflowAddBlockMenu purpose="test" currentWorkflowRef="nightly" scopeLabel="Tests" testID="add" onAdd={vi.fn()}
+            renderTrigger={({ toggle }) => <Pressable testID="open" onPress={toggle} />} />);
+        await screen.pressByTestIdAsync('open');
+        await vi.waitFor(() => expect(screen.findByTestId('selection-list:test-root:option:add-workflow:checkout')).not.toBeNull());
+        expect(screen.findByTestId('selection-list:test-root:option:add-workflow:nightly')).toBeNull();
     });
     it('finds a built-in workflow by name from the top-level search and inserts it (DESIGN-9 N45)', async () => {
         const onAdd = vi.fn();

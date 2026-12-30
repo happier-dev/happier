@@ -18,15 +18,22 @@ export const WorkflowRunPane = React.memo(function WorkflowRunPane(props: Readon
     runId: string;
     serverId: string | null;
     invocationId?: string | null;
+    invocationAttempt?: string;
+    reviewOverview?: true;
     pathname: string;
     visible: boolean;
     acknowledgeFailure?: boolean;
     navigation: DestinationNavigation;
 }>) {
-    const { runId, invocationId, serverId } = props;
+    const { runId, invocationId, invocationAttempt, reviewOverview, serverId } = props;
     const ref = React.useMemo(
-        () => ({ kind: 'workflowRun', params: { runId, ...(serverId ? { serverId } : {}), ...(invocationId ? { invocationId } : {}) } }),
-        [invocationId, runId, serverId],
+        () => ({ kind: 'workflowRun', params: {
+            runId,
+            ...(serverId ? { serverId } : {}),
+            ...(invocationId ? { invocationId, ...(invocationAttempt !== undefined ? { invocationAttempt } : {}) } : {}),
+            ...(reviewOverview ? { review: 'overview' } : {}),
+        } }),
+        [invocationAttempt, invocationId, reviewOverview, runId, serverId],
     );
     return (
         <DestinationInstanceHost

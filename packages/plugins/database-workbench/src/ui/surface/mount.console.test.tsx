@@ -7,11 +7,12 @@ import { DatabaseConsole } from './DatabaseConsole.js';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
 import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
 import { createPluginUiActionControlTestHost, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
-import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
+import type { PluginUiActionControlExecution, RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import type { WorkbenchInstance } from '../workbench.js';
 import { workbenchTargetKey } from '../workbench.js';
 import { useWorkbenchMount } from './mount.js';
+import { createDeferred } from '../../../../../../apps/cli/src/testkit/async/deferred.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -65,7 +66,10 @@ it.each(engines.flatMap(engine => [
     } finally { await fixture.dispose(); }
 });
 
-it.each(['write selection', 'read caret', 'explain in Write', 'partial selection'] as const)(
+it.each([
+    'write selection', 'read caret', 'explain in Write', 'partial selection',
+    'swap statements', 'insert a statement', 'edit in place', 'finish an open quote',
+] as const)(
     'keeps values attached to draft statements for %s', async journey => {
     const descriptor = { ...createDatabaseDescriptorV1Fixture(), engine: 'postgresql', access: { canRead: true, canWrite: true } };
     const snapshot = JSON.stringify({ descriptor, ownWriteRevision: 0, relationRevisions: [] });
@@ -98,7 +102,7 @@ it.each(['write selection', 'read caret', 'explain in Write', 'partial selection
     try {
         if (!mounted.instance) throw new Error('Expected the mounted Console');
         const console = mounted.instance.console(targetKey);
-        const writes = journey === 'write selection';
+        const writes = journey !== 'read caret' && journey !== 'explain in Write' && journey !== 'partial selection';
         const first = writes ? 'update items set note = $1 where id = 1' : 'select $1 as first';
         const second = writes ? 'update items set note = $1 where id = 2' : 'select $1 as second';
         const sql = `${first};
@@ -142,6 +146,29 @@ ${second};`;
             expect(action.mock.lastCall?.[0].input).toMatchObject({ statement: operand(second, 'beta') });
             return;
         }
+        if (journey === 'swap statements' || journey === 'insert a statement'
+            || journey === 'edit in place' || journey === 'finish an open quote') {
+            const edit = (value: string) => act(async () => console.setEditorText(value));
+            const changed = first.replace('id = 1', 'id = 3');
+            const inserted = first.replace('id = 1', 'id = 4');
+            const ordered = journey === 'swap statements' ? [second, first]
+                : journey === 'edit in place' ? [changed, second]
+                    : journey === 'insert a statement' ? [inserted, first, second] : [first, second];
+            const next = ordered.join(';\n') + ';';
+            if (journey === 'finish an open quote') {
+                await edit(`${first};\n${second} and note <> '`);
+            }
+            await edit(next);
+            if (journey === 'insert a statement') {
+                expect.soft(shown()).toEqual(['', 'alpha', 'beta']);
+                await select(inserted.length + 2, next.length);
+            }
+            await act(async () => control.press('Run'));
+            const expected = journey === 'swap statements' ? [operand(second, 'beta'), operand(first, 'alpha')]
+                : [operand(ordered.at(-2)!, 'alpha'), operand(second, 'beta')];
+            expect(action.mock.lastCall?.[0].input).toMatchObject({ statements: expected });
+            return;
+        }
         const selected = journey === 'partial selection' ? 'select $1' : second;
         await select(secondStart, secondStart + selected.length);
         expect.soft(shown()).toEqual(['beta']);
@@ -150,5 +177,86 @@ ${second};`;
         await type(0, 'gamma');
         await select(0);
         expect(shown()).toEqual(['alpha', 'gamma']);
+    } finally { await fixture.dispose(); }
+});
+
+it.each(['engine error', 'unknown outcome'] as const)('shows a detached write %s without marking or retrying the saved SQL', async scenario => {
+    const connectionRef = { ownerAccountId: 'owner', connectionId: 'connection' };
+    const descriptor = { ...createDatabaseDescriptorV1Fixture(),
+        target: { kind: 'connection' as const, ...connectionRef }, access: { canRead: true, canWrite: true } };
+    const snapshot = JSON.stringify({ descriptor, ownWriteRevision: 0, relationRevisions: [] });
+    const digest = `sha256:${computeSha256HexDigest(snapshot)}`;
+    const targetKey = workbenchTargetKey(descriptor.target);
+    const scope = { kind: 'catalog' as const };
+    const mounted: { instance?: WorkbenchInstance } = {};
+    const entered = createDeferred<void>();
+    const settled = createDeferred<PluginUiActionControlExecution>();
+    const action = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async () => {
+        entered.resolve();
+        return settled.promise;
+    });
+    const control = createPluginUiActionControlTestHost(action);
+    const fixture = await createPluginUiTestkit({
+        identity: { instanceId: 'detached-write-console', mountNonce: 'detached-write-console' },
+        authorPlugin: { id: 'happier.database', version: '0.0.0' },
+        surface: defineUiSurface(context => {
+            const instance = useWorkbenchMount(context, { scope, descriptor }, { targetKey, mode: 'console', sort: [], columns: [],
+                page: { rows: 50, offset: 0 }, fkTrail: [] }, { pageLocation: false });
+            if (!instance) return null;
+            mounted.instance = instance;
+            return <WorkbenchProvider instance={instance}><DatabaseConsole targetKey={targetKey} /></WorkbenchProvider>;
+        }),
+        surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+        handlers: {
+            deviceState: () => ({ status: 'ready', value: null }), notify: () => {}, setUnsavedChanges: () => {},
+            watchResource: async () => ({ digest }),
+            readResource: async () => ({ contentType: 'application/json', digest, bytes: new TextEncoder().encode(snapshot) }),
+            actionControl: control.handler,
+        },
+    });
+    try {
+        if (!mounted.instance) throw new Error('Expected the mounted Console');
+        const console = mounted.instance.console(targetKey);
+        const sql = 'select check_items()';
+        await act(async () => {
+            await console.setText(sql);
+            console.setMode('write');
+        });
+        let running: Promise<void> | undefined;
+        await act(async () => {
+            running = control.press('Run');
+            await Promise.race([entered.promise, running]);
+        });
+        expect(action.mock.lastCall?.[0].input).toMatchObject({ mode: 'write', statements: [{ sql }] });
+        // Use the same SQL in B to catch diagnostics attached by SQL equality alone.
+        await act(async () => console.openSaved({ ...connectionRef, queryId: 'saved', rowId: 'saved:1', revision: 1,
+            label: 'Saved', sql, connectionRef, parameters: [], visibility: 'private', contentDigest: 'a'.repeat(64),
+            status: 'verified', access: 'owner' }));
+        expect(await fixture.getByRole('button', { name: 'Stop' })).toBeTruthy();
+
+        await act(async () => {
+            settled.resolve(scenario === 'engine error'
+                ? { ok: true, result: { ok: false, status: 'failed', code: 'database_engine_error',
+                    cause: { source: 'engine', code: '23514', message: 'Check constraint failed', position: 8 } } }
+                : { ok: false, errorCode: 'action_outcome_unknown', error: 'The Machine lost the receipt.', effectAttempted: true });
+            await running;
+        });
+        // Nothing of the Console's write stands under the saved query's name; it waits in the Console.
+        for (const failure of ['Check constraint failed',
+            'Workbench could not confirm the result, so check what changed in the database before trying again.']) {
+            expect(await fixture.queryByText(failure)).toBeUndefined();
+        }
+        await act(async () => console.closeSaved());
+        if (scenario === 'engine error') {
+            expect(await fixture.getByText('Check constraint failed')).toBeTruthy();
+            expect(await fixture.queryByText('Line 1: Check constraint failed')).toBeUndefined();
+            await fixture.press(await fixture.getByRole('button', { name: 'Details' }));
+            expect(await fixture.getByText('The transaction did not commit.')).toBeTruthy();
+        } else {
+            expect(await fixture.getByText('Workbench could not confirm the result, so check what changed in the database before trying again.')).toBeTruthy();
+        }
+        expect(await fixture.queryByRole('button', { name: 'Retry' })).toBeUndefined();
+        expect(await fixture.queryByRole('button', { name: 'Try again' })).toBeUndefined();
+        expect(action).toHaveBeenCalledTimes(1);
     } finally { await fixture.dispose(); }
 });

@@ -8,10 +8,12 @@ import {
   type HappierInputFieldDescriptor,
 } from '../presentation/form/InputField.js';
 import { HappierFormActions } from '../presentation/form/Fields.js';
+import { HAPPIER_FACT_LABEL_WIDTH_PX } from '../presentation/content/Foundation.js';
 import { Button, IconButton, useButtonFace } from './Button.js';
 import type { HappierPressableStyleState } from '../presentation/interaction/Pressable.js';
 import { Row, Stack } from './Layout.js';
-import { Menu, Popover, type MenuItem } from './Overlay.js';
+import { Menu, Popover, type MenuItem, type MenuSubmenu } from './Overlay.js';
+import { useHappierUiLocalization } from '../environment/context.js';
 import { usePluginTheme, usePluginTranslation } from './PluginUiProvider.js';
 import { Text } from './Text.js';
 import { Badge } from './Foundation.js';
@@ -77,6 +79,8 @@ export type PropertyChoiceDirectory = Readonly<{
   /** The owner reads on demand: called each time the picker opens. */
   onOpen?(): void;
   onSearchChange?(query: string): void;
+  /** A directory can offer a follow-up when the current single choice is pressed again. */
+  onSelectCurrent?(id: string): unknown;
   continuation?: Readonly<{ label: string; loading: boolean; load(): void }>;
   /** Why no list can be shown, in one line. Defaults to "This list couldn't be loaded". */
   unavailableLabel?: string;
@@ -173,9 +177,9 @@ export type PropertyListItem = Readonly<{
   icon?: IconName;
   /**
    * Pills only: a rarer property (a parent, a blocker) waits behind the row's ⋯ while unset, where its own picker
-   * opens as that menu's submenu, so one press chooses it. Once set it is a pill like the rest. Choice editors only.
+   * opens as that menu's submenu. Use 'always' for a single choice that stays in the menu even after it is set.
    */
-  behindMore?: boolean;
+  behindMore?: boolean | 'always';
 }>;
 
 export type PropertyListProps = Readonly<{
@@ -190,6 +194,10 @@ export type PropertyListProps = Readonly<{
   presentation?: 'rows' | 'pills';
   /** Pills only: the thing's own state control (a task's Status), first in the flow, before the properties. */
   leading?: ReactNode;
+  /** Pills only: the property `leading` stands after ("To do", then "Who does it"); first in the flow when omitted. */
+  leadingAfter?: string;
+  /** A local action beside the pill row's extra properties. */
+  moreAction?: Readonly<{ label: string; onPress(): Promise<void> }>;
   /**
    * Pills only: the verbs that end the flow's first line (a detail's Ask, its primary, "…"). The pills fill that line up
    * to them and wrap beneath it from the first pill's edge, under the verbs too (lab polish-1130 round 2, decision 13).
@@ -199,9 +207,8 @@ export type PropertyListProps = Readonly<{
   testID?: string;
 }>;
 
-/** The label column: wide enough for the common property names ("Due date", "Blocked by"), so values share one edge. */
-const PROPERTY_LABEL_WIDTH_PX = 96;
 const CLEAR_ID = '\u0000clear';
+const MORE_ACTION_ID = '\u0000action';
 const DIRECTORY_STATUS_ID = '\u0000directory';
 const DIRECTORY_RETRY_ID = '\u0000retry';
 const DIRECTORY_CONTINUE_ID = '\u0000continue';
@@ -222,6 +229,31 @@ function validCalendarDay(text: string): boolean {
   );
 }
 
+function readCalendarDay(text: string, locale: string): string | null {
+  if (DATE_PATTERN.test(text)) return validCalendarDay(text) ? text : null;
+
+  // Match the App's medium calendar date, then round-trip it to rule out overflow and ambiguity.
+  const formatter = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeZone: 'UTC' });
+  const normalizeText = (value: string) => value.replace(/\s/gu, ' ').replace(/\b0+(?=\d)/gu, '');
+  const pattern = formatter.formatToParts(Date.UTC(2000, 0, 1)).map(({ type, value }) => {
+    if (type === 'year' || type === 'day') return `(?<${type}>\\d+)`;
+    if (type === 'month') return '.+?';
+    return normalizeText(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }).join('');
+  const displayed = normalizeText(text);
+  const parts = new RegExp(`^${pattern}$`, 'u').exec(displayed)?.groups;
+  if (!parts?.year || !parts.day) return null;
+
+  let match: string | null = null;
+  for (let month = 1; month <= 12; month++) {
+    const candidate = `${parts.year.padStart(4, '0')}-${String(month).padStart(2, '0')}-${parts.day.padStart(2, '0')}`;
+    if (!validCalendarDay(candidate) || normalizeText(formatter.format(Date.parse(candidate))) !== displayed) continue;
+    if (match !== null) return null;
+    match = candidate;
+  }
+  return match;
+}
+
 /**
  * Typed properties of one thing (a task's owner, due date, labels, parent): a quiet label beside a value that is
  * its own control. Pressing a value opens that value's picker, and a change commits that one property, so an edit
@@ -238,18 +270,22 @@ export function PropertyList(props: PropertyListProps): ReactElement {
   }
   if (props.presentation === 'pills') {
     const waiting = props.items.filter(isWaitingBehindMore);
-    const pills: Array<readonly [string, ReactNode]> = [
-      ...(props.leading == null ? [] : [['\u0000leading', props.leading] as const]),
-      ...props.items.filter((item) => !isWaitingBehindMore(item)).map((item) => [item.id, (
+    const leading = props.leading == null ? [] : [['\u0000leading', props.leading] as const];
+    const shown = props.items.filter((item) => !isWaitingBehindMore(item));
+    const leadsAt = props.leadingAfter === undefined ? 0 : shown.findIndex(item => item.id === props.leadingAfter) + 1;
+    const pillOf = (item: PropertyListItem) => [item.id, (
         <PropertyValue
           item={item}
           pill
           disabled={props.disabled === true || item.busy === true}
           {...(props.testID === undefined ? {} : { testID: `${props.testID}.${item.id}.value` })}
         />
-      )] as const),
-      ...(waiting.length === 0 ? [] : [['\u0000more', (
-        <PropertyMoreMenu items={waiting} disabled={props.disabled === true}
+      )] as const;
+    const pills: Array<readonly [string, ReactNode]> = [
+      ...shown.slice(0, leadsAt).map(pillOf), ...leading, ...shown.slice(leadsAt).map(pillOf),
+      ...(waiting.length === 0 && props.moreAction === undefined ? [] : [['\u0000more', (
+        <PropertyMoreMenu items={props.disabled && props.moreAction !== undefined ? [] : waiting}
+          action={props.moreAction} disabled={props.disabled === true && props.moreAction === undefined}
           {...(props.testID === undefined ? {} : { testID: `${props.testID}.more` })} />
       )] as const]),
     ];
@@ -302,7 +338,7 @@ export function PropertyListRow(props: Readonly<{
       gap: props.valueBelow ? spacing.xsmall : spacing.medium,
       minHeight: spacing.xlarge + spacing.small,
     }}>
-      <View style={props.valueBelow ? undefined : { width: PROPERTY_LABEL_WIDTH_PX, flexShrink: 0 }}>
+      <View style={props.valueBelow ? undefined : { width: HAPPIER_FACT_LABEL_WIDTH_PX, flexShrink: 0 }}>
         <Text variant={props.typeLabel === undefined ? 'meta' : 'label'} tone={props.typeLabel === undefined ? 'secondary' : 'neutral'}
           value={props.label} numberOfLines={props.valueBelow ? undefined : 1} />
         {props.typeLabel === undefined ? null : <Text variant="code" tone="secondary" value={props.typeLabel} />}
@@ -405,7 +441,8 @@ type PropertyPillTrigger = Readonly<{
 
 /**
  * How one property reads as a pill: the person's face (`valueLeading`) or the property's glyph while unset leads;
- * set names with colours read as their dots and words; an unset value says itself in secondary ink. The same
+ * set names with colours read as their dots and words; an unset value says itself in secondary ink. All of them in
+ * the button label's own size, so a row of pills reads as one line. The same
  * `Menu`/`Popover` trigger the row uses, drawn as the compact control.
  */
 function readPropertyPill(
@@ -429,7 +466,7 @@ function readPropertyPill(
     triggerAppearance: 'control',
     ...(mark === undefined ? {} : { triggerMark: mark }),
     ...(names !== null ? { triggerContent: <PropertyNameChips {...names} presentation="inline" /> }
-      : toneOfValue === 'secondary' ? { triggerContent: <Text variant="label" tone="secondary" value={shown} numberOfLines={1} /> }
+      : toneOfValue === 'secondary' ? { triggerContent: <Text variant="body" emphasis="semiBold" tone="secondary" value={shown} numberOfLines={1} /> }
       : {}),
   };
 }
@@ -568,8 +605,11 @@ const TRAILING_STYLE = Object.freeze({ position: 'absolute' as const, top: 0, ri
   alignItems: 'center' as const });
 
 function isWaitingBehindMore(item: PropertyListItem): item is WaitingProperty {
-  return item.behindMore === true && item.value === null && item.editor !== undefined
-    && (item.editor.kind === 'choice' || item.editor.kind === 'choices') && item.editor.onCommit !== undefined;
+  const { editor, behindMore } = item;
+  return editor?.onCommit !== undefined && (
+    (behindMore === 'always' && editor.kind === 'choice')
+    || (behindMore === true && item.value === null && (editor.kind === 'choice' || editor.kind === 'choices'))
+  );
 }
 
 const MORE_ID_SEPARATOR = '\u0000';
@@ -577,17 +617,19 @@ const NO_MENU_ITEMS: readonly MenuItem[] = [];
 const SELECTION_SEPARATOR = '\u0000';
 
 /**
- * The pill row's ⋯: one row per rarer unset property, each opening that property's own choices as a submenu (with
- * its search and directory read), so choosing one commits the property in a single step and it joins the pills.
+ * The pill row's ⋯ opens a property's choices with its search and directory read. A property can move to a pill
+ * once set or stay in this menu.
  */
-function PropertyMoreMenu(props: Readonly<{ items: readonly WaitingProperty[]; disabled: boolean; testID?: string }>): ReactElement {
+function PropertyMoreMenu(props: Readonly<{
+  items: readonly WaitingProperty[]; disabled: boolean; testID?: string; action?: PropertyListProps['moreAction'];
+}>): ReactElement {
   const translate = usePluginTranslation();
   const [open, setOpen] = useState(false);
   const write = usePropertyCommit();
   const label = translate('happier.plugin-ui.propertyList.more', 'More properties');
   // ⋯'s rows exist only while it is open: a page re-rendering under a closed ⋯ (a draft's title being typed) describes
   // nothing (round-8 P3 #3).
-  const items = useMemo((): readonly MenuItem[] => !open ? NO_MENU_ITEMS : props.items.map((item) => ({
+  const items = useMemo((): readonly MenuItem[] => !open ? NO_MENU_ITEMS : [...props.items.map((item) => ({
     id: item.id,
     label: item.label,
     ...(item.icon === undefined ? {} : { icon: item.icon }),
@@ -596,8 +638,26 @@ function PropertyMoreMenu(props: Readonly<{ items: readonly WaitingProperty[]; d
       // The presentation host reads the choices while this submenu is open (`readChoices`), so a page re-rendering under
       // ⋯ (a draft's title being typed) and ⋯ itself list nothing (round-6 re-hunt P2 #2).
       items: NO_MENU_ITEMS,
-      readChoices: () => readPropertyChoices(item.editor.choices)
-        .map((choice) => ({ ...propertyChoiceMenuItem(choice), id: `${item.id}${MORE_ID_SEPARATOR}${choice.id}` })),
+      readChoices: () => {
+        const { editor } = item;
+        const id = (choiceId: string) => `${item.id}${MORE_ID_SEPARATOR}${choiceId}`;
+        const rows = readPropertyChoices(editor.choices).map((choice): ReturnType<NonNullable<MenuSubmenu['readChoices']>>[number] => {
+          const row = { ...propertyChoiceMenuItem(choice), id: id(choice.id) };
+          return item.behindMore === 'always' && editor.kind === 'choice'
+            ? { ...row, kind: 'checkbox', checked: editor.value === choice.id } : row;
+        });
+        if (item.behindMore === 'always' && editor.kind === 'choice' && editor.value !== null && item.clearable !== false) {
+          rows.push({ id: id(CLEAR_ID), label: item.clearLabel ?? translate('happier.plugin-ui.propertyList.clear', 'Clear') });
+        }
+        const directory = item.behindMore === 'always' ? editor.directory : undefined;
+        if (directory?.status === 'unavailable' && directory.retry) {
+          rows.push({ id: id(DIRECTORY_RETRY_ID), label: translate('happier.plugin-ui.propertyList.retry', 'Try again'), keepMenuOpen: true });
+        }
+        if (directory?.continuation) {
+          rows.push({ id: id(DIRECTORY_CONTINUE_ID), label: directory.continuation.label, disabled: directory.continuation.loading, keepMenuOpen: true });
+        }
+        return rows;
+      },
       ...(item.editor.searchable === true ? { search: { placeholder: item.label } } : {}),
       ...(item.editor.directory?.onOpen === undefined ? {} : { onOpen: item.editor.directory.onOpen }),
       // Its empty line says why there is nothing to pick: still loading, unavailable, or nothing to choose yet.
@@ -607,7 +667,8 @@ function PropertyMoreMenu(props: Readonly<{ items: readonly WaitingProperty[]; d
           ? item.editor.directory.unavailableLabel ?? translate('happier.plugin-ui.propertyList.unavailable', 'This list couldn\u2019t be loaded')
           : translate('happier.plugin-ui.propertyList.nothingToChoose', 'Nothing to choose yet'),
     },
-  })), [open, props.items, translate]);
+  })), ...(props.action === undefined ? [] : [{ id: MORE_ACTION_ID, label: props.action.label }])],
+  [open, props.action, props.items, translate]);
   return (
     <Stack gap="small"><Menu
       open={open && !props.disabled}
@@ -619,16 +680,28 @@ function PropertyMoreMenu(props: Readonly<{ items: readonly WaitingProperty[]; d
       items={items}
       {...(props.testID === undefined ? {} : { testID: props.testID })}
       onSelect={(id) => {
+        if (id === MORE_ACTION_ID) {
+          const action = props.action;
+          if (action) {
+            setOpen(false);
+            void write.commit(action.onPress);
+          }
+          return;
+        }
         const at = id.indexOf(MORE_ID_SEPARATOR);
         if (at < 0) return;
         const item = props.items.find((candidate) => candidate.id === id.slice(0, at));
         const choiceId = id.slice(at + MORE_ID_SEPARATOR.length);
         if (item === undefined) return;
         const editor = item.editor;
+        if (choiceId === DIRECTORY_RETRY_ID) { editor.directory?.retry?.(); return; }
+        if (choiceId === DIRECTORY_CONTINUE_ID) { editor.directory?.continuation?.load(); return; }
         setOpen(false);
-        void write.commit(() => editor.kind === 'choices'
-          ? (editor.onCommit as (value: readonly string[]) => unknown)([...editor.value, choiceId])
-          : (editor.onCommit as (value: string | null) => unknown)(choiceId));
+        if (editor.kind === 'choices') {
+          void write.commit(() => (editor.onCommit as (value: readonly string[]) => unknown)([...editor.value, choiceId]));
+        } else if (choiceId !== editor.value) {
+          void write.commit(() => (editor.onCommit as (value: string | null) => unknown)(choiceId === CLEAR_ID ? null : choiceId));
+        }
       }}
     />{write.notice}</Stack>
   );
@@ -693,9 +766,12 @@ function PropertyChoiceMenu(
         disabled: continuation.loading, keepMenuOpen: true }]),
     ];
   }, [open, editor.choices, selection, multiple, clearable, clearLabel, directory, translate]);
-  const radioGroups = useMemo(() => multiple ? undefined
-    : [{ id: radioGroupId, accessibilityLabel: item.label, selectedId: selection === '' ? null : selection }],
-  [multiple, item.label, selection]);
+  const radioGroups = useMemo(() => {
+    const choices = items.filter(item => item.kind === 'radio');
+    if (choices.length === 0) return undefined;
+    const selectedId = choices.some(item => item.id === selection) ? selection : null;
+    return [{ id: radioGroupId, accessibilityLabel: item.label, selectedId }];
+  }, [items, item.label, selection]);
   return (
     <Stack gap="small"><Menu
       open={open && !props.disabled}
@@ -741,7 +817,12 @@ function PropertyChoiceMenu(
           void write.commit(() => editor.onCommit!(null));
           return;
         }
-        if (id !== editor.value) void write.commit(() => editor.onCommit!(id));
+        if (id !== editor.value) {
+          void write.commit(() => editor.onCommit!(id));
+        } else {
+          const selectCurrent = directory?.onSelectCurrent;
+          if (selectCurrent) void write.commit(() => selectCurrent(id));
+        }
       }}
     />{write.notice}</Stack>
   );
@@ -767,7 +848,7 @@ function PropertyFieldPopover(
   }>,
 ): ReactElement {
   const theme = usePluginTheme();
-  const translate = usePluginTranslation();
+  const { locale, translate } = useHappierUiLocalization();
   const { editor, item } = props;
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<Readonly<{ text: string; names: readonly string[] }>>({ text: '', names: [] });
@@ -784,7 +865,7 @@ function PropertyFieldPopover(
   };
   const widget = editor.kind === 'text' ? (editor.multiline === true ? 'textarea' as const : 'text' as const)
     : editor.kind === 'number' ? (editor.integer === true ? 'integer' as const : 'number' as const) : 'text' as const;
-  const placeholder = editor.kind === 'date' ? 'YYYY-MM-DD'
+  const placeholder = editor.kind === 'date' ? translate('happier.plugin-ui.propertyList.datePlaceholder', 'YYYY-MM-DD')
     : editor.kind === 'list' ? editor.placeholder ?? translate('happier.plugin-ui.propertyList.listPlaceholder', 'Separate names with commas')
       : editor.kind === 'text' ? editor.placeholder : undefined;
   const descriptor: HappierInputFieldDescriptor = { path: item.id, title: item.label, widget, ...(placeholder === undefined ? {} : { placeholder }) };
@@ -825,13 +906,13 @@ function PropertyFieldPopover(
       void commit(value);
       return;
     }
-    if (editor.kind === 'date' && !validCalendarDay(text)) {
-      setIssue(
-        translate(
-          'happier.plugin-ui.propertyList.date',
-          'Enter a day as YYYY-MM-DD.',
-        ),
-      );
+    if (editor.kind === 'date') {
+      const day = readCalendarDay(text, locale);
+      if (day === null) {
+        setIssue(translate('happier.plugin-ui.propertyList.date', 'Enter a day as YYYY-MM-DD.'));
+        return;
+      }
+      void commit(day);
       return;
     }
     void commit(editor.kind === 'text' ? draft.text : text);
@@ -954,7 +1035,7 @@ function PropertyNameChips(props: Readonly<{
         return inline
           ? <Row key={name} gap="xsmall" align="center">
             {tone === undefined ? null : <HappierStatusDot color={resolveHappierMarkColor(theme, tone)} />}
-            <Text variant="label" value={name} numberOfLines={1} />
+            <Text variant="body" emphasis="semiBold" value={name} numberOfLines={1} />
           </Row>
           : <Badge key={name} value={name} {...(tone === undefined ? {} : { dot: tone })} />;
       })}

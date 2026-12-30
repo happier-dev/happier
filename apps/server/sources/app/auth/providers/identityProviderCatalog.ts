@@ -50,6 +50,7 @@ import {
 } from "@/app/home/governance/governancePolicy";
 import {
     computeTeamWorkosConnectionRuntimeFingerprint,
+    resolveWorkosBrokerSignInRuntime,
     resolveTeamWorkosConnectionRuntimeInTx,
     resolveTeamWorkosProviderInstanceFromRuntimeResult,
 } from "@/app/auth/providers/workos/teamWorkosConnectionRuntime";
@@ -689,6 +690,13 @@ function projectTeamManagedProviderDescriptor(input: Readonly<{
         && connection.externalReference.organizationId !== null
         && connection.externalReference.connectionId !== null
         && input.platform.available
+        && (!("mode" in input.platform) || resolveWorkosBrokerSignInRuntime({
+            env: input.env,
+            providerId: id,
+            teamId: input.context.kind === "team" ? input.context.teamId : null,
+            externalReference: connection.externalReference,
+            platform: input.platform,
+        }))
     ) {
         return {
             providerKind: provider.kind,
@@ -1111,9 +1119,10 @@ async function resolveTeamWorkosModuleWithReferenceInTx(
             providerInstanceId: runtime.provider.id,
             displayName: runtime.provider.displayName,
             enabled: runtime.provider.enabled && runtime.connection.enabled,
-            redirectUrl: managedIdentityProviderCallbackUrl(publicServerUrl, { id: runtime.provider.id, kind: "workos_sso" }),
+            redirectUrl: runtime.brokerSignIn?.returnUrl
+                ?? managedIdentityProviderCallbackUrl(publicServerUrl, { id: runtime.provider.id, kind: "workos_sso" }),
             externalReference: runtime.connection.externalReference,
-            platform: runtime.platform,
+            ...(runtime.brokerSignIn ? { brokerSignIn: runtime.brokerSignIn } : { platform: runtime.platform }),
             connectionBinding: { id: runtime.connection.id, revision: runtime.connection.revision },
             ...(context.kind === "team" ? { teamConnection: { teamId: context.teamId, connectionId: connection.id } } : {}),
         }),
@@ -1172,18 +1181,6 @@ async function resolveModuleWithReference(
     return await inReadSnapshot(async (tx) => await resolveModuleWithReferenceInTx(tx, env, id, context, purpose));
 }
 
-/** Resolves the whole provider module plus its current reference in the Home context. */
-export async function resolveProviderRuntimeById(
-    env: NodeJS.ProcessEnv,
-    id: string,
-    context: ProviderCatalogContext = HOME_PROVIDER_CONTEXT,
-    purpose: ProviderRuntimePurpose = "oauth_start",
-): Promise<ProviderRuntimeResolution<ProviderModule> | null> {
-    const resolved = await resolveModuleWithReference(env, id, context, purpose);
-    if (!resolved) return null;
-    return { provider: resolved.module, reference: resolved.reference };
-}
-
 /** Resolves the OAuth leaf of one provider instance plus the reference callers must bind. */
 export async function resolveOAuthRuntimeById(
     env: NodeJS.ProcessEnv,
@@ -1217,17 +1214,6 @@ export async function resolveIdentityRuntimeById(
     const resolved = await resolveModuleWithReference(env, id, context);
     if (!resolved?.module.identity) return null;
     return { provider: resolved.module.identity, reference: resolved.reference };
-}
-
-/** Resolves the auth-policy leaf of one provider instance plus its current reference. */
-export async function resolveAuthRuntimeById(
-    env: NodeJS.ProcessEnv,
-    id: string,
-    context: ProviderCatalogContext = HOME_PROVIDER_CONTEXT,
-): Promise<ProviderRuntimeResolution<AuthProviderResolver> | null> {
-    const resolved = await resolveModuleWithReference(env, id, context);
-    if (!resolved?.module.auth) return null;
-    return { provider: resolved.module.auth, reference: resolved.reference };
 }
 
 /**

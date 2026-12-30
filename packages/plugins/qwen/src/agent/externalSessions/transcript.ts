@@ -311,7 +311,7 @@ export async function readQwenTranscriptIncremental(
     if (`${after.dev}:${after.ino}:${after.birthtimeMs}` !== identity || after.size < info.size || (after.size === info.size && after.mtimeNs !== info.mtimeNs)) {
       throw new QwenSourceError('source_invalid', 'Qwen transcript changed during its read.');
     }
-    if (projected.items.length === 0 && !partial) return { kind: 'already_current' };
+    if (projected.items.length === 0) return { kind: 'already_current' };
     const tailWitness = await computeFileBoundaryWitness(handle, currentSize, signal);
     return {
       kind: 'advanced_rows',

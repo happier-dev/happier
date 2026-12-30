@@ -35,6 +35,47 @@ import { SessionReadBatchRequestV1Schema, SessionReadBatchResponseV1Schema } fro
 import { readStorageStoppedSessions } from '../resources/readStorageStoppedSession';
 
 describe.skipIf(process.platform !== 'linux')('offline Stop through physical exit, marker custody and Home recovery', () => {
+  it('publishes the unrequested end of a shared hosted command once after Home returns', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'offline-hosted-exit-' }, async ({ homeDir }) => {
+      // The local host can report one command ending while its process serves other Sessions.
+      const identity = await readProcessIdentityByPid(process.pid);
+      if (identity?.processStartTimeMs === undefined) throw new Error('Fixture host identity unavailable');
+      const trackingKey = mintSessionTrackingKey();
+      const sessionId = 'naturally-ended-session';
+      const runner = { trackingKey, pid: process.pid, happySessionId: sessionId, startedBy: 'daemon' as const,
+        processStartTimeMs: identity.processStartTimeMs };
+      const exit = { reason: 'process-exited', code: 0, signal: null, trackingKey } as const;
+      const tracked: TrackedSession = { ...runner, hostedSession: hostedSessionFixture({ hasReportedCommandEnd: () => true }) };
+      const trackedSessionsByKey = new Map([[trackingKey, tracked]]);
+      await writeSessionMarker({ ...runner, cwd: homeDir, activeTurnId: 'running-turn' });
+      const onExit = createOnChildExited({
+        trackedSessionsByKey, spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+        getApiMachineForSessions: () => null, deferUnpublishedExitToMarkerRecovery: true,
+      });
+      await onExit(process.pid, exit);
+      expect(trackedSessionsByKey.size).toBe(0);
+      expect(await readSessionMarker(trackingKey)).toMatchObject({ hostedCommandEnded: true });
+
+      const authority = { kind: 'generation', publisherGeneration: '7' } as const;
+      const finalize = vi.fn(async () => ({ v: 1 as const, status: 'closed' as const, sessionId }));
+      const enqueue = vi.fn(async () => {});
+      const reconnect = async () => publishOrphanedStartupSessionEnds({
+        serverId: configuration.activeServerId,
+        orphanedDeadDaemonSessions: await readOrphanedDeadPlainRunnerMarkers(),
+        apiMachine: {
+          captureMachineSessionTerminal: async () => ({ v: 1, status: 'captured', sessionId, authority }),
+          finalizeMachineSessionTerminal: finalize,
+          enqueueDaemonTerminalExactTurnEnd: enqueue,
+        },
+      });
+      await expect(reconnect()).resolves.toEqual([]);
+      expect(await readSessionMarker(trackingKey)).toBeNull();
+      await expect(reconnect()).resolves.toEqual([]);
+      expect(finalize).toHaveBeenCalledExactlyOnceWith({ sessionId, authority });
+      expect(enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId, turnId: 'running-turn' }));
+    });
+  });
+
   it('recovers the ended runner when its old PID belongs to a different process', async () => {
     await withConfiguredDaemonTestHome({ prefix: 'offline-stop-reused-pid-' }, async ({ homeDir }) => {
       const observed = await readProcessIdentityByPid(process.pid);

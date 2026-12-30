@@ -11,7 +11,7 @@ import {
 } from '@/dev/testkit/harness/chatListHarness';
 import { flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -29,12 +29,14 @@ vi.mock('@/text', async () =>
 vi.mock('@/modal', async () =>
     (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 
+const scrollToIndex = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 vi.mock('@legendapp/list/react-native', async (importOriginal) => {
     const { createCapturingLegendListMock } = await import('@/dev/testkit/mocks/legendList');
     return createCapturingLegendListMock({
         original: await importOriginal<Record<string, unknown>>(),
         resolveState: () => chatListHarnessState.legendListState,
         refHandle: {
+            scrollToIndex,
             getScrollableNode: vi.fn(() => Platform.OS === 'web'
                 ? document.querySelector<HTMLElement>('[data-testid="history-window-scroller"]')
                 : null),
@@ -52,7 +54,7 @@ vi.mock('react-native-safe-area-context', async () => ({
 await initializeRealAppRuntimeForTests();
 const { sync } = await import('@/sync/sync');
 const { getStorage } = await import('@/sync/domains/state/storageStore');
-const { readPersistedSessionViewport } = await import('@/sync/domains/state/sessionViewportPersistence');
+const { deletePersistedSessionViewport, readPersistedSessionViewport, upsertPersistedSessionViewport } = await import('@/sync/domains/state/sessionViewportPersistence');
 const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { ChatList } = await import('./ChatList');
 const { AppSessionTranscriptSourceProvider } = await import('./source/appSessionTranscriptSource');
@@ -199,6 +201,130 @@ async function renderAtBottom() {
 }
 
 describe('ChatList target-window active live-tail gating', () => {
+    it('pages and shows inherited context at the top of a retained fork window', async () => {
+        const childId = 'retained-transcript-fork';
+        const parentId = 'retained-transcript-parent';
+        const childPath = `/v1/sessions/${childId}/messages`;
+        const parentPath = `/v1/sessions/${parentId}/messages`;
+        const cutoff = 507;
+        const child = createSessionFixture({
+            id: childId, serverId, seq: 268, active: false, metadataLayoutVersion: 1,
+            metadata: { path: '/repo', host: 'test', forkVisualsV1: { v: 1, copies: [] } },
+            ownerMetadataView: {
+                path: '/repo', host: 'test',
+                forkV1: { v: 1, parentSessionId: parentId, parentCutoffSeqInclusive: cutoff,
+                    createdAtMs: 1, strategy: 'replay', visualCopies: [] },
+            },
+        });
+        const parent = createSessionFixture({ id: parentId, serverId, seq: cutoff + 1, active: false });
+        const childRows = Array.from({ length: 268 }, (_, index) => plainMessage(index + 1));
+        const parentRows = [cutoff + 1, 501, 1].map(seq => ({ ...plainMessage(seq), id: `parent-${seq}` }));
+        home = await serveAccountHomes({
+            homes: [{ key: 'home', serverUrl: homeUrl, serverIdentityId: serverId, accountId, settings: {
+                transcriptGroupingMode: 'linear', transcriptMotionPreset: 'off',
+            } }],
+            route: createSessionReadBatchHttpBoundary(({ path, url }) => {
+                if (path === childPath || path === parentPath) {
+                    messageRequests.push(url);
+                    const before = url.searchParams.get('beforeSeq');
+                    if (path === parentPath) return Response.json({
+                        messages: parentRows.filter(message => message.seq < Number(before ?? Infinity)), hasMore: false,
+                    });
+                    if (before === '52') return Response.json({ messages: childRows.slice(0, 51).reverse(), hasMore: false });
+                    if (url.searchParams.get('afterSeq') === '51') return Response.json({
+                        messages: childRows.slice(51, 201), hasMore: true, nextAfterSeq: 201,
+                    });
+                    return Response.json({ messages: childRows.slice(201).reverse(), hasMore: true, nextBeforeSeq: 202 });
+                }
+                if (path === `/v2/sessions/${childId}`) return Response.json(createPlainSessionByIdResponseFixture(child));
+                if (path === `/v2/sessions/${parentId}`) return Response.json(createPlainSessionByIdResponseFixture(parent));
+                if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
+                if (path === '/v2/cursor') return Response.json({ cursor: 0, changesFloor: 0 });
+                if (path === '/v1/account/project-rows/list') return Response.json(createPlainProjectAccountRowListFixture());
+                if (path === '/v1/artifacts' || path === '/v1/machines') return Response.json([]);
+                return undefined;
+            }).handle,
+        });
+        const scope = getActiveServerAccountScope();
+        upsertPersistedSessionViewport(childId, {
+            isPinned: false, offsetY: 9000, lastUpdatedAt: Date.now(),
+            anchor: { kind: 'message', messageId: 'message-51', itemId: 'message-51', seq: 51, itemOffsetPx: 0, capturedAtMs: Date.now() },
+        }, scope);
+        try {
+            expect(await sync.ensureSessionVisibleForMessageRoute(childId, {
+                serverId, hydrateMessages: false,
+            })).toMatchObject({ kind: 'available' });
+            const anchor = sync.getSessionViewport(childId)?.anchor;
+            expect(anchor).toMatchObject({ seq: 51 });
+            messageRequests.length = 0;
+            expect(await sync.loadTargetWindowMessages(childId, { kind: 'seq', seq: anchor!.seq! })).toMatchObject({
+                status: 'loaded', hasMoreOlder: false, hasMoreNewer: true, newerCursor: 201,
+            });
+            expect(messageRequests.map(url => [url.pathname, url.searchParams.get('beforeSeq'), url.searchParams.get('afterSeq')]))
+                .toEqual([[childPath, '52', null], [childPath, null, '51']]);
+            expect(getStorage().getState().sessions[parentId]).toBeUndefined();
+            const childSession = getStorage().getState().sessions[childId]!;
+            chatListHarnessState.sessionState = childSession;
+            vi.useFakeTimers();
+            if (typeof globalThis.requestAnimationFrame !== 'function') {
+                vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => setTimeout(() => callback(Date.now()), 0));
+                vi.stubGlobal('cancelAnimationFrame', (handle: ReturnType<typeof setTimeout>) => clearTimeout(handle));
+            }
+            const screen = await renderChatList(<ChatList
+                session={childSession}
+                sessionSurfaceKey={sessionAddressKey({ serverId, sessionId: childId })}
+            />);
+            try {
+                const listItems = () => requireCapturedLegendListProps().data as ChatTranscriptListItem[];
+                const rowHeight = 60;
+                const layoutHeight = 600;
+                const contentHeight = listItems().length * rowHeight;
+                const position = (index: number) => index * rowHeight;
+                await triggerLegendChatListInitialFill(screen, { contentHeight, layoutHeight,
+                    state: { scroll: position(50), start: 50, end: 59, startBuffered: 48, endBuffered: 61,
+                        positionAtIndex: position, sizeAtIndex: () => rowHeight },
+                    flushOptions: { advanceTimersMs: 0, cycles: 1, turns: 1 } });
+                await act(async () => { requireCapturedLegendListProps().onLoad?.({ elapsedTimeInMs: 12 }); });
+                const geometry = { contentSize: { width: 400, height: contentHeight },
+                    layoutMeasurement: { width: 400, height: layoutHeight } };
+                await triggerLegendChatListScroll(position(50), geometry, { advanceTimersMs: 0, cycles: 1, turns: 1 });
+                await screen.settle({ advanceTimersMs: 160, cycles: 1, turns: 1 });
+                expect(listItems().slice(0, 2)).toMatchObject([
+                    { kind: 'fork-divider', childSessionId: childId },
+                    { kind: 'message', seq: 1, originSessionId: childId },
+                ]);
+                expect(messageRequests).toHaveLength(2);
+
+                chatListHarnessState.legendListState = { ...chatListHarnessState.legendListState,
+                    scroll: 0, start: 0, end: 9, startBuffered: 0, endBuffered: 11 };
+                await triggerLegendChatListScroll(0, geometry, { advanceTimersMs: 0, cycles: 1, turns: 1 });
+                await act(async () => { requireCapturedLegendListProps().onStartReached?.(); });
+                await screen.settle({ advanceTimersMs: 0, cycles: 10 });
+                expect(messageRequests.slice(2).map(url => [url.pathname, url.searchParams.get('beforeSeq')]))
+                    .toEqual([[parentPath, '508']]);
+                expect(listItems().slice(0, 4)).toMatchObject([
+                    { kind: 'message', seq: 1, originSessionId: parentId },
+                    { kind: 'message', seq: 501, originSessionId: parentId },
+                    { kind: 'fork-divider', childSessionId: childId },
+                    { kind: 'message', seq: 1, originSessionId: childId },
+                ]);
+                expect(sync.getSessionTargetWindowState(childId)).toMatchObject({ isWindowMode: true, hasMoreNewer: true });
+
+                const { SessionTranscriptNavigationPane } = await import('@/components/sessions/panes/SessionTranscriptNavigationPane');
+                const { TranscriptNavigationPanel } = await import('./navigation/TranscriptNavigationPanel');
+                const pane = await renderChatList(<SessionTranscriptNavigationPane sessionId={childId} />);
+                try {
+                    const panel = pane.tree.findByType(TranscriptNavigationPanel).props as React.ComponentProps<typeof TranscriptNavigationPanel>;
+                    const inherited = panel.entries.find(entry => entry.seq === 1 && entry.contextSegment?.originSessionId === parentId);
+                    if (!inherited) throw new Error('Expected the inherited prompt at seq 1 in Navigate');
+                    scrollToIndex.mockClear();
+                    await act(async () => { void panel.onEntryPress(inherited); });
+                    expect(scrollToIndex).toHaveBeenLastCalledWith(expect.objectContaining({ index: 0 }));
+                } finally { await pane.unmount(); }
+            } finally { await screen.unmount(); }
+        } finally { deletePersistedSessionViewport(childId, scope); }
+    });
+
     it.each(['held end', 'reading position'] as const)('keeps the %s detached when wheeling to the end of a history window', async (check) => {
         let finishNewerPage!: () => void;
         const newerPage = new Promise<void>(resolve => { finishNewerPage = resolve; });

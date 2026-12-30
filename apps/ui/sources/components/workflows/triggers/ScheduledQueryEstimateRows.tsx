@@ -11,11 +11,11 @@ import {
     type ReportsBoardDigestInputV1,
 } from '@happier-dev/protocol/reports/reportDigestActionV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
-import type { WorkflowActionFieldBindingV1 } from '@happier-dev/protocol/workflows/workflowActionFieldBindingV1';
-import { deriveMetricSeriesRange } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { deriveMetricSeriesRange, metricPeriodAlignment } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { listWorkflowMetricSeriesSeasonalities, readWorkflowPaidWorkAction } from '@happier-dev/protocol/workflows/workflowPaidWorkActionV1';
-import { walkWorkflowBlocks, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -25,7 +25,9 @@ import { formatUsageCost } from '@/utils/format/usageNumbers';
 import { t } from '@/text';
 
 import type { WorkflowEditorReadable } from '../editor/workflowEditorDraftStore';
+import { useWorkflowFlowChildren } from '../flow/useWorkflowFlowChildren';
 import { resolveWorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
+import { useWorkflowAccountLifetime } from '../workflowAccountScope';
 
 type ScheduledEstimate = ReportsBoardDigestEstimateResultV1['estimate'] | Readonly<{ kind: 'refused'; reason: string }>;
 type EstimateRequest = (lifetime: ServerAccountScopeLifetime, signal: AbortSignal) => Promise<ScheduledEstimate>;
@@ -76,33 +78,26 @@ function formatEstimate(estimate: ScheduledEstimate): string {
 }
 const subscribeToNoDefinition = () => () => {};
 
-/** The value a step already has before it runs; undefined when only the run can tell. */
-function readKnownValue(binding: WorkflowActionFieldBindingV1, seasonalities: () => ReturnType<typeof listWorkflowMetricSeriesSeasonalities>): unknown {
-    if (binding.kind === 'literal') return binding.value;
-    if (binding.kind === 'metric_series_range') return deriveMetricSeriesRange(Date.now(), binding.granularity, binding.seasonality, ...seasonalities());
-    return undefined;
-}
+type EstimateDefinition = Parameters<typeof workflowDefinitionInvocationBlocksV1>[0];
 
-export function ScheduledQueryEstimateRows(props: Readonly<{
-    testIDPrefix: string;
-    definition?: Pick<WorkflowDefinitionV1, 'blocks'>;
-    definitionSource?: WorkflowEditorReadable<Pick<WorkflowDefinitionV1, 'blocks'> | undefined>;
-    machineId: string | null;
-    accountLifetime?: ServerAccountScopeLifetime | null;
-}>) {
-    const readDefinition = () => props.definitionSource?.get() ?? props.definition;
-    const definition = React.useSyncExternalStore(
-        props.definitionSource?.subscribe ?? subscribeToNoDefinition, readDefinition, readDefinition);
-    const activeLifetime = useActiveServerAccountScopeLifetime(props.accountLifetime === undefined);
-    const accountLifetime = props.accountLifetime === undefined ? activeLifetime : props.accountLifetime;
-    const rows = React.useMemo(() => (definition ? walkWorkflowBlocks(definition.blocks) : []).flatMap(block => {
+function readScheduledQueryEstimates(definition: EstimateDefinition, sourceKey: string | null, machineId: string | null) {
+    const blocks = workflowDefinitionInvocationBlocksV1(definition);
+    return walkWorkflowBlocks(blocks).flatMap(block => {
         if (block.kind !== 'action') return [];
-        const fields = Object.entries(block.input).map(([field, binding]) => [field, readKnownValue(binding, () =>
-            listWorkflowMetricSeriesSeasonalities(definition!.blocks, block.id))] as const);
+        const metricSeriesLookbackMs: number[] = [];
+        const fields = Object.entries(block.input).map(([field, binding]) => {
+            if (binding.kind !== 'metric_series_range') return [field, binding.kind === 'literal' ? binding.value : undefined] as const;
+            const range = deriveMetricSeriesRange(Date.now(), binding.granularity, binding.seasonality,
+                ...listWorkflowMetricSeriesSeasonalities(blocks, block.id));
+            const { floor } = metricPeriodAlignment(binding.granularity);
+            metricSeriesLookbackMs.push(floor(range.to) - range.from);
+            return [field, range] as const;
+        });
         const paid = readWorkflowPaidWorkAction(block.actionId, Object.fromEntries(fields));
-        if (!paid || paid.kind === 'unresolved' || !isRecord(paid.input)) return [];
-        const row = { id: block.id, authored: block.input, name: block.name };
-        const { machineId } = props;
+        if (!paid || paid.kind === 'unresolved') return [];
+        const row = { id: sourceKey === null ? block.id : JSON.stringify([sourceKey, block.id]),
+            authored: block.input, actionId: block.actionId, name: block.name, metricSeriesLookbackMs };
+        if (!isRecord(paid.input)) return [{ ...row, estimate: undefined }];
         if (paid.kind === 'board') {
             const { boardId, widgets } = paid.input;
             const source = ReportsBoardDigestInputV1Schema.safeParse({ boardId, widgets });
@@ -127,13 +122,39 @@ export function ScheduledQueryEstimateRows(props: Readonly<{
                 signal,
             }) : undefined;
         return [{ ...row, estimate }];
-    }), [definition, props.machineId]);
-    if (rows.length === 0) return null;
+    });
+}
+
+export function ScheduledQueryEstimateRows(props: Readonly<{
+    testIDPrefix: string;
+    definition?: EstimateDefinition;
+    definitionSource?: WorkflowEditorReadable<EstimateDefinition | undefined>;
+    machineId: string | null;
+    accountLifetime?: ServerAccountScopeLifetime | null;
+}>) {
+    const readDefinition = () => props.definitionSource?.get() ?? props.definition;
+    const definition = React.useSyncExternalStore(
+        props.definitionSource?.subscribe ?? subscribeToNoDefinition, readDefinition, readDefinition);
+    const boundLifetime = useWorkflowAccountLifetime(props.accountLifetime);
+    const activeLifetime = useActiveServerAccountScopeLifetime(boundLifetime === undefined);
+    const accountLifetime = boundLifetime === undefined ? activeLifetime : boundLifetime;
+    const { children, problem, retry } = useWorkflowFlowChildren(definition ?? null, definition !== undefined, accountLifetime);
+    const childReadFailed = problem !== null;
+    const rows = React.useMemo(() => definition ? [
+        ...readScheduledQueryEstimates(definition, null, props.machineId),
+        ...(childReadFailed ? [] : Object.entries(children).flatMap(([sourceKey, child]) => readScheduledQueryEstimates(child, sourceKey, props.machineId))),
+    ] : [], [childReadFailed, children, definition, props.machineId]);
+    if (rows.length === 0 && problem === null) return null;
     return (
         <ItemGroup header="none" surface="none">
-            {rows.map(row => <ScheduledQueryEstimateRow key={JSON.stringify([row.id, props.machineId, row.authored])}
+            {rows.map(row => <ScheduledQueryEstimateRow key={JSON.stringify([row.id, row.actionId, props.machineId, row.authored, row.metricSeriesLookbackMs])}
                 testID={`${props.testIDPrefix}-trigger-query-estimate${rows.length === 1 ? '' : ':' + row.id}`}
                 name={row.name} accountLifetime={accountLifetime} estimate={row.estimate} />)}
+            {problem === null ? null : <Item
+                testID={`${props.testIDPrefix}-trigger-query-estimate-child-error`} mode="info"
+                title={problem.message} titleLines={0} accessibilityRole="alert" webRole="alert"
+                rightElement={<RoundButton size="small" onPress={retry} title={t('common.retry')}
+                    testID={`${props.testIDPrefix}-trigger-query-estimate-child-retry`} />} />}
         </ItemGroup>
     );
 }

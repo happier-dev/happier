@@ -483,6 +483,9 @@ describe('Account Directory OAuth exchange custody', () => {
         { scenario: 'lost reply with an Account', answer: 'lost', accountExists: true, probes: 1, disclosed: false, kind: 'authenticated' },
         { scenario: 'lost reply without an Account', answer: 'lost', accountExists: false, probes: 1, disclosed: false, kind: 'failed', code: 'token-exchange-failed' },
         { scenario: 'lost reply and unreachable probe', answer: 'lost', accountExists: true, probes: 1, disclosed: true, kind: 'failed', code: 'token-exchange-failed', probeUnavailable: true },
+        { scenario: 'the browser sent the request twice and the Account exists', answer: 'invalid-pending', accountExists: true, probes: 1, disclosed: false, kind: 'authenticated' },
+        { scenario: 'the proof counts as used and the Account exists', answer: 'invalid-signature', accountExists: true, probes: 1, disclosed: false, kind: 'authenticated' },
+        { scenario: 'the sign-in ran out before an Account was made', answer: 'invalid-pending', accountExists: false, probes: 1, disclosed: false, kind: 'failed', code: 'invalid-pending' },
         { scenario: 'credential saving fails', answer: 'created', probes: 0, disclosed: true, kind: 'failed', code: 'credential-storage-failed', failSave: true },
         { scenario: 'page leaves after submission', answer: 'created', probes: 0, disclosed: true, kind: 'cancelled', leavePage: true },
         { scenario: 'created with an unusable answer', answer: 'invalid', probes: 0, disclosed: true, kind: 'failed', code: 'invalid-response' },
@@ -501,9 +504,10 @@ describe('Account Directory OAuth exchange custody', () => {
         let homeSilent = probeUnavailable;
         const shownKeys: Uint8Array[] = [];
         vi.mocked(Modal.show).mockImplementation((modal) => {
-            const props = modal.props as ComponentProps<typeof SecretKeyBackupModal>;
-            shownKeys.push(props.secret.slice());
-            queueMicrotask(() => { void props.onSaved(); });
+            const { secret, onSaved } = modal.props as ComponentProps<typeof SecretKeyBackupModal>;
+            if (!(secret instanceof Uint8Array) || !onSaved) throw new Error('Expected the generated key bytes and a save step');
+            shownKeys.push(secret.slice());
+            queueMicrotask(() => { void onSaved(); });
             return 'recovery-key';
         });
         if (failSave) {
@@ -528,6 +532,7 @@ describe('Account Directory OAuth exchange custody', () => {
                 expect(await TokenStorage.getPendingAccountDirectoryAuth(target)).toEqual(input.pending);
                 signingPublicKey = body.publicKey;
                 if (answer === 'lost') throw new TypeError('Network request failed');
+                if (answer === 'invalid-pending' || answer === 'invalid-signature') return Response.json({ error: answer }, { status: 400 });
                 if (answer === 'refused') return Response.json({ error: 'not-eligible' }, { status: 403 });
                 if (leavePage) {
                     controller.abort();

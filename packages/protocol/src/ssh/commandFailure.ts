@@ -32,6 +32,12 @@ export const SSH_COMMAND_FAILURE_MESSAGES = {
 
 export type SshCommandFailureCode = keyof typeof SSH_COMMAND_FAILURE_MESSAGES;
 
+export function readSshHostKeyFailure(diagnostic: string): 'ssh_host_key_changed' | 'ssh_host_key_unverified' | undefined {
+    if (/REMOTE HOST IDENTIFICATION HAS CHANGED/iu.test(diagnostic)) return 'ssh_host_key_changed';
+    if (/Host key verification failed/iu.test(diagnostic)) return 'ssh_host_key_unverified';
+    return undefined;
+}
+
 export const SSH_HOST_KEY_UNAVAILABLE_MESSAGE = 'Could not read the SSH host key. Check that the SSH server is running and reachable.';
 
 export function formatGuestCliLibatomicFailure(command?: GuestCliLibatomicInstallCommand): string {
@@ -47,7 +53,7 @@ export function readGuestCliLibatomicInstallCommand(message: unknown): GuestCliL
 // Presentation vocabulary only; these labels cannot select or execute a command.
 const phases = ['ssh.command', 'preflight.platform', 'server.configure', 'auth.status', 'daemon.status',
     'daemon.service.list', 'daemon.service.install', 'daemon.service.uninstallAll', 'daemon.service.start',
-    'daemon.service.stop', 'daemon.service.restart', 'relay.runtime.install', 'relay.host.uninstall'] as const;
+    'daemon.service.stop', 'daemon.service.restart', 'remote.cli.install', 'relay.runtime.install', 'relay.host.uninstall'] as const;
 export type SshCommandFailurePhase = typeof phases[number];
 const launchctlReasons = ['launchctl_io_error', 'launchctl_domain_unsupported', 'launchctl_service_missing'] as const;
 const openSshExecutionReasons = ['aborted', 'timed_out', 'input_limit_exceeded', 'output_limit_exceeded', 'spawn_failed', 'command_failed'] as const;

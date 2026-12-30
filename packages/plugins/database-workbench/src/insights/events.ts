@@ -1,11 +1,9 @@
-import { computeCanonicalDomainSeparatedDigest, createCanonicalJsonSigningInput, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { AutomationDatabaseFindingSubjectV1ProtocolSchema, automationSubjectKeyV1,
-    type AutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
+import { type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { AutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
 import { admitCheckpointedPluginEventObservationForSourcesV1,
     createPluginEventAutomationSetupResultV1JsonSchema } from '@happier-dev/plugin-sdk/events';
-import { defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import { DATABASE_FINDING_CHECKPOINT_ACTION_REF_V1, DATABASE_FINDING_SOURCE_CONTRACT_VERSION,
-    DatabaseFindingCheckpointResultV1Schema, type CapturedDatabaseFindingV1 } from '@happier-dev/database-protocol';
+    DatabaseFindingCheckpointResultV1Schema, DatabaseFindingEventPayloadV1Schema, databaseFindingEventSourceInstanceId, databaseFindingEventOccurrenceId, type CapturedDatabaseFindingV1 } from '@happier-dev/database-protocol';
 import {
     DatabaseFindingObservationV1ProtocolSchema,
     type DatabaseFindingObservationV1,
@@ -13,20 +11,11 @@ import {
 import { DATABASE_FINDING_EVENT_REF, DatabaseFindingEventSourceV1Schema, type DatabaseFindingEventSourceV1 } from './findingEventSource.js';
 
 export { DATABASE_FINDING_EVENT_REF } from './findingEventSource.js';
+export { databaseFindingEventSourceInstanceId } from '@happier-dev/database-protocol';
 export const DATABASE_FINDING_SETUP_LOCAL_ID = 'insights/observation/setup';
 export { DATABASE_FINDING_SOURCE_CONTRACT_VERSION } from '@happier-dev/database-protocol';
 
-export const DatabaseFindingEventPayloadV1Schema = defineProtocolObject({
-    subject: AutomationDatabaseFindingSubjectV1ProtocolSchema, observation: DatabaseFindingObservationV1ProtocolSchema,
-}, { policy: 'closed' });
-
-/** A source identifies this Machine's observations, not a global database incident. */
-export function databaseFindingEventSourceInstanceId(source: DatabaseFindingEventSourceV1): string {
-    return computeCanonicalDomainSeparatedDigest('happier.database.finding-source.v1', [
-        source.subject === undefined ? '' : automationSubjectKeyV1(source.subject),
-        createCanonicalJsonSigningInput(source.sourceScope),
-    ]);
-}
+export { DatabaseFindingEventPayloadV1Schema } from '@happier-dev/database-protocol';
 
 /** Arming observes future completed reads; setup performs no database operation. */
 export const databaseFindingEventSetupAction = {
@@ -85,9 +74,7 @@ export async function emitDatabaseFindingObservation(input: Readonly<{
         buildObservation: () => {
             const observation = readObservation();
             return {
-                occurrenceId: computeCanonicalDomainSeparatedDigest('happier.database.finding-evidence.v1', [
-                    createCanonicalJsonSigningInput(observation.sourceRef), observation.evidenceIdentity,
-                ]),
+                occurrenceId: databaseFindingEventOccurrenceId(observation),
                 occurredAt: observation.observedWindow.toMs,
                 observationReceivedAt: input.observationReceivedAt, observedDelta: input.observedDelta,
                 payload: { subject, observation },

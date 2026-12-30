@@ -15,6 +15,10 @@ import { SessionTranscriptSourceProvider } from '@/components/sessions/transcrip
 import type { SessionTranscriptSource } from '@/components/sessions/transcript/source/types';
 import { storage } from '@/sync/domains/state/storageStore';
 import type { Message } from '@happier-dev/session-core/messages';
+import {
+    SESSION_WORK_EVENT_LOCAL_ID_PREFIX,
+    SESSION_WORK_EVENT_SIDECAR_KEY,
+} from '@happier-dev/protocol/sessions/messages/sessionWorkEventV1';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { initializeAuthRouteRuntimeForTests } from '@/dev/testkit/harness/authRouteRuntimeHarness';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -61,9 +65,10 @@ describe('public share transcript source', () => {
         PublicShareViewerScreen = (await import('@/app/(app)/share/[token]')).default;
     }, 180_000);
 
-    it('renders shared rows and authorship under its own source despite a viewer row with the same session id', async () => {
+    it('renders only visitor-readable rows even when the viewer has a local Session with the same id', async () => {
         const olderPage = createDeferred<Response>();
         const sharedRequests: string[] = [];
+        const stoppedId = `${SESSION_WORK_EVENT_LOCAL_ID_PREFIX}stopped`;
         const viewerConnection = await restoreServerAccountForTest({
             serverUrl: 'https://share-source.example.test', accountId: 'private-viewer',
             request: async (input) => {
@@ -86,10 +91,29 @@ describe('public share transcript source', () => {
                 if (url.pathname === '/v1/public-share/tok-1/messages') {
                     sharedRequests.push(url.href);
                     if (url.searchParams.has('beforeSeq')) return olderPage.promise;
-                    return Response.json({ messages: [{
-                        id: 'shared-message', seq: 1, localId: null, createdAt: 3, updatedAt: 3,
-                        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Shared dataset content' } } },
-                    }], hasMore: true, nextBeforeSeq: 1 });
+                    return Response.json({ messages: [
+                        {
+                            id: 'shared-message', seq: 1, localId: null, createdAt: 1, updatedAt: 1,
+                            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Shared dataset content' } } },
+                        },
+                        {
+                            id: 'shared-answer', seq: 2, localId: null, createdAt: 2, updatedAt: 2,
+                            content: { t: 'plain', v: { role: 'agent', content: { type: 'output', data: {
+                                type: 'assistant', uuid: 'shared-answer', message: {
+                                    role: 'assistant', content: [{ type: 'text', text: 'Shared agent answer' }],
+                                },
+                            } } } },
+                        },
+                        {
+                            id: stoppedId, localId: stoppedId, seq: 3, createdAt: 3, updatedAt: 3, messageRole: 'event',
+                            content: { t: 'plain', v: { role: 'agent', content: { type: 'event', id: stoppedId, data: {
+                                type: 'message', message: 'Somebody stopped Private helper name',
+                                [SESSION_WORK_EVENT_SIDECAR_KEY]: {
+                                    v: 1, kind: 'stopped', accountId: 'owner', helpers: [{ name: 'Private helper name' }],
+                                },
+                            } } } },
+                        },
+                    ], hasMore: true, nextBeforeSeq: 1 });
                 }
                 return new Response('{}', { status: 404 });
             },
@@ -133,8 +157,12 @@ describe('public share transcript source', () => {
             });
             await flushHookEffects({ cycles: 4, turns: 2, frames: 2 });
 
-            expect(screen.getTextContent()).toContain('Shared dataset content');
-            expect(screen.getTextContent()).not.toContain('Viewer private content');
+            const text = screen.getTextContent();
+            expect(text).toContain('Shared dataset content');
+            expect(text).toContain('Shared agent answer');
+            expect(text).not.toContain('Private helper name');
+            expect(screen.findByTestId('transcript-event-work')).toBeNull();
+            expect(text).not.toContain('Viewer private content');
             const source: SessionTranscriptSource = screen.findByType(SessionTranscriptSourceProvider).props.source;
             const selected = await renderHook(() => ({
                 messages: source.useMessagesById(), metadata: source.useMetadata(),
@@ -143,12 +171,14 @@ describe('public share transcript source', () => {
                 history: source.history.useState(),
             }));
             expect(source.kind).toBe('readOnly');
-            expect(Object.values(selected.getCurrent().messages).map((message) => message.kind === 'user-text' ? message.text : null))
-                .toEqual(['Shared dataset content']);
+            expect(Object.values(selected.getCurrent().messages).map((message) =>
+                message.kind === 'user-text' || message.kind === 'agent-text' ? message.text : null))
+                .toEqual(['Shared dataset content', 'Shared agent answer']);
             expect(selected.getCurrent().metadata?.path).toBe('/shared');
             expect(selected.getCurrent().workspacePath).toBeNull();
             expect(selected.getCurrent().authorship.viewerScope).toBeNull();
             expect(selected.getCurrent().reducerState?.messageIds.has('shared-message')).toBe(true);
+            expect(selected.getCurrent().reducerState?.messageIds.has(stoppedId)).toBe(true);
             expect(selected.getCurrent().reducerState?.messageIds.has('private-message')).toBe(false);
             expect(screen.getTextContent()).not.toContain('message.accountActorYou');
             expect(screen.getTextContent()).not.toContain('Viewer private session');

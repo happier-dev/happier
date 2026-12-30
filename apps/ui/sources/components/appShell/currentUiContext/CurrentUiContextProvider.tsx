@@ -134,12 +134,34 @@ type CurrentUiContextLocation = Readonly<{
     sessionId: string | null;
     sessionAddress: SessionAddress | null;
     sessionRouteId: string | null;
+    sessionRunId: string | null;
     visibleModalId: string | null;
     modalVisible: boolean;
 }>;
 
+function readSessionRouteHydration(
+    location: CurrentUiContextLocation,
+    record: CurrentUiContextMountRecord | null,
+    area: CurrentUiContextSnapshotV1['navigation']['area'],
+) {
+    const hydration = currentMountProjection(record, area, location.visibleModalId, location.modalVisible)?.sessionRouteHydration;
+    return hydration?.sessionId === location.sessionRouteId ? hydration : null;
+}
+
+function resolveSessionAddress(
+    location: CurrentUiContextLocation,
+    record: CurrentUiContextMountRecord | null,
+    area: CurrentUiContextSnapshotV1['navigation']['area'],
+): SessionAddress | null {
+    if (location.sessionAddress) return location.sessionAddress;
+    // Direct Info routes get their Session from the mounted hydration owner.
+    if (location.navigation.screen !== 'session/:id/info') return null;
+    const hydration = readSessionRouteHydration(location, record, area);
+    return hydration?.serverId ? { sessionId: hydration.sessionId, serverId: hydration.serverId } : null;
+}
+
 export type CurrentUiContextMountPublication = Readonly<{
-    publish: (enrichment: CurrentUiContextMountedEnrichment | null) => boolean;
+    publish: (enrichment: CurrentUiContextMountedEnrichment | null, covered?: boolean) => boolean;
     /** Explicit user focus, unlike non-preemptive background publication. */
     activateCurrent: (enrichment: CurrentUiContextMountedEnrichment, signal?: AbortSignal) => Promise<boolean>;
     /** Temporarily removes this mount; the presentation owner republishes on restoration. */
@@ -178,7 +200,12 @@ export type CurrentUiContextResolvedCommand = Readonly<{
  * target the provider's one current committed snapshot/record.
  */
 export type CurrentUiContextReader = Readonly<{
-    readCurrentUiContext: (recordPin?: CurrentUiContextRecordRef, recordScope?: ServerAccountScope, includeRevealTargets?: boolean) => CurrentUiContextReadResultV1 | null;
+    readCurrentUiContext: (
+        recordPin?: CurrentUiContextRecordRef,
+        recordScope?: ServerAccountScope,
+        includeRevealTargets?: boolean,
+        projection?: 'voice',
+    ) => CurrentUiContextReadResultV1 | null;
     readCurrentRecordRef?: (recordScope?: ServerAccountScope) => CurrentUiContextRecordRef | null;
     /** Host-private Action scope authority; never serialized into the safe snapshot. */
     readCurrentSessionId?: () => string | null;
@@ -302,11 +329,11 @@ function createMountRecord(input: Readonly<{
                             && sameStrictJsonValue(candidate.foreground, entry.foreground)
                             && candidate.workspaceHosted === entry.workspaceHosted
                             && sameStrictJsonValue(candidate.actionInputKeys, entry.actionInputKeys)
-                            // Host-local declarations own their semantic lifetime and resolve the latest handler,
-                            // so the same declaration keeps its address across entity updates and record owners
-                            // (a focused field's publication taking or releasing the record). Each address is a
-                            // reverse-RPC room per reachable Machine; re-minting it is pure transport churn.
-                            && ((candidate.command === entry.command && (sameEntity || entry.command.kind === 'hostLocal'))
+                            // A host control or focused Dictation field owns its command lifetime.
+                            // The same declaration keeps its address while the foreground record changes,
+                            // including when a review covers the field. The projection still withholds it.
+                            && ((candidate.command === entry.command && (sameEntity || entry.command.kind === 'hostLocal'
+                                || entry.command.kind === 'voiceDictation'))
                                 || (sameEntity && (entry.command.kind === 'openSurface' || entry.command.kind === 'executeAction')
                                     && sameStrictJsonValue(candidate.command, entry.command)))
                         ) {
@@ -434,6 +461,12 @@ export function CurrentUiContextProvider(props: Readonly<{ children: React.React
 const selectRouteEntityId = (params: Readonly<Record<string, string | string[] | undefined>>) =>
     typeof params.id === 'string' ? params.id : undefined;
 
+const selectSessionRunId = (params: Readonly<Record<string, string | string[] | undefined>>) => {
+    const runId = Array.isArray(params.runId) ? params.runId[0] : params.runId;
+    return runId?.trim() || null;
+};
+const ignoreRouteParams = () => null;
+
 const selectFocusedDetailsWorkspace = (value: AppPaneContextValue) => hasActiveDetailsWorkspace(value.state);
 
 type CurrentUiContextNavigationObserverProps = Readonly<{
@@ -530,6 +563,7 @@ function CurrentUiContextNavigationObserver(
     // The exact route identity stays private to this provider and its keyed sources.
     const routeEntityId = useCurrentRouteParamsSelector(selectRouteEntityId);
     const sessionRouteId = isSessionRoute ? normalizeSessionId(routeEntityId) : '';
+    const sessionRunId = useCurrentRouteParamsSelector(route.route === 'session/:id/runs/:id' ? selectSessionRunId : ignoreRouteParams);
     // Both sources are keyed to the one foreground route entity. Do not
     // subscribe to the Session or machine collections merely to enrich its
     // already-current framework snapshot.
@@ -607,10 +641,11 @@ function CurrentUiContextNavigationObserver(
             sessionId: sessionActive ? sessionRouteId : null,
             sessionAddress: sessionActive ? focusedSessionAddress : null,
             sessionRouteId: sessionRouteId || null,
+            sessionRunId: navigation.screen === route.route ? sessionRunId : null,
             visibleModalId,
             modalVisible: visibleModalKind !== null,
         });
-    }, [focusedSessionAddress, mountLifecycleActive, navigation, publishedLocalCommands, publishSnapshot, replaceMountRecord, sessionActive, sessionRouteId,
+    }, [focusedSessionAddress, mountLifecycleActive, navigation, publishedLocalCommands, publishSnapshot, replaceMountRecord, route.route, sessionActive, sessionRouteId, sessionRunId,
         syncLocalCommands, visibleModalId, visibleModalKind]);
 
     return null;
@@ -692,6 +727,7 @@ function CurrentUiContextProviderContent(props: Readonly<{
             && previous.mountRecord === mountRecord
             && previous.sessionId === location.sessionId
             && previous.sessionRouteId === location.sessionRouteId
+            && previous.sessionRunId === location.sessionRunId
             && previous.visibleModalId === location.visibleModalId
             && previous.modalVisible === location.modalVisible
             && previous.sessionAddress?.serverId === location.sessionAddress?.serverId
@@ -761,16 +797,18 @@ function CurrentUiContextProviderContent(props: Readonly<{
         pin?: CurrentUiContextRecordRef,
         requestedScope?: ServerAccountScope,
         includeRevealTargets = false,
+        projection?: 'voice',
     ): CurrentUiContextReadResultV1 | null => {
         if (!providerCurrentRef.current || !readHostActivelyViewed()) return null;
         syncLocalCommands();
         const committed = committedSnapshotRef.current;
         if (committed === null) return null;
         const committedSnapshot = committed.snapshot;
+        const record = currentMountRecordRef.current;
         if (requestedScope) {
             const projection = committedSnapshot.detail === CURRENT_UI_CONTEXT_BOUNDED_INCOMPLETENESS_V1
                 ? null
-                : currentMountProjection(currentMountRecordRef.current, committed.navigation.area,
+                : currentMountProjection(record, committed.navigation.area,
                     committed.visibleModalId, committed.modalVisible);
             const mountedScope = projection?.recordScope ?? authorityRef.current?.scope ?? null;
             if (!matchesCurrentUiContextScope(mountedScope, requestedScope)) return null;
@@ -782,42 +820,50 @@ function CurrentUiContextProviderContent(props: Readonly<{
         // An invalid-context fallback intentionally omits every optional surface
         // projection. Reconstructing it from the navigation shell below would
         // let a still-private mount record resurrect withheld descriptors.
-        if (committedSnapshot.detail === CURRENT_UI_CONTEXT_BOUNDED_INCOMPLETENESS_V1) {
-            return committedSnapshot;
-        }
         // The composer already qualified this exact publication. Command
         // lookup must not clone and re-parse its entire inventory per id.
         // Imperative publish/clear changes the record before React commits;
         // those reads still project the current record below.
-        const snapshot = committed.mountRecord === currentMountRecordRef.current
+        let snapshot = committedSnapshot.detail === CURRENT_UI_CONTEXT_BOUNDED_INCOMPLETENESS_V1 || committed.mountRecord === record
             ? committedSnapshot
             : composeCurrentUiContextSnapshotFromNavigation(committedSnapshot.navigation, currentMountProjection(
-                currentMountRecordRef.current, committedSnapshot.navigation.area, committed.visibleModalId, committed.modalVisible,
+                record, committedSnapshot.navigation.area, committed.visibleModalId, committed.modalVisible,
             ));
-        if (includeRevealTargets || snapshot.revealableTargets === undefined) return snapshot;
-        // Current-screen attachments and ordinary reads share the original closed snapshot.
-        const { revealableTargets: _revealableTargets, ...ordinarySnapshot } = snapshot;
-        return Object.freeze(ordinarySnapshot);
+        if (!includeRevealTargets && snapshot.revealableTargets !== undefined) {
+            // Current-screen attachments and ordinary reads share the original closed snapshot.
+            const { revealableTargets: _revealableTargets, ...ordinarySnapshot } = snapshot;
+            snapshot = Object.freeze(ordinarySnapshot);
+        }
+        if (projection !== 'voice') return snapshot;
+
+        const sessionId = resolveSessionAddress(committed, record, snapshot.navigation.area)?.sessionId ?? committed.sessionId;
+        const title = snapshot.navigation.area === 'session' ? snapshot.navigation.title : undefined;
+        const executionRun = snapshot.navigation.screen === 'session/:id/runs/:id' && committed.sessionRouteId && committed.sessionRunId
+            ? { sessionId: committed.sessionRouteId, runId: committed.sessionRunId }
+            : null;
+        return {
+            ...snapshot,
+            ...(sessionId ? { session: { sessionId, ...(title === undefined ? {} : { title }) } } : {}),
+            ...(executionRun ? { executionRun } : {}),
+        };
     }, [readCurrentRecordRef, syncLocalCommands]);
 
     const readCurrentSessionRouteHydration = React.useCallback(() => {
         const snapshot = readCurrentUiContext();
         const committed = committedSnapshotRef.current;
         const record = currentMountRecordRef.current;
-        if (!snapshot || !committed || !record) return null;
-        const hydration = currentMountProjection(record, snapshot.navigation.area,
-            committed.visibleModalId, committed.modalVisible)?.sessionRouteHydration;
-        return hydration?.sessionId === committed.sessionRouteId ? hydration : null;
+        return snapshot && committed ? readSessionRouteHydration(committed, record, snapshot.navigation.area) : null;
     }, [readCurrentUiContext]);
     const readCurrentSessionAddress = React.useCallback((): SessionAddress | null => {
         if (!readHostActivelyViewed()) return null;
         const committed = committedSnapshotRef.current;
-        if (committed?.sessionAddress) return committed.sessionAddress;
-        // Direct Info routes have their own exact route hydration owner without a transcript focus.
-        if (committed?.navigation.screen !== 'session/:id/info') return null;
-        const hydration = readCurrentSessionRouteHydration();
-        return hydration?.serverId ? { sessionId: hydration.sessionId, serverId: hydration.serverId } : null;
-    }, [readCurrentSessionRouteHydration]);
+        if (committed?.sessionAddress || committed?.navigation.screen !== 'session/:id/info') {
+            return committed?.sessionAddress ?? null;
+        }
+        const snapshot = readCurrentUiContext();
+        const current = committedSnapshotRef.current;
+        return snapshot && current ? resolveSessionAddress(current, currentMountRecordRef.current, snapshot.navigation.area) : null;
+    }, [readCurrentUiContext]);
     const reader = React.useMemo<CurrentUiContextReader>(() => Object.freeze({
         readCurrentUiContext,
         readCurrentRecordRef,
@@ -901,14 +947,20 @@ function CurrentUiContextProviderContent(props: Readonly<{
         };
 
         return Object.freeze({
-            publish(enrichment): boolean {
+            publish(enrichment, covered = false): boolean {
                 if (!canUseProvider()) return false;
                 if (enrichment === null) {
                     clearCurrent();
                     return true;
                 }
                 if (!readCurrentUiContextMountLifecycleActive()) return false;
-                if (!acquire()) return false;
+                if (covered) {
+                    // A cover can preserve a declaration only in the slot it already owns.
+                    if (currentMountRecordRef.current?.owner !== owner) return false;
+                } else if (!acquire()) {
+                    // A foreground modal author can take the slot from a covered owner.
+                    if (owner.modalId === undefined || currentMountRecordRef.current?.owner.modalId === owner.modalId) return false;
+                }
                 replaceCurrent(enrichment);
                 return true;
             },
@@ -1000,12 +1052,16 @@ export function useCurrentUiContextMountPublisher(): CurrentUiContextMountPublis
     }) : publisher, [modalId, publisher]);
 }
 
-/** The existing modal host names the foreground; pages withdraw and restore through their ordinary publication. */
-export function useCurrentUiContextMountEligibility(): boolean {
+/** Layout withdrawal retires a mount. A modal may only cover the same editor. */
+export function useCurrentUiContextMountPresentation(): boolean | 'covered' {
     const layoutEligible = usePluginSurfaceCurrentUiContextEligibility();
     const visibleModalId = useVisibleModalId();
     const modalId = useModalContentId();
-    return layoutEligible && modalId === visibleModalId;
+    return layoutEligible && (modalId === visibleModalId || 'covered');
+}
+
+export function useCurrentUiContextMountEligibility(): boolean {
+    return useCurrentUiContextMountPresentation() === true;
 }
 
 /**

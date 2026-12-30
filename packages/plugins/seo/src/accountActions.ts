@@ -1,5 +1,6 @@
 import { definePlugin, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import type { PluginAccountActionContext, PluginActionReadInvalidation } from '@happier-dev/plugin-sdk/actions';
+import type { PluginDynamicResourceRuntime } from '@happier-dev/plugin-sdk/resources';
 import { productAnalyticsCollectorActions, TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolUnion, growthPlacementHasCloudHistory } from '@happier-dev/plugin-sdk/protocol';
 import { auditCrawl, collectAuditSource, type AuditSourceError } from './audit.js';
@@ -13,7 +14,7 @@ import { crawlSelection, diffCloudCrawl, listCloudPages, pagesInput, redirectSug
 import { indexNowInput, indexNowReceiptsInput, readCloudIndexNowReceipts, retryCloudIndexNow } from './indexNowHistory.js';
 import { auditKeywordTargets, keywordLists, listKeywords, listKeywordsInput, readAttachedKeywordLists, saveKeywords, saveKeywordsInput } from './keywords.js';
 import { readPlacedSiteKeywordTracking, reportPlacedSearchPerformance, searchReportInput, searchReportResult } from './searchPerformance.js';
-import { SEO_ACTION_IDS as ids, SEO_PLUGIN_ID, SEO_SITES_RESOURCE_ID } from './seoActionIds.js';
+import { SEO_ACTION_IDS as ids, SEO_PLUGIN_ID, SEO_PLACED_HISTORY_RESOURCE_ID, SEO_SITES_RESOURCE_ID } from './seoActionIds.js';
 import { moveSite, moveSiteInput, readSitePlacement } from './siteMove.js';
 import { listSites, listSitesInput, readHistoryPlacement, readSite, readSiteAndPlacement, removeSite, siteInput, sites, sitesResource, text, type Site } from './sites.js';
 
@@ -42,22 +43,26 @@ const cwvSyncAction = { ...global, title: { key: 'bundledPlugins.seo.text.syncCo
     },
 };
 async function readSpeedPlacement(siteId: string, context: PluginAccountActionContext) {
-    const { site, service, placement } = await readSiteAndPlacement(siteId, context);
+    const { site, service, placement } = await readSiteAndPlacement(siteId, context, 'write');
     const location = placement?.placement;
-    if (location?.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
     if (location?.kind === 'cloud') return { kind: 'cloud' as const, service, site };
-    return { kind: 'machine' as const, machineId: location?.machineId ?? site.homeMachineId };
+    return { kind: 'machine' as const, machineId: location?.kind === 'machine' ? location.machineId : site.homeMachineId };
 }
 
 /** Home keeps a Cloud Site's crawls, so reading them needs no Machine. Other crawls stay on the Site's Machine. */
 async function readPlacedCrawls<T>(input: { siteId: string }, localId: string, context: PluginAccountActionContext,
     readHome: (service: NonNullable<PluginAccountActionContext['services']['growthPlacement']>, site: Site) => Promise<T>) {
-    const { site, service, placement } = await readSiteAndPlacement(input.siteId, context);
-    if (growthPlacementHasCloudHistory(placement)) return readHome(service, site);
+    return withPlacedCrawls(input.siteId, context, readHome, machineId =>
+        context.services.actions.execute({ pluginId: SEO_PLUGIN_ID, localId }, input, { signal: context.signal, machineId }));
+}
+
+async function withPlacedCrawls<T, U>(siteId: string, context: PluginAccountActionContext,
+    onHome: (service: NonNullable<PluginAccountActionContext['services']['growthPlacement']>, site: Site) => T | Promise<T>,
+    onMachine: (machineId: string) => U | Promise<U>): Promise<T | U> {
+    const { site, service, placement } = await readSiteAndPlacement(siteId, context);
+    if (growthPlacementHasCloudHistory(placement)) return onHome(service, site);
     const location = placement?.placement;
-    if (location?.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
-    return context.services.actions.execute({ pluginId: SEO_PLUGIN_ID, localId }, input, {
-        signal: context.signal, machineId: location?.kind === 'machine' ? location.machineId : site.homeMachineId });
+    return onMachine(location?.kind === 'machine' ? location.machineId : site.homeMachineId);
 }
 
 type AuditExtension = Finding & { source: string };
@@ -104,6 +109,8 @@ export async function readAuditExtensions(site: Site, crawlId: string, context: 
 
 const closed = { policy: 'closed' } as const;
 const analytics = TELEMETRY_ANALYTICS_SCHEMAS_V1;
+/** `siteName`: the Site's current name, shown when the person confirms the removal. */
+const removeSiteInput = defineProtocolObject({ siteId: text, siteName: text.optional() }, { policy: 'closed' });
 const collectorAnalyticsInput = defineProtocolObject({
     machineId: text,
     query: defineProtocolUnion([
@@ -138,17 +145,22 @@ const actions = {
         async run(input: ReturnType<typeof indexNowInput.parse>, context: PluginAccountActionContext) {
             const { value: site } = await readSite(input.siteId, context);
             if (!site.indexNowKey) return { status: 'disabled' as const };
-            const { service, placement } = await readHistoryPlacement(site.id, context);
+            const { service, placement } = await readHistoryPlacement(site.id, context, 'write');
             const location = placement?.placement;
-            if (location?.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
             if (location?.kind === 'cloud') return retryCloudIndexNow(input, site, service, context.signal);
             return context.services.actions.execute({ pluginId: SEO_PLUGIN_ID, localId: ids.indexNowSubmitLocal }, input, {
-                signal: context.signal, machineId: location?.machineId ?? site.homeMachineId,
+                signal: context.signal, machineId: location?.kind === 'machine' ? location.machineId : site.homeMachineId,
             });
         } },
     [ids.crawlsList]: { ...safe, title: { key: 'bundledPlugins.seo.text.listSeoCrawls', fallback: 'List SEO crawls' }, inputSchema: siteInput, execution,
         run: (input: ReturnType<typeof siteInput.parse>, context: PluginAccountActionContext) =>
-            readPlacedCrawls(input, ids.crawlsListLocal, context, service => listCloudCrawls(service, input.siteId, context.signal)) },
+            readPlacedCrawls(input, ids.crawlsListLocal, context, service => listCloudCrawls(service, input.siteId, context.signal)),
+        observeRead(input: ReturnType<typeof siteInput.parse>, invalidate: PluginActionReadInvalidation, context: PluginAccountActionContext) {
+            // The Overview keeps its existing Account data watch for Cloud Sites.
+            return withPlacedCrawls(input.siteId, context, async () => ({ dispose() {} }), machineId =>
+                context.services.actions.observe({ pluginId: SEO_PLUGIN_ID, localId: ids.crawlsListLocal },
+                    input, invalidate, { signal: context.signal, machineId }));
+        } },
     [ids.crawlDiff]: { ...safe, title: { key: 'bundledPlugins.seo.text.compareSeoCrawls', fallback: 'Compare SEO crawls' }, inputSchema: crawlSelection, execution,
         run: (input: ReturnType<typeof crawlSelection.parse>, context: PluginAccountActionContext) =>
             readPlacedCrawls(input, ids.crawlDiffLocal, context,
@@ -173,7 +185,6 @@ const actions = {
                 const audit = auditCrawl(snapshot, site.checkPolicy);
                 return { ...audit, findings: [...audit.findings, ...pageKeywords, ...(searchKeywords ?? [])], ...extensions, sourceErrors };
             }
-            if (placement?.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
             return services.actions.execute({ pluginId: SEO_PLUGIN_ID, localId: ids.auditLocal }, value, {
                 signal, machineId: placement?.placement.kind === 'machine' ? placement.placement.machineId : site.homeMachineId,
             }) as Promise<AuditResult>;
@@ -193,14 +204,28 @@ const actions = {
         execution: invokingUiExecution,
         tool: { name: 'seo_keywords_save' }, cli: { path: ['seo', 'keywords', 'save'] },
         confirmationWhen: { presentUserUi: false },
-        confirmation: { title: { key: 'bundledPlugins.seo.text.saveKeywordList', fallback: 'Save keyword list' }, body: { key: 'bundledPlugins.seo.text.saveReusableKeywordsAndAnySelectedSite', fallback: 'Save reusable keywords and any selected site mappings to your Account.' } }, run: saveKeywords },
+        confirmation: { title: { key: 'bundledPlugins.seo.text.saveKeywordList', fallback: 'Save keyword list' }, body: { key: 'bundledPlugins.seo.text.saveReusableKeywordsAndAnySelectedSite', fallback: 'Save reusable keywords and any selected site mappings to your Account.' },
+            inputFields: [
+                { path: 'name', title: { key: 'plugins.seo.ui.listName', fallback: 'List name' } },
+                { path: 'terms.[].keyword', title: { key: 'plugins.seo.ui.keywords', fallback: 'Keywords' } },
+            ] }, run: saveKeywords },
     [ids.sitesList]: { ...safe, readsAccountContent: withoutSite, title: { key: 'bundledPlugins.seo.text.listSeoSites', fallback: 'List SEO sites' }, inputSchema: listSitesInput,
         execution: invokingUiExecution,
         run: listSites },
     [ids.siteMove]: { ...global, title: { key: 'bundledPlugins.seo.text.moveAnSeoSite', fallback: 'Move an SEO site' }, dangerLevel: 'writesRemote' as const, changesAccount: true,
         execution,
         confirmationWhen: { presentUserUi: { op: 'not' as const, predicate: { op: 'eq' as const, path: 'destination', value: null } } },
-        confirmation: { title: { key: 'bundledPlugins.seo.text.moveSeoSite', fallback: 'Move SEO site' }, body: { key: 'bundledPlugins.seo.text.transferRetainedCrawlAndSearchConsoleHistory', fallback: 'Transfer retained crawl and Search Console history and update the daily schedule. When moving to Happier Cloud, its workers can read this history and the site inputs they use, including the public IndexNow key.' } },
+        confirmation: {
+            title: { key: 'bundledPlugins.seo.text.moveToHappierCloud', fallback: 'Move to Happier Cloud' },
+            body: { key: 'bundledPlugins.seo.text.transferRetainedCrawlAndSearchConsoleHistory', fallback: 'Transfer retained crawl and Search Console history and update the daily schedule. When moving to Happier Cloud, its workers can read this history and the site inputs they use, including the public IndexNow key.' },
+            confirmLabel: { key: 'bundledPlugins.seo.text.moveToHappierCloud', fallback: 'Move to Happier Cloud' },
+            variant: {
+                when: { op: 'eq' as const, path: 'destination.kind', value: 'machine' },
+                title: { key: 'bundledPlugins.seo.text.moveToComputer', fallback: 'Move to computer' },
+                body: { key: 'bundledPlugins.seo.text.transferSeoHistoryToComputer', fallback: 'Transfer retained crawl and Search Console history to your computer and update the daily schedule.' },
+                confirmLabel: { key: 'bundledPlugins.seo.text.moveToComputer', fallback: 'Move to computer' },
+            },
+        },
         cli: { path: ['seo', 'site', 'move'] }, tool: { name: 'seo_site_move' },
         inputSchema: moveSiteInput, run: moveSite },
     [ids.sitePlacement]: { ...safe, title: { key: 'bundledPlugins.seo.text.readSeoSitePlacement', fallback: 'Read SEO site placement' }, inputSchema: siteInput,
@@ -208,8 +233,14 @@ const actions = {
         run: readSitePlacement },
     [ids.siteRemove]: { ...global, title: { key: 'bundledPlugins.seo.text.removeAnSeoSite', fallback: 'Remove an SEO site' }, dangerLevel: 'destructive' as const, changesAccount: true, irreversible: true as const,
         execution,
-        confirmation: { title: { key: 'bundledPlugins.seo.text.removeSeoSite', fallback: 'Remove SEO site' }, body: { key: 'bundledPlugins.seo.text.removeThisSiteAndDeleteItsCrawl', fallback: 'Remove this site and delete its crawl and Search Console history.' } },
-        inputSchema: siteInput, run: ({ siteId }: ReturnType<typeof siteInput.parse>, context: Parameters<typeof removeSite>[1]) => removeSite(siteId, context) },
+        confirmation: { title: { key: 'bundledPlugins.seo.text.removeSeoSite', fallback: 'Remove SEO site' }, body: { key: 'bundledPlugins.seo.text.removeThisSiteAndDeleteItsCrawl', fallback: 'Remove this site and delete its crawl and Search Console history.' },
+            confirmLabel: { key: 'plugins.seo.ui.removeSite', fallback: 'Remove site' },
+            inputFields: [{ path: 'siteName', title: { key: 'plugins.seo.ui.site', fallback: 'Site' } }] },
+        inputSchema: removeSiteInput, run: async ({ siteId, siteName }: ReturnType<typeof removeSiteInput.parse>, context: Parameters<typeof removeSite>[1]) => {
+            // The name the person confirmed must be this Site's own.
+            if (siteName !== undefined && (await readSite(siteId, context)).value.displayName !== siteName) throw new PluginError({ code: 'invalid_input' });
+            return removeSite(siteId, context);
+        } },
     [ids.gscReport]: { ...safe, title: { key: 'bundledPlugins.seo.text.readSearchConsoleReport', fallback: 'Read Search Console report' }, inputSchema: gscReportInput,
         execution,
         hostAccess: [GSC_PURPOSE, gscNetwork], connectedAccountPurposeBindings: gscBindings,
@@ -255,6 +286,21 @@ export const gscConnectedAccountAccess = {
     scope: { serviceRefs: [GSC_SERVICE], operations: ['use'], materializationKinds: ['httpHeaders'] },
 } as const;
 
+const crawlsListAction = { pluginId: SEO_PLUGIN_ID, localId: ids.crawlsList };
+const placedHistoryResource: PluginDynamicResourceRuntime = {
+    async read({ context, signal, readAction }) {
+        if (context.kind !== 'surface') throw new PluginError({ code: 'plugin_resource_demand_unavailable' });
+        const input = siteInput.parse(context.launchInput);
+        const outcome = await readAction(crawlsListAction, input, { signal });
+        if (!outcome.ok) throw new PluginError({ code: outcome.errorCode, message: outcome.error, failureCause: outcome.failureCause });
+        return JSON.stringify(outcome.result);
+    },
+    observe(invalidate, { context, signal, observeAction }) {
+        if (context.kind !== 'surface') throw new PluginError({ code: 'plugin_resource_demand_unavailable' });
+        return observeAction(crawlsListAction, siteInput.parse(context.launchInput), invalidate, { signal });
+    },
+};
+
 export const accountDefinition = {
     id: SEO_PLUGIN_ID, version: '0.0.0', displayName: { key: 'bundledPlugins.seo.name', fallback: 'SEO & Growth' },
     description: { key: 'bundledPlugins.seo.description', fallback: 'Crawl sites, audit technical SEO and measure Search Console performance.' },
@@ -267,6 +313,9 @@ export const accountDefinition = {
     resources: { [SEO_SITES_RESOURCE_ID]: {
         source: 'dynamic', kind: 'config', contentType: 'application/json', scope: 'global',
         execution, hostAccess: [accountStorageAccess.id], runtime: sitesResource,
+    }, [SEO_PLACED_HISTORY_RESOURCE_ID]: {
+        source: 'dynamic', kind: 'config', contentType: 'application/json', scope: 'surface',
+        execution, runtime: placedHistoryResource,
     } } as const,
 };
 

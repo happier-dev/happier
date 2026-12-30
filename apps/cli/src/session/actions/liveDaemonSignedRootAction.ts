@@ -78,6 +78,8 @@ export type TryExecuteLiveDaemonSignedRootActionParams = Readonly<{
   credentials: StoredCredentials;
   readCredentials: () => Promise<StoredCredentials | null>;
   externalActionClient?: true;
+  afterHomeUnavailable?: true;
+  duringStartup?: true;
   serverId?: string;
   serverApiUrl?: string;
   serverIdentityId?: string;
@@ -290,7 +292,7 @@ export async function tryExecuteLiveDaemonSignedRootAction(
 ): Promise<LiveDaemonSignedRootFastPathResult> {
   if (configuration.isDaemonProcess) return { kind: 'fallback' };
   if (!hasStoredSessionCredentialProvenance(params.credentials)) return { kind: 'fallback' };
-  if (params.machineId !== undefined || params.externalActionTarget !== undefined) {
+  if (!params.duringStartup && (params.machineId !== undefined || params.externalActionTarget !== undefined)) {
     return { kind: 'fallback' };
   }
   if (params.signal?.aborted) {
@@ -310,14 +312,24 @@ export async function tryExecuteLiveDaemonSignedRootAction(
     admittedInput = cliInput.data;
   }
 
-  if (!canUseLiveDaemonSignedRootFastPath(spec, admittedInput)) {
+  const localControl = params.afterHomeUnavailable || params.duringStartup ? await import('./localSessionControl') : null;
+  const exactLocalControl = localControl?.isExactLocalSessionControl(spec.id) === true && admittedInput !== null
+    && typeof admittedInput === 'object' && 'sessionId' in admittedInput
+    && typeof admittedInput.sessionId === 'string'
+    && (await import('@/session/query/resolveSessionId')).isFullSessionId(admittedInput.sessionId);
+  const startupRefusal = params.duringStartup && localControl?.requiresHomeForLocalSessionControl(spec.id);
+  if (params.duringStartup && !startupRefusal && (!localControl?.isLocalSessionControl(spec.id)
+    || params.machineId !== undefined || params.externalActionTarget !== undefined)) {
+    return { kind: 'fallback' };
+  }
+  if (!exactLocalControl && !startupRefusal && !canUseLiveDaemonSignedRootFastPath(spec, admittedInput)) {
     return { kind: 'fallback' };
   }
 
   const declaredDaemonIngress = hasDeclaredActionDaemonIngress(spec, 'cli');
   const allowsDaemonIngress = spec.originalExecution?.daemonIngressSurfaces === undefined || declaredDaemonIngress;
   const usesDaemonIngress = declaredDaemonIngress || Boolean(params.externalActionClient && allowsDaemonIngress);
-  if (!usesDaemonIngress) return { kind: 'fallback' };
+  if (!exactLocalControl && !startupRefusal && !usesDaemonIngress) return { kind: 'fallback' };
 
   // Re-read credentials through the exact same current-Account boundary as
   // `createCredentialSelectionReader` so sign-out or cross-Account switches
@@ -350,7 +362,7 @@ export async function tryExecuteLiveDaemonSignedRootAction(
     && provenance.provenance.authority === 'present_user'
     && params.authority !== 'account_automation';
   const machineCliSignIn = isMachineCliSignIn(current);
-  if (!ordinary && !machineCliSignIn) {
+  if (!ordinary && (exactLocalControl || params.duringStartup || !machineCliSignIn)) {
     return { kind: 'fallback' };
   }
 
@@ -361,12 +373,14 @@ export async function tryExecuteLiveDaemonSignedRootAction(
   const approvalServerId = fixedServerId ?? configuration.activeServerId;
 
   const { resolveLiveDaemonControlTargetForServer } = await import('@/daemon/multiDaemon');
-  const daemonControlTarget = await resolveLiveDaemonControlTargetForServer(approvalServerId).catch(() => null);
+  const daemonControlTarget = await resolveLiveDaemonControlTargetForServer(approvalServerId,
+    (exactLocalControl || startupRefusal || params.duringStartup) ? { allowLocalSessionControl: true } : undefined).catch(() => null);
   const liveDaemonTargetProbe: LiveDaemonTargetProbe = {
     serverId: approvalServerId,
-    target: daemonControlTarget,
+    target: daemonControlTarget?.startupLocalOnly ? null : daemonControlTarget,
   };
-  if (!daemonControlTarget) {
+  // Between an update and the daemon's restart, only this process knows the input it just parsed.
+  if (!daemonControlTarget || daemonControlTarget.startedWithCliVersion !== configuration.currentCliVersion) {
     return { kind: 'fallback', liveDaemonTargetProbe };
   }
 
@@ -377,12 +391,14 @@ export async function tryExecuteLiveDaemonSignedRootAction(
     daemonControlTarget.accountId
     && daemonControlTarget.accountId === readAccountIdFromToken(current.token),
   );
-  if (!ownDaemon) {
+  if (!ownDaemon || params.duringStartup && !daemonControlTarget.startupLocalOnly) {
     return { kind: 'fallback', liveDaemonTargetProbe };
   }
 
   const runWithActionServer = <T>(run: () => Promise<T>): Promise<T> => (
-    fixedServerApiUrl ? runWithServerHttpBaseUrl(fixedServerApiUrl, run) : run()
+    fixedServerId && fixedServerApiUrl
+      ? runWithServerHttpBaseUrl({ serverId: fixedServerId, serverApiUrl: fixedServerApiUrl }, run)
+      : run()
   );
 
   return await runWithActionServer(async () => {
@@ -423,6 +439,10 @@ export async function tryExecuteLiveDaemonSignedRootAction(
       return await (await approvalExecutorPromise).execute(approvalActionId, approvalInput, context);
     };
 
+    if (startupRefusal) {
+      return { kind: 'handled', result: { ok: false, errorCode: 'server_unreachable',
+        error: localControl!.describeUnreachableHome(serverHttpBaseUrl) } };
+    }
     const result = await executeLiveDaemonSignedRootAction({
       actionId,
       input: admittedInput,

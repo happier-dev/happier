@@ -33,7 +33,7 @@ function baseName(path: string): string {
 
 /**
  * The review strip / Changes scope row for the File page notice slot (lab ade-shell RV2, CK1).
- * Phones keep the scope only; the review bar carries the counter and actions.
+ * On phones the review bar carries the counter and per-change actions.
  */
 export function FileChangesStrip(
   props: Readonly<{ review: FileChangesReview }>,
@@ -54,7 +54,7 @@ export function FileChangesStrip(
       ? {
           filesLeft: strip.fileCountsKnown ? strip.filesLeft : 0,
           nextFileName: strip.nextFile ? baseName(strip.nextFile) : null,
-          onNextFile: strip.nextFile ? review.controller.nextFile : undefined,
+          onNextFile: strip.nextFile || strip.canLoadNextFile ? review.controller.nextFile : undefined,
         }
       : null;
   return (
@@ -67,6 +67,8 @@ export function FileChangesStrip(
       onPrevious={strip.total > 0 ? review.controller.previous : undefined}
       onNext={strip.total > 0 ? review.controller.next : undefined}
       onKeepAll={strip.canKeepAll ? review.controller.keepAll : undefined}
+      onResetReview={review.status === 'ready' && strip.fileReviewKind === 'local' ? review.controller.reset : undefined}
+      resetReviewDisabled={!strip.canResetReview}
       complete={complete}
       fileMark={sourceViewed && review.controller.cursor ? (
         <ScmFileViewedMark source={sourceViewed} path={review.controller.cursor.path}
@@ -167,6 +169,7 @@ export function FileChangesBody(
           onPrevious={review.controller.previous}
           onNext={review.controller.next}
           onKeep={review.controller.keepCurrentAndAdvance}
+          keepDisabledReason={review.controller.keepDisabledReason}
           // A kept current change reads "Kept" (pressing it lets go, as on the row); a Review's change, "Mark reviewed".
           keepLabel={presentDiffHunkKeep(review.hunks, Boolean(review.controller.currentHunk
             && review.hunks.stateOf?.(review.controller.currentHunk) === 'kept')).title}
@@ -179,7 +182,7 @@ export function FileChangesBody(
                   nextFileName: strip.nextFile
                     ? baseName(strip.nextFile)
                     : null,
-                  onNextFile: strip.nextFile
+                  onNextFile: strip.nextFile || strip.canLoadNextFile
                     ? review.controller.nextFile
                     : undefined,
                 }

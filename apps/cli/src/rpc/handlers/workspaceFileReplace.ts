@@ -65,9 +65,9 @@ function linkReplaceDeadlineSignal(context: FilesystemEffectContext | undefined)
   };
 }
 
-/** Destination absence through the admitted source (same outcome code as the guarded writer). */
+/** Destination absence through the admitted source, a link with a missing target included (same outcome code as the guarded writer). */
 async function assertWorkspaceFileAbsent(path: string): Promise<void> {
-  try { await currentWorkspaceSource().stat(path); }
+  try { await currentWorkspaceSource().lstat(path); }
   catch (error) { if (readErrorCode(error) === 'ENOENT') return; throw error; }
   throw Object.assign(new Error('File already exists but was expected to be new'), { code: 'expected_file_absent' });
 }
@@ -358,6 +358,8 @@ export async function applyWorkspaceFileReplace(
           const moved = await currentWorkspaceSource().replaceFile({ destPath: destinationPath, expectation: null,
             source: { kind: 'move', path: sourcePath, expectedHash } });
           if (!moved.success) return { path: result.path, status: isFilesystemWriteGuardErrorCode(moved.errorCode) ? 'changed' : 'failed', reason: moved.errorCode };
+          // The move alone is the whole change: rewriting the same text would only fail on a file nobody may write.
+          if (result.hash === expectedHash) return result;
         }
         const write = await currentWorkspaceSource().replaceFile({ destPath: destinationPath, expectation: expectedHash,
           source: { kind: 'bytes', bytes: newBytes } });

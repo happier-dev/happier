@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import type { CrewArtifactV1, CrewRowV1 } from '@happier-dev/protocol/sessions';
@@ -18,7 +18,10 @@ import { useMemoryOffline } from '@/components/memory/useMemoryOffline';
 import { CrewIconTiles } from '@/components/sessions/organization/CrewIconTiles';
 import { useSaveLaunchProfile, type LaunchProfileSaveRefusal } from '@/components/profiles/edit/useSaveLaunchProfile';
 import { STORE_KIND_GLYPHS } from '@/components/store/catalog/StoreItemMark';
+import { StaysBehindNotice } from '@/components/profiles/StaysBehindNotice';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
+import { useCommitOnBlurDraft, type RegisterCommitOnBlurDraft } from '@/components/ui/forms/useCommitOnBlurDraft';
+import { useCommitOnBlurDrafts } from '@/components/ui/forms/useCommitOnBlurDrafts';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon } from '@/components/ui/icons/Icon';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
@@ -43,21 +46,23 @@ import { describeRolePurpose, roleDisplayName, type RoleCatalogEntry } from '@/s
 import type { RoleCatalogState } from '@/components/roles/catalog/useRoleCatalog';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 
 import { CrewEditField } from './CrewEditField';
 import { CrewFinishSetup } from './CrewFinishSetup';
 import { authorCrewRowRole, copyCrewRowRole } from './crewRoleAuthoring';
 import { CrewRowAutomationSummary } from './CrewRowAutomationSummary';
-import { acceptsCrewRole, crewRoleProblem, CrewRosterRow, isCrewRoleUsed, type CrewRowSetupControl } from './CrewRosterRow';
+import { acceptsCrewRole, CrewRosterRow, isCrewRoleUsed, type CrewRowSetupControl } from './CrewRosterRow';
 import { readCrewOwnership } from './crewOwnerGroups';
-import { crewRowTitle } from './crewRowPresentation';
+import { crewRoleProblem, crewRowTitle } from './crewRowPresentation';
 import { CrewSaveNotice } from './CrewSaveNotice';
 import { CrewSetupNeeds } from './CrewSetupNeeds';
 import { crewCopiesInUse, type PreparedPortableCrewDraft } from './preparePortableCrewDraft';
 import type { CrewEditorActions } from './crewEditorActions';
 import { acceptsCrewChildren, crewBranch, deleteCrewBranch, moveCrewBranch, projectCrewRows, crewRowStarters, updateCrewRow } from './crewRows';
 import type { useCrewRowEngines } from './useCrewRowEngines';
+import type { CrewDraftPortability, CrewSourceSession } from './useOpenCrewDraft';
 import { useCrewEditor, type CrewEditorInitial } from './useCrewEditor';
 import type { CrewRowDragContext } from './useCrewRowDrag';
 import { useCrewRowMove } from './useCrewRowMove';
@@ -86,11 +91,16 @@ type CrewEditorProps = Readonly<{
     initialOwner?: ArtifactTeamOwner;
     readSavedDestination?: PreparedPortableCrewDraft['readSavedDestination'];
     prepareCreate?: Parameters<typeof useCrewEditor>[4];
-    onOpenRole?: (roleId: string) => void;
+    resolveOpenRole?: (roleId: string) => (() => void) | undefined;
     /** Opens the Store listing a copied crew came from. */
     onOpenListing?: (source: CrewStoreCopyV1['lineage']['source']) => void;
     /** A later version of that listing. This Crew keeps its own until the person makes the new one theirs. */
     storeUpdate?: CrewStoreCopyV1['lineage']['source'] | null;
+    /** The Session this draft, or the update just saved, came from. */
+    fromSession?: CrewSourceSession;
+    /** What a copy made from a Session left with it; said until the Crew is saved. */
+    portability?: CrewDraftPortability;
+    onOpenSession?: (sessionId: string) => void;
     onStart?: (crewId: string) => void;
     onShare?: (crewId: string, crew: CrewArtifactV1) => void;
     onPublish?: (crewId: string) => void;
@@ -114,13 +124,13 @@ export function CrewEditor(props: CrewEditorProps) {
         const result = await savePreset(preset);
         return result ? { ok: true, apply: row => ({ ...row, setup: { kind: 'preset', presetId: result.profile.id, presetName: result.profile.name } }) }
             : { ok: false, error: 'action_failed', errorCode: 'action_failed', presetRefusal: presetRefusal.current };
-    }) === null;
+    });
     const creating = saved === null;
     const parentIssues = React.useMemo(() => creating
         ? findCrewRosterIssuesV1(crew.members, crew.lead?.rowId).filter(issue => issue.path[1] === 'parentRowId')
         : [], [creating, crew.members, crew.lead?.rowId]);
     // Without the Home nothing can be saved, so the page stays readable and says so once.
-    const { offline, since: offlineSince } = useMemoryOffline(props.scope?.serverId ?? '');
+    const { offline, since: offlineSince, notice: offlineNotice } = useMemoryOffline(props.scope?.serverId ?? '');
     const viewOnly = !creating && !hasResourceAccessLevelV1(saved.access, 'edit');
     const editable = !offline && !viewOnly;
     const [selectedOwner, setOwner] = React.useState(props.initialOwner);
@@ -128,6 +138,7 @@ export function CrewEditor(props: CrewEditorProps) {
     const owner = savedDestination ? savedDestination.owner : selectedOwner;
     const editorId = React.useId();
     const [expanded, setExpanded] = React.useState<ReadonlySet<string>>(() => new Set());
+    const drafts = useCommitOnBlurDrafts(editable);
     // Adding a row chooses who does it, then asks for a name only when the Role does not give one.
     const [choosing, setChoosing] = React.useState<AddRow | null>(null);
     const [adding, setAdding] = React.useState<AddRow | null>(null);
@@ -145,7 +156,7 @@ export function CrewEditor(props: CrewEditorProps) {
     // Without a lead, whichever Session uses this list starts its rows.
     const startedBySession = crew.lead === undefined;
     const setupProblem = (row: CrewRowV1) =>
-        props.setupProblemForRow?.(row, crewRowStarters(rows, row), startedBySession, crewReferences);
+        props.setupProblemForRow?.(row, crewRowStarters(rows, row), startedBySession ? null : undefined, crewReferences);
     const agentIds = React.useMemo(() => agentIdForRow ? rows.ordered.map(({ row }) => agentIdForRow(row, crewRowStarters(rows, row), startedBySession)) : [],
         [agentIdForRow, rows, startedBySession]);
 
@@ -159,6 +170,28 @@ export function CrewEditor(props: CrewEditorProps) {
     const stagedTarget = move.instruction && 'targetId' in move.instruction ? move.instruction : null;
     const rowDrag: CrewRowDragContext = { scope: props.scope ?? null, editorId, rows, depthLimit: props.depthLimit, drop };
     const defaultSubagents = props.mode === 'default-subagents';
+    const [identityDirty, setIdentityDirty] = React.useState(false);
+    const isNewCrewDirty = !defaultSubagents && creating && (crew !== props.initial.crew || identityDirty);
+    const isDirtyRef = React.useRef(false);
+    if (creating) isDirtyRef.current = isNewCrewDirty;
+    const prepareDeparture = useEventCallback(async () => {
+        // The existing question lets the person keep editing or leave after a refused save.
+        isDirtyRef.current = creating
+            ? isNewCrewDirty || drafts.readDirty()
+            : !(await drafts.save(true));
+    });
+    const prepareGuard = !viewOnly && (!defaultSubagents || expanded.size > 0) ? prepareDeparture : undefined;
+    const readDirtyOnUnload = useEventCallback(() => isNewCrewDirty || drafts.readDirty());
+    const { allowSavedNavigation } = useUnsavedDraftNavigationGuard({
+        navigation: useNavigation(),
+        enabled: !defaultSubagents || prepareGuard !== undefined,
+        isDirty: isDirtyRef.current,
+        isDirtyRef,
+        prepareGuard,
+        readDirtyOnUnload: prepareGuard ? readDirtyOnUnload : undefined,
+        tag: 'CrewEditor.beforeRemove',
+    });
+    allowLeaving.current = allowSavedNavigation;
 
     function addRow(shape: AddRow, value: string) {
         const label = value.trim() || undefined;
@@ -214,20 +247,27 @@ export function CrewEditor(props: CrewEditorProps) {
             <CrewRosterRow key={model.reloaded?.location === row.rowId ? `${row.rowId}:${model.reloaded.serial}` : row.rowId}
                 row={row} role={role} rolesStatus={props.rolesStatus} roleProblem={crewRoleProblem(row, role, props.rolesStatus)} setupProblem={setupProblem(row)} model={model} roleEntries={props.roleEntries}
                 agentId={agentIdForRow?.(row, starters, startedBySession)} engineLabel={props.engineLabelForRow?.(row, starters, startedBySession)}
-                inheritedEngine={props.startEngineForRow?.({ ...row, setup: undefined, roleId: undefined }, starters) ?? undefined} startedBySession={startedBySession} editable={editable} viewOnly={viewOnly} lead={row.rowId === crew.lead?.rowId}
+                inheritedEngine={props.startEngineForRow?.({ ...row, setup: undefined, roleId: undefined }, starters) ?? undefined} startedBySession={startedBySession} editable={editable} offline={offline} viewOnly={viewOnly} lead={row.rowId === crew.lead?.rowId}
                 treeGuide={inTree ? { continues, last } : undefined}
                 // Under the lead come its own rows, the crew's other Sessions and Add session.
                 treeHasChildren={children.length > 0 || (row.rowId === crew.lead?.rowId && (editable || topSessions))}
                 open={expanded.has(row.rowId)} focusJob={focusJobRowId === row.rowId} hasChildren={children.length > 0}
                 automations={row.as === 'session' ? <CrewRowAutomationSummary row={row}
                     scope={props.scope ?? null} api={props.api} roles={roles} /> : undefined}
-                onOpen={() => setExpanded(previous => {
-                    const next = new Set(previous);
-                    if (next.has(row.rowId)) next.delete(row.rowId);
-                    else next.add(row.rowId);
-                    return next;
-                })}
-                onOpenRole={roleId => props.onOpenRole?.(roleId)}
+                registerDraft={drafts.registerDraft}
+                onOpen={async () => {
+                    const closing = expanded.has(row.rowId);
+                    if (closing) {
+                        if (!(await drafts.save(false, row.rowId))) return;
+                    } else if (Platform.OS !== 'web' && expanded.size > 0) await drafts.save(false);
+                    setExpanded(previous => {
+                        const next = new Set(previous);
+                        if (closing) next.delete(row.rowId);
+                        else next.add(row.rowId);
+                        return next;
+                    });
+                }}
+                onOpenRole={expanded.has(row.rowId) && role ? props.resolveOpenRole?.(role.roleId) : undefined}
                 onAddUnder={as => {
                     if (props.depthLimit !== null && depth >= props.depthLimit) { setMoveError(t('crews.depthExceeded')); return; }
                     setExpanded(previous => new Set([...previous, row.rowId]));
@@ -323,6 +363,10 @@ export function CrewEditor(props: CrewEditorProps) {
         ...(props.storeUpdate && props.onOpenListing ? [{ key: 'storeUpdate', testID: 'crew.storeUpdate', text: t('crews.newerInStore'),
             onPress: () => { if (props.storeUpdate) props.onOpenListing?.(props.storeUpdate); } }] : []),
     ] : [];
+    const { fromSession, onOpenSession } = props;
+    const sessionFact = fromSession ? [{ key: 'fromSession', testID: 'crew.fromSession',
+        text: t(saved ? 'crews.updatedFromNamedSession' : 'crews.fromNamedSession', { name: fromSession.name }),
+        onPress: onOpenSession && (() => onOpenSession(fromSession.sessionId)) }] : [];
     const { roles: copiedRoles = [], presets: copiedPresets = [] } = model.current;
     const inUse = crewCopiesInUse(crew, copiedPresets);
     const copied = creating ? [
@@ -337,15 +381,15 @@ export function CrewEditor(props: CrewEditorProps) {
 
     const contents = <>
         {defaultSubagents ? null : <CrewEditorHeader model={model} editable={editable} offline={offline}
-            rosterBlocked={parentIssues.length > 0} changed={creating && crew !== props.initial.crew} allowLeaving={allowLeaving}
+            rosterBlocked={parentIssues.length > 0} registerDraft={drafts.registerDraft} onIdentityDirtyChange={setIdentityDirty}
             meta={[...(saved ? [
                 { key: 'owner', text: ownership?.yours ? t('crews.factYours')
                     : ownership?.teamId ? teamName ? t('crews.fromTeam', { name: teamName }) : t('crews.fromYourTeam') : sharedBy ? t('secrets.catalog.provenance.sharedBy', { owner: sharedBy }) : t('crews.factShared') },
                 { key: 'sessions', text: t('crews.sessionCount', { count: sessionCount }) },
-                { key: 'subagents', text: t('crews.subagentCount', { count: subagentCount }) },
+                ...(subagentCount > 0 ? [{ key: 'subagents', text: t('crews.subagentCount', { count: subagentCount }) }] : []),
                 ...(hasResourceAccessLevelV1(saved.access, 'edit') ? [] : [{ key: 'viewOnly', text: t('crews.viewOnly') }]),
             ] : [...(!props.scope || props.initial.storeCopy ? [{ key: 'owner', text: t('crews.factYours') }] : []),
-                { key: 'draft', text: t('crews.notSavedYet') }]), ...listingFact]}
+                { key: 'draft', text: t('crews.notSavedYet') }]), ...sessionFact, ...listingFact]}
             leading={editable ? <DropdownMenu items={[]} open={iconOpen} onOpenChange={setIconOpen} onSelect={() => {}}
                 matchTriggerWidth={false} trigger={({ toggle }) => <HappierPressable testID="crew.icon" onPress={toggle}
                     accessibilityRole="button" accessibilityLabel={iconLabel} expanded={iconOpen} hasPopup="menu">{mark}</HappierPressable>}
@@ -360,8 +404,9 @@ export function CrewEditor(props: CrewEditorProps) {
             actions={share} start={start} menu={menu} onClose={props.onClose} owner={owner} />}
         {creating && props.scope && !props.initial.storeCopy && !defaultSubagents ? <ArtifactCreateOwnerField testID="crew.owner"
             serverId={props.scope.serverId} owner={owner} onChange={setOwner} disabled={!editable || Boolean(savedDestination) || (props.readSavedDestination !== undefined && model.pending === 'identity')} /> : null}
-        {offline ? <SurfaceFreshnessLine testID="crew.offline" glyph="cloud-slash" asOf={offlineSince}
-            reason={t('memoryContext.memory.offlineHeld')} /> : null}
+        {offlineNotice ? <SurfaceFreshnessLine testID="crew.offline" glyph="cloud-slash" asOf={offlineSince}
+            reason={t(offlineNotice)} /> : null}
+        {creating && props.portability ? <StaysBehindNotice testID="crew.staysBehind" {...props.portability} /> : null}
         <View style={styles.notice}>
             <CrewSaveNotice model={model} location="identity" testID="crew.identity.failure" />
             <CrewSaveNotice model={model} location="lead" testID="crew.lead.failure" />
@@ -400,8 +445,6 @@ export function CrewEditor(props: CrewEditorProps) {
     return defaultSubagents ? contents : <ItemList testID="crew.editor">{contents}</ItemList>;
 }
 
-type HeaderDraft = Readonly<{ text: string; from: string }>;
-
 /**
  * The page header with the name and description being typed. Their drafts live here, so a keystroke redraws the
  * header and the draft row in the rail, never the roster under it.
@@ -411,61 +454,57 @@ function CrewEditorHeader(props: Readonly<{
     editable: boolean;
     offline: boolean;
     rosterBlocked: boolean;
+    registerDraft: RegisterCommitOnBlurDraft;
     meta: React.ComponentProps<typeof PageHeader>['meta'];
     leading: React.ReactNode;
     actions?: React.ReactNode;
     menu?: React.ReactNode;
     start?: Readonly<{ disabled: boolean; onPress: () => void }>;
     onClose: () => void;
-    /** A new Crew's rows, icon or committed name differ from what it opened with. */
-    changed: boolean;
+    /** A new Crew's typed name or description isn't committed yet. */
+    onIdentityDirtyChange: (dirty: boolean) => void;
     owner?: ArtifactTeamOwner;
-    /** Lets the created Crew open without asking about the draft it came from. */
-    allowLeaving: React.MutableRefObject<(() => void) | undefined>;
 }>) {
     const { model, editable } = props;
     const { crew, saved } = model.current;
     const creating = saved === null;
-    // `from` is what the Crew said when typing began: a name saved elsewhere meanwhile is never overwritten unasked.
-    const [nameDraft, setNameDraft] = React.useState<HeaderDraft>();
-    const [descriptionDraft, setDescriptionDraft] = React.useState<HeaderDraft>();
-    const name = nameDraft?.text ?? crew.name;
-    const description = descriptionDraft?.text ?? crew.description ?? '';
+    const { offline, registerDraft, onIdentityDirtyChange } = props;
+    const nameField = useCommitOnBlurDraft({
+        value: crew.name, offline, registerDraft,
+        normalize: text => text.trim() || crew.name,
+        onCommit: async (name, startedFrom) => await model.commit('identity',
+            current => current.name === name ? current : { ...current, name },
+            current => current.name === startedFrom) === null,
+    });
+    const descriptionField = useCommitOnBlurDraft({
+        value: crew.description ?? '', offline, registerDraft,
+        onCommit: async (text, startedFrom) => {
+            const description = text || undefined;
+            return await model.commit('identity',
+                current => current.description === description ? current : { ...current, description },
+                current => (current.description ?? '') === startedFrom) === null;
+        },
+    });
+    const { draft: name, readDirty: readNameDirty, reset: resetName } = nameField;
+    const { draft: description, readDirty: readDescriptionDirty, reset: resetDescription } = descriptionField;
+    React.useLayoutEffect(() => {
+        if (creating) onIdentityDirtyChange(readNameDirty() || readDescriptionDirty());
+    }, [creating, crew.description, crew.name, description, name, onIdentityDirtyChange, readDescriptionDirty, readNameDirty]);
 
     // The rail's draft row shows the name as it is typed.
     const { publish: publishDraftTitle } = useCollectionDraftTitle();
     React.useEffect(() => { if (creating) publishDraftTitle(name); }, [creating, name, publishDraftTitle]);
     React.useEffect(() => () => publishDraftTitle(''), [publishDraftTitle]);
-    React.useEffect(() => { setNameDraft(draft => draft?.text.trim() === crew.name ? undefined : draft); }, [crew.name]);
-    React.useEffect(() => { setDescriptionDraft(draft => draft?.text === (crew.description ?? '') ? undefined : draft); }, [crew.description]);
     React.useEffect(() => {
         if (model.reloaded?.location === 'identity') {
-            setNameDraft(undefined);
-            setDescriptionDraft(undefined);
+            resetName();
+            resetDescription();
         }
-    }, [model.reloaded]);
+    }, [model.reloaded, resetName, resetDescription]);
 
-    // A new Crew lives only on this page: leaving it asks first. A saved Crew's fields save themselves.
-    const { allowSavedNavigation } = useUnsavedDraftNavigationGuard({
-        navigation: useNavigation(),
-        isDirty: creating && (props.changed || Boolean(nameDraft?.text.trim()) || Boolean(descriptionDraft?.text.trim())),
-        tag: 'CrewEditor.beforeRemove',
-    });
-    props.allowLeaving.current = allowSavedNavigation;
-
-    const commitName = (text: string) => {
-        const value = text.trim();
-        if (value && value !== crew.name) void model.commit('identity', current => current.name === value ? current : { ...current, name: value },
-            current => current.name === (nameDraft?.from ?? crew.name));
-    };
-    const commitDescription = (text: string) => {
-        const value = text || undefined;
-        if (value !== crew.description) void model.commit('identity', current => current.description === value ? current : { ...current, description: value },
-            current => (current.description ?? '') === (descriptionDraft?.from ?? crew.description ?? ''));
-    };
     const create = () => {
-        commitName(name);
-        commitDescription(description);
+        void nameField.onBlur();
+        void descriptionField.onBlur();
         void model.create(props.owner);
     };
     const primaryAction = creating
@@ -475,11 +514,11 @@ function CrewEditorHeader(props: Readonly<{
     return <PageHeader title={name || t('crews.newCrew')} alwaysShowTitle markSpan="title" actionsPlacement="page"
         meta={props.meta} leading={props.leading}
         titleEditor={editable ? { testID: 'crew.name', accessibilityLabel: t('crews.name'), placeholder: creating ? t('crews.namePlaceholder') : t('crews.name'),
-            autoFocus: creating && !crew.name, value: name, onChangeText: text => setNameDraft(draft => ({ text, from: draft?.from ?? crew.name })), onCommit: commitName } : undefined}
-        description={editable ? undefined : crew.description}
+            autoFocus: creating && !crew.name, value: name, onChangeText: nameField.onChangeText, onCommit: nameField.onBlur } : undefined}
+        description={editable ? undefined : description}
         descriptionEditor={editable ? { testID: 'crew.description', accessibilityLabel: t('crews.description'),
-            placeholder: t('crews.description'), value: description, onChangeText: text => setDescriptionDraft(draft => ({ text, from: draft?.from ?? crew.description ?? '' })),
-            onCommit: commitDescription } : undefined}
+            placeholder: t('crews.description'), value: description, onChangeText: descriptionField.onChangeText,
+            onCommit: descriptionField.onBlur } : undefined}
         actions={props.actions} primaryAction={primaryAction} menu={props.menu}
         cancelAction={creating ? { testID: 'crew.cancel', title: t('common.cancel'), onPress: props.onClose } : undefined}
         status={model.pending === 'identity' ? <ActivitySpinner /> : undefined} />;

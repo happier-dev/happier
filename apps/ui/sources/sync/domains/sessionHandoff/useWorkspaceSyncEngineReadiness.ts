@@ -1,38 +1,31 @@
 import * as React from 'react';
 
-import {
-    getWorkspaceSyncEngineReadinessSnapshot,
-    subscribeWorkspaceSyncEngineReadiness,
-    type WorkspaceSyncEngineReadinessSnapshot,
-    type WorkspaceSyncEngineScope,
-} from './workspaceSyncEngineReadinessStore';
+import type { Machine } from '@/sync/domains/state/storageTypes';
+import { useServerScopedMachine } from '@/sync/store/hooks';
 
-const UNSCOPED: WorkspaceSyncEngineReadinessSnapshot = {
+import type { WorkspaceSyncEngineReadinessSnapshot } from './resolveSessionHandoffStartReadiness';
+
+const IDLE: WorkspaceSyncEngineReadinessSnapshot = {
     phase: 'idle', errorCode: null, carrierPhase: 'unknown', carrierErrorCode: null,
 };
 
-/**
- * Subscribe to one machine's daemon-owned workspace-sync readiness. Passing
- * `null` (no machine chosen yet, or no workspace action that needs the engine)
- * deliberately performs no RPC probe. The machine projection updates this
- * store when daemon state advances.
- */
+function readReadiness(machine: Machine | null) {
+    return machine?.daemonState?.workspaceSync?.readiness ?? null;
+}
+
+/** Read the daemon's retained readiness from the same Home-scoped Machine record as its picker row. */
 export function useWorkspaceSyncEngineReadiness(
-    scope: WorkspaceSyncEngineScope | null,
+    scope: Readonly<{ serverId?: string | null; machineId: string }> | null,
 ): WorkspaceSyncEngineReadinessSnapshot {
-    const serverId = scope?.serverId ?? null;
-    const machineId = scope?.machineId ?? null;
-    const [, rerender] = React.useReducer((value: number) => value + 1, 0);
-    const stableScope = React.useMemo<WorkspaceSyncEngineScope | null>(
-        () => (machineId ? { serverId, machineId } : null),
-        [machineId, serverId],
-    );
-
-    React.useEffect(() => {
-        if (!stableScope) return;
-        const unsubscribe = subscribeWorkspaceSyncEngineReadiness(stableScope, rerender);
-        return unsubscribe;
-    }, [stableScope]);
-
-    return stableScope ? getWorkspaceSyncEngineReadinessSnapshot(stableScope) : UNSCOPED;
+    const readiness = useServerScopedMachine(scope?.serverId, scope?.machineId, readReadiness);
+    return React.useMemo(() => {
+        if (!readiness) return IDLE;
+        const { engine, carrier } = readiness;
+        return {
+            phase: engine.state === 'starting' ? 'probing' : engine.state,
+            errorCode: engine.state === 'unavailable' ? engine.errorCode : null,
+            carrierPhase: carrier.state,
+            carrierErrorCode: carrier.state === 'unavailable' ? carrier.errorCode : null,
+        };
+    }, [readiness]);
 }

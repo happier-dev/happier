@@ -3,6 +3,7 @@ import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/re
 import { accountSettingsParse, buildBackendTargetKeyV2, ProviderConnectionIdSchema, ProviderProbeObservationIdentityV1Schema } from '@happier-dev/protocol';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, type ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { createAccountProviderActionExecuteV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
+import { normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers/connections/normalizeCustomTemplateV1';
 import { projectProviderDescribeV1 } from '@happier-dev/protocol/providers/connections/describeProjectionV1';
 import { selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { createProviderActionExecuteV1 } from '@happier-dev/protocol/providers/executeProviderActionV1';
@@ -47,7 +48,7 @@ const provider = () => {
 };
 
 /** The App's own save. Only the Home row and the call to a computer are stand-ins; nobody writes a grant by hand. */
-const save = (actionId: 'providers.connections.create_contribution' | 'providers.connections.update' | 'providers.connections.enabled.set',
+const save = (actionId: 'providers.connections.create_contribution' | 'providers.connections.create_custom' | 'providers.connections.update' | 'providers.connections.enabled.set',
   input: Record<string, unknown>, context: Parameters<ReturnType<typeof createProviderActionExecuteV1>>[1] = presentPerson) =>
   createProviderActionExecuteV1({
     assertCurrent() {},
@@ -67,7 +68,9 @@ const snapshot = (requiresMachineGrant?: OnTheirComputer) => ({ source: 'network
     catalog: requiresMachineGrant ? { ...catalog, accountGrants: [] } : catalog },
   ...(requiresMachineGrant ? { requiresMachineGrant } : {}) });
 
-async function start(machineId: string, accountSettingsSnapshot: ActiveAccountSettingsSnapshot = snapshot()) {
+type PreparedProviderLaunch = Extract<Awaited<ReturnType<typeof prepareDaemonProviderLaunch>>, { ok: true }>;
+async function start(machineId: string, accountSettingsSnapshot: ActiveAccountSettingsSnapshot = snapshot(),
+  inspectLaunch?: (prepared: PreparedProviderLaunch) => Promise<void>) {
   const scope = createProviderLaunchResourceScope();
   try {
     const prepared = await prepareDaemonProviderLaunch({
@@ -83,6 +86,7 @@ async function start(machineId: string, accountSettingsSnapshot: ActiveAccountSe
       pluginRuntimeLease: { currentRegistry: runtime.registry, acquire: async () => runtime.lease, release: async () => {} },
       launchResourceScope: scope,
     });
+    if (prepared.ok) await inspectLaunch?.(prepared);
     return prepared.ok ? prepared.attempt?.authorization.sessionBindingMetadata : prepared.result;
   } finally { await scope.release(); }
 }
@@ -124,6 +128,32 @@ it('starts on both own computers after creating the gateway, and goes on after i
   expect(await start('computer-b')).toMatchObject(refused('provider_not_enabled_on_machine'));
   expect(current()).toBe(false);
   expect(machineCalls).toEqual([]);
+});
+
+it('materializes a Claude launch after the App saves an address-only connection', async () => {
+  const baseUrl = 'https://gateway.example.test/anthropic';
+  const template = normalizeCustomProviderTemplateV1({
+    name: 'Custom Anthropic gateway', protocol: 'anthropic', baseUrl, catalog: 'manual',
+  });
+  expect(await save('providers.connections.create_custom', {
+    action: 'createCustom', connectionId, template, savedSecretId: null, enable: true,
+    manualModels: [{ id: selection.ref.modelId }],
+  })).toMatchObject({ ok: true, result: { status: 'success' } });
+
+  expect(await start('computer-a', snapshot(), async ({ attempt }) => {
+    if (!attempt || !('materializeAfterHooks' in attempt)) throw new Error('Expected Claude launch materialization');
+    expect(await attempt.materializeAfterHooks()).toMatchObject({
+      ok: true,
+      materialization: {
+        launchMaterialization: { kind: 'spawnEnv', nativeSignInStandInEnvKeys: ['ANTHROPIC_AUTH_TOKEN'] },
+        providerEnvironmentOverlay: expect.arrayContaining([
+          { name: 'ANTHROPIC_BASE_URL', value: baseUrl, source: 'provider' },
+          { name: 'ANTHROPIC_API_KEY', value: null, source: 'provider' },
+          { name: 'ANTHROPIC_AUTH_TOKEN', value: 'no-key-required', source: 'provider' },
+        ]),
+      },
+    });
+  })).toMatchObject(started);
 });
 
 /** The two requests a person's App sends to somebody else's computer about their own connection. */

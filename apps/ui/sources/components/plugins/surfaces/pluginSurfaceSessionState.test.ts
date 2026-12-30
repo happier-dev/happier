@@ -381,6 +381,24 @@ describe('mounted plugin UI linked-Session state (r0.42)', () => {
         } finally { mounted.dispose(); }
     });
 
+    it('says a Session is settled once its turn completed and none of its own Sessions still works, read or not', async () => {
+        const rested = { agentState: null, latestTurnStatus: 'completed', latestTurnStatusObservedAt: NOW, viewer: createSessionViewerFixture({
+            attention: { needsAttention: true, reasons: ['unread'], primary: 'unread', presentation: 'full' },
+        }) } as const;
+        storage.getState().applySessions([
+            waitingSession({ ...rested, id: 'unread' }),
+            waitingSession({ ...rested, id: 'leading', managedSessions: { total: 1, working: 1, needsYou: 0, stalled: 0, finished: 0, attentionPrimary: 'thinking' } }),
+            waitingSession({ agentState: null, id: 'silent' }),
+        ]);
+        const mounted = mountSurface();
+        try {
+            await expect(mounted.api.readSession('unread', { includeActivity: false })).resolves.toMatchObject({ settled: true, workStatus: { state: 'unread' } });
+            for (const id of ['leading', 'silent']) {
+                expect(await mounted.api.readSession(id, { includeActivity: false })).not.toHaveProperty('settled');
+            }
+        } finally { mounted.dispose(); }
+    });
+
     it('reads what a waiting Session wants to run, where, and which answers the viewer may give', async () => {
         storage.getState().applySessions([waitingSession({ viewer: createSessionViewerFixture({
             attention: { needsAttention: true, reasons: ['permission_required'], primary: 'permission_required', presentation: 'full' },
@@ -834,10 +852,14 @@ describe('mounted plugin UI linked-Session state (r0.42)', () => {
         installSessionActionFixture({ homes, storage, serverId, session: waitingSession() });
         const mounted = mountSurface({ serverId, accountId: 'account-a' });
 
+        const shown = await mounted.api.readSession('linked-1');
+        const requestCreatedAt = shown?.pendingPermissions.find(request => request.requestId === 'req-1')?.createdAtMs;
+        expect(requestCreatedAt).toBe(NOW - 1_000);
         await expect(mounted.api.respondToSessionPermission({
             sessionId: 'linked-1',
             requestId: 'req-1',
             answer: 'allowForSession',
+            requestCreatedAt,
         })).resolves.toEqual({ status: 'answered' });
 
         const call = mockSessionRpcWithPreferredSessionScope.mock.calls.at(-1)?.[0] as
@@ -848,6 +870,7 @@ describe('mounted plugin UI linked-Session state (r0.42)', () => {
         expect(call.payload).toMatchObject({
             id: 'req-1',
             turnId: 'turn-1',
+            requestCreatedAt,
             approved: true,
             allowedTools: ['Bash'],
         });

@@ -5,7 +5,7 @@ import * as processCommands from '@happier-dev/cli-common/process';
 import { createLocalServicePreviewRoutes as createRoutes } from './routes';
 import type { LocalServicePreviewResourceV1 } from '@happier-dev/protocol';
 import { LocalServicePreviewResourceV1Schema } from '@happier-dev/protocol/local/services/preview/v1';
-import { createLocalServicePreviewRegistry, previewIdForInventoryEntry, registerLocalServicePreview, resolveLocalServicePreviewApplication } from './registry';
+import { createLocalServicePreviewRegistry, previewIdForInventoryEntry, registerLocalServicePreview, resolveLocalServicePreviewApplication, unregisterLocalServicePreview } from './registry';
 import { createLocalServiceInventoryRegistry } from '../inventory/registry';
 import type { NormalizedLocalServiceInventoryEntry } from '../inventory/scanner';
 import type { LocalServicePreviewServerInput } from './serverRoutes';
@@ -758,9 +758,78 @@ describe('createLocalServicePreviewRoutes lifecycle', () => {
         }
     });
 
+    it.each(['http', 'websocket'] as const)('forwards the unchanged origin-form path and query for %s', async kind => {
+        const requestedPaths: string[] = [];
+        const target = createServer((request, response) => {
+            requestedPaths.push(request.url ?? '');
+            response.end('ok');
+        });
+        target.on('upgrade', (request, socket) => {
+            requestedPaths.push(request.url ?? '');
+            socket.end('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n'
+                + 'Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n');
+        });
+        target.listen(0, '127.0.0.1');
+        await once(target, 'listening');
+        const address = target.address();
+        if (!address || typeof address === 'string') throw new Error('Expected loopback target');
+        const preview: LocalServicePreviewResourceV1 = {
+            previewId: 'native-request-target', machineId: MACHINE_ID, owner: { kind: 'user', id: 'account-1' },
+            target: { scheme: 'http', host: '127.0.0.1', port: address.port },
+            initialPath: { pathname: '/', search: '' }, display: { title: 'Preview', addressLabel: 'loopback' }, originMode: 'host',
+        };
+        const registry = createLocalServicePreviewRegistry();
+        expect(registerLocalServicePreview(registry, preview).ok).toBe(true);
+        const adapter = await startLocalServicePreviewNativeAdapter({ signal: new AbortController().signal, preview,
+            resolvePreview: () => resolveLocalServicePreviewApplication(registry, localServicePreviewDirectBindingV1(preview)) });
+        const path = '//assets/live?folder=a%2Fb&filter=on';
+        try {
+            const status = await new Promise<number | undefined>((resolve, reject) => {
+                const headers = kind === 'websocket' ? { connection: 'Upgrade', upgrade: 'websocket',
+                    'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==', 'sec-websocket-version': '13' } : { connection: 'close' };
+                const probe = httpRequest({ host: '127.0.0.1', port: adapter.port, path, headers }, response => {
+                    response.resume();
+                    response.once('end', () => resolve(response.statusCode));
+                    response.once('error', reject);
+                });
+                probe.once('upgrade', (response, socket) => { socket.destroy(); resolve(response.statusCode); });
+                probe.once('error', reject);
+                probe.end();
+            });
+            expect(status).toBe(kind === 'websocket' ? 101 : 200);
+            expect(requestedPaths).toEqual([path]);
+        } finally {
+            await adapter.close();
+            target.closeAllConnections();
+            await new Promise<void>(resolve => target.close(() => resolve()));
+        }
+    });
+
+    it('projects one captured preview when it closes before snapshot publication', async () => {
+        const registry = createLocalServicePreviewRegistry();
+        const resource = LocalServicePreviewResourceV1Schema.parse({
+            previewId: 'closing-preview', machineId: MACHINE_ID, owner: { kind: 'user', id: 'account-1' },
+            target: { scheme: 'http', host: '127.0.0.1', port: 5173 },
+            initialPath: { pathname: '/' }, display: { title: 'Preview', addressLabel: 'Loopback' }, originMode: 'host',
+        });
+        expect(registerLocalServicePreview(registry, resource).ok).toBe(true);
+        const routes = createRoutes({ machineId: MACHINE_ID, accountId: 'account-1', registry,
+            now: () => {
+                // Publication timestamps the read after its asynchronous visibility selection.
+                unregisterLocalServicePreview(registry, resource.previewId);
+                return 1_000;
+            } });
+        await expect(routes.getSnapshot()).resolves.toMatchObject({ resources: [resource], previews: [{ resource }] });
+        await expect(routes.getSnapshot()).resolves.toMatchObject({ resources: [], previews: [] });
+    });
+
     it.each(['http', 'websocket'] as const)('rejects a malformed absolute %s request target and keeps the native adapter live', async (kind) => {
         let upstreamRequests = 0;
-        const target = createServer((_request, response) => { upstreamRequests += 1; response.end('alive'); });
+        const target = createServer((_request, response) => {
+            upstreamRequests += 1;
+            response.setHeader('Set-Cookie', 'sid=native; SameSite=Strict; HttpOnly');
+            response.end('alive');
+        });
         target.listen(0, '127.0.0.1');
         await once(target, 'listening');
         const address = target.address();
@@ -793,8 +862,19 @@ describe('createLocalServicePreviewRoutes lifecycle', () => {
             malformed?.destroy();
             expect(outcome).toEqual({ status: 400 });
             expect(upstreamRequests).toBe(0);
-            expect(await (await fetch(`http://127.0.0.1:${adapter.port}/`)).text()).toBe('alive');
-            expect(upstreamRequests).toBe(1);
+            const request = async (headers: Record<string, string>) => new Promise<readonly string[]>((resolve, reject) => {
+                const probe = httpRequest({ host: '127.0.0.1', port: adapter.port, headers }, (response) => {
+                    response.resume();
+                    response.once('end', () => resolve(response.headers['set-cookie'] ?? []));
+                    response.once('error', reject);
+                });
+                probe.once('error', reject);
+                probe.end();
+            });
+            expect(await request({ 'sec-fetch-dest': 'document' })).toEqual(['sid=native; SameSite=Lax; HttpOnly']);
+            expect(await request({ 'sec-fetch-dest': 'empty', 'sec-fetch-storage-access': 'none' }))
+                .toEqual(['sid=native; SameSite=None; Secure; Partitioned; HttpOnly']);
+            expect(upstreamRequests).toBe(2);
         } finally {
             if (onUncaught) process.off('uncaughtExceptionMonitor', onUncaught);
             malformed?.destroy();

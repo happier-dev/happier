@@ -1,5 +1,7 @@
 import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { STORE_ADOPT_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ArtifactRevisionV1Schema, type ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { readPortableCrewV1 } from '@happier-dev/protocol/artifacts/portableCrewV1';
 import { CrewStoreCopyV1Schema } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
 import { REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/registries/registryActionIdsV1';
@@ -8,7 +10,7 @@ import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, StoreAdoptResultV1Schema, materializ
 
 import { preparePortableCrewDraft } from '@/components/settings/crews/preparePortableCrewDraft';
 import { launchPluginSurfaceAction } from '@/components/plugins/surfaces/launchPluginSurfaceAction';
-import { randomUUID } from '@/platform/randomUUID';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { recordCommunityIndexUse, type StorePublishDestination } from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
@@ -66,18 +68,36 @@ export async function updateStoreCopy(
   source: RegistryItemPointerV1,
   artifactId: string,
   recipient: ServerAccountScopeLifetime,
+  listingTitle: string,
 ): Promise<string | null> {
+  let expectedRevision: ArtifactRevisionV1;
   try {
     return await adoptStoreItem(kind, source, recipient, { replaceArtifactId: artifactId });
   } catch (error) {
     if (!(error instanceof HappyError) || error.code !== 'store_copy_changed') throw error;
+    const revision = ArtifactRevisionV1Schema.safeParse(readRecord(error.details).revision);
+    if (!revision.success) throw error;
+    expectedRevision = revision.data;
   }
   let replace: Parameters<typeof adoptStoreItem>[3] | null = null;
-  await Modal.alertAsync(t('workflows.save.storeUpdateAvailableEdited', { version: source.version }), t('workflows.save.storeUpdateReplaceEdits'), [
-    { text: t('common.cancel'), style: 'cancel' },
-    { text: t('capabilities.store.community.listing.addSeparateCopy'), onPress: () => { replace = {}; } },
-    { text: t('common.update'), style: 'destructive', onPress: () => { replace = { replaceArtifactId: artifactId, discardChanges: true }; } },
-  ]);
+  let compare: boolean;
+  do {
+    compare = false;
+    await Modal.alertAsync(t('workflows.save.storeUpdateAvailableEdited', { version: source.version }), t('workflows.save.storeUpdateReplaceEdits'), [
+      { text: t('common.cancel'), style: 'cancel' },
+      { text: t('workflows.save.compare'), onPress: () => { compare = true; } },
+      { text: t('capabilities.store.community.listing.addSeparateCopy'), onPress: () => {
+        replace = { copyTitle: t('roles.settings.duplicateName', { name: listingTitle }) };
+      } },
+      { text: t('common.update'), style: 'destructive', onPress: () => {
+        replace = { replaceArtifactId: artifactId, discardChanges: true, expectedRevision };
+      } },
+    ]);
+    if (compare && recipient.isCurrent()) {
+      const { compareStoreCopy } = await import('./compareStoreCopy');
+      await compareStoreCopy(kind, source, artifactId, expectedRevision, recipient);
+    }
+  } while (compare && recipient.isCurrent());
   return replace && recipient.isCurrent() ? adoptStoreItem(kind, source, recipient, replace) : null;
 }
 
@@ -85,10 +105,13 @@ async function adoptStoreItem(
   kind: StoreAdoptKindV1,
   source: RegistryItemPointerV1,
   recipient: ServerAccountScopeLifetime,
-  replace: Readonly<{ replaceArtifactId?: string; discardChanges?: true }> = {},
+  replace: Readonly<{ replaceArtifactId?: string; discardChanges?: true; expectedRevision?: ArtifactRevisionV1; copyTitle?: string }> = {},
 ): Promise<string> {
-  const result = await scopedHomeActionExecutor(recipient.scope)(STORE_ADOPT_ACTION_ID_V1, { kind, source, ...replace },
+  const response = await scopedHomeActionExecutor(recipient.scope)(STORE_ADOPT_ACTION_ID_V1, { kind, source, ...replace },
     { surface: 'ui', authority: 'present_user' });
+  const result = !response.ok && response.errorCode === 'version_mismatch'
+    ? { ...response, error: t('artifacts.browser.conflict.body') }
+    : response;
   requireActionSuccess(result, STORE_ADOPT_ACTION_ID_V1);
   return StoreAdoptResultV1Schema.parse(result.result).artifactId;
 }
@@ -96,32 +119,38 @@ async function adoptStoreItem(
 /** A Crew opens as a draft: this reads the pinned listing and prepares the person's copy without saving it. */
 export async function prepareStoreCrewDraft(
   source: RegistryItemPointerV1, recipient: ServerAccountScopeLifetime, destination?: StorePublishDestination,
+  onRecorded?: () => void,
 ) {
   const id = REGISTRY_ITEMS_READ_ACTION_ID_V1;
   const result = await scopedHomeActionExecutor(recipient.scope)(id, { kind: 'crew', ...source },
     { surface: 'ui', authority: 'present_user' });
   requireActionSuccess(result, id);
   const { item } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[id].parse(result.result);
-  const artifactId = randomUUID();
+  const account = await captureLazyActionAccountContext(recipient.scope.serverId, undefined, undefined, recipient.scope);
+  const artifactId = await account.allocateLibraryArtifactId().finally(() => account.dispose());
   const prepared = materializeStoreItemCopyV1({ kind: 'crew', source }, item, artifactId, recipient.scope);
   if (!prepared) throw new HappyError('The pinned Store item is unavailable.', false, { code: 'listing_unavailable' });
   const copy = readPortableCrewV1('body' in prepared ? JSON.parse(prepared.body) : null);
   if (!copy) throw new Error('invalid_payload');
-  const draft = preparePortableCrewDraft(copy, recipient.scope, { artifactId, storeCopy: {
+  const draft = await preparePortableCrewDraft(copy, recipient.scope, { artifactId, storeCopy: {
     ...CrewStoreCopyV1Schema.parse(prepared.header.storeCopy), title: item.summary.title,
     ...(item.summary.publisher ? { publisherName: item.summary.publisher.name } : {}),
   } });
   if (!destination) return draft;
   const save: typeof draft.save = async crew => {
     const result = await draft.save(crew);
-    if (result.ok) recordStoreUse(destination, source);
+    if (result.ok) recordStoreUse(destination, source, onRecorded);
     return result;
   };
   return { ...draft, save };
 }
 
-export function recordStoreUse(destination: StorePublishDestination | undefined, source: RegistryItemPointerV1): void {
+export function recordStoreUse(
+  destination: StorePublishDestination | undefined, source: RegistryItemPointerV1, onRecorded?: () => void,
+): void {
   if (destination) {
-    fireAndForget(recordCommunityIndexUse(destination, source.itemId), { tag: 'store.use' });
+    fireAndForget(recordCommunityIndexUse(destination, source.itemId).then(result => {
+      if (result.ok) onRecorded?.();
+    }), { tag: 'store.use' });
   }
 }

@@ -122,13 +122,6 @@
 .mempty small { display: block; margin-top: 10px; font-size: 15px; letter-spacing: -.01em; color: var(--fg-2); line-height: 1.5; }
 @media (max-width: 560px) { .mempty { grid-template-columns: minmax(0, 1fr); } }
 
-/* What we won't do: six refusals at reading size, two columns, ruled. */
-.never { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 clamp(24px, 4vw, 64px); }
-.never li { display: flex; gap: 14px; align-items: baseline; padding: 20px 0; border-top: 1px solid var(--line); font-size: clamp(20px, 1.9vw, 27px); line-height: 1.2; letter-spacing: -.026em; text-wrap: balance; }
-.never li:nth-child(-n+2) { border-top: 0; }
-.never svg { flex: none; color: var(--fg-3); transform: translateY(2px); }
-@media (max-width: 720px) { .never { grid-template-columns: minmax(0, 1fr); } .never li:nth-child(2) { border-top: 1px solid var(--line); } }
-
 /* The limit log: dated entries, newest first. */
 .log { padding: clamp(20px, 2.4vw, 28px); }
 .log__entry + .log__entry { margin-top: 24px; padding-top: 24px; border-top: 1px solid var(--line); }

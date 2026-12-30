@@ -9,7 +9,7 @@ export type { ActionStartDiagnosticV1, ActionStartPhaseV1 } from './actionStartD
 import { isDelegatedPresetStartV1 } from '../../auth/restrictedMachineCredentialScope.js';
 import { admitAgentStartV1, readAgentMachineReachRefusalV1, readAgentStartCallerWorkDepthV1, AgentStartSessionCallerV1Schema, type AgentStartRefusalV1, type AgentStartFactsV1, type AgentStartContextV1, type AgentStartRequestV1, type Unresolved } from '../../account/settings/admitAgentStartV1.js';
 import { readMachineReachDenialDetailsV1, SessionAgentSpawnPolicyV1StrictSchema } from '../../account/settings/sessionAgentSpawnPolicyV1.js';
-import { BackendTargetKeyV2InputSchema, PersistedBackendTargetRefV2Schema, buildBackendTargetKeyV2, normalizeBackendTargetKeyV2Input, parseBackendTargetKeyV2, type PersistedBackendTargetRefV2 } from '../../backends/targets/backendTargetRefV2.js';
+import { BackendTargetKeyV2InputSchema, PersistedBackendTargetRefV2Schema, buildBackendTargetKeyV2, normalizeBackendTargetKeyV2Input, parseBackendTargetKeyV2, readBackendTargetKeyV2, type PersistedBackendTargetRefV2 } from '../../backends/targets/backendTargetRefV2.js';
 import { normalizeConnectedServiceSelectionInput } from '../../connect/normalizeConnectedServiceSelectionInput.js';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID, readProviderReasoningEffortSelection } from '../../providers/catalog/reasoningEffort.js';
 import { AgentStartBaselineSelectionErrorV1, resolveAgentStartBaselineSelectionV1 } from './agentStartBaselineSelectionV1.js';
@@ -20,6 +20,7 @@ import { AcpConfigOptionOverridesV1Schema, buildSessionConfigOptionOverridesFrom
 import { capturePresetSecretBindingsV1 } from '../../profiles/secretReferenceOverlayV1.js';
 import { SessionSpawnNewInputV2BaseSchema, SessionSpawnNewInputV2Schema, type SessionSpawnNewActionAuthoringInputV2 } from '../../sessions/creation/sessionSpawnNewInputV2.js';
 import type { AgentBackendInventoryItem } from '../agentBackendInventory.js';
+import { isRecord } from '../../common/records.js';
 import { createActionExecuteFailureError, type ActionExecuteFailure } from '../actionExecutionResult.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
 import { readActionCallerLedSubtreeSessionIds } from './sessionLedSubtree.js';
@@ -29,7 +30,7 @@ import { projectCapturedSessionSpawnModel, readNamedModelOnCallerProvider, selec
 import { resolveExecutionBackendTargetSelectionForValue } from '../resolveActionBackendTargetSelection.js';
 import { TeamCredentialProviderModelSelectionV1Schema } from '../../teams/credentials/resourceV1.js';
 import { findAssignedProviderModelCredentialBinding, readAuthoredSessionModelSelection } from '../../teams/credentials/sessionBindingIntentV1.js';
-import { ExecutionRunIntentSchema, type ExecutionRunIntent } from '../../execution/runs/runPrimitives.js';
+import { readRunConnectedServiceSelectionV1, ExecutionRunIntentSchema, type ExecutionRunIntent } from '../../execution/runs/runPrimitives.js';
 import { executionRunKindForIntent } from '../../execution/runs/startRequest.js';
 import { AgentExecutionTargetV1Schema } from '../../agents/executionTargetV1.js';
 import { projectExecutionRunChildChoiceV1, withExecutionRunStartFailureDetails } from '../../execution/runs/responseSchemas.js';
@@ -38,8 +39,9 @@ import { readRoleEngineSessionModelSelectionV1, readRoleStartKindRefusalV1, role
 import { parseQualifiedPluginContributionKey } from '../../plugins/contributionIdentity.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { ManagedAcquireAgentStartV1Schema } from '../../machines/managed/agentStartV1.js';
-import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1, parseProfileActionRequestV1 } from '../../profiles/profileActionsV1.js';
+import { ProfileOwnerReadResultV1Schema, parseProfileActionRequestV1 } from '../../profiles/profileActionsV1.js';
 import { RoleActionOutputSchemasV1 } from '../../prompts/roles/roleActionsV1.js';
+import { resolveRoleDefinitionV1 } from '../../prompts/roles/resolveRoleSelectionV1.js';
 import { projectAccountRoleActionRefusalV1 } from '../../prompts/roles/accountRoleActions.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import { isUnapprovedWorkForAnotherPersonV1, OTHER_PERSON_MACHINE_REACH_ERROR_V1 } from '../actionRequestAttributionV1.js';
@@ -52,7 +54,7 @@ import { isAgentStartActionV1, readAgentStartActionV1, readAgentMachineDriveActi
 export { isAgentStartActionV1 } from '../agentStartActions.js';
 import { ReviewEngineReviewerSelectionV1Schema, ReviewReviewerSelectionV1Schema, type ReviewReviewerSelectionInputV1, type ReviewStartInput } from '../../reviews/reviewStart.js';
 import { resolveExecutionRunScope, resolveSessionControlTarget } from './sessionScope.js';
-import { openCrewStartDocumentsV1 } from '../../sessions/crews/openCrewStartDocumentsV1.js';
+import { openCrewStartDocumentsV1, type DefaultSubagentsListV1 } from '../../sessions/crews/openCrewStartDocumentsV1.js';
 import type { SessionStartDocumentsV1 } from '../../sessions/creation/projectSessionSpawnStartV1.js';
 import { executeCrewActionV1 } from '../../sessions/crews/executeCrewActionV1.js';
 import { CrewActionOutputSchemasV1 } from '../../sessions/crews/crewActionsV1.js';
@@ -62,6 +64,7 @@ import { prepareSessionStartV1, projectSessionStartPresetV1, type SessionStartRo
 import { readSessionStartConnectedAccountLayersV1 } from '../../sessions/creation/sessionStartConnectedServicesV1.js';
 import { readNonEmptyString } from '../../inputs/inputRecords.js';
 import { SessionCapabilitySelectionAuthoringV1Schema } from '../../reach/sessionCapabilitySelectionV1.js';
+import { requestsSessionGoalStartV1 } from '../../sessions/work/state/sessionWorkStateRpc.js';
 import { resolveManagedSessionDefaults } from '../../teams/managedDefaults.js';
 
 /**
@@ -216,7 +219,7 @@ export async function readSessionStartPresetV1(id: string,
     }
     const response = await deps.profileActionExecute(parseProfileActionRequestV1('launch_profiles.read', { id }), context);
     if (!response.ok) return response;
-    const read = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.read'].safeParse(response.result);
+    const read = ProfileOwnerReadResultV1Schema.safeParse(response.result);
     if (!read.success || read.data.status !== 'present') {
         return actionStartTargetUnavailableV1(context, 'agent_start_context', 'profile_unavailable');
     }
@@ -229,7 +232,10 @@ export async function openSessionStartPresetV1(input: Pick<SessionSpawnNewAction
     const opened = input.profileId ? await readSessionStartPresetV1(input.profileId, deps, context) : undefined;
     if (opened && !opened.ok) return opened;
     const preset = opened?.profile;
-    if (preset?.enabled === false) return actionStartTargetUnavailableV1(context, 'agent_start_context', 'profile_unavailable');
+    if (preset?.enabled === false) {
+        const refusal = actionStartTargetUnavailableV1(context, 'agent_start_context', 'profile_unavailable');
+        return { ...refusal, details: { ...refusal.details, name: preset.name } };
+    }
     const startsAs = preset?.startsAs;
     const roleId = input.roleId ?? (startsAs?.kind === 'role' ? startsAs.roleId : undefined);
     const presetCrewId = !input.roleId && startsAs?.kind === 'crew' ? startsAs.crewId : undefined;
@@ -241,17 +247,27 @@ export async function openSessionStartPresetV1(input: Pick<SessionSpawnNewAction
     return { ok: true as const, preset, roleId, presetCrewId, admittedPresetSecretBindingsV1: captured.admitted };
 }
 
-async function openStartRoleV1(roleId: string, deps: Pick<ActionExecutorDeps, 'roleActionExecute'>,
+export async function openStartRoleV1(roleId: string, deps: Pick<ActionExecutorDeps, 'roleActionExecute'>,
     context: ActionExecutorContext) {
     try {
-        const result = await deps.roleActionExecute?.({ actionId: 'roles.get', input: { roleId }, context });
+        const result = await deps.roleActionExecute?.({ actionId: 'roles.get', input: { roleId }, context, requireOverrides: true });
         const failure = readActionFailureEnvelope(result);
         if (failure) return failure;
         const parsed = RoleActionOutputSchemasV1['roles.get'].safeParse(result);
         if (!parsed.success || !parsed.data.role.enabled) {
-            return { ok: false as const, errorCode: 'role_target_unavailable', error: 'role_target_unavailable', details: { roleId } };
+            return { ok: false as const, errorCode: 'role_target_unavailable', error: 'role_target_unavailable',
+                details: { roleId, ...(parsed.success ? { name: parsed.data.role.name } : {}) } };
         }
-        return { ok: true as const, role: { ...parsed.data.role, roleId: parsed.data.roleId } };
+        const opened = parsed.data;
+        if (!opened.override) return { ok: true as const, role: { ...opened.role, roleId: opened.roleId } };
+        const resolved = resolveRoleDefinitionV1({
+            roleId: opened.roleId,
+            settingsRoles: { [opened.roleId]: opened.role },
+            settingsOverrides: { [opened.roleId]: opened.override },
+        });
+        if (!resolved.ok) return { ok: false as const, errorCode: resolved.refusal.code, error: resolved.refusal.code,
+            details: resolved.refusal };
+        return { ok: true as const, role: resolved.selection };
     } catch (error) {
         const failure = projectAccountRoleActionRefusalV1(error);
         if (failure) return failure;
@@ -325,32 +341,56 @@ export async function prepareSessionStartActionInvocationV1(
     let openedDocuments = documents;
     const refuseDefault = (failure: ActionExecuteFailure) =>
         createActionExecuteFailureError({ ...failure, effectAttempted: false }, context.actionRequestId ?? undefined);
-    const { input: prepared, defaults, defaultSubagentsList } = await prepare(input, context, documents, async managed => {
+    const beginRoster = async (readList: () => Promise<DefaultSubagentsListV1 | undefined>) => {
+        const current = openedContext.admittedSessionRolesV1;
+        const role = openedDocuments?.role;
+        const roles = current?.sessionRoles ?? context.agentStartContext?.roles ?? (role ? { [role.roleId]: role } : {});
+        // Keep a preparation refusal authoritative if the concurrent roster read also fails.
+        try {
+            const defaultList = await readList();
+            if (!defaultList) return undefined;
+            const opened = await openCrewStartDocumentsV1({ kind: 'session', defaultList }, {
+                roles, openRole: id => openStartRoleV1(id, deps, context), ...createCrewStartDocumentPortsV1(deps, context),
+            });
+            if (!opened.ok) {
+                const { kind } = defaultList.source;
+                const failure = kind === 'project' || kind === 'project_personal' ? {
+                    ...opened,
+                    details: { ...(isRecord(opened.details) ? opened.details : {}), source: { kind } },
+                } : opened;
+                return { ok: false as const, error: refuseDefault(failure) };
+            }
+            const snapshot = current ? { ...current, crew: opened.crew } : snapshotSessionRolesAtSpawnV1({
+                leadSessionId: context.defaultSessionId ?? undefined, roleId: role?.roleId,
+                roles, notes: context.sessionRoleConfiguration?.notes, crew: opened.crew,
+            });
+            return { ok: true as const, snapshot };
+        } catch (error) {
+            return { ok: false as const, error };
+        }
+    };
+    let pendingRoster: ReturnType<typeof beginRoster> | undefined;
+    const { input: prepared, defaults } = await prepare(input, context, documents, async managed => {
         if (!input.projectContext || input.profileId || input.roleId || input.crewId || input.crewRowId
             || input.keepRunningAsBot || input.discussionParticipant || documents?.row) return undefined;
-        const presetId = resolveManagedSessionDefaults({ ...managed, agentTargetKey: '' }).startAsPresetId.value;
+        const { value: presetId, source } = resolveManagedSessionDefaults({ ...managed, agentTargetKey: '' }).startAsPresetId;
         if (!presetId) return undefined;
         const projectInput = { ...input, profileId: presetId };
         const opened = await openPersonSessionStartV1(projectInput, deps, context);
         if (!opened.ok) throw refuseDefault(opened);
         openedContext = opened.context;
-        openedDocuments = opened.documents;
-        return { input: projectInput, documents: opened.documents };
+        openedDocuments = { ...opened.documents, presetSource: source === 'personal-project' ? source : 'project' };
+        return { input: projectInput, documents: openedDocuments };
+    }, readList => {
+        const roles = openedContext.admittedSessionRolesV1;
+        if (roles?.crew || roles?.startedCrewRow?.crewName !== undefined) return;
+        pendingRoster = beginRoster(readList);
     });
-    const creationContext = { ...openedContext, sessionCreationDefaults: defaults };
-    const current = creationContext.admittedSessionRolesV1;
-    if (current?.crew || !defaultSubagentsList) return { input: prepared, defaults, context: creationContext };
-    const role = openedDocuments?.role;
-    const roles = current?.sessionRoles ?? context.agentStartContext?.roles ?? (role ? { [role.roleId]: role } : {});
-    const opened = await openCrewStartDocumentsV1({ kind: 'session', defaultList: defaultSubagentsList }, {
-        roles, openRole: id => openStartRoleV1(id, deps, context), ...createCrewStartDocumentPortsV1(deps, context),
-    });
-    if (!opened.ok) throw refuseDefault(opened);
-    const admittedSessionRolesV1 = current ? { ...current, crew: opened.crew } : snapshotSessionRolesAtSpawnV1({
-        leadSessionId: context.defaultSessionId ?? undefined, roleId: role?.roleId,
-        roles, notes: context.sessionRoleConfiguration?.notes, crew: opened.crew,
-    });
-    return { input: prepared, defaults, context: { ...creationContext, admittedSessionRolesV1 } };
+    const roster = await pendingRoster;
+    if (roster && !roster.ok) throw roster.error;
+    return { input: prepared, defaults, context: { ...openedContext, sessionCreationDefaults: defaults,
+        ...(roster ? { admittedSessionRolesV1: roster.snapshot } : {}),
+    } };
 }
 
 /**
@@ -394,6 +434,8 @@ export async function openCrewRunStartV1(
         parent: { sessionId, crew } }, {
         roles: agent?.roles ?? {},
         rolesLeftOut: agent?.rolesLeftOut,
+        readRetainedCrewRunStarts: retainedSessionOnly ? () => context.readRetainedCrewRunStarts?.(context.signal)
+            ?? Promise.resolve(undefined) : undefined,
         isSessionEngine: agent ? engine => isCallerEngineV1(engine, agent.baseline) : undefined,
         openRole: person ? id => openStartRoleV1(id, deps, context) : undefined,
         ...createCrewStartDocumentPortsV1(deps, context),
@@ -401,7 +443,7 @@ export async function openCrewRunStartV1(
     if (!opened.ok) return opened;
     if (!opened.startedCrewRow) return undefined;
     const requestedPresetId = readNonEmptyString(input.presetId ?? input.launchProfileId) ?? undefined;
-    if (retainedSessionOnly && requestedPresetId) {
+    if (retainedSessionOnly && (requestedPresetId || opened.rowPreset && input.secretReferenceOverlay !== undefined)) {
         return { ...actionStartTargetUnavailableV1(context, 'agent_start_context', 'profile_unavailable'), effectAttempted: false };
     }
     // The Preset the start names comes before the row's own setup, as in a Session start; the row keeps its Role.
@@ -428,12 +470,17 @@ export async function openCrewRunStartV1(
         return actionInputIssueFailure({ code: 'invalid_selection', path: ['backendTargetKeys'] });
     }
     const backendTarget = delegateTargets ? readExecutionRunStartTargetV1(delegateTargets[0]) : readAgentStartTargetV1(input.backendTarget);
-    const authoredTarget = backendTarget ? routingFor(buildBackendTargetKeyV2(backendTarget)) : undefined;
-    if ((delegateTargets || input.backendTarget !== undefined) && !authoredTarget) {
+    const keptTarget = opened.retainedPresetAgentTargetKey;
+    const authoredTargetKey = backendTarget ? buildBackendTargetKeyV2(backendTarget) : undefined;
+    const selectedTargetKey = keptTarget ?? authoredTargetKey;
+    const selectedTarget = selectedTargetKey ? routingFor(selectedTargetKey) : undefined;
+    if ((selectedTargetKey && !selectedTarget)
+        || ((delegateTargets || input.backendTarget !== undefined) && (!authoredTargetKey || (keptTarget && authoredTargetKey !== keptTarget)))
+        || (keptTarget && input.runnerAgentTarget !== undefined && readBackendTargetKeyV2(input.runnerAgentTarget) !== keptTarget)) {
         return actionStartTargetUnavailableV1(context, 'agent_start_context', 'selection_unavailable');
     }
     // Naming the Session's own model on its own Agent chooses nothing else, so the row still runs like the Session.
-    const targetKey = authoredTarget?.key ?? attachedRouting?.key;
+    const targetKey = selectedTarget?.key ?? attachedRouting?.key;
     const takesSessionAgent = opened.takesSessionAgent === true && !preset && targetKey === attachedRouting?.key;
     const namesSessionModel = takesSessionAgent && !!agent && targetKey !== undefined && typeof input.modelId === 'string'
         && input.modelSelection === undefined && input.teamCredentialModel === undefined
@@ -445,7 +492,8 @@ export async function openCrewRunStartV1(
     const connectedSetup = authoredCredentials ? undefined
         : readSessionStartConnectedAccountLayersV1(preset?.connectedAccounts, opened.row?.connectedAccounts);
     const selection = prepareSessionStartV1({
-        composer: { target: authoredTarget, capabilitySelection: SessionCapabilitySelectionAuthoringV1Schema.safeParse(input.capabilitySelection).data },
+        composer: { target: selectedTarget,
+            capabilitySelection: SessionCapabilitySelectionAuthoringV1Schema.safeParse(input.capabilitySelection).data },
         preset,
         row: opened.row,
         // The Session's snapshot names its own engine for a Role that names none; the Run host takes that selection whole.
@@ -494,9 +542,10 @@ export async function openCrewRunStartV1(
         && model === undefined && credentials === undefined && !hasAuthoredModel && !authoredCredentials;
     const config = fields.configuration && input.sessionConfigOptionOverrides === undefined && input.configOptions === undefined
         ? buildSessionConfigOptionOverridesFromServerStart(fields.configuration) : undefined;
-    return { ok: true as const, startedCrewRow: opened.startedCrewRow, machineId, preset: named.preset, rowPreset: opened.rowPreset,
+    return { ok: true as const, retainedSessionOnly, startedCrewRow: opened.startedCrewRow, machineId, preset: named.preset, rowPreset: opened.rowPreset,
         role: opened.role, input: {
         ...request, sessionId,
+        ...(keptTarget && input.runnerAgentTarget !== undefined ? { runnerAgentTarget: fields.agentTarget } : {}),
         roleId: opened.role?.roleId,
         ...(actionId === SUBAGENTS_DELEGATE_START_ACTION_ID_V1
             ? { backendTargetKeys: [buildBackendTargetKeyV2(fields.agentTarget)] } : { backendTarget: fields.agentTarget }),
@@ -534,6 +583,14 @@ export function captureRowPresetSecretBindingsV1(preset: AiLaunchProfile | undef
         admittedPresetSecretBindingsV1: preset || !source ? captured.admitted : { ...captured.admitted, presetId: source.id } } };
 }
 
+export function hasConflictingCrewSessionStartV1(
+    input: Pick<SessionSpawnNewActionAuthoringInputV2, 'crewId' | 'crewRowId' | 'roleId' | 'profileId' | 'manager' | 'keepRunningAsBot'>,
+    presetCrewId?: string,
+): boolean {
+    if (input.crewId) return Boolean(input.roleId || input.profileId || input.crewRowId && (input.manager || input.keepRunningAsBot));
+    return presetCrewId !== undefined && input.crewRowId !== undefined;
+}
+
 /** Direct roots prepare under the originating Account before sealing a Machine request. */
 export function openPersonSessionStartV1(input: Parameters<typeof openPersonAgentStartV1>[0],
     deps: Parameters<typeof openPersonAgentStartV1>[1], context: ActionExecutorContext) {
@@ -558,7 +615,7 @@ export async function openPersonAgentStartV1(input: Parameters<typeof openSessio
         const opened = await openSessionStartPresetV1(input, deps, context);
         if (!opened.ok) return opened;
         const { preset, roleId, presetCrewId, admittedPresetSecretBindingsV1 } = opened;
-        if (input.crewId && (input.roleId || input.profileId)) {
+        if (hasConflictingCrewSessionStartV1(input, presetCrewId)) {
             return { ok: false as const, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
         }
         const crewId = input.crewId ?? presetCrewId;
@@ -580,7 +637,8 @@ export async function openPersonAgentStartV1(input: Parameters<typeof openSessio
                 roles: role ? { ...roles, [role.roleId]: role } : roles, crew: roster, startedCrewRow });
             return { ok: true as const, documents: { preset, role, row, crewId,
                 parent: source?.parent && { ...source.parent, modelSelection: crew.takesSessionAgent && source.parent.modelSelection } },
-                context: { ...secret.context, admittedSessionRolesV1 } };
+                context: { ...secret.context, admittedSessionRolesV1,
+                    ...(source?.readCrewLeadMemory ? { readCrewLeadMemory: source.readCrewLeadMemory } : {}) } };
         }
         if (input.crewRowId || input.keepRunningAsBot) {
             return { ok: false as const, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
@@ -627,7 +685,7 @@ export function isAgentStartActionInvocationV1(actionId: string, input: Readonly
             || review.steps?.some(step => step.reviewers.some(reviewer => reviewer.kind !== 'person')) === true;
     }
     return isAgentStartActionV1(actionId)
-        || (actionId === 'session.goal.set' && typeof input.objective === 'string' && input.resumeInactiveWithInitialGoal !== false)
+        || (actionId === 'session.goal.set' && requestsSessionGoalStartV1(input))
         || (actionId === 'machines.managed.acquire' && input.agentStart !== undefined && !('workflowRun' in (input.agentStart as object)));
 }
 /** Action policies that may admit new Agent work, unlike observation and own-Session controls. */
@@ -741,6 +799,7 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
     ok: true;
     requests: readonly AgentStartRequestV1[];
     effectiveInput: Readonly<Record<string, unknown>>;
+    deferredTarget?: true;
 }> | Readonly<{
     ok: false;
     errorCode: 'target_unavailable' | 'invalid_parameters';
@@ -995,9 +1054,12 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
     const intent = actionId === 'execution.run.start' ? ExecutionRunIntentSchema.safeParse(request.intent) : null;
     const roleSuppliesRunTarget = actionId === 'execution.run.start' && selectedInput.backendTarget === undefined
         && typeof request.roleId === 'string';
+    // Workflow projection carries the named Preset to native admission, which opens it as the requester.
+    const presetSuppliesRunTarget = actionId === EXECUTION_RUN_START_ACTION_ID_V1 && selected !== undefined
+        && selectedInput.backendTarget === undefined && readNonEmptyString(request.presetId) !== undefined;
     const requests: AgentStartRequestV1[] = [];
     for (const [index, target] of targets.entries()) {
-        if (!target && !roleSuppliesRunTarget) continue;
+        if (!target && !roleSuppliesRunTarget && !presetSuppliesRunTarget) continue;
         const key = Array.isArray(targetValues) ? targetValues[index] : undefined;
         const connected = typeof key === 'string' && perTargetConnectedServices && typeof perTargetConnectedServices === 'object'
             && !Array.isArray(perTargetConnectedServices) ? Reflect.get(perTargetConnectedServices, key) : undefined;
@@ -1009,11 +1071,11 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
             intent: intent?.success ? intent.data
                 : action.intent ?? 'voice_agent',
             ...(typeof request.roleId === 'string' ? { roleId: request.roleId } : {}),
-            facts: selectedFacts(executionRunStartFactsV1(effective, target ?? undefined, context, baseline)),
+            facts: selectedFacts(executionRunStartFactsV1(effective, target ?? (presetSuppliesRunTarget ? unresolved : undefined), context, baseline)),
             backendTargets: target ? [target] : [],
         });
     }
-    if (!roleSuppliesRunTarget && targets.some(target => !target))
+    if (!roleSuppliesRunTarget && !presetSuppliesRunTarget && targets.some(target => !target))
         return { ok: false, errorCode: 'target_unavailable', knownRequests: requests,
             knownFacts: selectedFacts(executionRunStartFactsV1(startInput, unresolved, context, baseline)),
         };
@@ -1056,7 +1118,7 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
     }
     if (projectedConnectedServices)
         effectiveInput.connectedServicesByBackendTargetKey = projectedConnectedServices;
-    return { ok: true, requests, effectiveInput };
+    return { ok: true, requests, effectiveInput, ...(presetSuppliesRunTarget ? { deferredTarget: true } : {}) };
 }
 function readExecutionRunStartTargetV1(value: unknown): PersistedBackendTargetRefV2 | null {
     if (typeof value !== 'string') return null;
@@ -1095,10 +1157,9 @@ export function executionRunStartFactsV1(input: Readonly<Record<string, unknown>
         : shorthand !== undefined ? shorthandOptions.success
             ? Object.fromEntries(Object.entries(shorthandOptions.data).map(([key, value]) => [key, { value, updatedAtMs: baseline.configuration?.configOptions?.[key]?.updatedAtMs ?? 0 }]))
             : unresolved : undefined;
-    const connected = input.connectedServices === undefined ? undefined : normalizeConnectedServiceSelectionInput(input.connectedServices);
-    const connectedServices = connected && !connected.ok ? unresolved : connected?.bindings;
-    const hasNamedDefault = (Array.isArray(input.connectedServicesDefaultServiceIds) && input.connectedServicesDefaultServiceIds.length > 0)
-        || (connected?.ok === true && connected.defaultServiceIds.length > 0);
+    const connected = readRunConnectedServiceSelectionV1(input);
+    const connectedServices = connected.ok ? connected.bindings : unresolved;
+    const defaultServiceIds = connected.ok ? connected.defaultServiceIds : [];
     const runMachineId = context.executionRunTargetMachineId
         ?? (context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget.machineId : undefined);
     return {
@@ -1113,7 +1174,7 @@ export function executionRunStartFactsV1(input: Readonly<Record<string, unknown>
         ...(configOptions !== undefined ? { configOptions } : {}),
         ...(input.launchProfileId !== undefined ? { profileId: selection(SessionSpawnNewInputV2Schema.shape.profileId._zod.def.innerType, input.launchProfileId) } : {}),
         ...(connectedServices !== undefined ? { connectedServices } : {}),
-        ...(hasNamedDefault ? { requestsConnectedServiceDefaults: true } : {}),
+        ...(defaultServiceIds.length > 0 ? { connectedServicesDefaultServiceIds: defaultServiceIds } : {}),
         ...(input.capabilitySelection !== undefined ? { capabilitySelection: selection(SessionSpawnNewInputV2Schema.shape.capabilitySelection._zod.def.innerType, input.capabilitySelection) } : {}),
         ...(input.transcriptStorage !== undefined ? { transcriptStorage: selection(SessionSpawnNewInputV2Schema.shape.transcriptStorage._zod.def.innerType, input.transcriptStorage) } : {}),
     };
@@ -1198,6 +1259,7 @@ export function admitActionAgentStartV1(context: ActionExecutorContext, request:
     const callerMachineId = context.machineDriveReachCallerMachineId ?? resolved.machineDriveReachCallerMachineId;
     const admission = admitAgentStartV1(policy.data, request, {
         ...resolved, machineDriveReach: context.machineDriveReach ?? resolved.machineDriveReach,
+        ...(context.agentStartWorkCapacityV1 ? { workCapacityV1: context.agentStartWorkCapacityV1 } : {}),
         ...(callerMachineId ? { machineDriveReachCallerMachineId: callerMachineId } : {}),
     });
     if (!admission.ok && admission.refusal.code === 'target_unavailable' && admission.refusal.reason)

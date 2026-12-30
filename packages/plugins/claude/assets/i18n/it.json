@@ -33,6 +33,8 @@
   "settingsAgents.plugins.claude.sessionRetention.invalidSettings": "Correggi il JSON delle impostazioni Claude e riconnetti il computer per riprovare.",
   "settingsAgents.plugins.claude.sessionRetention.permissionDenied": "Consenti l’accesso al file delle impostazioni Claude e riconnetti il computer.",
   "settingsAgents.plugins.claude.sessionRetention.writeFailed": "Impossibile salvare le impostazioni Claude. Controlla l’accesso al file e riconnetti il computer.",
+  "settingsAgents.plugins.claude.sessionRetention.accountRevisionConflict": "Il minimo del tuo account è cambiato. Controlla il valore attuale prima di salvare di nuovo.",
+  "settingsAgents.plugins.claude.sessionRetention.accountWriteFailed": "Impossibile salvare il minimo del tuo account. Riprova.",
   "settingsAgents.plugins.claude.sessionRetention.managedUnreadable": "Impossibile leggere le impostazioni dell’organizzazione. Controlla i permessi in Claude prima di modificare la conservazione.",
   "settingsAgents.plugins.claude.sessionRetention.group": "Gruppo",
   "settingsAgents.plugins.claude.sessionRetention.title": "Conservazione sessioni",

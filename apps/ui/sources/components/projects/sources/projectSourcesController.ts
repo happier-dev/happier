@@ -4,7 +4,7 @@ import { z } from 'zod/mini';
 import {
     ProjectSourcesListOutputV1Schema, ProjectSourcesReadOutputV1Schema, ProjectSourcesCreateActionInputV1Schema,
     ProjectSourcesCreateActionOutputV1Schema, ProjectSourcesCreateInputV1Schema, ProjectSourcesUpdateOutputV1Schema, ProjectSourcesDeleteOutputV1Schema,
-    ProjectSourcesMoveToTeamOutputV1Schema,
+    ProjectSourcesMoveToTeamOutputV1Schema, ProjectSourceMoveDocumentRefusalDetailsV1Schema,
     type ProjectSourceV1, type ProjectSourceListItemV1, type ProjectSourcesCreateInputV1, type ProjectSourcesUpdateInputV1,
     type ProjectSourcesListInputV1, type ProjectSourcesCreateActionInputV1, type ProjectSourceCheckoutLinkV1,
 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -150,7 +150,8 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
     // One interactive create intent uses the incumbent server RetryKey. A lost
     // acknowledgement retains both key and payload; newer typing stays a draft.
     let createIntent: Readonly<{ input: ProjectSourcesCreateActionInputV1; draft: ProjectSourceDraft }> | null = null;
-    let inspectedCreateAbsence = false;
+    /** What the last complete list said about the unconfirmed create. */
+    let inspectedCreate: 'absent' | 'found' | null = null;
     let createRetryConfirmed = false;
     let listRequest: AbortController | null = null;
     let listSettlement: Promise<void> | null = null;
@@ -221,7 +222,7 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
     function forgetCatalog() {
         resetAddress();
         details.clear(); drafts.clear(); draftBases.clear(); conflicts.clear(); uncertainSources.clear();
-        createIntent = null; uncertainDraft = null; createRetryConfirmed = false; inspectedCreateAbsence = false;
+        createIntent = null; uncertainDraft = null; createRetryConfirmed = false; inspectedCreate = null;
         return { rows: [], hasLoaded: false, current: null, canManage: false, draft: null, creationDraft: null, conflict: null, uncertainCreate: false,
             detailStatus: 'refused' as const };
     }
@@ -290,7 +291,7 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
         const code = errorCode(error);
         if (code === 'outcome_unknown') {
             if (sourceId) uncertainSources.add(sourceId);
-            else { uncertainDraft = createIntent?.draft ?? draft ?? null; inspectedCreateAbsence = false; createRetryConfirmed = false; }
+            else { uncertainDraft = createIntent?.draft ?? draft ?? null; inspectedCreate = null; createRetryConfirmed = false; }
         } else if (!sourceId && code !== 'approval_pending') {
             if (!uncertainDraft) createIntent = null;
             createRetryConfirmed = false;
@@ -399,7 +400,7 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
         },
         async load(query = state.query, cursor?: string, audience?: ProjectSourcesListInputV1['audience'], readMode?: 'reuse-retained') {
             if (disposed) return;
-            if (uncertainDraft) { createRetryConfirmed = false; inspectedCreateAbsence = false; publish({ uncertainCreate: true }); }
+            if (uncertainDraft) { createRetryConfirmed = false; inspectedCreate = null; publish({ uncertainCreate: true }); }
             if (readCatalog) {
                 publish({ query, audience });
                 const next = readCatalog(query, audience, sharedWithTeamId, limit);
@@ -433,7 +434,7 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
                     }
                     if (sharedWithTeamId === undefined && uncertainDraft && query === '' && audience === undefined && result.coverage.complete) {
                         const expected = createIdentity(uncertainDraft);
-                        inspectedCreateAbsence = !rows.some((row) => createIdentity(draftOf(row)) === expected);
+                        inspectedCreate = rows.some((row) => createIdentity(draftOf(row)) === expected) ? 'found' : 'absent';
                     }
                     publish({ rows, hasLoaded: true, coverage: result.coverage, catalogQuery: query, catalogAudience: audience,
                         status: 'ready', issue: uncertainDraft ? 'outcome_unknown' : null });
@@ -528,14 +529,18 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
             if (state.selectedId) {
                 draftBases.delete(state.selectedId);
                 controller.acceptCurrentRevision();
-            } else if (!uncertainDraft) createIntent = null;
-            publish({ draft: null, conflict: null, ...(!state.selectedId ? { creationDraft: null } : {}) });
+            } else {
+                // A lost create the list already shows is settled: the next Source starts clean.
+                if (inspectedCreate === 'found') { uncertainDraft = null; inspectedCreate = null; }
+                if (!uncertainDraft) createIntent = null;
+            }
+            publish({ draft: null, conflict: null, ...(!state.selectedId ? { creationDraft: null, uncertainCreate: uncertainDraft !== null } : {}) });
         },
         acceptCurrentRevision() {
             if (state.conflict) acknowledge(state.conflict, state.canManage);
         },
         confirmCreateRetryAfterInspection() {
-            if (sharedWithTeamId !== undefined || !uncertainDraft || !inspectedCreateAbsence || state.status !== 'ready' || !state.coverage.complete || state.catalogQuery !== '' || state.catalogAudience !== undefined) return false;
+            if (sharedWithTeamId !== undefined || !uncertainDraft || inspectedCreate !== 'absent' || state.status !== 'ready' || !state.coverage.complete || state.catalogQuery !== '' || state.catalogAudience !== undefined) return false;
             createRetryConfirmed = true;
             publish({ uncertainCreate: false, issue: null });
             return true;
@@ -574,7 +579,7 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
                     if (state.selectedId === target) publish({ selectedId: result.source.id, draft: retained });
                     if (!current) {
                         createdCheckout = created?.ok ? created.checkout : undefined;
-                        createIntent = null; uncertainDraft = null; inspectedCreateAbsence = false; createRetryConfirmed = false;
+                        createIntent = null; uncertainDraft = null; inspectedCreate = null; createRetryConfirmed = false;
                         publish({ uncertainCreate: false, creationDraft: null });
                     }
                     acknowledge(result.source, result.canManage, !current);
@@ -636,7 +641,12 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
                         uncertainSources.add(current.id);
                         publish({ issue: 'outcome_unknown' });
                     } else if (result.kind !== 'completed') {
-                        publish({ issue: result.kind === 'partial' ? 'move_partial' : 'move_failed', moveFailure: result.failure });
+                        const documents = state.selectedId === current.id && result.failure?.errorCode === 'source_move_documents_unavailable'
+                            ? ProjectSourceMoveDocumentRefusalDetailsV1Schema.safeParse(result.failure.details) : undefined;
+                        publish({ issue: result.kind === 'partial' ? 'move_partial' : 'move_failed', moveFailure: result.failure,
+                            ...(documents?.success ? {
+                                moveDocumentRecipients: documents.data.documentRecipientsAwaitingSignIn.map(recipient => recipient.displayName),
+                            } : {}) });
                     } else if (state.selectedId === current.id && result.documentRecipientsAwaitingSignIn?.length) {
                         publish({ issue: 'move_documents_awaiting_sign_in',
                             moveDocumentRecipients: result.documentRecipientsAwaitingSignIn.map(recipient => recipient.displayName) });
@@ -677,7 +687,7 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
             }
             if (sharedWithTeamId === undefined && uncertainDraft && next.status === 'ready' && next.catalogQuery === '' && next.catalogAudience === undefined && next.coverage.complete) {
                 const expected = createIdentity(uncertainDraft);
-                inspectedCreateAbsence = !next.rows.some(row => createIdentity(draftOf(row)) === expected);
+                inspectedCreate = next.rows.some(row => createIdentity(draftOf(row)) === expected) ? 'found' : 'absent';
             }
             // Complete unfiltered absence is authoritative; paging/filtering is not revocation.
             if (next.status === 'refused' || (sharedWithTeamId === undefined && next.status === 'ready' && next.coverage.complete && next.catalogQuery === '' && !next.catalogAudience)) {

@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 
 import { configuration, reloadConfiguration } from '@/configuration';
 import { hashProcessCommand } from '@/daemon/sessionRegistry';
@@ -22,7 +23,7 @@ import { createRunnerExecutionRunSnapshots } from '@/daemon/agentRuntime/runnerE
 import { resolveRunnerAgentSessionDescriptorForLease } from '@/daemon/spawn/prepareAgentRuntimeSessionBridge';
 import { type AgentRuntimeDaemonServiceResponseV1, AgentRuntimeDaemonServiceRequestV1Schema } from './agentRuntimeDaemonServiceProtocol';
 import { resolveExecutionRunIntentProfileFromCatalog } from '@/agent/executionRuns/profiles/intentRegistry';
-import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
+import { createLocalScmRepositoryFixture, runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 // OS process inspection is the boundary; authority parsing/currentness and
@@ -51,6 +52,7 @@ describe('Runner pinned Execution Run snapshot', () => {
     const runner = { pid: process.pid, processStartTimeMs: 1_717_171_717_000,
       processCommandHash: hashProcessCommand(command), snapshotIdentity: `path:${process.cwd()}` };
     processIdentity.mockResolvedValue({ pid: runner.pid, processStartTimeMs: runner.processStartTimeMs, command });
+    let reviewCwd = repo.rootPath;
     let beforeSnapshotReply: (() => Promise<unknown>) | undefined;
     let refuseAcquisition = false;
     let dropAcquisitionConnection = false;
@@ -81,6 +83,11 @@ describe('Runner pinned Execution Run snapshot', () => {
             if (operation.kind === 'execution_run.provider.prepare_v1') {
               prepared.add(id);
               return { ok: true, result: { kind: 'execution_run.provider.prepared', ok: true,
+                ordinaryNativeHome: repo.rootPath,
+                providerBinding: { connectionId: ProviderConnectionIdSchema.parse('pc_fixture_gateway'),
+                  model: { id: 'gateway', name: 'Gateway' },
+                  upstream: { protocol: 'anthropic', normalizedUrl: 'https://gateway.example', credential: 'none' },
+                  materialization: { v: 1, kind: 'spawnEnv', nativeSignInStandInEnvKeys: ['ANTHROPIC_AUTH_TOKEN'] } },
                 backgroundTaskGeneration: true, environmentOverlay: [{ name: 'FIXTURE_PROVIDER', value: revision, source: 'provider' }],
                 additionalRedactionValues: [] } };
             }
@@ -103,7 +110,7 @@ describe('Runner pinned Execution Run snapshot', () => {
           };
           const result = providerResult() ?? await snapshots.dispatch(parsed, {
             sessionId, runner, retainedAgent,
-            invocationContext: { cwd: repo.rootPath, environment: {}, providerBindingActive: false },
+            invocationContext: { cwd: reviewCwd, environment: {}, providerBindingActive: false },
             trackedSession: { trackingKey: legacyPidSessionTrackingKey(process.pid), pid: process.pid,
               startedBy: 'daemon', happySessionId: sessionId },
             isCurrent: async () => true,
@@ -171,13 +178,33 @@ describe('Runner pinned Execution Run snapshot', () => {
         runId: 'kept-review', backgroundTaskDirect: true, expectedAccountSettingsScopeKey: 'fixture-account',
       });
       const profile = resolveExecutionRunIntentProfileFromCatalog(kept.profileCatalog, 'review');
-      const prepareReviewRound = () => profile.prepareStartParams!({ cwd: repo.rootPath, sessionId,
+      const prepareReviewRound = (intentInput: Record<string, unknown> = { scope: 'changes', changeType: 'uncommitted' }) =>
+        profile.prepareStartParams!({ cwd: reviewCwd, sessionId,
         request: { intent: 'review', sessionId, backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
           instructions: 'Review the latest changes.', permissionMode: 'read_only',
           retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
-          intentInput: { scope: 'changes', changeType: 'uncommitted' } } });
+          intentInput } });
       await writeFile(join(repo.rootPath, repo.trackedPath), 'first round\n');
       await expect(prepareReviewRound()).resolves.toMatchObject({ intentInput: { scmReviewScope: { status: 'supported', selectedPaths: [repo.trackedPath] } } });
+      const unborn = await createTempDir('review-unborn-');
+      try {
+        runScmExecutable(unborn, 'git', ['init', '-b', 'main']);
+        reviewCwd = unborn;
+        await expect(prepareReviewRound({ scope: 'changes', changeType: 'committed' })).rejects.toMatchObject({
+          code: 'scm_status_unavailable',
+          message: 'This repository has no commit yet. Make one commit, then start the Review.',
+        });
+        await expect(prepareReviewRound({ scope: 'repository' })).resolves.toMatchObject({
+          intentInput: { scmReviewScope: { status: 'supported', scope: 'repository' } },
+        });
+        await writeFile(join(unborn, 'pending.txt'), 'first change\n');
+        await expect(prepareReviewRound()).resolves.toMatchObject({
+          intentInput: { scmReviewScope: { status: 'supported', selectedPaths: ['pending.txt'] } },
+        });
+      } finally {
+        reviewCwd = repo.rootPath;
+        await removeTempDir(unborn);
+      }
       const admittedWith = acquisitions.at(-1);
       const acquisitionsBefore = acquisitions.length;
       const old = server;
@@ -212,6 +239,8 @@ describe('Runner pinned Execution Run snapshot', () => {
       await expect(provider.generateBackgroundTaskText!('next question', new AbortController().signal))
         .resolves.toBe('replacement daemon: next question');
       expect(provider.environment).toEqual({ FIXTURE_PROVIDER: 'first daemon' });
+      expect(provider.ordinaryNativeHome).toBe(repo.rootPath);
+      expect(provider.providerBinding?.materialization).toMatchObject({ nativeSignInStandInEnvKeys: ['ANTHROPIC_AUTH_TOKEN'] });
       await prepareReviewRound();
       expect(acquisitions).toHaveLength(acquisitionsBefore + 2);
       if (!provider.cleanupOnExit) throw new Error('Expected the prepared Provider release callback');

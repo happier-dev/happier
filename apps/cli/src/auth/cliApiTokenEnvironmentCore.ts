@@ -7,6 +7,10 @@ const CLI_API_TOKEN_ENVIRONMENT_KEYS = new Set([
   CLI_API_TOKEN_HANDOFF_ENV,
 ]);
 
+export function hasAmbientCliApiTokenEnv(environment: NodeJS.ProcessEnv): boolean {
+  return Object.keys(environment).some(key => CLI_API_TOKEN_ENVIRONMENT_KEYS.has(key.toUpperCase()));
+}
+
 function getEnvironmentValueCaseInsensitive(
   environment: Readonly<Record<string, string | undefined>>,
   name: string,

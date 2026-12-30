@@ -6,7 +6,7 @@ import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { z } from 'zod/mini';
 import { z as zMini } from 'zod/mini';
 
-import { SharedSavedSecretCreateInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { SavedSecretDisplayNameV1Schema, SharedSavedSecretCreateInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { ConnectedAccountMaterializationRequestSchema } from '@happier-dev/protocol/connect/connected-account-purposes';
 import { ConnectedAccountRequestAuthUsesV1Schema } from '@happier-dev/protocol/connect/connected-account-request-auth';
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
@@ -606,6 +606,7 @@ export const RunnerDaemonPluginHttpStreamMetadataV1Schema = lazyZodSchema(() => 
 
 export const RunnerDaemonProviderTransitionPreparationV1Schema = lazyZodSchema(() => z.strictObject({
     handoff: ProviderBindingLaunchHandoffV1Schema,
+    ordinaryNativeHome: z.optional(TextSchema),
     environmentOverlay: asHostProtocolZod(SessionEnvOverlayV1Schema),
     additionalRedactionValues: z.array(TextSchema),
 }));
@@ -620,6 +621,7 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
         ...OptionalWitnessSchema,
         executionRunId: z.optional(BoundedIdSchema),
         executionRunCwd: z.optional(z.string().check(z.minLength(1))),
+        presetAgentCliEnvironment: z.optional(z.record(z.string(), z.string())),
         managedProviderRetention:
             z.optional(RunnerDaemonProviderRetentionV1Schema),
         providerTransition: z.optional(RunnerDaemonProviderTransitionSelectionSchema),
@@ -850,7 +852,7 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
         ...OptionalWitnessSchema,
         id: BoundedIdSchema,
         input: z.strictObject({
-            label: SharedSavedSecretCreateInputV1Schema.shape.displayName,
+            label: SavedSecretDisplayNameV1Schema,
             bytes: Base64Schema,
             audience: z.strictObject({
                 accountGrants: SharedSavedSecretCreateInputV1Schema.shape.accountGrants,
@@ -1418,6 +1420,15 @@ export const RUNNER_DAEMON_PLUGIN_SERVICE_OPERATION_V1_SCHEMAS = [
             code: 'custom', path: ['launch'], message: 'Resolved authorization requires its launch tuple',
         });
     }))),
+    lazyZodSchema(() => z.strictObject({
+        kind: z.literal('plugin_exec.member_review.prepare_v1'),
+        ...OperationBaseSchema,
+        ...OptionalWitnessSchema,
+        cwd: z.string(),
+        runnerAgentTarget: z.optional(AgentExecutionTargetV1Schema),
+        env: z.optional(z.record(StringRecordKeySchema, z.string()).check(z.refine(hasSupportedStringRecordEntryCount))),
+        sessionEnvironmentKeys: z.optional(z.array(StringRecordKeySchema)),
+    })),
     // Open while a launch is being authorized: whether a person still has to answer about the Project's setup steps.
     lazyZodSchema(() => z.strictObject({
         kind: z.literal('plugin_exec.launch.setup_question.open_v1'),
@@ -1628,3 +1639,4 @@ export const RunnerDaemonPluginServiceResultV1Schema =
 export type RunnerDaemonPluginServiceResultV1 = z.infer<
     typeof RunnerDaemonPluginServiceResultV1Schema
 >;
+import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/executionTargetV1';

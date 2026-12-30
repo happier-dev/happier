@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createDeploymentProjectRepositoryChangedRefusalV1, DeploymentFailureRecoveryV1Schema, isDeploymentRepositoryComposeFileMissingV1, projectDeploymentFailureRecoveryV1, projectDeploymentSourceCheckoutRequiredV1, readDeploymentFailureRecoverySentencesV1, readDeploymentFailureRecoveryV1, readDeploymentRefusalRecoveryV1 } from './deploymentFailureRecoveryV1.js';
+import { createDeploymentProjectRepositoryChangedRefusalV1, DEPLOYMENT_RECOVERY_SENTENCES_V1, DeploymentFailureRecoveryV1Schema, isDeploymentRepositoryComposeFileMissingV1, projectDeploymentFailureRecoveryV1, projectDeploymentSourceCheckoutRequiredV1, readDeploymentFailureRecoverySentencesV1, readDeploymentFailureRecoveryV1, readDeploymentRefusalRecoveryV1 } from './deploymentFailureRecoveryV1.js';
 import { DeploymentReceiptFailureV1Schema } from './deploymentReceiptEventsV1.js';
 import { readDeploymentInstallationReplacementRefusalV1 } from './deploymentFailureRecoveryV1.js';
 import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from './deploymentActionIdsV1.js';
@@ -82,6 +82,17 @@ it('names a Compose file that cannot be read from the typed parse cause, not as 
     expect(recovery?.remedy).not.toMatch(/typed/);
     // Any other invalid request keeps the review wording.
     expect(readDeploymentRefusalRecoveryV1('invalid_request', { code: 'invalid_request' })?.remedy).toMatch(/incomplete/);
+});
+
+it('names the sign-in the Home refused, not a build failure or another refusal with the same code', () => {
+    const failureCause = { phase: 'rpc.connect', errorClass: 'RpcError', errorCode: 'invalid-token', httpStatus: 401 };
+    const read = (code: string, cause: typeof failureCause) => readDeploymentRefusalRecoveryV1(code, { code, phase: 'activate', failureCause: cause });
+    expect(read('invalid-token', failureCause)).toMatchObject({
+        remedy: DEPLOYMENT_RECOVERY_SENTENCES_V1.home_sign_in_refused.remedy, remedyIsCause: true, nextAction: { destination: 'deploy' } });
+    // A platform can answer the same word about its own credential: that isn't the person's Home sign-in.
+    expect(read('invalid-token', { ...failureCause, phase: 'deployment.failure' })).toBeNull();
+    expect(readDeploymentRefusalRecoveryV1('native_build_failed', { code: 'native_build_failed', phase: 'build' })?.remedy)
+        .toBe(DEPLOYMENT_RECOVERY_SENTENCES_V1.native_build_failed.remedy);
 });
 
 it('names and opens the Machine whose native Domain setup was refused', () => {
@@ -195,6 +206,9 @@ const reachableFailures = [
     ['repository_required', 'source'],
     ['needs_repository', 'source'],
     ['deployment_build_requires_machine_owner', 'machines'],
+    ['deployment_personal_create_requires_own_machine', 'machines'],
+    ['deployment_create_machine_encryption_unavailable', 'machines'],
+    ['deployment_create_requires_machine_owner_fresh_create', 'machines'],
     ['source_access_denied', 'source'],
     ['source_changed', 'source'],
     ['source_identity_mismatch', 'source'],
@@ -232,6 +246,9 @@ const reachableFailures = [
     ['rollback_image_unavailable', 'history'],
     ['backup_required', 'settings'],
     ['backup_failed', 'settings'],
+    ['vault_quota_exceeded', 'backupSetup'],
+    ['vault_entitlement_required', 'backupSetup'],
+    ['vault_unavailable', 'backupSetup'],
     ['backup_repository_missing', 'backupSetup'],
     ['backup_source_not_running', 'settings'],
     ['backup_integrity_failed', 'settings'],
@@ -356,6 +373,7 @@ describe('deployment failure recovery', () => {
     it.each([
         ['cloudflare_selection_required', 'domains'], ['domain_ingress_required', 'domains'],
         ['activeDomainMembers', 'deploy'], ['servingReleaseVariables', 'deploy'], ['memberCaddyObservation', 'machines'],
+        ['joiningServingReleaseVariables', 'settings'],
         ['publicCaddyObservation', 'machines'], ['edgeCaddyMachine', 'domains'],
         ['privateCaddyListener', 'domains'], ['publicCaddyListener', 'domains'],
         ['sharedTunnelOrigin', 'domains'], ['cloudflarePreparation', 'domains'],

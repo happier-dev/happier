@@ -11,6 +11,9 @@ import { FILESYSTEM_BROWSER_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { ASSET_PACK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+
 
 const machineCalls: Array<Readonly<{ method: string; input: unknown; targetId: string }>> = [];
 // A Machine whose file list has not answered yet (a slow or busy daemon).
@@ -30,10 +33,15 @@ const workspaceFiles = await createExternalActionAccountHttpBoundary({
     },
 });
 const { installSessionPaneRuntimeTestHarness } = await import('@/components/sessions/panes/sessionPaneRuntimeTestHarness');
+const expressionArtifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
 const runtime = installSessionPaneRuntimeTestHarness({
     credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }) },
-    request: async (url, init) => await workspaceFiles.handle(new URL(String(url)), init)
-        ?? createPlainMachineReadHttpResponseFixture(new URL(String(url)).pathname, init, 'account-a'),
+    request: async (url, init) => {
+        const address = new URL(String(url));
+        return await workspaceFiles.handle(address, init)
+            ?? await expressionArtifacts.handle(address.pathname + address.search, init)
+            ?? createPlainMachineReadHttpResponseFixture(address.pathname, init, 'account-a');
+    },
     rpc: async (method, input, targetId) => {
     machineCalls.push({ method, input, targetId });
     return {};
@@ -49,6 +57,48 @@ async function renderScreen(element: React.ReactElement) {
 }
 
 describe('ScopedAuthoringComposer', () => {
+    it('offers only expressions the Workflow prompt can insert, while attachment-capable composers can attach pack items', async () => {
+        const packId = '11111111-1111-4111-8111-000000010001';
+        expressionArtifacts.replaceStoredRow(createPlainArtifactHttpFixture({
+            id: packId, isDecrypted: true, title: 'Ship', rawHeader: { kind: ASSET_PACK_ARTIFACT_KIND_V1, title: 'Ship' },
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+            body: JSON.stringify({ kind: 'asset', itemType: 'emoji', version: '2', items: [
+                { id: 'shipit', label: 'shipit', mediaType: 'image/png', contentBase64: 'Z2lm' },
+            ] }),
+        }, 'account-a'));
+        const { createWorkflowAuthoringComposerCustody } = await import('./authoringComposerCustody');
+        const { resolveActiveSuggestionsHandler } = await import('@/components/autocomplete/useActiveSuggestions');
+        const { getSuggestions } = await import('@/components/autocomplete/suggestions');
+        const { findActiveWord } = await import('@/components/autocomplete/findActiveWord');
+        const { resolveComposerSuggestionKind } = await import('@/components/autocomplete/composerSuggestionKinds');
+        const screen = await renderScreen(<ScopedAuthoringComposer
+            custody={createWorkflowAuthoringComposerCustody('workflow-expression-results').entryFor('review')}
+            scope={{ kind: 'machine', machineId: null, serverId: runtime.serverId }}
+            document={{ text: ':ship', references: [], attachments: [] }} attachmentsEnabled
+            placeholder="Describe the step" />);
+        const composer = screen.findByType<typeof AgentInput>(AgentInput).props;
+        const signal = new AbortController().signal;
+        const pack = (await getSuggestions(null, ':ship', { kinds: ['expression'], signal }))
+            .find((row) => row.text === ':shipit:');
+        expect(pack?.expressionRef).toMatchObject({ packId, assetId: 'shipit' });
+        if (!pack) throw new Error('Expected the installed pack expression');
+        const rows = await resolveActiveSuggestionsHandler(composer.autocompleteSuggestions, ':ship')(':ship', signal, () => {});
+        expect(rows.map((row) => row.text)).toContain('🚢');
+        expect(rows.map((row) => row.text)).not.toContain(':shipit:');
+
+        const onExpressionAttachment = vi.fn();
+        const inputText = ':shipit: draft';
+        const selection = { start: 5, end: 5 };
+        await expect(resolveComposerSuggestionKind('expression')?.applySelection?.({
+            suggestion: pack,
+            inputText,
+            selection,
+            activeWord: findActiveWord(inputText, selection, ['expression']) ?? null,
+            onExpressionAttachment,
+        })).resolves.toMatchObject({ handled: true, text: ' draft' });
+        expect(onExpressionAttachment).toHaveBeenCalledOnce();
+    });
+
     it('offers host-owned references without a Machine or a daemon reference catalog', async () => {
         const custody = (await import('@/components/sessions/authoring/authoringComposerCustody'))
             .createWorkflowAuthoringComposerCustody('workflow-local-results').entryFor('review');
@@ -191,6 +241,44 @@ describe('ScopedAuthoringComposer', () => {
         expect(readComposerPresentationSnapshot(composerRef)).toMatchObject({
             references: [{ start: secondStart, end: secondStart + '@issue'.length }],
             attachments: [{ content: stagedAttachment.content }],
+        });
+    });
+
+    it('retains the bound chip between two Workflow edits until a typed edit crosses its token', async () => {
+        const custody = (await import('@/components/sessions/authoring/authoringComposerCustody'))
+            .createWorkflowAuthoringComposerCustody('workflow-edits').entryFor('review');
+        const reference = { kind: 'partner.reference', ref: 'partner:issue-42', token: '@issue', label: 'Issue #42' };
+        const screen = await renderScreen(<ScopedAuthoringComposer
+            custody={custody}
+            scope={{ kind: 'session', sessionId: 's1', serverId: runtime.serverId }}
+            document={{ text: 'Read @issue now', references: [reference], attachments: [] }}
+            attachmentsEnabled
+            onChangeDocument={() => {}}
+            placeholder="Describe the step"
+        />);
+        const initial = readComposerPresentationSnapshot(custody.ref);
+        if (!initial) throw new Error('Expected mounted Workflow composer target');
+        const boundReference = { ...reference, start: 5, end: 11 };
+        expect(initial.references).toEqual([boundReference]);
+
+        await act(async () => {
+            expect(applyComposerPresentationTransaction({
+                ref: custody.ref,
+                transaction: { expectedRevision: initial.revision, operations: [
+                    { kind: 'text.replaceRange', range: { start: 0, end: 4 }, text: 'Open' },
+                    { kind: 'text.replaceRange', range: { start: 12, end: 15 }, text: 'too' },
+                ] },
+            })).toEqual({ status: 'applied', revision: initial.revision + 1 });
+        });
+        expect(readComposerPresentationSnapshot(custody.ref)).toMatchObject({
+            revision: initial.revision + 1, text: 'Open @issue too', references: [boundReference],
+        });
+
+        await act(async () => {
+            screen.findByType<typeof AgentInput>(AgentInput).props.onChangeText?.('Open @other too');
+        });
+        expect(readComposerPresentationSnapshot(custody.ref)).toMatchObject({
+            revision: initial.revision + 2, text: 'Open @other too', references: [],
         });
     });
 

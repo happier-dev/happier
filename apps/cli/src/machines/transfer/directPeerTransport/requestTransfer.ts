@@ -803,7 +803,7 @@ export async function requestDirectPeerTransferToFile(params: Readonly<{
 }>): Promise<TransferPayloadFileResult> {
   params.signal?.throwIfAborted();
   const admitted = params.envelope?.format === 'finite_manifest_v1' ? params.envelope.admission : undefined;
-  const envelope = bindTransferEnvelope(admitted, params.envelope?.format);
+  const envelope = bindTransferEnvelope(admitted);
   if (envelope.format === 'unavailable') throw machineCarrierUnavailableError();
   let receivedBytes = 0;
   let sink = await createTransferPayloadFileSink({

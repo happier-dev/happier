@@ -42,7 +42,7 @@ const POSTHOG_KEY = process.env.NEXT_PUBLIC_POSTHOG_KEY ?? '';
 
 let client: PostHog | null = null;
 let started = false;
-let loading = false;
+let pendingStart: Promise<void> | undefined;
 
 export type AnalyticsStatus =
     | 'loading'
@@ -86,12 +86,12 @@ function browserRefuses(): boolean {
     return nav.globalPrivacyControl === true;
 }
 
-/** Reads the visitor's stored refusal. Storage failures mean "not opted out". */
+/** Reads the visitor's stored refusal, keeping a refusal in this tab when storage fails. */
 export function readOptOut(): boolean {
     try {
         return window.localStorage.getItem(OPT_OUT_STORAGE_KEY) === 'off';
     } catch {
-        return false;
+        return status === 'opted-out';
     }
 }
 
@@ -121,43 +121,66 @@ export function optOut(): void {
     setAnalyticsStatus('opted-out');
 }
 
+function reconcileCaptureChoice(): void {
+    const blocked = captureBlockStatus();
+    if (blocked) {
+        if (status !== blocked) {
+            client?.set_config({ before_send: () => null });
+            setAnalyticsStatus(blocked);
+        }
+    } else if (client && started) {
+        if (status !== 'active') {
+            client.set_config({ before_send: undefined });
+            setAnalyticsStatus('active');
+        }
+    } else {
+        void start();
+    }
+}
+
+function onStoredChoiceChanged(event: StorageEvent): void {
+    if (event.key === OPT_OUT_STORAGE_KEY || event.key === null) reconcileCaptureChoice();
+}
+
+function onPageRestored(event: PageTransitionEvent): void {
+    if (event.persisted) reconcileCaptureChoice();
+}
+
 export function optIn(): void {
     try {
         window.localStorage.removeItem(OPT_OUT_STORAGE_KEY);
     } catch {
         /* ignore */
     }
-    if (browserRefuses()) {
-        setAnalyticsStatus('browser-refused');
-        return;
-    }
-    if (client && started) {
-        client.set_config({ before_send: undefined });
-        setAnalyticsStatus('active');
-        return;
-    }
-    setAnalyticsStatus('loading');
-    void start();
+    // An explicit choice can replace the in-memory refusal if storage is unavailable.
+    if (status === 'opted-out') setAnalyticsStatus('loading');
+    reconcileCaptureChoice();
 }
 
 /** Boots PostHog once, lazily. Safe to call on every navigation. */
-export async function start(): Promise<void> {
-    if (started || loading || typeof window === 'undefined') return;
+export function start(): Promise<void> {
+    if (pendingStart) return pendingStart;
+    if (started || typeof window === 'undefined') return Promise.resolve();
+    window.addEventListener('storage', onStoredChoiceChanged);
+    window.addEventListener('pageshow', onPageRestored);
     const blocked = captureBlockStatus();
     if (blocked) {
         setAnalyticsStatus(blocked);
-        return;
+        return Promise.resolve();
     }
     if (!POSTHOG_KEY) {
         setAnalyticsStatus('unavailable');
         console.error('[analytics] NEXT_PUBLIC_POSTHOG_KEY is not set — docs analytics are unavailable.');
-        return;
+        return Promise.resolve();
     }
+    pendingStart = initialize().finally(() => { pendingStart = undefined; });
     setAnalyticsStatus('loading');
-    loading = true;
+    return pendingStart;
+}
+
+async function initialize(): Promise<void> {
     try {
         const { default: posthog } = await import('posthog-js');
-        loading = false;
         // The visitor may have opted out while the chunk was loading.
         const delayedBlock = captureBlockStatus();
         if (delayedBlock) {
@@ -203,7 +226,6 @@ export async function start(): Promise<void> {
         started = true;
         setAnalyticsStatus('active');
     } catch (error: unknown) {
-        loading = false;
         setAnalyticsStatus('unavailable');
         console.error('[analytics] failed to load PostHog', error);
     }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { createSessionSurfaceNoteDocumentV1 } from '@happier-dev/protocol/sessions/board';
+import { createSessionSurfaceNoteDocumentV1, SessionSurfaceItemV1Schema } from '@happier-dev/protocol/sessions/board';
 
 import type { SessionBoardItemProjection } from '@/sync/domains/session/board';
 
@@ -87,6 +87,25 @@ describe('mobile Board loaded-snapshot filtering', () => {
             itemsById: items,
             query: 'DATABASE',
         })).toEqual(['notes']);
+    });
+
+    it('finds literal null in a note and skips unrelated declarative content', () => {
+        const card: SessionBoardItemProjection = {
+            itemId: 'dashboard',
+            revision: 'rev-dashboard',
+            state: { kind: 'ready', item: SessionSurfaceItemV1Schema.parse({
+                v: 1, title: 'Dashboard', frame: 'card', height: { mode: 'auto', fallback: 'regular' },
+                source: { kind: 'declarative', document: { version: 1, root: {
+                    kind: 'stack', children: [{ kind: 'markdown', text: 'Recent activity' }],
+                } } },
+            }) },
+        };
+        const literal = note('literal', 'Query results', 'The database returned null.');
+        expect(filterSessionBoardItemIds({
+            orderedItemIds: [card.itemId, literal.itemId],
+            itemsById: new Map([[card.itemId, card], [literal.itemId, literal]]),
+            query: 'null',
+        })).toEqual(['literal']);
     });
 
     it('filters Recovered independently without dropping or reordering its loaded inventory', () => {

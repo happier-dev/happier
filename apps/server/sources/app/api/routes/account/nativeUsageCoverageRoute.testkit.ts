@@ -11,6 +11,10 @@ import { decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_M
 import { readUsageStreak } from '@happier-dev/protocol/usage/usageActivitySummary';
 import { evaluateUsageCoach } from '@happier-dev/protocol/usage/coach/evaluateUsageCoach';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
+import { noteUsageWritten } from '@/app/usage/counted/noteUsageWritten';
+import { settleUsageCount } from '@/app/usage/counted/usageCount';
+import { finishUsageCountDiscovery } from '@/app/usage/counted/usageCount.testkit';
+import { usageCountEventIdentitySelect } from '@/app/usage/counted/usageCountedSubject';
 import { db } from '@/storage/db';
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 import { withAuthenticatedTestApp } from '../../testkit/sqliteFastify';
@@ -33,6 +37,7 @@ export function registerNativeUsageCoverageRouteTests() {
         read(sessionIds?: string[]): Promise<ReturnType<typeof UsageAnalyticsQueryResponseSchema.parse>>;
         removeRange(startMs: number, endMs: number): Promise<number>;
     }) => Promise<void>) {
+        await finishUsageCountDiscovery();
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const machineId = randomUUID();
         try {
@@ -65,6 +70,7 @@ export function registerNativeUsageCoverageRouteTests() {
                         expect(await inTx(tx => revokeMachineInTx(tx, { accountId: account.id, machineId }))).toMatchObject({ ok: true });
                     },
                     async read(sessionIds) {
+                        await settleUsageCount(account.id);
                         const reply = await post('/v2/usage/query', { dateRange: { startMs: day, endMs: nextDay - 1 },
                             granularity: 'day', includeSeries: true, includeInsights: true, ...(sessionIds ? { filters: { sessionIds } } : {}) });
                         expect(reply.statusCode, reply.body).toBe(200);
@@ -160,7 +166,8 @@ export function registerNativeUsageCoverageRouteTests() {
             const complete = await read();
             expect(complete.totals.tokens.total).toBe(10);
             expect(readUsageStreak(complete.insights?.longestStreakDays, complete.coverage)).toMatchObject({ days: 1, bound: 'exact' });
-            expect(contextGrowth(complete)).toBe('no_finding');
+            // Source coverage is complete, but these tokens have no Session to judge.
+            expect(contextGrowth(complete)).toBe('insufficient_evidence');
 
             expect(await removeRange(day + 11, day + 11)).toBe(0);
             expect(await incomplete(), 'a date range that removed no events must preserve source completion').toBe(false);
@@ -227,8 +234,15 @@ export function registerNativeUsageCoverageRouteTests() {
             await send([first], { sequence: 1, status: 'partial' });
             await send([event('later-page', nextDay + 10, nextDay + 10, true)], { sequence: 2, status: 'complete' });
             // The test varies captured Session membership, not link admission.
-            expect(await db.usageEvent.updateMany({ where: { accountId, externalKey: first.externalKey },
-                data: { sessionId: session.id } })).toEqual({ count: 1 });
+            await inTx(async tx => {
+                const previous = await tx.usageEvent.findFirstOrThrow({
+                    where: { accountId, externalKey: first.externalKey }, select: usageCountEventIdentitySelect,
+                });
+                const updated = await tx.usageEvent.update({
+                    where: { id: previous.id }, data: { sessionId: session.id }, select: usageCountEventIdentitySelect,
+                });
+                await noteUsageWritten(tx, accountId, [previous, updated]);
+            });
 
             const readMeasuringFacts = async (sessionId: string) => {
                 let facts = 0;
@@ -236,8 +250,7 @@ export function registerNativeUsageCoverageRouteTests() {
                     if (!Array.isArray(rows)) return;
                     if (request.model === 'UsageAccountingProjection' && request.action === 'findMany') facts += rows.length;
                     if (request.action === 'queryRaw') for (const row of rows) {
-                        if (row && typeof row === 'object' && typeof row.payload === 'string'
-                            && row.payload.startsWith('["native_coverage",')) facts++;
+                        if (row && typeof row === 'object' && Object.hasOwn(row, 'nativeComplete')) facts++;
                     }
                 } });
                 try { return { result: await read([sessionId]), facts }; } finally { stop(); }

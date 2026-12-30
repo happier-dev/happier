@@ -63,11 +63,12 @@ export function resolveSessionSwitcherRecentPool(params: Readonly<{
     currentKey: string | null;
     mruSessionKeys: readonly string[];
     openTabs: readonly SessionSwitcherOpenTab[];
+    includeSingleOpenTab?: boolean;
 }>): SessionSwitcherEntry[] {
     const mru = params.currentKey && !params.mruSessionKeys.includes(params.currentKey)
         ? [params.currentKey, ...params.mruSessionKeys]
         : [...params.mruSessionKeys];
-    const tabs = params.openTabs.length >= MINIMUM_OPEN_TABS ? params.openTabs : [];
+    const tabs = params.includeSingleOpenTab || params.openTabs.length >= MINIMUM_OPEN_TABS ? params.openTabs : [];
     const rank = (tab: SessionSwitcherOpenTab) => {
         const index = tab.sessionKey ? mru.indexOf(tab.sessionKey) : -1;
         return index < 0 ? Number.POSITIVE_INFINITY : index;

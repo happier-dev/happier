@@ -1,3 +1,5 @@
+import type { PendingPermissionModeCycle } from './permissionMode.js';
+
 import type {
   RuntimeConfigApplyOutcome,
   RuntimeConfigChangeOutcome,
@@ -27,17 +29,35 @@ export type ControlAttemptResult =
       reason?: string | undefined;
     }>
   | Readonly<{ kind: 'already_effective'; effective?: RuntimeConfigOutcomeScalar | undefined }>
-  | Readonly<{ kind: 'scheduled'; timing: ControlScheduleTiming; reason?: string | undefined }>
+  | Readonly<{
+      kind: 'scheduled';
+      timing: ControlScheduleTiming;
+      reason?: string | undefined;
+      modeCycle?: PendingPermissionModeCycle | undefined;
+    }>
   | Readonly<{ kind: 'unreachable'; reason: string }>
   | Readonly<{ kind: 'requires_restart'; reason?: string | undefined }>
   | Readonly<{ kind: 'unsupported'; reason?: string | undefined }>
-  | Readonly<{ kind: 'failed'; reason: string }>;
+  | Readonly<{
+      kind: 'failed';
+      reason: string;
+      failureCause?: RuntimeConfigChangeOutcome['failureCause'];
+    }>;
 
 export function isControlWaitingForUserDraft(result: Readonly<{
   timing?: RuntimeConfigOutcomeTimingV1 | undefined;
   reason?: string | undefined;
 }>): boolean {
   return result.timing === 'queued_until_safe_window' && result.reason === 'user_draft';
+}
+
+export function isModeControlKey(key: RuntimeConfigOutcomeChangeKeyV1): boolean {
+  return key === 'permissionMode' || key === 'sessionMode';
+}
+
+export function isModeWaitingForReadiness(change: RuntimeConfigChangeOutcome): boolean {
+  return isModeControlKey(change.key)
+    && change.status === 'applied' && change.timing === 'queued_until_safe_window';
 }
 
 const PUBLIC_STATUSES: ReadonlySet<RuntimeConfigOutcomeStatusV1> = new Set([
@@ -75,7 +95,8 @@ export function controlResultToChangeOutcome(params: Readonly<{
     case 'unsupported':
       return { ...base, status: 'unsupported', reason: result.reason };
     case 'failed':
-      return { ...base, status: 'failed', reason: result.reason };
+      return { ...base, status: 'failed', reason: result.reason,
+        ...(result.failureCause !== undefined ? { failureCause: result.failureCause } : {}) };
   }
 }
 

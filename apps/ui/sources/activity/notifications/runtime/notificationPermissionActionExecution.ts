@@ -1,9 +1,9 @@
 import { isNotificationQuestionAnswerAction } from '@happier-dev/protocol/push/notificationQuestionActions';
-import { buildSessionUserActionAnswerMap } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import { buildSessionUserActionAnswerMap, SessionQuestionRequestCreatedAtSchema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { parseNotificationTap, type ParsedNotificationTap } from '../notificationRouting';
 import { resolveNotificationSavedHome } from '../resolveNotificationSavedHome';
-import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { isNotificationExecutionAction, markNotificationResponseHandled,
@@ -27,6 +27,11 @@ export async function executeNotificationPermissionAction(parsed: ParsedNotifica
     const { sessionId, requestId, turnId, decision } = command.payload;
     if (typeof sessionId !== 'string' || !sessionId.trim() || typeof requestId !== 'string' || !requestId.trim()
         || typeof turnId !== 'string' || !turnId.trim()) return { status: 'not_sent' };
+    const stamp = command.payload.requestCreatedAt === undefined
+        ? { success: true as const, data: undefined }
+        : SessionQuestionRequestCreatedAtSchema.safeParse(command.payload.requestCreatedAt);
+    if (!stamp.success) return { status: 'not_sent' };
+    const occurrence = { id: requestId, turnId, ...(stamp.data === undefined ? {} : { requestCreatedAt: stamp.data }) };
     const answers = question ? buildSessionUserActionAnswerMap(command.payload.answers) : null;
     if (question ? !parsed.accountId?.trim() || !answers || Object.keys(answers).length === 0
         : decision !== 'allow' && decision !== 'deny') return { status: 'not_sent' };
@@ -42,7 +47,7 @@ export async function executeNotificationPermissionAction(parsed: ParsedNotifica
         || parsed.accountId && parsed.accountId !== binding.scope.accountId) return { status: 'not_sent' };
     context.onTargetResolved(binding.scope);
     const key = JSON.stringify([binding.scope.serverId, binding.scope.accountId, sessionId, turnId, requestId,
-        question ? 'question' : 'permission']);
+        question ? 'question' : 'permission', stamp.data]);
     const action = question ? JSON.stringify(Object.entries(answers!).sort(([a], [b]) => a.localeCompare(b))) : String(decision);
     const pending = responses.get(key);
     if (pending) return pending.action === action ? pending.promise : { status: 'conflict' };
@@ -68,8 +73,10 @@ export async function executeNotificationPermissionAction(parsed: ParsedNotifica
                     const target = { scope: binding.scope, networkMode: 'background-task' as const,
                         signal: context.signal, onIssued, ...(retainNativeAnswer ? { retainNativeAnswer } : {}) };
                     return question
-                        ? sessionRespondToUserAction(sessionId, { id: requestId, turnId, approved: true, answers: answers! }, target)
-                        : sessionRespondToPermissionWithServerAccountScope(sessionId, { id: requestId, turnId,
+                        ? sessionRespondToUserAction(sessionId, { ...occurrence, approved: true, answers: answers! }, {
+                            ...target, workEventLifetime: captureServerCredentialAccountScopeLifetime(binding),
+                        })
+                        : sessionRespondToPermissionWithServerAccountScope(sessionId, { ...occurrence,
                             approved: decision === 'allow', decision: decision === 'allow' ? 'approved' : 'denied' }, target);
                 };
                 try { await deliver(retain ? true : undefined); }
@@ -80,6 +87,7 @@ export async function executeNotificationPermissionAction(parsed: ParsedNotifica
             })(), aborted]);
             if (!issued) return { status: 'not_sent' };
             return { status: 'confirmed', settlement: { ...binding.scope, sessionId, turnId, requestId,
+                ...(stamp.data === undefined ? {} : { requestCreatedAt: stamp.data }),
                 kind: question ? 'user_action' : 'permission' } };
         } catch (error) {
             return { status: !issued ? 'not_sent' : readRpcErrorCode(error)?.startsWith('permission_') ? 'rejected' : 'unconfirmed' };

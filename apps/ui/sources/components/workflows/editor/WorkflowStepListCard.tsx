@@ -16,7 +16,7 @@ import {
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { t } from '@/text';
 
-import { WORKFLOW_BLOCK_KIND_GLYPH } from '../presentation/workflowBlockKindGlyph';
+import { WORKFLOW_BLOCK_KIND_GLYPH, workflowBlockGlyph } from '../presentation/workflowBlockKindGlyph';
 import { WorkflowBlockActionsMenu, type WorkflowBlockAction } from './WorkflowBlockActionsMenu';
 import { WorkflowBlockConditionContext } from './WorkflowBlockHeading';
 import { resolveWorkflowStepAgentId, useWorkflowStepEngineSummary, WorkflowRetryPill } from './WorkflowBlockSummary';
@@ -83,7 +83,7 @@ export function WorkflowStepListCard(props: Readonly<{
             <WorkflowStepAgentMark step={block} draft={props.draft} stepPresentation={props.stepPresentation} authoringFacts={props.authoringFacts} />
           ) : (
             <View style={workflowEditorStyles.stepCardMark} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-              <Icon name={WORKFLOW_BLOCK_KIND_GLYPH[block.kind]} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
+              <Icon name={workflowBlockGlyph(block)} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
             </View>
           )}
           <View style={workflowEditorStyles.stepCardWords}>
@@ -135,6 +135,7 @@ function WorkflowStepEngineLine(props: StepFacts & Readonly<{ testID: string }>)
     step: props.step,
     defaults: props.draft?.defaults ?? props.stepPresentation?.defaults ?? {},
     workflowRoles: props.draft?.roles ?? props.stepPresentation?.roles,
+    workflowInputs: props.draft?.inputs ?? props.stepPresentation?.inputs,
     ...(props.authoringFacts === undefined ? {} : { authoringFacts: props.authoringFacts }),
   });
   return <Text testID={props.testID} numberOfLines={1} style={workflowEditorStyles.metaText}>{engine}</Text>;

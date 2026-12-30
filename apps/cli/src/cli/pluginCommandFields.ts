@@ -1,4 +1,4 @@
-import { PluginCommandActionInputRegistry, PLUGIN_COMMAND_INPUT_JSON_ALIASES, PluginCommandActionInputContract, normalizePluginCommandActionInputTokens, readActionInputJsonSchema, readActionInputHints, resolvePluginCommandActionInputContract } from './pluginCommandInputContract';
+import { PluginCommandActionInputRegistry, PLUGIN_COMMAND_INPUT_JSON_ALIASES, PLUGIN_COMMAND_INPUT_JSON_LEGACY_FLAG, PluginCommandActionInputContract, normalizePluginCommandActionInputTokens, readActionInputJsonSchema, readActionInputHints, resolvePluginCommandActionInputContract } from './pluginCommandInputContract';
 export { PLUGIN_COMMAND_INPUT_JSON_ALIASES, normalizePluginCommandActionInputTokens, resolvePluginCommandActionInputContract } from './pluginCommandInputContract';
 export type { PluginCommandActionInputRegistry, PluginCommandActionInputContract } from './pluginCommandInputContract';
 import { type ActionInputHints, type JsonSchemaObject } from '@happier-dev/protocol';
@@ -75,19 +75,15 @@ export function resolvePluginCommandCompletionCandidates(params: Readonly<{
   }));
   // `--input` is the installed plugin-command compatibility spelling for the
   // canonical parser's `--input-json`. It remains an adapter, not Action input.
-  const usedWholeInput = actionCommitted.some((token) => (
-    token === '--input'
-    || token.startsWith('--input=')
-    || token === '--input-json'
-    || token.startsWith('--input-json=')
-  ));
+  const usedWholeInput = actionCommitted.some((token) =>
+    PLUGIN_COMMAND_INPUT_JSON_ALIASES.some((flag) => token === flag || token.startsWith(`${flag}=`)));
   if (
     !actionCommitted.includes('--')
     && !usedWholeInput
-    && '--input'.startsWith(params.prefix)
+    && PLUGIN_COMMAND_INPUT_JSON_LEGACY_FLAG.startsWith(params.prefix)
     && (params.prefix === '' || params.prefix.startsWith('-'))
   ) {
-    candidates.add('--input');
+    candidates.add(PLUGIN_COMMAND_INPUT_JSON_LEGACY_FLAG);
   }
   return Object.freeze([...candidates].sort());
 }

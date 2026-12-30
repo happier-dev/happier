@@ -95,7 +95,6 @@ for (const pinServerPort of [true, false]) test(`background start waits for read
   const fixture = await createStartableRuntimeSnapshotFixture(t, {
     stackName: 'runtime-detached-owner',
     serverReadyDelayMs: 4_000,
-    listenerDiscoveryMode: 'delayed-group-proof',
   });
   if (!pinServerPort) {
     const envPath = join(fixture.stackDir, 'env');
@@ -120,7 +119,6 @@ for (const pinServerPort of [true, false]) test(`background start waits for read
     HAPPIER_STACK_STACK: fixture.stackName,
     HAPPIER_STACK_ENV_FILE: join(fixture.stackDir, 'env'),
     HAPPIER_TEST_BACKGROUND_START_ARGS: JSON.stringify(startArgs),
-    ...fixture.listenerDiscoveryEnv,
   };
   await writeFile(executorPath, `
 import { spawnSync } from 'node:child_process';

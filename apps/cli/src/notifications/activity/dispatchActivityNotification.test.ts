@@ -1261,6 +1261,24 @@ describe('dispatchActivityNotificationAsync', () => {
     expect(sendToAllDevicesAsync).not.toHaveBeenCalled();
   });
 
+  it('delivers the metric phone notification when a chosen webhook cannot sign', async () => {
+    const sendToAllDevicesAsync = vi.fn(async () => true);
+    const onChannelNotReached = vi.fn();
+    const settings = accountSettingsParse({ attentionDeliveryPolicyV1: { v: 1, channels: { webhook: { enabled: true } } } });
+    const phone = NotificationChannelRecordV1Schema.parse({ v: 1, kind: 'expo_push', id: 'builtin:expo_push', topics: {} });
+    const webhook = NotificationChannelRecordV1Schema.parse({ v: 1, kind: 'webhook', id: 'missing-signer',
+      url: 'https://hooks.example.test/happier', signingSecretRef: 'happier:shared-secret:v1:missing', topics: {} });
+    await expect(dispatchActivityNotification({
+      settings, notificationChannelCatalog: { status: 'ready', revision: 1, channels: [phone, webhook], diagnostics: [] },
+      savedSecretMaterializer: createSavedSecretMaterializerV1({ accountSettings: {}, settingsSecretsReadKeys: [], resources: [],
+        resourceCatalogState: 'ready' }),
+      expoPushSender: { sendToAllDevicesAsync }, pluginNotifications: null, onChannelNotReached,
+      event: { topic: 'notify_me', message: 'A new reading' }, channels: [webhook.id, phone.id],
+    }, 'continue')).resolves.toEqual({ attemptedChannels: 2, deliveredChannels: 1 });
+    expect(sendToAllDevicesAsync).toHaveBeenCalledOnce();
+    expect(onChannelNotReached).toHaveBeenCalledWith(webhook.id, 'saved_secret_resolution_failed');
+  });
+
   it('refuses partial channel inventory instead of delivering its valid neighbors', async () => {
     const sendToAllDevicesAsync = vi.fn(async () => true);
     await expect(dispatchActivityNotificationAsync({ settings: accountSettingsParse({}), pluginNotifications: null,
@@ -1280,11 +1298,13 @@ describe('dispatchActivityNotificationAsync', () => {
     });
     // Each callback denotes a different post-commit invocation hold; the producer
     // owns replay admission, so Activity must not conflate them by Run/update kind.
-    await notify({ runId: 'two-review-holds' });
-    await notify({ runId: 'two-review-holds' });
+    const first = { invocationId: 'first', attempt: '0' };
+    const second = { invocationId: 'second', attempt: '1' };
+    await notify({ runId: 'two-review-holds', review: first });
+    await notify({ runId: 'two-review-holds', review: second });
     expect(sendToAllDevicesAsync.mock.calls).toHaveLength(2);
     expect(sendToAllDevicesAsync).toHaveBeenLastCalledWith(expect.any(String), expect.any(String),
-      expect.objectContaining({ runId: 'two-review-holds', updateKind: 'review_required' }), expect.anything());
+      expect.objectContaining({ runId: 'two-review-holds', updateKind: 'review_required', review: second }), expect.anything());
   });
 
   it('marks push unavailable until a token is registered and preserves configured webhook availability in quiet hours', async () => {
@@ -2251,7 +2271,8 @@ describe('dispatchActivityNotificationAsync', () => {
           waitingForCommandLabel: 'Agent', assistantPreviewText: previewWithSecret },
         ...(['permission_request', 'user_action_request'] as const).map((topic) => ({
           topic, sessionId: 'privacy-session', sessionTitle: privateTitle,
-          requestId: `${topic}-privacy`, toolName: 'Bash', toolDetails: previewWithSecret,
+          requestId: `${topic}-privacy`, turnId: 'original-turn', toolName: 'Bash', toolDetails: previewWithSecret,
+          liveActivityRequest: { sinceMs: 180, turnStartedAtMs: null },
         })),
       ];
       for (const event of events) {
@@ -2262,6 +2283,9 @@ describe('dispatchActivityNotificationAsync', () => {
         activityEventLocalId: 'ready-local-1',
         activityEvent: { type: 'ready', sequenceDomain: 'session_transcript', messageSeq: 42 },
       });
+      for (const [, , data] of sendToAllDevicesAsync.mock.calls.slice(1)) {
+        expect(data).toMatchObject({ turnId: 'original-turn', requestCreatedAt: 180 });
+      }
       expect(webhookRequests).toHaveLength(events.length);
       for (const output of [
         ...sendToAllDevicesAsync.mock.calls,

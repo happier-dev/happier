@@ -27,6 +27,7 @@ type ProjectLookupResult = {
 type ReachableSessionProjectionParams = Readonly<{
     sessions: Record<string, SessionListRenderableSession>;
     sessionRecords?: Record<string, Session>;
+    changedSessionIds?: ReadonlySet<string>;
     machineRecords?: Record<string, Machine>;
     getProjectForSession?: (sessionId: string) => ProjectLookupResult;
 }>;
@@ -252,6 +253,11 @@ export function applyReachableTargetsToSessionListRenderables(
             readSessionMetadataLayoutVersion(rawMetadataLayoutVersion) === 1
             && isSessionAccessRecipient(session.access, session.accessLevel);
         if (isLayout1Participant) {
+            continue;
+        }
+        // A Session's explicit Machine target cannot change when another Session changes.
+        if (params.changedSessionIds && !params.changedSessionIds.has(sessionId)
+            && resolveSessionMachineId(readSessionOwnerMetadataView(sessionRecord))) {
             continue;
         }
         const normalizedProjectionArtifacts = readNormalizedProjectionArtifacts(sessionId, sessionRecord);

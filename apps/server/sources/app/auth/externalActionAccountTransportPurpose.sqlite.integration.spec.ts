@@ -55,6 +55,7 @@ import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { manifest as klipyManifest } from '@happier-dev/plugins-klipy';
 import * as klipyPlugin from '@happier-dev/plugins-klipy/manifest';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { createPluginHomeMediaFixture, createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { KLIPY_MEDIA_SOURCE_PATHS_V1 } from '@happier-dev/protocol/plugins/contributions/media-source';
 import { registerKlipyMediaSourceRoutes } from '@/app/api/routes/mediaSources/registerKlipyMediaSourceRoutes';
@@ -1218,7 +1219,8 @@ describe('signed Account Action transport purpose', () => {
     registerProjectTrustRoutes(app);
     try {
       const signedPort = async (
-        actionId: typeof WORKFLOW_DEFINITION_GET_ACTION_ID_V1 | typeof WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1 | typeof APPROVAL_REQUEST_DECIDE_ACTION_ID_V1,
+        actionId: typeof WORKFLOW_DEFINITION_GET_ACTION_ID_V1 | typeof WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1 | typeof APPROVAL_REQUEST_DECIDE_ACTION_ID_V1
+          | 'projects.trust.list' | 'projects.trust.revoke',
         approvalDecisionAdmission?: { artifactId: string; decision: 'approve' | 'reject' },
       ) => {
         const requestId = crypto.randomUUID();
@@ -1281,10 +1283,13 @@ describe('signed Account Action transport purpose', () => {
       const reject = await signedPort(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, { artifactId: pendingId, decision: 'reject' });
       const foreign = await signedPort(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, { artifactId: otherId, decision: 'approve' });
       const unclaimed = await signedPort(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, { artifactId: unclaimedId, decision: 'approve' });
+      const withdrawal = { ...reviewed, content: null };
       const wrongSigner = await decision(mutatePath, reviewed, false, proof(pendingId, reviewed), tweetnacl.sign.keyPair().secretKey);
       expect(wrongSigner.statusCode).toBe(401);
       expect(wrongSigner.json()).toMatchObject({ error: 'invalid_token', authorizationRefusal: 'machine_signature' });
       for (const denied of [
+        await save(mutatePath, withdrawal),
+        await decision(mutatePath, withdrawal, false, proof(pendingId, withdrawal)),
         await decision(mutatePath, reviewed),
         await unclaimed(mutatePath, reviewed, false, proof(unclaimedId, reviewed)),
         await reject(mutatePath, reviewed, false, proof(pendingId, reviewed)),
@@ -1299,6 +1304,18 @@ describe('signed Account Action transport purpose', () => {
       const approved = await decision(mutatePath, reviewed, false, proof(pendingId, reviewed));
       expect(approved.statusCode, approved.body).toBe(200);
       expect((await get(readPath, scope)).json()).toEqual({ status: 'present', revision: 1, content: reviewed.content });
+
+      const list = await signedPort('projects.trust.list');
+      const listed = await list(PROJECT_TRUST_MIGRATION_LIST_PATH_V1, { project });
+      expect(listed.statusCode, listed.body).toBe(200);
+      expect(listed.json()).toEqual({ rows: [{ ...scope, revision: 1, content: reviewed.content }] });
+      const revoke = await signedPort('projects.trust.revoke');
+      const revokeProject = { project, expectedRevision: 'absent', content: null };
+      expect((await list(mutatePath, revokeProject)).statusCode).toBe(401);
+      const revoked = await revoke(mutatePath, revokeProject);
+      expect(revoked.statusCode, revoked.body).toBe(200);
+      expect(revoked.json()).toMatchObject({ status: 'updated', revision: 2 });
+      expect((await get(readPath, scope)).json()).toEqual({ status: 'deleted', revision: 2 });
     } finally { await app.close(); }
   });
 
@@ -1951,7 +1968,7 @@ describe('signed Account Action transport purpose', () => {
         expect(vendor).toHaveBeenCalledTimes(1);
         vendor.mockClear();
         const personalKey = vi.fn().mockResolvedValue('klipy-personal-fixture');
-        const unused = (): never => { throw new Error('Unexpected settings operation'); };
+        const unused = (): never => { throw new Error('Unexpected secret operation'); };
         const requesterSettings = AccountSettingsSchema.parse({ askBeforeLoadingExternalGifs: false });
         const homeMediaForSurface = (surface: 'ui' | 'agent') => createPluginHomeMediaFixture({
           surface, readAskBeforeLoadingExternalGifs: () => requesterSettings.askBeforeLoadingExternalGifs,
@@ -1968,8 +1985,8 @@ describe('signed Account Action transport purpose', () => {
         });
         const kit = await createPluginTestkit({ manifest: klipyPlugin.manifest, module: klipyPlugin,
           services: {
-            settings: { forScope: () => ({ get: personalKey, snapshot: unused, describe: unused,
-              set: unused, reset: unused, watch: unused }) },
+            secrets: { get: personalKey, status: unused, set: unused, delete: unused,
+              saveShared: unused, readSavedSecret: unused },
             http: createPluginHttpFixture({ async request(input, options) {
               const response = await fetch(input.url, { method: input.method, signal: options?.signal });
               return { status: response.status, headers: {}, body: new Uint8Array(await response.arrayBuffer()) };
@@ -1980,9 +1997,10 @@ describe('signed Account Action transport purpose', () => {
           expect(await kit.invokeAction(source.search, body, { surface: 'ui',
             accountScope: { serverId: requester.homeId, accountId: requester.account.id } }))
             .toEqual({ kind: 'results', items: [] });
-          expect(vendor.mock.calls.every(([url]) => String(url).includes('/klipy-personal-fixture/'))).toBe(true);
+          expect(vendor.mock.calls.map(([url]) => new URL(String(url)).pathname))
+            .toEqual(['/api/v1/klipy-personal-fixture/gifs/search']);
           vendor.mockClear();
-          personalKey.mockResolvedValue(null);
+          personalKey.mockRejectedValue(new PluginError({ code: 'plugin_secret_missing' }));
           expect(await kit.invokeAction(source.search, body, { surface: 'agent',
             services: { homeMedia: homeMediaForSurface('agent') },
             sessionId: session.id, agentCaller: true, requesterAccount: { accountId: requester.account.id },

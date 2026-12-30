@@ -26,7 +26,7 @@ describe('VoiceSpokenDecisionLedger', () => {
     expect(ledger.consumeDecision(key!, 'person', turn1)).toBe(false);
   });
 
-  it('refuses an unknown approval through a clipped reply and requires a newly finished question', () => {
+  it('keeps an unknown approval ineligible after a refusal and a finished reply', () => {
     const ledger = createVoiceSpokenDecisionLedger();
     const key = 'approval:unknown';
     expect(ledger.consumeDecision(key, 'person', ledger.beginPersonTurn())).toBe(false);
@@ -34,8 +34,8 @@ describe('VoiceSpokenDecisionLedger', () => {
     expect(ledger.consumeDecision(key, 'person', ledger.beginPersonTurn())).toBe(false);
     ledger.markReadoutFinished(ledger.snapshotPendingReadout());
     const after = ledger.beginPersonTurn();
-    expect(ledger.consumeDecision(key, 'person', after)).toBe(true);
     expect(ledger.consumeDecision(key, 'person', after)).toBe(false);
+    expect(ledger.canAnswerPresentedRequest(after)).toBe(false);
   });
 
   it('refuses decision until spoken read-out finishes, then allows on the subsequent person turn', () => {
@@ -214,7 +214,17 @@ describe('VoiceSpokenDecisionLedger', () => {
 
     expect(isVoiceSpokenDecisionAction('session.user_action.answer', { sessionId: 's1', requestId: 'plan-1', decision: 'approve' })).toBe(true);
     expect(isVoiceSpokenDecisionAction('session.user_action.answer', { sessionId: 's1', requestId: 'plan-1', decision: 'reject' })).toBe(false);
-    expect(resolveVoiceSpokenDecisionRequestKey('session.user_action.answer', { sessionId: 's1', requestId: 'plan-1', decision: 'approve' })).toBe('user_action:s1:plan-1');
+    const answer = { sessionId: 's1', requestId: 'plan-1', decision: 'approve', turnId: 'turn-1', requestCreatedAt: 10 };
+    const resolve = (input = answer, homeId = 'home-1') => resolveVoiceSpokenDecisionRequestKey('session.user_action.answer', input, homeId)!;
+    const ledger = createVoiceSpokenDecisionLedger();
+    ledger.beginPersonTurn();
+    ledger.recordRequestObserved(resolve());
+    ledger.markReadoutBegun();
+    const yes = ledger.beginPersonTurn();
+    expect(ledger.canDecide(resolve(), 'person', yes)).toBe(true);
+    expect(ledger.canDecide(resolve(answer, 'home-2'), 'person', yes)).toBe(false);
+    expect(ledger.canDecide(resolve({ ...answer, requestCreatedAt: 11 }), 'person', yes)).toBe(false);
+    expect(ledger.canDecide(resolve({ ...answer, turnId: 'turn-2' }), 'person', yes)).toBe(false);
   });
 
   it('records active Voice session permissions via host observation and requires completed read-out before next-turn decision', () => {

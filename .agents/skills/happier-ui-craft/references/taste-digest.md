@@ -221,7 +221,8 @@ Sources: `DESIGN.md` (Canonical components and ownership); current and `../0.2`
   Then measure frame, grid, type, rhythm, surfaces, element inventory, and content.
 - Sample pixels and inspect computed boxes when color, fill, alignment, or spacing differs. Do not
   patch from impression alone.
-- Classify every delta as defect, accepted refinement, or lab update. “Looks fine,” tests, a component
+- What an approved lab changes is built exactly; around it the shipped App is right. Classify every delta as
+  defect, accepted refinement (the lab didn't show it, or the owner approved it), or lab update. “Looks fine,” tests, a component
   board, an older build, a crop, or a different state is not acceptance.
 - Validate interactions with a sequence or recording: hover, press, focus, popover origin, sheet,
   drag/drop, loading swap, interruption, and reduced motion.
@@ -234,8 +235,9 @@ Sources: `happier-ui-craft/references/validation.md`; `happier-ui-craft/referenc
 
 - Search the touched corridor before adding a component, token, material, state, formatter, motion,
   popover, collection, or composer rule. Name its canonical owner and consumers.
-- If the shared component is better than the lab, keep it and record an accepted refinement. If the
-  lab is better, improve the shared owner for every consumer and inspect those consumers.
+- If the difference is in what the approved lab changes, improve the shared owner for every consumer and
+  inspect those consumers; if you think the shared component is better, ask the owner. If the lab only drew it
+  as surroundings, keep the shared component and correct the lab.
 - Never create a page-local lookalike, one-screen variant, call-site style override, second registry,
   or temporary copy to match a reference. A visually accurate fork is still a correctness defect.
 - Consolidate competing implementations found in the touched corridor and migrate consumers to the

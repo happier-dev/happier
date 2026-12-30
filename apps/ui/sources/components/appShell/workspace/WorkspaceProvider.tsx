@@ -4,6 +4,8 @@ import { useLaunchCurtainHold, useLaunchDestinationBodyMounted } from '@/boot/la
 import { Platform } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { useGlobalSearchParams, usePathname, useRouter, useSegments } from 'expo-router';
+import { useNavigationContainerRef } from 'expo-router/build/hooks/useNavigationContainerRef';
+import { PROJECT_FILE_BACK_TO_ROUTE_PARAM, readProjectFileRouteTarget } from '@/components/projects/detail/projectRouteState';
 import { resolveHref } from 'expo-router/build/link/href';
 import { matchWorkspaceDestinationRoute, workspaceRouteHref } from './workspaceRoutes';
 import { sessionScreenSingular } from '@/components/navigation/root/sessionScreenSingular';
@@ -138,6 +140,7 @@ export function WorkspaceProvider(props: Readonly<{
     if (!props.appWindow) installWorkspaceBrowserHistory();
     const { theme } = useUnistyles();
     const router = useRouter();
+    const navigationRef = useNavigationContainerRef();
     const pathname = usePathname();
     const params = useGlobalSearchParams();
     const segments: readonly string[] = useSegments();
@@ -356,6 +359,16 @@ export function WorkspaceProvider(props: Readonly<{
             }
             // A page opened from another goes above it, so Back returns there; a tab switch keeps the stack position.
             else if (phoneTransport && ((transition === 'open' && !replace) || latest.current.phoneTabHref === null) && projected !== '/') {
+                if (Platform.OS !== 'web' && entry?.target.kind === 'project'
+                    && readProjectFileRouteTarget(entry.target.params) && navigationRef.isReady()) {
+                    const source = navigationRef.getCurrentRoute() as Readonly<{ key: string }> | undefined;
+                    if (source) {
+                        const file = new URL(projected, 'https://happier.invalid');
+                        file.searchParams.set(PROJECT_FILE_BACK_TO_ROUTE_PARAM, source.key);
+                        latest.current.router.push((file.pathname + file.search + file.hash) as never);
+                        return;
+                    }
+                }
                 latest.current.router.push(projected as never);
             }
             else latest.current.router.replace(projected as never);
@@ -481,7 +494,7 @@ export function WorkspaceProvider(props: Readonly<{
         const mounted = { adapter, keepsTab, runMove, step, browser, initialized: false, projectedHref: null as string | null,
             admittedWindowLocation: null as Readonly<{ href: string; backTarget: DestinationRef }> | null };
         return mounted;
-    }, [isCurrentUiOwner, scopeKey, phoneTransport, Boolean(props.appWindow), props.appWindow?.chrome]);
+    }, [isCurrentUiOwner, scopeKey, phoneTransport, navigationRef, Boolean(props.appWindow), props.appWindow?.chrome]);
     const eligible = (inputPending ? displayDestination : routeDestination) !== null;
     const appWindowRef = React.useRef(props.appWindow);
     appWindowRef.current = props.appWindow;
@@ -859,6 +872,9 @@ export function WorkspaceProvider(props: Readonly<{
                 if (current && sameDestinationRef(current, ref)) runtime.adapter.setParams(tabId, values);
             },
             retainCurrent,
+            persistDraftPreview: () => {
+                if (isCurrentUiOwner()) latest.current.owner.persistDraftPreview(tabId);
+            },
             push: (href) => navigate(href, false),
             pushRetainingCurrent: (href) => {
                 if (!isCurrentUiOwner()) return;

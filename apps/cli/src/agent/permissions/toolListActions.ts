@@ -4,6 +4,7 @@ import { matchSessionPermissionToolIdentifier } from '@happier-dev/protocol/runt
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { formatMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import { getEquivalentActionIdForBuiltInTool, listToolNamesForAction } from '@/agent/tools/happierTools/actionToolCatalog';
+import { normalizeActionExecuteInput } from '@/agent/tools/happierTools/actionToolContext';
 
 type ToolPolicy = Readonly<{ allowedTools?: readonly string[]; unlistedTools?: 'ask' | 'deny' }>;
 
@@ -39,7 +40,9 @@ export function isListedActionCall(list: Iterable<string>, toolName: string, inp
   if (!name) return false;
   const actionId = name === 'action_execute' ? readRecord(input).actionId : getEquivalentActionIdForBuiltInTool(name);
   if (typeof actionId !== 'string') return false;
-  for (const entry of list) if (entry === actionId) return true;
+  const describedActionId = readDescribedActionId(actionId, name === 'action_execute'
+    ? normalizeActionExecuteInput(readRecord(input).input) : input);
+  for (const entry of list) if (entry === actionId || entry === describedActionId) return true;
   return false;
 }
 
@@ -50,6 +53,12 @@ export function isActionOpenInToolList(list: readonly string[], actionId: string
   if (['action_execute', ...listToolNamesForAction(actionId)].some(name =>
     list.some(entry => matchSessionPermissionToolIdentifier(entry, happierTool(name))?.kind === 'tool'))) return true;
   // A contributed Action's description is read before it runs.
-  return actionId === 'action.spec.get' && typeof input === 'object' && input !== null && 'id' in input
-    && typeof input.id === 'string' && list.includes(input.id);
+  const describedActionId = readDescribedActionId(actionId, input);
+  return describedActionId !== undefined && list.includes(describedActionId);
+}
+
+function readDescribedActionId(actionId: string, input: unknown): string | undefined {
+  if (actionId !== 'action.spec.get') return undefined;
+  const { id } = readRecord(input);
+  return typeof id === 'string' ? id : undefined;
 }

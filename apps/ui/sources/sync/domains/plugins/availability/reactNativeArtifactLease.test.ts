@@ -544,6 +544,7 @@ describe('React Native Artifact lease acquisition', () => {
             },
             family: 'reactNative',
             digest: current.cacheIdentity.artifactDigest,
+            files: current.graph.files,
             signal: expect.any(AbortSignal),
         });
         if (corrupt) {
@@ -578,6 +579,7 @@ describe('React Native Artifact lease acquisition', () => {
             transport: { machineId: 'projecting-machine', serverId: scope.serverId },
             family: 'reactNative',
             digest: current.cacheIdentity.artifactDigest,
+            files: current.graph.files,
             signal: expect.any(AbortSignal),
         });
         if (acquired.kind === 'available') acquired.lease.dispose();
@@ -645,6 +647,7 @@ describe('React Native Artifact lease acquisition', () => {
             transport: { machineId: current.origin.materializationRef.machineId, serverId: scope.serverId },
             family: 'reactNative',
             digest: current.cacheIdentity.artifactDigest,
+            files: current.graph.files,
             signal: expect.any(AbortSignal),
         });
         if (acquired.kind !== 'available') throw new Error('Fixture Availability handle was unavailable.');
@@ -802,6 +805,7 @@ describe('React Native Artifact lease acquisition', () => {
             transport: { machineId: current.origin.materializationRef.machineId, serverId: scope.serverId },
             family: 'reactNative',
             digest: current.cacheIdentity.artifactDigest,
+            files: current.graph.files,
             signal: expect.any(AbortSignal),
         });
     });
@@ -1047,6 +1051,7 @@ describe('React Native Artifact lease acquisition', () => {
             transport: { machineId: 'machine-without-materialization', serverId: scope.serverId },
             family: 'reactNative',
             digest: current.cacheIdentity.artifactDigest,
+            files: current.graph.files,
             signal: expect.any(AbortSignal),
         });
         if (acquired.kind === 'available') acquired.lease.dispose();

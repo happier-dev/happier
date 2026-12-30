@@ -338,7 +338,12 @@ describe('deployment React demand', () => {
                 retainedPreviousCount: null, retainedRollbackTarget: null });
         } finally { await page.unmount(); controller.retire(); }
     });
-    it.each([null, 'older-unneeded'])('shares page one and stops when the rollback target is known (%s)', async nextCursor => {
+    it.each([
+        { viewed: 'active', retain: 1, nextCursor: null },
+        { viewed: 'active', retain: 1, nextCursor: 'older-unneeded' },
+        { viewed: 'active', retain: 0, nextCursor: null },
+        { viewed: 'older', retain: 1, nextCursor: null },
+    ])('reads the predecessor of a $viewed receipt with retention $retain ($nextCursor)', async ({ viewed, retain, nextCursor }) => {
         const base = createDeploymentReceiptDetailV1();
         if (base.content.sourceIntent.kind !== 'repository') throw new Error('Expected repository fixture');
         const current = createDeploymentReceiptDetailV1({
@@ -351,11 +356,20 @@ describe('deployment React demand', () => {
         const withSource = (row: typeof current) => ({ ...row.deployment, source: projectDeploymentReceiptFactsV1(row).source });
         const cursors: (string | undefined)[] = [];
         const boundary = createBoundary();
+        const serving = createDeploymentReceiptDetailV1({ deployment: { ...current.deployment,
+            id: 'serving', requestedAtMs: 3000, startedAtMs: 3001, settledAtMs: 3002 },
+            content: base.content });
+        const firstPage = [withSource(current), attempt];
+        if (viewed === 'older') firstPage.unshift(withSource(serving));
+        const detail = { ...boundary.detail, content: { ...boundary.detail.content, retainPreviousDeployments: retain },
+            targetLinks: boundary.detail.targetLinks.map(link => ({ ...link, targetLink: { ...link.targetLink,
+                activeDeploymentId: viewed === 'older' ? serving.deployment.id : current.deployment.id } })) };
         const controller = createDeploymentReadControllerV1({ scope, transport: { ...boundary.transport,
+            readEnvironment: async () => ({ ok: true, value: detail }),
             listHistory: async (_scope, _environment, query) => {
                 cursors.push(query.cursor);
                 return { ok: true, value: query.cursor === undefined
-                    ? { ok: true, items: [withSource(current), attempt], nextCursor: 'page-2' }
+                    ? { ok: true, items: firstPage, nextCursor: 'page-2' }
                     : query.cursor === 'page-2'
                         ? { ok: true, items: [withSource(previous)], nextCursor }
                         : { ok: true, items: [], nextCursor: null } };
@@ -370,8 +384,8 @@ describe('deployment React demand', () => {
             await flushHookEffects();
             expect(cursors).toEqual([undefined, 'page-2']);
             expect(page.getCurrent().receipt.snapshot.value?.facts).toMatchObject({
-                previousVersion: { deploymentId: 'previous' }, retainedPreviousCount: nextCursor === null ? 1 : null,
-                retainedRollbackTarget: { deploymentId: 'previous' },
+                previousVersion: { deploymentId: 'previous' }, retainedPreviousCount: retain,
+                retainedRollbackTarget: retain === 0 ? null : { deploymentId: viewed === 'older' ? current.deployment.id : 'previous' },
             });
             expect(page.getCurrent().history.snapshot.value).toMatchObject({ hasNextPage: true });
         } finally { await page.unmount(); controller.retire(); }

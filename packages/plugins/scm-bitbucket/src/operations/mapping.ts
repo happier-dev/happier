@@ -139,14 +139,6 @@ export function decodeBitbucketPullRequestList(
   return { pullRequests, diagnostics };
 }
 
-function visibilityFromRaw(
-  raw: Record<string, unknown>,
-  fallback: ScmHostingRepositoryVisibility,
-): ScmHostingRepositoryVisibility {
-  if (typeof raw.is_private === 'boolean') return raw.is_private ? 'private' : 'public';
-  return fallback;
-}
-
 export function mapBitbucketRepositorySummary(input: Readonly<{
   provider: ScmHostingProviderRef;
   raw: unknown;
@@ -155,6 +147,10 @@ export function mapBitbucketRepositorySummary(input: Readonly<{
   visibility?: ScmHostingRepositoryVisibility;
 }>): ScmHostingRepositorySummary | null {
   if (!isRecord(input.raw)) return null;
+  const visibility = typeof input.raw.is_private === 'boolean'
+    ? (input.raw.is_private ? 'private' : 'public')
+    : input.visibility;
+  if (!visibility) return null;
   const nameWithOwner = readString(input.raw.full_name)
     ?? `${input.owner}/${input.repositoryName}`;
   const repositoryName = nameWithOwner.split('/')[1] ?? input.repositoryName;
@@ -176,7 +172,7 @@ export function mapBitbucketRepositorySummary(input: Readonly<{
     webUrl,
     ...(cloneUrl ? { cloneUrl } : {}),
     ...(sshUrl ? { sshUrl } : {}),
-    visibility: visibilityFromRaw(input.raw, input.visibility ?? 'private'),
+    visibility,
     defaultBranch: defaultBranch ?? null,
     repositoryName,
     workspace: nameWithOwner.split('/')[0] ?? input.owner,

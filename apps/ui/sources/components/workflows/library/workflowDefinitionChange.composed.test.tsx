@@ -2,6 +2,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { Socket } from 'socket.io-client';
 import { CurrentCursorResponseSchema, type ChangeEntry } from '@happier-dev/protocol/changes';
+import { t } from '@/text';
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createArtifactBodyUpdateFixture, createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
@@ -29,6 +30,8 @@ it('one committed definition save publishes one fact and reads only that Artifac
     const boundary = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'plain' });
     const requests: { path: string; method: string; afterSave: boolean; ids?: unknown; projection?: unknown }[] = [];
     let afterSave = false;
+    let sourceHasOpenLink = false;
+    let linkReviewReads = 0;
     let deletionReadBaseline = 0;
     let unrelatedChange: ChangeEntry | undefined;
     let socket: Socket | undefined;
@@ -60,6 +63,15 @@ it('one committed definition save publishes one fact and reads only that Artifac
             }
             if (unrelatedChange && path === '/v2/cursor') return Response.json({ cursor: unrelatedChange.cursor, changesFloor: 0 });
             const response = await boundary.handle(url.pathname + url.search, init);
+            if (sourceHasOpenLink && path === '/v1/artifacts/read' && response?.ok
+                && body && typeof body === 'object' && 'projection' in body && body.projection === 'headers') {
+                const { items, ...rest } = await response.json() as { items: Array<{
+                    artifactId: string; ok: boolean; artifact?: Record<string, unknown>;
+                }>; projection: 'headers' };
+                if (items.some(row => row.ok && row.artifactId === definitionId)) linkReviewReads++;
+                return Response.json({ ...rest, items: items.map(row => row.ok && row.artifactId === definitionId
+                    ? { ...row, artifact: { ...row.artifact, hasOpenLinkedPublication: true } } : row) });
+            }
             if (method === 'DELETE' && response?.ok) deletionReadBaseline = requests.filter(r => r.path === '/v1/artifacts/read').length;
             if (path.startsWith(`/v1/artifacts/${definitionId}`) && (method === 'POST' || method === 'DELETE') && response?.ok) afterSave = true;
             return response ?? createEmptyAccountBootstrapHttpResponse(path, init);
@@ -132,11 +144,26 @@ it('one committed definition save publishes one fact and reads only that Artifac
         expect(hook.getCurrent().definitions).toBe(rowsBefore);
         const deleteWakesBefore = wakes.length;
         const deleteInventoryBefore = requests.filter(r => r.path === '/v1/artifacts').length;
-        const { ModalProvider } = await import('@/modal');
+        const { Modal, ModalProvider } = await import('@/modal');
         const confirmation = await renderScreen(<ModalProvider />);
+        const consequence = t('approvals.deletePublicLinkConsequence');
+        const readSubtitle = () => {
+            const chrome = vi.mocked(Modal.show).mock.calls.at(-1)?.[0]?.chrome;
+            return chrome?.kind === 'card' ? chrome.subtitle ?? '' : '';
+        };
+        const unlinkedDeletion = deleteWorkflowDefinition({ definitionId }).catch((error: unknown) => error);
+        await waitForHomeGovernance(() => expect(confirmation.findByTestId('actions.confirmation-review.decision-approve')).not.toBeNull());
+        expect(readSubtitle()).not.toContain(consequence);
+        await confirmation.pressByTestIdAsync('actions.confirmation-review.decision-reject');
+        await act(async () => { await unlinkedDeletion; });
+        expect(requests.some(r => r.method === 'DELETE' && r.path.includes(definitionId))).toBe(false);
+        sourceHasOpenLink = true;
         // Deletion carries a real review; answer its public decision instead of leaving the Action pending.
         const deletion = deleteWorkflowDefinition({ definitionId });
         await waitForHomeGovernance(() => expect(confirmation.findByTestId('actions.confirmation-review.decision-approve')).not.toBeNull());
+        expect(readSubtitle()).toContain(consequence);
+        expect(linkReviewReads).toBe(1);
+        sourceHasOpenLink = false;
         await confirmation.pressByTestIdAsync('actions.confirmation-review.decision-approve');
         await act(async () => { await deletion; });
         await confirmation.unmount();

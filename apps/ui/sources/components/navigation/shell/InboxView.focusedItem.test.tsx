@@ -1,6 +1,6 @@
 import * as React from 'react';
 import '@happier-dev/protocol/actions/actionApprovalPolicy';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { seedAdmittedArtifactRows } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { act } from 'react-test-renderer';
@@ -53,7 +53,7 @@ vi.mock('@/track/tracking', () => ({ tracking: null }));
 const initialState = storage.getState();
 
 /** The Inbox in a workspace tab with the real navigation history under it. */
-async function createInboxDestination(renderInbox: () => React.ReactNode) {
+async function createInboxDestination(renderInbox: () => React.ReactNode, phone = false) {
   const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
   const { resolveCompactAppDestinations, resolveDestinationRefFromHref } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
   const { createWorkspaceNavigationAdapter } = await import('@/components/appShell/workspace/workspaceNavigationAdapter');
@@ -76,13 +76,14 @@ async function createInboxDestination(renderInbox: () => React.ReactNode) {
     replace: (next: Parameters<typeof resolveHref>[0]) => { adapter.openHref(resolveHref(next), { tabId: 'inbox-tab', replace: true }); },
     setParams: (params: Record<string, unknown>) => adapter.setParams('inbox-tab', params),
     back: () => adapter.step(-1),
+    canGoBack: () => true,
   };
   function Destination() {
     const [, refresh] = React.useReducer(count => count + 1, 0);
     publish = refresh;
     const target = state.tabs[state.groups[state.focusedGroupId].activeTabId].target;
     return <DestinationInstanceHost tabId="inbox-tab" ref={target} pathname={target.kind === 'inbox' ? '/inbox' : '/discussions/discussion-1'}
-      navigation={navigation} focused visible>
+      navigation={navigation} phone={phone} focused visible>
       {target.kind === 'inbox' ? renderInbox() : <React.Fragment />}
     </DestinationInstanceHost>;
   }
@@ -188,9 +189,68 @@ describe('InboxView focused item on a phone', () => {
     expect(screen.findHostByTestId('inbox.view:mentions')?.props.accessibilityState.selected).toBe(true);
   });
 
+  it.each([true, false])('gives an away computer its own phone page, with Back in the bar and the computer behind "…" (opened from the list: %s)', async (fromList) => {
+    await import('@/components/inbox/detail/InboxItemDetail');
+    const { InboxPage } = await import('@/app/(app)/inbox/index');
+    const { createInboxItemRoute } = await import('@/components/inbox/inboxItemFocus');
+    const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+    const { createMachineFixture, createMachineMetadataFixture, createSessionFixture } = await import('@/dev/testkit');
+    const { FeaturesResponseSchema } = await import('@happier-dev/protocol/features/payload/featuresResponseSchema');
+    const { primeServerFeaturesSnapshot, deleteServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    primeServerFeaturesSnapshot({ snapshot: { status: 'ready', features: FeaturesResponseSchema.parse({
+      features: { inbox: { global: { enabled: true } } }, capabilities: {},
+    }) } });
+    // Only a signed-in Home's own Sessions name a computer that holds them up.
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const { createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
+    await TokenStorage.setCredentialsForServerUrl('https://inbox-focused-item.test', { serverId: homeId }, { token: createAccountTokenForTests('account-a', { currentAccount: true }) });
+    const at = Date.now();
+    const machineId = 'workshop-id';
+    const workers = ['tax', 'receipts'].map(id => createSessionFixture({
+      id, serverId: homeId, ownerAccountId: 'account-a', encryptionMode: 'plain', createdAt: at - 100, updatedAt: at - 5,
+      metadata: { path: '/shop', host: 'workshop', machineId }, active: false, activeAt: at - 5, presence: 0, manager: { sessionId: 'lead' },
+      latestTurnId: `${id}-turn`, latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: at - 10,
+    }));
+    storage.setState({
+      sessionListRowsByServerId: { [homeId]: Object.fromEntries(workers.map(session => [session.id, buildSessionListRenderableFromSession(session)])) },
+      ordinarySessionListMembershipByServerId: { [homeId]: workers.map(({ id }) => id) },
+    });
+    storage.getState().applyMachines([createMachineFixture({ id: machineId, active: false, activeAt: at - 5, presenceProtocolVersion: 1,
+      presenceTransitions: { v: 1, revision: 1, offline: { revision: 1, occurredAt: at }, online: null },
+      metadata: createMachineMetadataFixture({ host: 'workshop', displayName: 'Workshop' }) })], true, { sourceServerId: homeId });
+    const { Destination, navigation } = await createInboxDestination(() => <InboxPage />, true);
+    try {
+      const screen = await renderScreen(<Destination />);
+      const row = `inbox.cause.${machineId}`;
+      await vi.waitFor(() => expect(screen.findHostByTestId(row)).not.toBeNull());
+      if (fromList) await screen.pressByTestIdAsync(row);
+      // A link to a cause that is over has nothing but the bar to leave by.
+      else {
+        await act(async () => navigation.replace(createInboxItemRoute({ kind: 'cause', serverId: homeId, id: 'gone' }) as never));
+      }
+      expect(screen.findHostByTestId('workspace-destination-header')).not.toBeNull();
+      expect(screen.findHostByTestId('inbox.detail.close')).toBeNull();
+      if (fromList) {
+        expect(screen.findHostByTestId('inbox.cause.header')).not.toBeNull();
+        // The way to the computer stands in the bar's one menu, not as a button row under the title.
+        expect(screen.findHostByTestId('inbox.cause.open-computer')).toBeNull();
+        expect(screen.findHostByTestId('page-header-actions.trigger')).not.toBeNull();
+      }
+      await screen.pressByTestIdAsync('inbox.detail.back');
+      expect(screen.findHostByTestId('inbox.detail.back')).toBeNull();
+      expect(screen.findHostByTestId(row)).not.toBeNull();
+    } finally {
+      standardCleanup();
+      deleteServerFeaturesSnapshot();
+    }
+  });
+
   it('restores the Inbox rail width when a wide page opens an item', async () => {
     routerMock.width = 1200;
-    storage.getState().applyLocalSettings({ collectionRailWidthsV1: { inbox: 430 } });
+    const { readCollectionRailWidths, writeCollectionRailWidth } = await import('@/sync/domains/state/paneGeometryUiState');
+    const previousWidth = readCollectionRailWidths().inbox;
+    onTestFinished(() => { writeCollectionRailWidth('inbox', previousWidth ?? null); });
+    writeCollectionRailWidth('inbox', 430);
     const { InboxView } = await import('./InboxView');
     const screen = await renderScreen(<InboxView focusedItem={{ kind: 'approval', serverId: 'home-1', id: 'approval-1' }} />);
     const layout = screen.findHostByTestId('inbox.layout');

@@ -64,7 +64,12 @@ export function beginHomeAccountRosterLoad(scope: ServerAccountScope, more: bool
 export function applyHomeAccountRosterPage(scope: ServerAccountScope, page: HomeAccountListResultV1, more: boolean, current: boolean): void {
     const previous = getHomeAccountRosterSnapshot(scope);
     if (previous?.retired) return;
-    const incoming = more ? [...previous?.rows ?? [], ...page.items] : page.items;
+    let incoming = page.items;
+    if (more && previous) {
+        const rowsByAccount = new Map(previous.rows.map(row => [row.accountId, row]));
+        for (const row of page.items) rowsByAccount.set(row.accountId, row);
+        incoming = [...rowsByAccount.values()];
+    }
     write(scope, {
         scope,
         rows: retainKeyedRows(previous?.rows ?? null, incoming, row => row.accountId),

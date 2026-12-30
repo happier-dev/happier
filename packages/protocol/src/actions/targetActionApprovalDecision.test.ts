@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { ApprovalRequestPublicReadSchema } from '../approvals/approvalRequestPublicRead';
 import { TargetActionApprovalRequestV1Schema } from '../approvals/targetActionApprovalRequestV1';
 import { buildTargetActionApprovalDecisionResult, createTargetActionApprovalDecision } from './targetActionApprovalDecision';
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from './actionIdsDatabaseV1';
+import { databaseAccessRefusalMessageV1 } from '../databases/databaseAccessSummaryV1';
 import { getActionSpec } from './actionSpecs';
 import { admitTargetActionApprovalTransition } from '../approvals/targetActionApprovalRequestTransition';
 import { projectApprovalRequestForPublicRead } from './actionApprovalPresentation';
@@ -83,6 +85,31 @@ describe('target Action approval decision custody', () => {
     stored = ordinary;
     expect(await decide({ artifactId: 'saved-data', decision: 'approve', context: { surface: 'agent', authority: 'account_automation' } })).toMatchObject({ ok: true });
     expect(isApprovalPersonReviewedV1(stored)).toBe(true);
+  });
+
+  it('publishes a stored saved-data refusal on the deferred replay without deciding again', async () => {
+    const { approvalInputCustody: _liveOnly, ...replayable } = accountApproval();
+    const refusal = { ok: false as const, effectAttempted: false, errorCode: 'database_agent_access_none',
+      error: databaseAccessRefusalMessageV1('database_agent_access_none') };
+    let stored = TargetActionApprovalRequestV1Schema.parse({ ...replayable, status: 'failed', askedForSavedData: true,
+      qualifiedActionId: DATABASE_STATEMENT_RUN_ACTION_ID_V1, execution: { executedAtMs: 2, ...refusal }, updatedAtMs: 2,
+      replayPlacement: { serverId: 'home', machineId: 'machine' } });
+    const decide = createTargetActionApprovalDecision({
+      read: async () => stored,
+      update: async ({ request }) => {
+        const transition = admitTargetActionApprovalTransition(stored, request);
+        if (transition.ok) stored = TargetActionApprovalRequestV1Schema.parse(request);
+        return transition;
+      },
+    });
+    const delivery = { status: 'accepted', localId: 'approval-result:stored-refusal' } as const;
+    expect(await decide({ artifactId: 'stored-refusal', decision: 'approve', publishResult: async ({ request, writeDelivery }) => {
+      expect(request).toMatchObject({ status: 'failed', execution: refusal });
+      expect(request).not.toHaveProperty('decision');
+      await writeDelivery(delivery);
+      return delivery;
+    } })).toMatchObject({ ok: true, result: { status: 'failed', execution: refusal, delivery } });
+    expect(stored.delivery).toEqual(delivery);
   });
 
   it('refuses detached native consent before writing an approval for live-only input', async () => {
@@ -259,6 +286,8 @@ describe('target Action approval decision custody', () => {
   it.each([
     { decision: 'approve', surface: 'voice' }, { decision: 'reject', surface: 'voice' },
     { decision: 'approve', surface: 'ui' }, { decision: 'reject', surface: 'ui' },
+    { decision: 'approve', surface: 'agent' }, { decision: 'reject', surface: 'agent' },
+    { decision: 'approve', surface: 'mcp' },
   ] as const)('retains actual attribution through contributed $surface $decision settlement and public reads', async ({ decision, surface }) => {
     let stored = JSON.stringify(accountApproval());
     const decide = createTargetActionApprovalDecision({
@@ -267,23 +296,34 @@ describe('target Action approval decision custody', () => {
     });
     const live = decision === 'approve' ? getSharedBlockingApprovalCoordinator().waitForDecision({
       artifactId: 'voice-target', request: accountApproval() }) : null;
-    expect(await decide({ artifactId: 'voice-target', decision, context: {
-      surface, authority: 'present_user', runtimeAccountId: 'reviewer', actionCaller: { kind: 'host' },
-    } })).toMatchObject({ ok: true });
+    const agent = surface === 'agent' || surface === 'mcp';
+    const context = agent
+      ? { surface, authority: 'account_automation', runtimeAccountId: 'reviewer',
+        actionCaller: { kind: 'session', sessionId: 'decision-session', starterDepth: 0, turnDepth: 0 } } as const
+      : { surface, authority: 'present_user', runtimeAccountId: 'reviewer', actionCaller: { kind: 'host' } } as const;
+    expect(await decide({ artifactId: 'voice-target', decision, context })).toMatchObject({ ok: true });
     await live;
     const request = TargetActionApprovalRequestV1Schema.parse(JSON.parse(stored));
     expect(request).toMatchObject({ createdBy: { surface: 'agent' }, decision: {
-      kind: decision, decidingAccountId: 'reviewer', ...(surface === 'voice' ? { decidedVia: 'voice' } : {}),
+      kind: decision,
+      ...(agent ? { decidedVia: 'agent' } : { decidingAccountId: 'reviewer' }),
+      ...(surface === 'voice' ? { decidedVia: 'voice' } : {}),
     } });
+    if (agent) {
+      expect(request.decision).not.toHaveProperty('decidingAccountId');
+      expect(isApprovalPersonReviewedV1(request)).toBe(false);
+    }
     if (surface === 'ui') expect(request.decision).not.toHaveProperty('decidedVia');
     const observed = projectApprovalRequestForPublicRead(request);
     const read = await executeApprovalObservationAction({ actionId: 'approval.request.get',
-      input: { artifactId: 'voice-target' }, context: { surface, authority: 'present_user', runtimeAccountId: 'reviewer' },
+      input: { artifactId: 'voice-target' }, context,
       deps: { approvalsGet: async () => request } });
     expect(read.ok).toBe(true);
     if (!read.ok) throw new Error(read.errorCode);
     expect(getActionSpec('approval.request.get').outputSchema.parse(read.result))
-      .toMatchObject({ request: { decision: { kind: decision, ...(surface === 'voice' ? { decidedVia: 'voice' } : {}) } } });
+      .toMatchObject({ request: { decision: { kind: decision,
+        ...(agent ? { decidedVia: 'agent' } : surface === 'voice' ? { decidedVia: 'voice' } : {}),
+      } } });
     expect(JSON.stringify(observed)).not.toContain('reviewer');
   });
 
@@ -347,6 +387,9 @@ describe('target Action approval decision custody', () => {
         stored = TargetActionApprovalRequestV1Schema.parse(request);
         return { ok: true };
       } });
+    expect(await decide({ artifactId: 'unclaimed', decision: 'cancel', cancelIfOpen: true }))
+      .toMatchObject({ ok: false, errorCode: 'approval_not_open' });
+    expect(stored.status).toBe('approved');
     const canceled = await decide({ artifactId: 'unclaimed', decision: 'cancel' });
     if (claimWins) {
       expect(canceled).toMatchObject({ ok: false, errorCode: 'invalid_transition' });
@@ -367,7 +410,9 @@ describe('target Action approval decision custody', () => {
       read: async () => { throw Object.assign(new Error('read failed with private-approval-body'), { code: 'ECONNRESET' }); },
       update: async () => ({ ok: true }) });
     const result = await decide({ artifactId: 'unreadable', decision: 'approve' });
-    expect(JSON.parse(JSON.stringify(result))).toEqual({ ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' });
+    expect(JSON.parse(JSON.stringify(result))).toEqual({
+      ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable', effectAttempted: false,
+    });
     expect(readActionOutputDiagnostic(result)).toMatchObject({ phase: 'target_action.approval.read',
       failureCause: { errorClass: 'Error', errorCode: 'ECONNRESET' } });
     expect(JSON.stringify(readActionOutputDiagnostic(result))).not.toContain('private-approval-body');

@@ -57,9 +57,10 @@ export async function ensureCanonicalCloudRelayProfile(): Promise<Readonly<{ ser
 /**
  * The wizard's default Home selection. The Home already in use is preselected for the welcome's
  * sign-in; "Where should your Home live?" passes `preselectCurrentHome: false` because that Home is
- * not one of its places (plan 03 U6), so Cloud (or the existing-Home address) is preselected there.
+ * not one of its places (plan 03 U6), so Cloud is preselected there, else a Home of one's own where this device can
+ * lead to one, else the existing-Home address.
  */
-export function buildDefaultRelaySelection(options: Readonly<{ preselectCurrentHome?: boolean }> = {}): WizardRelaySelection {
+export function buildDefaultRelaySelection(options: Readonly<{ preselectCurrentHome?: boolean; ownHomeAvailable?: boolean }> = {}): WizardRelaySelection {
     const snapshot = getActiveServerSnapshot();
     const serverUrlRaw = snapshot.serverUrl ? String(snapshot.serverUrl).trim() : '';
     const serverUrl = serverUrlRaw ? (normalizeServerUrl(serverUrlRaw) ?? serverUrlRaw) : '';
@@ -119,7 +120,7 @@ export function buildDefaultRelaySelection(options: Readonly<{ preselectCurrentH
     }
 
     return {
-        choiceId: canonicalCloudUrl ? 'cloud' : 'customUrl',
+        choiceId: canonicalCloudUrl ? 'cloud' : options.ownHomeAvailable ? 'thisComputer' : 'customUrl',
         serverUrl: null,
         relayProfileId: null,
         locked: false,

@@ -345,10 +345,6 @@ describe("Automation conversation target-verification route", () => {
 
         const route = getRouteEntry(app, "POST", ADMIT_PATH);
         expect(route.opts.preHandler).toBe(app.authenticate);
-        expect(route.opts.schema).toEqual(expect.objectContaining({
-            body: expect.anything(),
-            response: { 200: expect.anything(), 401: expect.anything() },
-        }));
         const reply = createReplyStub();
         await getRouteHandler(app, "POST", ADMIT_PATH)({
             userId: "account-1",

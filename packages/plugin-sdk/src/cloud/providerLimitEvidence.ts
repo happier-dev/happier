@@ -45,6 +45,14 @@ export const CODEX_SUBSCRIPTION_HTTP_LIMIT_EVIDENCE = {
  * Generic structured response rules available to self-contained plugin transports.
  */
 export const PROVIDER_LIMIT_EVIDENCE_CLASSIFIER_PROJECTION_V1 = Object.freeze({
+  anthropicSubscriptionRefusal: Object.freeze({
+    status: 429,
+    header: 'anthropic-ratelimit-unified-status',
+    rejected: 'rejected',
+    resetHeader: 'anthropic-ratelimit-unified-reset',
+    category: 'usage_limit' as const,
+    quotaScope: 'account' as const,
+  }),
   structuredResponseStatuses: Object.freeze([
     Object.freeze({
       statuses: Object.freeze([400]),
@@ -248,8 +256,9 @@ type CollectedEvidence = {
 function readSpentAllowance(record: Readonly<Record<string, unknown>>): CollectedEvidence['spentAllowance'] {
   if (/PerDay|Daily/u.test(normalizeString(record.quotaId) ?? '')) return 'model';
   const headers = readRecord(record.responseHeaders) ?? readRecord(record.headers) ?? {};
+  const refusal = PROVIDER_LIMIT_EVIDENCE_CLASSIFIER_PROJECTION_V1.anthropicSubscriptionRefusal;
   return Object.entries(headers).some(([name, status]) =>
-    name.toLowerCase() === 'anthropic-ratelimit-unified-status' && status === 'rejected') ? 'account' : null;
+    name.toLowerCase() === refusal.header && status === refusal.rejected) ? refusal.quotaScope : null;
 }
 
 function collectEvidence(
@@ -405,6 +414,12 @@ export function classifyProviderLimitEvidence(
     return code === 'openrouter_key_limit' && evidence.openRouterKeyCapNeverResets
       ? { ...classification, resetsNever: true }
       : classification;
+  }
+
+  // OpenAI's insufficient_quota refusal can lose its code when an Agent forwards only the error message.
+  const openAIQuotaRefusal = /^(?:Internal error: )?You exceeded your current quota, please check your plan and billing details\.(?: For more information on this error, read the docs: https:\/\/platform\.openai\.com\/docs\/guides\/error-codes\/api-errors\.?)?$/iu;
+  if ((status === null || status === 429) && evidence.text.some(part => openAIQuotaRefusal.test(part.trim()))) {
+    return { category: 'usage_limit', confidence: 'high', quotaScope: 'account', provenance: { kind: 'stableProviderMessage' }, resetsNever: true };
   }
 
   // xAI flattens the subscription allowance code into ACP error detail.

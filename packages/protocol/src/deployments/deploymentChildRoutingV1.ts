@@ -5,7 +5,7 @@ import { PluginJsonValueV2Schema } from '../plugins/contributions/jsonSchema.js'
 import { DeploymentIdentifierV1Schema as id, DeploymentRevisionV1Schema as revision } from './deploymentIdentifiersV1.js';
 import { DeploymentArtifactContentReferenceV1Schema } from './deploymentArtifactContentReferenceV1.js';
 import type { DeploymentChildRpcV1 } from './deploymentChildRpcV1.js';
-import { DeploymentDomainChildRoutingV1Schema, DeploymentDomainTemporaryChildRoutingV1Schema,
+import { DeploymentServiceCopiesChildRpcV1Schema, DeploymentDomainChildRoutingV1Schema, DeploymentDomainTemporaryChildRoutingV1Schema,
     DeploymentDomainDiscoverChildRoutingV1Schema, DeploymentDomainReviewChildRoutingV1Schema, DeploymentBackupSourcePrepareChildV1Schema } from './deploymentChildRpcV1.js';
 import { isDeploymentDomainNativeAdmissionV1, projectDeploymentNativeAdmissionV1 } from './deploymentCandidatePublicationV1.js';
 import { DeploymentTeardownStepV1Schema } from './deploymentTeardownRequestV1.js';
@@ -22,6 +22,7 @@ const common = { v: z.literal(1), actionId: z.enum(['deployments.deploy', 'deplo
 export const DeploymentChildRoutingV1Schema = lazyZodSchema(() => {
     const managedFields = createManagedMachineV1BaseShape(PluginJsonValueV2Schema, PluginJsonValueV2Schema);
     return z.discriminatedUnion('kind', [
+    DeploymentServiceCopiesChildRpcV1Schema,
     z.strictObject({ v: z.literal(1), kind: z.literal('snapshot'), actionId: z.literal('deployments.backups.restore'),
         machineId: id, installationId: id, managedId: id, intentRevision: managedFields.intentRevision, actionOperationId: id,
         input: z.strictObject({ serverId: id, environmentId: id, targetLinkId: id, machineId: id,
@@ -55,6 +56,7 @@ export type DeploymentChildRoutingV1 = z.infer<typeof DeploymentChildRoutingV1Sc
 
 /** The sender and receiver derive one tuple from admitted work; callers cannot author another routing basis. */
 export function projectDeploymentChildRoutingV1(job: DeploymentChildRpcV1): DeploymentChildRoutingV1 {
+    if (job.kind === 'serviceCopies') return job;
     if (job.kind === 'domainDns') {
         const { mode: _mode, content: _content, ...input } = job.input;
         return { v: job.v, kind: job.kind, actionId: job.actionId, machineId: job.machineId, installationId: job.installationId, input };
@@ -74,7 +76,8 @@ export function projectDeploymentChildRoutingV1(job: DeploymentChildRpcV1): Depl
             contentArtifactId: job.input.contentArtifactId, contentHeaderVersion: job.input.contentHeaderVersion,
             contentBodyVersion: job.input.contentBodyVersion } } : {}) };
     if (job.kind === 'domain') {
-        const { topology: _privateTopology, cloudflareConnector: _privateConnector, firewallSettledLater: _privateOrder, ...routing } = job;
+        const { topology: _privateTopology, environmentOwner: _privateOwner, cloudflareConnector: _privateConnector,
+            firewallSettledLater: _privateOrder, ...routing } = job;
         return routing;
     }
     if (job.kind === 'domainTemporary') {

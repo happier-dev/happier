@@ -35,6 +35,7 @@ const { mockGet, mockPost, fixtureConfiguration } = vi.hoisted(() => ({
     apiServerUrl: 'http://127.0.0.1:24599',
     activeServerDir: '',
     settingsFile: '',
+    readHomeClientCertificateForUrl: () => undefined,
     organizationPolicy: { status: 'absent' as const },
   },
 }));

@@ -1,10 +1,9 @@
 import * as React from 'react';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { readRoleInlineInstructionsV1, replaceRoleInlineInstructionsV1, roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { RoleArtifactV1Schema, resolveRoleRunsAsKindV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
-import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode,
-  type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { RoleInstructionsOverrideV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 import type {
   RoleArtifactV1,
@@ -13,13 +12,12 @@ import type {
 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 
 import {
-  invalidateRoleCatalog,
   useRoleCatalogEntry,
   useRoleCatalogPromptPreview,
 } from '@/components/roles/catalog/useRoleCatalog';
 import { useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
 import { useCrewCollection, useScopedCrewActions } from '@/components/settings/crews/useCrewCollection';
-import { joinList } from '@/utils/text/joinList';
+import { describeCrewUsage } from '@/components/settings/crews/crewRowPresentation';
 import { useRoleSessionCount } from '@/components/roles/catalog/useRoleSessionCount';
 import { useRoleMark } from '@/components/roles/catalog/useRoleMark';
 import { describeRoleRunsAs, describeRoleSource } from '@/components/roles/catalog/rolePresentation';
@@ -32,6 +30,10 @@ import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointe
 import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { CommitOnBlurField } from '@/components/ui/forms/CommitOnBlurField';
+import { useCommitOnBlurDraft, type RegisterCommitOnBlurDraft } from '@/components/ui/forms/useCommitOnBlurDraft';
+import { useCommitOnBlurDrafts } from '@/components/ui/forms/useCommitOnBlurDrafts';
+import { useMemoryOffline } from '@/components/memory/useMemoryOffline';
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { Switch } from '@/components/ui/forms/Switch';
 import {
   PageHeader,
@@ -41,6 +43,7 @@ import { PageHeaderMarkSlot } from '@/components/ui/layout/PageHeaderMarkSlot';
 import {
   PageHeaderMenu,
   type PageHeaderMenuAction,
+  type PageHeaderMenuIntent,
 } from '@/components/ui/layout/PageHeaderEntityParts';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
@@ -55,8 +58,7 @@ import { Typography } from '@/constants/Typography';
 import { Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Modal } from '@/modal';
-import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { showArtifactCopyDestinationSheet } from '@/components/artifacts/owner/ArtifactCopyDestinationSheet';
+import { canCopyRole, readCreatedRoleId, reportRoleSaveResult, showRoleCopyTo } from './copyRole';
 import { ArtifactCreateOwnerField } from '@/components/artifacts/owner/ArtifactCreateOwnerField';
 import type { ArtifactTeamOwner } from '@/components/artifacts/owner/useArtifactOwnerChoices';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -65,6 +67,7 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { presentArtifactGone } from '@/components/artifacts/presentLockedArtifact';
 import { useLockedReference } from '@/hooks/projects/useProjectCrewReferences';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
@@ -74,6 +77,8 @@ import { isRoleRemovable } from './roleRemoval';
 import { t } from '@/text';
 import { collectRoleTeamReferencesV1 } from '@happier-dev/protocol/artifacts/teamArtifactReferenceV1';
 import { prepareTeamArtifactDraft } from '@/components/artifacts/owner/prepareTeamArtifactDraft';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -106,12 +111,6 @@ type RolePatch = Partial<
 >;
 
 
-/** The id `roles.create` answers with, for opening the role it made. */
-function readCreatedRoleId(created: unknown): string | null {
-  return created && typeof created === 'object' && 'roleId' in created && typeof created.roleId === 'string'
-    ? created.roleId : null;
-}
-
 function leave(
   router: ReturnType<typeof useRouter>,
   href: string,
@@ -138,20 +137,6 @@ async function sendRoleCopy(role: RoleArtifactV1, scope: ServerAccountScope): Pr
 }
 
 const executePortableExport = createFrontDoorActionExecute();
-
-async function reportFailure(
-  result: ActionExecuteResult,
-  invalidateCatalog = true,
-): Promise<boolean> {
-  if (result.ok) {
-    if (ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) return false;
-    if (invalidateCatalog) invalidateRoleCatalog();
-    return true;
-  }
-  if (isActionApprovalDeclinedErrorCode(result.errorCode)) return false;
-  await Modal.alertAsync(t('roles.settings.saveFailed'), presentActionExecutionFailure(result, undefined, { transportTarget: 'home' }).reason);
-  return false;
-}
 
 /**
  * One role in Settings › Roles: its identity, instructions and runtime settings.
@@ -188,7 +173,7 @@ export const RoleDetailScreen = React.memo(function RoleDetailScreen(
     const status = locked === undefined ? 'loading' : catalog.status;
     return (
       <ItemList>
-        {status === 'ready' ? null : <PageHeader title={t('roles.rail.label')} alwaysShowTitle />}
+        <PageHeader title={status === 'ready' ? t('artifacts.teamReferences.kinds.role') : t('roles.rail.label')} alwaysShowTitle />
         <SurfaceStateCard
           testID="settings.roles.detail.unavailable"
           kind={
@@ -204,11 +189,11 @@ export const RoleDetailScreen = React.memo(function RoleDetailScreen(
               ? t('roles.settings.loadFailed')
               : status === 'loading'
                 ? t('common.loading')
-                : t('roles.settings.emptyDetailTitle')
+                : presentArtifactGone().title
           }
           reason={
             status === 'ready'
-              ? t('roles.settings.emptyDetailBody')
+              ? presentArtifactGone().body
               : undefined
           }
           action={
@@ -220,11 +205,11 @@ export const RoleDetailScreen = React.memo(function RoleDetailScreen(
       </ItemList>
     );
   }
-  return <RoleDetail key={entry.roleId} entry={entry} />;
+  return <RoleDetail key={JSON.stringify([scope && serverAccountScopeKeySuffix(scope), entry.roleId])} entry={entry} scope={scope} />;
 });
 
 const RoleDetail = React.memo(function RoleDetail(
-  props: Readonly<{ entry: RoleCatalogEntry }>,
+  props: Readonly<{ entry: RoleCatalogEntry; scope: ServerAccountScope | null }>,
 ) {
   const { entry } = props;
   const { originalRole, role } = entry;
@@ -233,13 +218,6 @@ const RoleDetail = React.memo(function RoleDetail(
   const engine = presentEngine(role.engine);
   const roleMark = useRoleMark();
   const sessionCount = useRoleSessionCount(entry.roleId);
-  // The page title is the name, edited in place: a renamed own role commits when focus leaves it.
-  const [nameDraft, setNameDraft] = React.useState(role.name);
-  const lastNameRef = React.useRef(role.name);
-  if (lastNameRef.current !== role.name) {
-    lastNameRef.current = role.name;
-    setNameDraft(role.name);
-  }
   // Your own roles and roles shared with you to edit save to their Artifact; everything else is an override.
   const ownRole =
     (entry.source === 'user' || entry.source === 'shared') &&
@@ -250,7 +228,7 @@ const RoleDetail = React.memo(function RoleDetail(
   // The crews that start somebody with it: deleting the role leaves them without one.
   const crewActions = useScopedCrewActions(undefined, ownRole);
   const crews = useCrewCollection(crewActions.api, ownRole && crewActions.ready);
-  const crewNames = crews.items.filter(crew => crew.marks.some(mark => mark.roleId === entry.roleId)).map(crew => crew.name);
+  const crewUsage = describeCrewUsage(crews.items, mark => mark.roleId === entry.roleId);
 
   React.useEffect(() => {
     recordRoleCollectionVisit(entry.roleId);
@@ -259,7 +237,7 @@ const RoleDetail = React.memo(function RoleDetail(
   const commit = React.useCallback(
     async (patch: RolePatch) => {
       if (ownRole && entry.revision) {
-        return reportFailure(
+        return reportRoleSaveResult(
           await roleActions.update(
             entry.roleId,
             { ...originalRole, ...patch },
@@ -276,10 +254,25 @@ const RoleDetail = React.memo(function RoleDetail(
           : {}),
         roleId: entry.roleId,
       };
-      return reportFailure(await roleActions.setOverride(next), false);
+      return reportRoleSaveResult(await roleActions.setOverride(next), false);
     },
     [entry.override, entry.revision, entry.roleId, originalRole, ownRole],
   );
+
+  const { offline, since, notice } = useMemoryOffline(props.scope?.serverId ?? '');
+  const drafts = useCommitOnBlurDrafts(!offline);
+  const title = useCommitOnBlurDraft({
+    value: role.name, offline, registerDraft: ownRole ? drafts.registerDraft : undefined,
+    normalize: text => text.trim() || role.name,
+    onCommit: (name, startedFrom) => startedFrom === role.name ? commit({ name })
+      : reportRoleSaveResult({ ok: false, error: 'version_mismatch', errorCode: 'version_mismatch' }),
+  });
+  const isDirtyRef = React.useRef(false);
+  const prepareGuard = useEventCallback(async () => { isDirtyRef.current = !(await drafts.save(true)); });
+  const { allowSavedNavigation } = useUnsavedDraftNavigationGuard({
+    navigation: useNavigation(), isDirty: isDirtyRef.current, isDirtyRef, prepareGuard,
+    readDirtyOnUnload: drafts.readDirty, tag: 'RoleDetail.beforeRemove',
+  });
 
   // A user/shared role's id is its Artifact id; the sheet owns grant permissions. Share is the
   // header's visible action (lab `settings-R`); the rare operations stay in ⋯.
@@ -307,7 +300,7 @@ const RoleDetail = React.memo(function RoleDetail(
     [engine.label, entry.roleId, entry.source, originalRole, role],
   );
   const resetToDefault = React.useCallback(async () => {
-    await reportFailure(await roleActions.resetOverride(entry.roleId), false);
+    await reportRoleSaveResult(await roleActions.resetOverride(entry.roleId), false);
   }, [entry.roleId]);
 
   const menuActions = React.useMemo(
@@ -322,32 +315,20 @@ const RoleDetail = React.memo(function RoleDetail(
             ...resolvedRoleToArtifact(role),
             name: t('roles.settings.duplicateName', { name: roleDisplayName(role) }),
           });
-          if (!(await reportFailure(result)) || !result.ok) return;
+          if (!(await reportRoleSaveResult(result)) || !result.ok) return;
           const createdRoleId = readCreatedRoleId(result.result);
           if (createdRoleId) leave(router, roleRoute(createdRoleId), 'RoleDetail.duplicated');
         },
       },
-      ...((entry.source === 'user' || entry.source === 'shared') ? [{
+      ...(canCopyRole(entry) ? [{
         id: 'copyTo',
         title: t('artifacts.browser.actions.copyTo'),
         testID: 'settings.roles.detail.copyTo',
         opensChooser: true,
-        onSelect: (intent?: Parameters<PageHeaderMenuAction['onSelect']>[0]) => {
+        onSelect: (intent?: PageHeaderMenuIntent) => {
           const scope = getActiveServerAccountScope();
-          if (!scope) return;
-          showArtifactCopyDestinationSheet({ scope, copy: async (owner, action) => {
-            const body = await prepareTeamArtifactDraft({
-              body: { ...originalRole, name: t('roles.settings.duplicateName', { name: roleDisplayName(role) }) },
-              owner, scope, collect: collectRoleTeamReferencesV1, parse: value => RoleArtifactV1Schema.parse(value),
-              isCurrent: action.isCurrent, signal: action.getSignal(),
-            });
-            if (!body) return false;
-            const result = await roleActions.create(body, action.execute, owner);
-            if (!(await reportFailure(result)) || !result.ok) return false;
-            const createdRoleId = readCreatedRoleId(result.result);
-            if (createdRoleId) leave(router, roleRoute(createdRoleId), 'RoleDetail.copied');
-            return true;
-          } }, intent?.anchor);
+          if (scope) showRoleCopyTo({ entry, scope, anchor: intent?.anchor,
+            onCopied: id => leave(router, roleRoute(id), 'RoleDetail.copied') });
         },
       }] : []),
       ...(isRoleRemovable(entry)
@@ -360,10 +341,11 @@ const RoleDetail = React.memo(function RoleDetail(
               onSelect: async () => {
                 if (!entry.revision) return;
                 if (
-                  await reportFailure(
+                  await reportRoleSaveResult(
                     await roleActions.remove(entry.roleId, entry.revision),
                   )
                 ) {
+                  allowSavedNavigation();
                   leave(router, ROLES_COLLECTION_ROOT, 'RoleDetail.deleted');
                 }
               },
@@ -371,7 +353,7 @@ const RoleDetail = React.memo(function RoleDetail(
           ]
         : []),
     ],
-    [entry.revision, entry.roleId, entry.source, originalRole, ownRole, role, router],
+    [allowSavedNavigation, entry, role, router],
   );
 
   const meta: PageHeaderMetaFact[] = [
@@ -379,9 +361,7 @@ const RoleDetail = React.memo(function RoleDetail(
     ...(sessionCount > 0
       ? [{ key: 'usedBy', text: t('roles.settings.usedBySessions', { count: sessionCount }) }]
       : []),
-    ...(crewNames.length > 0
-      ? [{ key: 'usedByCrews', text: t('roles.settings.usedByCrews', { count: crewNames.length, names: joinList(crewNames) }) }]
-      : []),
+    ...(crewUsage ? [{ key: 'usedByCrews', text: crewUsage }] : []),
     ...(entry.viewOnly
       ? [{ key: 'readOnly', text: t('roles.settings.readOnly') }]
       : []),
@@ -393,18 +373,14 @@ const RoleDetail = React.memo(function RoleDetail(
   return (
     <ItemList testID={`settings.roles.detail.${entry.roleId}`}>
       <PageHeader
-        title={roleDisplayName(role)}
-        titleEditor={ownRole ? {
-          value: nameDraft,
+        title={ownRole ? title.draft : roleDisplayName(role)}
+        titleEditor={ownRole && !offline ? {
+          value: title.draft,
           placeholder: t('roles.settings.newRoleName'),
           accessibilityLabel: t('roles.settings.nameTitle'),
           testID: 'settings.roles.detail.title',
-          onChangeText: setNameDraft,
-          onCommit: (value) => {
-            const name = value.trim();
-            if (name && name !== role.name) void commit({ name });
-            else setNameDraft(role.name);
-          },
+          onChangeText: title.onChangeText,
+          onCommit: title.onBlur,
         } : undefined}
         meta={meta}
         leading={<PageHeaderMarkSlot>{roleMark(role, 28, entry.roleId)}</PageHeaderMarkSlot>}
@@ -426,6 +402,8 @@ const RoleDetail = React.memo(function RoleDetail(
         }
         alwaysShowTitle
       />
+      {notice ? <SurfaceFreshnessLine testID="settings.roles.detail.offline" glyph="cloud-slash" asOf={since}
+        reason={t(notice)} /> : null}
       <ItemGroup
         title={t('roles.settings.instructionsTitle')}
         description={
@@ -458,9 +436,11 @@ const RoleDetail = React.memo(function RoleDetail(
       >
         <RoleInstructionsField
           value={instructionsText}
+          offline={offline}
+          registerDraft={drafts.registerDraft}
           onCommit={(text, startedFrom) => {
             if (ownRole && startedFrom !== instructionsText) {
-              return reportFailure({ ok: false, error: 'version_mismatch', errorCode: 'version_mismatch' });
+              return reportRoleSaveResult({ ok: false, error: 'version_mismatch', errorCode: 'version_mismatch' });
             }
             return commit({ instructions: replaceRoleInlineInstructionsV1(roleForEdits.instructions, text) });
           }}
@@ -649,7 +629,10 @@ function RolePreviewBlock(props: Readonly<{ block: string }>) {
  * pressing them. The stored text is exactly what the field holds; only the reading is structured.
  */
 function RoleInstructionsField(
-  props: Readonly<{ value: string; onCommit: (value: string, startedFrom: string) => Promise<boolean> }>,
+  props: Readonly<{
+    value: string; offline: boolean; registerDraft: RegisterCommitOnBlurDraft;
+    onCommit: (value: string, startedFrom: string) => Promise<boolean>;
+  }>,
 ) {
   const { theme } = useUnistyles();
   const [editing, setEditing] = React.useState(false);
@@ -662,9 +645,13 @@ function RoleInstructionsField(
         testID="settings.roles.detail.instructions"
         value={props.value}
         multiline
-        presentation="document"
+        // Nothing written yet has no reading to rest as, so it shows as the box to write in.
+        presentation={props.value.trim().length === 0 ? 'field' : 'document'}
         minLines={4}
-        autoFocus={editing}
+        autoFocus={editing && !props.offline}
+        editable={!props.offline}
+        offline={props.offline}
+        registerDraft={props.registerDraft}
         accessibilityLabel={t('roles.settings.instructionsTitle')}
         onCommit={props.onCommit}
         onDraftChange={startEditing}
@@ -678,6 +665,7 @@ function RoleInstructionsField(
       accessibilityRole="button"
       accessibilityLabel={t('roles.settings.instructionsTitle')}
       accessibilityHint={t('common.edit')}
+      disabled={props.offline}
       onPress={startEditing}
     >
       <HappierFieldTextBox
@@ -737,7 +725,7 @@ const RoleDraft = React.memo(function RoleDraft({ scope, fromTeam }: Readonly<{
     const result = body ? await roleActions.create(body, action.execute, owner) : null;
     setSaving(false);
     if (!result) return;
-    if (!(await reportFailure(result)) || !result.ok) return;
+    if (!(await reportRoleSaveResult(result)) || !result.ok) return;
     const createdRoleId = readCreatedRoleId(result.result);
     leave(router, !fromTeam && createdRoleId ? roleRoute(createdRoleId) : collectionPath, 'RoleDraft.created');
   };
@@ -746,8 +734,9 @@ const RoleDraft = React.memo(function RoleDraft({ scope, fromTeam }: Readonly<{
       <PageHeader
         title={name.trim() || t('roles.settings.newRoleName')}
         alwaysShowTitle
+        meta={[{ key: 'draft', text: t('crews.notSavedYet') }]}
         primaryAction={{
-          title: t('roles.settings.newRole'),
+          title: t('common.create'),
           onPress: create,
           loading: saving,
           disabled: Boolean(fromTeam) && !action.ready,
@@ -785,7 +774,6 @@ const RoleDraft = React.memo(function RoleDraft({ scope, fromTeam }: Readonly<{
           onChangeText={setInstructions}
           accessibilityLabel={t('roles.settings.instructionsTitle')}
           multiline
-          presentation="document"
           minLines={4}
         />
       </ItemGroup>

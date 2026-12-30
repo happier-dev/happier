@@ -254,11 +254,17 @@ describe.skipIf(process.platform !== 'linux' || !holderPath || !helperPath)('dir
     const status = { method: RPC_METHODS.SCM_STATUS_SNAPSHOT, operation: {} };
     const commit = { method: RPC_METHODS.SCM_COMMIT_CREATE, operation: { message: 'panel change', scope: { kind: 'all-pending' } } };
     const comparison = { method: RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE, operation: { source: { kind: 'workingTree' } } };
+    const selectedComparison = {
+        method: RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE,
+        operation: { source: { kind: 'workingTree', area: 'included' },
+            commitSelection: { paths: ['notes.txt'], patches: [] } },
+    };
     const diff = { method: RPC_METHODS.SCM_DIFF_FILE, operation: { path: 'notes.txt', area: 'pending' } };
     const history = { method: RPC_METHODS.SCM_HISTORY_ENTRIES, operation: { folder: '', paths: ['', 'nested', 'nested/guest.txt'] } };
     const push = { method: RPC_METHODS.SCM_REMOTE_PUSH, operation: { remote: 'origin', branch: 'main' } };
     it.each([
         { placed: true, caller: 'none', managed: true, ...commit },
+        { placed: true, caller: 'none', managed: true, ...selectedComparison },
         ...[true, false].flatMap(placed => [status, commit, push].map(request => ({ placed, caller: 'none', ...request }))),
         // SEC1116H §4b: Manage on a member's folder whose placed Session shares the root.
         ...[status, commit].map(request => ({ placed: true, caller: 'manage', ...request })),
@@ -324,6 +330,12 @@ describe.skipIf(process.platform !== 'linux' || !holderPath || !helperPath)('dir
                 await writeFile(hook, '#!/bin/sh\ntest "$GIT_EDITOR" = : && test -f "$GIT_INDEX_FILE" || exit 1\nprintf "\\nplaced hook\\n" >> "$1"\n');
                 await chmod(hook, 0o755);
             }
+            const selectedInGuest = managed && method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE;
+            if (selectedInGuest) {
+                await writeFile(join(root, 'staged.txt'), 'outside the selection\n');
+                git('-c', 'core.fsmonitor=false', 'add', 'staged.txt');
+            }
+            const guestIndex = selectedInGuest ? await readFile(join(root, '.git/index')) : undefined;
             if (managed) {
                 registerManagedWorkspaceTarget({ workspace: managed, requesterAccountId: 'owner', target: { lifetime: lifetime.signal,
                     holderPath: holderPath!, helperPath: helperPath!, openChannel(argv) {
@@ -438,7 +450,7 @@ describe.skipIf(process.platform !== 'linux' || !holderPath || !helperPath)('dir
                 ...(method === RPC_METHODS.SCM_HISTORY_ENTRIES ? { headOid: git('rev-parse', 'HEAD').toString().trim() } : {}),
             };
             const addressedRequest = managed ? { v: 1, kind: 'targeted_action_rpc', target: managed,
-                input: { ...request, outcomeVersion: 1 } } : disjointRoots
+                input: selectedInGuest ? request : { ...request, outcomeVersion: 1 } } : disjointRoots
                 ? createTargetedActionRpcRequestV1({ ...request, outcomeVersion: 1 }, { kind: 'machine', machineId: 'machine',
                     project: { machineId: 'machine', directory: addressedRoot } })
                 : request;
@@ -455,12 +467,34 @@ describe.skipIf(process.platform !== 'linux' || !holderPath || !helperPath)('dir
                 await expect(readFile(targetLock, 'utf8')).resolves.toBe('terminal Git owns this lock\n');
                 await rm(targetLock);
             }
+            const managedContext = managed ? { signal: lifetime.signal, callerAuthority: 'present_user' as const,
+                machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'machine',
+                    installationId: 'installation', role: 'manage' as const, encryptionMode: 'plain' as const },
+                verifyMachineAdmissionCurrent: async () => true } : undefined;
             const response = await handlers.get(method)!(addressedRequest,
-                managed ? { signal: lifetime.signal, callerAuthority: 'present_user',
-                    machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'machine',
-                        installationId: 'installation', role: 'manage', encryptionMode: 'plain' }, verifyMachineAdmissionCurrent: async () => true }
-                : caller !== 'none' ? { signal: new AbortController().signal, localActionContext: { authority: 'present_user', runtimeAccountId:
-                    caller === 'member' ? requester.accountId : 'other-member-account' } } : undefined);
+                managedContext ?? (caller !== 'none' ? { signal: new AbortController().signal, localActionContext: { authority: 'present_user', runtimeAccountId:
+                    caller === 'member' ? requester.accountId : 'other-member-account' } } : undefined));
+            if (selectedInGuest) {
+                const captured = ScmComparisonCaptureOutputSchema.parse(response);
+                expect(captured).toMatchObject({ success: true, comparison: { inventory: {
+                    files: [expect.objectContaining({ path: 'notes.txt' })],
+                } } });
+                if (!captured.success) throw new Error(captured.error);
+                await writeFile(join(root, 'notes.txt'), 'edited after opening Review\n');
+                const fileRequest = { cwd: root, captured: {
+                    comparisonId: captured.comparison.id, source: captured.comparison.source, path: 'notes.txt',
+                } };
+                const controller = await handlers.get(RPC_METHODS.SCM_DIFF_FILE)!(fileRequest, managedContext);
+                expect(controller).toMatchObject({ success: false });
+                const pinned = await handlers.get(RPC_METHODS.SCM_DIFF_FILE)!({
+                    v: 1, kind: 'targeted_action_rpc', target: managed, input: fileRequest,
+                }, managedContext);
+                expect(pinned).toMatchObject({ success: true, diff: expect.stringContaining('+changed') });
+                expect(pinned.diff).not.toContain('edited after opening Review');
+                expect(await readFile(join(root, '.git/index'))).toEqual(guestIndex);
+                expect(managedExits.length).toBeGreaterThan(0);
+                return;
+            }
             if (managed) {
                 expect(response, JSON.stringify(response)).toMatchObject({ success: true, publication: { state: 'published' } });
                 expect(git('show', 'HEAD:notes.txt').toString()).toBe('changed\n');

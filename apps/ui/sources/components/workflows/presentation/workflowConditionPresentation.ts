@@ -1,8 +1,11 @@
 import { collectWorkflowConditionValueReferences, type WorkflowCondition, type WorkflowSeriesCondition, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { SECOND_OPINION_RESULT_SCHEMA_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { resolveWorkflowStepResultContractV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { WorkflowLoopOutcomeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { t } from '@/text';
+import { lowerTriggerSentenceStart } from '../triggers/lowerTriggerSentenceStart';
 import { isWorkflowConditionUnset } from './workflowConditionRules';
 import { formatWorkflowValueReference, type WorkflowValuePresentationContext } from './workflowValuePresentation';
 
@@ -14,6 +17,13 @@ export const WORKFLOW_CONDITION_OPERATOR_LABEL_KEYS = {
     gt: 'workflows.condition.operatorGt',
     gte: 'workflows.condition.operatorGte',
 } as const;
+
+const secondOpinionVerdicts = SECOND_OPINION_RESULT_SCHEMA_V1.properties.verdict.enum;
+const workflowVerdictSentenceKeys = {
+    agree: { eq: 'workflows.condition.verdictAgrees', neq: 'workflows.condition.verdictDoesNotAgree' },
+    disagree: { eq: 'workflows.condition.verdictDisagrees', neq: 'workflows.condition.verdictDoesNotDisagree' },
+    uncertain: { eq: 'workflows.condition.verdictIsUncertain', neq: 'workflows.condition.verdictIsNotUncertain' },
+} as const satisfies Record<(typeof secondOpinionVerdicts)[number], Record<'eq' | 'neq', Parameters<typeof t>[0]>>;
 
 export const workflowSeriesConditionLabels = {
     threshold: 'workflows.bi.scheduledThreshold',
@@ -33,6 +43,11 @@ export const workflowPercentChangeDirectionLabels = {
     decrease: 'workflows.condition.percentChangeDecrease',
     absolute: 'workflows.condition.percentChangeAbsolute',
 } as const satisfies Record<Extract<WorkflowCondition, { kind: 'percent_change' }>['direction'], string>;
+
+/** The aside after a step that runs only sometimes, inside a sentence: "fix it (only when the check failed)". */
+export function formatWorkflowStepGuard(draft: WorkflowValuePresentationContext, condition: WorkflowCondition): string {
+    return `(${lowerTriggerSentenceStart(t('workflows.page.inspector.onlyWhenSentence', { condition: formatWorkflowConditionSentence(draft, condition) }))})`;
+}
 
 /**
  * A condition read as one sentence ("Check the build result · verdict is
@@ -76,7 +91,8 @@ export function formatWorkflowConditionSentence(draft: WorkflowValuePresentation
                     count: formatConditionValue(draft, right),
                 });
             }
-            return `${formatConditionValue(draft, left)} ${t(WORKFLOW_CONDITION_OPERATOR_LABEL_KEYS[operator])} ${formatConditionValue(draft, right)}`;
+            const verdict = formatWorkflowVerdictCondition(draft, condition);
+            return verdict ?? `${formatConditionValue(draft, left)} ${t(WORKFLOW_CONDITION_OPERATOR_LABEL_KEYS[operator])} ${formatConditionValue(draft, right)}`;
         }
         case 'not':
             // "has no value" is the rule the person chose; only other negations read as "not …".
@@ -86,6 +102,25 @@ export function formatWorkflowConditionSentence(draft: WorkflowValuePresentation
         case 'any':
             return `${condition.kind === 'all' ? t('workflows.page.inspector.conditionAll') : t('workflows.page.inspector.conditionAny')}: ${condition.conditions.map((child) => formatWorkflowConditionSentence(draft, child)).join('; ')}`;
     }
+}
+
+function formatWorkflowVerdictCondition(draft: WorkflowValuePresentationContext, condition: Extract<WorkflowCondition, { kind: 'compare' }>): string | null {
+    const { left, right, operator } = condition;
+    if (operator !== 'eq' && operator !== 'neq') return null;
+    const [source, literal] = left.kind === 'literal' ? [right, left] : [left, right];
+    if (source.kind !== 'result' || source.path.length !== 1 || source.path[0] !== 'verdict' || literal.kind !== 'literal') return null;
+    const verdict = secondOpinionVerdicts.find(value => value === literal.value);
+    if (verdict === undefined) return null;
+
+    const step = findWorkflowBlock(draft, source.producer.blockId);
+    if (step?.kind !== 'step') return null;
+    const result = resolveWorkflowStepResultContractV1(step);
+    const field = result.kind === 'json' ? result.schema.properties?.verdict : undefined;
+    const values = field?.enum;
+    if (field?.type !== 'string' || values?.length !== secondOpinionVerdicts.length
+        || !secondOpinionVerdicts.every(value => values.includes(value))) return null;
+
+    return t(workflowVerdictSentenceKeys[verdict][operator], { source: formatWorkflowValueReference(draft, source) });
 }
 
 /** `loop.outcome == …` and `loop.outcome.kind == "exhausted"` read as how the loop ended, not as its wire fields. */

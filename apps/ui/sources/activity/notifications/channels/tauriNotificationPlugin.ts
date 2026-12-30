@@ -1,5 +1,5 @@
 import type { requestPermission as pluginRequestPermission } from '@tauri-apps/plugin-notification';
-import { invokeDesktopHost, listenDesktopHostEvent } from '@/utils/platform/desktopHost';
+import { desktopHostKind, invokeDesktopHost, listenDesktopHostEvent } from '@/utils/platform/desktopHost';
 import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -41,6 +41,10 @@ function loadTauriNotificationPlugin(): Promise<TauriNotificationModule> {
         });
     }
     return notificationPluginPromise;
+}
+
+export function supportsDesktopNotificationPermission(): boolean {
+    return desktopHostKind() === 'tauri';
 }
 
 export async function isPermissionGranted(): Promise<boolean> {

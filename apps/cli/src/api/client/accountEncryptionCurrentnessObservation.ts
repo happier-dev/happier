@@ -54,7 +54,7 @@ export type RequesterSessionInventoryObservation =
     | Readonly<{ kind: 'changes'; sessionIds: readonly string[]; reset: boolean }>
     | Readonly<{ kind: 'connected' | 'disconnected' | 'currentness' | 'unavailable' }>
     | Readonly<{ kind: 'activity'; id: string; active: boolean; activeAt: number }>;
-type WitnessReadOptions = Readonly<{ requireLiveObservation?: true; refresh?: true; waitForReconnect?: true | 'one_attempt' }>;
+type WitnessReadOptions = Readonly<{ requireLiveObservation?: true; refresh?: true; waitForReconnect?: true | 'one_attempt'; rejectWithdrawn?: true }>;
 export type ReadHomeSessionDefaults = (
     homeId: string, readSigned: (signal: AbortSignal) => Promise<HomeSessionDefaultsProjectionV1>, signal?: AbortSignal,
 ) => Promise<HomeSessionDefaultsProjectionV1>;
@@ -120,6 +120,7 @@ type SharedObservation = Omit<Observation, 'readHomeSessionDefaults' | 'captureL
     scope: Readonly<{ accountId: string; serverBaseUrl: string }>;
     references: Map<string, { count: number }>;
     peek(): AccountEncryptionIdentity | null;
+    readLastAcceptedWitness(): AccountEncryptionCurrentnessResponse | null;
     /** On this connection the Home took back what it had said about the Account's encryption. */
     isWithdrawn(): boolean;
     authenticationRefusal(): ReturnType<typeof createAuthenticationHttpStatusError> | undefined;
@@ -235,10 +236,23 @@ export function peekObservedAccountEncryptionCurrentness(scope: Readonly<{
     return admittedObservation(scope)?.peek() ?? admittedConnectedCurrentness(scope)?.peek() ?? null;
 }
 
+/** Last accepted preparation facts from this exact sign-in, even while disconnected. */
+export function readLastAcceptedAccountEncryptionCurrentness(scope: Readonly<{
+    token: string; serverBaseUrl: string; accountId?: string | null;
+}>): AccountEncryptionCurrentnessResponse | null {
+    return admittedObservation({ ...scope, accountId: scope.accountId ?? undefined })?.readLastAcceptedWitness() ?? null;
+}
+
+export function readLastAcceptedAccountEncryptionMode(
+    scope: Parameters<typeof readLastAcceptedAccountEncryptionCurrentness>[0],
+): AccountEncryptionIdentity['mode'] | null {
+    return readLastAcceptedAccountEncryptionCurrentness(scope)?.mode ?? null;
+}
+
 /** Full retained response for consumers already inside this exact Account/Home admission. */
 export function readObservedAccountEncryptionCurrentnessWitness(scope: Readonly<{
     token: string; serverBaseUrl: string; signal?: AbortSignal;
-}>, options?: Pick<WitnessReadOptions, 'refresh' | 'waitForReconnect'>): Promise<AccountEncryptionCurrentnessResponse> | null {
+}>, options?: Pick<WitnessReadOptions, 'refresh' | 'waitForReconnect' | 'rejectWithdrawn'>): Promise<AccountEncryptionCurrentnessResponse> | null {
     const observed = admittedObservation(scope);
     if (observed) return readAdmittedObservation(observed, scope, () => observed.readWitness(scope.signal, options));
     const connectedHeld = admittedConnectedCurrentness(scope, options);
@@ -322,14 +336,16 @@ export async function readAccountEncryptionCurrentnessForRead(
         expectedRevision?: number;
         /** A live caller may wait on the exact Account observation's managed connection. */
         waitForReconnect?: true;
+        /** A new local Session needs to distinguish withdrawal from Home unreachability. */
+        rejectWithdrawn?: true;
     }>,
 ): Promise<AccountEncryptionCurrentnessResponse> {
-    const { held, expectedRevision, waitForReconnect, ...read } = params;
+    const { held, expectedRevision, waitForReconnect, rejectWithdrawn, ...read } = params;
     const serverBaseUrl = read.serverBaseUrl ?? resolveServerHttpBaseUrl();
     if (!read.request && canBorrowAccountCurrentness(read.token, read.authorizationHeaders)) {
         const observed = readObservedAccountEncryptionCurrentnessWitness(
             { token: read.token, serverBaseUrl, signal: read.signal },
-            waitForReconnect ? { waitForReconnect } : undefined,
+            { waitForReconnect, rejectWithdrawn },
         );
         const borrowed = observed ?? (held?.getDiagnosticState().connected ? held.readWitness(read.signal) : null);
         if (borrowed) {
@@ -595,6 +611,8 @@ function createObservation(scope: Scope): SharedObservation {
     let unsupported = false;
     const currentness = createCredentialAccountEncryptionCurrentness({ accountId: scope.accountId,
         serverBaseUrl: scope.serverBaseUrl, readToken: () => activeToken });
+    let lastAcceptedWitness: AccountEncryptionCurrentnessResponse | null = null;
+    currentness.subscribeWitness(witness => { if (witness) lastAcceptedWitness = witness; });
     let supervisor: ManagedConnectionSupervisor | undefined;
     const connectionWaiters = new Set<(state: ManagedConnectionState) => void>();
     const witnessSubscriptions = new Set<() => void>();
@@ -936,6 +954,7 @@ function createObservation(scope: Scope): SharedObservation {
                 }
                 if (currentness.update(raw)) {
                     withdrawn = currentness.peek() === null;
+                    if (withdrawn) lastAcceptedWitness = null;
                     lifetime.abort();
                     lifetime = new AbortController();
                     followCursorAcknowledged = false;
@@ -999,6 +1018,7 @@ function createObservation(scope: Scope): SharedObservation {
             probeReadiness: async () => ({ status: 'ready' }), classifyTransportErrorToProbeResult,
             onStateChange: state => { for (const waiter of connectionWaiters) waiter(state); },
             onAuthFailed: ({ probe }) => {
+                lastAcceptedWitness = null;
                 const status = probe.statusCode;
                 if (isAuthenticationStatus(status)) {
                     authenticationRefusal = createAuthenticationHttpStatusError(status, 'Requester sign-in refused');
@@ -1159,6 +1179,8 @@ function createObservation(scope: Scope): SharedObservation {
             if (disposed || token !== activeToken || references.has(token)) return;
             const nextToken = references.keys().next().value;
             if (nextToken === undefined) return;
+            lastAcceptedWitness = null;
+            withdrawn = false;
             activeToken = nextToken;
             authenticationRefusal = undefined;
             activeTransport = undefined;
@@ -1189,6 +1211,7 @@ function createObservation(scope: Scope): SharedObservation {
         },
         isCurrent: expected => !disposed && (unsupported || connected && currentness.isCurrent(expected)),
         peek: currentness.peek,
+        readLastAcceptedWitness: () => disposed ? null : lastAcceptedWitness,
         isWithdrawn: () => connected && withdrawn,
         authenticationRefusal: () => authenticationRefusal,
         async read(signal, options) {
@@ -1246,8 +1269,20 @@ function createObservation(scope: Scope): SharedObservation {
             return value;
         },
         async readWitness(signal, options) {
-            const readerSignal = await prepareRead(signal, options);
-            return unsupported ? await readFallback(readerSignal) : await currentness.readWitness(readerSignal, options);
+            signal?.throwIfAborted();
+            if (options?.rejectWithdrawn && withdrawn) {
+                throw new AccountEncryptionCurrentnessUnavailableError('The Home withdrew its Account encryption mode');
+            }
+            try {
+                const readerSignal = await prepareRead(signal, options);
+                return unsupported ? await readFallback(readerSignal) : await currentness.readWitness(readerSignal, options);
+            } catch (error) {
+                signal?.throwIfAborted();
+                if (options?.rejectWithdrawn && withdrawn) {
+                    throw new AccountEncryptionCurrentnessUnavailableError('The Home withdrew its Account encryption mode');
+                }
+                throw error;
+            }
         },
         async dispose() {
             disposed = true; activeTransport = undefined; connected = false; retirement.abort(); invalidate();

@@ -6,7 +6,8 @@ import {
     resolveWorkflowRunVisibilityScopesInTx,
 } from '@/app/workflows/workflowRunAccess';
 import { removeHomeMonitorNotice } from '@/app/workers/homeMonitorNotices';
-import { isHomeMonitorTrigger, readStoredHomeMonitor } from '@/app/workers/homeMonitorStorage';
+import { isConfiguredHomeMonitor, readStoredHomeMonitor } from '@/app/workers/homeMonitorStorage';
+import { markAccountsChangedForPlanInTx } from '@/app/plans/accountPlanState';
 import { afterTx, inReadSnapshot, type Tx } from '@/storage/inTx';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { markAccountProjectionChanges, markAccountsChanged, type AccountChangePublication } from '@/app/changes/markAccountChanged';
@@ -511,7 +512,7 @@ export async function readAutomationActorConsentReferencesInTx(tx: Tx, input: Re
     return [...references.values()];
 }
 
-type PublishedAutomationDefinition = AutomationActionIndexDefinition & Pick<AutomationListItem, 'deploymentEnvironmentId'> & Readonly<{
+type PublishedAutomationDefinition = Omit<AutomationActionIndexDefinition, 'triggers'> & Pick<AutomationListItem, 'deploymentEnvironmentId' | 'cloudJobKind'> & Readonly<{
     assignments: readonly Pick<AutomationListItem['assignments'][number], 'machineId' | 'enabled'>[];
     triggers: readonly (AutomationActionIndexDefinition['triggers'][number] & Pick<AutomationTrigger,
         'scheduleKind' | 'remainingOccurrences' | 'observationTransport' | 'watcherMachineId' | 'watcherMachineInstallationId'>)[];
@@ -519,12 +520,10 @@ type PublishedAutomationDefinition = AutomationActionIndexDefinition & Pick<Auto
 
 function retireRemovedHomeMonitorNoticesAfterCommit(tx: Tx, { previous, current }: AutomationMutationPublication) {
     if (!previous || previous.deletedAt) return;
-    const isActiveHomeCheck = (trigger: PublishedAutomationDefinition['triggers'][number]) =>
-        trigger.enabled && !trigger.deletedAt && trigger.watcherMachineId === null && isHomeMonitorTrigger(trigger);
-    const wasOnHome = previous.triggers.filter(isActiveHomeCheck);
+    const wasOnHome = previous.triggers.filter(isConfiguredHomeMonitor);
     if (wasOnHome.length === 0) return;
     const stillOnHome = new Map((current?.deletedAt ? [] : current?.triggers ?? [])
-        .filter(isActiveHomeCheck)
+        .filter(isConfiguredHomeMonitor)
         .map(trigger => [trigger.id, trigger.definitionEnvelope]));
     for (const trigger of wasOnHome) {
         const next = stillOnHome.get(trigger.id);
@@ -577,9 +576,18 @@ export async function publishAutomationMutationsBatchInTx(
     const sharedPending: SharedPending[] = [];
     const workflowIdsToResolve = new Set<string>();
     const residencyChanges: AutomationAssignmentResidencyTarget[] = [];
+    const changedPlanAccountIds = new Set<string>();
+    // An edit can change the target that decides whether the check is included in a Machine's enrollment.
+    const configuredChecks = (item: PublishedAutomationDefinition | null) => new Map(
+        (item?.deletedAt ? [] : item?.triggers ?? []).filter(isConfiguredHomeMonitor).map(trigger => [trigger.id, trigger.revision]),
+    );
 
     for (const { input, definition } of active) {
         retireRemovedHomeMonitorNoticesAfterCommit(tx, input);
+        if (!changedPlanAccountIds.has(definition.accountId)
+            && !isDeepStrictEqual(configuredChecks(input.previous), configuredChecks(input.current))) {
+            changedPlanAccountIds.add(definition.accountId);
+        }
         const previousSources = readAssignedAutomationSourceTargets(input.previous);
         const currentSources = readAssignedAutomationSourceTargets(input.current);
         for (const [target, machineId] of previousSources) {
@@ -617,6 +625,7 @@ export async function publishAutomationMutationsBatchInTx(
         sharedPending.push({ definition, newShared, oldWorkflowId, newWorkflowId });
     }
     await publishAutomationAssignmentResidencyChangesInTx(tx, residencyChanges);
+    await markAccountsChangedForPlanInTx(tx, [...changedPlanAccountIds]);
     if (sharedPending.length === 0) return;
 
     const audiencesByWorkflowId = await resolveArtifactAudiencesInTx(tx, [...workflowIdsToResolve]);

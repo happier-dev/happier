@@ -1,5 +1,9 @@
 import { act, useCallback, useState } from 'react';
 import { describe, expect, it } from 'vitest';
+import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+
+import { useHappierReviewPublicationPreview } from '../hostApi/index.public.js';
+import { createReviewPublicationPreviewFixture } from '../testing/reviewPublicationPreview.testSupport.js';
 
 import type { ReviewCommentProposalWithBodyV1 } from '../hostApi/reviewCommentProposals.public.js';
 import { HAPPIER_PAGE_METRICS } from '../presentation/layout/pageMetrics.js';
@@ -21,6 +25,40 @@ function proposal(index: number): ReviewCommentProposalWithBodyV1 {
 }
 
 describe('ReviewPublicationSheet', () => {
+  it.each([
+    ['running', 'a', 'unknown', 'reviewRoundUnavailable'],
+    ['completed', 'a', 'current', undefined],
+    ['completed', 'b', 'moved', 'reviewMoved'],
+    ['completed', 'a', 'unknown', 'reviewHeadUnknown', false],
+  ] as const)('reports the publication status for a %s round at head %s (%s: %s)', async (state, head, status, blockedReason, hasRecordedHead = true) => {
+    const context = createSurfaceContext();
+    const reviewedHead = hasRecordedHead ? 'a'.repeat(40) : undefined;
+    const reviewId = 'review-1';
+    const commentIds: string[] = [];
+    const fixture = createReviewPublicationPreviewFixture({ reviewId, rounds: [{ ordinal: 1, reviewedHead, state }], comments: [] });
+    const hostApi = createHostApiStub(context, {
+      readResource: async () => ({ digest: 'review', contentType: 'application/json',
+        bytes: new TextEncoder().encode(JSON.stringify({ roundRevision: { roundOrdinal: 1, reviewedHead } })) }),
+      executeAction: ((_action, input) => fixture.preview(input)) as PluginUiHostApi['executeAction'],
+    });
+    let observed: ReturnType<typeof useHappierReviewPublicationPreview> | undefined;
+    function Draft() {
+      observed = useHappierReviewPublicationPreview(reviewId, 1, head.repeat(40), 'https://github.com/acme/repo/pull/42', commentIds);
+      return null;
+    }
+    const view = mountThroughReactNativeWeb(
+      <PluginUiProviderInternal context={context} hostApi={hostApi}><Draft /></PluginUiProviderInternal>,
+    );
+    try {
+      await act(async () => {});
+      expect(observed?.reviewedHead).toBe(reviewedHead);
+      expect(observed?.status).toBe(status);
+      expect(observed?.blockedReason).toBe(blockedReason);
+    } finally {
+      view.unmount();
+    }
+  });
+
   it('shows the comment each finding posts under its title, with the folded part named', async () => {
     const context = createSurfaceContext();
     const written = proposal(1);

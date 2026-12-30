@@ -1,7 +1,15 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { appendFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, vi } from 'vitest';
+import { isRecord } from '@happier-dev/protocol/common/records';
+import type {
+  PluginProtocolClientHandle,
+  PluginProtocolClientKind,
+  PluginProtocolClientSpec,
+  PluginProtocolClientSpecByKind,
+} from '@happier-dev/plugin-sdk/exec/protocol-clients';
 
 import { buildActivationPolicy } from '@/plugins/runtime/lifecycle/activation/policy';
 import { PLUGIN_MANIFEST } from '../../../../../packages/plugins/claude/src/manifest';
@@ -21,12 +29,16 @@ type EditDecisionReason = 'workingDir' | 'safetyCheck';
 export type ClaudeVendor = SimulatedVendor & {
   readToolApproval(name: string, input: unknown, agentId?: string): Promise<Readonly<{ behavior?: string; message?: string; interrupt?: boolean }>>;
   refuseInitialization(reason: string | null): void;
+  exitDuringAnswer(): Promise<void>;
   /** The model asks the person; resolves with the answers Claude was given, or null for a refusal. */
   askQuestions(questions: readonly ClaudeQuestion[]): Promise<Readonly<Record<string, string>> | null>;
   readPermissionMode(): string | null;
   readEffectivePermissionMode(): string | null;
   readLivePermissionModes(): readonly string[];
+  readonly processes: ReturnType<typeof createSdkExecFixture>['processes'];
   readSdkLaunchArgs(): readonly string[];
+  withholdNextPromptIdentity(): void;
+  acknowledgeLatestPrompt(): Promise<void>;
   reachToolBoundary(): Promise<void>;
   runWithNativePermissionMode(tool: Parameters<SimulatedVendor['askForTool']>[0], run: () => Promise<void>, decisionReason?: EditDecisionReason): Promise<void>;
 };
@@ -58,9 +70,19 @@ export async function writeClaudeOversizedResumeHistory(configDir: string, cwd: 
 export const withClaudeEngine = (
   run: (engine: SimulatedEngine & { vendor: ClaudeVendor }) => Promise<void>,
   terminal = false,
-  init: Readonly<{ tools?: readonly string[]; mcp_servers?: readonly object[] }> = {},
+  init: Readonly<{
+    beforePromptWrite?: (text: string) => Promise<void>;
+    beforePromptRead?: (text: string) => Promise<void>;
+    afterPromptRead?: (text: string) => Promise<void>;
+    tools?: readonly string[];
+    mcp_servers?: readonly object[];
+    apiKeySource?: string;
+    initializeAccount?: Readonly<{ apiKeySource?: string; tokenSource?: string }>;
+  }> = {},
+  acknowledgePrompts = true,
 ) => withTempDir('happier-engine-claude-', async cwd => {
-  const sdk = createSdkExecFixture();
+  const { initializeAccount, beforePromptWrite, beforePromptRead, afterPromptRead, ...sessionInit } = init;
+  const sdk = createSdkExecFixture({ providerExitOwnership: 'direct', acknowledgePrompts, initializeAccount });
   let args: readonly string[] = [];
   let sessionId = '';
   let turnRunning = false;
@@ -70,6 +92,7 @@ export const withClaudeEngine = (
   let recordedStop: ((requestId: string | undefined) => Promise<void>) | undefined;
   let recordedPermission: string | undefined;
   let started = false;
+  let firstProcessWrite = 0;
   let refusal: string | null = null;
   let initializationRefusal: string | null = null;
   let answerLost = false;
@@ -83,6 +106,7 @@ export const withClaudeEngine = (
   let startHook: Parameters<NativeAgentSessionHostServiceOwners['sessionHooks']['startServer']>[0]['onSessionHook'] | undefined;
   let followed: Parameters<NativeAgentSessionHostServiceOwners['transcripts']['fileFollow']['follow']>[0] | undefined;
   let rows = 0;
+  let withholdPromptIdentity = false;
   // Claude Code runs its start hook, writes the prompt to its own transcript and only then calls the model.
   const acceptPrompt = async (text: string) => {
     if (!startHook) return;
@@ -90,6 +114,7 @@ export const withClaudeEngine = (
     if (!started) await startHook(sessionId, { ...event, hook_event_name: 'SessionStart', source: flag(args, '--resume') ? 'resume' : 'startup' });
     started = true;
     await sdk.emitSessionHook(sessionId, { ...event, hook_event_name: 'UserPromptSubmit', prompt: text });
+    if (withholdPromptIdentity) return;
     await followed?.onLine({ sourcePath: event.transcript_path, sequence: ++rows, line: JSON.stringify({ type: 'user', uuid: randomUUID(),
       sessionId, timestamp: new Date().toISOString(), message: { role: 'user', content: text } }) });
   };
@@ -120,8 +145,13 @@ export const withClaudeEngine = (
       if (refusal !== null) { void sdk.exitWith({ exitCode: 1, signal: null, stderr: refusal }); return; }
       // The hooks answer over the same stdio, so the vendor does not hold its input for them.
       void (async () => {
+        if (beforePromptRead) await beforePromptRead(text);
         await acceptPrompt(text);
-        await sdk.emit({ type: 'system', subtype: 'init', session_id: sessionId, uuid: randomUUID(), cwd, tools: [], mcp_servers: [], model: flag(args, '--model'), ...init });
+        if (afterPromptRead) await afterPromptRead(text);
+        if (!withholdPromptIdentity) {
+          await sdk.emit({ type: 'system', subtype: 'init', session_id: sessionId, uuid: randomUUID(), cwd, tools: [], mcp_servers: [], model: flag(args, '--model'), ...sessionInit });
+        }
+        withholdPromptIdentity = false;
         prompts.push({ text, model: flag(args, '--model'), effort: flag(args, '--effort'), conversation: sessionId, resumed: flag(args, '--resume') });
         if (answerLost) { answerLost = false; await sdk.exitWith({ exitCode: null, signal: 'SIGKILL' }); }
       })();
@@ -163,35 +193,54 @@ export const withClaudeEngine = (
     });
     return answer.response?.response ?? {};
   };
-  const askPermission = async (name: string, input: unknown, options?: { toolUseId?: string; agentId?: string; decisionReason?: EditDecisionReason }) => {
+  /** Claude 2.1.358 in plan mode asks the host about commands only with this setting. */
+  const settlesPlanCommands = () => {
+    const settings = flag(args, '--settings');
+    return readEffectivePermissionMode() === 'plan' && !(settings !== null
+      && JSON.parse(settings.startsWith('{') ? settings : readFileSync(settings, 'utf8')).useAutoModeDuringPlan === false);
+  };
+  const askPermission = async (name: string, input: unknown, options?: { toolUseId?: string; agentId?: string; decisionReason?: EditDecisionReason }): ReturnType<typeof readPermissionAnswer> => {
+    if (name === 'Bash' && settlesPlanCommands()) return { behavior: 'allow' };
     const id = randomUUID();
     await sdk.emit({ type: 'control_request', request_id: id, request: { subtype: 'can_use_tool', tool_name: name, tool_use_id: options?.toolUseId ?? `tool-${id}`, input,
       ...(options?.agentId ? { agent_id: options.agentId } : {}),
       ...(options?.decisionReason ? { decision_reason_type: options.decisionReason } : {}),
+      ...(!options?.decisionReason && ['Edit', 'MultiEdit', 'Write', 'NotebookEdit'].includes(name)
+        ? { permission_suggestions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }] } : {}),
       // Claude marks both tools this way in every recorded conversation.
       ...(name === 'ExitPlanMode' || name === 'AskUserQuestion' ? { requires_user_interaction: true } : {}) } });
     return await readPermissionAnswer(id);
   };
-  const exec = { ...base, clients: { ...base.clients, spawn: (async (request: { launch: { args?: readonly string[] } }) => {
+  function spawn<K extends PluginProtocolClientKind>(
+    request: PluginProtocolClientSpecByKind<K>,
+    options?: Parameters<typeof base.clients.spawn>[1],
+  ): Promise<PluginProtocolClientHandle<K>>;
+  async function spawn(request: PluginProtocolClientSpec, options?: Parameters<typeof base.clients.spawn>[1]) {
+    if (request.kind !== 'jsonStream') throw new Error('Expected Claude to launch with stream JSON');
     args = request.launch.args ?? [];
+    firstProcessWrite = sdk.written.length;
     sessionId = flag(args, '--resume') ?? flag(args, '--session-id') ?? randomUUID();
     turnRunning = started = false;
-    const client = await base.clients.spawn(request as never);
+    const client = await base.clients.spawn<'jsonStream'>(request, options);
     running += 1;
     void client.wait().then(() => { running -= 1; });
-    return { ...client, client: { ...client.client, async write(value: unknown) {
-      const record = value as WireRecord;
-      if (initializationRefusal !== null && record.type === 'control_request' && record.request?.subtype === 'initialize') {
+    return { ...client, client: { ...client.client, async write(value: Parameters<typeof client.client.write>[0]) {
+      if (initializationRefusal !== null && isRecord(value) && value.type === 'control_request'
+        && isRecord(value.request) && value.request.subtype === 'initialize') {
         await sdk.exitWith({ exitCode: 47, signal: null, stderr: initializationRefusal });
         return;
       }
-      await client.client.write(value as Parameters<typeof client.client.write>[0]);
+      if (beforePromptWrite && isRecord(value) && value.type === 'user' && isRecord(value.message)) {
+        await beforePromptWrite(readText(value.message.content));
+      }
+      await client.client.write(value);
     } } };
-  }) as typeof base.clients.spawn } };
+  }
+  const exec = { ...base, clients: { ...base.clients, spawn } };
   const unreadEvents = createUnreadEventReport('Claude');
   const readEffectivePermissionMode = () => {
     let currentMode = flag(args, '--permission-mode');
-    for (const { request, response } of sdk.written as WireRecord[]) {
+    for (const { request, response } of sdk.written.slice(firstProcessWrite) as WireRecord[]) {
       if (request?.subtype === 'set_permission_mode' && request.mode) currentMode = request.mode;
       for (const update of response?.response?.updatedPermissions ?? []) {
         const nativeUpdate = update as { type?: string; mode?: string; destination?: string };
@@ -236,9 +285,14 @@ export const withClaudeEngine = (
     } } });
   } } }, services: { exec, logger, settings, storage }, sessionOwners, model: 'claude-opus-5-5', effort: 'low', effortOption: 'reasoning_effort',
     grantableTool: { name: 'mcp__workspace__read', input: { path: 'README.md' } }, vendor: {
-    prompts, steers, get stops() { return stops; }, get running() { return running; },
+    prompts, steers, processes: sdk.processes, get stops() { return stops; }, get running() { return running; },
     readPermissionMode: () => flag(args, '--permission-mode'),
     readSdkLaunchArgs: () => args,
+    withholdNextPromptIdentity() { withholdPromptIdentity = true; },
+    async acknowledgeLatestPrompt() {
+      if (!promptUuid) throw new Error('Claude has not received a prompt');
+      await sdk.emit({ type: 'command_lifecycle', command_uuid: promptUuid, state: 'started', session_id: sessionId });
+    },
     readEffectivePermissionMode, reachToolBoundary,
     readLivePermissionModes: () => (sdk.written as WireRecord[]).flatMap(({ request }) =>
       request?.subtype === 'set_permission_mode' && typeof request.mode === 'string' ? [request.mode] : []),
@@ -287,6 +341,7 @@ export const withClaudeEngine = (
     refuseStart(reason) { refusal = reason; },
     refuseInitialization(reason) { initializationRefusal = reason; },
     loseNextAnswer() { answerLost = true; },
+    async exitDuringAnswer() { await sdk.exitWith({ exitCode: null, signal: 'SIGKILL' }); },
     reportUnreadEvents: unreadEvents.report,
     async replay(frames, onStop) {
       unreadEvents.start();

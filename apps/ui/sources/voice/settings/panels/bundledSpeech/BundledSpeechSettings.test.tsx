@@ -622,6 +622,71 @@ describe('BundledSpeechSettings', () => {
       .toEqual(expect.arrayContaining([expect.objectContaining({ id: 'en-US-Test-A', title: 'English Test' })]));
   });
 
+  it('refreshes the voice list on a committed language change and discards a late Retry reply', async () => {
+    const { createBundledLocalTtsProviderSpec } = await import('./BundledSpeechSettings');
+    const spec = createBundledLocalTtsProviderSpec(createDefaultVoiceProviderRegistry().get(GOOGLE_CLOUD_TTS_ID)!)!;
+    const base = voiceWithRootProviderConfig(GOOGLE_CLOUD_TTS_ID, { voiceName: 'en-US-Test-A', languageCode: '', format: 'mp3', speakingRate: 1, pitch: 0 });
+    const local = readLocalConversationVoiceSettings(base);
+    let voice = writeLocalConversationVoiceSettings({ ...base, providerId: 'local_conversation' }, {
+      ...local, tts: { ...local.tts, provider: GOOGLE_CLOUD_TTS_ID },
+    });
+    account.replaceVoice(voice);
+    const lateFrench = createDeferred<CatalogRows>();
+    const allVoices = [{ id: 'en-US-Test-A', name: 'English Test', metadata: {} }];
+    const frenchVoices = [{ id: 'fr-FR-Test-A', name: 'French Test', metadata: {} }];
+    fetchCatalog.mockResolvedValueOnce(allVoices).mockResolvedValueOnce(frenchVoices)
+      .mockImplementationOnce(() => lateFrench.promise).mockResolvedValue(allVoices);
+    const runMachineRpc = speechBoundary.machineRpc.getMockImplementation()!;
+    let failRefresh = false;
+    speechBoundary.machineRpc.mockImplementation(async request => {
+      if (failRefresh && request.method === RPC_METHODS.DAEMON_VOICE_SPEECH_CATALOG) {
+        failRefresh = false;
+        return VoiceProviderCatalogResponseSchema.parse({
+          ok: false, errorCode: 'internal_error', error: 'internal_error', retryable: false,
+        });
+      }
+      return runMachineRpc(request);
+    });
+    function SpeechSettings() {
+      const [, rerender] = React.useReducer(count => count + 1, 0);
+      return React.createElement(spec.Settings, {
+        cfgTts: VoiceLocalTtsSchema.parse({ provider: GOOGLE_CLOUD_TTS_ID }), setTts: vi.fn(), voice,
+        setVoice: next => { voice = next; account.replaceVoice(next); rerender(); },
+        networkTimeoutMs: 15_000, popoverBoundaryRef: null,
+      });
+    }
+    const rendered = await renderScreen(React.createElement(SpeechSettings));
+    const menus = () => rendered.tree.root.findAllByType(DropdownMenu);
+    const languageMenu = () => menus().find(row => row.props.items.some((item: { id: string }) => item.id === 'fr-FR'))!;
+    const voiceMenu = () => menus().find(row => row.props.selectedId === 'en-US-Test-A')!;
+    const hasVoice = (title: string) => voiceMenu()?.props.items.some((item: { title: string }) => item.title === title) === true;
+    await waitForTestEvent(rendered.tree.subscribe, () => hasVoice('English Test'), Boolean);
+
+    await act(async () => languageMenu().props.onSelect('fr-FR'));
+    await flushHookEffects();
+    expect(readVoiceProviderSettingsConfig(voice, GOOGLE_CLOUD_TTS_ID)?.languageCode).toBe('fr-FR');
+    expect(fetchCatalog).toHaveBeenCalledTimes(2);
+    await waitForTestEvent(rendered.tree.subscribe, () => hasVoice('French Test'), Boolean);
+    expect(hasVoice('English Test')).toBe(false);
+    expect(voiceMenu().props.items).not.toContainEqual(expect.objectContaining({ id: '__retry__' }));
+
+    failRefresh = true;
+    voice = account.settings.voice;
+    await rendered.update(React.createElement(SpeechSettings, { key: 'reopened' }));
+    expect(languageMenu().props.selectedId).toBe('fr-FR');
+    await waitForTestEvent(rendered.tree.subscribe, () => voiceMenu()?.props.items.some((item: { id: string }) => item.id === '__retry__'), Boolean);
+    await act(async () => voiceMenu().props.onSelect('__retry__'));
+    expect(fetchCatalog).toHaveBeenCalledTimes(3);
+
+    await act(async () => languageMenu().props.onSelect(''));
+    await waitForTestEvent(rendered.tree.subscribe, () => hasVoice('English Test'), Boolean);
+    expect(readVoiceProviderSettingsConfig(voice, GOOGLE_CLOUD_TTS_ID)?.languageCode).toBe('');
+    expect(fetchCatalog).toHaveBeenCalledTimes(4);
+    await act(async () => lateFrench.resolve([{ id: 'fr-FR-Late', name: 'Late French', metadata: {} }]));
+    expect(hasVoice('English Test')).toBe(true);
+    expect(hasVoice('Late French')).toBe(false);
+  });
+
   it.each([
     { providerId: GOOGLE_GEMINI_STT_ID, role: 'stt', field: 'model', value: 'gemini-parity-custom' },
     { providerId: GOOGLE_CLOUD_TTS_ID, role: 'tts', field: 'voiceName', value: 'en-US-Parity-Custom' },
@@ -1222,6 +1287,30 @@ describe('BundledSpeechSettings', () => {
     expect(nativeAlert).toHaveBeenCalledOnce();
   });
 
+  it('rejects fractional values for the OpenAI-compatible character limit', async () => {
+    const { createBundledLocalTtsProviderSpec } = await import('./BundledSpeechSettings');
+    const entry = createDefaultVoiceProviderRegistry().get(OPENAI_COMPAT_TTS_ID)!;
+    const spec = createBundledLocalTtsProviderSpec(entry);
+    const setVoice = vi.fn();
+    const voice = voiceWithRootProviderConfig(OPENAI_COMPAT_TTS_ID, {
+      ...entry.providerSettings!.defaultConfig, baseUrl: 'https://speech.example/v1', maxInputCharacters: 4096,
+    });
+    const rendered = await renderScreen(React.createElement(spec!.Settings, {
+      cfgTts: VoiceLocalTtsSchema.parse({ provider: OPENAI_COMPAT_TTS_ID }),
+      setTts: vi.fn(), voice, setVoice, networkTimeoutMs: 15_000, popoverBoundaryRef: null,
+    }));
+    const field = 'plugins.openaiCompat.text.endpointInputLimitCharacters';
+    await typeIntoRow(rendered, field, '4096.5');
+    expect(setVoice).not.toHaveBeenCalled();
+    expect(nativeAlert).toHaveBeenCalledOnce();
+    await typeIntoRow(rendered, field, '4097');
+    expect(setVoice).toHaveBeenLastCalledWith(expect.objectContaining({
+      providers: expect.objectContaining({
+        [OPENAI_COMPAT_TTS_ID]: expect.objectContaining({ config: expect.objectContaining({ maxInputCharacters: 4097 }) }),
+      }),
+    }));
+  });
+
   it('validates descriptor-configured OpenAI-compatible TTS settings without carrying them over RPC', async () => {
     let playedBytes: Uint8Array | undefined;
     speechBoundary.encodedAudio.start.mockImplementationOnce(async uri => {
@@ -1275,6 +1364,52 @@ describe('BundledSpeechSettings', () => {
     expect(synthesize.mock.calls[0]?.[0]).not.toHaveProperty('voiceName');
     expect(speechBoundary.encodedAudio.start).toHaveBeenCalledTimes(1);
     expect(playedBytes).toEqual(new Uint8Array([1, 2, 3]));
+    expect(speechBoundary.getAudioSessionCoordinator().getSnapshot().leaseCount).toBe(0);
+  });
+
+  it.each(['synthesis', 'playback'] as const)('stops a bundled sample superseded during %s', async stage => {
+    const { createBundledLocalTtsProviderSpec } = await import('./BundledSpeechSettings');
+    const { createVoicePlaybackController } = await import('@/voice/runtime/playback/VoicePlaybackController');
+    const entry = createDefaultVoiceProviderRegistry().get(OPENAI_COMPAT_TTS_ID)!;
+    const spec = createBundledLocalTtsProviderSpec(entry);
+    const voice = voiceWithRootProviderConfig(OPENAI_COMPAT_TTS_ID, {
+      ...entry.providerSettings!.defaultConfig,
+      baseUrl: 'https://speech.example/v1', model: 'tts-1-hd', voiceName: 'alloy', format: 'mp3',
+    });
+    const abort = new AbortController();
+    const playback = createVoicePlaybackController();
+    const epoch = playback.captureEpoch();
+    const startedSynthesis = createDeferred<void>();
+    const pendingBytes = createDeferred<{ bytes: Uint8Array; mimeType: string }>();
+    const releasePlayback = speechBoundary.holdNextPlayback('encoded');
+    if (stage === 'synthesis') synthesize.mockImplementationOnce(async () => {
+      startedSynthesis.resolve();
+      return pendingBytes.promise;
+    });
+    const sample = spec!.test({
+      cfgTts: VoiceLocalTtsSchema.parse({ provider: OPENAI_COMPAT_TTS_ID }),
+      voice, sample: 'Hello', networkTimeoutMs: 15_000, signal: abort.signal,
+      isCurrent: () => playback.isEpochCurrent(epoch),
+      registerPlaybackStopper: playback.registerStopper.captureAttempt!(),
+    });
+    const settled = sample.then(() => undefined, () => undefined);
+    try {
+      const started = stage === 'synthesis' ? startedSynthesis.promise : releasePlayback.started;
+      expect(await Promise.race([started.then(() => true), settled.then(() => false)])).toBe(true);
+      abort.abort();
+      playback.interrupt();
+      if (stage === 'synthesis') {
+        pendingBytes.resolve({ bytes: new Uint8Array([1, 2, 3]), mimeType: 'audio/mpeg' });
+        await Promise.race([settled, releasePlayback.started]);
+        expect(speechBoundary.encodedAudio.start).not.toHaveBeenCalled();
+      } else {
+        await vi.waitFor(() => expect(speechBoundary.encodedAudio.stop).toHaveBeenCalledOnce());
+      }
+    } finally {
+      pendingBytes.resolve({ bytes: new Uint8Array([1]), mimeType: 'audio/mpeg' });
+      releasePlayback();
+      await settled;
+    }
     expect(speechBoundary.getAudioSessionCoordinator().getSnapshot().leaseCount).toBe(0);
   });
 

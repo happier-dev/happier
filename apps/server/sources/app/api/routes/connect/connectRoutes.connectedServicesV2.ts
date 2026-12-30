@@ -2,7 +2,6 @@ import { type Fastify } from "../../types";
 import { parseIntEnv } from "@/config/env";
 import { registerConnectedServiceCredentialRoutesV2 } from "./connectedServicesV2/registerConnectedServiceCredentialRoutesV2";
 import { registerGscOAuthRoutes } from './connectedServicesV2/registerGscOAuthRoutes';
-import { registerPrivateGscConsentRoute } from './connectedServicesV2/registerPrivateGscConsentRoute';
 import { registerConnectedServiceProfilesRoutesV2 } from "./connectedServicesV2/registerConnectedServiceProfilesRoutesV2";
 import { registerConnectedServiceRefreshLeaseRoutesV2 } from "./connectedServicesV2/registerConnectedServiceRefreshLeaseRoutesV2";
 
@@ -24,7 +23,6 @@ export function connectConnectedServicesV2Routes(app: Fastify) {
     const credentialMaxLen = resolveCredentialMaxLen(process.env);
 
     registerGscOAuthRoutes(app);
-    registerPrivateGscConsentRoute(app);
     registerConnectedServiceCredentialRoutesV2(app, { credentialMaxLen });
     registerConnectedServiceProfilesRoutesV2(app);
     registerConnectedServiceRefreshLeaseRoutesV2(app, { refreshLeaseMaxMs });

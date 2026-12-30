@@ -145,6 +145,7 @@ export type AccountDirectoryAuthMethodDiscovery = Readonly<{
     preferredProvisionProviderId: string | null;
     authenticationCatalog: ProjectedAuthenticationCatalog;
     authenticationActions: readonly AccountDirectoryAuthenticationAction[];
+    automaticAuthenticationAction?: AccountDirectoryAuthenticationAction;
     accountServiceDisplayName: string | null;
     /** Exact endpoint observation reused by key authentication to avoid a second discovery probe. */
     snapshot: ServerFeaturesSnapshot & { status: 'ready' };
@@ -157,6 +158,7 @@ export type AccountDirectoryAuthenticationAction = Readonly<{
         | Readonly<{ kind: 'generated_key' }>
         | Readonly<{ kind: 'key_entry' }>
         | AccountServiceEmailPasswordExecution
+        | Extract<HomeAuthenticationAction['execution'], { kind: 'mtls' }>
         | Readonly<{ kind: 'oauth'; providerId: string; mode: 'keyed' | 'keyless' }>;
 }>;
 
@@ -200,6 +202,7 @@ function selectAccountServiceAuthenticationActions(
             if (execution.action === 'connect') return [];
             return [{ method, action, execution: { ...execution, action: execution.action } }];
         }
+        if (execution.kind === 'mtls') return action.id === 'login' || action.id === 'provision' ? [{ method, action, execution }] : [];
         if (execution.kind !== 'oauth') return [];
         if (action.id === 'provision' && execution.mode === 'keyed' && providersWithKeylessSignup.has(execution.providerId)) return [];
         return [{ method, action, execution }];
@@ -348,6 +351,10 @@ function buildSupportedDiscoveryFromAuthEntry(
     const oauthProviderIds = [...new Set(authenticationActions.flatMap(({ execution }) => (
         execution.kind === 'oauth' ? [execution.providerId] : []
     )))];
+    const automaticAuthenticationAction = authenticationActions.find(({ method, action, execution }) =>
+        execution.kind === 'mtls' && action.id === 'login'
+        && method === projected.automaticAuthenticationAction?.method && action === projected.automaticAuthenticationAction.action,
+    );
     const preferredProvision = authenticationActions.find(({ action, execution }) => (
         action.id === 'provision' && execution.kind === 'oauth'
     ))?.execution;
@@ -363,13 +370,14 @@ function buildSupportedDiscoveryFromAuthEntry(
             : null,
         authenticationCatalog: projected.catalog,
         authenticationActions,
+        ...(automaticAuthenticationAction ? { automaticAuthenticationAction } : {}),
         accountServiceDisplayName: snapshot.features.accountServicePresentation?.displayName ?? null,
         snapshot,
     };
 }
 
 /** Every Account-service contact admits its explicit endpoint through the machine policy owner. */
-async function resolveAccountServiceContactEndpoint(rawEndpoint: string): Promise<string | null> {
+export async function resolveAccountServiceContactEndpoint(rawEndpoint: string): Promise<string | null> {
     await initializeMobileOrganizationPolicy();
     const endpoint = normalizeAccountDirectoryEndpoint(rawEndpoint);
     assertOrganizationPolicyEndpointAllowed(readOrganizationPolicy(), 'accountService', endpoint ?? '');
@@ -470,6 +478,37 @@ export async function acquireAccountServiceAuthTransport(
     return acquireHomeAuthenticationTransport({
         ...target, fallbackAddress: target.endpoint, certificateScope: target.certificateScope ?? 'accountService',
     }, transport);
+}
+
+export async function completeAccountServiceCredential(
+    pending: PendingAccountDirectoryAuth,
+    token: string,
+    provisionedKey?: Uint8Array,
+    signal?: AbortSignal,
+): Promise<AccountDirectoryOAuthExchangeResult> {
+    const destination = createAccountServiceReturn(pending);
+    if (!destination) return { kind: 'failed', code: 'invalid-pending', retryable: false, accountCredentialCommitted: false };
+    const credentialCommit = await TokenStorage.commitAccountDirectoryOAuthCredential({
+        expectedPending: pending,
+        credentials: { token },
+        retention: provisionedKey
+            ? deriveAccountDirectoryCredentialRetention({ token, secret: encodeBase64(provisionedKey, 'base64url') })
+            : undefined,
+    });
+    if (credentialCommit.kind !== 'committed') return {
+        kind: 'failed', retryable: false,
+        code: credentialCommit.kind === 'custody_lost' ? 'invalid-pending' : 'credential-storage-failed',
+        accountCredentialCommitted: credentialCommit.kind === 'storage_failed' && credentialCommit.accountCredentialCommitted,
+    };
+    const recorded = await TokenStorage.recordAccountDirectoryOAuthReturn({
+        endpoint: pending.endpoint, serverIdentityId: pending.serverIdentityId, canonicalServerUrl: pending.canonicalServerUrl,
+        entryIntent: pending.entryIntent, returnTo: destination.pathname, signInProviderId: pending.provider,
+        ...(pending.accountEntryReturnTo ? { accountEntryReturnTo: pending.accountEntryReturnTo } : {}),
+        ...(provisionedKey ? { keyAuthSecret: provisionedKey } : {}),
+    }, { expectedCredentialToken: token });
+    if (!recorded) return { kind: 'failed', code: 'invalid-pending', retryable: false, accountCredentialCommitted: true };
+    if (signal?.aborted) return { kind: 'cancelled', accountCredentialCommitted: true };
+    return { kind: 'authenticated', destination };
 }
 
 async function commitAccountDirectoryCredentials(
@@ -914,36 +953,12 @@ export const accountDirectoryAuthClient = {
             const token = body.token.trim();
             input.signal?.throwIfAborted();
             input.onCredentialCommitStarted?.();
-            const credentialCommit = await TokenStorage.commitAccountDirectoryOAuthCredential({
-                expectedPending: pending,
-                credentials: { token },
-                retention: provisionedKey
-                    ? deriveAccountDirectoryCredentialRetention({ token, secret: encodeBase64(provisionedKey, 'base64url') })
-                    : undefined,
-            });
-            if (credentialCommit.kind === 'custody_lost') return failed('invalid-pending');
-            if (credentialCommit.kind === 'storage_failed') {
-                committed = credentialCommit.accountCredentialCommitted;
-                return failed(
-                    'credential-storage-failed',
-                    false,
-                    undefined,
-                    credentialCommit.accountCredentialCommitted,
-                );
-            }
-            committed = true;
-            const recorded = await TokenStorage.recordAccountDirectoryOAuthReturn({
-                endpoint, serverIdentityId: pending.serverIdentityId, canonicalServerUrl,
-                entryIntent: pending.entryIntent, returnTo: destination.pathname,
-                signInProviderId: pending.provider,
-                ...(pending.accountEntryReturnTo ? { accountEntryReturnTo: pending.accountEntryReturnTo } : {}),
-                ...(provisionedKey ? { keyAuthSecret: provisionedKey } : {}),
-            }, { expectedCredentialToken: token });
-            if (!recorded) return failed('invalid-pending', false, undefined, true);
-            if (input.signal?.aborted) return { kind: 'cancelled', accountCredentialCommitted: true };
+            const result = await completeAccountServiceCredential(pending, token, provisionedKey, input.signal);
+            committed = result.kind === 'authenticated' || ('accountCredentialCommitted' in result && result.accountCredentialCommitted);
+            if (result.kind !== 'authenticated') return result;
             provisionedKey?.fill(0);
             provisionedKey = undefined;
-            return { kind: 'authenticated', destination };
+            return result;
         } catch (error) {
             if (input.signal?.aborted) return { kind: 'cancelled', accountCredentialCommitted: committed };
             return failed('token-exchange-failed', !provisioningUnconfirmed && isExplicitlyRetryableError(error), error);

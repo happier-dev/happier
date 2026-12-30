@@ -123,13 +123,18 @@ describe('session reminder viewing', () => {
         await vi.waitFor(() => expect(store.getState().sessionOrganizationAttentionStandingsBySessionKey[KEY]).toBeUndefined());
     });
 
-    it('acknowledges a due reminder from initial hydration and then stops observing', async () => {
+    it('waits through tag-only hydration before acknowledging a due reminder once', async () => {
         vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token: 'token', secret: 'secret' });
         open();
         expect(api.setSessionAttentionStanding).not.toHaveBeenCalled();
-        store.getState().applySessionOrganizationSnapshot(SERVER_ID, snapshot({
-            sessionId: SESSION_ID, standing: false, remindAt: 1000, updatedAt: 1,
-        }));
+        const { attentionStandings: _standings, ...tagSnapshot } = snapshot();
+        store.getState().applySessionOrganizationSnapshot(SERVER_ID, tagSnapshot);
+        await Promise.resolve();
+        expect(api.setSessionAttentionStanding).not.toHaveBeenCalled();
+        store.getState().applySessionOrganizationSnapshot(SERVER_ID, {
+            ...snapshot({ sessionId: SESSION_ID, standing: false, remindAt: 1000, updatedAt: 1 }),
+            version: 2,
+        });
         await vi.waitFor(() => expect(store.getState().sessionOrganizationAttentionStandingsBySessionKey[KEY]).toBeUndefined());
         setRecord(999);
         expect(store.getState().sessionOrganizationAttentionStandingsBySessionKey[KEY]?.remindAt).toBe(999);

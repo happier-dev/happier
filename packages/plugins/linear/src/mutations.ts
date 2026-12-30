@@ -15,6 +15,10 @@ type Observation = ReturnType<typeof projectLinearIssue>;
 type WriteConfirmation = Extract<LinearWriteResult, { kind: 'applied' | 'uncertain' }>;
 type Dispatch = Readonly<{ kind: 'accepted'; id: string }> | Readonly<{ kind: 'unknown'; failure: TriageSourceFailureV1 }> | Readonly<{ kind: 'failed'; failure: TriageSourceFailureV1 }>;
 
+function normalizePriority<T extends Readonly<{ fields: TriageTaskFieldsV1 }>>(input: T): T {
+  return input.fields.priority === null ? { ...input, fields: { ...input.fields, priority: 0 } } : input;
+}
+
 function refusedFields(fields: TriageTaskFieldsV1, creating: boolean): string | undefined {
   const supported: readonly string[] = creating ? LINEAR_CREATE_FIELDS : LINEAR_EDIT_FIELDS;
   if (Object.keys(fields).some((field) => !supported.includes(field))) return 'linear/unsupportedField';
@@ -110,7 +114,7 @@ async function confirmIssue(input: EntryInput, fields: TriageTaskFieldsV1, conte
 }
 
 export async function createLinearIssue(input: unknown, context: LinearSourceContext): Promise<LinearWriteResult> {
-  const parsed = TriageTaskCreateInputV1Schema.parse(input);
+  const parsed = normalizePriority(TriageTaskCreateInputV1Schema.parse(input));
   if (parsed.placeId !== undefined || parsed.initialStatusId !== undefined) return { kind: 'refused', reason: 'linear/unsupportedField' };
   const refusal = refusedFields(parsed.fields, true);
   if (refusal || parsed.kindId !== 'issue') return { kind: 'refused', reason: refusal ?? 'linear/kindUnsupported' };
@@ -138,7 +142,7 @@ async function updateIssue(input: EntryInput, native: Record<string, unknown>, c
 }
 
 export async function editLinearIssue(input: unknown, context: LinearSourceContext): Promise<LinearWriteResult> {
-  const parsed = TriageTaskEditInputV1Schema.parse(input);
+  const parsed = normalizePriority(TriageTaskEditInputV1Schema.parse(input));
   const refusal = refusedFields(parsed.fields, false);
   if (refusal) return { kind: 'refused', reason: refusal };
   try {

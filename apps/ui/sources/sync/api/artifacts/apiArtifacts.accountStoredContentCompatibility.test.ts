@@ -30,12 +30,12 @@ describe('Artifact HTTP authority projection', () => {
 
     it('refuses unsupported binary writes without falling back to older text-only endpoints', async () => {
         const attempted: string[] = [];
-        httpRequest.mockImplementation(async (input) => {
+        httpRequest.mockImplementation(async (input, init) => {
             const path = new URL(String(input)).pathname;
             attempted.push(path);
             return path.endsWith('/content/binary') || path === '/v1/artifacts/content/upload'
                 ? new Response(JSON.stringify({ error: 'not_found' }), { status: 404 })
-                : new Response(JSON.stringify({ id: 'artifact', ...authority, success: true }));
+                : new Response(JSON.stringify({ id: JSON.parse(String(init?.body)).id, ...authority, success: true }));
         });
         const blob = { blobId: '00000000-0000-4000-8000-000000000001', content: { t: 'plain' as const, v: 'AA==' } };
         await expect(createArtifact({ token: 't' }, { id: '00000000-0000-4000-8000-000000000002', header: 'header', body: 'body', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, blob },
@@ -46,7 +46,7 @@ describe('Artifact HTTP authority projection', () => {
             { retry: 'none' })).rejects.toMatchObject({ status: 404 });
         expect(attempted).toEqual(['/v1/artifacts/content/upload', '/v1/artifacts/artifact/content/binary', '/v1/artifacts/artifact/content/binary']);
         await expect(createArtifact({ token: 't' }, { id: 'text', header: 'header', body: 'body', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER },
-            { retry: 'none' })).resolves.toMatchObject({ id: 'artifact' });
+            { retry: 'none' })).resolves.toMatchObject({ id: 'text' });
         expect(attempted.at(-1)).toBe('/v1/artifacts');
     });
 

@@ -1,8 +1,13 @@
 import * as React from 'react';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/triage-protocol/v1';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { HAPPIER_COMMUNITY_SOURCE_ID } from '@happier-dev/protocol/registries';
 import { COMPOSER_EXPRESSION_ATTACHMENT_V1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 
+import { buildMentionRefV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
+
+import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
+import { t } from '@/text';
 import { act, renderScreen } from '@/dev/testkit';
 import { buildStoreListingRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { resolvePublicPackAssetStoreReference } from '@/components/store/catalog/resolvePublicPackAssetStoreReference';
@@ -36,6 +41,44 @@ describe('DiscussionMessageContent public sticker pack tap (E-C7)', () => {
     beforeEach(() => {
         routerPushSpy.mockReset();
         capturedInlineReferences = undefined;
+    });
+
+    it('keeps the posted title, words and edition links without a Task link when the reader lacks Task access', async () => {
+        const copies = [
+            { artifactId: '11111111-1111-4111-8111-111111112933', title: 'Delivery prices' },
+            { artifactId: '11111111-1111-4111-8111-111111112934', title: 'Delivery regions' },
+        ];
+        const screen = await renderScreen(<DiscussionMessageContent
+            serverId="srv-1"
+            resolveTaskSource={() => null}
+            onOpenTaskSource={routerPushSpy}
+            message={{
+                id: 'returned-task',
+                producerV1: { v: 1, kind: 'agent', sessionId: 'worker' },
+                content: { v: 1, parts: [
+                    { t: 'triage_entry', entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-id', 'task-owner') } },
+                    { t: 'text', text: '[Task title at finish](https://example.test/task)' },
+                    { t: 'text', text: '\n\nThe returned words.' },
+                    ...copies.map(({ artifactId, title }) => ({ t: 'reference' as const, reference: {
+                        kind: 'happier.artifactEdition', ref: buildMentionRefV1('artifact-edition', `${artifactId}/1`),
+                        token: title, label: title,
+                    } })),
+                ] },
+            }}
+        />);
+        const markdown = screen.findByTestId('session-discussion-message-content-returned-task')?.props.markdown;
+        expect(screen.findByTestId('session-discussion-message-content-returned-task-task-title')?.props.children)
+            .toBe('[Task title at finish](https://example.test/task)');
+        expect(markdown).not.toContain('example.test');
+        expect(markdown).toContain('The returned words.');
+        expect(capturedInlineReferences).toBeUndefined();
+        expect(routerPushSpy).not.toHaveBeenCalled();
+        for (const [index, copy] of copies.entries()) {
+            expect(screen.getTextContent()).toContain(copy.title);
+            const testId = 'session-discussion-message-content-returned-task-returned' + (index === 0 ? '' : `-${index}`);
+            await screen.pressByTestIdAsync(testId);
+            expect(routerPushSpy).toHaveBeenLastCalledWith(artifactViewRoute(copy.artifactId, { serverId: 'srv-1', bodyVersion: 1 }));
+        }
     });
 
     it('classifies public community pack refs and rejects private Artifact UUID packs', () => {
@@ -210,4 +253,29 @@ describe('DiscussionMessageContent public sticker pack tap (E-C7)', () => {
             type: 'registryItem', kind: 'asset', sourceId: 'community:configured', itemId: 'party-pack', version: '2',
         }));
     });
+});
+
+it('draws a version returned to a Task under its sentence, and opens exactly that version', async () => {
+    routerPushSpy.mockReset();
+    const artifactId = '11111111-1111-4111-8111-111111111111';
+    const screen = await renderScreen(<DiscussionMessageContent serverId="srv-1" message={{ id: 'returned', content: { v: 1, parts: [
+        { t: 'text', text: 'The drop starts on step two.' },
+        { t: 'reference', reference: { kind: 'happier.artifactEdition', ref: buildMentionRefV1('artifact-edition', `${artifactId}/1`),
+            token: 'Checkout report', label: 'Checkout report' } },
+    ] } }} />);
+    // The version is a row of its own; the sentence doesn't repeat its name.
+    expect(screen.find(node => String(node.type) === 'MarkdownView').props.markdown.trim()).toBe('The drop starts on step two.');
+    expect(screen.getTextContent()).toContain('Checkout report');
+    expect(screen.getTextContent()).toContain(t('sessionWork.cameBack.toTask.reported'));
+    await screen.pressByTestIdAsync('session-discussion-message-content-returned-returned');
+    expect(routerPushSpy).toHaveBeenCalledWith(artifactViewRoute(artifactId, { serverId: 'srv-1', bodyVersion: 1 }));
+});
+
+it('says nothing about a report or a review where somebody posted a version by itself', async () => {
+    const screen = await renderScreen(<DiscussionMessageContent serverId="srv-1" message={{ id: 'snapshot', content: { v: 1, parts: [
+        { t: 'reference', reference: { kind: 'happier.artifactEdition',
+            ref: buildMentionRefV1('artifact-edition', '11111111-1111-4111-8111-111111111111/1'), token: 'Stock list', label: 'Stock list, Wednesday, December 30' } },
+    ] } }} />);
+    expect(screen.getTextContent()).toContain('Stock list, Wednesday, December 30');
+    expect(screen.getTextContent()).not.toContain(t('sessionWork.cameBack.toTask.reported'));
 });

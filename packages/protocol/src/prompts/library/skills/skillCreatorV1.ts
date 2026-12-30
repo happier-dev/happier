@@ -9,8 +9,12 @@ export function preserveSkillCreatorV1(input: Readonly<{
   currentProvenance?: ArtifactRevisionProvenanceV1;
   isCreate: boolean;
 }>): ArtifactRevisionProvenanceV1 | undefined {
-  if (!input.provenance) return !input.isCreate && input.currentProvenance?.skillCreator
-    ? input.currentProvenance : undefined;
+  if (!input.provenance) {
+    if (input.isCreate || !input.currentProvenance?.skillCreator) return undefined;
+    // What was checked belongs to the version before.
+    const { checks: _earlier, ...attribution } = input.currentProvenance;
+    return attribution;
+  }
   const { skillCreator: _candidateCreator, ...provenance } = input.provenance;
   const skillCreator = input.isCreate
     ? deriveArtifactCoarseKindV1(input.header) === 'skill' && readSkillLockV1(input.header).provenance.kind === 'written'

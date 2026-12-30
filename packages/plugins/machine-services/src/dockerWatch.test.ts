@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 
+import { dockerLogDial, dockerLogFrame } from './dockerLogStream.testkit.js';
 import { plugin } from './manifest.js';
 
 const standalone = 'a'.repeat(64);
@@ -41,15 +42,19 @@ it('discovers and reads a standalone container without duplicating an existing C
                     return output(standalone);
                 default: throw new Error(`Unexpected Docker verb ${args[0]}`);
             }
-        }, async spawn({ args }: { args: readonly string[] }) {
-            return {
-                onOutput(emit: (chunk: { stream: 'stdout'; data: Uint8Array }) => void) {
-                    emit({ stream: 'stdout', data: output(args.at(-1) === standalone ? 'standalone ready\n' : 'compose ready\n').stdout });
-                    return { dispose() {} };
-                },
-                async wait() { return output(''); },
-                dispose() {},
-            };
+        }, async spawn() {
+            return dockerLogDial((id, send, end) => {
+                if (id !== standalone) throw new Error('Expected the watched standalone container');
+                const frames = Buffer.concat([
+                    dockerLogFrame('stdout', '01-out\n'),
+                    dockerLogFrame('stderr', '01-err\n'),
+                    dockerLogFrame('stdout', '02-out\n'),
+                    dockerLogFrame('stderr', '02-err\n'),
+                ]);
+                send(frames.subarray(0, 3));
+                send(frames.subarray(3));
+                end();
+            });
         } } },
     } as PluginInvocationContext;
     const machine = { serverId: 'home', machineId: 'machine' };
@@ -70,7 +75,7 @@ it('discovers and reads a standalone container without duplicating an existing C
         const instance = discovered.candidates[0]!.instance;
         expect(await docker?.inspect(instance, undefined, context)).toMatchObject({ phase: 'running', displayName: 'standalone-web' });
         expect(await docker?.logs?.(instance, { kind: 'read', maxBytes: 4096 }, context)).toMatchObject({
-            kind: 'page', page: { text: 'standalone ready\n' },
+            kind: 'page', page: { text: '01-out\n01-err\n02-out\n02-err\n' },
         });
         expect(await docker?.stop?.(instance, undefined, context)).toEqual({ status: 'stopped' });
         expect(await docker?.start?.(instance, undefined, context)).toMatchObject({ phase: 'running' });
@@ -85,10 +90,11 @@ it.each(['docker-container', 'compose'])('returns the newest bounded Docker hist
     const testkit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
     const twoMembers = id === 'compose';
     const maxBytes = 8192;
-    const stdout = new TextEncoder().encode('old history\n' + '🌍'.repeat(maxBytes) + '\nlatest stdout\n');
-    const stderr = new TextEncoder().encode('latest failure from stderr\n');
+    const stdout = new TextEncoder().encode('🌍 latest stdout\n');
+    const earlierStderr = new TextEncoder().encode('old history\n' + '🌍'.repeat(maxBytes) + '\n');
+    const latestStderr = new TextEncoder().encode('latest failure from stderr\n');
     const context = { services: { exec: {
-        async run({ args, maxStdoutBytes }: { args: readonly string[]; maxStdoutBytes?: number }) {
+        async run({ args }: { args: readonly string[] }) {
             switch (args[0]) {
                 case 'info': return output(JSON.stringify({ ID: engine }));
                 case 'ps': return output(`${standalone}\n${composeMember}\n`);
@@ -98,25 +104,21 @@ it.each(['docker-container', 'compose'])('returns the newest bounded Docker hist
                     } : {} },
                     State: { Status: 'running' },
                 }))));
-                case 'logs': return args.at(-1) === standalone
-                    ? { ...output(''), stdout: stdout.subarray(0, maxStdoutBytes), stderr, stdoutTruncated: true }
-                    : output('sidecar ready\n');
                 default: throw new Error(`Unexpected Docker verb ${args[0]}`);
             }
         },
-        async spawn({ args }: { args: readonly string[] }) {
-            return {
-                onOutput(emit: (chunk: { stream: 'stdout' | 'stderr'; data: Uint8Array }) => void) {
-                    if (args.at(-1) === standalone) {
-                        emit({ stream: 'stdout', data: stdout.subarray(0, stdout.length - 13) });
-                        emit({ stream: 'stdout', data: stdout.subarray(stdout.length - 13) });
-                        emit({ stream: 'stderr', data: stderr });
-                    } else emit({ stream: 'stdout', data: output('sidecar ready\n').stdout });
-                    return { dispose() {} };
-                },
-                async wait() { return output(''); },
-                dispose() {},
-            };
+        async spawn() {
+            return dockerLogDial((container, send, end) => {
+                if (container === standalone) {
+                    const oldFrame = dockerLogFrame('stderr', earlierStderr);
+                    send(oldFrame.subarray(0, 13));
+                    send(oldFrame.subarray(13));
+                    send(dockerLogFrame('stdout', stdout.subarray(0, 2)));
+                    send(dockerLogFrame('stderr', latestStderr));
+                    send(dockerLogFrame('stdout', stdout.subarray(2)));
+                } else send(dockerLogFrame('stdout', 'sidecar ready\n'));
+                end();
+            });
         },
     } } } as unknown as PluginInvocationContext;
     try {
@@ -126,8 +128,7 @@ it.each(['docker-container', 'compose'])('returns the newest bounded Docker hist
         const result = await logs?.(instance, { kind: 'read', maxBytes }, context);
         expect(result).toMatchObject({ kind: 'page', page: { truncated: true, nextCursor: null } });
         if (result?.kind !== 'page') throw new Error('Expected native history');
-        expect(result.page.text).toContain('latest stdout');
-        expect(result.page.text).toContain('latest failure from stderr');
+        expect(result.page.text).toContain('latest failure from stderr\n🌍 latest stdout\n');
         if (twoMembers) expect(result.page.text).toContain('sidecar ready');
         expect(result.page.text).not.toMatch(/old history|�/u);
         expect(Buffer.byteLength(result.page.text)).toBeLessThanOrEqual(maxBytes);
@@ -152,9 +153,10 @@ it('says that Docker refused access instead of that its engine is unknown', asyn
 it('keeps following Compose until the last current member exits', async () => {
     const testkit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
     const children = new Map<string, {
-        emit(text: string): void;
+        emit(stream: 'stdout' | 'stderr', text: string): void;
         finish(): void;
     }>();
+    let opened = Promise.withResolvers<void>();
     const context = { services: { exec: {
         async run({ args }: { args: readonly string[] }) {
             if (args[0] === 'info') return output(JSON.stringify({ ID: engine }));
@@ -166,19 +168,11 @@ it('keeps following Compose until the last current member exits', async () => {
                 State: { Status: id === standalone ? 'exited' : 'running' },
             }))));
         },
-        async spawn({ args }: { args: readonly string[] }, { signal }: { signal: AbortSignal }) {
-            const done = Promise.withResolvers<ReturnType<typeof output>>();
-            let listener: ((chunk: { stream: 'stdout'; data: Uint8Array }) => void) | undefined;
-            const finish = () => done.resolve(output(''));
-            signal.addEventListener('abort', finish, { once: true });
-            children.set(args.at(-1)!, {
-                emit: text => listener?.({ stream: 'stdout', data: new TextEncoder().encode(text) }),
-                finish,
-            });
-            return { wait: () => done.promise, dispose: finish, onOutput(next: typeof listener) {
-                listener = next;
-                return { dispose() { listener = undefined; } };
-            } };
+        async spawn(_spec: unknown, { signal }: { signal: AbortSignal }) {
+            return dockerLogDial((id, send, end) => {
+                children.set(id, { emit: (stream, text) => send(dockerLogFrame(stream, text)), finish: end });
+                if (children.size === 2) opened.resolve();
+            }, signal);
         },
     } } } as unknown as PluginInvocationContext;
     try {
@@ -187,19 +181,31 @@ it('keeps following Compose until the last current member exits', async () => {
         const instance = { adapter: { pluginId: 'happier.machine.services', localId: 'compose' },
             nativeResourceId: JSON.stringify([engine, 'web']) };
         for (const cancelled of [false, true]) {
+            children.clear();
+            opened = Promise.withResolvers<void>();
             const events: unknown[] = [];
-            const watch = await logs!(instance, { kind: 'watch', maxBytes: 8192, emit: event => events.push(event) }, context);
+            const pages = Promise.withResolvers<void>();
+            const ended = Promise.withResolvers<void>();
+            const watch = await logs!(instance, { kind: 'watch', maxBytes: 8192, emit(event) {
+                events.push(event);
+                if (events.length === 3) pages.resolve();
+                if (event.kind === 'unavailable') ended.resolve();
+            } }, context);
             try {
+                await opened.promise;
                 children.get(standalone)!.finish();
-                await new Promise<void>(resolve => setImmediate(resolve));
-                children.get(composeMember)!.emit('web ready');
-                expect(events).toEqual([expect.objectContaining({ kind: 'page', page: expect.objectContaining({ text: 'web ready' }) })]);
+                children.get(composeMember)!.emit('stdout', 'web starting\n');
+                children.get(composeMember)!.emit('stderr', 'web warning\n');
+                children.get(composeMember)!.emit('stdout', 'web ready\n');
+                await pages.promise;
+                expect(events).toMatchObject(['web starting\n', 'web warning\n', 'web ready\n']
+                    .map(text => ({ kind: 'page', page: { text } })));
                 if (!cancelled) {
                     children.get(composeMember)!.finish();
-                    await new Promise<void>(resolve => setImmediate(resolve));
+                    await ended.promise;
                 }
             } finally { await watch.dispose(); }
-            expect(events.slice(1)).toEqual(cancelled ? [] : [{ kind: 'unavailable', reason: 'unavailable' }]);
+            expect(events.slice(3)).toEqual(cancelled ? [] : [{ kind: 'unavailable', reason: 'unavailable' }]);
         }
     } finally { await testkit.dispose(); }
 });
@@ -210,27 +216,22 @@ it.each(['docker-container', 'compose'])('keeps the late error in watched %s his
     const isCompose = localId === 'compose';
     const container = 'c'.repeat(64);
     const context = { services: { exec: {
-        async run({ args, maxStdoutBytes }: { args: readonly string[]; maxStdoutBytes?: number }) {
+        async run({ args }: { args: readonly string[] }) {
             switch (args[0]) {
                 case 'info': return output(JSON.stringify({ ID: engine }));
                 case 'ps': return output(`${container}\n`);
                 case 'inspect': return output(JSON.stringify([{ Id: container,
-                    Config: { Labels: isCompose ? { 'com.docker.compose.project': 'web', 'com.docker.compose.service': 'http' } : {} },
+                    Config: { Tty: !isCompose, Labels: isCompose ? { 'com.docker.compose.project': 'web', 'com.docker.compose.service': 'http' } : {} },
                     State: { Status: 'running' },
                 }]));
-                case 'logs': return { ...output(chunks.join('').slice(0, maxStdoutBytes)), stdoutTruncated: true };
                 default: throw new Error(`Unexpected Docker verb ${args[0]}`);
             }
         },
         async spawn() {
-            let listener: ((chunk: { stream: 'stdout'; data: Uint8Array }) => void) | undefined;
-            return { async wait() {
-                for (const text of chunks) listener?.({ stream: 'stdout', data: new TextEncoder().encode(text) });
-                return output('');
-            }, dispose() {}, onOutput(next: typeof listener) {
-                listener = next;
-                return { dispose() { listener = undefined; } };
-            } };
+            return dockerLogDial((_id, send, end) => {
+                for (const text of chunks) send(isCompose ? dockerLogFrame('stderr', text) : Buffer.from(text));
+                end();
+            });
         },
     } } } as unknown as PluginInvocationContext;
     try {

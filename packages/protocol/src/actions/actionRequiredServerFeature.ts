@@ -1,3 +1,4 @@
+import { BROWSER_REQUEST_RULES_ACTION_IDS_V1 } from './actionIdsBrowser.js';
 import { isArtifactPublicLinkReviewActionIdV1 } from '../artifacts/artifactActionIdsV1.js';
 import type { FeatureId } from '../features/catalog.js';
 import { ACTION_ID_FAMILIES_V1, WORKFLOW_ACTION_IDS_V1, REVIEW_IMPORT_ACTION_ID_V1, SIDE_QUESTION_START_ACTION_ID, isSessionAccessActionId, isWorkflowExistingRunAccessActionIdV1 } from './actionIds.js';
@@ -68,6 +69,7 @@ export function getActionNewWorkFeatureId(
     case 'scm.reviewWorkspace.materializePrepared': case 'scm.pullRequest.runStacked':
     case 'scm.repository.clone': case 'scm.repository.init': case 'scm.hostingRepository.publish':
       return 'scm.writeOperations';
+    case BROWSER_REQUEST_RULES_ACTION_IDS_V1.set: case BROWSER_REQUEST_RULES_ACTION_IDS_V1.read:
     case 'browser.view.open': case 'browser.workspace.open': case 'browser.profile.select':
       return 'browser';
     case 'devices.simulator.lease.acquire':

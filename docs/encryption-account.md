@@ -6,10 +6,13 @@
 
 With the Account owner's consent, a Home Cloud Session is the exception that
 lets an encrypted Account start a plain Session with plain owner metadata on a
-Home whose policy allows it. Withdrawing consent, replacing the Connected
-Account credential or its held Saved Secret, disconnecting the Connected
-Account, or turning off Account encryption erases the Home's credential copy
-and blocks new key acquisitions.
+Home whose policy allows it. The App checks consent for the selected Connected
+Account before sending the draft to Home. When the Broker holds the vendor
+credential, the grant covers the readable draft and transcript and the
+credential stays at the Broker. For credentials copied to Home, withdrawing
+consent, replacing the Connected Account credential or its held Saved Secret,
+disconnecting the Connected Account, or turning off Account encryption erases
+the Home's copy and blocks new key acquisitions.
 
 ## Restore receipt identity (unreleased 0.3)
 
@@ -283,12 +286,13 @@ their existing Task recipient envelope, then use the Task key to unwrap the
 Discussion key. New Team members receive the Task envelope through the existing
 owed-key delivery. The thread adds no startup owed-key read.
 
-After recovery-key replacement, ordinary Task and Discussion reads return the
-stored recipient envelope for the Account that still has access. The client
-uses its authenticated Account recovery history to open retained content.
-The Inbox uses the same read rules for unread comments and reports incomplete
-results if a required envelope is missing. Edits, grants and recipient repair
-still require current recipient custody.
+After recovery-key replacement, an Account that still has access to a shared
+item receives its stored recipient envelope. A client with active encrypted
+custody can use its Account recovery history to keep editing or posting when
+the grant permits it, even while the owner is offline. The recipient still
+needs an updated copy, and any newly sealed copy uses the recipient's current
+key. The Inbox uses the same read rules for unread comments and reports
+incomplete results if a required envelope is missing.
 
 Account-mode conversion inventories a Task-linked Discussion against its owning
 Task, including unshared Plain Tasks with comments. The client uses the Task
@@ -483,11 +487,12 @@ Team keeps `view` on the records that already exist. Those records keep updating
 until the owner revokes the grants with the existing sharing Actions; this is an
 accepted, visible glitch. New records follow the current owner.
 
-Home admits each Resolve, Reopen, and Ignore request using the Environment's
-deploy capability (D34). The collector executes these requests and writes the
-issue record. The Action results show its status, count and last-seen. A
-Collection grant gives the recipient read access to the record. Revoking that
-grant withdraws record access.
+Home admits each Resolve, Reopen, and Ignore request for Environment members
+and anyone allowed to deploy that Environment. Guests of the shared running app
+can only read its issues. The collector executes admitted
+requests and writes the issue record. The Action results show its status,
+count and last-seen. A Collection grant gives the recipient read access to the
+record. Revoking that grant withdraws record access.
 The collector looks up an opened exception stack and source excerpt by
 Environment, issue fingerprint, and occurrence ID. If the occurrence has
 expired, the stack and excerpt are unavailable even while the issue remains.
@@ -1173,10 +1178,17 @@ applicable preset audience.
 When you turn on encryption, a personal preset managed from another Account's
 computer has its **Managed from** selection cleared.
 
-In the 0.3 alpha, Happier Cloud requires a Plain preset to launch a Machine.
+In the 0.3 alpha, a launch that the Home manages by itself needs a Plain preset.
 Hosted admission returns `hosted_launch_requires_plain_preset` for an E2EE
-preset. A person's own Machine can launch the encrypted preset as its keyholding
-controller.
+preset. An E2EE preset launches in one of these ways:
+
+- **Happier-funded computer, started from the app.** The Home rents the computer.
+  The app opens the preset, confirms the computer's key and, when the Session
+  starts, seals the selected saved sign-in to that computer.
+- **Prepared Workflow.** A Workflow the person prepared and approved can start a
+  computer on schedule with their devices off, through a private Broker or a
+  prepared copy of that exact preset revision.
+- **The person's own Machine.** It opens the preset as its keyholding controller.
 
 An agent reads the E2EE presets its person can open in the UI, including Team
 presets. For `machines.presets.get` and `machines.presets.list`, Home admits the
@@ -2620,9 +2632,7 @@ acknowledgement, withdrawal of a Machine or sign-in (one device, the legacy
 sign-in group, or every sign-in at once), or reversible replacement of an
 eligible reader. Undo keeps the Account policy committed. The replacement
 transaction takes the Account admission fence before changing the reader set.
-Its write activation
-stays disabled in this development slice. The Account write rollout requires
-composed reader admission and current writer evidence.
+The completion owner records write activation in `accountScopedWriteV2At`.
 When an L-only predecessor is restored after the switch, legacy registration
 requires a new Machine sign-in. An installation with an exact durable
 acknowledgement can still reconnect with its existing custody.
@@ -2840,6 +2850,16 @@ switch until the queue drains.
 
 Account mode changes go through `POST /v1/account/encryption/migrate`.
 The Account encryption PATCH accepts only key enrollment operations.
+In 0.3 development, the Artifact conversion advances the header and body
+versions so existing readers refresh and pre-switch edits conflict. The same
+transaction retains the former head with the converted body, the original
+writer and timestamp, and provenance sealed for that version. This adds a
+history entry and charges its body and provenance bytes to the existing storage
+budget. Both versions use the same converted blob. A switch keeps all available
+versions even at the configured retention count. An ordinary save or trim
+applies the existing retention policy. The mode-switch App producer and Home
+schema ship together so the request includes the former head’s provenance when
+present.
 A mode switch uses the existing pending Deploy cancellation in the same
 transaction for Environments owned by the Account. A waiting intent uses the
 Environment's Artifact content mode, so a new Deploy captures the intent again
@@ -2864,7 +2884,9 @@ The development whole-Account erasure integration checks initial authority and o
 before it uses the existing disable/revoke, idempotent object deletion, and then row
 deletion in committed steps. Retirement itself ends other
 people's access, including Session, Artifact, shared-folder, Discussion, Machine and saved-secret grants
-and public links, so it stays ended when object deletion has to be retried. The [deployment erasure owner](deployment.md#account-erasure-03-development)
+and public links, so it stays ended when object deletion has to be retried. Grants for
+content that qualifies to pass to a continuing Deployment Team survive that transfer.
+The [deployment erasure owner](deployment.md#account-erasure-03-development)
 also checks retirement and dependency closure before retirement, then purges its
 private graph in the first row-deletion step, after blob deletion and before Artifacts and Machines.
 Public-profile withdrawal commits with terminal disable before external object deletion.
@@ -2879,8 +2901,7 @@ Every active Account-owned new-Session, development Project Open, Discussion or
 new-Discussion draft participates in the incumbent atomic Account mode-transition
 request. Existing-Session drafts do not participate: their envelope remains bound to the owning
 Session. A missing or incomplete draft census, a revision mismatch, or a wrong target envelope
-aborts the Account transition without partially changing the mode. The partially adopted staged
-transition is not a second draft owner and has no draft-specific staging table.
+aborts the Account transition without partially changing the mode.
 
 Development Account authoring memory participates in that same atomic request through
 `authoringMemory: { items }`. The client reads the complete active reserved-row inventory

@@ -89,12 +89,13 @@ export function buildPluginDetailsDestinationTabKey(input: Readonly<{
 export function createPluginDetailsDestinationTab(input: Readonly<{
     destination: PluginUiDestinationReferenceV1;
     instanceKey?: PluginUiInstanceKeyV1;
+    tabKey?: string;
     title: string;
     subtitle?: string | null;
 }>): DetailsTab {
     const resource = createPluginDetailsDestinationResource(input);
     return Object.freeze({
-        key: buildPluginDetailsDestinationTabKey(resource),
+        key: input.tabKey ?? buildPluginDetailsDestinationTabKey(resource),
         kind: PLUGIN_DETAILS_DESTINATION_RESOURCE_KIND,
         title: input.title,
         ...(input.subtitle === undefined ? {} : { subtitle: input.subtitle }),

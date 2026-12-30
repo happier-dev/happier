@@ -141,6 +141,27 @@ describe('raw execution.run.send resume custody (guest on owner Machine, isolati
     expect(credentialReads).toBe(0);
   });
 
+  it('keeps foreign encrypted Full Run history readable after restart and refuses Resume without live custody', async () => {
+    const context = (actionId: ActionId) => buildActionExecutorContextForRpc({ serverId: 'home', callerAuthority: 'present_user',
+      callerInputAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'verified-full-run-action', binding: {
+        actionId, authentication: { kind: 'account', tokenEpoch: 0 }, accountId: 'bob', custodianAccountId: 'alice',
+        accountEncryptionMode: 'e2ee', serverIdentityId: 'srv_resume_home', machineId: 'machine', installationId: 'installation',
+        admittedMachineRole: 'use', requestId: randomUUID(), requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
+      } }),
+      machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'alice', machineId: 'machine',
+        installationId: 'installation', role: 'use', encryptionMode: 'e2ee' },
+    });
+    await manager.recoverRetainedRuns();
+    const runId = 'bob-long_lived';
+    expect(await manager.captureRequester(runId)).toBeNull();
+    await expect(call('execution.run.get', { runId }, context('execution.run.get')))
+      .resolves.toMatchObject({ ok: true, result: { run: { runId, status: 'succeeded' } } });
+    await expect(call('execution.run.send', { runId, message: 'Continue', localInputId: 'foreign-full-resume', resume: true }, context('execution.run.send')))
+      .resolves.toMatchObject({ ok: false, errorCode: 'provider_authorization_changed', error: 'requester_not_current' });
+    expect(launches).toEqual([]);
+    expect(credentialReads).toBe(0);
+  });
+
   it.each(['bounded', 'long_lived'] as const)('(3) a guest raw resume of the owner %s Run is execution_run_not_found', async runClass => {
     const result = await call('execution.run.send', { runId: `alice-${runClass}`, message: 'Foreign', localInputId: `foreign-${runClass}`, resume: true }, raw('bob', 'use'));
     expect(result).toMatchObject({ ok: false, errorCode: 'execution_run_not_found' });

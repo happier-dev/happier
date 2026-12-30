@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -65,25 +65,36 @@ describe('simulator device Action integration', () => {
         }
     });
 
-    it('persists actual screenshot bytes through Session media and binds agent captures to their Session', async () => {
+    it.each(['ios', 'android'] as const)('persists %s screenshot bytes from the selected device through Session media', async platform => {
         const { createSimulatorDeviceOperations } = await import('../operations/deviceOperations');
         const { createSimulatorDeviceOperationRoutes } = await import('../operations/routes');
         const cwd = await mkdtemp(join(tmpdir(), 'happier-simulator-media-'));
         const runtime = createSimulatorPreviewDaemonRuntime({ machineId: 'machine' });
         // The native process is the boundary; operation dispatch and media persistence are real.
         let nativeCaptures = 0;
-        const operations = createSimulatorDeviceOperations({ platform: 'linux',
-            resolveAdb: async () => ({ ok: true, command: '/sdk/adb', source: 'path' }), run: async () => {
-            nativeCaptures += 1;
-            return { exitCode: 0, stdout: PNG, stderr: '' };
-        } });
+        const operations = createSimulatorDeviceOperations({
+            platform: platform === 'ios' ? 'darwin' : 'linux',
+            resolveAdb: async () => ({ ok: true, command: '/sdk/adb', source: 'path' }),
+            run: async ({ args }) => {
+                nativeCaptures += 1;
+                if (platform === 'ios') {
+                    const screenshotPath = args[5];
+                    expect(args.slice(0, 5)).toEqual(['simctl', 'io', 'owned-device', 'screenshot', '--type=png']);
+                    expect(screenshotPath).toBeDefined();
+                    await writeFile(screenshotPath, PNG);
+                    return { exitCode: 0, stdout: Buffer.alloc(0), stderr: '' };
+                }
+                expect(args).toEqual(['-s', 'owned-device', 'exec-out', 'screencap', '-p']);
+                return { exitCode: 0, stdout: PNG, stderr: '' };
+            },
+        });
         const routes = createSimulatorDeviceOperationRoutes({ previewRoutes: runtime.routes,
             execute: (operation, context) => operations.execute(operation, context.signal),
             mediaWriter: createSessionImageMediaWriter({ workingDirectory: cwd, storage: 'daemon',
                 pathAllowanceRegistry: createTransferPathAllowanceRegistry() }) });
         const execute = createSimulatorDaemonRuntimeActionExecutor({ routes, featureGate: gate });
         try {
-            const input = { operation: 'screenshot', platform: 'android', deviceId: 'owned-device', sessionId: 'session-1' };
+            const input = { operation: 'screenshot', platform, deviceId: 'owned-device', sessionId: 'session-1' };
             const captured = await execute({ actionId: 'devices.simulator.screenshot.capture', input,
                 context: { defaultSessionId: 'session-1' } });
             expect(captured).toMatchObject({ ok: true, media: { width: 1, height: 1,

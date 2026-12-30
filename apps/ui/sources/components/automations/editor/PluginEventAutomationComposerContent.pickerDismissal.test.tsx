@@ -11,7 +11,7 @@ import type { CapturingLegendListMockState } from '@/dev/testkit/mocks/legendLis
 import { dispatchEscapeToLayerStack } from '@/keyboard/escape';
 import type { PluginMachineExecutionOriginCandidateV1 } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
 import { getPluginExecutionOriginCandidateOrigin } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
-import { readPluginEventAutomationWatcherFailure } from './pluginEventAutomationObservationBinding';
+import { EVENT_WATCHER_NOT_OWNED, readPluginEventAutomationWatcherFailure } from './pluginEventAutomationObservationBinding';
 
 import type { PluginEventAutomationComposerModel } from './usePluginEventAutomationComposer';
 import { installAutomationComponentCommonModuleMocks } from '../automationComponentTestHelpers';
@@ -412,6 +412,23 @@ describe('PluginEventAutomationComposerContent unavailable watchers', () => {
         });
         expect(screen.getTextContent()).toContain('settingsProviders.detail.machineOffline');
         expect(screen.findByTestId('automation-event-watcher-remedies')).toBeNull();
+    });
+
+    it('says at the choice of computer that a shared one cannot watch, and keeps it unselectable', async () => {
+        requireSelectionListLegendState().reset();
+        const selectWatcher = vi.fn();
+        const origin = getPluginExecutionOriginCandidateOrigin(watcherCandidates[0]!);
+        const model: PluginEventAutomationComposerModel = { ...createModel(createEvent()), selectedWatcherOrigin: null, selectWatcher,
+            watcherCandidates: [watcherCandidates[0]!], watcherFailures: [{ ...EVENT_WATCHER_NOT_OWNED, origin }] };
+        const screen = await renderScreen(<PluginEventAutomationComposerContent model={model} folderSetup />);
+        await screen.pressByTestIdAsync('automation-event-watcher-picker');
+        expect(screen.getTextContent()).toContain('automations.form.trigger.watcherNotOwned');
+        // Nothing in Settings makes somebody else's computer one's own.
+        expect(screen.findByTestId('automation-event-watcher-remedies')).toBeNull();
+        await act(async () => {
+            screen.findAll(node => typeof node.props.testID === 'string' && node.props.testID.startsWith('automation-event-watcher-option-'))[0]!.props.onPress?.();
+        });
+        expect(selectWatcher).not.toHaveBeenCalled();
     });
 
     it('renders establishing sourceRef watchers as not-ready (not offline) until current, admits a second online sourceRef Machine, and keeps offline watchers stale', async () => {

@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveInstalledFirstPartyComponentPaths, resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime';
 import { FeaturesResponseSchema, type RuntimeActionExecuteArgs } from '@happier-dev/protocol';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions';
@@ -39,11 +39,9 @@ import {
 import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 async function readNdjsonStream(
-  response: Response,
+  reader: ReadableStreamDefaultReader<Uint8Array>,
   onFrame: (frame: Record<string, unknown>) => void | Promise<void>,
 ): Promise<void> {
-  const reader = response.body?.getReader();
-  if (!reader) return;
   const decoder = new TextDecoder();
   let buffer = '';
   try {
@@ -245,6 +243,29 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
     }
   });
 
+  it('publishes native host changes to an already open status watch without a browser peer', async () => {
+    const homeDir = await mkdtemp(join(tmpdir(), 'happier-bridge-watch-'));
+    tempDirs.push(homeDir);
+    const custodianAccountId = 'acct-custodian-watch';
+    const bridge = createExtensionCdpControlTransport({ custodianAccountId });
+    const handler = createExtensionBridgeActionHandler({ bridge, custodianAccountId,
+      hostExecutablePath: '/usr/local/bin/happier', homeDir, platform: 'linux' });
+    const context = createBrowserRuntimeActionContext({ actorAccountId: custodianAccountId, custodianAccountId, sessionId: 'sess-watch' });
+    const cycle = async (before: 'not_installed' | 'disconnected', action: 'browser.bridge.installHost' | 'browser.bridge.removeHost',
+      after: 'not_installed' | 'disconnected') => {
+      let observed: unknown;
+      const known = { status: before, attachedTabCount: 0, supportsCdpAutomation: false } as const;
+      expect(await handler.execute('browser.bridge.status', {}, context)).toEqual(known);
+      void handler.watchStatus({ known }, context).then(value => { observed = value; }, () => {});
+      await expect(handler.execute(action, {}, context)).resolves.toMatchObject({ status: after === 'disconnected' ? 'installed' : 'removed' });
+      await vi.waitFor(() => expect(observed).toMatchObject({ status: after }));
+    };
+    try {
+      await cycle('not_installed', 'browser.bridge.installHost', 'disconnected');
+      await cycle('disconnected', 'browser.bridge.removeHost', 'not_installed');
+    } finally { handler.dispose(); bridge.dispose(); }
+  });
+
   it('executes the browser.bridge.* actions end-to-end through runtimeActionExecutor with strict custody and capture redaction', async () => {
     const tempHome = await mkdtemp(join(tmpdir(), 'happier-bridge-actions-'));
     tempDirs.push(tempHome);
@@ -258,6 +279,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
     const handler = createExtensionBridgeActionHandler({
       bridge: extensionBridge,
       custodianAccountId,
+      featureGate: { isEnabled: () => true },
       hostExecutablePath: '/usr/local/bin/happier',
       homeDir: tempHome,
       platform: 'linux',
@@ -293,7 +315,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       extensionBridge,
     });
 
-    const streamAbort = new AbortController();
+    let bridgeReader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     try {
       // 1. browser.bridge.status — a fresh Machine can distinguish no host from waiting for Chrome.
       expect(
@@ -355,14 +377,15 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       });
       const eventsResponse = await fetch(`${baseUrl}${EXTENSION_BRIDGE_EVENTS_PATH}`, {
         headers: { 'x-happier-daemon-token': controlToken },
-        signal: streamAbort.signal,
       });
+      bridgeReader = eventsResponse.body?.getReader();
+      if (!bridgeReader) throw new Error('Expected the extension bridge event stream');
       const authHeaders = {
         'x-happier-daemon-token': controlToken,
         'content-type': 'application/json',
         [EXTENSION_BRIDGE_CONNECTION_HEADER]: eventsResponse.headers.get(EXTENSION_BRIDGE_CONNECTION_HEADER)!,
       };
-      const streamTask = readNdjsonStream(eventsResponse, async (frame) => {
+      const streamTask = readNdjsonStream(bridgeReader, async (frame) => {
         if (frame.kind === 'bridge_ready') {
           resolveReady();
           return;
@@ -375,10 +398,22 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
               kind: 'bridge_reply',
               requestId: frame.requestId,
               ok: true,
-              result: { targetId: `chrome-tab-${String(frame.tabId)}`, sessionId: 'cdp-sess-attach-1' },
+              result: {
+                targetId: `chrome-tab-${String(frame.tabId)}`, sessionId: 'cdp-sess-attach-1',
+                attachmentId: 'attached-tab-1', browserSessionId: frame.browserSessionId, mine: false,
+              },
             }),
           });
         } else if (frame.kind === 'detach_all' && typeof frame.requestId === 'string') {
+          await fetch(`${baseUrl}${EXTENSION_BRIDGE_REPLY_PATH}`, {
+            method: 'POST',
+            headers: authHeaders,
+            body: JSON.stringify({
+              kind: 'tab_lifecycle', event: 'detached', reason: 'group_exit',
+              targetId: 'chrome-tab-42', sessionId: 'cdp-sess-attach-1', attachmentId: 'attached-tab-1',
+              browserSessionId: 'sess-bridge-1', mine: false,
+            }),
+          });
           await fetch(`${baseUrl}${EXTENSION_BRIDGE_REPLY_PATH}`, {
             method: 'POST',
             headers: authHeaders,
@@ -528,10 +563,10 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       expect(JSON.stringify(acceptedCaptures[0]?.payload)).not.toContain('secret-jwt');
       expect(JSON.stringify(acceptedCaptures[0]?.payload)).toContain('[REDACTED]');
 
-      streamAbort.abort();
+      await bridgeReader.cancel();
       await streamTask;
     } finally {
-      streamAbort.abort();
+      await bridgeReader?.cancel().catch(() => undefined);
       handler.dispose();
       extensionBridge.dispose();
       await controlServer.stop();
@@ -968,9 +1003,12 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
     const bridge = createExtensionCdpControlTransport({ custodianAccountId });
     const acceptedCaptures: Array<ExtensionBridgeCapturePayload & Readonly<{ redacted: true }>> = [];
 
+    let automationEnabled = false;
+    const featureGate = { isEnabled: (id: string) => id !== 'browser.automation' || automationEnabled, refresh: async () => {} };
     const handler = createExtensionBridgeActionHandler({
       bridge,
       custodianAccountId,
+      featureGate,
       homeDir: join(tmpdir(), 'happier-browser-policy-test-no-native-host'),
       onCaptureAccepted: (capture) => {
         acceptedCaptures.push(capture);
@@ -979,12 +1017,9 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
 
     try {
       // 1. Disabled browser.automation feature refuses attachTab before bridge dispatch, while status & detachAll stay available.
-      const disabledFeatureExecute = createBrowserDaemonRuntimeActionExecutor({
-        bridge: handler,
-        featureGate: { isEnabled: () => false, refresh: async () => {} },
-      });
+      const execute = createBrowserDaemonRuntimeActionExecutor({ bridge: handler, featureGate });
       expect(
-        await disabledFeatureExecute({
+        await execute({
           actionId: 'browser.bridge.attachTab',
           input: { browserSessionId: 'sess-policy', tabId: 42 },
           context: custodianContext,
@@ -994,7 +1029,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
         errorCode: 'runtime_action_disabled',
       });
       expect(
-        await disabledFeatureExecute({
+        await execute({
           actionId: 'browser.bridge.status',
           input: {},
           context: custodianContext,
@@ -1006,13 +1041,10 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       });
 
       // 2. Team policy = capture_only refuses attachTab with permission_denied, permits captureToTarget, preserves status.
-      const enabledFeatureExecute = createBrowserDaemonRuntimeActionExecutor({
-        bridge: handler,
-        featureGate: { isEnabled: () => true, refresh: async () => {} },
-      });
+      automationEnabled = true;
       custodianContext.authorization.userBrowserExtension = 'capture_only';
       expect(
-        await enabledFeatureExecute({
+        await execute({
           actionId: 'browser.bridge.attachTab',
           input: { browserSessionId: 'sess-policy', tabId: 42 },
           context: custodianContext,
@@ -1022,7 +1054,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
         errorCode: 'permission_denied',
       });
       expect(
-        await enabledFeatureExecute({
+        await execute({
           actionId: 'browser.bridge.captureToTarget',
           input: {
             mode: 'tab',
@@ -1043,7 +1075,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       // 3. Team policy = deny refuses both attachTab and captureToTarget, reports policy_disabled on status, and preserves detachAll.
       custodianContext.authorization.userBrowserExtension = 'deny';
       expect(
-        await enabledFeatureExecute({
+        await execute({
           actionId: 'browser.bridge.attachTab',
           input: { browserSessionId: 'sess-policy', tabId: 42 },
           context: custodianContext,
@@ -1053,7 +1085,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
         errorCode: 'permission_denied',
       });
       expect(
-        await enabledFeatureExecute({
+        await execute({
           actionId: 'browser.bridge.captureToTarget',
           input: {
             mode: 'tab',
@@ -1069,7 +1101,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       });
       expect(acceptedCaptures).toHaveLength(1);
       expect(
-        await enabledFeatureExecute({
+        await execute({
           actionId: 'browser.bridge.status',
           input: {},
           context: custodianContext,
@@ -1081,7 +1113,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       });
       // detachAll attempts bridge.detachAll (not refused by policy_denied — returns adapter_unavailable when disconnected)
       expect(
-        await enabledFeatureExecute({
+        await execute({
           actionId: 'browser.bridge.detachAll',
           input: {},
           context: custodianContext,

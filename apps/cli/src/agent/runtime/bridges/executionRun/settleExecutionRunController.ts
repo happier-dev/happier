@@ -1,3 +1,5 @@
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+
 import type { ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import { createExecutionRunCodedError } from './errors';
 import { createProcessTreeStopper } from '@/processes/terminate/terminateProcessTree';
@@ -52,12 +54,22 @@ export async function releaseExecutionRunSessionInput(controller: ExecutionRunCo
   }
 }
 
+export function abortExecutionRunReportPublication(publication: AbortController): void {
+  publication.abort(createActionExecuteFailureError({ ok: false, errorCode: 'cancelled', error: 'cancelled' }));
+}
+
+export function cancelExecutionRunController(controller: ExecutionRunController): void {
+  controller.cancelled = true;
+  controller.stopReportPublication?.();
+}
+
 export async function settleExecutionRunController(args: Readonly<{
   runId: string;
   controller: ExecutionRunController;
   controllers: Map<string, ExecutionRunController>;
   failure?: Error;
 }>): Promise<void> {
+  if (args.controller.cancelled) args.controller.stopReportPublication?.();
   if (!args.controller.settlementPromise) {
     args.controller.settlementPromise = (async () => {
       try {
@@ -99,6 +111,7 @@ export async function settleExecutionRunController(args: Readonly<{
       if (args.controller.kind === 'backend') {
         const { controller, runId } = args;
         const { backend } = controller;
+        controller.settleToolTranscript?.(args.failure ? 'failed' : 'cancelled');
         // Keep the exact permission binding available to its cleanup. A delayed
         // Home write cannot hold provider disposal or terminal waiters open.
         void Promise.resolve()

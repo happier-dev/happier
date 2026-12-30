@@ -230,3 +230,19 @@ describe('real browser layout convergence', () => {
         }
     });
 });
+
+it('measures text in the fonts the App ships, whatever this computer has installed', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    // In the fallback every letter is equally wide; in Inter an i is much narrower than a W.
+    host.innerHTML = ['Inter-SemiBold', 'Inter-Italic', 'Inter'].map((family, index) => ['iiii', 'WWWW'].map((text) =>
+        `<span data-testid="${text}-${index}" style="align-self:flex-start;font-family:${family},monospace">${text}</span>`).join('')).join('');
+    try {
+        const layout = await measureWebLayout(host, { viewport: { width: 400, height: 200 } });
+        for (const index of [0, 1, 2]) {
+            expect(layout.rect(`iiii-${index}`).width).toBeLessThan(layout.rect(`WWWW-${index}`).width / 2);
+        }
+    } finally {
+        host.remove();
+    }
+});

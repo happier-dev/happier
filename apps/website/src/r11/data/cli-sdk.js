@@ -1,38 +1,27 @@
-// Round 11 · CLI, API, External MCP & SDK: every programmatic way into Happier on one page.
-// Story order: four ways in → try each one (live switcher) → what scripts get (live sessions, CI workflows,
-// one-job keys) → the rules every surface shares → questions.
+// Round 11 · CLI, API, External MCP & SDK: every programmatic way into Happier on one page. A live scene opens each chapter
+// (../scenes/cli-sdk); the examples to copy, the real screenshots and the facts follow it.
 // Grounding: apps/docs/content/docs/apps/cli.mdx, apps/cli-sessions.mdx, extending/sdk.mdx,
 // extending/happier-as-mcp-server.mdx, extending/mcp-hosts.mdx, security/api-tokens.mdx, extras/workflows-ci.mdx.
 // Every command, flag, method and JSON shape below is copied from those pages; nothing is invented.
-// Images are `real:` captures only (both -dark/-light verified on disk), so no design-preview tags render.
 
-import { head as auiHead, you as auiYou, say as auiSay, tools as auiTools, composer as auiComposer, row as auiRow, group as auiGroup, toggle as auiToggle, btn as auiBtn } from '../engines/aui.js';
+import { group as auiGroup, row as auiRow, toggle as auiToggle, btn as auiBtn } from '../engines/aui.js';
+import { esc, highlight } from '../scenes/cli-sdk/parts.js';
+import { facts } from '../scenes/markup.js';
+import * as avocado from '../scenes/cli-sdk/avocado.js';
+import * as cannon from '../scenes/cli-sdk/cannon.js';
+import * as fondue from '../scenes/cli-sdk/fondue.js';
+import * as hats from '../scenes/cli-sdk/hats.js';
+import * as lift from '../scenes/cli-sdk/lift.js';
+import * as station from '../scenes/cli-sdk/station.js';
 
-const esc = (s) =>
-  String(s)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/"/g, '&quot;');
-const dotIcon = (name, size) =>
-  `<canvas data-dot-icon="${name}" data-size="${size}" aria-hidden="true"></canvas>`;
+const dotIcon = (name, size) => `<canvas data-dot-icon="${name}" data-size="${size}" aria-hidden="true"></canvas>`;
 
 // Verified pairs in public/r11/real/ (1600×1000 captures; crops are in the renderer's 2880×1800 space).
-// Crops checked against the raw files: My work plus the open session; the whole run with its step states.
-const SESSIONS_LIST = { real: 'sessions-list.hero', crop: [440, 225, 2130, 1380] };
+// Crops checked against the raw files: the open session to its composer; the whole run with its step states.
+const SESSIONS_LIST = { real: 'sessions-list.hero', crop: [1034, 306, 1510, 1296] };
 const WORKFLOW_RUN = { real: 'workflow-run.hero', crop: [700, 320, 1490, 1280] };
 
 const DOCS = 'https://docs.happier.dev';
-
-/* Hero: the same session from a terminal and in the app. Commands are the documented ones (apps/cli-sessions.mdx);
-   the app side is the shared .aui session recreation. */
-const HERO_CMDS = `# Start a session from any shell or CI job
-happier spawn "Fix the failing auth tests" --agent claude
-
-# Steer it later and wait for the reply
-happier send <session> "Cover the refresh path" --wait
-
-# Or take it over in this terminal
-happier attach <session>`;
 
 /* API key detail, from Settings → API tokens (settingsApiTokens strings): shown once, narrow grants, Deploys mode. */
 const KEY_SHEET = `<div class="aui cs-sheet"><div class="aui-body">
@@ -64,15 +53,30 @@ const CONSOLE = [
     title: 'Start, steer and script sessions from any shell',
     text: 'Spawn a session on any of your machines, send it follow-ups, hand work to another agent, or run a saved workflow, then pick the same session up in the app or with <code>happier attach</code>.',
     points: [
-      '<strong>One JSON envelope.</strong> <code>--json</code> for one record, <code>--follow --jsonl</code> for a stream.',
-      '<strong>Exit codes you can trust.</strong> <code>0</code> success, <code>1</code> expected failure, <code>2</code> unexpected fault.',
-      '<strong>Exact targets.</strong> <code>--machine-id</code> never falls back to another machine.',
-      '<strong>Readiness check.</strong> <code>session preflight</code> reports Home sign-in, daemon health, Machine reachability, workspace access, and native Agent readiness before you spawn.',
-      '<strong>Per-session launch options.</strong> Set standing instructions when you spawn a Session.',
+      ['One JSON envelope', '<code>--json</code> for one record, <code>--follow --jsonl</code> for a stream.'],
+      ['Exit codes you can trust', '<code>0</code> success, <code>1</code> expected failure, <code>2</code> unexpected fault.'],
+      ['Exact targets', '<code>--machine-id</code> never falls back to another machine.'],
+      ['Readiness check', '<code>session preflight</code> reports Home sign-in, daemon health, Machine reachability, workspace access, and native Agent readiness before you spawn.'],
+      ['Per-session launch options', 'Set standing instructions when you spawn a Session.'],
     ],
     docs: `${DOCS}/apps/cli`,
     docsLabel: 'CLI reference',
     recipes: [
+      {
+        id: 'three',
+        label: 'Three to begin with',
+        file: 'terminal',
+        lang: 'shell',
+        code: `# Start a session from any shell or CI job
+happier spawn "Fix the failing auth tests" --agent claude
+
+# Steer it later and wait for the reply
+happier send <session> "Cover the refresh path" --wait
+
+# Or take it over in this terminal
+happier attach <session>`,
+        note: 'A session started from a script is an ordinary session: it shows up in the app, asks you for approvals, and takes replies from any device.',
+      },
       {
         id: 'spawn',
         label: 'Start & stream',
@@ -145,11 +149,11 @@ happier workflow run wait \\
     title: 'Let your editor and your assistants talk to your sessions',
     text: 'Add Happier as an MCP server and your editor’s agent can list your sessions, message them and wait for the answer, start a review or a delegated run, decide approvals, or find and run any Action you’ve enabled.',
     points: [
-      '<strong>Any stdio MCP client.</strong> Cursor, Claude Desktop, Claude Code, Codex, VS Code or your own agent.',
-      '<strong>Connect an assistant.</strong> ChatGPT, Claude, Grok Bot or any other app that speaks MCP connects to your Home’s address with a sign-in or an API token. You choose its access and revoke it whenever you like. <a class="ed-inline-link" href="/features/connect-your-assistant">Connect your assistant →</a>',
-      '<strong>You choose the tools.</strong> Expose an Action as a named tool, or keep it discoverable only.',
-      '<strong>Same approvals.</strong> An Action set to Ask first still waits for you.',
-      '<strong>Code Mode.</strong> Agents can run one short script across your MCP servers and Actions with <code>happier tools run</code>. <a class="ed-inline-link" href="/features/plugins#code-mode">How Code Mode works →</a>',
+      ['Any stdio MCP client', 'Cursor, Claude Desktop, Claude Code, Codex, VS Code or your own agent.'],
+      ['Connect an assistant', 'ChatGPT, Claude, Grok Bot or any other app that speaks MCP connects to your Home’s address with a sign-in or an API token. You choose its access and revoke it whenever you like. <a class="ed-inline-link" href="/features/connect-your-assistant">Connect your assistant →</a>'],
+      ['You choose the tools', 'Expose an Action as a named tool, or keep it discoverable only.'],
+      ['Same approvals', 'An Action set to Ask first still waits for you.'],
+      ['Code Mode', 'Agents can run one short script across your MCP servers and Actions with <code>happier tools run</code>. <a class="ed-inline-link" href="/features/plugins#code-mode">How Code Mode works →</a>'],
     ],
     docs: `${DOCS}/extending/happier-as-mcp-server`,
     docsLabel: 'MCP guide',
@@ -233,9 +237,9 @@ session_message_send  message a session, optionally wait for the reply`,
     title: 'Build on the Actions the apps use',
     text: 'The typed SDK calls the same Actions, with the same schemas and approvals, as the desktop and mobile apps. Spawn sessions, follow transcripts, start runs, or call an Action a plugin added, and use plain HTTP from any other language.',
     points: [
-      '<strong>Typed end to end.</strong> Inputs and results come from the Action catalog, not a hand-kept list.',
-      '<strong>Explicit by design.</strong> You pass the endpoint and the key; nothing is read behind your back.',
-      '<strong>Clean shutdown.</strong> Leaving a loop or calling <code>close()</code> releases every follow.',
+      ['Typed end to end', 'Inputs and results come from the Action catalog, not a hand-kept list.'],
+      ['Explicit by design', 'You pass the endpoint and the key; nothing is read behind your back.'],
+      ['Clean shutdown', 'Leaving a loop or calling <code>close()</code> releases every follow.'],
     ],
     docs: `${DOCS}/extending/sdk`,
     docsLabel: 'SDK guide',
@@ -319,9 +323,9 @@ await happier.machine(machineId).actions.invoke(
     title: 'Give automation a key that can do one job',
     text: 'Create a key in Settings, choose exactly which Actions, sessions and computers it may touch, and hand it to CI, a script or an external tool. Revoke it on its own, without signing anything else out.',
     points: [
-      '<strong>Shown once.</strong> Happier keeps only a short, non-secret prefix afterwards.',
-      '<strong>Narrow grants.</strong> Limit Actions, sessions, computers, models, permission modes and websites.',
-      '<strong>No keys to your account.</strong> A key never carries your recovery or signing key.',
+      ['Shown once', 'Happier keeps only a short, non-secret prefix afterwards.'],
+      ['Narrow grants', 'Limit Actions, sessions, computers, models, permission modes and websites.'],
+      ['No keys to your account', 'A key never carries your recovery or signing key.'],
     ],
     docs: `${DOCS}/security/api-tokens`,
     docsLabel: 'API keys guide',
@@ -354,7 +358,7 @@ HAPPIER_TOKEN='hap_v1_…' happier list --json`,
   "permissionModes": null,
   "create": null
 }`,
-        note: 'This key can start one Automation on one machine. Any other Action or Automation is refused.',
+        note: 'This key can start one Workflow on one machine. Any other Action or Workflow is refused.',
       },
       {
         id: 'child',
@@ -384,85 +388,6 @@ const child = await parent.apiTokens.createChild({
   },
 ];
 
-/* Tiny, safe highlighter: text is escaped first, then only comments, strings, flags and leading
-   commands are wrapped. The copy button always copies the raw text, never the markup. */
-const hlLine = (line, lang) => {
-  const commentAt = (() => {
-    if (lang === 'shell' || lang === 'text') {
-      const m = line.match(/(^|\s)#/);
-      return m ? m.index + m[1].length : -1;
-    }
-    if (lang === 'ts' || lang === 'json') {
-      const i = line.indexOf('//');
-      return i >= 0 && !/['"][^'"]*$/.test(line.slice(0, i)) ? i : -1;
-    }
-    return -1;
-  })();
-  const body = commentAt >= 0 ? line.slice(0, commentAt) : line;
-  const tail = commentAt >= 0 ? line.slice(commentAt) : '';
-  let html = '';
-  if (lang === 'text') {
-    const m = body.match(/^(\S+)(\s+)(.*)$/);
-    html = m
-      ? `<span class="cs-k">${esc(m[1])}</span>${m[2]}<span class="cs-d">${esc(m[3])}</span>`
-      : esc(body);
-  } else {
-    const parts = body.split(/('[^']*'|"[^"]*")/g);
-    html = parts
-      .map((p, i) => {
-        if (i % 2 === 1) return `<span class="cs-s">${esc(p)}</span>`;
-        let t = esc(p);
-        if (lang === 'shell') {
-          t = t.replace(
-            /(^|\s)(--?[a-z][\w-]*)/g,
-            '$1<span class="cs-f">$2</span>',
-          );
-          t = t.replace(
-            /^(\s*)(happier|curl|jq|set)\b/,
-            '$1<span class="cs-k">$2</span>',
-          );
-          t = t.replace(/(\|\s*)(jq)\b/g, '$1<span class="cs-k">$2</span>');
-          t = t.replace(
-            /(\$\(\s*)(happier)\b/g,
-            '$1<span class="cs-k">$2</span>',
-          );
-        }
-        if (lang === 'ts') {
-          t = t.replace(
-            /\b(import|from|const|await|for|of|if|break|try|finally)\b/g,
-            '<span class="cs-k">$1</span>',
-          );
-        }
-        return t;
-      })
-      .join('');
-  }
-  return html + (tail ? `<span class="cs-c">${esc(tail)}</span>` : '');
-};
-const highlight = (code, lang) =>
-  code
-    .split('\n')
-    .map((l) => hlLine(l, lang))
-    .join('\n');
-
-const heroStageHTML = () => `<div class="cs-hero">
-  <div class="cs__win cs-hero__term">
-    <div class="cs__bar"><span class="cs__dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="cs__file">terminal</span></div>
-    <div class="cs__code" data-on><pre aria-label="Starting and steering a session from the Happier CLI"><code>${highlight(HERO_CMDS, 'shell')}</code></pre></div>
-  </div>
-  <p class="cs-hero__link"><span>Same session, every device</span></p>
-  <div class="aui cs-hero__app" aria-hidden="true">
-    ${auiHead({ mark: 'm:claude', title: 'Fix the failing auth tests', sub: 'api · MacBook Pro', pill: { tone: 'work', text: 'Working' } })}
-    <div class="aui-feed"><div class="aui-feed__in">
-      ${auiSay('The token refresh test fails because the clock is not frozen. Fixing the setup first.')}
-      ${auiTools([{ g: 'pencil', name: 'Edit', detail: 'auth/refresh.test.ts' }, { g: 'terminal', name: 'Run', detail: 'pnpm test auth' }], { status: '' })}
-      ${auiYou('Cover the refresh path')}
-      ${auiSay('Adding a refresh path test next to the others.')}
-    </div></div>
-    ${auiComposer({ placeholder: 'Reply from your phone or desktop…', chips: [{ g: 'm:claude', label: 'Claude Code' }, { g: 'monitor', label: 'MacBook Pro' }], send: 'stop' })}
-  </div>
-</div>`;
-
 const tabId = (t) => `cs-tab-${t.id}`;
 const panelId = (t) => `cs-panel-${t.id}`;
 
@@ -474,39 +399,12 @@ const consoleHTML = () => {
       }" data-cs-tab="${t.id}">${dotIcon(t.icon, 22)}<span class="cs__tabtext"><b>${esc(t.label)}</b><small>${esc(t.sub)}</small></span></button>`,
   ).join('');
   const panels = CONSOLE.map((t, i) => {
-    const chips = t.recipes
-      .map(
-        (r, j) =>
-          `<button type="button" class="cs__chip" aria-pressed="${j === 0}" data-cs-recipe="${r.id}">${esc(r.label)}</button>`,
-      )
-      .join('');
-    const codes = t.recipes
-      .map(
-        (r, j) =>
-          `<div class="cs__code"${j === 0 ? ' data-on' : ''} data-cs-code="${r.id}" data-file="${esc(r.file)}" data-lang="${esc(r.lang)}"><pre tabindex="0" aria-label="${esc(
-            `${t.label} example: ${r.label}`,
-          )}"><code>${highlight(r.code, r.lang)}</code></pre><p class="cs__note">${esc(r.note)}</p><textarea hidden aria-hidden="true" tabindex="-1" data-cs-raw>${esc(
-            r.code,
-          )}</textarea></div>`,
-      )
-      .join('');
-    const first = t.recipes[0];
+    const chips = t.recipes.map((r, j) => `<button type="button" class="cs__chip" aria-pressed="${j === 0}" data-cs-recipe="${r.id}">${esc(r.label)}</button>`).join('');
+    const codes = t.recipes.map((r, j) => `<div class="cs__code"${j === 0 ? ' data-on' : ''} data-cs-code="${r.id}" data-file="${esc(r.file)}" data-lang="${esc(r.lang)}"><pre tabindex="0" aria-label="${esc(`${t.label} example: ${r.label}`)}"><code>${highlight(r.code, r.lang)}</code></pre><p class="cs__note">${esc(r.note)}</p><textarea hidden aria-hidden="true" tabindex="-1" data-cs-raw>${esc(r.code)}</textarea></div>`).join('');
     return `<div class="cs__panel" role="tabpanel" id="${panelId(t)}" aria-labelledby="${tabId(t)}"${i === 0 ? ' data-on' : ' hidden'} data-cs-panel="${t.id}">
-    <div class="cs__info" data-quiet>
-      <h3>${t.title}</h3>
-      <p>${t.text}</p>
-      <ul class="cs__pts">${t.points.map((p) => `<li>${p}</li>`).join('')}</ul>
-      <a class="cs__docs" href="${esc(t.docs)}">${esc(t.docsLabel)}<span aria-hidden="true">→</span></a>
-    </div>
-    <div class="cs__work">
-      <div class="cs__chips" role="group" aria-label="${esc(t.label)} examples">${chips}</div>
-      <div class="cs__win">
-        <div class="cs__bar"><span class="cs__dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="cs__file" data-cs-file>${esc(
-          first.file,
-        )}</span><button type="button" class="cs__copy" data-cs-copy aria-label="Copy this example"><span data-cs-copy-label>Copy</span></button></div>
-        ${codes}
-      </div>
-    </div>
+    <div class="cs__info" data-quiet><h3>${t.title}</h3><p>${t.text}</p><div class="cs__chips" role="group" aria-label="${esc(t.label)} examples">${chips}</div><a class="cs__docs" href="${esc(t.docs)}">${esc(t.docsLabel)}<span aria-hidden="true">→</span></a></div>
+    <div class="cs__win cx-term"><div class="cx-bar"><i></i><i></i><i></i><span class="cs__file" data-cs-file>${esc(t.recipes[0].file)}</span><button type="button" class="cs__copy" data-cs-copy aria-label="Copy this example"><span data-cs-copy-label>Copy</span></button></div>${codes}</div>
+    ${facts(t.points)}
   </div>`;
   }).join('');
   return `<div class="cs" data-cs>
@@ -627,13 +525,16 @@ const mountConsole = (sec) => {
 export default {
   docs: `${DOCS}/apps/cli`,
 
+  // The look around live scenes, and its styles.
+  look: 'scenes',
+  styles: ['scenes'],
+
   hero: {
     layout: 'center',
-    title: 'Run Happier from your terminal, your editor, and your code',
-    lede: 'A CLI for shells and CI, an MCP server for Cursor and Claude Desktop, and a typed SDK and HTTP API, all calling the same Actions as the desktop and mobile apps, with approval settings for each surface. Scoped API keys let automation in without handing over your account.',
-    stage: heroStageHTML(),
-    cap: 'A session started from a script is an ordinary session: it shows up in the app, asks you for approvals, and takes replies from any device.',
-    disc: '0.5,0.12,1.15',
+    title: 'One command.<br>An agent is on it.',
+    lede: 'Run Happier from your terminal, your editor and your code: a CLI for shells and CI, an MCP server for Cursor and Claude Desktop, and a typed SDK and HTTP API.',
+    scene: cannon.html,
+    mount: cannon.mount,
   },
 
   sections: [
@@ -653,44 +554,42 @@ export default {
     },
 
     {
-      type: 'benefits',
+      type: 'custom',
       id: 'ways-in',
-      items: [
-        {
-          icon: 'terminal',
-          title: 'Happier CLI',
-          text: 'Start, steer, delegate and script sessions and workflows from any shell or CI job.',
-          href: '#cs-tab-cli',
-        },
-        {
-          icon: 'agent',
-          title: 'External MCP server',
-          text: 'Connect your editor, any assistant that speaks MCP or your own agent to your sessions and Actions.',
-          href: '#cs-tab-mcp',
-        },
-        {
-          icon: 'cube',
-          title: 'SDK & HTTP API',
-          text: 'Build tools and services on the typed Actions the apps use.',
-          href: '#cs-tab-sdk',
-        },
-        {
-          icon: 'key',
-          title: 'Scoped API keys',
-          text: 'Let CI and scripts in with a revocable key that can do one job.',
-          href: '#cs-tab-api-keys',
-        },
-      ],
+      title: 'Four forks.<br>One pot.',
+      lede: 'CLI, MCP, SDK and HTTP all call the same Actions as the desktop and mobile apps, with the same schemas. Pick a fork.',
+      html: `${fondue.html}${facts([
+        ['<a href="#cs-tab-cli">Happier CLI</a>', 'Start, steer, delegate and script sessions and workflows from any shell or CI job.'],
+        ['<a href="#cs-tab-mcp">External MCP server</a>', 'Connect your editor, any assistant that speaks MCP or your own agent to your sessions and Actions.'],
+        ['<a href="#cs-tab-sdk">SDK &amp; HTTP API</a>', 'Build tools and services on the typed Actions the apps use.'],
+        ['<a href="#cs-tab-api-keys">Scoped API keys</a>', 'Let CI and scripts in with a revocable key that can do one job.'],
+      ])}`,
+      mount: fondue.mount,
+      bleed: true,
     },
 
     {
       type: 'custom',
       id: 'console',
-      eyebrow: 'Try it',
-      title: 'One set of Actions, four ways to reach it',
-      lede: 'Pick a way in, then an example. Every snippet is real and ready to copy.',
+      title: 'Real code.<br>Copy it.',
+      lede: 'One set of Actions, four ways to reach it. Pick a way in, then an example. Every snippet is real and ready to copy.',
       html: consoleHTML(),
       mount: mountConsole,
+    },
+
+    {
+      type: 'custom',
+      id: 'same-sessions',
+      title: 'Start it from a script.<br>Finish it from your phone.',
+      lede: 'A session your script spawns is an ordinary Happier session. It appears in My work on every device, and it can ask you for approval. Press a hat.',
+      html: `${hats.html}${facts([
+        ['No second-class sessions', 'Same transcript, same approvals, same history.'],
+        ['Pick it up anywhere', '<code>happier attach</code> or <code>happier resume</code> by id, prefix or tag.'],
+        ['Answer from any device', 'Reply, steer or take it over from the app, or attach to it from another terminal.'],
+        ['Cross-agent by default', 'Delegate to Codex, Claude Code and more from one command.'],
+      ])}`,
+      mount: hats.mount,
+      bleed: true,
     },
 
     {
@@ -699,84 +598,98 @@ export default {
       label: 'What your scripts and tools get',
       items: [
         {
-          id: 'same-sessions',
-          eyebrow: 'Sessions',
-          title: 'Start it from a script, finish it from your phone',
-          text: 'A session your script spawns is an ordinary Happier session. It appears in My work on every device, it can ask you for approval, and you can reply, steer or take it over from the app, or attach to it from another terminal.',
-          points: [
-            '<span><strong>No second-class sessions.</strong> Same transcript, same approvals, same history.</span>',
-            '<span><strong>Pick it up anywhere.</strong> <code>happier attach</code> or <code>happier resume</code> by id, prefix or tag.</span>',
-            '<span><strong>Cross-agent by default.</strong> Delegate to Codex, Claude Code and more from one command.</span>',
-          ],
+          id: 'read-along',
+          title: 'Read along. Leave the next message.',
+          text: 'What a script started stands in My work beside what you started yourself: what needs you first, then what is working. Open it and write to it like to any other session.',
           pic: {
             ...SESSIONS_LIST,
-            alt: 'My work grouped into Needs you, Working and Sessions, beside an open session with a queued follow-up message.',
+            alt: 'An open session: what Claude read, what it found, the code it proposes, the two edits it makes, and the composer for the next message.',
           },
         },
+      ],
+    },
+
+    {
+      type: 'custom',
+      id: 'ci-workflows',
+      title: 'Green outside.<br>Green inside.',
+      lede: 'Workflows start in CI and run on your machine. CI only goes green when the run really succeeded. Cut one open.',
+      html: `${avocado.html}${facts([
+        ['One command in any CI job', 'Commit a workflow to your repository, then start it from CI. It runs on the machine you name, step by step with the agents you chose. <a href="/features/ci-releases">Read GitHub’s own runs in Happier</a>.'],
+        ['Retry-safe', 'The same run id rejoins the same run after a dropped connection.'],
+        ['Clear waiting', 'Needs-attention, paused and failed never count as passed.'],
+        ['Watch it live', 'Every step and its conversation open in Workflows. <a href="/features/workflows">Workflows</a>'],
+      ])}`,
+      mount: avocado.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'spotlights',
+      id: 'the-run',
+      label: 'The run a CI job started',
+      items: [
         {
-          id: 'ci-workflows',
-          eyebrow: 'Workflows in CI',
-          title: 'Workflows that start in CI and run on your machine',
-          text: 'Commit a workflow to your repository, then start it from any CI job with one command. It runs on the machine you name, step by step with the agents you chose, and CI only goes green when the run really succeeded.',
-          points: [
-            '<span><strong>Retry-safe.</strong> The same run id rejoins the same run after a dropped connection.</span>',
-            '<span><strong>Clear waiting.</strong> Needs-attention, paused and failed never count as passed.</span>',
-            '<span><strong>Watch it live.</strong> Every step and its conversation open in Workflows.</span>',
-          ],
+          id: 'run-in-the-app',
+          title: 'CI waits. You can watch.',
+          text: 'The run your CI job started, step by step: which agent took each step, what it was asked, and how far it is.',
           pic: {
             ...WORKFLOW_RUN,
             alt: 'A running workflow, “Ship the checkout update”: Prepare changes with Claude and Review changes with Codex completed, Deploy preview running.',
           },
         },
+      ],
+    },
+
+    {
+      type: 'custom',
+      id: 'one-job-keys',
+      title: 'One key.<br>One door.',
+      lede: 'Scope an API key to the Action and the session or machine it needs. Automation gets in, and your account stays yours. Try a door.',
+      html: `${station.html}${facts([
+        ['Choose when a key asks', 'An Action named on a limited key can run without asking again. Choose Ask first on the key to review it.'],
+        ['Quick revocation', 'The next request is refused; a machine’s local cache holds at most 60 seconds.'],
+        ['Encryption stays opt-in', 'Reading encrypted content is a separate choice per key.'],
+        ['Guests bring their own', 'A guest uses their own key within their existing access. Approval access is a separate choice.'],
+      ])}`,
+      mount: station.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'spotlights',
+      id: 'the-key',
+      label: 'An API key in Settings',
+      items: [
         {
-          id: 'one-job-keys',
-          eyebrow: 'API keys',
-          title: 'Keys that can only do what you wrote down',
-          text: 'Scope an API key to the Action and session or machine it needs. A guest uses their own key within their existing access. Approval access is a separate choice.',
-          points: [
-            '<span><strong>Choose when a key asks.</strong> An Action named on a limited key can run without asking again. Choose Ask first on the key to review it.</span>',
-            '<span><strong>Quick revocation.</strong> The next request is refused; a machine’s local cache holds at most 60 seconds.</span>',
-            '<span><strong>Encryption stays opt-in.</strong> Reading encrypted content is a separate choice per key.</span>',
-          ],
+          id: 'key-detail',
+          flip: false,
+          title: 'All it can do, on one page',
+          text: 'Everything you wrote down for a key stands there to read and change, with where it is used and when it was last seen. Keep it in your CI’s secret store: Happier shows it once.',
           pic: { html: KEY_SHEET, ar: 0.95, w: 520, alt: 'API token detail: a CI deploys key that can deploy to Production web and read its result, cannot answer approvals, and can be revoked.' },
         },
       ],
     },
 
     {
-      type: 'benefits',
+      type: 'custom',
       id: 'same-rules',
-      eyebrow: 'Same rules everywhere',
-      title: 'Built for things that run while you’re away',
-      items: [
-        {
-          icon: 'check',
-          title: 'One catalog of Actions',
-          text: 'The app, CLI, MCP, SDK, HTTP and plugins all call the same Actions with the same schemas.',
-        },
-        {
-          icon: 'lock',
-          title: 'Your settings, per surface',
-          text: 'Allowed, Ask first or Off, set separately for the API, MCP and plugins, and enforced on your machine.',
-        },
-        {
-          icon: 'target',
-          title: 'Never the wrong machine',
-          text: 'An exact machine target either reaches that machine or fails with a clear error.',
-        },
-        {
-          icon: 'pulse',
-          title: 'No guessing after a failure',
-          text: 'Request ids, retry-safe message ids and typed errors, so nothing is ever silently replayed.',
-        },
-      ],
+      title: 'Press it ten times.<br>It comes once.',
+      lede: 'Built for things that run while you’re away. When a script isn’t sure it got through, it sends the same request again.',
+      html: `${lift.html}${facts([
+        ['No guessing after a failure', 'Request ids, retry-safe message ids and typed errors, so nothing is ever silently replayed.'],
+        ['Never the wrong machine', 'An exact machine target either reaches that machine or fails with a clear error.'],
+        ['One catalog of Actions', 'The app, CLI, MCP, SDK, HTTP and plugins all call the same Actions with the same schemas. <a href="/features/actions">Actions</a>'],
+        ['Your settings, per surface', 'Allowed, Ask first or Off, set separately for the API, MCP and plugins, and enforced on your machine.'],
+      ])}`,
+      mount: lift.mount,
+      bleed: true,
     },
 
     {
       type: 'faq',
       id: 'faq',
-      eyebrow: 'Questions',
-      title: 'Common questions',
+      title: 'Questions about<br>the CLI and SDK',
       items: [
         [
           'Do I need the desktop app to use the CLI?',
@@ -792,7 +705,7 @@ export default {
         ],
         [
           'Which languages does the SDK support?',
-          'The typed SDK publishes as a preview with the first 0.3 Alpha and runs on Node.js 18.17 or newer as an ES module. From any other language, send JSON to <code>POST /v1/actions/:actionId</code> with your API key; it’s the same Action API the SDK uses.',
+          'The typed SDK publishes with the first 0.3 Alpha and runs on Node.js 22.19 or newer as an ES module. From any other language, send JSON to <code>POST /v1/actions/:actionId</code> with your API key; it’s the same Action API the SDK uses.',
         ],
         [
           'What can’t an API key do?',
@@ -811,7 +724,7 @@ export default {
   ],
 
   close: {
-    title: 'Put your agents in your scripts',
+    title: 'Put your agents<br>in your scripts.',
     text: 'Join the 0.3 alpha to drive Happier from your terminal, your editor and your own code, and tell us what you build in #0-3-alpha on Discord.',
     gaTitle: 'Put your agents in your scripts',
     gaText:

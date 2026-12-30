@@ -19,6 +19,10 @@ function engine(initial: string) {
   let version = 1;
   let position = { lineNumber: 1, column: 1 };
   const node = document.createElement('div');
+  const input = document.createElement('textarea');
+  const findInput = document.createElement('input');
+  node.append(input, findInput);
+  document.body.append(node);
   const changed = new Set<
     (event: Monaco.editor.IModelContentChangedEvent) => void
   >();
@@ -95,7 +99,8 @@ function engine(initial: string) {
       for (const listener of selected) listener();
     },
     trigger: vi.fn(),
-    focus() {},
+    focus: () => input.focus(),
+    hasTextFocus: () => document.activeElement === input,
     revealPositionInCenterIfOutsideViewport: vi.fn(),
     onDidChangeModelContent: (
       listener: (event: Monaco.editor.IModelContentChangedEvent) => void,
@@ -141,6 +146,7 @@ function engine(initial: string) {
     monaco,
     node,
     history,
+    findInput,
     text: () => text,
     decorations: () => decorations,
     type(
@@ -162,13 +168,14 @@ function engine(initial: string) {
       ]);
       editor.setPosition(positionAt(start + insert.length));
     },
-    key(key: string) {
+    key(key: string, target: HTMLInputElement | HTMLTextAreaElement = input) {
       const event = new KeyboardEvent('keydown', {
         key,
         bubbles: true,
         cancelable: true,
       });
-      node.dispatchEvent(event);
+      target.focus();
+      target.dispatchEvent(event);
       return event.defaultPrevented;
     },
   };
@@ -282,6 +289,7 @@ function fixture(
       await vi.runAllTimersAsync();
     },
     dispose() {
+      e.node.remove();
       unbind();
       nextEdit.dispose();
       inline.dispose();
@@ -356,6 +364,11 @@ describe('Monaco next-edit marker, preview and apply through the shared controll
               item.options.after?.inlineClassName === 'happier-next-edit-added',
           )?.options.after?.content,
       ).toBe('renamed');
+
+      // Find is inside Monaco's root, but its input is not the editor text.
+      expect(f.key('Tab', f.findInput)).toBe(false);
+      expect(f.text()).toContain('\nold();');
+      expect(f.controller.nextEditSuggestions.getSnapshot().status).toBe('preview');
 
       const before = f.history.length;
       expect(f.key('Tab')).toBe(true);

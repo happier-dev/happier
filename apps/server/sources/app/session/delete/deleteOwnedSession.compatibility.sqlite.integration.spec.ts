@@ -33,6 +33,7 @@ vi.mock("@/app/events/eventRouter", async () => {
         ...actual,
         eventRouter: {
             ...actual.eventRouter,
+            emitSessionBroadcast: actual.eventRouter.emitSessionBroadcast.bind(actual.eventRouter),
             emitUpdate,
             announceSessionInputReplyChange: vi.fn(),
         },
@@ -179,7 +180,7 @@ describe("deleteOwnedSession stored-content compatibility (SQLite)", () => {
         })).toEqual([{
             kind: "session",
             entityId: "layout-1",
-            hint: { v: 1, lifecycle: "deleted" },
+            hint: { v: 2, lifecycle: "deleted" },
         }]);
         expect(emitUpdate).toHaveBeenCalled();
     });

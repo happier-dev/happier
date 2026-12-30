@@ -160,6 +160,89 @@ const context = {
 } as unknown as AgentSessionRuntimeContext;
 
 describe('createClaudeNativeRuntime', () => {
+  it('reads the resumed title from the selected Claude configuration and identifies message fallbacks', async () => {
+    const configDir = await mkdtemp(join(tmpdir(), 'happier-claude-resumed-title-'));
+    onTestFinished(() => rm(configDir, { recursive: true, force: true }));
+    const directory = join(configDir, 'work');
+    await mkdir(directory);
+    const { getClaudeProjectPath } = await import('../surfaces/sessions/handoff/path.js');
+    const project = getClaudeProjectPath(directory, configDir);
+    await mkdir(project, { recursive: true });
+    const resumeId = 'claude-provider-session';
+    const transcript = join(project, `${resumeId}.jsonl`);
+    const firstLine = JSON.stringify({ type: 'user', sessionId: resumeId, message: { content: 'Previous Claude prompt' } });
+    await writeFile(transcript, `${firstLine}\n`);
+    const session = createClaudeNativeSessionRuntimeFromOperations(createNativeOperations('new-session').runtime, {
+      kind: 'resume', sessionId: 'new-session', providerSessionId: resumeId, cwd: directory,
+      launchEnvironment: { values: { CLAUDE_CONFIG_DIR: configDir }, unset: [] },
+    }, context);
+    onTestFinished(() => session.dispose());
+    const signal = new AbortController().signal;
+    expect(await session.readResumedConversationTitle?.(signal)).toEqual({ title: 'Previous Claude prompt', source: 'message' });
+
+    const namedLine = JSON.stringify({ type: 'custom-title', sessionId: resumeId, customTitle: 'Claude work' });
+    await writeFile(transcript, `${firstLine}\n${namedLine}\n`);
+    expect(await session.readResumedConversationTitle?.(signal)).toEqual({ title: 'Claude work', source: 'saved' });
+  });
+
+  it('opens one Claude SDK process and watches its initialized commands before sending', async () => {
+    const commands = [{ name: 'context' }, { name: 'usage', aliases: ['cost', 'stats'] }];
+    const sdk = createSdkExecFixture({ providerExitOwnership: 'direct', initializeCommands: commands });
+    const fixture = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: sdk.service });
+    const probe = vi.fn<ExecService['run']>(async ({ stdin }) => {
+      if (!(stdin instanceof Uint8Array)) throw new Error('Expected Claude initialization on stdin.');
+      const { request_id } = JSON.parse(new TextDecoder().decode(stdin));
+      return {
+        termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } },
+        stdout: new TextEncoder().encode(JSON.stringify({
+          type: 'control_response',
+          response: { subtype: 'success', request_id, response: { commands } },
+        })),
+        stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false,
+      };
+    });
+    const runtime = createClaudeNativeRuntime({
+      openSession: () => createClaudeAgentSdkTurnOperations({
+        ctx: { ...fixture, agentRuntime: { ...fixture.agentRuntime, startsRemote: true } },
+        directory: '/repo', launchEnv: {}, happierSessionId: 'native-catalog-session',
+        permissionMode: 'default', enableSessionResumability: true,
+      }),
+      resolveSupportsEffort: async () => true,
+      resolveSupportsSystemPromptSnapshotOff: async () => true,
+    });
+    const session = await runtime.sessions.open({ kind: 'create', sessionId: 'native-catalog-session', cwd: '/repo' }, {
+      ...context,
+      services: { ...context.services,
+        settings: fixture.settings as AgentSessionRuntimeContext['services']['settings'],
+        exec: { ...context.services.exec, readEnvironment: sdk.service.readEnvironment,
+          systemTools: { resolve: async () => ({ executable: { kind: 'systemTool', id: 'claude-cli' }, executablePath: '/managed/claude' }) },
+          run: probe,
+        },
+      },
+    });
+    try {
+      await vi.waitFor(() => expect(sdk.spawnClient).toHaveBeenCalledTimes(1));
+      expect(sdk.processes.length + probe.mock.calls.length).toBe(1);
+      const events: AgentSessionRuntimeEvent[] = [];
+      session.watch(event => events.push(event));
+      expect(events).toContainEqual(expect.objectContaining({
+        kind: 'available-commands',
+        commands: [{ name: 'context' }, { name: 'usage' }, { name: 'cost' }, { name: 'stats' }],
+      }));
+      expect(sdk.written).not.toContainEqual(expect.objectContaining({ type: 'user' }));
+      await expect(session.send({ inputIds: ['first-input'], input: { text: '/context' },
+        delivery: { kind: 'newTurn', turnId: 'first-turn' } })).resolves.toEqual({ status: 'admitted' });
+      expect(sdk.processes[0]?.written).toContainEqual(expect.objectContaining({ type: 'user' }));
+      expect(sdk.processes.length + probe.mock.calls.length).toBe(1);
+      await sdk.emit({ type: 'system', subtype: 'init', slash_commands: ['usage'] });
+      expect(events.filter(event => event.kind === 'available-commands')).toHaveLength(1);
+      await sdk.emit({ type: 'system', subtype: 'commands_changed', slash_commands: ['usage'] });
+      await vi.waitFor(() => expect(events.filter(event => event.kind === 'available-commands').at(-1)).toMatchObject({
+        kind: 'available-commands', commands: [{ name: 'usage' }, { name: 'cost' }, { name: 'stats' }],
+      }));
+    } finally { await session.dispose(); }
+  });
+
   it.each(['unknown', 'unsupported'] as const)('uses the selected model image support (%s) before Unified Terminal launch', async (imageInput) => {
     const native = createNativeOperations('terminal-attachments');
     const sendProviderTurnPrompt = vi.fn(native.runtime.sendProviderTurnPrompt);
@@ -170,6 +253,7 @@ describe('createClaudeNativeRuntime', () => {
     };
     const session = createClaudeNativeSessionRuntimeFromOperations({
       ...native.runtime, promptCustody: 'unified_terminal', beginProviderTurn, sendProviderTurnPrompt,
+      publishInitialSteerStatus() {},
       setOnPromptAcceptedByProvider() {},
       setOnPromptTerminallyRejectedBeforeProvider() {},
       setOnPromptDeliveryOutcome() {},
@@ -527,6 +611,7 @@ describe('createClaudeNativeRuntime', () => {
       ANTHROPIC_BASE_URL: 'http://127.0.0.1:3100',
       ANTHROPIC_API_KEY: 'test-selected-provider-key',
     };
+    const launchPermissionIntent = { value: 'yolo', updatedAtMs: 0 } as const;
     const modelId = nativeModel ?? 'gateway-selected';
     const options: NonNullable<AgentSessionOpenRequest['configuration']>['options'] = nativeModel
       ? { reasoning_effort: { value: nativeEffort ?? 'low', updatedAtMs: 0 } } : {};
@@ -541,7 +626,7 @@ describe('createClaudeNativeRuntime', () => {
       mcpToolPolicy: { linear: { unlisted: 'ask', tools: { read: 'allow', write: 'off' } } },
       configuration: {
         mode: { value: null, updatedAtMs: 0 }, model: { value: modelId, updatedAtMs: 0 },
-        permissionIntent: { value: 'yolo', updatedAtMs: 0 }, options,
+        permissionIntent: launchPermissionIntent, options,
         allowedTools: ['mcp__wilson__*'], unlistedTools: 'deny',
       },
       ...(!nativeModel ? { providerBinding: {
@@ -557,10 +642,13 @@ describe('createClaudeNativeRuntime', () => {
         // client or the SDK's exclusive local/remote switch surface.
         expect(session.runtimeCapabilities?.localControl).toMatchObject({ supported: false });
       }
-      // The host keeps this one for itself; the others are facts of the Session.
-      const { providerContinuations, ...sessionFacts } = session.runtimeCapabilities ?? {};
+      // The host keeps the first for itself and the Agent catalog answers the second; the others are facts of the Session.
+      const { providerContinuations, sessionCapabilities, ...sessionFacts } = session.runtimeCapabilities ?? {};
       expect(providerContinuations).toEqual({ supported: true });
-      const metadata = SessionOwnerMetadataV1Schema.parse({ v: 1, runtime: { agentRuntimeCapabilitiesV1: sessionFacts } });
+      const { stopScope: _catalogOnly, ...sessionCapabilityFacts } = { stopScope: undefined, ...sessionCapabilities };
+      const metadata = SessionOwnerMetadataV1Schema.parse({ v: 1, runtime: {
+        agentRuntimeCapabilitiesV1: { ...sessionFacts, sessionCapabilities: sessionCapabilityFacts },
+      } });
       expect(metadata.runtime?.agentRuntimeCapabilitiesV1?.backend?.session?.media?.acceptsImageInput?.supported)
         .toBe(!unifiedTerminalEnabled);
       const prepare = session.prepareTerminalPresentation;
@@ -621,7 +709,7 @@ describe('createClaudeNativeRuntime', () => {
         const controlsBefore = vi.mocked(terminal.service.controlPort).mock.calls.length;
         await expect(session.updateConfiguration({
           mode: { value: null, updatedAtMs: 1 }, model: { value: nativeModel, updatedAtMs: 1 },
-          permissionIntent: { value: 'yolo', updatedAtMs: 1 },
+          permissionIntent: launchPermissionIntent,
           options: { reasoning_effort: { value: 'low', updatedAtMs: 1 } },
           allowedTools: ['mcp__wilson__*'], unlistedTools: 'deny',
         })).resolves.toMatchObject({
@@ -632,14 +720,16 @@ describe('createClaudeNativeRuntime', () => {
         // attempt to reset a control the launch never applied to this model.
         await expect(session.updateConfiguration({
           mode: { value: null, updatedAtMs: 1 }, model: { value: nativeModel, updatedAtMs: 1 },
-          permissionIntent: { value: 'yolo', updatedAtMs: 1 }, options: {},
+          permissionIntent: launchPermissionIntent, options: {},
           allowedTools: ['mcp__wilson__*'], unlistedTools: 'deny',
         })).resolves.toMatchObject({ status: 'deferred' });
         return;
       }
+      // A serialized replay keeps the launch intent's timestamp. A new timestamp
+      // would request native verification of a fresh permission selection.
       const serializedConfiguration = AgentSessionConfigurationSnapshotV1Schema.parse(JSON.parse(JSON.stringify({
         mode: { value: null, updatedAtMs: 1 }, model: { value: 'gateway-selected', updatedAtMs: 1 },
-        permissionIntent: { value: 'yolo', updatedAtMs: 1 }, options: {},
+        permissionIntent: launchPermissionIntent, options: {},
         allowedTools: ['mcp__wilson__*'], unlistedTools: 'deny',
       })));
       await expect(session.updateConfiguration(serializedConfiguration)).resolves.toEqual(expect.objectContaining({
@@ -3034,6 +3124,7 @@ describe('createClaudeNativeRuntime', () => {
       openSession: () => ({
         ...native.runtime,
         promptCustody: 'unified_terminal' as const,
+        publishInitialSteerStatus() {},
         async sendProviderTurnPrompt() {
           return { kind: 'custody_observed' as const };
         },
@@ -3074,6 +3165,7 @@ describe('createClaudeNativeRuntime', () => {
       openSession: () => ({
         ...native.runtime,
         promptCustody: 'unified_terminal' as const,
+        publishInitialSteerStatus() {},
         beginProviderTurn(turnId?: string) {
           native.publish({
             kind: 'turn-start',
@@ -3141,6 +3233,7 @@ describe('createClaudeNativeRuntime', () => {
       openSession: () => ({
         ...native.runtime,
         promptCustody: 'unified_terminal' as const,
+        publishInitialSteerStatus() {},
         async sendProviderTurnPrompt() {
           return { kind: 'custody_observed' as const };
         },

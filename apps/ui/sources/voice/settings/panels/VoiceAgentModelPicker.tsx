@@ -13,7 +13,7 @@ import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { admitTeamCredentialSelection } from '@/components/sessions/teamCredentials/teamCredentialSelection';
 import { resourceHasAvailableTeamCredentialProviderModel } from '@/components/sessions/teamCredentials/teamCredentialProviderModelCurrentness';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { teamCredentialDetailPath } from '@/components/settings/teams/teamsRoutes';
+import { credentialShareRecoveryPath } from '@/components/settings/teams/credentials/credentialShareRecoveryPath';
 
 /** Mounted by the open model field; unopened Voice settings do no catalog work. */
 export function VoiceAgentModelPicker(props: Readonly<{
@@ -56,8 +56,9 @@ export function VoiceAgentModelPicker(props: Readonly<{
       if (!selection || 'providerConnectionId' in selection) props.picker.onSelect(selection);
     }}
     declarationContext={providerDeclarationContext(props.machineId, declarationProjection)}
-    providerGroups={projection.data?.groups ?? []}
-    hiddenSources={projection.data?.hiddenSources}
+    providerGroups={projection.shownData?.groups ?? []}
+    hiddenSources={projection.shownData?.hiddenSources}
+    providerProjectionResolving={projection.status === 'pending'}
     hiddenNativeModelKeys={hiddenNativeModelKeys}
     providerProjectionAuthoritative={projection.status === 'success'}
     projectionError={projection.error}
@@ -71,7 +72,7 @@ export function VoiceAgentModelPicker(props: Readonly<{
     teamNameById={catalog.teamNameById}
     homeNameByTeamId={catalog.homeNameByTeamId}
     onRecoverTeamCredentialResource={resource => {
-      if (props.serverId) router.push(teamCredentialDetailPath({ serverId: props.serverId, teamId: resource.teamId }, resource.id));
+      if (props.serverId) router.push(credentialShareRecoveryPath({ serverId: props.serverId, teamId: resource.teamId }, resource.id, resource.sourcePresentation?.kind));
     }}
     onSelectTeamCredentialModel={selectTeamModel}
     sourceBrowse={providersEnabled ? { machineId: props.machineId, serverId: props.serverId } : undefined}

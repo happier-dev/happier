@@ -57,6 +57,8 @@ export type UseTranscriptOlderPaginationInput = Readonly<{
     isTransactionOpen: () => boolean;
     /** Retained source availability survives list remounts; null means not yet known. */
     readHasMore?: () => boolean | null;
+    /** An identified target window or null for main history. */
+    sourceWindowId?: string | null;
 }>;
 
 export type UseTranscriptOlderPaginationResult = Readonly<{
@@ -207,6 +209,13 @@ export function useTranscriptOlderPagination(input: UseTranscriptOlderPagination
         if (inputRef.current.readHasMore?.() === false) dispatch({ type: 'sourceExhausted' });
         if (mountedRef.current) setIsLoadingOlder(false);
     }, [clearCooldownTimeout, clearSpinnerTimeout, dispatch]);
+
+    const { sourceWindowId } = input;
+    React.useLayoutEffect(() => {
+        // Each window has its own cursor. Reinitialize from the current source
+        // before reconciling so an unknown main cursor can be tried after exit.
+        if (sourceWindowId !== undefined) reset();
+    }, [reset, sourceWindowId]);
 
     const reconcileSourceAvailability = React.useCallback(() => {
         const available = inputRef.current.readHasMore?.();

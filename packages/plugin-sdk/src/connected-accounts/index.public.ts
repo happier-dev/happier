@@ -172,7 +172,8 @@ export type {
 } from '../connectedAccounts.js';
 export type { QualifiedConnectedAccountRef } from '../connectedAccounts.js';
 export type { ConnectedAccountActionFormSelectionV1 } from '../connectedAccounts.js';
-export { ConnectedAccountActionFormSelectionV1Schema, connectedAccountActionFormSelectionV1JsonSchema, sameQualifiedConnectedAccountRef } from '../connectedAccounts.js';
+export { ConnectedAccountActionFormOwnOrTeamSelectionV1Schema, ConnectedAccountActionFormSelectionV1Schema,
+    connectedAccountActionFormSelectionV1JsonSchema, sameQualifiedConnectedAccountRef } from '../connectedAccounts.js';
 export { QualifiedConnectedAccountRefJsonSchema } from '../connectedAccounts.js';
 export { QualifiedConnectedAccountRefSchema } from '../connectedAccounts.js';
 export type { QualifiedConnectedAccountServiceRef } from '../connectedAccounts.js';
@@ -180,6 +181,7 @@ export { QuotaFetchError } from '../connectedAccounts.js';
 export { readConnectedAccountQuotaHttp } from '../connectedAccounts.js';
 export {
     addSafeEpochMilliseconds,
+    isLongProviderRateLimitWait,
     normalizeNonNegativeSafeMilliseconds,
     parseCompactDurationMs,
     parseProviderResetAt,
@@ -212,3 +214,4 @@ export {
 export { resolveConnectedAccountPlanLabel, resolveConnectedAccountUsageModelFamily } from '../connectedAccounts.js';
 export { ConnectedServiceLimitCategoryV1Schema } from '../connectedAccounts.js';
 export type { ConnectedAccountRequestAuthUseV1 } from '../connectedAccounts.js';
+export { ConnectedServiceCredentialRevisionV1Schema } from '../connectedAccounts.js';

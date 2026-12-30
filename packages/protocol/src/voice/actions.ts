@@ -282,7 +282,10 @@ export function decodeVoiceAssistantActions(
   assistantText = '',
   priorFailure?: VoiceActionInputFailure,
   transport?: VoiceActionTransport,
-): Readonly<{ assistantText: string; actions: VoiceAssistantAction[]; invalidActionBlock?: true; failure?: VoiceActionInputFailure }> {
+): Readonly<{ assistantText: string; actions: VoiceAssistantAction[] }> & (
+  Readonly<{ invalidActionBlock: true; failure: VoiceActionInputFailure; callFailures: readonly (VoiceActionInputFailure | null)[] }>
+  | Readonly<{ invalidActionBlock?: never; failure?: never }>
+) {
   const parsed = rawActions.map(raw => decodeVoiceActionRequest(raw, transport));
   const actions = parsed.flatMap(entry => 'ok' in entry ? [] : [entry.action]);
   const failure = parsed.find((entry): entry is VoiceActionInputFailure => 'ok' in entry)
@@ -294,6 +297,7 @@ export function decodeVoiceAssistantActions(
       actions: [],
       invalidActionBlock: true,
       failure,
+      callFailures: parsed.map(entry => 'ok' in entry ? entry : null),
     };
   }
   return { assistantText: assistantText.trim(), actions };

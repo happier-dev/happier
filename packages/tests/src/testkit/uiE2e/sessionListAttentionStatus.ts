@@ -1,40 +1,24 @@
 import { expect, type Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 
+import { SessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol';
+
 import { fetchJson } from '../http';
+import { buildPlainMachineContentFixture } from '../machineIdentity';
 import { repoRootDir } from '../paths';
 import { createMachineBoundSessionScopedSocketCollector } from '../sessionSocketBinding';
-import { fetchSessionV2 } from '../sessions';
+import { fetchSessionV2, patchSessionMetadataEnvelopeTupleV1 } from '../sessions';
 import type { SocketCollector } from '../socketClient';
 import { waitFor } from '../timing';
 import { createPlainSession } from './sessionFoldersDrag';
-import { gotoDomContentLoadedWithRetries } from './pageNavigation';
 import { sessionListOccurrenceId, sessionListRowTestId } from './sessionListRowTestId';
 
 const SEEDED_MACHINE_ID = 'seeded-session-list-attention-status-machine';
 
 export const sessionListAttentionTestIds = {
   row: sessionListRowTestId,
-  attentionIndicator: (
-    sessionId: string,
-    state: 'working' | 'ready' | 'permission_required' | 'action_required' | 'failed' | 'unread',
-    serverId: string,
-  ) => `session-list-attention-indicator-${sessionListOccurrenceId(serverId, sessionId)}-trailing-${state}`,
-  statusSubtitle: (sessionId: string, state: 'working' | 'ready' | 'failed', serverId: string) =>
-    `session-list-status-subtitle-${sessionListOccurrenceId(serverId, sessionId)}-${state}`,
-  statusSubtitleText: (sessionId: string, state: 'working' | 'ready' | 'failed', serverId: string) =>
-    `session-list-status-subtitle-text-${sessionListOccurrenceId(serverId, sessionId)}-${state}`,
-  secondaryReadyIndicator: (sessionId: string, serverId: string, occurrenceRole: 'base' | 'needsYou' | 'working' = 'base') =>
-    `session-list-attention-indicator-${sessionListOccurrenceId(serverId, sessionId, occurrenceRole)}-secondary-ready`,
   attentionHeader: 'session-list-header:attention-promotion-v1',
   workingHeader: 'session-list-header:working-placement-v1',
-  densityTrigger: 'settings-session-sessionListDensity-trigger',
-  attentionPromotionModeTrigger: 'settings-session-attentionPromotionMode-trigger',
-  workingPlacementModeTrigger: 'settings-session-workingPlacementMode-trigger',
-  workingStatusAnimatedTextToggle: 'settings-session-workingStatusAnimatedText-toggle',
-  densityOption: (density: 'narrow' | 'cozy') => `dropdown-option-${density}`,
-  settingOption: (option: string) => `dropdown-option-${option}`,
-  backgroundWorkAttentionModeTrigger: 'settings-session-backgroundWorkAttentionMode-trigger',
 } as const;
 
 export type SeededAttentionSession = Readonly<{
@@ -84,7 +68,9 @@ export async function connectAuthenticatedSessionPublisher(params: Readonly<{
   sessionId: string;
   thinking?: boolean;
 }>): Promise<SocketCollector> {
-  const { socket } = await createMachineBoundSessionScopedSocketCollector(params);
+  const { socket } = await createMachineBoundSessionScopedSocketCollector({
+    ...params, machineContent: buildPlainMachineContentFixture('session-list-attention-publisher'),
+  });
   socket.connect();
   try {
     await waitFor(async () => socket.isConnected(), {
@@ -236,75 +222,28 @@ async function postSessionTurnMutation(params: Readonly<{
   }
 }
 
-export async function chooseSessionListDensity(params: Readonly<{
-  page: Page;
-  baseUrl: string;
-  density: 'narrow' | 'cozy';
-}>): Promise<void> {
-  await gotoDomContentLoadedWithRetries(params.page, `${params.baseUrl}/settings/session?happier_hmr=0`, 180_000);
-  await expect(params.page.getByTestId(sessionListAttentionTestIds.densityTrigger)).toHaveCount(1, { timeout: 60_000 });
-  await params.page.getByTestId(sessionListAttentionTestIds.densityTrigger).click();
-  await params.page.getByTestId(sessionListAttentionTestIds.densityOption(params.density)).click();
-}
+type OccurrenceRole = 'base' | 'needsYou' | 'working';
 
-export async function chooseSessionListSettingOption(params: Readonly<{
-  page: Page;
-  baseUrl: string;
-  triggerTestId: string;
-  option?: 'global' | 'keepWorking' | 'keepWorkingUnread' | 'showUnread';
-}>): Promise<void> {
-  await gotoDomContentLoadedWithRetries(params.page, `${params.baseUrl}/settings/session?happier_hmr=0`, 180_000);
-  await expect(params.page.getByTestId(params.triggerTestId)).toHaveCount(1, { timeout: 60_000 });
-  await params.page.getByTestId(params.triggerTestId).click();
-  await params.page.getByTestId(sessionListAttentionTestIds.settingOption(params.option ?? 'global')).click();
-}
-
-async function readToggleChecked(page: Page, testId: string): Promise<boolean> {
-  const raw = await page.getByTestId(testId).getAttribute('aria-checked');
-  if (raw === 'true') return true;
-  if (raw === 'false') return false;
-  throw new Error(`${testId} missing aria-checked`);
-}
-
-async function expectToggleChecked(page: Page, testId: string, expected: boolean): Promise<void> {
-  await expect.poll(
-    async () => readToggleChecked(page, testId),
-    { timeout: 60_000 },
-  ).toBe(expected);
-}
-
-export async function toggleWorkingStatusAnimatedTextOff(params: Readonly<{
-  page: Page;
-  baseUrl: string;
-}>): Promise<void> {
-  await gotoDomContentLoadedWithRetries(params.page, `${params.baseUrl}/settings/session?happier_hmr=0`, 180_000);
-  const toggle = params.page.getByTestId(sessionListAttentionTestIds.workingStatusAnimatedTextToggle);
-  await expect(toggle).toHaveCount(1, { timeout: 60_000 });
-
-  const initiallyChecked = await readToggleChecked(params.page, sessionListAttentionTestIds.workingStatusAnimatedTextToggle);
-  await toggle.click();
-  await expectToggleChecked(params.page, sessionListAttentionTestIds.workingStatusAnimatedTextToggle, !initiallyChecked);
-
-  if (!initiallyChecked) {
-    await toggle.click();
-    await expectToggleChecked(params.page, sessionListAttentionTestIds.workingStatusAnimatedTextToggle, false);
-  }
-}
-
-export function sessionRow(page: Page, sessionId: string, serverId: string, occurrenceRole: 'base' | 'needsYou' | 'working' = 'base') {
+export function sessionRow(page: Page, sessionId: string, serverId: string, occurrenceRole: OccurrenceRole = 'base') {
   return page.getByTestId(sessionListAttentionTestIds.row(serverId, sessionId, occurrenceRole));
 }
 
+/** Row marks stand beside the row's navigation, so they are found by the occurrence and not inside the row button. */
 export function anySessionAttentionIndicator(page: Page, sessionId: string, serverId: string) {
-  return sessionRow(page, sessionId, serverId).locator('[data-testid^="session-list-attention-indicator-"]');
+  const prefix = `session-list-attention-indicator-${sessionListOccurrenceId(serverId, sessionId)}-trailing`;
+  return page.locator(`[data-testid^=${JSON.stringify(prefix)}]`);
 }
 
-export function sessionStatusSubtitle(page: Page, sessionId: string, state: 'working' | 'ready' | 'failed', serverId: string) {
-  return page.getByTestId(sessionListAttentionTestIds.statusSubtitle(sessionId, state, serverId));
+export function sessionAttentionIndicator(page: Page, sessionId: string, state: 'permission_required', serverId: string) {
+  return page.getByTestId(`session-list-attention-indicator-${sessionListOccurrenceId(serverId, sessionId)}-trailing-${state}`);
 }
 
-export function sessionStatusSubtitleText(page: Page, sessionId: string, state: 'working' | 'ready' | 'failed', serverId: string) {
-  return page.getByTestId(sessionListAttentionTestIds.statusSubtitleText(sessionId, state, serverId));
+export function sessionWorkingSpinner(page: Page, sessionId: string, serverId: string, occurrenceRole: OccurrenceRole = 'base') {
+  return page.getByTestId(`session-row-attention-indicator-spinner-${sessionListOccurrenceId(serverId, sessionId, occurrenceRole)}-trailing`);
+}
+
+export function sessionStatusWord(page: Page, sessionId: string, serverId: string, occurrenceRole: OccurrenceRole = 'base') {
+  return page.getByTestId(`session-list-status-word-${sessionListOccurrenceId(serverId, sessionId, occurrenceRole)}`);
 }
 
 function rowTestIdForSection(params: Readonly<{ serverId: string; sessionId: string; headerTestId: string }>): string {
@@ -328,7 +267,8 @@ export async function expectRowInSection(params: Readonly<{
       if (headerIndex < 0 || rowIndex < 0 || rowIndex <= headerIndex) return false;
       const nextHeaderIndex = elements.findIndex((element, index) => {
         const testId = element.dataset.testid ?? '';
-        return index > headerIndex && testId.startsWith('session-list-header:');
+        // A header's own controls share its identifier; they don't open another section.
+        return index > headerIndex && testId.startsWith('session-list-header:') && !testId.startsWith(`${headerTestId}:`);
       });
       return nextHeaderIndex < 0 || rowIndex < nextHeaderIndex;
     }, {
@@ -354,7 +294,8 @@ export async function expectRowNotInSection(params: Readonly<{
       if (headerIndex < 0 || rowIndex < 0 || rowIndex <= headerIndex) return true;
       const nextHeaderIndex = elements.findIndex((element, index) => {
         const testId = element.dataset.testid ?? '';
-        return index > headerIndex && testId.startsWith('session-list-header:');
+        // A header's own controls share its identifier; they don't open another section.
+        return index > headerIndex && testId.startsWith('session-list-header:') && !testId.startsWith(`${headerTestId}:`);
       });
       return nextHeaderIndex >= 0 && rowIndex > nextHeaderIndex;
     }, {
@@ -380,6 +321,45 @@ export async function publishRuntimeActivity(params: Readonly<{
   }
 }
 
+/**
+ * Replaces the Session's Agent state through the owner tuple write a current client uses. The open App writes the
+ * same Session, so a lost version race reads the current one again, as clients do.
+ */
+export async function publishAgentState(params: Readonly<{
+  baseUrl: string;
+  token: string;
+  sessionId: string;
+  agentState: Readonly<Record<string, unknown>>;
+  pendingPermissionRequestCount: number;
+}>): Promise<void> {
+  for (let attempt = 1; ; attempt += 1) {
+    const session = await fetchSessionV2(params.baseUrl, params.token, params.sessionId);
+    const ownerMetadata = SessionOwnerMetadataEnvelopeV1Schema.parse(session.ownerMetadata);
+    try {
+      await patchSessionMetadataEnvelopeTupleV1({
+        baseUrl: params.baseUrl,
+        token: params.token,
+        sessionId: params.sessionId,
+        patch: {
+          mode: 'owner',
+          metadataLayoutVersion: 1,
+          expectedOwnerMetadata: ownerMetadata,
+          sharedMetadata: { ciphertext: session.metadata, expectedVersion: session.metadataVersion },
+          ownerMetadata,
+          agentState: { ciphertext: JSON.stringify(params.agentState), expectedVersion: session.agentStateVersion },
+          activitySummaryV1: {
+            pendingPermissionRequestCount: params.pendingPermissionRequestCount,
+            pendingUserActionRequestCount: 0,
+            pendingRequestNewestCreatedAt: params.pendingPermissionRequestCount > 0 ? Date.now() : null,
+          },
+        },
+      });
+      return;
+    } catch (error) {
+      if (attempt >= 5 || !String(error).includes('session_metadata_version_conflict')) throw error;
+    }
+  }
+}
 
 export function startPresenceKeepAlive(socket: SocketCollector, sessionId: string): () => void {
   const timer = setInterval(() => {

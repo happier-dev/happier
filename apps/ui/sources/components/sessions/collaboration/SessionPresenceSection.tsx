@@ -84,7 +84,8 @@ export function SessionPresenceSection(target: SessionAddress) {
     // Membership and reachability are the meaningful transitions. A typing
     // renewal keeps this key, so the one live-region owner coalesces it away.
     const membershipTransitionKey = `${presence.status}|${viewers.map((viewer) => viewer.account.accountId).join(',')}`;
-    const announcement = `${t('session.collaboration.viewingNow')}: ${hasViewers ? formatSessionPresenceViewerNames(viewers, { stale: true }) : title}`;
+    const announcementLabel = t(hasViewers && retained ? 'session.collaboration.stale' : 'session.collaboration.viewingNow');
+    const announcement = `${announcementLabel}: ${hasViewers ? formatSessionPresenceViewerNames(viewers, { stale: true }) : title}`;
     const openViewers = async () => {
         const { SessionPresenceViewerList } = await import('./SessionPresenceViewerList');
         if (!mounted.current || currentTarget.current.serverId !== target.serverId || currentTarget.current.sessionId !== target.sessionId) return;

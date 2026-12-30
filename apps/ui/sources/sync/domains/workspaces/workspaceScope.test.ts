@@ -51,6 +51,11 @@ describe('workspaceScope', () => {
                 .toBe('s:m://server/share/repo');
         });
 
+        it.each(['C:\\', 'C:/'])('keeps the existing workspace cache key for %s', rootPath => {
+            expect(normalizeWorkspaceRootPath(rootPath)).toBe('c:/');
+            expect(buildWorkspaceCacheKey({ serverId: 's', machineId: 'm', rootPath })).toBe('s:m:c:');
+        });
+
         it('keeps Home and sibling home boundaries exact while preserving POSIX case', () => {
             const scope = { serverId: 'home', machineId: 'machine', rootPath: 'C:\\Users\\alice\\Repo' };
             expect(tryBuildWorkspaceCacheKey(scope)).toBe(tryBuildWorkspaceCacheKey({ ...scope, rootPath: 'c:/Users/alice/Repo/' }));

@@ -23,6 +23,8 @@ import type { SessionAccessAuthentication } from '@/app/session/access/sessionAc
 import { classifyMachineDaemonPresence, type MachineDaemonPresenceInventory } from '@/app/machines/machineDaemonPresence';
 import { readProviderBrokerInitiatorEndpointInTx, admitProviderBrokerTopology } from '@/app/providers/brokerConsumerAdmission';
 import { signProviderBrokerActionRouteGrantV3 } from '@/app/machines/peer/mediation/signProviderBrokerRouteGrantV1';
+import { admitTeamCredentialUsageInTx } from './teamCredentialUsageAdmission';
+import { projectTeamCredentialUsageSourceMemberKey } from './sourceResolution';
 import { admitTeamCredentialOperationBindingInTx, admittedDeploymentBrokerEntitlementKey } from './sessionBinding';
 import { admitTeamCredentialActionDeclarationInTx, readTeamCredentialActionDeclaration } from './actionDeclarationAdmission';
 import { readTeamCredentialBrokerPresenceDemand, resolveTeamCredentialBrokerPlacementInTx, readTeamCredentialBrokerPlacement, resolveTeamCredentialBrokerPlacementFingerprint } from './brokerPlacementResolver';
@@ -33,7 +35,7 @@ export type TeamCredentialActionBrokerOpenInput = Readonly<{
     rootActionId: string;
     admittedReviewedChildActionId?: string;
     /** Active admitted deployment verified by Home's signed execution owner (never observe roots). */
-    acceptedDeployment?: Readonly<{ deploymentId: string; environmentId: string }>;
+    acceptedDeployment?: Readonly<{ deploymentId: string; environmentId: string; reviewedChildRole?: string }>;
     authentication: SessionAccessAuthentication;
     request: ProviderBrokerActionOpenRequestV3;
     readCurrentPresence(input: Readonly<{ initiatorAccountId: string; initiatorMachineId: string;
@@ -65,6 +67,12 @@ export async function openTeamCredentialActionBroker(input: TeamCredentialAction
     // A shared controller runs its owning Account's declaration.
     const declarationHost = { accountId: input.initiatorInstallation.accountId,
         machineId: request.initiatorMachineId, machineInstallationId: input.initiatorInstallation.installationId };
+    const declarationInput = {
+        ...declarationHost, rootActionId: input.rootActionId, consumer: request.consumer,
+        pluginVersion: request.consumer.pluginVersion,
+        ...(input.admittedReviewedChildActionId ? { admittedReviewedChildActionId: input.admittedReviewedChildActionId } : {}),
+        requireDeploymentObservation: input.acceptedDeployment?.reviewedChildRole === 'observe',
+    };
     const admission = await inReadSnapshot(async tx => {
         const admitted = await admitTeamCredentialOperationBindingInTx(tx, {
             consumer: { kind: 'action_operation', resourceId: request.resourceId }, accountId: input.actorAccountId,
@@ -78,10 +86,7 @@ export async function openTeamCredentialActionBroker(input: TeamCredentialAction
 
         const preparedDeclaration = await readTeamCredentialActionDeclaration({ ...declarationHost, consumer: request.consumer }, tx);
         const declaration = await admitTeamCredentialActionDeclarationInTx(tx, {
-            ...declarationHost, rootActionId: input.rootActionId,
-            pluginVersion: request.consumer.pluginVersion, consumer: request.consumer, source: admitted.sourceBinding,
-            preparedDeclaration,
-            ...(input.admittedReviewedChildActionId ? { admittedReviewedChildActionId: input.admittedReviewedChildActionId } : {}),
+            ...declarationInput, source: admitted.sourceBinding, preparedDeclaration,
         });
         if (!declaration.ok) return { ok: false as const, reasonCode: declaration.reason };
         return { ok: true as const, resource: { id: admitted.binding.resourceId, ...admitted.resource }, source: admitted.sourceBinding };
@@ -135,8 +140,9 @@ export async function openTeamCredentialActionBroker(input: TeamCredentialAction
         if (!admitted.ok) return { ok: false as const, reasonCode: brokerFailureForBindingRejection(admitted.reason),
             refusalReason: admitted.reason };
         const resource = { id: admitted.binding.resourceId, ...admitted.resource };
-        if (resource.custodianAccountId !== hint.custodianAccountId
-            || resource.custodianAccountId === input.actorAccountId) return { ok: false as const, reasonCode: 'resource_unavailable' as const };
+        if (resource.custodianAccountId !== hint.custodianAccountId) {
+            return { ok: false as const, reasonCode: 'resource_unavailable' as const };
+        }
         // Source availability was observed outside the transaction. Consume
         // that observation only for the same source and placement admitted here.
         if (poolEligibility && (!pluginJsonValuesEqual(admitted.sourceBinding, poolEligibility.source)
@@ -144,10 +150,7 @@ export async function openTeamCredentialActionBroker(input: TeamCredentialAction
             return { ok: false as const, reasonCode: 'resource_changed' as const };
         }
         const declaration = await admitTeamCredentialActionDeclarationInTx(tx, {
-            ...declarationHost, rootActionId: input.rootActionId,
-            pluginVersion: request.consumer.pluginVersion, consumer: request.consumer, source: admitted.sourceBinding,
-            preparedDeclaration,
-            ...(input.admittedReviewedChildActionId ? { admittedReviewedChildActionId: input.admittedReviewedChildActionId } : {}),
+            ...declarationInput, source: admitted.sourceBinding, preparedDeclaration,
         });
         if (!declaration.ok) return { ok: false as const, reasonCode: declaration.reason };
         const initiator = await readProviderBrokerInitiatorEndpointInTx(tx, {
@@ -178,6 +181,31 @@ export async function openTeamCredentialActionBroker(input: TeamCredentialAction
         if (await fetchRepeatKey(tx, admissionKey, new Date(input.nowMs)) !== null) {
             return { ok: false as const, reasonCode: 'operation_not_current' as const };
         }
+        if (!declaration.deploymentObservation) {
+            const usage = await admitTeamCredentialUsageInTx(tx, {
+                storageAccountId: input.actorAccountId,
+                sessionId: null,
+                turnId: null,
+                observedAt: new Date(input.nowMs),
+                requestId: admissionKey,
+                modelId: null,
+                usageRoute: 'brokered_action',
+                authority: {
+                    kind: 'teamCredentialAdmission',
+                    requestingAccountId: input.actorAccountId,
+                    resourceId: resource.id,
+                    externalApiKeyId: null,
+                    sourceCredentialId: projectTeamCredentialUsageSourceMemberKey(admitted.sourceBinding),
+                    workerMachineId: request.initiatorMachineId,
+                    brokerMachineId: broker.machineId,
+                    deliveryMode: 'brokered',
+                    executionRunId: null,
+                },
+            });
+            if (!usage.ok) return { ok: false as const, reasonCode: usage.reasonCode,
+                ...(usage.reasonCode === 'team_credential_usage_limit' ? { usageLimit: usage.usageLimit } : {}) };
+            if (!usage.created) return { ok: false as const, reasonCode: 'operation_not_current' as const };
+        }
         const authority = signProviderBrokerActionRouteGrantV3({ signingKey: input.signingKey, payload: {
             v: 3, grantId: input.grantId, aud: PROVIDER_BROKER_ACTION_ROUTE_AUDIENCE_V3,
             issuedAt: input.nowMs, expiresAt: input.nowMs + DIRECT_ROUTE_GRANT_TTL_MS.directTcpTunnel,
@@ -187,7 +215,7 @@ export async function openTeamCredentialActionBroker(input: TeamCredentialAction
             target: { custodianAccountId: resource.custodianAccountId, machineId: broker.machineId, endpointId: endpoint.endpointId },
         } });
         await saveRepeatKey(tx, admissionKey, input.grantId, new Date(authority.payload.expiresAt));
-        if (input.acceptedDeployment) {
+        if (input.acceptedDeployment && resource.teamId !== null && !declaration.deploymentObservation) {
             await saveRepeatKey(
                 tx,
                 admittedDeploymentBrokerEntitlementKey({

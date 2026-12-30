@@ -31,6 +31,8 @@ const folders: Record<string, readonly string[] | 'refused'> = {
   '/work/bakery': ['docker-compose.yml', 'index.html'],
   '/work/bakery/deploy': ['compose.yaml'],
   '/work/locked': 'refused',
+  'C:\\': [],
+  'C:\\deploy': ['compose.yaml'],
 };
 
 it('says at once when the chosen folder has no Compose file, finds the one it has, and names the Project after the folder', async () => {
@@ -93,6 +95,14 @@ it('says at once when the chosen folder has no Compose file, finds the one it ha
       expect.objectContaining({ path: '/work/locked' }), expect.anything()));
     expect(project!.newProjectName).toBe('My bakery');
     expect(screen.getTextContent()).not.toContain(missing('web.yaml'));
+
+    await choose('C:\\');
+    await waitForHomeGovernance(() => expect(machine.list).toHaveBeenLastCalledWith('runtime',
+      expect.objectContaining({ path: 'C:\\' }), expect.anything()));
+    await type('deploy\\compose.yaml');
+    await waitForHomeGovernance(() => expect(machine.list).toHaveBeenLastCalledWith('runtime',
+      expect.objectContaining({ path: 'C:\\deploy' }), expect.anything()));
+    expect(screen.getTextContent()).not.toContain(missing('deploy\\compose.yaml'));
     await screen.unmount();
   } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
 });

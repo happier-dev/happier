@@ -10,7 +10,11 @@ import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/act
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { t } from '@/text';
 
-vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+const platform = vi.hoisted(() => ({ os: 'web' as 'web' | 'ios' | 'android' }));
+vi.mock('react-native', async () => {
+    const base = await (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock();
+    return { ...base, Platform: { ...base.Platform, get OS() { return platform.os; } } };
+});
 // Portal placement is a platform boundary; lens state, command admission and row selection stay real.
 vi.mock(import('@/components/ui/popover/Popover'), async importOriginal =>
     (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
@@ -34,10 +38,40 @@ await home.dispose();
 home = undefined;
 
 afterEach(async () => {
+    platform.os = 'web';
     standardCleanup();
     retireActiveServerAccountScopeLifetime();
     await home?.dispose();
     home = undefined;
+});
+
+it.each([['ios', 44], ['android', 48]] as const)('extends the held action to the %s touch target at its original height', async (os, target) => {
+    platform.os = os;
+    home = await serveLensHome();
+    const server = home.homes.a!;
+    publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+    const onPress = vi.fn();
+    const { HappierUiPlatformProvider } = await import('@happier-dev/plugin-ui/environment');
+    const screen = await renderMountedCurrentUiContext(<HappierUiPlatformProvider platform={{ platform: os, colorScheme: 'light' }}>
+        <ScrubLens testID="touch" layout={{ centers: [20] }}
+        accentColor="#123456" resolveContent={() => ({ id: 'day', title: 'Day', rows: [
+            { id: 'source', label: 'Source', value: '12M', onPress },
+        ] })} />
+    </HappierUiPlatformProvider>);
+    try {
+        const tap = screen.findByType(GestureDetector).props.gesture.gestures[1].gestures[1].__handlers.onEnd;
+        await act(async () => { tap({ x: 20 }); });
+        const action = () => screen.findHostByTestId('touch-lens-row-source')!;
+        const drawnHeight = 24;
+        await act(async () => {
+            action().props.onLayout?.({ nativeEvent: { layout: { x: 0, y: 0, width: 120, height: drawnHeight } } });
+        });
+        expect(action().props.hitSlop).toMatchObject({ top: (target - drawnHeight) / 2, bottom: (target - drawnHeight) / 2 });
+        await screen.pressByTestIdAsync('touch-lens-row-source');
+        expect(onPress).toHaveBeenCalledOnce();
+    } finally {
+        await screen.unmount();
+    }
 });
 
 it('keeps the tapped day when a wider period moves it and clears it when that day leaves the period', async () => {
@@ -54,7 +88,8 @@ it('keeps the tapped day when a wider period moves it and clears it when that da
         updateBuckets = setBuckets;
         return <SeriesPlotLens accentColor="#123456" testID="daily" plot={{ width: 120, height: 100, buckets,
             centers: buckets.map((_, index) => 20 + index * 40), seriesColors: ['#123456'],
-            selectedBucketId: null, format: String }} />;
+            selectedBucketId: null, format: String,
+            scale: { min: 0, max: 5360076, yAt: value => 100 - (value / 5360076) * 100 } }} />;
     }
     const screen = await renderMountedCurrentUiContext(<DailyChart />);
     const tap = screen.findByType(GestureDetector).props.gesture.gestures[1].gestures[1].__handlers.onEnd;

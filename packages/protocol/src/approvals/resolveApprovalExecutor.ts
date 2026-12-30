@@ -1,6 +1,7 @@
+import { requiresLiveApprovalInput } from '../actions/specs/definition.js';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '../actions/actionSpecs.js';
 import { parseRetainedApprovalActionInput } from './approvalActionInput.js';
-import { isHistoricalPublishApprovalRequestV2, isSessionDiscussionApprovalPublicationV1, type ApprovalRequest, type ApprovalRequestV2, type StoredApprovalRequestV2 } from './approvalRequestV1.js';
+import { isApprovalRequestV2TerminalStatus, isHistoricalPublishApprovalRequestV2, isSessionDiscussionApprovalPublicationV1, type ApprovalRequest, type ApprovalRequestV2, type StoredApprovalRequestV2 } from './approvalRequestV1.js';
 import type { TargetActionApprovalRequestV1 } from './targetActionApprovalRequestV1.js';
 import { ConfidentialActionInputReviewV1Schema } from './privateSecretContinuationV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
@@ -21,6 +22,7 @@ import { isDesignWorkArtifactUploadV1 } from '../artifacts/artifactActionsV1.js'
 import { isPluginPermissionGrantRequestActionV1 } from '../plugins/permissions/actions.js';
 import { requesterProviderConnectionReaderV1 } from '../providers/providerActionOwnershipV1.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '../actions/workflowTriggerActionIds.js';
+import { isRequesterAppSessionAccessActionIdV1 } from '../actions/actionIds.js';
 
 export type ApprovalExecutor =
   | Readonly<{ kind: 'app'; placement: ActionExecutionPlacement }>
@@ -33,7 +35,9 @@ export function isTargetApproval(request: ApprovalRequest | TargetActionApproval
 }
 
 /** Read the requester and Machine already admitted for this installed invocation. */
-export function readSignedDesignUploadOrigin(origin: ApprovalRequestV2['executionOriginV1']) {
+export function readSignedDesignUploadOrigin(
+  origin: ApprovalRequestV2['executionOriginV1'],
+): ApprovalRequestV2['executionOriginV1']['externalActionExecutionAuthorization'] {
   const authorization = origin.externalActionExecutionAuthorization;
   const binding = authorization?.binding;
   if (!binding || origin.caller.kind !== 'plugin' || binding.actionId !== ACTION_INVOKE_ACTION_ID_V1
@@ -57,9 +61,18 @@ export function isRequesterAppWorkflowStartV1(request: Readonly<{ actionId: stri
     && !origin.externalActionExecutionAuthorization && readRecord(request.preview).requesterCredentialDisclosure !== undefined;
 }
 
+type SessionStartApproval = Pick<StoredApprovalRequestV2,
+  'actionId' | 'actionArgs' | 'preview' | 'approval' | 'executionOriginV1' | 'deciderRequirement'>;
+
+export function isRequesterAppCliSessionStartV1(request: SessionStartApproval): boolean {
+  const origin = request.executionOriginV1;
+  return origin.caller.kind === 'host' && origin.surface === 'cli'
+    && !origin.externalActionExecutionAuthorization && !origin.externalActionInputSignature
+    && isRequesterAppSessionStartV1(request);
+}
+
 /** Starts reviewed for a guest carry that person's picks from their own App. */
-export function isRequesterAppSessionStartV1(request: Pick<StoredApprovalRequestV2,
-  'actionId' | 'actionArgs' | 'preview' | 'approval' | 'executionOriginV1'>): boolean {
+export function isRequesterAppSessionStartV1(request: SessionStartApproval): boolean {
   const origin = request.executionOriginV1;
   if (!isSessionSpawnNewActionIdV1(request.actionId) || origin.actionId !== request.actionId || request.approval?.flow !== 'deferred'
     || !origin.accountId || !origin.serverIdentityId || origin.target?.kind !== 'machine'
@@ -74,7 +87,22 @@ export function isRequesterAppSessionStartV1(request: Pick<StoredApprovalRequest
   const binding = origin.externalActionExecutionAuthorization?.binding;
   return binding ? 'authentication' in binding && binding.accountId === origin.accountId
     && binding.custodianAccountId !== origin.accountId && binding.machineId === origin.target.machineId
-    : origin.caller.kind === 'session';
+    : origin.caller.kind === 'session' || (origin.caller.kind === 'host' && origin.surface === 'cli'
+        && !origin.externalActionInputSignature && origin.authority === 'present_user'
+        && request.deciderRequirement === 'person' && origin.machineId === origin.target.machineId);
+}
+
+/** The guest's exact, one-call proposal for their own App. */
+export function isRequesterAppSessionAccessV1(request: Pick<StoredApprovalRequestV2,
+  'actionId' | 'actionArgs' | 'preview' | 'approval' | 'executionOriginV1' | 'deciderRequirement' | 'status'>): boolean {
+  const origin = request.executionOriginV1;
+  return isRequesterAppSessionAccessActionIdV1(request.actionId) && readRecord(request.preview).requesterAppSessionAccess === true
+    && request.deciderRequirement === 'person' && request.approval?.flow === 'deferred'
+    && origin.actionId === request.actionId && !!origin.accountId && !!origin.serverIdentityId
+    && origin.caller.kind === 'session' && (origin.surface === 'agent' || origin.surface === 'mcp')
+    && origin.target?.kind === 'session' && origin.target.sessionId !== origin.caller.sessionId
+    && (isApprovalRequestV2TerminalStatus(request.status) || readRecord(request.actionArgs).sessionId === origin.target.sessionId)
+    && !origin.externalActionExecutionAuthorization && !origin.principalId && !origin.credentialId;
 }
 
 /** Location, not admission: the chosen executor still runs ordinary Action admission. */
@@ -110,7 +138,7 @@ export function resolveApprovalExecutor(request: ApprovalRequest | TargetActionA
   }
   // Private operands and blocking results retain their original waiter.
   // Deferred results execute at the captured origin and persist its safe receipt.
-  if (spec.approvalInputCustody === 'live_only'
+  if (requiresLiveApprovalInput(spec, request.actionArgs)
     || spec.approvalResultCustody === 'live_only' && request.approval?.flow !== 'deferred'
     // The person's value or Saved Secret selection is supplied only to the
     // authenticated confidential continuation, never to durable replay.
@@ -160,6 +188,7 @@ export function resolveApprovalExecutor(request: ApprovalRequest | TargetActionA
     && (origin.surface === 'cli' || origin.surface === 'mcp' || origin.surface === 'ui')) {
     return { kind: 'app', placement: resolveActionExecutionPlacementForInput(spec, input.data, origin.caller, origin.surface) };
   }
+  if (isRequesterAppSessionAccessV1(request)) return { kind: 'app', placement: 'session' };
   if (isRequesterAppWorkflowStartV1(request) || isRequesterAppSessionStartV1(request)) {
     return { kind: 'app', placement: resolveActionExecutionPlacementForInput(spec, input.data, origin.caller, origin.surface) };
   }

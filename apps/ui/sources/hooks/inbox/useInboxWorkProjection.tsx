@@ -1,24 +1,30 @@
 import * as React from 'react';
+import { shallow } from 'zustand/shallow';
 import { createStore, type StoreApi } from 'zustand/vanilla';
-import { useStore } from 'zustand';
+import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import type { SessionAttentionStanding } from '@happier-dev/protocol/sessions/organization/standings';
 import { useActivityOverview } from '@/activity/source/useActivityOverview';
+import { useActivityBoundaryRefresh } from '@/activity/source/useActivityBoundaryRefresh';
 import { useActivityFollowCandidatesDemand } from '@/activity/source/activityPersonalSessionMembership';
 import { useActivityAttentionSource } from '@/activity/source/useActivityAttentionSource';
 import { readActivitySourceAttentionMessages } from '@/activity/source/buildActivityOverviewFromSource';
-import { buildInboxSessionPresentation, inboxSessionCandidateNeedsRequestDetails, type InboxSessionAttentionEntry } from '@/activity/presentation/buildInboxSessionPresentation';
-import { buildInboxWorkGroups, type InboxWorkGroup } from '@/activity/presentation/buildInboxWorkGroups';
+import { buildInboxSessionPresentation, classifyInboxSessionCandidate, inboxSessionCandidateNeedsRequestDetails, type InboxSessionAttentionEntry } from '@/activity/presentation/buildInboxSessionPresentation';
+import { buildInboxWorkGroups, isInboxSessionFailureWithoutRequest, type InboxWorkGroup } from '@/activity/presentation/buildInboxWorkGroups';
 import { readWorkflowPublicationApprovalRunId } from '@/sync/domains/artifacts/approvalArtifactAdmission';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { readSessionWorkflowStepRunId } from '@/components/sessions/work/readSessionWorkflowStepRunId';
 import { readSessionWorkStalled } from '@/components/work/status/sessionWorkStatusFacts';
+import { useSetting } from '@/sync/store/hooks';
 import { useStorage } from '@/sync/domains/state/storageStore';
-import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
+import { EMPTY_STORAGE_SCOPE, type StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { resolveWorkflowRunRows, workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { useWorkflowRunRows, useSessionOrganizationProjections, useMachineDisplayById } from '@/sync/domains/state/storage';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { buildSessionOrganizationLabelKey, buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
+import { readSessionSnooze } from '@/sync/domains/session/organization/readSessionSnooze';
 import { sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { buildSessionOrganizationListViewState } from '@/sync/domains/session/organization/viewState';
 import { projectSessionWorkspaceColors } from '@/sync/domains/session/organization/projectWorkspaceColors';
@@ -33,17 +39,6 @@ import { InboxExecutionRunSourceBoundary, useInboxExecutionRunSource } from './u
 import { InboxArtifactSourceBoundary, useInboxOtherHomeApprovals, useInboxArtifactRowDemand, useInboxArtifactSource } from './useInboxArtifactSource';
 import type { WorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
 import { useFullWorkflowAttentionSource, useAutomationAttentionSource, useInboxWorkflowOccurrenceRunIds, WorkflowAttentionSourceBoundary } from './useWorkflowAttentionSource';
-
-/**
- * The server origin link of a step session (ORC §3.1: awareness `origin?: {kind, runId?}`). U4 has
- * not landed it on the awareness schema yet; until then this reads nothing and nothing folds.
- */
-function readAwarenessOriginRunId(entry: InboxSessionAttentionEntry): string | null {
-    const origin: unknown = (entry.candidate.awareness as Readonly<Record<string, unknown>>).origin;
-    if (typeof origin !== 'object' || origin === null) return null;
-    const runId: unknown = (origin as Readonly<Record<string, unknown>>).runId;
-    return typeof runId === 'string' && runId.trim() ? runId.trim() : null;
-}
 
 /**
  * A worker whose machine went offline with its turn in flight (ORC O7). The Session facts owner's
@@ -63,6 +58,7 @@ const EMPTY_APPEARANCE_TARGETS: readonly Readonly<{
     workspaceKey: string | null;
     workspaceColor: SessionAppearanceColor | null | undefined;
 }>[] = Object.freeze([]);
+const readOriginRunId = ({ candidate }: InboxSessionAttentionEntry) => readSessionWorkflowStepRunId(candidate.session);
 const EMPTY_STANDINGS: Readonly<Record<string, SessionAttentionStanding>> = Object.freeze({});
 
 export function deriveInboxStalledSessions(
@@ -106,9 +102,9 @@ export function deriveInboxSnoozedSessions(
         if (!Object.prototype.hasOwnProperty.call(sessionsById, id)) continue;
         const session = sessionsById[id];
         if (!session) continue;
-        const standing = attentionStandings[buildSessionOrganizationSessionKey(session.serverId ?? '', session.id)];
-        if (typeof standing?.remindAt === 'number' && standing.remindAt > nowMs) {
-            const entry = { session, remindAt: standing.remindAt };
+        const remindAt = readSessionSnooze(attentionStandings, { serverId: session.serverId ?? '', sessionId: session.id }, nowMs);
+        if (remindAt !== null) {
+            const entry = { session, remindAt };
             if (snoozed === null) snoozed = [entry];
             else snoozed.push(entry);
         }
@@ -124,22 +120,28 @@ export function deriveInboxSnoozedSessions(
     return snoozed;
 }
 function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, readPendingRequests: boolean) {
+    const order = useSetting('inboxShowFirst');
     const presented = useLayoutPresentationActive();
     const readsDetails = presented || waitForInitialResourceCoverage;
     const { overview } = useActivityOverview();
+    const profileScope = useStorage(state => state.profileScope);
     const detailAddresses = React.useMemo(() => overview.candidates.flatMap(candidate => {
         const serverId = candidate.address?.serverId ?? candidate.serverId;
         if (!serverId) return [];
         const addresses: SessionAddress[] = [];
-        if (inboxSessionCandidateNeedsRequestDetails(candidate)) {
+        const classification = classifyInboxSessionCandidate(candidate);
+        const canShowAddressedInput = profileScope && areServerProfileIdentifiersEquivalent(serverId, profileScope.serverId)
+            && classification.section !== null && candidate.session.latestTurnAuthorityInput
+            && isSessionAwarenessContentReadableV1(candidate.awareness.encryption);
+        if (canShowAddressedInput || inboxSessionCandidateNeedsRequestDetails(candidate, classification)) {
             addresses.push({ serverId, sessionId: candidate.sessionId });
         }
         const managerSessionId = readSessionManagerSessionIdV1(candidate.presentationSource?.relations ?? candidate.session);
         if (managerSessionId) addresses.push({ serverId, sessionId: managerSessionId });
         return addresses;
-    }), [overview.candidates]);
-    // Only request rows and worker headlines consume transcript details. The Activity source owns
-    // address admission and keeps unrelated transcript arrivals outside this projection.
+    }), [overview.candidates, profileScope]);
+    // Request rows, addressed inputs and worker headlines read the admitted, retained transcript.
+    // The Activity source keeps unrelated transcript arrivals outside this projection.
     const source = useActivityAttentionSource({ detailAddresses });
     // The full grouping census serves a presented Inbox or an explicit Action read.
     useInboxArtifactRowDemand(readsDetails);
@@ -148,7 +150,6 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
     const openApprovalEntries = React.useMemo(() => [...Object.values(focusedApprovals), ...otherHomeApprovals],
         [focusedApprovals, otherHomeApprovals]);
     const artifactSource = useInboxArtifactSource();
-    const profileScope = useStorage(state => state.profileScope);
     const pluginSessionInbox = useInboxPluginSessionRows(waitForInitialResourceCoverage);
     const executionRuns = useInboxExecutionRunSource(readsDetails);
     const { workflowAttention, workflowRunIdsWithOccurrence, workflowRunIdsWithApproval } = useFullWorkflowAttentionSource(readsDetails);
@@ -156,9 +157,11 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
     const workflowRunOnceDeliveries = React.useMemo(() => new Map(executionRuns.workflowFollows.map(follow =>
         [follow.source.runId, follow.onceDeliveries ?? []] as const)), [executionRuns.workflowFollows]);
     const workflowRunIds = React.useMemo(() => [...new Set([
-        ...workflowAttention.runIds, ...[...workflowRunOnceDeliveries.keys()].filter(id => !occurrenceRunIds.has(id)),
-    ])], [workflowAttention.runIds, workflowRunOnceDeliveries, occurrenceRunIds]);
+        ...workflowAttention.runIds, ...workflowRunIdsWithApproval, ...[...workflowRunOnceDeliveries.keys()].filter(id => !occurrenceRunIds.has(id)),
+    ])], [workflowAttention.runIds, workflowRunIdsWithApproval, workflowRunOnceDeliveries, occurrenceRunIds]);
     const loadedWorkflowRuns = useWorkflowRunRows(workflowRunIds);
+    const approvalWorkflowRuns = React.useMemo(() => loadedWorkflowRuns.filter(row => workflowRunIdsWithApproval.has(row.id)),
+        [loadedWorkflowRuns, workflowRunIdsWithApproval]);
     const workflowRuns = React.useMemo(() => {
         const attentionRunIdSet = new Set(workflowAttention.runIds);
         return loadedWorkflowRuns.filter(row => attentionRunIdSet.has(row.id)
@@ -237,13 +240,33 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
     const appearanceColorsBySessionKey = useStorage(selectAppearanceColors, appearanceColorsScope);
     const baseSessionPresentation = React.useMemo(
         () => buildInboxSessionPresentation({
+            order,
             appearanceColorsBySessionKey,
             overview,
             resolveMessages: (candidate) => readActivitySourceAttentionMessages(source, candidate.address),
         }),
-        [overview, source.sessionMessagesById, source.sessionsById, appearanceColorsBySessionKey],
+        [order, overview, source.sessionMessagesById, source.sessionsById, appearanceColorsBySessionKey],
     );
-    const sessionPresentation = useInboxPendingRequests(baseSessionPresentation, readPendingRequests && presented);
+    const sessionPresentation = useInboxPendingRequests(baseSessionPresentation, readPendingRequests && presented, order);
+
+    const stepRunIds = React.useMemo(() => {
+        if (!profileScope) return [];
+        const ids = new Set<string>();
+        for (const entry of sessionPresentation.sessionsNeedingAttention) {
+            const { candidate } = entry;
+            if (!areServerProfileIdentifiersEquivalent(candidate.address?.serverId ?? candidate.serverId, profileScope.serverId)
+                || !isInboxSessionFailureWithoutRequest(entry)) continue;
+            const id = readOriginRunId(entry);
+            if (id) ids.add(id);
+        }
+        return [...ids];
+    }, [profileScope, sessionPresentation.sessionsNeedingAttention]);
+    const stepRunScope = React.useMemo<StorageSubscriptionScope>(() => profileScope && stepRunIds.length > 0
+        ? { workflowRunsById: stepRunIds.map(id => workflowRunStoreKey(id, profileScope)) } : EMPTY_STORAGE_SCOPE,
+    [profileScope, stepRunIds]);
+    // Read retained bodies only. A missing Run must not turn a step failure into a detail fetch.
+    const retainedStepRunRows = useStorage(state => resolveWorkflowRunRows(state.workflowRunsById, stepRunIds, profileScope),
+        stepRunScope, shallow);
 
     const sessionsById = source.sessionsById;
     const resolveInboxSession = React.useCallback((sessionId: string, serverId?: string | null) => {
@@ -269,29 +292,37 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
         return next;
     }, [sessionsById]);
     const previousSnoozed = React.useRef<readonly Readonly<{ session: Session; remindAt: number }>[]>(EMPTY_SNOOZED);
+    const [snoozeClock, refreshSnoozed] = React.useReducer((revision: number) => revision + 1, 0);
     const snoozed = React.useMemo(() => {
         const next = deriveInboxSnoozedSessions(sessionsById, attentionStandings, Date.now(), previousSnoozed.current);
         previousSnoozed.current = next;
         return next;
-    }, [attentionStandings, sessionsById]);
+    }, [attentionStandings, sessionsById, snoozeClock]);
+    const nextSnoozeBoundary = React.useMemo(() => snoozed.reduce<number | null>(
+        (earliest, { remindAt }) => earliest === null ? remindAt : Math.min(earliest, remindAt), null,
+    ), [snoozed]);
+    useActivityBoundaryRefresh(nextSnoozeBoundary, refreshSnoozed);
     const previousWorkGroups = React.useRef<readonly InboxWorkGroup[]>([]);
     const workGroups = React.useMemo(() => {
         const next = buildInboxWorkGroups({
+        order,
+        accountServerId: profileScope?.serverId,
         sessionEntries: sessionPresentation.sessionsNeedingAttention,
         workflowRuns,
         workflowServerId: workflowAttention.serverId,
         automationRuns,
         automationServerId: automationAttention.serverId,
+        retainedStepRuns: profileScope ? { scope: profileScope, rows: retainedStepRunRows } : undefined,
         openApprovals: openApprovalEntries,
         stalledSessions,
         landings,
         snoozed,
         resolveSession: resolveInboxSession,
-        resolveOriginRunId: readAwarenessOriginRunId,
+        resolveOriginRunId: readOriginRunId,
         }, previousWorkGroups.current);
         previousWorkGroups.current = next;
         return next;
-    }, [automationAttention.serverId, automationRuns, openApprovalEntries, sessionPresentation.sessionsNeedingAttention, resolveInboxSession, landings, snoozed, stalledSessions, workflowRuns, workflowAttention.serverId]);
+    }, [order, profileScope, retainedStepRunRows, automationAttention.serverId, automationRuns, openApprovalEntries, sessionPresentation.sessionsNeedingAttention, resolveInboxSession, landings, snoozed, stalledSessions, workflowRuns, workflowAttention.serverId]);
 
     const { loading: sessionListLoading, retry: retrySessionList, sessionListHasMore } = useInboxSessionSource();
     const membershipLoading = artifactSource.phase === 'loading' || executionRuns.loading
@@ -346,11 +377,11 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
         previousMembership.current = next;
         return next;
     }, [workGroups, membershipLoading, membershipComplete, failedRunRead, workflowRunIdsWithOccurrence, workflowRunIdsWithApproval]);
-    return React.useMemo(() => ({ source, overview, openApprovalEntries, artifactSource, profileScope,
+    return React.useMemo(() => ({ order, source, overview, openApprovalEntries, artifactSource, profileScope,
         pluginSessionInbox, executionRuns, workflowAttention, workflowRunOnceDeliveries, automationAttention,
-        automationRuns, attentionStandings, sessionsById, sessionPresentation, workGroups, membership, sessionListLoading, retrySessionList, sessionListHasMore }),
-    [source, overview, openApprovalEntries, artifactSource, profileScope, pluginSessionInbox, executionRuns,
-        workflowAttention, workflowRunOnceDeliveries, automationAttention, automationRuns, attentionStandings,
+        automationRuns, approvalWorkflowRuns, attentionStandings, sessionsById, sessionPresentation, workGroups, membership, sessionListLoading, retrySessionList, sessionListHasMore }),
+    [order, source, overview, openApprovalEntries, artifactSource, profileScope, pluginSessionInbox, executionRuns,
+        workflowAttention, workflowRunOnceDeliveries, automationAttention, automationRuns, approvalWorkflowRuns, attentionStandings,
         sessionsById, sessionPresentation, workGroups, membership, sessionListLoading, retrySessionList, sessionListHasMore]);
 }
 
@@ -398,15 +429,18 @@ function ProjectionPublisher({ store, waitForInitialResourceCoverage, readPendin
     return null;
 }
 
-const selectProjection = (projection: InboxWorkProjection | null) => projection;
 const selectMembership = (projection: InboxWorkProjection | null) => projection?.membership ?? null;
 const subscribeNothing = () => () => {};
 const readNothing = () => null;
 
 export function useInboxWorkProjection() {
-    const store = React.useContext(ProjectionContext);
-    if (!store) throw new Error('useInboxWorkProjection requires InboxWorkProjectionBoundary');
-    return useStore(store, selectProjection);
+    return useInboxWorkProjectionWhen(true);
+}
+
+export function useInboxWorkProjectionWhen(enabled: boolean) {
+    const store = enabled ? React.use(ProjectionContext) : null;
+    if (enabled && !store) throw new Error('useInboxWorkProjection requires InboxWorkProjectionBoundary');
+    return React.useSyncExternalStore(store?.subscribe ?? subscribeNothing, store?.getState ?? readNothing, readNothing);
 }
 
 /** Key-scoped work membership: unrelated row, friend or notice presentation never wakes this reader. */

@@ -291,3 +291,79 @@ it('keeps the real Home SQL scheduling refusal through the Workflow save Action'
         }
     });
 });
+
+it('reopens a rescheduled backup from Home without changing another Project’s schedule', async () => {
+    const { createDeploymentActions } = await import('../../../../ui/sources/components/projects/deployments/deploymentActions');
+    const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
+    const { createPlainMachineRowFixture } = await import('../../../../ui/sources/dev/testkit/fixtures/machineFixtures');
+    const { createRootLayoutFeaturesResponse } = await import('../../../../ui/sources/dev/testkit/fixtures/featureFixtures');
+    const { primeServerFeaturesSnapshot } = await import('../../../../ui/sources/sync/api/capabilities/serverFeaturesClient');
+    const { captureActiveServerAccountScopeLifetime } = await import('../../../../ui/sources/sync/domains/scope/activeServerAccountScope');
+    const { id: accountId } = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const machineId = randomUUID();
+    await db.machine.create({ data: { id: machineId, accountId, metadata: '{}' } });
+    const homeIdentity = await getOrCreateServerIdentityId();
+    const serverUrl = 'https://backup-schedule-home.test';
+    const serverId = await home.addHome({ name: 'Backup schedule Home', serverUrl, accountId, serverIdentityId: homeIdentity, currentAccount: true });
+    const token = home.findByServerUrl(serverUrl)?.token;
+    if (!token) throw new Error('Expected the Home credential');
+    const features = createRootLayoutFeaturesResponse({ features: { workflows: { enabled: true }, automations: { enabled: true } } });
+    home.answer(serverId, '/v1/features', { body: features });
+    home.answer(serverId, '/v1/features/authenticated', { body: features });
+    home.answer(serverId, `GET /v1/machines/${machineId}`, {
+        body: { machine: { ...createPlainMachineRowFixture({ id: machineId, accountId }), accessClass: 'full' } },
+    });
+
+    await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+        const forward = { select: async (input: unknown, request: { url: string; init?: RequestInit }) => {
+            const { pathname, search } = new URL(request.url);
+            const reply = await app.inject({ method: (request.init?.method ?? 'GET') as InjectOptions['method'],
+                url: pathname + search, headers: { ...Object.fromEntries(new Headers(request.init?.headers)), 'x-test-user-id': accountId },
+                ...(input == null ? {} : { payload: JSON.stringify(input) }) });
+            return { status: reply.statusCode, body: reply.json() as unknown };
+        } };
+        home.answer(serverId, 'POST /v3/automations', forward);
+        home.answer(serverId, 'POST /v3/automations/query', forward);
+        const connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId: homeIdentity, accountId,
+            credentials: { token }, request: home.request });
+        try {
+            primeServerFeaturesSnapshot({ serverId: connection.serverId, snapshot: { status: 'ready', features } });
+            const lifetime = captureActiveServerAccountScopeLifetime();
+            if (!lifetime) throw new Error('Expected the backup authoring Account');
+            const openProject = (id: string, projectSourceId: string) => {
+                const header = createDeploymentEnvironmentHeaderV1({ id, projectSourceId, serverId: homeIdentity,
+                    controllerMachineId: machineId, runtimeTargetLinkId: undefined });
+                return { environment: { ...header, capabilities: { ...header.capabilities, manage: false } },
+                    actions: createDeploymentActions(lifetime, projectSourceId) };
+            };
+            const appProject = openProject('app-environment', 'app-project');
+            const otherProject = openProject('other-environment', 'other-project');
+            const at = (scheduleExpr: string) => ({ kind: 'cron' as const, scheduleExpr, everyMs: null, timezone: 'Europe/Amsterdam' });
+            const { set: added } = await appProject.actions.addBackupSchedule({ environment: appProject.environment,
+                controllerMachineId: machineId, schedule: at('0 2 * * *') });
+            const { set: other } = await otherProject.actions.addBackupSchedule({ environment: otherProject.environment,
+                controllerMachineId: machineId, schedule: at('20 6 * * *') });
+            const { automationId } = added;
+            const triggerId = added.triggers[0]!.id;
+            home.answer(serverId, `/v3/automations/${automationId}`, forward);
+            home.answer(serverId, `/v3/automations/${automationId}/triggers`, forward);
+            const readTrigger = (id: string) => db.automationTrigger.findUniqueOrThrow({ where: { id } });
+            const before = await readTrigger(triggerId);
+            expect(before).toMatchObject({ scheduleExpr: '0 2 * * *', nextRunAt: expect.any(Date) });
+            const otherBefore = await readTrigger(other.triggers[0]!.id);
+
+            await appProject.actions.changeBackupSchedule({ environmentId: appProject.environment.id, automationId, triggerId,
+                schedule: at('45 4 * * *') });
+            const changed = await readTrigger(triggerId);
+            expect(changed).toMatchObject({ enabled: true, scheduleExpr: '45 4 * * *', nextRunAt: expect.any(Date) });
+            expect(changed.nextRunAt).not.toEqual(before.nextRunAt);
+            await expect(appProject.actions.backupScheduleSets({ environmentId: appProject.environment.id })).resolves.toMatchObject([
+                { automationId, triggers: [{ id: triggerId, schedule: { scheduleExpr: '45 4 * * *' } }] },
+            ]);
+            expect(await readTrigger(otherBefore.id)).toEqual(otherBefore);
+        } finally {
+            await standardCleanup();
+            await connection.dispose();
+        }
+    });
+}, 90_000);

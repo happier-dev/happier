@@ -2,14 +2,15 @@ import { bundledUsageModelPriceCatalog } from '../usageModelPriceCatalog.js';
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { evaluateUsageCoach } from './evaluateUsageCoach.js';
-import { projectUsageCoachUnusedAllowance } from './usageCoachUnusedAllowance.js';
+import { projectUsageAccountUnusedAllowance, projectUsageCoachUnusedAllowance } from './usageCoachUnusedAllowance.js';
 import { projectProviderAccountUsageQuotaReadV1 } from '../../connect/providerAccountUsageHistory.js';
 import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema } from '../../connect/providerAccountUsagePrimitives.js';
 import { UsageCoachEvaluationSchema, UsageCoachFindingSchema, type UsageCoachEvaluationInput } from './coachFinding.js';
 import { USAGE_COACH_DETECTOR_IDS } from './coachDetectorIds.js';
-import { UsageAnalyticsQueryResponseSchema } from '../usageAnalyticsContracts.js';
+import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema } from '../usageAnalyticsContracts.js';
 import { UsageModelPriceCatalogSchema } from '../usageModelPriceCatalog.js';
 import { repriceUsageAnalyticsResponse } from '../usageCostProjection.js';
+import { projectUsageAnalyticsSummary } from '../usageSummary.js';
 import { resolveUsageHowYouWork } from '../resolveUsageHowYouWork.js';
 import { resolveUsagePageAggregation, UsageQueryBatchResultSchema } from '../resolveUsagePageAggregation.js';
 import { normalizeUsageQuery, type UsageQuery } from '../../inputs/usageQuery.js';
@@ -37,6 +38,10 @@ const accounting = (reads: number[]) => {
             cacheWrite: reads.length * 100, total: reads.reduce((sum, value) => sum + value + 100, 0) },
             cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' }, eventCount: reads.length } });
 };
+const withCacheSummary = (value: ReturnType<typeof accounting>, dateRange = base.period) => ({
+    ...projectUsageAnalyticsSummary(value, UsageAnalyticsQueryRequestSchema.parse({ dateRange }), value.contributions),
+    contributions: value.contributions,
+});
 
 const HOUR = 3_600_000;
 const quotaRead = (accountId: string, meters: readonly { id: string; hours: number; usedPct: number; resetInHours?: number }[], readHoursAgo = 0, observedAtMs = 1_000 * HOUR) => {
@@ -59,6 +64,16 @@ const allowanceRow = (...input: Parameters<typeof allowance>) =>
     allowance(...input).evaluations.find(row => row.detectorId === 'unused_allowance');
 
 describe('allowance that would go unused', () => {
+    it('agrees with the account picker for a qualified current meter and omits the expired window', () => {
+        const quota = quotaRead('work', [{ id: 'weekly', hours: 168, usedPct: 31, resetInHours: 84 }]);
+        const current = quota.current!;
+        const fromAccount = projectUsageAccountUnusedAllowance(current, current.observedAtMs)!;
+        const finding = allowance([quota]).findings.find(row => row.detectorId === 'unused_allowance')!;
+        expect(finding.allowance).toMatchObject({ meterId: fromAccount.meterId, resetAtMs: fromAccount.resetAtMs,
+            qualification: fromAccount.qualification });
+        expect(finding.measurements).toEqual([{ metric: 'unused_allowance_share', value: fromAccount.unusedFraction, unit: 'count' }]);
+        expect(projectUsageAccountUnusedAllowance(current, fromAccount.resetAtMs)).toBeUndefined();
+    });
     it('ranks only readings from Today even when yesterday’s plan had more room', () => {
         const nowMs = 1_010 * HOUR;
         const query = normalizeUsageQuery({ period: { relative: 'today' }, timeZoneOffsetMinutes: 0 });
@@ -147,7 +162,7 @@ describe('research-grounded Coach rules', () => {
         const claudeTokens = { input: 10, output: 5, cacheRead: 3, cacheWrite: 2, reasoning: null, total: 20 };
         source.contributions = source.contributions!.map(row => ({ ...row, tokens: claudeTokens, tokenCategories: claudeTokens }));
 
-        expect(read({ accounting: source }, 'cache_economics')).toMatchObject({ status: 'finding', finding: {
+        expect(read({ accounting: withCacheSummary(source) }, 'cache_economics')).toMatchObject({ status: 'finding', finding: {
             classification: 'informational', measurements: [
                 { metric: 'input_tokens', value: 10, unit: 'tokens' },
                 { metric: 'cache_read_tokens', value: 3, unit: 'tokens' },
@@ -157,23 +172,25 @@ describe('research-grounded Coach rules', () => {
         } });
 
         source.contributions = source.contributions.map(row => ({ ...row, tokenCategories: { ...claudeTokens, cacheWrite: null } }));
-        expect(read({ accounting: source }, 'cache_economics')).toMatchObject({ status: 'insufficient_evidence' });
+        expect(read({ accounting: withCacheSummary(source) }, 'cache_economics')).toMatchObject({ status: 'insufficient_evidence' });
     });
 
     it('does not price accounting when no observed cache cause or request growth consumes money', () => {
-        const value = accounting(Array.from({ length: 128 }, () => 100));
+        const period = { startMs: 0, endMs: 10_000 };
+        const value = withCacheSummary(accounting(Array.from({ length: 128 }, () => 100)), period);
         let lookups = 0;
         value.priceCatalog = { ...prices, models: new Proxy(prices.models, {
             get(target, key, receiver) { lookups++; return Reflect.get(target, key, receiver); },
         }) };
-        const result = evaluateUsageCoach({ ...base, period: { startMs: 0, endMs: 10_000 }, asOfMs: 10_000, accounting: value }, bundledUsageModelPriceCatalog);
+        const result = evaluateUsageCoach({ ...base, period, asOfMs: period.endMs, accounting: value }, bundledUsageModelPriceCatalog);
         expect(result.evaluations.find(row => row.detectorId === 'context_bloat')?.status).toBe('insufficient_evidence');
         expect(result.findings.find(row => row.detectorId === 'cache_economics')?.classification).toBe('informational');
         expect(lookups).toBe(0);
     });
     it('joins cache requests once and resolves prices by distinct model rather than by request', () => {
         for (const count of [1, 128]) {
-            const value = accounting(Array.from({ length: count }, () => 100));
+            const period = { startMs: 0, endMs: 10_000 };
+            const value = withCacheSummary(repriceUsageAnalyticsResponse(accounting(Array.from({ length: count }, () => 100)), prices), period);
             let modelLookups = 0;
             let sessionReads = 0;
             value.priceCatalog = { ...prices, models: new Proxy(prices.models, {
@@ -183,7 +200,7 @@ describe('research-grounded Coach rules', () => {
             const nativeCache = value.contributions.map((row, index) => ({ ...cache, evidenceId: `cache-${index}`,
                 observedAtMs: row.observedAtMs, inputId: `input-${index}`, sessionId: 's', turnId: row.turnId!, modelId: 'model',
                 ttlMs: 300_000, idleMs: 300_000, rebuildCause: 'unexpected' as const }));
-            const result = evaluateUsageCoach({ ...base, period: { startMs: 0, endMs: 10_000 }, asOfMs: 10_000,
+            const result = evaluateUsageCoach({ ...base, period, asOfMs: period.endMs,
                 accounting: value, detail: { coverage: 'complete', nativeCache } }, bundledUsageModelPriceCatalog);
             expect(result.findings.find(row => row.detectorId === 'cache_economics')?.measurements)
                 .toEqual(expect.arrayContaining([expect.objectContaining({ metric: 'cache_replacement_premium' })]));
@@ -309,6 +326,60 @@ describe('research-grounded Coach rules', () => {
         expect(row).toMatchObject({ status: 'finding', finding: { basis: { method: expect.any(String),
             citations: [expect.objectContaining({ url: expect.stringMatching(/^https:\/\//), sourceKind: 'vendor_docs', asOf: '2026-10-10' })] } } });
     });
+    it('reports outside history from query-grid buckets without returning its accounting rows', () => {
+        const input = accounting([0]);
+        const template = input.contributions![0]!;
+        const amount = (id: string, observedAtMs: number, total: number) => ({
+            ...template, id, observedAtMs, sessionId: null, turnId: null,
+            sourceContext: { path: 'native' as const, execution: 'outside' as const },
+            tokens: { ...template.tokens, total },
+        });
+        const endMs = 7_000_000;
+        const period = { startMs: 0, endMs };
+        const raw = { ...input, contributions: [
+            ...Array.from({ length: 10_000 }, (_, i) => amount(`historical-${i}`, 3_400_000, 100)),
+            amount('another-bucket', 6_950_000, 30),
+        ], coverage: { status: 'complete' as const, reasons: [], missingDimensions: [], sources: [],
+            range: { ...period, complete: true }, ranked: [] } };
+        const request = UsageAnalyticsQueryRequestSchema.parse({ dateRange: period, granularity: 'hour', timeZoneOffsetMinutes: 5 });
+        const response = UsageAnalyticsQueryResponseSchema.parse(projectUsageAnalyticsSummary(raw, request, raw.contributions));
+        expect(response.contributions).toBeUndefined();
+        const outside = evaluateUsageCoach({ ...base, period, asOfMs: endMs, accounting: response }, prices)
+            .evaluations.find(row => row.detectorId === 'outside_usage');
+        expect(outside).toMatchObject({ status: 'finding', finding: { coverage: 'complete',
+            evidence: [expect.objectContaining({ observedAtMs: 3_300_000 }), expect.objectContaining({ observedAtMs: 6_900_000 })],
+            measurements: [{ metric: 'outside_tokens', value: 1_000_030, unit: 'tokens' }],
+            evidenceSeries: [{ metric: 'outside_tokens', points: [{ value: 1_000_000 }, { value: 30 }] }],
+        } });
+    });
+    it.each([
+        { name: 'prices the matched request', backgroundModel: 'model', retainMatch: true, classification: 'cost_linked' },
+        { name: 'includes other priced history', backgroundModel: 'model', retainMatch: true, backgroundRead: 100_000, classification: 'informational' },
+        { name: 'includes an overridden price', backgroundModel: 'no-tariff', retainMatch: true, backgroundRead: 100_000, privateRate: 0.1, classification: 'informational' },
+        { name: 'omits the share with any missing price', backgroundModel: 'no-tariff', retainMatch: true, classification: 'informational' },
+        { name: 'requires the matched request', backgroundModel: 'model', retainMatch: false, classification: 'informational' },
+    ])('$name when evaluating a cache miss from retained evidence', ({
+        backgroundModel, retainMatch, backgroundRead = 0, privateRate, classification,
+    }) => {
+        const native = { ...cache, sessionId: 's', turnId: 't0', modelId: 'model', ttlMs: 300_000, idleMs: 300_000,
+            rebuildCause: 'unexpected' as const };
+        const detail = { coverage: 'complete' as const, nativeCache: [native] };
+        const request = UsageAnalyticsQueryRequestSchema.parse({ dateRange: base.period });
+        const raw = accounting([0, backgroundRead]);
+        const [exact, background] = raw.contributions!;
+        const full = repriceUsageAnalyticsResponse({ ...raw, contributions: [exact!, {
+            ...background!, modelId: backgroundModel, sessionId: null, turnId: null,
+        }] }, prices);
+        const summary = projectUsageAnalyticsSummary(full, request);
+        const value = { ...summary, contributions: retainMatch ? [full.contributions![0]!] : [] };
+        const pricingOverrides = privateRate === undefined ? undefined : {
+            [backgroundModel]: { kind: 'rates' as const, inputUsdPerMillion: 1, outputUsdPerMillion: 5,
+                cacheReadUsdPerMillion: privateRate, cacheWriteUsdPerMillion: 1.25 },
+        };
+        const priced = pricingOverrides ? repriceUsageAnalyticsResponse(value, prices, pricingOverrides) : value;
+        expect(read({ accounting: priced, detail, pricingOverrides }, 'idle_recaching'))
+            .toMatchObject({ status: 'finding', finding: { classification } });
+    });
     it('uses the admitted period prices and prices only the request with a measured cache miss', () => {
         let unrelatedLookups = 0;
         const catalog = { ...prices, models: { ...prices.models, get unrelated() {
@@ -316,34 +387,52 @@ describe('research-grounded Coach rules', () => {
             return prices.models.model!;
         } } };
         const raw = accounting([0, ...Array.from({ length: 128 }, (_, index) => index)]);
-        raw.contributions = raw.contributions!.map((row, index) => index === 0 ? row : { ...row, modelId: 'unrelated' });
+        raw.contributions = raw.contributions!.map((row, index) => index === 0 ? row : {
+            ...row, modelId: 'unrelated', observedAtMs: 10 + index * 5,
+        });
         const priced = repriceUsageAnalyticsResponse(raw, catalog);
         const fact = { ...cache, sessionId: 's', turnId: 't0', modelId: 'model', ttlMs: 300_000, idleMs: 300_000,
             rebuildCause: 'unexpected' as const };
         const detail = { coverage: 'complete' as const, nativeCache: [fact] };
         const preferences = { v: 1 as const, modelSuggestion: 'off' as const,
             disabledChecks: USAGE_COACH_DETECTOR_IDS.filter(id => id !== 'cache_economics') };
-        const expected = read({ accounting: { ...raw, priceCatalog: catalog }, detail, preferences }, 'cache_economics');
+        const value = withCacheSummary(priced);
+        const expected = read({ accounting: value, detail, preferences }, 'cache_economics');
         expect(expected).toMatchObject({ status: 'finding', finding: { measurements: expect.arrayContaining([expect.objectContaining({ metric: 'cache_replacement_premium' })]) } });
         unrelatedLookups = 0;
-        expect(read({ accounting: priced, detail, preferences }, 'cache_economics')).toEqual(expected);
+        expect(read({ accounting: { ...value, contributions: [priced.contributions![0]!] }, detail, preferences }, 'cache_economics')).toEqual(expected);
         expect(unrelatedLookups).toBe(0);
     });
     it('owns priced unexpected cache misses once with a cause breakdown, excludes rebuild costs and has no hit target', () => {
         const fact = { ...cache, sessionId: 's', turnId: 't0', modelId: 'model', ttlMs: 300_000, idleMs: 300_000,
             rebuildCause: 'unexpected' as const };
-        const input = { accounting: accounting([0]), detail: { coverage: 'complete' as const, nativeCache: [fact] } };
+        const input = { accounting: withCacheSummary(repriceUsageAnalyticsResponse(accounting([0]), prices)),
+            detail: { coverage: 'complete' as const, nativeCache: [fact] } };
         expect(read(input, 'cache_economics')).toMatchObject({ status: 'finding', finding: {
             classification: 'cost_linked', cacheCauses: [{ cause: 'ttl_expired', cacheWriteTokens: 100, premiumUsd: expect.closeTo(0.000115, 10) }],
         } });
         expect(read({ ...input, detail: { ...input.detail, nativeCache: [{ ...fact, rebuildCause: 'compaction' }] } }, 'cache_economics'))
             .toMatchObject({ status: 'finding', finding: { classification: 'informational', cacheCauses: [] } });
-        expect(read({ accounting: accounting([0]) }, 'cache_economics')).toMatchObject({ status: 'finding',
+        expect(read({ accounting: withCacheSummary(accounting([0])) }, 'cache_economics')).toMatchObject({ status: 'finding',
             finding: { classification: 'informational' } });
         const ambiguous = accounting([0]);
         ambiguous.contributions!.push({ ...ambiguous.contributions![0]!, id: 'second-observation-same-request' });
-        expect(read({ ...input, accounting: ambiguous }, 'cache_economics')).toMatchObject({ status: 'finding',
+        expect(read({ ...input, accounting: withCacheSummary(repriceUsageAnalyticsResponse(ambiguous, prices)) }, 'cache_economics')).toMatchObject({ status: 'finding',
             finding: { classification: 'informational', cacheCauses: [{ cause: 'ttl_expired', premiumUsd: null }] } });
+    });
+    it('leaves cache causes from undelivered turns out of Cache Economics', () => {
+        const matched = { ...cache, evidenceId: 'matched', sessionId: 's', turnId: 't0', modelId: 'model',
+            ttlMs: 300_000, idleMs: 300_000, rebuildCause: 'unexpected' as const };
+        const undelivered = { ...matched, evidenceId: 'undelivered', sessionId: 'other-session', cacheWriteTokens: 200 };
+        const input = { accounting: withCacheSummary(repriceUsageAnalyticsResponse(accounting([0]), prices)),
+            detail: { coverage: 'complete' as const, nativeCache: [matched, undelivered] } };
+
+        expect(read(input, 'cache_economics')).toMatchObject({ status: 'finding', finding: {
+            classification: 'cost_linked', cacheCauses: [{ cause: 'ttl_expired', cacheWriteTokens: 100 }],
+        } });
+        expect(read(input, 'idle_recaching')).toMatchObject({ status: 'finding', finding: {
+            evidence: [{ id: 'matched' }, { id: 'undelivered' }],
+        } });
     });
     it('reports observed request context growth and catalog cache-read costs, never aggregate buckets as requests', () => {
         const source = accounting([100, 200]);
@@ -354,6 +443,87 @@ describe('research-grounded Coach rules', () => {
         } });
         const buckets = { ...source, contributions: source.contributions!.map(row => ({ ...row, eventCount: 2 })) };
         expect(read({ accounting: buckets }, 'context_bloat')?.status).toBe('insufficient_evidence');
+    });
+    it.each([
+        { name: 'every observed token belongs to a measured turn', omitted: 'none', status: 'no_finding' },
+        { name: 'the accounting response has no summary', omitted: 'none', summaryProof: 'absent', status: 'insufficient_evidence' },
+        { name: 'the execution summary has no completeness witness', omitted: 'none', summaryProof: 'legacy', status: 'insufficient_evidence' },
+        { name: 'execution outside Happier still has a measured turn', omitted: 'none', linkedOutside: true, status: 'no_finding' },
+        { name: 'history has measured usage outside Happier', omitted: 'outside', status: 'insufficient_evidence' },
+        { name: 'a Session without a turn has usage even without a chart', omitted: 'outside', unlinkedSession: true, withoutChart: true, status: 'insufficient_evidence' },
+        { name: 'a Session without a turn has an unmeasured part', omitted: 'unknown', unlinkedSession: true, status: 'insufficient_evidence' },
+        { name: 'a Session without a turn only measures one part at zero', omitted: 'partial-zero', unlinkedSession: true, status: 'insufficient_evidence' },
+        { name: 'a Session without a turn measures zero tokens', omitted: 'zero', unlinkedSession: true, status: 'no_finding' },
+        { name: 'a delivered zero-token turn has no Session', omitted: 'zero', deliverUnlinkedTurn: true, status: 'insufficient_evidence' },
+    ])('evaluates context coverage when $name', ({ omitted, linkedOutside, unlinkedSession, withoutChart, summaryProof, deliverUnlinkedTurn, status }) => {
+        const source = accounting([100, 100]);
+        const exact = source.contributions!.map(row => ({ ...row,
+            sourceContext: { path: 'native' as const, execution: linkedOutside ? 'outside' as const : 'happier' as const } }));
+        const template = exact[0]!;
+        const tokens = omitted === 'unknown' || omitted === 'partial-zero'
+            ? { input: omitted === 'partial-zero' ? 0 : null, output: null, reasoning: null, cacheRead: null, cacheWrite: null, total: null }
+            : omitted === 'zero' ? { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+                : template.tokens;
+        const historical = { ...template, id: 'outside-the-turns', sessionId: unlinkedSession ? 's' : null,
+            turnId: deliverUnlinkedTurn ? 'unlinked-turn' : null, tokens, tokenCategories: tokens,
+            sourceContext: { path: 'native' as const, execution: unlinkedSession ? 'happier' as const : 'outside' as const } };
+        const contributions = omitted === 'none' ? exact : [...exact, historical];
+        const raw = { ...source, contributions, coverage: {
+            status: 'complete' as const, reasons: [], missingDimensions: [], sources: [],
+            range: { ...base.period, complete: true }, ranked: [],
+        } };
+        const query = UsageAnalyticsQueryRequestSchema.parse({ dateRange: base.period, granularity: 'hour', includeSeries: !withoutChart });
+        const summary = projectUsageAnalyticsSummary(raw, query, withoutChart ? undefined : contributions);
+        const value = UsageAnalyticsQueryResponseSchema.parse({ ...summary, contributions: deliverUnlinkedTurn ? contributions : exact,
+            summary: summaryProof === 'absent' ? undefined : summaryProof === 'legacy' ? {
+                ...summary.summary!, execution: { ...summary.summary!.execution, tokenCategories: undefined },
+            } : summary.summary });
+        expect(read({ accounting: value }, 'context_bloat')?.status).toBe(status);
+    });
+    it.each(['summary', 'totals', 'grid'] as const)('leaves cache economics unproved without the %s, even with measured turn rows', missing => {
+        const source = accounting([10, 20]);
+        const query = UsageAnalyticsQueryRequestSchema.parse({ dateRange: base.period, granularity: 'hour' });
+        const projected = projectUsageAnalyticsSummary(source, query, missing === 'grid' ? undefined : source.contributions);
+        const summary = missing === 'summary' ? undefined : missing === 'totals' ? {
+            ...projected.summary!, execution: { ...projected.summary!.execution, tokenCategories: undefined },
+        } : projected.summary;
+        const value = UsageAnalyticsQueryResponseSchema.parse({ ...projected, summary, contributions: source.contributions });
+        expect(read({ accounting: value }, 'cache_economics')?.status).toBe('insufficient_evidence');
+    });
+    it.each([false, true])('uses all accounting categories for cache economics (unmeasured input: %s)', unmeasured => {
+        const source = accounting([10, 20, 30]);
+        const first = source.contributions![0]!;
+        const exact = { ...first, sourceContext: { path: 'native' as const, execution: 'happier' as const } };
+        const outside = source.contributions!.slice(1).map((row, index) => ({
+            ...row, sessionId: null, turnId: null, observedAtMs: index === 0 ? 50 : HOUR + 50,
+            tokenCategories: { ...row.tokenCategories!, output: null, input: unmeasured && index === 0 ? null : 0 },
+            sourceContext: { path: 'native' as const, execution: 'outside' as const },
+        }));
+        const contributions = [exact, ...outside];
+        const period = { startMs: 0, endMs: 2 * HOUR };
+        const query = UsageAnalyticsQueryRequestSchema.parse({ dateRange: period, granularity: 'hour' });
+        const summary = projectUsageAnalyticsSummary({ ...source, contributions }, query, contributions);
+        const value = UsageAnalyticsQueryResponseSchema.parse({ ...summary, contributions: [exact] });
+        const result = evaluateUsageCoach({ ...base, period, asOfMs: period.endMs, accounting: value }, prices)
+            .evaluations.find(row => row.detectorId === 'cache_economics');
+        if (unmeasured) {
+            expect(result?.status).toBe('insufficient_evidence');
+            return;
+        }
+        expect(result).toMatchObject({ status: 'finding', finding: {
+            evidence: [{ observedAtMs: 0 }, { observedAtMs: HOUR }],
+            measurements: [
+                { metric: 'input_tokens', value: 0 },
+                { metric: 'cache_read_tokens', value: 60 },
+                { metric: 'cache_write_tokens', value: 300 },
+                { metric: 'cache_hit_ratio', value: expect.closeTo(1 / 6) },
+            ],
+            evidenceSeries: [
+                { metric: 'input_tokens', points: [{ value: 0 }, { value: 0 }] },
+                { metric: 'cache_read_tokens', points: [{ value: 30 }, { value: 30 }] },
+                { metric: 'cache_write_tokens', points: [{ value: 200 }, { value: 100 }] },
+            ],
+        } });
     });
     it('measures the growing request rather than a later zero-input observation', () => {
         const source = accounting([100, 200, 300, 200, 0]);

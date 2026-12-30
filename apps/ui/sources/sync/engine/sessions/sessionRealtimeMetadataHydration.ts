@@ -44,9 +44,11 @@ function compareRevisions(incoming: MetadataRevision, stored: MetadataRevision):
 }
 
 function readDemandedSession({ serverId, sessionId }: MetadataHydrationDemand) {
-    if (!resolveSessionLiveConsumption(sessionId, serverId).isFullContentConsumer) return null;
     const session = storage.getState().sessions[sessionId];
-    return session && areServerProfileIdentifiersEquivalent(session.serverId, serverId) ? session : null;
+    if (!session || !areServerProfileIdentifiersEquivalent(session.serverId, serverId)) return null;
+    return isSessionListRowVisible(sessionId, serverId)
+        || resolveSessionLiveConsumption(sessionId, serverId).isFullContentConsumer
+        ? session : null;
 }
 
 function isRequestedRevisionAhead(demand: MetadataHydrationDemand): boolean | undefined {

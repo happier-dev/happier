@@ -6,6 +6,28 @@ import {
 } from './sshTransport';
 
 describe('buildSshCommand', () => {
+  it.each([
+    { label: 'padded', password: '  fixture-ssh  ' },
+    { label: 'spaces only', password: '   ' },
+    { label: 'empty', password: '' },
+  ])('handles a $label password at the askpass boundary', ({ password }) => {
+    const build = () => buildSshCommand({
+      sshBin: 'ssh',
+      target: 'dev@example.test',
+      remoteCommand: ['true'],
+      knownHostsPath: '/tmp/happier-known-hosts',
+      auth: { mode: 'password', password },
+      connectTimeoutSec: 15,
+      serverAliveIntervalSec: 20,
+      serverAliveCountMax: 2,
+    });
+    if (password === '') {
+      expect(build).toThrow('password is required for password auth');
+    } else {
+      expect(build().env?.HAPPIER_SSH_PASSWORD).toBe(password);
+    }
+  });
+
   it('builds strict ssh invocations with an isolated known_hosts file and selected identity', () => {
     expect(buildSshCommand({
       sshBin: 'ssh',

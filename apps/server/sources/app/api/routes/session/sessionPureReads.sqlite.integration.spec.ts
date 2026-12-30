@@ -1,6 +1,6 @@
 import { injectJson } from "@/testkit/injectJson";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { SESSION_DRAFT_ROUTE_LIST, SESSION_DRAFT_ROUTE_READ, SessionInputAdmissionReceiptV1Schema, SessionMessagesPageV1Schema, createSessionSubagentCustodyKeyV1 } from "@happier-dev/protocol";
+import { SESSION_DRAFT_ROUTE_LIST, SESSION_DRAFT_ROUTE_READ, SessionExternalShareableMessagesPageV1Schema, SessionInputAdmissionReceiptV1Schema, SessionMessagesPageV1Schema, createSessionSubagentCustodyKeyV1 } from "@happier-dev/protocol";
 
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
@@ -124,6 +124,50 @@ describe("authenticated Session pure reads (SQLite integration)", () => {
                     externalShareableSnapshot: { turnSettlementBlockedFromSeq: 4,
                         turns: current ? [expect.objectContaining({ turnId: 'waiting-turn', status: 'waiting' })] : [] } });
             }
+        });
+    });
+
+    it.each([
+        { state: "no recorded turn", statuses: [], blockedFrom: 1 },
+        { state: "latest turn running", statuses: ["completed", "in_progress"], blockedFrom: 3 },
+        { state: "all turns finished", statuses: ["completed", "completed"], blockedFrom: undefined },
+    ])("finishes backwards transcript paging with $state", async ({ statuses, blockedFrom }) => {
+        const account = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "plain" } });
+        const session = await db.session.create({ data: {
+            accountId: account.id, tag: crypto.randomUUID(), metadata: "{}", encryptionMode: "plain", seq: 4,
+        } });
+        await db.sessionMessage.createMany({ data: [1, 2, 3, 4].map(seq => ({
+            sessionId: session.id, seq, messageRole: seq % 2 ? "user" : "agent",
+            content: { t: "plain", v: { role: seq % 2 ? "user" : "agent", content: { type: "text", text: "message" } } },
+            ...(seq % 2 ? { inputAdmissionReceipt: { v: 1, issuer: "authenticatedMachine" } } : {}),
+        })) });
+        await db.sessionTurn.createMany({ data: statuses.map((status, index) => {
+            const start = index * 2 + 1;
+            return {
+                sessionId: session.id, turnId: `turn-${start}`, status, startedAt: 1n, updatedAt: 2n,
+                ...(status === "completed" ? { terminalAt: 2n } : {}),
+                transcriptAnchorsJson: JSON.stringify({ startUserMessageSeq: start, userMessageSeqs: [start],
+                    startSeqInclusive: start, endSeqInclusive: start + 1,
+                    ...(status === "completed" ? { finalAssistantMessageSeq: start + 1 } : {}) }),
+                transcriptAnchorProjectionVersion: 1, transcriptAnchorMinSeq: start, transcriptAnchorMaxSeq: start + 1,
+            };
+        }) });
+        await withAuthenticatedTestApp(registerSessionMessageRoutes, async app => {
+            const read = async (query: string) => {
+                const response = await app.inject({ method: "GET",
+                    url: `/v1/sessions/${session.id}/messages?scope=main&projection=externalShareableV1${query}`,
+                    headers: { "x-test-user-id": account.id, "x-happier-account-stored-content-protocol": "4" },
+                });
+                expect(response.statusCode).toBe(200);
+                return SessionExternalShareableMessagesPageV1Schema.parse(response.json());
+            };
+            const page = await read("");
+            expect(page.messages.map(row => row.seq)).toEqual([4, 3, 2, 1]);
+            expect(page.externalShareableSnapshot?.turnSettlementBlockedFromSeq).toBe(blockedFrom);
+            expect(page).toMatchObject({ publicationBlocked: false, hasMore: false, nextBeforeSeq: null });
+            expect(await read("&limit=2")).toMatchObject({ hasMore: true, nextBeforeSeq: 3 });
+            expect(await read("&limit=2&beforeSeq=3")).toMatchObject({ hasMore: false, nextBeforeSeq: null });
+            expect(await read("&afterSeq=0")).toMatchObject({ hasMore: blockedFrom !== undefined, nextAfterSeq: null });
         });
     });
 

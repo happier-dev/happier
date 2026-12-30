@@ -183,17 +183,27 @@ export function createGlobalFetchRuntime(runtimePolicy: Readonly<{
     },
     async requestStream(request: Parameters<NonNullable<PluginHttpRuntimeAdapter['requestStream']>>[0], options: PluginHttpRuntimeRequestOptions = {}) {
       const { response, requestAbort, dispose: disposeRequest } = await open(snapshotPluginHttpStreamRequest(request), options);
-      const reader = response.body?.getReader();
+      // Refusals use the finite response ceiling even when success is streamed.
+      const refused = response.status >= 400;
+      const reader = refused ? undefined : response.body?.getReader();
       let disposal: Promise<void> | undefined;
       const dispose = (): Promise<void> => disposal ??= (async () => {
         requestAbort.controller.abort();
-        try { await reader?.cancel(requestAbort.controller.signal.reason); }
+        try {
+          if (reader) await reader.cancel(requestAbort.controller.signal.reason);
+          else if (response.body && !response.body.locked) await response.body.cancel(requestAbort.controller.signal.reason);
+        }
         catch { /* Aborting the native fetch may already have closed its body. */ }
         finally { reader?.releaseLock(); await disposeRequest(); }
       })();
       return wrapPluginHttpStream({
         status: response.status, finalUrl: response.url || request.url, headers: readDecodedFetchResponseHeaders(response),
-        chunks: { [Symbol.asyncIterator]: () => ({
+        chunks: refused ? {
+          async *[Symbol.asyncIterator]() {
+            const body = await readBoundedPluginHttpResponseBody(response, requestAbort.controller);
+            if (body.byteLength > 0) yield body;
+          },
+        } : { [Symbol.asyncIterator]: () => ({
           next: async (): Promise<IteratorResult<Uint8Array>> => {
             if (!reader) return { done: true, value: undefined };
             const item = await reader.read();

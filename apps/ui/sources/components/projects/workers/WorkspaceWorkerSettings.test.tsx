@@ -321,6 +321,10 @@ describe('Workspace worker settings through the preference Actions', () => {
         },
       },
     });
+    await act(async () => {
+      storage.getState().applyMachines([], true, { sourceServerId: fixture!.home.id });
+      storage.getState().markMachineListSettled(fixture!.home.id);
+    });
     const scriptRow = screen.findByTestId('workers.script:test');
     expect(scriptRow?.props.subtitle).toBe('projectWorkers.defaultSummary {"destination":"projectWorkers.destinationMissing"}');
     await screen.unmount();

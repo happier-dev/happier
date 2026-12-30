@@ -1,261 +1,27 @@
-// Round 13 · Telemetry (lane R13-DATA-TELEMETRY). Split from Monitoring and Databases because the product splits it:
-// the bundled `happier.telemetry` plugin with its own Machine role, receiver and storage (packages/plugins/telemetry),
-// surfaced as the Environment page's Telemetry tab (apps/ui/.../DeploymentTelemetryPanel.tsx: Endpoints, Traces, Logs,
-// Queries, LLM calls, Metrics) and the worktree Dev servers capture (LocalServiceCaptureView.tsx). Monitoring stays the
-// up/down board over saved checks; Databases keeps Workbench Insights. Facts and labels come from source; see
-// .project/tmp/website-r12/lanes/r13-data-telemetry.md for the evidence list.
+// Telemetry: what your running app does, from the first request on your laptop to a slowdown in production, and the agent that reads it.
+// Split from Monitoring and Databases because the product splits it: the bundled `happier.telemetry` plugin with its own Machine role,
+// receiver and storage (packages/plugins/telemetry), the Environment page's Telemetry tab (DeploymentTelemetryPanel.tsx) and the worktree
+// Dev servers capture (LocalServiceCaptureView.tsx). Whether something is up is the story of Monitoring; what visitors do, of Insights.
+// A live scene opens each chapter (../scenes/telemetry); real screenshots, facts and details follow it.
 // Not claimed on purpose: a telemetry tunnel (apps reach the collector over a private Docker network or a public HTTPS
 // Domain; reads from your devices go through Happier's encrypted connection to the Machine), hosted storage, and
 // metrics from local capture.
+import { facts } from '../scenes/markup.js';
+import * as ball from '../scenes/telemetry/ball.js';
+import * as banana from '../scenes/telemetry/banana.js';
+import * as ghost from '../scenes/telemetry/ghost.js';
+import * as hippos from '../scenes/telemetry/hippos.js';
+import * as marbles from '../scenes/telemetry/marbles.js';
+import * as scooters from '../scenes/telemetry/scooters.js';
+import * as smoke from '../scenes/telemetry/smoke.js';
+import * as tab from '../scenes/telemetry/tab.js';
 
 const CAPTURE_N1 = { r11: 'databases/capture-local-n1', size: [2880, 1880] };
-const OTLP_SETUP = { r11: 'monitoring/otlp-setup', size: [2880, 1880] };
-const REGRESSION = { r11: 'monitoring/regression-recipe', size: [2880, 1880] };
-const WIDGETS = { r11: 'monitoring/widgets-home', size: [2880, 1920] };
+const REGRESSED = { r11: 'monitoring/exception-triage-regressed', size: [2880, 1880] };
 const INV_START = { lab: 'monitoring/inv-start', size: [2880, 1880] };
 const TELEMETRY_PANEL = { r11: 'deployments/telemetry-panel', size: [2880, 2000] };
 
-const esc = (s) =>
-  String(s)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/"/g, '&quot;');
-
-/* ── Living demo: the Environment page's Telemetry tab (#views) ─────────────────────────────────────────────────────────
-   Structure and labels from DeploymentTelemetryPanel.tsx and deploymentTelemetryTranslations.shared.ts: the recording
-   line ("Recording · Kept on …"), the time window (1 h · 24 h · 7 d), the six tabs, "Send to agent" on a request,
-   the LLM note ("never added together"), and the metric titles (Request duration p95 · p50, Requests per second,
-   Error rate, Heap used). Rows are seeded examples. */
-const spark = (pts, tone = '') => {
-  const w = 96,
-    h = 26,
-    max = Math.max(...pts),
-    min = Math.min(...pts);
-  const range = Math.max(max - min, max * 0.6);
-  const d = pts
-    .map(
-      (v, i) =>
-        `${i ? 'L' : 'M'}${((i / (pts.length - 1)) * w).toFixed(1)},${(h - 3 - ((v - min + (range - (max - min)) / 2) / range) * (h - 6)).toFixed(1)}`,
-    )
-    .join('');
-  return `<svg class="tlp-spark${tone ? ` tlp-spark--${tone}` : ''}" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true"><path d="${d}"/></svg>`;
-};
-
-const ENDPOINTS = [
-  [
-    'GET',
-    '/invoices/:id',
-    '52/min',
-    '214 ms',
-    '0.4%',
-    [8, 9, 8, 11, 10, 14, 19, 22, 21, 24],
-    'warn',
-    'Suspected N+1',
-  ],
-  [
-    'POST',
-    '/checkout',
-    '18/min',
-    '388 ms',
-    '1.9%',
-    [6, 7, 6, 8, 9, 8, 12, 11, 13, 15],
-    'fail',
-    '3 exceptions',
-  ],
-  [
-    'GET',
-    '/invoices',
-    '41/min',
-    '96 ms',
-    '0%',
-    [5, 5, 6, 5, 6, 6, 5, 6, 6, 5],
-    '',
-    '',
-  ],
-  [
-    'POST',
-    '/login',
-    '9/min',
-    '61 ms',
-    '0%',
-    [3, 4, 3, 3, 4, 3, 4, 3, 3, 4],
-    '',
-    '',
-  ],
-  [
-    'POST',
-    '/api/summarize',
-    '4/min',
-    '1.9 s',
-    '0%',
-    [9, 10, 12, 11, 12, 13, 12, 11, 12, 12],
-    '',
-    '412 tokens per call',
-  ],
-];
-
-const TRACE = [
-  ['GET /invoices/48210', 0, 100, 'root', ''],
-  ['auth.session', 2, 6, 'span', ''],
-  ['SELECT invoices WHERE id = ?', 9, 7, 'db', ''],
-  ['SELECT invoice_lines WHERE invoice_id = ?', 17, 58, 'db rep', '× 24'],
-  ['render invoice', 77, 15, 'span', ''],
-  ['POST /api/telemetry (browser)', 93, 5, 'span', ''],
-];
-
-const LOGS = [
-  ['11:02:14', 'info', 'GET /invoices/48210 200 214ms'],
-  ['11:02:15', 'warn', 'slow request route=/invoices/:id queries=25'],
-  [
-    '11:02:31',
-    'error',
-    "TypeError: Cannot read properties of undefined (reading 'total') at applyCoupon (checkout.ts:88)",
-  ],
-  ['11:02:31', 'info', 'POST /checkout 500 388ms'],
-  ['11:02:44', 'info', 'GET /invoices 200 96ms'],
-  ['11:03:02', 'info', 'POST /api/summarize 200 1.9s model=claude-haiku-5-5'],
-];
-
-const QUERIES = [
-  [
-    'SELECT * FROM invoice_lines WHERE invoice_id = ?',
-    '1,248',
-    '3 ms',
-    'Suspected N+1',
-    'warn',
-  ],
-  [
-    'SELECT i.*, c.name FROM invoices i JOIN customers c …',
-    '52',
-    '9 ms',
-    '',
-    '',
-  ],
-  ['UPDATE subscriptions SET seats = ? WHERE id = ?', '11', '4 ms', '', ''],
-  [
-    'SELECT plan, count(*) FROM subscriptions GROUP BY plan',
-    '3',
-    '182 ms',
-    'Slow',
-    'warn',
-  ],
-];
-
-const LLM = [
-  ['claude-haiku-5-5', 'POST /api/summarize', '320 input · 92 output', '1.9 s', '$0.0011'],
-  ['claude-haiku-5-5', 'POST /api/summarize', '300 input · 88 output', '1.7 s', '$0.0010'],
-  [
-    'gpt-6.1-mini',
-    'POST /api/classify',
-    '96 input',
-    '0.4 s',
-    'Cost not reported',
-  ],
-];
-
-const METRICS = [
-  [
-    'Request duration',
-    'p95 · p50 41 ms',
-    '214 ms',
-    [9, 10, 9, 12, 11, 15, 19, 21, 20, 22, 21, 23],
-    'warn',
-  ],
-  [
-    'Requests',
-    'per second',
-    '2.1',
-    [12, 14, 13, 15, 18, 17, 16, 19, 18, 20, 19, 21],
-    '',
-  ],
-  [
-    'Error rate',
-    'All versions',
-    '0.6%',
-    [1, 1, 1, 2, 1, 1, 3, 4, 3, 2, 2, 3],
-    'fail',
-  ],
-  [
-    'Heap used',
-    'checkout-api',
-    '182 MB',
-    [40, 42, 41, 44, 43, 46, 45, 47, 46, 48, 47, 49],
-    '',
-  ],
-];
-
-const TABS = [
-  ['endpoints', 'Endpoints'],
-  ['traces', 'Traces'],
-  ['logs', 'Logs'],
-  ['queries', 'Queries'],
-  ['llm', 'LLM calls'],
-  ['metrics', 'Metrics'],
-];
-
-const panelBody = {
-  endpoints: `<div class="tlp-table" role="table" aria-label="Endpoints">
-      <div class="tlp-tr tlp-tr--head" role="row"><span role="columnheader">Endpoint</span><span role="columnheader">Requests</span><span role="columnheader">p95</span><span role="columnheader">Errors</span><span role="columnheader" class="tlp-hide-n">Last hour</span></div>
-      ${ENDPOINTS.map(([m, r, n, p95, err, pts, tone, chip]) => `<div class="tlp-tr" role="row"><span role="cell" class="tlp-route"><b>${m}</b> ${esc(r)}${chip ? ` <em class="ed-chip ${tone === 'fail' ? 'ed-chip--fail' : tone === 'warn' ? 'ed-chip--needs' : ''}">${esc(chip)}</em>` : ''}</span><span role="cell">${n}</span><span role="cell"${tone === 'warn' ? ' class="tlp-warn"' : ''}>${p95}</span><span role="cell"${tone === 'fail' ? ' class="tlp-fail"' : ''}>${err}</span><span role="cell" class="tlp-hide-n">${spark(pts, tone)}</span></div>`).join('')}
-    </div>`,
-  traces: `<div class="tlp-trace">
-      <div class="tlp-trace__head"><span><b>GET /invoices/48210</b><small>214 ms · 25 queries · billing-api v1.42</small></span><button type="button" class="tlp-btn" tabindex="-1">Send to agent</button></div>
-      <p class="tlp-trace__k">Waterfall</p>
-      <ol class="tlp-wf">${TRACE.map(([name, at, w, kind, rep]) => `<li class="tlp-wf__row${kind.includes('db') ? ' is-db' : ''}${kind.includes('rep') ? ' is-rep' : ''}"><span class="tlp-wf__n">${esc(name)}${rep ? ` <em>${rep}</em>` : ''}</span><span class="tlp-wf__track"><i style="left:${at}%;width:${w}%"></i></span></li>`).join('')}</ol>
-      <p class="tlp-trace__note">Twenty-four identical queries are folded into one row, so the repeated work stands out.</p>
-    </div>`,
-  logs: `<ol class="tlp-logs" aria-label="Logs">${LOGS.map(([t, lvl, msg]) => `<li data-lvl="${lvl}"><time>${t}</time><span class="tlp-lvl">${lvl}</span><code>${esc(msg)}</code></li>`).join('')}</ol>`,
-  queries: `<div class="tlp-table tlp-table--q" role="table" aria-label="Queries">
-      <div class="tlp-tr tlp-tr--head" role="row"><span role="columnheader">Statement</span><span role="columnheader">Runs</span><span role="columnheader">Mean</span></div>
-      ${QUERIES.map(([q, runs, mean, chip, tone]) => `<div class="tlp-tr" role="row"><span role="cell" class="tlp-q"><code>${esc(q)}</code>${chip ? `<em class="ed-chip ed-chip--${tone === 'warn' ? 'needs' : 'live'}">${esc(chip)}</em>` : ''}</span><span role="cell">${runs}</span><span role="cell">${mean}</span></div>`).join('')}
-    </div>`,
-  llm: `<div class="tlp-llm">
-      <div class="tlp-llm__sum"><span><b>214</b><small>Model calls</small></span><span><b>81.2k</b><small>tokens</small></span><span><b>$0.24</b><small>Reported by the provider for 201 of 214 calls</small></span></div>
-      <div class="tlp-table tlp-table--l" role="table" aria-label="LLM calls">
-        <div class="tlp-tr tlp-tr--head" role="row"><span role="columnheader">Model</span><span role="columnheader" class="tlp-hide-n">Route</span><span role="columnheader">Tokens</span><span role="columnheader">Cost</span></div>
-        ${LLM.map(([m, r, tok, , cost]) => `<div class="tlp-tr" role="row"><span role="cell" class="tlp-q"><code>${m}</code></span><span role="cell" class="tlp-hide-n">${r}</span><span role="cell">${tok}</span><span role="cell"${cost.startsWith('$') ? '' : ' class="tlp-dim"'}>${cost}</span></div>`).join('')}
-      </div>
-      <p class="tlp-trace__note">Your app’s own model calls, priced with your Usage prices. What your agents use is in Usage, and the two are never added together. Prompts and replies are never kept.</p>
-    </div>`,
-  metrics: `<div class="tlp-metrics">${METRICS.map(([t, sub, v, pts, tone]) => `<div class="tlp-metric ed-glass"><span class="tlp-metric__t">${t}<small>${sub}</small></span><b${tone ? ` class="tlp-${tone}"` : ''}>${v}</b>${spark(pts, tone)}</div>`).join('')}</div>`,
-};
-
-const panelHTML = `<div class="tlp ed-sheet" data-tlp>
-  <div class="tlp__top">
-    <div class="tlp__id"><b>billing-api</b><span>Production</span><em class="ed-chip ed-chip--live"><i></i>Receiving · 11:03</em></div>
-    <p class="tlp__kept">Kept on <b>vps-ams</b>. Requests, stacks and logs stay there; issue titles and counts are saved to your account, encrypted.</p>
-  </div>
-  <div class="tlp__bar">
-    <div class="ed-seg tlp__tabs" role="tablist" aria-label="What the collector kept">${TABS.map(([id, label], i) => `<button type="button" role="tab" id="tlp-t-${id}" aria-controls="tlp-p-${id}" aria-selected="${i === 0}" tabindex="${i === 0 ? 0 : -1}" data-tab="${id}">${label}</button>`).join('')}</div>
-    <div class="ed-seg tlp__win" aria-label="Time window"><span>1 h</span><span data-on>24 h</span><span>7 d</span></div>
-  </div>
-  <div class="tlp__body">${TABS.map(([id], i) => `<div class="tlp__panel" role="tabpanel" id="tlp-p-${id}" aria-labelledby="tlp-t-${id}"${i === 0 ? '' : ' hidden'}>${panelBody[id]}</div>`).join('')}</div>
-</div>`;
-
-function mountPanel(sec) {
-  const el = sec.querySelector('[data-tlp]');
-  if (!el) return;
-  const tabs = [...el.querySelectorAll('[data-tab]')];
-  const select = (btn, focus) => {
-    tabs.forEach((b) => {
-      const on = b === btn;
-      b.setAttribute('aria-selected', String(on));
-      b.tabIndex = on ? 0 : -1;
-      const p = el.querySelector(`#${b.getAttribute('aria-controls')}`);
-      if (p) p.hidden = !on;
-    });
-    if (focus) btn.focus();
-  };
-  tabs.forEach((b, i) => {
-    b.addEventListener('click', () => select(b, false));
-    b.addEventListener('keydown', (e) => {
-      const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
-      if (!d) return;
-      e.preventDefault();
-      select(tabs[(i + d + tabs.length) % tabs.length], true);
-    });
-  });
-}
+const more = (...links) => `<p class="ed-more">${links.map(([href, label]) => `<a href="${href}">${label} <span aria-hidden="true">→</span></a>`).join('')}</p>`;
 
 /* ── Living diagram: how events reach your machine (#paths) ──────────────────────────────────────────────────────────── */
 const paths = {
@@ -534,30 +300,152 @@ const RETENTION_CODE = {
 };
 
 export default {
+  // The look around live scenes, and its styles.
+  look: 'scenes',
+  styles: ['scenes'],
 
   hero: {
     layout: 'center',
-    title: 'See what your app does, in development and in production',
-    lede: 'Collect OpenTelemetry from apps on a configured Linux Docker Machine. Open slow endpoints, traces, logs, database queries, model calls and errors from any device, find what got slower after a deploy, and let an agent add the wiring and fix what it finds.',
-    desk: {
-      ...CAPTURE_N1,
-      alt: 'Happier showing the requests a dev server ran: statements by route, a likely N+1 on GET /invoices/:id, the code that called it, and Ask an agent.',
-    },
-    narrow: {
-      ...CAPTURE_N1,
-      crop: [2100, 100, 780, 1320],
-      alt: 'A likely N+1 finding: 24 queries per request, the code that called it, and Ask an agent.',
-    },
-    cap: 'Captured requests with the queries they ran and the source locations your app reports.',
-    disc: '0.5,0.12,1.15',
+    title: 'See where requests go.<br>And where they get stuck.',
+    lede: 'Your apps send OpenTelemetry to a machine you own. You see slow endpoints, traces, logs, database queries, model calls and errors, in development and in production, and an agent finds the cause and proposes the fix.',
+    scene: marbles.html,
+    mount: marbles.mount,
   },
 
   sections: [
     {
+      type: 'custom',
+      id: 'views',
+      title: 'Six ways to look<br>inside your app.',
+      lede: 'Every Environment gets a Telemetry tab: endpoints, traces, logs, queries, LLM calls and metrics. The same six on desktop, web and phone.',
+      html: tab.html,
+      mount: tab.mount,
+    },
+
+    {
+      type: 'custom',
+      id: 'local-capture',
+      title: 'Catch the 24 queries<br>that should be one.',
+      lede: 'Turn on capture for a worktree, and Happier sees N+1 queries while you build: on your laptop, before they ship.',
+      html: `${scooters.html}${facts([
+        ['What it writes down', 'Each request your dev servers handle: the route, the time, the database queries it ran and the logs. Repeated queries are flagged as suspected N+1, duplicate work or a repeated query, with the code that called them.'],
+        ['Stays on your machine', 'Nothing leaves your laptop. Capture is part of the worktree’s Dev servers page.'],
+        ['Investigate → repair → Stats', 'Click Investigate to open a coding Session automatically with the finding and trace attached. After the approved repair, the agent checks captured queries and Database Workbench Stats to verify.'],
+        ['Automate it', 'A “Database finding observed” trigger can start a workflow every time a new loop appears.'],
+      ])}`,
+      mount: scooters.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'spotlights',
+      id: 'telemetry-spotlights',
+      label: 'One request, in the app',
+      items: [
+        {
+          id: 'investigate',
+          title: 'The slowest step stands at the top.',
+          text: 'Open a request and you see where it spent its time, with its queries and the logs around it. Investigate or Send to agent hands that evidence over in one step.',
+          points: [
+            '<strong>Nothing to copy.</strong> A Session draft opens on the relevant checkout with the selected evidence attached.',
+            '<strong>You press start.</strong> Review the brief and choose an agent to start the Session.',
+          ],
+          pic: {
+            ...CAPTURE_N1,
+            crop: [1370, 598, 1376, 772],
+            mcrop: [1370, 598, 1376, 772],
+            alt: 'A captured GET /checkout request on a dev server: 13 ms and 12 queries, with the slowest steps first. One query took 12 ms, 94% of the request.',
+          },
+        },
+      ],
+    },
+
+    {
+      type: 'custom',
+      id: 'diagnose',
+      title: 'A hundred errors.<br>One banana.',
+      lede: 'Everybody who slips on the same bug lands in the same issue. An agent finds the cause, and if a later release brings it back, that issue opens again.',
+      html: `${banana.html}${facts([
+        ['Triage &amp; Regressed', 'Server exceptions arrive grouped in PRs &amp; Issues (Triage) with their stack, occurrences, requests affected and release version. If a resolved exception comes back in a later release, the same issue reopens marked Regressed.'],
+        ['From the browser, too', 'Browser errors post through a route in your own app, so visitors never see your token.'],
+        ['Who may close it', 'Environment members and deployers can Resolve, Reopen or Ignore directly from Triage. Guests of the shared running app can only read its issues.'],
+        ['And then?', 'Native exceptions can also trigger Workflows, such as creating a linked GitHub issue after your approval.'],
+      ])}`,
+      mount: banana.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'spotlights',
+      id: 'exceptions',
+      label: 'One issue, in the app',
+      items: [
+        {
+          id: 'regressed',
+          wide: true,
+          title: 'When it started, how often, and what to do.',
+          text: 'Errors stand in PRs &amp; Issues, beside your pull requests and tasks.',
+          pic: {
+            ...REGRESSED,
+            crop: [742, 82, 2036, 1372],
+            mcrop: [1590, 92, 1186, 1352],
+            alt: 'PRs & Issues with one exception open, PaymentGatewayError: marked Regressed, 71 events, first seen 2 days ago, a chart of the last 7 days, and Investigate with Claude.',
+          },
+        },
+      ],
+    },
+
+    {
+      type: 'custom',
+      id: 'usage',
+      title: 'Which feature<br>eats the money?',
+      lede: 'When your app asks a model, Telemetry keeps the model, the tokens and the time, and Usage shows what it cost, route by route.',
+      html: `${hippos.html}${facts([
+        ['“Your apps”, beside your agents', 'What your app’s AI features cost stands next to what your agents cost in Usage. The two totals are never added together.'],
+        ['Your prices', 'Priced from the shared model catalog or your own prices. When a cost is not known, it says so.'],
+        ['Never kept', 'The prompts and replies of your app’s model calls.'],
+        ['A limit that alerts you', 'Set what your app may spend on AI, and hear about it when it’s more.'],
+      ])}${more(['/features/usage-limits', 'More on Usage'])}`,
+      mount: hippos.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'regressions',
+      title: 'Every release races<br>the one before it.',
+      lede: 'A scheduled regression comparison after every deploy: the same half hour before and after. If the new one is slower, a diagnosis Session starts by itself.',
+      html: `${ghost.html}${facts([
+        ['A Workflow you can edit', 'Turn on “Compare each deploy with the one before” to open an editable Workflow wired to successful deployments. It schedules a visible one-shot check after your observation window (such as 30 minutes) and compares retained p95 request time, error rate or model spend.'],
+        ['You decide what “slower” means', 'Choose the service, measure, observation window and threshold that matter for your app.'],
+        ['Compare when you need to', 'In Environment Telemetry or Insights, open a route or service heap chart to compare releases, see the recorded windows, and retry an inconclusive result.'],
+        ['Fixed, or only quiet?', 'Check that a fixed exception really stopped. If either window has no requests, the result says “Not enough traffic” and nothing runs after it.'],
+      ])}`,
+      mount: ghost.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'agents-wire',
+      title: 'An agent wires it up.<br>Then it proves it.',
+      lede: 'Choose “Add telemetry to this app”. The agent is done when a test error from the server and one from the browser have both arrived.',
+      html: `${smoke.html}${facts([
+        ['It adds what your stack needs', 'The OpenTelemetry SDK, automatic instrumentation, and a route in your own app that catches browser errors.'],
+        ['No token in your code', 'The brief names the variable, never its value; the app reads the token from the server’s environment at deploy.'],
+        ['A brief you can change', 'Happier opens a new session with an editable brief, plain text. It’s a normal session, so Claude Code, Codex, Antigravity or any other agent can take it.'],
+        ['Checked with the same views', 'The agent confirms traces and endpoints are arriving before it calls the job done.'],
+      ])}`,
+      mount: smoke.mount,
+      bleed: true,
+    },
+
+    {
       type: 'ecosystem',
       style: 'wall',
       id: 'ecosystem',
-      label: 'Any app that speaks OpenTelemetry, wherever it runs',
+      title: 'Any app that speaks<br>OpenTelemetry.',
+      lede: 'Wherever it runs.',
       items: [
         { mark: 'opentelemetry', label: 'OpenTelemetry' },
         { mark: 'docker', label: 'Docker' },
@@ -575,12 +463,33 @@ export default {
     },
 
     {
+      type: 'diagram',
+      id: 'paths',
+      title: 'From anywhere,<br>to a machine you own.',
+      lede: 'Dev servers keep their capture on your laptop. Production apps send to a collector on one of your Machines, and you read both from any device.',
+      model: paths,
+    },
+
+    {
+      type: 'custom',
+      id: 'privacy',
+      title: 'Your logs stay home.<br>Secrets wear a mask.',
+      lede: 'Requests, logs and stacks stay on a machine you own, and the collector masks the secret patterns it knows before it stores a line.',
+      html: `${ball.html}${facts([
+        ['Masked before it is stored', 'The collector masks known secret patterns in supported attributes and exception messages. It masks SQL values in captured queries. Keep secrets out of application logs.'],
+        ['Issue summaries in your Account', 'PRs &amp; Issues keeps a summary so you can still see an issue when its collector is unavailable. Reads and summaries follow your Account encryption mode. Happier servers: no requests, no logs.'],
+        ['Who reads it', 'You own the collector. A teammate reads as the Environment allows, and your agent reads to verify a fix.'],
+        ['You choose how long', 'The Machine’s “keep N days” setting applies. Moving or turning off a collector deletes what it kept after you confirm.'],
+      ])}`,
+      mount: ball.mount,
+      bleed: true,
+    },
+
+    {
       type: 'gets',
       id: 'capabilities',
-      eyebrow: 'Everything in Telemetry',
-      title:
-        'From the first request on your laptop to a slowdown in production',
-      lede: 'Pick a capability to jump to how it works.',
+      title: 'Everything in Telemetry.',
+      lede: 'From the first request on your laptop to a slowdown in production. Pick one to jump to how it works.',
       items: [
         {
           icon: 'pulse',
@@ -628,7 +537,7 @@ export default {
           icon: 'issue',
           href: '#diagnose',
           title: 'Exceptions, Triage &amp; Regressed',
-          text: 'Server and browser exceptions land in PRs &amp; Issues. People with deploy access to the Environment can Resolve, Reopen or Ignore in Triage. A recurrence in a later release reopens the issue marked Regressed.',
+          text: 'Server and browser exceptions land in PRs &amp; Issues. Environment members and deployers can Resolve, Reopen or Ignore in Triage. Guests of the shared running app can only read its issues. A recurrence in a later release reopens the issue marked Regressed.',
         },
         {
           icon: 'target',
@@ -670,226 +579,9 @@ export default {
     },
 
     {
-      type: 'custom',
-      id: 'views',
-      eyebrow: 'Six views of your app',
-      title: 'Open the Telemetry tab and see what your app is doing right now',
-      lede: 'Every Environment gets a Telemetry tab. Switch between the six views below; they are the same ones you open on desktop, web and phone.',
-      html: panelHTML,
-      mount: mountPanel,
-    },
-
-    {
-      type: 'diagram',
-      id: 'paths',
-      eyebrow: 'How events reach you',
-      title:
-        'Your apps send to a machine you own, from your laptop or from production',
-      lede: 'Dev servers keep their capture on your laptop. Production apps send to a collector on one of your Machines, and you read both from any device.',
-      model: paths,
-    },
-
-    {
-      type: 'spotlights',
-      id: 'telemetry-spotlights',
-      label: 'Set up, capture and compare',
-      items: [
-        {
-          id: 'agents-wire',
-          eyebrow: 'Agents add the wiring',
-          title: 'Ask an agent to add telemetry, and it proves it works',
-          text: 'Choose “Add telemetry to this app” and Happier opens a new session with an editable brief. The agent adds the OpenTelemetry SDK and automatic instrumentation for your stack, catches browser errors through a route in your own app, and is done when a test error from the server and one from the browser both show up.',
-          points: [
-            '<strong>No token in your code.</strong> The brief names the variable, never its value; the app reads the token from the server’s environment at deploy.',
-            '<strong>Any agent.</strong> The brief goes into a normal session, so Claude Code, Codex, Antigravity or any other agent can take it.',
-            '<strong>Checked with the same views.</strong> The agent confirms traces and endpoints are arriving before it calls the job done.',
-          ],
-          marks: [
-            { mark: 'claude', label: 'Claude Code' },
-            { mark: 'codex', label: 'Codex' },
-            { mark: 'antigravity', label: 'Antigravity' },
-          ],
-          pic: {
-            ...OTLP_SETUP,
-            crop: [1080, 260, 1500, 760],
-            alt: 'New session in billing-api from Production, Telemetry: the Add telemetry brief and Collector settings, with the agent, branch and machine below.',
-          },
-          cap: 'The brief is plain text you can edit before you send it.',
-          disc: '0.42,0.2,1.05',
-        },
-        {
-          id: 'local-capture',
-          flip: true,
-          eyebrow: 'While you build',
-          title: 'Catch N+1 queries on your laptop, before they ship',
-          text: 'Turn on capture for a worktree and Happier records each request your dev servers handle: the route, the time, the database queries it ran and the logs. Repeated queries are flagged as suspected N+1, duplicate work or a repeated query, with the code that called them.',
-          points: [
-            '<strong>Stays on your machine.</strong> Nothing leaves your laptop; capture is part of the worktree’s Dev servers page.',
-            '<strong>Investigate → repair → Stats.</strong> Click Investigate to open a coding Session automatically with the finding and trace attached; after the approved repair, the agent checks captured queries and Database Workbench Stats to verify.',
-            '<strong>Automate it.</strong> A “Database finding observed” trigger can start a workflow every time a new loop appears.',
-          ],
-          pic: {
-            ...CAPTURE_N1,
-            crop: [2100, 100, 780, 1320],
-            alt: 'Likely N+1 on GET /invoices/:id: 24 queries per request, 74 ms of 214 ms, called from app/invoices/[id]/page.tsx, with Ask an agent and Open trace.',
-          },
-          cap: 'Twenty-four queries where one would do, and where they come from.',
-          disc: '0.58,0.2,1.05',
-        },
-        {
-          id: 'regressions',
-          eyebrow: 'After every deploy',
-          title: 'Scheduled regression comparison after every deploy',
-          text: 'Turn on “Compare each deploy with the one before” to open an editable Workflow wired to successful deployments. After each deploy, it schedules a visible one-shot check after your observation window (such as 30 minutes), compares retained p95 request time, error rate or model spend against the previous release, and starts your configured diagnosis Session if it regressed.',
-          points: [
-            '<strong>Compare when you need to.</strong> In Environment Telemetry or Insights, open a route or service heap chart to compare releases, see the recorded windows, and retry an inconclusive result.',
-            '<strong>You decide what “slower” means.</strong> Choose the service, measure, observation window and threshold that matter for your app.',
-            '<strong>Honest when traffic is thin.</strong> If either window has no requests, the result says “Not enough traffic” and nothing runs after it.',
-            '<strong>Add model cost &amp; thresholds.</strong> See what your app spends on AI, set a limit that alerts you, and check that a fixed exception really stopped.',
-          ],
-          pic: {
-            ...REGRESSION,
-            crop: [1080, 110, 1500, 1520],
-            alt: 'Deploy slowdowns workflow in sentence view: when a deploy succeeds, schedule a check in 30 minutes, compare versions on p95 and error rate, then investigate.',
-          },
-          cap: 'A workflow in plain sentences, ready to edit.',
-          disc: '0.42,0.2,1.05',
-        },
-      ],
-    },
-
-    {
-      type: 'tabs',
-      id: 'diagnose',
-      eyebrow: 'Diagnose and fix',
-      title: 'Errors, slow routes and costs, in the places you already work',
-      lede: 'Telemetry feeds your issues, your Home, your Usage page and your agents, so a problem reaches you where you look.',
-      railLabel: 'Where telemetry shows up',
-      items: [
-        {
-          id: 'exceptions',
-          label: 'Exceptions, Triage & Regressed',
-          icon: 'issue',
-          title: 'Exceptions land in Triage, and recurrences reopen as Regressed',
-          text: 'Server exceptions arrive grouped in PRs & Issues (Triage) with their stack, occurrences, requests affected and release version. Browser errors post through a route in your own app so visitors never see your token. With deploy access to the Environment, you can Resolve, Reopen or Ignore directly from Triage. If a resolved exception comes back in a later release, the same issue reopens marked Regressed. Native exceptions can also trigger Workflows, such as creating a linked GitHub issue after your approval.',
-          pic: {
-            code: {
-              title: 'TypeError in POST /checkout',
-              html: `<span class="c-sun">TypeError</span>: Cannot read properties of undefined (reading 'total')
-  at applyCoupon (src/checkout/coupons.ts:88:21)
-  at handler (src/routes/checkout.ts:41:9)
-
-<span class="c-dim">billing-api · Production · v1.42</span>
-<span class="c-dim">3 occurrences in the last hour · last seen 11:02</span>
-
-<span class="c-sun">→</span> Open in PRs &amp; Issues · Send to agent`,
-            },
-          },
-          cap: 'An exception, its stack and where it happened.',
-        },
-        {
-          id: 'investigate',
-          label: 'Investigate with an agent',
-          icon: 'agent',
-          title: 'Hand the evidence to an agent in one step',
-          text: 'Use Investigate or Send to agent to open a Session draft on the relevant checkout with the selected evidence attached. Review the brief and choose an agent to start the Session.',
-          pic: {
-            ...INV_START,
-            crop: [900, 480, 1840, 1340],
-            alt: 'A new Codex Session draft with the Suspected N+1 queries finding attached, beside the GET /orders trace and its three query calls.',
-          },
-          cap: 'The brief carries the finding and the evidence to check it.',
-        },
-        {
-          id: 'widgets',
-          label: 'Widgets on your Home',
-          icon: 'apps',
-          title: 'Pin app vitals and your slowest routes',
-          text: 'Add App vitals, a Metric or Slowest routes to your Home, a Project or a board. Choose Key flow to pin the latest measurement and recent results of a saved Environment check. Widgets are never added for you; you choose what earns a place.',
-          pic: {
-            ...WIDGETS,
-            // The route trace and its errors, not the whole Home (Boards shows that).
-            crop: [1830, 1140, 1000, 330],
-            alt: 'A pinned p95 request time widget for Billing showing 4.75 sec over the last 24 hours.',
-          },
-          cap: 'Your app’s health beside your sessions.',
-        },
-        {
-          id: 'usage',
-          label: 'App AI costs in Usage',
-          icon: 'gauge',
-          title:
-            'What your app’s AI features cost, beside what your agents cost',
-          text: 'When your app reports model calls, Usage shows “Your apps” next to your agents, priced from the shared model catalog or your own prices. The two totals are never added together, and prompts and replies are never kept.',
-          pic: {
-            code: {
-              title: 'Usage · Your apps · this week',
-              html: `<span class="c-sun">billing-api</span>       <span class="c-dim">Production</span>
-  POST /api/summarize   12,480 calls   $14.20
-  POST /api/classify     3,102 calls    $1.85
-
-<span class="c-dim">Priced with your Usage prices.</span>
-<span class="c-dim">Agents are counted separately and never added in.</span>`,
-            },
-          },
-          cap: 'Product AI spend, route by route.',
-        },
-      ],
-    },
-
-    {
-      type: 'seat',
-      id: 'privacy',
-      eyebrow: 'Stays on your machines',
-      title: 'Your requests, logs and stacks stay on a machine you own',
-      lede: 'The collector retains the raw data. Reads follow your Account encryption mode, and PRs & Issues keeps a summary so you can still see an issue when its collector is unavailable.',
-      people: [
-        {
-          kind: 'person',
-          id: 'you@happier',
-          label: 'You',
-          sub: 'Owns the collector',
-        },
-        {
-          kind: 'person',
-          id: 'maya@northstar',
-          label: 'Teammate',
-          sub: 'Reads as the Environment allows',
-        },
-        {
-          kind: 'bot',
-          id: 'scout',
-          label: 'Your agent',
-          sub: 'Reads to verify a fix',
-        },
-        {
-          kind: 'empty',
-          id: 'cloud',
-          label: 'Happier servers',
-          sub: 'no requests · no logs',
-        },
-      ],
-      vows: [
-        {
-          title: 'Masked before it is stored',
-          text: 'The collector masks known secret patterns in supported attributes and exception messages. It masks SQL values in captured queries. Keep secrets out of application logs.',
-        },
-        {
-          title: 'Issue summaries in your Account',
-          text: 'Your Account keeps issue summaries under its encryption mode. The collector keeps the retained requests, stacks and logs.',
-        },
-        {
-          title: 'You choose how long',
-          text: 'The Machine’s “keep N days” setting applies. Moving or turning off a collector deletes what it kept after you confirm.',
-        },
-      ],
-    },
-
-    {
       type: 'extras',
       id: 'everything-else',
-      eyebrow: 'Connected to the rest of Happier',
-      title: 'Telemetry works with the features around it',
+      title: 'And everything<br>around it.',
       items: [
         {
           icon: 'pulse',
@@ -928,6 +620,12 @@ export default {
           text: 'Your app’s model calls appear as “Your apps”, apart from agent usage.',
         },
         {
+          icon: 'apps',
+          href: '/features/boards',
+          title: 'App vitals and slowest routes on your Home',
+          text: 'Add App vitals, a Metric or Slowest routes to your Home, a Project or a board, for example p95 request time over the last 24 hours. Choose Key flow to pin the latest measurement and recent results of a saved Environment check. Widgets are never added for you; you choose what earns a place.',
+        },
+        {
           icon: 'team',
           href: '/features/teams',
           title: 'Shared with your team',
@@ -947,7 +645,7 @@ export default {
           icon: 'cube',
           href: '/features/actions',
           title: 'Telemetry Actions for agents and CLI',
-          text: 'Read captured telemetry and compare releases through typed Actions. Resolving, reopening or ignoring an exception requires deploy access to the Environment. Worktree SQL requires access to the selected database.',
+          text: 'Read captured telemetry and compare releases through typed Actions. Environment members and deployers can resolve, reopen or ignore an exception. Guests of the shared running app can only read its issues. Worktree SQL requires access to the selected database.',
         },
       ],
     },
@@ -955,8 +653,7 @@ export default {
     {
       type: 'ledger',
       id: 'under-the-hood',
-      eyebrow: 'Under the hood',
-      title: 'Standard OpenTelemetry, received and kept on your machine',
+      title: 'Standard OpenTelemetry,<br>on your own machine.',
       rows: [
         {
           title: 'A standard receiver',
@@ -1016,8 +713,7 @@ export default {
     {
       type: 'faq',
       id: 'faq',
-      eyebrow: 'Questions',
-      title: 'Common questions about Telemetry',
+      title: 'Questions about Telemetry',
       items: [
         [
           'Do I need a Happier library in my app?',
@@ -1046,10 +742,6 @@ export default {
         [
           'Are my app’s AI costs mixed with my agents’ usage?',
           'No. Your app’s model calls show as “Your apps” in Usage, priced with your Usage prices, and are never added to what your agents use.',
-        ],
-        [
-          'When is Telemetry available?',
-          'Telemetry is included in Happier 0.3. Join 0.3 Alpha for the waitlist and #0-3-alpha on Discord.',
         ],
       ],
     },

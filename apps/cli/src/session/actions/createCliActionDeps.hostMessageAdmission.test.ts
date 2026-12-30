@@ -621,7 +621,8 @@ describe('CLI host Message admission', () => {
     const admittedCaller = { kind: 'session' as const, sessionId: sourceSessionId, starterDepth: 0, turnDepth: 0 };
     const source = { sourceSessionId, sourceTurnId: 'ended-turn', sourceInputId: 'run-input', via: 'action' as const,
       causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' as const } };
-    const replay = { artifactId: 'approval-artifact', origin: { surface: 'agent' as const, caller: admittedCaller } };
+    const replay = { artifactId: 'approval-artifact',
+      origin: { authority: 'account_automation' as const, surface: 'agent' as const, caller: admittedCaller } };
     const send = (actionCaller: typeof admittedCaller, approvedActionReplay?: typeof replay) => deps.sessionSendMessage({
       sessionId: receiverSessionId, message: 'Apply the accepted findings', localId: 'approved-replay',
       sessionInputSource: source, context: { surface: 'agent', runtimeRunId: 'run-id', ...(approvedActionReplay ? { approvedActionReplay } : {}) },

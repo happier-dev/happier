@@ -1,3 +1,4 @@
+import { readActiveSharedPoolMemberV4 as readActiveTeamCredentialGroupMember } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type {
     ConnectedServiceAuthGroupMemberStateV1,
     ConnectedServiceAuthGroupV1,
@@ -5,8 +6,7 @@ import type {
     QualifiedConnectedAccountProfileV4,
     QualifiedConnectedAccountServiceRef,
 } from '@happier-dev/protocol';
-import { isOwnedQualifiedConnectedAccountGroupMemberV4,
-    projectQualifiedConnectedAccountGroupSelectorMembersV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { projectQualifiedConnectedAccountGroupSelectorMembersV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { parseConnectedServiceAuthGroupPolicy } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { CONNECTED_SERVICE_MANUAL_OVERRIDABLE_RUNTIME_BLOCKER_KEYS } from '@happier-dev/protocol/connect/connectedServiceAuthGroupMemberRuntimeStatePolicy';
 
@@ -108,10 +108,7 @@ export function applyConnectedServiceAuthGroupUserSelectedActiveMember<
     };
 }
 
-export function readActiveTeamCredentialGroupMember(group: QualifiedConnectedAccountGroupV4) {
-    return group.members.find(member => !isOwnedQualifiedConnectedAccountGroupMemberV4(member)
-        && member.memberKey === group.activeTeamCredentialMemberKey && member.enabled);
-}
+export { readActiveTeamCredentialGroupMember };
 
 export function buildQualifiedConnectedAccountAuthGroupSwitchState(input: Readonly<{
     group: QualifiedConnectedAccountGroupV4;
@@ -132,6 +129,7 @@ export function buildQualifiedConnectedAccountAuthGroupSwitchState(input: Readon
         ConnectedServiceAuthGroupMemberRuntimeState
     >();
     const members: ConnectedServiceAuthGroupSwitchState['members'][number][] = [];
+    const activeTeamMember = readActiveTeamCredentialGroupMember(input.group);
     let activeBorrowedProfileId: string | null = null;
     for (const { kind, profileId, member } of projectQualifiedConnectedAccountGroupSelectorMembersV4(input.group.members)) {
         let profile: QualifiedConnectedAccountProfileV4 | undefined;
@@ -139,8 +137,8 @@ export function buildQualifiedConnectedAccountAuthGroupSwitchState(input: Readon
         if (kind === 'owned') {
             profile = profilesByAccountId.get(profileId);
         } else {
+            if (member === activeTeamMember) activeBorrowedProfileId = profileId;
             if (!input.includeBorrowedForSelectionRead) continue;
-            if (member.memberKey === input.group.activeTeamCredentialMemberKey) activeBorrowedProfileId = profileId;
             borrowedQuota = input.borrowedQuotaByResourceId?.get(member.teamCredential.resourceId)
                 ?? (member.enabled ? { borrowedQuota: { windows: [] } } : undefined);
         }

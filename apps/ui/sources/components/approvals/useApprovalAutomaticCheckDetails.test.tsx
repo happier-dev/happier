@@ -144,7 +144,7 @@ describe('automatic check child review', () => {
     await createWorkflowDefinition({ definitionId: childId,
       definition: createWorkflowDefinitionFixture({ blocks: [command('cat child.txt')] }), metadata: { title: 'Child workflow' } });
     await createWorkflowDefinition({ definitionId: workflowId, definition: createWorkflowDefinitionFixture({
-      blocks: [command('cat root.txt'), { kind: 'workflow', id: 'child', workflowRef: childId }],
+      blocks: [command('cat root.txt'), { kind: 'workflow', id: 'child', workflowRef: childId, input: {} }],
     }), metadata: { title: 'Root workflow' } });
     const ref = { automationId: 'automation-check', triggerId: 'trigger-check' };
     const checks = ApprovalAutomaticChecksV1Schema.parse({ phase: 'consent', humanApprovalRequired: false, subjects: [],
@@ -210,7 +210,7 @@ describe('checking block waits for an offline Machine', () => {
     if (machine !== 'unknown') await publishMachineInventoryForTest({ serverId, accountId }, [record]);
     const firstRun = createWorkflowRunSummaryFixture({ id: '00000000-0000-4000-8000-000000000083', ownerAccountId: accountId,
       state: 'running', stepProgress: { completed: 1, total: 3 } });
-    storage.getState().upsertWorkflowRuns((withFirstRun ? [firstRun, run] : [run]).map(workflowRunRowFromSummary), scope);
+    storage.getState().upsertWorkflowRuns((withFirstRun ? [firstRun, run] : [run]).map(summary => workflowRunRowFromSummary(summary)), scope);
     const ref = { automationId: 'automation-check', triggerId: AutomationTriggerIdSchema.parse('trigger-check') };
     const firstRef = { ...ref, automationId: 'automation-first' };
     const selection = { ...ref, phase: 'before', actionIds: ['machines.command.run'], mode: 'wait', onFailure: 'ask',

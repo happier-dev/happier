@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ok } from '@happier-dev/cli-common/output';
+import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
-import { describeProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 
 import { captureConsoleJsonOutput, captureConsoleText } from '@/testkit/logger/captureOutput';
 
@@ -692,14 +692,18 @@ describe('happier session send truthfulness over the canonical admission status'
     try {
       await handleSessionCommand(['send', 'sess-1', 'Hello', '--local-id', 'local-9'], credentials);
     } finally { text.restore(); }
-    expect(text.text()).toContain(describeProviderRefusalV1(errorDetail.providerError));
+    expect(text.text()).toContain('on your own computer');
     expect(text.text()).toContain('happier providers enable connection-1 --machine machine-1');
     expect(text.text()).toContain('Re-queue');
   });
 
-  it('says an accepted message waits and why its Session could not start', async () => {
+  it.each([
+    { code: 'target_unavailable', message: 'Machine offline', explanation: 'Machine offline' },
+    { code: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1, message: 'The Session needs its Account sign-in.',
+      explanation: 'Send once from the App to start the queued message.' },
+  ])('says an accepted message waits when startup reports $code', async ({ code, message, explanation }) => {
     const { handleSessionCommand } = await import('./handleSessionCommand');
-    const startFailure = { kind: 'launch_error', code: 'target_unavailable', message: 'Machine offline' };
+    const startFailure = { kind: 'launch_error', code, message };
     const result = { status: 'accepted', localId: 'local-9', startFailure };
     execute.mockResolvedValueOnce({ ok: true, result });
     const text = captureConsoleText();
@@ -707,7 +711,7 @@ describe('happier session send truthfulness over the canonical admission status'
       await handleSessionCommand(['send', 'sess-1', 'Hello'], credentials);
     } finally { text.restore(); }
     expect(text.text()).toMatch(/accepted and waiting/u);
-    expect(text.text()).toContain('Machine offline');
+    expect(text.text()).toContain(explanation);
     expect(text.text()).not.toContain('Message sent');
 
     execute.mockResolvedValueOnce({ ok: true, result });
@@ -1001,14 +1005,6 @@ describe('happier session send --run (targeted execution-run convergence)', () =
     expect(input.recipient).toEqual({ kind: 'execution_run', runId: 'run-9' });
     expect(input.sessionId).toBe('sess-1');
     expect(input.message).toBe('Hello');
-  });
-
-  it('produces one canonical Action input for the root, nested and compatibility spellings', async () => {
-    const root = await canonicalInputFor(['send', 'sess-1', 'Hello', '--run', 'run-9', '--local-id', 'lid-1']);
-    const nested = await canonicalInputFor(['send', 'sess-1', 'Hello', '--run', 'run-9', '--local-id', 'lid-1']);
-    const compatibility = await canonicalInputFor(['run', 'send', 'sess-1', 'run-9', 'Hello', '--local-id', 'lid-1']);
-    expect(nested).toEqual(root);
-    expect(compatibility).toEqual(root);
   });
 
   it('never strips the recipient or retries as a main-Session send when admission refuses the target', async () => {

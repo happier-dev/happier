@@ -1,21 +1,31 @@
+import type { AskedRequest } from '@/components/questions/askSomebody/askedRequest';
+import { readWorkflowRunFailureSeenInput } from '@/sync/domains/workflows/workflowRunDetailActions';
 import type { InboxWorkGroup } from '@/activity/presentation/buildInboxWorkGroups';
 import type { useManagedMachineDeletionAttention } from '@/activity/source/useManagedMachineDeletionSource';
 import { t } from '@/text';
+import { describeManagedProvisionerKind } from '@/components/settings/machines/managed/managedProvisionerKind';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
-import { classifyInboxSessionCandidate, type InboxSessionPresentation } from '@/activity/presentation/buildInboxSessionPresentation';
+import { classifyInboxSessionCandidate, readInboxSessionTopRequest, type InboxSessionPresentation } from '@/activity/presentation/buildInboxSessionPresentation';
 import { type AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
+import { taskAskNoticeTitle } from './taskAskNoticeTitle';
 import { projectAccountNoticeInboxItemV1, projectOpenUsageNoticeHeaderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { rankPendingRequest, type PendingOccurrenceOrder, type PendingOccurrenceRank } from '@/activity/presentation/rankPendingOccurrences';
+import { compareInboxNeedsYouRanks, inboxNeedsYouRank } from './inboxItemSelection';
 import { shallow } from 'zustand/shallow';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolveInboxItemPageRoute, type InboxItemFocus } from './inboxItemFocus';
+import { deploymentVersionQuestionNoticeText } from './deploymentVersionQuestionNoticeText';
+import { deploymentVersionResultNoticeText, type DeploymentVersionResultSubject } from './deploymentVersionResultNoticeText';
 import { teamUsageBudgetNoticeText } from './teamUsageBudgetNoticeText';
-import { readInboxWorkflowRunTitle } from './workGroups/inboxWorkflowReason';
+import { readInboxWorkflowFailureReason, readInboxWorkflowRunTitle } from './workGroups/inboxWorkflowReason';
 import { formatAutomationRunStateLabel } from '@/components/automations/list/automationListFormatting';
 import { reviewAttentionByline } from '@/components/reviews/list/reviewSubjectLabel';
 import { formatReviewRequesterByline, reviewRequesterPrincipal } from '@/components/reviews/reviewRequesterPresentation';
+import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import type { SessionQuestionContextV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 import type { PersonalFollowOnceOccurrenceV1, PersonalRunFollowOnceOccurrenceV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
 import type { DiscussionAnchorV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import { resolveAccountActorPresentation } from '@/sync/domains/account/accountActorPresentation';
@@ -36,6 +46,7 @@ import type { SessionAttentionStanding } from '@happier-dev/protocol/sessions/or
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { areSessionAppearanceColorsEqual, type SessionAppearanceColor } from '@/sync/domains/session/organization/appearanceColor';
+import { readSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { readStoredSessionTranscriptForAddress } from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
 import type { StorageState } from '@/sync/store/types';
@@ -151,16 +162,20 @@ export type InboxItem = Readonly<{
     context: string | null;
     /** Row-only presentation; source.displayName remains the source's identity. */
     sourceLabel?: string;
+    /** Keep an actionable notice's title and consequence readable in a narrow row. */
+    wrapNoticeCopy?: true;
     createdAt: number;
+    pending?: PendingOccurrenceRank;
     read: boolean;
     remindAt?: number;
-    focus: InboxItemFocus;
+    focus: Exclude<InboxItemFocus, { kind: 'cause' }>;
     pageRoute: string;
     workStatus?: WorkStatusPresentation;
     phase?: 'attention' | 'live';
     /** The owning record, never a mirrored Inbox lifecycle. */
     source: Readonly<{ kind: string; id: string; serverId: string; displayName?: string | null; pluginId?: string; onceDelivery?: PersonalFollowOnceOccurrenceV1;
         onceDeliveries?: readonly PersonalRunFollowOnceOccurrenceV1[];
+        workflowFailureSeen?: NonNullable<ReturnType<typeof readWorkflowRunFailureSeenInput>>;
         /** The Session the row names this item from; the mounted row demands its content. */
         session?: SessionAddress }>;
     /** Account byline or producing Session name; never inferred from the source owner. */
@@ -171,6 +186,8 @@ export type InboxItem = Readonly<{
     pluginSessionRows?: readonly InboxPluginSessionRow[];
     /** A pending machine sign-in's exact occurrence: the row answers this task, never a replacement. */
     machineSignIn?: InboxMachineSignInTarget;
+    /** An approved step that failed: the receipt its row reads the title and the reason from. */
+    failedReceipt?: DecryptedArtifact;
     /** The immediate lead; an unavailable or unreadable lead has no display title. */
     reportsTo?: Readonly<{ address: SessionAddress; title: string | null }>;
     /** Latest matching WorkerUpdate already held in the lead's readable transcript. */
@@ -179,6 +196,8 @@ export type InboxItem = Readonly<{
         requestId: string;
         currentHandler: Readonly<{ kind: 'person' }> | Readonly<{ kind: 'session'; address: SessionAddress }>;
     }>;
+    /** The exact admitted input named by an addressed Session row. */
+    addressedInput?: Readonly<{ requestLocalId: string; text: string; recipientId: string }>;
     discussion?: Readonly<{
         accountId: string;
         messageRef: DiscussionOpenedMessageV1['messageRef'];
@@ -188,15 +207,18 @@ export type InboxItem = Readonly<{
         anchor: DiscussionAnchorV1 | null;
         replyTarget?: DiscussionOpenedMessageV1['replyTarget'];
         proposalDisposition?: DiscussionOpenedMessageV1['docEditProposalDispositionV1'];
+        askedRequest?: AskedRequest;
     }>;
 }>;
 export type InboxItemsInput = Readonly<{
+    order?: PendingOccurrenceOrder;
     isRecordingVisible?: SessionRecordingVisibility;
     workGroups: readonly InboxWorkGroup[];
     sessionPresentation: InboxSessionPresentation;
     workflowServerId: string | null;
     accountServerId: string | null;
     notices: readonly AccountNoticeInboxEntry[];
+    managedComputerNoticeNames?: ReadonlyMap<AccountNoticeArtifact, string>;
     signInDescriptions?: ReadonlyMap<string, string>;
     executionRuns?: readonly InboxExecutionRun[];
     machineDeletionEntries?: ReturnType<typeof useManagedMachineDeletionAttention>;
@@ -206,8 +228,12 @@ export type InboxItemsInput = Readonly<{
     automationPresentation?: ReadonlyMap<string, { title?: string; causeLabel?: string }>;
     /** Already resolved package names from the app's Account-scoped plugin projection. */
     pluginDisplayNames?: ReadonlyMap<string, string>;
+    /** People who asked for a review or a change, by principal. */
     reviewRequesterNames?: ReadonlyMap<string, string> | null;
+    deploymentQuestionSubjects?: ReadonlyMap<string, DeploymentVersionResultSubject> | null;
     viewerAccountId?: string | null;
+    /** Approved steps that failed and no Run's own row tells. */
+    failedReceipts?: readonly DecryptedArtifact[];
     /** Loaded exact-Home requester names, keyed by their owning approval Artifact. */
     approvalSourceDisplayNames?: ReadonlyMap<string, string | null>;
     discussions?: InboxDiscussionSource | null;
@@ -219,6 +245,13 @@ export type InboxItemsInput = Readonly<{
     attentionStandings?: Readonly<Record<string, SessionAttentionStanding>>;
 }>;
 
+
+/** The Session a failed receipt's request came from: the one that asked, else the one it was made in. */
+export function readFailedReceiptSession(artifact: DecryptedArtifact): SessionAddress | null {
+    const header = artifact.header;
+    const sessionId = [header?.askingSessionId, header?.sessionId].find((id): id is string => typeof id === 'string' && id.trim().length > 0);
+    return normalizeSessionAddress(resolveApprovalHomeServerId(header, artifact.sourceServerId), sessionId ?? null);
+}
 
 /** One transient row projection over live owners and private Account notice Artifacts. */
 function readApprovalRequesterSession(source: Readonly<Record<string, unknown>>): Readonly<{ session?: SessionAddress }> {
@@ -245,6 +278,17 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
             title: t('machineSignIn.inboxTitle'), context: null, sourceLabel: name ?? t('common.machine'),
             createdAt: 0, read: false, focus, pageRoute: resolveInboxItemPageRoute(focus), machineSignIn: item.openTarget,
             source: { kind: 'managed_machine_sign_in', serverId, id: item.key } });
+    }
+    for (const artifact of input.failedReceipts ?? []) {
+        const session = readFailedReceiptSession(artifact);
+        const focus = { kind: 'approval', id: artifact.id,
+            serverId: resolveApprovalHomeServerId(artifact.header, artifact.sourceServerId ?? input.accountServerId) } as const;
+        rows.push({ key: `approval-receipt:${JSON.stringify([focus.serverId, artifact.id])}`, producer: 'live', type: 'update', view: 'updates',
+            title: artifact.title ?? '', failedReceipt: artifact, context: t('approvals.status.failed'), createdAt: artifact.updatedAt, read: false, focus,
+            // It opens where the request came from; a request no Session made opens itself.
+            pageRoute: resolveInboxItemPageRoute(session ? { kind: 'session', id: session.sessionId, serverId: session.serverId } : focus),
+            source: { kind: 'approval_receipt', id: artifact.id, serverId: focus.serverId,
+                displayName: input.approvalSourceDisplayNames?.get(artifact.id) ?? null, ...(session ? { session } : {}) } });
     }
     // Resolve each Home once within this projection through the existing relation reader.
     const relationRecordsByHome = new Map<string, Readonly<Record<string, SessionRelationRecord>>>();
@@ -275,24 +319,54 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
         const workerUpdateHeadline = update ? describeWorkerUpdateHeadline(update, { title: readInboxSessionTitle(session, serverId) }) : undefined;
         return { reportsTo, ...(workerUpdateHeadline ? { workerUpdateHeadline } : {}) };
     };
+    const readAddressedInput = (focus: Extract<InboxItemFocus, { kind: 'session' }>, currentInputLocalId?: string): Pick<InboxItem, 'addressedInput'> => {
+        if (!currentInputLocalId) return {};
+        const address = { serverId: focus.serverId, sessionId: focus.id };
+        if (!isRecordingVisible(address)) return {};
+        const transcript = readStoredSessionTranscriptForAddress({
+            sessions: input.sessionsById, sessionMessages: input.sessionMessagesById,
+        }, address);
+        const messageId = transcript?.reducerState.localIds.get(currentInputLocalId);
+        const message = messageId ? transcript?.messagesById[messageId] : undefined;
+        if (message?.kind !== 'user-text' || message.seq === undefined || message.localId !== currentInputLocalId) return {};
+        const authority = readSessionInputAuthority(message.meta, 'stored');
+        if (!authority?.replyIntent || (authority.v === 1 && authority.returnedAnswer)) return {};
+        const recipientId = authority.sourceSession?.sourceSessionId ?? authority.replyIntent.humanOrigin?.sessionId;
+        if (!recipientId) return {};
+        return { addressedInput: { requestLocalId: message.localId, text: message.displayText ?? message.text, recipientId } };
+    };
     for (const group of input.workGroups) for (const item of group.items) {
         if (item.kind === 'session') {
             const candidate = item.entry.candidate;
             const serverId = candidate.address?.serverId ?? candidate.serverId;
             if (!serverId) continue;
-            const question = item.entry.pendingUserActions[0];
-            const { type, view, onceDelivery } = classifyInboxSessionCandidate(candidate, question?.questionV1?.type);
+            const pending = readInboxSessionTopRequest(item.entry);
+            const { type, view, onceDelivery } = classifyInboxSessionCandidate(candidate, pending?.questionV1?.type);
             if (type === null || view === null) continue;
+            const questions = pending?.questionV1 ? buildAgentRequestSemanticSummary({
+                kind: 'user_action', toolName: pending.tool, toolInput: pending.arguments, questionV1: pending.questionV1,
+            }).questions : [];
+            const captions = questions.flatMap(({ question, pictureDescription, pageDescription, choices }) => {
+                const descriptions = [
+                    pictureDescription,
+                    pageDescription,
+                    ...choices.flatMap(choice => choice.pictureDescription ? [`${choice.label}: ${choice.pictureDescription}`] : []),
+                ].filter(Boolean);
+                return descriptions.length > 0 ? [question, ...descriptions] : [];
+            });
             const focus = { kind: 'session', id: candidate.sessionId, serverId,
                 ...(onceDelivery?.transcriptSeq ? { jumpSeq: onceDelivery.transcriptSeq } : {}) } as const;
             rows.push({ key: item.key, producer: 'live', type, view, title: candidate.title,
                 appearanceColor: item.entry.appearanceColor ?? null,
-                context: candidate.subtitle || null, createdAt: candidate.presentationSource?.lifecycle.updatedAt ?? candidate.session.updatedAt, read: false, focus,
+                context: [candidate.subtitle, ...captions].filter(Boolean).join('\n') || null, read: false, focus,
+                createdAt: pending?.createdAt ?? candidate.presentationSource?.lifecycle.updatedAt ?? candidate.session.updatedAt,
+                ...(pending ? { pending: rankPendingRequest(pending) } : {}),
                 workStatus: candidate.workStatus,
                 ...readSessionFacts(candidate.session, serverId, candidate.presentationSource),
-                ...(question?.questionV1 ? { question: { ...question.questionV1, requestId: question.id,
-                    currentHandler: question.currentHandler?.kind === 'session'
-                        ? { kind: 'session' as const, address: { serverId, sessionId: question.currentHandler.sessionId } }
+                ...readAddressedInput(focus, candidate.session.latestTurnAuthorityInput?.localId),
+                ...(pending?.questionV1 ? { question: { ...pending.questionV1, requestId: pending.id,
+                    currentHandler: pending.currentHandler?.kind === 'session'
+                        ? { kind: 'session' as const, address: { serverId, sessionId: pending.currentHandler.sessionId } }
                         : { kind: 'person' as const } } } : {}),
                 pageRoute: resolveInboxItemPageRoute(focus), source: { kind: 'session', id: candidate.sessionId, serverId, displayName: candidate.title,
                     ...(onceDelivery ? { onceDelivery } : {}) } });
@@ -309,12 +383,14 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
             const onceDeliveries = input.workflowRunOnceDeliveries?.get(item.runId)?.filter(delivery =>
                 delivery.event.kind !== 'needs_you' || type === delivery.event.type);
             const title = readInboxWorkflowRunTitle(item.row);
+            const workflowFailureSeen = readWorkflowRunFailureSeenInput(summary, input.viewerAccountId);
             rows.push({ key: item.key, producer: 'live', type, view,
-                title, context: item.heldStepLabel,
+                title, context: item.heldStepLabel ?? readInboxWorkflowFailureReason(summary),
                 createdAt: item.row.updatedAt, read: false, focus, pageRoute: resolveInboxItemPageRoute(focus),
                 ...(workStatus ? { workStatus } : {}),
                 source: { kind: 'workflow_run', id: item.runId, serverId: input.workflowServerId,
                     displayName: title,
+                    ...(workflowFailureSeen ? { workflowFailureSeen } : {}),
                     ...(onceDeliveries?.length ? { onceDeliveries } : {}) } });
         } else if (item.kind === 'automation_run') {
             const run = item.row.automation;
@@ -379,6 +455,7 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
             title: candidate.title, context: candidate.subtitle || null, createdAt: candidate.lastTurnCompletedAt ?? candidate.presentationSource?.lifecycle.updatedAt ?? candidate.session.updatedAt,
             workStatus: candidate.workStatus,
             ...readSessionFacts(candidate.session, serverId, candidate.presentationSource),
+            ...readAddressedInput(focus, candidate.session.latestTurnAuthorityInput?.localId),
             read: false, focus, pageRoute: resolveInboxItemPageRoute(focus), source: { kind: 'session', id: candidate.sessionId, serverId, displayName: candidate.title,
                 ...(onceDelivery ? { onceDelivery } : {}) } });
     }
@@ -401,40 +478,63 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
             source: { kind: 'execution_run', id: run.runId, serverId: address.serverId, displayName: title,
                 ...(onceDeliveries.length ? { onceDeliveries } : {}) } });
     }
-    if (input.accountServerId) {
-        for (const entry of input.notices) {
-            // An open usage notice (a connected service's usage, a Machine's resource alert) is drawn once, by its own
-            // card from the same Artifact's usage projection; a generic row would repeat it with its raw payload.
-            if (projectOpenUsageNoticeHeaderV1(entry.header)) continue;
-            const focus = { kind: 'notice', id: entry.artifact.id, serverId: input.accountServerId } as const;
-            const row = projectAccountNoticeInboxItemV1({ artifactId: entry.artifact.id, serverId: input.accountServerId,
-                createdAt: entry.artifact.createdAt, header: entry.header,
-                pageRoute: resolveInboxItemPageRoute(focus, { notice: entry.header }),
-                pluginDisplayName: entry.header.source.kind === 'plugin' ? input.pluginDisplayNames?.get(entry.header.source.pluginId) : null });
-            if (!row) continue;
-            // An open health notice (failed deploy, failing service or backup) reads as failing; recovery stays quiet.
-            const failing = entry.header.healthPhase === 'open' ? { workStatus: resolveWorkStatusTone({ kind: 'health_notice',
-                facts: { word: t('inbox.work.healthNotice.failing') } }) } : {};
-            const review = entry.header.reviewAttention;
-            const reviewByline = review ? { sourceLabel: [
-                reviewAttentionByline(review),
-                formatReviewRequesterByline(reviewRequesterPrincipal(review.requestedBy, input.accountServerId),
-                    input.reviewRequesterNames, input.viewerAccountId),
-            ].filter(label => label !== null).join(' · ') } : {};
-            const signInDescription = entry.header.signInId ? input.signInDescriptions?.get(entry.header.signInId) ?? null : null;
-            const signInPresentation = entry.header.signInId ? {
-                title: t('settingsAccount.deviceSignIns.newSignIn'), context: signInDescription, excerpt: signInDescription,
-            } : {};
-            const budget = entry.header.teamUsageBudget ? teamUsageBudgetNoticeText(entry.header.teamUsageBudget) : null;
-            const homeCheck = entry.header.homeCheck;
-            const checkTitle = homeCheck ? t(entry.header.healthPhase === 'recovered'
-                ? 'projects.deployments.monitoring.homeCheck.inboxRecovered'
-                : 'projects.deployments.monitoring.homeCheck.inboxFailing', { name: homeCheck.name }) : null;
-            rows.push({ ...row, ...failing, ...reviewByline, ...signInPresentation,
-                ...(checkTitle ? { title: checkTitle } : {}),
-                ...(budget ? { title: budget.title, context: budget.body, excerpt: budget.body } : {}),
-                ...(entry.expectedDuring ? { expectedDuring: entry.expectedDuring } : {}) });
-        }
+    for (const entry of input.notices) {
+        const computer = entry.header.source.kind === 'host' && entry.header.source.topic === 'managed_computer'
+            ? entry.header.source : null;
+        const serverId = computer ? entry.artifact.sourceServerId : input.accountServerId;
+        if (!serverId) continue;
+        // An open usage notice (a connected service's usage, a Machine's resource alert) is drawn once, by its own
+        // card from the same Artifact's usage projection; a generic row would repeat it with its raw payload.
+        if (projectOpenUsageNoticeHeaderV1(entry.header)) continue;
+        const focus = { kind: 'notice', id: entry.artifact.id, serverId } as const;
+        const row = projectAccountNoticeInboxItemV1({ artifactId: entry.artifact.id, serverId,
+            createdAt: entry.artifact.createdAt, header: entry.header,
+            pageRoute: resolveInboxItemPageRoute(focus, { notice: entry.header }),
+            pluginDisplayName: entry.header.source.kind === 'plugin' ? input.pluginDisplayNames?.get(entry.header.source.pluginId) : null });
+        if (!row) continue;
+        // An open health notice (failed deploy, failing service or backup) reads as failing; recovery stays quiet.
+        const failing = entry.header.healthPhase === 'open' ? { workStatus: resolveWorkStatusTone({ kind: 'health_notice',
+            facts: { word: t('inbox.work.healthNotice.failing') } }) } : {};
+        const review = entry.header.reviewAttention;
+        const reviewByline = review ? { sourceLabel: [
+            reviewAttentionByline(review),
+            formatReviewRequesterByline(reviewRequesterPrincipal(review.requestedBy, serverId),
+                input.reviewRequesterNames, input.viewerAccountId),
+        ].filter(label => label !== null).join(' · ') } : {};
+        const signInDescription = entry.header.signInId ? input.signInDescriptions?.get(entry.header.signInId) ?? null : null;
+        const signInPresentation = entry.header.signInId ? {
+            title: t('settingsAccount.deviceSignIns.newSignIn'), context: signInDescription, excerpt: signInDescription,
+        } : {};
+        const copy = entry.header.teamUsageBudget ? teamUsageBudgetNoticeText(entry.header.teamUsageBudget)
+            : deploymentVersionQuestionNoticeText(entry.header, input.reviewRequesterNames, input.deploymentQuestionSubjects)
+                ?? deploymentVersionResultNoticeText(entry.header, input.deploymentQuestionSubjects);
+        const limit = computer?.cause === 'spending_limit' ? computer.target : null;
+        // A provider's own limit, else that of the Team or the Home which pays for all of them.
+        const limitCopy = limit === null ? null : limit.period === 'month' && limit.providerId !== undefined ? 'monthlyLimit'
+            : limit.period === 'month' ? limit.teamId ? 'teamMonthlyLimit' : 'homeMonthlyLimit'
+                : limit.teamId ? 'teamDailyLimit' : 'dailyLimit';
+        const computerTitle = limitCopy ? t(`inbox.work.managedComputer.${limitCopy}Title`)
+            : computer?.cause === 'stopped_files_delete'
+                ? t('cloudComputers.filesDeletedOn', { date: formatAsOfTime(computer.deleteAt) })
+                : computer && computer.cause !== 'spending_limit' ? t(`inbox.work.managedComputer.${computer.cause}`, { name: computer.target.kind === 'provider'
+            ? describeManagedProvisionerKind(computer.target.provider)?.provider ?? null
+            : input.managedComputerNoticeNames?.get(entry) ?? null }) : null;
+        const computerContext = computer?.cause === 'stopped_files_delete'
+            ? t('cloudComputers.startToKeepFiles')
+            : limitCopy ? t(`inbox.work.managedComputer.${limitCopy}Body`)
+                : computer?.cause === 'missed_restart' && entry.header.automaticRestartNowAsks
+                    ? t('inbox.work.managedComputer.restartNowAsks') : null;
+        const homeCheck = entry.header.homeCheck;
+        const checkTitle = homeCheck ? t(entry.header.healthPhase === 'recovered'
+            ? 'projects.deployments.monitoring.homeCheck.inboxRecovered'
+            : 'projects.deployments.monitoring.homeCheck.inboxFailing', { name: homeCheck.name }) : null;
+        const title = row.taskAsk ? taskAskNoticeTitle(row.taskAsk) : computerTitle ?? checkTitle;
+        rows.push({ ...row, ...failing, ...reviewByline, ...signInPresentation,
+            ...(title ? { title } : {}),
+            ...(copy ? { title: copy.title, context: copy.body, excerpt: copy.body } : {}),
+            ...(computerContext ? { context: computerContext, excerpt: computerContext } : {}),
+            ...(computer ? { wrapNoticeCopy: true as const } : {}),
+            ...(entry.expectedDuring ? { expectedDuring: entry.expectedDuring } : {}) });
     }
     if (input.discussions) {
         const { scope } = input.discussions;
@@ -442,7 +542,7 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
             NonNullable<InboxDiscussionSource['entries'][number]['discussion']['participantAccounts']>,
             ReadonlyMap<string, NonNullable<InboxDiscussionSource['entries'][number]['discussion']['participantAccounts']>[number]>
         >();
-        for (const { discussion, message, type, newMessageCount } of admittedInboxDiscussionOccurrences(input.discussions)) {
+        for (const { discussion, message, type, newMessageCount, askedRequest } of admittedInboxDiscussionOccurrences(input.discussions)) {
             const title = (discussion.anchor?.kind === 'doc'
                 ? input.discussions.docDisplayNames?.get(discussion.anchor.doc.ref.artifactId) : null) || discussion.title;
             const producerName = message.producerV1?.kind === 'agent'
@@ -481,6 +581,7 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
                 }),
                 ...(message.producerV1?.kind === 'agent' ? { producerSession: { serverId: scope.serverId, sessionId: message.producerV1.sessionId } } : {}),
                 discussion: { accountId: scope.accountId, messageRef: message.messageRef, seq: message.seq, newMessageCount, anchor: discussion.anchor,
+                    ...(askedRequest ? { askedRequest } : {}),
                     ...(message.replyTarget ? { replyTarget: message.replyTarget } : {}),
                     ...(message.docEditProposalDispositionV1 ? { proposalDisposition: message.docEditProposalDispositionV1 } : {}) } });
         }
@@ -528,8 +629,12 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
         ? isRecordingVisible({ serverId: row.focus.serverId, sessionId: row.focus.id })
         : row.focus.kind === 'execution_run' && row.focus.sessionId
             ? isRecordingVisible({ serverId: row.focus.serverId, sessionId: row.focus.sessionId }) : true);
+    const ordered = visibleRows.map(item => ({ item, rank: item.view === 'needs_you' ? inboxNeedsYouRank(item) : null }));
+    ordered.sort((left, right) => left.rank && right.rank
+        ? compareInboxNeedsYouRanks(left.rank, right.rank, input.order)
+        : left.rank ? -1 : right.rank ? 1 : right.item.createdAt - left.item.createdAt);
     const old = new Map(previous.map(row => [row.key, row]));
-    const reconciled = visibleRows.map(row => {
+    const reconciled = ordered.map(({ item: row }) => {
         const before = old.get(row.key);
         return before && sameItem(before, row) ? before : row;
     });
@@ -565,6 +670,7 @@ function sameDiscussion(left: InboxItem['discussion'], right: InboxItem['discuss
     return left.accountId === right.accountId
         && left.seq === right.seq && left.newMessageCount === right.newMessageCount
         && sameDiscussionMessageRef(left.messageRef, right.messageRef)
+        && left.askedRequest === right.askedRequest
         && sameOptionalJsonField(left.anchor, right.anchor)
         && sameOptionalJsonField(left.replyTarget, right.replyTarget)
         && sameOptionalJsonField(left.proposalDisposition, right.proposalDisposition);
@@ -611,7 +717,7 @@ function sameItem(left: InboxItem, right: InboxItem): boolean {
     return left.producer === right.producer && left.type === right.type && left.view === right.view && left.title === right.title
         && areSessionAppearanceColorsEqual(left.appearanceColor, right.appearanceColor)
         && left.context === right.context && left.createdAt === right.createdAt && left.read === right.read
-        && left.remindAt === right.remindAt
+        && shallow(left.pending, right.pending) && left.remindAt === right.remindAt
         && left.expectedDuring?.kind === right.expectedDuring?.kind
         && shallow(left.expectedDuring?.operation, right.expectedDuring?.operation)
         && left.pageRoute === right.pageRoute && shallow(left.focus, right.focus)
@@ -623,10 +729,12 @@ function sameItem(left: InboxItem, right: InboxItem): boolean {
         && left.phase === right.phase && shallow(left.workStatus, right.workStatus)
         && sameOptionalJsonField(left.source.onceDelivery, right.source.onceDelivery)
         && sameOptionalArrayOfJson(left.source.onceDeliveries, right.source.onceDeliveries)
+        && shallow(left.source.workflowFailureSeen, right.source.workflowFailureSeen)
         && sameAuthor(left.author, right.author) && shallow(left.producerSession, right.producerSession)
+        && shallow(left.addressedInput, right.addressedInput)
         && sameQuestion(left.question, right.question)
         && sameDiscussion(left.discussion, right.discussion)
-        && left.machineSignIn === right.machineSignIn
+        && left.machineSignIn === right.machineSignIn && left.failedReceipt === right.failedReceipt
         && (left.pluginSessionRows?.length ?? 0) === (right.pluginSessionRows?.length ?? 0)
         && (left.pluginSessionRows ?? []).every((row, index) => row === right.pluginSessionRows?.[index]);
 }

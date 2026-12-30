@@ -211,8 +211,9 @@ export function isHomeClientCertificateConnected(address: string): boolean {
     return origin !== null && supervisor?.holds(origin) === true;
 }
 
-export function isManagedHomeClientCertificateLocked(origin: string): boolean {
-    return readOrganizationCertificate(origin, 'home')?.locked === true;
+export function isManagedHomeClientCertificateLocked(address: string, scope: 'home' | 'accountService' = 'home'): boolean {
+    return readOrganizationCertificate(address, scope)?.locked === true
+        || (scope === 'accountService' && readOrganizationCertificate(address, 'home')?.locked === true);
 }
 
 export async function readSavedHomeClientCertificateBindingId(origin: string): Promise<string | null> {
@@ -220,13 +221,19 @@ export async function readSavedHomeClientCertificateBindingId(origin: string): P
     return binding?.status === 'ready' ? binding.bindingId : null;
 }
 
-export async function readHomeClientCertificateBinding(origin: string): Promise<HomeClientCertificateBindingRead> {
+export async function readHomeClientCertificateBinding(
+    address: string,
+    scope: 'home' | 'accountService' = 'home',
+): Promise<HomeClientCertificateBindingRead> {
     await initializeMobileOrganizationPolicy();
-    const managed = readOrganizationCertificate(origin, 'home');
+    const origin = resolveHomeClientCertificateOrigin(address);
+    if (!origin) return null;
+    const managed = readOrganizationCertificate(address, scope);
+    const locked = isManagedHomeClientCertificateLocked(address, scope);
     if (!native) return managed ? { status: 'failed', code: 'client_certificate_unsupported' } as const : null;
-    const personal = managed?.locked ? null : await native.readBinding(origin);
+    const personal = locked ? null : await native.readBinding(origin);
     if (personal || !managed || (managed.policy == null && !native.hostReadsPolicy)) return personal;
-    const binding = await (native.readManagedBinding?.(origin, managed.reference, managed.locked, managed.policy, 'home')
+    const binding = await (native.readManagedBinding?.(origin, managed.reference, locked, managed.policy, scope)
         ?? { status: 'failed', code: 'client_certificate_unavailable' } as const);
     // The personal binding is already absent or masked by policy, even if the managed read fails.
     return binding?.status === 'failed' ? { ...binding, binding: null } : binding;

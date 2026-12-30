@@ -1,5 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { ANALYTICS_INGEST_LIMITS_V1 as limits } from '@happier-dev/plugin-sdk/database';
+import {
+    ANALYTICS_INGEST_LIMITS_V1 as limits, deploymentPageFileContentType, deploymentPageFileHeaders, deploymentPageFileRequest,
+} from '@happier-dev/plugin-sdk/database';
 import { ANALYTICS_BROWSER_SCRIPT_JS } from '../analytics/browserScript.generated.js';
 import { createAnalyticsEventNormalizer, parseAnalyticsIngestBatch } from '../analytics/ingest.js';
 import { createAnalyticsIngressBudget } from '../analytics/ingressBudget.js';
@@ -180,6 +182,28 @@ export function createOtlpRequestHandler<Context>(options: OtlpReceiverOptions<C
         }
         if (analytics && (request.url === '/v1/analytics/events' || request.url?.startsWith('/v1/analytics/events?'))) {
             await analytics(request, response, new URL(request.url, 'http://localhost'));
+            return;
+        }
+        const file = (request.method === 'GET' || request.method === 'HEAD') && request.url
+            && deploymentPageFileRequest(request.url);
+        const read = options.analytics?.readPublicPageFile;
+        if (file && read) {
+            const abort = new AbortController();
+            response.once('close', () => abort.abort());
+            try {
+                const result = await read(file, abort.signal);
+                const contentType = deploymentPageFileContentType(file.filename);
+                if (!result.ok || result.headers.get('content-type')?.split(';')[0] !== contentType) {
+                    await result.body?.cancel();
+                    response.writeHead(result.status === 404 ? 404 : 503, { 'Cache-Control': 'no-store' }).end();
+                    return;
+                }
+                const body = request.method === 'HEAD' ? undefined : Buffer.from(await result.arrayBuffer());
+                if (request.method === 'HEAD') await result.body?.cancel();
+                response.writeHead(200, { ...deploymentPageFileHeaders, 'Content-Type': contentType! }).end(body);
+            } catch {
+                if (!response.destroyed) response.writeHead(503, { 'Cache-Control': 'no-store' }).end();
+            }
             return;
         }
         const contentType = request.headers['content-type']?.split(';', 1)[0]?.trim().toLowerCase();

@@ -36,6 +36,11 @@ function buildFolderCrumbs(filePath: string): readonly FilePageCrumb[] {
     ];
 }
 
+/** The crumbs in plain words, as wide as they stand unshortened. */
+export function readFilePageCrumbsText(filePath: string, rootLabel?: string | null): string {
+    return buildFilePageCrumbs(filePath, rootLabel).map((crumb) => crumb.label).join(' › ');
+}
+
 /** Where the file lives: its folders, each opening that folder (the Code page or the Files tree). */
 export const FilePageBreadcrumb = React.memo(function FilePageBreadcrumb(props: Readonly<{
     filePath: string;

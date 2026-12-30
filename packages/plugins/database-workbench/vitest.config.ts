@@ -77,5 +77,7 @@ export default defineConfig({
         // One surface test reads through the daemon's own Resource owner.
         ...readHostWorkspacePackageSpecs(resolve(root, '../../..'), resolve(root, '../../../apps/cli')),
     ])],
-    test: { ...resolveVitestWorkers(), environment: 'node', include: ['src/**/*.test.ts', 'src/**/*.test.tsx'] },
+    test: { ...resolveVitestWorkers(), environment: 'node', include: ['src/**/*.test.ts', 'src/**/*.test.tsx'],
+        // Surface tests load the plugin host and mount whole pages, as in the neighbouring plugins.
+        testTimeout: 15_000 },
 });

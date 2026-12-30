@@ -29,11 +29,13 @@ export function teamSeatedCount(seats: TeamSeatsV1): number {
   return seats.activeMemberCount - seats.activeGuestCount;
 }
 
-/** Format the provider’s next bill or the forecast for a proposed membership change. */
+/** Format the next bill, or a proposed change to it, when the billing owner supplies a renewal count. */
 export function teamNextBill(seats: TeamSeatsV1, locale: string, forecastSeats?: number): string | null {
+  const { nextBillSeatCount } = seats;
+  if (nextBillSeatCount === undefined) return null;
   const price = shownTeamSeatPrice(seats);
-  const count = forecastSeats ?? seats.nextBillSeatCount;
-  return price && count !== undefined && !seats.billingActions?.cancellationScheduled
+  const count = forecastSeats ?? nextBillSeatCount;
+  return price && !seats.billingActions?.cancellationScheduled
     ? formatMinorAmount(price.amountMinor * Math.max(1, count), price.currency, locale) : null;
 }
 
@@ -79,9 +81,10 @@ export function teamUsageOverviewSummary(
 type TeamUsageMember = TeamUsageResponseV1['members'][number];
 
 /** Hours on the Team's own providers this month, most first. They are billed to the Team and use none of its plan. */
-export function teamProviderHoursByMember(usage: TeamUsageResponseV1): readonly Readonly<{ accountId: string; hours: number }>[] {
+export function teamProviderHoursByMember(usage: TeamUsageResponseV1): readonly Readonly<{ accountId: string; hours: number; estimatedCostUsd?: number }>[] {
   return usage.members
-    .flatMap(({ accountId, teamProviderStandardHoursThisMonth: hours = 0 }) => hours > 0 ? [{ accountId, hours }] : [])
+    .flatMap(({ accountId, teamProviderStandardHoursThisMonth: hours = 0, teamProviderEstimatedCostUsdThisMonth: estimatedCostUsd }) =>
+      hours > 0 ? [{ accountId, hours, ...(estimatedCostUsd === undefined ? {} : { estimatedCostUsd }) }] : [])
     .sort((a, b) => b.hours - a.hours);
 }
 

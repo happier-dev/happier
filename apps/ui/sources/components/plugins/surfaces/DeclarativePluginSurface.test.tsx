@@ -289,7 +289,9 @@ describe('DeclarativePluginSurface Account secrets', () => {
 });
 
 describe('DeclarativePluginSurface ordinary Settings', () => {
-    it('keeps a replaced-source draft visible but inert until the replacement source edits it', async () => {
+    it.each(['source replacement', 'invalid integer'] as const)('handles a settings draft during %s', async scenario => {
+        const numeric = scenario === 'invalid integer';
+        const schema = Object.freeze({ type: numeric ? 'integer' : 'string' });
         ordinarySettingsBoundary.read
             .mockResolvedValueOnce({
                 status: 'ready',
@@ -297,7 +299,7 @@ describe('DeclarativePluginSurface ordinary Settings', () => {
                     scope: { kind: 'account' },
                     target: ACCOUNT_TARGET,
                     revision: { kind: 'account', value: 1 },
-                    values: { endpoint: 'Source A' },
+                    values: { endpoint: numeric ? 2 : 'Source A' },
                     secretStates: {},
                 },
             })
@@ -319,10 +321,10 @@ describe('DeclarativePluginSurface ordinary Settings', () => {
             qualifiedId: 'acme.ordinary-settings/endpoint',
             descriptor: Object.freeze({
                 id: 'endpoint',
-                title: 'Endpoint',
+                title: numeric ? 'Activity interval' : 'Endpoint',
                 target: Object.freeze({ kind: 'plugin' }),
                 scope: 'account',
-                schema: Object.freeze({ type: 'string' }),
+                schema,
             }),
         });
         const modelForOccurrence = (occurrenceId: string) => Object.freeze({
@@ -341,7 +343,7 @@ describe('DeclarativePluginSurface ordinary Settings', () => {
                     pluginId: 'acme.ordinary-settings',
                     id: 'endpoint',
                     qualifiedId: 'acme.ordinary-settings/endpoint',
-                    schema: Object.freeze({ type: 'string' }),
+                    schema,
                     secret: false,
                     setting: ordinaryInventorySetting,
                 })]),
@@ -355,8 +357,8 @@ describe('DeclarativePluginSurface ordinary Settings', () => {
                     kind: 'field',
                     path: 'root.children[0]',
                     order: 0,
-                    label: 'Endpoint',
-                    control: Object.freeze({ kind: 'text', settingId: 'endpoint' }),
+                    label: numeric ? 'Activity interval' : 'Endpoint',
+                    control: Object.freeze({ kind: numeric ? 'number' : 'text', settingId: 'endpoint' }),
                     setting: ordinaryInventorySetting,
                 })]),
             }),
@@ -379,6 +381,32 @@ describe('DeclarativePluginSurface ordinary Settings', () => {
 
         const screen = await renderScreen(renderModel('source-a'));
         await vi.waitFor(() => expect(ordinarySettingsBoundary.read).toHaveBeenCalledTimes(1));
+        if (numeric) {
+            const fieldId = 'plugin-declarative-field:root.children[0]';
+            const saveId = 'plugin-declarative-field-save:root.children[0]';
+            const errorId = `${fieldId}:error`;
+            try {
+                await vi.waitFor(() => expect(screen.findByTestId(fieldId)?.props.value).toBe('2'));
+                await act(async () => { screen.changeTextByTestId(fieldId, '2.5'); });
+                await act(async () => { screen.pressByTestId(saveId); });
+                expect(ordinarySettingsBoundary.write).not.toHaveBeenCalled();
+                expect(screen.findByTestId(errorId)).not.toBeNull();
+                expect(screen.getTextContent()).toContain('Enter a whole number.');
+                expect(screen.findByTestId(fieldId)?.props.value).toBe('2.5');
+
+                ordinarySettingsBoundary.write.mockResolvedValueOnce({ status: 'ready', snapshot: {
+                    scope: { kind: 'account' }, target: ACCOUNT_TARGET, revision: { kind: 'account', value: 2 },
+                    values: { endpoint: 3 }, secretStates: {},
+                } });
+                await act(async () => { screen.changeTextByTestId(fieldId, '3'); });
+                expect(screen.findByTestId(errorId)).toBeNull();
+                await act(async () => { screen.pressByTestId(saveId); });
+                expect(ordinarySettingsBoundary.write).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                    mutation: { kind: 'set', value: 3 },
+                }));
+            } finally { await screen.unmount(); }
+            return;
+        }
         await act(async () => {
             screen.changeTextByTestId('plugin-declarative-field:root.children[0]', 'Source A draft');
         });
@@ -447,6 +475,9 @@ describe('DeclarativePluginSurface action controls', () => {
             { message: 'This view is locked.' })), 1],
         ['their own No to the question it asked', createPluginSurfaceActionFailurePayload(
             actionDeclinedFailure(PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE)!), 0],
+        ['a secret nobody chose yet, with the way to its setting', createPluginSurfaceActionFailurePayload(createPluginSurfaceActionFailure(
+            'plugin_secret_missing', 'plugin_secret_missing', { message: "Plugin secret 'room-key' is not configured",
+                remediation: { kind: 'openSettings', path: '/settings/plugins/acme.refused?setting=room-key' } })), 1],
         ['a success', { saved: true }, 0],
     ] as const)('tells the person who pressed about %s', async (_case, result, alerts) => {
         const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
@@ -467,7 +498,11 @@ describe('DeclarativePluginSurface action controls', () => {
         await act(async () => { screen.pressByTestId(testID); });
         await vi.waitFor(() => expect(screen.findByTestId(testID)?.props.disabled).toBe(false));
         await vi.waitFor(() => expect(alert).toHaveBeenCalledTimes(alerts));
-        if (alerts) expect(JSON.stringify(alert.mock.calls)).toContain('This view is locked.');
+        if (_case === 'a refusal') expect(JSON.stringify(alert.mock.calls)).toContain('This view is locked.');
+        else if (alerts) {
+            expect(alert.mock.calls[0]?.[1]).toBe(t('pluginRuntime.secretMissing'));
+            expect(alert.mock.calls[0]?.[2]?.map(button => button.text)).toContain(t('modals.openSettings'));
+        }
     });
     it('withdraws a live Action when its host publishes read-only access and restores it for Manage', async () => {
         const action = { identity: { pluginId: 'acme.manage', localId: 'save' },

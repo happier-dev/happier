@@ -51,7 +51,6 @@ export const TranscriptNavigationReturnPill = React.memo((props: TranscriptNavig
     );
     const handlePress = React.useCallback(() => {
         if (!target || !returnEntry) return;
-        transcriptNavigationReturnStore.clear(sessionId, target);
         const request = resolveTranscriptNavigationPaneJumpRequest(returnEntry, sessionId);
         if (request) onJumpToEntry(returnEntry, { ...request, source: 'return' });
     }, [onJumpToEntry, returnEntry, sessionId, target]);

@@ -4,7 +4,7 @@ import { GITHUB_CI_ACTION_REFS_V1 } from '../ui/actions/model.js';
 import { GITHUB_CI_ACTION_IDS_V1 } from './actionIds.js';
 import { readTriageResponseHeaderV1 } from '@happier-dev/triage-protocol/v1';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { activate, activateAccount } from '../activate.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
 import { createStubGithubTransport, readRecordedJsonBody, type StubHttpResponse } from '../triage/testkit/githubTriage.test-support.js';
@@ -59,6 +59,43 @@ async function withGithubCiReads(
   try { await check(reads, transport.requests); }
   finally { reads.retire(); vi.useRealTimers(); }
 }
+
+it('keeps distinct job annotations and reconciles repeated rows across GitHub pages', async () => {
+  const warning = { path: 'file.ts', start_line: 1, end_line: 1, start_column: 2, end_column: 3,
+    annotation_level: 'warning', message: 'Unexpected type', title: 'lint' };
+  const transport = createStubGithubTransport({
+    nativeMaterialization: { kind: 'httpHeaders', headers: { Authorization: 'Bearer synthetic' } },
+    respond: request => {
+      const url = new URL(request.url);
+      if (url.pathname.endsWith('/actions/runs/81/attempts/2')) return { status: 200, body: nativeRun };
+      if (url.pathname.endsWith('/actions/jobs/91')) return { status: 200, body: {
+        id: 91, run_id: 81, run_attempt: 2, head_sha: sha, name: 'build', status: 'completed', conclusion: 'failure',
+        steps: [], check_run_url: 'https://api.github.com/repos/octo-org/example-app/check-runs/701',
+      } };
+      if (!url.pathname.endsWith('/check-runs/701/annotations')) return undefined;
+      if (url.searchParams.get('page') === '2') return { status: 200, body: [
+        { ...warning }, { ...warning, start_column: 5, end_column: 6 },
+      ] };
+      url.searchParams.set('page', '2');
+      return { status: 200, headers: { link: `<${url}>; rel="next"` }, body: [warning, { ...warning }] };
+    },
+  });
+  const adapter = createForgeCiAdapterV1({ actionRefs: GITHUB_CI_ACTION_REFS_V1, invoke: (_action, input) =>
+    executeGithubCiAction('listAnnotations', input, transport.context) });
+  const reads = createForgeCiReadsV1({ adapter, scopeKey: 'job-annotations' });
+  try {
+    const jobAnnotations = reads.acquirePaged('listAnnotations', { repository, runId: '81', attempt: '2', jobId: '91', checkRunId: '701' });
+    await jobAnnotations.refresh();
+    expect(jobAnnotations.getValue()).toMatchObject({
+      rows: [{ startColumn: 2, endColumn: 3 }], continuation: expect.any(String), omittedRowCount: 0,
+    });
+    await jobAnnotations.loadMore();
+    expect(jobAnnotations.getValue()).toMatchObject({
+      rows: [{ startColumn: 2, endColumn: 3 }, { startColumn: 5, endColumn: 6 }],
+      continuation: null, omittedRowCount: 0,
+    });
+  } finally { reads.retire(); }
+});
 
 it('names the Machine’s own login when GitHub refuses it on the Actions page', async () => {
   const { context } = createStubGithubTransport({ binding: null, nativeMaterialization: { kind: 'httpHeaders', headers: { Authorization: 'Bearer synthetic' } },
@@ -299,7 +336,11 @@ describe('GitHub Actions through generated activation', () => {
         expiresAt: 1000, endpointCandidates: [] } } satisfies Awaited<ReturnType<typeof transport.context.services.fs.prepareDownload>>;
       const result = await executeGithubCiAction('downloadArtifact', { repository, runId: '81', artifactId: '51', destination }, { ...transport.context,
         services: { ...transport.context.services, fs: { ...transport.context.services.fs, prepareDownload: async input => {
-          publications.push(input); return accepted;
+          const chunks = typeof input.bytes === 'function' ? input.bytes(transport.context.signal) : [input.bytes];
+          const data: Uint8Array[] = [];
+          for await (const chunk of chunks) data.push(chunk);
+          publications.push({ ...input, bytes: Uint8Array.from(Buffer.concat(data)) });
+          return accepted;
         } } } });
       expect(result).toEqual(accepted);
       expect(publications).toEqual([{ name: 'artifact-51.zip', bytes, destination }]);
@@ -339,7 +380,11 @@ describe('GitHub Actions through generated activation', () => {
     const cancelled = { success: false, status: 'cancelled', error: 'cancelled', errorCode: 'cancelled' } as const;
     const result = await executeGithubCiAction('downloadJobLog', { repository, runId: '81', attempt: '2', jobId: '91', destination }, {
       ...transport.context, services: { ...transport.context.services, fs: { ...transport.context.services.fs, prepareDownload: async input => {
-        publications.push(input); return cancelled;
+        const chunks = typeof input.bytes === 'function' ? input.bytes(transport.context.signal) : [input.bytes];
+          const data: Uint8Array[] = [];
+          for await (const chunk of chunks) data.push(chunk);
+          publications.push({ ...input, bytes: Uint8Array.from(Buffer.concat(data)) });
+          return cancelled;
       } } },
     });
     if (status === 'completed') {
@@ -367,24 +412,6 @@ describe('GitHub Actions through generated activation', () => {
     expect(result).toMatchObject({ success: false, status: 'failed' });
     expect(publications).toBe(0);
     expect(transport.requests.some(request => request.url.endsWith('/zip'))).toBe(false);
-  });
-
-  it('says that an artifact is too large instead of only that it could not be acquired', async () => {
-    const transport = createStubGithubTransport({ nativeMaterialization: { kind: 'httpHeaders', headers: { Authorization: 'Bearer synthetic' } }, respond: request => {
-      if (request.url.endsWith('/actions/runs/81')) return { status: 200, body: nativeRun };
-      if (request.url.endsWith('/actions/artifacts/51')) return { status: 200, body: { id: 51, name: 'build', expired: false, workflow_run: { id: 81 } } };
-      if (request.url.endsWith('/actions/artifacts/51/zip')) return { status: 302, headers: { location: 'https://native-media.example.net/artifact' } };
-      return undefined;
-    } });
-    const request = transport.context.services.http.request;
-    const result = await executeGithubCiAction('downloadArtifact', { repository, runId: '81', artifactId: '51', destination: { destinationId: 'receiver-issued' } }, {
-      ...transport.context, services: { ...transport.context.services, http: { ...transport.context.services.http,
-        request: ((input, options) => input.url.startsWith('https://native-media.example.net/')
-          ? Promise.reject(new PluginError({ code: 'plugin_fetch_response_too_large', message: 'too large' }))
-          : request(input, options)) as typeof request } },
-    });
-    expect(result).toMatchObject({ success: false, status: 'failed', errorCode: 'plugin_fetch_response_too_large',
-      error: expect.stringContaining('too large to download') });
   });
 
   it('reads an exact attempt conditionally without YAML, jobs or evidence fanout', async () => {

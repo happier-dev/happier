@@ -157,6 +157,7 @@ export function useSessionInlineDrag(params: UseSessionInlineDragParams): UseSes
                     const resolved = callbacksRef.current.resolveDropResult({ sessionKey, groupKey, pointer });
                     callbacksRef.current.onDragUpdate?.({ sessionKey, groupKey, result: resolved.result });
                 },
+                release: carry.release,
                 cancel: () => { carry.cancel(); hideOverlay(overlayShared); },
             };
         },

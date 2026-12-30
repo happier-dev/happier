@@ -1,27 +1,33 @@
 import * as React from 'react';
+import type { ItemShareAudienceV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
+import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import { readAccountEncryptionConversionTargetV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import { ManagedMachineActionOutputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import type { HomeComputeSizeV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { isManagedMachineGoneForGood } from '@happier-dev/protocol/machines/managed/homeCreationV1';
 
 import { confirmActionReview } from '@/components/approvals/ActionConfirmationReview';
+import { ACCOUNT_SETTINGS } from '@/components/settings/account/accountSettings';
+import { CloudComputerFilesBeforeDelete, type CloudComputerFacts } from '@/components/settings/account/CloudComputerFilesBeforeDelete';
 import { presentActionApproval } from '@/components/approvals/actionApprovalPresentation';
+import { readSharePrincipalNames } from '@/components/sharing/sharePrincipalNames';
+import { presentSharePrincipal, sharePrincipalKey } from '@/components/sharing/sharePrincipalPresentation';
+import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
+import { joinList } from '@/utils/text/joinList';
 import { Item } from '@/components/ui/lists/Item';
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { StatusDot } from '@/components/ui/status/StatusDot';
-import { cloudComputerSizeText } from '@/components/settings/machines/managed/managedSizePresentation';
 import { ManagedMachineReadError, readManagedMachineCreation } from '@/components/settings/machines/managed/managedMachineCreation';
 import { buildManagedMachineDeleteInput, readManagedMachineDeleteRefusal, readManagedMachineDeleteSubject, readManagedMachineWorkingSessionNames, sendAnsweredManagedMachineDelete,
 } from '@/components/settings/machines/managed/managedMachineDeleteReview';
 import { readPresetsAllowingCloudRuns, type CloudRunsPreset } from '@/components/settings/machines/managed/machinePresetCloudRuns';
 import { retainManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
-import { Modal } from '@/modal';
 import { homeDomainFailureCode, homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { readManagedMachineIncludedHours } from '@/sync/ops/machines/machinePresetCollectionClient';
-import { t } from '@/text';
+import { getPreferredLanguage, t } from '@/text';
 
 type CloudComputerRow = Readonly<{ id: string; name: string; problem?: string }>;
 export type CloudComputersBeforeEncryption = Readonly<{ kind: 'deleting' | 'problem'; computers: readonly CloudComputerRow[] }>;
@@ -46,18 +52,25 @@ export function useCloudComputersBeforeEncryption(execute: FrontDoorActionExecut
     }, [presented]);
 
     /** The question of turning encryption on. Without computers or cloud runs, or when they can't be read, it is the Action's ordinary one. */
-    const confirmSwitch = React.useCallback<ConfirmationPresenter>(async question => {
+    const confirmSwitch = React.useCallback(async (question: Parameters<ConfirmationPresenter>[0], retainedFinishedRuns: number,
+        audience?: ItemShareAudienceV1) => {
+        // From here on, leaving the page also stops what the yes was for, even while the Home hasn't answered yet.
+        work.current?.abort();
+        work.current = new AbortController();
         answers.current = new Map();
         cloudRunsPresets.current = [];
         const lifetime = captureActiveServerAccountScopeLifetime();
         const scope = lifetime?.scope;
-        const [computers, presets] = await Promise.all([readComputersToDelete(lifetime),
-            scope ? readPresetsAllowingCloudRuns(scope, question.context.signal).catch(() => []) : []]);
-        if (question.context.signal?.aborted) return false;
+        const [computers, presets, access] = await Promise.all([
+            readComputersToDelete(lifetime),
+            scope ? readPresetsAllowingCloudRuns(scope, question.context.signal).catch(() => []) : [],
+            audience && lifetime ? presentEncryptionKeepAccess(audience, lifetime, question.context.signal) : undefined,
+        ]);
+        if (question.context.signal?.aborted || (audience && lifetime && !lifetime.isCurrent())) return false;
         cloudRunsPresets.current = presets;
         const workingSessionNames = scope ? workingSessionsOn(scope, computers) : [];
         const confirmed = await confirmEncryptionSwitch(question, computers.map(({ machine }) => readFacts(machine)),
-            presets.length > 0, workingSessionNames);
+            presets.length > 0, workingSessionNames, retainedFinishedRuns, access);
         if (confirmed) answers.current = new Map(computers.map(({ machine, answered }) => [machine.id, answered]));
         return confirmed;
     }, []);
@@ -69,8 +82,7 @@ export function useCloudComputersBeforeEncryption(execute: FrontDoorActionExecut
         const { scope } = lifetime;
         const agreed = answers.current;
         answers.current = new Map();
-        const leaving = new AbortController();
-        work.current?.abort();
+        const leaving = work.current ?? new AbortController();
         work.current = leaving;
         const retired = lifetime.onRetire(() => leaving.abort());
         let changed = () => {};
@@ -87,7 +99,7 @@ export function useCloudComputersBeforeEncryption(execute: FrontDoorActionExecut
             // Only one the switch's question couldn't name is asked about here.
             const unnamed = toDelete.filter(({ machine }) => !agreed.has(machine.id));
             if (unnamed.length > 0 && !await confirmCloudComputersDelete(unnamed.map(({ machine }) => readFacts(machine)),
-                workingSessionsOn(scope, unnamed), leaving.signal)
+                workingSessionsOn(scope, unnamed), scope.serverId, leaving.signal)
                 || leaving.signal.aborted) return 'stopped';
 
             setState({ kind: 'deleting', computers: rows });
@@ -140,7 +152,6 @@ type ConfirmationPresenter = NonNullable<ActionExecutorDeps['presentUserActionCo
 type DeleteAnswer = ReturnType<typeof readManagedMachineDeleteSubject>;
 type Inventory = ReturnType<typeof retainManagedMachineInventory>;
 type InventoryMachine = NonNullable<ReturnType<Inventory['getMachine']>>;
-type CloudComputerFacts = Readonly<{ name: string; size?: HomeComputeSizeV1 }>;
 
 function readOwnHomeComputers(inventory: Inventory, scope: ActiveServerAccountScopeLifetime['scope']): readonly InventoryMachine[] {
     const read = inventory.getSnapshot();
@@ -166,41 +177,110 @@ async function readComputersToDelete(lifetime: ActiveServerAccountScopeLifetime 
 }
 
 function readFacts(machine: InventoryMachine): CloudComputerFacts {
-    return { name: readName(machine), size: readManagedMachineIncludedHours(machine)?.size };
+    return { name: readName(machine), size: readManagedMachineIncludedHours(machine)?.size,
+        ...(machine.enrolledMachineId ? { machineId: machine.enrolledMachineId } : {}) };
 }
-
-const sizeText = (size: HomeComputeSizeV1 | undefined) => size ? cloudComputerSizeText(size) : '';
 
 function workingSessionsOn(scope: ActiveServerAccountScopeLifetime['scope'], computers: readonly Readonly<{ machine: InventoryMachine }>[]): readonly string[] {
     return readManagedMachineWorkingSessionNames(scope, computers.flatMap(({ machine }) => machine.enrolledMachineId ? [machine.enrolledMachineId] : []));
 }
 
-function cloudComputerDeleteParagraphs(computers: readonly CloudComputerFacts[], workingSessionNames: readonly string[]): string[] {
+function cloudComputerDeleteParagraphs(workingSessionNames: readonly string[]): string[] {
     return [t('settingsAccount.encryptionCloudDeleteMessage'),
-        computers.map(({ name, size }) => [name, sizeText(size)].filter(Boolean).join(' · ')).join('\n'),
         ...(workingSessionNames.length ? [t('managedMachines.dependencies.busySessions', { sessions: workingSessionNames.join(', ') })] : [])];
+}
+
+async function presentEncryptionKeepAccess(audience: ItemShareAudienceV1, lifetime: ActiveServerAccountScopeLifetime, signal?: AbortSignal) {
+    const people: PrincipalRefV1[] = audience.accountIds.map(accountId => ({ kind: 'account', accountId }));
+    const teams: PrincipalRefV1[] = audience.teamIds.map(teamId => ({ kind: 'team', teamId }));
+    const names = await readSharePrincipalNames([...people, ...teams], lifetime.scope, signal, lifetime.isCurrent);
+    const namedTeams = teams.flatMap(ref => {
+        const key = sharePrincipalKey(ref);
+        const name = names.get(key);
+        return name ? [{ key, name: t('settingsAccount.encryptionKeepAccessTeamName', { name }) }] : [];
+    });
+    const unnamedTeams = teams.length - namedTeams.length;
+    const groups = audience.groupIds.length;
+    const entries = [
+        ...people.map(ref => ({ key: sharePrincipalKey(ref), name: presentSharePrincipal({ ref, name: names.get(sharePrincipalKey(ref)) }).displayName })),
+        ...namedTeams,
+        ...(unnamedTeams ? [{ key: 'unnamed-teams', name: t('settingsAccount.encryptionKeepAccessTeams', { count: unnamedTeams }) }] : []),
+        ...(groups ? [{ key: 'unnamed-groups', name: t('settingsAccount.encryptionKeepAccessGroups', { count: groups }) }] : []),
+    ];
+    const counts = [
+        ...(people.length ? [t('settingsAccount.encryptionKeepAccessPeople', { count: people.length })] : []),
+        ...(teams.length ? [t('settingsAccount.encryptionKeepAccessTeams', { count: teams.length })] : []),
+        ...(groups ? [t('settingsAccount.encryptionKeepAccessGroups', { count: groups })] : []),
+    ];
+    const size = people.length + teams.length + groups;
+    const showDetails = size > 5;
+    const locale = getPreferredLanguage();
+    const paragraph = t('settingsAccount.encryptionKeepAccess', {
+        names: joinList(showDetails ? counts : entries.map(({ name }) => name), locale),
+        plural: size !== 1,
+    });
+    return {
+        paragraph: paragraph.charAt(0).toLocaleUpperCase(locale) + paragraph.slice(1),
+        details: showDetails ? entries : [],
+    };
+}
+
+function EncryptionKeepAccessDetails({ entries }: Readonly<{ entries: readonly { key: string; name: string }[] }>) {
+    const [expanded, setExpanded] = React.useState(false);
+    return <ExpandableItem
+        expanded={expanded}
+        onExpandedChange={setExpanded}
+        header={({ headerProps }) => <Item {...headerProps} testID="settings-account-encryption-keep-access-names"
+            title={t('settingsAccount.encryptionKeepAccessShowNames')} />}
+    >
+        {entries.map(({ key, name }) => <Item key={key} mode="info" title={name} showChevron={false} />)}
+    </ExpandableItem>;
 }
 
 /** One wish, one question: it also says when scheduled cloud runs stop, and with cloud computers which ones go, which its button says too. */
 export function confirmEncryptionSwitch({ actionId, input, preview, context }: Parameters<ConfirmationPresenter>[0], computers: readonly CloudComputerFacts[],
-    cloudRunsStop: boolean, workingSessionNames: readonly string[]): Promise<boolean> {
+    cloudRunsStop: boolean, workingSessionNames: readonly string[], retainedFinishedRuns: number,
+    access?: Awaited<ReturnType<typeof presentEncryptionKeepAccess>>): Promise<boolean> {
     const serverId = context.serverId ?? null;
-    const { title, summary, confirmLabel } = presentActionApproval({ actionId, actionArgs: input, preview, serverId, kind: 'confirmation' });
+    const accountScope = serverId && context.expectedAccountId ? { serverId, accountId: context.expectedAccountId } : undefined;
+    const { title, summary, confirmLabel } = presentActionApproval({ actionId, actionArgs: input, preview, serverId, kind: 'confirmation', accountScope });
     const deletes = computers.length > 0;
+    const retainedHistory = retainedFinishedRuns > 0
+        ? t(readAccountEncryptionConversionTargetV1(input) === 'e2ee' ? 'settingsAccount.encryptionRetainedFinishedRunsPlain'
+            : 'settingsAccount.encryptionRetainedFinishedRunsEncrypted', { count: retainedFinishedRuns })
+        : null;
     return confirmActionReview({
         actionId, actionArgs: input, preview, summaryPlacement: 'host',
         title: title ?? t('approvals.untitled'),
-        summary: [summary, ...(cloudRunsStop ? [t('settingsAccount.encryptionCloudRunsStop')] : []),
-            ...(deletes ? cloudComputerDeleteParagraphs(computers, workingSessionNames) : [])].filter(Boolean).join('\n\n') || null,
+        summary: [summary, access?.paragraph, retainedHistory, ...(cloudRunsStop ? [t('settingsAccount.encryptionCloudRunsStop')] : []),
+            ...(deletes ? cloudComputerDeleteParagraphs(workingSessionNames) : [])].filter(Boolean).join('\n\n') || null,
         confirmLabel: deletes ? t('settingsAccount.encryptionCloudDeleteConfirm') : confirmLabel ?? t('approvals.approve'),
-        irreversible: false, destructive: deletes, serverId, ...(context.signal ? { signal: context.signal } : {}),
+        irreversible: false, destructive: deletes, serverId,
+        ...(deletes || access?.details.length ? { renderDetails: onHold => <>
+            {access?.details.length ? <EncryptionKeepAccessDetails entries={access.details} /> : null}
+            {deletes ? <CloudComputerFilesBeforeDelete serverId={serverId} computers={computers} onHold={onHold} /> : null}
+        </> } : {}),
+        ...(context.signal ? { signal: context.signal } : {}),
     });
 }
 
-export function confirmCloudComputersDelete(computers: readonly CloudComputerFacts[], workingSessionNames: readonly string[], signal?: AbortSignal): Promise<boolean> {
-    return Modal.confirm(t('settingsAccount.encryptionCloudDeleteTitle'), undefined, {
-        messageParagraphs: cloudComputerDeleteParagraphs(computers, workingSessionNames).map(text => ({ text })),
-        cancelText: t('common.keep'), confirmText: t('settingsAccount.encryptionCloudDeleteConfirm'), destructive: true, signal,
+export function confirmFirstKeyEncryptionRetry(retained: number, serverId: string | null, signal: AbortSignal): Promise<boolean> {
+    return confirmEncryptionSwitch({
+        actionId: 'settings.invoke',
+        input: { anchor: ACCOUNT_SETTINGS.settings.encryptionMode.anchor, input: { kind: 'account_encryption_mode_convert', toMode: 'e2ee' } },
+        context: { surface: 'ui', ...(serverId ? { serverId } : {}), signal },
+    }, [], false, [], retained);
+}
+
+export function confirmCloudComputersDelete(computers: readonly CloudComputerFacts[], workingSessionNames: readonly string[],
+    serverId: string | null, signal?: AbortSignal): Promise<boolean> {
+    return confirmActionReview({
+        actionId: 'settings.invoke', preview: undefined, summaryPlacement: 'host',
+        actionArgs: { anchor: ACCOUNT_SETTINGS.settings.encryptionMode.anchor, input: { kind: 'account_encryption_mode_convert', toMode: 'e2ee' } },
+        title: t('settingsAccount.encryptionCloudDeleteTitle'), summary: cloudComputerDeleteParagraphs(workingSessionNames).join('\n\n'),
+        confirmLabel: t('settingsAccount.encryptionCloudDeleteConfirm'), irreversible: false, destructive: true, serverId,
+        renderDetails: onHold => <CloudComputerFilesBeforeDelete serverId={serverId} computers={computers} onHold={onHold} />,
+        ...(signal ? { signal } : {}),
     });
 }
 

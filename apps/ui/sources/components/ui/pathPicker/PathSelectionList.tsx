@@ -30,8 +30,10 @@ import {
     type SelectionListSectionDescriptor,
     type SelectionListStep,
 } from '@/components/ui/selectionList';
+import { useHardwareKeyboard } from '@/components/ui/selectionList/useHardwareKeyboard';
 import {
     appendSegment,
+    isAtRoot,
     type PathTargetPlatform,
 } from '@/utils/path/browseSegments';
 import { resolveAbsolutePath } from '@/utils/path/pathUtils';
@@ -346,6 +348,10 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
     React.useEffect(() => { serverIdRef.current = serverId; }, [serverId]);
     React.useEffect(() => { machinePlatformRef.current = machinePlatform; }, [machinePlatform]);
     React.useEffect(() => { machineIdRef.current = machineId; }, [machineId]);
+    // A person without a keyboard is not told to press Enter; the list leaves its shortcut strip out for them too.
+    const emptyNewFolderKey = useHardwareKeyboard() ? 'newSession.pathPicker.emptyNewFolder' : 'newSession.pathPicker.emptyNewFolderTouch';
+    const emptyNewFolderKeyRef = React.useRef<typeof emptyNewFolderKey>(emptyNewFolderKey);
+    React.useEffect(() => { emptyNewFolderKeyRef.current = emptyNewFolderKey; }, [emptyNewFolderKey]);
 
     // RUX-3: render the favorite-toggle star as the row's rightAccessory.
     // Returns `undefined` when the favorite callbacks are not supplied so the
@@ -535,9 +541,9 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
             if (lookupName !== undefined && currentServerId) {
                 // This folder lists more than one page: ask the Machine for the typed name among its
                 // children (the shared folder-search owner) instead of filtering the capped page.
-                const absoluteDirectory = resolveAbsolutePath(directoryPath, currentMachineHomeDir)
-                    .replace(/(?<=.)[\\/]+$/u, '');
-                const separator = currentMachinePlatform === 'windows' ? '\\' : '/';
+                const absolutePath = resolveAbsolutePath(directoryPath, currentMachineHomeDir);
+                const absoluteDirectory = isAtRoot(absolutePath, currentMachinePlatform)
+                    ? absolutePath : absolutePath.replace(/(?<=.)[\\/]+$/u, '');
                 const page = await searchWorkspaceFiles({
                     scope: { serverId: currentServerId, machineId: currentMachineId, rootPath: absoluteDirectory },
                     query: lookupName, mode: 'glob', resultType: 'folder', maxDepth: 1, includeHidden: true,
@@ -546,9 +552,9 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
                 return {
                     options: page.items.map((item) => {
                         const name = item.fileName.replace(/\/+$/u, '');
-                        return toFolderOption(name, `${absoluteDirectory}${absoluteDirectory.endsWith(separator) ? '' : separator}${name}`);
+                        return toFolderOption(name, appendSegment(absoluteDirectory, name, currentMachinePlatform));
                     }),
-                    emptyHint: t('newSession.pathPicker.emptyNewFolder'),
+                    emptyHint: t(emptyNewFolderKeyRef.current),
                     ...(page.hasMore ? { resultHint: t('universalSearch.moreResultsAvailable') } : {}),
                 };
             }
@@ -570,7 +576,7 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
                 const errorMessage = result.error ?? '';
                 if (isPathNotFoundErrorMessage(errorMessage)) {
                     // A path that doesn't exist yet is still usable: Enter commits it as typed.
-                    return { options: [], notFound: true, notFoundHint: t('newSession.pathPicker.emptyNewFolder') };
+                    return { options: [], notFound: true, notFoundHint: t(emptyNewFolderKeyRef.current) };
                 }
                 // The raw error (an OS traceback with the absolute path) stays out of the list; its owner names the cause.
                 throw new SelectionListSectionFailure({ hint: resolveFilesystemErrorReason(result.errorCode ?? errorMessage)
@@ -589,7 +595,7 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
             return {
                 options,
                 // Enter commits the typed path whether or not it exists yet; the empty state says so.
-                emptyHint: t('newSession.pathPicker.emptyNewFolder'),
+                emptyHint: t(emptyNewFolderKeyRef.current),
                 ...(result.truncated ? { resultHint: t('universalSearch.moreResultsAvailable') } : {}),
             };
         },
@@ -690,7 +696,7 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
                 : t('newSession.pathPicker.enterPathPlaceholder'),
             // Nothing matches (a new folder name): Enter still uses the path as typed. With no machine to
             // look in (none chosen yet, or one still to be created) nothing was searched, so it says only that.
-            emptyStateLabel: t(canBrowseMachine ? 'newSession.pathPicker.emptyNewFolder' : 'newSession.pathPicker.typedPathOnly'),
+            emptyStateLabel: t(canBrowseMachine ? emptyNewFolderKey : 'newSession.pathPicker.typedPathOnly'),
             sections,
             footerHints: [
                 { id: 'navigate', label: '↑↓', description: t('commandPalette.hints.move') },
@@ -702,6 +708,7 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
     }, [
         canBrowseMachine,
         cappedFolders,
+        emptyNewFolderKey,
         currentFolderCapped,
         inputBehavior,
         hasUserEditedInput,

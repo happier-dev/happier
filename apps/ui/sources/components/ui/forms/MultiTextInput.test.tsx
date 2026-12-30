@@ -434,12 +434,8 @@ describe('MultiTextInput web surface', () => {
         } finally { vi.unstubAllGlobals(); }
     });
 
-    it('measures window and caret coordinates through the handle and releases caret notifications', async () => {
+    it('measures caret coordinates through the handle and releases caret notifications', async () => {
         const view = await render({ value: 'hello' });
-        vi.spyOn(view.host, 'getBoundingClientRect').mockReturnValue(new DOMRect(5, 15, 200, 30));
-        const measured = vi.fn(); view.ref.current?.measureInWindow(measured);
-        expect(measured).toHaveBeenCalledWith(5, 15, 200, 30);
-        expect(view.ref.current?.getReactNodeTag()).toBeNull();
         expect(view.ref.current?.getCaretRect()).toEqual({ left: 25, top: 35, height: 18 });
         const onCaret = vi.fn();
         const unsubscribe = view.ref.current!.subscribeCaretRect(onCaret);

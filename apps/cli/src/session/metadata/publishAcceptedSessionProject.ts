@@ -1,11 +1,13 @@
 import { resolveSessionProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { FeaturesResponse } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
 
 import type { Metadata } from '@/api/types';
 import type { StoredCredentials } from '@/persistence';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { hasSameSessionCheckout } from './sessionCheckoutIdentity';
+import { readPublishableSessionProjectSourceId } from './sessionProjectSourceId';
 import { updateSessionMetadataWithRetry, type SessionMetadataMutationCurrentness } from './updateSessionMetadataWithRetry';
 
 /** Publish an already accepted checkout through the owner tuple's existing CAS. */
@@ -18,6 +20,7 @@ export async function publishAcceptedSessionProject(input: Readonly<{
   workspaceRefs: readonly WorkspaceRefV1[];
   workspaceId: string;
   publishCheckoutWorkspaceId?: boolean;
+  homeFeatures?: Pick<FeaturesResponse, 'capabilities'> | null;
   accountEncryptionCurrentness?: AccountEncryptionCurrentnessResponse;
   currentness?: SessionMetadataMutationCurrentness;
   updateMetadata?: Parameters<typeof updateSessionMetadataWithRetry>[0]['updater'];
@@ -25,10 +28,14 @@ export async function publishAcceptedSessionProject(input: Readonly<{
   const accepted = resolveSessionProjectKeyV1({ workspaceId: input.workspaceId }, input.serverId, input.workspaceRefs);
   if (accepted.kind !== 'resolved' || !accepted.ref) return;
   const projectKey = accepted.projectKey.projectKey;
-  const keyChanged = input.rawSession.projectKey !== projectKey;
-  const checkoutChanged = input.publishCheckoutWorkspaceId === true && input.rawSession.workspaceId !== accepted.ref.id;
-  if (!input.updateMetadata && !keyChanged && !checkoutChanged && input.observedMetadata.workspaceId === accepted.ref.id && input.observedMetadata.projectId === projectKey) return;
   const workspaceId = accepted.ref.id;
+  const featuresPending = input.homeFeatures == null;
+  const projectSourceId = readPublishableSessionProjectSourceId(accepted.ref.source?.sourceId, input.homeFeatures);
+  const keyChanged = input.rawSession.projectKey !== projectKey;
+  const checkoutChanged = input.publishCheckoutWorkspaceId === true && input.rawSession.workspaceId !== workspaceId;
+  if (!input.updateMetadata && !keyChanged && !checkoutChanged && input.observedMetadata.workspaceId === workspaceId
+    && input.observedMetadata.projectId === projectKey
+    && (featuresPending || input.observedMetadata.projectSourceId === projectSourceId)) return;
   await updateSessionMetadataWithRetry({
     token: input.credentials.token, credentials: input.credentials, sessionId: input.sessionId, rawSession: input.rawSession,
     ...(input.accountEncryptionCurrentness ? { accountEncryptionCurrentness: input.accountEncryptionCurrentness } : {}),
@@ -46,7 +53,9 @@ export async function publishAcceptedSessionProject(input: Readonly<{
           code: 'session_publisher_authority_lost' as const, retryable: false as const,
         });
       }
-      return { ...next, workspaceId, projectId: projectKey };
+      const sourceId = featuresPending && current.workspaceId === workspaceId ? current.projectSourceId : projectSourceId;
+      const { projectSourceId: _previousSource, ...metadata } = next;
+      return { ...metadata, workspaceId, projectId: projectKey, ...(sourceId === undefined ? {} : { projectSourceId: sourceId }) };
     },
     ...(input.currentness ? { currentness: input.currentness } : {}),
   });
@@ -55,11 +64,11 @@ export async function publishAcceptedSessionProject(input: Readonly<{
 /** Drop a checkout stamp that names a checkout which left the census, so the resolver re-reads the placement. */
 export function withoutRetiredSessionCheckout<T extends Record<string, unknown>>(metadata: T, retiredWorkspaceId: string | undefined): T {
   if (retiredWorkspaceId === undefined || metadata.workspaceId !== retiredWorkspaceId) return metadata;
-  const { workspaceId: _workspaceId, projectId: _projectId, ...rest } = metadata;
+  const { workspaceId: _workspaceId, projectId: _projectId, projectSourceId: _projectSourceId, ...rest } = metadata;
   return rest as T;
 }
 
-/** Clear or replace only the non-content checkout hint when Project classification is unavailable. */
+/** Clear or replace the checkout hint when Project classification is unavailable. */
 export async function publishSessionCheckoutWorkspaceId(input: Readonly<{
   credentials: StoredCredentials;
   sessionId: string;
@@ -78,7 +87,9 @@ export async function publishSessionCheckoutWorkspaceId(input: Readonly<{
           code: 'session_publisher_authority_lost' as const, retryable: false as const,
         });
       }
-      return current;
+      if (current.workspaceId === input.workspaceId) return current;
+      const { projectSourceId: _projectSourceId, ...metadata } = current;
+      return metadata;
     },
     ...(input.currentness ? { currentness: input.currentness } : {}),
   });
@@ -130,7 +141,8 @@ export async function publishSessionWithoutProject(input: Readonly<{
           code: 'session_publisher_authority_lost' as const, retryable: false as const,
         });
       }
-      return next;
+      const { projectSourceId: _projectSourceId, ...metadata } = next;
+      return metadata;
     },
     ...(input.currentness ? { currentness: input.currentness } : {}),
   });

@@ -49,7 +49,7 @@ does not replace that execution-surface guarantee.
 
 Native Review runtimes read per-invocation options through
 `readReviewEngineOptionsV1` from `@happier-dev/plugin-sdk/reviews` in 0.3
-development source. Profile admission uses the same Review input owner. The
+development source. Run profile admission uses the same Review input owner. The
 selected reviewer's `options` take precedence; retained engine maps use that
 reviewer's exact engine id. Direct Runs without a single engine reviewer retain
 their explicit engine-map key. Live Review starts use `reviewers`. The legacy
@@ -142,6 +142,12 @@ journal to supply task-origin continuations omitted by Kimi 2.4.1's ACP stream.
 Journal protocol 1.5 is supported. Unknown protocols, replacement, truncation,
 and read errors fail the session; historical records are skipped on load.
 
+After native `/compact`, Kimi can refuse a prompt before reading it
+(`turn.agent_busy`) while manual compaction continues. The Session keeps the
+same input pending until the native journal records completion or cancellation,
+then submits it once in the original order. Stop or provider exit settles the
+waiting input without submitting it again.
+
 When Kimi 2.9.1 reports a terminal foreground `Agent` result, the plugin
 matches its launch and child identifier to `subagent.spawned` in the active
 journal. It reads that child's journal through the admitted member-Machine
@@ -221,8 +227,16 @@ explicit request still works. `codingPromptBehaviorV1.sessionStatusGuidance`
 and `codingPromptBehaviorV1.decisionRequests` (both default on) omit the
 "Session status" and "Ask for a decision" blocks respectively; both blocks keep
 the Happier-tools gate, and turning status off leaves "Plan steps" to
-`planStepsGuidance`. None of these four preferences has a Launch Profile
-override.
+`planStepsGuidance`. A Session preset can override these preferences for its
+launch. For example, the built-in Work preset turns off plan-steps guidance.
+
+In 0.3 development, the Claude plugin declares `AskUserQuestion` through its
+coding prompt behavior. With response options enabled, the shared composer
+points Claude at the native tool for decisions needed in the current turn when
+the runtime exposes it. Final-reply buttons cover optional next steps or a
+question without the native tool. Required output formats take precedence over
+response buttons. The Happier decision-request tool remains available for
+decisions the session needs to track beyond the current reply.
 
 Before a Session opens, the UI reads the configured runtime through the plugin's
 `sessionExtras` behavior declaration and the shared registry resolver. A declaration
@@ -759,7 +773,7 @@ In unreleased 0.3 source, review eligibility is projected by the CLI's
 including configured ACP targets. Native JSON support is not an admission
 requirement for a generic review: the shared ReviewProfile prompt, parser and
 repair turn remain the output contract. Native schema delivery is an optional
-transport improvement. Review starts consume the selected profile's inventory
+transport improvement. Review starts consume the selected Run profile's inventory
 retention policy; ephemeral engines do not acquire follow-up support merely
 because they were launched through `review.start`.
 
@@ -783,7 +797,7 @@ history and a Seen before link do not establish pre-existence.
 In 0.3 development, `backendTargetRefV2.ts#readBackendTargetKeyV2` is the
 presentation reader for retained or derived targets. It returns the canonical
 key or `null` for an unresolved target, without selecting a replacement Agent;
-unexpected source failures still propagate. Profile compatibility and model
+unexpected source failures still propagate. Session preset compatibility and model
 presentation consume that result, while requests and writes keep strict
 validation. The Protocol Account-settings parser normalizes target-keyed maps
 before validating their values, so an invalid stored target does not discard
@@ -1109,14 +1123,15 @@ presentation surface remain headless. Bare terminal authoring remains a distinct
 service, not a second selected-session launcher.
 
 Session-control preflight uses one host-owned environment boundary. The capability RPC resolves
-the selected launch profile through the same profile and Saved Secret owners as Session launch,
+the selected Session preset through the same preset and Saved Secret owners as Session launch,
 then layers selected Connected Account materialization on top. The cold-probe sanitizer still
-removes unrelated ambient credentials; only explicitly selected profile/account material is added
+removes unrelated ambient credentials; only explicitly selected preset and account material is added
 back before the Agent contribution runs. This applies to the probe only: a person's own Session or
 Run gets the variables they exported on the Machine, including a provider key when nothing is picked,
 and a picked account, key or Provider excludes the Agent's other sign-in names (see
 [Launch environment](runtime-core.md#launch-environment)). Model, mode, config-option, and passive-setup probes all
-consume that same environment and include the selected profile identity in their cache scope.
+consume that same environment and include the selected preset identity in their cache scope.
+The capability request carries the preset ID in `profileId`.
 In 0.3 development source, the sanitizer takes executable overrides, native-home keys and
 declared control keys from the selected Agent contribution. It preserves common operating-system
 keys without scanning the Agent catalog or admitting ambient authentication declarations. The
@@ -1128,8 +1143,8 @@ operation lifetime, including preparation and cleanup; the transport budget boun
 This applies equally to installed Agent plugins. A lost reply retains `outcomeUnknown` rather
 than claiming that the native inventory failed or is empty.
 
-In 0.3 development source, Session-caller start admission owns omitted Launch
-Profile and Connected Account inheritance for Session spawn, attached Runs,
+In 0.3 development source, Session-caller start admission owns omitted Session
+preset and Connected Account inheritance for Session spawn, attached Runs,
 Review/planning/delegation/Voice, Approval reviewer Roles and Workflow leaves.
 The same Agent on the same Machine inherits the authenticated baseline per field,
 even when a caller or Role chooses a model. Explicit source/native/default choices
@@ -1157,8 +1172,6 @@ the model context window unspecified and uses the prepared runtime's input
 budget when available. The Run still requires its requester's credentials for
 the selected runtime.
 Reading a model fact does not make that admission decision.
-A launch profile used only for prompt composition does not
-become an independent environment selection for this probe.
 
 In development source, an Agent's optional `preflightSessionControls.prepareLaunchEnvironment`
 reuses its native account preparation after the host admits the exact selected-account operation.
@@ -1191,13 +1204,13 @@ Explicit CLI model probes, including configured ACP definitions, run on the sele
 
 In 0.3 development, the New Session and Session model pickers reuse the model-list
 observation across model choices in the same launch context. Their list probes keep
-the profile, runtime and credential selection. Mode and configuration probes still
+the Session preset, runtime and credential selection. Mode and configuration probes still
 carry the selected model ID so the controls can follow that choice.
 
 OpenCode server-mode model discovery reads the managed native server's provider inventory through
 the same client and model normalizer as bound Sessions. Standalone CLI model listings are no longer
 a second discovery source. Runtime-id and equivalent concrete Agent-target probes share one cached
-observation; selected accounts, profiles, runtime variants and configured definitions retain their
+observation; selected accounts, Session presets, runtime variants and configured definitions retain their
 separate scopes. OpenCode ACP discovery uses the host's native Session-controls snapshot instead.
 
 In 0.3 development source, OpenCode's qualified account descriptors own its
@@ -1264,9 +1277,9 @@ and typed skill catalogs. A slash command remains a command unless the Agent exp
 skill catalog. The new-session composer demands discovery only for `/` or `$`, retains the
 successful snapshot for its mounted launch scope, and leaves local slash rows available while
 native discovery is pending. The scope includes machine/server/account, operational backend and
-runtime descriptor, project, profile, Connected Service bindings, and selected authentication.
-Profile selections carry the strict V2 `SecretReferenceOverlay`; the daemon materializes those
-references through the launch secret owner rather than receiving GUI-decrypted profile values.
+runtime descriptor, project, Session preset, Connected Service bindings, and selected authentication.
+Preset selections carry the strict V2 `SecretReferenceOverlay`; the daemon materializes those
+references through the launch secret owner.
 Explicit Connected Account selections require a declared native credential destination and usable
 materialized credentials; unsupported selections fail before native discovery. Native-only and empty
 bindings continue to use native authentication without account materialization.
@@ -1427,7 +1440,7 @@ assistant continuation. Commands are also refreshed after a real prompt is accep
 reads await the same read-only activation barrier before the first prompt and after refresh.
 
 The existing dynamic-model cache owns stale-while-revalidate, in-flight sharing and exact-key
-subscriptions. Scope includes the machine, server, target, working directory, selected profile,
+subscriptions. Scope includes the machine, server, target, working directory, selected Session preset,
 connected-service selection and probe context. A successful observation retains its `observedAt`;
 failed attempts expose failure while retaining that data and timestamp. Successful empty lists are
 authoritative. Noncacheable results stay in memory, and disabled/closed detail consumers do not
@@ -1479,6 +1492,11 @@ it without rewriting generic account settings. Codex gives the current descripto
 then a valid predecessor scalar, then the account default; its variant and actual probe use that
 same decision. OpenCode uses its existing backend-mode resolver for both the probe variant and
 native discovery, selecting the managed server or declared ACP Session-controls owner consistently.
+
+In 0.3 development source, Codex app-server preflight reads the working directory's effective
+`model_reasoning_effort` for the applicable model. Native Session controls use the effort
+reported by the opened thread. Each model advertises its supported **Thinking** choices, and an
+explicit Happier selection takes precedence over the observed value.
 
 The shared runtime model publisher treats a complete Agent snapshot, including an empty list, as
 replacement membership. Canonical and legacy ACP metadata are observations of that same catalog;
@@ -1670,8 +1688,11 @@ preference, a daemon-started invocation, or malformed start-origin arguments kee
 their existing admission behavior.
 `sessionFlags` names the options an Agent's own `buildSessionOptions` reads, such
 as Pi's `--continue`. The terminal builds the command from the manifest, before
-any plugin runtime is loaded, and refuses an option that neither Happier nor this
-list knows.
+any plugin runtime is loaded. On the 0.3 development line, the bundled CLI
+argument grammar partitions native Claude Code options and Codex App Server
+configuration overrides from Happier controls and the first message. Native
+arguments travel with the local launch input. Agent manifests continue to
+declare the Session flags read by their own `buildSessionOptions` contribution.
 
 In the development daemon inventory, `installed` records an admitted native
 runtime or a runnable CLI established by the launch resolver. Optional version
@@ -1712,7 +1733,7 @@ is the current consumer.
 
 Background consumers run only probes explicitly declared safe for noninteractive
 checks. Spawn admission supplies the final child environment to the host-owned
-credential and command probes, after profile, Connected Service and Provider
+credential and command probes, after Session preset, Connected Service and Provider
 overlays and unsets. Neither that environment nor credential contents are passed
 to the plugin callback. A successfully authorized and materialized Provider
 binding uses its own credential transport rather than requiring native CLI login.
@@ -2049,7 +2070,7 @@ presence from `isBundledAgentId(...)` or borrow another Agent's configuration.
 
 `apps/ui/sources/agents/backendCatalog/getResolvedBackendCatalogEntries.ts` is the single
 owner of the selectable Agent/backend target rows every picker consumes (New Session, the
-in-session Agent picker, Profiles, Sub-Agents, the execution-run launcher, and the Voice
+in-session Agent picker, Session presets, Sub-Agents, the execution-run launcher, and the Voice
 Agent-catalog tools). It seeds from three sources:
 
 - **Bundled seed** — `getEnabledAgentIds(...)` over the closed `CANONICAL_AGENT_IDS` set.
@@ -2379,7 +2400,7 @@ therefore be ready while its native sign-in status remains unknown or signed out
 An explicit `required: true` keeps sign-in required. Omitting both requirement and
 login-support facts also retains that requirement. UI and CLI readers delegate
 this native decision to the same resolver.
-Explicit connected credentials, selected Profiles and Provider purposes keep their
+Explicit connected credentials, selected Session presets and Provider purposes keep their
 independent admission checks; an unread selection or refused Provider route stays
 unknown. A `cant_run` fit stays unsupported regardless of authentication.
 These are 0.3 development-source contracts, not loaded-runtime certification.
@@ -2396,7 +2417,7 @@ A failed projection read retains available descriptors and last-good facts for
 display, but marks inventory error/stale. In 0.3 development, New Session uses
 `resolveAgentSessionStartBlock` for its inventory eligibility decision: missing,
 checking, unknown and stale observations leave Start enabled. Only positively
-known Agent unavailability blocks it. The picker and compatible Profiles use the
+known Agent unavailability blocks it. The picker and compatible Session presets use the
 same decision, with sign-in checked against the launch's selected credential.
 An attempted launch still passes through daemon admission and reports its typed
 failure; an unanswered inventory check neither certifies readiness nor refuses it.
@@ -2415,6 +2436,13 @@ Connected Account satisfies sign-in only when that account, or a pool with that
 active account, is selected by the default. Other healthy accounts remain available
 for recovery without becoming the default. Detailed inventory and passive Home/Machine
 summaries share this projection; default changes do not require another CLI probe.
+
+In 0.3 development source, a bare terminal start reads the current purpose
+selection while the Home answers. On connection loss it can use the running
+daemon's last accepted selection for that Home, Account and sign-in. An accepted
+empty selection uses native authentication, and a Home refusal is reported.
+The selection carries no credential material. The launch still needs a native
+sign-in or a credential its existing owner can open.
 `useMachineAgents` evaluates Account health against the exact Machine's cached
 Connected Account declarations through `readConnectedAccountDescriptorProjection`,
 `mergeConnectedAccountDescriptorProjections` and `projectConnectedServiceRegistryEntries`.
@@ -3039,12 +3067,9 @@ Resolved MCP servers and skills have one carrier into Agents: the Session or Run
 open request. ACP reads MCP from that request for both `session/new` and native
 config preparation; its composer dependencies carry no second MCP binding.
 
-In 0.3 development, an ACP Agent launched locally under the Session's OS user
-can read a file outside the project when Home verifies that the present
-Session owner sent the foreground turn. Guest turns, workspace restrictions,
-separate execution identities, and requests without a proven owner turn keep
-their existing filesystem boundaries. Project reads and ACP write approvals
-follow their existing rules.
+In 0.3 development, an ACP Agent that works on the computer's own files reads
+and writes them itself, under its own permission rules. Happier offers the ACP
+file methods only when the workspace is a separate target.
 
 We do **not** runtime-probe ACP `loadSession` support in normal UI/CLI flows.
 
@@ -3158,7 +3183,7 @@ for that match; generic missing authentication remains distinct.
 
 Antigravity runs one runtime in 0.3 development: Google's `agy acp`. The plugin's
 `resolveAntigravityLaunch` (`packages/plugins/antigravity/src/agent/runtime/factory.ts`) is the
-single launch decision for create, resume and finite Runs, and for the sessionless ACP preflight
+single launch decision for create, resume and Runs, and for the sessionless ACP preflight
 (`ANTIGRAVITY_PREFLIGHT_SESSION_CONTROLS`), whose `prepareLaunchEnvironment` appends the same
 profile flags for a selected Connected Account and whose authentication reuses
 `selectAntigravityAuthentication`. Only a sign-in whose variables the host lists in
@@ -3173,7 +3198,7 @@ negotiated `agentInfo.version` is older than 1.5.16 (the first release binary co
 variable) or unknown; machine sign-in is refused below 1.5.1 (the 1.5.0 ACP server offers
 non-Gemini models only to allowlisted editors; an unknown version is admitted). Every agy floor
 (sessions 1.5.1, the 1.5.15 background-command change, connected accounts 1.5.16, `agy usage`
-1.5.22) lives in `packages/plugins/antigravity/src/agent/install/cliReleases.ts`. The refusal is the host-owned startup code `agent_cli_update_required`,
+1.5.22, restricted Runs 1.5.30) lives in `packages/plugins/antigravity/src/agent/install/cliReleases.ts`. The refusal is the host-owned startup code `agent_cli_update_required`,
 which the primary-session classifier reports as a `dependency_failure` issue whose preview is the
 Agent's message (minimum version and `agy update`). Without the variable an empty
 profile silently uses the machine keyring login, and a Windows refresh moves the profile token
@@ -3183,13 +3208,19 @@ later OAuth launch of that profile then fails authentication. The materializer w
 native token file `antigravity-cli/antigravity-oauth-token` through the codec shared with
 native-login import, keeping a newer native refresh of the same grant. Shared state links
 `antigravity-cli/{conversations,brain,annotations}`; `antigravity-cli/settings.json` (trusted
-workspaces) is copied. agy reports a failed turn as a terminal `⚠ <error>` assistant chunk
+workspaces) is copied. Read-only and no-tools Runs launch with per-Run native permission settings
+inside the selected profile. The settings retain the profile's deny and ask rules, and the opener
+removes the temporary settings when the Run closes or fails to open. Discarding an ephemeral
+helper also removes its entries from the profile's conversation index.
+
+agy reports a failed turn as a terminal `⚠ <error>` assistant chunk
 followed by `end_turn`, except an exhausted quota, which ends with the ACP stop reason `refusal`.
 The host gives `sessionUpdates.projectOutputDiagnostic` and `projectTerminalEvidence` the turn's
 native session id (`turn.providerSessionId`), and calls `projectTerminalEvidence` for every completed
 or refused prompt response, with `meta: null` when the response has no `_meta`.
-`agent/runtime/nativeFailures.ts` admits only the terminal chunk (quoted text and the CLI's plugin
-sign-in notice never fail a turn) or a `refusal`, and also reads the error agy recorded for the turn,
+`agent/runtime/nativeFailures.ts` recognizes the terminal chunk or a `refusal`. A terminal-looking
+line after assistant prose needs a `refusal` or the current turn's native error record. The CLI's
+plugin sign-in notice is informational. The classifier reads the native error record
 read-only from the conversation's native store (`agent/runtime/turnErrorRecord.ts`:
 `<profile>/antigravity-cli/conversations/<id>.db`, the last error step, type 17, after the latest
 user-input step, type 14, that no planner response, type 15, followed; other bookkeeping steps may
@@ -3202,7 +3233,7 @@ empty-prepaid-wallet message as `plan`. Verification (`VALIDATION_REQUIRED`, obs
 `Verification required`) and the Terms of Service block fail the turn as `authentication_required`;
 the connected-account classifier reports them as `validation` and `account_disabled`, and the
 recorded ErrorInfo `validation_url` or a link agy prints becomes the issue's `open_url` action. Any
-other chunk fails the turn as `unclassified_provider_error`. An upstream 404 (`NOT_FOUND (code
+other recognized failure chunk fails the turn as `unclassified_provider_error`. An upstream 404 (`NOT_FOUND (code
 404)`, one local sample) after the model had already written output in the turn (the SDK output
 projector's `turnText`), typically right after a mid-turn steer, additionally carries
 `details.turnFailureContinuation: true`: the host continues the turn once (see

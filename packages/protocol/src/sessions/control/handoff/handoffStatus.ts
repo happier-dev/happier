@@ -44,6 +44,7 @@ export const ClaudeHandoffTargetImportDiagnosticV1Schema = lazyZodSchema(() => z
 export type ClaudeHandoffTargetImportDiagnosticV1 = z.infer<typeof ClaudeHandoffTargetImportDiagnosticV1Schema>;
 
 export const SESSION_HANDOFF_SOURCE_EXPORT_FAILURE_CODE = 'source_export_failed' as const;
+export const SESSION_HANDOFF_TRANSFER_STARTED_BEFORE_UPDATE_CODE = 'handoff_transfer_started_before_update' as const;
 export const SESSION_HANDOFF_TARGET_IDENTITY_CONFLICT_CODE = 'target_identity_conflict' as const;
 
 export const SessionHandoffSourceExportFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({
@@ -67,6 +68,7 @@ export const SESSION_HANDOFF_PREPARE_TARGET_FAILURE_MESSAGE_MAX_LENGTH = 2_000;
 
 export const SessionHandoffPrepareTargetFailureCodeSchema = lazyZodSchema(() => z.enum([
   SESSION_HANDOFF_TARGET_IDENTITY_CONFLICT_CODE,
+  SESSION_HANDOFF_TRANSFER_STARTED_BEFORE_UPDATE_CODE,
   'agent_version_unsupported',
   'existing_session_state_unavailable',
   'existing_session_state_unsupported',

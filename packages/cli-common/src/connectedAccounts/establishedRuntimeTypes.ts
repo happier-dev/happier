@@ -71,6 +71,10 @@ export type ConnectedAccountQuotaRead<TQuota extends ConnectedAccountRuntimeQuot
 }>;
 
 type ConnectedAccountRecoveryCreditConsumeStatus = 'consumed' | 'already_consumed' | 'not_available' | 'nothing_to_reset';
+type ConnectedAccountRecoveryCreditConsumeResult = Readonly<{
+    status: ConnectedAccountRecoveryCreditConsumeStatus;
+    clearedProviderLimitIds?: readonly string[];
+}>;
 
 type ConnectedAccountRuntimeMaterializationOptions = Readonly<{
     signal?: AbortSignal;
@@ -87,7 +91,7 @@ export interface ConnectedAccountEstablishedRuntime<Context extends object, TQuo
     readonly recoveryCredits?: Readonly<{
         read(context: Context, options?: Readonly<{ signal?: AbortSignal; providerLimitIds?: readonly string[] }>): Promise<ConnectedAccountRecoveryCreditInventory>;
         consume(request: Readonly<{ idempotencyKey: string; providerCreditId?: string; providerLimitIds?: readonly string[] }>, context: Context,
-            options?: Readonly<{ signal?: AbortSignal }>): Promise<Readonly<{ status: ConnectedAccountRecoveryCreditConsumeStatus }>>;
+            options?: Readonly<{ signal?: AbortSignal }>): Promise<ConnectedAccountRecoveryCreditConsumeResult>;
     }>;
     enrichCredentialContext?(context: Context & Readonly<{ operation: Readonly<{ operationId: string; configurationRevision: string }>; stagedCredentials: ConnectedAccountCredentialStore }>, options?: Readonly<{ signal?: AbortSignal }>): Promise<ConnectedAccountHealthResult | Readonly<{ status: 'outcomeUnknown'; diagnostic: PluginDiagnosticData }>>;
     refresh(context: Context & Readonly<{ operation: Readonly<{ operationId: string; configurationRevision: string }>; stagedCredentials: ConnectedAccountCredentialStore }>, options?: Readonly<{ signal?: AbortSignal }>): Promise<ConnectedAccountHealthResult | Readonly<{ status: 'outcomeUnknown'; diagnostic: PluginDiagnosticData }>>;
@@ -111,7 +115,8 @@ export type ConnectedAccountRuntimeEstablishedOperation =
         kind: 'recoveryCredits.consume';
         request: Readonly<{ idempotencyKey: string; providerCreditId?: string; providerLimitIds?: readonly string[] }>;
         /** Private to the admitted host. Preserve the debit result after the operation stops waiting. */
-        onLateResult?: (status: ConnectedAccountRecoveryCreditConsumeStatus) => void;
+        onLateResult?: (status: ConnectedAccountRecoveryCreditConsumeStatus,
+            clearedProviderLimitIds?: ConnectedAccountRecoveryCreditConsumeResult['clearedProviderLimitIds']) => void;
     }>
     | Readonly<{
         kind: 'materialize'; request: ConnectedAccountMaterializationRequest;

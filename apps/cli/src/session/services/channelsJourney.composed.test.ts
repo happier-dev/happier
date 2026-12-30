@@ -1,5 +1,7 @@
 import { createCliChannelsJourney as journey } from './channelsJourney.composed.testkit';
 import { describe, expect, it, vi } from 'vitest';
+import { CanceledError } from 'axios';
+import { createDeferred } from '@/testkit/async/deferred';
 import { AccountEncryptionCurrentnessResponseSchema, materializeWorkflowAcceptedSnapshotV1, type WorkflowDefinitionV1, SessionSharedMetadataV1Schema, SessionOwnerMetadataV1Schema, createPlainSessionOwnerMetadataEnvelopeV1, V2SessionByIdResponseSchema } from '@happier-dev/protocol';
 import { ConversationObservationV1Schema, type ConversationObservationV1, ConversationDeliveryResolveInputV1Schema, ConversationDeliveryResolveResultV1Schema } from '@happier-dev/channels-protocol/v1';
 import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
@@ -77,6 +79,42 @@ function record(value: unknown): Record<string, unknown> {
 
 
 describe('registered Channels composed journeys through real CLI Session admission', { timeout: 60_000 }, () => {
+  it('cancels the inbound Session detail request with the plugin invocation', async () => {
+    const releaseResponse = createDeferred();
+    let holdResponse = false;
+    let lookupStarted = false;
+    let requestCancelled = false;
+    const fixture = await journey({ beforeSessionDetailResponse: async signal => {
+      if (!holdResponse) return;
+      lookupStarted = true;
+      await new Promise<void>((resolve, reject) => {
+        signal?.addEventListener?.('abort', () => {
+          requestCancelled = true;
+          reject(new CanceledError());
+        }, { once: true });
+        void releaseResponse.promise.then(resolve);
+      });
+    } });
+    let settled: Promise<unknown> | undefined;
+    try {
+      await fixture.poll();
+      holdResponse = true;
+      fixture.pending.push(observation('cancelled-detail', 'Check the Session', true));
+      const controller = new AbortController();
+      let outcome: unknown;
+      settled = fixture.pollWithSignal(controller.signal).then(result => { outcome = result; }, error => { outcome = error; });
+      await expect.poll(() => lookupStarted).toBe(true);
+      controller.abort();
+      await expect.poll(() => outcome).toMatchObject({ code: 'channels_ingress_cancelled' });
+      expect(requestCancelled).toBe(true);
+      expect(fixture.admissions).toEqual([]);
+    } finally {
+      releaseResponse.resolve();
+      await settled;
+      await fixture.dispose();
+    }
+  });
+
   it.each(['waiting at start', 'arriving during a turn'] as const)('delivers an isolated reply to each external thread %s', async timing => {
     const fixture = await journey({ allowedPrincipalIds: ['sender-1', 'sender-2'] });
     try {

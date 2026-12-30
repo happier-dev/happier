@@ -27,6 +27,7 @@ import { SignedRootActionExecuteRequestSchema } from '@/daemon/externalActions/s
 import { ensureLocalMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { createExternalMcpServer } from '@/mcp/createExternalMcpServer';
 import { writeStoredCredentialsForServerId } from '@/persistence';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { publishAccountActionSettings } from '@/testkit/accountActionSettings';
@@ -49,6 +50,11 @@ const finding = ReviewCommentV1Schema.parse({
   author: { kind: 'user', userId: accountId },
 });
 const splitFinding = splitReviewCommentV1(finding);
+const acceptedFinding = splitReviewCommentV1(ReviewCommentV1Schema.parse({
+  ...finding, runId: 'review-run', findingId: 'finding', reviewTriageStatus: 'accept', state: 'open',
+}));
+const storedAcceptedFinding = { v: 1, structural: acceptedFinding.structural,
+  sensitiveEnvelope: sealReviewCommentSensitiveEnvelopeV1({ ...acceptedFinding, mode: 'plain' }) };
 const storedFinding = { v: 1, structural: splitFinding.structural,
   sensitiveEnvelope: sealReviewCommentSensitiveEnvelopeV1({ ...splitFinding, mode: 'plain' }) };
 
@@ -76,11 +82,13 @@ async function withStandaloneReviewMcp(
 ) {
   const root = await mkdtemp(join(tmpdir(), 'happier-stdio-review-comments-'));
   const home = fastify();
+  const updates = await createRequesterCurrentnessSocketHarness();
   const client = new Client({
     name: 'review-comments-stdio-test',
     version: '1',
   });
   onTestFinished(async () => {
+    await updates.close();
     await home.close();
     resetActiveAccountSettingsSnapshotForTests();
     vi.unstubAllEnvs();
@@ -180,7 +188,7 @@ async function withStandaloneReviewMcp(
     if (raw === undefined && query.reviewId === reviewId && request.headers.authorization === `Bearer ${token}`) {
       // Without an Agent principal Home reads as the person who signed in, and only what that person may open.
       commentReads.push({ actor: 'signed-in person', sessionId: query.sessionId, reviewId });
-      return { items: [], cursor: null };
+      return { items: query.includeHistory === 'true' ? [storedAcceptedFinding] : [], cursor: null };
     }
     if (typeof raw !== 'string' || !installationPublicKey) {
       return reply
@@ -421,6 +429,33 @@ it('refuses a bound Session this Account cannot open before any Review read', as
       expect(readReviewRequests()).toBe(0);
     },
   );
+}, 60_000);
+
+it('returns a prompt for the accepted findings of one named Review without a Session', async () => {
+  await withStandaloneReviewMcp(null, async ({ callTool, commentReads }) => {
+    const prompt = await callTool('review_apply', { reviewId, destination: 'prompt' });
+    expect(prompt).toMatchObject({ isError: false, result: {
+      status: 'prepared', commentIds: [finding.id], prompt: expect.stringContaining(finding.finding!.title),
+    } });
+    expect(commentReads).toEqual([{ actor: 'signed-in person', sessionId: undefined, reviewId }]);
+    expect(await callTool('review_apply', { reviewId, sessionId: ownSessionId })).toMatchObject({ isError: true });
+    expect(await callTool('review_apply', {
+      reviewId: '2c1d9a34-6c1e-4d0b-8a55-0f6e1b7c9d22', destination: 'prompt',
+    })).toMatchObject({ isError: true });
+    expect(commentReads.filter(read => read.actor === 'signed-in person')).toEqual([
+      { actor: 'signed-in person', sessionId: undefined, reviewId },
+    ]);
+  });
+}, 60_000);
+
+it('keeps the startup Session for a named Review prompt after the primary target clears', async () => {
+  for (const startupSessionId of [ownSessionId, foreignSessionId]) {
+    await withStandaloneReviewMcp(startupSessionId, async ({ invoke, callTool, commentReads }) => {
+      expect(await invoke('session.target.primary.set', { sessionId: null })).toMatchObject({ isError: false });
+      await callTool('review_apply', { reviewId, destination: 'prompt' });
+      expect(commentReads.filter(read => read.actor === 'signed-in person')).toEqual([]);
+    });
+  }
 }, 60_000);
 
 it('reads the comments of a named Review as the signed-in person when no Session is bound', async () => {

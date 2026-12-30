@@ -15,6 +15,16 @@ vi.mock('@/auth/storage/deviceLocalStorage', () => ({
 }));
 
 vi.mock('./package/runnerArtifactAcquisitionSink', () => ({
+    createRunnerArtifactAcquisitionSink: async ({ artifactName }: { artifactName: string }) => {
+        const fileUri = `file:///runner-stage/${encodeURIComponent(artifactName)}`;
+        return {
+            custody: { kind: 'native_cache_file', fileUri },
+            writeBytes: async () => {},
+            close: async () => {},
+            source: async () => ({ kind: 'native', uri: fileUri }),
+            cleanup: async () => {},
+        };
+    },
     isRunnerArtifactAcquisitionCustodyHandle: (value: unknown) => Boolean(
         value && typeof value === 'object' && 'kind' in value,
     ),
@@ -40,6 +50,7 @@ import {
 } from './runnerCreatorLaunchCustody';
 import { createRunnerActivationKeyCustody, openRunnerActivationKeyCustody } from './runnerActivationKeyCustody';
 import { removeRunnerCreatorCustodyForAccount } from './runnerCreatorDraftRemoval';
+import { stageRunnerAttachments } from './stageRunnerAttachments';
 
 const scope = { serverId: 'home-a', accountId: 'account-a' } as const;
 const activationId = '00000000-0000-4000-8000-0000000000aa';
@@ -201,6 +212,37 @@ describe('Runner creator attachment launch custody', () => {
             attachmentMessageLocalId: 'attachment-message-a',
             firstTurnLocalId: 'first-turn-a',
             stagedFiles: [expect.objectContaining({ id: 'file-a' })],
+        });
+    });
+
+    it('reopens a reviewed attachment with its normalized display name after staging a padded filename', async () => {
+        const upload = {
+            attachmentMessageLocalId: 'attachment-message-a',
+            firstTurnLocalId: 'first-turn-a',
+            maxFileBytes: 1024,
+        };
+        await beginRunnerCreatorAttachmentStagingCustody({ scope, activationId, ...upload });
+        const staged = await stageRunnerAttachments([{
+            id: 'file-a', status: 'pending',
+            source: { kind: 'memory', bytes: new Uint8Array([1, 2, 3]), name: ' notes.txt ', mimeType: 'text/plain' },
+        }], {
+            maxFileBytes: upload.maxFileBytes,
+            onCustodyAcquired: (custodyFile) => recordRunnerCreatorStagingCustodyHandle({ scope, activationId, custodyFile }),
+            onStagedAttachment: ({ reviewedFile, custodyFile }) => recordRunnerCreatorStagedAttachmentCustody({
+                scope, activationId, reviewedFile, custodyFile,
+            }),
+        });
+
+        await writePreparedRunnerCreatorLaunchCustody({
+            scope, activationId,
+            preparedAuthoring: { ...preparedAuthoring, files: [...staged.reviewedFiles] },
+            attachmentUpload: { ...upload, files: staged.custodyFiles },
+        });
+        await expect(readPreparedRunnerCreatorLaunchCustody(scope, activationId)).resolves.toMatchObject({
+            files: [{ id: 'file-a', name: 'notes.txt', sizeBytes: 3 }],
+        });
+        await expect(readRunnerCreatorAttachmentUploadCustody(scope, activationId)).resolves.toMatchObject({
+            stagedFiles: [{ id: 'file-a', source: { kind: 'native', name: 'notes.txt', sizeBytes: 3 } }],
         });
     });
 

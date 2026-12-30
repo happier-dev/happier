@@ -124,6 +124,8 @@ describe('selectBrowserCopresence for a daemon-owned view', () => {
     it('shows daemon uncertainty until its owner publishes a fresh settled observation', () => {
         const select = (controllerState: NonNullable<Parameters<typeof selectBrowserCopresence>[0]['controllerState']>) => selectBrowserCopresence({ snapshot: null, controllerState, view });
         expect(select({ controller: 'human', controlEpoch: 1, interruptionSettling: true })).toEqual({ kind: 'stopping', controlEpoch: 1 });
+        expect(select({ controller: 'human', controlEpoch: 1, interruptionSettling: true, activeActionKind: 'click', activeTarget: { x: 0.5, y: 0.4, label: 'Sign in' } }))
+            .toEqual({ kind: 'stopping', controlEpoch: 1, activity: 'click', target: { x: 0.5, y: 0.4, label: 'Sign in' } });
         expect(select({ controller: 'human', controlEpoch: 1, uncertain: true })).toEqual({ kind: 'human', controlEpoch: 1, interruptedCompletion: 'unknown' });
         expect(select({ controller: 'human', controlEpoch: 1, uncertain: false })).toEqual({ kind: 'human', controlEpoch: 1, interruptedCompletion: null });
     });
@@ -159,7 +161,7 @@ describe('selectBrowserCopresence while a takeover settles', () => {
 
         service.recordHumanInput({ ...view, inputKind: 'takeover', occurredAtMs: 1_000 });
         // The owner still holds the interrupted click: nothing may claim human control yet.
-        expect(presence(true)).toEqual({ kind: 'stopping', controlEpoch: 1 });
+        expect(presence(true)).toEqual({ kind: 'stopping', controlEpoch: 1, activity: 'click', target: null });
 
         finish();
         await pending;

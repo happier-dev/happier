@@ -15,6 +15,7 @@ import {
   type StorageReasonV1,
 } from '@happier-dev/protocol/storage/storageV1';
 import type { MachineGuardActivityRowV1 } from '@happier-dev/protocol/machines/guard/activityV1';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { storageVerdictStartsTicked } from '@/sync/domains/machines/storage/storageVerdictSelection';
 import { isStorageTrashReceiptSettled, storageTrashReceiptBytes, type StorageTrashReceipt } from '@/sync/domains/machines/storage/trashReceipt';
 
@@ -327,14 +328,19 @@ export type ResourceProposalTrashReceipt =
 
 /** Missing manifests are not proof of deletion: only the Trash owner's settled Activity receipts are. */
 export function deriveResourceProposalTrashReceipt(result: PileApplyResultV1, entries: readonly TrashEntryV1[],
-  activity: readonly MachineGuardActivityRowV1[]): ResourceProposalTrashReceipt {
+  activity: readonly MachineGuardActivityRowV1[],
+  previous?: Extract<ResourceProposalTrashReceipt, { kind: 'ready' }>): ResourceProposalTrashReceipt {
   const ids = result.trashEntryIds ? new Set(result.trashEntryIds) : null;
-  const remaining = entries.filter(entry => entry.batchId === result.batchId && (!ids || ids.has(entry.entryId)));
+  const restoreOutcomes = { ...previous?.restoreOutcomes };
+  const emptyOutcomes = { ...previous?.emptyOutcomes };
+  const wasSettled = (entryId: string) =>
+    previous?.restoreOutcomes?.[entryId]?.status === 'restored' || previous?.emptyOutcomes?.[entryId]?.status === 'deleted';
+  const remaining = entries.filter(entry => entry.batchId === result.batchId && (!ids || ids.has(entry.entryId)) && !wasSettled(entry.entryId));
   const present = new Set(remaining.map(entry => entry.entryId));
   const movedCount = result.outcomes.filter(outcome => outcome.status === 'moved').length;
-  let deletedCount = ids ? Math.max(0, movedCount - ids.size) : 0;
-  let restoredCount = 0;
-  let freedBytes = result.freedBytes;
+  let deletedCount = previous?.deletedCount ?? (ids ? Math.max(0, movedCount - ids.size) : 0);
+  let restoredCount = previous?.restoredCount ?? 0;
+  let freedBytes = previous?.freedBytes ?? result.freedBytes;
   // trashStore owns these durable ids; Activity projects restored move receipts with undoneAt.
   if (ids !== null && ids.size > 0) {
     const emptiedById = new Map<string, MachineGuardActivityRowV1>();
@@ -348,15 +354,25 @@ export function deriveResourceProposalTrashReceipt(result: PileApplyResultV1, en
       }
     }
     for (const entryId of ids) {
-      if (present.has(entryId)) continue;
+      // An acknowledged effect outlives later inventory and Activity refreshes.
+      if (present.has(entryId) || wasSettled(entryId)) continue;
       const emptied = emptiedById.get(`${entryId}-trash_emptied`);
       const moved = movedById.get(`${entryId}-trash_moved`);
-      if (emptied && !moved) { deletedCount += 1; freedBytes += emptied.freedBytes!; }
-      else if (moved && !emptied) restoredCount += 1;
+      if (emptied && !moved) {
+        emptyOutcomes[entryId] = { entryId, status: 'deleted' };
+        deletedCount += 1;
+        freedBytes += emptied.freedBytes!;
+      } else if (moved && !emptied) {
+        restoreOutcomes[entryId] = { entryId, status: 'restored' };
+        restoredCount += 1;
+      }
     }
   }
-  return { kind: 'ready', remaining, deletedCount, restoredCount,
-    unknownCount: Math.max(0, movedCount - remaining.length - deletedCount - restoredCount), freedBytes };
+  return retainDeep(previous, { ...previous, kind: 'ready', remaining, deletedCount, restoredCount,
+    unknownCount: Math.max(0, movedCount - remaining.length - deletedCount - restoredCount), freedBytes,
+    ...(Object.keys(restoreOutcomes).length ? { restoreOutcomes } : {}),
+    ...(Object.keys(emptyOutcomes).length ? { emptyOutcomes } : {}),
+  });
 }
 
 export function resourceProposalDisplayWithTrashReceipt(result: PileApplyResultV1,

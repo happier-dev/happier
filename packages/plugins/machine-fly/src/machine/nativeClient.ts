@@ -38,7 +38,11 @@ export const FlyAppsResponseSchema = z.object({ total_apps: z.int().check(z.gte(
 })) }).check(z.refine(value => value.total_apps === value.apps.length));
 // Fly's official fly-go tokens.Tokens.FlapsHeader keeps FlyV1 macaroons intact.
 export const formatFlyAuthorization = (token: string): string => token.startsWith('FlyV1 ') ? token : `Bearer ${token}`;
-const discoveryInputSchema = z.strictObject({ organizationSlug: z.string().check(z.trim(), z.minLength(1)), appName: z.optional(z.string().check(z.trim(), z.minLength(1))) });
+const discoveryInputSchema = z.strictObject({
+  organizationSlug: z.string().check(z.trim(), z.minLength(1)),
+  appName: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  includeVolumes: z.optional(z.boolean()),
+});
 type Failure = Readonly<{ kind: 'unavailable' | 'unknown' | 'refused'; reason: 'authorization' | 'transport' | 'native-refusal' | 'native-error' | 'invalid-response' | 'cleanup-unconfirmed'; status?: number; nativeCause?: MachineProvisionerNativeCauseV1 }>;
 type HttpResult = Readonly<{ kind: 'ok'; value: unknown }> | Readonly<{ kind: 'absent'; nativeCause?: MachineProvisionerNativeCauseV1 }> | Failure;
 export type FlyInspection = Readonly<{
@@ -55,6 +59,7 @@ export type FlyCleanup = Readonly<{
   kind?: 'refused' | 'unknown' | 'pending'; nativeCause?: MachineProvisionerNativeCauseV1;
   /** The acquisition as the clean-up found it, for what still has to be observed. */
   operation?: FlyAcquireOperationV1;
+  resource?: FlyResourceV1;
 }>;
 export type FlyAcquireResult = Readonly<{ kind: 'bound'; resource: FlyResourceV1 }>
   | Readonly<{ kind: 'rejected'; reason: 'scope-mismatch' | 'launch-unavailable' | 'provider-unavailable' | 'credential_unavailable'; nativeCause?: MachineProvisionerNativeCauseV1 }>
@@ -143,7 +148,7 @@ export function createFlyNativeClient(token: string, request: typeof fetch = fet
   }
 
   async function options(input: FlyOptionsInput): Promise<FlyOptionsResult> {
-    const { organizationSlug, appName } = discoveryInputSchema.parse(input);
+    const { organizationSlug, appName, includeVolumes } = discoveryInputSchema.parse(input);
     const platform = await requestJson(FLY_GRAPHQL_API, 'POST', { query: PLATFORM_QUERY });
     if (platform.kind !== 'ok') return platform.kind === 'absent' ? invalid() : platform;
     const parsed = platformSchema.safeParse(platform.value);
@@ -151,8 +156,8 @@ export function createFlyNativeClient(token: string, request: typeof fetch = fet
     const apps = await listApps(organizationSlug);
     if (apps.kind !== 'available') return apps;
     let volumes: z.infer<typeof FlyVolumeSchema>[] = [];
-    if (appName) {
-      if (!apps.apps.some(app => app.name === appName)) return { kind: 'refused', reason: 'native-refusal' };
+    if (appName && !apps.apps.some(app => app.name === appName)) return { kind: 'refused', reason: 'native-refusal' };
+    if (appName && includeVolumes) {
       const native = await http(`${appPath(appName)}/volumes`);
       if (native.kind !== 'ok') return native.kind === 'absent' ? invalid() : native;
       const decoded = z.array(FlyVolumeSchema).safeParse(native.value);
@@ -169,7 +174,7 @@ export function createFlyNativeClient(token: string, request: typeof fetch = fet
       return { kind: 'rejected', reason: 'scope-mismatch' };
     }
     const current = await options({ organizationSlug: context.organizationSlug,
-      ...(launch.app.ownership === 'existing' ? { appName: launch.app.name } : {}) });
+      ...(launch.app.ownership === 'existing' ? { appName: launch.app.name, includeVolumes: launch.volume.kind === 'attach' } : {}) });
     if (current.kind !== 'available') return { kind: 'rejected', reason: readMachineProvisionerCredentialRefusal(current.status)
       ?? (current.kind === 'refused' ? 'launch-unavailable' : 'provider-unavailable'),
       ...(current.nativeCause ? { nativeCause: current.nativeCause } : {}) };
@@ -488,6 +493,11 @@ export function createFlyNativeClient(token: string, request: typeof fetch = fet
       if (deletion.kind !== 'ok' && deletion.kind !== 'absent') return cleanupFailure(unknown, deletion, deletion.reason, true);
     }
     const machine = await http(machinePath(resource));
+    // Keep the accepted delete handle through transient confirmation failures.
+    if (machine.kind === 'unavailable'
+      && (machine.reason === 'native-error' || machine.reason === 'transport' || machine.status === 429)) {
+      return { ...unknown, kind: 'pending' };
+    }
     const observed = machine.kind === 'ok' ? FlyMachineSchema.safeParse(machine.value) : undefined;
     if (machine.kind !== 'absent' && !(observed?.success && observed.data.id === resource.machineId && observed.data.state === 'destroyed')) {
       if (observed?.success && observed.data.id === resource.machineId) return { ...unknown, kind: 'pending' };
@@ -534,7 +544,8 @@ export function createFlyNativeClient(token: string, request: typeof fetch = fet
         if (candidates.length !== 1 || candidates[0].config.metadata?.['happier.request'] !== operation.requestId
           || !candidates[0].config.mounts.some(mount => mount.volume === operation.volume?.id)) return { ...unknown, reason: 'unqualified-recovery' };
         if (observeOnly) return { ...unknown, reason: 'machine-deletion-unconfirmed' };
-        return destroy({ app, machineId: candidates[0].id, volume: operation.volume });
+        const resource = { app, machineId: candidates[0].id, volume: operation.volume };
+        return { ...await destroy(resource), resource };
       }
     }
     return destroyAttachments({ app, ...(operation.volume ? { volume: operation.volume } : {}) }, observeOnly);

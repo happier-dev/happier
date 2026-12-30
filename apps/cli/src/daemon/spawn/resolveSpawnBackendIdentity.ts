@@ -5,7 +5,7 @@ import {
 } from '@happier-dev/protocol';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
-import { AgentExecutionTargetV1Schema, CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { AgentExecutionTargetV1Schema, CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, isCustomAcpAgentContributionIdentityV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import type { SessionAttachFilePayload } from '@/agent/runtime/sessionAttachPayload';
 import type { CatalogAgentId } from '@/agent/catalog/ids';
 import {
@@ -16,6 +16,7 @@ import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { SPAWN_SESSION_ERROR_CODES, projectSpawnValidationFailure, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import {
   resolveExistingSessionAttachContext,
+  type ExistingSessionAttachContext,
   type ExistingSessionAttachContextFailure,
 } from '../sessionEncryption/resolveExistingSessionAttachContext';
 import { resolveConcreteCompatBackendTargetRefs } from '@/session/backendTargets/resolveConcreteBackendTargetRefs';
@@ -50,6 +51,7 @@ export function mapExistingSessionAttachFailureToSpawnError(
         errorMessage: 'Existing session not found or access denied for resume.',
       };
     case 'fetchFailed':
+      if (failure.modeRefusal) return projectSpawnValidationFailure(failure.modeRefusal.code, failure.modeRefusal.message);
       return {
         type: 'error',
         errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED,
@@ -78,6 +80,10 @@ export function mapExistingSessionAttachFailureToSpawnError(
       return projectSpawnValidationFailure('resume_owner_metadata_unavailable', 'Owner session metadata is unavailable for resume.');
     case 'linkedResumeIdentityUnavailable':
       return projectSpawnValidationFailure('resume_linked_agent_identity_unavailable', 'Linked session Agent identity is unavailable for resume.');
+    case 'configuredAcpResumeDefinitionMissing':
+      return projectSpawnValidationFailure('configured_acp_resume_definition_missing', 'The original Custom ACP definition is missing from this Session.');
+    case 'configuredAcpResumeDefinitionConflict':
+      return projectSpawnValidationFailure('configured_acp_resume_definition_conflict', 'This Session names conflicting Custom ACP definitions.');
     case 'clientE2eeRequired':
       return {
         type: 'error',
@@ -97,6 +103,7 @@ type ResolveSpawnBackendIdentitySuccess = Readonly<{
   catalogAgentId: CatalogAgentId | null;
   ownerMetadata: SessionOwnerMetadataV1 | null;
   existingSessionWorkspacePath: string | null;
+  replacementContinuation?: ExistingSessionAttachContext['replacementContinuation'];
 }>;
 
 type ResolveSpawnBackendIdentityFailure = Readonly<{
@@ -126,10 +133,12 @@ async function resolveSpawnAgentRouting(identity: AgentExecutionTargetV1['identi
 export async function resolveSpawnBackendIdentity(params: Readonly<{
   existingSessionId: string;
   resume: string;
+  sessionEncryptionMode?: SpawnSessionOptions['sessionEncryptionMode'];
   observedRespawnVendorResumeId?: SpawnSessionOptions['observedRespawnVendorResumeId'];
   agentTarget: AgentExecutionTargetV1 | undefined;
   backendTarget: BackendTargetRefV2 | undefined;
   credentials: StoredCredentials | null;
+  admittedExistingSessionDetail?: Parameters<typeof resolveExistingSessionAttachContext>[0]['rawSession'];
   admittedPendingSessionAttach?: SpawnSessionOptions['admittedPendingSessionAttach'];
 }>): Promise<ResolveSpawnBackendIdentitySuccess | ResolveSpawnBackendIdentityFailure> {
   const normalizedExistingSessionId = params.existingSessionId.trim();
@@ -176,6 +185,7 @@ export async function resolveSpawnBackendIdentity(params: Readonly<{
   let sessionAttachPayload: SessionAttachFilePayload | null = null;
   let ownerMetadata: SessionOwnerMetadataV1 | null = null;
   let existingSessionWorkspacePath: string | null = null;
+  let replacementContinuation: ExistingSessionAttachContext['replacementContinuation'];
 
   if (normalizedExistingSessionId) {
     const effectiveCredentials = params.credentials ?? (await readStoredCredentials().catch(() => null));
@@ -188,6 +198,9 @@ export async function resolveSpawnBackendIdentity(params: Readonly<{
       token: tokenForFetch,
       sessionId: normalizedExistingSessionId,
       credentials: effectiveCredentials,
+      admittedE2ee: params.sessionEncryptionMode === 'e2ee',
+      ...(params.admittedExistingSessionDetail?.id === normalizedExistingSessionId
+        ? { rawSession: params.admittedExistingSessionDetail } : {}),
     });
 
     if (attachContext.ok === false) {
@@ -200,6 +213,7 @@ export async function resolveSpawnBackendIdentity(params: Readonly<{
 
     sessionAttachPayload = attachContext.attachPayload;
     ownerMetadata = attachContext.ownerMetadata ?? null;
+    replacementContinuation = attachContext.replacementContinuation;
     existingSessionWorkspacePath =
       attachContext.existingSessionWorkspacePath ?? null;
     if (!requestedAgentTarget && attachContext.backendTarget) {
@@ -216,13 +230,25 @@ export async function resolveSpawnBackendIdentity(params: Readonly<{
         }
       }
     }
+    const attachedVendorResumeId = readNonBlankOpaqueIdentifier(attachContext.vendorResumeId);
+    if (effectiveAgentTarget
+      && attachContext.backendTarget?.kind === 'configuredAcpBackend'
+      && attachedVendorResumeId
+      && (!effectiveResume || effectiveResume === attachedVendorResumeId)
+      && (!isCustomAcpAgentContributionIdentityV1(effectiveAgentTarget.identity)
+        || effectiveAgentTarget.definitionId !== attachContext.backendTarget.backendId)) {
+      return { ok: false, error: mapExistingSessionAttachFailureToSpawnError({
+        ok: false, reason: 'configuredAcpResumeDefinitionConflict',
+      }) };
+    }
+
     const linkedVendorResumeId = readNonBlankOpaqueIdentifier(attachContext.linkedVendorResumeId) ?? '';
     if (linkedVendorResumeId) {
       effectiveResume = linkedVendorResumeId;
     } else if (!effectiveResume) {
       const observed = params.observedRespawnVendorResumeId;
       const target = effectiveAgentTarget ?? effectiveBackendTargetV2;
-      effectiveResume = readNonBlankOpaqueIdentifier(attachContext.vendorResumeId)
+      effectiveResume = attachedVendorResumeId
         ?? (observed && target && observed.agentTargetKey === buildBackendTargetKeyV2(target)
           ? observed.value : '')
         ?? '';
@@ -266,5 +292,6 @@ export async function resolveSpawnBackendIdentity(params: Readonly<{
     catalogAgentId,
     ownerMetadata,
     existingSessionWorkspacePath,
+    ...(replacementContinuation ? { replacementContinuation } : {}),
   };
 }

@@ -5,10 +5,10 @@ import {
   type PluginUiTestkit,
 } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
-import { defineUiSurface } from '@happier-dev/plugin-ui';
+import { defineUiSurface, type PluginUiEphemeralSharedScope } from '@happier-dev/plugin-ui';
 import type { PluginUiTestkitHostHandlers } from '@happier-dev/plugin-sdk/testing';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import type { RenderSurface } from '@happier-dev/plugin-sdk/ui';
+import type { RenderSurface, SurfaceContext } from '@happier-dev/plugin-sdk/ui';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import en from '../i18n/en.json' with { type: 'json' };
@@ -29,6 +29,8 @@ export type MountedSeo = Readonly<{
     /** Report a measured width to the Collection stage the way the platform's layout pass does. */
     measure: (stageTestId: string, width: number, height?: number) => void;
     pressByName: (name: string) => Promise<void>;
+    /** Open the filter that belongs to a list: from its search field, or with the F key. Answers what the menu says. */
+    openFilter: (listTestId: string, way: 'press' | 'key') => Promise<string>;
   }>;
 
 /** Mount an SEO page through the real plugin-ui host boundary (theme, translation, presentation host). */
@@ -45,6 +47,8 @@ export async function mountSeoSurface(
   launchInput?: JsonValue,
   accountEncryptionMode?: 'plain' | 'e2ee',
   machineExecutionReady?: boolean,
+  target?: SurfaceContext['target'],
+  ephemeralSharedScope?: PluginUiEphemeralSharedScope,
 ): Promise<MountedSeo> {
   let fixture: PluginUiTestkit | undefined;
   await act(async () => {
@@ -54,10 +58,11 @@ export async function mountSeoSurface(
       surface,
       launchInput,
       surfaceContext: createSurfaceContextFixture({ colorScheme: 'light',
+        ...(target ? { target } : {}),
         ...(accountEncryptionMode ? { accountEncryptionMode } : {}),
         ...(machineExecutionReady === undefined ? {} : { machineExecutionReady }),
       }),
-      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true, ...(ephemeralSharedScope ? { ephemeralSharedScope } : {}) }),
       handlers: {
         // The App says a plugin's own code from the plugin's language file.
         presentActionFailure: async ({ failure }) => {
@@ -109,6 +114,15 @@ export async function mountSeoSurface(
       await act(async () => {
         await page.press(target);
       });
+    },
+    openFilter: async (listTestId, way) => {
+      if (way === 'press') {
+        const funnel = await page.getByRole('button', { name: 'Filter' });
+        await act(async () => { await page.press(funnel); });
+      } else await act(async () => {
+        byTestId(listTestId)!.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', code: 'KeyF', bubbles: true }));
+      });
+      return document.querySelector('[role="menu"], [role="dialog"]')?.textContent ?? '';
     },
   };
 }

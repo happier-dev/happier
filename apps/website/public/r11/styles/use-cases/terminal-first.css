@@ -1,0 +1,61 @@
+/* The darkroom (src/r11/scenes/stories/terminal-first). [data-at] is the step being read, [data-been~="n"] every step so far.
+   --dev is how far the picture has come up, on every print at once. */
+.ed--uc-terminal-first .st__stage { --s1: #6e86a8; --s2: #c9c3cf; --far: #6d7f99; --lit: #a9b5c4; --up: #8fa6b4; --house: #7f95a3; --roof: #33414f; --pave: #a9adb3; --road: #7b828c; --kerb: #c6c9cd; --bath: #f0d8d2; --dev: .34; --veil: 0; --hat: #f2c230; --zig: #c9402f; background: #6e86a8; }
+.ed--uc-terminal-first .st__stage[data-at="1"] { --dev: .4; }
+.ed--uc-terminal-first .st__stage[data-at="2"] { --s1: #44587c; --s2: #8d8ba5; --far: #455775; --lit: #ffd98a; --up: #5d7284; --house: #647987; --pave: #7f8794; --road: #5a626f; --kerb: #9aa1ab; --dev: .6; }
+.ed--uc-terminal-first .st__stage:is([data-at="3"], [data-at="4"]) { --s1: #2c3a5e; --s2: #5d6386; --far: #33425f; --lit: #ffd98a; --up: #ffd98a; --house: #566a78; --pave: #687080; --road: #49515e; --kerb: #828995; --dev: .7; }
+.ed--uc-terminal-first .st__stage[data-at="5"] { --s1: #0d142e; --s2: #2c3560; --far: #18213f; --lit: #ffd98a; --up: #2b3550; --house: #4a5d6c; --pave: #4b5264; --road: #343a49; --kerb: #626979; --dev: .7; --veil: .2; }
+.ed--uc-terminal-first .st__stage[data-at="6"] { --s1: #9fd0e6; --s2: #ffe6bd; --far: #9db4c2; --lit: #c9d6dc; --up: #b9d3dd; --house: #94aebb; --pave: #cbc6ba; --road: #a09d97; --kerb: #e2ded4; --dev: .7; }
+.ed--uc-terminal-first .st__stage[data-dark]:is([data-at="3"], [data-at="4"], [data-at="5"], [data-at="6"]) { --dev: 1; }
+:root[data-theme="dark"] .ed--uc-terminal-first .st__stage:is([data-at="0"], [data-at="1"]) { --s1: #55698a; --s2: #a39fae; --house: #6c8290; --pave: #8d929a; }
+.ed--uc-terminal-first .st__world * { transform-box: view-box; } .ed--uc-terminal-first .st__world :is(path, stop, circle) { transition: fill 1.2s, stop-color 1.2s; } .ed--uc-terminal-first #dk-print g { transition: opacity 1.4s; }
+.ed--uc-terminal-first .s-1 { stop-color: var(--s1); } .ed--uc-terminal-first .s-2 { stop-color: var(--s2); } .ed--uc-terminal-first .far { fill: var(--far); } .ed--uc-terminal-first .lit { fill: var(--lit); } .ed--uc-terminal-first .up { fill: var(--up); }
+.ed--uc-terminal-first .night { fill: #0a0f2a; opacity: var(--veil); transition: opacity 1.2s; } .ed--uc-terminal-first .stars { fill: #fff; opacity: 0; transition: opacity 1s; } .ed--uc-terminal-first [data-at="5"] .stars { opacity: .8; }
+.ed--uc-terminal-first .sun { fill: #ffd977; opacity: 0; transform: translate(1780px, 420px); transition: transform 1.6s, opacity .8s; } .ed--uc-terminal-first [data-at="6"] .sun { opacity: 1; transform: translate(1780px, 250px); }
+.ed--uc-terminal-first .safe { fill: #e01224; opacity: .3; animation: dk-breathe 5s ease-in-out infinite alternate; } .ed--uc-terminal-first .beam { fill: #ffd9d2; opacity: .16; }
+.ed--uc-terminal-first .st__world text { font: 600 15px/1 var(--sans, sans-serif); fill: #3a0c10; } .ed--uc-terminal-first .st__world .hook text { fill: #e58a7c; } .ed--uc-terminal-first .st__world .on { fill: #20303a; } .ed--uc-terminal-first .st__world .sign { font-size: 30px; fill: #33414f; } .ed--uc-terminal-first .st__world .nr { font-size: 26px; fill: #33414f; } .ed--uc-terminal-first .st__world .phone text { fill: #f0c9bf; font-weight: 500; } .ed--uc-terminal-first .st__world .card text { font-size: 17px; }
+.ed--uc-terminal-first .cord, .ed--uc-terminal-first .line { fill: none; stroke: #f0c9bf; stroke-width: 3; opacity: .7; } .ed--uc-terminal-first .line { stroke: #2a3644; opacity: .8; }
+/* Who is where */
+.ed--uc-terminal-first .who { transition: transform .9s cubic-bezier(.4, 0, .2, 1), opacity .4s; }
+.ed--uc-terminal-first .wei--in { transform: translate(420px, 560px); } .ed--uc-terminal-first [data-at="2"] .wei--in { transform: translate(250px, 560px); opacity: 0; } .ed--uc-terminal-first [data-at="4"] .wei--in { transform: translate(420px, 560px); } .ed--uc-terminal-first :is([data-at="5"], [data-at="6"]) .wei--in { opacity: 0; transform: translate(250px, 560px); }
+.ed--uc-terminal-first .help { opacity: 0; transform: translate(860px, 560px); } .ed--uc-terminal-first [data-been~="1"] .help { opacity: 1; transform: translate(588px, 560px); } .ed--uc-terminal-first [data-at="2"] .help { transform: translate(430px, 560px); } .ed--uc-terminal-first [data-at="4"] .help { transform: translate(588px, 560px); animation: dk-lift .64s .5s 6 ease-in-out alternate; }
+.ed--uc-terminal-first .help .ao-r__a--2 { transform-origin: 73px 72px; } .ed--uc-terminal-first :is([data-at="1"], [data-at="2"]) .help .ao-r__a--2 { animation: dk-stir 1.2s ease-in-out infinite alternate; }
+.ed--uc-terminal-first .wei--out { opacity: 0; transform: translate(1290px, 712px); } .ed--uc-terminal-first [data-at="2"] .wei--out { opacity: 1; transform: translate(1530px, 712px); } .ed--uc-terminal-first [data-at="6"] .wei--out { opacity: 1; transform: translate(992px, 712px); }
+/* The tray, and what comes up in it */
+.ed--uc-terminal-first .wet { transition: opacity .3s; } .ed--uc-terminal-first [data-been~="4"] .wet { opacity: 0; } .ed--uc-terminal-first .ripple { fill: none; stroke: #fff; stroke-width: 3; stroke-linecap: round; opacity: .5; animation: dk-drift 2.4s ease-in-out infinite alternate; }
+.ed--uc-terminal-first [data-at="0"] .wet use { animation: dk-up 3.4s .4s ease-out backwards; }
+/* 2: the bus stop */
+.ed--uc-terminal-first .rain { opacity: 0; transition: opacity .8s; } .ed--uc-terminal-first [data-at="2"] .rain { opacity: 1; animation: dk-rain .8s linear infinite; }
+.ed--uc-terminal-first .bus { transform: translate(2700px, 812px); opacity: 0; } .ed--uc-terminal-first [data-at="2"] .bus { opacity: 1; transform: translate(1742px, 812px); animation: dk-bus 2.6s 3s cubic-bezier(.2, .7, .3, 1) backwards; }
+.ed--uc-terminal-first .phone { opacity: 0; transform: translate(1716px, 460px); transition: opacity .3s; } .ed--uc-terminal-first [data-at="2"] .phone { opacity: 1; transform-origin: 1716px 570px; animation: dk-pop .5s .8s cubic-bezier(.3, 1.4, .5, 1) backwards; }
+/* 4: the card and the twelve */
+.ed--uc-terminal-first .card { opacity: 0; } .ed--uc-terminal-first [data-been~="4"] .card { opacity: 1; } .ed--uc-terminal-first [data-at="4"] .card { transform-origin: 715px 422px; animation: dk-pin .5s .2s cubic-bezier(.3, 1.6, .5, 1) backwards; }
+.ed--uc-terminal-first .hang { opacity: 0; } .ed--uc-terminal-first [data-been~="4"] .hang { opacity: 1; } .ed--uc-terminal-first [data-at="4"] .hang { animation: dk-hang .5s calc(.7s + var(--d)) cubic-bezier(.3, 1.4, .5, 1) backwards; }
+/* 5: one key, one hatch */
+.ed--uc-terminal-first .thief { opacity: 0; transform: translate(930px, 712px); transition: opacity .4s; } .ed--uc-terminal-first [data-at="5"] .thief { opacity: 1; transform: translate(1078px, 712px); animation: dk-try 3s .2s ease-in-out backwards; }
+.ed--uc-terminal-first .flap { transform-origin: 1150px 508px; transition: transform .4s; } .ed--uc-terminal-first [data-at="5"] .flap { transform: scaleY(.12); transition-delay: 3s; }
+.ed--uc-terminal-first .line { opacity: 0; transition: opacity .5s; } .ed--uc-terminal-first [data-been~="5"] .line { opacity: .8; } .ed--uc-terminal-first .ride { opacity: 0; } .ed--uc-terminal-first [data-been~="5"] .ride { opacity: 1; } .ed--uc-terminal-first .ride--1 { transform: translate(1942px, 478px); } .ed--uc-terminal-first .ride--2 { transform: translate(2034px, 478px); } .ed--uc-terminal-first .ride--3 { transform: translate(1988px, 548px); }
+.ed--uc-terminal-first [data-at="5"] .ride { animation: dk-ride 1.7s 3.3s ease-in-out backwards; } .ed--uc-terminal-first [data-at="5"] .ride--2 { animation-delay: 3.8s; } .ed--uc-terminal-first [data-at="5"] .ride--3 { animation-delay: 4.3s; }
+.ed--uc-terminal-first .pane { fill: #9fb2bc; } .ed--uc-terminal-first :is([data-at="4"], [data-at="5"]) .pane { fill: #ffe3a8; } .ed--uc-terminal-first .bulb { fill: #7b8794; } .ed--uc-terminal-first .halo { opacity: 0; transition: opacity .4s; } .ed--uc-terminal-first [data-been~="5"] .bulb { fill: #3fbf6f; } .ed--uc-terminal-first [data-at="5"] .bulb { animation: dk-lamp 5.9s step-end; } .ed--uc-terminal-first [data-at="5"] .halo { opacity: 1; animation: dk-in .3s 5.8s backwards; }
+/* 6: the morning */
+.ed--uc-terminal-first .moose { opacity: 0; transform: translate(1900px, 716px); transition: transform 1.8s .3s ease-out, opacity .4s; } .ed--uc-terminal-first [data-at="6"] .moose { opacity: 1; transform: translate(1560px, 716px); }
+/* Words and presses */
+.ed--uc-terminal-first .q { opacity: 0; } .ed--uc-terminal-first [data-at="0"] .q--hat, .ed--uc-terminal-first [data-at="1"] .q--same2, .ed--uc-terminal-first [data-at="3"] .q--moose, .ed--uc-terminal-first [data-at="4"] .q--card, .ed--uc-terminal-first [data-at="5"] .q--yes, .ed--uc-terminal-first [data-at="6"] .q--there { opacity: 1; animation: dk-in .3s 1s backwards; }
+.ed--uc-terminal-first [data-at="1"] .q--same, .ed--uc-terminal-first [data-at="3"] .q--back, .ed--uc-terminal-first [data-at="5"] .q--no { animation: dk-say 2s .4s backwards; } .ed--uc-terminal-first [data-at="1"] .q--same2 { animation-delay: 2.6s; } .ed--uc-terminal-first [data-at="3"] .q--moose { animation-delay: 2.6s; } .ed--uc-terminal-first [data-at="5"] .q--no { animation-delay: .9s; animation-duration: 1.5s; } .ed--uc-terminal-first [data-at="5"] .q--yes { animation-delay: 3.1s; } .ed--uc-terminal-first [data-at="6"] .q--there { animation-delay: 2.2s; }
+.ed--uc-terminal-first [data-at="2"] .note { opacity: 1; visibility: visible; pointer-events: auto; transition-delay: 1.2s; } .ed--uc-terminal-first .note { display: grid; gap: 2px; padding: 9px 14px 10px; background: #fff6d8; } .ed--uc-terminal-first .note b { font-weight: 500; } .ed--uc-terminal-first .note span { display: flex; gap: 4px; margin: 3px 0 0 -8px; } .ed--uc-terminal-first .note i { padding: 3px 10px 4px; border-radius: 9px; font-size: 14px; font-style: normal; color: #6c6250; } .ed--uc-terminal-first .note[aria-pressed="false"] .note__y { background: #17683f; color: #fff; } .ed--uc-terminal-first .note[aria-pressed="true"] .note__n { background: #4a4336; color: #fff; }
+@media (max-width: 999px) { .ed--uc-terminal-first [data-at="5"] :is(.shop, .ride) { translate: -470px 0; } .ed--uc-terminal-first [data-at="5"] :is(.stop, .line) { opacity: 0; } }
+@keyframes dk-in { from { opacity: 0; } }
+@keyframes dk-say { 0% { opacity: 0; } 14%, 86% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes dk-breathe { to { opacity: .36; } }
+@keyframes dk-up { from { --dev: 0; opacity: .7; } }
+@keyframes dk-drift { to { transform: translateX(14px); } }
+@keyframes dk-rain { to { transform: translate(-24px, 84px); } }
+@keyframes dk-stir { to { transform: rotate(-26deg); } }
+@keyframes dk-lift { to { transform: translate(588px, 552px); } }
+@keyframes dk-bus { from { transform: translate(2700px, 812px); } }
+@keyframes dk-pop { from { opacity: 0; transform: translate(1716px, 460px) scale(.1); } }
+@keyframes dk-pin { from { opacity: 0; transform: rotate(-10deg) translateY(-24px); } }
+@keyframes dk-hang { from { opacity: 0; transform: translateY(46px) rotate(9deg); } }
+@keyframes dk-try { from { transform: translate(900px, 712px); } 25%, 60% { transform: translate(948px, 712px); } }
+@keyframes dk-ride { from { opacity: 0; transform: translate(1190px, 470px); } 8% { opacity: 1; } 80% { transform: translate(1880px, 478px); } }
+@keyframes dk-lamp { 0% { fill: #d8483b; } 99% { fill: #d8483b; } }

@@ -7,7 +7,7 @@ import { lazyDefinition, lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { AutomationObservationOnlyIntentV1Schema } from './automationEventSetupResultV1.js';
 import { AutomationOverlapPolicyV1Schema } from './automationTriggerDefinition.js';
-import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js";
+import { asProtocolZod, projectZodProtocolSchema } from "../plugins/actions/internalProtocolZodAdapter.js";
 
 import { ACTION_ID_FAMILIES_V1 } from '../actions/actionIds.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
@@ -474,16 +474,23 @@ export type AutomationConversationTargetVerifyInputV1 = z.infer<
   typeof AutomationConversationTargetVerifyInputV1Schema
 >;
 
+const automationConversationTargetNotVerifiedV1 = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('notVerified'),
+  reason: z.enum([
+    'notFound',
+    'resultDeliveryUnsupported',
+    'scopedTriggerIdentityMismatch',
+    'encryptedKeptStartUnsupported',
+  ]),
+}));
+
+export const AutomationConversationTargetNotVerifiedV1ProtocolSchema = projectZodProtocolSchema(
+  automationConversationTargetNotVerifiedV1,
+);
+
 export const AutomationConversationTargetVerifyResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('verified') }),
-  z.strictObject({
-    kind: z.literal('notVerified'),
-    reason: z.enum([
-      'notFound',
-      'resultDeliveryUnsupported',
-      'scopedTriggerIdentityMismatch',
-    ]),
-  }),
+  automationConversationTargetNotVerifiedV1,
 ]));
 export type AutomationConversationTargetVerifyResultV1 = z.infer<
   typeof AutomationConversationTargetVerifyResultV1Schema

@@ -18,6 +18,8 @@ import { TEAM_SETUP_RUN_ACTION_ID_V1, TeamSetupBatchInputV1Schema } from '@happi
 import { presentActionApproval, readActionApprovalSubject, readApprovalPreviewSummary, readGatewayApprovalMachine, type ApprovalSummaryInput } from './actionApprovalPresentation';
 import { readSettledSessionTeamApproval, type SettledSessionTeamApproval } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { useApprovalPrincipalName } from './approvalPrincipalReading';
+import { isMachineAccessApproval } from './machineAccessApproval';
+import { useMachineAccessApprovalNames } from './useMachineAccessApprovalNames';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useApprovalHomeLayoutItemReading, useApprovalReferenceReading, useApprovalTeamCredentialResource } from './approvalReferenceReading';
 import { TEAM_CREDENTIAL_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/teams/credentials/actionIdsV1';
@@ -35,9 +37,14 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { useMachinesDoor } from '@/components/machines/page/machinesDoor';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
+import { ReservedShape } from '@/components/ui/lists/ReservedShape';
+import { useWorkflowRunSignInPurposes } from '@/components/workflows/run/useWorkflowRunSignInPurposes';
+import { isRequesterAppWorkflowStartV1 } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
+import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { useMachineListForServer, useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { useTeamsDirectory } from '@/hooks/teams/useTeamsDirectory';
+import { credentialShareApprovalLabel } from '@/sync/domains/teams/teamCredentialSharerPresentation';
 import { t } from '@/text';
 import { builtInApprovalProfileTitle } from '@/components/approvals/builtInApprovalProfileTitle';
 
@@ -71,11 +78,16 @@ export const ApprovalPreviewSummary = React.memo(function ApprovalPreviewSummary
         return <HomeLayoutGroupPreview {...props} request={request} widgetIds={layoutEffect.widgetIds} />;
     }
     if (request?.actionId === 'scm.diffSummary.result.clear') return <NamedApprovalPreview {...props} request={request} />;
+    if (request && isMachineAccessApproval(request.actionId)) return <MachineAccessPreview {...props} request={request} />;
     const profileName = request?.status === 'open' && request.approval?.profile?.status === 'available'
         ? builtInApprovalProfileTitle(request.approval.profile.requestedId)
         : null;
     const profileLine = profileName ? `${t('workflows.triggers.guided.profile.title')} · ${profileName}` : null;
     if (request && destination) return <NamedApprovalPreview {...props} request={request} destination={destination} profileLine={profileLine} />;
+    if (request?.executionOriginV1 && isRequesterAppWorkflowStartV1({ ...request, preview: props.preview })
+        && readRecord(readRecord(props.preview).requesterCredentialDisclosure).effectiveAccessClass === 'restricted') {
+        return <RequesterWorkflowStartPreview {...props} request={request} profileLine={profileLine} />;
+    }
     return <ApprovalPreviewText summary={summary && profileLine ? `${summary}\n${profileLine}` : summary ?? profileLine} />;
 });
 
@@ -108,7 +120,7 @@ function SpawnTeamCredentialSources(props: Readonly<{ preview: unknown }>) {
     usePreferredLanguage();
     return readTeamCredentialApprovalSources(props.preview).map(source => (
         <AttentionBanner key={source.resourceId} testID={`approvals.preview.team-credential-source:${source.resourceId}`} tone="neutral"
-            title={t('actionConfirmations.spawnTeamCredentialSource', { team: source.teamName, account: source.accountName })} />
+            title={credentialShareApprovalLabel(source)} />
     ));
 }
 
@@ -258,6 +270,32 @@ function MachineAdminAccessPreview(props: Readonly<{ request?: ApprovalSummaryIn
     );
 }
 
+/**
+ * A Workflow an Agent asked for on somebody else's Restricted computer: what goes along, in the one sentence the start form
+ * uses. The names arrive after the card, so their lines are held from the start and stay held: Approve never moves up or down
+ * for them, and a read that fails leaves the sentence without names.
+ */
+function RequesterWorkflowStartPreview(props: Readonly<{ preview: unknown; request: ApprovalSummaryInput; serverId?: string | null; profileLine: string | null }>) {
+    usePreferredLanguage();
+    const { request, preview, profileLine } = props;
+    // The names are of a start still to come. Answering keeps the ones the person read.
+    const [asked] = React.useState(request.status === 'open');
+    const start = React.useMemo(() => {
+        const target = request.executionOriginV1?.target;
+        const input = asked && target?.kind === 'machine' ? WorkflowRunStartRequestV1Schema.safeParse(request.actionArgs).data : undefined;
+        return input && target?.kind === 'machine' ? { request: input, machineId: target.machineId, directory: target.project?.directory } : null;
+    }, [asked, request]);
+    const names = useWorkflowRunSignInPurposes(props.serverId, start);
+    const heldHeight = React.useRef(0);
+    const say = (signInPurposes?: readonly string[]) => <ApprovalPreviewText summary={[
+        readApprovalPreviewSummary(preview, { ...request, signInPurposes }), profileLine].filter(Boolean).join('\n') || null} />;
+    if (!start) return say();
+    return names ? <View style={{ minHeight: heldHeight.current }}>{say(names)}</View>
+        : <View onLayout={event => { heldHeight.current = event.nativeEvent.layout.height; }}>
+            <ReservedShape shape={say([t('capabilities.notice.openSkills'), t('capabilities.notice.openMcp'), t('capabilities.notice.prompts')])}>{say()}</ReservedShape>
+        </View>;
+}
+
 function NamedApprovalPreview(props: Readonly<{ preview: unknown; request: ApprovalSummaryInput; serverId?: string | null;
     destination?: ReturnType<typeof readGatewayApprovalMachine>; profileLine?: string | null }>) {
     const reference = readActionApprovalSubject(props.request);
@@ -267,6 +305,11 @@ function NamedApprovalPreview(props: Readonly<{ preview: unknown; request: Appro
     const summary = readApprovalPreviewSummary(props.preview, props.request, subject, undefined,
         props.destination ? machine.text : null);
     return <ApprovalPreviewText summary={summary && props.profileLine ? `${summary}\n${props.profileLine}` : summary ?? props.profileLine ?? null} />;
+}
+
+function MachineAccessPreview(props: Readonly<{ preview: unknown; request: ApprovalSummaryInput; serverId?: string | null }>) {
+    const machineAccessNames = useMachineAccessApprovalNames(props.request, props.serverId ?? null);
+    return <ApprovalPreviewText summary={readApprovalPreviewSummary(props.preview, { ...props.request, machineAccessNames })} />;
 }
 
 function SettledSessionTeamPreview(props: Readonly<{ request: ApprovalSummaryInput; approval: SettledSessionTeamApproval; serverId: string | null }>) {
@@ -295,7 +338,7 @@ export function ApprovalPreviewSummaryRenderScope(props: Readonly<{ render: Appr
     return <ApprovalPreviewSummaryRenderContext.Provider value={props.render}>{props.children}</ApprovalPreviewSummaryRenderContext.Provider>;
 }
 
-function ApprovalPreviewText(props: Readonly<{ summary: string | null }>) {
+export function ApprovalPreviewText(props: Readonly<{ summary: string | null }>) {
     const render = React.useContext(ApprovalPreviewSummaryRenderContext);
     if (!props.summary) return null;
     if (render) return <>{render(props.summary)}</>;

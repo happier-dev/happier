@@ -3,6 +3,15 @@ import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions
 import type { SessionDraftAddressV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { isRecoveredHistoryTranscriptObservation } from '@happier-dev/session-core/messages';
 
+import { readAttachmentDraftSourceId } from '@/components/sessions/attachments/attachmentDraftModel';
+import {
+    flushAttachmentDraftsForKey,
+    getAttachmentDraftsSnapshotForKey,
+    loadAttachmentDraftsForKey,
+    retainAttachmentDraftsForKey,
+    settleAttachmentDraftsForKey,
+} from '@/components/sessions/attachments/attachmentDraftMemoryStore';
+import { resolveSessionAttachmentDraftScope, sessionAttachmentDraftKey } from '@/components/sessions/attachments/sessionAttachmentDraftStore';
 import { hasSessionMessageAtHome } from '@/sync/api/session/sessionMessageInvocationApi';
 import { clearLocalOutboundUserMessage, projectLocalOutboundUserMessage } from '@/sync/domains/messages/outgoingUserMessage';
 import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
@@ -12,7 +21,7 @@ import { Modal } from '@/modal';
 import { storage } from '@/sync/domains/state/storage';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 import type { StorageState } from '@/sync/store/types';
-import { clearSessionDraftCurrentnessLocal, flushSessionDraft, restoreSubmittedComposerDraft, subscribeSessionDraft, takeAbandonedSubmittedComposerDrafts } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { clearSessionDraftCurrentnessLocal, clearSessionMessagingDraftMutationAttempt, clearUndeliveredFirstMessage, flushSessionDraft, flushSessionDraftLocally, readSessionMessagingDraftMutationAttempt, restoreSubmittedComposerDraft, subscribeSessionDraft, takeAbandonedSubmittedComposerDrafts } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { sync } from '@/sync/sync';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -62,6 +71,36 @@ export function selectCanonicalOutboundHandoffForLocalId(
     return (pending?.discarded ?? []).some((message) => (
         message.source === 'server_pending' && message.localId === localId
     )) ? 'delivered' : 'absent';
+}
+
+/** An exact acceptance retires only the device-local sources sent under this identity. */
+export async function clearAcceptedSessionMessageDraftAttempt({ lifetime, sessionId, localId, recipient }: SentMessageAddress): Promise<void> {
+    if (recipient || !lifetime.isCurrent()) return;
+    const { scope } = lifetime;
+    clearUndeliveredFirstMessage({ scope, sessionId, acceptedLocalId: localId });
+    const attempt = readSessionMessagingDraftMutationAttempt({ scope, sessionId });
+    if (attempt?.localId !== localId) return;
+    if (!attempt.homePictures) {
+        clearSessionMessagingDraftMutationAttempt({ scope, sessionId, localId });
+        return;
+    }
+
+    const sourceIds = new Set(attempt.homePictures.sourceIds);
+    const key = sessionAttachmentDraftKey(resolveSessionAttachmentDraftScope({ ...scope, sessionId }));
+    const release = retainAttachmentDraftsForKey(key);
+    try {
+        await loadAttachmentDraftsForKey(key);
+        if (!lifetime.isCurrent()) return;
+        const submitted = getAttachmentDraftsSnapshotForKey(key)
+            .filter(draft => sourceIds.has(readAttachmentDraftSourceId(draft)));
+        settleAttachmentDraftsForKey(key, submitted);
+        await flushAttachmentDraftsForKey(key);
+        if (lifetime.isCurrent() && clearSessionMessagingDraftMutationAttempt({ scope, sessionId, localId })) {
+            await flushSessionDraftLocally({ scope, address: attempt.currentness.address });
+        }
+    } finally {
+        release();
+    }
 }
 
 /** Home can publish custody while the sender is still waiting for its reply. */
@@ -144,7 +183,10 @@ export function returnUnarrivedSend({ message, started, errorCode, clear, restor
 }>): void {
     const settle = (arrived: boolean) => {
         settleSentMessageRow(message, arrived);
-        if (arrived) clear(); else restore();
+        if (arrived) {
+            fireAndForget(clearAcceptedSessionMessageDraftAttempt(message), { tag: 'composer.clearAcceptedHomePictures' });
+            clear();
+        } else restore();
     };
     const outcomeUnknown = isActionOutcomeUnknownErrorCodeV1(errorCode);
     if (!started || errorCode && errorCode !== 'session_input_idempotency_conflict' && errorCode !== SERVER_UNREACHABLE_ERROR_CODE
@@ -159,7 +201,7 @@ export function returnUnarrivedSend({ message, started, errorCode, clear, restor
 }
 
 /** Messages this device still keeps from a page that closed between Send and handover. */
-export function useAbandonedSends(lifetime: ServerAccountScopeLifetime | null, address: SessionDraftAddressV2 | null, onSettled?: () => void): void {
+export function useAbandonedSends(lifetime: ServerAccountScopeLifetime | null, address: SessionDraftAddressV2 | null): void {
     React.useEffect(() => {
         if (!lifetime || (address?.kind !== 'session' && address?.kind !== 'run')) return undefined;
         const { scope } = lifetime;
@@ -169,7 +211,6 @@ export function useAbandonedSends(lifetime: ServerAccountScopeLifetime | null, a
                     ...(address.kind === 'run' ? { recipient: { kind: 'execution_run', runId: address.runId } } : {}) };
                 const settled = () => {
                     fireAndForget(flushSessionDraft({ scope, address }), { tag: 'composer.settleAbandonedSend' });
-                    onSettled?.();
                 };
                 returnUnarrivedSend({ message, started: true,
                     clear: () => { clearSessionDraftCurrentnessLocal({ scope, address, currentness }); settled(); },
@@ -178,5 +219,5 @@ export function useAbandonedSends(lifetime: ServerAccountScopeLifetime | null, a
         };
         settleAll();
         return subscribeSessionDraft(scope, address, settleAll);
-    }, [address, lifetime, onSettled]);
+    }, [address, lifetime]);
 }

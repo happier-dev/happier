@@ -1,12 +1,16 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { readFile } from 'node:fs/promises';
 import { MachineSetupEffectError, type MachineRecipeStepV1, type MachineSetupBackend, type MachineSetupStepObservationV1 } from './index.js';
 import type { MachineSetupNativeCommandResult } from './nativeBackend.js';
+import { isGitConfigProgramAvailable, isRunAsGlobalGitConfigCommand } from './nativeGitConfig.js';
 import { createNativePackageBackend } from './nativePackageBackend.js';
 import { applyNativeUpdateHold, observeNativeUpdateHold } from './nativeUpdateHolds.js';
 import { evaluateInputPredicate } from '@happier-dev/protocol/inputs';
+import { TAILSCALE_UP_TIMEOUT_MS } from '../tailscale/commandRunner.js';
+import { parseTailscaleStatusSnapshot } from '../tailscale/statusSnapshot.js';
 export { inspectAptLocks, mutateApt } from './nativePackageBackend.js';
 
-export type NativeRun = (executable: string, args: readonly string[], env?: Readonly<Record<string, string>>, inputBytes?: Uint8Array, discardOutput?: boolean) => Promise<MachineSetupNativeCommandResult>;
+export type NativeRun = (executable: string, args: readonly string[], env?: Readonly<Record<string, string>>, inputBytes?: Uint8Array, discardOutput?: boolean, signal?: AbortSignal) => Promise<MachineSetupNativeCommandResult>;
 export type LocalAccountFilesReader = Readonly<{
     readFile(path: '/etc/passwd' | '/etc/group' | '/etc/nsswitch.conf'): Promise<string>;
 }>;
@@ -131,6 +135,7 @@ export function createNativeSystemBackend(
     runAsDaemonUser?: NativeRun,
     platform: NodeJS.Platform = process.platform,
     localAccountFiles?: LocalAccountFilesReader | null,
+    signal?: AbortSignal,
 ): Pick<MachineSetupBackend, 'observe' | 'apply'> {
     const etcFiles = platform === 'linux' ? (localAccountFiles ?? null) : null;
     const packages = createNativePackageBackend(run, runAsDaemonUser);
@@ -302,7 +307,7 @@ export function createNativeSystemBackend(
         const enabled = fields.UnitFileState === 'enabled', running = fields.ActiveState === 'active';
         return observation(step, (step.enabled === undefined || enabled === step.enabled) && running === step.running ? 'satisfied' : 'drifted', { present: true, unit: step.unit, enabled, running, unitFileState: fields.UnitFileState, activeState: fields.ActiveState });
     };
-    const observe = async (step: MachineRecipeStepV1): Promise<MachineSetupStepObservationV1> => {
+    const observe = async (step: MachineRecipeStepV1, phase?: 'verify'): Promise<MachineSetupStepObservationV1> => {
         if (step.kind === 'user') return inspectUser(step);
         if (step.kind === 'group') return inspectGroup(step);
         if (step.kind === 'package') return packages.observe(step);
@@ -317,18 +322,45 @@ export function createNativeSystemBackend(
         }
         if (step.kind === 'command') {
             // Kernel verification is consumed by the composing native backend.
-            if ('kind' in step.check) return observation(step, 'unsupported', {}, 'required_fact_unavailable');
-            const result = await run(step.check.executable, step.check.args, locale);
-            if (result.errorCode === 'ENOENT') return unavailable(step, {
-                requiredFact: 'commandExecutable', executable: step.check.executable,
+            const check = step.check;
+            if ('kind' in check) return observation(step, 'unsupported', {}, 'required_fact_unavailable');
+            if (isRunAsGlobalGitConfigCommand(check) && !isGitConfigProgramAvailable()) return unavailable(step, {
+                requiredFact: 'commandExecutable', executable: 'git', missingPrograms: ['git'],
             });
-            if (result.code === 0 && step.check.stdoutJson !== undefined) {
-                let output: unknown;
-                try { output = JSON.parse(result.stdout); } catch { return unavailable(step, { exitCode: 0 }); }
-                const stdoutJsonMatched = evaluateInputPredicate(step.check.stdoutJson, output);
-                return observation(step, stdoutJsonMatched ? 'satisfied' : 'drifted', { exitCode: 0, stdoutJsonMatched });
+            const verifyTailscaleJoin = phase === 'verify' && step.executable === 'tailscale' && step.args[0] === 'up'
+                && check.executable === 'tailscale' && check.args.length === 2 && check.args[0] === 'status' && check.args[1] === '--json';
+            const inspectCommand = async (readSignal?: AbortSignal) => {
+                const result = await run(check.executable, check.args, locale, undefined, undefined, readSignal);
+                if (result.errorCode === 'ENOENT') return { observation: unavailable(step, {
+                    requiredFact: 'commandExecutable', executable: check.executable,
+                }) };
+                if (result.code === 0 && check.stdoutJson !== undefined) {
+                    let output: unknown;
+                    try { output = JSON.parse(result.stdout); } catch { return { observation: unavailable(step, { exitCode: 0 }) }; }
+                    const stdoutJsonMatched = evaluateInputPredicate(check.stdoutJson, output);
+                    return {
+                        observation: observation(step, stdoutJsonMatched ? 'satisfied' : 'drifted', { exitCode: 0, stdoutJsonMatched }),
+                        awaitingControl: verifyTailscaleJoin && !stdoutJsonMatched && parseTailscaleStatusSnapshot(output).running,
+                    };
+                }
+                return { observation: checked(step, result, check.unsatisfiedExitCodes) };
+            };
+            let current = await inspectCommand();
+            if (!current.awaitingControl) return current.observation;
+            // `tailscale up` waits for Running, while status reports the control
+            // connection separately. Give that confirmation the existing up budget.
+            const deadline = new AbortController();
+            const timer = setTimeout(() => deadline.abort(), TAILSCALE_UP_TIMEOUT_MS);
+            const confirmationSignal = signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal;
+            try {
+                do {
+                    await delay(1_000, undefined, { signal: confirmationSignal });
+                    current = await inspectCommand(confirmationSignal);
+                } while (current.awaitingControl);
+                return current.observation;
+            } finally {
+                clearTimeout(timer);
             }
-            return checked(step, result, step.check.unsatisfiedExitCodes);
         }
         return observation(step, 'unsupported', {}, 'required_fact_unavailable');
     };

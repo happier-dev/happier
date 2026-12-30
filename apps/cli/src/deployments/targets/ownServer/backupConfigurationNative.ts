@@ -59,7 +59,7 @@ export async function executeDeploymentBackupConfigurationNativeForHost(input: D
             ? await addDeploymentBackupRepositoryKeyV1({ environmentId: input.environment.environment.id, ...native,
                 successorAccess: native.successorAccess ?? (() => { throw new PluginError({ code: 'operation_unavailable', message: 'Backup re-key custody is unavailable' }); })() })
             : await testDeploymentBackupDestinationV1({ environmentId: input.environment.environment.id,
-                operationId, ...native, initializeIfMissing: input.intent === 'initializeAndSave' }),
+                operationId, ...native, destinationRef: input.configuration.destinationRef, initializeIfMissing: input.intent === 'initializeAndSave' }),
             ...(native.capacity ? { capacity: native.capacity } : {}) }));
     } finally { active = false; await rm(directory, { recursive: true, force: true }); }
 }

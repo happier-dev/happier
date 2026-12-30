@@ -17,15 +17,23 @@ import type { HappierPortableStyle } from '../presentation/portableTypes.js';
 import {
   resolveHappierButtonChrome,
   useHappierButtonMaterial,
+  type HappierButtonChromeSize,
 } from '../presentation/interaction/buttonChrome.js';
+import { HappierFieldBoxChevron } from '../presentation/form/FieldBox.js';
 import { HappierSpinner, iconMatchedSpinnerSize } from '../presentation/feedback/Spinner.js';
 import { HappierText } from '../presentation/text/Text.js';
 import { HAPPIER_ICON_BUTTON_SIZE, HAPPIER_ICON_BUTTON_WELL_SIZE, resolveHappierIconButtonChrome } from '../presentation/interaction/iconButtonChrome.js';
 import { useHappierMaterialColorResolver } from '../presentation/layout/Surface.js';
 import { PluginUiLeadingGlyphInkContext } from './Icon.js';
 
-/** A phone state's action fills its column; set by the shared state owner, never a public Button prop. */
+/** A phone state's action fills its column; set by the shared state owner and `PinnedLeadAction`, never a public Button prop. */
 export const PluginUiButtonFillContext = createContext(false);
+/** The one action of a phone's pinned row takes the room the controls beside it leave; a split's caret keeps its own size. */
+export function PinnedLeadAction({ children, fills = true }: Readonly<{ children: ReactNode; fills?: boolean }>): ReactElement {
+  return <PluginUiButtonFillContext.Provider value={fills}>{children}</PluginUiButtonFillContext.Provider>;
+}
+/** A split button that is still getting ready keeps its words; its caret carries the spinner. Never a public prop. */
+export const PluginUiBusyLabelContext = createContext(false);
 /**
  * A state's action in a container that never owns its page's primary (the host's `stateActions: 'quiet'`): a
  * primary Button there draws quiet. Set by the shared state owner around its action slots, never a public prop.
@@ -37,6 +45,8 @@ export const PluginUiQuietStateActionContext = createContext(false);
  * owner around its action slot, never a public prop.
  */
 export const PluginUiStateActionSizeContext = createContext<ButtonSize | null>(null);
+/** The actions at the foot of a phone's bottom sheet share its one height, whatever size they ask for. Set by the footer. */
+export const PluginUiPhoneSheetActionContext = createContext(false);
 import {
   type PluginUiFocusTarget,
   usePluginUiFocusTargetBindingInternal,
@@ -76,6 +86,8 @@ type ButtonCommonProps = Readonly<{
    */
   size?: ButtonSize;
   disabled?: boolean;
+  /** Accessible explanation and passive hover text for a disabled control. */
+  disabledReason?: string | undefined;
   /**
    * Declare the pending state for work this button did not start. An `onPress`
    * that returns a promise already drives it.
@@ -83,6 +95,10 @@ type ButtonCommonProps = Readonly<{
   busy?: boolean;
   /** Leading glyph. Sized and tinted by the caller. */
   icon?: ReactNode;
+  /** The press opens a choice: a caret after the label says so, as on a Menu's own trigger. */
+  opensChoice?: boolean;
+  /** `secondary` only: the open question of this view, outlined in the text's ink until it is answered. */
+  awaited?: boolean;
   /** The side this button shares with a Menu's caret in a split button (Fix | ⌄). */
   joinedEdge?: 'start' | 'end';
   /** The label stays on one line and ends in "…" where the row has no room (a phone's action band). */
@@ -129,10 +145,13 @@ export function Button({
   variant = 'primary',
   size = 'normal',
   disabled,
+  disabledReason,
   busy,
   icon,
   joinedEdge,
   singleLine,
+  opensChoice,
+  awaited,
   accessibilityLabel,
   focusTarget,
   testID,
@@ -150,7 +169,9 @@ export function Button({
   const focusBinding = usePluginUiFocusTargetBindingInternal(focusTarget);
   const quietState = useContext(PluginUiQuietStateActionContext);
   const stateActionSize = useContext(PluginUiStateActionSizeContext);
-  const face = useButtonFace(quietState && variant === 'primary' ? 'secondary' : variant, stateActionSize ?? size, disabled === true, joinedEdge);
+  const phoneSheetAction = useContext(PluginUiPhoneSheetActionContext);
+  const awaitedColor = usePluginTheme().colors.secondaryText;
+  const face = useButtonFace(quietState && variant === 'primary' ? 'secondary' : variant, phoneSheetAction ? 'sheet' : stateActionSize ?? size, disabled === true, joinedEdge);
 
   return (
     <HappierPressable
@@ -158,13 +179,16 @@ export function Button({
       testID={testID}
       accessibilityLabel={accessibleName}
       disabled={disabled}
+      disabledReason={disabledReason}
       busy={busy}
       onPress={onPress}
       controlRef={focusBinding}
-      style={face.style}
+      style={awaited !== true || variant !== 'secondary' ? face.style
+        : (state) => ({ ...face.style(state), borderWidth: AWAITED_BORDER_PX, borderColor: awaitedColor })}
     >
       {(state) => face.renderContent(state, {
         icon,
+        ...(opensChoice === true ? { opensChoice: { open: false } } : {}),
         ...(singleLine === true ? { singleLine: true } : {}),
         children: children ?? label,
         ...(testID ? { spinnerTestID: `${testID}-spinner` } : {}),
@@ -197,6 +221,8 @@ Button.happierPageOperation = (
   };
 };
 
+/** The outline of a view's open question (lab `11-3`), a hair stronger than a control's own edge. */
+const AWAITED_BORDER_PX = 1.5;
 /** A busy button's content keeps its box but is not drawn under the spinner. */
 const BUSY_HIDDEN_STYLE = Object.freeze({ opacity: 0 });
 /** The spinner over a busy button's content, centred in its box, taking no room in the row. */
@@ -211,7 +237,7 @@ const BUSY_SPINNER_OVERLAY_STYLE = Object.freeze({
  * (a `Popover` with `triggerAppearance="primary"`), so a primary that opens a choice is the same
  * button as one that acts — one face, never a second button style.
  */
-export function useButtonFace(variant: ButtonVariant, size: ButtonSize, disabled: boolean, joinedEdge?: 'start' | 'end') {
+export function useButtonFace(variant: ButtonVariant, size: HappierButtonChromeSize, disabled: boolean, joinedEdge?: 'start' | 'end') {
   const bindSurface = useThemeSurfaceBinder();
   const theme = usePluginTheme();
   const material = useHappierButtonMaterial(theme);
@@ -219,6 +245,7 @@ export function useButtonFace(variant: ButtonVariant, size: ButtonSize, disabled
   const palette = useOptionalHappierUiPalette(theme);
   const textEdge = useContext(HappierTextActionEdgeContext);
   const fill = useContext(PluginUiButtonFillContext);
+  const keepsBusyLabel = useContext(PluginUiBusyLabelContext);
   const { foreground } = resolveHappierButtonChrome({ theme, variant, disabled, focused: false, ...material });
   const labelColor = variant === 'destructive' ? theme.statusText?.danger ?? foreground : foreground;
   const style = (state: HappierPressableStyleState): HappierPortableStyle => {
@@ -255,9 +282,17 @@ export function useButtonFace(variant: ButtonVariant, size: ButtonSize, disabled
   };
   const renderContent = (
     state: HappierPressableStyleState,
-    content: Readonly<{ icon?: ReactNode; children: ReactNode; spinnerTestID?: string; singleLine?: boolean }>,
+    content: Readonly<{
+      icon?: ReactNode;
+      children: ReactNode;
+      spinnerTestID?: string;
+      singleLine?: boolean;
+      opensChoice?: Readonly<{ open: boolean }>;
+      keepContentWhileBusy?: boolean;
+    }>,
   ): ReactElement => {
     const surfaceState = resolveThemeSurfaceState('button', state);
+    const spinnerOver = state.busy && !keepsBusyLabel && !content.keepContentWhileBusy;
     const rootSurface = bindSurface({ surface: 'button', part: 'root', state: surfaceState });
     const labelSurface = bindSurface({ surface: 'button', part: 'label', state: surfaceState });
     const iconSurface = bindSurface({ surface: 'button', part: 'icon', state: surfaceState });
@@ -269,11 +304,11 @@ export function useButtonFace(variant: ButtonVariant, size: ButtonSize, disabled
         resizes under the pointer is the reason a second press lands somewhere else. Hidden, they stay named.
       */}
       {content.icon === undefined ? null : (
-        <View style={state.busy ? BUSY_HIDDEN_STYLE : undefined}>
+        <View style={spinnerOver ? BUSY_HIDDEN_STYLE : undefined}>
           <View {...{ dataSet: iconSurface.dataSet }} style={iconSurface.style}><PluginUiLeadingGlyphInkContext.Provider value={foreground}>{content.icon}</PluginUiLeadingGlyphInkContext.Provider></View>
         </View>
       )}
-      <View style={state.busy ? { opacity: 0, flexShrink: 1 } : { flexShrink: 1 }}>
+      <View style={spinnerOver ? { opacity: 0, flexShrink: 1 } : { flexShrink: 1 }}>
         {typeof content.children === 'string' || content.children === undefined ? (
           // One label for every labelled button, the host's inline actions included: the lab's `.btn`, whatever its size.
           <HappierText {...{ dataSet: labelSurface.dataSet }} variant="body" emphasis="semiBold" {...(content.singleLine === true ? { numberOfLines: 1 } : {})} style={[{ color: labelColor, textAlign: 'center' }, labelSurface.style]}>
@@ -281,7 +316,10 @@ export function useButtonFace(variant: ButtonVariant, size: ButtonSize, disabled
           </HappierText>
         ) : content.children}
       </View>
-      {state.busy ? (
+      {content.opensChoice === undefined ? null : <View style={spinnerOver ? BUSY_HIDDEN_STYLE : undefined}>
+        <HappierFieldBoxChevron open={content.opensChoice.open} color={theme.colors.secondaryText} size={12} />
+      </View>}
+      {spinnerOver ? (
         <View style={BUSY_SPINNER_OVERLAY_STYLE}
           {...(content.spinnerTestID === undefined ? {} : { testID: `${content.spinnerTestID}-overlay` })}>
           <HappierSpinner
@@ -348,6 +386,7 @@ IconButton.happierPageOperation = (
     testID: props.testID,
     disabled: props.disabled,
     pending: props.busy,
+    iconOnly: true,
     onPress: props.onPress,
   };
 };

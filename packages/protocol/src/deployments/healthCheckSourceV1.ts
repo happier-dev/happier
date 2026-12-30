@@ -4,7 +4,7 @@ import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { PluginJsonValueV2Schema } from '../plugins/contributions/publicTypes.js';
-import { AutomationEventSourceInstanceIdV1Schema } from '../automations/automationEventJsonBoundsV1.js';
+import { AutomationEventSourceInstanceIdV1Schema, AutomationSourceSelectorIdV1Schema } from '../automations/automationEventJsonBoundsV1.js';
 import { MachineTargetV1Schema } from '../machines/machineAccessV1.js';
 import { DeploymentIdentifierV1Schema as id } from './deploymentIdentifiersV1.js';
 import { EnvironmentHealthCheckSubjectV1Schema, HealthCheckSubjectV1Schema, type HealthCheckSubjectV1 } from './healthCheckSubjectV1.js';
@@ -391,10 +391,18 @@ export const HomeMonitorPlacementDefinitionV1Schema = lazyZodSchema(() =>
   homeMonitorDefinitionSchema(z.partial(HealthCheckHeartbeatConfigV1Schema, { webhookEndpointId: true })));
 export type HomeMonitorDefinitionV1 = z.infer<typeof HomeMonitorDefinitionV1Schema>;
 
+/** Identifies the Machine check independently of its editable probe settings. */
+export const HomeMonitorMachineOriginV1Schema = lazyZodSchema(() => z.strictObject({
+  sourceSelectorId: AutomationSourceSelectorIdV1Schema,
+  checkId: HealthCheckDefinitionV1Schema.shape.checkId,
+}));
+export type HomeMonitorMachineOriginV1 = z.infer<typeof HomeMonitorMachineOriginV1Schema>;
+
 /** The definition exposed by the private Automation detail, independent of worker progress. */
 export const HomeMonitorStoredDefinitionV1Schema = lazyZodSchema(() => z.object({
   v: z.literal(1),
   definition: HomeMonitorDefinitionV1Schema,
+  movedFrom: z.optional(HomeMonitorMachineOriginV1Schema),
   /** The Environment this check was added for, whose list and Health it belongs to. */
   subject: z.optional(HealthCheckSubjectV1Schema),
 }));

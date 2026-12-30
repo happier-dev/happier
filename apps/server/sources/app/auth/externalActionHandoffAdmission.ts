@@ -86,10 +86,14 @@ export function projectAdmittedExternalActionHandoffMachineFromRow(
     if (!hasAdmittedExternalActionHandoffScope(binding)) return null;
     const handoff = binding.handoffAdmission!;
     const isTarget = machineId === handoff.targetMachineId;
+    if (!isTarget && handoff.sourceCustodianAccountId !== undefined
+        && machine?.accountId !== handoff.sourceCustodianAccountId) return null;
+    if (isTarget && handoff.targetCustodianAccountId !== undefined
+        && machine?.accountId !== handoff.targetCustodianAccountId) return null;
     const installationId = machineId === handoff.sourceMachineId ? handoff.sourceInstallationId
         : isTarget ? handoff.targetInstallationId : null;
     const admission = installationId ? projectAdmittedExternalActionMachineFromRow(machine, binding, machineId, installationId, retained,
-        isTarget ? handoff.targetMachineRole : undefined) : null;
+        isTarget ? handoff.targetMachineRole : handoff.controllerMachineId ? 'manage' : undefined) : null;
     const admittedTeamIds = isTarget ? handoff.targetMachineTeamIds
         : machineId === binding.machineId ? binding.admittedMachineTeamIds : undefined;
     return admission && admittedTeamIds ? { ...admission, admittedTeamIds } : admission;

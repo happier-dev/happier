@@ -22,6 +22,7 @@ import type {
     DeferredStartupRegisteredStateMutationFactory,
     DeferredStartupStartOptions,
 } from './deferredStartupTypes';
+import type { StartupTiming } from './startupSpec';
 
 type DeferredStartupBootstrapDeps = Readonly<{
     initializeBackendApiContextFn?: typeof initializeBackendApiContext;
@@ -110,6 +111,17 @@ function awaitStartupAbortable<T>(
     });
 }
 
+function timeStartupStage<T>(timing: StartupTiming | undefined, id: string, run: () => Promise<T>): Promise<T> {
+    if (!timing?.enabled) return run();
+    const end = timing.startSpan(id);
+    try {
+        return run().finally(end);
+    } catch (error) {
+        end();
+        throw error;
+    }
+}
+
 export async function createDeferredStartupBootstrap(params: Readonly<{
     credentials: StoredCredentials;
     startedBy: 'terminal' | 'daemon';
@@ -148,7 +160,7 @@ export async function createDeferredStartupBootstrap(params: Readonly<{
      */
     initializeBackendApiContext?: DeferredStartupBackendApiContextInitializer;
     deps?: DeferredStartupBootstrapDeps;
-}>): Promise<DeferredStartupBootstrapResult> {
+}>, timing?: StartupTiming): Promise<DeferredStartupBootstrapResult> {
     const initializeBackendApiContextFn = params.initializeBackendApiContext
         ?? params.deps?.initializeBackendApiContextFn
         ?? initializeBackendApiContext;
@@ -211,7 +223,7 @@ export async function createDeferredStartupBootstrap(params: Readonly<{
         }
 
         try {
-            const initializedApiContext = await awaitStartupAbortable(
+            const initializedApiContext = await timeStartupStage(timing, 'initialize_backend_api_context', () => awaitStartupAbortable(
                 initializeBackendApiContextFn({
                     credentials: params.credentials,
                     machineMetadata: params.machineMetadata,
@@ -220,7 +232,7 @@ export async function createDeferredStartupBootstrap(params: Readonly<{
                     admittedMachineId: params.admittedMachineId,
                 }),
                 backgroundController.signal,
-            );
+            ));
             if (backgroundController.signal.aborted) {
                 return;
             }
@@ -246,7 +258,7 @@ export async function createDeferredStartupBootstrap(params: Readonly<{
             };
 
             const initializedSessionMetadata = params.createInitializedSessionMetadata(initializedApiContext.machineId);
-            const initializedSession = await awaitStartupAbortable(
+            const initializedSession = await timeStartupStage(timing, 'initialize_backend_run_session', () => awaitStartupAbortable(
                 initializeBackendRunSessionFn({
                     api: runtimeSessionApi,
                     credentials: params.credentials,
@@ -283,7 +295,7 @@ export async function createDeferredStartupBootstrap(params: Readonly<{
                     }
                     await initializedSession.session.close().catch(() => undefined);
                 },
-            );
+            ));
             reconnectionHandleRef.current = initializedSession.reconnectionHandle;
 
             if (backgroundController.signal.aborted) {

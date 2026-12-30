@@ -1,12 +1,47 @@
+import { EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { PROJECT_COMPUTE_EXEC_ACTION_ID_V1, PROJECT_PREPARE_ACTION_ID_V1, PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { installationXWingPublicKeyFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { callSocketRpc, raceSocketIoAckTimeout, type SocketRpcContent } from '@happier-dev/sync-client';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { SESSION_PENDING_NATIVE_ANSWER_READ_EVENT_V1, SESSION_PENDING_NATIVE_ANSWER_SETTLE_EVENT_V1,
+    type PendingNativeAnswerReadResultV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { sessionUpdateHandler } from '@/app/api/socket/sessionUpdateHandler';
+import { encryptWithDataKey, decryptWithDataKey } from '../../../../../cli/src/api/encryption';
+import { ProviderEnforcedPermissionHandler } from '../../../../../cli/src/agent/permissions/providerEnforced/handler';
+import type { AgentStateRequestStore } from '../../../../../cli/src/agent/permissions/agentStateRequestStore';
+import type { ApiSessionClient } from '../../../../../cli/src/api/session/sessionClient';
+import { createMutableApiSessionClientFixture } from '../../../../../cli/src/testkit/backends/sessionFixtures';
 import { Prisma } from '@prisma/client';
 import { createDeferred } from '@/testkit/createDeferred';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import axios, { AxiosHeaders } from 'axios';
+import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
+import { MANAGED_DELETE_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_REBUILD_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import type { ManagedMachineFullV1, ManagedMachineV1, RetainedManagedLaunchSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ManagedAdmissionOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import type { ManagedPolicyPurposeV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
+import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
+import { claimAutomationRun } from '@/app/automations/automationClaimService';
+import { transitionWorkflowRun } from '@/app/workflows/workflowRunService';
+import { serializeWorkflowStoredContentEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1 } from '@happier-dev/protocol';
+import { replaceManagedMachinePresetLaunchNameV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { readMachinePresetRecipientCensus } from './machinePresetService';
+import { createAutomation } from '@/app/automations/automationCrudService';
+import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
+import { createManagedMachineAcquisitionDriver, createManagedMachineControllerClient, type ManagedMachineAcquisitionDriverInput } from '../../../../../cli/src/machines/managed/acquire';
+import { createManagedPresetHydrator, openManagedPresetCarrier, type ManagedPresetContentCarrier } from '../../../../../cli/src/machines/managed/presetHydration';
+import { reconcileManagedIntent } from '../../../../../cli/src/machines/managed/managedIntentReconciler';
+import { createManagedProviderOperationAuthority } from '../../../../../cli/src/daemon/connectedServices/purposeBindings/managedProviderOperationAuthority';
+import { createConnectedAccountPurposeBindingOwner } from '../../../../../cli/src/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
+import { createConnectedAccountRequestAuthSubjectRegistry } from '../../../../../cli/src/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
+import { fixture as createProviderStandIn } from '../../../../../cli/src/plugins/runtime/invocation/actions/managedCustody.testkit';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
     MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64, encodeBase64, encodePlainMachineStoredContent,
-    API_TOKEN_FULL_GRANT_V1,
+    sealSessionDataKeyBundleV0, sealEncryptedDataKeyEnvelopeV1,
+    API_TOKEN_FULL_GRANT_V1, AutomationTriggerIdSchema,
     PluginManifestV2Schema, ManagedPolicyAdmissionInputV1Schema, ManagedPolicyAdmissionOutputV1Schema,
     ManagedResourceV1Schema, createManagedPolicyProofV1, createManagedPolicyCensusProofV1, encodeManagedPolicyProofV1, MANAGED_POLICY_PROOF_HEADER,
     ExternalActionExecutionAuthorizationV1Schema,
@@ -18,12 +53,12 @@ import { auth } from '@/app/auth/auth';
 import { db, getDbProviderFromEnv, initDbPostgres } from '@/storage/db';
 import { captureSqliteTransactionModes } from '@/testkit/observeSqliteRequests';
 import { inTx } from '@/storage/inTx';
-import { storeOpaquePresetLaunch } from './managedRows';
+import { readManagedLaunchReadableByHome, storeOpaquePresetLaunch } from './managedRows';
 import { holdSqliteWriteLock } from '@/testkit/sqliteWriteLock';
 import { setEligibleMachineAccessGrantInTx as setMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { createMachineTerminalTokenForTests } from '@/testkit/machineTerminal.testkit';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { admitManagedWakeOriginInTx, assertManagedWakeOriginCurrentInTx, prepareManagedFiniteActionWake, readCurrentManagedFiniteWakeCustodyInTx, readManagedWakeTargets, resolveManagedWakeTargetInTx } from './managedWake';
+import { admitManagedWakeOriginInTx, assertManagedWakeOriginCurrentInTx, prepareManagedFiniteActionWake, readCurrentManagedFiniteWakeCustodyInTx, readEventWakeOutcome, readManagedWakeTargets, resolveManagedWakeTargetInTx } from './managedWake';
 import { readManagedWakeTargetBindingsInTx } from './managedWakeBinding';
 import { projectManagedMachine } from './managedRows';
 import { createExternalActionDaemonDispatcher, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1,
@@ -38,7 +73,7 @@ import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/act
 import { MANAGED_FINITE_WAKE_RPC_METHOD, ManagedFiniteWakeRequestV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { ManagedConfigurationFactsV1Schema } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { ManagedIntentResultSchema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
-import { SOCKET_RPC_EVENTS, SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
+import { SOCKET_RPC_EVENTS, SessionActionRpcOriginV1Schema, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { getAccountSessionSocketRoom } from '@/app/api/socketRooms';
@@ -71,7 +106,9 @@ import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_EFFECT_
 import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1 } from '@happier-dev/protocol/actions';
 import { enqueuePendingMessage, listPendingMessages, resolveAcceptedPendingDelivery, updatePendingRequestedAction } from '@/app/session/pending/pendingMessageService';
 import { materializeNextPendingMessage } from '@/app/session/pending/materializeNextPendingMessage';
-import { applySessionTurnMutation } from '@/app/session/sessionWriteService';
+import { applySessionTurnMutation, applyUndeliveredSessionTurnStop } from '@/app/session/sessionWriteService';
+import { settleExplicitMachineStop } from '@/app/presence/settleExplicitMachineStop';
+import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { createAuthenticatedTestApp, withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -93,14 +130,57 @@ import { emitPendingChanged } from '@/app/session/pending/publishPendingMutation
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { preparePlainAccountApiTokenLabel, prepareCurrentE2eeAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
-import { prepareManagedPolicy, reportManagedIntent } from './managedMutations';
+import { resolveMachinePool } from '@/app/machines/pools/machinePoolService';
+import { admitManagedPolicy, prepareManagedPolicy, reportManagedIntent, submitManagedIntent } from './managedMutations';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+
+async function createPermissionAnswerAgent(
+    sessionId: string,
+    occurrence: Readonly<{ id: string; turnId: string; requestCreatedAt: number }>,
+    mode: 'plain' | 'e2ee',
+    sessionKey: Uint8Array,
+) {
+    const bindings: {
+        store?: AgentStateRequestStore;
+        receiveRetained?: Parameters<ApiSessionClient['bindPendingNativeAnswerHandler']>[0];
+    } = {};
+    // The Session testkit supplies the in-memory transport and persistence boundary.
+    const session = createMutableApiSessionClientFixture({ sessionId, overrides: {
+        bindAgentStateRequestStore: store => { bindings.store = store; },
+        bindPendingNativeAnswerHandler: receive => { bindings.receiveRetained = receive; },
+    } });
+    session.rpcHandlerManager.adoptEncryptionContext({ encryptionMode: mode, encryptionVariant: 'dataKey', encryptionKey: sessionKey });
+    new ProviderEnforcedPermissionHandler(session, { logPrefix: '[Permission answer test]' });
+    const { store, receiveRetained } = bindings;
+    if (!store || !receiveRetained) throw new Error('Permission handler did not bind the Session answer routes');
+
+    const providerAnswer = vi.fn(async () => true);
+    store.registerResponseTargetHandler('execution_run_host_bridge', providerAnswer, { application: 'beforeCompletion' });
+    await store.publishRequestAndWait({
+        requestId: occurrence.id, turnId: occurrence.turnId, createdAt: occurrence.requestCreatedAt,
+        toolName: 'Bash', toolInput: { command: 'echo harmless' },
+        responseTarget: { kind: 'execution_run_host_bridge' },
+    });
+    return {
+        providerAnswer,
+        receiveRetained: async (answer: Parameters<typeof receiveRetained>[0]) => {
+            const opened = await session.rpcHandlerManager.decodePendingNativeAnswerParams(answer);
+            if (!opened) throw new Error('Agent could not open the retained answer');
+            return receiveRetained(answer, opened.params);
+        },
+        receiveDirect: (packet: Parameters<typeof session.rpcHandlerManager.handleRequest>[0]) =>
+            session.rpcHandlerManager.handleRequest(packet, undefined, 'authenticated_home_socket'),
+        readCompletedRequest: () => session.getAgentStateSnapshot()?.completedRequests?.[occurrence.id],
+        dispose: () => store.dispose(),
+    };
+}
 
 describe('finite managed wake original Action authority (real storage)', () => {
     let harness: LightSqliteHarness | undefined;
     const homeId = `srv_${'f'.repeat(32)}`;
     const initialEnv = snapshotEnv();
     beforeAll(async () => {
+        applyEnvValues({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' });
         if (process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL) {
             if (process.env.DATABASE_URL !== process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL) {
                 throw new Error('Use only the disposable PostgreSQL DB-contract harness');
@@ -120,17 +200,24 @@ describe('finite managed wake original Action authority (real storage)', () => {
         finally { restoreEnv(initialEnv); }
     });
 
-    async function setup() {
-        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    async function setup(mode: 'plain' | 'e2ee' = 'plain') {
+        const contentKeys = tweetnacl.box.keyPair();
+        const account = await db.account.create({ data: mode === 'plain' ? { encryptionMode: mode }
+            : { encryptionMode: mode, ...createSignedAccountContentBinding(contentKeys.publicKey) } });
+        const machineKey = tweetnacl.randomBytes(32);
         const controllerKeys = tweetnacl.sign.keyPair();
         const guestKeys = tweetnacl.sign.keyPair();
-        const machine = (active: boolean) => db.machine.create({ data: {
+        const metadata = { host: 'finite-wake', platform: 'linux', happyCliVersion: 'test',
+            homeDir: '/home/wake', happyHomeDir: '/home/wake/.happier' };
+        const machine = async (active: boolean) => db.machine.create({ data: {
             id: randomUUID(), accountId: account.id, installationId: randomUUID(), active,
             installationPublicKey: new Uint8Array(active ? controllerKeys.publicKey : guestKeys.publicKey),
             installationXWingPublicKey: installationXWingPublicKeyFixture((active ? controllerKeys : guestKeys).publicKey),
-            metadata: encodePlainMachineStoredContent({ host: 'finite-wake', platform: 'linux', happyCliVersion: 'test',
-                homeDir: '/home/wake', happyHomeDir: '/home/wake/.happier' }),
-            dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
+            metadata: mode === 'plain' ? encodePlainMachineStoredContent(metadata)
+                : encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(metadata, machineKey)), 'base64'),
+            dataEncryptionKey: mode === 'plain' ? new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'))
+                : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineKey,
+                    recipientPublicKey: contentKeys.publicKey, randomBytes: tweetnacl.randomBytes })),
             operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] },
                 projectFiniteExecution: { protocolVersions: [1] }, requesterExecutionIsolation: { protocolVersions: [1] } },
@@ -155,7 +242,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
             origin: { kind: 'finite-command' as const, actionRequestId: requestId }, reason: 'admitted-work' as const };
         const check = (origin?: ExternalActionExecutionAuthorizationV1) => inTx(tx =>
             assertManagedWakeOriginCurrentInTx(tx, { row, target, ...{ actionOrigin: origin } }));
-        return { account, controller, controllerKeys, guest, guestKeys, row, target, actionOrigin, check, requestId };
+        return { account, controller, controllerKeys, guest, guestKeys, row, target, actionOrigin, check, requestId, machineKey };
     }
 
     function setupStoppedGuestDispatch(test: Awaited<ReturnType<typeof setup>>) {
@@ -172,11 +259,16 @@ describe('finite managed wake original Action authority (real storage)', () => {
         return { dispatch: createExternalActionDaemonDispatcher({ io }), emitWake };
     }
 
+    const runningAnswerHost = { observation: { observedAt: 1, availability: 'present', power: 'running', storage: 'retained' },
+        active: true } as const;
+
     it.each([
-        ['is asleep', {}, false],
-        ['is still powering off', { observation: { observedAt: 1, availability: 'present', power: 'running', storage: 'retained' }, admittedInput: 'stopping' }, false],
-        ['is connected again', { observation: { observedAt: 1, availability: 'present', power: 'running', storage: 'retained' }, active: true }, true],
-    ] as const)('keeps an answer only when something starts the computer: waking is off and it %s', async (_state, change, accepted) => {
+        ['is asleep', {}, 'no receiver', false],
+        ['is still powering off', { observation: runningAnswerHost.observation, admittedInput: 'stopping' }, 'no receiver', false],
+        ['is connected again with no receiver', runningAnswerHost, 'no receiver', true],
+        ['loses the direct acknowledgement', runningAnswerHost, 'timeout', true],
+        ['returns a typed direct refusal', runningAnswerHost, 'refusal', false],
+    ] as const)('keeps an answer only when it has a delivery path and no decision: waking is off and the computer %s', async (_state, change, direct, accepted) => {
         const test = await setup();
         const accountId = test.account.id;
         const machineId = test.guest.id;
@@ -197,21 +289,184 @@ describe('finite managed wake original Action authority (real storage)', () => {
                 requestId: randomUUID(), expectedIntentRevision: test.row.intentRevision, intent: 'stop' } } } : {}) } });
         const caller = createFakeSocket({ id: 'native-answer-caller', data: { clientType: 'user-scoped', authAuthority: 'present_user' } });
         qualifyCurrentAccountStoredContentSocket(caller);
+        const method = RPC_METHODS.SESSION_PERMISSION_RESPOND;
+        const scopedMethod = `${session.id}:${method}`;
+        const payload = { id: 'native-request', turnId: 'native-turn', requestCreatedAt: 1740000000000, approved: true };
+        const refusal = { ok: false, errorCode: 'permission_request_not_found', effectAttempted: false };
+        const receiver = createFakeSocket({ id: 'native-answer-receiver', data: { clientType: 'machine-scoped',
+            userId: accountId, machineId, verifiedMachineInstallationId: test.guest.installationId },
+            timeout: () => ({ emitWithAck: async () => {
+                if (direct === 'timeout') throw new Error('operation has timed out');
+                return refusal;
+            } }) });
+        qualifyCurrentAccountStoredContentSocket(receiver);
+        const room = buildRpcMethodRoom({ userId: accountId, method: scopedMethod });
         registerSocketRpcHandlers({ userId: accountId, socket: caller as unknown as Socket,
-            io: createSocketRoomDiscoveryHarness(async () => []), sessionPublisherPresence: presence });
+            io: createSocketRoomDiscoveryHarness(async name =>
+                direct !== 'no receiver' && (name === room || name === receiver.id) ? [receiver] : []),
+            sessionPublisherPresence: presence });
         const localId = randomUUID().replaceAll('-', '');
         const envBefore = snapshotEnv();
         applyEnvValues({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' });
         try {
             let response: unknown;
             await getSocketHandler(caller, SOCKET_RPC_EVENTS.CALL)({
-                method: `${session.id}:${RPC_METHODS.SESSION_PERMISSION_RESPOND}`, pendingAnswerLocalId: localId,
-                params: { v: 1, requestId: 'native-request', turnId: 'native-turn', decision: 'approved' },
+                method: scopedMethod, pendingAnswerLocalId: localId, params: payload,
             }, (value: unknown) => { response = value; });
-            expect(response).toMatchObject(accepted ? { ok: true, pendingAnswerLocalId: localId }
-                : { ok: false, errorCode: 'pending_answer_unsupported', effectAttempted: false });
-            expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id } })).toBe(accepted ? 1 : 0);
+            const rows = await db.sessionPendingMessage.findMany({ where: { sessionId: session.id } });
+            if (accepted) {
+                expect(response).toEqual({ ok: true, pendingAnswerLocalId: localId });
+                expect(rows).toMatchObject([{ localId, content: { t: 'plain', v: payload }, inputAdmissionReceipt: {
+                    kind: 'native_answer', method, authorization: { sessionId: session.id, actor: { accountId } },
+                } }]);
+            } else {
+                expect(response).toEqual(direct === 'refusal' ? { ok: true, result: refusal }
+                    : { ok: false, error: 'pending_answer_unsupported', errorCode: 'pending_answer_unsupported', effectAttempted: false });
+                expect(rows).toEqual([]);
+            }
         } finally { restoreEnv(envBefore); }
+    });
+
+    it.each([
+        { scenario: 'App closes before the computer receives the answer', mode: 'plain' },
+        { scenario: 'the encrypted direct answer is applied before its late acknowledgement', mode: 'e2ee' },
+        { scenario: 'the person cancels before the App closes', mode: 'plain', cancel: true },
+        { scenario: 'another Account attempts a plaintext answer', mode: 'plain', otherAccount: true },
+        { scenario: 'another Account attempts an encrypted answer', mode: 'e2ee', otherAccount: true },
+    ] as const)('handles an issued native answer when $scenario', async scenario => {
+        const { mode } = scenario;
+        const test = await setup(mode);
+        const accountId = test.account.id;
+        const machineId = test.guest.id;
+        const sessionKey = tweetnacl.randomBytes(32);
+        const content: SocketRpcContent = mode === 'plain' ? { mode } : {
+            mode, cipher: {
+                encryptRaw: async value => encodeBase64(encryptWithDataKey(value, sessionKey), 'base64'),
+                decryptRaw: async ciphertext => decryptWithDataKey(decodeBase64(ciphertext, 'base64'), sessionKey),
+            },
+        };
+        const callerAccount = 'otherAccount' in scenario ? await db.account.create({ data: mode === 'plain' ? { encryptionMode: mode }
+            : { encryptionMode: mode, ...createSignedAccountContentBinding(tweetnacl.box.keyPair().publicKey) } }) : test.account;
+        const session = await db.session.create({ data: { accountId, tag: randomUUID(), encryptionMode: mode,
+            metadata: mode === 'plain' ? '{}' : encodeBase64(encryptWithDataKey({}, sessionKey), 'base64') } });
+        await db.machine.update({ where: { id: machineId }, data: { active: true,
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2, 3, 4] } } } });
+        expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, {
+            accountId, sessionId: session.id, machineId, data: 'fixture-session-key',
+        }))).toMatchObject({ ok: true });
+        const presence = createSessionPublisherPresence();
+        const binding = { accountId, machineId, sessionId: session.id };
+        const registerPublisher = (socket: object) => presence.registerPublisher({
+            socket, binding, completeActivitySnapshot: { state: 'active', activeCount: 1 },
+        });
+        const originalPublisher = { data: {} };
+        expect(await registerPublisher(originalPublisher)).toMatchObject({ status: 'registered' });
+        await db.managedMachine.update({ where: { id: test.row.id }, data: { observation: runningAnswerHost.observation } });
+
+        const sent = createDeferred<Parameters<Awaited<ReturnType<typeof createPermissionAnswerAgent>>['receiveDirect']>[0]>();
+        const targetAck = createDeferred<unknown>();
+        const target = createFakeSocket({ id: 'answer-target', data: { clientType: 'machine-scoped', userId: accountId,
+            machineId, verifiedMachineInstallationId: test.guest.installationId },
+            timeout: (ms?: number, options?: { signal?: AbortSignal }) => ({
+                emitWithAck: (_event, packet) => {
+                    sent.resolve(packet);
+                    return raceSocketIoAckTimeout(targetAck.promise, ms, options?.signal);
+                },
+            }),
+        });
+        qualifyCurrentAccountStoredContentSocket(target);
+        const method = RPC_METHODS.SESSION_PERMISSION_RESPOND;
+        const room = buildRpcMethodRoom({ userId: accountId, method: `${session.id}:${method}` });
+        const caller = createFakeSocket({ id: 'answer-app', data: { clientType: 'user-scoped', authAuthority: 'present_user' } });
+        qualifyCurrentAccountStoredContentSocket(caller);
+        registerSocketRpcHandlers({ userId: callerAccount.id, socket: caller as unknown as Socket, sessionPublisherPresence: presence,
+            io: createSocketRoomDiscoveryHarness(async name => name === room || name === target.id ? [target] : []) });
+
+        const params = { id: 'native-request', turnId: 'native-turn', requestCreatedAt: Date.now(), approved: true, decision: 'approved' };
+        const abort = new AbortController();
+        const appAck = createDeferred<unknown>();
+        const relayAck = createDeferred<unknown>();
+        let request: SocketRpcRequestPayload | undefined;
+        const call = callSocketRpc({ socket: {
+            emit: (event, payload) => { void getSocketHandler(caller, event)(payload); },
+            emitWithAck: (event, payload) => {
+                request = payload as SocketRpcRequestPayload;
+                void Promise.resolve(getSocketHandler(caller, event)(payload, (value: unknown) => {
+                    relayAck.resolve(value);
+                    appAck.resolve(value);
+                })).catch(error => relayAck.reject(error));
+                return appAck.promise;
+            },
+        }, target: { kind: 'session', id: session.id }, method, content, params,
+        signal: abort.signal, timeoutMs: null, retainNativeAnswer: true }).catch((error: unknown) => error);
+
+        const rows = () => db.sessionPendingMessage.findMany({ where: { sessionId: session.id } });
+        if ('otherAccount' in scenario) {
+            const result = await Promise.race([relayAck.promise, sent.promise.then(() => {
+                throw new Error('RPC reached another Account’s Agent');
+            })]);
+            expect(result).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+            expect(await rows()).toEqual([]);
+            await call;
+            return;
+        }
+
+        const packet = await Promise.race([sent.promise, call.then(result => {
+            throw new Error(`Target not reached: ${JSON.stringify(result)}`);
+        })]);
+        expect(request?.requestId).toMatch(/^rpc_/);
+        if ('cancel' in scenario) abort.abort();
+
+        const agent = 'cancel' in scenario ? undefined : await createPermissionAnswerAgent(session.id, params, mode, sessionKey);
+        try {
+            // In the encrypted case the Agent applies the directly forwarded answer, but its ACK is still in flight.
+            const lateAck = agent && mode === 'e2ee' ? await agent.receiveDirect(packet) : undefined;
+            if (agent) expect(agent.providerAnswer).toHaveBeenCalledTimes(mode === 'e2ee' ? 1 : 0);
+
+            caller.connected = false;
+            await getSocketHandler(caller, 'disconnect')();
+            appAck.reject(new Error('socket has been disconnected'));
+            await call;
+            if (!agent) {
+                expect(await relayAck.promise).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN });
+                expect(await rows()).toEqual([]);
+                return;
+            }
+
+            expect.soft(await relayAck.promise).toEqual({ ok: true, pendingAnswerLocalId: request?.pendingAnswerLocalId });
+            expect(await rows()).toMatchObject([{ localId: request?.pendingAnswerLocalId,
+                content: mode === 'plain' ? { t: 'plain', v: params } : { t: 'encrypted', c: request?.params } }]);
+            if (mode === 'e2ee') targetAck.resolve(lateAck);
+
+            await presence.forgetDisconnectedPublisher({ socket: originalPublisher });
+            const publisher = createFakeSocket({ id: 'answer-publisher' });
+            const socket = publisher as unknown as Socket;
+            expect(await registerPublisher(socket)).toMatchObject({ status: 'registered' });
+            sessionUpdateHandler(accountId, socket, { connectionType: 'session-scoped', socket, userId: accountId,
+                sessionId: session.id }, { presence, binding });
+            const read = async () => {
+                const ack = vi.fn<(response: PendingNativeAnswerReadResultV1) => void>();
+                await getSocketHandler(publisher, SESSION_PENDING_NATIVE_ANSWER_READ_EVENT_V1)({ v: 1 }, ack);
+                return ack.mock.lastCall?.[0];
+            };
+            const next = await read();
+            if (!next?.ok || !next.answer) throw new Error('Reconnected Agent did not receive the answer');
+            expect(next.answer.localId).toBe(request?.pendingAnswerLocalId);
+            const outcome = await agent.receiveRetained(next.answer);
+            expect(outcome).toBe('applied');
+            const settleAck = vi.fn();
+            await getSocketHandler(publisher, SESSION_PENDING_NATIVE_ANSWER_SETTLE_EVENT_V1)({
+                v: 1, localId: next.answer.localId, outcome,
+            }, settleAck);
+            expect(settleAck).toHaveBeenCalledWith({ ok: true });
+            expect(await read()).toEqual({ ok: true, answer: null });
+            expect(await rows()).toMatchObject([{ localId: next.answer.localId, status: 'discarded',
+                discardedReason: 'native_answer_applied' }]);
+            expect(agent.providerAnswer).toHaveBeenCalledTimes(1);
+            expect(agent.readCompletedRequest()).toMatchObject({ status: 'approved' });
+        } finally {
+            agent?.dispose();
+        }
     });
 
     it.each(['Stop', 'placement replacement'] as const)('wakes accepted native answers without arming Session activation, and withdraws wake after %s', async retirement => {
@@ -255,7 +510,20 @@ describe('finite managed wake original Action authority (real storage)', () => {
             expect(await db.session.findUniqueOrThrow({ where: { id: session.id }, select: { pendingActivationRequestId: true } }))
                 .toEqual({ pendingActivationRequestId: null });
             if (retirement === 'Stop') {
-                expect(await presence.closePublisher({ socket: publisher })).toMatchObject({ status: 'closed' });
+                await publishWakeDeclaration(test);
+                const input = { homeId, managedId: test.row.id, controller: request.controller, requestId: randomUUID(),
+                    expectedIntentRevision: target.expectedIntentRevision, purpose: { kind: 'accepted-input-start' as const, target } };
+                const policy = await admitManagedPolicy({ custodianAccountId: accountId, input });
+                const effect = { homeId, managedId: input.managedId, controller: input.controller, requestId: policy.requestId,
+                    expectedIntentRevision: policy.machine.intentRevision };
+                expect(await submitManagedIntent(effect)).toMatchObject({ submitted: true });
+                await reportManagedIntent({ ...effect, result: { kind: 'refused', code: 'provider_unavailable' } });
+                const lookup = { homeId, requesterAccountId: accountId, machineId, wakeOperationId: policy.requestId };
+                expect(await readEventWakeOutcome(lookup)).toEqual({ kind: 'failed', errorCode: 'provider_unavailable' });
+                expect(await readEventWakeOutcome({ ...lookup, requesterAccountId: randomUUID() })).toBeNull();
+                const stop = await presence.captureExplicitMachineStop({ binding: { accountId, machineId, sessionId: session.id } });
+                if (stop.status !== 'captured') throw new Error('Expected to capture the Stop');
+                expect(await presence.finalizeExplicitMachineStop({ target: stop.target })).toMatchObject({ status: 'closed' });
             } else {
                 const replacement = { accountId, sessionId: session.id, machineId: test.controller.id };
                 expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, {
@@ -271,6 +539,78 @@ describe('finite managed wake original Action authority (real storage)', () => {
             expect((await census()).targets).toEqual([]);
             await expect(inTx(tx => assertManagedWakeOriginCurrentInTx(tx, { row: test.row, target })))
                 .rejects.toMatchObject({ code: 'admission_unavailable' });
+        } finally { restoreEnv(envBefore); }
+    });
+
+    it.each([
+        { answer: 'question', after: 'a crash', turn: 'failed', kept: true },
+        { answer: 'question', after: 'a crash and then a Stop', turn: 'failed', kept: true },
+        { answer: 'question', after: 'its runner closed itself in the middle of a turn', turn: 'cancelled', kept: false },
+        { answer: 'permission', after: 'a crash', turn: 'failed', kept: false },
+        { answer: 'permission', after: 'its computer fell asleep', turn: 'in_progress', kept: true },
+    ] as const)('decides a new $answer answer after $after, and only a sleeping computer is started for it', async ({ answer, after, turn, kept }) => {
+        const test = await setup();
+        const accountId = test.account.id;
+        const machineId = test.guest.id;
+        const session = await db.session.create({ data: { accountId, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+        await db.machine.update({ where: { id: machineId }, data: { active: true,
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2, 3, 4] } } } });
+        expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId,
+            sessionId: session.id, machineId, data: 'fixture-session-key' }))).toMatchObject({ ok: true });
+        const presence = createSessionPublisherPresence();
+        const publisher = { data: {} };
+        const binding = { accountId, machineId, sessionId: session.id };
+        expect(await presence.registerPublisher({ socket: publisher, binding,
+            completeActivitySnapshot: { state: 'active', activeCount: 1 } })).toMatchObject({ status: 'registered' });
+        const turnId = randomUUID();
+        expect(await applySessionTurnMutation({ actorUserId: accountId, authentication: createPresentUserSessionAccessAuthentication(),
+            mutation: { v: 1, sessionId: session.id, turnId, action: 'begin', mutationId: randomUUID(), observedAt: Date.now() },
+        })).toMatchObject({ ok: true, didApply: true });
+        if (after === 'its runner closed itself in the middle of a turn') {
+            expect(await presence.closePublisher({ socket: publisher })).toMatchObject({ status: 'closed' });
+        } else if (after !== 'its computer fell asleep') {
+            // The computer reports the lost process and its unfinished turn; the runner itself says nothing.
+            const gone = await presence.captureMachineSessionTerminal({ binding });
+            if (gone.status !== 'captured') throw new Error('Expected the lost process to be captured');
+            expect(await presence.finalizeMachineSessionTerminal({ target: gone.target })).toMatchObject({ status: 'closed' });
+            const lostAt = Date.now();
+            expect(await applySessionTurnMutation({ actorUserId: accountId, authentication: createPresentUserSessionAccessAuthentication(),
+                mutation: { v: 1, sessionId: session.id, turnId, action: 'fail', mutationId: randomUUID(), observedAt: lostAt, issue: { v: 1,
+                    scope: 'primary_session', status: 'failed', code: SESSION_HOST_LOST_TURN_ISSUE_CODE, source: 'stream_error', occurredAt: lostAt } },
+            })).toMatchObject({ ok: true, didApply: true });
+        }
+        if (after === 'a crash and then a Stop') {
+            await settleExplicitMachineStop({ presence, sessionId: session.id,
+                captured: await presence.captureExplicitMachineStop({ binding }),
+                acknowledgement: { v: 1, kind: 'session.stop', status: 'stopped' } as never });
+            await applyUndeliveredSessionTurnStop({ sessionId: session.id, ownerAccountId: accountId,
+                mutationId: randomUUID(), observedAt: Date.now() });
+        }
+        expect(await db.session.findUniqueOrThrow({ where: { id: session.id }, select: { latestTurnStatus: true } }))
+            .toEqual({ latestTurnStatus: turn });
+        await db.machine.update({ where: { id: machineId }, data: { active: false } });
+        const caller = createFakeSocket({ id: 'late-answer-caller', data: { clientType: 'user-scoped', authAuthority: 'present_user' } });
+        qualifyCurrentAccountStoredContentSocket(caller);
+        registerSocketRpcHandlers({ userId: accountId, socket: caller as unknown as Socket,
+            io: createSocketRoomDiscoveryHarness(async () => []), sessionPublisherPresence: presence });
+        const localId = randomUUID().replaceAll('-', '');
+        const envBefore = snapshotEnv();
+        applyEnvValues({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' });
+        try {
+            let response: unknown;
+            await getSocketHandler(caller, SOCKET_RPC_EVENTS.CALL)({
+                method: `${session.id}:${answer === 'question' ? RPC_METHODS.SESSION_USER_ACTION_ANSWER : RPC_METHODS.SESSION_PERMISSION_RESPOND}`,
+                pendingAnswerLocalId: localId,
+                params: { v: 1, requestId: 'native-request', turnId, decision: 'approved' },
+            }, (value: unknown) => { response = value; });
+            // Refused with the cause a stopped Session gives; the App says it no longer waits.
+            expect(response).toMatchObject(kept ? { ok: true, pendingAnswerLocalId: localId }
+                : { ok: false, errorCode: 'permission_request_not_found' });
+            const { targets } = await readManagedWakeTargets({ actorAccountId: accountId, managedIds: [test.row.id],
+                request: { homeId, controller: { machineId: test.controller.id, installationId: test.controller.installationId! } } });
+            expect(targets.map(target => target.enrolledMachineId)).toEqual(after === 'its computer fell asleep' ? [machineId] : []);
+            expect(await db.session.findUniqueOrThrow({ where: { id: session.id }, select: { active: true, pendingActivationRequestId: true } }))
+                .toEqual({ active: after === 'its computer fell asleep', pendingActivationRequestId: null });
         } finally { restoreEnv(envBefore); }
     });
 
@@ -613,6 +953,127 @@ describe('finite managed wake original Action authority (real storage)', () => {
                     expect.objectContaining({ managedId: test.row.id, expectedIntentRevision: 7 }) }) }),
             }));
         } finally { emitted.mockRestore(); restoreEnv(env); }
+    });
+
+    async function sealWakeFixture(test: Awaited<ReturnType<typeof setup>>,
+        launch: RetainedManagedLaunchSnapshotV1, resource: NonNullable<ManagedMachineFullV1['resource']>) {
+        const presetId = randomUUID();
+        const rotated = await createRotatedE2eeAccount({ existingAccountId: test.account.id });
+        const census = await readMachinePresetRecipientCensus({ accountId: test.account.id,
+            input: { homeId, owner: { kind: 'account', accountId: test.account.id } } });
+        if (census?.kind !== 'ready') throw new Error('Expected the preset encryption recipient');
+        const dataKey = tweetnacl.randomBytes(32);
+        const sealed = await sealManagedMachinePresetContentV1({ presetId, homeId, mode: 'e2ee', actor: null,
+            copyDataKey: dataKey, randomBytes: tweetnacl.randomBytes, recipientCensus: census.recipients,
+            content: { v: 1, name: launch.name, launch } });
+        await db.managedMachinePreset.create({ data: { id: presetId, homeId, custodianAccountId: test.account.id, name: '',
+            launch: storeOpaquePresetLaunch({ ...sealed, recipients: [...sealed.recipients], contentEncryptionMode: 'e2ee' }) } });
+        const retained = replaceManagedMachinePresetLaunchNameV1({
+            mode: 'e2ee', presetId, dataKey, content: sealed.content, randomBytes: tweetnacl.randomBytes,
+            launchName: launch.name, nativeResult: { kind: 'bound', resource },
+        });
+        expect(retained?.t).toBe('encrypted');
+        if (!retained) throw new Error('Expected the persisted bound allocation');
+        const stored = await db.managedMachine.update({ where: { id: test.row.id }, data: {
+            presetId, presetRevision: 1, resource: Prisma.DbNull,
+            launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'e2ee', content: retained, recipients: [...sealed.recipients] }),
+        } });
+        expect(readManagedLaunchReadableByHome(stored)).toBeUndefined();
+        return { type: 'dataKey' as const, publicKey: rotated.retiredContent.publicKey,
+            machineKey: rotated.retiredContent.secretKey, contentRoot: rotated.rotatedRoot };
+    }
+
+    it('offers queued input for a sealed allocation to a Full installation without a provider declaration', async () => {
+        const test = await setup('e2ee');
+        const native = createProviderStandIn({ nativeTransport: false, supportedIntents: ['start', 'resume'] });
+        const runnerKeys = tweetnacl.sign.keyPair();
+        const runner = await db.machine.create({ data: {
+            id: randomUUID(), accountId: test.account.id, installationId: randomUUID(), active: true,
+            lastActiveAt: new Date(), accessClass: 'full', installationPublicKey: new Uint8Array(runnerKeys.publicKey),
+            metadata: test.controller.metadata, dataEncryptionKey: test.controller.dataEncryptionKey,
+        } });
+        const provider = { pluginId: native.manifest.id, localId: 'vm' };
+        const launch = { provider, schemaVersion: 1, name: 'Retained', choices: {} };
+        const resource = { contributionRef: provider, schemaVersion: 1, value: {} };
+        await sealWakeFixture(test, launch, resource);
+        await db.machine.update({ where: { id: test.controller.id }, data: { active: false } });
+        await db.machine.update({ where: { id: test.guest.id }, data: {
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } },
+        } });
+        const session = await db.session.create({ data: { accountId: test.account.id, tag: randomUUID(),
+            metadata: encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0({
+                machineId: test.guest.id, path: '/workspace',
+            }, test.machineKey)), 'base64'), encryptionMode: 'e2ee', active: false } });
+        expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId: test.account.id,
+            sessionId: session.id, machineId: test.guest.id, data: 'private-key-ciphertext' }))).toMatchObject({ ok: true });
+        const message = { role: 'user', content: { type: 'text', text: 'Keep this input while the computer sleeps' } };
+        const input = { actorUserId: test.account.id, authentication: createPresentUserSessionAccessAuthentication(),
+            sessionId: session.id, localId: randomUUID(), targetMachineId: test.guest.id, messageRole: 'user',
+            requestedAction: { v: 1, kind: 'enqueue' }, content: { t: 'encrypted',
+                c: encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(message, test.machineKey)), 'base64'),
+            } } as const;
+        expect(await enqueuePendingMessage(input)).toMatchObject({ ok: true });
+        expect(await updatePendingRequestedAction({ ...input, resumeWhenAvailable: true })).toMatchObject({
+            ok: true, didUpdate: true, activationTarget: { authorization: {
+                status: 'waiting', managedWakeTargetV1: { managedId: test.row.id },
+            } },
+        });
+        expect(await db.sessionPendingMessage.findMany({ where: { sessionId: session.id } }))
+            .toMatchObject([{ localId: input.localId, status: 'queued' }]);
+
+        const publication = await db.accountChange.findUniqueOrThrow({ where: {
+            accountId_kind_entityId: { accountId: test.account.id, kind: 'account', entityId: test.row.id },
+        } });
+        expect(publication.hint).toMatchObject({ managedMachinePolicy: true });
+
+        const controller = { machineId: runner.id, installationId: runner.installationId! };
+        const proof = createManagedPolicyCensusProofV1({ homeId, controller, custodianAccountId: test.account.id,
+            privateKey: runnerKeys.secretKey });
+        await withAuthenticatedTestApp(registerManagedMachineRoutes, async app => {
+            const response = await app.inject({ method: 'POST', url: '/v1/machines/managed/controller/policies',
+                headers: { 'x-test-user-id': test.account.id }, payload: { homeId, controller, proof } });
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toMatchObject({ targets: [{
+                managedId: test.row.id, enrolledMachineId: test.guest.id,
+                origin: { kind: 'session-input', pendingRequestId: input.localId, session: { sessionId: session.id } },
+            }] });
+        });
+    });
+
+    it('keeps idle signed wake discovery flat with 1 or 20 sleeping computers under another online manager', async () => {
+        const test = await setup();
+        const keys = tweetnacl.sign.keyPair();
+        const candidate = await db.machine.create({ data: {
+            id: randomUUID(), accountId: test.account.id, installationId: randomUUID(), active: true,
+            lastActiveAt: new Date(), accessClass: 'full', installationPublicKey: new Uint8Array(keys.publicKey),
+            metadata: test.controller.metadata, dataEncryptionKey: test.controller.dataEncryptionKey,
+        } });
+        const controller = { machineId: candidate.id, installationId: candidate.installationId! };
+        const proof = createManagedPolicyCensusProofV1({ homeId, controller, custodianAccountId: test.account.id,
+            privateKey: keys.secretKey });
+        await withAuthenticatedTestApp(registerManagedMachineRoutes, async app => {
+            const count = async (label: string) => {
+                const census = await measure(label, () => app.inject({ method: 'POST',
+                    url: '/v1/machines/managed/controller/policies',
+                    headers: { 'x-test-user-id': test.account.id }, payload: { homeId, controller, proof },
+                }));
+                expect(census.value.statusCode, census.value.body).toBe(200);
+                expect(census.value.json()).toMatchObject({ machines: [], targets: [] });
+                return census.queries.length;
+            };
+            const one = await count('idle-wake-1');
+            for (let index = 1; index < 20; index++) {
+                const guest = await db.machine.create({ data: { id: randomUUID(), accountId: test.account.id,
+                    active: false, metadata: test.guest.metadata, dataEncryptionKey: test.guest.dataEncryptionKey } });
+                await db.managedMachine.create({ data: { homeId, custodianAccountId: test.account.id,
+                    controllerMachineId: test.controller.id, controllerInstallationId: test.controller.installationId,
+                    admittedActionRequestId: randomUUID(), admittedInput: {}, allocation: 'bound', creationState: 'active',
+                    launch: test.row.launch as Prisma.InputJsonValue, resource: test.row.resource as Prisma.InputJsonValue,
+                    enrolledMachineId: guest.id, desired: 'stop', retention: { kind: 'until-delete' },
+                    wakeOnAcceptedMessage: true, observation: test.row.observation as Prisma.InputJsonValue } });
+            }
+            expect(await count('idle-wake-20')).toBe(one);
+        });
     });
 
     it('reuses the admitted installation for signed policy census and preset binding', async () => {
@@ -1277,7 +1738,8 @@ describe('finite managed wake original Action authority (real storage)', () => {
             machineId: test.controller.id, actionId: 'providers.connections.secrets.bind' }))).toMatchObject({ kind: 'denied', code: 'custodian_only' });
     });
 
-    async function publishWakeDeclaration(test: Awaited<ReturnType<typeof setup>>) {
+    async function publishWakeDeclaration(test: Awaited<ReturnType<typeof setup>>,
+        providerManifest?: ReturnType<typeof createProviderStandIn>['manifest']) {
         const native = defineProtocolObject({}, { policy: 'closed' });
         const roles = defineMachineProvisionerSchemas({ launch: native, resource: native });
         const actions = [
@@ -1288,7 +1750,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
             { id: 'power', inputSchema: roles.powerInput.jsonSchema, resultSchema: MachineProvisionerPowerResultV1Schema.jsonSchema },
             { id: 'destroy', inputSchema: roles.resourceInput.jsonSchema, resultSchema: MachineProvisionerPowerResultV1Schema.jsonSchema },
         ];
-        const manifest = PluginManifestV2Schema.parse({ schemaVersion: 2, id: 'fixture.compute', version: '1.0.0',
+        const manifest = providerManifest ?? PluginManifestV2Schema.parse({ schemaVersion: 2, id: 'fixture.compute', version: '1.0.0',
             displayName: 'Compute', description: 'Finite policy preparation fixture', engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 }, contributes: {
                 machineProvisioners: [{ id: 'vm', title: 'Compute', icon: 'machine', resourceKind: 'VM', schemaVersion: 1,
                     launchSchema: native.jsonSchema, resourceSchema: native.jsonSchema, platforms: ['linux'], prerequisites: [],
@@ -1299,14 +1761,454 @@ describe('finite managed wake original Action authority (real storage)', () => {
             } });
         const declaration = createReleaseLessDeclarationV1(manifest);
         await db.machine.update({ where: { id: test.controller.id }, data: { pluginMaterializationRevision: BigInt(1) } });
-        await db.accountPluginIntent.create({ data: { accountId: test.account.id, pluginId: manifest.id, enabled: true,
-            writableCollections: [], releaseLessDeclaration: declaration } });
+        await db.accountPluginIntent.upsert({ where: { accountId_pluginId: { accountId: test.account.id, pluginId: manifest.id } },
+            create: { accountId: test.account.id, pluginId: manifest.id, enabled: true,
+                writableCollections: [], releaseLessDeclaration: declaration }, update: {} });
         await db.pluginMachineMaterialization.create({ data: { accountId: test.account.id, serverIdentityId: homeId,
             machineId: test.controller.id, materializationId: test.controller.installationId!, pluginId: manifest.id,
             version: manifest.version, sourceClass: 'bundledFirstParty', portableRelease: false,
             archiveDigestSha256: declaration.manifestDigestSha256, uiArtifacts: [], enabled: true,
             trustState: 'trusted', observedAt: new Date() } });
     }
+
+    it.each(['two claimants', 'sealed claim', 'sealed without key', 'manager reconnects', 'provider refuses', 'sealed provider refuses',
+        'missing plugin on daemon', 'restricted', 'other Account', 'wake disabled', 'missing declaration'] as const)(
+        'handles a cross-installation wake with %s', async scenario => {
+            const sealed = scenario === 'sealed claim' || scenario === 'sealed without key' || scenario === 'sealed provider refuses';
+            const providerRefuses = scenario === 'provider refuses' || scenario === 'sealed provider refuses';
+            const test = await setup(sealed ? 'e2ee' : 'plain');
+            const previous = test.target.controller;
+            let power: 'running' | 'stopped' = 'stopped';
+            let destroyed = false;
+            let observedAt = Date.now();
+            const powerEffect = vi.fn((command: unknown) => {
+                if (providerRefuses) return { kind: 'refused', code: 'native_permission_denied' } as const;
+                power = command && typeof command === 'object' && 'intent' in command && command.intent === 'stop' ? 'stopped' : 'running';
+                return { kind: 'confirmed' } as const;
+            });
+            const destroy = vi.fn(() => { destroyed = true; return { kind: 'confirmed' } as const; });
+            const inspect = vi.fn(() => destroyed
+                ? { availability: 'absent' as const, power: 'unknown' as const, storage: 'lost' as const, observedAt: ++observedAt }
+                : { availability: 'present' as const, power, storage: 'retained' as const, observedAt: ++observedAt });
+            const native = createProviderStandIn({ nativeTransport: false, supportedIntents: ['start', 'resume', 'stop', 'delete'],
+                nativeRoleResults: { inspect, power: powerEffect, destroy } });
+            const provider = { pluginId: native.manifest.id, localId: 'vm' };
+            const launch = { provider, schemaVersion: 1, name: 'Retained', choices: {} };
+            const resource = { contributionRef: provider, schemaVersion: 1, value: {} };
+            const encryption = sealed ? await sealWakeFixture(test, launch, resource) : null;
+            if (!sealed) await db.managedMachine.update({ where: { id: test.row.id }, data: { launch, resource } });
+            const requester = scenario === 'other Account' ? await db.account.create({ data: { encryptionMode: 'plain' } }) : test.account;
+            const installation = async () => {
+                const keys = tweetnacl.sign.keyPair();
+                const machine = await db.machine.create({ data: {
+                    id: randomUUID(), accountId: requester.id, installationId: randomUUID(), active: true, lastActiveAt: new Date(),
+                    accessClass: scenario === 'restricted' ? 'restricted' : 'full', installationPublicKey: new Uint8Array(keys.publicKey),
+                    metadata: test.controller.metadata, dataEncryptionKey: test.controller.dataEncryptionKey,
+                } });
+                if (scenario !== 'missing declaration') await publishWakeDeclaration({ ...test, account: requester, controller: machine }, native.manifest);
+                return { machine, keys, controller: { machineId: machine.id, installationId: machine.installationId! } };
+            };
+            const first = await installation();
+            const candidates = scenario === 'two claimants' ? [first, await installation()] : [first];
+            await db.machine.update({ where: { id: test.controller.id }, data: { active: false } });
+            await db.machine.update({ where: { id: test.guest.id }, data: {
+                operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } },
+            } });
+            const metadata = { machineId: test.guest.id, path: '/workspace' };
+            const body = { role: 'user', content: { type: 'text', text: 'Wake for this message' } };
+            const box = async (value: typeof body | typeof metadata) =>
+                encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(value, test.machineKey)), 'base64');
+            const session = await db.session.create({ data: { accountId: test.account.id, tag: randomUUID(),
+                metadata: sealed ? await box(metadata) : JSON.stringify(metadata), encryptionMode: sealed ? 'e2ee' : 'plain', active: false } });
+            expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId: test.account.id, sessionId: session.id,
+                machineId: test.guest.id, data: 'fixture-session-key' }))).toMatchObject({ ok: true });
+            const message = { actorUserId: test.account.id, authentication: createPresentUserSessionAccessAuthentication(),
+                sessionId: session.id, localId: randomUUID(), targetMachineId: test.guest.id, messageRole: 'user',
+                requestedAction: { v: 1, kind: 'enqueue' }, content: sealed ? { t: 'encrypted', c: await box(body) } : { t: 'plain', v: body } } as const;
+            expect(await enqueuePendingMessage(message)).toMatchObject({ ok: true });
+            expect(await updatePendingRequestedAction({ ...message, resumeWhenAvailable: true })).toMatchObject({ ok: true, didUpdate: true });
+            if (scenario === 'wake disabled') await db.managedMachine.update({ where: { id: test.row.id }, data: { wakeOnAcceptedMessage: false } });
+            const app = createAuthenticatedTestApp();
+            const manual = new Map<string, { machineId: string; action: typeof MANAGED_POWER_SET_ACTION_ID_V1 | typeof MANAGED_DELETE_ACTION_ID_V1 | typeof MANAGED_REBUILD_ACTION_ID_V1 }>();
+            app.addHook('onRequest', async request => {
+                const id = request.headers['x-test-controller'];
+                const execution = typeof id === 'string' ? manual.get(id) : undefined;
+                if (execution && typeof id === 'string') {
+                    request.externalActionExecutionAuthorized = true;
+                    request.externalActionExecutionRequestId = id;
+                    request.externalActionEffectActionId = execution.action;
+                    request.externalActionExecutionMachineId = execution.machineId;
+                    request.externalActionExecutionCustodianAccountId = test.account.id;
+                }
+            });
+            registerManagedMachineRoutes(app);
+            if (sealed) registerAccountEncryptionRoutes(app);
+            await app.ready();
+            const headers = { ...currentAccountStoredContentCompatibilityHeaders, 'x-test-user-id': requester.id };
+            const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+                const reply = await app.inject({ method: 'GET', url: new URL(url).pathname,
+                    headers: { ...AxiosHeaders.from(config?.headers as AxiosHeaders | undefined).toJSON(true), ...headers } });
+                return { status: reply.statusCode, data: reply.statusCode === 304 ? undefined : reply.json(), headers: reply.headers };
+            });
+            const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+                const forwarded = AxiosHeaders.from(config?.headers as AxiosHeaders | undefined).toJSON(true);
+                const manualId = body && typeof body === 'object' && 'requestId' in body ? body.requestId : undefined;
+                const reply = await app.inject({ method: 'POST', url: new URL(url).pathname, payload: JSON.stringify(body),
+                    headers: { ...forwarded, ...headers, ...(typeof manualId === 'string' && !forwarded[MANAGED_POLICY_PROOF_HEADER]
+                        && manual.has(manualId) ? { 'x-test-controller': manualId } : {}) } });
+                return { status: reply.statusCode, data: reply.json() };
+            });
+            const unavailable = () => { throw new Error('The fixture has no connected accounts'); };
+            const authority = createManagedProviderOperationAuthority({ materializationBaseDir: tmpdir(),
+                purposeBindingOwner: createConnectedAccountPurposeBindingOwner({
+                    store: { read: async () => ({ v: 1, bindings: [] }), update: unavailable, subscribe: () => ({ dispose() {} }) },
+                    selectTarget: unavailable, resolveTarget: unavailable, materializeAccount: unavailable,
+                    projectTargetAccounts: unavailable, assertTargetAccountMaterializable: unavailable,
+                }), requestAuthRegistry: createConnectedAccountRequestAuthSubjectRegistry(), resolveRequestAuthHttpPort: unavailable,
+                createRedactionLease: () => ({ add() {}, close() {} }),
+            });
+            const serverUrl = 'https://home.example';
+            const token = await auth.createToken(requester.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+            const read = async (candidate: typeof first) => {
+                const { controller, keys } = candidate;
+                const proof = createManagedPolicyCensusProofV1({ homeId, controller, custodianAccountId: requester.id, privateKey: keys.secretKey });
+                const reply = await app.inject({ method: 'POST', url: '/v1/machines/managed/controller/policies',
+                    headers, payload: { homeId, controller, proof } });
+                if (scenario === 'restricted' && reply.statusCode !== 200) return { machines: [], targets: [] };
+                expect(reply.statusCode, reply.body).toBe(200);
+                return reply.json() as { machines: ManagedMachineV1[]; targets: (typeof test.target)[] };
+            };
+            try {
+                const offered = await Promise.all(candidates.map(read));
+                if (scenario === 'restricted' || scenario === 'other Account' || scenario === 'wake disabled' || scenario === 'missing declaration') {
+                    expect(offered[0]?.machines.some(row => row.id === test.row.id)).toBe(false);
+                    expect(offered[0]?.targets.some(target => target.managedId === test.row.id)).toBe(false);
+                } else {
+                    const ready = createDeferred<void>();
+                    let approvalCount = 0;
+                    const attempts = await Promise.all(candidates.map(async (candidate, index) => {
+                        const { controller, keys } = candidate;
+                        const machine = offered[index]?.machines.find(row => row.id === test.row.id);
+                        const target = offered[index]?.targets.find(row => row.managedId === test.row.id);
+                        if (!machine || !target) throw new Error('Expected the signed wake offer');
+                        const driverInput: ManagedMachineAcquisitionDriverInput = {
+                            token, homeId, serverUrl, controller, externalActionMachineRequestPrivateKey: keys.secretKey,
+                            runtimeRegistry: scenario === 'missing plugin on daemon'
+                                ? { ...native.runtimeRegistry, contributes: { ...native.runtimeRegistry.contributes, machineProvisioners: [] } }
+                                : native.runtimeRegistry,
+                            credentials: { token, encryption: scenario === 'sealed without key' ? null : encryption }, managedProviderOperationAuthority: authority,
+                            homeTarget: resolveHomeTargetFromDescriptor({ descriptor: { v: 1, homeServerIdentityId: homeId,
+                                canonicalServerUrl: serverUrl, revision: 1, endpoints: [{ kind: 'https', url: serverUrl }] }, authority: 'current_connection' }),
+                        };
+                        const driver = createManagedMachineAcquisitionDriver(driverInput);
+                        const requestId = randomUUID();
+                        const context = { operationAcceptance: { operationId: requestId, accept() {} }, operationOwnerUpdate: { update() {} } };
+                        const options = { requestId, context };
+                        const purpose = { kind: 'accepted-input-start', target } as const;
+                        const qualification = await driver.qualifyWakeTakeover(machine, purpose, options);
+                        return { candidate, driverInput, qualification, requestId, start: () => driver.executePolicy(machine, purpose, {
+                            ...options, runPolicyAction: async (_reviewed, runApproved) => {
+                                if (++approvalCount === candidates.length) ready.resolve();
+                                await ready.promise;
+                                return runApproved(context);
+                            },
+                        }, qualification) };
+                    }));
+                    if (scenario === 'missing plugin on daemon' || scenario === 'sealed without key') {
+                        expect(attempts[0]?.qualification).toBeUndefined();
+                        expect(inspect).not.toHaveBeenCalled();
+                    } else {
+                        expect(attempts.every(attempt => !!attempt.qualification)).toBe(true);
+                        if (scenario === 'manager reconnects') await db.machine.update({ where: { id: previous.machineId },
+                            data: { active: true, lastActiveAt: new Date() } });
+                        const outcomes = await Promise.allSettled(attempts.map(attempt => attempt.start()));
+                        if (providerRefuses) {
+                            const wakeOperationId = attempts[0]!.requestId;
+                            expect(await readEventWakeOutcome({ homeId, machineId: test.guest.id, wakeOperationId, requesterAccountId: requester.id }))
+                                .toEqual({ kind: 'failed', errorCode: sealed ? 'native_action_failed' : 'native_permission_denied' });
+                        }
+                        const successes = outcomes.flatMap((outcome, index) => outcome.status === 'fulfilled' ? [attempts[index]!] : []);
+                        if (scenario === 'two claimants' || scenario === 'sealed claim') {
+                            expect(successes, outcomes.map(result => result.status === 'rejected' && result.reason instanceof Error
+                                ? result.reason.stack : result.status).join(', ')).toHaveLength(1);
+                            expect(powerEffect).toHaveBeenCalledTimes(1);
+                            const row = await db.managedMachine.findUniqueOrThrow({ where: { id: test.row.id } });
+                            const winner = successes[0]!;
+                            expect(row).toMatchObject({ controllerMachineId: winner.candidate.machine.id, observation: { power: 'running' } });
+                            expect((await read(winner.candidate)).targets.some(target => target.managedId === row.id)).toBe(false);
+                            await db.machine.update({ where: { id: previous.machineId }, data: { active: true, lastActiveAt: new Date() } });
+                            const revision = { homeId, managedId: row.id, expectedRevision: row.intentRevision, when: 'now' as const };
+                            const controls = [
+                                { action: MANAGED_POWER_SET_ACTION_ID_V1, input: { ...revision, intent: 'stop' } },
+                                { action: MANAGED_DELETE_ACTION_ID_V1, input: { ...revision, intent: 'delete', reviewedDependencies: true } },
+                                { action: MANAGED_REBUILD_ACTION_ID_V1, input: { homeId, managedMachineId: row.id,
+                                    expectedRevision: row.intentRevision, kind: 'rebuild', reviewedEffectDigest: randomUUID() } },
+                            ] as const;
+                            const admit = async (machineId: string, command: typeof controls[number]) => {
+                                const requestId = randomUUID();
+                                manual.set(requestId, { machineId, action: command.action });
+                                const response = await app.inject({ method: 'POST', url: '/v1/machines/managed/controller/admit-control',
+                                    headers: { ...headers, 'x-test-controller': requestId }, payload: { ...command, requestId } });
+                                return { requestId, response };
+                            };
+                            for (const command of controls) {
+                                const { response } = await admit(previous.machineId, command);
+                                expect(response.statusCode, response.body).toBe(403);
+                            }
+                            if (!sealed) {
+                                await db.machine.update({ where: { id: test.guest.id }, data: { active: true, lastActiveAt: new Date() } });
+                                const binding = { accountId: test.account.id, machineId: test.guest.id, sessionId: session.id };
+                                const presence = createSessionPublisherPresence();
+                                const socket = { data: {} };
+                                const publication = await presence.registerPublisher({ socket, binding,
+                                    completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+                                if (publication.status !== 'registered') throw new Error('Expected the woken Session publisher');
+                                const host = { actorUserId: test.account.id, sessionId: session.id,
+                                    publisherAuthority: { ...binding, committedFence: publication.committedFence } };
+                                const materialize = () => materializeNextPendingMessage({ ...host, deliveryState: 'provider',
+                                    deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' });
+                                expect(await materialize()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: message.localId } });
+                                const turnId = randomUUID();
+                                expect(await applySessionTurnMutation({ actorUserId: test.account.id, authentication: message.authentication,
+                                    mutation: { v: 1, sessionId: session.id, mutationId: randomUUID(), action: 'begin', turnId, observedAt: Date.now() },
+                                })).toMatchObject({ ok: true });
+                                expect(await resolveAcceptedPendingDelivery({ ...host, localId: message.localId,
+                                    acceptedTurn: { kind: 'newTurn', turnId } })).toMatchObject({ ok: true, didResolve: true });
+                                expect(await materialize()).toMatchObject({ ok: true, didMaterialize: false });
+                                await db.machine.update({ where: { id: test.guest.id }, data: { active: false } });
+                                const runControl = async (command: typeof controls[0] | typeof controls[1], expectedRevision: number) => {
+                                    const { requestId, response } = await admit(winner.candidate.machine.id,
+                                        { ...command, input: { ...command.input, expectedRevision } } as typeof command);
+                                    expect(response.statusCode, response.body).toBe(200);
+                                    const hydrator = createManagedPresetHydrator(winner.driverInput);
+                                    const admitted = ManagedAdmissionOutputV1Schema.parse(response.json());
+                                    const { machine } = await openManagedPresetCarrier(admitted, hydrator);
+                                    const options = { requestId, context: {
+                                        operationAcceptance: { operationId: requestId, accept() {} }, operationOwnerUpdate: { update() {} },
+                                    } };
+                                    return reconcileManagedIntent({ input: winner.driverInput, options, action: command.action, machine, hydrator,
+                                        client: createManagedMachineControllerClient(winner.driverInput, options, command.action, hydrator) });
+                                };
+                                const stopped = await runControl(controls[0], row.intentRevision);
+                                expect(stopped.observation?.power).toBe('stopped');
+                                const removed = await runControl(controls[1], stopped.intentRevision);
+                                expect(removed.allocation).toBe('confirmed-absent');
+                                expect(destroy).toHaveBeenCalledTimes(1);
+                            }
+                        } else {
+                            expect(successes).toHaveLength(0);
+                        }
+                    }
+                }
+                if (scenario !== 'two claimants' && scenario !== 'sealed claim') {
+                    expect(powerEffect).toHaveBeenCalledTimes(providerRefuses ? 1 : 0);
+                    expect(await db.managedMachine.findUniqueOrThrow({ where: { id: test.row.id } }))
+                        .toMatchObject({ controllerMachineId: previous.machineId, desired: 'stop', observation: { power: 'stopped' } });
+                    expect(mapPendingActivationAuthorization(await db.session.findUniqueOrThrow({ where: { id: session.id } })))
+                        .toMatchObject({ status: providerRefuses ? 'failed' : 'waiting' });
+                }
+                if (scenario !== 'two claimants') expect(await db.sessionPendingMessage.findMany({ where: { sessionId: session.id } }))
+                    .toMatchObject([{ localId: message.localId, status: 'queued' }]);
+            } finally { get.mockRestore(); post.mockRestore(); await app.close(); }
+    });
+
+    it.each(['schedule', 'message', 'Start', 'provider pause', 'encrypted preset', 'future Suspend at', 'passed Delete at'] as const)(
+        'honors retention after the installed controller wakes a sleeping computer (%s)', async (scenario) => {
+            const test = await setup(scenario === 'encrypted preset' ? 'e2ee' : 'plain');
+            const controller = test.target.controller;
+            const now = Date.now();
+            const timing = scenario === 'future Suspend at' ? now + 60_000 : now - 1_000;
+            const retention = { kind: 'deadline', at: timing, effect: scenario === 'passed Delete at' ? 'delete' : 'stop' } as const;
+            const opaqueMachine = scenario === 'provider pause';
+            const encryptedPreset = scenario === 'encrypted preset';
+            const ordinaryRetention = opaqueMachine || encryptedPreset
+                ? { kind: 'until-delete' } : { kind: 'unused', afterMs: 3_600_000, effect: 'stop' };
+            const previouslyParked = opaqueMachine || encryptedPreset || scenario === 'future Suspend at' || scenario === 'passed Delete at';
+            let power: 'running' | 'stopped' | 'suspended' = previouslyParked ? 'suspended' : 'running';
+            let observedAt = now;
+            const native = createProviderStandIn({ nativeTransport: false, supportedIntents: ['start', 'resume', 'stop', 'delete'],
+                nativeRoleResults: {
+                    inspect: () => ({ availability: 'present', power, storage: 'retained', observedAt: ++observedAt }),
+                    power: input => {
+                        power = input && typeof input === 'object' && 'intent' in input && input.intent === 'stop' ? 'stopped' : 'running';
+                        return { kind: 'confirmed' };
+                    },
+                } });
+            const provider = { pluginId: native.manifest.id, localId: 'vm' };
+            const launch = { provider, schemaVersion: 1, name: 'Retained', choices: {} };
+            const resource = { contributionRef: provider, schemaVersion: 1, value: {} };
+            const presetId = randomUUID();
+            const presetContent = { v: 1 as const, name: 'Retained', launch };
+            if (opaqueMachine) await db.managedMachinePreset.create({ data: {
+                id: presetId, homeId, custodianAccountId: test.account.id, name: '',
+                launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'plain', recipients: [], stopWhenQuiet: false,
+                    content: { t: 'plain', v: presetContent } }),
+            } });
+            if (encryptedPreset) {
+                await createRotatedE2eeAccount({ existingAccountId: test.account.id });
+                const census = await readMachinePresetRecipientCensus({ accountId: test.account.id,
+                    input: { homeId, owner: { kind: 'account', accountId: test.account.id } } });
+                if (census?.kind !== 'ready') throw new Error('Expected the preset’s encryption recipient');
+                const sealed = await sealManagedMachinePresetContentV1({ presetId, homeId, mode: 'e2ee', actor: null,
+                    randomBytes: tweetnacl.randomBytes, content: presetContent, recipientCensus: census.recipients });
+                await db.managedMachinePreset.create({ data: { id: presetId, homeId, custodianAccountId: test.account.id, name: '',
+                    retentionOverride: ordinaryRetention,
+                    launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'e2ee', content: sealed.content,
+                        recipients: [...sealed.recipients] }),
+                } });
+            }
+            await publishWakeDeclaration(test, native.manifest);
+            await db.managedMachine.update({ where: { id: test.row.id }, data: {
+                desired: previouslyParked ? 'stop' : 'start', retention,
+                ...(opaqueMachine || encryptedPreset ? { presetId, presetRevision: 1 } : {}),
+                ...(opaqueMachine ? { resource: Prisma.DbNull,
+                    launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'plain', recipients: [],
+                        content: { t: 'plain', v: { v: 1, name: 'Retained', launch, nativeResult: { kind: 'bound', resource } } } }) }
+                    : { launch, resource }),
+                observation: { availability: 'present', power, storage: 'retained', observedAt: now },
+            } });
+            const readMachine = async () => projectManagedMachine(await db.managedMachine.findUniqueOrThrow({ where: { id: test.row.id } }));
+            const unavailable = () => { throw new Error('The fixture provisioner requires no connected accounts'); };
+            const authority = createManagedProviderOperationAuthority({ materializationBaseDir: tmpdir(),
+                purposeBindingOwner: createConnectedAccountPurposeBindingOwner({
+                    store: { read: async () => ({ v: 1, bindings: [] }), update: unavailable, subscribe: () => ({ dispose() {} }) },
+                    selectTarget: unavailable, resolveTarget: unavailable, materializeAccount: unavailable,
+                    projectTargetAccounts: unavailable, assertTargetAccountMaterializable: unavailable,
+                }), requestAuthRegistry: createConnectedAccountRequestAuthSubjectRegistry(), resolveRequestAuthHttpPort: unavailable,
+                createRedactionLease: () => ({ add() {}, close() {} }),
+            });
+            const serverUrl = 'https://home.example';
+            const token = await auth.createToken(test.account.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+            const input: ManagedMachineAcquisitionDriverInput = {
+                token, homeId, serverUrl, controller, externalActionMachineRequestPrivateKey: test.controllerKeys.secretKey,
+                runtimeRegistry: native.runtimeRegistry, credentials: { token, encryption: null }, managedProviderOperationAuthority: authority,
+                homeTarget: resolveHomeTargetFromDescriptor({ descriptor: { v: 1, homeServerIdentityId: homeId,
+                    canonicalServerUrl: serverUrl, revision: 1, endpoints: [{ kind: 'https', url: serverUrl }] }, authority: 'current_connection' }),
+            };
+            const app = createAuthenticatedTestApp();
+            const manualRequestId = randomUUID();
+            // The HTTP authentication boundary provides the installed controller's verified Action identity.
+            // Signed policy admission is verified by the real routes below.
+            app.addHook('onRequest', async request => {
+                if (request.headers['x-test-controller'] === manualRequestId) {
+                    request.externalActionExecutionAuthorized = true;
+                    request.externalActionExecutionRequestId = manualRequestId;
+                    request.externalActionEffectActionId = MANAGED_POWER_SET_ACTION_ID_V1;
+                    request.externalActionExecutionMachineId = controller.machineId;
+                    request.externalActionExecutionCustodianAccountId = test.account.id;
+                }
+            });
+            registerManagedMachineRoutes(app);
+            await app.ready();
+            const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+                const headers = AxiosHeaders.from(config?.headers as AxiosHeaders | undefined).toJSON(true);
+                const reply = await app.inject({ method: 'POST', url: new URL(url).pathname, payload: JSON.stringify(body),
+                    headers: { ...currentAccountStoredContentCompatibilityHeaders, ...headers, 'x-test-user-id': test.account.id,
+                        ...(headers[MANAGED_POLICY_PROOF_HEADER] ? {} : { 'x-test-controller': manualRequestId }) } });
+                return { status: reply.statusCode, data: reply.json() };
+            });
+            const context = (requestId: string) => ({
+                operationAcceptance: { operationId: requestId, accept() {} }, operationOwnerUpdate: { update() {} },
+            });
+            const reconcile = async (admission: ManagedPresetContentCarrier, requestId: string, policyPurpose?: ManagedPolicyPurposeV1) => {
+                const hydrator = createManagedPresetHydrator(input);
+                const { machine } = await openManagedPresetCarrier(admission, hydrator);
+                const options = { requestId, context: context(requestId), ...(policyPurpose ? { policyPurpose, policyMachine: admission.machine } : {}) };
+                const action = MANAGED_POWER_SET_ACTION_ID_V1;
+                return reconcileManagedIntent({ input, options, action, machine, hydrator,
+                    client: createManagedMachineControllerClient(input, options, action, hydrator) });
+            };
+            const controllerPath = '/v1/machines/managed/controller';
+            const executePolicy = async (machine: ManagedMachineV1, purpose: ManagedPolicyPurposeV1) => {
+                const options = { requestId: randomUUID(), policyPurpose: purpose, policyMachine: machine };
+                const client = createManagedMachineControllerClient(input, options, MANAGED_POWER_SET_ACTION_ID_V1);
+                const admitted = await client.post(controllerPath + '/admit-policy', { ...client.correlation(machine), purpose }, ManagedPolicyAdmissionOutputV1Schema);
+                return reconcile(admitted, admitted.requestId, purpose);
+            };
+            const env = snapshotEnv();
+            applyEnvValues({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' });
+            try {
+                if (!previouslyParked) {
+                    const slept = await executePolicy(await readMachine(), { kind: 'retention' });
+                    expect(slept.observation?.power).toBe('stopped');
+                }
+
+                let woke: ManagedMachineFullV1;
+                if (scenario === 'schedule' || scenario === 'message') {
+                    if (scenario === 'schedule') {
+                        const dueAt = new Date();
+                        await createAutomation({ accountId: test.account.id, input: {
+                            automationId: randomUUID(), name: 'One-time wake', enabled: true,
+                            executionRecipe: createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '/repo', prompt: 'Run once' }),
+                            assignments: [{ machineId: test.guest.id, enabled: true, priority: 1 }],
+                            triggers: [{ triggerId: AutomationTriggerIdSchema.parse(randomUUID()), trigger: {
+                                kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: dueAt.getTime() },
+                            } }],
+                        } });
+                        expect(await runAutomationScheduleWorkerPass({ now: dueAt })).toMatchObject({ progressed: true, failed: false });
+                    } else {
+                        await db.machine.update({ where: { id: test.guest.id }, data: {
+                            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } },
+                        } });
+                        const session = await db.session.create({ data: { accountId: test.account.id, tag: randomUUID(),
+                            metadata: '{}', encryptionMode: 'plain', active: false } });
+                        expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId: test.account.id,
+                            sessionId: session.id, machineId: test.guest.id, data: 'fixture-session-key' }))).toMatchObject({ ok: true });
+                        const message = { actorUserId: test.account.id, authentication: createPresentUserSessionAccessAuthentication(),
+                            sessionId: session.id, localId: randomUUID(), targetMachineId: test.guest.id,
+                            requestedAction: { v: 1, kind: 'enqueue' },
+                            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Wake for this message' } } } } as const;
+                        expect(await enqueuePendingMessage(message)).toMatchObject({ ok: true });
+                        expect(await updatePendingRequestedAction({ ...message, resumeWhenAvailable: true })).toMatchObject({ ok: true, didUpdate: true });
+                    }
+                    const { targets } = await readManagedWakeTargets({ actorAccountId: test.account.id, request: { homeId, controller } });
+                    expect(targets).toHaveLength(1);
+                    woke = await executePolicy(await readMachine(), { kind: 'accepted-input-start', target: targets[0]! });
+                } else {
+                    const reply = await app.inject({ method: 'POST', url: controllerPath + '/admit-control',
+                        headers: { ...currentAccountStoredContentCompatibilityHeaders, 'x-test-user-id': test.account.id },
+                        payload: { action: MANAGED_POWER_SET_ACTION_ID_V1, requestId: manualRequestId, input: {
+                            homeId, managedId: test.row.id, expectedRevision: (await readMachine()).intentRevision, when: 'now', intent: 'start',
+                        } },
+                    });
+                    expect(reply.statusCode, reply.body).toBe(200);
+                    const admitted = ManagedAdmissionOutputV1Schema.parse(reply.json());
+                    woke = await reconcile(admitted, manualRequestId);
+                }
+                expect(woke.observation?.power).toBe('running');
+                if (scenario === 'future Suspend at' || scenario === 'passed Delete at') {
+                    expect(woke.retention).toEqual(retention);
+                    return;
+                }
+                expect.soft(woke.retention).toEqual(ordinaryRetention);
+                // Let the real policy owner try the exact dated Stop again. If it is still
+                // applicable, the installed controller actually parks the provider a second time.
+                try { await executePolicy(woke, { kind: 'retention' }); }
+                catch (error) { expect(error).toMatchObject({ code: 'permission_denied' }); }
+                expect((await readMachine()).observation?.power).toBe('running');
+                if (scenario === 'schedule') {
+                    // The guest reconnects after native Start and reports completion of the fixture workload.
+                    await db.machine.update({ where: { id: test.guest.id }, data: { active: true, lastActiveAt: new Date() } });
+                    const guest = { accountId: test.account.id, machineId: test.guest.id };
+                    const { run, accountCurrentness } = await claimAutomationRun({ ...guest, leaseDurationMs: 30_000,
+                        expectedTriggerKind: 'schedule', scope: 'workflow' });
+                    if (!run || !accountCurrentness) throw new Error('Expected the woken guest to claim the scheduled Run');
+                    const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+                        mode: 'plain', binding: { v: 1, purpose: 'checkpoint', accountId: guest.accountId, runId: run.id },
+                        checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId: randomUUID(), nextSequence: '1',
+                            frontier: { nextBlockOrdinal: 1, paused: false } },
+                    }));
+                    await transitionWorkflowRun({ ...guest, runId: run.id, parentAttempt: run.attempt, accountCurrentness,
+                        expectedRevision: run.revision, state: 'succeeded', custodyState: 'settled', checkpointEnvelope });
+                    expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id } })).toMatchObject({ state: 'succeeded' });
+                }
+            } finally {
+                restoreEnv(env);
+                post.mockRestore();
+                await app.close();
+            }
+        },
+    );
 
     it.each([false, true])('prepares explicit finite wake independently of unattended choice (%s), without admitting intent before requester Ask', async wakeOnAcceptedMessage => {
         const test = await setup();
@@ -1318,7 +2220,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
             principal: { kind: 'account', accountId: requester.id }, level: 'admin' }));
         const actionOrigin = await auth.mintExternalActionExecutionAuthorization({ accountId: requester.id,
             authentication: { kind: 'account', tokenEpoch: requester.tokenEpoch }, serverIdentityId: homeId,
-            machineId: test.guest.id, actionId: 'projects.script.run', requestId: test.requestId,
+            machineId: test.guest.id, actionId: PROJECT_PREPARE_ACTION_ID_V1, requestId: test.requestId,
             requestEnvelopeDigest: 'c'.repeat(43), target: { kind: 'machine', machineId: test.guest.id } });
         await db.managedMachine.update({ where: { id: test.row.id }, data: { observation: {
             observedAt: 2, availability: 'present', power: 'suspended', storage: 'retained' } } });
@@ -1397,8 +2299,23 @@ describe('finite managed wake original Action authority (real storage)', () => {
             const retiredReplay = await invoke(preparePath, actionOrigin, preparePath, currentInput);
             expect(retiredReplay.statusCode).not.toBe(200);
             expect(await db.managedMachine.findUniqueOrThrow({ where: { id: test.row.id } })).toEqual(afterAdmission);
+            const wake = { homeId, machineId: test.guest.id, requesterAccountId: requester.id, wakeOperationId: input.requestId };
+            const lookup = { ...wake, actionOriginToken: actionOrigin.token };
+            const effect = { homeId, managedId: test.row.id, controller: input.controller, requestId: input.requestId,
+                expectedIntentRevision: afterAdmission.intentRevision };
+            expect(await submitManagedIntent(effect)).toMatchObject({ submitted: true });
+            await reportManagedIntent({ ...effect, result: { kind: 'refused', code: 'provider_unavailable' } });
+            expect(await readEventWakeOutcome(lookup)).toEqual({ kind: 'failed', errorCode: 'provider_unavailable' });
+            expect(await readEventWakeOutcome(wake)).toBeNull();
+            expect(await readEventWakeOutcome({ ...lookup, requesterAccountId: test.account.id })).toBeNull();
+            expect(await readEventWakeOutcome({ ...lookup, wakeOperationId: randomUUID() })).toBeNull();
+            expect(await submitManagedIntent(effect)).toMatchObject({ submitted: true });
+            expect(await readEventWakeOutcome(lookup)).toBeNull();
+            await reportManagedIntent({ ...effect, result: { kind: 'refused', code: 'permission_denied' } });
+            expect(await readEventWakeOutcome(lookup)).toEqual({ kind: 'failed', errorCode: 'permission_denied' });
             await db.account.update({ where: { id: requester.id }, data: { tokenEpoch: requester.tokenEpoch } });
             await db.managedMachine.update({ where: { id: test.row.id }, data: { intentRevision: { increment: 1 } } });
+            expect(await readEventWakeOutcome(lookup)).toBeNull();
             const beforeAdmission = await db.managedMachine.findUniqueOrThrow({ where: { id: test.row.id } });
             const staleInput = { ...input, requestId: randomUUID(), expectedIntentRevision: afterAdmission.intentRevision };
             const staleAdmission = await invoke(admitPath, actionOrigin, admitPath, staleInput);
@@ -1542,6 +2459,131 @@ describe('finite managed wake original Action authority (real storage)', () => {
             await pending;
             discovery.mockRestore();
         }
+    });
+
+    it.each([
+        { controller: 'personal', mode: 'plain', observedPower: 'stopped', guestReachable: false, state: 'rebuild' },
+        { controller: 'personal', mode: 'plain', observedPower: 'running', guestReachable: true, state: 'rebuild' },
+        { controller: 'home', mode: 'plain', observedPower: 'stopped', guestReachable: false, state: 'rebuild' },
+        { controller: 'personal', mode: 'e2ee', observedPower: 'stopped', guestReachable: false, state: 'rebuild' },
+        { controller: 'home', mode: 'e2ee', observedPower: 'running', guestReachable: true, state: 'rebuild' },
+        { controller: 'home', mode: 'plain', observedPower: 'running', guestReachable: true, state: 'linked' },
+        { controller: 'personal', mode: 'plain', observedPower: 'stopped', guestReachable: false, state: 'failed' },
+        { controller: 'personal', mode: 'plain', observedPower: 'stopped', guestReachable: false, state: 'delete' },
+        { controller: 'personal', mode: 'plain', observedPower: 'running', guestReachable: true, state: 'unconfirmed resize', ingress: 'finite' },
+        { controller: 'personal', mode: 'plain', observedPower: 'stopped', guestReachable: false, state: 'unconfirmed resize', ingress: 'pending' },
+        { controller: 'home', mode: 'plain', observedPower: 'running', guestReachable: true, state: 'pending creation', ingress: 'finite' },
+        { controller: 'personal', mode: 'plain', observedPower: 'running', guestReachable: true, state: 'failed', ingress: 'finite' },
+        { controller: 'personal', mode: 'plain', observedPower: 'running', guestReachable: true, state: 'failed', ingress: 'pending' },
+        { controller: 'personal', mode: 'plain', observedPower: 'running', guestReachable: true, state: 'unsubmitted rebuild', ingress: 'finite' },
+        { controller: 'personal', mode: 'plain', observedPower: 'stopped', guestReachable: false, state: 'unsubmitted rebuild', ingress: 'pending' },
+    ] as const)('handles $mode Send through $controller lifecycle $state (guest reachable: $guestReachable)', async (scenario) => {
+        const { controller, mode, observedPower, guestReachable, state } = scenario;
+        const ingress = 'ingress' in scenario ? scenario.ingress : 'both';
+        const test = await setup(mode);
+        const accountId = test.account.id;
+        const machineId = test.guest.id;
+        const session = await db.session.create({ data: { accountId, tag: randomUUID(), encryptionMode: mode, metadata: '{}' } });
+        await db.session.update({ where: { id: session.id }, data: { runtimeMachineTarget: {
+            homeId, accountId, sessionId: session.id, machineId, installationId: test.guest.installationId!,
+        } } });
+        expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId, sessionId: session.id,
+            machineId, data: 'session-key', admittedMachineInstallationId: test.guest.installationId! }))).toMatchObject({ ok: true });
+        await db.machine.update({ where: { id: machineId }, data: {
+            active: guestReachable, lastActiveAt: new Date(), operationProtocolCapabilities: {
+                externalActionExecutionAuthorization: { protocolVersions: [1] }, sessionInputAdmission: { protocolVersions: [1, 2] },
+            },
+        } });
+        if (state === 'unsubmitted rebuild') {
+            await db.machine.update({ where: { id: test.controller.id }, data: { active: false } });
+        }
+        await db.managedMachine.update({ where: { id: test.row.id }, data: {
+            ...(controller === 'home' ? { controllerMachineId: null, controllerInstallationId: null } : {}),
+            desired: state === 'delete' ? 'delete' : state === 'unconfirmed resize' || state === 'pending creation'
+                ? (guestReachable ? 'start' : 'stop') : 'rebuild',
+            admittedInput: state === 'rebuild' ? { submittedEffect: {
+                homeId, managedId: test.row.id, requestId: randomUUID(), intent: 'rebuild', expectedIntentRevision: test.row.intentRevision,
+                ...(controller === 'personal' ? { controller: test.target.controller } : {}),
+            } } : state === 'linked' || state === 'unsubmitted rebuild' ? { currentAdmission: {
+                kind: 'control', ...(state === 'linked' ? { rebuildSettled: true } : {}), request: {
+                action: 'machines.managed.rebuild', requestId: randomUUID(), input: { homeId, managedMachineId: test.row.id,
+                    expectedRevision: test.row.intentRevision - 1, kind: 'rebuild', reviewedEffectDigest: 'reviewed-rebuild' },
+            } } } : state === 'unconfirmed resize' ? { currentAdmission: { kind: 'control', request: {
+                action: 'machines.managed.resize', requestId: randomUUID(), input: { homeId, managedId: test.row.id, size: { cpuCores: 2 } },
+            } } } : state === 'pending creation' ? { homeCreation: { pending: true } } : {},
+            ...(state === 'failed' ? { cleanup: { disposition: 'unavailable', reason: 'native_action_failed' } } : {}),
+            observation: { observedAt: 1, availability: 'present', power: observedPower, storage: 'retained' },
+        } });
+        const localId = randomUUID();
+        const requestedAction = { v: 1, kind: 'enqueue' } as const;
+        const actionId = SESSION_MESSAGE_SEND_ACTION_ID_V1;
+        const requestId = test.requestId;
+        const acceptsDirectly = guestReachable && state !== 'rebuild';
+        const forwardRpc = vi.fn(async (_request: { method: string }) => acceptsDirectly ? {
+            ok: true as const, result: createExternalActionDaemonDispatchResponseV1(prepareExternalActionResponseEnvelopeV1({
+                v: 1, actionId, requestId, execution: { ok: true, result: { status: 'accepted', localId } },
+            })),
+        } : { ok: false as const, error: 'Rebuild owns power', errorCode: 'invalid_request' as const });
+        const dispatch = createExternalActionDaemonDispatcher({ io: new Server(), forwardRpc });
+        const authentication = { kind: 'account', tokenEpoch: test.account.tokenEpoch } as const;
+        const target = { kind: 'machine', machineId } as const;
+        const sendInput = { sessionId: session.id, localId, message: 'Keep during Rebuild', requestedAction, reply: 'none' };
+        const envelope = mode === 'plain' ? { v: 1 as const, requestId, target, input: sendInput }
+            : sealExternalActionRequestV2({
+                writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
+                binding: { serverIdentityId: homeId, accountId, authentication, actionId, requestId, target }, input: sendInput,
+                material: { type: 'dataKey', machineKey: test.machineKey }, randomBytes: tweetnacl.randomBytes,
+                projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            });
+        const token = await auth.createToken(accountId, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>() as unknown as ServerFastify;
+        app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
+        enableAuthentication(app);
+        registerExternalActionRoutes(app, { dispatch });
+        sessionPendingRoutes(app);
+        const headers = { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${token}` };
+        const failureCause = { phase: state === 'failed' ? 'machines.managed.rebuild' : 'machines.managed.wake',
+            nativeErrorReason: state === 'delete' ? 'managed_not_found' : state === 'failed' ? 'native_action_failed' : 'managed_lifecycle_pending' };
+        try {
+            if (ingress !== 'pending') {
+                const response = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}`, headers, payload: envelope });
+                if (acceptsDirectly) {
+                    expect(response.json()).toMatchObject({ execution: { ok: true, result: { status: 'accepted', localId } } });
+                    expect(forwardRpc).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ method: `${machineId}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}` }));
+                    return;
+                }
+                expect(response.json()).toMatchObject(mode === 'plain'
+                    ? { execution: { ok: false, errorCode: 'target_unavailable', failureCause } }
+                    : { code: 'target_unavailable', failureCause });
+                expect(forwardRpc).not.toHaveBeenCalled();
+            }
+            const message = { role: 'user', content: { type: 'text', text: 'Keep during Rebuild' } };
+            const payload = { localId, requestedAction, resumeWhenAvailable: true, messageRole: 'user',
+                content: mode === 'plain' ? { t: 'plain', v: message } : { t: 'encrypted',
+                    c: encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(message, test.machineKey)), 'base64') } };
+            const queue = () => app.inject({ method: 'POST', url: `/v2/sessions/${session.id}/pending`, headers, payload });
+            const queued = await queue();
+            if (!guestReachable && (state === 'failed' || state === 'delete')) {
+                expect(queued.json()).toMatchObject({ failureCause });
+                expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id } })).toBe(0);
+                return;
+            }
+            expect(queued.json()).toMatchObject({ didWrite: true, pending: { localId } });
+            expect((await queue()).json()).toMatchObject({ didWrite: false });
+            expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id } })).toBe(1);
+            if (ingress === 'pending' && guestReachable) return;
+            const waiting = await db.session.findUniqueOrThrow({ where: { id: session.id } });
+            const activation = mapPendingActivationAuthorization(waiting);
+            expect(activation).toMatchObject({ requestId: localId, status: 'waiting' });
+            if (state === 'rebuild') {
+                expect(activation?.managedWakeTargetV1).toBeUndefined();
+                expect((await db.managedMachine.findUniqueOrThrow({ where: { id: test.row.id } })).desired).toBe('rebuild');
+            } else {
+                expect(activation?.managedWakeTargetV1).toMatchObject({
+                    managedId: test.row.id, enrolledMachineId: machineId, controller: test.target.controller,
+                });
+            }
+        } finally { await app.close(); }
     });
 
     it('admits a stopped guest only under its actual signed original finite Action request', async () => {
@@ -1748,7 +2790,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
         const root = await auth.mintExternalActionExecutionAuthorization({ accountId: requester.id,
             authentication: { kind: 'account', tokenEpoch: requester.tokenEpoch }, serverIdentityId: homeId,
             machineId: test.guest.id, requestId: test.requestId,
-            actionId: ownerSendOptedOut ? SESSION_MESSAGE_SEND_ACTION_ID_V1 : sessionInput ? SESSION_SPAWN_NEW_ACTION_ID_V1 : 'projects.script.run',
+            actionId: ownerSendOptedOut ? SESSION_MESSAGE_SEND_ACTION_ID_V1 : sessionInput ? SESSION_SPAWN_NEW_ACTION_ID_V1 : PROJECT_PREPARE_ACTION_ID_V1,
             ...(sessionInput || ownerSendOptedOut ? { machineRuntimeDemand: 'required' as const } : {}),
             ...(postQuantum ? { restrictedSessionSpawnCodec: true as const, restrictedSpawnBeforeActionSelection: [] } : {}),
             requestEnvelopeDigest: 'd'.repeat(43), target: { kind: 'machine', machineId: test.guest.id } });
@@ -1791,7 +2833,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
         { command: 'a new Session with waking off', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, wakeOnAcceptedMessage: false, acceptedWork: false },
         { command: 'an Embed visitor\'s message', actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, embed: 'visitor', acceptedWork: false },
         { command: 'a message with the Embed\'s own key', actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, embed: 'key', acceptedWork: true },
-        { command: 'another command', actionId: 'projects.script.run', acceptedWork: false },
+        { command: 'another command', actionId: PROJECT_PREPARE_ACTION_ID_V1, acceptedWork: false },
     ] as const)('tells the controller whether $command starts the computer by itself', async ({ actionId, acceptedWork, ...given }) => {
         const test = await setup();
         await publishWakeDeclaration(test);
@@ -1806,7 +2848,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
         const actionOrigin = await auth.mintExternalActionExecutionAuthorization({ accountId: test.account.id,
             principalId: test.account.id, credentialId: key.tokenId, grant: API_TOKEN_FULL_GRANT_V1, serverIdentityId: homeId,
             machineId: test.guest.id, actionId, requestId: test.requestId, requestEnvelopeDigest: 'e'.repeat(43),
-            ...(actionId === 'projects.script.run' ? {} : { machineRuntimeDemand: 'required' as const }),
+            ...(actionId === PROJECT_PREPARE_ACTION_ID_V1 ? {} : { machineRuntimeDemand: 'required' as const }),
             target: { kind: 'machine', machineId: test.guest.id } });
         const prepared = await prepareManagedPolicy({ custodianAccountId: test.account.id, actionOrigin, input: { homeId, managedId: test.row.id,
             controller: test.target.controller, expectedIntentRevision: test.row.intentRevision, requestId: randomUUID(),
@@ -1822,7 +2864,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
         { command: 'a Review they start', actionId: 'review.start', acceptedWork: true },
         { command: 'a Workflow they run', actionId: 'workflow.run.start', acceptedWork: true },
         { command: 'a terminal with waking off', actionId: 'machines.terminal.open', wakeOnAcceptedMessage: false, acceptedWork: false },
-        { command: 'another command of theirs', actionId: 'projects.script.run', acceptedWork: false },
+        { command: 'another command of theirs', actionId: PROJECT_PREPARE_ACTION_ID_V1, acceptedWork: false },
         { command: 'a terminal their Agent opens', actionId: 'machines.terminal.open', agent: true, acceptedWork: false },
         { command: 'a Run their Agent starts', actionId: 'execution.run.start', agent: true, acceptedWork: false },
         { command: 'a terminal another person opens', actionId: 'machines.terminal.open', by: 'another person', acceptedWork: false },
@@ -1830,7 +2872,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
         { command: 'a Run their full token starts', actionId: 'execution.run.start', token: 'full', acceptedWork: true },
         { command: 'a Workflow their full token runs', actionId: 'workflow.run.start', token: 'full', acceptedWork: true },
         { command: 'a full token with waking off', actionId: 'workflow.run.start', token: 'full', wakeOnAcceptedMessage: false, acceptedWork: false },
-        { command: 'another command of their full token', actionId: 'projects.script.run', token: 'full', acceptedWork: false },
+        { command: 'another command of their full token', actionId: PROJECT_PREPARE_ACTION_ID_V1, token: 'full', acceptedWork: false },
         { command: 'a terminal their limited token opens', actionId: 'machines.terminal.open', token: 'limited', acceptedWork: false },
         { command: 'a terminal another person opens with a full token', actionId: 'machines.terminal.open', by: 'another person', token: 'full', acceptedWork: false },
     ] as const)('starts the person\'s own computer for $command only when it is their own wish', async ({ actionId, acceptedWork, ...given }) => {
@@ -1860,7 +2902,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
         const actionOrigin = await auth.mintExternalActionExecutionAuthorization({ accountId: presser.id,
             ...credential, serverIdentityId: homeId,
             machineId: test.guest.id, actionId, requestId: test.requestId, requestEnvelopeDigest: 'e'.repeat(43),
-            ...(actionId === 'projects.script.run' ? {} : { machineRuntimeDemand: 'required' as const }),
+            ...(actionId === PROJECT_PREPARE_ACTION_ID_V1 ? {} : { machineRuntimeDemand: 'required' as const }),
             target: { kind: 'machine', machineId: test.guest.id }, ...agent },
             { resolveCurrentSessionMachine: async () => test.controller.id });
         const prepared = await prepareManagedPolicy({ custodianAccountId: test.account.id, actionOrigin, input: { homeId, managedId: test.row.id,
@@ -1871,10 +2913,11 @@ describe('finite managed wake original Action authority (real storage)', () => {
     });
 
     /** A computer that a Team Preset made for a member: the Team pays, the member uses it. */
-    async function setupMemberComputer() {
+    async function setupMemberComputer(existingMember?: { id: string; tokenEpoch: number }) {
         const test = await setup();
         await publishWakeDeclaration(test);
-        const [member, colleague] = [await db.account.create({ data: { encryptionMode: 'plain' } }), await db.account.create({ data: { encryptionMode: 'plain' } })];
+        const member = existingMember ?? await db.account.create({ data: { encryptionMode: 'plain' } });
+        const colleague = await db.account.create({ data: { encryptionMode: 'plain' } });
         const team = await db.team.create({ data: { name: 'Harbour works' } });
         await db.teamMembership.createMany({ data: [{ teamId: team.id, accountId: test.account.id, role: 'owner' },
             { teamId: team.id, accountId: member.id, role: 'member' }, { teamId: team.id, accountId: colleague.id, role: 'member' }] });
@@ -1883,8 +2926,8 @@ describe('finite managed wake original Action authority (real storage)', () => {
             controllerInstallationId: test.controller.installationId, teamAcquireDelegated: true } });
         await db.machine.update({ where: { id: test.guest.id }, data: { accountId: member.id,
             operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] },
-                requesterExecutionIsolation: { protocolVersions: [1] }, sessionInputAdmission: { protocolVersions: [1, 2] } } } });
-        await db.managedMachine.update({ where: { id: test.row.id }, data: { admittedInput: { enrollmentAccountId: member.id }, presetId: preset.id } });
+                requesterExecutionIsolation: { protocolVersions: [1] }, projectFiniteExecution: { protocolVersions: [1] }, sessionInputAdmission: { protocolVersions: [1, 2] } } } });
+        await db.managedMachine.update({ where: { id: test.row.id }, data: { admittedInput: { enrollmentAccountId: member.id }, presetId: preset.id, presetRevision: 1 } });
         /** What Home tells the computer's owner about work that waits for it. */
         const prepareFor = async (actor: typeof member) => prepareManagedPolicy({ custodianAccountId: test.account.id,
             actionOrigin: await auth.mintExternalActionExecutionAuthorization({ accountId: actor.id,
@@ -1895,6 +2938,182 @@ describe('finite managed wake original Action authority (real storage)', () => {
                 requestId: randomUUID(), purpose: { kind: 'accepted-input-start', target: test.target } } });
         return { ...test, member, colleague, team, preset, prepareFor };
     }
+
+    describe.each(['controller', 'Home'] as const)('Team Project wake through the %s', runner => {
+        async function useRunner(test: Awaited<ReturnType<typeof setupMemberComputer>>) {
+            if (runner === 'controller') return;
+            const launch = storeOpaquePresetLaunch({ contentEncryptionMode: 'plain', recipients: [],
+                content: { t: 'plain', v: { v: 1, name: 'Cloud computer', launch: {
+                    provider: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, name: 'Cloud computer', choices: {},
+                } } } });
+            await db.managedMachinePreset.update({ where: { id: test.preset.id }, data: {
+                launch, controllerMachineId: null, controllerInstallationId: null,
+            } });
+            await db.managedMachine.update({ where: { id: test.row.id }, data: { launch, controllerMachineId: null,
+                controllerInstallationId: null, bootstrapCredentialRef: { kind: 'shared_resource', resourceId: 'provider-key' } } });
+        }
+
+        it.each([
+            { situation: 'member with waking on', expected: 'start' },
+            { situation: 'member with waking off', expected: 'refuse' },
+            { situation: 'member who lost Preset access', expected: 'refuse' },
+            { situation: 'Agent of the member', expected: 'ask' },
+            { situation: 'colleague with Can use', expected: 'ask' },
+        ] as const)('compares both Project commands with a terminal for the $situation', async ({ situation, expected }) => {
+            const test = await setupMemberComputer();
+            await useRunner(test);
+            await db.machine.update({ where: { id: test.guest.id }, data: { lastActiveAt: new Date(0) } });
+            if (situation === 'member with waking off') await db.managedMachine.update({ where: { id: test.row.id },
+                data: { wakeOnAcceptedMessage: false } });
+            if (situation === 'member who lost Preset access') await db.managedMachinePreset.update({ where: { id: test.preset.id },
+                data: { teamAcquireDelegated: false } });
+            const pool = await db.machinePool.create({ data: { id: randomUUID(), accountId: test.member.id, name: 'Team build',
+                presetMembers: { create: { presetId: test.preset.id, priorityTier: 0, sessionsPerMachine: 1, maximumMachines: 1 } } } });
+            await db.managedMachine.update({ where: { id: test.row.id }, data: { machinePoolId: pool.id } });
+            const actor = situation === 'colleague with Can use' ? test.colleague : test.member;
+            if (actor === test.colleague) await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: test.member.id,
+                machineId: test.guest.id, principal: { kind: 'account', accountId: actor.id }, level: 'view' }));
+            const locate = (accountId: string) => resolveMachinePool({ accountId,
+                input: { poolId: pool.id, requestKey: test.requestId, purpose: 'finite', workspace: { serverId: homeId, refId: 'checkout' } },
+                readMachinePresence: async () => ({ state: 'known', machineIds: new Set<string>() }),
+            });
+            const placement = await locate(actor.id);
+
+            const source = situation === 'Agent of the member' ? await db.machine.create({ data: {
+                id: randomUUID(), accountId: actor.id, installationId: randomUUID(), active: true,
+                metadata: test.controller.metadata, dataEncryptionKey: test.controller.dataEncryptionKey,
+                installationPublicKey: test.controller.installationPublicKey, installationXWingPublicKey: test.controller.installationXWingPublicKey,
+            } }) : undefined;
+            const session = source && await db.session.create({ data: { accountId: actor.id, tag: randomUUID(), metadata: '{}',
+                encryptionMode: 'plain', active: true, lastActiveAt: new Date() } });
+            if (source && session) expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId: actor.id,
+                sessionId: session.id, machineId: source.id, data: 'session-key' }))).toMatchObject({ ok: true });
+
+            const invoke = async (actionId: 'machines.terminal.open' | typeof PROJECT_COMPUTE_EXEC_ACTION_ID_V1 | typeof PROJECT_SCRIPT_RUN_ACTION_ID_V1) => {
+                const before = await db.managedMachine.findUniqueOrThrow({ where: { id: test.row.id } });
+                const requestId = randomUUID();
+                const target = { kind: 'machine' as const, machineId: test.guest.id };
+                const workspace = { serverId: homeId, workspaceId: 'checkout', machineId: test.guest.id, rootPath: '/work' };
+                const envelope = { v: 1 as const, requestId, target, input: actionId === PROJECT_SCRIPT_RUN_ACTION_ID_V1
+                    ? { workspace, selection: { kind: 'named', name: 'lint' } }
+                    : { workspace, executable: 'make', argv: ['check'] } };
+                const authentication = { kind: 'account' as const, tokenEpoch: actor.tokenEpoch };
+                const actionOrigin = await auth.mintExternalActionExecutionAuthorization({ accountId: actor.id, serverIdentityId: homeId,
+                    authentication, machineId: target.machineId,
+                    actionId, requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), target,
+                    ...(actionId === 'machines.terminal.open' ? { machineRuntimeDemand: 'required' as const } : {}),
+                    ...(source && session ? { sessionActionSource: { machineId: source.id, installationId: source.installationId! },
+                        sessionActionOrigin: SessionActionRpcOriginV1Schema.parse({ v: 1, requestId, sourceTurnId: 'agent-turn',
+                            caller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 },
+                            callerPermissionMode: 'yolo', causalPermissionAuthority: null }) } : {}),
+                }, { resolveCurrentSessionMachine: async () => source?.id ?? null });
+                const io = new Server();
+                const guestCalls: string[] = [];
+                const controllerCalls: string[] = [];
+                const forwardRpc = vi.fn(async (request: { targetUserId: string; method: string; callParams: unknown }) => {
+                    if (request.method === `${test.guest.id}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`) {
+                        guestCalls.push(request.targetUserId);
+                        const forwarded = ExternalActionDaemonDispatchRequestSchema.parse(request.callParams);
+                        expect(forwarded.principal.accountId).toBe(actor.id);
+                        expect(forwarded.envelope).toEqual(envelope);
+                        await expect(db.managedMachine.findUniqueOrThrow({ where: { id: test.row.id } }))
+                            .resolves.toMatchObject({ intentRevision: before.intentRevision + 1, desired: 'start' });
+                        return { ok: true as const, result: createExternalActionDaemonDispatchResponseV1(prepareExternalActionResponseEnvelopeV1({
+                            v: 1, actionId, requestId, execution: { ok: true, result: { ran: true } },
+                        })) };
+                    }
+                    controllerCalls.push(request.method);
+                    expect(request.method).toBe(`${test.controller.id}:${MANAGED_FINITE_WAKE_RPC_METHOD}`);
+                    expect(request.targetUserId).toBe(test.account.id);
+                    const wake = ManagedFiniteWakeRequestV1Schema.parse(request.callParams);
+                    expect(wake.actionOrigin.binding.accountId).toBe(actor.id);
+                    expect(wake.actionOrigin.requesterAccountContext).toBeUndefined();
+                    expect(wake.actionOrigin.managedFiniteWake?.requesterAccountContext).toBeUndefined();
+                    const policyRequest = { custodianAccountId: test.account.id, actionOrigin: wake.actionOrigin,
+                        input: { homeId, managedId: test.row.id, controller: test.target.controller, expectedIntentRevision: before.intentRevision,
+                            requestId: randomUUID(), purpose: { kind: 'accepted-input-start' as const, target: wake.target } } };
+                    const policy = await prepareManagedPolicy(policyRequest);
+                    if (!('acceptedWork' in policy)) {
+                        // The installed controller asks its owner. The owner refuses at the controller boundary.
+                        return { ok: true as const, result: { ok: false, errorCode: 'permission_denied', error: 'Start refused' } };
+                    }
+                    await admitManagedPolicy(policyRequest);
+                    return { ok: true as const, result: { ok: true, result: { kind: 'accepted', managedId: test.row.id,
+                        intentRevision: before.intentRevision + 1, operation: { operationId: 'native-policy' } } } };
+                });
+                const input = { io, signal: new AbortController().signal, actionOrigin, forwardRpc };
+                if (actionId === 'machines.terminal.open') {
+                    const result = await prepareManagedFiniteActionWake(input);
+                    if (result.kind === 'ready') {
+                        await db.managedMachine.update({ where: { id: test.row.id }, data: {
+                            desired: 'stop', desiredWhen: before.desiredWhen, admittedInput: before.admittedInput as Prisma.InputJsonValue,
+                        } });
+                        return 'start';
+                    }
+                    expect(result).toMatchObject(controllerCalls.length === 0
+                        ? { kind: 'unavailable', reason: 'managed_power_required' }
+                        : { kind: 'unavailable', controllerErrorCode: 'permission_denied' });
+                    return controllerCalls.length === 0 ? 'refuse' : 'ask';
+                }
+
+                const dispatch = createExternalActionDaemonDispatcher({ io, forwardRpc });
+                const request = { actionId, envelope, executionAuthorization: actionOrigin,
+                    principal: { accountId: actor.id, authority: source ? 'account_automation' as const : 'present_user' as const, authentication } };
+                // A tampered signed request cannot start anything. Retiring an Agent's source also prevents wake.
+                expect((await dispatch({ ...request, executionAuthorization: { ...actionOrigin, token: `${actionOrigin.token}invalid` } })).kind).not.toBe('response');
+                if (source) {
+                    await db.machine.update({ where: { id: source.id }, data: { revokedAt: new Date() } });
+                    expect((await dispatch(request)).kind).not.toBe('response');
+                    await db.machine.update({ where: { id: source.id }, data: { revokedAt: null } });
+                }
+                expect(forwardRpc).not.toHaveBeenCalled();
+                await expect(db.managedMachine.findUniqueOrThrow({ where: { id: test.row.id } }))
+                    .resolves.toMatchObject({ intentRevision: before.intentRevision, desired: 'stop' });
+
+                const result = await dispatch(request);
+                const after = await db.managedMachine.findUniqueOrThrow({ where: { id: test.row.id } });
+                if (after.desired === 'start') {
+                    expect(result).toMatchObject({ kind: 'response' });
+                    expect(guestCalls).toEqual([test.member.id]);
+                    expect(controllerCalls).toHaveLength(runner === 'controller' ? 1 : 0);
+                    expect(after.intentRevision).toBe(before.intentRevision + 1);
+                    await db.managedMachine.update({ where: { id: test.row.id }, data: {
+                        desired: 'stop', desiredWhen: before.desiredWhen, admittedInput: before.admittedInput as Prisma.InputJsonValue,
+                    } });
+                    return 'start';
+                }
+                expect(after.intentRevision).toBe(before.intentRevision);
+                expect(guestCalls).toEqual([]);
+                expect(controllerCalls.length).toBeLessThanOrEqual(1);
+                expect(result).toMatchObject({ kind: 'placement_error', code: 'target_unavailable', failureCause: {
+                    phase: 'machines.managed.wake',
+                    nativeErrorReason: controllerCalls.length === 0 ? 'managed_power_required' : 'permission_denied',
+                } });
+                return controllerCalls.length === 0 ? 'refuse' : 'ask';
+            };
+
+            // Today a terminal asks on a controller for an Agent or colleague. A Home-run computer
+            // starts directly for their admitted command. Waking off or losing the Preset refuses both.
+            const terminalOutcome = runner === 'Home' && expected === 'ask' ? 'start' : expected;
+            expect(await invoke('machines.terminal.open')).toBe(terminalOutcome);
+            for (const actionId of [PROJECT_SCRIPT_RUN_ACTION_ID_V1, PROJECT_COMPUTE_EXEC_ACTION_ID_V1] as const) {
+                expect(await invoke(actionId)).toBe(terminalOutcome);
+            }
+            if (actor === test.colleague) {
+                expect(placement).toEqual({ ok: false, error: { code: 'pool_not_found' } });
+            } else if (expected !== 'refuse') {
+                expect(placement).toMatchObject({ ok: true, value: { kind: 'resolved', machineId: test.guest.id } });
+            } else {
+                expect(placement).toMatchObject({ ok: true, value: { kind: 'unavailable', reason: 'no_available_machine' } });
+                const lower = await setupMemberComputer(test.member);
+                await useRunner(lower);
+                await db.machinePoolPresetMember.create({ data: { poolId: pool.id, presetId: lower.preset.id, priorityTier: 1,
+                    sessionsPerMachine: 1, maximumMachines: 1 } });
+                await db.managedMachine.update({ where: { id: lower.row.id }, data: { machinePoolId: pool.id } });
+                expect(await locate(actor.id)).toMatchObject({ ok: true, value: { kind: 'resolved', machineId: lower.guest.id, priorityTier: 1 } });
+            }
+        });
+    });
 
     it.each([
         { now: 'may still create one', starts: true },
@@ -1995,7 +3214,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
         { command: 'a Run their limited token starts', actionId: 'execution.run.start', token: 'limited', outcome: 'asks' },
         { command: 'a new Session their limited token starts', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, token: 'limited', outcome: 'starts' },
         { command: 'a terminal a colleague\'s full token opens', actionId: 'machines.terminal.open', token: 'full', by: 'colleague', outcome: 'asks' },
-        { command: 'another command of their full token', actionId: 'projects.script.run', token: 'full', outcome: 'stays off' },
+        { command: 'another command of their full token', actionId: PROJECT_PREPARE_ACTION_ID_V1, token: 'full', outcome: 'stays off' },
         { command: 'a full token with waking off', actionId: 'machines.terminal.open', token: 'full', wakeOnAcceptedMessage: false, outcome: 'stays off' },
         { command: 'the full token of somebody who left the Team', actionId: 'machines.terminal.open', token: 'full', left: true, outcome: 'stays off' },
     ] as const)('decides for the computer made for a member about $command ($outcome)', async ({ actionId, outcome, ...given }) => {
@@ -2019,7 +3238,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
         const machineRuntimeDemand = 'intent' in given
             ? projectExternalActionMachineRuntimeDemandV1(actionId, { sessionId: 'their-session', ...(given.intent ? { intent: given.intent } : {}) }, target)
             : decided ? projectExternalActionMachineRuntimeDemandV1(actionId, decided, target)
-            : actionId === 'projects.script.run' ? undefined : 'required';
+            : actionId === PROJECT_PREPARE_ACTION_ID_V1 ? undefined : 'required';
         const signed = auth.mintExternalActionExecutionAuthorization({ accountId: presser.id, ...credential, serverIdentityId: homeId,
             machineId: test.guest.id, actionId, requestId: test.requestId, requestEnvelopeDigest: 'e'.repeat(43),
             ...(machineRuntimeDemand ? { machineRuntimeDemand } : {}), ...(decided ? { approvalDecisionAdmission: decided } : {}), target });
@@ -2044,15 +3263,22 @@ describe('finite managed wake original Action authority (real storage)', () => {
 
     it.each([
         { command: 'a terminal', actionId: 'machines.terminal.open', input: { terminalKey: 'member-shell' } },
-        { command: 'a Run', actionId: 'execution.run.start', input: { sessionId: null, intent: 'delegate',
+        { command: 'a Restricted Run', actionId: EXECUTION_RUN_START_ACTION_ID_V1, startsWithoutSignIn: true, input: { sessionId: null, intent: 'delegate',
             backendTarget: { kind: 'backend', backendId: 'claude' }, cwd: '/workspace', instructions: 'Say hello.', permissionMode: 'default',
             retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' } },
+        { command: 'a Restricted Review', actionId: REVIEW_START_ACTION_ID_V1, startsWithoutSignIn: true, input: { target: { kind: 'detached' },
+            instructions: 'Review the working tree.', reviewers: [{ kind: 'engine', engineId: 'codex' }] } },
         { command: 'a new Session', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, input: { directory: { kind: 'path', path: '/workspace' },
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } },
-    ] as const)('starts the sleeping computer made for a member for $command they open in the App, without handing on their sign-in', async ({ actionId, input }) => {
+    ].flatMap(command => 'startsWithoutSignIn' in command
+        ? [{ ...command, wake: true }, { ...command, wake: false }]
+        : [{ ...command, wake: true }]))('handles $command on the sleeping member computer with wake enabled: $wake', async ({ actionId, input, wake }) => {
         const test = await setupMemberComputer();
         const { member } = test;
-        await db.machine.update({ where: { id: test.guest.id }, data: { active: false, lastActiveAt: new Date(0) } });
+        if (!wake) await db.managedMachine.update({ where: { id: test.row.id }, data: { wakeOnAcceptedMessage: false } });
+        const restricted = actionId === EXECUTION_RUN_START_ACTION_ID_V1 || actionId === REVIEW_START_ACTION_ID_V1;
+        await db.machine.update({ where: { id: test.guest.id }, data: { active: false, lastActiveAt: new Date(0),
+            ...(restricted ? { accessClass: 'restricted' } : {}) } });
         const calls: string[] = [];
         const dispatch = createExternalActionDaemonDispatcher({ io: new Server(), forwardRpc: async request => {
             if (request.method === `${test.controller.id}:${MANAGED_FINITE_WAKE_RPC_METHOD}`) {
@@ -2076,17 +3302,26 @@ describe('finite managed wake original Action authority (real storage)', () => {
         try {
             const headers = { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${await auth.createToken(member.id, undefined,
                 { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' })}` };
-            const request = { v: 1 as const, machineId: test.guest.id, envelope: { v: 1 as const, requestId: test.requestId,
+            const request = { v: 1 as const, machineId: test.guest.id,
+                envelope: { v: 1 as const, requestId: test.requestId,
                 target: { kind: 'machine' as const, machineId: test.guest.id },
                 input: actionId === 'machines.terminal.open' ? { ...input, serverId: homeId, machineId: test.guest.id }
                     : actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 ? { ...input, executionTarget: { serverId: homeId, machineId: test.guest.id } } : input } };
-            const minted = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}/execution-authorization`, payload: request, headers });
+            const minted = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}/execution-authorization`,
+                payload: restricted ? { ...request, startsWithoutSignIn: true } : request, headers });
             expect(minted.statusCode, minted.body).toBe(200);
             expect(minted.json()).not.toHaveProperty('managedFiniteWake');
+            if (restricted) expect(minted.json()).toMatchObject({ binding: { accountId: member.id, restrictedTarget: true } });
             const delivered = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}`,
                 payload: { ...request, executionAuthorization: minted.json() }, headers });
             expect(delivered.statusCode, delivered.body).toBe(200);
-            expect(calls).toEqual(['start', 'command']);
+            if (wake) {
+                expect(calls).toEqual(['start', 'command']);
+            } else {
+                expect(delivered.json()).toMatchObject({ execution: { ok: false, errorCode: 'target_unavailable',
+                    failureCause: { nativeErrorReason: 'managed_power_required' } } });
+                expect(calls).toEqual([]);
+            }
         } finally { await app.close(); }
     });
 

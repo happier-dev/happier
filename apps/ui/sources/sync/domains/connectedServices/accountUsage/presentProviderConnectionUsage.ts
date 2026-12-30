@@ -86,11 +86,13 @@ const ACCOUNT_LIMIT_SCOPES = new Set<
   NonNullable<ConnectedServiceQuotaMeterV1['limitScope']>
 >(['account', 'workspace', 'organization']);
 
-/** Prefer a reported amount. Within comparable amounts, the lowest remaining fraction wins. */
+/** Prefer overdrawn Account credit, then the lowest remaining fraction within comparable amounts. */
 export function selectProviderConnectionUsageSummaryMeter(
   presentation: Pick<ProviderConnectionUsagePresentation, 'groups'>,
 ): ProviderUsageMeterPresentation | null {
   const account = presentation.groups.find(group => group.scope === 'account');
+  const overdrawnAccountCredit = account?.meters.find(meter => isOverdrawnProviderAmount(meter.amount));
+  if (overdrawnAccountCredit) return overdrawnAccountCredit;
   const key = presentation.groups.find(group => group.scope === 'key');
   const hasAmount = (meter: ProviderUsageMeterPresentation) => meter.amount !== null;
   const hasRemaining = (meter: ProviderUsageMeterPresentation) =>

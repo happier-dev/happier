@@ -4,7 +4,7 @@ import { BotTemplatePreviewResultV1Schema, type BotTemplatePreviewResultV1 } fro
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { readBotTemplateOpenRefusal, type BotTemplateOpenRefusal } from './botTemplateOpenRefusal';
 
-export function useBotTemplateRecipient(source: BotTemplateReleaseSourceV2, serverId: string, enabled = true) {
+export function useBotTemplateRecipient(source: BotTemplateReleaseSourceV2 | undefined, serverId: string | undefined, enabled = true) {
     const execution = useMountedActionExecution(serverId);
     const key = JSON.stringify([source, execution.binding?.scope, execution.binding?.revision]);
     const currentKey = React.useRef(key);
@@ -13,7 +13,7 @@ export function useBotTemplateRecipient(source: BotTemplateReleaseSourceV2, serv
     const [state, setState] = React.useState<{ key: string; preview: BotTemplatePreviewResultV1 | null; failed: boolean;
         refusal: BotTemplateOpenRefusal | null }>({ key, preview: null, failed: false, refusal: null });
     const reload = React.useCallback(async () => {
-        if (!enabled || !execution.ready) return null;
+        if (!stableSource || !enabled || !execution.ready) return null;
         const fail = (refusal: BotTemplateOpenRefusal | null) => {
             if (currentKey.current === key && execution.isCurrent()) setState(previous => ({ key,
                 preview: previous.key === key ? previous.preview : null, failed: true, refusal }));

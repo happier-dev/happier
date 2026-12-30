@@ -97,6 +97,7 @@ describe('explicit managed execution', () => {
 
     it.each([
         ['is away', {}, false, true], ['answers', {}, true, false], ['may not be started by a message', { wakeOnAcceptedMessage: false }, false, false],
+        ['is being rebuilt', { desired: 'rebuild', submittedNativeEffect: { intent: 'rebuild', intentRevision: 4, requestId: 'rebuild-request' } }, false, false],
         ['can’t be read', null, false, false],
     ] as const)('prepares only the start beside a message for a Machine that %s', async (_name, fact, reachable, starts) => {
         const machine = { ...asleep, wakeOnAcceptedMessage: true, observation: { ...asleep.observation!, power: 'running' as const }, ...fact };

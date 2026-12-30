@@ -8,8 +8,8 @@ import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
 import { Modal } from '@/modal';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { CrewEditField } from '@/components/settings/crews/CrewEditField';
-import { crewRoleChoices, crewRoleProblem, crewRoleProblemText, CrewRowProblem } from '@/components/settings/crews/CrewRosterRow';
-import { crewRowTitle } from '@/components/settings/crews/crewRowPresentation';
+import { crewRoleChoices, CrewRowProblem } from '@/components/settings/crews/CrewRosterRow';
+import { crewRoleProblem, crewRoleProblemText, crewRowTitle } from '@/components/settings/crews/crewRowPresentation';
 import { CrewRowSetupField } from '@/components/settings/crews/CrewRowSetupField';
 import { useSaveLaunchProfile, type LaunchProfileSaveRefusal } from '@/components/profiles/edit/useSaveLaunchProfile';
 import { LaunchProfileSaveNotice } from '@/components/settings/profiles/LaunchProfileSaveNotice';
@@ -31,6 +31,8 @@ export type SessionCrewRowSheetInput = Readonly<{
     /** The row to change; absent, a new one is added. */
     row?: SessionCrewRowV1;
     hasChildren?: boolean;
+    /** Whom a new row stands under; without a `rowId` that is the Session itself. */
+    under?: Readonly<{ name: string; rowId?: string }>;
     /** Roles this Session's rows already use: using one again needs a name of its own. */
     usedRoleIds: readonly string[];
 }>;
@@ -43,12 +45,14 @@ export function SessionCrewRowSheet(props: CustomModalInjectedProps & SessionCre
     const { as, scope } = props;
     const catalog = useRoleCatalog(scope.serverId);
     const { row: existing } = props;
-    const [row, setRow] = React.useState<CrewRowV1>(() => existing ? readAuthoredCrewRowV1(existing) : { rowId: randomUUID(), as, job: '' });
+    const [row, setRow] = React.useState<CrewRowV1>(() => existing ? readAuthoredCrewRowV1(existing) : { rowId: randomUUID(), as, job: '', parentRowId: props.under?.rowId });
     const [customAgent, setCustomAgent] = React.useState(false);
     const [saving, setSaving] = React.useState(false);
     const [presetRefusal, setPresetRefusal] = React.useState<LaunchProfileSaveRefusal | null>(null);
     const savePreset = useSaveLaunchProfile({ scope, onRefusal: setPresetRefusal });
-    const title = existing ? readSessionCrewRowTitleV1(existing) : t(as === 'session' ? 'crews.addSession' : 'crews.addSubagent');
+    const add = t(as === 'session' ? 'crews.addSession' : 'crews.addSubagent');
+    const title = existing ? readSessionCrewRowTitleV1(existing) : props.under
+        ? t(as === 'session' ? 'crews.addSessionUnder' : 'crews.addSubagentUnder', { name: props.under.name }) : add;
     const chrome = React.useMemo(() => ({ kind: 'card' as const, title, phonePresentation: 'sheet' as const }), [title]);
     useModalCardChrome(props.setChrome, chrome);
 
@@ -117,7 +121,7 @@ export function SessionCrewRowSheet(props: CustomModalInjectedProps & SessionCre
                         onPress={() => { void write(roleActions.removeSessionCrewRow(props.sessionId, existing.rowId, { serverId: scope.serverId })); }} />
                 </View> : null}
                 <RoundButton size="small" display="secondary" title={t('common.cancel')} disabled={saving} onPress={props.onClose} />
-                <RoundButton testID="session-crew-row.save" size="small" title={existing ? t('common.save') : title}
+                <RoundButton testID="session-crew-row.save" size="small" title={existing ? t('common.save') : add}
                     disabled={saving || (needsName && !row.label)} onPress={() => { void save(); }} />
             </View>
         </ScrollView>

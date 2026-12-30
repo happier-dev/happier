@@ -55,14 +55,15 @@ export function createSyncBackedSubmitPort(syncRuntime: SyncSubmitRuntime = defa
                 serverId,
                 machineId,
                 getServerFeaturesSnapshot,
-                getMachine: (targetMachineId) => storage.getState().machines[targetMachineId],
+                getMachine: (targetMachineId, targetServerId) =>
+                    resolveServerScopedMachine(storage.getState(), targetServerId, targetMachineId),
             }),
         isMachineReachable: isSessionSubmitMachineReachable,
         canOwnerStartSession,
         refreshSessionForSubmit: (sessionId, options) =>
             syncRuntime.refreshSessionForSubmit(sessionId, options),
-        isSessionTargetRemoteToActiveServer: (sessionId) =>
-            syncRuntime.isSessionTargetRemoteToActiveServer(sessionId),
+        isSessionTargetRemoteToActiveServer: (sessionId, serverId) =>
+            syncRuntime.isSessionTargetRemoteToActiveServer(sessionId, serverId),
         switchSessionControlToRemote: async (sessionId, options) => {
             await sessionSwitch(sessionId, 'remote', options);
         },

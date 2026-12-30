@@ -7,9 +7,9 @@ export { ManagedMachinePresetRecipientV1Schema, ManagedMachinePresetRecipientsV1
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import { openEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
 import { AccountRecipientKeyUnavailableError, sealAccountRecipientDataKey,
-  type VerifiedOtherResourceRecipientV1 } from '../../teams/resourceRecipientKeyPreparationV1.js';
+  type VerifiedOtherResourceRecipientV1, type VerifyResourceRecipientV1 } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
-import { sameStrictJsonValue, type JsonValue } from '../../json/strictJsonValue.js';
+import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '../../json/strictJsonValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ManagedMachinePresetStoredContentCarrierV1Schema,
   ManagedMachinePresetLaunchNameOverrideV1Schema, type ManagedMachinePresetStoredContentCarrierV1,
@@ -684,7 +684,8 @@ export function replaceManagedMachinePresetPreparationV1(
   params: ManagedMachinePresetPreparationReplacementParamsV1,
 ): Readonly<{ content: ManagedMachinePresetStoredContentV1; prepared: ManagedMachinePresetPreparedV1 }> | null {
   try {
-    const prepared = ManagedMachinePresetPreparedV1Schema.safeParse(params.prepared);
+    // Optional members a caller leaves undefined are absent in the stored record.
+    const prepared = ManagedMachinePresetPreparedV1Schema.safeParse(projectNativeJsonValueForTransport(params.prepared));
     if (!prepared.success) return null;
     const content = replaceManagedMachinePresetExistingContentV1({ ...params, replace: content => {
       if ((content.prepared?.operationId ?? null) !== params.expectedOperationId) return null;
@@ -824,6 +825,7 @@ export type ManagedMachinePresetRecipientRewrapParamsV1 = Readonly<{
   openDataKey?: (envelope: string) => Promise<Uint8Array | null>;
   /** The server-owned current census decides who remains, joins, or needs rewrapping. */
   recipientCensus: readonly SavedSecretResourceEnvelopeCensusRecipientV1[];
+  verifyRecipient?: VerifyResourceRecipientV1;
   homeId?: string | null;
   randomBytes: (length: number) => Uint8Array;
 }>;
@@ -885,7 +887,7 @@ export function rewrapManagedMachinePresetRecipientsV1(
       }
       return sealSavedSecretResourceRecipientEnvelopesV1({
         recipients: recipientCensus, resourceDataKey: dataKey, randomBytes: params.randomBytes,
-        purpose: 'machine-preset', homeId: params.homeId, actor, admits: admitPresetRecipients(payload),
+        purpose: 'machine-preset', homeId: params.homeId, actor, admits: admitPresetRecipients(payload), verifyRecipient: params.verifyRecipient,
       }).then(finish).catch(() => null).finally(() => dataKey.fill(0));
     };
     if (params.openDataKey) return params.openDataKey(currentEnvelope.envelope.encryptedDataKey).then(seal).catch(() => null);

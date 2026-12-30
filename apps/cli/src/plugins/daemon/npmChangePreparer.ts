@@ -44,6 +44,7 @@ import {
   type OwnedPreparedImmutablePluginGeneration,
 } from '@/plugins/store/registry/generationStore';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
+import { materializeDeferredOptionalDependency } from '@/plugins/distribution/npm/deferredOptionalDependencies';
 import type { PluginStateRecord } from '@/plugins/store/state';
 import {
   createMarketplaceIndexService,
@@ -448,6 +449,11 @@ export function createDaemonNpmPluginChangePreparer(params: Readonly<{
           `Installed npm update channel changed while preparing '${installedUpdate.pluginId}'`,
         );
       }
+      await materializeDeferredOptionalDependency({
+        root: staged.candidate.rootPath,
+        operationRoot: operationRootPath,
+        signal: context?.signal,
+      });
       const candidateGeneration = await prepareOwnedImmutablePluginGeneration({
         paths: resolvePluginStorePaths({ happyHomeDir: params.happyHomeDir }),
         pluginId: staged.candidate.manifest.id,

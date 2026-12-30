@@ -62,7 +62,7 @@ describe('ApiSessionClient long-offline reconnect fallback', () => {
         const { ApiSessionClient } = await import('./session/sessionClient');
         persistenceMocks.writeAccountChangesCursor.mockClear();
 
-        const mockSocket = createApiSessionSocketStub();
+        const mockSocket = createApiSessionSocketStub({ connected: true });
         const mockUserSocket = createApiSessionSocketStub();
         bindApiSessionSocketPairMock(mockIo, { sessionSocket: mockSocket, userSocket: mockUserSocket });
 
@@ -81,7 +81,8 @@ describe('ApiSessionClient long-offline reconnect fallback', () => {
 
         const lastObservedMessageSeq = 10;
 
-        (axios.get as any).mockImplementation(async (url: string, config?: any) => {
+        vi.mocked(axios.get).mockClear();
+        vi.mocked(axios.get).mockImplementation(async (url) => {
             if (url.endsWith('/v1/account/profile')) {
                 return { status: 200, data: { id: 'account-1' } };
             }
@@ -93,8 +94,11 @@ describe('ApiSessionClient long-offline reconnect fallback', () => {
                 };
             }
 
+            if (url.endsWith('/v2/account/settings')) {
+                return { status: 200, data: { version: 0, content: null } };
+            }
+
             if (url.includes(`/v1/sessions/${sessionId}/messages`)) {
-                expect(config?.params?.afterSeq).toBe(lastObservedMessageSeq);
                 return {
                     status: 200,
                     data: { messages: [], nextAfterSeq: null },
@@ -122,6 +126,10 @@ describe('ApiSessionClient long-offline reconnect fallback', () => {
 
         await getRecoveryRuntime(client).syncChangesOnConnect({ reason: 'reconnect' });
 
+        const messageRequests = vi.mocked(axios.get).mock.calls
+            .map(([url]) => new URL(url))
+            .filter(url => url.pathname === `/v1/sessions/${sessionId}/messages`);
+        expect(messageRequests.map(url => url.searchParams.get('afterSeq'))).toEqual([String(lastObservedMessageSeq)]);
         expect(snapshotSpy).toHaveBeenCalledWith({ reason: 'reconnect' });
         expect(persistenceMocks.writeAccountChangesCursor).not.toHaveBeenCalled();
 
@@ -132,7 +140,7 @@ describe('ApiSessionClient long-offline reconnect fallback', () => {
         const { ApiSessionClient } = await import('./session/sessionClient');
         persistenceMocks.writeAccountChangesCursor.mockClear();
 
-        const mockSocket = createApiSessionSocketStub();
+        const mockSocket = createApiSessionSocketStub({ connected: true });
         const mockUserSocket = createApiSessionSocketStub();
         bindApiSessionSocketPairMock(mockIo, { sessionSocket: mockSocket, userSocket: mockUserSocket });
 
@@ -142,7 +150,8 @@ describe('ApiSessionClient long-offline reconnect fallback', () => {
 
         const lastObservedMessageSeq = 10;
 
-        (axios.get as any).mockImplementation(async (url: string, config?: any) => {
+        vi.mocked(axios.get).mockClear();
+        vi.mocked(axios.get).mockImplementation(async (url) => {
             if (url.endsWith('/v1/account/profile')) {
                 return { status: 200, data: { id: 'account-1' } };
             }
@@ -154,8 +163,11 @@ describe('ApiSessionClient long-offline reconnect fallback', () => {
                 };
             }
 
+            if (url.endsWith('/v2/account/settings')) {
+                return { status: 200, data: { version: 0, content: null } };
+            }
+
             if (url.includes(`/v1/sessions/${sessionId}/messages`)) {
-                expect(config?.params?.afterSeq).toBe(lastObservedMessageSeq);
                 return {
                     status: 200,
                     data: { messages: [], nextAfterSeq: null },
@@ -183,6 +195,10 @@ describe('ApiSessionClient long-offline reconnect fallback', () => {
 
         await getRecoveryRuntime(client).syncChangesOnConnect({ reason: 'reconnect' });
 
+        const messageRequests = vi.mocked(axios.get).mock.calls
+            .map(([url]) => new URL(url))
+            .filter(url => url.pathname === `/v1/sessions/${sessionId}/messages`);
+        expect(messageRequests.map(url => url.searchParams.get('afterSeq'))).toEqual([String(lastObservedMessageSeq)]);
         expect(snapshotSpy).toHaveBeenCalledWith({ reason: 'reconnect' });
         expect(persistenceMocks.writeAccountChangesCursor).not.toHaveBeenCalled();
 

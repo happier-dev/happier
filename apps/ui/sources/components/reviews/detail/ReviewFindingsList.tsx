@@ -1,10 +1,10 @@
 import * as React from 'react';
-import { Platform, View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { ReviewFinding } from '@happier-dev/protocol/reviews/ReviewFinding';
 import { List, useListMultiSelectionRow, type ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
-import { useHappierPrecisePrimaryPointer } from '@happier-dev/plugin-ui/environment';
+import { HAPPIER_SEGMENTED_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 
 import {
@@ -17,6 +17,7 @@ import {
   reviewFindingSeverityGroup,
   type ReviewFindingSeverityGroup,
 } from '@happier-dev/protocol/reviews/reviewFindingSeverityGroup';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
@@ -27,11 +28,14 @@ import {
 import { t } from '@/text';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ItemLoadStateRows, type ItemLoadState } from '@/components/ui/lists/ItemLoadStateRows';
 import { SkeletonTitle } from '@/components/ui/lists/SkeletonRows';
 import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+
+import type { ReviewFindingCheckerVerdict } from './reviewFindingFacts';
 
 export type ReviewFindingsListRow = Readonly<{
   rowId: string;
@@ -40,12 +44,15 @@ export type ReviewFindingsListRow = Readonly<{
   decision: ReviewFindingDecision | 'undecided';
   /** Its fix landed (the protocol's fixed fact): it leaves the decision filters for Fixed. */
   fixed?: boolean;
+  checkerVerdict?: ReviewFindingCheckerVerdict;
 }>;
 
 export type ReviewFindingsRowSelection = Readonly<{ selected: boolean; onToggle: (rowId: string) => void; disabled?: boolean }>;
 
-type DecisionFilter = 'all' | ReviewFindingDecision | 'undecided' | 'fixed';
+type DecisionFilter = 'all' | ReviewFindingDecision | 'undecided' | 'fixed' | 'checker-ignore';
 const rowFilter = (row: ReviewFindingsListRow): Exclude<DecisionFilter, 'all'> => row.fixed ? 'fixed' : row.decision;
+const matchesCheckerIgnore = (row: ReviewFindingsListRow, decision = rowFilter(row)) =>
+  decision === 'undecided' && row.checkerVerdict === 'ignore';
 
 const FILTER_ORDER: readonly DecisionFilter[] = [
   'all',
@@ -54,6 +61,7 @@ const FILTER_ORDER: readonly DecisionFilter[] = [
   'fixed',
   'reject',
   'defer',
+  'checker-ignore',
 ];
 const FINDING_PAGE_LAYOUT = { sectionSheets: { gap: 'large' as const } };
 const findingRowKey = (row: ReviewFindingsListRow) => row.rowId;
@@ -99,14 +107,17 @@ export const ReviewFindingsList = React.memo(function ReviewFindingsList(
      */
     followsSection?: boolean;
     hasMore?: boolean;
+    /** Opens the findings that still wait for a decision one at a time; absent when none does. */
+    onOneByOne?: () => void;
     revealRequest?: Readonly<{ key: string; onlyAtStart?: boolean; onHandled?: () => void }>;
     testID?: string;
   }>,
 ): React.ReactElement | null {
+  const { theme } = useUnistyles();
   const [filter, setFilter] = React.useState<DecisionFilter>('all');
   const commands = useCurrentUiContextLocalCommands(props.embedded ? [] : [{
     key: 'review.detail.filter_findings', title: t('runPage.review.findings'),
-    description: 'Filter findings with {filter: all | undecided | accept | fixed | reject | defer}.',
+    description: 'Filter findings with {filter: all | undecided | accept | fixed | reject | defer | checker-ignore}.',
     invoke: input => {
       if (!isJsonObject(input)) return false;
       const value = FILTER_ORDER.find(id => id === input.filter);
@@ -116,8 +127,11 @@ export const ReviewFindingsList = React.memo(function ReviewFindingsList(
   }], { unbound: 'local' });
   const counts = React.useMemo(() => {
     const next = new Map<DecisionFilter, number>([['all', props.rows.length]]);
-    for (const row of props.rows)
-      next.set(rowFilter(row), (next.get(rowFilter(row)) ?? 0) + 1);
+    for (const row of props.rows) {
+      const decision = rowFilter(row);
+      next.set(decision, (next.get(decision) ?? 0) + 1);
+      if (matchesCheckerIgnore(row, decision)) next.set('checker-ignore', (next.get('checker-ignore') ?? 0) + 1);
+    }
     return next;
   }, [props.rows]);
   // A decision nobody has taken is no filter; All and Pending always stand so the row never jumps, and a chip with
@@ -128,7 +142,8 @@ export const ReviewFindingsList = React.memo(function ReviewFindingsList(
         (id) => id === 'all' || id === 'undecided' || (counts.get(id) ?? 0) > 0,
       ).map((id) => ({
         id,
-        label: id === 'all' ? t('common.all') : id === 'fixed' ? t('reviewWalkthrough.detail.fixed') : reviewFindingDecisionLabel(id),
+        label: id === 'checker-ignore' ? t('reviewWalkthrough.detail.checkersSayIgnore')
+          : id === 'all' ? t('common.all') : id === 'fixed' ? t('reviewWalkthrough.detail.fixed') : reviewFindingDecisionLabel(id),
         ...(!props.hasMore && (counts.get(id) ?? 0) > 0 ? { count: String(counts.get(id)) } : {}),
         testID: `review-findings:filter:${id}`,
       })),
@@ -139,7 +154,7 @@ export const ReviewFindingsList = React.memo(function ReviewFindingsList(
     const visible =
       active === 'all'
         ? props.rows
-        : props.rows.filter((row) => rowFilter(row) === active);
+        : props.rows.filter((row) => active === 'checker-ignore' ? matchesCheckerIgnore(row) : rowFilter(row) === active);
     // The lab's three groups (decision 3): Blockers, Should fix (high to low), Nits; rows keep their severity word and
     // stay most severe first within a group.
     const byGroup = new Map<ReviewFindingSeverityGroup, ReviewFindingsListRow[]>();
@@ -156,7 +171,6 @@ export const ReviewFindingsList = React.memo(function ReviewFindingsList(
     });
   }, [active, props.rows]);
   const selection = props.selection;
-  const precisePointer = useHappierPrecisePrimaryPointer(Platform.OS);
   const selecting = React.useSyncExternalStore(selection?.store.subscribe ?? subscribeInert,
     selection ? () => selection.store.getSnapshot().isSelectionMode : readNoSelection, readNoSelection);
   const readBusy = React.useCallback(() => selection
@@ -167,7 +181,7 @@ export const ReviewFindingsList = React.memo(function ReviewFindingsList(
   const eligibleKeys = React.useMemo(() => props.rows.map(findingRowKey), [props.rows]);
   const selectionStore = selection?.store;
   const listSelection = React.useMemo(() => selectionStore ? {
-    multiple: { store: selectionStore, retainedSelectionKeys: eligibleKeys }, isItemDisabled: () => disabled,
+    multiple: { store: selectionStore, retainedSelectionKeys: eligibleKeys, modeControl: 'page' as const }, isItemDisabled: () => disabled,
   } : undefined, [selectionStore, eligibleKeys, disabled]);
   const sections = React.useMemo(() => groups.map(([group, rows]) => ({
     key: group, title: t(`runPage.review.severityGroup.${group}`), count: props.hasMore ? undefined : rows.length, data: rows,
@@ -195,11 +209,12 @@ export const ReviewFindingsList = React.memo(function ReviewFindingsList(
         accessibilityLabel={t('runPage.review.findings')}
       />
       </View>
-      {/* A text link pins itself to its container's start (it hugs its words in a column), so in this row it gets its
-          own slot, which the line centres on the pills like the Changes row's trailing icons. */}
-      {selection && precisePointer && !selecting ? <View>
-        <TextLinkButton testID="review-findings:select-mode" tone="strong"
-          label={t('sessionsList.selectionSelect')} onPress={() => selection.store.enter()} />
+      {(props.onOneByOne || selection) && !selecting ? <View style={styles.selectControl}>
+        {props.onOneByOne ? <RoundButton testID="review-findings:one-by-one" size="small" display="secondary"
+          leading={<Icon name="stack" size={ICON_SIZE.xs} color={theme.colors.text.primary} />}
+          title={t('reviewOneByOne.open')} onPress={props.onOneByOne} /> : null}
+        {selection ? <View><TextLinkButton testID="review-findings:select-mode" tone="strong"
+          label={t('sessionsList.selectionSelect')} onPress={() => selection.store.enter()} /></View> : null}
       </View> : null}
       </View>
       {props.hasMore && active !== 'all' ? <SurfaceStateCard testID="review-detail:filtered-within-loaded"
@@ -252,13 +267,20 @@ const styles = StyleSheet.create((theme) => ({
   list: {},
   // The filters stand on the sheets' edge, like the page lines above them; Select sits at the line's end.
   filters: { paddingHorizontal: resolveItemGroupContentHorizontalInsetPx(),
-    flexDirection: 'row', alignItems: 'center',
+    flexDirection: 'row', alignItems: 'flex-start',
     justifyContent: 'space-between', gap: theme.space.s12 },
   // A card that embeds the Review already gives the gutter; the pills start at its text edge, clear of the line above.
   filtersEmbedded: { paddingHorizontal: 0, marginTop: theme.space.s12 },
   // After a section above it the line opens the findings section, one section gap below it, as an untitled section does.
   filtersAfterSection: { marginTop: HAPPIER_PAGE_METRICS.sectionGapPx },
   filterTabs: { flexShrink: 1, minWidth: 0 },
+  selectControl: {
+    marginTop: HAPPIER_SEGMENTED_METRICS.trackPaddingPx,
+    minHeight: HAPPIER_SEGMENTED_METRICS.pills.labelSlotPx + 2 * (HAPPIER_SEGMENTED_METRICS.pills.paddingVerticalPx + 1),
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s12,
+  },
   rows: { paddingHorizontal: theme.space.s16 },
   // A severity's name is a short word: its placeholder bar keeps a short title's length (as a page title's does).
   sectionTitlePending: { width: 96 },

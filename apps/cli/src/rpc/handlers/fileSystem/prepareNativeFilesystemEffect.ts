@@ -15,6 +15,7 @@ import { buildMemberAgentInstallEnvironment } from '@/capabilities/installJobs/m
 import { readMemberAgentSharedManagedToolsRoot } from '@/capabilities/installJobs/memberResolveEffect';
 import { prepareCgroupProcessLaunchScope } from '@/daemon/platform/linux/linuxProcessLaunchScope';
 import { closeFilesystemEffectAfterResult } from './accessPolicy/filesystemEffectAdmission';
+import type { NativeReviewCountConfiguration } from '@/plugins/runtime/invocation/actions/nativeReviewCount';
 
 const cleanupUnconfirmed = (cause?: unknown) => new PluginError({
   code: 'indeterminate', message: 'Native filesystem cleanup is unconfirmed',
@@ -28,13 +29,13 @@ export async function prepareNativeFilesystemEffect(input: Readonly<{
   identity: Extract<HostRequesterExecutionIdentity, { kind: 'isolated' }>;
   preparedIdentity?: import('@/daemon/agentIsolation/prepareNativeOperation').PreparedRequesterNativeIdentity;
   operationKey: string;
-  configuration: FilesystemEffectConfiguration;
   signal: AbortSignal;
   ingress?: RpcHandlerContext;
   allowMemberPreparation?: false;
   releaseRequester?: () => Promise<void>;
   releaseAccount?: () => Promise<void>;
-}>): Promise<FilesystemEffectChannel> {
+}> & (Readonly<{ configuration: FilesystemEffectConfiguration; reviewCount?: never }>
+  | Readonly<{ reviewCount: NativeReviewCountConfiguration; configuration?: never }>)): Promise<FilesystemEffectChannel> {
   // Trace-only RPCs have no cancellation operation id. Their admitted requester
   // still needs a private native material directory for this invocation.
   const operationKey = input.operationKey || randomUUID();
@@ -90,6 +91,7 @@ export async function prepareNativeFilesystemEffect(input: Readonly<{
       ...(input.preparedIdentity ? { preparedIdentity: input.preparedIdentity } : {}),
       readMaterial: () => material,
       ...(input.allowMemberPreparation === false ? { allowMemberPreparation: false as const } : {}),
+      ...(input.reviewCount ? { requirePreparedMember: true as const } : {}),
       signal: input.signal, ...(input.ingress ? { ingress: input.ingress } : {}) });
     const memberEnvironment = native.memberIdentity ? buildMemberAgentInstallEnvironment(native.memberIdentity.home) : undefined;
     const sharedManagedToolsRoot = native.memberIdentity ? readMemberAgentSharedManagedToolsRoot(hostEnvironment) : undefined;
@@ -124,7 +126,9 @@ export async function prepareNativeFilesystemEffect(input: Readonly<{
         operationKey, ...(input.ingress?.transportRequestId ? { transportRequestId: input.ingress.transportRequestId } : {}),
       }),
       signal: input.signal, dispose });
-    await initializeFilesystemEffectChannel(channel, { ...input.configuration,
+    if (input.reviewCount) {
+      await channel.request({ kind: 'initialize-review-count', ...input.reviewCount });
+    } else await initializeFilesystemEffectChannel(channel, { ...input.configuration,
       ...(native.memberIdentity ? { capabilityAgentInstallExecutionScope: 'member' as const,
         ...(sharedManagedToolsRoot ? { capabilityAgentSharedManagedToolsRoot: sharedManagedToolsRoot } : {}),
       } : {}),

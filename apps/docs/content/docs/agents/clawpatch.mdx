@@ -27,7 +27,13 @@ Happier prepares that runner's selected Provider, Connected Account or admitted
 Machine login and passes it to the native review. An unavailable selected account
 fails visibly instead of using another login.
 
-clawpatch maps the repository and picks up new, changed and failed slices. Choose
+Under **Kind of Hunt**, leave the field blank to find defects, or choose
+**Simplify** to look for duplicate and unnecessary code. Each kind keeps its own
+review history.
+
+clawpatch maps the repository and picks up new, changed and failed slices.
+A default Hunt checks committed and uncommitted changes against each slice's
+last review commit. It also reruns slices whose review commit is unavailable. Choose
 **Review all slices again** to rerun every active slice, or enter **Selected
 slice IDs** to review specific slices. The Review overview reports how many
 mapped slices the default Hunt reviewed. After an interrupted Hunt, the next
@@ -36,27 +42,46 @@ the interruption.
 
 Use **Folder** to select slices touching a repository folder, or **Changed
 since** to select slices touching committed changes since a Git branch, tag or
-commit. These options scope the Hunt in the current checkout. They cannot be combined
-with an explicit slice selection. **Parallel slices** overrides how many slices
+commit. Turn on **Also uncommitted changes** to include edited and untracked
+files as well. These options scope the Hunt in the current checkout. They cannot be combined
+with an explicit slice selection. Enter **Folders to leave out** as repository-relative
+paths, one per line. Folder patterns can use wildcards, such as `packages/*/fixtures`,
+and exclude all files below each match. Leave the list blank to use clawpatch’s usual exclusions.
+**Parallel slices** overrides how many slices
 clawpatch reviews at once. If you leave it blank, clawpatch chooses the number.
-The tool does not report review cost.
+Set **First N slices** to review at most that many eligible slices. Leave it
+blank to review all eligible slices. When the limit cuts the selection short,
+clawpatch starts with slices it has never attempted, then takes the oldest
+attempts first. The Review overview shows how many selected slices it reviewed
+and how many are left.
+Use **Count slices** before starting to see how many slices the current options
+and reviewer select. The count makes no paid calls.
 
 A Hunt with clawpatch does not work yet on a computer that runs sessions as a
 separate user.
 
-While a review runs, its output reports each slice as native work starts and
-finishes, with the slice's position and total supplied by the engine.
+While clawpatch works, the Review shows the slice number and total reported
+by the engine.
 
 ## Findings and Stop
 
 Each finding retains its full native record, including slice identity,
 categorical confidence, reproduction and test-gap evidence. Native confidence
 is not converted to a numeric estimate. A failed review can still return useful
-findings and is shown as failed or incomplete.
+findings and is shown as failed or incomplete. If it fails without findings,
+the Action returns the native error code when clawpatch provides one.
+Across rounds, Happier can
+keep a finding's existing discussion when its wording changes and its slice,
+category and quoted evidence still match. If two findings share that evidence
+in one round, each stays visible. A new problem with the same slice,
+category and evidence as one earlier finding can continue its discussion and
+appears with the new wording.
 
 Stop cancels the local run. Native state remains in the plugin's durable data
-directory outside the repository, so another run can reuse it. Happier owns
-finding decisions; the plugin does not invoke native fixes or open pull requests.
+directory outside the repository. Hunts reuse state for the same Account,
+repository, runner and model. The first Hunt for each combination starts fresh. Older
+repository-only state stays on disk. Happier owns finding decisions; the
+plugin does not invoke native fixes or open pull requests.
 
 ## Related
 

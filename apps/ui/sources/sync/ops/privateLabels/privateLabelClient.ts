@@ -22,9 +22,10 @@ import { sealSavedSecretResourceRecipientEnvelopesV1 } from '@happier-dev/protoc
 import type { SavedSecretResourceEnvelopeCensusRecipientV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
+import { waitForAccountPqSelfEnrollment } from '@/auth/flows/accountPqSelfEnrollment';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { classifyAccountStorageReadFailure } from '@/sync/encryption/accountStorageReadFailure';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 
 /** A label reader must not turn withdrawn Account custody into an unavailable label. */
@@ -61,6 +62,8 @@ export type PrivateLabelSealInputV1 = Readonly<{
     value: string;
     signal?: AbortSignal;
 }>;
+type PrivateLabelCensusRefusal = Readonly<{ error: 'encryption_unavailable' }>;
+
 type PrivateLabelSealBatchInputV1 = Readonly<{
     owner: PrivateLabelRecipientCensusOwnerV1;
     labels: readonly Pick<PrivateLabelSealInputV1, 'binding' | 'value'>[];
@@ -94,6 +97,10 @@ export type PrivateLabelAccountContextResponseV1 = Readonly<{
 export type PrivateLabelAccountContextV1 = Readonly<{
     accountId: string;
     homeId?: string | null;
+    /** Directory label custody does not borrow the Home Account's enrollment. */
+    enrollmentScope?: ServerAccountScope;
+    accountLifetime?: ServerAccountScopeLifetime;
+    invocationSignal?: AbortSignal;
     isCurrent: () => boolean;
     /** Captured Account mode is the authority for a new label; a census only names its audience. */
     resolveContentEncryptionMode: (signal?: AbortSignal) => Promise<'plain' | 'e2ee' | null>;
@@ -108,7 +115,8 @@ export type PrivateLabelAccountContextV1 = Readonly<{
  * an ambient Home for every row.
  */
 export type PrivateLabelActionAccountContextV1 = Pick<LazyActionAccountContext,
-    'accountId' | 'assertCurrent' | 'request' | 'resolveAccountEncryption' | 'serverId'> & Partial<Pick<LazyActionAccountContext, 'serverIdentityId'>>;
+    'accountId' | 'assertCurrent' | 'request' | 'resolveAccountEncryption' | 'serverId'>
+    & Partial<Pick<LazyActionAccountContext, 'serverIdentityId' | 'accountLifetime' | 'invocationSignal'>>;
 
 /**
  * The only UI owner for label sealing/opening: it asks the Home for the exact current
@@ -126,14 +134,24 @@ export function createPrivateLabelClientForAccountContext(context: PrivateLabelA
         }, signal);
         assertContextCurrent(context, signal);
         if (!response) return null;
+        if (!response.ok && response.body && typeof response.body === 'object'
+            && 'error' in response.body && response.body.error === 'encryption_unavailable') {
+            return { error: response.body.error } satisfies PrivateLabelCensusRefusal;
+        }
         const census = PrivateLabelRecipientCensusResponseV1Schema.safeParse(response.body);
         return response.ok && census.success ? census.data : null;
     }
 
-    async function sealMany(input: PrivateLabelSealBatchInputV1): Promise<PrivateLabelStoredV1[] | null> {
+    async function sealManyWithRefusal(input: PrivateLabelSealBatchInputV1): Promise<PrivateLabelStoredV1[] | PrivateLabelCensusRefusal | null> {
         assertContextCurrent(context, input.signal);
+        if (context.enrollmentScope) {
+            await waitForAccountPqSelfEnrollment(context.enrollmentScope, {
+                accountLifetime: context.accountLifetime, signal: input.signal ?? context.invocationSignal,
+            });
+            assertContextCurrent(context, input.signal);
+        }
         const census = await requestRecipientCensus(input.owner, input.signal);
-        if (!census) return null;
+        if (!census || 'error' in census) return census;
         let contentEncryptionMode: 'plain' | 'e2ee' | null;
         try {
             contentEncryptionMode = await context.resolveContentEncryptionMode(input.signal);
@@ -145,7 +163,7 @@ export function createPrivateLabelClientForAccountContext(context: PrivateLabelA
         if (!contentEncryptionMode) return null;
         // The authenticated captured Account decides encryption mode. The census is
         // an audience read and must agree before any label content is created.
-        if (!census || census.contentEncryptionMode !== contentEncryptionMode) return null;
+        if (census.contentEncryptionMode !== contentEncryptionMode) return null;
         try {
             assertContextCurrent(context, input.signal);
             const labels: PrivateLabelStoredV1[] = [];
@@ -159,7 +177,7 @@ export function createPrivateLabelClientForAccountContext(context: PrivateLabelA
                     const prepared = await sealSavedSecretResourceRecipientEnvelopesV1({
                         recipients: census.recipients, purpose: 'private-label', homeId: context.homeId, freshKey: true,
                         actor: { accountId: context.accountId, readXWingPublicKey: async () => context.readXWingPublicKey?.(input.signal) },
-                        admits: admitPrivateLabelRecipientsV1(input.owner),
+                        admits: admitPrivateLabelRecipientsV1(input.owner, context.accountId),
                         resourceDataKey: dataKey,
                         randomBytes: getRandomBytes,
                     });
@@ -191,10 +209,20 @@ export function createPrivateLabelClientForAccountContext(context: PrivateLabelA
         }
     }
 
-    async function seal(input: PrivateLabelSealInputV1): Promise<PrivateLabelStoredV1 | null> {
-        const labels = await sealMany({ owner: input.owner, labels: [{ binding: input.binding, value: input.value }],
+    async function sealMany(input: PrivateLabelSealBatchInputV1): Promise<PrivateLabelStoredV1[] | null> {
+        const result = await sealManyWithRefusal(input);
+        return Array.isArray(result) ? result : null;
+    }
+
+    async function sealWithRefusal(input: PrivateLabelSealInputV1): Promise<PrivateLabelStoredV1 | PrivateLabelCensusRefusal | null> {
+        const result = await sealManyWithRefusal({ owner: input.owner, labels: [{ binding: input.binding, value: input.value }],
             ...(input.signal ? { signal: input.signal } : {}) });
-        return labels?.[0] ?? null;
+        return Array.isArray(result) ? result[0] ?? null : result;
+    }
+
+    async function seal(input: PrivateLabelSealInputV1): Promise<PrivateLabelStoredV1 | null> {
+        const result = await sealWithRefusal(input);
+        return result && 'error' in result ? null : result;
     }
 
     async function open(input: PrivateLabelOpenInputV1): Promise<string | null> {
@@ -246,7 +274,7 @@ export function createPrivateLabelClientForAccountContext(context: PrivateLabelA
         }
     }
 
-    return { seal, sealMany, open, rewrap };
+    return { requestRecipientCensus, seal, sealWithRefusal, sealMany, open, rewrap };
 }
 
 /**
@@ -257,6 +285,9 @@ export function createPrivateLabelClientForActionAccountContext(account: Private
     return createPrivateLabelClientForAccountContext({
         accountId: account.accountId,
         homeId: account.serverIdentityId,
+        enrollmentScope: { serverId: account.serverId, accountId: account.accountId },
+        accountLifetime: account.accountLifetime,
+        invocationSignal: account.invocationSignal,
         isCurrent: () => {
             account.assertCurrent();
             return true;
@@ -337,6 +368,7 @@ export function createPrivateLabelClient(scope: ServerAccountScope) {
     return createPrivateLabelClientForAccountContext({
         accountId: scope.accountId,
         homeId: getServerProfileById(scope.serverId)?.serverIdentityId,
+        enrollmentScope: scope,
         isCurrent: () => true,
         resolveContentEncryptionMode: async (signal) => {
             const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');

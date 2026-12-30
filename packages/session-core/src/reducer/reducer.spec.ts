@@ -1961,7 +1961,8 @@ describe('reducer', () => {
                 expect(result.messages[0].tool.state).toBe('running');
                 expect(result.messages[0].tool.permission).toEqual({
                     id: 'tool-1',
-                    status: 'pending'
+                    status: 'pending',
+                    requestCreatedAt: 1000
                 });
             }
         });

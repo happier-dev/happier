@@ -193,6 +193,7 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
         setBaseline(next);
         setAppliedDraft(next);
         setDraftOrigin({ resourceId: props.provider.id, revision: props.provider.revision });
+        setTested(false);
         setRevisionConflict(false);
     }, [createdProvider, draftOrigin, props.provider, providerDirty]);
     const dirtyRef = React.useRef(dirty);
@@ -567,15 +568,32 @@ const HomeManagedOidcProviderEditorAdapter = React.memo(function HomeManagedOidc
     providerId?: string;
 }>) {
     const router = useRouter();
-    const providers = useManagedIdentityProviders(props.context.scope, { kind: 'home' }, props.context.requestApproval, props.providerId);
     const onSaved = React.useCallback((saved: ManagedIdentityProviderV1, callbacks: ManagedIdentityProviderSaveCallbacks) => {
         callbacks.leave(() => router.replace(homeAdministrationIdentityProviderPath(props.context.scope.serverId, saved.id)));
         return { kind: 'completed' } as const;
     }, [props.context.scope.serverId, router]);
-    const provider = props.providerId && providers.state.kind === 'ready'
+    return props.providerId
+        ? <HomeManagedOidcProviderEdit context={props.context} providerId={props.providerId} onSaved={onSaved} />
+        : <ManagedOidcProviderEditorContent
+            scope={props.context.scope}
+            owner={{ kind: 'home' }}
+            provider={null}
+            mutationsAvailable={props.context.mutationsAvailable}
+            onApprovalPending={props.context.requestApproval}
+            onSaved={onSaved}
+        />;
+});
+
+function HomeManagedOidcProviderEdit(props: Readonly<{
+    context: HomeAdministrationContext;
+    providerId: string;
+    onSaved: React.ComponentProps<typeof ManagedOidcProviderEditorContent>['onSaved'];
+}>) {
+    const providers = useManagedIdentityProviders(props.context.scope, { kind: 'home' }, props.context.requestApproval, props.providerId);
+    const provider = providers.state.kind === 'ready'
         ? providers.state.items.find((item) => item.id === props.providerId && item.kind === 'oidc') ?? null
         : null;
-    if (props.providerId && providers.state.kind === 'unavailable') {
+    if (providers.state.kind === 'unavailable') {
         // The People page's failed-read row: a read that failed says what could not be read.
         return (
             <ItemGroup>
@@ -593,22 +611,22 @@ const HomeManagedOidcProviderEditorAdapter = React.memo(function HomeManagedOidc
             </ItemGroup>
         );
     }
-    if (props.providerId && providers.state.kind === 'ready' && !provider) {
+    if (providers.state.kind === 'ready' && !provider) {
         return <ItemGroup><Item testID="identity-provider-missing" title={t('identityAdministration.errorMissing')} mode="info" showChevron={false} /></ItemGroup>;
     }
     return <ManagedOidcProviderEditorContent
         scope={props.context.scope}
         owner={{ kind: 'home' }}
         provider={provider}
-        loading={Boolean(props.providerId) && providers.state.kind === 'loading'}
+        loading={providers.state.kind === 'loading'}
         refreshing={providers.state.kind === 'ready' && providers.state.refreshing}
         refreshFailure={providers.state.kind === 'ready' ? providers.state.failure : null}
         mutationsAvailable={props.context.mutationsAvailable}
         onApprovalPending={props.context.requestApproval}
         onRefreshRequested={providers.refresh}
-        onSaved={onSaved}
+        onSaved={props.onSaved}
     />;
-});
+}
 
 export const ManagedIdentityProviderEditorScreen = React.memo(function ManagedIdentityProviderEditorScreen(props: Readonly<{
     serverId: string;

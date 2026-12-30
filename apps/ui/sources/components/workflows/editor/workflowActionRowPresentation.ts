@@ -41,6 +41,7 @@ export function projectWorkflowActionRowPresentation(
 export type WorkflowStepRowPresentation = Readonly<{
     defaults: WorkflowEditorDraft['defaults'];
     roles: WorkflowEditorDraft['roles'];
+    inputs: WorkflowEditorDraft['inputs'];
     conversationProducerLabel: string | null;
     workspaceProducerLabel: string | null;
     issues: readonly Readonly<{ key: string; text: string }>[];
@@ -81,6 +82,7 @@ export function projectWorkflowStepRowPresentation(
     return retainDeep(previous, {
         defaults: draft.defaults,
         roles: draft.roles,
+        inputs: draft.inputs,
         conversationProducerLabel,
         workspaceProducerLabel,
         issues,

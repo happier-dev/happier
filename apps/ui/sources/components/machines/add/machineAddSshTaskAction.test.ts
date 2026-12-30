@@ -163,6 +163,38 @@ describe('standalone SSH enrollment Actions', () => {
         } finally { discardMachineAddFlowDraft(); storage.setState(previous); vi.unstubAllGlobals(); }
     });
 
+    it.each([
+        { label: 'padded', password: '  fixture-ssh  ' },
+        { label: 'spaces only', password: '   ' },
+        { label: 'empty', password: '' },
+    ])('handles a $label draft when a standalone setup task prompts', async ({ password }) => {
+        const previous = storage.getState();
+        const serverId = await harness.addHome({ serverUrl: 'https://ssh-password.example.test', name: 'SSH password', accountId: 'alice' });
+        const manual = createManualSystemTaskRunner('tauri');
+        vi.stubGlobal('isTauri', true);
+        try {
+            await setActiveServerId(serverId);
+            await admitSsh(serverId, 'alice');
+            const executor = createActionExecutor(createActionExecutorBoundaryFixture({ machineAddSshTaskAction: createMachineAddSshTaskAction(manual.runner) }));
+            const context = { surface: 'ui', authority: 'present_user', serverId, actionsSettings: normalizeActionsSettingsV1(sshPolicy) } as const;
+            const target = { host: 'server', username: 'root', authMode: 'password' } as const;
+            updateMachineAddFlowDraft(draft => ({ ...draft, serverId, path: 'ssh', sshDraft: { ...draft.sshDraft, ...target, password } }));
+            const taskId = 'personal-home-task-1';
+            expect(await executor.execute('machines.add.ssh.start', { serverId, ...target }, context)).toEqual({ ok: true, result: { taskId } });
+            manual.emitEvent(taskId, { type: 'prompt', message: 'Password', data: { kind: 'ssh.password' } });
+            const respond = () => executor.execute('machines.add.ssh.respond', { taskId, answer: { kind: 'ssh.password' } }, context);
+            if (password === '') {
+                expect(manual.bridge.respond).not.toHaveBeenCalled();
+                expect(await respond()).toMatchObject({ ok: false });
+                expect(manual.bridge.respond).not.toHaveBeenCalled();
+            } else {
+                expect(manual.bridge.respond).toHaveBeenCalledExactlyOnceWith(taskId, { password });
+                expect(await respond()).toMatchObject({ ok: true });
+                expect(manual.bridge.respond).toHaveBeenLastCalledWith(taskId, { password });
+            }
+        } finally { discardMachineAddFlowDraft(); storage.setState(previous); vi.unstubAllGlobals(); }
+    });
+
     it('keeps the form when an Account leaves another Home', async () => {
         const serverId = await harness.addHome({ serverUrl: 'https://form-home.example.test', name: 'Form Home', accountId: 'alice' });
         const otherId = await harness.addHome({ serverUrl: 'https://other-home.example.test', name: 'Other Home', accountId: 'alice-elsewhere' });

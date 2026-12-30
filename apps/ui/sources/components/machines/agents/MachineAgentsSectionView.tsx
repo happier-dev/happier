@@ -14,6 +14,7 @@ import { t } from '@/text';
 import { resolveMachineAgentInventoryPresentation, type MachineAgentRowAction } from './machineAgentPresentation';
 import { MachineAgentInventoryLine } from './MachineAgentInventoryLine';
 import { MachineAgentRow } from './MachineAgentRow';
+import { useMachineAgentRowOrder } from './useMachineAgentRowOrder';
 
 /** The "Add an agent" list shows this many before "Show all" (lab M1: five, then 14 more). */
 const ADD_LIST_PREVIEW = 5;
@@ -65,11 +66,13 @@ export const MachineAgentsSectionView = React.memo(function MachineAgentsSection
     const { installed: allInstalled, available: listed, installedCount, line } = resolveMachineAgentInventoryPresentation(props, isInOpenSetup);
     const anyInstalled = installedCount !== null && installedCount > 0;
     const query = props.query?.trim().toLocaleLowerCase() ?? '';
-    const installed = allInstalled.filter((agent) => matchesQuery(agent, query));
+    const installedOrder = useMachineAgentRowOrder(props.testID, allInstalled, buildMachineAgentInventoryKey);
+    const installed = [...installedOrder.primary, ...installedOrder.trailing].filter((agent) => matchesQuery(agent, query));
     // Only a finished check makes an agent one "to add"; a row still checking (or unreadable) may turn out installed
     // and would jump groups when its answer lands. An open setup never disappears.
     const addable = listed.filter((agent) => isInOpenSetup(agent) || (agent.state !== 'checking' && agent.state !== 'unknown'));
-    const available = addable.filter((agent) => matchesQuery(agent, query));
+    const availableOrder = useMachineAgentRowOrder(props.testID, addable, buildMachineAgentInventoryKey);
+    const available = [...availableOrder.primary, ...availableOrder.trailing].filter((agent) => matchesQuery(agent, query));
     const [showAll, setShowAll] = React.useState(false);
     // "Add an agent" is the section's head action; what could be added opens beneath the agents (lab b4).
     const [addOpen, setAddOpen] = React.useState(false);
@@ -113,6 +116,7 @@ export const MachineAgentsSectionView = React.memo(function MachineAgentsSection
                 )}
                 description={props.titled === false ? undefined : t('machineAgents.sectionDescription')}
                 descriptionPlacement="inline"
+                actionLayout="trailing"
                 action={canAdd && anyInstalled ? (
                     <SectionActionButton
                         testID={`${props.testID}.add`}

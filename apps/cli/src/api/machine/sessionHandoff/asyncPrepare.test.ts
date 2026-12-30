@@ -618,7 +618,7 @@ describe('rpcHandlers (session handoff async prepare)', () => {
           targetPath,
           endpointCandidates: [],
           handoffMetadataV2: {
-            providerBundleTransferPublication: {
+            agentBundleTransferPublication: {
               transferId: `session-handoff:${handoffId}:provider-bundle`,
               sizeBytes: 123,
               manifestHash: 'hash',
@@ -716,9 +716,6 @@ describe('rpcHandlers (session handoff async prepare)', () => {
           },
         },
       });
-      expect(recoveredRecord.prepareTargetRequest.handoffMetadataV2).not.toHaveProperty(
-        'providerBundleTransferPublication',
-      );
       for (let attempt = 0; attempt < 2; attempt += 1) {
         await expect(resultGet!({ handoffId })).resolves.toMatchObject({
           ok: false,

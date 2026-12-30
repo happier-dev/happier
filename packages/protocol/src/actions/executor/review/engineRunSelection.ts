@@ -1,6 +1,10 @@
 import { normalizeExecutionBackendTargetValue, resolveFanoutConnectedServicesSelections, resolveFanoutTeamCredentialModel } from '../executionRuns.js';
 import { resolveBackendTargetKeyV2 } from '../../../backends/targets/backendTargetRefV2.js';
-import type { ReviewEngineReviewerSelectionV1 } from '../../../reviews/reviewStart.js';
+import { requiresReviewWorkflowCompositionV1, ReviewReviewerChangeV1Schema, ReviewStartInputSchema, type ReviewEngineReviewerSelectionV1 } from '../../../reviews/reviewStart.js';
+import { EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '../../actionIds.js';
+import { readBackgroundRunSignInNeedsV1, selectWorkflowStepSignInGrantsV1 } from '../../../workflows/workflowRunSignInsV1.js';
+import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE } from '../../../connect/pluginConnectedAccountAuthenticationV2.js';
+import { createActionExecuteFailureError } from '../../actionExecutionResult.js';
 
 type EngineRunFields = Partial<Omit<ReviewEngineReviewerSelectionV1, 'kind' | 'engineId'>>
   & Readonly<{ connectedServices?: unknown; connectedServicesByBackendTargetKey?: unknown }>;
@@ -30,4 +34,39 @@ export function readReviewEngineRunSelectionV1(engineId: string, input: EngineRu
     ...(input.presetSecretReferences ? { presetSecretReferences: input.presetSecretReferences } : {}),
     ...(input.requiredMachineSecretNames ? { requiredMachineSecretNames: input.requiredMachineSecretNames } : {}),
   };
+}
+
+export function readInitialDetachedReviewEngineRunSelectionV1(input: unknown) {
+  return readInitialReviewEngineRunSelectionV1(input);
+}
+
+/** Resolve the first direct runner's choices. A scoped attached Review names its Session. */
+export function readInitialReviewEngineRunSelectionV1(input: unknown, { allowAttached = false } = {}) {
+  const review = ReviewStartInputSchema.safeParse(input);
+  if (!review.success || review.data.reviewRound || requiresReviewWorkflowCompositionV1(review.data)) return undefined;
+  if (review.data.target?.kind !== 'detached' && (!allowAttached || !review.data.sessionId)) return undefined;
+  const reviewer = review.data.reviewers[0];
+  if (reviewer?.kind !== 'engine') return undefined;
+  const selection = readReviewEngineRunSelectionV1(reviewer.engineId, { ...review.data, ...reviewer });
+  if (!selection) return undefined;
+  const choice = ReviewReviewerChangeV1Schema.parse({ kind: reviewer.kind, engineId: reviewer.engineId,
+    runnerAgentTarget: reviewer.runnerAgentTarget, connectedServices: selection.connectedServices,
+    modelId: selection.modelId, modelSelection: selection.modelSelection, teamCredentialModel: selection.teamCredentialModel });
+  return { reviewer: choice, selection: { ...selection, cwd: reviewer.cwd ?? review.data.cwd } };
+}
+
+/** Selected Providers for a plain detached start, which cannot lend a personal Connected Account. */
+export function readDetachedStartProviderConnectionIdsV1(actionId: string, input: unknown): ReturnType<typeof readBackgroundRunSignInNeedsV1>['providerConnectionIds'] {
+  const run = actionId === EXECUTION_RUN_START_ACTION_ID_V1 ? input
+    : actionId === REVIEW_START_ACTION_ID_V1 ? readInitialDetachedReviewEngineRunSelectionV1(input)?.selection : undefined;
+  const needs = readBackgroundRunSignInNeedsV1(run);
+  if (needs.connectedServices.some(choice => !selectWorkflowStepSignInGrantsV1(undefined, choice).ok)) {
+    throw createActionExecuteFailureError({
+      ok: false,
+      errorCode: 'hosted_worker_use_not_allowed',
+      error: CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE,
+      effectAttempted: false,
+    });
+  }
+  return needs.providerConnectionIds;
 }

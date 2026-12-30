@@ -2,7 +2,13 @@ import { bindTransferEnvelope } from '@happier-dev/transfers';
 import { startAdmittedTransferTcpProxy } from './admittedTransferTcpProxy.testkit';
 import { setup as setupApprovedTransfer } from './approvedTransferCustody.testkit';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { executeGithubCiAction } from '../../../../../packages/plugins/scm-github/src/actions/operations';
+import { executeGithubReleaseOperationV1 } from '../../../../../packages/plugins/scm-github/src/releases/operations';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { createFetchPluginHttpRuntime } from '@happier-dev/cli-common/plugins/http';
+import { getHappierTempRoot, readHappierTempDirOwner } from '@happier-dev/cli-common/tempDirs';
+import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -255,6 +261,122 @@ describe('admitted plugin file download', () => {
       try { await tunnel?.close(); await fixture.close(); } catch (error) { cleanupFailures.push(error); }
       if (cleanupFailures.length) throw new AggregateError([...primaryFailures, ...cleanupFailures],
         `Registered release download cleanup failed; activation facts: ${JSON.stringify(activationFacts)}`);
+    }
+  });
+  it.each([
+    { kind: 'release', mode: 'direct', endpoint: 'releases/assets/71', name: 'asset.bin' },
+    { kind: 'release', mode: 'redirected', endpoint: 'releases/assets/71', name: 'asset.bin' },
+    { kind: 'artifact', mode: 'redirected', endpoint: 'actions/artifacts/51/zip', name: 'artifact-51.zip' },
+    { kind: 'log', mode: 'direct', endpoint: 'actions/jobs/91/logs', name: 'job-91.log' },
+    { kind: 'release', mode: 'wrong size', endpoint: 'releases/assets/71', name: 'asset.bin' },
+    { kind: 'release', mode: 'stop', endpoint: 'releases/assets/71', name: 'asset.bin' },
+  ] as const)('streams $kind acquisition into native staging ($mode)', async ({ kind, mode, endpoint, name }) => {
+    const bytes = Buffer.alloc(33 * 1024 * 1024, 137);
+    const repository = { kind: 'github', deployment: 'https://github.com', repository: 'acme/widgets' } as const;
+    const destination = { destinationId: 'file-receiver' };
+    const repositoryPath = '/repos/acme/widgets';
+    const mediaPath = repositoryPath + '/' + endpoint;
+    const headSha = 'a'.repeat(40);
+    const storageOrigin = 'https://storage.example.test';
+    const authorization: Array<string | undefined> = [];
+    const abort = new AbortController();
+    const closed = Promise.withResolvers<void>();
+    const server = createServer((request, response) => {
+      authorization.push(request.headers.authorization);
+      if (request.url === mediaPath && mode === 'redirected') {
+        response.writeHead(302, { location: `${storageOrigin}/asset` }).end();
+      } else if (mode === 'stop') {
+        response.once('close', closed.resolve);
+        response.writeHead(200).write(bytes.subarray(0, 1024));
+      } else {
+        response.writeHead(200, { 'content-length': bytes.length }).end(bytes);
+      }
+    }).listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected HTTP test address');
+    const media = createFetchPluginHttpRuntime((url, options) => fetch(
+      `http://127.0.0.1:${address.port}${new URL(url).pathname}`, options));
+    const isMedia = (url: string) => new URL(url).pathname === mediaPath || new URL(url).origin === storageOrigin;
+    const github = createStubGithubTransport({ signal: abort.signal,
+      nativeMaterialization: { kind: 'httpHeaders', headers: { authorization: 'Bearer fixture' } },
+      respond: request => {
+        const path = new URL(request.url).pathname;
+        if (path === repositoryPath) return { status: 200, body: { id: 42, full_name: repository.repository, private: true } };
+        if (path === repositoryPath + '/releases/7/assets') return { status: 200, body: [{ id: 71, name: 'asset.bin',
+          size: bytes.length + (mode === 'wrong size' ? 1 : 0), state: 'uploaded', content_type: 'application/octet-stream' }] };
+        if (path === repositoryPath + '/actions/runs/81') return { status: 200, body: { id: 81, run_attempt: 2,
+          head_sha: headSha, repository: { full_name: repository.repository } } };
+        if (path === repositoryPath + '/actions/artifacts/51') return { status: 200, body: { id: 51, expired: false, workflow_run: { id: 81 } } };
+        if (path === repositoryPath + '/actions/jobs/91') return { status: 200, body: { id: 91, run_id: 81, run_attempt: 2,
+          head_sha: headSha, name: 'build', status: 'completed', conclusion: 'success', steps: [] } };
+        throw new Error('Unexpected provider request');
+      } });
+    const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
+    const { services } = github.context;
+    const entered = Promise.withResolvers<void>();
+    let stagedPath: string | undefined;
+    let disposals = 0;
+    try {
+      const context = { ...github.context, services: {
+        ...services,
+        http: {
+          ...services.http,
+          request: (request, options) => isMedia(request.url) ? media.request(request, options) : services.http.request(request, options),
+          async requestStream(request, options) {
+            const response = await media.requestStream!(request, options);
+            if (mode === 'stop' || mode === 'wrong size') {
+              const root = getHappierTempRoot();
+              const staging = (await readdir(root)).map(name => join(root, name)).filter(directory => {
+                const owner = readHappierTempDirOwner(directory);
+                return owner?.pid === process.pid && owner.purpose === 'file-download-source';
+              });
+              expect(staging).toHaveLength(1);
+              stagedPath = join(staging[0]!, 'payload');
+              expect((await stat(stagedPath)).isFile()).toBe(true);
+            }
+            entered.resolve();
+            return response;
+          },
+          async prepareRead(request, options) {
+            if (!isMedia(request.url)) return services.http.prepareRead(request, options);
+            return { async request(options) { entered.resolve(); return media.request(request, options); }, async dispose() {} };
+          },
+        },
+        fs: { ...services.fs, prepareDownload: (input, options) => exports.prepareAcquiredFileDownload({
+          lifecycle, input, signal: options?.signal, retirementSignal: new AbortController().signal,
+          sourceId: 'release', operationId: 'operation', requesterAccountId: 'requester',
+          assertCurrentAuthority: async () => {}, onDispose: async () => { disposals++; },
+        }) },
+      } } satisfies typeof github.context;
+      const result = kind === 'release'
+        ? executeGithubReleaseOperationV1('downloadAsset', { repository, repositoryId: '42', releaseId: '7', assetId: '71', destination }, context)
+        : kind === 'artifact'
+          ? executeGithubCiAction('downloadArtifact', { repository, runId: '81', artifactId: '51', destination }, context)
+          : executeGithubCiAction('downloadJobLog', { repository, runId: '81', jobId: '91', destination }, context);
+      if (mode === 'stop') {
+        await Promise.race([entered.promise, result]);
+        abort.abort();
+        expect(await result).toMatchObject({ success: false, status: 'cancelled' });
+        await closed.promise;
+      } else if (mode === 'wrong size') {
+        expect(await result).toMatchObject({ success: false, status: 'failed', errorCode: 'file_download_size_mismatch' });
+      } else {
+        expect(await result).toMatchObject({ success: true, status: 'accepted', prepared: {
+          name, sizeBytes: bytes.length, manifestHash: `sha256:${createHash('sha256').update(bytes).digest('hex')}`,
+        } });
+        expect(authorization).toEqual(mode === 'redirected' ? ['Bearer fixture', undefined] : ['Bearer fixture']);
+      }
+      if (mode === 'stop' || mode === 'wrong size') {
+        expect(lifecycle.getState().publishedTransferCount).toBe(0);
+        expect(disposals).toBe(1);
+        expect(stagedPath).toBeDefined();
+        await expect(stat(stagedPath!)).rejects.toMatchObject({ code: 'ENOENT' });
+      }
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+      await lifecycle.stop();
     }
   });
   it('retracts a publication when caller cancellation wins while the native listener is opening', async () => {

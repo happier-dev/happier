@@ -91,7 +91,7 @@ export function bindPluginSurfaceResourceInput(context: PluginResourceContextV1 
 
 /** Hold static demand until admitted bytes are available or the read settles. */
 export function readPluginResourceStoreSnapshot(entry: PluginUiResourceEntry, signal?: AbortSignal, refresh: boolean | 'fresh' = false,
-    awaitIdle = false): Promise<PluginUiResourceSnapshot> {
+    awaitCurrent = false): Promise<PluginUiResourceSnapshot> {
     const retained = entry.getSnapshot();
     const reacquire = refresh || (retained.pending === 'idle' && retained.error?.code === 'expired_resource');
     return new Promise((resolve, reject) => {
@@ -102,7 +102,7 @@ export function readPluginResourceStoreSnapshot(entry: PluginUiResourceEntry, si
             if (settled) return;
             if (!error && !refreshSettled) return;
             const snapshot = entry.getSnapshot();
-            if (!error && snapshot.pending !== 'idle' && (awaitIdle || snapshot.value === undefined)) return;
+            if (!error && snapshot.pending !== 'idle' && (snapshot.value === undefined || (awaitCurrent && snapshot.freshness !== 'fresh'))) return;
             settled = true;
             release();
             signal?.removeEventListener('abort', abort);
@@ -336,10 +336,12 @@ export function createPluginSurfaceResourceReadHandler(input: Readonly<{
                 if (merged.signal?.aborted || input.isCurrent?.() === false) return resourceAbortPayload(input.isCurrent);
                 const entry = input.hostResourceStore.getEntry(hostReference.data);
                 // Leaving while a refresh runs would cancel it, and every reopening would show the same old version.
-                await readPluginResourceStoreSnapshot(entry, merged.signal, false, true);
+                // A value just read is current, even while the rest of the same read is still on its way.
+                const snapshot = await readPluginResourceStoreSnapshot(entry, merged.signal, payload?.fresh ? 'fresh' : false, true);
                 if (merged.signal?.aborted) return resourceAbortPayload(input.isCurrent);
-                const snapshot = entry.getSnapshot();
-                if (!snapshot.value) return createPluginSurfaceResourceSnapshotError(snapshot.error);
+                if (!snapshot.value || (payload?.fresh && snapshot.freshness !== 'fresh')) {
+                    return createPluginSurfaceResourceSnapshotError(snapshot.error);
+                }
                 return { contentType: snapshot.value.contentType, digest: snapshot.value.digest,
                     bytesBase64: encodeBase64(snapshot.value.bytes, 'base64') };
             } catch (error) {
@@ -415,7 +417,7 @@ export function createPluginSurfaceResourceReadHandler(input: Readonly<{
                 { layer: 'transport', phase: 'invocation', retryable: failure.retryable });
         }
         if (!outcome.result.ok) {
-            return errorPayload('unavailable', outcome.result.code);
+            return createPluginSurfaceHostApiError(outcome.result.code, [outcome.result.code]);
         }
         // Admission belongs to the request boundary. The mount/caller signal
         // still drops a late reply when its physical consumer has gone away.

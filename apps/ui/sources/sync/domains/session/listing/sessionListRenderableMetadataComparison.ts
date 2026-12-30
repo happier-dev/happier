@@ -541,7 +541,8 @@ export function areSessionListTurnProgressValuesEqual(
 ): boolean {
     return previous === next || Boolean(previous && next
         && previous.turnId === next.turnId && previous.phase === next.phase
-        && previous.attempt === next.attempt && previous.reason === next.reason);
+        && previous.attempt === next.attempt && previous.reason === next.reason
+        && previous.nextRetryAtMs === next.nextRetryAtMs);
 }
 
 function areAuthoredStatusValuesEqual(previous: SessionListRenderableMetadata['work'], next: SessionListRenderableMetadata['work']): boolean {

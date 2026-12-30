@@ -80,7 +80,6 @@ describe('destination details presentation continuity', () => {
     });
     it('preserves an ordinary host hidden main column and action rail without destination-owned content', async () => {
         const { PaneColumnsHost } = await import('../PaneColumnsHost');
-        setPanelsEnabled(false);
         const screen = await renderScreen(<PaneColumnsHost
             main={<div />}
             detailsPane={<div />}
@@ -88,6 +87,7 @@ describe('destination details presentation continuity', () => {
             mainHidden
             actionRail={React.createElement('StandaloneRail')}
         />);
+        expect(screen.findHostByTestId('multi-pane-main-column')?.props.pointerEvents).toBe('none');
         expect(screen.findByTestId('multi-pane-details-docked')).not.toBeNull();
         expect(screen.findByTestId('multi-pane-right-docked')).not.toBeNull();
         expect(screen.root.findAllByType('StandaloneRail')).toHaveLength(1);

@@ -95,9 +95,9 @@ export function createTrackAgentEditsController(effects: TrackAgentEditsEffects)
             input = nextInput;
             const sessionChanged = sessionId !== input.sessionId;
             sessionId = input.sessionId;
-            if (sessionChanged || !input.enabled || !input.sessionActive) openedPath = null;
             // Watch/presence still needs the live path while the device-local follow preference is off.
             let target = input.sessionActive ? selectTrackTarget(input.writes, input.sessionId) : null;
+            if (sessionChanged || !input.enabled || !target) openedPath = null;
             const previousTarget = sessionChanged ? null : snapshot.target;
             if (target && previousTarget?.path === target.path) {
                 const previousRegion = previousTarget.region;

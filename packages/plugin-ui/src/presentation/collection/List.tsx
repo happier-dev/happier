@@ -105,6 +105,8 @@ export type HappierListSectionProps = Readonly<{
   count?: number | string;
   /** What the group's rows share, quiet at the header's end. */
   description?: string;
+  /** The description reports a failure ("2 didn't pass"): it takes the danger ink. */
+  descriptionTone?: 'danger' | undefined;
   /**
    * The type role of the heading's words; a dense table's groups take `micro`, and a group drawn as a page
    * section (a page-scrolling list's groups) takes the page's section title.
@@ -428,6 +430,7 @@ export function HappierListSection({
   titleContent,
   count,
   description,
+  descriptionTone,
   titleRole = 'label',
   titleEllipsizeMode,
   stacked,
@@ -491,6 +494,7 @@ export function HappierListSection({
   const headingCount = count === undefined ? null : (
     <HappierText accessible={false} tabularNumbers style={quietStyle}>{String(count)}</HappierText>
   );
+  const descriptionInk = theme && descriptionTone === 'danger' ? { color: theme.colors.danger } : null;
   const stackedLine = stacked === true && !descriptionBelow && (description !== undefined || hasActionProp);
   const heading = stackedLine ? (
     <View style={sectionHeadingStackStyle}>
@@ -501,7 +505,7 @@ export function HappierListSection({
       </View>
       <View style={sectionHeadingStyle}>
         {description === undefined ? null : (
-          <HappierText accessible={false} numberOfLines={1} style={[quietStyle, sectionHeadingDescriptionStyle]}>{description}</HappierText>
+          <HappierText accessible={false} numberOfLines={1} style={[quietStyle, descriptionInk, sectionHeadingDescriptionStyle]}>{description}</HappierText>
         )}
         {hasActionProp ? <View style={sectionHeadingStackedActionStyle}>{actionProp}</View> : null}
       </View>
@@ -513,7 +517,7 @@ export function HappierListSection({
         {headingCount}
         {hasAction ? <View style={sectionHeadingActionStyle}>{action}</View> : null}
       </View>
-      <HappierText accessible={false} style={pageDescriptionStyle}>{description}</HappierText>
+      <HappierText accessible={false} style={[pageDescriptionStyle, descriptionInk]}>{description}</HappierText>
     </View>
   ) : count === undefined && description === undefined && !hasAction && titleEllipsizeMode === undefined
     ? <HappierText accessible={false} style={titleStyle}>{titleContent ?? title}</HappierText>
@@ -522,7 +526,7 @@ export function HappierListSection({
         {headingTitle}
         {headingCount}
         {description === undefined ? null : (
-          <HappierText accessible={false} numberOfLines={1} style={[quietStyle, sectionHeadingDescriptionStyle]}>
+          <HappierText accessible={false} numberOfLines={1} style={[quietStyle, descriptionInk, sectionHeadingDescriptionStyle]}>
             {count === undefined ? description : `· ${description}`}
           </HappierText>
         )}
@@ -737,7 +741,8 @@ export function HappierListItem({
   const bodyEdgeRow = useContext(HappierBodyEdgeContext) && rowRole !== 'menu';
   const navigationPalette = useOptionalHappierUiPalette(theme ?? environmentTheme);
   // The Collection shows its rows' actions at rest: they stay in the row's own cell, drawn, on every pointer.
-  const rowActionsAtRest = useContext(HappierCollectionRowActionsAtRestContext) && collectionItem !== null;
+  const actionsAtRest = useContext(HappierCollectionRowActionsAtRestContext);
+  const rowActionsAtRest = actionsAtRest && collectionItem !== null;
   const treeRow = useContext(HappierCollectionTreeRowContext);
   const collectionRow = collectionItem !== null && pageSection === null && !navigationRow;
   const precisePointer = useHappierPrecisePointer();
@@ -1083,7 +1088,7 @@ export function HappierListItem({
               style={navigationRow
                 ? {
                     ...resolveHappierTextStepStyle(
-                      HAPPIER_COLLECTION_LIST_TEXT[selected === true ? 'rowTitleSelected' : 'rowTitle'],
+                      HAPPIER_COLLECTION_LIST_TEXT[selected === true || openRow ? 'rowTitleSelected' : 'rowTitle'],
                       hostTypography,
                     ),
                     color: titleColor,
@@ -1189,7 +1194,7 @@ export function HappierListItem({
   // A grid card's actions sit at its title line's end; a precise pointer reveals them, touch always shows them.
   const cardCornerAccessory = isGridRow && cardCorner !== null && behavior.accessoryPlacement === 'outside' && accessory
     ? cardCorner : null;
-  const revealsCardActions = cardCornerAccessory !== null && precisePointer;
+  const revealsCardActions = cardCornerAccessory !== null && precisePointer && !actionsAtRest;
   const hoverRevealRowActions = !rowActionsAtRest && (collectionItem !== null || navigationRow) && hasSecondaryActions && cardCornerAccessory === null
     && behavior.accessoryPlacement === 'outside' && !replaceTrailingValue && !overlayTouchActions && (precisePointer || collectionItem?.table === true);
   const trailingActionsRevealed = actionsFocused || accessoryHeld === true;
@@ -1239,7 +1244,7 @@ export function HappierListItem({
         borderColor: 'transparent',
         // Inset, like every list row: rows stack flush in a scrolling column that clips outside them.
         ...(focusDelegated ? HAPPIER_FOCUS_RING_DELEGATED_STYLE : happierFocusRingStyle({ visible: state.focused, color: resolvedTheme.colors.focus, placement: 'inset' })),
-        backgroundColor: selected === true
+        backgroundColor: selected === true || openRow
           ? paintColor(navigationPalette?.navigationSelected ?? resolvedTheme.colors.elevatedSurface)
           : state.hovered && !state.disabled ? paintColor(navigationPalette?.navigationHover ?? 'transparent') : 'transparent',
         opacity: state.disabled && !state.busy
@@ -1318,7 +1323,12 @@ export function HappierListItem({
   const rowAccessory = accessory;
   const outsideAccessory = behavior.accessoryPlacement === 'outside';
   // A page row's control moved beneath its label stands on the label's edge, whether the row is a list item or a grid row.
-  const stackedPageAccessoryStyle = pageSection !== null && stackPageAccessory ? {
+  // In a plain list it keeps the row's own inset, under the glyph and text it belongs to.
+  const stackedPageAccessoryStyle = !stackPageAccessory ? null : pageSection === null ? {
+    alignSelf: 'stretch',
+    paddingHorizontal: bodyEdgeRow ? 0 : resolvedTheme?.spacing.medium ?? 0,
+    paddingBottom: resolvedTheme?.spacing.small ?? 0,
+  } as const : {
     alignSelf: 'stretch',
     // Like core's stacked page controls: a field spans the row; a bounded control keeps its own width.
     alignItems: stackedOperation ? 'flex-start' : 'stretch',
@@ -1326,7 +1336,7 @@ export function HappierListItem({
     paddingEnd: pageSection.rowInsetPx,
     paddingBottom: HAPPIER_PAGE_METRICS.rowPaddingVerticalPx,
     marginTop: -4,
-  } as const : null;
+  } as const;
   const rowContent = isGridRow ? (
     <ListGridRow
       primaryStyle={cardCornerAccessory !== null ? { flex: 1, minWidth: 0, alignSelf: 'stretch' }
@@ -1383,13 +1393,13 @@ export function HappierListItem({
       {includeAccessory ? null : accessoryWraps && accessory ? (
         // A wrapped control starts on the text's leading inset, under the title rather than left of it.
         <View style={{ paddingStart: resolvedTheme?.spacing.medium ?? 0 }}>{rowAccessory}</View>
-      ) : rowAccessory}
+      ) : stackedPageAccessoryStyle && accessory ? <View style={stackedPageAccessoryStyle}>{rowAccessory}</View> : rowAccessory}
     </View>
   ) : row;
 
   return (
     <ListItemFrame
-      hoverEnabled={Boolean((collectionRow || navigationRow || hoverRevealRowActions || replaceTrailingValue || revealsCardActions) && isInteractive)}
+      hoverEnabled={Boolean((collectionRow || layered || navigationRow || hoverRevealRowActions || replaceTrailingValue || revealsCardActions) && isInteractive)}
       hoverFill={collectionRow && resolvedTheme && isInteractive && disabled !== true && selected !== true && !openRow
         ? paintColor(collectionPalette(resolvedTheme, navigationPalette).navigationHover) : undefined}
       restingFill={collectionRow && resolvedTheme

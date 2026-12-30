@@ -2,6 +2,7 @@ import type { PluginActionExecution } from '@happier-dev/plugin-ui/actionSettlem
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginUiActionControlController, PluginUiHostApi, PluginUiTargetedContributionsV1 } from '@happier-dev/plugin-sdk/ui';
 import { buildQualifiedPluginContributionKey, PluginError } from '@happier-dev/plugin-sdk';
+import { isReviewTriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 
 import { isHostCancellation } from '../hostCancellation.js';
 import { sameTriageEntryReference } from '../corpus/identity/components.js';
@@ -11,14 +12,16 @@ import { TriageRunConfiguredActionInputV1Schema, TriageRunConfiguredActionResult
 import type { TriageConfiguredStartRecoveryV1, TriageLegacyRunConfiguredActionResultV1 as TriageRunConfiguredActionResultV1 } from '../actions/configuredActionRunProtocol.js';
 import { triageEntryRowKey } from '../projection/listWindow.js';
 import { mintTriageOpaqueIdV1 } from '../opaqueId.js';
-import { resolvesTriageUnknownSessionStartV1 } from '../ui/header/sessionStartOutcome.js';
+import { describeTriageEntrySessionPhaseV1, resolvesTriageUnknownSessionStartV1 } from '../ui/header/sessionStartOutcome.js';
 import { canShareTriageNewSessionCheckoutV1, triageActionDefaultSeedV1, requestTriageNewSessionAuthoringV1 } from './newSessionAuthoring.js';
 import { readTriageEntrySessionFactsV1 } from './readEntrySessionFacts.js';
-import { readTriageCreationResumeV1 } from './entrySessionStartController.js';
+import { planTriageEntryTaskTakeV1, readTriageCreationResumeV1 } from './entrySessionStartController.js';
+import { readTriageReviewPlacementsV1 } from './reviewPlacement.js';
 import {
     readTriageActionExecutionPlacementV1,
     type TriageActionExecutionPlacementV1,
     type TriageActionPlacementV1,
+    type TriageCheckingMachineV1,
     resolveTriageActionCheckoutV1,
     resolveTriageActionPlacementV1,
 } from '../sessions/actionLaunch.js';
@@ -45,6 +48,7 @@ import {
 } from '../ui/header/newSessionDestination.js';
 import {
     requestTriageNewSessionDraft,
+    type TriageNewSessionDraftResultV1,
     type TriageNewSessionDraftHostV1,
 } from '../ui/header/newSessionDraftCommand.js';
 import {
@@ -55,6 +59,7 @@ import type { TriageBulkSelectedEntryV1 } from '../ui/list/bulkSelectionEntries.
 import {
     isTriageBulkEntryOutcomeIncompleteV1,
     projectTriageBulkSeedOutcomesV1,
+    wasTriageTaskTakenFirstV1,
     type TriageBulkEntryOutcomeV1,
 } from '../ui/list/bulkSessionOutcome.js';
 import {
@@ -112,13 +117,14 @@ export type TriageBulkSessionOutcomeV1 = TriageBulkSessionUnitResultV1<
 
 function readBulkStartFailure(results: readonly TriageBulkSessionOutcomeV1[]) {
     for (const result of results) {
-        if (result.status === 'notStarted' && result.failure !== undefined) return result.failure;
+        if (result.status !== 'settled' && result.failure !== undefined) return result.failure;
     }
     return undefined;
 }
 
 export type TriageBulkSettledPhaseV1 = Readonly<{
     kind: 'settled';
+    retryRefusal?: 'catalogUnavailable' | 'unknownAction' | 'actionInapplicable';
     failure?: TriageNewSessionFailureV1;
     results: readonly TriageBulkSessionOutcomeV1[];
     /** The exact List set this result and its same-key retries belong to. */
@@ -246,7 +252,7 @@ export function isTriageBulkSessionOutcomeRetryableV1(
     if (result.status !== 'settled') return true;
     const start = result.outcome.start;
     if (readTriageCreationResumeV1(start) !== undefined) return true;
-    if (start.type === 'creationFailed' || start.type === 'rejected') return false;
+    if (start.type === 'creationFailed' || start.type === 'rejected' || wasTriageTaskTakenFirstV1(start)) return false;
     if (start.type === 'workspacePreparationFailed') return start.retryable;
     if (start.type === 'linkPending'
         || start.type === 'openPending') return true;
@@ -277,7 +283,13 @@ export function mergeTriageBulkRetryResultsV1(
         if (result.status === 'settled' && replacement.status !== 'settled') return result;
         if (result.status === 'unknownOutcome'
             && (replacement.status !== 'settled'
-                || !resolvesTriageUnknownSessionStartV1(replacement.outcome.start))) return result;
+                || !resolvesTriageUnknownSessionStartV1(replacement.outcome.start))) {
+            // Still unknown, but why is what the latest try was told.
+            const failure = replacement.status === 'settled'
+                ? describeTriageEntrySessionPhaseV1({ kind: 'settled', result: replacement.outcome.start })?.failure
+                : replacement.failure;
+            return failure === undefined ? result : Object.freeze({ ...result, failure });
+        }
         if (result.status !== 'settled' || replacement.status !== 'settled') return replacement;
         return Object.freeze({
             ...replacement,
@@ -544,7 +556,7 @@ function intersectTriageBulkCandidatesV1(
 export function resolveTriageBulkSeedPlacementV1(input: Readonly<{
     workspaceMode: TriageActionV1['workspaceMode'];
     preferences?: Parameters<typeof resolveTriageActionPlacementV1>[0]['profile'];
-    entries: readonly Pick<TriageBulkSelectedEntryV1, 'repository'>[];
+    entries: readonly (Pick<TriageBulkSelectedEntryV1, 'repository'> & { checkingMachine?: TriageCheckingMachineV1 })[];
     projects: Parameters<typeof resolveTriageActionPlacementV1>[0]['projects'];
     registryComplete: boolean;
 }>): TriageBulkSeedPlacementV1 {
@@ -556,6 +568,7 @@ export function resolveTriageBulkSeedPlacementV1(input: Readonly<{
             workspaceMode: input.workspaceMode,
             ...(input.preferences === undefined ? {} : { profile: input.preferences }),
             ...(entry.repository === undefined ? {} : { forge: entry.repository }),
+            checkingMachine: entry.checkingMachine,
             projects: input.projects,
             registryComplete: input.registryComplete,
         });
@@ -654,7 +667,7 @@ export function readTriageBulkDestinationUnavailableReasonV1(input: Readonly<{
 export function createTriageBulkEntrySessionsController(
     host: TriageBulkHostV1,
     options?: TriageBulkSessionsOptionsV1,
-): Readonly<{ getSnapshot: () => TriageBulkSessionsControllerV1; getRecovery: () => TriageBulkStartRecoveryV1 | null; getRetryRefusal: () => 'catalogUnavailable' | 'unknownAction' | 'actionInapplicable' | null; restore: (recovery: TriageBulkStartRecoveryV1, entries: TriageBulkSessionsRequestV1['entries']) => boolean; subscribe: (listener: () => void) => () => void; activate: () => void; dispose: () => void; waitForSettled: () => Promise<TriageBulkSessionsControllerV1> }> {
+): Readonly<{ getSnapshot: () => TriageBulkSessionsControllerV1; getRecovery: () => TriageBulkStartRecoveryV1 | null; getRetryRefusal: () => NonNullable<TriageBulkSettledPhaseV1['retryRefusal']> | null; restore: (recovery: TriageBulkStartRecoveryV1, entries: TriageBulkSessionsRequestV1['entries']) => boolean; subscribe: (listener: () => void) => () => void; activate: () => void; dispose: () => void; waitForSettled: () => Promise<TriageBulkSessionsControllerV1> }> {
     let phase: TriageBulkSessionsPhaseV1 = IDLE;
     const listeners = new Set<() => void>();
     let snapshot: TriageBulkSessionsControllerV1;
@@ -666,7 +679,6 @@ export function createTriageBulkEntrySessionsController(
     const retired = ({ current: false } as { current: boolean });
     const abort = ({ current: null } as { current: AbortController | null });
     let stopped = false;
-    let retryRefusal: 'catalogUnavailable' | 'unknownAction' | 'actionInapplicable' | null = null;
     let activeRequestIdentity: Readonly<{ actionId: string; requestId: string }> | null = null;
     let completion: Promise<void> = Promise.resolve();
     const retryContext = ({ current: null } as { current: TriageBulkRetryContextV1 | null });
@@ -676,7 +688,6 @@ export function createTriageBulkEntrySessionsController(
         if (inFlight.current) return;
         clearConfiguredProjection();
         retryContext.current = null;
-        retryRefusal = null;
         const action = request.action;
         if (requiresTriageActionInstructionV1(action.target)
             && !hasTriageActionInstructionSourceV1(action.target)) {
@@ -776,17 +787,6 @@ export function createTriageBulkEntrySessionsController(
                 // for a shared/seed destination, independently for each unit
                 // of the per-entry destination.
                 const placementFailure = registry.status === 'unavailable' ? registry.failure : undefined;
-                const placementFor = (
-                    entries: readonly Pick<TriageBulkSelectedEntryV1, 'repository'>[],
-                ): TriageBulkSeedPlacementV1 => resolveTriageBulkSeedPlacementV1({
-                    workspaceMode: action.workspaceMode,
-                    ...(preferences === undefined ? {} : { preferences }),
-                    entries,
-                    projects: registry.status === 'read' ? registry.projects : [],
-                    // An apparent exact match in part of the registry remains
-                    // ambiguous; every unit consumes the same completeness fact.
-                    registryComplete: registry.status === 'read' && registry.complete,
-                });
                 const checkoutIntent = resolveTriageActionCheckoutV1(action.workspaceMode, preferences);
                 if (checkoutIntent === 'preparedReviewWorkspace') {
                     // Search observations need not include exact PR revisions. Acquire missing
@@ -807,7 +807,7 @@ export function createTriageBulkEntrySessionsController(
                                     entryRef: entry.entryRef, sourceInstanceId: entry.sourceInstance.sourceInstanceId,
                                     ...(entry.lastKnownLocator === undefined ? {} : { lastKnownLocator: entry.lastKnownLocator }),
                                 }, targetedContributions, controller.signal);
-                                return [entry.key, facts ?? entry] as const;
+                                return [entry.key, { ...entry, ...facts }] as const;
                             }));
                             for (const [key, value] of fetched) complete.set(key, value);
                         }
@@ -831,6 +831,26 @@ export function createTriageBulkEntrySessionsController(
                     setPhase(unavailable('checkoutRequiresNewSessionAuthoring'));
                     return;
                 }
+
+                const units = plan.status === 'seedNewSession' ? [] : plan.units.map(unit => ({
+                    unit, explicitSettlement: request.settlementForEntries?.(unit.entries),
+                }));
+                const checkingMachines = await readTriageReviewPlacementsV1(host,
+                    plan.status === 'seedNewSession' ? plan.entries
+                        : units.flatMap(({ unit, explicitSettlement }) => explicitSettlement === undefined ? unit.entries : []),
+                    action.workspaceMode, preferences, controller.signal);
+                if (retired.current) return;
+                if (stopped || controller.signal.aborted) { setPhase(IDLE); return; }
+                const placementFor = (entries: readonly TriageBulkSelectedEntryV1[]): TriageBulkSeedPlacementV1 =>
+                    resolveTriageBulkSeedPlacementV1({
+                        workspaceMode: action.workspaceMode,
+                        ...(preferences === undefined ? {} : { preferences }),
+                        entries: entries.map(entry => ({ repository: entry.repository, checkingMachine: checkingMachines.get(entry.key) })),
+                        projects: registry.status === 'read' ? registry.projects : [],
+                        // An apparent exact match in part of the registry remains
+                        // ambiguous; every unit consumes the same completeness fact.
+                        registryComplete: registry.status === 'read' && registry.complete,
+                    });
 
                 if (plan.status === 'seedNewSession') {
                     const placement = placementFor(plan.entries);
@@ -885,34 +905,53 @@ export function createTriageBulkEntrySessionsController(
                     return;
                 }
 
-                // A shared destination asks once. A per-entry destination asks
-                // once per resulting Session so a checkout for repository A is
+                // Entries that start in the same place are asked about once, and
+                // a different place asks again, so a checkout for repository A is
                 // never silently reused for repository B. All choices settle
                 // before the first side effect; cancellation therefore still
                 // has an honest "nothing started" outcome.
                 const inputs: Array<TriageBulkRetryContextV1['inputs'][number]> = [];
-                for (const unit of plan.units) {
+                const settledByPlace = new Map<string, Extract<TriageNewSessionDraftResultV1, { status: 'settled' }>>();
+                const questions = units.map(({ unit, explicitSettlement }) => {
                     const placement = placementFor(unit.entries);
+                    // A Review whose own code can't be placed has no place to share, so each is asked about.
+                    const place = explicitSettlement !== undefined || (placement.kind === 'none'
+                        && unit.entries.some((entry) => isReviewTriageEntryRefV1(entry.entryRef))) ? undefined
+                        : JSON.stringify([placement, unit.entries.map((entry) => entry.repository ?? null)]);
+                    return { unit, explicitSettlement, placement, place };
+                });
+                let previousChoice: unknown;
+                for (const { unit, explicitSettlement, placement, place } of questions) {
                     const placementCandidates = placement.kind === 'none' ? [] : placement.candidates.map(projectTriageSessionPlacementCandidateV1);
                     const projectQuery = checkoutIntent === 'preparedReviewWorkspace'
                         ? unit.entries[0]?.repository === undefined ? undefined : { kind: 'repository' as const, repository: unit.entries[0].repository }
                         : { kind: 'saved' as const };
                     setPhase(CHOOSING);
-                    const explicitSettlement = request.settlementForEntries?.(unit.entries);
-                    const draft = explicitSettlement === undefined ? await requestTriageNewSessionDraft(
+                    const others = place === undefined ? 0 : questions.filter((question) => question.place === place).length - 1;
+                    const label = request.destination === 'oneSessionPerEntry' ? unit.entries[0]?.presentation.label : undefined;
+                    const answered = place === undefined ? undefined : settledByPlace.get(place);
+                    const draft = answered ?? (explicitSettlement === undefined ? await requestTriageNewSessionDraft(
                         host,
                         {
                             preference: {},
                             placement: placement.kind === 'exact' ? placement.placement : undefined,
+                            subjectLabel: label !== undefined && others > 0 ? `${label} +${others}` : label,
                             actionContext: {
                                 ...(action.profileId === null ? {} : { profileId: action.profileId }),
                                 checkoutIntent,
                             },
                             projectQuery: placementCandidates.length > 0 && (placement.kind !== 'exact' || placementCandidates.length > 1)
                                 ? projectQuery : undefined,
+                            ...(previousChoice === undefined ? {} : { previousChoice: {
+                                settlement: previousChoice,
+                                // A folder is offered again only to entries no code belongs to: another repository's, or
+                                // another Review's whose own place isn't known, is never offered as this one's.
+                                keepsFolder: placement.kind === 'none' && unit.entries.every((entry) =>
+                                    entry.repository === undefined && !isReviewTriageEntryRefV1(entry.entryRef)),
+                            } }),
                         },
                         { signal: controller.signal },
-                    ) : { status: 'settled' as const, settlement: explicitSettlement };
+                    ) : { status: 'settled' as const, settlement: explicitSettlement });
                     if (retired.current) return;
                     if (draft.status === 'cancelled' || stopped || controller.signal.aborted) {
                         setPhase(IDLE);
@@ -924,6 +963,8 @@ export function createTriageBulkEntrySessionsController(
                             : 'newSessionUnavailable', (draft.status === 'unavailable' ? draft.failure : undefined) ?? placementFailure));
                         return;
                     }
+                    previousChoice = draft.settlement;
+                    if (place !== undefined) settledByPlace.set(place, draft);
                     const admitted = projectTriageNewSessionDestinationV1({
                         workspaceMode: action.workspaceMode,
                         creationKey: unit.creationKey,
@@ -938,11 +979,18 @@ export function createTriageBulkEntrySessionsController(
                         setPhase(unavailable('newSessionUnavailable'));
                         return;
                     }
+                    const take = request.destination === 'oneSessionPerEntry'
+                        ? planTriageEntryTaskTakeV1(action, unit.entries[0]!) : undefined;
+                    if (take === null) {
+                        setPhase(unavailable('dispatch'));
+                        return;
+                    }
                     inputs.push(Object.freeze({
                         creationKey: unit.creationKey,
                         input: projectTriageBulkEntrySessionStartInputV1({ action, unit,
                             destination: request.destination as Exclude<TriageBulkSessionDestinationV1, 'attachAllToNewSession'>,
-                            sessionDestination: admitted.destination, promptText }),
+                            sessionDestination: admitted.destination, promptText,
+                            ...(take === undefined ? {} : { take }) }),
                     }));
                 }
 
@@ -1012,10 +1060,9 @@ export function createTriageBulkEntrySessionsController(
         const units = readTriageBulkRetryUnitsV1(phase.results);
         if (units.length === 0) return;
 
-        const prior = phase;
+        const { retryRefusal: _retryRefusal, ...prior } = phase;
         inFlight.current = true;
         stopped = false;
-        retryRefusal = null;
         const controller = new AbortController();
         abort.current = controller;
         let started = 0;
@@ -1029,8 +1076,7 @@ export function createTriageBulkEntrySessionsController(
                     return;
                 }
                 if (resolved.status !== 'resolved') {
-                    retryRefusal = resolved.reason;
-                    setPhase(prior);
+                    setPhase(Object.freeze({ ...prior, retryRefusal: resolved.reason }));
                     return;
                 }
                 const subjects = new Map(context.entries.map((entry) => [entry.key, entry.workflowSubject]));
@@ -1202,7 +1248,7 @@ export function createTriageBulkEntrySessionsController(
     snapshot = readSnapshot();
     return Object.freeze({
         getSnapshot: () => snapshot,
-        getRetryRefusal: () => retryRefusal,
+        getRetryRefusal: () => phase.kind === 'settled' ? phase.retryRefusal ?? null : null,
         getRecovery: (): TriageBulkStartRecoveryV1 | null => {
             const context = retryContext.current;
             if (phase.kind !== 'settled' || !readRetryable() || context === null) return null;
@@ -1245,7 +1291,6 @@ export function createTriageBulkEntrySessionsController(
             }
             retryContext.current = { entries, action: recovery.action, destination: recovery.destination, promptText: recovery.promptText,
                 inputs: recovery.units.map((unit) => ({ creationKey: unit.result.creationKey, input: unit.input })) };
-            retryRefusal = null;
             setPhase({ kind: 'settled', results, refusals, unavailableKeys: recovery.unavailableKeys,
                 selectionKeys: [...entries.map((entry) => entry.key), ...recovery.unavailableKeys] });
             return true;

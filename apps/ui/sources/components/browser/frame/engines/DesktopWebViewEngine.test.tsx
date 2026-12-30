@@ -18,6 +18,7 @@ import type {
 } from '@/sync/domains/browser/adapters/desktopWebViewBridge';
 
 import { DesktopWebViewEngine, type DesktopWebViewEngineBridge } from './DesktopWebViewEngine';
+import { BrowserStatusBar } from '../../BrowserStatusBar';
 import { LocalPreviewTarget } from '../../adapters/LocalPreviewTarget.web';
 import { buildInjectedBrowserDiagnosticsScript } from '@/components/browser/adapters/diagnostics';
 import { applyBrowserControlEvent, createBrowserControlState } from '@/sync/domains/browser/control/reducer';
@@ -144,6 +145,32 @@ function createBridge() {
 describe('DesktopWebViewEngine', () => {
     beforeEach(() => {
         vi.restoreAllMocks();
+    });
+
+    it('reports the desktop guest link to chrome only in the presented view', async () => {
+        const bridge = createBridge();
+        const onHoveredLinkChange = vi.fn<(url: string | null) => void>();
+        const element = (lifecycleState: 'visible' | 'hidden') => <DesktopWebViewEngine
+            view={createExternalDesktopView()} profileId="profile_1" testID="native-hover" bridge={bridge}
+            lifecycleState={lifecycleState} {...{ onHoveredLinkChange }} />;
+        const screen = await renderScreen(element('visible'));
+        const pageInfoResult = await bridge.readPageInfo();
+        const sendNativeHover = (destination: string | null) => bridge.subscribe.mock.calls[0]?.[1](
+            JSON.parse(JSON.stringify({ kind: 'hoveredLinkChanged', destination, pageInfo: pageInfoResult.pageInfo,
+                lifecycleChanged: false, navigationGeneration: 0 })),
+        );
+        try {
+            await flushHookEffects();
+            await act(async () => { sendNativeHover('https://example.test/next'); });
+            expect(onHoveredLinkChange).toHaveBeenLastCalledWith('https://example.test/next');
+            await screen.update(element('hidden'));
+            expect(onHoveredLinkChange).toHaveBeenLastCalledWith(null);
+            onHoveredLinkChange.mockClear();
+            await act(async () => { sendNativeHover('https://example.test/hidden'); });
+            expect(onHoveredLinkChange).not.toHaveBeenCalled();
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('returns address focus from a guest field through the configured keyboard owner and releases hidden views', async () => {
@@ -930,16 +957,29 @@ describe('DesktopWebViewEngine', () => {
                 },
             } satisfies DesktopBrowserPageInfoResult);
 
-        const screen = await renderScreen(
-            <DesktopWebViewEngine
-                view={createExternalDesktopView()}
-                profileId="profile_external_1"
-                testID="desktop-webview"
-                bridge={bridge}
-                onLifecycle={onLifecycle}
-                nowMs={() => 5_000}
-            />,
-        );
+        function CrashRecovery() {
+            const [state, setState] = React.useState(() => {
+                const view = createExternalDesktopView();
+                return { ...createBrowserControlState(), viewsById: { [view.viewId]: view } };
+            });
+            const view = state.viewsById.view_external_1!;
+            return <>
+                <BrowserStatusBar testID="retained-page-status" view={view} onRetry={() => {}} />
+                <DesktopWebViewEngine
+                    view={view}
+                    profileId="profile_external_1"
+                    testID="desktop-webview"
+                    bridge={bridge}
+                    onLifecycle={signal => {
+                        onLifecycle(signal);
+                        const event = browserViewLifecycleEvent(view, signal);
+                        if (event) setState(previous => applyBrowserControlEvent(previous, event));
+                    }}
+                    nowMs={() => 5_000}
+                />
+            </>;
+        }
+        const screen = await renderScreen(<CrashRecovery />);
         await flushHookEffects({ cycles: 3, turns: 3 });
 
         // A crashed render process surfaces a recoverable frame with a Reload affordance — not a
@@ -950,6 +990,7 @@ describe('DesktopWebViewEngine', () => {
         expect(onLifecycle).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'navigationStateChanged' }));
         const reload = screen.findByTestId('desktop-webview-crashed-action');
         expect(reload).not.toBeNull();
+        expect(screen.findHostByTestId('retained-page-status') !== null).toBe(false);
 
         vi.mocked(bridge.navigateView).mockClear();
         await screen.pressByTestIdAsync('desktop-webview-crashed-action');

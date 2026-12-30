@@ -55,17 +55,18 @@ export function readWorkflowAnswerRounds(value: JsonValue): readonly AnswerRound
 
 /** Each round's summary and answers; a single round needs no number. */
 export function WorkflowAnswerRounds(props: Readonly<{ rounds: readonly AnswerRound[]; testIDPrefix: string }>): React.ReactElement {
+    const showRoundNumber = props.rounds.length > 1;
     return <>{props.rounds.map((round, index) => {
-        const prefix = props.rounds.length === 1 ? props.testIDPrefix : `${props.testIDPrefix}-round-${index}`;
+        const prefix = showRoundNumber ? `${props.testIDPrefix}-round-${index}` : props.testIDPrefix;
         return <React.Fragment key={index}>
-            {props.rounds.length === 1 ? null : (
+            {showRoundNumber || round.summary ? (
                 <SectionContentRow>
                     <View style={styles.answer} testID={prefix}>
-                        <Text style={styles.name}>{t('workflows.run.occurrenceRound', { number: String(index + 1) })}</Text>
+                        {showRoundNumber ? <Text style={styles.name}>{t('workflows.run.occurrenceRound', { number: String(index + 1) })}</Text> : null}
                         {round.summary ? <MarkdownView markdown={round.summary} /> : null}
                     </View>
                 </SectionContentRow>
-            )}
+            ) : null}
             <RoundAnswers answers={round.answers} testIDPrefix={prefix} />
         </React.Fragment>;
     })}</>;

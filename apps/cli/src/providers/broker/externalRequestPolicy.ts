@@ -24,7 +24,7 @@ type SourcePolicyInput = Readonly<{
 
 /** A Home-named resource this Machine serves. The owner's record admits its source before a model list reads it. */
 async function readAdmittedResource(
-  input: SourcePolicyInput & Readonly<{ binding: Readonly<{ teamId: string; resourceId: string }> }>,
+  input: SourcePolicyInput & Readonly<{ binding: import('@happier-dev/protocol/teams/credentials/resourceRefV1').TeamCredentialResourceRefV1 }>,
   signal: AbortSignal,
 ) {
   const resource = await input.readResource(input.binding.resourceId, signal);

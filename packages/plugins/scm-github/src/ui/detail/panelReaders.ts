@@ -158,7 +158,7 @@ export type GithubPagedControllerV1<TRow> = Readonly<{
    * automatic poll inside a tab, because a tab that re-reads on its own spends
    * GitHub's rate budget for a reader who is not looking.
    */
-  refresh: () => void;
+  refresh: () => Promise<boolean>;
 }>;
 
 export type GithubPageReaderV1<TRow> = (
@@ -231,36 +231,36 @@ export function useGithubPagedWalk<TRow>(
     continuation: string | null,
     pageSignal: AbortSignal,
     mode: 'append' | 'refresh' = 'append',
-  ): Promise<void> => {
+  ): Promise<boolean> => {
     dispatch({ kind: mode === 'refresh' ? 'refreshStarted' : 'requestStarted', token });
     const outcome = await readPage(continuation, pageSignal);
-    if (pageSignal.aborted) return;
+    if (pageSignal.aborted || token !== nextToken.current) return false;
     if (outcome.kind === 'failed') {
       // Only a position this walk actually consumed may be refused a second
       // time. A page that failed was never read, and the reader is looking at
       // an enabled Load more for it — so the guard must let that press through.
       if (continuation !== null) requested.current.delete(continuation);
       dispatch({ kind: 'pageFailed', token, failure: outcome.failure });
-      return;
+      return false;
     }
     dispatch({ kind: 'pageSettled', token, page: outcome.page });
+    return true;
   }, [readPage]);
 
   const startWalk = useCallback((
     pageSignal: AbortSignal,
     mode: 'cold' | 'refresh' = 'cold',
-  ): void => {
+  ): Promise<boolean> => {
     requested.current = new Set();
     if (mode === 'cold') dispatch({ kind: 'panelLeft' });
     nextToken.current += 1;
     if (enabled) {
-      void runPage(
+      return runPage(
         nextToken.current,
         firstContinuation,
         pageSignal,
         mode === 'refresh' ? 'refresh' : 'append',
       );
-      return;
     }
     // A plane with nothing to address settles as unavailable NAMING itself,
     // never as an idle or empty panel: the reader is owed the difference
@@ -268,6 +268,7 @@ export function useGithubPagedWalk<TRow>(
     const token = nextToken.current;
     dispatch({ kind: mode === 'refresh' ? 'refreshStarted' : 'requestStarted', token });
     dispatch({ kind: 'pageFailed', token, failure: disabledFailure });
+    return Promise.resolve(false);
   }, [disabledFailure, enabled, firstContinuation, runPage]);
 
   useEffect(() => {
@@ -293,7 +294,7 @@ export function useGithubPagedWalk<TRow>(
     // re-asked. Only a walk with no answer yet (or a failed first page) starts.
     const answeredEmpty = current.current.kind === 'ready' && !current.current.pending;
     if (current.current.rows.length === 0 && !answeredEmpty) {
-      startWalk(controller.signal);
+      void startWalk(controller.signal);
     } else if (current.current.pending) {
       nextToken.current += 1;
       void runPage(
@@ -328,10 +329,10 @@ export function useGithubPagedWalk<TRow>(
     void runPage(nextToken.current, next, pageSignal);
   }, [runPage, state.canLoadMore, state.continuation, state.pending]);
 
-  const refresh = useCallback(() => {
+  const refresh = useCallback(async () => {
     const pageSignal = interval.current;
-    if (pageSignal === null || state.pending) return;
-    startWalk(pageSignal, 'refresh');
+    if (pageSignal === null || state.pending) return false;
+    return startWalk(pageSignal, 'refresh');
   }, [startWalk, state.pending]);
 
   return useMemo(() => ({ state, loadMore, refresh }), [loadMore, refresh, state]);
@@ -536,6 +537,7 @@ function normalizeFeedbackComment(
   row: Readonly<{
     id: string; body: string; author?: string; createdAtMs?: number; url?: string; truncated?: true;
     editable?: true;
+    deletable?: true;
     suggestions?: GithubFeedbackCommentV1['suggestions'];
   }>,
 ): GithubFeedbackCommentV1 {
@@ -547,6 +549,7 @@ function normalizeFeedbackComment(
     url: row.url ?? null,
     ...(row.truncated === true ? { truncated: true as const } : {}),
     ...(row.editable === true ? { editable: true as const } : {}),
+    ...(row.deletable === true ? { deletable: true as const } : {}),
     ...(row.suggestions ? { suggestions: row.suggestions } : {}),
   });
 }

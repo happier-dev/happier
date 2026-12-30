@@ -375,7 +375,7 @@ it.each(['browse history', 'list models with a separate Local choice'] as const)
       conversation.push({ id: 'vendor-user-two', type: 'user_message', text: 'Read my second question.' },
         { id: 'vendor-agent-two', type: 'assistant_message', text: 'Second answer.' });
       await expect(invoke(EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID, { ...identity, cursor },
-        { kind: 'session', sessionId: linkedSessionId }, true)).resolves.toMatchObject({ ok: true, result: { ok: true, truncated: false,
+        { kind: 'session', sessionId: linkedSessionId }, false)).resolves.toMatchObject({ ok: true, result: { ok: true, truncated: false,
         items: [{ id: 'vendor-user-two' }, { id: 'vendor-agent-two' }], nextCursor: expect.any(String) } });
       expect(homeReads.filter(path => path.startsWith('GET /v2/sessions/'))).toHaveLength(sessionReadsBeforeAppend);
       const effects = { materialReads, count: providerPaths.length };

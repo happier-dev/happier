@@ -9,7 +9,8 @@ import type { RegistrySourceV1 } from '../registrySourcesV1.js';
 import type { RegistryFetchContextV1, RegistryFormatAdapterV1 } from './registryFormatAdapterV1.js';
 import type { MarketplaceCatalogDiscoveryV1 } from '../../marketplace/marketplaceIndexV1.js';
 
-export const CHROME_WEB_STORE_RPC_URL_V1 = 'https://chromewebstore.google.com/_/ChromeWebStoreConsumerFeUi/data/batchexecute';
+const STORE_ORIGIN = 'https://chromewebstore.google.com';
+export const CHROME_WEB_STORE_RPC_URL_V1 = `${STORE_ORIGIN}/_/ChromeWebStoreConsumerFeUi/data/batchexecute`;
 const SEARCH_RPC = 'zTyKYc';
 const TYPEAHEAD_RPC = 'QcU9bc';
 const DETAIL_RPC = 'xY2Ddd';
@@ -78,6 +79,8 @@ function parseResults(value: unknown): readonly StoreResult[] {
   const visit = (candidate: unknown): void => {
     if (!Array.isArray(candidate)) return;
     if (typeof candidate[0] === 'string' && STORE_ID.test(candidate[0])) {
+      // The Store's item type is 2 for themes and 1 for extensions.
+      if (candidate[12] === 2) return;
       const item = parseChromeWebStoreResultV1(candidate);
       items.set(item.extensionId, item);
       return;
@@ -88,15 +91,19 @@ function parseResults(value: unknown): readonly StoreResult[] {
   return [...items.values()];
 }
 
-/** Parses the store's SSR AF_initDataCallback arrays used by home/collection/category pages. */
-export function parseChromeWebStoreSsrListingsV1(value: string): readonly StoreResult[] {
+function readSsrArrays(value: string): readonly unknown[] {
   const data: unknown[] = [];
   const marker = /AF_initDataCallback\(\{key:\s*'ds:\d+'\s*,\s*hash:\s*'[^']*'\s*,\s*data:/gu;
   for (const match of value.matchAll(marker)) {
     const parsed = readJsonArrayAfter(value, (match.index ?? 0) + match[0].length);
     if (parsed) data.push(parsed);
   }
-  return parseResults(data);
+  return data;
+}
+
+/** Parses the store's SSR AF_initDataCallback arrays used by home/collection/category pages. */
+export function parseChromeWebStoreSsrListingsV1(value: string): readonly StoreResult[] {
+  return parseResults(readSsrArrays(value));
 }
 
 function parseBatchResponse(text: string): unknown {
@@ -126,42 +133,142 @@ async function rpc(ctx: RegistryFetchContextV1, rpcid: string, args: unknown, so
 }
 
 type DiscoveryGroup = Readonly<{ id: string; title: string; items: readonly string[] }>;
-function discovery(source: RegistrySourceV1, items: readonly RegistryItemSummaryV1[], groups: readonly DiscoveryGroup[], featuredItem?: string): MarketplaceCatalogDiscoveryV1 {
+type DeferredCategory = Readonly<{ id: string; title: string; path: string }>;
+const EXTENSIONS_PATH = '/category/extensions';
+const GOOGLE_COLLECTION_PATH = '/collection/by_google';
+const DISCOVERY_ROUTES = [
+  { path: '/', id: 'featured', title: 'Featured' },
+  { path: GOOGLE_COLLECTION_PATH, id: 'collection-by-google', title: 'Google collection' },
+  { path: EXTENSIONS_PATH, id: 'extensions', title: 'Extensions' },
+] as const;
+const LEAF_PATH = /^\/category\/extensions\/([a-z0-9_-]+)\/([a-z0-9_-]+)$/u;
+const COLLECTION_PATH = /^\/collection\/([a-z0-9_-]+)$/u;
+
+// The Store's navigation callback gives these leaves a path but leaves the title slot empty.
+const LEAF_TITLES: Readonly<Record<string, string>> = {
+  'productivity/workflow': 'Workflow & Planning',
+  'productivity/developer': 'Developer Tools',
+  'lifestyle/well_being': 'Well-being',
+  'make_chrome_yours/functionality': 'Functionality & UI',
+  'make_chrome_yours/privacy': 'Privacy & Security',
+};
+const HTML_ENTITIES: Readonly<Record<string, string>> = { amp: '&', apos: "'", quot: '"', lt: '<', gt: '>', nbsp: ' ' };
+
+function decodeLabel(text: string): string {
+  return text.replace(/&(#x[\da-f]+|#\d+|[a-z]+);/giu, (original, entity: string) => {
+    if (!entity.startsWith('#')) return HTML_ENTITIES[entity.toLowerCase()] ?? original;
+    const hex = entity[1]?.toLowerCase() === 'x';
+    const code = Number.parseInt(entity.slice(hex ? 2 : 1), hex ? 16 : 10);
+    return code <= 0x10ffff ? String.fromCodePoint(code) : original;
+  }).trim();
+}
+
+function readCategoryLinks(pages: readonly Readonly<{ text: string; data: readonly unknown[] }>[]): readonly DeferredCategory[] {
+  const links = new Map<string, DeferredCategory>();
+  const themeCollections = new Set<string>();
+  for (const { text, data } of pages) {
+    // A collection shelf contains its preview tuples and the collection key.
+    walk(data, shelf => {
+      if (!Array.isArray(shelf) || shelf.length !== 3 || !Array.isArray(shelf[1]?.[0])) return;
+      const slug: unknown = shelf[1][0][0];
+      if (typeof slug !== 'string') return;
+      let themes = false;
+      let extensions = false;
+      walk(shelf[0], row => {
+        if (!Array.isArray(row) || typeof row[0] !== 'string' || !STORE_ID.test(row[0])) return;
+        if (row[12] === 2) themes = true;
+        else extensions = true;
+      });
+      if (themes && !extensions) themeCollections.add(slug);
+    });
+    for (const [, attributes, body] of text.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/giu)) {
+      const href = /\shref=(?:"([^"]+)"|'([^']+)')/iu.exec(attributes ?? '');
+      const path = (href?.[1] ?? href?.[2])?.replace(/^(?:https:\/\/chromewebstore\.google\.com|\.)\//u, '/');
+      if (!path || links.has(path)) continue;
+      const leaf = LEAF_PATH.exec(path);
+      const collection = COLLECTION_PATH.exec(path);
+      if (!leaf && (!collection || path === GOOGLE_COLLECTION_PATH)) continue;
+      const aria = /\saria-label=(?:"([^"]+)"|'([^']+)')/iu.exec(attributes ?? '');
+      const label = decodeLabel(aria?.[1] ?? aria?.[2] ?? '');
+      const collectionTitle = /^See (?:more of )?the "(.+)" collection$/u.exec(label)?.[1];
+      if (leaf) {
+        const title = decodeLabel((body ?? '').replace(/<[^>]*>/gu, ''));
+        if (title) links.set(path, { path, title, id: `category-${leaf[1]}.${leaf[2]}` });
+      } else if (collection && collectionTitle) {
+        links.set(path, { path, title: collectionTitle, id: `collection-${collection[1]}` });
+      }
+    }
+  }
+  for (const { data } of pages) {
+    // Extensions ds:0: the root row's slot 4 contains the ordered leaf tuples.
+    const root = data[0];
+    const navigation = Array.isArray(root) && Array.isArray(root[0]) ? root[0][4] : undefined;
+    if (!Array.isArray(navigation)) continue;
+    for (const row of navigation) {
+      if (!Array.isArray(row) || typeof row[5] !== 'string') continue;
+      const path = `${EXTENSIONS_PATH}/${row[5]}`;
+      const leaf = LEAF_PATH.exec(path);
+      const title = typeof row[4] === 'string' && row[4].trim() ? row[4].trim() : LEAF_TITLES[row[5]];
+      if (leaf && title && !links.has(path)) links.set(path, { path, title, id: `category-${leaf[1]}.${leaf[2]}` });
+    }
+  }
+  return [...links.values()].filter(category => !themeCollections.has(COLLECTION_PATH.exec(category.path)?.[1] ?? ''));
+}
+
+function discovery(source: RegistrySourceV1, items: readonly RegistryItemSummaryV1[], groups: readonly DiscoveryGroup[],
+  deferred: readonly DeferredCategory[], featuredItem?: string): MarketplaceCatalogDiscoveryV1 {
   const ids = items.map(item => JSON.stringify(['browserExtension', source.id, item.itemId]));
   const idByItem = new Map(items.map((item, index) => [item.itemId, ids[index]!]));
   const discovered = items.map((item, index) => ({ id: ids[index]!, title: item.title, ...(item.description === undefined ? {} : { description: item.description }),
     reference: { type: 'registryItem' as const, kind: 'browserExtension' as const, sourceId: source.id, itemId: item.itemId } }));
-  const categories = groups.map(group => ({ id: group.id, title: group.title, items: group.items.flatMap(itemId => { const id = idByItem.get(itemId); return id ? [id] : []; }) }));
+  const categories = [
+    ...groups.map(group => ({ id: group.id, title: group.title, items: group.items.flatMap(itemId => { const id = idByItem.get(itemId); return id ? [id] : []; }) })),
+    ...deferred.map(({ id, title }) => ({ id, title, items: [], deferred: true as const })),
+  ];
   const featured = idByItem.get(featuredItem ?? items[0]?.itemId);
   return { items: discovered, ...(featured ? { featured: { item: featured, reason: 'Featured on the Chrome Web Store home page' } } : {}), categories, jobs: [] };
 }
 
-async function readDiscoveryListings(ctx: RegistryFetchContextV1, source: RegistrySourceV1): Promise<Readonly<{ items: readonly StoreResult[]; groups: readonly DiscoveryGroup[]; featuredItem?: string }>> {
-  const routes = [
-    { path: '/', id: 'featured', title: 'Featured' },
-    { path: '/collection/by_google', id: 'collection-by-google', title: 'Google collection' },
-    { path: '/category/extensions', id: 'extensions', title: 'Extensions' },
-  ] as const;
+const readStorePage = (ctx: RegistryFetchContextV1, source: RegistrySourceV1, path: string) =>
+  ctx.http.getText(`${STORE_ORIGIN}${path}`, { source });
+
+async function readCategoryListing(ctx: RegistryFetchContextV1, source: RegistrySourceV1, categoryId: string): Promise<readonly StoreResult[]> {
+  // Resolve the opaque selection against the same source pages that announce it.
+  const responses = await Promise.all(['/', EXTENSIONS_PATH].map(path => readStorePage(ctx, source, path)));
+  const pages = responses.flatMap(response => response.ok ? [{ text: response.value, data: readSsrArrays(response.value) }] : []);
+  const category = readCategoryLinks(pages).find(category => category.id === categoryId);
+  if (!category) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
+  const result = await readStorePage(ctx, source, category.path);
+  if (!result.ok) throw new RegistryFetchErrorV1(result.status);
+  const items = parseChromeWebStoreSsrListingsV1(result.value);
+  if (items.length === 0) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
+  return items;
+}
+
+async function readDiscoveryListings(ctx: RegistryFetchContextV1, source: RegistrySourceV1) {
   const items = new Map<string, StoreResult>();
   const groups: DiscoveryGroup[] = [];
   let featuredItem: string | undefined;
-  const pages = routes.map(route => {
-    const page = ctx.http.getText(`https://chromewebstore.google.com${route.path}`, { source });
+  const linkPages: { text: string; data: readonly unknown[] }[] = [];
+  const pages = DISCOVERY_ROUTES.map(route => {
+    const page = readStorePage(ctx, source, route.path);
     // Preserve the first failure in browse order while the other reads are in flight.
     void page.catch(() => undefined);
     return page;
   });
-  for (const [index, route] of routes.entries()) {
+  for (const [index, route] of DISCOVERY_ROUTES.entries()) {
     const response = await pages[index]!;
     if (!response.ok) throw new RegistryFetchErrorV1(response.status);
-    const parsed = parseChromeWebStoreSsrListingsV1(response.value);
+    const data = readSsrArrays(response.value);
+    const parsed = parseResults(data);
+    if (route.path !== GOOGLE_COLLECTION_PATH) linkPages.push({ text: response.value, data });
     if (!parsed.length) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
     parsed.forEach(item => items.set(item.extensionId, item));
     const ids = parsed.map(item => item.extensionId);
     if (route.id === 'featured') featuredItem = ids[0];
     groups.push({ id: route.id, title: route.title, items: ids });
   }
-  return { items: [...items.values()], groups, featuredItem };
+  return { items: [...items.values()], groups, deferred: readCategoryLinks(linkPages), featuredItem };
 }
 
 function extensionListing(item: StoreResult): RegistryItemSummaryV1['browserExtensionListing'] {
@@ -254,15 +361,16 @@ export async function readChromeWebStoreLatestV1(ctx: RegistryFetchContextV1,
 }
 
 export const chromeWebStoreRegistryAdapterV1: RegistryFormatAdapterV1 = {
-  format: 'chrome-web-store', kinds: ['browserExtension'], browserFetchable: () => false, supportsQuery: true,
+  format: 'chrome-web-store', kinds: ['browserExtension'], browserFetchable: () => false, supportsQuery: true, supportsCategory: true,
   async list(ctx, req): Promise<RegistryListPageV1> {
     try {
-      const query = req.query?.trim();
-      const listing = query ? undefined : await readDiscoveryListings(ctx, req.source);
+      const query = req.categoryId === undefined ? req.query?.trim() : undefined;
+      const category = req.categoryId === undefined ? undefined : await readCategoryListing(ctx, req.source, req.categoryId);
+      const listing = query || category ? undefined : await readDiscoveryListings(ctx, req.source);
       // Store controller YSTWE: search page field 1 is count, field 2 is the opaque continuation.
       const search = query ? await rpc(ctx, SEARCH_RPC,
         [[null, [null, null, null, [query, [20, req.cursor ?? null], null, null, null, null, 1]]]], req.source) : undefined;
-      const items = listing?.items ?? parseResults(search);
+      const items = category ?? listing?.items ?? parseResults(search);
       const continuation = Array.isArray(search) && Array.isArray(search[2]) ? search[2][0] : undefined;
       const nextCursor = typeof continuation === 'string' && continuation ? continuation : null;
       const summaries = items.map(item => {
@@ -270,7 +378,7 @@ export const chromeWebStoreRegistryAdapterV1: RegistryFormatAdapterV1 = {
         return { ...summary(req.source, item), ...(browserExtensionListing ? { browserExtensionListing } : {}) };
       });
       return { sourceId: req.source.id, status: { state: 'ok', fetchedAt: Date.now() }, items: summaries, nextCursor,
-        ...(listing ? { discovery: discovery(req.source, summaries, listing.groups, listing.featuredItem) } : {}) };
+        ...(listing ? { discovery: discovery(req.source, summaries, listing.groups, listing.deferred, listing.featuredItem) } : {}) };
 
     } catch (error) { if (!(error instanceof RegistryFetchErrorV1)) throw error; return { sourceId: req.source.id, status: error.status, items: [], nextCursor: null }; }
   },

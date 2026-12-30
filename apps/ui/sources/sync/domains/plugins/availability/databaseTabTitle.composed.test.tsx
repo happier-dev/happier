@@ -33,6 +33,9 @@ import { createMachineFixture, createMachineMetadataFixture, createMachineReadBa
 import { deliverServerSocketUpdate } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { pluginArtifactTransferDaemonState } from '@/dev/testkit/harness/pluginArtifactTransferBoundary';
 import { loadVitestPackageForNodeRequire } from '@/dev/vitestRnShim';
+import { installSessionDetailsPanelNonRnModuleMocks } from '@/components/sessions/panes/sessionDetailsPanelNonRnModuleMocks';
+
+installSessionDetailsPanelNonRnModuleMocks();
 
 const PLUGIN_ID = 'happier.database';
 const MACHINE_ID = 'database-machine';
@@ -48,13 +51,16 @@ const packaged = vi.hoisted(() => ({
     hostModules: new Set<string>(),
     machineRpc: vi.fn<(request: Readonly<{ method: string; payload: unknown }>) => unknown>(),
 }));
-const route = vi.hoisted(() => ({ pathname: '/' }));
+const route = vi.hoisted(() => ({ pathname: '/', desktop: false }));
 
 // The native view stub has no FlatList item rendering. Let it paint the cells
 // requested by the real mounted Collection, including the actual row controls.
 vi.mock('react-native', async importOriginal => {
     const { createCapturingFlatListMock } = await import('@/dev/testkit/mocks/virtualizedList');
-    return { ...await importOriginal<typeof import('react-native')>(), ...createCapturingFlatListMock({ renderItems: true }).module };
+    const native = await importOriginal<typeof import('react-native')>();
+    return { ...native, ...createCapturingFlatListMock({ renderItems: true }).module,
+        useWindowDimensions: () => route.desktop ? { width: 1440, height: 900, scale: 1, fontScale: 1 } : native.useWindowDimensions(),
+    };
 });
 
 // The app package's bundle is the physical boundary. The Workbench inside it is compiled from its own source, and
@@ -74,7 +80,7 @@ vi.mock('./generatedBundledPluginUiArtifacts', async () => {
     const projectRoot = join(root, 'packages/plugins/database-workbench');
     const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);
     const graphs = [];
-    for (const [artifactId, entry] of [['database-workbench-native', 'WorkbenchPage.tsx'], ['database-rail-native', 'DatabaseRailTab.tsx']] as const) {
+    for (const [artifactId, entry] of [['database-workbench-native', 'WorkbenchPage.tsx'], ['database-rail-native', 'DatabaseRailTab.tsx'], ['database-panel-native', 'DatabasesPanel.tsx']] as const) {
         const compiled = await compileUniversalPluginUiCommonJs({ projectRoot, entryPath: join(projectRoot, 'src/ui/surface', entry), artifactId,
             requestedExports: ['renderSurface'], exportConditions: ['happier-source'],
             resolveSourceImport: (specifier: string) => packages.has(runtime.packageNameOfSpecifier(specifier))
@@ -148,7 +154,7 @@ const { WorkspaceGroupTabs } = await import('@/components/appShell/workspace/tit
 const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
 const { t } = await import('@/text');
 const { DocumentTabStrip } = await import('@/components/ui/navigation/DocumentTabStrip');
-const { resolveCompactAppDestinations } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
+const { resolveCompactAppDestinations, hrefForDestinationRef } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
 const { selectPluginPagePlacements, usePluginPages } = await import('@/components/plugins/pages/pluginPages');
 const { buildPluginAppPageRoutePath } = await import('@/components/plugins/pages/pluginPageRoute');
 const { encodeWorkbenchRootSubPath } = await import('../../../../../../../packages/plugins/database-workbench/src/ui/surface/subPath');
@@ -168,6 +174,7 @@ afterEach(async () => {
     resourceSocket?.mockRestore();
     resourceSocket = undefined;
     packaged.useProjectionSocket = false;
+    route.desktop = false;
     packaged.machineRpc.mockReset();
     await account.reset();
 });
@@ -183,14 +190,23 @@ function database(label: string): DatabaseDescriptorV1 {
 }
 
 const complete = { complete: true };
-const invoices = { schema: 'public', name: 'invoices' };
+const postgresInvoices = { schema: 'public', name: 'invoices' };
 const columns = [{ name: 'id', nativeType: 'int8', semanticType: 'integer', nullable: false }, { name: 'number', nativeType: 'text', semanticType: 'text', nullable: false }];
 /** The database's own answers: the one fact these cases make up. */
-function answerAction(localId: string, _input: unknown, databases: readonly DatabaseDescriptorV1[]): unknown {
+function answerAction(localId: string, input: unknown, databases: readonly DatabaseDescriptorV1[]): unknown {
     const is = (id: string) => localId === databaseActionLocalIdV1(id as never);
+    const sqlite = databases.find(entry => entry.engine === 'sqlite');
+    const invoices = sqlite ? { schema: 'main', name: 'invoices' } : postgresInvoices;
+    if (is(DATABASE_DESCRIBE_ACTION_ID_V1) && sqlite) {
+        const { target } = DatabaseDescribeInputV1Schema.parse(input);
+        if (target.kind !== 'worktree' || target.source.kind !== 'sqlite_file' || target.source.path !== sqlite.label) {
+            throw new Error('Expected the chosen SQLite file inside the Project checkout');
+        }
+        return { ok: true, operation: 'describe', descriptor: { ...sqlite, target } };
+    }
     if (is(DATABASE_TARGETS_CONNECT_ACTION_ID_V1)) return databases[0];
-    if (is(DATABASE_TARGETS_LIST_ACTION_ID_V1)) return { targets: databases, completeness: complete };
-    if (is(DATABASE_SCHEMAS_LIST_ACTION_ID_V1)) return { ok: true, operation: 'schemas.list', schemas: [{ name: 'public' }], completeness: complete };
+    if (is(DATABASE_TARGETS_LIST_ACTION_ID_V1)) return { targets: databases.filter(entry => entry !== sqlite), completeness: complete };
+    if (is(DATABASE_SCHEMAS_LIST_ACTION_ID_V1)) return { ok: true, operation: 'schemas.list', schemas: [{ name: invoices.schema }], completeness: complete };
     if (is(DATABASE_RELATIONS_LIST_ACTION_ID_V1)) return { ok: true, operation: 'relations.list', completeness: complete, relations: [{ relation: invoices, kind: 'table', estimatedRows: '2' }] };
     if (is(DATABASE_STRUCTURE_READ_ACTION_ID_V1)) return { ok: true, operation: 'relation.structure', structure: { relation: invoices, kind: 'table',
         columns: columns.map(column => ({ ...column, generated: false })), primaryKey: ['id'], foreignKeys: [], incomingForeignKeys: [], capabilities: [],
@@ -204,7 +220,7 @@ function answerAction(localId: string, _input: unknown, databases: readonly Data
 }
 
 /** One daemon that knows these databases; `hold` keeps one unanswered, as a page still loading sees it. */
-async function serveDatabases(databases: readonly DatabaseDescriptorV1[], bundledInstallation = false) {
+async function serveDatabases(databases: readonly DatabaseDescriptorV1[], bundledInstallation = false, activationRefused = false) {
     const { PluginProjectionV2Schema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
     const { encodeBase64 } = await import('@/encryption/base64');
     const { createHash } = await import('node:crypto');
@@ -228,7 +244,13 @@ async function serveDatabases(databases: readonly DatabaseDescriptorV1[], bundle
                 resourceSelections: [], scopedGrants: [], serviceAvailability: [], operatingSystemAuthorization: [] } }])),
         familiesById: { pluginUi: { family: 'pluginUi', entriesById: Object.fromEntries(Object.entries(declaration.entriesById)
             .map(([id, entry]) => [id, { ...entry, occurrenceId: 'database-install', executionOrigin,
-                ...(id.startsWith('surfacePlacement:') ? { runtime: { resourceCapability: { readable: true, dynamic: true } } } : {}) }])) } } });
+                ...(id.startsWith('surfacePlacement:') ? { runtime: { resourceCapability: { readable: true, dynamic: true } } } : {}) }])) } },
+        ...(activationRefused ? { actionsById: {}, diagnostics: [{
+            version: 1, id: 'database-activation-diagnostic', data: { code: 'plugin_activation_failed', severity: 'error' },
+            plugin: { id: PLUGIN_ID, version: declaration.pluginVersion, source: 'bundled' }, stage: 'activation',
+            host: 'daemon', platform: 'linux', occurredAtMs: 1, resolution: { state: 'current' },
+        }] } : {}),
+    });
     const held = new Map<string, { ready: Promise<void>; release(): void }>();
     const seen: string[] = [];
     function pageFor(resource: PluginUiHostReadReferenceV1) {
@@ -236,10 +258,13 @@ async function serveDatabases(databases: readonly DatabaseDescriptorV1[], bundle
             throw new Error('Expected the mounted Database connection read');
         }
         const { target } = DatabaseDescribeInputV1Schema.parse(resource.input.input);
-        if (target.kind !== 'worktree' || target.source.kind !== 'service') throw new Error('Expected a worktree service database');
-        const { serviceId } = target.source;
-        const descriptor = databases.find(entry => entry.label === serviceId);
-        if (!descriptor) throw new Error(`Unknown database ${serviceId}`);
+        if (target.kind !== 'worktree' || (target.source.kind !== 'service' && target.source.kind !== 'sqlite_file')) {
+            throw new Error('Expected a worktree database');
+        }
+        const label = target.source.kind === 'service' ? target.source.serviceId : target.source.path;
+        const stored = databases.find(entry => entry.label === label);
+        if (!stored) throw new Error(`Unknown database ${label}`);
+        const descriptor = target.source.kind === 'sqlite_file' ? { ...stored, target } : stored;
         const text = JSON.stringify(DatabaseDemandSnapshotV1Schema.parse({ descriptor, ownWriteRevision: 0, relationRevisions: [] }));
         return { label: descriptor.label, page: { contentType: 'application/json',
             digest: `sha256:${createHash('sha256').update(text).digest('hex')}`,
@@ -269,7 +294,7 @@ async function serveDatabases(databases: readonly DatabaseDescriptorV1[], bundle
             return result;
         },
     });
-    if (!bundledInstallation) resourceSocket = installHostResourceWatchSocket(resource => {
+    if (!bundledInstallation || databases.some(entry => entry.engine === 'sqlite')) resourceSocket = installHostResourceWatchSocket(resource => {
         const { label, page } = pageFor(resource);
         const pending = held.get(label);
         return { actionId: ACTION_INVOKE_ACTION_ID_V1, digest: () => page.digest, holdOpen: Boolean(pending),
@@ -287,6 +312,7 @@ async function serveDatabases(databases: readonly DatabaseDescriptorV1[], bundle
             seen.push(`${qualifiedActionId}${result === undefined ? ' (unanswered)' : ''}`);
             return result === undefined ? new Promise(() => {}) : { ok: true, result };
         }
+        if (route.desktop) return { ok: false, success: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE };
         throw new Error(`The daemon fixture does not answer ${request.method}`);
     });
     return { wire, hold(label: string) {
@@ -296,10 +322,12 @@ async function serveDatabases(databases: readonly DatabaseDescriptorV1[], bundle
     }, release(label: string) { held.get(label)?.release(); held.delete(label); }, seen };
 }
 
-async function signIn() {
+async function signIn(otherMachineOffline = false) {
     const installationPublicKey = await servedMachineActionRelayInstallationPublicKey();
     await account.restore({ currentAccount: true, machines: [createMachineFixture({ id: MACHINE_ID, installationId: INSTALLATION_ID,
-        installationPublicKey, active: true, activeAt: Date.now(), daemonState: pluginArtifactTransferDaemonState })],
+        installationPublicKey, active: true, activeAt: Date.now(), daemonState: pluginArtifactTransferDaemonState }),
+        ...(otherMachineOffline ? [createMachineFixture({ id: 'database-other-machine', installationId: 'other-installation',
+            active: false, activeAt: 1 })] : [])],
         features: createRootLayoutFeaturesResponse({ features: {
             plugins: { enabled: true, ui: { enabled: true, hostedWeb: { enabled: true }, reactNativeBundles: { enabled: true } } },
             machines: { enabled: true, transfer: { enabled: true, directPeer: { enabled: false }, serverRouted: { enabled: false } } },
@@ -423,22 +451,23 @@ const hrefFor = (serverId: string, descriptor: DatabaseDescriptorV1, place = '')
     subPath: encodeWorkbenchRootSubPath(descriptor.target, { engine: descriptor.engine, label: descriptor.label, origin: 'web' }) + place, view: null,
     machine: { serverId, machineId: MACHINE_ID, installationId: INSTALLATION_ID } });
 
-function WorkspaceSceneTab({ tab, focused, navigation }: Readonly<{
+function WorkspaceSceneTab({ tab, focused, navigation, pathname, children }: React.PropsWithChildren<Readonly<{
     tab: Workspace['state']['tabs'][string];
     focused: boolean;
     navigation: Workspace;
-}>) {
+    pathname: string;
+}>>) {
     const [visited, setVisited] = React.useState(false);
     React.useEffect(() => { if (focused) setVisited(true); }, [focused]);
     if (!focused && !visited) return null;
     const { subPath } = tab.target.params;
-    return <DestinationInstanceHost tabId={tab.id} ref={tab.target} pathname={`/${tab.id}/${String(subPath)}`} focused={focused}
+    return <DestinationInstanceHost tabId={tab.id} ref={tab.target} pathname={pathname} focused={focused}
         visible={focused} phone={false} navigation={navigation.navigationForTab(tab.id)}>
-        <PluginAppPageScreen pluginId={PLUGIN_ID} localId="database-workbench" subPath={Array.isArray(subPath) ? subPath.join('/') : subPath ?? ''} />
+        {children ?? <PluginAppPageScreen pluginId={PLUGIN_ID} localId="database-workbench" subPath={Array.isArray(subPath) ? subPath.join('/') : subPath ?? ''} />}
     </DestinationInstanceHost>;
 }
 
-function WorkspaceScene() {
+function WorkspaceScene({ Project, Machine }: { Project?: React.ComponentType; Machine?: React.ComponentType }) {
     const projection = useAppShellPluginUiPageProjection();
     const localize = useProjectedPluginLocalizedTextResolver();
     const placements = React.useMemo(() => selectPluginPagePlacements(projection.pluginUiProjection, { container: 'appPage', targetKind: 'app' }), [projection.pluginUiProjection]);
@@ -451,7 +480,13 @@ function WorkspaceScene() {
             <WorkspaceGroupTabs workspace={navigation} group={group} catalog={catalog} focused placement="bar" />
             {group.tabIds.map(id => {
                 const tab = navigation.state.tabs[id]!;
-                return tab.target.kind.startsWith('plugin:') && <WorkspaceSceneTab key={id} tab={tab} focused={id === group.activeTabId} navigation={navigation} />;
+                const child = tab.target.kind === 'project' && Project ? <Project />
+                    : tab.target.kind === 'machines' && tab.target.params.id && Machine ? <Machine /> : null;
+                if (!child && !tab.target.kind.startsWith('plugin:')) return null;
+                const pathname = child ? hrefForDestinationRef(catalog, tab.target)?.split(/[?#]/, 1)[0] ?? ''
+                    : `/${tab.id}/${String(tab.target.params.subPath)}`;
+                return <WorkspaceSceneTab key={id} tab={tab} pathname={pathname} focused={id === group.activeTabId}
+                    navigation={navigation}>{child}</WorkspaceSceneTab>;
             })}
         </>;
     }}</WorkspaceProvider>;
@@ -479,8 +514,8 @@ const inspect = (screen: Rendered) => ({
     }))],
 });
 
-async function openWorkspace() {
-    const screen = await renderWithAppProviders(<TitleFixtureShell><WorkspaceScene /></TitleFixtureShell>);
+async function openWorkspace(desktop?: { Project: React.ComponentType; Machine: React.ComponentType }) {
+    const screen = await renderWithAppProviders(<TitleFixtureShell><WorkspaceScene {...desktop} /></TitleFixtureShell>);
     const owner = () => screen.tree.root.findByType('WorkspaceOwner' as never).props as { navigation: Workspace; pages: readonly unknown[] };
     const titles = () => screen.tree.root.findAllByType(DocumentTabStrip).flatMap(strip => strip.props.tabs
         .map((tab: { titleSource?: { getSnapshot(): string | null }; title: string }) => tab.titleSource?.getSnapshot() ?? tab.title));
@@ -791,6 +826,119 @@ async function signInBeforeSharing() {
                 rows: { v: 1, after: 0, page: { changes: [change], nextCursor: change.cursor } } } });
     };
 }
+
+describe('the Project checkout database connection', () => {
+    it.each([
+        { windowState: 'a fresh window', retainedMachine: false },
+        { windowState: 'a window with a retained Machine tab', retainedMachine: true },
+    ])('opens a checkout SQLite file from the desktop Project in $windowState', async ({ retainedMachine }) => {
+        route.desktop = true;
+        const scope = await signIn();
+        const daemon = await serveDatabases([{ ...database('walk-c.sqlite'), engine: 'sqlite' }], true);
+        const { ProjectDestinationBody } = await import('@/components/projects/detail/ProjectDestinationBody');
+        const { MachinePageScreen } = await import('@/components/machines/page/MachinePageScreen');
+        const { SessionCockpitChromeRegistryProvider } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
+        const { applyProjectAccountRowsFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const checkout = { id: 'database-checkout', serverId: scope.serverId, machineId: MACHINE_ID,
+            rootPath: '/project', projectKey: 'database-checkout', createdAtMs: 1 };
+        applyProjectAccountRowsFixture(storage, { workspaceRefs: [checkout] });
+        const workspace = await openWorkspace({
+            Project: () => <SessionCockpitChromeRegistryProvider><ProjectDestinationBody /></SessionCockpitChromeRegistryProvider>,
+            Machine: MachinePageScreen,
+        });
+        const { screen, settle } = workspace;
+        const report = () => JSON.stringify({
+            workspace: JSON.parse(workspace.report(daemon.seen)),
+            refusals: screen.tree.root.findAll(node => node.props.failure?.errorCode)
+                .map(node => ({ code: node.props.failure.errorCode, cause: node.props.failure.failureCause })),
+        });
+        const press = (testID: string) => screen.tree.root.findAllByProps({ testID })
+            .find(node => typeof node.props.onPress === 'function');
+        try {
+            if (retainedMachine) {
+                await workspace.open(`/machines/${MACHINE_ID}?serverId=${encodeURIComponent(scope.serverId)}`);
+                await settle(() => expect(screen.tree.root.findAllByProps({ testID: 'machine-page-tabs' }), report()).not.toHaveLength(0));
+            }
+            await workspace.open(`/projects/${checkout.id}/services?serverId=${encodeURIComponent(scope.serverId)}`);
+            await settle(() => {
+                expect(press('database.panel.connect'), report()).toBeDefined();
+                expect(daemon.seen, report()).toContain(`${PLUGIN_ID}/${databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1)}`);
+                expect(screen.tree.root.findAllByProps({ testID: 'database-find-looked.header' }), report()).not.toHaveLength(0);
+            });
+            await act(async () => { press('database.panel.connect')!.props.onPress(); });
+            await settle(() => expect(press('database-connect-source:file'), report()).toBeDefined());
+            await act(async () => { press('database-connect-source:file')!.props.onPress(); });
+            const path = () => screen.tree.root.findAll(node => typeof node.props.onChangeText === 'function'
+                && node.props.placeholder === 'Path relative to the checkout').at(-1);
+            await settle(() => expect(path(), report()).toBeDefined());
+            await act(async () => { path()!.props.onChangeText('walk-c.sqlite'); });
+            const open = () => screen.tree.root.findAll(node => typeof node.props.onPress === 'function'
+                && !node.props.disabled && (node.props.title === 'Open SQLite file' || node.props.accessibilityLabel === 'Open SQLite file')).at(-1);
+            await settle(() => expect(open(), report()).toBeDefined());
+            await act(async () => { open()!.props.onPress(); });
+            await settle(() => expect(workspace.titles(), report()).toContain('walk-c.sqlite'));
+            await settle(() => expect(workspace.row('invoices'), report()).toBeDefined());
+            await act(async () => { workspace.row('invoices')!.props.onPress(); });
+            await measureBrowse(screen, settle);
+            await settle(() => {
+                expect(workspace.row('INV-1'), report()).toBeDefined();
+                expect(workspace.row('INV-2'), report()).toBeDefined();
+            });
+        } finally { await screen.unmount(); }
+    });
+
+    it.each([
+        { fleet: 'one computer', otherMachineOffline: false, activationRefused: false },
+        { fleet: 'another offline computer', otherMachineOffline: true, activationRefused: false },
+        { fleet: 'another offline computer and a checkout activation refusal', otherMachineOffline: true, activationRefused: true },
+    ])('settles opening a checkout SQLite file with $fleet', async ({ otherMachineOffline, activationRefused }) => {
+        const scope = await signIn(otherMachineOffline);
+        const daemon = await serveDatabases([], true, activationRefused);
+        const { ProjectRightPanelServicesView } = await import('@/components/projects/detail/services/ProjectRightPanelServicesView');
+        const { applyProjectAccountRowsFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+        const { buildLocalServiceInventoryState } = await import('@/dev/testkit');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const checkout = { id: 'database-checkout', serverId: scope.serverId, machineId: MACHINE_ID,
+            rootPath: '/project', projectKey: 'database-checkout' };
+        applyProjectAccountRowsFixture(storage, { workspaceRefs: [{ ...checkout, createdAtMs: 1 }] });
+        const screen = await renderWithAppProviders(<TitleFixtureShell>
+            <ProjectRightPanelServicesView machineId={checkout.machineId} serverId={checkout.serverId}
+                workspaceRoot={checkout.rootPath} workspaceRefId={checkout.id}
+                inventoryState={buildLocalServiceInventoryState({ rows: [] })} launcherState={null} publicPreviewState={null} />
+        </TitleFixtureShell>);
+        const press = (testID: string) => screen.tree.root.findAllByProps({ testID })
+            .find(node => typeof node.props.onPress === 'function');
+        const settle = async (check: () => void) => waitForHomeGovernance(async () => { await flushHookEffects(); check(); });
+        const diagnostics = () => JSON.stringify({ seen: daemon.seen, text: inspect(screen).text(), failures: inspect(screen).failures() });
+        try {
+            await settle(() => expect(press('database.panel.connect'), diagnostics()).toBeDefined());
+            await act(async () => { press('database.panel.connect')!.props.onPress(); });
+            await settle(() => expect(press('database-connect-source:file'), diagnostics()).toBeDefined());
+            await act(async () => { press('database-connect-source:file')!.props.onPress(); });
+            const path = () => screen.tree.root.findAll(node => typeof node.props.onChangeText === 'function'
+                && node.props.placeholder === 'Path relative to the checkout').at(-1);
+            await settle(() => expect(path(), diagnostics()).toBeDefined());
+            await act(async () => { path()!.props.onChangeText('example.sqlite'); });
+            const open = () => screen.tree.root.findAll(node => typeof node.props.onPress === 'function'
+                && !node.props.disabled && (node.props.title === 'Open SQLite file' || node.props.accessibilityLabel === 'Open SQLite file')).at(-1);
+            await settle(() => expect(open(), diagnostics()).toBeDefined());
+            await act(async () => { open()!.props.onPress(); });
+            if (activationRefused) {
+                await settle(() => {
+                    const failures = screen.tree.root.findAll(node => node.props.failure?.errorCode)
+                        .map(node => node.props.failure);
+                    expect(failures, diagnostics()).toContainEqual(expect.objectContaining({
+                        errorCode: 'plugin_activation_failed', effectAttempted: false,
+                    }));
+                });
+                expect(daemon.seen).not.toContain('signed ' + DATABASE_DESCRIBE_ACTION_ID_V1);
+            } else {
+                await settle(() => expect(daemon.seen, diagnostics()).toContain('signed ' + DATABASE_DESCRIBE_ACTION_ID_V1));
+            }
+        } finally { await screen.unmount(); }
+    });
+});
 
 describe('the first Connect on a newly available computer', () => {
     it.each([

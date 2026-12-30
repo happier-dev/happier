@@ -1,4 +1,6 @@
+import { isPluginError, isRecord, PluginError } from '@happier-dev/plugin-sdk';
 import type { AgentPreflightSessionControlsContributionV1, AgentPreflightSessionControlsCommandV1, AgentPreflightSessionControlsProbeInputV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { parseProviderResetAt } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import { buildCursorAcpArgs, CURSOR_ACP_RUNTIME_DEFINITION } from '../acp/connection.js';
 import { cursorWorkspaceTrustRequiredError, projectCursorWorkspaceTrustEvidence } from '../acp/workspaceTrust.js';
@@ -26,7 +28,21 @@ export const CURSOR_PREFLIGHT_SESSION_CONTROLS = Object.freeze({
   cloudModels: Object.freeze({
     purpose: CURSOR_CLOUD_SESSION_PURPOSE,
     async read({ http, signal }: Parameters<Extract<AgentPreflightSessionControlsContributionV1['cloudModels'], { purpose: unknown }>['read']>[0]) {
-      return Array.from((await readCursorCloudModels(createCursorCloudHttp(http), signal)).values(), model => model.descriptor);
+      try {
+        return Array.from((await readCursorCloudModels(createCursorCloudHttp(http), signal)).values(), model => model.descriptor);
+      } catch (error) {
+        if (!isPluginError(error) || !isRecord(error.details) || typeof error.details.httpStatus !== 'number') throw error;
+        const { httpStatus, retryAfter, usageLimit } = error.details;
+        const timing = parseProviderResetAt({ body: usageLimit, headers: { 'retry-after': retryAfter }, nowMs: Date.now() });
+        // The catalog is an Action result. Publish only structured refusal and retry facts.
+        throw new PluginError({
+          code: error.code,
+          retryable: error.retryable,
+          effectAttempted: false,
+          failureCause: { phase: 'dispatch', errorClass: 'Error', errorCode: error.code, httpStatus },
+          ...(timing.retryAfterMs !== null || timing.resetAtMs !== null ? { details: timing } : {}),
+        });
+      }
     },
   }),
   catalogs: Object.freeze({

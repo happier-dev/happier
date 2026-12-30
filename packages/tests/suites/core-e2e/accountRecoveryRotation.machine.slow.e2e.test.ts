@@ -44,6 +44,7 @@ import { AuthStatusEnvelopeSchema, SessionListEnvelopeSchema, SessionStatusEnvel
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { TEAM_CREDENTIAL_CREATE_ACTION_ID_V1, TEAM_CREDENTIAL_GET_ACTION_ID_V1 } from '@happier-dev/protocol/teams/credentials/actionIdsV1';
+import { TeamCredentialCreateActionOutputV1Schema } from '@happier-dev/protocol/teams/credentials/actionsV1';
 import { TeamCredentialResourceSummaryV1Schema, teamCredentialDisplayNamePrivateLabelBindingV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { TeamCredentialSourceCandidateListOutputV1Schema } from '@happier-dev/protocol/teams/credentials/sourceCandidatesV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
@@ -486,7 +487,7 @@ describe('real Machine re-pair after Account recovery rotation', () => {
     if (!candidate) throw new Error('The rotated connected credential did not appear in the Team source census');
     const resourceId = randomUUID();
     const displayName = 'Team credential after Account rotation';
-    const resource = TeamCredentialResourceSummaryV1Schema.parse(await invoke(TEAM_CREDENTIAL_CREATE_ACTION_ID_V1, {
+    const resource = TeamCredentialCreateActionOutputV1Schema.parse(await invoke(TEAM_CREDENTIAL_CREATE_ACTION_ID_V1, {
       teamId: team.id, resourceId, displayName, source: candidate.source,
       deliveryPolicy: { preferredAllowedModes: ['direct', 'brokered'] }, sessionUsePolicy: 'personal_allowed',
       brokerPlacement: { kind: 'machine', machineId: repaired.machineId }, requestPolicy: null,

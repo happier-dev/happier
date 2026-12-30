@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { TransferSessionStore, createTransferSessionLifecycle, finalizeUploadTransferSession,
   openUploadTransferSession, writeUploadTransferChunk } from '@happier-dev/transfers/node';
+import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { resolveWorkspaceFileUploadTarget } from './resolveWorkspaceFileUploadTarget';
 import { finalizeWorkspaceFileUpload } from './finalizeWorkspaceFileUpload';
 import { writeFileForRpc } from '@/rpc/handlers/fileSystem/writeFileForRpc';
@@ -49,25 +50,51 @@ describe('guarded upload finalization', () => {
     expect((await readdir(root)).some(name => name.startsWith('.tmp-'))).toBe(false);
   });
 
-  it('writes a multi-MB guarded upload through the real session and finalization target', async () => {
+  const uploadLimit = 1024 * 1024;
+  const withUploadLimit = <T>(run: () => T): T => runInHostedSessionScope({
+    environment: { NODE_ENV: 'test', HAPPIER_FILES_UPLOAD_MAX_FILE_BYTES: String(uploadLimit) },
+  }, run);
+
+  it.each([
+    { size: uploadLimit, conflict: false },
+    { size: uploadLimit + 1, conflict: false },
+    { size: 8 * uploadLimit, conflict: false },
+    { size: uploadLimit + 1, conflict: true },
+  ])('settles a guarded $size-byte save through the real upload lifecycle (conflict: $conflict)', async ({ size, conflict }) => {
     const { root, destPath } = await fixture();
-    await writeFile(destPath, 'before');
-    const payload = Buffer.alloc(3 * 1024 * 1024, 0x61);
+    const original = Buffer.alloc(size, 0x62);
+    await writeFile(destPath, original);
+    const payload = Buffer.alloc(size, 0x61);
     const store = new TransferSessionStore({ ttlMs: 10_000, tempRoot: join(root, 'sessions') });
     const lifecycle = createTransferSessionLifecycle({ store, chunkSizeBytes: 256 * 1024 });
     try {
-      const resolved = resolveWorkspaceFileUploadTarget({ workingDirectory: root, path: destPath,
-        overwrite: true, sizeBytes: payload.length, expectedHash: sha256('before') });
+      const resolved = withUploadLimit(() => resolveWorkspaceFileUploadTarget({ workingDirectory: root, path: destPath,
+        overwrite: true, sizeBytes: payload.length, expectedHash: sha256(original) }));
       if (!resolved.success) throw new Error(resolved.error);
       const session = await openUploadTransferSession({ lifecycle, target: resolved.target });
       for (let offset = 0, index = 0; offset < payload.length; offset += session.chunkSizeBytes, index++) {
         expect(await writeUploadTransferChunk({ lifecycle, uploadId: session.uploadId, index,
           contentBase64: payload.subarray(offset, offset + session.chunkSizeBytes).toString('base64') })).toMatchObject({ success: true });
       }
-      expect(await finalizeUploadTransferSession({ lifecycle, uploadId: session.uploadId })).toMatchObject({ success: true });
-      expect(await readFile(destPath)).toEqual(payload);
+      if (conflict) await writeFile(destPath, 'newer edit');
+      const result = await finalizeUploadTransferSession({ lifecycle, uploadId: session.uploadId });
+      if (conflict) {
+        expect(result).toMatchObject({ success: false, errorCode: 'hash_mismatch' });
+        expect(await readFile(destPath, 'utf8')).toBe('newer edit');
+      } else {
+        expect(result).toMatchObject({ success: true });
+        expect(sha256(await readFile(destPath))).toBe(sha256(payload));
+      }
     } finally {
       await store.dispose();
     }
+  });
+
+  it.each([undefined, null, 'invalid'])('retains the upload budget without a usable edit guard (%j)', async expectedHash => {
+    const { root, destPath } = await fixture();
+    expect(withUploadLimit(() => resolveWorkspaceFileUploadTarget({ workingDirectory: root, path: destPath,
+      overwrite: true, sizeBytes: uploadLimit + 1, expectedHash }))).toMatchObject({
+        success: false, errorCode: 'request_too_large', details: { reason: 'upload_size_limit', maxBytes: uploadLimit },
+    });
   });
 });

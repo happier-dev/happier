@@ -91,6 +91,8 @@ export function DesktopActivityOverlaySessionRow(props: Readonly<{
     meta?: string | null;
     /** The small line above the title while the title is an ask: the work's name and its measure in words. */
     whisper?: string | null;
+    /** The name when the ask already occupies the title. */
+    accessibilityIdentity?: string | null;
     /** When the ask began: the amber wait ends the title's line, in place of the meta. */
     waitSinceMs?: number | null;
     /** A form drawn under the lines, on the title's edge (an Execution run's branch). */
@@ -123,6 +125,7 @@ export function DesktopActivityOverlaySessionRow(props: Readonly<{
     const detail = props.previewText ?? props.subtitle;
     // Identity and state only: the preview repeats agent/session content and stays out of the name.
     const accessibilityLabel = composeDesktopActivityOverlayAccessibilityLabel([
+        props.accessibilityIdentity,
         props.title,
         props.subtitle,
         props.statusText,

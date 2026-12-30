@@ -64,9 +64,10 @@ export function storePublishDestinationIndexUrl(destination: StorePublishDestina
   return destination.kind === 'account_service' ? destination.endpoint : destination.scope.serverId;
 }
 
-/** Public gallery previews use the Index that owns this listing, without Account headers. */
-export function storeListingGalleryImageUrl(destination: StorePublishDestination, slug: string, key: string): string | undefined {
-  const endpoint = destination.kind === 'account_service' ? destination.endpoint : getServerProfileById(destination.scope.serverId)?.serverUrl;
+/** Public gallery pictures use the Index that owns this listing, without Account headers. */
+export function storeListingGalleryImageUrl(index: StorePublishDestination | CommunityIndexReportTarget, slug: string, key: string): string | undefined {
+  const endpoint = index.kind === 'account_service' ? index.endpoint
+    : index.kind === 'public' ? new URL(index.catalogUrl).origin : getServerProfileById(index.scope.serverId)?.serverUrl;
   const baseUrl = endpoint && canonicalizeServerUrl(endpoint);
   if (!baseUrl || !CommunityIndexGalleryKeyV1Schema.safeParse(key).success) return undefined;
   return `${baseUrl}${communityIndexListingMediaHttpPathV1(slug, key)}`;
@@ -266,7 +267,8 @@ function bindAccountServiceCommunityIndex(
         if (request.method === 'GET' && !custody.isCurrent()) {
           return { ok: false, failure: { kind: 'unauthorized', code: 'action_account_scope_changed', retryable: false } };
         }
-        return response.ok ? { ok: true, value: payload } : classifyHomeDomainHttpFailure(response.status, payload);
+        return response.ok ? { ok: true, value: payload }
+          : classifyHomeDomainHttpFailure(response.status, payload, undefined, response.headers.get('x-request-id'));
       });
     } catch (error) {
       if (error instanceof AccountDirectoryRequestError) {

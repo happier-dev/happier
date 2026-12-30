@@ -45,6 +45,7 @@ export function createScmFileViewedState() {
     return {
         getFile,
         getSnapshot: () => snapshot,
+        getReadFileCount: () => readFileCount,
         getViewedPaths: (): ReadonlySet<string> => viewedPaths,
         getProgress: (total: number | null): ScmFileViewedProgress => {
             if (readFileCount === null) return { viewed: 0, total, coverage: 'unknown' };
@@ -63,14 +64,16 @@ export function createScmFileViewedState() {
         subscribeChanges: (listener: (path: string) => void) => { changeListeners.add(listener); return () => { changeListeners.delete(listener); }; },
         beginRead: () => { if (snapshot.status !== 'ready') setStatus('loading'); },
         fail: (errorCode: string) => setStatus('error', snapshot.headOid, errorCode),
-        applyRead: (result: Extract<ScmFileViewedReadResultV1, { kind: 'ready' }>) => {
-            const present = new Set<string>();
+        applyRead: (result: Extract<ScmFileViewedReadResultV1, { kind: 'ready' }>, append = false) => {
+            const present = append ? null : new Set<string>();
             for (const file of result.files) {
-                present.add(file.path);
-                applyFile(file.path, { state: file.state, pending: false, errorCode: null });
+                present?.add(file.path);
+                if (!append || !files.has(file.path)) applyFile(file.path, { state: file.state, pending: false, errorCode: null });
             }
-            for (const path of files.keys()) if (!present.has(path)) applyFile(path, UNKNOWN_SCM_FILE_VIEWED);
-            setStatus('ready', result.headOid, null, present.size);
+            if (present) {
+                for (const path of files.keys()) if (!present.has(path)) applyFile(path, UNKNOWN_SCM_FILE_VIEWED);
+            }
+            setStatus('ready', result.headOid, null, files.size);
         },
         applyFile,
         retire: () => {

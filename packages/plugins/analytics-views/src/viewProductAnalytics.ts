@@ -119,6 +119,7 @@ export async function readProductAnalyticsSeries(
     const window = { viewRef, range, observedAtMs };
     if (query.operation === 'funnel') {
         return projectNativeAnalyticsConversionSeries({ ...window, bucketMs: (query.input.bucketMs ?? query.input.comparisonBucketMs)!,
+            rollingWindowDays: query.input.rollingWindowDays,
             result: placement.kind === 'collector' ? output as FunnelResult : schemas.funnelRead.hostedResult.parse(hostedResult) });
     }
     if (query.operation === 'overview' && isAnalyticsViewVisitMeasureV1(measure)) {

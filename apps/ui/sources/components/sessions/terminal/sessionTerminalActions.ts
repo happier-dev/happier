@@ -17,6 +17,11 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { isWorkspacePathWithinRootV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
+/** An attached view can accept keys while its process lifecycle still belongs elsewhere. */
+export function canRestartSessionTerminalTarget(kind: SessionTerminalTargetV1['kind'] | undefined): boolean {
+    return kind !== undefined && kind !== 'terminal_view';
+}
+
 export function sessionTerminalActionFailure(errorCode: string) {
     return { ok: false as const, errorCode, error: errorCode };
 }
@@ -80,7 +85,6 @@ export async function invokeSessionTerminalAction(request: Readonly<{
     }
     let command: SessionTerminalWorkspaceCommand | undefined;
     let terminalId: string | undefined;
-    let closedTerminalIds: string[] | undefined;
     switch (request.actionId) {
         case 'session.terminals.open_in_details': {
             const input = SESSION_TERMINAL_ACTION_INPUT_SCHEMAS['session.terminals.open_in_details'].parse(request.input);
@@ -90,7 +94,7 @@ export async function invokeSessionTerminalAction(request: Readonly<{
             const input = SESSION_TERMINAL_ACTION_INPUT_SCHEMAS['session.terminals.restart'].parse(request.input);
             const member = workspace.tabs.flatMap((item) => item.terminals).find((terminal) => terminal.id === input.terminalId);
             const handle = createSessionTerminalLeafHandles(scopeId).get(input.terminalId);
-            if (!member || member.target.kind === 'terminal_view' || !handle) return sessionTerminalActionFailure('terminal_restart_unavailable');
+            if (!canRestartSessionTerminalTarget(member?.target.kind) || !handle) return sessionTerminalActionFailure('terminal_restart_unavailable');
             handle.restart(request.context);
             return { ok: true as const };
         }
@@ -164,31 +168,37 @@ export async function invokeSessionTerminalAction(request: Readonly<{
             command = { type: 'focus', terminalId: input.data.terminalId };
             break;
         }
-        case 'session.terminals.close': {
-            const input = SESSION_TERMINAL_ACTION_INPUT_SCHEMAS['session.terminals.close'].safeParse(request.input);
-            if (!input.success) return sessionTerminalActionFailure('invalid_parameters');
-            const result = await closeOwnedSessionTerminals({ scopeId, terminals: workspace.tabs.flatMap((item) => item.terminals).filter((terminal) => terminal.id === input.data.terminalId), context: request.context, signal: request.signal });
-            if (!result.ok) return result;
-            closedTerminalIds = [input.data.terminalId];
-            break;
-        }
-        case 'session.terminals.close_others':
-            if (!tab) return sessionTerminalActionFailure('terminal_tab_not_found');
-            {
-                const selected = workspace.tabs.filter((item) => item.id !== tab.id).flatMap((item) => item.terminals);
-                const result = await closeOwnedSessionTerminals({ scopeId, terminals: selected, context: request.context, signal: request.signal });
-                if (!result.ok) return result;
-                closedTerminalIds = selected.map((terminal) => terminal.id);
-            }
-            break;
+        case 'session.terminals.close':
         case 'session.terminals.close_tab':
-            if (!tab) return sessionTerminalActionFailure('terminal_tab_not_found');
-            {
-                const result = await closeOwnedSessionTerminals({ scopeId, terminals: tab.terminals, context: request.context, signal: request.signal });
-                if (!result.ok) return result;
-                closedTerminalIds = tab.terminals.map((terminal) => terminal.id);
+        case 'session.terminals.close_others': {
+            const action = request.actionId;
+            const close = action === 'session.terminals.close'
+                ? SESSION_TERMINAL_ACTION_INPUT_SCHEMAS['session.terminals.close'].parse(request.input) : null;
+            if (!close && !tab) return sessionTerminalActionFailure('terminal_tab_not_found');
+            const selected = close
+                ? workspace.tabs.flatMap(item => item.terminals).filter(member => member.id === close.terminalId)
+                : action === 'session.terminals.close_tab' ? tab!.terminals
+                    : workspace.tabs.filter(item => item.id !== tab!.id).flatMap(item => item.terminals);
+            const result = await closeOwnedSessionTerminals({ scopeId, terminals: selected, context: request.context, signal: request.signal });
+            const failure = result.ok ? null : sessionTerminalActionFailure(result.errorCode);
+            const closedIds = result.ok ? selected.map(member => member.id) : result.closedTerminalIds;
+            if (failure && closedIds.length === 0) return failure;
+            if (project && !project.lifetime.isCurrent()) return failure ?? sessionTerminalActionFailure('terminal_scope_unavailable');
+            if (project && !initializeSessionTerminalWorkspaceForScope(scopeId, EMPTY_TERMINAL_WORKSPACE)) {
+                return failure ?? sessionTerminalActionFailure('unsupported_action');
             }
-            break;
+            // Only captured members proved closed may leave the workspace after the RPCs.
+            for (const id of closedIds) {
+                if (!dispatchSessionTerminalWorkspaceCommand(scopeId, { type: 'close', terminalId: id })) {
+                    return failure ?? sessionTerminalActionFailure('unsupported_action');
+                }
+            }
+            if (action === 'session.terminals.close_others' && tab
+                && readSessionTerminalWorkspaceForScope(scopeId)?.tabs.some(current => current.id === tab.id)) {
+                dispatchSessionTerminalWorkspaceCommand(scopeId, { type: 'focus', terminalId: tab.focusedTerminalId });
+            }
+            return failure ?? { ok: true as const };
+        }
         case 'session.terminals.resize': {
             if (!tab || tab.terminals.length < 2) return sessionTerminalActionFailure('terminal_split_unavailable');
             const input = SESSION_TERMINAL_ACTION_INPUT_SCHEMAS['session.terminals.resize'].safeParse(request.input);
@@ -226,29 +236,19 @@ export async function invokeSessionTerminalAction(request: Readonly<{
     }
     if (project && !project.lifetime.isCurrent()) return sessionTerminalActionFailure('terminal_scope_unavailable');
     if (project && !initializeSessionTerminalWorkspaceForScope(scopeId, EMPTY_TERMINAL_WORKSPACE)) return sessionTerminalActionFailure('unsupported_action');
-    if (closedTerminalIds) {
-        // RPC waits permit new panes to open or split. Commit only the captured
-        // members whose ownership was checked, never newly added shell members.
-        for (const id of closedTerminalIds) if (!dispatchSessionTerminalWorkspaceCommand(scopeId, { type: 'close', terminalId: id })) return sessionTerminalActionFailure('unsupported_action');
-        if (request.actionId === 'session.terminals.close_others' && tab
-            && readSessionTerminalWorkspaceForScope(scopeId)?.tabs.some((current) => current.id === tab.id)) {
-            dispatchSessionTerminalWorkspaceCommand(scopeId, { type: 'focus', terminalId: tab.focusedTerminalId });
-        }
-    } else {
-        if (!command || !dispatchSessionTerminalWorkspaceCommand(scopeId, command)) return sessionTerminalActionFailure('unsupported_action');
-        if (terminalId) {
-            const containsMember = () => readSessionTerminalWorkspaceForScope(scopeId)?.tabs
-                .some(current => current.terminals.some(member => member.id === terminalId)) === true;
-            if (!containsMember() && command.type === 'split') {
-                // Closing a captured tab does not cancel a concurrent admitted
-                // creation. Keep its actual member/Artifact custody in a new tab
-                // when that original split placement disappeared during admission.
-                if (!dispatchSessionTerminalWorkspaceCommand(scopeId, { type: 'open', terminal: command.terminal })) {
-                    return sessionTerminalActionFailure('unsupported_action');
-                }
+    if (!command || !dispatchSessionTerminalWorkspaceCommand(scopeId, command)) return sessionTerminalActionFailure('unsupported_action');
+    if (terminalId) {
+        const containsMember = () => readSessionTerminalWorkspaceForScope(scopeId)?.tabs
+            .some(current => current.terminals.some(member => member.id === terminalId)) === true;
+        if (!containsMember() && command.type === 'split') {
+            // Closing a captured tab does not cancel a concurrent admitted
+            // creation. Keep its actual member/Artifact custody in a new tab
+            // when that original split placement disappeared during admission.
+            if (!dispatchSessionTerminalWorkspaceCommand(scopeId, { type: 'open', terminal: command.terminal })) {
+                return sessionTerminalActionFailure('unsupported_action');
             }
-            if (!containsMember()) return sessionTerminalActionFailure('terminal_target_unavailable');
         }
+        if (!containsMember()) return sessionTerminalActionFailure('terminal_target_unavailable');
     }
     return terminalId ? { ok: true as const, terminalId } : { ok: true as const };
 }

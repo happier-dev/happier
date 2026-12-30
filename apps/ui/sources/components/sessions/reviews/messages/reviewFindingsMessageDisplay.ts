@@ -114,8 +114,8 @@ export function projectReviewFindingsFindText(payload: ReviewFindingsV1 | Review
     for (const item of display.findingDisplays) {
         blocks.push(item.severity, item.title);
         if (display.compact) blocks.push(item.reviewer);
-        else {
-            if (item.location) blocks.push(item.location);
+        if (item.location) blocks.push(item.location);
+        if (!display.compact) {
             if (item.original) {
                 blocks.push({ id: `${item.prefix}:updated`, text: t('runPage.review.updatedAfterQuestion') });
                 if (item.original.severity !== item.finding.severity) blocks.push({ id: `${item.prefix}:updated-severity`, text: `${reviewSeverityLabel(item.original.severity)} → ${reviewSeverityLabel(item.finding.severity)}` });

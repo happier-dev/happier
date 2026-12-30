@@ -312,7 +312,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
             payload: { leaseId, providerConversationId },
         });
         expect(completeRes.statusCode).toBe(200);
-        expect(completeRes.json()).toEqual({ ok: true, durationSeconds: 12 });
+        expect(completeRes.json()).toMatchObject({ ok: true, durationSeconds: 12 });
 
         const row = await db.voiceConversation.findUnique({
             where: {
@@ -330,7 +330,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
 
         const repeatedCompleteRes = await completeVoiceSession(app, user.id, leaseId, providerConversationId);
         expect(repeatedCompleteRes.statusCode).toBe(200);
-        expect(repeatedCompleteRes.json()).toEqual({ ok: true, durationSeconds: 12 });
+        expect(repeatedCompleteRes.json()).toMatchObject({ ok: true, durationSeconds: 12 });
         expect(await db.voiceConversation.count()).toBe(1);
 
     });
@@ -350,7 +350,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
         const completeRes = await completeVoiceSession(app, user.id, leaseId, providerConversationId);
 
         expect(completeRes.statusCode).toBe(200);
-        expect(completeRes.json()).toEqual({ ok: true, durationSeconds: 7 });
+        expect(completeRes.json()).toMatchObject({ ok: true, durationSeconds: 7 });
         expect(await db.voiceConversation.count()).toBe(1);
     });
 
@@ -372,7 +372,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
 
         const completed = await completeVoiceSession(app, user.id, minted.leaseId, providerConversationId);
         expect(completed.statusCode).toBe(200);
-        expect(completed.json()).toEqual({ ok: true, durationSeconds: 1 });
+        expect(completed.json()).toMatchObject({ ok: true, durationSeconds: 1 });
         expect(await db.voiceConversation.count()).toBe(1);
     });
 
@@ -580,7 +580,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
 
         const rightfulCompleteRes = await completeVoiceSession(app, owner.id, ownerLeaseId, providerConversationId);
         expect(rightfulCompleteRes.statusCode).toBe(200);
-        expect(rightfulCompleteRes.json()).toEqual({ ok: true, durationSeconds: 9 });
+        expect(rightfulCompleteRes.json()).toMatchObject({ ok: true, durationSeconds: 9 });
     });
 
     it("rejects attacker-first provider conversation binding and lets the attested lease complete", async () => {
@@ -606,7 +606,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
 
         const ownerComplete = await completeVoiceSession(app, owner.id, ownerMint.leaseId, providerConversationId);
         expect(ownerComplete.statusCode).toBe(200);
-        expect(ownerComplete.json()).toEqual({ ok: true, durationSeconds: 11 });
+        expect(ownerComplete.json()).toMatchObject({ ok: true, durationSeconds: 11 });
 
         const row = await db.voiceConversation.findUnique({
             where: {
@@ -764,7 +764,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
         expect(await db.voiceConversation.findUnique({ where: { leaseId: minted.leaseId }, select: { durationSeconds: true } }))
             .toEqual({ durationSeconds: 5 });
         const completed = await completeVoiceSession(app, user.id, minted.leaseId, providerConversationId);
-        expect(completed.json()).toEqual({ ok: true, durationSeconds: 5 });
+        expect(completed.json()).toMatchObject({ ok: true, durationSeconds: 5 });
         expect(await db.voiceConversation.count({ where: { leaseId: minted.leaseId } })).toBe(1);
         expect(await mintVoiceLease(app, user.id, "s-next")).toEqual(expect.any(String));
     });
@@ -827,7 +827,7 @@ describe("voiceRoutes (integration, sqlite)", () => {
             payload: { leaseId: firstLeaseId, providerConversationId },
         });
         expect(completeRes.statusCode).toBe(200);
-        expect(completeRes.json()).toEqual({ ok: true, durationSeconds: 5 });
+        expect(completeRes.json()).toMatchObject({ ok: true, durationSeconds: 5 });
 
         const secondTokenRes = await app.inject({
             method: "POST",

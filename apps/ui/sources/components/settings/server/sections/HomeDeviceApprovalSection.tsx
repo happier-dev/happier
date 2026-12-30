@@ -58,6 +58,7 @@ type LoadState =
         reason: string | null;
         /** The Homes that did not answer, when that is the whole failure (not an error they returned). */
         unreachableServerIds: readonly string[];
+        retry: () => Promise<void>;
     }>;
 
 type StatusAnnouncement = Readonly<{
@@ -158,18 +159,20 @@ function HomeDeviceApprovalSectionContent({ homes, projection }: Readonly<{
     }), [homes, observations]);
     const state = React.useMemo<LoadState>(() => {
         const items = selected.flatMap((observation) => observation?.items ?? []);
-        if (selected.some((observation) => !observation || observation.kind === 'loading')) return { kind: 'loading', items };
-        const errors = selected.filter((observation) => observation?.kind === 'error');
-        if (errors.length === 0) return { kind: 'ready', items };
-        const failures = errors.flatMap((observation) => observation?.failure ? [observation.failure] : []);
+        const errors = selected.flatMap((observation) => observation?.kind === 'error' ? [observation] : []);
+        if (errors.length === 0) {
+            const loading = selected.some((observation) => !observation || observation.kind === 'loading');
+            return { kind: loading ? 'loading' : 'ready', items };
+        }
+        const failures = errors.flatMap((observation) => observation.failure ? [observation.failure] : []);
         return {
             kind: 'error', items, reason: describeApprovalLoadFailure(failures),
             unreachableServerIds: failures.length === errors.length && failures.every(neverAnswered)
                 ? failures.map(({ home }) => resolveServerProfileScopeId(home)) : [],
+            retry: async () => {
+                await Promise.all(errors.map((observation) => observation.load()));
+            },
         };
-    }, [selected]);
-    const load = React.useCallback(async () => {
-        await Promise.all(selected.map((observation) => observation?.load()));
     }, [selected]);
     const [busyKeys, setBusyKeys] = React.useState<readonly string[]>([]);
     const [decisionFailures, setDecisionFailures] = React.useState<ReadonlyMap<string, ApprovalDecisionFailure>>(() => new Map());
@@ -379,33 +382,24 @@ function HomeDeviceApprovalSectionContent({ homes, projection }: Readonly<{
 
     // Pending approvals are rare. While the first check runs, the section adds nothing rather than a
     // loading row that would vanish again and move every section below it.
-    if (state.kind === 'loading' && state.items.length === 0) {
-        return renderSection(null);
-    }
-
-    if (state.kind === 'error' && state.items.length === 0) {
-        return renderSection(
-            <ItemGroup title={t('homeDeviceApproval.title')}>
-                <ItemLoadStateRows
-                    testID="settings.server.homeApprovals.error"
-                    state={{
-                        kind: 'failed',
-                        reason: [t('homeDeviceApproval.loadError'), state.reason].filter(Boolean).join(' '),
-                        onRetry: () => load(),
-                        // When only unreachable Homes failed, the page's banner may already say so.
-                        ...(state.unreachableServerIds.length > 0 ? { homeServerIds: state.unreachableServerIds } : {}),
-                    }}
-                />
-            </ItemGroup>,
-        );
-    }
-
-    if (state.items.length === 0) {
+    if (state.kind !== 'error' && state.items.length === 0) {
         return renderSection(null);
     }
 
     return renderSection(
         <ItemGroup title={t('homeDeviceApproval.title')}>
+            {state.kind === 'error' ? (
+                <ItemLoadStateRows
+                    testID="settings.server.homeApprovals.error"
+                    state={{
+                        kind: 'failed',
+                        reason: [t('homeDeviceApproval.loadError'), state.reason].filter(Boolean).join(' '),
+                        onRetry: state.retry,
+                        // When only unreachable Homes failed, the page's banner may already say so.
+                        ...(state.unreachableServerIds.length > 0 ? { homeServerIds: state.unreachableServerIds } : {}),
+                    }}
+                />
+            ) : null}
             {state.items.map((item) => {
                 const key = `${item.home.id}:${item.approval.approvalId}`;
                 const busy = busyKeys.includes(key);

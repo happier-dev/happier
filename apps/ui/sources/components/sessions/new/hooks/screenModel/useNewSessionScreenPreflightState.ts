@@ -42,6 +42,7 @@ export function useNewSessionScreenPreflightState(params: Readonly<{
     pluginSettings?: AgentPluginSettingsSnapshot | null;
     pluginSettingsReadiness?: AgentPluginSettingsReadiness | null;
     selectedMachineId: string | null;
+    homeCloudModels?: Parameters<typeof useNewSessionPreflightModelsState>[0]['homeCloudModels'];
     capabilityServerId: string;
     cwd: string | null;
     includeConfiguredDefaultModel?: boolean;
@@ -63,6 +64,8 @@ export function useNewSessionScreenPreflightState(params: Readonly<{
     preflightModelsTargetKey: ReturnType<typeof useNewSessionPreflightModelsState>['preflightModelsTargetKey'];
     unavailableConfiguredDefaultModel: ReturnType<typeof useNewSessionPreflightModelsState>['unavailableConfiguredDefaultModel'];
     modelOptions: ReturnType<typeof useNewSessionPreflightModelsState>['modelOptions'];
+    homeModelDiscovery: Pick<ReturnType<typeof useNewSessionPreflightModelsState>,
+        'usesNativeCatalog' | 'connectedAccountSelected' | 'modelOptions' | 'preflightModels' | 'probe'> | undefined;
     modelOptionsProbeState: ModelOptionsProbeState;
     preflightSessionModes: ReturnType<typeof useNewSessionPreflightSessionModesState>['preflightModes'];
     acpSessionModeOptions: ReturnType<typeof useNewSessionPreflightSessionModesState>['modeOptions'];
@@ -136,11 +139,15 @@ export function useNewSessionScreenPreflightState(params: Readonly<{
         selectedMachineId: params.selectedMachineId,
         capabilityServerId: params.capabilityServerId,
         cwd: params.cwd,
+        homeCloudModels: params.homeCloudModels,
         includeConfiguredDefaultModel: !params.runtimeDescriptorV1 && params.includeConfiguredDefaultModel,
         probeContext: modelProbeContext,
         selectedTeamCredentialModel: params.selectedTeamCredentialModel,
         enabled: machineProbesEnabled,
     });
+    const homeModelDiscovery = React.useMemo(() => params.homeCloudModels ? {
+        usesNativeCatalog, connectedAccountSelected, modelOptions, preflightModels, probe: modelOptionsProbe,
+    } : undefined, [params.homeCloudModels, usesNativeCatalog, connectedAccountSelected, modelOptions, preflightModels, modelOptionsProbe]);
     // Modes and options come from the same computer and account as the models.
     const controlsProbeContext = usesNativeCatalog ? modelProbeContext : sharedCapabilityProbeContext;
     const { preflightModes: preflightSessionModes, modeOptions: acpSessionModeOptions, probe: acpSessionModeProbe } =
@@ -179,6 +186,7 @@ export function useNewSessionScreenPreflightState(params: Readonly<{
         unavailableConfiguredDefaultModel,
         modelOptions,
         modelOptionsProbeState: modelOptionsProbe,
+        homeModelDiscovery,
         preflightSessionModes,
         acpSessionModeOptions: params.cloudSession?.modeOptions ?? acpSessionModeOptions,
         acpSessionModeProbeState: params.cloudSession ? { phase: 'idle', onRefresh: undefined } : acpSessionModeProbeState,

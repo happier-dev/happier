@@ -8,6 +8,7 @@ import {
 } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { snapToStep, stepSliderValue } from './sliderValues';
 import { webSliderInput } from './webSliderInput';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { useItemRowAccessibleName } from '@/components/ui/lists/ItemRowAccessibleName';
@@ -34,6 +35,8 @@ export type SliderProps = Readonly<{
     trailing?: React.ReactNode;
     /** A fixed track width for a row's right slot. Omit to fill the available width. */
     trackWidth?: number;
+    /** The steps are places somebody chooses between: each has its mark, and the thumb is large and open. A value between two places rests between them. */
+    stops?: boolean;
     disabled?: boolean;
     /** The slider's test id; the track is `${testID}-track`. */
     testID?: string;
@@ -45,17 +48,8 @@ const TRACK_FRAME_STYLE = { height: trackHitHeightPx } as const;
 /** The track scrubs along its own width; the hit area extends above and below only. */
 const TRACK_HIT_REACH = { left: 0, right: 0 } as const;
 
-function stepDecimals(step: number): number {
-    const text = String(step);
-    const dot = text.indexOf('.');
-    return dot === -1 ? 0 : text.length - dot - 1;
-}
-
-function snapToStep(raw: number, min: number, max: number, step: number): number {
-    const clamped = Math.min(max, Math.max(min, raw));
-    const snapped = min + Math.round((clamped - min) / step) * step;
-    return Number(Math.min(max, Math.max(min, snapped)).toFixed(stepDecimals(step)));
-}
+const STOP_PX = 12;
+const STOP_THUMB_PX = 28;
 
 function readFinite(value: unknown): number | null {
     return typeof value === 'number' && Number.isFinite(value) ? value : null;
@@ -77,7 +71,8 @@ export function Slider(props: SliderProps) {
     const trackHitArea = useHappierHitArea({ restingStyle: () => TRACK_FRAME_STYLE, hitReach: TRACK_HIT_REACH });
     const [draft, setDraft] = React.useState<number | null>(null);
     const value = snapToStep(draft ?? props.value, min, max, step);
-    const progress = max > min ? (value - min) / (max - min) : 0;
+    const resting = props.stops && draft === null ? Math.max(min, Math.min(max, props.value)) : value;
+    const progress = max > min ? (resting - min) / (max - min) : 0;
     const [focused, setFocused] = React.useState(false);
     const [dragging, setDragging] = React.useState(false);
     const trackWidthRef = React.useRef(0);
@@ -99,7 +94,8 @@ export function Slider(props: SliderProps) {
     const previewAtX = React.useCallback((x: number) => {
         const width = trackWidthRef.current;
         if (width <= 0 || !gesture.current) return;
-        const next = snapToStep(min + Math.min(1, Math.max(0, x / width)) * (max - min), min, max, step);
+        const raw = x >= width ? max : min + Math.max(0, x / width) * (max - min);
+        const next = snapToStep(raw, min, max, step);
         if (gesture.current.value === next) return;
         gesture.current.value = next;
         valueRef.current = next;
@@ -159,9 +155,10 @@ export function Slider(props: SliderProps) {
 
     const handleAccessibilityAction = React.useCallback((event: AccessibilityActionEvent) => {
         if (disabled) return;
-        if (event.nativeEvent.actionName === 'increment') commit(valueRef.current + step);
-        if (event.nativeEvent.actionName === 'decrement') commit(valueRef.current - step);
-    }, [commit, disabled, step]);
+        const action = event.nativeEvent.actionName;
+        if (action !== 'increment' && action !== 'decrement') return;
+        commit(stepSliderValue(valueRef.current, min, max, step, action === 'increment' ? 1 : -1));
+    }, [commit, disabled, max, min, step]);
 
     const accessibleName = props.accessibilityLabel ?? rowAccessibleName;
     const valueText = props.formatValueText?.(value);
@@ -215,9 +212,13 @@ export function Slider(props: SliderProps) {
                 ]}
             >
                 {trackHitArea.frame}
-                <View pointerEvents="none" style={[styles.track, { backgroundColor: theme.colors.switch.track.inactive }]}>
-                    <View style={[styles.fill, { width: percent, backgroundColor: theme.colors.text.primary }, motion]} />
+                <View pointerEvents="none" style={[styles.track, props.stops ? styles.trackStops : null, { backgroundColor: theme.colors.switch.track.inactive }]}>
+                    <View style={[styles.fill, props.stops ? styles.trackStops : null, { width: percent, backgroundColor: theme.colors.text.primary }, motion]} />
                 </View>
+                {props.stops ? Array.from({ length: Math.round((max - min) / step) + 1 }, (_, index) => {
+                    const at = index * step / (max - min);
+                    return <View key={index} pointerEvents="none" style={[styles.stop, { left: `${at * 100}%`, top: (trackHitHeightPx - STOP_PX) / 2 }, at <= progress ? styles.stopReached : null]} />;
+                }) : null}
                 <View
                     pointerEvents="none"
                     style={[
@@ -228,6 +229,7 @@ export function Slider(props: SliderProps) {
                             backgroundColor: theme.colors.text.primary,
                             borderColor: theme.colors.surface.base,
                         },
+                        props.stops ? styles.thumbStops : null,
                         focusRingStyle({ focused, color: theme.colors.border.focus }),
                         motion ? THUMB_TRANSITION_STYLE : null,
                     ]}
@@ -292,6 +294,27 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     fill: {
         height: trackHeightPx,
+    },
+    trackStops: { height: 6, borderRadius: 3 },
+    stop: {
+        position: 'absolute',
+        width: STOP_PX,
+        height: STOP_PX,
+        marginLeft: -STOP_PX / 2,
+        borderRadius: STOP_PX / 2,
+        borderWidth: 2.5,
+        borderColor: theme.colors.text.tertiary,
+        backgroundColor: theme.colors.surface.inset,
+    },
+    stopReached: { borderColor: theme.colors.text.primary, backgroundColor: theme.colors.text.primary },
+    thumbStops: {
+        top: (trackHitHeightPx - STOP_THUMB_PX) / 2,
+        width: STOP_THUMB_PX,
+        height: STOP_THUMB_PX,
+        marginLeft: -STOP_THUMB_PX / 2,
+        borderRadius: STOP_THUMB_PX / 2,
+        backgroundColor: theme.colors.surface.base,
+        borderColor: theme.colors.text.primary,
     },
     thumb: {
         position: 'absolute',

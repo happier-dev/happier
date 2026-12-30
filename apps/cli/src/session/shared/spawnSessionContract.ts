@@ -22,6 +22,7 @@ import type { RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWor
 import type { AdmittedRequesterSessionBootstrap, RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 
 import type { RequesterSessionCustodyRefusalCode } from '@/daemon/sessionEncryption/requesterCurrentness';
+import { inspectOwnErrorCodeDataProperty } from '@/agent/runtime/session/process/agentRuntimeBridgeError';
 
 export { SPAWN_SESSION_ERROR_CODES };
 export type { SpawnSessionErrorCode, SpawnSessionErrorDetail } from '@happier-dev/protocol';
@@ -29,9 +30,15 @@ export type { SpawnSessionErrorCode, SpawnSessionErrorDetail } from '@happier-de
 export const AGENT_SESSION_CONTINUATION_UNREACHABLE_ERROR_NAME =
   'AgentSessionContinuationUnreachableError';
 
+export function isAgentSessionLostConversationCode(code: string): boolean {
+  return code === 'AGENT_RESUME_PROVIDER_STATE_MISSING' || code === 'codex_continuation_unreachable';
+}
+
 export function isAgentSessionContinuationUnreachableError(error: unknown): error is Error {
-  return error instanceof Error
-    && error.name === AGENT_SESSION_CONTINUATION_UNREACHABLE_ERROR_NAME;
+  if (!(error instanceof Error)) return false;
+  if (error.name === AGENT_SESSION_CONTINUATION_UNREACHABLE_ERROR_NAME) return true;
+  const code = inspectOwnErrorCodeDataProperty(error);
+  return code.kind === 'string' && isAgentSessionLostConversationCode(code.value);
 }
 
 export const SESSION_RUNNER_EXIT_CODES = Object.freeze({
@@ -125,6 +132,7 @@ export function deserializeNativeForkSourceV1(value: string): NativeForkSource {
  */
 export interface SpawnSessionOptions extends SessionCreateOriginFieldsV1 {
   /** Birth-only private provenance; never an existing Session mutation. */
+  startProvenance?: import('@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1').SessionStartProvenanceV1;
   authoringOrigin?: import('@happier-dev/protocol/plugins/ui').PluginUiNewSessionSeedOriginV1;
   /** Authored Session ceiling, committed before the native runner opens. */
   workspaceWrites?: 'allow' | 'deny';
@@ -206,6 +214,8 @@ export interface SpawnSessionOptions extends SessionCreateOriginFieldsV1 {
   initialTriggers?: readonly import('@happier-dev/protocol').SessionInitialTriggerAdmissionV1[];
   preparedFinalSessionId?: string;
   manager?: SessionManagerV1;
+  /** Retained on the helper at birth. Null disables quiet reports. */
+  tellLeadWhenQuietAfterMs?: number | null;
   /** Host-resolved role selection and complete lead snapshot, seeded in fresh owner metadata only. */
   initialSessionRolesV1?: SessionRolesV1;
   /** Requester-admitted, secret-free definition written to protected owner metadata at birth. */
@@ -252,6 +262,8 @@ export interface SpawnSessionOptions extends SessionCreateOriginFieldsV1 {
   runtimeDescriptorV1?: RuntimeDescriptorV1;
   /** Existing Happier session id to reconnect to instead of creating a new session. */
   existingSessionId?: string;
+  /** Mode already known for this exact Session. */
+  sessionEncryptionMode?: 'plain' | 'e2ee';
   /** Attach cursor used when a wake prompt was committed before the runner resumed. */
   initialTranscriptAfterSeq?: number;
   /** One-shot goal intent delivered to the resumed runtime after it opens. */
@@ -321,6 +333,8 @@ export type SpawnSessionResult =
     errorMessage: string;
     agentId?: string;
     errorDetail?: SpawnSessionErrorDetail;
+    /** Exact requested recipients refused by the Home, carried in the existing Action failure details. */
+    ineligibleSubjects?: readonly import('@happier-dev/protocol/teams/principal').PrincipalRefV1[];
     /** Session committed by this launch before it failed. */
     sessionId?: string;
     /** Host-private probe fact; public spawn transport continues to project its established error shape. */
@@ -340,14 +354,17 @@ export const REQUESTER_AGENT_HOME_UNAVAILABLE_MESSAGE =
   'This Agent can’t keep your sign-in apart from the owner’s on this computer. Choose another Agent, or use your own computer.';
 
 export function projectSpawnValidationFailure(
-  code: SessionSpawnLaunchErrorV1['code'],
-  message = code,
+  codeOrDetail: SessionSpawnLaunchErrorV1['code'] | SessionSpawnLaunchErrorV1,
+  message?: string,
 ): { type: 'error'; errorCode: typeof SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED; errorMessage: string; errorDetail: SessionSpawnLaunchErrorV1 } {
+  const errorDetail: SessionSpawnLaunchErrorV1 = typeof codeOrDetail === 'string'
+    ? { kind: 'launch_error', code: codeOrDetail, message: message ?? codeOrDetail }
+    : codeOrDetail;
   return {
     type: 'error',
     errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
-    errorMessage: message,
-    errorDetail: { kind: 'launch_error', code, message },
+    errorMessage: errorDetail.message,
+    errorDetail,
   };
 }
 

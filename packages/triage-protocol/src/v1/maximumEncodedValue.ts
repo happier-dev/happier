@@ -452,7 +452,7 @@ export function deriveMaximumEncodedBytesByLabel<TKey extends string>(
 export function collectSchemaStringFields(
     fragment: PluginJsonSchema,
     name: string,
-    into: Map<string, PluginJsonSchema>,
+    into: { set(name: string, field: PluginJsonSchema): void },
 ): void {
     if (fragment.type === 'string') {
         into.set(name, fragment);

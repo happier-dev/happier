@@ -6,7 +6,6 @@ import { CodexProviderBindingEngineConfigV1Schema } from './agent/providerBindin
 
 const here = dirname(fileURLToPath(import.meta.url));
 const FILES = [
-  'agent/auth/services/openai/cloud/refreshBridge.ts',
   'agent/auth/services/quota/subscription.ts',
   'agent/providerBinding/runtimeConfig.ts',
   'agent/rollout/discovery/preparation.ts',

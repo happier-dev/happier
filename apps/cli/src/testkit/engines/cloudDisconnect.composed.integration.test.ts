@@ -50,7 +50,7 @@ it.each(engines)('$agentId distinguishes a disconnected cloud turn from an expli
       await fixture.restartPublisher({ retireBeforeDispatch: true });
       runtime = await openCloudSession(engine, vendor, fixture, resume);
       outcomes.set(cause, await runtime.readTurn('first'));
-      if (cause !== 'stop') {
+      if (cause === 'crash' || cause === 'exit') {
         // Leave the vendor's first task running while a fresh publisher sends another prompt.
         runtime.send('second', 'Next question');
         await vi.waitFor(() => expect(vendor.submissions).toEqual(['First question', 'Next question']), { timeout: 15_000 });
@@ -61,6 +61,7 @@ it.each(engines)('$agentId distinguishes a disconnected cloud turn from an expli
     }
   }
 
+  expect(outcomes.get('close')).toMatchObject({ status: 'in_progress' });
   expect(outcomes.get('stop')).toMatchObject({ status: 'cancelled' });
   expect(outcomes.get('stop')?.lastRuntimeIssue?.code).not.toBe(SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE);
   for (const cause of ['close', 'crash', 'exit'] as const) {

@@ -572,7 +572,7 @@ describe('account Voice credential ownership', () => {
       encryptedValue: { _isSecretValue: true, value: 'sk-second' },
       createdAt: 20,
       updatedAt: 20,
-    })]);
+    }), ...created.settings.secrets]);
   });
 
   it('preserves the selected external provider and config when its credential is replaced', () => {
@@ -825,33 +825,18 @@ describe('account Voice credential ownership', () => {
     )?.source).toBe('account');
   });
 
-  it('unbinds and deletes only an otherwise unreferenced SavedSecret', () => {
+  it('keeps a key created by Voice after its only binding is removed', () => {
+    const target = { contribution: OPENAI_VOICE_CONTRIBUTION, credentialSlotId: 'api_key' };
     const created = upsertAccountVoiceCredential({
-      settings: settingsParse({}), contribution: OPENAI_VOICE_CONTRIBUTION,
-      credentialSlotId: 'api_key',
-      value: 'shared', generateId: () => 'shared-secret', now: 1, expectedSecretId: null,
-      expectedSecretUpdatedAt: null,
+      ...target, settings: settingsParse({}),
+      value: 'fixture-key', generateId: () => 'fixture-secret', now: 1,
+      expectedSecretId: null, expectedSecretUpdatedAt: null,
     }).settings;
-    const shared = {
-      ...created,
-      secretBindingsByProfileId: { profile: { OPENAI_API_KEY: 'shared-secret' } },
-    };
-    expect(removeAccountVoiceCredential({
-      settings: shared,
-      contribution: OPENAI_VOICE_CONTRIBUTION,
-      credentialSlotId: 'api_key',
-      expectedSecretId: 'shared-secret',
-      expectedSecretUpdatedAt: 1,
-    }).settings.secrets)
-      .toHaveLength(1);
-    expect(removeAccountVoiceCredential({
-      settings: created,
-      contribution: OPENAI_VOICE_CONTRIBUTION,
-      credentialSlotId: 'api_key',
-      expectedSecretId: 'shared-secret',
-      expectedSecretUpdatedAt: 1,
-    }).settings.secrets)
-      .toEqual([]);
+    const removed = removeAccountVoiceCredential({
+      ...target, settings: created, expectedSecretId: 'fixture-secret', expectedSecretUpdatedAt: 1,
+    }).settings;
+    expect(resolveExactAccountVoiceCredentialSecretId({ ...target, settings: removed })).toBeNull();
+    expect(removed.secrets).toEqual(created.secrets);
   });
 
   it('rejects a stale target-local Voice replacement instead of overwriting the CAS winner', () => {

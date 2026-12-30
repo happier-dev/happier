@@ -2,6 +2,7 @@ import {
     parseLocalVoiceSttSettings,
     resolveLocalSttProvider,
     resolveLocalVoiceAdapterSettings,
+    resolveLocalVoiceDaemonSttPackId,
 } from '@/voice/local/localVoiceSettings';
 import {
     resolveLocalNeuralExecutionPolicy,
@@ -35,9 +36,11 @@ export function resolveVoiceSttCapturePlan(settings: any): VoiceSttCapturePlan {
         const policy = resolveLocalNeuralExecutionPolicy({
             requestedExecution: stt.localNeural.execution,
         });
+        const { assetId, language } = stt.localNeural;
+        const usesRecordedAudio = policy.preferredExecution === 'daemon'
+            && isWholeUtteranceSttPack(resolveLocalVoiceDaemonSttPackId(assetId, language));
         return {
-            provider: policy.preferredExecution === 'daemon' && isWholeUtteranceSttPack(stt.localNeural.assetId)
-                ? 'recorded_audio' : 'local_neural',
+            provider: usesRecordedAudio ? 'recorded_audio' : 'local_neural',
             localNeuralExecution: policy.preferredExecution,
         };
     }

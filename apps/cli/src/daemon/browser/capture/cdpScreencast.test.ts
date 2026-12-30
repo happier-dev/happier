@@ -4,7 +4,7 @@ import type { BrowserSidecarCdpEventSubscriber, BrowserSidecarViewLifecycleSubsc
 import { createBrowserViewportOwner } from '../sidecar/viewport';
 
 const view = { browserSessionId: 'browser', viewId: 'page' };
-function harness() {
+function harness(reply?: (command: Readonly<{ method: string; sessionId?: string }>) => Promise<unknown> | undefined) {
     const commands: { method: string; params?: Record<string, unknown> }[] = [];
     const listeners = new Set<BrowserSidecarCdpEventSubscriber>();
     const lifecycle = new Set<BrowserSidecarViewLifecycleSubscriber>();
@@ -17,9 +17,9 @@ function harness() {
         subscribeCdpEvents: (listener: BrowserSidecarCdpEventSubscriber) => {
             listeners.add(listener); return () => { listeners.delete(listener); };
         },
-        transport: { dispatchPageCommand: async (command: typeof commands[number]) => {
+        transport: { dispatchPageCommand: async (command: typeof commands[number] & { sessionId?: string }) => {
             commands.push(command);
-            return {};
+            return reply?.(command) ?? {};
         } },
     };
     const viewportOwner = createBrowserViewportOwner(contextCapture);
@@ -101,6 +101,50 @@ describe('shared browser screencast encoding owner', () => {
             expect(observation).toHaveLength(3);
         } finally { await h.producer.dispose(); h.viewportOwner.dispose(); }
     });
+
+    it.each(['Page.stopScreencast', 'Page.screencastFrameAck'])(
+        'keeps viewers through a failed %s on a replaced page and reports the failure on the current page',
+        async method => {
+            vi.useFakeTimers();
+            const failure = new Error('CDP command failed');
+            const oldCommand = Promise.withResolvers<never>();
+            let holdOldCommand = true;
+            let failCurrentCommand = false;
+            const h = harness(command => {
+                if (command.method !== method) return;
+                if (command.sessionId === 'page-cdp' && holdOldCommand) {
+                    holdOldCommand = false;
+                    return oldCommand.promise;
+                }
+                if (command.sessionId === 'reopened-cdp' && failCurrentCommand) return Promise.reject(failure);
+            });
+            const errors: unknown[] = [];
+            try {
+                const human = await h.producer.start({ view, purpose: 'humanViewer',
+                    onFrame: frame => h.frames.push(frame), onError: error => errors.push(error) });
+                h.emit();
+                await vi.advanceTimersByTimeAsync(10);
+                h.emit();
+                await vi.advanceTimersByTimeAsync(0);
+                expect(holdOldCommand).toBe(false);
+                h.bind({ targetId: 'reopened', sessionId: 'reopened-cdp' });
+                oldCommand.reject(failure);
+                await vi.advanceTimersByTimeAsync(0);
+                h.emit();
+                expect(h.frames).toHaveLength(3);
+                expect(errors).toEqual([]);
+
+                failCurrentCommand = true;
+                h.emit();
+                await vi.advanceTimersByTimeAsync(0);
+                expect(errors).toEqual([failure]);
+                failCurrentCommand = false;
+                await h.producer.closeView(view);
+                expect(errors).toEqual([failure, expect.objectContaining({ message: 'capture_source_unavailable' })]);
+                await human?.stop();
+            } finally { await h.producer.dispose(); h.viewportOwner.dispose(); }
+        },
+    );
 
     it('caps encoding at the applied controller backing store, updates resize once, and stays idle', async () => {
         vi.useFakeTimers();

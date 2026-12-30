@@ -28,6 +28,7 @@ describe("automationRunCauseCodec", () => {
             causeEventPluginId: null,
             causeEventLocalId: null,
             causeScheduledFor: null,
+            causeScheduleTimezone: null,
             causeSessionLifecycleEvent: null,
             causeSourceSessionId: null,
             causeSourceTurnId: null,

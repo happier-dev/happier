@@ -225,9 +225,11 @@ describe('SessionBoardNoteEditorCard', () => {
             const send = vi.fn();
             composer.addEventListener('keydown', send);
             const press = async (target: Element) => {
-                await act(async () => target.dispatchEvent(new dom.window.KeyboardEvent('keydown', {
-                    key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true,
-                })));
+                await act(async () => {
+                    target.dispatchEvent(new dom.window.KeyboardEvent('keydown', {
+                        key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true,
+                    }));
+                });
             };
             await press(composer);
             expect(send).toHaveBeenCalledOnce();
@@ -287,17 +289,22 @@ describe('SessionBoardNoteEditorCard', () => {
         expect(screen.findByTestId('session-board-note-editor-save')?.props.disabled).toBe(true);
     });
 
-    it('does not offer review or render an empty latest note before the conflict refresh settles', async () => {
+    it('shows the renamed note beside the draft once the conflict refresh settles', async () => {
         const requestRecoveryRefresh = vi.fn();
-        const screen = await renderScreen(
+        const latestItem = SessionSurfaceItemV1Schema.parse({
+            v: 1, title: 'Release checklist', frame: 'card', height: { mode: 'auto', fallback: 'regular' },
+            source: { kind: 'declarative', document: createSessionSurfaceNoteDocumentV1('Body') },
+        });
+        const renderEditor = (refreshed: boolean) => (
             <SessionBoardNoteEditorCard
                 sessionId="session-1"
                 itemId="note-1"
                 expectedItemRevision={revision1}
                 initialTitle="Release"
                 initialBody="Body"
-                latestRevision={null}
-                latestBody={null}
+                latestRevision={refreshed ? revision2 : null}
+                latestBody={refreshed ? 'Body' : null}
+                recoveryObservation={{ state: 'settled', revision: refreshed ? revision2 : null, item: refreshed ? latestItem : null }}
                 reachable
                 actions={realBoardActions(async (path, init) => {
                     if (init?.method === 'PUT') throw new Error('Stale editor must not write');
@@ -306,18 +313,17 @@ describe('SessionBoardNoteEditorCard', () => {
                     return Response.json({ record: {
                         id: 'note-row',
                         address: { owner: 'host', namespace: 'surface', kind: 'item.v1', localId: 'note-1' },
-                        content: { t: 'plain', v: {
-                            v: 1, title: 'Release', frame: 'card', height: { mode: 'auto', fallback: 'regular' },
-                            source: { kind: 'declarative', document: createSessionSurfaceNoteDocumentV1('New body') },
-                        } },
+                        content: { t: 'plain', v: latestItem },
                         revision: revision2,
                         createdAt: '2026-09-05T00:00:00.000Z', updatedAt: '2026-09-05T00:00:00.000Z',
                     } });
                 }, undefined, { serverId: 'home-1', sessionId: 'session-1' })}
                 requestRecoveryRefresh={requestRecoveryRefresh}
                 onCancel={vi.fn()}
-            />,
+            />
         );
+        const screen = await renderScreen(renderEditor(false));
+        editorHarness.value = 'Local draft body';
 
         await act(async () => {
             screen.findByTestId('session-board-note-editor-save')?.props.onPress();
@@ -333,6 +339,11 @@ describe('SessionBoardNoteEditorCard', () => {
         });
         expect(screen.findByTestId('session-board-note-editor-save')?.props.disabled).toBe(true);
         expect(screen.findByTestId('session-board-note-editor-review')).toBeNull();
+
+        await screen.update(renderEditor(true));
+        expect(screen.findByTestId('session-board-note-editor-title')?.props.value).toBe('Release');
+        expect(screen.getTextContent()).toContain('Release checklist');
+        expect(screen.findByTestId('session-board-note-editor-save')?.props.disabled).toBe(false);
     });
 
     it('routes Escape from an editable body through the same unsaved guard', async () => {

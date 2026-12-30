@@ -98,13 +98,13 @@ describe('broker admission for scheduled Data Views', () => {
                 const sql = vi.spyOn(Pool.prototype, 'query');
                 try {
                     expect((await run(definition)).json()).toEqual(result);
-                    expect.soft(sql.mock.calls.length, 'fresh Data View resolves the arm and binding together').toBe(3);
+                    expect.soft(sql.mock.calls.length, 'a read-only View reads the signed arm and active credential').toBe(1);
                 } finally {
                     sql.mockRestore();
                 }
                 expect((await run(definition)).json()).toEqual(result);
                 const { rows } = await storage.database.query('SELECT operation_id FROM broker_operation');
-                expect(rows).toHaveLength(1);
+                expect(rows).toHaveLength(0);
                 const otherResource = { ...binding, resourceId: 'broker:other-database' };
                 await registerPrivateBrokerCredential(storage.url, {
                     binding: otherResource, target, proofLifetimeMs, dataViewSigningPublicKey,
@@ -148,6 +148,17 @@ describe('broker admission for scheduled Data Views', () => {
                 expect((await post(cancelPath, exact)).json()).toEqual({ ok: true });
                 expect((await post(PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1, signed)).statusCode).toBe(409);
                 expect((await run(definition)).json()).toMatchObject({ ok: false, errorCode: 'data_view_rearm_required' });
+
+                const withdrawalTrigger = { triggerId: 'credential-withdrawal' };
+                const otherArm = await signDataView({ ...arm, ...time(), ...withdrawalTrigger });
+                expect((await post(PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1, otherArm)).json()).toEqual({ ok: true });
+                expect((await run(definition, withdrawalTrigger)).json()).toEqual(result);
+                const withdrawal = await signDataView({
+                    ...binding, ...time(), operation: 'dataView.withdraw', resourceRevision: binding.resourceRevision + 1,
+                });
+                expect((await post(PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1, withdrawal)).json()).toEqual({ ok: true });
+                expect((await run(definition, withdrawalTrigger)).json())
+                    .toMatchObject({ ok: false, errorCode: 'broker_operation_unavailable' });
 
                 const late = await signDataView({ ...arm, ...time(), triggerId: 'late-trigger' });
                 const closed = await post(DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1,

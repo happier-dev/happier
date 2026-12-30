@@ -6,7 +6,5 @@ export * from './agent/reviews/profile.js';
 export * from './agent/reviews/readiness.js';
 export * from './agent/reviews/executable.js';
 export * from './agent/reviews/command.js';
-export * from './agent/reviews/costWarning.js';
-export * from './agent/reviews/commentOut.js';
 export * from './agent/reviews/findings.js';
 export * from './agent/reviews/run.js';

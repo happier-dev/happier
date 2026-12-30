@@ -94,12 +94,6 @@ vi.mock('expo-server-sdk', () => ({ Expo: class {
   chunkPushNotifications(messages: unknown[]) { return [messages]; }
   sendPushNotificationsAsync = expoSend;
 } }));
-// Keep the native startup file lock real, isolated from live agents at the OS boundary.
-vi.mock('node:os', async importOriginal => {
-  const actual = await importOriginal<typeof import('node:os')>();
-  return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: process.env.TMPDIR || actual.userInfo().homedir }) };
-});
-
 const ownerCredentials = { token: 'tok', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(4) } };
 const serverUrl = 'https://socket-readiness.example.test';
 

@@ -222,7 +222,7 @@ it('commits only the changed CPU cell and dates held About from the latest equal
             expect(readings.get('changes')?.memory?.value).toBe(64 * MB);
             expect(readings.get('unchanged')?.cpu?.value).toBe(12);
             expect(readings.get('unchanged')?.memory?.value).toBe(64 * MB);
-            expect(screen.getTextContent()).toContain('12% · 64 MiB');
+            expect(screen.getTextContent()).toContain('12% CPU · 64 MiB');
         });
         commits.length = 0;
         await act(async () => {
@@ -308,7 +308,7 @@ it('reads one summary per Machine for the visible cells and About together, and 
             .map(node => node.props.children);
         // A cell with no reading reads an em dash, never 0: a pinned column stays visible when every row is empty.
         expect(cpuTexts).toEqual(expect.arrayContaining(['0%', '12%', '—']));
-        expect(screen.getTextContent()).toContain('0% · 54.7 MiB · Partial');
+        expect(screen.getTextContent()).toContain('54.7 MiB · Partial');
         expect(readings.get('a1')?.cpu?.value).toBe(0);
         expect(readings.get('a1')?.memory?.value).toBe(57_400_000);
         expect(readings.has('a2')).toBe(false);
@@ -537,6 +537,21 @@ it.each(['the Machine goes offline', 'the Session moves to another Machine', 'le
         expect(cells()).toEqual(mode === 'the Machine goes offline' ? ['64 MiB', '—'] : ['256 MiB', '64 MiB']);
         expect(snapshots).toHaveLength(readsBeforeSort);
     } finally { await screen.unmount(); }
+});
+
+it('sorts by CPU only while columns are drawn and keeps the choice for when they are', async () => {
+    const accounts = new Map<string, string>();
+    let columns = true;
+    const owner = await renderHook(() => useSessionsLibraryResourceSort(accounts, newestFirst, columns));
+    await act(async () => { owner.getCurrent().sort.onChange('cpu'); });
+    expect(owner.getCurrent().sort).toMatchObject({ key: 'cpu', direction: 'descending' });
+    columns = false;
+    await owner.rerender();
+    expect(owner.getCurrent().sort).toMatchObject({ key: 'updated', direction: 'descending' });
+    columns = true;
+    await owner.rerender();
+    expect(owner.getCurrent().sort).toMatchObject({ key: 'cpu', direction: 'descending' });
+    await owner.unmount();
 });
 
 it('evaluates summary snapshots only for changed sessions and skips viewport/cell rerenders on unrelated parent updates', async () => {

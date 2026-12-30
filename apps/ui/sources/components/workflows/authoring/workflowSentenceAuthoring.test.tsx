@@ -24,6 +24,7 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import { getWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
 import { readWorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
+import { sessionAttentionAnswers } from '../../../../../../packages/protocol/src/workflows/__fixtures__/sessionAttentionAnswers.testkit';
 import type { WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { WORKFLOW_AUTHORING_ACTION_ID } from '@happier-dev/protocol/actions/workflowAuthoringActionIds';
 import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -80,6 +81,32 @@ it.each([false, true])('uses Action policy enabled=%s for a native sentence Save
     expect(home.creates).toHaveLength(enabled ? 1 : 0);
     expect(close).toHaveBeenCalledTimes(enabled ? 1 : 0);
     expect(hook.getCurrent().failed === null).toBe(enabled);
+});
+
+it('keeps the sentence open if a newer name is typed while Save is creating the definition', async () => {
+    const home = await sourceHome();
+    const close = vi.fn();
+    const { hook } = await mountAgentSentence(home, close);
+    const pending = createDeferred<Response | undefined>();
+    home.interceptCreate(() => pending.promise);
+    let saving!: Promise<void>;
+    await act(async () => {
+        saving = hook.getCurrent().saveFromUi();
+        await vi.waitFor(() => expect(home.creates).toHaveLength(1));
+    });
+    await act(async () => hook.getCurrent().onChange({ ...hook.getCurrent().draftStore.get(), name: 'Notify the team' }));
+    await act(async () => { pending.resolve(undefined); await saving; });
+
+    expect(close).not.toHaveBeenCalled();
+    const definitionId = hook.getCurrent().saved!.definitionId;
+    const readSaved = () => getWorkflowDefinition({ definitionId, accountLifetime: home.lifetime });
+    expect((await readSaved()).metadata.title).not.toBe('Notify the team');
+    expect(hook.getCurrent().draftStore.get().name).toBe('Notify the team');
+
+    await act(async () => { await hook.getCurrent().saveFromUi(); });
+    expect((await readSaved()).metadata.title).toBe('Notify the team');
+    expect(home.creates).toHaveLength(1);
+    expect(close).toHaveBeenCalledTimes(1);
 });
 
 it.each([true, false])('saves an Environment sentence schedule with manage=%s', async canManage => {
@@ -191,7 +218,7 @@ it('authors the mounted sentence through Actions with shared history and caller-
         expect(await executor.execute('workflow.authoring.draft.edit', { ...address,
             expectedDraftRevision: initial.draftRevision,
             triggerEdit: { kind: 'removeAdded', clientId: initial.settings.triggers.rows[0]!.identity.clientId },
-        }, context)).toMatchObject({ ok: true, result: { status: 'refused', reason: 'invalid_parameters' } });
+        }, context)).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
     });
     expect(await read()).toEqual(initial);
     await act(async () => {
@@ -208,7 +235,7 @@ it('authors the mounted sentence through Actions with shared history and caller-
     await act(async () => {
         expect(await executor.execute('workflow.authoring.draft.edit', { ...address, expectedDraftRevision: initial.draftRevision,
             ops: [{ kind: 'rename', name: 'Stale overwrite' }] }, context))
-            .toMatchObject({ ok: true, result: { status: 'refused', reason: 'stale_draft_revision' } });
+            .toMatchObject({ ok: false, errorCode: 'stale_draft_revision' });
     });
     await act(async () => { await executor.execute('workflow.authoring.draft.undo', address, context); });
     expect(await read()).toMatchObject({ name: initial.name, settings: { description: '', projectTarget: { directory: '/repo' }, executionTarget: 'session' } });
@@ -253,6 +280,153 @@ it('authors the mounted sentence through Actions without upgrading a refused tri
     expect(home.automations.creates).toHaveLength(0);
     expect(hook.getCurrent().failed).not.toBeNull();
     expect(hook.getCurrent().triggers.dirty).toBe(true);
+});
+
+it.each(['question', 'permission'] as const)('saves the starting request bindings for a %s response from the Session sheet', async kind => {
+    const home = await sourceHome();
+    const expected = sessionAttentionAnswers[kind];
+    const { WorkflowSentenceBuilder } = await import('../sentence/WorkflowSentenceBuilder');
+    const { WorkflowTriggerSection } = await import('../triggers/WorkflowTriggerSection');
+    const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+    const { AgentInputSelectionListPopover } = await import('@/components/sessions/agentInput/components/AgentInputSelectionListPopover');
+    const { WorkflowActionBlockEditor } = await import('../editor/WorkflowActionBlockEditor');
+    const subject = { kind: 'session', serverId: resolvePortableServerIdentityForRoutingId(home.lifetime.scope.serverId)!,
+        sessionId: 'lifetime-session' } as const;
+    const intent = createSessionWorkflowSentenceIntent({ name: 'Respond', session: { subject } });
+    if (intent === null) throw new Error('Expected Session intake');
+    const restorePopover = withPopoverWebGlobals();
+    try {
+        const screen = await renderScreen(<WorkflowSentenceBuilder anchorRef={createRef<View>()}
+            intent={intent} accountLifetime={home.lifetime} onRequestClose={() => {}} />, {
+            createNodeMock: element => element.type === 'View' ? {
+                addEventListener() {}, removeEventListener() {}, measureInWindow: callback => callback(0, 0, 300, 40),
+            } satisfies Pick<View, 'measureInWindow'> & Pick<EventTarget, 'addEventListener' | 'removeEventListener'> : null,
+        });
+        try {
+            const trigger = screen.findAllByType(WorkflowTriggerSection)[0]!.props.draft.adds[0]!;
+            const start = `workflow-builder-sentence-trigger:new:${trigger.clientId}-start`;
+            await screen.pressByTestIdAsync(start);
+            const starts = screen.findAllByType(DropdownMenu).find(node => node.props.testID === `${start}-menu`)!;
+            expect(starts.props.items.map((item: { id: string }) => item.id)).toContain('session:needsYou');
+            await act(async () => starts.props.onSelect('session:needsYou'));
+            await screen.pressByTestIdAsync('workflow-builder-sentence-add-step');
+            const menu = 'workflow-builder-sentence-add-step-menu';
+            const { SelectionList } = await import('@/components/ui/selectionList');
+            const actionId = `${menu}-action:${expected.actionId}`;
+            const findAction = () => {
+                const palette = screen.findAllByType(AgentInputSelectionListPopover).find(node => node.props.testID === `${menu}-menu`);
+                const root = palette?.props.rootStep as React.ComponentProps<typeof SelectionList>['rootStep'] | undefined;
+                const actionMenu = root?.sections.flatMap(section => section.kind === 'static' ? section.options : [])
+                    .find(item => item.id === `${menu}-action`)?.openStep;
+                return typeof actionMenu === 'function' ? undefined : actionMenu?.sections
+                    .flatMap(section => section.kind === 'static' ? section.options : []).find(item => item.id === actionId);
+            };
+            await vi.waitFor(() => expect(findAction(), screen.getTextContent()).toBeDefined(), { timeout: 5000 });
+            await act(async () => { findAction()!.onSelect?.(); });
+            const editor = screen.findAllByType(WorkflowActionBlockEditor)[0]!;
+            expect(editor.props.block.input).toMatchObject({ requestId: expected.input.requestId });
+            // The trigger answers it, so it waits under more settings.
+            const card = `${editor.props.testIDPrefix}-action-${editor.props.block.id}`;
+            expect(screen.findHostByTestId(`${card}-field-requestId`)).toBeNull();
+            await screen.pressByTestIdAsync(`${card}-more-settings`);
+            const insert = `${card}-field-requestId-insert`;
+            const choices = screen.findAllByType(DropdownMenu).find(node => node.props.testID === `${insert}-list`)!;
+            expect(choices.props.items.map((item: { id: string }) => item.id)).toEqual(expect.arrayContaining(
+                ['sourceSessionId', 'sourceTurnId', 'requestId', 'requestKind', 'occurredAt'].map(field =>
+                    JSON.stringify({ ...expected.input.requestId, path: [field] })),
+            ));
+            const answer: WorkflowActionLeafV1['input'] = kind === 'question' ? { answers: { kind: 'literal' as const, value: [{ question: 'native-question', values: ['native-yes'] }] } }
+                : { decision: { kind: 'literal' as const, value: 'deny' } };
+            await act(async () => editor.props.onChangeBlock({ ...editor.props.block, input: { ...editor.props.block.input, ...answer } }));
+            await screen.pressByTestIdAsync('workflow-builder-save');
+            await vi.waitFor(() => expect(home.automations.creates, screen.getTextContent()).toHaveLength(1));
+            const definitionId = home.automations.creates[0]?.workflowDefinitionId;
+            expect(definitionId).toBeTruthy();
+            const saved = await getWorkflowDefinition({ definitionId: definitionId!, accountLifetime: home.lifetime });
+            expect(saved.definition.blocks).toMatchObject([{ ...expected, id: editor.props.block.id }]);
+        } finally { await screen.unmount(); }
+    } finally { restorePopover(); }
+});
+
+it('undoes and redoes each Quick Sentence Decision filter as one authored row', async () => {
+    const home = await sourceHome();
+    const { WorkflowSentenceBuilder } = await import('../sentence/WorkflowSentenceBuilder');
+    const { WorkflowTriggerSection } = await import('../triggers/WorkflowTriggerSection');
+    const { buildTriggerDefinition } = await import('../triggers/sessionTriggerForm');
+    const decision = buildTriggerDefinition({ when: { kind: 'needsYou' }, enabled: true, sessionId: null });
+    if (decision === null) throw new Error('Expected an attention trigger');
+    const restorePopover = withPopoverWebGlobals();
+    try {
+        const screen = await renderScreen(<WorkflowSentenceBuilder anchorRef={createRef<View>()}
+            intent={{ name: 'Decision notice', trigger: decision, step: message, project: { machineId: 'machine-a', directory: '/repo' } }}
+            accountLifetime={home.lifetime} onRequestClose={() => {}} />, {
+            createNodeMock: element => element.type === 'View' ? {
+                addEventListener() {}, removeEventListener() {}, measureInWindow: callback => callback(0, 0, 300, 40),
+            } satisfies Pick<View, 'measureInWindow'> & Pick<EventTarget, 'addEventListener' | 'removeEventListener'> : null,
+        });
+        try {
+            const section = () => screen.findAllByType(WorkflowTriggerSection)[0]!;
+            const key = `new:${section().props.draft.adds[0]!.clientId}`;
+            await screen.pressByTestIdAsync(`workflow-builder-sentence-trigger:${key}-detail`);
+            await screen.pressByTestIdAsync('session-lifecycle-attention-kind-decision');
+            await screen.pressByTestIdAsync('automation-event-filter-add-clause');
+            await screen.pressByTestIdAsync('automation-event-filter-clause-draft-0-field-picker');
+            await screen.pressByTestIdAsync('automation-event-filter-clause-draft-0-field-option-/launchProfileId');
+            async function changeValue(value: string) {
+                const input = screen.findByTestId('automation-event-filter-clause-draft-0-value')
+                    ?? screen.findByTestId('automation-event-filter-clause-persisted-1-value');
+                if (!input) throw new Error('Expected the Decision filter value');
+                await act(async () => input.props.onChangeText(value));
+            }
+            const expectIncomplete = () => {
+                expect(section().props.draft.adds).toHaveLength(0);
+                expect(section().props.incomplete?.state.pending).toEqual([
+                    expect.objectContaining({ when: expect.objectContaining({ kind: 'needsYou', filterInvalid: true }) }),
+                ]);
+            };
+            const expectConfigured = () => {
+                expect(section().props.incomplete?.state.pending).toHaveLength(0);
+                const draft: React.ComponentProps<typeof WorkflowTriggerSection>['draft'] = section().props.draft;
+                expect(draft.adds.map(row => row.trigger)).toEqual([
+                    expect.objectContaining({ filter: expect.objectContaining({ all: [
+                        expect.objectContaining({ field: '/attentionKind', value: 'decision' }),
+                        expect.objectContaining({ field: '/launchProfileId', value: 'review-profile' }),
+                    ] }) }),
+                ]);
+            };
+            const executor = createDefaultActionExecutor();
+            const ctx = { surface: 'ui', authority: 'present_user' } as const;
+            const scope = home.lifetime.scope;
+            const { WorkflowDraftGetResultV1Schema } = await import('@happier-dev/protocol/actions/workflowAuthoringAction');
+            const mounted = await executor.execute(WORKFLOW_AUTHORING_ACTION_ID.draftGet, { scope }, ctx);
+            if (!mounted.ok) throw new Error('Expected the mounted Sentence draft');
+            const result = WorkflowDraftGetResultV1Schema.parse(mounted.result);
+            if (result.status !== 'available' || result.drafts.length !== 1) throw new Error('Expected one mounted draft');
+            const address = { scope, draftId: result.drafts[0]!.draftId };
+            const history = async (id: typeof WORKFLOW_AUTHORING_ACTION_ID.draftUndo | typeof WORKFLOW_AUTHORING_ACTION_ID.draftRedo) => {
+                await act(async () => {
+                    const outcome = await executor.execute(id, address, ctx);
+                    expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true, result: { status: 'applied' } });
+                });
+            };
+            await changeValue('review-profile');
+            expectConfigured();
+            await changeValue('');
+            expectIncomplete();
+            await changeValue('review-profile');
+            expectConfigured();
+            await history(WORKFLOW_AUTHORING_ACTION_ID.draftUndo);
+            expectIncomplete();
+            await screen.pressByTestIdAsync('workflow-builder-save');
+            expect(home.creates).toHaveLength(0);
+            await history(WORKFLOW_AUTHORING_ACTION_ID.draftUndo);
+            expectConfigured();
+            await history(WORKFLOW_AUTHORING_ACTION_ID.draftRedo);
+            expectIncomplete();
+            await history(WORKFLOW_AUTHORING_ACTION_ID.draftRedo);
+            expectConfigured();
+        } finally { await screen.unmount(); }
+    } finally { restorePopover(); }
 });
 
 it('opens both conditional Sentence branches in their existing cards and retains their edits', async () => {
@@ -314,8 +488,80 @@ it('opens both conditional Sentence branches in their existing cards and retains
     }
 });
 
+it('reads both mounted drafts while a Quick Sentence timeout is unfinished', async () => {
+    const home = await sourceHome();
+    const { WorkflowSentenceBuilder } = await import('../sentence/WorkflowSentenceBuilder');
+    const { ModalProvider } = await import('@/modal');
+    const { WorkflowDefinitionV1Schema } = await import('@happier-dev/protocol/workflows/workflowV1');
+    const { WorkflowDraftGetResultV1Schema } = await import('@happier-dev/protocol/actions/workflowAuthoringAction');
+    const definition = WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [{ kind: 'code', id: 'check', code: 'return 1;' }] });
+    const restorePopover = withPopoverWebGlobals();
+    try {
+        const { hook: other, address: otherAddress } = await mountAgentSentence(home);
+        const screen = await renderScreen(<WorkflowSentenceBuilder anchorRef={createRef<View>()}
+            intent={{ name: 'Check work', definition, trigger, project: { machineId: 'machine-a', directory: '/repo' } }}
+            accountLifetime={home.lifetime} onRequestClose={() => {}} />, {
+            wrapper: ({ children }) => <ModalProvider>{children}</ModalProvider>,
+            createNodeMock: element => element.type === 'View' ? {
+                addEventListener() {}, removeEventListener() {}, measureInWindow: callback => callback(0, 0, 300, 40),
+            } satisfies Pick<View, 'measureInWindow'> & Pick<EventTarget, 'addEventListener' | 'removeEventListener'> : element.type === 'ScrollView' ? { scrollTo() {} } : null,
+        });
+        try {
+            const executor = createDefaultActionExecutor();
+            const context = { surface: 'ui', authority: 'present_user' } as const;
+            const scope = home.lifetime.scope;
+            const read = async (draftId?: string) => {
+                const response = await executor.execute(WORKFLOW_AUTHORING_ACTION_ID.draftGet,
+                    draftId === undefined ? { scope } : { scope, draftId }, context);
+                expect(response).toMatchObject({ ok: true, result: { status: 'available' } });
+                if (!response.ok) throw new Error('Expected mounted drafts');
+                const result = WorkflowDraftGetResultV1Schema.parse(response.result);
+                if (result.status !== 'available') throw new Error('Expected mounted drafts');
+                return result.drafts;
+            };
+            await screen.pressByTestIdAsync('workflow-builder-sentence-step:check');
+            await screen.pressByTestIdAsync('workflow-builder-code-check-options');
+            await screen.pressByTestIdAsync('workflow-builder-step-io-centre-tabs:step');
+
+            const [otherBefore] = await read(otherAddress.draftId);
+            const before = await read();
+            expect(before).toHaveLength(2);
+            const sentence = before.find(draft => draft.draftId !== otherAddress.draftId)!;
+            expect(sentence.definition).toMatchObject({ blocks: [{ id: 'check' }] });
+
+            const changeTimeout = (value: string) => act(async () => screen.changeTextByTestId('workflow-builder-step-io-code-timeout', value));
+            await changeTimeout('45.');
+            const [unfinished] = await read(sentence.draftId);
+            expect(unfinished).toMatchObject({ dirty: true, definition: { blocks: [{ id: 'check', timeoutMs: null }] },
+                validationIssues: expect.arrayContaining([expect.objectContaining({ path: '/blocks/0/timeoutMs' })]) });
+            expect(await read(otherAddress.draftId)).toEqual([otherBefore]);
+            expect(await read()).toEqual(expect.arrayContaining([unfinished, otherBefore]));
+            await act(async () => {
+                expect(await executor.execute(WORKFLOW_AUTHORING_ACTION_ID.draftSave, { scope, draftId: sentence.draftId }, context))
+                    .toMatchObject({ ok: true, result: { status: 'refused', reason: 'invalid_workflow' } });
+            });
+            expect(home.creates).toHaveLength(0);
+
+            await changeTimeout('45.5s');
+            const [repaired] = await read(sentence.draftId);
+            expect(repaired?.definition).toMatchObject({ blocks: [{ id: 'check', timeoutMs: 45_500 }] });
+            expect(repaired?.validationIssues).not.toContainEqual(expect.objectContaining({ path: '/blocks/0/timeoutMs' }));
+            expect(await read()).toEqual(expect.arrayContaining([repaired, otherBefore]));
+        } finally {
+            await screen.unmount();
+            await other.unmount();
+        }
+    } finally {
+        restorePopover();
+    }
+});
+
 it('edits both a Check first script and another Code step from Quick Sentence', async () => {
     const home = await sourceHome();
+    const { ModalProvider } = await import('@/modal');
+    const { reportPopoverContentLayout } = await import('@/dev/testkit/harness/popoverHarness');
+    const { pinWorkflowOutput, unpinWorkflowOutput } = await import('@/sync/domains/workflows/workflowPinnedOutputs');
+    const pin = { occurrencePath: { blockId: 'later-code', scope: [] }, output: 1 };
     const { WorkflowDefinitionV1Schema } = await import('@happier-dev/protocol/workflows/workflowV1');
     const { WorkflowSentenceBuilder } = await import('../sentence/WorkflowSentenceBuilder');
     const { buildCheckFirstSugar } = await import('../editor/checkFirstSugar');
@@ -335,11 +581,13 @@ it('edits both a Check first script and another Code step from Quick Sentence', 
     const restorePopover = withPopoverWebGlobals();
     try {
         const screen = await renderScreen(<WorkflowSentenceBuilder anchorRef={createRef<View>()}
-            intent={{ name: 'Check work', definition, trigger }} accountLifetime={home.lifetime} onRequestClose={() => {}} />, {
+            intent={{ name: 'Check work', definition, trigger, project: { machineId: 'machine-a', directory: '/repo' } }} accountLifetime={home.lifetime} onRequestClose={() => {}} />, {
+            wrapper: ({ children }) => <ModalProvider>{children}</ModalProvider>,
             createNodeMock: element => element.type === 'View' ? {
                 addEventListener() {}, removeEventListener() {}, measureInWindow: callback => callback(0, 0, 300, 40),
-            } satisfies Pick<View, 'measureInWindow'> & Pick<EventTarget, 'addEventListener' | 'removeEventListener'> : null,
+            } satisfies Pick<View, 'measureInWindow'> & Pick<EventTarget, 'addEventListener' | 'removeEventListener'> : element.type === 'ScrollView' ? { scrollTo() {} } : null,
         });
+        let pinId: string | undefined;
         try {
             const editorId = 'workflow-builder-step-io-code-editor';
             const source = () => screen.findAllByType(CodeEditor).find(node => node.props.testID === editorId);
@@ -369,9 +617,24 @@ it('edits both a Check first script and another Code step from Quick Sentence', 
             expect(source()?.props.value).toBe(configured);
             expect(timeout()?.props.value).toBe(45_000);
             expect(findWorkflowBlock(draftStore.get(), check.id)).toMatchObject({ input: [findings] });
-            await screen.pressByTestIdAsync(inputId);
-            expect(findWorkflowBlock(draftStore.get(), check.id)).toMatchObject({ input: [] });
+            const configuredInput = 'workflow-builder-step-io-code-input-0';
+            await screen.pressByTestIdAsync(`${configuredInput}-actions`);
+            await act(async () => { reportPopoverContentLayout(screen, { width: 260, height: 240 }); });
+            await screen.pressByTestIdAsync(`${configuredInput}-remove`);
+            await vi.waitFor(() => expect(findWorkflowBlock(draftStore.get(), check.id)).toMatchObject({ input: [] }));
+            await screen.pressByTestIdAsync('workflow-builder-step-io-close');
+            await openCode('later-code');
+            pinId = draftStore.get().draftId;
+            await act(async () => pinWorkflowOutput(home.lifetime.scope, draftStore.get().draftId, pin));
+            expect(screen.findHostByTestId('workflow-builder-step-io-test-step')).not.toBeNull();
+            expect(screen.findByTestId('workflow-builder-step-io-output-pinned')).not.toBeNull();
+            expect(screen.findHostByTestId('workflow-builder-step-io-output-unpin')).not.toBeNull();
+            await screen.pressByTestIdAsync('workflow-builder-step-io-test-step');
+            await act(async () => { reportPopoverContentLayout(screen, { width: 520, height: 320 }); });
+            await vi.waitFor(() => expect(screen.findHostByTestId('workflow-run-inputs-run')).not.toBeNull());
         } finally {
+            const workflowId = pinId;
+            if (workflowId !== undefined) await act(async () => unpinWorkflowOutput(home.lifetime.scope, workflowId, pin.occurrencePath));
             await screen.unmount();
         }
     } finally {
@@ -819,6 +1082,86 @@ it('saves and hands over the place the sentence chose, not the place it started 
     expect(JSON.stringify(home.automations.creates[0])).not.toContain('machine-a');
 });
 
+/** The sentence builder on wide web, with every element that was asked to take focus. */
+async function withBuilder(
+    home: Awaited<ReturnType<typeof sourceHome>>,
+    intent: Parameters<typeof authoring.useWorkflowSentenceDraft>[0],
+    run: (screen: Awaited<ReturnType<typeof renderScreen>>, focused: unknown[]) => Promise<void>,
+) {
+    const { WorkflowSentenceBuilder } = await import('../sentence/WorkflowSentenceBuilder');
+    const focused: unknown[] = [];
+    const restorePopover = withPopoverWebGlobals();
+    try {
+        const screen = await renderScreen(<WorkflowSentenceBuilder anchorRef={createRef<View>()}
+            intent={intent} accountLifetime={home.lifetime} onRequestClose={() => {}} />, {
+            createNodeMock: element => ({
+                addEventListener() {}, removeEventListener() {}, focus: () => { focused.push(element.props); },
+                measureInWindow: (callback: (...box: number[]) => void) => callback(0, 0, 300, 40),
+            }),
+        });
+        try { await run(screen, focused); } finally { await screen.unmount(); }
+    } finally { restorePopover(); }
+}
+
+it('names the empty Wait on its own card and goes there when Save is pressed', async () => {
+    const home = await sourceHome();
+    const { WorkflowAddBlockMenu } = await import('../editor/WorkflowAddBlockMenu');
+    const { WorkflowWaitBlockEditor } = await import('../editor/WorkflowWaitBlockEditor');
+    await withBuilder(home, { name: 'Ask me', trigger, project: { machineId: 'machine-a', directory: '/repo' } }, async (screen, focused) => {
+        await screen.pressByTestIdAsync('workflow-builder-save');
+        // Nothing is chosen yet, so there is no card to say it on.
+        expect(screen.findHostByTestId('workflow-builder-failed')?.props.children).toBe(t('workflows.editor.stepsRequired'));
+
+        await act(async () => screen.findAllByType(WorkflowAddBlockMenu)[0]!.props.onAdd({ kind: 'wait' }));
+        const id = screen.findAllByType(WorkflowWaitBlockEditor)[0]!.props.block.id as string;
+        const issue = `workflow-builder-wait-${id}-issue`;
+        expect(screen.findHostByTestId('workflow-builder-failed')).toBeNull();
+        expect(screen.findHostByTestId(issue)).toBeNull();
+
+        focused.length = 0;
+        await screen.pressByTestIdAsync('workflow-builder-save');
+        expect(screen.findHostByTestId(issue)).not.toBeNull();
+        expect(focused).toEqual([expect.objectContaining({ placeholder: t('workflows.page.blocks.waitPlaceholder') })]);
+        expect(screen.findHostByTestId('workflow-builder-failed')).toBeNull();
+        expect(home.creates).toEqual([]);
+
+        await act(async () => {
+            const editor = screen.findAllByType(WorkflowWaitBlockEditor)[0]!.props;
+            editor.onChangeBlock({ ...editor.block, document: { ...editor.block.document, text: 'Is this ready to merge?' } });
+        });
+        expect(screen.findHostByTestId(issue)).toBeNull();
+        await screen.pressByTestIdAsync('workflow-builder-save');
+        expect(home.creates).toHaveLength(1);
+    });
+});
+
+it('opens the folded field a step still needs when Save is pressed', async () => {
+    const home = await sourceHome();
+    const step: WorkflowActionLeafV1 = { kind: 'action', id: 'answer', actionId: 'session.user_action.answer',
+        input: { sessionId: { kind: 'literal', value: 'lifetime-session' } } };
+    await withBuilder(home, { name: 'Answer it', step, trigger, project: { machineId: 'machine-a', directory: '/repo' } }, async (screen) => {
+        const field = 'workflow-builder-action-answer-field-decision';
+        expect(screen.findHostByTestId(field)).toBeNull();
+        await screen.pressByTestIdAsync('workflow-builder-save');
+        expect(screen.findHostByTestId(field)).not.toBeNull();
+        expect(home.creates).toEqual([]);
+    });
+});
+
+it('asks for the missing name in the foot and puts focus in its field', async () => {
+    const home = await sourceHome();
+    await withBuilder(home, { name: 'Notify', step: message, trigger, project: { machineId: 'machine-a', directory: '/repo' } }, async (screen, focused) => {
+        await act(async () => screen.changeTextByTestId('workflow-builder-name', ' '));
+        focused.length = 0;
+        await screen.pressByTestIdAsync('workflow-builder-save');
+        expect(screen.findHostByTestId('workflow-builder-failed')?.props.children).toBe(t('workflows.save.nameRequired'));
+        expect(focused).toEqual([expect.objectContaining({ testID: 'workflow-builder-name' })]);
+        await act(async () => screen.changeTextByTestId('workflow-builder-name', 'Notify'));
+        expect(screen.findHostByTestId('workflow-builder-failed')).toBeNull();
+        expect(home.creates).toEqual([]);
+    });
+});
+
 it('reports an unresolved placed Machine source from the sentence Save button', async () => {
     const home = await sourceHome();
     const { WorkflowSentenceBuilder } = await import('../sentence/WorkflowSentenceBuilder');
@@ -860,6 +1203,7 @@ it('does not turn an unresolved native Events seed into a manual workflow on Sav
         edits: { 'saved:offline-watch': { kind: 'pluginEvent', value: null } } })));
     await act(async () => { expect(await hook.getCurrent().save()).toEqual({ status: 'refused', reason: 'invalid_workflow' }); });
     expect(home.creates).toEqual([]);
+    expect(hook.getCurrent().failed).toBe(t('workflows.triggers.card.incomplete'));
     // Deliberately removing the unfinished trigger is how this draft becomes manual.
     await act(async () => hook.getCurrent().triggers.updateIncomplete(() => ({ pending: [], edits: {} })));
     await act(async () => { expect(await hook.getCurrent().save()).toEqual({ status: 'applied' }); });

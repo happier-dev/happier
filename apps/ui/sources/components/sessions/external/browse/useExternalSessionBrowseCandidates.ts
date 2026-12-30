@@ -79,6 +79,11 @@ const CANDIDATES_PAGE_LIMIT = 50;
  */
 type CandidateApplyMode = 'replace' | 'append' | 'merge' | 'republish';
 type CandidateSearchMode = 'fast' | 'full';
+
+const UNCONFIRMED_FAST_MATCH = Symbol('unconfirmedFastMatch');
+type CandidateListingRow = ExternalSessionBrowseCandidate & Readonly<{
+    [UNCONFIRMED_FAST_MATCH]?: true;
+}>;
 type CandidateContinuation = Readonly<{
     cursor: string;
     searchMode?: CandidateSearchMode;
@@ -102,9 +107,9 @@ function mergeCandidateDetails(
 }
 
 function mergeExternalSessionBrowseCandidate(
-    current: ExternalSessionBrowseCandidate,
-    next: ExternalSessionBrowseCandidate,
-): ExternalSessionBrowseCandidate {
+    current: CandidateListingRow,
+    next: CandidateListingRow,
+): CandidateListingRow {
     return {
         remoteSessionId: current.remoteSessionId,
         candidateKey: next.candidateKey ?? current.candidateKey,
@@ -124,14 +129,17 @@ function mergeExternalSessionBrowseCandidate(
         imported: next.imported ?? current.imported,
         materializedThrough: next.materializedThrough ?? current.materializedThrough,
         match: next.match ?? current.match,
+        ...(current[UNCONFIRMED_FAST_MATCH] && next[UNCONFIRMED_FAST_MATCH]
+            ? { [UNCONFIRMED_FAST_MATCH]: true }
+            : {}),
     };
 }
 
 function mergeExternalSessionBrowseCandidates(
-    current: readonly ExternalSessionBrowseCandidate[],
-    next: readonly ExternalSessionBrowseCandidate[],
-): readonly ExternalSessionBrowseCandidate[] {
-    const merged = new Map<string, ExternalSessionBrowseCandidate>();
+    current: readonly CandidateListingRow[],
+    next: readonly CandidateListingRow[],
+): readonly CandidateListingRow[] {
+    const merged = new Map<string, CandidateListingRow>();
     for (const candidate of current) {
         merged.set(readExternalSessionBrowseCandidateKey(candidate), candidate);
     }
@@ -149,9 +157,9 @@ function mergeExternalSessionBrowseCandidates(
  * refreshed title still wins; unserved rows follow, still reachable.
  */
 function republishExternalSessionBrowseCandidates(
-    current: readonly ExternalSessionBrowseCandidate[],
-    next: readonly ExternalSessionBrowseCandidate[],
-): readonly ExternalSessionBrowseCandidate[] {
+    current: readonly CandidateListingRow[],
+    next: readonly CandidateListingRow[],
+): readonly CandidateListingRow[] {
     const currentByKey = new Map(current.map((candidate) => [
         readExternalSessionBrowseCandidateKey(candidate),
         candidate,
@@ -172,6 +180,11 @@ function republishExternalSessionBrowseCandidates(
         )),
     ];
 }
+
+const EMPTY_CANDIDATE_LISTING: Readonly<{
+    candidates: readonly CandidateListingRow[];
+    pageSearchIncomplete: boolean;
+}> = { candidates: [], pageSearchIncomplete: false };
 
 export function useExternalSessionBrowseCandidates(params: Readonly<{
     machineId: string | null;
@@ -237,12 +250,11 @@ export function useExternalSessionBrowseCandidates(params: Readonly<{
     }
     const scopedSource = scopedSourceRef.current.source;
 
-    const [candidates, setCandidates] = React.useState<readonly ExternalSessionBrowseCandidate[]>([]);
+    const [{ candidates, pageSearchIncomplete }, setCandidateListing] = React.useState(EMPTY_CANDIDATE_LISTING);
     const [nextPage, setNextPage] = React.useState<CandidateContinuation | null>(null);
     const [loading, setLoading] = React.useState(false);
     const [loadingMore, setLoadingMore] = React.useState(false);
     const [searchAugmenting, setSearchAugmenting] = React.useState(false);
-    const [searchIncomplete, setSearchIncomplete] = React.useState(false);
     const [annotationsIncomplete, setAnnotationsIncomplete] = React.useState(false);
     const [autoLinkPolicyScope, setAutoLinkPolicyScope] =
         React.useState<ExternalSessionBrowseAutoLinkPolicyScope | null>(null);
@@ -348,12 +360,11 @@ export function useExternalSessionBrowseCandidates(params: Readonly<{
                     scopeKey: currentScopeKey,
                     continuations: new Set<string>(),
                 };
-                setCandidates([]);
+                setCandidateListing(EMPTY_CANDIDATE_LISTING);
                 setNextPage(null);
                 setLoading(false);
                 setLoadingMore(false);
                 setSearchAugmenting(false);
-                setSearchIncomplete(false);
                 setAnnotationsIncomplete(false);
                 setAutoLinkPolicyScope(null);
                 setError(null);
@@ -370,13 +381,12 @@ export function useExternalSessionBrowseCandidates(params: Readonly<{
                 // their presentation here so every consumer loses the old authority at once.
                 loadedScopeKeyRef.current = null;
                 setLoadedScopeKey(null);
-                setCandidates([]);
+                setCandidateListing(EMPTY_CANDIDATE_LISTING);
                 setNextPage(null);
                 setCandidatesAuthoritative(false);
                 setCandidateDeleteSupported(false);
                 setAutoLinkPolicyScope(null);
                 setAnnotationsIncomplete(false);
-                setSearchIncomplete(false);
                 setError(null);
                 setLoading(false);
                 setLoadingMore(false);
@@ -391,7 +401,7 @@ export function useExternalSessionBrowseCandidates(params: Readonly<{
                 // Another Agent, source or machine: its rows are not this listing's, even while
                 // this one is still building its index or answers with nothing yet.
                 candidatesListingKeyRef.current = currentListingKey;
-                setCandidates([]);
+                setCandidateListing(EMPTY_CANDIDATE_LISTING);
                 setNextPage(null);
                 setAnnotationsIncomplete(false);
             }
@@ -421,7 +431,6 @@ export function useExternalSessionBrowseCandidates(params: Readonly<{
             setLoading(true);
             setLoadingMore(false);
             setSearchAugmenting(false);
-            setSearchIncomplete(false);
             setError(null);
         }
 
@@ -469,10 +478,13 @@ export function useExternalSessionBrowseCandidates(params: Readonly<{
                 }
                 if (!append) setCandidateDeleteSupported(false);
                 if (!append) setAutoLinkPolicyScope(null);
-                setError(resolveExternalSessionBrowseRpcErrorMessage(result.errorCode, 'list', { agentName: agentNameRef.current }));
+                setError(resolveExternalSessionBrowseRpcErrorMessage(result.errorCode, 'list', {
+                    agentName: agentNameRef.current,
+                    agentError: result.error,
+                }));
                 if (!append) {
                     if (!preserveExistingCandidatesOnFailure) {
-                        setCandidates([]);
+                        setCandidateListing(EMPTY_CANDIDATE_LISTING);
                         setAnnotationsIncomplete(false);
                     }
                     setNextPage(null);
@@ -480,7 +492,9 @@ export function useExternalSessionBrowseCandidates(params: Readonly<{
                 return false;
             }
 
-            const nextItems = result.candidates.map((candidate) => ({
+            const pageSearchIncomplete = result.searchIncomplete === true;
+            const unconfirmedFastMatch = searchMode === 'fast' && pageSearchIncomplete;
+            const nextItems = result.candidates.map((candidate): CandidateListingRow => ({
                 remoteSessionId: candidate.remoteSessionId,
                 candidateKey: candidate.candidateKey,
                 title: candidate.title,
@@ -499,7 +513,8 @@ export function useExternalSessionBrowseCandidates(params: Readonly<{
                 imported: candidate.imported,
                 materializedThrough: candidate.materializedThrough,
                 match: candidate.match,
-            })) satisfies readonly ExternalSessionBrowseCandidate[];
+                ...(unconfirmedFastMatch ? { [UNCONFIRMED_FAST_MATCH]: true } : {}),
+            }));
 
             loadedScopeKeyRef.current = currentScopeKey;
             setLoadedScopeKey(currentScopeKey);
@@ -516,16 +531,20 @@ export function useExternalSessionBrowseCandidates(params: Readonly<{
             if (mode !== 'append') {
                 setAutoLinkPolicyScope(result.autoLinkPolicyScopeV1 ?? null);
             }
-            setCandidates((current) => retainKeyedRows(
-                current,
-                mode === 'replace'
-                    ? mergeExternalSessionBrowseCandidates([], nextItems)
-                    : mode === 'republish'
-                        ? republishExternalSessionBrowseCandidates(current, nextItems)
-                        : mergeExternalSessionBrowseCandidates(current, nextItems),
-                readExternalSessionBrowseCandidateKey,
-            ));
-            setSearchIncomplete(result.searchIncomplete === true);
+            setCandidateListing((current) => {
+                const nextCandidates = retainKeyedRows(
+                    current.candidates,
+                    mode === 'replace'
+                        ? mergeExternalSessionBrowseCandidates([], nextItems)
+                        : mode === 'republish'
+                            ? republishExternalSessionBrowseCandidates(current.candidates, nextItems)
+                            : mergeExternalSessionBrowseCandidates(current.candidates, nextItems),
+                    readExternalSessionBrowseCandidateKey,
+                );
+                return nextCandidates === current.candidates && pageSearchIncomplete === current.pageSearchIncomplete
+                    ? current
+                    : { candidates: nextCandidates, pageSearchIncomplete };
+            });
             setAnnotationsIncomplete((current) => mode === 'replace' || mode === 'republish'
                 ? result.annotationsIncomplete === true
                 : current || result.annotationsIncomplete === true);
@@ -667,7 +686,7 @@ export function useExternalSessionBrowseCandidates(params: Readonly<{
             setError(resolveExternalSessionBrowseThrownErrorMessage(loadError, 'list'));
             if (!append) {
                 if (!preserveExistingCandidatesOnFailure) {
-                    setCandidates([]);
+                    setCandidateListing(EMPTY_CANDIDATE_LISTING);
                     setAnnotationsIncomplete(false);
                 }
                 setNextPage(null);
@@ -707,6 +726,12 @@ export function useExternalSessionBrowseCandidates(params: Readonly<{
     }, [loadCandidates]);
 
     const scopeMatches = loadedScopeKey === currentScopeKey;
+    const visibleCandidates: readonly ExternalSessionBrowseCandidate[] = scopeMatches ? candidates : [];
+    // A full page can report complete coverage while earlier fast hits are still visible.
+    const searchIncomplete = React.useMemo(() => scopeMatches && (
+        pageSearchIncomplete
+        || (effectiveSearchTerm.length > 0 && candidates.some(candidate => candidate[UNCONFIRMED_FAST_MATCH] === true))
+    ), [scopeMatches, pageSearchIncomplete, effectiveSearchTerm, candidates]);
     const paginationRequestKey = scopeMatches && nextPage !== null
         ? `${currentScopeKey}\u0000${readCandidateContinuationKey(nextPage)}`
         : null;
@@ -717,16 +742,16 @@ export function useExternalSessionBrowseCandidates(params: Readonly<{
      * so the user can retry it.
      */
     const removeCandidate = React.useCallback((candidateKey: string) => {
-        setCandidates((current) => {
-            const next = current.filter(
+        setCandidateListing((current) => {
+            const next = current.candidates.filter(
                 (candidate) => readExternalSessionBrowseCandidateKey(candidate) !== candidateKey,
             );
-            return next.length === current.length ? current : next;
+            return next.length === current.candidates.length ? current : { ...current, candidates: next };
         });
     }, []);
 
     return {
-        candidates: scopeMatches ? candidates : [],
+        candidates: visibleCandidates,
         candidatesAuthoritative: scopeMatches && candidatesAuthoritative && (!accountLifetime || accountLifetime.isCurrent()),
         candidateDeleteSupported: scopeMatches && candidateDeleteSupported && (!accountLifetime || accountLifetime.isCurrent()),
         /**
@@ -742,7 +767,7 @@ export function useExternalSessionBrowseCandidates(params: Readonly<{
         loading: loading || (enabled && !scopeMatches),
         loadingMore,
         searchAugmenting: scopeMatches ? searchAugmenting : false,
-        searchIncomplete: scopeMatches ? searchIncomplete : false,
+        searchIncomplete,
         annotationsIncomplete: scopeMatches ? annotationsIncomplete : false,
         autoLinkPolicyScope: scopeMatches ? autoLinkPolicyScope : null,
         error: scopeMatches ? error : null,

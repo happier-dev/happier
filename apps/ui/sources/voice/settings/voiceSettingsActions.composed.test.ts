@@ -6,6 +6,8 @@ import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/
 import { SETTINGS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
 import { AccountSettingsStoredContentEnvelopeSchema } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
 import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
+import { refreshSavedSecretCatalog } from '@/sync/engine/settings/savedSecretCatalogEngine';
+import { getSavedSecretCatalogSnapshot } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import type { SpeechOptions } from 'expo-speech';
 import { createVoiceSpeechOutputBoundary } from '@/dev/testkit/harness/voiceSpeechOutputBoundary';
 import * as backgroundTasks from '@/utils/system/fireAndForget';
@@ -42,8 +44,12 @@ describe('Voice declarations through the default Settings Action and Account per
             encryptedValue: { _isSecretValue: true, value: 'synthetic-upgrade-value' }, createdAt: 1, updatedAt: 1 }] };
         const account = await createVoiceSettingsAccountTestHarness(settingsParse(rawSettings), { mode, rawSettings });
         onTestFinished(account.dispose);
-        expect(account.persistedRawSettings.secrets).toBeUndefined();
-        expect(account.resources).toMatchObject([{ entry: { name: 'Previous account key', materialStatus: 'ready' } }]);
+        const persistedSettings = account.persistedRawSettings;
+        if (persistedSettings === null) throw new Error('Expected persisted Account settings after migration');
+        expect(persistedSettings.secrets).toBeUndefined();
+        expect(account.resources).toMatchObject([{ entry: { name: mode === 'plain' ? 'Previous account key' : null, materialStatus: 'ready' } }]);
+        await refreshSavedSecretCatalog(account.scope, { includeMaterial: false });
+        expect(getSavedSecretCatalogSnapshot(account.scope)?.data).toMatchObject([{ name: 'Previous account key', materialStatus: 'ready' }]);
     });
 
     it('keeps an unacknowledged hosted mode out of Account settings even with agent approval waived', async () => {
@@ -154,7 +160,7 @@ describe('Voice declarations through the default Settings Action and Account per
         expect(providerPreflight).toHaveBeenCalledTimes(1);
     });
 
-    it('keeps the reply language live in both directions and binds every writable Voice declaration', async () => {
+    it('keeps the reply language live in both directions and binds every writable Account Voice declaration', async () => {
         const account = await createVoiceSettingsAccountTestHarness(settingsParse({
             voice: { providerId: 'local_conversation' },
             actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { 'settings.set': ['agent'] } },
@@ -193,7 +199,7 @@ describe('Voice declarations through the default Settings Action and Account per
             if (!listed.ok) throw new Error('Missing Voice descriptors');
             const { items } = SettingsDeclarationActionOutputSchemasV1['settings.list'].parse(listed.result);
             for (const ref of pages.filter(page => page.pageId === pageId).flatMap(page => Object.values(page.settings))) {
-                if (ref.storage?.access !== 'read_write') continue;
+                if (ref.storage?.access !== 'read_write' || ref.storage.scope !== 'account') continue;
                 expect(items.find(item => item.anchor === ref.anchor), ref.anchor)
                     .toMatchObject({ readable: true, writable: true });
             }
@@ -286,13 +292,29 @@ describe('Voice declarations through the default Settings Action and Account per
         const account = await createVoiceSettingsAccountTestHarness(settingsParse({ voice: { providerId: 'local_conversation' } }));
         onTestFinished(account.dispose);
         const request = account.request.getMockImplementation()!;
-        account.request.mockImplementation(async (input, init) => new URL(String(input)).pathname === '/v2/sessions/lookup-by-tags'
-            ? Response.json({ sessions: [] }) : request(input, init));
-        const result = await createDefaultActionExecutor().execute('settings.invoke', { anchor: 'voicePrivacy.voiceHistory' }, {
+        const activeSessions = createDeferred<Response>();
+        const emptyPage = () => Response.json({ sessions: [], nextCursor: null, hasNext: false });
+        account.request.mockImplementation(async (input, init) => {
+            const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
+            if (path === '/v2/sessions') return activeSessions.promise;
+            if (path === '/v2/sessions/archived') return emptyPage();
+            return request(input, init);
+        });
+        const { getDefaultVoiceHistoryConsumer } = await import('@/voice/history/defaultVoiceHistoryConsumer');
+        const executor = createDefaultActionExecutor();
+        const inspect = () => executor.execute('settings.invoke', { anchor: 'voicePrivacy.voiceHistory' }, {
             surface: 'ui', authority: 'present_user', serverId: account.scope.serverId, expectedAccountId: account.scope.accountId,
             presentUserConfirmation: { actionId: 'settings.invoke' },
         });
-        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'completed', value: { rows: [] } } });
+        try {
+            await expect(inspect()).resolves.toMatchObject({
+                ok: true, result: { status: 'unavailable', reason: 'voice_history_loading' },
+            });
+        } finally {
+            activeSessions.resolve(emptyPage());
+        }
+        await vi.waitFor(() => expect(getDefaultVoiceHistoryConsumer().getReadState()).toBe('ready'));
+        await expect(inspect()).resolves.toMatchObject({ ok: true, result: { status: 'completed', value: { rows: [] } } });
         expect(account.writes).toHaveLength(0);
     });
 

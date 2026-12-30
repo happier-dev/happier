@@ -4,7 +4,7 @@ import type { AgentState } from '@happier-dev/session-core/state';
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { resolveAgentRequestKind } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
-import { readAccountNameFromLegacyProfileV1, resolveAccountDisplayLabelV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
+import { isSessionProcessLost } from '@/sync/domains/session/control/sessionStopHold';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { readSessionFullPublicationUpdatedAt } from '../sessionRuntimeObservation';
@@ -56,9 +56,6 @@ function readPermissionRelationship(session: Omit<Session, 'presence'>): Pending
 }
 
 export function readPendingRequestFactsFromSession(session: Omit<Session, 'presence'>): PendingRequestFacts {
-    const permissionOwnerLabel = session.ownerProfile ? resolveAccountDisplayLabelV1({
-        name: readAccountNameFromLegacyProfileV1(session.ownerProfile), username: session.ownerProfile.username,
-    }) : null;
     return {
         sessionId: session.id,
         active: session.active === true,
@@ -68,7 +65,6 @@ export function readPendingRequestFactsFromSession(session: Omit<Session, 'prese
         latestTurnStatus: session.latestTurnStatus ?? null,
         agentState: session.agentState ?? null,
         permissionRelationship: readPermissionRelationship(session),
-        ...(permissionOwnerLabel ? { permissionOwnerLabel } : {}),
         requestCoverage: readSessionRequestCoverage(session),
         actionConfirmations: readSharedMetadataActionConfirmationState(session.metadata, session.metadataLayoutVersion),
         presentationCompletedRequests: readSessionPresentationCompletedRequests(session),
@@ -146,11 +142,11 @@ export function listPendingPermissionRequestsFromSession(session: Session, messa
 }
 
 /**
- * Permission requests a Session still holds while its computer is away. The Session reads as inactive then, which
- * takes its requests off every list that can answer them; they return with the computer.
+ * The Session these lists read while its computer is away. It reads as inactive then, which drops its requests, though
+ * nothing ended them and they can still be answered (`deriveTranscriptInteractionFromSession`). A lost process did end them.
  */
-export function listPermissionRequestsHeldByAwayMachine(session: Session): SessionPendingRequest[] {
-    return listPendingPermissionRequestsFromSession({ ...session, active: true });
+export function withRequestsHeldByAwayMachine<T extends Parameters<typeof isSessionProcessLost>[0] | null>(session: T, machineAway: boolean): T {
+    return machineAway && session?.active === false && !isSessionProcessLost(session) ? { ...session, active: true } : session;
 }
 
 export function listPendingUserActionRequestsFromSession(session: Session, messages?: ReadonlyArray<Message>): SessionPendingRequest[] {
@@ -158,10 +154,17 @@ export function listPendingUserActionRequestsFromSession(session: Session, messa
     return listPendingUserActionRequests(facts, messages, shouldReadTranscriptForPendingRequestList(facts) ? readTranscriptRequestStates(session, messages) : undefined);
 }
 
-export function listPendingRequestListsFromSession(session: Session, messages?: ReadonlyArray<Message>): SessionPendingRequestLists {
+export function listPendingRequestListsFromSession(
+    session: Session,
+    messages?: ReadonlyArray<Message>,
+    readScopedTranscript?: () => StoredSessionMessagesForRequestStates | null,
+): SessionPendingRequestLists {
     const facts = readPendingRequestFactsFromSession(session);
     const readTranscript = shouldReadTranscriptForPendingRequestList(facts);
-    return listPendingRequestLists(facts, messages, readTranscript ? readTranscriptRequestStates(session, messages) : undefined);
+    const states = readTranscript && !messages && readScopedTranscript
+        ? readStoredTranscriptRequestStatesCache(readScopedTranscript(), session)
+        : readTranscript ? readTranscriptRequestStates(session, messages) : undefined;
+    return listPendingRequestLists(facts, messages, states);
 }
 
 /** Pending prompts published in the owning Session by an exact Execution Run. */
@@ -256,7 +259,6 @@ export function buildPendingSessionRequestsSourceSignature(session: Session): st
         presentationCompletedRequests: readSessionPresentationCompletedRequests(session),
         agentStateRequests: session.agentState?.requests ?? null,
         permissionRelationship: readPermissionRelationship(session),
-        ownerProfile: session.ownerProfile ?? null,
         sharedActionRequests: sharedActionState?.requests ?? null,
         pendingPermissionRequestCount: buildProjectedPendingRequestCountSignature(session.pendingPermissionRequestCount),
         pendingRequestObservedAt: readProjectedPendingRequestObservedAt(session),

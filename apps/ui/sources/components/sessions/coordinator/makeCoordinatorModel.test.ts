@@ -5,12 +5,18 @@ import type { SessionCoordinatorEffectV1 } from '@happier-dev/protocol/sessions/
 import { normalizeSessionAccessProjection } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 
 import {
-    buildMakeCoordinatorDraft,
+    buildMakeCoordinatorDraft as buildDraft,
+    resolveMakeCoordinatorProject,
     buildMakeCoordinatorEnableInput,
     applyMakeCoordinatorEffectsToDraft,
     describeMakeCoordinatorOverlap,
     readMakeCoordinatorOutcome,
 } from './makeCoordinatorModel';
+
+function buildMakeCoordinatorDraft(input: Omit<Parameters<typeof buildDraft>[0], 'projectSelection' | 'managedDefaults'>
+    & Parameters<typeof resolveMakeCoordinatorProject>[0] & { settings: Record<string, string | boolean> }) {
+    return buildDraft({ ...input, projectSelection: resolveMakeCoordinatorProject(input), managedDefaults: { memberDefaults: { settings: input.settings } } });
+}
 
 const SERVER = 'home-1';
 const PROJECT = { serverId: SERVER, projectKey: 'payments' };

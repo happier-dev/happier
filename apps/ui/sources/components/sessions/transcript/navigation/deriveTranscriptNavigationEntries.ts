@@ -1,3 +1,4 @@
+import { placeTranscriptPermissionProjections } from '@happier-dev/session-core/messages';
 import {
     resolveSessionMessagePinRowIdentityKey,
 } from "@happier-dev/session-core/pins";
@@ -590,7 +591,16 @@ export function deriveTranscriptNavigationEntries(params: DeriveTranscriptNaviga
             loadedMessages,
             params.remoteMessages.map(normalizeLoadedMessage),
         ).sort(compareLoadedMessage);
-    const userTurns = deriveLoadedUserTurns(sessionId, turnRows, indexSettledDurationsByPromptSeq(params.turnEnds));
+    // The sequence sort puts AgentState-only requests at the end. Restore the transcript's
+    // permission placement after merging, so a prompt from either source can anchor the request.
+    const permissionProjections = turnRows.filter((row) => row.unsequencedPermissionProjection);
+    const orderedTurnRows = permissionProjections.length === 0 ? turnRows : placeTranscriptPermissionProjections(
+        turnRows.filter((row) => !row.unsequencedPermissionProjection),
+        permissionProjections,
+        ({ seq, createdAtMs }) => ({ seq, createdAt: createdAtMs }),
+        (projection, row) => compareContextSegments(projection.contextSegment, row.contextSegment),
+    );
+    const userTurns = deriveLoadedUserTurns(sessionId, orderedTurnRows, indexSettledDurationsByPromptSeq(params.turnEnds));
     const ownUserTurns: UserTurnDraft[] = [];
     const entries: NavigationEntryWithOrder[] = [];
     const userPinBySeq = indexUserPinsBySeq(pins);
@@ -668,6 +678,8 @@ function transcriptNavigationTurnFactsMatch(
     if (!a || !b) return false;
     return a.toolCount === b.toolCount
         && a.failedCount === b.failedCount
+        && a.questionCount === b.questionCount
+        && a.hasPendingQuestion === b.hasPendingQuestion
         && a.running === b.running
         && a.lastToolFailed === b.lastToolFailed
         && a.endedAtMs === b.endedAtMs

@@ -194,6 +194,44 @@ describe('stack editor catalog source', () => {
             expect(catalog.revision(surface === 'coding' ? 'voice' : 'coding')).toBe(4);
         } finally { await hook.unmount(); }
     });
+    it.each(['coding', 'voice'] as const)('leaves the %s stack intact and quiet after declining an edit', async surface => {
+        const entry = { id: 'reviewed-entry', ref: { kind: 'doc' as const, artifactId: 'reviewed-prompt' },
+            enabled: true, placement: 'system_append' as const };
+        const record: PromptLibraryRecordV1 = { key: surface, value: { v: 1, scope: { kind: surface }, entries: [entry] } };
+        const catalog = createPromptLibraryCatalogBoundary({ records: [record], revision: 4, settingsVersion: 7 });
+        const fixture = await createPlainArtifactHomeFixture(`https://stack-${surface}-declined-edit.test`, { handleRequest: async (path, init) => {
+            if (path === '/v2/account/settings') return Response.json({ version: 7, content: { t: 'plain', v: {
+                actionsSettingsV1: { v: 1, actions: { 'prompts.stack.update': { approvalRequiredSurfaces: ['ui'] } } },
+            } } });
+            return catalog.handle(path, init);
+        } });
+        onTestFinished(fixture.dispose);
+        await fixture.hydrateAccountSettings();
+        await loadSyncSingletonForTests();
+        const capturedScope = storage.getState().settingsScope;
+        if (!capturedScope) throw new Error('Missing admitted stack Account');
+        storage.setState({ isDataReady: true });
+        applyPromptLibraryCatalogSnapshot(capturedScope, { catalog: { status: 'ready', rows: [{ revision: 4, record }],
+            tombstones: [], diagnostics: [] }, rawSettings: {}, sourceSettingsVersion: 7 }, true);
+        vi.useFakeTimers();
+        const screen = await renderScreen(<PromptStackEditorScreen surface={surface} title="Context" />);
+        await flushHookEffects({ cycles: 1, runOnlyPendingTimers: true });
+        vi.useRealTimers();
+
+        const switchControl = () => screen.findHostByTestId('promptStack.entry.reviewed-entry.enabled');
+        expect(switchControl()?.props.value).toBe(true);
+        expect(Boolean(switchControl()?.props.disabled)).toBe(false);
+        const confirmation = holdNativeConfirmation();
+        await act(async () => { switchControl()!.props.onValueChange(false); });
+        await vi.waitFor(() => expect(confirmation.presented).toHaveLength(1));
+        await act(async () => { confirmation.settle(false); });
+        expect(screen.findByTestId('promptStack.updateFailed')).toBeNull();
+        expect(switchControl()?.props.value).toBe(true);
+        expect(catalog.revision(surface)).toBe(4);
+        expect(catalog.read(surface).value).toEqual(record.value);
+        await screen.unmount();
+    });
+
     it('retains the row identity and shows a catalog-only replacement without a preference rewrite', async () => {
         storage.setState({ isDataReady: true });
         storage.getState().applyArtifacts(['doc-1', 'doc-2'].map(id => ({ id, title: id, headerVersion: 1, bodyVersion: 1,

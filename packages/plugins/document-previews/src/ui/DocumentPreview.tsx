@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState, type ComponentType } from 'react';
+import { useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
 import { Image } from 'react-native';
-import { HARD_OPENABLE_CONTENT_MAX_BYTES_V1, type OpenableContentRef, type RenderContext } from '@happier-dev/plugin-sdk/ui';
+import { HARD_OPENABLE_CONTENT_MAX_BYTES_V1, OpenableContentRefV1Schema, type RenderContext } from '@happier-dev/plugin-sdk/ui';
 import {
     Button, EmptyState, ErrorState, LoadingState, PassiveDocument, ScrollArea, Stack, Tabs, Text, defineUiSurface, formatHappierDataBytes,
-    usePluginTranslation, useSurfaceContext,
+    usePluginTranslation, useSurfaceContext, type PassiveDocumentProps,
 } from '@happier-dev/plugin-ui';
 import {
     readDocumentPreview, type DocumentFormat, type PreparePreview, type Preview,
@@ -20,15 +20,11 @@ const failure = {
     tooLarge: { title: 'tooLarge', description: 'handoff' },
 } as const;
 
-function openableHandle(input: RenderContext['launchInput']): string | undefined {
-    if (input === null || typeof input !== 'object' || !('kind' in input) || !('handle' in input)) return;
-    if (input.kind === 'workspaceFile' && typeof input.handle === 'string') return input.handle;
-}
-
-function SelectedPage({ preview, part, signal }: Readonly<{
+function SelectedPage({ preview, part, signal, DocumentPage }: Readonly<{
     preview: Preview;
     part: PreviewPart;
     signal: AbortSignal;
+    DocumentPage: ComponentType<PassiveDocumentProps>;
 }>) {
     const copy = useDocumentPreviewCopy();
     const [page, setPage] = useState<PreviewPage>();
@@ -48,7 +44,11 @@ function SelectedPage({ preview, part, signal }: Readonly<{
     if (page === undefined) return <LoadingState title={copy('opening')} />;
     const label = previewPartLabel(copy, part.label);
     if (page.kind === 'document') {
-        return <PassiveDocument testID="document-preview-page" title={label} bundle={page.bundle} />;
+        const document = <DocumentPage testID="document-preview-page" title={label} bundle={page.bundle} />;
+        return page.resultsMissing ? <>
+            <Text tone="secondary" value={copy('resultsMissing')} testID="document-preview-results-missing" />
+            {document}
+        </> : document;
     }
     if (page.kind === 'image') {
         return <Image source={{ uri: page.uri }} resizeMode="contain" accessibilityLabel={label}
@@ -71,10 +71,11 @@ type ArchiveContents = ComponentType<Readonly<{
     onSelect(id: string): void;
 }>>;
 
-function PreviewContents({ preview, format, ArchiveContents, signal }: Readonly<{
+export function DocumentPreviewContents({ preview, format, ArchiveContents, DocumentPage = PassiveDocument, signal }: Readonly<{
     preview: Preview;
     format: DocumentFormat;
     ArchiveContents?: ArchiveContents;
+    DocumentPage?: ComponentType<PassiveDocumentProps>;
     signal: AbortSignal;
 }>) {
     const copy = useDocumentPreviewCopy();
@@ -84,7 +85,7 @@ function PreviewContents({ preview, format, ArchiveContents, signal }: Readonly<
         return <EmptyState title={title} />;
     }
     const part = preview.parts.find(candidate => candidate.id === selected);
-    const page = part ? <SelectedPage key={part.id} preview={preview} part={part} signal={signal} /> : null;
+    const page = part ? <SelectedPage key={part.id} preview={preview} part={part} signal={signal} DocumentPage={DocumentPage} /> : null;
     if (ArchiveContents) return <Stack gap="small">
         <ArchiveContents parts={preview.parts} selected={selected} onSelect={setSelected} />
         {page}
@@ -92,7 +93,7 @@ function PreviewContents({ preview, format, ArchiveContents, signal }: Readonly<
     if (format === 'docx' || selected === null) return page;
     const label = copy(format === 'xlsx' ? 'sheets' : format === 'pptx' ? 'slides' : 'chapters');
     return <Tabs value={selected} onValueChange={setSelected} ariaLabel={label} sharedPanel={page}
-        testID="document-preview-parts">
+        layout={DocumentPage === PassiveDocument ? undefined : "fill"} testID="document-preview-parts">
         {preview.parts.map(item => <Tabs.Item key={item.id} value={item.id} title={previewPartLabel(copy, item.label)} />)}
     </Tabs>;
 }
@@ -103,19 +104,22 @@ function DocumentPreview({
     const copy = useDocumentPreviewCopy();
     const translate = usePluginTranslation();
     const { locale } = useSurfaceContext();
-    const handle = openableHandle(context.launchInput);
+    const ref = useMemo(() => {
+        const launch = context.launchInput;
+        const input = launch && typeof launch === 'object' && 'ref' in launch ? launch.ref : launch;
+        return OpenableContentRefV1Schema.safeParse(input).data;
+    }, [context.launchInput]);
     const { hostApi, signal } = context;
     const [attempt, setAttempt] = useState(0);
     const [state, setState] = useState<OpenState>({ status: 'loading' });
     const running = useRef<AbortController | null>(null);
     useEffect(() => {
-        if (handle === undefined || signal.aborted) return;
+        if (ref === undefined || signal.aborted) return;
         const controller = new AbortController();
         const cancel = () => controller.abort();
         running.current = controller;
         setState({ status: 'loading' });
         signal.addEventListener('abort', cancel, { once: true });
-        const ref: OpenableContentRef = { kind: 'workspaceFile', handle };
         void readDocumentPreview(hostApi, ref, prepare, controller.signal).then(result => {
             if (!controller.signal.aborted) setState(result);
         });
@@ -124,11 +128,11 @@ function DocumentPreview({
             signal.removeEventListener('abort', cancel);
             cancel();
         };
-    }, [attempt, handle, hostApi, prepare, signal]);
-    if (handle === undefined) return <EmptyState title={copy('chooseFile')} />;
+    }, [attempt, ref, hostApi, prepare, signal]);
+    if (ref === undefined) return <EmptyState title={copy('chooseFile')} />;
     if (state.status === 'ready') {
         return <ScrollArea testID="document-preview">
-            <PreviewContents preview={state.preview} format={format} ArchiveContents={ArchiveContents} signal={signal} />
+            <DocumentPreviewContents preview={state.preview} format={format} ArchiveContents={ArchiveContents} signal={signal} />
         </ScrollArea>;
     }
     if (state.status === 'loading') {
@@ -152,6 +156,6 @@ function DocumentPreview({
 }
 
 export function defineDocumentPreviewSurface(format: DocumentFormat, prepare: PreparePreview, ArchiveContents?: ArchiveContents) {
-    return defineUiSurface(context => <DocumentPreview key={openableHandle(context.launchInput)}
+    return defineUiSurface(context => <DocumentPreview key={JSON.stringify(context.launchInput)}
         context={context} format={format} prepare={prepare} ArchiveContents={ArchiveContents} />);
 }

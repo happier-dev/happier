@@ -9,7 +9,11 @@ import { createAuthenticationHttpStatusError } from '@/api/client/httpStatusErro
 import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { createSessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
-import { prepareSessionEventMessageViaPort } from '../../transcript/sendMessages';
+import { publishRuntimeSessionEvent } from '@/agent/runtime/session/transcripts/publishRuntimeSessionEvent';
+import type { TranscriptRawAgentEventV1 } from '@happier-dev/protocol';
+import { prepareCommittedAgentMessageViaPort } from '../../transcript/commitMessages';
+import { prepareSessionEventMessageViaPort, type SessionClientTranscriptSendPort } from '../../transcript/sendMessages';
+import { buildOutboundSessionMessagePayload } from '../outboundSessionMessagePayload';
 import { SESSION_CAPABILITY_NOTICE_SIDECAR_KEY } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { logger } from '@/ui/logger';
 import { withWebLatencyTrace } from '@/daemon/externalActions/webLatencyTrace';
@@ -31,7 +35,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 });
 
 const { configurationMock } = vi.hoisted(() => ({
-    configurationMock: { activeServerDir: '', apiServerUrl: 'https://api.test.invalid', organizationPolicy: { status: 'absent' } },
+    configurationMock: { activeServerDir: '', apiServerUrl: 'https://api.test.invalid', readHomeClientCertificateForUrl: () => undefined, organizationPolicy: { status: 'absent' } },
 }));
 
 vi.mock('@/configuration', () => ({ configuration: configurationMock }));
@@ -212,44 +216,98 @@ describe('runtime session client durable mutation outbox', () => {
                     provenance: { kind: 'non_dependent', source: 'background' } }));
                 expect(result).toMatchObject({ persisted: true, delivered: true });
                 expect(committed.size).toBe(index < 2 ? 1 : 2);
+                expect(prepared.localId).toMatch(/^capability-notice:[0-9a-f]{64}$/u);
             } finally {
                 await outbox.close();
             }
         }
     });
-    it('cancels only the selected delivery handle on close and preserves the same transcript for its successor', async () => {
+    it.each([
+        { name: 'direct notice', event: null },
+        { name: 'runtime configuration outcome', event: {
+            type: 'runtime-config-outcome', runtime: 'opencode-server', status: 'unsupported', message: 'Configuration unavailable.',
+        } },
+        { name: 'blocked draft', event: {
+            type: 'terminal-composer-draft-blocked', reason: 'idle_draft_guard', stateAtMs: 123, message: 'Clear the terminal draft.',
+        } },
+    ] satisfies Array<{ name: string; event: TranscriptRawAgentEventV1 | null }>)(
+        'keeps one encrypted $name when a successor retries after Home loses the answer', async ({ event }) => {
         const started = createDeferred();
         const lateAck = createDeferred<unknown>();
         const sessionId = 'selected-delivery-lifetime';
+        const port = {
+            sessionId,
+            socket: { connected: true, emit() {} },
+            outboundShapeLogger: { log() {} },
+            debug() {},
+            debugLargeJson() {},
+            getMetadataSnapshot: () => null,
+            buildOutboundSessionMessagePayload: content => buildOutboundSessionMessagePayload({
+                mode: 'e2ee', ctx: { encryptionKey: new Uint8Array(32).fill(7), encryptionVariant: 'legacy' },
+            }, content),
+            toolCallCanonicalNameByProviderAndId: new Map(),
+            permissionToolCallRawInputByProviderAndId: new Map(),
+            toolCallInputByProviderAndId: new Map(),
+        } satisfies SessionClientTranscriptSendPort;
+        const rows = new Map<string, unknown>();
+        function observe(input: unknown) {
+            const { localId, content } = input as { localId: string; content: unknown };
+            const didWrite = !rows.has(localId);
+            if (didWrite) rows.set(localId, content);
+            return { ok: true, status: 'observed', id: 'notice-row', seq: rows.size, localId, didWrite, ingestedAt: 200 };
+        }
         const first = createRuntimeSessionClientDurableMutationOutbox({ token: 'token', sessionId,
-            getSocket: () => ({ connected: true, emit: vi.fn(), emitWithAck: async () => {
-                started.resolve(); return await lateAck.promise;
+            getSocket: () => ({ connected: true, emit: vi.fn(), emitWithAck: async (_event: string, input: unknown) => {
+                observe(input);
+                started.resolve();
+                return await lateAck.promise;
             } }), requestReconnect: () => undefined });
         await first.setSessionSyncPendingInputServerContract(serverContract('session_sync_v2_pending_input_v1'));
-        let firstSettled = false;
-        const pending = first.enqueueTranscriptMessage(createTranscriptMessageAppendMutation({ sessionId,
-            localId: 'retained-transcript', content: 'sealed', createdAt: 100,
-            provenance: { kind: 'non_dependent', source: 'background' } }))
-            .then(result => { firstSettled = true; return result; });
-        await started.promise;
-        const successorAck = vi.fn(async (_event: string, payload: unknown) => ({ ok: true, status: 'observed',
-            id: 'committed', seq: 47, localId: (payload as { localId: string }).localId, didWrite: true, ingestedAt: 200 }));
-        const successor = createRuntimeSessionClientDurableMutationOutbox({ token: 'token', sessionId,
-            getSocket: () => ({ connected: true, emit: vi.fn(), emitWithAck: successorAck }), requestReconnect: () => undefined });
+        const enqueue = (
+            prepared: Pick<Awaited<ReturnType<typeof prepareCommittedAgentMessageViaPort>>, 'localId' | 'payload' | 'messageRole'>,
+            provenance: Parameters<typeof createTranscriptMessageAppendMutation>[0]['provenance'],
+        ) => first.enqueueTranscriptMessage(createTranscriptMessageAppendMutation({
+            sessionId, localId: prepared.localId, content: prepared.payload, messageRole: prepared.messageRole,
+            createdAt: 100, provenance,
+        }));
+        const stage = async () => {
+            if (event) {
+                expect(await publishRuntimeSessionEvent({ session: {
+                    sessionId,
+                    enqueueAgentMessageCommitted: async (provider, body, options) => enqueue(
+                        await prepareCommittedAgentMessageViaPort(port, provider, body, options), options.provenance,
+                    ),
+                }, agentId: 'claude', event })).toEqual({ status: 'custodied' });
+            } else {
+                const prepared = prepareSessionEventMessageViaPort(port, { type: 'message', message: 'A runtime notice' });
+                expect(await enqueue(prepared, { kind: 'non_dependent', source: 'background' }))
+                    .toMatchObject({ persisted: true, delivered: false });
+            }
+        };
+        const pending = stage();
+        const successorAck = vi.fn(async (_event: string, input: unknown) => observe(input));
+        let successor: ReturnType<typeof createRuntimeSessionClientDurableMutationOutbox> | undefined;
         try {
+            await Promise.race([started.promise, pending]);
+            expect(rows.size).toBe(1);
+            const row = rows.entries().next().value;
+            if (!row) throw new Error('Expected the encrypted notice at Home');
+            const [localId, content] = row;
+            expect(typeof content).toBe('string');
             await first.close();
-            await vi.waitFor(() => expect(firstSettled).toBe(true));
-            expect(await pending).toMatchObject({ persisted: true, delivered: false, localId: 'retained-transcript' });
+            await pending;
+            successor = createRuntimeSessionClientDurableMutationOutbox({ token: 'token', sessionId,
+                getSocket: () => ({ connected: true, emit: vi.fn(), emitWithAck: successorAck }), requestReconnect: () => undefined });
+            await successor.setSessionSyncPendingInputServerContract(serverContract('session_sync_v2_pending_input_v1'));
             await successor.flush('flush');
-            expect(successorAck).toHaveBeenCalledWith(SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1,
-                expect.objectContaining({ localId: 'retained-transcript' }));
-            lateAck.resolve({ ok: true, status: 'observed', id: 'stale', seq: 99,
-                localId: 'retained-transcript', didWrite: true, ingestedAt: 200 });
-            expect(await pending).toMatchObject({ delivered: false });
+            expect(successorAck).toHaveBeenCalledExactlyOnceWith(SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1,
+                expect.objectContaining({ localId, content, messageRole: 'event' }));
+            expect([...rows]).toEqual([[localId, content]]);
+            expect(localId).toMatch(/^session-notice:/);
         } finally {
             lateAck.resolve(null);
             await first.close();
-            await successor.close();
+            await successor?.close();
         }
     });
     beforeEach(async () => {

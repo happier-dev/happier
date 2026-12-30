@@ -139,16 +139,16 @@ export function createMachineAddSshTaskAction(runnerOverride?: SystemTaskRunner)
                 let passwordAnswered = false;
                 const finish = () => {
                     const snapshot = runner.getSnapshot(taskId);
-                    if (!submitted.savedHostId && submitted.password.trim() && !passwordAnswered
+                    if (!submitted.savedHostId && submitted.password && !passwordAnswered
                         && resolveRemoteSshBootstrapPrompt(snapshot)?.kind === 'ssh.password' && lifetime?.isCurrent()
                         && areAccountSettingsScopesEqual(storage.getState().settingsScope, scope)) {
                         passwordAnswered = true;
-                        void runner.respond(taskId, { password: submitted.password.trim() }).catch(() => { passwordAnswered = false; });
+                        void runner.respond(taskId, { password: submitted.password }).catch(() => { passwordAnswered = false; });
                     }
                     const result = snapshot?.result;
                     if (!result || settled) return;
                     release();
-                    if (!result.ok || !lifetime?.isCurrent() || expectedRevision === null
+                    if (!result.ok || !lifetime?.isCurrent()
                         || !areAccountSettingsScopesEqual(storage.getState().settingsScope, scope)) return;
                     const machineId = readMachineAddSshResultMachineId(result);
                     void persistRemoteHostAfterRemoteSshCompletion({ managementEnabled, secretMaterialEnabled,
@@ -157,7 +157,14 @@ export function createMachineAddSshTaskAction(runnerOverride?: SystemTaskRunner)
                         selectedSavedRemoteHostId: submitted.savedHostId ?? '__new__', newHostSentinelId: '__new__',
                         runContext: { selectedSavedRemoteHostId: submitted.savedHostId ?? '__new__', saveHost: true, saveSecretMaterial: false },
                         draft: submitted, privateKeyMaterialDraft: submitted.privateKeyMaterial ?? '', completion: { machineId, relayRuntimeUrl: null },
-                    }).catch(() => {});
+                    }).then(saved => {
+                        if (saved.ok || saved.reason === 'not_requested' || !lifetime.isCurrent()) return;
+                        updateMachineAddFlowDraft(draft => {
+                            const sshTask = draft.sshTask;
+                            if (sshTask?.taskId !== taskId || sshTask.sshSubmission !== submission) return draft;
+                            return { ...draft, sshTask: { ...sshTask, remoteHostSaveFailure: saved } };
+                        });
+                    });
                 };
                 unsubscribe = runner.subscribe(taskId, finish);
                 retirement = lifetime?.onRetire(() => {
@@ -269,7 +276,7 @@ export function createMachineAddSshTaskAction(runnerOverride?: SystemTaskRunner)
         }
         if (answer.kind === 'ssh.password') {
             return runWithForm(handle.sshSubmission, async form => {
-                const password = form.sshPassword.trim();
+                const password = form.sshPassword;
                 if (!password) return fail('ssh_password_required');
                 assertCurrent();
                 try { await handle.runner.respond(taskId, { password }); }

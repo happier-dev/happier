@@ -2,7 +2,7 @@ import { hasResourceAccessLevelV1, type ResourceContributedAccessLevelV1 } from 
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { storageSql } from '@/storage/storageSql';
-import { projectResourceGrantRows, resourceGrantReceivedIdsSql, resolveResourceGrantAccessFromFacts, withoutRefusedTeamGrants,
+import { projectResourceGrantRows, resourceGrantReceivedIdsSql, resolveResourceGrantAccessFromFacts, resolveResourceGrantContributedAccessFromFacts, withoutRefusedTeamGrants,
     type ResourceGrantAccessFacts } from '@/app/teams/resourceGrantAccess';
 import { resourceGrantCredentialRelationsSelect } from '@/app/teams/resourceGrantRelationsSelect';
 import { artifactFolderKindSqlPredicate } from './artifactFolderKindPolicy';
@@ -62,17 +62,19 @@ export async function readArtifactSharedFolderPathsInTx(tx: Tx, folderIds: reado
     return paths;
 }
 
-function capFolderInheritance(level: ResourceContributedAccessLevelV1): ResourceContributedAccessLevelV1 {
+export function capFolderInheritance(level: ResourceContributedAccessLevelV1): ResourceContributedAccessLevelV1 {
     return hasResourceAccessLevelV1(level, 'edit') ? 'edit' : level;
 }
 
-export function artifactFolderInheritedGrants(path: readonly ArtifactSharedFolderFactsRow[] = []): Pick<ResourceGrantAccessFacts, 'accountGrants' | 'teamGrants' | 'groupGrants'> {
+export const ARTIFACT_FOLDER_OWNER_INHERITED_LEVEL = 'edit' as const;
+
+export function artifactFolderInheritedGrants(path: readonly ArtifactSharedFolderFactsRow[] = []) {
     const withCap = <Grant extends { accessLevel: ResourceContributedAccessLevelV1 }>(grant: Grant) => ({
         ...grant, accessLevel: capFolderInheritance(grant.accessLevel),
     });
     const grants = projectResourceGrantRows(path.flatMap(folder => folder.grants));
     return {
-        accountGrants: [...path.map(folder => ({ accountId: folder.accountId, account: folder.account, accessLevel: 'edit' as const })),
+        accountGrants: [...path.map(folder => ({ accountId: folder.accountId, account: folder.account, accessLevel: ARTIFACT_FOLDER_OWNER_INHERITED_LEVEL })),
             ...grants.accountGrants.map(withCap)],
         teamGrants: grants.teamGrants.map(withCap),
         groupGrants: grants.groupGrants.map(withCap),
@@ -98,6 +100,21 @@ export function artifactSharedFolderGrantFacts(path: ArtifactSharedFolderPath): 
 
 export function resolveArtifactSharedFolderAccess(path: ArtifactSharedFolderPath, actorAccountId: string) {
     return resolveResourceGrantAccessFromFacts(artifactSharedFolderGrantFacts(path), actorAccountId);
+}
+
+/** The existing folder read scope, resolved from the root down without rescanning ancestor grants. */
+export function readableArtifactSharedFoldersInPath(path: ArtifactSharedFolderPath, actorAccountId: string): ArtifactSharedFolderFactsRow[] {
+    const readable: ArtifactSharedFolderFactsRow[] = [];
+    let inheritsAccess = false;
+    for (const folder of [...path].reverse()) {
+        if (!inheritsAccess) {
+            // Every live contribution to this folder also grants at least view on its descendants.
+            inheritsAccess = resolveResourceGrantContributedAccessFromFacts(artifactFolderInheritedGrants([folder]), actorAccountId) !== null;
+            if (!inheritsAccess && !resolveArtifactSharedFolderAccess([folder], actorAccountId)) continue;
+        }
+        readable.push(folder);
+    }
+    return readable.reverse();
 }
 
 /** Admit an exact list selector and pass its folder facts to paging and coverage. */

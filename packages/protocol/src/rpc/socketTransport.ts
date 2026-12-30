@@ -23,7 +23,8 @@ export const SOCKET_RPC_TRANSPORT_RESPONSE_ENVELOPE_VERSION_V1 = 1 as const;
  * reaches an RPC target, so a caller-local collision cannot cancel another
  * caller's request at that target.
  */
-export const SocketRpcRequestIdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(160)));
+export const SOCKET_RPC_REQUEST_ID_MAX_LENGTH = 160;
+export const SocketRpcRequestIdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(SOCKET_RPC_REQUEST_ID_MAX_LENGTH)));
 
 export const SocketRpcCancellationPayloadSchema = lazyZodSchema(() => z.strictObject({
   requestId: SocketRpcRequestIdSchema,

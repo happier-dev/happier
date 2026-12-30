@@ -413,6 +413,14 @@ describe('built-in widgets by host surface', () => {
         expect(projects?.entries.map(entry => entry.id)).toEqual(projectWidgetIds.map(id => `plugin-builtin:${id}`));
     });
 
+    it('offers Since you were here on a Project without checkout setup', () => {
+        const entries = addSections('project').find(section => section.id === 'builtins:projects')?.entries;
+        const entry = entries?.find(candidate => candidate.id === 'plugin-builtin:project_since_you_were_here');
+        expect(entry).toMatchObject({ title: 'projects.widgets.sinceYouWereHere' });
+        expect(entry?.setup?.()).toMatchObject({ fields: [], initial: { bindings: {} } });
+        expect(everyBuiltIn('home')).not.toContain('plugin-builtin:project_since_you_were_here');
+    });
+
     it('offers the ten Machine widgets as one built-in Machines group, apart from the other built-ins (plan 60 AGW-14)', () => {
         const sections = buildAccountWidgetAddSections({
             candidates: selectHostableWidgetCandidates(selectBuiltinWidgetCandidates(), 'corePage'),

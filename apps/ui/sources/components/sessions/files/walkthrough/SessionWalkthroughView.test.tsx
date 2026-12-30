@@ -218,6 +218,10 @@ const { getStorage } = await import('@/sync/domains/state/storage');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { getScmDiffSummaryState, getScmDiffSummaryOperationState } = await import('@/sync/ops/scmDiffSummary/generate');
 const { getMachineCapabilitiesCacheState } = await import('@/hooks/server/useMachineCapabilitiesCache');
+const { getMachineContributionRegistryProjectionRevision } = await import('@/sync/ops/machineContributionRegistryProjectionRevision');
+/** What the Run picker reads: a computer's capabilities at the present revision of its plugin registry. */
+const readRunCapabilities = (machineId: string, serverId: string) => getMachineCapabilitiesCacheState(machineId, serverId,
+    getMachineContributionRegistryProjectionRevision({ machineId, serverId }));
 const { getAgentCore, getAgentStaticModels } = await import('@happier-dev/agents');
 const { buildScmDiffSummaryModelProfiles } = await import('@/settings/scmDiffSummary/models');
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
@@ -578,7 +582,9 @@ describe('SessionWalkthroughView retained offline reading through real Account m
             expect(reviewer()).toMatchObject({ kind: 'engine', engineId: agentId,
                 modelSelection: { modelId, agentTargetKey: targetKey(agentId) } });
             await act(async () => picker().props.onSelect(null));
-            expect(reviewer()).not.toHaveProperty('modelSelection');
+            expect(reviewer()).toHaveProperty('modelSelection', {
+                agentTargetKey: targetKey(agentId), providerConnectionId: null, modelId: 'default',
+            });
             expect(reviewer()).not.toHaveProperty('childSelection');
             // Leave an exact choice selected: the next engine must retire it rather than run it there.
             await act(async () => picker().props.onSelect({ agentTargetKey: picker().props.agentTargetKey, providerConnectionId: null, modelId }));
@@ -782,7 +788,7 @@ describe('SessionWalkthroughView retained offline reading through real Account m
             return { success: false, errorCode: 'DIFF_UNAVAILABLE', error: 'Captured patch unavailable' };
         };
         const { screen } = await mount({ kind: 'workingTree' }, boundary.savedSessionId, null, undefined, true, undefined,
-            props => <KeyboardShortcutProvider><PluginSurfaceFocusEligibilityProvider active>
+            props => <KeyboardShortcutProvider handlers={{}}><PluginSurfaceFocusEligibilityProvider active>
                 <SessionWalkthroughView {...props} />
             </PluginSurfaceFocusEligibilityProvider></KeyboardShortcutProvider>);
         try {
@@ -859,7 +865,7 @@ describe('SessionWalkthroughView retained offline reading through real Account m
                 }
             };
             const { screen } = await mount({ kind: 'workingTree' }, boundary.savedSessionId, null, undefined, true, undefined,
-                props => <KeyboardShortcutProvider><PluginSurfaceFocusEligibilityProvider active>
+                props => <KeyboardShortcutProvider handlers={{}}><PluginSurfaceFocusEligibilityProvider active>
                     <SessionWalkthroughView {...props} />
                 </PluginSurfaceFocusEligibilityProvider></KeyboardShortcutProvider>);
             const query = 'missing search phrase';
@@ -1404,7 +1410,7 @@ describe('SessionWalkthroughView START through real generation and model owners'
     it('keeps the reading render idle when an unrelated source-control preference changes', async () => {
         const renderBar = vi.fn((actions: React.ReactNode) => actions);
         const { home, machine } = await mount({ kind: 'workingTree' }, 'settings-locality', null, renderBar);
-        await vi.waitFor(() => expect(getMachineCapabilitiesCacheState(machine.id, home.id)?.status).toBe('loaded'));
+        await vi.waitFor(() => expect(readRunCapabilities(machine.id, home.id)?.status).toBe('loaded'));
         await act(async () => {});
         const before = renderBar.mock.calls.length;
         await act(async () => getStorage().setState((state) => ({ settings: {
@@ -1561,7 +1567,7 @@ describe('SessionWalkthroughView START through real generation and model owners'
         expect(generationCalls()).toEqual([]);
         expect(screen.getTextContent()).toContain('“Explain changes” is off.');
         await screen.pressByTestIdAsync('walkthrough-start-options-enable-explain');
-        expect(boundary.router!.spies.push).toHaveBeenCalledWith('/settings/source-control');
+        expect(boundary.router!.spies.push).toHaveBeenCalledWith('/settings/reviews?setting=sourceControl.explainChanges');
         // Turning it on clears the refusal and Start works again.
         await act(async () => getStorage().setState((state) => ({ settings: { ...state.settings, 'scm.diffSummary.enabled': true } })));
         await vi.waitFor(() => expect(screen.findByTestId('walkthrough-start')?.props.disabled).toBe(false));
@@ -1610,7 +1616,7 @@ describe('SessionWalkthroughView START through real generation and model owners'
                 analysis: { suppliedChangeRefs: [], analysedChangeRefs: [], remainingChangeRefs: [] },
             } });
         const { screen, home, machine } = await mount({ kind: 'workingTree' }, boundary.savedSessionId, stored);
-        await vi.waitFor(() => expect(getMachineCapabilitiesCacheState(machine.id, home.id)?.status).toBe('loaded'));
+        await vi.waitFor(() => expect(readRunCapabilities(machine.id, home.id)?.status).toBe('loaded'));
         await vi.waitFor(() => expect(screen.findByTestId('walkthrough-notice-stale')).toBeTruthy());
         expect(screen.findAllByType(LlmTaskRunnerPicker)).toHaveLength(0);
         expect(generationCalls()).toEqual([]);

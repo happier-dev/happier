@@ -1,5 +1,11 @@
 import { stat } from 'node:fs/promises';
 import { GEMINI_API_KEY_ENV, GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import {
+  AGENT_STARTUP_FAILURE_PREVIEWS,
+  GEMINI_ACP_CREDENTIALS_UNAVAILABLE,
+  GEMINI_ACP_VERTEX_CONFIGURATION_INCOMPLETE,
+} from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 
 export const GEMINI_ACP_AUTH_METHOD_ENV = 'HAPPIER_GEMINI_ACP_AUTH_METHOD';
@@ -51,15 +57,10 @@ function hasIncompleteVertexEnv(env: Readonly<Record<string, string | undefined>
 
 export function assertCompleteGeminiVertexEnv(env: Readonly<Record<string, string | undefined>>): void {
   if (!hasIncompleteVertexEnv(env)) return;
-  throw new Error(
-    'Gemini Vertex ACP auth requires GOOGLE_GENAI_USE_VERTEXAI with GOOGLE_CLOUD_PROJECT and GOOGLE_CLOUD_LOCATION.',
-  );
-}
-
-function createMissingGeminiAcpCredentialError(): Error {
-  return new Error(
-    'Gemini ACP auth requires GEMINI_API_KEY, GOOGLE_API_KEY, or complete Vertex env with GOOGLE_GENAI_USE_VERTEXAI, GOOGLE_CLOUD_PROJECT, and GOOGLE_CLOUD_LOCATION.',
-  );
+  throw new PluginError({
+    code: GEMINI_ACP_VERTEX_CONFIGURATION_INCOMPLETE,
+    message: AGENT_STARTUP_FAILURE_PREVIEWS[GEMINI_ACP_VERTEX_CONFIGURATION_INCOMPLETE],
+  });
 }
 
 export function resolveGeminiAuthConfig(env: Readonly<Record<string, string | undefined>>, apiKey: string | null): GeminiAuthConfig {
@@ -99,7 +100,10 @@ export function resolveGeminiAuthConfig(env: Readonly<Record<string, string | un
       shouldUseIsolatedMcpHome: true,
     };
   }
-  throw createMissingGeminiAcpCredentialError();
+  throw new PluginError({
+    code: GEMINI_ACP_CREDENTIALS_UNAVAILABLE,
+    message: AGENT_STARTUP_FAILURE_PREVIEWS[GEMINI_ACP_CREDENTIALS_UNAVAILABLE],
+  });
 }
 
 export type GeminiAcpFlag = '--acp' | '--experimental-acp';

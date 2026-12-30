@@ -11,10 +11,11 @@ vi.mock('./xtermWebViewAssets.generated', () => ({
 }));
 
 import { buildXtermWebViewHtml } from './xtermWebViewHtml';
+import { createWebViewFindEngine } from './findBridge';
 
 function buildHtml(overrides: Partial<Parameters<typeof buildXtermWebViewHtml>[0]> = {}): string {
     return buildXtermWebViewHtml({
-        theme: { backgroundColor: '#000', textColor: '#fff', cursorColor: '#fff', selectionBackgroundColor: '#222', isDark: true },
+        theme: { backgroundColor: '#000', textColor: '#fff', cursorColor: '#fff', selectionBackgroundColor: '#222', isDark: true, findColors: { matchAll: '#333', matchCurrent: '#444' } },
         fontSizePx: 14,
         lineHeightPx: 18,
         maxChunkBytes: 64_000,
@@ -101,6 +102,7 @@ async function bootXtermWebViewGuest(runtime: 'v8' | 'hermes' = 'v8') {
     let focusCount = 0;
     let fitCount = 0;
     let selection = '';
+    let selectionListener: (() => void) | undefined;
     let keyHandler: GuestKeyHandler | null = null;
     let linkHandler: ((event: unknown, uri: string) => void) | null = null;
     let resizeObserverCallback: (() => void) | null = null;
@@ -121,6 +123,10 @@ async function bootXtermWebViewGuest(runtime: 'v8' | 'hermes' = 'v8') {
         focus() { focusCount += 1; }
         hasSelection() { return selection.length > 0; }
         getSelection() { return selection; }
+        override readonly onSelectionChange: Terminal['onSelectionChange'] = listener => {
+            selectionListener = () => { listener(); };
+            return { dispose() {} };
+        };
         attachCustomKeyEventHandler(handler: GuestKeyHandler) {
             keyHandler = handler;
             super.attachCustomKeyEventHandler(handler);
@@ -144,6 +150,18 @@ async function bootXtermWebViewGuest(runtime: 'v8' | 'hermes' = 'v8') {
         }
         dispose() {}
     }
+    class EmptySearchAddon {
+        private report: ((result: { resultCount: number; resultIndex: number }) => void) | undefined;
+        activate() {}
+        dispose() {}
+        clearDecorations() {}
+        onDidChangeResults(report: NonNullable<EmptySearchAddon['report']>) {
+            this.report = report;
+            return { dispose() {} };
+        }
+        findNext() { this.report?.({ resultCount: 0, resultIndex: -1 }); return false; }
+        findPrevious() { return this.findNext(); }
+    }
     class WebLinksAddonStub {
         constructor(handler?: (event: unknown, uri: string) => void) { linkHandler = handler ?? null; }
         activate() {}
@@ -160,7 +178,7 @@ async function bootXtermWebViewGuest(runtime: 'v8' | 'hermes' = 'v8') {
     };
 
     runInNewContext(script, {
-        HAPPIER_XTERM_WEBVIEW: { Terminal: ParserTerminal, FitAddon: FitAddonStub, WebLinksAddon: WebLinksAddonStub },
+        HAPPIER_XTERM_WEBVIEW: { Terminal: ParserTerminal, FitAddon: FitAddonStub, WebLinksAddon: WebLinksAddonStub, SearchAddon: EmptySearchAddon },
         window: {
             ReactNativeWebView: { postMessage: (message: string) => messages.push(JSON.parse(message)) },
             addEventListener: addListener(windowListeners),
@@ -188,7 +206,7 @@ async function bootXtermWebViewGuest(runtime: 'v8' | 'hermes' = 'v8') {
         pendingTimers: () => timers.size,
         focusCount: () => focusCount,
         fitCount: () => fitCount,
-        setSelection: (text: string) => { selection = text; },
+        setSelection: (text: string) => { selection = text; selectionListener?.(); },
         keyHandler: () => keyHandler,
         linkHandler: () => linkHandler,
         triggerResizeObserver: () => resizeObserverCallback?.(),
@@ -226,6 +244,7 @@ describe('buildXtermWebViewHtml', () => {
             constructor(options: ConstructorParameters<typeof Terminal>[0]) { super(options); terminal = this; }
             open() {}
             focus() {}
+            override readonly onSelectionChange: Terminal['onSelectionChange'] = () => ({ dispose() {} });
             write(data: string | Uint8Array, callback?: () => void) {
                 parsed.push(new Promise<void>((resolve) => super.write(data, () => {
                     if (callback) completions.push(callback);
@@ -281,6 +300,76 @@ describe('buildXtermWebViewHtml', () => {
         }
     });
 
+    it.each(['', '\x1b[5 q', '\x1b[2 q'])('hides the parsed cursor while read-only and restores it on restart (%j)', async (cursorSequence) => {
+        const guest = await bootXtermWebViewGuest();
+        const coreService = Reflect.get(guest.terminal, '_core').coreService;
+        guest.terminal.write(`\x1b[?25h${cursorSequence}prompt`);
+        await guest.flushParser();
+        expect(coreService.isCursorHidden).toBe(false);
+
+        guest.terminal.write(cursorSequence);
+        guest.send('setReadOnly', { readOnly: true });
+        guest.terminal.write(`\x1b[?25h${cursorSequence}`);
+        await guest.flushParser();
+        expect(coreService.isCursorHidden).toBe(true);
+        expect(coreService.decPrivateModes.cursorStyle).toBeUndefined();
+        expect(guest.terminal.buffer.active.getLine(0)?.translateToString(true)).toBe('prompt');
+
+        guest.send('setReadOnly', { readOnly: false });
+        guest.terminal.write('\x1b[4 q');
+        await guest.flushParser();
+        expect(coreService.isCursorHidden).toBe(false);
+        expect(coreService.decPrivateModes.cursorStyle).toBe('underline');
+    });
+
+    it('preserves other terminal modes while a read-only replay shows or resets the cursor', async () => {
+        const guest = await bootXtermWebViewGuest();
+        const coreService = Reflect.get(guest.terminal, '_core').coreService;
+        guest.send('setReadOnly', { readOnly: true });
+
+        guest.terminal.write('\x1b[?1;25h');
+        await guest.flushParser();
+        await guest.flushParser();
+        expect(guest.terminal.modes.applicationCursorKeysMode).toBe(true);
+        expect(coreService.isCursorHidden).toBe(true);
+
+        guest.terminal.write('\x1b[!p');
+        await guest.flushParser();
+        await guest.flushParser();
+        expect(guest.terminal.modes.applicationCursorKeysMode).toBe(false);
+        expect(coreService.isCursorHidden).toBe(true);
+    });
+
+    it('delivers the current zero-match result when stepping before the first reply arrives', async () => {
+        const guest = await bootXtermWebViewGuest();
+        const bridge = createWebViewFindEngine(({ type, payload }) => guest.send(type, payload));
+        bridge.engine.open();
+        bridge.engine.setQuery('missing text');
+        bridge.engine.step(1);
+
+        for (const result of guest.ofType('find.results')) bridge.accept(result.payload);
+        expect(bridge.engine.getSnapshot().status).toMatchObject({ kind: 'results', current: null, total: 0 });
+    });
+
+    it('sends pad arrows using the current terminal cursor mode', async () => {
+        const guest = await bootXtermWebViewGuest();
+        try {
+            const arrow = { normal: '\u001b[A', application: '\u001bOA' };
+            guest.send('write', { data: '\u001b[?1h' });
+            await guest.flushParser();
+            guest.send('arrow', arrow);
+            guest.send('write', { data: '\u001b[?1l' });
+            await guest.flushParser();
+            guest.send('arrow', arrow);
+            expect(guest.ofType('input')).toEqual([
+                { v: 1, type: 'input', payload: { data: arrow.application } },
+                { v: 1, type: 'input', payload: { data: arrow.normal } },
+            ]);
+        } finally {
+            guest.terminal.dispose();
+        }
+    });
+
     it('embeds the Xterm bundle when available and avoids CDN imports', () => {
         assets.bundle = '/* bundled-xterm */ globalThis.__XTERM__ = 1;';
         assets.css = '/* xterm-css */';
@@ -314,6 +403,11 @@ describe('buildXtermWebViewHtml', () => {
             expect(copy.event.preventDefault).toHaveBeenCalled();
             expect(guest.ofType('copySelection')).toEqual([
                 { v: 1, type: 'copySelection', payload: { text: 'selected output' } },
+            ]);
+            guest.setSelection('');
+            expect(guest.ofType('selection')).toEqual([
+                { v: 1, type: 'selection', payload: { text: 'selected output' } },
+                { v: 1, type: 'selection', payload: { text: '' } },
             ]);
         } finally {
             guest.terminal.dispose();

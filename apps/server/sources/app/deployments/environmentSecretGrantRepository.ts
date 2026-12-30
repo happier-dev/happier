@@ -7,6 +7,7 @@ import { MachineSecretGrantV1Schema, MachineSecretGrantStoredReadV1Schema, machi
     type MachineSessionSecretGrantSubjectV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { projectEnvironmentSecretBindingRequiredUsesV1, selectEnvironmentSecretCapturePurposesV1,
     type EnvironmentSecretRequiredUseV1 } from '@happier-dev/deployments';
+import type { DeploymentBindingSavedSecretRevisionV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import type { Tx } from '@/storage/inTx';
 import { deploymentInProgressStates, readDeploymentAcceptedExecution } from './deploymentAcceptedExecution';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -15,6 +16,7 @@ import { storageSql } from '@/storage/storageSql';
 import { deploymentFailure, type DeploymentFailure } from './deploymentAdmission';
 
 type GrantRow = NonNullable<Awaited<ReturnType<Tx['machineSecretGrant']['findUnique']>>>;
+type Installation = Readonly<{ machineId: string; installationId: string }>;
 type MachineConnectorSecretGrant = Extract<MachineSecretGrantV1, { kind: 'connectorToken' }>;
 
 function invalidGrant(): never {
@@ -120,6 +122,10 @@ function grantRow(grant: z.infer<typeof MachineSecretGrantV1Schema>) {
     };
 }
 
+export function isBuildOnlyEnvironmentSavedSecretCapture(capture: DeploymentBindingSavedSecretRevisionV1): boolean {
+    return capture.requiredBindings?.every(binding => binding.purpose === 'variable' && binding.phase === 'build') === true;
+}
+
 /** Called only inside the sole bindings/content CAS after current capture admission. */
 export async function syncEnvironmentSecretGrantsInTx(tx: Tx, input: Readonly<{
     environmentId: string;
@@ -127,10 +133,12 @@ export async function syncEnvironmentSecretGrantsInTx(tx: Tx, input: Readonly<{
     grants: readonly MachineSecretGrantV1[];
     /** Already-read current grants from the same locked Environment transaction. */
     existingGrants?: readonly MachineSecretGrantV1[];
+    /** The current build recipient and the Saved Secrets still routed to its build. */
+    build?: Readonly<{ recipient: Installation; savedSecrets: ReadonlySet<string> }>;
     /** The semantic writer has proved unchanged immutable content and captures. */
-    retainAcceptedBuildCustody?: true;
-    /** A serving deployment can still need earlier seals for the resources being rebound. */
-    servingSecretRevisions?: ReadonlyMap<string, number>;
+    protectAcceptedBuildSeals?: true;
+    /** A serving deployment can still need earlier seals on its runtime installations. */
+    serving?: Readonly<{ installations: readonly Installation[]; secretRevisions: ReadonlyMap<string, number> }>;
     /** The public semantic writer admits an actual seal mutation, not equal-seal maintenance. */
     admitMutation?: () => Promise<DeploymentFailure | null>;
 }>): Promise<boolean | null | DeploymentFailure> {
@@ -146,17 +154,27 @@ export async function syncEnvironmentSecretGrantsInTx(tx: Tx, input: Readonly<{
         ? new Map(input.existingGrants.map(grant => [machineSecretGrantStorageKey(grant), grant]))
         : new Map((await tx.machineSecretGrant.findMany({ where: { environmentId: input.environmentId } }))
             .map(row => [row.subjectKey, storedGrant(row)]));
-    const acceptedBuilders = new Set((input.retainAcceptedBuildCustody ? await tx.deployment.findMany({
-        where: { environmentId: input.environmentId, state: { in: deploymentInProgressStates() } },
+    const installationKey = ({ machineId, installationId }: Installation) => JSON.stringify([machineId, installationId]);
+    const isBuildGrant = (grant: MachineSecretGrantV1) => grant.kind === 'secret'
+        || (grant.kind === 'environmentValues' && grant.binding.phase === 'build');
+    const hasCurrentBuildSubject = (grant: MachineSecretGrantV1) => input.build
+        && isBuildGrant(grant)
+        && (grant.kind !== 'secret' || input.build.savedSecrets.has(grant.resourceId))
+        && desired.has(machineSecretGrantStorageKey({ ...grant, ...input.build.recipient }));
+    const needsAcceptedBuilders = [...existing].some(([key, grant]) => {
+        const current = desired.get(key);
+        return current ? input.protectAcceptedBuildSeals && isBuildGrant(grant) && current.sealedContent !== grant.sealedContent
+            : hasCurrentBuildSubject(grant);
+    });
+    const acceptedBuilders = new Set((needsAcceptedBuilders ? await tx.deployment.findMany({
+        where: { environmentId: input.environmentId, state: { in: deploymentInProgressStates() }, cancelRequestedAt: null },
         select: { acceptedControllerMachineId: true, acceptedControllerInstallationId: true,
             acceptedBuildMachineId: true, acceptedBuildInstallationId: true },
     }) : []).flatMap(row => {
         const accepted = readDeploymentAcceptedExecution(row);
-        return accepted?.builder ? [JSON.stringify([accepted.builder.machineId, accepted.builder.installationId])] : [];
+        return accepted?.builder ? [installationKey(accepted.builder)] : [];
     }));
-    const retainedBuild = (grant: MachineSecretGrantV1) => grant.kind !== 'connectorToken'
-        && (grant.kind === 'secret' || grant.binding.phase === 'build')
-        && acceptedBuilders.has(JSON.stringify([grant.machineId, grant.installationId]));
+    const servingInstallations = new Set(input.serving?.installations.map(installationKey));
     const toCreate: ReturnType<typeof grantRow>[] = [];
     const toDelete: string[] = [];
     // Accepted custody has no historical ciphertext fallback. Partition and
@@ -169,16 +187,20 @@ export async function syncEnvironmentSecretGrantsInTx(tx: Tx, input: Readonly<{
         }
         else if (previous.sealedContent !== grant.sealedContent) {
             if (!matchesGrantIssuer(grant, input.issuer)) return deploymentFailure('deployment_conflict');
-            if (retainedBuild(previous) && readEnvironmentMachineSecretGrantEnvelope(previous.sealedContent)) return null;
+            if (input.protectAcceptedBuildSeals && isBuildGrant(previous) && acceptedBuilders.has(installationKey(previous))
+                && readEnvironmentMachineSecretGrantEnvelope(previous.sealedContent)) return null;
             toDelete.push(subjectKey);
             toCreate.push(grantRow(grant));
         }
     }
     for (const [subjectKey, grant] of existing) {
-        if (desired.has(subjectKey) || retainedBuild(grant)) continue;
-        if (grant.kind === 'secret') {
-            const wanted = input.servingSecretRevisions?.get(grant.resourceId);
-            if (wanted !== undefined && grant.resourceRevision < wanted) continue;
+        if (desired.has(subjectKey)) continue;
+        // A running build keeps its original seal only for an exact subject still routed to the build.
+        if (acceptedBuilders.has(installationKey(grant)) && hasCurrentBuildSubject(grant)) continue;
+        if (grant.kind === 'secret' && servingInstallations.has(installationKey(grant))) {
+            const wanted = input.serving?.secretRevisions.get(grant.resourceId);
+            if (wanted !== undefined && grant.resourceRevision < wanted
+                && desired.has(machineSecretGrantStorageKey({ ...grant, resourceRevision: wanted }))) continue;
         }
         toDelete.push(subjectKey);
     }

@@ -1,4 +1,5 @@
 import type { AgentRuntimeFactory } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentExternalSessionsContribution } from '@happier-dev/plugin-sdk/sessions/external';
 
 import { PluginDiagnosticError } from '../moduleFailure';
 
@@ -20,4 +21,24 @@ export function resolveAgentSessionRunnerFactoryExport(
         });
     }
     return factory as AgentRuntimeFactory;
+}
+
+export function resolveAgentSessionRunnerExternalSessionsExport(
+    moduleNamespace: Readonly<Record<string, unknown>>,
+    exportName: string | undefined,
+): AgentExternalSessionsContribution | undefined {
+    if (exportName === undefined) return undefined;
+    const companion = Object.hasOwn(moduleNamespace, exportName) ? moduleNamespace[exportName] : undefined;
+    if (companion === undefined) {
+        throw new PluginDiagnosticError({
+            code: 'plugin_activation_failed',
+            message: `External Sessions companion export is missing: '${exportName}'`,
+            details: { cause: {
+                phase: 'activate',
+                code: 'PLUGIN_ACTIVATION_EXPORT_MISSING',
+                retryable: false,
+            } },
+        });
+    }
+    return companion as AgentExternalSessionsContribution;
 }

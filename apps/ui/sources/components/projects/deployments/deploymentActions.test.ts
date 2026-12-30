@@ -446,7 +446,7 @@ describe('deployment UI Action callbacks', () => {
         const recipe = row.executionRecipe;
         if (recipe?.v !== 2 || recipe.workflow.t !== 'plain') throw new Error('Expected the plain saved nightly');
         const { actionApprovals: _stored, ...asking } = AutomationStoredWorkflowDefinitionV2Schema.parse(recipe.workflow.v);
-        automations.rows.set(automationId, { ...row, executionRecipe: { ...recipe, workflow: { t: 'plain', v: asking } } });
+        automations.rows.set(automationId, { ...row, executionRecipe: { ...recipe, workflow: { t: 'plain', v: PluginJsonValueV2Schema.parse(projectNativeJsonValueForTransport(asking)) } } });
         await actions.changeBackupSchedule({ environmentId: environment.id, automationId, triggerId, schedule: at('0 6 * * *') });
         expect(stored()).toMatchObject({ schedule: { scheduleExpr: '0 6 * * *' }, enabled: true, automatic: false });
         expect(automations.rows.size).toBe(1);
@@ -1208,7 +1208,7 @@ describe('deployment UI Action callbacks', () => {
     const rolloutReviewCases = (['deploy', 'image', 'rebuild', 'rollback'] as const).flatMap(action =>
         (['own-server', 'platform'] as const).flatMap(target =>
             // Going back asks only when it replaces data, which a platform rollback never does.
-            (action === 'rollback' && target === 'platform' ? ['runs without'] as const : ['confirms', 'changes'] as const).map(choice =>
+            (['confirms', 'changes'] as const).map(choice =>
                 ({ action, target, choice, mode: 'plain' as const }))));
     it.each([
         ...rolloutReviewCases,
@@ -1365,13 +1365,6 @@ describe('deployment UI Action callbacks', () => {
                 : rollback ? actions.rollback({ environmentId: environment.id, ...rollbackInput })
                 : actions.promote({ environmentId: environment.id, sourceEnvironmentId: 'staging',
                     sourceDeploymentId: 'tested-release', artifact: action });
-            if (choice === 'runs without') {
-                await expect(run).resolves.toMatchObject({ ok: true, deploymentId: 'reviewed-deployment' });
-                expect(outcomes).toEqual([{ ok: true }]);
-                expect(effects).toBe(1);
-                expect(nativeReview.shown).toEqual([]);
-                return;
-            }
             if (choice === 'confirms') {
                 await expect(run).resolves.toMatchObject({ ok: true, deploymentId: 'reviewed-deployment' });
                 expect(admissions).toEqual([{ authority: 'present_user', reviewDigest: undefined },

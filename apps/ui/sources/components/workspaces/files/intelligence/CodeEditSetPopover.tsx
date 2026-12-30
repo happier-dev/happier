@@ -3,7 +3,7 @@ import * as React from 'react';
 import { Platform, ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { LanguageIntelligenceCodeAction, LanguageIntelligenceRange } from '@happier-dev/protocol/machines/languageIntelligence';
-import type { WorkspaceFileEditSetFile } from '@happier-dev/protocol/machines/workspaceFiles';
+import type { DaemonWorkspaceFileReplaceApplyResponse, WorkspaceFileEditSetFile } from '@happier-dev/protocol/machines/workspaceFiles';
 import { buildWorkspaceFileRestoreOperation } from '@happier-dev/protocol/machines/workspaceFilesReplace';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -90,14 +90,7 @@ export type CodeEditSetPopoverProps = Readonly<{
   onRequestClose: () => void;
 }>;
 
-type Receipt = Readonly<{
-  path: string;
-  status: string;
-  reason?: string;
-  renameTo?: string;
-  hash?: string;
-  edits?: readonly unknown[];
-}>;
+type Receipt = Extract<DaemonWorkspaceFileReplaceApplyResponse, { ok: true }>['results'][number];
 type Stage =
   | Readonly<{ kind: 'unsaved'; saving: boolean }>
   | Readonly<{ kind: 'loading' }>
@@ -271,9 +264,7 @@ function useEditSetCommit(params: Readonly<{
     const { receipts, target } = stage;
     const continuationSignal = author.getSignal();
     setStage({ ...stage, undo: 'running', undoDeclined: false });
-    const operation = buildWorkspaceFileRestoreOperation(
-      receipts as Parameters<typeof buildWorkspaceFileRestoreOperation>[0],
-    );
+    const operation = buildWorkspaceFileRestoreOperation(receipts);
     const response = await machineWorkspaceFileReplaceApply(
       target.machineId,
       { rootPath: target.rootPath, operation },
@@ -295,8 +286,11 @@ function useEditSetCommit(params: Readonly<{
       changed = 0,
       failed = response.truncated === true;
     for (const result of response.results) {
-      if (result.status === 'restored') restored += 1;
-      else if (result.status === 'changed') changed += 1;
+      if (result.status === 'restored') {
+        restored += 1;
+        // Moved back, but the text could not be written.
+        if (result.reason !== undefined) failed = true;
+      } else if (result.status === 'changed') changed += 1;
       else failed = true;
     }
     setStage({ ...stage, undo: { restored, changed, failed }, undoDeclined: false });
@@ -861,47 +855,34 @@ function CodeEditSetPage(
     );
   }
 
-  const written = stage.receipts.filter((receipt) => receipt.status === 'replaced');
-  const undo = stage.undo;
-  const undone = typeof undo === 'object' ? undo : null;
-  const moved = fileRename ? written.find((receipt) => receipt.renameTo) : undefined;
-  const title = undone && undone.restored > 0
-    ? t('files.pane.intelligence.undone', { files: undone.restored })
-    : stage.truncated ? t('files.pane.intelligence.editFailed') : written.length
-      ? moved?.renameTo
-        ? t('files.pane.intelligence.fileRenamed', { name: moved.renameTo.slice(moved.renameTo.lastIndexOf('/') + 1) })
-        : transformTitle(request.op) ? t('common.done')
-        : rename || fileRename ? t('files.pane.intelligence.renamed', { files: written.length }) : t('files.pane.intelligence.fixApplied')
-      : t('files.pane.intelligence.nothingChanged');
+  const result = presentEditSetResult(stage, request.op, props.filePath);
   return (
     <View style={styles.page} testID="code-edit-set-page">
       <View style={styles.band} testID="code-edit-set-result">
-        <Icon name={written.length && !stage.truncated ? 'check' : 'warning'} size={ICON_SIZE.sm}
-          color={written.length && !stage.truncated ? theme.colors.text.secondary : theme.colors.state.warning.foreground} />
+        <Icon name={result.success ? 'check' : 'warning'} size={ICON_SIZE.sm}
+          color={result.success ? theme.colors.text.secondary : theme.colors.state.warning.foreground} />
         <View style={styles.bandText}>
-          <Text variant="label" emphasis="semiBold" numberOfLines={1} style={styles.primaryText}>
-            {title}
+          <Text variant="label" emphasis="semiBold" numberOfLines={2} style={styles.primaryText}>
+            {result.title}
           </Text>
           {props.waiting ? <EditSetWaitingLine waiting={props.waiting} />
             : stage.undoDeclined ? <EditSetDeclinedLine text={t('files.pane.intelligence.undoDeclined')} /> : null}
         </View>
-        {written.length && !undone ? (
-          <RoundButton size="small" display="secondary" title={t('common.undo')} loading={undo === 'running'}
+        {result.canUndo ? (
+          <RoundButton size="small" display="secondary" title={t('common.undo')} loading={result.undoRunning}
             onPress={props.onUndo} testID="code-edit-set-undo" />
         ) : null}
         <RoundButton size="small" title={t('common.done')} onPress={props.onClose} testID="code-edit-set-done" />
       </View>
       <ScrollView style={styles.pageScroll} contentContainerStyle={styles.pageContent} testID="code-edit-set-results">
         {/* Every file says what happened; written files stay quiet (the band says it once). */}
-        {orderPageFirst(stage.receipts, props.filePath).map((receipt) => (
-          <ResultRow key={`${receipt.path}:${receipt.status}`} receipt={receipt} undone={Boolean(undone && undone.restored > 0)} />
-        ))}
-        {undone && undone.changed > 0 ? (
+        {result.rows.map((row) => <ResultRow key={row.key} row={row} />)}
+        {result.undoChanged > 0 ? (
           <Text variant="meta" style={[styles.tertiaryText, styles.pageNote]}>
-            {t('files.pane.intelligence.undoChanged', { files: undone.changed })}
+            {t('files.pane.intelligence.undoChanged', { files: result.undoChanged })}
           </Text>
         ) : null}
-        {undone?.failed ? (
+        {result.undoFailed ? (
           <Text variant="meta" style={[styles.failureText, styles.pageNote]}>
             {t('files.pane.intelligence.undoFailed')}
           </Text>
@@ -911,40 +892,77 @@ function CodeEditSetPage(
   );
 }
 
-function ResultRow(props: Readonly<{ receipt: Receipt; inset?: 'page' | 'card'; undone?: boolean }>) {
+function presentEditSetResult(stage: Extract<Stage, { kind: 'result' }>, op: EditSetOp, filePath: string) {
+  const { undo } = stage;
+  const undone = typeof undo === 'object' ? undo : null;
+  const undoChanged = undone?.changed ?? 0;
+  const undoFailed = undone?.failed ?? false;
+  const restored = undone?.restored ?? 0;
+  const fullyRestored = restored > 0 && !undoChanged && !undoFailed;
+  let applied = 0;
+  let complete = true;
+  let renamedTo: string | undefined;
+  const rows = orderPageFirst(stage.receipts, filePath).map((receipt) => {
+    const { path, status, renameTo, reason } = receipt;
+    // The writer uses 'replaced' to retain a real move and its inverse even when the text write fails.
+    const outcome = status === 'replaced' && renameTo !== undefined && reason !== undefined ? 'movedOnly' : status;
+    if (outcome === 'replaced' || outcome === 'movedOnly') {
+      applied += 1;
+      renamedTo ??= renameTo;
+    }
+    if (outcome !== 'replaced') complete = false;
+
+    const moved = fullyRestored ? undefined : renameTo;
+    const from = path.slice(path.lastIndexOf('/') + 1);
+    const to = moved ? moved.slice(moved.lastIndexOf('/') + 1) : from;
+    const name = to !== from ? t('files.pane.intelligence.renameTo', { from, to }) : from;
+    const currentPath = moved ?? path;
+    const slash = currentPath.lastIndexOf('/');
+    const directory = slash > 0 ? currentPath.slice(0, slash) : '';
+    const partialMove = outcome === 'movedOnly' && !fullyRestored;
+    const note = partialMove ? t('files.pane.intelligence.resultMovedWithoutText')
+      : outcome === 'replaced' || outcome === 'movedOnly' ? null
+      : outcome === 'changed' ? t('files.pane.intelligence.resultChanged')
+      : outcome === 'skipped' ? t('files.pane.intelligence.resultSkipped')
+      : t('files.pane.intelligence.resultFailed', { reason: reason ?? '' });
+    return { key: `${path}:${status}`, name, directory, note, partialMove, failed: outcome === 'failed' };
+  });
+
+  const success = restored > 0 ? fullyRestored : applied > 0 && complete && !stage.truncated && !undoFailed;
+  const title = restored > 0 ? t('files.pane.intelligence.undone', { files: restored })
+    : stage.truncated ? t('files.pane.intelligence.editFailed')
+    : applied === 0 ? t('files.pane.intelligence.nothingChanged')
+    : !complete ? t('files.pane.intelligence.partiallyApplied')
+    : op === 'fileRename' && renamedTo
+      ? t('files.pane.intelligence.fileRenamed', { name: renamedTo.slice(renamedTo.lastIndexOf('/') + 1) })
+    : op === 'rename' || op === 'fileRename' ? t('files.pane.intelligence.renamed', { files: applied })
+    : transformTitle(op) ? t('common.done') : t('files.pane.intelligence.fixApplied');
+
+  return { rows, title, success, canUndo: applied > 0 && !undone, undoRunning: undo === 'running', undoChanged, undoFailed };
+}
+
+type EditSetResultRow = ReturnType<typeof presentEditSetResult>['rows'][number];
+
+function ResultRow(props: Readonly<{ row: EditSetResultRow; inset?: 'card' }>) {
   const { theme } = useUnistyles();
-  const { receipt } = props;
-  // A moved file reads "retry.ts → attempt.ts" until an Undo moves it back.
-  const moved = receipt.renameTo && !props.undone ? receipt.renameTo : null;
-  const slash = receipt.path.lastIndexOf('/');
-  const from = receipt.path.slice(slash + 1);
-  const to = moved ? moved.slice(moved.lastIndexOf('/') + 1) : from;
-  const name = to !== from ? t('files.pane.intelligence.renameTo', { from, to }) : from;
-  const path = moved ?? receipt.path;
-  const directory = path.lastIndexOf('/') > 0 ? path.slice(0, path.lastIndexOf('/')) : '';
-  const written = receipt.status === 'replaced';
-  const reason = written
-    ? null
-    : receipt.status === 'changed'
-      ? t('files.pane.intelligence.resultChanged')
-      : receipt.status === 'skipped'
-        ? t('files.pane.intelligence.resultSkipped')
-        : t('files.pane.intelligence.resultFailed', { reason: receipt.reason ?? '' });
+  const { name, directory, note, partialMove, failed } = props.row;
   return (
     <View style={[styles.fileHeader, props.inset === 'card' ? null : styles.pageInset]} testID="code-edit-set-result-file">
       <FileIcon fileName={name} size={ICON_SIZE.sm} appearance="line" />
-      <Text numberOfLines={1} style={[Typography.variant('label'), styles.fileName]}>
-        <Text style={[Typography.default('medium'), styles.primaryText]}>{name}</Text>
-        {directory ? <Text style={styles.tertiaryText}>{`  ${directory}`}</Text> : null}
-      </Text>
-      {reason ? (
-        <Text variant="meta" numberOfLines={1}
-          style={receipt.status === 'failed' ? styles.failureText : styles.tertiaryText}>
-          {reason}
+      <View style={styles.fileName}>
+        <Text numberOfLines={1} style={Typography.variant('label')}>
+          <Text style={[Typography.default('medium'), styles.primaryText]}>{name}</Text>
+          {directory ? <Text style={styles.tertiaryText}>{`  ${directory}`}</Text> : null}
         </Text>
-      ) : (
-        <Icon name="check" size={ICON_SIZE.sm} color={theme.colors.text.tertiary} />
-      )}
+        {partialMove ? <Text variant="meta" style={styles.tertiaryText}>{note}</Text> : null}
+      </View>
+      {note ? (
+        partialMove ? null : (
+          <Text variant="meta" numberOfLines={1} style={failed ? styles.failureText : styles.tertiaryText}>
+            {note}
+          </Text>
+        )
+      ) : <Icon name="check" size={ICON_SIZE.sm} color={theme.colors.text.tertiary} />}
     </View>
   );
 }
@@ -1235,27 +1253,15 @@ function CodeEditSetBody(
     );
   }
 
-  // Results: what was written, what was left alone and why, and one Undo for all of it.
-  const written = stage.receipts.filter(
-    (receipt) => receipt.status === 'replaced',
-  );
-  const undo = stage.undo;
-  const title =
-    typeof undo === 'object' && undo.restored > 0
-      ? t('files.pane.intelligence.undone', { files: undo.restored })
-      : stage.truncated ? t('files.pane.intelligence.editFailed') : written.length
-        ? rename
-          ? t('files.pane.intelligence.renamed', { files: written.length })
-          : transformTitle(request.op) ? t('common.done') : t('files.pane.intelligence.fixApplied')
-        : t('files.pane.intelligence.nothingChanged');
+  const result = presentEditSetResult(stage, request.op, props.filePath);
   return (
     <>
       <View style={styles.header} testID="code-edit-set-result">
         <Icon
-          name={written.length && !stage.truncated ? 'check' : 'warning'}
+          name={result.success ? 'check' : 'warning'}
           size={ICON_SIZE.sm}
           color={
-            written.length && !stage.truncated
+            result.success
               ? theme.colors.text.secondary
               : theme.colors.state.warning.foreground
           }
@@ -1263,24 +1269,21 @@ function CodeEditSetBody(
         <Text
           variant="label"
           emphasis="semiBold"
-          style={styles.primaryText}
-          numberOfLines={1}
+          style={[styles.primaryText, styles.headerName]}
+          numberOfLines={2}
         >
-          {title}
+          {result.title}
         </Text>
       </View>
       {/* Every file says what happened, as in the page's result. */}
       <View style={styles.resultList}>
-        {orderPageFirst(stage.receipts, props.filePath).map((receipt) => (
-          <ResultRow key={`${receipt.path}:${receipt.status}`} receipt={receipt} inset="card"
-            undone={typeof undo === 'object' && undo.restored > 0} />
-        ))}
-        {typeof undo === 'object' && undo.changed > 0 ? (
+        {result.rows.map((row) => <ResultRow key={row.key} row={row} inset="card" />)}
+        {result.undoChanged > 0 ? (
           <Text variant="meta" style={[styles.tertiaryText, styles.block]}>
-            {t('files.pane.intelligence.undoChanged', { files: undo.changed })}
+            {t('files.pane.intelligence.undoChanged', { files: result.undoChanged })}
           </Text>
         ) : null}
-        {typeof undo === 'object' && undo.failed ? (
+        {result.undoFailed ? (
           <Text variant="meta" style={[styles.failureText, styles.block]}>
             {t('files.pane.intelligence.undoFailed')}
           </Text>
@@ -1292,12 +1295,12 @@ function CodeEditSetBody(
         ) : stage.undoDeclined ? (
           <EditSetDeclinedLine text={t('files.pane.intelligence.undoDeclined')} />
         ) : null}
-        {written.length && typeof undo !== 'object' ? (
+        {result.canUndo ? (
           <RoundButton
             size="small"
             display="secondary"
             title={t('common.undo')}
-            loading={undo === 'running'}
+            loading={result.undoRunning}
             onPress={props.onUndo}
             testID="code-edit-set-undo"
           />

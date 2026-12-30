@@ -41,4 +41,4 @@ export {
   resolveProcessCustodyTargetExecutable,
 } from './processCustodySupportExecutable.js';
 
-export { resolveExecutableCommand, resolveExecutableSearchPath } from './resolveExecutableCommand.js';
+export { isExecutableFileAsync, resolveExecutableCommand, resolveExecutableSearchPath } from './resolveExecutableCommand.js';

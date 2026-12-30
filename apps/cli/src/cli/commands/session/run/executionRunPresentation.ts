@@ -1,5 +1,6 @@
 import chalk from 'chalk';
-import { ExecutionRunGetResponseSchema, ExecutionRunListResponseSchema, ExecutionRunStartResponseSchema, ExecutionRunStopResponseSchema, ExecutionRunWaitResultSchema, type ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseSchema, ExecutionRunListResponseSchema, ExecutionRunStartResponseSchema, ExecutionRunStopResponseSchema, ExecutionRunWaitResultSchema, refuseSharedSessionRunStartV1, type ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { isAttachedExecutionRunStartV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { ExecutionRunTurnStreamCancelResponseSchema, ExecutionRunTurnStreamReadResponseSchema, ExecutionRunTurnStreamStartResponseSchema } from '@happier-dev/protocol/execution/runs/streaming';
 import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 
@@ -70,6 +71,12 @@ export const EXECUTION_RUN_GET_PRESENTATION: ActionCliPresentation = {
 
 export const EXECUTION_RUN_START_PRESENTATION: ActionCliPresentation = {
   envelopeKind: fixedEnvelopeKind(ACTION_CLI_ENVELOPE_KINDS['execution.run.start']),
+  describeFailure: (failure, { command, input }) =>
+    failure.errorCode === 'target_not_local'
+      && (!failure.errorMessage || failure.errorMessage === failure.errorCode)
+      && isAttachedExecutionRunStartV1(command.actionId, input)
+      ? refuseSharedSessionRunStartV1().error
+      : null,
   presentSuccess: async (payload, context) => {
     const result = ExecutionRunStartResponseSchema.parse(payload);
     const backendTarget = readRecord(context.input.backendTarget);

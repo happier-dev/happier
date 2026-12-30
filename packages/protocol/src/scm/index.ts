@@ -1,4 +1,5 @@
 import { ScmGitIdentitySchema, ScmGitIdentityResolutionSchema } from './gitIdentity.js';
+import { readSshHostKeyFailure } from '../ssh/commandFailure.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
@@ -10,6 +11,7 @@ import {
   VcsLocalStateFreshnessSchema,
 } from './freshness.js';
 import { ScmSelectedMutationPathSchema } from './selectedMutationPath.js';
+import { ManagedWorkspaceAddressV2Schema } from '../workspaces/workspaceRefV1.js';
 import {
   ScmBackendIdSchema,
   ScmBackendPreferenceSchema,
@@ -24,7 +26,14 @@ import { HUNK_HEADER } from '../diff/hunks.js';
 import { ScmOperationOutcomeSchema } from './operationOutcome.js';
 import { ScmComparisonFileSchema, ScmComparisonSchema, ScmComparisonSourceSchema, ScmRevisionRangeV1Schema } from './comparison.js';
 import { FilesystemPreparedExportSchema } from '../actions/filesystemActionFamily.js';
-import { ScmCommitOidSchema, ScmCommitExpectedRefSchema, ScmCommitPublicationSchema, ScmCommitHookContentChangesSchema } from './commitPublication.js';
+import {
+  SCM_COMMIT_PATCH_MAX_COUNT,
+  ScmCommitExpectedRefSchema,
+  ScmCommitHookContentChangesSchema,
+  ScmCommitOidSchema,
+  ScmCommitPatchSchema,
+  ScmCommitPublicationSchema,
+} from './commitPublication.js';
 import { ScmRepositoryOperationKindSchema } from './operationState.js';
 import { ScmRemotePolicyFields, validateScmRemoteLeaseAuthority } from './remotePolicy.js';
 export { admitScmRemotePolicy, type ScmRemotePolicy } from './remotePolicy.js';
@@ -173,8 +182,6 @@ export {
 } from '../plugins/contributions/scmBackends.js';
 
 export const SCM_COMMIT_MESSAGE_MAX_LENGTH = 4096;
-export const SCM_COMMIT_PATCH_MAX_COUNT = 256;
-export const SCM_COMMIT_PATCH_MAX_LENGTH = 200_000;
 /**
  * Bounded length for the `scm.log.list` commit-search query. Queries are user-typed search
  * terms; the bound protects the SCM command line and result transport, not a UX limit.
@@ -287,11 +294,16 @@ export const ScmDiffFileRequestSchema = lazyZodSchema(() => z.extend(ScmRequestB
 export type ScmDiffFileRequest = z.infer<typeof ScmDiffFileRequestSchema>;
 
 const ScmCapturedDiffFileRequestSchema = lazyZodSchema(() => z.strictObject({
-  ...ScmRequestBaseSchema.shape, captured: z.strictObject({
+  ...ScmRequestBaseSchema.shape, workspace: z.optional(ManagedWorkspaceAddressV2Schema), captured: z.strictObject({
     comparisonId: z.string().check(z.regex(/^[a-f0-9]{64}$/)), source: ScmComparisonSourceSchema,
     path: z.string().check(z.minLength(1)), sessionId: z.optional(z.string().check(z.minLength(1))),
   }),
-}));
+}).check(z.superRefine((value, ctx) => {
+  const { captured, workspace } = value;
+  if (workspace && (captured.sessionId !== undefined || captured.source.kind !== 'workingTree' || captured.source.area !== 'included')) {
+    ctx.addIssue({ code: 'custom', message: 'A managed Workspace file requires its selected working-tree scope.', path: ['workspace'] });
+  }
+})));
 const ScmLegacyDiffFileActionRequestSchema = lazyZodSchema(() => z.extend(ScmDiffFileRequestSchema, {
   captured: z.optional(z.never()),
   renamed: z.optional(z.never()),
@@ -302,6 +314,7 @@ const ScmRenamedDiffFileActionRequestSchema = lazyZodSchema(() => z.strictObject
   renamed: z.strictObject({ path: z.string(), previousPath: z.string() }),
   area: z.optional(ScmDiffAreaSchema),
 }));
+export type ScmCapturedDiffFileRequest = z.infer<typeof ScmCapturedDiffFileRequestSchema>;
 export type ScmLiveDiffFileRequest = z.infer<typeof ScmLegacyDiffFileActionRequestSchema> | z.infer<typeof ScmRenamedDiffFileActionRequestSchema>;
 /** Named arms bound declaration inference without widening either wire contract.
  * Missing legacy path makes old daemons refuse rather than return live worktree bytes. */
@@ -469,12 +482,6 @@ export const ScmChangeDiscardResponseSchema = lazyZodSchema(() => z.object({
 }));
 export type ScmChangeDiscardResponse = z.infer<typeof ScmChangeDiscardResponseSchema>;
 
-export const ScmCommitPatchSchema = lazyZodSchema(() => z.strictObject({
-  path: ScmSelectedMutationPathSchema,
-  patch: z.string().check(z.minLength(1), z.maxLength(SCM_COMMIT_PATCH_MAX_LENGTH)),
-}));
-export type ScmCommitPatch = z.infer<typeof ScmCommitPatchSchema>;
-
 const scmOrdinaryCommitMessageSchema = lazyZodSchema(() => z.string().check(z.maxLength(SCM_COMMIT_MESSAGE_MAX_LENGTH)));
 
 export const ScmCommitCreateRequestSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ScmRequestBaseSchema, {
@@ -574,7 +581,7 @@ export const ScmCommitUndoLastResponseSchema = lazyZodSchema(() => z.object({
 }));
 export type ScmCommitUndoLastResponse = z.infer<typeof ScmCommitUndoLastResponseSchema>;
 
-function normalizeScmPatchPathToken(raw: string): string | null {
+function normalizeScmPatchPathToken(raw: string, hasDiffPrefix = true): string | null {
   let value = raw;
   if (!value || value === '/dev/null') return null;
 
@@ -584,7 +591,8 @@ function normalizeScmPatchPathToken(raw: string): string | null {
     value = decoded;
   }
 
-  value = value.replace(/^([ab])\//, '').replace(/^\.\/+/, '');
+  if (hasDiffPrefix) value = value.replace(/^[ab]\//, '');
+  value = value.replace(/^\.\/+/, '');
   if (!value || value === '/dev/null') return null;
   return value;
 }
@@ -675,6 +683,18 @@ export function parseScmPatchPaths(patch: string): string[] {
   if (!text.trim()) return [];
 
   const seen = new Set<string>();
+  let gitHeader: string | null = null;
+  let renameFrom: string | null = null;
+  let renameTo: string | null = null;
+  const collectGitPaths = () => {
+    if (gitHeader === null) return;
+    // Git's rename metadata gives the full, unprefixed names even when the diff header is ambiguous.
+    const paths = renameFrom && renameTo && renameFrom !== renameTo
+      ? [renameFrom, renameTo]
+      : parseScmGitDiffHeaderPath(gitHeader);
+    for (const path of paths) seen.add(path);
+    gitHeader = renameFrom = renameTo = null;
+  };
   // Lines the current hunk still declares. Only what `git apply` reads as content may be skipped,
   // with or without `--recount`, so a second file never hides inside a hunk.
   let oldRemaining = 0;
@@ -694,24 +714,30 @@ export function parseScmPatchPaths(patch: string): string[] {
     const line = rawLine.replace(/\r$/, '');
     const hunk = line.startsWith('@@ -') ? HUNK_HEADER.exec(line) : null;
     if (hunk) {
+      collectGitPaths();
       oldRemaining = Number(hunk[2] ?? 1);
       newRemaining = Number(hunk[4] ?? 1);
       continue;
     }
     if (line.startsWith('diff --git ')) {
-      for (const path of parseScmGitDiffHeaderPath(line)) {
-        seen.add(path);
-      }
+      collectGitPaths();
+      gitHeader = line;
       continue;
     }
 
-    if (line.startsWith('--- ') || line.startsWith('+++ ')) {
+    if (gitHeader !== null && line.startsWith('rename from ')) {
+      renameFrom = normalizeScmPatchPathToken(line.slice('rename from '.length), false);
+    } else if (gitHeader !== null && line.startsWith('rename to ')) {
+      renameTo = normalizeScmPatchPathToken(line.slice('rename to '.length), false);
+    } else if (line.startsWith('--- ') || line.startsWith('+++ ')) {
+      collectGitPaths();
       // An unquoted filename ends at the timestamp separator, never at a space.
       const parsed = normalizeScmPatchPathToken(line.slice(4).split('\t')[0] ?? '');
       if (parsed) seen.add(parsed);
     }
   }
 
+  collectGitPaths();
   return Array.from(seen);
 }
 
@@ -1116,6 +1142,11 @@ export function mapSaplingScmErrorCode(stderr: string): ScmOperationErrorCode {
     return SCM_OPERATION_ERROR_CODES.REMOTE_REJECTED;
   }
   return SCM_OPERATION_ERROR_CODES.COMMAND_FAILED;
+}
+
+export function readGitScmSshFailure(diagnostic: string): ReturnType<typeof readSshHostKeyFailure> | 'native_ssh_key_authentication_failed' {
+  return readSshHostKeyFailure(diagnostic) ?? (/Permission denied \(publickey(?:,[\w@.+-]+)*\)\.?$/imu.test(diagnostic)
+    ? 'native_ssh_key_authentication_failed' : undefined);
 }
 
 export function mapGitScmErrorCode(stderr: string): ScmOperationErrorCode {

@@ -1,4 +1,4 @@
-import { AUTOMATION_EVENT_WORKFLOW_SUBJECT_INDEX_HEADER_V1 } from '@happier-dev/protocol/automations/event';
+import { AUTOMATION_EVENT_MISSED_ISSUE_EVIDENCE_HEADER_V1, AUTOMATION_EVENT_WORKFLOW_SUBJECT_INDEX_HEADER_V1 } from '@happier-dev/protocol/automations/event';
 import axios from '@/api/client/credentialAxios';
 import { isPluginAutomationEventSubjectV1, readPluginAutomationSubjectV1 } from '@happier-dev/protocol/automations/automationPluginSubjectV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -36,6 +36,7 @@ import { createAutomationTriggerInstallationEvidenceWriter } from './automationT
 import {
   AutomationEventStoredDefinitionsConflictError,
   createAutomationEventAdoptedDefinitionSetV1,
+  automationEventMissedIssueEvidenceSupport,
   automationEventWorkflowSubjectIndexSupport,
   extractStoredDefinitionsConflictCode,
   type AutomationEventAdoptedDefinitionForAdmissionV1,
@@ -136,6 +137,9 @@ export function createAutomationEventStoredDefinitionsHttpTransportV1(params: Re
       const result = parsed.data;
       if (response.headers?.[AUTOMATION_EVENT_WORKFLOW_SUBJECT_INDEX_HEADER_V1] === '1') {
         Object.defineProperty(result, automationEventWorkflowSubjectIndexSupport, { value: true });
+      }
+      if (response.headers?.[AUTOMATION_EVENT_MISSED_ISSUE_EVIDENCE_HEADER_V1] === '1') {
+        Object.defineProperty(result, automationEventMissedIssueEvidenceSupport, { value: true });
       }
       return result;
     },

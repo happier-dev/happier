@@ -2,7 +2,7 @@ import { admitAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 import { describe, expect, it } from 'vitest';
 import type { McpServerCatalogMutationV1 } from './catalogSchemasV1.js';
 import { loadMcpServerCatalogV1, applyMcpServerCatalogMutationV1, listMcpServerCatalogSavedSecretRefsV1,
-  remapMcpServerCatalogSavedSecretReferencesV1, readMcpServersFromCatalogSnapshotV1 } from './serverCatalogV1.js';
+  remapMcpServerCatalogSavedSecretReferencesV1, readRetainedMcpServerCatalogSourceV1 } from './serverCatalogV1.js';
 import { sealMcpServerCatalogContentV1, openMcpServerCatalogContentV1, sealMcpServerCatalogMigrationContentV1,
   parseMcpServerCatalogMigrationContentV1, McpServerCatalogContentV1Schema,
   type McpServerCatalogV1 } from './serverRowsV1.js';
@@ -33,21 +33,12 @@ const retainedCatalog = { ...catalog,
 };
 
 describe('MCP catalog row authority', () => {
-  it.each([true, false])('keeps finite catalog reads free of retained maintenance after admission (present=%s)', async present => {
-    let destination: McpServerCatalogV1 | null = present ? catalog : null;
-    const reads: string[] = [];
-    const loaded = await loadMcpServerCatalogV1({ mode: 'plain', material: null, maintainSource: false,
-      readRow: async () => destination ? { status: 'present', revision: 1, content: { t: 'plain', v: destination } }
-        : { status: 'absent' },
-      transfer: {
-        readSourceSnapshot: async () => { reads.push('source'); return { raw: { mcpServersSettingsV1: retainedCatalog, mcpServersStrictMode: true }, version: 3 }; },
-        initializeCatalog: async input => { destination = input.catalog; return { status: 'updated', revision: 1, cursor: 1 }; },
-        replaceSource: async () => { reads.push('cleanup'); return { status: 'applied', settingsVersion: 4 }; },
-        normalizeHistory: async () => { reads.push('history'); return { status: 'complete' }; },
-      },
+  it('reads an absent catalog as an empty active destination', async () => {
+    const loaded = await loadMcpServerCatalogV1({
+      mode: 'plain', material: null, readRow: async () => ({ status: 'absent' }),
     });
-    expect(loaded).toMatchObject({ status: 'ready', authority: 'active', revision: 1, catalog });
-    expect(reads).toEqual(present ? [] : ['source']);
+    expect(loaded).toEqual({ status: 'ready', authority: 'active', revision: 'absent',
+      catalog: { v: 1, servers: [], bindings: [] }, diagnostics: [] });
   });
 
   it('does not interpret admitted tool names as credential carrier fields', () => {
@@ -111,18 +102,12 @@ describe('MCP catalog row authority', () => {
 
   it.each([
     {}, { v: null }, { v: 1, servers: null, bindings: [] }, { v: 1, servers: [], bindings: null },
-  ])('refuses malformed retained source rather than inventing an empty catalog', async source => {
-    let rowWrites = 0;
-    const loaded = await loadMcpServerCatalogV1({ mode: 'plain', material: null,
-      readRow: async () => ({ status: 'absent' }), transfer: {
-        readSourceSnapshot: async () => ({ raw: { mcpServersSettingsV1: source }, version: 3 }),
-        initializeCatalog: async () => { rowWrites += 1; return { status: 'updated', revision: 0, cursor: 1 }; },
-      } });
-    expect(loaded).toEqual({ status: 'unavailable', reason: 'invalid-stored-content' });
-    expect(rowWrites).toBe(0);
+  ])('refuses malformed retained source rather than inventing an empty catalog', source => {
+    expect(readRetainedMcpServerCatalogSourceV1({ mcpServersSettingsV1: source }))
+      .toEqual({ status: 'unavailable', reason: 'invalid-stored-content' });
   });
 
-  it('admits active personal references while malformed shared references remain diagnostic', async () => {
+  it('admits active personal references while malformed shared references remain diagnostic', () => {
     for (const secretId of ['happier:shared-secret:v1:']) {
       const source = { ...catalog, servers: catalog.servers.map(entry => ({ ...entry,
         remote: { ...entry.remote!, headers: { Authorization: { t: 'savedSecret' as const, secretId } } } })) };
@@ -139,14 +124,8 @@ describe('MCP catalog row authority', () => {
       path: 'servers[0].remote.headers.Authorization', secretId: 'personal-source',
     });
     const retainedSource = { ...source, servers: source.servers.map(({ configOverrides: _overrides, ...server }) => server), bindings: retainedCatalog.bindings };
-    const retained = await loadMcpServerCatalogV1({ mode: 'plain', material: null,
-      readRow: async () => ({ status: 'absent' }), transfer: {
-        readSourceSnapshot: async () => ({ version: 2, raw: { mcpServersSettingsV1: { ...retainedSource, strictMode: false } } }),
-        initializeCatalog: async () => { throw new Error('Without source CAS this read must remain inactive'); },
-      } });
-    expect(retained).toMatchObject({ status: 'ready', authority: 'inactive', revision: 'absent', catalog: source });
-    expect(readMcpServersFromCatalogSnapshotV1({ snapshot: retained, strictMode: false }))
-      .toEqual({ status: 'unavailable', reason: 'authority-not-confirmed' });
+    expect(readRetainedMcpServerCatalogSourceV1({ mcpServersSettingsV1: { ...retainedSource, strictMode: false } }))
+      .toMatchObject({ status: 'opened', strictMode: false, catalog: source });
   });
 
   it('counts and rewrites template secrets in configuration and machine overrides', () => {
@@ -282,51 +261,15 @@ describe('MCP catalog row authority', () => {
     expect(loaded).toEqual({ status: 'unavailable', reason: 'unsupported' });
   });
 
-  it('shows valid retained neighbors with diagnostics but never activates an incomplete inventory', async () => {
-    const loaded = await loadMcpServerCatalogV1({ mode: 'plain', material: null, readRow: async () => ({ status: 'absent' }), transfer: {
-      readSourceSnapshot: async () => ({ version: 2, raw: { mcpServersSettingsV1: {
-        ...retainedCatalog, strictMode: false, servers: [...retainedCatalog.servers, { id: 'bad', name: 'bad', transport: 'stdio' }],
-      } } }),
-      initializeCatalog: async () => { throw new Error('Incomplete source must remain authoritative'); },
+  it('shows valid retained neighbors with diagnostics for an incomplete inventory', () => {
+    const loaded = readRetainedMcpServerCatalogSourceV1({ mcpServersSettingsV1: {
+      ...retainedCatalog, strictMode: false, servers: [...retainedCatalog.servers, { id: 'bad', name: 'bad', transport: 'stdio' }],
     } });
-    expect(loaded).toMatchObject({ status: 'partial', authority: 'inactive', revision: 'absent', catalog });
-    if (loaded.status !== 'partial') throw new Error('Expected incomplete retained source');
-    expect(loaded.diagnostics).toContainEqual({ path: 'servers[1]', reason: 'invalid-stored-content' });
-  });
-  it('extracts strict policy before row activation, then removes source and sanitizes cleanup-created history', async () => {
-    let raw: Record<string, unknown> = { mcpServersSettingsV1: { ...retainedCatalog, strictMode: true }, unrelated: 7 };
-    let version = 8;
-    let row: { status: 'absent' } | { status: 'present'; revision: number; content: ReturnType<typeof sealMcpServerCatalogContentV1> } = { status: 'absent' };
-    const effects: string[] = [];
-    const loaded = await loadMcpServerCatalogV1({ mode: 'plain', material: null, readRow: async () => row, transfer: {
-      readSourceSnapshot: async () => ({ raw, version }),
-      replaceSource: async input => {
-        expect(input.expectedVersion).toBe(version);
-        effects.push(Object.hasOwn(input.raw, 'mcpServersSettingsV1') ? 'policy' : 'source');
-        raw = { ...input.raw }; version += 1;
-        return { status: 'applied', settingsVersion: version };
-      },
-      initializeCatalog: async input => {
-        expect(raw.mcpServersStrictMode).toBe(true);
-        expect(input.sourceSettingsVersion).toBe(version);
-        expect(Object.hasOwn(raw, 'mcpServersSettingsV1')).toBe(true);
-        effects.push('row');
-        row = { status: 'present', revision: 0, content: sealMcpServerCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, catalog: input.catalog }) };
-        return { status: 'updated', revision: 0, cursor: 1 };
-      },
-      normalizeHistory: async input => {
-        expect(Object.hasOwn(raw, 'mcpServersSettingsV1')).toBe(false);
-        expect(input.activeTransferredRoots).toEqual(['mcpServersSettingsV1']);
-        effects.push('history');
-        return { status: 'complete' };
-      },
-    } });
-    expect(effects).toEqual(['policy', 'row', 'source', 'history']);
-    expect(loaded).toMatchObject({ status: 'ready', authority: 'active', revision: 0, catalog, cleanup: { status: 'complete' } });
-    expect(raw).toEqual({ unrelated: 7, mcpServersStrictMode: true });
+    expect(loaded).toMatchObject({ status: 'partial', catalog,
+      diagnostics: [{ path: 'servers[1]', reason: 'invalid-stored-content' }] });
   });
 
-  it('transfers a released 0.2 MCP settings blob without losing any field it wrote', async () => {
+  it('reads a released 0.2 MCP settings blob without losing any field it wrote', () => {
     // Provenance: ../0.2 9351d350fe packages/protocol/src/mcpServers/settingsV1.ts (released in
     // cli-v0.2.17-dev.5+): this exact value is McpServersSettingsV1Schema.parse output, i.e. what
     // 0.2 writes. 0.2 strips unknown keys on write, so no other legacy-root fields exist.
@@ -344,26 +287,9 @@ describe('MCP catalog row authority', () => {
         overrides: { remote: { headersPatch: { Authorization: null } }, envPatch: { REGION: { t: 'literal', v: 'eu' } } },
         createdAt: 1761400000000, updatedAt: 1761400200000 },
     ] };
-    let raw: Record<string, unknown> = { mcpServersSettingsV1: released, unrelated: 7 };
-    let version = 1;
-    let row: { status: 'absent' } | { status: 'present'; revision: number; content: ReturnType<typeof sealMcpServerCatalogContentV1> } = { status: 'absent' };
-    const loaded = await loadMcpServerCatalogV1({ mode: 'plain', material: null, readRow: async () => row, transfer: {
-      readSourceSnapshot: async () => ({ raw, version }),
-      replaceSource: async input => {
-        // The source root is retired only once the destination row exists.
-        if (!Object.hasOwn(input.raw, 'mcpServersSettingsV1')) expect(row.status).toBe('present');
-        raw = { ...input.raw }; version += 1;
-        return { status: 'applied', settingsVersion: version };
-      },
-      initializeCatalog: async input => {
-        row = { status: 'present', revision: 0, content: sealMcpServerCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, catalog: input.catalog }) };
-        return { status: 'updated', revision: 0, cursor: 1 };
-      },
-      normalizeHistory: async () => ({ status: 'complete' }),
-    } });
-    expect(loaded).toMatchObject({ status: 'ready', authority: 'active', cleanup: { status: 'complete' } });
-    if (loaded.status !== 'ready') throw new Error('Expected the released blob to transfer');
-    expect(raw).toEqual({ unrelated: 7, mcpServersStrictMode: true });
+    const loaded = readRetainedMcpServerCatalogSourceV1({ mcpServersSettingsV1: released });
+    expect(loaded).toMatchObject({ status: 'opened', strictMode: true });
+    if (loaded.status !== 'opened') throw new Error('Expected the released blob to open');
     const [github, docs] = loaded.catalog.servers;
     expect(github).toMatchObject(released.servers[0]!);
     expect(docs).toMatchObject({ ...released.servers[1], configOverrides: [{ target: released.bindings[1]!.target,
@@ -374,26 +300,11 @@ describe('MCP catalog row authority', () => {
     ]));
   });
 
-  it('never reseeds a deleted destination from a retained source', async () => {
-    const loaded = await loadMcpServerCatalogV1({ mode: 'plain', material: null, readRow: async () => ({ status: 'deleted', revision: 4 }),
-      transfer: {
-        readSourceSnapshot: async () => ({ raw: { mcpServersSettingsV1: { ...retainedCatalog, strictMode: true }, mcpServersStrictMode: false }, version: 3 }),
-        initializeCatalog: async () => { throw new Error('Deleted authority must never initialize'); },
-      } });
+  it('keeps the active revision of an empty deleted destination', async () => {
+    const loaded = await loadMcpServerCatalogV1({
+      mode: 'plain', material: null, readRow: async () => ({ status: 'deleted', revision: 4 }),
+    });
     expect(loaded).toMatchObject({ status: 'ready', authority: 'active', revision: 4, catalog: { v: 1, servers: [], bindings: [] } });
-  });
-
-  it('preserves genuine retained policy when an already-active destination contracts its source', async () => {
-    let raw: Readonly<Record<string, unknown>> = { mcpServersSettingsV1: { ...retainedCatalog, strictMode: true }, unrelated: 7 };
-    const loaded = await loadMcpServerCatalogV1({ mode: 'plain', material: null,
-      readRow: async () => ({ status: 'deleted', revision: 4 }), transfer: {
-        readSourceSnapshot: async () => ({ raw, version: 3 }),
-        initializeCatalog: async () => { throw new Error('Active destination must not initialize'); },
-        replaceSource: async input => { raw = input.raw; return { status: 'applied', settingsVersion: 4 }; },
-        normalizeHistory: async () => ({ status: 'complete' }),
-      } });
-    expect(loaded).toMatchObject({ status: 'ready', authority: 'active', revision: 4 });
-    expect(raw).toEqual({ unrelated: 7, mcpServersStrictMode: true });
   });
 
   it('opens nested stored extras but emits only canonical payloads and keeps both mode directions', () => {
@@ -502,50 +413,5 @@ describe('MCP catalog row authority', () => {
       id: 'reserved-plugin-rule', serverId: unsupportedPluginServerId, enabled: true,
       target: { t: 'allMachines' }, createdAt: 1, updatedAt: 2,
     }]);
-  });
-
-  it('publishes acknowledged initialization without re-reading while keeping conflict winner readback', async () => {
-    let reads = 0;
-    let writes = 0;
-    const initialized = await loadMcpServerCatalogV1({
-      mode: 'plain',
-      material: null,
-      readRow: async () => {
-        reads++;
-        if (reads > 1) throw new Error('must not re-read acknowledged MCP initialization write');
-        return { status: 'absent' };
-      },
-      transfer: {
-        readSourceSnapshot: async () => ({ raw: {}, version: 1 }),
-        initializeCatalog: async () => {
-          writes++;
-          return { status: 'updated', revision: 1, cursor: 1 };
-        },
-        replaceSource: async () => ({ status: 'applied', settingsVersion: 2 }),
-        normalizeHistory: async () => ({ status: 'complete' }),
-      },
-    });
-    expect(initialized).toMatchObject({ status: 'ready', authority: 'active', revision: 1, catalog: { v: 1, servers: [], bindings: [] } });
-    expect(writes).toBe(1);
-    expect(reads).toBe(1);
-
-    // Conflict still re-reads the concurrent winner.
-    let conflictReads = 0;
-    const winner = await loadMcpServerCatalogV1({
-      mode: 'plain',
-      material: null,
-      readRow: async () => {
-        conflictReads++;
-        return conflictReads === 1
-          ? { status: 'absent' }
-          : { status: 'present', revision: 4, content: { t: 'plain', v: catalog } };
-      },
-      transfer: {
-        readSourceSnapshot: async () => ({ raw: {}, version: 1 }),
-        initializeCatalog: async () => ({ status: 'conflict', revision: 4 }),
-      },
-    });
-    expect(winner).toMatchObject({ status: 'ready', authority: 'active', revision: 4, catalog });
-    expect(conflictReads).toBe(2);
   });
 });

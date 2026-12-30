@@ -1,29 +1,59 @@
 import { randomUUID } from 'node:crypto';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { computeSessionConfigOptionControlsFromOverride, resolveSessionConfigOptionOverridesFromMetadata } from '@happier-dev/agents';
 import { deriveAgentTeamSubagents } from '../../../../ui/sources/sync/domains/session/providers/agent/team/subagents';
+import { resolveClaudeProjectId } from '../../../../../packages/plugins/claude/src/agent/surfaces/sessions/handoff/path';
 import { CLAUDE_UI_DESCRIPTOR } from '../../../../../packages/plugins/claude/src/ui/descriptor';
 import { CLAUDE_CODE_STATIC_MODELS } from '../../../../../packages/plugins/claude/src/provider/catalog';
-import { createReducer, reducer } from '@happier-dev/session-core/reducer';
-import { openSession, startRun } from './host';
+import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
+import { normalizeRawMessages } from '@happier-dev/session-core/raw';
+import { createRunParentSession, openSession, startRun, withRuntimeObserver } from './host';
 import { withClaudeEngine, writeClaudeOversizedResumeHistory } from './claude';
+import childPermission from './recordings/claude-child-permission.conversation.json';
+import { applyReducedMessages } from '@happier-dev/session-core/transcript/orderedMessages';
 import recording from './recordings/claude.json';
 import { describeEngine } from './engineContract';
 import { parseOrganizationPolicyV1 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { configuration } from '@/configuration';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { PLAN_HOLD_AGENT_GUIDANCE } from '@/agent/permissions/happierActionPermission';
 
 describeEngine('Claude', withClaudeEngine, recording);
 
+it('passes Claude options to the SDK process in order without replacing the first message', () => withClaudeEngine(async engine => {
+  const nativeArgs = ['--max-turns', '3', '--strict-mcp-config', '--append-system-prompt', 'Keep the draft private.'];
+  const session = await openSession({ ...engine, nativeArgs }, 'Revise the draft.');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    expect(engine.vendor.prompts[0]?.text).toMatch(/Revise the draft\.$/u);
+    const argv = engine.vendor.readSdkLaunchArgs();
+    const firstOption = argv.indexOf(nativeArgs[0]!);
+    expect(argv.slice(firstOption, firstOption + nativeArgs.length)).toEqual(nativeArgs);
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+  } finally { await session.dispose(); }
+}));
+
 it('resumes with Ask first and applies live Mode changes over the Claude SDK transport', () => withClaudeEngine(async engine => {
   const { vendor } = engine;
-  const conversation = await openSession(engine, 'Edit the draft', createTestMetadata({
+  const nativeArgs = ['--continue=other', '-c', '--session-id', 'competing-id', '--fork-session',
+    '--from-pr', '123', '--resume=other', '-r=other', '--max-turns', '3'];
+  const conversation = await openSession({ ...engine, nativeArgs }, 'Edit the draft', createTestMetadata({
     path: engine.cwd, flavor: 'claude', claudeSessionId: '4b2f4045-8042-48bd-8f31-d02b96cde67a',
     sessionModeOverrideV1: { v: 1, modeId: 'ask-first', updatedAt: 1 },
   }));
   try {
     await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
     expect(vendor.prompts[0]?.resumed).toBe('4b2f4045-8042-48bd-8f31-d02b96cde67a');
+    const argv = vendor.readSdkLaunchArgs();
+    expect(argv.filter(arg => /^(?:-c|--continue|--session-id|--fork-session|--from-pr|-r|--resume)(?:=|$)/u.test(arg)))
+      .toEqual(['--resume']);
+    expect(argv[argv.indexOf('--resume') + 1]).toBe('4b2f4045-8042-48bd-8f31-d02b96cde67a');
+    expect(argv.slice(argv.indexOf('--max-turns'), argv.indexOf('--max-turns') + 2)).toEqual(['--max-turns', '3']);
     expect(vendor.readPermissionMode()).toBe('default');
     const edit = vendor.askForTool({ name: 'Edit', input: { file_path: 'draft.txt', old_string: 'Draft', new_string: 'Revised' } });
     await vi.waitFor(() => expect(conversation.openAsks).toBe(1));
@@ -41,6 +71,93 @@ it('resumes with Ask first and applies live Mode changes over the Claude SDK tra
 
 const askFirstEdit = { name: 'Edit', input: { file_path: 'draft.txt', old_string: 'Draft', new_string: 'Revised' } };
 const askFirstBash = { name: 'Bash', input: { command: 'mv draft.txt revised.txt' } };
+
+it.each(['first input', 'active turn', 'following turn'] as const)(
+  'refuses a Claude SDK write with Plan selected in the App on the %s', timing => withClaudeEngine(async engine => {
+    const { vendor } = engine;
+    const session = await openSession(timing === 'first input' ? { ...engine, acpSessionModeId: 'plan' } : engine, null);
+    try {
+      await session.send('Inspect the workspace');
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+
+      if (timing === 'following turn') {
+        await vendor.finishTurn();
+        expect(await session.outcome()).toMatchObject({ status: 'completed' });
+      }
+      if (timing !== 'first input') await session.chooseMode('plan');
+      if (timing === 'following turn') {
+        await session.send('Continue inspecting the workspace');
+        await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+      }
+
+      expect(session.readMetadata()).toMatchObject({
+        permissionMode: 'default', sessionModeOverrideV1: { modeId: 'plan' },
+      });
+      const reply = vendor.readToolApproval('Write', { file_path: 'draft.txt', content: 'Draft' });
+      // An approval card on the App is also a settled outcome for this assertion.
+      const asked = vi.waitFor(() => expect(session.openAsks).toBe(1)).then(() => ({ behavior: 'ask' }));
+      await expect(Promise.race([reply, asked])).resolves.toMatchObject({
+        behavior: 'deny', message: expect.stringContaining(PLAN_HOLD_AGENT_GUIDANCE),
+      });
+      expect(session.asked).toBe(0);
+    } finally { await session.dispose(); }
+  }),
+);
+
+it.each(['read-only', 'plan'] as const)('decides Claude SDK workspace requests in %s', mode => withClaudeEngine(async engine => {
+  const conversation = await openSession(engine, 'Inspect the workspace', undefined, undefined, undefined, mode);
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await expect(engine.vendor.askForTool({ name: 'Bash', input: { command: 'ls' } })).resolves.toBe('allowed');
+    await expect(engine.vendor.readToolApproval(askFirstEdit.name, askFirstEdit.input)).resolves.toMatchObject({
+      behavior: 'deny',
+      message: mode === 'read-only' ? expect.stringMatching(/^Read only refused this write.*Change Permissions/)
+        : expect.stringContaining(PLAN_HOLD_AGENT_GUIDANCE),
+    });
+    await vi.waitFor(() => {
+      const { rows, agentState } = conversation.readAppTranscriptSources();
+      for (const historyState of [agentState, null]) {
+        const { messages } = reducer(createReducer(), rows, historyState, [], { mainHistoryStartLoaded: true });
+        expect(messages.find(row => row.kind === 'tool-call' && row.tool.name === 'Edit')).toMatchObject({
+          tool: { permission: { status: 'denied', reason: mode === 'plan' ? 'plan_write_refused' : 'read_only_write_refused' } },
+        });
+      }
+    });
+    expect(conversation.asked).toBe(0);
+  } finally { await conversation.dispose(); }
+}));
+
+it.each(['read-only', 'plan'] as const)('keeps a native project skill request pending for the person in %s',
+  mode => withClaudeEngine(async engine => {
+    const { vendor } = engine;
+    const conversation = mode === 'plan'
+      ? await openSession({ ...engine, acpSessionModeId: 'plan' }, 'Load the project skill')
+      : await openSession(engine, 'Load the project skill', undefined, undefined, undefined, mode);
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      // Claude Code 2.1.358 emitted this with a Skill ask rule in its settings.
+      await vendor.replay!([{
+        type: 'control_request',
+        request_id: 'skill-permission',
+        request: {
+          subtype: 'can_use_tool',
+          tool_name: 'Skill',
+          display_name: 'Skill',
+          input: { skill: 'romode-probe' },
+          decision_reason_type: 'rule',
+          decision_reason_rule_source: 'flagSettings',
+          server_policy_ask_only: false,
+          tool_use_id: 'toolu_skill',
+        },
+      }]);
+      await vi.waitFor(() => expect(conversation.pendingAsks.toolu_skill).toMatchObject({
+        tool: 'Skill',
+        arguments: { skill: 'romode-probe' },
+      }));
+      await conversation.answer('approved');
+      await vendor.replay!([]); // The vendor must receive the person's allow response.
+    } finally { await conversation.dispose(); }
+  }));
 
 it('returns to Build after the person allows a plan once', () => withClaudeEngine(async engine => {
   const { vendor } = engine;
@@ -73,18 +190,75 @@ it('returns to Build after the person allows a plan once', () => withClaudeEngin
 }));
 
 it.each([
-  { choiceId: 'approve:acceptEdits', nativeMode: 'acceptEdits', savedPermission: 'safe-yolo' },
-  { choiceId: 'approve:default', nativeMode: 'default', savedPermission: 'default' },
-  { choiceId: 'approve:bypassPermissions', nativeMode: 'bypassPermissions', savedPermission: 'yolo' },
-  { choiceId: 'deny', nativeMode: 'plan', savedPermission: 'default' },
-])('keeps the SDK in the right mode after the App answers ExitPlanMode with $choiceId',
-  ({ choiceId, nativeMode, savedPermission }) => withClaudeEngine(async engine => {
+  { permissionMode: 'read-only', nextPermission: undefined, expected: 'plan' },
+  { permissionMode: 'yolo', nextPermission: undefined, expected: 'bypassPermissions' },
+  { permissionMode: 'yolo', nextPermission: 'read-only', expected: 'plan' },
+] as const)('applies the permission in the SDK after Allow once with $permissionMode and next input $nextPermission',
+  ({ permissionMode, nextPermission, expected }) => withClaudeEngine(async engine => {
+    const { vendor } = engine;
+    const session = await openSession({ ...engine, acpSessionModeId: 'plan' }, 'Plan the draft',
+      undefined, undefined, undefined, permissionMode);
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      expect(vendor.readEffectivePermissionMode()).toBe('plan');
+      const exit = vendor.askForTool({ name: 'ExitPlanMode', input: { plan: 'Revise the draft' } });
+      void exit.catch(() => undefined);
+      await session.answerNativeChoice('allow');
+      await exit;
+      expect(session.readMetadata()).toMatchObject({ permissionMode, sessionModeOverrideV1: { modeId: null } });
+      await vendor.finishTurn();
+      await session.outcome();
+
+      await session.send('Continue with the draft', nextPermission);
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+      expect(vendor.readEffectivePermissionMode()).toBe(expected);
+      await vendor.finishTurn();
+      await session.outcome();
+    } finally { await session.dispose(); }
+  }));
+
+it('uses saved Yolo when the SDK Session reopens after Allow once during a turn', () =>
+  withClaudeEngine(async engine => {
+    const { vendor } = engine;
+    let session = await openSession({ ...engine, acpSessionModeId: 'plan' }, 'Plan the draft',
+      undefined, undefined, undefined, 'yolo');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts[0]).toBeDefined());
+      const exit = vendor.askForTool({ name: 'ExitPlanMode', input: { plan: 'Revise the draft' } });
+      void exit.catch(() => undefined);
+      await session.answerNativeChoice('allow');
+      await exit;
+      expect(vendor.readEffectivePermissionMode()).toBe('default');
+      expect(session.readMetadata()).toMatchObject({
+        claudeSessionId: vendor.prompts[0].conversation,
+        permissionMode: 'yolo', sessionModeOverrideV1: { modeId: null },
+      });
+      expect(session.working).toBe(true);
+
+      session = await session.reopen('Continue with the draft');
+      await vi.waitFor(() => expect(vendor.prompts[1]).toMatchObject({
+        text: expect.stringContaining('Continue with the draft'), resumed: vendor.prompts[0].conversation,
+      }));
+      expect(vendor.readEffectivePermissionMode()).toBe('bypassPermissions');
+      await vendor.finishTurn();
+      await session.outcome();
+    } finally { await session.dispose(); }
+  }));
+
+it.each([
+  { initialPermission: 'default' as const, choiceId: 'approve:acceptEdits', nativeMode: 'acceptEdits', savedPermission: 'safe-yolo' },
+  { initialPermission: 'default' as const, choiceId: 'approve:default', nativeMode: 'default', savedPermission: 'default' },
+  { initialPermission: 'default' as const, choiceId: 'approve:bypassPermissions', nativeMode: 'bypassPermissions', savedPermission: 'yolo' },
+  { initialPermission: 'yolo' as const, choiceId: 'approve:default', nativeMode: 'default', savedPermission: 'default' },
+  { initialPermission: 'default' as const, choiceId: 'deny', nativeMode: 'plan', savedPermission: 'default' },
+])('keeps the SDK in the right mode after the App answers ExitPlanMode with $choiceId from $initialPermission',
+  ({ choiceId, nativeMode, savedPermission, initialPermission }) => withClaudeEngine(async engine => {
     const { vendor } = engine;
     const conversation = await openSession(engine, 'Plan the draft revision', createTestMetadata({
       path: engine.cwd, flavor: 'claude', claudeSessionId: '4b2f4045-8042-48bd-8f31-d02b96cde67a',
-      permissionMode: 'default', permissionModeUpdatedAt: 1,
+      permissionMode: initialPermission, permissionModeUpdatedAt: 1,
       sessionModeOverrideV1: { v: 1, modeId: 'plan', updatedAt: 1 },
-    }));
+    }), undefined, undefined, initialPermission);
     try {
       await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
       expect(vendor.readEffectivePermissionMode()).toBe('plan');
@@ -151,6 +325,54 @@ it.each(['yolo', 'bypassPermissions'] as const)('waits for the person under Ask 
     await vendor.runWithNativePermissionMode(askFirstBash, async () => { built = true; });
     expect(built).toBe(true);
     expect(conversation.asked).toBe(2);
+    await vendor.finishTurn();
+    expect((await conversation.outcome()).status).toBe('completed');
+  } finally { await conversation.dispose(); }
+}));
+
+it('uses the exact project-local rule Claude offers in Ask first', () => withClaudeEngine(async engine => {
+  const { vendor } = engine;
+  let conversation = await openSession(engine, 'Run a command', createTestMetadata({
+    path: engine.cwd, flavor: 'claude', claudeSessionId: '4b2f4045-8042-48bd-8f31-d02b96cde67a',
+    permissionMode: 'default', permissionModeUpdatedAt: 1,
+    sessionModeOverrideV1: { v: 1, modeId: 'ask-first', updatedAt: 1 },
+  }));
+  const command = 'python3 -c "print(671)"';
+  const update = { type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: command }],
+    behavior: 'allow', destination: 'localSettings' };
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    const replay = vendor.replay([{ type: 'control_request', request_id: 'bash-request', request: {
+      subtype: 'can_use_tool', tool_name: 'Bash', display_name: 'Bash',
+      input: { command, description: 'Run harmless Python' }, description: 'Run harmless Python',
+      tool_use_id: 'bash-tool', decision_reason: 'This command requires approval', decision_reason_type: 'other',
+      permission_suggestions: [update],
+    } }]);
+    void replay.catch(() => undefined);
+    await vi.waitFor(() => expect(conversation.openAsks).toBe(1));
+    const choices = Object.values(conversation.pendingAsks)[0]?.nativeChoices?.choices;
+    expect(choices?.filter(choice => choice.scope !== 'once')).toEqual([
+      expect.objectContaining({ scope: 'localPersistent', response: expect.objectContaining({ updatedPermissions: [update] }) }),
+    ]);
+    await conversation.answerNativeChoice(choices!.find(choice => choice.scope === 'localPersistent')!.id);
+    await replay;
+    await vi.waitFor(() => expect(vendor.processes.at(-1)?.written).toContainEqual(expect.objectContaining({
+      type: 'control_response', response: expect.objectContaining({
+        request_id: 'bash-request', response: expect.objectContaining({ behavior: 'allow', updatedPermissions: [update] }),
+      }),
+    })));
+    await vendor.finishTurn();
+    expect((await conversation.outcome()).status).toBe('completed');
+
+    // Claude still asks when its settings no longer authorize this command.
+    conversation = await conversation.reopen('Run the same command after removing the rule') as typeof conversation;
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+    const requestedAgain = vendor.askForTool({ name: 'Bash', input: { command } });
+    void requestedAgain.catch(() => undefined);
+    await vi.waitFor(() => expect(conversation.openAsks).toBe(1));
+    expect(Object.values(conversation.pendingAsks)[0]?.nativeChoices?.choices.every(choice => choice.scope === 'once')).toBe(true);
+    await conversation.answerNativeChoice('allow');
+    expect(await requestedAgain).toBe('allowed');
     await vendor.finishTurn();
     expect((await conversation.outcome()).status).toBe('completed');
   } finally { await conversation.dispose(); }
@@ -398,23 +620,139 @@ it('keeps the Session permission mode when the person stops from a Claude permis
   } finally { await conversation.dispose(); }
 }));
 
-it('offers a Claude plan approval in a kept Run without requiring a Session mode change', () => withClaudeEngine(async engine => {
+it.each(['kept', 'one-time', 'background'] as const)(
+  'continues a %s Claude Run after Read only refuses a write',
+  scope => withClaudeEngine(async engine => {
+    const { vendor } = engine;
+    const run = await startRun(engine, 'Revise the draft', {
+      permissionMode: 'read_only',
+      delegate: true,
+      ...(scope === 'background'
+        ? { provedStarter: true }
+        : { attached: createRunParentSession(engine), delegatedByParent: true, notifyParentOnCompletion: true }),
+      ...(scope === 'one-time' ? { bounded: true } : {}),
+    });
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      const refusal = await vendor.readToolApproval('Edit', {
+        file_path: 'draft.txt', old_string: 'Draft', new_string: 'Revised',
+      });
+      expect(refusal).toMatchObject({ behavior: 'deny', message: expect.any(String) });
+      expect(refusal).not.toHaveProperty('interrupt');
+      expect(vendor.stops).toBe(0);
+      const expectStoredRefusal = async () => {
+        const state = createReducer();
+        const messages = scope === 'background'
+          ? reducer(state, normalizeRawMessages((await run.readAppTranscript()).transcript?.messages.flatMap(row =>
+            row.content.t === 'plain' ? [{
+              id: row.id, localId: row.localId, seq: row.seq, createdAt: row.createdAt,
+              messageRole: row.messageRole, sidechainId: row.sidechainId, raw: row.content.v,
+            }] : []) ?? [])).messages
+          : (() => {
+            const { rows, sidechainId } = run.readRunTranscriptSources();
+            reducer(state, rows, null, []);
+            return projectSidechainMessages(state, sidechainId!);
+          })();
+        expect(messages.filter(message => message.kind === 'tool-call')).toEqual([expect.objectContaining({
+          kind: 'tool-call',
+          tool: expect.objectContaining({ name: 'Edit', permission: expect.objectContaining({ reason: 'read_only_write_refused' }) }),
+        })]);
+      };
+      await vi.waitFor(expectStoredRefusal);
+      const summary = 'The draft is unchanged.';
+      await vendor.say(scope === 'one-time' ? `${summary}\n\n${JSON.stringify({ summary, deliverables: [] })}` : summary);
+      await vendor.finishTurn();
+      expect((await run.outcome()).status).toBe('completed');
+      await expectStoredRefusal();
+    } finally { await run.dispose(); }
+  }),
+);
+
+it.each(['kept', 'one-time', 'background'] as const)(
+  'continues a %s Claude Run in Plan after the person declines an edit',
+  scope => withClaudeEngine(async engine => {
+    const { vendor } = engine;
+    const run = await startRun({ ...engine, acpSessionModeId: 'plan' }, 'Revise the draft', {
+      delegate: true,
+      ...(scope === 'background'
+        ? { provedStarter: true }
+        : { attached: createRunParentSession(engine), delegatedByParent: true, notifyParentOnCompletion: true }),
+      ...(scope === 'one-time' ? { bounded: true } : {}),
+    });
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      const approval = vendor.readToolApproval('Edit', {
+        file_path: 'draft.txt', old_string: 'Draft', new_string: 'Revised',
+      });
+      void approval.catch(() => undefined);
+      expect(vendor.readEffectivePermissionMode()).toBe('plan');
+      await run.answer('denied');
+      const refusal = await approval;
+      expect(refusal).toMatchObject({ behavior: 'deny' });
+      expect(refusal).not.toHaveProperty('interrupt');
+      expect(vendor.stops).toBe(0);
+      const summary = 'The draft is unchanged.';
+      await vendor.say(scope === 'one-time' ? `${summary}\n\n${JSON.stringify({ summary, deliverables: [] })}` : summary);
+      await vendor.finishTurn();
+      expect(await run.outcome()).toMatchObject({ status: 'completed' });
+    } finally { await run.dispose(); }
+  }),
+);
+
+it('names an unrequested tool abort in the Claude Run and its parent report', () => withClaudeEngine(async engine => {
   const { vendor } = engine;
-  const run = await startRun({ ...engine, acpSessionModeId: 'plan' }, 'Plan the draft revision');
+  const run = await startRun(engine, 'Revise the draft', {
+    permissionMode: 'read_only', delegate: true, notifyParentOnCompletion: true,
+    attached: createRunParentSession(engine), delegatedByParent: true,
+  });
+  const reason = 'Claude ended the turn while processing a tool.';
   try {
     await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
-    const approval = vendor.readToolApproval('ExitPlanMode', { plan: 'Revise the draft' });
-    void approval.catch(() => undefined);
-    await vi.waitFor(() => expect(run.openAsks).toBe(1));
-    const [request] = Object.values(run.pendingAsks);
-    expect(request?.nativeChoices?.choices.map(choice => choice.id)).toEqual(['allow', 'deny', 'stop']);
-
-    await run.answer('approved');
-    expect(await approval).toMatchObject({ behavior: 'allow' });
-    await vendor.finishTurn();
-    expect(await run.outcome()).toMatchObject({ status: 'completed' });
+    expect(await vendor.readToolApproval('Edit', {
+      file_path: 'draft.txt', old_string: 'Draft', new_string: 'Revised',
+    })).toMatchObject({ behavior: 'deny' });
+    // The closed-box process reports an aborted tool with a machine diagnostic.
+    // There is no Stop from Happier for this turn.
+    await vendor.replay!([{
+      type: 'result', subtype: 'error_during_execution', is_error: true, stop_reason: 'tool_use',
+      terminal_reason: 'aborted_tools', session_id: '$conversation', uuid: '$id',
+      errors: ['[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use'],
+    }]);
+    await expect(run.outcome()).resolves.toMatchObject({ status: 'failed' });
+    const issue = {
+      code: 'claude_error_during_execution',
+      failureCause: expect.objectContaining({ providerErrorMessage: reason }),
+    };
+    expect.soft(await run.readAppRun()).toMatchObject({
+      run: { inputTurns: { last: { state: 'failed', error: { runtimeIssueV1: issue } } } },
+    });
+    expect.soft((await run.takeParentWorkerUpdate())?.update).toMatchObject({ ownerState: 'failed', runtimeIssueV1: issue });
   } finally { await run.dispose(); }
 }));
+
+it.each(['default', 'yolo'] as const)('applies the admitted %s permission to a kept Claude Run after plan approval',
+  permissionMode => withClaudeEngine(async engine => {
+    const { vendor } = engine;
+    const run = await startRun({ ...engine, acpSessionModeId: 'plan' }, 'Plan the draft revision', { permissionMode });
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      const approval = vendor.readToolApproval('ExitPlanMode', { plan: 'Revise the draft' });
+      void approval.catch(() => undefined);
+      await vi.waitFor(() => expect(run.openAsks).toBe(1));
+      const [request] = Object.values(run.pendingAsks);
+      expect(request?.nativeChoices?.choices.map(choice => choice.id)).toEqual(['allow', 'deny', 'stop']);
+
+      await run.answer('approved');
+      expect(await approval).toMatchObject({ behavior: 'allow' });
+      await vendor.finishTurn();
+      expect(await run.outcome()).toMatchObject({ status: 'completed' });
+      await run.send('Continue with the draft');
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+      expect(vendor.readEffectivePermissionMode()).toBe(permissionMode === 'yolo' ? 'bypassPermissions' : 'default');
+      await vendor.finishTurn();
+      expect(await run.outcome()).toMatchObject({ status: 'completed' });
+    } finally { await run.dispose(); }
+  }));
 
 const startupRefusal = 'The Agent launcher refused to initialize';
 
@@ -604,6 +942,119 @@ it.each([['Session', openSession], ['background Run', startRun]] as const)('does
   });
 });
 
+it.each([['Session', openSession], ['kept Run', startRun]] as const)('keeps a background command across Stop and send in a %s', async (surface, start) => {
+  await withClaudeEngine(async engine => {
+    const { vendor } = engine;
+    const cancellations: string[] = [];
+    const completions: string[] = [];
+    const activities: number[] = [];
+    const conversation = await start(withRuntimeObserver(engine, event => {
+      if (event.kind === 'turn-cancelled') cancellations.push(event.turnId);
+      if (event.kind === 'turn-complete') completions.push(event.turnId);
+      if (event.kind === 'runtime-activity-snapshot') activities.push(event.activeCount);
+    }), 'Start the server and keep working.');
+    const inputs = (process: (typeof vendor.processes)[number]) =>
+      process.written.flatMap(row => (row as { type?: string }).type === 'user'
+        ? [row as { uuid: string; message: { content: unknown } }] : []);
+    try {
+      const firstInput = await vi.waitFor(() => {
+        expect(vendor.processes[0] && inputs(vendor.processes[0])).toHaveLength(1);
+        return inputs(vendor.processes[0]!)[0]!;
+      });
+      const process = vendor.processes[0]!;
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      const sessionId = vendor.prompts[0]!.conversation;
+      const emit = (frame: object) => process.emit({ session_id: sessionId, uuid: randomUUID(), ...frame });
+      await emit({ type: 'command_lifecycle', state: 'started', command_uuid: firstInput.uuid });
+      await vi.waitFor(() => expect(conversation.working).toBe(true));
+      await emit({ type: 'system', subtype: 'task_started', task_id: 'buvamlv6i', run_id: '0my7jmae8-0537d8e0',
+        description: 'Dev server', is_backgrounded: true, task_type: 'local_bash' });
+      if (surface === 'Session') await vi.waitFor(() => expect(activities.at(-1)).toBe(1));
+      expect(conversation.working).toBe(true);
+      // Leave the interrupted result on the vendor side until the replacement reaches the wire.
+      await vendor.replay!([], true);
+      const next = conversation.sendWhileBusy('Tell me the server address.', 'stop and send');
+      void next.catch(() => undefined);
+      await vi.waitFor(() => expect(cancellations).toHaveLength(1));
+      await vi.waitFor(() => expect(vendor.processes.flatMap(inputs)).toHaveLength(2));
+      expect(vendor.processes).toHaveLength(1);
+      const nextInput = inputs(process)[1]!;
+      expect(JSON.stringify(nextInput.message.content)).toContain('Tell me the server address.');
+      await emit({ type: 'result', subtype: 'error_during_execution', is_error: true, terminal_reason: 'aborted_tools',
+        errors: ['[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use'],
+        user_message_uuid: firstInput.uuid, queued_turn_count: 1 });
+      await emit({ type: 'command_lifecycle', state: 'started', command_uuid: nextInput.uuid });
+      await next;
+      await emit({ type: 'assistant', parent_tool_use_id: null, user_message_uuid: nextInput.uuid,
+        message: { id: 'server-address', role: 'assistant', content: [{ type: 'text', text: 'Listening on port 3000.' }] } });
+      await emit({ type: 'result', subtype: 'success', is_error: false, num_turns: 1, result: 'Listening on port 3000.',
+        user_message_uuid: nextInput.uuid, queued_turn_count: 0 });
+      await vi.waitFor(() => expect(completions).toHaveLength(1));
+      await vi.waitFor(async () => {
+        expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+      }, { timeout: 5000 });
+      expect(conversation.shown()).toContain('Listening on port 3000.');
+      if (surface === 'Session') expect(activities.at(-1)).toBe(1);
+      expect(cancellations).toHaveLength(1);
+      expect(vendor.stops).toBe(1);
+      expect(vendor.running).toBe(1);
+      expect(inputs(process)).toHaveLength(2);
+    } finally { await conversation.dispose(); }
+  }, false, {}, false);
+});
+
+it('keeps one row after Stop crosses Claude’s final SDK report in an attached streaming Run', () => withClaudeEngine(async engine => {
+  const { vendor } = engine;
+  const partial = 'The background check passed.';
+  const messageId = 'msg_stopped_report';
+  const uuid = randomUUID();
+  const nativeLocalId = 'claude-jsonl:main:assistant:' + uuid;
+  const run = await startRun(engine, 'Run the check and report back.', {
+    attached: createRunParentSession(engine), exposeDrafts: true, ioMode: 'streaming',
+  });
+  const replyRows = () => {
+    const { rows, agentState, sidechainId } = run.readAppTranscriptSources();
+    expect(sidechainId).toBeTruthy();
+    const state = createReducer();
+    reducer(state, rows, agentState, [], { mainHistoryStartLoaded: true });
+    return projectSidechainMessages(state, sidechainId!).flatMap(row =>
+      row.kind === 'agent-text' && row.text.includes(partial) ? [row.text] : []);
+  };
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    const sessionId = vendor.prompts[0]!.conversation;
+    const process = vendor.processes[0]!;
+    const emit = (frame: object) => process.emit({ session_id: sessionId, uuid: randomUUID(), ...frame });
+    await emit({ type: 'system', subtype: 'task_started', task_id: 'check-task', description: 'Check the logs',
+      is_backgrounded: true, task_type: 'local_bash' });
+    await emit({ type: 'system', subtype: 'task_notification', task_id: 'check-task', status: 'completed',
+      summary: 'The check finished.' });
+    await emit({ type: 'stream_event', parent_tool_use_id: null, event: { type: 'message_start', message: { id: messageId } } });
+    await emit({ type: 'stream_event', parent_tool_use_id: null, event: {
+      type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: partial },
+    } });
+    await vi.waitFor(() => expect(replyRows()).toEqual([partial]));
+
+    // Acknowledge the native interrupt before delivering the late final record.
+    await vendor.replay!([{ type: 'control_response', response: {
+      subtype: 'success', request_id: '$interrupt', response: {},
+    } }], true);
+    await run.stop();
+    await expect(run.outcome()).resolves.toMatchObject({ status: 'cancelled' });
+    await emit({ type: 'assistant', parent_tool_use_id: null, aborted: true, uuid,
+      message: { id: messageId, role: 'assistant', content: [{ type: 'text', text: partial + ' The log is clean.' }] } });
+    await emit({ type: 'stream_event', parent_tool_use_id: null, event: { type: 'message_stop' } });
+    await emit({ type: 'result', subtype: 'error_during_execution', is_error: true, terminal_reason: 'aborted_streaming',
+      queued_turn_count: 0 });
+    await vi.waitFor(() => {
+      const row = run.readAppTranscriptSources().rows.find(row =>
+        row.meta?.happierStreamSegmentV1?.sourceMessageId === nativeLocalId);
+      expect(row?.meta?.happierStreamSegmentV1).toMatchObject({ segmentState: 'interrupted' });
+      expect(replyRows()).toEqual([partial]);
+    });
+  } finally { await run.dispose(); }
+}));
+
 it('explains an exhausted Anthropic balance in an ordinary Session', () => withClaudeEngine(async engine => {
   const conversation = await openSession(engine, 'First message');
   try {
@@ -625,22 +1076,43 @@ it('explains an exhausted Anthropic balance in an ordinary Session', () => withC
 describe.each([['Session', openSession], ['background Run', startRun]] as const)('says why in a %s', (_surface, start) => {
   const SECRET = 'fake-vendor-secret-token';
 
-  it('when the model provider turned the request down', () => withClaudeEngine(async engine => {
+  it('when Claude rejects an oversized image', () => withClaudeEngine(async engine => {
     const conversation = await start(engine, 'First message');
     try {
       await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 5_000 });
-      const said = `API Error: 400 This model does not support images. Bearer ${SECRET}`;
+      const reason = 'Invalid image in your last message. It is too large. Please remove it and try again.';
+      const privatePath = '/home/fixture/private-image.png';
+      const said = `API Error: 400 ${reason} ${privatePath} Bearer ${SECRET}`;
       const refusal = { api_error_status: 400, api_error_type: 'invalid_request_error', session_id: '$conversation', uuid: '$id' };
       // Claude Code writes its own row for the refusal and then ends the turn with the same words.
       await engine.vendor.replay!([
-        { ...refusal, type: 'assistant', error: 'invalid_request', is_api_error_message: true, parent_tool_use_id: null,
+        { ...refusal, type: 'assistant', error: 'unknown', is_api_error_message: true, parent_tool_use_id: null,
           message: { id: '$id', role: 'assistant', type: 'message', model: '<synthetic>', content: [{ type: 'text', text: said }] } },
         { ...refusal, type: 'result', subtype: 'success', is_error: true, result: said },
       ]);
-      const { status, reason } = await conversation.outcome();
-      expect(status).toBe('failed');
-      expect(reason).toContain('This model does not support images.');
-      expect(conversation.shown()).not.toContain(SECRET);
+      await expect(conversation.outcome()).resolves.toMatchObject({ status: 'failed', reason: expect.stringContaining(reason) });
+      const issue = {
+        code: 'claude_invalid_request_error',
+        source: 'agent_session_error',
+        failureCause: expect.objectContaining({
+          phase: 'turn', httpStatus: 400, providerErrorMessage: expect.stringMatching(/^Invalid image in your last message\./u),
+        }),
+      };
+      if ('readAppRun' in conversation) {
+        const response = await conversation.readAppRun();
+        expect(response).toMatchObject({ run: { inputTurns: { last: { state: 'failed', error: { runtimeIssueV1: issue } } } } });
+        expect(JSON.stringify(response)).not.toContain(SECRET);
+        expect(JSON.stringify(response)).not.toContain(privatePath);
+      } else {
+        await vi.waitFor(() => {
+          const { rows } = conversation.readAppTranscriptSources();
+          expect(rows).toEqual(expect.arrayContaining([expect.objectContaining({
+            meta: expect.objectContaining({ runtimeIssueV1: expect.objectContaining(issue) }),
+          })]));
+          expect(JSON.stringify(rows)).not.toContain(SECRET);
+          expect(JSON.stringify(rows)).not.toContain(privatePath);
+        });
+      }
     } finally { await conversation.dispose(); }
   }));
 
@@ -862,22 +1334,126 @@ it.each([
   } finally { await conversation.dispose(); }
 }));
 
-it.each(['claude-opus-5-5', 'default'])('resumes through the SDK with model %s after an oversized history row', model =>
+it.each([false, true])('keeps the Bash output tail after Steer now (oversized: %s)', oversized => withClaudeEngine(async engine => {
+  const { vendor } = engine;
+  const conversation = await openSession(engine, 'Run a command.');
+  let nativeTaskDirectory: string | undefined;
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    const taskId = 'bsj3uucil';
+    const toolId = 'toolu_obx0gu8xmv';
+    const nativeSessionId = vendor.prompts[0]!.conversation;
+    const uid = process.getuid?.();
+    nativeTaskDirectory = join(tmpdir(), uid === undefined ? 'claude' : `claude-${uid}`,
+      resolveClaudeProjectId(engine.cwd), nativeSessionId);
+    const outputFile = join(nativeTaskDirectory, 'tasks', `${taskId}.output`);
+    await mkdir(dirname(outputFile), { recursive: true });
+    await vendor.replay!([
+      { type: 'assistant', session_id: '$conversation', uuid: '$id', message: { role: 'assistant', content: [
+        { type: 'tool_use', id: toolId, name: 'Bash', input: { command: 'sleep 15; echo COMMAND-DONE' } },
+      ] } },
+      { type: 'system', subtype: 'task_started', session_id: '$conversation', uuid: '$id',
+        task_id: taskId, tool_use_id: toolId, is_backgrounded: false, task_type: 'local_bash' },
+    ]);
+    const sent = conversation.sendWhileBusy('Read this update.', 'steer now');
+    void sent.catch(() => undefined);
+    await vi.waitFor(() => expect(vendor.prompts[1]?.text).toContain('Read this update.'));
+    await sent;
+    await vendor.say('I read the update.');
+    await vendor.finishTurn();
+    expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+    expect(conversation.working).toBe(false);
+
+    await writeFile(outputFile, oversized ? `FIRST-LINE\n${'x'.repeat(30_000)}COMMAND-DONE\n` : 'COMMAND-DONE\n');
+    await vendor.replay!([{ type: 'system', subtype: 'task_notification', session_id: '$conversation', uuid: '$id',
+      task_id: taskId, tool_use_id: toolId, status: 'completed', output_file: outputFile,
+      summary: 'Background command "Write a file" completed (exit code 0)', duration_ms: 15037 }]);
+    await vi.waitFor(() => {
+      const { rows } = conversation.readAppTranscriptSources();
+      const { messages } = reducer(createReducer(), rows);
+      const bash = messages.flatMap(message => message.kind === 'tool-call' && message.tool.name === 'Bash' ? [message.tool] : []);
+      expect(bash).toMatchObject([{ id: toolId, state: 'completed' }]);
+      const result = bash[0]?.result;
+      if (oversized) {
+        expect(result).toHaveProperty('stdout', expect.stringMatching(/^\[Beginning of command output truncated\]\n/));
+        expect(result).toHaveProperty('stdout', expect.stringMatching(/COMMAND-DONE\n$/));
+        expect(result).not.toHaveProperty('stdout', expect.stringContaining('FIRST-LINE'));
+        expect(String((result as { stdout: string }).stdout).length).toBeLessThanOrEqual(30_000);
+      } else {
+        expect(result).toHaveProperty('stdout', 'COMMAND-DONE\n');
+      }
+    });
+  } finally {
+    await conversation.dispose();
+    if (nativeTaskDirectory) await rm(nativeTaskDirectory, { recursive: true, force: true });
+  }
+}));
+
+it.each([
+  { model: 'claude-opus-5-5', reset: false, launched: 'claude-opus-5-5' },
+  { model: 'default', reset: false, launched: null },
+  { model: 'default', reset: true, launched: 'sonnet' },
+])('resumes through the SDK with $model (explicit reset: $reset) after an oversized history row', ({ model, reset, launched }) =>
   withClaudeEngine(async engine => {
     const sessionId = randomUUID();
     const configDir = engine.cwd;
     await writeClaudeOversizedResumeHistory(configDir, engine.cwd, sessionId);
+    if (reset) await writeFile(join(configDir, 'settings.json'), JSON.stringify({ model: 'sonnet' }));
     const session = await openSession({ ...engine, env: { ...engine.env, CLAUDE_CONFIG_DIR: configDir }, model },
       'Continue from the previous answer.', createTestMetadata({
         path: engine.cwd, flavor: 'claude', claudeSessionId: sessionId,
+        ...(reset ? { modelSelectionIntentV1: { v: 1, updatedAt: 1, selection: {
+          agentTargetKey: buildBackendTargetKeyV2({ kind: 'backend', backendId: engine.agentId }),
+          providerConnectionId: null,
+          modelId: 'default',
+        } } } : {}),
       }));
     try {
       await vi.waitFor(() => expect(engine.vendor.readSdkLaunchArgs()).toContain('--resume'));
       const args = engine.vendor.readSdkLaunchArgs();
       expect(args.slice(args.indexOf('--resume'), args.indexOf('--resume') + 2)).toEqual(['--resume', sessionId]);
-      if (model === 'default') expect(args).not.toContain('--model');
-      else expect(args.slice(args.indexOf('--model'), args.indexOf('--model') + 2)).toEqual(['--model', model]);
+      expect(args.includes('--model') ? args[args.indexOf('--model') + 1] : null).toBe(launched);
     } finally {
       await session.dispose();
     }
   }));
+
+it('reopens the recorded Claude helper at its call with the command in the helper scope', () => withClaudeEngine(async engine => {
+  const conversation = await openSession(engine, childPermission.input);
+  const callId = 'recorded-6';
+  const commandId = 'recorded-14';
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await engine.vendor.replay!(childPermission.steps[0]!.frames);
+    await vi.waitFor(() => expect(conversation.openAsks).toBe(1));
+    await conversation.answer('approved');
+    await engine.vendor.replay!(childPermission.steps[1]!.frames);
+    expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+
+    const { rows, agentState } = conversation.readAppTranscriptSources();
+    const stored = rows.filter(row => row.seq !== undefined);
+    const calls = stored.flatMap(row => row.role === 'agent' ? row.content.flatMap(part =>
+      part.type === 'tool-call' ? [{ id: part.id, seq: row.seq, scope: row.sidechainId }] : []) : []);
+    const call = calls.find(row => row.id === callId);
+    expect(call?.seq).toBeDefined();
+    expect(calls.some(row => row.id.endsWith(commandId) && row.scope === callId)).toBe(true);
+    for (const withAgentState of [agentState, null]) {
+      const state = createReducer();
+      const update = reducer(state, stored, withAgentState, [], { mainHistoryStartLoaded: true });
+      const transcript = applyReducedMessages({ messageIdsOldestFirst: [], messagesById: {} }, update.messages, update.removedRootMessageIds);
+      const root = transcript.messageIdsOldestFirst.map(id => transcript.messagesById[id]!);
+      const helper = root.filter(row => row.kind === 'tool-call').find(row => row.tool.id === callId);
+      const reply = root.find(row => row.kind === 'agent-text' && row.text.includes('The child agent ran the command successfully'));
+      expect(helper?.tool.state).toBe('completed');
+      expect(helper?.seq).toBe(call?.seq);
+      expect(reply).toBeDefined();
+      expect(root.indexOf(helper!)).toBeLessThan(root.indexOf(reply!));
+      expect(root.some(row => row.kind === 'tool-call' && row.tool.id?.endsWith(commandId))).toBe(false);
+      const command = projectSidechainMessages(state, callId).find(row =>
+        row.kind === 'tool-call' && row.tool.id?.endsWith(commandId));
+      expect(command).toMatchObject({ tool: { name: 'Bash', state: 'completed' } });
+    }
+  } finally {
+    await conversation.dispose();
+  }
+}));

@@ -13,7 +13,6 @@
 
 import type { SentrySourceContext } from '../api/sentryApiClient.js';
 import type {
-  ConnectedAccountMetadataList,
   ConnectedAccountRef,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { readTriageSourceAccountListingV1 } from '@happier-dev/triage-sources/runtime';
@@ -22,6 +21,7 @@ import {
   TriageGetInputV1Schema,
   isTriageSourceConnectedAccountInstanceV1,
   TriageListInstancesInputV1Schema,
+  TriageSourceInstanceDraftV1Schema,
   TriageScanInputV1Schema,
   type TriageGetResultV1,
   type TriageListInstancesResultV1,
@@ -39,7 +39,7 @@ import {
   type SentryFailureV1,
 } from '../sentryContracts.js';
 import { createSentryApiClient, type SentryApiClientV1 } from '../api/sentryApiClient.js';
-import { classifySentryFailure } from '../api/sentryFailure.js';
+import { decodeSentryResponse } from '../api/sentryResponse.js';
 import { readSentryNextPageRelation } from '../api/sentryLinkHeader.js';
 import { resolveSentryAccountRoute } from '../auth/sentryAccountRoute.js';
 import type { SentryDeploymentV1 } from '../auth/sentryOrigin.js';
@@ -186,27 +186,27 @@ function buildDraft(input: Readonly<{
     organizationId: input.organization.organizationId,
   };
   try {
-    return Object.freeze({
-      v: 1 as const,
+    return Object.freeze(TriageSourceInstanceDraftV1Schema.parse({
+      v: 1,
       binding: input.binding,
       localInstanceKey: encodeSentryLocalInstanceKey(instance),
       // An explicit origin or region change is reconfiguration, never a hidden
       // alias migration, so this key is locator-derived rather than stable.
-      keyStability: 'locatorDerived' as const,
-      configuration: Object.freeze({
-        v: 1 as const,
+      keyStability: 'locatorDerived',
+      configuration: {
+        v: 1,
         token: encodeSentryInstanceConfiguration({
           v: 1,
           organizationId: input.organization.organizationId,
           projectScope: { kind: 'all' },
           environmentScope: { kind: 'all' },
         }),
-      }),
-      locator: Object.freeze({
-        v: 1 as const,
+      },
+      locator: {
+        v: 1,
         displayLabel: organizationDisplayLabel(input.organization),
-      }),
-    }) as TriageSourceInstanceDraftV1;
+      },
+    }));
   } catch {
     return null;
   }
@@ -271,28 +271,14 @@ async function collectAccountCandidates(input: Readonly<{
       break;
     }
     const { response } = outcome;
-    if (response.status !== 200) {
-      fail(toTriageFailure(classifySentryFailure({
-        kind: 'status',
-        operation: 'organizations',
-        nowMs: input.nowMs,
-        response,
-      })));
+    const decoded = decodeSentryResponse(response, 'organizations', input.nowMs);
+    if (!decoded.ok) {
+      fail(toTriageFailure(decoded.failure));
       break;
     }
 
-    let body: unknown;
-    try {
-      body = JSON.parse(response.bodyText);
-    } catch {
-      fail(toTriageFailure(classifySentryFailure({
-        kind: 'unparseable',
-        operation: 'organizations',
-      })));
-      break;
-    }
-
-    const page = parseSentryOrganizationsPage({ deployment: input.deployment, body });
+    const { body } = decoded;
+    const page = parseSentryOrganizationsPage({ deployment: input.deployment, body, requestId: response.requestId });
     if (Array.isArray(body) && page.organizations.length < body.length && page.failure !== null) {
       incompleteReason ??= toTriageFailure(page.failure);
     }
@@ -365,22 +351,23 @@ export async function listSentryInstances(
   context: SentrySourceContext,
 ): Promise<TriageListInstancesResultV1> {
   TriageListInstancesInputV1Schema.parse(input);
-  const nowMs = Date.now();
+  const result = await listSentryInstancesForPurpose(context);
+  return result.kind === 'unbound' ? { kind: 'complete', candidates: [], failures: [] } : result;
+}
 
-  // A purpose with no selected account has an empty authorized set: the host
-  // declines to list it, and calling that a Sentry failure would accuse a
-  // deployment this source never contacted while hiding the one thing the reader
-  // can act on. The shared owner is what decides that, so every source answers a
-  // first run the same way; every other refusal keeps propagating exactly as before.
+/** Preserve the binding owner's decision for status writes that may use discovery. */
+export async function listSentryInstancesForPurpose(
+  context: SentrySourceContext,
+): Promise<TriageListInstancesResultV1 | Readonly<{ kind: 'unbound' }>> {
+  const nowMs = Date.now();
   const outcome = await readTriageSourceAccountListingV1({
     connectedAccounts: context.services.connectedAccounts,
     purpose: SENTRY_CONNECTED_ACCOUNT_PURPOSE,
     signal: context.signal,
   });
   if (outcome.kind === 'failed') throw outcome.error;
-  const listed: ConnectedAccountMetadataList = outcome.kind === 'unbound'
-    ? { status: 'complete', accounts: [] }
-    : outcome.listing;
+  if (outcome.kind === 'unbound') return outcome;
+  const listed = outcome.listing;
 
   const accounts = [...listed.accounts]
     .sort((left, right) => compareAccounts(left.account, right.account));

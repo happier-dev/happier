@@ -3,7 +3,7 @@ import { View, type StyleProp, type TextStyle } from 'react-native';
 import { useWindowHeight } from '@/utils/platform/useWindowHeight';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { HappierReviewFindingBody } from '@happier-dev/plugin-ui';
+import { HappierReviewFindingBody, type HappierReviewFindingBodyProps } from '@happier-dev/plugin-ui';
 import type { HappierWorkHost } from '@happier-dev/plugin-ui/presentation';
 
 import { parseUnifiedDiffHunks } from '@happier-dev/protocol/diff/hunks';
@@ -14,10 +14,13 @@ import type { ReviewSeenBeforeResponseV1 } from '@happier-dev/protocol/reviews/r
 import { hasAgentIconMark } from '@/agents/catalog/catalog';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { Link } from '@/components/appShell/workspace/destinationRoute';
+import { resolveReviewCommentSnapshot } from '@/components/reviews/content';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { resolveMarkdownEmphasisTextStyle } from '@/components/markdown/markdownEmphasis';
 import { ReviewFindingPluginContent } from '@/components/reviews/plugins/ReviewPluginContent';
 import { CodeBlockViewFrame } from '@/components/ui/code/blocks/CodeBlockViewFrame';
+import { buildCodeLinesFromUnifiedDiff } from '@/components/ui/code/model/buildCodeLinesFromUnifiedDiff';
+import { CodeLinesView } from '@/components/ui/code/view/CodeLinesView';
 import { DiffViewer } from '@/components/ui/code/diff/DiffViewer';
 import { DiffReviewCommentsViewer } from '@/components/ui/code/diff/reviewComments/DiffReviewCommentsViewer';
 import type { ReviewCommentSource } from '@/sync/domains/input/reviewComments/reviewCommentTypes';
@@ -48,6 +51,15 @@ export type ReviewFindingSeenBefore = Readonly<{
   onRetry: () => void;
 }>;
 
+/** The finding's parts for a page that places them itself; `null` where it has nothing for one. */
+export type ReviewFindingParts = Parameters<NonNullable<HappierReviewFindingBodyProps['arrange']>>[0] & Readonly<{
+  /** The lines it is about, with the proposed change applied, bare on whatever they stand on. */
+  code: React.ReactNode;
+  /** The proposed change in words. */
+  fix: React.ReactNode;
+  notice: React.ReactNode;
+}>;
+
 /**
  * The opened finding (Reviews lab round 11, merged B): why it matters, then the code with the
  * suggested fix applied as a diff, then how it was verified, then the conversation. The decision and
@@ -63,14 +75,19 @@ export function ReviewFindingBody(
     reviewContext?: Readonly<{ reviewId: string; commentId: string; serverId: string }>;
     seenBefore?: ReviewFindingSeenBefore;
     reviewers: readonly ReviewFindingReviewer[];
+    /** The finding's stored comment: the code captured with it stands in for a patch it doesn't propose. */
+    excerptOf?: ReviewCommentV1;
     /** A line between the cause and the code ("Updated after your question", why a decision can't be saved). */
     notice?: React.ReactNode;
     /** The questions and answers about this finding and the field for the next one. */
     conversation: React.ReactNode;
+    /** A page that places the parts itself (one finding on a card); absent, they stand in one column. */
+    arrange?: (parts: ReviewFindingParts) => React.ReactNode;
   }>,
 ) {
-  const { finding } = props;
+  const { finding, arrange } = props;
   const theme = useWorkTheme();
+  const code = useFindingCode(finding, props.excerptOf);
   return (
     <HappierReviewFindingBody
       rowId={props.rowId}
@@ -80,17 +97,37 @@ export function ReviewFindingBody(
       host={FINDING_BODY_HOST}
       labels={{ where: t('runPage.review.where'), suggestedFix: t('reviewWalkthrough.detail.suggestedFix'),
         verification: t('runPage.review.howItWasVerified'), conversation: t('runPage.review.conversation') }}
-      renderMarkdown={(markdown, _role, emphasis) => <MarkdownView markdown={markdown}
-        textStyle={resolveMarkdownEmphasisTextStyle(emphasis) ?? styles.prose} />}
-      renderWhere={() => <ReviewFindingWhere finding={finding} rowId={props.rowId} />}
+      renderMarkdown={(markdown, role, emphasis) => <MarkdownView markdown={markdown}
+        textStyle={arrange ? role === 'verification' ? styles.quietProse : styles.about : resolveMarkdownEmphasisTextStyle(emphasis) ?? styles.prose} />}
+      renderWhere={() => <ReviewFindingWhere finding={finding} rowId={props.rowId} code={code} />}
+      arrange={arrange ? parts => arrange({ ...parts, verified: finding.evidence ? <ReviewFindingHow evidence={finding.evidence} /> : null, code: code ? <ReviewFindingCodeLines {...code} /> : null, notice: props.notice ?? null,
+        fix: finding.suggestion && !finding.patch ? <MarkdownView markdown={finding.suggestion} textStyle={styles.quietProse} /> : null }) : undefined}
       notice={props.notice}
       reviewers={props.reviewers.length > 0 ? <ReviewFindingReviewers reviewers={props.reviewers} /> : null}
       extensions={props.reviewContext && finding.extensions
         ? <ReviewFindingPluginContent {...props.reviewContext} extensions={finding.extensions} /> : null}
-      seenBefore={props.seenBefore ? <ReviewFindingSeenBeforeHistory rowId={props.rowId} {...props.seenBefore} /> : null}
+      seenBefore={props.seenBefore && (props.seenBefore.history.error || props.seenBefore.history.data?.matches.length) ? <ReviewFindingSeenBeforeHistory rowId={props.rowId} {...props.seenBefore} /> : null}
       conversation={props.conversation}
     />
   );
+}
+
+/** A card says how the finding is known in its first line, and under it only what more there is to say. */
+function ReviewFindingHow({ evidence }: Readonly<{ evidence: string }>) {
+  const [first, rest] = splitFirstSentence(evidence);
+  return <View>
+    <View testID="review-finding-how"><MarkdownView markdown={first} textStyle={styles.how} /></View>
+    {rest ? <View testID="review-finding-how-more"><MarkdownView markdown={rest} textStyle={styles.quietProse} /></View> : null}
+  </View>;
+}
+
+/** The first sentence without its full stop, and the rest. Text that opens as a block (a list, a quote, code) stays whole. */
+function splitFirstSentence(markdown: string): readonly [string, string] {
+  const text = markdown.trim();
+  if (/^(?:[-*+>#|]|```|~~~|\d+[.)]\s)/.test(text)) return [text, ''];
+  const end = /\n|[.!?]\s+(?=[^a-z\s])|[\u3002\uFF01\uFF1F]/.exec(text);
+  const first = end ? text.slice(0, end.index + (end[0] === '\n' ? 0 : 1)) : text;
+  return [first.trimEnd().replace(/(?<![.])[.\u3002]$/, ''), end ? text.slice(end.index + end[0].length).trim() : ''];
 }
 
 /** Core text keeps the incumbent body and label typography and selectable prose. */
@@ -173,17 +210,30 @@ function readFindingDiff(patch: string): Readonly<{ unifiedDiff: string; located
   return hunks.length > 0 ? { unifiedDiff: hunks.join('\n'), located: false } : null;
 }
 
+type FindingCode = Readonly<{ unifiedDiff: string; path: string | null; located: boolean; highlightLineIds?: ReadonlySet<string> }>;
+
+/** The code a finding is shown with: its proposed patch, or the lines captured with it. */
+function useFindingCode(finding: ReviewFinding, excerptOf: ReviewCommentV1 | undefined): FindingCode | null {
+  return React.useMemo(() => {
+    const diff = finding.patch ? readFindingDiff(finding.patch) : null;
+    if (diff) return { ...diff, path: finding.filePath ?? null };
+    return excerptOf ? readFindingExcerpt(excerptOf)?.code ?? null : null;
+  }, [excerptOf, finding.filePath, finding.patch]);
+}
+
 /**
  * Where: the flagged lines with the suggested fix applied, or the suggested fix in words. The place alone is already on
- * the finding's facts line, so a finding with neither draws no Where (U8 R4 C1).
+ * the finding's facts line, so a finding with neither draws no Where (U8 R4 C1). Code captured at that place leads the
+ * words of a fix, under its file's name alone.
  */
 function ReviewFindingWhere(
-  props: Readonly<{ finding: ReviewFinding; rowId: string }>,
+  props: Readonly<{ finding: ReviewFinding; rowId: string; code: FindingCode | null }>,
 ) {
-  const { finding } = props;
-  const diff = React.useMemo(() => finding.patch ? readFindingDiff(finding.patch) : null, [finding.patch]);
-  if (!diff && !finding.suggestion) return null;
-  return (
+  const { code, finding } = props;
+  const diff = code && !code.highlightLineIds ? code : null;
+  const excerpt = !diff && code ? <ReviewFindingCode {...code} /> : null;
+  if (!diff && !finding.suggestion) return excerpt;
+  const fix = (
     <View testID={`review-finding-where:${props.rowId}`} style={styles.section}>
       <Text
         accessibilityRole="header"
@@ -195,12 +245,13 @@ function ReviewFindingWhere(
         {t('reviewWalkthrough.detail.suggestedFix')}
       </Text>
       {diff ? (
-        <ReviewFindingCode unifiedDiff={diff.unifiedDiff} copyText={finding.patch} located={diff.located} path={finding.filePath ?? null} />
+        <ReviewFindingCode {...diff} copyText={finding.patch} />
       ) : (
         <MarkdownView markdown={finding.suggestion!} textStyle={styles.prose} />
       )}
     </View>
   );
+  return <>{excerpt}{fix}</>;
 }
 
 /**
@@ -248,7 +299,7 @@ export function ReviewFindingCode(
         reviewCommentsEnabled={false}
         reviewCommentDrafts={NO_REVIEW_COMMENT_DRAFTS}
         virtualized={false}
-        showLineNumbers
+        showLineNumbers={props.located !== false}
         showPrefix={props.highlightLineIds === undefined}
         wrapLines
         {...(firstHighlight === undefined ? {} : { highlightLineId: firstHighlight, highlightLineIds: props.highlightLineIds })}
@@ -266,6 +317,76 @@ export function ReviewFindingCode(
       />}
     </CodeBlockViewFrame>
   );
+}
+
+/** The code captured with a finding, or null when no lines were kept. */
+function readFindingExcerpt(comment: ReviewCommentV1): Readonly<{ code: FindingCode; fromFile: boolean }> | null {
+  const { anchor } = comment;
+  const path = 'filePath' in anchor ? anchor.filePath : null;
+  const line = anchor.kind === 'line' ? anchor.line : 'startLine' in anchor ? anchor.startLine : null;
+  const text = resolveReviewCommentSnapshot(comment.snapshot);
+  if (text?.kind !== 'text') return null;
+  // The computer cuts a finding's excerpt from one side of the file, so its lines follow each other. Lines a person
+  // picked in the changes can mix added and deleted ones, and then no single numbering is right.
+  const fromFile = text.source === 'workingTree';
+  return { code: { ...capturedExcerpt(text, path, line), path, located: line !== null && (fromFile || comment.finding !== undefined) }, fromFile };
+}
+
+/**
+ * A finding's lines without the frame, for a card whose upper half they fill: the file's name, then the lines as the
+ * code view draws them, on the ground they stand on.
+ */
+function ReviewFindingCodeLines(props: FindingCode) {
+  const lines = React.useMemo(() => buildCodeLinesFromUnifiedDiff({ unifiedDiff: props.unifiedDiff, hideFilePrelude: true })
+    // Captured lines are the file's own, not a change to it.
+    .flatMap(line => line.kind === 'header' ? [] : [props.highlightLineIds ? { ...line, kind: 'file' as const } : line]), [props.highlightLineIds, props.unifiedDiff]);
+  return <View style={styles.bareCode}>
+    {props.path ? <Text numberOfLines={1} accessibilityLabel={props.path} style={[styles.filePath, styles.bareFile]}>{props.path.split(/[\\/]/).at(-1)}</Text> : null}
+    <CodeLinesView lines={lines} wrapLines virtualized={false} showLineNumbers={props.located} singleLineNumber showPrefix={props.highlightLineIds === undefined}
+      highlightLineIds={props.highlightLineIds} />
+  </View>;
+}
+
+/** A finding's own lines at a glance, for a card too small to read code on; draws nothing when no lines were kept. */
+export function ReviewFindingCodeCorner(props: Readonly<{ finding: ReviewFinding; excerptOf?: ReviewCommentV1 }>) {
+  const code = useFindingCode(props.finding, props.excerptOf);
+  const lines = React.useMemo(() => {
+    if (!code) return [];
+    const all = buildCodeLinesFromUnifiedDiff({ unifiedDiff: code.unifiedDiff, hideFilePrelude: true }).filter(line => line.kind !== 'header');
+    const own = all.filter(line => code.highlightLineIds ? code.highlightLineIds.has(line.id) : line.kind === 'remove');
+    return (own.length > 0 ? own : all).slice(0, CORNER_LINES);
+  }, [code]);
+  if (!code || lines.length === 0) return null;
+  return <View style={styles.corner}>
+    {code.path ? <Text numberOfLines={1} style={styles.filePath}>{code.path.split(/[\\/]/).at(-1)}</Text> : null}
+    {lines.map(line => <Text key={line.id} variant="micro" numberOfLines={1} style={styles.cornerLine}>{line.renderCodeText.trim()}</Text>)}
+  </View>;
+}
+
+const CORNER_LINES = 3;
+
+/** The captured code with the finding under its line. Draws nothing when no lines were kept. */
+export function ReviewFindingExcerpt({ comment }: Readonly<{ comment: ReviewCommentV1 }>) {
+  const excerpt = React.useMemo(() => readFindingExcerpt(comment), [comment]);
+  const comments = React.useMemo(() => [comment], [comment]);
+  if (!excerpt) return null;
+  return <ReviewFindingCode {...excerpt.code} reviewComments={comments} reviewCommentSource={excerpt.fromFile ? 'file' : 'diff'} />;
+}
+
+/**
+ * A captured excerpt as the finding's Where draws code: its lines numbered from where they sit in the file (the
+ * numbers are drawn only when the excerpt knows them), the lines the finding is about banded. The lines go in as one context hunk under the file's diff header; a row's id
+ * is `c:<raw line index>`, so the excerpt's first line follows the two file lines and the hunk header.
+ */
+function capturedExcerpt(snapshot: Readonly<{ beforeContext: readonly string[]; selectedLines: readonly string[]; afterContext: readonly string[] }>,
+  path: string | null, startLine: number | null) {
+  const lines = [...snapshot.beforeContext, ...snapshot.selectedLines, ...snapshot.afterContext];
+  const first = Math.max(1, (startLine ?? 1) - snapshot.beforeContext.length);
+  const file = path ?? 'excerpt';
+  const header = [`--- a/${file}`, `+++ b/${file}`, `@@ -${first},${lines.length} +${first},${lines.length} @@`];
+  const unifiedDiff = [...header, ...lines.map(text => ` ${text}`)].join('\n');
+  const highlightLineIds = new Set(snapshot.selectedLines.map((_, index) => `c:${header.length + snapshot.beforeContext.length + index}`));
+  return { unifiedDiff, highlightLineIds };
 }
 
 const NO_REVIEW_COMMENT_DRAFTS = [] as const;
@@ -309,6 +430,14 @@ const styles = StyleSheet.create((theme) => ({
     ...Typography.variant('body'),
     color: theme.colors.text.primary,
   },
+  // On a card the words under the title are its one paragraph, and what stands beside them is quieter still.
+  about: { ...Typography.variant('heading', 'regular'), color: theme.colors.text.secondary },
+  how: { ...Typography.variant('body', 'medium'), color: theme.colors.text.primary },
+  quietProse: { ...Typography.variant('body'), color: theme.colors.text.secondary },
+  bareCode: { alignSelf: 'stretch', gap: theme.space.s6, paddingVertical: theme.space.s8 },
+  corner: { gap: theme.space.s2, minHeight: 72, justifyContent: 'center', paddingHorizontal: theme.space.s10, paddingVertical: theme.space.s10, backgroundColor: theme.colors.surface.inset },
+  cornerLine: { ...Typography.mono(), color: theme.colors.text.primary },
+  bareFile: { paddingHorizontal: theme.space.s12 },
   code: {
     alignSelf: 'stretch',
   },

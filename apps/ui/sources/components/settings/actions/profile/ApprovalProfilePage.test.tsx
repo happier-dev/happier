@@ -204,6 +204,35 @@ describe('a profile’s page', () => {
         expect(stored().actions?.['session.stop']?.disabledSurfaces).toContain('agent');
     });
 
+    it.each(['saved', 'refused'] as const)('keeps the latest default when the pending Save is %s', async outcome => {
+        const profile = { name: 'Docs bot' };
+        const screen = await openPage(profile);
+        const before = storedVersion()!;
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const choose = (choice: 'off' | 'inherit') => screen.findAllByType(DropdownMenu)
+            .find(node => node.props.testID === 'settings-actions:approval-profile-default')!.props.onSelect(choice);
+        await React.act(async () => { choose('off'); });
+        home().artifacts.beforeNextUpdate(async () => {
+            choose('inherit');
+            if (outcome === 'refused') store({ ...profile, name: 'Renamed on another device' });
+        });
+        await screen.pressByTestIdAsync(`${DRAFT}:save`);
+        await vi.waitFor(() => expect(storedVersion()).toBe(before + 1));
+        if (outcome === 'refused') {
+            await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledOnce());
+            expect(screen.findByTestId(DRAFT)).toBeNull();
+            expect(stored().unlistedDefault).not.toBe('off');
+            return;
+        }
+
+        expect(stored().unlistedDefault).toBe('off');
+        await vi.waitFor(() => expect(screen.findByTestId(`${DRAFT}:save`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${DRAFT}:save`);
+        await vi.waitFor(() => expect(storedVersion()).toBe(before + 2));
+        expect(stored().unlistedDefault).not.toBe('off');
+        await vi.waitFor(() => expect(screen.findByTestId(DRAFT)).toBeNull());
+    });
+
     it('asks before Save lets more run, and a refusal keeps the draft', async () => {
         const screen = await openPage({ ...FIVE, actions: { 'session.stop': { disabledSurfaces: ['agent', 'mcp', 'api', 'cli', 'voice', 'plugin', 'ui'] } } });
         const before = storedVersion();
@@ -211,6 +240,7 @@ describe('a profile’s page', () => {
         await screen.pressByTestIdAsync(`${row('session.stop')}:mode:allowed`);
         await screen.pressByTestIdAsync(`${DRAFT}:save`);
         expect(Modal.confirm).toHaveBeenCalledTimes(1);
+        expect(vi.mocked(Modal.confirm).mock.calls[0]?.[0]).toContain('approvalProfilePage.widenTitleCount');
         expect(storedVersion()).toBe(before);
         expect(screen.findByTestId(DRAFT)).not.toBeNull();
         await screen.pressByTestIdAsync(`${DRAFT}:save`);

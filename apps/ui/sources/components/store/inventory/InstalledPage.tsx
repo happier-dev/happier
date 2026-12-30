@@ -313,7 +313,7 @@ export function InstalledBody(
           .filter(Boolean)
           .join(' ');
   const empty =
-    !props.pendingMachine && !filtering && allLoaded && !partial && added === 0 && state.attention.length === 0;
+    !props.pendingMachine && !filtering && allLoaded && !partial && unfiltered === 0 && state.attention.length === 0;
   const cold = props.pendingMachine || (loading && !filtering && state.rows.length === 0 && state.attention.length === 0);
   const inventoryDirectory = <ManagedInventoryDirectory
     state={state}
@@ -322,7 +322,7 @@ export function InstalledBody(
     columns={phone ? 1 : 2}
     preview={MANAGED_INVENTORY_PREVIEW_ROWS}
     testIDPrefix="store.installed"
-    hidden={cold || (empty && included === 0)}
+    hidden={cold || empty}
   />;
 
   const group = (

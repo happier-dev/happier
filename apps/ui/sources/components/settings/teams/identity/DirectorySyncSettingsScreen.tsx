@@ -28,7 +28,7 @@ import { teamDirectorySourcePath } from '../teamsRoutes';
 import { teamReadFailureLabel } from '../teamMutationPresentation';
 import { teamSignInFailureAction, useTeamReadFailureAction } from '../useTeamReadFailureAction';
 import { directorySourcePresentationState, directorySourceStateLabel } from './directoryAdministrationPresentation';
-import { createIdentityAdministrationClient, executeIdentityAdministrationRead } from './identityAdministrationClient';
+import { type ScopedIdentityConnectionV1, createIdentityAdministrationClient, executeIdentityAdministrationRead } from './identityAdministrationClient';
 import { useDirectoryAdministration } from './useDirectoryAdministration';
 import { identityProviderKindMark } from './identityAdministrationPresentation';
 import { createWorkosPortalReturnController } from './workosPortalReturn';
@@ -108,8 +108,12 @@ const AuthorizedDirectoryList = React.memo(function AuthorizedDirectoryList(prop
     const reportSetupFailure = React.useCallback((
         code: string,
         domainFailure: HomeActionFailure = homeDomainFailureFromActionFailure({ errorCode: code }),
+        homeDirectory = false,
     ) => {
-        const message = isTeamLegacyCredentialRefusalV1(domainFailure.code, domainFailure.details)
+        // The Home owns this WorkOS organization, so a Team administrator alone can't sign for it.
+        const message = homeDirectory && identityAdministrationFailure(code).kind === 'forbidden'
+            ? t('identityAdministration.workosDirectoryHomeOnly')
+            : isTeamLegacyCredentialRefusalV1(domainFailure.code, domainFailure.details)
             ? teamReadFailureLabel(domainFailure)
             : code === 'invalid_team_cursor'
                 ? t('teams.errors.listCursorExpired')
@@ -236,6 +240,7 @@ const AuthorizedDirectoryList = React.memo(function AuthorizedDirectoryList(prop
         };
         setPendingSetup(optionId);
         setSetup((current) => ({ ...current, failure: null }));
+        const homeDirectory = option.kind === 'workos_directory' && option.workosBroker?.owner.kind === 'home';
         try {
             const result = await client.executeDirectory('teams.directory.sources.create', option.kind === 'workos_directory'
                 ? {
@@ -253,16 +258,17 @@ const AuthorizedDirectoryList = React.memo(function AuthorizedDirectoryList(prop
                     displayName: option.displayName,
                     githubAppInstallationId: option.githubAppInstallationId,
                 }, {
+                workosBinding: option.kind === 'workos_directory' ? option.workosBroker : undefined,
                 onApprovalSucceeded: finishCreation,
                 onApprovalFailed: (code, failure) => setSetup((current) => ({
                     ...current,
-                    failure: reportSetupFailure(code, failure ? homeDomainFailureFromActionFailure(failure) : undefined),
+                    failure: reportSetupFailure(code, failure ? homeDomainFailureFromActionFailure(failure) : undefined, homeDirectory),
                     recovery: null,
                 })),
             });
             if (!result.ok) {
                 if ('approvalPending' in result) return;
-                setSetup((current) => ({ ...current, failure: reportSetupFailure(result.failure.code, result.failure.domainFailure), recovery: null }));
+                setSetup((current) => ({ ...current, failure: reportSetupFailure(result.failure.code, result.failure.domainFailure, homeDirectory), recovery: null }));
                 return;
             }
             await finishCreation(result.value);
@@ -289,13 +295,13 @@ const AuthorizedDirectoryList = React.memo(function AuthorizedDirectoryList(prop
                 }
                 portalReturnController.markOpened();
             };
-            const createPortalLink = async (connectionId: string) => {
-                const linkResult = await client.execute('teams.identity.workos.adminPortalLink.create', {
+            const createPortalLink = async (connection: ScopedIdentityConnectionV1) => {
+                const linkResult = await client.executeWorkosAdminPortal({
                     v: 1,
                     teamId: props.address.teamId,
-                    connectionId,
+                    connectionId: connection.id,
                     intent: 'dsync',
-                }, {
+                }, { binding: connection.workosBroker, displayName: connection.provider.displayName }, {
                     onApprovalSucceeded: openPortal,
                     onApprovalFailed: (code, failure) => setSetup((current) => ({
                         ...current,
@@ -314,7 +320,7 @@ const AuthorizedDirectoryList = React.memo(function AuthorizedDirectoryList(prop
                 v: 1,
                 teamId: props.address.teamId,
             }, {
-                onApprovalSucceeded: async (value) => await createPortalLink(value.connection.id),
+                onApprovalSucceeded: async (value) => await createPortalLink(value.connection),
                 onApprovalFailed: (code, failure) => setSetup((current) => ({
                     ...current,
                     failure: reportSetupFailure(code, failure ? homeDomainFailureFromActionFailure(failure) : undefined),
@@ -326,7 +332,7 @@ const AuthorizedDirectoryList = React.memo(function AuthorizedDirectoryList(prop
                 setSetup((current) => ({ ...current, failure: reportSetupFailure(connectionResult.failure.code, connectionResult.failure.domainFailure), recovery: null }));
                 return;
             }
-            await createPortalLink(connectionResult.value.connection.id);
+            await createPortalLink(connectionResult.value.connection);
         } finally {
             setPendingSetup(null);
         }
@@ -477,7 +483,7 @@ const AuthorizedDirectoryList = React.memo(function AuthorizedDirectoryList(prop
                             />
                         );
                     })}
-                    {setup.kind === 'ready' && setup.items.length === 0 ? (
+                    {setup.kind === 'ready' && setup.complete && setup.items.length === 0 ? (
                         <SurfaceStateCard kind="empty" size="line" title={t('teams.authentication.directory.setup.empty')} />
                     ) : null}
                     {setup.kind === 'ready' && !setup.complete && setup.nextCursor ? (

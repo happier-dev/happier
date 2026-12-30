@@ -553,6 +553,24 @@ describe('buildLocalServiceRows', () => {
         expect(rows.map((row) => row.title).sort()).toEqual(['Vite', 'localhost:631', 'npm', 'ssh']);
     });
 
+    it('knows an app by its own title, declared name or folder, never by the program that serves it', () => {
+        const inFolder = (id: string, port: number, presentation: Record<string, string>) => ({
+            ...boundEntry(id, '127.0.0.1', port, '/usr/bin/node serve.mjs'), presentation }) as LocalServiceInventoryRow;
+        const rows = buildLocalServiceRows({
+            inventoryRows: [
+                inFolder('page', 3000, { pageTitle: 'Ledger', folderLabel: 'web' }),
+                inFolder('vite', 5173, { displayName: 'Vite', folderLabel: 'ledger-web' }),
+                inFolder('node', 43733, { folderLabel: 'ledger' }),
+                inFolder('bare', 43734, {}),
+            ],
+            launchTargets: [boundTarget('page', 'Ledger'), boundTarget('vite', 'Vite'), boundTarget('node', 'localhost:43733'), boundTarget('bare', 'localhost:43734')],
+            sessionId: 'session-a',
+            scope: 'workspace',
+        });
+
+        expect(new Map(rows.map(row => [row.port, row.appName]))).toEqual(new Map([[3000, 'Ledger'], [5173, 'ledger-web'], [43733, 'ledger'], [43734, null]]));
+    });
+
     it('gathers Happier’s own services into one quiet group that the running count leaves out', () => {
         const rows = buildLocalServiceRows({
             inventoryRows: [

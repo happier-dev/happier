@@ -15,6 +15,7 @@ import type { GithubTriageEntryLocalRefV1, GithubTriagePresentObservationV1 } fr
 import { decodeGithubSecurityAlert, decodeGithubCodeScanningInstance, githubSecurityRecord, type GithubSecurityAlertV1, type GithubSecurityAlertKindV1 } from './contracts.js';
 import { projectGithubSecurityAlert } from './mapping.js';
 import {
+  githubCodeScanningInstanceKeyV1,
   GithubSecurityAlertReadInputV1Schema, GithubCodeScanningLocationsInputV1Schema, GithubCodeScanningLocationInputV1Schema,
   GithubDependabotFixPullRequestInputV1Schema,
   type GithubSecurityAlertReadResultV1, type GithubCodeScanningLocationsResultV1, type GithubCodeScanningLocationResultV1,
@@ -152,9 +153,6 @@ export async function listGithubCodeScanningLocations(input: unknown, context: G
   const admitted = await admitGithubDetailInvocation({ ...parsed.data, admissibleKinds: ['code-scanning-alert'] }, context);
   return admitted.ok ? readLocationsPage(parsed.data, admitted) : unavailableGithubSecurityAlert(admitted.failure);
 }
-function sameInstance(left: GithubCodeScanningInstanceV1, right: GithubCodeScanningInstanceV1): boolean {
-  return left.commitSha === right.commitSha && left.path === right.path && left.ref === right.ref && left.analysisKey === right.analysisKey && left.category === right.category && left.environment === right.environment && left.startLine === right.startLine && left.endLine === right.endLine && left.startColumn === right.startColumn && left.endColumn === right.endColumn;
-}
 export async function readGithubCodeScanningLocation(input: unknown, context: GithubTriageInvocationContext): Promise<GithubCodeScanningLocationResultV1> {
   const parsed = GithubCodeScanningLocationInputV1Schema.safeParse(input);
   if (!parsed.success) return unavailableGithubSecurityAlert(GITHUB_SECURITY_ALERT_INPUT_FAILURE);
@@ -163,7 +161,8 @@ export async function readGithubCodeScanningLocation(input: unknown, context: Gi
   // Read the provider page again. The caller's path and commit are only selection operands.
   const page = await readLocationsPage(parsed.data, admitted);
   if (page.kind === 'unavailable') return page;
-  const location = page.rows.find(row => sameInstance(row, parsed.data.selectedInstance));
+  const selectedKey = githubCodeScanningInstanceKeyV1(parsed.data.selectedInstance);
+  const location = page.rows.find(row => githubCodeScanningInstanceKeyV1(row) === selectedKey);
   if (location === undefined) return unavailableGithubSecurityAlert({ class: 'unknown', code: 'github_code_scanning_instance_changed' });
   const sourceUrl = `https://github.com/${admitted.route.owner}/${admitted.route.name}/blob/${location.commitSha}/${location.path.split('/').map(encodeURIComponent).join('/')}#L${location.startLine}-L${location.endLine}`;
   const noCode = (failure: TriageSourceFailureV1): GithubCodeScanningLocationResultV1 => ({ kind: 'location', location, code: null, codeUnavailable: failure, firstLine: location.startLine, lastLine: location.endLine, totalLines: 0, sourceUrl, projectionTruncated: false });

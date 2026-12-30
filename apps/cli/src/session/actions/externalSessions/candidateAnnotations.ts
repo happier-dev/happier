@@ -3,7 +3,12 @@ import { SESSION_LOOKUP_BY_TAGS_MAX_EXTERNAL_IDENTITY_TAGS_V2 } from '@happier-d
 import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import type { ExternalSessionCandidateV1, ExternalSessionsAgentId, ExternalSessionsSource } from '@happier-dev/protocol';
 
-import { resolveExternalSessionTagLookupCandidates } from '@/api/session/external/linking/externalSessionTagLookupCandidates';
+import {
+    resolveExternalSessionTagLookupCandidates,
+    resolveNativeConversationIdentityTags,
+    resolveNativeConversationRootSource,
+} from '@/api/session/external/linking/externalSessionTagLookupCandidates';
+import { metadataProvesHostedExternalSessionIdentity } from '@/api/session/external/linking/hostedExternalSessionIdentity';
 import type { StoredCredentials } from '@/persistence';
 import {
     lookupSessionsByTags,
@@ -155,6 +160,9 @@ type AnnotationGroupState = Readonly<{
     annotations: Map<string, CandidateAnnotation>;
 }>;
 
+type CandidateMatch = { candidateKey: string; group: AnnotationGroupState };
+type HostedRootMatch = CandidateMatch & { remoteSessionId: string; source: ExternalSessionsSource };
+
 type AnnotationDependencies = Readonly<{
     decryptMetadata: typeof tryDecryptSessionOwnerMetadataView;
     getAccountEncryptionCurrentness?: typeof readAccountEncryptionCurrentnessForRead;
@@ -188,16 +196,27 @@ export async function annotateExternalSessionCandidateGroups(
     }));
     const annotations = groups.map(group => group.annotations);
     let unresolvedMatchedRows = false;
-    const result = (annotationsIncomplete: boolean) => ({ annotations, annotationsIncomplete, unresolvedMatchedRows });
+    const hostedAnnotations: { match: CandidateMatch; annotation: CandidateAnnotation }[] = [];
+    const result = (annotationsIncomplete: boolean) => {
+        // A proven root owner takes precedence even if its selector was returned on a later page.
+        for (const { match, annotation } of hostedAnnotations) {
+            match.group.annotations.set(match.candidateKey, annotation);
+        }
+        return { annotations, annotationsIncomplete, unresolvedMatchedRows };
+    };
     if (!groups.some(({ group }) => group.candidates.length > 0)) return result(false);
 
     let incompleteSourceKeys = false;
-    const matches = new Map<string, { candidateKey: string; group: AnnotationGroupState } | null>();
+    const matches = new Map<string, CandidateMatch | null>();
+    const hostedRoots = new Map<string, HostedRootMatch[]>();
     for (const state of groups) {
         const { agentId, source, sourceKeyOwner, candidates } = state.group;
+        const root = resolveNativeConversationRootSource(source);
+        const rootKey = root === source ? sourceKeyOwner.sourceKey : sourceKeyOwner.resolveSourceKey(root);
         const releasedSourceKeys = sourceKeyOwner.resolvePersistedSourceKeys?.(source) ?? [sourceKeyOwner.sourceKey] as const;
         for (const candidate of candidates) {
             const candidateKey = candidateIdentityKey(candidate);
+            const candidateSource = candidate.resolvedSource ?? source;
             const sourceKey = candidate.resolvedSource
                 ? sourceKeyOwner.resolveSourceKey(candidate.resolvedSource)
                 : sourceKeyOwner.sourceKey;
@@ -206,11 +225,14 @@ export async function annotateExternalSessionCandidateGroups(
                 continue;
             }
             state.sourceKeys.set(candidateKey, sourceKey);
-            for (const lookup of resolveExternalSessionTagLookupCandidates({
+            const identity = {
                 machineId: params.machineId,
                 agentId,
                 remoteSessionId: candidate.remoteSessionId,
-                source: candidate.resolvedSource ?? source,
+            };
+            for (const lookup of resolveExternalSessionTagLookupCandidates({
+                ...identity,
+                source: candidateSource,
                 releasedPersistedSource: source,
                 sourceKey,
                 releasedSourceKeys,
@@ -222,6 +244,14 @@ export async function annotateExternalSessionCandidateGroups(
                 } else if (!matches.get(lookup.tag)) {
                     matches.set(lookup.tag, { candidateKey, group: state });
                 }
+            }
+            if (rootKey !== null && rootKey !== sourceKey) {
+                const { root: tag } = resolveNativeConversationIdentityTags(identity, rootKey, sourceKey);
+                if (!matches.has(tag)) matches.set(tag, null);
+                const match = { candidateKey, group: state, remoteSessionId: candidate.remoteSessionId, source: candidateSource };
+                const existing = hostedRoots.get(tag);
+                if (existing) existing.push(match);
+                else hostedRoots.set(tag, [match]);
             }
         }
     }
@@ -280,13 +310,28 @@ export async function annotateExternalSessionCandidateGroups(
                 ...(params.signal === undefined ? {} : { signal: params.signal }),
             });
             for (const [index, row] of lookup.sessions.entries()) {
+                const tag = lookup.externalIdentities?.[index]?.externalIdentityTag;
                 const metadata = dependencies.decryptMetadata({
                     credentials: params.credentials, rawSession: row, accountEncryptionMode: currentness.mode,
                 });
                 if (!metadata) {
-                    const tag = lookup.externalIdentities?.[index]?.externalIdentityTag;
                     if (!tag || !matches.get(tag)) unresolvedMatchedRows = true;
                     continue;
+                }
+                for (const match of (tag ? hostedRoots.get(tag) : undefined) ?? []) {
+                    if (!metadataProvesHostedExternalSessionIdentity({
+                        metadata,
+                        currentStorageState: row.currentStorageState,
+                        currentStorageStateWasOmitted: !Object.hasOwn(row, 'currentStorageState'),
+                        expected: { machineId: params.machineId, agentId: match.group.group.agentId,
+                            remoteSessionId: match.remoteSessionId, source: match.source },
+                    })) continue;
+                    const materializedThrough = readMaterializedThrough(row);
+                    hostedAnnotations.push({ match, annotation: {
+                        linkedSessionId: row.id,
+                        hasHostedTranscript: hasHostedTranscript(row),
+                        ...(materializedThrough === undefined ? {} : { materializedThrough }),
+                    } });
                 }
                 for (const { group, sourceKeys, annotations } of groups) {
                     annotateFromRow({

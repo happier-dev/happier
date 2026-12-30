@@ -13,6 +13,10 @@ import { useProjectAccountLifetime, useProjectContext } from '@/components/proje
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { ProjectAttachedDashboardSelection } from '@/components/projects/detail/projectRouteState';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { useActiveServerAccountScope, useWorkspaceRefs } from '@/sync/domains/state/storage';
+import { readProjectAccountWorkspaceRefs } from '@/sync/domains/workspaces/projectAccountRows';
+import { useAddressedProjectCheckoutCensus } from '@/sync/domains/workspaces/useAddressedProjectCheckoutCensus';
+import { resolveProjectCheckoutWorkspaceRef } from '@/sync/domains/workspaces/workspaceRefs';
 import { executeWidgetEntityMovement, widgetMovementRefused } from '@/sync/ops/actions/widgetEntityMovement';
 import { t } from '@/text';
 
@@ -48,6 +52,7 @@ export type ProjectWidgetAreaBindingInput = Readonly<{
     projectRef?: WorkspaceRefV1 | null;
     /** The page's exact checkout behind its checkout chip; never portable Source identity. */
     activeCheckout?: WorkspaceRefV1 | null;
+    activeRootPath?: string;
     activeCheckoutLabel?: string;
     layoutId?: string;
     artifactId?: string;
@@ -77,7 +82,16 @@ function hasDashboardAttachment(source: ProjectSourceV1 | null | undefined, sele
 /** One captured Project layout binding; the Action and Artifact owners retain all access policy. */
 export function useProjectWidgetAreaBinding(props: ProjectWidgetAreaBindingInput): ProjectWidgetAreaBinding {
     const { lifetime, resolving } = useProjectAccountLifetime(props.serverId);
-    const read = useProjectContext({ serverId: props.serverId, projectRef: props.projectRef, activeCheckout: props.activeCheckout,
+    const activeViewer = useActiveServerAccountScope();
+    const usesActiveAccount = areServerAccountScopesEqual(activeViewer, lifetime?.scope);
+    const activeRefs = useWorkspaceRefs(usesActiveAccount && props.activeRootPath !== undefined);
+    const { result: addressed } = useAddressedProjectCheckoutCensus(props.projectRef && !usesActiveAccount ? lifetime : null);
+    const addressedWorkspaceRefs = readProjectAccountWorkspaceRefs({ projectAccountRows: addressed?.snapshot ?? null });
+    const checkoutRefs = usesActiveAccount ? activeRefs : addressedWorkspaceRefs;
+    const activeCheckout = React.useMemo(() => props.activeRootPath !== undefined && props.projectRef
+        ? resolveProjectCheckoutWorkspaceRef(checkoutRefs ?? [], props.projectRef, props.activeRootPath) ?? undefined
+        : props.activeCheckout, [checkoutRefs, props.activeCheckout, props.activeRootPath, props.projectRef]);
+    const read = useProjectContext({ serverId: props.serverId, projectRef: props.projectRef, activeCheckout,
         accountLifetime: lifetime });
     const selectionKey = JSON.stringify([lifetime?.scope, read.projectIdentity?.projectKey]);
     const [selection, setSelection] = React.useState<Readonly<{ key: string; initial?: string; layoutId?: string }> | null>(null);
@@ -91,8 +105,8 @@ export function useProjectWidgetAreaBinding(props: ProjectWidgetAreaBindingInput
             project: project === undefined ? null : { value: project, label: props.projectName },
             projects: projects === undefined ? null : { value: projects, label: props.projectName },
             checkout: checkout === undefined ? null : { value: checkout, label: props.activeCheckoutLabel ?? props.projectName },
-        }), projectContext: read };
-    }, [props.activeCheckoutLabel, props.projectName, read]);
+        }), projectContext: addressedWorkspaceRefs ? { ...read, addressedWorkspaceRefs } : read };
+    }, [addressedWorkspaceRefs, props.activeCheckoutLabel, props.projectName, read]);
     const attached = props.attachedDashboard;
     const attachmentEligible = attached !== undefined && read.sourceId === attached.sourceId
         && hasDashboardAttachment(read.target?.source?.source, attached, props.serverId);

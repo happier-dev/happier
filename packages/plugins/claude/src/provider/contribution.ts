@@ -1,10 +1,16 @@
 import type { ProviderContribution } from '@happier-dev/plugin-sdk/providers';
 
+import { ANTHROPIC_CONNECTED_ACCOUNT_SERVICE } from '../connectedAccounts/service.js';
 import { ANTHROPIC_STATIC_MODELS } from './catalog.js';
+
+const anthropicOrigin = 'https://api.anthropic.com';
+const anthropicProvider = { pluginId: ANTHROPIC_CONNECTED_ACCOUNT_SERVICE.pluginId, localId: 'anthropic' } as const;
+const anthropicEndpointId = 'anthropic';
+const connectedKeyPurpose = 'model-inference';
 
 export const ANTHROPIC_PROVIDER_CONTRIBUTION: ProviderContribution = {
   v: 1,
-  id: 'anthropic',
+  id: anthropicProvider.localId,
   name: 'Anthropic',
   websiteUrl: 'https://www.anthropic.com',
   kind: 'frontier',
@@ -13,9 +19,9 @@ export const ANTHROPIC_PROVIDER_CONTRIBUTION: ProviderContribution = {
     errorFields: { rate_limit_error: ['message'] },
   },
   endpointTemplates: [{
-    id: 'anthropic',
+    id: anthropicEndpointId,
     protocol: 'anthropic',
-    baseUrl: 'https://api.anthropic.com/',
+    baseUrl: `${anthropicOrigin}/`,
     publicHeaders: { 'anthropic-version': '2023-06-01' },
     capabilities: {
       streaming: 'supported',
@@ -23,6 +29,19 @@ export const ANTHROPIC_PROVIDER_CONTRIBUTION: ProviderContribution = {
       statefulResponses: 'unknown',
       reasoningControls: 'supported',
     },
+  }],
+  connectedAccounts: [{
+    purpose: connectedKeyPurpose,
+    service: ANTHROPIC_CONNECTED_ACCOUNT_SERVICE.localId,
+    required: false,
+    credentialKinds: ['token'],
+    materializationKinds: ['httpHeaders'],
+    endpointTemplateIds: [anthropicEndpointId],
+    catalogObservation: { provider: anthropicProvider },
+  }],
+  requestAuthUses: [{
+    purpose: connectedKeyPurpose,
+    materialization: { kind: 'httpHeaders', origin: anthropicOrigin, headerNames: ['x-api-key'] },
   }],
   credential: {
     kind: 'apiKey',
@@ -49,7 +68,7 @@ export const ANTHROPIC_PROVIDER_CONTRIBUTION: ProviderContribution = {
       })) } : {}),
     })),
     probes: [{
-      endpointTemplateId: 'anthropic',
+      endpointTemplateId: anthropicEndpointId,
       path: '/v1/models?limit=1000',
       parser: 'claude-models',
     }],

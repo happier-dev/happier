@@ -41,22 +41,23 @@ describe('exact requester pending activation target (real SQLite)', () => {
     afterAll(async () => { if (harness) await harness.close(); });
     afterEach(() => { harness.resetEnv(); });
 
-    async function fixture() {
+    async function fixture(options: { ownSelectedMachine?: boolean } = {}) {
         const custodian = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const requester = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const session = await db.session.create({ data: { accountId: requester.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain', active: false } });
-        async function machine() {
-            const row = await db.machine.create({ data: { id: randomUUID(), accountId: custodian.id, installationId: randomUUID(),
+        async function machine(owned = false) {
+            const row = await db.machine.create({ data: { id: randomUUID(), accountId: owned ? requester.id : custodian.id, installationId: randomUUID(),
+                ...(owned ? { active: true, lastActiveAt: new Date() } : {}),
                 metadata: encodePlainMachineStoredContent({ host: 'host', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
                 dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
-                operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } }, operationProtocolCapabilitiesRevision: 1 } });
-            expect(await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: row.id,
+                operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2, 3] } }, operationProtocolCapabilitiesRevision: 1 } });
+            if (!owned) expect(await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: row.id,
                 principal: { kind: 'account', accountId: requester.id }, level: 'view' }))).toMatchObject({ kind: 'saved', readiness: 'ready' });
             expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId: requester.id, sessionId: session.id, machineId: row.id, data: 'private-key-ciphertext' }))).toMatchObject({ ok: true });
             return row;
         }
         const otherMachine = await machine();
-        const selectedMachine = await machine();
+        const selectedMachine = await machine(options.ownSelectedMachine);
         const input = { actorUserId: requester.id, authentication: createPresentUserSessionAccessAuthentication(), sessionId: session.id,
             localId: randomUUID(), targetMachineId: selectedMachine.id, requestedAction: { v: 1, kind: 'send_now' },
             content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'private-prompt-never-in-hint' } } } } as const;
@@ -136,6 +137,78 @@ describe('exact requester pending activation target (real SQLite)', () => {
                 .reduce((sum, statement) => sum + statement.count, 0);
             expect([reads('Session'), reads('SessionPendingMessage')]).toEqual([5, 2]);
         } finally { for (const connection of connections) eventRouter.removeConnection(connection.userId, connection); }
+    });
+
+    it.each([
+        { v: 1, kind: 'send_now' },
+        { v: 2, kind: 'recover_execution_run' },
+    ] as const)('publishes the retained runner wake for $kind without enqueuing a foreground turn', async requestedAction => {
+        const f = await fixture();
+        const runId = 'resting-delegate';
+        const localIds = [randomUUID(), randomUUID()];
+        const mainPath = `/v2/sessions/${f.session.id}/pending`;
+        const runPath = `/v2/sessions/${f.session.id}/execution-runs/${runId}/pending`;
+        const headers = { 'x-test-user-id': f.requester.id };
+        const socket = createFakeSocket();
+        const connection: ClientConnection = { connectionType: 'machine-scoped', userId: f.custodian.id,
+            machineId: f.selectedMachine.id, socket: socket as unknown as Socket };
+        eventRouter.addConnection(connection.userId, connection);
+        try {
+            await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
+                for (const localId of localIds) {
+                    const response = await app.inject({ method: 'POST', url: runPath, headers, payload: { v: 1, localId,
+                        messageRole: 'user', targetMachineId: f.selectedMachine.id, content: f.input.content,
+                        requestedAction } });
+                    expect(response.statusCode).toBe(200);
+                    expect(response.json()).toMatchObject({ didWrite: true });
+                }
+                const foreground = await app.inject({ method: 'GET', url: mainPath, headers });
+                expect(foreground.json().pending).toEqual([]);
+                const runQueue = await app.inject({ method: 'GET', url: runPath, headers });
+                expect(runQueue.json().pending.map((row: { localId: string }) => row.localId)).toEqual(localIds);
+                expect(await db.sessionMessage.count({ where: { sessionId: f.session.id } })).toBe(0);
+                expect(await loadPendingActivationPublication(f.session.id)).toMatchObject({ status: 'waiting', admittedTarget: f.target });
+                const seed = await app.inject({ method: 'GET', url: `${mainPath}?activationRequestId=${localIds[0]}`, headers });
+                expect(seed.json().pending).toMatchObject([{ localId: localIds[0], recipient: { kind: 'execution_run', runId } }]);
+                const later = await app.inject({ method: 'GET', url: `${mainPath}?activationRequestId=${localIds[1]}`, headers });
+                expect(later.json().pending).toEqual([]);
+                expect(socket.emit).toHaveBeenCalledWith('ephemeral', expect.objectContaining({
+                    type: 'pending-activation-requested', requestId: localIds[0], target: f.target,
+                }));
+                await db.session.update({ where: { id: f.session.id }, data: { archivedAt: new Date() } });
+                const refused = await app.inject({ method: 'POST', url: runPath, headers, payload: { v: 1, localId: randomUUID(),
+                    messageRole: 'user', targetMachineId: f.selectedMachine.id, content: f.input.content,
+                    requestedAction } });
+                expect(refused.statusCode).toBe(400);
+                expect(refused.json()).toMatchObject({ code: 'session_input_archived' });
+            });
+        } finally {
+            eventRouter.removeConnection(connection.userId, connection);
+        }
+    });
+
+    it('lets a guest wake the owner’s sleeping Run through its existing Session placement', async () => {
+        const f = await fixture({ ownSelectedMachine: true });
+        const guest = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: f.session.id, createdByAccountId: f.requester.id,
+            accountId: guest.id, accessLevel: 'edit' } });
+        await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
+            const base = `/v2/sessions/${f.session.id}`;
+            const headers = { 'x-test-user-id': guest.id };
+            const response = await app.inject({ method: 'POST', url: `${base}/execution-runs/resting-guest-run/pending`, headers,
+                payload: { v: 1, localId: f.input.localId, targetMachineId: f.selectedMachine.id, messageRole: 'user',
+                    content: f.input.content, requestedAction: { v: 1, kind: 'send_now' } } });
+            expect(response.statusCode).toBe(200);
+            expect(await loadPendingActivationPublication(f.session.id)).toMatchObject({ status: 'waiting', admittedTarget: f.target });
+            expect(await admittedReceipt(f.session.id, f.input.localId)).toMatchObject({
+                issuer: 'authenticatedAccount', actorAccountId: guest.id, admittedTarget: f.target,
+            });
+            const url = `${base}/pending?activationRequestId=${f.input.localId}`;
+            expect((await app.inject({ method: 'GET', url, headers })).statusCode).toBe(403);
+            const ownerRead = await app.inject({ method: 'GET', url, headers: { 'x-test-user-id': f.requester.id } });
+            expect(ownerRead.json().pending).toMatchObject([{ localId: f.input.localId,
+                recipient: { kind: 'execution_run', runId: 'resting-guest-run' }, authorAccountId: guest.id }]);
+        });
     });
 
     it('keeps a message for an updated computer that is still starting, and refuses it for one that is too old', async () => {
@@ -309,7 +382,7 @@ describe('exact requester pending activation target (real SQLite)', () => {
             expect(await materialize()).toMatchObject({ ok: true, didMaterialize: false, pendingCount: 1, pendingBlockedCount: 1 });
             // The person keeps the words; nothing reaches the Agent.
             expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: f.session.id, localId: input.localId } } }))
-                .toMatchObject({ status: 'queued', deliveryState: 'blocked', deliveryBlockedReason: 'session_input_target_unavailable' });
+                .toMatchObject({ status: 'queued', deliveryState: 'blocked', deliveryBlockedReason: 'host_retired_before_dispatch' });
             expect(await db.sessionMessage.count({ where: { sessionId: f.session.id } })).toBe(0);
             expect(await enqueuePendingMessage({ ...f.input, localId: randomUUID() })).toMatchObject({ ok: false });
             return;

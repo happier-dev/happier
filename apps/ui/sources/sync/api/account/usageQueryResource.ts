@@ -2000,9 +2000,11 @@ function usageProjectScopeKeys(serverId: string, projectKeys: readonly string[])
 function resolveUsageAccountingDemand(query: UsageQuery, period: ReturnType<typeof resolveUsageQueryPeriod>,
     projectScopeKeys: ReturnType<typeof usageProjectScopeKeys>) {
     const includeContributions = usageQueryNeedsContributionRows(query);
-    const includeSessionIds = !includeContributions && (query.includeSessionEvidence || query.includeWorkEvidence);
-    const projection: UsageContributionProjection | undefined = includeContributions && !query.includeContributions
-        ? usageQueryNeedsCoachAccounting(query) ? 'evidence' : 'work' : undefined;
+    const coach = usageQueryNeedsCoachAccounting(query);
+    const work = query.includeWorkEvidence && query.workProjection !== 'summary';
+    const projection: UsageContributionProjection | undefined = includeContributions && !query.includeContributions && !(coach && work)
+        ? coach ? 'evidence' : 'work' : undefined;
+    const includeSessionIds = (!includeContributions || projection === 'evidence') && (query.includeSessionEvidence || query.includeWorkEvidence);
     const request = usageQueryToAnalyticsRequest({ ...query, period }, undefined, projectScopeKeys);
     return { request, includeContributions, includeSessionIds, projection };
 }
@@ -2421,13 +2423,23 @@ export async function readUiUsageQueryBatch(
         const accountingAdmissions: Promise<void>[] = [];
         const pending = requests.filter(query => !skippedAccounting.has(getUsageQueryKey(query)));
         const projectScopeKeys = usageProjectScopeKeys(context.accountLifetime.scope.serverId, pending.flatMap(query => query.projects));
-        for (const query of pending) {
+        const demands = pending.map(query => {
             const key = getUsageQueryKey(query);
-            const { request, includeContributions: needsRows, includeSessionIds: needsMembership, projection }
-                = resolveUsageAccountingDemand(query, periods.get(key)!, projectScopeKeys);
+            return { query, key, ...resolveUsageAccountingDemand(query, periods.get(key)!, projectScopeKeys) };
+        });
+        const summaryKeys = new Set(demands.filter(demand => !demand.includeContributions)
+            .map(demand => getUsageAccountingReadKey(demand.request, false)));
+        for (const { query, key, request, includeContributions: needsRows, includeSessionIds: needsMembership, projection } of demands) {
             let issued!: () => void;
             const admission = new Promise<void>(resolve => { issued = resolve; });
-            const read = accountOwner.readAccounting(request, query, signal, needsRows, needsMembership, projection, issued);
+            const read = accountOwner.readAccounting(request, query, signal, needsRows, needsMembership, projection, issued,
+                // A summary-only borrower already publishes these exact totals on the page.
+                projection === 'evidence' && readOptions?.onProgress && !summaryKeys.has(getUsageAccountingReadKey(request, false)) ? summary => {
+                    requireCurrent(context, signal);
+                    if (accounting.get(key)?.status !== 'pending') return;
+                    accounting.set(key, { ...snapshotForAnswer(query, summary), status: 'pending' });
+                    publish();
+                } : undefined);
             if (read instanceof Promise) {
                 accountingAdmissions.push(admission);
                 // A pre-dispatch refusal also settles acquisition; its typed failure
@@ -2791,7 +2803,7 @@ type UsageEntryAcquisition = Readonly<{
 export type UsageQueryResourceEntry = Omit<PluginUiResourceEntry, 'refresh'> & Readonly<{
     refresh(options?: Readonly<{ supersede?: boolean; callerContext?: ActionExecutorContext; failedOnly?: boolean }>): ReturnType<PluginUiResourceEntry['refresh']>;
     /** Only the canonical Usage Action port calls this after admission. */
-    acquire(callerContext: ActionExecutorContext): UsageEntryAcquisition;
+    acquire(callerContext: ActionExecutorContext, freshness?: 'fresh'): UsageEntryAcquisition;
     isAllowanceReadPending(): boolean;
     /** Cold presentations wait for admission; revisits immediately retain their last-known facts. */
     isPresentationReady(): boolean;
@@ -2869,12 +2881,29 @@ function withExplicitAllowanceRefresh(store: ReturnType<typeof createPluginUiRes
                     return entry.refresh({ supersede: true });
                 });
             };
+            const acquireCompletion = (completion: ReturnType<UsageQueryResourceEntry['refresh']>): UsageEntryAcquisition => {
+                let settled: ResourceContent | undefined;
+                const evidence = completion.then(({ value, error }) => {
+                    if (error || !value) throw new HappyError(error?.message ?? 'Usage Resource unavailable', false,
+                        { code: error?.code ?? 'plugin_surface_retired', details: error?.details });
+                    return settled = value;
+                });
+                return { accounting: evidence.then(value => ({ ok: true as const, value }),
+                    (error: unknown) => ({ ok: false as const, error })),
+                    evidenceCompletion: evidence, getEvidenceContent: () => settled };
+            };
             return Object.freeze<UsageQueryResourceEntry>({
                 ...entry,
                 subscribe,
                 refresh,
-                acquire(context) {
+                acquire(context, freshness) {
                     initialCaller = undefined;
+                    if (freshness === 'fresh') {
+                        return acquireCompletion(withCaller(context, 'refresh', () => {
+                            requestFresh(reference, false);
+                            return entry.refresh({ supersede: false });
+                        }));
+                    }
                     const admitted = readAdmission(reference);
                     const snapshot = admitted.currentSnapshot;
                     let read = getRead(reference);
@@ -2889,15 +2918,7 @@ function withExplicitAllowanceRefresh(store: ReturnType<typeof createPluginUiRes
                         if (!read) {
                             // The store runs this read after one that is just ending. Its settled
                             // answer is the caller's answer; only a retired Resource has none.
-                            let settled: ResourceContent | undefined;
-                            const evidence = completion.then(({ value, error }) => {
-                                if (error || !value) throw new HappyError(error?.message ?? 'Usage Resource unavailable', false,
-                                    { code: error?.code ?? 'plugin_surface_retired', details: error?.details });
-                                return settled = value;
-                            });
-                            return { accounting: evidence.then(value => ({ ok: true as const, value }),
-                                (error: unknown) => ({ ok: false as const, error })),
-                                evidenceCompletion: evidence, getEvidenceContent: () => settled };
+                            return acquireCompletion(completion);
                         }
                     }
                     const joined = read;
@@ -2957,7 +2978,8 @@ type AccountResourceOwner = Readonly<{ store: UsageQueryResourceStore; invalidat
     /** The instant this read resolves its accounting windows at. */
     readAccountingInstant(query: UsageQuery): number;
     readAccounting(request: Parameters<typeof queryUsageAnalytics>[1], query: UsageQuery, signal?: AbortSignal,
-        includeContributions?: boolean, includeSessionIds?: boolean, projection?: UsageContributionProjection, onIssued?: () => void): UsageAccountingAnswer | Promise<UsageAccountingAnswer>;
+        includeContributions?: boolean, includeSessionIds?: boolean, projection?: UsageContributionProjection,
+        onIssued?: () => void, onSummary?: (answer: UsageAccountingAnswer) => void): UsageAccountingAnswer | Promise<UsageAccountingAnswer>;
     projectionDocuments: ProviderAccountUsageProjectionDocuments }>;
 
 type WithdrawUsageQuery = (query: UsageQuery) => boolean;
@@ -3033,7 +3055,11 @@ export async function readUiUsageHistory(context: UsageQueryAccountContext, inpu
             await readUiUsageQueryBatch(context, { queries: [input.query] }, signal, undefined,
                 { readUnconvertedHistory: true, retainAllowance: true });
         },
-        onReadSettled: () => invalidateUsageQueryResources(resolveUsageOwnerLifetime(context)),
+        onReadSettled: () => {
+            // A refused read with no conversions has no new facts to publish. Keep its typed outcome for the view.
+            if (entry.state.progress.completed === 0 && readUsageAuthorityRefusalCode(entry.state.errorCode)) return;
+            invalidateUsageQueryResources(resolveUsageOwnerLifetime(context));
+        },
         errorCode: error => readUsageHistoryFailure(error).errorCode,
     });
 }
@@ -3461,7 +3487,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
             }
             return input.nowMs ??= admittedAccounting!.nowMs;
         },
-        readAccounting(request, query, signal, includeContributions = true, includeSessionIds = false, projection, onIssued) {
+        readAccounting(request, query, signal, includeContributions = true, includeSessionIds = false, projection, onIssued, onSummary) {
             requireCurrent(sharedContext, signal);
             owner.readAccountingInstant(query);
             const inputKey = accountingInputKey(query);
@@ -3480,7 +3506,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                 // Missing membership and different detail still need their own read.
                 const [queryKey, detail, sessions, previousProjection] = JSON.parse(candidateKey) as [string, boolean, boolean, UsageContributionProjection?];
                 if (detail !== includeContributions || includeSessionIds && !sessions
-                    || previousProjection && projection !== 'work' && previousProjection !== projection) continue;
+                    || previousProjection && previousProjection !== projection) continue;
                 const projected = projectUsageAnalyticsResponseDemand(answer.value, JSON.parse(queryKey) as UsageAnalyticsQueryRequest, request);
                 if (!projected) continue;
                 let selected = projected;
@@ -3504,7 +3530,8 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                         readCatalog: (_modelIds, signal) => readUiUsageModelPrices(sharedContext, false, signal),
                         readOverrides: () => readUsageAppCallsPriceOverrides(sharedContext.accountLifetime.scope),
                         signal: cancellation.signal,
-                    })) : await accountingReads.read(request, cancellation.signal, includeContributions, includeSessionIds, projection, onIssued);
+                    })) : await accountingReads.read(request, cancellation.signal, includeContributions, includeSessionIds, projection, onIssued,
+                        onSummary && (summary => onSummary({ value: summary, readAtMs: Date.now() })));
                     requireCurrent(sharedContext, cancellation.signal);
                     // Borrowers of the same pending acquisition share its one admitted
                     // answer, including preparation completed by an earlier borrower.
@@ -3515,13 +3542,13 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                     if (value.contributions !== undefined && (value.summary || includeContributions || includeSessionIds)) {
                         const { contributions: _rows, sessionIds: _members, sessionMembership: _turns, ...summary } = value;
                         const { summary: _basis, sessionIds: _sessionIds, ...detail } = value;
-                        const membership = { sessionIds: [...new Set(value.contributions.flatMap(row => row.sessionId === null ? [] : [row.sessionId]))],
+                        const membership = { sessionIds: value.sessionIds ?? [...new Set(value.contributions.flatMap(row => row.sessionId === null ? [] : [row.sessionId]))],
                             sessionMembership: value.sessionMembership ?? projectUsageAccountingSessionMembership(value.contributions) };
                         // Rich evidence still needs its distinct historical membership
                         // after final delivery removes the rows. Keep it on this same
                         // admitted answer, including replies from older rich Homes.
                         if (value.summary) {
-                            result = includeContributions ? { ...detail, ...membership }
+                            result = includeContributions ? { ...(projection === 'evidence' ? value : detail), ...membership }
                                 : includeSessionIds ? { ...summary, ...membership } : summary;
                             if (isAdmitted()) {
                                 admitted!.answers.set(getUsageAccountingReadKey(request, false), { value: summary, readAtMs });
@@ -3688,7 +3715,11 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                 options?.signal?.addEventListener('abort', cancel, { once: true });
                 const publishContent = (content: ResourceContent) => {
                     entryRead.projected = content;
-                    options?.onProgress?.(content);
+                    if (!options?.onProgress) return;
+                    const hasCurrentAccounting = decodeUsageQueryResource(content).results.every(slice =>
+                        !slice.requestedQuery.includeAccounting
+                        || slice.sources.some(source => source.source === 'accounting' && source.status === 'available'));
+                    options.onProgress(content, hasCurrentAccounting ? 'fresh' : 'unknown');
                 };
                 const acquire = async () => {
                 const queries = normalizeUsageQueryBatchInput(reference.input).queries;
@@ -4153,7 +4184,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                                         // the accounting reader and consume its issued projection.
                                         const content = createUsageQueryResourceContent(value);
                                         decodedValues.set(content, { value });
-                                        options.onProgress(content);
+                                        options.onProgress(content, 'unknown');
                                         return;
                                     }
                                 }
@@ -4718,7 +4749,10 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
         observedFeatures = features;
         if (changed) { syncQualifiedSubscriptions(); owner.invalidate('quota-inputs'); }
     };
-    const unwatchFeatures = whileDemanded(() => { reconcileFeatures(); return subscribeServerFeaturesSnapshot(reconcileFeatures); }, true);
+    const unwatchFeatures = whileDemanded(() => {
+        reconcileFeatures();
+        return subscribeServerFeaturesSnapshot(reconcileFeatures, [lifetime.scope.serverId]);
+    }, true);
     const unwatchState = subscribeUsageQueryStateInvalidation((input, changedKeys) => {
         syncQualifiedSubscriptions();
         owner.invalidate(input, undefined, changedKeys);

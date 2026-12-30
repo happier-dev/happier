@@ -1,5 +1,6 @@
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { isTeamPrincipalRoleV1, type TeamRoleV1 } from '@happier-dev/protocol/teams';
+import { DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import type { ArtifactCallerAccessV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { readCurrentAccountResourceRecipientsInTx, type CurrentAccountResourceRecipient } from '@/app/encryption/accountContentKeyAdmission';
@@ -18,7 +19,7 @@ import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { artifactOrdinarySqlPredicate, artifactVisibleWhere } from './artifactClassification';
 import { isProjectSourceContentStoredKind } from '@/app/projects/sources/projectSourceContentReferences';
-import { withArtifactSourceReadersInTx, type ArtifactSourceReader } from './artifactSourceReaders';
+import { readDirectSourceContentReadersInTx, withArtifactSourceReadersInTx, type ArtifactSourceReader } from './artifactSourceReaders';
 import { artifactKindAllowsFolderInheritance } from './artifactFolderKindPolicy';
 import { artifactFolderAccessSqlPredicate, artifactFolderInheritedGrants, readArtifactSharedFolderPathsInTx, withoutRefusedFolderGrants, type ArtifactSharedFolderPath } from './artifactSharedFolderStorage';
 import { resourceGrantCredentialRelationsSelect } from '@/app/teams/resourceGrantRelationsSelect';
@@ -74,19 +75,19 @@ export type ArtifactPublicationAudience = Readonly<{
 export async function readArtifactAudiencesForPublicationInTx(
     tx: Tx,
     artifactIds: readonly string[],
-    admittingKindWrite = false,
+    options: Readonly<{ includeDirectSourceReaders?: boolean }> = {},
 ): Promise<Map<string, ArtifactPublicationAudience>> {
     const uniqueIds = [...new Set(artifactIds)];
     const result = new Map<string, ArtifactPublicationAudience>();
     if (uniqueIds.length === 0) return result;
-    const rows: StoredArtifactAudienceFacts[] = [];
+    const rows: (StoredArtifactAudienceFacts & Readonly<{ headerVersion: number; bodyVersion: number }>)[] = [];
     for (const ids of portableQueryChunks({ values: uniqueIds, bindingsPerValue: 1, fixedBindings: 1 })) {
         rows.push(...await tx.artifact.findMany({
             where: { id: { in: [...ids] }, ...artifactVisibleWhere },
-            select: artifactAudienceFactsSelect(),
+            select: { ...artifactAudienceFactsSelect(), headerVersion: true, bodyVersion: true },
         }));
     }
-    const enrichedRows: StoredArtifactAudienceFacts[] = [];
+    const enrichedRows: typeof rows = [];
     for (const row of rows) {
         const owner = resolveArtifactOwnerFromFacts(row);
         if (owner?.kind === 'account' && row.sharedFolderId === null && !isProjectSourceContentStoredKind(row.kind)) {
@@ -101,11 +102,15 @@ export async function readArtifactAudiencesForPublicationInTx(
         }
     }
     if (enrichedRows.length > 0) {
+        const directReaders = options.includeDirectSourceReaders
+            ? await readDirectSourceContentReadersInTx(tx, { artifacts: enrichedRows, scope: 'owner-audience' }) : undefined;
         for (const facts of await withArtifactAccessFactsInTx(tx, enrichedRows)) {
             const owner = resolveArtifactOwnerFromFacts(facts);
             if (!owner) continue;
+            const attachedReaders = directReaders?.get(facts.id);
             result.set(facts.id, {
-                accountIds: resolveArtifactAudienceFromFacts(facts, admittingKindWrite),
+                accountIds: resolveArtifactAudienceFromFacts(attachedReaders
+                    ? { ...facts, sourceReaderAccounts: [...facts.sourceReaderAccounts, ...attachedReaders] } : facts),
                 ...(owner.kind === 'account' ? { ownerAccountId: owner.accountId } : {}),
             });
         }
@@ -155,7 +160,7 @@ async function readArtifactAccessFactsBatchInTx(tx: Tx, artifactIds: readonly st
 }
 
 export type StoredArtifactAccessFacts = Awaited<ReturnType<typeof readArtifactAccessFactsBatchInTx>>[number];
-export type ArtifactAccessFacts = StoredArtifactAudienceFacts & Readonly<{ sourceReaderAccounts: readonly ArtifactSourceReader[]; hostedDeploymentContent?: true; folderPath?: ArtifactSharedFolderPath; teamCredentialsRefused?: ReadonlyMap<string, TeamCredentialRefusal> }>;
+export type ArtifactAccessFacts = StoredArtifactAudienceFacts & Readonly<{ sourceReaderAccounts: readonly ArtifactSourceReader[]; hostedDeploymentContent?: true; sourceOwnsVersionContent?: true; folderPath?: ArtifactSharedFolderPath; teamCredentialsRefused?: ReadonlyMap<string, TeamCredentialRefusal> }>;
 
 /** Artifact ownership is an XOR persisted on the row, not a creator or grant fact. */
 export type ArtifactAccess = Readonly<{
@@ -212,6 +217,11 @@ function resolveArtifactOwnerTeamRecipients(team: StoredArtifactAudienceFacts['o
 export function resolveArtifactAudienceFromFacts(row: ArtifactAccessFacts, admittingKindWrite = false): string[] {
     const owner = resolveArtifactOwnerFromFacts(row);
     if (!owner) return [];
+    if (row.kind === DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1) {
+        return row.sourceOwnsVersionContent
+            ? row.sourceReaderAccounts.filter(reader => reader.account.status === 'active').map(reader => reader.accountId)
+            : owner.kind === 'account' ? [owner.accountId] : [];
+    }
     if (owner.kind === 'account') return resolveResourceGrantAudienceFromFacts(artifactGrantFacts(row, admittingKindWrite));
     const team = row.ownerTeam;
     if (!team) return [];
@@ -245,6 +255,18 @@ export function resolveArtifactAccessFromFacts(facts: ArtifactAccessFacts, actor
     const row = withoutRefusedArtifactGrants(facts);
     const owner = resolveArtifactOwnerFromFacts(row);
     if (!owner) return null;
+    if (row.kind === DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1) {
+        const author = owner.kind === 'account' && owner.accountId === actorAccountId;
+        if (row.sourceOwnsVersionContent
+            ? !row.sourceReaderAccounts.some(reader => reader.accountId === actorAccountId && reader.account.status === 'active')
+            : !author) return null;
+        return {
+            owner, ownerAccountId: owner.kind === 'account' ? owner.accountId : null,
+            level: author ? 'owner' : 'view',
+            encryptionMode: owner.kind === 'account' ? artifactGrantFacts(row).encryptionMode : resolveArtifactTeamEncryptionMode(row),
+            canManageGrants: false, canDelete: author && !row.sourceOwnsVersionContent,
+        };
+    }
     if (owner.kind === 'account') {
         const access = resolveResourceGrantAccessFromFacts(artifactGrantFacts(row), actorAccountId);
         return access ? { owner, ownerAccountId: owner.accountId, level: access.level, encryptionMode: access.encryptionMode,

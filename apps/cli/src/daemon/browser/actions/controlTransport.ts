@@ -11,6 +11,7 @@ import { COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/act
 import type { RuntimeActionExecute } from '@happier-dev/protocol';
 
 import { daemonPost } from '@/daemon/controlHttp';
+import { DaemonAdmissionRefusalCodeSchema } from '@/daemon/lifecycle/admissionDrain';
 import { readContributorClientActionRefusal } from '@/session/actions/actionPrincipalAccount';
 
 export const BROWSER_RUNTIME_ACTION_CONTROL_PATH = '/browser/runtime-actions/execute';
@@ -63,6 +64,10 @@ export function createCliBrowserRuntimeActionExecutor(params: Readonly<{ session
       ? response.errorCode : undefined;
     if (errorCode === 'cancelled' || errorCode === 'outcome_unknown') {
       return { ok: false, errorCode, error: errorCode };
+    }
+    const refusal = DaemonAdmissionRefusalCodeSchema.safeParse(errorCode);
+    if (refusal.success) {
+      return { ok: false, errorCode: refusal.data, error: refusal.data };
     }
     return {
       ok: false,

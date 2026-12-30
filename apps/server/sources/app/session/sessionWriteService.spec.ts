@@ -6648,11 +6648,14 @@ describe("sessionWriteService", () => {
         function readTx(params: {
             seq?: number;
             cursor?: number;
+            unreadSince?: Date;
             owner?: string;
             publication?: Record<string, unknown>;
         } = {}) {
+            const readState = { lastViewedSessionSeq: params.cursor ?? 8, unreadSince: params.unreadSince ?? null };
             const row = {
                 id: "s1", ...hostedTranscriptPublication(params.owner ?? "u1"),
+                accountFollows: [], accountReadStates: [{ accountId: "u1", ...readState }],
                 seq: params.seq ?? 8, latestReadyEventSeq: null, latestTurnStatus: "in_progress",
                 account: { status: "active" }, grants: [],   ...params.publication,
             };
@@ -6661,7 +6664,7 @@ describe("sessionWriteService", () => {
                 account: { findUnique: vi.fn().mockResolvedValue({ status: "active" }), findMany: vi.fn() },
                 session: { ...currentTx.session, findUnique: vi.fn().mockResolvedValue(row) },
                 accountSessionReadState: {
-                    findUnique: vi.fn().mockResolvedValue({ lastViewedSessionSeq: params.cursor ?? 8, unreadSince: null }),
+                    findUnique: vi.fn().mockResolvedValue(readState),
                     updateMany: vi.fn().mockResolvedValue({ count: 1 }),
                 },
             };
@@ -6816,8 +6819,17 @@ describe("sessionWriteService", () => {
         });
 
         it("applySessionReadCursorOperation marks read without scanning and clears private unread time", async () => {
-            const { tx } = readTx({ cursor: 3 });
-            currentTx = tx;
+            const { tx } = readTx({ cursor: 3, unreadSince: new Date(1) });
+            currentTx = {
+                ...tx,
+                $executeRaw: vi.fn(async (query: { text: string } | TemplateStringsArray, ...values: unknown[]) => {
+                    if ("text" in query) {
+                        if (query.text.trimStart().startsWith('UPDATE "AccountSessionReadState"')) return 1;
+                        throw new Error("Unexpected fixture SQL");
+                    }
+                    return inTxPostgresControlStatementMock.$executeRaw(query, ...values);
+                }),
+            };
             accountCursorRows.mockResolvedValue([{ cursor: 200 }]);
             const result = await applySessionReadCursorOperation({ authentication,  actorUserId: "u1", sessionId: "s1", operation: { kind: "mark-read" } });
             expect(result).toMatchObject({
@@ -6826,6 +6838,7 @@ describe("sessionWriteService", () => {
                 viewerReadState: { state: "tracking", lastViewedSessionSeq: 8, unreadSince: null },
             });
             expect(dbMocks.db.sessionMessage.findMany).not.toHaveBeenCalled();
+            expect(tx.sessionMessage.findMany).not.toHaveBeenCalled();
             expect(tx.session.updateMany).not.toHaveBeenCalled();
         });
     });

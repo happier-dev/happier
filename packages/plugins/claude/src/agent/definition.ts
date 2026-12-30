@@ -72,6 +72,7 @@ export const AGENT_DEFINITION = defineAgentWithPublicModelConfig({
     nativeSandbox: { off: true as const },
     structuredOutput: { formats: ['json'] },
     sessionCapabilities: {
+      stopScope: { smallHelpers: 'ends', backgroundCommands: 'ends' },
       sessionListing: 'supported',
       sessionFork: { conversation: 'supported', fromMessage: 'supported' },
       sessionRollback: { conversation: 'unsupported' },

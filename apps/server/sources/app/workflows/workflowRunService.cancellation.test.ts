@@ -110,8 +110,19 @@ beforeEach(() => {
             },
         },
         workflowRunInvocation: {
-            groupBy: async ({ where }: { where: unknown }) =>
-                [...new Set(children.filter(child => matches(child, where)).map(child => child.runId))].map(runId => ({ runId })),
+            groupBy: async ({ where }: { where: unknown }) => {
+                const groups = new Map<string, { runId: unknown; lifecycle: unknown;
+                    _min: { sequence: bigint }; _max: { updatedAt: Date } }>();
+                for (const [index, child] of children.entries()) {
+                    if (!matches(child, where)) continue;
+                    const key = JSON.stringify([child.runId, child.lifecycle]);
+                    if (!groups.has(key)) groups.set(key, {
+                        runId: child.runId, lifecycle: child.lifecycle,
+                        _min: { sequence: BigInt(index + 1) }, _max: { updatedAt: now },
+                    });
+                }
+                return [...groups.values()];
+            },
             findFirst: async ({ where }: { where: unknown }) => children.find(child => matches(child, where)) ?? null,
             findMany: async ({ where }: { where: unknown }) => children.filter(child => matches(child, where)),
             updateMany: async ({ where, data }: { where: unknown; data: Record<string, unknown> }) => {
@@ -126,7 +137,7 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 it("lets the same cancel owner settle a queued Run before Workflow custody", async () => {
-    Object.assign(row, { originKind: "automation", automationId: "automation", causeKind: "manual", causeOccurredAt: now,
+    Object.assign(row, { originKind: "automation", automationId: "automation", causeKind: "manual", causeOccurredAt: now, causeScheduleTimezone: null,
         state: "queued", workflowCustodyState: null, workflowAcceptedSnapshotEnvelope: null,
         executionDispatchState: null, startedAt: null, claimedByMachineId: null, leaseExpiresAt: null });
     children = [];
@@ -143,7 +154,7 @@ it("lets the same cancel owner settle a queued Run before Workflow custody", asy
 it("keeps Cloud Run cancellation on the Automation control surface", async () => {
     Object.assign(row, { originKind: "automation", automationId: "automation", cloudJobKind: "social_publish",
         triggerId: "trigger", causeKind: "trigger", causeTriggerKind: "schedule",
-        causeTriggerRevision: 1, causeOccurredAt: now, causeScheduledFor: now, occurrenceKey: "A".repeat(43),
+        causeTriggerRevision: 1, causeOccurredAt: now, causeScheduledFor: now, causeScheduleTimezone: null, occurrenceKey: "A".repeat(43),
         state: "queued", workflowCustodyState: null, workflowAcceptedSnapshotEnvelope: null,
         assignments: [], claimedByMachineId: null, leaseExpiresAt: null });
     children = [];

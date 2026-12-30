@@ -431,7 +431,8 @@ vi.mock('@/components/plugins/surfaces/PluginContextualResourceStoreProvider', (
         children: (snapshot: null) => React.ReactNode;
     }>) => <>{props.children(null)}</>,
 }));
-vi.mock('@/components/sessions/model/useSessionMachineTarget', () => ({
+vi.mock('@/components/sessions/model/useSessionMachineTarget', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/components/sessions/model/useSessionMachineTarget')>(),
     useSessionMachineTarget: () => ({ machineId: 'machine-1' }),
 }));
 vi.mock('@/hooks/server/useFeatureEnabled', async (importOriginal) => {
@@ -703,7 +704,7 @@ describe('SessionParticipantComposer', () => {
         const readAttachments = () => readMountedComposerPickedAttachments({ scope, ref: participantComposerRef, editable: false });
         const submitted = vi.fn(async (submission: ParticipantComposerPreparedSubmission) => {
             expect.soft(readAttachments()?.getDraftsSnapshot()).toEqual([{
-                id: pictureId, source: replacement, status: 'pending',
+                id: pictureId, source: replacement, sourceRevision: expect.any(String), status: 'pending',
             }]);
             submission.onOutboundHandoff();
         });

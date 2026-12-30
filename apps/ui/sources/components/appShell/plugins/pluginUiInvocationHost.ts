@@ -212,6 +212,7 @@ export function createAppShellPluginUiInvocationHost(input: Readonly<{
         admitAction: async () => unavailable(),
         readResource: async () => unavailable(),
         statOpenableContent: async () => unavailable(),
+        watchOpenableContent: async () => unavailable(),
         readOpenableContent: async () => unavailable(),
         openSurface: async () => unavailable(),
         replacePageLocation: async () => unavailable(),

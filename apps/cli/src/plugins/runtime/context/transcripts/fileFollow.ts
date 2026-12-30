@@ -193,14 +193,17 @@ export function createPluginTranscriptFileFollowService(params?: Readonly<{
                 input.signal?.removeEventListener('abort', abortListener);
                 const finalDrain = options?.finalDrain === true && lineHandlerCallDepth === 0;
                 allowFinalDrainDelivery = finalDrain;
+                const ended = options?.onEndedDrain !== undefined && finalDrain;
                 closePromise = withOptionalTimeout(
-                    controller.dispose({ finalDrain }),
+                    controller.dispose({ finalDrain, ...(ended ? { ended: true } : {}) }),
                     options?.drainTimeoutMs,
                     'ctx.transcripts.fileFollow.close timed out',
-                ).finally(() => {
+                ).then(complete => {
+                    if (ended) options?.onEndedDrain?.(complete === true);
+                }).finally(() => {
                     allowFinalDrainDelivery = false;
                 });
-                await closePromise;
+                return await closePromise;
             };
 
             const abortListener = () => {
@@ -243,7 +246,7 @@ export function createPluginTranscriptFileFollowService(params?: Readonly<{
                 throw error;
             }
             params?.addDisposable?.(Object.freeze({
-                dispose: () => close(),
+                dispose: async () => { await close(); },
             }));
             return handle;
         },

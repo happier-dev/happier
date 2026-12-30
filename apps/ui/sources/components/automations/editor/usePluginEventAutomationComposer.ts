@@ -3,6 +3,7 @@ import * as React from 'react';
 import type { NativeSetupWatcherChoice, PluginEventAutomationSetupSurfaceHold, PluginEventAutomationSetupSurfaceRefusal, SetupSurfaceHeading } from './presentPluginEventAutomationSetupSurface';
 import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
 import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { PluginUiOpenAutomationEventRequestV1 } from '@happier-dev/protocol/plugins/ui';
@@ -20,6 +21,11 @@ import { PLUGIN_EVENT_AUTOMATION_SECTIONS } from '@/sync/domains/plugins/ui/proj
 import type { DaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import type { DaemonMergedProjectionInputsState, DaemonMergedProjectionPhase } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { INTERNAL_TASK_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
+import { LABELLED_TASK_EVENT_SEED_V1 } from '@happier-dev/protocol/workflows/builtins/taskWorkExamples';
+import { buildTriageLabelledTaskQueuePageV1 } from '@happier-dev/triage-protocol/v1';
+import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
+import { executeInternalTaskHostAction } from '@/sync/ops/actions/internalTaskAction';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -34,8 +40,17 @@ import {
 } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
 import { resolveFreshPluginMachineExecutionOrigin } from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
 import { readCurrentAppShellPluginUiExecutionOriginCandidates, subscribeCommittedAppShellPluginUiExecutionOriginCandidates } from '@/components/appShell/plugins/committedPluginUiProjection';
-import { readSeededPluginEventAutomationSetupFailure, readPluginEventAutomationWatcherFailure, resolvePluginEventAutomationObserverMaterialization,
-    type PluginEventAutomationWatcherFailure } from './pluginEventAutomationObservationBinding';
+import { isOwnedCheckMachine } from '@/sync/domains/machines/reachability/useOwnedCheckMachine';
+import {
+    EVENT_OBSERVER_BINDING_UNAVAILABLE,
+    readMissingPluginEventCatalogFailure,
+    EVENT_WATCHER_NOT_OWNED,
+    isEnvironmentEventSource,
+    readPluginEventAutomationWatcherFailure,
+    readSeededPluginEventAutomationSetupFailure,
+    resolvePluginEventAutomationObserverMaterialization,
+    type PluginEventAutomationWatcherFailure,
+} from './pluginEventAutomationObservationBinding';
 import { isPersistentMachine } from '@happier-dev/protocol/machines/machineKind';
 import {
     useAllProfileMachineInventorySnapshots,
@@ -52,6 +67,10 @@ import {
 } from '@/sync/domains/plugins/availability/projection';
 import {
     arePluginContributionIdentitiesEqual,
+    arePluginEventAutomationSelectionsCompatible,
+    arePluginEventAutomationSourceSelectionsCompatible,
+    matchesPluginEventAutomationSourceContract,
+    resolveUniquePluginEventAutomationEligibleEvent,
 } from '@/sync/domains/automations/pluginEventAutomationCurrentness';
 
 import {
@@ -71,6 +90,7 @@ import {
 } from './pluginEventAutomationWebhookEndpoint';
 import { useGithubHomeAppDelivery, type GithubHomeAppApproval } from './githubHomeAppDelivery';
 import { useAutomationEventFilterDraft } from './useAutomationEventFilterDraft';
+import { parseConversationConnectionWebhookSourceInstanceIdV1 } from '@happier-dev/channels-protocol/v1';
 import type { PluginEventAutomationEditSeed } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
 import {
     readPluginEventAutomationFilterClauses,
@@ -158,6 +178,11 @@ export type PluginEventAutomationComposerModel = Readonly<{
     ) => EligibleEventPresentation;
     sourceStatus: PluginEventAutomationComposerSourceStatus;
     sourceFailure: PluginEventAutomationSetupFailure | null;
+    labelledTaskQueue?: Readonly<{
+        matches: Readonly<{ count: number; href: string }> | null;
+        includeExisting: boolean;
+        setIncludeExisting: (enabled: boolean) => void;
+    }>;
     sourceDisplayLabel: string | null;
     sourceInstanceId: string | null;
     configureSource: () => void;
@@ -171,6 +196,8 @@ export type PluginEventAutomationComposerModel = Readonly<{
     availableObservationTransports: readonly PluginEventAutomationObservationDraft['kind'][];
     observationTransport: PluginEventAutomationObservationDraft['kind'];
     setObservationTransport: (kind: PluginEventAutomationObservationDraft['kind']) => void;
+    /** This Home states that it receives no webhooks, for an Event that could arrive by one. */
+    webhooksOff?: boolean;
     /** Webhook delivery through this Home's own GitHub App; absent where the Home or the Event has none. */
     homeApp?: Readonly<{ selected: boolean; select: () => void; approval: GithubHomeAppApproval | null }> | null;
     /**
@@ -244,7 +271,7 @@ function readPluginEventAutomationPluginPresentationFacts(
     state: PluginEventAutomationPresentationState,
     event: DaemonContributionRegistryProjectionAutomationEligibleEventV1,
 ): PluginEventAutomationPluginPresentationFacts {
-    const currentEvent = state.eligibleEvents.find((candidate) => sameEligibleEvent(candidate, event)) ?? null;
+    const currentEvent = resolveExactSetupEvent(state.eligibleEvents, event);
     const pluginId = event.event.identity.pluginId;
     const projectionEntry = state.projectionInputs?.pluginProjectionById[pluginId] ?? null;
     const candidatePackage = state.projectionInputs?.pluginProjectionV2?.installedPackagesById[pluginId] ?? null;
@@ -274,22 +301,22 @@ function readPluginEventAutomationPluginPresentationFacts(
     });
 }
 
+function resolveExactSetupEvent(
+    eligibleEvents: readonly DaemonContributionRegistryProjectionAutomationEligibleEventV1[],
+    desired: DaemonContributionRegistryProjectionAutomationEligibleEventV1,
+): DaemonContributionRegistryProjectionAutomationEligibleEventV1 | null {
+    const current = resolveUniquePluginEventAutomationEligibleEvent(eligibleEvents, desired.event.identity);
+    return current && sameEligibleEvent(current, desired) ? current : null;
+}
+
 function resolveCurrentEligibleEventForEditSeed(params: Readonly<{
     eligibleEvents: readonly DaemonContributionRegistryProjectionAutomationEligibleEventV1[];
     seed: PluginEventAutomationEditSeed;
 }>): DaemonContributionRegistryProjectionAutomationEligibleEventV1 | null {
-    const matches = params.eligibleEvents.filter((candidate) => (
-        arePluginContributionIdentitiesEqual(candidate.event.identity, params.seed.eventRef)
-        && candidate.event.automation.source.sourceContractVersion === params.seed.source.sourceContractVersion
-        && candidate.event.automation.source.supportedObservationTransports.includes(
-            params.seed.observation.kind,
-        )
-        && arePluginContributionIdentitiesEqual(
-            candidate.setupAction.identity,
-            candidate.event.automation.source.setupActionRef ?? { pluginId: '', localId: '' },
-        )
-    ));
-    return matches.length === 1 ? matches[0]! : null;
+    const current = resolveUniquePluginEventAutomationEligibleEvent(params.eligibleEvents, params.seed.eventRef);
+    return current && matchesPluginEventAutomationSourceContract(current, params.seed.source.sourceContractVersion)
+        && current.event.automation.source.supportedObservationTransports.includes(params.seed.observation.kind)
+        ? current : null;
 }
 
 function readMaximumObservationAgeMs(value: string): Readonly<{
@@ -319,6 +346,12 @@ const selectAutomationWatcherMachineFacts: MachineInventoryFactsSelector = (mach
     machine.availability?.kind ?? null,
     machine.isShared === true,
 ];
+
+export function canMoveSavedPluginEventWebhook(seed: PluginEventAutomationEditSeed | null): boolean {
+    const observation = seed?.observation;
+    return observation?.kind === 'durablePush'
+        && parseConversationConnectionWebhookSourceInstanceIdV1(observation.webhookRoutingSourceInstanceId) === null;
+}
 
 export function usePluginEventAutomationComposer(params: Readonly<{
     machineId: string | null;
@@ -351,10 +384,29 @@ export function usePluginEventAutomationComposer(params: Readonly<{
     const availabilityReader = useActivePluginAccountAvailabilityReader();
     const classifyRelease = useActivePluginAccountAvailabilityReleaseClassifier();
     const initialEditSeed = params.initialEditSeed ?? null;
+    const isOrdinaryEdit = params.savedSourceSetup === undefined;
+    const canMoveSavedWebhook = isOrdinaryEdit && canMoveSavedPluginEventWebhook(initialEditSeed);
+    // A durable-push edit re-reads its already-ensured endpoint through the
+    // canonical webhook owner. That owner keeps the endpoint's exact target
+    // materialization and public URL, so the Automation projection never
+    // duplicates them and an ordinary edit never re-ensures a credential.
+    const [seededWebhookRead, setSeededWebhookRead] = React.useState<
+        Readonly<{ binding: PluginEventAutomationWebhookEndpointBinding; accountLifetime: ActiveServerAccountScopeLifetime }> | null
+    >(null);
+    const seedObservation = initialEditSeed?.observation;
+    const seededWebhookBinding = seededWebhookRead !== null && seededWebhookRead.accountLifetime === accountLifetime
+        && accountLifetime?.isCurrent()
+        && seedObservation?.kind === 'durablePush'
+        && seededWebhookRead.binding.endpoint.webhookEndpointId === seedObservation.webhookEndpointId
+        && seededWebhookRead.binding.sourceInstanceId === seedObservation.webhookRoutingSourceInstanceId
+        && seededWebhookRead.binding.targetMaterialization.pluginId === initialEditSeed?.eventRef.pluginId
+        ? seededWebhookRead.binding : null;
     const initialSetupSeed = params.newSourceSetup?.seed ?? params.initialSetupSeed;
     const movingSavedSource = params.savedSourceSetup?.chooseWatcher === true;
+    const canChooseSavedWatcher = initialEditSeed !== null && isOrdinaryEdit
+        && (seedObservation?.kind !== 'durablePush' || (canMoveSavedWebhook && seededWebhookBinding !== null));
     const initialEventRef = params.initialEventRef ?? initialSetupSeed?.eventRef
-        ?? (movingSavedSource ? initialEditSeed?.eventRef : null) ?? null;
+        ?? (movingSavedSource || canChooseSavedWatcher ? initialEditSeed?.eventRef : null) ?? null;
     const [selectedEvent, setSelectedEvent] = React.useState<DaemonContributionRegistryProjectionAutomationEligibleEventV1 | null>(null);
     const setupEventRef = selectedEvent?.event.identity ?? initialEventRef;
     const serviceCheckSubject = React.useMemo(() => setupEventRef && initialSetupSeed
@@ -378,6 +430,10 @@ export function usePluginEventAutomationComposer(params: Readonly<{
     const [sourceStatus, setSourceStatus] = React.useState<PluginEventAutomationComposerSourceStatus>('idle');
     // Whether the setup sheet stands over the host: while it does, it says its own state and the host says nothing.
     const [setupSheetOpen, setSetupSheetOpen] = React.useState(false);
+    const admittedSetupRef = React.useRef<Readonly<{
+        event: DaemonContributionRegistryProjectionAutomationEligibleEventV1;
+        retire: () => void;
+    }> | null>(null);
     const [sourceFailure, setSourceFailure] = React.useState<PluginEventAutomationSetupFailure | null>(null);
     const [observationTransport, setObservationTransportState] = React.useState<
         PluginEventAutomationObservationDraft['kind'] | null
@@ -387,21 +443,6 @@ export function usePluginEventAutomationComposer(params: Readonly<{
     const [webhookEndpointRefreshing, setWebhookEndpointRefreshing] = React.useState(false);
     const nextWebhookEndpointRefreshGenerationRef = React.useRef(0);
     const activeWebhookEndpointRefreshRef = React.useRef<WebhookEndpointRefreshRequest | null>(null);
-    // A durable-push edit re-reads its already-ensured endpoint through the
-    // canonical webhook owner. That owner keeps the endpoint's exact target
-    // materialization and public URL, so the Automation projection never
-    // duplicates them and an ordinary edit never re-ensures a credential.
-    const [seededWebhookRead, setSeededWebhookRead] = React.useState<
-        Readonly<{ binding: PluginEventAutomationWebhookEndpointBinding; accountLifetime: ActiveServerAccountScopeLifetime }> | null
-    >(null);
-    const seedObservation = initialEditSeed?.observation;
-    const seededWebhookBinding = seededWebhookRead !== null && seededWebhookRead.accountLifetime === accountLifetime
-        && accountLifetime?.isCurrent()
-        && seedObservation?.kind === 'durablePush'
-        && seededWebhookRead.binding.endpoint.webhookEndpointId === seedObservation.webhookEndpointId
-        && seededWebhookRead.binding.sourceInstanceId === seedObservation.webhookRoutingSourceInstanceId
-        && seededWebhookRead.binding.targetMaterialization.pluginId === initialEditSeed?.eventRef.pluginId
-        ? seededWebhookRead.binding : null;
     // The configured source, its ensured endpoint, and the one-time secret that
     // endpoint disclosed belong to the Account they were ensured for. The
     // composer tree stays mounted across an ordinary Account change, so
@@ -433,7 +474,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
     // screen's own target selections, which name neither. Erasing on those
     // would destroy an already-disclosed ONE-TIME secret — and, on an edit,
     // permanently strand the form, because the seed effect latches on
-    // `appliedEditSeedKeyRef` and cannot restore what it erased.
+    // `appliedEditSeed` and cannot restore what it erased.
     const [selectedWatcherOrigin, setSelectedWatcherOrigin] = React.useState<PluginMachineExecutionOriginV1 | null>(null);
     const pendingWatcherCatalogMachineRef = React.useRef<string | null>(null);
     const [nativeSetupResume, setNativeSetupResume] = React.useState<Readonly<{
@@ -458,9 +499,9 @@ export function usePluginEventAutomationComposer(params: Readonly<{
             : []
     ), [params.projectionInputs?.automationEligibleEvents, params.projectionPhase]);
     const currentSetupEvent = React.useMemo(() => selectedEvent
-        ? eligibleEvents.find(candidate => sameEligibleEvent(candidate, selectedEvent)) ?? null : null,
+        ? resolveExactSetupEvent(eligibleEvents, selectedEvent) : null,
     [eligibleEvents, selectedEvent]);
-    const openingNewSource = params.newSourceSetup !== undefined && sourceStatus === 'settingUp';
+    const newSourceSetup = params.newSourceSetup !== undefined;
     React.useEffect(() => {
         // A pending catalog cannot withdraw the retained Event or its configured source.
         if (params.projectionPhase === 'loading') return;
@@ -468,55 +509,60 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         if (!selected) return;
         const watcherCatalogMachine = pendingWatcherCatalogMachineRef.current;
         if (watcherCatalogMachine && (params.machineId !== watcherCatalogMachine || params.projectionPhase === 'idle')) return;
-        const matches = eligibleEvents.filter((candidate) => (
-            arePluginContributionIdentitiesEqual(candidate.event.identity, selected.event.identity)
-        ));
-        const current = matches.length === 1 ? matches[0]! : null;
-        if (watcherCatalogMachine) {
-            pendingWatcherCatalogMachineRef.current = null;
-            // Occurrences are Machine-local. Only the explicit watcher move can
-            // replace one with a compatible declaration from the destination.
-            if (current && initialEditSeed && selectedWatcherOrigin
-                && resolveCurrentEligibleEventForEditSeed({ eligibleEvents, seed: initialEditSeed }) === current
-                && arePluginContributionIdentitiesEqual(current.setupAction.identity, selected.setupAction.identity)
-                && resolvePluginEventAutomationObserverMaterialization(current, selectedWatcherOrigin)) {
-                setSelectedEvent(current);
-                advanceRevision();
-                return;
-            }
-        }
-        if (
-            !current || watcherCatalogMachine !== null
-            || (nativeSetupResume
-                ? current.event.automation.source.sourceContractVersion !== selected.event.automation.source.sourceContractVersion
-                : current.event.occurrenceId !== selected.event.occurrenceId
-                    || current.setupAction.occurrenceId !== selected.setupAction.occurrenceId)
-            || !arePluginContributionIdentitiesEqual(
-                current.setupAction.identity,
-                selected.setupAction.identity,
-            )
-        ) {
-            if (params.newSourceSetup) appliedActivityIntentRef.current = false;
+        const current = resolveUniquePluginEventAutomationEligibleEvent(eligibleEvents, selected.event.identity);
+        const compareSelections = watcherCatalogMachine || nativeSetupResume
+            ? arePluginEventAutomationSourceSelectionsCompatible
+            : arePluginEventAutomationSelectionsCompatible;
+        const compatible = current && compareSelections(current, selected) ? current : null;
+        if (watcherCatalogMachine) pendingWatcherCatalogMachineRef.current = null;
+
+        const catalogFailure = () => readMissingPluginEventCatalogFailure(
+            params.projectionInputs?.pluginProjectionById[selected.event.identity.pluginId],
+        );
+        if (!compatible || (watcherCatalogMachine && !(initialEditSeed && selectedWatcherOrigin
+            && matchesPluginEventAutomationSourceContract(compatible, initialEditSeed.source.sourceContractVersion)
+            && compatible.event.automation.source.supportedObservationTransports.includes(initialEditSeed.observation.kind)
+            && resolvePluginEventAutomationObserverMaterialization(compatible, selectedWatcherOrigin)))) {
+            if (newSourceSetup) appliedActivityIntentRef.current = false;
             setSelectedEvent(null);
             setConfiguredSetup(null);
             setSourceStatus('unavailable');
-            setSourceFailure(openingNewSource ? RETIRED_SETUP_FAILURE : null);
+            setSourceFailure(catalogFailure());
             setWebhookEndpoint(null);
             advanceRevision();
             return;
         }
-        if (!sameEligibleEvent(current, selected)) {
-            // The semantic Event and setup Action remain current, but the cold
-            // physical setup presentation was replaced. Swap in that exact
-            // row so the setup scope retires the predecessor renderer.
-            setSelectedEvent(current);
-            if (openingNewSource) {
+
+        if (sameEligibleEvent(compatible, selected)) return;
+        setSelectedEvent(compatible);
+        if (configuredSetup) {
+            const previous = configuredSetup.draft;
+            const observer = resolvePluginEventAutomationObserverMaterialization(compatible, previous.watcherOrigin);
+            const sameObserver = observer && arePluginMachineMaterializationRefsEqual(observer, previous.observerMaterializationRef);
+            const draft = sameObserver ? createPluginEventAutomationAuthoringDraft({
+                ...previous,
+                eligibleEvent: compatible,
+                setupResult: previous.source,
+            }) : null;
+            if (draft) {
+                setConfiguredSetup({ ...configuredSetup, draft });
+            } else {
+                setConfiguredSetup(null);
+                setWebhookEndpoint(null);
                 setSourceStatus('unavailable');
-                setSourceFailure(RETIRED_SETUP_FAILURE);
+                setSourceFailure(sameObserver ? catalogFailure() : EVENT_OBSERVER_BINDING_UNAVAILABLE);
+                return advanceRevision();
             }
-            advanceRevision();
         }
-    }, [eligibleEvents, initialEditSeed, nativeSetupResume, openingNewSource, params.machineId, params.newSourceSetup,
+        const admitted = admittedSetupRef.current;
+        if (admitted && !sameEligibleEvent(compatible, admitted.event)) {
+            admittedSetupRef.current = null;
+            admitted.retire();
+            setSourceStatus('unavailable');
+            setSourceFailure(RETIRED_SETUP_FAILURE);
+        }
+        advanceRevision();
+    }, [configuredSetup, eligibleEvents, initialEditSeed, nativeSetupResume, newSourceSetup, params.machineId, params.projectionInputs,
         params.projectionPhase, selectedWatcherOrigin]);
     const eventCatalogStatus = params.projectionPhase === 'ready'
         && params.projectionInputs?.automationEligibleEvents !== undefined
@@ -587,6 +633,14 @@ export function usePluginEventAutomationComposer(params: Readonly<{
     const subscribeWatcherFacts = React.useCallback((listener: () => void) => watcherPluginId
         ? subscribeCommittedAppShellPluginUiExecutionOriginCandidates(watcherPluginId, listener) : () => {}, [watcherPluginId]);
     const suppliedWatcherFacts = React.useSyncExternalStore(subscribeWatcherFacts, readWatcherFacts, readWatcherFacts);
+    /** Whether this person owns the watcher's Machine; `null` while the Home hasn't named that Machine. */
+    const readWatcherOwned = React.useCallback((candidate: PluginExecutionOriginCandidateV1) => {
+        const origin = getPluginExecutionOriginCandidateOrigin(candidate);
+        const { machineId } = getPluginMachineExecutionOriginRef(origin);
+        const machine = machineSnapshots.flatMap(snapshot => snapshot.kind === 'resolved'
+            && snapshot.serverIdentityId === origin.serverIdentityId ? snapshot.machines : []).find(row => row.id === machineId);
+        return machine ? isOwnedCheckMachine(machine) : null;
+    }, [machineSnapshots]);
     const executionOriginCandidates = React.useMemo(() => {
         const candidates = combinePluginMachineExecutionOriginCandidates(buildPluginMachineExecutionOriginCandidates({
             pluginId: watcherPluginId,
@@ -597,15 +651,10 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         }), buildPluginMachineSourceExecutionOriginCandidates({ pluginId: watcherPluginId,
             sources: suppliedWatcherFacts.sourceCandidates, machineSnapshots }));
         // A service-scoped check is saved to the person's Account and needs a watcher they own.
-        if (!serviceCheckSubject) return candidates;
-        return candidates.filter(candidate => {
-            const origin = getPluginExecutionOriginCandidateOrigin(candidate);
-            const { machineId } = getPluginMachineExecutionOriginRef(origin);
-            return machineSnapshots.some(snapshot => snapshot.kind === 'resolved' && snapshot.serverIdentityId === origin.serverIdentityId
-                && snapshot.machines.some(machine => machine.id === machineId && !machine.isShared));
-        });
+        return serviceCheckSubject ? candidates.filter(candidate => readWatcherOwned(candidate) === true) : candidates;
     }, [
         classifyRelease,
+        readWatcherOwned,
         machineSnapshots,
         materializationAdmission,
         serviceCheckSubject,
@@ -642,18 +691,23 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         });
     }, [availabilityReader, executionOriginCandidates, machineSnapshots, monitoringMachineId,
         params.serverId, watcherEvent]);
+    const watchesEnvironment = isEnvironmentEventSource(monitoringMachineId ? initialSetupSeed?.setupInput : undefined)
+        || (initialEditSeed !== null && watcherEvent !== null
+            && arePluginContributionIdentitiesEqual(initialEditSeed.eventRef, watcherEvent.event.identity)
+            && isEnvironmentEventSource(initialEditSeed.source.sourceConfig));
     const { watcherFailures, selectableWatchers } = React.useMemo(() => {
         const watcherFailures: (PluginEventAutomationWatcherFailure & Readonly<{ origin: PluginMachineExecutionOriginV1 }>)[] = [];
         const selectableWatchers: PluginExecutionOriginCandidateV1[] = [];
         for (const candidate of watcherCandidates) {
             // The current Event's daemon binding belongs to its own Machine. Choose a new execution
             // origin from Administration first; setup admits the same Event on that origin after its read.
-            const failure = readPluginEventAutomationWatcherFailure(candidate, movingSavedSource ? null : watcherEvent);
+            const failure = !watchesEnvironment && readWatcherOwned(candidate) === false ? EVENT_WATCHER_NOT_OWNED
+                : readPluginEventAutomationWatcherFailure(candidate, movingSavedSource ? null : watcherEvent);
             if (failure) watcherFailures.push({ ...failure, origin: getPluginExecutionOriginCandidateOrigin(candidate) });
             else selectableWatchers.push(candidate);
         }
         return { watcherFailures, selectableWatchers };
-    }, [movingSavedSource, watcherEvent, watcherCandidates]);
+    }, [movingSavedSource, readWatcherOwned, watcherEvent, watcherCandidates, watchesEnvironment]);
 
     const seededWatcherDiscoveryPending = React.useMemo(() => suppliedWatcherFacts.establishingTargets.some(target =>
         target.machineId === monitoringMachineId
@@ -680,6 +734,62 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         setFilterClauseField, setFilterClauseOperator, setFilterClauseValueText } = useAutomationEventFilterDraft({
         payloadSchema: selectedEvent?.event.payloadSchema, onEdit: advanceRevision,
     });
+    const taskSource = configuredSetup?.draft.source;
+    const taskSourceConfig = taskSource?.sourceConfig;
+    const labelledTaskSourceConfig = currentSetupEvent
+        && sourceStatus === 'configured' && !setupAvailabilityFailure
+        && arePluginContributionIdentitiesEqual(currentSetupEvent.event.identity, LABELLED_TASK_EVENT_SEED_V1.eventRef)
+        && taskSourceConfig && typeof taskSourceConfig === 'object' && !Array.isArray(taskSourceConfig)
+        ? taskSourceConfig : null;
+    const clause = filter.valid && filter.value?.all.length === 1 ? filter.value.all[0] : undefined;
+    const queueLabel = labelledTaskSourceConfig && clause?.op === 'contains' && clause.field === '/labels'
+        && typeof clause.value === 'string' && clause.value.length > 0 ? clause.value : null;
+    const [queueRead, setQueueRead] = React.useState<{
+        label: string; lifetime: ActiveServerAccountScopeLifetime; count: number;
+    } | null>(null);
+    React.useEffect(() => {
+        if (queueLabel === null || !accountLifetime?.isCurrent()) return;
+        const controller = new AbortController();
+        const retirement = accountLifetime.onRetire(() => controller.abort());
+        setQueueRead(null);
+        void executeInternalTaskHostAction({
+            actionId: INTERNAL_TASK_LIST_ACTION_ID_V1,
+            input: { label: queueLabel, state: 'unstarted', ready: true },
+            signal: controller.signal,
+        }).then((result) => {
+            if (controller.signal.aborted || !accountLifetime.isCurrent()
+                || result.status !== 'ok' || !('undoneOrder' in result)
+                || result.scope.accountId !== accountLifetime.scope.accountId || result.scope.serverId !== accountLifetime.scope.serverId
+                || result.unavailableTasks?.some(task => task.ownerAccountId === accountLifetime.scope.accountId)) return;
+            setQueueRead({ label: queueLabel, lifetime: accountLifetime, count: result.undoneOrder.length });
+        }, () => {});
+        return () => {
+            retirement.dispose();
+            controller.abort();
+        };
+    }, [accountLifetime, queueLabel]);
+    const queueCount = queueRead && queueRead.label === queueLabel && queueRead.lifetime === accountLifetime ? queueRead.count : 0;
+    const includeExisting = labelledTaskSourceConfig?.includeExisting === true;
+    const setIncludeExisting = React.useCallback((enabled: boolean) => {
+        if (!labelledTaskSourceConfig) return;
+        const { includeExisting: _current, ...config } = labelledTaskSourceConfig;
+        setConfiguredSetup((current) => current && current.draft.source === taskSource ? {
+            ...current,
+            draft: {
+                ...current.draft,
+                source: { ...current.draft.source, sourceConfig: enabled ? { ...config, includeExisting: true } : config },
+            },
+        } : current);
+        advanceRevision();
+    }, [labelledTaskSourceConfig, taskSource]);
+    const labelledTaskQueue = React.useMemo(() => {
+        const matches = queueLabel !== null && queueCount > 0 ? {
+            count: queueCount,
+            href: buildPluginAppPageRoutePath(buildTriageLabelledTaskQueuePageV1(queueLabel)),
+        } : null;
+        return queueLabel !== null || includeExisting ? { matches, includeExisting, setIncludeExisting } : undefined;
+    }, [includeExisting, queueCount, queueLabel, setIncludeExisting]);
+
     const maximumObservationAgeMs = React.useMemo(
         () => readMaximumObservationAgeMs(maximumObservationAgeMsText),
         [maximumObservationAgeMsText],
@@ -720,6 +830,8 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         ? seededWebhookBinding.endpoint : null;
     const disclosedWebhookEndpoint = webhookEndpoint ?? seededEndpoint;
     const githubHomeApp = useGithubHomeAppDelivery(availableObservationTransports.includes('durablePush') ? selectedEvent : null, accountLifetime);
+    const webhooksOff = useFeatureDecision(availableObservationTransports.includes('durablePush') ? 'plugins.webhooks' : null,
+        { scopeKind: 'spawn', serverId: accountLifetime?.scope.serverId })?.state === 'disabled';
     const usesHomeApp = githubHomeApp.offered && effectiveObservationTransport === 'durablePush'
         && (homeAppChosen ?? disclosedWebhookEndpoint?.viaHomeApp === true);
     const chooseDelivery = React.useCallback((kind: PluginEventAutomationObservationDraft['kind'], viaHomeApp: boolean) => {
@@ -740,7 +852,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
 
     const chooseEvent = React.useCallback((event: DaemonContributionRegistryProjectionAutomationEligibleEventV1, preserveWatcher = false,
         filterClauses: ReturnType<typeof readPluginEventAutomationFilterClauses> = []) => {
-        const current = eligibleEvents.find((candidate) => sameEligibleEvent(candidate, event)) ?? null;
+        const current = resolveExactSetupEvent(eligibleEvents, event);
         if (!current || (selectedEventRef.current && sameEligibleEvent(current, selectedEventRef.current))) return;
         if (!selectedEventRef.current || !arePluginContributionIdentitiesEqual(selectedEventRef.current.event.identity, current.event.identity)) {
             setApprovalProfileOverride(null);
@@ -765,15 +877,14 @@ export function usePluginEventAutomationComposer(params: Readonly<{
     React.useEffect(() => {
         if (initialEditSeed || appliedActivityIntentRef.current || !initialEventPluginId || !initialEventLocalId
             || eventCatalogStatus !== 'ready') return;
-        const matches = eligibleEvents.filter((candidate) => arePluginContributionIdentitiesEqual(candidate.event.identity,
-            { pluginId: initialEventPluginId, localId: initialEventLocalId }));
-        if (matches.length !== 1) return;
+        const current = resolveUniquePluginEventAutomationEligibleEvent(eligibleEvents,
+            { pluginId: initialEventPluginId, localId: initialEventLocalId });
+        if (!current) return;
         appliedActivityIntentRef.current = true;
         // Selecting intent does not configure a source or supply admission/currentness witnesses.
         if (selectedEventRef.current === null) {
-            const { identity } = matches[0].event;
-            const seeded = initialSetupSeed && arePluginContributionIdentitiesEqual(initialSetupSeed.eventRef, identity);
-            chooseEvent(matches[0], true, readPluginEventAutomationFilterClauses(seeded ? initialSetupSeed.initialFilter ?? null : null));
+            const seeded = initialSetupSeed && arePluginContributionIdentitiesEqual(initialSetupSeed.eventRef, current.event.identity);
+            chooseEvent(current, true, readPluginEventAutomationFilterClauses(seeded ? initialSetupSeed.initialFilter ?? null : null));
         }
     }, [chooseEvent, eligibleEvents, eventCatalogStatus, initialEditSeed, initialEventLocalId, initialEventPluginId, initialSetupSeed]);
 
@@ -818,8 +929,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         if (selectedWatcherOrigin && arePluginMachineExecutionOriginsEqual(selectedWatcherOrigin, origin)) return true;
         setSelectedWatcherOrigin(origin);
         const machineId = getPluginMachineExecutionOriginRef(origin).machineId;
-        if (selected && initialEditSeed && initialEditSeed.observation.kind !== 'durablePush'
-            && !params.savedSourceSetup) {
+        if (selected && canChooseSavedWatcher) {
             pendingWatcherCatalogMachineRef.current = machineId === params.machineId ? null : machineId;
         }
         setConfiguredSetup(null);
@@ -828,8 +938,8 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         setWebhookEndpoint(null);
         advanceRevision();
         return true;
-    }, [accountLifetime, availabilityReader, classifyRelease, initialEditSeed, initialEventLocalId, initialEventPluginId,
-        nativeWatchersById, params.machineId, params.savedSourceSetup, readWatcherFacts, selectableWatchers, selectedWatcherOrigin]);
+    }, [accountLifetime, availabilityReader, canChooseSavedWatcher, classifyRelease, initialEventLocalId, initialEventPluginId,
+        nativeWatchersById, params.machineId, readWatcherFacts, selectableWatchers, selectedWatcherOrigin]);
 
     // Modal props survive the composer render that opened the form. Publish only
     // choice changes so a late origin answer updates the field in place.
@@ -903,7 +1013,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
     }, [availabilityReader, classifyRelease, selectedWatcherOrigin, readWatcherFacts]);
 
     const selectedMoveOrigin = movingSavedSource ? selectedWatcherOrigin : null;
-    const appliedEditSeedKeyRef = React.useRef<string | null>(null);
+    const appliedEditSeed = React.useRef<Readonly<{ key: string; watcher: PluginMachineExecutionOriginV1 }> | null>(null);
     const editSeedKey = initialEditSeed
         ? JSON.stringify([
             initialEditSeed.automationId,
@@ -953,6 +1063,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
                 expectedPluginId: seededPushPluginId,
                 expectedSourceInstanceId: seededPushRoutingSourceInstanceId,
                 accountLifetime,
+                allowUnavailableTarget: canMoveSavedWebhook,
                 signal: controller.signal,
                 executeAction: executeWebhookAction,
             });
@@ -968,21 +1079,20 @@ export function usePluginEventAutomationComposer(params: Readonly<{
     }, [
         accountLifetime,
         executeWebhookAction,
+        canMoveSavedWebhook,
         seededPushEndpointId,
         seededPushPluginId,
         seededPushRoutingSourceInstanceId,
     ]);
     React.useEffect(() => {
-        if (
-            !initialEditSeed
-            || !editSeedKey
-            || appliedEditSeedKeyRef.current === editSeedKey
-            || eventCatalogStatus !== 'ready'
-        ) {
-            return;
-        }
+        if (!initialEditSeed || !editSeedKey || eventCatalogStatus !== 'ready') return;
         const event = editSeedEvent;
         const seedObservation = initialEditSeed.observation;
+        const appliedSeed = appliedEditSeed.current;
+        const reusesAppliedSeed = appliedSeed?.key === editSeedKey;
+        const chosenWatcher = canChooseSavedWatcher ? selectedWatcherOrigin : null;
+        if (reusesAppliedSeed && !(seedObservation.kind === 'durablePush' && chosenWatcher
+            && !arePluginMachineExecutionOriginsEqual(chosenWatcher, appliedSeed.watcher))) return;
         // Both arms name one selected plugin materialization: the watcher arms'
         // assigned watcher, and the push arm's endpoint target as the endpoint
         // owner currently holds it.
@@ -1001,8 +1111,11 @@ export function usePluginEventAutomationComposer(params: Readonly<{
                 })()
             )) ?? null
             : null;
+        if (chosenWatcher && getPluginMachineExecutionOriginRef(chosenWatcher).machineId !== params.machineId) return;
+        const replacingWatcher = chosenWatcher !== null && (!watcher
+            || !arePluginMachineExecutionOriginsEqual(chosenWatcher, getPluginExecutionOriginCandidateOrigin(watcher)));
         const watcherOrigin = movingSavedSource
-            ? selectedMoveOrigin : watcher ? getPluginExecutionOriginCandidateOrigin(watcher) : null;
+            ? selectedMoveOrigin : chosenWatcher ?? (watcher ? getPluginExecutionOriginCandidateOrigin(watcher) : null);
         const authoringDraft = event && watcherOrigin
             ? createPluginEventAutomationAuthoringDraft({
                 eligibleEvent: event,
@@ -1028,7 +1141,8 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         // watcher projection. Keep the transient seed retryable until both
         // canonical owners agree, rather than consuming it on a temporary
         // catalog gap.
-        if (!authoringDraft || !event || !watcherOrigin) {
+        if (!authoringDraft || !event || !watcherOrigin
+            || (replacingWatcher && !resolvePluginEventAutomationObserverMaterialization(event, watcherOrigin))) {
             setConfiguredSetup(null);
             setSourceStatus('unavailable');
             setSourceFailure(null);
@@ -1037,15 +1151,25 @@ export function usePluginEventAutomationComposer(params: Readonly<{
 
         setSelectedEvent(event);
         setSelectedWatcherOrigin(watcherOrigin);
-        setApprovalProfileOverride(null);
-        setFilterClauses(readPluginEventAutomationFilterClauses(initialEditSeed.filter));
-        setMaximumObservationAgeMsText(
-            initialEditSeed.maximumObservationAgeMs === null
-                ? ''
-                : String(initialEditSeed.maximumObservationAgeMs),
-        );
+        if (!reusesAppliedSeed) {
+            setApprovalProfileOverride(null);
+            setFilterClauses(readPluginEventAutomationFilterClauses(initialEditSeed.filter));
+            setMaximumObservationAgeMsText(
+                initialEditSeed.maximumObservationAgeMs === null
+                    ? ''
+                    : String(initialEditSeed.maximumObservationAgeMs),
+            );
+        }
         setObservationTransportState(seedObservation.kind);
         setWebhookEndpoint(seededWebhookBinding?.endpoint ?? null);
+        appliedEditSeed.current = { key: editSeedKey, watcher: watcherOrigin };
+        if (replacingWatcher && seedObservation.kind !== 'durablePush') {
+            setConfiguredSetup(null);
+            setSourceStatus('idle');
+            setSourceFailure(null);
+            advanceRevision();
+            return;
+        }
         setConfiguredSetup(Object.freeze({
             draft: authoringDraft,
             // `createDraft` always replaces this with the current
@@ -1055,8 +1179,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         }));
         setSourceStatus('configured');
         setSourceFailure(null);
-        appliedEditSeedKeyRef.current = editSeedKey;
-        if (params.onEditSeedApplied) {
+        if (!replacingWatcher && params.onEditSeedApplied) {
             const trigger = buildPluginEventAutomationTriggerInput({ eligibleEvents, draft: authoringDraft, watcherOrigin });
             if (trigger) params.onEditSeedApplied({ ...trigger, enabled: initialEditSeed.enabled }, initialEditSeed);
         }
@@ -1068,21 +1191,22 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         eligibleEvents,
         initialEditSeed,
         movingSavedSource,
+        canChooseSavedWatcher,
+        params.machineId,
         params.onEditSeedApplied,
+        selectedWatcherOrigin,
         selectedMoveOrigin,
         seededWebhookBinding,
         watcherCandidates,
     ]);
-    const selectedEventPresentationKey = selectedEvent
-        ? eventPresentationKey(selectedEvent)
-        : null;
+    const selectedEventId = selectedEvent?.event.id ?? null;
     const setupScope = React.useMemo(
         () => new AbortController(),
         [
             accountLifetime,
             params.machineId,
             params.serverId,
-            selectedEventPresentationKey,
+            selectedEventId,
             selectedWatcherOrigin,
             // A setup can wait for an approval in GitHub; choosing another delivery ends that wait.
             homeAppChosen,
@@ -1102,10 +1226,13 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         beforeSetup?: Readonly<{ status: PluginEventAutomationComposerSourceStatus; failure: PluginEventAutomationSetupFailure | null }>,
     ) => {
         void (async () => {
-            const previous = beforeSetup ?? { status: sourceStatus, failure: sourceFailure };
+            const previous = beforeSetup ?? (configuredSetup && sourceFailure === RETIRED_SETUP_FAILURE
+                ? { status: 'configured' as const, failure: null }
+                : { status: sourceStatus, failure: sourceFailure });
             // Every pass ends with the sheet closed unless its draft took a refusal back.
             let sheet = openSheet;
             let keepSheet = false;
+            let admitted: typeof admittedSetupRef.current = null;
             const resumeRefusedDraft = (refusal: PluginEventAutomationSetupSurfaceRefusal): boolean => {
                 if (!sheet || setupScope.signal.aborted || !sheet.refuse(refusal)) return false;
                 keepSheet = true;
@@ -1151,6 +1278,15 @@ export function usePluginEventAutomationComposer(params: Readonly<{
                     requireNativeRenderer: params.newSourceSetup !== undefined,
                     ...(setupHeading ? { surfaceHeading: setupHeading } : {}),
                     savedSourceRendererInput: params.savedSourceSetup?.input,
+                    onAdmitted: (event, retire) => {
+                        const selected = selectedEventRef.current;
+                        if (!selected || (!sameEligibleEvent(selected, currentEvent) && !sameEligibleEvent(selected, event))) {
+                            retire();
+                            return;
+                        }
+                        admitted = { event, retire };
+                        admittedSetupRef.current = admitted;
+                    },
                     ...(params.savedSourceSetup || params.newSourceSetup ? {
                         onApplying: () => { if (!setupScope.signal.aborted) setSourceStatus('applying'); },
                     } : {}),
@@ -1194,8 +1330,9 @@ export function usePluginEventAutomationComposer(params: Readonly<{
                 if ('surfaceHold' in configured) sheet = configured.surfaceHold ?? sheet;
                 if (
                     setupScope.signal.aborted
+                    || (admitted !== null && admittedSetupRef.current !== admitted)
                     || selectedEventRef.current === null
-                    || !sameEligibleEvent(selectedEventRef.current, currentEvent)
+                    || !arePluginEventAutomationSelectionsCompatible(selectedEventRef.current, currentEvent)
                 ) {
                     return;
                 }
@@ -1216,7 +1353,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
                     return;
                 }
                 if (configured.kind !== 'configured') {
-                    setWebhookEndpoint(null);
+                    if (configured.kind !== 'stale') setWebhookEndpoint(null);
                     if (configured.kind === 'unavailable' && configured.code && configured.reason) {
                         const { kind: _kind, surfaceHold, code, reason, ...failure } = configured;
                         if (surfaceHold && resumeRefusedDraft({
@@ -1225,7 +1362,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
                         })) return;
                         setSourceFailure({ code, reason, ...failure });
                     } else {
-                        setSourceFailure(configured.kind === 'stale' && params.newSourceSetup ? RETIRED_SETUP_FAILURE : null);
+                        setSourceFailure(configured.kind === 'stale' ? RETIRED_SETUP_FAILURE : null);
                     }
                     setSourceStatus('unavailable');
                     return;
@@ -1244,11 +1381,16 @@ export function usePluginEventAutomationComposer(params: Readonly<{
                     if (params.savedSourceSetup) params.savedSourceSetup.onSettled({ kind: 'configured', trigger });
                     else if (observationOnly && params.newSourceSetup) {
                         const refusal = await params.newSourceSetup.onSettled({ kind: 'configured', trigger, observationOnly });
-                        // A refused Save goes back to the open draft, which waits for the person's correction.
-                        if (refusal) resumeRefusedDraft(refusal);
+                        if (refusal && accountLifetime.isCurrent() && !resumeRefusedDraft(refusal)) {
+                            const { errorCode, requestId, failureCause, effectAttempted, remediation } = refusal.failure;
+                            setSourceFailure({ code: errorCode, reason: errorCode, message: refusal.reason,
+                                requestId, failureCause, effectAttempted, remediation });
+                            setSourceStatus('unavailable');
+                        }
                     } else setSourceStatus('unavailable');
                 }
             } finally {
+                if (admittedSetupRef.current === admitted) admittedSetupRef.current = null;
                 if (!keepSheet) {
                     sheet?.close();
                     setSetupSheetOpen(false);
@@ -1391,7 +1533,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         catalogServerId: params.serverId,
         selectedEvent,
         hasCurrentSetupEvent: currentSetupEvent !== null,
-        pendingEventRef: !selectedEvent && (!initialEditSeed || movingSavedSource) && initialEventPluginId && initialEventLocalId
+        pendingEventRef: !selectedEvent && (!initialEditSeed || movingSavedSource || canChooseSavedWatcher) && initialEventPluginId && initialEventLocalId
             && accountLifetime?.isCurrent() === true
             ? { pluginId: initialEventPluginId, localId: initialEventLocalId } : null,
         selectEvent: chooseEvent,
@@ -1400,12 +1542,14 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         sourceStatus: setupAvailabilityFailure ? 'unavailable' : sourceStatus,
         sourceFailure: setupAvailabilityFailure ?? sourceFailure,
         setupSheetOpen,
+        labelledTaskQueue,
         sourceDisplayLabel,
         sourceInstanceId,
         configureSource,
         availableObservationTransports,
         observationTransport: effectiveObservationTransport,
         setObservationTransport,
+        webhooksOff,
         homeApp: githubHomeApp.offered
             ? { selected: usesHomeApp, select: chooseHomeApp, approval: githubHomeApp.approval } : null,
         webhookEndpoint: disclosedWebhookEndpoint,
@@ -1484,7 +1628,9 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         initialEventLocalId,
         initialEventPluginId,
         movingSavedSource,
+        canChooseSavedWatcher,
         selectedWatcherOrigin,
+        labelledTaskQueue,
         sourceDisplayLabel,
         sourceInstanceId,
         sourceStatus,

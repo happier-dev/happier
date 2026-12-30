@@ -6,6 +6,8 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Item } from '@/components/ui/lists/Item';
 import {
   projectReviewRoundReviewers,
+  REVIEW_CREW_WORDS,
+  reviewRoundCrew,
   reviewRoundUnfinishedReviewers,
 } from '@/components/reviews/reviewRoundReviewers';
 import { useReviewDetail } from '@/components/reviews/useReviewDetail';
@@ -32,7 +34,7 @@ export function presentReviewApplyCoverage(
   const unfinished = reviewRoundUnfinishedReviewers(round, reviewers);
   if (unfinished.length === 0) return unavailable;
   return joinHappierFacts(
-    t('reviewWalkthrough.detail.reviewersFinishedOf', {
+    t(REVIEW_CREW_WORDS.finishedOf[reviewRoundCrew(round)], {
       count: reviewers.length - unfinished.length,
       total: reviewers.length,
     }),

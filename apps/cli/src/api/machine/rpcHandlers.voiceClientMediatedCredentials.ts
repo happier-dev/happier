@@ -1,7 +1,6 @@
 import { DaemonVoiceClientAccountOperationRequestV1Schema, DaemonVoiceClientAccountOperationResponseV1Schema } from '@happier-dev/protocol/daemon/voiceCredentials';
 import { deriveVoiceCredentialBindingIdentityV1 } from '@happier-dev/protocol/plugins/contributions/voice';
-import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
-import type { PluginContributionIdentityV1, QualifiedConnectedAccountPurposeBindingTargetV1 } from '@happier-dev/protocol';
+import type { PluginContributionIdentityV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { classifyVoiceProviderHttpFailure } from '@happier-dev/plugin-sdk/voice';
@@ -43,19 +42,6 @@ function failure(error: unknown) {
     return Object.freeze({ ok: false as const, errorCode: 'plugin_voice_provider_operation_failed' as const });
   }
   return Object.freeze({ ok: false as const, errorCode: 'plugin_voice_credential_access_unavailable' as const });
-}
-
-function sameSelectedTarget(
-  left: QualifiedConnectedAccountPurposeBindingTargetV1,
-  right: QualifiedConnectedAccountPurposeBindingTargetV1,
-): boolean {
-  if (left.kind === 'account') {
-    return right.kind === 'account'
-      && sameQualifiedConnectedAccountRef(left.account, right.account);
-  }
-  return right.kind === 'group'
-    && sameContribution(left.service, right.service)
-    && left.groupId === right.groupId;
 }
 
 export function registerMachineVoiceClientMediatedCredentialRpcHandlers(params: Readonly<{
@@ -112,18 +98,8 @@ export function registerMachineVoiceClientMediatedCredentialRpcHandlers(params: 
         if (operation) await credentialResolver.prepareForOperation(signal);
         signal.throwIfAborted();
         if (!lifecycle.isCurrent()) return failure(null);
-        const beforeSnapshot = getSnapshot();
-        if (!operation || !beforeSnapshot) return failure(null);
-        const capturedSnapshot = beforeSnapshot;
-        const before = credentialResolver.resolveSelectedAuthority(identity);
-        if (!before || before.selection.kind !== 'connectedAccount') return failure(null);
-        // Both processes resolve the selected source independently and each one
-        // is internally consistent, so only comparing the caller's captured
-        // selection against this daemon's can catch a switch that happened on
-        // one side alone.
-        if (!sameSelectedTarget(before.selection.target, request.data.expectedSelection)) {
-          return failure(null);
-        }
+        const capturedSnapshot = getSnapshot();
+        if (!operation || !capturedSnapshot) return failure(null);
         const connectedAccounts = lease.registry.resolveConnectedAccountPurposeBindingOwner?.() ?? null;
         if (!connectedAccounts) return failure(null);
         const snapshotLifetime = getActiveAccountSettingsSnapshotLifetimeToken();
@@ -144,6 +120,7 @@ export function registerMachineVoiceClientMediatedCredentialRpcHandlers(params: 
           realm: request.data.platform,
           phase: request.data.phase,
           credentialResolver,
+          expectedSelection: request.data.expectedSelection,
           connectedAccounts,
           isCurrent: lifecycle.isCurrent,
           isCredentialCurrent: isAccountCurrent,

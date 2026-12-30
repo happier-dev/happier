@@ -208,10 +208,12 @@ export const NativeTerminalSurface = React.forwardRef<EmbeddedTerminalRendererHa
             focus: () => {
                 void nativeModule?.focusSurface?.(props.surfaceId);
             },
-            copySelection: () => {
-                if (unavailableReason) return;
-                void nativeModule?.copySelection?.(props.surfaceId);
-            },
+            copySelection: !unavailableReason && nativeModule?.copySelection ? () => {
+                void nativeModule.copySelection?.(props.surfaceId);
+            } : undefined,
+            sendArrow: !unavailableReason && nativeModule?.sendArrow ? (direction, modifiers) => {
+                void nativeModule.sendArrow?.(props.surfaceId, direction, modifiers.ctrl, modifiers.alt);
+            } : undefined,
         }),
         [nativeModule, props.surfaceId, unavailableReason],
     );

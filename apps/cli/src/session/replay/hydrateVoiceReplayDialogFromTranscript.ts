@@ -95,6 +95,7 @@ export async function hydrateVoiceReplayDialogFromTranscript(params: Readonly<{
   const sessionSeq =
     typeof (session as any)?.seq === 'number' && Number.isFinite((session as any).seq) ? Math.max(0, Math.floor((session as any).seq)) : 0;
 
+  const encryptionMode = resolveSessionStoredContentEncryptionMode(session, false, { credentials: params.credentials });
   const rows = await fetchEncryptedTranscriptMessages({
     token: params.credentials.token,
     sessionId: params.previousSessionId,
@@ -105,7 +106,6 @@ export async function hydrateVoiceReplayDialogFromTranscript(params: Readonly<{
   });
   if (!rows) return null;
 
-  const encryptionMode = resolveSessionStoredContentEncryptionMode(session);
   const ctx = encryptionMode === 'e2ee' ? await openSessionReadEncryptionContext(params.credentials, session) : null;
   if (encryptionMode === 'e2ee' && !ctx) return null;
   const sourceAgentTargetKey = readReplaySourceAgentTargetKey(tryDecryptSessionMetadata({

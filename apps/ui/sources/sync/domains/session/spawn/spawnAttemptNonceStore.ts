@@ -2,6 +2,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { SessionCreationKeyV1Schema, deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 
+import { dropManualSpawnPublication } from './manualSpawnPublication';
 import { createUiSessionSpawnNonce, normalizeSpawnSessionNonce } from './spawnSessionNonce';
 import { normalizeRequired, recordId, readSpawnAttemptCustodyState, writeAttempts,
     type PersistedSpawnAttempt } from './custodyPersistence';
@@ -242,7 +243,9 @@ export async function clearSpawnAttemptCustody(params: Readonly<{
         ) return false;
         const next = { ...state.attempts };
         delete next[id];
-        return writeAttempts(params.scope, next);
+        const cleared = writeAttempts(params.scope, next);
+        if (cleared) dropManualSpawnPublication(existing);
+        return cleared;
     });
     return locked.status === 'completed' ? locked.value : false;
 }
@@ -298,10 +301,12 @@ export async function settleSpawnAttemptCustodyFromActionOperation(params: Reado
         ));
         if (matches.length === 0) return null;
         if (matches.length !== 1) return false;
-        const [id] = matches[0];
+        const [id, record] = matches[0];
         const next = { ...state.attempts };
         delete next[id];
-        return writeAttempts(params.scope, next);
+        const cleared = writeAttempts(params.scope, next);
+        if (cleared) dropManualSpawnPublication(record);
+        return cleared;
     });
     return locked.status === 'completed' ? locked.value : false;
 }

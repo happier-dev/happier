@@ -30,6 +30,7 @@ export type TriageNewSessionSeedV1 = Readonly<OpenNewSessionRequest>;
 export const TriageNewSessionFailureV1Schema = defineProtocolObject({
     codes: defineProtocolArray(defineProtocolString()), requestId: defineProtocolString().optional(),
     hostingSignIn: ScmRepositoryHostingSignInV1Schema.optional(),
+    source: TriageSourceFailureV1Schema.optional(),
 }, { policy: 'closed' });
 export type TriageNewSessionFailureV1 = ReturnType<typeof TriageNewSessionFailureV1Schema.parse>;
 

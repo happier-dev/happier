@@ -5,7 +5,16 @@ import { installMarkdownCommonModuleMocks } from '../markdownTestHelpers';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
-installMarkdownCommonModuleMocks();
+let platform: 'android' | 'web' = 'web';
+installMarkdownCommonModuleMocks({
+  reactNative: async () => {
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock({ Platform: {
+      get OS() { return platform; },
+      select: (values: Record<string, unknown>) => values[platform] ?? values.default,
+    } });
+  },
+});
 
 const { splitMarkdownRenderSegments } = await import('./splitMarkdownRenderSegments');
 const { MarkdownSegmentView } = await import('./MarkdownSegmentView');
@@ -33,6 +42,28 @@ describe('MarkdownSegmentView trailing margin', () => {
     expect(activeTrigger.props.focusable).toBe(true);
     await active.pressByTestIdAsync('markdown-source-range-trigger:1-1');
     expect(activations).toEqual(['Read this.']);
+  });
+
+  it('lets Android transcript text reach the row responder without disabling native links', async () => {
+    platform = 'android';
+    try {
+      const [segment] = splitMarkdownRenderSegments({ markdown: '[Read this](https://example.com).', streamingMode: 'static', splitEnrichedSourceRanges: true });
+      const links: string[] = [];
+      const screen = await renderScreen(<MarkdownSegmentView segment={segment!} selectable profile="document"
+        streamingReveal={false} sourceRangeInteractionsActive agentTexMath={false} onLinkPress={url => { links.push(url); return true; }} />);
+      try {
+        const trigger = screen.findByTestId('markdown-source-range-trigger:1-1');
+        const run = screen.tree.findByType('EnrichedMarkdownText' as never);
+        if (!trigger) throw new Error('Source-range wrapper was not rendered');
+        // Android Pressability claims the bubble phase before the row whenever its host is enabled.
+        const rangeClaimsResponder = trigger.props.disabled !== true;
+        expect(rangeClaimsResponder).toBe(false);
+        expect(trigger.props.importantForAccessibility).toBe('no');
+        expect(run.props.selectable).toBe(true);
+        run.props.onLinkPress({ url: 'https://example.com' });
+        expect(links).toEqual(['https://example.com']);
+      } finally { await screen.unmount(); }
+    } finally { platform = 'web'; }
   });
 
   it('publishes the selected occurrence’s source range on its web wrapper', async () => {

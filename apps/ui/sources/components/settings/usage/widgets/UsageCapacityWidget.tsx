@@ -3,7 +3,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { fitWidgetBodyRows, useWidgetPresentation } from '@happier-dev/plugin-ui';
-import { ChartDatum, formatHappierDataExactShare, HAPPIER_DATA_METRICS, HappierDataMetric, HappierDataRows, HappierDataValuesToggle, HappierSkeletonBlock } from '@happier-dev/plugin-ui/presentation';
+import { ChartDatum, formatHappierDataExactShare, HAPPIER_DATA_METRICS, HappierDataMetric, HappierDataRows, HappierDataValuesToggle, HappierSkeletonBlock, resolveHappierWidgetSummaryHeightPx } from '@happier-dev/plugin-ui/presentation';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useWidgetFrameBodyCaption, useWidgetFrameBodyMeta } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { WidgetFrameBodyRowsContext } from '@/components/widgets/frame/widgetFrameBody';
@@ -280,6 +280,7 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
   // A tile says the order as Now → Next → Then (lab `p2pool` U2); the full body lists it with reasons (U1).
   const tile = presentation?.size === 'small';
   const text = usePlanText();
+  const textScale = useResolvedUiTextScale();
   const fillOf = useCapacityFill();
   const pooled = POOLED_SIZES.has(presentation?.size ?? '');
   // The pooled percentage owns its expiry. Its measured window has no countdown while capacity remains.
@@ -398,8 +399,8 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
   const compact = pooled && pooledHeadline === null && memberCount === null && !comparesMembers && (next !== null || deciding
     || width !== null && width / Math.max(1, drawn.length) < POOLED_COLUMN_LABEL_MIN_WIDTH_PX);
   // The caption says what the headline is: the pool's shared window, the next session's account, or the tightest of
-  // every plan standing in.
-  useWidgetFrameBodyCaption(pooledHeadline !== null ? pooledHeadline.windowLabel : deciding ? null
+  // every plan standing in. Off the Usage page (a Home card) the headline itself says it, so the card is only named.
+  useWidgetFrameBodyCaption(layoutId === null ? null : pooledHeadline !== null ? pooledHeadline.windowLabel : deciding ? null
     : t(next !== null || spentRetry !== null ? 'usage.board.plans.limitsCaption' : 'usage.board.plans.capacityCaption'));
   // The next account answered without a figure for its window: the headline says "not reported", never 0%.
   const nextUnreported = next !== null && tightest === null;
@@ -563,8 +564,18 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
     const said = parts.filter(Boolean).join(' · ');
     return said === '' ? undefined : said.charAt(0).toLocaleUpperCase(getPreferredLanguage()) + said.slice(1);
   };
+  // A card holds the rows that fit and says how many it leaves out: a short card at the end of the figure's line, a taller
+  // one under the rows (lab home-widgets-1212 r3 `limits3`). The page its title opens has the whole list.
+  const cardFit = !cardLead || drawn.length === 0 ? null : resolveLimitsCardFit({ accounts: orderLimitsAccounts(projection.accounts),
+    widthPx: width, heightPx: presentation?.bodyAllowance ?? null, rows: bodyRows, textScale, space: theme.space,
+    short: presentation?.footprint?.rowSpan === 1, rowLinePx: text.title.lineHeight, moreLinePx: text.detail.lineHeight + theme.space.s4,
+    // The read-state line under the rows ("As of 3:09 AM") takes its own.
+    stateLinePx: accountsStatement === null ? 0 : text.detail.lineHeight + theme.space.s12,
+    sentence: oldestReadMs !== null || provisionalReading || spentRetry !== null || pooledLine !== null });
+  const summaryPlacement = cardFit === null || !cardFit.short ? {} : { sentenceBeside: true,
+    ...(cardFit.more === null ? {} : { aside: cardFit.more }) };
   const cardSummary = !cardLead ? null : spentRetry !== null && retryTime !== null ? (
-    <WidgetSummary testID={`${props.testID}.firstBack`} figure={retryTime}
+    <WidgetSummary {...summaryPlacement} firstBodyInsetPx={LIMITS_ROW_INSET_PX} testID={`${props.testID}.firstBack`} figure={retryTime}
       unit={t('usage.board.plans.capacityNextKnownRetry', { account: nameOf(spentRetry.account).title })}
       sentence={cardSentence([formatPlanCountdown(spentRetry.retryAtMs, nowMs),
         oldestReadMs !== null ? t('usage.board.plans.cellStale', { time: formatMoment(oldestReadMs, nowMs) }) : null])} />
@@ -572,7 +583,7 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
     <ChartDatum testID={`${props.testID}.pooledHeadline.datum`}
       datum={{ keyboard: false, label: pooledHeadline.windowLabel,
         value: formatHappierDataExactShare(pooledHeadline.remainingFraction, getAppFormattingLocale()), subtitle: pooledUnit }}>
-      <WidgetSummary testID={`${props.testID}.pooledHeadline`} figure={`${pooledPercent}%`} unit={pooledUnit}
+      <WidgetSummary {...summaryPlacement} firstBodyInsetPx={LIMITS_ROW_INSET_PX} testID={`${props.testID}.pooledHeadline`} figure={`${pooledPercent}%`} unit={pooledUnit}
         sentence={cardSentence([provisionalReading ? t('usage.board.plans.capacityReading', { count: pendingAccounts }) : null, pooledLine])} />
     </ChartDatum>
   ) : tightest && tightestName && heroPercent !== null ? (
@@ -580,7 +591,7 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
       datum={{ keyboard: false, label: `${tightestName.title} · ${tightest.window.label}`,
         value: formatHappierDataExactShare(tightest.window.remainingFraction!, getAppFormattingLocale()),
         subtitle: tightest.window.resetAtMs === null ? undefined : formatPlanResetPhrase(tightest.window.resetAtMs, nowMs) ?? undefined }}>
-      <WidgetSummary testID={`${props.testID}.tightest`} figure={`${heroPercent}%`} unit={heroUnit}
+      <WidgetSummary {...summaryPlacement} firstBodyInsetPx={LIMITS_ROW_INSET_PX} testID={`${props.testID}.tightest`} figure={`${heroPercent}%`} unit={heroUnit}
         {...(capacityTone(tightest.window, tightestBlocked) === 'warning' ? { tone: 'warning' as const } : {})}
         sentence={cardSentence([
           provisionalReading ? t('usage.board.plans.capacityReading', { count: pendingAccounts }) : null,
@@ -588,6 +599,8 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
         ])} />
     </ChartDatum>
   ) : null;
+  const limitsRows = equalRows && drawn.length > 0 ? <LimitsAccountRows accounts={projection.accounts} groups={plans.groups} nameOf={nameOf} nowMs={nowMs} rows={bodyRows} cardFit={cardFit}
+    widthPx={width} testID={`${props.testID}.accounts`} instanceTestID={props.testID} /> : null;
   // A failed read with nothing drawn is said once, by the states line: the names under it then need no second count.
   const nothingRead = drawn.length === 0 && projection.accounts.some(account => isUsageCoverageFailure(account.state));
   const accountStates = (
@@ -611,7 +624,8 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
         testID={`${props.testID}.resetBurst`}
       />
       {isPlans ? <UsagePlanFocusedAllowance accounts={projection.accounts} nameOf={nameOf} nowMs={nowMs} testID={`${props.testID}.focus`} /> : null}
-      {cardSummary !== null ? <>{cardSummary}{nextStepButton}</> : spentRetry !== null && retryTime !== null ? (
+      {/* The summary owns the room on both sides of its hairline, so the rows follow it without a second gap. */}
+      {cardSummary !== null ? <View>{cardSummary}{nextStepButton}{limitsRows}</View> : spentRetry !== null && retryTime !== null ? (
         <View style={styles.hero} testID={`${props.testID}.firstBack`}>
           {/* The hero is the fact (when work can resume), one line at every width; the account is its caption, as
               "4% left on <account>" is (acceptance 11-22 #29). */}
@@ -722,9 +736,7 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
         </Text>
       ) : null}
       {/* With no allowance read the account states below say the failure and its retry alone (U7b D-3). */}
-      {equalRows && drawn.length > 0 ? <LimitsAccountRows accounts={projection.accounts} groups={plans.groups} nameOf={nameOf} nowMs={nowMs} rows={bodyRows}
-        widthPx={width}
-        testID={`${props.testID}.accounts`} instanceTestID={props.testID} /> : pooledCells !== null && pooled ? (
+      {limitsRows !== null ? cardSummary === null ? limitsRows : null : pooledCells !== null && pooled ? (
         // Beside other widgets the bar is the pool's counted members, one segment each, so the figure and the bar say
         // the same accounts. In a view of its own (Plans) the per-account grid below already meters each member.
         <CapacityPooledBar runs={[{ pool: null, cells: pooledCells }]} nameOf={nameOf} nowMs={nowMs} staleSaidOnce={everyStale}
@@ -839,10 +851,56 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
 
 /** A weekday and its clock time whole ("Wed 12:00 AM") at the default text size, one width so the resets line up. */
 const LIMITS_RESET_WIDTH_PX = 96;
+/** Above and below a Limits row's one line; the card's summary counts it into the room under its hairline. */
+const LIMITS_ROW_INSET_PX = 6;
 /** Under this a name is only its mark and a letter or two. */
 const LIMITS_NAME_MIN_WIDTH_PX = 72;
+const LIMITS_METER_HEIGHT_PX = 5;
 
 const LIMIT_RISK_ORDER: Readonly<Record<MeterTone, number>> = { danger: 0, warning: 1, neutral: 2, success: 2 };
+
+/** An allowance nearly used up leads, then the least left. */
+const orderLimitsAccounts = (accounts: readonly UsagePlanAccount[]) => accounts.map(account => ({ account, tone: account.headline?.tone ?? 'neutral' as const,
+  remaining: account.headline?.remainingFraction ?? Infinity })).sort((left, right) =>
+  LIMIT_RISK_ORDER[left.tone] - LIMIT_RISK_ORDER[right.tone] || left.remaining - right.remaining);
+
+type LimitsCardFit = Readonly<{ count: number; columns: number; short: boolean; more: string | null }>;
+
+/** The accounts a Home card draws: two columns where two readable rows stand side by side, as many lines as its room holds. */
+function resolveLimitsCardFit(input: Readonly<{
+  accounts: ReturnType<typeof orderLimitsAccounts>;
+  widthPx: number | null;
+  /** The card's own body room; without one the frame's row count stands in. */
+  heightPx: number | null;
+  rows: number;
+  textScale: number;
+  short: boolean;
+  rowLinePx: number;
+  moreLinePx: number;
+  stateLinePx: number;
+  sentence: boolean;
+  space: Readonly<{ s4: number; s32: number }>;
+}>): LimitsCardFit {
+  const { accounts, textScale, short } = input;
+  const rowWidth = 2 * CELL_READABLE_MIN_WIDTH_PX * textScale;
+  const columns = input.widthPx !== null && input.widthPx >= 2 * rowWidth + input.space.s32 ? 2 : 1;
+  // A phone's row puts its meter on a line of its own (see the rows below).
+  const meterLine = input.widthPx !== null && input.widthPx < rowWidth ? LIMITS_METER_HEIGHT_PX + input.space.s4 : 0;
+  const summary = resolveHappierWidgetSummaryHeightPx({ unit: true, sentence: input.sentence && !short, textScale,
+    firstBodyInsetPx: LIMITS_ROW_INSET_PX, ...(input.widthPx === null ? {} : { widthPx: input.widthPx }) });
+  const lines = short ? 1 : fitWidgetBodyRows({ count: Math.ceil(accounts.length / columns), overflowHeight: input.heightPx === null ? 1 : input.moreLinePx * textScale,
+    ...(input.heightPx === null ? { allowance: input.rows, rowHeight: 1, leadingHeight: 1 }
+      : { allowance: input.heightPx - input.stateLinePx * textScale, rowHeight: input.rowLinePx * textScale + 2 * LIMITS_ROW_INSET_PX + meterLine, leadingHeight: summary }) }).count;
+  const count = Math.min(accounts.length, lines * columns);
+  const rest = accounts.slice(count);
+  const lowest = Math.min(...rest.map(({ remaining }) => remaining));
+  // An account with no known share left is counted, never called above or below anything.
+  const said = !short && rest.length > 1 && rest.every(({ remaining }) => Number.isFinite(remaining))
+    ? lowest >= 0.5 ? t('usage.board.plans.limitsMoreAboveHalf', { count: rest.length })
+      : t('usage.board.plans.limitsMoreLowest', { count: rest.length, percent: formatPlanPercent(lowest) })
+    : null;
+  return { count, columns, short, more: rest.length === 0 ? null : said ?? t('homeWidgets.yourHomeMore', { count: rest.length }) };
+}
 
 function LimitsAccountRows(props: Readonly<{
   accounts: readonly UsagePlanAccount[];
@@ -850,6 +908,8 @@ function LimitsAccountRows(props: Readonly<{
   nameOf: ReturnType<typeof useUsagePlans>['nameOf'];
   nowMs: number;
   rows: number;
+  /** On a Home card: the rows it holds and what it says of the others. A page unfolds them in place instead. */
+  cardFit: LimitsCardFit | null;
   widthPx: number | null;
   testID: string;
   instanceTestID: string;
@@ -864,14 +924,16 @@ function LimitsAccountRows(props: Readonly<{
   const narrow = props.widthPx !== null && props.widthPx < 2 * CELL_READABLE_MIN_WIDTH_PX * textScale;
   const figureWidth = HAPPIER_DATA_METRICS.intervalRowValueWidthPx * textScale;
   const resetWidth = LIMITS_RESET_WIDTH_PX * textScale;
-  const ordered = React.useMemo(() => props.accounts.map(account => ({ account, tone: account.headline?.tone ?? 'neutral' as const,
-    remaining: account.headline?.remainingFraction ?? Infinity })).sort((left, right) =>
-    LIMIT_RISK_ORDER[left.tone] - LIMIT_RISK_ORDER[right.tone] || left.remaining - right.remaining), [props.accounts]);
-  const fit = fitWidgetBodyRows({ count: ordered.length, allowance: props.rows, rowHeight: 1, leadingHeight: 1, overflowHeight: 1 });
-  const shown = expanded ? ordered : ordered.slice(0, fit.count);
+  const ordered = React.useMemo(() => orderLimitsAccounts(props.accounts), [props.accounts]);
+  const { cardFit } = props;
+  const fit = cardFit ?? fitWidgetBodyRows({ count: ordered.length, allowance: props.rows, rowHeight: 1, leadingHeight: 1, overflowHeight: 1 });
+  const shown = expanded && cardFit === null ? ordered : ordered.slice(0, fit.count);
+  const columns = cardFit?.columns ?? 1;
+  const perColumn = Math.ceil(shown.length / columns);
   return <>
-    <View testID={props.testID} accessibilityRole="list">
-      {shown.map(({ account, tone }) => {
+    <View testID={props.testID} accessibilityRole="list" style={columns > 1 ? { flexDirection: 'row', gap: theme.space.s32 } : undefined}>
+      {Array.from({ length: columns }, (_, column) => <View key={column} role="presentation" style={columns > 1 ? { flex: 1, minWidth: 0 } : undefined}>
+      {shown.slice(column * perColumn, (column + 1) * perColumn).map(({ account, tone }) => {
         const remaining = account.headline?.remainingFraction;
         const risk = tone === 'danger' || tone === 'warning';
         const name = props.nameOf(account);
@@ -887,7 +949,7 @@ function LimitsAccountRows(props: Readonly<{
         // One line per account, columns shared down the list: identity, meter, what is left, when it starts over. Without
         // room for two readable columns (a phone) the meter moves under its line, which keeps the name whole.
         // At risk is one tone, amber, said by the meter and the figure alike (U7b D-4); the order above keeps danger first.
-        const meter = <CapacityMeter window={account.headline} stale={account.stale} fillColor={undefined} tone={risk ? 'warning' : 'neutral'} height={5} />;
+        const meter = <CapacityMeter window={account.headline} stale={account.stale} fillColor={undefined} tone={risk ? 'warning' : 'neutral'} height={LIMITS_METER_HEIGHT_PX} />;
         // The two columns share an amount-only reading or its unavailable value.
         const figures = remaining == null ? <Text style={[text.detail, styles.limitsCell, styles.limitsReset, { width: figureWidth + theme.space.s12 + resetWidth }]} numberOfLines={1}>{left}</Text> : <>
           <Text style={[text.title, styles.limitsCell, styles.limitsFigure, { width: figureWidth }, risk ? styles.warning : null]} numberOfLines={1}>{left}</Text>
@@ -899,8 +961,8 @@ function LimitsAccountRows(props: Readonly<{
           accessibilityLabel={[name.title, remaining == null ? left : t('usage.board.plans.cellLeft', { percent: left }),
             passed || notGiven ? resetAt : resetAt && t('usage.board.plans.capacityResets', { time: resetAt })]
             .filter(Boolean).join(' · ')}
-          style={narrow ? { gap: theme.space.s4, minWidth: 0, paddingVertical: theme.space.s8 }
-            : { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, minWidth: 0, paddingVertical: theme.space.s8 }}>
+          style={narrow ? { gap: theme.space.s4, minWidth: 0, paddingVertical: LIMITS_ROW_INSET_PX }
+            : { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, minWidth: 0, paddingVertical: LIMITS_ROW_INSET_PX }}>
           {narrow ? <>
             {/* Where large text leaves the name no room, the figures take the next line. */}
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s12, minWidth: 0 }}>
@@ -915,9 +977,12 @@ function LimitsAccountRows(props: Readonly<{
           </>}
         </View>;
       })}
+      </View>)}
     </View>
-    <UsageShowAllRows label={t('usage.widgets.usage_capacity')} total={ordered.length} hidden={ordered.length - fit.count}
-      expanded={expanded} onToggle={() => setExpanded(current => !current)} testID={`${props.testID}.overflow`} />
+    {cardFit !== null ? cardFit.more === null || cardFit.short ? null
+      : <Text testID={`${props.testID}.more`} numberOfLines={1} style={[text.detail, styles.limitsMore]}>{cardFit.more}</Text>
+    : <UsageShowAllRows label={t('usage.widgets.usage_capacity')} total={ordered.length} hidden={ordered.length - fit.count}
+      expanded={expanded} onToggle={() => setExpanded(current => !current)} testID={`${props.testID}.overflow`} />}
   </>;
 }
 
@@ -1358,4 +1423,5 @@ const styles = StyleSheet.create((theme) => ({
   // The figure a person compares is ink; when the plan starts over stays quiet.
   limitsFigure: { color: theme.colors.text.primary },
   limitsReset: { color: theme.colors.text.secondary },
+  limitsMore: { color: theme.colors.text.secondary, marginTop: theme.space.s4 },
 }));

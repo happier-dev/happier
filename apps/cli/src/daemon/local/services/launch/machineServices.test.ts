@@ -127,6 +127,20 @@ describe('Machine managed-service summary publication', () => {
         try {
             await runtime.reconcile();
             expect(summaries.at(-1)).toEqual({ running: 0, failing: 0 });
+            const workspace = { id: 'checkout', ...target, rootPath: process.cwd(), createdAtMs: 1 };
+            const worker = await owner.superviseProject({ kind: 'workspace', workspace, cwd: workspace.rootPath,
+                declaration: { workspaceRefId: workspace.id, selection: { kind: 'manifest', name: 'worker' } },
+                serviceId: 'worker', specIdentity: 'worker', isCurrent: () => true,
+                requester: { ...target, accountId: 'owner', installationId: 'installation' },
+                processSpec: { mode: { kind: 'managedSpawn', endpointNone: true } },
+                authorizeLaunch: async () => ({ command: process.execPath, args: ['-e', 'setInterval(() => {}, 1000)'],
+                    env: {}, release: async () => {} }) });
+            try {
+                expect(worker.snapshot().state).toBe('running');
+                expect(summaries.at(-1)).toEqual({ running: 1, failing: 0 });
+                await worker.stop();
+                expect(summaries.at(-1)).toEqual({ running: 0, failing: 0 });
+            } finally { await worker.dispose(); }
             let ready = false;
             for (let index = 0; index < 10; index++) {
                 handles.push(await owner.superviseMachine({ ...target,

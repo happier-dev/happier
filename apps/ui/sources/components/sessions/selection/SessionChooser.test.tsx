@@ -52,6 +52,33 @@ describe('SessionChooser', () => {
         expect(list?.props.rows.map((shown: SessionSelectionRow) => shown.label)).toEqual(['newest']);
     });
 
+    it('offers retry for failed first and continuation pages and keeps usable rows', async () => {
+        const first = [row('first')];
+        const last = [row('last')];
+        const readPage = vi.fn()
+            .mockRejectedValueOnce(new Error('action_failed'))
+            .mockResolvedValueOnce({ rows: first, total: 2 })
+            .mockRejectedValueOnce(new Error('action_failed'))
+            .mockResolvedValueOnce({ rows: last, total: 2 });
+        const screen = await renderScreen(<SessionChooser open anchorRef={{ current: null }}
+            readPageAcrossWindow readPage={readPage} selected={null} title="Send to" enterHint="Send"
+            onSelect={vi.fn()} onClose={vi.fn()} />);
+        const list = () => screen.root.findAll(node => Array.isArray(node.props.rows) && node.props.pagination)[0];
+        await flush();
+        const retryFirst = screen.root.findAll(node => node.props.testID === 'session-chooser-read-error'
+            && typeof node.props.onPress === 'function')[0];
+        expect(retryFirst).toBeDefined();
+        await act(async () => { await retryFirst?.props.onPress(); });
+        expect(list()?.props.rows).toEqual(first);
+        await act(async () => { list()?.props.pagination.onEndReached(); });
+        expect(list()?.props.rows).toEqual(first);
+        expect(list()?.props.pagination.error).toBeTruthy();
+        await act(async () => { list()?.props.pagination.onEndReached(); });
+        expect(list()?.props.rows).toEqual([...first, ...last]);
+        expect(list()?.props.pagination.error).toBeUndefined();
+        expect(readPage.mock.calls.map(([request]) => request.offset)).toEqual([0, 0, 1, 1]);
+    });
+
     it('refreshes an open chooser when sharing changes and retains the ordinary destination', async () => {
         const original = storage.getState();
         const home = 'home-a';

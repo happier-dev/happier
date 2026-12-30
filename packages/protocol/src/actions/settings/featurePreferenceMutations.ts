@@ -155,6 +155,9 @@ export const UI_FEATURE_REGISTRY = {
     'sharing.session': {
         settingsToggle: undefined,
     },
+    'sharing.sessionMinimumView': {
+        settingsToggle: undefined,
+    },
     'sharing.public': {
         settingsToggle: undefined,
     },
@@ -279,6 +282,9 @@ export const UI_FEATURE_REGISTRY = {
         settingsToggle: undefined,
     },
     'machines.liveStream.serverRouted': {
+        settingsToggle: undefined,
+    },
+    'machines.sessionHelperAccountLoans': {
         settingsToggle: undefined,
     },
     'machines.rpc': {
@@ -534,6 +540,7 @@ export const UI_FEATURE_REGISTRY = {
     'attachments.uploads': {
         settingsToggle: undefined,
     },
+    'attachments.homeSessionPictures': { settingsToggle: undefined },
     'scm.writeOperations': {
         settingsToggle: {
             showInSettings: true,

@@ -82,7 +82,10 @@ describe('pending withdrawal in-place Ask confirmation', () => {
         if (answer === 'withdrawn') cancellation.abort();
         confirmation.settle(answer === 'confirmed');
         const recovery = await result;
-        if (answer !== 'confirmed') expect(recovery).toEqual({ outcome: 'delivery_unknown', status: 'not_removed' });
+        if (answer === 'declined') expect(recovery).toMatchObject({
+            outcome: 'delivery_unknown', status: 'not_removed', failure: { errorCode: 'approval_canceled' },
+        });
+        if (answer === 'withdrawn') expect(recovery).toEqual({ outcome: 'delivery_unknown', status: 'not_removed' });
         expect(composer.read().document.text).toBe(recovery.status === 'restored' ? original.text : '');
         // Ask never becomes an Inbox request for the person's own press.
         expect(registered).toBe(false);

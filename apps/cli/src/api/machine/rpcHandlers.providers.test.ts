@@ -380,7 +380,7 @@ describe('machine provider RPC registration', () => {
     const request = { action: 'delete' as const, connectionId: 'pc_1', machineId: 'machine-a' };
     await expect(h.handlers.get(RPC_METHODS.DAEMON_PROVIDERS_CONNECTION_MUTATE)!(request))
       .resolves.toEqual({ status: 'success', action: 'delete', deletedConnectionId: 'pc_1' });
-    expect(h.services.describeConnections).toHaveBeenCalledWith({ machineId: 'machine-a' }, controller.signal);
+    expect(h.services.describeConnections).toHaveBeenCalledWith({ machineId: 'machine-a' }, controller.signal, undefined);
     expect(h.services.mutateConnection).toHaveBeenCalledWith(request);
 
     h.services.describeConnections.mockResolvedValueOnce({

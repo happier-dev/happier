@@ -79,6 +79,7 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
   let changeHint: Record<string, unknown> = {};
   let deactivateAtInitialCursor = false;
   let holdHistory = false;
+  let olderPageSize = Infinity;
   let failNextFirstRowRead: (() => Promise<void>) | undefined;
   let requireCompatibility = false;
   let sharedMetadata: SessionSharedMetadataV1 | null = null;
@@ -195,8 +196,8 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
         return;
       }
       const before = Number(url.searchParams.get('beforeSeq') ?? Infinity);
-      const limit = Number(url.searchParams.get('limit') ?? 150);
       const forward = url.searchParams.has('afterSeq');
+      const limit = Math.min(Number(url.searchParams.get('limit') ?? 150), forward ? Infinity : olderPageSize);
       const matching = rows.filter((entry) => entry.seq > after && entry.seq < before);
       if (!forward) matching.reverse();
       const selected = await Promise.all(matching.slice(0, limit).map(wireRow));
@@ -236,13 +237,15 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
         }
         const previousRevision = actionRevisions.get(leaseId) ?? revision;
         actionRevisions.set(leaseId, revision);
-        const items = rows.filter((entry) => entry.seq > after).map((entry) => openedFailure && entry.seq === 1
+        const matching = rows.filter((entry) => entry.seq > after);
+        const pageSize = body.input.waitForChanges === true ? Infinity : olderPageSize;
+        const items = matching.slice(0, pageSize).map((entry) => openedFailure && entry.seq === 1
           ? { ...entry, content: { t: 'plain', v: null }, openFailure: 'corrupt_or_unopenable' } : entry);
         followReads.push({ cursor: after, leaseId: typeof body.input.leaseId === 'string' ? body.input.leaseId : null,
           ids: items.map((entry) => entry.id), nextCursor: String(items.at(-1)?.seq ?? after), at: Date.now() });
         if (!active && items.length === 0) inactiveEmptyReads++;
         result = { ok: true, leaseId: body.input.leaseId, projection: 'openedMessagesV1', items,
-          nextCursor: String(items.at(-1)?.seq ?? after), truncated: false,
+          nextCursor: String(items.at(-1)?.seq ?? after), truncated: matching.length > pageSize,
           agentState: stateVersion > Number(body.input.agentStateVersion ?? -1) ? { version: stateVersion, value: sharedMetadata ? null : state } : null,
           sharedMetadata: sharedMetadata && sharedMetadataVersion > Number(body.input.sharedMetadataVersion ?? -1)
             ? { version: sharedMetadataVersion, value: sharedMetadata } : null,
@@ -350,6 +353,14 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
     inactiveEmptyReads: () => inactiveEmptyReads,
     setStoredFailure(value: 'corrupt' | 'mode_mismatch') { storedFailure = value; },
     setSparseHistory() { rows = [row(8, 'sparse canonical history')]; },
+    pageOlderOneAtATime() { olderPageSize = 1; },
+    reviseHistoryRow(seq: number, text: string) {
+      const updated = row(seq, text, 100 + seq);
+      rows[seq - 1] = updated;
+      revision++;
+      changeHint = { updatedMessageId: updated.id, updatedMessageSeq: seq, updatedMessageUpdatedAt: updated.updatedAt };
+      update({ t: 'message-updated', delivery: 'full' as const, sid: 'session-1', message: updated });
+    },
     reportPlain() { reportedMode = 'plain'; },
     corruptDataKey() { dataEncryptionKey = encodeBase64(new Uint8Array(81), 'base64'); },
     holdFirstRowReadFailure() {
@@ -1033,6 +1044,41 @@ describe('SDK live Session over real HTTP and Socket.IO', () => {
       ...(transport === 'socket' ? [{ scope: 'all', beforeSeq: '3', limit: null }] : []),
     ]);
     expect(olderReads(sparse.requests)).toEqual([{ scope: 'all', beforeSeq: '8', limit: '1' }]);
+  });
+
+  it.each(['socket', 'action'] as const)('loads the gap after an older revision arrives over %s', async (transport) => {
+    const server = await fixture('plain', false, { messageTexts: ['first', 'second', 'third'] });
+    const controller = await server.client.sessions.get('session-1').live({ transport, history: { afterSeq: 2 } });
+    await expect.poll(() => durableIds(controller)).toEqual(['row-3']);
+
+    server.reviseHistoryRow(1, 'revised first');
+    const texts = () => durableRows(controller).map((message) => 'text' in message && message.text);
+    await expect.poll(texts).toEqual(['revised first', 'third']);
+    await expect(controller.loadOlder()).resolves.toEqual({ hasMore: false });
+    expect(texts()).toEqual(['revised first', 'second', 'third']);
+  });
+
+  it.each(['socket', 'action'] as const)('loads past an older page containing only an already received revision over %s', async (transport) => {
+    const server = await fixture('plain', false, { messageTexts: ['first', 'second', 'third', 'fourth'] });
+    server.pageOlderOneAtATime();
+    const controller = await server.client.sessions.get('session-1').live({ transport, history: { afterSeq: 3 } });
+    await expect.poll(() => durableIds(controller)).toEqual(['row-4']);
+
+    const texts = () => durableRows(controller).map((message) => 'text' in message && message.text);
+    server.reviseHistoryRow(1, 'revised first');
+    await expect.poll(texts).toEqual(['revised first', 'fourth']);
+    server.reviseHistoryRow(3, 'revised third');
+    await expect.poll(texts).toEqual(['revised first', 'revised third', 'fourth']);
+
+    if (transport === 'socket') {
+      await expect(controller.loadOlder()).resolves.toEqual({ hasMore: true });
+      expect(texts()).toEqual(['revised first', 'revised third', 'fourth']);
+      await expect(controller.loadOlder()).resolves.toEqual({ hasMore: true });
+      expect(texts()).toEqual(['revised first', 'second', 'revised third', 'fourth']);
+    }
+    await expect(controller.loadOlder()).resolves.toEqual({ hasMore: false });
+    expect(texts()).toEqual(['revised first', 'second', 'revised third', 'fourth']);
+    await expect(controller.loadOlder()).resolves.toEqual({ hasMore: false });
   });
 
   it.each(['corrupt', 'mode_mismatch'] as const)('keeps a visible canonical unsupported row for %s stored content', async (status) => {

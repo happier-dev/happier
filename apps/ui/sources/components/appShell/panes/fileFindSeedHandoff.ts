@@ -7,6 +7,7 @@ import type { WorkspaceChatFindSeedSchema } from '@happier-dev/protocol/actions/
 import type { z } from 'zod/mini';
 import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import type { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 
 /** A travelling query is launch input for one file, never a tab resource or URL parameter. */
@@ -67,10 +68,10 @@ export function createFileFindSeedHandoff() {
     const findChatCurrent = (destination: ChatFindSeedHostDestination) => [...seeds.values()].find((record): record is SeedRecord & { kind: 'chat' } =>
         record.kind === 'chat' && record.destination.sessionId === destination.sessionId
         && areServerProfileIdentifiersEquivalent(record.destination.serverId, destination.serverId) && record.authority.isCurrent());
-    const stage = (key: string, value: SeedPayload, authority: ServerAccountScopeLifetime): (() => void) => {
+    const stage = (key: string, value: SeedPayload, authority: ServerAccountScopeLifetime): (() => void) | undefined => {
         const serverId = value.kind === 'file' ? value.destination.scope.serverId : value.destination.serverId;
         if (!authority || !authority.isCurrent() || authority.scope.accountId !== value.destination.accountId
-            || authority.scope.serverId !== serverId) return () => {};
+            || authority.scope.serverId !== serverId) return undefined;
         seeds.get(key)?.cancel();
         let retirement: Readonly<{ dispose(): void }> | undefined;
         const record: SeedRecord = { ...value, authority, cancel: () => {
@@ -85,7 +86,7 @@ export function createFileFindSeedHandoff() {
     return {
         stage(destination: FileFindSeedDestination, seed: FileFindSeed, authority: ServerAccountScopeLifetime): () => void {
             if (destination.path !== seed.target.path) return () => {};
-            return stage(destinationKey(destination), { kind: 'file', destination, seed }, authority);
+            return stage(destinationKey(destination), { kind: 'file', destination, seed }, authority) ?? (() => {});
         },
         peek(destination: FileFindSeedDestination): FileFindSeed | null {
             const record = seeds.get(destinationKey(destination));
@@ -107,7 +108,7 @@ export function createFileFindSeedHandoff() {
             record.cancel();
             return { seed: record.seed, authority: record.authority };
         },
-        stageChat(destination: ChatFindSeedDestination, seed: ChatFindLaunchSeed, authority: ServerAccountScopeLifetime): () => void {
+        stageChat(destination: ChatFindSeedDestination, seed: ChatFindLaunchSeed, authority: ServerAccountScopeLifetime): (() => void) | undefined {
             const addressed = { ...destination, serverId: resolveServerProfileScopeIdForIdentifier(destination.serverId) };
             const key = JSON.stringify(['chat', addressed.sessionId, addressed.serverId, addressed.accountId]);
             return stage(key, { kind: 'chat', destination: addressed, seed: resolveChatFindSeed(seed) }, authority);
@@ -133,6 +134,7 @@ export function createFileFindSeedHandoff() {
 }
 
 export type FileFindSeedHandoff = ReturnType<typeof createFileFindSeedHandoff>;
+type ChatRouteQuery = Parameters<typeof buildScopedSessionRouteHref>[0]['query'];
 
 /** Both History entry points hand launch input to the same destination owner. */
 export async function openChatWithFindSeed(input: Readonly<{
@@ -140,7 +142,8 @@ export async function openChatWithFindSeed(input: Readonly<{
     destination: ChatFindSeedHostDestination;
     seed?: ChatFindLaunchSeed;
     authority?: ServerAccountScopeLifetime | null;
-    open(): void | Promise<void>;
+    query?: ChatRouteQuery;
+    open(query: ChatRouteQuery): void | Promise<void>;
 }>) {
     const { handoff, destination, seed, authority, open } = input;
     const openChat = async () => {
@@ -149,7 +152,8 @@ export async function openChatWithFindSeed(input: Readonly<{
             ? handoff?.stageChat({ ...destination, accountId: authority.scope.accountId }, seed, authority)
             : undefined;
         try {
-            await open();
+            // A staged Find seed owns the jump, including Stop. Without one, the route still carries it.
+            await open(cancel && input.query ? { ...input.query, jumpSeq: undefined } : input.query);
         } catch (error) {
             cancel?.();
             throw error;

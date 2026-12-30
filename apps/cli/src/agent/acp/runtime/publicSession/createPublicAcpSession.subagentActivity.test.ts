@@ -1,3 +1,9 @@
+import { createRunScopedExecutionPermissionHandler } from '@/agent/executionRuns/policy/runScopedExecutionPermissionHandler';
+import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
+import { createNativeAgentCurrentSessionUiServices } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionInteractions';
+import { ServerBoundPermissionRpcHandlerManager } from '@/agent/permissions/testkit/serverBoundPermissionRpcHandlerManager';
+import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { describe, expect, it, vi } from 'vitest';
 import { COPILOT_ACP_RUNTIME_DEFINITION } from '@happier-dev/plugins-copilot/agent';
 import { activate as activateQwen, PLUGIN_MANIFEST as qwenManifest } from '@happier-dev/plugins-qwen/manifest';
@@ -175,7 +181,7 @@ it.each([
   });
 });
 
-it('projects Qwen child text before and after the native launch arrives while keeping the parent turn open', async () => {
+it.each([true, false])('threads Qwen child activity and scopes its Run approval using the native request launch (%s)', async namesLaunch => {
   await withTempDir('happier-acp-qwen-child-', async dir => {
     // Qwen Code v0.29.7 ToolCallEmitter and SubAgentTracker attach parentToolCallId
     // to child tool starts/results in _meta. The subprocess stands in for Qwen.
@@ -200,7 +206,7 @@ it('projects Qwen child text before and after the native launch arrives while ke
           update({ sessionUpdate: 'tool_call', toolCallId: 'child', title: 'ReadFile', kind: 'read', status: 'in_progress',
             rawInput: { file_path: 'README.md' }, _meta: child });
           send({ method: 'session/request_permission', id: 'release', params: { sessionId: 'native',
-            toolCall: { toolCallId: 'child', title: 'ReadFile', kind: 'read', status: 'pending', _meta: child },
+            toolCall: { toolCallId: 'child', title: 'ReadFile', kind: 'read', status: 'pending', rawInput: { file_path: 'README.md' }, _meta: ${namesLaunch ? 'child' : '{ toolName: "read_file" }'} },
             options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }] } });
         } else if (message.id === 'release') {
           update({ sessionUpdate: 'tool_call_update', toolCallId: 'child', status: 'completed', rawOutput: { output: 'child result' } });
@@ -211,13 +217,28 @@ it('projects Qwen child text before and after the native launch arrives while ke
       }
     ` });
     const signal = new AbortController().signal;
-    const permission = Promise.withResolvers<HostSessionInteractionResult>();
+    const rpc = new ServerBoundPermissionRpcHandlerManager('host-session');
+    const session = createMutableApiSessionClientFixture({
+      sessionId: 'host-session',
+      overrides: { rpcHandlerManager: rpc as unknown as ApiSessionClient['rpcHandlerManager'] },
+    });
+    const handler = new ProviderEnforcedPermissionHandler(session, { logPrefix: '[Qwen Run helper test]' });
+    handler.setPermissionMode('default');
+    const scope = createRunScopedExecutionPermissionHandler({
+      runId: 'run-1', sidechainId: 'run-sidechain', controllerOccurrenceId: 'run-occurrence',
+      parentSessionId: session.sessionId, handler, readInteractionMode: () => 'prompt_in_execution_scope',
+    });
+    const { interactions } = createNativeAgentCurrentSessionUiServices({
+      permissionHandler: scope.handler, sessionId: session.sessionId, runSidechainId: 'run-sidechain',
+      pluginId: qwenManifest.id, contributionId: 'qwen', runtimeId: 'qwen',
+      occurrenceId: 'run-occurrence', signal, isCurrent: () => true,
+    });
     const unavailable = createUnavailablePluginServices();
     const dependencies: PublicAcpComposerDependencies = {
       pluginId: qwenManifest.id, agentId: 'qwen', signal, isCurrent: () => true,
       sidechainSession: { enqueueAgentMessageCommitted: async () => ({ persisted: true, delivered: true }) },
       systemTools: { resolve: async ({ toolId }) => ({ toolId, launch: { kind: 'binary', executablePath: process.execPath, args: [script] } }) },
-      interactions: { request: (() => permission.promise) as PublicAcpComposerDependencies['interactions']['request'] },
+      interactions,
       media: { async registerSourceRoot() { throw new Error('Unexpected media'); } },
       models: { bind: () => ({ dispose() {} }) }, modes: { bind: () => ({ dispose() {} }) },
     };
@@ -255,17 +276,28 @@ it('projects Qwen child text before and after the native launch arrives while ke
           { channel: 'assistant', text: 'Child inspecting', sidechainId },
         ]);
         expect(events.some(event => event.kind === 'turn-complete')).toBe(false);
-        permission.resolve({ requestId: 'approval', kind: 'approval', status: 'approved' });
+        await vi.waitFor(() => expect(Object.keys(session.__getAgentState().requests ?? {})).toHaveLength(1));
+        const [requestId, pendingRequest] = Object.entries(session.__getAgentState().requests ?? {})[0]!;
+        expect(pendingRequest).toMatchObject({
+          toolCallId: 'child', sidechainId: namesLaunch ? sidechainId : 'run-sidechain',
+        });
+        const respond = rpc.handlers.get('session.permission.respond');
+        if (!respond) throw new Error('Missing Session permission response route');
+        if (!pendingRequest.nativeChoices) throw new Error('Missing native approval choice');
+        await respond({
+          id: requestId,
+          nativeChoice: { requirementId: pendingRequest.nativeChoices.requirementId, choiceId: 'allow' },
+        });
         await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete' })));
         expect(events).toContainEqual(expect.objectContaining({ kind: 'tool-result', toolCallId: 'child', sidechainId }));
         expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', text: 'Parent completed' }));
       } finally {
-        permission.resolve({ requestId: 'approval', kind: 'approval', status: 'approved' });
+        await scope.dispose('test cleanup');
         subscription.dispose();
         await runtime.dispose();
       }
     } finally {
-      try { await context.dispose(); } finally { await host.dispose(); }
+      try { await context.dispose(); } finally { await host.dispose(); await session.close(); }
     }
   });
 });

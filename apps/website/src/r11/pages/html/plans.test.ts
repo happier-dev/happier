@@ -156,6 +156,23 @@ describe('/plans reads the Happier Cloud catalog', () => {
     ]);
   });
 
+  it.each([0, 900_001])('advertises only the available hosted analytics with zero Pro events and %s Team events', (pooled) => {
+    const analytics = {
+      ...CATALOG.analytics,
+      pro: { ...CATALOG.analytics.pro, eventsPerMonth: 0 },
+      team: { ...CATALOG.analytics.team, eventsPerMonthPooled: pooled },
+    };
+    const doc = page(plansPage.renderPlans(analytics));
+    const summary = [...doc.querySelectorAll('.run')].find((run) => run.textContent?.includes(PLANS_COPY.hostedProductAnalytics));
+    expect.soft(doc.querySelector('[data-plan-col="pro"] [data-fact="analytics"][data-extra] dd')?.textContent).toBe(PLANS_COPY.selfHost);
+    if (pooled) {
+      expect(summary?.textContent).toContain('900,001 pooled events');
+      expect(summary?.textContent).not.toContain('on Pro');
+    } else {
+      expect(summary).toBeUndefined();
+    }
+  });
+
   it('gives cloud computer hours to Pro and each Team seat only, and says the number may change', () => {
     const doc = page();
     const fact = (plan: string) => doc.querySelector(`[data-plan-col="${plan}"] [data-fact="cloudComputers"] dd`)?.textContent;
@@ -220,4 +237,12 @@ it('promises a logo on the finances page only once finances are published', () =
     expect(plans(false)).toContain('Your logo on the README and the supporters page.');
     expect(plans(false)).not.toContain('open finances page');
     expect(plans(true)).toContain('Your logo on the README, the supporters page and the open finances page.');
+});
+
+it('shows the English scenes on the English page only, and every plan and price on both', () => {
+    const sceneNames = (locale: 'en' | 'fr') => [...page(plansPage.renderPlans(cloudPlans.CATALOG.analytics, PLANS_COPY, locale)).querySelectorAll<HTMLElement>('[data-plans-scene]')].map((el) => el.dataset.plansScene);
+    expect(sceneNames('en')).toEqual(['beach', 'keep']);
+    expect(sceneNames('fr')).toEqual([]);
+    const prices = (locale: 'en' | 'fr') => page(plansPage.renderPlans(cloudPlans.CATALOG.analytics, PLANS_COPY, locale)).querySelectorAll('[data-price]').length;
+    expect(prices('en')).toBe(prices('fr'));
 });

@@ -151,6 +151,7 @@ async function renderRow(input: Readonly<{
     id: string;
     density: 'default' | 'minimal';
     secondaryLineMode: 'status' | 'path';
+    statusWords?: boolean;
 }>) {
     const { getSessionStatus } = await import('@/utils/sessions/sessionUtils');
     const session = createRowSession({ ...input.testCase.session,
@@ -174,6 +175,7 @@ async function renderRow(input: Readonly<{
         <SessionItem
             session={session}
             rowViewModel={rowViewModel}
+            statusWords={input.statusWords}
             compact={input.density === 'minimal'}
             compactMinimal={input.density === 'minimal'}
         />,
@@ -498,8 +500,14 @@ describe('SessionItem outer row accessible semantics', () => {
                     runtimeActivityState: 'active', runtimeActivityActiveCount: 1,
                     runtimeActivityObservedAt: NOW_MS, runtimeActivityRevision: 1,
                 }, hasUnreadMessages: true, spoken: null },
-                id, density, secondaryLineMode: 'status',
+                id, density, secondaryLineMode: 'status', statusWords: true,
             });
+            const word = screen.findByTestId(`session-list-status-word-${id}`)?.props.children;
+            if (mode === 'keepWorking') {
+                expect(typeof word).toBe('string');
+                expect(word).not.toBe('Unread');
+            }
+            else expect(word).toBe('Unread');
             const row = readOuterRow(screen, id);
             expect(String(row.props.accessibilityLabel)).toContain('Unread');
             expect(String(row.props.accessibilityLabel)).toMatch(/background/i);
@@ -508,6 +516,26 @@ describe('SessionItem outer row accessible semantics', () => {
             const suffix = 'trailing';
             expect(screen.findByTestId(`session-row-attention-indicator-spinner-${id}-${suffix}`)).toBeTruthy();
             expect(screen.findByTestId(`session-row-unread-indicator-${id}-${suffix}`)).toBeNull();
+            standardCleanup();
+        }
+    });
+
+    it('shows Unread in Working when status words are off and the person chose unread status', async () => {
+        for (const mode of ['keepWorking', 'keepWorkingUnread'] as const) {
+            rowPreferences.backgroundWorkAttentionMode = mode;
+            const id = `background-unread-default-${mode}`;
+            const { screen } = await renderRow({
+                testCase: { label: 'background unread', session: {
+                    latestTurnStatus: 'completed', latestTurnStatusObservedAt: NOW_MS,
+                    runtimeActivityState: 'active', runtimeActivityActiveCount: 1,
+                    runtimeActivityObservedAt: NOW_MS, runtimeActivityRevision: 1,
+                }, hasUnreadMessages: true, spoken: null },
+                id, density: 'default', secondaryLineMode: 'status',
+            });
+            const word = screen.findByTestId(`session-list-status-word-${id}`);
+            if (mode === 'keepWorking') expect(word).toBeNull();
+            else expect(word?.props.children).toBe(en.status.unread);
+            expect(readOuterRow(screen, id).props.accessibilityState.busy).toBe(true);
             standardCleanup();
         }
     });
@@ -809,6 +837,127 @@ describe('SessionItem outer row accessible semantics', () => {
         expect(idleScreen.findByTestId('session-list-status-word-row-trying-again-idle')?.props.children).not.toBe('Trying again');
         expect(String(readOuterRow(idleScreen, 'row-trying-again-idle').props.accessibilityLabel ?? '')).not.toContain('Trying again');
         standardCleanup();
+    });
+
+    it('reopens the OpenCode retry at its original time, counts down and returns to the ordinary status', async () => {
+        const { createOpenCodeRetryProgress } = await import('../../../../../../packages/plugins/opencode/src/agent/runtime/server/retryProgress');
+        const { createOpenCodeServerRuntimeState } = await import('../../../../../../packages/plugins/opencode/src/agent/runtime/server/state');
+        const { createSessionTurnLifecycle } = await import('../../../../../../packages/agent-session-host/src/sessionTurnLifecycle');
+        const { AgentSessionRuntimeEventSchema } = await import('@happier-dev/protocol/runtime/agentSessionV1');
+        const { StoredSessionSharedMetadataV1Schema } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1');
+        const { getSessionStatus } = await import('@/utils/sessions/sessionUtils');
+        const { observeServerTimestamp } = await import('@/sync/runtime/time');
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        vi.setSystemTime(NOW_MS + 300_000);
+        observeServerTimestamp(NOW_MS);
+        let stored = JSON.stringify({ v: 1 });
+        const lifecycle = createSessionTurnLifecycle({
+            session: { sessionId: 'retry-row' },
+            classifyTurnFailure: () => { throw new Error('Unexpected turn failure'); },
+            onTurnProgressChanged: ({ progress }) => {
+                stored = JSON.stringify(StoredSessionSharedMetadataV1Schema.parse({
+                    v: 1, ...(progress ? { sessionTurnProgressV1: progress } : {}),
+                }));
+            },
+        });
+        lifecycle.beginHandedOverTurn('turn-1');
+        const state = Object.assign(createOpenCodeServerRuntimeState(), {
+            turnInFlight: true, activeTurnId: 'turn-1', providerSessionId: 'native-session',
+        });
+        let sequence = 0;
+        const projector = createOpenCodeRetryProgress({
+            state, scope: { kind: 'session', sessionId: 'retry-row' },
+            publish: (event) => lifecycle.observeRuntimeEvent(AgentSessionRuntimeEventSchema.parse({ ...event, sequence: ++sequence })),
+        });
+        const open = async () => {
+            const display = projectSessionDisplayV1({
+                sharedMetadata: StoredSessionSharedMetadataV1Schema.parse(JSON.parse(stored)),
+                ownerMetadata: { v: 1 },
+            });
+            const session = createRowSession({ thinking: true, thinkingAt: NOW_MS }, 'retry-row');
+            const row = buildSessionListRenderableFromSession({ ...session, metadataLayoutVersion: 1, metadata: null, agentState: null },
+                undefined, undefined, undefined, display);
+            const screen = await renderScreen(<SessionItem session={row} statusWords rowViewModel={createSessionItemRowViewModel({
+                session: row, overrides: { sessionStatus: getSessionStatus(row, NOW_MS), secondaryLineMode: 'status' },
+            })} />);
+            return screen;
+        };
+        try {
+            projector.observeRetry({ type: 'retry', attempt: 1, next: NOW_MS + 45_000 });
+            const screen = await open();
+            // The row keeps the number and leaves the sentence to its accessible name, so the title keeps its room.
+            const word = (row: typeof screen) => row.getTextContent(row.findByTestId('session-list-status-word-retry-row')!);
+            expect(word(screen)).toBe('45 s');
+            expect(String(readOuterRow(screen, 'retry-row').props.accessibilityLabel)).toContain('Trying again');
+            await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+            expect(word(screen)).toBe('44 s');
+            standardCleanup();
+            const reopened = await open();
+            expect(word(reopened)).toBe('44 s');
+            await act(async () => { await vi.advanceTimersByTimeAsync(44_000); });
+            expect(word(reopened)).toBe('Trying again');
+            standardCleanup();
+            projector.observeRetry({ type: 'retry', attempt: 2, next: NOW_MS + 57_000 });
+            const second = await open();
+            expect(word(second)).toBe('12 s');
+            standardCleanup();
+            projector.observeRetry({ type: 'retry', attempt: 3 });
+            const untimed = await open();
+            expect(word(untimed)).toBe('Trying again');
+        } finally {
+            standardCleanup();
+            lifecycle.dispose();
+            observeServerTimestamp(Date.now());
+            vi.useRealTimers();
+        }
+    });
+
+    it('says Permission in one word on the row and keeps the sentence in the accessible name', async () => {
+        const id = 'permission-word';
+        const { screen } = await renderRow({
+            testCase: { label: 'permission', spoken: null, hasUnreadMessages: false, session: {
+                agentState: { controlledByUser: null, requests: { p1: { tool: 'Bash', kind: 'permission', arguments: {}, createdAt: NOW_MS } } },
+                pendingPermissionRequestCount: 1,
+            } as Partial<Session> },
+            id, density: 'minimal', secondaryLineMode: 'status', statusWords: true,
+        });
+        expect(screen.findByTestId(`session-list-status-word-${id}`)?.props.children).toBe(en.newSession.startAs.permission);
+        expect(String(readOuterRow(screen, id).props.accessibilityLabel)).toContain(en.status.permissionRequired);
+    });
+
+    it('says Needs you on the row of a blocked message and keeps the sentence in the accessible name', async () => {
+        const id = 'action-word';
+        const { screen } = await renderRow({
+            testCase: { label: 'action required', spoken: null, hasUnreadMessages: false, session: {
+                pendingCount: 1, pendingBlockedCount: 1,
+            } as Partial<Session> },
+            id, density: 'minimal', secondaryLineMode: 'status', statusWords: true,
+        });
+        expect(screen.findByTestId(`session-list-status-word-${id}`)?.props.children).toBe(en.inbox.needsYou);
+        expect(String(readOuterRow(screen, id).props.accessibilityLabel)).toContain(en.status.actionRequired);
+    });
+
+    it('says when a detached Session was last seen with the row age, and Offline where the age is hidden', async () => {
+        const { getSessionStatus } = await import('@/utils/sessions/sessionUtils');
+        const seenAt = NOW_MS - 10 * 3_600_000;
+        for (const hideAge of [false, true]) {
+            const id = `last-seen-${hideAge}`;
+            const session = createRowSession({ active: false, activeAt: seenAt, presence: seenAt, thinking: false }, id);
+            const sessionStatus = getSessionStatus(session, NOW_MS);
+            expect(sessionStatus.state).toBe('disconnected');
+            const screen = await renderScreen(<SessionItem session={session} statusWords compact compactMinimal
+                rowLayout={hideAge ? { ...resolveSessionRowLayout({ preset: 'calm' }), statusForm: 'hideAge' } : undefined}
+                rowViewModel={createSessionItemRowViewModel({ session, overrides: { sessionStatus, activityAt: seenAt } })} />);
+            const text = screen.getTextContent();
+            expect(text).not.toContain('Last seen');
+            if (hideAge) expect(text).toContain('Offline');
+            else {
+                expect(text).toContain('10h');
+                expect(text).not.toContain('Offline');
+            }
+            expect(String(readOuterRow(screen, id).props.accessibilityLabel)).toContain('Last seen');
+            standardCleanup();
+        }
     });
 
     it('hides a settled (stale) goal on the Session row while displaying an active goal', async () => {

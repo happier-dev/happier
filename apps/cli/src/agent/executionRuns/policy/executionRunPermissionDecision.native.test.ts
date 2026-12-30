@@ -8,7 +8,8 @@ import { requestNativePermissionDecision } from '@/session/services/pluginSessio
 import { createDeferred } from '@/testkit/async/deferred';
 import { NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE } from '@happier-dev/protocol/sessions/permissions/v1';
 import { createRunScopedExecutionPermissionHandler, buildRunScopedExecutionPermissionRequestId } from './runScopedExecutionPermissionHandler';
-import { createExecutionRunPermissionHandler } from './executionRunPermissionDecision';
+import { createExecutionRunPermissionHandler, resolveExecutionRunInputAuthority } from './executionRunPermissionDecision';
+import { resolveExecutionRunPermissionInteractionMode } from './executionRunPermissionInteractionPolicy';
 
 const nativeChoices: NativePermissionChoicesV1 = { source: 'native-fixture', requirementId: 'requirement-current', choices: [
   { id: 'one-native-choice', label: 'Native once', decision: 'approved', scope: 'once',
@@ -28,18 +29,55 @@ it('applies the Happier Action owner decision through the exact native offer wit
   expect(f.handler.getImmediateDecision('shell', 'Bash', { command: 'touch marker' }, context)?.decision).not.toBe('approved');
 });
 
-function fixture(permissionMode = 'default', allowedTools?: string[]) {
+function fixture(permissionMode = 'default', allowedTools?: string[], hasPersonRequestStore = true) {
   let state: AgentState = {};
   const store = new AgentStateRequestStore({ logPrefix: '[Run native permission test]', target: {
     scopeId: 'detached-run-native', readState: () => state,
     updateState: async update => { state = update(state); },
   } });
   const handler = createExecutionRunPermissionHandler({ backendId: 'fixture-agent', permissionMode, allowedTools,
-    getPermissionRequestStore: () => store,
+    getPermissionRequestStore: () => hasPersonRequestStore ? store : null,
     publishPendingRequest: async request => { await store.publishRequestAndWait(request); },
   });
   return { handler, store, state: () => state };
 }
+
+it.each([true, false])('uses the person request store when a Run starts its own turn (available: %s)', async available => {
+  const f = fixture('default', undefined, available);
+  const authority = resolveExecutionRunInputAuthority({ permissionMode: 'default' });
+  if (!authority.ok) throw new Error(authority.error);
+  const scope = { runId: 'own-turn-run', controllerOccurrenceId: 'own-turn-occurrence' };
+  const run = createRunScopedExecutionPermissionHandler({
+    ...scope, parentSessionId: null, handler: f.handler,
+    readOwnTurnWorkAuthority: turnId => turnId === 'own-turn' ? authority.causalPermissionAuthority : undefined,
+    readInteractionMode: requestKind => resolveExecutionRunPermissionInteractionMode({
+      intent: 'delegate', runClass: 'long_lived', ioMode: 'request_response', retentionPolicy: 'resumable',
+      permissionMode: 'default', requestKind, interactionTargetAvailable: available,
+      backendCapabilities: { canRespondToPermission: true, canSurfaceParentSessionPrompt: true },
+    }),
+  });
+  const pending = run.handler.handleToolCall('native-request', 'Bash', { command: 'touch marker' }, {
+    turnId: 'own-turn', source: NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE, nativeChoices,
+    requireExplicitApproval: 'provider',
+  });
+  try {
+    if (!available) {
+      await expect(pending).resolves.toMatchObject({ decision: 'denied', reasonCode: 'execution_run_interaction_unavailable' });
+      expect(f.state().requests).toBeUndefined();
+      return;
+    }
+    const requestId = buildRunScopedExecutionPermissionRequestId({ ...scope, providerRequestId: 'native-request' });
+    const offered = vi.waitFor(() => expect(f.state().requests?.[requestId]).toMatchObject({ nativeChoices }));
+    expect(await Promise.race([offered.then(() => 'offered'), pending.then(result => result.decision)])).toBe('offered');
+    const answer = { decision: 'approved' as const,
+      nativeChoice: { requirementId: nativeChoices.requirementId, choiceId: nativeChoices.choices[0]!.id } };
+    expect(await run.respondToPermissionRequest('native-request', answer)).toEqual(answer);
+    await expect(pending).resolves.toEqual(answer);
+  } finally {
+    await run.dispose('test cleanup');
+    await pending;
+  }
+});
 
 it.each(['permissions', 'interactions'] as const)('waits for provider-required approval through Run %s', async surface => {
   const f = fixture('read-only');
@@ -283,7 +321,7 @@ it.each(['yolo', 'safe-yolo'])('uses the offered native choice when %s automatic
 });
 
 it.each([['Bash', { command: 'git push' }], ['think', {}]] as const)(
-  'approves %s once in a full-auto Run that lists it, whether or not the Agent also offers a lasting choice', (tool, input) => {
+  'approves a listed %s once in Default and full-auto Runs', (tool, input) => {
   const once = { decision: 'approved',
     nativeChoice: { requirementId: nativeChoices.requirementId, choiceId: 'one-native-choice' } };
   const lasting: NativePermissionChoicesV1 = { ...nativeChoices, choices: [...nativeChoices.choices,
@@ -293,7 +331,8 @@ it.each([['Bash', { command: 'git push' }], ['think', {}]] as const)(
     .getImmediateDecision('listed', tool, input, { nativeChoices: offered });
   expect(decide('yolo', nativeChoices)).toEqual(once);
   expect(decide('yolo', lasting)).toEqual(once);
-  expect(decide('default', nativeChoices)).toBeNull();
+  expect(decide('default', nativeChoices)).toEqual(once);
+  expect(decide('default', lasting)).toEqual(once);
 });
 
 it.each([

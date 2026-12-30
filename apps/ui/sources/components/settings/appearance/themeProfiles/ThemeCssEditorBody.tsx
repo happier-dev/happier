@@ -37,7 +37,7 @@ export type ThemeCssEditorBodyProps = Readonly<{
    */
   surfaces?: readonly ThemeSurfaceReferenceEntry[];
   /** Appends a selector for a surface to the field. */
-  onInsertSelector?: (surface: SurfaceId) => void;
+  onInsertSelector?: (surface: SurfaceId, selector?: string) => void;
   /** `ItemGroup` turns the line off where the editor ends its section. */
   showDivider?: boolean;
   /** The code field's id; the coverage line, "Which N?" and its list derive theirs from it. */

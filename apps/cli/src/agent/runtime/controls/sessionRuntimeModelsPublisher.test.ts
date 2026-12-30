@@ -109,6 +109,30 @@ function sessionRunnerRuntime(
 }
 
 describe('createSessionRuntimeModelsPublisher', () => {
+  it('goes on after the shared model name could not be written', async () => {
+    const source = createSource();
+    const written: string[] = [];
+    let refused = true;
+    const publisher = createSessionRuntimeModelsPublisher({
+      agentId: 'opencode',
+      session: createSession(createTestMetadata()),
+      source,
+      publishSharedModelPresentation: async modelId => {
+        if (refused) throw Object.assign(new Error('forbidden'), { status: 403, code: 'forbidden' });
+        written.push(modelId);
+      },
+    });
+
+    source.publish({ models: null, currentModelId: 'first' });
+    await publisher.flush();
+    refused = false;
+    source.publish({ models: null, currentModelId: 'second' });
+    await publisher.flush();
+    await publisher.stopAndDrain();
+
+    expect(written).toEqual(['second']);
+  });
+
   it('publishes the Provider-bound Pi state effort over the catalog default', async () => {
     const connectionId = ProviderConnectionIdSchema.parse('pc_pi_effort');
     const model = { id: 'vendor/reasoner', name: 'Reasoner', modelOptions: [{
@@ -165,15 +189,22 @@ describe('createSessionRuntimeModelsPublisher', () => {
       expect(session.getMetadataSnapshot().sessionModelsV1?.activeSelectionV1).toBeUndefined();
     } finally { publisher.dispose(); binding.dispose(); publications.dispose(); }
   });
-  it.each([false, true])('publishes observed bound OpenCode effort through private catalog telemetry (retained row: %s)', async (hasRetainedRow) => {
-    const connectionId = ProviderConnectionIdSchema.parse('pc_opencode_effort');
+  it.each([
+    { hasRetainedRow: false, agentId: 'opencode', observed: 'low', expected: 'low', offChoice: 'none' },
+    { hasRetainedRow: true, agentId: 'opencode', observed: 'low', expected: 'low', offChoice: 'none' },
+    { hasRetainedRow: false, agentId: 'pi', observed: 'off', expected: 'none', offChoice: 'none' },
+    { hasRetainedRow: true, agentId: 'pi', observed: 'off', expected: 'off', offChoice: 'off' },
+  ])('publishes $agentId effort $observed as $expected (retained row: $hasRetainedRow)', async ({
+    hasRetainedRow, agentId, observed, expected, offChoice,
+  }) => {
+    const connectionId = ProviderConnectionIdSchema.parse('pc_bound_effort');
     const model = { id: 'vendor/reasoner', name: 'Reasoner', modelOptions: [{
       id: 'reasoning_effort', name: 'Effort', type: 'select', currentValue: 'high',
-      options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }],
+      options: [{ value: offChoice, name: 'Off' }, { value: 'low', name: 'Low' }, { value: 'high', name: 'High' }],
     }] };
     const unrelated = { id: 'vendor/unverified', name: 'Unverified' };
     const session = createSession(applySessionProviderBindingMetadataV1(createTestMetadata({
-      ...(hasRetainedRow ? { sessionModelsV1: { v: 1, agentId: 'opencode', updatedAt: 1,
+      ...(hasRetainedRow ? { sessionModelsV1: { v: 1, agentId, updatedAt: 1,
         currentModelId: model.id, availableModels: [model, unrelated] } } : {}),
     }), {
       v: 1, connectionId, contributionKey: null, connectionRevision: 1, model,
@@ -183,20 +214,20 @@ describe('createSessionRuntimeModelsPublisher', () => {
         connectionRole: 'named', connectionDisplayNameMode: 'custom' },
     }));
     const source = createSource();
-    const publications = createNativeAgentSessionPublications({ agentId: 'opencode', session: null,
+    const publications = createNativeAgentSessionPublications({ agentId, session: null,
       signal: new AbortController().signal, isCurrent: () => true, supportsInFlightSteer: false });
     const binding = publications.services.models.bind(source);
-    const publisher = createSessionRuntimeModelsPublisher({ agentId: 'opencode',
+    const publisher = createSessionRuntimeModelsPublisher({ agentId,
       session, source: publications.modelsSource });
     try {
       source.publish({ currentModelId: model.id, observedAt: 0, catalogConfidence: 'account_unverified',
         models: [{ id: model.id, name: model.name }, unrelated],
-        currentReasoningEffort: { providerConnectionId: connectionId, modelId: model.id, value: 'low' } });
+        currentReasoningEffort: { providerConnectionId: connectionId, modelId: model.id, value: observed } });
       await publisher.flush();
       const metadata = session.getMetadataSnapshot();
-      expect(projectSessionObservedControlsV1(metadata)?.model).toEqual({ id: model.id, reasoningEffort: 'low' });
+      expect(projectSessionObservedControlsV1(metadata)?.model).toEqual({ id: model.id, reasoningEffort: expected });
       expect(metadata.sessionModelsV1).toMatchObject({
-        currentModel: { id: model.id, modelOptions: [{ id: 'reasoning_effort', currentValue: 'low' }] },
+        currentModel: { id: model.id, modelOptions: [{ id: 'reasoning_effort', currentValue: expected }] },
         availableModels: [],
       });
       expect(readSessionProviderBindingMetadataV1(metadata)?.model?.modelOptions?.[0]?.currentValue).toBe('high');

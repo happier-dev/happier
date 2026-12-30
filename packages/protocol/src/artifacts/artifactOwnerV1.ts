@@ -10,7 +10,7 @@ import { z } from '../zodRuntimePolicy.js';
 export { ProjectSourceOwnerV1Schema as ArtifactOwnerV1Schema } from '../projects/sources/projectSourceIdentityV1.js';
 export type { ProjectSourceOwnerV1 as ArtifactOwnerV1 } from '../projects/sources/projectSourceIdentityV1.js';
 
-export const ARTIFACT_KEY_HANDOFF_REQUIRED_V1 = 'artifact_key_handoff_required';
+export const ARTIFACT_KEY_HANDOFF_REQUIRED_V1 = 'artifact_key_handoff_required' as const;
 
 /** References to encrypted Team items about to lose their last managing keyholder, without their contents. */
 export const TeamArtifactCustodyLossV1Schema = lazyZodSchema(() => z.strictObject({

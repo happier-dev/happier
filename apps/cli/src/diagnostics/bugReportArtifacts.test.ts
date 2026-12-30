@@ -52,6 +52,7 @@ vi.mock('@/configuration', () => ({
     activeServerId: 'cloud',
     serverUrl: 'https://api.happier.dev',
     apiServerUrl: 'https://api.happier.dev',
+    readHomeClientCertificateForUrl: () => undefined,
     organizationPolicy: { status: 'absent' },
     publicServerUrl: 'https://api.happier.dev',
     webappUrl: 'https://app.happier.dev',

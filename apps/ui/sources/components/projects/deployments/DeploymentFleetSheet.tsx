@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { useRouter } from 'expo-router';
-import { buildDeploymentFleetWorkflowDefinition, canRemoveDeploymentFleetMemberV1, type DeploymentDomainReadItemV1, type DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
+import { buildDeploymentFleetWorkflowDefinition, canRemoveDeploymentFleetMemberV1, selectDeploymentEnvironmentIngressV1, type DeploymentDomainReadItemV1, type DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
 import type { DeploymentReceiptDetailV1, DeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/contracts/v1';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SessionMachineField } from '@/components/sessions/new/placement/SessionPlacementChips';
@@ -40,8 +40,9 @@ export function DeploymentFleetSheet(props: DeploymentFleetSheetInput & CustomMo
     const router = useRouter();
     const machines = useMachineListForServer(lifetime.scope.serverId) ?? [];
     const workflow = useDeploymentWorkflow(lifetime, detail.environment.projectSourceId, `deployment-fleet:${detail.environment.id}`);
-    const [ingress, setIngress] = React.useState<DeploymentIngressV1 | undefined>(() => detail.content?.ingress
-        ?? (props.receipt?.content.platform === undefined ? props.receipt?.content.ingress : undefined));
+    const [ingress, setIngress] = React.useState<DeploymentIngressV1 | undefined>(() => selectDeploymentEnvironmentIngressV1(
+        detail.environment, detail.content?.ingress
+            ?? (props.receipt?.content.platform === undefined ? props.receipt?.content.ingress : undefined)));
     const [destinationId, setDestinationId] = React.useState<string | null>(null);
     const [change, setChange] = React.useState<{ kind: 'add' } | { kind: 'remove'; machineId: string }>({ kind: 'add' });
     const [starting, setStarting] = React.useState(false);

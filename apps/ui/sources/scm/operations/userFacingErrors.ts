@@ -1,13 +1,49 @@
 import type { ScmOperationErrorCode } from '@happier-dev/protocol/scm';
-import { classifyScmOperationErrorCode, mapGitScmErrorCode, SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm';
+import { classifyScmOperationErrorCode, mapGitScmErrorCode, readGitScmSshFailure, SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm';
+import { parseScmRemoteUrl } from '@happier-dev/plugin-sdk/scm';
+import { buildSshTarget } from '@happier-dev/protocol/ssh/sshTarget';
 import { t } from '@/text';
 import { describeActionExecutionPrerequisite } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+
+export function describeScmSshFailure(reason: string | undefined, remoteUrl?: string | null): Readonly<{
+    title?: string;
+    description: string;
+}> | undefined {
+    if (reason === 'native_ssh_key_authentication_failed') {
+        return { description: t('errors.scmSshKeyRejected') };
+    }
+    if (reason !== 'ssh_host_key_changed' && reason !== 'ssh_host_key_unverified') return undefined;
+
+    const parsed = remoteUrl ? parseScmRemoteUrl(remoteUrl) : null;
+    const remote = parsed && (parsed.syntax === 'scp' || parsed.protocol === 'ssh:') ? parsed : null;
+    const host = remote?.host;
+    if (reason === 'ssh_host_key_changed') {
+        return {
+            title: host ? t('errors.scmSshHostChangedNamed', { host }) : t('errors.scmSshHostChanged'),
+            description: t('errors.scmSshHostChangedHint'),
+        };
+    }
+
+    const port = remote?.syntax === 'url' ? remote.port : null;
+    const username = remote?.username ?? '';
+    // Show a copyable command only when the target can be passed as a literal shell argument.
+    const hostArgument = host?.replace(/^\[([a-f0-9:]+)\]$/iu, '$1');
+    const command = hostArgument && /^[a-z0-9_:][a-z0-9_.:-]*$/iu.test(hostArgument)
+        && (!username || /^[a-z0-9_][a-z0-9_.-]*$/iu.test(username))
+        ? `ssh -T ${port && port !== 22 ? `-p ${port} ` : ''}${buildSshTarget({ username, host: hostArgument })}`
+        : null;
+    return {
+        title: host ? t('errors.scmSshHostUnknownNamed', { host }) : t('errors.scmSshHostUnknown'),
+        description: command ? t('errors.scmSshHostUnknownCommand', { command }) : t('errors.scmSshHostUnknownHint'),
+    };
+}
 
 export function getScmUserFacingError(input: {
     errorCode?: ScmOperationErrorCode;
     actionErrorCode?: string;
     error?: string;
     fallback: string;
+    remoteUrl?: string | null;
     /**
      * What the operation carried, when its copy differs: a sent message names the conversation to check; a pull
      * request read that finds nothing names the pull request, not a remote.
@@ -18,6 +54,11 @@ export function getScmUserFacingError(input: {
     if (prerequisite) return prerequisite.message;
     const rawError = input.error?.toLowerCase() ?? '';
     const rawFallback = input.fallback.toLowerCase();
+    if (input.remoteUrl !== undefined && (input.errorCode === SCM_OPERATION_ERROR_CODES.COMMAND_FAILED
+        || input.errorCode === SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED)) {
+        const ssh = describeScmSshFailure(readGitScmSshFailure(input.error ?? ''), input.remoteUrl);
+        if (ssh) return ssh.title ? `${ssh.title} ${ssh.description}` : ssh.description;
+    }
     switch (input.errorCode) {
         case SCM_OPERATION_ERROR_CODES.ROOT_NOT_FOUND:
             return t('errors.workspaceFolderMissing');

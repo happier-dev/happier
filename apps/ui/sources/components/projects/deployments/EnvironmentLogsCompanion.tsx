@@ -131,6 +131,12 @@ export function EnvironmentLogsCompanion(
             fileStem={`deploy-${value.deployment.id}`}
           />
         </ItemList>
+      ) : value ? (
+        <SurfaceStateCard
+          testID="environment-logs.removed"
+          kind="empty"
+          title={t('projects.deployments.receipt.detailsRemoved')}
+        />
       ) : props.deploymentId ? (
         receipt.snapshot.status === 'unavailable' ? (
           <SurfaceStateCard

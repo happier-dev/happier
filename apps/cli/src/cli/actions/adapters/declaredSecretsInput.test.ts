@@ -2,6 +2,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/action
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { Readable } from 'node:stream';
+import { formatPluginWebhookEndpointIdV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { handleActionsCommand } from '@/cli/commands/actions';
 import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
@@ -111,6 +112,87 @@ describe('declared Action secret CLI input', () => {
       expect(observed).toEqual([{ ...ordinary, password: 'administrator-password' }]);
       expect(output.json()).toMatchObject({ ok: false, error: { code: 'native_test_refusal' } });
       expect(output.logs.join('\n')).not.toContain('administrator-password');
+    } finally { output.restore(); }
+  });
+
+  const webhookEndpointId = formatPluginWebhookEndpointIdV1(new Uint8Array(16));
+
+  it.each(['configure', 'rotate'] as const)('reads a webhook credential from stdin for %s and keeps it out of Action observations', async (operation) => {
+    const secret = 'fixture-provider-credential';
+    const actionId = `plugin.webhook.endpoint.credential.${operation}`;
+    const input = { webhookEndpointId, expectedRevision: 1 };
+    const seen: unknown[] = [];
+    const observations: unknown[] = [];
+    const intercepted: unknown[] = [];
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [actionId]: ['cli'] } }),
+      pluginWebhookAction: async ({ input }) => {
+        seen.push(input);
+        return {
+          kind: operation === 'configure' ? 'configured' : 'rotated',
+          webhookEndpointId, revision: 2, credentialVersionId: 'current',
+          ...(operation === 'rotate' ? { previousCredentialVersionId: 'previous', previousAcceptUntilMs: 200 } : {}),
+        };
+      },
+      interceptActionExecution: async execution => {
+        intercepted.push(execution.input);
+        return { status: 'unchanged' };
+      },
+      observeActionExecution: observation => { observations.push(observation.input); },
+    });
+    const stdin = Readable.from([Buffer.from(secret + '\n')]);
+    Object.defineProperty(stdin, 'isTTY', { value: false });
+    vi.spyOn(process, 'stdin', 'get').mockReturnValue(stdin as typeof process.stdin);
+    const deps = { readCredentialsFn: async () => ({ token: 'token', encryption: null, credentialProvenance: 'stored_session' as const }),
+      createExecutorFn: () => ({ ...executor, resolveSessionTarget: async () => { throw new Error('Unexpected Session lookup'); } }) };
+    const output = captureConsoleJsonOutput();
+    try {
+      await handleActionsCommand(['invoke', actionId, '--webhook-endpoint-id', input.webhookEndpointId,
+        '--expected-revision', String(input.expectedRevision), '--read-provider-signing-secret', '--json'], deps);
+      expect(output.json()).toMatchObject({ ok: true });
+      expect(seen).toEqual([{ ...input, providerSigningSecret: secret }]);
+      expect(observations).toContainEqual(input);
+      expect(intercepted).toEqual([]);
+      expect(JSON.stringify(observations)).not.toContain(secret);
+      expect(output.logs.join('\n')).not.toContain(secret);
+    } finally { output.restore(); }
+  });
+
+  it('only returns a generated webhook credential to the live caller', async () => {
+    const actionId = 'plugin.webhook.endpoint.credential.configure';
+    const generated = 'generated-webhook-credential';
+    const observed: unknown[] = [];
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [actionId]: ['cli'] } }),
+      pluginWebhookAction: async () => ({ kind: 'configured', webhookEndpointId, revision: 2,
+        credentialVersionId: 'current', oneTimeGeneratedSecret: generated }),
+      observeActionExecution: observation => { observed.push(observation.result); },
+    });
+    const output = captureConsoleJsonOutput();
+    try {
+      await handleActionsCommand(['invoke', actionId, '--webhook-endpoint-id', webhookEndpointId, '--expected-revision', '1', '--json'], {
+        readCredentialsFn: async () => ({ token: 'token', encryption: null, credentialProvenance: 'stored_session' as const }),
+        createExecutorFn: () => ({ ...executor, resolveSessionTarget: async () => { throw new Error('Unexpected Session lookup'); } }),
+      });
+      expect(output.json()).toMatchObject({ ok: true, data: { oneTimeGeneratedSecret: generated } });
+      expect(observed).toContainEqual(expect.objectContaining({ ok: true,
+        result: { kind: 'configured', webhookEndpointId, revision: 2, credentialVersionId: 'current' } }));
+      expect(JSON.stringify(observed)).not.toContain(generated);
+    } finally { output.restore(); }
+  });
+
+  it.each(['configure', 'rotate'] as const)('rejects a webhook credential on argv for %s before sign-in', async (operation) => {
+    const output = captureConsoleJsonOutput();
+    const credential = 'provider-credential-in-arguments';
+    const readCredentialsFn = vi.fn(async () => null);
+    try {
+      await handleActionsCommand(['invoke', `plugin.webhook.endpoint.credential.${operation}`, '--webhook-endpoint-id', webhookEndpointId,
+        '--expected-revision', '1', '--provider-signing-secret', credential, '--json'], { readCredentialsFn });
+      expect(readCredentialsFn).not.toHaveBeenCalled();
+      expect(output.json()).toMatchObject({ ok: false });
+      expect(output.logs.join('\n')).not.toContain(credential);
     } finally { output.restore(); }
   });
 

@@ -138,6 +138,8 @@ export type ExecutionRunHostRunScopeBinding = Readonly<{
 }>;
 
 export type NativeAgentSessionInteractionHostBinding = Readonly<{
+    readRetainedCrewRunStarts?: (signal?: AbortSignal) => Promise<
+      import('@happier-dev/protocol/sessions/crews/crewRowStartAvailabilityV1').RetainedCrewRunStartsV1 | null | undefined>;
     /** Exact currently admitted native turn, independent of stored metadata. */
     readCurrentTurnId?: () => string | null | undefined;
     readAppliedChildSelection?: import('@/agent/runtime/bridges/executionRun/runtime/openInputs').ExecutionRunAppliedParentSelectionReader;
@@ -149,7 +151,10 @@ export type NativeAgentSessionInteractionHostBinding = Readonly<{
         | 'updateAgentState'
         | 'enqueueAgentMessageCommitted'
     > & Partial<Pick<ApiSessionClient,
+        | 'getProjectKey'
         | 'getServerBinding'
+        | 'getProjectKey'
+        | 'readCurrentManagedDefaults'
         | 'publishUsageObservation'
         | 'hasOwnerMetadataAuthority'
         | 'publishRunHelperActivity'
@@ -188,6 +193,7 @@ export type NativeAgentSessionInteractionHostBinding = Readonly<{
     /** Exact owning Session's current-generation Composer contribution resolvers. */
     resolveComposerReference?: StructuredInputComposerReferenceResolver['resolve'];
     resolveComposerAttachmentForDispatch?: ComposerAttachmentDispatchResolver;
+    resolveSessionAttachment?: Parameters<typeof import('@/session/attachments/projectRawIngressSessionAttachmentsV1').projectRawIngressSessionAttachmentsV1>[0]['resolveSessionAttachment'];
     /** Parent hidden Voice Session's Account-Follow context seam. */
     prepareAccountVoiceFollowContext?: (input: Readonly<{
         executionRunId: string;
@@ -240,11 +246,16 @@ export type BackendExecutionSurfaces = Readonly<{
 /** Captured admitted requester and original operation; never authored Run input. */
 type ExecutionRunProjectLaunchPorts = Omit<Parameters<typeof import('@/daemon/agentRuntime/runnerAgentProjectLaunch').createRunnerAgentProjectLaunchInvocation>[0], 'cwd' | 'signal' | 'sessionId'>;
 export type ExecutionRunProjectLaunchContext = ExecutionRunProjectLaunchPorts & Readonly<{
+    materializeMemberRunConnectedServices?: import('@/daemon/connectedServices/runs/executionRunMaterialization').MaterializeMemberRunConnectedServices;
     /** Binds an admitted detached request to the native Run occurrence. */
     forRunLifetime?: (signal: AbortSignal) => ExecutionRunProjectLaunchPorts;
 }>;
 
 export type CreateCliExecutionRunBackendParams = Readonly<{
+    /** Names whose admitted launch values take precedence over Project secrets. */
+    admittedSecretEnvironmentNames?: readonly string[];
+    /** The Run owner's admitted Preset values for Agent CLI selection. */
+    presetAgentCliEnvironment?: Readonly<Record<string, string>>;
     functionTools?: AgentSessionOpenRequest['functionTools'];
     nativeProcessOwner?: ReturnType<typeof import('@/plugins/runtime/invocation/services/exec').createNativeProcessCustodyForHost>;
     /** Host-only actual transport publication; never an Agent SDK request field. */
@@ -297,6 +308,8 @@ export type CreateCliExecutionRunBackendParams = Readonly<{
     permissionMode: string;
     workspaceWrites?: 'allow' | 'deny';
     nativeSandbox?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionConfigurationSnapshot['nativeSandbox'];
+    /** The installed Account represented by unnamed owner input. Host-only. */
+    runtimeAccountId?: string;
     /** Host-only active-turn authority; never a public backend request field. */
     causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
     reviewVerification?: import('@happier-dev/protocol/reviews/reviewRoundBindingV1').ReviewVerificationScopeV1;
@@ -322,7 +335,7 @@ export type CreateCliExecutionRunBackendParams = Readonly<{
     /** Shared daemon recovery, bound to this Run's current materialization. */
     prepareRuntimeFailureRecovery?: (input: Readonly<{
         diagnostic: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>['diagnostic'];
-        providerSessionId: string;
+        providerSessionId: string | null;
         interruptedOriginId: string;
         signal: AbortSignal;
         onRecoveryWaiting?: (recovery: import('@happier-dev/protocol').SessionUsageLimitRecoveryV1) => void;

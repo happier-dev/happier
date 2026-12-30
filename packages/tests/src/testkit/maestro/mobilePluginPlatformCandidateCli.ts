@@ -440,7 +440,7 @@ async function buildNativeFixture(
     cliEntrypoint,
     cwd: fixtureRoot,
     env,
-    args: ['plugins', 'author', 'build', fixtureRoot, '--json'],
+    args: ['plugins', 'dev', 'build', fixtureRoot, '--json'],
   });
   await execFileAsync(
     process.execPath,
@@ -575,7 +575,7 @@ async function authorAndPackPackedTargetedFixture(input: Readonly<{
     env: input.env,
     args: [
       'plugins',
-      'author',
+      'dev',
       'install',
       input.projectRoot,
       '--sdk-registry',
@@ -588,7 +588,7 @@ async function authorAndPackPackedTargetedFixture(input: Readonly<{
       cliEntrypoint: input.cliEntrypoint,
       cwd: input.cwd,
       env: input.env,
-      args: ['plugins', 'author', operation, input.projectRoot, '--json'],
+      args: ['plugins', 'dev', operation, input.projectRoot, '--json'],
     });
   }
   await runCandidateCli({
@@ -953,7 +953,7 @@ async function main(): Promise<void> {
       cliEntrypoint: prepared.cliEntrypoint,
       cwd: workRoot,
       env: preAuthEnv,
-      args: ['plugins', 'author', 'install', fixtureRoot, '--json'],
+      args: ['plugins', 'dev', 'install', fixtureRoot, '--json'],
     });
     const v1NativeArtifacts = await buildNativeFixture(
       fixtureRoot,

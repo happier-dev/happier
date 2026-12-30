@@ -28,6 +28,7 @@ import {
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
+import { readForeignMachineRole } from '@/sync/domains/machines/canManageMachine';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { useMachineActivity } from '@/hooks/machine/useMachineActivity';
 
@@ -40,6 +41,7 @@ import {
     resolveSessionFollowPickerPresentation,
 } from './sessionFollowPickerPresentation';
 import {
+    canRetrySessionFollowSourceKeyPreparation,
     refineSessionFollowSourceStateWithPreparationReason,
     sessionFollowSourceRuntimeStateLabel,
 } from './sessionFollowSourcePresentation';
@@ -80,11 +82,13 @@ export const SessionFollowDestinationPickerModal = React.memo(function SessionFo
     const title = choosingDestination
         ? t('session.follow.sources.chooseDestinationTitle')
         : t('session.follow.sources.chooseSourceTitle');
+    const sharingExplanation = t('session.follow.sources.guestComputerDisclosure');
     useModalCardChrome(props.setChrome, React.useMemo(() => ({
         kind: 'card' as const,
         title,
+        subtitle: sharingExplanation,
         dimensions: { width: HAPPIER_PAGE_METRICS.dialogWidthPx.wide, maxHeightRatio: 0.9, size: 'lg' as const },
-    }), [title]));
+    }), [sharingExplanation, title]));
 
     const queryHomes = React.useMemo(() => [{
         serverId: fixedAddress.serverId,
@@ -165,15 +169,17 @@ export const SessionFollowDestinationPickerModal = React.memo(function SessionFo
     const destinationMachineId = destinationForPreparation
         ? resolveSessionMachineId(destinationForPreparation.metadata)
         : null;
+    const destinationMachine = useServerScopedMachine(fixedAddress.serverId, destinationMachineId ?? '');
+    const guestDestination = readForeignMachineRole(destinationMachine, binding?.accountId) !== undefined;
+    const guestInstallationId = guestDestination ? destinationMachine?.installationId : null;
     const preparationRequestRef = React.useRef<AbortController | null>(null);
     React.useEffect(() => () => {
         preparationRequestRef.current?.abort();
         preparationRequestRef.current = null;
         setPreparation(current => current === 'preparing' ? 'queued' : current);
-    }, [fixedAddress.serverId, fixedAddress.sessionId, destinationMachineId]);
-    const destinationMachine = useServerScopedMachine(fixedAddress.serverId, destinationMachineId ?? '');
-    const destinationMachinePresence = useMachinePresenceSummary(fixedAddress.serverId, destinationMachineId);
-    const preparationNeedsActivity = committedRelation !== null && (preparation === null
+    }, [fixedAddress.serverId, fixedAddress.sessionId, destinationMachineId, guestInstallationId]);
+    const destinationMachinePresence = useMachinePresenceSummary(fixedAddress.serverId, guestDestination ? null : destinationMachineId);
+    const preparationNeedsActivity = !guestDestination && committedRelation !== null && (preparation === null
         || typeof preparation === 'string' || preparation.kind === 'waiting');
     // A heartbeat is readiness evidence only for an unsettled key recovery.
     // Keep the same subscription while preparing so completion cannot itself
@@ -181,11 +187,13 @@ export const SessionFollowDestinationPickerModal = React.memo(function SessionFo
     const destinationActivity = useMachineActivity(preparationNeedsActivity ? destinationMachine : null);
     const retryReadinessSignature = committedRelation ? [
         online ? 'online' : 'offline',
-        destinationMachinePresence.reachability,
         destinationMachineId ?? '',
-        destinationMachine?.active === true ? 'active' : 'inactive',
-        String(destinationActivity?.activeAt ?? ''),
-        String(destinationMachine?.operationProtocolCapabilitiesRevision ?? ''),
+        ...(guestDestination ? [guestInstallationId ?? ''] : [
+            destinationMachinePresence.reachability,
+            destinationMachine?.active === true ? 'active' : 'inactive',
+            String(destinationActivity?.activeAt ?? ''),
+            String(destinationMachine?.operationProtocolCapabilitiesRevision ?? ''),
+        ]),
     ].join('\u0000') : '';
     const retryReadinessSignatureRef = React.useRef(retryReadinessSignature);
     retryReadinessSignatureRef.current = retryReadinessSignature;
@@ -214,12 +222,15 @@ export const SessionFollowDestinationPickerModal = React.memo(function SessionFo
     const rows = React.useMemo(() => projectSessionSelectionRows(destinations)
         .map(row => ({ ...row, id: row.address.sessionId })), [destinations]);
 
-    const prepareCommittedRelation = React.useCallback(async (relation: NonNullable<typeof committedRelation>) => {
+    const prepareCommittedRelation = React.useCallback(async (relation: NonNullable<typeof committedRelation>, intent?: 'retry') => {
         preparationRequestRef.current?.abort();
         const controller = new AbortController();
         preparationRequestRef.current = controller;
         setPreparation('preparing');
-        const result = await prepareSessionFollowSourceKey({ serverId: fixedAddress.serverId, ...relation, signal: controller.signal })
+        const result = await prepareSessionFollowSourceKey({
+            serverId: fixedAddress.serverId, ...relation, signal: controller.signal,
+            ...(intent ? { intent } : {}),
+        })
             .catch(() => ({ kind: 'waiting', reason: 'runner_unreachable' } as const));
         if (controller.signal.aborted || preparationRequestRef.current !== controller) return;
         preparationRequestRef.current = null;
@@ -251,30 +262,23 @@ export const SessionFollowDestinationPickerModal = React.memo(function SessionFo
         void prepareCommittedRelation(committedRelation);
     }, [committedRelation, online, preparation, prepareCommittedRelation, retryReadinessSignature]);
 
+    const waitingState = preparation && typeof preparation !== 'string' && preparation.kind === 'waiting'
+        ? refineSessionFollowSourceStateWithPreparationReason('waiting_for_source_key', preparation.reason)
+        : null;
     return <View testID="session-follow-destination-picker" style={{ flex: 1, minHeight: 0 }}>
         {preparation === 'queued' || preparation === 'preparing' ? <Text
             testID="session-follow-source-key-preparing"
             accessibilityLiveRegion="polite"
         >{t('session.follow.sources.sourceKeyPreparing')}</Text> : null}
-        {preparation && typeof preparation !== 'string' && preparation.kind === 'waiting' ? <Item
+        {waitingState ? <Item
             testID="session-follow-source-key-waiting"
-            // The same refinement owner the sources editor uses, so the two surfaces
-            // cannot disagree about what a reason means. An outdated destination
-            // runtime is the version gap the source list reports, and a destination
-            // holding no usable key material is not a wait at all — repeating the
-            // preparation against either cannot succeed, and the readiness effect
-            // already re-attempts once the Machine advertises new capabilities, so
-            // neither state offers a Retry the person could act on.
-            title={sessionFollowSourceRuntimeStateLabel(
-                refineSessionFollowSourceStateWithPreparationReason('waiting_for_source_key', preparation.reason),
-            )}
+            title={sessionFollowSourceRuntimeStateLabel(waitingState)}
             accessibilityLiveRegion="polite"
-            {...(preparation.reason === 'unsupported' || preparation.reason === 'runner_key_unavailable'
-                ? { mode: 'info' as const } : {
+            {...(canRetrySessionFollowSourceKeyPreparation(waitingState, guestDestination) ? {
                 detail: t('common.retry'),
                 disabled: saving,
-                onPress: () => { if (committedRelation) void prepareCommittedRelation(committedRelation); },
-            })}
+                onPress: () => { if (committedRelation) void prepareCommittedRelation(committedRelation, 'retry'); },
+            } : { mode: 'info' as const })}
         /> : null}
         <SessionSelectionList
             testID="session-follow-destination"

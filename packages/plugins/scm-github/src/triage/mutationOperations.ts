@@ -38,6 +38,8 @@ import {
   GithubIssueAssigneeRemoveInputV1Schema,
   GithubIssueCloseInputV1Schema,
   GithubIssueCommentInputV1Schema,
+  GithubCommentDeleteInputV1Schema,
+  type GithubCommentDeleteResultV1,
   GithubCommentEditInputV1Schema,
   GithubCommentCreateInputV1Schema,
   GithubIssueLabelAddInputV1Schema,
@@ -100,7 +102,7 @@ import {
   requestGithubPullRequestReviewers,
 } from './mutations/reviewers.js';
 import { setGithubReviewThreadResolution } from './mutations/reviewThread.js';
-import { createGithubComment, editGithubComment } from './mutations/comments.js';
+import { createGithubComment, deleteGithubComment, editGithubComment } from './mutations/comments.js';
 import { openGithubTriageClient, resolveGithubTriageInstance } from './operations.js';
 import { parseGithubRoutingToken } from './locator.js';
 import { GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1 } from './contribution.js';
@@ -798,6 +800,25 @@ export async function editGithubCommentAction(
     target: request.target,
     body: request.body,
   }, { client: admitted.client, now: Date.now, signal: admitted.signal });
+}
+
+/** Deletes one own comment on the exact admitted entry. */
+export async function deleteGithubCommentAction(
+  input: unknown,
+  context: GithubTriageInvocationContext,
+): Promise<GithubCommentDeleteResultV1> {
+  const parsed = GithubCommentDeleteInputV1Schema.safeParse(input);
+  if (!parsed.success) return failed(INVALID_INPUT_FAILURE);
+  const request = parsed.data;
+  const admitted = await admitGithubEntryInvocation({
+    instance: request.instance,
+    localRef: request.localRef,
+    routingToken: request.routingToken,
+    admissibleKinds: request.target.kind === 'issue-comment' ? ['issue', 'pull-request'] : ['pull-request'],
+  }, context);
+  if (!admitted.ok) return failed(admitted.failure);
+  return await deleteGithubComment({ localRef: admitted.localRef, route: admitted.route, target: request.target },
+    { client: admitted.client, now: Date.now, signal: admitted.signal });
 }
 
 /* --------------------------------------------------------------- issue writes */

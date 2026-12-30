@@ -124,10 +124,11 @@ describe('providers parallel retry', () => {
   afterEach(() => vi.unstubAllEnvs());
 
   it.each([
-    { selection: 'claude', code: 0, missing: false, recovered: true },
-    { selection: 'claude,qwen', code: 1, missing: true, recovered: true },
-    { selection: 'qwen', code: 1, missing: true, recovered: false },
-  ])('reports missing and recovered engines for $selection', async ({ selection, code, missing, recovered }) => {
+    { selection: 'claude', tier: 'extended', code: 0, missing: false, recovered: true },
+    { selection: 'claude', tier: 'smoke', code: 0, missing: false, recovered: true },
+    { selection: 'claude,qwen', tier: 'extended', code: 1, missing: true, recovered: true },
+    { selection: 'qwen', tier: 'extended', code: 1, missing: true, recovered: false },
+  ])('reports missing and recovered engines for $selection in $tier', async ({ selection, tier, code, missing, recovered }) => {
     const dir = await mkdtemp(join(tmpdir(), 'happier-providers-results-'));
     const output = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
@@ -138,7 +139,7 @@ describe('providers parallel retry', () => {
       vi.stubEnv('CHILD_SCENARIOS', 'first,agent_sdk_read_known_file,last');
       vi.stubEnv('HAPPIER_E2E_PROVIDER_SCENARIOS', 'agent_sdk_read_known_file');
 
-      const exitCode = await runProvidersParallelScript.main(['node', 'run-providers-parallel.mjs', selection, 'extended']);
+      const exitCode = await runProvidersParallelScript.main(['node', 'run-providers-parallel.mjs', selection, tier]);
       const summary = output.mock.calls.flat().join('\n');
       expect({
         exitCode,
@@ -173,10 +174,9 @@ describe('providers parallel retry', () => {
 });
 
 describe('providers parallel scenario registry filtering', () => {
-  it('keeps only providers that declare the selected scenario in the requested tier', async () => {
+  it('keeps only providers that declare the selected scenario', async () => {
     const filtered = await filterProviderIdsByScenarioRegistry({
       providerIds: ['qwen', 'kilo', 'codex'],
-      tier: 'extended',
       scenarioSelectionRaw: 'acp_set_model_dynamic',
     });
 
@@ -185,20 +185,19 @@ describe('providers parallel scenario registry filtering', () => {
 
   it('keeps Claude when its extended scenario is explicitly selected', async () => {
     await expect(filterProviderIdsByScenarioRegistry({
-      providerIds: ['claude', 'codex'], tier: 'extended', scenarioSelectionRaw: 'agent_sdk_read_known_file',
+      providerIds: ['claude', 'codex'], scenarioSelectionRaw: 'agent_sdk_read_known_file',
     })).resolves.toEqual(['claude']);
   });
 
   it('refuses a malformed scenario filter', async () => {
     await expect(filterProviderIdsByScenarioRegistry({
-      providerIds: ['claude'], tier: 'extended', scenarioSelectionRaw: ',',
+      providerIds: ['claude'], scenarioSelectionRaw: ',',
     })).rejects.toThrow(/scenario filter/i);
   });
 
   it('returns the original provider list when no scenario filter is provided', async () => {
     const filtered = await filterProviderIdsByScenarioRegistry({
       providerIds: ['qwen', 'kilo', 'codex'],
-      tier: 'extended',
       scenarioSelectionRaw: '',
     });
 
@@ -208,7 +207,6 @@ describe('providers parallel scenario registry filtering', () => {
   it('does not fall back to the full provider list when an explicit scenario matches no registry', async () => {
     const filtered = await filterProviderIdsByScenarioRegistry({
       providerIds: ['qwen', 'kilo', 'codex'],
-      tier: 'extended',
       scenarioSelectionRaw: 'scenario_not_declared_by_any_provider',
     });
 

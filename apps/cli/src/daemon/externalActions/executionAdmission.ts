@@ -15,7 +15,7 @@ export function createRequesterAccountOperationContext(input: Readonly<{
   machineId: string; custodianAccountId: string | null;
   installationIdentity: ReturnType<typeof readInstallationIdentityIfExistsSync>;
 }>) {
-  return (apiMachine: ApiMachineClient, requester: Pick<RequesterAccountActionContext, 'authorization' | 'isCurrent'>,
+  return (apiMachine: Pick<ApiMachineClient, 'getMachineEncryptionMode'>, requester: Pick<RequesterAccountActionContext, 'authorization' | 'isCurrent'>,
     signal?: AbortSignal): ActionOperationRpcContext => {
     if (!input.installationIdentity || !input.custodianAccountId) {
       throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });

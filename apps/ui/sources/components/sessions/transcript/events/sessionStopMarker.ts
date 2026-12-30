@@ -4,6 +4,10 @@ import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import { formatMachineDuration } from '@/components/machines/durationWords';
 import { t } from '@/text';
 
+export function resolveSessionStopMarkerRecord(requested: SessionStopRecordV1, current?: SessionStopRecordV1 | null): SessionStopRecordV1 {
+    return current?.at === requested.at && current.rule === requested.rule ? current : requested;
+}
+
 /**
  * One quiet line for the Guard intent and its current settlement (plan 50 GRD-23, lab `rg` G3-6).
  * Only observed stopped facts show why, when and what was freed. Null for an unrelated or
@@ -12,7 +16,7 @@ import { t } from '@/text';
 export function describeSessionStopMarker(event: unknown, formatTime: (at: number) => string, current?: SessionStopRecordV1 | null): Readonly<{ text: string; at: number; status: SessionStopRecordV1['status'] }> | null {
     const requested = readSessionStopTranscriptRecordV1(event);
     if (!requested) return null;
-    const record = current?.at === requested.at && current.rule === requested.rule ? current : requested;
+    const record = resolveSessionStopMarkerRecord(requested, current);
     const time = formatTime(record.settledAt ?? record.at);
     if (record.status !== 'stopped') {
         const key = record.status === 'cancelled' ? 'machineGuard.session.markerCancelled'

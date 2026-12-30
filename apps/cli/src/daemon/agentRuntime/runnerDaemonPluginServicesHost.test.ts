@@ -321,6 +321,7 @@ it('delivers admitted download bytes through the runner bridge and preserves cus
                 await new Promise<void>(resolve => options?.signal?.addEventListener('abort', () => resolve(), { once: true }));
                 return { success: false, status: 'cancelled', errorCode: 'cancelled', error: 'Receiver cancelled.' };
             }
+            if (typeof input.bytes === 'function') throw new Error('This fixture delivers whole bytes.');
             await new Promise<void>(resolve => { finishDelivery = resolve; });
             await writeFile(join(directory, input.name), input.bytes);
             return { success: true, status: 'completed', transferId: 'transfer-1',
@@ -637,7 +638,7 @@ describe('runner daemon PluginServices host', () => {
         const turn = new AbortController();
         const encoder = new TextEncoder();
         const token = 'synthetic-requester-stream-token';
-        let upstreamSignal: AbortSignal | undefined;
+        let upstreamSignal: NonNullable<RequestInit['signal']> | undefined;
         let releaseUpstream: (() => void) | undefined;
         let readPending: (() => void) | undefined;
         const pending = new Promise<void>(resolve => { readPending = resolve; });

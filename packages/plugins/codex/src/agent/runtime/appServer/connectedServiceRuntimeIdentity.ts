@@ -6,7 +6,7 @@ import {
 import type { CodexEnvironmentAuthTokens } from '../../cli/auth/environment.js';
 import { createHash } from 'node:crypto';
 import { CODEX_OPENAI_API_KEY_SERVICE_ID } from '../connectedAccountKeys.js';
-import { ConnectedServiceCredentialRevisionV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
+import { ConnectedServiceCredentialRevisionV1Schema } from '@happier-dev/plugin-sdk/connected-accounts';
 
 const HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY = 'HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON';
 
@@ -85,11 +85,18 @@ export function readCodexOpenAiApiKeyOperationIdentity(
   // Personal materialization supplies this selection. Team keys are admitted separately.
   for (const selection of readSelections(env)) {
     const record = readRecord(selection);
-    if (record?.serviceId !== serviceId || record.kind !== 'group') continue;
+    if (record?.serviceId !== serviceId) continue;
+    const revision = ConnectedServiceCredentialRevisionV1Schema.safeParse(record.credentialRevision);
+    if (record.kind === 'profile') {
+      const profileId = trimString(record.profileId);
+      if (profileId) {
+        return { serviceId, profileId, groupId: null, generation: null, credentialRevision: revision.data ?? null };
+      }
+    }
+    if (record.kind !== 'group') continue;
     const profileId = trimString(record.activeProfileId);
     const groupId = trimString(record.groupId);
     const generation = record.generation;
-    const revision = ConnectedServiceCredentialRevisionV1Schema.safeParse(record.credentialRevision);
     if (profileId && groupId && typeof generation === 'number' && Number.isSafeInteger(generation)
       && generation >= 0 && revision.success) {
       return { serviceId, profileId, groupId, generation, credentialRevision: revision.data };

@@ -83,13 +83,14 @@ export function createClaudeUnifiedGoalRuntime(params: Readonly<{
   backendId: string;
   agentId?: string;
   getCurrentClaudeSessionId: () => string | null;
-  publishWorkStateSnapshot?: (snapshot: SessionWorkStateV1, afterGoalCommandAdmission?: boolean) => void | Promise<void>;
+  observeTerminalGoalAdmission?: boolean;
+  publishWorkStateSnapshot?: (snapshot: SessionWorkStateV1, goalControl?: 'set' | 'clear') => void | Promise<void>;
   injectGoalCommand: ClaudeGoalCommandInjector;
   logError?: (message: string, error: unknown) => void;
 }>): ClaudeUnifiedGoalRuntime {
-  const publishWorkStateSnapshot = (snapshot: SessionWorkStateV1, afterGoalCommandAdmission?: boolean): void | Promise<void> => {
+  const publishWorkStateSnapshot = (snapshot: SessionWorkStateV1, goalControl?: 'set' | 'clear'): void | Promise<void> => {
     if (params.publishWorkStateSnapshot) {
-      return params.publishWorkStateSnapshot(snapshot, afterGoalCommandAdmission);
+      return params.publishWorkStateSnapshot(snapshot, goalControl);
     }
     params.logError?.(
       'failed to publish Claude goal work-state snapshot (non-fatal)',
@@ -102,6 +103,7 @@ export function createClaudeUnifiedGoalRuntime(params: Readonly<{
     ...(params.agentId ? { agentId: params.agentId } : {}),
     publishWorkStateSnapshot,
     getCurrentClaudeSessionId: params.getCurrentClaudeSessionId,
+    observeTerminalGoalAdmission: params.observeTerminalGoalAdmission,
     ...(params.logError ? { logError: params.logError } : {}),
   });
 

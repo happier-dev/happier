@@ -285,6 +285,7 @@ export const AutomationSessionLifecycleEvent = {
     sessionPrUpdated: "sessionPrUpdated",
     turnTestsFailed: "turnTestsFailed",
     planProposed: "planProposed",
+    turnCommitted: "turnCommitted",
 } as const;
 
 export type AutomationSessionLifecycleEvent = (typeof AutomationSessionLifecycleEvent)[keyof typeof AutomationSessionLifecycleEvent];

@@ -26,6 +26,20 @@ const draft = () => BotTemplateArtifactV1Schema.parse({ v: 1, state: 'draft',
 const metadata = { version: '1.0.0', releasedAtMs: 100, changelog: 'First release' };
 
 describe('Bot template release boundary', () => {
+  it('omits empty settings from authored content and keeps a chosen setting on release', () => {
+    const source = draft();
+    if (source.state !== 'draft') throw new Error('fixture must be a draft');
+    const empty = BotTemplateContentV1AuthoringSchema.parse({
+      ...source.content, startsAs: { ...source.content.startsAs, settings: {} },
+    });
+    expect(JSON.parse(JSON.stringify(empty)).startsAs).not.toHaveProperty('settings');
+
+    const chosen = { coordinationHelperQuietReport: { afterMinutes: null } };
+    source.content.startsAs.settings = chosen;
+    const release = projectBotTemplateReleaseV1(source, metadata);
+    expect(release.content.startsAs.settings).toEqual(chosen);
+  });
+
   it('keeps recipient-safe Automations and reports those bound to the author', () => {
     const source = draft();
     if (source.state !== 'draft') throw new Error('fixture must be a draft');
@@ -233,6 +247,20 @@ describe('Bot template release boundary', () => {
     expect(getArtifactUseTargetV1(draftResource, 'signed_in').publicLinkAllowed).toBe(false);
     expect(getArtifactUseTargetV1(releasedResource, 'signed_in').publicLinkAllowed).toBe(true);
     expect(getArtifactUseTargetV1(releasedResource).publicLinkAllowed).toBe(false);
+  });
+
+  it('preserves additional worked examples through the strict release reader', () => {
+    const release = { ...metadata, v: 1, content: content() };
+    expect(readBotTemplateReleaseV1(release).content).toEqual(release.content);
+
+    const items = [{ request: 'Request A', reply: 'Reply A' }, { request: 'Request B', reply: 'Reply B' }];
+    const readWithExamples = (moreExamples: unknown) =>
+      readBotTemplateReleaseV1({ ...release, content: { ...release.content, moreExamples } });
+    expect(readWithExamples({ items }).content.moreExamples).toEqual({ items });
+    const withLabel = { label: 'Example label', items };
+    expect(readWithExamples(withLabel).content.moreExamples).toEqual(withLabel);
+    expect(() => readWithExamples({ items, extra: true })).toThrowError('invalid_request');
+    expect(() => readWithExamples({ items: [{ ...items[0], extra: true }] })).toThrowError('invalid_request');
   });
 
   it('rejects source bindings, invalid bundles, duplicate keys and future content instead of silently dropping them', () => {

@@ -6,6 +6,7 @@ import {
   AutomationRunCauseSchema,
   WorkflowDefinitionV1Schema,
   createActionExecutor,
+  createWorkflowAccountRunActionOwner,
   materializeWorkflowAcceptedSnapshotV1,
   openWorkflowProgressSnapshotV1,
   parseWorkflowStoredContentEnvelopeV1,
@@ -16,8 +17,12 @@ import {
 } from '@happier-dev/protocol';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { isWorkflowActionApprovalInvocationV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { executeClaimedRun, type ClaimableRunPayload } from '@/daemon/automation/automationRunExecutor';
+import type { WorkflowActionExecutor } from './coordinator';
+import type { EnrolledRunAdmission } from './heldWorkflowAction';
 import { createProductionWorkflowRunCoordinator } from './production';
 import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 
@@ -99,13 +104,23 @@ function makeActionExecution(executor: ReturnType<typeof createActionExecutor>) 
 function makeCoordinator(params: Readonly<{
   storage: Pick<ReturnType<typeof createWorkflowRunStorageTestkit>, 'execute' | 'observeChanges'>;
   executor: ReturnType<typeof createActionExecutor>;
+  enrolledRunAdmission?: EnrolledRunAdmission;
+  action?: Partial<WorkflowActionExecutor>;
 }>) {
+  const execution = makeActionExecution(params.executor);
   return createProductionWorkflowRunCoordinator({
     token: 'token',
     accountId,
     machineId,
     storage: params.storage,
-    execution: makeActionExecution(params.executor),
+    execution: {
+      ...execution,
+      ...(params.action ? { action: { ...execution.action, ...params.action } } : {}),
+      ...(params.enrolledRunAdmission ? {
+        enrolledRunAdmission: params.enrolledRunAdmission,
+        sessionStartup: async () => { throw new Error('No Session should be started by this Code step'); },
+      } : {}),
+    },
     resolveControllerContext: async () => ({
       surface: 'cli',
       authority: 'account_automation',
@@ -125,6 +140,174 @@ function makeCoordinator(params: Readonly<{
 }
 
 describe('Workflow code/finish production execution and deterministic executor defect settlement', () => {
+  it('runs a plain Code step on a Full computer carrying a guest Run', async () => {
+    const runId = '00000000-0000-4000-8000-00000000f009';
+    const { acceptedEnvelope } = await materializeWorkflow({
+      runId,
+      blocks: [{ kind: 'code', id: 'value', code: 'return { value: 1 };', timeoutMs: 10_000, input: [] }],
+      finalOutput: { kind: 'result', producer: { blockId: 'value', scope: { kind: 'current' } }, path: [] },
+    });
+    const storage = createWorkflowRunStorageTestkit({ accountId, runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+    const executor = createActionExecutor({
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({
+        v: 1, approvalWaivedSurfaces: { 'machines.command.run': ['cli'] },
+      }),
+    });
+    const coordinate = makeCoordinator({
+      storage, executor, enrolledRunAdmission: {
+        pressed: { runId, accountCurrentness: encryption.witness },
+        machineAdmission: { actorAccountId: accountId, custodianAccountId: 'computer-owner', machineId,
+          installationId: 'full-installation', role: 'use', encryptionMode: 'plain' },
+        verifyMachineAdmissionCurrent: async () => true,
+      },
+    });
+
+    await expect(coordinate({ runId, attempt: 0, expectedRevision: 0, acceptedEnvelope,
+      accountCurrentness: encryption.witness })).resolves.toMatchObject({ state: 'succeeded', finalOutput: { value: 1 } });
+  });
+
+  it.each(['allow', 'deny'] as const)('uses the guest Run’s recorded answer (%s) before launching Code', async decision => {
+    const runId = '00000000-0000-4000-8000-00000000f012';
+    const { acceptedEnvelope } = await materializeWorkflow({
+      runId,
+      blocks: [{ kind: 'code', id: 'value', code: 'return { value: 1 };', timeoutMs: 10_000, input: [] }],
+      finalOutput: { kind: 'result', producer: { blockId: 'value', scope: { kind: 'current' } }, path: [] },
+    });
+    const storage = createWorkflowRunStorageTestkit({ accountId, runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+    const coordinate = makeCoordinator({
+      storage, executor: createActionExecutor({}),
+      enrolledRunAdmission: {
+        pressed: { runId, accountCurrentness: encryption.witness },
+        machineAdmission: { actorAccountId: accountId, custodianAccountId: 'computer-owner', machineId,
+          installationId: 'full-installation', role: 'use', encryptionMode: 'plain' },
+        verifyMachineAdmissionCurrent: async () => true,
+      },
+    });
+    const run = () => coordinate({ runId, attempt: 0, expectedRevision: storage.run().revision,
+      acceptedEnvelope, accountCurrentness: encryption.witness });
+
+    await expect(run()).resolves.toMatchObject({ state: 'waiting_for_review' });
+    const hold = storage.rows().find(row => isWorkflowActionApprovalInvocationV1(row.index));
+    expect(hold?.index.lifecycle).toBe('waiting_for_review');
+    if (!hold) throw new Error('Missing Code approval');
+    expect(storage.rowById(hold.index.parentRecordId!)?.index.lifecycle).toBe('pending');
+
+    const owner = createWorkflowAccountRunActionOwner({ resolveAccountId: async () => accountId, storage,
+      definitions: { get: async () => { throw new Error('unexpected definition read'); } },
+      resolveEncryption: async () => ({ kind: 'available', witness: encryption.witness }),
+      normalizeAbsolutePath: path => path,
+      randomBytes: () => { throw new Error('plain account does not need keys'); },
+    });
+    await owner.execute({
+      actionId: 'workflow.run.invocations.complete_review',
+      input: { runId, invocation: { recordId: hold.index.id }, expectedContentRevision: hold.index.contentRevision,
+        mode: 'use_result', value: decision },
+      context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+        runtimeAccountId: accountId, callerPermissionMode: 'yolo' },
+    });
+    await expect(run()).resolves.toMatchObject(decision === 'allow'
+      ? { state: 'succeeded', finalOutput: { value: 1 } }
+      : { state: 'failed', reason: 'approval_rejected' });
+    expect(storage.rows().filter(row => isWorkflowActionApprovalInvocationV1(row.index))).toHaveLength(1);
+  });
+
+  it('keeps the computer owner’s MCP catalog out of a pressed Code step', async () => {
+    const runId = '00000000-0000-4000-8000-00000000f010';
+    const ownerOnlyTool = { source: 'fixture', name: 'owner_tool', description: 'Owner tool' };
+    const openOwnerBroker = vi.fn(async () => ({
+      bridge: {
+        list: async () => ({ tools: [ownerOnlyTool], warnings: [] }),
+        call: async () => { throw new Error('No MCP tool should be called'); },
+      },
+    }));
+    const { acceptedEnvelope } = await materializeWorkflow({
+      runId,
+      blocks: [{ kind: 'code', id: 'list-tools', code: 'return { count: (await tools.search({ source: "fixture" })).tools.length };',
+        timeoutMs: 10_000, input: [] }],
+      finalOutput: { kind: 'result', producer: { blockId: 'list-tools', scope: { kind: 'current' } }, path: [] },
+    });
+    const storage = createWorkflowRunStorageTestkit({ accountId, runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+    const coordinate = makeCoordinator({
+      storage, executor: createActionExecutor({
+        readActionsSettings: () => ActionsSettingsV1Schema.parse({
+          v: 1, approvalWaivedSurfaces: { 'machines.command.run': ['cli'] },
+        }),
+      }),
+      action: { openCodeModeMcpBroker: openOwnerBroker },
+      enrolledRunAdmission: {
+        pressed: { runId, accountCurrentness: encryption.witness },
+        machineAdmission: { actorAccountId: accountId, custodianAccountId: 'computer-owner', machineId,
+          installationId: 'full-installation', role: 'use', encryptionMode: 'plain' },
+        verifyMachineAdmissionCurrent: async () => true,
+      },
+    });
+
+    await expect(coordinate({ runId, attempt: 0, expectedRevision: 0, acceptedEnvelope,
+      accountCurrentness: encryption.witness })).resolves.toMatchObject({ state: 'succeeded', finalOutput: { count: 0 } });
+    expect(openOwnerBroker).not.toHaveBeenCalled();
+  });
+
+  it('ends a pressed Full computer Run with the reason of an interrupted step', async () => {
+    const runId = '00000000-0000-4000-8000-00000000f011';
+    const { acceptedEnvelope } = await materializeWorkflow({
+      runId, blocks: [{ kind: 'code', id: 'value', code: 'return 1;', timeoutMs: 10_000, input: [] }],
+    });
+    const storage = createWorkflowRunStorageTestkit({ accountId, runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+    const coordinate = makeCoordinator({
+      storage, executor: createActionExecutor({}),
+      action: { buildContext: async () => { throw createActionExecuteFailureError({
+        ok: false, errorCode: 'credential_scope_denied', error: 'Credential scope denied', effectAttempted: false,
+      }); } },
+      enrolledRunAdmission: {
+        pressed: { runId, accountCurrentness: encryption.witness },
+        machineAdmission: { actorAccountId: accountId, custodianAccountId: 'computer-owner', machineId,
+          installationId: 'full-installation', role: 'use', encryptionMode: 'plain' },
+        verifyMachineAdmissionCurrent: async () => true,
+      },
+    });
+
+    await expect(coordinate({ runId, attempt: 0, expectedRevision: 0, acceptedEnvelope,
+      accountCurrentness: encryption.witness })).resolves.toMatchObject({ state: 'failed', reason: 'credential_scope_denied' });
+    expect(storage.run()).toMatchObject({ state: 'failed', workflowCustodyState: 'settled' });
+  });
+
+  it('refuses an unsigned Code step Session list on a Full computer carrying a guest Run', async () => {
+    const runId = '00000000-0000-4000-8000-00000000f008';
+    const ownerAccountId = 'computer-owner';
+    const sessions = new Map([
+      [ownerAccountId, 'owners-private-session'],
+      [accountId, 'guest-session'],
+    ]);
+    const readOwnerSessions = vi.fn(async () => ({
+      sessions: [{ id: sessions.get(ownerAccountId)!, active: false, presence: 'offline' as const, updatedAt: 1 }],
+      nextCursor: null,
+    }));
+    const executor = createActionExecutor({
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({
+        v: 1, approvalWaivedSurfaces: { 'machines.command.run': ['cli'] },
+      }),
+      sessionList: readOwnerSessions,
+    });
+    const { acceptedEnvelope } = await materializeWorkflow({ runId, blocks: [{
+      kind: 'code', id: 'read-sessions', code: 'return await happier.session.list({});', timeoutMs: 10_000, input: [],
+    }] });
+    const storage = createWorkflowRunStorageTestkit({ accountId, runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+    const coordinate = makeCoordinator({
+      storage, executor, enrolledRunAdmission: {
+        pressed: { runId, accountCurrentness: encryption.witness },
+        machineAdmission: { actorAccountId: accountId, custodianAccountId: ownerAccountId, machineId,
+          installationId: 'full-installation', role: 'use', encryptionMode: 'plain' },
+        verifyMachineAdmissionCurrent: async () => true,
+      },
+    });
+
+    const outcome = await coordinate({ runId, attempt: 0, expectedRevision: 0, acceptedEnvelope,
+      accountCurrentness: encryption.witness });
+    expect(storage.calls).toContainEqual(expect.objectContaining({ operation: 'invocations.fact', lifecycle: 'running' }));
+    expect(readOwnerSessions).not.toHaveBeenCalled();
+    expect(outcome).toMatchObject({ state: 'failed', reason: 'credential_scope_denied' });
+  });
+
   it('settles a direct Workflow Run to terminal failed (workflow_execution_failed) instead of hanging in running on a deterministic TypeError', async () => {
     const runId = '00000000-0000-4000-8000-00000000f001';
     const { acceptedEnvelope } = await materializeWorkflow({

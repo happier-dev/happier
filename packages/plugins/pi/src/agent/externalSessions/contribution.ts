@@ -1176,7 +1176,6 @@ async function listPiCandidatesByActivity(params: Readonly<{
       signal: request.signal,
       readRows: async (rows) => await mapWithConcurrency(rows, PI_IO_CONCURRENCY, async (row) => await inspectPiCandidateFile({
         filePath: row.filePath,
-        fullScanLineLimit: request.maxItems,
         updatedAtMs: row.updatedAtMs,
       })),
       fitsAppend: (candidates, proposed, next) => {
@@ -1632,7 +1631,6 @@ export function createPiExternalSessionsContribution(params: Readonly<{
               }
               return await inspectPiCandidateFile({
                 filePath: item.filePath,
-                fullScanLineLimit: request.maxItems,
                 matchesMetadata,
               });
             }));
@@ -1679,7 +1677,6 @@ export function createPiExternalSessionsContribution(params: Readonly<{
             }
             candidate = await inspectPiCandidateFile({
               filePath,
-              fullScanLineLimit: request.maxItems,
             });
             if (candidate && control) {
               const remoteSessionId = candidate.remoteSessionId;
@@ -1811,7 +1808,7 @@ export function createPiExternalSessionsContribution(params: Readonly<{
       const resolved = resolvePiSource({ source: request.source, env: readEnv() });
       if (!resolved.ok) return resolved;
       try {
-        const candidates = await Promise.all(request.candidates.map(async (candidate) => {
+        const candidates = await mapWithConcurrency(request.candidates, PI_IO_CONCURRENCY, async (candidate) => {
           const filePath = await resolvePiInventoryFile(resolved.value, candidate.linkData);
           if (!filePath) return candidate;
           const metadata = await lstat(filePath).catch((error: unknown) => {
@@ -1832,7 +1829,7 @@ export function createPiExternalSessionsContribution(params: Readonly<{
             ...(inspected.title ? { title: inspected.title } : {}),
             ...(inspected.cwd ? { cwd: inspected.cwd } : {}),
           };
-        }));
+        }, { signal: request.signal });
         const result = getAgentExternalSessionsInvocationFailure(request) ?? ok({ candidates });
         return isAgentExternalSessionsResultWithinByteBudget(result, request.maxSerializedBytes)
           ? result

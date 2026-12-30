@@ -10,9 +10,9 @@ import { settleAtMostOnceProviderWrite } from '@happier-dev/triage-sources/runti
 import { createSentryApiClient, type SentryApiClientV1, type SentryApiOutcomeV1, type SentryIssueUpdateV1 } from '../api/sentryApiClient.js';
 import { classifySentryFailure } from '../api/sentryFailure.js';
 import { readSentryIssue, type SentryGetOutcomeV1 } from '../entries/getIssueOutcome.js';
-import { SENTRY_FAILURE_CODES } from '../sentryContracts.js';
-import type { SentryInvokedInstanceV1 } from '../instances/sentryCollisionScope.js';
-import { admitSentryEntryInvocation, listSentryInstances, resolveInstanceDeployment } from './operations.js';
+import { SENTRY_CONTRIBUTION_ID, SENTRY_ENTRY_KIND_ID, SENTRY_FAILURE_CODES, SENTRY_PLUGIN_ID } from '../sentryContracts.js';
+import { deriveSentryCollisionScope, isSentryNumericId, type SentryInvokedInstanceV1 } from '../instances/sentryCollisionScope.js';
+import { admitSentryEntryInvocation, listSentryInstancesForPurpose, resolveInstanceDeployment } from './operations.js';
 import { toTriagePresentObservation, toTriageFailure } from './observation.js';
 import { SentryIssueAssignInputV1Schema, SentryIssueStatusInputV1Schema, type SentryIssueStatusResultV1Schema, SentryIssueWriteInputV1Schema } from './writeContracts.js';
 
@@ -59,6 +59,9 @@ async function writeSentryIssue(
       : current.assignedTo !== null && current.assignedTo !== undefined
         && `${current.assignedTo.type}:${current.assignedTo.id}` === update.assignedTo
   );
+  if (observed && matches(before)) {
+    return { kind: 'applied', observation: toTriagePresentObservation(before.snapshot) };
+  }
   const settlement = await settleAtMostOnceProviderWrite<SentryApiOutcomeV1, Present, TriageSourceFailureV1>({
     dispatch: () => client.updateIssue({
       organizationId: instance.organizationId,
@@ -90,34 +93,36 @@ export async function resolveSentryIssue(
   input: unknown, context: SentrySourceContext,
 ): Promise<ReturnType<typeof SentryIssueStatusResultV1Schema.parse>> {
   const target = SentryIssueStatusInputV1Schema.parse(input);
-  if (!('issueId' in target)) return writeConfiguredSentryIssue(target, { status: 'resolved' }, context);
+  if (!('issueRef' in target)) return writeConfiguredSentryIssue(target, { status: 'resolved' }, context);
 
-  const listed = await listSentryInstances({ v: 1 }, context);
+  const { issueRef, status } = target;
+  const { entryId: issueId } = issueRef;
+  if (issueRef.source.pluginId !== SENTRY_PLUGIN_ID || issueRef.source.localId !== SENTRY_CONTRIBUTION_ID
+    || issueRef.kindId !== SENTRY_ENTRY_KIND_ID || !isSentryNumericId(issueId)) return { kind: 'uncertain' };
+
+  const listed = await listSentryInstancesForPurpose(context);
+  if (listed.kind === 'unbound') return { kind: 'not_connected', summary: 'No connected Sentry organization was available.' };
   if (listed.kind === 'failed') return { kind: 'failed', failure: listed.failure };
   if (listed.kind === 'incomplete') return { kind: 'uncertain', ...(listed.failure ? { failure: listed.failure } : {}) };
   if (listed.failures.length) return { kind: 'failed', failure: listed.failures[0]!.failure };
-  if (!listed.candidates.length) return { kind: 'not_connected', summary: 'No connected Sentry organization was available.' };
 
-  // An incident's numeric ID does not identify a deployment or organization.
-  let match: { target: WriteTarget; observed: SentryGetOutcomeV1; key: string } | undefined;
   for (const candidate of listed.candidates) {
     if (!('account' in candidate.binding)) continue;
-    if (match?.key === candidate.localInstanceKey) continue;
     const routed = resolveInstanceDeployment(candidate.localInstanceKey);
     if (!routed.ok) return { kind: 'failed', failure: toTriageFailure(routed.failure) };
+    if (deriveSentryCollisionScope(routed.instance) !== issueRef.collisionScope) continue;
     const client = await createSentryApiClient(context, {
       account: candidate.binding.account, deployment: routed.deployment, nowMs: Date.now,
     });
-    const observed = await readSentryIssue(client, routed.instance, target.issueId);
+    const observed = await readSentryIssue(client, routed.instance, issueId);
     if (observed.kind === 'unresolved') {
       if (observed.failure.code === SENTRY_FAILURE_CODES.notFoundUnverified) continue;
       return { kind: 'failed', failure: toTriageFailure(observed.failure) };
     }
-    if (match) return { kind: 'uncertain' };
-    match = { target: { client, instance: routed.instance, issueId: target.issueId }, observed, key: candidate.localInstanceKey };
+    return writeSentryIssue({ client, instance: routed.instance, issueId },
+      { status }, context.signal, observed);
   }
-  if (!match) return { kind: 'uncertain', failure: { class: 'unknown', code: SENTRY_FAILURE_CODES.notFoundUnverified } };
-  return writeSentryIssue(match.target, { status: target.status }, context.signal, match.observed);
+  return { kind: 'uncertain', failure: { class: 'unknown', code: SENTRY_FAILURE_CODES.notFoundUnverified } };
 }
 
 export async function archiveSentryIssue(input: unknown, context: SentrySourceContext): Promise<TriageTaskWriteResultV1> {

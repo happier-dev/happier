@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { createActionExecutor } from './actionExecutor.js';
-import type { ActionExecutorDeps } from './executor/types.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
+import { ApprovalRequestV2Schema } from '../approvals/approvalRequestV1.js';
 
 describe('Review New round Session Run RPC', () => {
   it('continues an enabled native Review through the Session Run RPC carrier', async () => {
@@ -13,7 +13,7 @@ describe('Review New round Session Run RPC', () => {
       executionRunAction: async (sessionId, request) => {
         expect(sessionId).toBe('actual-session');
         expect(request).toEqual({ runId: 'previous-native-run', actionId: 'review.new_round',
-          input: { fresh: false, costConsent: true } });
+          input: { fresh: false } });
         return { ok: true, result: receipt };
       },
     });
@@ -47,30 +47,40 @@ describe('Review New round Session Run RPC', () => {
     expect(executionRunAction).not.toHaveBeenCalled();
   });
 
-  it('creates the semantic Review approval before running a paid continuation for an agent requester', async () => {
-    const executionRunAction = vi.fn();
-    const approvalsCreate = vi.fn<NonNullable<ActionExecutorDeps['approvalsCreate']>>(
-      async () => ({ artifactId: 'pending-review-approval' }),
-    );
+  it.each([true, false])('replays a stored Review approval with legacy costConsent=%s', async costConsent => {
+    const receipt = { runId: 'next-run', callId: 'next-call', sidechainId: 'next-call',
+      reviewRound: { reviewId: 'review', roundOrdinal: 2 } };
+    const executionRunAction = vi.fn(async () => ({ ok: true, result: receipt }));
+    let stored: ReturnType<typeof ApprovalRequestV2Schema.parse> | null = null;
     const executor = createActionExecutor({
       resolveSessionReference: async () => ({ kind: 'unique', address: { serverId: 'home', sessionId: 'agent-session' } }),
       executionRunAction,
-      approvalsCreate,
+      approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'review-approval' }; },
+      approvalsGet: async () => stored,
+      approvalsUpdate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
+      isApprovalExecutionOriginCurrent: async () => true,
+      sessionSendMessage: async ({ localId }) => ({ status: 'accepted', localId }),
     });
-    await expect(executor.execute('execution.run.action', {
-      sessionId: 'agent-session', runId: 'previous-native-run', actionId: 'review.new_round', input: { fresh: false, costConsent: true },
-    }, {
-      surface: 'agent', actionCaller: { kind: 'session', sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 },
-      runtimeAccountId: 'requester', serverId: 'home', serverIdentityId: 'stable-home', defaultSessionMachineId: 'agent-machine',
-      callerPermissionMode: 'default',
-    })).resolves.toMatchObject({ ok: true, result: {
-      kind: 'approval_request_created', artifactId: 'pending-review-approval', actionId: 'review.new_round',
+    const requester = { serverId: 'home', serverIdentityId: 'stable-home', runtimeAccountId: 'requester' };
+    const input = { sessionId: 'agent-session', runId: 'previous-native-run', fresh: false, costConsent };
+    const proposed = await executor.execute('review.new_round', input, {
+      ...requester, surface: 'agent', actionCaller: { kind: 'session', sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 },
+      defaultSessionMachineId: 'agent-machine', callerPermissionMode: 'default',
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {
+        'review.new_round': { approvalRequiredSurfaces: ['agent'] },
+      } }),
+    });
+    expect(proposed).toMatchObject({ ok: true, result: {
+      kind: 'approval_request_created', artifactId: 'review-approval', actionId: 'review.new_round',
     } });
-    expect(approvalsCreate.mock.calls[0]?.[0].request).toMatchObject({
-      actionId: 'review.new_round', status: 'open', executionOriginV1: {
-        accountId: 'requester', surface: 'agent', caller: { kind: 'session', sessionId: 'agent-session' },
-      },
-    });
+    expect(stored).toMatchObject({ actionId: 'review.new_round', status: 'open', actionArgs: input,
+      executionOriginV1: { accountId: 'requester', surface: 'agent', caller: { kind: 'session', sessionId: 'agent-session' } } });
     expect(executionRunAction).not.toHaveBeenCalled();
+    const decision = await executor.execute('approval.request.decide', { artifactId: 'review-approval', decision: 'approve' },
+      { ...requester, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+    expect(decision, JSON.stringify(decision))
+      .toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+    expect(executionRunAction).toHaveBeenCalledOnce();
   });
 });

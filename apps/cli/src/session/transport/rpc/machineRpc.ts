@@ -1,12 +1,16 @@
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { loadMachineRowRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import type { MachineTargetNotCurrentReasonV1 } from '@happier-dev/protocol/machines/machineTargetNotCurrentReasonV1';
+import { MACHINE_SETUP_PLAN_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MachineSetupPlanInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { machineSetupPlanNeedsHomeSources } from '@/machines/setup/machineSetupPlanHomeSources';
 import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { cliRequestOrigin } from '@/api/client/requestOrigin';
-import { readSessionStopChildTargetV1 } from '@happier-dev/protocol/actions/sessionFolders';
+import { readAdmittedSessionStopRpcV1, readSessionStopChildTargetV1 } from '@happier-dev/protocol/actions/sessionFolders';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { fetchAccountMachineReplacements } from '@/api/machine/fetchAccountMachineReplacements';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { retryHomeOperation } from '@/api/client/retryHomeOperation';
 import { readAuthenticatedHomeServerIdentityId } from '@/features/authenticatedHomeServerIdentity';
 import { logger } from '@/ui/logger';
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
@@ -41,7 +45,7 @@ import { prepareInstalledRequestSealerV1, SessionRequesterBootstrapRpcRequestV1S
   SessionRequesterHandoffPreflightBootstrapRpcRequestV1Schema,
   SessionRequesterHandoffWorkspaceCaptureRpcRequestV1Schema,
   type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { SessionSpawnNewInputV2Schema, projectSessionSpawnNewActionInputV2,
+import { SessionSpawnNewInputV2Schema, projectSessionSpawnHomeV2, projectSessionSpawnNewActionInputV2,
   type SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionSpawnNewResultV1Schema, SessionSpawnNewMachineActionResultV1Schema, readSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { fetchAccountProfile } from '@/api/accountProfile';
@@ -50,11 +54,13 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions';
 import { assertAccountContentKeysAvailable } from '@/api/encryption/resourceDataKey';
 import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { ActionApprovalRequestCreatedResultSchema, createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectMachineActionRpcFailure, readActionFailureEnvelope, readMachineActionRpcFailure } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
+import type { SessionBirthMemoryV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import type { CliActionDepsParams } from '@/session/actions/cliActionDeps/types';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { readSessionCreationAgentTools } from '@/session/creation/cliManagedSessionDefaultsContext';
-import { readHostReviewedChildOperationV1, readHostAdmittedReviewedChildV1, readRestrictedSpawnBeforeActionSelectionV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { readHostReviewedChildOperationV1, readHostAdmittedReviewedChildV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
+import { readRestrictedSpawnBeforeActionSelectionV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { getActionSpec, isActionAboutSessionV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
@@ -75,6 +81,7 @@ import {
   requiresDeploymentChildSourceProof,
   isReviewedSessionActionCreationChild,
   dispatchOriginalAccountAction,
+  projectChildExternalActionRequesterInvocation,
   readExternalActionRequesterInvocation,
   readRecipientMachineExecutorKeyPin,
   type ExternalActionMachineRequestSigningKey,
@@ -108,7 +115,8 @@ import { projectDeploymentChildRoutingV1 } from '@happier-dev/protocol/deploymen
 import { readDeploymentArchiveRpcEffectV1 } from '@happier-dev/protocol/deployments/deploymentArchiveRpcV1';
 import { WorkspaceSyncSourceExecutionV1Schema, type WorkspaceSyncSourceExecutionV1 } from '@happier-dev/protocol/socketRpc';
 import type { AdmittedDeploymentArchiveChildForHost } from '@/api/deploymentChildExecutionAuthorization';
-import { readMachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
+import { readMachineIrohEndpointAuthorityV1, readMachineSessionStartProvenanceProtocolVersionV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
+import { projectSessionStartProvenanceForMachineVersionV1, SessionStartProvenanceV1Schema } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 import { CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 
 export function executionRunAuthorityCeiling(opts?: Pick<ActionExecutorContext, 'authority'>): Readonly<{
@@ -197,6 +205,9 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
     | 'machineAdmission' | 'verifyMachineAdmissionCurrent'>>;
   externalActionMachineInstallationId?: string;
   externalActionMachineRequestPrivateKey?: ExternalActionMachineRequestSigningKey;
+  readAdmittedCrewLeadMemory?: (context: ActionExecutorContext) =>
+    Promise<SessionBirthMemoryV1 | undefined>;
+  scopedSessionSource?: import('@/api/externalActionExecutionAuthorization').ScopedSessionStartSource;
   /** The target must admit the original Action input before it is lowered to a launch request. */
   requireTargetAction?: true;
   copiesSession?: import('@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1').CopiedSessionStart;
@@ -226,14 +237,21 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
       && sameStrictJsonValue(packet.externalActionExecution.authorization.binding, root.binding)
       && sameStrictJsonValue(packet.originalActionEnvelope, params.context.originalActionEnvelope)
       && params.context.verifyMachineAdmissionCurrent && await params.context.verifyMachineAdmissionCurrent()) return null;
-    const result = SessionSpawnNewResultV1Schema.safeParse(await callExactMachineRpc({ credentials: requester.credentials,
-      serverUrl: params.serverUrl, machineId, method: RPC_METHODS.SESSION_SPAWN_NEW, request: parsed.data,
+    // Local server profile labels belong to this installation. The signed request crosses installations.
+    const executionTarget = { ...parsed.data.executionTarget, serverId: root.binding.serverIdentityId };
+    const request = projectSessionSpawnHomeV2(parsed.data, executionTarget,
+      serverId => serverId === params.serverId || serverId === executionTarget.serverId);
+    const reply = await callExactMachineRpc({ credentials: requester.credentials,
+      serverUrl: params.serverUrl, machineId, method: RPC_METHODS.SESSION_SPAWN_NEW, request,
       requestOrigin: REQUESTER_SPAWN_ORIGIN,
       authorityCeiling: 'account_automation', timeoutMs: null, requireCurrentMachine: true, requiredMachineKind: 'persistent',
       externalAction: { context: params.context, effectActionId: 'session.spawn_new',
         installationId: params.externalActionMachineInstallationId, privateKey: params.externalActionMachineRequestPrivateKey },
-      ...(signal ? { signal } : {}) }));
-    return result.success ? { ok: true, result: result.data }
+      ...(signal ? { signal } : {}) });
+    const result = SessionSpawnNewResultV1Schema.safeParse(reply);
+    if (result.success) return { ok: true, result: result.data };
+    const failure = readActionFailureEnvelope(reply) ?? readMachineActionRpcFailure(reply);
+    return failure ? projectMachineActionRpcFailure(failure)
       : { ok: false, errorCode: 'invalid_action_transport_output', error: 'invalid_action_transport_output' };
   }
   const profilePromise = runWithServerHttpBaseUrl(params.serverUrl,
@@ -255,9 +273,12 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
     || params.context?.actionCaller !== undefined && params.context.actionCaller.kind !== 'host'
     || Boolean(params.context?.causalPermissionAuthority);
   const before = await readRestrictedSpawnBeforeActionSelectionV1(params.context);
+  const { readSessionCreationAgentTools } = await import('@/session/creation/cliManagedSessionDefaultsContext');
   const requestId = params.context?.actionRequestId ?? randomUUID();
   const approvedAsk = params.context?.approvedActionReplay?.artifactId;
-  const invocation = params.context ? readExternalActionRequesterInvocation(params.context) : undefined;
+  const invocation = params.context ? readExternalActionRequesterInvocation(params.scopedSessionSource
+    ? { ...params.context, surface: 'cli', authority: 'account_automation', actionCaller: { kind: 'host' }, defaultSessionId: undefined }
+    : params.context) : undefined;
   // That yes also covers the sign-in of the computer this start makes, as for an acquire (owner ruling 2026-11-26).
   const endSignIn = startsWithoutSignIn && presetCustodian && presetCustodian.accountId !== profile.id && params.context
     ? params.followAdmittedStartSignIn?.(requestId, params.context) : undefined;
@@ -270,9 +291,15 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
       ? { ...invocation, requesterPolicy: { actionId: 'session.spawn_new' as const, requestId, approvalRequired: false,
         // This person's new computer reads the same answer at the Home.
         ...(approvedAsk ? { approvedAsk: { artifactId: approvedAsk, actionId: 'session.spawn_new' as const } } : {}) } } : invocation } : {}),
+    ...(!root || root.binding.accountId === profile.id ? {
+      readCrewLeadMemory: params.context?.readCrewLeadMemory
+        ?? (async () => params.context && params.readAdmittedCrewLeadMemory?.(params.context)),
+    } : {}),
     ...(before !== undefined ? { restrictedSpawnBeforeActionSelection: before } : {}),
     ...(params.copiesSession ? { copiesSession: params.copiesSession } : {}),
     ...(startsWithoutSignIn ? { startsWithoutSignIn } : {}),
+    ...(params.scopedSessionSource ? { scopedSessionSource: { ...params.scopedSessionSource,
+      agentStartWorkDepth: params.context?.agentStartWorkDepth } } : {}),
     ...(params.context?.authority ? { authority: params.context.authority } : {}),
     ...(signal ? { signal } : {}) }).finally(() => endSignIn?.());
   if (!execution.ok) return execution;
@@ -305,6 +332,7 @@ export class MachineRpcMachineKindMismatchError extends RpcError {
   constructor(
     readonly machineId: string,
     readonly expectedKind: 'persistent' | 'ephemeral_session_runner',
+    readonly persistentCustodianAccountId?: string,
   ) {
     super(`Machine ${machineId} is not a ${expectedKind}`, 'machine_kind_mismatch');
     this.name = 'MachineRpcMachineKindMismatchError';
@@ -425,14 +453,18 @@ async function resolveMachineRpcContentCodec(params: Readonly<{
             })
           : { Authorization: `Bearer ${params.credentials.token}` })),
       };
-  const response = await axios.get(
+  const readMachine = () => axios.get(
     `${params.serverUrl ?? resolveServerHttpBaseUrl()}${path}`,
     {
       headers,
       timeout: params.timeoutMs,
       ...(params.signal ? { signal: params.signal } : {}),
     },
-  ).catch((error: unknown) => {
+  );
+  // Follow Home's Retry-After during admission, before the daemon Action can be dispatched.
+  const response = await (params.method === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE && params.signal
+    ? retryHomeOperation({ signal: params.signal }, readMachine)
+    : readMachine()).catch((error: unknown) => {
     if (isAxiosError<unknown>(error) && error.response?.status === 404) {
       const body = error.response.data;
       // Home deliberately sends the same response for missing and hidden Machines.
@@ -481,7 +513,10 @@ async function resolveMachineRpcContentCodec(params: Readonly<{
   }
   const actualMachineKind = raw?.kind ?? 'persistent';
   if (params.requiredMachineKind && actualMachineKind !== params.requiredMachineKind) {
-    throw new MachineRpcMachineKindMismatchError(params.machineId, params.requiredMachineKind);
+    const persistentAccess = actualMachineKind === 'persistent' ? AccessibleMachineAccessV1Schema.safeParse(raw.access) : undefined;
+    throw new MachineRpcMachineKindMismatchError(
+      params.machineId, params.requiredMachineKind, persistentAccess?.data?.custodian.accountId,
+    );
   }
   const access = raw?.access === undefined ? undefined : AccessibleMachineAccessV1Schema.parse(raw.access);
   const parsedAccessClass = MachineAccessClassV1Schema.safeParse(raw.accessClass);
@@ -531,6 +566,7 @@ async function resolveMachineRpcContentCodec(params: Readonly<{
     installationXWingKeySignature: raw?.installationXWingKeySignature,
     installationKeySelfBindingV1: raw?.installationKeySelfBindingV1,
     machineRpcAuthorization: requesterHeaders?.ok ? requesterHeaders.machineRpcAuthorization : undefined,
+    operationProtocolCapabilities: raw?.operationProtocolCapabilities,
     endpoint: readMachineIrohEndpointAuthorityV1({ capabilities: raw?.operationProtocolCapabilities,
       revision: raw?.operationProtocolCapabilitiesRevision }) };
 }
@@ -827,7 +863,36 @@ export async function callExactMachineRpc(call: Readonly<{
         destination: { machineId, installationId: recipient.installationId }, recipient,
         routing });
     };
+    const admittedStop = readAdmittedSessionStopRpcV1(moveAuthorization?.binding, externalAction?.effectActionId,
+      `${machineId}:${params.method}`, params.request);
     const operation = runWithSocket(async (socket, connect, attemptSignal, reusedTarget) => {
+      if (admittedStop && externalAction && moveAuthorization) {
+        const { requesterAccountContext: _custody, invocationTransportKey: _key, ...authorization } = moveAuthorization;
+        await connect();
+        return await callSocketRpc({
+          origin: cliRequestOrigin(params.requestOrigin),
+          socket,
+          target: { kind: 'machine', id: admittedStop.machineId },
+          method: params.method,
+          params: params.request,
+          content: { mode: 'plain' },
+          requestId: params.requestId ?? randomUUID(),
+          timeoutMs: remainingTimeoutMs(),
+          onIssued: () => { issued = true; },
+          signal: attemptSignal,
+          authorization: params.authorization,
+          createExternalActionExecution: request => {
+            const execution = createExternalActionMachineRpcExecution({
+              context: { ...externalAction.context, externalActionExecutionAuthorization: authorization,
+                externalActionTarget: authorization.binding.target },
+              effectActionId: externalAction.effectActionId, installationId: externalAction.installationId,
+              ...request, privateKey: externalAction.privateKey,
+            });
+            if (!execution) throw new Error('External Action Machine RPC authorization is unavailable');
+            return execution;
+          },
+        });
+      }
       const machineTarget = reusedTarget ? await reusedTarget : await resolveMachineRpcContentCodec({
         credentials: params.credentials,
         method: params.method,
@@ -870,6 +935,38 @@ export async function callExactMachineRpc(call: Readonly<{
           target: stopChildTarget, reviewedChild, onRefused: reason => { derivationReason = reason; } }))) {
           throw new MachineRpcTargetNotCurrentError(machineId, 'child_not_derived', derivationReason);
         }
+        const { binding } = reviewedMove;
+        if (setupPlanChild && 'authentication' in binding && binding.authentication.kind === 'account'
+          && !binding.sessionActionOrigin && !binding.workflowActionOrigin && !binding.managedContinuation
+          && binding.machineId !== machineId && machineTarget.access?.custodian.accountId === binding.accountId) {
+          const plan = MachineSetupPlanInputV1Schema.parse(params.request);
+          if (machineSetupPlanNeedsHomeSources(plan)) {
+            // The installed target opens Home sources with its own signature.
+            // Deliver the exact reviewed child through ordinary Account Plan admission.
+            const { context, invocation } = params.externalAction;
+            const result = await dispatchOriginalAccountAction({
+              credentials: requester.credentials,
+              serverHttpBaseUrl: requester.serverHttpBaseUrl,
+              serverIdentityId: binding.serverIdentityId,
+              actionId: MACHINE_SETUP_PLAN_ACTION_ID_V1,
+              input: plan,
+              target: { kind: 'machine', machineId },
+              requestId: randomUUID(),
+              authority: context.authority,
+              invocation: projectChildExternalActionRequesterInvocation({
+                retainedInvocation: readRequesterAccountActionContext(reviewedMove)?.invocation ?? invocation,
+                fallbackContext: context,
+              }),
+              signal: attemptSignal,
+              withMachineDelivery: (authorization, deliver) =>
+                authorization.binding.custodianAccountId === binding.accountId
+                  && authorization.binding.installationId === machineTarget.installationId
+                  ? deliver()
+                  : Promise.resolve(new MachineRpcTargetNotCurrentError(machineId, 'installation_mismatch').cause),
+            });
+            return result?.ok ? result.result : result ?? new MachineRpcTargetNotCurrentError(machineId, 'requester_unavailable').cause;
+          }
+        }
       }
       const machineCodec = machineTarget.codec;
       if (deploymentChild && (deploymentChild.machineId !== machineId
@@ -881,9 +978,20 @@ export async function callExactMachineRpc(call: Readonly<{
       // class and content authority have been admitted. Keep that check with
       // the transport owner rather than asking callers to read the row twice.
       let request = params.prepareRequest ? params.prepareRequest() : params.request;
-      if ((!externalAction || accountRpc) && isRawSessionSpawnRpcMethodV1(params.method)
+      if (isRawSessionSpawnRpcMethodV1(params.method)
         && request && typeof request === 'object' && !Array.isArray(request)) {
-        request = proveMachineRpcAccountRequestV1({ machineId, method: params.method }, request, resolveAccountProofKeys(params.credentials));
+        let spawnRequest = request;
+        if ('startProvenance' in request && request.startProvenance !== undefined) {
+          const provenance = SessionStartProvenanceV1Schema.safeParse(request.startProvenance);
+          if (provenance.success && provenance.data.profileRevision !== undefined) {
+            const version = readMachineSessionStartProvenanceProtocolVersionV1(machineTarget.operationProtocolCapabilities);
+            const startProvenance = projectSessionStartProvenanceForMachineVersionV1(provenance.data, version ?? 1);
+            spawnRequest = { ...request, startProvenance };
+          }
+        }
+        request = !externalAction || accountRpc
+          ? proveMachineRpcAccountRequestV1({ machineId, method: params.method }, spawnRequest, resolveAccountProofKeys(params.credentials))
+          : spawnRequest;
       }
       if (request && typeof request === 'object' && 'kind' in request
         && (request.kind === 'requester_session_bootstrap_v1' || request.kind === 'requester_session_handoff_bootstrap_v1'

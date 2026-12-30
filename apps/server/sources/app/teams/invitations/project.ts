@@ -23,7 +23,7 @@ export const TEAM_INVITATION_SCALAR_SELECT = {
     createdAt: true,
 } as const;
 
-export type TeamInvitationProjectedRecord = Omit<TeamInvitationRecord, "tokenHash" | "seatApproved">;
+export type TeamInvitationProjectedRecord = Omit<TeamInvitationRecord, "tokenHash" | "seatApproved" | "seatPurchaseShown">;
 
 /** Join the existing Account display projection in the invitation query, never one lookup per row. */
 export const TEAM_INVITATION_DISPLAY_INCLUDE = {

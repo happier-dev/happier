@@ -118,13 +118,14 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
             row?.operation.kind === 'error' ? row.operation.error.message : undefined].filter(Boolean).join(', ');
     const visual = (principal: SharePrincipalPresentation) => () => <SharePrincipalVisual host={host} principal={principal}
         testID={`${idPrefix}${ns}-principal-visual:${principal.key}`} />;
-    const excluded = new Set(model.grants.map((row) => row.principal.key));
+    const excluded = new Set(model.grants.map(({ principal }) => principal.directoryKey ?? principal.key));
     if (model.owner) excluded.add(model.owner.principal.key);
 
     // A sheet with one level for everyone (every level reads the same) says it once, in its description;
     // there a removable row's one control is Remove, visible at rest rather than behind opening the row.
     const singleLevel = new Set(Object.values(levels).flatMap(level => level ? [level.label] : [])).size <= 1;
     const current: SelectionListOption[] = [];
+    const upcoming: SelectionListOption[] = [];
     if (model.owner) current.push({ id: model.owner.principal.key, label: model.owner.principal.displayName,
         ...viewerMark(model.owner.principal), subtitle: subtitle(model.owner.principal), accessibilityLabel: accessiblePrincipal(model.owner.principal),
         icon: visual(model.owner.principal), rightAccessory: () => <host.SecondaryText>{host.text('shareSheet.owner')}</host.SecondaryText> });
@@ -136,7 +137,7 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
     const retryOnRow = model.editable && failure?.retryable === true;
     const retryLabel = host.text('common.retry');
     const described = subtitle(row.principal, row);
-    current.push({
+    (row.upcoming ? upcoming : current).push({
         id: row.principal.key, testID: `${idPrefix}${ns}-grant-${row.principal.key}`,
         label: row.principal.displayName, ...viewerMark(row.principal),
         subtitle: subtitle(row.principal, row, [failure?.message]),
@@ -152,14 +153,14 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
             ? () => <ShareRowAction useHost={host.useGrantRowPresentation} label={retryLabel} endsRow
                 testID={`${idPrefix}${ns}-retry:${row.principal.key}`}
                 accessibilityLabel={`${row.principal.accessibilityLabel}, ${retryLabel}`}
-                onPress={() => actions.retryMutation(row.grant)} />
+                onPress={() => actions.retryMutation(row.grant, row.principal.key)} />
             : removeOnRow
             ? () => <ShareRowAction useHost={host.useGrantRowPresentation} label={removeLabel} tone="destructive" endsRow
                 testID={`${idPrefix}${ns}-remove:${row.principal.key}`}
                 accessibilityLabel={`${row.principal.accessibilityLabel}, ${removeLabel}`}
                 disabled={row.operation.kind === 'saving' || row.operation.kind === 'removing'}
                 // Open the row so a removal that asks for confirmation shows it in place.
-                onPress={() => { input.onExpand(row.principal.key); actions.requestRemove(row.grant); }} />
+                onPress={() => { input.onExpand(row.principal.key); actions.requestRemove(row.grant, row.principal.key); }} />
             : () => <ShareLevelControl useHost={host.useGrantRowPresentation} row={row} adapter={adapter} actions={actions} editable={model.editable}
                 onExpand={() => input.onExpand(row.principal.key)} testID={`${idPrefix}${ns}-level:${row.principal.key}`} />,
         expandedContentInset: 'text',
@@ -250,6 +251,7 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
         // Last-good rows keep their heading on a People tab too: it is the only word saying they may be out of date.
         roster.push({ kind: 'static', id: 'current', ...(model.stale ? { title: host.text('shareSheet.whoHasAccessStale') }
             : input.tabbed ? {} : { title: host.text('shareSheet.whoHasAccess') }), options: current });
+        if (upcoming.length > 0) roster.push({ kind: 'static', id: 'upcoming', title: host.text('shareSheet.folders.moveOut.gains'), options: upcoming });
         roster.push(...adapterSections.afterAccess ?? []);
         const publicLink = adapter.publicLink;
         if (publicLink) roster.push({ kind: 'static', id: 'public-link', options: [{

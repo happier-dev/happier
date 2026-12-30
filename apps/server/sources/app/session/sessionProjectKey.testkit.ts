@@ -1,7 +1,7 @@
 import { injectJson } from "@/testkit/injectJson";
 import { randomUUID } from 'node:crypto';
 import { expect, it } from 'vitest';
-import { V2SessionListRowSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { V2SessionByIdResponseSchema, V2SessionListRowSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { createPlainSessionOwnerMetadataEnvelopeV1, encodeSessionOwnerMetadataEnvelopeV1, SessionMetadataTuplePatchV1Schema, SessionMetadataInactiveModelIntentOwnerPatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -54,10 +54,11 @@ export function sessionProjectKeyContractTests(): void {
         const app = createAuthenticatedTestApp();
         registerSessionPatchRoute(app);
         registerSessionListingRoutes(app);
+        const projectSourceId = 'source-from-checkout';
         const ownerPatch = (expectedVersion: number, projectKey?: string) => ({
             mode: 'owner' as const, metadataLayoutVersion: 1 as const,
             expectedOwnerMetadata: ownerMetadata, ownerMetadata,
-            sharedMetadata: { ciphertext: '{"v":1}', expectedVersion },
+            sharedMetadata: { ciphertext: JSON.stringify({ v: 1, projectSourceId }), expectedVersion },
             agentState: { ciphertext: '{}', expectedVersion: 0 },
             ...(projectKey === undefined ? {} : { projectKey }),
         });
@@ -83,6 +84,13 @@ export function sessionProjectKeyContractTests(): void {
             const sharedRow = await read(editor.id);
             expect(sharedRow.projectKey).toBe('accepted-project');
             expect(sharedRow.ownerMetadata ?? null).toBeNull();
+            const recipientDetail = await app.inject({
+                method: 'GET', url: `/v2/sessions/${session.id}?accessProjectionVersion=1`, headers: headers(editor.id),
+            });
+            expect(recipientDetail.statusCode, recipientDetail.body).toBe(200);
+            const { session: recipientSession } = V2SessionByIdResponseSchema.parse(recipientDetail.json());
+            expect(JSON.parse(recipientSession.metadata)).toEqual({ v: 1, projectSourceId });
+            expect(recipientSession.ownerMetadata ?? null).toBeNull();
             const persisted = await db.session.findUniqueOrThrow({ where: { id: session.id } });
             expect(persisted).toMatchObject({ projectKey: 'accepted-project', metadataVersion: 1, agentStateVersion: 0 });
             const recipients = await db.accountChange.findMany({ where: { kind: 'session', entityId: session.id }, select: { accountId: true } });

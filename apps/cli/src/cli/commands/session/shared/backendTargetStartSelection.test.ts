@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { expect, it } from 'vitest';
 
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
@@ -16,6 +17,10 @@ it.each([
   const unavailable = 'agent:happier.agent.custom-acp/custom-acp:definition:removed';
   const starts: unknown[] = [];
   const server = createServer(async (request, response) => {
+    if (request.method === 'GET' && request.url === ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1) {
+      response.writeHead(404).end();
+      return;
+    }
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(chunk);
     const { requestId, input } = JSON.parse(Buffer.concat(chunks).toString('utf8'));

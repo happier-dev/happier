@@ -10,7 +10,7 @@ export const SessionGitSurface = React.memo((props: Readonly<{
     onOpenFile?: OpenGitChangedFile;
     onOpenFilePinned?: OpenGitChangedFile;
     onOpenCommit?: (sha: string) => void;
-    onOpenReviewAllChanges?: () => void;
+    onOpenReviewAllChanges?: React.ComponentProps<typeof SessionRightPanelGitView>['onOpenReviewAllChanges'];
     onOpenStashDetails?: () => void;
 }>) => {
     return (

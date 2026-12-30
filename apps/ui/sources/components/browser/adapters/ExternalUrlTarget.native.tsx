@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { View } from 'react-native';
 
 import {
     WEBVIEW_LOAD_FAILED_ERROR_CODE,
@@ -7,7 +8,9 @@ import {
 import type { BrowserControlViewState } from '@/sync/domains/browser/control/state';
 
 import { BrowserFrameUnavailable } from '../frame/BrowserFrameUnavailable';
+import { BrowserFirstPictureCover, readFirstPictureHost } from '../frame/BrowserFirstPictureCover';
 import { BrowserViewFrame } from '../frame/BrowserViewFrame.native';
+import { browserFrameStyles } from '../frame/styles';
 import type {
     BrowserAutomationEngineBridgeConfig,
     BrowserDiagnosticsEngineBridgeConfig,
@@ -45,31 +48,41 @@ export function ExternalUrlTarget(props: Readonly<{
     const isExternalUrl = view?.target.kind === 'externalUrl' && view.adapterKind === 'externalUrl';
     const externalUrl = view && isExternalUrl ? resolveExternalUrl(view) : null;
     const onLifecycle = props.onLifecycle;
+    // The view whose first page is laid out, though not every file of it has arrived, or which failed.
+    const [shownViewId, setShownViewId] = React.useState<string | null>(null);
 
     if (view && isExternalUrl && view.engineKind === 'nativeWebView' && externalUrl) {
         return (
-            <BrowserViewFrame
-                engine={{
-                    kind: 'nativeWebView',
-                    title: view.title ?? view.target.display?.title ?? externalUrl,
-                    url: externalUrl,
-                    testID: props.testID,
-                    navigationCommand: props.navigationCommand,
-                    originWhitelist: ['*'],
-                    // B-2 cause-2: native page-load callbacks drive the control-reducer lifecycle.
-                    onLoadStart: () => onLifecycle?.({ kind: 'loadStarted', url: externalUrl }),
-                    onLoad: () => onLifecycle?.({ kind: 'loadFinished', url: externalUrl }),
-                    onError: () => onLifecycle?.({ kind: 'loadFailed', errorCode: WEBVIEW_LOAD_FAILED_ERROR_CODE, url: externalUrl }),
-                    // G4: the WebView's own navigation snapshot is the only producer of
-                    // back/forward history truth for this engine.
-                    onNavigationStateChange: (navigationState) => onLifecycle?.({
-                        kind: 'navigationStateChanged',
-                        ...navigationState,
-                    }),
-                    ...(props.diagnostics ? { diagnostics: props.diagnostics } : {}),
-                    ...(props.automation ? { automation: props.automation } : {}),
-                }}
-            />
+            <View style={browserFrameStyles.root}>
+                <BrowserViewFrame
+                    engine={{
+                        kind: 'nativeWebView',
+                        title: view.title ?? view.target.display?.title ?? externalUrl,
+                        url: externalUrl,
+                        testID: props.testID,
+                        navigationCommand: props.navigationCommand,
+                        originWhitelist: ['*'],
+                        onFirstPicture: () => setShownViewId(view.viewId),
+                        // B-2 cause-2: native page-load callbacks drive the control-reducer lifecycle.
+                        onLoadStart: () => onLifecycle?.({ kind: 'loadStarted', url: externalUrl }),
+                        onLoad: () => onLifecycle?.({ kind: 'loadFinished', url: externalUrl }),
+                        onError: () => {
+                            setShownViewId(view.viewId);
+                            onLifecycle?.({ kind: 'loadFailed', errorCode: WEBVIEW_LOAD_FAILED_ERROR_CODE, url: externalUrl });
+                        },
+                        // G4: the WebView's own navigation snapshot is the only producer of
+                        // back/forward history truth for this engine.
+                        onNavigationStateChange: (navigationState) => onLifecycle?.({
+                            kind: 'navigationStateChanged',
+                            ...navigationState,
+                        }),
+                        ...(props.diagnostics ? { diagnostics: props.diagnostics } : {}),
+                        ...(props.automation ? { automation: props.automation } : {}),
+                    }}
+                />
+                <BrowserFirstPictureCover testID={props.testID} view={view} host={readFirstPictureHost(externalUrl)} url={externalUrl}
+                    pending={view.loadingState === 'loading' && shownViewId !== view.viewId} />
+            </View>
         );
     }
 

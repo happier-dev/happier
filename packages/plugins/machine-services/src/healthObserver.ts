@@ -1,7 +1,8 @@
 import { HealthCheckResultV1ProtocolSchema, HealthCheckSourceConfigV1ProtocolSchema,
     HealthCheckTransitionV1ProtocolSchema, SavedHealthCheckSelectorV1ProtocolSchema, HEALTH_CHECK_KINDS_V1,
     SAVED_HEALTH_CHECKS_OBSERVE_ACTION_REF_V1, computeCanonicalDomainSeparatedDigest, createCanonicalJsonSigningInput, arePluginMachineMaterializationRefsEqual, readHealthCheckTransitionV1,
-    type HealthCheckSourceConfigV1, type HealthCheckResultV1, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+    type HealthCheckSourceConfigV1, type HealthCheckResultV1, type JsonValue, type PluginInvocationContext,
+    type ReadEnvironmentHealthLastCheckedAt } from '@happier-dev/plugin-sdk';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
 import { defineProtocolArray, defineProtocolNumber, defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
@@ -58,9 +59,21 @@ function createNativeHealthCheckSourceAdapter(now: () => number = Date.now,
     const live = new Map<string, { basis: string; source: HealthCheckSourceConfigV1;
         checksById: Map<string, HealthCheckSourceConfigV1['checks'][number]>;
         due: Map<string, number | null>; failures: Map<string, number>; pendingChecks: Set<string>; monitorResults: Map<string, string>;
+        lastChecked?: Map<string, Readonly<{ observedAt: number; at: number }>>;
         stored?: { version: number | 'absent'; value: Cursor } }>();
     let syncSubscriptions: (() => void) | undefined;
+    const readLastCheckedAt: ReadEnvironmentHealthLastCheckedAt = check => {
+        const state = live.get(check.sourceInstanceId);
+        if (state?.source.subject.kind !== 'environment' || state.source.subject.environmentId !== check.environmentId) return;
+        const completed = state.lastChecked?.get(check.checkId);
+        const current = state.stored?.value.current;
+        if (!completed || completed.observedAt !== check.observedAt
+            || !current?.members.some(member => member.automationId === check.automationId && member.triggerId === check.triggerId
+                && member.triggerRevision === check.triggerRevision && member.sourceSelectorId === check.sourceSelectorId)) return;
+        return completed.at;
+    };
     return {
+        readLastCheckedAt,
         observeWhileAdmissionPending: true,
         decode(definition) {
             const eventIds: readonly string[] = [HEALTH_STATUS_EVENT, HEALTH_CHECK_FAILED_EVENT, HEALTH_CHECK_RECOVERED_EVENT];
@@ -264,12 +277,20 @@ function createNativeHealthCheckSourceAdapter(now: () => number = Date.now,
                 const results = manual ? [manual] : selected.length ? await context.services.healthChecks.read({
                     sourceInstanceId: definition.sourceInstanceId, checkIds: selected.map(check => check.checkId),
                 }, { signal: context.signal }) : [];
+                const completedAt = now();
                 try {
                     settled = await commit(true, results);
                 } catch (error) {
                     state.stored = undefined;
                     if (!hadCached || !isPluginError(error) || error.code !== 'plugin_account_kv_conflict') throw error;
                     settled = await commit(false, results);
+                }
+                if (source.subject.kind === 'environment' && results.length > 0) {
+                    const lastChecked = state.lastChecked ??= new Map();
+                    for (const { checkId, result } of results) {
+                        const check = state.checksById.get(checkId);
+                        if (check && !isMonitorCheck(check)) lastChecked.set(checkId, { observedAt: result.observedAt, at: completedAt });
+                    }
                 }
             } catch (error) {
                 for (const check of consumedHints) pendingChecks.add(check.checkId);
@@ -416,7 +437,8 @@ function createNativeHealthCheckSourceAdapter(now: () => number = Date.now,
             const parsed = HealthCheckSourceConfigV1ProtocolSchema.safeParse(definition?.sourceConfig);
             return parsed.success ? time + Math.min(...parsed.data.checks.map(check => check.periodMs)) : null;
         },
-    } satisfies PluginCheckpointedEventSourceAdapterV1<HealthCheckSourceConfigV1, Candidate>;
+    } satisfies PluginCheckpointedEventSourceAdapterV1<HealthCheckSourceConfigV1, Candidate>
+        & Readonly<{ readLastCheckedAt: ReadEnvironmentHealthLastCheckedAt }>;
 }
 
 type HealthSource = HealthCheckSourceConfigV1 | SavedHealthTransitionSource;
@@ -425,12 +447,13 @@ type HealthCheckpoint = { kind: 'probe'; value: Candidate } | { kind: 'saved'; v
 /** Saved probes and saved-transition selection share the incumbent observer lifecycle. */
 type RequestCheck = (selector: Selector, context: PluginInvocationContext, observerSignal: AbortSignal,
     wake?: CheckNowRequest['wake']) => Promise<HealthCheckResultV1>;
-const activeObservers = new Map<string, Readonly<{ accountId: string | undefined; checkNow: RequestCheck; signal: AbortSignal }>>();
+const activeObservers = new Map<string, Readonly<{ accountId: string | undefined; checkNow: RequestCheck;
+    signal: AbortSignal; readLastCheckedAt: ReadEnvironmentHealthLastCheckedAt }>>();
 
 export function createHealthCheckSourceAdapter(now: () => number = Date.now,
     host?: BackgroundServiceContext['services']['events']['host'],
     pluginEvents?: BackgroundServiceContext['services']['events']['plugin']): PluginCheckpointedEventSourceAdapterV1<HealthSource, HealthCheckpoint>
-        & Readonly<{ checkNow: RequestCheck }> {
+        & Readonly<{ checkNow: RequestCheck; readLastCheckedAt: ReadEnvironmentHealthLastCheckedAt }> {
     const probe = createNativeHealthCheckSourceAdapter(now, host, pluginEvents);
     const saved = createSavedHealthTransitionReader(host);
     const queued = new Map<string, Set<CheckNowRequest>>();
@@ -448,6 +471,7 @@ export function createHealthCheckSourceAdapter(now: () => number = Date.now,
         }, waiting.reject);
     };
     return {
+        readLastCheckedAt: probe.readLastCheckedAt,
         async checkNow({ sourceInstanceId, checkId }, context, observerSignal, wake) {
             const signal = AbortSignal.any([context.signal, observerSignal]);
             signal.throwIfAborted();
@@ -525,7 +549,7 @@ export async function runHealthCheckObserver(context: BackgroundServiceContext):
     const machineId = context.materialization?.machineId;
     const lifetime = new AbortController();
     if (machineId) activeObservers.set(machineId, { accountId: context.requesterAccount?.accountId, checkNow: source.checkNow,
-        signal: AbortSignal.any([context.signal, lifetime.signal]) });
+        readLastCheckedAt: source.readLastCheckedAt, signal: AbortSignal.any([context.signal, lifetime.signal]) });
     try {
         await runCheckpointedPluginEventObserverV1({ context, source });
     } finally {
@@ -541,6 +565,15 @@ type RequesterSources = {
     settled: Promise<void>;
 };
 const requesterSources = new Map<string, RequesterSources>();
+
+export function readEnvironmentHealthLastCheckedAt(machineId: string, authorAccountId: string,
+    check: Parameters<ReadEnvironmentHealthLastCheckedAt>[0]): number | undefined {
+    const observer = activeObservers.get(machineId);
+    if (observer?.accountId === authorAccountId && !observer.signal.aborted) {
+        return observer.readLastCheckedAt(check);
+    }
+    return requesterSources.get(JSON.stringify([machineId, authorAccountId]))?.health.readLastCheckedAt(check);
+}
 const requesterPassInput = defineProtocolObject({
     /** Deployments of watched Environments that changed since the last pass; the newest one where the change is unknown. */
     deployments: defineProtocolArray(defineProtocolObject({ environmentId: defineProtocolString({ minLength: 1 }),

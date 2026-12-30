@@ -20,6 +20,8 @@ afterEach(() => { vi.restoreAllMocks(); });
 describe('Nightly backup occurrences', () => {
     it.each([false, true])('resolves a new serving capture on the next occurrence (no Target=%s)', async noTarget => {
         const detail = createDeploymentEnvironmentDetailV1();
+        const owner = detail.environment.owner;
+        if (owner.kind !== 'account') throw new Error('Expected an Account-owned Environment fixture');
         detail.environment.revision = 4;
         const configuration: DeploymentBackupConfigurationV1 = {
             configRevision: 2, destinationRef: { pluginId: 'example.backups', localId: 'repository' }, occurrenceId: 'installed',
@@ -31,9 +33,9 @@ describe('Nightly backup occurrences', () => {
         let targetLinks = [createDeploymentTargetLinkHeaderV1({ activeDeploymentId: 'capture-a' })];
         detail.environment.runtimeTargetLinkId = targetLinks[0]!.id;
         const effects: { actionId: string; input: unknown }[] = [];
-        const artifacts = createPlainAccountArtifactHttpBoundary();
+        const artifacts = createPlainAccountArtifactHttpBoundary(owner.accountId);
         artifacts.rows.set(detail.environment.contentArtifactId, {
-            id: detail.environment.contentArtifactId, ownerAccountId: 'owner', access: 'owner', publicAudience: 'none',
+            id: detail.environment.contentArtifactId, ownerAccountId: owner.accountId, access: 'owner', publicAudience: 'none',
             encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
             header: encodePlainArtifactStoredContent({ kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: detail.content.name }),
             body: encodePlainArtifactStoredContent({ body: JSON.stringify(detail.content) }),
@@ -74,7 +76,7 @@ describe('Nightly backup occurrences', () => {
             executeStep: async () => { throw new Error('Nightly backups launch no Agent'); },
             resolveWorkspace: async () => ({ ok: true, workspace }),
             action: { executor, buildContext: async () => ({ surface: 'cli', authority: 'account_automation', bypassApprovals: true,
-                serverId: detail.environment.serverId, runtimeAccountId: 'account-owner' }),
+                serverId: detail.environment.serverId, runtimeAccountId: owner.accountId }),
                 observeRun: async () => { throw new Error('Backup Actions have no child Run'); } },
         }).run({ runId, definition: createNightlyBackupsWorkflowV1(), inputs: {
             backupEnvironment: { serverId: detail.environment.serverId, environmentId: detail.environment.id },

@@ -5,8 +5,11 @@ import {
     buildTranscriptNavigationRemoteMessages,
     createTranscriptNavigationLoadedMessagesCache,
     deriveTranscriptNavigationEntriesWithLoadedMessageCache,
+    nameTranscriptNavigationFollowRows,
+    readTranscriptNavigationFollowSources,
     resolveTranscriptNavigationRemoteHistoryBeforeSeq,
 } from '@/components/sessions/transcript/navigation/buildTranscriptNavigationLoadedMessages';
+import type { TranscriptNavigationNamedRows } from '@/components/sessions/transcript/navigation/buildTranscriptNavigationLoadedMessages';
 import type { TranscriptNavigationEntry } from '@/components/sessions/transcript/navigation/transcriptNavigationTypes';
 import { useTranscriptRootMessages } from '@/components/sessions/transcript/items/useTranscriptRootMessages';
 import { useUserMessageHistoryRemoteEntries } from '@/hooks/session/useUserMessageHistory';
@@ -20,7 +23,8 @@ import {
     type PersistedSessionMessagePinV1,
 } from "@happier-dev/session-core/pins";
 import type { Message } from "@happier-dev/session-core/messages";
-import { useActiveServerAccountScope } from '@/sync/store/hooks';
+import { useActiveServerAccountScope, useSessionDisplayNameProjections } from '@/sync/store/hooks';
+import { projectSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import type { TranscriptTurnEndFact } from '../markers/transcriptMarkers';
@@ -215,17 +219,32 @@ export function useSessionTranscriptNavigationEntriesFromMessages(params: Readon
         transcriptHistory.hasOlder,
     ]);
 
+    // A followed update reads as its report card does, so its mark needs the name of the Session it came from.
+    const followSources = React.useMemo(
+        () => readTranscriptNavigationFollowSources(transcriptNavigationLoadedMessages, transcriptNavigationRemoteMessages),
+        [transcriptNavigationLoadedMessages, transcriptNavigationRemoteMessages],
+    );
+    const followTitles = useSessionDisplayNameProjections(
+        followSources.map(id => ({ sessionId: id, serverId: transcriptSource.serverId })), projectSessionDisplayTitle);
+    const namedRowsRef = React.useRef<TranscriptNavigationNamedRows>(new WeakMap());
+    const [namedLoadedMessages, namedRemoteMessages] = React.useMemo(() => {
+        const titles = new Map(followSources.map((id, index) => [id, followTitles[index] ?? null] as const));
+        const name = (rows: Parameters<typeof nameTranscriptNavigationFollowRows>[0]) =>
+            nameTranscriptNavigationFollowRows(rows, titles, namedRowsRef.current);
+        return [name(transcriptNavigationLoadedMessages), name(transcriptNavigationRemoteMessages)] as const;
+    }, [followSources, followTitles, transcriptNavigationLoadedMessages, transcriptNavigationRemoteMessages]);
+
     const transcriptNavigationEntries = React.useMemo<TranscriptNavigationEntry[]>(() => {
         return deriveTranscriptNavigationEntriesWithLoadedMessageCache({
             cache: transcriptNavigationLoadedMessagesCache,
             sessionId,
             mode: 'all',
-            loadedMessages: transcriptNavigationLoadedMessages,
-            remoteMessages: transcriptNavigationRemoteMessages,
+            loadedMessages: namedLoadedMessages,
+            remoteMessages: namedRemoteMessages,
             pins: sessionMessagePins,
             turnEnds,
         });
-    }, [sessionId, sessionMessagePins, transcriptNavigationLoadedMessages, transcriptNavigationLoadedMessagesCache, transcriptNavigationRemoteMessages, turnEnds]);
+    }, [namedLoadedMessages, namedRemoteMessages, sessionId, sessionMessagePins, transcriptNavigationLoadedMessagesCache, turnEnds]);
 
     return {
         sessionMessagePins,

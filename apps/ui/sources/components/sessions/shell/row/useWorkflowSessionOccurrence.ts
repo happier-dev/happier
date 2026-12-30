@@ -2,6 +2,8 @@ import * as React from 'react';
 import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import type { SessionAwarenessOriginV1 } from '@happier-dev/protocol/sessions/awareness/projectionV1';
 import type { WorkflowInvocationLifecycleV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { isReviewSessionStepV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
+import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { useStorage } from '@/sync/domains/state/storageStore';
 import type { WorkflowRunListRow, WorkflowRunRow, WorkflowRunInvocations } from '@/sync/store/domains/workflowRuns';
@@ -35,6 +37,8 @@ function projectConversationOccurrences(detail: Detail, summary: WorkflowRunList
     const structure = projectWorkflowInvocationStructure({ definition, frozenChildren: acceptedContext.frozenChildren,
         invocations, progressByInvocationId: progress, invocationEvidenceById: evidence });
     const states = projectWorkflowFlowRunStates({ invocations, structure, progressByInvocationId: progress, projection });
+    const reviewSteps = new Set([...walkWorkflowBlocks(definition.blocks, 'execution')]
+        .flatMap(block => block.kind === 'step' && isReviewSessionStepV1(block) ? [block.id] : []));
     const attentionSessions = new Set<string>();
     for (const occurrences of states.values()) for (const occurrence of occurrences) {
         const opened = evidence.get(occurrence.invocationId);
@@ -42,7 +46,7 @@ function projectConversationOccurrences(detail: Detail, summary: WorkflowRunList
         if (!opened || opened.index.attempt !== occurrence.attempt || opened.progress.attempt !== occurrence.attempt
             || execution?.kind !== 'session') continue;
         const sessionId = execution.sessionId;
-        const attention = isWorkflowAttentionInvocation(occurrence.lifecycle,
+        const attention = isWorkflowAttentionInvocation(opened.index,
             structure.get(occurrence.invocationId)?.coverageKind, summary?.state);
         // Like Review next, the first actionable occurrence leads. Unsettled
         // work leads settled siblings; only an entirely settled conversation
@@ -56,7 +60,7 @@ function projectConversationOccurrences(detail: Detail, summary: WorkflowRunList
         if (!node) continue;
         const coordinates = structure.get(occurrence.invocationId)?.occurrence ?? [];
         result.set(sessionId, {
-            title: [node.stepOrdinal, node.label, formatWorkflowOccurrenceLabel(coordinates, projection)]
+            title: reviewSteps.has(node.nodeId) ? node.label : [node.stepOrdinal, node.label, formatWorkflowOccurrenceLabel(coordinates, projection)]
                 .filter(Boolean).join(' · '),
             lifecycle: occurrence.lifecycle, blockKind: opened.progress.blockKind,
             runStopPending: isWorkflowRunStopPending(summary ?? detail.run),

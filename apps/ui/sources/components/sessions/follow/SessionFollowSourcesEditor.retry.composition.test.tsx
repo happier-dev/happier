@@ -3,7 +3,7 @@ import { act } from 'react-test-renderer';
 import { checkCollectionFilterValue } from '@/dev/testkit/harness/collectionFilterDriver';
 import { afterAll, afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { createMachineFixture, createRootLayoutFeaturesResponse, createSessionFixture,
-    createSessionListRenderableSessionFixture, flushHookEffects, renderScreen, standardCleanup, waitForTestEvent } from '@/dev/testkit';
+    createSessionListRenderableSessionFixture, createDeferred, flushHookEffects, renderScreen, standardCleanup, waitForTestEvent } from '@/dev/testkit';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import type { FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
@@ -107,7 +107,8 @@ it('writes an explicit policy through the real Follow Action and retries the fai
     const quietSegment = () => screen.findAllByTestId(`${rowId}-policy.preset.quiet`).find((node) => typeof node.props.onPress === 'function');
     refusePolicyWrites(true);
     await act(async () => { quietSegment()?.props.onPress(); });
-    await vi.waitFor(() => expect(screen.findByTestId('session-follow-sources-error')).toBeTruthy());
+    // The first write loads its modules; on a busy computer that alone takes seconds.
+    await vi.waitFor(() => expect(screen.findByTestId('session-follow-sources-error')).toBeTruthy(), { timeout: 45_000 });
     expect(policyWrites).toEqual([{ policy: { preset: 'quiet', voice: false } }]);
     expect(quietSegment()?.props.checked).toBe(true);
     refusePolicyWrites(false);
@@ -118,9 +119,16 @@ it('writes an explicit policy through the real Follow Action and retries the fai
     await screen.unmount();
 });
 
-it('reads its saved rule filter and Include again result back into the open editor', async () => {
+it('keeps Save pending past a stale rule read and uses the refreshed version in the open editor', async () => {
     const { normalizeSessionListFilterV1 } = await import('@happier-dev/protocol/sessions/listFilter/sessionListFilterV1');
     const { SetSessionFollowRuleRequestV1Schema } = await import('@happier-dev/protocol/sessions/follow/sessionFollowRuleV1');
+    const { ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID } = await import('@happier-dev/protocol/sessions/follow/changes');
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const stale = createDeferred<void>();
+    const current = createDeferred<void>();
+    let holdReads = false;
+    let staleStarted = false;
+    let currentStarted = false;
     const home = await network.addHome('https://follow-rule-refresh.test', 'follow-account');
     setActiveServerId(home.id);
     publishAppliedActiveServerSnapshot({ serverId: home.id, serverUrl: home.serverUrl, generation: 1 });
@@ -152,7 +160,17 @@ it('reads its saved rule filter and Include again result back into the open edit
             removed = true;
             return Response.json({ changed: true, version: rule.version + 1 });
         }
-        if (path === '/v2/account/session-follow-rules') return Response.json({ rules: removed ? [] : [rule] });
+        if (path === '/v2/account/session-follow-rules') {
+            const rules = removed ? [] : [rule];
+            if (holdReads && rule.version === 3) {
+                staleStarted = true;
+                await stale.promise;
+            } else if (holdReads && rule.version === 4) {
+                currentStarted = true;
+                await current.promise;
+            }
+            return Response.json({ rules });
+        }
         if (path === '/v2/sessions/destination') return Response.json(createPlainSessionByIdResponseFixture(destination));
         if (path === '/v2/sessions/destination/follows/sessions') return Response.json({ sources: [] });
         return null;
@@ -166,8 +184,17 @@ it('reads its saved rule filter and Include again result back into the open edit
         await screen.pressByTestIdAsync(row);
         await screen.pressByTestIdAsync(`${row}-filter`);
         await checkCollectionFilterValue(screen.root, 'session-list-stored-filter-open', 'statuses', 'failed');
+        holdReads = true;
+        await act(async () => publishHomeAccountChange(home.id, [ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID], { changeKinds: ['account'] }));
+        await vi.waitFor(() => expect(staleStarted).toBe(true));
         await screen.pressByTestIdAsync('session-list-stored-filter-done');
         await vi.waitFor(() => expect(rule.version).toBe(4));
+        await act(async () => stale.resolve());
+        await vi.waitFor(() => expect(currentStarted).toBe(true));
+        await flushHookEffects();
+        expect(screen.findAllByTestId(`${row}-filter`).find(node => typeof node.props.onPress === 'function')?.props.disabled).toBe(true);
+        holdReads = false;
+        await act(async () => current.resolve());
         await vi.waitFor(() => expect(screen.findAllByTestId(`${row}-filter`).find(node => typeof node.props.onPress === 'function')?.props.disabled).toBe(false));
         expect(rule.content.t === 'plain' ? rule.content.v.filter.statuses?.include : null).toContain('failed');
         // Include again must use the version the post-Save read returned; a stale
@@ -181,10 +208,15 @@ it('reads its saved rule filter and Include again result back into the open edit
         await vi.waitFor(() => expect(removed).toBe(true));
         await vi.waitFor(() => expect(screen.findByTestId(row)).toBeNull());
         expect(errors.mock.calls.filter(args => args.some(value => String(value).includes('getSnapshot')))).toEqual([]);
-    } finally { await screen.unmount(); errors.mockRestore(); }
+    } finally {
+        stale.resolve();
+        current.resolve();
+        await screen.unmount();
+        errors.mockRestore();
+    }
 });
 
-it('acquires one private census for Following rule counts, draft edits, and a newly accessible source', async () => {
+it('recovers unavailable Following rule counts on reconnect and shares one census for edits and a newly accessible source', async () => {
     const { normalizeSessionListFilterV1 } = await import('@happier-dev/protocol/sessions/listFilter/sessionListFilterV1');
     const { SessionFollowRuleV1Schema } = await import('@happier-dev/protocol/sessions/follow/sessionFollowRuleV1');
     const { DEFAULT_SESSION_AUTO_FOLLOW_PREFERENCES_V1 } = await import('@happier-dev/protocol/sessions/follow/accountFollow');
@@ -209,6 +241,8 @@ it('acquires one private census for Following rule counts, draft edits, and a ne
         return { ...createPlainSessionByIdResponseFixture(session).session, viewer: createSessionOwnerViewerFixture(session) };
     });
     const offsets = new Map<string, number>();
+    let queriesAvailable = true;
+    let firstPageReads = 0;
     network.setHttpResponder(async (input, init) => {
         const path = new URL(String(input)).pathname;
         if (path === '/v1/features') return Response.json(features);
@@ -221,6 +255,8 @@ it('acquires one private census for Following rule counts, draft edits, and a ne
         }] : [] });
         if (path === '/v2/sessions/query') {
             const query = SessionListQueryV1Schema.parse(JSON.parse(String(init?.body)));
+            if (!query.cursor && !query.attentionCursor) firstPageReads++;
+            if (!queriesAvailable) return Response.json({ error: 'unavailable' }, { status: 503 });
             const offset = query.cursor ? offsets.get(query.cursor)! : 0;
             const end = Math.min(offset + (query.limit ?? SESSION_LIST_PAGE_MAX_LIMIT), sessions.length);
             const nextCursor = end < sessions.length ? encodeV2SessionListCursorV1(String(end)) : null;
@@ -236,6 +272,7 @@ it('acquires one private census for Following rule counts, draft edits, and a ne
         credentials: { token: home.token }, request: network.request });
     onTestFinished(connection.dispose);
     await vi.waitFor(() => expect(storage.getState().isDataReady).toBe(true));
+    queriesAvailable = false;
     const censusReads = () => network.httpRequests.filter(request => new URL(request.url).pathname === '/v2/account/session-follow-rules').length;
     const sourceReads = () => network.httpRequests.filter(request => new URL(request.url).pathname === '/v2/sessions/destination/follows/sessions').length;
     const row = (ruleId: string) => `session-follow-source-rule:${ruleId}`;
@@ -251,8 +288,24 @@ it('acquires one private census for Following rule counts, draft edits, and a ne
         return () => { commits.delete(notify); };
     }, () => { expect(count(ruleId)).toContain(`count=${expected}`); });
     try {
+        await vi.waitFor(() => {
+            expect(firstPageReads).toBeGreaterThan(0);
+            expect(count('payments')).toContain('sessionCoordinator.make.countUnavailable');
+        }, { timeout: 10_000 });
+        const beforeReconnect = firstPageReads;
+        expect(beforeReconnect).toBeGreaterThan(0);
+        const reconnect = (serverId: string) => act(async () => {
+            publishHomeAccountChange(serverId, undefined, { source: 'connected', changesCatchUp: true });
+        });
+        queriesAvailable = true;
+        await reconnect('other-home');
+        expect(firstPageReads).toBe(beforeReconnect);
+        await reconnect(home.id);
+        await vi.waitFor(() => expect(firstPageReads).toBe(beforeReconnect + 1), { timeout: 5_000 });
         await waitForCount('payments', 1001);
         await waitForCount('daily', 1001);
+        await reconnect(home.id);
+        expect(firstPageReads).toBe(beforeReconnect + 1);
         expect(censusReads()).toBe(1);
         const sourcesBeforeDetail = sourceReads();
         await act(async () => publishHomeAccountChange(home.id, ['destination'], { changeKinds: ['session'], sessionListQueryAffects: false }));

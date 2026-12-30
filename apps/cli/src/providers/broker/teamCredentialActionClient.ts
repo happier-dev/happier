@@ -12,9 +12,10 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import type { BrokeredActionExecutionInput, ExecuteTeamCredentialBrokerAction as ExecutePurposeBrokerAction } from '@/daemon/connectedServices/purposeBindings/teamDirectMaterialAdmission';
 import { logger } from '@/ui/logger';
+import { providerBrokerApplicationFailureBody } from './providerBrokerApplicationFailure';
 
 export type TeamCredentialBrokerActionInput = Readonly<{
-  teamId: string;
+  teamId: string | null;
   selection: Extract<TeamResourceConnectedServiceSelectionV2, { deliveryMode: 'brokered' }>;
   action: Readonly<{ pluginId: string; localId: string }>;
   purpose: QualifiedConnectedAccountPurposeV1;
@@ -74,8 +75,15 @@ export async function executeTeamCredentialBrokerAction(input: TeamCredentialBro
   const inputDigest = computeActionInputApprovalDigestV1(consumer.actionId, actionInput);
   const opened = await input.openBroker({ v: 3,
     resourceId: input.selection.resourceId, initiatorMachineId: input.initiatorMachineId, consumer, inputDigest }, input.signal);
-  if (!opened.ok) throw new PluginError({ code: opened.reasonCode, message: opened.reasonCode,
-    ...('failureCause' in opened && opened.failureCause ? { failureCause: opened.failureCause } : {}) });
+  if (!opened.ok) {
+    const failureCause = 'failureCause' in opened ? opened.failureCause : undefined;
+    if (opened.reasonCode === 'team_credential_usage_limit') {
+      const { message, usageLimit } = providerBrokerApplicationFailureBody(opened, input.selection.resourceId).error;
+      throw new PluginError({ code: opened.reasonCode, message, ...(usageLimit ? { details: { usageLimit } } : {}),
+        ...(failureCause ? { failureCause } : {}) });
+    }
+    throw new PluginError({ code: opened.reasonCode, message: opened.reasonCode, ...(failureCause ? { failureCause } : {}) });
+  }
   const payload = opened.authority.payload;
   if (payload.teamId !== input.teamId || payload.resourceId !== input.selection.resourceId
     || payload.initiator.machineId !== input.initiatorMachineId || payload.inputDigest !== inputDigest

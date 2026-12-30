@@ -42,7 +42,7 @@ import { verifyRunnerBrokerOpenSelectionInTx } from '@/app/ephemeralRunner/runne
 import { acquireProviderBrokerConsumerAdmissionInTx, admitProviderBrokerConsumerInTx, admitProviderBrokerTopology, classifyProviderBrokerSessionPresence, readProviderBrokerInitiatorEndpointInTx } from '@/app/providers/brokerConsumerAdmission';
 
 type ProviderProjectionReader = (input: Readonly<{
-    teamId: string;
+    teamId: string | null;
     resourceId: string;
     custodianAccountId: string;
     brokerMachineId: string;
@@ -56,7 +56,7 @@ type ProviderProjectionReader = (input: Readonly<{
 type PoolSourceEligibilityReader = (input: Readonly<{
     custodianAccountId: string;
     machineIds: readonly string[];
-    teamId: string;
+    teamId: string | null;
     resourceId: string;
     resourceRevision: number;
     source: TeamCredentialSourceBindingV1;
@@ -292,7 +292,7 @@ function brokerOperationConsumer(
     executionRun: Pick<CurrentExecutionRun, 'parentSessionId' | 'teamCredentialProviderModel' | 'credentialContext'> | null,
     resourceId: string,
 ): TeamCredentialOperationConsumer | Failure {
-    if (consumer.kind === 'session') return { kind: 'session', sessionId: consumer.sessionId };
+    if (consumer.kind === 'session') return { kind: 'session', sessionId: consumer.sessionId, resourceId };
     if (executionRun === null || executionRun.teamCredentialProviderModel === undefined) {
         return failure('execution_run_authority_unavailable');
     }
@@ -365,7 +365,7 @@ type BrokerOpenPreparation = Readonly<{
     sessionId: string | null;
     executionRunOccurrenceId: string | null;
     resource: Readonly<{
-        teamId: string;
+        teamId: string | null;
         custodianAccountId: string;
         brokerMachineId: string | null;
         brokerPoolId: string | null;
@@ -547,14 +547,15 @@ async function authorizeTeamCredentialProviderBrokerOpenDurableInTx(
             return resourceChanged('binding_resource_revision_mismatch',
                 'revisionComparison' in admitted ? admitted.revisionComparison : undefined);
         }
-        // Home has verified that this grant previously admitted the same
-        // requester, resource, and consumer. A fresh Open has no such proof.
-        if (request.refreshAuthority && admitted.reason === 'access_removed') {
-            return bindingFailure(admitted.reason, admitted.reason);
-        }
-        if (borrowed && admitted.reason === 'disabled') return bindingFailure('disabled', admitted.reason);
-        if (borrowed && admitted.reason === 'access_removed') {
+        // The Session binding owner verifies the exact saved selection, and
+        // resource admission checks the audience before it reports a pause.
+        // Report withdrawal to the Session without retaining the lender's state.
+        if (request.consumer.kind === 'session' && !request.refreshAuthority && !borrowed && admitted.reason === 'disabled') {
             return bindingFailure('access_removed', admitted.reason);
+        }
+        // Outside that case, precise withdrawal needs an admitted grant or Pool proof.
+        if ((request.refreshAuthority || borrowed) && (admitted.reason === 'access_removed' || admitted.reason === 'disabled')) {
+            return bindingFailure(admitted.reason, admitted.reason);
         }
         if (consumer.kind === 'execution_run' && consumer.parentSessionId === null) {
             const policy = ProviderBrokerTeamPolicyRefusalV1Schema.safeParse(admitted.reason);
@@ -835,8 +836,11 @@ async function preauthorizeTeamCredentialProviderBrokerOpen(
             accountId: input.actorAccountId,
         }));
         if (!entitlement.ok) {
-            return closedFailure(entitlement.reason === 'team_seat_required' ? entitlement.reason : 'resource_forbidden',
-                'execution_run_resource_entitlement_unavailable');
+            // The refresh reached this preflight with a verified grant for this exact Run and resource.
+            const reason = entitlement.reason === 'team_seat_required'
+                || (request.refreshAuthority !== undefined && entitlement.reason === 'access_removed')
+                ? entitlement.reason : 'resource_forbidden';
+            return closedFailure(reason, 'execution_run_resource_entitlement_unavailable');
         }
         if (!entitlement.mayBroker) {
             return closedFailure('resource_forbidden', 'execution_run_broker_entitlement_missing');
@@ -1211,17 +1215,14 @@ async function readActiveBrokerJobInTx(
         enabled: Number(row.enabled) === 1, revision: Number(row.revision), quotaVisible: Number(row.quotaVisible) === 1,
         sourceBindingJson: row.sourceBindingJson, brokerMachineId: row.brokerMachineId, brokerPoolId: row.brokerPoolId,
     } : null;
-    if (!resource) return bindingFailure('access_removed', 'resource_missing');
-    if (!resource.enabled) return bindingFailure(grant.poolRequest ? 'disabled' : 'resource_forbidden', 'disabled');
-    if (resource.teamId !== grant.teamId || resource.custodianAccountId !== grant.target.custodianAccountId) {
-        return failure('resource_unavailable');
+    // A signed job proves a past admission. Only a fresh admission can
+    // disclose what happened to the resource after that job ended.
+    const placementFingerprint = resource?.enabled ? resolveTeamCredentialBrokerPlacementFingerprint(resource) : null;
+    if (!resource || placementFingerprint === null
+        || resource.teamId !== grant.teamId || resource.custodianAccountId !== grant.target.custodianAccountId
+        || resolveTeamCredentialBrokerJobFingerprint(placementFingerprint, resource.revision) !== grant.brokerPlacementFingerprint) {
+        return closedFailure('operation_not_current', 'broker_job_resource_moved');
     }
-    // A resource that names no broker any more (its Machine or Pool was
-    // removed) has no route for this job, whatever revision is presented.
-    const placementFingerprint = resolveTeamCredentialBrokerPlacementFingerprint(resource);
-    if (placementFingerprint === null) return brokerUnavailable('placement_missing');
-    if (resolveTeamCredentialBrokerJobFingerprint(placementFingerprint, resource.revision)
-        !== grant.brokerPlacementFingerprint) return closedFailure('operation_not_current', 'broker_job_resource_moved');
     // The broker evaluates this request's model against the revision it sends;
     // Home checks that the policy read still names this current resource.
     if (input.expectedResourceRevision !== undefined && resource.revision !== input.expectedResourceRevision) {

@@ -1,7 +1,11 @@
+import { BrokerConnectedAccountCredentialV1Schema, type BrokerConnectedAccountCredentialV1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import type { QualifiedConnectedAccountCredentialMetadataV4, QualifiedConnectedAccountCredentialSnapshotV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { QualifiedConnectedAccountCredentialSecretUnavailableError } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { homeDomainActionFailureFromDomainFailure } from '@/sync/api/home/homeDomainActions';
-import { createConnectedAccountCredentialSettlement, parseConnectedAccountConfigurationRecordContent } from '@happier-dev/cli-common/connectedAccounts';
+import { parseConnectedAccountConfigurationRecordContent } from '@happier-dev/cli-common/connectedAccounts/configurationOwner';
+import { createConnectedAccountCredentialSettlement } from '@happier-dev/cli-common/connectedAccounts/credentialSettlement';
 import { QualifiedConnectedAccountCredentialMutationSuccessV4Schema,
     QualifiedConnectedAccountConfigurationPatchV4Schema, QualifiedConnectedAccountCredentialWriteV4Schema,
     type QualifiedConnectedAccountCredentialHealthPatchV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
@@ -9,7 +13,7 @@ import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } f
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
 import { ConnectedServiceApiError, throwConnectedServiceApiError } from '@/sync/api/account/connectedServiceApiError';
-import { getQualifiedConnectedAccountCredentialV4, getQualifiedConnectedAccountConfigurationV4 } from '@/sync/api/account/apiQualifiedConnectedAccountsV4';
+import { getQualifiedConnectedAccountCredentialV4, getQualifiedConnectedAccountConfigurationV4, listQualifiedConnectedAccountsV4 } from '@/sync/api/account/apiQualifiedConnectedAccountsV4';
 import { createUiConnectedAccountContent } from './connectedAccountContent';
 import type { SharedSavedSecretReferenceSelectionV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 
@@ -72,8 +76,60 @@ export function createUiConnectedAccountCredentialPersistence(account: LazyActio
             return await apply(await readCredential(ref));
         }
     };
+    const parseBrokerCredential = (ref: QualifiedConnectedAccountRef, input: unknown, authenticationModeId: string | null) => {
+        const kept = BrokerConnectedAccountCredentialV1Schema.parse(input);
+        const entry = kept.signedEntry.entry;
+        if ('savedSecret' in entry.ref || !sameQualifiedConnectedAccountRef(entry.ref, ref)
+            || entry.authenticationModeId !== authenticationModeId || entry.accountId !== account.accountId) {
+            throw new ConnectedServiceApiError({ code: 'qualified_connected_accounts_inconsistent_peer' });
+        }
+        return kept;
+    };
+    const openBrokerCredential = async (row: QualifiedConnectedAccountCredentialSnapshotV4) => {
+        const opened = await content.openResult('credential', undefined, row.content);
+        if (opened.status === 'unavailable') throw new QualifiedConnectedAccountCredentialSecretUnavailableError();
+        return parseBrokerCredential(row.ref, opened.value, row.authenticationModeId);
+    };
+    const readBrokerCredentialSnapshot = async (ref: QualifiedConnectedAccountRef) => {
+        const row = await readCredential(ref);
+        return row?.metadata.secretLocation === 'broker' ? row : null;
+    };
     return {
-        content, readCredential, readConfiguration, mutateCredential, mutateCredentialHealth, reconcileCredentialMutation,
+        content, readCredential, openBrokerCredential, readBrokerCredentialSnapshot,
+        async readBrokerCredential(ref: QualifiedConnectedAccountRef) {
+            const row = await readBrokerCredentialSnapshot(ref);
+            return row ? openBrokerCredential(row) : null;
+        },
+        async writeBrokerCredential(input: Readonly<{
+            ref: QualifiedConnectedAccountRef;
+            expectedCredentialRevision: QualifiedConnectedAccountCredentialSnapshotV4['credentialRevision'];
+            expectedConfigurationRevision: QualifiedConnectedAccountCredentialSnapshotV4['configurationRevision'];
+            kept: BrokerConnectedAccountCredentialV1;
+            metadata?: QualifiedConnectedAccountCredentialMetadataV4;
+            stagedAccountConfigurationContent?: unknown;
+        }>) {
+            const authenticationModeId = input.kept.signedEntry.entry.authenticationModeId;
+            const kept = parseBrokerCredential(input.ref, input.kept, authenticationModeId);
+            const mutation = {
+                ref: input.ref, authenticationModeId,
+                content: await content.seal('credential', undefined, kept),
+                metadata: { ...input.metadata ?? { kind: 'oauth' as const, scopes: [] }, secretLocation: 'broker' as const },
+                savedSecretResourceIds: [],
+                directExportContract: null,
+            };
+            const staged = input.stagedAccountConfigurationContent;
+            let initialConfiguration;
+            if (input.expectedCredentialRevision === null && staged !== undefined) {
+                const { values, secretRefs } = parseConfigurationContent(staged, 'initial');
+                // The submitted Broker operand already carries the configuration secrets.
+                initialConfiguration = { expectedConfigurationRevision: null, replacementContentEnvelope: await content.seal(
+                    'configuration', undefined, { values, secretRefs }) };
+            }
+            return mutateCredential(input.expectedCredentialRevision === null
+                ? { ...mutation, expectedCredentialRevision: null, ...(initialConfiguration ? { initialConfiguration } : {}) }
+                : { ...mutation, expectedCredentialRevision: input.expectedCredentialRevision,
+                    expectedConfigurationRevision: input.expectedConfigurationRevision });
+        }, readConfiguration, mutateCredential, mutateCredentialHealth, reconcileCredentialMutation,
         async readSelectedSecrets(selections: Readonly<Record<string, SharedSavedSecretReferenceSelectionV1>>, selectedSignal?: AbortSignal) {
             const { readSavedSecretReferencesInContext } = await import('@/sync/api/account/apiSavedSecretCatalog');
             const read = await readSavedSecretReferencesInContext(account, Object.values(selections).map(selection => selection.ref), selectedSignal);
@@ -84,13 +140,21 @@ export function createUiConnectedAccountCredentialPersistence(account: LazyActio
             }
             return Object.fromEntries(Object.entries(selections).map(([fieldId, selection]) => [fieldId, read.values.get(selection.ref)!.value]));
         },
-        accounts: { async readExact(ref: QualifiedConnectedAccountRef) {
-            const record = await readCredential(ref);
-            if (!record || record.authenticationModeId === null || record.revisionSemantics !== 'revisioned') return null;
-            return { account: record.ref, authenticationModeId: record.authenticationModeId,
-                credentialRevision: record.credentialRevision, configurationRevision: record.configurationRevision,
-                providerIdentity: record.metadata.providerIdentity };
-        } },
+        accounts: {
+            async listProfiles(service: QualifiedConnectedAccountRef['service']) {
+                const { accounts } = await listQualifiedConnectedAccountsV4(account.credentials, {
+                    service, request: account.request, signal, requestPurpose: 'connected-accounts:persistence', retry: 'none',
+                });
+                return accounts;
+            },
+            async readExact(ref: QualifiedConnectedAccountRef) {
+                const record = await readCredential(ref);
+                if (!record || record.authenticationModeId === null || record.revisionSemantics !== 'revisioned') return null;
+                return { account: record.ref, authenticationModeId: record.authenticationModeId,
+                    credentialRevision: record.credentialRevision, configurationRevision: record.configurationRevision,
+                    providerIdentity: record.metadata.providerIdentity };
+            },
+        },
         async replaceConfiguration(patch: ReturnType<typeof QualifiedConnectedAccountConfigurationPatchV4Schema.parse>) {
             const response = await request('/v4/connect/qualified/configuration', 'PATCH', patch);
             if (!response.ok) await throwConnectedServiceApiError(response);

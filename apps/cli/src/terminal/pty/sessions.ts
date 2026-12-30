@@ -162,6 +162,7 @@ export type TerminalPtyAgentLaunch = Readonly<{
   stdinPreamble?: Uint8Array;
   onOutput(bytes: Uint8Array): void;
   onExit(exit: Readonly<{ exitCode: number | null; signal: number | null }>): void;
+  onReplacementExit?(exit: Parameters<TerminalPtyAgentLaunch['onExit']>[0]): Promise<void>;
   /** The terminal took a new size (the host's screen model follows it). */
   onResize(cols: number, rows: number): void;
 }>;
@@ -258,6 +259,8 @@ export type TerminalPtySessionManager = Readonly<{
     launch: HostAuthorizedPluginExecLaunch; signal?: AbortSignal }>): Promise<ReturnType<typeof createTerminalServiceProcess> & Readonly<{ terminalId: string; cwd: string; windowsJobName?: string }>>;
   waitForExit: (input: Readonly<{ terminalId: string; signal?: AbortSignal; onOutcomeUncertain?: () => void }>) => Promise<TerminalProcessExitObservation>;
   requestStop: (input: Readonly<{ terminalId: string }>) => Promise<TerminalProcessStopObservation>;
+  /** Stop only the Session's held primary Agent, keeping readers attached until its own exit. */
+  exitHeldAgentForReplacement(sessionId: string): Promise<boolean>;
   /** Observe a bounded presentation of the existing retained output, never another log. */
   observeOutput: (input: Readonly<{ terminalId: string; maxLength: number; onOutput(line: string): void }>) => () => void;
   readBytes: (input: Readonly<{ terminalId: string; byteOffset: number; maxBytes: number; maxChunks: number }>) => TerminalByteReadResult;
@@ -349,6 +352,7 @@ type PtySession = {
   byteMode: ByteMode;
   ended: boolean;
   exit: Readonly<{ exitCode: number | null; signal: number | null }> | null;
+  clientDetached?: true;
   lastActivityAtMs: number;
   guardWarning?: TerminalGuardWarning;
   urlDetector?: ReturnType<typeof createTerminalUrlDetector>;
@@ -366,6 +370,12 @@ type PtySession = {
   /** The size each viewer last asked for. */
   viewerSizes: Map<string, Readonly<{ cols: number; rows: number }>>;
 };
+
+function endsWithLine(ring: TerminalByteRing, line: string): boolean {
+  const maxBytes = Buffer.byteLength(line) + 2;
+  const { chunks } = ring.read({ byteOffset: ring.bounds().totalBytesWritten - maxBytes, maxBytes, maxChunks: maxBytes });
+  return Buffer.concat(chunks.map(chunk => chunk.bytes)).toString('utf8').trimEnd().endsWith(line);
+}
 
 function canReplayRecordedLaunch(session: PtySession): boolean {
   return !!session.recordedRestart && !session.hasPostLaunchInput;
@@ -1004,6 +1014,9 @@ export function createTerminalPtySessionManager(params: Readonly<{
         session.viewerSizes.clear();
         session.ended = true;
         session.exit = { exitCode: e.exitCode ?? null, signal: typeof e.signal === 'number' ? e.signal : null };
+        if (e.exitCode && input.launchProcess?.detachNotice && endsWithLine(session.byteRing, input.launchProcess.detachNotice)) {
+          session.clientDetached = true;
+        }
         wakeByteStreamReads(session);
         const leftGroupId = session.pty?.ownedProcessGroupId;
         if (session.finiteHold && leftGroupId && leftGroupId > 1 && !params.stopProcessTree) {
@@ -1269,6 +1282,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
           byteOffset: nextByteOffset,
           exitCode: session.exit.exitCode,
           signal: session.exit.signal,
+          ...(session.clientDetached ? { detached: true as const } : {}),
         });
         deliveredExit = true;
       }
@@ -1369,6 +1383,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
         byteOffset: streamNextByteOffset,
         exitCode: raw.exit.exitCode,
         signal: raw.exit.signal,
+        ...(getSession(raw.terminalId)?.clientDetached ? { detached: true as const } : {}),
       });
       deliveredExit = true;
     }
@@ -1637,6 +1652,19 @@ export function createTerminalPtySessionManager(params: Readonly<{
     }
   };
 
+  const exitHeldAgentForReplacement = async (sessionId: string): Promise<boolean> => {
+    const held = [...sessionsById.values()].filter(session => session.sessionId === sessionId && session.agent?.startHeld);
+    if (held.length !== 1) return false;
+    // The held PTY's stop already waits for its process exit. A closed
+    // carrier or a competing stop can return without that positive observation.
+    const session = held[0]!;
+    const notify = session.agent?.onReplacementExit;
+    const stopped = await requestStop({ terminalId: session.terminalId });
+    if (stopped.kind !== 'exited') return false;
+    if (session.exit) await notify?.(session.exit);
+    return true;
+  };
+
   const dispose: TerminalPtySessionManager['dispose'] = async (options) => {
     disposed = true;
     await Promise.all(allSessions().map(async (session) => {
@@ -1802,6 +1830,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
     isServiceOwned: (terminalId) => getSession(terminalId)?.serviceOwned === true,
     waitForExit,
     requestStop,
+    exitHeldAgentForReplacement,
     observeOutput: ({ terminalId, maxLength, onOutput }) => {
       const session = getSession(terminalId);
       if (!session) return () => {};

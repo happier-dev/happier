@@ -1,7 +1,10 @@
 import { normalizeRawMessage } from '../raw/index.js';
 import { readMessageDisplayText } from './messageDisplayText.js';
 import { readUnsupportedContentMeta } from './unsupportedContentMeta.js';
-import { MESSAGE_ACTION_VISIBLE_TEXT_MAX_UTF8_BYTES, MessageActionDurableResolutionV1Schema, MessageActionReferenceV1Schema, projectMessageActionProvenanceCategoryV1 } from '@happier-dev/protocol/sessions/messages/messageActionReferenceV1';
+import { INLINE_REFERENCE_ATTACHMENT_SCHEME_V1, scanInlineReferenceTokensV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
+import { parseMentionRefV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
+import { readSessionAttachmentDescriptorsV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
+import { MESSAGE_ACTION_STRUCTURED_PRESENTATION_SUMMARY_MAX_UTF8_BYTES, MESSAGE_ACTION_VISIBLE_TEXT_MAX_UTF8_BYTES, MessageActionDurableResolutionV1Schema, MessageActionReferenceV1Schema, projectMessageActionProvenanceCategoryV1 } from '@happier-dev/protocol/sessions/messages/messageActionReferenceV1';
 import { SessionMessageRoleSchema } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { readSessionMessageProvenanceV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageProvenanceV1';
 import type { MessageActionDurableResolutionV1, MessageActionReferenceV1, MessageActionResolutionV1 } from '@happier-dev/protocol/sessions/messages/messageActionReferenceV1';
@@ -33,7 +36,7 @@ function readRecord(value: unknown): Readonly<Record<string, unknown>> | null {
     : null;
 }
 
-function resolveTextSnapshot(params: Readonly<{
+function resolveSnapshot(params: Readonly<{
   reference: MessageActionReferenceV1;
   currentMessage: CurrentMessageActionReferenceRowV1;
   role: 'user' | 'agent';
@@ -66,6 +69,29 @@ function resolveTextSnapshot(params: Readonly<{
     return ineligible();
   }
 
+  const attachments = params.role === 'user' ? readSessionAttachmentDescriptorsV1(decrypted.meta) : [];
+  const trimmedText = visibleText.trim();
+  let attachmentName = trimmedText.length === 0 ? attachments[0]?.name.trim() : undefined;
+  if (trimmedText && attachments.length > 0) {
+    // The composer stores inline tokens. Only a token bound to an issued upload
+    // can stand on its own as attachment content; literal labels remain text.
+    let cursor = 0;
+    for (const token of scanInlineReferenceTokensV1(trimmedText)) {
+      if (trimmedText.slice(cursor, token.start).trim()) break;
+      const ref = parseMentionRefV1(token.ref);
+      if (ref?.scheme !== INLINE_REFERENCE_ATTACHMENT_SCHEME_V1) break;
+      const attachment = attachments.find(candidate => candidate.id === ref.opaque);
+      if (!attachment) break;
+      attachmentName ??= attachment.name.trim();
+      cursor = token.end;
+    }
+    if (cursor !== trimmedText.length) attachmentName = undefined;
+  }
+  const attachmentSummary = attachmentName
+    && textEncoder.encode(attachmentName).byteLength <= MESSAGE_ACTION_STRUCTURED_PRESENTATION_SUMMARY_MAX_UTF8_BYTES
+    ? attachmentName
+    : null;
+
   return {
     status: 'available',
     snapshot: {
@@ -73,10 +99,10 @@ function resolveTextSnapshot(params: Readonly<{
       messageId: params.reference.messageId,
       observedRevision: params.reference.observedRevision,
       role: params.role,
-      contentCategory: 'text',
+      contentCategory: attachmentSummary === null ? 'text' : 'structured',
       seq: params.currentMessage.seq,
-      visibleText,
-      structuredPresentationSummary: null,
+      visibleText: attachmentSummary === null ? visibleText : null,
+      structuredPresentationSummary: attachmentSummary,
       provenanceCategory: projectMessageActionProvenanceCategoryV1(
         readSessionMessageProvenanceV1(decrypted?.meta, 'stored'),
       ),
@@ -130,7 +156,7 @@ export function resolveMessageActionSnapshotFromCurrentMessageV1(params: Readonl
     return ineligible();
   }
 
-  return resolveTextSnapshot({
+  return resolveSnapshot({
     reference: reference.data,
     currentMessage: params.currentMessage,
     role: messageRole.data,

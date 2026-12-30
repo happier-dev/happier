@@ -424,10 +424,6 @@ export function observeTranscriptScrollIngress(
 
     const consumed = callbacks.applyScrollObservationPlan(scrollObservationPlan, {
         continueAfterEarlyEffects() {
-            callbacks.lifecycleHost.sampleMountSettle({
-                sessionId: input.sessionId,
-                nowMs: input.nowMs,
-            });
             callbacks.observeMountSettleMetrics({
                 nowMs: input.nowMs,
                 distanceFromBottom: observation.distanceFromLiveTailPx,

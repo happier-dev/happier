@@ -25,6 +25,36 @@ const preparedStart = (creationKey: string) => ({
 });
 
 describe('action operation canonical execution observer', () => {
+  it('retains the stopped exit while only the command initiator can receive incompletely masked output', async () => {
+    const store = createActionOperationStore();
+    const spec = getActionSpec('machines.services.exec');
+    const runner = createActionOperationRunner({ store, generateOperationId: () => 'stopped-service-command',
+      resolveAction: () => ({ actionId: spec.id, title: spec.title, operation: spec.operation }) });
+    let started!: () => void;
+    const running = new Promise<void>(resolve => { started = resolve; });
+    const outcome = { exitCode: 143, secretMasking: 'incomplete' as const };
+    const failure = { ok: false as const, errorCode: 'cancelled', error: 'cancelled', details: {
+      ...outcome, stdout: 'synthetic-only-caller-output', stderr: '', stdoutTruncated: false, stderrTruncated: false,
+    } };
+    const request = { actionId: spec.id, scope, requestId: 'stopped-service-command-request', input: {}, cancellation: 'supported' as const,
+      execute: async ({ signal }: Parameters<Parameters<typeof runner.observe>[0]['execute']>[0]) => {
+        const stopped = new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+        started();
+        await stopped;
+        return failure;
+      } };
+    const liveReply = runner.observe(request);
+    await running;
+    const joined = runner.observe({ ...request, execute: async () => { throw new Error('Already running'); } });
+    expect(runner.cancel(scope, 'stopped-service-command')).toEqual({ kind: 'requested' });
+    expect(await liveReply).toEqual(failure);
+    expect(await joined).toEqual({ ...failure, details: outcome });
+    const stored = ActionOperationSnapshotV1Schema.parse(JSON.parse(JSON.stringify(store.get(scope, 'stopped-service-command'))));
+    expect(stored.state).toBe('cancelled');
+    expect(stored.result).toEqual(outcome);
+    expect(readActionOperationTerminalResultV1(stored)).toEqual({ ...failure, details: outcome });
+  });
+
   it.each(['returned', 'thrown'] as const)('retains a managed child refusal through the %s failure carrier and current reader', async carrier => {
     const store = createActionOperationStore();
     const spec = getActionSpec('machines.managed.acquire');

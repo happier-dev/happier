@@ -167,10 +167,15 @@ function hasTerminalCompletionStatus(completed: AgentStateRequestCoverageRecord)
     return !!status && status !== 'pending';
 }
 
-function haveEquivalentOwners(
+function haveCompatibleRequestIdentity(
     request: AgentStateRequestCoverageRecord,
     completed: AgentStateRequestCoverageRecord,
 ): boolean {
+    // A provider can offer two approvals on the same tool call. Completing one does not retire the other.
+    // Automatic decisions and older records name no offer, so only two named offers can differ.
+    const requestOffer = readString(readRecord(request.nativeChoices)?.requirementId);
+    const completedOffer = readString(readRecord(completed.nativeChoices)?.requirementId);
+    if (requestOffer && completedOffer && requestOffer !== completedOffer) return false;
     const requestOwner = readRecord(request.owner);
     const completedOwner = readRecord(completed.owner);
     return !(requestOwner || completedOwner) || areJsonValuesEquivalent(requestOwner, completedOwner);
@@ -214,7 +219,7 @@ function areDeclaredEquivalentRequests(params: Readonly<{
         return false;
     }
 
-    if (!haveEquivalentOwners(params.request, params.completed)) return false;
+    if (!haveCompatibleRequestIdentity(params.request, params.completed)) return false;
 
     return (params.sameId && !hasOwnRecordKey(params.completed, 'arguments'))
         || areJsonValuesEquivalent(params.request.arguments, params.completed.arguments);
@@ -241,7 +246,7 @@ function areSameIdTerminalCompletedRequests(params: Readonly<{
     const completedAt = readAgentStateRequestCompletedAt(params.completed);
     if (requestCreatedAt === null || completedAt <= 0 || completedAt < requestCreatedAt) return false;
 
-    if (!haveEquivalentOwners(params.request, params.completed)) return false;
+    if (!haveCompatibleRequestIdentity(params.request, params.completed)) return false;
 
     return areJsonValuesEquivalent(params.request.arguments, params.completed.arguments);
 }

@@ -14,7 +14,8 @@ import { projectProtocolValue } from '../protocol/projectProtocolValue.js';
 import type { ActionSessionAddressV1, SessionTargetV1 } from './sessionTargets.js';
 import type { SessionInputForgeEvidenceV1 } from './forgeEvidence.js';
 import { runSessionInputHandoffV1 as canonicalRun, runSessionInputDestinationV1 as canonicalDestination, sendSessionInputHandoffV1 as canonicalSend, composeSessionInputHandoffV1 as canonicalCompose,
-    resolveSessionInputHandoffDeliveryV1 as canonicalDelivery, resolveSessionInputHandoffSelectionV1 as canonicalResolve } from '@happier-dev/protocol/sessions/messages/runSessionInputHandoffV1';
+    resolveSessionInputHandoffDeliveryV1 as canonicalDelivery, resolveSessionInputHandoffSelectionV1 as canonicalResolve,
+    type SessionInputHandoffDepsV1 as CanonicalHandoffDeps, type SessionInputHandoffStagedMediaV1 } from '@happier-dev/protocol/sessions/messages/runSessionInputHandoffV1';
 
 /** Structural author declarations; Protocol retains the parser. */
 export type SessionInputHandoffSessionChoiceV1 = Readonly<{ kind: 'configured' }>
@@ -62,8 +63,11 @@ export type SessionInputHandoffEffectV1<T> = Readonly<{ ok: true; result: T | Ac
 export type SessionInputHandoffDepsV1 = Readonly<{
     send(input: Readonly<{ session: ActionSessionAddressV1; input: SessionInputHandoffContentV1; idempotencyKey: string }>, signal?: AbortSignal): Promise<SessionInputHandoffEffectV1<PluginActionResultById['session.message.send']>>;
     spawn?(input: PluginActionInputById['session.spawn_new'], signal?: AbortSignal): Promise<SessionInputHandoffEffectV1<PluginActionResultById['session.spawn_new']>>;
-    compose?(session: ActionSessionAddressV1, input: SessionInputHandoffContentV1, signal?: AbortSignal): Promise<SessionInputHandoffEffectV1<'composed' | 'composerUnavailable'>>;
-    author?(seed: SessionInputHandoffNewDestinationV1['seed'], input: SessionInputHandoffContentV1, signal?: AbortSignal): Promise<SessionInputHandoffEffectV1<PluginActionResultById['session.authoring.open']>>;
+    prepareMedia?: CanonicalHandoffDeps['prepareMedia'];
+    compose?(session: ActionSessionAddressV1, input: SessionInputHandoffContentV1, signal?: AbortSignal,
+        media?: SessionInputHandoffStagedMediaV1): Promise<SessionInputHandoffEffectV1<'composed' | 'composerUnavailable'>>;
+    author?(seed: SessionInputHandoffNewDestinationV1['seed'], input: SessionInputHandoffContentV1, signal?: AbortSignal,
+        media?: SessionInputHandoffStagedMediaV1): Promise<SessionInputHandoffEffectV1<PluginActionResultById['session.authoring.open']>>;
 }>;
 export type SessionInputHandoffExecutionV1 = Readonly<{ resolvedSession?: ActionSessionAddressV1; signal?: AbortSignal }>;
 export const SessionInputHandoffInputV1Schema: SessionSchema<SessionInputHandoffInputV1> = /* @__PURE__ */ projectProtocolValue(canonicalInputSchema);

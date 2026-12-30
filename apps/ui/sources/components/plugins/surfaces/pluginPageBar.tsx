@@ -1,7 +1,39 @@
 import * as React from 'react';
+import { View } from 'react-native';
+import { HappierBreadcrumb, HappierPressable, type HappierDetailPlaceItem } from '@happier-dev/plugin-ui/presentation';
+import { StyleSheet } from 'react-native-unistyles';
 
 import { DefaultBackButton } from '@/components/navigation/Header';
 import { useNavigationTitleChromePublisher, useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/navigationTitleChrome';
+import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
+
+/**
+ * The way back and what the open item stands inside, on one line: "← Tasks / New checkout", deeper "← New checkout /
+ * Build" (the two nearest). The nearest reads strongest, and only names give way to a narrow bar.
+ */
+function DetailPlaceBack(props: Readonly<{ press: () => void; label: string | undefined; place: readonly HappierDetailPlaceItem[] }>) {
+    const separator = <Text style={[Typography.variant('reading'), styles.quiet]}>/</Text>;
+    return (
+        <View style={styles.line}>
+            <DefaultBackButton onPress={props.press} accessibilityLabel={props.label} />
+            <HappierBreadcrumb
+                style={styles.path}
+                linkStyle={styles.link}
+                separator={separator}
+                // The page's own short name stays whole; the item's name after it ends in "…".
+                leading={props.place.length > 1 || !props.label ? undefined : <>
+                    <HappierPressable accessibilityRole="link" accessibilityLabel={props.label} onPress={props.press} style={styles.link}>
+                        <Text numberOfLines={1} style={[Typography.variant('reading'), styles.quiet]}>{props.label}</Text>
+                    </HappierPressable>
+                    {separator}
+                </>}
+                items={props.place.slice(-2)}
+                renderLabel={item => <Text numberOfLines={1} style={[Typography.variant('reading'), item === props.place.at(-1) ? styles.nearest : styles.quiet]}>{item.label}</Text>}
+            />
+        </View>
+    );
+}
 
 /**
  * What a plugin page hands the phone's bar: its title, and the way back out of a detail it pushed over itself.
@@ -12,6 +44,7 @@ import { useNavigationTitleChromePublisher, useNavigationTitleChromeShowsTitle }
  */
 export function usePluginPageBar(): Readonly<{
     publishBack?: (press: (() => void) | null, label?: string) => void;
+    publishPlace?: (place: readonly HappierDetailPlaceItem[] | null) => void;
     publishTitle?: (title: string | undefined) => void;
 }> {
     const showsTitle = useNavigationTitleChromeShowsTitle();
@@ -21,14 +54,22 @@ export function usePluginPageBar(): Readonly<{
     return React.useMemo(() => {
         if (!showsTitle || setBack === undefined) return setTitle === undefined ? {} : { publishTitle: setTitle };
         let title: string | undefined;
-        let pushed = false;
-        const drawTitle = () => setTitle?.(title === undefined && pushed ? null : title);
+        let back: Readonly<{ press: () => void; label?: string }> | null = null;
+        let place: readonly HappierDetailPlaceItem[] = [];
+        const drawTitle = () => setTitle?.(title === undefined && back !== null ? null : title);
+        const drawBack = () => setBack(back === null ? null : place.length === 0
+            ? <DefaultBackButton onPress={back.press} label={back.label} />
+            : <DetailPlaceBack press={back.press} label={back.label} place={place} />);
         return {
             publishBack: (press, label) => {
-                pushed = press !== null;
+                back = press === null ? null : { press, label };
                 // The page behind the detail named the bar: that name returns with the page.
-                setBack(press === null ? null : <DefaultBackButton onPress={press} label={label} />);
-                setTitle?.(pushed ? null : title);
+                drawBack();
+                setTitle?.(back === null ? title : null);
+            },
+            publishPlace: (next) => {
+                place = next ?? [];
+                if (back !== null) drawBack();
             },
             publishTitle: (next: string | undefined) => {
                 title = next;
@@ -37,3 +78,11 @@ export function usePluginPageBar(): Readonly<{
         };
     }, [setBack, setTitle, showsTitle]);
 }
+
+const styles = StyleSheet.create((theme) => ({
+    line: { flexDirection: 'row', alignItems: 'center', flexShrink: 1, minWidth: 0 },
+    path: { flexShrink: 1, gap: theme.space.s6, marginLeft: theme.space.s4 },
+    link: { minHeight: 44, justifyContent: 'center' },
+    quiet: { color: theme.colors.text.secondary },
+    nearest: { color: theme.colors.chrome.header.foreground },
+}));

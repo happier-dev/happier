@@ -1822,7 +1822,8 @@ describe('runner Agent daemon facet adapters', () => {
     const dispatch = vi.fn(async (input): Promise<
       AgentRuntimeDaemonServiceResponseV1
     > => {
-      const request = input.createRequest('A'.repeat(43));
+      const capability = nextCount === 0 ? 'A'.repeat(43) : 'B'.repeat(43);
+      const request = input.createRequest(capability);
       if (request.operation.kind === 'voice.authority.snapshot') {
         return {
           ok: true,

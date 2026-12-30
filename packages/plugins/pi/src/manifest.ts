@@ -25,8 +25,12 @@ import {
   PI_CREDENTIAL_ENV_KEYS,
   PI_DIRECT_AUTH_ENV_KEYS,
   PI_LAUNCH_ENV_KEYS,
+  PI_NATIVE_TERMINAL_ENV,
+  PI_NATIVE_TERMINAL_LANGUAGE_ENV,
   resolvePiSessionRuntimePreferences,
 } from './agent/launchEnvironment.js';
+import { piTerminalAttach } from './agent/runtime/terminal/attachDescriptor.js';
+import { readPiTerminalNoticeLanguage, readPiTerminalNotices } from './agent/runtime/terminal/notices.js';
 import { createPiAgentRuntime } from './agent/runtime/engine.js';
 import { PI_AGENT_SETTINGS_CONTRIBUTION } from './agentSettings/definition.js';
 
@@ -221,15 +225,29 @@ export const PI_PLUGIN = definePlugin({
         },
       },
       preflightSessionControls: PI_PREFLIGHT_SESSION_CONTROLS,
+      providerCliAttach: piTerminalAttach,
       cliSessionCommand: {
         sessionRuntimeId: 'pi',
         accountSettingsAgentId: 'pi',
-        buildSessionOptions: async ({ parsed, pluginSettings, environment }) => {
-          const options = resolvePiSessionRuntimePreferences({
+        buildSessionOptions: async ({ parsed, settings, pluginSettings, environment, startOrigin }) => {
+          const preferences = resolvePiSessionRuntimePreferences({
             settings: pluginSettings.account ?? {},
             environment,
             cwd: parsed.directory,
           });
+          const nativeTerminal = pluginSettings.account?.piNativeTerminalEnabled === true;
+          const options = nativeTerminal && startOrigin === 'terminal' ? {
+            ...preferences,
+            startingMode: parsed.startingMode ?? 'terminal',
+            environmentVariables: {
+              ...preferences.environmentVariables,
+              [PI_NATIVE_TERMINAL_ENV]: '1',
+              [PI_NATIVE_TERMINAL_LANGUAGE_ENV]: readPiTerminalNoticeLanguage(settings.preferredLanguage),
+            },
+          } : nativeTerminal ? {
+            ...preferences,
+            startNotice: readPiTerminalNotices(settings.preferredLanguage).noTerminal,
+          } : preferences;
           const typedAt = parsed.agentArgs.indexOf('--');
           const flags = typedAt < 0 ? parsed.agentArgs : parsed.agentArgs.slice(0, typedAt);
           const continues = flags.some((arg) => arg === '--continue' || arg === '-c');
@@ -238,9 +256,9 @@ export const PI_PLUGIN = definePlugin({
             cwd: parsed.directory,
             env: { ...environment, ...options.environmentVariables },
           });
-          return { ok: true, options: { ...options, ...(sessionId
-            ? { resume: sessionId }
-            : { startNotice: `No previous Pi session in ${directory}; starting a new one.` }) } };
+          if (sessionId) return { ok: true, options: { ...options, resume: sessionId } };
+          if (nativeTerminal && startOrigin !== 'terminal') return { ok: true, options };
+          return { ok: true, options: { ...options, startNotice: `No previous Pi session in ${directory}; starting a new one.` } };
         },
       },
       sessionRunnerFactory: {

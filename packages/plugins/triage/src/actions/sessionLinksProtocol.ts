@@ -1,10 +1,11 @@
+import { TriageTakeTaskV1Schema, TriageTaskClaimReceiptV1Schema } from './taskTakeProtocol.js';
 import {
     defineProtocolLiteral,
     defineProtocolObject,
     defineProtocolString,
     defineProtocolUnion,
 } from '@happier-dev/plugin-sdk/protocol';
-import { SessionTargetV1Schema } from '@happier-dev/plugin-sdk/sessions';
+import { SessionIdSchema, SessionTargetV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import {
     MAX_TRIAGE_TEXT_UTF8_BYTES_V1,
     TRIAGE_SINGLE_LINE_STRING_PATTERN_V1,
@@ -52,13 +53,24 @@ export const TriageEntrySessionLinkDisplayV1Schema = defineProtocolObject({
     designation: triageText.optional(),
 }, { policy: 'closed' });
 
-export const TriageLinkEntryToSessionInputV1Schema = defineProtocolObject({
+const linkEntryFields = {
     v: defineProtocolLiteral(1),
-    sessionId: SessionTargetV1Schema,
     entryRef: TriageEntryRefV1Schema,
     sourceInstanceId: TriageSourceInstanceIdV1Schema.optional(),
     display: TriageEntrySessionLinkDisplayV1Schema,
+};
+
+export const TriageLinkExistingSessionInputV1Schema = defineProtocolObject({
+    ...linkEntryFields,
+    sessionId: SessionTargetV1Schema,
 }, { policy: 'closed' });
+
+export const TriageLinkEntryToSessionInputV1Schema = defineProtocolUnion([
+    TriageLinkExistingSessionInputV1Schema,
+    // A Task claim binds an exact planned ID. The live Session resolver still owns sessionId.
+    defineProtocolObject({ ...linkEntryFields, claimSessionId: SessionIdSchema, take: TriageTakeTaskV1Schema }, { policy: 'closed' }),
+    defineProtocolObject({ ...linkEntryFields, claimSessionId: SessionIdSchema, release: TriageTaskClaimReceiptV1Schema }, { policy: 'closed' }),
+]);
 export type TriageLinkEntryToSessionInputV1 =
     ReturnType<typeof TriageLinkEntryToSessionInputV1Schema.parse>;
 
@@ -74,6 +86,7 @@ export const TriageLinkEntryToSessionActionResultV1Schema = defineProtocolObject
         defineProtocolLiteral('linked'),
         defineProtocolLiteral('failed'),
     ]),
+    taskClaim: TriageTaskClaimReceiptV1Schema.optional(),
 }, { policy: 'closed' });
 export type TriageLinkEntryToSessionActionResultV1 =
     ReturnType<typeof TriageLinkEntryToSessionActionResultV1Schema.parse>;

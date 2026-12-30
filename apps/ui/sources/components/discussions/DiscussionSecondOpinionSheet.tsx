@@ -11,13 +11,16 @@ import {
 import type { AuthoredExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 
+import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
+import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
 import { Item } from '@/components/ui/lists/Item';
 import { CollectionListGroupLabel } from '@/components/ui/lists/collection/CollectionList';
 import { ContextualStartLabel } from '@/components/sessions/authoring/ContextualStartLabel';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { StatusPill } from '@/components/ui/status/StatusPill';
+import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
 import { ReplyQuote } from '@/components/ui/text/ReplyQuote';
 import { stripMarkdown } from '@/utils/sessions/messageUtils';
 import { DetailsTabHeader } from '@/components/appShell/panes/details/header/DetailsTabHeader';
@@ -78,6 +81,7 @@ type SheetProps = Readonly<{
   intent: DiscussionSecondOpinionIntent;
   /** The committed answer as the person read it; the quote leads the sheet before any preview. */
   sourceText: string;
+  selectionFormat?: 'code' | 'rendered' | 'markdown';
   onClose: () => void;
   /** Opens the Fresh opinions Run through the host's navigation owner. */
   onNavigate: (href: string) => void;
@@ -157,6 +161,9 @@ function BoundForm(
       scope: binding.scope,
       availability,
       source: props.source,
+      selectedQuote: props.selectionFormat
+        ? { text: props.sourceText, format: props.selectionFormat === 'code' ? 'code' : 'rendered' }
+        : undefined,
       draft: {
         title: discuss
           ? t(
@@ -316,7 +323,8 @@ function BoundForm(
   const phoneSheet = React.useContext(PhoneDetailsStartContext) !== null;
   const router = useRouter();
   // The quote reads as the answer did on screen (lab `quote`): words, not the Markdown source the reviewer receives.
-  const quoteText = React.useMemo(() => stripMarkdown(props.sourceText), [props.sourceText]);
+  const quoteText = React.useMemo(() => props.selectionFormat ? props.sourceText : stripMarkdown(props.sourceText),
+    [props.selectionFormat, props.sourceText]);
   if (availabilityState === 'loading') {
     return <SheetFrame intent={props.intent} subtitle={subtitle} onClose={props.onClose} presentation={props.presentation}>
       <SurfaceStateCard testID="second-opinion-loading" kind="loading" title={t('common.loading')} />
@@ -380,7 +388,11 @@ function BoundForm(
           onOpenApproval={() => router.pushRetainingCurrent(buildApprovalHref(approval.artifactId, binding.scope.serverId))}
         />
       ) : null}
-      <ReplyQuote
+      {props.selectionFormat === 'code' ? (
+        <CodeBlockView code={quoteText} showHeaderRow={false} scrollTestID="second-opinion.quote" />
+      ) : props.selectionFormat === 'markdown' ? (
+        <MarkdownView testID="second-opinion.quote" markdown={quoteText} />
+      ) : <ReplyQuote
         testID="second-opinion.quote"
         kind="message"
         form="passage"
@@ -391,7 +403,7 @@ function BoundForm(
             t('session.collaboration.discussion.secondOpinion.answer'),
           text: quoteText,
         }}
-      />
+      />}
       {done ? null : approval ? (
         <LockedChoices
           reviewers={selectedReviewers}
@@ -432,6 +444,7 @@ function SheetFrame(
   }>,
 ) {
   const pane = props.presentation === 'pane';
+  const Footer = pane && !props.phoneSheet ? PaneFooter : View;
   return (
     <View style={pane ? styles.paneForm : styles.form} testID="second-opinion.sheet">
       {pane ? (
@@ -461,13 +474,17 @@ function SheetFrame(
       >
         {props.children}
       </ScrollView>
-      {props.footer || props.notice ? <View style={[pane ? styles.paneFooter : styles.footer, props.phoneSheet ? styles.phoneFooter : null]}>
+      {props.footer || props.notice ? <Footer style={[pane ? styles.paneFooter : styles.footer, props.phoneSheet ? styles.phoneFooter : null]}>
         {/* On the buttons' own edge, not a list row's inset. */}
         <HappierBodyEdgeContext.Provider value>{props.notice}</HappierBodyEdgeContext.Provider>
         {props.footer ? <View style={styles.footerRow}>{props.footer}</View> : null}
-      </View> : null}
+      </Footer> : null}
     </View>
   );
+}
+
+function PaneFooter(props: React.ComponentProps<typeof View>) {
+  return <PagePinnedBar appearance="embedded" style={props.style}>{props.children}</PagePinnedBar>;
 }
 
 /** The chosen reviewers and the question as they were asked; nothing here changes while approval waits. */

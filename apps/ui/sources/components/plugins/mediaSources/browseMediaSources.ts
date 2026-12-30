@@ -54,35 +54,37 @@ function packMembers(entry: InstalledAssetPackEntry) {
     });
 }
 
-function packCollection(entry: InstalledAssetPackEntry) {
+function packCollection(entry: InstalledAssetPackEntry, madeHere: boolean) {
     return {
         id: entry.packId, title: entry.title, itemCount: entry.pack.items.length,
         ...(entry.pack.rights ? { rights: entry.pack.rights } : {}),
-        ...(entry.publishedPackId ? {} : { own: true as const }),
+        ...(madeHere ? { own: true as const } : {}),
     };
 }
 
-type PackHeader = Pick<Awaited<ReturnType<typeof readInstalledAssetPackHeaders>>[number], 'packId' | 'title' | 'publication'>;
+type PackHeader = Pick<Awaited<ReturnType<typeof readInstalledAssetPackHeaders>>[number], 'packId' | 'title' | 'publication' | 'madeHere'>;
 type PackRefusal = Extract<PluginUiBrowseMediaResultV1<'search'>, { kind: 'refused' }>;
+type PackCatalog<Header> = Readonly<{ headers: readonly Header[]; failure?: PackRefusal }>;
 
 /** Both shelves use the same member search, attribution and placement. Only the pack reader differs. */
 function createPacksSource<Header extends PackHeader>(source: PluginUiMediaSourceV1, lifetime: ServerAccountScopeLifetime,
-    readHeaders: (signal?: AbortSignal) => Promise<readonly Header[] | PackRefusal>,
+    readHeaders: (signal?: AbortSignal) => Promise<PackCatalog<Header> | PackRefusal>,
     readPack: (header: Header, signal?: AbortSignal) =>
         Promise<InstalledAssetPackEntry | PackRefusal | undefined>): BrowsableMediaSource {
     const { kind } = source;
     return {
         source,
         async search({ query, collection, cursor }, signal) {
-            const headers = await readHeaders(signal);
-            if ('kind' in headers) return headers;
+            const catalog = await readHeaders(signal);
+            if ('kind' in catalog) return catalog;
+            const { headers } = catalog;
             const needle = query.trim().toLowerCase();
             const start = cursor ? Number(cursor) : 0;
             const end = start + PACK_PAGE_ITEMS;
             const selected = collection === undefined ? headers : headers.filter(header => header.packId === collection);
             const matches: ReturnType<typeof packMembers> = [];
             const loaded = new Map(source.offline ? readLoadedInstalledAssetPacks(lifetime).map(entry => [entry.packId, entry] as const) : []);
-            let failure: PackRefusal | undefined;
+            let failure = collection === undefined || selected.length === 0 ? catalog.failure : undefined;
             let unread = false;
             for (const [index, header] of selected.entries()) {
                 // The existing catalog owner acquires one selected body. Stop before asking for the next pack
@@ -107,11 +109,11 @@ function createPacksSource<Header extends PackHeader>(source: PluginUiMediaSourc
             if (failure && matches.length <= start) return failure;
             const collections = headers.flatMap<NonNullable<SearchPage['collections']>[number]>(header => {
                 const entry = loaded.get(header.packId);
-                if (entry?.pack.itemType === kind) return [packCollection(entry)];
+                if (entry?.pack.itemType === kind) return [packCollection(entry, header.madeHere)];
                 // Older installed headers carry no media kind. Keep their choices until read; a selected wrong-kind pack
                 // keeps its heading while showing the ordinary empty state.
                 if (entry && header.packId !== collection) return [];
-                return [{ id: header.packId, title: header.title, ...(header.publication ? {} : { own: true as const }) }];
+                return [{ id: header.packId, title: header.title, ...(header.madeHere ? { own: true as const } : {}) }];
             });
             return {
                 kind: 'results',
@@ -127,9 +129,9 @@ function createPacksSource<Header extends PackHeader>(source: PluginUiMediaSourc
         async acquire(itemRef, signal) {
             const ref = readPackAssetKey(itemRef);
             if (ref) {
-                const headers = await readHeaders(signal);
-                if ('kind' in headers) return headers;
-                for (const header of headers) {
+                const catalog = await readHeaders(signal);
+                if ('kind' in catalog) return catalog;
+                for (const header of catalog.headers) {
                     if (header.packId !== ref.packId && (header.publication?.packId !== ref.packId || header.publication.version !== ref.version)) continue;
                     const entry = await readPack(header, signal);
                     if (entry && 'kind' in entry) return entry;
@@ -141,6 +143,7 @@ function createPacksSource<Header extends PackHeader>(source: PluginUiMediaSourc
                     return { kind: 'bytes', mediaType: member.mediaType, contentBase64: member.contentBase64,
                         rights: pack.rights ?? { label: t('settingsPets.store.notStated') }, credit: pack.credit ?? null };
                 }
+                if (catalog.failure) return catalog.failure;
             }
             return { kind: 'refused', code: 'pack_asset_unavailable' };
         },
@@ -164,14 +167,13 @@ function createStorePacksSource(kind: 'illustration' | 'sticker', lifetime: Serv
         const headers = pages.flatMap(page => page.items.flatMap(item => {
             if (item.assetPackMetadata?.itemType !== kind || !item.version) return [];
             const packId = makeRegistryPublishedAssetPackIdV1(item);
-            return packId ? [{ packId, title: item.title, publication: { packId, version: item.version },
+            return packId ? [{ packId, title: item.title, publication: { packId, version: item.version }, madeHere: false,
                 address: { sourceId: item.sourceId, itemId: item.itemId, version: item.version } }] : [];
         }));
         const failed = pages.find(page => page.status.state !== 'ok')?.status;
-        if (!headers.length && failed && failed.state !== 'ok') {
-            return { kind: 'refused', code: failed.state, message: describeRegistrySourceFailure(failed, source.name) } as const;
-        }
-        return headers;
+        return { headers, ...(failed && failed.state !== 'ok' ? {
+            failure: { kind: 'refused', code: failed.state, message: describeRegistrySourceFailure(failed, source.name) },
+        } : {}) };
     }, async (header, signal) => {
         const read = await scopedHomeActionExecutor(lifetime.scope)(REGISTRY_ITEMS_READ_ACTION_ID_V1,
             { kind: 'asset', ...header.address }, { surface: 'ui', authority: 'present_user', signal });
@@ -246,7 +248,7 @@ export async function browseMediaSources(request: PluginUiBrowseMediaRequestV1, 
     const installed = (kind: PluginMediaKindV1) => {
         if (!lifetime || kind === 'gif') return;
         const matching = headers.filter(header => matchesPackType(header.itemType, kind));
-        if (matching.length) return createPacksSource(installedPacksSource(kind), lifetime, async () => matching, (header, readSignal) =>
+        if (matching.length) return createPacksSource(installedPacksSource(kind), lifetime, async () => ({ headers: matching }), (header, readSignal) =>
             readInstalledAssetPackBody(lifetime, header.packId, readSignal));
     };
     if (request.op === 'sources') {

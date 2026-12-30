@@ -1,11 +1,16 @@
+import { createDirectCredentialWithdrawalError } from '@/session/services/sessionTeamCredentialLaunchError';
 import { REASONING_EFFORT_NOT_ALLOWED } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import { providerBrokerApplicationFailureBody } from '@/providers/broker/providerBrokerApplicationFailure';
 import type { SessionBrokerApplicationFailureEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { randomUUID } from 'node:crypto';
 import { on } from 'node:events';
 import { watch } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { basename, dirname } from 'node:path';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import type { ReadGuestSessionFollowSourceProjection } from '@/agent/runtime/session/follow/sessionFollowSourceHydrator';
+import { decodeBase64 } from '@/api/encryption';
 import { configuration } from '@/configuration';
 import type { RequesterAgentStartPolicyV1 } from '@/daemon/sessionEncryption/requesterAgentStartPolicy';
 
@@ -29,6 +34,7 @@ import type { SessionInputEnqueueResultV1 } from '@happier-dev/protocol';
 import { projectSessionRuntimeFailureCause, readRequesterSessionRuntimeRefusalCode } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { TeamCredentialErrorCodeV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import {
   HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY,
@@ -37,7 +43,7 @@ import {
   type AgentRuntimeDaemonServiceAuthorityDocumentV2,
   type AgentRuntimeDaemonServiceAuthorityExpectedInput,
 } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
-import { buildDaemonControlHttpHeaders, readDaemonControlHttpResponse } from '@/daemon/controlHttp';
+import { buildDaemonControlHttpHeaders, isDaemonControlConnectionLost, readDaemonControlHttpResponse } from '@/daemon/controlHttp';
 import {
   createNativeAgentSessionEffectBoundaryError,
   NATIVE_AGENT_SESSION_EFFECT_AUTHORITY_UNAVAILABLE_CODE,
@@ -130,6 +136,31 @@ export async function readCurrentMachineSignInForRunner(
   return response?.ok && response.result.kind === 'admitted_facts' && response.result.facts.kind === 'machine_sign_in'
     ? response.result.facts.token : null;
 }
+
+/** Ask this runner's daemon for the first bounded projection and its prepared source key. */
+export const readCurrentRunnerGuestSessionFollowSourceProjection: ReadGuestSessionFollowSourceProjection = async ({
+  destinationSessionId: sessionId, projection, signal,
+}) => {
+  const path = sessionProcessEnvironment()[HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY];
+  if (!path) return null;
+  const response = await dispatchAgentRuntimeDaemonServiceRequestForCurrentRunner({
+    authority: { happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing, path, sessionId },
+    signal,
+    timeoutMs: null,
+    createRequest: token => ({ v: 1, context: { token, sessionId },
+      operation: { kind: 'admitted_facts.read', demand: { kind: 'guest_session_follow_source', projection } } }),
+  });
+  signal.throwIfAborted();
+  if (!response?.ok || response.result.kind !== 'admitted_facts' || response.result.facts.kind !== 'guest_session_follow_source') return null;
+  const { projection: page, dataKey: encodedKey } = response.result.facts;
+  if (!encodedKey) return { projection: page };
+  const dataKey = decodeBase64(encodedKey);
+  if (dataKey.byteLength !== 32) {
+    dataKey.fill(0);
+    return { projection: page };
+  }
+  return { projection: page, dataKey };
+};
 
 /** The existing Session capability selects the policy's Account and source. */
 export async function readCurrentRunnerAgentStartPolicyV1(
@@ -405,6 +436,11 @@ export async function openCurrentRunnerTeamCredentialProviderBinding(
     return response.result;
   }
   if (!response.ok) {
+    if (response.error.code === 'access_removed'
+      && response.error.failureCause?.phase === 'providers.team_credential.direct') {
+      const scope = response.error.failureCause.nativeErrorReason;
+      if (scope === 'team' || scope === 'personal') throw createDirectCredentialWithdrawalError(scope);
+    }
     if (response.error.failureCause?.phase === PROVIDER_BROKER_CARRIER_OPEN_PHASE) {
       throw Object.assign(new Error(response.error.message), {
         code: response.error.code,
@@ -422,13 +458,16 @@ export async function openCurrentRunnerTeamCredentialProviderBinding(
     const brokerCode = ProviderBrokerAdmissionFailureCodeV1Schema.safeParse(response.error.code);
     const providerCode = ProviderErrorCodeV1Schema.safeParse(response.error.code);
     if (providerCode.success) {
-      const error = brokerCode.success
-        ? new SessionTeamCredentialLaunchUnavailableError(brokerCode.data, 'binding', response.error)
-        : new Error(providerCode.data);
-      throw Object.assign(error, createProviderErrorV1(providerCode.data, {
+      const providerError = createProviderErrorV1(providerCode.data, {
         connectionId: input.operation.resourceId,
         failureCause: readDaemonServiceRefusalActionCause(response.error),
-      }));
+      });
+      if (!brokerCode.success) throw Object.assign(new Error(providerCode.data), providerError);
+      const error = new SessionTeamCredentialLaunchUnavailableError(brokerCode.data, 'binding', response.error);
+      const details = brokerCode.data === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
+        ? { details: { ...error.details, ...providerBrokerApplicationFailureBody({ ok: false, reasonCode: brokerCode.data }, input.operation.resourceId) } }
+        : {};
+      throw Object.assign(error, providerError, details);
     }
     if (brokerCode.success) {
       throw new SessionTeamCredentialLaunchUnavailableError(brokerCode.data, 'binding', response.error);
@@ -529,7 +568,7 @@ export async function resolveCurrentAgentRuntimeDaemonTurnContributions(
     // The daemon has settled a pre-dispatch refusal. Preserve only its code
     // and closed diagnostic; its message may contain private source content.
     throw new PluginError({ code: response.error.code, message: 'Session input preparation was refused',
-      retryable: response.error.retryable ?? true,
+      retryable: response.error.retryable ?? (input.request.kind !== 'composerAttachment'),
       ...(preparationCause || failureCause ? { details: {
         ...(preparationCause ? { cause: preparationCause } : {}),
         ...(failureCause ? { failureCause } : {}),
@@ -679,6 +718,31 @@ export async function authorizeCurrentAgentRuntimeDaemonModelTransition(
 }
 
 
+export async function requestCurrentAgentRuntimeDaemonModelRefresh(input: Readonly<{
+  authority: AgentRuntimeDaemonServiceAuthorityExpectedInput;
+  operation: Extract<AgentRuntimeDaemonServiceOperationV1, { kind: 'model_transition.refresh' }>;
+  signal?: AbortSignal;
+}>): Promise<'accepted' | 'unchanged'> {
+  const response = await dispatchCurrentAgentRuntimeDaemonServiceRequest({
+    authority: input.authority,
+    signal: input.signal,
+    createRequest: token => ({
+      v: 1,
+      context: { token, sessionId: input.authority.sessionId },
+      operation: input.operation,
+    }),
+  });
+  if (response.ok && response.result.kind === 'model_transition.refresh') return response.result.status;
+  if (!response.ok) {
+    const code = ProviderErrorCodeV1Schema.safeParse(response.error.code);
+    if (code.success) throw createProviderErrorV1(code.data, {
+      failureCause: readDaemonServiceRefusalActionCause(response.error),
+    });
+    throw Object.assign(new Error(response.error.code), response.error);
+  }
+  throw createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect');
+}
+
 export async function attestCurrentRunnerAgentSessionOpen(
   input: Readonly<{
     authority: AgentRuntimeDaemonServiceAuthorityExpectedInput;
@@ -814,10 +878,12 @@ export async function dispatchCurrentRunnerDaemonPluginService(
       code: response.error.code,
       message: response.error.message,
       ...(response.error.retryable === undefined ? {} : { retryable: response.error.retryable }),
-      ...(finiteCommandFailure || cause || providerError ? { details: finiteCommandFailure ?? {
-        ...(cause ? { cause } : {}),
-        ...(providerError ? { providerError } : {}),
-      } } : {}),
+      ...(finiteCommandFailure
+        ? { details: projectNativeJsonValueForTransport(finiteCommandFailure) }
+        : cause || providerError ? { details: {
+          ...(cause ? { cause } : {}),
+          ...(providerError ? { providerError } : {}),
+        } } : {}),
       ...(response.error.failureCause ? { failureCause: response.error.failureCause } : {}),
     });
   }
@@ -1006,11 +1072,28 @@ type DaemonServiceDispatchInput = Readonly<{
 
 const runningTurnAdmissions = new Map<string, Promise<unknown>>();
 
+/** Capture the retained runner before posting its report through the ordinary control route. */
+export async function prepareRunnerRuntimeAuthReportReplacement(signal: AbortSignal, sessionId?: string) {
+  const path = sessionProcessEnvironment()[HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY];
+  if (!path) return null;
+  const { happyHomeDir, publicReleaseRing } = configuration;
+  const authority = await readCurrentRunnerAgentRuntimeDaemonServiceAuthority({
+    happyHomeDir, publicReleaseRing, path, expectedSessionId: sessionId,
+  });
+  if (!authority) return null;
+  const expected = { happyHomeDir, publicReleaseRing, path, sessionId: authority.sessionId,
+    runner: authority.runner, retainedAgent: authority.retainedAgent };
+  return async (incumbent: Readonly<{ httpPort: number; controlToken?: string }> | null) => {
+    const replacement = await waitForReplacementRunnerAuthority(expected, incumbent, signal);
+    return replacement?.state ?? null;
+  };
+}
+
 async function waitForReplacementRunnerAuthority(
   expected: AgentRuntimeDaemonServiceAuthorityExpectedInput,
-  incumbent: AgentRuntimeDaemonServiceAuthorityDocumentV2,
+  incumbent: Readonly<{ httpPort: number; capability?: string; controlToken?: string }> | null,
   signal: AbortSignal,
-): Promise<AgentRuntimeDaemonServiceAuthorityDocumentV2 | null> {
+) {
   const statePath = configuration.daemonStateFile;
   signal.throwIfAborted();
   try {
@@ -1028,15 +1111,18 @@ async function waitForReplacementRunnerAuthority(
         const state = DaemonLocallyPersistedStateSchema.safeParse(JSON.parse(content));
         if (!state.success || state.data.httpPort === 0) return undefined;
 
-        // The bootstrap publishes its listener after retained attachment and
-        // its currentness fence. The authority file alone is published earlier.
         const current = await readAgentRuntimeDaemonServiceAuthority(expected);
+        const samePort = state.data.httpPort === incumbent?.httpPort;
+        const sameListener = samePort && (incumbent?.controlToken === undefined
+          || ('controlToken' in state.data && state.data.controlToken === incumbent.controlToken));
         if (current?.httpPort === state.data.httpPort
-          && (current.httpPort !== incumbent.httpPort || current.capability !== incumbent.capability)) {
-          return current;
+          && (!sameListener || (incumbent?.capability !== undefined && current.capability !== incumbent.capability))) {
+          return { authority: current, state: state.data };
         }
-        // A successor ready without this runner's authority is a refusal.
-        return state.data.httpPort === incumbent.httpPort ? undefined : null;
+        // The listener can be published before retained authority is restored.
+        // Ready means registered at the Home, not attachments restored.
+        const starting = 'machineControlReady' in state.data && state.data.machineControlReady === false;
+        return sameListener || starting ? undefined : null;
       };
       const attachment = await readAttachment();
       if (attachment !== undefined) return attachment;
@@ -1137,9 +1223,17 @@ async function dispatchAtAuthority(
 
   const operation = request.operation;
   if ('witness' in operation && operation.kind !== 'turn.admission.authorize') await runningTurnAdmissions.get(input.authority.path);
+  const isTurnPreparation = isTurnPreparationOperation(operation);
+  const isStatefulFollow = operation.kind === 'external_session.follow.open' || operation.kind === 'external_session.follow.next';
   const waitForAttachment = allowAttachmentWait && input.signal && !executionRunSnapshotId
-    && (isTurnPreparationOperation(operation)
+    && (isTurnPreparation || isStatefulFollow
       || (operation.kind === 'plugin_services.managed_provider.read_shared_gateway_access_v1' && !operation.outage));
+  const continueAtReplacement = (replacement: AgentRuntimeDaemonServiceAuthorityDocumentV2) => {
+    // The runner owns the accepted cursor and must issue a new open. Follow IDs
+    // and acknowledgements have meaning only on the daemon that issued them.
+    if (isStatefulFollow) throw createRunnerAgentRuntimeDaemonServiceAuthorityTransitionError();
+    return dispatchAtAuthority(input, replacement, signal, timeoutSignal, false);
+  };
 
   try {
     const response = await readDaemonControlHttpResponse({
@@ -1176,7 +1270,7 @@ async function dispatchAtAuthority(
         && 'errorCode' in settledCandidate && settledCandidate.errorCode === 'daemon_shutting_down';
       if (daemonShuttingDown && waitForAttachment && signal) {
         const replacement = await waitForReplacementRunnerAuthority(input.authority, authority, signal);
-        if (replacement) return await dispatchAtAuthority(input, replacement, signal, timeoutSignal, false);
+        if (replacement) return await continueAtReplacement(replacement.authority);
       }
       if (await didCurrentRunnerAuthorityRotate({
         expected: input.authority,
@@ -1249,9 +1343,17 @@ async function dispatchAtAuthority(
     ) {
       throw error;
     }
-    if (waitForAttachment && signal && !signal.aborted && readNormalizedConnectionErrorCode(error) === 'ECONNREFUSED') {
+    const connectionCode = readNormalizedConnectionErrorCode(error);
+    if (!signal?.aborted && isStatefulFollow && connectionCode !== null
+      && connectionCode !== 'ECONNREFUSED' && isDaemonControlConnectionLost(connectionCode)) {
+      // The listener may still be alive. Reopen from the accepted cursor.
+      throw createRunnerAgentRuntimeDaemonServiceAuthorityTransitionError();
+    }
+    // Turn preparation has no provider effect and can wait through any lost connection.
+    if (waitForAttachment && signal && !signal.aborted
+      && (connectionCode === 'ECONNREFUSED' || (isTurnPreparation && isDaemonControlConnectionLost(connectionCode)))) {
       const replacement = await waitForReplacementRunnerAuthority(input.authority, authority, signal);
-      if (replacement) return dispatchAtAuthority(input, replacement, signal, timeoutSignal, false);
+      if (replacement) return continueAtReplacement(replacement.authority);
       return unavailableResponse(undefined, projectActionFailureCauseV1(error, 'agent_runtime.daemon_connect'));
     }
     if (await didCurrentRunnerAuthorityRotate({

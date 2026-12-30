@@ -49,7 +49,7 @@ import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/v
 import { readRequesterAccountActionContext, type RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { runDeploymentBackupV1 } from '@happier-dev/deployments';
 import nacl from 'tweetnacl';
 import { updateSettings, encodeRequesterCredentials } from '@/persistence';
@@ -204,9 +204,14 @@ it.each([
     'backup', 'backup Action-index refusal', 'backup receiver', 'backup receiver agent', 'backup receiver mcp retained',
     'Project setup', 'Project removal', 'Project removal through action.invoke',
     'Account plugin observation', 'API token plugin observation (plain)', 'API token plugin observation (encrypted)',
+    'API token plugin observation (limited)',
 ] as const)('publishes %s through the installed inactive writer for the admitted requester', async kind => {
     const encryptedObservation = kind === 'API token plugin observation (encrypted)';
-    const tokenObservation = kind === 'API token plugin observation (plain)' || encryptedObservation;
+    const limitedObservation = kind === 'API token plugin observation (limited)';
+    const tokenObservation = kind === 'API token plugin observation (plain)' || encryptedObservation || limitedObservation;
+    const tokenGrant = limitedObservation
+        ? { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [], machines: ['machine'] } }
+        : API_TOKEN_FULL_GRANT_V1;
     const pluginObservation = kind === 'Account plugin observation' || tokenObservation;
     const receiver = kind === 'backup receiver' || kind === 'backup receiver agent' || kind === 'backup receiver mcp retained';
     const backup = kind === 'backup' || kind === 'backup Action-index refusal' || receiver;
@@ -377,7 +382,7 @@ it.each([
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'original-root', binding: {
             accountId: requesterAccountId, custodianAccountId: publisherAccountId, accountEncryptionMode: currentness.mode,
             ...(tokenObservation ? { principalId: 'requester', credentialId: tokenId,
-                grant: API_TOKEN_FULL_GRANT_V1 } : { authentication: { kind: 'account', tokenEpoch: 0 } }),
+                grant: tokenGrant } : { authentication: { kind: 'account', tokenEpoch: 0 } }),
             serverIdentityId, machineId: 'machine', installationId,
             actionId: authorizationActionId, ...(pluginObservation ? { contributedActionId: formatQualifiedPluginActionId({
                 pluginId: setup.pluginId, localId: contributionLocalId,
@@ -459,7 +464,31 @@ it.each([
                 ...projectNativeEventObservationAdmissionInput(fact), sourceInstanceId: 'requester-backup-source', definitions: [selector],
             });
             const readsAfterAdoption = signedCurrentnessReads;
-            const admit = (input: typeof admissionInput) => execute({ actionId: 'automation.event.admit', caller, context, input });
+            const executor = createActionExecutor({
+                ...createUnavailableActionTransportDeps(),
+                actionAutomations: createEmptyActionAutomationPort(requesterAccountId),
+                automationEventAction: execute,
+            });
+            const admit = async (input: typeof admissionInput) => {
+                if (!tokenObservation) return execute({ actionId: 'automation.event.admit', caller, context, input });
+                // Exercise the same native child admission used by an SDK Action reporting its read.
+                const result = await executor.execute('automation.event.admit', input, {
+                    ...context, surface: 'plugin', actionCaller: caller,
+                    admittedReadOnlyContributedAction: true, externalActionTarget: authorization.binding.target,
+                    externalActionCredential: {
+                        accountId: requesterAccountId, principalId: 'requester', credentialId: tokenId,
+                        grant: tokenGrant,
+                    },
+                });
+                return result.ok ? result.result : result;
+            };
+            if (limitedObservation) {
+                await expect(admit(admissionInput)).resolves.toMatchObject({
+                    ok: false, errorCode: 'credential_scope_denied', details: { reason: 'action_not_granted' },
+                });
+                expect(published).toHaveLength(0);
+                return;
+            }
             await expect(admit(admissionInput))
                 .resolves.toEqual({ results: [{ kind: 'rejoined', runId: 'requester-run', checkpointSafe: true }] });
             expect(published).toHaveLength(1);

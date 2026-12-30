@@ -8,6 +8,7 @@ import {
 import { createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import type { DeploymentPlatformProvenanceV1 } from '@happier-dev/protocol/deployments/deploymentReceiptContentV1';
 import { DeploymentActionOutputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentDomainContentV1Schema, DeploymentDomainHeaderV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { t } from '@/text';
@@ -110,6 +111,7 @@ function mount(
       typeof createDeploymentReceiptHeaderV1
     >[];
     listHistory?: DeploymentReadTransportV1['listHistory'];
+    readReceipt?: DeploymentReadTransportV1['readReceipt'];
     receipt: ReturnType<typeof createDeploymentReceiptDetailV1>
       | ((deploymentId: string) => ReturnType<typeof createDeploymentReceiptDetailV1>);
     phases: Phase[];
@@ -140,8 +142,8 @@ function mount(
         ok: true,
         value: { ok: true, items: [...(input.history?.() ?? [])], nextCursor: null },
       })),
-      readReceipt: async (_scope, _environmentId, deploymentId) => ({ ok: true,
-        value: typeof input.receipt === 'function' ? input.receipt(deploymentId) : input.receipt }),
+      readReceipt: input.readReceipt ?? (async (_scope, _environmentId, deploymentId) => ({ ok: true,
+        value: typeof input.receipt === 'function' ? input.receipt(deploymentId) : input.receipt })),
       listDomains: async () => ({
         ok: true,
         value: { items: [...(input.readDomains?.() ?? input.domains ?? [])], nextCursor: null },
@@ -333,6 +335,64 @@ describe('Deploy an app hand-off card (R10)', () => {
       items = [next, previous];
       await act(async () => { await controller.refreshDemanded(); });
       expect(phases).toEqual(['live']);
+    } finally {
+      await screen.unmount();
+      controller.retire();
+    }
+  });
+
+  it.each([
+    { code: 'deployment_read_failed', retryable: true, state: 'error' },
+    { code: 'deployment_access_denied', retryable: false, state: 'denied' },
+  ] as const)('shows $code when neither read can find the accepted deploy', async ({ code, retryable, state }) => {
+    const previous = createDeploymentReceiptHeaderV1({ id: 'previous', state: 'succeeded' });
+    const base = createDeploymentReceiptDetailV1();
+    const accepted = createDeploymentReceiptDetailV1({
+      deployment: { ...base.deployment, id: 'accepted', state: 'failed' },
+    });
+    let historyAvailable = false;
+    let receiptAvailable = false;
+    const phases: Phase[] = [];
+    const heads: (Head | null)[] = [];
+    const { controller, element } = mount({
+      listHistory: async () => historyAvailable
+        ? { ok: true, value: { ok: true, items: [previous], nextCursor: null } }
+        : { ok: false, failure: { code, retryable } },
+      readReceipt: async (_scope, _environmentId, deploymentId) => deploymentId !== accepted.deployment.id
+        ? { ok: true, value: base }
+        : receiptAvailable ? { ok: true, value: accepted } : { ok: false, failure: { code, retryable } },
+      receipt: base,
+      phases,
+      builder: { name: 'Vercel', machine: false },
+      deploymentId: accepted.deployment.id,
+      sheet: { heads, cancel: null },
+    });
+    const screen = await renderScreen(element);
+    try {
+      await act(async () => { await controller.refreshDemanded(); });
+      expect(screen.findHostByTestId(`newApp.deploy.live.read.${state}`)).not.toBeNull();
+      expect(heads.at(-1)?.cancel ?? null).toBeNull();
+      expect(phases).toEqual([]);
+
+      const retry = screen.findHostByTestId('newApp.deploy.live.read.error.retry');
+      if (!retryable) {
+        expect(retry).toBeNull();
+        return;
+      }
+
+      historyAvailable = true;
+      await act(async () => { await retry!.props.onPress(); });
+      await vi.waitFor(() => expect(screen.findHostByTestId('newApp.deploy.live.read.error')).toBeNull());
+      expect(phases).toEqual([]);
+
+      historyAvailable = false;
+      await act(async () => { await controller.refreshDemanded(); });
+      const retryAgain = screen.findHostByTestId('newApp.deploy.live.read.error.retry');
+      expect(retryAgain).not.toBeNull();
+      receiptAvailable = true;
+      await act(async () => { await retryAgain!.props.onPress(); });
+      await vi.waitFor(() => expect(phases).toEqual(['failed']));
+      expect(screen.findHostByTestId('newApp.deploy.live.read.error')).toBeNull();
     } finally {
       await screen.unmount();
       controller.retire();
@@ -700,7 +760,7 @@ describe('Deploy an app hand-off card (R10)', () => {
       },
     });
     const pendingDomain: DomainListItem = {
-      domain: {
+      domain: DeploymentDomainHeaderV1Schema.parse({
         v: 1,
         id: 'domain-custom',
         environmentId: baseDetail.environment.id,
@@ -730,20 +790,17 @@ describe('Deploy an app hand-off card (R10)', () => {
             }],
           },
         },
-      },
+      }),
       title: 'shop.fathom.dev',
-      content: {
-        hostname: 'shop.fathom.dev',
-        target: { kind: 'provider' },
-      },
-    } as unknown as DomainListItem;
+      content: DeploymentDomainContentV1Schema.parse({ hostname: 'shop.fathom.dev', target: { kind: 'provider' } }),
+    };
     type VerifyDomain = ReturnType<typeof createDeploymentActions>['verifyDomain'];
     const firstCheck = createDeferred<Awaited<ReturnType<VerifyDomain>>>();
     const verified = { ...pendingDomain.domain, state: 'active' as const, revision: 4, dnsHealth: undefined };
     let checked = false;
     const verifyDomain = vi.fn<VerifyDomain>().mockReturnValueOnce(firstCheck.promise).mockImplementation(async () => {
       checked = true;
-      return { ok: true, domain: verified };
+      return { ok: true, environmentId: baseDetail.environment.id, revision: baseDetail.environment.revision, domain: verified };
     });
     const phases: Phase[] = [];
     const { controller, element } = mount({

@@ -36,7 +36,7 @@ import type { createCliConnectedAccountCatalogStore } from '@/settings/connected
 import type { readActiveConnectedAccountCatalog } from '@/settings/connectedAccounts/hydrateConnectedAccountCatalog';
 import type { CliMachineActionCall } from './machineTransport';
 import type { CliProjectAdmission, CliAdmittedProjectRowsReader } from './projectAdmission';
-import { requiresManagedSessionWorkspace } from '@/session/machineControlLocality';
+import { requiresManagedSessionWorkspace } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import type { ArtifactWorkspaceCaller } from '../publishArtifactFromWorkspaceFile';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
@@ -371,10 +371,9 @@ widgetCatalog: { describeSurface: async (surface, context, signal) => {
       return readCliSavedCheckPresence({
         credentials: checkAccount.credentials, serverHttpBaseUrl: checkAccount.serverHttpBaseUrl, signal,
       }).catch(() => 'unavailable');
-    }, list: async (surface, _context, signal, boundSession) => {
-      const port = readWidgetActionSurfacePortV1(readBaseActionDeps(), surface);
-      if (!port) return { ok: false, errorCode: 'unsupported_widget_surface', error: 'unsupported_widget_surface' };
-      const read = await port.read(surface, _context, signal);
+    }, list: async (surface, _context, signal, boundSession, admittedSurfaceRead) => {
+      const read = admittedSurfaceRead ?? await readWidgetActionSurfacePortV1(readBaseActionDeps(), surface)?.read(surface, _context, signal);
+      if (!read) return { ok: false, errorCode: 'unsupported_widget_surface', error: 'unsupported_widget_surface' };
       if ('ok' in read) return read;
       const sessionRef = readWidgetActionSessionTargetV1(surface, boundSession);
       const candidates = await readWidgetCandidates(signal, sessionRef, undefined, _context);

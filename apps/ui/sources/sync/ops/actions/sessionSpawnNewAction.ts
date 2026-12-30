@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { RPC_ERROR_CODES, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { deriveScopedStartSessionIdV1, deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { SessionLookupByTagsResponseV2Schema, V2SessionByIdNotFoundSchema, V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
@@ -46,6 +47,7 @@ import { createFrontDoorActionExecute, requireActionSuccess } from './frontDoorR
 import { captureLazyActionAccountContext, withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 import { prepareSessionFollowSourceKey } from '@/components/sessions/follow/prepareSessionFollowSourceKey';
 import { t } from '@/text';
+import { readManualSpawnPublication } from '@/sync/domains/session/spawn/manualSpawnPublication';
 import { buildManualSessionCreationKey, readManualSessionSpawnOperation, readManualSessionSpawnOperationDetails } from '@/sync/domains/session/spawn/manualSessionSpawnOperation';
 import { recordBugReportUserAction } from '@/utils/system/bugReportActionTrail';
 export { buildManualSessionCreationKey } from '@/sync/domains/session/spawn/manualSessionSpawnOperation';
@@ -268,7 +270,31 @@ export async function executeSessionSpawnNewAction(
     }), context);
     if (!result.ok) return qualifySessionSpawnNewActionResult(result, route);
     requireActionSuccess(result);
-    const spawn = readSessionSpawnNewActionResultV1(SessionSpawnNewMachineActionResultV1Schema.parse(result.result));
+    let spawn = readSessionSpawnNewActionResultV1(SessionSpawnNewMachineActionResultV1Schema.parse(result.result));
+    if (context.recoverScopedSessionStart && requestedTarget && spawn.type === 'pending'
+        && spawn.outcome === 'accepted' && spawn.sessionId && !spawn.operation) {
+        const { scope, userAttemptId } = context.recoverScopedSessionStart.attempt;
+        const requestIdentity = { actionId: 'session.spawn_new', requestId: userAttemptId } as const;
+        const { listRequesterActionOperations } = await import('@/sync/ops/actionOperations');
+        const page = await listRequesterActionOperations({
+            serverId, accountId: scope.accountId, machineId: requestedTarget.machineId, requestIdentity,
+            signal: context.signal ?? new AbortController().signal,
+        }).catch(() => null);
+        context.signal?.throwIfAborted();
+        const pending: SessionSpawnNewActionResult = { ok: true, result: { type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' } };
+        if (!page) return pending;
+        const [operation] = page.items;
+        if (operation) {
+            spawn = { ...spawn, operation: { operationId: operation.operationId, machineId: requestedTarget.machineId, serverId } };
+        } else {
+            // The controller read succeeded and no longer holds the startup receipt. Rejoin the proven birth.
+            const recovered = await reconcileManualSessionCreation({ ...input, executionTarget: requestedTarget },
+                context.recoverScopedSessionStart.attempt, { sessionId: spawn.sessionId, signal: context.signal });
+            context.signal?.throwIfAborted();
+            if (!recovered?.ok) return pending;
+            spawn = recovered.result;
+        }
+    }
     const unavailable = (): SessionSpawnNewActionResult => ({ ok: false,
         errorCode: 'action_operation_result_unavailable', error: 'action_operation_result_unavailable' });
     if (spawn.type === 'pending' && spawn.operation && requestedTarget
@@ -495,7 +521,7 @@ async function lookupManualSession(account: LazyActionAccountContext, creationKe
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ tags: [deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey })] }),
     }, { retry: 'none' });
-    const { sessions } = response.ok ? SessionLookupByTagsResponseV2Schema.parse(await response.json()) : {};
+    const { sessions } = response.ok ? answerReader(SessionLookupByTagsResponseV2Schema).parse(await response.json()) : {};
     account.assertCurrent();
     if (!sessions || sessions.length > 1) throw Object.assign(new Error('session_lookup_unavailable'), { code: 'session_lookup_unavailable' });
     return sessions[0] ?? null;
@@ -509,7 +535,7 @@ async function lookupManualScopedStart(account: LazyActionAccountContext, custod
     const body: unknown = await response.json();
     account.assertCurrent();
     if (response.status === 404 && V2SessionByIdNotFoundSchema.safeParse(body).success) return null;
-    const session = response.ok ? V2SessionByIdResponseSchema.parse(body).session : null;
+    const session = response.ok ? answerReader(V2SessionByIdResponseSchema).parse(body).session : null;
     if (session?.id !== sessionId || session.ownerAccountId !== account.accountId) throw new Error('session_lookup_unavailable');
     return session;
 }
@@ -526,23 +552,27 @@ export async function findManualSessionCreation(account: LazyActionAccountContex
  */
 async function reconcileManualSessionCreation(
     input: StrictSessionSpawnNewInput,
-    custody: PersistedSpawnAttempt,
-    sourceAccountLifetime?: Pick<ServerAccountScopeLifetime, 'isCurrent'>,
-    scopedAccount?: LazyActionAccountContext,
+    custody: Pick<PersistedSpawnAttempt, 'scope' | 'firstTurnLocalId'>,
+    options?: Readonly<{ sourceAccountLifetime?: Pick<ServerAccountScopeLifetime, 'isCurrent'>; sessionId?: string; signal?: AbortSignal }>,
 ): Promise<SessionSpawnNewActionResult | null> {
     let account: LazyActionAccountContext | undefined;
-    const isSourceCurrent = () => sourceAccountLifetime?.isCurrent() !== false;
+    const isSourceCurrent = () => options?.sourceAccountLifetime?.isCurrent() !== false;
     try {
         if (!isSourceCurrent()) return null;
-        account = scopedAccount ?? await captureLazyActionAccountContext(custody.scope.serverId);
+        account = await captureLazyActionAccountContext(custody.scope.serverId, options?.signal);
         if (account.accountId !== custody.scope.accountId || !isSourceCurrent()) return null;
-        const session = scopedAccount ? await lookupManualScopedStart(account, custody) : await lookupManualSession(account, input.creationKey);
-        if (!isSourceCurrent() || !session || 'archivedAt' in session && session.archivedAt != null && !scopedAccount) return null;
+        let sessionId = options?.sessionId;
+        if (!sessionId) {
+            const session = await lookupManualSession(account, input.creationKey);
+            if (!session || session.archivedAt != null) return null;
+            sessionId = session.id;
+        }
+        if (!isSourceCurrent()) return null;
         let initialInput: SessionSpawnNewInitialInputDispositionV1 = { status: 'notRequested' };
         if (input.initialInput) {
             initialInput = { status: 'outcomeUnknown', localId: custody.firstTurnLocalId, code: 'session_input_admission_outcome_unknown' };
             try {
-                const receipt = await account.request(`/v2/sessions/${encodeURIComponent(session.id)}/messages/by-local-id/${encodeURIComponent(custody.firstTurnLocalId)}`,
+                const receipt = await account.request(`/v2/sessions/${encodeURIComponent(sessionId)}/messages/by-local-id/${encodeURIComponent(custody.firstTurnLocalId)}`,
                     undefined, { retry: 'none' });
                 if (receipt.ok) {
                     const body: unknown = await receipt.json();
@@ -558,16 +588,15 @@ async function reconcileManualSessionCreation(
         account.assertCurrent();
         if (!isSourceCurrent()) return null;
         return { ok: true, result: SessionSpawnNewResultV1Schema.parse({
-            type: 'success', disposition: 'rejoined', sessionId: session.id,
+            type: 'success', disposition: 'rejoined', sessionId,
             executionTarget: input.executionTarget,
             organizationPlacement: normalizeSessionCreationOrganizationPlacementV1(input.organizationPlacement),
             initialInput,
         }) };
     } catch {
-        // Ordinary launches can replay their creation key. A scoped miss must be confirmed before sealing again.
-        return scopedAccount ? { ok: true, result: { type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' } } : null;
+        return null;
     } finally {
-        if (!scopedAccount) account?.dispose();
+        account?.dispose();
     }
 }
 
@@ -634,7 +663,9 @@ export async function executeManualSessionSpawnNewAction(
     }
     const dispatchInput = submitted.authoringOriginPersistence === 'daemon-birth' ? input : withoutAuthoringOrigin;
 
-    const observedOperation = acquired.reused ? readManualSessionSpawnOperation(params.scope, userAttemptId) : null;
+    // A native startup can already be visible while it is still waiting for the App's publication.
+    const needsPublication = acquired.reused && readManualSpawnPublication(submitted) !== undefined;
+    const observedOperation = acquired.reused && !needsPublication ? readManualSessionSpawnOperation(params.scope, userAttemptId) : null;
     const operation = observedOperation
         ? await readManualSessionSpawnOperationDetails(params.scope, observedOperation,
             () => params.sourceAccountLifetime?.isCurrent() !== false)
@@ -645,7 +676,9 @@ export async function executeManualSessionSpawnNewAction(
     // A known committed receipt still belongs to its original startup/input
     // operation. Inventory existence cannot replace that operation's verdict.
     const mayRecover = !observed && submitted.createdSessionId === null && acquired.reused && acquired.previousSubmissionState === 'submitted';
-    const reconciled = mayRecover ? await reconcileManualSessionCreation(input, submitted, params.sourceAccountLifetime) : null;
+    const isOfflineRetry = (code: string) => mayRecover && code === 'target_unavailable';
+    const reconciled = mayRecover && !needsPublication
+        ? await reconcileManualSessionCreation(input, submitted, { sourceAccountLifetime: params.sourceAccountLifetime, signal: context.signal }) : null;
     // An explicit Start can retry a refusal or rejoin an unconfirmed first
     // input through the same creation key. Inventory alone proves only birth.
     const observedForReplay = readSessionSpawnNewFailure(observed)?.retryable ? null : observed;
@@ -681,28 +714,32 @@ export async function executeManualSessionSpawnNewAction(
     if (!action) {
         try {
             action = await executeAction(dispatchInput, { ...context, expectedAccountId: params.scope.accountId,
-                ...(mayRecover ? { recoverScopedSessionStart: account =>
-                    reconcileManualSessionCreation(input, submitted, params.sourceAccountLifetime, account) } : {}),
+                recoverScopedSessionStart: {
+                    attempt: submitted,
+                    beforeDispatch: mayRecover,
+                    readCommittedSession: account => lookupManualScopedStart(account, submitted),
+                },
             }, observation);
         } catch (error) {
             const code = readRpcErrorCode(error)
                 ?? (error && typeof error === 'object' && 'code' in error ? error.code : undefined);
             if (context.signal?.aborted || typeof code !== 'string'
                 || !(isSessionStartOutcomeUnknownV1(code)
-                    // An older CLI that lacks the Action method refuses before any spawn request: the typed update guidance and launch custody read this code.
-                    || code === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE)) throw error;
+                    || isOfflineRetry(code)
+                    || code === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE
+                    || code === RPC_ERROR_CODES.METHOD_NOT_FOUND)) throw error;
             action = { ok: false, errorCode: code, error: code,
                 ...(readRpcRequestDisposition(error) === 'notSent' ? { effectAttempted: false } : {}) };
         }
     }
     action = qualifySessionSpawnNewActionResult(action, input.executionTarget);
-    if (!action.ok && action.effectAttempted !== false
-        && isSessionStartOutcomeUnknownV1(action.errorCode)) {
-        // An absent acknowledgement does not retire this creation identity.
+    if (!action.ok && ((action.effectAttempted !== false && isSessionStartOutcomeUnknownV1(action.errorCode))
+        || isOfflineRetry(action.errorCode))) {
+        // An offline retry says nothing about the earlier submission.
         // Reuse the pending presentation if the existing lookup cannot confirm it.
         action = { ok: true, result: { type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' } };
     }
-    if (!observed && ((!action.ok && action.errorCode === 'action_failed')
+    if (!observed && !readManualSpawnPublication(submitted) && ((!action.ok && action.errorCode === 'action_failed')
         || (action.ok && action.result.type === 'pending' && action.result.outcome === 'unknown'))) {
         const retained = readManualSessionSpawnOperation(params.scope, userAttemptId);
         if (retained?.scope.machineId === input.executionTarget.machineId) {
@@ -712,7 +749,7 @@ export async function executeManualSessionSpawnNewAction(
                 context.signal ? { signal: context.signal } : undefined).catch(() => null);
             if (result) action = projectManualSessionSpawnOperationResult(result, input.executionTarget);
         } else if (submitted.createdSessionId === null) {
-            action = await reconcileManualSessionCreation(input, submitted, params.sourceAccountLifetime) ?? action;
+            action = await reconcileManualSessionCreation(input, submitted, { sourceAccountLifetime: params.sourceAccountLifetime, signal: context.signal }) ?? action;
         }
     }
     const custody = await settleManualSessionSpawnNewActionCustody({ acquired: { ...acquired, record: submitted }, action,

@@ -1,4 +1,3 @@
-// @happier-test-preparation source-condition
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -372,7 +371,7 @@ server.listen(0, '127.0.0.1', () => {
   }]);
 });
 
-for (const readinessCase of ['ready', 'registered-after-retry', 'missing-registration', 'registration-unavailable', 'agent-drop', 'authenticated-read-failure']) {
+for (const readinessCase of ['ready', 'registered-after-retry', 'missing-registration', 'registration-unavailable', 'agent-drop', 'authenticated-read-failure', 'home-restarting']) {
 test(`source launch readiness ${readinessCase} retires unpublished generations and verifies its successor`, async (t) => {
   const tmp = await mkdtemp(join(tmpdir(), 'hstack-source-daemon-supersede-'));
   const cliHomeDir = join(tmp, 'cli');
@@ -385,7 +384,8 @@ test(`source launch readiness ${readinessCase} retires unpublished generations a
     if (String(url) === `${internalServerUrl}/v2/sessions`) {
       authenticatedReads += 1;
       assert.ok(Boolean(options?.headers?.Authorization), 'read uses existing stack credentials');
-      return new Response('{}', { status: replacement && readinessCase === 'authenticated-read-failure' ? 500 : 200 });
+      const failed = replacement && (readinessCase === 'authenticated-read-failure' || (readinessCase === 'home-restarting' && authenticatedReads === 2));
+      return new Response('{}', { status: failed ? 503 : 200 });
     }
     return originalFetch(url, options);
   });
@@ -416,7 +416,9 @@ test(`source launch readiness ${readinessCase} retires unpublished generations a
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { spawnDaemonLikeProcess } from ${JSON.stringify(DAEMON_TEST_PROCESS_HELPER_PATH)};
 import { observePidLiveness } from ${JSON.stringify(join(scriptsDir, 'utils/proc/pids.mjs'))};
-const [command, action] = process.argv.slice(2);
+const args = process.argv.slice(2);
+${buildStubHappierServerSetSource()}
+const [command, action] = args;
 if (command === 'daemon' && action === 'stop') {
   const retained = JSON.parse(readFileSync(${JSON.stringify(runtimeStatePath)}, 'utf8'));
   if (retained.sourceRuntimeLaunch?.entrypoint && retained.sourceRuntimeLaunch.entrypoint !== ${JSON.stringify(launchPath)}) process.exit(78);
@@ -469,12 +471,10 @@ process.exit(0);
   await recordSourceReloadRefusal({ stackBaseDir: tmp,
     error: Object.assign(new Error('server source remains unavailable'), { component: 'server' }), env: options.env });
   const serverRefusal = JSON.parse(await readFile(reloadPath, 'utf8'));
-  if (!['ready', 'registered-after-retry'].includes(readinessCase)) {
+  if (!['ready', 'registered-after-retry', 'home-restarting'].includes(readinessCase)) {
     await assert.rejects(startLocalDaemonWithAuth({ ...options,
       sourceRuntimeLaunchUpdate: { launch: { entrypoint: successorEntrypoint, cliDir: tmp }, identity: 'source-b' },
-    }), readinessCase === 'authenticated-read-failure' ? /NOT_READY.*\/v2\/sessions.*500/ : /NOT_READY.*(?:Machine|Agent)/);
-    if (readinessCase === 'authenticated-read-failure') assert.equal(authenticatedReads, 2,
-      'failed authentication is observed once, rather than polled until the readiness deadline');
+    }), readinessCase === 'authenticated-read-failure' ? /NOT_READY.*\/v2\/sessions.*503/ : /NOT_READY.*(?:Machine|Agent)/);
     pids.push(Number(await readFile(pidPath, 'utf8')));
     assert.equal((await readStackRuntimeStateFile(runtimeStatePath)).sourceRuntimeIdentities.daemon.loaded, null);
     return;
@@ -482,7 +482,7 @@ process.exit(0);
   assert.equal((await startLocalDaemonWithAuth({ ...options,
     sourceRuntimeLaunchUpdate: { launch: { entrypoint: successorEntrypoint, cliDir: tmp }, identity: 'source-b' },
   })).started, true);
-  assert.equal(authenticatedReads, 2, 'the successor has its own single authenticated readiness read');
+  assert.equal(authenticatedReads, readinessCase === 'home-restarting' ? 3 : 2, 'the successor reads until one read is good');
   const second = Number(await readFile(pidPath, 'utf8'));
   pids.push(second);
   assert.notEqual(second, first);

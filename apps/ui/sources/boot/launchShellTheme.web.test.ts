@@ -60,7 +60,7 @@ function openShell({
     const media = element.getAttribute('media');
     return !media || window.matchMedia(media).matches;
   };
-  const document = window.document;
+  const document: Document = window.document;
   return {
     // Every script the shell runs or fetches for its first frame.
     fetchedScripts: [...document.querySelectorAll('script[src]')].map((script) => script.getAttribute('src')),

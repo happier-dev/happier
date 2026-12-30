@@ -1,6 +1,7 @@
-import { projectLocalServiceMachineSummaryV1, type LocalServiceMachineSummaryV1, type LocalServiceSessionProgramSummaryV1 } from '@happier-dev/protocol/local/services/inventory/v1';
+import { isLocalServiceInventoryTargetV1, projectLocalServiceMachineSummaryV1, type LocalServiceMachineSummaryV1, type LocalServiceSessionProgramSummaryV1 } from '@happier-dev/protocol/local/services/inventory/v1';
 import { LocalServiceLauncherSnapshotV1Schema, type LocalServiceLauncherScopeV1, type LocalServiceLauncherSnapshotV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { listenerResourceId, type ListenerInventory, type ListenerSocket, type ListenerSocketSnapshot } from '@happier-dev/deployment-protocol/v1/machineServiceAdapters';
 
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { createParkWatch, type ParkWatchResult } from '@/daemon/lifecycle/parkWatch';
@@ -9,9 +10,7 @@ import { getHostWorktreePortsOwner, type WorktreePortsOwner } from '@/workspaces
 
 import { assertLocalServiceReadCustody } from '../credentialAdmission';
 import type { LocalServiceInventoryLabelSource } from './labels';
-import type {
-    LocalServiceInventoryRegistry,
-} from './registry';
+import { projectScannedListenerSocket, type LocalServiceInventoryRegistry } from './registry';
 import type { NormalizedLocalServiceInventorySnapshot } from './scanner';
 
 export type LocalServiceInventoryWatchResult = ParkWatchResult<NormalizedLocalServiceInventorySnapshot> & Readonly<{
@@ -21,6 +20,8 @@ export type LocalServiceInventoryWatchResult = ParkWatchResult<NormalizedLocalSe
 
 /** The Machine list is its owner's: a read that arrived over a transport passes its `ingress` and is judged here. */
 export type LocalServiceInventoryRoutes = Readonly<{
+    /** In-process source for an already admitted bundled Machine service. */
+    listenerInventory: ListenerInventory;
     getSummary?(ingress?: RpcHandlerContext): Promise<LocalServiceMachineSummaryV1>;
     /** Latest observation, including silent timestamp updates, without awaiting a new scan. */
     readCurrentSnapshot(): NormalizedLocalServiceInventorySnapshot;
@@ -44,10 +45,10 @@ export type LocalServiceInventoryRoutes = Readonly<{
     }>, ingress?: RpcHandlerContext): Promise<LocalServiceInventoryWatchResult>;
     watchSessionProgramSummary(input: Readonly<{
         sessionId: string;
-        guest?: boolean;
+        includePrograms?: true;
         held?: LocalServiceSessionProgramSummaryV1;
         signal?: AbortSignal;
-    }>): Promise<ParkWatchResult<LocalServiceSessionProgramSummaryV1>>;
+    }>, ingress?: RpcHandlerContext): Promise<ParkWatchResult<LocalServiceSessionProgramSummaryV1>>;
     /** The same parked owner, restricted to the caller's already-admitted launcher projection. */
     watchLauncherSnapshot(input: Readonly<{
         targets: LocalServiceLauncherSnapshotV1['targets'];
@@ -80,11 +81,37 @@ export function createLocalServiceInventoryRoutes(input: Readonly<{
      * inventory nobody has scanned. Coalesced by the same single flight as `refreshSnapshot`.
      */
     ensureFreshSnapshot?: () => Promise<void>;
+    ensureFreshListeners?: () => Promise<void>;
+    isInventoryEnabled?: () => boolean;
     /** Fired whenever the parked-watcher count changes, so the runtime can follow demand. */
     onWatcherCountChanged?: (count: number) => void;
     observeLauncherScopes?: (scopes: readonly LocalServiceLauncherScopeV1[], signal?: AbortSignal) => Promise<() => void>;
-}>): LocalServiceInventoryRoutes & Readonly<{ hasLifecycleDemand(): boolean }> {
+}>): LocalServiceInventoryRoutes & Readonly<{ hasLifecycleDemand(): boolean; hasListenerDemand(): boolean }> {
     const watches = createParkWatch({ onWatcherCountChanged: input.onWatcherCountChanged });
+    const listenerWatches = createParkWatch({ onWatcherCountChanged: input.onWatcherCountChanged });
+    const listenerSnapshots = new WeakMap<NonNullable<ReturnType<LocalServiceInventoryRegistry['readListenerScan']>>,
+        Readonly<{ source: NormalizedLocalServiceInventorySnapshot; result: ListenerSocketSnapshot }>>();
+    const readListenerSnapshot = (): ListenerSocketSnapshot => {
+        const scan = input.registry.readListenerScan();
+        if (!scan || input.isInventoryEnabled?.() === false) return null;
+        const source = input.registry.getSnapshot();
+        const cached = listenerSnapshots.get(scan);
+        if (cached?.source === source) return cached.result;
+        const sockets = new Map<string, ListenerSocket>();
+        for (const entry of scan.entries) {
+            const scannedSocket = projectScannedListenerSocket(entry);
+            if (!scannedSocket) continue;
+            const name = input.registry.readScannedEntryLabels(entry).find(label => label.source === 'user')?.text.trim();
+            const socket = name ? { ...scannedSocket, name } : scannedSocket;
+            const id = listenerResourceId(socket);
+            const existing = sockets.get(id);
+            if (!existing) sockets.set(id, socket);
+            else if (existing.pid !== socket.pid) sockets.set(id, { ...existing, pid: undefined });
+        }
+        const result = { sockets, complete: scan.coverage === 'complete' };
+        listenerSnapshots.set(scan, { source, result });
+        return result;
+    };
     let subscribedLaunchers = 0;
     const readFor = async <T>(ingress: RpcHandlerContext | undefined, read: () => T | Promise<T>): Promise<T> => {
         if (!ingress) return await read();
@@ -97,6 +124,17 @@ export function createLocalServiceInventoryRoutes(input: Readonly<{
     };
 
     return {
+        listenerInventory: {
+            async read() {
+                await input.ensureFreshListeners?.();
+                return readListenerSnapshot();
+            },
+            observe(listener) {
+                const unsubscribe = input.registry.subscribe(() => listener(readListenerSnapshot()));
+                const releaseDemand = listenerWatches.retainDemand();
+                return () => { unsubscribe(); releaseDemand(); };
+            },
+        },
         getSummary: ingress => readFor(ingress, input.getSummary ?? (() => projectLocalServiceMachineSummaryV1(input.registry.getSnapshot()))),
         readCurrentSnapshot: input.registry.getSnapshot,
         getSnapshot: ingress => readFor(ingress, async () => {
@@ -133,34 +171,55 @@ export function createLocalServiceInventoryRoutes(input: Readonly<{
                 return result.changed && base ? { ...result, base } : result;
             } finally { release?.(); }
         }),
-        watchSessionProgramSummary(request) {
+        async watchSessionProgramSummary(request, ingress) {
+            const guest = await assertLocalServiceReadCustody(
+                { accountId: input.accountId, machineId: input.machineId ?? '', context: ingress },
+                { sessionProgramSummaryId: request.sessionId },
+            ) !== undefined;
+            // Whoever asks for the programs and holds no answer yet gets what runs now. The count
+            // and every later watch stay passive and never scan.
+            if (request.includePrograms && !request.held) await input.ensureFreshSnapshot?.();
             let previousPrograms: ReturnType<typeof input.registry.getSnapshot>['backgroundPrograms'];
             let previousFailures: ReturnType<typeof input.registry.getSnapshot>['recordedProgramFailures'];
-            let summary: LocalServiceSessionProgramSummaryV1 = { runningCount: 0, ports: [] };
+            let previousEntries: ReturnType<typeof input.registry.getSnapshot>['entries'] | undefined;
+            let summary: LocalServiceSessionProgramSummaryV1 = {
+                runningCount: 0, ports: [], ...(request.includePrograms ? { programs: [] } : {}),
+            };
             const isNewer = () => {
-                const { backgroundPrograms: programs, recordedProgramFailures } = input.registry.getSnapshot();
-                const failures = request.guest ? undefined : recordedProgramFailures;
-                if (programs !== previousPrograms || failures !== previousFailures) {
+                const { backgroundPrograms: programs, recordedProgramFailures, entries: inventoryEntries } = input.registry.getSnapshot();
+                const failures = guest ? undefined : recordedProgramFailures;
+                // A guest opens ports from the launcher list, so only the ports listed there count for them.
+                const entries = guest ? inventoryEntries : undefined;
+                if (programs !== previousPrograms || failures !== previousFailures || entries !== previousEntries) {
                     previousPrograms = programs;
                     previousFailures = failures;
+                    previousEntries = entries;
+                    const listedIds = entries && new Set(entries.filter(entry => isLocalServiceInventoryTargetV1(entry)).map(entry => entry.id));
                     let runningCount = 0;
                     let exitedCount = 0;
-                    let hasPortlessProgram = false;
+                    let hasUnlistedProgram = false;
                     const ports = new Set<number>();
+                    const projectedPrograms: LocalServiceSessionProgramSummaryV1['programs'] =
+                        request.includePrograms ? [] : undefined;
                     for (const program of programs ?? []) {
                         if (program.sessionId !== request.sessionId) continue;
                         runningCount += 1;
-                        hasPortlessProgram ||= program.ports.length === 0;
-                        for (const port of program.ports) ports.add(port.port);
+                        const programPorts = listedIds ? program.ports.filter(port => listedIds.has(port.inventoryId)) : program.ports;
+                        hasUnlistedProgram ||= programPorts.length === 0;
+                        for (const port of programPorts) ports.add(port.port);
+                        projectedPrograms?.push({ id: program.id, label: program.label, pid: program.pid,
+                            ports: programPorts.map(({ inventoryId, port }) => ({ inventoryId, port })),
+                        });
                     }
                     for (const failure of failures ?? []) {
                         if (failure.sessionId === request.sessionId) exitedCount += 1;
                     }
                     summary = {
                         // The guest notice compares this count with the Session's visible ports.
-                        runningCount: request.guest ? ports.size + Number(hasPortlessProgram) : runningCount,
+                        runningCount: guest ? ports.size + Number(hasUnlistedProgram) : runningCount,
                         ...(exitedCount > 0 ? { exitedCount } : {}),
                         ports: [...ports].sort((a, b) => a - b),
+                        ...(projectedPrograms ? { programs: projectedPrograms.sort((a, b) => a.id.localeCompare(b.id)) } : {}),
                     };
                 }
                 return !sameStrictJsonValue(summary, request.held);
@@ -231,6 +290,9 @@ export function createLocalServiceInventoryRoutes(input: Readonly<{
         },
         watcherCount() {
             return watches.watcherCount();
+        },
+        hasListenerDemand() {
+            return listenerWatches.watcherCount() > 0;
         },
         hasLifecycleDemand() {
             return subscribedLaunchers > 0 || watches.watcherCount() > 0;

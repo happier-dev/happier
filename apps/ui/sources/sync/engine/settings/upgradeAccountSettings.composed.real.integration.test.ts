@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { join } from 'node:path';
 import { createPersistentTokenGenerator } from 'privacy-kit';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ACP_CATALOG_ROWS_ROUTE_V1, openAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
@@ -34,7 +35,7 @@ import { resolveStrictV2ProfileSecretReadiness } from '@/components/sessions/new
 import { encodeBase64 } from '@/encryption/base64';
 import { readConnectedAccountCatalogRowInContext } from '@/sync/api/account/apiConnectedAccountCatalog';
 import { deleteProfileRecord, readProfileCatalogInContext, writeProfileRecord } from '@/sync/api/account/apiProfileCatalog';
-import { readSavedSecretReferenceInContext } from '@/sync/api/account/apiSavedSecretCatalog';
+import { readSavedSecretCatalogLabelsInContext, readSavedSecretReferenceInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { createAccountSettingsStoredContentReader } from '@/sync/domains/settings/accountSettingsNormalization';
 import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -50,7 +51,6 @@ import { deriveVoiceCredentialBindingIdentityV1, VoiceProviderContributionSchema
 import { readLocalConversationVoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
 import { settingsDefaults, settingsParse } from '@/sync/domains/settings/settings';
-import { HAPPIER_HOSTED_VOICE_PROVIDER_ID } from '@happier-dev/protocol/voice/settings/providerSettings';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import releasedSettings from './releasedAccountSettings.v0.2.28.fixture.json';
 import releasedDefaults from './releasedAccountSettingsDefaults.v0.2.28.fixture.json';
@@ -66,6 +66,8 @@ import { createAdmittedPluginRuntimeFixture } from '../../../../../cli/src/plugi
 import { readProfilesFromAccountSettings } from '../../../../../cli/src/settings/profiles/readProfilesFromAccountSettings';
 import { homeSavedSecretFixture, withSavedSecretMaterializer } from '../../../../../cli/src/settings/secrets/savedSecretCatalog.testkit';
 import { readVoiceSpeechSettingsSnapshot } from '../../../../../cli/src/api/machine/voiceSpeechSettings';
+import { createIsolatedFakeClaudeControlShim } from '../../../../../../packages/tests/src/testkit/fakeClaude';
+import { releasedClaudePreset, releasedTypedClaudePreset } from '../../../../../../packages/tests/src/testkit/releasedClaudePreset';
 import { PLUGIN_MANIFEST as GOOGLE_VOICE } from '../../../../../../packages/plugins/google/src/manifest';
 import { PLUGIN_MANIFEST as OPENAI_COMPAT_VOICE } from '../../../../../../packages/plugins/openai-compat/src/manifest';
 import { accountRoutes } from '../../../../../server/sources/app/api/routes/account/accountRoutes';
@@ -217,7 +219,7 @@ const noLongerUsed: readonly string[] = [
 /** Without a declared setting in 0.3. The first three are read by name; nothing reads the others any more. */
 const undeclaredSettings = ['backendCliSourcePreferenceById', 'scmIncludeCoAuthoredBy', 'executionRunsGuidanceEnabled',
     'connectedServicesAccountStatusByAgentIdV1', 'executionRunsGuidanceMaxChars', 'filesEditorMaxFileBytes', 'piNativeTerminalEnabled',
-    'sessionListGroupGitWorktreesV1'].sort();
+    'sessionListGroupGitWorktreesV1', 'usePathPickerSearch', 'useProfiles'].sort();
 const listLeaves = (value: unknown, path = ''): Array<readonly [string, unknown]> => value !== null && typeof value === 'object' && !Array.isArray(value)
     ? Object.entries(value).flatMap(([key, entry]) => listLeaves(entry, path ? `${path}.${key}` : key)) : [[path, value]];
 /** Limits its server, but not in a way any version can read. */
@@ -710,13 +712,10 @@ describe.each(['plain', 'e2ee'] as const)('the choices a 0.2 Account made, on a 
         const address = 'http://127.0.0.1:8765';
         const model = 'standin-model-28';
         const [typed, secondTyped, personal, machine] = Array.from({ length: 4 }, () => randomBytes(24).toString('hex'));
-        const preset = { name: 'Released editor preset', createdAt: 1, updatedAt: 1, isBuiltIn: false };
+        const preset = releasedClaudePreset;
         const released = {
             profiles: [
-                { ...preset, id: 'editor-typed', envVarRequirements: [], environmentVariables: [
-                    { name: 'ANTHROPIC_BASE_URL', value: address }, { name: auth, value: typed },
-                    { name: 'ANTHROPIC_MODEL', value: model }, { name: secondAuth, value: secondTyped },
-                ] },
+                releasedTypedClaudePreset({ address, model, token: typed!, minimaxToken: secondTyped! }),
                 { ...preset, id: 'editor-selected', environmentVariables: [{ name: auth, value: '${ANTHROPIC_AUTH_TOKEN}' }],
                     envVarRequirements: [{ name: auth, required: true, kind: 'secret' }] },
                 { ...preset, id: 'editor-machine', environmentVariables: [{ name: auth, value: '${COMPUTER_TOKEN}' }],
@@ -732,6 +731,9 @@ describe.each(['plain', 'e2ee'] as const)('the choices a 0.2 Account made, on a 
         const runtime = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
         try {
             await runtime.registry.activateContributionsOnDemand([{ pluginId: 'happier.agent.claude', family: 'agents', localId: 'claude' }]);
+            const fakeClaude = await createIsolatedFakeClaudeControlShim({
+                testDir: join(runtime.happyHomeDir, 'claude'), captureEnvironmentKeys: [], logFullStdin: false,
+            });
             const catalog = await readProfileCatalogInContext(context);
             if (catalog.status !== 'ready') throw new Error('Profile Catalog unavailable');
             const profiles = readProfilesFromAccountSettings(current, undefined, undefined, catalog);
@@ -767,11 +769,12 @@ describe.each(['plain', 'e2ee'] as const)('the choices a 0.2 Account made, on a 
                 });
                 const child = await resolveSpawnChildEnvironment({
                     options: launch.options, happyHomeDir: runtime.happyHomeDir, pluginRuntimeRegistry: runtime.registry,
-                    admittedAgentCliLaunch: { ok: true }, daemonSpawnHooks: null, processEnv,
+                    daemonSpawnHooks: null,
+                    processEnv: { PATH: process.env.PATH, HAPPIER_CLAUDE_PATH: fakeClaude.executablePath, ...processEnv },
                     profileEnvironmentVariables: { ...launch.environment, ...saved }, savedSecretEnvironmentNames: Object.keys(saved),
                     logDebug() {}, logInfo() {}, logWarn() {},
                 });
-                if (!child.ok) throw new Error(child.errorCode);
+                if (!child.ok) throw new Error(child.errorMessage, { cause: child.errorDetail ?? child.errorCode });
                 await child.cleanupOnExit?.();
                 return { environment: child.extraEnvForChild, profile, bindings, overlay: readiness.secretReferenceOverlay };
             };
@@ -995,17 +998,21 @@ describe.each(['plain', 'e2ee'] as const)('the choices a 0.2 Account made, on a 
 
     // What each means is the Voice reader's decision; the conversion only stores its answer.
     it.each([
-        ['Happier Voice', 'happier', 'my-agent', HAPPIER_HOSTED_VOICE_PROVIDER_ID], ['an own ElevenLabs Account', 'byo', 'my-agent', elevenLabs],
-        ['Happier Voice, with everything at its default,', 'happier', null, HAPPIER_HOSTED_VOICE_PROVIDER_ID],
-    ])('keeps %s chosen on 0.2', async (_name, billingMode, agentId, providerId) => {
+        ['Hosted with a saved agent and key', 'happier', 'my-agent', true, null],
+        ['own ElevenLabs Account', 'byo', 'my-agent', true, elevenLabs],
+        ['Hosted with default settings', 'happier', null, false, null],
+    ])('upgrades the 0.2 choice for %s', async (_name, billingMode, agentId, hasKey, providerId) => {
         const account = await createAccount(mode);
         const voice = { ...releasedVoiceDefault, adapters: { ...releasedVoiceDefault.adapters, realtime_elevenlabs: { ...releasedVoiceDefault.adapters.realtime_elevenlabs,
-            billingMode, byo: { agentId, apiKey: billingMode === 'byo' ? storedSecret(account, 'voice-secret') : null } } } };
+            billingMode, byo: { agentId, apiKey: hasKey ? storedSecret(account, 'voice-secret') : null } } } };
         const { app, current, secrets, failure } = await openOnSecondDevice({ voice }, account);
-        expect({ failure, rows: secrets.rows }).toEqual({ failure: null, rows: billingMode === 'byo' ? 1 : 0 });
+        expect({ failure, rows: secrets.rows }).toEqual({ failure: null, rows: hasKey ? 1 : 0 });
         expect.soft(app.voice.providerId).toBe(providerId);
         expect.soft(current).toMatchObject({ voiceSettingsV1: { providerId, providers: { [elevenLabs]: { config: { billingMode: 'byo', agentId: agentId ?? '' } } } } });
-        expect.soft((current as { voice: { providerId: string } }).voice.providerId).toBe('realtime_elevenlabs');
+        expect.soft(current.voice).toMatchObject({
+            providerId: 'realtime_elevenlabs',
+            adapters: { realtime_elevenlabs: { billingMode } },
+        });
     }, timeout);
 
     it.each([
@@ -1067,9 +1074,10 @@ describe.each(['plain', 'e2ee'] as const)('the choices a 0.2 Account made, on a 
         };
         expect.soft(await resolves(bound, selected ?? direct), 'computer resolves the bound key').toBe(true);
         if (extra) {
-            const other = await db.savedSecretResource.findFirst({ where: { ownerAccountId: account.id,
-                displayName: `Voice: ${stt} (Local Direct)` } });
-            expect.soft(await resolves(other && formatSharedSavedSecretRefV1(other.id) || undefined, direct),
+            // An encrypted Account keeps the names in the encrypted content, so look as the App does.
+            const catalog = await readSavedSecretCatalogLabelsInContext(context);
+            const other = catalog.ok ? catalog.resources.find(({ name }) => name === `Voice: ${stt} (Local Direct)`) : undefined;
+            expect.soft(await resolves(other?.ref, direct),
                 'the additional key opens as a Saved Secret').toBe(true);
         }
     }, timeout);

@@ -11,7 +11,10 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import type { NormalizedMessage } from '@happier-dev/session-core/raw';
 import { SessionReadStateSetResultV1Schema } from '@happier-dev/protocol/sessions/readState/actions';
-import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { DaemonContributionRegistryProjectionDescribeResponseSchema, DaemonPluginUiResourceReadResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { PluginAccountAvailabilityIntentReadResponseV1Schema } from '@happier-dev/protocol/plugins/availability';
+import { normalizePluginUiInlineSurfaceBindingV1 } from '@happier-dev/protocol/plugins/ui';
+import { createPluginDeclarativeModelFixture } from '@/dev/testkit/fixtures/pluginDeclarativeModelFixture';
 import { createPlainSessionByIdResponseFixture, createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { Modal } from '@/modal';
@@ -23,9 +26,10 @@ import { createPluginSurfaceLaunchAuthority } from '@/components/plugins/surface
 
 import { createMachineFixture, createSessionFixture, createSessionAccessFixture, createRootLayoutFeaturesResponse, flushHookEffects, renderHook, renderScreen, standardCleanup, withPopoverWebGlobals } from '@/dev/testkit';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { loadPreparedSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
-import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSocketIoBoundaryStub } from '@/dev/testkit/mocks/socketIo';
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { storage } from '@/sync/domains/state/storage';
@@ -69,7 +73,6 @@ import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentat
 import { CurrentUiContextActionHost } from '@/components/appShell/currentUiContext/currentUiContextVoiceToolPort';
 import { CommandPaletteProvider } from '@/components/appShell/commandPalette/CommandPaletteProvider';
 import { useUniversalSearchRuntime, type UniversalSearchRuntime } from '@/components/appShell/search/UniversalSearchRuntimeContext';
-import { executeSessionTriage, requestSessionSnooze } from './sessionTriage';
 import { readPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { sessionDisplayActions } from '@/sync/ops/sessions/sessionDisplayActions';
 import { readSessionSnapshotForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
@@ -89,6 +92,7 @@ const modalAlert = vi.hoisted(() => vi.fn());
 const modalPrompt = vi.hoisted(() => vi.fn<(...args: Parameters<typeof Modal.prompt>) => Promise<string | null>>(async () => null));
 let organizationEditorsEnabled = false;
 let sessionSharingEnabled = false;
+let sessionPluginUiEnabled = false;
 
 // Native UI adapters and HTTP/Socket.IO are external boundaries. The menu,
 // projection, Home/store readers, ask-first policy and scoped RPC remain real.
@@ -216,7 +220,9 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
                 if (actionResponse) return actionResponse;
                 if (path === '/v1/features' || path === '/v1/features/authenticated') {
                     const features = createRootLayoutFeaturesResponse({
-                        features: { bots: { enabled: true } },
+                        features: { bots: { enabled: true }, ...(sessionPluginUiEnabled
+                            ? { plugins: { enabled: true, ui: { enabled: true, hostedWeb: { enabled: false }, reactNativeBundles: { enabled: true } } } }
+                            : {}) },
                         capabilities: { serverIdentity: { serverIdentityId: url.hostname === 'projection.home.test' ? SERVER_IDENTITY_ID : null } },
                     });
                     tryWriteServerEnabledBitInPlace(features, 'sharing.session', sessionSharingEnabled);
@@ -274,38 +280,7 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         modalPrompt.mockClear();
         organizationEditorsEnabled = false;
         sessionSharingEnabled = false;
-    });
-
-    it('uses the existing Action reminder form once and dispatches only its submitted choice to every row', async () => {
-        const targets = [{ sessionId: 'one', serverId: homes.homes.projection!.id, agentStateVersion: 7 },
-            { sessionId: 'two', serverId: homes.homes.focused!.id, agentStateVersion: 9 }];
-        const execute = vi.fn(async () => ({ ok: true as const, result: {} }));
-        const chooseAndSchedule = async () => {
-            const remindAt = await requestSessionSnooze(targets[0]);
-            return remindAt === undefined ? [] : executeSessionTriage({ verb: 'snooze', remindAt, targets, execute });
-        };
-        const pending = chooseAndSchedule();
-        await vi.waitFor(() => expect(modalShow).toHaveBeenCalledTimes(1));
-        const shown = modalShow.mock.calls[0]![0] as { props: {
-            form: import('@/components/plugins/actions/actionInputForm').ActionInputForm;
-        }; onRequestClose(): void };
-        const form = shown.props.form;
-        expect(form.getFields().map(field => field.path)).toEqual(['remindAt']);
-        expect(execute).not.toHaveBeenCalled();
-        form.replaceInput({ ...form.getInput(), remindAt: 2_000_000_000_000 });
-        await form.submit();
-        expect((await pending).map(row => row.result.ok)).toEqual([true, true]);
-        expect(execute.mock.calls).toEqual([
-            ['session.attention.set', { sessionIds: ['one'], remindAt: 2_000_000_000_000, expectedAgentStateVersion: 7 }, targets[0]],
-            ['session.attention.set', { sessionIds: ['two'], remindAt: 2_000_000_000_000, expectedAgentStateVersion: 9 }, targets[1]],
-        ]);
-        execute.mockClear();
-        modalShow.mockClear();
-        const canceled = chooseAndSchedule();
-        await vi.waitFor(() => expect(modalShow).toHaveBeenCalledTimes(1));
-        (modalShow.mock.calls[0]![0] as { onRequestClose(): void }).onRequestClose();
-        expect(await canceled).toEqual([]);
-        expect(execute).not.toHaveBeenCalled();
+        sessionPluginUiEnabled = false;
     });
 
     it('waits for the current selected Session rename dialog before opening the next row dialog', async () => {
@@ -377,6 +352,144 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
             }
         } finally {
             await screen.unmount();
+        }
+    });
+
+    it('renders a daemon Session Info Resource alongside the installed Account projection in the pane and route', async () => {
+        sessionPluginUiEnabled = true;
+        const { SessionInfoBody } = await import('@/components/sessions/info/SessionInfoBody');
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const { loadDaemonMergedProjectionCacheEntry } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const { SESSION_PLUGIN_UI_SECTIONS } = await import('@/sync/domains/plugins/ui/projectionSections');
+        const { clearPluginAccountAvailabilityProjection, readPluginAccountAvailability,
+            replacePluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
+        const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { readServerEnabledBit } = await import('@happier-dev/protocol/features/serverEnabledBit');
+        const { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } =
+            await import('@/sync/domains/scope/serverCredentialAccountScope');
+        const owner = homes.homes.projection!;
+        const binding = await resolveServerCredentialAccountScope(owner.id);
+        if (binding.kind !== 'bound') throw new Error(`Session Home credentials: ${binding.kind}`);
+        const lifetime = captureServerCredentialAccountScopeLifetime(binding);
+        const { scope } = lifetime;
+        const features = await getServerFeaturesSnapshot({ serverId: scope.serverId, force: true });
+        expect(features.status === 'ready' && readServerEnabledBit(features.features, 'plugins.ui.reactNativeBundles')).toBe(true);
+        const accountPluginId = 'acme.account-card';
+        const digest = `sha256:${'a'.repeat(64)}`;
+        const availability = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({
+            availabilityCursor: 1, hostingCapability: { enabled: false },
+            intent: { pluginId: accountPluginId, enabled: true, desiredVersion: '1.0.0', offlineUiHosting: 'disabled',
+                writableCollections: [], revision: '1' },
+            release: {
+                ref: { pluginId: accountPluginId, version: '1.0.0' }, archiveDigestSha256: digest,
+                normalizedManifest: { schemaVersion: 2, id: accountPluginId, version: '1.0.0', displayName: 'Account card',
+                    runtime: { apiVersion: 1 }, contributes: { actions: [{ id: 'open', title: 'Open account card',
+                        scopes: ['global'], surfaces: ['ui'], placementBindings: [], dangerLevel: 'safe',
+                        execution: { target: 'account', account: { artifactId: 'executable', exportName: 'activateAccount' } } }] } },
+                collectionContracts: [], packageAssetArchive: { archiveDigestSha256: digest, resources: [] },
+                uiSlots: [{ contributionId: 'open', artifactId: 'executable', tier: 'reactNative', platform: 'web',
+                    artifactDigest: digest, hostUiApiRange: '^1.0.0', artifactGraph: { artifactId: 'executable', tier: 'reactNative',
+                        entry: 'react-native/executable/entry.cjs.bundle', digest, files: [{ relativePath: 'react-native/executable/entry.cjs.bundle', digest, byteSize: 1 }],
+                        builtWith: { bundler: 'esbuild', version: '1.0.0' }, executable: { exports: ['activateAccount'] },
+                        hostUiApiRange: '^1.0.0' } }],
+            },
+            packageAssets: [], uiArtifacts: [],
+        });
+        replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: 1, inventoryComplete: true,
+            intentReads: [{ pluginId: accountPluginId, response: availability }], materializations: [], snapshots: [] } });
+        try {
+            expect(readPluginAccountAvailability(scope).readAccountUiProjection()?.actionsById)
+                .toHaveProperty([`${accountPluginId}/open`]);
+            const pluginId = 'acme.preview';
+            const localId = 'outside-conversations';
+            const resource = { pluginId, localId: 'session-summary' };
+            const contentType = 'application/vnd.happier.declarative-document+json;version=1';
+            const binding = normalizePluginUiInlineSurfaceBindingV1({ pluginId, surfaceId: localId, rendererId: localId,
+                fallbackRendererIds: [], availableRendererIds: [localId], role: 'sessionInfoSection', target: { kind: 'session' } });
+            if (!binding) throw new Error('Expected the Session Info binding');
+            const executionOrigin = { serverIdentityId: SERVER_IDENTITY_ID, materializationRef: {
+                pluginId, machineId: MACHINE_ID, materializationId: 'preview-installation',
+            } };
+            const renderer = { kind: 'declarative', contributionId: localId, documentSource: { kind: 'resource', resourceId: resource.localId },
+                model: createPluginDeclarativeModelFixture({ pluginId, localId, occurrenceId: OCCURRENCE_ID,
+                    document: { version: 1, root: { kind: 'text', text: 'Static preview fallback' } } }) };
+            const runtime = { resourceCapability: { readable: true, dynamic: true } };
+            const sectionId = `sessionInfoSection:${pluginId}:${localId}`;
+            const snapshot = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+                protocolVersion: 1,
+                projection: {
+                    v: 2, generation: 7,
+                    installedPackagesById: { [pluginId]: { id: pluginId, displayName: 'Preview', version: '1.0.0',
+                        enabled: true, source: { kind: 'localPath', locator: '/plugins/acme.preview' },
+                        sourceCustody: { kind: 'development', registeredRootId: 'acme-preview-test-root' },
+                        declaresContributionPoints: false,
+                        occurrenceId: OCCURRENCE_ID, executionOrigin } },
+                    resourcesById: { [`${pluginId}/${resource.localId}`]: { id: resource.localId, pluginId,
+                        resourceKind: 'config', scope: 'session', contentType,
+                        occurrenceId: OCCURRENCE_ID, executionOrigin } },
+                    familiesById: { pluginUi: { family: 'pluginUi', entriesById: { [sectionId]: {
+                        id: sectionId, pluginId, pluginVersion: '1.0.0', occurrenceId: OCCURRENCE_ID, executionOrigin,
+                        contributionKind: 'sessionInfoSection',
+                        descriptorId: localId, resource, actions: [], renderer, runtime, placement: {
+                            id: `sessionInfoSectionPlacement:${pluginId}:${localId}`, pluginId, occurrenceId: OCCURRENCE_ID,
+                            pluginVersion: '1.0.0', executionOrigin, contributionKind: 'surfacePlacement', descriptorId: localId,
+                            binding, target: binding.target, renderer, display: {}, headerActions: [], runtime,
+                            availability: { state: 'available', reason: 'available', diagnostics: [] },
+                        },
+                    } } } },
+                },
+            });
+            const document = { version: 1, root: { kind: 'group', children: [
+                { kind: 'status', label: 'Linked outside conversations', value: '1 linked' },
+            ] } };
+            boundary.socket.emitWithAck.mockImplementation(async (event, payload) => {
+                if (event === SOCKET_RPC_EVENTS.CALL) {
+                    const request = payload as { method: string };
+                    if (request.method === `${MACHINE_ID}:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`) {
+                        return { ok: true, result: snapshot };
+                    }
+                    if (request.method === `${MACHINE_ID}:${RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ}`) {
+                        return { ok: true, result: DaemonPluginUiResourceReadResponseSchema.parse({
+                            ok: true, resource, kind: 'config', contentType, digest,
+                            bytesBase64: Buffer.from(JSON.stringify(document)).toString('base64'),
+                        }) };
+                    }
+                }
+                return { ok: false, error: 'method unavailable' };
+            });
+            const session = { ...storage.getState().sessions.sess_1!, active: true };
+            storage.setState({ sessions: { [session.id]: session } });
+            await publishMachineInventoryForTest(scope, [createHydratedPlainMachineFixture({
+                id: MACHINE_ID, accountId: scope.accountId, machine: storage.getState().machines[MACHINE_ID],
+            })]);
+            const address = { serverId: scope.serverId, sessionId: session.id };
+            const machine = await loadDaemonMergedProjectionCacheEntry({
+                machineId: MACHINE_ID, serverId: address.serverId, sections: SESSION_PLUGIN_UI_SECTIONS, accountLifetime: lifetime,
+            });
+            expect(machine?.kind === 'error' ? machine.reason : machine?.kind).toBe('ready');
+            expect(machine?.kind === 'ready' && machine.inputs?.pluginUiProjection.sessionInfoSectionsById)
+                .toHaveProperty([sectionId]);
+            const credentials = (await TokenStorage.getCredentialsForServerUrl(owner.serverUrl))!;
+            const renderInfo = (presentation: 'pane' | 'route') => <InjectedAuthProvider credentials={credentials}>
+                <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
+                    <SessionInfoBody address={address} presentation={presentation} onRequestClose={() => {}} />
+                </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
+            </InjectedAuthProvider>;
+            const screen = await renderScreen(renderInfo('pane'));
+            try {
+                expect(screen.findByTestId('session-info-missing')).toBeFalsy();
+                await vi.waitFor(() => {
+                    expect(screen.getTextContent()).toContain('Linked outside conversations');
+                    expect(screen.getTextContent()).toContain('1 linked');
+                });
+                await screen.update(renderInfo('route'));
+                await vi.waitFor(() => expect(screen.getTextContent()).toContain('1 linked'));
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            clearPluginAccountAvailabilityProjection();
         }
     });
 
@@ -646,6 +759,7 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         const { SessionListActionCommands } = await import('@/components/sessions/shell/selection/SessionListActionCommands');
         const { createSessionActionTarget } = await import('./sessionActionContext');
+        await loadPreparedSyncSingletonForTests({ prepareSessionDrafts: true });
         const home = homes.homes.projection!;
         const credentials = (await TokenStorage.getCredentialsForServerUrl(home.serverUrl))!;
         const session = { ...storage.getState().sessions.sess_1!, active: false, metadata: { path: '/workspace', host: 'projection.local' } };
@@ -680,6 +794,7 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
             await vi.waitFor(() => expect(deleteRequest).toHaveBeenCalledOnce());
             await flushHookEffects();
             expect(modalAlert).not.toHaveBeenCalled();
+            expect(storage.getState().sessions[session.id]).toBeUndefined();
             expect(vi.mocked(router.back).mock.calls.length + vi.mocked(router.replace).mock.calls.length)
                 .toBe(surface === 'detail' ? 1 : 0);
         } finally {

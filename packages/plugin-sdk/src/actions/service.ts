@@ -213,7 +213,62 @@ export type ActionExecutionOptions = PluginCancellationOptions & Readonly<{
   machineAvailability?: 'current';
 }>;
 
+export type CloudSocialScheduleSlot = Readonly<{
+  automationId: string;
+  triggerId: string;
+  triggerRevision: number;
+  scheduledAt: number;
+}>;
+export type CloudSocialScheduleStop = Readonly<{ t: 'plain'; v: JsonValue } | { t: 'encrypted'; c: string }>;
+export type CloudSocialScheduleBroker = Readonly<{
+  review(input: CloudSocialScheduleSlot & Readonly<{
+    targets: readonly Readonly<{
+      account: import('@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence').QualifiedConnectedAccountRef;
+      parts: readonly JsonValue[];
+    }>[];
+    replaces?: import('@happier-dev/protocol/broker/brokerPermissionV1').BrokerPermissionRefV1;
+    predecessorStop?: CloudSocialScheduleStop;
+  }>): Promise<Readonly<{
+    brokerId: string;
+    entryDigests: readonly string[];
+    permission: import('@happier-dev/protocol/broker/brokerPermissionV1').BrokerPermissionRefV1;
+    stop: CloudSocialScheduleStop;
+  }>>;
+  publish?(input: Readonly<{
+    operationId: string;
+    mediaBodies?: readonly Uint8Array[];
+    targets: readonly Readonly<{
+      account: import('@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence').QualifiedConnectedAccountRef;
+      parts: readonly JsonValue[];
+    }>[];
+  }>): Promise<JsonValue>;
+  continuePublication?(input: Readonly<{
+    operationId: string;
+    continuationOperationId: string;
+    targets: readonly Readonly<{
+      account: import('@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence').QualifiedConnectedAccountRef;
+      parts: readonly JsonValue[];
+    }>[];
+  }>): Promise<JsonValue>;
+  preparePress?(input: Readonly<{
+    account: import('@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence').QualifiedConnectedAccountRef;
+    brokerId: string;
+    entryDigest: string;
+    permission: import('@happier-dev/protocol/broker/brokerPermissionV1').BrokerPermissionRefV1;
+    continuationOperationId?: string;
+    parts: readonly JsonValue[];
+  }>): Promise<import('@happier-dev/protocol/broker/brokerJobV1').SignedBrokerPressV1>;
+  withdraw(input: Readonly<{
+    brokerId: string;
+    permission: import('@happier-dev/protocol/broker/brokerPermissionV1').BrokerPermissionRefV1;
+    stop: CloudSocialScheduleStop;
+  }>): Promise<void>;
+}>;
+
 export interface ActionsService {
+  /** Optional host port over the present requester's Broker credentials. */
+  cloudSocialSchedule?: CloudSocialScheduleBroker;
+
   /**
    * Current routing of this invocation's own plugin, stamped by the same host
    * owner as contributed-Action callers. Null means unavailable or retired.

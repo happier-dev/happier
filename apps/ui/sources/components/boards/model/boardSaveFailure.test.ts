@@ -18,7 +18,8 @@ describe('resolveBoardSaveFailure', () => {
 
     it('finds a refused create by the board it would have made, so its page can say why it is not there', () => {
         const failure = { intent: { kind: 'create', board: { id: 'b9', name: 'Release week' } } as const, reason: 'unavailable' as const };
-        expect(resolveBoardSaveFailure({ pending: [], failures: [failure] }, 'b9')).toBe(failure);
+        const laterRename = { intent: rename('b9'), reason: 'unavailable' as const };
+        expect(resolveBoardSaveFailure({ pending: [], failures: [failure, laterRename] }, 'b9', 'create')).toBe(failure);
     });
 });
 

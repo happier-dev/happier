@@ -288,7 +288,6 @@ export function createRuntimeArtifactFingerprint({
   componentSourceFingerprint,
   toolchainInputs = [],
   supportArtifactFingerprint = '',
-  stalePackages = [],
   env = process.env,
   platform = process.platform,
   arch = process.arch,
@@ -303,9 +302,6 @@ export function createRuntimeArtifactFingerprint({
     ...(normalizedComponent === 'web' ? [`platform=${platform}`, `arch=${arch}`] : []),
     ...toolchainInputs.filter(Boolean),
   ];
-  if (stalePackages.length) buildInputs.push(`qaLastGreen=${JSON.stringify(stalePackages
-    .map(({ packageName, outputIdentity }) => ({ packageName, outputIdentity }))
-    .sort((a, b) => a.packageName.localeCompare(b.packageName)))}`);
   if (normalizedComponent === 'server') {
     const defaultServerExternals = SERVER_BINARY_DEFAULT_EXTERNALS.join(',');
     buildInputs.push(

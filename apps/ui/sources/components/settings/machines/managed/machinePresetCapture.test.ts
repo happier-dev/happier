@@ -82,9 +82,9 @@ it('captures two admitted Preset copies through the existing create Action and c
     phase = 'collection-list';
     expect(await client.list()).toMatchObject({ kind: 'succeeded', value: [{ id: 'captured', setup: { scripts: [first, second] } }] });
     phase = 'complete';
-    expect(harness.requestsFor('/v1/machines/read-batch').map(request => request.input)).toEqual([{ machineIds: [machineId] }]);
+    expect(harness.requestsFor('/v1/machines/read-batch?pairingStatus=1').map(request => request.input)).toEqual([{ machineIds: [machineId] }]);
     expect(harness.requests.filter(request => request.path.includes('/machines/')).map(request => request.path))
-        .toEqual(['/v1/machines/read-batch', '/v1/machines/presets/recipient-census', '/v1/machines/presets/create', '/v1/machines/presets/list']);
+        .toEqual(['/v1/machines/read-batch?pairingStatus=1', '/v1/machines/presets/recipient-census', '/v1/machines/presets/create', '/v1/machines/presets/list']);
 });
 
 it('refuses conflicting retained setup before creating any Preset', async () => {

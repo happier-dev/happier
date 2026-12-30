@@ -1,5 +1,5 @@
 import type { SessionReviewInput } from '@/agent/reviews/normalize/sessionReviewAnswer';
-import { nativePendingVerifiedPresentOwner, type NativePendingPresentOwner, type PermissionMode } from '@/api/types';
+import { claimedPendingInputOriginal, nativePendingVerifiedPresentWriter, type ClaimedPendingInputOriginal, type NativePendingPresentWriter, type PermissionMode } from '@/api/types';
 import { readSessionFollowWakeCoalescingSourceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import type {
   SessionModelRef,
@@ -25,6 +25,7 @@ export type HostContextOnlyInput = (
   | Readonly<{ kind: 'session_follow'; prepared: SessionFollowReconciledContext }>
   | Readonly<{
       kind: 'worker_update'; update: WorkerUpdateV1;
+      requestLocalId?: string;
       recheckAdmission: (signal: AbortSignal) => Promise<boolean>;
       acknowledgeAccepted: () => void;
     }>
@@ -57,6 +58,7 @@ export type PermissionModeQueuedPromptMode = Readonly<{
 }>;
 
 export type PermissionModeQueuedPrompt = Readonly<{
+  [claimedPendingInputOriginal]?: readonly ClaimedPendingInputOriginal[];
   /** Validated descriptive note backed by the original informational admission receipt. */
   fileReviewNote?: FileReviewNoteV1;
   fileReviewNoteContext?: readonly Readonly<{ note: FileReviewNoteV1; localId: string | null; userMessageSeq: number | null }>[];
@@ -70,6 +72,7 @@ export type PermissionModeQueuedPrompt = Readonly<{
   /** Original user text when the Agent receives a rendered prompt. */
   displayText?: string;
   localId: string | null;
+  opensPendingDrain?: true;
   localIds?: readonly string[];
   structuredInput?: HappierStructuredInputV1;
   forgeEvidence?: SessionInputForgeEvidenceV1;
@@ -97,7 +100,7 @@ export type PermissionModeQueuedPrompt = Readonly<{
   followDeliveries?: readonly SessionFollowQueuedDelivery[];
   /** Trusted host-only turn input. It is never inserted into MessageQueue/Pending/transcript. */
   hostContextOnly?: HostContextOnlyInput;
-}> & NativePendingPresentOwner;
+}> & NativePendingPresentWriter;
 
 function appendUniqueString(target: string[], value: unknown): void {
   if (typeof value !== 'string' || value.trim().length === 0 || target.includes(value)) return;
@@ -170,13 +173,16 @@ export function combinePermissionModeQueuedPrompts(
       appendUniqueSeq(userMessageSeqs, seq);
     }
   }
+  const claimedOriginals = prompts.flatMap(prompt => prompt[claimedPendingInputOriginal] ?? []);
   const maxUserMessageSeq = userMessageSeqs.length === 0 ? null : Math.max(...userMessageSeqs);
   return {
     ...(first?.discussionAddressing ? { discussionAddressing: first.discussionAddressing } : {}),
     text: prompts.map((prompt) => prompt.text).join('\n'),
+    ...(claimedOriginals.length ? { [claimedPendingInputOriginal]: claimedOriginals } : {}),
     ...(prompts.some(prompt => prompt.displayText !== undefined)
       ? { displayText: prompts.map(prompt => prompt.displayText ?? prompt.text).join('\n') } : {}),
     localId: first?.localId ?? null,
+    ...(prompts.length === 1 && first?.opensPendingDrain ? { opensPendingDrain: true as const } : {}),
     ...(first?.actionRequestAttributionV1 ? { actionRequestAttributionV1: first.actionRequestAttributionV1 } : {}),
     ...(prompts.length > 0 && prompts.every(prompt => prompt.nobodyTyped) ? { nobodyTyped: true as const } : {}),
     ...(first?.structuredInput ? { structuredInput: first.structuredInput } : {}),
@@ -187,8 +193,8 @@ export function combinePermissionModeQueuedPrompts(
     ...(maxUserMessageSeq === null ? {} : { userMessageSeq: maxUserMessageSeq }),
     ...(userMessageSeqs.length === 0 ? {} : { userMessageSeqs }),
     ...(prompts.length === 1 && first?.sealedGitIdentityV1 ? { sealedGitIdentityV1: first.sealedGitIdentityV1 } : {}),
-    ...(prompts.length === 1 && first?.[nativePendingVerifiedPresentOwner] === true
-      ? { [nativePendingVerifiedPresentOwner]: true as const } : {}),
+    ...(prompts.length === 1 && first?.[nativePendingVerifiedPresentWriter]
+      ? { [nativePendingVerifiedPresentWriter]: first[nativePendingVerifiedPresentWriter] } : {}),
     ...(first?.causalPermissionAuthority
       ? { causalPermissionAuthority: first.causalPermissionAuthority }
       : {}),
@@ -219,7 +225,7 @@ export function readFollowWakeQueuePrefix(
   const first = primary ?? iterator.next().value;
   if (!first) return [];
   const firstFollow = original(first);
-  const source = readSessionFollowWakeCoalescingSourceV1(firstFollow?.delivery);
+  const source = firstFollow?.quietFollowReport ? undefined : readSessionFollowWakeCoalescingSourceV1(firstFollow?.delivery, 'held_wake');
   if (source === undefined || firstFollow === undefined) return [];
   const prefix = primary ? [] : [firstFollow];
   for (let next = iterator.next(); !next.done; next = iterator.next()) {
@@ -232,8 +238,8 @@ export function readFollowWakeQueuePrefix(
 
 export function isNextTurnContextQueuedPrompt(prompt: PermissionModeQueuedPrompt): boolean {
   return prompt.fileReviewNote !== undefined || prompt.returnedAnswer?.delivery === 'next_turn'
-    || Boolean(prompt.followDeliveries?.length && prompt.followDeliveries.every(({ delivery }) =>
-      delivery.delivery === 'next_turn'));
+    || Boolean(prompt.followDeliveries?.length && prompt.followDeliveries.every(({ delivery, quietFollowReport }) =>
+      quietFollowReport || delivery.delivery === 'next_turn'));
 }
 
 export function appendNextTurnContextToQueuedPrompt(

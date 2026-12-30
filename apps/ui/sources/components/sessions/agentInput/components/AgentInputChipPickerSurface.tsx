@@ -1,6 +1,7 @@
 import React from 'react';
 
 import { AgentInputPopoverSurface } from '@/components/sessions/agentInput/components/AgentInputPopoverSurface';
+import type { AgentInputChipPickerSelectionHandler } from './AgentInputChipPickerTypes';
 import { PopoverScope } from '@/components/ui/popover';
 
 import {
@@ -13,12 +14,13 @@ export type AgentInputChipPickerSurfaceProps = Readonly<{
     showCloseButton?: boolean;
     options: ReadonlyArray<AgentInputChipPickerOption>;
     selectedOptionId?: string | null;
-    onSelect: (id: string) => void;
+    onSelect: AgentInputChipPickerSelectionHandler;
     onRequestClose: () => void;
     applyLabel?: string;
     railWidth?: number;
     railMaxWidth?: number | `${number}%`;
     detailPaneHeaderAccessory?: React.ReactNode;
+    footer?: React.ReactNode;
     /**
      * The detail composition contains its own bounded scroll owner (for
      * example, a virtualized SelectionList), so the surface must not add a
@@ -45,6 +47,7 @@ export function AgentInputChipPickerSurface(props: AgentInputChipPickerSurfacePr
                 railWidth={props.railWidth}
                 railMaxWidth={props.railMaxWidth}
                 detailPaneHeaderAccessory={props.detailPaneHeaderAccessory}
+                footer={props.footer}
                 maxHeight={props.maxHeight}
                 hostWidth={props.hostWidth}
                 detailContentOwnsScroll={props.detailContentOwnsScroll}

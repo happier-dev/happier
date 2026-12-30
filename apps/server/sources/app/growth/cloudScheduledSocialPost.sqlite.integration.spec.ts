@@ -37,6 +37,35 @@ it('cannot reactivate a failed Cloud post after its site moves to a Machine', as
     expect(await store.readScheduledSocialPost(value.id)).toMatchObject({ value: failed, revision: 4 });
 });
 
+it('schedules a Cloud post after a move to a Machine stopped halfway', async () => {
+    const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const store = createHostedGrowthStore(owner.id);
+    const siteId = randomUUID();
+    const value = { id: randomUUID(), siteId,
+        account: { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'sender' },
+        parts: [{ text: 'Scheduled post' }], scheduledAt: Date.now() + 60_000,
+        automationId: null, outcome: null, cloudCredential: { resourceId: 'fixture-secret', revision: 1 },
+    };
+    const failed = { ...value, outcome: { status: 'failed', code: 'media_file_missing' } };
+    expect(await store.createPlacement(siteId, { kind: 'cloud' })).toMatchObject({ ok: true });
+    const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: 'test' } });
+    const move = (revision: number) => ({ siteId, revision, destination: { kind: 'machine', machineId: machine.id } }) as const;
+
+    expect(await store.moveSitePlacement(move(1))).toMatchObject({ ok: true, placement: { kind: 'moving' } });
+    expect(await store.createScheduledSocialPost(value)).toMatchObject({ ok: true, revision: 1 });
+    expect(await store.readPlacement(siteId)).toMatchObject({ revision: 3, placement: { kind: 'cloud' } });
+    expect(await store.moveSitePlacement({ ...move(1), transfer: { kind: 'machine', revision: 2 } }))
+        .toEqual({ ok: false, error: 'placement_conflict' });
+
+    expect(await store.putScheduledSocialPost(failed, 1)).toMatchObject({ ok: true, revision: 2 });
+    expect(await store.moveSitePlacement(move(3))).toMatchObject({ ok: true, placement: { kind: 'moving' } });
+    expect(await store.putAuthoringScheduledSocialPost(value, 2)).toMatchObject({ ok: true, revision: 3 });
+    expect(await store.readPlacement(siteId)).toMatchObject({ revision: 5, placement: { kind: 'cloud' } });
+    expect(await store.moveSitePlacement({ ...move(3), transfer: { kind: 'machine', revision: 4 } }))
+        .toEqual({ ok: false, error: 'placement_conflict' });
+    expect((await store.listScheduledSocialPosts({ take: 10 })).rows).toEqual([{ value, revision: 3 }]);
+});
+
 it('keeps one sealed Account row with immutable site and Team scope and CAS receipts', async () => {
     const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'e2ee' } });
     const stranger = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'e2ee' } });

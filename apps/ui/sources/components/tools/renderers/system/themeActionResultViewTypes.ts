@@ -66,8 +66,8 @@ export type ThemeResultCoverage = Readonly<{
 }>;
 
 /**
- * The outcome of applying the kept theme on other connected devices (E2): device labels from the shared
- * client-choice result, one entry per dispatched target. Disconnected devices are never listed (finding 6).
+ * The latest outcome for each device dispatched from the picker, including previous attempts.
+ * Labels come from the shared client-choice result.
  */
 export type ThemeResultDistribution = Readonly<{
   applied: readonly string[];

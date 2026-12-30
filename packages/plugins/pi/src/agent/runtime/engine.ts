@@ -27,8 +27,11 @@ import {
   preparePiHappierToolsExtension,
   type PreparedPiHappierToolsExtension,
 } from '../tools/assets.js';
+import { PI_NATIVE_TERMINAL_ENV, PI_NATIVE_TERMINAL_LANGUAGE_ENV } from '../launchEnvironment.js';
+import { readPiConnectedServiceIdFromEnv } from './rpc/args.js';
 import { readPiToolListRefusal, resolvePiConfiguredPermissionMode } from './rpc/permissions.js';
 import { readPiNativeTurnFork } from './rpc/turnFork.js';
+import { readPiTerminalNotices } from './terminal/notices.js';
 import { readStrictCanonicalPiAgentRuntimeDescriptorV1 } from '../../protocol/runtimeDescriptorV1.js';
 
 export {
@@ -170,14 +173,33 @@ async function openPiConversation(
     if (session) {
       const { request, context } = session;
       const services = context.session.services;
+      const launchEnvironment = request.launchEnvironment?.values ?? {};
+      const wantsNativeTerminal = launchEnvironment[PI_NATIVE_TERMINAL_ENV] === '1';
+      const notices = readPiTerminalNotices(launchEnvironment[PI_NATIVE_TERMINAL_LANGUAGE_ENV]);
+      const hasConnectedSignIn = Boolean(request.connectedAccounts?.length
+        || readPiConnectedServiceIdFromEnv(launchEnvironment));
+      const hasTerminal = process.stdin.isTTY === true && process.stdout.isTTY === true;
+      const fallbackNotice = !wantsNativeTerminal ? null : hasConnectedSignIn
+        ? notices.connectedSignIn
+        : !hasTerminal
+          ? notices.noTerminal
+          : request.providerBinding || services.adoptsHeldAgent || request.kind === 'fork'
+            ? notices.unavailable
+            : null;
+      if (fallbackNotice) await services.transcripts.publishSessionEvent({ type: 'message', message: fallbackNotice });
       const sessionRuntime = await lifecycle.waitFor(createPiRuntimeOperations({
         ...common,
+        nativeTerminal: wantsNativeTerminal && fallbackNotice === null,
+        terminalWriterNotice: notices.writerOpen,
         models: services.models,
         providerConnectionId: request.providerBinding?.connectionId,
         ...(request.kind === 'fork' ? { forkSourceProviderSessionId: request.source.providerSessionId } : {}),
         ...(nativeTurnFork ? { nativeTurnFork } : {}),
         sessionId: request.sessionId,
         adoptsHeldAgent: services.adoptsHeldAgent === true,
+        async publishTerminalWriterNotice(message) {
+          await services.transcripts.publishSessionEvent({ type: 'message', message });
+        },
         async publishCapabilityNotice(notice) {
           await services.transcripts.publishSessionEvent({
             type: 'message',

@@ -37,6 +37,26 @@ describe('portable native enrollment IO', () => {
         await io.putFile({ path: '/payload', bytes: bytes.subarray(1, 4) });
         expect(await io.exec({ command: 'read-private', input: '秘密\n' })).toEqual({ status: 0, stdout: '\uFEFFhéllo', stderr: '' });
     });
+    it('retains the uncertainty of a lost native guest connection without changing the task failure', async () => {
+        const io = createManagedNativeBootstrapIO(correlation, async () => ({ stdoutBase64: '', stderrBase64: '',
+            stdoutTruncated: false, stderrTruncated: false,
+            termination: { requestedBy: { kind: 'none' },
+                observed: { kind: 'failed', diagnostic: { code: 'ECONNRESET', severity: 'error' } } } }));
+        await expect(io.exec({ command: 'configure-guest' })).rejects.toMatchObject({
+            code: 'provider_unavailable', cause: { code: 'native_boot_unconfirmed' },
+        });
+    });
+
+    it('distinguishes an unconfirmed file transfer from a provider refusal', async () => {
+        const upload = { path: '/payload', bytes: new Uint8Array([5]) };
+        const unknown = createManagedNativeBootstrapIO(correlation, async () => ({ kind: 'unknown', code: 'guest_write_denied' }));
+        const refused = createManagedNativeBootstrapIO(correlation, async () => ({ kind: 'refused', code: 'guest_write_denied' }));
+        await expect(unknown.putFile(upload)).rejects.toMatchObject({ code: 'guest_write_denied', cause: { code: 'native_boot_unconfirmed' } });
+        const failure = refused.putFile(upload);
+        await expect(failure).rejects.toMatchObject({ code: 'guest_write_denied' });
+        await expect(failure).rejects.not.toHaveProperty('cause');
+    });
+
     it('never decodes incomplete native output as command success', async () => {
         const io = createManagedNativeBootstrapIO(correlation, async () => ({ stdoutBase64: 'c2VjcmV0', stderrBase64: '',
             stdoutTruncated: true, stderrTruncated: false,

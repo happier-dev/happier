@@ -1,6 +1,6 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { ACTION_ID_FAMILIES_V1 } from '../../actions/actionIds.js';
+import { ACTION_ID_FAMILIES_V1, SESSION_DELIVERY_MUTE_LIST_ACTION_ID_V1, SESSION_FOLLOW_LIST_ACTION_ID_V1 } from '../../actions/actionIds.js';
 import { GetSessionFollowResponseSchema, SetSessionFollowResponseSchema, RemoveSessionFollowResponseSchema, GetOtherAccountFollowResponseV1Schema, SetOtherAccountFollowResponseV1Schema, GetSessionAutoFollowPreferencesRequestSchema, SetSessionAutoFollowPreferencesRequestSchema, SessionAutoFollowPreferencesResponseSchema } from './api.js';
 import { SetSessionFollowSourceResponseSchema } from './sessionFollowSourcesApi.js';
 import { FollowReceiverRefV1Schema, ChangeDeliveryMuteRequestV1Schema, ChangeDeliveryMuteResponseV1Schema, ListDeliveryMutesResponseV1Schema } from './sessionDeliveryMuteV1.js';
@@ -107,6 +107,29 @@ export const SessionFollowActionInputSchemasV1 = Object.freeze({
   'session.delivery.mute.remove': z.extend(muteReceiver, ChangeDeliveryMuteRequestV1Schema.shape),
   'session.delivery.mute.list': muteReceiver,
 });
+const sessionFollowSessionSelectorsV1: ReadonlyMap<string, (input: unknown) => string | null> = new Map([
+  [SESSION_FOLLOW_LIST_ACTION_ID_V1, (input: unknown) => {
+    const follow = SessionFollowActionInputSchemasV1[SESSION_FOLLOW_LIST_ACTION_ID_V1].safeParse(input);
+    if (!follow.success) return null;
+    const operand = follow.data.direction === 'followers' ? follow.data.source : follow.data.receiver;
+    return operand.kind === 'session' && typeof operand.sessionId === 'string' ? operand.sessionId : null;
+  }],
+  [SESSION_DELIVERY_MUTE_LIST_ACTION_ID_V1, (input: unknown) => {
+    const mute = SessionFollowActionInputSchemasV1[SESSION_DELIVERY_MUTE_LIST_ACTION_ID_V1].safeParse(input);
+    const receiver = mute.success ? mute.data.receiver : null;
+    return receiver?.kind === 'session' && typeof receiver.sessionId === 'string' ? receiver.sessionId : null;
+  }],
+]);
+
+export function hasSessionFollowSessionSelectorV1(actionId: string): boolean {
+  return sessionFollowSessionSelectorsV1.has(actionId);
+}
+
+/** The authorized Session is the receiver, except when listing followers of a source Session. */
+export function readSessionFollowReadSessionIdV1(actionId: string, input: unknown): string | null {
+  return sessionFollowSessionSelectorsV1.get(actionId)?.(input) ?? null;
+}
+
 export const SessionFollowActionOutputSchemasV1 = Object.freeze({
   'follow.get': z.union([GetSessionFollowResponseSchema, GetOtherAccountFollowResponseV1Schema, z.strictObject({ source: z.nullable(FollowSourceRelationV1Schema) }), FollowRuleGetActionOutputV1Schema]),
   'follow.set': z.union([SetSessionFollowResponseSchema, SetOtherAccountFollowResponseV1Schema, SetSessionFollowSourceResponseSchema, FollowRuleSetActionOutputV1Schema]),

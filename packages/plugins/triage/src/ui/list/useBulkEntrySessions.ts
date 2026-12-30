@@ -1,13 +1,35 @@
 import * as React from 'react';
-import { PluginError } from '@happier-dev/plugin-sdk';
 import type { PluginUiActionControlController } from '@happier-dev/plugin-sdk/ui';
 import { projectPluginActionControlExecutionV1 } from '@happier-dev/plugin-ui/hostApi';
 import { usePluginHostApi, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { presentTriageMountedUiActionFailure } from '../mountedActions.js';
-import { createTriageBulkEntrySessionsController, type TriageBulkHostV1, type TriageBulkSessionsOptionsV1, type TriageBulkSessionsControllerV1 } from '../../sessions/bulkEntrySessionsController.js';
+import type { TriageMountedActionsV1 } from '../actions/useTriageActions.js';
+import { createTriageBulkEntrySessionsController, type TriageBulkHostV1, type TriageBulkSessionsOptionsV1, type TriageBulkSessionsControllerV1, type TriageBulkSessionsRequestV1 } from '../../sessions/bulkEntrySessionsController.js';
 export * from '../../sessions/bulkEntrySessionsController.js';
 
 export type TriageBulkSessionsUiControllerV1 = Omit<TriageBulkSessionsControllerV1, 'settleAction'> & Readonly<{ settleAction: PluginUiActionControlController['onSettled'] }>;
+type BulkSelection = Pick<TriageBulkSessionsRequestV1, 'entries' | 'unavailableKeys'>;
+
+export function readTriageBulkWorkflowSubjectsV1(entries: BulkSelection['entries']) {
+    return [...new Set(entries.flatMap(({ workflowSubject }) => workflowSubject === null ? [] : [workflowSubject]))];
+}
+
+/** Revalidate the configured Action and read the selected rows again immediately before dispatch. */
+export async function runTriageConfiguredBulkStartV1(input: Readonly<{
+    configuredActions: Pick<TriageMountedActionsV1, 'resolveForExecution'>;
+    bulk: Pick<TriageBulkSessionsUiControllerV1, 'run'>;
+    action: TriageBulkSessionsRequestV1['action'];
+    destination: TriageBulkSessionsRequestV1['destination'];
+    subjects: ReturnType<typeof readTriageBulkWorkflowSubjectsV1>;
+    readSelection(): BulkSelection | null;
+}>): Promise<'resolved' | 'missing' | 'unavailable' | 'cancelled'> {
+    const executable = await input.configuredActions.resolveForExecution(input.action.actionId, input.subjects);
+    if (executable.status !== 'resolved') return executable.status;
+    const selected = input.readSelection();
+    if (selected === null) return 'cancelled';
+    input.bulk.run({ ...selected, action: executable.action, destination: input.destination });
+    return 'resolved';
+}
 
 export function useTriageBulkEntrySessions(options?: TriageBulkSessionsOptionsV1): TriageBulkSessionsUiControllerV1 {
     const host = usePluginHostApi();
@@ -17,25 +39,9 @@ export function useTriageBulkEntrySessions(options?: TriageBulkSessionsOptionsV1
     const snapshot = React.useSyncExternalStore(owner.subscribe, owner.getSnapshot, owner.getSnapshot);
     const failure = snapshot.phase.kind === 'unavailable' || snapshot.phase.kind === 'settled' ? snapshot.phase.failure : undefined;
     React.useEffect(() => {
-        if (failure === undefined) return;
-        void presentTriageMountedUiActionFailure(host, new PluginError({
-            code: failure.codes[0] ?? 'unavailable',
-            diagnostics: failure.codes.slice(1).map(code => ({ code, severity: 'error' })),
-            ...(failure.requestId === undefined ? {} : { details: { requestId: failure.requestId } }),
-        }), text);
-    }, [failure, host, text]);
-    React.useEffect(() => {
-        if (snapshot.phase.kind !== 'settled') return;
-        for (const result of snapshot.phase.results) {
-            if (result.status !== 'settled') continue;
-            const start = result.outcome.start;
-            if (start.type !== 'creationFailed' || start.failureCode === undefined) continue;
-            void presentTriageMountedUiActionFailure(host, new PluginError({
-                code: start.failureCode,
-                ...(start.failureCause === undefined ? {} : { failureCause: start.failureCause }),
-            }), text);
-        }
-    }, [snapshot.phase, host, text]);
+        // The bar says it in words where the press was made; the codes go to the diagnostics log.
+        for (const code of failure?.codes ?? []) host.diagnostic({ code, severity: 'error' });
+    }, [failure, host]);
     const cancel = React.useCallback(async () => {
         try { await owner.getSnapshot().cancel(); }
         catch (error) { await presentTriageMountedUiActionFailure(host, error, text); }

@@ -7,6 +7,7 @@ import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { t } from '@/text';
 import { buildTriggerDefinition, type TriggerWhenValue } from './sessionTriggerForm';
 import { formatSessionLifecycleScope } from './formatTriggerSummary';
+import { buildWorkflowTriggerStartOptions, type WorkflowTriggerEventOption } from './workflowTriggerStarts';
 
 vi.mock('@/components/ui/popover', async (importOriginal) =>
   (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(
@@ -21,12 +22,20 @@ vi.mock('@/components/ui/popover/Popover', async (importOriginal) =>
   ),
 );
 
+const phoneWindow = vi.hoisted(() => ({ on: false }));
+// Window size is an environment adapter: a test may present a phone-sized window; otherwise the real reading stands.
+vi.mock('@/utils/platform/useViewportClass', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@/utils/platform/useViewportClass')>();
+  return { ...original, useViewportClass: () => (phoneWindow.on ? 'compact' : original.useViewportClass()) };
+});
+
 const { WorkflowFieldPair } = await import('../editor/WorkflowStepDataEditor');
-const { WorkflowSentenceRowsContext } = await import('../sentence/WorkflowSentenceChip');
+const { WorkflowSentenceRowsContext, WorkflowSentenceWhenHeadingContext } = await import('../sentence/WorkflowSentenceChip');
 const { WorkflowTriggerSentenceLines } = await import('./WorkflowTriggerSentenceLines');
 const { WorkflowTriggerBlock } = await import('./WorkflowTriggerBlock');
 const { TriggerPluginEventRows } = await import('./TriggerPluginEventRows');
 const { FloatingOverlay } = await import('@/components/ui/overlays/FloatingOverlay');
+const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 
 afterEach(standardCleanup);
 
@@ -83,19 +92,62 @@ describe('editing a sentence trigger filter', () => {
       expect(screen.findByTestId(valueID)).not.toBeNull();
       await screen.pressByTestIdAsync('automation-event-filter-clause-draft-0-field-picker');
       await screen.pressByTestIdAsync('automation-event-filter-clause-draft-0-field-option-/changedFiles');
-      await act(async () => screen.findByTestId(valueID)!.props.onChangeText('true'));
+      await screen.pressByTestIdAsync(`${valueID}:true`);
       expect(buildTriggerDefinition({ when: current, enabled: true, sessionId: null })).toMatchObject({
         filter: { v: 1, all: [{ field: '/changedFiles', op: 'eq', value: true }] },
       });
       expect(screen.findByTestId('habit')).not.toBeNull();
-      expect(screen.findByTestId(valueID)?.props.value).toBe('true');
+      expect(screen.findByTestId(`${valueID}:true`)?.props.accessibilityState?.checked).toBe(true);
       // Becoming incomplete again must keep the same editable operand, rather than recreating the editor.
-      await act(async () => screen.findByTestId(valueID)!.props.onChangeText(''));
+      await screen.pressByTestIdAsync('automation-event-filter-clause-draft-0-field-picker');
+      await screen.pressByTestIdAsync('automation-event-filter-clause-draft-0-field-option-/launchProfileId');
       expect(current).toMatchObject({ filterInvalid: true });
       expect(screen.findByTestId('habit')).not.toBeNull();
       expect(screen.findByTestId(valueID)?.props.value).toBe('');
     } finally { await screen.unmount(); }
   });
+});
+
+it('finds the triggers a webhook delivers by “webhook” and “address”', async () => {
+  const event = (localId: string, title: string, webhook: boolean): WorkflowTriggerEventOption => ({
+    eventRef: { pluginId: 'acme.forge', localId }, title, pluginName: 'Acme',
+    automation: { v: 1, eligible: true, source: { sourceContractVersion: 1, sourceConfigSchema: { type: 'object' },
+      setupActionRef: { pluginId: 'acme.forge', localId: 'setup' },
+      supportedObservationTransports: [webhook ? 'durablePush' : 'checkpointedPull'],
+      ...(webhook ? { webhookContributionRef: { pluginId: 'acme.forge', localId: 'hook' } } : {}) } },
+  });
+  const screen = await renderScreen(<WorkflowTriggerSentenceLines testIDPrefix="p" lines={[]} onAdd={() => {}}
+    onStartsOpenChange={() => {}} editable
+    startOptions={buildWorkflowTriggerStartOptions([event('pushed', 'Repository pushed', true), event('polled', 'Report ready', false)])} />);
+  try {
+    const menu = screen.findAllByType(DropdownMenu).find((node) => node.props.testID === 'p-sentence-add-trigger-menu')!;
+    await act(async () => { menu.props.onOpenChange(true); });
+    expect(screen.getTextContent()).toContain('Repository pushed');
+    expect(screen.getTextContent()).toContain('Report ready');
+    const search = screen.root.findAll((node) => typeof node.props.onChangeText === 'function')[0]!;
+    for (const word of ['webhook', 'address']) {
+      await act(async () => { search.props.onChangeText(word); });
+      expect(screen.getTextContent()).toContain('Repository pushed');
+      expect(screen.getTextContent()).not.toContain('Report ready');
+    }
+  } finally { await screen.unmount(); }
+});
+
+it('starts without "When" under a heading that says it', async () => {
+  const lines = (headed: boolean, schedule: boolean) => <WorkflowSentenceWhenHeadingContext.Provider value={headed}>
+    <WorkflowTriggerSentenceLines testIDPrefix="p" startOptions={[]} onAdd={() => {}} onStartsOpenChange={() => {}} editable
+      lines={schedule ? [{ key: 'nightly', startId: 'schedule', startTitle: 'On a schedule', detail: null, enabled: true, incomplete: false,
+        onSelectStart: () => {}, onRemove: () => {}, renderRows: () => null }] : []} />
+  </WorkflowSentenceWhenHeadingContext.Provider>;
+  for (const schedule of [true, false]) {
+    const plain = await renderScreen(lines(false, schedule));
+    expect(plain.getTextContent().toLowerCase()).toContain('when');
+    await plain.unmount();
+    const headed = await renderScreen(lines(true, schedule));
+    expect(headed.getTextContent().toLowerCase()).toContain(schedule ? 'on a schedule' : 'run now');
+    expect(headed.getTextContent().toLowerCase()).not.toContain('when');
+    await headed.unmount();
+  }
 });
 
 it('collapses the Input tab for a schedule and retains that trigger’s Settings and Output', async () => {
@@ -115,6 +167,26 @@ it('collapses the Input tab for a schedule and retains that trigger’s Settings
     expect(screen.findHostByTestId(`${editor}-tabs:input`)).toBeNull();
     expect(screen.findHostByTestId(`${editor}-tabs:output`)).not.toBeNull();
   } finally { await screen.unmount(); }
+});
+
+it('offers a schedule’s Repeats as one menu when a phone opens it from the canvas sentence', async () => {
+  phoneWindow.on = true;
+  const when: TriggerWhenValue = { kind: 'schedule', schedule: { repeat: 'daily', hour: 9, minute: 0, day: 1 }, expression: '0 9 * * *', timezone: null };
+  const screen = await renderScreen(<WorkflowTriggerSentenceLines testIDPrefix="p" startOptions={[]}
+    onAdd={() => {}} onStartsOpenChange={() => {}} editable
+    lines={[{ key: 'schedule', startId: null, startTitle: 'On a schedule', detail: 'every day at 9:00 AM',
+      enabled: true, incomplete: false, payloadless: true, onSelectStart: () => {}, onRemove: () => {},
+      renderRows: () => <WorkflowTriggerBlock testID="daily" title="On a schedule" when={when} enabled incomplete={false}
+        startOptions={[]} onSelectStart={() => {}} onChangeWhen={() => {}} onRemove={() => {}} machineId={null} serverId={null} /> }]}
+  />);
+  try {
+    await screen.pressByTestIdAsync('p-sentence-trigger:schedule-detail');
+    expect(screen.findHostByTestId('daily-repeat.trigger')).not.toBeNull();
+    expect(screen.findHostByTestId('daily-repeat:weekly')).toBeNull();
+  } finally {
+    await screen.unmount();
+    phoneWindow.on = false;
+  }
 });
 
 it('heads a trigger’s editor with the trigger’s own sentence and reads its destination on the card’s label track', async () => {
@@ -276,6 +348,57 @@ describe('the sentence When clause as labelled rows (phone builder sheet)', () =
       expect(screen.findByTestId('b-toggle')).not.toBeNull();
     } finally { await screen.unmount(); }
   });
+});
+
+it('lets the Folder Watch machine prerequisite wrap in the Source field', async () => {
+  const screen = await renderScreen(
+    <WorkflowTriggerBlock testID="folder" title="Folder Watch"
+      when={{ kind: 'pluginEvent', value: null, eventRef: FOLDER_FILE_ARRIVED_EVENT_REF_V1 }}
+      enabled incomplete startOptions={[]} onSelectStart={() => {}} onChangeWhen={() => {}} onRemove={() => {}}
+      machineId={null} serverId={null} />,
+  );
+  try {
+    const field = screen.findHostByTestId('folder-configure-event')!;
+    const instruction = field.findAll(node => typeof node.type === 'string'
+      && node.props.children === t('automations.form.trigger.eventCatalogNeedsMachine'));
+    expect(instruction).toHaveLength(1);
+    expect(instruction[0]!.props.numberOfLines).toBeUndefined();
+  } finally { await screen.unmount(); }
+});
+
+it('keeps the end of configured Folder Watch paths visible in their Source fields', async () => {
+  const parent = '/srv/processing/a-very-long-shared-folder-prefix-and-processing-location';
+  const paths = [`${parent}/inbound`, `${parent}/outbound`];
+  const screen = await renderScreen(
+    <>
+      {paths.map(path => (
+        <WorkflowTriggerBlock key={path} testID={path} title="Folder Watch" when={{
+          kind: 'pluginEvent',
+          value: {
+            kind: 'pluginEvent', enabled: true,
+            eventRef: FOLDER_FILE_ARRIVED_EVENT_REF_V1,
+            sourceInstanceId: path, sourceContractVersion: 1, sourceConfig: { directoryPath: path },
+            displayLabel: path, filter: null, maximumObservationAgeMs: null,
+            observationTransport: {
+              kind: 'checkpointedPull',
+              watcherMaterializationRef: {
+                pluginId: FOLDER_FILE_ARRIVED_EVENT_REF_V1.pluginId, machineId: 'studio', materializationId: 'watcher',
+              },
+            },
+          },
+        }} enabled incomplete={false} startOptions={[]} onSelectStart={() => {}}
+          onChangeWhen={() => {}} onRemove={() => {}} machineId="studio" serverId={null} />
+      ))}
+    </>,
+  );
+  try {
+    for (const path of paths) {
+      const field = screen.findHostByTestId(`${path}-configure-event`)!;
+      expect(field.props.accessibilityLabel).toContain(path);
+      expect(field.findAll(node => typeof node.type === 'string'
+        && node.props.numberOfLines === 1 && node.props.ellipsizeMode === 'head')).toHaveLength(1);
+    }
+  } finally { await screen.unmount(); }
 });
 
 describe('an Event trigger set up in flow (Steps card)', () => {

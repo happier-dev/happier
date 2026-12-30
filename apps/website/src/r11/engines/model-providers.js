@@ -70,6 +70,18 @@ export const PROVIDERS = [
 
 export const CUSTOM = { id: 'custom', name: 'Any compatible endpoint', mark: 'custom-acp' };
 
+/** Clouds and servers people look for by name that are no Provider plugin of their own: a preset, Claude Code's own settings, or a custom provider
+ *  (data/providers.js #under-hood). They don't count as model sources. */
+export const ALSO_MODELS = [
+  { id: 'azure-openai', name: 'Azure OpenAI', mark: 'azure', does: 'Comes as a preset' },
+  { id: 'vertex-ai', name: 'Vertex AI', mark: 'googlecloud', does: 'Gemini preset, or inside Claude Code' },
+  { id: 'bedrock', name: 'Amazon Bedrock', does: 'Through Claude Code’s own settings' },
+  { id: 'foundry', name: 'Microsoft Foundry', mark: 'azure', does: 'Through Claude Code’s own settings' },
+  ...['Fireworks', 'Groq', 'Together', 'Mistral', 'Perplexity'].map((name) => ({ id: name.toLowerCase(), name, does: 'As a custom provider' })),
+  { id: 'vllm', name: 'vLLM', icon: 'server', does: 'Models on your own server' },
+  { id: 'llama-cpp', name: 'llama.cpp', icon: 'server', does: 'Models on your own computer' },
+];
+
 export const SUBSCRIPTION_COUNT = SUBSCRIPTIONS.length;
 export const PROVIDER_COUNT = PROVIDERS.reduce((n, p) => n + (p.count || 1), 0);
 export const LOCAL_PROVIDERS = PROVIDERS.filter((p) => p.kind === 'local');

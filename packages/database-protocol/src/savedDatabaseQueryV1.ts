@@ -25,6 +25,9 @@ export function bindSavedDatabaseQueryParametersV1(
     }>,
     value: Pick<SavedDatabaseQueryV1, 'connectionRef' | 'sql' | 'parameters'>,
 ): Readonly<{ connectionRef: SavedDatabaseQueryV1['connectionRef']; statement: DatabaseStatementV1 }> {
+    if (input.parameters.length > value.parameters.length) {
+        throw new PluginError({ code: 'database_saved_query_parameters_unexpected' });
+    }
     const { range } = input;
     let bindings: Map<number, DatabaseValueV1> | undefined;
     if (range) {
@@ -39,9 +42,6 @@ export function bindSavedDatabaseQueryParametersV1(
             }
             bindings.set(index, binding);
         }
-    }
-    if (!bindings && input.parameters.length > value.parameters.length) {
-        throw new PluginError({ code: 'database_saved_query_parameters_unexpected' });
     }
     const parameters = value.parameters.map((definition, index) => {
         const parameter = bindings?.get(index) ?? input.parameters[index] ?? definition.defaultValue;

@@ -137,6 +137,12 @@ describe('spawn-session error detail contract (D2 structured continuity)', () =>
     }
     expect(normalizeSpawnSessionErrorDetail({ kind: 'session_creation_initial_trigger_refused', code: 'timeout' })).toBeUndefined();
   });
+  it('carries the Account key refusal as a terminal creation outcome', () => {
+    const detail = { kind: 'launch_error', code: 'recipient_key_unavailable', message: 'Finish setting up encryption.',
+      accountRecipientRefusal: { reason: 'encryption_setup_required' } };
+    expect(isSessionCreationTerminalSpawnErrorDetail(detail)).toBe(true);
+    expect(isSessionCreationTerminalSpawnErrorDetail({ ...detail, code: 'some_other_launch_error' })).toBe(false);
+  });
   it('preserves only the exact initial-access update requirement as a terminal creation refusal', () => {
     const detail = {
       kind: 'update_required',

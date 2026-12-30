@@ -62,7 +62,7 @@ export type HealthCheckKindContributionV1 = Readonly<{
 export { HEALTH_CHECK_KINDS_V1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 export { readHealthCheckTransitionV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 export { projectHealthCheckFailureFactV1 } from '@happier-dev/protocol/deployments/healthCheckFailureFactV1';
-export { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+export { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } from './managed-services/builtinPluginId.js';
 export { HEALTH_CHECK_EVENT_REFS_V1, HEALTH_CHECK_SETUP_OPEN_ACTION_REF_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 export { SAVED_HEALTH_CHECKS_OBSERVE_ACTION_REF_V1, ENVIRONMENT_SAVED_HEALTH_READ_ACTION_REF_V1, EnvironmentSavedHealthReadActionMetadataV1, EnvironmentHealthSampleV1ProtocolSchema,
     EnvironmentSavedHealthReadInputV1ProtocolSchema } from '@happier-dev/protocol/deployments/healthCheckV1';
@@ -82,6 +82,18 @@ export const HealthCheckSourceConfigV1ProtocolSchema: ProtocolComposableSchema<H
 export const HealthCheckTransitionV1ProtocolSchema: ProtocolComposableSchema<HealthCheckTransitionV1> = canonicalTransition;
 export const SavedHealthCheckSelectorV1ProtocolSchema: ProtocolComposableSchema<SavedHealthCheckSelectorV1> = canonicalSelector;
 
+/** Machine-local freshness for a check in an admitted, retained Environment result. */
+export type ReadEnvironmentHealthLastCheckedAt = (check: Readonly<{
+    environmentId: string;
+    sourceInstanceId: string;
+    automationId: string;
+    triggerId: string;
+    triggerRevision: number;
+    sourceSelectorId: string;
+    checkId: string;
+    observedAt: number;
+}>) => number | undefined;
+
 /** @realm daemon
  * Finite reads of admitted saved selectors, never caller-supplied endpoints.
  */
@@ -94,7 +106,8 @@ export interface HealthChecksService {
     readCollectorTelemetry?(input: Omit<TelemetryMetricsReadInputV1, 'serverId'> & Pick<TelemetryKeyFlowConfigV1, 'serviceName'>,
         options?: PluginCancellationOptions): Promise<Readonly<{ kind: 'local' } | { kind: 'remote'; result: unknown }>>;
     /** Read only the saved observations selected by this Environment member's admitted watcher request. */
-    readEnvironmentSavedResults?(input: EnvironmentSavedHealthReadInputV1, options?: PluginCancellationOptions): Promise<unknown>;
+    readEnvironmentSavedResults?(input: EnvironmentSavedHealthReadInputV1,
+        options?: PluginCancellationOptions & Readonly<{ readLastCheckedAt?: (check: Parameters<ReadEnvironmentHealthLastCheckedAt>[0], authorAccountId: string) => number | undefined }>): Promise<unknown>;
     /** Control an exact saved heartbeat without disclosing its secret address. */
     manageHeartbeat(input: PluginWebhookHeartbeatManageInputV1, options?: PluginCancellationOptions): Promise<PluginWebhookHeartbeatManageResultV1>;
     /** Explicit setup enrolls declared capability endpoints; saved config retains only nonsecret identities. */

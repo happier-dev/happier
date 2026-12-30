@@ -23,6 +23,7 @@ type CreateSessionCheckout = (input: Readonly<{
   displayName: string;
   baseRef: string | null;
   branchMode: 'new' | 'existing';
+  preferredDisplayName?: string;
   signal?: AbortSignal;
 }>) => Promise<SessionCheckoutCreationResult>;
 
@@ -34,6 +35,7 @@ async function createSessionCheckoutWithScm(input: Parameters<CreateSessionCheck
       displayName: input.displayName,
       baseRef: input.baseRef,
       branchMode: input.branchMode,
+      preferredDisplayName: input.preferredDisplayName,
     },
   });
   const result = resolved
@@ -137,14 +139,17 @@ export async function prepareSessionCreationTarget(input: Readonly<{
   if (folderItself && (!folderItself.ok || folderItself.directoryCreationRequired)) return folderItself;
 
   input.signal?.throwIfAborted();
+  // The plain name is available only to a new checkout. SCM can reopen the
+  // suffixed name for this Start if it has already prepared it.
+  const startsNewWorktree = draft.branchMode !== 'existing';
   let checkoutResult: SessionCheckoutCreationResult;
   try {
     const createCheckout = input.createCheckout ?? (request => createSessionCheckoutWithScm(request, input.scmRegistry));
     checkoutResult = await createCheckout({
       sourceDirectory: canonicalSource.path,
-      // An existing worktree of the same name would be joined. The tag keeps the name this start's own, also when it is retried.
-      displayName: draft.automatic ? `${draft.displayName}-${createHash('sha256')
+      displayName: startsNewWorktree ? `${draft.displayName}-${createHash('sha256')
         .update(request.sessionCreationTag ?? randomUUID()).digest('hex').slice(0, 8)}` : draft.displayName,
+      ...(startsNewWorktree && !draft.automatic ? { preferredDisplayName: draft.displayName } : {}),
       baseRef: draft.baseRef ?? null,
       branchMode: draft.branchMode ?? 'new',
       signal: input.signal,
@@ -152,9 +157,10 @@ export async function prepareSessionCreationTarget(input: Readonly<{
   } catch (error) {
     input.signal?.throwIfAborted();
     // Refused before anything was made: a repository without a commit has nothing a worktree could start from.
-    if (folderItself && error instanceof Error && 'code' in error && error.code === 'ref_unavailable') return folderItself;
+    const refUnavailable = error instanceof Error && 'code' in error && error.code === 'ref_unavailable';
+    if (folderItself && refUnavailable) return folderItself;
     throw createRpcCallError({ error: 'checkout_failed', errorCode: 'checkout_failed',
-      failureCause: projectActionFailureCauseV1(error, 'session.target_preparation') });
+      failureCause: projectActionFailureCauseV1(error, 'session.target_preparation', { allowUnknownErrorCode: refUnavailable }) });
   }
   if (!checkoutResult.success) {
     if (folderItself && isCheckoutUnavailable(checkoutResult.errorCode)) return folderItself;

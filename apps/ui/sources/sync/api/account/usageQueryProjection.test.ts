@@ -3,8 +3,9 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { getUsageQueryKey, normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { resolveUsagePageAggregation, resolveUsageComparisonQuery, UsageQueryBatchResultSchema, type UsageQuerySourceState, type UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
-import { UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { repriceUsageAnalyticsResponse } from '@happier-dev/protocol/usage/usageCost';
+import { projectUsageAnalyticsSummary } from '@happier-dev/protocol/usage/usageSummary';
 import { ConnectedServiceQuotaGetResultV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageHistorySchemasV1';
 import { buildProviderAccountUsageRecordId } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { UsageCoachSuppressionStateV1Schema } from '@happier-dev/protocol/usage/coach/coachActions';
@@ -211,7 +212,7 @@ it('keeps every Usage view and Coach consistent through the UI read model and Ac
         agentId: index % 2 ? 'codex' : 'claude', machineId: 'machine', projectKey: 'project', workspaceId: null,
         source: 'runtime', eventCount: 1, tokens, tokenCategories: tokens, cost,
         providerAttribution: 'known', connectedAccount: refs[index % 2] }));
-    const value = repriceUsageAnalyticsResponse(UsageAnalyticsQueryResponseSchema.parse({ v: 1,
+    const repriced = repriceUsageAnalyticsResponse(UsageAnalyticsQueryResponseSchema.parse({ v: 1,
         totals: { eventCount: 2_077, tokens: { ...tokens, input: 20_770, output: 10_385, total: 31_155 },
             cost: { ...cost, reportedUsd: 2_077, apiEquivalentUsd: 2_077 } }, contributions,
         coverage: { status: 'partial', reasons: ['incomplete_history'], missingDimensions: [], ranked: [],
@@ -220,6 +221,9 @@ it('keeps every Usage view and Coach consistent through the UI read model and Ac
                 status: index === 0 ? 'unknown' : 'partial', eventCount: 1, historyComplete: false })) },
         activity: { calendarDays: [{ date: '1970-01-01', eventCount: 2_077 }], weekdayHourBuckets: [{ weekday: 4, hour: 0, eventCount: 2_077 }] },
     }), bundledUsageModelPriceCatalog);
+    // The Home delivers its summary with the detail rows.
+    const value = { ...repriced, summary: projectUsageAnalyticsSummary(repriced,
+        UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: 1000, endMs: 2000 } }), repriced.contributions!).summary };
     const comparedValue = UsageAnalyticsQueryResponseSchema.parse({ ...value, contributions: [], costFacts: [],
             totals: { ...value.totals, eventCount: 0, tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
                 cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } },

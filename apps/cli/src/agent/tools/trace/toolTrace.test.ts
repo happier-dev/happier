@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { execFile } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { promisify } from 'node:util';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { registerTranscriptSecret } from '@/api/session/client/transport/transcriptSecretRedaction';
@@ -40,6 +42,41 @@ afterEach(() => {
 });
 
 describe('ToolTraceWriter', () => {
+  it('starts the CLI and prints MCP usage when opening the trace file fails', async () => {
+    const repo = resolve(import.meta.dirname, '../../../../../..');
+    await withTempDir('happier-cli-unwritable-trace-', async (home) => {
+      const { stdout, stderr } = await promisify(execFile)(process.execPath, [
+        '--conditions=happier-source', '--import', resolve(repo, 'packages/cli-common/registerSourceRuntime.mjs'),
+        resolve(repo, 'apps/cli/src/index.ts'), 'mcp',
+      ], { cwd: repo, env: {
+        ...process.env, HAPPIER_HOME_DIR: home, HAPPIER_CLI_RUNTIME_DISABLE: '1',
+        HAPPIER_SERVER_URL: 'http://127.0.0.1:1', HAPPIER_CLI_UPDATE_CHECK: '0',
+        HAPPIER_STACK_TOOL_TRACE: '1', HAPPIER_STACK_TOOL_TRACE_FILE: home,
+      } });
+      expect(stdout).toContain('happier mcp serve [--session <session-id>]');
+      expect(stderr).toBe('');
+    });
+  }, 30_000);
+
+  it('keeps initialization and recording best-effort when the trace path is a directory', () => {
+    withToolTraceDir('happier-unwritable-trace-', (dir) => {
+      const env = createEnvKeyScope(['HAPPIER_STACK_TOOL_TRACE_FILE']);
+      env.patch({ HAPPIER_STACK_TOOL_TRACE_FILE: dir });
+      try {
+        expect.soft(() => initToolTraceIfEnabled()).not.toThrow();
+        expect.soft(() => recordToolTraceEvent({
+          direction: 'outbound',
+          sessionId: 'session',
+          source: { protocol: 'acp', agent: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+          kind: 'tool-call',
+          payload: {},
+        })).not.toThrow();
+      } finally {
+        env.restore();
+      }
+    });
+  });
+
   it('writes JSONL events', () => {
     withTempDirSync('happy-tool-trace-', (dir) => {
       const filePath = join(dir, 'trace.jsonl');

@@ -263,8 +263,8 @@ it('reads one catalog for a question round and reuses it for the answered run', 
     if (first.kind !== 'questions') throw new Error(JSON.stringify(first));
     // The step presents canonical questions: author defaults are filled once, and an unlabelled choice reads as its id.
     expect(first.questions.questions).toEqual([
-        { id: 'purpose', type: 'text', prompt: 'What should visitors do?', required: false },
-        { id: 'size', type: 'singleChoice', prompt: 'How big?', required: false, allowCustom: false,
+        { id: 'purpose', type: 'text', prompt: 'What should visitors do?', required: true },
+        { id: 'size', type: 'singleChoice', prompt: 'How big?', required: true, allowCustom: false,
             choices: [{ id: 'small', label: 'small' }] },
     ]);
     expect(await suggestDeploySetup({ serverId: 'home', description: 'Bakery', catalog: first.catalog, answers, note: 'Keep it simple' }))
@@ -364,12 +364,27 @@ it.each(['stopped', 'succeeded', 'failed', 'already_finished'] as const)(
 });
 
 it.each([false, true])('reads the catalog only once registry sources settle, so starters are not silently missing (stopped: %s)', async (stopped) => {
+    // Model an Account that disabled the bundled starter, so the pending Machine can supply the first source.
+    const { createPlainPromptLibraryCatalogHomeFixture } = await import('@/dev/testkit/harness/promptLibraryCatalogBoundary');
+    const { selectRegistrySources } = await import('@/registries/registrySourceSelection');
+    const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { applyPromptLibraryCatalogAcknowledgedRecord, resetPromptLibraryCatalogSnapshotsForTests } =
+        await import('@/sync/store/settings/promptLibraryCatalogSnapshot');
+    const disabledSourceIds = selectRegistrySources({
+        record: null, recordLoading: false, pluginSources: [], pluginsResolving: true, kind: 'starter',
+    }).matching.map(source => source.id);
+    const home = await createPlainPromptLibraryCatalogHomeFixture('https://suggest-pending-starters.test',
+        { key: 'registry-sources', value: { v: 2, disabledSourceIds, sources: [] } });
     // The app shell's publication says a Machine still owes its registry sources (F-STARTERS-RACE).
     let pending = true;
     const listeners = new Set<() => void>();
     const unpublish = publishCommittedAppShellPluginUiProjection(() => null, undefined,
         listener => { listeners.add(listener); return () => { listeners.delete(listener); }; }, undefined, undefined, () => pending);
     try {
+        const scope = getActiveServerAccountScope();
+        if (!scope) throw new Error('Expected the active Account scope');
+        const { record, revision } = home.read();
+        applyPromptLibraryCatalogAcknowledgedRecord(scope, record, revision, true);
         const executor = createActionExecutor(createActionExecutorBoundaryFixture({
             registryActionExecute: async ({ input }) => {
                 const kind = (input as { kind: string }).kind;
@@ -387,7 +402,7 @@ it.each([false, true])('reads the catalog only once registry sources settle, so 
         execute.mockImplementation(executor.execute);
         const abort = new AbortController();
         const progress: unknown[] = [];
-        const result = suggestDeploySetup({ serverId: 'home', description: 'Bakery', signal: abort.signal,
+        const result = suggestDeploySetup({ serverId: home.home.id, description: 'Bakery', signal: abort.signal,
             onProgress: event => progress.push(event) });
         await new Promise(resolve => setTimeout(resolve, 0));
         expect(execute.mock.calls.filter(row => row[0] === 'deployments.suggestions.catalog')).toHaveLength(0);
@@ -401,7 +416,11 @@ it.each([false, true])('reads the catalog only once registry sources settle, so 
         for (const listener of listeners) listener();
         expect(await result).toMatchObject({ kind: 'noAgent' });
         expect(progress[0]).toMatchObject({ kind: 'catalog', counts: { starters: 1 } });
-    } finally { unpublish(); }
+    } finally {
+        unpublish();
+        resetPromptLibraryCatalogSnapshotsForTests();
+        await home.dispose();
+    }
 });
 
 // F-WAIT (AUTO-LIVE run_4e61a18e-59f9-4999-ab60-3025c6f86fa2): "Looking at your Store" held ~2.5 min while one

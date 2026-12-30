@@ -114,7 +114,8 @@ describe('Board public work-item reader', () => {
         scope.commit();
         let latest: BoardTaskItems | undefined;
         const change = (taskId: string, cursor: number) => publishActivePluginCollectionChanges([{ kind: 'kv', cursor,
-            changedAt: 1, entityId: buildTaskResourceChangeEntityIdV1({ ownerAccountId: accountLifetime.scope.accountId, taskId }) }]);
+            changedAt: 1, entityId: buildTaskResourceChangeEntityIdV1({ ownerAccountId: accountLifetime.scope.accountId, taskId }) }],
+        undefined, accountLifetime.scope);
         const subscription = subscribeBoardTaskItems({ serverId: 'home', refs: withPick ? [taskRef('picked')] : [], sessions: [session],
             sources: [source], platform: 'web', reader: index, signal: controller.signal }, value => { latest = value; });
         try {

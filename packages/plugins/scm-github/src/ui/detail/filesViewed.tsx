@@ -32,28 +32,12 @@ export function useGithubFileViewedSource(
       baseSha === undefined || headSha === undefined
         ? null
         : { baseSha, headSha };
-    const baseSource = buildGithubPullRequestComparisonSourceV1({
+    const source = buildGithubPullRequestComparisonSourceV1({
       instance,
       localRef,
       routingToken,
       revision,
     });
-    const source = baseSource === null ? null : {
-      ...baseSource,
-      locator: {
-        ...baseSource.locator,
-        fileViewedActions: {
-          ...baseSource.locator.fileViewedActions,
-          read: {
-            ...baseSource.locator.fileViewedActions.read,
-            input: {
-              ...baseSource.locator.fileViewedActions.read.input,
-              limit: viewedLimit,
-            },
-          },
-        },
-      },
-    };
     return source === null || revision === null
       ? null
       : {
@@ -61,7 +45,7 @@ export function useGithubFileViewedSource(
           freshness: 'current' as const,
           endpoints: { before: revision.baseSha, after: revision.headSha },
         };
-  }, [instance, localRef, routingToken, baseSha, headSha, viewedLimit]);
+  }, [instance, localRef, routingToken, baseSha, headSha]);
   const { target } = surface;
   const host =
     target.kind === 'session'
@@ -72,5 +56,5 @@ export function useGithubFileViewedSource(
   const serverId =
     surface.accountScope?.serverId ??
     (target.kind === 'machine' ? target.serverId : null);
-  return useScmFileViewed({ comparison, serverId, host });
+  return useScmFileViewed({ comparison, serverId, host, fileLimit: viewedLimit });
 }

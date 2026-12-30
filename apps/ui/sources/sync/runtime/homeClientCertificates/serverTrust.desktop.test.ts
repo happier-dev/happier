@@ -25,7 +25,7 @@ it('says which authority this computer does not trust when a Home cannot be reac
     const { describeHomeCertificateProblem } = await import('@/components/homes/add/homeClientCertificatePresentation');
 
     const result = await connectHomeAtAddress({
-        serverUrl: 'https://home.example.test:8443', confirmInsecureHttp: async () => false, confirmCanonicalUrl: async () => true,
+        serverUrl: 'https://home.example.test:8443', confirmCanonicalUrl: async () => true,
     } as Parameters<typeof connectHomeAtAddress>[0]);
     if (result.kind !== 'unreachable') throw new Error(`Unexpected result: ${result.kind}`);
     expect(describeHomeCertificateProblem(resolveHomeCertificateRemedy(result.certificateFailure, 'native'))).toEqual({

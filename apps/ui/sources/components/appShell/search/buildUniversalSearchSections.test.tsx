@@ -248,6 +248,34 @@ describe('buildUniversalSearchSections', () => {
             ...scope, path: 'src/a.ts' }, { intent: 'beside', anchor: { kind: 'fileLine', startLine: 2 } });
     });
 
+    it('distinguishes workspace symbols with the same name and line by file', async () => {
+        const { createWorkspaceSymbolSearchSource } = await import('./workspaceSymbolSearchSource');
+        const scope = { serverId: 'home-a', machineId: 'machine-a', rootPath: '/repo' };
+        const range = { start: { line: 6, character: 0 }, end: { line: 6, character: 4 } };
+        const paths = ['src/a.ts', 'src/b.ts'];
+        const symbols = createWorkspaceSymbolSearchSource({
+            target: { kind: 'workspaceFile', scope, path: paths[0]!, accountId: 'account-a',
+                serverId: scope.serverId, workspaceRefId: 'workspace-a', sessionId: null },
+            resolverKey: 'active-holder', language: 'typescript', isDark: false, unavailableHint: 'Unavailable',
+            accountLifetime: { scope: { serverId: scope.serverId, accountId: 'account-a' },
+                isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+            isCurrent: () => true, getText: () => '', flushPendingChange: () => {},
+            getWorkspaceSymbols: async () => ({ status: 'ok', kind: 'workspaceSymbol', hasMore: false,
+                symbols: paths.map(path => ({ serverId: 'ts', path, name: 'Same', kind: 12, range })) }),
+        });
+        const onCommitResult = vi.fn();
+        const sections = buildUniversalSearchSections(input({ source: 'symbols', query: 'Same', symbols, onCommitResult }));
+        const page = await dynamicSections(sections)[0]!.resolve('Same', new AbortController().signal);
+        expect(page.options).toHaveLength(2);
+        for (const [index, path] of paths.entries()) {
+            const option = page.options[index]!;
+            expect(option.subtitle).toContain(`${path}:7`);
+            expect(option.accessibilityLabel).toContain(`${path}:7`);
+            option.onSelect?.();
+        }
+        expect(onCommitResult.mock.calls.map(([result]) => result.target.path)).toEqual(paths);
+    });
+
     it('keeps Files focused and makes every file in a supplied page selectable', async () => {
         const results: UniversalSearchResult[] = Array.from({ length: 35 }, (_, i) => ({
             id: `${i}.ts`, scopeKey: 'workspace', sourceId: 'files', kind: 'workspaceFile', title: `${i}.ts`,

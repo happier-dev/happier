@@ -145,8 +145,12 @@ describe('Provider default preference Action at its Account Settings boundary', 
             diagnosticsTruncated: false, diagnostics: [], availableTruncated: false };
         } }),
     });
+    const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1, actions: {
+      'providers.connections.endpoint.set': { approvalRequiredSurfaces: ['ui'] },
+      'providers.connections.enable_detected': { approvalRequiredSurfaces: ['ui'] },
+    } });
     const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home', serverIdentityId: 'home',
-      externalActionExecutionAuthorization: authorization, externalActionTarget: authorization.binding.target } as const;
+      externalActionExecutionAuthorization: authorization, externalActionTarget: authorization.binding.target, actionsSettings } as const;
     // Control: an ordinary standalone describe still reaches the same network boundary.
     expect(await executor.execute('providers.connections.describe', { machineId: 'machine', connectionId: connection.connectionId },
       { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home' }))

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { JsonValue } from '@happier-dev/protocol';
 import { ManagedMachineFullV1Schema, type ManagedMachineFullV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { MachineProvisionerContributionV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
@@ -9,7 +9,7 @@ import { bindManagedMachineRoleCredentials, captureManagedPendingNativeIdentity,
 import { executeManagedMachineAcquire } from './acquire.js';
 import { executeManagedMachineDeleteIntent, prepareManagedMachineDeleteIntent } from './destroy.js';
 import { SystemTaskExecutionError } from '../../systemTasks/runSystemTask.js';
-import { selectManagedGuestCliPayload } from '../../systemTasks/ssh/managedGuestCliSupplier.js';
+import { installManagedGuestCliViaRemoteDownload, selectManagedGuestCliPayload } from '../../systemTasks/ssh/managedGuestCliSupplier.js';
 import { ManagedConfigurationFactsV1Schema } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { ManagedControllerReportV1Schema, projectManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachineControllerError, ManagedMachineNativeRefusal } from './controllerErrors.js';
@@ -222,6 +222,29 @@ function boundary(initial: ManagedMachineFullV1 = machine) {
 }
 
 describe('portable managed reconciliation', () => {
+    it.each([false, true])('handles setup failure after binding (aborted: %s)', async aborted => {
+        const run = boundary();
+        const lifetime = new AbortController();
+        const failure = new SystemTaskExecutionError(aborted ? 'cancelled' : 'guest_architecture_unsupported', 'Guest setup stopped.');
+        const scheduled = { ...run.input, signal: lifetime.signal,
+            bootstrap: { ...run.input.bootstrap, enroll: async () => {
+                if (aborted) lifetime.abort();
+                throw failure;
+            } },
+            reportCreationRefusal: async (row: ManagedMachineFullV1, phase: string, refusal: unknown) => {
+                expect(row.allocation).toBe('bound');
+                expect(row.resource).toEqual(resource);
+                expect(row.enrolledMachineId).toBeUndefined();
+                expect(phase).toBe('enrollment');
+                expect(refusal).toBe(failure);
+                run.events.push('terminal-setup-refusal');
+            },
+        };
+        await expect(reconcileManagedMachine(scheduled)).rejects.toBe(failure);
+        expect(run.events.slice(run.events.indexOf('enrollment-context')))
+            .toEqual(aborted ? ['enrollment-context'] : ['enrollment-context', 'terminal-setup-refusal']);
+    });
+
     it('reports an unavailable observation for passive SSH sign-in refusal and surfaces it on Check now', async () => {
         const enrolled = ManagedMachineFullV1Schema.parse({ ...machine, allocation: 'bound', resource, enrolledMachineId: 'guest',
             observation: { observedAt: 1, availability: 'present', power: 'running' } });
@@ -633,6 +656,28 @@ describe('portable managed reconciliation', () => {
         expect(run.read().observation).not.toHaveProperty('reason');
     });
 
+    it('logs a closed diagnostic when foreground setup retains an unexpected bootstrap failure', async () => {
+        const run = boundary({ ...machine, allocation: 'bound', resource });
+        const failure = new TypeError('private request contents', {
+            cause: Object.assign(new Error('private command contents'), { code: 'ETIMEDOUT' }),
+        });
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            await reconcileManagedMachine({ ...run.input,
+                bootstrap: { ...run.input.bootstrap, enroll: async () => { throw failure; } },
+                settleBootstrapFailure: retained => retained,
+            });
+
+            expect(run.read().observation).toMatchObject({ availability: 'unavailable', reason: 'bootstrap.failed' });
+            expect(warn).toHaveBeenCalledWith('[managed] Guest bootstrap failed', expect.objectContaining({
+                managedId: machine.id, errorClass: 'TypeError', errorCode: 'ETIMEDOUT', httpStatus: null,
+            }));
+            expect(JSON.stringify(warn.mock.calls)).not.toContain('private');
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
     it.each([false, true])('acknowledges a foreground bootstrap failure only after Home retains it (report fails: %s)', async reportFails => {
         const run = boundary({ ...machine, allocation: 'bound', resource });
         const failure = new SystemTaskExecutionError('remote_command_failed', 'private guest output');
@@ -709,6 +754,59 @@ describe('portable managed reconciliation', () => {
         });
     });
 
+    it('reports the guest loader failure from archive promotion without retaining private command output', async () => {
+        const run = boundary({ ...machine, allocation: 'bound', resource });
+        const utf8 = new TextEncoder();
+        const loaderReason = 'error while loading shared libraries: libatomic.so.1';
+        const guestStderr = [
+            'Authorization: Bearer fixture-private-bearer-token',
+            '/home/guest/.happier/cli/versions/payload/happier: ' + loaderReason
+                + ': cannot open shared object file: No such file or directory',
+        ].join('\n');
+        const reconcile = reconcileManagedMachine({
+            ...run.input,
+            createNative: (...args) => {
+                const vendor = run.input.createNative(...args);
+                return { ...vendor, invoke: async (role, payload, options) => {
+                    if (role === 'putFile') return { kind: 'confirmed' };
+                    if (role !== 'exec') return vendor.invoke(role, payload, options);
+                    if (!payload || typeof payload !== 'object' || !('argv' in payload) || !Array.isArray(payload.argv)) {
+                        throw new Error('Missing native command');
+                    }
+                    const command = String(payload.argv[2]);
+                    const staging = command.includes('mktemp -d') && command.includes('versions_absent');
+                    const promoting = command.includes('promotion_status=');
+                    return {
+                        stdoutBase64: encodeBase64(utf8.encode(staging ? '/home/guest/bootstrap-upload.test\nversions_absent\n' : '')),
+                        stderrBase64: encodeBase64(utf8.encode(promoting ? guestStderr : '')),
+                        stdoutTruncated: false, stderrTruncated: false,
+                        termination: { requestedBy: { kind: 'none' }, observed: { kind: 'exit', exitCode: promoting ? 127 : 0 } },
+                    };
+                } };
+            },
+            bootstrap: { ...run.input.bootstrap, enroll: async ({ machine: row, native }) => {
+                if (!native) throw new Error('Expected the native guest transport');
+                await installManagedGuestCliViaRemoteDownload({
+                    homeUrl: 'https://home.test', channel: 'stable', os: 'linux', arch: 'x64',
+                    guestCli: { source: 'home-payload', line: '0.3', channel: 'stable', payloads: [{
+                        target: { os: 'linux', arch: 'x64' }, sha256: 'a'.repeat(64), url: '/guest-cli/stable/linux/x64',
+                    }] },
+                    runRemoteText: command => native.exec({ command }),
+                    homeFetchImpl: async () => new Response(new Uint8Array([1, 2, 3])),
+                    transferArchive: async ({ path, chunks }) => {
+                        for await (const bytes of chunks) await native.putFile({ path, bytes });
+                    },
+                });
+                return row;
+            } },
+        });
+        const failure = await reconcile.catch((error: unknown) => error);
+        expect(failure).toMatchObject({ code: 'remote_command_failed' });
+        const nativeCause = { localCause: 'native_command_failed', command: 'run', exitCode: 127, stderr: loaderReason };
+        expect(run.read().observation).toMatchObject({ reason: 'bootstrap.remote_command_failed', nativeCause });
+        expect(failure).toMatchObject({ details: { kind: 'managedNative', nativeCause } });
+    });
+
     it('retains a SystemTaskExecutionError managedNative cause on the reported bootstrap observation', async () => {
         const run = boundary({ ...machine, allocation: 'bound', resource });
         const nativeCause = {
@@ -735,7 +833,7 @@ describe('portable managed reconciliation', () => {
             nativeCause: { localCause: nativeCause.localCause, command: nativeCause.command,
                 exitCode: nativeCause.exitCode, failureCause: nativeCause.failureCause },
         });
-        expect(run.read().observation?.nativeCause).not.toHaveProperty('stderr');
+        expect(run.read().observation?.nativeCause).toEqual(nativeCause);
         expect(failure.details).toEqual({ kind: 'managedNative', nativeCause });
     });
 
@@ -873,7 +971,8 @@ describe('portable managed reconciliation', () => {
                 nativeCause: { httpStatusClass: '5xx' } } })]);
     });
 
-    it('surfaces the Retry credential refusal and resumes the same retained acquisition after credentials recover', async () => {
+    it.each(['thrown refusal', 'unknown result'] as const)(
+        'surfaces the Retry credential refusal (%s) and resumes the same retained acquisition', async refusal => {
         const initial = ManagedMachineFullV1Schema.parse({ ...machine, allocation: 'may-exist', nativeOperationRef: resource });
         const run = boundary(initial);
         const nativeCause = { httpStatusClass: '4xx' as const };
@@ -889,13 +988,17 @@ describe('portable managed reconciliation', () => {
             } },
             createNative: (...args: Parameters<ManagedMachineReconciliation['createNative']>) => {
                 const native = run.input.createNative(...args);
-                return { ...native, invoke: async (role, payload, io) => {
+                return { ...native, invoke: async (role, payload, io): Promise<JsonValue | null> => {
                     calls.push([role, payload]);
                     if (role !== 'reconcile') return native.invoke(role, payload, io);
-                    if (!credentialsRestored) throw ManagedMachineControllerError.fromActionFailure({
-                        ok: false, errorCode: 'credential_unavailable', error: 'credential_unavailable',
-                        details: { kind: 'managedNative', nativeCause },
-                    }, 'machines.managed.bootstrap.retry');
+                    if (!credentialsRestored) {
+                        if (refusal === 'unknown result') return { kind: 'unknown',
+                            recovery: { reference: initial.id, reason: 'credential_unavailable' }, nativeCause };
+                        throw ManagedMachineControllerError.fromActionFailure({
+                            ok: false, errorCode: 'credential_unavailable', error: 'credential_unavailable',
+                            details: { kind: 'managedNative', nativeCause },
+                        }, 'machines.managed.bootstrap.retry');
+                    }
                     return { kind: 'bound', resource };
                 } };
             },

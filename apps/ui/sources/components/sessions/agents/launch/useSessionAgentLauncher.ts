@@ -20,6 +20,7 @@ import {
     type SessionExecutionRunLaunchUnavailableReason,
 } from '@/hooks/session/useSessionExecutionRunLaunchability';
 import { resolveExecutionRunAvailableBackends } from '@/sync/domains/executionRuns/resolveExecutionRunAvailableBackends';
+import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import type { SessionSubagent } from '@/sync/domains/session/subagents/types';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -76,12 +77,15 @@ export function useSessionAgentLauncher(params: Readonly<{
     const lifetime = useSessionViewerSourceAccountLifetime();
     const resolvePluginTranslation = useSessionSubagentPluginTranslation(params.session, lifetime?.scope ?? null);
 
+    const recipient = params.session !== null && isSessionAccessRecipient(params.session.access, params.session.accessLevel);
     const intents = React.useMemo(() => {
-        const available = executionRunsBackends ? resolveExecutionRunLauncherIntents(executionRunsBackends) : [];
-        // While the backends are still being read, offer every ask rather than none; the launcher
-        // itself says which backend can take it.
-        return available.length > 0 ? available : EXECUTION_RUN_LAUNCH_INTENTS;
-    }, [executionRunsBackends]);
+        // A colleague continues with the Session's own Agent; these asks choose one, which only the owner can.
+        if (recipient) return [];
+        // Before the Machine reports its backends, the launcher can still explain what's available.
+        return executionRunsBackends == null
+            ? EXECUTION_RUN_LAUNCH_INTENTS
+            : resolveExecutionRunLauncherIntents(executionRunsBackends);
+    }, [executionRunsBackends, recipient]);
 
     const agentIds = React.useMemo(
         () => resolveExecutionRunAvailableBackends(executionRunsBackends, ''),

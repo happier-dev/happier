@@ -74,7 +74,7 @@ vi.mock('./manifestRuntime', () => ({
 
 describe('useReleaseNotesLauncher', () => {
     beforeEach(() => {
-        process.env.EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_ALLOW = 'app.ui.releaseNotes';
+        process.env.EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_ALLOW = 'app.ui.releaseNotes,app.ui.changelog';
         process.env.EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_DENY = '';
         setLastSeenReleaseId('v0.9.0');
         modalState.lastConfig = null;
@@ -181,6 +181,22 @@ describe('useReleaseNotesLauncher', () => {
         expect(hook.getCurrent().launcher.open()).toBe(false);
         expect(modalState.show).not.toHaveBeenCalled();
 
+        await hook.unmount();
+    });
+
+    it('keeps the story available and omits the history link when changelog is denied', async () => {
+        process.env.EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_DENY = 'app.ui.changelog';
+        const hook = await renderLauncherAndUnread();
+
+        expect(hook.getCurrent().launcher.canOpenWhatsNew).toBe(true);
+        hook.getCurrent().launcher.openWhatsNew();
+        expect(modalState.lastProps?.onDismiss).toBeTypeOf('function');
+        expect.soft(modalState.lastProps?.onViewFullChangelog).toBeUndefined();
+
+        await act(async () => { modalState.lastProps?.onDismiss?.(); });
+        expect(hook.getCurrent().launcher.canOpenWhatsNew).toBe(false);
+        hook.getCurrent().launcher.openWhatsNew();
+        expect(routerMock.spies.push).not.toHaveBeenCalled();
         await hook.unmount();
     });
 

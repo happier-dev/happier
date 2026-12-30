@@ -16,7 +16,7 @@ import { MachineInstallationStoredBindingSchema, selectMachineInstallationBindin
   type MachineInstallationPairingCandidateV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { sealMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
-import type { ManagedHostedPlainEnrollmentRegistrationV1, ManagedRestrictedEnrollmentRegistrationV1, ManagedEnrollmentMachineMetadataV1 } from '@happier-dev/protocol/machines/enrollmentV1';
+import { deriveManagedRestrictedMachineIdV1, type ManagedAccountMachineEnrollmentRegistrationV1, type ManagedHostedPlainEnrollmentRegistrationV1, type ManagedRestrictedEnrollmentRegistrationV1, type ManagedEnrollmentMachineMetadataV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import type { ManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 
 import axios from '@/api/client/credentialAxios';
@@ -61,6 +61,7 @@ function isRestrictedEnrollmentSignIn(token: string, expected: Readonly<{
 export async function verifyHostedPlainBootstrapEnrollment(input: Readonly<{
   registration: ManagedHostedPlainEnrollmentRegistrationV1;
   enrollment: ManagedEnrollmentCorrelationV1;
+  brokerSealed?: boolean;
 }>) {
   const { registration, enrollment } = input;
   const identity = await readOrCreateInstallationIdentity();
@@ -70,17 +71,20 @@ export async function verifyHostedPlainBootstrapEnrollment(input: Readonly<{
   const { homeId } = enrollment;
   const accountId = readAccountIdFromToken(token);
   if (accountId && isRestrictedEnrollmentSignIn(token, { homeId, machineId, installationId, enrollment })) {
+    if (input.brokerSealed && machineId !== deriveManagedRestrictedMachineIdV1({
+      homeId, accountId, managedId: enrollment.managedId, installationId,
+    })) mismatch();
     return { kind: 'restricted-plain' as const, registration, enrollment, identity, expected: { v: 1 as const, homeId, accountId, machineId,
       installationId, installationEd25519Pk, installationXWingPk: await readInstallationXWingPublicKey(identity) } };
   }
-  if (enrollment.controller || 'resource' in enrollment
+  if (input.brokerSealed || enrollment.controller || 'resource' in enrollment
     || readAuthTokenProvenance(decodeJwtPayload(registration.token), { allowLegacyHome: false })?.provenance.kind !== 'terminal') mismatch();
   return { kind: 'hosted-plain' as const, registration };
 }
 
 /** Validate the private registration against the locally held keys before sending the bearer. */
 export async function verifyRestrictedBootstrapEnrollment(input: Readonly<{
-  registration: ManagedRestrictedEnrollmentRegistrationV1;
+  registration: ManagedRestrictedEnrollmentRegistrationV1 | ManagedAccountMachineEnrollmentRegistrationV1;
   enrollment: ManagedEnrollmentCorrelationV1;
 }>) {
   const { registration, enrollment } = input;

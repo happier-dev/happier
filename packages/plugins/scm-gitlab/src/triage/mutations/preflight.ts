@@ -81,7 +81,7 @@ function readRecord(value: unknown): Readonly<Record<string, unknown>> | null {
 export type GitlabMutationSubjectV1<TRow extends GitlabIdentifiedRow> = Readonly<{
   /** The only kind this subject admits; anything else is refused before a read. */
   kindId: GitlabKindId;
-  decode: (body: unknown) => Readonly<{ ok: true; row: TRow }> | Readonly<{ ok: false }>;
+  decode: (body: unknown, route: GitlabDetailRouteInputV1) => Readonly<{ ok: true; row: TRow }> | Readonly<{ ok: false }>;
   /**
    * The fact a caller's pin is compared against — a merge request's head commit,
    * an issue's `updated_at`. `undefined` means this fresh read cannot see it,
@@ -189,7 +189,7 @@ export async function preflightGitlabItemMutation<TRow extends GitlabIdentifiedR
       : projectGitlabSourceFailure(read.failure));
   }
 
-  const decoded = input.subject.decode(read.response.body);
+  const decoded = input.subject.decode(read.response.body, admitted.route);
   if (!decoded.ok) return unavailable(UNDECODABLE_ITEM_FAILURE);
   if (!gitlabMutationResponseMatchesExpectation(
     read.response.body,
@@ -319,7 +319,7 @@ export async function confirmGitlabItemMutation<TRow extends GitlabIdentifiedRow
       failure: projectGitlabSourceFailure(read.failure),
     });
   }
-  const decoded = input.subject.decode(read.response.body);
+  const decoded = input.subject.decode(read.response.body, input.route);
   if (!decoded.ok) {
     return Object.freeze({ ok: false as const, failure: UNDECODABLE_ITEM_FAILURE });
   }

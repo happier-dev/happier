@@ -222,7 +222,7 @@ it.each(['owner answers withdrawal', 'colleague cancels withdrawal', 'owner chec
         });
         void deliveries.catch(() => undefined);
     });
-    const publisher = createActionOperationSnapshotPublisher({ resolveAccountId: async () => accountId, serverBaseUrl: serverUrl,
+    const publisher = createActionOperationSnapshotPublisher({ readAccountId: () => accountId, serverBaseUrl: serverUrl,
         readCredentials: async () => credentials, publishContent: content => emitActionOperationSnapshotV1({
             socket: { emit: (event, packet: ActionOperationRevisionEphemeralV1) => {
                 void triggerSocketHandler(daemon, event, packet);

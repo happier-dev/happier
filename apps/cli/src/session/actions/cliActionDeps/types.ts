@@ -4,7 +4,7 @@ import type { ActionExecuteResult, ActionExecutorContext } from '@happier-dev/pr
 import type { UsageLimitContinuationResult } from '@/daemon/connectedServices/continuation/continueSessionAfterUsageLimitReset';
 import type { RequesterAgentStartPolicyV1 } from '@/daemon/sessionEncryption/requesterAgentStartPolicy';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
-import type { SessionUpdatePostInputV1 } from '@happier-dev/protocol';
+import type { SessionWorkerReportV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import type { createCliProviderActionExecuteV1 } from './createCliProviderActionDeps';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -159,6 +159,7 @@ export type CliReceivingMachineSetupPlan = Readonly<{ machineId: string; plan: N
 export type MachineServiceActionDirectTargetInvocation = Parameters<NonNullable<ActionExecutorDeps['machineServiceAction']>>[0] & Readonly<{
   /** Captured requester read fact; never a serialized Action operand. */
   canReadEnvironments(environmentIds: readonly string[]): Promise<ReadonlySet<string>>;
+  admitEnvironmentWatch?: (environmentIds: readonly string[]) => Promise<ReadonlySet<string>>;
   observeEnvironmentAccessChanges: (listener: Parameters<import('@/deployments/createCliDeploymentActionDeps').CliDeploymentEnvironmentAccessObserve>[2]) => ReturnType<import('@/deployments/createCliDeploymentActionDeps').CliDeploymentEnvironmentAccessObserve>;
   requesterAccountId: string | null;
 }>;
@@ -240,6 +241,8 @@ export type CliActionExactHomeTarget =
 export type CliActionDepsParams = Readonly<{
   /** The terminal's one-line Session list has no resume-status column. */
   includeSessionListResumeStatus?: boolean;
+  /** Workspace fixed by the host at Run admission, never by the report. */
+  admittedRunWorkspace?: Readonly<{ runId: string; directory: string }>;
   token: string;
   /** The installed sign-in behind a call that holds no keys. It seals a held Action for its person, and makes the
    * Session a proven limited API token may start. */
@@ -330,9 +333,9 @@ export type CliActionDepsParams = Readonly<{
   projectDefinitionAction?: ActionExecutorDeps['projectDefinitionAction'];
   /** Account row/policy ports share the family with exact-Machine status and retirement. */
   projectWorkerAccountAction?: ActionExecutorDeps['projectWorkerAction'];
-  stageWorkStateMutation?: (mutation: import('@/api/session/client/transport/mutations/sessionClientDurableMutationTypes').DaemonWorkStateFieldMutation, options?: Readonly<{ signal?: AbortSignal }>) => Promise<void>;
+  stageWorkStateMutation?: (mutation: import('@/api/session/client/transport/mutations/sessionClientDurableMutationTypes').DaemonWorkStateFieldMutation, options?: Readonly<{ signal?: AbortSignal }>) => Promise<import('@/api/session/client/transport/mutations/sessionClientDurableMutationTypes').DaemonWorkStateWriteResult | void>;
   stageSessionStateMutation?: (mutation: import('@/api/session/client/transport/mutations/sessionClientDurableMutationTypes').RegisteredSessionStateFieldMutationV1) => Promise<void>;
-  postSessionUpdate?: (report: SessionUpdatePostInputV1, eventId?: string) => Promise<Readonly<{ persisted: boolean; localId?: string }>>;
+  postSessionUpdate?: (report: SessionWorkerReportV1, eventId?: string) => Promise<Readonly<{ persisted: boolean; localId?: string }>>;
   sessionId: string;
   /** Current authenticated receiver/source socket; no authored destination override. */
   sessionMessageReplyPublisher?: Pick<ApiSessionClient, 'sessionId' | 'mutateSessionMessageReply' | 'publishSessionMessageReply'>;
@@ -340,7 +343,8 @@ export type CliActionDepsParams = Readonly<{
   postAgentDiscussionMessage?: Parameters<typeof createDiscussionActionDeps>[0]['postAgentMessage'];
   postWorkflowDiscussionMessage?: Parameters<typeof createDiscussionActionDeps>[0]['postWorkflowMessage'];
   /** Exact live RPC owner for this bound Session; absent on Account/daemon action hosts. */
-  invokeBoundSessionRpc?: (method: string, input: unknown, signal?: AbortSignal, origin?: SessionActionRpcOriginV1) => Promise<unknown>;
+  invokeBoundSessionRpc?: (method: string, input: unknown, signal?: AbortSignal, origin?: SessionActionRpcOriginV1,
+    authorityCeiling?: 'account_automation') => Promise<unknown>;
   /** One-use transport already resolved by this Goal RPC's admission owner. */
   initialSessionGoalTransport?: Extract<Awaited<ReturnType<typeof resolveSessionTransportContext>>, { ok: true }>;
   rawSession?: Readonly<{
@@ -354,7 +358,10 @@ export type CliActionDepsParams = Readonly<{
   }> | null;
   getCurrentSessionBackendTarget?: (() => PersistedBackendTargetRefV2 | null | undefined) | null;
   getCurrentSessionMetadata?: () => Readonly<Record<string, unknown>> | null;
+  enterCurrentSessionPlan?: (modeId: string) => Promise<unknown>;
   getCurrentSessionProjectKey?: () => string | null | undefined;
+  /** The choices of the current Session's Project, Team and Home, read with its own sign-in. */
+  readCurrentSessionManagedDefaults?: () => Promise<import('@happier-dev/protocol/teams/managedDefaults').ManagedSessionDefaultsContext | undefined>;
   /** Current delivered plan of this runner; absent on a remote Account client. */
   getCurrentSessionSkillItems?: () => readonly SessionSkillReadItemV1[] | null;
   getCurrentAppliedChildSelection?: import('@/agent/runtime/bridges/executionRun/runtime/openInputs').ExecutionRunAppliedParentSelectionReader;
@@ -400,6 +407,8 @@ export type CliActionDepsParams = Readonly<{
       sessionPlacement?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionPlacementSelectionV1;
       /** Effective private preset choice frozen by the accepted Workflow. */
       projectFiles?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionProjectFilesV1;
+      /** The Workflow's admitted quiet choice for this managed helper birth. */
+      quietReport?: NonNullable<NonNullable<ActionExecutorContext['sessionCreationDefaults']>['quietReport']>;
       /** The original startup operation's admitted requester owns attached Automation credentials. */
       workflowRequesterCustody?: CliActionDepsParams['workflowRequesterCustody'];
       /** The original startup owner retains exact launch-retirement evidence. */
@@ -445,7 +454,7 @@ export type CliActionDepsParams = Readonly<{
   /** Existing Account workflow family owner, shared with notification link checks. */
   workflowAction?: ActionExecutorDeps['workflowAction'];
   /** Privately delivered requester credentials retained by the Machine custody owner. */
-  workflowRequesterCustody?: import('@happier-dev/protocol').WorkflowAccountRunActionDeps['workflowRequesterCustody'];
+  workflowRequesterCustody?: import('@/daemon/workflows/requesterCustody').CliWorkflowRequesterCustody;
   /** Exact committed contributed-Action owner supplied by this host constructor. */
   invokeContributedAction?: ActionExecutorDeps['invokeContributedAction'];
   /** Current plugin notification owner from this host's executable registry lease. */

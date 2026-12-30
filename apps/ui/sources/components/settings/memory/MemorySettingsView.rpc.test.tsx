@@ -411,6 +411,22 @@ describe('MemorySettingsView', () => {
         expect(enabledItem.props?.rightElement ?? null).toBeNull();
     });
 
+    it('turns Memory on for the computer when the person switches it on', async () => {
+        let saved = MemorySettingsV1Schema.parse({ v: 1, enabled: false });
+        installMemoryRpc({
+            settingsGet: () => saved,
+            settingsSet: ({ payload }) => saved = MemorySettingsV1Schema.parse(payload),
+        });
+
+        const screen = await renderSettledMemorySettingsView();
+        const enabledSwitch = () => screen.findByProps({ title: 'memorySearchSettings.enabled.title' }).props.rightElement;
+        expect(enabledSwitch().props.value).toBe(false);
+        await act(async () => enabledSwitch().props.onValueChange(true));
+
+        await waitForHomeGovernance(() => expect(saved.enabled).toBe(true));
+        await waitForHomeGovernance(() => expect(enabledSwitch().props.value).toBe(true));
+    });
+
     it('writes backfillPolicy changes via daemon.memory.settings.set', async () => {
         installMemoryRpc({
             settingsGet: () => ({ v: 1, enabled: false, indexMode: 'hints', backfillPolicy: 'new_only' }),

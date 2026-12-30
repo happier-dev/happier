@@ -33,7 +33,7 @@ import { useSetting } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 
 import { SessionHeaderOptionalEntriesFoldedContext, SessionHeaderTitleAccessoryCompactContext, shouldFoldSessionHeaderIconActions } from './sessionHeaderTitleCompact';
-import { SessionHeaderTaskLinks, SessionHeaderTaskLinksProvider, type SessionHeaderTaskSession } from './SessionHeaderTaskLinks';
+import { SessionHeaderTaskLinks, SessionHeaderTaskLinksProvider, useSessionHeaderTaskLinks, type SessionHeaderTaskSession } from './SessionHeaderTaskLinks';
 
 export type SessionPaneHeaderProps = Readonly<{
     title: string;
@@ -131,9 +131,13 @@ const SessionPaneHeaderBand = React.memo(function SessionPaneHeaderBand(props: S
     // The header's fold is judged on its own measured row: the title column's width (the title row spans it),
     // which also says whether the place fits beside its state, and the Task chips' whole width, each committed only when a layout changes it.
     const [columnPx, setColumnPx] = React.useState<number | null>(null);
-    const [taskChipsPx, setTaskChipsPx] = React.useState<number | null>(null);
+    const taskLinks = useSessionHeaderTaskLinks();
+    const taskChipsKey = React.useMemo(() => JSON.stringify(taskLinks.map(({ key, title }) => [key, title])), [taskLinks]);
+    const [taskMeasurement, setTaskMeasurement] = React.useState<Readonly<{ key: string; width: number }> | null>(null);
     const reportColumn = React.useCallback((width: number) => setColumnPx((current) => current === width ? current : width), []);
-    const reportTaskChips = React.useCallback((width: number) => setTaskChipsPx((current) => current === width ? current : width), []);
+    const reportTaskChips = React.useCallback((width: number) => setTaskMeasurement((current) =>
+        current?.key === taskChipsKey && current.width === width ? current : { key: taskChipsKey, width }), [taskChipsKey]);
+    const taskChipsPx = taskMeasurement?.key === taskChipsKey ? taskMeasurement.width : null;
     const tasksFolded = props.taskSession !== undefined && shouldFoldSessionHeaderIconActions({ roomPx: columnPx, needPx: taskChipsPx });
     const actions = React.useMemo(() => props.rightElement ? (
         <SessionHeaderOptionalEntriesFoldedContext.Provider value={tasksFolded}>{props.rightElement}</SessionHeaderOptionalEntriesFoldedContext.Provider>
@@ -353,8 +357,11 @@ function useSessionTitleEditor(target: SessionPaneHeaderProps['rename'] | null, 
     const [draft, setDraftState] = React.useState<string | null>(null);
     const [saving, setSaving] = React.useState(false);
     const [reason, setReason] = React.useState<string | null>(null);
-    const draftRef = React.useRef(draft);
-    draftRef.current = draft;
+    const draftRef = React.useRef<string | null>(null);
+    const setDraft = React.useCallback((value: string | null) => {
+        draftRef.current = value;
+        setDraftState(value);
+    }, []);
     const savingRef = React.useRef(saving);
     savingRef.current = saving;
     const returnFocusRef = React.useRef(false);
@@ -367,16 +374,16 @@ function useSessionTitleEditor(target: SessionPaneHeaderProps['rename'] | null, 
     const begin = React.useCallback(() => {
         if (!target || Platform.OS !== 'web') return;
         setReason(null);
-        setDraftState(title);
-    }, [target, title]);
+        setDraft(title);
+    }, [setDraft, target, title]);
     const cancel = React.useCallback(() => {
         if (draftRef.current !== null) returnFocusRef.current = true;
-        setDraftState(null);
+        setDraft(null);
         setReason(null);
-    }, []);
-    const setDraft = React.useCallback((value: string) => setDraftState(value), []);
+    }, [setDraft]);
     const save = React.useCallback(() => {
-        const next = draftRef.current?.trim();
+        const submittedDraft = draftRef.current;
+        const next = submittedDraft?.trim();
         if (!target || !next || savingRef.current) return;
         if (next === title.trim()) { cancel(); return; }
         const lifetime = captureActiveServerAccountScopeCurrentness();
@@ -385,7 +392,10 @@ function useSessionTitleEditor(target: SessionPaneHeaderProps['rename'] | null, 
         void executeSessionLifecycleAction('session.title.set', target.sessionId, { serverId: target.serverId }, next)
             .then((result) => {
                 if (!lifetime.isCurrent()) return;
-                if (result.success) { returnFocusRef.current = true; setDraftState(null); return; }
+                if (result.success) {
+                    if (draftRef.current === submittedDraft) cancel();
+                    return;
+                }
                 setReason(result.code === 'approval_request_created' ? t('sessionInfo.renameWaitingForApproval')
                     : result.message ?? t('sessionInfo.failedToRenameSession'));
             }, () => { if (lifetime.isCurrent()) setReason(t('sessionInfo.failedToRenameSession')); })

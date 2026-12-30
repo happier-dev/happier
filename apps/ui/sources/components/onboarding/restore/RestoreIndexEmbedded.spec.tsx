@@ -213,7 +213,7 @@ describe('RestoreIndexEmbedded', () => {
         }
     });
 
-    it.each(['happier://terminal?v4=cut-short', 'not a link'])('answers an incomplete terminal link (%s) at its field and keeps the step', async (link) => {
+    it.each(['happier://terminal?v4=cut-short', 'happier://account?example', 'not a link'])('keeps a non-terminal or incomplete link (%s) in the terminal link field', async (link) => {
         lastScanProps = null;
         const screen = await renderScreen(
             <RestoreIndexEmbedded entryIntent="enter_home" initialView="qr" reverseTargetProfileId="home-b" onBack={vi.fn()} />,

@@ -20,6 +20,7 @@ import { MachineGuardGetInputV1Schema, MachineGuardWatchInputV1Schema,
   MachineGuardWarningsWatchInputV1Schema,
   MachineGuardActivityWatchInputV1Schema, type MachineGuardActivityWatchResultV1 } from '@happier-dev/protocol/machines/guard/guardRpcV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { logger } from '@/ui/logger';
 import { bindMachineResourceRpcAdmission, type MachineResourceRpcTarget } from './machineResourceRpcAdmission';
 
 export type DaemonMachineGuardRoutes = Readonly<{
@@ -165,9 +166,14 @@ export function registerDaemonMachineGuardRpcHandlers(rpc: RpcHandlerRegistrar, 
         return { ...failure(restart.reasonCode ?? restart.status), details: restart, ...(failureCause ? { failureCause } : {}) };
       }
     }
-    await options.activity.markUndone({ id: randomUUID(), at: (options.nowMs ?? Date.now)(), ref: entry!.id,
-      attribution: { serverId: admitted.target.serverId, accountId: admitted.requester.accountId,
-        machineId: admitted.target.machineId, installationId: admitted.target.installationId } });
+    try {
+      await options.activity.markUndone({ id: randomUUID(), at: (options.nowMs ?? Date.now)(), ref: entry!.id,
+        attribution: { serverId: admitted.target.serverId, accountId: admitted.requester.accountId,
+          machineId: admitted.target.machineId, installationId: admitted.target.installationId } });
+    } catch (error) {
+      // The restoration already happened; only its Activity entry stays open.
+      logger.warn('[guard] Undo finished, but Activity could not save it', { entryId: entry!.id, error });
+    }
     await admitted.assertCurrent();
     return output.data;
   };

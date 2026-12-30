@@ -84,10 +84,8 @@ export function useWorkspaceFileEditorCommands(input: Readonly<{
         preparePresentationTransfer: () => latest.current.editor.prepareEditorTransition(),
         prepareGuard: async () => {
             const editor = latest.current.editor;
-            await editor.editorHandleRef.current?.flushPendingChange();
-            const value = editor.editorHandleRef.current?.getValue() ?? editor.getEditorText();
-            editor.onEditorChange(value);
-            dirty.current = editor.isEditingFile && value !== editor.editorOriginalText;
+            if (!await editor.flushEditor()) throw new Error('Cannot flush the file editor');
+            dirty.current = editor.readSnapshot().dirty;
         },
         requestDecision: () => promptUnsavedChangesAlert((title, message, buttons) => Modal.alert(title, message, buttons), {
             title: t('common.discardChanges'), message: t('common.unsavedChangesWarning'), discardText: t('common.discardChanges'),

@@ -1,8 +1,10 @@
 import type { ScmComparison, ScmReviewedMarksRecord } from '@happier-dev/protocol/scm';
 import { buildScmChangeKeys, buildScmReviewScopeId } from '@happier-dev/protocol/scm/comparisonOccurrences';
+import type { AccountStorageCurrentnessUnavailableReason } from '@/sync/encryption/accountStorageReadFailure';
 
 export type ScmReviewedMarksState = Readonly<{
   status: 'idle' | 'ready' | 'error' | 'retired'; record: ScmReviewedMarksRecord | null; version: number; errorCode?: string;
+  currentnessReason?: AccountStorageCurrentnessUnavailableReason;
 }>;
 export type ScmReviewedMarksRecordSource = Readonly<{
   getSnapshot: () => ScmReviewedMarksRecord | null;
@@ -34,7 +36,8 @@ export function reconcileScmReviewedMarksState(current: ScmReviewedMarksState, n
     && current.record.reviewedChangeKeys.length === next.record.reviewedChangeKeys.length
     && current.record.reviewedChangeKeys.every((key, index) => key === next.record?.reviewedChangeKeys[index])
     && areViewedFilesEqual(current.record.viewedFiles, next.record.viewedFiles));
-  if (equalRecord && current.status === next.status && current.version === next.version && current.errorCode === next.errorCode) return current;
+  if (equalRecord && current.status === next.status && current.version === next.version && current.errorCode === next.errorCode
+    && current.currentnessReason === next.currentnessReason) return current;
   return equalRecord ? { ...next, record: current.record } : next;
 }
 

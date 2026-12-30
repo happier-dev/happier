@@ -77,7 +77,7 @@ export async function isRestrictedSessionSocketAdmissionCurrent(admission: Restr
     return await inReadSnapshot(async tx => {
         const session = await readRunningRestrictedMachineSessionInTx(tx, admission.scope, admission.sessionId);
         return Boolean(session && await verifyCurrentExternalActionPrincipalInTx(tx, admission.binding, admission.requesterSignInId,
-            { retainedRestrictedSession: true }));
+            { retainedRestrictedSession: 'session' }));
     });
 }
 

@@ -41,6 +41,7 @@ import {
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
 } from '@happier-dev/protocol/actions';
 import { auth } from '@/app/auth/auth';
+import { setManagedServerEnrollmentInTx } from '@/app/plans/accountPlanEntitlement';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -114,6 +115,34 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
                 expect(response.json()).toMatchObject({ machine: { managedMachineRef: enrolledMachineId === null
                     ? null : { homeId: managed.homeId, managedId: managed.id } } });
             }
+        });
+    });
+
+    it('projects Home caretaking only for the owning Account and an explicit detail read', async () => {
+        const { owner, recipient, machine } = await fixture();
+        const lastLookedAt = Date.now();
+        await db.machine.update({ where: { id: machine.id }, data: { active: true, lastActiveAt: new Date(lastLookedAt) } });
+        await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+            actorAccountId: owner.id, machineId: machine.id,
+            principal: { kind: 'account', accountId: recipient.id }, level: 'view',
+        }));
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            const read = async (accountId: string, optIn = true) => {
+                const response = await app.inject({ method: 'GET', url: `/v1/machines/${machine.id}`, headers: {
+                    ...headers(accountId), ...(optIn ? { accept: 'application/json;happier-machine-projection=caretaking-observation-v1' } : {}),
+                } });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json();
+            };
+            expect(await read(owner.id)).not.toHaveProperty('caretakingObservation');
+            expect(await inTx(tx => setManagedServerEnrollmentInTx(tx, owner.id, { machineIds: [machine.id], enabled: true }))).toBeNull();
+            expect(await read(owner.id)).toHaveProperty('caretakingObservation', {
+                watching: true, downSince: null, toldAt: null, lastLookedAt,
+            });
+            expect(await read(recipient.id)).not.toHaveProperty('caretakingObservation');
+            expect(await read(owner.id, false)).not.toHaveProperty('caretakingObservation');
+            expect(await inTx(tx => setManagedServerEnrollmentInTx(tx, owner.id, { machineIds: [machine.id], enabled: false }))).toBeNull();
+            expect(await read(owner.id)).not.toHaveProperty('caretakingObservation');
         });
     });
 

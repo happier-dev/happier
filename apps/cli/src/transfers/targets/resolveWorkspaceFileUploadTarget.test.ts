@@ -74,6 +74,19 @@ describe('resolveWorkspaceFileUploadTarget', () => {
         }
     });
 
+    it('preserves the path refusal for a restricted destination', () => {
+        const workspace = createWorkspace();
+        const externalRoot = createWorkspace();
+
+        expect(resolveWorkspaceFileUploadTarget({
+            workingDirectory: workspace,
+            path: join(externalRoot, 'outside.txt'),
+            sizeBytes: 5,
+            overwrite: false,
+            accessPolicy: { kind: 'restrictedRoots', roots: [workspace] },
+        })).toMatchObject({ success: false, errorCode: 'access_denied' });
+    });
+
     it('allows configured extra write directories outside the workspace root', () => {
         const workspace = createWorkspace();
         const extraRoot = createWorkspace();

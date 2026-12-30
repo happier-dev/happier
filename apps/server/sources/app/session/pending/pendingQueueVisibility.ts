@@ -105,6 +105,15 @@ export function buildVisiblePendingDiscardedWhere(sessionId: string, targetExecu
     };
 }
 
+export function visibleMainPendingMessageWhere(sessionId: string) {
+    return {
+        sessionId,
+        targetExecutionRunId: null,
+        AND: ordinaryPendingMessageWhere(),
+        OR: [{ status: 'queued' as const }, buildVisiblePendingDiscardedWhere(sessionId, null)],
+    };
+}
+
 /** Projects the Pending list's visible statuses for the main publisher's held local IDs. */
 export async function readPendingCustodyDeliveryStatusesInTx(tx: Tx, params: Readonly<{
     sessionId: string;
@@ -113,14 +122,8 @@ export async function readPendingCustodyDeliveryStatusesInTx(tx: Tx, params: Rea
     if (params.localIds.length === 0) return [];
     const rows = await tx.sessionPendingMessage.findMany({
         where: {
-            sessionId: params.sessionId,
-            targetExecutionRunId: null,
+            ...visibleMainPendingMessageWhere(params.sessionId),
             localId: { in: [...new Set(params.localIds)] },
-            AND: ordinaryPendingMessageWhere(),
-            OR: [
-                { status: 'queued' },
-                buildVisiblePendingDiscardedWhere(params.sessionId, null),
-            ],
         },
         select: {
             localId: true, status: true, deliveryState: true, deliveryBlockedReason: true,

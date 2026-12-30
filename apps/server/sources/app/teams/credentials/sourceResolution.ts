@@ -8,6 +8,19 @@ import type { QualifiedConnectedAccountGroupSourceSnapshot } from '@/app/api/rou
 
 type DirectExportSupport = "supported" | "mixed" | "unsupported";
 
+type TeamCredentialSourceAuthentication = Readonly<{
+    /** Authentication is independent of source lifetime and Direct-material currentness. */
+    authenticationFailure?: typeof CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired;
+}>;
+
+export function projectTeamCredentialSourceAuthentication(
+    status: QualifiedConnectedAccountSourceIdentity["status"] | undefined,
+): TeamCredentialSourceAuthentication {
+    return status === "needs_reauth"
+        ? { authenticationFailure: CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired }
+        : {};
+}
+
 export type TeamCredentialResourceSourceCurrentness =
     | Readonly<{
         kind: "provider_connection";
@@ -27,8 +40,6 @@ export type TeamCredentialResourceSourceCurrentness =
 export type TeamCredentialResourceSourceResolution =
     | Readonly<{
         status: "current";
-        /** Authentication is independent of source lifetime and Direct-material currentness. */
-        authenticationFailure?: typeof CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired;
         /** Opaque member attribution only when this source binding itself proves one exact member. */
         usageSourceMemberKey: string | null;
         directExportSupport: DirectExportSupport;
@@ -45,11 +56,21 @@ export type TeamCredentialResourceSourceResolution =
                 connectionSecurityFingerprint: string;
                 credentialSlotId: string;
             }>;
-    }>
+    }> & TeamCredentialSourceAuthentication
     | Readonly<{
         status: "unavailable";
         reason: "invalid_source_binding" | "source_missing" | "source_changed";
     }>;
+
+export function projectTeamCredentialBrokerAccountSource(source: TeamCredentialResourceSourceResolution) {
+    if (source.status !== "current" || source.requestPolicyCurrentness.kind !== "connected_account"
+        || source.requestPolicyCurrentness.identity.secretLocation !== 'broker' || !source.usageSourceMemberKey) return null;
+    return {
+        sourceMemberKey: source.usageSourceMemberKey,
+        sourceVersion: source.requestPolicyCurrentness.identity.credentialRevision,
+        credentialIncarnation: source.requestPolicyCurrentness.identity.incarnation,
+    };
+}
 
 type TeamCredentialSourceBinding = ReturnType<
     typeof TeamCredentialSourceBindingV1Schema.parse
@@ -97,7 +118,7 @@ export function projectConnectedAccountSourceResolution(
     const directExport = readConnectedAccountSourceDirectExport(source, current);
     return {
         status: "current",
-        ...(current.status === "needs_reauth" ? { authenticationFailure: CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired } : {}),
+        ...projectTeamCredentialSourceAuthentication(current.status),
         directExportSupport: directExport === null || directExport.directExportContract === null
             || directExport.contributionContractVersion === null
             ? "unsupported"
@@ -113,7 +134,8 @@ export function projectConnectedAccountSourceResolution(
 }
 
 type PoolSourceMember = QualifiedConnectedAccountGroupSourceSnapshot["members"][number];
-type DirectPoolSourceMember = Extract<PoolSourceMember, { account: unknown }> & Readonly<{ credentialRevision: string }>;
+type ConnectedPoolAccountSourceMember = Extract<PoolSourceMember, { account: unknown }>;
+type DirectPoolSourceMember = ConnectedPoolAccountSourceMember & Readonly<{ credentialRevision: string }>;
 
 export function filterTeamCredentialDirectPoolMembers(members: readonly PoolSourceMember[]): DirectPoolSourceMember[] {
     return members.filter((member): member is DirectPoolSourceMember => (
@@ -141,11 +163,11 @@ export function projectConnectedPoolSourceResolution(
     const directExportSupport: DirectExportSupport = supported === 0
         ? "unsupported"
         : supported === enabled.length ? "supported" : "mixed";
+    const active = enabled.find((member): member is ConnectedPoolAccountSourceMember =>
+        "account" in member && member.account.accountId === current.activeConnectedAccountId);
     return {
         status: "current",
-        ...(current.members.some(member => member.enabled && "account" in member
-            && member.account.accountId === current.activeConnectedAccountId && member.status === "needs_reauth")
-            ? { authenticationFailure: CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired } : {}),
+        ...projectTeamCredentialSourceAuthentication(active?.status),
         directExportSupport,
         ...(exporting.length > 0 && exporting.every(member => member.directExportFailure !== undefined)
             ? { directExportFailure: exporting[0]!.directExportFailure } : {}),

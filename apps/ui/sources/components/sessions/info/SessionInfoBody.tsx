@@ -4,6 +4,7 @@ import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { HappierPageSectionContext, type HappierPageSection } from '@happier-dev/plugin-ui/presentation';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { findCurrentSessionModel } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -11,6 +12,7 @@ import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { Item } from '@/components/ui/lists/Item';
+import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SidePaneInspectorSections } from '@/components/ui/lists/SidePaneInspectorSections';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -95,11 +97,10 @@ import { createSessionActionTarget } from '@/components/sessions/actions/session
 import { useSessionStopComputer } from '@/components/sessions/actions/useSessionStopComputer';
 import { useAccountSessionFollowEditorHost } from '@/components/sessions/follow/useAccountSessionFollowEditorHost';
 import {
-  SessionHabitsSection,
   SessionSetupSections,
 } from '@/components/sessions/work/SessionSetupSections';
-import { useSessionFollowDefaultPreferences } from '@/components/sessions/follow/useSessionFollowDefaultPreferences';
-import { readSessionFollowHeaderPreset, sessionFollowPresetLabel } from '@/components/sessions/follow/sessionFollowHeaderPreset';
+import { useSessionFollowDisplayPreset } from '@/components/sessions/follow/useSessionFollowDisplayPreset';
+import { sessionFollowPresetLabel } from '@/components/sessions/follow/sessionFollowHeaderPreset';
 import { executeSessionAction, executeSessionLifecycleAction } from '@/components/sessions/actions/sessionActionExecution';
 import {
   SESSION_ACTION_ARCHIVE_ID,
@@ -157,6 +158,7 @@ import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentat
 import { readSessionModelsState } from '@/sync/domains/sessionControl/readSessionControlMetadata';
 
 import { SessionInfoAboutSection } from './SessionInfoAboutSection';
+import { SessionInfoStartedWithSection } from './SessionInfoStartedWithSection';
 import { SessionInfoDeveloperSection } from './SessionInfoDeveloperSection';
 import {
   SessionInfoIdentity,
@@ -632,13 +634,15 @@ function SessionInfoContent({
     attentionStanding.policy,
     sessionSettingsKey,
   );
+  const followRowTestId = 'session-info-follow';
   const followEditor = useAccountSessionFollowEditorHost({
     serverId: sessionServerId,
     sessionId: session.id,
+    triggerTestId: followRowTestId,
   });
   // Follow opens the one shared editor (header chip, menu and People use the same host) through the
   // Session Action, so an Agent and this row reach it the same way.
-  const followPreset = readSessionFollowHeaderPreset(session, useSessionFollowDefaultPreferences(sessionServerId));
+  const followPreset = useSessionFollowDisplayPreset(sessionServerId, session.id, session);
   const followLevelLabel =
     followPreset && followPreset !== 'none' ? sessionFollowPresetLabel(followPreset) : null;
   const handleOpenFollow = async () => {
@@ -1211,15 +1215,17 @@ function SessionInfoContent({
         />
       ) : null}
 
-      {/* Setup: how the agent works here. Habits: what starts from it and what writes into it. */}
+      {/* Setup: how the agent works here, closing on what starts from it and what writes into it. */}
       {!contentUnavailable ? (
-        <SessionSetupSections session={session} serverId={sessionServerId} />
+        <SessionSetupSections session={session} serverId={sessionServerId}
+          onOpenAutomations={showAutomations ? openAllAutomations : undefined} />
       ) : null}
-      {!contentUnavailable && showAutomations ? (
-        <SessionHabitsSection sessionId={session.id} serverId={sessionServerId} onOpenEditor={openAllAutomations} />
+      {/* Started with: what it began with. */}
+      {!contentUnavailable ? (
+        <SessionInfoStartedWithSection metadata={metadata} serverId={sessionServerId} agentId={agentId} agentTitle={aiProviderTitle} />
       ) : null}
 
-      {/* Organize: where this session shows up in your lists, and what reaches you about it. */}
+      {/* Organize: where this session shows up in your lists. */}
       {!contentUnavailable ? (
         <ItemGroup title={t('sessionPages.info.organizeTitle')}>
           {showFolder && moveToFolderInfoItemProps ? (
@@ -1277,19 +1283,6 @@ function SessionInfoContent({
                 />
               }
             />
-          ) : null}
-          {followEditor.enabled ? (
-            <View ref={followEditor.anchorRef} collapsable={false}>
-              <Item
-                testID="session-info-follow"
-                title={t('sessionPages.info.follow')}
-                icon={<Icon name="bell" />}
-                pressableRef={followEditor.triggerRef}
-                detail={followLevelLabel ?? undefined}
-                onPress={openFollow}
-              />
-              {followEditor.editor}
-            </View>
           ) : null}
           {attentionStandingActionId ? (
             <Item
@@ -1378,7 +1371,7 @@ function SessionInfoContent({
       ) : null}
 
       {!contentUnavailable &&
-      (collaborationAdmitted || sessionActionTarget.isOwnedByCurrentUser) ? (
+      (collaborationAdmitted || followEditor.enabled || sessionActionTarget.isOwnedByCurrentUser) ? (
         <ItemGroup title={t('sessionPages.info.peopleTitle')}>
           {collaborationAdmitted ? (
             <Item
@@ -1395,6 +1388,19 @@ function SessionInfoContent({
               title={t('sessionPages.info.sharing')}
               onPress={() => openSessionSharing()}
             />
+          ) : null}
+          {followEditor.enabled ? (
+            <View ref={followEditor.anchorRef} collapsable={false}>
+              <Item
+                testID={followRowTestId}
+                title={t('sessionPages.info.follow')}
+                icon={<Icon name="bell" />}
+                pressableRef={followEditor.triggerRef}
+                detail={followLevelLabel ?? undefined}
+                onPress={openFollow}
+              />
+              {followEditor.editor}
+            </View>
           ) : null}
           {sessionActionTarget.isOwnedByCurrentUser ? (
             <Item
@@ -1419,26 +1425,30 @@ function SessionInfoContent({
       {/* A plugin section is a section of this inspector: its loading, empty and error states are one line. */}
       {sessionInfoSections.map(({ section, policy }) => (
         <ItemGroup key={section.id} surface="none">
-          <SurfaceStateSizeProvider size="line">
-            <PluginInlineSurfaceHost
-              placement={section.placement}
-              inlineMount={{
-                role: 'sessionInfoSection',
-                presentation: 'content',
-              }}
-              sessionId={session.id}
-              machineId={pluginRuntime.machineId}
-              serverId={pluginRuntime.serverId}
-              pluginUiProjection={pluginRuntime.pluginUiProjection}
-              platform={pluginRuntime.platform}
-              projectionInteractionEnabled={
-                pluginRuntime.phase === 'current' &&
-                pluginRuntime.interactionEnabled === true &&
-                policy.enabled
-              }
-              policyContext={pluginPolicyContext}
-            />
-          </SurfaceStateSizeProvider>
+          <BareSectionContent>
+            <HappierPageSectionContext.Provider value={PLUGIN_ROWS_ON_SECTION_EDGE}>
+              <SurfaceStateSizeProvider size="line">
+                <PluginInlineSurfaceHost
+                  placement={section.placement}
+                  inlineMount={{
+                    role: 'sessionInfoSection',
+                    presentation: 'content',
+                  }}
+                  sessionId={session.id}
+                  machineId={pluginRuntime.machineId}
+                  serverId={pluginRuntime.serverId}
+                  pluginUiProjection={pluginRuntime.pluginUiProjection}
+                  platform={pluginRuntime.platform}
+                  projectionInteractionEnabled={
+                    pluginRuntime.phase === 'current' &&
+                    pluginRuntime.interactionEnabled === true &&
+                    policy.enabled
+                  }
+                  policyContext={pluginPolicyContext}
+                />
+              </SurfaceStateSizeProvider>
+            </HappierPageSectionContext.Provider>
+          </BareSectionContent>
         </ItemGroup>
       ))}
 
@@ -1550,6 +1560,9 @@ function SessionInfoContent({
     </SessionInfoSectionSummaryProvider>
   );
 }
+
+/** A plugin's rows stand on the section's own edge, like the App's rows around them. */
+const PLUGIN_ROWS_ON_SECTION_EDGE: HappierPageSection = { rowDividerColor: 'transparent', rowInsetPx: 0 };
 
 const stylesheet = StyleSheet.create((theme) => ({
   content: {

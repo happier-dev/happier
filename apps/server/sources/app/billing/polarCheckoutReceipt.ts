@@ -86,6 +86,14 @@ export function isPolarOrderOfCustomer(proof: PolarCustomerProof, order: PolarCu
     return order.customer?.external_id === proof.externalCustomerId;
 }
 
+/** A paid plan checkout can settle after its subscription has ended. */
+export function hasCompletedPolarCheckoutSubscription(
+    order: Pick<PolarOrder, "subscription_id">, subscriptions: readonly Readonly<{ id: string; status: string }>[],
+): boolean {
+    const bought = subscriptions.find(({ id }) => id === order.subscription_id);
+    return bought !== undefined && bought.status !== "incomplete";
+}
+
 export function findAccountPolarCheckoutOrder(checkout: PaidPolarCheckout, accountId: string, orders: readonly PolarOrder[]) {
     // The checkout order must be paid by the checkout's own customer, so its proof is the signed checkout alone.
     const proof = provePolarCustomer(accountId, { checkout });

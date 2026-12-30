@@ -1,0 +1,144 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
+import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
+import type { SessionPendingRequest } from '@happier-dev/session-core/pending';
+
+import { createAppSessionTranscriptActions } from '@/components/sessions/transcript/source/appSessionTranscriptActions';
+import { normalizeAskUserQuestionInput, type Question } from '@/components/tools/renderers/workflow/askUserQuestionContent';
+import { areAllQuestionsAnswered, buildQuestionFormAnswers, describeQuestionDraft, editFreeformAnswer, toggleQuestionOption } from '@/components/tools/renderers/workflow/questionAnswers';
+import { sendQuestionAnswer, sessionQuestionAnswerKey } from '@/components/tools/renderers/workflow/sendQuestionAnswer';
+import { useQuestionForm, type QuestionFormRequest } from '@/components/tools/renderers/workflow/useQuestionForm';
+import { clearPermissionAnswerUnconfirmed } from '@/components/tools/shell/permissions/permissionActionFailure';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import type { SessionQuestionHandoverRoute } from '@/hooks/session/sessionRouteServerScope';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { readPublishedQuestionForAnswer, readPublishedQuestionOccurrences, subscribePublishedQuestionOccurrences } from '@/sync/domains/session/pending/publishedQuestionOccurrences';
+import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
+import type { DiscussionRepository } from '@/sync/ops/discussions/discussionRepository';
+import { sync } from '@/sync/sync';
+import { t } from '@/text';
+
+import { AskedQuestionCard } from './AskedQuestionCard';
+import { AskedFoot } from './AskedFoot';
+import { readAskedAnswerEntry, sendAskedAnswer, sendGivenAnswer, subscribeToAskedAnswers, type AskedQuestionRef } from './askedAnswers';
+import type { AskedRequest } from './askedRequest';
+
+/** The question itself, given to this person: it is answered in its Session, and the answer counts. */
+export function GivenRequestForm(props: React.PropsWithChildren<Readonly<{
+    target: Omit<AskedQuestionRef, 'index'>;
+    request: AskedRequest;
+    route: SessionQuestionHandoverRoute;
+    name: string;
+    lifetime: ServerAccountScopeLifetime | null;
+    repository: DiscussionRepository | null;
+}>>) {
+    const { request, route, name, lifetime, repository } = props;
+    const { serverId, accountId, discussionId, messageId } = props.target;
+    const ref = React.useMemo<AskedQuestionRef>(() => ({ serverId, accountId, discussionId, messageId, index: 0 }), [serverId, accountId, discussionId, messageId]);
+    const readEntry = React.useCallback(() => readAskedAnswerEntry(ref), [ref]);
+    const entry = React.useSyncExternalStore(subscribeToAskedAnswers, readEntry, readEntry);
+    const phase = entry?.phase ?? 'writing';
+
+    const waiting = useGivenQuestion(lifetime, route);
+    const questions = React.useMemo<readonly Question[]>(() => waiting.question ? normalizeAskUserQuestionInput(waiting.question.arguments)?.questions ?? [] : [], [waiting.question]);
+    const formRequest = React.useMemo<QuestionFormRequest>(() => ({ id: route.requestId, ...(route.turnId ? { turnId: route.turnId } : {}),
+        createdAt: route.requestCreatedAt, handoverLocalId: route.handoverLocalId }), [route]);
+    const open = questions.length > 0;
+    const { state, update, isEditor } = useQuestionForm(lifetime?.scope ?? null, route.sessionId, formRequest, open, 'surface');
+    // A question that this device can read and no longer finds waiting was answered or taken back.
+    const gone = phase === 'gone' || (waiting.known && !waiting.question && phase !== 'sent' && phase !== 'sending');
+    const closed = !open || gone || phase === 'sending' || phase === 'unsure' || phase === 'sent';
+    const ready = open && !gone && areAllQuestionsAnswered(questions, state);
+
+    const send = () => {
+        if (!lifetime?.isCurrent() || !repository || !isEditor()) return;
+        const requestKey = sessionQuestionAnswerKey({ serverId, sessionId: route.sessionId }, accountId, formRequest);
+        clearPermissionAnswerUnconfirmed(requestKey);
+        void sendGivenAnswer({ ref, request, to: name, repository, words: describeQuestionDraft(questions, state).words, answer: async () => {
+            let refusal: unknown = null;
+            const result = await sendQuestionAnswer({
+                answer: createAppSessionTranscriptActions(route.sessionId, serverId, { expectedAccountId: accountId }).answerUserAction,
+                request: formRequest, payload: buildQuestionFormAnswers(questions, state), requestKey,
+                onAccepted: () => update(current => ({ ...current, outcome: 'answered' })),
+                reportFailure: error => { refusal = error; },
+            });
+            return readActionErrorCodeV1(refusal) === 'question_handover_taken_back' ? 'replaced' : result;
+        } });
+    };
+    const submit = () => {
+        if (!ready || closed) return false;
+        send();
+        return true;
+    };
+    const cannotSay = () => {
+        // It is said to who asked; the question stays where it is.
+        if (repository) void sendAskedAnswer({ ref, request: { ...request, questions: request.questions.slice(0, 1) }, to: name, repository, cannotSay: t('askSomebody.you.cannotSayWords') });
+    };
+    const putAway = () => {
+        const thread = repository?.getSnapshot();
+        const seq = thread?.attention.discussions.find(row => row.discussion.id === discussionId)?.occurrences.find(({ message }) => message.id === messageId)?.message.seq
+            ?? thread?.threads[discussionId]?.messages.find(message => message.id === messageId)?.seq;
+        if (repository && seq !== undefined) void repository.setReadState(discussionId, seq, undefined, 'explicit').catch(() => {});
+    };
+    const testID = `asked-request.${messageId}`;
+    // Its words stand as they were sent until the question itself is here, so nothing moves when it can be answered.
+    const shown = open ? questions : request.questions.map(({ question, description, options }) => ({ question, description, options, multiSelect: false, freeform: undefined, allowNote: false, isSecret: false }));
+    return <>
+        {shown.map((question, index) => {
+            const chosen = state.selections.get(index) ?? NOTHING;
+            const notes = chosen.size > 0 && question.allowNote;
+            const takesWords = !open || question.options.length === 0 || Boolean(question.freeform) || question.allowNote;
+            return <AskedQuestionCard key={index} testID={`${testID}.${index}`} messageId={messageId} index={index} from={request.sources[0]?.title}
+                question={question.question} description={question.description} choices={question.options.map(({ label, description }) => ({ label, description: description ?? '' }))}
+                multiSelect={question.multiSelect} selected={chosen} closed={closed} onSubmit={submit}
+                onToggle={option => update(current => toggleQuestionOption(current, index, option, question.multiSelect))}
+                words={takesWords ? {
+                    value: (notes ? state.notes : state.freeformAnswers).get(index) ?? '', label: t(question.options.length > 0 ? 'askSomebody.you.more' : 'askSomebody.you.answer'),
+                    placeholder: t(question.options.length === 0 ? 'askSomebody.you.answer' : notes ? 'askSomebody.you.why' : 'askSomebody.you.orWrite'),
+                    onChange: text => update(current => notes ? { ...current, notes: new Map(current.notes).set(index, text) } : editFreeformAnswer(current, questions[index]!, index, text)),
+                } : undefined}>
+                {index === shown.length - 1 ? <>
+                    {props.children}
+                    <AskedFoot testID={`${testID}.0`} leads phase={gone ? 'gone' : phase}
+                        trouble={gone ? t('askSomebody.you.settled')
+                            : phase === 'unsure' ? t('askSomebody.help.notConfirmed', { name }) : phase === 'failed' ? entry?.failure ?? null
+                                : waiting.unavailable ? t('askSomebody.you.openToAnswer') : null}
+                        sendTitle={t('askSomebody.you.sendAnswer')} canSend={ready && repository !== null} canSay={!gone && repository !== null}
+                        onCannotSay={cannotSay} onSend={send} />
+                    {gone ? <View style={styles.putAway}><RoundButton testID={`${testID}.put-away`} size="normal" display="secondary" title={t('common.ok')} onPress={putAway} /></View> : null}
+                </> : null}
+            </AskedQuestionCard>;
+        })}
+    </>;
+}
+
+const styles = StyleSheet.create(() => ({ putAway: { alignSelf: 'flex-end' } }));
+const NOTHING: ReadonlySet<number> = new Set();
+
+type Given = Readonly<{ question: SessionPendingRequest | null; /** This device can read what waits in that Session. */ known: boolean }>;
+const NOT_YET: Given = { question: null, known: false };
+
+/** The waiting question as its Session shows it to this person. Opening the Session's content is what makes it answerable here. */
+function useGivenQuestion(lifetime: ServerAccountScopeLifetime | null, route: SessionQuestionHandoverRoute): Given & Readonly<{ unavailable: boolean }> {
+    const { sessionId, requestId, turnId, requestCreatedAt } = route;
+    const serverId = lifetime?.scope.serverId;
+    const [settled, setSettled] = React.useState(false);
+    const [given, setGiven] = React.useState<Given>(NOT_YET);
+    useSessionContentDemand(React.useMemo(() => serverId ? [{ sessionId, serverId }] : [], [serverId, sessionId]),
+        { tag: 'askSomebody.given', hydrate: 'unsettled', onSettled: React.useCallback(() => setSettled(true), []) });
+    React.useEffect(() => {
+        if (serverId) sync.onSessionOpenRequested(sessionId, serverId);
+    }, [serverId, sessionId]);
+    React.useEffect(() => {
+        if (!lifetime) return;
+        const read = () => {
+            const question = readPublishedQuestionForAnswer(lifetime, sessionId, { requestId, turnId, requestCreatedAt }) ?? null;
+            const known = question !== null || readPublishedQuestionOccurrences(lifetime.scope, sessionId) !== null;
+            setGiven(current => current.known === known && current.question?.id === question?.id && current.question?.arguments === question?.arguments ? current : { question, known });
+        };
+        read();
+        return subscribePublishedQuestionOccurrences(lifetime.scope, sessionId, read);
+    }, [lifetime, requestCreatedAt, requestId, sessionId, turnId]);
+    return { ...given, unavailable: settled && !given.known };
+}

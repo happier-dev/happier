@@ -22,7 +22,11 @@ type Input = Readonly<{
 
 /** Current credential transport. Scalar ids here describe a host-native consumer,
  * never a reason to select the legacy HTTP credential reader. */
-export async function resolveQualifiedConnectedServiceCredentialSource(input: Input): Promise<(ConnectedServiceCredentialSourceResolution & Readonly<{ revisionSemantics: 'revisioned'; credentialRevision: ConnectedServiceCredentialRevisionV1 }>) | null> {
+export async function resolveQualifiedConnectedServiceCredentialSource(input: Input): Promise<(ConnectedServiceCredentialSourceResolution & Readonly<{
+  revisionSemantics: 'revisioned';
+  credentialRevision: ConnectedServiceCredentialRevisionV1;
+  lastRefreshSuccessAt?: number;
+}>) | null> {
   const service = resolveFirstPartyQualifiedConnectedAccountServiceForLegacyServiceId(input.binding.serviceId);
   if (!service) throw new ConnectedServiceCredentialResolutionError(input.binding, 'unknown');
   const material = await readQualifiedConnectedAccountCredentialMaterial({
@@ -69,5 +73,8 @@ export async function resolveQualifiedConnectedServiceCredentialSource(input: In
       raw: { happierQualifiedConnectedAccountCredentialV1: { v: 1, ref: snapshot.ref, authenticationModeId: snapshot.authenticationModeId, payload: credential } },
     },
   });
-  return { record, providerOrganizationId: readQualifiedConnectedAccountCredentialIdentity(material).providerOrganizationId, storageMode: material.storageMode, revisionSemantics: 'revisioned', credentialRevision: snapshot.credentialRevision };
+  const lastRefreshSuccessAt = snapshot.health?.lastRefreshSuccessAt;
+  return { record, providerOrganizationId: readQualifiedConnectedAccountCredentialIdentity(material).providerOrganizationId,
+    storageMode: material.storageMode, revisionSemantics: 'revisioned', credentialRevision: snapshot.credentialRevision,
+    ...(lastRefreshSuccessAt !== undefined ? { lastRefreshSuccessAt } : {}) };
 }

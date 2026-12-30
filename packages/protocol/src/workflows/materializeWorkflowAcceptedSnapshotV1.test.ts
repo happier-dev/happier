@@ -8,7 +8,8 @@ import { deriveAutomationOccurrenceKeyV1 } from '../automations/automationOccurr
 import type { ActionCaller, ActionExecutorContext } from '../actions/executor/types.js';
 import { resolveActionCurrentSessionScopeFailure } from '../actions/executor/sessionListAccess.js';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1, readCompleteActionSpecV1 } from '../actions/actionCatalog.js';
-import { ActionIdSchema } from '../actions/actionIds.js';
+import { ActionIdSchema, WORKFLOW_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { describeApprovalActionFields } from '../actions/actionApprovalPresentation.js';
 import { databaseActionLocalIdV1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '../actions/actionIdsDatabaseV1.js';
 import { getActionSpec, listActionSpecsForSurface } from '../actions/actionSpecs.js';
 import { MACHINE_VITALS_GET_ACTION_ID_V1, MACHINE_VITALS_HISTORY_GET_ACTION_ID_V1 } from '../actions/specs/machineVitalsActionIdsV1.js';
@@ -27,7 +28,7 @@ import { PLAN_WITH_A_PANEL_WORKFLOW_V1 } from './builtins/planWithAPanel.js';
 import { REPOSITORY_REVIEW_WORKFLOW_V1 } from './builtins/repositoryReview.js';
 import { buildReviewStepsWorkflowV1, REVIEW_AND_CONVERGE_WORKFLOW_V1 } from './builtins/reviewAndConverge.js';
 import { bindWorkflowLeafInputsV1, materializeWorkflowAcceptedSnapshotV1, materializeWorkflowDefinitionAuthorityV1, readWorkflowAcceptedAgentStartLeavesV1, readWorkflowRunLeafStartRequestV1, type MaterializeWorkflowAcceptedSnapshotV1Input } from './materializeWorkflowAcceptedSnapshotV1.js';
-import { readWorkflowRunSignInNeedsV1 } from './workflowRunLaunchProfilesV1.js';
+import { projectWorkflowRunOriginSelectionV1, readWorkflowRunSignInNeedsV1 } from './workflowRunLaunchProfilesV1.js';
 import { WorkflowDefinitionV1Schema } from './workflowV1.js';
 import { WorkflowAcceptedSnapshotV1Schema } from './workflowDefinitionV1.js';
 import { validateWorkflowDefinition } from './workflowValidationV1.js';
@@ -82,6 +83,60 @@ async function finiteContract(actionId: 'projects.script.run' | 'projects.comput
 function materialize(overrides: Partial<MaterializeWorkflowAcceptedSnapshotV1Input> = {}) {
   return materializeWorkflowAcceptedSnapshotV1({ definition, context, admission: { kind: 'user' }, effects: { resolveTargetAvailability: available }, ...overrides });
 }
+
+it('pins the exact shell text from a direct Run and refuses supplied commands without direct authority', async () => {
+  const actionId = 'machines.command.run';
+  const measure = './bench --suite "price page"';
+  const commandDefinition = { version: 1, inputs: [{ name: 'measure', valueType: 'string', required: true }],
+    blocks: [{ kind: 'action', id: 'shell', actionId, input: { command: { kind: 'input', name: 'measure' } } }] };
+  const admittedContext = { ...context, inputs: { measure } };
+  const approval = describeApprovalActionFields({
+    actionId: WORKFLOW_RUN_START_ACTION_ID_V1,
+    actionArgs: {
+      runId: '344a1e73-9fd5-46a9-8287-daee97bad1d2',
+      source: { kind: 'inline', definition: commandDefinition },
+      inputs: admittedContext.inputs,
+    },
+  });
+  const inputSummary = approval.rows.find(field => field.path === 'inputs');
+  expect(JSON.parse(inputSummary?.value ?? 'null')).toEqual({ measure });
+  const effects = { resolveTargetAvailability: available,
+    readActionContract: async () => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(actionId))) };
+  const accepted = await materialize({ definition: commandDefinition, context: admittedContext, effects });
+  expect(accepted).toMatchObject({ ok: true, snapshot: { inputs: { measure },
+    materializedLeaves: [{ blockId: 'shell', actionInput: { command: measure } }] } });
+  if (!accepted.ok) throw new Error('Expected the direct command to be admitted');
+  const replay = { snapshot: accepted.snapshot };
+  await expect(materialize({ definition: commandDefinition, context: admittedContext, effects, replay }))
+    .resolves.toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ actionInput: { command: measure } }] } });
+  await expect(materialize({ definition: commandDefinition, context: { ...context, inputs: { measure: './different' } }, effects, replay }))
+    .resolves.toMatchObject({ ok: false, error: { code: 'invalid_input', blockId: 'shell' } });
+  await expect(materialize({ definition: commandDefinition, context: admittedContext, effects,
+    testStepPath: { blockId: 'shell', scope: [] } }))
+    .resolves.toMatchObject({ ok: false, error: { code: 'invalid_input', blockId: 'shell' } });
+  for (const actionCaller of [
+    { kind: 'plugin', pluginId: 'channels', originSurface: 'background' },
+    { kind: 'plugin', pluginId: 'board', originSurface: 'ui' },
+  ] as const) {
+    await expect(materialize({ definition: commandDefinition, context: { ...admittedContext, actionCaller }, effects }))
+      .resolves.toMatchObject({ ok: false, error: { code: 'invalid_input', blockId: 'shell' } });
+  }
+  await expect(materialize({ definition: commandDefinition, context: { ...context, inputs: { measure: 'invalid\0command' } }, effects }))
+    .resolves.toMatchObject({ ok: false, error: { code: 'invalid_input', blockId: 'shell' } });
+  const admitLeaf = async () => { throw new Error('command input must be refused first'); };
+  await expect(materialize({ definition: commandDefinition, context: admittedContext, effects,
+    admission: { kind: 'trigger', workDepth: 0, admitLeaf } }))
+    .resolves.toMatchObject({ ok: false, error: { code: 'invalid_input', blockId: 'shell' } });
+  await expect(materialize({ definition: commandDefinition, effects,
+    context: { ...admittedContext, actionCaller: { kind: 'session', sessionId: 'origin', starterDepth: 1, turnDepth: 1 } },
+    admission: { kind: 'agent', admitLeaf } }))
+    .resolves.toMatchObject({ ok: false, error: { code: 'invalid_input', blockId: 'shell' } });
+  const parent = { version: 1, blocks: [{ kind: 'workflow', id: 'child', workflowRef: 'builtin:child',
+    input: { measure: { kind: 'literal', value: measure } } }] };
+  await expect(materialize({ definition: parent,
+    effects: { ...effects, readWorkflowDefinition: async () => ({ definition: commandDefinition }) } }))
+    .resolves.toMatchObject({ ok: false, error: { code: 'invalid_input', blockId: 'shell' } });
+});
 
 it('names only Target when Run SQL is given a malformed saved connection', async () => {
   const actionId = DATABASE_STATEMENT_RUN_ACTION_ID_V1;
@@ -671,7 +726,7 @@ describe('materializeWorkflowAcceptedSnapshotV1', () => {
         },
       };
       const origin = { kind: 'direct' as const, originSessionId: 'origin' };
-      const child = buildReviewStepsWorkflowV1({ sessionId: 'origin', reviewers, steps, cwd: '/project',
+      const child = buildReviewStepsWorkflowV1({ sessionId: 'origin', reviewers, steps, engines: {}, cwd: '/project',
         scope: 'changes', instructions: focus, then }, { reviewId: '7d20a27c-8adb-49e6-a7a8-3d44bebee2d8', roundOrdinal: 1 });
       await expect(materialize({ definition: child.definition, effects,
         context: { ...context, origin, inputs: child.inputs },
@@ -735,6 +790,23 @@ describe('materializeWorkflowAcceptedSnapshotV1', () => {
       }) },
     });
     expect(accepted).toMatchObject({ ok: true, snapshot: { targetSessionIds: ['origin', 'destination'] } });
+  });
+
+  it('keeps the approved memory choice through a scheduled start, storage and Run again', async () => {
+    const selection = (memoryEnabled: boolean) => projectWorkflowRunOriginSelectionV1({
+      agentTargetKey: 'agent:happier.agent.codex/codex', roleIds: [], memoryEnabled,
+    });
+    const first = await materialize({ context: { ...context, source: { kind: 'automation', automationId: 'automation' } },
+      admission: { kind: 'trigger', workDepth: 0, admitLeaf: async (leaf, facts) => admitAgentStartV1(
+        DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, { kind: 'workflow_run_leaf', leaf }, { ...policyContext,
+          caller: { kind: 'originless', runId: 'run', runDepth: 0 }, callerPermissionCeiling: facts.permissionCeiling }) },
+      roleSelection: selection(false) });
+    if (!first.ok) throw new Error(first.error.code);
+    const snapshot = WorkflowAcceptedSnapshotV1Schema.parse(JSON.parse(JSON.stringify(first.snapshot)));
+    expect(snapshot.materializedLeaves[0]?.selection.memoryEnabled).toBe(false);
+    expect(await materialize({ replay: { snapshot }, roleSelection: selection(true) })).toMatchObject({
+      ok: true, snapshot: { materializedLeaves: [{ selection: { memoryEnabled: false } }] },
+    });
   });
 
   it('replays frozen roles, children, placement and targets rather than today\'s graph', async () => {
@@ -1147,7 +1219,7 @@ describe('materializeWorkflowAcceptedSnapshotV1', () => {
   });
 
   it('requires an explicit side-effect opt-in to admit a Code retry', async () => {
-    const block = { kind: 'code', id: 'check', code: 'return true;', output: { kind: 'json', schema: { type: 'boolean' } } };
+    const block = { kind: 'code', id: 'check', code: 'return { passed: true };', output: { kind: 'json', schema: { type: 'object' } } };
     await expect(materialize({ definition: { version: 1, blocks: [{ ...block, retry: { maxAttempts: 2 } }] } }))
       .resolves.toMatchObject({ ok: false, error: { code: 'invalid_input', blockId: 'check' } });
     await expect(materialize({ definition: { version: 1, blocks: [

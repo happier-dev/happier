@@ -7,14 +7,11 @@ import {
   type DropdownMenuItem,
 } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon } from '@/components/ui/icons/Icon';
-import { buildSessionReminderMenuItem } from '@/components/sessions/shell/row/actionMenu/buildSessionRowActionMenuItems';
-import { handleSessionReminderMenuSelection, isSessionReminderMenuItemId } from '@/components/sessions/shell/row/actionMenu/handleSessionReminderMenuSelection';
-import { useSettingsSelector } from '@/sync/domains/state/storage';
-import { useApplySessionReminderPresetIntent } from '@/sync/store/settingsWriters';
+import { isSessionReminderMenuItemId } from '@/components/reminders/laterMenu/handleSessionReminderMenuSelection';
+import { useLaterMenu } from '@/components/reminders/laterMenu/useLaterMenu';
+import { inboxNoticeLaterChoices } from './inboxLaterChoices';
 import type { AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
-import { canSetAccountNoticeReminderV1, readAccountNoticeReminderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { Modal } from '@/modal';
-import { parseActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { t } from '@/text';
 
 /**
@@ -69,24 +66,21 @@ export const InboxDismissRowMenu = React.memo(function InboxDismissRowMenu(
     onDismiss: () => Promise<void> | void;
     reminder?: Readonly<{
       entry: AccountNoticeArtifact;
-      onSetReminder: (remindAt: number | null) => Promise<void>;
+      onSetReminder: (remindAt: number | null, signal?: AbortSignal) => Promise<void>;
     }>;
   }>,
 ) {
   const { theme } = useUnistyles();
   const [open, setOpen] = React.useState(false);
-  const canRemind = props.reminder !== undefined && canSetAccountNoticeReminderV1(props.reminder.entry.header);
-  // Closed menus and operation-only rows demand no preset details.
-  const presets = useSettingsSelector(settings => open && canRemind ? settings.sessionReminderPresetsV1 : undefined,
-    open && canRemind ? ['sessionReminderPresetsV1'] : []);
-  const applyPresetIntent = useApplySessionReminderPresetIntent();
+  const { item: laterItem, select: selectLater } = useLaterMenu({
+    ...inboxNoticeLaterChoices(props.reminder, open), open, iconColor: theme.colors.text.secondary,
+  });
   const { onDismiss } = props;
   const items = React.useMemo<DropdownMenuItem[]>(
     () =>
       open
         ? [
-            ...(canRemind && props.reminder ? [buildSessionReminderMenuItem(theme.colors.text.secondary, presets ?? [],
-              readAccountNoticeReminderV1(props.reminder.entry.header, Date.now()), Date.now(), true)] : []),
+            ...(laterItem ? [laterItem] : []),
             {
               id: DISMISS_ID,
               title: t('inbox.actionOperations.dismiss'),
@@ -96,7 +90,7 @@ export const InboxDismissRowMenu = React.memo(function InboxDismissRowMenu(
             },
           ]
         : [],
-    [open, theme.colors.text.secondary, canRemind, presets, props.reminder],
+    [open, theme.colors.text.secondary, laterItem],
   );
   const onSelect = React.useCallback(
     (itemId: string) => {
@@ -104,27 +98,13 @@ export const InboxDismissRowMenu = React.memo(function InboxDismissRowMenu(
       void (async () => {
         try {
           if (itemId === DISMISS_ID) await onDismiss();
-          else if (props.reminder) {
-            const reminder = props.reminder;
-            const writeReminder = async (remindAt: number | null): Promise<ActionExecuteResult> => {
-              try {
-                await reminder.onSetReminder(remindAt);
-                return { ok: true, result: null };
-              } catch (error) {
-                return parseActionExecuteFailure(error) ?? { ok: false, errorCode: 'action_failed', error: 'action_failed' };
-              }
-            };
-            await handleSessionReminderMenuSelection({ itemId, canSchedule: canRemind,
-              canClear: canRemind && reminder.entry.header.remindAt !== undefined,
-              presets: presets ?? [], applyPresetIntent,
-              schedule: writeReminder, clear: () => writeReminder(null) });
-          }
+          else await selectLater(itemId);
         } catch {
           Modal.alert(t('common.error'), t('errors.unknownError'));
         }
       })();
     },
-    [onDismiss, props.reminder, canRemind, presets, applyPresetIntent],
+    [onDismiss, selectLater],
   );
   return (
     <InboxRowMenu

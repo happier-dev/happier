@@ -8,6 +8,7 @@ import type { SystemTaskEvent, SystemTaskJsonObject, SystemTaskResult, SystemTas
 
 import { showMachineHelp } from './machine/help';
 import type { CliSystemTasksRunnerAdapter } from './systemTaskCliRunner';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 export type MachineCommandDeps = Readonly<{
   createRunner: () => CliSystemTasksRunnerAdapter;
@@ -539,7 +540,7 @@ async function runEnrollSubcommand(argsRaw: string[], deps: Partial<MachineComma
       out.line(warn('The remote relay URL is a loopback address and is only reachable from the remote machine.'));
       out.line('  Set up remote access (Tailscale/Cloudflare/reverse proxy) before switching other devices to it.');
     } else {
-      out.line(`  Switch this computer to it with: ${cmd(`happier relay set ${relayRuntimeUrl} --use`)}`);
+      out.line(`  Switch this computer to it with: ${cmd(`${readCliToolName()} relay set ${relayRuntimeUrl} --use`)}`);
     }
   }
   console.log(out.render());

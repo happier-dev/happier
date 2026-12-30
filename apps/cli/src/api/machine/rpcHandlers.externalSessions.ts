@@ -1,6 +1,10 @@
 import { ExternalSessionMaterializeStartInputV1Schema } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
 import { captureNativeImportAccountAdmission } from '@/session/actions/externalSessions/nativeImportAdmission';
-import { EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID, EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { readForeignRetainedSessionTranscriptTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { ExternalSessionTranscriptPageRequestSchema, ExternalSessionTranscriptReadAfterRequestSchema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
+import { readStoppedScopedSessionTranscript } from '@/daemon/sessionRegistry';
+import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { projectExternalSessionCloudActionScopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { openExternalSessionCloudReadScope } from '@/session/actions/externalSessions/externalSessionCloudReadScope';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -494,7 +498,39 @@ export function createExternalSessionRpcActionExecutor(
   return {
     execute: async (actionId, input, executionContext) => {
       const admitted = await captureExternalSessionOperationExecutionContext(actionId, input, executionContext);
+      const authorization = admitted?.externalActionExecutionAuthorization;
+      const binding = authorization?.binding;
       const usesCloud = projectExternalSessionCloudActionScopeV1(actionId, input) === true;
+      const transcriptTarget = !usesCloud && binding?.actionId === actionId
+        ? readForeignRetainedSessionTranscriptTargetV1(binding) : undefined;
+      if (binding && transcriptTarget) {
+        const page = actionId === EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID;
+        const parsed = (page ? ExternalSessionTranscriptPageRequestSchema : ExternalSessionTranscriptReadAfterRequestSchema).safeParse(input);
+        if (!parsed.success || parsed.data.source.kind !== 'runningSession' || parsed.data.machineId !== binding.machineId
+            || parsed.data.remoteSessionId !== transcriptTarget.sessionId) {
+          return { ok: true, result: externalSessionsError('invalid_request') };
+        }
+        const { sessionId } = transcriptTarget;
+        const openedWithSessionKey = readRetainedVerifiedExternalActionRequester(authorization)?.retainedSessionKeyOpened === true;
+        const source = await readStoppedScopedSessionTranscript({ sessionId, serverId: binding.serverIdentityId,
+          accountId: binding.accountId, machineId: binding.machineId, installationId: binding.installationId }, openedWithSessionKey);
+        if (!source) return { ok: true, result: externalSessionsError('agent_unavailable', 'session_asleep') };
+        const { maxBytes, maxItems } = parsed.data;
+        const request = { ...source, machineId: binding.machineId, maxBytes, maxItems };
+        const reader = await import('@/session/actions/externalSessions');
+        const readContext = { recordedByAgent: { nativeStoreScope: { sessionId, accountId: binding.accountId } },
+          signal: admitted?.signal, deadlineAtMs: admitted?.deadlineAtMs };
+        const result = 'direction' in parsed.data
+          ? await reader.executeExternalSessionTranscriptPageAction({
+              ...request, cursor: parsed.data.cursor, direction: parsed.data.direction,
+            }, readContext)
+          : await reader.executeExternalSessionTranscriptReadAfterAction({ ...request, cursor: parsed.data.cursor }, readContext);
+        if ('transientMediaReadFiles' in result) {
+          const { transientMediaReadFiles: _privatePaths, ...transcript } = result;
+          return { ok: true, result: transcript };
+        }
+        return { ok: true, result };
+      }
       const cloudRead = usesCloud ? openExternalSessionCloudReadScope({
         authorization: admitted?.externalActionExecutionAuthorization,
         signal: admitted?.signal ?? new AbortController().signal,

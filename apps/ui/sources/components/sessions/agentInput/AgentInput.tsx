@@ -11,6 +11,7 @@ import type { ComposerOptionsInputV1 } from '@happier-dev/protocol/embed';
 import { normalizeSessionAddress, sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { reportSessionTypingEdit, stopSessionTyping } from '@/sync/domains/session/humanPresence/sessionHumanPresenceRuntime';
 import * as React from 'react';
+import { createStore } from 'zustand/vanilla';
 import { Image } from 'expo-image';
 import {
     View,
@@ -155,7 +156,7 @@ import {
     type AgentInputActionBarLayout,
     resolveAgentInputActionBarLayout,
 } from './layout/actionBarLogic';
-import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { useVoiceTransportAvailability } from '@/components/voice/attempt/useVoiceTransportAvailability';
 import {
     useSessionAuthoringComposerDictation,
 } from '@/components/sessions/authoring/SessionAuthoringComposer';
@@ -192,15 +193,18 @@ import { openComposerPlacementCustomizer } from './components/openComposerPlacem
 import { AgentInputOverlayLayer } from './components/AgentInputOverlayLayer';
 import { AgentInputExpansionToggle } from './components/AgentInputExpansionToggle';
 import { AgentInputPermissionRequests } from './components/AgentInputPermissionRequests';
+import type { ComposerQuestionReply } from '@/components/tools/renderers/workflow/QuestionSendGroup';
 import { useRetainedToolCallLocations } from '@/utils/sessions/permissions/useRetainedToolCallLocations';
 import { useOptionalSessionTranscriptSource, useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
+import { withoutAnswered } from '@/components/sessions/transcript/source/waitingAnswers';
 import { useComposerFieldTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
 import { resolveArmedComposerContinuation, type ArmedRouteContinuation } from './components/agentContinuationSubmitPresentation';
 import { AgentInputSubmitButton } from './components/AgentInputSubmitButton';
 import { usePermissionRedirectDraftPresent, type MountedPermissionComposer } from '@/components/sessions/composer/sessionPermissionComposer';
 import { resolveComposerStopPlacement } from './composerStopPlacement';
 import { useAgentInputActionMenuControls } from './controls/useAgentInputActionMenuControls';
-import { AGENT_INPUT_COMPACT_CONTROL_IDS } from './controls/agentInputControlRegistry';
+import type { AgentInputActionMenuRow } from './actionMenuActions';
+import { AGENT_INPUT_COMPACT_CONTROL_IDS, getPageOwnedAgentInputPinnedControls } from './controls/agentInputControlRegistry';
 import { useAgentInputCoreControlHandlers } from './controls/useAgentInputCoreControlHandlers';
 import { useRenderedAgentInputControlRows } from './controls/useRenderedAgentInputControlRows';
 import { useSessionAuthoringControls, type SessionAuthoringControlsInput } from '@/components/sessions/authoring/controls/useSessionAuthoringControls';
@@ -249,6 +253,7 @@ import {
     NEW_SESSION_RESTING_RAILS_HEIGHT_PX,
     resolveAgentInputActionChipTextStyle,
     resolveAgentInputBandStyle,
+    resolveAgentInputDocumentPanelStyle,
     resolveAgentInputPanelLayoutStyle,
     resolveAgentInputPanelMaterial,
     resolveAgentInputPanelInnerShadowStyle,
@@ -349,7 +354,7 @@ import { AgentInputDocumentPanelContext, AgentInputPopoverClearanceContext, Agen
 import { AgentInputFieldAccessories, resolveAgentInputFieldAccessoryGeometry } from './components/AgentInputFieldAccessories';
 import { buildAgentInputPlacementDescriptors, resolveAgentInputPlacementContext } from './controls/buildAgentInputPlacementDescriptors';
 import type { AgentInputPlacementContext } from './controls/agentInputControlTypes';
-import { getAgentInputFieldAccessoryPlacement } from './controls/agentInputControlRegistry';
+import { AGENT_INPUT_FIELD_ACCESSORY_REGISTRY, getAgentInputFieldAccessoryPlacement } from './controls/agentInputControlRegistry';
 import { ExpressionComposerControl, type ExpressionAttachmentHandler } from '@/components/expressions/ExpressionComposerControl';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { ExpressionAttachmentDelivery } from '@/components/expressions/expressionChoice';
@@ -634,6 +639,8 @@ interface AgentInputProps {
     composerOptionsInput?: ComposerOptionsInputV1 | null;
     onAbort?: () => void | Promise<void>;
     showAbortButton?: boolean;
+    stopUnavailableMessage?: string;
+    onStopUnavailableLinkPress?: () => void;
     connectionStatus?: SessionInstrumentStripConnectionStatus & {
         /** The line names an unavailable launch target; the Machine chip beside it is the one way to change it. */
         recovery?: 'machine';
@@ -643,7 +650,8 @@ interface AgentInputProps {
      * A1). The composer contains only where it runs and which model answers, on one rail; every
      * other choice keeps the new session's default. Default `full`.
      */
-    controlPreset?: 'full' | 'compact';
+    controlPreset?: 'full' | 'compact' | 'pageOwned';
+    trailingActionMenuActions?: readonly AgentInputActionMenuRow[];
     /**
      * `document`: the composer is one card in a document (a workflow step), not the floating
      * composer of a conversation. It draws the plain hairline card the read-only presentation
@@ -672,6 +680,8 @@ interface AgentInputProps {
      * status line's reserved row, so the composer keeps its top inset, and the standard gap above the input.
      */
     statusCard?: React.ReactNode;
+    /** What this message still needs, along the top of the card itself, edge to edge above the field. */
+    cardNotice?: React.ReactNode;
     /** Hosts with an editable permission chip may omit the repeated instrument-strip label. */
     showStatusPermissionMode?: boolean;
     activeStatusBadgeKey?: string | null;
@@ -729,6 +739,8 @@ interface AgentInputProps {
     agentPickerSelectedOptionId?: string | null;
     onAgentPickerSelect?: (id: string) => void;
     agentPickerApplyLabel?: string;
+    /** One line across the foot of the agent window. */
+    agentPickerFooter?: (closePicker: () => void) => React.ReactNode;
     agentPickerProbe?: OptionPickerProbeState;
     machineName?: string | null;
     onMachineClick?: () => void;
@@ -879,6 +891,7 @@ interface AgentInputProps {
     hasSendableChanges?: boolean;
     permissionRequests?: ReadonlyArray<PendingPermissionRequest>;
     questionRequests?: ReadonlyArray<PendingPermissionRequest>;
+    questionReplyEnabled?: boolean;
     approvalRequests?: ReadonlyArray<OpenApprovalAttentionArtifactForSession>;
     canApprovePermissions?: boolean;
     permissionDisabledReason?: TranscriptPermissionDisabledReason;
@@ -887,6 +900,8 @@ interface AgentInputProps {
 }
 
 type AgentInputPermissionRequestsProps = React.ComponentProps<typeof AgentInputPermissionRequests>;
+const subscribeWithoutQuestion = () => () => {};
+const readNoComposerQuestion = () => null;
 
 const EMPTY_PERMISSION_LOCATIONS_BY_ID: ReadonlyMap<string, PermissionToolCallMessageLocation | null> = new Map();
 const NO_APPROVAL_REQUESTS: ReadonlyArray<OpenApprovalAttentionArtifactForSession> = [];
@@ -898,9 +913,22 @@ function createPastedTextSource(name: string, text: string, bytes: Uint8Array): 
     return { kind: 'memory', bytes, name, mimeType: 'text/plain' };
 }
 
+/** A draft's own notice along the card's top edge: the same cap as a Session's requests, a quiet gap above the field. */
+function ComposerCardNotice(props: React.PropsWithChildren<Readonly<{
+    capStyle: StyleProp<ViewStyle>; cardPaddingTop: number; onCapHeight: (height: number) => void;
+}>>) {
+    const { theme } = useUnistyles();
+    const { onCapHeight } = props;
+    React.useEffect(() => () => onCapHeight(0), [onCapHeight]);
+    return <View testID="agent-input-card-notice" style={[props.capStyle, { marginTop: -props.cardPaddingTop, paddingBottom: theme.space.s8 }]}
+        onLayout={(event) => onCapHeight(event.nativeEvent.layout.height)}>{props.children}</View>;
+}
+
 const AgentInputAttentionRequestsWithLocations = React.memo(function AgentInputAttentionRequestsWithLocations(
-    props: Omit<AgentInputPermissionRequestsProps, 'permissionLocationsById' | 'approvalLocationsByArtifactId'>,
+    allProps: Omit<AgentInputPermissionRequestsProps, 'permissionLocationsById' | 'approvalLocationsByArtifactId'>
+        & Readonly<{ capStyle: StyleProp<ViewStyle>; onCapHeight: (height: number) => void }>,
 ) {
+    const { capStyle, onCapHeight, ...props } = allProps;
     const source = useSessionTranscriptSource();
     const committedMessageIdsOldestFirst = source.useMessageIdsOldestFirst();
     const committedMessagesById = source.useMessagesById();
@@ -930,6 +958,22 @@ const AgentInputAttentionRequestsWithLocations = React.memo(function AgentInputA
         props.questionRequests,
     ]));
 
+    // Answered already, and the Home keeps it for the computer: the call's row says so, and the tray asks nothing more.
+    // Without a row here the tray stays the one place that shows the answer.
+    const answeredPermissionIds = source.useWaitingAnswerIds?.(props.permissionRequests);
+    const answeredQuestionIds = source.useWaitingAnswerIds?.(props.questionRequests ?? NO_COMPOSER_PERMISSION_REQUESTS);
+    const historyLoaded = source.history.useState().isLoaded;
+    const { permissionRequests, questionRequests } = React.useMemo(() => {
+        const shownInRow = (ids: readonly string[] | undefined) => ids?.filter((id) => permissionLocationsById.get(id)) ?? [];
+        return {
+            // The conversation shows and answers a plan at its own row. A plan without one here, as in a helper's transcript, stays in the tray.
+            permissionRequests: withoutAnswered(props.permissionRequests, shownInRow(answeredPermissionIds)).filter((request) =>
+                resolvePermissionPromptSurface('composer', request.tool) === 'composer'
+                || (historyLoaded && permissionLocationsById.get(request.id)?.kind !== 'top')),
+            questionRequests: props.questionRequests && withoutAnswered(props.questionRequests, shownInRow(answeredQuestionIds)),
+        };
+    }, [answeredPermissionIds, answeredQuestionIds, historyLoaded, permissionLocationsById, props.permissionRequests, props.questionRequests]);
+
     const approvalLocationsByArtifactId = useRetainedToolCallLocations(React.useMemo(() => {
         const approvals = (props.approvalRequests ?? []).filter(isBuiltInOpenApprovalArtifactForSession).map((request) => ({
             artifactId: request.artifact.id,
@@ -956,13 +1000,24 @@ const AgentInputAttentionRequestsWithLocations = React.memo(function AgentInputA
         props.sessionId,
     ]));
 
+    // Nothing left to ask: no cap either, whose negative margin would pull the text line up.
+    const empty = permissionRequests.length + (questionRequests?.length ?? 0) + (props.approvalRequests?.length ?? 0) === 0;
+    React.useEffect(() => {
+        if (empty) onCapHeight(0);
+    }, [empty, onCapHeight]);
+    if (empty) return null;
     return (
-        <AgentInputPermissionRequests
-            {...props}
-            serverId={source.serverId ?? undefined}
-            permissionLocationsById={permissionLocationsById}
-            approvalLocationsByArtifactId={approvalLocationsByArtifactId}
-        />
+        <View testID="agentInput.permissionRequests.fixed" style={capStyle}
+            onLayout={(event) => onCapHeight(event.nativeEvent.layout.height)}>
+            <AgentInputPermissionRequests
+                {...props}
+                permissionRequests={permissionRequests}
+                questionRequests={questionRequests}
+                serverId={source.serverId ?? undefined}
+                permissionLocationsById={permissionLocationsById}
+                approvalLocationsByArtifactId={approvalLocationsByArtifactId}
+            />
+        </View>
     );
 });
 
@@ -1022,7 +1077,7 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
             textAlign: 'left',
         },
         /** The same composer edge in a document, editable or read-only (C1: read-only is interaction, not an edge). */
-        documentPanel: resolveAgentInputPanelLayoutStyle(theme),
+        documentPanel: resolveAgentInputDocumentPanelStyle(theme),
         /**
          * Inside a card its host draws: the card is the edge and its rhythm places the text, so the composer draws
          * none and adds no inset above or below (a step's prompt stands where it stood at rest). Its tools may
@@ -1421,7 +1476,9 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     // Interactive local samples have conversation presentation without live Session runtime authority.
     const localSampleSource = transcriptSource?.kind === 'readOnly' && transcriptSource.actions !== null ? transcriptSource : null;
     const isConversation = Boolean(props.sessionId || localSampleSource);
-    const compactControls = props.controlPreset === 'compact';
+    const pageOwnedControls = props.controlPreset === 'pageOwned';
+    const compactControls = props.controlPreset === 'compact' || pageOwnedControls;
+    const narrowPageOwnedControls = pageOwnedControls && isMobileLayoutWidth(screenWidth);
     const column = resolveAgentInputColumn({
         screenWidth,
         ...(props.contentPaddingHorizontal === undefined ? {} : { contentPaddingHorizontal: props.contentPaddingHorizontal }),
@@ -1431,8 +1488,9 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const attentionRequestSessionId = props.sessionId ?? localSampleSource?.sessionId;
     const submitAccessibilityLabel = props.submitAccessibilityLabel ?? (isConversation ? t('common.send') : undefined);
     const readOnly = props.onChangeText === undefined;
-    const voiceFeatureEnabled = useFeatureEnabled('voice');
-    const voiceEnabled = !readOnly && voiceFeatureEnabled && props.voiceAffordance !== 'none';
+    const { enabled: voiceFeatureEnabled, showControls: showVoiceControls } = useVoiceTransportAvailability();
+    const allowsVoiceAffordances = !readOnly && props.voiceAffordance !== 'none';
+    const voiceEnabled = allowsVoiceAffordances && voiceFeatureEnabled;
     const documentPanel = props.panelPresentation === 'document' || props.panelPresentation === 'embedded';
     const embeddedPanel = props.panelPresentation === 'embedded';
     const chipTint = theme.colors.composer.chipTint;
@@ -1512,6 +1570,10 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     );
     const nativeFieldPaddingY = embeddedPanel ? 0
         : fullScreenLandscapeKeyboard ? AGENT_INPUT_FIELD_PADDING_Y : AGENT_INPUT_NATIVE_FIELD_PADDING_Y;
+    // As the keyboard opens, the tray above the field still reports the height it had before. Android takes the focus
+    // from a field without height, so on a phone its one line stands until the tray has shrunk.
+    const nativeMinimumInputHeight = Platform.OS === 'web' ? 0 : fieldLineHeightPx + nativeFieldPaddingY * 2;
+    const nativeMinimumTextSectionHeight = Platform.OS === 'web' ? 0 : oneLineInputContainerHeightPx + fieldRhythm.chipRailGap;
     const landscapeInputHeight = fullScreenLandscapeKeyboard ? fieldLineHeightPx * 2 + nativeFieldPaddingY * 2 : undefined;
     const preferredInputMaxHeight = props.inputMaxHeight ?? defaultInputMaxHeight;
     const fallbackInputMaxHeight = landscapeInputHeight === undefined
@@ -1537,8 +1599,9 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         return computeAgentInputKeyboardOpenVariableSectionMaxHeight({
             panelMaxHeight: hostPanelMaxHeight,
             footerHeight: actionFooterHeightPx + composerAttentionHeightPx,
+            minimumHeight: nativeMinimumTextSectionHeight,
         });
-    }, [actionFooterHeightPx, composerAttentionHeightPx, hostPanelMaxHeight]);
+    }, [actionFooterHeightPx, composerAttentionHeightPx, hostPanelMaxHeight, nativeMinimumTextSectionHeight]);
     const nativeAttachmentMaxHeight = landscapeMinimumCardHeight !== undefined && typeof hostPanelMaxHeight === 'number'
         ? Math.max(0, hostPanelMaxHeight - landscapeMinimumCardHeight)
         : panelVariableSectionMaxHeight;
@@ -1563,6 +1626,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             inputContainerHeight: inputContainerHeightPx,
             inputContainerChromeHeight: fieldContainerChromeHeightPx,
             minimumFixedChromeHeight: minimumMeasuredPanelFixedChromeHeight,
+            minimumInputHeight: nativeMinimumInputHeight,
             fallbackMaxHeight: fallbackInputMaxHeight,
             fallbackMaxHeightMode: isConversation ? 'cap' : 'seed',
         });
@@ -1572,6 +1636,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         hostPanelMaxHeight,
         inputContainerHeightPx,
         minimumMeasuredPanelFixedChromeHeight,
+        nativeMinimumInputHeight,
         panelHeightPx,
         isConversation,
     ]);
@@ -1931,6 +1996,21 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const onSendProp = props.onSend;
     const controlsOnly = props.inputPresentation === 'controlsOnly';
     const submitEnabled = !readOnly && onSendProp !== undefined && !controlsOnly;
+    const [questionReply, setQuestionReply] = React.useState<ComposerQuestionReply | null>(null);
+    const readComposerReplyId = questionReply?.readComposerReplyId ?? readNoComposerQuestion;
+    const questionReplyId = React.useSyncExternalStore(questionReply?.subscribe ?? subscribeWithoutQuestion, readComposerReplyId, readNoComposerQuestion);
+    const composerSession = React.useRef(props.sessionId);
+    composerSession.current = props.sessionId;
+    const [composerQuestionDraft] = React.useState(() => createStore<Readonly<{ sessionId: string; id: string; text: string }> | null>(() => null));
+    const canReplyFromComposer = props.questionReplyEnabled === true && submitEnabled && !enterSendDisabled && !redirectTargets
+        && !props.attachmentRowItems?.length && !props.attachmentsLoading;
+    const readComposerQuestionDraft = React.useCallback((text: string, hasMentions: boolean) => {
+        if (!canReplyFromComposer || hasMentions) return null;
+        const draft = composerQuestionDraft.getState();
+        // Keep a stale binding until Send can surface the replaced notice.
+        return draft && draft.sessionId === props.sessionId && draft.text === text && !text.trimStart().startsWith('/')
+            ? draft : null;
+    }, [canReplyFromComposer, composerQuestionDraft, props.sessionId]);
     // An authoring-only composer never turns Enter into a send.
     const enterToSendEnabled = submitEnabled && (Platform.OS === 'web'
         ? agentInputEnterToSend === true
@@ -1958,7 +2038,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         if (onSendProp === undefined || sendActionDisabled) {
             return;
         }
-        const liveInputText = inputRef.current?.flushPendingTextChange?.()
+        const liveInputText = inputRef.current?.flushPendingTextChange?.('submit')
             ?? inputRef.current?.getText?.()
             ?? inputStateRef.current.text;
         recordLargeTextInputDiagnostic({
@@ -1990,10 +2070,30 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         }
         messageHistory.reset();
         setHistoryFlicksArmed(false);
-        const structuredInputMetaOverrides = buildStructuredInputMetaOverrides({
-            mentions: structuredInputMentionsRef.current,
-            text: liveInputText,
-        });
+        const mentions = structuredInputMentionsRef.current;
+        const questionDraft = options?.resetStart || options?.permissionRedirect ? null
+            : readComposerQuestionDraft(liveInputText, mentions.length > 0);
+        if (questionDraft) {
+            const { id, sessionId } = questionDraft;
+            const isCurrentDraft = () => composerQuestionDraft.getState() === questionDraft && composerSession.current === sessionId;
+            fireAndForget((async () => {
+                const result = questionReply ? await questionReply.sendComposerReply(id, liveInputText, isCurrentDraft) : null;
+                const currentDraft = composerQuestionDraft.getState();
+                if (result === null || result === 'replaced') {
+                    if (currentDraft?.sessionId !== sessionId || currentDraft.id !== id) return;
+                    composerQuestionDraft.setState(null, true);
+                    if (result === null) Modal.alert(t('common.error'), t('sessionWork.questions.replaced'));
+                }
+                if (result === 'sent' && currentDraft === questionDraft) {
+                    composerQuestionDraft.setState(null, true);
+                    if (composerSession.current === sessionId && (inputRef.current?.getText?.() ?? readText()) === liveInputText) {
+                        props.onChangeText?.('');
+                    }
+                }
+            })(), { tag: 'AgentInput.replyToQuestion' });
+            return;
+        }
+        const structuredInputMetaOverrides = buildStructuredInputMetaOverrides({ mentions, text: liveInputText });
         const hasStructuredInputMeta = Object.keys(structuredInputMetaOverrides).length > 0;
         const shouldCarryLiveInputText = !props.sessionId || liveInputText !== readText();
         onSendProp(
@@ -2018,6 +2118,10 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         sendActionDisabled,
         stopTyping,
         commitLiveTextStatus,
+        composerQuestionDraft,
+        readComposerQuestionDraft,
+        questionReply,
+        props.onChangeText,
     ]);
     const handlePrimarySend = React.useCallback(() => {
         if (redirectBlocked) return;
@@ -2094,6 +2198,28 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const composerEditedSinceOpenRef = React.useRef(false);
     const [uncontrolledStructuredInputMentions, setUncontrolledStructuredInputMentions] = React.useState<ComposerStructuredInputMention[]>([]);
     const structuredInputMentions = props.structuredInputMentions ?? uncontrolledStructuredInputMentions;
+    const composerPlaceholder = canReplyFromComposer && questionReplyId && structuredInputMentions.length === 0
+        ? t('tools.askUserQuestion.replyInOwnWords') : props.placeholder;
+    const subscribeToComposerReply = React.useCallback((listener: () => void) => {
+        if (!canReplyFromComposer) return subscribeWithoutQuestion();
+        const unsubscribeText = textSource.subscribe(listener);
+        // Controlled text publishes each edit. The binding also clears independently when Send settles.
+        const unsubscribeDraft = composerQuestionDraft.subscribe((draft) => { if (!draft || draft.text === readText()) listener(); });
+        return () => { unsubscribeText(); unsubscribeDraft(); };
+    }, [canReplyFromComposer, composerQuestionDraft, readText, textSource]);
+    const readComposerReplyMode = () => readComposerQuestionDraft(readText(), structuredInputMentions.length > 0) !== null;
+    const composerRepliesToQuestion = React.useSyncExternalStore(subscribeToComposerReply, readComposerReplyMode, readComposerReplyMode);
+    // "Other" in the question above the field: its words are written here, a draft that already stands included.
+    const writeComposerAnswer = React.useCallback(() => {
+        const id = readComposerReplyId();
+        const text = readText();
+        if (id && props.sessionId && text.trim()) composerQuestionDraft.setState({ sessionId: props.sessionId, id, text }, true);
+        requestComposerFocus();
+    }, [composerQuestionDraft, props.sessionId, readComposerReplyId, readText, requestComposerFocus]);
+    const sendComposerAnswer = useEventCallback(() => { handleSend(); });
+    const composerAnswer = React.useMemo(() => canReplyFromComposer && questionReplyId && structuredInputMentions.length === 0
+        ? { typed: composerRepliesToQuestion, write: writeComposerAnswer, send: sendComposerAnswer } : undefined,
+    [canReplyFromComposer, composerRepliesToQuestion, questionReplyId, sendComposerAnswer, structuredInputMentions.length, writeComposerAnswer]);
     const structuredInputMentionsRef = React.useRef<readonly ComposerStructuredInputMention[]>(structuredInputMentions);
     const applyingReferenceEdit = React.useRef(false);
     const historyAppliedInputStateRef = React.useRef<ProgrammaticHistoryInputState | null>(null);
@@ -2257,8 +2383,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         props.onPromptPickerOpenRequestChange?.(openPromptPicker);
         return () => props.onPromptPickerOpenRequestChange?.(null);
     }, [props.onPromptPickerOpenRequestChange, openPromptPicker]);
-    // A Unicode expression is text: it goes in at the caret like typed text.
-    const insertExpressionText = React.useCallback((insertedText: string) => {
+    const insertComposerText = React.useCallback((insertedText: string) => {
         const next = insertTextAtSelection({
             text: inputStateRef.current.text,
             selection: inputStateRef.current.selection,
@@ -2274,6 +2399,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     }, [activeWordState, flushComposerInput, promptPicker.open]);
     const dictation = useSessionAuthoringComposerDictation({
         composerRef,
+        fieldLabel: props.inputAccessibilityLabel ?? props.placeholder,
         enabled: voiceEnabled && props.submitDictation !== false,
         presented: surfacePresented,
         editable: dictationEditable,
@@ -2305,7 +2431,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
      * own Composer reference and never fabricate a Session. Conversational Voice remains separately
      * Session-targeted by `VoiceComposerPlanetMount` below.
      */
-    const mountsVoiceComposerPlanet = voiceEnabled && props.voiceAffordance !== 'dictation';
+    const mountsVoiceComposerPlanet = allowsVoiceAffordances && showVoiceControls && props.voiceAffordance !== 'dictation';
     const ownsFieldDictation = Boolean(voiceEnabled && composerRef)
         && props.fieldAccessory == null
         && props.submitDictation !== false;
@@ -2440,9 +2566,20 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         // replace it. Void the restore for this composer from here on.
         composerEditedSinceOpenRef.current = true;
         setHasAutocompleteTextInteraction(true);
+        const previousText = readText();
+        const sessionId = props.sessionId;
+        if (sessionId && text !== previousText) {
+            const questionDraft = composerQuestionDraft.getState();
+            if (questionDraft?.sessionId === sessionId) questionReply?.clearComposerReplyFailure(questionDraft.id);
+            // Existing conversation drafts keep their destination. New words bind to the exact visible request.
+            const id = questionDraft?.sessionId === sessionId && questionDraft.text === previousText ? questionDraft.id
+                : canReplyFromComposer && !previousText.trim() && structuredInputMentionsRef.current.length === 0
+                    ? readComposerReplyId() : null;
+            composerQuestionDraft.setState(id && text.trim() ? { sessionId, id, text } : null, true);
+        }
         props.onChangeText?.(text);
         props.onUserTextEdit?.(text);
-    }, [props.onChangeText, props.onUserTextEdit]);
+    }, [canReplyFromComposer, composerQuestionDraft, props.onChangeText, props.onUserTextEdit, props.sessionId, questionReply, readComposerReplyId, readText]);
 
     React.useEffect(() => {
         const selection = props.inputPersistence?.initialSelection;
@@ -3008,12 +3145,16 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         const available = Math.max(1, (props.maxPanelHeight ?? screenHeight) - viewerComposerReserve);
         return Math.max(0, available - (composerBlockHeightPx - composerAttentionHeightPx));
     }, [composerAttentionHeightPx, composerBlockHeightPx, props.maxPanelHeight, screenHeight, viewerComposerReserve]);
-    const composerAttentionRequestsNode = React.useMemo(() => {
+    const updateComposerAttentionHeight = React.useCallback((height: number) => updateLayoutHeight(setComposerAttentionHeightPx, height), []);
+    const attentionCapStyle = embeddedPanel ? null : isMobileLayoutWidth(screenWidth) ? styles.attentionCapPhone : styles.attentionCap;
+    const fixedComposerAttentionRequestsNode = React.useMemo(() => {
         if (!attentionRequestSessionId || !hasComposerAttentionRequests) return null;
         const sharedProps: Omit<AgentInputPermissionRequestsProps, 'permissionLocationsById'> = {
             sessionId: attentionRequestSessionId,
             permissionRequests: composerPermissionRequests,
             questionRequests: props.questionRequests,
+            onComposerQuestionReplyChange: props.questionReplyEnabled ? setQuestionReply : undefined,
+            composerAnswer,
             approvalRequests: composerApprovalRequests,
             confidentialSendInProgress,
             onConfidentialSend,
@@ -3033,12 +3174,15 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             },
             fadeVisibility: permissionRequestsFades.visibility,
         };
-        return <AgentInputAttentionRequestsWithLocations {...sharedProps} />;
+        return <AgentInputAttentionRequestsWithLocations {...sharedProps} capStyle={attentionCapStyle} onCapHeight={updateComposerAttentionHeight} />;
     }, [
+        attentionCapStyle,
+        updateComposerAttentionHeight,
         canApprovePermissions,
         composerApprovalRequests,
         composerPermissionRequests,
         confidentialSendInProgress,
+        composerAnswer,
         onConfidentialSend,
         hasComposerAttentionRequests,
         permissionRequestsFades,
@@ -3048,20 +3192,13 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         props.permissionRequestMetadata,
         props.permissionDisabledReason,
         props.questionRequests,
+        props.questionReplyEnabled,
         attentionRequestSessionId,
     ]);
-    const fixedComposerAttentionRequestsNode = composerAttentionRequestsNode ? (
-        <View
-            testID="agentInput.permissionRequests.fixed"
-            style={embeddedPanel ? null : isMobileLayoutWidth(screenWidth) ? styles.attentionCapPhone : styles.attentionCap}
-            onLayout={(event) => {
-                updateLayoutHeight(setComposerAttentionHeightPx, event.nativeEvent.layout.height);
-            }}
-        >
-            {composerAttentionRequestsNode}
-        </View>
-    ) : null;
-
+    // A Session's requests and a new draft's notice never meet: the one that speaks caps the card.
+    const composerCapNode = fixedComposerAttentionRequestsNode ?? (props.cardNotice ? (
+        <ComposerCardNotice capStyle={attentionCapStyle} cardPaddingTop={panelPaddingTopPx} onCapHeight={updateComposerAttentionHeight}>{props.cardNotice}</ComposerCardNotice>
+    ) : null);
     const submitCustomModel = React.useCallback((value: string) => {
         const normalized = value.trim();
         if (!normalized) return;
@@ -3930,7 +4067,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     });
 
     const promptLibraryControlAvailable = promptLibraryAvailable && dictationEditable && !controlsOnly;
-    const expressionControlAvailable = dictationEditable && !controlsOnly && !compactControls;
+    const expressionControlAvailable = dictationEditable && !controlsOnly && (!compactControls || pageOwnedControls);
     const accessoryPlacements = React.useMemo(() => ({
         promptLibrary: promptLibraryControlAvailable ? getAgentInputFieldAccessoryPlacement('promptLibrary') : null,
         dictate: ownsFieldDictation ? getAgentInputFieldAccessoryPlacement('dictate', dictationActive) : null,
@@ -3950,17 +4087,15 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             ...(hasFiles ? [{ id: 'files' as const }] : []),
         ],
         chips: extraActionChips,
-        accessories: [
-            ...(accessoryPlacements.promptLibrary ? [accessoryPlacements.promptLibrary] : []),
-            ...(accessoryPlacements.dictate ? [accessoryPlacements.dictate] : []),
-            ...(accessoryPlacements.expression ? [accessoryPlacements.expression] : []),
-        ],
+        accessories: AGENT_INPUT_FIELD_ACCESSORY_REGISTRY.flatMap(({ id }) => accessoryPlacements[id] ?? []),
         phone: phoneHardware,
         newSession: placementContext === 'newSession',
-        ...(compactControls ? { containedControlIds: AGENT_INPUT_COMPACT_CONTROL_IDS } : {}),
+        ...(pageOwnedControls
+            ? { pinnedControlIds: getPageOwnedAgentInputPinnedControls(narrowPageOwnedControls) }
+            : compactControls ? { containedControlIds: AGENT_INPUT_COMPACT_CONTROL_IDS } : {}),
     }), [hasAgent, showPermissionChip, shouldRenderSessionModeChip, hasProfile, hasEnvVars, hasMachine, hasPath, hasResume, hasFiles,
         isConversation, props.machineName, folderChipState.kind, extraActionChips, accessoryPlacements, phoneHardware, compactControls, placementContext,
-        readOnly, fixedEngine, props.agentType, props.engineLabel]);
+        readOnly, fixedEngine, props.agentType, props.engineLabel, pageOwnedControls, narrowPageOwnedControls]);
     const resolvedControls = React.useMemo(() => resolveAgentInputControlLines({
         controls: placementDescriptors,
         preferences: composerPlacementPreferences,
@@ -4017,8 +4152,9 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     // corner for them and the prompt takes every point they do not.
     const fieldInputPaddingRight = embeddedPanel ? undefined : Math.max(fieldAccessoryGeometry.paddingRight ?? 0,
         shouldReserveInputExpansionToggleSpace ? INPUT_EXPANSION_TOGGLE_INPUT_PADDING_RIGHT : 0) || undefined;
+    const [expressionMenuOpen, setExpressionMenuOpen] = React.useState(false);
     const accessoryMenuChips = React.useMemo<readonly AgentInputExtraActionChip[]>(() => {
-        const { promptLibrary, dictate } = accessoryPlacements;
+        const { promptLibrary, dictate, expression } = accessoryPlacements;
         return [
         ...(promptLibrary ? [{ key: 'promptLibrary', controlId: 'shortcuts' as const,
             placement: promptLibrary,
@@ -4036,10 +4172,18 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                 onPress: () => { dismiss(); void handleDictationPress(); },
             }),
         }] : []),
+        ...(expression && pageOwnedControls ? [{ key: 'expression', controlId: 'shortcuts' as const,
+            placement: expression,
+            render: () => null,
+            collapsedAction: ({ dismiss, tint }: Parameters<NonNullable<AgentInputExtraActionChip['collapsedAction']>>[0]) => ({
+                id: 'expression', label: expression.title, icon: <Icon name={expression.icon} size={16} color={tint} />,
+                onPress: () => { dismiss(); setExpressionMenuOpen(true); },
+            }),
+        }] : []),
         ];
-    }, [accessoryPlacements, openPromptPicker, handleDictationPress]);
+    }, [accessoryPlacements, openPromptPicker, handleDictationPress, pageOwnedControls]);
     const menuActionChips = React.useMemo(() => [...extraActionChips, ...accessoryMenuChips], [extraActionChips, accessoryMenuChips]);
-    const actionBarShouldScroll = effectiveActionBarLayout === 'scroll';
+    const actionBarShouldScroll = pageOwnedControls || effectiveActionBarLayout === 'scroll';
     const actionChipTransientStyles = React.useMemo(() => ({
         iconOnly: AGENT_INPUT_ACTION_CHIP_ICON_ONLY_STYLE,
         pressed: AGENT_INPUT_ACTION_CHIP_PRESSED_STYLE,
@@ -4133,10 +4277,14 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         setHistoryPositionHint(position ? t('agentInput.historyPosition', position) : null);
     }, [messageHistory, stepMessageHistory]);
 
-    const handleComposerFocusShortcut = React.useCallback(() => {
+    const handleComposerFocusShortcut = React.useCallback((typedCharacter?: string) => {
         if (props.disabled || !surfacePresented) return false;
+        if (typedCharacter !== undefined) {
+            if (!dictationEditable || controlsOnly || !inputRef.current) return false;
+            insertComposerText(typedCharacter);
+        }
         requestComposerFocus();
-    }, [props.disabled, surfacePresented, requestComposerFocus]);
+    }, [props.disabled, surfacePresented, dictationEditable, controlsOnly, insertComposerText, requestComposerFocus]);
 
     const handleComposerAbortShortcut = React.useCallback(() => {
         const escapeAction = resolveComposerEscapeAction({ key: 'Escape', shiftKey: true }, {
@@ -4217,7 +4365,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     }, [toggleSelectionOverlay]);
     // "Customize composer…" belongs to a composer the person can edit here: never read-only, controls-only,
     // locked or disabled, and never where the embedding host narrowed placement away.
-    const canCustomizeComposer = props.allowPlacementCustomization !== false && !readOnly && !controlsOnly
+    const canCustomizeComposer = !pageOwnedControls && props.allowPlacementCustomization !== false && !readOnly && !controlsOnly
         && props.disabled !== true && !composerInputEditLocked;
     const customizeDescriptors = resolvedControls.controls;
     const handleCustomizeComposer = React.useCallback(() => {
@@ -4243,6 +4391,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         hasActionMenuPopoverSections,
     } = useAgentInputActionMenuControls({
         resolvedControls,
+        trailingActions: props.trailingActionMenuActions,
         canCustomizeComposer,
         permissionLabel: permissionChipLabel,
         onPermissionClick: showPermissionChip ? handleActionMenuPermissionClick : undefined,
@@ -4326,7 +4475,9 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         overlayAnchorRef,
         onToggleExtraChipCollapsedPopover: handleToggleExtraChipCollapsedPopover,
         themeTint: chipTint,
-        showChipLabels: readOnly || showChipLabels,
+        showChipLabels: pageOwnedControls || readOnly || showChipLabels,
+        permissionIconOnly: pageOwnedControls,
+        machineIconOnly: narrowPageOwnedControls,
         showAutoHideChipLabels: readOnly || showAutoHideChipLabels,
         chipStyle,
         chipStyleAutoHide,
@@ -4364,7 +4515,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         agentId: engineChipAgentId,
         agentIdentityIcon: engineChipIdentityIcon,
         agentLabel: resolvedAgentLabel,
-        engineLabel: engineChipLabel,
+        engineLabel: pageOwnedControls ? resolvedAgentLabel ?? engineChipLabel : engineChipLabel,
         onAgentPress: handleAgentPress,
         machineChipAnchorRef,
         onMachinePress: handleMachinePress,
@@ -4401,7 +4552,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     // takes its own row under the rail instead of squeezing the rail; a wrapping rail carries it on its
     // last line (`trailingClusterRidesRail`). A Send the host names ("Create automation") fills a row of its own
     // under either rail, so every chip above it stays readable (lab `fAuto` setp).
-    const namedSubmitFillsRow = submitEnabled && props.submitLabel !== undefined && isMobileLayoutWidth(screenWidth);
+    const namedSubmitFillsRow = !pageOwnedControls && submitEnabled && props.submitLabel !== undefined && isMobileLayoutWidth(screenWidth);
     const submitOwnsRow = namedSubmitFillsRow || (submitEnabled
         && (props.armedContinuationTarget != null || props.armedRouteContinuation != null)
         && stopPlacement !== 'trailing'
@@ -4475,7 +4626,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         if (handleCommandMenuKey(event)) return true;
 
         if (enterAction === 'send') {
-            handlePrimarySend();
+            handleEnterSend();
             return true;
         }
 
@@ -4628,6 +4779,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             onAgentPickerSelect={props.onAgentPickerSelect}
             onAgentPickerRequestClose={closeAgentPicker}
             agentPickerApplyLabel={props.agentPickerApplyLabel}
+            agentPickerFooter={props.agentPickerFooter}
             showSessionModePicker={showSessionModePicker}
             shouldRenderSessionModeChip={shouldRenderSessionModeChip}
             sessionModePickerAnchor={sessionModePickerAnchor}
@@ -4717,7 +4869,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             <TextSelectabilityScope selectable>
                 <View ref={overlayAnchorRef} testID="agent-input-composer" style={[styles.container, documentPanel ? styles.containerDocument : null, { paddingHorizontal: props.contentPaddingHorizontal ?? 0 }]}>
                     {instrumentStrip}
-                    <GlassSurface testID="agent-input-material-surface" themeSurface={{ surface: 'composer', part: 'root', state: props.disabled ? 'disabled' : 'default' }} {...panelMaterialProps} style={[styles.unifiedPanel, isMobileLayoutWidth(screenWidth) ? styles.unifiedPanelPhone : null, rhythmStyles.panel, props.panelStyle, styles.readOnlyPanel, embeddedPanel ? styles.embeddedPanel : null]}>
+                    <GlassSurface testID="agent-input-material-surface" themeSurface={{ surface: 'composer', part: 'root', state: props.disabled ? 'disabled' : 'default' }} {...panelMaterialProps} style={[styles.unifiedPanel, isMobileLayoutWidth(screenWidth) ? styles.unifiedPanelPhone : null, rhythmStyles.panel, props.panelStyle, styles.readOnlyPanel, documentPanel ? styles.documentPanel : null, embeddedPanel ? styles.embeddedPanel : null]}>
                         {composerPresentationFeedback}
                         {headerControlsLine}
                         <AgentInputAttachmentsRow items={attachmentRowItems} />
@@ -4744,16 +4896,17 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     }
 
     // Send (or Stop) for this composer; one node, placed by the footer below.
+    const questionSendLabel = composerRepliesToQuestion ? t('tools.askUserQuestion.sendAnswer') : undefined;
     const submitButtonNode = !controlsOnly && (submitEnabled || dictationPressHandler) ? (
         <AgentInputSubmitButton
             testID={isConversation ? AGENT_INPUT_TEST_IDS.sessionSend : AGENT_INPUT_TEST_IDS.newSessionSend}
             sessionId={props.sessionId}
-            submitAccessibilityLabel={submitAccessibilityLabel}
+            submitAccessibilityLabel={questionSendLabel ?? submitAccessibilityLabel}
             submitLabel={redirectLabel ?? props.submitLabel}
             fillsRow={namedSubmitFillsRow}
             // A named Send says its key too ("Post to GitHub (⌘↵)"): the second send key, as the person bound it.
-            submitTooltipLabel={props.submitTooltipLabel === undefined ? undefined
-                : withShortcut(props.submitTooltipLabel, alternateSendMode === null ? undefined : sendMenuShortcuts[alternateSendMode])}
+            submitTooltipLabel={questionSendLabel ?? (props.submitTooltipLabel === undefined ? undefined
+                : withShortcut(props.submitTooltipLabel, alternateSendMode === null ? undefined : sendMenuShortcuts[alternateSendMode]))}
             submitDisabledReason={props.submitDisabledReason}
             disabled={submitButtonDisabled}
             isSending={props.isSending}
@@ -4771,7 +4924,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             armedContinuationIdentityMark={armedContinuationIdentityMark}
             onSend={handleSend}
             onPrimarySend={handlePrimarySend}
-            sendMenuItems={sendMenuItems}
+            sendMenuItems={composerRepliesToQuestion ? undefined : sendMenuItems}
             onStop={handleAbortPress}
         />
     ) : null;
@@ -4787,15 +4940,17 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         </View>
     ) : null;
     // The field tools (prompt library, dictation): in the field's top-right corner, or on an embedded line.
+    const expressionControl = showExpressionButton || (pageOwnedControls && expressionMenuOpen) ? (
+        <ExpressionComposerControl size={AGENT_INPUT_QUIET_ICON_SIZE_PX} interactiveTargetEdgesPx={AGENT_INPUT_FIELD_ACCESSORY_EDGES_PX}
+            onInsertText={insertComposerText} onExpressionAttachment={props.onExpressionAttachment}
+            mediaDelivery={props.expressionMediaDelivery} accountLifetime={props.expressionAccountLifetime}
+            onSheetHeightChange={reportExpressionSheetHeight}
+            menu={pageOwnedControls ? { anchorRef: actionMenuAnchorRef, open: expressionMenuOpen, onOpenChange: setExpressionMenuOpen } : undefined} />
+    ) : null;
     const fieldAccessories = (
         <AgentInputFieldAccessories showLibrary={showPromptLibraryButton} onOpenLibrary={openPromptPicker} libraryOpen={promptPicker.isOpen}
             accessory={fieldAccessory}
-            expression={showExpressionButton ? (
-                <ExpressionComposerControl size={AGENT_INPUT_QUIET_ICON_SIZE_PX} interactiveTargetEdgesPx={AGENT_INPUT_FIELD_ACCESSORY_EDGES_PX}
-                    onInsertText={insertExpressionText} onExpressionAttachment={props.onExpressionAttachment}
-                    mediaDelivery={props.expressionMediaDelivery} accountLifetime={props.expressionAccountLifetime}
-                    onSheetHeightChange={reportExpressionSheetHeight} />
-            ) : null}
+            expression={showExpressionButton ? expressionControl : null}
             orderedIds={resolvedControls.accessories} belowToggle={shouldShowInputExpansionToggle}
             placement={embeddedPanel ? 'inline' : 'corner'} />
     );
@@ -4878,9 +5033,9 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                         paddingBottom={fieldPaddingY}
                         paddingRight={fieldInputPaddingRight}
                         onChangeText={handleComposerTextChange}
-                        placeholder={props.placeholder}
+                        placeholder={composerPlaceholder}
                         placeholderTextColor={theme.colors.composer.chipTint}
-                        accessibilityLabel={props.inputAccessibilityLabel ?? props.placeholder}
+                        accessibilityLabel={props.inputAccessibilityLabel ?? composerPlaceholder}
                         accessibilityHint={props.inputAccessibilityHint}
                         onKeyPress={handleKeyPress}
                         onStateChange={handleInputStateChange}
@@ -4953,9 +5108,9 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                         paddingBottom={nativeFieldPaddingY}
                         paddingRight={fieldInputPaddingRight}
                         onChangeText={handleComposerTextChange}
-                        placeholder={props.placeholder}
+                        placeholder={composerPlaceholder}
                         placeholderTextColor={theme.colors.composer.chipTint}
-                        accessibilityLabel={props.inputAccessibilityLabel ?? props.placeholder}
+                        accessibilityLabel={props.inputAccessibilityLabel ?? composerPlaceholder}
                         accessibilityHint={props.inputAccessibilityHint}
                         onKeyPress={handleKeyPress}
                         onStateChange={handleInputStateChange}
@@ -4999,6 +5154,20 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                         ? { height: 0 }
                         : [styles.composerPresentationEffects, { color: theme.colors.text.secondary }]}>
                         {abortConfirmationExpiresAt === 0 ? null : t('agentInput.pressAgainToStop')}
+                    </Text>
+                ) : props.stopUnavailableMessage ? (
+                    <Text
+                        accessibilityLiveRegion="polite"
+                        accessibilityRole={props.onStopUnavailableLinkPress ? 'link' : undefined}
+                        onPress={props.onStopUnavailableLinkPress}
+                        style={[
+                            styles.composerPresentationEffects,
+                            props.onStopUnavailableLinkPress
+                                ? { color: theme.colors.text.link, textDecorationLine: 'underline' }
+                                : { color: theme.colors.text.secondary },
+                        ]}
+                    >
+                        {props.stopUnavailableMessage}
                     </Text>
                 ) : null}
                 <View style={[styles.actionButtonsContainer, submitOwnsRow ? styles.actionButtonsContainerArmedRow : null]}>
@@ -5113,6 +5282,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                 ...(column.maxWidth === undefined ? [] : [{ maxWidth: column.maxWidth }]),
             ]} ref={overlayAnchorRef}>
                 {overlayLayer}
+                {pageOwnedControls ? expressionControl : null}
                 {activePastedTextRow?.pastedText && pastedTextEditor ? (
                     <PastedTextAttachmentEditor
                         key={pastedTextEditor.attachmentId}
@@ -5171,7 +5341,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                 {/* Box 2: Action Area (Input + Send) */}
                 <WebDropTargetView
                     ref={composerEntityDropRef}
-                    style={isGlassComposer ? styles.panelShadowGlass : styles.panelShadow}
+                    style={isGlassComposer || (documentPanel && !embeddedPanel) ? styles.panelShadowGlass : styles.panelShadow}
                     onLayout={(event) => {
                         updateNullableLayoutHeight(setPanelHeightPx, event.nativeEvent.layout.height);
                         measureComposerDrop();
@@ -5207,14 +5377,14 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                     ) : null}
                     {Platform.OS === 'web' ? (
                         <>
-                            {fixedComposerAttentionRequestsNode}
+                            {composerCapNode}
                             {headerControlsLine}
                             {embeddedPanel ? <View style={styles.embeddedLine}>{webTextSection}{embeddedTools}</View> : webTextSection}
                             {embeddedPanel ? null : actionFooter}
                         </>
                     ) : (
                         <View style={styles.nativeKeyboardPanelContent}>
-                            {fixedComposerAttentionRequestsNode}
+                            {composerCapNode}
                             {headerControlsLine}
                             {embeddedPanel ? <View style={styles.embeddedLine}>{nativeTextSection}{embeddedTools}</View> : nativeTextSection}
                             {embeddedPanel ? null : actionFooter}
@@ -5228,6 +5398,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                     editable={dictationEditable && !controlsOnly} kinds={props.autocompleteKinds}
                     inputRef={inputRef} externalFilesActive={fileDragActive}
                     referenceHost={props.composerReferenceHost} fileScope={props.composerFileScope}
+                    fieldLabel={props.inputAccessibilityLabel ?? props.placeholder}
                     /> : null}
                 </WebDropTargetView>
             </View>

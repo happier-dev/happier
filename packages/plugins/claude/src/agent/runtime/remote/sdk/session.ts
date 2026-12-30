@@ -1,6 +1,7 @@
+import type { ClaudeGoalPublicationReceipt } from '../../goalControl/nativeControl.js';
 import { isClaudeProgressUpdate } from '../../../transcripts/thinkingDisplay.js';
 import { createClaudeRuntimeAuthIdentity } from '../../../auth/services/runtime/requestIdentity.js';
-import { resolveClaudeRuntimeAuthEnvDiagnostic } from '../../../auth/services/runtime/env.js';
+import { readClaudeLaunchAuth, resolveClaudeRuntimeAuthEnvDiagnostic } from '../../../auth/services/runtime/env.js';
 
 import {
     AgentRuntimeJsonValueSchema,
@@ -26,6 +27,7 @@ import { createClaudeBackgroundTaskCauses, startsClaudeRun, type ClaudeBackgroun
 import { createClaudeSkillUsageWitness } from './skillUsage.js';
 import { CLAUDE_MCP_CONFIG_UNAVAILABLE_CODE, readClaudeMcpStartupFailure } from '../../../mcp/managedPolicy.js';
 import { parseMcpToolWireNameV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createClaudeNativeLaunchArgs } from '../../terminal/unified/launchIntent.js';
 import { buildClaudeMcpConfigArgs, materializeClaudeMcpConfigArgsForSpawn } from '../../../mcp/materializeConfigArgs.js';
 import {
     projectPluginFailureText,
@@ -78,10 +80,11 @@ import type {
     SDKUserMessage,
 } from '../../../sdk/types.js';
 import { createClaudeTaskNotificationToolResultProjector, readClaudeTaskLifecycleEnvelope } from '../../../transcripts/taskNotification.js';
+import { readClaudeBackgroundBashOutput } from './backgroundBashOutput.js';
 import { readClaudeNativeChildJournalModel } from '../../../transcripts/nativeChildModel.js';
 import { readClaudeNativePeerMessage } from '../../../transcripts/nativeSemanticProjection.js';
 import { readClaudeToolResultMediaRequests } from '../../../transcripts/toolResultMedia.js';
-import { buildClaudeJsonlPartLocalId, buildClaudeJsonlProviderFactLocalIdFromParts } from '../../../transcripts/providerFactIdentity.js';
+import { buildClaudeJsonlPartLocalId, buildClaudeJsonlProviderFactLocalIdFromParts, readClaudeMainAssistantStreamMessageId } from '../../../transcripts/providerFactIdentity.js';
 import { readClaudeJsonlRowTimestampMs } from '../../../transcripts/jsonlReplaySuppression.js';
 import { recordClaudeRuntimeProviderAccountUsageSnapshot } from '../../accountUsage.js';
 import { buildClaudeLiveContextUsageSnapshot } from '../../../usage/liveContextSnapshot.js';
@@ -119,13 +122,12 @@ import {
 import {
     buildClaudeSessionRuntimeIssue,
     projectClaudeRuntimeIssueQuotaWindows,
-    mapClaudeProviderFailureToUsageDetails,
     type ClaudeSessionRuntimeIssue,
     type ClaudeSessionRuntimeIssueSource,
     type ClaudeSessionRuntimeUsageLimitDetails,
 } from '../../issues/runtimeIssues.js';
-import { readClaudeUsageCreditsFailure } from '../../../auth/services/runtime/failure.js';
-import { mapClaudeProviderFailureToUsageDetails as classifyClaudeProviderFailure } from '../../../auth/services/runtime/usage.js';
+import { readClaudeUsageCreditsFailure, unwrapClaudeProviderErrorMessage } from '../../../auth/services/runtime/failure.js';
+import { mapClaudeProviderFailureToUsageDetails as classifyClaudeProviderFailure, type NormalizedClaudeUsageLimitDetails } from '../../../auth/services/runtime/usage.js';
 import {
     createClaudeUnifiedWorkflowRuntime,
 } from '../../../workflowRecords/index.js';
@@ -180,8 +182,9 @@ import {
 import { createClaudePermissionHookHandler } from '../../shared/permissionHookHandler.js';
 import { isClaudePrimaryNativeActivity } from '../../nativeActivity.js';
 import { buildClaudeHookSettingsOverlay } from '../../../hooks/settings.js';
-import { readClaudeNativeCommands } from '../../../transcripts/nativeCommands.js';
+import { projectClaudeNativeCommandDescriptors, readClaudeNativeCommands, readClaudeNativeSlashCommands, retainClaudeNativeCommandAliases } from '../../../transcripts/nativeCommands.js';
 import { resolveClaudeSessionLaunchSettingsOverlayArgs, type ClaudeProviderSettingsEnv } from '../../launchSettings.js';
+import { resolveClaudeOwnModelDefault } from '../../ownModelAfterProvider.js';
 import { buildClaudePluginDirArgs } from '../../pluginDirArgs.js';
 import { buildClaudeEffortCliArgs } from '../../reasoningEffort.js';
 import { CLAUDE_ASK_FIRST_MODE_ID } from '../../../permissionModes.js';
@@ -250,6 +253,7 @@ export type ClaudeAgentSdkSessionContext = ClaudeAgentSdkContextBase & Readonly<
 export type ClaudeAgentSdkExecutionRunContext = ClaudeAgentSdkContextBase & Readonly<{
     agentRuntime: ClaudeAgentSdkContextBase['agentRuntime'] & Readonly<{
         fileFollow: ClaudeUnifiedTerminalContext['agentRuntime']['transcripts']['fileFollow'];
+        publishRunNotice?: ClaudeUnifiedTerminalContext['agentRuntime']['transcripts']['publishSessionEvent'];
     }>;
     sessions?: never;
 }>;
@@ -352,6 +356,7 @@ function readRefreshedAccessToken(value: unknown): string | null {
 type ClaudeSdkFileCheckpoint = Readonly<{ inputId: string; userMessageId: string }>;
 
 function createDeferred(publishTurnTerminal = true): Readonly<{
+    ownsHostTurn: boolean;
     promise: Promise<void>;
     resolve(): void;
     reject(error: Error): void;
@@ -373,6 +378,7 @@ function createDeferred(publishTurnTerminal = true): Readonly<{
         rejectPromise = reject;
     });
     return {
+        ownsHostTurn: publishTurnTerminal,
         promise,
         resolve() {
             resolvePromise?.();
@@ -481,18 +487,6 @@ function readMessageId(message: unknown, fallback: string): string {
         ?? fallback;
 }
 
-function readSdkFailureUsageLimit(
-    message: SDKMessage,
-    rejectedAllowance: ClaudeSessionRuntimeUsageLimitDetails | null,
-): (ClaudeSessionRuntimeUsageLimitDetails & { providerErrorCode?: string }) | null {
-    const terminal = classifyClaudeProviderFailure(message);
-    if (!rejectedAllowance || !terminal || terminal.providerLimitId || terminal.recoverability === 'switch_account'
-        || (terminal.limitCategory !== 'rate_limit' && terminal.limitCategory !== 'usage_limit')
-        || (terminal.quotaScope !== 'unknown' && terminal.quotaScope !== 'account')
-        || !isClaudePrimaryNativeActivity(message)) return terminal;
-    return { ...rejectedAllowance, retryAfterMs: terminal.retryAfterMs ?? rejectedAllowance.retryAfterMs };
-}
-
 /** Claude may put a typed provider refusal inside its generic authentication wrapper. */
 function readStructuredProviderRefusal(
     message: SDKMessage,
@@ -536,7 +530,7 @@ function readStructuredProviderRefusal(
         preview: billing ? 'The provider refused this for billing. Add credit there, or choose another model.' : null,
         failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus,
             ...(providerErrorCode ? { providerErrorCode } : {}),
-            ...(said ? { providerErrorMessage: said } : {}) },
+            ...(said ? { providerErrorMessage: unwrapClaudeProviderErrorMessage(said) } : {}) },
         usageLimit,
     };
 }
@@ -581,7 +575,7 @@ function readSdkProviderRefusal(
             ? 'The provider refused this for billing. Add credit there, or choose another model.'
             : permissionRefusal ? null : preview),
         failureCause: permissionRefusal && preview && !billing
-            ? { ...failure.failureCause, providerErrorMessage: preview }
+            ? { ...failure.failureCause, providerErrorMessage: unwrapClaudeProviderErrorMessage(preview) }
             : failure.failureCause,
         usageLimit,
     };
@@ -589,7 +583,7 @@ function readSdkProviderRefusal(
 
 function readProviderFailureEvidence(
     message: SDKMessage,
-    rejectedAllowance: ClaudeSessionRuntimeUsageLimitDetails | null,
+    rejectedAllowance: NormalizedClaudeUsageLimitDetails | null,
     usesConfiguredProvider: boolean,
 ): ClaudeProviderFailureEvidence | null {
     if (!isSdkAssistantMessage(message)) return null;
@@ -597,7 +591,7 @@ function readProviderFailureEvidence(
     const providerErrorCode = readString(record.error);
     if (!providerErrorCode && !isClaudeNativeAssistantApiError(record) && !record.api_error_type && !record.apiErrorType) return null;
     if (!shouldSurfaceClaudeAgentSdkRuntimeFailure(message)) return null;
-    const usageLimit = readSdkFailureUsageLimit(message, rejectedAllowance);
+    const usageLimit = classifyClaudeProviderFailure(message, isClaudePrimaryNativeActivity(message) ? rejectedAllowance : null);
     const failure = readSdkProviderRefusal(message, usageLimit, usesConfiguredProvider);
     if (failure) return failure;
     const preview = readProviderErrorFirstLine(readAssistantText(message));
@@ -605,7 +599,7 @@ function readProviderFailureEvidence(
         ? {
             phase: 'turn', failureReason: usageLimit?.limitCategory === 'rate_limit' ? 'rate_limit' : 'unclassified_provider_error',
             ...(providerErrorCode ? { providerErrorCode: normalizeClaudeProviderErrorCode(providerErrorCode) } : {}),
-            providerErrorMessage: preview,
+            providerErrorMessage: unwrapClaudeProviderErrorMessage(preview),
         } : undefined;
     return {
         code: normalizeClaudeProviderErrorCode(providerErrorCode ?? 'provider_error'),
@@ -619,10 +613,10 @@ function readProviderFailureEvidence(
 
 function buildResultFailureEvidence(
     message: SDKResultMessage,
-    rejectedAllowance: ClaudeSessionRuntimeUsageLimitDetails | null,
+    rejectedAllowance: NormalizedClaudeUsageLimitDetails | null,
     usesConfiguredProvider: boolean,
 ): ClaudeProviderFailureEvidence {
-    const usageLimit = readSdkFailureUsageLimit(message, rejectedAllowance);
+    const usageLimit = classifyClaudeProviderFailure(message, isClaudePrimaryNativeActivity(message) ? rejectedAllowance : null);
     const failure = readSdkProviderRefusal(message, usageLimit, usesConfiguredProvider);
     if (failure) return failure;
     const preview = readProviderErrorFirstLine(readClaudeAgentSdkResultFailure(message) ?? message.result);
@@ -635,7 +629,8 @@ function buildResultFailureEvidence(
         source: 'agent_session_error',
         preview,
         failureCause: said && !usageLimit ? {
-            phase: 'turn', failureReason: 'unclassified_provider_error', providerErrorCode: code, providerErrorMessage: said,
+            phase: 'turn', failureReason: 'unclassified_provider_error', providerErrorCode: code,
+            providerErrorMessage: unwrapClaudeProviderErrorMessage(said),
         } : undefined,
         usageLimit,
     };
@@ -735,6 +730,7 @@ function mapSdkRuntimeEvent(params: Readonly<{
     sessionId: string;
     turnId: string | null;
     responseModel?: unknown;
+    streamMessageId?: string;
 }>): ProviderEventMessage | null {
     const { message } = params;
     const progressText = 'thinking_display' in message && isClaudeProgressUpdate(message.thinking_display, params.responseModel)
@@ -752,7 +748,7 @@ function mapSdkRuntimeEvent(params: Readonly<{
             ...(sidechainId ? { sidechainId } : {}),
             ...(turnId !== undefined ? { turnId } : {}),
             delta: { text },
-            ...(progressText ? { phase: 'commentary' } : {}),
+            ...(progressText ? { phase: 'commentary' } : params.streamMessageId ? { streamMessageId: params.streamMessageId } : {}),
         };
         // The SDK projection already admitted text and provider identity. Keep
         // the schema's diagnostic if the local envelope is ever invalid.
@@ -787,6 +783,8 @@ function mapSdkTranscriptEvent(params: Readonly<{
         ?? (isSdkAssistantMessage(params.message) ? readAssistantText(params.message) : null);
     if (!text) return null;
     const record = params.message as Readonly<Record<string, unknown>>;
+    const streamMessageId = !peerMessage && !params.providerFailurePreview
+        ? readClaudeMainAssistantStreamMessageId(record) : null;
     // Main-chain native text is also observed by ordered JSONL follow. Both
     // readers must publish the same fact identity. SDK-only error diagnostics
     // and child messages do not have that main-chain text projection.
@@ -807,6 +805,7 @@ function mapSdkTranscriptEvent(params: Readonly<{
         ...(readSdkSidechainId(params.message) ? { sidechainId: readSdkSidechainId(params.message) } : {}),
         agentId: 'claude',
         localId: sourceLocalId ?? `claude-sdk-${readMessageId(params.message, `assistant-${params.sequence}`)}`,
+        ...(streamMessageId ? { streamMessageId } : {}),
         body: {
             type: 'message',
             message: text,
@@ -915,6 +914,7 @@ function mapSdkToolRuntimeEvents(params: Readonly<{
     turnId: string | null;
     toolCallsById: Map<string, SdkToolCall>;
     taskNotificationProjector: ReturnType<typeof createClaudeTaskNotificationToolResultProjector>;
+    bashOutput?: string;
     canStopChild: (toolUseId: string) => boolean;
 }>): Readonly<{
     events: ProviderEventMessage[];
@@ -936,7 +936,9 @@ function mapSdkToolRuntimeEvents(params: Readonly<{
             toolInput: block.input,
         }));
     }
-    const taskProjection = params.taskNotificationProjector.project(params.message, sidechainId ? { sidechainId } : undefined);
+    const taskProjection = params.taskNotificationProjector.project(
+        params.message, sidechainId ? { sidechainId } : undefined, undefined, params.bashOutput,
+    );
     const historicalProviderSessionId = taskProjection?.historicalProviderSessionId;
     const toolResults = mapSdkToolResultRuntimeEvents({
         message: params.message,
@@ -961,6 +963,7 @@ export type ClaudeAgentSdkTurnOperationsParams = Readonly<{
     permissionEngine?: ClaudePermissionEngine;
     directory: string;
     launchEnv: Readonly<Record<string, string>>;
+    nativeArgs?: readonly string[];
     providerSettingsEnv?: ClaudeProviderSettingsEnv;
     advancedOptions?: ClaudeRemoteAdvancedOptions;
     settingSources?: QueryOptions['settingSources'];
@@ -974,8 +977,8 @@ export type ClaudeAgentSdkTurnOperationsParams = Readonly<{
     executionRunId?: string;
     abortSignal?: AbortSignal;
     initialModelId?: string | null;
-    /** Named at the launch while no model is chosen; see `resolveClaudeOwnModelAfterProvider`. */
-    ownModelAfterProvider?: string | null;
+    initialModelOverride?: string | null;
+    initialResetToDefault?: boolean;
     supportsEffort?: boolean;
     supportsSystemPromptSnapshotOff?: boolean;
     startupInstructions?: string;
@@ -1008,7 +1011,8 @@ export type ClaudeAgentSdkTurnOperationsParams = Readonly<{
     /** Read whenever Claude becomes idle: the quiet period after which its process ends, or null to keep it. */
     readIdleReleaseMs?: () => Promise<number | null>;
     /** Native AgentRuntime work-state projection; omitting it preserves the legacy metadata owner. */
-    publishGoalWorkState?: (snapshot: SessionWorkStateV1) => void | Promise<void>;
+    publishGoalWorkState?: (snapshot: SessionWorkStateV1, goalControl?: 'set' | 'clear') =>
+        void | Promise<ClaudeGoalPublicationReceipt | void>;
 }>;
 
 export type ClaudeAgentSdkNativeOperations = ClaudeRuntimeTurnOperations & Readonly<{
@@ -1055,6 +1059,7 @@ export function createClaudeAgentSdkTurnOperations(
             ? createClaudePermissionEngine(sessionContext)
             : (() => { throw new Error('Claude detached execution requires an explicit permission engine.'); })());
     const listeners = new Set<(event: ClaudeProviderEvent) => void>();
+    let commandCatalog: Extract<ClaudeProviderEvent, { kind: 'available-commands' }> | undefined;
     const effectiveModelListeners = new Set<(evidence: ClaudeEffectiveModelEvidence) => void>();
     const usageObservationListeners = new Set<(observation: ClaudeRuntimeUsageObservation) => void>();
     let providerSessionId = readClaudeProviderIdentityValue(params.materializedForkChildProviderSessionId);
@@ -1108,7 +1113,8 @@ export function createClaudeAgentSdkTurnOperations(
     let synchronizedNativePermissionMode: ClaudeProviderPermissionMode | null = livePermissionModeFor(currentPermission);
     let permissionModeUpdate = Promise.resolve();
     let currentWorkspaceWrites = params.workspaceWrites ?? 'allow';
-    let currentModelId: string | null = readString(params.initialModelId);
+    let currentModelId = readString(params.initialModelId) ?? params.initialModelOverride ?? null;
+    let currentModelSelection = params.initialResetToDefault ? 'default' : readString(params.initialModelId);
     let currentProviderModel = params.providerModel;
     let currentFallbackModel: string | null = null;
     const supportsEffort = params.supportsEffort !== false;
@@ -1136,7 +1142,8 @@ export function createClaudeAgentSdkTurnOperations(
     async function releaseWhenIdle(retained: NonNullable<typeof retainedIdleQuery>): Promise<void> {
         clearTimeout(idleReleaseTimer);
         const quietMs = await params.readIdleReleaseMs?.() ?? null;
-        if (quietMs === null || runtimeDisposed || retainedIdleQuery !== retained) return;
+        if (quietMs === null || runtimeDisposed || retainedIdleQuery !== retained
+            || retained.query.hasProcessLocalSkillHooks()) return;
         clearTimeout(idleReleaseTimer);
         idleReleaseTimer = setTimeout(async () => {
             const isBusy = () => {
@@ -1149,7 +1156,7 @@ export function createClaudeAgentSdkTurnOperations(
             if (isBusy()) return await releaseWhenIdle(retained);
             const isStillWanted = await params.readIdleReleaseMs?.() ?? null;
             if (isStillWanted === null || runtimeDisposed || retainedIdleQuery !== retained || isBusy()
-                || !readCurrentResumeProviderSessionId()) return;
+                || retained.query.hasProcessLocalSkillHooks() || !readCurrentResumeProviderSessionId()) return;
             params.ctx.logger.info('[ClaudeAgentSdk] Ending the idle Claude process', { quietMs });
             await invalidateRetainedQueryReuse().catch(error => {
                 params.ctx.logger.warn('[ClaudeAgentSdk] Could not end the idle Claude process', { error });
@@ -1179,16 +1186,24 @@ export function createClaudeAgentSdkTurnOperations(
         return null;
     }
 
-    async function invalidateRetainedQueryReuse(): Promise<void> {
+    async function invalidateRetainedQueryReuse(reason?: 'terminal_started'): Promise<void> {
         if (adoptedQuery && adoptedQuery === retainedIdleQuery?.query) adoptedQuery = null;
         // disposeQuery is also the existing eligibility witness for a trailing cancellation
         // result. Clear it so an old query cannot become reusable after this setting change.
         disposeQuery = null;
         const retained = retainedIdleQuery;
         retainedIdleQuery = null;
-        // Its background work still runs: the reader closes the process when that has ended.
-        if (retained && waitingTurn?.query !== retained.query
-            && !(retained.attended && providerActivityLedger.hasUnsettledProviderTasks(retained.query))) await retained.query.dispose();
+        // Settings change future launches. Terminal takeover also ends an outstanding handover,
+        // even if an earlier settings update already cleared the query's reuse eligibility.
+        if (reason === 'terminal_started' && waitingTurn) {
+            const waiting = waitingTurn;
+            waitingTurn = null;
+            waiting.settle(false);
+            waiting.query.closePromptSubmissions(new Error('Claude SDK query was retired before the next turn began.'));
+        }
+        // The reader still owns an in-flight handover and any live background work.
+        if (!retained || waitingTurn?.query === retained.query) return;
+        if (!(retained.attended && providerActivityLedger.hasUnsettledProviderTasks(retained.query))) await retained.query.dispose();
     }
 
     /** Retires the Claude started at open while it is still unprompted (a turn never reused it). */
@@ -1294,18 +1309,19 @@ export function createClaudeAgentSdkTurnOperations(
     // Centralized native `/goal` runtime. The SOURCE observes the live SDK stream (system-init
     // `slash_commands` => `/goal` capability) AND the file-only `goal_status` attachments via the
     // narrow JSONL tail below; the effector injects a literal `/goal …` user turn.
-    const goalControlObservations = new Set<(snapshot: SessionWorkStateV1, publication: Promise<void>, afterGoalCommandAdmission: boolean) => void>();
+    const goalControlObservations = new Set<(snapshot: SessionWorkStateV1,
+        publication: Promise<ClaudeGoalPublicationReceipt | void>, afterGoalCommandAdmission: boolean) => void>();
     const goalRuntime = sessionWorkStateEnabled
         ? createClaudeUnifiedGoalRuntime({
             backendId: 'claude',
             agentId: 'claude',
             getCurrentClaudeSessionId: () => providerSessionId,
             ...(params.publishGoalWorkState
-                ? { publishWorkStateSnapshot: (snapshot: SessionWorkStateV1, afterGoalCommandAdmission = false) => {
+                ? { publishWorkStateSnapshot: async (snapshot: SessionWorkStateV1, goalControl) => {
                     hasActiveGoal = snapshot.items.some(item => item.kind === 'goal' && item.status === 'active');
-                    const publication = Promise.resolve().then(() => params.publishGoalWorkState!(snapshot));
-                    for (const observe of goalControlObservations) observe(snapshot, publication, afterGoalCommandAdmission);
-                    return publication;
+                    const publication = Promise.resolve().then(() => params.publishGoalWorkState!(snapshot, goalControl));
+                    for (const observe of goalControlObservations) observe(snapshot, publication, goalControl === 'set');
+                    await publication;
                 } }
                 : {}),
             injectGoalCommand: async (message) => {
@@ -1332,7 +1348,7 @@ export function createClaudeAgentSdkTurnOperations(
         if (turnInFlight) return await effect();
         goalRuntime?.source.beginGoalCommandObservation(null);
         let observed = false;
-        let confirm!: () => void;
+        let confirm!: (receipt: ClaudeGoalPublicationReceipt | void) => void;
         let refuse!: (error: unknown) => void;
         class SettlementError extends Error {
             constructor(readonly phase: SessionGoalControlFailureV1['phase'], cause: unknown) {
@@ -1342,11 +1358,12 @@ export function createClaudeAgentSdkTurnOperations(
         const inPhase = async <T>(phase: SessionGoalControlFailureV1['phase'], run: () => Promise<T>): Promise<T> => {
             try { return await run(); } catch (cause) { throw new SettlementError(phase, cause); }
         };
-        const acknowledgement = new Promise<void>((resolve, reject) => { confirm = resolve; refuse = reject; });
+        const acknowledgement = new Promise<ClaudeGoalPublicationReceipt | void>((resolve, reject) => { confirm = resolve; refuse = reject; });
         // Native file evidence may arrive while the transport is still admitting
         // the command; retain its exact host publication receipt for this caller.
         acknowledgement.catch(() => undefined);
-        const observe = (snapshot: SessionWorkStateV1, publication: Promise<void>, afterGoalCommandAdmission: boolean) => {
+        const observe = (snapshot: SessionWorkStateV1,
+            publication: Promise<ClaudeGoalPublicationReceipt | void>, afterGoalCommandAdmission: boolean) => {
             if (observed || (!waitForNativeCompletion && !afterGoalCommandAdmission) || !matches(snapshot)) return;
             observed = true;
             void publication.then(confirm, cause => refuse(new SettlementError('host_publication_rejected', cause)));
@@ -1361,10 +1378,10 @@ export function createClaudeAgentSdkTurnOperations(
             const completion = inPhase('provider_completion', () => operations.waitForProviderTurnCompletion()).then(async () => {
                 if (!observed) await inPhase('tail_drain', async () => { await goalStatusTail?.drainNow(); });
                 if (!observed) throw new SettlementError('missing_matching_publication', new Error('Native Goal state was not published'));
-                await acknowledgement;
+                return await acknowledgement;
             });
-            await (waitForNativeCompletion ? completion : Promise.race([acknowledgement, completion]));
-            return result;
+            const receipt = await (waitForNativeCompletion ? completion : Promise.race([acknowledgement, completion]));
+            return receipt ?? result;
         } catch (cause) {
             return { ok: false, errorCode: 'session_goal_control_work_state_unavailable', error: 'session_goal_control_work_state_unavailable',
                 goalControlFailure: { phase: cause instanceof SettlementError ? cause.phase : 'native_effect' } satisfies SessionGoalControlFailureV1 };
@@ -1470,12 +1487,12 @@ export function createClaudeAgentSdkTurnOperations(
                     // it before follow admission, whose hosted reader consumes it.
                     publishProviderSessionId(provenProviderSessionId);
                 }
-                // A fresh SessionStart precedes creation of Claude's JSONL file.
-                // This accepted-prompt proof supplies the materialized transcript.
-                await bindOrderedSourceHistory(provenProviderSessionId, {}, true);
-                if (!isCurrent() || providerSessionId !== provenProviderSessionId) return;
-                if (params.enableSessionResumability !== true) return;
-                ensureGoalStatusTail();
+                // This proof identifies the materialized transcript. Ordered history can
+                // wait for the Home independently of proving identity and settling the Turn.
+                void bindOrderedSourceHistory(provenProviderSessionId, {}, true).catch(error => {
+                    params.ctx.logger.warn('[ClaudeAgentSdk] ordered source transcript baseline failed', { error });
+                });
+                if (params.enableSessionResumability === true) ensureGoalStatusTail();
             },
         })
         : null;
@@ -1737,6 +1754,7 @@ export function createClaudeAgentSdkTurnOperations(
 
     function publishRuntimeEvent(event: ClaudeProviderEvent | null): void {
         if (!event) return;
+        if (event.kind === 'available-commands') commandCatalog = event;
         if (event.kind === 'turn-failed') event = { ...event,
             issue: projectClaudeRuntimeIssueQuotaWindows(event.issue, runtimeAuthIdentity.readQuotaWindows()) };
         for (const listener of Array.from(listeners)) {
@@ -1875,16 +1893,29 @@ export function createClaudeAgentSdkTurnOperations(
         },
     };
 
+    const nativeLaunchArgs = createClaudeNativeLaunchArgs(params.nativeArgs);
     const sdkRequestClocks = new WeakMap<SDKMessage, number>();
     function createOwnedQuery(config: Parameters<typeof queryWithContext>[1], readTurnId?: () => string | null): ClaudeSdkQuery {
         if (runtimeDisposed) throw new Error('Claude Agent SDK runtime is disposed.');
         let inference: { id: string; sessionId: string | null; startedAtMs: number } | null = null;
+        const cliArgs = nativeLaunchArgs.read(Boolean(config.options?.resume));
+        if (config.options?.resume) nativeLaunchArgs.consumeStartupSelectors();
+        let hasInitializeCatalog = false;
         const turnQuery = queryWithContext(params.queryContext ?? params.ctx.agentRuntime.exec, {
             ...config,
+            onInitialized(response) {
+                if (!readTurnId || !isRecord(response) || !Array.isArray(response.commands)) return;
+                hasInitializeCatalog = true;
+                publishRuntimeEvent({
+                    kind: 'available-commands', sessionId: readRuntimeEventSessionId(),
+                    emittedAtMs: Date.now(), commands: projectClaudeNativeCommandDescriptors(response.commands),
+                });
+            },
             // Apply the Run ceiling after advanced/native options, including idle control queries.
             options: {
                 ...config.options,
                 ...noToolsLaunchOptions,
+                ...(cliArgs.length ? { extraArgs: [...(config.options?.extraArgs ?? []), ...cliArgs] } : {}),
                 onPermissionAbort: (agentId) => {
                     // A Stop for the main request can end as error_during_execution.
                     // Claude stops a background agent's request within the shared query.
@@ -1907,6 +1938,14 @@ export function createClaudeAgentSdkTurnOperations(
                 },
             },
             onMessageReceived(message) {
+                if (readTurnId && isSdkSystemMessage(message) && (message.subtype !== 'init' || !hasInitializeCatalog)
+                    && !isReplayClaudeAgentSdkMessage(message)) {
+                    const commands = readClaudeNativeCommands(message);
+                    if (commands !== null) publishRuntimeEvent({
+                        kind: 'available-commands', sessionId: readRuntimeEventSessionId(), emittedAtMs: Date.now(),
+                        commands: retainClaudeNativeCommandAliases(commands, commandCatalog?.commands ?? []),
+                    });
+                }
                 if (isClaudePrimaryNativeActivity(message)) {
                     const nativeSessionId = readString(message.session_id);
                     const sameSession = !nativeSessionId || !providerSessionId || nativeSessionId === providerSessionId;
@@ -2205,7 +2244,15 @@ export function createClaudeAgentSdkTurnOperations(
         if (!transformedInput) {
             return deniedToolInterception('Tool interception returned invalid input.');
         }
-        return resolvePermissionAfterInterception(toolName, transformedInput, options);
+        // Claude's ordinary helpers inherit Plan. A named or explicit teammate can have a different mode.
+        const nativeSubagentInheritsPlan = isGenericSubagentToolName(toolName) && !options.agentId
+            && sessionContext?.agentRuntime.adoptsHeldAgent !== true
+            && synchronizedNativePermissionMode === 'plan' && livePermissionModeFor(currentPermission) === 'plan'
+            && !Object.hasOwn(transformedInput, 'name') && !Object.hasOwn(transformedInput, 'team_name');
+        return resolvePermissionAfterInterception(toolName, transformedInput, {
+            ...options,
+            ...(nativeSubagentInheritsPlan ? { nativeSubagentInheritsPlan: true } : {}),
+        });
     }
 
     async function resolvePermissionAfterInterception(
@@ -2219,7 +2266,7 @@ export function createClaudeAgentSdkTurnOperations(
         const result = await permissionEngine.canCallTool(toolName, input, {
             ...options,
             ...(sessionContext && !params.executionRunId && currentPermission.agentModeId === CLAUDE_ASK_FIRST_MODE_ID
-                ? { offerSessionEditApproval: true } : {}),
+                ? { useNativePermissionSuggestions: true } : {}),
         });
         if (result.behavior === 'allow' && Array.isArray(result.updatedPermissions)
             && result.updatedPermissions.some((update: unknown) => isRecord(update) && update.type === 'setMode'
@@ -2300,6 +2347,8 @@ export function createClaudeAgentSdkTurnOperations(
         : null;
 
     const launchAuth = resolveClaudeRuntimeAuthEnvDiagnostic(params.launchEnv);
+    const connectedAuth = readClaudeLaunchAuth(params.launchEnv);
+    const usesConnectedAnthropicKey = connectedAuth.serviceId === 'happier.agent.claude/anthropic' && connectedAuth.materialized;
     const canUsePersonalApiKey = !claudeSubscriptionRuntimeAuthSelection
         && !launchAuth.hasClaudeCodeOauthToken && !launchAuth.hasAnthropicOauthToken && !launchAuth.hasClaudeCodeSetupToken;
 
@@ -2341,8 +2390,8 @@ export function createClaudeAgentSdkTurnOperations(
      * as soon as the interrupt is dispatched. Waiting for the provider's trailing interruption
      * result left `waitForProviderTurnCompletion` unsettled and `turnInFlight` latched whenever a
      * wedged CLI never answered, so the session could never accept another prompt. The interrupted
-     * query keeps draining. A runner that adopted a held Agent must keep using that query,
-     * including while the interruption result is still in flight.
+     * query keeps draining. A held Agent or a query with live background work can take the next
+     * prompt through its existing reader while the interruption result is still in flight.
      */
     function settleRequestedCancellation(turnQuery: ClaudeSdkQuery, reason: ClaudeProviderTurnCancelReason): void {
         if (activeQuery !== turnQuery) return;
@@ -2353,7 +2402,8 @@ export function createClaudeAgentSdkTurnOperations(
         publishSteerAvailability();
         lastTurnCompletionFailure = null;
         reconcileProviderTaskRuntimeActivityForCurrentQuery('user-cancelled');
-        if (sessionContext?.agentRuntime.adoptsHeldAgent === true) {
+        if (sessionContext?.agentRuntime.adoptsHeldAgent === true
+            || providerActivityLedger.hasUnsettledProviderTasks(turnQuery)) {
             retainIdleQueryForNextTurn(turnQuery, null, undefined, true);
         }
         publishCancelledTurnTerminal(completion, reason, cancelledTurnId);
@@ -2379,7 +2429,7 @@ export function createClaudeAgentSdkTurnOperations(
         let retainQueryForNextTurn = false;
         let messageSequence = 0;
         let publishedTranscriptText = false;
-        let rejectedAllowance: ClaudeSessionRuntimeUsageLimitDetails | null = null;
+        let rejectedAllowance: NormalizedClaudeUsageLimitDetails | null = null;
         const usesConfiguredProvider = currentProviderModel !== undefined;
         let foregroundCompleted = false;
         const projectRetryProgress = createClaudeAgentSdkRetryProgress();
@@ -2387,7 +2437,7 @@ export function createClaudeAgentSdkTurnOperations(
             && !cancelledQueries.has(turnQuery) && activeCompletion === completion ? turnId : null;
         let sdkResultSubtype: string | null = null;
         let observedMainModelId: string | null = null;
-        const streamingResponseModels = new Map<string | undefined, unknown>();
+        const streamingResponses = new Map<string | undefined, { model: unknown; messageId: string | null }>();
         const contextUsage = createClaudeCompletedContextUsage();
         let completedMessageCandidate: Readonly<{ uuid: unknown; sessionId: unknown }> | null = null;
         let unpublishedLaunchEffort = launchEffort ?? null;
@@ -2564,11 +2614,16 @@ export function createClaudeAgentSdkTurnOperations(
                 }
                 let providerRetryAuthFailure;
                 if (systemSubtype === 'api_retry' && readForegroundTurnId()) {
-                    const apiKeySource = turnQuery.readSessionApiKeySource();
-                    const hasPersonalApiKey = canUsePersonalApiKey && (apiKeySource === 'ANTHROPIC_API_KEY'
-                        || (apiKeySource === null && launchAuth.hasAnthropicApiKey));
-                    const retryCredential = currentProviderModel ? 'bound_provider' : !hasPersonalApiKey ? null
-                        : launchAuth.hasAnthropicApiKey ? 'personal_environment' : 'personal_settings';
+                    const credentialSource = turnQuery.readSessionCredentialSource();
+                    const hasPersonalApiKey = canUsePersonalApiKey && (credentialSource === 'ANTHROPIC_API_KEY'
+                        || (credentialSource === null && launchAuth.hasAnthropicApiKey));
+                    const hasPersonalAuthToken = canUsePersonalApiKey && (credentialSource === 'ANTHROPIC_AUTH_TOKEN'
+                        || (launchAuth.hasAnthropicAuthToken && (credentialSource === 'none' || credentialSource === null)));
+                    const retryCredential = currentProviderModel ? 'bound_provider'
+                        : hasPersonalApiKey ? (usesConnectedAnthropicKey ? 'connected_anthropic'
+                            : launchAuth.hasAnthropicApiKey ? 'personal_environment' : 'personal_settings')
+                        : hasPersonalAuthToken ? (launchAuth.hasAnthropicAuthToken ? 'personal_environment_token' : 'personal_settings_token')
+                        : canUsePersonalApiKey && credentialSource === 'apiKeyHelper' ? 'personal_settings_helper' : null;
                     providerRetryAuthFailure = readClaudeAgentSdkRetryAuthFailure(message, retryCredential);
                 }
                 const retryProgress = providerRetryAuthFailure ? null
@@ -2583,13 +2638,6 @@ export function createClaudeAgentSdkTurnOperations(
                 if (!isReplayClaudeAgentSdkMessage(message)) {
                     mcpUsage.observe(message);
                     skillUsage.observe(message);
-                }
-                const commands = readClaudeNativeCommands(message);
-                if (commands !== null) {
-                    publishRuntimeEvent(ClaudeProviderEventSchema.parse({
-                        kind: 'available-commands', sessionId: readRuntimeEventSessionId(),
-                        emittedAtMs: Date.now(), commands,
-                    }));
                 }
                 messageSequence += 1;
                 const assistantSidechainId = isSdkAssistantMessage(message) ? readSdkSidechainId(message) : undefined;
@@ -2606,12 +2654,35 @@ export function createClaudeAgentSdkTurnOperations(
                         publishRuntimeEvent(nativeChildModelEvent(readRuntimeEventSessionId(), assistantSidechainId, childModelId));
                     }
                 }
+                if (publishSdkToolEvents && providerSessionId && messageSessionId === providerSessionId
+                    && isLiveMainMessage && message.type === 'user' && 'tool_use_result' in message) {
+                    // A fast foreground Agent can report its actual model only on the completed result.
+                    const metadata = message.tool_use_result;
+                    const modelId = isRecord(metadata) && metadata.status === 'completed'
+                        ? readClaudeProviderIdentityValue(metadata.resolvedModel) : null;
+                    if (modelId) {
+                        const [result, extraResult] = extractToolResultBlocksFromSdkMessage(message);
+                        if (result && !extraResult && result.isError !== true) {
+                            const child = toolCallsById.get(result.toolUseId);
+                            if (child && !child.observedModelId && isGenericSubagentToolName(child.name)) {
+                                child.observedModelId = modelId;
+                                publishRuntimeEvent(nativeChildModelEvent(readRuntimeEventSessionId(), result.toolUseId, modelId));
+                            }
+                        }
+                    }
+                }
+                let bashOutput: string | undefined;
                 if (publishSdkToolEvents && providerSessionId && isSdkSystemMessage(message)
                     && message.subtype === 'task_notification' && !isReplayClaudeAgentSdkMessage(message)) {
                     const settled = readClaudeTaskLifecycleEnvelope(message);
                     if (settled?.taskId && settled.toolUseId && settled.sourceSessionId === providerSessionId
                         && (settled.status === 'complete' || settled.status === 'failed' || settled.status === 'cancelled')) {
                         const child = toolCallsById.get(settled.toolUseId);
+                        if (child && isLiveMainMessage && normalizeClaudeToolNameToCanonicalToolNameV2(child.name) === 'Bash') {
+                            bashOutput = await readClaudeBackgroundBashOutput(
+                                message.output_file, params.directory, providerSessionId, settled.taskId,
+                            );
+                        }
                         if (child && !child.observedModelId && isGenericSubagentToolName(child.name)) {
                             // Fast foreground calls can settle without an SDK child assistant row.
                             const transcriptPath = promotedTranscriptPath
@@ -2652,7 +2723,7 @@ export function createClaudeAgentSdkTurnOperations(
                     if (!nativeSessionId || !providerSessionId || nativeSessionId === providerSessionId) {
                         // The quota event describes availability. Only the same turn's failed
                         // assistant or result can turn it into a Session issue.
-                        const allowance = mapClaudeProviderFailureToUsageDetails(message);
+                        const allowance = classifyClaudeProviderFailure(message);
                         rejectedAllowance = allowance?.limitCategory === 'usage_limit'
                             && allowance.overage?.status !== 'allowed' && allowance.overage?.status !== 'allowed_warning'
                             ? allowance : null;
@@ -2661,9 +2732,24 @@ export function createClaudeAgentSdkTurnOperations(
                 // This synthetic diagnostic precedes the authoritative result. A helper has no such result here.
                 if (isSdkAssistantMessage(message) && message.error === 'max_output_tokens'
                     && isClaudePrimaryNativeActivity(message)) continue;
-                const nextProviderFailure: ClaudeProviderFailureEvidence | null = providerRetryAuthFailure
-                    ? { ...providerRetryAuthFailure, preview: providerRetryAuthFailure.sanitizedPreview ?? null }
-                    : readProviderFailureEvidence(message, rejectedAllowance, usesConfiguredProvider);
+                const blockedPrompt = isSdkSystemMessage(message) && systemSubtype === 'informational'
+                    && isRecord(message.prompt_submit_outcome) && message.prompt_submit_outcome.kind === 'blocked_by_hook'
+                    ? message.prompt_submit_outcome : null;
+                // The hook notice is authoritative. Claude's later successful result echoes the rejected input.
+                const hookRefusal = blockedPrompt && readForegroundTurnId() && isClaudePrimaryNativeActivity(message)
+                    ? sanitizeProviderErrorPreview(blockedPrompt.reason) ?? 'UserPromptSubmit operation blocked by hook'
+                    : null;
+                const nextProviderFailure: ClaudeProviderFailureEvidence | null = hookRefusal
+                    ? { code: 'blocked_by_hook', source: 'agent_session_error', preview: hookRefusal,
+                        failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error',
+                            providerErrorMessage: hookRefusal } }
+                    : providerRetryAuthFailure
+                        ? { ...providerRetryAuthFailure, preview: providerRetryAuthFailure.sanitizedPreview ?? null }
+                        : readProviderFailureEvidence(message, rejectedAllowance, usesConfiguredProvider);
+                const isUsageLimitFailure = Boolean(nextProviderFailure?.usageLimit);
+                // Seal writes immediately. finishReading awaits receipt settlement after the turn fails.
+                const quotaRetirement = nextProviderFailure?.usageLimit?.limitCategory === 'usage_limit' && !cancelledQueries.has(turnQuery);
+                if (quotaRetirement) void turnQuery.dispose('usage-limit', resumeIdentityOwner?.readSavedPrompts).catch(() => undefined);
                 observeSessionWorkStateMessage(message);
                 if (isSdkSystemMessage(message) && message.subtype === 'model_refusal_fallback'
                     && isClaudePrimaryNativeActivity(message)) {
@@ -2682,12 +2768,8 @@ export function createClaudeAgentSdkTurnOperations(
                 const isSessionNotice = (systemSubtype === 'informational' || systemSubtype === 'session_writes_lost'
                     || systemSubtype === 'model_refusal_fallback')
                     && isSdkSystemMessage(message);
-                if (isSessionNotice && !isReplayClaudeAgentSdkMessage(message)
-                    && 'transcripts' in params.ctx.agentRuntime) {
+                if (isSessionNotice && !isReplayClaudeAgentSdkMessage(message)) {
                     let warning: string | null = null;
-                    // The result carries a blocked prompt's explanation on both surfaces.
-                    const blockedPrompt = isRecord(message.prompt_submit_outcome)
-                        && message.prompt_submit_outcome.kind === 'blocked_by_hook';
                     if (message.subtype === 'model_refusal_fallback'
                         || (message.subtype === 'informational' && message.level === 'warning' && !blockedPrompt)) {
                         warning = sanitizeProviderErrorPreview(message.content);
@@ -2758,25 +2840,36 @@ export function createClaudeAgentSdkTurnOperations(
                 }
                 // The failed-turn issue carries the limit's message and its reset.
                 // Publishing it as assistant output would say it twice, or append it to the recovered answer.
-                const isUsageLimitFailure = Boolean(nextProviderFailure?.usageLimit);
                 if (!isUsageLimitFailure && !isSdkResultMessage(message) && (params.publishSdkMessages === true
                     || (params.publishTranscriptMessages === true && message.type === 'stream_event'))) {
                     const sidechainId = readSdkSidechainId(message);
                     if (message.type === 'stream_event' && isRecord(message.event)) {
                         const event = message.event;
                         if (event.type === 'message_start') {
-                            streamingResponseModels.set(sidechainId, isRecord(event.message) ? event.message.model : undefined);
+                            if (isRecord(event.message)) {
+                                streamingResponses.set(sidechainId, {
+                                    model: event.message.model,
+                                    messageId: readClaudeProviderIdentityValue(event.message.id),
+                                });
+                            } else {
+                                streamingResponses.delete(sidechainId);
+                            }
                         } else if (event.type === 'message_stop') {
-                            streamingResponseModels.delete(sidechainId);
+                            streamingResponses.delete(sidechainId);
                         }
                     }
+                    const response = streamingResponses.get(sidechainId);
                     const runtimeEvent = mapSdkRuntimeEvent({
                         message,
-                        responseModel: streamingResponseModels.get(sidechainId),
+                        responseModel: response?.model,
+                        streamMessageId: response?.messageId ?? undefined,
                         sessionId: providerSessionId ?? readString(params.happierSessionId) ?? 'claude-agent-sdk',
                         turnId: readForegroundTurnId(),
                     });
-                    publishRuntimeEvent(runtimeEvent);
+                    // A native control has no host turn to reconcile a draft with the committed text.
+                    if (runtimeEvent?.kind !== 'message-delta' || completion.ownsHostTurn) {
+                        publishRuntimeEvent(runtimeEvent);
+                    }
                 }
                 if (extractToolUseBlocksFromSdkMessage(message)
                     .some(block => normalizeClaudeToolNameToCanonicalToolNameV2(block.name) === 'AgentTeamCreate')) queriesWithTeam.add(turnQuery);
@@ -2789,6 +2882,7 @@ export function createClaudeAgentSdkTurnOperations(
                         turnId: readForegroundTurnId(),
                         toolCallsById,
                         taskNotificationProjector,
+                        bashOutput,
                         canStopChild: toolUseId => !isReplayClaudeAgentSdkMessage(message)
                             && providerSessionId !== null
                             && providerActivityLedger.resolveNativeChild(providerSessionId, toolUseId, turnQuery) !== null,
@@ -2888,9 +2982,10 @@ export function createClaudeAgentSdkTurnOperations(
                     publishSteerAvailability();
                     reconcileProviderTaskRuntimeActivityForCurrentQuery('provider-error');
                     publishProviderFailureTerminal(nextProviderFailure);
-                    const providerError = createProviderFailureError(nextProviderFailure);
+                    const providerError = hookRefusal ? new Error(hookRefusal) : createProviderFailureError(nextProviderFailure);
                     lastTurnCompletionFailure = providerError;
                     completion.reject(providerError);
+                    if (quotaRetirement) return;
                     if (waitingTurn?.query !== turnQuery) return;
                     foregroundCompleted = true;
                     runFailed = message.type !== 'result';
@@ -2900,7 +2995,7 @@ export function createClaudeAgentSdkTurnOperations(
                     const type = readString(message.type);
                     if (type && type !== 'assistant' && type !== 'user' && type !== 'stream_event'
                         && !isRateLimitEvent && !isInit && !isSessionNotice && !isCompaction
-                        && !retryProgress && commands === null && !hookObservationLost
+                        && !retryProgress && !Array.isArray(readClaudeNativeSlashCommands(message)) && !hookObservationLost
                         && !taskEvent.activity && !taskEvent.interruptTarget) {
                         params.ctx.logger.debug('Unread Claude SDK event', { type: systemSubtype ? `${type}/${systemSubtype}` : type });
                     }
@@ -2937,6 +3032,9 @@ export function createClaudeAgentSdkTurnOperations(
                 if (workflowRuntime) void workflowRuntime.flush().catch(() => undefined);
                 // Query owns native prompt attribution; this ordered consumer owns turn lifecycle.
                 const settlement = turnQuery.settleForegroundResult(message);
+                const resultFailure = isSuccessfulResultMessage ? null : buildResultFailureEvidence(message, rejectedAllowance, usesConfiguredProvider);
+                const retireForQuota = resultFailure?.usageLimit?.limitCategory === 'usage_limit'
+                    && isLiveMainMessage && settlement !== 'foreign' && !cancelledQueries.has(turnQuery);
                 const contextEvidence = isLiveMainMessage ? contextUsage.finish() : null;
                 const resultTurn = {
                     completion,
@@ -2954,15 +3052,15 @@ export function createClaudeAgentSdkTurnOperations(
                     !foregroundCompleted
                     && !cancelledQueries.has(turnQuery)
                     && settlement !== 'complete'
+                    && !retireForQuota
                 ) {
-                    const failure = isSuccessfulResultMessage ? null : buildResultFailureEvidence(message, rejectedAllowance, usesConfiguredProvider);
                     awaitedAgents = null;
-                    publishResultEvidence(resultTurn, failure?.preview !== null
+                    publishResultEvidence(resultTurn, resultFailure?.preview !== null
                         && (settlement !== 'foreign' || params.publishTranscriptMessages === true));
                     completedMessageCandidate = null;
-                    if (failure) {
+                    if (resultFailure) {
                         params.ctx.logger.warn('[ClaudeAgentSdk] Earlier result failed while user turns remain queued', {
-                            error: createResultError(message, failure),
+                            error: createResultError(message, resultFailure),
                         });
                     }
                     rejectedAllowance = null;
@@ -2983,7 +3081,7 @@ export function createClaudeAgentSdkTurnOperations(
                 }
                 causes.endTurn();
                 publishSkillUsage(foregroundTurnId);
-                if (isSuccessfulResultMessage) {
+                if (!resultFailure) {
                     sawResult = true;
                     const hasBackgroundTasks = providerActivityLedger.hasUnsettledProviderTasks(turnQuery);
                     const shouldContinueForBackgroundTasks = hasBackgroundTasks || causes.hasUnanswered() || waitingTurn?.query === turnQuery;
@@ -3053,13 +3151,12 @@ export function createClaudeAgentSdkTurnOperations(
                         publishCancelledTerminal(cancellationReason);
                         lastTurnCompletionFailure = null;
                         completion.resolve();
-                        // The local cancellation already ended this turn, so a next prompt may have
-                        // opened a newer query before this trailing result landed. Only the newest
-                        // query may be retained; an already-superseded one is disposed below.
+                        // Only the newest eligible query can be reused. This reader still owns
+                        // any prompt already written to the interrupted process and its live tasks.
                         const hasBackgroundTasks = providerActivityLedger.hasUnsettledProviderTasks(turnQuery);
                         const isAttended = hasBackgroundTasks || causes.hasUnanswered() || waitingTurn?.query === turnQuery;
                         const isRetained = retainIdleQueryForNextTurn(turnQuery, unpublishedLaunchEffort, mcpUsage.readReusableInventory(), isAttended);
-                        if (isRetained && isAttended) {
+                        if (hasBackgroundTasks || waitingTurn?.query === turnQuery || (isRetained && isAttended)) {
                             foregroundCompleted = true;
                             if (hasBackgroundTasks) backgroundQueries.add(turnQuery);
                             continue;
@@ -3067,16 +3164,17 @@ export function createClaudeAgentSdkTurnOperations(
                         retainQueryForNextTurn = isRetained;
                         return;
                     }
+                    providerActivityLedger.completeQueryObservation(turnQuery);
+                    if (retireForQuota) void turnQuery.dispose('usage-limit', resumeIdentityOwner?.readSavedPrompts).catch(() => undefined);
                     if (activeQuery === turnQuery) activeQuery = null;
                     releaseActiveTurn(completion);
                     publishSteerAvailability();
-                    providerActivityLedger.completeQueryObservation(turnQuery);
                     reconcileProviderTaskRuntimeActivityForCurrentQuery('result-error');
-                    const failure = buildResultFailureEvidence(message, rejectedAllowance, usesConfiguredProvider);
-                    publishProviderFailureTerminal(failure);
-                    const resultError = createResultError(message, failure);
+                    publishProviderFailureTerminal(resultFailure);
+                    const resultError = createResultError(message, resultFailure);
                     lastTurnCompletionFailure = resultError;
                     completion.reject(resultError);
+                    if (retireForQuota) return;
                     if (waitingTurn?.query === turnQuery) {
                         // Claude still reaches the message that was sent meanwhile.
                         foregroundCompleted = true;
@@ -3261,14 +3359,16 @@ export function createClaudeAgentSdkTurnOperations(
         return uuid;
     }
     async function publishSdkSessionNotice(message: string, subtype: string, capabilityNotice?: SessionCapabilityNoticeV1): Promise<void> {
-        if ('transcripts' in params.ctx.agentRuntime) {
-            await params.ctx.agentRuntime.transcripts.publishSessionEvent({
-                type: 'message',
-                message,
-                ...(capabilityNotice ? { [SESSION_CAPABILITY_NOTICE_SIDECAR_KEY]: capabilityNotice } : {}),
-            })
-                .catch(() => params.ctx.logger.warn('Claude SDK Session notice publication failed', { subtype }));
-        }
+        const runtime = params.ctx.agentRuntime;
+        const event = {
+            type: 'message' as const,
+            message,
+            ...(capabilityNotice ? { [SESSION_CAPABILITY_NOTICE_SIDECAR_KEY]: capabilityNotice } : {}),
+        };
+        const publication = 'transcripts' in runtime
+            ? runtime.transcripts.publishSessionEvent(event)
+            : runtime.publishRunNotice?.(event);
+        await publication?.catch(() => params.ctx.logger.warn('Claude SDK notice publication failed', { subtype }));
     }
 
     const compactionListeners = new Set<(event: AgentSessionRuntimeEvent) => void>();
@@ -3397,11 +3497,12 @@ export function createClaudeAgentSdkTurnOperations(
                 await terminalLaunchArgs?.cleanup();
                 terminalLaunchArgs = materializeClaudeMcpConfigArgsForSpawn(await resolveClaudeSessionLaunchSettingsOverlayArgs({
                         args: [
+                            ...nativeLaunchArgs.read(Boolean(resumeId)),
                             ...(resumeId ? ['--resume', resumeId] : []),
                             ...(terminalStartupInstructions?.args ?? []),
                             ...(params.supportsSystemPromptSnapshotOff === true ? ['--system-prompt-snapshot', 'off'] : []),
                             ...buildClaudePluginDirArgs({ hookPluginDir, skills: currentSkills }),
-                            ...(currentModelId || params.ownModelAfterProvider ? ['--model', currentModelId || params.ownModelAfterProvider!] : []),
+                            ...(currentModelId ? ['--model', currentModelId] : []),
                             ...buildClaudeEffortCliArgs({ modelId: currentModelId, effort: currentEffort,
                                 ...(currentProviderModel ? { providerModel: currentProviderModel } : {}) }),
                             ...buildClaudePermissionModeArgs(resolveClaudePermissionModeFromRuntimeMode(currentPermission), {
@@ -3461,10 +3562,11 @@ export function createClaudeAgentSdkTurnOperations(
             if (!binding || (owned && input.kind === 'launch_failed')) return;
             if (input.kind === 'started') {
                 if (runtimeDisposed || !pending) return;
+                nativeLaunchArgs.consumeStartupSelectors();
                 preparedLocalHookBinding = null;
                 providerActivityLedger.registerTerminalOwner(binding);
-                // The local terminal Agent owns the conversation now; an unprompted SDK Agent is no one's.
-                await retireAgentStartedAtOpen();
+                // The local terminal Agent owns the conversation now; an earlier SDK Agent never sees what is typed there.
+                await invalidateRetainedQueryReuse('terminal_started');
                 return;
             }
             if (pending) preparedLocalHookBinding = null;
@@ -3696,6 +3798,9 @@ export function createClaudeAgentSdkTurnOperations(
                     currentTurnId = selfStartedTurn.turnId;
                     throw new Error('Claude Agent SDK turn is already running.');
                 }
+                if (submission.cancelled || runtimeDisposed) {
+                    throw new Error('Claude Agent SDK turn was cancelled before provider submission.');
+                }
                 readLiveRetainedQuery();
                 const retained = retainedIdleQuery;
                 if (retained) {
@@ -3706,8 +3811,12 @@ export function createClaudeAgentSdkTurnOperations(
                             hostTurnId, completion, submission, settle };
                     }) : null;
                     const transportOutcome = await retainedQuery.sendUserMessage(promptContent, nativeUserMessageId);
-                    const outcome = projectPromptTransportOutcome(transportOutcome);
-                    if (outcome.kind === 'rejected_before_effect' && waitingTurn?.submission === submission) waitingTurn = null;
+                    if (transportOutcome.kind !== 'rejected_before_effect') nativeLaunchArgs.consumeStartupSelectors();
+                    let outcome = projectPromptTransportOutcome(transportOutcome);
+                    if (outcome.kind === 'rejected_before_effect' && waitingTurn?.submission === submission) {
+                        waitingTurn.settle(false);
+                        waitingTurn = null;
+                    }
                     // A retained process emits no new SessionStart. Retry observation after the
                     // write outcome in either mode, independently of Claude opening the turn.
                     const pendingSource = orderedSourceBinding;
@@ -3726,6 +3835,20 @@ export function createClaudeAgentSdkTurnOperations(
                             await retainedQuery.interrupt();
                             settleRequestedCancellation(retainedQuery, submission.cancelled);
                         }
+                        return outcome;
+                    }
+                    if (begun && outcome.kind !== 'rejected_before_effect') {
+                        // The attended reader ended the handover. Never reopen or replay an uncertain write.
+                        if (outcome.kind === 'accepted') {
+                            outcome = projectPromptTransportOutcome({
+                                kind: 'effect_may_have_occurred',
+                                error: new Error('Claude SDK query was retired before the next turn began.'),
+                            });
+                        }
+                        if (pendingSubmission === submission) pendingSubmission = null;
+                        turnInFlight = selfStartedTurn !== null;
+                        publishSteerAvailability();
+                        publishTransportOutcome(outcome, nativeUserMessageId);
                         return outcome;
                     }
                     if (outcome.kind === 'rejected_before_effect' && outcome.code === 'input_stopped_before_read') {
@@ -3753,7 +3876,7 @@ export function createClaudeAgentSdkTurnOperations(
                     // The retained process refused the prompt before any effect (it closed or
                     // exited while idle): retire it and launch a process for this prompt.
                     if (retainedIdleQuery === retained) retainedIdleQuery = null;
-                    await retainedQuery.dispose().catch(() => undefined);
+                    if (disposeQuery === retainedQuery) await retainedQuery.dispose().catch(() => undefined);
                 }
                 const { options, launchEffort } = await buildQueryLaunchOptions(hookPluginDir);
                 if (submission.cancelled || runtimeDisposed) {
@@ -3772,6 +3895,7 @@ export function createClaudeAgentSdkTurnOperations(
                 disposeQuery = turnQuery;
                 void consumeTurnMessages(turnQuery, completion, submittedTurnId, launchEffort);
                 const transportOutcome = await turnQuery.promptTransportOutcome;
+                if (transportOutcome.kind !== 'rejected_before_effect') nativeLaunchArgs.consumeStartupSelectors();
                 const outcome = projectPromptTransportOutcome(transportOutcome);
                 publishTransportOutcome(outcome, nativeUserMessageId);
                 return outcome;
@@ -3840,6 +3964,7 @@ export function createClaudeAgentSdkTurnOperations(
         },
         subscribeProviderEvents(handler) {
             listeners.add(handler);
+            if (commandCatalog) handler(commandCatalog);
             return () => {
                 listeners.delete(handler);
             };
@@ -3990,17 +4115,29 @@ export function createClaudeAgentSdkTurnOperations(
             }
 
             const ultracodeWasActive = currentUltracode && isClaudeUltracodeSupportedModelId(currentModelId, currentProviderModel);
-            const modelId = readClaudeRuntimeConfigModelUpdate(update.modelId, effectiveProviderModel);
+            const selection = readClaudeRuntimeConfigModelUpdate(update.modelId, effectiveProviderModel);
+            const resetToDefault = !effectiveProviderModel && update.modelId === 'default';
+            const nextModelSelection = resetToDefault ? 'default' : selection;
+            let modelId = selection;
+            if (nextModelSelection === currentModelSelection) {
+                modelId = currentModelId;
+            } else if (resetToDefault && (activeQuery || readLiveRetainedQuery() || readCurrentResumeProviderSessionId())) {
+                modelId = await resolveClaudeOwnModelDefault({
+                    directory: params.directory, launchEnv: params.launchEnv, settingSources: params.settingSources,
+                });
+            }
             const fallbackModel = readClaudeRuntimeConfigModelUpdate(update.fallbackModel, effectiveProviderModel);
             const effort = readEffortFromRuntimeConfigUpdate(update);
             const ultracode = readUltracodeFromRuntimeConfigUpdate(update);
             const changesModel = modelId !== undefined && modelId !== currentModelId;
             const changesEffort = effort !== undefined && effort !== currentEffort;
-            if (turnInFlight && activeQuery && nextProviderModel === undefined
+            const liveQuery = turnInFlight ? activeQuery : readLiveRetainedQuery();
+            if (liveQuery && (turnInFlight || providerActivityLedger.hasUnsettledProviderTasks(liveQuery))
+                && nextProviderModel === undefined
                 && fallbackModel === undefined && ultracode === undefined && !currentUltracode
                 && (changesModel || changesEffort)) {
                 try {
-                    await activeQuery.applyFlagSettings({
+                    await liveQuery.applyFlagSettings({
                         ...(changesModel ? { model: modelId } : {}),
                         ...(changesEffort ? { effortLevel: effort } : {}),
                     }, params.abortSignal);
@@ -4008,13 +4145,17 @@ export function createClaudeAgentSdkTurnOperations(
                     return { status: 'failed' as const, reason: 'claude_live_settings_refused',
                         failureCause: projectSessionRuntimeFailureCause(error, 'turn_start', 'agent.turn') };
                 }
-                if (changesModel) currentModelId = modelId;
+                if (modelId !== undefined) {
+                    currentModelId = modelId;
+                    currentModelSelection = nextModelSelection ?? null;
+                }
                 if (changesEffort) currentEffort = effort;
                 return { status: 'applied' as const, timing: 'current_window' as const };
             }
             if (modelId !== undefined) {
                 launchSettingsChanged ||= currentModelId !== modelId;
                 currentModelId = modelId;
+                currentModelSelection = nextModelSelection ?? null;
             }
 
             if (fallbackModel !== undefined) {

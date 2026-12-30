@@ -6,13 +6,19 @@ import { designActionJsonSchema } from '../actions/designActionJsonSchema.js';
 import { WorkflowRunIdV1Schema } from '@happier-dev/plugin-sdk/automations';
 import { DiscussionCreateInputV1Schema, WorkflowInvocationListResultV1Schema } from '@happier-dev/plugin-sdk/actions';
 
+import { collectDesignFontFamilies, designFrameFontTokens } from '../artifacts/designFontClosure.js';
 import { designId, DesignLayerTreeV1Schema } from '../artifacts/designMarkup.js';
-import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
+import { DesignWorkV1Schema, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 
 export const DesignExplorationModeSchema = z.enum(['approaches', 'styles']);
 export type DesignExplorationMode = z.infer<typeof DesignExplorationModeSchema>;
 export const DEFAULT_DESIGN_EXPLORATION_MODE: DesignExplorationMode = 'approaches';
-export const DesignPanelPreviousSchema = z.strictObject({ runId: WorkflowRunIdV1Schema, round: z.number().int().positive() });
+export const DesignPanelPreviousSchema = z.strictObject({
+    runId: WorkflowRunIdV1Schema,
+    round: z.number().int().positive(),
+    recoveryRunId: z.optional(WorkflowRunIdV1Schema),
+    editBrief: z.literal(true).optional(),
+});
 export type DesignPanelPrevious = z.infer<typeof DesignPanelPreviousSchema>;
 
 export const DesignPanelVariantRefSchema = z.strictObject({
@@ -80,26 +86,43 @@ export const DesignPanelImproveBestSchema = z.strictObject({
     ref: DesignPanelVariantRefSchema.omit({ revision: true }),
     revision: ArtifactRevisionV1Schema,
     image: DesignPanelVariantRefSchema.optional(),
+    /** The recorded save basis carried by a rejected round. */
+    saveRevision: z.optional(ArtifactRevisionV1Schema),
 });
+
+/** A draft with font references can need media from the revision it was drawn on. */
+export function designImprovementFontSource(draft: DesignWorkV1, frameId: string,
+    origin: Pick<z.infer<typeof DesignPanelImproveBestSchema>, 'ref' | 'revision'>) {
+    const frame = draft.frames[frameId];
+    return frame && collectDesignFontFamilies([frame], designFrameFontTokens(frame.modeId, draft.themeModes)).size
+        ? { fontSource: origin } : {};
+}
 
 /** The one transient exact Work opened for the next authoring and Judge pass. */
 export const DesignPanelImproveAuthoringBestSchema = DesignPanelImproveBestSchema.extend({
     scene: DesignWorkV1Schema,
 });
 
-export const DesignPanelImproveEvaluationSchema = DesignPanelImproveReviewSchema.extend({
-    best: DesignPanelImproveBestSchema,
-    basis: z.enum(['rendered', 'structure']),
-    notePublications: z.array(notePublication).optional(),
-});
 const designPanelImproveReviewProjection = DesignPanelImproveReviewSchema.extend({
-    basis: z.enum(['rendered', 'structure']),
+    basis: z.enum(['rendered', 'structure', 'draft-rendered', 'best-rendered']),
+});
+export type DesignPanelImproveReviewBasis = z.output<typeof designPanelImproveReviewProjection.shape.basis>;
+
+export const designPanelReviewBasisDisclosure = {
+    structure: ['plugins.design.ui.noRendererWasAvailableSo', 'No renderer was available, so it read the markup, not the rendering.'],
+    'draft-rendered': ['plugins.design.ui.draftRenderedBestStructure', 'It saw this round as a picture, but only the structure of the best design before it.'],
+    'best-rendered': ['plugins.design.ui.bestRenderedDraftStructure', 'It saw the best design before this round as a picture, but only the structure of this round.'],
+} as const satisfies Record<Exclude<DesignPanelImproveReviewBasis, 'rendered'>, readonly [string, string]>;
+
+export const DesignPanelImproveEvaluationSchema = designPanelImproveReviewProjection.extend({
+    best: DesignPanelImproveBestSchema,
+    notePublications: z.array(notePublication).optional(),
 });
 // Stored results are historical input. Deliberately strip fields beyond the projection,
 // including the pre-compact `best.scene` payload retained by earlier rounds.
 export const designPanelImproveEvaluationProjection = z.object({
     ...designPanelImproveReviewProjection.shape,
-    best: z.object({ revision: ArtifactRevisionV1Schema }),
+    best: z.object(DesignPanelImproveBestSchema.pick({ revision: true, saveRevision: true }).shape),
 });
 
 export const DESIGN_PANEL_IMPROVE_LOOP_ID = 'improveRounds';
@@ -115,7 +138,7 @@ type NotePublicationFailure = Readonly<{ reason: ImprovementFailure; firstNote: 
 type ImprovementRound = Readonly<{ round: number }> & (
     | Readonly<{ status: 'running'; startedAt: string }>
     | Readonly<{ status: 'failed'; reason: { code: string; message?: string }; reviewFailed?: true }>
-    | Readonly<{ status: 'saved'; revision: z.infer<typeof ArtifactRevisionV1Schema>; review?: z.infer<typeof designPanelImproveReviewProjection>; publicationFailure?: NotePublicationFailure }>
+    | Readonly<{ status: 'saved'; revision: z.infer<typeof ArtifactRevisionV1Schema>; review?: z.infer<typeof designPanelImproveReviewProjection>; publicationFailure?: NotePublicationFailure; publishedNoteCount?: number }>
     | Readonly<{ status: 'rejected'; baseRevision: z.infer<typeof ArtifactRevisionV1Schema>; draft: z.infer<typeof DesignWorkV1Schema>;
         review: z.infer<typeof designPanelImproveReviewProjection> }>
 );
@@ -126,9 +149,10 @@ type ImprovementFact = Readonly<{ kind: 'runFailed'; reason: ImprovementFailure 
     | Readonly<{ kind: 'draft'; draft: z.infer<typeof DesignWorkV1Schema> }>
     /** `reviewFailed`: the round was drawn, and its Judge failed. */
     | Readonly<{ kind: 'failed'; reason: ImprovementFailure; reviewFailed?: true }>
+    | Readonly<{ kind: 'publicationCompleted'; note: number }>
     | (Readonly<{ kind: 'publicationFailed' }> & NotePublicationFailure)
     | Readonly<{ kind: 'cancelled' }>
-    | Readonly<{ kind: 'evaluated'; revision: z.infer<typeof ArtifactRevisionV1Schema>; review: z.infer<typeof designPanelImproveReviewProjection> }>
+    | Readonly<{ kind: 'evaluated'; best: z.infer<typeof designPanelImproveEvaluationProjection.shape.best>; review: z.infer<typeof designPanelImproveReviewProjection> }>
 ));
 
 const designPanelPreparedDraft = z.object({ draft: DesignWorkV1Schema });
@@ -157,6 +181,9 @@ export function readDesignImprovementFact(runId: string, { index, progress }: Im
         return { round, kind: 'started', startedAt: index.createdAt };
     }
     if (index.lifecycle !== 'completed') return;
+    if (blockId === designPanelPublishJudgeNoteBlockId && publication?.kind === 'iteration') {
+        return { round, kind: 'publicationCompleted', note: publication.index };
+    }
     if (blockId === DESIGN_PANEL_PREPARE_DRAFT_ID) {
         const draft = designPanelPreparedDraft.safeParse(progress.result);
         if (draft.success) return { round, kind: 'draft', draft: draft.data.draft };
@@ -165,7 +192,7 @@ export function readDesignImprovementFact(runId: string, { index, progress }: Im
         const evaluated = designPanelImproveEvaluationProjection.safeParse(progress.result);
         if (evaluated.success) {
             const { best, ...review } = evaluated.data;
-            return { round, kind: 'evaluated', revision: best.revision, review };
+            return { round, kind: 'evaluated', best, review };
         }
     }
 }
@@ -177,7 +204,10 @@ export function projectDesignImprovementFacts(revision: z.infer<typeof ArtifactR
     const cancelled = new Set<number>();
     const evaluations: Extract<ImprovementFact, { kind: 'evaluated' }>[] = [];
     const failedPublications = new Map<number, NotePublicationFailure>();
+    const publishedNoteCounts = new Map<number, number>();
+    let lastStartedRound = 0;
     let bestRevision = revision;
+    let saveRevision = revision;
     let failure: ImprovementFailure | undefined;
     for (const fact of facts) {
         if (!fact) continue;
@@ -186,6 +216,7 @@ export function projectDesignImprovementFacts(revision: z.infer<typeof ArtifactR
             continue;
         }
         const { round } = fact;
+        lastStartedRound = Math.max(lastStartedRound, round);
         switch (fact.kind) {
             case 'started':
                 if (!rounds.has(round)) rounds.set(round, { round, status: 'running', startedAt: fact.startedAt });
@@ -198,6 +229,10 @@ export function projectDesignImprovementFacts(revision: z.infer<typeof ArtifactR
                 if (!fact.reviewFailed && rounds.get(round)?.status === 'failed') break;
                 rounds.set(round, { round, status: 'failed', reason: fact.reason, ...(fact.reviewFailed ? { reviewFailed: true as const } : {}) });
                 break;
+            case 'publicationCompleted':
+                // Publication is sequential and stops on failure, so this is a confirmed prefix.
+                publishedNoteCounts.set(round, Math.max(publishedNoteCounts.get(round) ?? 0, fact.note + 1));
+                break;
             case 'publicationFailed':
                 failedPublications.set(round, fact);
                 break;
@@ -209,15 +244,17 @@ export function projectDesignImprovementFacts(revision: z.infer<typeof ArtifactR
                 break;
         }
     }
-    for (const { round, revision: evaluatedRevision, review } of evaluations.sort((a, b) => a.round - b.round)) {
-        bestRevision = evaluatedRevision;
+    for (const { round, best, review } of evaluations.sort((a, b) => a.round - b.round)) {
+        bestRevision = best.revision;
+        saveRevision = best.saveRevision ?? bestRevision;
         const draft = drafts.get(round);
         const publicationFailure = failedPublications.get(round);
         if (review.better) rounds.set(round, { round, status: 'saved', revision: bestRevision, review,
+            publishedNoteCount: publishedNoteCounts.get(round) ?? 0,
             ...(publicationFailure ? { publicationFailure } : {}) });
         else if (draft) rounds.set(round, { round, status: 'rejected', baseRevision: bestRevision, draft, review });
     }
-    return { bestRevision, ...(failure ? { failure } : {}), rounds: [...rounds.values()].filter(row => row.status !== 'running' || !cancelled.has(row.round))
+    return { bestRevision, saveRevision, lastStartedRound, ...(failure ? { failure } : {}), rounds: [...rounds.values()].filter(row => row.status !== 'running' || !cancelled.has(row.round))
         .sort((a, b) => a.round - b.round) };
 }
 
@@ -243,13 +280,20 @@ export const DesignPanelJudgeCandidatesResultSchema = z.strictObject({
 export const DesignPanelJudgeCapturesSchema = z.array(z.object({
     index: z.number().int().nonnegative(), status: z.literal('completed'),
     results: z.object({ captureJudge: z.union([
-        z.object({ ref: DesignPanelRenderTargetSchema.shape.ref, revision: ArtifactRevisionV1Schema, artifactRef: DesignPanelVariantRefSchema }),
+        z.object({
+            ...DesignPanelRenderTargetSchema.pick({ ref: true, revision: true }).shape,
+            frameId: z.optional(DesignPanelRenderTargetSchema.shape.frameId),
+            frameRevision: z.optional(DesignPanelRenderTargetSchema.shape.frameRevision),
+            artifactRef: DesignPanelVariantRefSchema,
+        }),
         z.object({ unavailable: z.string() }),
     ]) }),
 }));
 
 export const DesignPanelJudgeImagesResultSchema = z.strictObject({
     imageArtifacts: z.array(DesignPanelVariantRefSchema),
+    renderedReviewFrames: designReviewFrames.optional(),
+    structuralReviewFrames: designReviewFrames.optional(),
 });
 
 export const DesignPanelJudgeOutcomesSchema = z.array(z.discriminatedUnion('status', [
@@ -265,7 +309,8 @@ export const DesignPanelSummarySchema = z.strictObject({
     variants: DesignPanelVariantOutcomesSchema,
     critique: z.union([
         z.strictObject({ status: z.literal('completed'), reviews: designPanelAcceptedReviews }),
-        z.strictObject({ status: z.literal('failed'), reason: z.string(), reviews: designPanelAcceptedReviews.optional() }),
+        z.strictObject({ status: z.literal('failed'), reason: z.string(), reviews: designPanelAcceptedReviews.optional(),
+            unreviewed: z.array(z.number().int().nonnegative()).optional() }),
     ]).optional(),
 });
 

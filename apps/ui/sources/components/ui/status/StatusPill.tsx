@@ -47,9 +47,11 @@ function resolveStatusPillState(
  * A plain status word as inline text, nested in the line it leads ("Needs sign-in · Find, create and update…"): the
  * plain pill's ink, in the surrounding text's type, so the word and what follows wrap and ellipsize as one run.
  */
-export function StatusWord(props: Readonly<{ variant: StatusPillVariant; label: string; testID?: string }>): React.ReactElement {
+export function StatusWord(props: Readonly<{ variant: StatusPillVariant; label: string; testID?: string;
+    /** Meta size where the word stands under a name of that size. */
+    size?: 'meta' }>): React.ReactElement {
     const { theme } = useUnistyles();
-    return <Text testID={props.testID} style={{ color: resolveStatusPillState(theme.colors.state, props.variant).textForeground }}>{props.label}</Text>;
+    return <Text testID={props.testID} variant={props.size} style={{ color: resolveStatusPillState(theme.colors.state, props.variant).textForeground }}>{props.label}</Text>;
 }
 
 export function resolveStatusPillVariantForState(
@@ -74,6 +76,8 @@ export type StatusPillProps = Readonly<{
     variant: StatusPillVariant;
     label: string;
     chrome?: 'pill' | 'plain';
+    /** A pill drawn as a ring on its row's own surface, for a neutral reason beside tinted verdicts ("Keep · in use"). */
+    outlined?: boolean;
     count?: number;
     hideDot?: boolean;
     /**
@@ -126,6 +130,8 @@ const stylesheet = StyleSheet.create(() => ({
     truncating: {
         flexShrink: 1,
         minWidth: 0,
+        // An end-aligned table cell sizes the pill by its words; it still ends at the cell.
+        maxWidth: '100%',
     },
     // Ordinary 11px chrome type, matching the status text a phrase pill sits beside.
     phraseLabel: {
@@ -170,7 +176,8 @@ export function StatusPill(props: StatusPillProps): React.ReactElement {
             testID={props.testID}
             accessibilityLabel={props.accessibilityLabel ?? props.label}
             color={foregroundColor}
-            backgroundColor={plain ? 'transparent' : state.background}
+            backgroundColor={plain || props.outlined ? 'transparent' : state.background}
+            {...(props.outlined && !plain ? { borderColor: theme.colors.border.strong } : {})}
             shape={props.shape}
             {...(props.size ? { size: props.size } : {})}
             {...(plain ? { horizontalPadding: 0, verticalPadding: 0 } : {})}

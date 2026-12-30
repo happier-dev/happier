@@ -13,17 +13,19 @@ import {
     readAccountLoginViabilityFactsByAccountIdAfterProviderRemovalInTx,
     resolveAvailableAccountAuthenticationMethodIdsForDecisions,
     resolveEffectiveAccountLoginMethodsForDecisions,
+    type AccountLoginViabilityFacts,
 } from "@/app/auth/methods/effectiveAccountLoginMethods";
 import { readMtlsMappingIdentitiesInTx, type MtlsIdentityChange } from "@/app/auth/providers/accountIdentityLifecycle";
 import { API_RATE_LIMIT_GLOBAL_SERVER_CONFIG } from "@/app/api/utils/apiRateLimitDefaults";
 import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
 import { readAuthMtlsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
+import { readRecordedHomeCertificateMapping } from "@/app/home/settings/homeConfigOverlay";
 import type { HomeGovernancePolicyRecord } from "@/app/home/governance/governancePolicy";
 import { readTeamsUsingHomeIdentityMethodsInTx } from "@/app/teams/identity/teamIdentityConnectionProjection";
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
-import { isMtlsIdentityEligible, isMtlsLinkRefusedAtSignIn, MtlsIdentityProfileSchema, projectMtlsIdentity } from "./mtlsIdentity";
+import { isMtlsIdentityEligible, isMtlsLinkBindingRefused, isMtlsLinkRefusedAtSignIn, MtlsIdentityProfileSchema, projectMtlsIdentity } from "./mtlsIdentity";
 
 const keys = FEATURE_ENV_KEYS;
 const proxyKey = API_RATE_LIMIT_GLOBAL_SERVER_CONFIG.HAPPIER_SERVER_TRUST_PROXY.key;
@@ -61,6 +63,15 @@ function normalizedMapping(env: NodeJS.ProcessEnv) {
 type ImpactItem = HomeMtlsMappingReviewV1["impact"]["items"][number];
 type Proposed = Omit<ImpactItem, "displayName"> & { next: MtlsIdentityChange["next"] | null };
 
+function withMtlsSignInRefusal(facts: AccountLoginViabilityFacts, refusedAtSignIn: boolean): AccountLoginViabilityFacts {
+    if (!refusedAtSignIn) return facts;
+    return {
+        ...facts,
+        providerIdentities: facts.providerIdentities.map(identity =>
+            identity.providerId === "mtls" ? { ...identity, refusedAtSignIn } : identity),
+    };
+}
+
 export async function planMtlsMappingChangeInTx(tx: Tx, input: Readonly<{
     currentEnv: NodeJS.ProcessEnv;
     currentAfterRestartEnv: NodeJS.ProcessEnv | undefined;
@@ -83,7 +94,11 @@ export async function planMtlsMappingChangeInTx(tx: Tx, input: Readonly<{
     const runningMapping = normalizedMapping(input.proposedEnv);
     const proposedMapping = input.afterRestartEnv === undefined ? runningMapping : normalizedMapping(input.afterRestartEnv);
     const savedMapping = input.currentAfterRestartEnv === undefined ? currentMapping : normalizedMapping(input.currentAfterRestartEnv);
-    if (JSON.stringify(currentMapping) === JSON.stringify(runningMapping)
+    const currentRecorded = readRecordedHomeCertificateMapping(input.currentEnv);
+    const proposedRecorded = readRecordedHomeCertificateMapping(input.proposedEnv);
+    const recordingMapping = (currentRecorded.source === undefined && proposedRecorded.source !== undefined)
+        || (currentRecorded.format === undefined && proposedRecorded.format !== undefined);
+    if (!recordingMapping && JSON.stringify(currentMapping) === JSON.stringify(runningMapping)
         && JSON.stringify(savedMapping) === JSON.stringify(proposedMapping)) return { status: "unaffected" };
 
     const mapping = await readMtlsMappingIdentitiesInTx(tx, input.accountIds ?? []);
@@ -111,7 +126,7 @@ export async function planMtlsMappingChangeInTx(tx: Tx, input: Readonly<{
         || JSON.stringify(currentMapping.domains) !== JSON.stringify(proposedMapping.domains);
     const inputChanged = JSON.stringify(currentMapping.legacyInput) !== JSON.stringify(proposedMapping.legacyInput);
     const gatewayChanged = JSON.stringify(currentMapping.gateway) !== JSON.stringify(proposedMapping.gateway);
-    const gatewayOnly = !evidenceChanged && !inputChanged
+    const gatewayOnly = !recordingMapping && !evidenceChanged && !inputChanged
         && currentMapping.mode === proposedMapping.mode && currentMapping.trust === proposedMapping.trust;
     for (const row of rows) {
         const profile = MtlsIdentityProfileSchema.safeParse(row.profile);
@@ -126,7 +141,7 @@ export async function planMtlsMappingChangeInTx(tx: Tx, input: Readonly<{
             || (mustMove && (!fitsCurrent || (sourceChanged && proposedMapping.source === "fingerprint")))
             || !hasProposedEvidenceClass
             || (inputChanged && currentMapping.format === "legacy_headers" && proposedMapping.format === "legacy_headers");
-        if (!evidenceChanged && !inputChanged) {
+        if (!evidenceChanged && !inputChanged && (!recordingMapping || !requiresRelink)) {
             impactByAccount.set(row.accountId, { accountId: row.accountId, status: "automatic", reason: null,
                 next: { providerUserId: row.providerUserId, providerLogin: row.providerLogin, profile: profile.success ? profile.data : {} },
             });
@@ -152,13 +167,18 @@ export async function planMtlsMappingChangeInTx(tx: Tx, input: Readonly<{
         excludedProviderId: null, identityEligibility: "current", judgesCertificateLinks: true,
     });
     const accountsLosingTeamProof: string[] = [];
-    for (const [accountId, entry] of impactByAccount) {
+    for (const row of rows) {
+        const { accountId } = row;
+        const entry = impactByAccount.get(accountId)!;
         const facts = readFacts.get(accountId);
         if (!facts) continue;
-        const before = resolveEffectiveAccountLoginMethodsForDecisions(currentDecisions, facts);
-        const proposedFacts = entry.next ? facts : {
-            ...facts, providerIdentities: facts.providerIdentities.filter(identity => identity.providerId !== "mtls"),
-        };
+        const currentFacts = withMtlsSignInRefusal(facts, isMtlsLinkBindingRefused(input.currentEnv, row, current));
+        const before = resolveEffectiveAccountLoginMethodsForDecisions(currentDecisions, currentFacts);
+        const proposedFacts = entry.next
+            ? withMtlsSignInRefusal(facts, isMtlsLinkBindingRefused(input.proposedEnv, {
+                ...entry.next, eligibilityStatus: row.eligibilityStatus,
+            }, proposed))
+            : { ...facts, providerIdentities: facts.providerIdentities.filter(identity => identity.providerId !== "mtls") };
         const verdict = checkAccountRetainsLoginRouteForDecisions(prospectiveLoginDecisions, proposedFacts);
         if (resolveAvailableAccountAuthenticationMethodIdsForDecisions(currentDecisions, facts).includes("mtls")
             && (!resolveAvailableAccountAuthenticationMethodIdsForDecisions(proposedDecisions, proposedFacts).includes("mtls")
@@ -221,7 +241,11 @@ export async function planMtlsMappingChangeInTx(tx: Tx, input: Readonly<{
 
     const cursorIndex = input.cursor === undefined ? -1 : entries.findIndex(entry => entry.accountId === input.cursor);
     if (input.cursor !== undefined && cursorIndex < 0) return { status: "conflict" };
-    const page = entries.slice(cursorIndex + 1, cursorIndex + 1 + HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1);
+    // A current client reveals the affected people from this response. Honor a cursor
+    // from a review already opened against an older server.
+    const page = input.cursor === undefined
+        ? entries
+        : entries.slice(cursorIndex + 1, cursorIndex + 1 + HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1);
     const labels = new Map<string, string | null>();
     for (const ids of portableQueryChunks({ values: page.map(entry => entry.accountId), bindingsPerValue: 1 })) {
         for (const row of await tx.account.findMany({ where: { id: { in: [...ids] } }, select: ACCOUNT_DISPLAY_PROFILE_SELECT })) {

@@ -3,7 +3,7 @@ import * as React from 'react';
 import { writeMachinesRailSeen } from '@/sync/domains/state/machineAdministrationUiState';
 import { t } from '@/text';
 import type { KeyboardCommandId } from '@/keyboard/types';
-import { areServerAccountScopesEqual, serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
+import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { SidebarFooterPopoverButton, type SidebarFooterDestination, type SidebarFooterPopoverContentProps, type SidebarFooterPopoverTrigger } from '../sidebarFooter/SidebarFooterPopoverButton';
@@ -17,7 +17,7 @@ import { AppRailIcon } from './AppRailIcon';
 import { resolveAppRailFooterPopoverPlacement, useAppRailPopoverSide } from './appRailPopoverSide';
 import { AppRailSlot } from './AppRailSlot';
 import { APP_RAIL_ICON_GLYPH_SIZE_PX, APP_RAIL_ITEM_EDGES_PX, APP_RAIL_ITEM_SIZE_PX } from './appRailMetrics';
-import { buildMachinesRailSeen, forgetRecoveredMachinesRailReasons, useMachinesRailSignal } from './useMachinesRailSignal';
+import { buildMachinesRailSeen, useMachinesRailSignal } from './useMachinesRailSignal';
 
 /**
  * The rail's Machines icon (lab `rm` I). Closed, it reads only the string-keyed fleet attention, what this
@@ -43,16 +43,6 @@ export const AppRailMachines = React.memo(function AppRailMachines(props: Readon
     // "Since you last looked" compares against the opening before this one, read before this one records itself.
     const seenRef = React.useRef(seen);
     seenRef.current = seen;
-    const previousFleetRef = React.useRef(rail.fleet);
-    React.useEffect(() => {
-        const previous = previousFleetRef.current;
-        previousFleetRef.current = rail.fleet;
-        // A real reporting transition clears recovered reasons. Mounting or changing Account/Home
-        // establishes no recovery fact about the previously observed scope.
-        if (previous === rail.fleet || !areServerAccountScopesEqual(previous.accountScope, rail.fleet.accountScope)) return;
-        const next = forgetRecoveredMachinesRailReasons(rail.fleet, seenRef.current);
-        if (next !== seenRef.current) writeMachinesRailSeen(rail.fleet.accountScope, next);
-    }, [rail.fleet]);
     const previousGuardSeenAtRef = React.useRef({ scopeKey, at: seen.guardSeenAt });
     if (previousGuardSeenAtRef.current.scopeKey !== scopeKey) previousGuardSeenAtRef.current = { scopeKey, at: seen.guardSeenAt };
     const recordSeen = React.useCallback(() => {

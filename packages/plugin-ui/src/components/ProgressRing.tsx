@@ -13,6 +13,8 @@ export type ProgressRingProps = Readonly<{
   completed: number;
   total: number;
   size?: HappierIconSize;
+  /** `neutral`: in the text's own ink, where the green beside it already means something else. */
+  tone?: 'success' | 'neutral';
   /** Stroke width in the ring's 24-unit view box. */
   strokeWidth?: number;
   /** Names the ring when nothing beside it says the count; otherwise it is hidden from assistive technology. */
@@ -29,6 +31,7 @@ export function ProgressRing({
   completed,
   total,
   size = 'small',
+  tone = 'success',
   strokeWidth = 2.6,
   accessibilityLabel,
   testID,
@@ -59,7 +62,7 @@ export function ProgressRing({
             cx={12}
             cy={12}
             r={radius}
-            stroke={theme.colors.success}
+            stroke={tone === 'neutral' ? theme.colors.text : theme.colors.success}
             strokeWidth={strokeWidth}
             strokeLinecap="round"
             strokeDasharray={`${share * circumference} ${circumference}`}

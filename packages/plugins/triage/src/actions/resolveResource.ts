@@ -1,8 +1,10 @@
 import { indexTriageAdmittedSourcesV1, readAccountDataSourceRecordsV1 } from '../corpus/configuration/accountDataSources.js';
+import { sameQualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import { throwIfAborted } from '@happier-dev/plugin-sdk/async';
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { buildScmHostingPullRequestWebUrl } from '@happier-dev/plugin-sdk/scm';
 import type { PluginAccountStorageConsumerContext } from '@happier-dev/plugin-sdk/storage';
-import type { TriageConfiguredSourceInstanceV1, TriageEntryRefV1, TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
+import { TriageConfiguredSourceConnectedAccountInstanceV1Schema, type TriageConfiguredSourceInstanceV1, type TriageEntryRefV1, type TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 import { bindCorpusCollections } from '../corpus/collections/bindCorpusCollections.js';
 import { readActiveConfiguredSourceRows } from '../corpus/configuration/readConfiguredSourceRows.js';
 import { readExactConfiguredSourceInstanceRow } from '../corpus/configuration/administerConfiguredSourceInstance.js';
@@ -80,25 +82,31 @@ async function resourceForSession(
   context: TriageDataActionContext,
 ) {
   const reference = typeof input.reference === 'string' ? input.reference.trim() : input.reference;
-  if (typeof reference === 'string' && !/^#?\d+$/u.test(reference)) {
-    const qualified = /^((?!\.{1,2}\/)[\w.-]+\/(?!\.{1,2}#)[\w.-]+)#([1-9]\d*)$/u.exec(reference);
-    return { kind: 'pullRequest' as const,
-      url: qualified ? `https://github.com/${qualified[1]}/pull/${qualified[2]}` : reference };
+  const qualified = typeof reference === 'string'
+    ? /^((?!\.{1,2}\/)[\w.-]+\/(?!\.{1,2}#)[\w.-]+)#([1-9]\d*)$/u.exec(reference)
+    : null;
+  if (typeof reference === 'string' && !qualified && !/^#?\d+$/u.test(reference)) {
+    return { kind: 'pullRequest' as const, url: reference };
   }
-  const number = typeof reference === 'string' ? Number(reference.replace(/^#/u, '')) : reference;
+  const number = typeof reference === 'string' ? Number(qualified?.[2] ?? reference.replace(/^#/u, '')) : reference;
   if (!Number.isSafeInteger(number) || number < 1) throw new PluginError({
     code: 'invalid_input', effectAttempted: false, message: 'Enter a positive pull request number.',
   });
+
   const checkout = await readReviewSessionRepository(input.sessionId, context);
-  if (checkout?.repository?.kind !== 'github') throw new PluginError({
+  const repository = checkout?.repository;
+  const explicitPath = qualified?.[1];
+  const url = repository
+    ? buildScmHostingPullRequestWebUrl(repository, number, explicitPath)
+    : explicitPath
+      ? buildScmHostingPullRequestWebUrl({ kind: 'github', deployment: 'https://github.com', repository: explicitPath }, number)
+      : null;
+  if (!url) throw new PluginError({
     code: 'invalid_input', effectAttempted: false,
     message: 'A pull request number needs a repository. Select a Session with the repository checkout or paste the pull request URL.',
     details: { field: 'repository', reason: 'repository_needed' },
   });
-  return {
-    kind: 'pullRequest' as const,
-    url: `${checkout.repository.deployment}/${checkout.repository.repository}/pull/${number}`,
-  };
+  return { kind: 'pullRequest' as const, url };
 }
 
 /** A connection that knows the pull request but may not read it says why. Not found and foreign URLs say nothing. */
@@ -120,7 +128,12 @@ export function createTriageResolveResourceActionHandler(): TriageDataActionHand
   return async (input, context) => {
     throwIfAborted(context.signal);
     const options = { signal: context.signal };
-    const resource = 'resource' in input ? input.resource : await resourceForSession(input, context);
+    const amongLinks = 'kind' in input && input.kind === 'conversationAmongLinks';
+    const resources: readonly SourceResource[] = 'resource' in input ? [input.resource]
+      : input.kind === 'conversationAmongLinks'
+        ? input.links.flatMap(({ url }) => [{ kind: 'issue', url }, { kind: 'pullRequest', url }])
+        : [await resourceForSession(input, context)];
+    if (resources.length === 0) return disconnectedSource();
     const { sourceInstances } = bindCorpusCollections(requireTriageAccountStorage(context));
     const observation = context.services.targetedContributions.observeForSelf(
       TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1, { onInvalidated: () => {} },
@@ -132,7 +145,22 @@ export function createTriageResolveResourceActionHandler(): TriageDataActionHand
         ...options, accountDataSources: readAccountDataSourceRecordsV1(sources),
       });
       throwIfAborted(context.signal);
-      if (configured.rows.length > 0) {
+      if ('resource' in input && input.configuredOrder) {
+        const { source, preferredAccount } = input.configuredOrder;
+        const admittedSource = sources.get(renderSourceQualifiedId(source));
+        const candidates = configured.rows.map(row => row.configured)
+          .filter(instance => 'account' in instance.binding && sameTriageSourceIdentity(instance.instance.source, source))
+          .map(instance => TriageConfiguredSourceConnectedAccountInstanceV1Schema.parse(instance));
+        const preferred = preferredAccount ? candidates.filter(instance => sameQualifiedConnectedAccountRef(instance.binding.account, preferredAccount)) : [];
+        const ordered = [...preferred, ...candidates.filter(instance => !preferred.includes(instance))];
+        for (const instance of ordered) {
+          const resolved = await resolveConfiguredResource(admittedSource, instance, input.resource, context);
+          if (resolved.kind === 'resolved') return { ...resolved, configured: instance };
+        }
+        return disconnectedSource();
+      }
+      for (const resource of resources) {
+        if (configured.rows.length === 0) break;
         const probeController = new AbortController();
         const abortProbes = () => probeController.abort();
         context.signal.addEventListener('abort', abortProbes, { once: true });
@@ -147,11 +175,11 @@ export function createTriageResolveResourceActionHandler(): TriageDataActionHand
           });
           const resolved = await Promise.any(probes);
           throwIfAborted(context.signal);
-          probeController.abort();
           return resolved;
         } catch (error) {
           throwIfAborted(context.signal);
           if (!(error instanceof AggregateError)) throw error;
+          if (amongLinks) continue;
           const refusal = readSourceRefusal(error.errors);
           if (refusal) throw sourceResourceReadError(refusal);
           const placementRefusal = (error.errors as unknown[]).find(
@@ -164,7 +192,7 @@ export function createTriageResolveResourceActionHandler(): TriageDataActionHand
         }
       }
       throwIfAborted(context.signal);
-      if ('resource' in input) return disconnectedSource();
+      if (amongLinks || 'resource' in input) return disconnectedSource();
       throw disconnectedSourceError();
     } finally {
       observation.dispose();

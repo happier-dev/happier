@@ -682,6 +682,9 @@ export function createHolderWorkspaceSource(input: Readonly<{
         }
         // A staged upload lives in this Machine's private transfer staging; its bytes are published into the target.
         const bytes = request.source.kind === 'bytes' ? request.source.bytes : await readHostFile(request.source.path);
+        if (request.expectation === null) {
+          await source.mkdir(addressedPath.dirname(request.destPath), { recursive: true });
+        }
         const result = await put(request.destPath, bytes, expect);
         if (result.status === 'written') return { success: true as const, hash: result.sha256! };
         if (result.status === 'exists') return fail('expected_file_absent', 'File already exists but was expected to be new');

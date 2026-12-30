@@ -17,6 +17,10 @@ import { useSetting } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import type { FindTextRange } from '@happier-dev/plugin-ui/presentation';
 
+import type { MarkdownStreamingMode } from './streaming/usePreparedStreamingMarkdown';
+
+export const MarkdownCodeFenceStreamingModeContext = React.createContext<MarkdownStreamingMode>('static');
+
 function normalizeFenceLanguage(language: string | null | undefined): string | null {
     const raw = typeof language === 'string' ? language.trim().toLowerCase() : '';
     return raw ? raw : null;
@@ -36,6 +40,7 @@ type MarkdownCodeBlockProps = Readonly<{
 }>;
 
 const MarkdownPlainCodeBlock = React.memo((props: MarkdownCodeBlockProps) => {
+    const streamingMode = React.useContext(MarkdownCodeFenceStreamingModeContext);
     const [wrapLines, setWrapLines] = useMarkdownCodeBlockWrap();
     const showWrapControls = useSetting('showChatCodeBlockWrapControls');
     const headerRight = React.useMemo(
@@ -53,7 +58,7 @@ const MarkdownPlainCodeBlock = React.memo((props: MarkdownCodeBlockProps) => {
             showCopyButton={true}
             scrollTestID="markdown-code-block-scroll"
             findRanges={props.findRanges}
-            growing={props.unclosed}
+            growing={props.unclosed && streamingMode === 'streaming'}
         />
     );
 });

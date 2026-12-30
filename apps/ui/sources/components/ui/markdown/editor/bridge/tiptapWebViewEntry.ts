@@ -476,7 +476,12 @@ function createRuntime(params: Readonly<{
         if (envelope.type === 'find.set' && typeof payload.query === 'string') {
             const options = asRecord(payload.options);
             if (typeof options.matchCase === 'boolean' && typeof options.regex === 'boolean') {
-                richFind.find.set(payload.query, { matchCase: options.matchCase, regex: options.regex });
+                const { current, total } = asRecord(payload.match);
+                const match = typeof current === 'number' && Number.isSafeInteger(current) && current > 0
+                    && typeof total === 'number' && Number.isSafeInteger(total) && current <= total
+                    ? { current, total }
+                    : undefined;
+                richFind.find.seedMatch(payload.query, { matchCase: options.matchCase, regex: options.regex }, match);
             }
         } else if (envelope.type === 'find.step' && (payload.direction === 1 || payload.direction === -1)) {
             richFind.find.step(payload.direction);

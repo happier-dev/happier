@@ -7,15 +7,21 @@ import { BackHandler, Platform, View } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useDestinationFocus, useDestinationInstanceKey } from '@/components/appShell/workspace/DestinationInstanceHost';
-import { useDestinationFocusSignal, useDestinationInstance, type DestinationInstanceContextValue } from '@/components/appShell/workspace/destinationInstanceContext';
+import { useDestinationFocusSignal, useDestinationPresentationSignal, useDestinationInstance, type DestinationInstanceContextValue } from '@/components/appShell/workspace/destinationInstanceContext';
 
 import {
     useSessionCockpitChromeRegister,
+    type SessionCockpitChromeRegistration,
 } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { selectSessionCockpitSurface } from '@/components/navigation/mobile/chrome/cockpitSelection';
 import { useRightSidebarKeyboardCommands } from '@/components/appShell/rightSidebar/useRightSidebarKeyboardCommands';
 import { SessionCockpitTabBar, SessionPhonePageStrip } from '@/components/navigation/mobile/chrome/bars/SessionCockpitTabBar';
-import { usePresentedDetailNavigation, type DetailPhoneChrome } from '@/components/appShell/rightSidebar/usePresentedDetailNavigation';
+import {
+    useDetailNavigationModel,
+    usePublishPresentedDetailNavigation,
+    type DetailPhoneChrome,
+    type PresentedDetailNavigationModel,
+} from '@/components/appShell/rightSidebar/usePresentedDetailNavigation';
 import type { DetailPageNavigationItem } from '@/components/appShell/rightSidebar/detailNavigationItems';
 import { resolveSessionNavigationCustomizerProps } from '@/components/sessions/panes/sessionNavigationCustomizer';
 import { useMountedScopeActionCommand } from '@/components/approvals/useMountedScopeActionCommand';
@@ -52,6 +58,7 @@ import {
     createSessionCommitDetailsTab,
     createSessionScmReviewDetailsTab,
     createSessionScmStashDetailsTab,
+    type SessionScmReviewComparison,
 } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
 import { SessionTranscriptNavigationPane } from '@/components/sessions/panes/SessionTranscriptNavigationPane';
 import { SessionBrowseFilesSurface } from '@/components/sessions/panes/surfaces/SessionBrowseFilesSurface';
@@ -63,11 +70,10 @@ import { parseSessionPaneUrlState, type SessionPaneUrlDetailsTarget } from '@/co
 import { useSessionPaneUrlFact } from '@/components/sessions/panes/url/useSessionPaneUrlState';
 import { buildDetailsWorkspaceStateView } from '@/components/appShell/panes/details/workspace/detailsWorkspaceSelectors';
 import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneReducer';
-import { isSessionWithheldFromViewer, resolveSessionBlockedSurfaceState } from '@/components/sessions/shell/sessionBlockedSurfaceState';
 import { SessionView } from '@/components/sessions/shell/SessionViewHost';
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
 import { SessionBoardPane } from '@/components/sessions/board/SessionBoardPane';
-import { useSessionPluginRuntime } from '@/components/sessions/plugins/useSessionPluginRuntime';
+import type { SessionPluginRuntimeState } from '@/components/sessions/plugins/useSessionPluginRuntime';
 import { SessionViewerSourceAccountScopeProvider } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
 import { SessionCompanionScreen } from '@/components/sessions/companion/SessionCompanionScreen';
 import { SessionPresentedSurfacePresentationTarget } from '@/components/sessions/companion/presentation/SessionPresentedSurfacePresentationTarget';
@@ -106,6 +112,7 @@ import { useSessionCockpitSurfaceNavigation } from './SessionCockpitSurfaceNavig
 import { PhoneWorkingCapsule } from '@/components/sessions/composer/phoneAsk/PhoneWorkingCapsule';
 import { PageBottomBarSeatProvider } from '@/components/ui/layout/useFloatingChromeClearance';
 import { usePhoneAskSheet } from '@/components/sessions/composer/phoneAsk/phoneAskSheetState';
+import { usePhoneComposerDock } from '@/components/sessions/composer/phoneAsk/phoneComposerDock';
 import { resolveSessionCockpitComposerRenderer } from './sessionCockpitComposerRenderer';
 import { useWorkspaceFileOpener } from '@/components/workspaces/files/useWorkspaceFileOpener';
 import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
@@ -126,6 +133,7 @@ const SessionSkillsPane = retryableLazy<React.ComponentProps<typeof import('@/co
 
 export type SessionCockpitSurfaceScreenProps = Readonly<{
     catalog: readonly SessionCockpitMobileCatalogEntry[];
+    pluginRuntime: SessionPluginRuntimeState;
     experience?: TranscriptExperience;
     sessionId: string;
     scopeId: string;
@@ -158,7 +166,7 @@ export const SessionCockpitSurfaceScreen = React.memo((props: SessionCockpitSurf
             </PluginSurfacePaneLaunchScope>
         );
     return <SessionWorkspaceStartScope sessionId={props.sessionId} serverId={props.routeHydrationState?.serverId ?? props.routeServerId}>
-        {inheritedDetailsLaunchScope ? content : <PluginDetailsDestinationLaunchScope>{content}</PluginDetailsDestinationLaunchScope>}
+        {inheritedDetailsLaunchScope ? content : <PluginDetailsDestinationLaunchScope scopeId={props.scopeId}>{content}</PluginDetailsDestinationLaunchScope>}
     </SessionWorkspaceStartScope>;
 });
 
@@ -174,6 +182,23 @@ function selectCockpitPaneFacts(scope: PaneScopeState | null) {
 const readHasDeepLinkedDetailsTarget = (params: Readonly<Record<string, string | string[] | undefined>>) =>
     parseSessionPaneUrlState(params)?.details != null
     || (typeof params.workspacePathname === 'string' && isSessionDetailsWorkspacePath(params.workspacePathname));
+
+function SessionCockpitNavigationPublication({
+    model, chrome, switchSurface, keyboardTabs, selectKeyboardTab,
+}: Readonly<{
+    model: PresentedDetailNavigationModel;
+    chrome: Omit<SessionCockpitChromeRegistration, 'readColumn' | 'switchSurface'>;
+    switchSurface: SessionCockpitChromeRegistration['switchSurface'];
+    keyboardTabs: Parameters<typeof useRightSidebarKeyboardCommands>[0];
+    selectKeyboardTab: (id: string) => void;
+}>) {
+    usePublishPresentedDetailNavigation(model, true);
+    const registerCockpitChrome = useSessionCockpitChromeRegister();
+    React.useLayoutEffect(() => registerCockpitChrome({ ...chrome, readColumn: model.readColumn, switchSurface }),
+        [chrome, model.readColumn, registerCockpitChrome, switchSurface]);
+    useRightSidebarKeyboardCommands(keyboardTabs, selectKeyboardTab);
+    return null;
+}
 
 const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurfaceScreenProps) => {
     const router = useRouter();
@@ -191,15 +216,21 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
     // eslint-disable-next-line react-hooks/rules-of-hooks -- ownership is fixed for this mounted body.
     const destinationActive = hosted ? useDestinationInstance(selectDestinationActive, Object.is) : useDestinationFocus();
     const isFocused = cockpit && sceneFocused && destinationActive;
+    // Only Connections and a plugin tab act on visibility here; showing or hiding any other surface draws nothing.
+    const followsPresentation = cockpit && (props.surface === 'connections' || props.surface.startsWith('plugin:'));
+    const presentation = useDestinationPresentationSignal();
+    const readPresented = () => followsPresentation && presentation.get();
+    const routePresented = React.useSyncExternalStore(presentation.subscribe, readPresented, readPresented);
+    const isPresented = sceneFocused && routePresented;
     const pane = useAppPaneScope(props.scopeId, selectCockpitPaneFacts);
     const surfaceNavigation = useSessionCockpitSurfaceNavigation();
     // Phone Ask (P5 D-4): the Session screen keeps the one composer and seats it in the Ask sheet over the File page.
     const phoneAsk = usePhoneAskSheet();
+    const phoneComposerDocked = usePhoneComposerDock();
     const phoneAskComposerHost = phoneAsk !== null && props.surface === 'chat';
     const askSheetOpen = phoneAskComposerHost && phoneAsk?.phase === 'open';
     const renderPhoneAskComposer = resolveSessionCockpitComposerRenderer(props.surface);
     const enclosingNavigation = usePluginSurfaceDestinationNavigationBinding();
-    const registerCockpitChrome = useSessionCockpitChromeRegister();
     const openDetailsTabCount = useDetailsTabCount(props.scopeId);
     const surfaceNavigationRef = React.useRef(surfaceNavigation);
     surfaceNavigationRef.current = surfaceNavigation;
@@ -212,7 +243,7 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
         () => normalizeSessionAddress(servicesServerId, props.sessionId),
         [props.sessionId, servicesServerId],
     );
-    const pluginProjection = useSessionPluginRuntime({ address: sessionAddress });
+    const pluginProjection = props.pluginRuntime;
     const session = useSessionViewShellSession(props.sessionId, servicesServerId);
     const boardFeatureEnabled = useSessionBoardFeatureEnabled(servicesServerId);
     const switchToBrowserSurface = React.useCallback(() => {
@@ -283,24 +314,23 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
         () => ({ slotKey: 'companion', title: t('sessionBoard.companion.title') }),
         [],
     );
-    const boardPluginRuntime = pluginProjection;
     const boardContinuity = useSessionBoardContinuity(sessionAddress);
     const focusedBoardItemId = boardContinuity?.focusedItemId[0] ?? null;
     const setFocusedBoardItemId = boardContinuity?.focusedItemId[1];
     const openFocusedBoardItem = React.useCallback((itemId: string) => {
         setFocusedBoardItemId?.(itemId);
     }, [setFocusedBoardItemId]);
-    // A retained Session the phone is not showing leaves Back to the one on screen.
+    // Only the focused Board scene owns Back. The destination signal also covers an outer route switch.
     const destinationFocus = useDestinationFocusSignal();
     React.useEffect(() => {
-        if (Platform.OS !== 'android' || props.surface !== 'board' || !focusedBoardItemId) return;
+        if (Platform.OS !== 'android' || props.surface !== 'board' || !sceneFocused || !focusedBoardItemId) return;
         const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
             if (!destinationFocus.get()) return false;
             setFocusedBoardItemId?.(null);
             return true;
         });
         return () => subscription.remove();
-    }, [destinationFocus, focusedBoardItemId, props.surface, setFocusedBoardItemId]);
+    }, [destinationFocus, focusedBoardItemId, props.surface, sceneFocused, setFocusedBoardItemId]);
     const findPluginMobileTab = React.useCallback((placementId: string) => {
         const entry = mobileCatalog.find((candidate) => (
             candidate.owner === 'rightSidebar'
@@ -343,7 +373,7 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
     const appLaunchStore = useAppPluginSurfacePaneLaunchScope()?.store;
     const activePaneLaunch = useRightSidebarTabPaneLaunch({
         store: paneLaunchStore,
-        placement: isFocused && hasSelectedPluginMobileTab ? pluginMobileTab.placement : null,
+        placement: isPresented && hasSelectedPluginMobileTab ? pluginMobileTab.placement : null,
         targetKind: 'session',
         accountLifetime,
         scopedLaunchFacts,
@@ -550,17 +580,11 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
         activeSurface: props.surface, terminalTabAvailable, openDetailsTabCount, pluginPlacements,
         catalog: mobileCatalog, ...(detailInput ? { detailInput } : {}) }),
     [props.sessionId, servicesServerId, props.surface, terminalTabAvailable, openDetailsTabCount, pluginPlacements, mobileCatalog, detailInput]);
-    const routeBlockedState = props.routeHydrationState?.kind === 'missing' ? resolveSessionBlockedSurfaceState({
-        routeHydrationState: props.routeHydrationState,
-        authSurfaceState: null,
-        sessionPresent: false,
-    }) : null;
-    const presentNavigation = isFocused && surfaceNavigation !== null && !isSessionWithheldFromViewer(routeBlockedState?.kind);
-    const navigation: ReturnType<typeof usePresentedDetailNavigation> = usePresentedDetailNavigation({ pageKind: 'session',
+    const navigation: ReturnType<typeof useDetailNavigationModel> = useDetailNavigationModel({ pageKind: 'session',
         identity: sessionAddress ? sessionAddressKey(sessionAddress) : props.scopeId,
         sessionId: props.sessionId, scope: navigationScope, items: navigationItems,
         title: t('navigationPlacement.contextSession'), activeId: props.surface,
-        phone: deviceType === 'phone', presented: presentNavigation,
+        phone: deviceType === 'phone',
         selectPage: id => switchSurface(id as SessionMobileSurface),
         companion: { activeId: props.surface, select: id => switchSurface(id as SessionMobileSurface), close: () => switchSurface('chat') },
         columnState: column => ({ visible: navigationItems.some(item => item.id === props.surface
@@ -579,36 +603,6 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
         },
     });
     const readColumn = navigation.readColumn;
-
-    React.useLayoutEffect(() => {
-        if (!presentNavigation) return;
-        return registerCockpitChrome({
-            sessionId: props.sessionId,
-            serverId: servicesServerId,
-            activeSurface: props.surface,
-            terminalTabAvailable,
-            openDetailsTabCount,
-            pluginPlacements,
-            catalog: mobileCatalog,
-            ...(detailInput ? { detailInput } : {}),
-            readColumn,
-            switchSurface,
-        });
-    }, [
-        presentNavigation,
-        openDetailsTabCount,
-        pluginPlacements,
-        props.sessionId,
-        servicesServerId,
-        props.surface,
-        registerCockpitChrome,
-        readColumn,
-        mobileCatalog,
-        detailInput,
-        switchSurface,
-        terminalTabAvailable,
-    ]);
-
 
     const previousDetails = React.useRef({ scopeId: props.scopeId, count: openDetailsTabCount });
     React.useEffect(() => {
@@ -699,7 +693,8 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
                 return;
             }
 
-            pane.openDetailsTab(createSessionScmReviewDetailsTab(), options);
+            const { kind: _kind, ...reviewTarget } = target;
+            pane.openDetailsTab(createSessionScmReviewDetailsTab(reviewTarget), options);
         });
     }, [openWorkspaceFile, pane, props.surface, sessionAddress]);
 
@@ -718,8 +713,8 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
         openDetailsRoute({ kind: 'commit', sha: normalizedSha });
     }, [openDetailsRoute]);
 
-    const openReviewAllChanges = React.useCallback(() => {
-        openDetailsRoute({ kind: 'scmReview' }, { intent: 'pinned' });
+    const openReviewAllChanges = React.useCallback((comparison: SessionScmReviewComparison | null) => {
+        openDetailsRoute({ kind: 'scmReview', ...(comparison ? { comparison } : {}) }, { intent: 'pinned' });
     }, [openDetailsRoute]);
 
     const openStashDetails = React.useCallback(() => {
@@ -739,7 +734,10 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
         const surface = mobileCatalog.find(entry => entry.tab.id === id)?.id;
         if (surface) selectPage(surface);
     }, [mobileCatalog, selectPage]);
-    useRightSidebarKeyboardCommands(keyboardTabs, selectKeyboardTab, presentNavigation);
+    const navigationPublication = React.useMemo(() => isFocused && surfaceNavigation !== null ? (
+        <SessionCockpitNavigationPublication model={navigation.model} chrome={chromeProps} switchSurface={switchSurface}
+            keyboardTabs={keyboardTabs} selectKeyboardTab={selectKeyboardTab} />
+    ) : null, [chromeProps, isFocused, keyboardTabs, navigation.model, selectKeyboardTab, surfaceNavigation, switchSurface]);
     const pageStrip = React.useMemo(() => cockpit ? <SessionPhonePageStrip sessionId={props.sessionId} serverId={servicesServerId}
         catalog={mobileCatalog} activeSurface={props.surface} openDetailsTabCount={openDetailsTabCount}
         onSurfacePress={selectPage} /> : undefined, [cockpit, mobileCatalog, openDetailsTabCount, props.sessionId, props.surface, selectPage, servicesServerId]);
@@ -753,20 +751,23 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
                 jumpToSeqAtOrBefore={props.jumpToSeqAtOrBefore}
                 jumpToMessageId={props.jumpToMessageId}
                 initialAttachmentDrafts={props.initialAttachmentDrafts}
-                surfaceSceneActive={cockpit ? sceneFocused || askSheetOpen : true}
+                surfaceSceneActive={cockpit ? sceneFocused || askSheetOpen || phoneComposerDocked : true}
                 routeAnchorOverride={cockpit ? Platform.OS === 'web' ? undefined : true : 'surface'}
                 contentOverride={contentOverride}
                 headerAccessory={pageStrip}
+                navigationPublication={navigationPublication}
                 safeAreaTopMode={safeAreaTopMode}
                 headerSafeAreaTopMode={headerSafeAreaTopMode}
                 chatBottomSpacing={cockpit ? 'none' : undefined}
                 openWorkStateRequestKey={openWorkStateRequestKey}
-                sessionPluginRuntime={boardPluginRuntime}
+                sessionPluginRuntime={pluginProjection}
                 renderComposer={renderPhoneAskComposer}
             />
         </PluginSurfaceDestinationNavigationBindingProvider>
     ), [
         askSheetOpen,
+        phoneComposerDocked,
+        navigationPublication,
         pageStrip,
         renderPhoneAskComposer,
         headerSafeAreaTopMode,
@@ -781,7 +782,7 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
         props.sessionId,
         safeAreaTopMode,
         openWorkStateRequestKey,
-        boardPluginRuntime,
+        pluginProjection,
         sessionNavigation,
     ]);
 
@@ -839,6 +840,7 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
                     onRequestClose={revealChatSurface}
                     onRevealTranscript={revealChatSurface}
                     sessionId={props.sessionId}
+                    serverId={sessionAddress?.serverId}
                 />
             </SessionCockpitFullscreenSurface>,
         );
@@ -907,6 +909,7 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
                             sessionId={props.sessionId}
                             scopeId={props.scopeId}
                             serverId={servicesServerId}
+                            pluginRuntime={pluginProjection}
                             onOpenAutomations={hasAutomations ? openAutomations : undefined}
                             onOpenConnections={hasConnections ? openConnections : undefined}
                             onRevealComposer={revealChatSurface}
@@ -930,7 +933,7 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
             <SessionCockpitFullscreenSurface screenTestID="session-connections-screen" safeAreaPadding={false} header={surfaceHeader}>
                 <SessionPaneLazyLoader load={loadSessionConnectionsPane} testID="session-connections-loading"
                     props={{ address: sessionAddress, tabs: mobileCatalog.map(entry => entry.tab), runtime: pluginProjection,
-                        active: isFocused, binding: pluginBinding }} />
+                        active: isPresented, binding: pluginBinding }} />
             </SessionCockpitFullscreenSurface>,
         );
     }
@@ -1011,7 +1014,7 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
         return renderSessionChrome(
                 <SessionCockpitFullscreenSurface screenTestID={`session-plugin-screen-${pluginMobileTab.id}`} safeAreaPadding={false} header={surfaceHeader}>
                     <React.Suspense fallback={<PaneLoadingFallback />}>
-                        <PluginSurfaceFocusEligibilityProvider active={isFocused}>
+                        <PluginSurfaceFocusEligibilityProvider active={isFocused} presentationActive={isPresented}>
                             {pluginMobileTab.placement.binding.targetKind === 'app' ? (
                                 <AppRightSidebarTabSurface
                                     placement={pluginMobileTab.placement}

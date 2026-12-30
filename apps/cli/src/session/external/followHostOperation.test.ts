@@ -489,7 +489,7 @@ describe('createExternalSessionFollowHostOperation', () => {
             isCurrent: () => true,
         });
 
-        expect(result).toMatchObject({ status: 'following', startingCursor: 'replay-tail' });
+        expect(result).toMatchObject({ status: 'following', startingCursor: 'live-tail' });
         expect(followLeaseManager.requestTranscriptRefresh).toHaveBeenCalledOnce();
         expect(readAfterTranscript).toHaveBeenCalledWith(expect.objectContaining({
             cursor: 'replay-tail',
@@ -1338,7 +1338,7 @@ describe('createExternalSessionFollowHostOperation', () => {
         });
     });
 
-    it('drains complete continuation pages only after each listener acknowledgement', async () => {
+    it('resumes from the supplied cursor and drains complete continuation pages only after each listener acknowledgement', async () => {
         const readAfterTranscript = vi.fn(async ({ cursor }: Readonly<{ cursor: string }>) => cursor === 'cursor-3'
             ? { outcome: 'already_current' as const }
             : {
@@ -1368,17 +1368,17 @@ describe('createExternalSessionFollowHostOperation', () => {
         const listener = vi.fn(async (event: HostExternalTranscriptFollowEvent) => {
             if (event.kind === 'data' && event.fromCursor === 'cursor-1') await firstAcknowledgement;
         });
-        const result = await operation.execute({
+        const opening = operation.execute({
             pluginId: 'synthetic.non-bundled', contributionId: 'codex', occurrenceId: resource.occurrenceId,
             sessionId: 'linked-session-1', machineId: 'machine-1', ref, source,
             options: { cursor: 'cursor-1' }, listener, isCurrent: () => true,
         });
-        const refresh = followLeaseManager.requestTranscriptRefresh({ sessionId: 'linked-session-1', resource });
         await vi.waitFor(() => expect(listener).toHaveBeenCalledOnce());
         expect(listener).toHaveBeenCalledWith(expect.objectContaining({ kind: 'data', fromCursor: 'cursor-1', nextCursor: 'cursor-2' }));
         expect(readAfterTranscript).toHaveBeenCalledOnce();
         acknowledge();
-        await refresh;
+        const result = await opening;
+        expect(result).toMatchObject({ status: 'following', startingCursor: 'cursor-3' });
         expect(readAfterTranscript.mock.calls.map(([input]) => input.cursor)).toEqual(['cursor-1', 'cursor-2']);
         expect(listener).toHaveBeenNthCalledWith(2, expect.objectContaining({ kind: 'data', fromCursor: 'cursor-2', nextCursor: 'cursor-3' }));
         await followLeaseManager.requestTranscriptRefresh({ sessionId: 'linked-session-1', resource });
@@ -1444,8 +1444,6 @@ describe('createExternalSessionFollowHostOperation', () => {
             isCurrent: () => true,
         });
 
-        await followLeaseManager.requestTranscriptRefresh({ sessionId: 'linked-session-1', resource });
-
         expect(listener).toHaveBeenCalledOnce();
         expect(listener).toHaveBeenCalledWith({
             kind: 'resyncRequired',
@@ -1496,7 +1494,6 @@ describe('createExternalSessionFollowHostOperation', () => {
             ref, source, options: { cursor: 'cursor-1' }, listener, isCurrent: () => true,
         });
 
-        await followLeaseManager.requestTranscriptRefresh({ sessionId: 'linked-session-1', resource });
         expect(listener).toHaveBeenCalledWith(expect.objectContaining({
             kind: 'data', fromCursor: 'cursor-1', nextCursor: 'cursor-2', items: [],
         }));
@@ -1556,7 +1553,7 @@ describe('createExternalSessionFollowHostOperation', () => {
             machineId: 'machine-1',
             ref,
             source,
-            options: { cursor: 'cursor-1' },
+            options: {},
             listener,
             isCurrent: () => true,
         });
@@ -1645,7 +1642,7 @@ describe('createExternalSessionFollowHostOperation', () => {
                 machineId: 'machine-1',
                 ref,
                 source,
-                options: { cursor: 'cursor-1' },
+                options: {},
                 listener,
                 isCurrent: () => true,
             });
@@ -1718,7 +1715,7 @@ describe('createExternalSessionFollowHostOperation', () => {
             machineId: 'machine-1',
             ref,
             source,
-            options: { cursor: 'cursor-1' },
+            options: {},
             listener,
             isCurrent: () => true,
         } as Parameters<typeof operation.execute>[0]);
@@ -1782,12 +1779,7 @@ describe('createExternalSessionFollowHostOperation', () => {
             listener,
             isCurrent: () => true,
         });
-        writeFollowStatus.mockClear();
 
-        await expect(followLeaseManager.requestTranscriptRefresh({
-            sessionId: 'linked-session-1',
-            resource,
-        })).resolves.toEqual({ requested: true, coalesced: false });
         await expect(followLeaseManager.requestTranscriptRefresh({
             sessionId: 'linked-session-1',
             resource,
@@ -1805,6 +1797,7 @@ describe('createExternalSessionFollowHostOperation', () => {
             },
         ]]);
         expect(writeFollowStatus.mock.calls.map(readPublishedFollowStatus)).toEqual([
+            { status: 'active', reason: 'viewer_attached' },
             {
                 status: 'paused',
                 reason: 'follow_refresh_resync_required',
@@ -1871,7 +1864,7 @@ describe('createExternalSessionFollowHostOperation', () => {
             machineId: 'machine-1',
             ref,
             source,
-            options: { cursor: 'cursor-accepted' },
+            options: {},
             listener,
             isCurrent: () => true,
         });

@@ -604,6 +604,24 @@ describe('HomeAdministrationEconomicsScreen', () => {
     expect(textUnder(screen.findByTestId('home-economics-account:known-zero'))).toContain('100%');
   });
 
+  it('shows refunds as negative net revenue and leaves zero revenue blank', async () => {
+    const home = await addHome();
+    harness.answer(home, PERIOD_PATH, { body: JUNE });
+    const accounts = [
+      { ...RANKED[1], accountId: 'refunded', netRevenueCents: -1234, costCents: 500, lossCents: 1734 },
+      { ...RANKED[1], accountId: 'zero', netRevenueCents: 0, costCents: 500, lossCents: 500 },
+    ];
+    harness.answer(home, ANALYSIS_PATH, { body: { view: 'accounts', accounts, incomparableAccounts: 0 } });
+    const screen = await renderEconomics(home);
+    await press(screen, 'home-economics-tab:accounts', 'home-economics-accounts-filter:all');
+    await waitForHomeGovernance(() => {
+      expect(textUnder(screen.findByTestId('home-economics-account:refunded'))).toContain('-$12.34');
+    });
+    const zero = textUnder(screen.findByTestId('home-economics-account:zero'));
+    expect(zero).not.toContain('$0.00');
+    expect(zero).toContain('$5.00');
+  });
+
   it('includes an Account whose fees absorbed all revenue in the Paying filter', async () => {
     const home = await addHome();
     harness.answer(home, PERIOD_PATH, { body: JUNE });

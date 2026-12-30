@@ -7,6 +7,7 @@ import {
   deriveReviewCommentStructuralMutationV1,
   projectReviewCommentStructuralMutationV1,
 } from '@happier-dev/protocol/reviews/comments/mutation';
+import { REVIEW_COMMENT_SUGGESTION_REASONS_EXTENSION_V1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { buildReviewTriageTransitionRequestV1 } from '@happier-dev/protocol/reviews/comments/triageTransition';
 import { collectNodeText, createDeferred, standardCleanup } from '@/dev/testkit';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
@@ -19,7 +20,7 @@ import {
   buildReviewCommentFixture,
   storePlainReviewCommentFixture,
 } from '@/dev/testkit/fixtures/reviewComments';
-import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createPlainArtifactHttpFixture, projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
 
 let width = 390;
 
@@ -73,8 +74,8 @@ it.each(['finding', 'overview'] as const)('shows the typed decision refusal safe
     focusThreadId={page === 'finding' ? root.id : undefined} />);
   try {
     if (page === 'overview') {
-      await vi.waitFor(() => expect(screen.findHostByTestId('happier-list-selection-mode')).not.toBeNull());
-      await screen.pressByTestIdAsync('happier-list-selection-mode');
+      await vi.waitFor(() => expect(screen.findHostByTestId('review-findings:select-mode')).not.toBeNull());
+      await screen.pressByTestIdAsync('review-findings:select-mode');
       await screen.pressByTestIdAsync(`review-findings:select:${root.id}`);
     }
     const decision = page === 'finding' ? 'review-detail:decision:reject' : 'review-detail:bulk:reject';
@@ -121,9 +122,9 @@ it('offers to open a finding again on its page when a round found what the perso
   } finally { await screen.unmount(); }
 });
 
-it.each(['undecided', 'accept'] as const)('opens a finding with both saved suggestions and the person’s %s decision', async decision => {
+it.each(['undecided', 'accept', 'list', 'round', 'self', 'other-review'] as const)('opens a finding with both saved suggestions and the person’s %s decision', async decision => {
   const reviewId = `pushed-finding-review-${decision}`;
-  const first = buildReviewCommentFixture({
+  const first = { ...buildReviewCommentFixture({
     id: 'first-root',
     threadId: 'first-root',
     reviewId,
@@ -138,10 +139,13 @@ it.each(['undecided', 'accept'] as const)('opens a finding with both saved sugge
       severity: 'blocker',
       category: 'correctness',
     },
-  });
+    dispositions: { 'agent:codex:check': 'suggest_ignore' },
+  }), dispositionNotes: { 'agent:codex:check': { reason: 'Already covered.', at: 1, by: { kind: 'agent' as const, agentId: 'codex', sessionId: 'check' } } } };
   const firstKey = 'workflow:workflow:executionRun:verify-1';
   const secondKey = 'workflow:workflow:executionRun:verify-2';
   const sessionKey = 'agent:open-code:verifier-session';
+  const latestKey = 'workflow:round-two:executionRun:verify-3';
+  const duplicateId = decision === 'self' ? 'opened-root' : first.id;
   const opened = { ...buildReviewCommentFixture({
     id: 'opened-root',
     threadId: 'opened-root',
@@ -149,7 +153,8 @@ it.each(['undecided', 'accept'] as const)('opens a finding with both saved sugge
     accountId: 'alice',
     state: 'open',
     ...(decision === 'accept' ? { reviewTriageStatus: 'accept' } : {}),
-    dispositions: { [secondKey]: 'suggest_ignore', [firstKey]: 'suggest_fix', [sessionKey]: 'suggest_fix' },
+    dispositions: { [secondKey]: 'suggest_ignore', [firstKey]: 'suggest_fix', [sessionKey]: 'suggest_fix',
+      ...(decision === 'list' ? { [latestKey]: 'suggest_fix' } : {}) },
     roundOrdinal: 1,
     findingIdentity: 'b'.repeat(64),
     finding: {
@@ -159,23 +164,38 @@ it.each(['undecided', 'accept'] as const)('opens a finding with both saved sugge
       severity: 'high',
       category: 'correctness',
     },
-  }), dispositionNotes: {
+  }), appearances: [1, 2].map(roundOrdinal => ({ roundOrdinal, runId: `run-${roundOrdinal}`, reviewerId: 'reviewer' })),
+    dispositionNotes: {
+    ...(decision === 'list' ? { [latestKey]: { by: { kind: 'workflow' as const, runId: 'round-two', executionRunId: 'verify-3' },
+      at: 5, reason: 'Still reproducible in round two.' } } : {}),
     [secondKey]: { by: { kind: 'workflow' as const, runId: 'workflow', executionRunId: 'verify-2' }, at: 3, reason: 'Unreachable after the guard.' },
     [firstKey]: { by: { kind: 'workflow' as const, runId: 'workflow', executionRunId: 'verify-1' }, at: 2, reason: 'Reproduced after opening Settings.' },
     [sessionKey]: { by: { kind: 'agent' as const, agentId: 'open-code', sessionId: 'verifier-session' }, at: 4, reason: 'Also reproduced in the Session.' },
-  } };
+  }, extensions: { [REVIEW_COMMENT_SUGGESTION_REASONS_EXTENSION_V1]: {
+    [secondKey]: { at: 3, value: { kind: 'duplicate', commentId: duplicateId } },
+  } } };
   fixture = await createSessionFilesViewFixture({
     serverUrl: 'https://pushed-finding-review.test',
     request: async (url) => {
-      if (new URL(String(url)).pathname === '/v1/reviews/comments')
+      const pathname = new URL(String(url)).pathname;
+      if (pathname === '/v1/reviews/get') return Response.json({
+        review: { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'comparison',
+          sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 1, startedAt: 1,
+          finishedAt: 2, createdAt: 1, updatedAt: 2, counts: { total: 2, needsDecision: 2 } },
+        human: { reviewId, roundOrdinal: 1, requests: [], verdicts: [], needsYou: {
+          reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: true,
+          requestedVerdict: false, pendingDecisions: true, canSubmitVerdict: false } },
+        contentArtifact: projectArtifactBoundaryReadRow(createPlainArtifactHttpFixture(artifact, 'alice')),
+      });
+      if (pathname === '/v1/reviews/comments')
         return Response.json({
-          items: [first, opened].map(storePlainReviewCommentFixture),
+          items: (decision === 'other-review' ? [opened] : [first, opened]).map(storePlainReviewCommentFixture),
           cursor: null,
         });
       return Response.json({}, { status: 404 });
     },
   });
-  const artifact: DecryptedArtifact = {
+  const artifact: Extract<DecryptedArtifact, { isDecrypted: true }> = {
     id: reviewId,
     sourceServerId: fixture.scope.serverId,
     title: 'Pushed finding',
@@ -196,6 +216,7 @@ it.each(['undecided', 'accept'] as const)('opens a finding with both saved sugge
           ],
           runs: [],
         },
+        { ordinal: 2, state: 'completed', startedAt: 3, finishedAt: 4, reviewerIds: ['reviewer'], runs: [] },
       ],
     }),
     ownerAccountId: 'alice',
@@ -217,15 +238,43 @@ it.each(['undecided', 'accept'] as const)('opens a finding with both saved sugge
       artifact={artifact}
       bodyState="ready"
       onRetry={() => {}}
-      focusThreadId="opened-root"
+      focusThreadId={decision === 'list' ? undefined : 'opened-root'}
+      roundOrdinal={decision === 'round' ? 2 : 1}
     />,
   );
   try {
+    if (decision === 'list') {
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.checkerVerdict.fix')));
+      expect(screen.getTextContent()).not.toContain('Checkers differ');
+      await screen.pressByTestIdAsync('review-findings:filter:checker-ignore');
+      expect(screen.getTextContent()).toContain(first.finding!.title);
+      expect(screen.getTextContent()).not.toContain(opened.finding!.title);
+      await screen.pressByTestIdAsync('review-findings:select-mode');
+      await screen.pressByTestIdAsync(`review-findings:select:${first.id}`);
+      expect(screen.findHostByTestId('review-detail:bulk:reject')).not.toBeNull();
+      return;
+    }
     await vi.waitFor(() =>
       expect(
         screen.findHostByTestId('review-detail:finding-page'),
       ).not.toBeNull(),
     );
+    const duplicateLink = `review-finding:duplicate:${duplicateId}`;
+    if (decision === 'self' || decision === 'other-review') {
+      expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.checkerDuplicate'));
+      expect(screen.findHostByTestId(duplicateLink)).toBeNull();
+      return;
+    }
+    expect(screen.findHostByTestId(duplicateLink)).not.toBeNull();
+    if (decision === 'round') {
+      const { router } = await import('expo-router');
+      vi.mocked(router.push).mockClear();
+      await screen.pressByTestIdAsync(duplicateLink);
+      expect(router.push).toHaveBeenCalledExactlyOnceWith(
+        `/reviews/${reviewId}?thread=${first.id}&serverId=${encodeURIComponent(fixture.scope.serverId)}&roundOrdinal=2`,
+      );
+      return;
+    }
     const header = screen.findByType(PageHeader);
     // The finding is the page's title; the Review's own title is not repeated over it.
     expect(header.props.title).toBe('Effect re-subscribes every `render`');

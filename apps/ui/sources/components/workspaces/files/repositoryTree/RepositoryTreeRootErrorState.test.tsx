@@ -8,6 +8,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHo
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createManagedControllerMachineFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { ManagedMachinePresetContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { answerHomeProvidedComputer } from '@/dev/testkit/fixtures/homeProvidedComputerFixture';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -18,6 +19,7 @@ const { RepositoryTreeRootErrorState } = await import('./RepositoryTreeRootError
 const { ManagedWorkspaceFilesBoundary } = await import('@/components/workspaces/reachability/ManagedWorkspaceStoppedState');
 const { Text } = await import('@/components/ui/text/Text');
 const { t } = await import('@/text');
+const { formatCloudComputerHoursReset } = await import('@/components/settings/machines/managed/cloudComputerPresentation');
 const { resetScopedHomeActionExecutorsForTests } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
 await import('@/sync/ops/actions/defaultActionExecutor');
 
@@ -147,6 +149,36 @@ describe('RepositoryTreeRootErrorState for a stopped attached workspace (remote 
         }
     });
 
+    it('shows when Team hours return on Files and withholds Start', async () => {
+        const homeId = 'srv_funded_stopped_files';
+        const serverId = await home.addHome({ name: 'Compute', serverUrl: 'https://funded-stopped-files.test',
+            serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
+        const read = answerHomeProvidedComputer({ homeId, desired: 'stop',
+            observation: { availability: 'present', observedAt: 1, power: 'stopped' } });
+        if (read.presetContent.content.t !== 'plain') throw new Error('Expected a plain preset fixture');
+        const preset = ManagedMachinePresetContentV1Schema.parse(read.presetContent.content.v);
+        const team = { id: 'team-a', name: 'Atelier' };
+        home.answer(serverId, '/v1/machines/managed/actions/get', { body: { ...read, presetContent: {
+            ...read.presetContent, content: { t: 'plain', v: {
+                ...preset, funding: { kind: 'home', size: 'small', teamId: team.id },
+            } },
+        } } });
+        home.answer(serverId, '/v1/machines/managed/cloud-computers', { body: {
+            sizes: ['small'], sources: [{ team, includedMillicredits: 30_000, availableMillicredits: 0 }],
+            existingTeamFunding: 'usedUp',
+        } });
+        await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [{ ...createMachineFixture({ id: 'guest' }),
+            managedMachineRef: { homeId, managedId: read.machine.id } }]);
+        const screen = await renderScreen(<ManagedWorkspaceFilesBoundary scope={{ serverId, machineId: 'guest', rootPath: '/home/user' }}
+            workspaceName="Cloud computer"><Text>its files</Text></ManagedWorkspaceFilesBoundary>);
+        await waitForHomeGovernance(() => {
+            expect(screen.getTextContent()).toContain(t('files.pane.managedStoppedTitle', { workspace: 'Cloud computer' }));
+            expect(screen.getTextContent()).toContain(t('cloudComputers.noneUntil', { date: formatCloudComputerHoursReset(Date.now()) }));
+        });
+        expect(screen.findAllByTestId('repository-tree-root-error-action')).toHaveLength(0);
+        expect(home.requests.filter(request => request.path.startsWith('/v1/machines/managed/cloud-computers?'))).toHaveLength(1);
+    });
+
     it('says Starting while a computer the Home turned on has not answered yet, then shows its files', async () => {
         const homeId = 'srv_starting_files';
         const serverId = await home.addHome({ name: 'Compute', serverUrl: 'https://starting-files.test',
@@ -165,5 +197,6 @@ describe('RepositoryTreeRootErrorState for a stopped attached workspace (remote 
         expect(screen.findAllByTestId('repository-tree-root-error-action')).toHaveLength(0);
         await act(async () => publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [guest({ active: true, activeAt: Date.now() })]));
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('its files'));
+        expect(home.requests.filter(request => request.path.startsWith('/v1/machines/managed/cloud-computers?'))).toHaveLength(0);
     });
 });

@@ -1135,8 +1135,10 @@ describe('admitted Machine setup snapshot lifetime', () => {
       requestIdentity: { actionId: 'machines.setup.apply', requestId: context.actionRequestId! },
     }, context);
     expect(operations.items).toContainEqual(expect.objectContaining({
-      domainRef: expect.objectContaining({ kind: 'machineSetup', source: expect.objectContaining({ sources }) }),
+      state: 'succeeded', domainRef: expect.objectContaining({ kind: 'machineSetup' }),
     }));
+    // The applied Setup above is the one copy of the script once the run succeeded.
+    expect(JSON.stringify(operations)).not.toContain('SETUP_SECRET');
     expect(JSON.stringify(operations)).not.toContain(secretValue);
   });
 

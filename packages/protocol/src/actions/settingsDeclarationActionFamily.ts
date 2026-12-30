@@ -2,11 +2,18 @@ import { SETTINGS_DECLARATION_ACTION_IDS_V1, SETTINGS_INVOKE_ACTION_ID_V1 } from
 export { SETTINGS_DECLARATION_ACTION_IDS_V1 } from './settingsDeclarationActionIdsV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
+import { ActionExecuteFailureSchema } from './actionExecutionResult.js';
+import { ProjectAccountRowExpectedRevisionV1Schema } from '../projects/projectAccountRowsV1.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { QualifiedConnectedAccountPurposeBindingTargetV1Schema } from '../connect/connectedAccountPurposeBindings.js';
 import { VoiceCredentialSlotIdSchema } from '../plugins/contributions/voiceProviders.js';
 import { CollectionSpaceOperationV1Schema } from '../collections/spaces/collectionSpacesV1.js';
 import { PersistedConnectedServiceBindingsV1Schema } from '../connect/connectedServiceBindings.js';
+import { AnchorSchema, OperationIdSchema, SettingKeySchema, SettingsDeclarationGetInputV1Schema,
+  SettingsDeclarationTargetKindV1Schema, SettingsDeclarationTargetV1Schema } from './settingsDeclarationGetInputV1.js';
+
+export { SettingsDeclarationTargetKindV1Schema, SettingsDeclarationTargetV1Schema,
+  type SettingsDeclarationTargetKindV1, type SettingsDeclarationTargetV1 } from './settingsDeclarationGetInputV1.js';
 export type SettingsDeclarationActionIdV1 = typeof SETTINGS_DECLARATION_ACTION_IDS_V1[number];
 
 export function isSettingsDeclarationActionIdV1(value: string): value is SettingsDeclarationActionIdV1 {
@@ -16,9 +23,6 @@ export function isSettingsDeclarationActionIdV1(value: string): value is Setting
 /** Values are strict JSON; the declaration's canonical owner admits each setting's shape. */
 export const SettingsDeclarationValueV1Schema = lazyZodSchema(() => StrictJsonValueSchema);
 const SettingsDeclarationScalarChoiceV1Schema = lazyZodSchema(() => z.union([z.string(), z.number(), z.boolean(), z.null()]));
-const AnchorSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
-const SettingKeySchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
-const OperationIdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 const VoiceSavedSecretOperationBasisSchema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('voice_saved_secret'),
   credentialSlotId: VoiceCredentialSlotIdSchema,
@@ -28,18 +32,6 @@ const VoiceSavedSecretOperationBasisSchema = lazyZodSchema(() => z.strictObject(
   expectedSecretUpdatedAt: z.nullable(z.number().check(z.int(), z.nonnegative())),
   expectedRecipientContractDigest: z.optional(z.string().check(z.regex(/^sha256:[a-f0-9]{64}$/))),
 }));
-export const SettingsDeclarationTargetKindV1Schema = lazyZodSchema(() => z.enum(['home', 'team', 'team_identity_connection', 'project', 'public_profile_draft']));
-/** Resource identity only; caller Account and authority come from Action admission. */
-export const SettingsDeclarationTargetV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('home'), serverId: OperationIdSchema }),
-  z.strictObject({ kind: z.literal('project'), serverId: OperationIdSchema, projectKey: OperationIdSchema }),
-  // The answering host supplies the captured draft; callers name only its Home.
-  z.strictObject({ kind: z.literal('public_profile_draft'), serverId: OperationIdSchema }),
-  z.strictObject({ kind: z.literal('team'), serverId: OperationIdSchema, teamId: OperationIdSchema }),
-  z.strictObject({ kind: z.literal('team_identity_connection'), serverId: OperationIdSchema, teamId: OperationIdSchema, connectionId: OperationIdSchema }),
-]));
-export type SettingsDeclarationTargetV1 = z.infer<typeof SettingsDeclarationTargetV1Schema>;
-export type SettingsDeclarationTargetKindV1 = SettingsDeclarationTargetV1['kind'];
 /** Exact operation targets, never a settings path, credential value or caller confirmation. */
 export const SettingsDeclarationOperationInputV1Schema = lazyZodSchema(() => z.union([
   CollectionSpaceOperationV1Schema,
@@ -130,31 +122,55 @@ const SettingReversalInputSchema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('restore'), ...ReversalBasis, ...MultiKeyReversal }).check(z.refine(consecutiveVersions)),
 ]));
 
+const LeveledSettingResultSchema = lazyZodSchema(() => {
+  const basis = z.strictObject({
+    anchor: AnchorSchema,
+    settingsVersion: z.optional(SettingsVersionSchema),
+    revision: z.optional(ProjectAccountRowExpectedRevisionV1Schema),
+    reversal: z.optional(z.never()),
+    reversalUnavailableReason: z.optional(z.never()),
+    effective: z.strictObject({
+      status: z.enum(['available', 'repair_required', 'unavailable']),
+      source: OperationIdSchema,
+      value: z.optional(SettingsDeclarationValueV1Schema),
+      failure: z.optional(ActionExecuteFailureSchema),
+      groupConflict: z.boolean(),
+      lock: z.nullable(z.strictObject({ organization: z.string(), supportUrl: z.optional(z.string()) })),
+    }),
+  });
+  return z.union([
+    z.extend(basis, { value: SettingsDeclarationValueV1Schema }),
+    z.extend(basis, { unset: z.literal(true) }),
+    z.extend(basis, { unreadable: z.literal(true) }),
+  ]);
+});
 export const SettingsDeclarationActionInputSchemasV1 = {
   'settings.list': z.strictObject({ pageId: z.optional(z.string().check(z.trim(), z.minLength(1))),
     query: z.optional(z.string().check(z.trim(), z.minLength(1))),
     maxBytes: z.optional(z.number().check(z.int(), z.positive())),
     cursor: z.optional(z.number().check(z.int(), z.nonnegative())) }),
-  'settings.get': z.strictObject({ anchor: AnchorSchema, key: z.optional(SettingKeySchema), target: z.optional(SettingsDeclarationTargetV1Schema), includeVersion: z.optional(z.literal(true)) }),
+  'settings.get': SettingsDeclarationGetInputV1Schema,
   'settings.set': z.strictObject({ anchor: AnchorSchema, key: z.optional(SettingKeySchema), value: SettingsDeclarationValueV1Schema, target: z.optional(SettingsDeclarationTargetV1Schema),
-    expectedSettingsVersion: z.optional(SettingsVersionSchema), reversal: z.optional(SettingReversalInputSchema) }),
+    expectedSettingsVersion: z.optional(SettingsVersionSchema), expectedRevision: z.optional(ProjectAccountRowExpectedRevisionV1Schema),
+    reversal: z.optional(SettingReversalInputSchema) }),
   'settings.reset': z.strictObject({ anchor: AnchorSchema, key: z.optional(SettingKeySchema), target: z.optional(SettingsDeclarationTargetV1Schema),
-    expected: z.optional(SettingsDeclarationResetExpectedV1Schema) }),
+    expected: z.optional(SettingsDeclarationResetExpectedV1Schema), expectedRevision: z.optional(ProjectAccountRowExpectedRevisionV1Schema) }),
   [SETTINGS_INVOKE_ACTION_ID_V1]: z.strictObject({ anchor: AnchorSchema, input: z.optional(SettingsDeclarationOperationInputV1Schema), target: z.optional(SettingsDeclarationTargetV1Schema) }),
 } as const;
 export const SettingsDeclarationActionOutputSchemasV1 = {
   'settings.list': z.strictObject({ items: z.array(SettingsDeclarationDescriptorV1Schema),
     total: z.optional(z.number().check(z.int(), z.nonnegative())),
     nextCursor: z.optional(z.number().check(z.int(), z.nonnegative())) }),
-  'settings.get': z.union([lazyZodSchema(() => z.extend(ValueResultSchema, { settingsVersion: z.optional(SettingsVersionSchema) })),
+  'settings.get': z.union([LeveledSettingResultSchema, lazyZodSchema(() => z.extend(ValueResultSchema, { settingsVersion: z.optional(SettingsVersionSchema) })),
     lazyZodSchema(() => z.extend(UnsetResultSchema, { settingsVersion: z.optional(SettingsVersionSchema) }))]),
   'settings.set': z.union([
+    LeveledSettingResultSchema,
     lazyZodSchema(() => z.extend(ValueResultSchema, { settingsVersion: z.optional(SettingsVersionSchema),
       reversal: z.optional(SettingsDeclarationMutationReversalV1Schema), reversalUnavailableReason: z.optional(z.literal('no_change')) })),
     lazyZodSchema(() => z.extend(UnsetResultSchema, { settingsVersion: z.optional(SettingsVersionSchema),
       reversal: z.optional(SettingsDeclarationMutationReversalV1Schema), reversalUnavailableReason: z.optional(z.literal('no_change')) })),
   ]),
-  'settings.reset': z.union([ValueResultSchema, UnsetResultSchema]),
+  'settings.reset': z.union([LeveledSettingResultSchema, ValueResultSchema, UnsetResultSchema]),
   [SETTINGS_INVOKE_ACTION_ID_V1]: z.strictObject({
     anchor: AnchorSchema,
     status: z.enum(['completed', 'cancelled', 'unavailable', 'interaction_opened']),

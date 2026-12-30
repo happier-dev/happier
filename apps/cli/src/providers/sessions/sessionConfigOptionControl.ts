@@ -13,11 +13,11 @@ import {
 } from '@happier-dev/agents';
 import { applyAcpConfigOptionIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { resolveSessionModelSelectionFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
-import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol';
+import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { buildBackendTargetKeyV2, convertBackendTargetRefV2ToV1, PersistedBackendTargetRefV2Schema } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID, REASONING_EFFORT_NOT_ALLOWED } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { isNativeAutomaticModelSelectionInputV1 } from '@happier-dev/protocol/providers/model-selection';
-import { areConnectedAccountSessionModelRefsEqual, isSessionModelRefSourceBound, readSessionModelRefProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
+import { areConnectedAccountSessionModelRefsEqual, isSessionModelRefSourceBound, readSessionModelRefProviderConnectionId, type SessionModelRefV2 } from '@happier-dev/protocol/providers/selection/v2';
 import { findCurrentSessionModel, readSessionModelCatalogV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { readSessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
@@ -38,6 +38,7 @@ import { updateSessionMetadataForTarget } from '@/session/services/updateSession
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { probeAgentModelsBestEffort } from '@/session/actions/cliActionDeps/resolveAgentProbeInventoryDeps';
 import { resolveAvailableAccountSettings } from '@/settings/accountSettings/resolveAvailableAccountSettings';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { logger } from '@/ui/logger';
 
 type ModelDescriptor = Readonly<{
@@ -45,20 +46,36 @@ type ModelDescriptor = Readonly<{
   extendedContextModelId?: string;
   modelOptions?: readonly SessionConfigOptionInput[];
 }>;
+
+export type ReadSessionConfigOptionTeamModel = (input: Readonly<{
+  ref: Extract<SessionModelRefV2, { source: 'team_resource' }>;
+  agentId: string;
+  sessionId: string;
+  machineId: string;
+  credentials: StoredCredentials;
+  signal?: AbortSignal;
+}>) => Promise<ModelDescriptor | undefined>;
+
 export type SessionConfigOptionControlEnvironment = Readonly<{
   credentials: StoredCredentials;
   machineId: string;
   signal?: AbortSignal;
+  machineAdmission?: SavedSecretOperationContextV1['machineAdmission'];
+  savedSecretOperationContext?: SavedSecretOperationContextV1;
   readAccountSettings?: () => AccountSettings | null;
+  readTeamModel?: ReadSessionConfigOptionTeamModel;
   readProviderModels?: (request: DaemonProviderModelProjectionRequestV1) => Promise<DaemonProviderModelProjectionResponseV1>;
 }>;
 
 type EffectiveConfigChoices = SessionConfigOptionChoices & Readonly<{
   nativeModelEffortId?: string;
   teamEffortValues?: readonly string[];
+  modelChosenAt?: number;
 }>;
 
-async function readEffectiveConfigChoices(metadata: Record<string, unknown>, env: SessionConfigOptionControlEnvironment): Promise<EffectiveConfigChoices> {
+async function readEffectiveConfigChoices(
+  sessionId: string, metadata: Record<string, unknown>, env: SessionConfigOptionControlEnvironment,
+): Promise<EffectiveConfigChoices> {
   const agentId = resolveAgentIdFromSessionMetadata(metadata);
   if (!agentId) return { options: [] };
   const target = resolveBackendTargetFromSessionMetadata(metadata);
@@ -76,9 +93,12 @@ async function readEffectiveConfigChoices(metadata: Record<string, unknown>, env
   const active = observed?.activeSelectionV1;
   const binding = readSessionProviderBindingMetadataV1(metadata);
   const team = active && 'teamCredentialModel' in active ? active.teamCredentialModel : null;
-  const exactTeam = ref && 'source' in ref && ref.source === 'team_resource' && team
-    && team.agentTargetKey === ref.agentTargetKey && team.modelId === ref.modelId
-    && resolveRetainedTeamProviderBindingRevisionV1(ref, team) !== null;
+  const teamRef = ref && 'source' in ref && ref.source === 'team_resource' ? ref : null;
+  const exactTeam = teamRef && team && team.agentTargetKey === teamRef.agentTargetKey && team.modelId === teamRef.modelId
+    && resolveRetainedTeamProviderBindingRevisionV1(teamRef, team) !== null;
+  const exactConnectedAccount = ref && 'source' in ref && ref.source === 'connected_account'
+    && active && 'connectedAccountSelection' in active && areConnectedAccountSessionModelRefsEqual(ref, active.connectedAccountSelection)
+    && currentModel?.id === ref.modelId;
   let model: ModelDescriptor | null | undefined;
   if (ref && isSessionModelRefSourceBound(ref)) {
     const connectionId = readSessionModelRefProviderConnectionId(ref);
@@ -87,10 +107,16 @@ async function readEffectiveConfigChoices(metadata: Record<string, unknown>, env
     } else if (exactTeam) {
       model = currentModel?.id === ref.modelId
         ? currentModel : observed?.availableModels.find(candidate => candidate.id === ref.modelId);
-    } else if ('source' in ref && ref.source === 'connected_account'
-      && metadata.lifecycleState === 'stopped') {
-      // The exited runner withdraws its live proof. Reopen uses the saved model
-      // intent and sign-in together, and a model ID alone cannot identify its catalog.
+    } else if (teamRef) {
+      model = await env.readTeamModel?.({
+        ref: teamRef, agentId, sessionId, machineId: env.machineId, credentials: env.credentials, signal: env.signal,
+      });
+    } else if ('source' in ref && ref.source === 'connected_account' && exactConnectedAccount
+      && metadata.lifecycleState !== 'stopped') {
+      model = currentModel;
+    } else if ('source' in ref && ref.source === 'connected_account') {
+      // Pending selection and reopen both need the catalog of the authored sign-in.
+      // A model ID alone cannot identify its source.
       const connectedServices = ConnectedServiceBindingsV2Schema.safeParse(metadata.connectedServices);
       if (connectedServices.success && env.readProviderModels) {
         const projection = await env.readProviderModels({
@@ -102,9 +128,6 @@ async function readEffectiveConfigChoices(metadata: Record<string, unknown>, env
           'source' in candidate && candidate.source === 'connected_account' && areConnectedAccountSessionModelRefsEqual(ref, candidate),
         )?.descriptor;
       }
-    } else if ('source' in ref && ref.source === 'connected_account' && active && 'connectedAccountSelection' in active
-      && areConnectedAccountSessionModelRefsEqual(ref, active.connectedAccountSelection) && currentModel?.id === ref.modelId) {
-      model = currentModel;
     } else if (connectionId && env.readProviderModels) {
       const projection = await env.readProviderModels({
         machineId: env.machineId, agentTargetKey: ref.agentTargetKey,
@@ -133,6 +156,7 @@ async function readEffectiveConfigChoices(metadata: Record<string, unknown>, env
         agentId, backendTarget: convertBackendTargetRefV2ToV1(target),
         runtimeDescriptorV1: readRuntimeDescriptorV1FromMetadata(metadata) ?? undefined,
         cwd: metadata.path, credentials: env.credentials, signal: env.signal, modelId,
+        machineAdmission: env.machineAdmission, savedSecretOperationContext: env.savedSecretOperationContext,
         accountSettings: env.readAccountSettings ? env.readAccountSettings()
           : await resolveAvailableAccountSettings({ credentials: env.credentials, publication: 'invocation', signal: env.signal }),
       });
@@ -142,8 +166,11 @@ async function readEffectiveConfigChoices(metadata: Record<string, unknown>, env
     }
     model ??= findModelOptionForEffectiveModelId(getAgentStaticModels(agentId, { catalogOnly: true }), modelId, candidate => candidate.id);
   }
-  const sessionControls = computeSessionConfigOptionControls({ agentId, metadata,
-    ...(model ? { modelDescriptors: [model] } : {}) }) ?? [];
+  const nativeEffortId = readSessionReasoningEffortConfigOptionId(agentId, metadata);
+  const sessionControls = (computeSessionConfigOptionControls({ agentId, metadata,
+    ...(model ? { modelDescriptors: [model] } : {}) }) ?? []).filter(({ option }) =>
+    !ref || !isSessionModelRefSourceBound(ref) || (option.id !== nativeEffortId && option.id !== PROVIDER_REASONING_EFFORT_OPTION_ID),
+  );
   const modelControls = computeSessionConfigOptionControlsFromOverride({
     agentId,
     configOptions: model?.modelOptions,
@@ -165,8 +192,9 @@ async function readEffectiveConfigChoices(metadata: Record<string, unknown>, env
   });
   const modelEffort = modelControls.find(control => control.option.id === PROVIDER_REASONING_EFFORT_OPTION_ID)?.option;
   return { options,
-    ...(modelEffort ? { nativeModelEffortId: readSessionReasoningEffortConfigOptionId(agentId, metadata) } : {}),
-    ...(exactTeam && modelEffort ? { teamEffortValues: resolveSessionConfigOptionChoices(modelEffort).map(choice => choice.value) } : {}),
+    ...(modelEffort || teamRef ? { nativeModelEffortId: nativeEffortId } : {}),
+    ...(teamRef && model ? { teamEffortValues: modelEffort ? resolveSessionConfigOptionChoices(modelEffort).map(choice => choice.value) : [] } : {}),
+    modelChosenAt: selection?.updatedAt,
   };
 }
 
@@ -179,7 +207,7 @@ export async function readSessionConfigOptionChoicesForTarget(sessionId: string,
     credentials: env.credentials, rawSession: transport.rawSession, accountEncryptionMode: transport.accountEncryptionCurrentness.mode,
   });
   if (!metadata) throw new RpcError('session_metadata_unavailable', 'session_metadata_unavailable');
-  const { options } = await readEffectiveConfigChoices(metadata, env);
+  const { options } = await readEffectiveConfigChoices(sessionId, metadata, env);
   return { options };
 }
 
@@ -194,7 +222,7 @@ export async function writeSessionConfigOptionForTarget(
       const agentId = resolveAgentIdFromSessionMetadata(metadata);
       const clearingNativeEffort = valueId === null && agentId && configId !== PROVIDER_REASONING_EFFORT_OPTION_ID
         && readSessionReasoningEffortConfigOptionId(agentId, metadata) === configId;
-      const effective = valueId !== null || clearingNativeEffort ? await readEffectiveConfigChoices(metadata, env) : null;
+      const effective = valueId !== null || clearingNativeEffort ? await readEffectiveConfigChoices(sessionId, metadata, env) : null;
       const optionId = effective?.nativeModelEffortId === configId ? PROVIDER_REASONING_EFFORT_OPTION_ID : configId;
       if (valueId !== null && effective) {
         if (optionId === PROVIDER_REASONING_EFFORT_OPTION_ID && effective.teamEffortValues && !effective.teamEffortValues.includes(valueId)) {
@@ -204,13 +232,18 @@ export async function writeSessionConfigOptionForTarget(
           );
         }
         if (!effective.options.find(option => option.id === optionId)?.values.some(value => value.id === valueId)) {
-          logger.infoFile('[API] session_config_option_choice_not_offered', { code: 'invalid_parameters' });
-          throw new RpcError('invalid_parameters', 'invalid_parameters');
+          const code = optionId === PROVIDER_REASONING_EFFORT_OPTION_ID
+            ? 'session_config_option_choice_not_offered' : 'invalid_parameters';
+          logger.infoFile('[API] session_config_option_choice_not_offered', { code });
+          throw new RpcError(code, code);
         }
       }
       // The Claude runtime consumes a changing metadata value for each refresh.
       const value = optionId === SESSION_CONTEXT_USAGE_REFRESH_OPTION_ID && valueId !== null ? String(updatedAt) : valueId;
-      return applyAcpConfigOptionIntentSessionMetadata(metadata, { v: 1, configId: optionId, value, updatedAt });
+      return applyAcpConfigOptionIntentSessionMetadata(metadata, {
+        v: 1, configId: optionId, value,
+        updatedAt: optionId === PROVIDER_REASONING_EFFORT_OPTION_ID ? Math.max(updatedAt, effective?.modelChosenAt ?? 0) : updatedAt,
+      });
     },
   });
   if (!result.ok) throw new RpcError(result.code, result.code);

@@ -7,11 +7,12 @@ import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/pl
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { Text } from '@/components/ui/text/Text';
+import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { ExecutionRunAgentMark } from '@/components/sessions/runs/ExecutionRunAgentMark';
 import { Typography } from '@/constants/Typography';
 import { t, usePreferredLanguage } from '@/text';
-import { WORKFLOW_BLOCK_KIND_GLYPH } from '@/components/workflows/presentation/workflowBlockKindGlyph';
+import { WORKFLOW_BLOCK_KIND_GLYPH, workflowBlockGlyph } from '@/components/workflows/presentation/workflowBlockKindGlyph';
 import { formatWorkflowAgentStatusLabel } from '@/components/workflows/presentation/workflowStatusLabel';
 import { WorkflowLifecycleStatus } from '@/components/workflows/presentation/WorkflowLifecycleStatus';
 import { MeterBar } from '@/components/ui/lists/MeterBar';
@@ -154,10 +155,14 @@ const CANVAS_CONTAINER_GLYPH: Readonly<Partial<Record<WorkflowFlowNode['kind'], 
     if: WORKFLOW_BLOCK_KIND_GLYPH.if,
     loop: WORKFLOW_BLOCK_KIND_GLYPH.loop,
     group: WORKFLOW_BLOCK_KIND_GLYPH.group,
+    parallel: WORKFLOW_BLOCK_KIND_GLYPH.parallel,
     stepFailure: 'warning-circle',
     onRunFailure: 'warning-circle',
-    alwaysAtEnd: 'checks',
+    alwaysAtEnd: 'broom',
 };
+
+/** The containers that are one block of the workflow, so the Canvas says when a Run never reached them. */
+const CANVAS_BLOCK_FRAMES: ReadonlySet<WorkflowFlowNode['kind']> = new Set(['if', 'loop', 'group']);
 
 const MAP_LABELS = {
     or: () => t('workflows.map.or'),
@@ -185,6 +190,10 @@ type FlowNodeInputs = Readonly<{
     notStartedLabel: string | undefined;
     /** The Run did not take the If alternative this node is, or sits in (`listWorkflowFlowNotTakenNodeIds`). */
     notTaken: boolean;
+    /** The Run the editor shows on purpose never came here: the card steps back. */
+    unreached: boolean;
+    /** That Run came here: a failure path or an end card it went through is drawn stronger. */
+    reached: boolean;
     reused: boolean;
     /** A loop's item selection; the node's occurrences are already scoped to the selected item. */
     loopView: WorkflowFlowLoopView | undefined;
@@ -237,7 +246,7 @@ function createNodeSlots(props: FlowNodeInputs) {
                 // On a Run the lifecycle owns the Wait's one state mark. Its authored
                 // hand belongs in the editor; beside a completion check it contradicts it.
                 const glyph = node.kind === 'wait' && props.hasRunStates && props.hasSlots === undefined
-                    ? undefined : FLOW_KIND_GLYPH[node.kind];
+                    ? undefined : node.kind === 'wait' && props.block !== undefined ? workflowBlockGlyph(props.block) : FLOW_KIND_GLYPH[node.kind];
                 // On the editable Canvas the number reads inline in the title (lab `canvas-authoring`), so the
                 // name keeps its width beside the mark.
                 const ordinal = quiet || node.observed || node.stepOrdinal === undefined || props.hasSlots !== undefined ? null : (
@@ -263,7 +272,7 @@ function createNodeSlots(props: FlowNodeInputs) {
             const containerGlyph = props.hasSlots === undefined ? undefined : CANVAS_CONTAINER_GLYPH[node.kind];
             if (containerGlyph !== undefined) {
                 const failurePath = node.kind === 'stepFailure' || node.kind === 'onRunFailure';
-                leading = <Icon name={containerGlyph} size={ICON_SIZE.sm}
+                leading = <Icon name={containerGlyph} size={node.kind === 'parallel' ? ICON_SIZE.xxs : node.kind === 'stepFailure' ? ICON_SIZE.xs : ICON_SIZE.sm}
                     color={failurePath ? theme.colors.state.danger.textForeground : theme.colors.text.secondary} />;
             }
             return props.bindLeading === undefined ? leading : props.bindLeading(node, leading, props.block);
@@ -279,7 +288,8 @@ function createNodeSlots(props: FlowNodeInputs) {
         })(),
         presentNode: ((): HappierWorkMapNodePresentation => {
             const grammar = resolveHappierWorkflowMapNodePresentation(node, MAP_LABELS);
-            const layout = props.notTaken ? { ...grammar, muted: true } : grammar;
+            const layout = props.notTaken || props.unreached ? { ...grammar, muted: true }
+                : props.reached && (grammar.failurePath === true || grammar.afterRun !== undefined) ? { ...grammar, reached: true } : grammar;
             // INT I3: the ring and tint come from the shared status tone, never a local colour rule.
             const toneOf = (state: (typeof occurrences)[number]) => resolveWorkflowFlowOccurrenceStatus(state, node.kind, props.invocationStatusContext).tone;
             let presentation: HappierWorkMapNodePresentation;
@@ -298,7 +308,12 @@ function createNodeSlots(props: FlowNodeInputs) {
         })(),
         renderStatus: (() => {
             const elapsed = formatWorkflowInvocationElapsedLabel(runState?.timing);
-            const fact = props.renderFact?.(node, props.block);
+            // On the editor's Canvas a failed step says so, and which attempt it was, where its configured retry stood
+            // (lab `run-debug`); the Run page says it once in its outcome.
+            const failedHere = props.hasSlots !== undefined && FLOW_MARKED_KINDS.has(node.kind) && runState?.lifecycle === 'failed' && runState.statusPresentation?.named !== true;
+            const attempt = failedHere && (runState.attempt ?? '0') !== '0' ? describeWorkflowInvocationAttempt(runState.attempt!).label : null;
+            const fact = attempt === null ? props.renderFact?.(node, props.block)
+                : <StatusPill testID={`${testIDPrefix}-node-${node.nodeId}-attempt`} variant="neutral" hideDot label={attempt} labelVariant="phrase" />;
             // The alternative the Run did not take says so once, on its own caption; its steps stay quiet.
             const status = props.notTaken ? (
                 node.kind === 'thenBranch' || node.kind === 'otherwiseBranch' ? (
@@ -332,20 +347,21 @@ function createNodeSlots(props: FlowNodeInputs) {
                                 step is its rose mark too, since the Run's outcome already says "Failed" (once per surface,
                                 WAVE-ACCEPT-1117C). Lanes that are still going speak for themselves, so their group adds no
                                 word of its own (DESIGN-17 R7; lab run-A shows none). */}
-                            {node.kind === 'parallel' && !PARALLEL_SETTLED_LIFECYCLES.has(runState.lifecycle) ? null : <WorkflowLifecycleStatus
+                            {node.kind === 'parallel' && (props.hasSlots !== undefined || !PARALLEL_SETTLED_LIFECYCLES.has(runState.lifecycle)) ? null : <WorkflowLifecycleStatus
                                 testID={`${testIDPrefix}-node-${node.nodeId}-state`}
                                 lifecycle={runState.lifecycle}
                                 presentation={runState.statusPresentation}
                                 blockKind={node.kind}
                                 context={props.invocationStatusContext}
-                                chrome="plain"
-                                markerOnly={!props.stateWordShown || runState.statusPresentation?.variant !== 'warning' && (runState.lifecycle === 'completed' || runState.lifecycle === 'failed'
-                                    || workflowLifecycleAwaitsDecision(runState.lifecycle))}
+                                chrome={failedHere ? 'pill' : 'plain'}
+                                markerOnly={!failedHere && (!props.stateWordShown || runState.statusPresentation?.named !== true && (runState.lifecycle === 'completed' || runState.lifecycle === 'failed'
+                                    // The Canvas card that waits for a person says so (lab `edge-waiting`).
+                                    || props.hasSlots === undefined && workflowLifecycleAwaitsDecision(runState.lifecycle)))}
                             />}
                         </View>
                     ) : reusedLabel !== null ? (
                         <Text testID={`${testIDPrefix}-node-${node.nodeId}-reused`} style={styles.meta}>{reusedLabel}</Text>
-                    ) : stateLabel === null ? (props.notStartedLabel !== undefined && props.hasRunStates && FLOW_MARKED_KINDS.has(node.kind) && !node.observed && occurrences.length === 0
+                    ) : stateLabel === null ? (props.notStartedLabel !== undefined && props.hasRunStates && (FLOW_MARKED_KINDS.has(node.kind) || props.hasSlots !== undefined && CANVAS_BLOCK_FRAMES.has(node.kind)) && !node.observed && occurrences.length === 0
                         ? <Text testID={`${testIDPrefix}-node-${node.nodeId}-not-started`} style={styles.meta}>{props.notStartedLabel}</Text> : null) : (
                         <Text testID={`${testIDPrefix}-node-${node.nodeId}-state`} style={styles.meta}>
                             {stateLabel}
@@ -427,7 +443,7 @@ function createNodeSlots(props: FlowNodeInputs) {
                                             // The mark alone: in a lane the state's words would take the
                                             // row from the item's own name (DESIGN-15 R2); the card above
                                             // and the row's label already say it.
-                                            markerOnly={occurrence.statusPresentation?.variant !== 'warning'}
+                                            markerOnly={occurrence.statusPresentation?.named !== true}
                                         />
                                     </View>
                                 </HappierPressable>
@@ -461,6 +477,8 @@ const FLOW_NODE_INPUT_KEYS: readonly (keyof FlowNodeInputs)[] = [
     'preview',
     'notStartedLabel',
     'notTaken',
+    'unreached',
+    'reached',
     'reused',
     'loopView',
     'itemNamedBySelector',

@@ -49,6 +49,7 @@ export function listSpawnProfilesForActions(
     return projectLaunchProfileListV1(snapshot.profiles, {
         agentIds: [...agentIds],
         ...(args.agentId === undefined ? {} : { agentId: args.agentId }),
+        ...(args.backendTargetKey === undefined ? {} : { backendTargetKey: args.backendTargetKey }),
         ...(args.limit === undefined ? {} : { limit: args.limit }),
         unreadableCount: snapshot.unreadableCount,
         available: snapshot.available,

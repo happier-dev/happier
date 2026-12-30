@@ -11,7 +11,8 @@ const PI_THINKING_LEVELS_SET: ReadonlySet<string> = new Set(PI_THINKING_LEVELS);
 export function normalizePiThinkingLevel(value: unknown): PiThinkingLevel | null {
   if (typeof value !== 'string') return null;
   const normalized = value.trim().toLowerCase();
-  if (!normalized) return null;
+  // Provider effort options can call the disabled level "none"; Pi calls it "off".
+  if (normalized === 'none') return 'off';
   return PI_THINKING_LEVELS_SET.has(normalized) ? (normalized as PiThinkingLevel) : null;
 }
 

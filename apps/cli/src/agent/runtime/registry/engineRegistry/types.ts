@@ -101,6 +101,7 @@ export type RunnerAgentSessionRuntimeSource = Readonly<{
         signal: AbortSignal;
     }>): Promise<Readonly<{
         handoff: ProviderBindingLaunchHandoffV1;
+        ordinaryNativeHome?: string;
         environmentOverlay: SessionEnvOverlayV1;
         additionalRedactionValues: readonly string[];
         cleanup: () => Promise<void>;
@@ -134,9 +135,9 @@ export type RunnerAgentSessionRuntimeSource = Readonly<{
         agentTargetKey: string;
         modelId: string;
         consumer?: import('@happier-dev/protocol').ProviderBrokerRuntimeConsumerV1;
-        /** An Execution Run's own accepted Team and route; absent when it inherits the Session binding. */
+        /** An Execution Run's own share and route; absent when it inherits the Session binding. */
         executionRunSelection?: Readonly<{
-            teamId: string;
+            teamId: import('@happier-dev/protocol/teams/credentials/resourceRefV1').TeamCredentialResourceRefV1['teamId'];
             deliveryMode: import('@happier-dev/protocol/teams').TeamCredentialRouteV1;
         }>;
         /** The Agent an Execution Run consumer runs; absent for the Session's own open. */

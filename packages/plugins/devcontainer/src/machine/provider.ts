@@ -471,12 +471,12 @@ export function createDevcontainerProvider(input: Readonly<{
     },
     async reconcileAcquisition(managedMachineId: string, runtime?: DevcontainerLaunch['runtime']) {
       try {
-        // Lost acknowledgements retain no reviewed launch facts. The managed
-        // label proves absence, or names the one child Delete may remove; it
-        // never adopts that child.
+        // Creation may still be in progress when the runtime inventory is empty.
+        // After a lost acknowledgement a unique label match gives Delete an exact ID.
         const [nativeResourceId, ...others] = await inventory(undefined, managedMachineId);
-        if (nativeResourceId === undefined) return { kind: 'rejected' as const, code: 'managed_not_found' as const };
-        if (others.length !== 0 || !/^[a-f0-9]{64}$/u.test(nativeResourceId)) fail('native_realization_unknown');
+        if (nativeResourceId === undefined || others.length !== 0 || !/^[a-f0-9]{64}$/u.test(nativeResourceId)) {
+          fail('native_realization_unknown');
+        }
         return { kind: 'pending' as const, nativeOperationRef: { contributionRef, schemaVersion: 1,
           value: { managedMachineId, ...(runtime ? { runtime } : {}), cleanupOnly: true as const, nativeResourceId } } };
       } catch (error) {

@@ -1,3 +1,4 @@
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import React from 'react';
 import {
   afterEach,
@@ -1122,9 +1123,8 @@ describe('SessionAuthoringControls', () => {
         agentTarget: opencodeTarget,
         connectedServices: null,
         modelSelection: { v: 1, updatedAt: 1, ref: {
-          source: 'account_provider_connection',
           agentTargetKey: buildBackendTargetKeyV2(opencodeTarget),
-          providerConnectionId: 'pc_schedule', modelId: 'openai/gpt-4o-mini',
+          providerConnectionId: ProviderConnectionIdSchema.parse('pc_schedule'), modelId: 'openai/gpt-4o-mini',
         } },
       },
       facts: {

@@ -22,6 +22,7 @@ import {
     deriveTriageComposerEntryAttachmentKey,
     parseTriageComposerEntryAttachmentValue,
 } from './attachmentValue.js';
+import { isInternalTaskReferenceV1 } from '../internalTasks/identity.js';
 import { boundTriageDisplayText } from '../ui/window/boundDisplayText.js';
 import { buildSessionInputForgeEvidenceAttachmentValueV1, type SessionInputForgeEvidenceV1 } from '@happier-dev/plugin-sdk/sessions';
 
@@ -140,12 +141,14 @@ export function planTriageTierBEvidenceInsertion(
  * value, and fresh context is resolved at dispatch.
  */
 export function buildTriageEntryAttachmentPresentation(input: Readonly<{
+    entryRef: TriageEntryRefV1;
     title: string;
     scopeLabel: string;
 }>): ComposerAttachmentAuthorPresentationV1 {
     return {
         label: boundTriageDisplayText(input.title, MAX_COMPOSER_ATTACHMENT_LABEL_CODE_POINTS_V1),
         description: boundTriageDisplayText(input.scopeLabel, MAX_COMPOSER_ATTACHMENT_DESCRIPTION_CODE_POINTS_V1),
+        ...(isInternalTaskReferenceV1(input.entryRef) ? { icon: 'task' as const } : {}),
     };
 }
 

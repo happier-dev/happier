@@ -80,6 +80,14 @@ describe('browser annotation frozen host projection', () => {
             expect(admitted.structuredInput.imageInputs).toEqual([imageInput]);
             expect(admitted.structuredInput.browserContext?.contexts[0]).toMatchObject({ kind: 'browserAnnotation',
                 elements: [{ markId: mark.id, selectorPath: '#pay', componentName: 'PayButton', sourceLocation }] });
+            expect(admitted.structuredInput.browserContext?.attachments).toMatchObject([{
+                attachmentId: 'attached_1',
+                contextId: committed.itemIds[0],
+                structuredBlock: {
+                    kind: 'browser.annotation.v2',
+                    elements: [{ markId: mark.id, selectorPath: '#pay', sourceLocation }],
+                },
+            }]);
         } finally { stop(); }
     });
 

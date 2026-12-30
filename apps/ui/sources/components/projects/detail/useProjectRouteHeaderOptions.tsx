@@ -2,6 +2,7 @@ import * as React from 'react';
 import { useNavigation } from '@/components/appShell/workspace/destinationRoute';
 import { useUnistyles } from 'react-native-unistyles';
 
+import { ownChromeHeaderRight } from '@/components/navigation/ownChromeHeaderItems';
 import { t } from '@/text';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
@@ -21,6 +22,7 @@ export function useProjectRouteHeaderOptions(params: Readonly<{
     showWorktreesButton: boolean;
     showWorkspaceExperienceButton?: boolean;
     workspaceExperienceToggleA11yLabel?: string;
+    beforeBack?: () => boolean;
     onBack?: () => void;
     onToggleWorkspaceExperience?: () => void;
     onToggleWorktrees?: () => void;
@@ -44,10 +46,11 @@ export function useProjectRouteHeaderOptions(params: Readonly<{
     const barHoldsTools = useDetailBottomBarPresented('project');
     const navigationRef = React.useRef(navigation);
     navigationRef.current = navigation;
-    const onBack = params.onBack;
+    const { beforeBack, onBack } = params;
     const phoneHead = phoneBar ? params.phoneHead : undefined;
 
     const handleBack = React.useCallback(() => {
+        if (beforeBack?.()) return;
         if (onBack) {
             onBack();
             return;
@@ -57,7 +60,7 @@ export function useProjectRouteHeaderOptions(params: Readonly<{
             navigation: navigationRef.current,
             fallbackHref: '/projects',
         });
-    }, [onBack, routerRef]);
+    }, [beforeBack, onBack, routerRef]);
 
     return React.useMemo(() => ({
         headerShown: true,
@@ -88,7 +91,7 @@ export function useProjectRouteHeaderOptions(params: Readonly<{
                 <Icon name="arrow-left" size={24} color={theme.colors.chrome.header.foreground} />
             </HappierPressable>
         ),
-        headerRight: () => {
+        ...ownChromeHeaderRight(() => {
             const launchers: ProjectHeaderActionsProps = {
                 testIdPrefix: params.testIdPrefix,
                 showWorktreesButton: params.showWorktreesButton,
@@ -101,7 +104,7 @@ export function useProjectRouteHeaderOptions(params: Readonly<{
                 onOpenTerminal: barHoldsTools ? undefined : params.onOpenTerminal,
             };
             return phoneHead ? phoneHead(launchers) : <ProjectHeaderActions {...launchers} />;
-        },
+        }),
         } : {}),
     }), [
         phoneBar,

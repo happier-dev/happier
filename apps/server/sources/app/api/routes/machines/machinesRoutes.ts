@@ -16,7 +16,8 @@ import { db, isPrismaErrorCode } from "@/storage/db";
 import { log } from "@/utils/logging/log";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { auth } from "@/app/auth/auth";
-import { isMachineCliSignIn } from "@/app/auth/accountSignIns";
+import { isMachineCliSignIn, readEndedMachineSignInIdsInTx } from "@/app/auth/accountSignIns";
+import { MACHINE_PAIRING_STATUS_QUERY_V1, MACHINE_RENTAL_WAKE_OWNER_QUERY_V1 } from "@happier-dev/protocol/machines/machineContentKeyTransitionV1";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -63,6 +64,7 @@ import {
     serializeAccessibleMachineRow,
     MACHINE_HOST_FACTS_HTTP_PROJECTION,
     serializeMachineHostFacts,
+    serializeManagedRentalWakeOwner,
     type MachineSerializationRow,
 } from "@/app/machines/machineSerialization";
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
@@ -86,6 +88,7 @@ import { registerMachineAdmissionRoutes } from "./registerMachineAdmissionRoutes
 import { registerMachineInstallationDataKeyRoutes } from "./registerMachineInstallationDataKeyRoutes";
 import { registerAlwaysOnServerEnrollmentRoutes } from './registerAlwaysOnServerEnrollmentRoutes';
 import { registerMachineMaintenanceRoutes } from './registerMachineMaintenanceRoutes';
+import { registerManagedRepairActions } from './registerManagedRepairActions';
 import { registerMachineSessionMessageReplyRoutes } from './registerMachineSessionMessageReplyRoutes';
 import { registerMachinePoolRoutes } from "./pools/registerMachinePoolRoutes";
 import { prepareMachineRunsEndPoolSelections } from '@/app/automations/automationRunLifecycleAdmission';
@@ -113,7 +116,8 @@ import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1, type SocketRpcMachineAdmissionCont
 import { registerCloudMachineDefaultAccessRoutes } from './registerCloudMachineDefaultAccessRoutes';
 import { registerMachineAccessRoutes } from './machineAccessRoutes';
 import { registerMachineDriveReachRoutes } from './registerMachineDriveReachRoutes';
-import { MACHINE_PRESENCE_EVENTS_PROJECTION_V1 } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
+import { MACHINE_CARETAKING_OBSERVATION_PROJECTION_V1, MACHINE_PRESENCE_EVENTS_PROJECTION_V1 } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
+import { readMachineCaretakingEnrollment, readMachineCaretakingObservation } from '@/app/presence/machineCaretaking';
 import { parseStoredMachinePresenceTransitions } from '@/app/presence/machinePresenceTransitions';
 import {
     isPostQuantumAccount,
@@ -154,6 +158,9 @@ async function readRunnerClaimsInTx(tx: Tx, creatorAccountId: string,
     }
     return claims;
 }
+
+const machineReadProjectionQuery = { [MACHINE_PAIRING_STATUS_QUERY_V1]: z.optional(z.literal('1')),
+    [MACHINE_RENTAL_WAKE_OWNER_QUERY_V1]: z.optional(z.literal('1')) };
 
 async function readAccessibleMachineProjectionsInTx(
     tx: Tx,
@@ -206,6 +213,20 @@ async function readAccessibleMachineProjectionsInTx(
         ...(input.includeOwnInstallationProof ? { includeInstallationKeySelfBinding: true as const } : {}),
         ...(input.admission ? { admission: input.admission } : {}),
         ...(schedulesRecipientRepair ? { includeRecipientWork: schedulesTerminalRepair ? 'owned' : true } : {}) });
+    const includeRentalWakeOwner = input.request.query != null && typeof input.request.query === 'object'
+        && MACHINE_RENTAL_WAKE_OWNER_QUERY_V1 in input.request.query && input.request.query[MACHINE_RENTAL_WAKE_OWNER_QUERY_V1] === '1';
+    const wantsPairingStatus = input.projection === undefined && schedulesAccountRepair && !externalActionExecutionAuthorized
+        && input.request.query != null && typeof input.request.query === 'object'
+        && MACHINE_PAIRING_STATUS_QUERY_V1 in input.request.query
+        && input.request.query[MACHINE_PAIRING_STATUS_QUERY_V1] === '1';
+    const pairingCandidates = wantsPairingStatus ? [...openings.values()].filter(({ owned, machine }) =>
+        owned && machine.signInId && isPersistentMachine(machine)
+        && !machine.managedResource && !machine.deploymentAppDeploymentId && machine.accessClass !== 'restricted'
+        && classifyMachineAvailabilityState(machine) === 'available') : [];
+    const endedSignIns = pairingCandidates.length ? await readEndedMachineSignInIdsInTx(tx, input.actorAccountId,
+        pairingCandidates[0]?.machine.account.legacySignInsRevoked === true, pairingCandidates.flatMap(({ machine }) => machine.signInId ? [machine.signInId] : [])) : null;
+    const pairingRequiredIds = new Set(pairingCandidates.flatMap(({ machine }) =>
+        machine.signInId && endedSignIns?.has(machine.signInId) ? [machine.id] : []));
     const accessClasses = wantAccessClass
         ? input.admission
             ? await resolveEffectiveMachineAccessClassesInTx(tx, [...openings.keys()], input.actorAccountId)
@@ -247,16 +268,19 @@ async function readAccessibleMachineProjectionsInTx(
                 installationXWingKeySignature: machine.installationXWingKeySignature,
                 installationBinding: preparedBirth ? machine.installationBinding : undefined,
             }) : undefined;
+        const serialized = serializeAccessibleMachineRow(machine, {
+            ...opening,
+            ...(sessionStart === 'scoped' || sessionStart === 'run_only' ? { access: { ...opening.access, sessionStart } } : {}),
+            devcontainerChild: children?.get(machine.id) ?? null,
+            deploymentApp: apps?.get(machine.id) ?? null,
+            omitBodies: input.projection === 'actionBootstrap',
+            recipientAccountStoredContentProtocolVersion: recipientProtocolVersion,
+        });
         const row = {
-            ...serializeAccessibleMachineRow(machine, {
-                ...opening,
-                ...(sessionStart === 'scoped' || sessionStart === 'run_only' ? { access: { ...opening.access, sessionStart } } : {}),
-                devcontainerChild: children?.get(machine.id) ?? null,
-                deploymentApp: apps?.get(machine.id) ?? null,
-                omitBodies: input.projection === 'actionBootstrap',
-                recipientAccountStoredContentProtocolVersion: recipientProtocolVersion,
-            }),
+            ...serialized,
+            ...(includeRentalWakeOwner ? { rentalWakeOwnerAccountId: serializeManagedRentalWakeOwner(machine, serialized.managedInputRuntime) } : {}),
             ...(accessClass ? { accessClass } : {}),
+            ...(pairingRequiredIds.has(machineId) ? { pairingRequired: true as const } : {}),
             ...installationRecipient,
             ...(ownInstallation && (input.projection === undefined || installationRecipient)
                 && opening.access.resourceMode === 'e2ee'
@@ -388,6 +412,7 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
     registerMachineInstallationDataKeyRoutes(app);
     registerAlwaysOnServerEnrollmentRoutes(app);
     registerMachineMaintenanceRoutes(app);
+    registerManagedRepairActions(app);
     registerMachineSessionMessageReplyRoutes(app);
     registerMachineAccessRoutes(app);
     registerMachineDriveReachRoutes(app);
@@ -413,11 +438,12 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
     });
 
     app.post('/v1/machines/:id/content-key/transition', {
-        preHandler: app.authenticate,
+        preHandler: [app.authenticate, refuseOtherComputerSignIn],
         schema: {
             params: z.strictObject({ id: z.string().check(z.minLength(1)) }),
             body: z.unknown(),
-            response: { 200: MachineContentKeyTransitionResultV1Schema, 400: z.object({ error: z.literal("invalid-params") }) },
+            response: { 200: MachineContentKeyTransitionResultV1Schema, 400: z.object({ error: z.literal("invalid-params") }),
+                403: PresentUserRequiredResponseSchema },
         },
     }, async (request, reply) => {
         const parsed = MachineContentKeyTransitionInputV1Schema.safeParse(request.body);
@@ -884,8 +910,12 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
             ? { ...installationRegistration.identity, installationBinding: verifiedInstallationBinding }
             : installationRegistration.identity;
         if (!restricted && accountMode === 'e2ee') {
+            // This Machine already holds the installation, and its own managed row is checked here. Another row of the same
+            // installation needs no question: turning encryption on deletes the Home's own computers first.
+            const holdsInstallation = !!machine?.installationPublicKey && machine.installationId === verifiedInstallationIdentity?.installationId
+                && bytesEqual(machine.installationPublicKey, verifiedInstallationIdentity.installationPublicKey);
             const requiresRestricted = machine?.managedResource && requiresRestrictedHomeComputerEnrollment(machine.managedResource, accountMode)
-                || await inReadSnapshot(async tx => {
+                || (managedEnrollment || verifiedInstallationIdentity && !holdsInstallation) && await inReadSnapshot(async tx => {
                     if (managedEnrollment && 'managedId' in managedEnrollment) {
                         const managed = await tx.managedMachine.findUnique({ where: { id: managedEnrollment.managedId } });
                         if (managed?.homeId === managedEnrollment.homeId && readManagedEnrollmentAccountId(managed) === userId
@@ -1064,7 +1094,7 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
                     const requiredSignInId = changesMachineInstallationKey(currentInstallationIdentityUpdate.data)
                         ? await requireCurrentMachineInstallationSignInInTx(tx, userId, registrationCredential)
                         : undefined;
-                    await bindMachineRegistrationCredentialInTx(tx, current, registrationCredential);
+                    const reboundSignIn = await bindMachineRegistrationCredentialInTx(tx, current, registrationCredential);
                     const currentWantsInstallationUpdate = Object.keys(currentInstallationIdentityUpdate.data).length > 0;
 
                     // Registration metadata/state/envelope are create-only. Existing metadata also contains
@@ -1075,9 +1105,7 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
                         ? await updateMachineInstallationIdentityInTx(tx, current, currentInstallationIdentityUpdate.data)
                         : current;
 
-                    if (
-                        currentWantsInstallationUpdate
-                    ) {
+                    if (currentWantsInstallationUpdate || (reboundSignIn && registrationCredential.rePairInstallation)) {
                         await markAccountChanged(tx, { accountId: userId, kind: 'machine', entityId: updatedMachine.id });
                     }
 
@@ -1374,7 +1402,7 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
     app.get('/v1/machines', {
         preHandler: app.authenticate,
         schema: {
-            querystring: z.object({ includeRevoked: z.optional(z.enum(['true', 'false'])),
+            querystring: z.object({ ...machineReadProjectionQuery, includeRevoked: z.optional(z.enum(['true', 'false'])),
                 revokedProjection: z.optional(z.literal('compact')),
                 daemonStateScope: z.optional(z.literal('active')),
                 sharedWithTeamId: z.optional(z.string().check(z.minLength(1))) }),
@@ -1490,7 +1518,7 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
     app.post('/v1/machines/read-batch', {
         preHandler: app.authenticate,
         config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "machines") },
-        schema: { body: MachineReadBatchRequestV1Schema },
+        schema: { body: MachineReadBatchRequestV1Schema, querystring: z.object(machineReadProjectionQuery) },
     }, async (request, reply) => {
         const ids = [...new Set(request.body.machineIds)];
         const mediaType = request.headers.accept;
@@ -1563,7 +1591,8 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
         schema: {
             params: z.object({
                 id: z.string()
-            })
+            }),
+            querystring: z.object(machineReadProjectionQuery),
         }
     }, async (request, reply) => {
         const { id } = request.params;
@@ -1595,7 +1624,19 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
         const projection = request.externalActionHandoffDestinationHostFacts ? 'hostFacts'
             : readMachineProjection(request) ?? (domainHostRead ? 'hostFactsWithInstallation'
                 : request.headers.accept === MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 ? 'actionBootstrap' : undefined);
-        const result = await inReadSnapshot(async tx => (await readRequestedMachineProjectionsInTx(tx, request, [id], projection, true))[0] ?? null);
+        const wantsCaretaking = request.headers.accept === MACHINE_CARETAKING_OBSERVATION_PROJECTION_V1
+            && request.authAuthority === 'present_user' && request.authTokenKind === 'account'
+            && request.externalActionExecutionAuthorized !== true;
+        const result = await inReadSnapshot(async tx => {
+            const opening = (await readRequestedMachineProjectionsInTx(tx, request, [id], projection, true))[0];
+            if (!opening) return null;
+            const enrollment = wantsCaretaking && opening.owned && classifyMachineAvailabilityState(opening.machine) === 'available'
+                ? await readMachineCaretakingEnrollment(tx, opening.machine) : null;
+            return {
+                ...opening,
+                ...(enrollment ? { caretakingObservation: readMachineCaretakingObservation(opening.machine, enrollment.value) } : {}),
+            };
+        });
 
         if (!result) {
             return reply.code(404).send({ error: 'Machine not found' });
@@ -1614,6 +1655,7 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
 
         return {
             machine: result.projection,
+            ...(result.caretakingObservation ? { caretakingObservation: result.caretakingObservation } : {}),
         };
     });
 

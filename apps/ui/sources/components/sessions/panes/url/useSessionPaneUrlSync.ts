@@ -24,6 +24,8 @@ export type UseSessionPaneUrlSyncInput = Readonly<{
     /** Workspace navigation owns browser history and persisted layout for hosted sessions. */
     browserMirrorsEnabled?: boolean;
     routeParamSyncEnabled?: boolean;
+    /** A phone cockpit consumes pane links and publishes its own surface URL. */
+    routeParamWriteEnabled?: boolean;
     defaultRightTabId?: SessionPaneUrlState['rightTabId'];
     /**
      * Stable key for the pane scope being synced (e.g. `session:<id>`). When this changes,
@@ -232,7 +234,7 @@ export function useSessionPaneUrlSync(input: UseSessionPaneUrlSyncInput): void {
             return;
         }
 
-        if (!routeParamSyncEnabled) return;
+        if (!routeParamSyncEnabled || input.routeParamWriteEnabled === false) return;
         if (!input.setParams) return;
         if (derivedSig === urlSig) return;
         if (browserMirrorsEnabled && !canWriteSessionPaneParamsForCurrentBrowserUrl(scopeKey)) return;
@@ -262,6 +264,7 @@ export function useSessionPaneUrlSync(input: UseSessionPaneUrlSyncInput): void {
         urlSig,
         input.pane,
         routeParamSyncEnabled,
+        input.routeParamWriteEnabled,
         input.setParams,
         input.urlState,
         scopeAddress,

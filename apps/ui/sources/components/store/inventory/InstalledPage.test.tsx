@@ -151,7 +151,7 @@ it('keeps the active Machine filter clearable when only an included skill remain
     const empty = { rows: [], coverage: 'available' } as const;
     const navigation = { hasNextPage: false, hasPreviousPage: false, nextPage() {}, previousPage() {}, refresh: async () => {} };
     const rows = [{ kind: 'skill' as const, key: 'included', scope, reach: [],
-        native: createSkillsSurfaceItem('bundled', { provenance: { kind: 'first_party' } }) }];
+        native: createSkillsSurfaceItem('happier:hatch-pet', { name: 'hatch-pet', provenance: { kind: 'first_party' } }) }];
     const inventory: import('./useManagedInventory').ManagedInventoryView = {
         rows, attention: [], noticeSource: null, coverage: 'complete', loading: false,
         families: { app: { ...empty, navigation }, theme: { ...empty, appliesToScope: true },
@@ -177,7 +177,12 @@ it('keeps the active Machine filter clearable when only an included skill remain
     const noMatch = page.findAllByTestId('store.installed.noMatch').find(node => 'primaryAction' in node.props);
     expect(noMatch?.props.primaryAction.label).toBe(t('storeInstalled.clear'));
     await act(async () => noMatch!.props.primaryAction.onPress());
-    expect(page.findByTestId('store.installed.empty')).not.toBeNull();
+    expect(page.findByTestId('store.installed.empty')).toBeNull();
+    expect(page.findByTestId('store.installed.search')).not.toBeNull();
+    // Its section says where it comes from; the row says what it is, by a name a person reads.
+    const row = page.findAllByTestId('store.installed.section.included.row.included').find(node => 'qualifier' in node.props);
+    expect(row?.props).toMatchObject({ title: t('builtInSkills.names.hatchPet'), qualifier: t('capabilities.store.kindWord.skill') });
+    expect(page.getTextContent()).not.toContain('hatch-pet');
 });
 
 it('summarizes all-Machine membership once and keeps a subset explicit in the actual Installed rows', async () => {
@@ -733,6 +738,62 @@ it('moves the App family by its native pages and keeps each Environment home rea
         projectSourceId: second.projectSourceId, environmentId: second.id }));
     expect(page.findByTestId('store.installed.section.app.previous')).not.toBeNull();
     expect(page.findByTestId('store.installed.section.app.next')).toBeNull();
+});
+
+it('opens backup history from the configured Team App row while keeping the owning Account row unchanged', async () => {
+    const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
+    const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
+    const { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/deployments/deploymentActionsV1');
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const home = await account.restore({ serverIdentityId: 'srv_installed_shared_backups', machines: [] });
+    const scope = storage.getState().settingsScope!;
+    const shared = createDeploymentEnvironmentHeaderV1({
+        id: 'team-app', contentArtifactId: 'team-app-content', serverId: scope.serverId,
+        owner: { kind: 'team', teamId: 'team' },
+        capabilities: { role: 'reader', read: true, deploy: false, editData: false, manage: false,
+            manageBindings: false, manageTargets: false, delete: false },
+    });
+    const owned = createDeploymentEnvironmentHeaderV1({
+        id: 'own-app', contentArtifactId: 'own-app-content', serverId: scope.serverId,
+        owner: { kind: 'account', accountId: scope.accountId },
+    });
+    const context = await captureLazyActionAccountContext(scope.serverId);
+    onTestFinished(() => context.dispose());
+    for (const environment of [shared, owned]) {
+        const { content } = createDeploymentEnvironmentDetailV1({ environment });
+        await context.createArtifactDocument({ artifactId: environment.contentArtifactId,
+            header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: environment.id },
+            body: JSON.stringify({ ...content, backup: {
+                configRevision: 1, destinationRef: { pluginId: 'example.storage', localId: 'open' },
+                occurrenceId: 'destination', config: {}, credentialBindings: [],
+                sources: [{ kind: 'volume', sourceId: 'files', service: 'app', volume: 'files', consistency: 'stopDuringCopy' }],
+                ownership: { environmentId: environment.id, prefix: 'backups' }, retention: { kind: 'keepEverything' },
+            } }),
+        });
+    }
+    account.home.answer(home.serverId, '/v1/deployments/environments', { body: {
+        ok: true, items: [shared, owned], runtimeTargetLinks: [], coverage: 'complete', nextCursor: null,
+    } });
+    const page = await renderScreen(<PluginSurfaceFocusEligibilityProvider active><InstalledPage /></PluginSurfaceFocusEligibilityProvider>);
+    const rowId = (id: string) => `store.installed.section.app.row.${serverAccountScopedResourceKey(scope, 'app', id)}`;
+    const description = (id: string) => page.findAllByTestId(rowId(id)).find(node => 'description' in node.props)?.props.description;
+    await waitForHomeGovernance(() => expect(page.findHostByTestId(rowId(owned.id))).not.toBeNull());
+    expect(description(shared.id)).toBe('Backup configured');
+    expect(page.getTextContent()).toContain('Backup configured');
+    expect(page.getTextContent()).toContain(t('projects.deployments.databaseHistoryTitle'));
+    expect(description(owned.id)).toBeNull();
+    expect(page.findByTestId(`${rowId(owned.id)}.backupHistory`)).toBeNull();
+    expect(page.findByTestId('store.installed.section.configuredBackup')).toBeNull();
+
+    await page.pressByTestIdAsync(`${rowId(shared.id)}.backupHistory`);
+    expect(routeMock.push).toHaveBeenLastCalledWith(buildDeploymentEnvironmentHref({ serverId: shared.serverId,
+        projectSourceId: shared.projectSourceId, environmentId: shared.id, tab: 'settings', section: 'backups' }));
+    await page.pressByTestIdAsync(rowId(shared.id));
+    expect(routeMock.push).toHaveBeenLastCalledWith(buildDeploymentEnvironmentHref({ serverId: shared.serverId,
+        projectSourceId: shared.projectSourceId, environmentId: shared.id }));
+    await page.pressByTestIdAsync(rowId(owned.id));
+    expect(routeMock.push).toHaveBeenLastCalledWith(buildDeploymentEnvironmentHref({ serverId: owned.serverId,
+        projectSourceId: owned.projectSourceId, environmentId: owned.id }));
 });
 
 it('lists what is installed and leaves saved Checks, Backups and Setups to their own homes', async () => {

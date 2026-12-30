@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { it } from 'vitest';
 import { buildBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
-import { resolveSessionStartV1 } from './resolveSessionStartV1.js';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../../profiles/v2/schema.js';
+import { ProfileRecordV1Schema } from '../../profiles/profileRecordSchemaV1.js';
+import { readAiLaunchProfileRecords } from '../../profiles/read.js';
+import type { ArtifactSharingResourceV1 } from '../../artifacts/artifactSharingV1.js';
+import { projectSessionStartPresetV1, resolveSessionStartV1 } from './resolveSessionStartV1.js';
 
 import { SessionCreationCorrespondenceV1Schema, SessionCreationCorrespondenceV1ReadSchema } from './sessionCreationCorrespondenceV1.js';
 import { deriveSessionCreationTagV1 } from './sessionCreationIdentityV1.js';
@@ -43,14 +47,36 @@ it('retains the selected Preset identity even when the composer owns every autho
   const target = { target: { kind: 'agent', identity: { pluginId: agent.identity.pluginId, localId: agent.identity.localId } } as const,
     key: buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: agent.identity.pluginId, localId: agent.identity.localId } }) };
   const composer = { target, permissionMode: 'read-only' } as const;
-  const resolve = (preset?: { id: string }) => resolveSessionStartV1({
+  const resolve = (preset?: Parameters<typeof resolveSessionStartV1>[0]['preset']) => resolveSessionStartV1({
     composer, preset, managed: {}, account: {}, routingFor: () => target,
   });
   const result = resolve({ id: 'release-prep' });
   assert.equal(result.ok, true);
   assert.equal(result.provenance.permission, 'composer');
   assert.equal(result.provenance.profileId, 'release-prep');
-  const withoutPreset = resolve();
-  assert.equal(withoutPreset.ok, true);
-  assert.equal(withoutPreset.provenance.profileId, undefined);
+  const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'release-prep',
+    name: 'Release prep', createdAt: 1, updatedAt: 10 });
+  const ownRow = ProfileRecordV1Schema.parse({ v: 1, id: profile.id, definition: { kind: 'inline', profile },
+    enabled: true, promptStack: [], secretBindings: {} });
+  const own = readAiLaunchProfileRecords([ownRow], { recordRevisionsById: new Map([[ownRow.id, 7]]) }).entries[0];
+  const sharedProfile = { ...profile, id: 'granted-profile', name: 'Granted' };
+  const sharedDocument: ArtifactSharingResourceV1 = { artifactId: 'granted-document', access: 'view',
+    header: { kind: 'launch-profile.v1', profileId: sharedProfile.id, name: sharedProfile.name },
+    body: JSON.stringify({ kind: 'launch-profile.v1', profile: sharedProfile }),
+    revision: { headerVersion: 2, bodyVersion: 3 } };
+  const shared = readAiLaunchProfileRecords([], {
+    artifactsById: new Map([[sharedDocument.artifactId, sharedDocument]]), includeShared: true,
+  }).entries[0];
+  if (!own || own.kind === 'opaque' || !shared || shared.kind === 'opaque') throw new Error('Expected opened Presets');
+  for (const [opened, profileRevision] of [[own.profile, { record: 7 }],
+    [shared.profile, { artifact: { headerVersion: 2, bodyVersion: 3 } }]] as const) {
+    const start = resolve(projectSessionStartPresetV1(opened));
+    assert.equal(start.ok, true);
+    assert.deepEqual(start.provenance.profileRevision, profileRevision);
+  }
+  for (const withoutPreset of [resolve(), resolve({ ...projectSessionStartPresetV1(own.profile), id: '' })]) {
+    assert.equal(withoutPreset.ok, true);
+    assert.equal(withoutPreset.provenance.profileId, undefined);
+    assert.equal(withoutPreset.provenance.profileRevision, undefined);
+  }
 });

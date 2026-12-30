@@ -40,6 +40,7 @@ export async function startComposedHomeIrohEndpoint(env: ServerConfigEnv): Promi
     return await ensureHomeIrohEndpoint({
         env,
         apiPort: composition.apiPort,
+        preferredUdpPort: composition.listener?.port,
         continuityStore: composition.continuityStore,
         ...(composition.native !== undefined ? { native: composition.native } : {}),
     });
@@ -61,6 +62,7 @@ export function prepareHomeIrohStartup(env: ServerConfigEnv) {
         ingressPort: number | null;
         continuityStore: HomeConnectionDescriptorContinuityStore | null;
         resolveCurrentEnv?: () => ServerConfigEnv | Promise<ServerConfigEnv>;
+        publicAddressInference?: Promise<boolean>;
     }>): Promise<void> => {
         const { continuityStore } = params;
         if (!continuityStore) {
@@ -120,13 +122,12 @@ export function prepareHomeIrohStartup(env: ServerConfigEnv) {
                 'Home connection descriptor publication at startup failed',
             );
         });
-        if (!observeEndpoint) return;
-
+        type RepublicationTrigger = 'active' | 'failed' | 'publicAddressInferred';
         let republicationInFlight = false;
-        let queuedStatus: 'active' | 'failed' | null = null;
-        const scheduleRepublication = (nextStatus: 'active' | 'failed') => {
+        let queuedTrigger: RepublicationTrigger | null = null;
+        const scheduleRepublication = (trigger: RepublicationTrigger) => {
             if (republicationInFlight) {
-                queuedStatus = nextStatus;
+                queuedTrigger = trigger;
                 return;
             }
             republicationInFlight = true;
@@ -135,9 +136,9 @@ export function prepareHomeIrohStartup(env: ServerConfigEnv) {
                     module: 'iroh',
                     level: 'info',
                     diagnostic: 'home_connection_descriptor_republish_triggered',
-                    irohStatus: nextStatus,
+                    ...(trigger === 'publicAddressInferred' ? { trigger } : { irohStatus: trigger }),
                 },
-                'Active Home Iroh endpoint state changed; republishing Home connection descriptor',
+                'Republishing Home connection descriptor',
             );
             void readHomeConnectionDescriptor({
                 env,
@@ -152,21 +153,26 @@ export function prepareHomeIrohStartup(env: ServerConfigEnv) {
                         diagnostic: 'home_connection_descriptor_republish_failed',
                         detail: error instanceof Error ? error.message : String(error),
                     },
-                    'Home connection descriptor republication after endpoint state change failed',
+                    'Home connection descriptor republication failed',
                 );
             }).finally(() => {
                 republicationInFlight = false;
-                if (queuedStatus) {
-                    const followUpStatus = queuedStatus;
-                    queuedStatus = null;
-                    scheduleRepublication(followUpStatus);
+                if (queuedTrigger) {
+                    const followUpTrigger = queuedTrigger;
+                    queuedTrigger = null;
+                    scheduleRepublication(followUpTrigger);
                 }
             });
         };
-        unsubscribeEndpointStateChange = subscribeHomeIrohEndpointStateChange((nextState) => {
-            if (nextState.status === 'active' || nextState.status === 'failed') {
-                scheduleRepublication(nextState.status);
-            }
+        if (observeEndpoint) {
+            unsubscribeEndpointStateChange = subscribeHomeIrohEndpointStateChange((nextState) => {
+                if (nextState.status === 'active' || nextState.status === 'failed') {
+                    scheduleRepublication(nextState.status);
+                }
+            });
+        }
+        void params.publicAddressInference?.then((inferred) => {
+            if (inferred) scheduleRepublication('publicAddressInferred');
         });
     };
 }

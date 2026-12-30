@@ -56,7 +56,8 @@ type LlmTaskRunnerLeadingChoice =
     }>;
 
 export type LlmTaskRunnerPickerProps = LlmTaskRunnerLeadingChoice & Readonly<{
-    task: LlmTaskIdV1;
+    /** Null for the shared default, which takes effect within each task. */
+    task: LlmTaskIdV1 | null;
     /** False where an unset choice means the task does not run (replay summaries): unset is shown as not chosen. */
     unsetMeansAuto?: boolean;
     /** The Session the task runs for: Auto stays on its own Agent. Absent outside a Session (the default Agent). */
@@ -165,11 +166,11 @@ export function LlmTaskRunnerControls(props: LlmTaskRunnerPickerProps & Readonly
     const leadingSession = props.leading === 'session';
     const choice: LlmTaskRunnerChoiceV1 | null | undefined = props.value && 'mode' in props.value && props.value.mode === 'session'
         ? null : props.value as LlmTaskRunnerChoiceV1 | null | undefined;
-    const declaration = LLM_TASK_DECLARATIONS_V1[task];
+    const declaration = task ? LLM_TASK_DECLARATIONS_V1[task] : null;
     const unset = isUnsetRunnerSelection(props);
     // The leading choice is selected: Auto, or "Same as this session".
     const auto = !unset && isLlmTaskRunnerAutoV1(choice);
-    const permissionMode = readLlmTaskPermissionModeV1(task, props.value?.permissionMode);
+    const permissionMode = task ? readLlmTaskPermissionModeV1(task, props.value?.permissionMode) : 'no_tools';
     const eligibleFacts = React.useMemo(() => ({
         ...facts,
         teamCredentialUsePrimaryTeamId: task === 'deploy_suggestion' ? props.primaryTeamId ?? null : undefined,
@@ -212,9 +213,9 @@ export function LlmTaskRunnerControls(props: LlmTaskRunnerPickerProps & Readonly
         icon: <AutoIcon />,
         closeOnSelectImmediate: false,
         onSelectImmediate: chooseAuto,
-        renderDetailContent: () => <LlmTaskRunnerAutoDetail machineId={machineId} state={resolutionState} runner={currentRunner}
-            facts={facts} sessionAgentTargetKey={sessionAgentTargetKey} />,
-    }, [chooseAuto, currentRunner, leadingSession, machineId, resolutionState, facts, sessionAgentTargetKey]);
+        ...(task ? { renderDetailContent: () => <LlmTaskRunnerAutoDetail machineId={machineId} state={resolutionState} runner={currentRunner}
+            facts={facts} sessionAgentTargetKey={sessionAgentTargetKey} /> } : {}),
+    }, [chooseAuto, currentRunner, leadingSession, machineId, resolutionState, facts, sessionAgentTargetKey, task]);
     const engineLeadingOptions = React.useMemo(() => [{ option: autoOption, selected: auto, valueLabel: autoLabel }],
         [autoOption, auto, autoLabel]);
 
@@ -228,7 +229,7 @@ export function LlmTaskRunnerControls(props: LlmTaskRunnerPickerProps & Readonly
         writeExplicit({ [field]: value });
     }, [writeExplicit]);
 
-    const permissionOptions = React.useMemo(() => declaration.permissionModes.map(mode => ({
+    const permissionOptions = React.useMemo(() => (declaration?.permissionModes ?? []).map(mode => ({
         id: mode, label: t(`llmTaskRunner.permission.${mode}`), description: t(`llmTaskRunner.permissionDescription.${mode}`),
     })), [declaration]);
     const testIDPrefix = props.testIDPrefix ?? `llm-task-runner-${task}`;

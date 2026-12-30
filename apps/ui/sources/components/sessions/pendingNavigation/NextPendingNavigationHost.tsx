@@ -1,3 +1,4 @@
+import { createActivityRequestMachineReachabilitySelector } from '@/activity/source/activityRequestMachineReachability';
 import * as React from 'react';
 import { usePendingNavigationProjection } from '@/activity/source/usePendingNavigationOverview';
 import { nextPendingRequest, selectNextPendingInboxItems } from '@/activity/source/nextPendingRequest';
@@ -5,6 +6,7 @@ import { navigateToPendingRequest } from '@/activity/source/navigateToPendingReq
 import {
     clearPendingNavigationState,
     invokeNextPendingRequest,
+    landOnOffscreenWaitingPlan,
     registerPendingNavigationRuntime,
     requestInboxEmptyFocus,
     type PendingNavigationInvocation,
@@ -20,6 +22,7 @@ import { useKeyboardShortcutHandlers } from '@/keyboard/KeyboardShortcutProvider
 import { captureActiveServerAccountScopeCurrentness, getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { areSessionAddressesEqual } from '@/sync/domains/session/sessionAddress';
 import { getFocusedSessionAddress } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { t } from '@/text';
@@ -30,7 +33,7 @@ const NOTICE_KEY = 'session.pending.next';
 
 type InboxReader = (model: InboxModel) => void;
 
-type NextInbox = Pick<InboxModel, 'items' | 'actionOperationEntries' | 'isComplete'> & Readonly<{
+type NextInbox = Pick<InboxModel, 'items' | 'actionOperationEntries' | 'isComplete' | 'order'> & Readonly<{
     excluding: ReturnType<typeof getFocusedSessionAddress>;
 }>;
 
@@ -52,10 +55,13 @@ export function NextPendingNavigationHost() {
         return next;
     }, [activeServerId, pending.candidates]);
     const bindings = useServerCredentialAccountScopeBindings(homeIds);
-    const readSource = React.useCallback(() => ({
-        ...selectSource(storage.getState()),
-        audienceScopes: new Map([...bindings].map(([serverId, binding]) => [serverId, binding.scope])),
-    }), [bindings, selectSource]);
+    const selectReachability = React.useMemo(createActivityRequestMachineReachabilitySelector, []);
+    const audienceScopes = React.useMemo(() => new Map([...bindings].map(([serverId, binding]) => [serverId, binding.scope])), [bindings]);
+    const readSource = React.useCallback(() => {
+        const state = storage.getState();
+        const source = { ...selectSource(state), audienceScopes };
+        return { ...source, requestMachineReachability: selectReachability(source, state) };
+    }, [audienceScopes, selectReachability, selectSource]);
     const frameRef = React.useRef({ readSource, bindings, router });
     frameRef.current = { readSource, bindings, router };
     const mountedRef = React.useRef(false);
@@ -83,7 +89,7 @@ export function NextPendingNavigationHost() {
                 excludingItem: options.excludingItem,
             });
             if (model.isLoading && items.length === 0 && model.actionOperationEntries.length === 0) return;
-            finish({ items, actionOperationEntries: model.actionOperationEntries, isComplete: model.isComplete, excluding });
+            finish({ items, order: model.order, actionOperationEntries: model.actionOperationEntries, isComplete: model.isComplete, excluding });
         };
         if (signal.aborted) { resolve(null); return; }
         inboxReaders.add(read);
@@ -115,6 +121,11 @@ export function NextPendingNavigationHost() {
         try {
             if (!isCurrent()) return unavailable('scope_changed');
             if (!source.isDataReady) return unavailable('not_ready');
+            const focusedSession = getFocusedSessionAddress();
+            if (focusedSession && !options.afterAnswer && !options.openItem
+                && (options.excluding === undefined || areSessionAddressesEqual(options.excluding, focusedSession))
+                && frame.bindings.get(focusedSession.serverId)?.isCurrent()
+                && landOnOffscreenWaitingPlan(focusedSession)) return { status: 'opened' };
             const inbox = await readInbox(controller.signal, options);
             if (!inbox || !isCurrent()) return unavailable(options.signal?.aborted ? 'cancelled' : 'scope_changed');
             const readyFrame = frameRef.current;

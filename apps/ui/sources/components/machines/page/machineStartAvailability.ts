@@ -5,6 +5,10 @@ import type { MachinePageTabId } from './machinePageTabQuery';
 import { machinePageHref, type MachinePageTarget } from './machinePageHref';
 import type { MachinesDoor } from './machinesDoor';
 
+export function describeMachineSessionsOff(machine = t('machine.thisMachineInSentence')): string {
+    return t('machineDetailPage.startUnavailable.sessionsOff', { machine });
+}
+
 /**
  * Why the Machine page's Start session is disabled, in words, from the canonical spawn readiness (MR6: a disabled
  * control names its reason at the control). Nothing while a start is possible or the Machine is still being read.
@@ -16,7 +20,7 @@ export function describeMachineStartUnavailable(readiness: MachineSpawnReadiness
         case 'rpcUnavailable': return t('machineDetailPage.startUnavailable.notAnswering', { machine });
         case 'revoked': return t('machineDetailPage.startUnavailable.removed', { machine });
         case 'replaced': return t('machineDetailPage.startUnavailable.replaced', { machine });
-        case 'roleInactive': return t('machineDetailPage.startUnavailable.sessionsOff', { machine });
+        case 'roleInactive': return describeMachineSessionsOff(machine);
         case 'ready':
         case 'unknown':
         case 'missing':
@@ -25,14 +29,13 @@ export function describeMachineStartUnavailable(readiness: MachineSpawnReadiness
 }
 
 /**
- * Which header action is the page's one filled primary. The header leads only on Overview, with Start session on an
- * online Machine that needs nothing. A Machine that needs you says so in its amber sentence, and its one action
- * ("Free up space") stands beside it bordered on every tab, so a tab switch never restyles it (review N9); Start
- * session steps back beside it. On every other tab the tab's own review, staged change or form leads its page
- * (Setup's and Network's "Review changes"), so both header actions step back (one primary per view).
+ * Which header action is the page's one filled primary (lab machine-surfaces-1204 `head`), the same on every tab: the
+ * action a Machine that needs you asks for ("Free up space"), with Start session beside it bordered, or else Start
+ * session on an online Machine. Setup's review and a plugin's own form lead their page, so there both step back.
  */
-export function machineHeaderPrimary(input: Readonly<{ tab: MachinePageTabId; online: boolean; needsYou: boolean }>): 'startSession' | null {
-    if (input.tab !== 'overview' || input.needsYou) return null;
+export function machineHeaderPrimary(input: Readonly<{ tab: MachinePageTabId; online: boolean; needsYou: boolean }>): 'needsYou' | 'startSession' | null {
+    if (input.tab === 'setup' || input.tab === 'plugin') return null;
+    if (input.needsYou) return 'needsYou';
     return input.online ? 'startSession' : null;
 }
 

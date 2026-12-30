@@ -79,6 +79,35 @@ it('settles committed health while an existing selection owns the Pool lease, th
   } finally { release(); await refresh; await rotation; await h.dispose(); }
 });
 
+it('moves a later Pool when the first Pool cannot be read after reauthentication', async () => {
+  stubRejectedCodexRefresh();
+  let rotate!: ReturnType<typeof createCredentialHealthPoolRotation>;
+  let rotation: Promise<void> | undefined;
+  const h = await createBuiltInQualifiedNativeRefreshHarness({ groupBinding: true,
+    groupPolicy: ConnectedServiceAuthGroupPolicyV2Schema.parse({ autoSwitch: true }),
+    onReauthRequired: event => { rotation = rotate(event); return rotation; },
+  });
+  // Refresh settles independently of the rotation. Observe the rotation outcome below.
+  const rotationResult = () => rotation?.catch(() => undefined);
+  try {
+    const group = await h.qualifiedApi.readGroup();
+    const first = { ...group, ref: { ...group.ref, groupId: 'first-pool' } };
+    rotate = createCredentialHealthPoolRotation({ token: h.credentials.token,
+      leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(),
+      accountScope: { serverId: 'home', accountId: 'account' },
+      nowMs: () => h.now, runtimeRegistry: new ConnectedServiceRuntimeRegistry(),
+      listGroups: async () => ({ groups: [first, group] }),
+      api: { ...h.qualifiedApi, readGroup: async request => {
+        if (request.group.groupId === first.ref.groupId) throw new Error('Pool read unavailable');
+        return h.qualifiedApi.readGroup();
+      } },
+    });
+    await h.coordinator.refreshConnectedServiceCredentialForQuota({ serviceId: 'openai-codex', profileId: h.account.accountId, force: true });
+    await rotationResult();
+    expect(await h.qualifiedApi.readGroup()).toMatchObject({ activeConnectedAccountId: 'backup', generation: 8 });
+  } finally { await rotationResult(); await h.dispose(); }
+});
+
 it.each([false, true])('commits real refresh reauth, rotates only through the owner, and carries Pool truth into Team catalog/launch (none healthy=%s)', async noneHealthy => {
   const providerFetch = stubRejectedCodexRefresh();
   let rotate!: ReturnType<typeof createCredentialHealthPoolRotation>;

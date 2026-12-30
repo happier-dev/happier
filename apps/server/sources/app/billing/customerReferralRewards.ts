@@ -10,6 +10,7 @@ import { selectPolarAccountPlanSubscription } from './accountPlanSubscription';
 import { deriveRevenueCatFacts } from './billingFacts';
 import { isPolarOrderOfCustomer, provePolarCustomer, type PolarCustomerProof } from './polarCheckoutReceipt';
 import { PolarRequestError, type PolarClient, type PolarOrder, type PolarReferralDiscountClient, type PolarSubscription } from './polarClient';
+import { isReversedPolarReferralOrder, readPolarReferralOrderCorrectionsInTx } from './polarOrderCorrections';
 import { isMonthlySubscription } from './polarProductFacts';
 import { RevenueCatRequestError, type RevenueCatClient, type RevenueCatSubscriber } from './revenueCatClient';
 
@@ -29,11 +30,6 @@ function isPaidOrder(order: PolarOrder): boolean {
 
 function isSettledUsdOrder(order: PolarOrder): boolean {
     return isPaidOrder(order) && (order.net_amount ?? 0) > (order.refunded_amount ?? 0);
-}
-
-export function isReversedPolarReferralOrder(order: PolarOrder): boolean {
-    const netAmount = order.net_amount ?? 0;
-    return order.status === 'refunded' || (netAmount > 0 && (order.refunded_amount ?? 0) >= netAmount);
 }
 
 export async function revokeUnusedReferralRewardsForOrderInTx(tx: Tx, orderId: string): Promise<void> {
@@ -207,7 +203,9 @@ type ReferralRewardBatchContext = Readonly<{
     existingByFirstOrderId: Map<string, PreloadedRewardRow>;
     referrersByCode: Map<string, PreloadedReferrerRow>;
     rewardsThisYearByKey: Map<string, number>;
-    invoiceByOrderId: ReadonlyMap<string, ReferralInvoice>;
+    lostOrderIds: ReadonlySet<string>;
+    wonDisputeOrderIds: ReadonlySet<string>;
+    ordinarilyRefundedOrderIds: ReadonlySet<string>;
     settledRenewalsBySubscriptionId: ReadonlyMap<string, readonly ReferralInvoice[]>;
 }>;
 
@@ -241,15 +239,14 @@ async function createReferralRewardBatchContextInTx(
             }
         }
     }
-    const invoiceByOrderId = new Map<string, ReferralInvoice>();
+    const { losses: lostOrderIds, wonDisputes: wonDisputeOrderIds, ordinaryRefunds: ordinarilyRefundedOrderIds } =
+        await readPolarReferralOrderCorrectionsInTx(tx, invoices.map(({ order }) => order));
     const settledRenewalsBySubscriptionId = new Map<string, ReferralInvoice[]>();
     for (const invoice of invoices) {
-        if (!invoiceByOrderId.has(invoice.order.id)) {
-            invoiceByOrderId.set(invoice.order.id, invoice);
-        }
         if (
             invoice.order.billing_reason === 'subscription_cycle'
             && invoice.order.subscription_id
+            && !lostOrderIds.has(invoice.order.id)
             && isSettledUsdOrder(invoice.order)
         ) {
             let list = settledRenewalsBySubscriptionId.get(invoice.order.subscription_id);
@@ -264,7 +261,9 @@ async function createReferralRewardBatchContextInTx(
         existingByFirstOrderId,
         referrersByCode,
         rewardsThisYearByKey: new Map(),
-        invoiceByOrderId,
+        lostOrderIds,
+        wonDisputeOrderIds,
+        ordinarilyRefundedOrderIds,
         settledRenewalsBySubscriptionId,
     };
 }
@@ -277,27 +276,39 @@ async function recordRewardInTx(
 ) {
     const firstOrderId = initial.order.id;
     const existing = batchCtx.existingByFirstOrderId.get(firstOrderId) ?? null;
-    if (existing && existing.state !== 'pending' && existing.state !== 'qualified') return;
-    const renewalInvoice = existing?.renewalOrderId
-        ? batchCtx.invoiceByOrderId.get(existing.renewalOrderId)
-        : undefined;
-    const reversed = isReversedPolarReferralOrder(initial.order)
-        ? initial
-        : (renewalInvoice && isReversedPolarReferralOrder(renewalInvoice.order) ? renewalInvoice : undefined);
-    if (reversed) {
-        if (existing) {
-            await revokeUnusedReferralRewardsForOrderInTx(tx, reversed.order.id);
+    const renewalOrderId = existing?.renewalOrderId;
+    const reconsidering = existing?.state === 'revoked';
+    if (reconsidering) {
+        if (batchCtx.ordinarilyRefundedOrderIds.has(firstOrderId)
+            || (renewalOrderId && batchCtx.ordinarilyRefundedOrderIds.has(renewalOrderId))) return;
+        if (!batchCtx.wonDisputeOrderIds.has(firstOrderId)
+            && !(renewalOrderId && batchCtx.wonDisputeOrderIds.has(renewalOrderId))) return;
+    } else if (existing && existing.state !== 'pending' && existing.state !== 'qualified') {
+        return;
+    }
+    const lostOrderId = batchCtx.lostOrderIds.has(firstOrderId) ? firstOrderId
+        : renewalOrderId && batchCtx.lostOrderIds.has(renewalOrderId) ? renewalOrderId : null;
+    if (lostOrderId) {
+        if (existing && !reconsidering) {
+            await revokeUnusedReferralRewardsForOrderInTx(tx, lostOrderId);
             existing.state = 'revoked';
         }
         return;
     }
     if (existing?.state === 'qualified' || !isSettledUsdOrder(initial.order)) return;
-    const renewal = initial.order.subscription_id
-        ? batchCtx.settledRenewalsBySubscriptionId.get(initial.order.subscription_id)?.find(({ at }) => at > initial.at)
+    const renewals = initial.order.subscription_id
+        ? batchCtx.settledRenewalsBySubscriptionId.get(initial.order.subscription_id)
         : undefined;
+    const renewal = renewals?.find(({ at, order }) => at > initial.at && (!reconsidering || !renewalOrderId || order.id === renewalOrderId));
+    if (reconsidering && renewalOrderId && !renewal) return;
+    if (reconsidering && !renewal) {
+        await tx.customerReferralReward.update({ where: { firstOrderId }, data: { state: 'pending' } });
+        batchCtx.existingByFirstOrderId.set(firstOrderId, { state: 'pending', renewalOrderId: null });
+        return;
+    }
     return recordVerifiedReferralMilestoneInternalInTx(tx, firstOrderId, referralCode, renewal && {
         id: renewal.order.id, amount: renewal.amount, at: new Date(renewal.at),
-    }, existing, batchCtx);
+    }, reconsidering ? { state: 'pending' } : existing, batchCtx);
 }
 
 export async function recordVerifiedReferralMilestoneInTx(

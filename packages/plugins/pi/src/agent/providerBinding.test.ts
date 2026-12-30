@@ -2,6 +2,7 @@ import { describe, expect, it, onTestFinished } from 'vitest';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import * as deepseekPlugin from '../../../deepseek/src/manifest.js';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { AgentProviderBindingMaterializeInput } from '@happier-dev/plugin-sdk/agents/runtime';
 import { mergeProviderCatalogV1 } from '@happier-dev/protocol/providers/catalog/merge';
@@ -12,6 +13,22 @@ import { activate, PLUGIN_MANIFEST } from '../index.js';
 import { buildPiRuntimeModelsSnapshot } from './models/catalog.js';
 import { buildPiRpcArgs } from './runtime/rpc/args.js';
 import { normalizePiThinkingLevel } from '../protocol/thinking.js';
+
+// Load the native test dependencies once during file collection so the first
+// parameterized case measures a Session and its request, with the modules ready.
+const [
+  { ModelRuntime },
+  { createAgentSession },
+  { SessionManager },
+  { SettingsManager },
+  { getSupportedThinkingLevels },
+] = await Promise.all([
+  import(/* @vite-ignore */ new URL('../../../../../node_modules/pi-coding-agent-180/dist/core/model-runtime.js', import.meta.url).href),
+  import(/* @vite-ignore */ new URL('../../../../../node_modules/pi-coding-agent-180/dist/core/sdk.js', import.meta.url).href) as Promise<Pick<typeof import('pi-coding-agent-180'), 'createAgentSession'>>,
+  import(/* @vite-ignore */ new URL('../../../../../node_modules/pi-coding-agent-180/dist/core/session-manager.js', import.meta.url).href) as Promise<Pick<typeof import('pi-coding-agent-180'), 'SessionManager'>>,
+  import(/* @vite-ignore */ new URL('../../../../../node_modules/pi-coding-agent-180/dist/core/settings-manager.js', import.meta.url).href) as Promise<Pick<typeof import('pi-coding-agent-180'), 'SettingsManager'>>,
+  import(/* @vite-ignore */ new URL('../../../../../node_modules/pi-ai-180/dist/models.js', import.meta.url).href) as Promise<Pick<typeof import('pi-ai-180'), 'getSupportedThinkingLevels'>>,
+]);
 
 // The models.json file is the native configuration boundary. Registration and
 // materialization use the real admitted plugin contribution.
@@ -24,20 +41,36 @@ describe('Pi selected Provider binding', () => {
     { offered: ['low', 'medium'], requested: undefined, effective: 'medium' },
     { offered: ['low', 'medium'], requested: 'low', effective: 'low' },
   ] as const;
-  it.each(protocols.flatMap(protocol => efforts.map(effort => ({ protocol, ...effort }))))(
-    'sends $effective when $requested is selected on $protocol with $offered', async ({ protocol, offered, requested, effective }) => {
+  const localScenarios = protocols.flatMap(protocol => efforts.map(effort => ({ protocol, ...effort, deepseek: false })));
+  it.each([
+    ...localScenarios,
+    ...(['openai-chat', 'anthropic'] as const).map(protocol => ({
+      protocol, offered: ['low', 'high', 'max'], requested: 'none', effective: 'off', deepseek: true,
+    } as const)),
+  ] as const)(
+    'sends $effective when $requested is selected on $protocol with $offered', async ({ protocol, offered, requested, effective, deepseek }) => {
     const fixture = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
     onTestFinished(() => fixture.dispose());
     const adapter = fixture.registration('agents', 'pi')?.providerBinding;
     if (!adapter) throw new Error('selected Provider binding is missing');
-    const model = { id: 'local-reasoner', name: 'Local Reasoner', capabilities: { reasoningControls: 'supported' as const },
+    const provider = deepseek ? await createPluginTestkit({ manifest: deepseekPlugin.PLUGIN_MANIFEST, module: deepseekPlugin }) : null;
+    if (provider) onTestFinished(() => provider.dispose());
+    const endpoint = provider
+      ? deepseekPlugin.PLUGIN_MANIFEST.contributes.providers[0].endpointTemplates.find(row => row.protocol === protocol)!
+      : { id: protocol, baseUrl: 'http://127.0.0.1:7777/v1' };
+    const catalogModel = provider?.registration('providers', 'deepseek')?.catalogParsers?.['deepseek-models']?.({
+      object: 'list',
+      data: [{ id: 'deepseek-flash', object: 'model', effort: { supported_levels: offered, default_level: 'high' } }],
+    }).models[0];
+    const model = catalogModel ?? { id: 'local-reasoner', name: 'Local Reasoner', capabilities: { reasoningControls: 'supported' as const },
       modelOptions: [{ id: 'reasoning_effort', name: 'Effort', type: 'select' as const,
         currentValue: offered[0]!, options: offered.map(value => ({ value, name: value })) }] };
-    const selection = { connectionId: 'pc_studio', model };
+    const selection = { connectionId: 'pc_fixture', model };
+    if (deepseek) expect(model.modelOptions?.[0]?.options).toContainEqual({ value: requested, name: 'Off' });
     const materialized = await adapter.materialize({
       v: 1, prepared: adapter.prepare({ v: 1, agentTargetKey: 'agent-target', ...selection }),
       binding: { v: 1, agentTargetKey: 'agent-target', contributionKey: null, selection,
-        endpoint: { endpointTemplateId: protocol, normalizedUrl: 'http://127.0.0.1:7777/v1', protocol, publicHeaders: {} },
+        endpoint: { endpointTemplateId: endpoint.id, normalizedUrl: endpoint.baseUrl, protocol, publicHeaders: {} },
         compatibilityFingerprint: 'admitted' },
       credential: { kind: 'none' },
     });
@@ -47,15 +80,6 @@ describe('Pi selected Provider binding', () => {
     const { relativePath, utf8 } = materialized.files[0]!;
     const modelsPath = join(dir, relativePath);
     await writeFile(modelsPath, utf8);
-    const { ModelRuntime } = await import(/* @vite-ignore */ new URL('../../../../../node_modules/pi-coding-agent-180/dist/core/model-runtime.js', import.meta.url).href);
-    const { createAgentSession }: Pick<typeof import('pi-coding-agent-180'), 'createAgentSession'> =
-      await import(/* @vite-ignore */ new URL('../../../../../node_modules/pi-coding-agent-180/dist/core/sdk.js', import.meta.url).href);
-    const { SessionManager }: Pick<typeof import('pi-coding-agent-180'), 'SessionManager'> =
-      await import(/* @vite-ignore */ new URL('../../../../../node_modules/pi-coding-agent-180/dist/core/session-manager.js', import.meta.url).href);
-    const { SettingsManager }: Pick<typeof import('pi-coding-agent-180'), 'SettingsManager'> =
-      await import(/* @vite-ignore */ new URL('../../../../../node_modules/pi-coding-agent-180/dist/core/settings-manager.js', import.meta.url).href);
-    const { getSupportedThinkingLevels }: typeof import('pi-ai-180') =
-      await import(/* @vite-ignore */ new URL('../../../../../node_modules/pi-ai-180/dist/models.js', import.meta.url).href);
     const runtime = await ModelRuntime.create({ modelsPath, authPath: join(dir, 'auth.json'), modelsStorePath: join(dir, 'models-cache.json'), refreshOnCreate: false });
     const nativeModel: Model<Api> | undefined = runtime.getModel('happier-provider', model.id);
     if (!nativeModel) throw new Error(runtime.getError() ?? 'Missing model in the native registry');
@@ -103,7 +127,48 @@ describe('Pi selected Provider binding', () => {
         });
         const result = await stream.result();
         expect(payload, result.errorMessage).toBeDefined();
-        if (protocol !== 'anthropic' || offered.length !== 2) {
+        if (deepseek) {
+          expect(payload).toMatchObject({ thinking: { type: 'disabled' } });
+          expect('capabilities' in endpoint && endpoint.capabilities.reasoningControls).toBe('supported');
+          if (!isReopen && protocol === 'openai-chat') {
+            session.setThinkingLevel('high');
+            const tools = [{ name: 'lookup', description: 'Look up a fact', parameters: { type: 'object', properties: {} } }];
+            const reasoning = 'Check the fixture before answering.';
+            const toolCall = { index: 0, id: 'call_lookup', type: 'function', function: { name: 'lookup', arguments: '{}' } };
+            const messages = [prompt];
+            const request = (history: Parameters<typeof streamSimple>[1]['messages'], withToolCall: boolean) =>
+              streamSimple(nativeModel, { messages: history, tools }, {
+                apiKey: 'fixture-key',
+                reasoning: session.thinkingLevel === 'off' ? undefined : session.thinkingLevel,
+                fetch: async (_url, init) => {
+                  const body = JSON.parse(String(init?.body));
+                  expect(body).toMatchObject({ thinking: { type: 'enabled' }, reasoning_effort: 'high' });
+                  if (!withToolCall) expect(body.messages).toEqual(expect.arrayContaining([
+                    expect.objectContaining({ role: 'assistant', reasoning_content: reasoning, tool_calls: [expect.objectContaining({ id: toolCall.id })] }),
+                    expect.objectContaining({ role: 'tool', tool_call_id: toolCall.id }),
+                  ]));
+                  const delta = withToolCall ? { reasoning_content: reasoning, tool_calls: [toolCall] } : { content: 'Done' };
+                  const chunk = { id: 'fixture', object: 'chat.completion.chunk', created: 0, model: model.id };
+                  const events = [
+                    { ...chunk, choices: [{ index: 0, delta: { role: 'assistant', ...delta }, finish_reason: null }] },
+                    { ...chunk, choices: [{ index: 0, delta: {}, finish_reason: withToolCall ? 'tool_calls' : 'stop' }] },
+                  ];
+                  return new Response(events.map(event => 'data: ' + JSON.stringify(event) + '\n\n').join('') + 'data: [DONE]\n\n', {
+                    headers: { 'content-type': 'text/event-stream' },
+                  });
+                },
+              }).result();
+            const toolRequest = await request(messages, true);
+            expect(toolRequest.stopReason, toolRequest.errorMessage).toBe('toolUse');
+            const call = toolRequest.content.find(part => part.type === 'toolCall');
+            if (!call) throw new Error('Expected the native stream to yield a tool call');
+            const answer = await request([...messages, toolRequest, {
+              role: 'toolResult', toolCallId: call.id, toolName: call.name, isError: false,
+              content: [{ type: 'text', text: 'Fixture fact' }], timestamp: 0,
+            }], false);
+            expect(answer.content, answer.errorMessage).toContainEqual({ type: 'text', text: 'Done' });
+          }
+        } else if (protocol !== 'anthropic' || offered.length !== 2) {
           const expected = protocol === 'openai-chat' ? { reasoning_effort: effective }
             : protocol === 'openai-responses' ? { reasoning: { effort: effective } }
             : { thinking: { type: 'adaptive' }, output_config: { effort: effective } };
@@ -185,7 +250,7 @@ describe('Pi selected Provider binding', () => {
     }
   });
 
-  it.each([undefined, 'unsupported'] as const)('materializes a manually added model with image evidence %s', async (imageInput) => {
+  it.each([undefined, 'unsupported', 'supported'] as const)('materializes a manually added model with image evidence %s', async (imageInput) => {
     const fixture = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
     onTestFinished(() => fixture.dispose());
     const adapter = fixture.registration('agents', 'pi')?.providerBinding;
@@ -225,7 +290,7 @@ describe('Pi selected Provider binding', () => {
       credential: { kind: 'apiKey', slotId: 'apiKey', required: true, transports: [transport] },
       agent: AgentProviderRequirementsV1Schema.parse(PLUGIN_MANIFEST.contributes.agents[0]?.providerRequirements),
         model: { id: 'claude-selected', name: 'Selected model', capabilities: { toolRoundTrips: 'supported' } } }).result).toMatchObject({ status: 'experimental', selectedProtocol: 'anthropic' });
-    const model = { id: 'claude-selected', name: 'Selected model', capabilities: { reasoningControls: 'supported' as const },
+    const model = { id: 'claude-selected', name: 'Selected model', capabilities: { reasoningControls: 'supported' as const, imageInput: 'supported' as const },
       modelOptions: [{ id: 'reasoning_effort', name: 'Effort', type: 'select' as const, currentValue: 'high',
         options: efforts.map(value => ({ value, name: value })) }] };
     const materialized = await adapter.materialize({

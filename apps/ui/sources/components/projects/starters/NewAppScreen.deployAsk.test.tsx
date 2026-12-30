@@ -7,9 +7,9 @@ import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } f
 import { DeploymentDeployInputV1Schema, DeploymentEnvironmentCreateIntentInputV1Schema, DeploymentEnvironmentCreatePreviewV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
-import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
-import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
-import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
+import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { act, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
@@ -50,6 +50,29 @@ const { t } = await import('@/text');
 await import('@/sync/ops/actions/defaultActionExecutor');
 
 afterEach(() => standardCleanup());
+
+async function answerRunningDeployment(
+  serverId: string,
+  account: Awaited<ReturnType<typeof captureLazyActionAccountContext>>,
+  ids: { deploymentId: string; environmentId: string; targetLinkId: string },
+) {
+  const artifactId = `${ids.deploymentId}-receipt`;
+  const { deployment, content } = createDeploymentReceiptDetailV1({
+    deployment: {
+      ...createDeploymentReceiptHeaderV1({ id: ids.deploymentId, environmentId: ids.environmentId,
+        targetLinkId: ids.targetLinkId, state: 'running', settledAtMs: undefined }),
+      contentArtifactId: artifactId,
+    },
+  });
+  await account.createArtifactDocument({ artifactId,
+    header: { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: 'Production' }, body: JSON.stringify(content) });
+  homes.answer(serverId, `GET /v1/deployments/environments/${ids.environmentId}/deployments`, {
+    body: { ok: true, items: [deployment], nextCursor: null },
+  });
+  homes.answer(serverId, `GET /v1/deployments/receipts/${ids.deploymentId}`, {
+    body: { ok: true, deployment },
+  });
+}
 
 describe('Deploy an app’s ask in its own sheet (NewAppScreen in the modal card)', () => {
   it.each(['deploys', 'adds the value'] as const)('shows the whole ask once its footer stands and again as a phone sheet, then %s (UI-FIDELITY-R5 D1, D3)', async (answer) => {
@@ -102,7 +125,9 @@ describe('Deploy an app’s ask in its own sheet (NewAppScreen in the modal card
           preview: projectNativeJsonValueForTransport(review) }),
         deploymentAction: async (_actionId, input) => {
           deployed.push(input);
-          return { ok: true, environmentId: environment.id, revision: 2, deploymentId: 'first-deploy', deploymentRevision: 1, state: 'running' };
+          const deploymentId = 'first-deploy';
+          await answerRunningDeployment(serverId, account, { deploymentId, environmentId: environment.id, targetLinkId: link.id });
+          return { ok: true, environmentId: environment.id, revision: 2, deploymentId, deploymentRevision: 1, state: 'running' };
         },
       }));
       const boundary = await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime',
@@ -301,10 +326,12 @@ describe('Deploy an app’s ask in its own sheet (NewAppScreen in the modal card
       await answerExternalActionAccountForHome(homes, serverId, { ...machine, actionId: 'deployments.deploy',
         deploymentSource: { id: detail.environment.projectSourceId, revision: 1 },
         failure: result => ActionExecuteFailureSchema.safeParse(result).data ?? null,
-        execute: input => {
+        execute: async input => {
           deploys.push(input);
-          return deploys.length === 1 ? { ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid', effectAttempted: false }
-            : { ok: true, environmentId: detail.environment.id, revision: 2, deploymentId: 'second-try', deploymentRevision: 1, state: 'running' };
+          if (deploys.length === 1) return { ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid', effectAttempted: false };
+          const deploymentId = 'second-try';
+          await answerRunningDeployment(serverId, account, { deploymentId, environmentId: detail.environment.id, targetLinkId: link.id });
+          return { ok: true, environmentId: detail.environment.id, revision: 2, deploymentId, deploymentRevision: 1, state: 'running' };
         } });
       await publishMachineInventoryForTest(account.accountLifetime.scope,
         [createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() })]);

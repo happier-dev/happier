@@ -1,4 +1,4 @@
-import type { WorkflowActionIdV1 } from '../actionIds.js';
+import { WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1, type WorkflowActionIdV1 } from '../actionIds.js';
 import type { PreNormalizedActionSpec } from './definition.js';
 import { ARTIFACT_OWNER_INPUT_HINT } from './artifactOwnerInputHint.js';
 
@@ -42,12 +42,19 @@ const contentRevision = {
 } as const satisfies Field;
 const reviewFields = [invocation, contentRevision] as const;
 
+const RUN_FILTER_FIELDS = [
+  { path: 'starter', title: 'Started by', widget: 'select', options: [{ value: 'current_account', label: 'You' }] },
+  { path: 'attention', title: 'Needs attention', widget: 'select', options: [{ value: 'required', label: 'Only Runs that need you' }] },
+] as const satisfies readonly Field[];
+
 const administrativeFields: Readonly<Partial<Record<WorkflowActionIdV1, readonly Field[]>>> = {
   'workflow.validate': [{ ...definition, required: false }, repositoryWorkflow, { path: 'inputs', title: 'Declared Workflow inputs', widget: 'json',
     description: 'Values keyed by declared input names; validation does not save a definition or start a Run.' }],
+  'workflow.activity.list': RUN_FILTER_FIELDS,
   'workflow.run.list': [
     { path: 'sourceArtifactId', title: 'Saved definition source', widget: 'text', description: 'Filter by the accepted saved definition identity; use workflow.definition.list to discover it.' },
     { path: 'targetSessionId', title: 'Destination Session', widget: 'text', description: 'Filter Runs that write into this Session; this does not change their execution placement.' },
+    ...RUN_FILTER_FIELDS,
   ],
   'workflow.run.summaries': [
     { path: 'sourceArtifactIds', title: 'Saved definition sources', widget: 'json', description: 'Choose saved-definition summaries with recent, or triggered Workflow summaries with automationIds. These are separate strict input alternatives.' },
@@ -103,15 +110,24 @@ const administrativeFields: Readonly<Partial<Record<WorkflowActionIdV1, readonly
     { path: 'description', title: 'Draft description', widget: 'textarea', description: 'Optional description to carry with an unsaved draft.' },
     { path: 'format', title: 'Additional export format', widget: 'select', options: [{ value: 'yaml', label: 'YAML' }],
       description: 'Include YAML for a repository copy. The response includes JSON by default.' }],
-  'workflow.definition.capture': [
-    { path: 'discussion', title: 'Source Discussion address', widget: 'json', required: true, description: 'The qualified Home and Discussion containing the selected authorized messages.' },
-    { path: 'messageIds', title: 'Selected message ids', widget: 'json', required: true, description: 'Select exact messages from this Discussion. Capture creates an editable draft with source provenance; it does not save or run.' },
-    { path: 'choices', title: 'Reviewed capture choices', widget: 'json', description: 'Resolve needs_review using the existing per-message input, step or exclude choices, dependencies, instructions and fixed/per-run participants.' },
+  [WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1]: [
+    { path: 'discussion', title: 'Source Discussion address', widget: 'json', description: 'For Discussion capture, supply the qualified Home and Discussion containing the selected messages.' },
+    { path: 'messageIds', title: 'Selected message ids', widget: 'json', description: 'For Discussion capture, select exact messages from this Discussion.' },
+    { path: 'choices', title: 'Reviewed capture choices', widget: 'json',
+      description: 'Choose input, step, or exclude for an exact message or item. A choice can replace dependencies and the instruction. Discussion choices also support fixed or per-run participants.' },
+    { path: 'kind', title: 'Capture source', widget: 'select', options: [{ value: 'session', label: 'Session' }, { value: 'review', label: 'Review evidence' }] },
+    { path: 'session', title: 'Source Session address', widget: 'json', description: 'For Session capture, supply the qualified Home and Session.' },
+    { path: 'itemIds', title: 'Selected Session work ids', widget: 'json', description: 'Use the ids returned by the source read. Omit itemIds and name to list the Session work.' },
+    { path: 'name', title: 'Draft name', widget: 'text', description: 'Name the unsaved draft when selecting Session items.' },
+    { path: 'reviewId', title: 'Review id', widget: 'text', description: 'For Review capture, select the authorized Review in this Home.' },
+    { path: 'roundOrdinal', title: 'Review round', widget: 'number' },
+    { path: 'reviewerId', title: 'Reviewer id', widget: 'text' },
+    { path: 'scenarios', title: 'Selected scenarios', widget: 'json', description: 'For Review capture, supply scenarioId, targetId, attempt and row when present.' },
   ],
   'workflow.trigger.remove': [
     { path: 'automationId', title: 'Saved Workflow trigger set', widget: 'text', required: true, description: 'Use automationId from workflow.trigger.list; this identifies the saved trigger set, not a Workflow Run.' },
     { path: 'triggerId', title: 'Child trigger to remove', widget: 'text', description: `Supply a child trigger id to remove only it. Omit to delete the entire Account trigger set and its saved recipe. ${WORKFLOW_AUTOMATION_REMOVAL_WARNING}` },
-    { path: 'mayStillStart', title: 'Delete without telling its Broker', widget: 'boolean', description: 'Set true only after the person was told that its private Broker can’t be told, for a Workflow signed for one that this device can no longer open.' },
+    { path: 'mayStillStart', title: 'Delete it even though the service that runs it can’t be told', widget: 'boolean', description: 'Set true only after the person was told that its private Broker can’t be told, for a Workflow signed for one that this device can no longer open.' },
   ],
   'workflow.trigger.run_now': [
     { path: 'automationId', title: 'Saved Workflow trigger set', widget: 'text', required: true, description: 'Use automationId from workflow.trigger.list. Admits a manual occurrence of that retained Workflow without editing or converting it.' },

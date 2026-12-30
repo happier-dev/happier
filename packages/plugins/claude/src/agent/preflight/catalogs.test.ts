@@ -27,7 +27,10 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   const response = mode === 'error'
     ? { subtype: 'error', request_id: request.request_id, error: 'Native initialization unavailable' }
     : { subtype: 'success', request_id: mode === 'wrong-id' ? 'foreign-request' : request.request_id,
-        response: mode === 'missing-commands' ? {} : { commands: mode === 'empty' ? [] : [{ name: 'review', description: 'Review changes', argumentHint: '' }] } };
+        response: mode === 'missing-commands' ? {} : { commands: mode === 'native' ? [
+          { name: 'context', description: 'Inspect context', builtin: true },
+          { name: 'usage', description: 'Show session cost', aliases: ['cost', 'stats'], builtin: true },
+        ] : mode === 'empty' ? [] : [{ name: 'review', description: 'Review changes', argumentHint: '' }] } };
   const output = JSON.stringify({ type: 'control_response', response });
   process.stdout.write(mode === 'truncated' ? output.slice(0, -5) : output + '\n');
 });
@@ -103,6 +106,21 @@ describe('Claude declared native catalogs', () => {
       expect(transport.argv).toEqual(expect.arrayContaining([
         '--print', '--input-format', 'stream-json', '--output-format', '--verbose', '--no-session-persistence',
       ]));
+    });
+  });
+
+  it('offers the native usage aliases without exposing them as skills', async () => {
+    await withCatalogDeclaration(async (catalogs) => {
+      const { result } = await runNativeCommand(catalogs.command, 'native');
+      expect(await catalogs.parseOutput(result)).toEqual({
+        commands: [
+          expect.objectContaining({ name: 'context' }),
+          expect.objectContaining({ name: 'usage' }),
+          { name: 'cost', description: 'Show session cost', canonicalName: 'usage' },
+          { name: 'stats', description: 'Show session cost', canonicalName: 'usage' },
+        ],
+        skills: [],
+      });
     });
   });
 

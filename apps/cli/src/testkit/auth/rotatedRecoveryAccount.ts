@@ -38,8 +38,10 @@ import { PendingActivationAuthorizationV1Schema, PendingActivationFailureRequest
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
 
-import { createArtifactOwnerRecipientFixture } from '@/api/artifacts/accountArtifactStore.testkit';
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { createReplayMessagesPage } from '@/session/replay/replayMessagesFixture.testkit';
+import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
+import { readBundledPluginAvailabilityHttpFixture } from '@/plugins/testkit/bundledPluginAvailabilityHttpFixture';
 import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
 import { createAccountEncryptionCurrentnessFixture, createCompactSessionListRowFixture, createSessionReadBatchResponseFixture, type SessionRecordFixture,
   createCurrentSessionProjectionRecordFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
@@ -87,10 +89,12 @@ export async function createTwiceReplacedRecoveryAccount(input: Readonly<{ homeI
     rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(recipient.publicKey),
     // After a replacement the Home serves the rotation's own signed binding.
     signedXWingRecipient: { binding, possessionSignature: history.possessionSignature }, recipientEd25519Pk: binding.ed25519Pk };
-  const originalRecipient = await createArtifactOwnerRecipientFixture({ homeId, accountId, accountSecret: original });
+  const originalRecipient = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+    homeId, accountId, recoverySecret: original, randomBytes: tweetnacl.randomBytes,
+  });
   const originalCurrentness = { ...common,
     signingKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(tweetnacl.sign.keyPair.fromSeed(original).publicKey),
-    ...originalRecipient };
+    signedXWingRecipient: originalRecipient, recipientEd25519Pk: originalRecipient.binding.ed25519Pk };
   return { original, middle, current, contentRoot, locator, legacyContentKey, history, currentness, originalCurrentness };
 }
 
@@ -146,6 +150,7 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     transitionPosts: 0,
     /** Each Machine's confirmation that it holds the Account's current key; pairing it again asks for a new one. */
     machineConfirmations: new Map<string, MachineContentRootUpgradeSlotV1>(),
+    rejectNewInstallationBinding: false,
     artifacts: new Map<string, Record<string, unknown>>(),
     settings: { content: null as unknown, version: 0 },
     sessions: new Map<string, Record<string, unknown>>(),
@@ -196,6 +201,8 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     return features(false);
   });
   app.get('/v1/features/authenticated', async () => features(true));
+  const listAvailabilityPath = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'];
+  app.post(listAvailabilityPath, async request => readBundledPluginAvailabilityHttpFixture(listAvailabilityPath, request.body));
   app.post('/v1/auth/challenge', async () => {
     const now = Date.now();
     return { challengeId: `ch-${state.signIns}`, nonce: randomBytes(32).toString('base64'), issuedAt: new Date(now).toISOString(),
@@ -253,10 +260,16 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
       ? computeContentPublicKeyFingerprint(new Uint8Array(Buffer.from(body.contentPublicKey, 'base64'))) : null;
     const claimed = typeof body.contentPublicKeyFingerprint === 'string' ? body.contentPublicKeyFingerprint : sentKey;
     const kept = state.machineFingerprints.get(body.id) ?? null;
-    const approvedAgain = kept !== null && body.rePairSignIn === true && state.phase === 'replaced' && claimed === currentRecipientFingerprint
-      && await verifyMachineInstallationBindingV1({ binding: body.installationBinding, accountMlDsa65Pk: account.history.binding.mlDsa65Pk,
-        expected: { v: 1, homeId, accountId, machineId: body.id, installationId: String(body.installationId),
-          installationEd25519Pk: String(body.installationPublicKey), installationXWingPk: String(body.installationXWingPublicKey) } }) !== null;
+    const installationBinding = body.installationBinding === undefined ? undefined : await verifyMachineInstallationBindingV1({
+      binding: body.installationBinding, accountMlDsa65Pk: currentness().signedXWingRecipient?.binding.mlDsa65Pk ?? '',
+      expected: { v: 1, homeId, accountId, machineId: body.id, installationId: String(body.installationId),
+        installationEd25519Pk: String(body.installationPublicKey), installationXWingPk: String(body.installationXWingPublicKey) },
+    });
+    if (!incumbent && body.installationBinding !== undefined && (!installationBinding || state.rejectNewInstallationBinding)) {
+      return reply.code(400).send({ error: 'invalid-params', reason: 'machine_installation_binding_invalid' });
+    }
+    const approvedAgain = kept !== null && body.rePairSignIn === true && state.phase === 'replaced'
+      && claimed === currentRecipientFingerprint && !!installationBinding;
     if ((sentKey && claimed !== sentKey) || (kept && claimed && kept !== claimed && !approvedAgain)) {
       return reply.code(400).send({ error: 'invalid-params', reason: 'content_public_key_fingerprint_mismatch' });
     }
@@ -265,7 +278,8 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
       daemonState: body.daemonState ?? null, daemonStateVersion: body.daemonState ? 1 : 0,
       dataEncryptionKey: body.dataEncryptionKey ?? null, installationId: body.installationId ?? null,
       installationPublicKey: body.installationPublicKey ?? null, active: true, activeAt: 1, createdAt: 1, updatedAt: 1, seq: 1 }),
-      contentPublicKeyFingerprint: state.machineFingerprints.get(body.id) ?? null };
+      contentPublicKeyFingerprint: state.machineFingerprints.get(body.id) ?? null,
+      ...(installationBinding ? { installationBinding } : {}) };
     state.machines.set(body.id, row);
     if (body.rePairSignIn) {
       state.machineConfirmations.delete(body.id);

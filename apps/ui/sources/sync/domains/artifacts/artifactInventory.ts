@@ -37,6 +37,9 @@ export type ArtifactInventoryReadWindow = Readonly<{
     readFirstPageLimit: () => number | undefined;
 }>;
 
+/** The Inbox lists a request that waits, and an approved step that failed; other answered requests have no row. */
+export const INBOX_APPROVAL_STATES = ['open', 'failed'] as const satisfies readonly ApprovalArtifactStateV1[];
+
 /** Omitted selects the full Account census; browser membership includes unknown ordinary kinds. */
 export type ArtifactInventorySelection = readonly string[] | 'browserListed' | 'inboxOpen'
     | Readonly<{ approvalSessionIds: readonly string[] }>
@@ -54,7 +57,7 @@ export function isApprovalStateInventorySelection(selection: ArtifactInventorySe
 export function artifactInventorySelectionOptions(selection?: ArtifactInventorySelection): Pick<ArtifactListSelectionOptionsV1,
     'kinds' | 'browserListed' | 'approvalStates' | 'approvalSessionIds'> {
     if (selection === 'browserListed') return { browserListed: true };
-    if (selection === 'inboxOpen') return { kinds: INBOX_ARTIFACT_KINDS, approvalStates: ['open'] };
+    if (selection === 'inboxOpen') return { kinds: INBOX_ARTIFACT_KINDS, approvalStates: INBOX_APPROVAL_STATES };
     if (isApprovalSessionInventorySelection(selection) || isApprovalStateInventorySelection(selection)) return selection;
     return { kinds: selection };
 }
@@ -73,7 +76,7 @@ export function doesArtifactInventorySelectionMatchHeader(selection: ArtifactInv
     const hints = selection === 'inboxOpen' || isApprovalSessionInventorySelection(selection) || isApprovalStateInventorySelection(selection)
         ? deriveApprovalArtifactQueryHintsV1(header) : null;
     if (selection === 'inboxOpen') return typeof header.kind === 'string' && INBOX_ARTIFACT_KINDS.includes(header.kind)
-        && (hints?.approvalState === 'open' || !isApprovalArtifactKindV1(header.kind));
+        && (!isApprovalArtifactKindV1(header.kind) || INBOX_APPROVAL_STATES.some(state => state === hints?.approvalState));
     if (isApprovalSessionInventorySelection(selection)) return hints?.approvalSessionId !== null
         && hints?.approvalSessionId !== undefined && selection.approvalSessionIds.includes(hints.approvalSessionId);
     if (isApprovalStateInventorySelection(selection)) return doesApprovalInventoryKindMatchHeader(selection.kinds, header)

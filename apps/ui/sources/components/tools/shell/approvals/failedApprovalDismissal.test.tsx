@@ -62,7 +62,7 @@ describe('failed approval dismissal', () => {
         } finally { refusedRead.mockRestore(); write.mockRestore(); warning.mockRestore(); }
     });
 
-    it('handles a typed dismissal write refusal without changing the retained record', async () => {
+    it('dismisses the card in this page when the device refuses the write', async () => {
         const { getPersistenceStorage } = await import('@/sync/domains/state/persistenceStorage');
         const adapter = getPersistenceStorage();
         const scope = { serverId: 'dg8-write-refusal', accountId: 'alice' };
@@ -79,7 +79,7 @@ describe('failed approval dismissal', () => {
         try {
             await act(async () => { hook.getCurrent().dismiss('new'); });
             expect(JSON.parse(adapter.getString(destination)!)).toEqual({ old: 10 });
-            expect(hook.getCurrent().dismissed).toEqual({ old: 10 });
+            expect(hook.getCurrent().dismissed).toEqual({ old: 10, new: expect.any(Number) });
             expect(warning.mock.calls.flat().join(' ')).not.toContain('private storage details');
         } finally { refusedWrite.mockRestore(); warning.mockRestore(); }
     });

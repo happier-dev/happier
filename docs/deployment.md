@@ -1,6 +1,10 @@
 # Deployment
 
-## Git-integrated Deploy from a Brokerless Home (0.3 development)
+## Git-integrated Deploy with Home custody (0.3 development)
+
+The Home opens consented deployment credentials by default. Operators can select
+Broker custody with `HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY=broker`. A target
+with a Broker grant continues to use that grant under either setting.
 
 Create a standard Environment for an existing Account-owned Git Project with
 `deployments.environments.create`. Set `controllerMachineId: null` and supply
@@ -23,7 +27,15 @@ New Machine-prepared content follows the Account's encryption mode.
 Hosted target forms can page through provider options before checking a link.
 Send the same hosted check payload to `POST /v1/deployments/targets/check`
 with `fieldPath` and optional `query` and `cursor`. Home returns `options` and
-an optional `nextCursor`. Option values retain the provider's native shape,
+an optional `nextCursor`.
+
+For installed Broker custody, save the Vercel token from the platform sheet to
+Saved Secrets. The App seals the key to the Broker and signs Check and option
+reads for the chosen Saved Secret revision. Only the Broker sends the key to
+Vercel. When Check includes the selected branch, Home reports an existing link
+first, then refuses a branch mismatch before the sheet offers Link or Create.
+
+Option values retain the provider's native shape,
 including Railway service coordinates and Cloudflare Worker selections.
 
 On metered Homes, the free tier can use this API-only path within its monthly
@@ -78,33 +90,50 @@ The Account that owns the Project Source can also detach when its own placement
 Machine has been revoked. Detach releases Home's management records without
 sending a stop or removal command to that Machine.
 
-Before confirming their own Account erasure, the person sees each shared
-Environment that will be deleted and the number of other members who will lose
-access. The Home’s preview reads the Account’s shared Environments and counts
-their active audiences. The client opens the names from the selected Artifact
-headers, including for encrypted Accounts. The same typed facts are available
-in the CLI or agent’s approval preview.
+Before confirming their own Account erasure in the app, the person sees the
+Project and Environment names for the shared Environments selected by the purge.
+The review names active members who lose access and shows the remaining counts
+when either list is shortened. The app opens Environment names from the selected
+Artifact headers on the device, including for encrypted Accounts. If the review
+cannot read the full list, the app shows a warning and the person can still
+confirm. The CLI or agent’s approval preview can still show Environment names
+and affected member counts. The app also warns which continuing Team
+Environments lose one of the person’s computers. It shows the Project name
+when the person has access and opens the Environment title on the device when
+available.
 
 The purge deletes the Account’s own deployment records and their access grants.
-On Team Sources, delete the Environments you created before erasure. Their history
-and analytics go with them. On surviving Environments, the creator takes over
-your retired Targets, removed Domains and chosen deployers, preserving receipts,
-Target lineage and selections. Erasure clears references to your private Artifacts
-on removed Environments, Targets and Domains, leaving their history readable
-without those details. Live records still block erasure if they need your Artifact.
-Live Targets and Domains you added to a live Environment also block erasure.
-On removed Targets and Environments, erasure clears references to your Machines
-while preserving Target history and receipts. A live Target on your Machine
-in a surviving Environment still blocks erasure.
+On a continuing Team Source, live and retired Environments, Targets, Domains
+and settled Receipts remain with the Team. Erasure clears the departing
+Account’s creator and requester attribution. It removes that Account’s
+computers from Target placements and memberships and clears their Environment
+controller, build, edge and telemetry assignments. Another operator can
+reassign the work to an available computer. Removing the assignment sends no
+stop or teardown command.
 
-A Team admin can replace setup and defaults backed by your Artifacts. Erasure
-returns `source_sharing` unless the Team is archived with no other Source reader,
-or the Source is deleted and either all Environments are yours or none are.
-If you authored Environments there, every Environment on the Source must be
-deleted before erasure can remove that shared content.
+Erasure transfers Artifacts for those Environments, Targets, Domains and
+settled Receipts, along with attached setup and current deployment defaults,
+to the Team. Encrypted content passes when a continuing member who can manage
+the Source has a recipient envelope for their current key. Readers receive
+their own envelopes. If several Teams qualify, the Team of the lowest Source
+ID takes ownership and the other grants stay. Inline versions keep their IDs.
+Unused Account-private blob revisions go with the Account. A referenced blob
+or encrypted revision without a qualified reader is listed against the affected
+Environment in the deletion review. The person can use the existing sharing
+flow or confirm erasure and let those revisions go. If the Environment's
+settings or selected runtime target settings are lost, the Environment and
+its links and Domains retire. Readable history stays, and Happier leaves what
+is running on the computer or platform. If only a Domain or another target
+link loses its content, that item retires. A Receipt without its content keeps
+its history entry. The Team can replace missing private connections and
+secrets. The departing person's
+scheduled Deploys and permissions retire with the Account, and members can
+enable their own Deploys. A colleague's Automation attached to an erased
+Environment stays with them and loses its binding.
 
-Running work still blocks erasure. The purge refuses when an independently owned record would
-lose an active Automation binding or a required graph reference. The HTTP 409
+Queued or running work that depends on the departing Account still blocks
+erasure. Independently owned records can require graph closure before the
+Account's graph is erased. The HTTP 409
 response `account_erasure_deployment_cleanup_required`
 carries a typed blocker and an owned deployment, Environment, target, Source or
 Artifact reference when available. The public Action result carries the blocker
@@ -114,11 +143,10 @@ records. The refusal never names another author's target. For running work, the 
 can open the deployment and stop it, which also clears a receipt left running by a revoked Machine.
 
 Settled Receipts belong to their Environment's history. Erasing the requester
-clears their attribution. Erasing the Account that owns a settled Receipt's
-private Artifact deletes the Artifact and clears the Receipt's content reference.
-The retained header records the operation, outcome and dates. Receipt detail
-shows that the private details were removed. Failed private-object cleanup
-leaves Account erasure pending so it can be retried.
+clears their attribution. When erasure removes a private Artifact from a
+retained Receipt, the header still records the operation, outcome and dates.
+Receipt detail shows that the private details were removed. Failed
+private-object cleanup leaves Account erasure pending so it can be retried.
 A surviving receipt can also lose a pointer to an erased receipt. A retired
 preview loses its preview identity when its template, repository or Target is erased.
 
@@ -151,9 +179,10 @@ An event retry uses the same query status check. Once the prior insert can no
 longer write, the retry skips stored rows and carries forward the original
 charge for each row it still needs to send.
 
-After teardown and sharing withdrawal, either Account can erase first. If the
-Environment owner goes first, their Receipts disappear with the Environment
-and the other Account keeps its own Artifact until it erases. In-progress
+For an Account-owned Environment, either Account can erase first after
+teardown and sharing withdrawal. If the Environment owner goes first, their
+Receipts disappear with the Environment and the other Account keeps its own
+Artifact until it erases. In-progress
 Receipts still require their Artifact and can block erasure. The 0.3 development
 server migrations make both requester attribution and Receipt content custody
 nullable. Clients on the same cut can read the retained header without an
@@ -462,9 +491,12 @@ selectors. Receipt history applies requester and requested-time predicates in
 the server storage query before pagination. Action operation history applies
 requester and the corresponding created-time predicates at the daemon store
 before pagination. The shared Activity owner merges those pages and keeps a
-receipt as the canonical representation of its observed invocation ID. A retained
-receipt reference alone does not identify the same invocation: repeated teardown
-can have a different operation and requester. Operation-only demand reads one
+receipt as the canonical representation of its observed invocation ID. Mixed
+Activity pages check the referenced receipt header for an unmatched operation,
+including when the receipt belongs to a later page. The receipt must name that
+operation and match the selection. Repeated teardown can reference a receipt with
+a different operation and requester. Receipt headers stay in the page when
+private receipt content is unavailable. Operation-only demand reads one
 receipt page for observed matches; an unobserved older receipt can leave its
 operation visible, without a full receipt census or inferred identity. Pages
 pass selections to this read rather than filtering the rows they already hold.
@@ -616,9 +648,14 @@ unknown, including a peer that returns only the earlier boolean projection.
 The UI History transport opens the visible receipt page through the Account's
 mode-aware Artifact reader in a batch. `projectDeploymentReceiptHistoryEntryV1`
 exposes controller and Machine member `steps`, preserving their labels, states
-and recorded timing; member steps carry `machineId`. This is a client read
-projection, with no added receipt storage or per-row operation read. After a
-failed native activation, the Machine receipt records the failed step.
+and recorded timing; member steps carry `machineId`. Environment History uses
+the Activity page projection to combine those receipts with completed
+standalone restore results retained by the Environment's Computers in the
+viewer's authenticated Machine inventory. It opens the result of each candidate
+restore to distinguish a completed restore from a prepared copy. The restore
+sheet does not own this record. An unreachable Computer makes restore coverage
+partial while the History tab presents readable Home receipts as a normal list.
+After a failed native activation, the Machine receipt records the failed step.
 First-deploy candidate cleanup has its own step and log range. The Overview
 opens the failed step's retained service output.
 
@@ -831,6 +868,17 @@ results and logs. Missing authorized key-holding E2EE custody returns
 `secret_use_client_required` before the affected provider write. Plain-value
 writes and owned-key removal use the same provider adapter roles.
 
+For a controllerless Git-linked Environment, the App can send variables through
+a Home that holds the deployment key for a Plain Account. An encrypted Account
+without a Broker still needs a computer. When the deployment key belongs to a
+bound private Broker, the App seals the variable operands to its installed Broker
+key. The signed press binds the Home, Account, Environment, target and revisions.
+The Broker opens the platform key and any Broker-held Saved Secret by their
+pinned entries. Other Saved Secret values are opened and sealed by the App. Plain
+typed values remain readable in their ordinary Environment artifact. The result
+and the replay receipt contain only variable metadata. Unbound and unreachable
+Brokers refuse the press.
+
 ## Platform runtime logs (0.3 development)
 
 The canonical `deployments.logs.read` Action uses the retained provider deployment
@@ -927,7 +975,7 @@ review and approve a separate Production deploy.
 [Vercel environments](https://vercel.com/docs/deployments/environments) ·
 [Vercel branch Domains](https://vercel.com/docs/domains/working-with-domains/assign-domain-to-a-git-branch)
 
-In the unreleased 0.3 private Vercel pilot on a Broker Home, a Machine-free Environment uses
+In the unreleased 0.3 operator-managed Vercel pilot on a self-hosted Broker Home, a Machine-free Environment uses
 the Account's Broker enrollment for Check, Link and Deploy. Open **Check Vercel
 project** in the Happier app on a phone or tablet. A signed Check supplies the
 provider facts for the existing Link review or for creating the Environment.
@@ -998,6 +1046,11 @@ service. Railway checks the project's service and environment for that
 provider-assigned address before the shared Domain owner records it. A check
 reads the address inventory and never creates another address.
 [Railway Manage Domains](https://docs.railway.com/integrations/api/manage-domains)
+
+For a Team provider log on a Restricted shared Machine, Home serves the admitted
+Receipt, Target Link and Environment revisions the requester can read. The
+signed installation opens each with its own existing Artifact recipient
+envelope. The requester's Account encryption keys stay on their own devices.
 
 The existing `DeploymentTargetRoleResultV1` carries optional `uploadProvenance`: the exact source manifest and a provider build location, or the controller container image, toolchain name/version and prepared-output manifest fingerprint. This evidence lives in the existing receipt's platform observation, displayed by the receipt and its Build logs through one shared presenter. The canonical observation writer preserves the original evidence when subsequent status reads return lifecycle state alone; it creates no upload store or additional receipt. Provider preparation's existing `reviewNotice` discloses the upload build location and Cloudflare pins before execution.
 
@@ -1846,6 +1899,18 @@ Create uses Machine Use only to carry the original Account Action to its host;
 the host's existing definition admission requires Manage before preparation or
 creation and returns `deployment_access_denied` for a Use requester. This also
 applies to authored and prepared Create inputs on a foreign Machine.
+On a shared Machine, Team Project Create binds the Team selected by the
+requester. The Machine owner's ordinary Team access writes the Environment
+and Target Link, and Home records the requester as author. For an encrypted
+requester, Team Project Create requires the Machine owner's Account encryption
+material before publishing either item. Existing Environment content follows
+that Environment's deployer admission. A plain Account can create its own
+Personal Environment using its existing Account storage.
+
+The App knows the same pair before anything is sent: an encrypted Account, a
+personal Project and a Machine someone shares. The wizard, the new-Environment
+page and the Store's install review then say so at the Machine and offer the
+person's own Machine (or adding one) or a Team Project they can create in.
 Host admission permits Machine Use for an existing deployment's stored-definition redeploy,
 rollback and deployment-scoped `deployments.restart`, not creation or definition
 overrides. Machine-wide service control remains Manage-only. Restart selects
@@ -2311,8 +2376,12 @@ Credentials so the connection can be updated. A Pages Git response that reports 
 missing GitHub installation opens the provider’s Git grant instead.
 Before Create, the existing Cloudflare inspect Actions accept a source-choice
 draft and return `preparedNative.reviewNotice` without discovering or creating a
-provider resource. Inspect, Create and Prepare use one plugin-owned notice
-builder for the chosen target and source method.
+provider resource. For a new Pages Git project, Inspect also returns
+`preparedNative.repositoryAccessUnobservable` with the Cloudflare grant URL.
+Setup shows it as a notice and allows Create to proceed. If the reviewed Create
+receives Cloudflare error `8000011`, it reports `needsGitAccess` with the grant
+URL and no project is created. Inspect, Create and Prepare use one plugin-owned
+notice builder for the chosen target and source method.
 Workers creation supports upload and Git integration with hosted GitHub and GitLab.
 Choose the repository, production branch, forge repository ID, forge account or
 group ID, and Cloudflare build-token UUID in the Create form. Review explains
@@ -2856,7 +2925,12 @@ Servers & build. The editor reviews the selected service, container port, route,
 and host port before calling that same update Action. Happier network publishes
 TCP on `127.0.0.1` and declares the Iroh export. When the host port is unset, Docker
 assigns it at deployment and Machine Services reports the bound endpoint to the
-Iroh service resolver. A joined network requires a current network observation,
+Iroh service resolver. Save refuses a new or changed Iroh share for a service
+declared with host networking, using the same refusal as native activation.
+If an older release has no corresponding TCP publication, deployment or
+rollback can activate it without an applied loopback share. An ambiguous,
+non-loopback, or host-network publication still refuses activation. A joined
+network requires a current network observation,
 an address on that network, and a host port. When Happier's firewall is on, its
 permit for that port is installed before the service starts; a share never turns
 the firewall on.
@@ -2944,6 +3018,15 @@ retain their own data-access boundary. Signed receipt writes reuse the existing
 installed-Machine Source boundary rather than requiring the original deployer
 to remain a Team member. This changes neither new-deploy admission nor approval
 defaults and adds no mid-operation revocation watcher.
+
+If a save changes the build Machine, already admitted builds can still open
+their original installation seals for inputs the Environment still routes to
+the build. An added input is sealed for the selected builder. Removing a
+binding or replacing a Saved Secret revision withdraws the corresponding former
+builder seal. If a running build still needs that Secret, preparation reports
+`secret_missing` with the missing binding name. The former builder's receipt
+stops permitting grant reads when it settles, including after Stop or controller
+loss. A new receipt captures the newly selected builder.
 
 The development-source final-disposition Actions are
 `deployments.targets.unlink` and `deployments.environments.delete`. Both use
@@ -3491,6 +3574,16 @@ the receipt and public Action result, including whether an effect was attempted;
 an uncertain effect remains an unknown outcome. Replaying a successful teardown request reuses its existing receipt
 and content Artifact without a second provider deletion. A missing or unknown
 creation result cannot authorize cleanup.
+For a Workflow that creates a temporary Neon branch from an Environment data
+link, the host fills in `correlation: {runId, invocationId}` from the admitted
+Run when the create Action has none, and the result returns it. The same Run can
+call the paired branch-delete Action in `alwaysAtEnd` with that result's
+`correlation`. If the delete asks for confirmation, approval replays it under the
+original Run. The host opens the create record and checks that the requested
+branch is distinct from the original parent and the current link branch. This leaves the
+source link, its revision, and any active deployment intact. Retry can report
+success for a branch that is already absent.
+
 Data-only cleanup has no application source revision; it retains receipt outcome
 and step facts without fabricating one. These owners do not supply the remaining
 SCM lifecycle producer, automatic preview setup or rendered preview surfaces.
@@ -3606,7 +3699,9 @@ Docker applies the existing steady-state probe schedule after startup.
 The native owner starts the full admitted dependency graph, then waits only for
 participating services; required dependency health and successful init completion
 still apply. Its generation proof checks every service's image, process state and
-restart count. Participating services use Docker's reported `State.Health.Status`:
+restart count. After a volume restore everything starts at once, so a service that
+doesn't mount the restored volume may be restarted by Docker until its database
+answers; that doesn't undo the restore. Participating services use Docker's reported `State.Health.Status`:
 healthy checks settle as healthy; a participant without a check leaves the aggregate
 unverified. Observation reuses that native proof without a separate Happier check or
 new polling. Excluding every service yields unverified readiness.
@@ -3798,6 +3893,9 @@ repository or stored U even when the editor contains an undeployed B. Changed wo
 effects. A mixed current-version vector or failed observation leaves the joining
 receipt failed and membership unchanged; it does not redeploy existing members.
 An explicitly different source remains an ordinary deployment to the full fleet.
+If a pending installation needs a secret from the serving release and that grant
+is unavailable after an edit, Deploy Review refuses before rollout. Remove the
+pending computer from the Environment, deploy the saved changes, then add it again.
 Native health can be healthy or unverified when no health check is defined;
 unknown and unhealthy results cannot enroll. Successful uniform settlement activates membership only after signed
 Domain health is stored. Enrollment retains the serving receipt pointer and
@@ -4580,6 +4678,13 @@ on `workflow.trigger.add`. The update Action changes that selected trigger's
 private configuration through `patch.deployment`; `null` removes it. This
 configuration is stored with the existing mode-aware Automation Workflow
 context. Routing/filter configuration alone is not an Action approval.
+For encrypted Accounts, saving any kind of trigger records the owners of the
+fixed Environments it uses in the sealed Workflow payload. An accepted automatic
+Run keeps those owners with its steps and checks them when opening Environment
+metadata. The existing approval renewal refreshes the mover's own triggers on a
+Team move. Other affected Runs ask the person to open the trigger and save it
+again. Plain Accounts, manual Deploys, and triggers without an owner for the
+selected Environment follow the current Environment owner.
 
 The same add/update Actions use the generic `actionApproval: 'automatic' | 'ask'`
 choice (`patch.actionApproval` on update). Automatic records that person's exact
@@ -4904,9 +5009,12 @@ installation seams are not a complete Publish or Prepare journey.
 
 `deployments.health.read`, `deployments.drift.read` and `deployments.logs.read`
 are safe read Actions with configurable default no-approval policy and admitted
-Environment scope. Their exact receipt/link/Machine/installation selectors route
-to the selected native Machine, not a server-storage endpoint or first-Machine
-fallback. Health/drift/runtime logs carry the canonical stable service identity;
+Environment scope. Native reads use the exact receipt, link, Machine and
+installation selectors. For a Railway Environment without a controller, the
+App and CLI read build logs from the Home when it holds the saved credential
+for a plaintext Account. The Home uses the provider deployment ID retained on
+the receipt and masks the saved credential in the returned log. Runtime logs
+still require a Machine. Health/drift/runtime logs carry the canonical stable service identity;
 build logs select the build Machine without inventing a runtime service. Health
 and drift expose explicit unknown/stale evidence, not fresh probes or repairs.
 Build/runtime log front doors reuse the native source-bound cursor/result and
@@ -5083,8 +5191,9 @@ and the exact `source.snapshotId` from inventory or history. The host selects th
 run receipt; callers never provide a manifest or native capture. Omitting
 `source.backupOperationId` retains pre-migration receipt selection. Confirm must repeat
 the preparation's exact operands. Retained run selection spans deployment
-generations within the same Account, Home, Machine installation, Environment
-and target link. Callers keep the active `deploymentId`; the receipt retains its
+generations within the same Home, Machine installation, Environment and target
+Link, including captures made by other admitted operators. Callers keep the
+active `deploymentId`; the receipt retains its
 original generation, and restore targets the active native deployment.
 
 New backup runs retain optional `restoreCaptures` with their original PostgreSQL
@@ -5194,6 +5303,20 @@ Failed backup runs remain in the existing operation history, projected by
 `projectDeploymentBackupHistory` through `deployments.backups.history` with their
 terminal state, safe error code and step. Backups failure notices consume those
 facts; an enabled schedule alone does not establish that its last backup succeeded.
+Home admits backup history using the Environment read permission and binds the exact
+backup target. The target daemon reads retained captures for that Environment across
+requesters, including its recorded runtime Link lineage on the same Machine.
+Environment readers see the operation kind, completion time and done or failed status.
+Readers can open history without repository access. For the signed reader History
+Action, the backup daemon matches the admitted Environment and installation to the
+recorded target and returns a sealed summary of its local operations. The Restricted
+route carries the request and response without opening Environment content. An
+unavailable history is shown separately from an admitted history with no entries.
+Other reads continue to require their admitted content proof. Restore review remains
+scoped to the requester who prepared it.
+The reader response and managed-data controller installation are unreleased 0.3
+wire additions. Reload Home, Protocol, daemon and App together so each uses the
+matching schemas. Existing on-disk receipts keep their format.
 
 In 0.3 development, one service that isn't running doesn't cost the others their
 backup. `runDeploymentBackupV1` leaves out a source whose native producer reports
@@ -5201,8 +5324,10 @@ backup. `runDeploymentBackupV1` leaves out a source whose native producer report
 result, in the history and in the last backup. That covers a service a rollback
 took out of what runs, whose volume and backup source stay, a stopped database
 that is read through its own server, and a service that keeps restarting, read
-from the engine's `restarting` state. A volume of a stopped service is still
-backed up; one that a restarting service writes to is left out. Such a run succeeds but isn't a full backup: its notice stays
+from the engine's `restarting` state. This also covers a volume that the serving
+deployment no longer mounts on the configured service. A volume of a stopped
+service is still backed up. A volume with a restarting writer is omitted.
+A run that omits a source and saves others succeeds as an incomplete backup. Its notice stays
 open and backup health reports `backup_incomplete`. Pruning stays safe, because
 retention counts each source's snapshots separately. The run fails with
 `backup_source_not_running` when nothing could be saved, or when the missing
@@ -5290,6 +5415,11 @@ goes to the Environment's present backup destination and holds exactly the data 
 is replaced, whichever sources the backup setup lists; without a present destination a
 restore over existing data is refused with `backup_required`. The backup before a migration saves every
 configured database, and its automatic way back is the first PostgreSQL one.
+
+After a migration fails, the receipt and Inbox can offer database recovery from a
+recorded Backup Vault even if the backup place changed. Rollback uses the requester's
+Vault access for that copy and saves any required safety backup at the current
+destination. A copy left at a previous non-Vault destination stays unavailable.
 
 A restore's safety backup is itself a restore point: Inventory and Restore
 read it from the retained confirmation, with that confirmation's operation as its
@@ -5405,7 +5535,12 @@ besides types. A login that owned only a type may use it again but no longer own
 the database refused. The settings saved for the replaced database (`ALTER DATABASE ... SET`,
 such as `search_path`, and `ALTER ROLE ... IN DATABASE ... SET`) are in no backup, so they come along
 the same way and a refused one is named there too. A linked database is restored in place and keeps its own.
-A restore keeps the database or volume it replaced; `evidence.replacedCopy` names it. Preparing the next
+Only the service that holds the restored data decides whether a restore stands or is undone. Another
+service that doesn't start, keeps restarting or can't be read leaves the result `restored`:
+`evidence.notStarted` names it, the health step reports `failed`, and copies of earlier restores stay.
+A restore keeps the database or volume it replaced; `evidence.replacedCopy` names it. When a PostgreSQL
+or volume restore is undone after the app ran on the restored data, that data stays and `evidence.replacedCopy` names it instead,
+also when the undo itself fails. SQLite puts the earlier file back in place; MongoDB is not undone and keeps its safety backup. Preparing the next
 restore of the same data reads the copies earlier restores left into
 `prepared.earlierCopies`. The reviewed confirm input carries that stored list as
 `earlierCopies`, so the App, an approval card and the CLI prompt name the same copies.
@@ -5857,14 +5992,20 @@ request-counter RED or a blocker on implementing start-first.
 Home checks the current Source/deployer admission and the expected receipt
 revision, records `cancelRequestedAtMs`, and releases the Environment's effect
 slot. It preserves protected member evidence and the last uniform release.
-For an in-progress platform Deploy that retains a provider deployment ID
-and declares a Cancel role, Home acknowledges the first committed Stop to
-the captured controller. That controller invokes the admitted role once for
-the exact provider deployment. A confirmed cancellation settles as
-`cancelled`. A provider that has already finished settles as `succeeded`,
-with the Stop timestamp retained. Typed provider refusals keep their cause.
-Stop can still be recorded in Home when the controller cannot be reached.
-Until a final provider result is known, the Receipt records `outcome_unknown`.
+A controller-side Cloudflare upload build can be stopped while its Build
+step is running. The controller consumes the Home Stop signal, cancels the
+build process, and settles the existing Receipt when the build ends without
+publishing.
+
+For an in-progress platform Deploy that retains a provider deployment ID,
+Home acknowledges the first committed Stop to the captured controller. The
+controller invokes the declared Cancel role once for that exact deployment.
+A target with only an Observe role uses it to read the outcome. A confirmed
+cancellation or an exact Observe response confirming absence settles as
+`cancelled`. A finished deployment settles as `succeeded`, with the Stop
+timestamp retained. Typed provider refusals keep their cause. Home can record
+Stop when the controller cannot be reached. The Receipt records
+`outcome_unknown` while the final outcome is still unknown.
 
 Repeating Stop returns the current Receipt without a further provider call.
 The Stop does not resume queued/running stages. Receipt Observe can reconcile
@@ -6095,6 +6236,10 @@ requires the absence of private receipt and activation image tags belonging to
 that Environment on the admitted runtime Machines. Shared image tags, parent
 images, unselected volumes, backups and history stay. Home admits the existing
 manager permission once and captures that disposition on the admitted receipt.
+For each recorded Computer in the teardown, the Project's Account or Team
+must have Use, or the requester must have Manage. A full Environment removal
+requires admission on every recorded member. When unlinking after teardown,
+Home uses the successful proof for that exact Link.
 After native proof, the signed final transition invokes the canonical Environment
 removal writer in the same transaction and returns `environmentRemoved: true`.
 It never selects detach or starts another delete/unlink Action. Plain teardown
@@ -6962,9 +7107,15 @@ replenishment.
 
 Before rollout, run `happier-server --check-cloud-polar-products` with the Cloud
 deployment environment. The command checks the live prices and billing intervals
-for the configured Polar products. It exits with an error if Polar is unreachable
-or a product does not match the catalog. Ordinary server startup can proceed
-during a Polar outage.
+for the configured Polar products. Team must set `metadata.happier_kind=team`.
+Monthly and one-time Supporter products must set `metadata.happier_kind=supporter`.
+Monthly Account plans, Team seats, Supporter, and Backup Vault can omit
+`metadata.happier_interval`. If set, it must be `month` or `monthly`
+(case-insensitive). Yearly Plus must set
+`metadata.happier_kind=plus` and `metadata.happier_interval=year` in each Polar
+environment. The command exits with an error if Polar is unreachable or a
+product fails these checks. Ordinary server startup can proceed during a Polar
+outage.
 
 Startup refuses incomplete Polar credentials, missing, duplicate, unknown,
 or malformed mappings, and configured add-ons whose amounts or entitlements
@@ -7100,24 +7251,33 @@ share a live endpoint key between processes. Startup logs the typed diagnostic
 `iroh_holder_declared`; existing key-loss and EndpointId-drift refusals still apply.
 The declaration is operator authority, not leader election or proof of exclusivity.
 
-Without the marker, `redis-streams` stays HTTPS-only with
-`iroh_multi_instance_unsupported`. Other processes remain HTTPS-only; they do not
-serve or reconstruct the holder's Iroh descriptor. The default in-memory adapter
-remains default-on. `HAPPIER_HOME_IROH_MODE=disabled` and the authorized Home
-reachability opt-out still disable Iroh on the holder.
+Processes without the marker serve HTTPS and report
+`iroh_multi_instance_unsupported` for their local Iroh endpoint. The in-memory
+adapter remains default-on. `HAPPIER_HOME_IROH_MODE=disabled` and the authorized
+Home reachability opt-out still disable Iroh on the holder.
 
-HTTPS-only descriptor publication requires eligible configured ingress, readable
-continuity, and no incumbent Iroh publication. An existing committed Iroh descriptor
-is not implicitly retired by topology unavailability: both feature projections may
-omit the descriptor while retaining its continuity. Restore supported composition
-or explicitly retire Iroh through its owner; do not reset continuity to force an
-HTTPS-only publication.
+On full Homes using a shared PostgreSQL or MySQL database, any replica can
+publish a new HTTPS address when continuity is empty or advertises HTTPS only.
+A running follower omits its previous publication once another replica replaces
+it. The Iroh holder publishes from the latest continuity and saves its
+authenticated descriptor in the same transaction. A follower serves that copy
+when its revision and content match continuity and its Home identity, canonical
+address, and HTTPS endpoint match the follower's current configuration. A stale
+or unreadable copy is omitted. If an older Iroh record has no saved copy, a
+follower can publish its configured HTTPS endpoint while retaining the Iroh
+identity pin. Public features omit Iroh direct addresses and expose Iroh only
+when relay URLs are available.
 
-Multi-replica followers reading the holder's full committed descriptor require a
-persistence extension that is deferred to the first 0.3 cloud/alpha deployment.
-An explicit holder currently supports the single-API-process redis-streams case;
-it does not make discovery through multiple API replicas supported. A process
-without the holder's committed facts must not retire or replace its Iroh identity.
+After rolling back a deployment that had published another public address, restart one
+of the replicas that stayed up. They remain silent about their own address until then.
+
+Explicit retirement restores ordinary HTTPS publication when HTTPS is
+configured. Without a replacement descriptor, retirement withdraws the saved
+copy.
+
+While the holder is stopped, followers continue serving the last valid
+descriptor without an expiry, just as clients can retain it. Iroh connections
+remain unavailable until the holder is reachable again.
 
 Canonical socket-cluster owners:
 

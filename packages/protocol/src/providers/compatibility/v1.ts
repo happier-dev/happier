@@ -79,10 +79,9 @@ export const AgentProviderRequirementsV1Schema = lazyZodSchema(() => z.strictObj
     supportsAdditionalCredentials: z.optional(z.union([z.literal(true), z.int().check(z.minimum(1))])),
     /**
      * Narrows `supportsNoAuth` to the protocols the Agent's driver can actually
-     * dispatch without an Authorization header. Absent means every accepted
-     * protocol. An Agent whose only credential-free driver speaks one wire
-     * protocol declares that protocol here rather than advertising blanket
-     * no-auth support and fabricating a placeholder credential at launch.
+     * use without a saved credential. The order breaks ties between
+     * equally compatible protocols for a credential-free connection.
+     * Absent means every accepted protocol in the normal preference order.
      */
     noAuthProtocols: z.optional(z.array(ProviderWireProtocolSchema).check(z.minLength(1), z.maxLength(PROVIDER_WIRE_PROTOCOL_LIMITS_V1.maxProtocolsPerDeclaration))),
     apiKeyTransports: z.array(AgentCredentialTransportSupportV1Schema).check(z.maxLength(32)),

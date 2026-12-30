@@ -142,6 +142,8 @@ export async function listGateIntegrationWorkspaces(rootDir, packages) {
 }
 
 function matrixPackages(packages) {
+  // Every host package then has its own partitioned job in tests.yml.
+  if (process.env.WHOLE_TREE === 'true') return packages.filter(name => name === 'ui');
   // A manual candidate always runs Protocol independently, even on a docs-only diff.
   return process.env.GITHUB_EVENT_NAME === 'workflow_dispatch'
     ? packages.filter(name => name !== 'protocol') : packages;

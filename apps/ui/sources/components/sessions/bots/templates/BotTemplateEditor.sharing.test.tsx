@@ -3,6 +3,7 @@ import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, renderScreen } from '@/dev/testkit';
+import type { ArtifactHeader } from '@/sync/domains/artifacts/artifactTypes';
 import { createPlainArtifactHomeFixture, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { projectBotTemplateArtifactHeaderV1, projectBotTemplateReleaseV1, type BotTemplateDraftV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { BotTemplateEditor } from './BotTemplateEditor';
@@ -12,6 +13,9 @@ import { Modal } from '@/modal';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { refreshStoredCredentialsForServer } from '@/auth/storage/refreshStoredCredentials';
+import { ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS, createAccountTokenForTests, createRenewableSignIn } from '@/dev/testkit/fixtures/accountToken';
+import { ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { t } from '@/text';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -140,15 +144,25 @@ describe('reviewing a newer Bot template draft', () => {
 });
 
 describe('reviewed template release from the editor', () => {
-    it('submits the selected Account once without requiring a signed-in link or another review', async () => {
+    it('shares with the selected Account after the author renews their sign-in', async () => {
         const draftId = 'ed10c191-207e-4076-99e9-8db2f392ae50';
         const releaseId = 'f77c79f3-beb6-4e4b-8e89-5f3957a48589';
         const account = { id: 'recipient', firstName: 'Ana', lastName: null, username: 'ana', avatar: null,
             bio: null, status: 'none', publicKey: null };
         const second = { ...account, id: 'later-recipient', firstName: 'Bo', username: 'bo' };
-        home = await createPlainArtifactHomeFixture('https://reviewed-template-share.test', { currentAccount: true,
+        const serverUrl = 'https://reviewed-template-share.test';
+        const signInId = 'template-share-sign-in';
+        const credentials = createRenewableSignIn('artifact-account', signInId);
+        const renewed = {
+            ...credentials,
+            token: createAccountTokenForTests('artifact-account', {
+                currentAccount: true, signInId, expiresAtSeconds: ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS + 1,
+            }),
+        };
+        home = await createPlainArtifactHomeFixture(serverUrl, { credentials,
             serverFeatures: createRootLayoutFeaturesResponse({ features: { bots: { enabled: true } } }),
             handleRequest: async path => {
+                if (path === ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1) return Response.json(renewed);
                 if (path.startsWith('/v1/user/search?')) return Response.json({ users: [account, second], nextCursor: null });
                 const recipient = [account, second].find(candidate => path === `/v1/user/${candidate.id}`);
                 return recipient ? Response.json({ user: { ...recipient,
@@ -178,14 +192,25 @@ describe('reviewed template release from the editor', () => {
         const chrome = vi.mocked(Modal.show).mock.calls.at(-1)?.[0].chrome;
         expect(chrome?.kind === 'card' ? chrome.subtitle : undefined).toContain(t('botTemplates.templateSection'));
         expect(screen.getTextContent()).toContain(t('botTemplates.templateSectionDescription', { name: 'Garden' }));
-        const search = screen.find(node => node.props.testID === 'document-share-search' && typeof node.props.onFocus === 'function');
+        const search = await vi.waitFor(() => screen.find(node => node.props.testID === 'document-share-search'
+            && typeof node.props.onFocus === 'function'));
         await act(async () => { search.props.onFocus(); });
         await vi.waitFor(() => expect(screen.findByTestId('document-share-candidate-account:recipient')).not.toBeNull());
         await screen.pressByTestIdAsync('document-share-candidate-account:recipient');
         expect(sheet.find(button => button.type === buttonType && button.props.testID === 'document-share-submit').props.disabled).toBe(false);
+        const serverId = home.home.id;
+        await act(async () => {
+            const result = await refreshStoredCredentialsForServer({ serverUrl, serverId, credentials, force: true });
+            expect(result?.token === renewed.token).toBe(true);
+        });
+        await waitForHomeGovernance(() => {
+            expect(screen.findByTestId('bot-template-release')).not.toBeNull();
+            expect(sheet.find(button => button.type === buttonType && button.props.testID === 'document-share-submit').props.disabled).toBe(false);
+        });
         expect(home.boundary.readPlainBody(releaseId)).toBeNull();
         await screen.pressByTestIdAsync('document-share-submit');
         await vi.waitFor(() => expect(home!.boundary.readPlainBody(releaseId), JSON.stringify({
+            banner: screen.findByTestId('document-share-error')?.props.title,
             text: screen.getTextContent().slice(-700), requests: home!.requests.map(row => ({ method: row.method, path: row.path })),
         })).not.toBeNull());
         expect(home.boundary.readGrants(releaseId)).toMatchObject([{ principal: { kind: 'account', accountId: 'recipient' }, accessLevel: 'view' }]);
@@ -206,7 +231,8 @@ describe('reviewed template release from the editor', () => {
         await reopened.pressByTestIdAsync('bot-template-release');
         expect(reopened.getTextContent()).toContain(
             `${t('botTemplates.sharedSavedAsYouEdit', { version: '1.0.0' })} ${t('botTemplates.templateSectionDescription', { name: 'Garden' })}`);
-        const reopenedSearch = reopened.find(node => node.props.testID === 'document-share-search' && typeof node.props.onFocus === 'function');
+        const reopenedSearch = await vi.waitFor(() => reopened.find(node => node.props.testID === 'document-share-search'
+            && typeof node.props.onFocus === 'function'));
         await act(async () => { reopenedSearch.props.onFocus(); });
         const candidate = 'document-share-candidate-account:later-recipient';
         await vi.waitFor(() => expect(reopened.findByTestId(candidate)).not.toBeNull());
@@ -308,7 +334,7 @@ describe('the Role carried by a Bot template', () => {
             candidates: { skills: [], memoryRules: [] } };
         const seedRow = (id: string, title: string, header: Record<string, unknown>, body: unknown) =>
             home!.boundary.replaceStoredRow(createPlainArtifactHttpFixture({ id, title, isDecrypted: true,
-                header, body: JSON.stringify(body), access: 'owner', publicAudience: 'none',
+                header: { ...header, title }, body: JSON.stringify(body), access: 'owner', publicAudience: 'none',
                 headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, 'artifact-account'));
         seedRow(draftId, 'Garden', projectBotTemplateArtifactHeaderV1(draft), draft);
         seedRow(pickedId, picked.name, buildRoleArtifactHeaderV1(picked), picked);
@@ -445,5 +471,104 @@ it('offers Leave out for a Skill the Store withdrew and keeps the installed Skil
         ]));
         expect(home.boundary.readPlainBody(skillId)).toBe(initialSkill);
         expect(home.boundary.readPlainBody(releaseId)).toBeNull();
+    } finally { await screen.unmount(); }
+});
+
+it.each(['cancel', 'embed', 'portable'] as const)('copies a Bot through its existing destination sheet (%s)', async mode => {
+    const draftId = 'c3875135-317a-4bdd-910a-27aed742377a';
+    const documentId = '983a05f5-2d13-49a9-9bd0-64c9c6edcdbd';
+    const skillId = 'b7948a21-0226-4730-9fc9-caf6d0f51c07';
+    const serverUrl = 'https://bot-template-portable-copy.test';
+    let bot: ReturnType<typeof createPlainSessionByIdResponseFixture> | undefined;
+    const sessions = createSessionReadBatchFetchBoundary(async input =>
+        new URL(String(input)).pathname === '/v2/sessions/target-bot' && bot ? Response.json(bot) : null);
+    home = await createPlainArtifactHomeFixture(serverUrl, { currentAccount: true,
+        serverFeatures: createRootLayoutFeaturesResponse({ features: { bots: { enabled: true } } }),
+        handleRequest: (path, init) => sessions(serverUrl + path, init),
+    });
+    const serverId = home.home.id;
+    bot = createPlainSessionByIdResponseFixture(createSessionFixture({ id: 'target-bot',
+        metadata: { path: '/garden', host: 'author', bot: { kind: 'bot' } } }));
+    const previousSkill = '---\nname: original\ndescription: Private\n---\nOld notes.';
+    const currentSkill = '---\nname: replacement\ndescription: Current\n---\nRead the new guide.';
+    const draft: BotTemplateDraftV1 = { v: 1, state: 'draft', sourceSessionRef: { serverId, sessionId: 'original-bot' },
+        releaseArtifactId: 'f77c79f3-beb6-4e4b-8e89-5f3957a48589',
+        content: { v: 1, identity: { name: 'Garden', description: '' },
+            startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden',
+                    createdAt: 1, updatedAt: 1, ...(mode === 'portable' ? {} : { approvalProfileId: 'personal-approval' }) }),
+                role: RoleArtifactV1Schema.parse({ name: 'Garden', instructions: [...roleInstructionsFromTextV1('Grow herbs'),
+                    ...(mode === 'portable' ? [] : [{ kind: 'reference', id: 'guide', scope: 'user_prompt',
+                        ref: { kind: 'doc', artifactId: documentId }, enabled: true }])],
+                    runsAs: { kind: 'session' }, workspaceWrites: 'deny', secondOpinion: 'off', enabled: true }), skills: [] },
+            memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } },
+        candidates: mode === 'portable' ? { skills: [], memoryRules: [] } : {
+            skills: [{ key: 'original', title: 'Private garden Skill', bundleSchemaId: 'skills.skill_md_v1', selection: 'private',
+                entries: [{ path: 'SKILL.md', contentKind: 'utf8', contentBase64: encodeBase64(new TextEncoder().encode(previousSkill)) }] }],
+            memoryRules: [{ key: 'house', text: 'Private address', selected: false, personal: true }],
+        },
+    };
+    const seed = (id: string, header: ArtifactHeader, body: unknown) =>
+        home!.boundary.replaceStoredRow(createPlainArtifactHttpFixture({ id, title: String(header.title), isDecrypted: true,
+            header, body: JSON.stringify(body), access: 'owner', publicAudience: 'none',
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, 'artifact-account'));
+    seed(draftId, projectBotTemplateArtifactHeaderV1(draft), draft);
+    seed(documentId, { v: 1, kind: 'prompt_doc.v2', title: 'Seasonal instructions' },
+        { v: 1, markdown: 'Sow basil this week.', createdAtMs: 1, updatedAtMs: 1 });
+    await seedSkillsIntoBoundary(home.boundary, [{ id: skillId, text: currentSkill }]);
+    const before = home.boundary.list();
+    const { ModalProvider } = await import('@/modal');
+    const screen = await renderScreen(<ModalProvider><BotTemplateEditor artifactId={draftId} serverId={serverId} /></ModalProvider>);
+    const chooserId = 'bot-template-source';
+    try {
+        await vi.waitFor(() => expect(screen.findByTestId('bot-template-editor:more')).not.toBeNull());
+        await screen.pressByTestIdAsync('bot-template-editor:more');
+        await screen.pressByTestIdAsync('bot-template-editor:copy-to');
+        const chooser = vi.mocked(Modal.show).mock.calls.find(([modal]) => modal.props?.testID === chooserId)?.[0];
+        expect(chooser).toBeTruthy();
+        await act(async () => { await chooser!.props?.onSelectSession({ serverId, sessionId: 'target-bot' }); });
+        const destination = 'artifact-copy-destination';
+        await vi.waitFor(() => expect(screen.findByTestId(`${destination}:yours`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${destination}:yours`);
+        let copy: Promise<void> | undefined;
+        await act(async () => { copy = screen.pressByTestIdAsync(`${destination}.copy`); });
+        const reviewId = 'team-artifact-reference-review';
+        if (mode !== 'portable') {
+            await vi.waitFor(() => expect(screen.findByTestId(`${reviewId}.continue`)).not.toBeNull());
+            expect(home.boundary.list()).toEqual(before);
+            const text = screen.getTextContent();
+            for (const name of ['Seasonal instructions', 'Private garden Skill', 'Private address', t('workflows.editor.approvalProfile')]) {
+                expect(text).toContain(name);
+            }
+            if (mode === 'cancel') {
+                await screen.pressByTestIdAsync(`${reviewId}.cancel`);
+                await copy;
+                expect(home.boundary.list()).toEqual(before);
+                return;
+            }
+            for (const [name, id] of [['Seasonal instructions', documentId], ['Private garden Skill', skillId]]) {
+                const { ValueFieldSelect } = await import('@/components/ui/forms/ValueFieldSelect');
+                const field = screen.findAllByType(ValueFieldSelect).find(node => node.props.label.includes(name));
+                expect(field?.props.items).toEqual(expect.arrayContaining([expect.objectContaining({ id: `replace:${id}` })]));
+                await act(async () => { field!.props.onSelect(`replace:${id}`); });
+            }
+            await screen.pressByTestIdAsync(`${reviewId}.continue`);
+        }
+        await copy;
+        const savedId = await vi.waitFor(() => {
+            const row = home!.boundary.list().find(row => !before.some(original => original.id === row.id));
+            expect(row).toBeTruthy();
+            return row!.id;
+        });
+        expect(vi.mocked(Modal.show).mock.calls.filter(([modal]) => modal.chrome?.testID === reviewId))
+            .toHaveLength(mode === 'portable' ? 0 : 1);
+        const saved: BotTemplateDraftV1 = JSON.parse(home.boundary.readPlainBody(savedId)!);
+        expect(saved.sourceSessionRef.sessionId).toBe('target-bot');
+        expect(saved.content.startsAs.preset.approvalProfileId).toBeUndefined();
+        expect(saved.candidates).toEqual({ skills: [], memoryRules: [] });
+        expect(saved.content.startsAs.role.instructions.map(entry => entry.kind === 'inline' ? entry.text : entry.ref))
+            .toEqual(mode === 'portable' ? ['Grow herbs'] : ['Grow herbs', 'Sow basil this week.']);
+        expect(saved.content.startsAs.skills.map(skill => skill.entries[0]?.contentBase64)).toEqual(mode === 'portable' ? []
+            : [encodeBase64(new TextEncoder().encode(currentSkill))]);
+        expect(projectBotTemplateReleaseV1(saved, { version: '1.0.0', releasedAtMs: 2, changelog: '' }).content).toEqual(saved.content);
     } finally { await screen.unmount(); }
 });

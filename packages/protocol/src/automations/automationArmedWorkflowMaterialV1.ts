@@ -1,19 +1,21 @@
+import { openAccountScopedJsonFrameV2, sealAccountScopedJsonFrameV2 } from '../crypto/accountScopedCipher.js';
+import { KeptWorkflowWorkSettingsV1Schema, type KeptWorkflowWorkSettingsV1 } from '../workflows/armedWorkflowCopyV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
+import { AutomationTriggerIdSchema } from './automationTriggerIdentity.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
 import { QualifiedConnectedAccountConfigurationRevisionV4Schema } from '../connect/qualifiedConnectedAccountProjectionsV4.js';
 import { ConnectedServiceCredentialRevisionV1Schema } from '../connect/connectedServiceSchemas.js';
 import { computeAccountPqBindingDigestV1 } from '../auth/accountRecoveryRotation.js';
+import { sealBrokerRentalOperandV1 } from '../broker/brokerRentalStartV1.js';
+import type { BrokerRentalStartV1 } from '../broker/brokerRentalStartV1.js';
 import type { ActionId } from '../actions/actionIds.js';
-import { SessionApprovalProfilePolicyV1Schema, type SessionApprovalProfilePolicyV1 } from '../actions/approvalProfileActionRowV1.js';
-import { ActionsSettingsV1Schema } from '../actions/actionSettings.js';
+import type { SessionApprovalProfilePolicyV1 } from '../actions/approvalProfileActionRowV1.js';
 import type { AccountSettings } from '../account/settings/accountSettings.js';
 import { HostedWorkerSecretPinV1Schema } from '../account/settings/savedSecretResourceContentV1.js';
-import { SessionAgentSpawnPolicyV1StrictSchema, WorkDepthLimitV1Schema } from '../account/settings/sessionAgentSpawnPolicyV1.js';
-import { SessionAgentStartAllowListsV1StrictSchema } from '../account/settings/sessionAgentStartAllowListsV1.js';
-import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
-import { deriveArmedActionKeyV1, deriveArmedWorkflowRunKeySeedV1, deriveArmedWorkflowRunKeyV1 } from '../crypto/keyDerivation.js';
+import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
+import { deriveArmedActionKeyV1, deriveArmedWorkflowRunKeySeedV1, deriveArmedWorkflowRunKeyV1, deriveKey } from '../crypto/keyDerivation.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import type { AccountPqCurrentBindingProof } from '../crypto/accountPqCurrentBinding.js';
@@ -27,11 +29,10 @@ import { AutomationArmingResourceV1Schema, RestrictedArmingDelegationV1Schema,
   type RestrictedArmingDelegationV1, type RestrictedArmingDelegationScopeV1,
   type TeamControllerArmingKeyProof, type TeamControllerArmingScopeV1 } from '../deployments/machineSecretGrantV1.js';
 import { parseAccountApiTokenBearerV1, parseAccountApiTokenCredentialV1 } from '../auth/accountApiTokenCredentialV1.js';
-import { MachineSessionSecretGrantContentV1Schema } from '../deployments/machineSessionSecretGrantV1.js';
+import { MachineSessionSecretGrantContentV1Schema } from '../deployments/machineSessionSecretGrantContentV1.js';
 import { projectNativeJsonValueForTransport, StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.js';
 import { MachineInstallationBindingV1Schema, readMachineInstallationDelegationContextV1, verifyMachineInstallationBindingV1,
   type MachineInstallationBindingPayloadV1 } from '../machines/identity/machineInstallationBindingV1.js';
-import { MachineInstallationPublicIdentityV1Schema, MachineInstallationXWingPublicKeySchema } from '../machines/identity/installationKeySchemas.js';
 import { ManagedMachinePresetContentV1Schema } from '../machines/managed/managedMachinePresetContentSchemaV1.js';
 import { ManagedMachinePresetRevisionV1Schema, ManagedMachinePrivateCreationSetupV1Schema, type ManagedMachinePresetV1 } from '../machines/managed/managedMachinePresetV1.js';
 import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/strictBase64Url.js';
@@ -42,56 +43,34 @@ import { projectVerifiedOtherResourceRecipientV1, requireOwnAccountSealRecipient
   type VerifiedOtherResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import { ArmedWorkflowCopyV1Schema, listWorkflowActionIdsV1, type ArmedWorkflowVersionsV1 } from '../workflows/armedWorkflowCopyV1.js';
 import { RequesterRolesV1Schema, type RequesterRolesV1 } from '../prompts/roles/requesterRolesV1.js';
-import { WorkflowRunOwnerWriteRecipientV1Schema, WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopesV1Schema } from '../workflows/workflowRunKeyV1.js';
+import { WorkflowRunOwnerWriteRecipientV1Schema, WorkflowRunRecipientKeyEnvelopesV1Schema } from '../workflows/workflowRunKeyV1.js';
 import type { HandedOverRunSignInsV1 } from './automationRunSignInsV1.js';
-import { RestrictedStartLaunchProfileV1Schema, type RestrictedStartLaunchProfileV1 } from '../sessions/creation/restrictedSessionStartValuesV1.js';
+import type { RestrictedStartLaunchProfileV1 } from '../sessions/creation/restrictedSessionStartValuesV1.js';
 import { SESSION_PROJECT_FILES_OPEN_CHILDREN_V1, readSessionProjectFilesCopySourceOperandV1,
   type SessionProjectFilesCopySourceOperandV1 } from '../sessions/creation/sessionProjectFilesOpenV1.js';
 import { WorkflowRunSignInsV1Schema, type WorkflowRunSignInsV1 } from '../workflows/workflowRunSignInsV1.js';
 import { commitArmedActionOperandV1, commitArmedActionsV1, isArmedActionOperandCommittedV1 } from './armedActionCommitmentV1.js';
 import { AutomationAccountCurrentnessWitnessV1Schema, sameAutomationAccountContentIdentityV1 } from './automationAccountCurrentnessV1.js';
-import { AutomationArmingGrantV1Schema, automationArmingGrantXWingContextV1, automationRunGrantXWingContextV1,
-  type AccountArmedWorkflowGrantV1, type AutomationArmingGrantV1, type HostedRestrictedRunDeliveryV2, type MachineAutomationRunSecretGrantV1 } from './automationApiV3.js';
-import { openAutomationRunTriggerEvidenceForInstallationV1,
+import { AutomationArmingGrantV1Schema, AutomationKeptStartGrantRequestV1Schema, automationArmingGrantXWingContextV1, automationRunGrantXWingContextV1,
+  type AutomationScheduledBrokerRentalArmV1, type AccountArmedWorkflowGrantV1, type AutomationArmingGrantV1, type AutomationKeptStartGrantRequestV1, type AutomationKeptStartMaterialV1, type HostedRestrictedRunDeliveryV2, type MachineAutomationRunSecretGrantV1 } from './automationApiV3.js';
+import { openAutomationRunTriggerEvidenceForInstallationV1, sealAutomationKeptConversationRecipientV1,
   type AutomationTriggerInstallationOccurrenceV1 } from './automationEventTriggerEvidence.js';
 import { AutomationStoredWorkflowDefinitionV2ReadSchema } from './automationWorkflowRecipeSchemaV2.js';
+import {
+  AutomationKeptStartEncryptedPartAV1Schema, AutomationKeptStartPlainPartAV1Schema, AutomationKeptStartPartBV1Schema,
+  armedWorkflowDataKeySchema as dataKeySchema, armedWorkflowRunKeyCensusSchema as runKeyCensusProjectionSchema,
+  armedWorkflowScopeSchema as armMaterialScopeSchema, KeptWorkflowSessionV1Schema, keptWorkflowMaterialFields,
+  matchesArmedWorkflowRunKeyCensus, WorkflowMaterializationLaunchFactsSchema,
+  type ArmedWorkflowProjectFilesCopySourceRecipientV1, type WorkflowMaterializationLaunchFacts,
+} from './automationArmedWorkflowMaterialSchemaV1.js';
+
+export { ArmedWorkflowProjectFilesCopySourceRecipientV1Schema, WorkflowMaterializationLaunchFactsSchema,
+  type ArmedWorkflowProjectFilesCopySourceRecipientV1, type WorkflowMaterializationLaunchFacts } from './automationArmedWorkflowMaterialSchemaV1.js';
 
 type LaunchSettings = Pick<AccountSettings,
   'sessionAgentSpawnPolicyV1' | 'workDepthLimit' | 'sessionAgentStartAllowListsV1'
 > & Partial<Pick<AccountSettings, 'memoryUseInNewBots'>>;
 type ArmedStartSettings = LaunchSettings & Pick<AccountSettings, 'actionsSettingsV1'>;
-
-function requireCompleteSettingsObject<T extends z.ZodMiniObject>(schema: T) {
-  // A sealed launch projection carries every fact. Stored Account settings can still use their defaults.
-  return z.pipe(z.record(z.string(), z.unknown()).check(z.refine(value =>
-    Object.keys(schema.shape).every(key => Object.hasOwn(value, key)))), schema);
-}
-
-const dataKeySchema = z.string().check(z.refine(value => readCanonicalPaddedBase64DecodedLength(value) === 32));
-
-/** The Account content-root-bound recipient the source uses only to seal an approved copy. */
-export const ArmedWorkflowProjectFilesCopySourceRecipientV1Schema = lazyZodSchema(() => z.strictObject({
-  ...MachineInstallationPublicIdentityV1Schema.shape,
-  installationXWingPublicKey: MachineInstallationXWingPublicKeySchema,
-}));
-export type ArmedWorkflowProjectFilesCopySourceRecipientV1 = z.infer<typeof ArmedWorkflowProjectFilesCopySourceRecipientV1Schema>;
-
-export const WorkflowMaterializationLaunchFactsSchema = lazyZodSchema(() => z.strictObject({
-  policy: requireCompleteSettingsObject(SessionAgentSpawnPolicyV1StrictSchema),
-  workDepthLimit: WorkDepthLimitV1Schema,
-  allowLists: requireCompleteSettingsObject(SessionAgentStartAllowListsV1StrictSchema),
-  memoryUseInNewBots: z.optional(z.boolean()),
-  /**
-   * All of the person's Off and Ask choices, because an Agent or code in the Workflow can use any Action, and one without a
-   * row here counts as never changed. Without them the computer runs none of its Action steps.
-   */
-  actionChoices: z.optional(ActionsSettingsV1Schema),
-  /** Proves to the Home, for one Action at a time, that this start holds it. It never leaves the sealed start. */
-  actionKeySeed: z.optional(dataKeySchema),
-  /** The verified source installation key. Kept only in sealed material so the Home never learns the selected folder. */
-  projectFilesCopySourceRecipient: z.optional(ArmedWorkflowProjectFilesCopySourceRecipientV1Schema),
-}));
-export type WorkflowMaterializationLaunchFacts = z.infer<typeof WorkflowMaterializationLaunchFactsSchema>;
 
 export function projectWorkflowMaterializationLaunchFacts(settings: LaunchSettings): WorkflowMaterializationLaunchFacts {
   return { policy: settings.sessionAgentSpawnPolicyV1, workDepthLimit: settings.workDepthLimit,
@@ -109,14 +88,6 @@ export function listArmedWorkflowActionIdsV1({ definition, workflowCopy }: Pick<
 export function projectArmedWorkflowLaunchFactsV1(settings: ArmedStartSettings): WorkflowMaterializationLaunchFacts {
   return { ...projectWorkflowMaterializationLaunchFacts(settings), actionChoices: settings.actionsSettingsV1 };
 }
-
-const armMaterialScopeSchema = lazyZodSchema(() => z.pick(RestrictedArmingDelegationV1Schema, {
-  homeId: true, accountId: true, automationId: true, templateVersion: true, armingGrantId: true, presetId: true,
-}));
-
-const runKeyCensusProjectionSchema = lazyZodSchema(() => z.pick(WorkflowRunRecipientCensusResponseV1Schema, {
-  ownerAccountId: true, ownerAccountCurrentness: true, ownerWriteRecipient: true,
-}));
 
 export const HostedWakeCredentialV1Schema = lazyZodSchema(() => z.strictObject({
   ref: asProtocolZod(QualifiedConnectedAccountRefSchema),
@@ -150,11 +121,9 @@ export const ArmedWorkflowRunMaterialV1Schema = lazyZodSchema(() => z.strictObje
    * Which account a step signs in with when it names none, the account of each Pool and the Provider connections the
    * steps name. Accounts and keys by name only: they are read when the Run is due.
    */
-  signIns: z.optional(z.omit(WorkflowRunSignInsV1Schema, { accounts: true, providerKeys: true })),
+  signIns: z.optional(z.omit(WorkflowRunSignInsV1Schema, { accounts: true, providerKeys: true, startContent: true })),
 }).check(z.refine(({ scope, runKeyCensus, scopedPreset, hostedWakeCredential }) => {
-  const { ownerAccountId, ownerAccountCurrentness, ownerWriteRecipient } = runKeyCensus;
-  return ownerAccountId === scope.accountId && ownerAccountCurrentness.mode === 'e2ee'
-    && ownerWriteRecipient?.kind === 'other'
+  return matchesArmedWorkflowRunKeyCensus(scope.accountId, runKeyCensus)
     && (!scopedPreset || (scopedPreset.homeId === scope.homeId && scopedPreset.id === scope.presetId
       && scopedPreset.archivedAt === undefined))
     && (!hostedWakeCredential || (!!scopedPreset?.content.hostedProviderSecretRef
@@ -164,8 +133,6 @@ export const ArmedWorkflowRunMaterialV1Schema = lazyZodSchema(() => z.strictObje
 export type ArmedWorkflowRunMaterialV1 = z.infer<typeof ArmedWorkflowRunMaterialV1Schema>;
 export type ArmedWorkflowRunMaterialScopeV1 = ArmedWorkflowRunMaterialV1['scope'];
 
-/** One of the person's own Sessions a kept start writes into, and which key it has. That computer keeps the Session; the key itself doesn't travel. */
-const KeptWorkflowSessionV1Schema = lazyZodSchema(() => z.strictObject({ id: z.string().check(z.minLength(1)), keyDigest: z.string().check(z.regex(/^[a-f0-9]{64}$/)) }));
 export type KeptWorkflowSessionV1 = z.infer<typeof KeptWorkflowSessionV1Schema>;
 
 /**
@@ -173,22 +140,13 @@ export type KeptWorkflowSessionV1 = z.infer<typeof KeptWorkflowSessionV1Schema>;
  * can't open the person's Library, so the Workflow goes along, and so do the AI accounts its steps sign in with.
  * Its steps use only the Session Presets the person's device resolved at Save.
  */
-export const RetainedArmedWorkflowV1Schema = lazyZodSchema(() => {
-  const { scopedPreset: _scopedPreset, hostedWakeCredential: _hostedWakeCredential, ...kept } = ArmedWorkflowRunMaterialV1Schema.shape;
-  return z.strictObject({ ...kept,
-    scope: z.omit(armMaterialScopeSchema, { presetId: true }),
-    workflowCopy: ArmedWorkflowCopyV1Schema,
-    /** The accounts themselves, as the person's device read them when it saved this: nobody can hand them over when a start is due. */
-    signIns: z.optional(WorkflowRunSignInsV1Schema),
-    launchProfiles: z.optional(z.array(RestrictedStartLaunchProfileV1Schema)),
-    approvalProfiles: z.optional(z.array(SessionApprovalProfilePolicyV1Schema)),
-    /** The Session the schedule belongs to. */
-    session: z.optional(KeptWorkflowSessionV1Schema),
-    /** Other Sessions its steps name. */
-    namedSessions: z.optional(z.array(KeptWorkflowSessionV1Schema)),
-  }).check(z.refine(({ scope, runKeyCensus: { ownerAccountId, ownerAccountCurrentness, ownerWriteRecipient } }) =>
-    ownerAccountId === scope.accountId && ownerAccountCurrentness.mode === 'e2ee' && ownerWriteRecipient?.kind === 'other'));
-});
+export const RetainedArmedWorkflowV1Schema = lazyZodSchema(() => z.strictObject({
+  ...keptWorkflowMaterialFields(),
+  runKeyCensus: runKeyCensusProjectionSchema,
+  runKeySeed: dataKeySchema,
+  signIns: z.optional(WorkflowRunSignInsV1Schema),
+  session: z.optional(KeptWorkflowSessionV1Schema),
+}).check(z.refine(({ scope, runKeyCensus }) => matchesArmedWorkflowRunKeyCensus(scope.accountId, runKeyCensus))));
 export type RetainedArmedWorkflowV1 = z.infer<typeof RetainedArmedWorkflowV1Schema>;
 
 /** Whose schedule the copy belongs to, and the one computer that may open it. */
@@ -201,8 +159,30 @@ function retainedArmedWorkflowContext(holder: RetainedArmedWorkflowHolderV1): Ui
     holder.automationId, holder.triggerId, holder.machineId, holder.installationId])}`);
 }
 
-function belongsToRetainedHolder({ scope }: RetainedArmedWorkflowV1, holder: RetainedArmedWorkflowHolderV1): boolean {
+export type AutomationKeptStartHolderV1 = Omit<RetainedArmedWorkflowHolderV1, 'triggerId'>;
+
+function belongsToRetainedHolder({ scope }: Pick<RetainedArmedWorkflowV1, 'scope'>, holder: AutomationKeptStartHolderV1): boolean {
   return scope.homeId === holder.homeId && scope.accountId === holder.accountId && scope.automationId === holder.automationId;
+}
+
+async function sealRetainedWorkflowPart(material: unknown, context: Uint8Array, recipientXWingPublicKey: Uint8Array,
+  randomBytes: (length: number) => Uint8Array): Promise<string> {
+  const plaintext = new TextEncoder().encode(JSON.stringify(material));
+  try {
+    return await sealMachineSecretGrantBoxV1({ plaintext, recipientXWingPublicKey, context, randomBytes });
+  } finally {
+    plaintext.fill(0);
+  }
+}
+
+async function openRetainedWorkflowPart(sealedContent: string, context: Uint8Array, recipientXWingSeed: Uint8Array): Promise<unknown> {
+  const plaintext = await openMachineSecretGrantBoxV1({ sealedContent, recipientXWingSeed, context });
+  if (!plaintext) return null;
+  try {
+    return readJsonPlaintext(plaintext);
+  } finally {
+    plaintext.fill(0);
+  }
 }
 
 export async function sealRetainedArmedWorkflowV1(input: Readonly<{
@@ -213,19 +193,15 @@ export async function sealRetainedArmedWorkflowV1(input: Readonly<{
 }>): Promise<string> {
   const material = RetainedArmedWorkflowV1Schema.parse(input.material);
   if (!belongsToRetainedHolder(material, input.holder)) throw new Error('retained_armed_workflow_scope_mismatch');
-  const plaintext = new TextEncoder().encode(JSON.stringify(material));
-  try {
-    return await sealMachineSecretGrantBoxV1({ plaintext, recipientXWingPublicKey: input.installationXWingPublicKey,
-      context: retainedArmedWorkflowContext(input.holder), randomBytes: input.randomBytes });
-  } finally {
-    plaintext.fill(0);
-  }
+  return sealRetainedWorkflowPart(material, retainedArmedWorkflowContext(input.holder), input.installationXWingPublicKey, input.randomBytes);
 }
 
 /** What a schedule starts, as the person's device read it for the computer that will start it. */
 export type KeptWorkflowStartV1 = Readonly<{
   automationId: string; triggerId: string; templateVersion: number;
   content: z.infer<typeof RetainedArmedWorkflowV1Schema>['definition'];
+  sharedProjectId?: string;
+  savedWorkSettings?: KeptWorkflowWorkSettingsV1;
   workflowCopy: z.input<typeof RetainedArmedWorkflowV1Schema>['workflowCopy'];
   roles?: RequesterRolesV1;
   /** The accounts its steps sign in with and the own Agents they use, as they are now. */
@@ -240,7 +216,7 @@ export type KeptWorkflowStartV1 = Readonly<{
 
 /** Reads, as the person, the accounts and own Agents a start's steps use, and which version of each that is. */
 export type ReadKeptWorkflowSignInsV1 = (start: Readonly<{ definition: KeptWorkflowStartV1['content'] } & Pick<KeptWorkflowStartV1, 'workflowCopy' | 'roles'>>,
-  renewal: boolean) => Promise<Readonly<{ signIns?: WorkflowRunSignInsV1; accounts: NonNullable<ArmedWorkflowVersionsV1['accounts']>;
+  renewal: boolean, keepStartContent: boolean) => Promise<Readonly<{ signIns?: WorkflowRunSignInsV1; accounts: NonNullable<ArmedWorkflowVersionsV1['accounts']>;
     ownAgents?: ArmedWorkflowVersionsV1['ownAgents']; launchPresets?: ArmedWorkflowVersionsV1['launchPresets'];
     launchProfiles?: KeptWorkflowStartV1['launchProfiles']; approvalProfiles?: KeptWorkflowStartV1['approvalProfiles'];
     approvalProfileVersions?: ArmedWorkflowVersionsV1['approvalProfiles'] }>>;
@@ -278,15 +254,184 @@ export async function openRetainedArmedWorkflowV1(input: Readonly<{
   holder: RetainedArmedWorkflowHolderV1;
   installationXWingSeed: Uint8Array;
 }>): Promise<RetainedArmedWorkflowV1 | null> {
-  const plaintext = await openMachineSecretGrantBoxV1({ sealedContent: input.sealedStart,
-    recipientXWingSeed: input.installationXWingSeed, context: retainedArmedWorkflowContext(input.holder) });
-  if (!plaintext) return null;
-  try {
-    const material = RetainedArmedWorkflowV1Schema.safeParse(readJsonPlaintext(plaintext));
-    return material.success && belongsToRetainedHolder(material.data, input.holder) ? material.data : null;
-  } finally {
-    plaintext.fill(0);
+  const value = await openRetainedWorkflowPart(input.sealedStart, retainedArmedWorkflowContext(input.holder), input.installationXWingSeed);
+  const material = RetainedArmedWorkflowV1Schema.safeParse(value);
+  return material.success && belongsToRetainedHolder(material.data, input.holder) ? material.data : null;
+}
+
+/** An automatic renewal updates sign-ins while retaining the last explicit save's selected content. */
+export function retainSavedWorkflowStartContentV1(signIns: NonNullable<RetainedArmedWorkflowV1['signIns']>,
+  saved: RetainedArmedWorkflowV1['signIns']): NonNullable<RetainedArmedWorkflowV1['signIns']> {
+  const { startContent: _keep, startContentOmissions, ...renewed } = signIns;
+  const content = saved?.startContent?.kind === 'workflow' ? saved.startContent : undefined;
+  const omissions = content ? saved?.startContentOmissions : saved?.startContentOmissions ?? startContentOmissions;
+  return { ...renewed, ...(content ? { startContent: content } : {}),
+    ...(omissions ? { startContentOmissions: omissions } : {}) };
+}
+
+export type AutomationKeptStartPlainMaterialV1 = Omit<z.infer<typeof AutomationKeptStartPlainPartAV1Schema>, 'signIns'> &
+  Readonly<{ signIns?: WorkflowRunSignInsV1 }>;
+
+export type PrepareAutomationKeptStartV1Input = Readonly<{
+  start: Omit<KeptWorkflowStartV1, 'triggerId' | 'session'>;
+  settings: ArmedStartSettings;
+  armingGrantId: string;
+  keepStartContent: boolean;
+  machineRole?: import('../machines/machineAccessV1.js').MachineAccessRoleV1;
+}> & (
+  | Readonly<{ mode: 'plain'; computer: Omit<AutomationKeptStartHolderV1, 'automationId'> }>
+  | Readonly<{
+      mode: 'e2ee';
+      computer: Omit<AutomationKeptStartHolderV1, 'automationId'> & Readonly<{ installationXWingPublicKey: string }>;
+      contentRoot: Uint8Array;
+      runKeyCensus: ProjectArmedWorkflowRunMaterialV1Input['runKeyCensus'];
+      randomBytes: (length: number) => Uint8Array;
+    }>
+);
+
+function automationKeptStartPartContext(holder: AutomationKeptStartHolderV1, part: 'a' | 'b'): Uint8Array {
+  return new TextEncoder().encode(`happier:automation-kept-start-part-${part}:v1\0${JSON.stringify([
+    holder.homeId, holder.accountId, holder.automationId, holder.machineId, holder.installationId,
+  ])}`);
+}
+
+const KEPT_WORK_SETTINGS_KIND = 'automation_template_payload';
+
+function deriveKeptWorkSettingsKey(seed: Uint8Array, scope: AutomationKeptStartPlainMaterialV1['scope'], sharedProjectId?: string) {
+  return deriveKey(seed, 'Happier Automation Kept Work Settings v1', [
+    scope.armingGrantId, String(scope.templateVersion), sharedProjectId ?? '',
+  ]);
+}
+
+async function prepareAutomationKeptStartMaterialV1(input: PrepareAutomationKeptStartV1Input): Promise<AutomationKeptStartGrantRequestV1['keptMaterial']> {
+  const { start, computer, settings, armingGrantId } = input;
+  const { automationId, templateVersion, content: definition, workflowCopy, roles, launchProfiles, approvalProfiles, namedSessions } = start;
+  const { homeId, accountId } = computer;
+  const { startContent, startContentOmissions, ...signIns } = start.signIns ?? { accounts: [], defaultsByAgentTargetKey: {} };
+  const partA = AutomationKeptStartPlainPartAV1Schema.parse({
+    v: 1,
+    scope: { homeId, accountId, automationId, templateVersion, armingGrantId },
+    definition, workflowCopy,
+    launchFacts: projectArmedWorkflowLaunchFactsV1(settings),
+    ...(start.signIns ? { signIns } : {}),
+    ...(roles ? { roles } : {}),
+    ...(launchProfiles ? { launchProfiles: [...launchProfiles] } : {}),
+    ...(approvalProfiles ? { approvalProfiles: [...approvalProfiles] } : {}),
+    ...(namedSessions ? { namedSessions: [...namedSessions] } : {}),
+  });
+  const partB = input.keepStartContent ? 'keep_saved' :
+    (startContent || startContentOmissions ? AutomationKeptStartPartBV1Schema.parse({
+      ...(startContent ? { startContent } : {}), ...(startContentOmissions ? { startContentOmissions } : {}),
+    }) : null);
+  const workSettings = start.savedWorkSettings ?? (start.sharedProjectId ? {} : undefined);
+  if (input.mode === 'plain') return { mode: 'plain', partA, partB,
+    ...(workSettings ? { workSettings: { choices: workSettings,
+      ...(start.sharedProjectId ? { sharedProjectId: start.sharedProjectId } : {}) } } : {}) };
+
+  const holder = { ...computer, automationId };
+  const seed = deriveArmedWorkflowRunKeySeedV1(input.contentRoot, holder);
+  const runKeySeed = encodeBase64(seed);
+  const settingsKey = workSettings ? deriveKeptWorkSettingsKey(seed, partA.scope, start.sharedProjectId) : undefined;
+  seed.fill(0);
+  let workSettingsBox: string | undefined;
+  if (workSettings && settingsKey) {
+    try {
+      workSettingsBox = sealAccountScopedJsonFrameV2({ kind: KEPT_WORK_SETTINGS_KIND, key: settingsKey,
+        serialized: JSON.stringify(KeptWorkflowWorkSettingsV1Schema.parse(workSettings)), randomBytes: input.randomBytes });
+    } finally { settingsKey.fill(0); }
   }
+  const { ownerAccountId, ownerAccountCurrentness, ownerWriteRecipient } = input.runKeyCensus;
+  const encryptedPartA = AutomationKeptStartEncryptedPartAV1Schema.parse({
+    ...partA, runKeySeed, runKeyCensus: { ownerAccountId, ownerAccountCurrentness, ownerWriteRecipient },
+  });
+  const key = decodeBase64(input.computer.installationXWingPublicKey, 'base64url');
+  return {
+    mode: 'e2ee',
+    ...(workSettingsBox ? { workSettings: workSettingsBox } : {}),
+    partA: await sealRetainedWorkflowPart(encryptedPartA, automationKeptStartPartContext(holder, 'a'), key, input.randomBytes),
+    partB: partB === 'keep_saved' || partB === null ? partB :
+      await sealRetainedWorkflowPart(partB, automationKeptStartPartContext(holder, 'b'), key, input.randomBytes),
+  };
+}
+
+export async function prepareAutomationKeptStartGrantV1(input: PrepareAutomationKeptStartV1Input): Promise<AutomationKeptStartGrantRequestV1> {
+  const { start, computer, armingGrantId } = input;
+  const root = start.workflowCopy.target?.definition ?? start.content.inlineDefinition;
+  const { listRestrictedWorkflowStepActionIdsV1, readRestrictedWorkflowActionRefusalV1 } = await import('../workflows/workflowRunLaunchProfilesV1.js');
+  const choices = root ? { root, inputs: start.content.inputs, read: (ref: string) => start.workflowCopy.children[ref]?.definition } : undefined;
+  const refusal = choices && readRestrictedWorkflowActionRefusalV1({ choices, machineId: computer.machineId, machineRole: input.machineRole });
+  if (refusal) {
+    const { createActionExecuteFailureError } = await import('../actions/actionExecutionResult.js');
+    throw createActionExecuteFailureError(refusal);
+  }
+  const stepActionIds = choices ? listRestrictedWorkflowStepActionIdsV1(choices) : [];
+  return AutomationKeptStartGrantRequestV1Schema.parse({
+    v: 1, issuerMode: 'kept_start', homeId: computer.homeId, automationId: start.automationId, templateVersion: start.templateVersion,
+    armingGrantId, resources: [], machineId: computer.machineId, installationId: computer.installationId, stepActionIds,
+    keptMaterial: await prepareAutomationKeptStartMaterialV1(input),
+    ...(start.sharedProjectId ? { sharedProjectId: start.sharedProjectId } : {}),
+    ...(input.mode === 'e2ee' ? {
+      conversationRecipient: sealAutomationKeptConversationRecipientV1({
+        placement: {
+          homeId: input.computer.homeId, accountId: input.computer.accountId, automationId: start.automationId, armingGrantId,
+          machineId: input.computer.machineId, installationId: input.computer.installationId,
+          installationXWingPublicKey: input.computer.installationXWingPublicKey,
+        },
+        contentRoot: input.contentRoot, randomBytes: input.randomBytes,
+      }),
+    } : {}),
+  });
+}
+
+function joinKeptWorkflowParts<T extends z.infer<typeof AutomationKeptStartPlainPartAV1Schema>>(
+  partA: T, partB: z.infer<typeof AutomationKeptStartPartBV1Schema> | null,
+): Omit<T, 'signIns'> & Readonly<{ signIns?: WorkflowRunSignInsV1 }> {
+  const { signIns, ...material } = partA;
+  const renewed = signIns ?? (partB ? { defaultsByAgentTargetKey: {}, accounts: [] } : undefined);
+  return {
+    ...material,
+    ...(renewed ? { signIns: retainSavedWorkflowStartContentV1(renewed, partB ? { ...renewed, ...partB } : undefined) } : {}),
+  };
+}
+
+export async function openAutomationKeptStartMaterialV1(input: Readonly<{
+  keptMaterial: AutomationKeptStartMaterialV1;
+  holder: AutomationKeptStartHolderV1;
+  installationXWingSeed?: Uint8Array;
+  sharedProjectId?: string;
+}>): Promise<(({ mode: 'plain'; material: AutomationKeptStartPlainMaterialV1 } | { mode: 'e2ee'; material: RetainedArmedWorkflowV1 })
+  & Readonly<{ savedWorkSettings?: KeptWorkflowWorkSettingsV1 }>) | null> {
+  const { keptMaterial, holder, installationXWingSeed } = input;
+  if (keptMaterial.mode === 'plain') {
+    if (!belongsToRetainedHolder(keptMaterial.partA, holder)
+      || keptMaterial.workSettings?.sharedProjectId !== input.sharedProjectId) return null;
+    return { mode: 'plain', material: joinKeptWorkflowParts(keptMaterial.partA, keptMaterial.partB),
+      savedWorkSettings: keptMaterial.workSettings?.choices };
+  }
+  if (!installationXWingSeed) return null;
+
+  const partA = AutomationKeptStartEncryptedPartAV1Schema.safeParse(
+    await openRetainedWorkflowPart(keptMaterial.partA, automationKeptStartPartContext(holder, 'a'), installationXWingSeed));
+  if (!partA.success || !belongsToRetainedHolder(partA.data, holder)) return null;
+  const { workSettings } = keptMaterial;
+  if (input.sharedProjectId && !workSettings) return null;
+  let savedWorkSettings: KeptWorkflowWorkSettingsV1 | undefined;
+  if (workSettings) {
+    const seed = decodeBase64(partA.data.runKeySeed);
+    const key = deriveKeptWorkSettingsKey(seed, partA.data.scope, input.sharedProjectId);
+    seed.fill(0);
+    try {
+      const opened = openAccountScopedJsonFrameV2(KEPT_WORK_SETTINGS_KIND, workSettings, () => key);
+      const parsed = KeptWorkflowWorkSettingsV1Schema.safeParse(opened?.value);
+      if (!parsed.success) return null;
+      savedWorkSettings = parsed.data;
+    } finally { key.fill(0); }
+  }
+  if (keptMaterial.partB === null) return { mode: 'e2ee', material: joinKeptWorkflowParts(partA.data, null), savedWorkSettings };
+
+  const partB = AutomationKeptStartPartBV1Schema.safeParse(
+    await openRetainedWorkflowPart(keptMaterial.partB, automationKeptStartPartContext(holder, 'b'), installationXWingSeed));
+  return partB.success ? { mode: 'e2ee', material: joinKeptWorkflowParts(partA.data, partB.data), savedWorkSettings } : null;
 }
 
 export type ProjectArmedWorkflowRunMaterialV1Input = Readonly<{
@@ -443,6 +588,11 @@ export type PrepareAutomationArmingGrantV1Input =
     kind: 'hosted-workflow';
     privateBroker?: Readonly<Pick<PrivateProvisionBrokerArmV1, 'triggerId' | 'trigger' | 'home' | 'withdrawalPublicKey'>
       & { broker: PrivateProvisionBrokerPublicKeyV1 }>;
+    brokerRental?: Readonly<{
+      wrappingKey: Parameters<typeof sealBrokerRentalOperandV1>[0]['wrappingKey'];
+      enroll: (input: Readonly<{ scope: ArmedWorkflowRunMaterialV1['scope']; funding: BrokerRentalStartV1['funding'];
+        renterSigningPublicKey: string; renterEncryptionPublicKey: string; sealedOperand: BrokerRentalStartV1['sealedOperand'] }>) => Promise<AutomationScheduledBrokerRentalArmV1 | null>;
+    }>;
     signBrokerArm: (message: Uint8Array, accountSigningPublicKey: string) => Promise<string | null>;
     now: () => number;
   }>)
@@ -591,6 +741,16 @@ export async function prepareAutomationArmingGrantV1(input: PrepareAutomationArm
       const armingDelegation = await signArmDelegation(input, { ...commonScope, delegate: { kind: 'home', keyId: armingGrantId,
         mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url') } });
       if (!armingDelegation) return null;
+      if (input.brokerRental) {
+        if (broker || presetContent?.funding?.kind !== 'home' || presetContent.hostedProviderSecretRef || material.hostedWakeCredential) return null;
+        const { wrappingKey, enroll } = input.brokerRental;
+        const sealedOperand = await sealBrokerRentalOperandV1({ wrappingKey, operandId: armingGrantId,
+          value: { material, armingDelegation, delegateSigningSeed: encodeBase64(seed, 'base64url') }, randomBytes: input.randomBytes });
+        if (!sealedOperand) return null;
+        const brokerRental = await enroll({ scope: material.scope, funding: presetContent.funding,
+          renterSigningPublicKey: requesterBinding.binding.mlDsa65Pk, renterEncryptionPublicKey: requesterBinding.binding.xWingDraft11Pk, sealedOperand });
+        return brokerRental ? readPreparedArm({ ...fields, issuerMode: 'private_provision_broker', brokerRental }) : null;
+      }
       if (!broker) {
         return readPreparedArm({ ...fields, issuerMode: 'hosted_escrow', armingDelegation,
           delegateSigningSeed: encodeBase64(seed, 'base64url'), hostedMaterial: projectNativeJsonValueForTransport(material) });
@@ -742,6 +902,7 @@ const selectedResourceSchema = lazyZodSchema(() => z.strictObject({
 const scopedClaimPlaintextSchema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   stepApprovalAccountMlDsa65Pk: z.optional(z.string()),
+  observationReservation: z.optional(z.strictObject({ triggerId: AutomationTriggerIdSchema, key: dataKeySchema })),
   accountId: z.string().check(z.minLength(1)),
   automationId: z.string().check(z.minLength(1)),
   templateVersion: z.number().check(z.int(), z.positive()),
@@ -791,6 +952,16 @@ export function readRestrictedWorkflowRunClaimPlaintext(
 }
 
 type ArmedRunTrigger = Awaited<ReturnType<typeof openAutomationRunTriggerEvidenceForInstallationV1>>;
+
+/** Derive a trigger's observation key from the seed of an opened arm. */
+export function deriveKeptWorkflowObservationKeyV1(
+  runKeySeed: string,
+  { homeId, accountId, automationId, triggerId }: Pick<RetainedArmedWorkflowHolderV1, 'homeId' | 'accountId' | 'automationId' | 'triggerId'>,
+): Uint8Array {
+  const seed = decodeBase64(runKeySeed);
+  try { return deriveKey(seed, 'Happier Automation Kept Workflow Observation v1', [homeId, accountId, automationId, triggerId]); }
+  finally { seed.fill(0); }
+}
 
 /**
  * The one form an armed Workflow starts a Run with, whoever starts it. It makes the Run's key, seals it for the

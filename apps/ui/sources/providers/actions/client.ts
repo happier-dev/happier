@@ -10,7 +10,8 @@ import { PROVIDER_BATCH_ACTION_ID_BY_OPERATION_V1 } from '@happier-dev/protocol/
 import { ProviderBatchRequestV1Schema, ProviderBatchResultV1Schema } from '@happier-dev/protocol/providers/contributions';
 import { createProviderErrorV1, ProviderErrorV1Schema, providerErrorFromRpcFailure } from '@happier-dev/protocol/providers/errors';
 import { DaemonProviderBindingStatusResponseV1Schema, DaemonProviderProfileMigrationPreviewResponseV1Schema, DaemonProviderProfileMigrationConfirmResponseV1Schema,
-    DaemonProviderProfileMigrationConflictConfirmResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
+    DaemonProviderProfileMigrationConflictConfirmResponseV1Schema, DaemonProviderConnectionViewV1Schema, DaemonProviderModelProjectionResponseV1Schema,
+    type DaemonProviderConnectionViewV1, type DaemonProviderModelProjectionResponseV1 } from '@happier-dev/protocol/rpc/providers';
 import { createLazyDefaultActionExecutor as createDefaultActionExecutor } from '@/sync/ops/actions/lazyDefaultActionExecutor';
 import type { UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { resumeActionExecutionResult, type ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
@@ -25,7 +26,15 @@ export { providerErrorFromRpcFailure } from '@/providers/rpc/client';
 
 type IncumbentClient = typeof import('@/providers/rpc/client');
 type InvocationScope = Readonly<{ serverId: string | null; accountId?: string; signal?: AbortSignal; onDispatched?: () => void }>;
-export type ProviderActionApprovalOptions = Pick<UiActionOperation, 'confirmed' | 'presentUserConfirmation'> & Pick<ActionExecutorContext, 'interactivePresentation'> & Readonly<{
+export type ProviderModelProjectionObservation = Readonly<{
+    connectionId: string;
+    projection: Extract<DaemonProviderModelProjectionResponseV1, { status: 'success' }>;
+}>;
+export type ProviderReadObservationOptions = Readonly<{
+    onConnectionObserved?: (view: DaemonProviderConnectionViewV1) => void;
+    onModelProjectionObserved?: (observation: ProviderModelProjectionObservation) => void;
+}>;
+export type ProviderActionApprovalOptions = Pick<UiActionOperation, 'confirmed' | 'presentUserConfirmation'> & Pick<ActionExecutorContext, 'interactivePresentation'> & ProviderReadObservationOptions & Readonly<{
     scope: ServerAccountScope;
     signal: AbortSignal;
     onApprovalPending: (registration: ActionApprovalRegistration) => void;
@@ -36,7 +45,7 @@ type ProviderActionMethod<Name extends keyof IncumbentClient> = IncumbentClient[
     ? (input: Input, approval?: ProviderActionApprovalOptions) => Promise<Output> : never;
 
 async function invoke<TSchema extends z.core.$ZodType>(actionId: ActionId, input: unknown,
-    schema: TSchema, scope: InvocationScope, approvalOptions?: ProviderActionApprovalOptions,
+    schema: TSchema, scope: InvocationScope & Readonly<{ onReadUpdate?: (value: unknown) => void }>, approvalOptions?: ProviderActionApprovalOptions,
 ): Promise<z.output<TSchema>> {
     if (approvalOptions && (scope.serverId && !areServerProfileIdentifiersEquivalent(scope.serverId, approvalOptions.scope.serverId)
         || scope.accountId && scope.accountId !== approvalOptions.scope.accountId)) {
@@ -48,6 +57,7 @@ async function invoke<TSchema extends z.core.$ZodType>(actionId: ActionId, input
         // The dispatch owner preserves acknowledged mutations after Account retirement.
         // Only the deferred Artifact follower may race the caller's local interest.
         const executor = createDefaultActionExecutor({ onProviderRpcDispatched: scope.onDispatched,
+            onProviderRpcReadUpdate: scope.onReadUpdate,
             ...(approvalOptions?.retainInvocationSignal && signal ? {
                 hostActionApprovalLifetime: { actionId, signal, surface: 'ui' as const },
                 // The blocking executor owns the result; this registration only
@@ -116,6 +126,7 @@ type DescribeFlight = {
     waiters: number;
     dispatched: boolean;
     dispatchedListeners: Set<() => void>;
+    connectionListeners: Set<NonNullable<ProviderReadObservationOptions['onConnectionObserved']>>;
     approvalPendingListeners: Set<(registration: ActionApprovalRegistration) => void>;
 };
 const inFlightDescribeFlights = new Map<string, DescribeFlight>();
@@ -126,7 +137,7 @@ function describeAbortError(signal: AbortSignal): unknown {
 
 function attachToDescribeFlight(
     flight: DescribeFlight,
-    borrower: Readonly<{
+    borrower: Pick<ProviderReadObservationOptions, 'onConnectionObserved'> & Readonly<{
         signal?: AbortSignal;
         onDispatched?: () => void;
         onApprovalPending?: (registration: ActionApprovalRegistration) => void;
@@ -139,6 +150,7 @@ function attachToDescribeFlight(
         else flight.dispatchedListeners.add(borrower.onDispatched);
     }
     if (borrower.onApprovalPending) flight.approvalPendingListeners.add(borrower.onApprovalPending);
+    if (borrower.onConnectionObserved) flight.connectionListeners.add(borrower.onConnectionObserved);
     return new Promise<ProviderDescribeOutput>((resolve, reject) => {
         let settled = false;
         const detach = () => {
@@ -146,6 +158,7 @@ function attachToDescribeFlight(
             settled = true;
             if (borrower.onDispatched) flight.dispatchedListeners.delete(borrower.onDispatched);
             if (borrower.onApprovalPending) flight.approvalPendingListeners.delete(borrower.onApprovalPending);
+            if (borrower.onConnectionObserved) flight.connectionListeners.delete(borrower.onConnectionObserved);
             borrower.signal?.removeEventListener('abort', onAbort);
             flight.waiters -= 1;
             if (flight.waiters <= 0) {
@@ -184,6 +197,7 @@ function startDescribeFlight(
         waiters: 0,
         dispatched: false,
         dispatchedListeners,
+        connectionListeners: new Set(),
         approvalPendingListeners,
     };
     const sharedApproval: ProviderActionApprovalOptions | undefined = approval
@@ -205,6 +219,10 @@ function startDescribeFlight(
             serverId,
             accountId,
             signal: controller.signal,
+            ...(approval?.onConnectionObserved ? { onReadUpdate: raw => {
+                const parsed = DaemonProviderConnectionViewV1Schema.safeParse(raw);
+                if (parsed.success) for (const listener of flight.connectionListeners) listener(parsed.data);
+            } } : {}),
             onDispatched: () => {
                 flight.dispatched = true;
                 for (const listener of [...dispatchedListeners]) listener();
@@ -227,6 +245,7 @@ function startDescribeFlight(
  */
 export const describeProviderConnections = async (input: ProviderActionInput<'providers.connections.describe'> & InvocationScope, approval?: ProviderActionApprovalOptions) => {
     const { serverId, signal, accountId, onDispatched, ...request } = input;
+    const onConnectionObserved = request.connectionId === undefined ? approval?.onConnectionObserved : undefined;
     if (approval && (serverId && !areServerProfileIdentifiersEquivalent(serverId, approval.scope.serverId)
         || accountId && accountId !== approval.scope.accountId)) {
         throw Object.assign(new Error('action_account_scope_changed'), { code: 'action_account_scope_changed' });
@@ -239,7 +258,12 @@ export const describeProviderConnections = async (input: ProviderActionInput<'pr
         && approval?.confirmed !== true
         && approval?.retainInvocationSignal === undefined;
     if (!canCoalesce || !resolvedServerId || !resolvedAccountId) {
-        return invoke('providers.connections.describe', request, outputs['providers.connections.describe'], { serverId, signal, accountId, onDispatched }, approval);
+        return invoke('providers.connections.describe', request, outputs['providers.connections.describe'], {
+            serverId, signal, accountId, onDispatched, ...(onConnectionObserved ? { onReadUpdate: raw => {
+                const parsed = DaemonProviderConnectionViewV1Schema.safeParse(raw);
+                if (parsed.success) onConnectionObserved(parsed.data);
+            } } : {}),
+        }, approval);
     }
     const merged = mergeAbortSignals([signal, approval?.signal]);
     const borrowerSignal = merged.signal;
@@ -287,6 +311,7 @@ export const describeProviderConnections = async (input: ProviderActionInput<'pr
             signal: borrowerSignal,
             onDispatched,
             onApprovalPending: approval?.onApprovalPending,
+            onConnectionObserved,
         });
     } finally {
         merged.dispose();
@@ -323,7 +348,21 @@ export const describeProviderModels = async (input: ProviderActionInput<'provide
         || ('includeSavedConnections' in input && input.includeSavedConnections === true);
     const listed = input.machineId && listsAccountSources
         ? { ...request, machineId: resolvePickedAccountModelsMachineId(serverId, input.machineId, approval?.scope) } : request;
-    const result = await invoke(id, listed, outputs[id], { serverId }, approval);
+    const onModelProjectionObserved = approval?.onModelProjectionObserved;
+    const result = await invoke(id, listed, outputs[id], { serverId,
+        ...(onModelProjectionObserved ? { onReadUpdate: raw => {
+            const parsed = DaemonProviderModelProjectionResponseV1Schema.safeParse(raw);
+            if (!parsed.success || parsed.data.status !== 'success') return;
+            const projection = parsed.data;
+            const connectionId = projection.groups[0]?.connectionId ?? projection.hiddenSources?.[0]?.connectionId
+                ?? projection.refreshFailures?.[0]?.connectionId;
+            if (!connectionId || !('agentTargetKey' in request) || projection.agentTargetKey !== request.agentTargetKey
+                || projection.groups.some(group => group.connectionId !== connectionId)
+                || projection.hiddenSources?.some(source => source.connectionId !== connectionId)
+                || projection.refreshFailures?.some(failure => failure.connectionId !== connectionId)) return;
+            onModelProjectionObserved({ connectionId, projection });
+        } } : {}),
+    }, approval);
     if (result.status === 'success') {
         if ('connectionId' in result) throw createProviderErrorV1('provider_rpc_response_invalid');
         if ('teamCredentialResources' in input && input.teamCredentialResources !== undefined && result.teamCredentialResources === undefined) {

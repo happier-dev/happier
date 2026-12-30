@@ -2,6 +2,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { AgentActivityEntry } from '@/sync/domains/session/agentActivity';
+import { deriveExecutionRunSubagents } from '@/sync/domains/session/subagents/executionRuns/deriveExecutionRunSubagents';
 import type { SessionSubagent } from '@/sync/domains/session/subagents/types';
 import { storage } from '@/sync/domains/state/storageStore';
 import type { NormalizedMessage } from '@happier-dev/session-core/raw';
@@ -88,6 +89,54 @@ describe('useSessionAgentActivityPreviews', () => {
             });
             expect(hook.getCurrent().get(ALPHA.subagent.id)).toBe('Running tests');
             expect(mainTranscriptRenders).toBe(0);
+        } finally {
+            await hook.unmount();
+        }
+    });
+
+    it('keeps the existing sidechain request budget when a kept Run already has its answer in the list', async () => {
+        const listRun = {
+            runId: 'kept', status: 'running', runClass: 'long_lived', turnInFlight: false, intent: 'agent',
+            inputTurns: { occurrenceId: 'occurrence', last: {
+                turnId: 'turn', inputIds: ['input'], state: 'completed' as const,
+                error: { code: 'agent_turn_output_limit' }, result: { kind: 'text' as const, value: 'Partial answer' },
+            } },
+        };
+        const [subagent] = deriveExecutionRunSubagents({ messages: [], activeExecutionRuns: [listRun] });
+        const rows = [{ ...RUN, subagent: { ...subagent, transcript: RUN.subagent.transcript } }, ALPHA];
+        const { useSessionAgentActivityPreviews } = await import('./useSessionAgentActivityPreviews');
+        const hook = await renderHook(() => useSessionAgentActivityPreviews({
+            sessionId: 'shared-run-list', serverId: null, session: null, rows,
+        }));
+        try {
+            await flushHookEffects();
+            expect(ensureSidechainMessagesLoaded.mock.calls).toEqual([['shared-run-list', 'toolu_1']]);
+        } finally {
+            await hook.unmount();
+        }
+    });
+
+    it('reads a limited bounded Run answer from the existing sidechain and ignores other activity', async () => {
+        const sessionId = 'limited-bounded-run';
+        const [run] = deriveExecutionRunSubagents({ messages: [], activeExecutionRuns: [{
+            runId: 'bounded', status: 'failed', runClass: 'bounded', intent: 'agent',
+            error: { code: 'agent_turn_output_limit' },
+        }] });
+        const rows = [{ ...RUN, subagent: { ...run, transcript: RUN.subagent.transcript } }, ALPHA];
+        function arrival(seq: number, role: 'agent' | 'user', text: string): NormalizedMessage {
+            const id = `limited-${seq}`;
+            const base = { id, seq, localId: null, createdAt: seq, isSidechain: true, sidechainId: 'call_2' };
+            return role === 'agent'
+                ? { ...base, role, content: [{ type: 'text', text, uuid: id, parentUUID: null }] }
+                : { ...base, role, content: { type: 'text', text } };
+        }
+        storage.getState().applyMessages(sessionId, [arrival(1, 'agent', 'The partial answer'), arrival(2, 'user', 'An unrelated follow-up')]);
+        const { useSessionAgentActivityPreviews } = await import('./useSessionAgentActivityPreviews');
+        const hook = await renderHook(() => useSessionAgentActivityPreviews({ sessionId, serverId: null, session: null, rows }));
+        try {
+            await flushHookEffects();
+            expect(hook.getCurrent().get(run.id)).toBe('The partial answer');
+            expect(ensureSidechainMessagesLoaded.mock.calls).toEqual([[sessionId, 'call_2']]);
         } finally {
             await hook.unmount();
         }

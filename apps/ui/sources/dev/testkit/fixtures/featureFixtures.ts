@@ -115,9 +115,7 @@ const BASE_ROOT_LAYOUT_FEATURES: RootLayoutFeatures = {
             localDiscovery: { enabled: false },
             localModelManagement: { enabled: false },
         },
-        attachments: {
-            uploads: { enabled: true },
-        },
+        attachments: FeatureGatesSchema.shape.attachments.parse({ uploads: { enabled: true } }),
         pets: {
             companion: { enabled: false },
             sync: { enabled: false },
@@ -148,6 +146,7 @@ const BASE_ROOT_LAYOUT_FEATURES: RootLayoutFeatures = {
         },
         sharing: {
             session: { enabled: true },
+            sessionMinimumView: { enabled: false },
             public: { enabled: true },
             contentKeys: { enabled: true },
             pendingQueueV2: { enabled: false },

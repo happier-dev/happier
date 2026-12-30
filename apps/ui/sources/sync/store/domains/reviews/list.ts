@@ -1,11 +1,12 @@
-import { ReviewListRequestV1Schema, type ReviewListRequestV1, type ReviewListResponseV1 } from '@happier-dev/protocol/reviews/reviewListV1';
+import { ReviewListRequestV1Schema, type ReviewListRequestV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { retainKeyedRows, retainShallow } from '@/sync/domains/state/structuralSharing';
 import { isAuthoritativeScopedSnapshotRefusalKind } from '@/sync/domains/scope/scopedSnapshotFacts';
+import type { OpenedReviewListPage, OpenedReviewListRow } from '@/sync/api/reviews/list';
 import type { HomeActionFailure } from '@/sync/ops/home/homeActionOutcome';
 
 export type ReviewListSnapshot = Readonly<{
-    items: ReadonlyArray<ReviewListResponseV1['items'][number]> | null;
+    items: ReadonlyArray<OpenedReviewListRow> | null;
     openedTitles?: ReadonlyMap<string, string | null>;
     cursor: string | null;
     status: 'idle' | 'loading' | 'refreshing' | 'loading_more' | 'ready' | 'error';
@@ -43,7 +44,7 @@ function retainOpenedTitles(previous: ReviewListSnapshot['openedTitles'], next: 
     }
     return previous;
 }
-export function applyReviewListPage(key: string, page: ReviewListResponseV1, append = false, current = true,
+export function applyReviewListPage(key: string, page: OpenedReviewListPage, append = false, current = true,
     openedTitles?: ReviewListSnapshot['openedTitles'], titlesPending = false): void {
     const previous = getReviewListSnapshot(key);
     const incoming = append ? [...new Map([...previous.items ?? [], ...page.items].map(row => [row.reviewId, row])).values()] : page.items;

@@ -196,6 +196,8 @@ describe('a reviewer that is the Session\'s own Agent', () => {
     ['cannot be read', { status: 'unavailable' as const }, 'execution_run_parent_selection_unavailable'],
     ['cannot run', { status: 'unavailable' as const, failureCause: { phase: 'session.start', errorClass: 'Error' as const,
       errorCode: 'provider_needs_authentication', httpStatus: null } }, 'execution_run_parent_selection_unavailable', /provider_needs_authentication.*reviewer/i],
+    ['waits for its person to continue it', { status: 'unavailable' as const, failureCause: { phase: 'agent_runtime.daemon_result', errorClass: 'Error' as const,
+      errorCode: 'lent_accounts_session_restart_required', httpStatus: null } }, 'execution_run_parent_selection_unavailable', /reviewer.*Stop this Session and send a message to continue it/],
     ['uses an account that cannot be passed on', { status: 'unavailable' as const, reason: 'direct_custody' as const },
       'execution_run_child_choice_required'],
   ])('starts nothing when the Session\'s setup %s', async (_name, selection, errorCode, words = /reviewer/i) => {

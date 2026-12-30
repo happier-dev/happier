@@ -63,7 +63,7 @@ export function HappierRegistrySourcesUnavailable(props: RegistrySourcesUnavaila
   const pageState = props.size === 'page' && single?.source && single.reason ? single : null;
   const details = failures.flatMap((failure) => failure.details ?? []);
   const revealable = !single || details.length > 0;
-  const hiddenCount = failures.some((failure) => failure.allSources) ? Number.POSITIVE_INFINITY : failures.length;
+  const allSourcesUnavailable = failures.some((failure) => failure.allSources);
   return (
     <View>
       <props.host.State
@@ -76,7 +76,7 @@ export function HappierRegistrySourcesUnavailable(props: RegistrySourcesUnavaila
             : props.labels.sourcesUnreachable(failures.length))
         }
         {...(pageState?.reason ? { reason: pageState.reason }
-          : !pageState && props.labels.sourcesHidden ? { reason: props.labels.sourcesHidden(hiddenCount) } : {})}
+          : !pageState && !allSourcesUnavailable && props.labels.sourcesHidden ? { reason: props.labels.sourcesHidden(failures.length) } : {})}
         action={{
           label: props.labels.retry,
           onPress: retry,

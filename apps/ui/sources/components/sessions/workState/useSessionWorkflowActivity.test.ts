@@ -20,7 +20,7 @@ import {
 
 import { installLocalStorageMock, type LocalStorageMockHandle } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 
 // Device storage and network are the only substituted owners; workflow, crypto
@@ -152,10 +152,12 @@ async function renderForToolUseId(params: Readonly<{
     metadata: unknown;
     toolUseId: string | null | undefined;
 }>) {
-    const { useWorkflowRunForToolUseId } = await import('./useSessionWorkflowActivity');
+    const { useWorkflowRunForToolUseId, useWorkflowRunHeadlineLookup } = await import('./useSessionWorkflowActivity');
     return renderHook(
-        (props: { metadata: unknown; toolUseId: string | null | undefined }) =>
-            useWorkflowRunForToolUseId({ sessionId: 'sess_1', serverId, metadata: props.metadata, toolUseId: props.toolUseId }),
+        (props: { metadata: unknown; toolUseId: string | null | undefined }) => {
+            const headlineLookup = useWorkflowRunHeadlineLookup(props.metadata);
+            return useWorkflowRunForToolUseId({ sessionId: 'sess_1', serverId, headlineLookup, toolUseId: props.toolUseId });
+        },
         { initialProps: params, flushOptions: { cycles: 40 } },
     );
 }
@@ -420,6 +422,137 @@ describe('useWorkflowRunForToolUseId — UIW4 tool-use-id join', () => {
         }), { flushOptions: { cycles: 60 } });
         try {
             expect(model.status).toMatchObject({ kind: 'results', total: 1 });
+        } finally { await screen.unmount(); model.dispose(); }
+    });
+
+    it('Find parses a shared Workflow headline once per metadata snapshot while refreshed runs stay visible', async () => {
+        const { createTestSessionTranscriptSource } = await import('@/dev/testkit/sessionTranscriptSource');
+        const { TranscriptFindSurface } = await import('../transcript/find/TranscriptFindSurface');
+        const { createTranscriptFindModel } = await import('../transcript/find/useTranscriptFind');
+        const { buildChatListItems } = await import('../chatListItems');
+        const makeWorkflowMessage = (id: string, createdAt: number): Extract<Message, { kind: 'tool-call' }> => ({
+            kind: 'tool-call', id: `workflow-card-${id}`, localId: null, createdAt, children: [],
+            tool: makeToolCall({ id: `toolu_${id}`, name: 'Workflow', input: { name: `Workflow ${id}` } }),
+        });
+        const visible = makeWorkflowMessage('visible', 1);
+        const unrelated = Array.from({ length: 6 }, (_, index) => makeWorkflowMessage(`unrelated_${index}`, index + 2));
+        const refreshed = makeWorkflowMessage('refreshed', 8);
+        const messages = [visible, ...unrelated, refreshed];
+        const sessionMetadata = createSessionFixture().metadata!;
+        const trackHeadlineReads = (value: ReturnType<typeof metadata>) => {
+            let reads = 0;
+            const headline = value.sessionWorkflowActivityHeadlineV1;
+            return {
+                value: {
+                    ...sessionMetadata,
+                    ...value,
+                    get sessionWorkflowActivityHeadlineV1() {
+                        reads += 1;
+                        return headline;
+                    },
+                },
+                reads: () => reads,
+            };
+        };
+        const initial = trackHeadlineReads(metadata([
+            headlineRun({ runId: 'run_visible', workflowToolUseId: visible.tool.id }),
+        ]));
+        const next = trackHeadlineReads(metadata([
+            headlineRun({ runId: 'run_visible', workflowToolUseId: visible.tool.id }),
+            headlineRun({ runId: 'run_refreshed', workflowToolUseId: refreshed.tool.id }),
+        ]));
+        const snapshots = new Map([
+            ['run_visible', snapshot('run_visible', { workflowToolUseId: visible.tool.id, title: 'Visible workflow run' })],
+            ['run_refreshed', snapshot('run_refreshed', { workflowToolUseId: refreshed.tool.id, title: 'Refreshed workflow run' })],
+        ]);
+        fetchWorkflowRunSnapshot.mockImplementation(async ({ runId }) => snapshots.get(runId) ?? null);
+        const source = { ...createTestSessionTranscriptSource({
+            sessionId: 'sess_1', serverId, messages, metadata: initial.value,
+        }), kind: 'app' as const };
+        let corpus: import('../transcript/find/useTranscriptFind').TranscriptFindCorpus = {
+            messages, history: { isLoaded: true, hasOlder: false, isLoadingOlder: false },
+        };
+        const model = createTranscriptFindModel({ readCorpus: () => corpus, loadPage: null,
+            jumpToTarget: async (target) => ({ status: 'scrolled', target }), reveal: async () => {} });
+        model.open();
+        model.setQuery('Visible workflow run');
+        const screen = await renderScreen(React.createElement(TranscriptFindSurface, {
+            model, source, sessionId: 'sess_1', serverId, viewportRef: React.createRef<React.ElementRef<typeof View>>(),
+            items: buildChatListItems({ messageIdsOldestFirst: messages.map((message) => message.id),
+                messagesById: Object.fromEntries(messages.map((message) => [message.id, message])), pendingMessages: [] }),
+            publishCorpus: (published) => { corpus = published; }, measureMessage: () => null, contentHeight: 0, children: null,
+        }), { flushOptions: { cycles: 60 } });
+        try {
+            await vi.waitFor(() => expect(model.status).toMatchObject({ kind: 'results', total: 1 }));
+            expect(initial.reads()).toBe(1);
+
+            const { act } = await import('react-test-renderer');
+            await act(async () => {
+                source.update({ messages, metadata: next.value, agentState: null, reducerState: null });
+            });
+            model.setQuery('Refreshed workflow run');
+            await vi.waitFor(() => expect(model.status).toMatchObject({ kind: 'results', total: 1 }));
+            expect(next.reads()).toBe(1);
+        } finally { await screen.unmount(); model.dispose(); }
+    });
+
+    it('Find does not parse a Workflow headline for a visible plain-text window across metadata changes', async () => {
+        const { createTestSessionTranscriptSource } = await import('@/dev/testkit/sessionTranscriptSource');
+        const { TranscriptFindSurface } = await import('../transcript/find/TranscriptFindSurface');
+        const { createTranscriptFindModel } = await import('../transcript/find/useTranscriptFind');
+        const { buildChatListItems } = await import('../chatListItems');
+        const message: Message = {
+            kind: 'user-text', id: 'plain-text-message', localId: null, createdAt: 1, text: 'Plain text result',
+        };
+        const sessionMetadata = createSessionFixture().metadata!;
+        const trackHeadlineReads = (value: ReturnType<typeof metadata>) => {
+            let reads = 0;
+            const headline = value.sessionWorkflowActivityHeadlineV1;
+            return {
+                value: {
+                    ...sessionMetadata,
+                    ...value,
+                    get sessionWorkflowActivityHeadlineV1() {
+                        reads += 1;
+                        return headline;
+                    },
+                },
+                reads: () => reads,
+            };
+        };
+        const initial = trackHeadlineReads(metadata([
+            headlineRun({ runId: 'run_earlier', workflowToolUseId: 'toolu_earlier' }),
+        ]));
+        const next = trackHeadlineReads(metadata([
+            headlineRun({ runId: 'run_earlier', workflowToolUseId: 'toolu_earlier' }),
+            headlineRun({ runId: 'run_refreshed', workflowToolUseId: 'toolu_refreshed' }),
+        ]));
+        const source = { ...createTestSessionTranscriptSource({
+            sessionId: 'sess_1', serverId, messages: [message], metadata: initial.value,
+        }), kind: 'app' as const };
+        let corpus: import('../transcript/find/useTranscriptFind').TranscriptFindCorpus = {
+            messages: [message], history: { isLoaded: true, hasOlder: false, isLoadingOlder: false },
+        };
+        const model = createTranscriptFindModel({ readCorpus: () => corpus, loadPage: null,
+            jumpToTarget: async (target) => ({ status: 'scrolled', target }), reveal: async () => {} });
+        model.open();
+        model.setQuery('Plain text result');
+        const screen = await renderScreen(React.createElement(TranscriptFindSurface, {
+            model, source, sessionId: 'sess_1', serverId, viewportRef: React.createRef<React.ElementRef<typeof View>>(),
+            items: buildChatListItems({ messageIdsOldestFirst: [message.id], messagesById: { [message.id]: message }, pendingMessages: [] }),
+            publishCorpus: (published) => { corpus = published; }, measureMessage: () => null, contentHeight: 0, children: null,
+        }), { flushOptions: { cycles: 60 } });
+        try {
+            await vi.waitFor(() => expect(model.status).toMatchObject({ kind: 'results', total: 1 }));
+            expect(initial.reads()).toBe(0);
+
+            const { act } = await import('react-test-renderer');
+            await act(async () => {
+                source.update({ messages: [message], metadata: next.value, agentState: null, reducerState: null });
+            });
+            model.setQuery('Plain text');
+            await vi.waitFor(() => expect(model.status).toMatchObject({ kind: 'results', total: 1 }));
+            expect(next.reads()).toBe(0);
         } finally { await screen.unmount(); model.dispose(); }
     });
 

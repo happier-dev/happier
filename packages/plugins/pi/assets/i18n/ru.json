@@ -4,5 +4,8 @@
   "settingsAgents.plugins.pi.fields.piAgentDir.subtitle": "Необязательный корневой каталог данных Pi. Оставьте пустым, чтобы использовать ~/.pi/agent.",
   "settingsAgents.plugins.pi.sections.storage.title": "Хранилище",
   "settingsAgents.plugins.pi.sections.storage.footer": "Этот каталог используется только для сеансов Pi, запущенных или обнаруженных Happier.",
+  "settingsAgents.plugins.pi.fields.piNativeTerminalEnabled.title": "Использовать встроенный терминал Pi",
+  "settingsAgents.plugins.pi.fields.piNativeTerminalEnabled.subtitle": "Открывать интерфейс Pi при запуске сеанса в терминале.",
+  "settingsAgents.plugins.pi.sections.terminal.title": "Терминал",
   "plugins.pi.text.piCodingAgentCli": "Pi coding-agent CLI"
 }

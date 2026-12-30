@@ -95,16 +95,23 @@ it.each(['storage_failure', 'application_mismatch', 'saved_provider_purpose'] as
     }
 });
 
-it.each([0, 1, 2])('keeps Direct declaration discovery separate from broker observation with %s material references', async count => {
-    const source = TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'connected_account', credentialIncarnation: 'incarnation',
-        target: { kind: 'account', account: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'source' } } });
+it.each([
+    ['connected_account', 0],
+    ['connected_account', 1],
+    ['connected_account', 2],
+    ['connected_pool', 1],
+] as const)('keeps Direct and brokered catalog reads separate for %s with %s material references', async (kind, count) => {
+    const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+    const source = TeamCredentialSourceBindingV1Schema.parse(kind === 'connected_pool'
+        ? { v: 1, kind, poolIncarnation: 'incarnation', target: { kind: 'group', service, groupId: 'pool' } }
+        : { v: 1, kind, credentialIncarnation: 'incarnation', target: { kind: 'account', account: { service, accountId: 'source' } } });
     const application = { agentTargetKey: 'agent:happier.agent.codex/codex',
         implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
         endpointTemplateId: 'cliproxyapi-openai-responses', protocol: 'openai-responses' as const };
     const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({ id: 'resource', teamId: 'team', displayName: SOURCE_LABEL,
         resourceRevision: 1, readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: true,
         directMaterialState: count ? 'current' : 'never_delivered', sessionUsePolicy: 'personal_allowed', providerModels: [],
-        sourcePresentation: { kind: 'connected_service', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } } });
+        sourcePresentation: { kind: 'connected_service', service } });
     const base = { resourceId: resource.id, teamId: resource.teamId, resourceRevision: 1,
         custodianAccountId: 'custodian', brokerMachineId: 'machine', brokerPoolId: null, source, allowedModelIds: null };
     const result: TeamCredentialCatalogReadinessProjection = { ok: true, page: { resources: [resource], nextCursor: null },
@@ -128,11 +135,18 @@ it.each([0, 1, 2])('keeps Direct declaration discovery separate from broker obse
         readiness: count ? { kind: 'available' } : { kind: 'broker_unavailable', reason: 'projection_unavailable' },
     });
     expect(requests).toHaveLength(2);
-    expect(requests.filter(request => request.includeDirectMaterialization === true)).toHaveLength(1);
-    expect(requests.filter(request => request.includeDirectMaterialization === undefined)).toHaveLength(1);
+    if (source.kind === 'provider_connection') throw new Error('expected connected source fixture');
+    const direct = requests.find(request => request.includeDirectMaterialization === true);
+    const brokered = requests.find(request => request.includeDirectMaterialization === undefined);
+    expect(direct).toMatchObject({ connectedAccountTarget: source.target });
+    expect(direct?.connectedPoolShare).toBeUndefined();
+    expect(brokered).toBeDefined();
+    if (source.kind === 'connected_pool') {
+        expect(brokered?.connectedPoolShare).toEqual({ teamId: resource.teamId, resourceId: resource.id, poolIncarnation: source.poolIncarnation });
+    }
 });
 
-it.each(['offered', 'key_unavailable', 'key_missing'] as const)('asks a connection once for every application of one Agent (%s)', async outcome => {
+it.each(['offered', 'key_unavailable', 'key_missing', 'catalog_unavailable'] as const)('asks a connection once for every application of one Agent (%s)', async outcome => {
     const source = TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'provider_connection', connectionId: 'pc-1',
         connectionSecurityFingerprint: `connection-security:v1:${'a'.repeat(43)}`, credentialSlotId: 'apiKey' });
     if (source.kind !== 'provider_connection') throw new Error('expected Provider Connection source fixture');
@@ -156,6 +170,7 @@ it.each(['offered', 'key_unavailable', 'key_missing'] as const)('asks a connecti
     const app: Pick<Fastify, 'forwardRpcForUser'> = { forwardRpcForUser: async request => {
         const { agentTargetKey, application } = DaemonProviderModelProjectionRequestV1Schema.parse(request.params);
         requests.push(DaemonProviderModelProjectionRequestV1Schema.parse(request.params));
+        if (outcome === 'catalog_unavailable') return { ok: true, result: { status: 'error', error: createProviderErrorV1('provider_catalog_unavailable') } };
         if (outcome !== 'offered') return { ok: true, result: { status: 'error', error: createProviderErrorV1(`provider_secret_${outcome === 'key_missing' ? 'missing' : 'unavailable'}`) } };
         const own = (['openai-chat', 'openai-responses'] as const).map(protocol => ({ ...applicationOf('gateway', protocol), agentTargetKey }));
         return { ok: true, result: { status: 'success', agentTargetKey, currentSelectionRecovery: null,
@@ -183,7 +198,8 @@ it.each(['offered', 'key_unavailable', 'key_missing'] as const)('asks a connecti
             expect(page.resources[0]).toMatchObject({ readiness: { kind: 'broker_unavailable', reason: 'projection_unavailable' },
                 recoveryAction: outcome === 'key_missing' ? 'source_owner_action' : 'retry' });
             expect(readTeamCredentialLaunchReadinessRefusal(page.resources[0]!, 'brokered'))
-                .toBe(outcome === 'key_missing' ? 'provider_secret_missing' : 'provider_secret_unavailable');
+                .toBe(outcome === 'catalog_unavailable' ? 'provider_catalog_unavailable'
+                    : outcome === 'key_missing' ? 'provider_secret_missing' : 'provider_secret_unavailable');
         }
         return;
     }

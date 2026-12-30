@@ -70,8 +70,10 @@ export function createUiSkillActionExecuteV1(account: LazyActionAccountContext, 
             : skillRules;
         const output = await createSkillActionExecuteV1({ store, skillRules: catalogRules, includeInSession, readFoundSkillBundle,
             savedBy: artifactSavedByFromActionContextV1(context),
-            readPluginSkills: async (signal, skillIds) => Promise.all([...new Set(skillIds ?? [])].filter(isPluginSkillIdV1)
-                .map(skillId => readUiPluginSkillBundleV1(account, skillId, { ...context, signal: signal ?? context.signal }))),
+            ...(actionId !== 'skills.list' ? {
+                readPluginSkills: async (signal, skillIds) => Promise.all([...new Set(skillIds ?? [])].filter(isPluginSkillIdV1)
+                    .map(skillId => readUiPluginSkillBundleV1(account, skillId, { ...context, signal: signal ?? context.signal }))),
+            } : {}),
             readRegistryItem: registry.readRegistryItem, readRegistrySource: registry.readRegistrySource,
             ...(canDelegateInstall ? { executeRegistryInstall: async (request: Parameters<NonNullable<SkillActionPortV1['executeRegistryInstall']>>[0]) => {
                 const result = await registry.executeActionForSource(request.source.sourceId, 'skills.install', request);

@@ -1610,6 +1610,33 @@ describe('ActivityLocalNotificationRuntime', () => {
         await secondTab.unmount();
     });
 
+    it('hands the exact question from a browser notification to the existing landing owner', async () => {
+        reactNativeRuntime.platformOs = 'web';
+        const browser = installBrowserNotificationApiStub('granted');
+        const { renderHook } = await import('@/dev/testkit');
+        const { ActivityLocalNotificationRuntime } = await import('./ActivityLocalNotificationRuntime');
+        const { notifyActivityAgentRequest } = await import('./activityLocalNotificationBus');
+        const { usePendingNavigationLanding, clearPendingNavigationState } = await import('@/activity/source/pendingNavigationRuntime');
+        const address = { serverId: 'srv_home_a', sessionId: 'session-1' };
+        const screen = await renderScreen(<ActivityLocalNotificationRuntime />);
+        const landing = await renderHook(() => usePendingNavigationLanding(address));
+        try {
+            await act(async () => {
+                notifyActivityAgentRequest({ address, requestId: 'first', turnId: 'turn', requestKind: 'user_action', requestCreatedAt: 10 });
+                notifyActivityAgentRequest({ address, requestId: 'second', turnId: 'turn', requestKind: 'user_action', requestCreatedAt: 20 });
+            });
+            await expectNotificationDelivery(() => expect(browser.shown).toHaveLength(2));
+            await act(async () => { browser.shown[1].onclick?.(); });
+            await vi.waitFor(() => expect(routerNavigate).toHaveBeenCalledOnce());
+            expect(landing.getCurrent()?.occurrence).toEqual({ ...address, accountId: expect.any(String),
+                requestId: 'second', turnId: 'turn', requestCreatedAt: 20 });
+        } finally {
+            clearPendingNavigationState();
+            await landing.unmount();
+            await screen.unmount();
+        }
+    });
+
     it('keeps per-topic device-local Activity occurrences separate for each Account', async () => {
         reactNativeRuntime.platformOs = 'web';
         const browser = installBrowserNotificationApiStub('granted');

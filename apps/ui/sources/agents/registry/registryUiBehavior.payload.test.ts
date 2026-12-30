@@ -57,7 +57,6 @@ describe('buildSpawnSessionExtrasFromUiState', () => {
         })).toEqual({ sessionConfigOptionOverrides: {
             v: 1, updatedAt: 123, overrides: {
                 opencodeBackendMode: { value: 'acp', updatedAt: 123 },
-                opencodeServerBaseUrl: { value: 'https://opencode.example.test/', updatedAt: 123 },
             },
         } });
     });
@@ -406,7 +405,7 @@ describe('buildSpawnEnvironmentVariablesFromUiState', () => {
         })).toBeUndefined();
     });
 
-    it('uses the selected new-session target server for OpenCode configuration', () => {
+    it('leaves a saved OpenCode server address for the Machine to select', () => {
         getActiveServerSnapshotState().activeServerSnapshot = { serverId: 'server-1', serverUrl: 'http://localhost:3000', generation: 1 };
 
         expect(buildSpawnSessionExtrasFromUiState({
@@ -426,7 +425,6 @@ describe('buildSpawnEnvironmentVariablesFromUiState', () => {
         })).toEqual({ sessionConfigOptionOverrides: {
             v: 1, updatedAt: 123, overrides: {
                 opencodeBackendMode: { value: 'server', updatedAt: 123 },
-                opencodeServerBaseUrl: { value: 'http://127.0.0.1:4097/', updatedAt: 123 },
             },
         } });
     });

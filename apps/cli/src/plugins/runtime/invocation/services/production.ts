@@ -443,6 +443,17 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
     const secretsHost = createSecretsHost((params?.secretDeclarations ?? []).filter((entry) => (
             !accountCredentialAuthority || !!accountCredentialAuthority.savedSecretOperationContext || entry.declaration.custody !== 'account'
         )));
+    const bindManagedServiceSecretReadPort = (
+        seed: PluginInvocationRawRedactionScope & Pick<PluginInvocationServicesSeed, 'signal' | 'isOccurrenceCurrent'>,
+        host = secretsHost,
+    ) => host?.bindManagedServiceSecretReadPort({
+        pluginId: seed.plugin.id,
+        signal: seed.signal,
+        isOccurrenceCurrent: seed.isOccurrenceCurrent,
+        registerRawForRedaction(value) {
+            secretRedactor.registerRaw({ pluginId: seed.plugin.id, occurrenceId: seed.occurrenceId, correlationId: seed.correlationId }, value);
+        },
+    }) ?? null;
     const filesystemRoots = params?.filesystemRoots;
     const notificationsOwner = params?.notifications
         ? createStablePluginNotificationsOwner(params.notifications)
@@ -577,20 +588,7 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
             operationSecretsHost
                 ? Object.freeze({
                     bind(seed: PluginInvocationServicesSeed) {
-                        return operationSecretsHost
-                            .bindManagedServiceSecretReadPort({
-                                pluginId: seed.plugin.id,
-                                signal: seed.signal,
-                                isOccurrenceCurrent:
-                                    seed.isOccurrenceCurrent,
-                                registerRawForRedaction(value) {
-                                    secretRedactor.registerRaw({
-                                        pluginId: seed.plugin.id,
-                                        occurrenceId: seed.occurrenceId,
-                                        correlationId: seed.correlationId,
-                                    }, value);
-                                },
-                            });
+                        return bindManagedServiceSecretReadPort(seed, operationSecretsHost);
                     },
                 })
                 : null;
@@ -985,6 +983,7 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
                 correlationId: seed.correlationId,
             }, value);
         },
+        bindManagedServiceSecretReadPort,
         bindDaemonPluginSecretAdministrationPort(
             seed: PluginInvocationServicesSeed,
         ) {

@@ -1,9 +1,7 @@
 import * as React from 'react';
-import { usePathname } from 'expo-router';
 import type { EmbedStyleV1 } from '@happier-dev/protocol/embed';
 
 import { useEmbedSessionRuntime } from '@/embed/runtime/EmbedSessionRuntimeProvider';
-import { EMBED_PREVIEW_PATH } from '@/embed/preview/embedPreviewRoute';
 import { watchEmbedSessionActivity, type EmbedActivity } from '@/embed/state/embedSessionActivity';
 import { applyEmbedStyle, createDefaultEmbedStyleDependencies, mergeEmbedStyles } from '@/embed/style/embedStyleTheme';
 import { storage } from '@/sync/domains/state/storage';
@@ -32,16 +30,14 @@ const styleDependencies = createDefaultEmbedStyleDependencies((delta, options) =
  */
 export function EmbedBridgeRuntime(): null {
     const { runtime, snapshot } = useEmbedSessionRuntime();
-    const pathname = usePathname();
     const guestRef = React.useRef<EmbedBridgeGuest | null>(null);
     const [hostStyle, setHostStyle] = React.useState<EmbedStyleV1 | null>(null);
     const [initialized, setInitialized] = React.useState(false);
     const [activity, setActivity] = React.useState<EmbedActivity | undefined>(undefined);
-    const preview = pathname === EMBED_PREVIEW_PATH;
 
     React.useEffect(() => {
         const identity = readFrameIdentity();
-        if (preview || !identity || typeof window === 'undefined') return undefined;
+        if (!identity || typeof window === 'undefined') return undefined;
         const guest = startEmbedBridgeGuest({
             window,
             identity,
@@ -82,14 +78,14 @@ export function EmbedBridgeRuntime(): null {
             guest.dispose();
             if (guestRef.current === guest) guestRef.current = null;
         };
-    }, [preview, runtime]);
+    }, [runtime]);
 
     // Style: the Happier default < the embed's saved style (self) < the host's runtime style.
     const savedStyle = snapshot.self?.embedConfig?.style ?? null;
     React.useEffect(() => {
-        if (preview || !initialized) return;
+        if (!initialized) return;
         fireAndForget(applyEmbedStyle(mergeEmbedStyles(savedStyle, hostStyle), styleDependencies), { tag: 'EmbedBridgeRuntime.style' });
-    }, [hostStyle, initialized, preview, savedStyle]);
+    }, [hostStyle, initialized, savedStyle]);
 
     const displayedSessionId = snapshot.phase === 'ready' ? snapshot.displayedSessionId : null;
     React.useEffect(() => {

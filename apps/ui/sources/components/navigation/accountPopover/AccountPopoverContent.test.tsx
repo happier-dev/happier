@@ -5,6 +5,7 @@ import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { installAccountCommonModuleMocks } from '@/components/account/accountTestHelpers';
 import { resolveHomeConnectionSummary } from '@/components/navigation/connectionStatus/resolveHomeConnectionSummary';
 import { SelectableRow } from '@/components/ui/lists/SelectableRow';
+import { ALL_HOMES_SELECTION_TARGET_ID } from '@/sync/domains/server/selection/allHomesSelectionTarget';
 import { listServerSelectionTargets } from '@/sync/domains/server/selection/serverSelectionResolver';
 import type { ServerProfile } from '@/sync/domains/server/serverProfiles';
 import { AccountPopoverContent } from './AccountPopoverContent';
@@ -56,6 +57,56 @@ describe('AccountPopoverContent pairing entry', () => {
             'settingsAccount.thisHomeTitle', 'https://home-b.example.test',
         ]);
         expect(rows.every((row) => Boolean(row.props.subtitle))).toBe(true);
+    });
+
+    it('offers Retry for the displayed Home only when a switch is no longer pending', async () => {
+        const servers: ServerProfile[] = ['home-a', 'home-b'].map((id) => ({
+            id, name: id, serverUrl: `https://${id}.example.test`, createdAt: 0, updatedAt: 0, lastUsedAt: 0,
+        }));
+        const retry = vi.fn(async () => {});
+        const render = (pendingServerId: string | null) => <AccountPopoverContent
+            step="root" onStepChange={() => {}}
+            servers={servers} targets={listServerSelectionTargets({ serverProfiles: servers, groupProfiles: [] })}
+            activeGroupId={null} activeServerId="home-a" displayServerId="home-a"
+            displayServerProfile={servers[0]!} displayHomeLabel="Home A" pendingServerId={pendingServerId}
+            homeSummary={resolveHomeConnectionSummary({ healthKind: 'server_unreachable' })}
+            machineSummary={{ kind: 'unknown' }} showsMachineGuidance={false}
+            runtimeOrigin={null} homeCarrier={null}
+            switchServer={async () => 'switched'} onRetry={retry} retryBusy={false}
+            onRestore={() => {}} onAddHome={() => {}} onManageHomes={() => {}} onOpenSettings={() => {}}
+            onClose={() => {}} renderDetails={() => null}
+        />;
+        const screen = await renderScreen(render('home-b'));
+        const retryId = 'connection-popover-home-server-home-a-fix';
+        expect(screen.findHostByTestId(retryId)).toBeNull();
+        await screen.update(render(null));
+        await screen.pressByTestIdAsync(retryId);
+        expect(retry).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+        { view: 'one Home', activeGroupId: null, selected: ['connection-popover-home-server-home-a'] },
+        { view: 'All Homes', activeGroupId: ALL_HOMES_SELECTION_TARGET_ID, selected: [`connection-popover-home-group-${ALL_HOMES_SELECTION_TARGET_ID}`] },
+    ])('marks only the chosen view while showing $view', async ({ activeGroupId, selected }) => {
+        const servers: ServerProfile[] = ['home-a', 'home-b'].map((id) => ({
+            id, name: id, serverUrl: `https://${id}.example.test`, createdAt: 0, updatedAt: 0, lastUsedAt: 0,
+        }));
+        const screen = await renderScreen(<AccountPopoverContent
+            step="root" onStepChange={() => {}}
+            servers={servers} targets={listServerSelectionTargets({ serverProfiles: servers,
+                groupProfiles: [{ id: ALL_HOMES_SELECTION_TARGET_ID, name: 'All Homes', serverIds: ['home-a', 'home-b'] }] })}
+            activeGroupId={activeGroupId} activeServerId="home-a" displayServerId="home-a"
+            displayServerProfile={servers[0]!} displayHomeLabel="home-a" pendingServerId={null}
+            homeSummary={resolveHomeConnectionSummary({ healthKind: 'healthy' })}
+            machineSummary={{ kind: 'unknown' }} showsMachineGuidance={false}
+            runtimeOrigin={null} homeCarrier={null}
+            switchServer={async () => 'switched'} onRetry={async () => {}} retryBusy={false}
+            onRestore={() => {}} onAddHome={() => {}} onManageHomes={() => {}} onOpenSettings={() => {}}
+            onClose={() => {}} renderDetails={() => null}
+        />);
+        expect(screen.findAllByType(SelectableRow)
+            .filter((row) => String(row.props.testID).startsWith('connection-popover-home-') && row.props.selected)
+            .map((row) => row.props.testID)).toEqual(selected);
     });
 
     it('opens the account settings from the identity row of a Home without a sign-in service', async () => {

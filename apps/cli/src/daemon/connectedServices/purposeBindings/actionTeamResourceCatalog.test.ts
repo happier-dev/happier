@@ -56,7 +56,7 @@ it.each(['plain', 'e2ee', 'unavailable'] as const)('opens %s recipient labels be
         defaultSessionHistoryAccess: 'from_membership', admissionMode: 'invite_only', authenticationPolicy: null },
       viewerRole: 'member', capabilities: { ...NO_TEAM_CAPABILITIES_V1, viewTeam: true },
       admission: { historyChoice: { admin: 'choice', member: 'choice', guest: 'hidden' } }, counts: null,
-    }], nextCursor: null } : { resources: [resource], nextCursor: null },
+    }], nextCursor: null } : { resources: [resource], nextCursor: null, failures: [] },
   });
   const options = await listConnectedAccountActionFormOptions({ available: false,
     resolveService: async () => null, listAccounts: async () => [], listTeamResources: read,

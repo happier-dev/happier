@@ -301,7 +301,10 @@ async function dispatchChannelSwitch(
           bold(`Install a local ${finding.toChannel} relay now?`),
           { default: 'yes' },
         );
-        if (yes) runCliCommand(['relay', 'host', 'install', '--channel', currentCli.releaseChannel, '--yes']);
+        if (yes && !runCliCommand(['relay', 'host', 'install', '--channel', finding.toChannel, '--yes'])) {
+          const retry = code([currentCli.invoker, 'relay', 'host', 'install', '--channel', finding.toChannel].join(' '));
+          console.log(FINDING_BODY_INDENT + severity.error('Could not install the local ' + finding.toChannel + ' relay.') + ' Retry with ' + retry + '.');
+        }
       }
       return true;
     }
@@ -441,9 +444,9 @@ function retryHintFor(finding: RepairFinding, invoker: string): string {
       return `see message above · retry: ${code(`${invoker} doctor repair${target}`)}`;
     }
     case 'background_service_crash_looping':
-      return `see message above · inspect logs under ${code('~/.happier/logs/')}`;
+      return `see message above · read the log: ${code(`${invoker} service logs`)}`;
     case 'local_relay_lane_missing':
-      return `see message above · retry: ${code(`${invoker} relay host install`)}`;
+      return `see message above · retry: ${code(`${invoker} relay host install --channel ${finding.targetReleaseChannel}`)}`;
     case 'local_relay_version_stale':
       return `see message above · retry: ${code([invoker, ...localRelayUpdateArgs(finding.entry)].join(' '))}`;
     case 'cli_self_update_available':

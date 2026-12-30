@@ -40,7 +40,7 @@
   "plugins.deployVercel.text.linkThisVercelProjectQuestion": "このVercelプロジェクトをリンクしますか？",
   "plugins.deployVercel.text.readTheSelectedVercelRuntimeLogs": "選択したVercelのランタイムログを読み取る",
   "plugins.deployVercel.text.uploadTheReviewedVercelSource": "確認済みのVercelソースをアップロード",
-  "plugins.deployVercel.text.uploadThisReviewedCommitToVercelQuestion": "確認済みのこのコミットをVercelにアップロードしますか？",
+  "plugins.deployVercel.text.uploadThisReviewedCommitToVercelQuestion": "確認したソースを Vercel にアップロードしますか？",
   "plugins.deployVercel.text.readVercelVariableMetadata": "Vercelの変数メタデータを読み取る",
   "plugins.deployVercel.text.synchronizeTheReviewedVercelVariables": "確認済みのVercel変数を同期",
   "plugins.deployVercel.text.saveTheseVariablesToVercelQuestion": "これらの変数をVercelに保存しますか？",

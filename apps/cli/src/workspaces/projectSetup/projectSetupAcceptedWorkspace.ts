@@ -3,7 +3,7 @@ import type { ProjectAccountOrganizationV1 } from '@happier-dev/protocol/project
 import { normalizeWorkspaceRootPathV1, projectWorkspaceRefV1, resolveWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { readProjectAccountRows, type ProjectAccountRowsInput } from '@/workspaces/projectAccountRows';
+import { readInstalledProjectAccountRowsSnapshot, readProjectAccountRows, type ProjectAccountRowsInput } from '@/workspaces/projectAccountRows';
 import { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 
 export type ProjectSetupWorkspaceAddress = Readonly<WorkspaceAddressV1>;
@@ -31,6 +31,8 @@ type ProjectSetupAcceptedWorkspaceInput = ProjectAccountRowsInput & Readonly<{
     serverHttpBaseUrl: string;
     /** Resolved through the admitted checkout's filesystem before removal. */
     physicalRootPath?: string;
+    /** Foreground preflight can spend the installed Account's already accepted topology. */
+    useInstalledWorkspaceFacts?: true;
     signal?: AbortSignal;
 }>;
 
@@ -160,6 +162,12 @@ export async function resolveProjectSetupAcceptedWorkspace(input: ProjectSetupAc
     const homeServerId = await resolveServerProfileHomeIdentityId(input.serverId) ?? input.serverId;
     let workspaceRefs: readonly WorkspaceRefV1[];
     try {
+        if (input.useInstalledWorkspaceFacts) {
+            const installed = await readInstalledProjectAccountRowsSnapshot(input);
+            if (installed) return matchAcceptedWorkspaceFromRefs({
+                ...input, workspaceRefs: installed.workspaceRefs, homeServerId,
+            });
+        }
         const binding = input.authorization?.binding;
         const admission = binding?.deploymentPreparationAdmission;
         // Repository Apply signs its scratch checkout census for the portable Home.
@@ -182,27 +190,5 @@ export async function resolveProjectSetupAcceptedWorkspace(input: ProjectSetupAc
         if (input.signal?.aborted) return fail('cancelled');
         throw error;
     }
-    const physicalRoot = normalizeWorkspaceRootPathV1(input.physicalRootPath);
-    const context = {
-        normalizeServerId: (id: string) => id === input.serverId ? homeServerId : id,
-        ...(physicalRoot ? { rootsEqual: (candidate: string, requested: string) => candidate === requested || candidate === physicalRoot } : {}),
-    };
-    const resolved = resolveWorkspaceRefV1(workspaceRefs, input.address, context);
-    if (resolved.kind !== 'resolved') {
-        // Only a cold root lookup may discover an ordinary, unassociated folder.
-        // A known checkout identity becoming unavailable is still a refusal.
-        if (resolved.kind === 'missing' && input.allowUnassociated && input.address.workspaceId === undefined) return null;
-        if (input.address.workspaceId === undefined) return fail(resolved.kind === 'ambiguous' ? 'project_workspace_ambiguous' : 'project_workspace_unavailable');
-        const identity = resolveWorkspaceRefV1(workspaceRefs, { serverId: input.serverId, id: input.address.workspaceId }, context);
-        return fail(identity.kind === 'resolved' ? 'project_workspace_changed' : 'project_workspace_unavailable');
-    }
-    const workspace = resolved.ref;
-    // A cold root lookup only opts into a Project when it already has a stable anchor.
-    if (!workspace.projectKey && input.address.workspaceId === undefined) {
-        if (input.allowProjectless) return { workspace, project: null };
-        if (input.allowUnassociated) return null;
-        return fail('project_workspace_unavailable');
-    }
-    const { serverId, projectKey } = projectWorkspaceRefV1(workspace);
-    return { workspace, project: { serverId, projectId: projectKey } };
+    return matchAcceptedWorkspaceFromRefs({ ...input, workspaceRefs, homeServerId });
 }

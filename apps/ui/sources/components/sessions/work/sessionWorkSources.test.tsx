@@ -14,6 +14,7 @@ import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStore
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { resolveSessionListHomeKey } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -36,7 +37,8 @@ installDisconnectedServerSocketBoundary();
 const { storage } = await import('@/sync/domains/state/storage');
 const { t } = await import('@/text');
 // Load the real Work graph at collection so the test budget measures the journey.
-const { useSessionWorkSourcesOwner, toWorkReportSessionSource } = await import('./sessionWorkSources');
+const { SessionWorkSourcesProvider, useSessionWorkSourcesOwner, toWorkReportSessionSource } = await import('./sessionWorkSources');
+const { useSessionOverviewGroups } = await import('@/components/sessions/companion/overview/overviewWorkGroups');
 const { useSessionLineage } = await import('./sessionLineage');
 const { resolveSessionInstructionsPolicy, useSessionInstructionsDetail } = await import('./useSessionInstructionsSource');
 const { useSessionAgentActivity } = await import('@/hooks/session/useSessionAgentActivity');
@@ -285,6 +287,54 @@ describe('the Session Work operation source', () => {
         } finally { storage.setState(initial, true); await connection.dispose(); }
     });
 
+    it('reads who stopped each helper of a stopped lead before any panel opens, so Go on with all reaches everyone', async () => {
+        const { createSessionViewerFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+        const read: string[] = [];
+        const connection = await restoreServerAccountForTest({
+            serverUrl: 'https://crew-stopped.test', serverIdentityId: 'srv_crew_stopped', accountId: 'account',
+            request: async (url, init) => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v2/sessions/read-batch') read.push(...JSON.parse(String(init?.body)).sessionIds);
+                else if (path.startsWith('/v2/sessions/')) read.push(path.split('/')[3]!);
+                return path === '/v1/account/encryption/currentness'
+                    ? Response.json(createPlainAccountEncryptionCurrentnessFixture()) : new Response(null, { status: 404 });
+            },
+        });
+        const initial = storage.getState();
+        const serverId = connection.home.id;
+        const session = (id: string, facts: Partial<Parameters<typeof createSessionFixture>[0]>) => createSessionFixture({ id, serverId, encryptionMode: 'plain',
+            active: false, lastViewedSessionSeq: 1, viewer: createSessionViewerFixture({ attention: { needsAttention: false, reasons: [], primary: null, presentation: 'full' } }), metadata: { path: '/work', host: 'runner', lifecycleState: 'stopped' }, ...(id === 'lead' ? {} : { manager: { sessionId: 'lead' } }), ...facts });
+        const lead = session('lead', { latestTurnId: 'turn-lead', latestTurnStatus: 'cancelled' });
+        const rows = [lead, session('page', { latestTurnId: 'turn-page', latestTurnStatus: 'cancelled' }), session('codes', { latestTurnId: 'turn-codes', latestTurnStatus: 'completed' })]
+            .map(entry => buildSessionListRenderableFromSession(entry));
+        const working = { ...lead, active: true, activeAt: Date.now(), latestTurnStatus: 'in_progress' as const };
+        storage.setState({ sessions: { lead: working }, sessionListRowsByServerId: { [serverId]: Object.fromEntries(rows.map(row => [row.id, row])) } });
+        try {
+            const hook = await renderHook(() => useSessionWorkSourcesOwner({ sessionId: 'lead', serverId, ownerMetadata: null,
+                agentActivity: useSessionAgentActivity({ sessionId: 'lead', serverId }) }));
+            try {
+                await act(async () => { await Promise.resolve(); });
+                expect(read).toEqual([]);
+                await act(async () => { storage.setState({ sessions: { lead } }); });
+                expect(hook.getCurrent().leadStatus?.state).toBe('stopped');
+                await vi.waitFor(() => expect([...new Set(read)]).toEqual(['page']));
+
+                // It had just finished its turn, so only the person's Stop kept in its record tells that it stands still.
+                const ready = { ...lead, latestTurnStatus: 'completed' as const, latestTurnStatusObservedAt: Date.now(), meaningfulActivityAt: lead.createdAt };
+                await act(async () => { storage.setState({ sessions: { lead: ready } }); });
+                expect(hook.getCurrent().leadStatus).toMatchObject({ state: 'ready' });
+                const stop = { v: 1 as const, cause: 'explicit_stop' as const, requestId: 'stop', requestedAtMs: 1 };
+                const held = { ...ready, metadata: { ...lead.metadata!, sessionExplicitStopV1: stop } };
+                await act(async () => { storage.setState({ sessions: { lead: held } }); });
+                expect(hook.getCurrent().leadStatus).toMatchObject({ state: 'stopped', tone: 'neutral' });
+                const running = { ...held, active: true, activeAt: Date.now() };
+                await act(async () => { storage.setState({ sessions: { lead: running }, sessionListRowsByServerId: { [serverId]: { lead: buildSessionListRenderableFromSession(running) } } }); });
+                expect(hook.getCurrent().leadStatus?.state).not.toBe('stopped');
+            } finally { await hook.unmount(); }
+        } finally { storage.setState(initial, true); await connection.dispose(); }
+    });
+
     it('says what a report waiting for permission wants, from the request when it is held and from its kind otherwise', async () => {
         const { createSessionViewerFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
         const { resolveSessionListHomeKey } = await import('@/sync/domains/session/listing/sessionListRowStateLookup');
@@ -299,6 +349,147 @@ describe('the Session Work operation source', () => {
         expect(toWorkReportSessionSource({ record: row, baseSession: waiting, serverId: waiting.serverId }, now).activity)
             .toBe('sessionWork.row.needsApproval');
     });
+    it('groups failures of the same Team credential and retains a different credential and a superseded issue as separate pieces', async () => {
+        const { projectWork } = await import('./workProjection');
+        const { groupPiecesByFailure } = await import('./workPieces');
+        const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+        const { createSessionViewerFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const now = Date.now();
+        const reports = ['first', 'second', 'different', 'stale'].map((id, index) => createSessionFixture({
+            id, manager: { sessionId: 'lead' }, active: true, activeAt: now, latestTurnStatus: 'failed',
+            latestTurnStatusObservedAt: now, latestTurnId: id,
+            viewer: createSessionViewerFixture({ attention: { needsAttention: true, reasons: ['failed'], primary: 'failed', presentation: 'full' } }),
+            lastRuntimeIssue: {
+                v: 1, scope: 'primary_session', status: 'failed', source: 'team_credential', occurredAt: now,
+                agentTurnId: index === 3 ? 'superseded' : id, code: 'team_credential',
+                teamCredential: { v: 1, reasonCode: 'source_unavailable', resourceId: index === 2 ? 'other-key' : 'shared-key' },
+            },
+        }));
+        const projection = projectWork({
+            sessionId: 'lead', reportSessions: reports.map((report, index) => toWorkReportSessionSource(index % 2 === 0 ? report
+                : { record: buildSessionListRenderableFromSession(report, undefined, []), serverId: report.serverId }, now)),
+            agentEntries: [], managedRuns: [], workflowHeadlineRuns: [], ownTriggerRunIds: new Set(),
+            describeAgentStatus: entry => entry.status, describeProgress: () => '',
+            pieceSources: reports.map(({ id }) => ({
+                ref: { kind: 'assignment', sessionId: id, name: id }, title: id,
+                classification: { state: 'started' }, workerKeys: [`session:${id}`],
+            })),
+        });
+        expect(projection.pieces[2]?.cause?.key).toBeTruthy();
+        expect(projection.pieces[3]?.cause).toBeUndefined();
+        expect(groupPiecesByFailure(projection.pieces).map(({ pieces }) => pieces)).toEqual([projection.pieces.slice(0, 2)]);
+    });
+
+    it('uses the admitted failed-turn reason once for matching reports and keeps other failures separate', async () => {
+        const { runtimeFailureDiagnosticLocalId } = await import('@happier-dev/protocol/sessions/control/runtimeIssueV1');
+        const { buildSessionMessageByLocalIdPath } = await import('@/sync/api/session/readSessionMessageByLocalId');
+        const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+        const { createSessionViewerFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { createSessionMetadataHttpBoundary } = await import('@/dev/testkit/harness/sessionMetadataHttpBoundary');
+        const sessionHttp = createSessionMetadataHttpBoundary(() => storage.getState().sessions);
+        const reason = 'The test delivery service didn’t answer.';
+        const otherReason = 'The inventory service did not answer.';
+        const now = Date.now();
+        const reports = ['cart', 'delivery', 'inventory', 'inaccessible', 'mismatched', 'recovered'];
+        const rowReads: string[] = [];
+        let openReads = 0;
+        let mostOpenReads = 0;
+        const issues = new Map(reports.map(id => [id, {
+            v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+            occurredAt: now, agentTurnId: id === 'delivery' ? 'codex-provider-turn' : id, code: 'acp_turn_failed',
+            failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', providerErrorCode: -32000 },
+        } as const]));
+        const connection = await restoreServerAccountForTest({
+            serverUrl: 'https://work-failure-cause.test', serverIdentityId: 'srv_work_failure_cause', accountId: 'reader',
+            request: async (url, init) => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                for (const [id, issue] of issues) {
+                    const localId = runtimeFailureDiagnosticLocalId(id);
+                    if (path !== buildSessionMessageByLocalIdPath(id, localId)) continue;
+                    rowReads.push(id);
+                    mostOpenReads = Math.max(mostOpenReads, ++openReads);
+                    await new Promise(resolve => setTimeout(resolve, 5));
+                    openReads -= 1;
+                    if (id === 'inaccessible') return new Response(null, { status: 404 });
+                    return Response.json({ message: { id: `row-${id}`, localId, seq: 1, createdAt: now,
+                        content: { t: 'plain', v: { role: 'agent', content: {
+                            type: 'event', id: localId, data: { type: 'message', message: 'A transcript fallback' },
+                        },
+                            meta: { source: 'runtime', runtimeIssueHasNativeReason: true,
+                                runtimeIssueV1: { ...issue, occurredAt: id === 'mismatched' ? now - 1 : now, failureCause: {
+                                ...issue.failureCause, providerErrorMessage: id === 'inventory' ? otherReason : reason,
+                            } } } } },
+                    } });
+                }
+                return sessionHttp.handle(url, init);
+            },
+        });
+        const initial = storage.getState();
+        const serverId = connection.home.id;
+        const lead = createSessionFixture({ id: 'lead', serverId, encryptionMode: 'plain' });
+        const children = reports.map(id => createSessionFixture({
+            id, serverId, encryptionMode: 'plain', manager: { sessionId: 'lead' },
+            active: true, activeAt: now, latestTurnId: id, latestTurnStatus: id === 'recovered' ? 'completed' : 'failed',
+            latestTurnStatusObservedAt: now, lastRuntimeIssue: issues.get(id),
+            viewer: createSessionViewerFixture({ attention: { needsAttention: true, reasons: ['failed'], primary: 'failed', presentation: 'full' } }),
+        }));
+        storage.setState({
+            sessions: Object.fromEntries([lead, ...children].map(session => [session.id, session])),
+            sessionListRowsByServerId: { [serverId]: Object.fromEntries([lead, ...children].map(session =>
+                [session.id, buildSessionListRenderableFromSession(session)])) },
+        });
+        try {
+            const hook = await renderHook(() => useSessionWorkSourcesOwner({ sessionId: 'lead', serverId, ownerMetadata: null,
+                agentActivity: useSessionAgentActivity({ sessionId: 'lead', serverId }) }));
+            try {
+                const cause = (id: string) => hook.getCurrent().projection.sessions.find(({ key }) => key === `session:${id}`)?.cause;
+                await vi.waitFor(() => expect([...rowReads].sort()).toEqual(['cart', 'delivery', 'inaccessible', 'inventory', 'mismatched']));
+                await vi.waitFor(() => {
+                    expect(cause('cart')?.summary).toBe(reason);
+                    expect(cause('delivery')).toEqual(cause('cart'));
+                    expect(cause('inventory')?.summary).toBe(otherReason);
+                });
+                expect(cause('inventory')?.key).not.toBe(cause('cart')?.key);
+                expect(cause('inaccessible')?.summary).toBe(t('errors.agentStoppedWithError'));
+                expect(cause('mismatched')?.summary).toBe(t('errors.agentStoppedWithError'));
+                expect(cause('recovered')).toBeUndefined();
+                expect(mostOpenReads).toBe(1);
+                await hook.rerender();
+                expect(rowReads.sort()).toEqual(['cart', 'delivery', 'inaccessible', 'inventory', 'mismatched']);
+            } finally { await hook.unmount(); }
+        } finally { storage.setState(initial, true); await connection.dispose(); }
+    });
+
+    it('says what a finished helper said instead of its state a second time', () => {
+        const now = Date.now();
+        const report = createSessionFixture({ id: 'report', manager: { sessionId: 'lead' }, active: false, activeAt: now });
+        const update = { workerKind: 'session', workerId: report.id, ownerState: 'settled', wake: 'finished',
+            messageId: 'finished', createdAt: now } as const;
+        const activity = (headline: string) => toWorkReportSessionSource(report, now, {
+            workerUpdate: { ...update, headline }, lastWord: 'The page is ready.',
+        }).activity;
+        expect(activity('Finished its turn')).toBe('The page is ready.');
+        expect(activity('Two of three drafts fit')).toBe('Two of three drafts fit');
+    });
+    it('keeps a managed Session failure reported to its lead on the Work item', async () => {
+        const { projectWork } = await import('./workProjection');
+        const { isWorkStatusFailure } = await import('@/components/work/status/resolveWorkStatusTone');
+        const now = Date.now();
+        const report = createSessionFixture({ id: 'report', manager: { sessionId: 'lead' },
+            active: true, activeAt: now, latestTurnStatus: 'completed', latestTurnStatusObservedAt: now });
+        const source = toWorkReportSessionSource(report, now, {
+            workerUpdate: { workerKind: 'session', workerId: report.id, ownerState: 'failed',
+                wake: 'finished', headline: 'The requested work failed', messageId: 'failure', createdAt: now - 1 },
+        });
+        const { sessions: [item] } = projectWork({
+            sessionId: 'lead', reportSessions: [source], agentEntries: [], managedRuns: [], workflowHeadlineRuns: [],
+            ownTriggerRunIds: new Set(), describeAgentStatus: entry => entry.status, describeProgress: () => '',
+        });
+        expect(item).toMatchObject({ key: 'session:report', status: { failedOutcome: true } });
+        expect(isWorkStatusFailure(item!.status)).toBe(true);
+    });
+
     it('uses the shared Agent and machine identity for Work map reports', () => {
         const session = createSessionFixture({ metadata: { ...createSessionFixture().metadata!,
             flavor: 'claude', host: 'MacBook Pro' } });
@@ -319,6 +510,114 @@ describe('the Session Work operation source', () => {
         const row = buildSessionListRenderableFromSession(declared);
         const reports = selectSessionReportSubtree({}, 'lead', 'home', { home: { child: row } });
         expect(toWorkReportSessionSource(reports[0]!, Date.now())).toMatchObject({ title: 'Review release', agentId: 'acme.reviewer' });
+    });
+    it('observes only independently admitted guest report facts from this Home', async () => {
+        const { createSessionAccessFixture, createSessionListRenderableSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const readOwners = await import('@/sync/ops/actions/mountedWorkReadAction');
+        const connection = await restoreServerAccountForTest({
+            serverUrl: 'https://work-guest-reports.test', serverIdentityId: 'srv_work_guest_reports', accountId: 'viewer',
+            request: async url => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+                return new Response(null, { status: 404 });
+            },
+        });
+        const initial = storage.getState();
+        const serverId = connection.home.id;
+        const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'viewer' };
+        const now = Date.now();
+        const lead = createSessionFixture({ id: 'guest-lead', serverId, ownerAccountId: 'installed-owner', accessLevel: 'view' });
+        const manager = { sessionId: lead.id };
+        const ownerOnly = createSessionFixture({ id: 'hydrated-only', serverId, manager });
+        const report = createSessionListRenderableSessionFixture({ id: 'guest-report', serverId, manager,
+            ownerAccountId: 'installed-owner', accessLevel: 'view', active: true, activeAt: now, thinking: true, thinkingAt: now,
+            meaningfulActivityAt: now - 10, metadata: { name: 'Viewer-visible report', path: '/private-folder', host: 'report-host' } });
+        const archived = createSessionListRenderableSessionFixture({ id: 'guest-archive', serverId, manager,
+            accessLevel: 'view', archivedAt: now, metadata: { path: '/private-workspace', host: 'report-host' } });
+        const denied = createSessionListRenderableSessionFixture({ id: 'denied-report', serverId, manager,
+            access: createSessionAccessFixture('view', { readTranscript: false }), active: true, activeAt: now,
+            thinking: true, thinkingAt: now, metadata: { name: 'Denied name', path: '', host: '' } });
+        const heldReport = createSessionFixture({ id: report.id, serverId, manager, active: false, archivedAt: now,
+            metadata: { name: 'Held owner title', path: '', host: '' } });
+        const rows = { [report.id]: report, [archived.id]: archived, [denied.id]: denied };
+        storage.setState({
+            sessions: { [lead.id]: lead, [ownerOnly.id]: ownerOnly, [heldReport.id]: heldReport },
+            sessionListRowsByServerId: {
+                [serverId]: rows,
+                'different-home': { [denied.id]: { ...denied, serverId: 'different-home', access: createSessionAccessFixture('view') } },
+            },
+        });
+        try {
+            const hook = await renderHook(() => useSessionWorkSourcesOwner({ sessionId: lead.id, serverId, ownerMetadata: null,
+                agentActivity: useSessionAgentActivity({ sessionId: lead.id, serverId }) }));
+            try {
+                expect(hook.getCurrent().projection.sessions.map(item => item.key)).toContain('session:hydrated-only');
+                expect(hook.getCurrent().projection.sessions.map(item => item.key)).toContain('session:denied-report');
+                const owner = readOwners.findMountedWorkReadOwner?.(scope, lead.id);
+                expect(owner?.readGuest?.().projection).toMatchObject({
+                    sessions: [{ title: 'Viewer-visible report', status: { bucket: 'working' }, atMs: now - 10 }],
+                    archivedSessions: [{ title: t('message.provenanceSession'), status: { state: 'archived' } }],
+                    summary: { sessions: 1, outstanding: 1, needsYou: 0, stalled: 0, runs: 0 },
+                });
+                const { createSessionCallerHostedHtmlRequestController } = await import(
+                    '@/components/ui/surfaces/hostedHtml/sessionCallerHostedHtmlRequestController');
+                const events: unknown[] = [];
+                const openWorkRow = vi.fn();
+                let homeCurrent = true;
+                const controller = createSessionCallerHostedHtmlRequestController({
+                    ...scope, serverIdentityId: 'srv_work_guest_reports', sessionId: lead.id,
+                    sessionWork: true, isSessionOwned: () => false, isSessionCurrent: () => true,
+                    isAccountCurrent: () => homeCurrent, openWorkRow,
+                    readActionsSettings: async () => normalizeActionsSettingsV1({ v: 1, actions: {}, callerSurfacePolicies: {
+                        foreign_session_html: { 'session.work.get': 'allowed' },
+                    } }),
+                    executeHostAction: async () => ({ ok: true, result: null }),
+                    pluginTarget: null, publishResourceEvent: event => events.push(event), notify: () => {},
+                });
+                const resource = { hostRead: 'session.work.get', input: {} };
+                const read = { method: 'readResource' as const, requestId: 'read', payload: { resource } };
+                const readValue = async () => {
+                    const result = await controller.handleRequest(read);
+                    expect(result).toMatchObject({ contentType: 'application/json' });
+                    const bytes = Buffer.from((result as { bytesBase64: string }).bytesBase64, 'base64').toString();
+                    expect(bytes).not.toMatch(/Held owner title|hydrated-only|Denied name|private-folder|private-workspace|guest-report/);
+                    return JSON.parse(bytes);
+                };
+                try {
+                    await expect(controller.handleRequest({ method: 'watchResource', requestId: 'watch',
+                        payload: { resource, subscriptionId: 'mounted-guest' },
+                    })).resolves.toMatchObject({ subscriptionId: 'mounted-guest' });
+                    const initialValue = await readValue();
+                    expect(initialValue).toMatchObject({
+                        summary: { sessions: 1, outstanding: 1, runs: 0 },
+                        rows: [{ title: 'Viewer-visible report', status: { bucket: 'working' } }, { title: t('message.provenanceSession') }],
+                    });
+                    const key = initialValue.rows[0].key;
+                    const open = { method: 'openResource' as const, requestId: 'open', payload: { kind: 'sessionWorkRow', key } };
+                    await expect(controller.handleRequest(open, { consumeHostTransientActivation: () => true })).resolves.toBeNull();
+                    expect(openWorkRow).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ open: { kind: 'session', sessionId: report.id } }));
+                    const updated = { ...report, metadata: { ...report.metadata!, name: 'Updated viewer report' } };
+                    await act(async () => { storage.setState({ sessionListRowsByServerId: { [serverId]: {
+                        ...rows, [report.id]: updated,
+                    } } }); });
+                    expect(events).toContainEqual(expect.objectContaining({ kind: 'invalidated', subscriptionId: 'mounted-guest' }));
+                    expect((await readValue()).rows).toMatchObject([{ key, title: 'Updated viewer report' }, { title: t('message.provenanceSession') }]);
+                    await act(async () => { storage.setState({ sessionListRowsByServerId: { [serverId]: {
+                        ...rows, [report.id]: { ...updated, access: denied.access },
+                    } } }); });
+                    expect(await readValue()).toMatchObject({ summary: { sessions: 0, outstanding: 0, runs: 0 },
+                        rows: [{ title: t('message.provenanceSession') }] });
+                    await expect(controller.handleRequest(open, { consumeHostTransientActivation: () => true })).resolves.toMatchObject({ code: 'denied' });
+                    const pendingRead = controller.handleRequest(read);
+                    homeCurrent = false;
+                    controller.retireWork?.('stale_surface');
+                    await expect(pendingRead).resolves.toMatchObject({ code: 'stale_surface' });
+                    expect(events.at(-1)).toMatchObject({ kind: 'error', code: 'stale_surface', subscriptionId: 'mounted-guest' });
+                } finally { controller.dispose(); }
+            } finally { await hook.unmount(); }
+        } finally { storage.setState(initial, true); await connection.dispose(); }
     });
     it('avoids report inventory traversal on unrelated publications while updating admitted rows, relations and hydrated bases', async () => {
         const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
@@ -452,6 +751,32 @@ describe('the Session Work operation source', () => {
                 manager: { sessionId: 'lead' }, metadata: { ...session.metadata!, name: 'Hydrated fallback' } });
             await act(async () => { storage.getState().applySessions([fallback]); });
             expect(hook.getCurrent().projection.sessions.map(item => item.title)).toContain('Hydrated fallback');
+            const overview = await renderHook((home: string) => useSessionOverviewGroups({ serverId: home, sessionId: 'lead' }), {
+                initialProps: serverId,
+                wrapper: ({ children }) => <SessionWorkSourcesProvider value={hook.getCurrent()}>{children}</SessionWorkSourcesProvider>,
+            });
+            const initialGroups = overview.getCurrent();
+            expect(initialGroups.needsYou.map(item => item.key)).toEqual(['session:report']);
+            const deliverUpdate = async (seq: number, ownerState: 'failed' | 'settled') => {
+                await act(async () => { storage.getState().applyMessages('lead', [{
+                    id: `worker-update-${seq}`, seq, localId: null, createdAt: now + seq, role: 'event', isSidechain: false,
+                    content: { type: 'worker-update', update: { v: 1, workerKind: 'session', workerId: fallback.id,
+                        ownerState, wake: ownerState === 'failed' ? 'needs_you' : 'finished',
+                        headline: '24 of 24 checked, 2 failed', canInspect: true,
+                    } },
+                }]); });
+                return overview.rerender();
+            };
+            const delivered = await deliverUpdate(4, 'failed');
+            expect(delivered.didntWork).toMatchObject([{ key: 'session:fallback', outcomeAtMs: now + 4 }]);
+            expect(delivered.needsYou).toBe(initialGroups.needsYou);
+            expect(delivered.ongoing).toBe(initialGroups.ongoing);
+            expect(await overview.rerender()).toBe(delivered);
+            const otherHome = await overview.rerender('other-home');
+            expect(otherHome).toEqual({ needsYou: [], didntWork: [], ongoing: [] });
+            await overview.rerender(serverId);
+            expect((await deliverUpdate(5, 'settled')).didntWork).toEqual([]);
+            await overview.unmount();
             const row = buildSessionListRenderableFromSession(fallback);
             await act(async () => { storage.getState().applyServerScopedSessionListRows(serverId,
                 [{ ...row, manager: null }], { source: 'rowOnly', mode: 'append' }); });
@@ -671,7 +996,7 @@ describe('the Session Work source owner: own trigger runs (ORC R-09, INT §6 I4)
         const machine = createMachineFixture({ id: 'work-mac',
             metadata: { ...createMachineFixture().metadata!, displayName: 'Studio Mac' } });
 
-        const idleAgentActivity = { entries: [] } as unknown as Parameters<typeof useSessionWorkSourcesOwner>[0]['agentActivity'];
+        const idleAgentActivity = { entries: [], subagents: [] } as unknown as Parameters<typeof useSessionWorkSourcesOwner>[0]['agentActivity'];
         const isReportContextCall = ([session]: readonly unknown[]) => {
             const candidate = session as { id?: string; metadata?: { machineId?: string } } | undefined;
             return candidate?.id === report.id || candidate?.metadata?.machineId === 'work-mac';
@@ -700,7 +1025,12 @@ describe('the Session Work source owner: own trigger runs (ORC R-09, INT §6 I4)
 
             // 2. With an active report session, unrelated store mutations do 0 report context work,
             // while a real machine displayName update still propagates into the Work projection.
+            // Start the sample with the report's list name already loaded.
+            const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
             storage.getState().applySessions([lead, report]);
+            storage.setState({ sessionListRowsByServerId: {
+                [serverId]: { [report.id]: buildSessionListRenderableFromSession(report) },
+            } });
             const hook = await renderHook(() => useSessionWorkSourcesOwner({
                 sessionId: lead.id, serverId, ownerMetadata: null,
                 agentActivity: idleAgentActivity,

@@ -188,14 +188,18 @@ export function projectConnectedAccountPurposeAccess(
   )) });
 }
 
+function projectRequiredHostAccess(manifest: CanonicalPluginManifest): PluginInstallationReview['requiredHostAccess'] {
+  return [
+    ...projectPluginInstallationReviewHostAccess({ pluginId: manifest.id, requests: manifest.hostAccess.required }),
+    ...projectConnectedAccountPurposeAccess(manifest.id, connectedAccountPurposeRequestsByKey(manifest).values()),
+  ];
+}
+
 /** What a person reads before installing: what the plugin adds, may use and may install. */
 export function projectPluginInstallSummary(manifest: CanonicalPluginManifest) {
   return {
     contributions: projectContributions(manifest),
-    requiredHostAccess: [
-      ...projectPluginInstallationReviewHostAccess({ pluginId: manifest.id, requests: manifest.hostAccess.required }),
-      ...projectConnectedAccountPurposeAccess(manifest.id, connectedAccountPurposeRequestsByKey(manifest).values()),
-    ],
+    requiredHostAccess: projectRequiredHostAccess(manifest),
     optionalHostAccess: projectOptionalHostAccess(manifest.id, manifest.hostAccess.optional),
     managedDependencies: projectManagedDependencyTitles(manifest),
     requestInterceptors: projectRequestInterceptors(manifest),
@@ -425,10 +429,7 @@ export function projectPluginInstallationReview(params: Readonly<{
         : params.uiArtifacts.verification,
       contributionIds,
     }),
-    requiredHostAccess: projectPluginInstallationReviewHostAccess({
-      pluginId: params.manifest.id,
-      requests: params.manifest.hostAccess.required,
-    }),
+    requiredHostAccess: projectRequiredHostAccess(params.manifest),
     optionalHostAccess: projectOptionalHostAccess(params.manifest.id, params.manifest.hostAccess.optional),
     rawCredentialAccess,
     compatibility: Object.freeze({

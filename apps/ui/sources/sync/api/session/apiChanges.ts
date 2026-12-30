@@ -1,3 +1,4 @@
+import { parseRetryAfterHeader } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { serverFetch, type ServerFetch } from '@/sync/http/client';
@@ -18,6 +19,18 @@ const REQUEST_ORIGIN = {
     callSite: 'sync/api/session/apiChanges.ts#fetchChanges',
 } satisfies RequestOriginDeclaration;
 
+export type ChangesReadError = {
+    status: 'error';
+    failure?:
+        | { kind: 'rate-limited'; retryAfterMs: number | null }
+        | { kind: 'invalid-page'; reason: 'cursor-mismatch' | 'body' };
+};
+
+function readRateLimit(response: Response): ChangesReadError {
+    const { retryAfterMs } = parseRetryAfterHeader(response.headers.get('Retry-After'), { nowMs: Date.now() });
+    return { status: 'error', failure: { kind: 'rate-limited', retryAfterMs } };
+}
+
 export async function fetchChanges(params: {
     credentials: AuthCredentials;
     afterCursor: string | null;
@@ -30,7 +43,7 @@ export async function fetchChanges(params: {
 }): Promise<
     | { status: 'ok'; changes: ChangeEntry[]; nextCursor: string; full?: boolean }
     | { status: 'cursor-gone'; currentCursor: string }
-    | { status: 'error' }
+    | ChangesReadError
 > {
     const after = (() => {
         if (!params.afterCursor) return 0;
@@ -63,10 +76,12 @@ export async function fetchChanges(params: {
         return { status: 'error' };
     }
 
+    if (response.status === 429) return readRateLimit(response);
+
     // A stale capability observation must not turn an ignored header into a successful read from zero.
     if (cursorHeader && (response.ok || response.status === 410)
         && response.headers.get(CHANGES_AFTER_CURSOR_HTTP_HEADER) !== String(after)) {
-        return { status: 'error' };
+        return { status: 'error', failure: { kind: 'invalid-page', reason: 'cursor-mismatch' } };
     }
 
     if (response.status === 410) {
@@ -90,19 +105,19 @@ export async function fetchChanges(params: {
         const raw = await response.json();
         const parsed = ChangesResponseSchema.safeParse(raw);
         if (!parsed.success) {
-            return { status: 'error' };
+            return { status: 'error', failure: { kind: 'invalid-page', reason: 'body' } };
         }
         const { changes, nextCursor, full } = parsed.data;
         return { status: 'ok', changes, nextCursor: String(nextCursor), ...(full === undefined ? {} : { full }) };
     } catch {
-        return { status: 'error' };
+        return { status: 'error', failure: { kind: 'invalid-page', reason: 'body' } };
     }
 }
 
 export async function fetchCurrentChangesCursor(params: {
     credentials: AuthCredentials;
     request?: ServerFetch;
-}): Promise<{ status: 'ok'; cursor: string; changesFloor: number } | { status: 'error' }> {
+}): Promise<{ status: 'ok'; cursor: string; changesFloor: number } | ChangesReadError> {
     let response: Response;
     try {
         response = await (params.request ?? serverFetch)(
@@ -118,6 +133,8 @@ export async function fetchCurrentChangesCursor(params: {
     } catch {
         return { status: 'error' };
     }
+
+    if (response.status === 429) return readRateLimit(response);
 
     if (!response.ok) {
         return { status: 'error' };

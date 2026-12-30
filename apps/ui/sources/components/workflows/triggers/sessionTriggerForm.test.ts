@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import { resolveWorkflowStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { WorkflowTriggerSetV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { TriggerTargetV1Schema } from '@happier-dev/protocol/workflows/triggers/triggerTargetSchemaV1';
 import { AutomationTriggerDefinitionBindingV1Schema, sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { AutomationActionTriggerSchema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
@@ -21,6 +22,7 @@ import {
     readSessionAttentionFilterOptions,
     readSessionAttentionKindFilter,
     readSessionNumericThresholdFilter,
+    readScheduleWhen,
     readTriggerThen,
     readTriggerWhen,
     readWorkflowTriggerSetForm,
@@ -32,6 +34,42 @@ import {
 const selection = { agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } };
 
 describe('session trigger form', () => {
+    it('keeps schedule-derived periods unset at save while preserving explicitly supplied periods', () => {
+        const schedule = { kind: 'interval', scheduleExpr: null, everyMs: 3_600_000, timezone: 'Europe/Amsterdam' } as const;
+        const when = readScheduleWhen(schedule);
+        const declarations = [{ name: 'period', valueType: 'json', required: true,
+            defaultFrom: { kind: 'previous_calendar_month' } }] as const;
+        const alternate = { startDate: '2025-02-01', endDate: '2025-02-28' };
+        const read = (values: Readonly<Record<string, typeof alternate>>, manual = false, rawTextValues?: Record<string, string>) =>
+            projectSessionTriggerWorkflowInputFields({ when, schedules: [schedule], inputs: declarations, values, manual, rawTextValues });
+        const automatic = read({});
+        expect(automatic[0]).toMatchObject({ blocking: false, value: undefined });
+        expect(buildSessionTriggerWorkflowInputs({ when, fields: automatic, declarations: [...declarations], retainedInputs: {} })).toEqual({});
+        const manual = read({}, true);
+        expect(manual[0]).toMatchObject({ blocking: true, errorCode: 'missing_required_input' });
+        expect(read({ period: alternate }, true)[0]).toMatchObject({ blocking: false, value: alternate });
+        const explicit = read({ period: alternate });
+        expect(buildSessionTriggerWorkflowInputs({ when, fields: explicit, declarations: [...declarations], retainedInputs: {} }))
+            .toEqual({ period: alternate });
+        expect(read({}, false, { period: '{' })[0]).toMatchObject({ blocking: true, errorCode: 'invalid_input' });
+    });
+
+    it.each([
+        { kind: 'once', scheduledAt: Date.UTC(2032, 0, 1, 0, 30) },
+        { kind: 'interval', scheduleExpr: null, everyMs: 3_600_000, timezone: null },
+    ] as const)('requires a value or a Workflow fallback for a zoneless $kind', (schedule) => {
+        const when = readScheduleWhen(schedule);
+        const base = { name: 'period', valueType: 'json', required: true } as const;
+        const read = (timeZone?: string) => projectSessionTriggerWorkflowInputFields({
+            when,
+            schedules: [schedule],
+            inputs: [{ ...base, defaultFrom: { kind: 'previous_calendar_month', timeZone } }],
+            values: {},
+        })[0];
+        expect(read()).toMatchObject({ value: undefined, blocking: true, errorCode: 'missing_required_input' });
+        expect(read('America/Los_Angeles')).toMatchObject({ value: undefined, blocking: false, errorCode: null });
+    });
+
     it('preserves a saved PR watch deadline while changing unrelated fields', () => {
         const deadline = { kind: 'once' as const, scheduledAt: 1_800_000_000_000 };
         const pullRequest = { repository: 'happier-dev/happier', number: 42 };
@@ -483,21 +521,36 @@ describe('session trigger form', () => {
         expect(readTriggerWhen(triggers[1]!)).toEqual({ kind: 'schedule', schedule: null, expression: '*/15 * * * *', timezone: null });
     });
 
-    it.each([null, 'viewed-session'])('keeps a retained lifecycle source independent of the editor context %s', async sessionId => {
+    it.each([
+        [['parentTurnCompleted', 'parentTurnFailed', 'parentTurnCancelled'], null],
+        [['parentTurnCompleted', 'parentTurnFailed', 'parentTurnCancelled'], 'viewed-session'],
+        [['userActionRequired'], 'viewed-session'],
+    ] as const)('keeps a retained lifecycle source %j independent of the editor context %s', async (events, sessionId) => {
         const { WorkflowTriggerSetV1Schema } = await import('@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1');
         const trigger = WorkflowTriggerSetV1Schema.parse({ automationId: 'habit', revision: 1, enabled: true,
             health: 'available', target: { kind: 'workflow', ref: 'builtin:review-and-converge' },
             triggers: [{ id: 'event', revision: 1, kind: 'sessionLifecycle', enabled: true,
-                subject: { kind: 'session', serverId: 'portable-home', sessionId: 'original-source' }, events: ['parentTurnCompleted', 'parentTurnFailed', 'parentTurnCancelled'],
+                subject: { kind: 'session', serverId: 'portable-home', sessionId: 'original-source' }, events,
                 policy: { kind: 'currentTurn', sourceTurnId: 'turn-7' }, createdAt: 1, updatedAt: 1,
                 remainingOccurrences: 1, status: { state: 'waiting', runId: null }, triggerDefinitionEnvelope: 'opened-definition' }] }).triggers[0]!;
         const when = readTriggerWhen(trigger);
         if (!when) throw new Error('Expected editable lifecycle');
         expect(buildTriggerDefinition({ when, enabled: false, sessionId })).toEqual({
             kind: 'sessionLifecycle', enabled: false, subject: { kind: 'session', serverId: 'portable-home', sessionId: 'original-source' },
-            events: ['parentTurnCompleted', 'parentTurnFailed', 'parentTurnCancelled'],
+            events,
             policy: { kind: 'currentTurn', sourceTurnId: 'turn-7' },
         });
+    });
+
+    it('keeps every date of a monthly schedule, unless its saved overlap was chosen otherwise', () => {
+        const build = (when: NonNullable<ReturnType<typeof readTriggerWhen>>) => buildTriggerDefinition({ when, enabled: true, sessionId: null });
+        const saved = (scheduleExpr: string, overlapPolicy?: string) => readTriggerWhen({ kind: 'schedule',
+            schedule: { kind: 'cron', scheduleExpr, everyMs: null, timezone: 'Europe/Zurich' }, ...(overlapPolicy ? { overlapPolicy } : {}) } as never)!;
+        expect(build(saved('0 9 * * 1#1'))).toMatchObject({ overlapPolicy: 'queue_all', schedule: { scheduleExpr: '0 9 * * 1#1' } });
+        expect(build(saved('0 9 * * 5L', 'allow_concurrent'))).toMatchObject({ overlapPolicy: 'allow_concurrent' });
+        expect(build(saved('0 9 * * 5L', 'keep_latest'))).not.toHaveProperty('overlapPolicy');
+        expect(build(saved('0 9 * * 1'))).not.toHaveProperty('overlapPolicy');
+        expect(build(saved('0 9 * * 1', 'queue_all'))).toMatchObject({ overlapPolicy: 'queue_all' });
     });
 
     it('reads an hourly cron as the simple Every hour schedule, and writes it back as the same cron', () => {
@@ -530,6 +583,21 @@ describe('session trigger form', () => {
         expect(target.definition.blocks[0]?.kind === 'action' ? Object.keys(target.definition.blocks[0].input) : null).toEqual(['message']);
         expect(readTriggerThen(target)).toEqual({ kind: 'doAction', actionId: 'session.message.send', input: { message: 'Status?' } });
         expect(buildTriggerTarget({ kind: 'doAction', actionId: null, input: {} })).toBeNull();
+    });
+
+    it.each(['account', 'session'] as const)('keeps a Do Action condition when only the rest of a %s trigger is edited', scope => {
+        const plain = buildTriggerTarget({ kind: 'doAction', actionId: 'session.message.send', input: { message: 'Status?' } }, scope);
+        if (plain?.kind !== 'inline') throw new Error('expected an inline target');
+        const withStep = (extra: object) => TriggerTargetV1Schema.parse({ ...plain, definition: { ...plain.definition,
+            blocks: plain.definition.blocks.map(block => ({ ...block, ...extra })) } });
+        const conditional = withStep({ onlyWhen: { kind: 'compare', left: { kind: 'literal', value: 'a' }, operator: 'eq',
+            right: { kind: 'literal', value: 'b' } } });
+        expect(conditional).toMatchObject({ definition: { blocks: [{ onlyWhen: expect.anything() }] } });
+        expect(buildTriggerTarget(readTriggerThen(conditional), scope)).toEqual(conditional);
+
+        const named = withStep({ id: 'ask-status' });
+        expect(readTriggerThen(named)).toMatchObject({ kind: 'doAction', input: { message: 'Status?' } });
+        expect(buildTriggerTarget(readTriggerThen(named), scope)).toEqual(named);
     });
 
     it('sends an Account prompt where Runs in says: a new session, a chosen session, or a background run', () => {

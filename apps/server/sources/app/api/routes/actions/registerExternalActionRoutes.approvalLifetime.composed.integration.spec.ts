@@ -6,13 +6,17 @@ import nacl from 'tweetnacl';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
-import { createExternalActionDaemonDispatchResponse, ExternalActionDaemonDispatchRequestSchema,
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { createExternalActionDaemonDispatchResponse, ExternalActionDaemonDispatchRequestSchema, ExternalActionResponseEnvelopeV1Schema,
     prepareExternalActionResponseEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { auth } from '@/app/auth/auth';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { createExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
+import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
+import { enqueuePendingMessage, projectPendingInputAdmissionResult } from '@/app/session/pending/pendingMessageService';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -167,4 +171,103 @@ describe('approval decision HTTP observation lifetime', () => {
                 await app.close();
             }
         });
+
+    it('stores a Session Send after its HTTP caller disconnects and rejoins the same input on retry', async () => {
+        const actionId = SESSION_MESSAGE_SEND_ACTION_ID_V1;
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const installationId = randomUUID();
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id,
+            metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+            installationId, installationPublicKey: nacl.sign.keyPair().publicKey, active: true,
+            operationProtocolCapabilitiesRevision: 1,
+            operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] },
+                sessionInputAdmission: { protocolVersions: [1, 2] } } } });
+        const homeId = await getOrCreateServerIdentityId();
+        const sessionId = randomUUID();
+        await db.session.create({ data: { id: sessionId, accountId: account.id, tag: randomUUID(),
+            metadata: '{}', encryptionMode: 'plain', runtimeMachineTarget: {
+                homeId, accountId: account.id, sessionId, machineId: machine.id, installationId,
+            } } });
+        await db.accessKey.create({ data: { accountId: account.id, machineId: machine.id, sessionId, data: 'binding' } });
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+        const path = `/v1/actions/${actionId}`;
+        const input = { sessionId, localId: randomUUID(), message: 'Continue the handover here', reply: 'none' };
+        const envelope = () => ({ v: 1, requestId: randomUUID(), target: { kind: 'machine', machineId: machine.id }, input });
+        const first = envelope();
+        const reachedDaemon = deferred<void>();
+        const releaseDaemon = deferred<void>();
+        const responseClosed = deferred<void>();
+        const settled = deferred<unknown>();
+        const dispatch = createExternalActionDaemonDispatcher({ io: new Server(),
+            // Substitute the daemon transport. The dispatched operands feed the real Pending writer.
+            forwardRpc: async call => {
+                const request = ExternalActionDaemonDispatchRequestSchema.parse(call.callParams);
+                const isFirst = request.envelope.requestId === first.requestId;
+                if (isFirst) {
+                    reachedDaemon.resolve();
+                    await releaseDaemon.promise;
+                }
+                try {
+                    const execution = await (async () => {
+                        if (call.cancellation?.signal.aborted) {
+                            return { ok: false as const, errorCode: 'cancelled', error: 'cancelled' };
+                        }
+                        if (request.envelope.v !== 1) throw new Error('Expected a plain Session Send');
+                        const send = getActionSpec(actionId).inputSchema.parse(request.envelope.input);
+                        if (!('message' in send) || typeof send.sessionId !== 'string' || !send.localId) {
+                            throw new Error('Expected a text message with a retained localId');
+                        }
+                        const write = await enqueuePendingMessage({
+                            actorUserId: request.principal.accountId, authentication: createPresentUserSessionAccessAuthentication(),
+                            sessionId: send.sessionId, localId: send.localId, targetMachineId: machine.id, messageRole: 'user',
+                            requestedAction: { v: 1, kind: 'steer_if_active' },
+                            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: send.message } } },
+                        });
+                        expect(write, JSON.stringify(write)).toMatchObject({ ok: true });
+                        return { ok: true as const, result: projectPendingInputAdmissionResult(send.localId, write) };
+                    })();
+                    if (isFirst) settled.resolve(execution);
+                    return { ok: true, result: createExternalActionDaemonDispatchResponse(prepareExternalActionResponseEnvelopeV1({
+                        v: 1, actionId, requestId: request.envelope.requestId, execution })) };
+                } catch (error) {
+                    if (isFirst) settled.resolve(error);
+                    throw error;
+                }
+            },
+        });
+        const app = createAuthenticatedTestApp({ authentication: 'real' });
+        app.addHook('onRequest', async (_request, reply) => { reply.raw.once('close', () => responseClosed.resolve()); });
+        registerExternalActionRoutes(app, { dispatch });
+        const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+        const client = httpRequest(`${origin}${path}`, { method: 'POST', headers });
+        const answered = new Promise<number | undefined>(resolve => {
+            client.on('response', reply => { reply.resume(); resolve(reply.statusCode); });
+            client.on('error', () => resolve(undefined));
+        });
+
+        try {
+            client.end(JSON.stringify(first));
+            expect(await Promise.race([reachedDaemon.promise, answered]), 'request answered before dispatch').toBeUndefined();
+            client.destroy();
+            await responseClosed.promise;
+            releaseDaemon.resolve();
+            expect(await settled.promise).toMatchObject({ ok: true, result: { localId: input.localId } });
+
+            const readStored = () => db.sessionPendingMessage.findMany({ where: { sessionId } });
+            const stored = await readStored();
+            expect(stored).toMatchObject([{ localId: input.localId,
+                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: input.message } } } }]);
+            const retry = await app.inject({ method: 'POST', url: path, headers, payload: envelope() });
+            expect(retry.statusCode, retry.body).toBe(200);
+            expect(ExternalActionResponseEnvelopeV1Schema.parse(retry.json()).execution).toMatchObject({
+                ok: true, result: { status: 'alreadyAccepted', localId: input.localId },
+            });
+            expect(await readStored()).toEqual(stored);
+        } finally {
+            releaseDaemon.resolve();
+            client.destroy();
+            await app.close();
+        }
+    });
 });

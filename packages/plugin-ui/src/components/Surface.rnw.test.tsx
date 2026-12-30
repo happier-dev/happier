@@ -6,6 +6,8 @@ import { createHostApiStub, createSurfaceContext } from '../surfaceFixture.testS
 import { PluginUiPresentationHostProviderInternal, type PluginUiPresentationHost } from '../presentationHost/context.js';
 import { Button, Card, Surface, Text } from './index.js';
 import { PluginUiProvider } from './PluginUiProvider.js';
+import { HappierUiPaletteProvider } from '../environment/context.js';
+import { resolveHappierUiPalette } from '../environment/hostedRealmPalette.js';
 import { HappierMaterialRoleProvider, HappierMaterialSurface } from '../presentation/layout/Surface.js';
 import { happierSurfaceGradientWebStyle, happierMaterialBackgroundColor, happierMaterialInnerBackgroundColor } from '../presentation/layout/material.js';
 import { HappierFieldTextBox, HappierSearchFieldBox } from '../presentation/form/FieldBox.js';
@@ -162,6 +164,25 @@ describe('Surface and Card', () => {
     expect(getComputedStyle(drawn('well-more')).backgroundColor).toBe(resolvedGlass);
     expect(getComputedStyle(drawn('well-add')).backgroundColor).toBe(resolvedGlass);
     expect(getComputedStyle(drawn('key-cap')).backgroundColor).toBe(resolvedGlass);
+    mount.unmount();
+  });
+  it('stands only an announced floating notice on the host\'s notice lift', () => {
+    const context = createSurfaceContext();
+    const palette = { ...resolveHappierUiPalette(context.theme), noticeLift: { boxShadow: '0px 8px 24px rgba(1, 2, 3, 0.25)' } };
+    const mount = mountSurface(<HappierUiPaletteProvider palette={palette}>
+      <Surface testID="notice" announce="status" materialRole="floating" floatingRole="panel"><Text value="Deleted" /></Surface>
+      <Surface testID="in-flow" announce="status"><Text value="Saved" /></Surface>
+      <Surface testID="menu" materialRole="floating"><Text value="Menu" /></Surface>
+    </HappierUiPaletteProvider>, context);
+    const lifted = (id: string) => {
+      for (let node = mount.container.querySelector<HTMLElement>(`[data-testid="${id}"]`); node; node = node.parentElement) {
+        if (getComputedStyle(node).boxShadow.includes('rgba(1, 2, 3')) return true;
+      }
+      return false;
+    };
+    expect(lifted('notice')).toBe(true);
+    expect(lifted('in-flow')).toBe(false);
+    expect(lifted('menu')).toBe(false);
     mount.unmount();
   });
   it('uses the floating override for menus rather than the card override', () => {

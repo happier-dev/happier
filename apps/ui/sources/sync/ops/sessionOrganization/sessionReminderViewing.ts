@@ -44,18 +44,22 @@ export function beginSessionReminderViewing(
         })(), { tag: 'sessionReminderViewing.clearDueReminder' });
     };
 
-    const state = store.getState();
-    if (state.sessionOrganizationAttentionStandingsBySessionKey[sessionKey]
-        || state.sessionOrganizationSnapshotVersionByServerId[serverId] !== undefined) {
+    const hasReminderCoverage = (state: ReturnType<typeof store.getState>) =>
+        state.sessionOrganizationAttentionStandingsBySessionKey[sessionKey] !== undefined
+        || state.sessionOrganizationReminderInventoryCompleteByServerId[serverId] === true;
+    if (hasReminderCoverage(store.getState())) {
         acknowledge();
         return () => {};
     }
     // Cold deep links can open before organization hydration. Observe its existing load once;
     // ordinary hydrated openings need no subscription, fetch, timer, or list scan.
     const unsubscribe = store.subscribe((next) => {
-        if (next.sessionOrganizationSnapshotVersionByServerId[serverId] === undefined) return;
+        if (!hasReminderCoverage(next)) return;
         unsubscribe();
         acknowledge();
-    }, { sessionOrganizationSnapshotVersionByServerId: [serverId] });
+    }, {
+        sessionOrganizationAttentionStandingsBySessionKey: [sessionKey],
+        sessionOrganizationReminderInventoryCompleteByServerId: [serverId],
+    });
     return unsubscribe;
 }

@@ -125,6 +125,9 @@ GitHub issue or pull request: the agent never gets a comment by somebody you
 didn't let in, or, on a linked pull request, by somebody without write access.
 A linked pull request from a fork has [a choice of its own](/code/pull-requests#pr-watch-integration)
 for failed checks and quoted code.
+When you set up a trigger that can carry text from strangers, such as a public
+form, choose **Run by itself** or **Ask me before it changes something** under
+**How it runs**. Both choices start unselected.
 With **Your approval settings**, people in the conversation can have the Agent act
 in your Account, and it asks only where your approval settings ask. When you allow
 a tool for the whole Session in the app, that counts for their messages too. What
@@ -135,15 +138,14 @@ accepted steer into a running turn, when the Session has no approval choice of
 its own. The Session banner shows that turn's effective profile while it is
 active, including when you open it on another device. Steering from the app
 without a profile keeps the turn's admitted profile. A profile chosen in the
-Session takes precedence, including **Your approval settings** or **Trust thread**.
-A new child Session uses the thread router's choice when its recipe leaves the
-profile unset. **Trust thread** changes approval for later actions. Approval
-requests that are already waiting stay in **Needs you**. When **External /
+Session takes precedence, including **Your approval settings**. A new child
+Session uses the thread router's choice when its recipe leaves the profile unset.
+Approval requests that are already waiting stay in **Needs you**. When **External /
 Restricted** held a send for review, the waiting approval card shows that
 profile. A Team viewer can read
 where the external input came from and who can change the profile. Authenticated
 Channel messages delivered to the Session appear as **External input** in its
-transcript, including after the owner trusts the thread.
+transcript.
 
 In the same unreleased source, a Discussion groups each external thread under
 its first message. Later messages appear as replies, including messages with
@@ -275,11 +277,12 @@ Messages from a linked conversation appear in the session's transcript, and the
 agent's replies go back to the conversation. Channels does not keep a separate
 copy of the conversation to read.
 
-In unreleased development source, your click to save a binding change confirms
-that change in place; the default policy does not ask you to approve it again.
-Agent/MCP and automated UI binding changes keep the ordinary Ask policy,
-whether they widen or narrow access. Trusted plugin calls follow the host's
-plugin policy. An explicit Ask preference still applies.
+In unreleased development source, saving an existing binding after removing
+allowed senders confirms that change in place under the default policy. Adding
+or replacing senders, moving the binding to another conversation, or allowing
+more messages still asks for confirmation. Agent, CLI, MCP, and automated UI
+binding changes keep the ordinary Ask policy. Trusted plugin calls follow the
+host's plugin policy. An explicit Ask preference still applies.
 
 ## Getting connected
 
@@ -295,18 +298,29 @@ channel at it.
 | Telegram | `telegram-bot-credential` | The Telegram bot API |
 | Slack | `slack-credentials` | Socket Mode for your own app, or Slack events delivered to your Home through the Home's own app |
 | GitHub | `github-connected-account` | Checkpointed REST polling, or a signed webhook for a Team GitHub App on a Home where App mode is enabled |
-| Email | `email-mailbox` | IMAP over TLS and SMTP submission through an “Email” Connected Account |
+| Email | `email-mailbox` | IMAP over TLS or a signed Resend inbound webhook. Replies use SMTP submission through an “Email” Connected Account. |
 
 **Which messages wake a sleeping computer?** In unreleased 0.3 development source,
 your Home can wake a stopped managed computer for an accepted channel message
 when the computer is set to wake for messages and its power controls are available.
+If the computer was rented through a private Broker, accepted messages wait
+for the person who rented it to wake it. The connection shows why it is waiting.
+
+Open the connection in **Channels** to see a recent wake and reply, with message text shown when your device can read it.
+
+If the computer can't be woken, the connection says so. The Session in your
+**Inbox** gives the reason and offers **Retry**, or **Open** when you need to change
+something there first.
 
 | App | Can wake the computer | Waits for the computer |
 | --- | --- | --- |
-| Slack | Channels and direct messages, through the Home's own app | Your own app (Socket Mode) |
-| Discord | The approved channel and its threads, or direct messages with you, through the Home's bot | Your own bot |
-| Telegram | One private chat, with **Telegram sends them** | Groups, topics and every chat with **Happier checks regularly** |
-| Email | — | Resend mail queues at your Home. A mailbox the computer reads itself is checked once it runs. Use **Start** when the connection offers it. |
+| Slack | Channels and direct messages, through the Home's own app | — |
+| Discord | The approved channel and its threads, or direct messages with you, through the Home's bot | — |
+| Telegram | One paired private chat, group, or forum topic with an allowed sender, with **Telegram sends them** | Every chat with **Happier checks regularly** |
+| Email | Mail received through Resend, when your Home can confirm that an allowed sender really sent it and no private Broker is in use | All other mail: the computer checks the sender, and any IMAP mailbox, when it runs. Use **Start** when the connection offers it. |
+
+With your own Slack app (Socket Mode) or your own Discord bot, the computer has to
+be on when the message is sent. Messages sent while it is off don't arrive later.
 
 Messages from Embed visitors leave the computer off by default. An Embed owner
 can allow visitors to start a stopped cloud computer the owner manages.
@@ -393,15 +407,29 @@ rather than at the first silent failure:
   its current value so a narrower capability becomes visible instead of
   silently promising messages Telegram will withhold.
   **Retest** checks that Telegram sends updates to this connection's exact webhook
-  address on its Home. A missing or different address leaves the connection unready.
+  address on its Home. **Create** and **Transfer** also verify the address when
+  reusing a saved webhook connection. A missing or different address leaves
+  the connection unready and preserves its conversation links. The correct
+  address is enough to confirm registration before the first message arrives.
 
   In 0.3 development source, **Receive messages** decides whether messages can
   wake a computer. **Telegram sends them** uses webhooks and can: the Home receives
   the message and starts a sleeping computer that it runs. It is selected for you
   on such a computer when the Home has a public address and webhooks on, and it
-  works for one private chat. **Happier checks regularly** is selected everywhere
-  else. It also works in groups, but the computer itself asks for messages, so
-  none can wake it. With **Telegram sends them**, your Home checks who sent each message. With **Happier checks regularly**, your computer gets the sender directly from Telegram.
+  can pair a private chat, group, or forum topic in the App. The group link
+  adds the bot and sends its pairing code to the group. To pair a particular
+  forum topic, add the bot to the group and send the displayed command from
+  inside that topic before using the code elsewhere. Confirm the sender in
+  the App, then manage additional Telegram user IDs in **Plugin webhooks**
+  under **Allowed senders**. The conversation's sender permissions still
+  control who can run the linked Automation or talk to the linked Session.
+  Use a separate bot for each private chat, group, or topic because Telegram
+  registers one webhook per bot. Telegram delivers commands addressed to the
+  bot with privacy mode on. Other group messages depend on
+  [Telegram's bot privacy rules](https://core.telegram.org/bots/faq#what-messages-will-my-bot-get).
+  If Telegram upgrades a group to a supergroup, reconnect and pair the new
+  conversation. **Happier checks regularly** lets the computer fetch messages
+  when it runs, including group messages.
   A Workflow watching that private chat can also start from a message received
   by webhook. Telegram redelivery of the same update keeps the original Run.
 - **GitHub** verifies the selected repository against the credential and then
@@ -454,23 +482,26 @@ connection's credentials, principal or route still ends it.
 
 ### Linking a Telegram bot that uses webhooks (unreleased development contract)
 
-You never enter a chat number: the message with the code gives it. Until you link the
-bot, the Home ignores everything sent to it, and nothing is stored or started.
+The pairing message tells the Home which private chat, group or forum topic to
+link. The computer needs to be running while you link it.
 
-1. In **Channels**, link a conversation, choose the bot, then **Private chat**.
-2. Open the link or scan the QR code, and send the code from your own private
-   chat. A code works once and for 10 minutes. Groups, bots, forwarded and
-   edited messages can't use it.
-3. The page shows who sent it. **Link conversation** links that chat; messages
-   from any other chat stay ignored.
+1. In **Channels**, link a conversation and choose the webhook-connected bot.
+2. For a private chat, open the private link or scan its QR code and send the
+   code to the bot. For a group, open the group link. For a specific forum topic,
+   add the bot to the group and copy the displayed command into that topic.
+   Both links share one code. It works once and expires in 10 minutes.
+3. Check who sent the code and where, then choose **Link conversation** and
+   enable the binding. If someone else sent it, choose **Not this person, new code**
+   before linking.
 
-If it was somebody else, choose **Not this person, new code**. Only you can do
-this in the app, and only before you link it. To move a linked bot to another
-chat, delete the bot in Channels and connect it again. The computer has to be on
-while you link; it can sleep afterwards.
+The Home ignores ordinary messages from other chats, topics or unapproved
+senders. To give more people access to a group or topic, edit **Allowed senders**
+in **Plugin webhooks** and grant them the appropriate conversation permissions.
+To move a linked bot, remove the connection in Channels and connect it again.
 
-For a Telegram message trigger in Workflows, choose the bot's linked private
-chat. To watch a group with Workflows, use a bot set up for periodic checks.
+The linked conversation can start a Workflow from an approved message. To use
+Telegram as a standalone Workflow trigger source, choose its linked private
+chat, or use a polling bot for a group.
 
 ### Shared proof (unreleased development contract)
 
@@ -517,10 +548,11 @@ provider states that block polling:
   a short restart overlap using its local backoff policy, but it does not
   present that local delay as a retry instruction from Telegram.
 
-Telegram retains pending updates for no longer than 24 hours. Under the
+Telegram retains pending updates for no longer than 24 hours. With **Happier
+checks regularly**, a message sent while your computer is off for longer than
+that doesn't arrive, and Happier can't tell that it was sent. Under the
 unreleased 0.3 history-recovery contract, checkpoint age or clock skew alone
-does not discard a valid saved offset: polling continues from that offset with
-a notice. An invalid offset or a new update sequence starts from the current
+does not discard a valid saved offset: polling continues from that offset. An invalid offset or a new update sequence starts from the current
 point, skips existing updates, and shows a notice instead of pausing polling.
 
 ### GitHub repositories
@@ -557,7 +589,9 @@ has linked a GitHub account that can read the repository. Other members receive
 
 For durable push, point the GitHub App's `issue_comment` webhook at the
 Channel's Webhook endpoint using that endpoint's signing secret. It carries
-issue comments and top-level pull request comments. The Channel owner’s
+issue comments and top-level pull request comments. When a person changes their
+own pull request comment, the new text arrives as separate feedback. A change by
+somebody else doesn't. The Channel owner’s
 machine obtains a short-lived credential scoped to the selected repository.
 Replies use the App's bot account and Channels drops the App's own comments.
 
@@ -933,6 +967,13 @@ binding before saving it. The picker offers workflows that a conversation can
 start. Hosted jobs such as Cloud Data View refreshes run through their own
 triggers. A channel message sent through an existing binding to a hosted job
 finishes without retrying; choose a different workflow for that binding.
+
+In unreleased 0.3 development source, an encrypted Account can bind an ordinary
+message to a saved workflow on a fixed Restricted computer that someone lends
+them, including a workflow with a schedule. The requester’s channel daemon
+receives the message while the App is offline and sends a reply when final-result
+delivery is enabled. If you replace your
+Account recovery key, save the workflow again to restore this trigger.
 
 Final-result delivery uses the same Conversation result envelope, encrypted
 handoff, and delivery custody as the Session itself. Channels does not keep a

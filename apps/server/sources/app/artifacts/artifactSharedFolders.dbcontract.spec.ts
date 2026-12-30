@@ -11,7 +11,7 @@ import { ArtifactAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/
 import { BOT_TEMPLATE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { WIDGET_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets/widgetDefinitionArtifactV1';
 import { runArtifactRecipientKeyPreparationV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
-import { ArtifactSharedFolderPlacementPreviewV1Schema, type ArtifactSharedFolderKeyPreparationV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
+import { ArtifactSharedFolderPlacementPreviewV1Schema, ArtifactSharedFolderReparentPreviewV1Schema, type ArtifactSharedFolderKeyPreparationV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { buildDiscussionMutationRequestBodyV1 } from '@happier-dev/protocol/discussions/api';
@@ -26,14 +26,17 @@ import { resolveDiscussionAudienceInTx } from '@/app/discussions/access';
 import { createDiscussion } from '@/app/discussions/mutations';
 import { listDiscussions } from '@/app/discussions/queries';
 import { sealEnrolledRecipientKey } from '@/app/deployments/deploymentAccountRecipient.testkit';
+import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { listReviewsInTx } from '@/app/reviews/reviewListService';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
+import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
+import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { countTeamSharedArtifactsInTx } from './artifactTeamResourceQuery';
 import { updateArtifact } from './artifactWriteService';
@@ -46,7 +49,7 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
 
     beforeAll(async () => {
         database = await createDatabaseIntegrationHarness({ tempDirPrefix: 'happier-shared-folders-',
-            initEncrypt: true, env: { HAPPIER_FEATURE_TEAMS__ENABLED: '1' } });
+            initEncrypt: true, env: { HAPPIER_FEATURE_TEAMS__ENABLED: '1', HAPPIER_SQL_TELEMETRY: '1' } });
     }, 180_000);
 
     afterAll(async () => { if (database) await database.close(); });
@@ -222,7 +225,7 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
             expect(editorBatchHint.json()).toEqual({ items: [{ artifactId: folderOnly.id, success: true }] });
             const readerBatchHint = await request(reader, 'POST', '/v1/artifacts/query-hints/batch', batchHintPayload);
             expect(readerBatchHint.statusCode, readerBatchHint.body).toBe(200);
-            expect(readerBatchHint.json()).toEqual({ items: [{ artifactId: folderOnly.id, success: false, error: 'Artifact not found' }] });
+            expect(readerBatchHint.json()).toEqual({ items: [{ artifactId: folderOnly.id, success: false, error: 'artifact_view_only' }] });
             expect((await move(folderOnly.id, null)).statusCode).toBe(200);
             const listFolder = (actor: { id: string }, folderId: string) =>
                 request(actor, 'GET', `/v1/artifacts?sharedFolderId=${encodeURIComponent(folderId)}&kinds=${encodeURIComponent(JSON.stringify(['markdown']))}`);
@@ -304,13 +307,13 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
                 authentication: createPresentUserSessionAccessAuthentication(), discussionId: opened.value.discussion.id },
             doc))).toEqual({ ok: false, error: 'doc_edit_proposal_edit_access_required' });
             expect(await inTx(tx => updateArtifactTx(tx, { actorUserId: reader.id, artifactId: item.id,
-                body: { bytes: plain({ body: 'Changed' }), expectedVersion: 1 } }))).toEqual({ ok: false, error: 'not-found' });
+                body: { bytes: plain({ body: 'Changed' }), expectedVersion: 1 } }))).toEqual({ ok: false, error: 'artifact_view_only' });
             const upload = await app.inject({ method: 'POST', url: ARTIFACT_UPLOAD_PATH_V1,
                 headers: { 'x-test-user-id': reader.id, 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 },
                 payload: Buffer.from(encodeArtifactUploadFrameV1({ kind: 'update', artifactId: item.id, blobId: randomUUID(),
                     body: encodePlainArtifactStoredContent({ body: 'Changed' }), expectedBodyVersion: 1 }, { t: 'plain', v: 'YmxvYg==' })),
             });
-            expect(upload.statusCode, upload.body).toBe(404);
+            expect(upload.statusCode, upload.body).toBe(403);
 
             const expectRefusedEverywhere = async (actor: { id: string }) => {
                 expect((await exact(actor)).statusCode).toBe(404);
@@ -388,7 +391,8 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
                 return ArtifactSharedFolderPlacementPreviewV1Schema.parse(response.json());
             };
             const hidden = await preview(admin!);
-            expect(hidden).toMatchObject({ currentFolderId: null, losesAccess: true, accessLost: [] });
+            expect(hidden).toMatchObject({ losesAccess: true, accessLost: [] });
+            expect(hidden).not.toHaveProperty('currentFolderId');
             expect(JSON.stringify(hidden)).not.toContain(reader!.id);
             const named = { losesAccess: true, accessLost: [{ accountId: reader!.id, displayName: null }] };
             expect(await preview(owner!)).toMatchObject(named);
@@ -396,6 +400,236 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
             await db.artifactSharedFolderGrant.create({ data: { folderId: folder.id, principalKind: 'account', accountId: admin!.id,
                 accessLevel: 'view', createdByAccountId: owner!.id } });
             expect(await preview(admin!)).toMatchObject({ currentFolderId: folder.id, ...named });
+        });
+    });
+
+    it('previews the same protected descendant refusal as reparenting, with batched reads', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain', firstName: 'Private reader' } });
+        const team = await db.team.create({ data: { name: 'Source Team', externalSharingPolicy: 'disabled',
+            memberships: { create: { accountId: owner.id, role: 'owner' } },
+        } });
+        const created = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+            serverId: 'home', requestKey: randomUUID(), name: 'Protected source',
+            owner: { kind: 'team', teamId: team.id }, audience: [],
+        }));
+        if (!created.ok) throw new Error(created.error);
+        const destination = await db.artifactSharedFolder.create({ data: { accountId: owner.id, name: 'Shared drafts' } });
+        await db.artifactSharedFolderGrant.create({ data: { folderId: destination.id, principalKind: 'account',
+            accountId: outsider.id, accessLevel: 'view', createdByAccountId: owner.id,
+        } });
+        await getOrCreateServerIdentityId();
+        type Counts = { orm: number; sql: number | undefined; descendantReads: number };
+        const results: { preview: Counts; move: Counts }[] = [];
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            for (const size of [2, 40]) {
+                const folder = await db.artifactSharedFolder.create({ data: { accountId: owner.id, name: 'Move me' } });
+                const nested = await db.artifactSharedFolder.create({ data: { accountId: owner.id, name: 'Nested', parentId: folder.id } });
+                const plain = (value: unknown) => privacyKit.decodeBase64(encodePlainArtifactStoredContent(value));
+                const kind = REVIEW_ARTIFACT_KIND_V1;
+                const items = Array.from({ length: size }, () => ({
+                    id: randomUUID(), accountId: owner.id, sharedFolderId: nested.id,
+                    kind: deriveArtifactStoredKindV1({ kind }), header: plain({ kind, title: 'Private review' }),
+                    body: plain({}), dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+                    headerVersion: 1, bodyVersion: 1,
+                }));
+                await db.artifact.createMany({ data: items });
+                await db.reviewMetadata.createMany({ data: items.map(item => ({
+                    artifactId: item.id, projectSourceId: created.source.id, subjectKind: 'comparison', sourceKind: 'direct',
+                    state: 'completed', currentRoundOrdinal: 1, startedAt: new Date(1000),
+                })) });
+                const request = async (method: 'POST' | 'PUT') => {
+                    let orm = 0;
+                    let descendantReads = 0;
+                    const stop = observePrismaRequests(db, { before({ model }) {
+                        orm++;
+                        if (model === 'Artifact' || model === 'ReviewMetadata') descendantReads++;
+                    } });
+                    try {
+                        const { result: response, summary } = await captureSqlTelemetry(() =>
+                            app.inject({ method, url: `/v1/artifact-folders/${folder.id}/parent`,
+                                headers: { 'x-test-user-id': owner.id,
+                                    'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION) },
+                                payload: { parentId: destination.id },
+                            }));
+                        expect.soft(response.statusCode).toBe(403);
+                        expect.soft(response.json()).toEqual({ error: 'artifact_folder_item_sharing_restricted' });
+                        return { orm, sql: summary?.sqlCount, descendantReads };
+                    } finally { stop(); }
+                };
+                results.push({ preview: await request('POST'), move: await request('PUT') });
+                expect((await db.artifactSharedFolder.findUniqueOrThrow({ where: { id: folder.id } })).parentId).toBeNull();
+            }
+        });
+        console.info('Folder reparent database counts', results);
+        expect(results.map(({ preview, move }) => ({
+            preview: preview.descendantReads, move: move.descendantReads,
+        }))).toEqual([{ preview: 2, move: 2 }, { preview: 2, move: 2 }]);
+    });
+
+    it.each([
+        { move: 'folder', from: 'view', to: 'edit', outcome: 'refused' },
+        { move: 'folder', from: 'view', to: 'view', outcome: 'retained' },
+        { move: 'folder', from: 'edit', to: 'admin', outcome: 'retained' },
+        { move: 'folder', from: 'edit', to: 'view', outcome: 'lowered' },
+        { move: 'folder', from: 'view', to: 'edit', group: 'edit', outcome: 'refused' },
+        { move: 'folder', from: null, to: 'edit', group: 'edit', outcome: 'refused' },
+        { move: 'item', from: null, to: 'edit', group: 'edit', outcome: 'refused' },
+        { move: 'item', from: 'view', to: 'edit', outcome: 'refused' },
+        { move: 'item', from: 'view', to: 'view', outcome: 'retained' },
+        { move: 'item', from: 'edit', to: 'view', outcome: 'lowered' },
+    ] as const)('checks $move move from $from to $to ($outcome, group: $group)', async (test) => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const reader = await db.account.create({ data: { encryptionMode: 'plain', firstName: 'Reader' } });
+        const team = await db.team.create({ data: { name: 'Source Team',
+            memberships: { create: { accountId: owner.id, role: 'owner' } },
+        } });
+        const created = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+            serverId: 'home', requestKey: randomUUID(), name: 'Source',
+            owner: { kind: 'team', teamId: team.id }, audience: [],
+        }));
+        if (!created.ok) throw new Error(created.error);
+        const folder = (name: string, parentId?: string) =>
+            db.artifactSharedFolder.create({ data: { accountId: owner.id, name, parentId } });
+        const start = await folder('Current');
+        const destination = await folder('Destination');
+        const moved = await folder('Folder', start.id);
+        const nested = await folder('Child', moved.id);
+        const accountGrants = [{ folderId: destination.id, accessLevel: test.to }];
+        if (test.from !== null) accountGrants.push({ folderId: start.id, accessLevel: test.from });
+        await db.artifactSharedFolderGrant.createMany({ data: accountGrants.map(grant => ({ ...grant, principalKind: 'account', accountId: reader.id, createdByAccountId: owner.id })) });
+        const groupAccess = test.group;
+        if (groupAccess !== undefined) {
+            const recipientTeam = await db.team.create({ data: { name: 'Readers' } });
+            const membership = await db.teamMembership.create({ data: { teamId: recipientTeam.id, accountId: reader.id, role: 'member' } });
+            const group = await db.teamGroup.create({ data: { teamId: recipientTeam.id, name: storedPlainPrivateLabel('Readers') } });
+            await db.teamGroupMembership.create({ data: { teamId: recipientTeam.id, teamGroupId: group.id,
+                teamMembershipId: membership.id, nativeContribution: true },
+            });
+            const groupFolders = test.from === null ? [start] : [start, destination];
+            await db.artifactSharedFolderGrant.createMany({ data: groupFolders.map(parent => ({
+                folderId: parent.id, principalKind: 'group', teamGroupId: group.id, accessLevel: groupAccess, createdByAccountId: owner.id,
+            })) });
+        }
+
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const request = (method: 'GET' | 'POST' | 'PUT', url: string, payload?: object, accountId = owner.id) =>
+                app.inject({ method, url, headers: { 'x-test-user-id': accountId,
+                    'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION) }, payload });
+
+            const id = randomUUID();
+            const kind = REVIEW_ARTIFACT_KIND_V1;
+            const round = { ordinal: 1, state: 'completed', startedAt: 10, finishedAt: 20, reviewerIds: [], runs: [] };
+            const createdReview = await request('POST', '/v1/artifacts', {
+                id, kind: deriveArtifactStoredKindV1({ kind }),
+                header: encodePlainArtifactStoredContent({ kind, v: 1, reviewId: id, title: 'Review' }),
+                body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, rounds: [round] }) }),
+                dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                reviewMetadata: { projectSourceId: created.source.id, workflowId: null, subjectKind: 'repository', sourceKind: 'direct',
+                    state: 'completed', currentRoundOrdinal: 1, startedAt: 10, finishedAt: 20 },
+            });
+            expect(createdReview.statusCode, createdReview.body).toBe(200);
+            const placement = `/v1/artifacts/${id}/folder`;
+            const initialFolderId = test.move === 'folder' ? nested.id : start.id;
+            const placed = await request('PUT', placement, { folderId: initialFolderId });
+            expect(placed.statusCode, placed.body).toBe(200);
+            const readLevel = async () => {
+                const exact = await request('GET', `/v1/artifacts/${id}`, undefined, reader.id);
+                expect(exact.statusCode, exact.body).toBe(200);
+                return exact.json<{ access: string }>().access;
+            };
+            const from = 'group' in test ? test.group : test.from;
+            expect(await readLevel()).toBe(from);
+            await db.team.update({ where: { id: team.id }, data: { externalSharingPolicy: 'disabled' } });
+
+            const url = test.move === 'folder' ? `/v1/artifact-folders/${moved.id}/parent` : placement;
+            const payload = test.move === 'folder' ? { parentId: destination.id } : { folderId: destination.id };
+            const previewPath = test.move === 'folder' ? url : url + '/preview?includeAccessDowngrade=1';
+            const preview = await request('POST', previewPath, payload);
+            const applied = await request('PUT', url, payload);
+            if (test.outcome === 'refused') {
+                for (const response of [preview, applied]) {
+                    expect.soft(response.statusCode).toBe(403);
+                    expect.soft(response.json()).toEqual({ error: 'artifact_folder_item_sharing_restricted' });
+                }
+                if (test.move === 'folder' && test.from === 'view' && test.group === undefined) {
+                    for (const response of [await request('POST', previewPath, payload, reader.id), await request('PUT', url, payload, reader.id)]) {
+                        expect.soft(response.statusCode).toBe(403);
+                        expect.soft(response.json()).toEqual({ error: 'artifact_folder_access_forbidden' });
+                    }
+                }
+                expect(await readLevel()).toBe(from);
+                const storedFolder = test.move === 'folder'
+                    ? (await db.artifactSharedFolder.findUniqueOrThrow({ where: { id: moved.id } })).parentId
+                    : (await db.artifact.findUniqueOrThrow({ where: { id } })).sharedFolderId;
+                expect(storedFolder).toBe(start.id);
+                if (test.move === 'folder') {
+                    await db.team.update({ where: { id: team.id }, data: { externalSharingPolicy: 'allowed' } });
+                    const allowedPreview = await request('POST', url, payload);
+                    expect(allowedPreview.statusCode, allowedPreview.body).toBe(200);
+                    expect(ArtifactSharedFolderReparentPreviewV1Schema.parse(allowedPreview.json())).toMatchObject({
+                        losesAccess: false, accessGained: [], accessRetained: [expect.objectContaining({ accountId: reader.id })],
+                    });
+                    expect((await request('PUT', url, payload)).statusCode).toBe(200);
+                    expect(await readLevel()).toBe(test.to);
+                }
+                return;
+            }
+
+            expect(preview.statusCode, preview.body).toBe(200);
+            const previewSchema = test.move === 'folder' ? ArtifactSharedFolderReparentPreviewV1Schema : ArtifactSharedFolderPlacementPreviewV1Schema;
+            const change = previewSchema.parse(preview.json());
+            expect(change).toMatchObject({ losesAccess: test.outcome === 'lowered', accessLost: [], accessGained: [] });
+            expect(change.accessRetained).toEqual([expect.objectContaining({ accountId: reader.id })]);
+            expect(change.accessDowngraded).toEqual(test.outcome === 'lowered'
+                ? [expect.objectContaining({ accountId: reader.id, fromAccess: test.from, toAccess: test.to })] : []);
+            expect(applied.statusCode, applied.body).toBe(200);
+            expect(await readLevel()).toBe(test.outcome === 'lowered' ? test.to : from);
+        });
+    });
+
+    it('reports the same visible people in the preview and success of each move', async () => {
+        const [owner, mover, visible, hidden] = await Promise.all(Array.from({ length: 4 }, () =>
+            db.account.create({ data: { encryptionMode: 'plain' } })));
+        const team = await db.team.create({ data: { name: 'Private readers', memberships: { create: [
+            { accountId: owner!.id, role: 'owner' }, { accountId: hidden!.id, role: 'member' },
+        ] } } });
+        const parent = await db.artifactSharedFolder.create({ data: { accountId: owner!.id, name: 'Shared drafts' } });
+        const folder = await db.artifactSharedFolder.create({ data: { accountId: mover!.id, name: 'Drafts' } });
+        await db.artifactSharedFolderGrant.createMany({ data: [
+            { folderId: parent.id, principalKind: 'account', accountId: mover!.id, accessLevel: 'edit', createdByAccountId: owner!.id },
+            { folderId: parent.id, principalKind: 'account', accountId: visible!.id, accessLevel: 'view', createdByAccountId: owner!.id },
+            { folderId: parent.id, principalKind: 'team', teamId: team.id, accessLevel: 'view', createdByAccountId: owner!.id },
+        ] });
+        const kind = BOT_TEMPLATE_ARTIFACT_KIND_V1;
+        const plain = (value: unknown) => privacyKit.decodeBase64(encodePlainArtifactStoredContent(value));
+        const item = await db.artifact.create({ data: { id: randomUUID(), accountId: owner!.id,
+            kind: deriveArtifactStoredKindV1({ kind }), header: plain({ kind, title: 'Draft' }), body: plain({ body: 'Draft' }),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER), headerVersion: 1, bodyVersion: 1 } });
+        await db.artifactGrant.create({ data: { artifactId: item.id, principalKind: 'account', accountId: mover!.id,
+            accessLevel: 'admin', createdByAccountId: owner!.id } });
+
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const headers = (id: string) => ({ 'x-test-user-id': id,
+                'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION) });
+            const move = async (method: 'POST' | 'PUT', url: string, payload: object) => {
+                const response = await app.inject({ method, url, headers: headers(mover!.id), payload });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json<{ accessGained?: { accountId: string; displayName: string | null }[] }>().accessGained;
+            };
+            const parentUrl = `/v1/artifact-folders/${folder.id}/parent`;
+            const placementUrl = `/v1/artifacts/${item.id}/folder`;
+            const folderPreview = await move('POST', parentUrl, { parentId: parent.id });
+            const itemPreview = await move('POST', placementUrl + '/preview?includeAccessDowngrade=1', { folderId: parent.id });
+            const folderResult = await move('PUT', parentUrl, { parentId: parent.id });
+            const itemResult = await move('PUT', placementUrl, { folderId: parent.id });
+            expect(folderPreview?.map(person => person.accountId)).toEqual(expect.arrayContaining([owner!.id, visible!.id]));
+            expect(itemPreview).toEqual([{ accountId: visible!.id, displayName: null }]);
+            expect(folderPreview?.map(person => person.accountId)).not.toContain(hidden!.id);
+            expect({ folder: folderResult, item: itemResult }).toEqual({ folder: folderPreview, item: itemPreview });
+
+            const delivered = await app.inject({ method: 'GET', url: `/v1/artifacts/${item.id}`, headers: headers(hidden!.id) });
+            expect(delivered.statusCode, delivered.body).toBe(200);
         });
     });
 

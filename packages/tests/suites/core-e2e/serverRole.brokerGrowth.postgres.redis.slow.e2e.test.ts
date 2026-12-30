@@ -5,19 +5,16 @@ import { createServer } from 'node:https';
 import { resolve } from 'node:path';
 import { expect, it, vi } from 'vitest';
 
-import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { BrokerScheduledJobV1Schema } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { createPrivateGscOAuthSigningInput, PRIVATE_BROKER_GSC_EFFECT_PATH,
-  type PrivateGscOAuthIntent } from '@happier-dev/protocol/growth/privateGscOAuth';
-import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { PlansConfigV1Schema } from '@happier-dev/protocol/plans/accountPlanV1';
 
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
-import { GSC_OAUTH_SCOPE } from '../../../plugins/seo/src/seoActionIds';
+import { GSC_OAUTH_SCOPE, SEO_PLUGIN_ID } from '../../../plugins/seo/src/seoActionIds';
 
 import { resolveRedisAdapterValidationRedisUrl } from '../../../../apps/server/scripts/resolveRedisAdapterValidationRedisUrl';
 import { runAutomationScheduleWorkerPass } from '../../../../apps/server/sources/app/automations/automationScheduleWorker';
+import { enrollGscBrokerScheduleFixture, gscAppCallbackUrl, gscBrokerCallbackUrl, gscDailySchedule } from '../../../../apps/server/sources/app/deployments/privateBroker/privateBrokerGsc.composed.testFixture';
 import { createBrokerTestDatabase } from '../../../../apps/server/sources/app/deployments/privateBroker/privateBroker.testFixture';
 import { createPrivateDeploymentBroker } from '../../../../apps/server/sources/app/deployments/privateBroker/privateDeploymentBroker';
 import { createHostedGrowthStore } from '../../../../apps/server/sources/app/growth/growthStore';
@@ -101,17 +98,18 @@ it.skipIf(!hasDisposablePostgres || process.platform === 'win32')('recovers a si
     cleanup.push(storage.close);
     const key = await createXWingDraft11Recipient(randomBytes(32));
     const token = randomBytes(32).toString('base64url');
-    const redirectUri = 'https://oauth-broker.example/gsc/callback';
     const brokerId = 'l479-broker';
     const providerGrants: string[] = [];
     const broker = await createPrivateDeploymentBroker({
       databaseUrl: storage.url, brokerId, submissionTokens: [{ homeId, token }],
       key: { keyId: 'l479', publicKey: key.publicKey, privateKey: key.secretKey },
-      gscOAuth: { redirectUri, client: { clientId: 'fixture-client', clientSecret: 'fixture-secret' } },
+      proofLifetimeMs: 55_000, oauthCallbackUrl: gscBrokerCallbackUrl, oauthAppCallbackUrl: gscAppCallbackUrl,
+      operatorApps: { [SEO_PLUGIN_ID]: { clientId: 'fixture-client', clientSecret: 'fixture-secret' } },
+      resolveProviderAddresses: async () => ['1.1.1.1'],
       async fetchProvider(input, init) {
         const url = new URL(String(input));
         if (url.href === 'https://oauth2.googleapis.com/token') {
-          providerGrants.push(new URLSearchParams(String(init?.body)).get('grant_type') ?? '');
+          providerGrants.push(new URLSearchParams(await new Response(init?.body).text()).get('grant_type') ?? '');
           return Response.json({ access_token: 'fixture-access', refresh_token: 'fixture-refresh',
             expires_in: 3600, token_type: 'Bearer', scope: GSC_OAUTH_SCOPE });
         }
@@ -122,11 +120,9 @@ it.skipIf(!hasDisposablePostgres || process.platform === 'win32')('recovers a si
       },
     });
     cleanup.push(broker.close);
-    if (!broker.gscOAuth) throw new Error('Expected the real Broker OAuth owner');
-    const oauth = broker.gscOAuth;
     const tls = await createEphemeralTlsServerFixture();
     cleanup.push(tls.cleanup);
-    const brokerRequests: { automationId: string; scheduledFor: number }[] = [];
+    const brokerRequests: { permissionId: string; scheduledFor: number }[] = [];
     const listener = createServer({ cert: await readFile(tls.leafCertificatePath), key: await readFile(tls.privateKeyPath) },
       async (request, response) => {
         try {
@@ -136,8 +132,8 @@ it.skipIf(!hasDisposablePostgres || process.platform === 'win32')('recovers a si
           const receipt = await broker.app.inject({ method: 'POST', url: request.url ?? '/',
             headers: { authorization: request.headers.authorization, 'content-type': 'application/json' }, payload });
           if (receipt.statusCode === 200) {
-            const { automationId, scheduledFor } = JSON.parse(payload);
-            brokerRequests.push({ automationId, scheduledFor });
+            const { occurrence } = BrokerScheduledJobV1Schema.parse(JSON.parse(payload));
+            brokerRequests.push({ permissionId: occurrence.permission.permissionId, scheduledFor: occurrence.scheduledFor });
           }
           response.writeHead(receipt.statusCode, { 'content-type': 'application/json' }).end(receipt.body);
         } catch {
@@ -178,39 +174,22 @@ it.skipIf(!hasDisposablePostgres || process.platform === 'win32')('recovers a si
     }
 
     const property = 'sc-domain:example.com';
-    const signingSeed = deriveAccountSigningSeedV2(auth.accountSigningSeed);
-    cleanup.push(() => signingSeed.fill(0));
-    const accountSigningPublicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url');
     async function admit(label: string) {
-      const resourceId = `broker:${randomUUID()}`;
       const connectedAccountId = `gsc-${label}`;
-      const binding = { brokerId, homeId, accountId, tenantId: accountId, projectId: siteId, resourceId, resourceRevision: 1 };
-      const enrollment = new URL(await oauth.beginEnrollment({ binding, connectedAccountId, property,
-        proofLifetimeMs: 60_000, accountSigningPublicKey }));
-      const state = enrollment.searchParams.get('state');
-      if (!state) throw new Error('Expected the persisted OAuth state');
-      const callback = await oauth.callback.inject({ url: new URL(redirectUri).pathname, method: 'GET', query: { state, code: 'fixture-code' } });
-      expect(callback.statusCode).toBe(200);
-      const issuedAt = Date.now();
-      const due = new Date(issuedAt - 1_000);
-      const schedule = { kind: 'interval' as const, everyMs: 86_400_000, timezone: null, scheduleExpr: null };
-      const automation = await db.automation.create({ data: { accountId, name: label,
+      const automationId = randomUUID();
+      const triggerId = randomUUID();
+      const { broker: permissionPin, due } = await enrollGscBrokerScheduleFixture({
+        broker, brokerId, homeId, accountId, submitToken: token, keyId: 'l479', publicKey: key.publicKey,
+        property, connectedAccountId, automationId, triggerId,
+      });
+      await db.automation.create({ data: { id: automationId, accountId, name: label,
         templateCiphertext: 'opaque-gsc-definition', templateVersion: 1, cloudSiteId: siteId, cloudJobKind: 'gsc_sync',
-        cloudGrowthTarget: { siteId, jobKind: 'gsc_sync', gscProperty: property, connectedAccountId,
-          secret: { resourceId, revision: 1, issuer: 'private_broker' } },
-        triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'interval', everyMs: schedule.everyMs, nextRunAt: due } },
-      }, include: { triggers: true } });
-      const trigger = automation.triggers[0];
-      if (!trigger) throw new Error('Expected the fixture schedule');
-      const intent: PrivateGscOAuthIntent = { ...binding, operation: 'gsc.arm', operationId: randomUUID(), issuedAt,
-        expiresAt: issuedAt + 60_000, startsAt: due.getTime(), schedule, siteId, automationId: automation.id,
-        triggerId: trigger.id, triggerRevision: trigger.revision, property, connectedAccountId };
-      const signature = encodeBase64(await signAccountMlDsa65(createPrivateGscOAuthSigningInput(intent), signingSeed, randomBytes), 'base64url');
-      const arm = await broker.app.inject({ method: 'POST', url: PRIVATE_BROKER_GSC_EFFECT_PATH,
-        payload: { request: intent, signature }, headers: { authorization: `Bearer ${token}` } });
-      expect(arm.statusCode).toBe(200);
+        cloudGrowthTarget: { siteId, jobKind: 'gsc_sync', gscProperty: property, connectedAccountId, broker: permissionPin },
+        triggers: { create: { id: triggerId, kind: 'schedule', enabled: true, scheduleKind: 'interval',
+          everyMs: gscDailySchedule.everyMs, nextRunAt: due } },
+      } });
       expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ progressed: true, failed: false });
-      return { automationId: automation.id, due };
+      return { automationId, due, permissionId: permissionPin.permission.permissionId };
     }
 
     const runs = ({ automationId }: { automationId: string }) => db.automationRun.findMany({ where: { automationId },
@@ -236,8 +215,8 @@ it.skipIf(!hasDisposablePostgres || process.platform === 'win32')('recovers a si
     await expect.poll(() => wakes.length, { timeout: 60_000 }).toBeGreaterThan(0);
     await expect.poll(() => runs(fresh), { timeout: 60_000 })
       .toEqual([{ state: 'succeeded', errorCode: null, causeScheduledFor: fresh.due }]);
-    expect(brokerRequests).toEqual([pending, fresh].map(({ automationId, due }) => ({ automationId, scheduledFor: due.getTime() })));
-    expect(providerGrants).toEqual(['authorization_code', 'refresh_token', 'authorization_code', 'refresh_token']);
+    expect(brokerRequests).toEqual([pending, fresh].map(({ permissionId, due }) => ({ permissionId, scheduledFor: due.getTime() })));
+    expect(providerGrants).toEqual(['authorization_code', 'authorization_code']);
     expect((await store.readSiteRow(siteId, 'site', `gsc-sync-state:${property}`))?.value)
       .toMatchObject({ property, latestFinalDate: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/u) });
   } finally {

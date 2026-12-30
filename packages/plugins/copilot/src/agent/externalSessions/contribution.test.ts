@@ -174,17 +174,29 @@ describe('Copilot native event history contribution', () => {
     expect(await reader.listCandidates({ ...request, searchTarget: 'content', searchTerm: 'body-only phrase' })).toMatchObject({ ok: true, value: { candidates: [] } });
   });
 
-  it('retains honest partials for unknown schema/content and a torn record completed later', async () => {
+  it('refuses an unknown transcript version while reporting partial search coverage', async () => {
     const { reader, request, file, body } = await fixture();
     await writeFile(file, body.replace('"version":1', '"version":99'));
     expect(await reader.listCandidates({ ...request, searchTarget: 'content', searchTerm: 'body-only phrase' })).toMatchObject({ ok: true, value: { candidates: [], contentCoverage: 'partial' } });
-    const unknown = await reader.pageTranscript({ ...request, remoteSessionId: 'native', direction: 'older' });
-    expect(unknown).toMatchObject({ ok: true, value: { diagnostics: [{ severity: 'required' }] } });
+    await expect(reader.pageTranscript({ ...request, remoteSessionId: 'native', direction: 'older' }))
+      .resolves.toMatchObject({ ok: false, code: 'format_unsupported', retryable: false });
+  });
+
+  it('opens a supported conversation with no messages', async () => {
+    const { reader, request, file, body } = await fixture();
+    await writeFile(file, body.split('\n')[0] + '\n');
+    await expect(reader.pageTranscript({ ...request, remoteSessionId: 'native', direction: 'older' }))
+      .resolves.toMatchObject({ ok: true, value: { items: [], hasMore: false } });
+  });
+
+  it('keeps the readable messages before a torn tail and follows it once complete', async () => {
+    const { reader, request, file, body } = await fixture();
     await writeFile(file, body + '{"type":"user.message","id":"torn","data":{"content":');
     expect(await reader.listCandidates({ ...request, searchTarget: 'content', searchTerm: 'unwritten suffix', scanDeadlineAtMs: Date.now() + 100 }))
       .toMatchObject({ ok: true, value: { candidates: [], contentCoverage: 'partial' } });
     const page = await reader.pageTranscript({ ...request, remoteSessionId: 'native', direction: 'older' });
     if (!page.ok) throw new Error('Expected readable history before torn tail');
+    expect(page.value.items.map(item => item.id)).toEqual(['user', 'answer', 'tool', 'result']);
     expect(page.value.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ severity: 'required' })]));
     expect(await reader.readAfterTranscript({ ...request, remoteSessionId: 'native', cursor: page.value.tailCursor! }))
       .toMatchObject({ ok: true, value: { outcome: 'advanced', items: [], hasMore: false, diagnostics: [{ severity: 'required' }] } });

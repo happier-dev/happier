@@ -191,7 +191,9 @@ describe('Environment → Permissions: approvals', () => {
     try {
       const deploy = `${prefix}.approvals.deployments.deploy`;
       expect(screen.findByTestId(`${deploy}:mode:ask_first`)?.props.accessibilityState.checked).toBe(true);
-      expect(screen.findByTestId(`${deploy}:mode:allowed`)?.props.accessibilityState.checked).toBe(false);
+      const allowed = screen.findByTestId(`${deploy}:mode:allowed`);
+      if (parent === 'required') expect(allowed).toBeNull();
+      else expect(allowed?.props.accessibilityState.checked).toBe(false);
       expect(screen.findByTestId(`${deploy}.loosening`)).toBeNull();
     } finally { await screen.unmount(); }
   });
@@ -345,6 +347,28 @@ describe('Environment → Permissions: chosen people', () => {
     try {
       const sentence = t('projects.deployments.deployersBuildHere', { machine: 'vps-1' });
       expect(screen.getTextContent().includes(sentence)).toBe(shown);
+    } finally { await screen.unmount(); }
+  });
+
+  it.each([
+    { what: 'chosen people on an own server', mode: 'chosen', targetKind: 'ownServer', shown: true },
+    { what: 'only managers', mode: 'managers', targetKind: 'ownServer', shown: false },
+    { what: 'a platform', mode: 'chosen', targetKind: 'cloudflare-workers', shown: false },
+  ])('says that deployers need the computer too, and leads to sharing it: $what', async ({ mode, targetKind, shown }) => {
+    const { t } = await import('@/text');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const base = manager({ serverId: account.scope.serverId, deployerMode: mode, deployerPrincipals: [],
+      owner: { kind: 'account', accountId: account.scope.accountId } });
+    storage.getState().applyMachines([createMachineFixture({ id: base.environment.controllerMachineId!,
+      access: { role: 'manage', custodian: { accountId: account.scope.accountId } } } as never)], true, { sourceServerId: account.scope.serverId });
+    const screen = await renderScreen(<DeploymentPermissionsPanel detail={{ ...base,
+      runtimeTargetLink: createDeploymentTargetLinkHeaderV1(targetKind === 'ownServer' ? { targetKind }
+        : { targetKind, machines: [], members: [], source: { kind: 'plugin', contribution: { pluginId: 'com.example.deploy', localId: 'hosting' } } }) } as never} machineName={() => 'vps-1'} editing={editing().value as never} />);
+    try {
+      expect(screen.getTextContent().includes(t('projects.deployments.overviewStatus.deployersNeedComputer'))).toBe(shown);
+      const row = screen.findByTestId(`${prefix}.computer`);
+      expect(Boolean(row)).toBe(shown);
+      expect(typeof row?.props.onPress).toBe(shown ? 'function' : 'undefined');
     } finally { await screen.unmount(); }
   });
 

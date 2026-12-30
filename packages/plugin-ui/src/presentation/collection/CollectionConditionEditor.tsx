@@ -117,12 +117,15 @@ export type CollectionConditionSource = Readonly<{
   onChange: (edit: CollectionConditionEdit) => void;
   /** Rows equal to the list's own base: never tokens; the menu still edits them. */
   hiddenFieldIds?: ReadonlySet<string>;
+  hiddenRowIds?: ReadonlySet<string>;
   /** Rows the list starts from (Sessions' Whose): tokens without ×. */
   lockedFieldIds?: ReadonlySet<string>;
   /** Fields a control on the page already states (a kind segment): one indicator, so no token. */
   statedFieldIds?: ReadonlySet<string>;
   /** Properties the menu offers; defaults to every field the model makes available. */
   addableFieldIds?: ReadonlySet<string>;
+  /** The visible value picker stays available when its choices settle empty. */
+  openFieldId?: string;
   /** The menu's sections and their order; fields outside every group follow ungrouped. */
   fieldGroups?: readonly Readonly<{ id: string; title: string; fieldIds: readonly string[] }>[];
   /** The words for a value without a bound option label. */
@@ -381,7 +384,7 @@ function valueSubmenu(
   };
 }
 
-/** Properties the menu offers: available, allowed by the list, and with something to choose. */
+/** Available, allowed properties that have choices, can supply them, or are open. */
 function menuFields(source: CollectionConditionSource, canAuthorTime: boolean): readonly CollectionConditionField[] {
   const conditioned = new Set(source.model.rows.map((row) => row.fieldId));
   const fields = [...source.model.availableFields];
@@ -394,7 +397,8 @@ function menuFields(source: CollectionConditionSource, canAuthorTime: boolean): 
   }
   return fields.filter((field) => (conditioned.has(field.id) || source.addableFieldIds === undefined
       || source.addableFieldIds.has(field.id))
-    && (field.valueOptions.length > 0 || field.valuesLoading === true || (field.kind === 'time' && canAuthorTime)
+    && (field.id === source.openFieldId || field.valueOptions.length > 0 || field.valuesLoading === true
+      || (field.kind === 'time' && canAuthorTime)
       || source.renderValuePicker?.(pickerInput(source, field, null, () => undefined)) != null));
 }
 
@@ -652,7 +656,7 @@ function readKnownOptionKeys(options: readonly CollectionConditionValueOption[])
 
 export function buildCollectionConditionTokens(source: CollectionConditionSource): readonly CollectionConditionToken[] {
   const { labels } = source;
-  return source.model.rows.filter((row) => !source.hiddenFieldIds?.has(row.fieldId) && !source.statedFieldIds?.has(row.fieldId))
+  return source.model.rows.filter((row) => !source.hiddenRowIds?.has(row.id) && !source.hiddenFieldIds?.has(row.fieldId) && !source.statedFieldIds?.has(row.fieldId))
     .map((row) => {
       const field = row.field;
       const summary = source.summarizeValues?.(field, row.values) ?? null;

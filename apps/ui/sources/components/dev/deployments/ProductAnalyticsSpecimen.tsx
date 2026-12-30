@@ -36,6 +36,12 @@ const ENDPOINT = Object.freeze({
   serverTokenVariable: 'HAPPIER_TELEMETRY_TOKEN',
 });
 
+const WINDOWS = [
+  { id: 'hour', label: '1 h' }, { id: 'day', label: '24 h' },
+  { id: 'week', label: '7 d' }, { id: 'month', label: 'Last 30 days' },
+];
+const MENU = { onOpenSettings: () => {} };
+
 function dataFor(state: ProductAnalyticsSpecimenState): ProductAnalyticsData {
   switch (state) {
     case 'onboarding':
@@ -149,6 +155,13 @@ export function ProductAnalyticsSpecimen(
         ]
       : [],
   );
+  const [windowId, setWindowId] = React.useState('week');
+  const range = React.useMemo(() => ({
+    testID: 'project-deployments.telemetry.window',
+    selectedId: windowId,
+    options: WINDOWS,
+    onSelect: setWindowId,
+  }), [windowId]);
   const readImpact = React.useCallback(
     () => Promise.resolve(impactFor(props.state)),
     [props.state],
@@ -175,6 +188,8 @@ export function ProductAnalyticsSpecimen(
               onDeleteFunnel={() => Promise.resolve()}
               onSelectFunnel={setActiveFunnelId}
               retention={retention}
+              range={range}
+              menu={MENU}
               endpoint={ENDPOINT}
             />
           </View>

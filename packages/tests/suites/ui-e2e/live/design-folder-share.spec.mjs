@@ -17,7 +17,7 @@ import { tmpdir } from 'node:os';
 import { parseArgs } from 'node:util';
 import { runCliJson } from '../../../src/testkit/uiE2e/cliJson.ts';
 import { readStackEnvObject } from '../../../../../apps/stack/scripts/stack/stack_environment.mjs';
-import { runQaBrowserSession } from '../../../../../apps/stack/scripts/utils/dev_targets/qa_browser.mjs';
+import { runQaBrowserSession } from '../../../../../apps/stack/scripts/utils/dev_targets/qa_browser_session.mjs';
 import { resolveControlledQaBrowserTarget } from '../../../../../apps/stack/scripts/utils/dev_targets/service_placement.mjs';
 
 // Standalone live Playwright spec. Run with hstack-exec from the controller

@@ -1,8 +1,19 @@
 import type { VerifiedEphemeralSessionRunnerPrincipal } from "@happier-dev/protocol/ephemeralRunner/principal";
 import { verifyCurrentMaterializedRunnerPrincipal } from "@/app/ephemeralRunner/materializedRunnerPrincipalCurrentness";
+import { randomUUID } from 'node:crypto';
+import { initializeServerIdentityCache } from '@/app/serverIdentity/serverIdentity';
 import { isDeepStrictEqual } from 'node:util';
 import { ManagedActivityPresenceV1Schema } from '@happier-dev/protocol/machines/managed/activityDecisionV1';
 import { decodeMachineStoredContent, encodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
+import { LOCAL_SERVICE_START_ACTION_ID_V1 } from '@happier-dev/protocol';
+import { ServiceDatabaseFindingSealedReportV1Schema } from '@happier-dev/protocol/automations/serviceDatabaseFindingEvidenceV1';
+import { DatabaseWorktreeTargetV1Schema } from '@happier-dev/protocol/databases/databaseTargetIdentityV1';
+import { CapturedDatabaseFindingV1Schema, SERVICE_DATABASE_FINDING_SOCKET_EVENT,
+    type ServiceDatabaseFindingPublicationResult } from '@happier-dev/database-protocol';
+import { createServiceDatabaseFindingAdmission } from '@/app/automations/automationEventAdmissionService';
+import { MACHINE_AUTOMATIC_RESTART_EVENT_V1, MachineAutomaticRestartReportV1Schema } from '@happier-dev/protocol/machines/maintenanceWindowV1';
+import { reportAutomaticMachineRestart } from '@/app/machines/machineAutomaticRestart';
+import { scheduleLocalAutomaticRestartDeadline } from '@/app/presence/timeout';
 import { registerMachineDaemonStateHandler } from './machineDaemonStateHandler';
 import {
     acquireMachinePublicationLocksInTx, readMarkedMachineSocketUpgradeRequired,
@@ -149,7 +160,9 @@ export async function observeMachineAliveFromSocket(input: Readonly<{
     // publish their separate content-free notifications.
     const publication = publishMachineAliveObservation(userId, machineId, Math.max(timestamp, presence.lastActiveAt.getTime()), presence, !input.continuingBeat,
         input.workSummaryChanged === true);
-    const activityInstallation = input.managedActivityChanged === true
+    // Older guests can send the hint without an activity projection.
+    const legacyActivityHint = input.managedActivity === undefined && input.managedActivityChanged === true;
+    const activityInstallation = presence.managedActivityTransition || legacyActivityHint
         ? readVerifiedMachineSocketInstallationIdFromSocketData(socket.data) : null;
     if (activityInstallation) {
         // A recipient failure cannot swallow the independent managed-policy wake.
@@ -235,13 +248,14 @@ export function registerSessionPendingEnqueueHandler(
                     resolveCurrentSessionMachine: options.resolveCurrentSessionMachine,
                     onRefusal: phase => { refusalPhase ??= phase; },
                 }) : null;
+            const restrictedQuotaContinuation = verifiedInvocation?.restrictedQuotaContinuation;
+            const scopedSessionFollowInput = verifiedInvocation?.scopedSessionFollowInput;
             // The custodian's socket carries its hosted requester's verified Action as
             // it carries the unsigned hosted tuple; Pending admission owns the Session.
-            // A Restricted connection carries only the first message its guest signed with the Start,
-            // and the tasks of the Run the computer is enrolled for.
             const proofRefused = options.restrictedInstallationOnly === true
                 && verifiedInvocation?.verifiedPresentSessionSpawnFirstInput !== true
                 && verifiedInvocation?.enrolledWorkflowStepInput !== true
+                && !restrictedQuotaContinuation && !scopedSessionFollowInput
                 || externalAction !== undefined && (!verifiedInvocation
                 || verifiedInvocation.principal.accountId !== userId
                     && (verifiedInvocation.binding.custodianAccountId !== userId
@@ -266,11 +280,18 @@ export function registerSessionPendingEnqueueHandler(
             const driveReach = verifiedInvocation
                 ? readVerifiedBindingDriveCaller(verifiedInvocation.binding) ?? null
                 : { callerMachineId: sourceMachineId };
-            const embedVisitor = verifiedInvocation && 'embedConfig' in verifiedInvocation.principal
+            const embedVisitor = !restrictedQuotaContinuation && verifiedInvocation && 'embedConfig' in verifiedInvocation.principal
                 ? readEmbedVisitorSender(verifiedInvocation.principal) : undefined;
+            if (parsed.data.startedWorkReturn && verifiedInvocation) {
+                callback?.({ v: version, result: { status: 'rejected', code: 'session_input_untrusted_assertion' } });
+                return;
+            }
             const result = await enqueuePendingMessageByAuthenticatedMachine({
+                ...(parsed.data.startedWorkReturn ? { startedWorkReturn: parsed.data.startedWorkReturn } : {}),
+                ...(restrictedQuotaContinuation ? { restrictedQuotaContinuation } : {}),
+                ...(scopedSessionFollowInput ? { scopedSessionFollowInput } : {}),
                 // The first message of a start by API key comes from the person, but nobody was present for it.
-                ...(verifiedInvocation && verifiedInvocation.binding.startedByApiTokenId === undefined
+                ...(!restrictedQuotaContinuation && verifiedInvocation && verifiedInvocation.binding.startedByApiTokenId === undefined
                     && (verifiedInvocation.verifiedPresentSessionSpawnFirstInput === true
                         || verifiedInvocation.verifiedPresentSessionInput === true)
                     ? { verifiedSignedSenderAccountId: verifiedInvocation.principal.accountId } : {}),
@@ -298,7 +319,7 @@ export function registerSessionPendingEnqueueHandler(
                 content: parsed.data.content,
                 usageTimingV1: parsed.data.usageTimingV1,
                 requestedAction: parsed.data.requestedAction,
-                ...(verifiedInvocation && 'grant' in verifiedInvocation.binding ? { callerInputConstraints: {
+                ...(!restrictedQuotaContinuation && verifiedInvocation && 'grant' in verifiedInvocation.binding ? { callerInputConstraints: {
                     models: verifiedInvocation.binding.grant.models,
                     permissionModes: verifiedInvocation.binding.grant.permissionModes,
                 } } : {}),
@@ -323,6 +344,68 @@ export function registerSessionPendingEnqueueHandler(
                 },
             });
         }
+    });
+}
+
+function registerServiceDatabaseFindingPublication(userId: string, socket: Socket, isCurrent: () => Promise<boolean>) {
+    const machineId = readAuthenticatedMachineId(socket);
+    const installationId = readVerifiedMachineSocketInstallationIdFromSocketData(socket.data);
+    if (!machineId || !installationId) return;
+    const connection = new AbortController();
+    const reports = new Map<string, {
+        service: AbortController;
+        report: ReturnType<typeof createServiceDatabaseFindingAdmission>;
+    }>();
+    socket.once('disconnect', () => {
+        connection.abort();
+        reports.clear();
+    });
+    const handle = async (raw: unknown): Promise<ServiceDatabaseFindingPublicationResult | { kind: 'opened'; id: string }> => {
+        if (!await isCurrent() || connection.signal.aborted) return { kind: 'closed' };
+        if (!raw || typeof raw !== 'object' || !('kind' in raw)) return { kind: 'rejected' };
+        if (raw.kind === 'open') {
+            if (!('authorizationToken' in raw) || typeof raw.authorizationToken !== 'string'
+                || !('requestId' in raw) || typeof raw.requestId !== 'string' || !('member' in raw)) return { kind: 'rejected' };
+            const member = DatabaseWorktreeTargetV1Schema.safeParse(raw.member);
+            if (!member.success || member.data.source.kind !== 'service' || member.data.installationId !== installationId
+                || member.data.workspace.machineId !== machineId
+                || member.data.workspace.serverId !== await initializeServerIdentityCache()) return { kind: 'rejected' };
+            const accountId = await verifyExternalActionMachinePublicationRequester({
+                authorizationToken: raw.authorizationToken, requestId: raw.requestId, custodianAccountId: userId,
+                machineId, installationId, allowsAdmittedAction: actionId => actionId === LOCAL_SERVICE_START_ACTION_ID_V1,
+            });
+            if (!accountId || accountId === userId || accountId !== member.data.accountId
+                || connection.signal.aborted) return { kind: 'rejected' };
+            const service = new AbortController();
+            // The authenticated installation selects the member it discovered during this Start.
+            const id = randomUUID();
+            reports.set(id, { service, report: createServiceDatabaseFindingAdmission({
+                accountId, machineId, member: member.data,
+                serviceSignal: service.signal, connectionSignal: connection.signal,
+            }) });
+            return { kind: 'opened', id };
+        }
+        if (!('id' in raw) || typeof raw.id !== 'string') return { kind: 'rejected' };
+        const lease = reports.get(raw.id);
+        if (!lease) return { kind: 'closed' };
+        if (raw.kind === 'close') {
+            lease.service.abort();
+            reports.delete(raw.id);
+            return { kind: 'closed' };
+        }
+        const parsed = raw.kind === 'sealed' && 'findingId' in raw && 'occurredAt' in raw && 'triggers' in raw
+            ? ServiceDatabaseFindingSealedReportV1Schema.safeParse({
+                kind: 'sealed', findingId: raw.findingId, occurredAt: raw.occurredAt, triggers: raw.triggers,
+            })
+            : raw.kind === 'report' && 'finding' in raw ? CapturedDatabaseFindingV1Schema.safeParse(raw.finding) : null;
+        if (!parsed?.success) return { kind: 'rejected' };
+        const result = await lease.report(parsed.data);
+        if (result.kind === 'closed') reports.delete(raw.id);
+        return result;
+    };
+    socket.on(SERVICE_DATABASE_FINDING_SOCKET_EVENT, (raw: unknown, ack: unknown) => {
+        if (typeof ack !== 'function') return;
+        void handle(raw).then(result => ack(result), () => ack());
     });
 }
 
@@ -356,6 +439,9 @@ export function machineUpdateHandler(
         socket.on(TEAM_CREDENTIAL_EXTERNAL_PROVIDER_OPERATION_RETIRE_EVENT_V1, retireBrokerOperation);
     }
     if (!readAuthenticatedMachineId(socket)) return;
+    if (options.isMachineSocketCurrent) {
+        registerServiceDatabaseFindingPublication(userId, socket, options.isMachineSocketCurrent);
+    }
     registerMachineDaemonStateHandler(userId, socket);
     let receivedBeats = 0;
     socket.on('machine-alive', handleMachineAlive);
@@ -363,6 +449,25 @@ export function machineUpdateHandler(
     socket.on(MACHINE_SESSION_TERMINAL_FINALIZE_EVENT_V1, finalizeMachineSessionTerminal);
     registerSessionPendingEnqueueHandler(userId, socket, 1, options);
     registerMachineOperationCapabilitiesHandler(userId, socket, { isCurrent: options.isMachineSocketCurrent });
+    socket.on(MACHINE_AUTOMATIC_RESTART_EVENT_V1, async (payload: unknown, ack: unknown) => {
+        if (typeof ack !== 'function') return;
+        try {
+            const parsed = MachineAutomaticRestartReportV1Schema.safeParse(payload);
+            const machineId = readAuthenticatedMachineId(socket);
+            const installationId = readVerifiedMachineSocketInstallationIdFromSocketData(socket.data);
+            if (!parsed.success || !machineId || !installationId || !socket.connected
+                || (options.isMachineSocketCurrent && !await options.isMachineSocketCurrent()) || !socket.connected) {
+                ack({ ok: false });
+                return;
+            }
+            const result = await reportAutomaticMachineRestart({ accountId: userId, machineId, installationId }, parsed.data);
+            if (typeof result === 'object' && result !== null) scheduleLocalAutomaticRestartDeadline(result);
+            ack({ ok: result !== null });
+        } catch (error) {
+            logUnexpectedRequestError(error, { module: 'websocket', socketId: socket.id, event: 'machine-automatic-restart' });
+            ack({ ok: false });
+        }
+    });
     if (options.restrictedInstallationOnly) return;
     registerSessionPendingEnqueueHandler(userId, socket, 2, options);
 

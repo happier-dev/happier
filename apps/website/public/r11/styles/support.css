@@ -94,35 +94,12 @@ main { position: relative; }
 .b-chip--word { padding-left: 10px; color: var(--fg-2); }
 .av { position: relative; display: inline-grid; place-items: center; flex: none; border-radius: 50%; background: var(--av-bg, #3b3a44); color: #f4f1ea; font-weight: 500; letter-spacing: -.01em; }
 
-/* ── The pass. Every length comes from the pass's own width, so it aligns at 120 and at 360. The pass is an object: it
-      keeps its palette in both themes, like an app icon. ─────────────────────────────────────────────────── */
-.pass { --w: 320px; position: relative; width: var(--w); max-width: 100%; aspect-ratio: .72; border-radius: calc(var(--w) * .062); overflow: hidden; isolation: isolate; font-size: calc(var(--w) / 24); color: var(--p-fg); background: var(--p-bg); flex: none;
-  box-shadow: 0 0 0 .5px var(--p-edge) inset, 0 calc(var(--w) * .07) calc(var(--w) * .2) calc(var(--w) * -.05) rgba(20, 12, 4, .42), 0 calc(var(--w) * .012) calc(var(--w) * .04) rgba(20, 12, 4, .16);
-  display: grid; grid-template-rows: auto auto auto 1fr auto; padding: 1.85em; line-height: 1.2; letter-spacing: -.012em; }
-.pass--supporter { --p-bg: #efebe3; --p-fg: #2b2722; --p-mute: rgba(43, 39, 34, .62); --p-edge: rgba(43, 39, 34, .16); }
-.pass--plus { --p-bg: #171514; --p-fg: #f4f1ea; --p-mute: rgba(244, 241, 234, .62); --p-edge: rgba(255, 255, 255, .14); }
-.pass__art { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1; display: block; }
-.pass__top { display: flex; align-items: center; justify-content: space-between; }
-.pass__top img { height: 1.5em; width: auto; }
-.pass__top span { font-size: .92em; color: var(--p-mute); }
-.pass__no { margin-top: .26em; font-size: 5em; line-height: .98; letter-spacing: -.055em; font-variant-numeric: tabular-nums; font-weight: 400; }
-.pass__no small { font-size: .166em; line-height: 1.2; letter-spacing: -.012em; color: var(--p-mute); display: block; margin-bottom: .5em; font-weight: 400; }
-.pass__fields { display: flex; justify-content: space-between; gap: 1em; margin-top: .85em; font-size: 1em; }
-.pass__fields div { min-width: 0; }
-.pass__fields small { display: block; font-size: .78em; color: var(--p-mute); margin-bottom: .3em; }
-.pass__fields b { display: block; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pass__fields div:last-child { text-align: right; flex: none; }
-.pass__foot { grid-row: 5; display: flex; align-items: end; justify-content: space-between; gap: 1em; }
-.pass__foot > small { font-size: .78em; color: var(--p-mute); font-variant-numeric: tabular-nums; }
-.pass__qr { width: 6.6em; height: 6.6em; padding: .5em; border-radius: .85em; background: #fbfaf6; flex: none; box-shadow: 0 0 0 .5px rgba(43, 39, 34, .12); }
-.pass__qr svg { display: block; width: 100%; height: 100%; }
-.pass__qr--blank { display: grid; place-items: center; color: #8d8679; background: rgba(251, 250, 246, .55); }
-/* Tilt and turn are the page's one signature moment; both vanish under reduced motion. */
+/* ── A supporter pass follows the pointer (/s/<number>). ── */
 .tilt { perspective: 1100px; display: inline-block; max-width: 100%; }
-.tilt .pass { transform: rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)); transition: transform .5s var(--ease-out); will-change: transform; }
-.tilt .pass::after { content: ""; position: absolute; inset: 0; pointer-events: none; opacity: var(--sheen, 0); transition: opacity .4s; background: radial-gradient(60% 45% at var(--mx, 50%) var(--my, 30%), rgba(255, 255, 255, .28), transparent 70%); mix-blend-mode: soft-light; }
-.tilt.is-live .pass { transition: transform .12s linear; }
-@media (prefers-reduced-motion: reduce) { .tilt .pass { transform: none !important; transition: none; } .tilt .pass::after { display: none; } }
+.tilt .own { transform: rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)); transition: transform .5s var(--ease-out); will-change: transform; }
+.tilt .own::after { content: ""; position: absolute; inset: 0; pointer-events: none; opacity: var(--sheen, 0); transition: opacity .4s; background: radial-gradient(60% 45% at var(--mx, 50%) var(--my, 30%), rgba(255, 255, 255, .28), transparent 70%); mix-blend-mode: soft-light; }
+.tilt.is-live .own { transition: transform .12s linear; }
+@media (prefers-reduced-motion: reduce) { .tilt .own { transform: none !important; transition: none; } .tilt .own::after { display: none; } }
 
 /* ── Who sees it: orbits of visibility. A diagram, not an app screen. ───────────────────────────────────── */
 .orbits { display: grid; grid-template-columns: minmax(0, 6fr) minmax(0, 6fr); gap: clamp(28px, 4vw, 64px); align-items: center; }

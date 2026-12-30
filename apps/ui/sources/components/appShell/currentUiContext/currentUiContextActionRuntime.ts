@@ -10,7 +10,7 @@ import type { CurrentUiContextVoiceActionSchemas, CurrentUiContextVoiceToolPort,
 import type { PluginSurfaceActionInvocationSurface, PluginSurfaceHostActionBinding } from '@/components/plugins/surfaces/pluginSurfaceActionDispatch';
 import { CurrentUiContextSnapshotV1Schema } from '@happier-dev/protocol/plugins/ui/currentUiContext';
 import type { CurrentUiContextReader } from './CurrentUiContextProvider';
-import type { CurrentUiContextMountedCommand } from './currentUiContextModel';
+import { canActivateCurrentUiContextMount, type CurrentUiContextMountedCommand } from './currentUiContextModel';
 import { isVoiceDictationActionId } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { PluginError, type Disposable } from '@happier-dev/plugin-sdk';
@@ -136,6 +136,7 @@ export async function executeCurrentUiContextAction(
         | Parameters<NonNullable<ActionExecutorDeps['voiceConversationAction']>>[0],
     hostAction?: PluginSurfaceHostActionBinding,
     currentUiPort?: CurrentUiContextVoiceToolPort | null,
+    projection?: 'voice',
 ): Promise<ActionExecuteResult> {
     const route = isCurrentUiContextActionId(request.actionId) ? request.context.sideChatUiRouteV1 : undefined;
     const rendererUnavailable = () => ({ ok: false as const, errorCode: 'client_not_available', error: 'client_not_available' });
@@ -166,7 +167,7 @@ export async function executeCurrentUiContextAction(
         : undefined;
     if (request.actionId === CURRENT_UI_CONTEXT_READ_ACTION_ID) {
         const input = request.input as CurrentUiContextReadInput;
-        const snapshot = port.readCurrentUiContext(route?.recordPin, requesterScope, input?.includeRevealTargets);
+        const snapshot = port.readCurrentUiContext(route?.recordPin, requesterScope, input?.includeRevealTargets, projection);
         if (snapshot !== null) return { ok: true, result: snapshot };
         if (route) return rendererUnavailable();
         return { ok: false, errorCode: 'unsupported_action', error: 'current_ui_context_unavailable' };
@@ -178,11 +179,13 @@ export async function executeCurrentUiContextAction(
     if (request.actionId === CURRENT_UI_CONTEXT_REVEAL_ACTION_ID) {
         const { targetId, settingAnchor } = request.input as CurrentUiContextRevealInput;
         if (settingAnchor !== undefined) {
-            if (port.readCurrentUiContext(undefined, requesterScope) === null) return rendererUnavailable();
+            if (port.readCurrentUiContext(route?.recordPin, requesterScope) === null) return rendererUnavailable();
             const { resolveSettingAnchorHref } = await import('@/components/settings/catalog/settingAnchorHref');
             const [href, { router }] = await Promise.all([resolveSettingAnchorHref(settingAnchor), import('expo-router')]);
             if (href === null) return { ok: false, errorCode: 'unsupported_action', error: 'current_ui_target_unavailable' };
-            if (request.context.signal?.aborted || port.readCurrentUiContext(undefined, requesterScope) === null) return rendererUnavailable();
+            const foreground = port.readCurrentUiContext(route?.recordPin, requesterScope);
+            if (request.context.signal?.aborted || foreground === null) return rendererUnavailable();
+            if (!canActivateCurrentUiContextMount(foreground)) return { ok: false, errorCode: 'unsupported_action', error: 'current_ui_target_unavailable' };
             // The row marks itself on arrival, exactly as it does for a person who opened it from search.
             router.push(href as Parameters<typeof router.push>[0]);
             return { ok: true, result: { opening: true } };

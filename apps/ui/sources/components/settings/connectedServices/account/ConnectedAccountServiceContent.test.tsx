@@ -73,8 +73,8 @@ function makeGroup(): QualifiedConnectedAccountUiGroup {
 
 function makeGroups(overrides: Partial<UseQualifiedConnectedAccountGroupsResult> = {}): UseQualifiedConnectedAccountGroupsResult {
     return {
-        status: 'loaded', source: { protocol: 'v4' }, groups: [makeGroup()], error: null, mutating: false,
-        refresh: async () => {}, create: async () => null, patch: async () => null, delete: async () => false,
+        status: 'loaded', source: { protocol: 'v4' }, groups: [makeGroup()], error: null, observationError: null, mutating: false,
+        refresh: async () => {}, refreshObservedGroup: async () => {}, create: async () => null, patch: async () => null, delete: async () => false,
         addMember: async () => null, patchMember: async () => null, removeMember: async () => null,
         setActiveAccount: async () => null, ...overrides,
     };
@@ -241,7 +241,7 @@ describe('ConnectedAccountServiceContent focused ownership', () => {
         const group = makeGroup();
         const cooldown = Object.assign(new Error('runtime cooldown'), { code: 'connect_group_profile_runtime_cooldown', resetAtMs: Date.now() + 10_000 });
         const setActiveAccount = vi.fn<UseQualifiedConnectedAccountGroupsResult['setActiveAccount']>()
-            .mockRejectedValueOnce(cooldown).mockResolvedValueOnce(group);
+            .mockRejectedValueOnce(cooldown).mockResolvedValueOnce({ applied: true });
         const screen = await renderContent(<ConnectedAccountServiceContent isControllerCurrent={captureActiveServerAccountScopeCurrentness().isCurrent}
             title="Acme" service={service} focus={{ kind: 'group', groupId: 'team' }}
             modes={modes} accounts={[account, { ...account, ref: { service, accountId: 'other' } }]}

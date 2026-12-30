@@ -38,7 +38,7 @@ import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plu
 import { PLUGIN_MEDIA_SOURCE_ACTION_ROLES_V1 } from '@happier-dev/protocol/plugins/contributions/media-source';
 import { preparePluginContributionPointDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/targeted';
 import { forwardPrecomputedDeclarationFields } from '@happier-dev/protocol/plugins/contributions/deferredDeclarationFields';
-import { normalizePluginInstalledUiDeclarations, projectPluginUiInstalledPackage, type PluginUiActionProjection, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
+import { accountClientArtifactBundleId, normalizePluginInstalledUiDeclarations, projectPluginUiInstalledPackage, type PluginUiActionProjection, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { readPluginMachineMaterializations } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
 import { preparePluginUiProjectionOrigins } from '@/sync/domains/plugins/ui/projectionOrigins';
 import { prepareProjectionPluginIndex, publishProjectionWithInstalledPackages, type PublishedProjectionPluginIndex } from '@/sync/domains/plugins/ui/projectionUnionIndex';
@@ -2981,7 +2981,8 @@ function deriveAccountUiProjection(input: Readonly<{
                         ...(compatible ? { cacheKey: derivePluginReactNativeBundleCacheKey({ artifactDigest: graph.digest }),
                             cacheIdentity: { artifactDigest: graph.digest }, loadPolicy: { source: 'installedArtifact' } } : {}) }),
                 });
-                entries[entry.id] = Object.freeze({ ...entry, occurrenceId: custodyId, hostAccountOrigin });
+                const id = entries[entry.id] ? accountClientArtifactBundleId(entry.id, graph.artifactId) : entry.id;
+                entries[id] = Object.freeze({ ...entry, id, occurrenceId: custodyId, hostAccountOrigin });
             }
             return compatible;
         };
@@ -3059,6 +3060,7 @@ function deriveAccountUiProjection(input: Readonly<{
                 scopes: action.scopes, surfaces: action.surfaces, execution,
                 ...(action.sessionTarget ? { sessionTarget: action.sessionTarget } : {}),
                 ...(action.widgetMetric ? { widgetMetric: action.widgetMetric } : {}),
+                ...(action.slash ? { slash: action.slash } : {}),
                 placementBindings: action.placementBindings, dangerLevel: action.dangerLevel,
                 ...(action.personOnly ? { personOnly: action.personOnly } : {}),
                 ...(action.approvalScope === undefined ? {} : { approvalScope: action.approvalScope }),
@@ -3134,6 +3136,12 @@ function deriveAccountUiProjection(input: Readonly<{
         }))),
         surfacePlacementsById: Object.freeze(Object.fromEntries(Object.entries(projection.surfacePlacementsById)
             .map(([key, entry]) => [key, withAccountSurfaceOrigin(entry)]))),
+        openableContentViewersById: Object.freeze(Object.fromEntries(Object.entries(projection.openableContentViewersById)
+            .map(([key, entry]) => {
+                const placement = projection.surfacePlacementsById[`surfacePlacement:${entry.pluginId}:${entry.destination.localId}`];
+                const hostAccountOrigin = placement?.binding.targetKind === 'app' ? accountUiOrigins.get(entry.pluginId) : undefined;
+                return [key, hostAccountOrigin ? Object.freeze({ ...entry, hostAccountOrigin }) : entry];
+            }))),
         settingsPagesById: Object.freeze(Object.fromEntries(Object.entries(projection.settingsPagesById)
             .map(([key, entry]) => [key, withAccountSurfaceOrigin(entry)]))),
         installedPackagesById: Object.freeze({ ...Object.fromEntries(bundles.map(bundle => [bundle.pluginId, {

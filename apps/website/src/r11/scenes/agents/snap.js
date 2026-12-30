@@ -4,11 +4,7 @@
 import { mark } from '../markup.js';
 import { STILL, press, set, timeline } from '../scene.js';
 
-const CHAT = 'Fix checkout total clipping', WAYS = [
-  ['Any window or region', 'capture it with Shift-Cmd-2 and blur secrets and sensitive details before sending.'],
-  ['Point at the bug', 'draw numbered arrows, boxes, and notes directly onto it.'],
-  ['When it moves', 'record a clip with keyframes and drop it straight into your session.'],
-];
+const CHAT = 'Fix checkout total clipping', WAYS = ['Hide something', 'Point at the bug', 'Record a clip'];
 /** The clip: what the order looks like at each keyframe. The total is cut from the third one on. */
 const FRAMES = [['0:00', '€38.00', 0], ['0:01', '€38.00', 0], ['0:02', '€42.50', 1], ['0:03', '€42.50', 1], ['0:04', '€42.50', 1]];
 const SAY = [
@@ -26,7 +22,7 @@ export const html = `<div class="snp" data-w="1" data-s="mark" data-blur>
       <span class="snp__box" aria-hidden="true"></span><div class="snp__a" aria-hidden="true">${FIRST.map((p, i) => arrow(p, i)).join('')}</div></div>
     <div class="snp__b"><button type="button" data-k="blur" aria-pressed="true">Blur the card number</button><div class="snp__f" role="group" aria-label="Keyframes">${FRAMES.map(([time], i) => `<button type="button" aria-pressed="${i === 4}" aria-label="Keyframe at ${time}"><i style="--cut:${FRAMES[i][2]}"></i>${time}</button>`).join('')}</div><button type="button" class="go" data-k="send">Send</button></div></div>
   <div class="snp__m"><header>${mark('claude')}<b>${CHAT}</b></header><p class="snp__e">The new checkout is up in the preview. Does it look right?</p><div class="snp__y"><span class="snp__i" aria-hidden="true"><i></i><i></i><i></i></span><p>${SAY[1][0]}</p></div><p class="snp__r" aria-live="polite">${SAY[1][1]}</p></div>
-  <ul class="snp__w">${WAYS.map(([name, text], i) => `<li><button type="button" aria-pressed="${i === 1}"><strong>${name}</strong>: ${text}</button></li>`).join('')}</ul></div>`;
+  <ul class="snp__w">${WAYS.map((name, i) => `<li><button type="button" aria-pressed="${i === 1}">${name}</button></li>`).join('')}</ul></div>`;
 
 export function mount(host) {
   const el = host.querySelector('.snp'), pic = el.querySelector('.snp__p'), layer = el.querySelector('.snp__a'), ways = [...el.querySelectorAll('.snp__w button')], frames = [...el.querySelectorAll('.snp__f button')], blur = el.querySelector('[data-k="blur"]'), send = el.querySelector('[data-k="send"]'), note = el.querySelector('.snp__y p'), reply = el.querySelector('.snp__r'), total = el.querySelector('.snp__t em');
@@ -37,11 +33,11 @@ export function mount(host) {
   const go = (i, by) => { way = i; t = 0; sent = -1; held = by; mine = []; el.dataset.w = i; press(ways, i); setBlur(false); set(note, SAY[i][0]); set(reply, SAY[i][1]); set(send, 'Send'); frameAt(i === 2 ? 0 : 4); };
   const post = () => { if (sent >= 0) { go(way, true); return; } sent = t; if (mine.length) { set(note, `${mine.length === 1 ? 'One arrow' : `${mine.length} arrows`} on the picture.`); set(reply, 'I see what you point at. The total didn’t fit either. Fixed.'); } };
   const scene = timeline({ el, frame(_, dt) {
-    t += dt; const cut = STILL || t > 1.1, done = sent >= 0 ? (STILL ? 9 : t - sent) : -1;
+    t += dt; const cut = STILL || t > 0.4, done = sent >= 0 ? (STILL ? 9 : t - sent) : -1;
     if (!STILL) {
-      if (way < 2 && !held && t > 2.3 && t - dt <= 2.3 && way === 0) setBlur(true);
-      if (way === 2 && sent < 0 && t > 1.4 && t < 5.4 && !held) frameAt(Math.min(4, Math.floor((t - 1.4) / 0.8)));
-      if (sent < 0 && !held && t > (way === 2 ? 6.6 : 4.6)) post(); if (!held && done > 6) go((way + 1) % 3, false);
+      if (way < 2 && !held && t > 1.3 && t - dt <= 1.3 && way === 0) setBlur(true);
+      if (way === 2 && sent < 0 && t > 0.9 && t < 4.9 && !held) frameAt(Math.min(4, Math.floor((t - 0.9) / 0.8)));
+      if (sent < 0 && !held && t > (way === 2 ? 6 : 2.9)) post(); if (!held && done > 6) go((way + 1) % 3, false);
     }
     const s = done > 1.7 ? 'fixed' : done >= 0 ? 'sent' : cut ? 'mark' : 'idle'; if (el.dataset.s !== s) { el.dataset.s = s; set(send, done >= 0 ? 'Again' : 'Send'); if (s === 'fixed') frameAt(4); }
     marks(way === 2 ? [] : mine.length ? mine : way === 1 && cut ? FIRST : [], true);

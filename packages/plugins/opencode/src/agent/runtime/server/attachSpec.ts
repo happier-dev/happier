@@ -1,11 +1,5 @@
 import type { ManagedServiceSpec } from '@happier-dev/plugin-sdk/managed-services';
 import { OPEN_CODE_MANAGED_SERVER_STARTUP_TIMEOUT_MS } from './timeoutPolicy.js';
-import {
-  OPEN_CODE_HEALTHY_MARKER_RESPONSE,
-  OPEN_CODE_V2_INFO_PROBE,
-  openCodeServerHealthPath,
-  type OpenCodeRequestedServerDialect,
-} from './dialect.js';
 
 /**
  * The settings field holding the `OPENCODE_SERVER_PASSWORD` of a server the
@@ -47,8 +41,6 @@ export const OPENCODE_SERVER_BASIC_USERNAME = 'opencode';
 export function buildOpenCodeManagedServerAttachSpec(params: Readonly<{
   id: string;
   baseUrl: string;
-  requestedDialect: OpenCodeRequestedServerDialect;
-  autoReadiness?: 'firstRequest' | 'managedService';
 }>): ManagedServiceSpec {
   return {
     id: params.id,
@@ -56,44 +48,9 @@ export function buildOpenCodeManagedServerAttachSpec(params: Readonly<{
       kind: 'attach',
       baseUrl: params.baseUrl,
     },
-    // Session Auto keeps reachability on its first authenticated provider
-    // request. External browse has no request until this service is ready, so
-    // its managed-service owner tries released V2 then retained V1 within one
-    // authenticated health attempt and one existing timeout budget.
-    healthCheck: params.requestedDialect === 'v1'
-      ? {
-          kind: 'http',
-          target: {
-            kind: 'servicePath',
-            path: openCodeServerHealthPath('v1'),
-          },
-          timeoutMs: 5_000,
-        }
-      : params.requestedDialect === 'auto'
-        && params.autoReadiness === 'managedService'
-        ? {
-            kind: 'http',
-            alternatives: [OPEN_CODE_V2_INFO_PROBE, {
-              target: {
-                kind: 'servicePath',
-                path: openCodeServerHealthPath('v1'),
-              },
-              response: OPEN_CODE_HEALTHY_MARKER_RESPONSE,
-            }],
-            timeoutMs: 5_000,
-          }
-      : { kind: 'none' },
-    healthPolicy: {
-      intervalMs: 10_000,
-      consecutiveFailures: 3,
-    },
-    // An attached server is one Happier never launched, so there is no resolved
-    // executable to read the generation from. Explicit Stable keeps legacy
-    // readiness; Auto probes the reachable server before choosing routes.
-    //
-    // A password-protected OpenCode server answers its health route with 401
-    // exactly like its session routes, so the probe has to carry the credential
-    // too or the service can never become healthy.
+    // The OpenCode request must see the server's refusal, including on Stable.
+    // A generic health probe would turn an HTTP 401/403 into a readiness failure.
+    healthCheck: { kind: 'none' },
     clientAccess: {
       kind: 'declaredSecretBasic',
       username: OPENCODE_SERVER_BASIC_USERNAME,

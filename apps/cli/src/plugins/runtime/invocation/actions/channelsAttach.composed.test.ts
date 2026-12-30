@@ -18,6 +18,7 @@ import { encodeBase64, encrypt } from '@/api/encryption';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { CHANNELS_PLUGIN, CHANNELS_PROVIDER_POINT_REF, PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/channels/src/manifest';
 import { GITHUB_PLUGIN } from '../../../../../../../packages/plugins/scm-github/src/manifest';
+import { githubRepositoryApiPath } from '../../../../../../../packages/plugins/scm-github/src/observations/githubProviderContracts';
 import { MemoryCollection } from '../../../../../../../packages/plugins/channels/src/testkit/memoryCollection';
 import { channelsOperationOnlyTargetedContributionsFixture } from '../../../../../../../packages/plugins/channels/src/testkit/operationOnlyTargetedContributionsFixture';
 import { CHANNEL_STATE_FIELD, CHANNEL_STATE_FIXED_ROW_ID, CHANNEL_STATE_RECORD_KIND } from '../../../../../../../packages/plugins/channels/src/collections';
@@ -65,8 +66,8 @@ describe('Session PR attach through current-intent and registered Channels manag
       paths.push(path);
       const body = path === '/repos/acme/widgets' ? { id: 77, full_name: 'acme/widgets', name: 'widgets', owner: { login: 'acme' } }
         : path === '/user' ? { id: 99, login: 'native-user' }
-        : path === '/repos/acme/widgets/issues/comments' ? []
-        : path === '/repos/acme/widgets/issues/12' ? { id: 300, number: 12, title: 'Existing PR', pull_request: {} }
+        : path === `${githubRepositoryApiPath('77')}/issues/comments` ? []
+        : path === `${githubRepositoryApiPath('77')}/issues/12` ? { id: 300, number: 12, title: 'Existing PR', pull_request: {} }
         : path === '/search/users' ? { items: [{ id: 99, login: 'native-user', type: 'User' }] } : undefined;
       if (body === undefined) throw new Error(`Unexpected GitHub read ${path}`);
       return { status: 200, headers: { 'content-type': 'application/json' }, body: new TextEncoder().encode(JSON.stringify(body)) };

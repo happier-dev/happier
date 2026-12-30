@@ -14,10 +14,38 @@ installSessionFilesViewBoundaries();
 await prepareSessionFilesViewTestkit();
 const { ChangedFilesReview } = await import('./ChangedFilesReview');
 const { DiffFilesListView } = await import('@/components/ui/code/diff/DiffFilesListView');
+const { DiffViewer } = await import('@/components/ui/code/diff/DiffViewer');
 let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>> | undefined;
 afterEach(async () => { await standardCleanup(); await fixture?.dispose(); fixture = undefined; });
 
 describe('Review bodies follow their own file', () => {
+    it.each([false, true])('uses Unified for one-sided files with review comments %s', async (reviewCommentsEnabled) => {
+        fixture = await createSessionFilesViewFixture();
+        const changes = [
+            { path: 'src/added.ts', changeKind: 'added', added: 1, removed: 0 },
+            { path: 'src/deleted.ts', changeKind: 'deleted', added: 0, removed: 1 },
+            { path: 'src/modified.ts', changeKind: 'modified', added: 1, removed: 1 },
+        ] as const;
+        const patches: Record<string, string> = {
+            'src/added.ts': '@@ -0,0 +1 @@\n+added content\n',
+            'src/deleted.ts': '@@ -1 +0,0 @@\n-deleted content\n',
+            'src/modified.ts': '@@ -1 +1 @@\n-old content\n+modified content\n',
+        };
+        const screen = await fixture.render(<ChangedFilesReview
+            sessionId={fixture.session.id} workspaceScope={fixture.scope} theme={createThemeFixture()}
+            snapshot={fileViewSnapshot()} changedFilesViewMode="repository"
+            allRepositoryChangedFiles={changes.map(scmFileStatusFromChange)}
+            sessionAttributedFiles={[]} repositoryOnlyFiles={[]} maxFiles={25} maxChangedLines={2000}
+            onFilePress={() => {}} reviewCommentsEnabled={reviewCommentsEnabled}
+            fetchUnifiedDiffForPath={async ({ path }) => ({ success: true, diff: `--- a/${path}\n+++ b/${path}\n${patches[path]}` })}
+        />);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('modified content'));
+        const viewers = () => screen.tree.root.findAllByType(Reflect.get(DiffViewer, 'type') ?? DiffViewer);
+        await vi.waitFor(() => expect(viewers()).toHaveLength(3));
+        expect(Object.fromEntries(viewers().map(({ props }) => [props.filePath, props.presentationStyleOverride])))
+            .toEqual({ 'src/added.ts': 'unified', 'src/deleted.ts': 'unified', 'src/modified.ts': undefined });
+    });
+
     it('redraws no other mounted body when one file\'s diff loads or one change is kept, and renumbers only change rows', async () => {
         // PROD #98 (60,308 files): every mounted body redrew on each diff landing and hunk publish (20–38k renders per scroll step).
         fixture = await createSessionFilesViewFixture();

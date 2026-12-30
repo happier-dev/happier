@@ -1,8 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import { ProjectSourceRepositorySelectorV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import { describeProjectSourceRow, formatProjectSourceAddress } from './projectSourceAddress';
+import { describeProjectSourceRow, formatProjectSourceAddress, readRepositoryAddressName } from './projectSourceAddress';
 
 describe('Source address presentation', () => {
+    it.each([
+        ['https://github.com/sissbruecker/linkding', 'linkding'],
+        ['https://github.com/sissbruecker/linkding.git?tab=readme', 'linkding'],
+        ['github.com/sissbruecker/linkding/tree/master', 'linkding'],
+        ['git@github.com:sissbruecker/linkding.git', 'linkding'],
+        ['git.acme.test:3000/tools/linkding', 'linkding'],
+        ['sissbruecker/linkding', 'linkding'],
+        ['linkding', null],
+    ])('reads the repository name out of a pasted address (%s)', (address, name) => {
+        expect(readRepositoryAddressName(address)).toBe(name);
+    });
     // A row's title is already the name; without an address the line says so, and names a Team owner, so two
     // same-named Sources still read apart. Stale ref or folder values are never invented into it.
     it('describes a repository-less Source as Stored in Happier, not its name or stale ref and folder', () => {

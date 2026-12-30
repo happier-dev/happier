@@ -19,6 +19,8 @@ import { t } from '@/text';
 import { confirmDeleteApprovalProfile, renameApprovalProfile, saveNewApprovalProfile, setApprovalProfileMachineDefault,
     type ApprovalProfileWriter } from './approvalProfileWrites';
 import { showNewApprovalProfile } from './profile/NewApprovalProfileModal';
+import { describeApprovalProfileSize } from './profile/describeApprovalProfile';
+import { useApprovalProfileUsers } from './ApprovalProfileConnections';
 import { buildApprovalProfileSettingsRoute } from './approvalProfileSettingsRoute';
 import { SubjectTriggersSection } from '@/components/workflows/triggers/SubjectTriggersSection';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
@@ -47,6 +49,8 @@ export const ApprovalProfilePageHeader = React.memo(function ApprovalProfilePage
     edited?: ApprovalProfileV1 | null;
     write: ApprovalProfileWriter;
     machineChip: React.ReactNode;
+    /** The Machines where it is my Sessions' default, for its facts line. */
+    machineApprovalProfiles?: Readonly<Record<string, string>>;
     /** Whether the saved profiles were read yet; a profile is gone only when they were and it is not among them. */
     load?: ReturnType<typeof useActionSettingsForTarget>['profileStatus'];
     onRetry?: () => void;
@@ -93,18 +97,40 @@ export const ApprovalProfilePageHeader = React.memo(function ApprovalProfilePage
             start: 'readOnly',
             onCreated: (created) => router.push(buildApprovalProfileSettingsRoute(created.id)) });
     }, [builtIn, router, write]);
-    // Its owner reads who it is shared with from the profile's own grant roster; nothing reads defaults back from a
-    // profile (Plan 03 R19), so the line names its audience only.
+    // One facts line (lab r4 `p-edit`, `p-inherit`): how much it sets, who uses it, where it is the default, and, for
+    // whoever manages it, who it is shared with, from the profile's own grant roster.
     const audience = useApprovalProfileAudience(manages ? profileRow?.id ?? null : null);
     const sharedWith = React.useMemo(() => {
         const names = audience?.grants?.flatMap(grant => grant.display.name?.trim() || grant.display.username?.trim() || []) ?? [];
         return names.length > 0 ? t('workflows.triggers.guided.profile.sharedWith', { names: joinList(names) }) : null;
     }, [audience]);
+    const edited = props.edited ?? profileRow?.profile ?? null;
+    const actionsSet = edited ? describeApprovalProfileSize(edited) : null;
+    // Only its owner's keys and Sessions can be listed here.
+    const { connections, sessions } = useApprovalProfileUsers(profileRow?.access === 'owner' ? profileRow.id : null);
+    const [connectionCount, sessionCount] = [connections.length, sessions.length];
+    const defaultOn = useApprovalProfileMachineNames(props.machineApprovalProfiles).defaultOn(profileRow?.id ?? '').join(', ');
+    const uses = React.useMemo<PageHeaderMetaFact[]>(() => {
+        const users = [
+            ...(connectionCount > 0 ? [t('approvalProfileConnections.connections', { count: connectionCount })] : []),
+            ...(sessionCount > 0 ? [t('approvalProfileConnections.sessions', { count: sessionCount })] : []),
+        ];
+        return [
+            ...(actionsSet ? [{ key: 'actions', text: actionsSet }] : []),
+            ...(users.length > 0 ? [{ key: 'users', text: t('approvalProfileConnections.usedByFact', { users: joinList(users) }) }] : []),
+            ...(defaultOn ? [{ key: 'defaultOn', text: t('workflows.triggers.guided.profile.defaultOnList', { machines: defaultOn }) }] : []),
+        ];
+    }, [actionsSet, connectionCount, defaultOn, sessionCount]);
     const meta = React.useMemo<PageHeaderMetaFact[] | undefined>(() => !profileRow ? undefined
-        : manages ? (sharedWith ? [{ key: 'audience', text: sharedWith }] : undefined) : [
+        : manages ? [
+            ...(profileRow.access === 'owner' ? [{ key: 'yours', text: t('approvalProfileConnections.yours') }] : []),
+            ...uses,
+            ...(sharedWith ? [{ key: 'audience', text: sharedWith }] : []),
+        ] : [
         ...(profileRow.ownerDisplayName ? [{ key: 'owner', text: t('workflows.triggers.guided.profile.sharedBy', { name: profileRow.ownerDisplayName }) }] : []),
         { key: 'access', text: t(changes ? 'workflows.triggers.guided.profile.sharedWithYouToChange' : 'workflows.triggers.guided.profile.sharedWithYouToUse') },
-    ], [changes, manages, profileRow, sharedWith]);
+        ...uses,
+    ], [changes, manages, profileRow, sharedWith, uses]);
     return (
         <>
             <PageHeader

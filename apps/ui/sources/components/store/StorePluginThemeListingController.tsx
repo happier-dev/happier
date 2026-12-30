@@ -88,7 +88,7 @@ export function StorePluginThemeListingController(props: Readonly<{ reference: S
         onTryFace: id => id === contributionId && document.document && entry
             ? run('try', THEME_ACTION_IDS.tryOn, { document: document.document, mode: entry.mode, origin: { kind: 'store' } }) : undefined,
         onRevert: () => matching ? run('revert', THEME_ACTION_IDS.revert, { previewRef: matching.previewRef }) : undefined,
-        onInstall: apply, onRetryFaces: document.retry, onRetryAcquisition: document.retry,
+        onInstall: apply, onRetryFaces: document.retry,
         onDuplicate: entry ? () => run('duplicate', THEME_ACTION_IDS.duplicate, { ref: props.reference }) : undefined,
         onManageSource: () => router.push(buildPluginDetailRoute('app', pluginId)),
     });

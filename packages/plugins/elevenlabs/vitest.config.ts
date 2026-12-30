@@ -15,7 +15,10 @@ export default defineConfig({
     alias: { '@': resolve(packageRoot, '../../../apps/ui/sources') },
   },
   plugins: [createWorkspacePackageSourcesPlugin(
-    readHostWorkspacePackageSpecs(repoRoot, packageRoot),
+    readHostWorkspacePackageSpecs(
+      repoRoot, packageRoot,
+      readHostWorkspacePackageSpecs(repoRoot, resolve(repoRoot, 'apps/ui')),
+    ),
     'happier-elevenlabs-workspace-package-sources',
   )],
   test: {

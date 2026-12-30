@@ -38,7 +38,7 @@ export function useTriageTaskDraftLaunch(
   );
   const activeDraftId = draftId === dismissedDraftId ? null : draftId;
   // A committed host binding may change its facade without retiring the
-  // Account/plugin occurrence. Keep the handoff until the person closes it.
+  // Account/plugin draft. Keep the handoff until the person closes it.
   const createDraft = React.useMemo(
     () =>
       readTriageTaskDraftLaunch(

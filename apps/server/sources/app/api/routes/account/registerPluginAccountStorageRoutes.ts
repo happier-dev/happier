@@ -127,8 +127,11 @@ export function registerPluginAccountStorageRoutes(app: Fastify): void {
                 expectedRevision: request.body.expectedRevision,
                 envelope: request.body.content,
             });
-            if (result.status === "updated" || result.status === "conflict") {
+            if (result.status === "updated") {
                 return reply.send({ status: result.status, revision: result.revision });
+            }
+            if (result.status === "conflict") {
+                return reply.send({ status: result.status, revision: result.revision < 0 ? "absent" : result.revision });
             }
             return reply.code(503).send(unavailable());
         } catch (error) {

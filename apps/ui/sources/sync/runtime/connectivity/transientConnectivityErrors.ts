@@ -50,8 +50,8 @@ export function readServerUnreachableModuleLoadCode(error: unknown): typeof SERV
 export class RetryableServerResponseError extends Error {
     readonly status: number;
 
-    constructor(status: number, message: string) {
-        super(message);
+    constructor(status: number, message: string, options?: ErrorOptions) {
+        super(message, options);
         this.name = 'RetryableServerResponseError';
         this.status = status;
     }

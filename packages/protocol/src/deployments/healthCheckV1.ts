@@ -1,3 +1,4 @@
+import { advanceConsecutiveFailures } from '../observations/advanceConsecutiveFailures.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema, lazyDefinition } from '../lazyZodSchema.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
@@ -115,7 +116,7 @@ export function readHealthCheckTransitionV1(input: Readonly<{
   status: HealthCheckStatusV1; previousStatus?: HealthCheckStatusV1; consecutiveFailures: number; threshold: number;
 }>): { consecutiveFailures: number; settled: boolean; transition: 'failed' | 'recovered' | null } {
   const { status, previousStatus } = input;
-  const consecutiveFailures = status === 'up' || status === 'unknown' ? 0 : input.consecutiveFailures + 1;
+  const consecutiveFailures = advanceConsecutiveFailures(input.consecutiveFailures, status !== 'up' && status !== 'unknown');
   if (status === 'unknown' || (status !== 'up' && consecutiveFailures < input.threshold)) {
     return { consecutiveFailures, settled: false, transition: null };
   }

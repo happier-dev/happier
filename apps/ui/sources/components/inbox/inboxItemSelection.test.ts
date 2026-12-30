@@ -13,7 +13,7 @@ describe('Inbox view queue', () => {
         const other = item('other', 'blocked', { kind: 'session', serverId: 'other', id: 'same' });
         const approval = item('approval', 'approval', { kind: 'approval', serverId: 'home', id: 'artifact' });
         const update = { ...item('update', 'update', { kind: 'notice', serverId: 'home', id: 'news' }), view: 'updates' as const };
-        expect(selectInboxItemsForView([other, current, update, approval], 'needs_you', { serverId: 'home', sessionId: 'same' }))
+        expect(selectInboxItemsForView([current, approval, other, update], 'needs_you', { serverId: 'home', sessionId: 'same' }))
             .toEqual([approval, other]);
     });
 

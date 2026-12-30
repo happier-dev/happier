@@ -221,6 +221,19 @@ export type NavigationHeaderAction = Readonly<{
 
 type HeaderOptionsTarget = Readonly<{ setOptions: (options: Record<string, unknown>) => void }>;
 
+/**
+ * What each mounted part of a page puts on its bar's trailing side, by when it first did: the latest stands there, and
+ * the one before returns when it leaves (an opened item's buttons over the page's own). `null` keeps a part's turn.
+ */
+const trailingSides = new WeakMap<HeaderOptionsTarget, Map<object, Record<string, unknown> | null>>();
+
+function putOnTrailingSide(screen: HeaderOptionsTarget, part: object, options: Record<string, unknown> | null): Record<string, unknown> | undefined {
+    const parts = trailingSides.get(screen) ?? new Map<object, Record<string, unknown> | null>();
+    trailingSides.set(screen, parts);
+    parts.set(part, options);
+    return [...parts.values()].filter(shown => shown !== null).at(-1);
+}
+
 type PageNavigationContextActionsValue = Readonly<{ actions: React.ReactNode; readCurrentActions: () => React.ReactNode }>;
 const PageNavigationContextActions = React.createContext<PageNavigationContextActionsValue | null>(null);
 
@@ -320,6 +333,7 @@ export function useNavigationHeaderActions(input: Readonly<{
         primary.presentation ?? '', primary.preserveFocusOnPress === true] : null;
     const cancelKey = cancel ? [cancel.title, cancel.disabled === true, cancel.testID ?? ''] : null;
     const key = JSON.stringify([primaryKey, cancelKey]);
+    const [part] = React.useState(() => ({}));
     React.useEffect(() => {
         // Outside a navigator (a harness, a detached preview) there is no native header to fill.
         const screen = navigation;
@@ -330,7 +344,7 @@ export function useNavigationHeaderActions(input: Readonly<{
         const menuShown = Boolean(actions) && (foldedActions.operations.length > 0 || menuContent !== undefined);
         if (primary || actions || trailing) {
             // The bar's controls carry their own chrome, so iOS's shared item glass stays off (one chrome).
-            Object.assign(options, ownChromeHeaderRight(() => (
+            Object.assign(options, putOnTrailingSide(screen, part, ownChromeHeaderRight(() => (
                 <RoundButtonSizeScope size="normal"><HeaderActionsRow key={barControlsFolded ? 'folded' : 'bar'} onOverflow={overflowRef}>
                     {routeContextActions?.actions}
                     {barControlsFolded ? null : foldedActions.barControls}
@@ -362,7 +376,7 @@ export function useNavigationHeaderActions(input: Readonly<{
                         </HeaderFitSlot>
                     ) : null}
                 </HeaderActionsRow></RoundButtonSizeScope>
-            )));
+            ))));
         }
         if (cancel) {
             options.headerLeft = () => (
@@ -385,7 +399,8 @@ export function useNavigationHeaderActions(input: Readonly<{
             const cleared: Record<string, unknown> = {};
             if (primary || actions || trailing) {
                 const retainedActions = routeContextActions?.readCurrentActions();
-                Object.assign(cleared, retainedActions ? ownChromeHeaderRight(() => retainedActions) : CLEARED_HEADER_RIGHT);
+                Object.assign(cleared, putOnTrailingSide(screen, part, null)
+                    ?? (retainedActions ? ownChromeHeaderRight(() => retainedActions) : CLEARED_HEADER_RIGHT));
             }
             if (cancel) cleared.headerLeft = undefined;
             for (const target of targets) target.setOptions(cleared);
@@ -393,6 +408,7 @@ export function useNavigationHeaderActions(input: Readonly<{
         // `key` carries the structured actions' rendered fields; context nodes keep their own props.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [navigation, key, actions, foldedActions, routeContextActions, trailing, barControlsFolded, headerChoosers]);
+    React.useEffect(() => () => { if (navigation) trailingSides.get(navigation)?.delete(part); }, [navigation, part]);
 }
 
 /**

@@ -1,4 +1,5 @@
 import { configuration } from '../configuration';
+import { readKnownServerProfileHomeIdentityIdSync } from '../server/serverProfiles';
 import { logger } from '../ui/logger';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, statSync, watch, type BigIntStats, type FSWatcher } from 'node:fs';
@@ -7,7 +8,7 @@ import { basename, dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { DaemonExecutionRunMarkerPersistenceReadSchema, DaemonExecutionRunMarkerOwnerWriteSchema, DaemonExecutionRunMarkerSchema } from '@happier-dev/protocol/daemon/executionRuns';
 import type { DaemonExecutionRunEntry, DaemonExecutionRunMarker, DaemonExecutionRunMarkerPersistenceRead, DaemonExecutionRunMarkerOwnerWrite } from '@happier-dev/protocol';
-import { ExecutionRunSessionUpdateStateSchema, projectExecutionRunAttentionKinds } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunSessionUpdateStateSchema, isExecutionRunActive, projectExecutionRunAttentionKinds } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { WorkerUpdateV1Schema } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { FollowPolicyV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { buildBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -18,7 +19,11 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { readRetryableSavedReviewWorkCwd } from '@/agent/runtime/bridges/executionRun/reviewSavedWork';
 import { z } from 'zod/mini';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { readOrCreateDeviceLocalSecretStorage, type DeviceLocalSecretStorage } from './deviceLocalSecretStorage';
+import { readExistingDeviceLocalSecretStorage, readOrCreateDeviceLocalSecretStorage, type DeviceLocalSecretStorage } from './deviceLocalSecretStorage';
+import {
+  SESSION_MESSAGES_PAGE_SIZE, SessionStoredTranscriptRowV1Schema, type SessionStoredTranscriptRowV1,
+} from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
+import { appendProtectedJsonl, readProtectedJsonl } from './persistence/protectedJsonl';
 import { resolveReleaseRingScopedBasename } from '../cli/runtime/publicReleaseChannel';
 import {
   ensureProtectedLocalStateDirectory,
@@ -29,14 +34,18 @@ import {
   writeProtectedLocalStateFileAtomic,
 } from '../utils/fs/protectedLocalState';
 import { isPidPresent } from '@happier-dev/cli-common/process';
+import type { AgentIsolationMemberNativeIdentity } from '@/daemon/agentIsolation/agentIsolationNativeIdentity';
+import { resolveMemberReviewWorkRoot } from '@/daemon/agentRuntime/memberReviewWorkPath';
 import { processGenerationProvesReuse, readCurrentProcessStartTimeMs, readProcessIdentityByPid } from './processIdentity';
 import {
   RetainedExecutionRunRecordSchema, projectRetainedExecutionRunState, projectExecutionRunHostLoss,
   type RetainedExecutionRunRecord,
 } from '@/agent/runtime/bridges/executionRun/retainedState';
+import { retirePendingRunReviewSignIns } from './connectedServices/runs/pendingRunTeamAccount';
+import { hasPersistedExecutionRunRecoveryWait } from './connectedServices/runtimeAuth/temporaryThrottleRetryScheduler';
 import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
 import { isExecutionRunInRequesterAccountScope } from '@/agent/runtime/bridges/executionRun/requesterScope';
-import { composeExecutionRunWorkerUpdate, deriveExecutionRunWorkerUpdateLocalId, shouldWakeParentForExecutionRunUpdate } from '@/agent/runtime/bridges/executionRun/executionRunWorkerUpdate';
+import { composeExecutionRunWorkerUpdate, deriveExecutionRunWorkerUpdateLocalId, isExecutionRunQuietWorkerUpdateId, shouldWakeParentForExecutionRunUpdate } from '@/agent/runtime/bridges/executionRun/executionRunWorkerUpdate';
 import type { LiveWorkItemV1, LiveWorkProducerV1 } from './lifecycle/managedActivity';
 import { resolveExecutionRunLifecycle } from '@/agent/runtime/bridges/executionRun/resolveExecutionRunLifecycle';
 import { projectExecutionRunPublicState } from '@/agent/runtime/bridges/executionRun/publicState';
@@ -51,7 +60,7 @@ import { EXECUTION_RUN_KIND_BY_INTENT } from '@happier-dev/protocol/execution/ru
 import type { StoredCredentials } from '@/persistence';
 
 const retainedStateEntryPattern = /^state-[a-f0-9]{64}\.sealed$/;
-const workerUpdateEntryPattern = /^worker-update-[a-f0-9]{64}\.sealed$/;
+const workerUpdateEntryPattern = /^worker-update-(?:quiet-)?[a-f0-9]{64}\.sealed$/;
 let settledHostLossOccurrences = new Set<string>();
 
 type RetainedExecutionRunExpiry = Pick<ExecutionRunState, 'runId' | 'status' | 'finishedAtMs' | 'retentionPolicy'>;
@@ -77,9 +86,27 @@ function notifyExecutionRunLiveWorkChanged(): void {
 /** The markers as last read. Each read asks the file system whether a file changed before it takes one from here. */
 const markerProjections = new Map<string, ExecutionRunMarkerProjection>();
 
+type RetainedRunOwner = Pick<RetainedExecutionRunRecord, 'ownerPid' | 'ownerProcessStartTimeMs'>;
+
+async function isRetainedRunOwnerAlive(
+  { ownerPid, ownerProcessStartTimeMs }: RetainedRunOwner,
+  isPidAlive: (pid: number) => boolean | Promise<boolean> = isPidPresent,
+): Promise<boolean> {
+  if (ownerPid === null || !await isPidAlive(ownerPid)) return false;
+  // Inconclusive process identity alone does not establish that the owner ended.
+  const identity = ownerProcessStartTimeMs !== undefined ? await readProcessIdentityByPid(ownerPid) : null;
+  return !processGenerationProvesReuse(ownerProcessStartTimeMs, identity?.processStartTimeMs);
+}
+
 export function createExecutionRunLiveWorkProducer(): LiveWorkProducerV1 {
   const listeners = new Set<() => void>();
-  type RetainedWork = Readonly<{ runId: string; state: LiveWorkItemV1['state']; attribution?: RequesterWorkAttributionV1 }>;
+  type RetainedWork = Readonly<{
+    runId: string;
+    turnInFlight?: boolean;
+    state: LiveWorkItemV1['state'];
+    attribution?: RequesterWorkAttributionV1;
+    activityOwner?: RetainedRunOwner;
+  }>;
   const retainedProjections = new Map<string, RetainedExecutionRunProjection<RetainedWork>>();
   let invalidated = true;
   let pending: Promise<Awaited<ReturnType<LiveWorkProducerV1['read']>>> | undefined;
@@ -177,8 +204,11 @@ export function createExecutionRunLiveWorkProducer(): LiveWorkProducerV1 {
             dirStat: sharedDirStat,
             projections: retainedProjections,
             project: record => ({ runId: record.state.runId,
-              state: record.state.status === 'running' || record.terminalEventId ? 'active' as const : 'settled' as const,
-              attribution: record.requesterWorkAttributionV1 }),
+              turnInFlight: record.state.turnInFlight,
+              state: keepsComputerBusy(record.state) || record.terminalEventId ? 'active' as const : 'settled' as const,
+              attribution: record.requesterWorkAttributionV1,
+              activityOwner: record.state.status === 'running' && record.state.nativeRuntimeActivity === 'active'
+                ? { ownerPid: record.ownerPid, ownerProcessStartTimeMs: record.ownerProcessStartTimeMs } : undefined }),
           }),
           readPendingExecutionRunWorkerUpdates(incomplete, [], { entries: sharedEntries, dirStat: sharedDirStat }),
         ]);
@@ -194,11 +224,16 @@ export function createExecutionRunLiveWorkProducer(): LiveWorkProducerV1 {
           attribution: compatible && attribution ? attribution : { kind: 'unknown' }, state });
       };
       const [markers, retained, deliveries] = observations;
+      // The marker carries no turn; its retained record says whether a kept Run works or rests.
+      const turns = new Map(retained.status === 'fulfilled' ? retained.value.map(record => [record.runId, record.turnInFlight]) : []);
       if (markers.status === 'fulfilled') for (const marker of markers.value) {
-        put(marker.runId, isRunningMarker(marker) || marker.executionRunConnectedServicesCleanupReceiptV1 ? 'active' : 'settled', marker.requesterWorkAttributionV1);
+        put(marker.runId, isRunningMarker(marker) && keepsComputerBusy({ ...marker, turnInFlight: turns.get(marker.runId) })
+          || marker.executionRunConnectedServicesCleanupReceiptV1 ? 'active' : 'settled', marker.requesterWorkAttributionV1);
       }
       if (retained.status === 'fulfilled') for (const record of retained.value) {
-        put(record.runId, record.state, record.attribution);
+        const active = record.state === 'active'
+          || (record.activityOwner && await isRetainedRunOwnerAlive(record.activityOwner));
+        put(record.runId, active ? 'active' : 'settled', record.attribution);
       }
       if (deliveries.status === 'fulfilled') for (const delivery of deliveries.value) put(delivery.update.workerId, 'active', delivery.requesterWorkAttributionV1);
       if (observedWatcher && watcher === observedWatcher) {
@@ -382,6 +417,60 @@ async function readRetainedExecutionRunRecordWithStorage(
   return record;
 }
 
+function retainedTranscriptPath(runId: string): string {
+  return join(resolveExecutionRunMarkerDir(), `transcript-${digestEntryIdentity([runId])}.sealed.jsonl`);
+}
+
+export function createRetainedExecutionRunTranscriptAppender(runId: string) {
+  const statePath = retainedStatePath(runId);
+  const transcriptPath = retainedTranscriptPath(runId);
+  let storage: DeviceLocalSecretStorage | undefined;
+  return async (row: Omit<SessionStoredTranscriptRowV1, 'seq'>): Promise<void> => {
+    await serializeRetainedStateWrite(runId, async () => {
+      // Deletion and GC serialize here too. A late observation must not recreate the journal.
+      try {
+        if (!(await lstat(statePath)).isFile()) return;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return;
+        throw error;
+      }
+      storage ??= await readExistingDeviceLocalSecretStorage(configuration.deviceLocalSecretKeyFile);
+      const ciphertext = storage.sealJson({ purpose: 'execution_run_transcript', value: { runId, row } });
+      await appendProtectedJsonl(transcriptPath, [ciphertext], 'cache');
+    });
+  };
+}
+
+export async function readRetainedExecutionRunTranscript(runId: string, beforeSeq?: number) {
+  // Protected JSONL only returns complete, newline-terminated records.
+  const records = await readProtectedJsonl(retainedTranscriptPath(runId));
+  if (!records?.length) return;
+  const storage = await readExistingDeviceLocalSecretStorage(configuration.deviceLocalSecretKeyFile);
+  const byId = new Map<string, SessionStoredTranscriptRowV1>();
+  for (const ciphertext of records) {
+    if (typeof ciphertext !== 'string') continue;
+    const { runId: sealedRunId, row } = readRecord(storage.openJson({ purpose: 'execution_run_transcript', ciphertext }));
+    if (sealedRunId !== runId) continue;
+    const parsed = SessionStoredTranscriptRowV1Schema.safeParse({ ...readRecord(row), seq: byId.size + 1 });
+    if (!parsed.success) continue;
+    const existing = byId.get(parsed.data.id);
+    byId.set(parsed.data.id, existing ? { ...parsed.data, seq: existing.seq, createdAt: existing.createdAt } : parsed.data);
+  }
+  if (byId.size === 0) return;
+  const eligible = Array.from(byId.values()).filter(row => beforeSeq === undefined || row.seq < beforeSeq);
+  const messages = eligible.slice(-SESSION_MESSAGES_PAGE_SIZE);
+  const hasMore = eligible.length > messages.length;
+  return { messages, hasMore, nextBeforeSeq: hasMore ? messages[0]!.seq : null };
+}
+
+async function removeRetainedRunStateFiles(runId: string): Promise<void> {
+  for (const path of [retainedTranscriptPath(runId), retainedStatePath(runId)]) {
+    try { await removeProtectedLocalStateFile(path); }
+    catch (error) { if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error; }
+  }
+  retirePendingRunReviewSignIns(runId);
+}
+
 export async function readRetainedExecutionRunRecord(runId: string): Promise<RetainedExecutionRunRecord | null> {
   return await readRetainedExecutionRunRecordWithStorage(
     runId,
@@ -464,6 +553,13 @@ function notifyRetainedExecutionRunFollowChanged(record: RetainedExecutionRunRec
     .catch(error => logger.debug('[executionRunRegistry] Follow occurrence remains in retained Run custody', error));
 }
 
+/** A detached Run's live state moved without a retained change: whoever has it open reads it again. */
+export function notifyDetachedExecutionRunChanged(state: Pick<ExecutionRunState, 'runId' | 'executionAuthorization'>): void {
+  void notifyDaemonSessionActivityChanged(null, undefined, state.runId, undefined, undefined,
+    { executionAuthorizationToken: state.executionAuthorization?.token })
+    .catch(error => logger.debug('[executionRunRegistry] Live state of a detached Run stays with its host', error));
+}
+
 async function publishRetainedExecutionRunTerminal(
   record: RetainedExecutionRunRecord,
   update?: RetainedExecutionRunWorkerUpdate,
@@ -479,7 +575,7 @@ async function publishRetainedExecutionRunTerminal(
 }
 
 async function writeRetainedExecutionRunRecord(record: RetainedExecutionRunRecord, attentionChanged = false,
-  outputChanged = false, terminalChanged = false, terminalWorkerUpdate?: RetainedExecutionRunWorkerUpdate,
+  visibleStateChanged = false, terminalChanged = false, terminalWorkerUpdate?: RetainedExecutionRunWorkerUpdate,
   storage?: DeviceLocalSecretStorage): Promise<void> {
   const resolvedStorage = storage ?? await readOrCreateDeviceLocalSecretStorage({ path: configuration.deviceLocalSecretKeyFile });
   const path = retainedStatePath(record.state.runId);
@@ -492,7 +588,7 @@ async function writeRetainedExecutionRunRecord(record: RetainedExecutionRunRecor
   // Keep the recovery marker durable before publishing the report. Follow sees
   // the terminal occurrence only after report custody is available to the parent.
   if (terminalChanged) await publishRetainedExecutionRunTerminal(record, terminalWorkerUpdate, resolvedStorage);
-  else if (attentionChanged || outputChanged) notifyRetainedExecutionRunFollowChanged(record, attentionChanged);
+  else if (attentionChanged || visibleStateChanged) notifyRetainedExecutionRunFollowChanged(record, attentionChanged);
 }
 
 async function acknowledgeRetainedRunTerminal(input: RetainedExecutionRunWorkerUpdate): Promise<void> {
@@ -513,8 +609,8 @@ export async function isExecutionRunTerminalDeliveredToParent(input: Readonly<{
   if (record === null || record.state.sessionId !== input.sessionId
     || record.state.terminalOccurrenceId !== input.terminalEventId || record.terminalEventId !== undefined) return false;
   const report = composeExecutionRunWorkerUpdate(record.state, input.terminalEventId);
-  // Exact Run wake reports transfer custody to Pending before provider acceptance.
-  return report !== null && !(report.parentRunId && report.wakeParent);
+  // Exact Run returns transfer custody to Pending before provider acceptance.
+  return report !== null && !report.parentRunId;
 }
 
 export async function retainExecutionRunState(state: ExecutionRunState, terminalWorkerUpdate?: RetainedExecutionRunWorkerUpdate,
@@ -533,15 +629,25 @@ async function writeRetainedExecutionRunCheckpoint(state: ExecutionRunState, own
     const current = await readRetainedExecutionRunRecord(state.runId);
     const attribution = requesterWorkAttributionV1 ?? state.requesterWorkAttributionV1 ?? current?.requesterWorkAttributionV1;
     const executionAuthorizationToken = state.executionAuthorization?.token ?? current?.executionAuthorizationToken;
+    const guestWorkKey = state.guestWorkKey ?? current?.guestWorkKey;
     const pendingEventId = terminalWorkerUpdate ? state.terminalOccurrenceId : state.status !== 'running'
       && current?.state.finishedAtMs === state.finishedAtMs ? current?.terminalEventId : undefined;
+    const sessionHomeId = current ? current.sessionHomeId
+      : state.sessionId === null ? undefined
+        : state.executionAuthorization?.binding.serverIdentityId
+          ?? readKnownServerProfileHomeIdentityIdSync(configuration.activeServerId);
     const record: RetainedExecutionRunRecord = {
+      ...(sessionHomeId ? { sessionHomeId } : {}),
       ownerPid,
       ...(attribution ? { requesterWorkAttributionV1: RequesterWorkAttributionV1Schema.parse(attribution) } : {}),
       ...(executionAuthorizationToken ? { executionAuthorizationToken } : {}),
+      ...(guestWorkKey ? { guestWorkKey } : {}),
       ...(ownerProcessStartTimeMs !== undefined ? { ownerProcessStartTimeMs } : {}),
       state: projectRetainedExecutionRunState({
         ...state, ownedVendorSessionId: state.ownedVendorSessionId ?? current?.state.ownedVendorSessionId,
+        nativeRuntimeActivity: ownerPid !== null && state.status === 'running' ? state.nativeRuntimeActivity : undefined,
+        usageLimitRecovery: ownerPid !== null && state.status === 'running' ? state.usageLimitRecovery : undefined,
+        interruptedInput: state.status === 'running' ? state.interruptedInput : undefined,
       }), ...(pendingEventId ? { terminalEventId: pendingEventId } : {}),
     };
     // Equal checkpoints neither rewrite the sealed file nor wake live-work readers.
@@ -553,7 +659,8 @@ async function writeRetainedExecutionRunCheckpoint(state: ExecutionRunState, own
       || (outputRevision === null && state.sessionId === null
         && !isDeepStrictEqual(record.state.latestToolResult, current?.state.latestToolResult));
     await writeRetainedExecutionRunRecord(record, JSON.stringify(current?.state.attention?.requests ?? []) !== JSON.stringify(state.attention?.requests ?? []),
-      outputChanged, Boolean(state.terminalOccurrenceId && state.terminalOccurrenceId !== current?.state.terminalOccurrenceId),
+      outputChanged || !isDeepStrictEqual(record.state.usageLimitRecovery, current?.state.usageLimitRecovery),
+      Boolean(state.terminalOccurrenceId && state.terminalOccurrenceId !== current?.state.terminalOccurrenceId),
       terminalWorkerUpdate);
   });
 }
@@ -689,6 +796,27 @@ export async function isExecutionRunHomeRetained(runId: string): Promise<boolean
   return false;
 }
 
+/** The durable scheduler intersects these attached records with its own unreleased waits. */
+export async function readAttachedRunWaitIds(): Promise<ReadonlySet<string>> {
+  const records = await readRetainedExecutionRunProjections({
+    project: ({ state }) => state.status === 'running' && state.sessionId !== null && state.interruptedInput
+      ? state.runId : null,
+  });
+  return new Set(records.filter((id): id is string => id !== null));
+}
+
+/** The daemon opens the exact parent. Only that Session can restore and send the Run's input. */
+export async function wakeRetainedAttachedRunOwner(
+  runId: string,
+  signal: AbortSignal,
+  wakeSession: (sessionId: string, signal: AbortSignal) => Promise<'retry' | 'discard'>,
+): Promise<'retry' | 'discard'> {
+  const record = await readRetainedExecutionRunRecord(runId);
+  if (signal.aborted || !record?.state.sessionId || record.state.status !== 'running' || !record.state.interruptedInput) return 'discard';
+  if (await isRetainedRunOwnerAlive(record)) return 'retry';
+  return signal.aborted ? 'discard' : await wakeSession(record.state.sessionId, signal);
+}
+
 type RetainedExecutionRunReconciliation = Readonly<{
   nowMs: number;
   scope?: Readonly<{ sessionId: string; requesterAccountId: string }>;
@@ -700,7 +828,31 @@ type RetainedExecutionRunReconciliation = Readonly<{
 
 function retainedRecordMatchesScope(record: RetainedExecutionRunRecord, scope: RetainedExecutionRunReconciliation['scope']): boolean {
   return scope === undefined || (record.state.sessionId === scope.sessionId
-    && isExecutionRunInRequesterAccountScope(record, scope.requesterAccountId, record.state.personStarterAccountId));
+    && isExecutionRunInRequesterAccountScope(record, scope.requesterAccountId, record.state.admittedAccountId ?? record.state.personStarterAccountId));
+}
+
+/** Capture reads only existing state and never reconciles or takes over a Run. */
+export async function readRetainedSessionWorkflowCaptureRuns(scope: Readonly<{
+  sessionId: string;
+  requesterAccountId: string;
+  homeId: string;
+}>): Promise<readonly ExecutionRunState[] | null> {
+  let complete = true;
+  let storage: Promise<DeviceLocalSecretStorage> | undefined;
+  const records = await readRetainedExecutionRunProjections({
+    getStorage: () => (storage ??= readExistingDeviceLocalSecretStorage(configuration.deviceLocalSecretKeyFile).catch(error => {
+      complete = false;
+      throw error;
+    })),
+    onUnavailable: () => { complete = false; },
+    project: record => {
+      if (!retainedRecordMatchesScope(record, scope)) return null;
+      const homeId = record.sessionHomeId ?? record.requesterWorkAttributionV1?.serverId;
+      if (!homeId) complete = false;
+      return homeId && areServerProfileIdentifiersEquivalent(homeId, scope.homeId) ? record.state : null;
+    },
+  });
+  return complete ? records.filter(record => record !== null) : null;
 }
 
 function retainedRecordNeedsReconciliation(record: RetainedExecutionRunRecord): boolean {
@@ -787,17 +939,23 @@ async function reconcileRetainedExecutionRunRecordInternal(
         params.onRestingWithoutHost?.(record);
         return record;
       }
-      const alive = await (params.isPidAlive ?? isPidPresent)(ownerPid);
-      // Process recognition can be inconclusive. Its visibility-only boolean
-      // is not authority to settle a live owner's lifecycle or admit resume.
-      const identity = alive && record.ownerProcessStartTimeMs !== undefined ? await readProcessIdentityByPid(ownerPid) : null;
-      const reused = processGenerationProvesReuse(record.ownerProcessStartTimeMs, identity?.processStartTimeMs);
-      if (!alive || reused) {
-        const lost = projectExecutionRunHostLoss(record, params.nowMs);
-        if (lost === record) {
+      if (!await isRetainedRunOwnerAlive(record, params.isPidAlive)) {
+        if (record.state.interruptedInput && hasPersistedExecutionRunRecoveryWait(runId, record.state.sessionId === null)) {
           params.onReconciled?.(record, true);
           params.onRestingWithoutHost?.(record);
           return record;
+        }
+        const lost = projectExecutionRunHostLoss(record, params.nowMs);
+        if (lost === record) {
+          if (record.state.nativeRuntimeActivity) {
+            const { nativeRuntimeActivity: _nativeRuntimeActivity, ...state } = record.state;
+            next = { ...record, state };
+            await writeRetainedExecutionRunRecord(next, false, false, false, undefined, await getStorage());
+            onDirectoryMutated?.();
+          }
+          params.onReconciled?.(next, true);
+          params.onRestingWithoutHost?.(next);
+          return next;
         }
         const { terminalEventId, ...settled } = lost;
         const update = terminalEventId ? composeExecutionRunWorkerUpdate(lost.state, terminalEventId) : null;
@@ -872,7 +1030,7 @@ const RetainedWorkerUpdateSchema = z.strictObject({
 export type RetainedExecutionRunWorkerUpdate = z.infer<typeof RetainedWorkerUpdateSchema>;
 
 function resolveWorkerUpdateEntry(runId: string, localId: string): string {
-  return `worker-update-${digestEntryIdentity([runId, localId])}.sealed`;
+  return `worker-update-${isExecutionRunQuietWorkerUpdateId(localId) ? 'quiet-' : ''}${digestEntryIdentity([runId, localId])}.sealed`;
 }
 
 function retainedExecutionRunWorkerUpdatePath(runId: string, localId: string): string {
@@ -1014,7 +1172,7 @@ export async function readPendingExecutionRunWorkerUpdates(
 
 /** A finished Run's result this Session is to go on with, which no runner of it has handed over yet. */
 export async function isExecutionRunResultWaitingForSession(sessionId: string): Promise<boolean> {
-  return (await readPendingExecutionRunWorkerUpdates()).some(update => update.sessionId === sessionId
+  return (await readPendingExecutionRunWorkerUpdates()).some(update => update.sessionId === sessionId && !update.parentRunId
     && shouldWakeParentForExecutionRunUpdate(update));
 }
 
@@ -1096,6 +1254,11 @@ function shouldReplaceRecoveredMarker(params: Readonly<{
 function isTerminalMarker(marker: ExecutionRunMarker): boolean {
   if (marker.status !== 'running') return true;
   return typeof marker.finishedAtMs === 'number';
+}
+
+/** A kept Run that answered can rest without its computer; a voice call between two utterances can't. */
+function keepsComputerBusy(run: Parameters<typeof isExecutionRunActive>[0] & Readonly<{ intent?: string }>): boolean {
+  return isExecutionRunActive(run) || run.status === 'running' && run.intent === 'voice_agent';
 }
 
 function isRunningMarker(marker: ExecutionRunMarker): boolean {
@@ -1237,14 +1400,56 @@ export async function removeExecutionRunMarker(runId: string): Promise<void> {
 }
 
 /** The bridge admits deletion; this writer removes only Happier-owned history. */
-export async function deleteRetainedExecutionRunHistory(runId: string): Promise<void> {
+export async function deleteRetainedExecutionRunHistory(
+  runId: string,
+  pendingLocalIds: readonly string[] = [],
+  memberWork?: Readonly<{ member: AgentIsolationMemberNativeIdentity; remove?: RemoveMemberReviewWork }>,
+): Promise<void> {
   await serializeRetainedStateWrite(runId, async () => {
-    await rm(finiteReviewWorkRoot(runId), { recursive: true, force: true });
+    await removeFiniteReviewWorkRoot(runId, memberWork?.member, memberWork?.remove);
     await removeExecutionRunMarkerFiles(runId);
-    try { await removeProtectedLocalStateFile(retainedStatePath(runId)); }
-    catch (error) { if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error; }
+    for (const localId of pendingLocalIds) {
+      try { await removeProtectedLocalStateFile(retainedExecutionRunWorkerUpdatePath(runId, localId)); }
+      catch (error) { if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error; }
+    }
+    await removeRetainedRunStateFiles(runId);
     notifyExecutionRunLiveWorkChanged();
   });
+}
+
+/** Consume Home's deletion after the Session runner has settled its Run writes. */
+export async function deleteAttachedExecutionRunHistory(
+  scope: Readonly<{ sessionId: string; homeId: string }>,
+  removeMemberReviewWork?: RemoveMemberReviewWork,
+): Promise<void> {
+  const pendingByRun = new Map<string, { pendingLocalIds: string[]; member?: AgentIsolationMemberNativeIdentity }>();
+  for (const record of await readRetainedExecutionRunRecords()) {
+    if (record.state.sessionId === scope.sessionId && record.sessionHomeId === scope.homeId) {
+      pendingByRun.set(record.state.runId, { pendingLocalIds: [], member: record.state.reviewWorkMember });
+    }
+  }
+  if (pendingByRun.size === 0) return;
+
+  // An undelivered report can still contain the Run's answer. Its destination is gone.
+  for (const update of await readPendingExecutionRunWorkerUpdates()) {
+    if (update.sessionId === scope.sessionId) pendingByRun.get(update.update.workerId)?.pendingLocalIds.push(update.localId);
+  }
+  for (const [runId, { pendingLocalIds, member }] of pendingByRun) {
+    await deleteRetainedExecutionRunHistory(runId, pendingLocalIds, member ? { member, remove: removeMemberReviewWork } : undefined);
+  }
+}
+
+export type RemoveMemberReviewWork = (key: string, member: AgentIsolationMemberNativeIdentity) => Promise<void>;
+
+async function removeFiniteReviewWorkRoot(
+  runId: string, member: AgentIsolationMemberNativeIdentity | undefined, removeMemberReviewWork: RemoveMemberReviewWork | undefined,
+): Promise<void> {
+  if (!member) {
+    await rm(finiteReviewWorkRoot(runId), { recursive: true, force: true });
+    return;
+  }
+  if (!removeMemberReviewWork) throw new Error('Member Review work removal is unavailable');
+  await removeMemberReviewWork(digestEntryIdentity([runId]), member);
 }
 
 function finiteReviewWorkRoot(runId: string): string {
@@ -1282,6 +1487,71 @@ async function findFiniteReviewRetrySource(run: ExecutionRunState, cwd: string,
   return previous;
 }
 
+async function releaseConsumedReviewWork(previous: RetainedExecutionRunRecord): Promise<void> {
+  if (previous.state.retentionPolicy !== 'ephemeral') return;
+  const { reviewWorkPreparedCwd: _consumed, ...state } = previous.state;
+  await writeRetainedExecutionRunRecord({ ...previous, state }).catch(error => {
+    logger.warn('[executionRunRegistry] Could not release consumed Review work', error);
+  });
+}
+
+function reviewWorkUnavailable(): PluginError {
+  return new PluginError({ code: 'review_work_unavailable', message: 'The Review Run could not open its saved work.' });
+}
+
+export type MemberFiniteReviewWork =
+  | Readonly<{ directory: string; phase: 'prepare' }>
+  | Readonly<{ directory: string; phase: 'continue'; source: string }>;
+
+export type OpenedMemberFiniteReviewWork = Readonly<{
+  work: MemberFiniteReviewWork;
+  markPrepared(): Promise<void>;
+  close(): Promise<void>;
+}>;
+
+/** Admit retry custody before launch. The member carries out the file effect. */
+export async function prepareMemberFiniteReviewWork(
+  run: ExecutionRunState, cwd: string, member: AgentIsolationMemberNativeIdentity, retainPreparedCheckpoint: () => Promise<void>,
+): Promise<OpenedMemberFiniteReviewWork> {
+  const directoryFor = (runId: string) => join(resolveMemberReviewWorkRoot(member.home, digestEntryIdentity([runId])), 'data');
+  const directory = directoryFor(run.runId);
+  const prepare: OpenedMemberFiniteReviewWork = { work: { directory, phase: 'prepare' }, async markPrepared() {
+    try { await retainPreparedCheckpoint(); }
+    catch { throw reviewWorkUnavailable(); }
+  }, async close() {} };
+  const { reviewRetryFromRunId: previousId, reviewRoundSettlement } = readRecord(run.intentInput);
+  if (typeof previousId !== 'string') return prepare;
+  if (previousId === run.runId) {
+    if (reviewRoundSettlement === 'execution') throw reviewWorkUnavailable();
+    return prepare;
+  }
+  const admission = Promise.withResolvers<OpenedMemberFiniteReviewWork>();
+  const notice = Promise.withResolvers<boolean>();
+  const settled = serializeRetainedStateWrite(previousId, async () => {
+    const previous = await findFiniteReviewRetrySource(run, cwd, previousId);
+    if (!previous || !isDeepStrictEqual(previous.state.reviewWorkMember, member)) {
+      if (reviewRoundSettlement === 'execution') throw reviewWorkUnavailable();
+      admission.resolve(prepare);
+      return;
+    }
+    admission.resolve({
+      work: { directory, phase: 'continue', source: directoryFor(previousId) },
+      async markPrepared() { notice.resolve(true); await settled; },
+      async close() { notice.resolve(false); await settled.catch(() => undefined); },
+    });
+    if (await notice.promise) {
+      await prepare.markPrepared();
+      await releaseConsumedReviewWork(previous);
+    }
+  }).catch(() => {
+    const error = reviewWorkUnavailable();
+    admission.reject(error);
+    throw error;
+  });
+  void settled.catch(() => undefined);
+  return await admission.promise;
+}
+
 /** Storage and retry eligibility for the existing finite Review Run. Vendor state stays opaque. */
 export async function openFiniteReviewWork(run: ExecutionRunState, cwd: string,
   retainPreparedCheckpoint: () => Promise<void>): Promise<Readonly<{
@@ -1291,11 +1561,9 @@ export async function openFiniteReviewWork(run: ExecutionRunState, cwd: string,
 }>> {
   const root = finiteReviewWorkRoot(run.runId);
   const directory = join(root, 'data');
-  const fail = () => new PluginError({ code: 'review_work_unavailable',
-    message: 'The Review Run could not open its saved work.' });
   const markPrepared = async () => {
     try { await retainPreparedCheckpoint(); }
-    catch { throw fail(); }
+    catch { throw reviewWorkUnavailable(); }
   };
   try {
     const input = readRecord(run.intentInput);
@@ -1304,30 +1572,25 @@ export async function openFiniteReviewWork(run: ExecutionRunState, cwd: string,
       && await serializeRetainedStateWrite(previousId, async () => {
         const previous = await findFiniteReviewRetrySource(run, cwd, previousId);
         if (!previous) return false;
+        if (previous.state.reviewWorkMember) throw reviewWorkUnavailable();
         const source = join(finiteReviewWorkRoot(previousId), 'data');
         await verifyProtectedLocalStatePath(source, 'directory');
         await ensureProtectedLocalStateDirectory(root);
         await cp(source, directory, { recursive: true, force: false, errorOnExist: true });
         await verifyProtectedLocalStatePath(directory, 'directory');
         await markPrepared();
-        if (previous.state.retentionPolicy === 'ephemeral') {
-          // The successor now owns a durable copy. Release the predecessor's saved-work hold.
-          const { reviewWorkPreparedCwd: _consumed, ...state } = previous.state;
-          await writeRetainedExecutionRunRecord({ ...previous, state }).catch(error => {
-            logger.warn('[executionRunRegistry] Could not release consumed Review work', error);
-          });
-        }
+        await releaseConsumedReviewWork(previous);
         return true;
       });
     if (copied) return { directory, phase: 'continue', markPrepared };
-    if (typeof previousId === 'string' && input.reviewRoundSettlement === 'execution') throw fail();
+    if (typeof previousId === 'string' && input.reviewRoundSettlement === 'execution') throw reviewWorkUnavailable();
     // Marker publication can create this owned directory before the first Review Run.
     await ensureProtectedLocalStateDirectory(resolveExecutionRunMarkerDir(), { authority: 'owned' });
     await ensureProtectedLocalStateDirectory(root);
     await ensureProtectedLocalStateDirectory(directory);
     return { directory, phase: 'prepare', markPrepared };
   } catch {
-    throw fail();
+    throw reviewWorkUnavailable();
   }
 }
 
@@ -1485,7 +1748,9 @@ export async function listExecutionRunEntries(scope?: Parameters<typeof listExec
       const error = ExecutionRunSessionUpdateStateSchema.shape.error.parse(record.state.error);
       return error ? { ...marker, error } : marker;
     }
-    return { ...marker, turnInFlight: record.state.turnInFlight, attentionKinds: projectExecutionRunAttentionKinds(record.state.attention) };
+    const usageLimitRecovery = record.ownerPid === marker.pid ? record.state.usageLimitRecovery : undefined;
+    return { ...marker, turnInFlight: record.state.turnInFlight, attentionKinds: projectExecutionRunAttentionKinds(record.state.attention),
+      ...(usageLimitRecovery ? { usageLimitRecovery } : {}) };
   }));
 }
 
@@ -1523,6 +1788,7 @@ export async function gcExecutionRunMarkers(params: Readonly<{
   /** How long the marker of an ended Run that is kept stays, so that lists still name it. Same as above when left out. */
   keptRunMarkerTtlMs?: number;
   expiredEphemeralRunsOnly?: boolean;
+  removeMemberReviewWork?: RemoveMemberReviewWork;
   sessionRequestCredentials?: StoredCredentials;
   isPidAlive: (pid: number) => boolean | Promise<boolean>;
   isPidSafeHappyProcess: (pid: number) => boolean | Promise<boolean>;
@@ -1699,13 +1965,13 @@ export async function gcExecutionRunMarkers(params: Readonly<{
         && !readRetryableSavedReviewWorkCwd(current.state)) {
         if (current.state.intent === 'review' && current.state.runClass === 'bounded') {
           try {
-            await rm(finiteReviewWorkRoot(run.runId), { recursive: true, force: true });
-          } catch (error) {
-            logger.debug('[executionRunRegistry] Failed to remove expired Review work', error);
+            await removeFiniteReviewWorkRoot(run.runId, current.state.reviewWorkMember, params.removeMemberReviewWork);
+          } catch {
+            logger.debug('[executionRunRegistry] Failed to remove expired Review work', { runId: run.runId });
             return; // Keep the record so the next sweep can retry the cleanup.
           }
         }
-        await removeProtectedLocalStateFile(retainedStatePath(run.runId));
+        await removeRetainedRunStateFiles(run.runId);
         for (const listener of retainedRunExpiryListeners) {
           try { listener(current.state); } catch { /* An observer cannot interrupt retention. */ }
         }

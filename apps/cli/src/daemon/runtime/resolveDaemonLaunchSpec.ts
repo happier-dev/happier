@@ -217,6 +217,7 @@ async function resolveSelectedStackSourceLaunch(
         || name === 'HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA'
         // Without it the successor would add to its predecessor's list, and the Stack would find none for it.
         || name === 'HAPPIER_SOURCE_RUNTIME_LOADED_FILES'
+        || name === 'HAPPIER_SOURCE_RUNTIME_PLUGIN_MANIFEST_ROOT'
         || name === IROH_RELAY_POLICY_ENV_KEY || name === IROH_RELAY_URLS_ENV_KEY)
         && typeof value === 'string') publishedEnv[name] = value;
     }

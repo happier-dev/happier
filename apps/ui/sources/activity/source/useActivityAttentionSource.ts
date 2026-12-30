@@ -3,7 +3,7 @@ import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/ses
 import { buildSessionListHomeObservations } from '@/sync/domains/session/listing/sessionListHomeObservation';
 import * as React from 'react';
 
-import { useStorage } from '@/sync/domains/state/storage';
+import { storage, useStorage } from '@/sync/domains/state/storage';
 import {
     getActiveServerSnapshot,
     getServerProfilesGeneration,
@@ -15,6 +15,7 @@ import {
     type ServerProfile,
 } from '@/sync/domains/server/serverProfiles';
 
+import { createActivityRequestMachineReachabilitySelector, subscribeActivityRequestMachineReachability } from './activityRequestMachineReachability';
 import type { ActivityAttentionSource } from './activityAttentionSourceTypes';
 import { createActivityAttentionStoreSourceSelector, createActivityDetailSourceSelector, readActivityAttentionStoreSource } from './createActivityAttentionStoreSourceSelector';
 import { observeActivityStore, readActivityStoreChangeScope, type ActivityStoreObservation } from './activityStoreSignatures';
@@ -113,8 +114,10 @@ export function useActivityAttentionStoreSelector(
         () => createActivityAttentionSourceSelector({ personalMembership, activeServer, includeSessionMessages: includeEveryTranscript, changeDetection }),
         [activeServer, changeDetection, includeEveryTranscript, personalMembership],
     );
-    return React.useMemo(() => shownDetails ? createActivityDetailSourceSelector(selectSource, shownDetails) : selectSource,
-        [selectSource, shownDetails]);
+    return React.useMemo(() => {
+        const select = shownDetails ? createActivityDetailSourceSelector(selectSource, shownDetails) : selectSource;
+        return (state: StorageState) => select(state);
+    }, [selectSource, shownDetails]);
 }
 
 /**
@@ -158,7 +161,15 @@ function useActivityAttentionSourceContext(includeSessionMessages: boolean, deta
         summarySource.sessionsById,
     ]);
     const detail = useActivitySourceDetail(audienceAddresses);
-    return React.useMemo(() => ({ ...summarySource, ...detail }), [detail, summarySource]);
+    const source = React.useMemo(() => ({ ...summarySource, ...detail }), [detail, summarySource]);
+    const projectReachability = React.useMemo(createActivityRequestMachineReachabilitySelector, []);
+    const selectReachability = React.useCallback((state: StorageState) => projectReachability(source, state), [projectReachability, source]);
+    useStorage(selectReachability);
+    const readReachability = React.useCallback(() => selectReachability(storage.getState()), [selectReachability]);
+    const requestMachineReachability = React.useSyncExternalStore(
+        subscribeActivityRequestMachineReachability, readReachability, readReachability,
+    );
+    return React.useMemo(() => ({ ...source, requestMachineReachability }), [requestMachineReachability, source]);
 }
 
 /** What a full Activity source adds to the store source: Session audience presentation and Home profiles. */

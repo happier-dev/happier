@@ -44,6 +44,7 @@ import {
   machineServiceIcon,
   machineServiceGroupOf,
   machineServiceStateSpeaks,
+  machineServiceStateLabel,
   machineServiceExpectedStop,
   machineServiceReadFreshness,
 } from './machineServicesPresentation';
@@ -52,10 +53,7 @@ import { MachineDeploymentRolesSection, machineDeploymentRoleRows } from './Mach
 import { MachineServicePage } from './MachineServicePage';
 import { MachineServiceStateWord, machineServiceBylineLead, machineServiceByline, machineServiceColumnFields, renderMachineServicePort } from './machineServiceColumns';
 import { MachineServiceWatchMenu } from './MachineServiceWatchMenu';
-import {
-  useMachineServicesList,
-  type MachineServicesListState,
-} from './useMachineServices';
+import { useMachineServicesList } from './useMachineServices';
 
 type ServicesParams = Extract<MachinePageTabParams, { id: 'services' }>;
 
@@ -79,6 +77,8 @@ function MachineServicesTabBody(props: MachinePageTabBodyProps) {
     serverId: props.serverId,
     machineId: props.machineId,
     active: presented,
+    environmentId: params.environmentId,
+    includeUsage: true,
   });
   const setParams = props.setParams;
   const open = React.useCallback(
@@ -122,8 +122,7 @@ function MachineServicesTabBody(props: MachinePageTabBodyProps) {
 function MachineServicesList(
   props: MachinePageTabBodyProps &
     Readonly<{
-      list: MachineServicesListState &
-        Readonly<{ refresh: () => Promise<void> }>;
+      list: ReturnType<typeof useMachineServicesList>;
       active: boolean;
       onOpen: (serviceId: string | null) => void;
     }>,
@@ -279,21 +278,25 @@ function MachineServicesList(
       byline: (item, layout) => item.kind === 'environment'
         ? t('machineServices.environmentRow.services', { count: item.rows.length })
         : machineServiceByline(item.row, layout?.fieldColumns === true,
-            item.row.environmentId ? environments.headers.get(item.row.environmentId)?.railpack : undefined),
-      bylineLead: (item) => item.kind === 'environment' ? environmentLead(item.rows) : machineServiceBylineLead(item.row),
+            item.row.environmentId ? environments.headers.get(item.row.environmentId)?.railpack : undefined,
+            list.usageFor(item.row.serviceId)),
+      bylineLead: (item) => {
+        if (item.kind === 'service') return machineServiceBylineLead(item.row);
+        return environments.headers.has(item.environmentId) ? environmentLead(item.rows) : null;
+      },
       // The port it listens on: a mono chip in the row's end column on a phone, the Ports column on a wide page.
       titleMeta: (item) => item.kind === 'service' ? renderMachineServicePort(item.row) : null,
       titleMetaAlign: 'row',
       // Ports, Memory and Up line up in tabular columns (lab `services/list`); the shared list drops them on a phone.
-      fields: machineServiceColumnFields<ServicesListItem>((item) => item.kind === 'service' ? item.row : null),
+      fields: machineServiceColumnFields<ServicesListItem>((item) => item.kind === 'service' ? item.row : null, list.usageFor),
       accessibilityLabel: (item) => item.kind === 'environment'
         ? `${environmentTitle(item.environmentId)}, ${t('machineServices.environmentRow.services', { count: item.rows.length })}`
-        : `${machineServiceDisplayName(item.row)}, ${t(`machineServices.state.${item.row.state}`)}`,
+        : `${machineServiceDisplayName(item.row)}, ${machineServiceStateLabel(item.row)}`,
       testID: (item) => item.kind === 'environment'
         ? `machine-services-environment-${item.environmentId}` : `machine-service-${item.row.serviceId}`,
       columnTitles: { title: t('machineServices.columns.service'), titleMeta: t('machineServices.columns.port') },
     }),
-    [closedEnvironments, environmentLink, environmentTitle, environments.headers, narrow, theme.colors.text.secondary, theme.space.s20, theme.space.s8,
+    [closedEnvironments, environmentLink, environmentTitle, environments.headers, list.usageFor, narrow, theme.colors.text.secondary, theme.space.s20, theme.space.s8,
       toggleEnvironment],
   );
 
@@ -325,9 +328,10 @@ function MachineServicesList(
   // only repeat it.
   const answeredEmpty = list.rows !== null && list.rows.length === 0 && !stale;
   // Nothing can be deployed to or watched on a Machine that isn't answering (lab `services/offline`).
+  const canAdd = props.online !== false && !recipient;
   const head = answeredEmpty ? null : (
     <ItemGroup surface="none" description={description} testID="machine-services-lede" actionLayout="adaptive"
-      action={props.online === false || recipient ? undefined : (
+      action={!canAdd ? undefined : (
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 }}>
           <DeployHereButton onPress={deployHere} />
           <MachineServiceWatchMenu serverId={props.serverId} machineId={machineId} machineName={machineName} rows={rows} />
@@ -348,9 +352,9 @@ function MachineServicesList(
           ) : list.rows?.length === 0 ? (
             // The Services catalogue scene (as the Services page's own empty states), with its two ways to add as one group (B4).
             <SurfaceStateCard testID="machine-services-empty" kind="empty" iconName="hard-drives" scene="nothingListening"
-              title={t('machineServices.empty.title', { machine: machineName })}
-              reason={t('machineServices.empty.body')}
-              {...(recipient ? {} : { action: { label: t('machineServices.deployHere'), onPress: deployHere, testID: 'machine-services-deploy-here' } })}
+              title={recipient ? t('machineServices.noVisibleServices') : t('machineServices.empty.title', { machine: machineName })}
+              reason={recipient ? undefined : t('machineServices.empty.body')}
+              {...(canAdd ? { action: { label: t('machineServices.deployHere'), onPress: deployHere, testID: 'machine-services-deploy-here' } } : {})}
               // With the sentence gone (answered empty) its two ways to add stand here, so the first Watch starts here too (lab `services/empty`).
               {...(answeredEmpty ? { actionFooter: recipient ? recipientLine
                 : <MachineServiceWatchMenu serverId={props.serverId} machineId={machineId} machineName={machineName} rows={rows} /> } : {})} />

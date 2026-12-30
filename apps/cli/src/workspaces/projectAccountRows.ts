@@ -44,6 +44,7 @@ import { migrateStackSkillRulesV1, readStackSkillIdsV1, unconsumedStackSkillEntr
 import { readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
+import { readRestrictedProjectCopyRequestRows } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { runTracedExternalActionStage } from '@/daemon/externalActions/externalActionPhase';
 import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
@@ -136,13 +137,21 @@ function publish(snapshot: ActiveProjectAccountRowsSnapshot | null): ActiveProje
 function rowError(code: string): Error & { code: string } { return Object.assign(new Error(code), { code }); }
 /** Private admitted Session custody, separate from a finite Action's signed HTTP port. */
 export type ProjectAccountSessionCustody = Readonly<{ serverId: string; accountId: string; serverHttpBaseUrl: string; isCurrent(): Promise<boolean> }>;
-export type ProjectAccountRowsInput = Readonly<({ credentials: StoredCredentials; sessionCustody?: ProjectAccountSessionCustody; authorization?: never; effectActionId?: never }
-  | { credentials?: never; sessionCustody?: never; authorization: ExternalActionExecutionAuthorizationV1; effectActionId: string })
+export type CarriedProjectAccountRows = Readonly<{
+  accountId: string;
+  accountMode: 'plain' | 'e2ee';
+  rows: import('@happier-dev/protocol/projects/projectAccountRowsV1').StartProjectV1['rows'];
+  assertCurrent(): Promise<void>;
+}>;
+export type ProjectAccountRowsInput = Readonly<({ credentials: StoredCredentials; sessionCustody?: ProjectAccountSessionCustody; authorization?: never; effectActionId?: never; carriedProject?: never }
+  | { credentials?: never; sessionCustody?: never; authorization: ExternalActionExecutionAuthorizationV1; effectActionId: string; carriedProject?: never }
+  | { credentials?: never; sessionCustody?: never; authorization?: never; effectActionId?: never; carriedProject: CarriedProjectAccountRows })
   & { serverId?: string; signal?: AbortSignal;
     /** Installed Account owners may establish or recover the global projection. Other raw reads must match its scope. */
     publication?: 'installed';
     /** A host-owned effect also retains its captured Machine/lifecycle authority at each HTTP admission. */
     assertCurrentAuthority?: () => Promise<void> }>;
+export type ProjectLiveAccountRowsInput = Exclude<ProjectAccountRowsInput, { carriedProject: CarriedProjectAccountRows }>;
 type ProjectAccountRowKinds = Readonly<NonNullable<ProjectAccountRowListRequestV1['kinds']>>;
 type ProjectAccountRowListSelection = Omit<ProjectAccountRowListRequestV1, 'kinds'> & Readonly<{ kinds?: ProjectAccountRowKinds }>;
 export type ProjectAccountRowsSelection = Readonly<{ key: ProjectAccountRowKeyV1 }>
@@ -151,20 +160,25 @@ export type ProjectAccountRowsReadInput = ProjectAccountRowsInput & (
   Readonly<{ selection: ProjectAccountRowsSelection; changedKeys?: never }>
   // Only the installed owner establishes or recovers completeness. A finite
   // requester must name its projection, even when its Account is installed.
-  | Readonly<{ publication: 'installed'; sessionCustody?: never; authorization?: never; selection?: never;
+  | Readonly<{ publication: 'installed'; sessionCustody?: never; authorization?: never; carriedProject?: never; selection?: never;
     changedKeys?: readonly ProjectAccountRowKeyV1[] }>
 );
-export type ProjectRuntimeAccountAccess = Readonly<{ credentials: StoredCredentials; sessionCustody?: ProjectAccountSessionCustody; accountAuthorization?: never }>
-  | Readonly<{ credentials?: never; accountAuthorization: ExternalActionExecutionAuthorizationV1 }>;
+export type ProjectRuntimeAccountAccess = Readonly<{ credentials: StoredCredentials; sessionCustody?: ProjectAccountSessionCustody; accountAuthorization?: never; carriedProject?: never }>
+  | Readonly<{ credentials?: never; sessionCustody?: never; accountAuthorization: ExternalActionExecutionAuthorizationV1; carriedProject?: never }>
+  | Readonly<{ credentials?: never; sessionCustody?: never; accountAuthorization?: never; carriedProject: CarriedProjectAccountRows }>;
+
+export type ProjectLiveRuntimeAccountAccess = Exclude<ProjectRuntimeAccountAccess, { carriedProject: CarriedProjectAccountRows }>;
 
 /** Preparation reads spend the captured root, which may enclose an approved unsigned effect. */
 export function projectRuntimeAccountRowsInput(runtime: ProjectRuntimeAccountAccess): ProjectAccountRowsInput {
+  if (runtime.carriedProject) return { carriedProject: runtime.carriedProject };
   return runtime.accountAuthorization ? { authorization: runtime.accountAuthorization,
     effectActionId: runtime.accountAuthorization.binding.actionId }
     : { credentials: runtime.credentials, ...(runtime.sessionCustody ? { sessionCustody: runtime.sessionCustody } : {}) };
 }
 type ReadInput = ProjectAccountRowsInput;
 async function assertRequesterCurrent(input: ReadInput): Promise<void> {
+  await input.carriedProject?.assertCurrent();
   await input.assertCurrentAuthority?.();
   if (input.sessionCustody && (!await input.sessionCustody.isCurrent()
     || input.serverId && !await isServerProfileHomeIdentity(input.sessionCustody.serverId, input.serverId))) {
@@ -174,6 +188,13 @@ async function assertRequesterCurrent(input: ReadInput): Promise<void> {
   }
   input.signal?.throwIfAborted();
   if (!input.authorization) return;
+  if (readRestrictedProjectCopyRequestRows(input.authorization)) {
+    const binding = input.authorization.binding;
+    if (binding.actionId !== input.effectActionId || binding.serverIdentityId !== input.serverId) {
+      throw rowError('project_requester_authority_unavailable');
+    }
+    return;
+  }
   const account = input.authorization.requesterAccountProjection;
   const http = input.authorization.requesterHttpProjection;
   // An API-token root carries requester content only when its admission
@@ -189,6 +210,7 @@ async function assertRequesterCurrent(input: ReadInput): Promise<void> {
 }
 async function requestHeaders(input: ReadInput, path: string, body: unknown) {
   await assertRequesterCurrent(input);
+  if (input.carriedProject || readRestrictedProjectCopyRequestRows(input.authorization)) throw rowError('requester_account_material_unavailable');
   if (!input.authorization) return headers(input.credentials);
   const result = await input.authorization.requesterHttpProjection!.createRequestHeaders({
     effectActionId: input.effectActionId, method: 'POST', path, body, ...(input.signal ? { signal: input.signal } : {}),
@@ -199,12 +221,12 @@ async function requestHeaders(input: ReadInput, path: string, body: unknown) {
 function baseUrl(input: ReadInput) { return input.authorization?.requesterHttpProjection?.serverHttpBaseUrl
   ?? input.sessionCustody?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(); }
 function scopeKey(input: ReadInput) {
-  return `${input.serverId ?? configuration.activeServerId}:${input.authorization?.requesterAccountProjection?.accountId ?? input.sessionCustody?.accountId
+  return `${input.serverId ?? configuration.activeServerId}:${input.carriedProject?.accountId ?? input.authorization?.binding.accountId ?? input.sessionCustody?.accountId
     ?? resolveAccountSettingsScopeKey(input.credentials!)}`;
 }
 function canPublish(input: ReadInput): boolean {
   // Credentials alone establish read authority, never a new daemon Account scope.
-  return !input.authorization && !input.sessionCustody
+  return !input.carriedProject && !input.authorization && !input.sessionCustody
     && (input.publication === 'installed' || active?.scopeKey === scopeKey(input));
 }
 /** Installed consumers may borrow the projection owned by the Machine Account feed. */
@@ -286,6 +308,7 @@ async function readMode(input: ReadInput, usage: 'identity' | 'fresh-authority' 
   if (input.authorization) {
     return input.authorization.requesterAccountProjection!.accountEncryptionMode;
   }
+  if (input.carriedProject) return input.carriedProject.accountMode;
   const result = await readAccountEncryptionModeOnce({
     credentials: input.credentials, usage,
     ...(input.credentials ? { scope: { token: input.credentials.token, serverBaseUrl: baseUrl(input), signal: input.signal } } : {}),
@@ -296,7 +319,7 @@ async function readMode(input: ReadInput, usage: 'identity' | 'fresh-authority' 
     result.status >= 500 ? 'project_account_rows_unavailable' : 'project_account_mode_unavailable');
   if (result.kind !== 'resolved') throw rowError('project_account_mode_unavailable');
   if (result.mode === 'e2ee' && !hasUsableAccountSettingsEncryptionMaterial(input.credentials)) throw new AccountSettingsEncryptionMaterialUnavailableError(
-    'These Projects are encrypted, and this computer does not have the key to open them.');
+    'These Projects are encrypted, and this computer does not have the key to open them. Run this on a computer signed in with your own Account key to use them.');
   return result.mode;
 }
 async function resolveProjectRowReadStorage(input: ReadInput, credentials: StoredCredentials) {
@@ -328,6 +351,7 @@ async function prepareRowWriter(input: ReadInput, mode: 'plain' | 'e2ee') {
     if (!projected?.seal) throw rowError('project_requester_authority_unavailable');
     return { open: projected.open, seal: projected.seal };
   }
+  if (input.carriedProject) throw rowError('requester_account_material_unavailable');
   if (mode === 'plain') return createProjectAccountRowCipherV1({ mode, material: null });
   const admitted = await resolveCliAccountContentStorageContext({ credentials: input.credentials, serverBaseUrl: baseUrl(input),
     signal: input.signal, predecessor: 'read' });
@@ -364,6 +388,7 @@ function projectRowsHttpRefusal(response: Readonly<{ status: number; data: unkno
 }
 
 async function submitOpenedRows(input: ReadInput & Readonly<{ request: OpenedProjectAccountRowMutationRequest }>, mode: 'plain' | 'e2ee'): Promise<OpenedProjectAccountRowMutationResponse> {
+  if (input.carriedProject) assertProjectAccountRowsWritable(input);
   const cipher = input.request.mutations.some(mutation => mutation.payload !== null) ? await prepareRowWriter(input, mode) : null;
   const request = ProjectAccountRowMutationRequestV1Schema.parse({
     ...input.request,
@@ -429,7 +454,7 @@ export async function mutateProjectAccountRows(input: ReadInput & Readonly<{
     return result;
   });
 }
-async function fetchRows(input: ReadInput, mode: 'plain' | 'e2ee', selection: ProjectAccountRowListSelection | Readonly<{ key: ProjectAccountRowKeyV1 }>): Promise<readonly OpenedProjectAccountRow[]> {
+async function fetchStoredRows(input: ReadInput, selection: ProjectAccountRowListSelection | Readonly<{ key: ProjectAccountRowKeyV1 }>): Promise<readonly ProjectAccountRowV1[]> {
   const path = `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/${'key' in selection ? 'read' : 'list'}`;
   const admittedHeaders = await timeWebLatencyPhase('projectRows.requestAdmission', () => requestHeaders(input, path, selection));
   const send = (signal?: AbortSignal) => axios.post<unknown>(`${baseUrl(input)}${path}`, selection, {
@@ -457,6 +482,9 @@ async function fetchRows(input: ReadInput, mode: 'plain' | 'e2ee', selection: Pr
     if (result.status !== 'listed') throw rowError(`project_account_rows_${result.status}`);
     selectedRows = result.rows;
   }
+  return selectedRows;
+}
+async function openFetchedRows(input: ReadInput, mode: 'plain' | 'e2ee', selectedRows: readonly ProjectAccountRowV1[]): Promise<readonly OpenedProjectAccountRow[]> {
   await timeWebLatencyPhase('projectRows.responseAdmission', () => assertRequesterCurrent(input));
   const contents = selectedRows.flatMap(row => {
     if (row.content === null) return [];
@@ -485,6 +513,9 @@ async function fetchRows(input: ReadInput, mode: 'plain' | 'e2ee', selection: Pr
   if (reader.openStoredRows) await assertRequesterCurrent(input);
   let nextPayload = 0;
   return selectedRows.map(row => ({ key: row.key, revision: row.revision, payload: row.content === null ? null : payloads[nextPayload++]! }));
+}
+async function fetchRows(input: ReadInput, mode: 'plain' | 'e2ee', selection: ProjectAccountRowListSelection | Readonly<{ key: ProjectAccountRowKeyV1 }>): Promise<readonly OpenedProjectAccountRow[]> {
+  return openFetchedRows(input, mode, await fetchStoredRows(input, selection));
 }
 async function fetchSnapshot(input: ReadInput, mode: 'plain' | 'e2ee', selection: ProjectAccountRowListSelection | Readonly<{ key: ProjectAccountRowKeyV1 }>): Promise<ActiveProjectAccountRowsSnapshot> {
   return projectSnapshotFromRows(await fetchRows(input, mode, selection), scopeKey(input), mode);
@@ -651,17 +682,21 @@ export type ProjectAccountRowsObservation = Readonly<{
 }>;
 
 /** The folders and saved setup an encrypted guest's own device sent for this request. Null: this computer can't open their rows, and none came. */
-function readProjectRequestRows(input: Pick<ReadInput, 'authorization'>) {
-  return input.authorization?.requesterAccountProjection?.projectRequestRows;
+function readProjectRequestRows(input: Pick<ReadInput, 'authorization' | 'carriedProject'>) {
+  const rows = input.carriedProject?.rows;
+  return rows ? { sent: rows, current: rows.workspaceRefs }
+    : readRestrictedProjectCopyRequestRows(input.authorization) ?? input.authorization?.requesterAccountProjection?.projectRequestRows;
 }
 function projectRequestRowsSnapshot(input: ReadInput, rows: NonNullable<ReturnType<typeof readProjectRequestRows>>): ActiveProjectAccountRowsSnapshot {
-  return { workspaceRefs: rows.current, relationships: [], source: 'network', accountMode: 'e2ee',
+  return { workspaceRefs: rows.current, relationships: [], source: 'network',
+    accountMode: input.carriedProject?.accountMode ?? (readRestrictedProjectCopyRequestRows(input.authorization)
+      ? input.authorization?.binding.accountEncryptionMode ?? 'e2ee' : 'e2ee'),
     organizations: (rows.sent.setups ?? []).map(setup => ({ ...setup, revision: 0 })), rows: [],
     graphRevision: 'absent', loadedAtMs: Date.now(), scopeKey: scopeKey(input) };
 }
 /** Refuses before any work when nobody could save the folder in the person's Account afterwards. */
 export function assertProjectAccountRowsWritable(input: ReadInput): void {
-  if (readProjectRequestRows(input) === null) throw Object.assign(rowError('requester_account_material_unavailable'), { effectAttempted: false });
+  if (input.carriedProject || readProjectRequestRows(input) === null) throw Object.assign(rowError('requester_account_material_unavailable'), { effectAttempted: false });
 }
 /** What this request changed, for the guest's device to save. */
 export function readChangedProjectRequestRows(input: ReadInput): { accountRows?: ProjectAccountWorkspaceRefV1[] } {
@@ -685,6 +720,7 @@ export async function readProjectAccountRowsObservation(input: ProjectAccountRow
         && (key?.kind !== 'project-organization' || row.key.projectKey === key.projectKey)) },
       isCurrent: () => assertRequesterCurrent(input).then(() => true, () => false) };
   }
+  if (input.carriedProject || readRestrictedProjectCopyRequestRows(input.authorization)) throw rowError('requester_account_material_unavailable');
   const bound = { ...input, serverId: input.serverId ?? input.authorization?.requesterAccountProjection?.serverId ?? configuration.activeServerId };
   if (bound.selection ? !('key' in bound.selection) && !bound.selection.kinds
     : bound.publication !== 'installed' || !canPublish(bound)) throw rowError('project_account_rows_selection_required');
@@ -988,6 +1024,7 @@ export type ProjectAccountSnapshotMutation<T extends ProjectAccountSnapshotV1 = 
 
 /** The existing semantic owner re-admits on each fresh graph/ref census; the server commits its complete CAS atomically. */
 export function createProjectAccountSnapshotMutation(authority: StoredCredentials | ReadInput): ProjectAccountSnapshotMutation<ActiveProjectAccountRowsSnapshot> {
+  if (!('token' in authority) && authority.carriedProject) assertProjectAccountRowsWritable(authority);
   const sent = 'token' in authority ? undefined : readProjectRequestRows(authority);
   if (sent && !('token' in authority)) return async (mutate, signal, options) => {
     signal?.throwIfAborted();
@@ -1005,10 +1042,19 @@ export function createProjectAccountSnapshotMutation(authority: StoredCredential
         ?? authority.authorization?.requesterAccountProjection?.serverId ?? configuration.activeServerId,
       ...(signal ? { signal } : {}) };
     signal?.throwIfAborted();
-    const mode = await readMode(input);
     const kinds: ProjectAccountRowListRequestV1['kinds'] = options?.ensureProjectListed
       ? ['workspace-ref', 'relationship-graph', 'project-organization'] : ['workspace-ref', 'relationship-graph'];
-    const opened = openedProjectFactsFromRows(await fetchRows(input, mode, { kinds }), scopeKey(input), mode);
+    const modeRead = readMode(input);
+    // Installed Account requests authorize independently. Keep the existing
+    // mode refusal first, and open the stored census only after mode admission.
+    const stored = !input.authorization && !input.sessionCustody && !input.assertCurrentAuthority
+      ? fetchStoredRows(input, { kinds }).then(rows => ({ ok: true as const, rows }), error => ({ ok: false as const, error }))
+      : undefined;
+    const mode = await modeRead;
+    const census = await stored;
+    if (census?.ok === false) throw census.error;
+    const rows = census ? await openFetchedRows(input, mode, census.rows) : await fetchRows(input, mode, { kinds });
+    const opened = openedProjectFactsFromRows(rows, scopeKey(input), mode);
     const base = parseIndexedProjectAccountSnapshotV1(opened);
     const before = { ...opened, ...base.snapshot };
     const proposal = parseIndexedProjectAccountSnapshotV1(await mutate(base.snapshot));

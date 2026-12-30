@@ -24,6 +24,9 @@ export * from './widgetDefinitionPromotionV1.js';
 export * from './definitionActionsV1.js';
 export * from './widgetSnapshotV1.js';
 export * from './widgetSurfaceArtifactV1.js';
+export { buildKeptPagesSurfaceV1, buildKeptPageInstanceV1, KEPT_PAGE_VISIBILITY_PATH_V1, keptPageVisibilityBindingsV1,
+    KEPT_PAGE_ARRANGEMENT_PATH_V1, keptPageArrangementBindingsV1, readKeptPageEntriesV1,
+    type KeptPageArrangementV1, type KeptPageEntryV1 } from './keptPagesV1.js';
 export { createUsageSessionWidgetPresets, createUsageWidgetPresets, USAGE_SESSION_WIDGET_AREA, USAGE_SESSION_WIDGET_PRESET_ID, USAGE_WIDGET_PRESET_IDS,
     type UsageWidgetPresetId } from './usageWidgetPresetsV1.js';
 export * from './widgetLayoutFragmentV1.js';

@@ -213,15 +213,20 @@ export function createCodexNativeChildObserver(params: Readonly<{
     return;
   };
 
-  const readRunningChild = (toolId: string): Readonly<{ threadId: string; turnId: string }> | undefined => {
-    // The existing vendor turn map is authoritative for identities and terminal receipts.
+  function* readRunningChildren(): IterableIterator<Readonly<Pick<NativeChildTurn, 'key' | 'threadId' | 'turnId'>>> {
     for (const turns of nativeChildTurns.values()) {
       for (const child of turns.values()) {
-        if (child.key === toolId && !child.terminal) return child;
+        if (!child.terminal) yield child;
       }
+    }
+  }
+
+  const readRunningChild = (toolId: string): Readonly<{ threadId: string; turnId: string }> | undefined => {
+    for (const child of readRunningChildren()) {
+      if (child.key === toolId) return child;
     }
     return undefined;
   };
 
-  return { registerProvenance, observe, readRunningChild, isChildThread: (childThreadId: string): boolean => nativeChildren.has(childThreadId) };
+  return { registerProvenance, observe, readRunningChild, readRunningChildren, isChildThread: (childThreadId: string): boolean => nativeChildren.has(childThreadId) };
 }

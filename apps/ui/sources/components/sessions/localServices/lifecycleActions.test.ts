@@ -2,8 +2,9 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isLocalServiceActionConfirmationNonceV1, LocalServiceActionRequestV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
-import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -25,6 +26,7 @@ const { areServerProfileIdentifiersEquivalent, removeServerProfile, resolveServe
 const { createFrontDoorRuntimeActionExecutor } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
 const { useActionApprovalContinuation } = await import('@/components/approvals/useActionApprovalContinuation');
 const { readLocalServiceActionOutcome } = await import('./localServiceActionOutcome');
+const { copyLocalServiceAddress } = await import('./localServiceEntryActions');
 const {
     buildDetectedLocalServiceTerminateRequest,
     buildLocalServiceCopyUrlRequest,
@@ -34,6 +36,8 @@ const {
     useLocalServiceCopyUrlAction,
     useManagedLocalServiceControlAction,
 } = await import('./lifecycleActions');
+
+const clipboardCopied = { ok: true, result: { status: 'copied' } } as const satisfies ActionExecuteResult;
 
 function managedCopyTarget(): LocalServiceLaunchTarget {
     return { id: 'logical-display-not-the-instance', source: 'managed_service',
@@ -242,7 +246,7 @@ describe('local service lifecycle action helpers', () => {
         expect(isLocalServiceActionConfirmationNonceV1(request)).toBe(true);
     });
 
-    it('does not bypass a managed Copy refusal by writing the clipboard directly', async () => {
+    it('preserves the typed managed Copy refusal without writing the clipboard', async () => {
         const requests: Parameters<RuntimeActionExecute>[0][] = [];
         // The remote Machine Action receipt and OS clipboard are the boundaries;
         // exact request projection and the mounted hook remain real.
@@ -250,11 +254,19 @@ describe('local service lifecycle action helpers', () => {
             requests.push(request);
             return { ok: false, errorCode: 'approval_required', error: 'approval_required', details: { artifactId: 'copy-approval' } };
         };
-        const clipboard = vi.fn(async () => true);
+        const clipboard = vi.fn(async () => clipboardCopied);
         const hook = await renderHook(() => useLocalServiceCopyUrlAction({ runtimeActionExecute, copyToClipboard: clipboard,
             machineId: 'another-context-machine', sessionId: 'invoking-session', workspaceId: 'another-context-workspace', serverId: 'home-a' }));
-        expect(await hook.getCurrent()(managedCopyTarget(), 'http://localhost:5173/')).toBe(false);
+        vi.mocked(Modal.alert).mockClear();
+        const target = managedCopyTarget();
+        const fallbackClipboard = vi.fn(async () => true);
+        expect(await copyLocalServiceAddress(target, target.endpointUrl!, hook.getCurrent(), fallbackClipboard)).toBe(false);
         expect(clipboard).not.toHaveBeenCalled();
+        expect(fallbackClipboard).not.toHaveBeenCalled();
+        const buttons = vi.mocked(Modal.alert).mock.lastCall?.[2];
+        expect(buttons?.at(-1)?.onPress).toBeTypeOf('function');
+        buttons?.at(-1)?.onPress?.();
+        expect(vi.mocked(Modal.alert).mock.lastCall?.[1]).toContain('approval_required');
         expect(requests[0]).toMatchObject({ actionId: 'localServices.actions.copyUrl',
             input: { target: { kind: 'managed_service', managedServiceId: 'actual-owned-instance', machineId: 'machine-a', workspaceId: ' accepted-workspace ', cwd: '/accepted/web' } },
             context: { serverId: 'home-a', defaultSessionId: 'invoking-session', surface: 'ui' } });
@@ -267,12 +279,12 @@ describe('local service lifecycle action helpers', () => {
             v: 1, requestId: LocalServiceActionRequestV1Schema.parse(request.input).requestId,
             action: 'copy_url', status: 'succeeded', destinationUrl,
         });
-        const clipboard = vi.fn(async () => true);
+        const clipboard = vi.fn(async () => clipboardCopied);
         const hook = await renderHook(() => useLocalServiceCopyUrlAction({
             runtimeActionExecute, copyToClipboard: clipboard, serverId: 'home-a',
         }));
         const target = managedCopyTarget();
-        expect(await hook.getCurrent()(target, target.endpointUrl!)).toBe(true);
+        expect(await hook.getCurrent()(target, target.endpointUrl!)).toEqual({ kind: 'succeeded' });
         expect(clipboard).toHaveBeenCalledExactlyOnceWith(destinationUrl);
     });
 
@@ -281,12 +293,12 @@ describe('local service lifecycle action helpers', () => {
             v: 1, requestId: LocalServiceActionRequestV1Schema.parse(request.input).requestId,
             action: 'copy_url', status: 'succeeded',
         });
-        const clipboard = vi.fn(async () => true);
+        const clipboard = vi.fn(async () => clipboardCopied);
         const hook = await renderHook(() => useLocalServiceCopyUrlAction({
             runtimeActionExecute, copyToClipboard: clipboard, serverId: 'home-a',
         }));
         const target = managedCopyTarget();
-        expect(await hook.getCurrent()(target, target.endpointUrl!)).toBe(false);
+        expect(await hook.getCurrent()(target, target.endpointUrl!)).toMatchObject({ kind: 'failed', reasonCode: 'clipboard_unavailable' });
         expect(clipboard).not.toHaveBeenCalled();
     });
 
@@ -308,16 +320,16 @@ describe('local service lifecycle action helpers', () => {
     });
 
     it('never copies a managed address when its audited Action transport is unavailable', async () => {
-        const clipboard = vi.fn(async () => true);
+        const clipboard = vi.fn(async () => clipboardCopied);
         const hook = await renderHook(() => useLocalServiceCopyUrlAction({ copyToClipboard: clipboard }));
-        expect(await hook.getCurrent()(managedCopyTarget(), 'http://localhost:5173/')).toBe(false);
+        expect(await hook.getCurrent()(managedCopyTarget(), 'http://localhost:5173/')).toEqual({ kind: 'failed', reasonCode: null });
         expect(clipboard).not.toHaveBeenCalled();
     });
 
     it('refuses managed controls and disclosure for a stale row from another Home', async () => {
         const requests: Parameters<RuntimeActionExecute>[0][] = [];
         const runtimeActionExecute: RuntimeActionExecute = async request => { requests.push(request); return {}; };
-        const clipboard = vi.fn(async () => true);
+        const clipboard = vi.fn(async () => clipboardCopied);
         const context = { runtimeActionExecute, serverId: 'home-b', machineId: 'machine-a' };
         const hook = await renderHook(() => ({
             copy: useLocalServiceCopyUrlAction({ ...context, copyToClipboard: clipboard }),
@@ -325,7 +337,7 @@ describe('local service lifecycle action helpers', () => {
             control: useManagedLocalServiceControlAction(context),
         }));
         const target = managedCopyTarget();
-        expect(await hook.getCurrent().copy(target, target.endpointUrl!)).toBe(false);
+        expect(await hook.getCurrent().copy(target, target.endpointUrl!)).toEqual({ kind: 'failed', reasonCode: null });
         await hook.getCurrent().forget?.(target);
         await hook.getCurrent().control?.(target, 'localServices.actions.stopManaged');
         expect(requests).toEqual([]);
@@ -344,7 +356,7 @@ describe('local service lifecycle action helpers', () => {
                 return { v: 1, requestId: parsed.requestId, action: parsed.action, status: 'succeeded',
                     ...(parsed.action === 'copy_url' ? { destinationUrl: 'https://managed-service-alias.test/browser/local-service?targetId=web' } : {}) };
             };
-            const clipboard = vi.fn(async () => true);
+            const clipboard = vi.fn(async () => clipboardCopied);
             const context = { runtimeActionExecute, serverId: home.id };
             const hook = await renderHook(() => ({
                 copy: useLocalServiceCopyUrlAction({ ...context, copyToClipboard: clipboard }),
@@ -353,7 +365,7 @@ describe('local service lifecycle action helpers', () => {
             }));
             const base = managedCopyTarget();
             const target = { ...base, workspace: { ...base.workspace!, serverId: 'srv_managed_service_home' } };
-            expect(await hook.getCurrent().copy(target, target.endpointUrl!)).toBe(true);
+            expect(await hook.getCurrent().copy(target, target.endpointUrl!)).toEqual({ kind: 'succeeded' });
             await hook.getCurrent().forget?.(target);
             await hook.getCurrent().control?.(target, 'localServices.actions.stopManaged');
             expect(requests.map(request => request.actionId)).toEqual(['localServices.actions.copyUrl', 'localServices.actions.forget', 'localServices.actions.stopManaged']);
@@ -383,6 +395,33 @@ describe('local service lifecycle action helpers', () => {
         }
         expect(requests[1]!.input).toMatchObject({ action: 'restart_managed', expectedEffectDigest: 'reviewed-current-effect' });
         expect(target.serviceState).toBe('running');
+    });
+
+    it('completes a submitted managed Restart when the Services view closes during Stop', async () => {
+        const view = new AbortController();
+        const oldListenerStopped = createDeferred<void>();
+        const finishStop = createDeferred<void>();
+        // The daemon at the transport boundary starts a replacement only if its request survives Stop.
+        const replacement = createDeferred<'running' | 'stopped'>();
+        const runtimeActionExecute: RuntimeActionExecute = async request => {
+            const input = LocalServiceActionRequestV1Schema.parse(request.input);
+            oldListenerStopped.resolve();
+            await finishStop.promise;
+            const cancelled = request.context.signal?.aborted === true;
+            replacement.resolve(cancelled ? 'stopped' : 'running');
+            return { v: 1, requestId: input.requestId, action: input.action,
+                ...(cancelled ? { status: 'failed', reasonCode: 'plugin_managed_server_aborted' } : { status: 'succeeded' }) };
+        };
+        const hook = await renderHook(() => useManagedLocalServiceControlAction({
+            runtimeActionExecute, machineId: 'machine-a', serverId: 'home-a', signal: view.signal,
+        }));
+        const restart = hook.getCurrent()!(managedCopyTarget(), 'localServices.actions.restartManaged',
+            { expectedEffectDigest: 'reviewed-current-effect' });
+        await oldListenerStopped.promise;
+        view.abort();
+        finishStop.resolve();
+        await expect(replacement.promise).resolves.toBe('running');
+        expect(readLocalServiceActionOutcome(await restart)).toMatchObject({ kind: 'outcome_unknown' });
     });
 
     it('terminates a classified Project listener only by the inventory identity it was offered', async () => {

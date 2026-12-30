@@ -105,7 +105,7 @@ it.each([
             } as unknown as Parameters<typeof enrollOwnServerAppServices>[0], {
                 credentials: { token, encryption: null }, credentialProfileId: profile.id, serverId, serverHttpBaseUrl: homeUrl, machineId: 'controller', identity,
                 context: { surface: 'cli', authority: 'present_user' },
-                nativeIo: { async run(request) {
+                nativeIo: { resolveTool: async () => null, async run(request) {
                     const command = request.args.at(-1) ?? '';
                     guestCommands.push(command);
                     return { exitCode: 0, stdout: command.includes('uname -s') ? 'Linux\nx86_64\n/home/happier\n' : 'managed_guest_cli_absent\n', stderr: '' };

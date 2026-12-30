@@ -39,6 +39,7 @@ import { getOrganizationPolicyPluginRule, type OrganizationPolicyPluginRule } fr
 import { configuration } from '@/configuration';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import type { BundledFirstPartyPluginMetadata } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 export type PluginCatalogEntry = Readonly<{
   pluginId: string;
@@ -506,7 +507,7 @@ async function previewCodeDefinedPluginInstall(
     ? { kind: 'development', sourceRootPath: path, ...(sdkRegistryOrigin ? { sdkRegistryOrigin } : {}) } : { kind: 'installPath', locator: path });
   if (result.kind === 'preview') return { ok: true, alreadyInstalled: result.alreadyInstalled, preview: result.review, summary: result.summary };
   return result.kind === 'daemonNotRunning'
-    ? unavailable("This plugin is written in code, so only Happier's background service can preview it, and it isn't running. Start it with `happier daemon start`, then run this command again.")
+    ? unavailable(`This plugin is written in code, so only Happier's background service can preview it, and it isn't running. Start it with \`${readCliToolName()} daemon start\`, then run this command again.`)
     : { ok: false, diagnostics: [describeUserPluginChangeFailure(result)] };
 }
 
@@ -568,7 +569,7 @@ export async function installPluginFromLocator(params: Readonly<{
   if (!installResult.ok) {
     return {
       ok: false,
-      diagnostics: [
+      diagnostics: installResult.diagnostics ?? [
         {
           code: mapInstallPluginErrorCodeToDiagnosticCode(installResult.errorCode),
           message: installResult.errorMessage,

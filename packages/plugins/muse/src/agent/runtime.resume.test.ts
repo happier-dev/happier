@@ -22,26 +22,32 @@ it.each([
   { entry: 'explicit owner Resume', code: -32021, kind: 'sessionInUse' },
   { entry: 'resume to deliver a retained request', code: -32021, kind: 'sessionInUse' },
   { entry: 'resume with missing native state', code: -32020, kind: 'sessionNotFound' },
-])('distinguishes native writer contention on $entry', async ({ code, kind }) => {
+])('preserves the native resume refusal on $entry', async ({ code, kind }) => {
+  const providerSessionId = '00000000-0000-7000-8000-000000000002';
   const capture = readMuseRecord(JSON.parse(await readFile(new URL('./testkit/fixtures/isolated-resume-fork-after.json', import.meta.url), 'utf8')));
   if (!Array.isArray(capture.rows)) throw new Error('Expected captured native resume');
   const frame = readMuseRecord(capture.rows[4]);
   const fixture = await createAdmittedMuseSessionFixture({ admittedRuntime, native: {
     recording: { rows: [...capture.rows.slice(0, 4), { ...frame, message: {
       jsonrpc: '2.0', id: readMuseRecord(frame.message).id,
-      error: { code, message: 'Native fixture detail /private/session', data: { kind, retryable: false } },
+      error: { code, message: kind === 'sessionNotFound' ? `session ${providerSessionId} not found`
+        : 'Native fixture detail /private/session', data: { kind, retryable: false } },
     } }] },
     playbackSteps: [{ requestRow: 3, receiveUntilRow: 5 }],
   } });
   try {
     const open = fixture.open({ kind: 'resume', sessionId: 'host-admitted-muse', cwd: process.cwd(),
-      providerSessionId: '00000000-0000-7000-8000-000000000002', strictNativeResumeIdentity: true });
+      providerSessionId, strictNativeResumeIdentity: true });
     if (kind === 'sessionInUse') {
       await expect(open).rejects.toMatchObject({ code: 'agent_resume_session_in_use', retryable: false,
         details: { failureCause: { code: 'agent_resume_session_in_use', phase: 'thread_open', providerErrorCode: -32021 } },
       });
     } else {
-      await expect(open).rejects.toMatchObject({ code });
+      await expect(open).rejects.toMatchObject({
+        code: 'AGENT_RESUME_PROVIDER_STATE_MISSING', retryable: false,
+        details: { failureCause: { code: 'AGENT_RESUME_PROVIDER_STATE_MISSING',
+          phase: 'thread_open', providerErrorCode: -32020, retryable: false } },
+      });
     }
     expect((await fixture.readAudit()).methods).toEqual(['initialize', 'initialized', 'session/resume']);
   } finally {

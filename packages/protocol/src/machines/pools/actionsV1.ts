@@ -33,6 +33,12 @@ import {
   type MachinePoolUpdateActionInputV1,
 } from './v1.js';
 
+/** Opt in to the precise Home and Team compute-policy codes in a Pool resolve reply. */
+export const MACHINE_POOL_COMPUTE_REFUSALS_HTTP_PROJECTION_V1 = 'application/json; happier-pool-refusals=1';
+
+/** Opt in to nullable load limits in Pool definition replies, including write conflicts. */
+export const MACHINE_POOL_LOAD_LIMITS_HTTP_PROJECTION_V1 = 'application/json; happier-pool-load-limits=1';
+
 export const MachinePoolActionIdV1Schema = lazyZodSchema(() => z.enum(MACHINE_POOL_ACTION_IDS_V1));
 
 /** Authored Action intent; create and update may carry plain label text for the Account host to seal. */

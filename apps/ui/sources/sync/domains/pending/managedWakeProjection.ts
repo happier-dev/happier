@@ -8,28 +8,39 @@ export { resolveManagedWakeAvailabilityV1 as resolveManagedWakeAvailability } fr
 /** Included hours that can't start this Machine: none are left this month, or their source is no longer this person's. */
 export type ManagedAsleepHours = 'usedUp' | 'gone';
 
+type ManagedAsleepStartBlock = Readonly<{ kind: 'hoursUsedUp' | 'hoursGone' | 'acquisition_disabled' }>;
+
 /**
  * What wakes an asleep created Machine, as its state card says it: the included hours that pay for it, then its wake
  * rule, then the readiness classifier above.
  */
-export type ManagedAsleepWake = Readonly<{ kind: Exclude<ManagedAsleepWakeV1, 'waitsForController'> | 'hoursUsedUp' | 'hoursGone' }>
+export type ManagedAsleepWake = Readonly<{ kind: Exclude<ManagedAsleepWakeV1, 'waitsForController'> }>
+    | ManagedAsleepStartBlock
     | Readonly<{ kind: 'waitsForController'; controller: string | null }>;
 
-export function resolveManagedAsleepWake(input: Readonly<{
+type ManagedAsleepFunding = Readonly<{ hours?: ManagedAsleepHours | null; startRefusal?: 'acquisition_disabled' }>;
+
+export function resolveManagedAsleepStartBlock({ hours, startRefusal }: ManagedAsleepFunding): ManagedAsleepStartBlock | undefined {
+    if (startRefusal) return { kind: startRefusal };
+    if (hours) return { kind: hours === 'gone' ? 'hoursGone' : 'hoursUsedUp' };
+    return undefined;
+}
+
+export function resolveManagedAsleepWake(input: ManagedAsleepFunding & Readonly<{
     wakeOnAcceptedMessage: boolean;
     availability: ManagedMachineNewSessionWakeV1;
     /** Null while its name is still being read. */
     controllerName: string | null;
-    hours?: ManagedAsleepHours | null;
 }>): ManagedAsleepWake {
-    if (input.hours) return { kind: input.hours === 'gone' ? 'hoursGone' : 'hoursUsedUp' };
+    const blocked = resolveManagedAsleepStartBlock(input);
+    if (blocked) return blocked;
     const kind = resolveManagedAsleepWakeV1(input.wakeOnAcceptedMessage, input.availability);
     return kind === 'waitsForController' ? { kind, controller: input.controllerName } : { kind };
 }
 
-/** Without included hours nothing starts it: no message, no Run and no Start. */
+/** The existing computer can Start only if its offer has no blocking reason. */
 export function canStartAsleepManagedMachine(wake: ManagedAsleepWake | undefined): boolean {
-    return wake?.kind !== 'hoursUsedUp' && wake?.kind !== 'hoursGone';
+    return wake?.kind !== 'hoursUsedUp' && wake?.kind !== 'hoursGone' && wake?.kind !== 'acquisition_disabled';
 }
 
 /** The Home's projected rule on a Machine row (no managed record): its controller stays private, so it goes unnamed. */

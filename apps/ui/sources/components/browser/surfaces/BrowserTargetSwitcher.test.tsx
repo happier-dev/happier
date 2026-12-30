@@ -75,6 +75,9 @@ describe('BrowserTargetSwitcher', () => {
 
     const firefox = await open({ browserName: 'Firefox', extensionAutomationAvailable: false });
     expect(firefox.screen.getTextContent()).toContain(t('browserSurface.targetSwitcher.captureOnly'));
+    expect(firefox.trigger).toContain('Firefox');
+    expect(firefox.screen.getTextContent()).not.toContain('Your Chrome tab group');
+    expect(firefox.screen.getTextContent()).not.toContain(t('browserSurface.targetSwitcher.noGroupYet'));
     expect(firefox.screen.findByTestId('browser-target-option-userBrowser')!.props.disabled).toBe(true);
   });
 

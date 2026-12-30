@@ -16,11 +16,10 @@ Use pnpm and the package scripts:
 
 - `pnpm run start` — Expo development server.
 - `pnpm run ios` / `pnpm run android` / `pnpm run web` — platform targets.
-- `pnpm run typecheck` — required after TypeScript changes.
 - `pnpm run test` — Vitest tests.
 - `pnpm run tauri:dev` / `pnpm run tauri:build:*` — desktop flows.
 
-Use the smallest relevant test slice while iterating, then run the UI typecheck/build-enforcing and broader relevant lanes before handoff.
+Follow [Testing and landing](../../docs/testing.md) for focused checks and landed typecheck results.
 
 Typecheck partitions are derived by `scripts/deriveTypecheckProjects.mjs`; change that producer, never hand-register files ([testing](../../docs/testing.md)).
 

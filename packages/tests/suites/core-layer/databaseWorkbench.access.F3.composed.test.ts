@@ -1,4 +1,3 @@
-// @happier-test-preparation host-native
 // @happier-test-required-tools docker
 import { randomUUID } from 'node:crypto';
 import { mkdtemp } from 'node:fs/promises';
@@ -502,34 +501,44 @@ it('TS.P3.F3: an editor applies through the bounded write role; editing off, mis
       "SET application_name = 'dbw_f3_admission_holder'; BEGIN; LOCK TABLE dbw_f3 IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(600)",
     )]);
     const releaseLock = () => admin("SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE application_name = 'dbw_f3_admission_holder' AND state = 'active'");
-    let activeRead: ReturnType<typeof invokeAsPerson> | undefined;
-    try {
-      await waitFor(async () => (await admin("SELECT count(*) FROM pg_stat_activity WHERE application_name = 'dbw_f3_admission_holder' AND wait_event = 'PgSleep'"))
-        .stdout.trim() === '1', { context: 'F3 native blocker owns the table lock' });
-      activeRead = invokeAsPerson(viewer, DATABASE_STATEMENT_RUN_ACTION_ID_V1, {
-        ...read, statement: { sql: 'SELECT note FROM dbw_f3 WHERE id = 2 /* DBW_F3_ADMITTED_READ */', parameters: [] },
-      });
-      void activeRead.catch(() => {});
-      await waitFor(async () => (await admin("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%DBW_F3_ADMITTED_READ%'"))
-        .stdout.trim() === '1', { context: 'F3 signed member operation reached the native lock' });
+    // One App at a time runs in this process: the member's stays open for both of their reads,
+    // and the owner acts from the terminal meanwhile.
+    const statement = { pluginId: DATABASE_PLUGIN_ID_V1, localId: databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1) };
+    await viewer.withPersonActionClient(async execute => {
+      const readAsMember = (input: unknown) => execute('action.invoke', { action: statement, input },
+        { externalActionTarget: { kind: 'machine', machineId } });
+      let activeRead: ReturnType<typeof readAsMember> | undefined;
+      try {
+        await waitFor(async () => (await admin("SELECT count(*) FROM pg_stat_activity WHERE application_name = 'dbw_f3_admission_holder' AND wait_event = 'PgSleep'"))
+          .stdout.trim() === '1', { context: 'F3 native blocker owns the table lock' });
+        activeRead = readAsMember({
+          ...read, statement: { sql: 'SELECT note FROM dbw_f3 WHERE id = 2 /* DBW_F3_ADMITTED_READ */', parameters: [] },
+        });
+        void activeRead.catch(() => {});
+        await waitFor(async () => (await admin("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%DBW_F3_ADMITTED_READ%'"))
+          .stdout.trim() === '1', { context: 'F3 signed member operation reached the native lock' });
+        step('member read waits at the table lock');
 
-      const current = ProjectSourcesReadOutputV1Schema.parse(await asPerson('projects.sources.read', projectAddress));
-      if (!current.ok) throw new Error(`F3 Environment Project read refused (${current.error})`);
-      expect(await owner.execute('projects.sources.update', {
-        ...projectAddress, expectedRevision: current.source.revision, patch: { audience: [] },
-      }, { presentUserConfirmation: { actionId: 'projects.sources.update' } })).toMatchObject({ ok: true, result: { ok: true } });
-      expect(await invokeAsPerson(viewer, DATABASE_STATEMENT_RUN_ACTION_ID_V1, read))
-        .toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+        const sourceRead = await owner.execute('projects.sources.read', projectAddress);
+        if (!sourceRead.ok) throw new Error(`F3 Environment Project read refused (${sourceRead.errorCode})`);
+        const current = ProjectSourcesReadOutputV1Schema.parse(sourceRead.result);
+        if (!current.ok) throw new Error(`F3 Environment Project read refused (${current.error})`);
+        expect(await owner.execute('projects.sources.update', {
+          ...projectAddress, expectedRevision: current.source.revision, patch: { audience: [] },
+        }, { presentUserConfirmation: { actionId: 'projects.sources.update' } })).toMatchObject({ ok: true, result: { ok: true } });
+        expect(await readAsMember(read)).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+        step('withdrawn member refused; admitted read goes on');
 
-      await releaseLock();
-      const finished = await activeRead;
-      if (!finished.ok) throw new Error(`F3 admitted member read refused (${finished.errorCode})`);
-      expect(DatabaseOperationResultV1Schema.parse(finished.result)).toMatchObject({
-        ok: true, operation: 'statement.run', results: [{ rows: [{ cells: [{ type: 'text', value: 'committed' }] }] }],
-      });
-    } finally {
-      await releaseLock();
-      await Promise.allSettled([holder, activeRead]);
-    }
+        await releaseLock();
+        const finished = await activeRead;
+        if (!finished.ok) throw new Error(`F3 admitted member read refused (${finished.errorCode})`);
+        expect(DatabaseOperationResultV1Schema.parse(finished.result)).toMatchObject({
+          ok: true, operation: 'statement.run', results: [{ rows: [{ cells: [{ type: 'text', value: 'committed' }] }] }],
+        });
+      } finally {
+        await releaseLock();
+        await Promise.allSettled([holder, activeRead]);
+      }
+    }, { presentation: { action: statement, machineId } });
   });
 }, 1_200_000);

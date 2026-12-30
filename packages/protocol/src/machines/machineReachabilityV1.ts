@@ -1,4 +1,4 @@
-import { isRpcMachineAdmissionUnavailableError, readRpcErrorCode, RpcError, RPC_ERROR_CODES } from '../rpc/errors.js';
+import { isRpcMachineAdmissionUnavailableError, MACHINE_RPC_TIMEOUT_ERROR_CODE, MACHINE_RPC_UNREACHABLE_ERROR_CODE, readRpcErrorCode, RpcError, RPC_ERROR_CODES } from '../rpc/errors.js';
 
 export { DEFAULT_MACHINE_PRESENCE_TIMEOUT_MS, MACHINE_HEARTBEAT_INTERVAL_MS } from './machinePresenceTiming.js';
 export const DEFAULT_MACHINE_ONLINE_GRACE_MS = 60_000;
@@ -70,6 +70,12 @@ export function isMachineReachableV1(input: Readonly<{
  */
 export function isMachineRequestReachabilityFailureV1(error: unknown): boolean {
     return readMachineRequestReachabilityFailureCodeV1(error) !== undefined;
+}
+
+/** A finite transfer can lose its carrier or deadline without changing the Machine's presence. */
+export function isMachineTransferReachabilityFailureCodeV1(code: string | undefined): boolean {
+    return code === MACHINE_RPC_TIMEOUT_ERROR_CODE || code === MACHINE_RPC_UNREACHABLE_ERROR_CODE
+        || code === 'server_unreachable' || code === 'home_unreachable' || code === 'endpoint_offline';
 }
 
 export const MACHINE_REQUEST_REACHABILITY_FAILURE_CODES_V1 = ['target_unavailable', 'machine_unavailable', 'machine_offline'] as const;

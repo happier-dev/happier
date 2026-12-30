@@ -504,6 +504,56 @@ describe('History unified conversation search', () => {
             expect(screen.findAllByType(ExternalSessionBrowseCandidatesList)[0].props.error).toBeNull();
         }
     });
+    it('clears Search more feedback before the first page of another query in the same Browse', async () => {
+        const firstQuery = 'copper fern';
+        const secondQuery = 'silver birch';
+        const hit = (id: string, snippet: string) => ({
+            remoteSessionId: id, updatedAtMs: 1,
+            match: { snippet, sourceItemId: id, messageIndex: 0 },
+        });
+        rpc.mockImplementation(async call => {
+            if (call.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return { protocolVersion: 1, projection };
+            if (call.method === RPC_METHODS.DAEMON_MEMORY_SETTINGS_GET) return DEFAULT_MEMORY_SETTINGS;
+            if (call.method === RPC_METHODS.DAEMON_EXTERNAL_SESSIONS_CANDIDATES_LIST) {
+                const request = ExternalSessionsCandidatesListRequestSchema.parse(call.payload);
+                if (request.searchTerm === firstQuery && !request.cursor) {
+                    return ExternalSessionsCandidatesListResponseSchema.parse({ ok: true,
+                        candidates: [hit('first-hit', firstQuery), hit('second-hit', firstQuery)],
+                        contentCoverage: 'partial', nextCursor: 'first-query-continuation' });
+                }
+                return ExternalSessionsCandidatesListResponseSchema.parse({ ok: true,
+                    candidates: request.searchTerm === secondQuery ? [hit('other-hit', secondQuery)] : [],
+                    contentCoverage: 'complete', nextCursor: null });
+            }
+            throw new Error(`Unexpected Browse feedback transport ${call.method}`);
+        });
+        const screen = await renderScreen(<ExternalSessionsBrowseScreen
+            lockScope={{ machineId: 'machine-1', serverId, providerId: 'acme.archive', source: { kind: 'archive' } }} initialSearchTarget="content" />);
+        const readList = () => screen.findAllByType(ExternalSessionBrowseCandidatesList)[0];
+        await waitForHomeGovernance(async () => { await flush(); expect(readList().props.contentScanAvailable).toBe(true); });
+
+        await act(async () => screen.changeTextByTestId('direct-session-candidates-search-input', firstQuery));
+        await waitForHomeGovernance(async () => {
+            await flush();
+            expect(screen.findHostByTestId('direct-session-candidates-content-submit')).not.toBeNull();
+        });
+        await screen.pressByTestIdAsync('direct-session-candidates-content-submit');
+        await waitForHomeGovernance(async () => { await flush(); expect(readList().props.candidates).toHaveLength(2); });
+        await screen.pressByTestIdAsync('direct-session-candidates:pagination:more');
+        await waitForHomeGovernance(async () => { await flush(); expect(screen.getTextContent()).toContain('conversationSearch.moreExhausted'); });
+
+        await act(async () => screen.changeTextByTestId('direct-session-candidates-search-input', secondQuery));
+        await waitForHomeGovernance(async () => {
+            await flush();
+            expect(screen.findHostByTestId('direct-session-candidates-content-submit')).not.toBeNull();
+        });
+        await screen.pressByTestIdAsync('direct-session-candidates-content-submit');
+        await waitForHomeGovernance(async () => {
+            await flush();
+            expect(readList().props.candidates).toMatchObject([{ remoteSessionId: 'other-hit' }]);
+        });
+        expect(screen.getTextContent()).not.toContain('conversationSearch.moreExhausted');
+    });
     it('retries the same cancelled continuation through Browse with fresh request custody', async () => {
         const pages: Array<ReturnType<typeof createDeferred<unknown>>> = [];
         const cursors: Array<string | null | undefined> = [];

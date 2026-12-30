@@ -2,10 +2,9 @@ import { inTx, afterTx, type Tx } from "@/storage/inTx";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { eventRouter, buildKVBatchUpdateUpdate } from "@/app/events/eventRouter";
 import * as privacyKit from "privacy-kit";
-import { z } from 'zod/mini';
 import { usesAccountScopedV2Writes } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { AccountScopedWritePolicyChangedError, readAccountScopedWritePolicyRejectionInTx } from '@/app/encryption/accountScopedWritePolicy';
-import { ACCOUNT_KV_MUTATION_BATCH_MAX, classifyAccountJsonKvModeKey } from '@happier-dev/protocol/account/accountJsonKv';
+import { classifyAccountJsonKvModeKey } from '@happier-dev/protocol/account/accountJsonKv';
 import { acquireAccountChangePublicationLocksInTx, markAccountChanged } from "@/app/changes/markAccountChanged";
 import {
     assertAccountJsonKvAccountEncryptionTransitionStoredContent,
@@ -23,7 +22,7 @@ import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { storageSql } from "@/storage/storageSql";
 import { assertUserKvKeyStorageAdmission } from "./userKvKeyStorage";
 import { assertAccountJsonKvReadStoredContentMatchesAccount } from "./accountJsonKvStoredContentRead";
-import { publishTaskKvMutationChangesInTx, readTaskKvMutationAudienceInTx } from "@/app/todos/taskChanges";
+import { isTaskResourceKvKey, publishTaskKvMutationChangesInTx, readTaskKvMutationAudienceInTx } from "@/app/todos/taskChanges";
 
 export interface KVMutation {
     key: string;
@@ -33,14 +32,7 @@ export interface KVMutation {
 
 export type UserKvMutation = KVMutation & Readonly<{ initialVersion?: number | undefined }>;
 
-/** Shared by HTTP validation and delegated native-effect admission. */
-export const KvMutationRequestSchema = z.object({
-    mutations: z.array(z.object({
-        key: z.string(),
-        value: z.nullable(z.string()),
-        version: z.number(),
-    })).check(z.minLength(1), z.maxLength(ACCOUNT_KV_MUTATION_BATCH_MAX)),
-});
+export { AccountKvMutationRequestSchema as KvMutationRequestSchema } from '@happier-dev/protocol/account/accountJsonKv';
 
 export interface KVMutateResult {
     success: boolean;
@@ -64,6 +56,17 @@ export type UserKvMutationApplication = Readonly<{
     success: false;
     errors: NonNullable<KVMutateResult["errors"]>;
 }>;
+
+type UserKvRelatedWrite = Readonly<{
+    accountId: string;
+    key: string;
+    write(): Promise<void>;
+}>;
+
+function compareUserKvWriteOrder(left: { key: string; accountId: string }, right: { key: string; accountId: string }): number {
+    if (left.key !== right.key) return left.key < right.key ? -1 : 1;
+    return left.accountId < right.accountId ? -1 : left.accountId > right.accountId ? 1 : 0;
+}
 
 type UserKvStoreRow = Readonly<{ key: string; version: number; value: Uint8Array | null }> | null;
 
@@ -168,6 +171,7 @@ export async function applyUserKvMutationsInTx(
         mutation: KVMutation,
         existing: UserKvStoreRow,
     ) => Promise<void> | void,
+    relatedWrites: readonly UserKvRelatedWrite[] = [],
 ): Promise<UserKvMutationApplication> {
     const provider = getDbProviderFromEnv(process.env, "postgres");
     for (const mutation of mutations) {
@@ -178,7 +182,6 @@ export async function applyUserKvMutationsInTx(
     if (validate) {
         const existingByKey = new Map<string, NonNullable<UserKvStoreRow>>();
         // Admit the requested rows together; CAS below still arbitrates every write.
-        // Internal migration/lifecycle callers can exceed the HTTP batch size.
         for (const keys of portableQueryChunks({
             values: uniqueMutationKeys,
             bindingsPerValue: 1,
@@ -267,21 +270,33 @@ export async function applyUserKvMutationsInTx(
     const changes: Array<{ key: string; value: string | null; version: number }> = [];
     // Acquire write locks in one stable key order, preserving request order in
     // the result below. Independent Accounts/keys remain independent writers.
-    const writeOrder = mutations.map((mutation, index) => ({ mutation, index }))
-        .sort(({ mutation: left }, { mutation: right }) => left.key < right.key ? -1 : left.key > right.key ? 1 : 0);
+    const writeOrder = mutations.map((mutation, index) => ({ key: mutation.key, accountId: ctx.uid, mutation, index }))
+        .sort(compareUserKvWriteOrder);
+    const relatedWriteOrder = [...relatedWrites].sort(compareUserKvWriteOrder);
+    let nextRelated = 0;
+    const precedesNextRelated = (write: typeof writeOrder[number]) => {
+        const next = relatedWriteOrder[nextRelated];
+        return !next || compareUserKvWriteOrder(write, next) < 0;
+    };
     const keyCounts = new Map<string, number>();
     for (const { mutation } of writeOrder) {
         keyCounts.set(mutation.key, (keyCounts.get(mutation.key) ?? 0) + 1);
     }
     const appliedVersionsByKey = new Map<string, number>();
     for (let cursor = 0; cursor < writeOrder.length; cursor++) {
-        const { mutation, index } = writeOrder[cursor]!;
+        const current = writeOrder[cursor]!;
+        const { mutation, index } = current;
+        // A domain writer keeps its own admission and CAS but must acquire its row in this same order.
+        while (!precedesNextRelated(current)) {
+            await relatedWriteOrder[nextRelated++]!.write();
+        }
         if (mutation.version === -1 && keyCounts.get(mutation.key) === 1) {
             let runEnd = cursor + 1;
             while (
                 runEnd < writeOrder.length
                 && writeOrder[runEnd]!.mutation.version === -1
                 && keyCounts.get(writeOrder[runEnd]!.mutation.key) === 1
+                && precedesNextRelated(writeOrder[runEnd]!)
             ) {
                 runEnd++;
             }
@@ -334,6 +349,7 @@ export async function applyUserKvMutationsInTx(
                 runEnd < writeOrder.length
                 && writeOrder[runEnd]!.mutation.version !== -1
                 && keyCounts.get(writeOrder[runEnd]!.mutation.key) === 1
+                && precedesNextRelated(writeOrder[runEnd]!)
             ) {
                 runEnd++;
             }
@@ -458,6 +474,9 @@ export async function applyUserKvMutationsInTx(
         }
     }
 
+    for (; nextRelated < relatedWriteOrder.length; nextRelated++) {
+        await relatedWriteOrder[nextRelated]!.write();
+    }
     return { success: true, results, changes };
 }
 
@@ -493,25 +512,32 @@ export async function kvMutate(
     storedContentAdmission: KVMutationStoredContentAdmission =
         LEGACY_STORED_CONTENT_ADMISSION,
 ): Promise<KVMutateResult> {
-    try { return await inTx(
-        async (tx) => {
-            return await kvMutateInTx(
-                tx,
-                ctx,
-                mutations,
-                storedContentAdmission,
-            );
-        },
-    ); } catch (error) {
-        const conflict = await readUserKvMutationConflict(error, async current => {
-            if (current.value === null) return;
-            await assertAccountJsonKvReadStoredContentMatchesAccount(ctx.uid, [
-                { key: current.key, value: current.value },
-            ], storedContentAdmission.supportsCurrentProtocol);
-        });
-        if (conflict) return { success: false, errors: [conflict] };
-        throw error;
+    let result: KVMutateResult;
+    let unreadConflicts: NonNullable<KVMutateResult["errors"]>;
+    try {
+        result = await inTx(tx => kvMutateInTx(tx, ctx, mutations, storedContentAdmission));
+        if (!result.errors?.length) return result;
+
+        // Owner tombstones bypass value admission to support older Apps. Their
+        // stale versions must still follow the normal conflict snapshot read policy.
+        const tombstoneKeys = new Set(mutations.filter(isTaskKvTombstone).map(mutation => mutation.key));
+        unreadConflicts = result.errors.filter(conflict => tombstoneKeys.has(conflict.key));
+    } catch (error) {
+        const conflict = await readUserKvMutationConflict(error);
+        if (!conflict) throw error;
+        unreadConflicts = [conflict];
+        result = { success: false, errors: unreadConflicts };
     }
+    await assertAccountJsonKvReadStoredContentMatchesAccount(
+        ctx.uid,
+        unreadConflicts.flatMap(({ key, value }) => value === null ? [] : [{ key, value }]),
+        storedContentAdmission.supportsCurrentProtocol,
+    );
+    return result;
+}
+
+function isTaskKvTombstone(mutation: KVMutation): boolean {
+    return mutation.value === null && isTaskResourceKvKey(mutation.key);
 }
 
 export async function kvMutateInTx(
@@ -520,6 +546,7 @@ export async function kvMutateInTx(
     mutations: KVMutation[],
     storedContentAdmission: KVMutationStoredContentAdmission =
         LEGACY_STORED_CONTENT_ADMISSION,
+    relatedWrites?: readonly UserKvRelatedWrite[],
 ): Promise<KVMutateResult> {
     return await kvMutateWithStoredContentPolicyInTx(
         tx,
@@ -529,6 +556,7 @@ export async function kvMutateInTx(
             kind: "regular",
             admission: storedContentAdmission,
         },
+        relatedWrites,
     );
 }
 
@@ -561,6 +589,7 @@ async function kvMutateWithStoredContentPolicyInTx(
     ctx: { uid: string },
     mutations: KVMutation[],
     storedContentPolicy: KVMutationStoredContentPolicy,
+    relatedWrites?: readonly UserKvRelatedWrite[],
 ): Promise<KVMutateResult> {
         const existingMutationKeys = Array.from(new Set(
             mutations.filter((mutation) => mutation.version !== -1).map((mutation) => mutation.key),
@@ -578,8 +607,10 @@ async function kvMutateWithStoredContentPolicyInTx(
             await acquireAccountChangePublicationLocksInTx(tx, [ctx.uid, ...audience], { includeSingleAccount: true });
         }
 
+        const isRawTaskTombstone = (mutation: KVMutation) =>
+            storedContentPolicy.kind === "regular" && isTaskKvTombstone(mutation);
         const hasAccountJsonValues = mutations.some(
-            (mutation) => classifyAccountJsonKvModeKey(mutation.key) !== null,
+            (mutation) => classifyAccountJsonKvModeKey(mutation.key) !== null && !isRawTaskTombstone(mutation),
         );
         const needsAccountCurrentness = storedContentPolicy.kind === "regular" && hasAccountJsonValues;
         const fence = needsAccountCurrentness
@@ -617,7 +648,8 @@ async function kvMutateWithStoredContentPolicyInTx(
                     toMode: storedContentPolicy.toMode,
                 });
             } else {
-                if (classifyAccountJsonKvModeKey(mutation.key) === null) return;
+                // A tombstone removes content regardless of the stored Task representation.
+                if (isRawTaskTombstone(mutation) || classifyAccountJsonKvModeKey(mutation.key) === null) return;
                 const nextValue = mutation.value === null ? null : privacyKit.decodeBase64(mutation.value);
                 const classified = nextValue === null ? null
                     : classifyAndDecodeAccountJsonKvStoredContent({ key: mutation.key, value: nextValue });
@@ -642,6 +674,7 @@ async function kvMutateWithStoredContentPolicyInTx(
                 }, classified?.classification ?? null);
             }
             } : undefined,
+            relatedWrites,
         );
 
         if (!application.success) {
@@ -650,7 +683,9 @@ async function kvMutateWithStoredContentPolicyInTx(
 
         const uniqueKeys = Array.from(new Set(mutations.map((m) => m.key)));
         if (storedContentPolicy.kind === "regular" && existingMutationKeys.length > 0) {
-            await publishTaskKvMutationChangesInTx(tx, ctx.uid, existingMutationKeys);
+            const finalChanges = new Map(application.changes.map(change => [change.key, change.value]));
+            const deletedKeys = new Set(existingMutationKeys.filter(key => finalChanges.get(key) === null && isTaskResourceKvKey(key)));
+            await publishTaskKvMutationChangesInTx(tx, ctx.uid, existingMutationKeys, deletedKeys);
         }
         const cursor = await markAccountChanged(tx, {
             accountId: ctx.uid, kind: 'kv', entityId: 'self', hint: { keys: uniqueKeys },

@@ -3,7 +3,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 
 import { computeSavedDatabaseQueryContentDigestV1 } from '@happier-dev/database-protocol/v1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { openPrivateBrokerCredentialV1, type PrivateBrokerPublicKeyV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import { openPrivateBrokerCredentialV1, type PrivateBrokerCredentialEnvelopeV1, type PrivateBrokerPublicKeyV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import {
     PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1, PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1,
     PRIVATE_BROKER_DATA_VIEW_PRIVATE_CANCEL_HTTP_PATH_V1, SignedPrivateBrokerDataViewCancelV1Schema,
@@ -116,7 +116,7 @@ export function registerPrivateBrokerDataViewRoutes(app: FastifyInstance, store:
         if (!parsed.success) return reply.code(400).send(brokerUnavailable());
         const run = parsed.data;
         if (run.homeId !== settings.authenticatedHome(request)) return reply.code(403).send(brokerUnavailable());
-        const stored = await store.readStandingSchedule(run).catch(() => null);
+        const stored = await store.readStandingSchedule(run, { includeActiveCredential: true }).catch(() => null);
         if (stored === null) return reply.code(503).send(brokerUncertain());
         const arm = stored?.arm;
         if (!stored || !arm || arm.operation !== 'dataView.arm' || arm.automationId !== run.automationId || arm.triggerRevision !== run.triggerRevision
@@ -158,31 +158,46 @@ export function registerPrivateBrokerDataViewRoutes(app: FastifyInstance, store:
         reply.raw.once('close', abort);
         if (reply.raw.destroyed) controller.abort();
         try {
+            const runView = async (envelope: PrivateBrokerCredentialEnvelopeV1 | null) => {
+                const common = {
+                    ...deadlines,
+                    signal: controller.signal,
+                    ...(arm.series?.kind === 'digest' ? { digestScheduledFor: run.scheduledFor } : {}),
+                    ...(arm.series?.kind === 'alert' ? { alertSeries: { scheduledFor: run.scheduledFor, seasonality: arm.series.seasonality } } : {}),
+                };
+                const credential = envelope && await openPrivateBrokerCredentialV1(settings.key, arm, envelope);
+                const outcome = source.kind === 'database_query' && credential && definition?.success
+                    ? await runHostedDatabaseViewEffect({ ...common, view: { ...limits, engine: source.engine },
+                        source: definition.data, queryRef: source.savedQuery, secretValue: credential,
+                        networkPolicy: readHostedDatabaseNetworkPolicy(settings.databaseEnv ?? {}, source.engine) })
+                    : source.kind === 'analytics_view' && pin.kind === 'analytics_view'
+                        ? await runHostedAnalyticsViewEffect({ ...common,
+                            view: { ...limits, id: run.dataViewId, revision: run.dataViewRevision },
+                            source: source.definition, env: settings.analyticsEnv ?? {},
+                            partition: hostedAnalyticsPartition(arm.projectId, pin.environmentId) })
+                        : null;
+                if (!outcome) return brokerUnavailable();
+                const { ok, ...body } = outcome.body;
+                return { ok: true, result: { kind: ok ? source.kind : 'refusal', ...body } };
+            };
+
+            if (source.kind === 'database_query' && !arm.series) {
+                try {
+                    const envelope = stored.active_envelope;
+                    if (!envelope || controller.signal.aborted) return reply.code(409).send(brokerUnavailable());
+                    const outcome = await runView(envelope);
+                    if (!outcome.ok) return reply.code(409).send(outcome);
+                    const parsedResult = PrivateBrokerDataViewResultSchema.safeParse(outcome);
+                    return parsedResult.success ? parsedResult.data : reply.code(409).send(brokerUnavailable());
+                } catch {
+                    return reply.code(409).send(brokerUnavailable());
+                }
+            }
+
             const result = await runPrivateBrokerOperation({
                 store, request: { ...arm, operationId: derivePrivateBrokerOccurrenceIdV1('private-data-view-occurrence-v1', arm.homeId, arm.accountId, arm.triggerId, run.scheduledFor) }, digest: stored.digest,
                 success: PrivateBrokerDataViewResultSchema, standing: { ...run, digest: stored.digest, needsCredential: source.kind === 'database_query' },
-                signal: controller.signal, async run(envelope) {
-                    const common = {
-                        ...deadlines,
-                        signal: controller.signal,
-                        ...(arm.series?.kind === 'digest' ? { digestScheduledFor: run.scheduledFor } : {}),
-                        ...(arm.series?.kind === 'alert' ? { alertSeries: { scheduledFor: run.scheduledFor, seasonality: arm.series.seasonality } } : {}),
-                    };
-                    const credential = envelope && await openPrivateBrokerCredentialV1(settings.key, arm, envelope);
-                    const outcome = source.kind === 'database_query' && credential && definition?.success
-                        ? await runHostedDatabaseViewEffect({ ...common, view: { ...limits, engine: source.engine },
-                            source: definition.data, queryRef: source.savedQuery, secretValue: credential,
-                            networkPolicy: readHostedDatabaseNetworkPolicy(settings.databaseEnv ?? {}, source.engine) })
-                        : source.kind === 'analytics_view' && pin.kind === 'analytics_view'
-                            ? await runHostedAnalyticsViewEffect({ ...common,
-                                view: { ...limits, id: run.dataViewId, revision: run.dataViewRevision },
-                                source: source.definition, env: settings.analyticsEnv ?? {},
-                                partition: hostedAnalyticsPartition(arm.projectId, pin.environmentId) })
-                            : null;
-                    if (!outcome) return brokerUnavailable();
-                    const { ok, ...body } = outcome.body;
-                    return { ok: true, result: { kind: ok ? source.kind : 'refusal', ...body } };
-                },
+                signal: controller.signal, run: runView,
             });
             return result.ok ? result : reply.code(409).send(result);
         } finally {

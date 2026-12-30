@@ -21,11 +21,12 @@ import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_TARGET_LINK_
 import type { Tx } from '@/storage/inTx';
 import { API_TOKEN_ENVIRONMENT_WORK_ACTION_IDS_V1, evaluateApiTokenGrantV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { deploymentFailure, resolveDeploymentEnvironmentAdmissionInTx, projectDeploymentSourceAdmission,
+    readDeploymentDeployerCandidatesInTx, selectDeploymentEnvironmentDeployerIds,
     canDeployDeploymentEnvironment, canTeardownDeploymentEnvironment, admitDeploymentDefinitionMachinesInTx, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
 import { DEPLOYMENT_ENVIRONMENT_HEADER_SELECT, loadDeploymentEnvironmentForReadInTx, loadDeploymentEnvironmentInTx, projectDeploymentEnvironmentHeader, readDeploymentDatabasePolicyInTx,
     readDeploymentEnvironmentRequiredSecretUsesInTx, readDeploymentPreviewTemplateEnvironmentId, readSharedDeploymentRuntimeLinksInTx } from './deploymentEnvironmentService';
 import { readEnvironmentSecretGrantCoverageInTx } from './environmentSecretGrantRepository';
-import { DEPLOYMENT_SECRET_SCOPE_PURPOSES_V1 } from '@happier-dev/deployments';
+import { DEPLOYMENT_SECRET_SCOPE_PURPOSES_V1, hasDeploymentRuntimeTargetPlacementV1, isCurrentManagedDataLinkV1 } from '@happier-dev/deployments';
 import { loadDeploymentTargetRowsInTx, projectDeploymentRuntimeReinstallMembers, projectDeploymentTargetHeader,
     readDeploymentEnvironmentMachinesInTx } from './deploymentTargetLinkService';
 import { DEPLOYMENT_MACHINE_INSTALLATION_REPLACED_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
@@ -54,8 +55,12 @@ import type { VerifiedExternalActionExecutionRequest } from '@/app/auth/external
 import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { readDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { readSavedSecretResourcesForAccountInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
-import { DeploymentApprovalEnvironmentResultV1Schema } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
+import { readOwnedHostedDeploymentEntryMaterialsInTx, readSavedSecretResourcesForAccountInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
+import { accountEncryptionCurrentnessSelect, projectAccountEncryptionCurrentnessFromRow } from '@/app/encryption/accountEncryptionCurrentness';
+import { readDeploymentTargetLinkArtifactV1 } from '@happier-dev/deployment-protocol';
+import type { DeploymentTargetLinkProviderContentV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
+import type { HostedDeploymentBrokerEntryV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
+import { DeploymentApprovalEnvironmentInputV1Schema, DeploymentApprovalEnvironmentResultV1Schema, VERSION_DRAFT_SOURCE_PROJECTION_V1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import { readArtifactHeadersForCallerInTx, readArtifactsForCallerInTx, readBodiesForAdmittedArtifactHeadersInTx,
     type ArtifactListItemForCaller } from '@/app/artifacts/artifactAccessService';
 import { projectArtifactHttpRead } from '@/app/artifacts/artifactHttpRead';
@@ -64,16 +69,20 @@ import { hasReceiptLinkGrantInTx, readEnvironmentReceiptLinkGranteesInTx, readRe
 import { deploymentEnvironmentPrincipalSelect, type DeploymentEnvironmentPrincipalRow } from './deploymentEnvironmentDeployers';
 import { DEPLOYMENT_SKIPPED_STATE_V1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
 
+import { resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
+
 type AcceptedDeploymentRead = NonNullable<VerifiedExternalActionExecutionRequest['acceptedDeploymentReceipt']>['read'];
 
 /** Approval needs the admitted relationship, never private definition or Link content. */
 export async function readDeploymentApprovalEnvironmentInTx(tx: Tx, actorAccountId: string,
-    input: Readonly<{ serverId: string; environmentId: string }>, authentication: DeploymentAuthentication,
+    input: Readonly<Omit<ReturnType<typeof DeploymentApprovalEnvironmentInputV1Schema.parse>, 'projection'>>, authentication: DeploymentAuthentication,
     admittedEnvironmentId?: string,
 ) {
-    const loaded = admittedEnvironmentId === undefined
+    const loaded = input.versionDraft || admittedEnvironmentId === undefined
         ? await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.environmentId, authentication)
         : null;
+    if (input.versionDraft && (!loaded?.ok || loaded.row.deletedAt
+        || !canDeployDeploymentEnvironment(loaded.admission, loaded.row))) return deploymentFailure('deployment_access_denied');
     if (loaded && !loaded.ok) return loaded;
     const environment = loaded?.row ?? await tx.deploymentEnvironment.findUnique({ where: { id: admittedEnvironmentId ?? input.environmentId },
         select: { id: true, projectSourceId: true, purpose: true, previewTemplateEnvironmentId: true,
@@ -83,6 +92,7 @@ export async function readDeploymentApprovalEnvironmentInTx(tx: Tx, actorAccount
     const previewTemplateEnvironmentId = readDeploymentPreviewTemplateEnvironmentId(environment);
     return DeploymentApprovalEnvironmentResultV1Schema.parse({ ok: true, environment: {
         id: environment.id, projectSourceId: environment.projectSourceId, purpose: environment.purpose,
+        ...(input.versionDraft === VERSION_DRAFT_SOURCE_PROJECTION_V1 && loaded?.ok ? { projectOwner: loaded.admission.owner } : {}),
         ...(environment.previewCompanionOfEnvironmentId ? { previewCompanionOfEnvironmentId: environment.previewCompanionOfEnvironmentId } : {}),
         ...(previewTemplateEnvironmentId ? { previewTemplateEnvironmentId } : {}),
     } });
@@ -96,6 +106,7 @@ function acceptedEnvironmentRead(read: AcceptedDeploymentRead, environmentId: st
 /** Source rights only: private Artifact availability and native effects retain their own admission. */
 export async function readDeploymentEnvironmentAccessInTx(tx: Tx, actorAccountId: string,
     input: DeploymentEnvironmentAccessInputV1, authentication: DeploymentAuthentication = {},
+    onRead?: (environmentId: string, projectSourceId: string) => void,
 ): Promise<DeploymentEnvironmentAccessResultV1> {
     const environmentIds = [...new Set(input.environmentIds)];
     if (!environmentIds.length) return { ok: true, items: [] };
@@ -114,14 +125,37 @@ export async function readDeploymentEnvironmentAccessInTx(tx: Tx, actorAccountId
     const sharedRuntimeLinks = await readSharedDeploymentRuntimeLinksInTx(tx, actorAccountId,
         [...environments.values()].flatMap(row => row.deletedAt === null && row.runtimeTargetLinkId
             && !sources.get(row.projectSourceId)?.ok ? [row.runtimeTargetLinkId] : []), authentication);
+    const deployersBySource = new Map<string, ReadonlyMap<string, DeploymentSourceAdmission>>();
+    async function readDeployers(source: DeploymentSourceAdmission['source']) {
+        const previous = deployersBySource.get(source.id);
+        if (previous) return previous;
+        const candidates = await readDeploymentDeployerCandidatesInTx(tx, source);
+        deployersBySource.set(source.id, candidates);
+        return candidates;
+    }
     const items: Extract<DeploymentEnvironmentAccessResultV1, { ok: true }>['items'] = [];
     for (const environmentId of environmentIds) {
         const environment = environments.get(environmentId);
         const source = environment ? sources.get(environment.projectSourceId) : undefined;
         // Missing, malformed and unreadable records disclose the same absence.
         if (!environment || (!source?.ok && !(environment.runtimeTargetLinkId && sharedRuntimeLinks.has(environment.runtimeTargetLinkId)))) continue;
+        onRead?.(environmentId, environment.projectSourceId);
         const collectorMachineId = environment.deletedAt === null ? environment.telemetryMachineId : null;
-        items.push({ environmentId, read: true,
+        let askNames: string[] | undefined;
+        if (input.includeDeployNames && source?.ok && environment.deletedAt === null) {
+            const candidates = await readDeployers(source.source);
+            const eligibleIds = selectDeploymentEnvironmentDeployerIds(candidates, environment);
+            askNames = [];
+            for (const ids of portableQueryChunks({ values: eligibleIds, bindingsPerValue: 1, fixedBindings: 0 })) {
+                const accounts = await tx.account.findMany({ where: { id: { in: [...ids] } }, select: { name: true, username: true } });
+                for (const account of accounts) {
+                    const label = resolveAccountDisplayLabelV1(account);
+                    if (label) askNames.push(label);
+                }
+            }
+            askNames.sort();
+        }
+        items.push({ environmentId, read: true, ...(askNames ? { askNames } : {}),
             deploy: source?.ok === true && canDeployDeploymentEnvironment(projectDeploymentSourceAdmission(source), environment),
             ...(collectorMachineId ? { telemetryRoute: { projectSourceId: environment.projectSourceId, collectorMachineId } } : {}) });
     }
@@ -235,7 +269,7 @@ function rememberPlainDomainOrigin(cacheKey: string, origin: string | null) {
 }
 
 /** Reads verified Plain origins and opaque E2EE Domain references for active Environments. */
-export async function readDeploymentDomainAnalyticsOrigins(tx: Tx, environmentIds: readonly string[]) {
+export async function readDeploymentDomainAnalyticsOrigins(tx: Tx, environmentIds: readonly string[], groupBy: 'environmentId' | 'id' = 'environmentId') {
     const origins = new Map<string, Set<string>>();
     const encryptedDomains = new Map<string, ReturnType<typeof deploymentContentReference<string>>[]>();
     const addOrigins = (environmentId: string, values: readonly string[]) => {
@@ -259,22 +293,22 @@ export async function readDeploymentDomainAnalyticsOrigins(tx: Tx, environmentId
             if (artifact.account?.encryptionMode === 'plain') {
                 const legacy = readLegacyPlainDeploymentDomainOrigins(domain);
                 if (legacy.length) {
-                    addOrigins(domain.environmentId, legacy);
+                    addOrigins(domain[groupBy], legacy);
                 } else {
                     if (domain.contentHeaderVersion !== artifact.headerVersion
                         || domain.contentBodyVersion !== artifact.bodyVersion) continue;
                     const cacheKey = `${artifact.id}:${artifact.headerVersion}:${artifact.bodyVersion}`;
                     if (plainDomainOriginCache.has(cacheKey)) {
                         const cached = plainDomainOriginCache.get(cacheKey);
-                        if (cached) addOrigins(domain.environmentId, [cached]);
+                        if (cached) addOrigins(domain[groupBy], [cached]);
                     } else {
                         uncachedPlainDomains.push({ domain, artifactId: artifact.id, cacheKey });
                     }
                 }
             } else if (artifact.account?.encryptionMode === 'e2ee' && hasDeploymentDomainVerifiedPublicHttps(domain)) {
-                const refs = encryptedDomains.get(domain.environmentId) ?? [];
+                const refs = encryptedDomains.get(domain[groupBy]) ?? [];
                 refs.push(deploymentContentReference(domain));
-                encryptedDomains.set(domain.environmentId, refs);
+                encryptedDomains.set(domain[groupBy], refs);
             }
         }
         if (uncachedPlainDomains.length > 0) {
@@ -301,7 +335,7 @@ export async function readDeploymentDomainAnalyticsOrigins(tx: Tx, environmentId
                 const host = opened.ok && opened.content ? readDeploymentDomainAddressV1(opened.content) : null;
                 const origin = host ? `https://${host}` : null;
                 rememberPlainDomainOrigin(cacheKey, origin);
-                if (origin) addOrigins(domain.environmentId, [origin]);
+                if (origin) addOrigins(domain[groupBy], [origin]);
             }
         }
     }
@@ -337,12 +371,29 @@ export async function readDeploymentTelemetryAssignmentsInTx(tx: Tx, machineId: 
     }) };
 }
 
+/** Carry the exact credential material already available to its signed-in Account owner. */
+export async function projectHostedDeploymentBrokerEntryInTx(tx: Tx, actorAccountId: string,
+    authentication: DeploymentAuthentication, principal: DeploymentTargetLinkProviderContentV1['credentialPrincipal'] | undefined,
+): Promise<HostedDeploymentBrokerEntryV1 | undefined> {
+    if (authentication.authenticationAuthority !== 'present_user' || principal?.kind !== 'account'
+        || principal.accountId !== actorAccountId || principal.target.kind !== 'hosted') return;
+    const pin = principal.target.hostedCredential;
+    const materials = await readOwnedHostedDeploymentEntryMaterialsInTx(tx, actorAccountId,
+        { ...authentication, authenticationAuthority: authentication.authenticationAuthority }, [pin]);
+    const entryMaterial = materials.get(pin.resourceId);
+    if (!entryMaterial || !('resourceId' in entryMaterial) || !entryMaterial.storedContent?.broker) return;
+    const account = await tx.account.findUnique({ where: { id: actorAccountId }, select: accountEncryptionCurrentnessSelect });
+    const accountCurrentness = account && projectAccountEncryptionCurrentnessFromRow(account);
+    if (accountCurrentness) return { entryMaterial, accountCurrentness };
+}
+
 /** Header reads acquire only demanded Artifact heads; clients own all private body opening. */
 export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: string, input: DeploymentEnvironmentGetInputV1,
     authentication: DeploymentAuthentication = {},
     acceptedRead?: AcceptedDeploymentRead,
     registryRead?: VerifiedExternalActionExecutionRequest['registryAppUpdateRead'],
     includeArtifacts?: true,
+    includeHostedBrokerEntry?: true,
 ) {
     const registryEnvironment = registryRead?.environmentId === input.environmentId ? registryRead : undefined;
     const acceptedEnvironment = acceptedEnvironmentRead(acceptedRead, input.environmentId);
@@ -430,9 +481,13 @@ export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
     let runtimeReinstall: Extract<DeploymentEnvironmentGetResultV1, { ok: true }>['runtimeReinstall'];
     if (includeReadinessProjection && environmentMachines) {
         const { currentMachines, controllerMachine } = environmentMachines;
-        if (loaded.row.controllerMachineId) controller = projectDeploymentControllerAvailabilityV1(loaded.row.controllerMachineId, controllerMachine
-            ? { ...serializeMachinePresence(controllerMachine), revokedAt: controllerMachine.revokedAt?.getTime() ?? null }
-            : null);
+        if (loaded.row.controllerMachineId) {
+            const installation = targetLinks.some(isCurrentManagedDataLinkV1)
+                ? currentMachines.get(loaded.row.controllerMachineId) : undefined;
+            controller = { ...projectDeploymentControllerAvailabilityV1(loaded.row.controllerMachineId, controllerMachine
+                ? { ...serializeMachinePresence(controllerMachine), revokedAt: controllerMachine.revokedAt?.getTime() ?? null }
+                : null), ...(installation ? { installationId: installation.installationId } : {}) };
+        }
         const reinstalled = includeRuntimeReinstall ? projectDeploymentRuntimeReinstallMembers(runtimeLink, currentMachines) : [];
         // Deploy admission consumes this scope; operational purposes keep their own exact owners.
         const [secretScopeFacts, reinstallAdmitted] = await Promise.all([
@@ -526,6 +581,7 @@ export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
         ? { ...databasePolicy, principals: [] }
         : databasePolicy;
     let artifacts: ReturnType<typeof projectArtifactHttpRead>[] | undefined;
+    let hostedBrokerEntry: Extract<DeploymentEnvironmentGetResultV1, { ok: true }>['hostedBrokerEntry'];
     if (includeArtifacts) {
         const runtimeTargetHeader = targetLinks.find(link => link.id === loaded.row.runtimeTargetLinkId);
         const runtimeArtifactId = runtimeTargetHeader?.contentArtifactId;
@@ -543,7 +599,16 @@ export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
             const header = admittedArtifactHeaders.get(artifactId);
             if (header) selectedHeaders.set(artifactId, header);
         }
-        artifacts = (await readBodiesForAdmittedArtifactHeadersInTx(tx, selectedHeaders)).map(projectArtifactHttpRead);
+        const bodies = await readBodiesForAdmittedArtifactHeadersInTx(tx, selectedHeaders);
+        artifacts = bodies.map(projectArtifactHttpRead);
+        if (includeHostedBrokerEntry && authentication.authenticationAuthority === 'present_user' && !loaded.linkGrantOnly
+            && !acceptedOrRegistryRead && loaded.row.controllerMachineId === null && runtimeTargetHeader?.role === 'runtime'
+            && hasDeploymentArtifactContentV1(runtimeTargetHeader)) {
+            const artifact = bodies.find(row => row.id === runtimeTargetHeader.contentArtifactId);
+            const opened = artifact && projectPlainDeploymentStoredContent(artifact, runtimeTargetHeader, readDeploymentTargetLinkArtifactV1);
+            if (opened?.ok) hostedBrokerEntry = await projectHostedDeploymentBrokerEntryInTx(tx, actorAccountId, authentication,
+                opened.content?.credentialPrincipal);
+        }
     }
     const result = { ok: true as const,
         environment: projectDeploymentEnvironmentHeader(visibleRow, input.serverId, loaded.admission,
@@ -557,7 +622,7 @@ export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
         ...(!loaded.linkGrantOnly && pending.pendingDeploy ? { pendingDeploy: pending.pendingDeploy } : {}),
         ...(!loaded.linkGrantOnly && 'pendingAdmission' in pending && pending.pendingAdmission ? { pendingAdmission: pending.pendingAdmission } : {})
     } satisfies DeploymentEnvironmentGetResultV1;
-    return artifacts === undefined ? result : { ...result, artifacts };
+    return artifacts === undefined ? result : { ...result, artifacts, ...(hostedBrokerEntry ? { hostedBrokerEntry } : {}) };
 }
 
 export async function readDeploymentReceiptInTx(tx: Tx, actorAccountId: string,
@@ -1163,7 +1228,7 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
             const projected = projectDeploymentListRow(DeploymentTargetLinkHeaderV1Schema, () => projectDeploymentTargetHeader(link));
             if (projected) runtimeTargetLinks.push(projected);
             else coverage = 'partial';
-            if (projected && link.activeDeployment && mayReadReceipt(link.activeDeployment.targetLinkId)) {
+            if (projected && hasDeploymentRuntimeTargetPlacementV1(projected) && link.activeDeployment && mayReadReceipt(link.activeDeployment.targetLinkId)) {
                 const receipt = projectDeploymentListRow(DeploymentReceiptHeaderV1Schema, () => projectDeploymentReceiptHeader(link.activeDeployment!));
                 if (receipt) servingDeployments.push(receipt);
                 else coverage = 'partial';
@@ -1523,12 +1588,17 @@ export async function readDeploymentReceiptsBatchInTx(
     for (const chunk of portableQueryChunks({ values: unrestrictedEnvIds, bindingsPerValue: 1, fixedBindings })) {
         await queryChunk(chunk);
     }
+    const splitLinkEnvironments = new Set<string>();
     if (linkScopedEnvIds.length > 0 && allAllowedLinkIds.size > 0) {
         const linkList = [...allAllowedLinkIds];
         for (const envChunk of portableQueryChunks({ values: linkScopedEnvIds, bindingsPerValue: 1, fixedBindings: fixedBindings + Math.min(linkList.length, 50) })) {
             const scopedLinks = [...new Set(envChunk.flatMap(envId => [...(allowedLinkIdsByEnv.get(envId) ?? [])]))];
             if (!scopedLinks.length) continue;
-            for (const linkChunk of portableQueryChunks({ values: scopedLinks, bindingsPerValue: 1, fixedBindings: fixedBindings + envChunk.length })) {
+            const linkChunks = portableQueryChunks({ values: scopedLinks, bindingsPerValue: 1, fixedBindings: fixedBindings + envChunk.length });
+            if (linkChunks.length > 1) {
+                for (const environmentId of envChunk) splitLinkEnvironments.add(environmentId);
+            }
+            for (const linkChunk of linkChunks) {
                 await queryChunk(envChunk, linkChunk);
             }
         }
@@ -1536,6 +1606,12 @@ export async function readDeploymentReceiptsBatchInTx(
 
     const results = authorizedEnvironments.map(({ environmentId }) => {
         const rows = rowsByEnvironment.get(environmentId) ?? [];
+        if (splitLinkEnvironments.has(environmentId)) {
+            // Each chunk contributes its own top page. Rank the combined candidates before taking the page and cursor.
+            const timestamp = (row: DeploymentReceiptHeaderRow) => row[orderBy]?.getTime() ?? -Infinity;
+            rows.sort((left, right) => timestamp(right) - timestamp(left)
+                || (left.id < right.id ? 1 : left.id > right.id ? -1 : 0));
+        }
         const hasNext = !input.inProgressOnly && rows.length > limit;
         const selected = rows.slice(0, limit);
         const items = selected.flatMap(row => {

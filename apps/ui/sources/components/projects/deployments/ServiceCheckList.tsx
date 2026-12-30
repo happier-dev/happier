@@ -1,8 +1,8 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { DetailsPaneOpenAsPageButton } from '@happier-dev/plugin-ui/components';
-import { HAPPIER_DATA_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_DATA_METRICS, HAPPIER_TYPE_SCALE, isHappierFocusVisible } from '@happier-dev/plugin-ui/presentation';
 import {
   Status,
   useHappierCollection,
@@ -30,11 +30,13 @@ import {
 } from './DeploymentEnvironmentRows';
 import { ServiceCheckBars, type ServiceCheckBarCell } from './ServiceCheckBars';
 import { ServiceCheckDetail, useServiceCheckMeta } from './ServiceCheckDetail';
-import { ServiceCheckResponseTrend } from './ServiceCheckResponseTrend';
+import { ServiceCheckResponseTrend, serviceCheckHasResponseTrend } from './ServiceCheckResponseTrend';
+import { MetricCheckActionsContext, metricCheckByline, metricCheckListFacts, metricCheckRests, metricCheckState, metricCheckSummary, type MetricCheckListRow } from './metricCheckRows';
+import { openMetricCheckRow, useMetricCheckRowActions } from './useMetricCheckRowActions';
 import { SharedServiceCheckDetail, sharedServiceCheckMeta } from './SharedServiceCheckDetail';
 import { serviceCheckRowHref, type ServiceCheckRow } from './sharedServiceChecks';
 import { formatServiceCheckMoment } from './formatServiceCheckMoment';
-import { useServiceCheckOfflineObservers } from './useServiceCheckOfflineObservers';
+import { useServiceCheckIdleObservers, useServiceCheckRoleOffName } from './useServiceCheckOfflineObservers';
 import { sharedCheckWatcherMachineId, useServiceCheckActions } from './useServiceCheckActions';
 import {
   SERVICE_CHECK_ROW_BARS,
@@ -55,6 +57,12 @@ const m = 'projects.deployments.monitoring' as const;
 
 const formatClock = (ms: number) =>
   formatWithCachedDateTimeFormatter(ms, undefined, { hour: 'numeric', minute: '2-digit' });
+/** One row of the Checks list: a check of an address or a job, or (Monitoring) a check of a number. */
+type ListedRow = ServiceCheckRow | MetricCheckListRow;
+const NO_METRICS: readonly MetricCheckListRow[] = Object.freeze([]);
+const listFacts = (row: ListedRow): ServiceCheckListFacts =>
+  row.kind === 'metricCheck' ? metricCheckListFacts(row) : serviceCheckListFacts(row);
+
 export type ServiceCheckSelection = Readonly<{
   selectedKey: string | null;
   onSelect: (row: ServiceCheckRow) => void;
@@ -135,14 +143,24 @@ export function useServiceCheckSelection(active: boolean) {
 
 /** The saved sources that hold more than one of the listed checks. */
 const SharedSourcesContext = React.createContext<ReadonlySet<string>>(new Set());
-const sourceKeyOf = (row: ServiceCheckRow) => `${row.automationId}\n${row.triggerId}`;
+const sourceKeyOf = (row: ListedRow) => `${row.automationId}\n${row.triggerId}`;
 const NO_ROW_ACTIONS: CollectionRowActions = Object.freeze({});
+/** The row whose menu acted last by keyboard, and the section it stood in: when it moves, the keyboard moves along. */
+type ActedRow = Readonly<{ key: string; group: string }>;
+const ActedRowContext = React.createContext<((row: ListedRow) => void) | null>(null);
 
 /** A saved check's row menu: the pause and delete its page has. A colleague's check offers neither. */
-function useCheckRowActions(row: ServiceCheckRow): CollectionRowActions {
+function useCheckRowActions(row: ListedRow): CollectionRowActions {
   const saved = row.kind === 'configuredCheck' ? row : null;
   const { busy, enabled, pauseLabel, setPaused, remove } = useServiceCheckActions(saved, { checkId: saved?.checkId });
   const inSharedSource = React.useContext(SharedSourcesContext).has(sourceKeyOf(row));
+  const metricActions = useMetricCheckRowActions(row.kind === 'metricCheck' ? row : null);
+  const onActed = React.useContext(ActedRowContext);
+  if (row.kind === 'metricCheck') {
+    const { onSecondaryAction } = metricActions;
+    if (!onSecondaryAction) return metricActions;
+    return { ...metricActions, onSecondaryAction: (...pressed: Parameters<typeof onSecondaryAction>) => { onActed?.(row); onSecondaryAction(...pressed); } };
+  }
   if (!saved) return NO_ROW_ACTIONS;
   return {
     busy,
@@ -160,19 +178,21 @@ type RowInput = Readonly<{
   machine: null;
   projectKey: null;
 }>;
-const keyOfCheck = (row: ServiceCheckRow) => row.key;
+const keyOfCheck = (row: ListedRow) => row.key;
 /** The columns a Home card keeps (lab Checks): the last checks and the result. */
 const CARD_FIELD_KEYS: ReadonlySet<string> = new Set(['recent', 'response']);
 /** A card's result column holds the value alone ("1.4 s", "41 days left"); the trend stays on the page. */
 const CARD_VALUE_MIN_WIDTH_PX = 88;
-type CheckFields = NonNullable<CollectionAnatomy<ServiceCheckRow>['fields']>;
+type CheckFields = NonNullable<CollectionAnatomy<ListedRow>['fields']>;
 const cardFields = (inCard: boolean, fields: CheckFields): CheckFields =>
   inCard ? fields.filter((field) => CARD_FIELD_KEYS.has(field.key)) : fields;
 
 type ServiceCheckListProps = Readonly<{
   rows: readonly ServiceCheckRow[];
+  /** Checks of numbers beside them, in their own group (Monitoring). */
+  metrics?: readonly MetricCheckListRow[];
   scope: ServerAccountScope | null;
-  /** Precomputed offline observer set from a parent that already observed presence for these rows. */
+  /** The Machines that check nothing now, from a parent that already read them for these rows. */
   offlineObservers?: ReadonlySet<string>;
   selection: ServiceCheckSelection;
   testID: string;
@@ -197,7 +217,7 @@ export function ServiceCheckList(props: ServiceCheckListProps) {
 }
 
 function ObservedServiceCheckList(props: ServiceCheckListProps) {
-  const offlineObservers = useServiceCheckOfflineObservers(props.rows, props.scope);
+  const offlineObservers = useServiceCheckIdleObservers(props.rows, props.scope);
   return <ServiceCheckListBody {...props} offlineObservers={offlineObservers} />;
 }
 
@@ -206,7 +226,9 @@ function ServiceCheckListBody(
     offlineObservers: ReadonlySet<string>;
   }>,
 ) {
-  const { rows, selection, offlineObservers, causeStatedFor } = props;
+  const { rows, metrics = NO_METRICS, selection, offlineObservers, causeStatedFor } = props;
+  const listed = React.useMemo<readonly ListedRow[]>(() => metrics.length > 0 ? [...rows, ...metrics] : rows, [metrics, rows]);
+  const metricActions = React.useContext(MetricCheckActionsContext);
   const { theme } = useUnistyles();
   const { onSelect, onSelectedRow } = selection;
   const input = React.useMemo<RowInput>(
@@ -217,8 +239,8 @@ function ServiceCheckListBody(
   // and no section is decided, so nothing is renamed or moved when they land.
   const settling = rows.some((row) => row.lastResults.kind === 'loading');
   const facts = React.useMemo(
-    () => new Map(rows.map((row) => [row.key, serviceCheckListFacts(row)])),
-    [rows],
+    () => new Map(listed.map((row) => [row.key, listFacts(row)])),
+    [listed],
   );
   const selected = selection.selectedKey
     ? (rows.find((candidate) => candidate.key === selection.selectedKey) ??
@@ -233,27 +255,35 @@ function ServiceCheckListBody(
       const row =
         key === null
           ? undefined
-          : rows.find((candidate) => candidate.key === String(key));
-      if (row) onSelect(row);
+          : listed.find((candidate) => candidate.key === String(key));
+      if (row?.kind === 'metricCheck') void openMetricCheckRow(metricActions, row.metric);
+      else if (row) onSelect(row);
     },
-    [onSelect, rows],
+    [listed, metricActions, onSelect],
   );
   // What needs the person, decided once results are in: Monitoring stands it in its own section; a list without
   // sections (Services → Checks, lab A1) leads with it.
   const attention = React.useMemo(
-    () => (settling ? null : serviceCheckMonitorSummary(rows, offlineObservers).needsYou),
-    [rows, settling, offlineObservers],
+    () => {
+      if (settling) return null;
+      const { needsYou } = serviceCheckMonitorSummary(rows, offlineObservers);
+      return metrics.length === 0 ? needsYou : new Set([...needsYou, ...metricCheckSummary(metrics).needsYou]);
+    },
+    [metrics, rows, settling, offlineObservers],
   );
   // A colleague's check is not the person's to fix: it keeps its own section, its failing ones first, and never moves
   // the sections above it when its watcher answers.
-  const shared = rows.some((row) => row.kind === 'sharedCheck');
+  const shared = listed.some(isSomebodyElses);
+  const sharedNumbers = metrics.some(isSomebodyElses);
+  const numbers = metrics.some((row) => row.metric.canChange && row.metric.state.kind !== 'stopped');
+  const stopped = metrics.some((row) => row.metric.canChange && row.metric.state.kind === 'stopped');
   const needsYou = props.grouping === 'attention' ? attention : null;
   const items = React.useMemo(
     () =>
       (props.grouping === 'attention' && !shared) || !attention || attention.size === 0
-        ? rows
-        : [...rows.filter((row) => attention.has(row.key)), ...rows.filter((row) => !attention.has(row.key))],
-    [attention, props.grouping, rows, shared],
+        ? listed
+        : [...listed.filter((row) => attention.has(row.key)), ...listed.filter((row) => !attention.has(row.key))],
+    [attention, props.grouping, listed, shared],
   );
   const groups = React.useMemo(
     () =>
@@ -270,54 +300,75 @@ function ServiceCheckListBody(
                 title: t(`${m}.checks`),
                 section: SERVICES_ONE_SHEET,
               },
-              ...(shared ? [{ key: 'shared', title: t(`${m}.sharedChecks`), section: SERVICES_ONE_SHEET }] : []),
+              ...(numbers ? [{ key: 'numbers', title: t(`${m}.metric.group`), section: SERVICES_ONE_SHEET }] : []),
+              ...(shared ? [{ key: 'shared', title: t(sharedNumbers ? `${m}.metric.byOthers` : `${m}.sharedChecks`), section: SERVICES_ONE_SHEET }] : []),
+              ...(stopped ? [{ key: 'stopped', title: t(`${m}.metric.stopped`), section: SERVICES_ONE_SHEET }] : []),
             ],
-            groupOf: (row: ServiceCheckRow) =>
-              row.kind === 'sharedCheck' ? 'shared' : needsYou.has(row.key) ? 'needsYou' : 'checks',
+            groupOf: (row: ListedRow) =>
+              isSomebodyElses(row) ? 'shared' : needsYou.has(row.key) ? 'needsYou'
+                : row.kind !== 'metricCheck' ? 'checks' : row.metric.state.kind === 'stopped' ? 'stopped' : 'numbers',
           }
         : undefined,
-    [needsYou, shared],
+    [needsYou, numbers, shared, sharedNumbers, stopped],
   );
-  const model = useHappierCollection<ServiceCheckRow>({
+  const model = useHappierCollection<ListedRow>({
     items,
     keyOf: keyOfCheck,
     ...(groups ? { groups } : {}),
     openKey: selection.selectedKey,
     onOpenChange: open,
   });
+  // Stopping, pausing or bringing back a check moves its row to another section: it is drawn anew there, and the
+  // keyboard would be left on nothing. Its row takes it along; a pointer keeps the person where they pressed.
+  const acted = React.useRef<ActedRow | null>(null);
+  const groupOf = groups?.groupOf;
+  const onActed = React.useCallback((row: ListedRow) => {
+    acted.current = groupOf && isHappierFocusVisible() ? { key: row.key, group: groupOf(row) } : null;
+  }, [groupOf]);
+  const { requestFocus } = model.actions;
+  React.useEffect(() => {
+    const row = acted.current && items.find((candidate) => candidate.key === acted.current?.key);
+    const group = row && groupOf?.(row);
+    if (!row || !group || group === acted.current?.group) return;
+    acted.current = { key: row.key, group };
+    if (Platform.OS === 'web' && document.activeElement === document.body) requestFocus(row.key);
+  }, [groupOf, items, requestFocus]);
   const scope = props.scope;
   // A Home card (lab Checks) shows each Check's last checks and its result beside its name; uptime and the state
   // column stay on the page, and a state that speaks colours the row's own line.
   const inCard = useIsWidgetFrameBody();
   const anatomy = React.useMemo<
-    CollectionAnatomy<ServiceCheckRow>
+    CollectionAnatomy<ListedRow>
   >(() => {
-    const factsOf = (row: ServiceCheckRow) => facts.get(row.key)!;
-    const staleOf = (row: ServiceCheckRow) => serviceCheckStale(row, offlineObservers);
-    const state = (row: ServiceCheckRow) =>
+    const factsOf = (row: ListedRow) => facts.get(row.key)!;
+    const staleOf = (row: ListedRow) => row.kind !== 'metricCheck' && serviceCheckStale(row, offlineObservers);
+    const state = (row: ListedRow) =>
       settling ? null : <CheckState row={row} facts={factsOf(row)} stale={staleOf(row)} />;
-    const bars = (row: ServiceCheckRow) => (
-      <CheckRowBars facts={factsOf(row)} stale={staleOf(row)} loading={settling} />
+    const bars = (row: ListedRow) => (
+      row.kind === 'metricCheck' && row.readings.length === 0 ? null
+        : <CheckRowBars facts={factsOf(row)} stale={staleOf(row)} loading={settling && row.kind !== 'metricCheck'} />
     );
     return {
       // The Check's own page, which a narrow press and the pane's Open as page open: open-in-tab/split and drag carry it.
-      destination: (row) => ({
-        href: serviceCheckRowHref(row),
-      }),
+      destination: (row) => row.kind === 'metricCheck' ? null : { href: serviceCheckRowHref(row) },
       // One mark for every check, whoever set it up (RowMark's own for a saved check).
-      glyph: (row) => row.kind === 'sharedCheck' ? <Icon name="pulse" size={ICON_SIZE.md} color={theme.colors.text.secondary} />
+      glyph: (row) => row.kind !== 'configuredCheck' ? <Icon name="pulse" size={ICON_SIZE.md} color={theme.colors.text.secondary} />
         : <RowMark row={row} title={row.native.name} input={input} />,
       title: (row) => factsOf(row).title,
       // A host or path: one line, ending in an ellipsis, never broken mid-word (the full title is the row's label).
       // A name (a named Key flow, a saved name) wraps as a name.
       titleIdentifier: (row) => factsOf(row).titleIdentifier,
+      // A number's check is named by the person, often in a whole phrase: it keeps to its line (Agents at Work story 9).
+      titleTruncates: (row) => row.kind === 'metricCheck',
       // Its target arrives with its definition: until then the title's place holds the loading bar, never the saved
       // automation's name it would then flip from.
-      titlePending: (row) => settling || row.definitionFacts.kind === 'loading',
+      titlePending: (row) => (settling && row.kind !== 'metricCheck') || (row.kind !== 'metricCheck' && row.definitionFacts.kind === 'loading'),
       // Line 2 says what the check is, or why it fails when it does; a phone (no columns) also draws its bars there.
       // A row with nothing to say on line 2 passes no line, so a speaking state word stands alone instead of
       // trailing a separator before an empty element (PAGE-ACCEPT-176 R3-D7).
-      byline: (row, layout) => checkBylineEmpty(row, factsOf(row), staleOf(row), layout?.fieldColumns === true, row.key === causeStatedFor) ? null : (
+      byline: (row, layout) => row.kind === 'metricCheck' ? (
+        <MetricCheckByline row={row} facts={factsOf(row)} columns={layout?.fieldColumns === true} />
+      ) : checkBylineEmpty(row, factsOf(row), staleOf(row), layout?.fieldColumns === true, row.key === causeStatedFor) ? null : (
         <CheckByline
           row={row}
           facts={factsOf(row)}
@@ -330,7 +381,8 @@ function ServiceCheckListBody(
         />
       ),
       bylineLead: (row, layout) =>
-        layout?.fieldColumns !== true && checkStateSpeaks(row, factsOf(row), staleOf(row))
+        layout?.fieldColumns !== true && (row.kind === 'metricCheck' ? metricCheckSpeaks(row.metric)
+          : checkStateSpeaks(row, factsOf(row), staleOf(row))) && (inCard || !staleOf(row))
           ? state(row)
           : null,
       fields: cardFields(inCard, [
@@ -350,8 +402,8 @@ function ServiceCheckListBody(
           align: 'end',
           listColumn: true,
           control: true,
-          ...(inCard ? { minWidth: CARD_VALUE_MIN_WIDTH_PX, render: (row: ServiceCheckRow) => <CheckValue facts={factsOf(row)} /> }
-            : { render: (row: ServiceCheckRow) => <CheckResponse facts={factsOf(row)} scope={row.scope} /> }),
+          ...(inCard ? { minWidth: CARD_VALUE_MIN_WIDTH_PX, render: (row: ListedRow) => <CheckValue facts={factsOf(row)} /> }
+            : { render: (row: ListedRow) => <CheckResponse facts={factsOf(row)} scope={row.scope} /> }),
         },
         {
           key: 'uptime',
@@ -360,7 +412,8 @@ function ServiceCheckListBody(
           priority: 2,
           align: 'end',
           listColumn: true,
-          render: (row) => <CheckUptime facts={factsOf(row)} />,
+          // A number whose looks don't reach back a month says nothing here, not a dash.
+          render: (row) => row.kind === 'metricCheck' && factsOf(row).uptimePercent === null ? null : <CheckUptime facts={factsOf(row)} />,
         },
         {
           key: 'state',
@@ -377,33 +430,39 @@ function ServiceCheckListBody(
         headerRight: state,
         // D36 2B: the response area and its latest value with 30-day uptime, then the last checks.
         body: {
-          render: (row) => <CheckCardBody facts={factsOf(row)} scope={row.scope} bars={bars(row)} />,
-          heightAtNormalText: HAPPIER_DATA_METRICS.plotHeightPx + HAPPIER_DATA_METRICS.blockGapPx + 24,
+          render: (row) => <CheckCardBody facts={factsOf(row)} stale={staleOf(row)} scope={row.scope} bars={bars(row)} />,
+          // The cards share one height: they keep a plot's room while any of them can draw one.
+          heightAtNormalText: (listed.some((row) => cardPlots(factsOf(row), staleOf(row))) ? HAPPIER_DATA_METRICS.plotHeightPx
+            : HAPPIER_TYPE_SCALE.meta.lineHeight) + HAPPIER_DATA_METRICS.blockGapPx + 24,
         },
         // The value and uptime sit beside the trend in the body, so the card has no facts line. Without this the
         // card falls back to its byline as the foot and says line 2 twice.
         facts: () => null,
         // What it is, or why it fails (lab B2): the row's line 2 without its phone bars; the body states the result.
-        description: (row) => (
+        description: (row) => row.kind === 'metricCheck' ? <MetricCheckByline row={row} facts={factsOf(row)} columns /> : (
           <CheckByline row={row} facts={factsOf(row)} scope={scope} stale={staleOf(row)} loading={settling} columns resultInColumn />
         ),
       },
       accessibilityLabel: (row) => {
         const facts = factsOf(row);
         const { title, status, valueText, ruleText } = facts;
+        if (row.kind === 'metricCheck') {
+          return [title, valueText, metricCheckState(row.metric)?.label, metricCheckByline(row)].filter(Boolean).join(', ');
+        }
         const result = !serviceCheckEnabled(row) ? [t(`${k}.paused`)]
-          : staleOf(row) ? [checkStaleStateLabel(facts) ?? serviceCheckStatusWord('notChecked')]
+          : staleOf(row) ? [checkStaleStateLabel(facts)]
           : [serviceCheckStatusWord(status), valueText, ruleText];
         return [title, ...result,
           row.kind === 'sharedCheck' ? sharedServiceCheckMeta(row) : null].filter(Boolean).join(', ');
       },
       testID: (row) => {
+        if (row.kind === 'metricCheck') return `monitoring.metric.row.${row.automationId}.${row.triggerId}`;
         const checkId = row.kind === 'configuredCheck' ? row.checkId : undefined;
         return `services.checks.row.${row.automationId}.${row.triggerId}${checkId === undefined ? '' : `.${checkId}`}`;
       },
       columnTitles: { title: t(`${k}.columnCheck`) },
     };
-  }, [causeStatedFor, facts, inCard, input, scope, offlineObservers, settling, theme]);
+  }, [causeStatedFor, facts, inCard, input, listed, scope, offlineObservers, settling, theme]);
   const sharedSources = React.useMemo(() => {
     const seen = new Set<string>();
     const several = new Set<string>();
@@ -412,18 +471,24 @@ function ServiceCheckListBody(
   }, [rows]);
   return (
     <SharedSourcesContext.Provider value={sharedSources}>
-    <ServicesPageList<ServiceCheckRow>
+    <ActedRowContext.Provider value={onActed}>
+    <ServicesPageList<ListedRow>
       testID={props.testID}
       model={model}
       anatomy={anatomy}
       accessibilityLabel={props.accessibilityLabel}
       presentation={props.presentation ?? 'list'}
       // A Home card only shows its checks; the list and the check's page act on them.
-      {...(inCard ? {} : { useRowActions: useCheckRowActions })}
+      {...(inCard ? {} : { useRowActions: useCheckRowActions, rowActionsAtRest: props.grouping === 'attention' })}
     />
+    </ActedRowContext.Provider>
     </SharedSourcesContext.Provider>
   );
 }
+
+/** A check somebody else set up: read here, changed by them. */
+const isSomebodyElses = (row: ListedRow): boolean =>
+  row.kind === 'sharedCheck' || (row.kind === 'metricCheck' && !row.metric.canChange);
 
 /** Whether the State says something: paused, failing, degraded, waiting or stale. Healthy says nothing. */
 function checkStateSpeaks(
@@ -488,7 +553,7 @@ function useCheckResult(facts: ServiceCheckListFacts) {
   // Only a failing rule that measures the response tones it; a status failure (a 502) leaves a normal latency ink (D8).
   const tone = !valueIsTheFailure(facts) ? null : facts.lastTone === 'danger' ? theme.colors.state.danger.textForeground
     : facts.lastTone === 'warning' ? theme.colors.state.warning.textForeground : null;
-  const history = facts.collectorTrend ? t(`${m}.collectorHistory24h`) : t(`${m}.columnResponse24h`);
+  const history = facts.historyLabel ?? (facts.collectorTrend ? t(`${m}.collectorHistory24h`) : t(`${m}.columnResponse24h`));
   const displayValue = value && facts.valueLabel ? `${facts.valueLabel} ${value}` : value;
   return { value: displayValue, tone, history, readout: [value, facts.ruleText, history].filter(Boolean).join(' · ') };
 }
@@ -550,30 +615,41 @@ function CheckUptime(props: Readonly<{ facts: ServiceCheckListFacts }>) {
 }
 
 /** A card's response area beside its latest value and 30-day uptime (D36 2B); a kind without response times keeps the facts. */
-function CheckCardBody(props: Readonly<{ facts: ServiceCheckListFacts; scope: ServiceCheckRow['scope']; bars: React.ReactNode }>) {
+function CheckCardBody(props: Readonly<{ facts: ServiceCheckListFacts; stale: boolean; scope: ServiceCheckRow['scope']; bars: React.ReactNode }>) {
   return (
     <View style={{ gap: HAPPIER_DATA_METRICS.blockGapPx }}>
-      <CheckCardFacts facts={props.facts} scope={props.scope} />
+      <CheckCardFacts facts={props.facts} stale={props.stale} scope={props.scope} />
       {props.bars}
     </View>
   );
 }
 
-function CheckCardFacts(props: Readonly<{ facts: ServiceCheckListFacts; scope: ServiceCheckRow['scope'] }>) {
+/** A check nobody runs any more draws a trend only when it has one. */
+function cardPlots(facts: ServiceCheckListFacts, stale: boolean): boolean {
+  return !stale || serviceCheckHasResponseTrend(facts);
+}
+
+/** A check that stopped being checked says its last figure as the last one, quietly, and keeps no room for a trend it hasn't. */
+function CheckCardFacts(props: Readonly<{ facts: ServiceCheckListFacts; stale: boolean; scope: ServiceCheckRow['scope'] }>) {
   const { theme } = useUnistyles();
   const uptime = serviceCheckUptimeText(props.facts.uptimePercent);
   const result = useCheckResult(props.facts);
   if (!uptime && !result.value) return null;
+  // Only a response time answers "how fast"; a certificate's days or a flow's error rate is a result.
+  const value = result.value && props.stale
+    ? t(props.facts.valueLabel === null ? `${m}.lastResponse` : `${m}.lastResult`, { value: result.value }) : result.value;
+  const plot = cardPlots(props.facts, props.stale);
   return (
-    <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: theme.space.s12, minHeight: HAPPIER_DATA_METRICS.plotHeightPx }}>
-      <View style={{ flex: 1, minWidth: 0 }}>
+    <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: theme.space.s12, ...(plot ? { minHeight: HAPPIER_DATA_METRICS.plotHeightPx } : null) }}>
+      {plot ? <View style={{ flex: 1, minWidth: 0 }}>
         <ServiceCheckResponseTrend facts={props.facts} scope={props.scope} form="area" label={result.history} />
-      </View>
+      </View> : null}
       {/* The saved result leads the card's figures; the description above says the window and limit it was judged on. */}
-      <View style={{ alignItems: 'flex-end' }} accessible accessibilityLabel={[result.readout, uptime ? t(`${m}.uptimeOverDays`, { percent: uptime }) : null].filter(Boolean).join(' · ')}>
-        {result.value ? (
-          <Text style={{ ...Typography.variant('label', 'semiBold'), color: result.tone ?? theme.colors.text.primary, fontVariant: ['tabular-nums'] }} numberOfLines={1}>
-            {result.value}
+      <View style={{ alignItems: plot ? 'flex-end' : 'flex-start' }} accessible accessibilityLabel={[props.stale ? value : result.readout, uptime ? t(`${m}.uptimeOverDays`, { percent: uptime }) : null].filter(Boolean).join(' · ')}>
+        {value ? (
+          <Text style={{ ...(props.stale ? { ...Typography.variant('meta'), color: theme.colors.text.secondary }
+            : { ...Typography.variant('label', 'semiBold'), color: result.tone ?? theme.colors.text.primary }), fontVariant: ['tabular-nums'] }} numberOfLines={1}>
+            {value}
           </Text>
         ) : null}
         {uptime ? (
@@ -588,7 +664,7 @@ function CheckCardFacts(props: Readonly<{ facts: ServiceCheckListFacts; scope: S
 
 const CheckState = React.memo(function CheckState(
   props: Readonly<{
-    row: ServiceCheckRow;
+    row: ListedRow;
     facts: ServiceCheckListFacts;
     stale: boolean;
     /** In the State column, which has the row's two lines to hold it. */
@@ -609,12 +685,14 @@ const CheckState = React.memo(function CheckState(
       {label}
     </Text>
   );
+  if (props.row.kind === 'metricCheck') {
+    const said = metricCheckState(props.row.metric);
+    return !said ? null : said.tone === null ? quiet(said.label)
+      : <Status tone={said.tone} label={said.label} presentation="inline" />;
+  }
   if (!serviceCheckEnabled(props.row))
-    return (
-      <Status tone="muted" label={t(`${k}.paused`)} presentation="inline" />
-    );
-  const staleState = stale ? checkStaleStateLabel(props.facts) : null;
-  if (staleState !== null) return quiet(staleState);
+    return quiet(t(`${k}.paused`));
+  if (stale) return quiet(checkStaleStateLabel(props.facts));
   const tone = serviceCheckStatusTone(props.facts.status);
   if (tone)
     return (
@@ -641,6 +719,48 @@ function checkBylineEmpty(row: ServiceCheckRow, facts: ServiceCheckListFacts, st
   const slow = !causeStated && serviceCheckEnabled(row) && facts.status === 'degraded' && facts.latencyMs !== null && facts.usualMs !== null;
   return !slow && !facts.kind && !facts.every;
 }
+
+/** A state with a tone stands before the line on a phone; a quiet one (not looked yet, not shown here) runs in it. */
+const metricCheckSpeaks = (metric: MetricCheckListRow['metric']): boolean => Boolean(metricCheckState(metric)?.tone);
+
+/**
+ * Line 2 of a check of a number: its limit and how often it looks, else since when it is past it, until when it is
+ * paused or why it can't be read. A phone has no columns: a fine one draws its last looks and figures there, as an
+ * address does.
+ */
+const MetricCheckByline = React.memo(function MetricCheckByline(
+  props: Readonly<{ row: MetricCheckListRow; facts: ServiceCheckListFacts; columns: boolean }>,
+) {
+  const { theme } = useUnistyles();
+  const { row, facts, columns } = props;
+  const meta = { ...Typography.variant('meta'), color: theme.colors.text.secondary, flexShrink: 1 } as const;
+  const words = metricCheckByline(row);
+  const speaks = metricCheckSpeaks(row.metric);
+  const quietState = speaks ? null : metricCheckState(row.metric)?.label;
+  // Why one of the person's own needs them stands in its tone, as a failing address says it.
+  const tone = !row.metric.canChange ? null : facts.lastTone === 'danger' ? theme.colors.state.danger.textForeground
+    : facts.lastTone === 'warning' ? theme.colors.state.warning.textForeground : null;
+  // Beside its state word a phone's line is narrow: it wraps rather than hide why.
+  const line = (text: string) => text ? <Text style={tone ? { ...meta, color: tone } : meta}
+    numberOfLines={speaks && !columns ? undefined : 2}>{text}</Text> : null;
+  if (columns || speaks) return line(words);
+  // A fine one shows what an address's row shows there: its looks and its figures.
+  const figures = [serviceCheckUptimeText(facts.uptimePercent), facts.valueText].filter(Boolean).join(' · ');
+  // Nobody looks at a paused or stopped one: it says so and what it would look for, not its old looks.
+  if (metricCheckRests(row.metric)) return line([quietState, words].filter(Boolean).join(' · '));
+  const fineAlone = row.metric.state.kind === 'fine' && row.metric.canChange && row.readings.length > 0;
+  return (
+    <View style={{ gap: theme.space.s4, minWidth: 0, flexShrink: 1 }}>
+      {row.readings.length > 0 ? (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minWidth: 0 }}>
+          <CheckRowBars facts={facts} stale={false} loading={false} />
+          <Text style={{ ...meta, fontVariant: ['tabular-nums'] }} numberOfLines={1}>{figures}</Text>
+        </View>
+      ) : null}
+      {fineAlone ? null : line([quietState, row.readings.length > 0 ? null : facts.valueText, words].filter(Boolean).join(' · '))}
+    </View>
+  );
+});
 
 /**
  * Line 2: why it fails while it does (cause and since when, or how much slower than usual), which Machine stopped
@@ -669,6 +789,7 @@ const CheckByline = React.memo(function CheckByline(
     props.scope?.serverId ?? null,
     facts.observerMachineId,
   );
+  const checksOffOn = useServiceCheckRoleOffName(props.scope?.serverId ?? null, stale ? facts.observerMachineId : null);
   const every = facts.every
     ? observer
       ? t(`${k}.checkEvery`, { period: facts.every, machine: observer })
@@ -687,7 +808,8 @@ const CheckByline = React.memo(function CheckByline(
     facts.latencyMs !== null &&
     facts.usualMs !== null;
   const line =
-    stale && observer
+    checksOffOn ? t(`${m}.roleOffByline`, { machine: checksOffOn })
+      : stale && observer
       ? t(`${m}.staleByline`, { machine: observer })
       : failing
         ? [
@@ -774,9 +896,16 @@ const CheckByline = React.memo(function CheckByline(
   const causeTone = failing && !shared && !(props.resultInColumn && valueIsTheFailure(facts))
     ? facts.lastTone === 'danger' ? theme.colors.state.danger.textForeground
       : facts.lastTone === 'warning' ? theme.colors.state.warning.textForeground : null : null;
-  return said ? (
+  const words = said ? (
     <Text style={causeTone ? { ...meta, color: causeTone } : meta} numberOfLines={inCard ? 1 : failing ? undefined : (stale && observer) || (shared && !props.columns) ? 2 : 1}>
       {said}
     </Text>
   ) : null;
+  // A check that stopped being checked says two whole sentences; on a phone the second starts its own line.
+  return stale && !props.columns && !inCard ? (
+    <View style={{ minWidth: 0, flexShrink: 1 }}>
+      <CheckState row={row} facts={facts} stale />
+      {words}
+    </View>
+  ) : words;
 });

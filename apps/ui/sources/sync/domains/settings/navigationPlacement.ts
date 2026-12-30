@@ -78,7 +78,7 @@ export const StoredNavigationSurfacePlacementsV1Schema = (<T extends z.ZodMiniOb
     sessionHeader: z.optional(storedNavigationPlacementPreferencesSchema),
 }));
 export const EMPTY_NAVIGATION_PLACEMENT_PREFERENCES: NavigationPlacementPreferences = Object.freeze({ orderedIds: Object.freeze([]), placements: Object.freeze({}) });
-export const SESSION_COCKPIT_DEFAULT_BAR_SURFACE_IDS = Object.freeze(['browse', 'git', 'companion', 'terminal'] as const);
+export const SESSION_COCKPIT_DEFAULT_BAR_SURFACE_IDS = Object.freeze(['chat', 'companion', 'browse', 'git'] as const);
 
 /** Existing addresses retain their storage; only missing addresses use detailPages. */
 export function resolveNavigationPlacementAddress(address: NavigationPlacementAddress): NavigationPlacementAddress {

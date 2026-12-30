@@ -15,8 +15,12 @@ import {
 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import type { ReviewNewRoundRefusalV1, ReviewNewRoundScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 
+import { buildImplementReviewFindingsWorkflowV1, groupReviewImplementationFindingsV1 } from '@happier-dev/protocol/workflows/builtins/implementReviewFindings';
+import { isWindowsAbsoluteWorkspacePathV1 } from '@happier-dev/protocol/workspaces/readWorkspacePathSpellingV1';
+import { toWorkflowRunDefinition } from '@/sync/domains/workflows/workflowAuthoring';
+
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
-import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
+import { latestReviewFindingStateTransitionV1, type ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import type { ReviewHumanActionStateV1, ReviewVerdictKindV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { readReviewReviewerSlotV1 } from '@happier-dev/protocol/reviews/reviewStart';
 
@@ -42,7 +46,7 @@ import { getReviewDetailSnapshot, reviewDetailKey } from '@/sync/store/domains/r
 import { closeReviewRound } from '@/sync/ops/reviews/closeReviewRound';
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import type { OpenedArtifactViewContent } from '@/sync/engine/artifacts/syncArtifacts';
-import { HomeReachabilityGate } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
+import { HomeReachabilityGate, useFailureExplainedByUnreachableHome } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { ReviewReadFailure } from '../ReviewReadFailure';
 import { readSignInTeamId } from '@/components/teams/entry/teamAuthenticationFailure';
 import { useReviewHumanActions } from '../useReviewHumanActions';
@@ -64,8 +68,9 @@ import { formatElapsedDuration } from '@/components/machines/durationWords';
 import { resolveExecutionRunAgentMarkId } from '@/components/sessions/runs/resolveExecutionRunBackendLabel';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
-import { projectReviewRoundReviewers, reviewCommentEngineName, reviewRoundReviewerIdentity, reviewRoundReviewerOutcomeLabel, reviewRoundReviewerStateLabel, reviewRoundReviewerWaitingLabel,
-  reviewRosterOf, projectRoundReviewerSteps, reviewRoundReviewerRowCount, reviewRoundUnfinishedReviewers, type ReviewRoundReviewer, type ReviewRoundReviewerRead, type ReviewRoundReviewerStep } from '../reviewRoundReviewers';
+import { projectReviewRoundReviewers, REVIEW_CREW_WORDS, reviewCommentEngineName, reviewCrewWorkLabel, reviewRoundCrew, reviewRoundScorerCount, reviewRoundReviewerIdentity, reviewRoundReviewerOutcomeLabel, reviewRoundReviewerStateLabel, reviewRoundReviewerWaitingLabel,
+  reviewRosterOf, projectRoundReviewerSteps, reviewRoundReviewerRowCount, reviewRoundFailureReason, reviewRoundUnfinishedReviewers, reviewerProgressFacts, reviewerSignInRoute, type ReviewRoundReviewer, type ReviewRoundReviewerRead, type ReviewRoundReviewerStep } from '../reviewRoundReviewers';
+import { useReviewRoundSignInRoutes } from '../useReviewRoundSignInRoutes';
 import type { ReviewRetriedReviewer } from './useReviewNewRound';
 import { joinList } from '@/utils/text/joinList';
 import { resolveExecutionRunSelectionLabel, resolveRunNativeModelLabel } from '@/components/sessions/runs/resolveExecutionRunSelectionLabel';
@@ -74,20 +79,34 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
 import { filterReviewChangesComments, reviewChangesCommentEngineIds } from './reviewChangesComments';
+import { ReviewEarlierOpenFindings } from './ReviewEarlierOpenFindings';
+import { ReviewOneByOne, type ReviewWalkMessage } from '@/components/reviews/oneByOne/ReviewOneByOne';
+import { clearRetainedWalkMessage } from '@/components/reviews/oneByOne/useWalkMessage';
+import { ReviewFindingAskField } from '@/components/sessions/reviews/findings/ReviewFindingThread';
+import { ReviewWholeFileLink } from '@/components/reviews/oneByOne/ReviewWholeFileLink';
+import { reviewWalkRowIds } from '@/components/reviews/oneByOne/reviewWalk';
 import { ReviewFindingsList, ReviewFindingsLoading, type ReviewFindingsRowSelection } from './ReviewFindingsList';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
-import { createSessionAgentSignInRoute } from '@/components/sessions/presentation/sessionAgentAuthRequiredPresentation';
+import { ReviewCommentReadControls } from '../ReviewCommentReadControls';
+import { ReviewerSignInLink } from '../ReviewerSignInLink';
 import { useCoreDisclosureToggleBinding } from '@/components/ui/lists/DisclosureCaret';
 import { Typography } from '@/constants/Typography';
-import { presentSessionAddressSelection } from '@/components/sessions/transcript/messageSelection/presentSessionAddressSelection';
 import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
 import { useArtifactOperations } from '@/components/artifacts/useArtifactOperations';
 import { useArtifactAudience } from '@/components/artifacts/useArtifactAudience';
 import { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { reviewFindingDecidedNote, reviewFindingFacts, reviewFindingSuggestions, reviewHistoryFacts } from './reviewFindingFacts';
+import { FindingSuggestionReasons } from './FindingSuggestionReasons';
+import { presentReviewImplementationDestination } from './ReviewImplementationOptions';
+import { readLastReviewCheckFix, rememberAcceptedReviewCheckFix } from '@/sync/domains/state/authoringMemoryPersistence';
+import { useWorkflowComposerStart } from '@/components/workflows/run/useWorkflowComposerStart';
+import { useWorkflowRunComposerModal } from '@/components/workflows/run/useWorkflowRunComposerModal';
+import { presentWorkflowRunPlacementSelection } from '@/components/workflows/run/presentWorkflowRunPlacementSelection';
+import { reviewFindingCheckerVerdict, reviewFindingDecidedNote, reviewFindingFacts, reviewFindingSuggestions, reviewHistoryFacts, type ReviewFindingCheckerVerdict } from './reviewFindingFacts';
 import { projectReviewActivity, projectReviewFindingActivity, type ReviewActivityEvent } from './reviewActivity';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
+import { useSessionRunControlAccess } from '@/components/sessions/shell/sessionViewStableSession';
+import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { useReviewNewRound } from './useReviewNewRound';
 import { projectReviewGlance } from './reviewGlance';
 import { reviewSubjectFact, reviewSubjectIcon } from '../list/reviewSubjectLabel';
@@ -101,6 +120,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemGroupRowPositionBoundary } from '@/components/ui/lists/ItemGroupRowPosition';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
+import { createPagePinnedBarSlot, PagePinnedBarHost, PagePinnedBarSlotContext } from '@/components/ui/layout/PagePinnedBarSlot';
 import { PageHeader, type PageHeaderPrimaryAction } from '@/components/ui/layout/PageHeader';
 import type { PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -108,7 +128,14 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { useWorkflowRun } from '@/sync/store/hooks';
+import { useSessionSelector, useWorkflowRun } from '@/sync/store/hooks';
+import { readSessionAgentLabel } from '@/components/sessions/companion/summary/useSessionSummaryModel';
+import { useReviewImproveRun } from './useReviewImproveRun';
+import { ReviewLimitReached, ReviewRoundThreads, type ReviewWayOn } from './ReviewLimitReached';
+import { isOpenReviewFinding } from '../finding/reviewFindingRoots';
+import { projectReviewRoundThreads } from './reviewRoundThreads';
+import { projectReviewImproveGlance, projectReviewImproveState, reviewImproveLeftWork } from './reviewImprove';
+import { readRunningReviewerRuns, type RunningReviewerRun } from '../runningReviewerProgress';
 import { refreshWorkflowRunsByIds } from '@/sync/engine/workflows/refreshWorkflowRun';
 import { useWorkflowInlineRunControls, useWorkflowInlineRunInvocations } from '@/components/workflows/run/useWorkflowInlineRunControls';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
@@ -120,6 +147,11 @@ import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { NavigationChromeTitle } from '@/components/ui/layout/navigationTitleChrome';
 import { formatMoment } from '@/utils/datetime/formatMoment';
+import { fireAndForget } from '@/utils/system/fireAndForget';
+import { ReviewTryItFindingLink } from '../tryIt/ReviewTryItFindingLink';
+import { readTryItStepRouteParam } from '../tryIt/tryItStepRoute';
+import { ReviewTryItShortcuts } from '../tryIt/ReviewTryItShortcuts';
+import { readFindingTryItSteps, useReviewTryIt } from '../tryIt/useReviewTryIt';
 import { ReviewPagePluginContent } from '../plugins/ReviewPluginContent';
 import type { PluginReviewPageSelection } from '@/components/plugins/pages/pluginPageRoute';
 
@@ -141,7 +173,9 @@ export function isReviewArtifact(
   return (artifact.rawHeader ?? artifact.header)?.kind === REVIEW_ARTIFACT_KIND_V1;
 }
 
+const ReviewFindingCodeCorner = React.lazy(() => import('../finding/ReviewFindingBody').then(module => ({ default: module.ReviewFindingCodeCorner })));
 const ReviewChangesHost = React.lazy(() => import('../ReviewChangesHost').then(module => ({ default: module.ReviewChangesHost })));
+const ReviewTryItReport = React.lazy(() => import('../tryIt/ReviewTryItReport').then(module => ({ default: module.ReviewTryItReport })));
 const ReviewSubmitPanel = React.lazy(() => import('./ReviewSubmitPanel').then(module => ({ default: module.ReviewSubmitPanel })));
 const ReviewPeopleEditor = React.lazy(() => import('./ReviewPeopleEditor').then(module => ({ default: module.ReviewPeopleEditor })));
 const ReviewActivityFeed = React.lazy(() => import('./ReviewActivityFeed').then(module => ({ default: module.ReviewActivityFeed })));
@@ -208,7 +242,7 @@ export function projectRound(
   if (steps.size > 1) return { ordinal: round.ordinal, state: round.state,
     groups: [...steps.entries()].sort(([a], [b]) => a - b).map(([step, members]) => ({
       id: `step:${step + 1}`,
-      title: t('reviewWalkthrough.detail.stepReviewers', { step: step + 1, count: members.length }),
+      title: t(REVIEW_CREW_WORDS.step[reviewRoundCrew(round, members.map(reviewer => reviewer.reviewerId))], { step: step + 1, count: members.length }),
       status: members.some(reviewer => reviewer.outcome === 'running' || (reviewer.outcome === null && round.state === 'running')) ? 'running'
         : endedAs(members),
       participants: members.map(reviewer => participantOf(reviewer, true)),
@@ -219,7 +253,7 @@ export function projectRound(
     groups: [
       {
         id: 'reviewers',
-        title: t('reviewWalkthrough.detail.reviewersCount', {
+        title: t(REVIEW_CREW_WORDS.count[reviewRoundCrew(round)], {
           count: round.reviewerIds.length,
         }),
         status:
@@ -242,18 +276,26 @@ function reviewersDoneOf(reviewers: readonly ReviewRoundReviewer[] | undefined) 
     total: reviewers.length } : undefined;
 }
 
-/** A failed round's one cause, when its reviewers ended for one recorded reason ("Usage limit reached"); else none. */
-export function reviewRoundFailureReason(reviewers: readonly ReviewRoundReviewer[] | undefined): string | null {
-  const reasons = new Set((reviewers ?? []).flatMap(reviewer => reviewer.outcome === 'failed' && reviewer.reason ? [reviewer.reason] : []));
-  return reasons.size === 1 ? [...reasons][0]! : null;
-}
-
-/** What a fixed finding says on its row and its page: the commit that fixed it once recorded (lab `detail-fixed`). */
-function reviewFindingFixedWords(fixCommit: string | null): string {
-  return fixCommit ? t('reviewWalkthrough.detail.fixedIn', { sha: formatCodeCommitShortOid(fixCommit) }) : t('reviewWalkthrough.detail.fixed');
+/** The row and page show the person's own decision alongside the opened round's findings. */
+function reviewFindingFixedWords(row: DetailFindingRow, comment: ReviewCommentV1 | undefined): string | undefined {
+  if (hasCheckedFindingFix(row)) return t('reviewWalkthrough.detail.fixedChecked');
+  if (!row.fixed) return undefined;
+  // The originating round may name the implementation commit as history.
+  if (row.isFindingOriginRound && row.fixCommit) {
+    return t('reviewWalkthrough.detail.fixedIn', { sha: formatCodeCommitShortOid(row.fixCommit) });
+  }
+  const resolution = comment && latestReviewFindingStateTransitionV1(comment);
+  return resolution?.toState === 'resolved' && resolution.transitionedBy.kind === 'user'
+    ? t('reviewWalkthrough.detail.fixed')
+    : undefined;
 }
 
 type DetailFindingRow = ReturnType<typeof useReviewFindingsModel>['rows'][number];
+
+function hasCheckedFindingFix(row: DetailFindingRow): boolean {
+  return row.fixed && row.fixCheck?.kind === 'checked';
+}
+
 /** What was marked fixed stays so when a round finds it again; the row then offers to open it. */
 function isFixedButFoundAgain(row: Pick<DetailFindingRow, 'fixed' | 'appearance'>): boolean {
   return row.fixed && row.appearance === 'still_there';
@@ -331,15 +373,17 @@ const ReviewDetailFindingRow = React.memo(function ReviewDetailFindingRow(props:
   divided: boolean;
   roundOrdinal: number;
   scopeAttribution: Parameters<typeof reviewFindingFacts>[0]['scopeAttribution'];
+  besidePreExisting: boolean;
   historyFacts: readonly string[];
   expansion: ReturnType<typeof createFindingExpansion>;
   comment: ReviewCommentV1 | undefined;
   viewerAccountId: string | null;
   names: ReadonlyMap<string, string> | null;
-  dispositionNotes: NonNullable<Parameters<typeof reviewFindingSuggestions>[0]>['dispositionNotes'];
-  dispositions: NonNullable<Parameters<typeof reviewFindingSuggestions>[0]>['dispositions'] | undefined;
+  checkerVerdict: ReviewFindingCheckerVerdict | undefined;
+  titleForComment: (commentId: string) => string | undefined;
+  onOpenFinding: (commentId: string) => void;
   suggestionReviewers: Parameters<typeof reviewFindingSuggestions>[1];
-  pendingQuestion: string | null;
+  pendingQuestion: FindingRowProps['pendingQuestion'];
   selection: ReviewFindingsRowSelection | undefined;
   onDecide: FindingRowProps['onDecide'];
   onReopen: FindingRowProps['onReopen'];
@@ -358,18 +402,21 @@ const ReviewDetailFindingRow = React.memo(function ReviewDetailFindingRow(props:
     ? { reviewId: props.reviewId, commentId: row.rowId, serverId: props.serverId } : undefined,
   [props.reviewId, props.serverId, row.rowId]);
   const facts = React.useMemo(() => [...reviewFindingFacts({ appearance: row.appearance, reworded: row.reworded, reopened: row.reopened && !row.fixed,
-    roundOrdinal: props.roundOrdinal, scopeAttribution: props.scopeAttribution }), ...props.historyFacts],
-  [row.appearance, row.reworded, row.reopened, row.fixed, props.roundOrdinal, props.scopeAttribution, props.historyFacts]);
+    roundOrdinal: props.roundOrdinal, scopeAttribution: props.scopeAttribution, besidePreExisting: props.besidePreExisting, checkerVerdict: props.checkerVerdict, fixCheck: row.fixCheck }), ...props.historyFacts],
+  [row.fixCheck, row.appearance, row.reworded, row.reopened, row.fixed, props.roundOrdinal, props.scopeAttribution, props.besidePreExisting, props.checkerVerdict, props.historyFacts]);
+  const suggestions = expanded ? reviewFindingSuggestions(props.comment, props.suggestionReviewers) : [];
   return <ReviewFindingRow rowId={row.rowId} finding={row.finding} currentBodyMarkdown={row.currentBodyMarkdown}
     reviewContext={context} seenBefore={seenBefore} attribution={row.attribution} reviewers={row.reviewers}
     original={row.original} density="page" divided={props.divided} decision={row.decision}
     decisionEditable={row.decisionEditable} decisionDisabled={!row.decidable} decisionNote={null}
-    decisionHistory={expanded && props.comment ? <ReviewFindingDecisionHistory key={props.comment.id} comment={props.comment}
-      viewerAccountId={props.viewerAccountId} serverId={props.serverId} names={props.names} /> : null}
-    suggestions={expanded && props.dispositions && props.dispositionNotes ? reviewFindingSuggestions({
-      dispositions: props.dispositions, dispositionNotes: props.dispositionNotes,
-    }, props.suggestionReviewers) : undefined}
-    resolution={row.fixed ? reviewFindingFixedWords(row.fixCommit) : null} onDecide={props.onDecide}
+    decisionHistory={expanded && props.comment ? <>
+      <FindingSuggestionReasons findingId={row.rowId} suggestions={suggestions} showGuidance={row.decision === 'undecided' && row.decisionEditable !== false && row.decidable}
+        titleForComment={props.titleForComment} onOpenFinding={props.onOpenFinding} />
+      <ReviewTryItFindingLink comment={props.comment} serverId={props.serverId} />
+      <ReviewFindingDecisionHistory key={props.comment.id} comment={props.comment}
+        viewerAccountId={props.viewerAccountId} serverId={props.serverId} names={props.names} />
+    </> : null}
+    resolution={reviewFindingFixedWords(row, props.comment) ?? null} onDecide={props.onDecide}
     onReopen={isFixedButFoundAgain(row) ? props.onReopen : undefined}
     followUp={row.followUp ?? conversation?.followUp ?? null} threadEntries={row.threadEntries} pendingQuestion={props.pendingQuestion}
     expanded={expanded} onToggleExpanded={props.onToggleExpanded} askContext={row.askContext ?? conversation?.askContext ?? null}
@@ -481,6 +528,10 @@ type ReviewDetailHostProps = Readonly<({ artifact: DecryptedArtifact; reviewId?:
   onRetry?: () => void;
   pluginPageSelection?: PluginReviewPageSelection | null;
   focusThreadId?: string;
+  /** The step a tester tried to open the QA tab at, as the address carries it. */
+  step?: string;
+  /** The address asks for the undecided findings one at a time instead of the page. */
+  oneByOne?: boolean;
   onDeleted?: () => void;
   /**
    * `embedded`: the Review is a section of another page (a pull request, FINALISE B3). It draws the round's quality
@@ -524,7 +575,7 @@ export function ReviewDetailHost(props: ReviewDetailHostProps): React.ReactEleme
       return null;
     }
   }, [needsRecord, revalidatingRecord, detail.data?.record, artifact?.body, artifact?.header, artifact?.id, artifact?.rawHeader]);
-  const [tab, setTab] = React.useState<ReviewDetailTabId>('findings');
+  const [tab, setTab] = React.useState<ReviewDetailTabId>(props.step ? 'qa' : 'findings');
   const presented = useLayoutPresentationActive();
   const commentServerId = detail.scope?.serverId;
   const commentAccountId = detail.scope?.accountId;
@@ -537,7 +588,7 @@ export function ReviewDetailHost(props: ReviewDetailHostProps): React.ReactEleme
     reviewId: record?.reviewId ?? (openingRecord ? reviewId : null),
     openedContent: props.openedContent ?? pendingContent,
     enabled: presented && tab !== 'runs',
-    loadAll: tab === 'findings' && props.presentation !== 'embedded' && !props.focusThreadId,
+    loadAll: (tab === 'findings' || tab === 'qa') && props.presentation !== 'embedded' && !props.focusThreadId,
     addressedCommentId: props.focusThreadId,
   });
   // A link can name a Home this device doesn't know, is signed out of or can't read: that Home settles, never loads.
@@ -575,8 +626,13 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   bodyState: 'ready' | 'loading' | 'missing' | 'failed';
   onRetry: () => void;
 }>): React.ReactElement {
-  const { artifact, record, detail, tab, setTab, presented, comments } = props;
+  const { artifact, record, detail, tab, setTab: showTab, presented, comments, step } = props;
   const router = useRouter();
+  const setTab = React.useCallback((next: ReviewDetailTabId) => {
+    showTab(next);
+    // The address names a step only while it is shown, so a reload stays here and the same step can be opened again.
+    if (next !== 'qa' && step) router.setParams({ step: undefined });
+  }, [router, showTab, step]);
   const scope = detail.scope;
   const noticeServerIds = React.useMemo(() => {
     const id = artifact.sourceServerId ?? scope?.serverId;
@@ -588,12 +644,16 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     {readFailure ? <ReviewReadFailure testID="review-detail:metadata-failure" size="line"
       failure={readFailure} onRetry={detail.refresh} /> : null}
   </HomeReachabilityGate>;
+  const homeUnreachable = useFailureExplainedByUnreachableHome(noticeServerIds);
   const review = detail.data?.review ?? null;
   const human = detail.data?.human ?? null;
   const personPending = Boolean(scope) && !detail.data && (detail.status === 'idle' || detail.status === 'loading');
   const lastOrdinal = record?.rounds.at(-1)?.ordinal ?? 1;
   const [selected, setSelected] = React.useState<number | null>(null);
   const selectedRound = selected ?? props.roundOrdinal ?? lastOrdinal;
+  const openOneByOne = React.useCallback(() => {
+    router.push(reviewViewRoute(artifact.id, { serverId: scope?.serverId, roundOrdinal: selectedRound, oneByOne: true }) as never);
+  }, [router, artifact.id, scope?.serverId, selectedRound]);
   const embedded = props.presentation === 'embedded';
   const [openFinding, setOpenFinding] = React.useState<string | null>(props.focusThreadId ?? null);
   const [changesView, setChangesView] = React.useState<'files' | 'walkthrough'>('files');
@@ -624,7 +684,9 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const { names } = useSharePrincipalNames(!embedded && !personPending && principals.length > 0 ? principals : null, scope?.serverId ?? null);
   const humanActions = useReviewHumanActions(scope, human);
   const storedRound = record?.rounds.find((item) => item.ordinal === selectedRound) ?? record?.rounds.at(-1);
-  const activeTab = tab;
+  const hasTester = storedRound?.reviewerOutcomes?.some(outcome => (outcome.tryIt?.steps.length ?? 0) > 0) ?? false;
+  // A round nobody tried the app for has no QA tab, whatever the address or the round before it said.
+  const activeTab = tab === 'qa' && !hasTester ? 'findings' : tab;
   const { binding } = useServerCredentialAccountScopeBinding(scope?.serverId);
   const roster = React.useMemo(() => record ? reviewRosterOf(record.rounds) : undefined, [record]);
   const runningWorkflowRunId = storedRound?.state === 'running'
@@ -632,10 +694,21 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const directRun = canEdit && storedRound?.state === 'running' && !runningWorkflowRunId
     ? storedRound.runs.find(run => run.kind === 'execution') : undefined;
   const canRecoverFromDirectRun = !runningWorkflowRunId && readRunningDirectReviewRun(storedRound) !== undefined;
-  // The selected round's scoped read serves Stop, Findings and terminal failure recovery.
-  const questionRuns = useReviewQuestionRuns({ runs: storedRound?.runs, round: storedRound, roster, accountLifetime: binding,
+  const [reviewerRuns, setReviewerRuns] = React.useState<WorkflowReviewerRuns>();
+  const liveReviewerRuns = reviewerRuns?.runId === runningWorkflowRunId && reviewerRuns?.lifetime === binding ? reviewerRuns.runs : undefined;
+  const reviewerReferences = React.useMemo(() => {
+    if (!liveReviewerRuns?.length) return storedRound?.runs;
+    const storedRunIds = new Set(storedRound?.runs.map(ref => ref.runId));
+    return [...storedRound?.runs ?? [], ...liveReviewerRuns.flatMap(({ source }) => storedRunIds.has(source.runId) ? [] : [{
+      kind: 'execution' as const, runId: source.runId,
+      ...('sessionId' in source ? { sessionId: source.sessionId } : { machineId: source.machineId }),
+    }])];
+  }, [liveReviewerRuns, storedRound?.runs]);
+  // One scoped native Run read serves progress, questions, Stop and terminal recovery.
+  const questionRuns = useReviewQuestionRuns({ runs: reviewerReferences, round: storedRound, roster, accountLifetime: binding,
     canFollowUp: canEdit,
     enabled: presented && (activeTab === 'findings' || canRecoverFromDirectRun
+      || runningWorkflowRunId !== null
       || (storedRound?.state === 'running' && (activeTab !== 'changes' || directRun !== undefined))),
     includeStructured: activeTab !== 'changes' });
   const questionRunsLoading = questionRuns.state.kind === 'loading' && questionRuns.members.length === 0;
@@ -658,13 +731,6 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     return { ...reviewer, displayName: identity.named ? identity.name : reviewer.displayName ?? identity.name };
   }) : roundQuality.reviewers, [roster, round, roundQuality.reviewers]);
   const capture = round?.comparisonCapture ?? null;
-  const tabs = React.useMemo((): readonly ReviewDetailTab[] => [
-    { id: 'findings' },
-    { id: 'changes' },
-    // A tab with nothing under it carries no count ("Runs", never "Runs 0").
-    { id: 'runs', count: (round ? reviewRoundReviewerRowCount(round) : 0) || null },
-    { id: 'activity' },
-  ], [round]);
   const audienceResource = React.useMemo(() => ({ artifactId: artifact.id, header: {}, ownerAccountId: artifact.ownerAccountId,
     access: artifact.access, ...(artifact.publicAudience ? { publicAudience: artifact.publicAudience } : {}) }),
   [artifact.access, artifact.id, artifact.ownerAccountId, artifact.publicAudience]);
@@ -682,10 +748,26 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     }) ?? [];
   }, [canEdit, human, lastRoundPeople]);
   const newRound = useReviewNewRound({ scope, record: presentedRecord, canEdit, people: newRoundPeople, observedHead: props.observedHead });
+  // A Review that fixes and reviews again works between its rounds too: its Workflow says so, or why it stopped.
+  const latestRound = round?.ordinal === lastOrdinal ? round : undefined;
+  const roundRunId = !embedded && presented && latestRound && latestRound.state !== 'running'
+    ? reviewRoundWorkflowRunId(latestRound, detail.data?.review.workflowRunId) : null;
+  const improveRunRead = useReviewImproveRun({ roundRunId, lifetime: binding,
+    startedByViewer: requesterAccountId !== null && requesterAccountId === scope?.accountId });
+  const { runId: improveRunId, row: improveRun, unreadable: correctionUnreadable, refresh: readCorrectionAgain } = improveRunRead;
+  const improve = React.useMemo(() => projectReviewImproveState({ detail: improveRun?.detail, summary: improveRun?.summary, round: latestRound,
+      hasFindings: (detail.data?.review.counts.total ?? 0) > 0 }),
+  [detail.data?.review.counts.total, improveRun?.detail, improveRun?.summary, latestRound]);
+  const continuationMachineId = improve === 'limit' && canEdit && improveRunRead.continuationSourceRunId
+    ? improveRun?.detail?.run.machineId ?? null : null;
+  const { reachability: continuationMachineReachability } = useMachinePresenceSummary(scope?.serverId, continuationMachineId, binding);
+  const workerSessionId = detail.data?.review.sourceSessionId ?? '';
+  const workerName = useSessionSelector(workerSessionId, scope?.serverId, session => session ? readSessionAgentLabel(session) : null)
+    ?? t('newSession.wizardSection.agent');
   const decide = React.useCallback((target: ReviewFindingDecisionTarget, decision: 'accept' | 'reject' | 'defer') =>
     comments.decide(target.comment.id, decision), [comments.decide]);
-  const keepQuestion = React.useCallback((target: ReviewFindingDecisionTarget, body: string) =>
-    comments.reply(target.comment.id, body), [comments.reply]);
+  const keepQuestion = React.useCallback((target: ReviewFindingDecisionTarget, body: string, clientMutationId?: string) =>
+    comments.reply(target.comment.id, body, clientMutationId), [comments.reply]);
   const reopen = React.useCallback((target: ReviewFindingDecisionTarget) => comments.reopen(target.comment.id), [comments.reopen]);
   const openedFinding = React.useMemo(() => openFinding === null ? undefined
     : comments.comments.find(comment => comment.id === openFinding), [comments.comments, openFinding]);
@@ -709,13 +791,15 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   }, [record, roster]);
   const findingRound = React.useMemo(() => round && record ? { round: { reviewId: record.reviewId,
     roundOrdinal: round.ordinal, reviewerIds: round.reviewerIds, state: round.state,
-    comparisonCapture: round.comparisonCapture,
+    comparisonCapture: round.comparisonCapture, reviewedHead: round.reviewedHead, comparisonId: round.comparisonId,
     reviewerDisplayNames: round.reviewerDisplayNames, reviewerAgentIds: round.reviewerAgentIds,
     reviewerEngineIds: round.reviewerEngineIds }, comments: comments.comments,
-    roster, rounds: record.rounds } : undefined,
+    roster, rounds: record.rounds, implementationRunIds: record.implementationRunIds } : undefined,
   [comments.comments, record, roster, round]);
+  const canControlDirectSessionRun = useSessionRunControlAccess(directRun?.sessionId ?? null, scope?.serverId);
   const directRunState = directRun ? questionRuns.runs.get(directRun.runId)?.run : undefined;
-  const stoppableDirectRun = directRun && directRunState && isExecutionRunActive(directRunState) ? directRun : undefined;
+  const stoppableDirectRun = directRun && (directRun.sessionId == null || canControlDirectSessionRun)
+    && directRunState && isExecutionRunActive(directRunState) ? directRun : undefined;
   // Nothing works on this round any more: it never got a Run, or each of its Runs answered that it ended.
   const roundAbandoned = canEdit && round?.state === 'running' && round.ordinal === lastOrdinal && !runningWorkflowRunId
     && round.runs.every(run => {
@@ -723,8 +807,9 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       return read?.unavailableReason === 'run_missing'
         || (read?.run && !read.unavailableReason && !isExecutionRunActive(read.run));
     });
+  const stoppableWorkflowRunId = runningWorkflowRunId ?? (improve === 'working' ? improveRunId : null);
   const stopTargetKey = presented ? (
-    canEdit && runningWorkflowRunId ? JSON.stringify([selectionKey, runningWorkflowRunId])
+    canEdit && stoppableWorkflowRunId ? JSON.stringify([selectionKey, stoppableWorkflowRunId])
       : stoppableDirectRun && binding ? JSON.stringify([selectionKey, stoppableDirectRun])
       : roundAbandoned && binding ? JSON.stringify([selectionKey, 'round']) : null
   ) : null;
@@ -745,12 +830,16 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const reviewOverview = !embedded && overviewMembers.length > 0;
   // Which of a running round's reviewers ended or wait for approval, from the same Workflow run Stop acts on.
   const [reviewerSteps, setReviewerSteps] = React.useState<ReviewerSteps>();
+  const reviewerProgress = React.useMemo(() => new Map(liveReviewerRuns?.flatMap(({ reviewerId, source }) => {
+    const run = questionRuns.runs.get(source.runId)?.run;
+    return run?.status === 'running' && run.reviewProgress ? [[reviewerId, run.reviewProgress] as const] : [];
+  })), [liveReviewerRuns, questionRuns.runs]);
   const selectedRoundProjection = React.useMemo(() => {
     if (!round) return undefined;
-    const reviewers = projectReviewRoundReviewers(round, questionRuns.runs, roster, reviewerSteps);
+    const reviewers = projectReviewRoundReviewers(round, questionRuns.runs, roster, reviewerSteps, reviewerProgress);
     const unfinished = reviewRoundUnfinishedReviewers(round, reviewers);
     return { reviewers, unfinished };
-  }, [questionRuns.runs, reviewerSteps, roster, round]);
+  }, [questionRuns.runs, reviewerProgress, reviewerSteps, roster, round]);
   const askPeople = React.useMemo(() => canEdit && humanActions.setReviewers ? <TextLinkButton size="meta"
     testID="review-detail:people:ask" label={t('reviewWalkthrough.detail.askPeople')} disabled={!humanActions.ready}
     onPress={() => setPeopleOpen(true)} /> : null, [canEdit, humanActions.ready, humanActions.setReviewers]);
@@ -781,42 +870,86 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     [round?.state, selectedRoundProjection],
   );
   // A reviewer its usage limit, sign-in or model stopped goes on with another Agent or model, in the latest round only.
+  const retriedCrew = round ? reviewRoundCrew(round, unfinishedReviewers.map(reviewer => reviewer.reviewerId)) : 'reviewers';
+  const stopTitle = improve === 'working' ? t('common.stop') : t(REVIEW_CREW_WORDS.stop[round ? reviewRoundCrew(round) : 'reviewers']);
   const stoppedEngines = round?.ordinal === lastOrdinal ? selectedRoundProjection?.reviewers.filter(reviewer => reviewer.engineStopped) ?? [] : [];
+  const signInRoutes = useReviewRoundSignInRoutes(artifact.id, round, selectedRoundProjection?.reviewers, binding);
   // The reason above names the first reviewer's cause, so its sign-in stands beside that reason.
-  const failedSignInRoute = round?.state === 'failed'
-    ? selectedRoundProjection?.reviewers.map(reviewer => reviewerSignInRoute(reviewer, round.runs, scope?.serverId)).find(Boolean) ?? null : null;
+  const failedSignInRoute = round?.state === 'failed' ? signInRoutes.values().next().value : null;
   const changeStoppedEngine = newRound.changeEngine && stoppedEngines.length > 0 ? () => { void newRound.changeEngine?.(stoppedEngines); } : null;
   const findings = useReviewFindingsModel<ReviewFindingsMember>({ members: questionRuns.members, record: findingRound, openedReviewers,
     reviewerCount: round?.reviewerIds.length ?? 0, scope, accountLifetime: binding,
     serverId: scope?.serverId ?? null, sessionId: null, canAct: canEdit, pending: comments.pending,
-    onDecideComment: decide, onReplyComment: keepQuestion, onRefreshComments: comments.refresh, onReopenComment: reopen, onBulkDecideComments: comments.decideMany });
+    onDecideComment: decide, onUndoDecision: comments.undoDecision, onReplyComment: keepQuestion, onRefreshComments: comments.refresh,
+    onReopenComment: reopen, onBulkDecideComments: comments.decideMany });
+  const firstRound = record?.rounds[0];
+  const handOver = !embedded && canEdit && scope && binding && record && round && round.ordinal === lastOrdinal
+    && round.state !== 'running' && !improveRunRead.running
+    ? () => findings.openHandoverDraft({ title: record.title, round, rounds: record.rounds,
+      firstWorkflowRunId: firstRound ? reviewRoundWorkflowRunId(firstRound, detail.data?.review.workflowRunId) : null })
+    : undefined;
   const findingsFailurePresentation = findings.failure ? presentActionExecutionFailure(findings.failure) : null;
-  const findingsErrorNotice = findings.error ? <SurfaceStateCard kind="error" size="line" title={t('common.error')}
+  const retryApply = findings.implement.retryInSession;
+  const { dismissHomeUnreachable } = findings;
+  React.useEffect(() => homeUnreachable ? dismissHomeUnreachable : undefined, [dismissHomeUnreachable, homeUnreachable]);
+  React.useEffect(() => homeUnreachable ? readCorrectionAgain : undefined, [homeUnreachable, readCorrectionAgain]);
+  // While the page already says its Home can't be reached, the action it cost doesn't say it again.
+  const findingsErrorNotice = findings.error && !(homeUnreachable && findings.failedToReachHome) ? <SurfaceStateCard kind="error" size="line" title={t('common.error')}
     reason={findings.error} diagnosticCode={findings.failure?.errorCode}
     diagnosticDetail={findingsFailurePresentation?.technicalDetails.filter(detail => detail.key !== 'code')
-      .map(detail => `${detail.label}: ${detail.value}`).join('\n') || undefined} /> : null;
+      .map(detail => `${detail.label}: ${detail.value}`).join('\n') || undefined}
+    // A message the Session hasn't confirmed is kept there: Retry sends that one again, never a second one.
+    action={retryApply ? { testID: 'review-detail:implement-retry', label: t('common.retry'), onPress: () => {
+      void retryApply().then(sessionId => {
+        if (!sessionId || !scope) return;
+        if (props.oneByOne) clearRetainedWalkMessage(detail.lifetime, selectionKey);
+        router.push(buildScopedSessionRouteHref({ sessionId, serverId: scope.serverId }) as never);
+      });
+    } } : undefined} /> : null;
+  const findingsApprovalNotice = findings.approval.approvalPending && findings.approval.approvalId && scope
+    ? <ActionApprovalPendingNotice testID="review-detail:approval" message={t('approvals.title')}
+        onOpenApproval={() => router.push(`/inbox/approvals/${encodeURIComponent(findings.approval.approvalId!)}?serverId=${encodeURIComponent(scope.serverId)}`)} /> : null;
+  // What the walk goes through is fixed when it opens, so it opens once every finding is here. Later reads, and one that
+  // fails, leave the open walk where it is: its findings stay as they were last known.
+  const [openedWalk, setOpenedWalk] = React.useState<string | null>(null);
+  const walkOpen = openedWalk === selectionKey && findings.rows.length > 0;
+  if (props.oneByOne && openedWalk !== selectionKey && comments.status === 'loaded' && !comments.cursor) setOpenedWalk(selectionKey);
   const findingById = React.useMemo(() => new Map(findings.rows.map(row => [row.rowId, row])), [findings.rows]);
+  const commentById = React.useMemo(() => new Map(comments.comments.map(comment => [comment.id, comment])), [comments.comments]);
+  const tryIt = useReviewTryIt({ outcomes: round?.reviewerOutcomes, reviewers: selectedRoundProjection?.reviewers, rows: findings.rows, commentById });
+  const tabs = React.useMemo((): readonly ReviewDetailTab[] => [
+    { id: 'findings' },
+    ...(hasTester ? [{ id: 'qa' as const, count: tryIt.needsPerson || null }] : []),
+    { id: 'changes' },
+    // A tab with nothing under it carries no count ("Runs", never "Runs 0").
+    { id: 'runs', count: (round ? reviewRoundReviewerRowCount(round) : 0) || null },
+    { id: 'activity' },
+  ], [hasTester, round, tryIt.needsPerson]);
+  const checkerVerdicts = React.useMemo(() => new Map(comments.comments.map(comment => [comment.id, reviewFindingCheckerVerdict(comment)])), [comments.comments]);
+  const titleForComment = React.useCallback((id: string) => {
+    const target = commentById.get(id);
+    return target?.reviewId === artifact.id && !target.parentCommentId ? target.finding?.title : undefined;
+  }, [artifact.id, commentById]);
   const previousFindingListRows = React.useRef<React.ComponentProps<typeof ReviewFindingsList>['rows']>([]);
   const findingListRows = React.useMemo(() => {
     const next = findings.rows.map(row => ({ rowId: row.rowId, title: row.finding.title,
-      severity: row.finding.severity, decision: row.decision, fixed: row.fixed }));
+      severity: row.finding.severity, decision: row.decision, fixed: hasCheckedFindingFix(row), checkerVerdict: checkerVerdicts.get(row.rowId) }));
     const rows = retainKeyedRows(previousFindingListRows.current, next, row => row.rowId);
     previousFindingListRows.current = rows;
     return rows;
-  }, [findings.rows]);
-  const fixedCount = React.useMemo(() => comments.cursor ? undefined : findings.rows.filter(row => row.fixed).length,
+  }, [checkerVerdicts, findings.rows]);
+  const fixedCount = React.useMemo(() => comments.cursor ? undefined : findings.rows.filter(hasCheckedFindingFix).length,
     [comments.cursor, findings.rows]);
-  const commentById = React.useMemo(() => new Map(comments.comments.map(comment => [comment.id, comment])), [comments.comments]);
   const openedFindingComment = openFinding && findingById.has(openFinding) ? commentById.get(openFinding) : undefined;
   const seenBefore = useReviewHistory({ reviewId: record?.reviewId ?? artifact.id,
     findingIdentity: openedFindingComment?.findingIdentity ?? '' },
   { scope, enabled: presented && activeTab === 'findings' && openedFindingComment !== undefined });
   const { status: seenBeforeStatus, error: seenBeforeError, data: seenBeforeData, refresh: refreshSeenBefore } = seenBefore;
   const findingHistory = React.useMemo<FindingHistory>(() => ({
-    history: { status: seenBeforeStatus, error: seenBeforeError, data: seenBeforeData },
+    history: { status: seenBeforeStatus, error: homeUnreachable ? null : seenBeforeError, data: seenBeforeData },
     onRetry: () => void refreshSeenBefore(),
     href: match => reviewViewRoute(match.reviewId, { thread: match.commentId, serverId: scope?.serverId }),
-  }), [scope?.serverId, refreshSeenBefore, seenBeforeData, seenBeforeError, seenBeforeStatus]);
+  }), [homeUnreachable, scope?.serverId, refreshSeenBefore, seenBeforeData, seenBeforeError, seenBeforeStatus]);
   // The host still owns which finding is open. Only that row observes inline history and its reviewer's field.
   const [expansion] = React.useState(() => createFindingExpansion(openFinding, findingHistory));
   React.useLayoutEffect(() => expansion.update(openFinding, findingHistory, findings.openedConversation),
@@ -840,7 +973,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     : filterReviewChangesComments(allRoundComments, { ...changesRound, reviewerId: selectedChangesReviewer }),
   [allRoundComments, selectedChangesReviewer, changesRound]);
   const viewCommands = useCurrentUiContextLocalCommands(embedded ? [] : [
-    { key: 'review.detail.tab', title: t('runPage.review.findings'), description: 'Open a Review tab with {tab: findings | changes | runs | activity}.', invoke: input => {
+    { key: 'review.detail.tab', title: t('runPage.review.findings'), description: 'Open a Review tab with {tab: findings | qa | changes | runs | activity}. qa is there when a reviewer tried the app.', invoke: input => {
       if (!isJsonObject(input)) return false;
       const next = tabs.find(item => item.id === input.tab);
       if (!next) return false;
@@ -866,27 +999,90 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     } },
   ], { unbound: 'local' });
   const openComment = React.useCallback((commentId: string) => { void viewCommands.invoke('review.detail.open_finding', { commentId }); }, [viewCommands]);
-  const implementFindings = React.useCallback(async () => {
+  const implementation = useWorkflowComposerStart({
+    accountLifetime: binding,
+    onStarted: ({ run }, serverId) => router.push(createWorkflowRunRoute(run.id, serverId)),
+  });
+  const startImplementation = implementation.start;
+  const implementationComposer = useWorkflowRunComposerModal({
+    open: implementation.composerProps !== null, props: implementation.composerProps, accountLifetime: binding, waitForStart: true,
+  });
+  const implementRows = React.useCallback(async (selected?: readonly string[], edited?: Readonly<{ text: string; preview?: ReviewWalkMessage['preview'] }>) => {
     if (!scope) return;
-    const selectedRowIds = [...selectionStore.getSnapshot().selectedKeys];
-    const selected = selectedRowIds.length > 0 ? selectedRowIds : undefined;
-    const count = selected ? findings.rows.filter(row => selected.includes(row.rowId) && row.decision === 'accept' && !row.fixed).length
-      : findings.implement.count;
-    const picker = presentSessionAddressSelection(scope.serverId, undefined, {
-      excludedSessionId: '', capability: 'submitAgentInput', allowNewSession: true, title: t('runPage.review.implementFixes', { count }),
+    const eligible = findings.implement.eligible(selected);
+    const count = eligible.length;
+    const workspace = capture ? { machineId: capture.target.machineId, path: capture.input.cwd }
+      : eligible[0] ? commentById.get(eligible[0].rowId)?.workspace : undefined;
+    const folders = groupReviewImplementationFindingsV1(eligible,
+      workspace && isWindowsAbsoluteWorkspacePathV1(workspace.path) ? 'win32' : 'posix');
+    const picker = presentReviewImplementationDestination({
+      serverId: scope.serverId, title: t('runPage.review.implementFixes', { count }),
+      source: capture?.input.source, folderCount: folders.length, initialCheckFix: readLastReviewCheckFix(scope),
+      sessionOnly: edited !== undefined,
     });
     const destination = await picker.result;
+    if (edited) {
+      if (!destination || !selected) return false;
+      const target = destination.kind === 'existingSession'
+        ? { kind: 'session' as const, sessionId: destination.sessionId }
+        : { kind: 'newSession' as const };
+      const sent = await findings.implement.send({ ...edited, rowIds: selected, destination: target });
+      if (sent && target.kind === 'session') {
+        router.push(buildScopedSessionRouteHref({ sessionId: target.sessionId, serverId: scope.serverId }) as never);
+      }
+      return sent;
+    }
     if (destination?.kind === 'existingSession') {
       // The Agent now works, and asks its questions, in that Session: open it, as New session already does.
       if (await findings.implement.runInSession(destination.sessionId, selected)) {
         router.push(buildScopedSessionRouteHref({ sessionId: destination.sessionId, serverId: scope.serverId }) as never);
       }
     }
-    else if (destination?.kind === 'newSession') await findings.implement.runInNewSession(selected);
-  }, [findings.implement, findings.rows, router, scope, selectionStore]);
+    else if (destination?.kind === 'newSession') {
+      if (!binding?.isCurrent() || !record || !eligible.length) {
+        if (!destination.checkFix) await findings.implement.runInNewSession(selected);
+        return;
+      }
+      rememberAcceptedReviewCheckFix(scope, destination.checkFix);
+      if (!destination.perFolder && !destination.checkFix) {
+        await findings.implement.runInNewSession(selected);
+        return;
+      }
+      const project = workspace ? { machineId: workspace.machineId, directory: workspace.path }
+        : await presentWorkflowRunPlacementSelection(binding).result;
+      if (!project || !binding.isCurrent()) return;
+      const definition = buildImplementReviewFindingsWorkflowV1({
+        reviewId: record.reviewId, groups: destination.perFolder ? folders : [folders.flat()], checkFix: destination.checkFix,
+      });
+      startImplementation({
+        name: t('reviewWalkthrough.detail.implementWorkflow'), description: '', definition,
+        source: { kind: 'inline', definition: toWorkflowRunDefinition(definition) },
+      }, { project });
+    }
+  }, [binding, capture, commentById, findings.implement, record, router, scope, startImplementation]);
+  const implementFindings = React.useCallback(async () => {
+    const selected = [...selectionStore.getSnapshot().selectedKeys];
+    await implementRows(selected.length > 0 ? selected : undefined);
+  }, [implementRows, selectionStore]);
+  const prepareWalkMessage = React.useCallback(async (rowIds: readonly string[]): Promise<ReviewWalkMessage | null> => {
+    const draft = await findings.implement.prepareDraft(rowIds);
+    if (!draft) return null;
+    const placement = draft.seed.placement;
+    return {
+      text: draft.prompt,
+      folder: placement?.kind === 'exactTarget' ? placement.directory ?? null : null,
+      preview: draft.preview,
+    };
+  }, [findings.implement.prepareDraft]);
+  const sendWalkMessage = React.useCallback((destination: 'start' | 'elsewhere', rowIds: readonly string[], text: string, preview?: ReviewWalkMessage['preview']) =>
+    destination === 'start'
+      ? findings.implement.send({ text, rowIds, preview, destination: { kind: 'newSession' } })
+      : implementRows(rowIds, { text, preview }).then(sent => sent === true),
+  [findings.implement.send, implementRows]);
   // A phone pushes an opened finding as its own page (lab `detail-finding-390`: back to the Review, "High · 3 of 6");
   // wider layouts open it in place. On the pushed page the row stays open, and Back is the way out.
   const phone = useDeviceType() === 'phone';
+  const [pinnedBar] = React.useState(createPagePinnedBarSlot);
   const pushedFindingId = phone && props.focusThreadId && findingById.has(props.focusThreadId) ? props.focusThreadId : null;
   const [handledFindingReveal, setHandledFindingReveal] = React.useState<{ key: string }>();
   const linkedFindingReveal = React.useMemo(() => {
@@ -911,7 +1107,31 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     }
     void viewCommands.invoke('review.detail.open_finding', { commentId: next });
   }, [artifact.id, embedded, phone, pushedFindingId, router, scope?.serverId, selectedRound, viewCommands]);
+  const openDuplicateFinding = React.useCallback((commentId: string) => {
+    router.push(reviewViewRoute(artifact.id, { thread: commentId, serverId: scope?.serverId, roundOrdinal: selectedRound }) as never);
+  }, [artifact.id, router, scope?.serverId, selectedRound]);
   React.useEffect(() => { setOpenFinding(props.focusThreadId ?? null); }, [artifact.id, props.focusThreadId]);
+  const focusedStep = React.useMemo(() => readTryItStepRouteParam(step, artifact.id), [artifact.id, step]);
+  const openedStep = React.useRef(focusedStep);
+  React.useEffect(() => {
+    if (openedStep.current === focusedStep) return;
+    openedStep.current = focusedStep;
+    if (!focusedStep) return;
+    setSelected(null);
+    setTab('qa');
+  }, [focusedStep, setTab]);
+  const openTryItFinding = React.useCallback((commentId: string) => { (phone ? openDuplicateFinding : openComment)(commentId); }, [openComment, openDuplicateFinding, phone]);
+  const closeTryIt = React.useCallback(() => setTab('findings'), [setTab]);
+  const openKeepTests = React.useCallback((one?: Readonly<{ onlyKey: string; preferredReviewerId: string; attempt: number }>) => {
+    if (!binding || !record || !round) return;
+    const request = { reviewId: record.reviewId, roundOrdinal: round.ordinal, testers: tryIt.testers, ...one, lifetime: binding,
+      checkout: capture ? { machineId: capture.target.machineId, directory: capture.input.cwd } : null };
+    fireAndForget(import('../keepTest/ReviewTestSheet').then(sheet => sheet.showReviewTestSheet(request)), { tag: 'reviews.keepTest.open' });
+  }, [binding, capture, record, round, tryIt.testers]);
+  const keepTest = React.useCallback((onlyKey: string, preferredReviewerId: string, attempt: number) => openKeepTests({ onlyKey, preferredReviewerId, attempt }), [openKeepTests]);
+  const keepAllTests = React.useCallback(() => openKeepTests(), [openKeepTests]);
+  const tryItCode = React.useMemo(() => review && round ? { label: reviewSubjectFact(review.subjectKind, capture?.input.source)?.text ?? (artifact?.title || t('detailsSurface.review.title')),
+    commit: round.reviewedHead ? formatCodeCommitShortOid(round.reviewedHead) : null } : null, [artifact?.title, capture, review, round]);
   const submitVerdict = humanActions.submitVerdict;
   const submit = React.useCallback(async (input: Readonly<{ verdict: ReviewVerdictKindV1; body: string | undefined }>) => {
     if (!submitDraft || !canSendDraft || !submitVerdict) return { ok: false as const, message: t('common.unavailable') };
@@ -957,12 +1177,23 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const openReviewRun = useOpenReviewRun(scope);
   const waitingReviewer = round?.state === 'running'
     ? selectedRoundProjection?.reviewers.find(reviewer => reviewRoundReviewerWaitingLabel(reviewer) !== null) : undefined;
+  const openThreadIds = React.useMemo(() => comments.status === 'loaded' && !comments.cursor
+    ? findings.rows.flatMap(row => isOpenReviewFinding(row) ? [row.rowId] : []) : null,
+  [comments.status, comments.cursor, findings.rows]);
+  const openCount = openThreadIds?.length ?? null;
+  const limitReached = improve === 'limit' && round ? openCount : null;
+  const roundThreads = React.useMemo(() => (improve === 'limit' || improve === 'working') && record
+    ? { threads: projectReviewRoundThreads({ reviewId: record.reviewId, rounds: record.rounds, rows: findings.rows, commentById, fixing: improve === 'working' }),
+      rounds: record.rounds.map(item => item.ordinal) } : null,
+  [improve, record, findings.rows, commentById]);
   const glance = React.useMemo(
-    () => (record ? projectReviewGlance(round, review, { countsOnChips: true, fixedCount, needsYou: human?.roundOrdinal === round?.ordinal ? human?.needsYou : undefined,
+    () => (improve && round ? projectReviewImproveGlance(improve, { worker: workerName, roundOrdinal: round.ordinal, openCount,
+      unfinishedNames: (selectedRoundProjection?.unfinished ?? []).map(reviewer => reviewer.name) })
+      : record ? projectReviewGlance(round, review, { countsOnChips: true, fixedCount, needsYou: human?.roundOrdinal === round?.ordinal ? human?.needsYou : undefined,
       failureReason: round?.state === 'failed' ? reviewRoundFailureReason(selectedRoundProjection?.reviewers) : null,
       waiting: waitingReviewer ? reviewRoundReviewerWaitingLabel(waitingReviewer) : null,
       reviewersDone: round?.state === 'running' ? reviewersDoneOf(selectedRoundProjection?.reviewers) : undefined }) : null),
-    [fixedCount, human?.needsYou, human?.roundOrdinal, record, review, round, selectedRoundProjection?.reviewers, waitingReviewer],
+    [fixedCount, improve, openCount, workerName, human?.needsYou, human?.roundOrdinal, record, review, round, selectedRoundProjection, waitingReviewer],
   );
 
   const listSelection = React.useMemo(
@@ -971,22 +1202,25 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   );
   const reviewId = record?.reviewId ?? artifact.id;
   const serverIdForRow = scope?.serverId ?? null;
+  const implementationRunIds = record?.implementationRunIds;
   const viewerAccountId = scope?.accountId ?? null;
   const { onAsk, onCreateTask, onDecide, onReopen, pendingQuestionByRowId } = findings;
+  const besidePreExisting = React.useMemo(() => findings.rows.some(row => commentById.get(row.rowId)?.scopeAttribution === 'pre_existing'),
+    [commentById, findings.rows]);
   const renderFindingRow = React.useCallback((rowId: string, divided: boolean, selection?: ReviewFindingsRowSelection) => {
     const row = findingById.get(rowId);
     const comment = commentById.get(rowId);
     return row ? <ReviewDetailFindingRow row={row} reviewId={reviewId} serverId={serverIdForRow}
       divided={divided} expansion={expansion} onDecide={onDecide} onReopen={canEdit ? onReopen : undefined} pendingQuestion={pendingQuestionByRowId[row.rowId] ?? null}
       onToggleExpanded={toggleFinding} onAsk={onAsk} onCreateTask={canEdit ? onCreateTask : undefined}
-      roundOrdinal={selectedRound} scopeAttribution={comment?.scopeAttribution}
+      roundOrdinal={selectedRound} scopeAttribution={comment?.scopeAttribution} besidePreExisting={besidePreExisting}
       comment={comment} viewerAccountId={viewerAccountId} names={names}
-      dispositionNotes={comment?.dispositionNotes} dispositions={comment?.dispositionNotes ? comment.dispositions : undefined}
+      checkerVerdict={checkerVerdicts.get(rowId)} titleForComment={titleForComment} onOpenFinding={openDuplicateFinding}
       suggestionReviewers={suggestionReviewers}
       historyFacts={comment?.findingIdentity ? historyFactsByIdentity.get(comment.findingIdentity) ?? NO_FINDING_FACTS : NO_FINDING_FACTS}
       selection={selection} /> : null;
-  }, [canEdit, commentById, expansion, findingById, historyFactsByIdentity, names, onAsk, onCreateTask, onDecide, onReopen,
-    pendingQuestionByRowId, reviewId, selectedRound, serverIdForRow, suggestionReviewers, toggleFinding, viewerAccountId]);
+  }, [besidePreExisting, canEdit, checkerVerdicts, commentById, expansion, findingById, historyFactsByIdentity, names, onAsk, onCreateTask, onDecide, onReopen,
+    openDuplicateFinding, pendingQuestionByRowId, reviewId, selectedRound, serverIdForRow, suggestionReviewers, titleForComment, toggleFinding, viewerAccountId]);
 
   if (!record) {
     // The row is known, its body is not (yet): the chrome keeps the Artifact's own title through these states, never the
@@ -1024,11 +1258,30 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   // One primary (lab `detail-findings`): Submit review when the Review asks it of you; otherwise "Implement N fixes"
   // once a finding is accepted and not yet fixed. While findings still wait for a decision and none is accepted there
   // is no primary (the glance names the next step); New round leads only once the round is settled.
-  const implementAction = canEdit && !comments.cursor && findings.implement.count > 0 ? {
+  const implementAction = canEdit && !improveRunRead.running && improve !== 'limit' && !comments.cursor && findings.implement.count > 0 ? {
     title: t('runPage.review.implementFixes', { count: findings.implement.count }), testID: 'review-detail:implement-primary',
     disabled: findings.implement.destinationDisabled, loading: findings.implement.busy, onPress: implementFindings } : null;
-  const newRoundAction = newRound.available ? { title: t('reviewWalkthrough.detail.newRound'), loading: newRound.starting,
+  const newRoundAction = newRound.available && !improveRunRead.running && !improveRunRead.unknown && improve !== 'limit'
+    ? { title: t('reviewWalkthrough.detail.newRound'), loading: newRound.starting,
     onPress: () => { void newRound.open(); } } : null;
+  const { continuationSourceRunId } = improveRunRead;
+  // The four ways on stand on the page itself, so the head and its menu don't offer them a second time.
+  const openWorker = workerSessionId && scope ? () => {
+    router.push(buildScopedSessionRouteHref({ sessionId: workerSessionId, serverId: scope.serverId }) as never);
+  } : undefined;
+  const waysOn: readonly ReviewWayOn[] = !limitReached ? [] : [
+    ...(newRound.available && !homeUnreachable && continuationSourceRunId && continuationMachineId && continuationMachineReachability === 'reachable' ? [{
+      id: 'again', testID: 'review-detail:another-round', icon: 'arrows-clockwise' as const, title: t('reviewImprove.anotherRound'),
+      line: t('reviewImprove.anotherRoundLine', { name: workerName, count: limitReached }), busy: newRound.continuing,
+      onPress: () => newRound.continueOnce(continuationSourceRunId, continuationMachineId).then(readCorrectionAgain),
+    }] : []),
+    ...(handOver ? [{ id: 'give', testID: 'review-detail:improve-hand-over', icon: 'arrow-right' as const, title: t('reviewImprove.giveAway'), line: t('reviewImprove.giveAwayLine'),
+      disabled: improveRunRead.unknown, onPress: handOver }] : []),
+    ...(openWorker ? [{ id: 'mine', testID: 'review-detail:improve-worker', icon: 'hand' as const, title: t('reviewImprove.takeOver'),
+      line: t('reviewImprove.takeOverLine', { name: workerName }), onPress: openWorker }] : []),
+    ...(canEdit && !homeUnreachable && openThreadIds ? [{ id: 'leave', testID: 'review-detail:leave-open', icon: 'check' as const, title: t('reviewImprove.leaveOpen', { count: limitReached }),
+      line: t('reviewImprove.leaveOpenLine'), onPress: () => findings.onDecideMany(openThreadIds, 'reject') }] : []),
+  ];
   const newRoundNotice = <>
     {newRound.startResult}
     {newRound.startFailure && scope ? <SurfaceStateCard testID="review-detail:new-round-failed" kind="error" size="line"
@@ -1037,6 +1290,11 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         label: t('reviewWalkthrough.detail.workflowRun'), onPress: () => {
           router.push(createWorkflowRunRoute(newRound.startFailure!.runId, scope.serverId));
         } }} /> : null}
+    {handOver && correctionUnreadable !== null ? <SurfaceStateCard testID="review-detail:hand-over-waits" kind="warning" size="line"
+      title={t('reviewImprove.handOverWaits')}
+      // The page already names a Home that doesn't answer, with its retry.
+      {...(homeUnreachable ? {} : {
+        action: { testID: 'review-detail:hand-over-waits:retry', label: t('common.retry'), onPress: readCorrectionAgain } })} /> : null}
   </>;
   // Only the admitted Review can settle decisions across finding pages.
   const settledNewRoundAction = review?.counts.needsDecision === 0 ? newRoundAction : null;
@@ -1056,9 +1314,69 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   // A finding's standing words: its round status and captured scope, then (a Hunt's) its standing across runs.
   const findingFacts = (row: (typeof findings.rows)[number]) => {
     const comment = commentById.get(row.rowId);
-    return [...reviewFindingFacts({ appearance: row.appearance, reworded: row.reworded, reopened: row.reopened && !row.fixed, roundOrdinal: selectedRound, scopeAttribution: comment?.scopeAttribution }),
+    return [...reviewFindingFacts({ appearance: row.appearance, reworded: row.reworded, reopened: row.reopened && !row.fixed, roundOrdinal: selectedRound, scopeAttribution: comment?.scopeAttribution, besidePreExisting, checkerVerdict: checkerVerdicts.get(row.rowId),
+      fixCheck: row.fixCheck }),
       ...(comment?.findingIdentity ? historyFactsByIdentity.get(comment.findingIdentity) ?? [] : [])];
   };
+  if (props.oneByOne && canEdit && !embedded && !pushedFindingId) {
+    const leave = () => {
+      if (router.canGoBack()) router.back();
+      else router.replace(reviewViewRoute(artifact.id, { serverId: scope?.serverId, roundOrdinal: selectedRound }) as never);
+    };
+    const walkTitle = record.title || t('detailsSurface.review.title');
+    const readFailed = comments.status === 'failed' || comments.loadMoreFailed;
+    const commentsFailure = readFailed && !homeUnreachable ? <ReviewCommentReadControls comments={comments} retryTestID="review-detail:comments-retry"
+      moreTestID="review-findings-load-more-comments" /> : null;
+    if (!walkOpen && (comments.status !== 'loaded' || comments.cursor)) return <ItemList testID="review-one:loading">
+      <PageHeader title={walkTitle} alwaysShowBack />
+      <ItemGroup surface="none" header="none"><BareSectionContent>{homeNotice}{commentsFailure}</BareSectionContent></ItemGroup>
+      {readFailed ? null : <ReviewFindingsLoading />}
+    </ItemList>;
+    const conversationOf = (row: (typeof findings.rows)[number]) => {
+      const opened = findings.openedConversation?.rowId === row.rowId ? findings.openedConversation : null;
+      return { followUp: row.followUp ?? opened?.followUp ?? null, askContext: row.askContext ?? opened?.askContext ?? null };
+    };
+    const acceptedRowIds = findings.implement.eligible().map(row => row.rowId);
+    return <>
+      <ReviewOneByOne key={selectionKey} title={walkTitle} round={lastOrdinal > 1 ? t('reviewWalkthrough.detail.round', { round: selectedRound }) : undefined}
+        rows={findings.rows} onShow={setOpenFinding} offline={homeUnreachable} notice={homeUnreachable || readFailure || findingsApprovalNotice ? <>{homeNotice}{findingsApprovalNotice}</> : null}
+        failure={commentsFailure || findingsErrorNotice ? <>{commentsFailure}{findingsErrorNotice}</> : null}
+        onDecide={findings.onDecide} onDecideMany={findings.onDecideMany} onUndo={findings.onUndoDecision}
+        onOpenFinding={openDuplicateFinding} onDone={leave}
+        askable={rowId => { const row = findingById.get(rowId); const followUp = row ? conversationOf(row).followUp : null; return followUp === null ? null : true; }}
+        talking={rowId => (findingById.get(rowId)?.threadEntries.length ?? 0) > 0 || findings.pendingQuestionByRowId[rowId] !== undefined}
+        findingFacts={rowId => { const row = findingById.get(rowId); return row ? findingFacts(row) : []; }}
+        acceptedRowIds={acceptedRowIds} prepare={prepareWalkMessage} send={sendWalkMessage}
+        draftLifetime={detail.lifetime} draftKey={selectionKey}
+        sendBlocked={findings.implement.busy || findings.implement.decisionsPending || retryApply !== null} sending={findings.implement.busy}
+        renderAsk={rowId => {
+          const row = findingById.get(rowId);
+          const { followUp, askContext } = row ? conversationOf(row) : { followUp: null, askContext: null };
+          return followUp?.available && askContext ? <ReviewFindingAskField onCard rowId={rowId} askContext={askContext} onAsk={message => findings.onAsk(rowId, message)} /> : null;
+        }}
+        renderSmall={rowId => { const row = findingById.get(rowId); return row ? <React.Suspense fallback={null}><ReviewFindingCodeCorner finding={row.finding} excerptOf={commentById.get(rowId)} /></React.Suspense> : null; }}
+        renderFinding={(rowId, asking, arrange) => {
+          const row = findingById.get(rowId);
+          if (!row) return null;
+          const comment = commentById.get(rowId);
+          const { followUp, askContext } = conversationOf(row);
+          const suggestions = reviewFindingSuggestions(comment, suggestionReviewers);
+          return <ReviewFindingPageBody rowId={rowId} finding={row.finding} currentBodyMarkdown={row.currentBodyMarkdown}
+            reviewContext={scope ? { reviewId: record.reviewId, commentId: rowId, serverId: scope.serverId } : undefined}
+            excerptOf={comment} arrange={arrange} seenBefore={findingHistory} attribution={null} reviewers={[]} original={row.original} density="page" divided={false}
+            decision={row.decision} decisionEditable={row.decisionEditable} decisionDisabled={!row.decidable} decisionNote={null}
+            decisionHistory={(comment && (suggestions.length > 0 || readFindingTryItSteps(comment).length > 0)) || (capture && row.finding.filePath) ? <>
+              <FindingSuggestionReasons findingId={rowId} suggestions={suggestions} showGuidance={row.decision === 'undecided' && row.decidable}
+                titleForComment={titleForComment} onOpenFinding={openDuplicateFinding} />
+              {capture && scope && row.finding.filePath ? <ReviewWholeFileLink path={row.finding.filePath} capture={capture} serverId={scope.serverId} reviewId={record.reviewId} roundOrdinal={selectedRound} /> : null}
+              {comment ? <ReviewTryItFindingLink comment={comment} serverId={serverIdForRow} onCard /> : null}
+            </> : null}
+            onDecide={findings.onDecide} followUp={asking ? followUp : null} threadEntries={row.threadEntries} pendingQuestion={findings.pendingQuestionByRowId[rowId] ?? null}
+            expanded onToggleExpanded={toggleFinding} askContext={askContext} onAsk={findings.onAsk} ask={message => findings.onAsk(rowId, message)} />;
+        }} />
+      {implementationComposer}
+    </>;
+  }
   if (pushedFindingId) {
     const index = findings.rows.findIndex(row => row.rowId === pushedFindingId);
     const row = findings.rows[index]!;
@@ -1066,7 +1384,9 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     const location = formatReviewFindingLocation(row.finding);
     const facts = findingFacts(row);
     const comment = commentById.get(row.rowId);
+    const suggestions = reviewFindingSuggestions(comment, suggestionReviewers);
     const reopenBar = canEdit && isFixedButFoundAgain(row);
+    const resolution = reviewFindingFixedWords(row, comment);
     const decisionBar = reopenBar || (row.decision !== null && row.decisionEditable !== false);
     // The pushed finding is its own page (lab `detail-finding-390`): its title is the page title under its severity
     // and place in the Review, its facts line names where and who, and its decision waits in the bottom bar. The
@@ -1075,32 +1395,36 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       <View style={{ flex: 1 }}>
         {canEdit && scope && decisionBar ? <ReviewFindingTaskProjectionDemand scope={scope} /> : null}
         <ItemList testID="review-detail:finding-page" pageColumn="wide" keyboardAware>
-          {homeNotice}
           <PageHeader title={row.finding.title} titleStatement alwaysShowTitle navigationTitle={t('detailsSurface.review.title')}
             testID="review-detail:finding-page:header"
             kicker={joinHappierFacts(reviewSeverityLabel(row.finding.severity),
               // Its place is known once every finding is loaded.
               comments.cursor ? null : t('reviewWalkthrough.detail.findingPosition', { index: index + 1, total: findings.rows.length }))}
             // A fixed finding says so on its own page, as its row does.
-            meta={[...(row.fixed ? [{ key: 'fixed', icon: 'check-circle' as const, text: reviewFindingFixedWords(row.fixCommit) }] : []),
+            meta={[...(resolution ? [{ key: 'fixed', icon: 'check-circle' as const, text: resolution }] : []),
               ...(location ? [{ key: 'location', text: location, mono: true }] : []),
               ...(row.attribution ? [{ key: 'attribution', text: row.attribution.label }] : []),
               ...facts.map(fact => ({ key: `fact:${fact}`, text: fact }))]} />
           {/* A section of its own, so the body starts a section gap under the facts line (U8 R5 C2). */}
-          <ItemGroup surface="none"><BareSectionContent>
+          <ItemGroup surface="none"><BareSectionContent><View style={styles.findingPage}>
+            {homeNotice}
             <ReviewFindingPageBody rowId={row.rowId} finding={row.finding} currentBodyMarkdown={row.currentBodyMarkdown}
               reviewContext={scope ? { reviewId: record.reviewId, commentId: row.rowId, serverId: scope.serverId } : undefined}
               seenBefore={findingHistory}
               attribution={row.attribution} reviewers={row.reviewers} original={row.original} density="page" divided={false}
               decision={row.decision} decisionEditable={row.decisionEditable} decisionDisabled={!row.decidable}
               decisionNote={null}
-              decisionHistory={comment ? <ReviewFindingDecisionHistory key={comment.id} comment={comment}
-                viewerAccountId={viewerAccountId} serverId={serverIdForRow} names={names} /> : null}
-              suggestions={reviewFindingSuggestions(commentById.get(row.rowId), suggestionReviewers)}
+              decisionHistory={comment ? <>
+                <FindingSuggestionReasons findingId={row.rowId} suggestions={suggestions} showGuidance={row.decision === 'undecided' && row.decisionEditable !== false && row.decidable}
+                  titleForComment={titleForComment} onOpenFinding={openDuplicateFinding} />
+                <ReviewTryItFindingLink comment={comment} serverId={serverIdForRow} />
+                <ReviewFindingDecisionHistory key={comment.id} comment={comment}
+                  viewerAccountId={viewerAccountId} serverId={serverIdForRow} names={names} />
+              </> : null}
               onDecide={findings.onDecide} followUp={row.followUp ?? conversation?.followUp ?? null} threadEntries={row.threadEntries}
               pendingQuestion={findings.pendingQuestionByRowId[row.rowId] ?? null} expanded onToggleExpanded={toggleFinding}
               askContext={row.askContext ?? conversation?.askContext ?? null} onAsk={findings.onAsk} ask={message => findings.onAsk(row.rowId, message)} />
-          </BareSectionContent></ItemGroup>
+          </View></BareSectionContent></ItemGroup>
           {findingsErrorNotice}
           {decisionBar ? <View style={{ height: SELECTION_ACTION_BAR_RESERVE_PX }} /> : null}
         </ItemList>
@@ -1121,7 +1445,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     );
   }
   const hasQuestions = questionRuns.offers.length > 0 || findings.questions.length > 0;
-  const followUpDock = canEdit && findings.questions.length > 0 && openFinding === null ? <ReviewFollowUpDock
+  const followUpDock = findings.dockMembers.length > 0 && findings.questions.length > 0 && openFinding === null ? <ReviewFollowUpDock
     sessionId={findings.dockMembers[0]?.sessionId ?? null} serverId={scope?.serverId ?? null} accountLifetime={binding}
     draftRunId={findings.dockMembers[0]?.runId ?? null} members={findings.dockMembers}
     recipient={findings.dockRecipient} followUp={findings.followUp} onSend={findings.askReviewers} /> : null;
@@ -1129,13 +1453,12 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const overviewLeads = findings.rows.length === 0 && comments.status !== 'idle' && comments.status !== 'loading';
   const findingsEmptyLine = <SurfaceStateCard testID="review-detail:findings-empty" kind="empty" size="line"
     title={t(round?.state === 'running' ? 'reviewWalkthrough.detail.findingsNoneYet' : 'reviewWalkthrough.detail.findingsEmpty')} />;
-  const commentReadControls = <>
-    {comments.status === 'failed' ? <SurfaceStateCard kind="error" size="line" title={t('common.error')}
-      action={{ label: t('common.retry'), testID: 'review-detail:comments-retry', onPress: () => void comments.loadMore().catch(() => undefined) }} /> : null}
-    {comments.status !== 'failed' && comments.cursor ? <TextLinkButton testID="review-findings-load-more-comments" disabled={comments.loadingMore}
-      label={t(comments.loadingMore ? 'common.loading' : comments.loadMoreFailed ? 'common.retry' : 'files.reviewComments.durable.showMore')}
-      onPress={() => void comments.loadMore().catch(() => undefined)} /> : null}
-  </>;
+  const commentReadControls = <ReviewCommentReadControls comments={comments} retryTestID="review-detail:comments-retry"
+    moreTestID="review-findings-load-more-comments" />;
+  // The walk opens as its own page and reads every finding there, so another page's section offers it while more wait
+  // behind "Load more": also when only those still need a decision.
+  const oneByOneOffered = canEdit && (embedded || !comments.cursor) && (reviewWalkRowIds(findings.rows).length > 0
+    || (embedded && comments.cursor != null && selectedRound === lastOrdinal && (review?.counts.needsDecision ?? 0) > 0));
   // The findings, as the page's Findings tab and an embedded Review both draw them.
   const findingsBody = (
       <>
@@ -1145,7 +1468,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
           {questionRuns.offers.length > 0 ? <ReviewRunQuestionOffers key={selectionKey}
             offers={questionRuns.offers} binding={binding} canAnswer={canEdit} /> : null}
           <ReviewQuestions questions={findings.questions} multiReviewer={(round?.reviewerIds.length ?? 0) > 1}
-            canAct={canEdit} onAnswer={findings.setReplyToQuestion} />
+            canAnswer={findings.canFollowUp} onAnswer={findings.setReplyToQuestion} />
           {/* Why a question can't be answered now stands with the question, not at the foot of the page. */}
           {followUpDock && !findings.followUp.available ? <BareSectionContent><View style={styles.questionNote}>{followUpDock}</View></BareSectionContent> : null}
         </ItemGroup> : null}
@@ -1154,6 +1477,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
               revealRequest={!phone && linkedFindingReveal?.key === openFinding && linkedFindingReveal !== handledFindingReveal
                 ? linkedFindingReveal : undefined}
               selection={comments.cursor ? undefined : listSelection}
+              onOneByOne={oneByOneOffered ? openOneByOne : undefined}
               renderRow={renderFindingRow} />
             // A settled round that found nothing says so in one line (the glance already says "Nothing to fix").
             // A running round that found nothing yet says so too (U8 R6 RN2). A failed round says it
@@ -1175,12 +1499,16 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
               : location ? t('reviewWalkthrough.detail.findingNoDetailsAt', { location }) : t('reviewWalkthrough.detail.findingNoDetails');
           const action = redacted ? undefined
             : words === undefined ? { label: t('common.retry'), testID: `${testID}:action`, onPress: () => void comments.refresh() }
-              : location && scope ? { label: t('reviewWalkthrough.detail.showInChanges'), testID: `${testID}:action`,
+              // Only the Review's own page has Changes to go to.
+              : location && scope && !embedded ? { label: t('reviewWalkthrough.detail.showInChanges'), testID: `${testID}:action`,
                 onPress: () => { void viewCommands.invoke('review.detail.tab', { tab: 'changes' }); } } : undefined;
           return <SurfaceStateCard key={comment.id} testID={testID} kind="warning" size="line" title={title}
             {...(words ? { reason: words } : {})} {...(action ? { action } : {})} />;
         })}
         {commentReadControls}
+        {/* After this Hunt's own findings: what an earlier one left open and this one didn't report. While it works it still may. */}
+        {!embedded && !comments.cursor && comments.status === 'loaded' && round && round.state !== 'running'
+          ? <ReviewEarlierOpenFindings items={history.data?.items} scope={scope} /> : null}
         {!embedded && canEdit && selecting && !comments.cursor ? <View style={{ height: SELECTION_ACTION_BAR_RESERVE_PX }} /> : null}
         {questionRunsLoading
           ? <SurfaceStateCard kind="loading" size="line" title={t('common.loading')} /> : null}
@@ -1220,9 +1548,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         </ItemGroup>) : null}
         {findings.followUp.available ? followUpDock : null}
         {findingsErrorNotice}
-        {findings.approval.approvalPending && findings.approval.approvalId && scope ? <ActionApprovalPendingNotice
-          testID="review-detail:approval" message={t('approvals.title')}
-          onOpenApproval={() => router.push(`/inbox/approvals/${encodeURIComponent(findings.approval.approvalId!)}?serverId=${encodeURIComponent(scope.serverId)}`)} /> : null}
+        {findingsApprovalNotice}
       </>
   );
   if (embedded) {
@@ -1244,7 +1570,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         onOpenApproval={() => router.push(`/inbox/approvals/${encodeURIComponent(newRound.approval.approvalId!)}?serverId=${encodeURIComponent(scope.serverId)}`)} /> : null}
       {roundQuality.quality || roundQuality.unavailableReason === 'partial' ? <ReviewQualityLines quality={roundQuality.quality ?? null}
         range={round ? readReviewRoundRangeV1(round) : undefined}
-        reviewers={qualityReviewers} total={round?.reviewerIds.length ?? 0} /> : null}
+        reviewers={qualityReviewers} total={round ? reviewRoundScorerCount(round) : 0} /> : null}
       {canEdit && scope && openFinding != null ? <ReviewFindingTaskProjectionDemand scope={scope} /> : null}
       {findingsBody}
     </View>;
@@ -1265,6 +1591,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         disabled: stopAction.disabled, loading: stopAction.loading, onSelect: async () => { await stopAction.onPress(); } }] : []),
         ...(newRoundAction && primaryAction !== newRoundAction ? [{ id: 'new-round', testID: 'review-detail:new-round',
         title: newRoundAction.title, onSelect: newRoundAction.onPress }] : []),
+        ...(handOver && !limitReached ? [{ id: 'hand-over', testID: 'review-detail:hand-over',
+          title: t('reviewImprove.handOver'), disabled: improveRunRead.unknown, onSelect: handOver }] : []),
         ...(canEditPeople ? [{ id: 'edit-reviewers', testID: 'review-detail:edit-reviewers', title: t('reviewWalkthrough.detail.people'),
           disabled: !humanActions.ready, onSelect: () => setPeopleOpen(true) }] : []),
         { id: 'copy-fix-prompt', testID: 'review-detail:copy-fix-prompt', title: t('reviewWalkthrough.detail.copyFixPrompt'),
@@ -1281,6 +1609,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         : { ...group, action: <TextLinkButton size="meta" testID="review-detail:people:share" label={t('artifacts.browser.actions.share')}
           onPress={() => { void operations.share(); }} /> }) }) : rounds;
     return (
+    <PagePinnedBarSlotContext.Provider value={phone ? pinnedBar : null}>
     <View style={{ flex: 1 }}>
     {canEdit && scope && activeTab === 'findings' && openFinding != null
       ? <ReviewFindingTaskProjectionDemand scope={scope} /> : null}
@@ -1291,7 +1620,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       primaryAction={primaryAction}
       headerSelection={{ store: selectionStore, present: keys => {
         if (keys.size === 0) return { primaryAction, menu: headerMenu };
-        const count = findings.rows.filter(row => keys.has(row.rowId) && row.decision === 'accept' && !row.fixed).length;
+        const count = findings.implement.eligible([...keys]).length;
         const selectedImplement = implementAction && count > 0 ? { ...implementAction,
           title: t('runPage.review.implementFixes', { count }) } : null;
         const selectedPrimary = submitLeads || answerAction || stopAction || personPending || !findingsKnown
@@ -1301,13 +1630,13 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
           : item.id === 'copy-fix-prompt' ? [{ ...item, disabled: count === 0 || findings.implement.destinationDisabled }]
           : item.id === 'new-round' && selectedPrimary === newRoundAction ? [] : [item]) };
       } }}
-      qualityReviewerCount={round?.reviewerIds.length ?? 0}
+      qualityReviewerCount={round ? reviewRoundScorerCount(round) : 0}
       qualityAction={retryReviewers && unfinishedReviewers.length > 0 ? <TextLinkButton size="meta"
         testID="review-detail:partial:retry"
         // The same Agent and model would stop again on its limit or sign-in; the press opens the round where another one is picked.
         label={stoppedEngines.length > 0 && stoppedEngines.length === unfinishedReviewers.length ? t('reviewWalkthrough.detail.chooseAnotherModel')
           : unfinishedReviewers.length === 1 ? t('reviewWalkthrough.detail.retryReviewer', { name: unfinishedReviewers[0]!.name })
-          : t('reviewWalkthrough.detail.retryUnfinished', { count: unfinishedReviewers.length })}
+          : t(REVIEW_CREW_WORDS.retry[retriedCrew], { count: unfinishedReviewers.length })}
         onPress={() => retryReviewers(unfinishedReviewers)} /> : null}
       notice={<>
         {homeNotice}
@@ -1317,21 +1646,29 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         testID="review-detail:new-round-approval" message={t('approvals.title')}
         onOpenApproval={() => router.push(`/inbox/approvals/${encodeURIComponent(newRound.approval.approvalId!)}?serverId=${encodeURIComponent(scope.serverId)}`)} /> : null}
         {peopleApprovalNotice}
-        {stopTargetKey && runningWorkflowRunId
-          ? <ReviewRunStop key={stopTargetKey} runId={runningWorkflowRunId} sourceServerId={artifact.sourceServerId} onAction={setStopAction}
+        {stopTargetKey && stoppableWorkflowRunId
+          ? <ReviewRunStop key={stopTargetKey} runId={stoppableWorkflowRunId} title={stopTitle} sourceServerId={artifact.sourceServerId} onAction={setStopAction}
             // Only the first round is surely its requester's own, so only there does an unknown Workflow run mean there is none.
-            ownRun={round?.ordinal === 1 && requesterAccountId !== null && requesterAccountId === scope?.accountId}
-            round={record && round?.ordinal === lastOrdinal ? { reviewId: record.reviewId, roundOrdinal: round.ordinal, runs: round.runs } : null} />
+            ownRun={runningWorkflowRunId !== null && round?.ordinal === 1 && requesterAccountId !== null && requesterAccountId === scope?.accountId}
+            round={record && runningWorkflowRunId !== null && round?.ordinal === lastOrdinal ? { reviewId: record.reviewId, roundOrdinal: round.ordinal, runs: round.runs } : null} />
           : stopTargetKey && stoppableDirectRun && binding
-            ? <ReviewExecutionRunStop key={stopTargetKey} run={stoppableDirectRun} lifetime={binding} onAction={setStopAction} />
+            ? <ReviewExecutionRunStop key={stopTargetKey} run={stoppableDirectRun} title={stopTitle} lifetime={binding} onAction={setStopAction} />
             : stopTargetKey && roundAbandoned && binding && record && round
-              ? <ReviewRoundClose key={stopTargetKey} round={{ reviewId: record.reviewId, roundOrdinal: round.ordinal, runs: round.runs }}
+              ? <ReviewRoundClose key={stopTargetKey} title={stopTitle} round={{ reviewId: record.reviewId, roundOrdinal: round.ordinal, runs: round.runs }}
                 scope={binding.scope} onAction={setStopAction} />
               : null}</>}
       menu={headerMenu}
       detailPending={personPending}
       glance={glance!}
-      glanceAction={round?.state === 'failed' ? <View style={styles.failedActions}>
+      glanceAction={limitReached !== null && roundThreads ? <ReviewLimitReached {...roundThreads} waysOn={waysOn} onOpen={openComment} /> : improve ? <>
+        {improve === 'working' && roundThreads ? <ReviewRoundThreads {...roundThreads} nextRound={lastOrdinal + 1} onOpen={openComment} /> : null}
+        <View style={styles.failedActions}>
+        {openWorker ? <TextLinkButton size="meta" testID="review-detail:improve-worker"
+          label={t('reviewImprove.openWorker', { name: workerName })} onPress={openWorker} /> : null}
+        {handOver && reviewImproveLeftWork(improve) ? <TextLinkButton size="meta" testID="review-detail:improve-hand-over" disabled={improveRunRead.unknown}
+          label={t('reviewImprove.handOver')} onPress={() => { void handOver(); }} /> : null}
+        </View>
+      </> : round?.state === 'failed' ? <View style={styles.failedActions}>
         {failedSignInRoute ? <ReviewerSignInLink testID="review-detail:failed-sign-in" route={failedSignInRoute} /> : null}
         {changeStoppedEngine ? <TextLinkButton size="meta" testID="review-detail:failed-change-model"
           label={t('reviewWalkthrough.detail.chooseAnotherModel')} onPress={changeStoppedEngine} /> : null}
@@ -1376,15 +1713,27 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       ) : null}
       </React.Suspense>}
       tabs={tabs}
+      tabsTrailing={activeTab === 'qa' && !phone ? <ReviewTryItShortcuts testID="review-try-it:shortcuts" /> : null}
       activeTab={activeTab}
       onSelectTab={tab => { void viewCommands.invoke('review.detail.tab', { tab }); }}
     >
       {activeTab === 'findings' ? findingsBody : null}
+      {activeTab === 'qa' && round ? <React.Suspense fallback={<ReviewFindingsLoading />}>
+        <ReviewTryItReport key={round.ordinal} title={record.title || t('detailsSurface.review.title')} testers={tryIt.testers} findings={tryIt.findings}
+          focus={focusedStep?.roundOrdinal === round.ordinal ? focusedStep : null} isActive={presented} lifetime={binding} code={tryItCode}
+          onDecide={findings.onDecide} onOpenFinding={openTryItFinding} onClose={closeTryIt}
+          onKeepTest={binding ? keepTest : undefined} onKeepAll={binding ? keepAllTests : undefined} />
+      </React.Suspense> : null}
       {activeTab === 'runs' && round ? <ReviewRoundRuns round={round} scope={scope} reads={questionRuns.runs} roster={roster}
         reviewers={selectedRoundProjection?.reviewers} unfinishedReviewers={selectedRoundProjection?.unfinished}
+        signInRoutes={signInRoutes}
         workflowRunId={detail.data?.review.workflowRunId ?? null}
         subjectKind={review?.subjectKind ?? null} onRetry={retryReviewers}
         onChangeEngine={round.ordinal === lastOrdinal ? newRound.changeEngine : null} /> : null}
+      {activeTab === 'runs' && scope && implementationRunIds?.length ? <ItemGroup title={t('reviewWalkthrough.detail.implementWorkflow')}>
+        {implementationRunIds.map(runId => <Item key={runId} testID={`review-detail:implementation-run:${runId}`} title={t('reviewWalkthrough.detail.implementWorkflow')}
+          onPress={() => router.push(createWorkflowRunRoute(runId, scope.serverId))} />)}
+      </ItemGroup> : null}
       {activeTab === 'activity' ? <React.Suspense fallback={<ReviewFindingsLoading />}>
         {comments.status === 'idle' || comments.status === 'loading' ? <ReviewActivityLoading />
           : <ReviewActivityFeed events={activityEvents} viewerAccountId={scope?.accountId ?? null} names={names} />}
@@ -1392,10 +1741,13 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       </React.Suspense> : null}
     </ReviewDetailView>
     {activeTab === 'findings' ? bulkBar : null}
+    {phone ? <PagePinnedBarHost slot={pinnedBar} testID="review-detail:pinned-bar" /> : null}
+    {implementationComposer}
     {presented && binding && record && round && runningWorkflowRunId && round.reviewerIds.length > 0
       ? <ReviewRunReviewerSteps key={runningWorkflowRunId} runId={runningWorkflowRunId} reviewId={record.reviewId} round={round}
-        lifetime={binding} onSteps={setReviewerSteps} /> : null}
+        lifetime={binding} onSteps={setReviewerSteps} onRuns={setReviewerRuns} /> : null}
     </View>
+    </PagePinnedBarSlotContext.Provider>
     ); }}</ReviewArtifactPageContent>
   );
 }
@@ -1447,12 +1799,6 @@ function ReviewFindingBulkBar(props: Readonly<{
   </>;
 }
 
-const REVIEWERS_READ_KEYS = {
-  repository: 'reviewWalkthrough.detail.reviewersReadRepository',
-  comparison: 'reviewWalkthrough.detail.reviewersReadComparison',
-  pull_request: 'reviewWalkthrough.detail.reviewersReadPullRequest',
-} as const satisfies Record<ReviewSubjectKindV1, string>;
-
 /**
  * The round's reviewers (lab `detail-runs`): a "Reviewers" section, each row its mark, name and (once its run was read)
  * model, how it ended (rose when it didn't finish), its findings and duration in the meta column, and Retry on one that
@@ -1491,6 +1837,7 @@ export function ReviewRoundRuns(props: Readonly<{
   roster?: ReturnType<typeof reviewRosterOf>;
   /** Precomputed reviewer rows for this round when the host already projected them. */
   reviewers?: readonly ReviewRoundReviewer[];
+  signInRoutes?: ReadonlyMap<string, string>;
   /** Precomputed unfinished reviewers for this round when the host already projected them. */
   unfinishedReviewers?: readonly ReviewRetriedReviewer[];
   /** The original Workflow run, for older first rounds without a reference. */
@@ -1519,6 +1866,7 @@ export function ReviewRoundRuns(props: Readonly<{
   const workflowRunId = reviewRoundWorkflowRunId(props.round, props.workflowRunId);
   const workflowHref = scope && workflowRunId ? createWorkflowRunRoute(workflowRunId, scope.serverId) : null;
   const rowCount = reviewRoundReviewerRowCount(props.round);
+  const crew = reviewRoundCrew(props.round);
   if (rowCount === 0) {
     return (
       <SurfaceStateCard
@@ -1542,8 +1890,8 @@ export function ReviewRoundRuns(props: Readonly<{
       machineId: reference.machineId, runId: reference.runId }); } : null;
   return (
     // The short link stays on the title row on phones too (section-header action anatomy, U8 R5 P9).
-    <ItemGroup testID="review-detail:runs" title={t('reviewWalkthrough.detail.reviewers')} actionLayout="trailing"
-      description={props.subjectKind ? t(REVIEWERS_READ_KEYS[props.subjectKind]) : undefined}
+    <ItemGroup testID="review-detail:runs" title={t(REVIEW_CREW_WORDS.title[crew])} actionLayout="trailing"
+      description={reviewCrewWorkLabel(crew, props.subjectKind)}
       // The Workflow run they ran in, as a verb so it reads as a way there wherever the header places it.
       action={workflowHref ? <TextLinkButton testID="review-detail:runs:workflow" label={t('runs.openRun')}
         onPress={() => router.push(workflowHref as never)} /> : undefined}>
@@ -1559,7 +1907,8 @@ export function ReviewRoundRuns(props: Readonly<{
         const changesEngine = reviewer.engineStopped === true && Boolean(props.onChangeEngine);
         const runAgain = !didntFinish ? null : changesEngine ? props.onChangeEngine : props.onRetry;
         const failure = reviewer.failure ? presentActionExecutionFailure(reviewer.failure) : null;
-        const signInRoute = reviewerSignInRoute(reviewer, props.round.runs, scope?.serverId);
+        const signInRoute = props.signInRoutes ? props.signInRoutes.get(reviewer.reviewerId)
+          : reviewerSignInRoute(reviewer, props.round.runs, scope?.serverId);
         return <Item key={reviewer.reviewerId} testID={`review-detail:run:${reviewer.runId ?? reviewer.reviewerId}`}
           // The mark is the reviewer's, so it stands level with the name also when a reason runs over several lines.
           title={joinHappierFacts(reviewer.name, model)} icon={<ReviewerMark reviewer={reviewer} size={20} />} contentAlign="start"
@@ -1598,7 +1947,7 @@ export function ReviewRoundRuns(props: Readonly<{
           return (
             <View key={reviewer.reviewerId} testID={testID}>
               <ExecutionRunRow run={read} serverId={scope?.serverId ?? null} machineId={reference.machineId} onPress={onPress}
-                subtitle={joinHappierFacts(reviewer.findingsCount === null ? null
+                subtitle={joinHappierFacts(...reviewerProgressFacts([{ name: null, progress: reviewer.progress }]), reviewer.findingsCount === null ? null
                   : t('reviewWalkthrough.detail.findingsCount', { count: reviewer.findingsCount }), duration) || undefined} />
             </View>
           );
@@ -1611,8 +1960,9 @@ export function ReviewRoundRuns(props: Readonly<{
             icon={<ReviewerMark reviewer={reviewer} size={20} />}
             // One that already ended says how; Retry waits until the round settles.
             subtitle={reviewer.outcome !== 'running' || reviewer.waitsForApproval ? reviewRoundReviewerStateLabel(reviewer) ?? undefined
-              : t('reviewWalkthrough.detail.runningSince', {
-                time: formatMoment(reviewer.startedAt ?? props.round.startedAt, Date.now()) })}
+              : joinHappierFacts(t('reviewWalkthrough.detail.runningSince', {
+                time: formatMoment(reviewer.startedAt ?? props.round.startedAt, Date.now()) }),
+              ...reviewerProgressFacts([{ name: null, progress: reviewer.progress }]))}
             {...(unfinished.has(reviewer.reviewerId) ? { subtitleStyle: { color: theme.colors.state.danger.textForeground } } : {})}
             {...(onPress ? { onPress } : {})}
           />
@@ -1622,23 +1972,11 @@ export function ReviewRoundRuns(props: Readonly<{
   );
 }
 
-/** Where a reviewer's Agent signs in on the computer that ran it; null when that isn't what stopped it. */
-function reviewerSignInRoute(reviewer: ReviewRoundReviewer, runs: ReviewRecordRound['runs'], serverId: string | null | undefined): string | null {
-  const run = reviewer.signInIssue && runs.find(item => item.runId === reviewer.runId);
-  return run?.kind === 'execution' ? createSessionAgentSignInRoute(reviewer.signInIssue, run.machineId, serverId) : null;
-}
-
-function ReviewerSignInLink(props: Readonly<{ testID: string; route: string }>) {
-  const router = useRouter();
-  return <TextLinkButton size="meta" testID={props.testID} label={t('session.agentAuthRequired.action')}
-    onPress={() => router.push(props.route as never)} />;
-}
-
 /**
  * A running Review's Stop: its Workflow run's own Stop through the inline run controls owner (as "Stop reviewing" on a
  * Session's run fold), lifted to the page as its primary. It reads the run once when the store doesn't hold it yet.
  */
-function ReviewRunStop(props: Readonly<{ runId: string; sourceServerId: string | undefined; ownRun: boolean;
+function ReviewRunStop(props: Readonly<{ runId: string; title: string; sourceServerId: string | undefined; ownRun: boolean;
   round: ClosableReviewRound | null; onAction: (action: PageHeaderPrimaryAction | null) => void }>) {
   const { binding: lifetime } = useServerCredentialAccountScopeBinding(props.sourceServerId);
   const run = useWorkflowRun(props.runId, { scope: lifetime?.scope ?? null, enabled: Boolean(lifetime) })?.summary ?? null;
@@ -1654,16 +1992,16 @@ function ReviewRunStop(props: Readonly<{ runId: string; sourceServerId: string |
   React.useEffect(() => () => props.onAction(null), [props.onAction]);
   // An ended run whose computer still has to finish it is not over yet; a read without an answer says nothing.
   const over = run ? isTerminalAutomationRunStateV3(run.state) && run.workflowCustodyState !== 'pending' : answered && props.ownRun;
-  if (over && lifetime && props.round) return <ReviewRoundClose round={props.round} scope={lifetime.scope} onAction={props.onAction} />;
-  return run && lifetime ? <ReviewRunStopControl run={run} lifetime={lifetime} onAction={props.onAction} /> : null;
+  if (over && lifetime && props.round) return <ReviewRoundClose title={props.title} round={props.round} scope={lifetime.scope} onAction={props.onAction} />;
+  return run && lifetime ? <ReviewRunStopControl title={props.title} run={run} lifetime={lifetime} onAction={props.onAction} /> : null;
 }
 
 type ClosableReviewRound = Parameters<typeof closeReviewRound>[1];
 
 /** Stop for a round nothing works on any more: there is no run to stop, so it ends the round itself. */
-function ReviewRoundClose(props: Readonly<{ round: ClosableReviewRound; scope: ServerAccountScope;
+function ReviewRoundClose(props: Readonly<{ title: string; round: ClosableReviewRound; scope: ServerAccountScope;
   onAction: (action: PageHeaderPrimaryAction | null) => void }>) {
-  const { onAction, scope } = props;
+  const { onAction, scope, title } = props;
   const { reviewId, roundOrdinal, runs } = props.round;
   const [pending, setPending] = React.useState(false);
   const close = React.useCallback(async () => {
@@ -1675,26 +2013,26 @@ function ReviewRoundClose(props: Readonly<{ round: ClosableReviewRound; scope: S
     }
   }, [reviewId, roundOrdinal, runs, scope]);
   React.useEffect(() => {
-    onAction({ title: t('workflows.transcriptCard.stopReviewing'), icon: 'stop', presentation: 'secondary',
+    onAction({ title, icon: 'stop', presentation: 'secondary',
       testID: 'review-detail:stop', loading: pending, disabled: pending, onPress: () => { void close(); } });
-  }, [close, onAction, pending]);
+  }, [close, onAction, pending, title]);
   React.useEffect(() => () => onAction(null), [onAction]);
   return null;
 }
 
-function ReviewRunStopControl(props: Readonly<{ run: WorkflowRunSummaryV1; lifetime: ServerAccountScopeLifetime;
+function ReviewRunStopControl(props: Readonly<{ title: string; run: WorkflowRunSummaryV1; lifetime: ServerAccountScopeLifetime;
   onAction: (action: PageHeaderPrimaryAction | null) => void }>) {
   const controls = useWorkflowInlineRunControls({ run: props.run, definition: null, acceptedContext: null,
     accountLifetime: props.lifetime, canEdit: true, onStarted: noStart });
-  const { onAction } = props;
+  const { onAction, title } = props;
   const stoppable = props.run.availability.cancel && !controls.cancelRequested;
   const pending = controls.pendingControl;
   const submit = controls.submitControl;
   React.useEffect(() => {
-    onAction(stoppable ? { title: t('workflows.transcriptCard.stopReviewing'), icon: 'stop', presentation: 'secondary',
+    onAction(stoppable ? { title, icon: 'stop', presentation: 'secondary',
       testID: 'review-detail:stop', loading: pending === 'cancel', disabled: pending !== null,
       onPress: () => { void submit('cancel'); } } : null);
-  }, [onAction, pending, stoppable, submit]);
+  }, [onAction, pending, stoppable, submit, title]);
   return controls.controlError ? <SurfaceStateCard
     testID="review-detail:stop-control-error" size="line" kind="error"
     accessibilitySemantics={controls.controlError.accessibilitySemantics}
@@ -1703,11 +2041,12 @@ function ReviewRunStopControl(props: Readonly<{ run: WorkflowRunSummaryV1; lifet
 }
 
 function ReviewExecutionRunStop(props: Readonly<{
+  title: string;
   run: Extract<ReviewRunReferenceV1, { kind: 'execution' }>;
   lifetime: ServerAccountScopeLifetime;
   onAction: (action: PageHeaderPrimaryAction | null) => void;
 }>) {
-  const { run, lifetime, onAction } = props;
+  const { run, lifetime, onAction, title } = props;
   const { executeForPresentation, ready } = useMountedActionExecution(lifetime.scope, { accountLifetime: lifetime });
   const [pending, setPending] = React.useState(false);
   const stop = React.useCallback(async () => {
@@ -1721,10 +2060,10 @@ function ReviewExecutionRunStop(props: Readonly<{
     }
   }, [executeForPresentation, run.machineId, run.runId, run.sessionId]);
   React.useEffect(() => {
-    onAction(ready ? { title: t('workflows.transcriptCard.stopReviewing'), icon: 'stop', presentation: 'secondary',
+    onAction(ready ? { title, icon: 'stop', presentation: 'secondary',
       testID: 'review-detail:stop', loading: pending, disabled: pending,
       onPress: () => { void stop(); } } : null);
-  }, [onAction, pending, ready, stop]);
+  }, [onAction, pending, ready, stop, title]);
   React.useEffect(() => () => onAction(null), [onAction]);
   return null;
 }
@@ -1732,27 +2071,41 @@ function ReviewExecutionRunStop(props: Readonly<{
 function noStart(): void {}
 
 type ReviewerSteps = ReturnType<typeof projectRoundReviewerSteps> | undefined;
+type WorkflowReviewerRuns = Readonly<{ runId: string; lifetime: ServerAccountScopeLifetime; runs: readonly RunningReviewerRun[] }>;
 
 /**
  * A running round's reviewers that ended or wait for approval, read from its Workflow run (pushed, never polled) and
- * lifted to the page. The page hears only when a reviewer ends, starts or stops waiting, not every step the run writes.
+ * lifted to the page. The page hears only when a reviewer ends, starts or stops waiting, or its own tool moves on, not
+ * every step the run writes.
  */
 function ReviewRunReviewerSteps(props: Readonly<{ runId: string; reviewId: string; round: ReviewRecordRound;
-  lifetime: ServerAccountScopeLifetime; onSteps: React.Dispatch<React.SetStateAction<ReviewerSteps>> }>) {
-  const { onSteps, reviewId, round, runId } = props;
+  lifetime: ServerAccountScopeLifetime; onSteps: React.Dispatch<React.SetStateAction<ReviewerSteps>>;
+  onRuns: React.Dispatch<React.SetStateAction<WorkflowReviewerRuns | undefined>> }>) {
+  const { lifetime, onRuns, onSteps, reviewId, round, runId } = props;
   const { byRunId } = useWorkflowInlineRunInvocations({ runIds: [runId], accountLifetime: props.lifetime, enabled: true });
   const invocations = byRunId.get(runId);
+  const machineId = useWorkflowRun(runId, { scope: props.lifetime.scope })?.summary?.machineId;
+  const reviewerRuns = React.useMemo(() => readRunningReviewerRuns(
+    invocations?.map(({ index, progress }) => ({ lifecycle: index.lifecycle, progress })) ?? [], machineId), [invocations, machineId]);
   React.useEffect(() => {
     const steps = invocations && projectRoundReviewerSteps(reviewId, round, invocations);
     const stands = (step: ReviewRoundReviewerStep | undefined) => typeof step === 'object' ? step.outcome : step;
     onSteps(previous => previous?.size === steps?.size && [...steps ?? []].every(([id, step]) =>
       stands(previous?.get(id)) === stands(step)) ? previous : steps);
   }, [invocations, onSteps, reviewId, round]);
-  React.useEffect(() => () => onSteps(undefined), [onSteps]);
+  React.useEffect(() => {
+    onRuns(previous => {
+      const runs = retainKeyedRows(previous?.runs ?? [], reviewerRuns, ({ reviewerId }) => reviewerId);
+      return previous?.runId === runId && previous.lifetime === lifetime && previous.runs === runs
+        ? previous : { runId, lifetime, runs };
+    });
+  }, [lifetime, onRuns, reviewerRuns, runId]);
+  React.useEffect(() => () => { onSteps(undefined); onRuns(undefined); }, [onRuns, onSteps]);
   return null;
 }
 
 const styles = StyleSheet.create((theme) => ({
+  findingPage: { gap: theme.space.s16 },
   // Each control reaches a full press target past its own line, so two of them need this much room between.
   runActions: { gap: theme.space.s16 },
   failedActions: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s16 },

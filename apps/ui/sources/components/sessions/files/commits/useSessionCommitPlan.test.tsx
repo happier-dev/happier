@@ -653,6 +653,9 @@ describe('exact workspace commit plans', () => {
         expect(latest.current?.phase).toBe('ready');
         expect(screen.findByTestId('commit-group:g1')).toBeTruthy();
         expect(latest.current?.proposal?.groups[0]?.changes[0]?.changeRefs).toEqual([occurrence.id]);
+        // The computer refuses a proposal it is still writing: the groups read, Create waits.
+        expect(latest.current?.actions.onCreate).toBeUndefined();
+        expect(screen.findByTestId('commit-proposal-create')?.props.disabled).toBe(true);
         expect(screen.findByTestId('commit-proposal-writing')).toBeNull();
         expect(screen.findByTestId('commit-proposal-notify')).toBeTruthy();
         expect(screen.findByTestId('notify-run-terminal-cancel:commit-plan-generator')).toBeTruthy();
@@ -669,6 +672,7 @@ describe('exact workspace commit plans', () => {
         await act(async () => applySavedScmDiffSummaryResult(requestKey, complete));
         expect(screen.findByTestId('commit-group:g1')).toBeTruthy();
         expect(screen.findByTestId('commit-proposal-notify')).toBeNull();
+        expect(screen.findByTestId('commit-proposal-create')?.props.disabled).toBeFalsy();
     });
 
     it('regenerates a restored proposal with its stored runner without visiting the empty-state picker', async () => {

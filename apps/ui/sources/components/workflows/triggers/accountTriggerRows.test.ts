@@ -144,6 +144,19 @@ describe('projectAccountTriggerRows', () => {
         expect(rows[1]?.subtitle).not.toContain('workflows.triggers.row.workflowUnavailable');
         expect(rows[1]?.off).toBe(false);
     });
+    it.each([
+        [{ sourceUnavailableCode: 'machine_offline' }, 'workflows.triggers.row.sourceComputerOff(machine=null)'],
+        [{ sourceUnavailableCode: 'machine_unavailable' }, 'workflows.triggers.row.sourceComputerOff(machine=null)'],
+        [{ sourceUnavailableCode: 'target_unavailable' }, 'workflows.triggers.row.sourceFolderUnusable'],
+        [{}, 'workflows.triggers.row.sourceFileMissing(file=nightly.yaml)'],
+        [{ sourceUnavailableCode: 'invalid_input' }, 'workflows.triggers.row.sourceFileMistake(file=nightly.yaml)'],
+    ])('says why a repository schedule cannot start: %j', (state, reason) => {
+        const unavailable = { ...set('nightly', { health: 'source_unavailable',
+            target: { kind: 'workflow', ref: 'repo:.happier/workflows/nightly.yaml' }, triggers: [daily('t1', '0 2 * * *')] }), ...state };
+        const [row] = projectAccountTriggerRows({ resolveWorkflowTitle: () => null, sets: [unavailable as WorkflowTriggerSetV1] });
+        expect(row).toMatchObject({ subtitle: reason, off: false });
+        expect(row).not.toHaveProperty('sourceGone');
+    });
     it('reads each Account inline set as "{when}" over what it runs, from the trigger owner\'s list', () => {
         const rows = projectAccountTriggerRows({
             resolveWorkflowTitle: () => null,

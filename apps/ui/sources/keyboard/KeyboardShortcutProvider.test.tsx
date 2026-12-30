@@ -763,9 +763,10 @@ describe('KeyboardShortcutProvider', () => {
         `, { url: 'https://happier.test/' });
         vi.stubGlobal('window', dom.window);
         vi.stubGlobal('document', dom.window.document);
-        const first = dom.window.document.querySelector<HTMLButtonElement>('#a')!;
-        const focused = dom.window.document.querySelector<HTMLButtonElement>('#b')!;
-        const ordinary = dom.window.document.querySelector<HTMLButtonElement>('#c')!;
+        const document: Document = dom.window.document;
+        const first = document.querySelector<HTMLButtonElement>('#a')!;
+        const focused = document.querySelector<HTMLButtonElement>('#b')!;
+        const ordinary = document.querySelector<HTMLButtonElement>('#c')!;
         const opened: string[] = [];
         for (const row of [first, focused, ordinary]) {
             // Model the Pressable/staged-move boundary that stops Enter before it bubbles to window.

@@ -40,6 +40,16 @@ function record(value: unknown): Record<string, unknown> {
     ? value as Record<string, unknown> : {};
 }
 
+function claudeConversation(body: Record<string, unknown>, request: IncomingMessage): string | undefined {
+  const header = request.headers['x-claude-code-session-id'];
+  if (typeof header === 'string') return header;
+  const user = record(body.metadata).user_id;
+  if (typeof user !== 'string') return undefined;
+  if (!user.startsWith('{')) return user.match(/_session_([a-f0-9-]+)$/i)?.[1];
+  const id = record(JSON.parse(user)).session_id;
+  return typeof id === 'string' ? id : undefined;
+}
+
 async function readBody(request: IncomingMessage): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
   for await (const chunk of request) chunks.push(Buffer.from(chunk));
@@ -104,7 +114,7 @@ export async function startConnectedServicesPoolVendor(tls: { key: Buffer; cert:
   const exhaustedApiKeys = new Set<string>();
   const modelGates = new Map<string, { matchesInput: (input: string) => boolean; arrived: () => void; released: Promise<void> }[]>();
   const quotaResets = new Map<string, number>();
-  const turns: Array<{ account: string; input: string; status: number }> = [];
+  const turns: Array<{ account: string; input: string; status: number; conversation?: string }> = [];
   const requests: Array<{ path: string; account: string | undefined; status: number }> = [];
   const server = createServer(tls, (request, response) => {
     response.once('finish', () => {
@@ -147,7 +157,9 @@ export async function startConnectedServicesPoolVendor(tls: { key: Buffer; cert:
       const limited = reset > now;
       const exhausted = exhaustedApiKeys.has(account);
       const status = exhausted && claude ? 400 : limited || exhausted ? 429 : 200;
-      if (usesTools) turns.push({ account, input, status });
+      if (usesTools) turns.push({
+        account, input, status, ...(claude ? { conversation: claudeConversation(body, request) } : {}),
+      });
       if (exhausted && claude) return json(response, 400, {
         type: 'error', error: { type: 'invalid_request_error', message: 'Your credit balance is too low to access the Anthropic API.' },
       });
@@ -177,6 +189,30 @@ export async function startConnectedServicesPoolVendor(tls: { key: Buffer; cert:
       }
       return streamReply(response, typeof body.model === 'string' ? body.model : 'fixture-model',
         `Answer from ${account}.`, claude, body.stream === true);
+    }
+    if (request.headers.host === 'openrouter.ai') {
+      if (request.method === 'GET' && path === '/api/v1/key') {
+        return json(response, 200, { data: { usage: 0, limit: 100 } });
+      }
+      if (request.method === 'GET' && (path === '/api/v1/models' || path === '/api/v1/models/user')) {
+        return json(response, 200, { data: [{ id: 'openai/gpt-5.4', name: 'Gateway fixture', context_length: 128000 }] });
+      }
+      if (request.method === 'POST' && path === '/api/v1/chat/completions') {
+        const body = await readBody(request);
+        const messages = Array.isArray(body.messages) ? body.messages.map(record) : [];
+        const input = JSON.stringify(messages.filter(message => message.role === 'user').map(message => message.content));
+        turns.push({ account, input, status: 200 });
+        response.writeHead(200, { 'content-type': 'text/event-stream' });
+        const id = randomUUID();
+        for (const [delta, finish] of [[{ role: 'assistant', content: `Answer from ${account}.` }, null], [{}, 'stop']]) {
+          response.write('data: ' + JSON.stringify({
+            id, created: now, model: body.model, object: 'chat.completion.chunk',
+            choices: [{ index: 0, delta, finish_reason: finish }],
+          }) + '\n\n');
+        }
+        response.end('data: [DONE]\n\n');
+        return;
+      }
     }
     if (path.endsWith('/wham/usage')) return json(response, 200, {
       user_id: `user-${account}`, account_id: identity.accountId, email: identity.email, plan_type: 'plus',
@@ -229,6 +265,7 @@ export async function startConnectedServicesPoolVendor(tls: { key: Buffer; cert:
     addAccount(account: string, accessToken: string) { accountByToken.set(accessToken, account); },
     limit(account: string, resetAtMs: number) { quotaResets.set(account, Math.floor(resetAtMs / 1000)); },
     exhaustApiKey(account: string) { exhaustedApiKeys.add(account); },
+    restoreApiKey(account: string) { exhaustedApiKeys.delete(account); },
     holdModelResponse(account: string, matchesInput: (input: string) => boolean) {
       const arrived = Promise.withResolvers<void>();
       const released = Promise.withResolvers<void>();

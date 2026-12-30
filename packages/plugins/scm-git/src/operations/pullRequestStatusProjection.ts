@@ -33,7 +33,8 @@ export async function resolveDefaultPullRequestStatusProjectionRegistry(): Promi
     throw new Error('Git SCM operations require a host-injected SCM hosting provider registry resolver.');
 }
 
-function readRemoteUrl(remote: ScmWorkingSnapshot['repo']['remotes'][number]): string | null {
+/** The repository a remote stands for: its provider, and so every pull request number, is read from this address. */
+export function readRemoteUrl(remote: ScmWorkingSnapshot['repo']['remotes'][number]): string | null {
     return remote.pushUrl ?? remote.fetchUrl ?? null;
 }
 

@@ -28,6 +28,7 @@ import {
   UsageShowAllRows,
   useUsagePluginTheme,
   useUsagePageLayoutId,
+  useUsageSessionPageHost,
   type UsageBodyProps,
 } from './usageBodyKit';
 import { adviseUsageBankedReset, type UsagePlanAccount, type UsagePlanEvent } from './plans/usagePlansModel';
@@ -98,21 +99,24 @@ export function UsageResetPlannerWidget(props: UsageBodyProps) {
   const { projection, nameOf, nowMs } = plans;
   const presentation = useWidgetPresentation();
   const layoutId = useUsagePageLayoutId();
+  const openedSessionId = useUsageSessionPageHost() ?? undefined;
   const useCalendarSizes = layoutId !== 'overview' && layoutId !== 'coach';
   // A tile keeps to the shared timeline, whose own rows are the exact list at that size.
   const tile = presentation?.size === 'small';
   // With room for a lane per plan the planner is the timeline across the coming days (lab `p2reset`, p2sheet-D); a
   // narrow column (a phone, lab p2sheet-P) lists the next resets first with the rest one press away.
   const width = presentation?.geometry?.width ?? null;
-  const week = useCalendarSizes && presentation?.size === 'medium';
+  const homeWeek = layoutId === null && presentation?.size === 'medium';
+  const week = useCalendarSizes && presentation?.size === 'medium' && !homeWeek;
   const calendar = useCalendarSizes && (presentation?.size === 'full' || presentation?.size === 'tall' || presentation?.size === 'large');
-  // Wide is the next reset beside the coming week as one strip (Home's default Resets, lab final Home): the size
-  // chooses it, never the card's pixel width, which on Home always has room for a lane per plan.
-  const strip = useCalendarSizes && presentation?.size === 'wide';
+  // Wide is the next reset beside the coming week as one strip (Home's default Resets, lab final Home), Medium on Home
+  // the figure over the same strip: the size chooses it, never the card's pixel width, which on Home always has room
+  // for a lane per plan.
+  const strip = homeWeek || (useCalendarSizes && presentation?.size === 'wide');
   const laneRoom = width !== null && width >= HAPPIER_DATA_METRICS.laneSideLabelMinWidthPx;
   // Full is the calendar where lanes keep their side labels; a phone column is the agenda under the same lead.
   const lanes = week || (calendar && (width === null || laneRoom)) || (!tile && !strip && laneRoom);
-  const phone = useDeviceType() === 'phone';
+  const stacked = useDeviceType() === 'phone' || homeWeek;
   const [expanded, setExpanded] = React.useState(false);
   const [retainedWallets, setRetainedWallets] = React.useState<ReadonlySet<string>>(() => new Set());
   const retainWallet = React.useCallback((accountKey: string, retain: boolean) => {
@@ -129,7 +133,8 @@ export function UsageResetPlannerWidget(props: UsageBodyProps) {
   // A scoped Session keeps its private queued-message list. The Account view uses metadata only.
   const sessions = props.query.session;
   const sessionId = Array.isArray(sessions) ? (sessions.length === 1 ? sessions[0]! : null) : (sessions ?? null);
-  useWidgetFrameBodyCaption(t('usage.board.plans.resetsCaption'));
+  // Off the Usage page (a Home card) the reset it leads with names its account.
+  useWidgetFrameBodyCaption(layoutId === null ? null : t('usage.board.plans.resetsCaption'));
   if (projection.accounts.length === 0) {
     return (
       <View style={styles.body}>
@@ -159,8 +164,8 @@ export function UsageResetPlannerWidget(props: UsageBodyProps) {
     return [];
   });
   const walletRows = withCredits.length > 0 ? (
-    <WalletRows accounts={withCredits} serverId={props.serverId} nameOf={nameOf} nowMs={nowMs} onApplied={settle}
-      retainWallet={retainWallet} testID={props.testID} />
+    <WalletRows accounts={withCredits} serverId={props.serverId} openedSessionId={openedSessionId}
+      nameOf={nameOf} nowMs={nowMs} onApplied={settle} retainWallet={retainWallet} testID={props.testID} />
   ) : null;
   const nextReset = useCalendarSizes ? projection.events.find(event => event.kind === 'reset') : undefined;
   const dayStartMs = resetLocalDayStart(nowMs);
@@ -168,6 +173,10 @@ export function UsageResetPlannerWidget(props: UsageBodyProps) {
   const weekEnd = week ? resetLocalDayStart(dayStartMs, 7) : undefined;
   const stripDaybreaks = strip ? Array.from({ length: 8 }, (_, day) => resetLocalDayStart(dayStartMs, day)) : null;
   const chartEvents = weekEnd === undefined ? projection.events : projection.events.filter(event => event.atMs < weekEnd);
+  // Home's Full card is one coming week with a lane per service, as every plan's own lane would no longer fit it (lab
+  // home-widgets-1212 r2 `lanesPic`); up to three plans keep a lane each.
+  const byService = layoutId === null && calendar && presentation?.size === 'full'
+    && new Set(projection.events.map(event => event.accountKey)).size > SERVICE_LANES_ABOVE_PLANS;
   const outsideWeek = weekEnd === undefined ? [] : projection.events.slice(chartEvents.length);
   return (
     <View style={styles.body} testID={`${props.testID}.resets`}>
@@ -179,19 +188,21 @@ export function UsageResetPlannerWidget(props: UsageBodyProps) {
           reason={t('usage.board.plans.resetsNoneReason')}
         />
       ) : projection.events.length > 0 && stripDaybreaks ? (
-        // A phone has no room for the strip beside the figure: the figure stands over it.
-        <View style={phone ? styles.body : styles.stripRow}>
-          {nextReset ? <View style={phone ? null : styles.stripLead}>
+        // Medium and a phone have no room for the strip beside the figure: the figure stands over it.
+        <View style={stacked ? styles.body : styles.stripRow}>
+          {nextReset ? <View style={stacked ? null : styles.stripLead}>
             <ResetSummary accounts={projection.accounts} event={nextReset} nameOf={nameOf} nowMs={nowMs} hairline={false}
               testID={`${props.testID}.next`} />
           </View> : null}
-          <View style={phone ? null : styles.stripPlot}>
+          <View style={stacked ? null : styles.stripPlot}>
             <ResetWeekStrip accounts={projection.accounts} events={projection.events} nameOf={nameOf} nowMs={nowMs}
               daybreaks={stripDaybreaks} nextKey={nextReset?.key ?? null} testID={`${props.testID}.week`} />
           </View>
         </View>
       ) : projection.events.length > 0 ? (
         <>
+          {/* The summary owns the room on both sides of its hairline: what it leads follows without a second gap. */}
+          <View style={nextReset ? null : styles.body}>
           {nextReset ? <ResetSummary accounts={projection.accounts} event={nextReset} nameOf={nameOf} nowMs={nowMs}
             testID={`${props.testID}.next`} /> : null}
           {tile || lanes ? <ResetTimeline
@@ -202,7 +213,9 @@ export function UsageResetPlannerWidget(props: UsageBodyProps) {
             lanes={lanes}
             dayStartMs={dayStartMs}
             dayEndMs={dayEndMs}
-            weekEnd={weekEnd}
+            weekEnd={byService ? resetLocalDayStart(dayStartMs, 7) : weekEnd}
+            byService={byService}
+            nextKey={layoutId === null ? nextReset?.key ?? null : null}
             testID={`${props.testID}.timeline`}
           /> : (() => {
             // The summary already shows the next reset, so the visible list goes on from the one after it. The list stays the
@@ -221,6 +234,7 @@ export function UsageResetPlannerWidget(props: UsageBodyProps) {
                 hidden={lead.hidden} expanded={expanded} onToggle={() => setExpanded((value) => !value)} />
             </>;
           })()}
+          </View>
           {outsideWeek.length > 0 ? <>
             {expanded ? <ResetList accounts={projection.accounts} events={outsideWeek} nameOf={nameOf} nowMs={nowMs}
               testID={`${props.testID}.later`} /> : null}
@@ -292,9 +306,10 @@ export function UsageResetPlannerWidget(props: UsageBodyProps) {
   );
 }
 
-function WalletRows({ accounts, serverId, nameOf, nowMs, onApplied, retainWallet, testID }: Readonly<{
+function WalletRows({ accounts, serverId, openedSessionId, nameOf, nowMs, onApplied, retainWallet, testID }: Readonly<{
   accounts: readonly UsagePlanAccount[];
   serverId: string;
+  openedSessionId?: string;
   nameOf: (account: UsagePlanAccount) => UsagePlanAccountName;
   nowMs: number;
   onApplied: () => void;
@@ -313,6 +328,7 @@ function WalletRows({ accounts, serverId, nameOf, nowMs, onApplied, retainWallet
           serviceId={buildQualifiedPluginContributionKey(account.service)}
           accountId={account.accountId}
           serverId={serverId}
+          openedSessionId={openedSessionId}
           snapshotFetchedAtMs={account.observedAtMs}
           now={nowMs}
           onApplied={onApplied}
@@ -356,9 +372,11 @@ function walletSummary(accounts: readonly UsagePlanAccount[], nowMs: number): st
     expires: expiries.length ? formatResetAtTime(Math.min(...expiries), nowMs) : null });
 }
 
-function ResetMarker(props: Readonly<{ kind: UsagePlanEvent['kind'] }>) {
+/** `lit`: on Home the next reset alone takes the amber, and every other moment is quiet ink. */
+function ResetMarker(props: Readonly<{ kind: UsagePlanEvent['kind']; lit?: boolean }>) {
   const { theme } = useUnistyles();
-  const accent = usageSignatureAccent(theme);
+  const accent = props.lit === undefined ? usageSignatureAccent(theme)
+    : props.lit ? theme.colors.state.warning.foreground : theme.colors.text.tertiary;
   switch (props.kind) {
     case 'reset':
       return <View style={[styles.dot, { backgroundColor: accent }]} />;
@@ -397,6 +415,10 @@ function ResetTimeline(
     dayStartMs: number;
     dayEndMs: number;
     weekEnd?: number;
+    /** One lane per service, holding all its plans' moments; the plan is named by the mark's own reading. */
+    byService?: boolean;
+    /** On Home: the one moment that is lit. */
+    nextKey?: string | null;
     testID: string;
   }>,
 ) {
@@ -426,6 +448,18 @@ function ResetTimeline(
   const byKey = new Map(props.accounts.map(account => [account.key, account]));
   const eventsByKey = new Map(props.events.map(event => [event.key, event]));
   const kinds = [...new Set(props.events.map(event => event.kind))];
+  const nameOfEvent = (event: UsagePlanEvent) => {
+    const account = byKey.get(event.accountKey);
+    return account ? props.nameOf(account) : null;
+  };
+  const services = new Map<string, { plans: Set<string>; after?: string }>();
+  if (props.byService) for (const event of props.events) {
+    const key = nameOfEvent(event)?.serviceLabel ?? '';
+    const service = services.get(key) ?? { plans: new Set<string>() };
+    service.plans.add(event.accountKey);
+    if (event.atMs >= end) service.after ??= `${formatMoment(event.atMs, props.nowMs)} →`;
+    services.set(key, service);
+  }
   return <View style={styles.timeline}><IntervalTimeline theme={theme} label={t('usage.board.plans.resetsCaption')} testID={props.testID}
     domain={{ start, end }}
     size={presentation?.size === 'small' ? 'tile' : 'full'}
@@ -440,25 +474,32 @@ function ResetTimeline(
       const name = account ? props.nameOf(account) : null;
       const numbered = name ? planAccountNumberedLines(name) : null;
       const datum = resetEventDatum(event, name?.title ?? '');
+      const service = props.byService ? services.get(name?.serviceLabel ?? '') : undefined;
+      const left = event.kind === 'reset' && event.window?.remainingFraction != null
+        ? t('usage.board.plans.listLeftNow', { percent: formatPlanPercent(event.window.remainingFraction) }) : null;
       return { id: event.key, kind: 'point' as const,
         label: [name?.primaryLabel ?? name?.title, name?.qualifier, eventText(event)].filter(Boolean).join(' · '),
         // A lane is the plan: its identity, never its title alone, so two "Leeroy" accounts keep their own lanes.
-        lane: name ? name.identity ? `${name.primaryLabel ?? name.title} · ${name.identity}` : name.title : '',
+        ...(service ? { lane: name?.serviceLabel ?? '', laneMeta: String(service.plans.size),
+          laneGlyph: <ConnectedServiceMark service={name?.service} legacyServiceId={name?.legacyServiceId ?? null} size="inline" />,
+          ...(service.after ? { laneAfter: service.after } : {}) } : { lane: name ? name.identity ? `${name.primaryLabel ?? name.title} · ${name.identity}` : name.title : '',
         // Drawn as the pool cell draws an account: the name, its address beneath with the local part whole (11-22 #34).
         // Same names told apart only by a number keep it on its own line, so truncation never cuts it (r226 #64).
         ...(name?.identity ? { laneTitle: name.primaryLabel ?? name.title, laneDetail: name.identity }
-          : numbered ? { laneTitle: numbered.title, laneDetail: numbered.detail } : {}),
-        datum: datum ?? { keyboard: false, label: name?.title ?? '', value: formatMoment(event.atMs, props.nowMs) },
+          : numbered ? { laneTitle: numbered.title, laneDetail: numbered.detail } : {}) }),
+        datum: datum ?? { keyboard: false, label: name?.title ?? '',
+          value: [formatMoment(event.atMs, props.nowMs), service ? left : null].filter(Boolean).join(' · ') },
         annotation: datum?.value,
         // Each mark says which window it is ("Weekly", "5-hour") or what happens (lab p2sheet-D).
-        ...(props.lanes ? { markLabel: event.kind === 'reset' && event.label ? event.label : eventText(event) } : {}),
+        ...(props.lanes && !props.byService ? { markLabel: event.kind === 'reset' && event.label ? event.label : eventText(event) } : {}),
         start: event.atMs, end: event.atMs };
     })}
-    renderMarker={interval => <ResetMarker kind={eventsByKey.get(interval.id)!.kind} />} />
+    renderMarker={interval => <ResetMarker kind={eventsByKey.get(interval.id)!.kind}
+      {...(props.nextKey ? { lit: interval.id === props.nextKey } : {})} />} />
     {/* A key earns its line only when marks of two kinds share the lanes; a window mark names itself ("Weekly"). */}
     {props.lanes && kinds.length > 1 ? <View style={styles.legend} testID={`${props.testID}.legend`}>
       {kinds.map(kind => <View key={kind} style={styles.legendKey}>
-        <ResetMarker kind={kind} />
+        <ResetMarker kind={kind} {...(props.nextKey ? { lit: false } : {})} />
         <Text style={[styles.listEvent, text.detail]}>{t(LEGEND_KEYS[kind])}</Text>
       </View>)}
     </View> : null}
@@ -479,6 +520,13 @@ const WEEK_STRIP_MARK_LINES = 2;
 const WEEK_STRIP_COUNT_WIDTH = 18;
 /** The `inline` ConnectedServiceMark's box, which the strip stacks its marks by. */
 const MARK_SIZE = 16;
+
+/** Over this many plans with a moment ahead, Home's Full calendar gives each service one lane. */
+const SERVICE_LANES_ABOVE_PLANS = 3;
+
+/** The service a moment belongs to: what the week strip's marks gather by. */
+const resetServiceKey = (name: UsagePlanAccountName | null) =>
+  name?.service ? `${name.service.pluginId}/${name.service.localId}` : name?.legacyServiceId ?? name?.serviceLabel ?? '';
 
 type WeekStripMark = { readonly key: string; readonly day: number; readonly events: UsagePlanEvent[]; readonly name: UsagePlanAccountName | null };
 
@@ -501,7 +549,7 @@ function ResetWeekStrip(
 ) {
   const { theme } = useUnistyles();
   const text = usePlanText();
-  const accent = usageSignatureAccent(theme);
+  const lit = theme.colors.state.warning.foreground;
   const [width, setWidth] = React.useState(0);
   const byKey = new Map(props.accounts.map(account => [account.key, account]));
   const nameOfEvent = (event: UsagePlanEvent) => {
@@ -519,8 +567,7 @@ function ResetWeekStrip(
   for (const event of inWeek) {
     const name = nameOfEvent(event);
     const day = Math.max(0, daybreaks.findIndex(midnight => midnight > event.atMs) - 1);
-    const service = name?.service ? `${name.service.pluginId}/${name.service.localId}` : name?.legacyServiceId ?? name?.serviceLabel ?? '';
-    const key = `${day}:${service}`;
+    const key = `${day}:${resetServiceKey(name)}`;
     const mark = marks.find(candidate => candidate.key === key);
     if (mark) mark.events.push(event);
     else marks.push({ key, day, events: [event], name });
@@ -537,12 +584,16 @@ function ResetWeekStrip(
     for (let day = 0; day < days.length; day += 1) {
       const mine = marks.filter(mark => mark.day === day);
       if (mine.length === 0) continue;
-      const start = day === 0 ? Math.max(x(mine[0]!.events[0]!.atMs) - markSize / 2, nowX + 4) : x(days[day]!) + 4;
       const end = x(daybreaks[day + 1]!) - 2;
+      const widthOf = (mark: WeekStripMark) => markSize + (mark.events.length > 1 ? WEEK_STRIP_COUNT_WIDTH : 4);
+      // Today's marks stand after now, but late in a narrow day they keep to their own day rather than run into tomorrow's.
+      const start = day === 0
+        ? Math.max(inset, Math.min(Math.max(x(mine[0]!.events[0]!.atMs) - markSize / 2, nowX + 4), end - Math.max(...mine.map(widthOf))))
+        : x(days[day]!) + 4;
       let left = start;
       let line = 0;
       for (const mark of mine) {
-        const markWidth = markSize + (mark.events.length > 1 ? WEEK_STRIP_COUNT_WIDTH : 4);
+        const markWidth = widthOf(mark);
         if (left + markWidth > end && left > start) { line += 1; left = start; }
         if (line >= WEEK_STRIP_MARK_LINES) { hiddenByDay.set(day, (hiddenByDay.get(day) ?? 0) + mark.events.length); continue; }
         placed.push({ mark, left, line });
@@ -581,7 +632,7 @@ function ResetWeekStrip(
             return <View key={event.key} pointerEvents="none" style={[styles.weekDawn, {
               left: x(event.atMs) - radius, width: radius * 2, height: radius,
               borderTopLeftRadius: radius, borderTopRightRadius: radius,
-              backgroundColor: lead ? accent : quiet, opacity: lead ? 1 : 0.5,
+              backgroundColor: lead ? lit : quiet, opacity: lead ? 1 : 0.5,
             }]} />;
           })}
           {placed.map(({ mark, left, line }) => {

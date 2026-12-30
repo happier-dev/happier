@@ -116,6 +116,46 @@ export function readScmHostingRepositoryIdentity(
     : hostingProvider);
 }
 
+/**
+ * Builds a pull-request web URL on an SCM-resolved deployment. An explicit repository
+ * path is relative to that deployment, including the project on Azure.
+ */
+export function buildScmHostingPullRequestWebUrl(
+  identity: ScmHostingRepositoryIdentityV1,
+  number: number,
+  repositoryPath?: string,
+): string | null {
+  if (!Number.isSafeInteger(number) || number < 1) return null;
+  try {
+    const deployment = new URL(identity.deployment);
+    if (deployment.protocol !== 'https:' || deployment.username || deployment.password
+      || deployment.search || deployment.hash) return null;
+    const base = `${deployment.origin}${deployment.pathname.replace(/\/+$/u, '')}`;
+    const segments = (repositoryPath ?? identity.repository).split('/');
+    if (segments.some(segment => !segment || segment === '.' || segment === '..' || /[\\?#]/u.test(segment))) return null;
+    const path = segments.map(segment => encodeURIComponent(segment)).join('/');
+    switch (identity.kind) {
+      case 'github':
+        return segments.length === 2 ? `${base}/${path}/pull/${number}` : null;
+      case 'gitlab':
+        return segments.length >= 2 ? `${base}/${path}/-/merge_requests/${number}` : null;
+      case 'bitbucket':
+        return segments.length === 2 ? `${base}/${path}/pull-requests/${number}` : null;
+      case 'azure-devops': {
+        // A checkout identity includes the organization already named by the deployment.
+        const projectAndRepository = repositoryPath === undefined ? segments.slice(1) : segments;
+        if (projectAndRepository.length !== 2) return null;
+        const [project, repository] = projectAndRepository.map(segment => encodeURIComponent(segment));
+        return `${base}/${project}/_git/${repository}/pullrequest/${number}`;
+      }
+      default:
+        return null;
+    }
+  } catch {
+    return null;
+  }
+}
+
 /** Reads a project or pull-request URL against a known forge deployment. */
 export function readScmHostingRepositoryIdentityFromWebUrl(
   identity: ScmHostingRepositoryIdentityV1,

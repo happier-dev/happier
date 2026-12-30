@@ -88,6 +88,31 @@ describe('useServerCredentialAccountScopes', () => {
             expect(renders).toBe(2);
         } finally { await hook.unmount(); }
     });
+    it('keeps already-known Home authority on the first render while IndexedDB never answers', async () => {
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+        browser = await installBrowserRuntimeForTests({ url: 'https://app.example.test/' });
+        await seedHomes(browser.storage);
+        await signIn('home-a', 'account-opening-cache');
+        const { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } = await import('./serverCredentialAccountScope');
+        const resolved = await resolveServerCredentialAccountScope('home-a');
+        if (resolved.kind !== 'bound') throw new Error('Expected the Home credential to be resolved');
+        captureServerCredentialAccountScopeLifetime(resolved);
+        const open = vi.spyOn(indexedDB, 'open').mockImplementation(() => new EventTarget() as IDBOpenDBRequest);
+        const { useServerCredentialAccountScopeBindings } = await import('./useServerCredentialAccountScopes');
+        const rendered: (string | undefined)[] = [];
+        const hook = await renderHook(() => {
+            const bindings = useServerCredentialAccountScopeBindings(['home-a']);
+            rendered.push(bindings.get('home-a')?.accountId);
+            return bindings;
+        });
+        try {
+            expect(open).toHaveBeenCalled();
+            expect(rendered[0]).toBe('account-opening-cache');
+        } finally {
+            open.mockRestore();
+            await hook.unmount();
+        }
+    });
     it('binds a new reader of an already bound Home in its first render and draws it once', async () => {
         await signIn('home-a', 'account-a');
         const { useServerCredentialAccountScopeBinding } = await import('./useServerCredentialAccountScopes');

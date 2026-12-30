@@ -106,17 +106,20 @@ export function analyzeMetricWindow(points:readonly NormalizedMetricPoint[],opti
  const intervalDurations=new Set<number>();
  const result=(measurements:Pick<MetricInterval,'value'|'p50'|'p95'|'count'>,intervals:readonly MetricInterval[]):MetricWindowAnalysis=> {
   const inconclusive=[...reasons].some(reason=>reason!=='boundary_gap');
-  const {value,...otherMeasurements}=measurements;
+  const {count,...values}=measurements;
+  // A p95 beyond the last bucket has no number of its own; the median beside it stays measured.
+  const measured=[...reasons].every(reason=>reason==='boundary_gap'||reason==='unbounded_quantile');
   // The trend envelope can hide a shorter contributing series.
   const intervalDurationMs=intervalDurations.size===1?intervalDurations.values().next().value:undefined;
-  return {status:inconclusive?'inconclusive':reasons.size?'partial':'complete',unit:outputUnit,...otherMeasurements,...(!inconclusive&&value!==undefined?{value}:{}),reasons:[...reasons],window,
+  return {status:inconclusive?'inconclusive':reasons.size?'partial':'complete',unit:outputUnit,...(count===undefined?{}:{count}),...(measured?values:{}),reasons:[...reasons],window,
    ...(intervals.length?{observedWindow:intervals.reduce((bounds,interval)=>({since:Math.min(bounds.since,interval.since),until:Math.max(bounds.until,interval.until)}),{since:intervals[0]!.since,until:intervals[0]!.until})}:{}),
    ...(intervalDurationMs===undefined?{}:{intervalDurationMs}),producers,intervals};
  };
  if(!first){reasons.add('no_traffic');return result({},[]);}
  const statistic=options.statistic??(first.metricType==='gauge'||(first.metricType==='sum'&&!first.isMonotonic)?'latest':first.metricType==='histogram'?'p95':'sum');
  if(!unit&&statistic!=='count')reasons.add('unknown_unit');
- if(inWindow.some(point=>point.name!==first.name||(statistic!=='count'&&point.unit!==unit)||point.metricType!==first.metricType))reasons.add('incompatible_series');
+ const incompatibleSeries=inWindow.some(point=>point.name!==first.name||(statistic!=='count'&&point.unit!==unit)||point.metricType!==first.metricType);
+ if(incompatibleSeries)reasons.add('incompatible_series');
  const series=new Map<string,NormalizedMetricPoint[]>();
  for(const point of selected){const key=metricSeriesKey(point);const group=series.get(key)??[];group.push(point);series.set(key,group);}
  if(first.metricType==='gauge'&&statistic==='latest'&&new Set(inWindow.map(metricSeriesKey)).size>1)reasons.add('multiple_gauge_series');
@@ -200,6 +203,7 @@ export function analyzeMetricWindow(points:readonly NormalizedMetricPoint[],opti
  }
  if(statistic==='latest'&&new Set(intervals.map(interval=>interval.until)).size>1)reasons.add('incomparable_intervals');
  const measurements=summarize(intervals,statistic,reasons);
+ if(incompatibleSeries)return result(measurements,[]);
  const grouped=new Map<string,IntervalPoint[]>();
  for(const interval of naturalIntervals){const key=`${interval.since}:${interval.until}`;const group=grouped.get(key)??[];group.push(interval);grouped.set(key,group);}
  const trend:MetricInterval[]=[];

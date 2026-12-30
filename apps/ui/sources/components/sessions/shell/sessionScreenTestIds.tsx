@@ -1,7 +1,9 @@
 import * as React from 'react';
 import { View, type ViewProps } from 'react-native';
 
-const SessionScreenTestIdsEnabledContext = React.createContext(true);
+import { useOptionalSessionSurfaceFocused } from './sessionSurfacePresence';
+
+const SessionScreenTestIdsEnabledContext = React.createContext<boolean | null>(null);
 
 export function SessionScreenTestIdsProvider(props: Readonly<{ enabled: boolean; children: React.ReactNode }>) {
     return (
@@ -12,7 +14,9 @@ export function SessionScreenTestIdsProvider(props: Readonly<{ enabled: boolean;
 }
 
 export function useSessionScreenTestIdsEnabled(): boolean {
-    return React.useContext(SessionScreenTestIdsEnabledContext);
+    const enabled = React.useContext(SessionScreenTestIdsEnabledContext);
+    const focused = useOptionalSessionSurfaceFocused();
+    return enabled ?? focused ?? true;
 }
 
 export function useOptionalSessionScreenTestId(id: string): string | undefined {

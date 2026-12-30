@@ -2,33 +2,27 @@ import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const DEFAULT_TARGET_NAME = 'ExpoWidgetsTarget';
-const DEFAULT_REQUIRED_WIDGET_NAMES = [
-  'HappierFocusWidget',
-  'HappierSessionsWidget',
-  'HappierFocusLiveActivity',
-];
+import widgetConfig from '../widgetExtensionConfig.cjs';
+
+const { widgetExtensionTarget, widgetExtension } = widgetConfig;
 
 export function stripAnsiSequences(raw) {
   return String(raw ?? '').replace(/\u001B\[[0-9;]*m/g, '');
 }
 
-export function assertExpoWidgetsIntrospectionOutput(
-  rawOutput,
-  {
-    targetName = DEFAULT_TARGET_NAME,
-    requiredWidgetNames = DEFAULT_REQUIRED_WIDGET_NAMES,
-  } = {},
-) {
+export function assertExpoWidgetsIntrospectionOutput(rawOutput) {
   const output = stripAnsiSequences(rawOutput);
+  const targetName = widgetExtensionTarget;
+  const { widgetName, sourceFiles } = widgetExtension;
 
   const targetPattern = new RegExp(`targetName:\\s*['"]${targetName}['"]`);
   if (!targetPattern.test(output)) {
     throw new Error(`Expo widgets introspection did not include targetName '${targetName}'.`);
   }
 
-  const bundleIdentifierMatch = output.match(/bundleIdentifier:\s*['"]([^'"\n]+)['"]/);
-  if (!bundleIdentifierMatch) {
+  const bundleIdentifier = Array.from(output.matchAll(/bundleIdentifier:\s*['"]([^'"\n]+)['"]/g), (match) => match[1])
+    .find((identifier) => identifier.endsWith(`.${targetName}`));
+  if (!bundleIdentifier) {
     throw new Error('Expo widgets introspection did not include a widget target bundleIdentifier.');
   }
 
@@ -37,19 +31,17 @@ export function assertExpoWidgetsIntrospectionOutput(
     throw new Error('Expo widgets introspection did not enable ActivityKit push notifications.');
   }
 
-  for (const widgetName of requiredWidgetNames) {
-    const widgetPattern = new RegExp(`name:\\s*['"]${widgetName}['"]`);
-    if (!widgetPattern.test(output)) {
-      throw new Error(`Expo widgets introspection did not include required widget '${widgetName}'.`);
+  const entryPattern = new RegExp(`widgetName:\\s*['"]${widgetName}['"]`);
+  if (!entryPattern.test(output)) {
+    throw new Error(`Expo widgets introspection did not include extension entry '${widgetName}'.`);
+  }
+  for (const file of sourceFiles) {
+    if (!output.includes(`'${file}'`) && !output.includes(`"${file}"`)) {
+      throw new Error(`Expo widgets introspection did not include extension source '${file}'.`);
     }
   }
 
-  return {
-    targetName,
-    bundleIdentifier: bundleIdentifierMatch[1],
-    enablePushNotifications: true,
-    widgetNames: [...requiredWidgetNames],
-  };
+  return { targetName, bundleIdentifier, enablePushNotifications: true, widgetName };
 }
 
 export function validateExpoWidgetsNativeSync({
@@ -99,7 +91,7 @@ function runCli() {
         `target=${summary.targetName}`,
         `bundleIdentifier=${summary.bundleIdentifier}`,
         `pushNotifications=${summary.enablePushNotifications ? 'enabled' : 'disabled'}`,
-        `widgets=${summary.widgetNames.join(',')}`,
+        `entry=${summary.widgetName}`,
       ].join(' '),
     );
   } catch (error) {

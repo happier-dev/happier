@@ -1,6 +1,6 @@
 import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { isPluginError } from '@happier-dev/protocol/plugins/errors';
+import { isPluginError, isPluginErrorData } from '@happier-dev/protocol/plugins/errors';
 import { projectDatabaseConnectionResourceReadV1 } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
 import { readDatabaseProviderReadRecoveryDetailsV1, type DatabaseProviderReadRecoveryDetailsV1 } from '@happier-dev/protocol/databases/databaseResourceIdentityV1';
 import { DATABASE_CAPTURE_RESOURCE_REF_V1, TELEMETRY_METRICS_READ_ACTION_ID_V1, TELEMETRY_REQUESTS_WINDOW_MS_V1 } from '@happier-dev/database-protocol';
@@ -14,7 +14,7 @@ import { StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/jso
 import { ACTION_INVOKE_ACTION_ID_V1, isScmReviewWorkspaceMaterializationActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { bindPresentUserActionConfirmation } from '@/sync/ops/actions/presentUserConfirmation';
 import { DaemonContributionRegistryProjectionDescribeRequestSchema, DaemonPluginUiTargetedContributionsReadRequestSchema, DaemonPluginSettingsGetRequestSchema, DaemonPluginSettingsGetResponseSchema, DaemonPluginSettingsSetRequestSchema, DaemonPluginSettingsSetResponseSchema, DaemonPluginSecretStatusRequestSchema, DaemonPluginSecretStatusResponseSchema, DaemonPluginSecretSetRequestSchema, DaemonPluginSecretSetResponseSchema, DaemonPluginSecretDeleteRequestSchema, DaemonPluginSecretDeleteResponseSchema, DaemonPluginStructuredMessageActionExecuteResponseSchema, DaemonPluginActionFormConnectedAccountOptionsResolveRequestSchema, DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema, DaemonPluginActionSchemasReadRequestSchema, DaemonPluginActionSchemasReadResponseSchema, DaemonPluginUiResourceReadRequestSchema, DaemonPluginUiResourceReadResponseSchema, DaemonPluginUiResourceWatchOpenRequestSchema, DaemonPluginUiResourceWatchOpenResponseSchema, DaemonPluginUiResourceWatchNextRequestSchema, DaemonPluginUiResourceWatchNextResponseSchema, DaemonPluginUiResourceWatchCloseRequestSchema, DaemonPluginUiResourceWatchCloseResponseSchema, type DaemonPluginSettingsSnapshot, type DaemonPluginSettingsMutation, type DaemonPluginSettingsSetResponse, type DaemonPluginSecretStatusResponse, type DaemonPluginSecretSetResponse, type DaemonPluginSecretDeleteResponse, type DaemonPluginStructuredMessageActionExecuteResponse, type DaemonPluginActionFormConnectedAccountOptionsResolveRequest, type DaemonPluginActionFormConnectedAccountOptionsResolveResponse, type DaemonPluginActionSchemasReadRequest, type DaemonPluginActionSchemasReadResponse, type DaemonPluginUiResourceReadRequest, type DaemonPluginUiResourceReadResponse, type DaemonPluginUiResourceWatchOpenRequest, type DaemonPluginUiResourceWatchOpenResponse, type DaemonPluginUiResourceWatchNextRequest, type DaemonPluginUiResourceWatchNextResponse, type DaemonPluginUiResourceWatchCloseRequest, type DaemonContributionRegistryProjectionAutomationEligibleEventsV1, type DaemonPluginUiComposerSurfaceCatalogEntryV1, type DaemonPluginUiTargetedSurfaceMountV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { readPluginActionFailureHandlerInvocation } from '@happier-dev/protocol/plugins/actions/invocation';
+import { readPluginActionFailureAuthorPayload, readPluginActionFailureHandlerInvocation } from '@happier-dev/protocol/plugins/actions/invocation';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resumeActionExecutionResult, type ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
@@ -23,7 +23,7 @@ import { FilesystemUploadOutputSchema, type FileUploadSourceV1 } from '@happier-
 import { observeActionOperation, observeActionOperationByRequestId } from '@/sync/domains/actionOperations/observeActionOperationByRequestId';
 import { subscribeActionOperationByRequestId } from '@/sync/domains/actionOperations/subscribeActionOperationByRequestId';
 import { buildMachinePluginActionExecuteRequest, isMachinePluginActionScopeCurrent, readEnvironmentTelemetryActionCarrier, type MachinePluginActionExecuteOptions } from './machinePluginActionRequest';
-import type { PluginUiTargetedContributionsV1 } from '@happier-dev/protocol/plugins/ui';
+import type { PluginUiHostApiErrorPayloadV1, PluginUiTargetedContributionsV1 } from '@happier-dev/protocol/plugins/ui';
 import type { DaemonPluginTargetedSourceDeclarationV1, DaemonPluginUiResourceDeclarationsByPluginIdV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { MachineRecipeReadTargetV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { preparePluginContributionPointDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/targeted';
@@ -69,7 +69,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { readContributedActionMachineAdmissionV1 } from '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1';
 import { isUiAccountActionForeignMachine } from '@/sync/ops/actions/accountActionDeps';
-import { readsRequestPluginData } from '@/sync/api/plugins/data/requestPluginData';
+import { readHttpRequestHeaderRevisions, readsRequestPluginData } from '@/sync/api/plugins/data/requestPluginData';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -264,7 +264,8 @@ export type MachinePluginUiResourceTransportReason = MachinePluginTransportReaso
 /** Home refusals that settle a Resource read or watch. */
 export function classifyMachinePluginUiResourceRefusal(code: string): 'target_unavailable' | 'denied' | undefined {
     if (code === 'target_unavailable') return 'target_unavailable';
-    if (code === 'credential_scope_denied' || code === RPC_ERROR_CODES.FORBIDDEN) return 'denied';
+    if (code === 'credential_scope_denied' || code === RPC_ERROR_CODES.FORBIDDEN
+        || code === 'deployment_access_denied' || code === 'access_denied') return 'denied';
     return undefined;
 }
 
@@ -273,7 +274,8 @@ export type MachinePluginUiResourceReadResult =
     | Readonly<{ supported: false; reason: MachinePluginUiResourceTransportReason }>;
 
 export type MachinePluginUiResourceWatchOpenResult =
-    | Readonly<{ supported: true; result: DaemonPluginUiResourceWatchOpenResponse; recovery?: DatabaseProviderReadRecoveryDetailsV1 }>
+    | Readonly<{ supported: true; result: DaemonPluginUiResourceWatchOpenResponse;
+        recovery?: DatabaseProviderReadRecoveryDetailsV1; failure?: HostResourceFailure }>
     | Readonly<{ supported: false; reason: MachinePluginUiResourceTransportReason }>;
 
 export type MachinePluginUiResourceWatchNextResult =
@@ -348,9 +350,10 @@ function classifyMachineProjectionReadError(error: unknown): MachineContribution
     switch (code) {
         case DAEMON_PROJECTION_SECTION_STALE_CODE:
             return 'projection-stale';
+        case RPC_ERROR_CODES.METHOD_NOT_AVAILABLE:
         case RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE:
         case RPC_ERROR_CODES.OUTCOME_UNKNOWN:
-            // This is a read: losing its reply means no current projection is
+            // This is a read: missing a receiver or losing its reply means no current projection is
             // available, not that the Machine is offline or lacks integrations.
             return 'transport-unavailable';
         case RPC_ERROR_CODES.TEAM_AUTHENTICATION_UNAVAILABLE:
@@ -578,7 +581,7 @@ export async function machineContributionRegistryProjectionDescribe(
                 : { machineRecipeTarget: parsed.machineRecipeTarget }),
         };
     } catch (error) {
-        if (isRpcMethodNotFoundError(error) || isRpcMethodNotAvailableError(error)) {
+        if (isRpcMethodNotFoundError(error)) {
             return { supported: false, reason: 'not-supported' };
         }
         return { supported: false, reason: classifyMachineProjectionReadError(error) };
@@ -889,6 +892,7 @@ export function watchMachinePluginSettingsChanges(
         serverIdentityId: string;
         pluginId: string;
         onInvalidated(): void;
+        onTerminated?(): void;
     }>,
 ): MachinePluginSettingsWatch {
     const controller = new AbortController();
@@ -904,7 +908,11 @@ export function watchMachinePluginSettingsChanges(
                 ...(knownRevision === undefined ? {} : { knownRevision }),
                 signal: controller.signal,
             });
-            if (disposed || controller.signal.aborted || !outcome.supported) return;
+            if (disposed || controller.signal.aborted) return;
+            if (!outcome.supported) {
+                if (outcome.reason !== 'not-supported') opts.onTerminated?.();
+                return;
+            }
 
             const previousRevision = knownRevision;
             knownRevision = outcome.result.revision;
@@ -1151,11 +1159,13 @@ export async function machinePluginStructuredMessageActionExecute(
         const machineUseAction = !!machineRequest && !!mounted && !!action && !selectedRead
             && readContributedActionMachineAdmissionV1(action) === 'use' && !canManageMachine(resolveServerScopedMachine(storage.getState(),
                 resolveMachineRpcTargetServerId(opts.accountLifetime?.scope.serverId ?? opts.serverId), machineId));
-        // Its computer can't open this person's saved data, and only the sealed request carries it.
-        const carriesPluginData = !!machineRequest && !!mounted && !!action && !selectedRead && !!opts.accountLifetime
+        // Its computer needs this person's selected data in the sealed request.
+        const requestedWork = action && { kind: 'actions' as const, contribution: action, input: actionInput?.input ?? null };
+        const carriesPluginData = !!machineRequest && !!mounted && !!requestedWork && !selectedRead && !!opts.accountLifetime
             && isUiAccountActionForeignMachine(opts.accountLifetime.scope, machineId)
-            && readsRequestPluginData(opts.accountLifetime.scope, { kind: 'actions', contribution: action, input: null })
-            && await isEncryptedAccount(opts.accountLifetime.scope.serverId, opts.signal);
+            && (readHttpRequestHeaderRevisions(requestedWork) !== null
+                || readsRequestPluginData(opts.accountLifetime.scope, requestedWork)
+                    && await isEncryptedAccount(opts.accountLifetime.scope.serverId, opts.signal));
         const telemetryCarrier = readEnvironmentTelemetryActionCarrier(admission, actionInput?.input);
         const memberRead = telemetryCarrier?.kind === 'environmentMemberRead';
         if (memberRead && actionInput) {
@@ -1554,7 +1564,8 @@ export type MachinePluginUiSelectedResourceInvocation = Readonly<{
     selectedActionInput: NonNullable<NonNullable<Parameters<typeof executeOriginalAccountMachineAction>[0]['invocation']>['selectedActionInput']>;
 }>;
 
-type HostResourceResponse = Readonly<{ payload: unknown; recovery?: DatabaseProviderReadRecoveryDetailsV1 }>;
+type HostResourceFailure = Pick<PluginUiHostApiErrorPayloadV1, 'message' | 'details' | 'remediation'>;
+type HostResourceResponse = Readonly<{ payload: unknown; recovery?: DatabaseProviderReadRecoveryDetailsV1; failure?: HostResourceFailure }>;
 
 async function invokeOriginalAccountHostResource(
     continuation: NonNullable<Parameters<typeof executeOriginalAccountMachineAction>[0]['resourceContinuation']>,
@@ -1607,9 +1618,21 @@ async function invokeOriginalAccountHostResource(
         }, (input, reviewDigest) => issue(input, bindPresentUserActionConfirmation(actionId, input,
             { ...context, actionRequestId: randomUUID() }, reviewDigest), true));
         if (result.ok) return { payload: result.result };
-        const recovery = resource.hostRead === 'database.connection' && continuation.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN
-            ? readDatabaseProviderReadRecoveryDetailsV1(result.errorCode, 'details' in result ? result.details : undefined) : undefined;
-        return { payload: { ok: false, code: result.errorCode, reason: 'unavailable' }, ...(recovery ? { recovery } : {}) };
+        const payload = { ok: false, code: result.errorCode, reason: 'unavailable' };
+        if (resource.hostRead !== 'database.connection' || continuation.method !== RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN) {
+            return { payload };
+        }
+        const details = 'details' in result ? result.details : undefined;
+        const recovery = readDatabaseProviderReadRecoveryDetailsV1(result.errorCode, details);
+        if (recovery) return { payload, recovery };
+        if (isPluginErrorData(details) && details.code === result.errorCode) {
+            const parsed = StrictJsonValueSchema.safeParse(details);
+            const author = readPluginActionFailureAuthorPayload(parsed.success ? parsed.data : undefined);
+            if (author.remediation?.kind === 'openSettings') {
+                return { payload, failure: { message: details.message, details: author.details, remediation: author.remediation } };
+            }
+        }
+        return { payload };
     } finally { account.dispose(); }
 }
 
@@ -1752,7 +1775,8 @@ function readHostResourceWatchOpenResult(response: HostResourceResponse): Machin
     if (isRpcMethodNotFoundResult(response.payload)) return { supported: false, reason: 'not-supported' };
     const parsed = DaemonPluginUiResourceWatchOpenResponseSchema.safeParse(response.payload);
     if (!parsed.success) return { supported: false, reason: 'error' };
-    return { supported: true, result: parsed.data, ...(response.recovery ? { recovery: response.recovery } : {}) };
+    return { supported: true, result: parsed.data, ...(response.recovery ? { recovery: response.recovery } : {}),
+        ...(response.failure ? { failure: response.failure } : {}) };
 }
 
 /** A native host watch uses the originating Account's Action codec for the whole observation. */

@@ -7,6 +7,8 @@ import { createInMemoryAccountCollection, type PluginAccountCollectionForDefinit
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { QualifiedConnectedAccountProfileV4Schema, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
 import { describeApprovalRequestFields, projectTargetActionApprovalInput, resolveApprovalRequestApproveAdmission, resolveTargetActionConfirmationPresentation } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
@@ -31,14 +33,18 @@ import { GSC_API_ORIGIN, GSC_PURPOSE, GSC_SERVICE, GSC_TOKEN_ORIGIN } from '../.
 import { activate as activateSeo, PLUGIN_MANIFEST as seoManifest } from '../../../../../../packages/plugins/seo/src/manifest';
 import { SEO_ACTION_IDS } from '../../../../../../packages/plugins/seo/src/seoActionIds';
 import { sites } from '../../../../../../packages/plugins/seo/src/sites';
+import { activate as activateSocialAuthentication, connectedAccounts } from '../../../../../../packages/plugins/social/src/accounts';
 import { SOCIAL_ACTIONS, SOCIAL_PURPOSE } from '../../../../../../packages/plugins/social/src/actionIds';
 import { activate as activateSocial, PLUGIN_MANIFEST as socialManifest } from '../../../../../../packages/plugins/social/src/manifest';
+import { socialAccountActions } from '../../../../../../packages/plugins/social/src/socialAccountActions';
+import { activateAccount as activateSocialAccount } from '../../../../../../packages/plugins/social/src/socialAccountRuntime';
 import { resolveDraft } from '../../../../../../packages/plugins/social/src/postDraft';
 import { scheduledPosts } from '../../../../../../packages/plugins/social/src/postRecords';
 import { X_API } from '../../../../../../packages/plugins/social/src/providers/x';
 import { createCaptureSqliteFixture } from '../../../../../../packages/plugins/telemetry/src/testing/sqlite';
 import { buildTargetActionInvocationRegistry } from './buildTargetActionRegistry';
 import type { TargetActionCurrentIntentRequest } from './actionExecutor';
+import { projectContributedActionFailure } from './actions/contributedActionFailure';
 import { createProductionPluginInvocationServiceOwners } from './services/production';
 
 const requester = 'session-requester';
@@ -46,6 +52,20 @@ const custodian = 'daemon-custodian';
 const machine = { machineId: 'serving-machine', installationId: 'serving-installation' };
 const sharedProfileId = 'provider-account';
 const date = '2026-11-03';
+const activateSocialAccountArtifact: NonNullable<TestkitOptions['module']['activateAccount']> = (api, target) => {
+    if (target?.artifactId === socialAccountActions[SOCIAL_ACTIONS.publish].execution.account.artifactId) {
+        return activateSocialAccount(api, target);
+    }
+    if (target?.artifactId === connectedAccounts.x.declaration.authentication.account.artifactId) {
+        return activateSocialAuthentication(api);
+    }
+    throw new Error(`Unexpected Social Account artifact: ${target?.artifactId}`);
+};
+const socialPublish = {
+    manifest: socialManifest, activate: activateSocial, localId: SOCIAL_ACTIONS.publish,
+    accountAction: { activateAccount: activateSocialAccountArtifact, computerActionId: SOCIAL_ACTIONS.publishOnComputer },
+    serviceId: 'x', purpose: SOCIAL_PURPOSE,
+};
 const unexpected = async (): Promise<never> => { throw new Error('Unexpected fixture boundary'); };
 const disposals: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
@@ -81,6 +101,10 @@ async function actionFixture(options: {
     manifest: TestkitOptions['manifest'];
     activate: NonNullable<TestkitOptions['module']['activate']>;
     localId: string;
+    accountAction?: {
+        activateAccount: NonNullable<TestkitOptions['module']['activateAccount']>;
+        computerActionId: string;
+    };
     serviceId: string;
     purpose: string;
     additionalProfileId?: string;
@@ -94,17 +118,16 @@ async function actionFixture(options: {
     onAsk?: (request: TargetActionApprovalRequestV1) => void;
     storage: Pick<ProductionOwners, 'accountStorage' | 'daemonDatabase'>;
 }) {
-    const { manifest, activate, localId, serviceId, purpose } = options;
+    const { manifest, activate, localId, serviceId, purpose, accountAction } = options;
     const pluginId = manifest.id;
     const occurrenceId = createPluginRuntimeOccurrenceId(pluginId);
-    const kit = await createPluginTestkit({ manifest, module: { activate } });
+    const kit = await createPluginTestkit({ manifest, module: { activate, ...(accountAction && { activateAccount: accountAction.activateAccount }) } });
     disposals.push(() => kit.dispose());
-    const handler = kit.registration('actions', localId);
     const materialize = kit.registration('connectedAccountDescriptors', serviceId)?.materialize;
     const canonical = readCanonicalPluginManifest(manifest);
     const descriptor = canonical?.contributes.connectedAccountDescriptors.find(entry => entry.id === serviceId);
     const access = [...canonical?.hostAccess?.required ?? [], ...canonical?.hostAccess?.optional ?? []].find(entry => entry.id === purpose);
-    if (!handler || !materialize || !canonical || !descriptor || !access) {
+    if (!materialize || !canonical || !descriptor || !access) {
         throw new Error('The authored Action and Connected Account must activate');
     }
 
@@ -124,7 +147,6 @@ async function actionFixture(options: {
     const optionalAccess = createDefaultPluginAccessScopeRegistry().createSelection({
         pluginId, accessId: access.id, capability: access.capability, scope: access.scope, selectedAtMs: 1,
     });
-    const binding = { family: 'actions' as const, localId };
     const service = { pluginId, localId: serviceId };
     const account = { service, accountId: sharedProfileId };
     const foreign = { service, accountId: 'custodian-only-profile' };
@@ -137,7 +159,14 @@ async function actionFixture(options: {
     const reviews: TargetActionCurrentIntentRequest[] = [];
     const http = createStablePluginHttpHost({ adapter: { request, openWebSocket: unexpected } });
 
-    const targetFor = (owner: string, accounts: readonly (typeof account)[], accountAccess = true) => {
+    type TargetRegistry = ReturnType<typeof buildTargetActionInvocationRegistry>;
+    function targetFor(owner: string, accounts: readonly (typeof account)[], accountAccess = true,
+        computer?: TargetRegistry): TargetRegistry {
+        const targetId = accountAction && !computer ? accountAction.computerActionId : localId;
+        const binding = { family: 'actions' as const, localId: targetId };
+        const handler = kit.registration('actions', targetId);
+        if (!handler) throw new Error(`The authored Action did not activate: ${targetId}`);
+
         const custody = createConnectedAccountPurposeBindingOwner({
             credentialOwnerAccountId: owner,
             store: { read: async () => ({ v: 1, bindings: [] }), update: unexpected, subscribe: () => ({ dispose() {} }) },
@@ -169,9 +198,25 @@ async function actionFixture(options: {
             ...createProductionPluginInvocationServiceOwners({
                 ...options.storage, connectedAccounts: custody, http, storagePaths: resolvePluginStorePaths({ happyHomeDir: root }),
                 filesystemRoots: { workspace: root, pluginData: root, projects: new Map() },
+                // The fixture transport carries the Account handler's admitted child to the Computer registry.
+                ...(computer ? { invokeContributedAction: unexpected, actionExecutor: { async execute(actionId, operands, context) {
+                    const child = ActionInvokeInputSchema.parse(operands);
+                    expect(actionId).toBe(ACTION_INVOKE_ACTION_ID_V1);
+                    expect(child.action).toEqual({ pluginId, localId: accountAction?.computerActionId });
+                    if (!context) throw new Error('Expected the child Action’s admission');
+                    expect(context.actionCaller).toMatchObject({ kind: 'plugin', pluginId, contributionLocalId: localId });
+                    expect(context.machineAdmission).toMatchObject({ actorAccountId: requester, custodianAccountId: custodian });
+                    const result = await computer.invoke({ ...child.action, input: child.input, surface: 'plugin',
+                        ...(typeof context.defaultSessionId === 'string' ? { sessionId: context.defaultSessionId } : {}),
+                        approvalContext: context, signal: context.signal });
+                    if (result.status === 'executed') return { ok: true, result: result.value };
+                    if (result.status === 'deferred') throw new Error('The Computer Action must not Ask again');
+                    return projectContributedActionFailure({ ...result, errorCode: result.code, error: result.message });
+                } } } : {}),
             }),
             readMachineLocalDatabaseAgentLevel: async () => undefined,
             contributes,
+            ...(computer ? { executionRealm: 'account' as const } : {}),
             readCurrentPluginOccurrenceId: () => occurrenceId,
             readCurrentPluginSourceCustody: () => ({
                 kind: 'managed', immutableGenerationId: 'fixture-generation', installSource: 'localPath',
@@ -189,12 +234,17 @@ async function actionFixture(options: {
         });
         disposals.push(() => target.dispose());
         return target;
-    };
+    }
 
-    // Both daemons can dispatch the real handler and hold the same provider profile ID.
+    function targetForCustody(owner: string, accounts: readonly (typeof account)[], accountAccess = true) {
+        const computer = accountAction ? targetFor(owner, accounts, accountAccess) : undefined;
+        return targetFor(owner, accounts, accountAccess, computer);
+    }
+
+    // Both transport endpoints can dispatch real handlers and hold the same provider profile ID.
     // The host must refuse the custodian inventory even when that reference resolves there.
-    const requesterTarget = targetFor(requester, additional ? [account, additional] : [account]);
-    const daemonTarget = targetFor(custodian, [account, foreign]);
+    const requesterTarget = targetForCustody(requester, additional ? [account, additional] : [account]);
+    const daemonTarget = targetForCustody(custodian, [account, foreign]);
     const surface = options.surface ?? 'agent';
     const invoke = (target: typeof requesterTarget, selected: typeof account, input = options.input(selected)) => target.invoke({
         pluginId, localId, surface, sessionId: 'requester-session',
@@ -252,7 +302,7 @@ async function actionFixture(options: {
     return {
         request, materialized, reviews,
         invokeOwn: () => invoke(requesterTarget, account),
-        invokeWithoutAccount: () => invoke(targetFor(requester, [], false), account, options.inputWithoutAccount),
+        invokeWithoutAccount: () => invoke(targetForCustody(requester, [], false), account, options.inputWithoutAccount),
         refuseForeign: () => expectRefusal(invoke(requesterTarget, foreign)),
         refuseDaemonFallback: () => expectRefusal(invoke(daemonTarget, account)),
     };
@@ -407,8 +457,7 @@ describe('Growth Pack Agent Session Connected Account custody', () => {
         const contributedAccount = { service: { pluginId: 'fixture.social', localId: 'missing' }, accountId: 'requester-only' };
         const parts = [{ text: 'Release notes' }];
         const fixture = await actionFixture({
-            manifest: socialManifest, activate: activateSocial, localId: SOCIAL_ACTIONS.publish,
-            serviceId: 'x', purpose: SOCIAL_PURPOSE,
+            ...socialPublish,
             input: account => ({ targets: [{ account, parts }] }),
             inputWithoutAccount: { targets: [{ contributedAccount, parts }] },
             secrets: () => ({}), request: unexpected,
@@ -426,7 +475,7 @@ describe('Growth Pack Agent Session Connected Account custody', () => {
         const put = vi.fn(async (_value: JsonValue, _options: unknown) => {});
         let providerStatus = 201;
         const fixture = await actionFixture({
-            manifest: socialManifest, activate: activateSocial, localId: SOCIAL_ACTIONS.publish, serviceId: 'x', purpose: SOCIAL_PURPOSE,
+            ...socialPublish,
             input: account => ({ account, parts: [{ text: 'A new release is available.' }] }),
             secrets: owner => ({ token: token(owner), providerId: owner, scopes: 'tweet.write' }),
             request: async ({ url }) => providerResponse(url, providerStatus, providerStatus === 201
@@ -475,7 +524,7 @@ describe('Growth Pack Agent Session Connected Account custody', () => {
         const draft = scenario === 'network' ? { overridesByNetwork } : { overridesByNetwork, overridesByAccount };
         const group = scenario === 'two accounts';
         const fixture = await actionFixture({
-            manifest: socialManifest, activate: activateSocial, localId: SOCIAL_ACTIONS.publish, serviceId: 'x', purpose: SOCIAL_PURPOSE,
+            ...socialPublish,
             ...(group ? { additionalProfileId: secondProfileId } : {}),
             input: (account): JsonValue => {
                 if (group) {
@@ -512,7 +561,7 @@ describe('Growth Pack Agent Session Connected Account custody', () => {
     it.each(['network', 'account'] as const)('refuses a legacy %s override before creating the Social Ask or reaching the provider', async (kind) => {
         const onAsk = vi.fn<(request: TargetActionApprovalRequestV1) => void>();
         const fixture = await actionFixture({
-            manifest: socialManifest, activate: activateSocial, localId: SOCIAL_ACTIONS.publish, serviceId: 'x', purpose: SOCIAL_PURPOSE,
+            ...socialPublish,
             input: account => ({ account, parts: [{ text: 'Original copy' }], ...(kind === 'network'
                 ? { overridesByNetwork: { x: [{ text: 'Network copy' }] } }
                 : { overridesByAccount: { [account.accountId]: [{ text: 'Account copy' }] } }) }),
@@ -532,7 +581,7 @@ describe('Growth Pack Agent Session Connected Account custody', () => {
         const token = (owner: string, accountId: string) => `${owner}-${accountId}-access-token`;
         const put = vi.fn(async (_value: JsonValue) => {});
         const fixture = await actionFixture({
-            manifest: socialManifest, activate: activateSocial, localId: SOCIAL_ACTIONS.publish, serviceId: 'x', purpose: SOCIAL_PURPOSE,
+            ...socialPublish,
             additionalProfileId: secondProfileId,
             input: account => ({ targets: [
                 { account, parts: [{ text: 'First variant' }] },

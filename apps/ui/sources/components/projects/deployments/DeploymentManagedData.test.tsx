@@ -8,6 +8,7 @@ import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contribut
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
+import { t } from '@/text';
 import { storage } from '@/sync/domains/state/storageStore';
 import { act, renderHook, renderScreen, standardCleanup, teamSummaryFixture } from '@/dev/testkit';
 import { teamCredentialDisplayNameFixture } from '@/dev/testkit/fixtures/teamFixtures';
@@ -247,7 +248,8 @@ it.each([false, true])('defaults the saved organization, retains recovery and re
     environment: detail.environment, targetLinks: detail.targetLinks.map(row => row.targetLink) } });
   await answerExternalActionAccountForHome(homes, serverId, { machineId: detail.environment.controllerMachineId,
     actionId: 'deployments.bindings.set', tokenEpoch: 0, deploymentSource: { id: detail.environment.projectSourceId, revision: 1 },
-    execute: input => { bindings.push(input); return { ok: true, environmentId: detail.environment.id, revision: detail.environment.revision + 1 }; } });
+    execute: input => { bindings.push(input); return { ok: true, environmentId: detail.environment.id, revision: detail.environment.revision + 1,
+      ...(existing ? { secretRecipients: [{ machineId: 'ada-machine', owner: { accountId: 'ada-account', displayName: 'Ada' } }] } : {}) }; } });
   await answerExternalActionAccountForHome(homes, serverId, { machineId: detail.environment.controllerMachineId,
     actionId: 'action.invoke', tokenEpoch: 0, requesterInvocation: 'required', execute: raw => {
       const invocation = getActionSpec('action.invoke').inputSchema.parse(raw);
@@ -294,6 +296,8 @@ it.each([false, true])('defaults the saved organization, retains recovery and re
       cards: screen.findAllByType(SurfaceStateCard).map(node => ({ title: node.props.title, code: node.props.diagnosticCode })),
       requests: homes.requests.map(request => `${request.method} ${request.path.split('?')[0]}`),
     })).toHaveLength(1); });
+    if (existing) await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Secrets were sent to a computer of Ada.'));
+    else expect(screen.getTextContent()).not.toContain('Secrets were sent to a computer of Ada.');
     expect(bindings[0]).toMatchObject({ environmentId: detail.environment.id, set: [
       { purpose: 'variable', phase: 'runtime', name: 'DATABASE_URL', source: { kind: 'secret', ref: pooledRef, resourceRevision: 3 } },
       { purpose: 'variable', phase: 'runtime', name: 'DIRECT_URL', source: { kind: 'secret', ref: directRef, resourceRevision: 4 } },
@@ -549,9 +553,13 @@ it('pages native branches and creates from a linked target with recorded custody
     targetLinks: [{ targetLink, content: { providerIdentity: { providerAccountId: 'organization',
       providerResourceId: 'project', providerEnvironment: 'main' }, providerEnvironment: { kind: 'native', selection: { branchId: 'main' } }, credentialPrincipal: principal } }] });
   const inputs: Record<string, unknown>[] = [];
+  const moduleLoadFailure = { errorCode: 'plugin_daemon_module_load_failed', error: 'plugin_daemon_module_load_failed' };
+  let failRead = true;
   await answerExternalActionAccountForHome(homes, serverId, { machineId: detail.environment.controllerMachineId,
-    actionId: 'action.invoke', tokenEpoch: 0, requesterInvocation: 'required', execute: raw => {
+    actionId: 'action.invoke', tokenEpoch: 0, requesterInvocation: 'required',
+    failure: result => result === moduleLoadFailure ? moduleLoadFailure : null, execute: raw => {
       const invocation = getActionSpec('action.invoke').inputSchema.parse(raw);
+      if (invocation.action.localId === 'branches' && failRead) return moduleLoadFailure;
       const value = invocation.input as Record<string, unknown>;
       inputs.push(value);
       expect(value).toMatchObject({ credentialPrincipal: principal, targetLinkId: targetLink.id,
@@ -573,6 +581,15 @@ it('pages native branches and creates from a linked target with recorded custody
     const page = (direction: string) => screen.findAllByType(Item).find(node => node.props.testID === `managed-data.page.${direction}`);
     await waitForHomeGovernance(async () => { await act(async () => {}); expect(run()).toBeDefined(); });
     expect(inputs).toHaveLength(0);
+    await act(async () => run()!.props.onPress());
+    await waitForHomeGovernance(async () => {
+      await act(async () => {});
+      const failure = screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'managed-data.failed');
+      expect(failure?.props).toMatchObject({
+        diagnosticCode: moduleLoadFailure.errorCode, reason: t('deploymentRecovery.remedy.deployment_read_failed'),
+      });
+    });
+    failRead = false;
     await act(async () => run()!.props.onPress());
     await waitForHomeGovernance(async () => { await act(async () => {}); expect(page('next')).toBeDefined(); });
     await act(async () => page('next')!.props.onPress());
@@ -745,7 +762,7 @@ it('looks up a manually entered Neon project and its branches only after the pro
     }));
     await waitForHomeGovernance(() => expect(vendorReads).toEqual(['/projects?org_id=organization']));
     const choice = field('projectId')!.findByType(HappierChoiceField);
-    await act(async () => choice.findAllByType(HappierPressable)[0]!.props.onPress());
+    await act(async () => { choice.findAllByType(HappierPressable)[0]!.props.onPress!(); });
     const input = () => screen.findAllByType(HappierTextField).find(node => node.props.testID === 'managed-data.field:projectId')!;
     for (const prefix of ['p', 'project-', projectId]) {
       await act(async () => input().props.onChangeText(prefix));
@@ -757,8 +774,8 @@ it('looks up a manually entered Neon project and its branches only after the pro
       await act(async () => {});
       expect(field('branchId')!.props.resolveFieldOptions(field('branchId')!.props.fields[0])).toEqual([{ value: 'main', label: 'Main' }]);
     });
-    expect(vendorReads.toSorted()).toEqual(['/projects?org_id=organization', `/projects/${projectId}`, `/projects/${projectId}`,
-      `/projects/${projectId}/branches`].toSorted());
+    expect([...vendorReads].sort()).toEqual(['/projects?org_id=organization', `/projects/${projectId}`, `/projects/${projectId}`,
+      `/projects/${projectId}/branches`].sort());
   } finally { await screen.unmount(); await installed.dispose(); account.dispose(); await homes.reset(); }
 });
 

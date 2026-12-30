@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { resolveNewSessionAfterSend } from '@/components/sessions/new/modules/newSessionAfterSend';
 import { renderSettingsView } from '@/dev/testkit/harness/settingsViewHarness';
 import { standardCleanup } from '@/dev/testkit';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
@@ -90,6 +91,21 @@ describe('SessionComposerSettingsView', () => {
         await vi.waitFor(() => expect(storage.getState().settings.newSessionDraftEntryMode).toBe('alwaysFresh'));
     });
 
+    it('keeps the context default distinct from an explicit Stay with Docked selected', async () => {
+        await account.restore({ settings: { newSessionPresentationModeV1: 'docked', newSessionAfterSendV1: null } });
+        const { SessionComposerSettingsView } = await import('./SessionComposerSettingsView');
+        const screen = await renderSettingsView(<SessionComposerSettingsView />);
+        const stored = () => storage.getState().settings.newSessionAfterSendV1;
+        const homeSend = () => resolveNewSessionAfterSend({ configured: stored(), backgroundable: true });
+
+        expect(findChoice(screen, 'settings-new-session-after-send')?.props.value).toBe('default');
+        expect(homeSend()).toBe('open');
+        await screen.pressByTestIdAsync('settings-new-session-after-send:startAnother');
+        await vi.waitFor(() => expect(homeSend()).toBe('startAnother'));
+        await screen.pressByTestIdAsync('settings-new-session-after-send:default');
+        await vi.waitFor(() => expect(stored()).toBeNull());
+    });
+
     it('offers the inactive-session resume policies and persists changes', async () => {
         const { SessionComposerSettingsView } = await import('./SessionComposerSettingsView');
         const screen = await renderSettingsView(React.createElement(SessionComposerSettingsView));
@@ -127,7 +143,7 @@ describe('SessionComposerSettingsView', () => {
         expect(choice?.props.options.map((option: { id: string }) => option.id)).toEqual(['add_to_turn', 'wait_for_turn', 'interrupt']);
         expect(findChoice(screen, 'settings-composer-busy-steer')).toBeNull();
         // Every send passes through Pending first, so its queue settings always apply.
-        expect(findChoice(screen, 'settings-composer-pending-drain')).toBeNull();
+        expect(findChoice(screen, 'settings-composer-pending-drain')?.props.value).toBe('one_at_a_time');
         expect(findChoice(screen, 'settings-composer-pending-timing')?.props.disabled).toBeFalsy();
 
         await screen.pressByTestIdAsync('settings-composer-send-mode:wait_for_turn');

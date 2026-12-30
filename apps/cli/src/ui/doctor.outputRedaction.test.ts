@@ -93,6 +93,7 @@ vi.mock('@/ui/doctorSnapshot', () => ({
       serverUrl: 'https://doctor-snapshot-user:doctor-snapshot-password-123456@safe-relay.example.test/api?mode=dev&profile=sk-doctor-snapshot-profile-secret-123456&token=doctor-snapshot-token-123456#doctor-snapshot-fragment-secret-123456',
     },
     accountId: null,
+    daemonStatus: { auth: { authenticated: false, credentialState: 'unknown' } },
     settings: {
       activeServerId: 'safe-relay',
       servers: [
@@ -164,7 +165,8 @@ describe('doctor output redaction', () => {
     expect(output).toContain('/usr/bin');
     expect(output).toContain('useful-model');
     expect(output).toMatch(/redacted/i);
-    expect(output).toContain('Authenticated (credentials found)');
+    expect(output).toContain('stored sign-in · server unreachable');
+    expect(output).not.toContain('Authenticated (credentials found)');
     expect(output).toMatch(/starting|unknown/i);
     expect(output).not.toContain('Daemon state exists but process not running');
     expect(output).not.toContain('Daemon is not running');

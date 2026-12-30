@@ -3,6 +3,8 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { CallToolResultSchema } from "@modelcontextprotocol/core";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { ExternalActionMachineBootstrapV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
@@ -172,11 +174,16 @@ describe('PAT stdio mcp serve cold-start & SDK reuse contracts (P2b)', () => {
         'approval_request_decide',
         'approval_request_list',
         'change_title',
+        'machines_list',
+        'projects_list',
         'session_activity_get',
         'session_list',
         'session_message_send',
         'session_needs_you_raise',
+        'session_status_get',
         'session_tasks_set',
+        'session_transcript_get',
+        'session_wait_idle',
       ]);
     } finally {
       await client.close();
@@ -215,6 +222,84 @@ describe('PAT stdio mcp serve cold-start & SDK reuse contracts (P2b)', () => {
     expect(fetchServerFeaturesSnapshot).toHaveBeenCalledTimes(1);
     expect(fetchServerFeaturesSnapshot).toHaveBeenCalledWith({ serverUrl, projection: 'public' });
     expect(connectMcpStdio).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads the PAT Action catalog from Home when there is no selectable Machine', async () => {
+    const catalog = createActionExecutor({});
+    const grant = ApiTokenGrantV1Schema.parse({
+      ...API_TOKEN_FULL_GRANT_V1,
+      actions: { families: [], ids: ['follow.list', 'projects.list', 'account.apiTokens.list'] },
+      targets: { sessions: ['granted-session'], machines: [] },
+    });
+    const unexpectedRequests: string[] = [];
+    const home = createServer(async (request, response) => {
+      response.setHeader('content-type', 'application/json');
+      if (request.url?.split('?')[0] === '/v1/machines') {
+        response.end('[]');
+        return;
+      }
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(Buffer.from(chunk));
+      const body = chunks.length > 0 ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : null;
+      const actionId = request.url?.slice('/v1/actions/'.length);
+      if (request.headers.authorization === `Bearer ${patToken}` && body?.v === 1
+        && body.surface === 'mcp' && body.target === undefined) {
+        if (actionId === 'action.spec.search' || actionId === 'action.spec.get') {
+          const execution = await catalog.execute(actionId, body.input, { surface: 'mcp',
+            externalActionCredential: { accountId: 'owner', principalId: 'pat', credentialId: 'pat', grant },
+          });
+          response.end(JSON.stringify({ v: 1, actionId, requestId: body.requestId, execution }));
+          return;
+        }
+      }
+      unexpectedRequests.push(`${request.method} ${request.url}`);
+      response.statusCode = 404;
+      response.end(JSON.stringify({ error: 'not_found' }));
+    });
+    home.listen(0, '127.0.0.1');
+    await once(home, 'listening');
+    const address = home.address();
+    if (!address || typeof address === 'string') throw new Error('Missing test Home TCP address');
+    const serverUrl = `http://127.0.0.1:${address.port}`;
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'scoped-catalog-client', version: '1.0.0' });
+    const connectedServer: { current?: { close?: () => Promise<void> } } = {};
+
+    try {
+      await runMcpServeCommand(['serve', '--server-url', serverUrl], {
+        readStoredCredentials: async () => ({ token: patToken, encryption: null, credentialProvenance: 'api_token' }),
+        fetchServerFeaturesSnapshot: async () => ({
+          status: 'ready', provenance: 'public', features: FeaturesResponseSchema.parse({ features: {}, capabilities: {} }),
+        }),
+        bootstrapAccountSettingsContext: async () => { throw new Error('An API token must not read Account settings'); },
+        ensureMachineIdForCredentials: async () => { throw new Error('An API token must not name a computer'); },
+        connectMcpStdio: async (factory) => {
+          const server = await factory({ era: 'legacy' });
+          connectedServer.current = server as { close?: () => Promise<void> };
+          await server.connect(serverTransport);
+        },
+      });
+      await client.connect(clientTransport);
+      const call = async (name: string, args: Record<string, unknown>) => {
+        const result = CallToolResultSchema.parse(await client.callTool({ name, arguments: args }));
+        const content = result.content.find(item => item.type === 'text');
+        return content?.type === 'text' ? JSON.parse(content.text) : null;
+      };
+      const search = await call('action_spec_search', { query: 'follow.list' });
+      const spec = await call('action_spec_get', { id: 'follow.list' });
+      expect.soft(search).toMatchObject({ actionSpecs: expect.arrayContaining([expect.objectContaining({ id: 'follow.list' })]) });
+      expect.soft(spec).toMatchObject({ actionSpec: { id: 'follow.list' } });
+      for (const id of ['projects.list', 'account.apiTokens.list']) {
+        const hidden = await call('action_spec_search', { query: id });
+        expect.soft(hidden.actionSpecs.map((item: { id: string }) => item.id)).not.toContain(id);
+        expect.soft(await call('action_spec_get', { id })).toMatchObject({ errorCode: 'credential_scope_denied' });
+      }
+      expect(unexpectedRequests).toEqual([]);
+    } finally {
+      await client.close();
+      await connectedServer.current?.close?.();
+      await new Promise<void>((resolve, reject) => home.close(error => error ? reject(error) : resolve()));
+    }
   });
 
   it('reuses one SDK connect() client across consecutive PAT action_execute calls and closes it once on server shutdown', async () => {
@@ -438,14 +523,16 @@ describe('PAT stdio mcp serve cold-start & SDK reuse contracts (P2b)', () => {
       await mcp.connect(serverTransport);
       await client.connect(clientTransport);
 
-      // 1. A Session list that needs a keyed client is refused before HTTP.
+      // 1. Home decides whether this PAT can list Sessions.
       const sessionListRefused = CallToolResultSchema.parse(await client.callTool({
         name: 'action_execute',
         arguments: { actionId: 'session.list', input: {}, machineId: 'mach-1' },
       }));
       expect(sessionListRefused.isError).toBe(true);
-      expect(JSON.stringify(sessionListRefused.content)).toContain('client_required');
-      expect(httpCalls).toHaveLength(0);
+      const sessionListRefusal = JSON.stringify(sessionListRefused.content);
+      expect(sessionListRefusal).toContain('api_token_forbidden');
+      expect(sessionListRefusal).not.toContain(patToken);
+      expect(httpCalls.splice(0)).toEqual(['/v1/actions/session.list']);
 
       // 2. Non-public action (human-only API token creation) is refused before HTTP
       const nonPublicRefused = CallToolResultSchema.parse(await client.callTool({

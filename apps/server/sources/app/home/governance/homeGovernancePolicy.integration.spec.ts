@@ -194,6 +194,22 @@ describe("Home governance policy singleton", () => {
         }))).resolves.toEqual({ status: "forbidden" });
     });
 
+    it("keeps a newer Home default during a legacy replacement and clears an explicitly edited map", async () => {
+        const owner = await createAccount("owner");
+        const settings = { coordinationHelperQuietReport: { afterMinutes: null } };
+        const target = "agent:example.agent/example";
+        const preset = { kind: "preset" as const, homeId: "home", presetId: "old" };
+        const write = (expectedRevision: number, sessionDefaults: NonNullable<Parameters<typeof setHomeGovernancePolicyInTx>[1]["patch"]["sessionDefaults"]>) =>
+            inTx(tx => setHomeGovernancePolicyInTx(tx, { emailDeliveryReady: false, actorAccountId: owner, env: POLICY_ENV,
+                patch: { expectedRevision, sessionDefaults } }));
+        expect(await write(0, { placement: preset, settings })).toMatchObject({ status: "applied" });
+        const neighbour = { permissionModeByAgentTargetKey: { [target]: "read-only" as const } };
+        expect(await write(1, neighbour)).toMatchObject({ status: "applied" });
+        expect((await readHomeGovernancePolicy()).sessionDefaults).toEqual({ ...neighbour, settings });
+        expect(await write(2, { ...neighbour, settings: {} })).toMatchObject({ status: "applied" });
+        expect((await readHomeGovernancePolicy()).sessionDefaults?.settings ?? {}).toEqual({});
+    });
+
     it("allows a different Home default to change after the unchanged Machine loses member access", async () => {
         const owner = await createAccount("owner");
         const member = await createAccount("member");

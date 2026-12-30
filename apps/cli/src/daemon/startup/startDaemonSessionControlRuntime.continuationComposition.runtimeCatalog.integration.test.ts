@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { createConnectedServiceContinuationMessageDispatcher } from '../connectedServices/continuation/createConnectedServiceContinuationMessageDispatcher';
 import { ConnectedServiceAuthGroupGenerationConsumer } from '../connectedServices/accountGroups/generation/ConnectedServiceAuthGroupGenerationConsumer';
 import {
+  continueRuntimeAuthBeforeReplacementLaunch,
   isSupersededRuntimeAuthFailure,
   resolveConnectedServiceContinuationInterruptionForSwitch,
   settleSupersedingRuntimeAuthGenerationForSource,
@@ -21,6 +23,49 @@ function createConsumer(adopt = true) {
 }
 
 describe('runtime-v2 connected-service continuation composition', () => {
+  it('lets the replacement launch after Stop without queuing a continuation', async () => {
+    const enqueueContinuation = vi.fn(async () => {});
+    await expect(continueRuntimeAuthBeforeReplacementLaunch({
+      sessionId: 'stopped-session',
+      hasForegroundStop: () => true,
+      enqueueContinuation,
+    })).resolves.toBe(true);
+    expect(enqueueContinuation).not.toHaveBeenCalled();
+  });
+
+  it('refuses the replacement launch when Home cancels the pending continuation', async () => {
+    const sessionId = 'stopped-during-admission';
+    const dispatcher = createConnectedServiceContinuationMessageDispatcher({
+      credentials: { token: 'home-token', encryption: null },
+      sendMessage: async () => ({
+        ok: false,
+        code: 'admission_rejected',
+        message: 'Home rejected the continuation',
+        admissionResult: { status: 'rejected', code: 'session_input_cancelled' },
+      }),
+    });
+    await expect(continueRuntimeAuthBeforeReplacementLaunch({
+      sessionId,
+      hasForegroundStop: () => false,
+      enqueueContinuation: async () => {
+        await dispatcher.enqueueInterruptedOriginContinuation({
+          sessionId, attemptId: 'switch-attempt', interruptedOriginId: 'failed-turn',
+          interruption: 'provider_failed_turn', recoveryKind: 'usage_limit', resumePromptMode: 'standard',
+        });
+      },
+    })).resolves.toMatchObject({ kind: 'launch_error', code: 'held_by_person' });
+  });
+
+  it('lets the replacement launch when the continuation write fails', async () => {
+    const enqueueContinuation = vi.fn(async () => { throw new Error('continuation write failed'); });
+    await expect(continueRuntimeAuthBeforeReplacementLaunch({
+      sessionId: 'interrupted-session',
+      hasForegroundStop: () => false,
+      enqueueContinuation,
+    })).resolves.toBe(true);
+    expect(enqueueContinuation).toHaveBeenCalledOnce();
+  });
+
   it('classifies only the interrupted origin session as continuation-eligible', () => {
     expect(resolveConnectedServiceContinuationInterruptionForSwitch({
       sessionId: 'session-1',

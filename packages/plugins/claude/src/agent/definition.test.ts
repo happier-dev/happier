@@ -4,6 +4,13 @@ import { AGENT_DEFINITION } from './definition.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
 
 describe('AGENT_DEFINITION', () => {
+    it('advertises that confirmed Session Stop ends native helpers and background commands', () => {
+        expect(PLUGIN_MANIFEST.contributes.agents[0]?.capabilities.sessions.stopScope).toEqual({
+            smallHelpers: 'ends',
+            backgroundCommands: 'ends',
+        });
+    });
+
     it('declares prompted JSON output through the canonical capability projection', () => {
         expect(PLUGIN_MANIFEST.contributes.agents[0]?.capabilities).toHaveProperty('structuredOutput', { formats: ['json'] });
     });

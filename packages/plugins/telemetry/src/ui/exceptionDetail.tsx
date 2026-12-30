@@ -11,7 +11,7 @@
  * Team-shared issue uses its Issue ID so the collector can admit the read without exposing its grouping value.
  */
 
-import { telemetryComparisonReasons } from './comparisonReasons.js';
+import { translatedTelemetryComparisonReasons } from './comparisonReasons.js';
 import * as React from 'react';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
@@ -215,7 +215,9 @@ function lifecycleSentence(
 function formatVerificationTraffic(
   count: number, window: Readonly<{ since: number; until: number }>, locale: string, nowMs: number, text: Translate,
 ) {
-  return text('plugins.telemetry.exceptions.verification.observedTraffic', '{count} observed requests · {from} to {to}')
+  return (count === 1
+    ? text('plugins.telemetry.exceptions.verification.observedTraffic.one', '{count} observed request · {from} to {to}')
+    : text('plugins.telemetry.exceptions.verification.observedTraffic', '{count} observed requests · {from} to {to}'))
     .replace('{count}', formatCount(locale, count, 'plain'))
     .replace('{from}', formatTimestamp(locale, window.since, 'absolute', nowMs))
     .replace('{to}', formatTimestamp(locale, window.until, 'absolute', nowMs));
@@ -241,7 +243,7 @@ function FixVerification({ data, locale, nowMs }: Readonly<{
     const coverage = data.fixVerificationCoverage;
     const reasons = coverage === undefined ? [description.replace('{version}', version)] : [
       text('plugins.telemetry.exceptions.verification.incompleteCoverage', 'Traffic coverage for {version} is incomplete.').replace('{version}', version),
-      ...telemetryComparisonReasons(coverage.reasons, (key, fallback) => text(`plugins.telemetry.comparison.${key}`, fallback)),
+      ...translatedTelemetryComparisonReasons(coverage.reasons, text),
     ];
     const traffic = coverage?.requestCount === undefined ? undefined
       : formatVerificationTraffic(coverage.requestCount, coverage.window, locale, nowMs, text);
@@ -901,7 +903,7 @@ function ExceptionWrites({
 }>): React.ReactElement {
   const { execution, execute } = useExecutePluginAction(TRANSITION_ACTION);
   const writes = React.useMemo((): readonly TriageSourceWriteV1[] => {
-    if (data.canDeploy !== true) return [];
+    if (data.canChangeIssueStatus !== true) return [];
     // Whole keys, never built from the id: the translation check reads the ones written in the source.
     const write = (
       id: 'resolve' | 'reopen' | 'ignore' | 'unignore',
@@ -934,7 +936,7 @@ function ExceptionWrites({
         ['Reopened', 'plugins.telemetry.exceptions.write.reopen.applied'])];
     return [write('unignore', ['Stop ignoring', 'plugins.telemetry.exceptions.write.unignore'],
       ['No longer ignored', 'plugins.telemetry.exceptions.write.unignore.applied'])];
-  }, [data.canDeploy, data.environmentId, data.status, issueId, serverId]);
+  }, [data.canChangeIssueStatus, data.environmentId, data.status, issueId, serverId]);
   return <TriageSourceWrites writes={writes} sourceName="Happier" readResult={readTransition}
     {...(header && writes[0] ? { headerWrite: writes[0].id } : {})}
     {...(children === undefined ? {} : { children: ({ held, settle }) => children({
@@ -1043,7 +1045,7 @@ function ExceptionDetailBody({
       ),
     // Lifecycle writes go through the collector's single writer, which holds the owner's record.
     actions:
-      writeServerId === undefined || data.canDeploy !== true ? null : (
+      writeServerId === undefined || data.canChangeIssueStatus !== true ? null : (
         <ExceptionWrites
           data={data}
           issueId={issueId}
@@ -1070,7 +1072,7 @@ function ExceptionDetailBody({
         <ExceptionGrantFailure data={data} issueId={issueId} serverId={serverId} signal={signal} />
       ) : null}
       {/* The header's own write: Resolve beside Investigate, one press. The actions panel keeps every write. */}
-      {panel === 'actions' || writeServerId === undefined || (shared && data.canDeploy !== true) ? renderPanel() : (
+      {panel === 'actions' || writeServerId === undefined || (shared && data.canChangeIssueStatus !== true) ? renderPanel() : (
         <ExceptionWrites data={data} issueId={issueId} serverId={writeServerId} header>
           {shared ? () => renderPanel() : renderPanel}
         </ExceptionWrites>

@@ -57,7 +57,7 @@ export interface SessionHostBridgeContract {
     lifecycle?: Readonly<{
       beforeRuntimePlanCommit?: () => void | Promise<void>;
     }>,
-  ): Promise<void>;
+  ): Promise<number | void>;
   evaluateAttachEligibility(
     params: Omit<CliSessionAttachEligibilityParams, 'resolveExecutionSurfaces'>,
   ): Promise<CliSessionAttachEligibility>;

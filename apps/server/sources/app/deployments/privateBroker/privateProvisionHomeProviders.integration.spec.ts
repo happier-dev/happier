@@ -1,11 +1,12 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
+import { z } from 'zod/mini';
 
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
-import { PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1, PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1, derivePrivateProvisionBrokerIdsV1, type PrivateProvisionBrokerArmV1,
+import { PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1, PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1, derivePrivateProvisionBrokerIdsV1, PrivateProvisionBrokerOperationReceiptV1Schema, type PrivateProvisionBrokerArmV1,
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -73,6 +74,7 @@ async function openHomeAndBroker(lists: Readonly<{ home: readonly string[]; brok
     const web = createBoatWeb(homeId);
     const vendor: { calls: { key: string; call: string }[]; answersCreate?: (key: string) => Response | undefined; losesRenewal?: boolean;
         answersSandbox?: (id: string, method: string) => Response | undefined;
+        roundRenewalExpiry?: boolean;
         /** Happens after the provider moved its delete time and before the Broker hears of it. */
         onRenewed?: () => Promise<void> } = { calls: [] };
     const brokerEnv: NodeJS.ProcessEnv = { ...computeProviderSettings(lists.broker, 'boat') };
@@ -91,7 +93,15 @@ async function openHomeAndBroker(lists: Readonly<{ home: readonly string[]; brok
                 if (sandboxAnswer) return sandboxAnswer;
             }
             const response = await web.request(url, init);
-            if (init?.method === 'PATCH') await vendor.onRenewed?.();
+            if (init?.method === 'PATCH') {
+                await vendor.onRenewed?.();
+                if (vendor.roundRenewalExpiry && response.ok) {
+                    const reply = z.looseObject({ sandbox: z.looseObject({ archiveAfter: z.string() }) })
+                        .parse(await response.json());
+                    const expiresAt = Math.floor(Date.parse(reply.sandbox.archiveAfter) / 1000) * 1000;
+                    return Response.json({ ...reply, sandbox: { ...reply.sandbox, archiveAfter: new Date(expiresAt).toISOString() } });
+                }
+            }
             return response;
         } });
     let broker = await openBroker();
@@ -213,6 +223,24 @@ async function openHomeAndBroker(lists: Readonly<{ home: readonly string[]; brok
 
 const noCredit = () => Response.json({ ok: false, code: 'billing_required' }, { status: 402 });
 const soon = { timeout: 45_000, interval: 100 };
+
+it('applies each Home and Broker provider size rule to a scheduled Workflow', async () => {
+    const { web, vendor, brokerEnv, asked, lease, start, why } = await openHomeAndBroker({
+        home: ['first', 'excluded', 'second'], broker: ['first', 'excluded', 'second'],
+    });
+    const limitToStandard = (env: NodeJS.ProcessEnv, id: string) => {
+        const entries: { id: string }[] = JSON.parse(env.HAPPIER_COMPUTE_PROVIDERS!);
+        env.HAPPIER_COMPUTE_PROVIDERS = JSON.stringify(entries.map(entry =>
+            entry.id === id ? { ...entry, allowedSizes: ['standard'] } : entry));
+    };
+    limitToStandard(process.env, 'excluded');
+    limitToStandard(brokerEnv, 'first');
+    start();
+    await vi.waitFor(async () => { expect(await lease(), why()).toMatchObject({ status: 'running', provider: 'second' }); }, soon);
+    expect(asked()).toEqual(['managed.provision first', 'managed.provision second', 'managed.provision.complete']);
+    expect(vendor.calls.filter(({ call }) => call === 'POST /api/v1/sandboxes').map(({ key }) => key)).toEqual(['key-of-second']);
+    expect(web.state.created).toBe(1);
+}, 60_000);
 
 it('gets the computer from the next provider when the first one made nothing, and stops and deletes it there after a reorder', async () => {
     const { web, vendor, brokerEnv, managedId, asked, lease, row, start, control, why } = await openHomeAndBroker({ home: ['first', 'second'], broker: ['first', 'second'] });
@@ -353,6 +381,25 @@ it('ends the Run on the second definite refusal after Home restarts, even with a
     const unpaid = { lastStart: { result: 'failed', code: 'native_billing_required' } };
     expect(await readHomeCompute({ env: process.env, revision: 0, actorAccountId, now: new Date() }))
         .toMatchObject({ ok: true, result: { providers: [unpaid, unpaid, expect.not.objectContaining({ lastStart: unpaid.lastStart })] } });
+}, 120_000);
+
+it('refuses to enroll a Workflow computer when its provision answer substitutes the installation key', async () => {
+    const { web, transport, asked, row, run, start, why } = await openHomeAndBroker({ home: ['first'], broker: ['first'] });
+    const replacement = await createXWingDraft11Recipient(new Uint8Array(randomBytes(32)));
+    transport.firstProvision = async send => {
+        const response = await send();
+        expect(response.status).toBe(200);
+        const receipt = PrivateProvisionBrokerOperationReceiptV1Schema.parse(await response.json());
+        const installationXWingPk = encodeBase64(replacement.publicKey, 'base64url');
+        expect(receipt.installation.installationXWingPk).not.toBe(installationXWingPk);
+        return Response.json({ ...receipt, installation: { ...receipt.installation, installationXWingPk } });
+    };
+
+    start();
+    await vi.waitFor(async () => { expect(await run(), why()).toMatchObject({ state: 'failed', errorCode: 'automation_rearm_required' }); }, soon);
+    expect(await row()).toMatchObject({ enrolledMachineId: null });
+    expect(asked()).not.toContain('managed.provision.complete');
+    expect(web.state.created).toBe(1);
 }, 120_000);
 
 it.each(['after', 'before'] as const)('makes one computer at the first provider when its answer gets lost %s it was made', async losesCreate => {
@@ -585,6 +632,47 @@ it.each(['an old admission without a refusal', 'a refused renewal followed by an
     start(() => end);
     await vi.waitFor(async () => { expect(await run(), why()).toMatchObject({ state: 'outcome_uncertain', errorCode: 'workflow_machine_hours_used' }); }, soon);
     await vi.waitFor(() => { expect(web.sandboxes.size, why()).toBe(0); }, soon);
+}, 120_000);
+
+it('attributes a rounded Broker expiry to the refused renewal', async () => {
+    const startAt = new Date();
+    startAt.setMilliseconds(750);
+    vi.useFakeTimers({ toFake: ['Date'], now: startAt });
+    const { web, vendor, run, row, runGoesOn, lease, start, addHours, endsAt, why } = await openHomeAndBroker(
+        { home: ['first'], broker: ['first'] }, undefined, undefined, undefined, undefined, { maxLeaseSeconds: 24 * 60 * 60, credits: 500 });
+    let worker = start();
+    await vi.waitFor(async () => { expect(await lease(), why()).toMatchObject({ status: 'running' }); }, soon);
+    await runGoesOn();
+    const firstEnd = (await lease())!.expiresAt.getTime();
+    await worker.stop();
+
+    const renewAt = new Date(firstEnd - 25 * 60_000);
+    vi.setSystemTime(renewAt);
+    await addHours(500, 'next-hour');
+    vendor.roundRenewalExpiry = true;
+    worker = start(() => renewAt);
+    await worker.settled();
+    const heldUntil = (await lease())!.expiresAt.getTime();
+    expect(heldUntil).toBe(firstEnd + 3600_000);
+    const providerEnd = Math.floor(heldUntil / 1000) * 1000;
+    expect(await endsAt(), why()).toBe(providerEnd);
+    expect(providerEnd).toBeLessThan(heldUntil);
+    await worker.stop();
+
+    const refusalAt = new Date(heldUntil - 25 * 60_000);
+    vi.setSystemTime(refusalAt);
+    worker = start(() => refusalAt);
+    await worker.settled();
+    expect(readManagedAdmissionState((await row()).admittedInput).privateProvisionBroker?.renewalRefusal)
+        .toEqual({ code: 'insufficient_credits', heldUntil });
+    expect(await run()).toMatchObject({ state: 'running' });
+    await worker.stop();
+
+    const end = new Date(providerEnd);
+    vi.setSystemTime(end);
+    start(() => end);
+    await vi.waitFor(() => { expect(web.sandboxes.size, why()).toBe(0); }, soon);
+    expect(await run(), why()).toMatchObject({ state: 'outcome_uncertain', errorCode: 'workflow_machine_hours_used' });
 }, 120_000);
 
 it.each(['monthly provider limit', 'daily Home limit across UTC midnight', 'monthly limit lifted before the hold ends'] as const)('keeps the Broker Run outcome for the %s', async reason => {

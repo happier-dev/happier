@@ -47,8 +47,15 @@ export function createCredentialHealthPoolRotation(input: Pick<CoordinatorInput,
             },
             switchAfterCredentialHealth: async event => {
                 await assertCurrent();
-                return await coordinator.switchAfterCredentialHealth({ serviceId: event.account.service,
-                    groupId: event.groupId, profileId: event.account.accountId, credentialRevision: event.credentialRevision });
+                try {
+                    await coordinator.switchAfterCredentialHealth({ serviceId: event.account.service,
+                        groupId: event.groupId, profileId: event.account.accountId, credentialRevision: event.credentialRevision });
+                } catch (error) {
+                    logger.warn('[DAEMON RUN] Pool rotation after credential health failed', {
+                        service: event.account.service, groupId: event.groupId,
+                        error: sanitizeConnectedServiceDiagnosticError(error, { redactedValues: [event.account.accountId] }),
+                    });
+                }
             },
         });
     };

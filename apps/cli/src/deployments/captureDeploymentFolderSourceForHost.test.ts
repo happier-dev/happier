@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -33,6 +33,52 @@ describe('folder deployment review from the Machine filesystem', () => {
         });
     });
     afterAll(async () => { await runtime?.dispose(); });
+
+    it.each(['plain', 'git'])('reviews exactly what gets staged from a %s folder', async kind => {
+        const root = await mkdtemp(join(tmpdir(), 'deploy-folder-'));
+        try {
+            await mkdir(join(root, 'node_modules'));
+            await writeFile(join(root, 'node_modules', 'fixture.txt'), 'dependency');
+            await writeFile(join(root, 'index.html'), 'home');
+            await writeFile(join(root, '.env'), 'private');
+            if (kind === 'git') execFileSync('git', ['init', '--quiet'], { cwd: root });
+            const { sourceIntent, paths } = await reviewFolder(root);
+            expect({
+                paths,
+                review: projectDeploymentReviewRevisionV1(sourceIntent),
+            }).toMatchObject({
+                paths: ['index.html'],
+                review: {
+                    fileCount: 1,
+                    totalBytes: 4,
+                    includedPaths: ['index.html'],
+                    excludedPaths: ['.env', 'node_modules'],
+                    exclusionReasons: [
+                        { path: '.env', reason: 'env' },
+                        { path: 'node_modules', reason: 'nodeModules' },
+                    ],
+                },
+            });
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it.skipIf(process.platform === 'win32')('reviews a Git checkout with a linked ignore file and an empty directory', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'deploy-folder-linked-ignore-'));
+        try {
+            execFileSync('git', ['init', '--quiet'], { cwd: root });
+            await mkdir(join(root, 'empty'));
+            await writeFile(join(root, 'compose.yaml'), 'services: {}\n');
+            await writeFile(join(root, '.git', 'linked-rules'), 'compose.yaml\n');
+            await symlink(join('.git', 'linked-rules'), join(root, '.gitignore'));
+            const { sourceIntent, paths } = await reviewFolder(root);
+            expect(paths).toContain('compose.yaml');
+            expect(projectDeploymentReviewRevisionV1(sourceIntent).includedPaths).toContain('compose.yaml');
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
 
     it('uses portable nested paths and honours CRLF ignore files', async () => {
         const root = await mkdtemp(join(tmpdir(), 'deploy-folder-'));

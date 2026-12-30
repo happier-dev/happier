@@ -13,8 +13,7 @@ export class DaemonSttController {
 
     constructor(deps?: Partial<DaemonSttControllerDeps>) {
         this.deps = {
-            client: new DaemonVoiceInferenceClient(),
-            ...deps,
+            client: deps?.client ?? new DaemonVoiceInferenceClient(),
         };
     }
 

@@ -12,7 +12,7 @@ import { openDeploymentBackupDestinationForHost } from './backupDestination';
 import { createDeploymentBackupActionForHost } from '../../actions/backups';
 import { createVaultRepositoryPasswordCustody } from '../../backups/vaultRepositoryPassword';
 import { configuration as cliConfiguration, reloadConfiguration } from '@/configuration';
-import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { nativeRestic0191 } from '@/daemon/local/services/launch/nativeResticRegistry.testkit';
 import { installRestoreBoundary } from './nativeRestore.testkit';
@@ -103,7 +103,7 @@ it('opens a saved path-addressed S3 destination from a cold admitted runtime', a
                 try {
                     env.patch({ HAPPIER_HOME_DIR: homeDir, PATH: `${toolDirectory}:${process.env.PATH ?? ''}` });
                     reloadConfiguration();
-                    const installationId = readOrCreateInstallationIdentitySync().installationId;
+                    const installationId = (await readOrCreateInstallationIdentity()).installationId;
                     const backupRequest = { ...request, configuration: vault, vaultOperation: 'backup' as const,
                         vaultHost: { credentials: { token, encryption: null, credentialProvenance: 'api_token' as const },
                             serverHttpBaseUrl: 'https://home.example.test' } };

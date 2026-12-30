@@ -49,13 +49,18 @@ export async function isDeploymentDatabaseMoveCandidateV1(
         || dependencies !== null && typeof dependencies === 'object' && Object.keys(dependencies).length === 0;
 }
 
+/** A Link can retain custody after its placement is withdrawn. */
+export function hasDeploymentRuntimeTargetPlacementV1(link: Pick<DeploymentTargetLinkHeaderV1, 'source' | 'members' | 'state'>): boolean {
+    return link.state !== 'none' && (link.source.kind === 'plugin' || link.members.length > 0);
+}
+
 /** Retained custody is not serving authority; only the Environment pointer selects runtime. */
 export function selectDeploymentRuntimeTargetLinkV1(
     detail: Readonly<{ environment: Pick<DeploymentEnvironmentDetailV1['environment'], 'runtimeTargetLinkId'>;
         targetLinks: readonly Readonly<{ targetLink: DeploymentTargetLinkHeaderV1 }>[] }>,
 ) {
     const link = detail.targetLinks.find(({ targetLink }) => targetLink.id === detail.environment.runtimeTargetLinkId)?.targetLink;
-    return link && isCurrentDeploymentTargetLinkV1(link) ? link : null;
+    return link && isCurrentDeploymentTargetLinkV1(link) && hasDeploymentRuntimeTargetPlacementV1(link) ? link : null;
 }
 
 /** Backups capture the same runtime data target and its one serving deployment. */

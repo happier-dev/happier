@@ -107,15 +107,21 @@ function transcriptBytes(sessionId: string, cwd: string, texts: readonly string[
   }).join('\n') + '\n';
 }
 
-describe('Claude reopening a conversation without a chosen model', () => {
+describe('Claude reopening a conversation', () => {
   it.each([
-    { name: 'names the default after a Provider answered', lastModel: 'vendor/second', settings: {}, launched: 'default' },
-    { name: "names the person's own default after a Provider answered", lastModel: 'vendor/second', settings: { model: 'sonnet' }, launched: 'sonnet' },
-    { name: "keeps the conversation's own Claude model", lastModel: 'claude-haiku-4-5', settings: { model: 'sonnet' }, launched: null },
+    { name: 'names the default after a Provider answered', lastModel: 'vendor/second', settings: {}, inherited: 'default', reset: 'default' },
+    { name: "names the person's own default after a Provider answered", lastModel: 'vendor/second',
+      settings: { model: 'sonnet' }, inherited: 'sonnet', reset: 'sonnet' },
+    { name: 'honors a configured default after a Claude model answered', lastModel: 'claude-haiku-5-5',
+      settings: { model: 'sonnet' }, inherited: null, reset: 'sonnet' },
+    { name: 'honors the project model over the user model', lastModel: 'claude-haiku-5-5',
+      settings: { model: 'opus' }, projectModel: 'sonnet', inherited: null, reset: 'sonnet' },
+    { name: 'honors the built-in default after a Claude model answered', lastModel: 'claude-haiku-5-5',
+      settings: {}, inherited: null, reset: 'default' },
     { name: "keeps a name that the person's own gateway can serve", lastModel: 'vendor/second',
-      settings: { env: { ANTHROPIC_BASE_URL: 'https://gateway.example.test' } }, launched: null },
+      settings: { env: { ANTHROPIC_BASE_URL: 'https://gateway.example.test' } }, inherited: null, reset: 'default' },
   ].flatMap(row => [false, true].flatMap(unified => [null, 'default'].map(modelId => ({ ...row, unified, modelId })))))(
-    '$name (terminal: $unified, choice: $modelId)', async ({ lastModel, settings, launched, unified, modelId }) => {
+    '$name (terminal: $unified, choice: $modelId)', async ({ lastModel, settings, projectModel, inherited, reset, unified, modelId }) => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-claude-own-model-'));
     const project = join(directory, 'project');
     const configDir = join(directory, 'profile');
@@ -127,6 +133,10 @@ describe('Claude reopening a conversation without a chosen model', () => {
       await mkdir(project);
       await mkdir(dirname(transcript), { recursive: true });
       await writeFile(join(configDir, 'settings.json'), JSON.stringify(settings));
+      if (projectModel) {
+        await mkdir(join(project, '.claude'));
+        await writeFile(join(project, '.claude', 'settings.json'), JSON.stringify({ model: projectModel }));
+      }
       await writeFile(transcript, [
         { type: 'user', uuid: 'u1', parentUuid: null, message: { role: 'user', content: 'One' } },
         { type: 'assistant', uuid: 'a1', parentUuid: 'u1', message: { role: 'assistant', model: lastModel, content: [{ type: 'text', text: 'Two' }] } },
@@ -140,7 +150,7 @@ describe('Claude reopening a conversation without a chosen model', () => {
       const readArgs = () => unified ? fixture.readTerminalArgs() : fixture.launches[0];
       await expect.poll(readArgs).toEqual(expect.arrayContaining(['--resume', sourceId]));
       const args = readArgs()!;
-      expect(args.includes('--model') ? args[args.indexOf('--model') + 1] : null).toBe(launched);
+      expect(args.includes('--model') ? args[args.indexOf('--model') + 1] : null).toBe(modelId ? reset : inherited);
     } finally {
       await runtime?.dispose();
       await rm(directory, { recursive: true, force: true });

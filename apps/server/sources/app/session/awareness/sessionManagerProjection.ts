@@ -6,7 +6,6 @@ import { isSessionAwarenessTurnFinishedV1, projectSessionAwarenessOperationalV1 
 import { readSessionAwarenessWorkStatusV1, readSessionAwarenessPresentationRankV1, type SessionAwarenessPresentationStateV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
 import { type SessionManagedSessionsV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { resolveFollowDeliveryV1, resolveInboxItemAttentionV1, resolveSessionInboxAttentionV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
-import { isFollowDeliveryMutedV1, readPersistedFollowDeliveryMutesV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { type V2SessionRecord } from '@happier-dev/protocol/sessions/control/contract';
 import type { Tx } from '@/storage/inTx';
 import { hasReadSnapshotZeroManagerEdges } from '@/storage/captureReadSnapshot';
@@ -106,7 +105,7 @@ type ReportSessionRow = Prisma.SessionGetPayload<{ select: ReturnType<typeof cre
 
 type ReportOperationalRow = Prisma.SessionGetPayload<{ select: typeof REPORT_SESSION_SELECT }>;
 
-export const SESSION_FINISHED_TURN_SELECT = { ...REPORT_SESSION_SELECT, deliveryMutes: true } as const;
+export const SESSION_FINISHED_TURN_SELECT = REPORT_SESSION_SELECT;
 type FinishedTurnRow = Prisma.SessionGetPayload<{ select: typeof SESSION_FINISHED_TURN_SELECT }>;
 const FINISHED_TURN_WORKER_SELECT = {
     destinationSessionId: true,
@@ -247,7 +246,7 @@ function projectFinishedTurn(
     nowMs: number,
     recovering: boolean,
 ) {
-    const awaitingReports: string[] = [];
+    let awaitingReport = false;
     const managedWorkingCount = workers.filter(edge => {
         const worker = edge.sourceSession;
         if (!worker) return false;
@@ -260,19 +259,14 @@ function projectFinishedTurn(
             && (edge.deliveredTurnId !== worker.latestTurnId || edge.deliveredTurnStatus !== 'completed')) {
             const policy = readStoredPolicy(edge.policyJson);
             if (policy && resolveFollowDeliveryV1({ policies: [policy], ownWorker: true, event: { kind: 'finished' } }).session.wake) {
-                awaitingReports.push(worker.id);
+                awaitingReport = true;
             }
         }
         return false;
     }).length;
     // A delegated report already selected to wake the lead belongs to its
     // outstanding work until the existing Follow frontier accepts that Turn.
-    if (awaitingReports.length > 0) {
-        const scopes = readPersistedFollowDeliveryMutesV1(session.deliveryMutes);
-        if (scopes && awaitingReports.some(id => !isFollowDeliveryMutedV1(scopes, {
-            senderSessionId: id, source: { kind: 'session', sessionId: id },
-        }))) return null;
-    }
+    if (awaitingReport) return null;
     const { lifecycle, operational } = projectReportOperational(session, nowMs, managedWorkingCount);
     return isSessionAwarenessTurnFinishedV1(lifecycle.latestTurnStatus, operational) ? session.latestTurnId : null;
 }

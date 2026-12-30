@@ -1,5 +1,8 @@
+export { TEAM_AUTHENTICATION_REQUIRED_MESSAGE } from '../errors.js';
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '../../actions/actionExecutionResult.js';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '../../connect/connectedServiceUxDiagnostics.js';
 import type { XWingDraft11Kem, XWingDraft11Recipient } from '../../crypto/xWingBoxV1.js';
+import type { SessionRuntimeTeamCredentialDenialDetailsV1 } from '../../sessions/control/runtimeIssueV1.js';
 import {
   computeTeamCredentialSourceMemberKeyV1,
   materializeTeamCredentialDirectMaterialV1,
@@ -17,6 +20,14 @@ export type TeamCredentialDirectMaterialUnavailableReason =
 export type TeamCredentialDirectMaterialOperationFailure = Readonly<{
   error: TeamCredentialErrorCodeV1;
 }>;
+
+export function projectTeamDirectMaterialReconnectDenialV1(
+  resourceId: string,
+  operationError: TeamCredentialDirectMaterialOperationFailure,
+): SessionRuntimeTeamCredentialDenialDetailsV1 | undefined {
+  if (operationError.error !== CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired) return undefined;
+  return { v: 1, resourceId, reasonCode: operationError.error };
+}
 
 /** Secret-free carrier for a canonical Team resource operation refusal. */
 export class TeamCredentialDirectMaterialOperationError extends Error {
@@ -53,7 +64,7 @@ export type TeamCredentialDirectMaterialCurrentRead =
 
 /** One open request; `TOptions` carries host-only fetch options through to `fetchCurrent`. */
 export type TeamCredentialDirectMaterialOpenInput<TOptions extends object = Record<never, never>> =
-  TeamCredentialDirectMaterialOpenRequestV1 & Readonly<{ teamId?: string; signal?: AbortSignal }> & TOptions;
+  TeamCredentialDirectMaterialOpenRequestV1 & Readonly<{ teamId?: string | null; signal?: AbortSignal }> & TOptions;
 
 export type TeamCredentialDirectMaterialOpenResult =
   | Readonly<{ ok: true; payload: TeamCredentialDirectMaterialPayloadV1; admittedResource?: AdmittedResource }>
@@ -83,6 +94,7 @@ export function createTeamCredentialDirectMaterialClient<TOptions extends object
       const current = await dependencies.fetchCurrent(input);
       input.signal?.throwIfAborted();
       if (!current.ok) return current;
+      if (current.stored.t === 'broker_permission') return { ok: false, reason: 'unsupported_direct_source' };
       if (
         current.expected.resourceId !== input.resourceId
         || (input.teamId !== undefined && current.expected.teamId !== input.teamId)

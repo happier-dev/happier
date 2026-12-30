@@ -7,12 +7,14 @@ import {
 import { DEFAULT_MACHINE_UNUSED_RETENTION_MS_V1, isMachineRetainedWakeEligibleV1, resolveHomeMadeMachineRetentionV1, resolveMachineRetentionNativeIntentV1, supportedMachineRetentionEffectsV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { HOSTED_SANDBOX_DELETE_AFTER_MS, isManagedHomeOwnedControlV1, type ManagedMachineV1, type RetentionV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { MANAGED_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { resolveProviderDeletionNoticeV1, type RetentionCapabilitiesV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { describeRetention as describeSharedRetention, formatRetentionDuration as formatSharedRetentionDuration,
   type ManagedDurationLabels } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { t } from '@/text';
+import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { type ProviderPrice } from './managedMachineDisplay';
 import { formatPriceUnit, formatProviderAmount } from '@/components/ui/presentation/providerCostPresentation';
@@ -77,6 +79,19 @@ export function offeredRetentionEffects(
   return supportedMachineRetentionEffectsV1(supportedIntents).filter(effect => effect !== 'delete' || !leftToItsPerson);
 }
 
+export type WorkflowRunEndEffect = NonNullable<ManagedMachinePresetV1['workflowRunEndEffect']>;
+
+/**
+ * What may happen to a Run's own computer once the Run ends, the usual one first. The Home or the machine that made it
+ * carries it out, so only the provider decides: one that can't stop it doesn't offer that. The Home's own can do both.
+ */
+export function offeredWorkflowRunEndEffects(
+  provider: 'home' | Parameters<typeof supportedMachineRetentionEffectsV1>[0],
+): readonly WorkflowRunEndEffect[] {
+  const supported = provider === 'home' ? ['delete', 'stop'] : supportedMachineRetentionEffectsV1(provider);
+  return [...(['delete', 'stop'] as const).filter(effect => supported.includes(effect)), 'keep'];
+}
+
 /** A saved rule of deleting that nobody carries out. */
 export function isDeleteNobodyCarriesOut(retention: RetentionV1 | undefined, leftToItsPerson: boolean | undefined): boolean {
   return leftToItsPerson === true && retention !== undefined && retention.kind !== 'until-delete' && retention.effect === 'delete';
@@ -117,18 +132,21 @@ export function formatRetentionDuration(ms: number): string {
 }
 
 /**
- * How long the files stay once this computer stops. A computer the Home pays for follows the Home's rule alone, also at a
+ * How long the files stay once this computer stops; with `stoppedAt`, the day they go when it stops then (beside Stop,
+ * which is now). A computer the Home pays for follows the Home's rule alone, also at a
  * provider that would delete them earlier (the Home starts it for a moment before that); once it stopped, its state row
  * has the date. A provider's own rule is for a person's own account there.
  */
 export function describeStopDeletion(retentionCapabilities: RetentionCapabilitiesV1 | undefined,
-  homePaid?: Readonly<{ deleteAt: number | null | undefined }>): string | undefined {
-  if (homePaid) return homePaid.deleteAt == null
-    ? t('cloudComputers.keptAfterStop', { days: HOSTED_SANDBOX_DELETE_AFTER_MS / DAY_MS }) : undefined;
+  homePaid?: Readonly<{ deleteAt: number | null | undefined }>, stoppedAt?: number): string | undefined {
+  const describeRule = (afterMs: number) => stoppedAt === undefined
+    ? t('cloudComputers.keptAfterStop', { days: afterMs / DAY_MS })
+    : t('cloudComputers.filesDeletedIfStoppedNow', { date: formatCalendarDate(stoppedAt + afterMs).replace(/ /g, '\u00a0') });
+  if (homePaid) return homePaid.deleteAt == null ? describeRule(HOSTED_SANDBOX_DELETE_AFTER_MS) : undefined;
   const notice = resolveProviderDeletionNoticeV1({ retentionCapabilities });
   if (!notice) return undefined;
   return notice.at === undefined
-    ? t('cloudComputers.keptAfterStop', { days: notice.rule.afterMs / DAY_MS })
+    ? describeRule(notice.rule.afterMs)
     : t('cloudComputers.filesDeletedOn', { date: formatAsOfTime(notice.at) });
 }
 
@@ -150,13 +168,20 @@ export function describeRetention(
     suspendAt: time => t('managedRetention.suspendAt', { time }),
   } });
 }
-/** What a schedule's computers follow: the saved preset alone, since a schedule keeps no rule of its own. */
+/**
+ * What a schedule's computers follow: the saved preset alone, since a schedule keeps no rule of its own. A preset is
+ * reusable, so its rule never names a date.
+ */
 export function describeScheduledPresetRule(
-  preset: Readonly<{ retention?: RetentionV1 | null; stopWhenQuiet?: boolean | null }>,
+  preset: Readonly<{ retention?: Exclude<RetentionV1, { kind: 'deadline' }> | null; stopWhenQuiet?: boolean | null }>,
   supportedIntents: Parameters<typeof retentionParking>[0] | undefined,
 ): string {
   const retention = resolveHomeMadeMachineRetentionV1(preset.retention ?? undefined, preset.stopWhenQuiet);
-  return t('managedOneOff.scheduledUsesPreset', { rule: describeRetention(retention, undefined, supportedIntents && retentionParking(supportedIntents)) });
+  if (retention.kind !== 'unused') return t('managedOneOff.presetRuleKeeps');
+  const duration = { duration: formatRetentionDuration(retention.afterMs) };
+  if (retention.effect === 'delete') return t('managedOneOff.presetRuleDeletes', duration);
+  return supportedIntents && retentionParking(supportedIntents) === 'suspend'
+    ? t('managedOneOff.presetRuleSuspends', duration) : t('managedOneOff.presetRuleStops', duration);
 }
 
 /** stoppedBilling describes compute. Retained storage can still bill independently of that fact. */
@@ -181,7 +206,7 @@ export type RetentionConsequenceFacts = Readonly<{
  * The stopped storage rate as a short value ("$0.08 per GB-month"): the provider's labels are prose for its own
  * pricing page, not a receipt. Several charges in one unit read as "from" the lowest; otherwise the first.
  */
-function describeStoppedStorageRate(charges: readonly ProviderPrice[] | undefined): string | null {
+export function describeStoppedStorageRate(charges: readonly ProviderPrice[] | undefined): string | null {
   const first = charges?.[0];
   if (!first) return null;
   const say = (price: ProviderPrice) => `${formatProviderAmount(price)} ${formatPriceUnit(price.unit)}`;

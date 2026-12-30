@@ -7,7 +7,7 @@ import { isRecord } from '@happier-dev/protocol/common/records';
 import { DeploymentDataPreviewParentV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargets';
 
 type LinkedTarget = DeploymentEnvironmentReadDetailV1['targetLinks'][number];
-export type PreviewBranchTarget = LinkedTarget & Readonly<{ actionId: string; title: string }>;
+export type PreviewBranchTarget = LinkedTarget & Readonly<{ actionId: string; title: string; providerNativePreview?: true }>;
 
 export function isLinkedPreviewDataTarget({ targetLink }: LinkedTarget): boolean {
   return targetLink.role === 'data' && targetLink.deletedAtMs === undefined && targetLink.detachedAtMs === undefined;
@@ -15,7 +15,7 @@ export function isLinkedPreviewDataTarget({ targetLink }: LinkedTarget): boolean
 
 /** Linked data targets consume their plugin's branch contribution, without a second provider catalog. */
 export function previewBranchTargets(declarations: readonly Readonly<{ manifest: PluginPortableReleaseManifestV1 }>[],
-  detail: DeploymentEnvironmentReadDetailV1): readonly PreviewBranchTarget[] {
+  detail: Pick<DeploymentEnvironmentReadDetailV1, 'targetLinks'>): readonly PreviewBranchTarget[] {
   return detail.targetLinks.flatMap((row): PreviewBranchTarget[] => {
     const source = row.targetLink.source;
     if (!isLinkedPreviewDataTarget(row) || source.kind !== 'plugin') return [];
@@ -25,7 +25,8 @@ export function previewBranchTargets(declarations: readonly Readonly<{ manifest:
     // The list Action answers the exact linked parent with its names (`previewChoices`); providers without it aren't offered.
     if (!branches?.listAction || !branches.create || !branches.delete || branches.previewChoices !== true) return [];
     return [{ ...row, title: typeof target?.title === 'string' ? target.title : row.targetLink.targetKind,
-      actionId: formatQualifiedPluginActionId({ pluginId: source.contribution.pluginId, localId: branches.listAction }) }];
+      actionId: formatQualifiedPluginActionId({ pluginId: source.contribution.pluginId, localId: branches.listAction }),
+      ...(branches.providerNativePreview ? { providerNativePreview: true } : {}) }];
   });
 }
 
@@ -52,6 +53,17 @@ export function buildPreviewBranchReadInput(detail: Readonly<{
   });
   if (!input.success || !input.data.providerIdentity) return null;
   return { ...input.data, providerIdentity: input.data.providerIdentity };
+}
+
+const branchPage = z.object({
+  branches: z.array(z.object({ branchId: z.string(), name: z.string() })),
+  nextCursor: z.optional(z.nullable(z.string())),
+});
+
+/** Parent candidates from the deployment target's native branch inventory. */
+export function readDeploymentBranchPage(value: unknown) {
+  const page = branchPage.safeParse(value);
+  return page.success ? { branches: page.data.branches, nextCursor: page.data.nextCursor ?? null } : null;
 }
 
 type PreviewDataRows = NonNullable<NonNullable<DeploymentEnvironmentReadDetailV1['content']>['previewTemplate']>['data'];

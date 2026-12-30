@@ -52,7 +52,7 @@ function DeploymentHostedPullRequestPreview({ lookup, pullRequest, serverId, acc
   const { snapshot } = useDeploymentCollection(lookup.controller, lookup.demand, query);
   if (snapshot.status !== 'ready') return null;
   const link = snapshot.value?.nativePreviews?.find(row => row.environmentId === environmentId && row.targetLinkId === targetLinkId);
-  if (!link) return null;
+  if (!link || 'candidate' in link) return null;
   if ('failure' in link) {
     const { errorCode, failureCause, details, requestId } = link.failure;
     return <SurfaceStateCard testID="project-deployments.pr.hosted.refused" size="line" kind="unavailable"

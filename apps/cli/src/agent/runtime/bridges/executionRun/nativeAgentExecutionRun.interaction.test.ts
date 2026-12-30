@@ -77,11 +77,16 @@ it('replays the current recovery wait to a detached Run subscriber that joins du
     });
     try {
         await host.provisionRuntime({ initialPrompt: 'continue after a wait' });
-        const early = vi.fn();
-        host.subscribeRuntimeEvents!(early);
+        const recoveryWaiting = Promise.withResolvers<unknown>();
+        host.subscribeRuntimeEvents!(event => {
+            if (event.kind === 'recovery-waiting') recoveryWaiting.resolve(event);
+        });
         const completion = host.waitForTurnCompletion!().catch(readExecutionRunErrorCode);
         emit({ kind: 'turn-failed', turnId, diagnostic: { code: 'usage_limit', severity: 'error' } });
-        const waiting = early.mock.calls.find(([event]) => event.kind === 'recovery-waiting')?.[0];
+        const waiting = await Promise.race([
+            recoveryWaiting.promise,
+            completion.then(() => { throw new Error('The turn ended before recovery entered its wait'); }),
+        ]);
         expect(waiting).toMatchObject({ kind: 'recovery-waiting' });
         const late = vi.fn();
         host.subscribeRuntimeEvents!(late);
@@ -93,6 +98,61 @@ it('replays the current recovery wait to a detached Run subscriber that joins du
         expect(after).not.toHaveBeenCalled();
     } finally {
         preparation.resolve({ status: 'failed' });
+        await host.dispose();
+    }
+});
+
+it('keeps the wait until the replacement conversation accepts the continuation', async () => {
+    let emit!: (event: AgentExecutionRunConversationEventV1) => void;
+    let turnId!: string;
+    let opens = 0;
+    const sent = Promise.withResolvers<AgentSessionSendRequest>();
+    const accepted = Promise.withResolvers<void>();
+    const waitEnded = vi.fn();
+    const host = createRetainedHost(() => {
+        const replacement = ++opens === 2;
+        return {
+            watch(listener) { emit = listener; return { dispose() {} }; },
+            async send(input) {
+                if (replacement) {
+                    sent.resolve(input);
+                    await accepted.promise;
+                }
+                turnId = input.delivery.turnId;
+                emit({ kind: 'provider-session-id', providerSessionId: 'native-session' });
+                emit({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+                emit({ kind: 'turn-start', turnId, startedBy: 'host' });
+                return { status: 'admitted' };
+            },
+            dispose() {},
+        };
+    }, async ({ onRecoveryWaiting }) => {
+        onRecoveryWaiting?.({
+            v: 1, status: 'waiting', resumePromptMode: 'standard', issueFingerprint: 'usage-limit:claude:turn:1:5000',
+            armedAtMs: 1, resetAtMs: 5000, nextCheckAtMs: 5000, attemptCount: 0, maxAttempts: 3, lastProbeError: null,
+            selectedAuth: { kind: 'profile', serviceId: 'claude', profileId: 'account' },
+        });
+        return { status: 'continue', input: 'Continue the same turn', prepareResume: async () => undefined };
+    });
+    try {
+        await host.provisionRuntime({ initialPrompt: 'continue after a wait' });
+        host.subscribeRuntimeEvents!(event => {
+            if (event.kind === 'recovery-wait-ended') waitEnded(event);
+        });
+        const completion = host.waitForTurnCompletion!();
+        void completion.catch(() => undefined);
+        emit({ kind: 'turn-failed', turnId, diagnostic: { code: 'usage_limit', severity: 'error' } });
+        expect((await sent.promise).input.text).toBe('Continue the same turn');
+        expect(waitEnded).not.toHaveBeenCalled();
+        const late = vi.fn();
+        host.subscribeRuntimeEvents!(late);
+        expect(late).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: 'recovery-waiting' }));
+        accepted.resolve();
+        await vi.waitFor(() => expect(waitEnded).toHaveBeenCalledTimes(1));
+        emit({ kind: 'turn-complete', turnId });
+        await completion;
+    } finally {
+        accepted.resolve();
         await host.dispose();
     }
 });

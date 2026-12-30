@@ -3,7 +3,7 @@ import type { ActionExecutorContext, ActionPreparedInvocation, ActionPrepareOpti
 import type { ActionApprovalPolicyScopeV1 } from '../actionApprovalPolicy.js';
 import type { ActionsSettingsV1 } from '../actionSettings.js';
 import { type MemoryWriteAdmissionV1 } from './memoryDocumentActions.js';
-import { type DiscussionModelParticipantLaunchV1 } from '../../discussions/modelParticipantLaunch.js';
+import { type DiscussionReservedParticipantLaunchV1 } from '../../discussions/modelParticipantLaunch.js';
 import type { ActionExecutorDeps, MachineSetupApplyPlacement } from './types.js';
 import type { ActionSpec } from '../actionSpecs.js';
 import type { DiscussionAnswerPolicyV1 } from '../../discussions/participants.js';
@@ -57,7 +57,7 @@ export type PreparedCoreAdmission = Readonly<{
     memoryAdmissionAtExecution?: true;
     /** Exact host preparation retained across the person's review and dispatch. */
     deploymentReview?: import('../../json/strictJsonValue.js').JsonValue;
-    defaultDeployUiConfirmation?: false;
+    defaultDeployUiConfirmation?: boolean;
     /** Placement retained only for immediate dispatch of this Setup Apply. */
     machineSetupPlacement?: MachineSetupApplyPlacement;
     /** Workflow-step-local approved-operation read reused from prepare to dispatch; never crosses steps/replay. */
@@ -81,7 +81,7 @@ export type PreparedCoreAdmission = Readonly<{
     observePendingOperation?: (context: ActionExecutorContext) => Promise<import('../actionExecutionResult.js').ActionExecuteResult>;
     legacyMetadataLabel?: string;
     /** Selected intent, before ordinary Role/Profile/permission resolution. Not authority. */
-    discussionParticipantLaunch?: DiscussionModelParticipantLaunchV1;
+    discussionParticipantLaunch?: DiscussionReservedParticipantLaunchV1;
     /** The host runner has already admitted this exact effect, including a scope refusal. */
     operationObserved?: true;
   }>;

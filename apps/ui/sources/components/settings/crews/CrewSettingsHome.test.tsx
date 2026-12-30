@@ -15,6 +15,7 @@ import { MACHINES_ADD_ROUTE } from '@/components/settings/machines/collection/ma
 import { RegistryShelf } from '@/components/capabilities/add/RegistryShelf';
 import { measureMountedCollections, renderScreen, standardCleanup, teamCapabilitiesFixture, teamSummaryFixture } from '@/dev/testkit';
 import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createEmptyActionAutomationIndexHttpResponse } from '@/dev/testkit/fixtures/actionAutomationIndex';
 import { Modal } from '@/modal';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -22,7 +23,7 @@ import { createArtifactStoreBoundary, projectArtifactBoundaryReadRow } from '@/d
 import { createLockedArtifactHttpHandler } from '@/dev/testkit/harness/lockedArtifactBoundary';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
-import { t } from '@/text';
+import { getPreferredLanguage, preloadTranslationsForSettings, t, type SupportedLanguage } from '@/text';
 
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { buildRoleArtifactHeaderV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
@@ -57,7 +58,7 @@ function Crews({ serverId, children }: React.PropsWithChildren<{ serverId: strin
 }
 
 async function openCrews(rows: readonly Readonly<{ id: string; access: 'owner' | 'view'; crew: CrewArtifactV1 }>[], onNew = () => {}, teams = false,
-    presets: readonly LaunchProfileV2[] = [], lockedItem?: Readonly<{ id: string; kindHint: string }>) {
+    presets: readonly LaunchProfileV2[] = [], lockedItem?: Readonly<{ id: string; kindHint: string }>, preferredLanguage?: SupportedLanguage, homeDown = false) {
     onTestFinished(await installRealActionExecutorModuleLoader());
     const store = createArtifactStoreBoundary({ ownerAccountId: () => 'account', encryptionMode: 'plain' });
     rows.forEach(({ id, access, crew }, index) => store.replaceStoredRow({
@@ -78,10 +79,12 @@ async function openCrews(rows: readonly Readonly<{ id: string; access: 'owner' |
     for (const { id, access } of rows) if (access !== 'owner') store.seedAccountGrant(id, 'account', access);
     const served = await serveActionHomes({
         homes: [{ key: 'home', serverUrl: 'https://crews-home.test', accountId: 'account', currentAccount: true,
-            ...(teams ? { settings: { actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
+            settings: { preferredLanguage, ...(teams ? { actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
                 approvalWaivedSurfaces: { [CREW_CREATE_ACTION_ID_V1]: ['ui'] },
-            }) } } : {}) }],
+            }) } : {}) } }],
         route: async request => {
+            // What a browser's fetch throws while the Home restarts.
+            if (homeDown && request.path === '/v1/artifacts') throw new TypeError('Failed to fetch');
             if (lists.held && request.method === 'GET' && request.path === '/v1/artifacts') await lists.held;
             // Role overrides, without which no Role is known.
             if (request.path.startsWith('/v1/account/entity-rows/prompt-library')) return await promptLibrary.handle(request.path) ?? undefined;
@@ -167,6 +170,11 @@ it.each([
     await vi.waitFor(() => {
         expect(list.findHostByTestId(row)).not.toBeNull();
         expect(list.getTextContent()).toContain(title);
+        if (!roles) {
+            const subtitles = list.findAll(node => node.props.testID === row && typeof node.props.subtitle === 'string');
+            expect(subtitles.length).toBeGreaterThan(0);
+            expect(subtitles.every(node => !node.props.subtitle.includes(team.name))).toBe(true);
+        }
         expect(list.getTextContent()).not.toContain(t('artifacts.browser.locked.plainTitle'));
     });
     await list.unmount();
@@ -191,14 +199,13 @@ it('creates and copies a Crew for a Team, then filters the already loaded owner 
         expect(created, draft.getTextContent() + JSON.stringify(requests.filter(request => request.method === 'POST').map(request => request.path))).toBeTruthy();
         return created!.id;
     });
-    const detail = await renderScreen(<CrewDetailScreen serverId={serverId} crewId={createdId} />);
-    const menu = await vi.waitFor(() => {
-        const node = detail.findAll(candidate => candidate.props.testID === 'crew.menu' && Array.isArray(candidate.props.actions))[0];
-        expect(node).toBeTruthy();
-        return node!;
-    });
+    await screen.unmount();
+    const rail = await renderScreen(<Crews serverId={serverId}><CrewCollectionRail selectedId={null} onOpen={() => {}} onNew={() => {}} /></Crews>);
+    const menuId = `settings.crews.rail.${createdId}.menu`;
+    await vi.waitFor(() => expect(rail.findByTestId(menuId)).toBeTruthy());
     vi.mocked(Modal.show).mockClear();
-    await act(async () => { await menu.props.actions.find((action: { id: string }) => action.id === 'copyTo')?.onSelect(); });
+    await rail.pressByTestIdAsync(menuId);
+    await rail.pressByTestIdAsync(`${menuId}.copyTo`);
     const sheet = vi.mocked(Modal.show).mock.lastCall?.[0];
     expect(sheet?.chrome?.testID).toBe('artifact-copy-destination');
     if (!sheet?.component) throw new Error('Copy to must open the destination sheet');
@@ -211,8 +218,6 @@ it('creates and copies a Crew for a Team, then filters the already loaded owner 
     expect(store.read(createdId)?.bodyVersion).toBe(1);
     expect(JSON.parse(store.readPlainBody(createdId)!)).toMatchObject({ name: 'Release crew' });
     expect(requests.filter(request => request.method === 'POST' && request.path === '/v1/artifacts')).toHaveLength(2);
-    await screen.unmount();
-    const rail = await renderScreen(<Crews serverId={serverId}><CrewCollectionRail selectedId={null} onOpen={() => {}} onNew={() => {}} /></Crews>);
     await vi.waitFor(() => expect(rail.getTextContent()).toContain(t('crews.fromTeam', { name: team.name })));
     expect(rail.getTextContent()).toContain('Private crew');
     const reads = requests.filter(request => request.method === 'GET' && request.path === '/v1/artifacts').length;
@@ -245,6 +250,60 @@ it('groups crews by whose they are and starts one as an ordinary New Session dra
         .toMatchObject({ authoredAgentChoice: { kind: 'crew', crewId: 'release' } });
 });
 
+it('shows the four bundled crew cards in the app language and carries the displayed identity into drafts from Settings and Browse', async () => {
+    await preloadTranslationsForSettings('de');
+    const { screen, serverId } = await openCrews([], undefined, false, [], undefined, 'de');
+    expect(getPreferredLanguage()).toBe('de');
+    await measureMountedCollections(screen);
+    await vi.waitFor(() => {
+        const content = screen.getTextContent();
+        expect(content).toContain('Entwicklungsteam');
+        expect(content).toContain('Setze eine Änderung um und lass sie unabhängig prüfen.');
+        expect(content).toContain('Release-Prüfung');
+        expect(content).toContain('Prüfe die Release-Hinweise und weise auf mögliche Hindernisse für die Veröffentlichung hin.');
+        expect(content).toContain('Fehlerteam');
+        expect(content).toContain('Reproduziere einen Fehler, behebe ihn und prüfe die Korrektur mit einem Test.');
+        expect(content).toContain('Recherche');
+        expect(content).toContain('Vergleiche Optionen und schreibe einen kurzen Bericht mit Quellen.');
+    });
+    const title = 'Release-Prüfung';
+    const description = 'Prüfe die Release-Hinweise und weise auf mögliche Hindernisse für die Veröffentlichung hin.';
+    const makeOwn = screen.findAll(node => typeof node.props.testID === 'string'
+        && node.props.testID.startsWith('settings.crews.starter.') && node.props.testID.endsWith('/release-review.own'))[0]!;
+    const expectDraft = async (entry: string) => {
+        const { params } = navigation.push.mock.calls.at(-1)![0];
+        const draft = await renderScreen(<CrewDetailScreen serverId={serverId} crewId={null} crewDraftId={params.crewDraftId} />);
+        const name = await vi.waitFor(() => {
+            const field = draft.findByTestId('crew.name');
+            expect(field).not.toBeNull();
+            return field!.props.value;
+        });
+        expect.soft(name, entry).toBe(title);
+        expect.soft(draft.findByTestId('crew.description')?.props.value, entry).toBe(description);
+        await draft.unmount();
+    };
+
+    await screen.pressByTestIdAsync(makeOwn.props.testID);
+    await expectDraft('Settings');
+
+    const starters = screen.findAllByType(RegistryShelf).find(node => node.props.testID === 'settings.crews.starters');
+    vi.mocked(Modal.show).mockClear();
+    await act(async () => starters!.props.browseAll.onPress());
+    const sheet = vi.mocked(Modal.show).mock.lastCall?.[0];
+    if (!sheet?.component) throw new Error('Expected the Crew Browse dialog');
+    const browse = await renderScreen(React.createElement(sheet.component, { ...sheet.props, onClose: () => {} }));
+    const { actions, keys } = browse.find(node => node.props.testID === 'crews.browse:collection'
+        && typeof node.props.model?.actions?.open === 'function').props.model;
+    const key = (keys as readonly string[]).find(id => id.startsWith('starter:') && id.endsWith('/release-review'));
+    expect(key).toBeDefined();
+    await act(async () => actions.open(key));
+    expect(browse.getTextContent()).toContain(title);
+    expect(browse.getTextContent()).toContain(description);
+    navigation.push.mockClear();
+    await browse.pressByTestIdAsync('crews.browse:primary');
+    await expectDraft('Browse');
+});
+
 it('says who is in each crew under its name, and in a starter before it is yours', async () => {
     const member = (label: string) => ({ rowId: label.toLowerCase(), as: 'session' as const, label, job: '' });
     const { screen } = await openCrews([
@@ -274,12 +333,56 @@ it('draws the Agent a listed crew starts on from its presets, on the home and th
     });
 });
 
+it('says that the Home can’t be reached when the list gets no answer', async () => {
+    const { screen } = await openCrews([], undefined, false, [], undefined, undefined, true);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('settingsPlugins.targetSelection.unreachableThisHome')));
+    expect(screen.getTextContent()).not.toContain('Failed to fetch');
+});
+
 it('names the page when there are no crews, and Describe goes to Machine setup when nothing can run it', async () => {
     const { screen } = await openCrews([]);
     await vi.waitFor(() => expect(screen.findByTestId('settings.crews.empty')).not.toBeNull());
     expect(screen.getTextContent()).toContain(t('crews.emptyTitle'));
     await screen.pressByTestIdAsync('settings.crews.empty.describe');
     expect(navigation.push).toHaveBeenCalledWith(MACHINES_ADD_ROUTE);
+});
+
+it('opens Describe and its editable draft in the Home of the Crew collection', async () => {
+    onTestFinished(await installRealActionExecutorModuleLoader());
+    const store = createArtifactStoreBoundary({ ownerAccountId: () => 'crew-account', encryptionMode: 'plain' });
+    const served = await serveActionHomes({
+        homes: [
+            { key: 'crews', serverUrl: 'https://describe-crews.test', serverIdentityId: 'srv_describe_crews',
+                accountId: 'crew-account', currentAccount: true },
+            { key: 'active', serverUrl: 'https://describe-active.test', serverIdentityId: 'srv_describe_active',
+                accountId: 'active-account', currentAccount: true },
+        ],
+        route: request => {
+            if (request.path === '/v1/machines') return Response.json([
+                createPlainMachineRowFixture({ id: request.home + '-machine', accountId: request.accountId! }),
+            ]);
+            return createEmptyActionAutomationIndexHttpResponse(request.path) ?? store.handle(request.path + request.url.search) ?? undefined;
+        },
+    });
+    onTestFinished(served.dispose);
+    const serverId = served.homes.crews!.id;
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    for (const [home, accountId] of [['crews', 'crew-account'], ['active', 'active-account']] as const) {
+        const scope = { serverId: served.homes[home]!.id, accountId };
+        await publishMachineInventoryForTest(scope, [createHydratedPlainMachineFixture({ id: home + '-machine', accountId })]);
+    }
+    const screen = await renderScreen(<Crews serverId={serverId}><CrewSettingsHome /></Crews>);
+    await vi.waitFor(() => expect(screen.findByTestId('settings.crews.empty')).not.toBeNull());
+    await prepareSessionDraftPersistenceStorage();
+    await screen.pressByTestIdAsync('settings.crews.empty.describe');
+    await vi.waitFor(() => expect(navigation.push.mock.lastCall?.[0]).toMatchObject({ pathname: '/new' }));
+    const { params } = navigation.push.mock.calls.at(-1)![0];
+    expect(params).toMatchObject({ spawnServerId: serverId, draftServerId: serverId, draftAccountId: 'crew-account' });
+    expect(readNewSessionDraftFromRepository({ scope: { serverId, accountId: 'crew-account' }, draftId: params.draftId }))
+        .toMatchObject({ input: t('crews.describePrompt') });
+    expect(readNewSessionDraftFromRepository({ scope: { serverId: served.homes.active!.id, accountId: 'active-account' },
+        draftId: params.draftId })).toBeNull();
 });
 
 it('shows six of your crews, and the rest when you ask for them', async () => {
@@ -380,6 +483,11 @@ it('opens a starter as an unsaved crew of your own, and writes its Roles and the
     expect(rows.map(row => row.props.role?.role.name)).toEqual(['Orchestrator', 'Builder', 'Reviewer']);
     expect(rows.map(row => row.props.roleProblem)).toEqual([null, null, null]);
     await vi.waitFor(() => expect(draft.findAllByType(CrewRosterRow)[0]!.props.rolesStatus).toBe('ready'));
+    const leadRow = 'crew.row.' + rows[0]!.props.row.rowId;
+    const roleLink = leadRow + '.roleInstructions.role';
+    await draft.pressByTestIdAsync(leadRow);
+    expect(draft.findByTestId(leadRow + '.roleInstructions')).not.toBeNull();
+    expect(draft.findByTestId(roleLink)).toBeNull();
     holdLists();
     act(() => { void draft.findByTestId('crew.create')!.props.onPress(); });
     // Three Roles and the crew itself, all the person's own.
@@ -391,11 +499,15 @@ it('opens a starter as an unsaved crew of your own, and writes its Roles and the
         expect(id).toBeTruthy();
         return decodeURIComponent(id!);
     });
-    expect(JSON.parse(store.readPlainBody(crewId)!)).toMatchObject({ name: 'Dev crew', members: [{ as: 'session' }, { as: 'session' }] });
+    const saved = CrewArtifactV1Schema.parse(JSON.parse(store.readPlainBody(crewId)!));
+    expect(saved).toMatchObject({ name: 'Dev crew', members: [{ as: 'session' }, { as: 'session' }] });
     // The saved crew's page knows the Roles that were created with it, before the next Role list has answered.
     await draft.unmount();
     const page = await renderScreen(<CrewDetailScreen serverId={serverId} crewId={crewId} />);
     await vi.waitFor(() => expect(page.findAllByType(CrewRosterRow)).toHaveLength(3));
     expect(page.findAllByType(CrewRosterRow).map(row => row.props.roleProblem)).toEqual([null, null, null]);
     expect(page.findAllByType(CrewRosterRow).map(row => row.props.role?.role.name)).toEqual(['Orchestrator', 'Builder', 'Reviewer']);
+    await page.pressByTestIdAsync(leadRow);
+    await page.pressByTestIdAsync(roleLink);
+    expect(navigation.push).toHaveBeenLastCalledWith('/settings/roles/' + saved.lead!.roleId);
 });

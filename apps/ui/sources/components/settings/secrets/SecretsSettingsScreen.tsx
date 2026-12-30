@@ -311,12 +311,13 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
             const operation = {
                 scope, resourceId, expectedRevision,
                 // The deletion owner combines census warnings with the ordinary Action confirmation.
-                confirmDeletion: ({ warning, cloudRunsPresets }: SavedSecretDeletionFacts) => Modal.confirm(
+                confirmDeletion: ({ warning, cloudRunsPresets, brokerWithdrawalUnavailable }: SavedSecretDeletionFacts) => Modal.confirm(
                     t('secretsSettings.deleteConfirmTitle', { name: confirmation.name ?? t('secrets.catalog.unavailableName') }),
                     [...(cloudRunsPresets.length ? [t('secretsSettings.deleteStopsCloudRuns', { presets: joinList(cloudRunsPresets.map(preset => preset.name)) })] : []),
                         warning ? t('secretsSettings.deleteUnreadableReferencesBody', { count: warning.count })
                         // The one destructive wording; a shared Secret also says who else loses it, which the page note told before.
                         : confirmation.shared ? t('secretsSettings.deleteNoteShared') : t('approvals.irreversibleNote'),
+                        ...(brokerWithdrawalUnavailable ? [t('secretsSettings.deleteBrokerWithdrawalUnavailable')] : []),
                         ...(confirmation.external ? [t('secretsSettings.deleteVaultItemStays')] : [])].join('\n\n'),
                     { cancelText: t('common.cancel'), confirmText: t('common.delete'), destructive: true },
                 ),

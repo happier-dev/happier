@@ -5,6 +5,7 @@ import { useSessionCompanionPreferenceSlot } from '@/sync/domains/state/storage'
 import {
     normalizeSessionCompanionPreference,
     type SessionCompanionPreferenceV1,
+    type SessionCompanionPresentation,
 } from './sessionCompanionPreference';
 
 export type SessionCompanionAvailability = 'ready' | 'realm_unavailable';
@@ -19,6 +20,7 @@ export type SessionCompanionAvailability = 'ready' | 'realm_unavailable';
 export function useSessionCompanionPreference(input: Readonly<{
     sessionId: string | null;
     serverId?: string | null;
+    presentation?: SessionCompanionPresentation;
 }>): Readonly<{
     preference: SessionCompanionPreferenceV1;
     availability: SessionCompanionAvailability;
@@ -32,8 +34,8 @@ export function useSessionCompanionPreference(input: Readonly<{
 }> {
     const slot = useSessionCompanionPreferenceSlot(input.sessionId, input.serverId ?? null);
     const preference = React.useMemo(
-        () => normalizeSessionCompanionPreference(slot.stored),
-        [slot.stored],
+        () => normalizeSessionCompanionPreference(slot.stored, input.presentation),
+        [slot.stored, input.presentation],
     );
     return React.useMemo(() => Object.freeze({
         preference,

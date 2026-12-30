@@ -1,6 +1,12 @@
+import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
+import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import type { ActionExecuteFailure, ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readUnexpectedActionErrorDiagnosticV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { readWorkflowCodeResultValueError } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
+import { WORKFLOW_CODE_RUNTIME_PROBE_PHASE_V1, WORKFLOW_CODE_TIMEOUT_BEFORE_POSSIBLE_REPLY_V1, WORKFLOW_CODE_TIMEOUT_PHASE_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { resolveCliRuntimeAssetPath } from '@/packagedRuntime/assets/resolveCliRuntimeAssetPath';
@@ -9,6 +15,7 @@ import { resolveJavaScriptRuntimeExecutable } from '@/packagedRuntime/js/resolve
 import { taskkillWindowsProcessTree } from '@/subprocess/supervision/taskkillWindowsProcessTree';
 import { logger } from '@/ui/logger';
 import { isBun } from '@/utils/runtime';
+import { readManagedWorkspaceFailureCode } from '@/workspaces/source/managedWorkspaceFailure';
 import type { WorkspaceChildProcess, WorkspaceSource } from '@/workspaces/source/workspaceSource';
 import {
   createCodeModeBroker,
@@ -82,6 +89,7 @@ type WorkerOutboundMessage =
 type WorkerInboundMessage =
   | {
       type: 'start';
+      stdioFramePrefix?: string;
       code: string;
       input: unknown;
       steps: Record<string, unknown>;
@@ -116,26 +124,9 @@ function validateStructuredOutput(serialized: string):
     return { ok: false, error: `Invalid JSON output: ${error instanceof Error ? error.message : String(error)}` };
   }
 
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    return { ok: false, error: 'Code step output must be a JSON object.' };
-  }
-
-  const record = parsed as Record<string, unknown>;
-  if (record.outcome !== undefined && typeof record.outcome !== 'string') {
-    return { ok: false, error: 'Code step output field "outcome" must be a string when present.' };
-  }
-  if (record.decision !== undefined && typeof record.decision !== 'string') {
-    return { ok: false, error: 'Code step output field "decision" must be a string when present.' };
-  }
-  const fingerprint = record.fingerprint;
-  if (fingerprint !== undefined && fingerprint !== null && typeof fingerprint !== 'string' && typeof fingerprint !== 'number') {
-    return { ok: false, error: 'Code step output field "fingerprint" must be a string, number, or null when present.' };
-  }
-  if (record.summary !== undefined && record.summary !== null && typeof record.summary !== 'string') {
-    return { ok: false, error: 'Code step output field "summary" must be a string or null when present.' };
-  }
-
-  return { ok: true, output: record as WorkflowCodeStepOutput };
+  const error = readWorkflowCodeResultValueError(parsed);
+  if (error !== undefined) return { ok: false, error };
+  return { ok: true, output: parsed as WorkflowCodeStepOutput };
 }
 
 function reportWorkerCleanupFailure(error: unknown): void {
@@ -281,15 +272,27 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
         ? params.workerScriptPath
         : resolveCliRuntimeAssetPath('scripts', WORKFLOW_CODE_STEP_WORKER_SCRIPT);
 
-    runtimeExecutable = params.runtimeExecutable ?? (
-      useManagedWorkspaceProcess && params.workspaceSource
-        ? await awaitPreparation(params.workspaceSource.resolveJavaScriptRuntime?.(cwd, params.signal) ?? Promise.resolve(null))
-        : resolveJavaScriptRuntimeExecutable({
-            isBunRuntime: isBun(),
-            processEnv: env,
-            cwd,
-          })
-    );
+    if (params.runtimeExecutable != null) {
+      runtimeExecutable = params.runtimeExecutable;
+    } else if (useManagedWorkspaceProcess && params.workspaceSource) {
+      try {
+        runtimeExecutable = await awaitPreparation(params.workspaceSource.resolveJavaScriptRuntime?.(cwd, params.signal) ?? Promise.resolve(null));
+      } catch (error) {
+        if (preparationAborted || params.signal?.aborted) return buildCancelledResult();
+        const errorCode = readManagedWorkspaceFailureCode(error) ?? 'action_failed';
+        const { errorClass, httpStatus } = readUnexpectedActionErrorDiagnosticV1(error);
+        return {
+          ok: false,
+          errorCode,
+          error: error instanceof Error ? redactBugReportSensitiveText(error.message) : errorCode,
+          failureCause: { phase: WORKFLOW_CODE_RUNTIME_PROBE_PHASE_V1, errorClass, errorCode, httpStatus },
+          calls: [],
+          logs: '',
+        };
+      }
+    } else {
+      runtimeExecutable = resolveJavaScriptRuntimeExecutable({ isBunRuntime: isBun(), processEnv: env, cwd });
+    }
 
     if (preparationAborted || params.signal?.aborted) {
       return buildCancelledResult();
@@ -388,9 +391,10 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
       }
     };
 
+    let cancelTimeout: (() => void) | undefined;
     let stopObservingApprovalWait: (() => void) | undefined;
     const cleanup = () => {
-      clearTimeout(timeoutTimer);
+      cancelTimeout?.();
       try { stopObservingApprovalWait?.(); } catch (error) { reportWorkerCleanupFailure(error); }
       if (escalationTimer) {
         clearTimeout(escalationTimer);
@@ -433,10 +437,24 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
 
     const settleTerminated = () => {
       if (terminationReason === 'timeout') {
+        const possibleReply = broker.calls.some(call => {
+          if (call.operation !== 'call') return false;
+          // External or unrecognized tools may already have sent a reply.
+          if ((call.source ?? 'happier') !== 'happier') return true;
+          const effect = findActionSpec(call.tool ?? '')?.sideEffectClass;
+          return effect !== 'none' && effect !== 'read';
+        });
         finish({
           ok: false,
           errorCode: 'code_step_timeout',
           error: `Code step timed out after ${timeoutMs}ms.`,
+          failureCause: {
+            phase: WORKFLOW_CODE_TIMEOUT_PHASE_V1,
+            errorClass: 'Error',
+            errorCode: 'code_step_timeout',
+            httpStatus: null,
+            ...(possibleReply ? {} : { nativeErrorReason: WORKFLOW_CODE_TIMEOUT_BEFORE_POSSIBLE_REPLY_V1 }),
+          },
           calls: broker.calls,
           logs: getLogs(),
         });
@@ -489,19 +507,17 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
 
     let remainingMs = timeoutMs;
     let runningSince = performance.now();
-    let timeoutTimer: ReturnType<typeof setTimeout>;
     const startTimeout = () => {
-      timeoutTimer = setTimeout(() => {
+      cancelTimeout = armDeadlineTimer(runningSince + remainingMs, () => {
         abortAndKill('timeout', `Code step timed out after ${timeoutMs}ms.`);
-      }, remainingMs);
-      timeoutTimer.unref?.();
+      }, { unref: true, now: () => performance.now() });
     };
     startTimeout();
     stopObservingApprovalWait = params.connection.observeApprovalWait?.(waiting => {
       if (settled || completionScheduled || terminationReason !== null) return;
       if (waiting) {
         remainingMs = Math.max(0, remainingMs - (performance.now() - runningSince));
-        clearTimeout(timeoutTimer);
+        cancelTimeout?.();
       } else {
         runningSince = performance.now();
         startTimeout();
@@ -511,7 +527,7 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
     const completeWorker = (exitCode: number | null, exitSignal: NodeJS.Signals | null) => {
       if (settled || completionScheduled) return;
       completionScheduled = true;
-      clearTimeout(timeoutTimer);
+      cancelTimeout?.();
       params.signal?.removeEventListener('abort', onExternalAbort);
       // Give queued IPC and output one turn to drain. Pipe EOF can belong to a descendant.
       setImmediate(() => {
@@ -594,7 +610,8 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
           ok: false,
           errorCode: message.code,
           error: message.message,
-          ...(message.failureCause ? { failureCause: message.failureCause } : {}),
+          // Only the preparation owner can attest that no worker started.
+          ...(message.failureCause && message.failureCause.phase !== WORKFLOW_CODE_RUNTIME_PROBE_PHASE_V1 ? { failureCause: message.failureCause } : {}),
           ...(message.details === undefined ? {} : { details: message.details }),
           calls: broker.calls,
           logs: getLogs(),
@@ -603,23 +620,28 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
       }
     };
 
-    if (managedChild) {
+    // Only the worker gets this prefix in its start message. The script and its
+    // subprocesses can print arbitrary JSON on the very same pipe.
+    const stdioFramePrefix = managedChild ? randomUUID() + ':' : undefined;
+    if (managedChild && stdioFramePrefix) {
       let stdoutBuffer = '';
       managedChild.stdout.setEncoding('utf8');
       managedChild.stdout.on('data', (chunk: string) => {
         stdoutBuffer += chunk;
         let newlineIndex = stdoutBuffer.indexOf('\n');
         while (newlineIndex !== -1) {
-          const line = stdoutBuffer.slice(0, newlineIndex).trim();
+          const line = stdoutBuffer.slice(0, newlineIndex);
           stdoutBuffer = stdoutBuffer.slice(newlineIndex + 1);
-          if (line.length > 0) {
+          newlineIndex = stdoutBuffer.indexOf('\n');
+          if (line.startsWith(stdioFramePrefix)) {
             try {
-              handleWorkerMessage(JSON.parse(line));
+              handleWorkerMessage(JSON.parse(line.slice(stdioFramePrefix.length)));
+              continue;
             } catch {
-              logChunks.push(Buffer.from(line + '\n', 'utf8'));
+              // Preserve a malformed frame as ordinary output.
             }
           }
-          newlineIndex = stdoutBuffer.indexOf('\n');
+          if (line.length > 0) logChunks.push(Buffer.from(line + '\n', 'utf8'));
         }
       });
       managedChild.stderr.on('data', (chunk: Buffer | string) => {
@@ -638,7 +660,7 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
       }
       finish({
         ok: false,
-        errorCode: 'code_step_spawn_failed',
+        errorCode: (managedChild && readManagedWorkspaceFailureCode(error)) || 'code_step_spawn_failed',
         error: error.message,
         calls: broker.calls,
         logs: getLogs(),
@@ -649,6 +671,7 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
 
     sendToChild({
       type: 'start',
+      ...(stdioFramePrefix ? { stdioFramePrefix } : {}),
       code: params.code,
       input: params.input ?? null,
       steps: params.steps ?? {},

@@ -188,8 +188,7 @@ export async function connectSessionToolScript(signal: AbortSignal) {
   return { ok: true as const, supported, close: connection.close,
     execute: async (operation: ScriptToolOperation, args: Record<string, unknown>, signal: AbortSignal) => {
       try {
-        const input = operation === 'search' ? { limit: null, ...args } : args;
-        const outcome = await callConnectedTool(connection.client, await sessionToolOperationInput(operation, input, signal));
+        const outcome = await callConnectedTool(connection.client, await sessionToolOperationInput(operation, args, signal));
         return operation === 'call' ? unwrapSessionToolCall(outcome) : outcome;
       } catch (error) {
         signal.throwIfAborted();

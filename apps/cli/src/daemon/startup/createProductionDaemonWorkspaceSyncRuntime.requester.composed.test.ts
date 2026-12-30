@@ -67,6 +67,7 @@ import { computeWorkspaceSyncRootFingerprint } from '@/workspaces/sync/workspace
 
 const socketIo = vi.hoisted(() => vi.fn());
 const executionBoundary = vi.hoisted(() => ({ member: true, denyWorkspacePromotion: false,
+  launchRefusal: undefined as Error | undefined,
   recovery: undefined as undefined | { pending: boolean; root: string; calls: number } }));
 vi.mock('socket.io-client', () => ({ io: socketIo }));
 vi.mock('node:fs', async original => {
@@ -122,6 +123,9 @@ vi.mock('node:child_process', async original => {
       });
       // The native process/pipe ABI is the substituted OS boundary.
       return child as unknown as ReturnType<typeof actual.spawn>;
+    }
+    if (executionBoundary.launchRefusal && command === 'sudo' && args.at(-1) === 'agent-launch') {
+      throw executionBoundary.launchRefusal;
     }
     return spawnRequesterWorkspaceSyncProcessBoundary(actual, command, args, options, executionBoundary.member);
   } };
@@ -629,7 +633,8 @@ it.skipIf(process.platform !== 'linux').each(['use', 'manage'] as const)('enforc
   expect(setup.requesterProjectionReads() - readsBeforeNextCreate).toBe(1);
 });
 
-it.skipIf(process.platform !== 'linux')('recovers a native source whose accepted target is on another Machine', async () => {
+it.skipIf(process.platform !== 'linux').each(['available', 'launch and cleanup refused'] as const)(
+  'recovers a native source whose target is on another Machine with native execution %s', async scenario => {
   executionBoundary.member = true;
   const setup = await createRequesterWorkspaceSyncFixture({ role: 'use', socketIo });
   const { installed, fixture, identity, rows, credentials, sourceRef, targetRef } = setup;
@@ -648,15 +653,39 @@ it.skipIf(process.platform !== 'linux')('recovers a native source whose accepted
     attribution: identity.requester, executionIdentity, credentials,
     homeServerIdentityId: installed.homeServerIdentityId,
     machineAdmission: { custodianAccountId: 'requester', role: 'use' } });
-  expect(await recoverPrivateWorkspaceSyncExecutions({ happyHomeDir, relationshipId,
+  const launchRefusal = Object.assign(new Error('Native launch denied'), { code: 'EACCES' });
+  const cleanupRefusal = new Error('Native cleanup failed');
+  const cleanup = vi.fn(async () => { throw cleanupRefusal; });
+  const warnings = vi.spyOn(logger, 'warnLocalFile');
+  onTestFinished(() => warnings.mockRestore());
+  if (scenario !== 'available') executionBoundary.launchRefusal = launchRefusal;
+  onTestFinished(() => { executionBoundary.launchRefusal = undefined; });
+  const recovery = recoverPrivateWorkspaceSyncExecutions({ happyHomeDir, relationshipId,
     localProfileId: installed.serverId, serverId: installed.homeServerIdentityId,
     installedAccount: null,
     serverHttpBaseUrl: installed.serverHttpBaseUrl,
     boundary: { machineId: installed.machineId, daemonToken: installed.bootstrap.credentials.token,
       isHomeCurrent: installed.isHomeCurrent, readInstallation: () => installed.installation },
     adapter: fixture.parent.handoffAdapter, readProjectRows: readProjectAccountRows,
-    privateCheckout: { prepareNativeOperation: input => installed.machine.prepareNativeOperation(input) },
-  })).toBe(true);
+    privateCheckout: { async prepareNativeOperation(input) {
+      const prepared = await installed.machine.prepareNativeOperation(input);
+      if (scenario === 'available') return prepared;
+      return { ...prepared, async dispose() { await prepared.dispose(); await cleanup(); } };
+    } },
+  });
+  if (scenario !== 'available') {
+    await expect(recovery).rejects.toMatchObject({ code: 'plugin_exec_spawn_failed' });
+    expect(cleanup).toHaveBeenCalledOnce();
+    expect(warnings.mock.calls.filter(([message]) => message === '[Project Open] Cleanup failed')).toEqual([
+      ['[Project Open] Cleanup failed', expect.objectContaining({
+        code: 'workspace_private_checkout_cleanup_failed',
+        phase: 'native_execution_cleanup',
+      })],
+    ]);
+    expect(fixture.parent.handoffAdapter.resolvePrivateExecution?.({ relationshipId })).toBeFalsy();
+    return;
+  }
+  await expect(recovery).resolves.toBe(true);
   const recovered = fixture.parent.handoffAdapter.resolvePrivateExecution?.({ relationshipId });
   expect(recovered?.execution.nativeSync).toBeDefined();
   expect(recovered?.input).toMatchObject({ sourceMachineId: installed.machineId,
@@ -2143,6 +2172,150 @@ it.skipIf(process.platform !== 'linux').each([
     .toBe('member-reviewed target bytes');
   }
   } finally { await releaseTarget?.(); await capture({ release: true }); }
+});
+
+it.skipIf(process.platform !== 'linux')('disposes a prepared Restricted Project copy after withdrawal and can prepare the same folder again', async () => {
+  executionBoundary.member = true;
+  const { openProject } = await import('@/workspaces/activation/openProject');
+  const { withInstallationXWingIdentity } = await import('@/daemon/externalActions/openInstalledControllerCodec');
+  const { retainRequesterWorkspaceSyncRows } = await import('@/daemon/sessionEncryption/requesterAccountActionContext');
+  const { openRestrictedProjectCopyReceiverV1 } = await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
+  const { ExternalActionRequestEnvelopeV1Schema } = await import('@happier-dev/protocol/actions/externalActionApi');
+  const { OpenProjectInputV1Schema } = await import('@happier-dev/protocol/projects/openProjectV1');
+  const { WorkspaceSyncSourceExecutionV1Schema } = await import('@happier-dev/protocol/socketRpc');
+  const { createExternalActionMachineRpcExecution } = await import('@/api/externalActionExecutionAuthorization');
+  const { createWorkspaceSyncTargetContent } = await import('@/api/rpc/workspaceSyncTargetContent');
+  const { socketRpcCodec } = await import('@happier-dev/sync-client');
+  const { installationRecipientFixture } = await import('../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit');
+  const { installed, fixture, targetPath, targetRef, request: sync } = await createRequesterWorkspaceSyncFixture({ role: 'use', socketIo });
+  const receiver = { machineId: installed.machineId, installationId: installed.installation.installationId };
+  const writer = { machineId: 'restricted-copy-source', installationId: 'restricted-copy-source-installation' };
+  const home = installed.homeServerIdentityId;
+  const sourceRef = { id: 'guest-source', serverId: home, machineId: writer.machineId, rootPath: '/guest/source', createdAtMs: 1 };
+  const sourceMachineAdmission = { ...writer, actorAccountId: 'member-a', custodianAccountId: 'member-a',
+    role: 'manage' as const, encryptionMode: 'plain' as const };
+  const receivingAdmission = { ...receiver, actorAccountId: 'member-a', custodianAccountId: 'requester',
+    role: 'use' as const, encryptionMode: 'plain' as const };
+  const sourceRecipient = { ...writer, ...installationRecipientFixture(tweetnacl.sign.keyPair(), writer.installationId) };
+  const receivingRecipient = await readOwnInstallationRecipient(installed.installation);
+  const target = { kind: 'machine' as const, machineId: receiver.machineId };
+  const input = OpenProjectInputV1Schema.parse({ serverId: home, machineId: receiver.machineId,
+    source: { kind: 'workspace', workspaceId: sourceRef.id,
+      checkout: { serverId: home, workspaceId: sourceRef.id, machineId: sourceRef.machineId, rootPath: sourceRef.rootPath } },
+    materialization: { kind: 'sync', targetPath, workspaceAction: { kind: 'copy_once', contentPolicy: sync.actionInput.contentPolicy } } });
+  let borrowerGrantCurrent = true;
+  const endedOperations: string[] = [];
+  const runOpen = async (requestId: string, withdrawAfterPrepare = false) => {
+    const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, input, target });
+    const authorization = sealExternalActionRequesterAccountContextV1({
+      authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: requestId, binding: {
+        ...receiver, target, requestId, actionId: 'projects.open', restrictedTarget: true, admittedMachineRole: 'use',
+        accountId: 'member-a', custodianAccountId: 'requester', authentication: { kind: 'account', tokenEpoch: 1 },
+        accountEncryptionMode: 'plain', serverIdentityId: home, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+        workspaceSyncAdmission: { relationshipId: deriveWorkspaceSyncRelationshipId(requestId),
+          sourceWorkspaceRefId: sourceRef.id, source: sourceMachineAdmission },
+      } }),
+      ...receivingRecipient, randomBytes: tweetnacl.randomBytes, purpose: { kind: 'external_action' },
+      restrictedProjectCopy: { request: input, rows: { workspaceRefs: [sourceRef, targetRef] },
+        receivingInstallation: { ...receiver, installationPublicKey: installed.installation.publicKey,
+          installationXWingPublicKey: Buffer.from(receivingRecipient.installationXWing.publicKey).toString('base64url') },
+        source: sourceRecipient },
+    });
+    const carrier = await withInstallationXWingIdentity(installed.installation, installationXWing =>
+      openRestrictedProjectCopyReceiverV1({ ...receiver, serverIdentityId: home, authorization, installationXWing }));
+    if (!carrier) throw new Error('Restricted Project copy receiver did not open the admitted carrier');
+    retainRequesterWorkspaceSyncRows(authorization, carrier.rows, { sourceSeal: carrier.source });
+    return openProject(input, {
+      serverId: installed.serverId, serverHttpBaseUrl: installed.serverHttpBaseUrl,
+      machineId: receiver.machineId, accountId: 'requester', readCredentials: async () => installed.bootstrap.credentials,
+      privateCheckout: { prepareNativeOperation: request => installed.machine.prepareNativeOperation(request) },
+      workspaceSyncAdapter: fixture.parent.handoffAdapter,
+      // Model the remote SOURCE at the Open transport boundary. Both incoming
+      // phases still use the real installed ingress and private native owner.
+      callWorkspaceSource: async ({ operationId, copyTarget }) => {
+        if (!copyTarget) throw new Error('Restricted Project Open did not publish its prepared target');
+        const manager = new RpcHandlerManager({ scopePrefix: receiver.machineId, localMachineId: receiver.machineId,
+          encryptionMode: 'plain', logger: () => {},
+          resolveProjectOpenCopyTarget: root => root.token === authorization.token ? copyTarget : undefined,
+          authorizeRequest: (packet, source) => authorizeMachineRpcRequest(packet, {
+            machineId: receiver.machineId, resolveInstallationId: () => receiver.installationId,
+            resolveCustodianAccountId: async () => receivingAdmission.custodianAccountId, resolveHomeServerIdentityId: async () => home,
+            // This member also owns the installed SOURCE, but the only grant
+            // that lets either request reach this TARGET is the member's Use share.
+            verifyMachineAdmission: async () => borrowerGrantCurrent,
+            resolvePrivateWorkspaceSyncTargetExecution: admission => resolvePrivateWorkspaceSyncTargetExecution(fixture.parent.handoffAdapter, admission),
+          }, source) });
+        registerMachineWorkspaceSyncRpcHandlers({ rpcHandlerManager: manager, service: fixture.parent.workspaceSync });
+        const routing = WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse({ v: 1, sourceWriter: writer,
+          source: { v: 1, phase: 'prepare', operationId, accountServerId: home, sourceMachineId: writer.machineId,
+            sourceRootPath: sourceRef.rootPath, originalActionEnvelope: envelope,
+            sourceContext: { machineAdmission: sourceMachineAdmission, callerAuthority: 'present_user', workspaceWrites: 'allow' } },
+          target: { v: 1, phase: 'prepare', operationId, accountServerId: home, targetMachineId: receiver.machineId, targetRootPath: targetPath } });
+        const method = `${writer.machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN}`;
+        const sourceContent = createWorkspaceSyncTargetContent({ destination: writer, recipient: sourceRecipient,
+          method, routing: routing.source });
+        const params = await socketRpcCodec.encodeParams(sourceContent, input, { method, callId: 'a'.repeat(32) });
+        const workspaceSyncSourceExecution = WorkspaceSyncSourceExecutionV1Schema.parse({
+          method, requestId, params,
+          externalActionExecution: createExternalActionMachineRpcExecution({
+            context: { externalActionExecutionAuthorization: authorization, externalActionTarget: target },
+            effectActionId: 'projects.open', installationId: receiver.installationId, method, requestId, params,
+            workspaceSyncSourceRouting: routing.source, privateKey: installed.installation.privateKey,
+          }),
+        });
+        const prepareRequest = WorkspaceSyncTargetBootstrapPrepareV1Schema.parse({ v: 1, bootstrapOperationId: operationId,
+          owner: { kind: 'copy_once', operation: { v: 1, operationId, controllerMachineId: writer.machineId,
+            alphaWorkspaceRefId: sourceRef.id, betaWorkspaceRefId: copyTarget.id, contentPolicy: sync.actionInput.contentPolicy } },
+          targetWorkspaceRefId: copyTarget.id, endpointRole: 'beta', policyDigest: sync.actionInput.contentPolicy.policyDigest,
+          createIfMissing: true, seedRequestKey: 'a'.repeat(64), targetBootstrap: 'use_existing' });
+        const { requesterAccountContext: _receiverBox, ...targetAuthorization } = authorization;
+        const prepare = () => manager.handleRequest({
+          method: `${receiver.machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE}`,
+          params: prepareRequest, callerAuthority: 'present_user', machineAdmission: receivingAdmission,
+          callerInputAuthorization: targetAuthorization, workspaceSyncSourceWriterTargetRouting: routing,
+          workspaceSyncSourceExecution,
+        });
+        const prepared = await prepare();
+        expect(prepared, JSON.stringify(prepared)).toMatchObject({ state: 'ready', created: false });
+        const retained = fixture.parent.handoffAdapter.resolvePrivateExecution?.({ operationId })?.execution.nativeSync;
+        if (!retained) throw new Error('Target prepare did not retain the native checkout');
+        void retained.ended.then(() => { endedOperations.push(operationId); });
+        const probe = () => retained.acquireLocalRoot({ ownerId: 'restricted-copy-bootstrap-probe', canonicalRoot: targetPath, operation: 'sync' });
+        expect(await probe()).toMatchObject({ kind: 'overlap' });
+        if (withdrawAfterPrepare) {
+          borrowerGrantCurrent = false;
+          expect(await prepare()).toMatchObject({ errorCode: 'RPC_FORBIDDEN' });
+        }
+        const release = await manager.handleRequest({
+          method: `${receiver.machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE}`,
+          params: { v: 1, bootstrapOperationId: operationId, targetWorkspaceRefId: copyTarget.id, reason: 'abort' },
+          callerAuthority: 'present_user', machineAdmission: sourceMachineAdmission,
+          workspaceSyncSourceWriterTargetRouting: { ...routing, target: { ...routing.target, phase: 'release' } },
+        });
+        if (withdrawAfterPrepare) {
+          expect(release).toMatchObject({ errorCode: 'RPC_FORBIDDEN' });
+          expect(await probe()).toMatchObject({ kind: 'overlap' });
+        } else {
+          expect(release).toEqual({ ok: true, released: true });
+          const available = await probe();
+          expect(available).not.toHaveProperty('kind');
+          if (!('kind' in available)) await available.release();
+        }
+        return { kind: 'refused', code: 'target_unavailable' };
+      },
+    }, { signal: new AbortController().signal, callerAuthority: 'present_user', callerInputAuthorization: authorization,
+      originalActionEnvelope: envelope, machineAdmission: receivingAdmission, verifyMachineAdmissionCurrent: async () => borrowerGrantCurrent });
+  };
+  const first = await runOpen('restricted-first', true);
+  expect(first, JSON.stringify(first)).toMatchObject({ kind: 'refused', code: 'target_unavailable' });
+  expect(endedOperations).toEqual(['restricted-first']);
+  expect(fixture.parent.handoffAdapter.resolvePrivateExecution?.({ operationId: 'restricted-first' })).toBeNull();
+  expect(await runOpen('restricted-denied')).toMatchObject({ kind: 'refused', code: 'machine_access_denied' });
+  borrowerGrantCurrent = true;
+  const next = await runOpen('restricted-second');
+  expect(next, JSON.stringify(next)).toMatchObject({ kind: 'refused', code: 'target_unavailable' });
+  expect(endedOperations).toEqual(['restricted-first', 'restricted-second']);
+  expect(fixture.parent.handoffAdapter.resolvePrivateExecution?.({ operationId: 'restricted-second' })).toBeNull();
 });
 
 // An Agent's Action in a Session reaches the SOURCE with requester transport

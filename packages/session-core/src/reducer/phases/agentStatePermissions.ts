@@ -114,6 +114,7 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
             for (const permId in agentState.requests) {
                 if (!Object.hasOwn(agentState.requests, permId)) continue;
                 const request = agentState.requests[permId]!;
+                const requestCreatedAt = request.createdAt ?? undefined;
                 // If this permission is also in completedRequests, use the shared coverage rule to decide
                 // whether that terminal/equivalent completion really covers this exact pending request.
                 // Some agents can re-prompt with the same permission id (same toolCallId) even after
@@ -137,7 +138,7 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                         toolCallId: request.toolCallId,
                         sidechainId: typeof request.sidechainId === 'string' ? request.sidechainId : undefined,
                         permission: {
-                            id: permId, status: 'pending', turnId: request.turnId, source: request.source,
+                            id: permId, status: 'pending', turnId: request.turnId, requestCreatedAt, source: request.source,
                             kind: typeof request.kind === 'string' ? request.kind : undefined,
                             nativeChoices: request.nativeChoices, nativeChoiceAvailability: request.nativeChoiceAvailability,
                             suggestions: request.permissionSuggestions, mcpTool: request.mcpTool,
@@ -187,6 +188,7 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                             message.tool.permission = {
                                 id: permId,
                                 turnId: request.turnId,
+                                requestCreatedAt,
                                 source: request.source,
                                 status: 'pending',
                                 kind: typeof request.kind === 'string' ? request.kind : undefined,
@@ -220,8 +222,16 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                             }
                             hasChanged = true;
                         }
+                        if (message.tool.permission && message.tool.permission.requestCreatedAt !== (request.createdAt ?? undefined)) {
+                            message.tool.permission.requestCreatedAt = request.createdAt ?? undefined;
+                            hasChanged = true;
+                        }
                         if (message.tool.permission && message.tool.permission.turnId !== request.turnId) {
                             message.tool.permission.turnId = request.turnId;
+                            hasChanged = true;
+                        }
+                        if (message.tool.permission && message.tool.permission.requestCreatedAt !== requestCreatedAt) {
+                            message.tool.permission.requestCreatedAt = requestCreatedAt;
                             hasChanged = true;
                         }
                         if (message.tool.permission && message.tool.permission.source !== request.source) {
@@ -272,6 +282,7 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                         permission: {
                             id: permId,
                             turnId: request.turnId,
+                            requestCreatedAt,
                             source: request.source,
                             status: 'pending',
                             kind: typeof request.kind === 'string' ? request.kind : undefined,
@@ -314,6 +325,7 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                     source: request.source,
                     arguments: request.arguments,
                     createdAt: request.createdAt || Date.now(),
+                    requestCreatedAt: request.createdAt ?? undefined,
                     status: 'pending',
                     kind: typeof request.kind === 'string' ? request.kind : undefined,
                     suggestions: request.permissionSuggestions,
@@ -390,6 +402,10 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                     const message = state.messages.get(messageId);
                     if (message?.tool) {
                         const currentPermission = message.tool.permission;
+                        if (currentPermission?.requestCreatedAt !== undefined && completed.createdAt != null
+                            && currentPermission.requestCreatedAt !== completed.createdAt) {
+                            continue;
+                        }
                         if (currentPermission && (currentPermission.questionAnswer !== undefined
                             || completed.structuredAnswersV1 != null || completed.answers != null)) {
                             const storedPermission = getStoredPermission();
@@ -485,6 +501,7 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                             message.tool.permission = {
                                 id: permId,
                                 turnId: completed.turnId,
+                                requestCreatedAt: completed.createdAt ?? undefined,
                                 source: completed.source,
                                 status: completed.status,
                                 kind: typeof completed.kind === 'string' ? completed.kind : undefined,

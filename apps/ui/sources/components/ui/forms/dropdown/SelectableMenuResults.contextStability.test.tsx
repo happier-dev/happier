@@ -54,6 +54,7 @@ describe('SelectableMenuResults context identity stability cost contract', () =>
                 onSelectionChange={onSelectionChange}
                 onPressItem={onPressItem}
                 rowKind="item"
+                rowVariant="default"
                 emptyLabel="Empty"
             />,
         );
@@ -69,6 +70,7 @@ describe('SelectableMenuResults context identity stability cost contract', () =>
                     await screen.update(
                         <SelectableMenuResults
                             categories={categories}
+                            rowVariant="default"
                             selectedIndex={idx}
                             onSelectionChange={onSelectionChange}
                             onPressItem={onPressItem}

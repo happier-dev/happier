@@ -18,6 +18,19 @@ describe('Markdown Find source mapping', () => {
         expect(link.props.href).toBe('https://example.com');
     });
 
+    it.each(['blocked', 'remote'] as const)('marks selectable image alt text even when the image is %s', async (kind) => {
+        const markdown = 'needle in prose\r\n\r\n![😀 **needle**](https://example.test/needle.png)';
+        const start = markdown.indexOf('needle', markdown.indexOf('!['));
+        const screen = await renderScreen(<MarkdownView markdown={markdown} selectable
+            images={{ remoteLoaded: false, resolve: () => kind === 'blocked'
+                ? { kind: 'blocked' } : { kind: 'remote', url: 'https://example.test/needle.png' } }}
+            findSourceRanges={[{ start, end: start + 'needle'.length, current: true }]} />);
+        const marks = screen.findAllHostsByTestId('find-match-current');
+        expect(marks.map((node) => node.children.join(''))).toEqual(['needle']);
+        expect(screen.findAll(node => node.props.selectable === true
+            && node.findAllByProps({ testID: 'find-match-current' }).length > 0).length).toBeGreaterThan(0);
+    });
+
     it('marks the correct visible occurrence on a joined list line', async () => {
         const markdown = '- 😀 Overview\r\n  amber\r\n- amber again';
         const starts = [...markdown.matchAll(/amber/g)].map(({ index }) => index);

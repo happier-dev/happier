@@ -1,4 +1,3 @@
-// @happier-test-preparation source-condition
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
@@ -464,24 +463,6 @@ test('stack info exposes the foreign server pin but rejects a shared database co
     assert.match(out.runtime.errors.join('; '), /daemon snapshot.*placement host/);
     assert.equal(out.runtime.selectedSnapshotId, 'snap-1');
     assert.deepEqual(Object.keys(out.runtime.snapshotComponents), ['server']);
-  } finally { restore(); }
-});
-
-test('stack info reports stale packages from the selected snapshot', async (t) => {
-  const fixture = await createRuntimeSnapshotFixture(t, { stackName: 'qa-last-green-info' });
-  const manifestPath = join(fixture.snapshotDir, 'manifest.json');
-  const { readFile } = await import('node:fs/promises');
-  const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
-  const stalePackages = [
-    { packageName: '@happier-dev/example', outputIdentity: 'prior-output', diagnosticSummary: 'error TS2322' },
-    { packageName: '@happier-dev/cli', reason: 'typecheck', errorCount: 1, files: ['src/index.ts'], diagnosticSummary: 'src/index.ts(1,1): error TS2322: fixture' },
-  ];
-  manifest.components.daemon.stalePackages = stalePackages;
-  await writeFile(manifestPath, JSON.stringify(manifest));
-  const restore = withPatchedProcessEnv(t, { HAPPIER_STACK_STORAGE_DIR: fixture.storageDir });
-  try {
-    const out = await readStackInfoSnapshot({ rootDir: process.cwd(), stackName: fixture.stackName });
-    assert.deepEqual(out.runtime.snapshotComponents.daemon.stalePackages, stalePackages);
   } finally { restore(); }
 });
 

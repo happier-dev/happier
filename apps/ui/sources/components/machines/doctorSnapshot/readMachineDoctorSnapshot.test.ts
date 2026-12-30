@@ -74,17 +74,21 @@ describe('machine doctor snapshot helpers', () => {
             return createMachineDiagnosticsFixture({ doctorSnapshot: snapshot });
         });
         if (mode === 'reject') {
-            const { machineCollectDoctorDiagnostics } = await import('@/sync/ops/machines');
-            await expect(machineCollectDoctorDiagnostics('machine_1', { serverId: 'srv_1', accountId: 'acct_1', timeoutMs: 4_000 }))
-                .resolves.toEqual(snapshot);
-            expect(machineCollectBugReportDiagnosticsMock.mock.calls.map(([request]) => request.accountId)).toEqual(['acct_1', 'acct_1', 'acct_1']);
-        } else {
-            const result = await fetchMachineDoctorSnapshot({ machineId: 'machine_1', serverId: srv1Id, timeoutMs: 4_000 });
-            expect(result).toMatchObject(mode === 'ignore' ? { status: 'ready', snapshot } : { status: 'error' });
+            const { machineCollectLegacyDoctorDiagnostics } = await import('@/sync/ops/machines');
+            await expect(machineCollectLegacyDoctorDiagnostics('machine_1', {
+                serverId: srv1Id, accountId: 'acct_1', timeoutMs: 4_000,
+            })).resolves.toEqual({
+                status: 'ready', snapshot,
+            });
+            expect(machineCollectBugReportDiagnosticsMock.mock.calls.map(([request]) => request.accountId)).toEqual(['acct_1', 'acct_1']);
+            expect(machineCollectBugReportDiagnosticsMock.mock.calls.map(([request]) => request.payload)).toEqual([{ scope: 'doctor' }, {}]);
+            return;
         }
+        const result = await fetchMachineDoctorSnapshot({ machineId: 'machine_1', serverId: srv1Id, timeoutMs: 4_000 });
+        expect(result).toMatchObject(mode === 'ignore' ? { status: 'ready', snapshot } : { status: 'error' });
         expect(machineCollectBugReportDiagnosticsMock.mock.calls.map(([request]) => request.method))
             .toEqual([RPC_METHODS.MACHINES_DOCTOR_SNAPSHOT,
-                ...Array.from({ length: mode === 'deny' ? 0 : mode === 'reject' ? 2 : 1 }, () => RPC_METHODS.BUGREPORT_COLLECT_DIAGNOSTICS)]);
+                ...(mode === 'deny' ? [] : [RPC_METHODS.BUGREPORT_COLLECT_DIAGNOSTICS])]);
     });
 
     it('reads cached snapshots and seeds ready state from cache', async () => {
@@ -295,29 +299,47 @@ describe('machine doctor snapshot helpers', () => {
         expect(cached?.snapshot.server.serverUrl).toBe('https://api.happier.dev');
     });
 
-    it('rejects invalid doctor snapshots at the diagnostics boundary and leaves cache empty', async () => {
+    it.each(['action', 'legacy'] as const)('reports an invalid %s Doctor snapshot and leaves cache empty', async (transport) => {
         const { fetchMachineDoctorSnapshot } = await import('./readMachineDoctorSnapshot');
 
-        machineCollectBugReportDiagnosticsMock.mockResolvedValue({
-            ...createMachineDiagnosticsFixture(),
+        const invalid = {
+            capturedAt: '2026-02-23T00:00:00.000Z',
+            daemon: null,
+            backgroundService: null,
             doctorSnapshot: { invalid: true },
-        });
+        };
+        if (transport === 'legacy') {
+            machineCollectBugReportDiagnosticsMock.mockResolvedValueOnce({ ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });
+        }
+        machineCollectBugReportDiagnosticsMock.mockResolvedValueOnce(invalid);
 
-        const result = await fetchMachineDoctorSnapshot({ machineId: 'machine_1', serverId: 'srv_1', timeoutMs: 4_000 });
+        const result = await fetchMachineDoctorSnapshot({ machineId: 'machine_1', serverId: srv1Id, timeoutMs: 4_000 });
 
         expect(result).toEqual({
             status: 'error',
-            detail: 'common.unavailable',
+            detail: 'errors.invalidFormat',
         });
-        expect(readCachedMachineDoctorSnapshot({ serverId: 'srv_1', machineId: 'machine_1' })).toBeNull();
+        expect(readCachedMachineDoctorSnapshot({ serverId: srv1Id, machineId: 'machine_1' })).toBeNull();
+    });
+
+    it('reports the Doctor read deadline when the transport is aborted', async () => {
+        const { fetchMachineDoctorSnapshot } = await import('./readMachineDoctorSnapshot');
+        machineCollectBugReportDiagnosticsMock.mockImplementation(({ signal }: { signal: AbortSignal }) =>
+            new Promise((_, reject) => {
+                if (signal.aborted) reject(signal.reason);
+                else signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+            }));
+
+        await expect(fetchMachineDoctorSnapshot({ machineId: 'machine_1', serverId: srv1Id, timeoutMs: 50 }))
+            .resolves.toEqual({ status: 'error', detail: 'errors.connectionTimeout' });
     });
 
     it('returns unavailable when diagnostics transport fails before a snapshot is returned', async () => {
         const { fetchMachineDoctorSnapshot } = await import('./readMachineDoctorSnapshot');
 
-        machineCollectBugReportDiagnosticsMock.mockResolvedValue(null);
+        machineCollectBugReportDiagnosticsMock.mockRejectedValue(new Error('Machine transport unavailable'));
 
-        const result = await fetchMachineDoctorSnapshot({ machineId: 'machine_1', serverId: 'srv_1', timeoutMs: 4_000 });
+        const result = await fetchMachineDoctorSnapshot({ machineId: 'machine_1', serverId: srv1Id, timeoutMs: 4_000 });
 
         expect(result).toEqual({
             status: 'error',

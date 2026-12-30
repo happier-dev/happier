@@ -1,0 +1,162 @@
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
+import { JSDOM } from 'jsdom';
+import { expect, it } from 'vitest';
+import { deriveEventsUrl } from './auto.js';
+
+async function buildScript() {
+  const { outputFiles } = await build({
+    entryPoints: [fileURLToPath(new URL('./auto.ts', import.meta.url))],
+    bundle: true,
+    conditions: ['happier-source'],
+    platform: 'browser',
+    format: 'iife',
+    write: false,
+  });
+  return outputFiles[0].text;
+}
+
+function open(path: string, script: string, events: Record<string, unknown>[]) {
+  const dom = new JSDOM('<script src="/v1/analytics/script.js" data-key="pub_test"></script>', {
+    url: `https://site.example.test${path}`,
+    referrer: 'https://referrer.example.test/entry',
+    runScripts: 'outside-only',
+  });
+  const { window } = dom;
+  window.fetch = async (_url, init) => {
+    events.push(...JSON.parse(String(init?.body)).events);
+    return new Response();
+  };
+  Object.defineProperty(window.document, 'currentScript', { value: window.document.querySelector('script') });
+  window.eval(script);
+  return { window, client: window.happierAnalytics! };
+}
+
+it('derives the collector URL and captures initial and SPA pageviews', async () => {
+  expect(deriveEventsUrl('https://t.acme.dev/v1/analytics/script.js')).toBe('https://t.acme.dev/v1/analytics/events');
+  expect(deriveEventsUrl('https://api.happier.dev/v1/hosted/analytics/script.js')).toBe('https://api.happier.dev/v1/hosted/analytics/events');
+  expect(deriveEventsUrl('https://t.acme.dev/other.js')).toBeUndefined();
+
+  const script = await buildScript();
+  const events: Record<string, unknown>[] = [];
+  const { window, client } = open('/landing?utm_source=newsletter&utm_campaign=launch&token=secret', script, events);
+  try {
+    window.history.pushState({}, '', '/pricing?utm_source=ignored');
+    await client.flush();
+    expect(events).toHaveLength(2);
+    expect(events[0]).toMatchObject({
+      name: '$pageview',
+      path: '/landing',
+      utm_source: 'newsletter',
+      utm_campaign: 'launch',
+      referrer: 'referrer.example.test',
+    });
+    expect(events[1]).toMatchObject({
+      name: '$pageview',
+      path: '/pricing',
+      properties: expect.objectContaining({ navigationType: 'spa' }),
+    });
+    expect(events[1]?.referrer).toBeUndefined();
+  } finally {
+    client.dispose();
+    window.close();
+  }
+});
+
+it('counts Back and Forward restorations once each without repeating campaign attribution', async () => {
+  const script = await buildScript();
+  const events: Record<string, unknown>[] = [];
+
+  function show(window: ReturnType<typeof open>['window'], persisted: boolean) {
+    window.dispatchEvent(new window.PageTransitionEvent('pageshow', { persisted }));
+    window.dispatchEvent(new window.PopStateEvent('popstate', { state: {} }));
+  }
+
+  const a = open('/a?utm_source=first', script, events);
+  const b = open('/b?utm_source=second', script, events);
+  try {
+    show(a.window, false);
+    await a.client.flush();
+    show(b.window, false);
+    await b.client.flush();
+    show(a.window, true);
+    await a.client.flush();
+    show(b.window, true);
+    await b.client.flush();
+
+    a.client.optOut();
+    show(a.window, true);
+    a.client.optIn();
+    await a.client.flush();
+
+    expect(events).toHaveLength(4);
+    expect(events.map(({ name, path, utm_source, referrer, properties }) => ({ name, path, utm_source, referrer, properties }))).toEqual([
+      { name: '$pageview', path: '/a', utm_source: 'first', referrer: 'referrer.example.test', properties: undefined },
+      { name: '$pageview', path: '/b', utm_source: 'second', referrer: 'referrer.example.test', properties: undefined },
+      { name: '$pageview', path: '/a', utm_source: undefined, referrer: undefined, properties: { navigationType: 'spa' } },
+      { name: '$pageview', path: '/b', utm_source: undefined, referrer: undefined, properties: { navigationType: 'spa' } },
+    ]);
+  } finally {
+    for (const { client, window } of [a, b]) {
+      client.dispose();
+      window.close();
+    }
+  }
+});
+
+it('releases browser navigation on dispose and sends only from the restarted client', async () => {
+  const script = await buildScript();
+  const events: Record<string, unknown>[] = [];
+  const { window, client } = open('/initial', script, events);
+  const wrappedPush = window.history.pushState;
+  const hostPush: History['pushState'] = function (...args) {
+    return wrappedPush.apply(window.history, args);
+  };
+  window.history.pushState = hostPush;
+
+  try {
+    await client.flush();
+    events.length = 0;
+    client.dispose();
+
+    window.history.pushState({}, '', '/disposed');
+    window.history.replaceState({}, '', '/replaced');
+    window.dispatchEvent(new window.PopStateEvent('popstate'));
+    window.dispatchEvent(new window.PageTransitionEvent('pageshow', { persisted: true }));
+    await client.flush();
+    expect(events).toEqual([]);
+    expect(window.history.pushState).toBe(hostPush);
+    expect(window.history.replaceState).toBe(window.History.prototype.replaceState);
+
+    window.eval(script);
+    const restarted = window.happierAnalytics!;
+    await restarted.flush();
+    events.length = 0;
+
+    restarted.optOut();
+    window.history.pushState({}, '', '/off');
+    window.dispatchEvent(new window.PageTransitionEvent('pageshow', { persisted: true }));
+    await Promise.all([client.flush(), restarted.flush()]);
+    expect(events).toEqual([]);
+
+    restarted.optIn();
+    window.history.pushState({}, '', '/on');
+    await Promise.all([client.flush(), restarted.flush()]);
+    expect(events.map(({ name, path }) => [name, path])).toEqual([['$pageview', '/on']]);
+
+    window.eval(script);
+    const replacement = window.happierAnalytics!;
+    await replacement.flush();
+    events.length = 0;
+    window.history.pushState({}, '', '/replacement');
+    await Promise.all([client.flush(), restarted.flush(), replacement.flush()]);
+    expect(events.map(({ name, path }) => [name, path])).toEqual([['$pageview', '/replacement']]);
+
+    replacement.dispose();
+    expect(window.history.pushState).toBe(hostPush);
+  } finally {
+    window.happierAnalytics?.dispose();
+    client.dispose();
+    window.close();
+  }
+});

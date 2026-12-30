@@ -25,18 +25,21 @@ export async function runTasksWithLimit<T>(
     const results: T[] = new Array(tasks.length);
 
     let nextIndex = 0;
+    let failure: { reason: unknown } | undefined;
     const worker = async (): Promise<void> => {
-        while (true) {
-            const index = nextIndex;
-            nextIndex += 1;
-            if (index >= tasks.length) {
-                return;
+        while (!failure && nextIndex < tasks.length) {
+            const index = nextIndex++;
+            try {
+                results[index] = await tasks[index]();
+            } catch (reason) {
+                // Keep the batch admitted until the other workers finish their current work.
+                failure ??= { reason };
             }
-            results[index] = await tasks[index]();
         }
     };
 
     const workersCount = Math.min(maxConcurrency, tasks.length);
     await Promise.all(Array.from({ length: workersCount }, () => worker()));
+    if (failure) throw failure.reason;
     return results;
 }

@@ -52,7 +52,7 @@ export async function withAccountInstallationCapability<T>(input: Readonly<{
     signal?.throwIfAborted();
     const home = await input.resolveHomeTarget();
     assertCurrent();
-    const transport = await resolveServerScopedTransport({ credentials,
+    const transport = await resolveServerScopedTransport({ credentials, signal,
         profile: { serverUrl: home.canonicalAuthUrl, ...(home.descriptor ? { homeConnectionDescriptor: home.descriptor } : {}) } });
     let transferred = false;
     try {

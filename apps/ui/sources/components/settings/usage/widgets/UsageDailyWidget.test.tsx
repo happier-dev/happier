@@ -540,7 +540,7 @@ describe('Daily period chart', () => {
       })),
     } }] }, bundledUsageModelPriceCatalog).results[0]!;
     const widget = <UsageDailyWidget {...props} query={query} slice={slice} />;
-    const screen = byAgent ? await renderControls(widget) : await renderScreen(widget);
+    const screen = await renderControls(widget);
     const bucketId = (index: number) => String((start + index * day) / (byAgent ? 1 : 1_000));
     const chart = screen.findByType(StackedSeriesChart);
     expect(chart.props.series[0].points.map((point: { y: number | null }) => point.y)).toEqual([null, null, null, 3, 4, 1.5]);
@@ -550,18 +550,22 @@ describe('Daily period chart', () => {
     expect(screen.findHostByTestId('daily.chart-gap-key')).toBeTruthy();
     expect.soft(chart.props.reference?.value).toBe(1.5);
     expect.soft(screen.findHostByTestId('daily.chart-peak')).toBeNull();
+    await act(async () => {
+      screen.findHostByTestId('daily.chart')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 640, height: 240 } } });
+    });
+    const scrub = screen.findByType(ScrubLens);
+    const x = scrub.props.layout.centers[2];
+    const gesture: { gestures: [{ __handlers: { onBegin(event: { x: number }): void } }, { gestures: [{ __handlers: { onBegin(event: { x: number }): void } }, { __handlers: { onEnd(event: { x: number }): void } }] }] } =
+      screen.findByType(GestureDetector).props.gesture;
+    const hint = t('usage.board.page.agentFilterHint');
+    await act(async () => { gesture.gestures[0].__handlers.onBegin({ x }); });
+    expect(screen.getTextContent()).not.toContain(hint);
+    await act(async () => { gesture.gestures[1].gestures[1].__handlers.onEnd({ x }); });
+    const lens = screen.findByTestId('daily.lens-lens');
+    expect(lens).toBeTruthy();
+    const labels = lens!.findAllByType(Text).map(node => node.props.children);
+    expect(labels.includes(hint)).toBe(byAgent);
     if (byAgent) {
-      await act(async () => {
-        screen.findHostByTestId('daily.chart')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 640, height: 240 } } });
-      });
-      const scrub = screen.findByType(ScrubLens);
-      const x = scrub.props.layout.centers[2];
-      const gesture: { gestures: [unknown, { gestures: [unknown, { __handlers: { onEnd(event: { x: number }): void } }] }] } =
-        screen.findByType(GestureDetector).props.gesture;
-      await act(async () => { gesture.gestures[1].gestures[1].__handlers.onEnd({ x }); });
-      const lens = screen.findByTestId('daily.lens-lens');
-      expect(lens).toBeTruthy();
-      const labels = lens!.findAllByType(Text).map(node => node.props.children);
       expect(labels).toContain([
         t('usage.board.page.executionHappier'), usageSourceTitle('runtime'), t('usage.board.page.costBasisUnavailable'),
       ].join(' · '));

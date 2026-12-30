@@ -94,6 +94,7 @@ describe('sessionUsageLimitRecoveryPresentation', () => {
         const presentation = buildSessionUsageLimitRecoveryPresentation({
             featureEnabled: true, lastRuntimeIssue: issue, latestTurnStatus: 'failed', recoveryState,
             settings: { v: 1, mode: 'ask' }, nowMs: issue.occurredAt, translate: translateUsageLimitRecoveryPresentationKey,
+            checkNowSupported: true,
         });
 
         expect(presentation).toMatchObject({ waiting: true, banner: { mode: 'cancel' } });
@@ -102,7 +103,10 @@ describe('sessionUsageLimitRecoveryPresentation', () => {
         if (nextCheckAtMs === null) {
             expect(presentation?.banner.title).toBe(t('session.usageLimitRecovery.banner.title'));
             expect(presentation?.statusBadge.label).not.toContain('Automatic retry scheduled');
-            expect(presentation?.banner.body).toContain('Send a message or press Resume to try again.');
+            expect(presentation?.banner.secondaryActions).toContainEqual(expect.objectContaining({
+                kind: 'check_now', label: t('session.usageLimitRecovery.actions.checkNow'),
+            }));
+            expect(presentation?.banner.body).not.toContain(t('session.usageLimitRecovery.banner.retryManually'));
             expect(presentation?.banner.body).not.toContain('Happier will check again');
         } else {
             expect(presentation?.statusBadge.label).toBe(t('connectedServices.diagnostics.status.recovery_retry_scheduled'));
@@ -110,6 +114,36 @@ describe('sessionUsageLimitRecoveryPresentation', () => {
                 time: formatMoment(nextCheckAtMs, issue.occurredAt),
             }));
         }
+    });
+
+    it('shows the next pool check after the reported reset on a stopped Session', () => {
+        const resetAtMs = usageLimitIssue.usageLimit.resetAtMs;
+        const nowMs = resetAtMs + 3_000;
+        const nextCheckAtMs = resetAtMs + 4_000;
+        const recoveryState = readSessionUsageLimitRecoveryFromMetadata({
+            sessionUsageLimitRecoveryV1: {
+                v: 1, status: 'waiting', issueFingerprint: buildUsageLimitIssueFingerprint(switchAccountUsageLimitIssue),
+                armedAtMs: switchAccountUsageLimitIssue.occurredAt, runtimeAuthRecoveryAttemptId: 'pool-wait',
+                resetAtMs, nextCheckAtMs, attemptCount: 1, maxAttempts: 3,
+                lastProbeError: 'no_eligible_member',
+                selectedAuth: { kind: 'group', serviceId: 'openai-codex', groupId: 'team', profileId: 'primary' },
+            },
+        });
+        const presentation = buildSessionUsageLimitRecoveryPresentation({
+            featureEnabled: true, lastRuntimeIssue: switchAccountUsageLimitIssue, latestTurnStatus: 'failed',
+            recoveryState, hasInterruptedWorkToResume: true, settings: { v: 1, mode: 'ask' },
+            nowMs, translate: translateUsageLimitRecoveryPresentationKey,
+        });
+
+        expect(presentation).toMatchObject({
+            waiting: true,
+            banner: { mode: 'cancel', resetAtMs },
+            statusBadge: { label: t('connectedServices.diagnostics.status.recovery_retry_scheduled') },
+        });
+        expect(presentation?.banner.body).toContain(t('multiProviderPools.exhausted'));
+        expect(presentation?.banner.body).toContain(t('session.usageLimitRecovery.banner.retryAt', {
+            time: formatMoment(nextCheckAtMs, nowMs),
+        }));
     });
 
     it('identifies a blocked target that never reached account selection', () => {
@@ -439,29 +473,37 @@ describe('sessionUsageLimitRecoveryPresentation', () => {
         expect(presentation?.banner).toMatchObject({
             title: 'session.runtimeFailure.providerCreditExhausted',
             body: 'session.runtimeFailure.providerCreditRecovery',
-            mode: status === 'waiting' ? 'cancel' : 'switch_account_now',
-            secondaryActions: [],
+            mode: status === 'waiting' ? 'resume_now' : 'switch_account_now',
+            secondaryActions: status === 'waiting' ? [{ kind: 'cancel' }] : [],
         });
+        // Nothing goes on by itself, so nothing says that it waits.
+        expect(presentation?.waiting).toBe(false);
         expect(presentation?.banner).not.toHaveProperty('resetAtMs');
     });
 
-    it('shows how to resolve a spent key cap without offering to wait', () => {
+    it.each([false, true])('shows how to resolve a spent key cap and offers Resume without promising to go on (wait kept: %s)', keptWait => {
+        const issue: SessionRuntimeIssueV1 = {
+            ...usageLimitIssue,
+            usageLimit: { v: 1, quotaScope: 'account', recoverability: 'manual', resetAtMs: null,
+                retryAfterMs: null, recoveryDecision: 'manual_intervention' },
+        };
         const presentation = buildSessionUsageLimitRecoveryPresentation({
             featureEnabled: true,
-            lastRuntimeIssue: {
-                ...usageLimitIssue,
-                usageLimit: { v: 1, quotaScope: 'account', recoverability: 'manual', resetAtMs: null,
-                    retryAfterMs: null, recoveryDecision: 'manual_intervention' },
-            },
+            lastRuntimeIssue: issue,
             latestTurnStatus: 'failed',
-            recoveryState: null,
+            recoveryState: keptWait ? { status: 'waiting', issueFingerprint: buildUsageLimitIssueFingerprint(issue),
+                armedAtMs: issue.occurredAt, resetAtMs: null, nextCheckAtMs: null, attemptCount: 0 } : null,
             settings: { v: 1, mode: 'auto_wait' },
             translate: translateUsageLimitRecoveryKeyForTest,
         });
 
         expect(presentation?.banner).toMatchObject({
-            mode: null, body: 'settingsProvidersCollection.usage.keyCapRecovery', secondaryActions: [],
+            title: 'session.usageLimitRecovery.banner.title', mode: keptWait ? 'resume_now' : 'enable',
+            actionLabel: 'session.usageLimitRecovery.actions.resumeNow',
+            body: 'settingsProvidersCollection.usage.keyCapRecovery', secondaryActions: keptWait ? [{ kind: 'cancel' }] : [],
         });
+        expect(presentation?.waiting).toBe(false);
+        expect(presentation?.statusBadge.label).toBe('session.usageLimitRecovery.status.ready');
         expect(presentation?.banner).not.toHaveProperty('resetAtMs');
     });
 

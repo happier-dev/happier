@@ -18,6 +18,7 @@ import {
   BotsRosterRuntimeProvider,
   useOptionalBotsRosterRuntime,
 } from '@/components/sessions/bots/BotsRosterRuntime';
+import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
 import { HomeBotFaces } from './HomeBotFaces';
 
 // Where the router was sent (navigate or push): the route boundary of a face's tap.
@@ -114,6 +115,29 @@ it('shows every Bot as a face in one sideways row, and a face opens its Bot', as
   } finally {
     await screen.unmount();
   }
+});
+
+it.each(['home', 'column'] as const)('paints hover immediately with reduced motion in the %s faces', async presentation => {
+  const { serverId, bots } = await seedBots(2);
+  setReducedMotionPreferenceOverride(true);
+  try {
+    const screen = await renderScreen(
+      <InjectedAuthProvider credentials={null}>
+        <HomeBotFaces presentation={presentation} />
+      </InjectedAuthProvider>,
+    );
+    try {
+      const sessionId = bots[0]!.id;
+      const face = screen.findByTestId(`home-bot-faces.${sessionAddressKey({ serverId, sessionId })}`)!;
+      for (const hovered of [true, false]) {
+        const styles: unknown[] = face.props.style({ pressed: false, hovered, focused: false });
+        const transitions = styles.flat().flatMap(style => style && typeof style === 'object'
+          && 'transitionProperty' in style ? String(style.transitionProperty).split(/,\s*/) : []);
+        expect(transitions).not.toContain('background-color');
+        expect(transitions).not.toContain('transform');
+      }
+    } finally { await screen.unmount(); }
+  } finally { setReducedMotionPreferenceOverride(null); }
 });
 
 it('marks a Bot that needs you with the attention dot on its face, as every row of Bot faces does (lab mnBots B)', async () => {

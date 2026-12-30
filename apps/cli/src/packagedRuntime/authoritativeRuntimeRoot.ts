@@ -2,7 +2,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { projectPathFromModuleUrl } from '@/projectPath';
+import { resolveCliProjectTree } from '@/projectPath';
 import { isEmbeddedBunBundlePath } from '@/packagedRuntime/js/isEmbeddedBunBundlePath';
 import { defaultCanImportFirstPartyPluginSource } from './firstPartySourceRuntime';
 import {
@@ -139,12 +139,10 @@ function resolveModuleRuntimeAuthority(
       return resolveRunnerSnapshotRuntimeAuthority(snapshotRoot, processEnv);
     }
 
-    const moduleProjectRoot = projectPathFromModuleUrl(moduleUrl);
-    const normalizedModuleProjectRoot = normalizePathLike(moduleProjectRoot).replace(/\/+$/u, '');
-    const moduleTree = modulePath.startsWith(`${normalizedModuleProjectRoot}/`)
-      ? modulePath.slice(normalizedModuleProjectRoot.length + 1).split('/')[0]
-      : null;
-    if (moduleTree === 'src') {
+    const runtime = resolveCliProjectTree(modulePath);
+    const moduleProjectRoot = runtime?.root;
+    const moduleTree = runtime?.tree;
+    if (moduleProjectRoot && moduleTree === 'src') {
       return {
         projectRoot: moduleProjectRoot,
         runtimeRoot: moduleProjectRoot,
@@ -160,7 +158,7 @@ function resolveModuleRuntimeAuthority(
     // `package-dist` is the copy `build` makes for the npm package. In a checkout
     // it has no plugins of its own beside it, so it is source there as well; the
     // npm package and an installed version carry no `src`.
-    if (moduleTree === 'dist' || moduleTree === '.dist.hstack-backup' || moduleTree === 'package-dist') {
+    if (moduleProjectRoot && (moduleTree === 'dist' || moduleTree === '.dist.hstack-backup' || moduleTree === 'package-dist')) {
       return {
         projectRoot: moduleProjectRoot,
         runtimeRoot: moduleProjectRoot,

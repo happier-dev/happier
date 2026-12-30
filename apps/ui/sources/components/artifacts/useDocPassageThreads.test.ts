@@ -11,7 +11,7 @@ import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration
 import { setServerReachabilityNetworkAllowed } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
-import { DISCUSSION_LIST_DOC_PROPOSAL_ACCEPT_V1 } from '@happier-dev/protocol/discussions/api';
+import { DISCUSSION_HTTP_PATHS_V1, DISCUSSION_LIST_DOC_PROPOSAL_ACCEPT_V1, DiscussionExactMessagesRequestV1Schema, DiscussionExactMessagesResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { deriveDocCommentDiscussionCreationLocalIdV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -343,9 +343,12 @@ describe('Doc passage thread demand', () => {
             const query = new URL(request.url).searchParams;
             const before = Number(query.get('beforeSeq') ?? 99);
             const localId = query.get('localId');
+            const messageId = query.get('messageId');
+            const exact = localId !== null || messageId !== null;
             // The Home hands out its history in pages, newest first.
-            const rows = messages.filter(row => row.seq < before && row.seq > Number(query.get('afterSeq') ?? 0) && (!localId || row.localId === localId));
-            return { body: { messages: localId ? rows : rows.slice(-2), hasMoreOlder: !localId && rows.length > 2, messageSeq: Math.max(...messages.map(row => row.seq)) } };
+            const rows = messages.filter(row => row.seq < before && row.seq > Number(query.get('afterSeq') ?? 0)
+                && (!localId || row.localId === localId) && (!messageId || row.id === messageId));
+            return { body: { messages: exact ? rows : rows.slice(-2), hasMoreOlder: !exact && rows.length > 2, messageSeq: Math.max(...messages.map(row => row.seq)) } };
         } });
         homes.answer(scope.serverId, 'POST /v1/discussions/messages/read', { select: input => {
             const asked = (input as { messages: readonly { messageId: string }[] }).messages.map(row => row.messageId);
@@ -868,7 +871,8 @@ describe('Doc passage thread demand', () => {
                 { t: 'text', text: ' whether\nTuesday still holds' }] } } })).kind).toBe('succeeded');
         entries[0]!.discussion.messageSeq = 2;
         entries[1]!.firstMessage = { ...entries[1]!.firstMessage, content: network.messages.at(-1)!.content };
-        Object.assign(entries[1]!.discussion, { messageSeq: 3, participantAccounts: [{ v: 1, accountId: 'bo',
+        const threeHoursAgo = Date.now() - 3 * 60 * 60 * 1000 - 1000;
+        Object.assign(entries[1]!.discussion, { messageSeq: 3, latestMessage: { ...entries[1]!.discussion.latestMessage, seq: 3, createdAt: threeHoursAgo }, participantAccounts: [{ v: 1, accountId: 'bo',
             profile: { firstName: null, lastName: null, username: null, name: 'Bo', avatarUrl: null } }] });
         clearDiscussionRepositoryRegistryForTests();
 
@@ -880,7 +884,7 @@ describe('Doc passage thread demand', () => {
         const you = t('artifacts.browser.passage.you');
         const comment = `${you}: Ask @Bo whether Tuesday still holds`;
         expect(row('remote-thread')).toMatchObject({ title: 'Before', subtitle: comment,
-            accessibilityLabel: `Before, ${comment}, ${t('artifacts.browser.passage.threadReplies', { n: 2 })}` });
+            accessibilityLabel: `Before, ${comment}, ${t('artifacts.browser.passage.threadReplies', { n: 2 })}, ${t('time.hoursAgo', { count: 3 })}` });
         // The row stays the thread's first comment (here a suggested edit) although a later one followed it.
         expect(row('committed-thread').title).toBe('Before');
         expect(row('committed-thread').subtitle).toContain(`${you}: ${t('artifacts.browser.proposal.title')}`);
@@ -960,6 +964,16 @@ describe('Doc passage thread demand', () => {
             const messages = after !== null ? network.messages.filter(row => row.seq > Number(after)).slice(0, 2)
                 : network.messages.filter(row => before === null || row.seq < Number(before)).slice(rootOutsideTail ? -2 : 0);
             return { body: { messages, hasMoreOlder: (messages[0]?.seq ?? 1) > 1, messageSeq: network.messages.length } };
+        } });
+        homes.answer(serverId, `POST ${DISCUSSION_HTTP_PATHS_V1.exactMessages}`, { select: input => {
+            if (refused) return { status: 409, body: { error: 'discussion_content_unavailable' } };
+            const { messages: requested } = DiscussionExactMessagesRequestV1Schema.parse(input);
+            const { encryptionMode, keyReadiness, dataEncryptionKey, titleContent } = summary();
+            const messages = network.messages.filter(row => requested.some(ref =>
+                ref.discussionId === row.discussionId && ref.messageId === row.id));
+            return { body: DiscussionExactMessagesResponseV1Schema.parse({ discussions: messages.length > 0
+                ? [{ discussionId: 'committed-thread', titleContent, keyContext: { encryptionMode, keyReadiness, dataEncryptionKey }, messages }]
+                : [] }) };
         } });
         const hook = await renderHook(() => useDocPassageThreads({ serverId, artifactId: 'doc-a' }));
         if (delayInitial) {

@@ -98,6 +98,7 @@ import { deriveAgentIsolationMemberIdentity, buildAgentIsolationProvisioningStep
 import { writeAgentIsolationMemberBinding } from '@/daemon/agentIsolation/memberBindings';
 import { readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
 import { runWorkspaceEffectWorker } from '@/workspaces/activation/workspaceEffectWorker';
+import { createBackgroundServiceProcessFrameDecoder, encodeBackgroundServiceProcessFrame, parseBackgroundServiceProcessMessage } from '@/plugins/runtime/lifecycle/contributions/backgroundServiceProcessProtocol';
 import { workspaceCheckoutNativeBoundary as nativeBoundary } from '@/workspaces/activation/workspaceCheckoutNative.testkit';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
@@ -113,14 +114,18 @@ import { requesterSessionCredentialPath } from '@/daemon/sessionEncryption/reque
 import { deriveWorkspaceSyncRelationshipId } from '@/workspaces/sync/workspaceSyncRelationshipIdentity';
 
 const socketIo = vi.hoisted(() => vi.fn());
-const nativeSyncFiles = vi.hoisted(() => ({ source: '' }));
+const nativeSyncFiles = vi.hoisted(() => ({ source: '', privateManifest: '' }));
 vi.mock('socket.io-client', () => ({ io: socketIo }));
 vi.mock('node:fs/promises', async original => {
   const actual = await original<typeof import('node:fs/promises')>();
   const { workspaceCheckoutFilesystemBoundary, workspaceCheckoutNativeBoundary } = await import('@/workspaces/activation/workspaceCheckoutNative.testkit');
   const { readRequesterWorkspaceSyncAccountFile } = await import('@/daemon/startup/requesterWorkspaceSyncFilesystem.testkit');
   const filesystem = workspaceCheckoutFilesystemBoundary(actual);
-  return { ...filesystem, readFile: (path: unknown, ...args: unknown[]) =>
+  return { ...filesystem, open: ((path, ...args) =>
+    path === nativeSyncFiles.privateManifest && workspaceCheckoutNativeBoundary.identity.getStore() !== 'member'
+      ? Promise.reject(Object.assign(new Error('Member private manifest read denied'), { code: 'EACCES' }))
+      : Reflect.apply(filesystem.open, filesystem, [path, ...args])) as typeof actual.open,
+    readFile: (path: unknown, ...args: unknown[]) =>
     (path === '/etc/nsswitch.conf' && args[0] === 'utf8' && workspaceCheckoutNativeBoundary.accountLookups.size > 0
       ? Promise.resolve('passwd: files\ngroup: files\n')
       : readRequesterWorkspaceSyncAccountFile(workspaceCheckoutNativeBoundary.accountLookups, path, args[0]))
@@ -220,7 +225,7 @@ describe('Project Open RPC', () => {
   beforeEach(async () => {
     await seedTestServerProfile({ id: 'srv_test_home', homeId: 'srv_test_home', serverUrl: 'https://home.example' });
   });
-  afterEach(() => { nativeBoundary.reset(); nativeSyncFiles.source = ''; vi.restoreAllMocks(); vi.unstubAllGlobals(); socketIo.mockReset(); withdrawActiveProjectAccountRowsSnapshot(); });
+  afterEach(() => { nativeBoundary.reset(); nativeSyncFiles.source = ''; nativeSyncFiles.privateManifest = ''; vi.restoreAllMocks(); vi.unstubAllGlobals(); socketIo.mockReset(); withdrawActiveProjectAccountRowsSnapshot(); });
 
   const projectOpenHolder = resolveSessionHolderExecutablePath();
   const projectOpenHelper = resolveProcessCustodySupportExecutable('linux');
@@ -698,7 +703,7 @@ describe('Project Open RPC', () => {
     const git = promisify(execFile);
     const remote = join(root, 'remote.git');
     const seed = join(root, 'seed');
-    const scope = createEnvKeyScope(['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0']);
+    const scope = createEnvKeyScope(['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0', 'GIT_SSH_COMMAND']);
     const provider = { id: 'happier.scm.forge.github/github', kind: 'github' as const, displayName: 'GitHub', baseUrl: 'https://github.com' };
     const source = { id: 'cmv06f8oh0002tm6db61h8svg', revision: 2, name: 'Q1 Round 4 Source',
       owner: { kind: 'account' as const, accountId: 'account' }, createdByAccountId: 'account', audience: [], defaultRef: 'master', subdir: '.',
@@ -719,7 +724,7 @@ describe('Project Open RPC', () => {
         json: async () => ({ message: 'API rate limit exceeded' }), text: async (): Promise<string> => '' };
       const repository = { full_name: 'octocat/Hello-World',
         html_url: 'https://github.com/octocat/Hello-World', clone_url: 'https://github.com/octocat/Hello-World.git',
-        visibility: 'public', default_branch: 'master' };
+        ssh_url: 'git@github.com:octocat/Hello-World.git', visibility: 'public', default_branch: 'master' };
       return { ok: true, status: 200, statusText: 'OK', json: async () => repository,
         text: async () => JSON.stringify(repository) };
     });
@@ -921,6 +926,20 @@ describe('Project Open RPC', () => {
       } });
       await access(join(root, 'missing-ref', '.git'));
       expect(rows).toHaveLength(acceptedRows);
+      const sshInput = { ...input, source: { kind: 'repository' as const,
+        selector: { ...source.repository, protocol: 'ssh' as const } },
+        materialization: { ...input.materialization, destinationDirectoryName: 'ssh-checkout' } };
+      for (const [stderr, code, reason] of [
+        ['Host key verification failed.', 'COMMAND_FAILED', 'ssh_host_key_unverified'],
+        ['WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\nHost key verification failed.', 'COMMAND_FAILED', 'ssh_host_key_changed'],
+        ['git@github.com: Permission denied (publickey).', 'REMOTE_AUTH_REQUIRED', 'native_ssh_key_authentication_failed'],
+      ]) {
+        // Git invokes this stand-in for OpenSSH. Repository discovery and clone run through their real owners.
+        scope.patch({ GIT_SSH_COMMAND: `printf '%s\\n' '${stderr}' >&2; exit 255 #` });
+        const refusal = OpenProjectResultV1Schema.parse(await handler(sshInput, context));
+        expect.soft(refusal).toMatchObject({ kind: 'refused', code, failureCause: { nativeErrorReason: reason } });
+      }
+      expect(rows).toHaveLength(acceptedRows);
       loseAcknowledgement = true;
       expect(await handler({ ...input, materialization: { ...input.materialization, destinationDirectoryName: 'lost-ack' } }, context))
         .toEqual({ kind: 'outcomeUnknown' });
@@ -1104,6 +1123,7 @@ describe('Project Open RPC', () => {
     { mode: 'plain', action: 'attach', fault: 'clone_source' },
     { mode: 'plain', action: 'attach', fault: 'saved_subdir' },
     { mode: 'plain', action: 'attach', fault: 'overridden_subdir' },
+    { mode: 'plain', action: 'worktree', fault: 'saved_ref' },
     { mode: 'plain', action: 'copy_once', fault: 'none' },
     { mode: 'plain', action: 'copy_once', fault: 'plain_session_copy' },
     { mode: 'plain', action: 'create_relationship', fault: 'none' },
@@ -1120,7 +1140,8 @@ describe('Project Open RPC', () => {
     { mode: 'plain', action: 'create_relationship', fault: 'cold_member' },
     { mode: 'plain', action: 'create_relationship', fault: 'nonempty_target' },
   ] as const)('keeps a scoped Use requester Source on member execution without custodian credentials ($mode/$action/$fault)', async ({ mode, action, fault }) => {
-    const syncing = action !== 'attach';
+    const savedWorktreeRef = action === 'worktree';
+    const syncing = action !== 'attach' && !savedWorktreeRef;
     const cloneSource = fault === 'clone_source';
     if (cloneSource) await import('../../../../../../packages/cli-common/registerSourceRuntime.mjs');
     const remoteNonemptyTarget = fault === 'remote_source_nonempty_target';
@@ -1167,6 +1188,7 @@ describe('Project Open RPC', () => {
     // Test-only sidecar: the member worker's own frames carry the inner refusal that
     // Project Open's settlement diagnostic deliberately withholds.
     const workerFrames: string[] = [];
+    let admittedWorktreeRequest: unknown;
     const gitTrace = join(installed.directory, 'member-git');
     if (cloneSource) {
       await writeFile(gitTrace, '');
@@ -1176,6 +1198,23 @@ describe('Project Open RPC', () => {
       const frame = await readAgentLaunchFrame(input);
       expect(frame.nativeIdentity).toEqual({ username: member.username, agentUid: 2401, agentGid: 2401, home: member.home });
       expect(frame.args).toEqual(['workspace-effect']);
+      if (savedWorktreeRef) {
+        // Observe the admitted request at the member process boundary. Leave Git
+        // to the existing native checkout tests, which use physical repositories.
+        const decoder = createBackgroundServiceProcessFrameDecoder();
+        for await (const chunk of input.iterator({ destroyOnReturn: false })) {
+          for (const raw of decoder.push(chunk)) {
+            const message = parseBackgroundServiceProcessMessage(raw);
+            if (message.kind !== 'run' || !message.context || typeof message.context !== 'object'
+              || !('request' in message.context)) throw new Error('Expected the admitted Workspace effect');
+            admittedWorktreeRequest = OpenProjectInputV1Schema.parse(message.context.request);
+            output.write(encodeBackgroundServiceProcessFrame({ kind: 'failed', id: message.id,
+              error: { code: 'ref_unavailable', message: 'Fixture declined checkout' } }));
+            return;
+          }
+        }
+        return;
+      }
       const write = output.write.bind(output) as (...args: unknown[]) => boolean;
       output.write = ((...args: unknown[]) => {
         const text = String(args[0]);
@@ -1193,6 +1232,7 @@ describe('Project Open RPC', () => {
       machineId: fault === 'remote_source_ack' || fault === 'remote_source_refusal' || remoteNonemptyTarget ? 'remote-source' : 'machine', rootPath: root, createdAtMs: 1 };
     const rows: ProjectAccountRowV1[] = fault === 'folder_attach' ? [] : [{ key, revision: 0, content: cipher.seal({ key, value: workspace }) }];
     const source = { id: 'bob-source', revision: 1, name: 'Bob Source', owner: { kind: 'account' as const, accountId: 'bob' }, createdByAccountId: 'bob', audience: [],
+      ...(savedWorktreeRef ? { defaultRef: 'saved-base' } : {}),
       repository: { provider: { id: 'forge', kind: 'github', displayName: 'Forge', baseUrl: 'https://forge.example' },
         repository: { nameWithOwner: 'group/repo' }, protocol: 'https' } } satisfies ProjectSourceV1;
     const capturedSubdir = fault === 'saved_subdir' || fault === 'overridden_subdir' ? 'saved-folder' : undefined;
@@ -1313,7 +1353,8 @@ describe('Project Open RPC', () => {
     let runtime: ProjectOpenRuntime = { serverId: homeId, serverHttpBaseUrl: installed.serverHttpBaseUrl, machineId: 'machine', accountId: 'requester',
       privateCheckout: { prepareNativeOperation: input => installed.machine.prepareNativeOperation(input) },
       readCredentials: async () => { throw new Error('Bob must not use custodian credentials'); } };
-    const targetRoot = syncing ? join(member.workspaceRoot, action === 'copy_once' ? 'app' : 'bob-sync') : root;
+    const targetRoot = savedWorktreeRef ? join(member.workspaceRoot, 'bob-worktree')
+      : syncing ? join(member.workspaceRoot, action === 'copy_once' ? 'app' : 'bob-sync') : root;
     nativeBoundary.privateRoot = syncing || cloneSource ? targetRoot : '';
     nativeBoundary.privateRoots = syncing ? [root] : [];
     nativeSyncFiles.source = syncing ? root : '';
@@ -1341,7 +1382,11 @@ describe('Project Open RPC', () => {
     const input = { serverId: homeId, machineId: 'machine', ...(cloneSource ? { cloneSource: true as const } : {}),
       ...(fault === 'overridden_subdir' ? { subdir: 'explicit-folder' } : {}), source: fault === 'folder_attach' ? { kind: 'folder' as const, path: root } : { kind: 'source' as const, id: source.id, revision: 1, selector: source.repository,
       ...(capturedSubdir === undefined ? {} : { subdir: capturedSubdir }),
-      checkout: { serverId: homeId, workspaceId: key.id, machineId: workspace.machineId, rootPath: root } }, materialization: action === 'attach'
+      ...(savedWorktreeRef ? { defaultRef: 'saved-base' } : {}),
+      checkout: { serverId: homeId, workspaceId: key.id, machineId: workspace.machineId, rootPath: root } }, materialization: savedWorktreeRef
+      ? { kind: 'worktree' as const, targetPath: targetRoot, checkout: {
+        kind: 'git_worktree' as const, displayName: 'bob-worktree', baseRef: 'main', branchMode: 'new' as const,
+      } } : action === 'attach'
       ? { kind: 'attach' as const }
       : { kind: 'sync' as const, targetPath: targetRoot, workspaceAction: action === 'copy_once'
         ? { kind: 'copy_once' as const, contentPolicy }
@@ -1459,7 +1504,7 @@ describe('Project Open RPC', () => {
     const pluginRuntime = await createAdmittedPluginRuntimeFixture({ happyHomeDir: installed.directory,
       controller: pluginReloadController, runtimeOptions: cloneSource
         ? { pluginIds: ['happier.scm.backend.git', 'happier.scm.forge.github'] }
-        : fault === 'plain_session_copy' ? { pluginIds: ['happier.scm.backend.git'] }
+        : fault === 'plain_session_copy' || savedWorktreeRef ? { pluginIds: ['happier.scm.backend.git'] }
           : { pluginIds: [], contributes: createResolvedContributionRegistry({}) } });
     onTestFinished(() => pluginRuntime.dispose());
     try {
@@ -1496,6 +1541,15 @@ describe('Project Open RPC', () => {
         .toMatchObject({ kind: 'refused', code: 'requester_authority_unavailable', effectAttempted: false });
       expect(post).not.toHaveBeenCalled();
       expect(nativeBoundary.runAsUsers).toEqual([]);
+      if (savedWorktreeRef) {
+        await register(RPC_METHODS.PROJECTS_OPEN, runtime)(input, context);
+        expect(admittedWorktreeRequest).toMatchObject({
+          source: { kind: 'workspace', workspaceId: key.id },
+          materialization: { kind: 'worktree', targetPath: targetRoot },
+          ref: 'saved-base',
+        });
+        return;
+      }
       if (!syncing && mode === 'plain' && !cloneSource && fault !== 'saved_subdir' && fault !== 'overridden_subdir') {
         const sharedSource = { ...source, owner: { kind: 'account' as const, accountId: 'requester' }, createdByAccountId: 'requester', audience: [{ principal: { kind: 'team' as const, teamId: 'team-source' }, level: 'view' as const }] };
         vi.mocked(axios.request).mockImplementation(async request => {
@@ -1633,6 +1687,9 @@ describe('Project Open RPC', () => {
         expect(copied).toMatchObject({ ok: true, opened: { directory: targetRoot } });
         expect(await nativeBoundary.identity.run('member', () => readFile(join(targetRoot, 'payload.txt'), 'utf8'))).toBe('member seed');
         return;
+      }
+      if (mode === 'plain' && action === 'attach' && fault === 'none') {
+        nativeSyncFiles.privateManifest = join(root, '.happier/project.json');
       }
       const opened = await register(RPC_METHODS.PROJECTS_OPEN, runtime)(input, context);
       if (fault === 'saved_subdir' || fault === 'overridden_subdir') {
@@ -1790,7 +1847,7 @@ describe('Project Open RPC', () => {
             expect(nativeBoundary.runAsUsers).toHaveLength(launches);
           }
         }
-      } else expect(nativeBoundary.runAsUsers).toEqual([member.username]);
+      } else expect(nativeBoundary.runAsUsers).toEqual([member.username, member.username]);
       // Home binding is proved by the real projection/installed-ingress tests;
       // this consumer receives host-private ports only after that admission.
       current = false;

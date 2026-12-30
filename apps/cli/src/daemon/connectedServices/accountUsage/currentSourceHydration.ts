@@ -41,15 +41,6 @@ type SourceResolution = Awaited<ReturnType<CurrentSourceApi['resolveSource']>>;
 
 const CURRENT_SOURCE_RESOLUTION_CONCURRENCY = 4;
 
-/**
- * The inventory changed while an atomic startup snapshot was being assembled.
- * This is safe to retry from the canonical startup owner because the staging
- * store has not yet been committed.
- */
-export class ConnectedServiceCurrentSourceHydrationConflictError extends Error {
-  override readonly name = 'ConnectedServiceCurrentSourceHydrationConflictError';
-}
-
 type SkippedCurrentSource = Readonly<{
   code: 'invalid_local_usage_source';
   source: QualifiedConnectedServiceUsageSourceV4;
@@ -237,34 +228,10 @@ async function resolveSources(input: Readonly<{
   ]));
 }
 
-function inventoriesMatch(
-  first: readonly ProviderAccountUsageHydrationSource[],
-  second: readonly ProviderAccountUsageHydrationSource[],
-): boolean {
-  if (first.length !== second.length) return false;
-  const secondByLocalKey = new Map(second.map((source) => [
-    buildProviderAccountUsageCurrentSourceKey(source.localSource),
-    source,
-  ]));
-  return first.every((source) => {
-    const current = secondByLocalKey.get(
-      buildProviderAccountUsageCurrentSourceKey(source.localSource),
-    );
-    return current !== undefined && sourcePairsMatch(source, current);
-  });
-}
-
-function resolutionMatches(
-  first: NonNullable<SourceResolution>,
-  second: SourceResolution,
-): boolean {
-  return second !== null
-    && buildQualifiedUsageSourceKey(first.source) === buildQualifiedUsageSourceKey(second.source)
-    && first.recordId === second.recordId
-    && first.providerAccountId.trim() === second.providerAccountId.trim();
-}
-
-/** Hydrates only from the exact current V4 inventory, committing atomically after revalidation. */
+/**
+ * Hydrates only from the exact current V4 inventory, committing after every source was read.
+ * A later account switch needs no second look here: the quota loop reads the pool's current members itself.
+ */
 export async function hydrateProviderAccountUsageStoreFromConnectedServiceInventory(input: Readonly<{
   /** The accounts the live quota path may read (`ConnectedServiceQuotasCoordinator.listStatusReadAccounts`). */
   accounts: Iterable<QualifiedConnectedAccountRef>;
@@ -277,8 +244,8 @@ export async function hydrateProviderAccountUsageStoreFromConnectedServiceInvent
   resolveCurrentProviderAccountIdentityForSource?: ProviderAccountUsageCurrentSourceIdentityResolver;
 }>): Promise<ConnectedServiceCurrentSourceHydrationResult> {
   const accounts = [...input.accounts];
-  const { sources } = await listCurrentSources({ accounts, api: input.api });
-  const firstResolutions = await resolveSources({
+  const { sources, skippedSources } = await listCurrentSources({ accounts, api: input.api });
+  const resolutionsBySourceKey = await resolveSources({
     sources,
     resolve: async (params) => await input.api.resolveSource(params),
   });
@@ -299,7 +266,7 @@ export async function hydrateProviderAccountUsageStoreFromConnectedServiceInvent
   const hydration = await hydrateProviderAccountUsageStoreFromCurrentSources({
     sources,
     resolveRecordIdForSource: async (source) => {
-      const resolution = firstResolutions.get(buildQualifiedUsageSourceKey(source)) ?? null;
+      const resolution = resolutionsBySourceKey.get(buildQualifiedUsageSourceKey(source)) ?? null;
       if (resolution instanceof QualifiedProviderAccountUsageOwnershipError) throw resolution;
       return resolution;
     },
@@ -311,30 +278,6 @@ export async function hydrateProviderAccountUsageStoreFromConnectedServiceInvent
     resolveUsageIdentity: input.resolveUsageIdentity,
     resolveCurrentProviderAccountIdentityForSource: resolveSourceIdentity,
   });
-  const currentSources = await listCurrentSources({ accounts, api: input.api });
-  if (!inventoriesMatch(sources, currentSources.sources)) {
-    throw new ConnectedServiceCurrentSourceHydrationConflictError(
-      'Connected service provider-account usage inventory changed during hydration',
-    );
-  }
-  const secondResolutions = await resolveSources({
-    sources,
-    resolve: async (params) => await input.api.resolveSource(params),
-  });
-  for (const source of sources) {
-    const key = buildQualifiedUsageSourceKey(source.qualifiedSource);
-    const first = firstResolutions.get(key) ?? null;
-    const second = secondResolutions.get(key) ?? null;
-    if (first instanceof QualifiedProviderAccountUsageOwnershipError
-      && second instanceof QualifiedProviderAccountUsageOwnershipError) continue;
-    if (first instanceof QualifiedProviderAccountUsageOwnershipError
-      || second instanceof QualifiedProviderAccountUsageOwnershipError
-      || (first && !resolutionMatches(first, second))) {
-      throw new ConnectedServiceCurrentSourceHydrationConflictError(
-        'Connected service provider-account usage source changed during hydration',
-      );
-    }
-  }
   input.signal?.throwIfAborted();
   const sourcesByRecordId = new Map<ProviderAccountUsageRecordId, ConnectedServiceUsageSourceV1[]>();
   for (const disposition of hydration.dispositions) {
@@ -357,7 +300,7 @@ export async function hydrateProviderAccountUsageStoreFromConnectedServiceInvent
   }
   return {
     sources: sources.map((source) => source.localSource),
-    skippedSources: currentSources.skippedSources,
+    skippedSources,
     hydration,
   };
 }

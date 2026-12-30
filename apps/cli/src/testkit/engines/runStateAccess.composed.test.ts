@@ -4,12 +4,13 @@ import { basename, join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { reloadConfiguration } from '@/configuration';
+import { withCustomAcpEngine } from './acp';
 import { withCodexEngine } from './codex';
 import { startRun } from './host';
 
 const disk = await vi.hoisted(async () => {
   const { AsyncLocalStorage } = await import('node:async_hooks');
-  return { opened: [] as string[], writeDelayMs: 0, checkpointProbe: new AsyncLocalStorage<true>() };
+  return { opened: [] as string[], writeDelayMs: 0, failCheckpoint: false, failedWrites: 0, checkpointProbe: new AsyncLocalStorage<true>() };
 });
 
 // The real files, counted at the disk. A protected write can be made as slow as it is on Windows.
@@ -18,25 +19,27 @@ vi.mock('node:fs/promises', async importOriginal => {
   return { ...actual, open: async (...args: Parameters<typeof actual.open>) => {
     const path = String(args[0]);
     if (!disk.checkpointProbe.getStore()) disk.opened.push(path);
-    if (disk.writeDelayMs && basename(path).startsWith('state-')) await new Promise(resolve => setTimeout(resolve, disk.writeDelayMs));
+    if (basename(path).startsWith('state-') && path.endsWith('.tmp')) {
+      if (disk.failCheckpoint) {
+        disk.failedWrites++;
+        throw Object.assign(new Error('Cannot write the Run checkpoint'), { code: 'EIO' });
+      }
+      if (disk.writeDelayMs) await new Promise(resolve => setTimeout(resolve, disk.writeDelayMs));
+    }
     return actual.open(...args);
   } };
 });
-// Isolate only the OS-user startup lock of the Codex client.
-vi.mock('node:os', async importOriginal => {
-  const actual = await importOriginal<typeof import('node:os')>();
-  return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: process.env.TMPDIR || actual.userInfo().homedir }) };
-});
-
 let home: string;
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), 'happier-run-access-'));
   vi.stubEnv('HAPPIER_HOME_DIR', home);
   reloadConfiguration();
   disk.opened.length = 0;
+  disk.failedWrites = 0;
 });
 afterEach(() => {
   disk.writeDelayMs = 0;
+  disk.failCheckpoint = false;
   vi.unstubAllEnvs();
   reloadConfiguration();
   rmSync(home, { recursive: true, force: true });
@@ -69,5 +72,45 @@ it.each([
       expect(count('state-', 'read')).toBe(0);
       expect(count('state-', 'write')).toBeLessThanOrEqual(stateWrites);
     } finally { await conversation.dispose(); }
+  });
+});
+
+it.each([
+  { name: 'retains the configured ACP answer before Get reports the Run idle', failCheckpoint: false },
+  { name: 'keeps the configured ACP answer visible when its checkpoint cannot be written', failCheckpoint: true },
+])('$name', async ({ failCheckpoint }) => {
+  const expected = { error: 'lint finding' };
+  await withCustomAcpEngine(async engine => {
+    const run = await startRun(engine, 'Inspect the sample file.', {
+      resultContract: { kind: 'json', schema: { type: 'object',
+        properties: { error: { type: 'string' } }, required: ['error'], additionalProperties: false } },
+    });
+    try {
+      await vi.waitFor(() => expect({
+        prompts: engine.vendor.prompts.length, error: run.readRun()?.error?.message,
+      }).toEqual({ prompts: 1, error: undefined }), { timeout: 15_000 });
+      disk.failCheckpoint = failCheckpoint;
+      disk.writeDelayMs = failCheckpoint ? 0 : 150;
+      await engine.vendor.say(JSON.stringify(expected));
+      await engine.vendor.finishTurn();
+      const completed = {
+        status: 'running',
+        inputTurns: { last: { state: 'completed', inputIds: ['input-1'] } },
+        turnInFlight: false,
+      };
+      await vi.waitFor(async () => expect(await run.readAppRun('input-1')).toMatchObject({
+        run: completed, latestToolResult: expected,
+      }));
+
+      if (failCheckpoint) {
+        expect(disk.failedWrites).toBeGreaterThan(0);
+      } else {
+        const { readRetainedExecutionRunRecord } = await import('@/daemon/executionRunRegistry');
+        const runId = run.readRun()!.runId;
+        expect((await readRetainedExecutionRunRecord(runId))?.state).toMatchObject({
+          ...completed, latestToolResult: expected,
+        });
+      }
+    } finally { await run.dispose(); }
   });
 });

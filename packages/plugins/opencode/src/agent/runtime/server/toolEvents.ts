@@ -85,9 +85,11 @@ export function publishOpenCodeToolPartRuntimeEvents(params: Readonly<{
   part: OpenCodeToolPart;
   state: OpenCodeServerRuntimeState;
   scope: OpenCodeRuntimeScope;
+  sidechainId?: string;
   publishRuntimeEvent: (event: OpenCodeRuntimeEvent) => void;
   mcpProjection: OpenCodeSessionMcpProjection;
   mcpToolPolicy?: AgentSessionOpenRequest['mcpToolPolicy'];
+  awaitingApproval?: boolean;
   nowMs?: () => number;
 }>): void | Promise<void> {
   const turnId = params.state.activeTurnId;
@@ -97,13 +99,15 @@ export function publishOpenCodeToolPartRuntimeEvents(params: Readonly<{
   const callKey = readOpenCodeToolCallKey(params.part);
   const status = params.part.state.status;
   const isTerminal = isTerminalOpenCodeToolPartStatus(status);
-  const callPublished = params.state.currentTurnPublishedToolCallKeys.has(callKey);
-  if (callPublished && (!isTerminal || params.state.currentTurnPublishedToolResultKeys.has(callKey))) return;
+  const calls = params.state.publishedToolCalls;
+  const callPublished = calls.has(callKey);
   const childSessionId = params.scope.kind === 'session' && params.part.nativeChildLaunch
     ? readOpenCodeNativeChildSessionId(params.part)
     : undefined;
-  // The permanent launch call must point at the same sidechain that receives the child events.
-  if (params.scope.kind === 'session' && params.part.nativeChildLaunch && !isTerminal && !childSessionId) return;
+  // An offered launch has a call identity even while OpenCode is waiting to create the child.
+  if (params.scope.kind === 'session' && params.part.nativeChildLaunch && !isTerminal && !childSessionId && !params.awaitingApproval) return;
+  const attachesChild = childSessionId !== undefined && calls.get(callKey) === undefined;
+  if (callPublished && !attachesChild && (!isTerminal || params.state.currentTurnPublishedToolResultKeys.has(callKey))) return;
   const emittedAtMs = params.nowMs?.() ?? Date.now();
   const toolInput = childSessionId
     ? { ...asRecord(params.part.state.input), sidechainId: childSessionId }
@@ -115,18 +119,19 @@ export function publishOpenCodeToolPartRuntimeEvents(params: Readonly<{
     // Alias reads may settle after the parent turn ended or changed. Do not
     // publish its evidence or mutate the successor turn's reused dedupe sets.
     if (!params.part.nativeChildLaunch && (!params.state.turnInFlight || params.state.activeTurnId !== turnId)) return;
-    if (!params.state.currentTurnPublishedToolCallKeys.has(callKey)) {
+    if (!calls.has(callKey) || (childSessionId !== undefined && calls.get(callKey) === undefined)) {
       // The first published call is permanent. Pending observations can precede the Action id.
       if (isHappierActionExecuteTool(toolName) && !isTerminal && (status === 'pending' || !normalizeString(asRecord(toolInput)?.actionId))) return;
       // The same holds for the questions of a question.
       if (params.part.tool === 'question' && !isTerminal && !question) return;
-      params.state.currentTurnPublishedToolCallKeys.add(callKey);
+      calls.set(callKey, childSessionId);
       params.publishRuntimeEvent({
         kind: 'tool-call',
+        ...(params.sidechainId ? { sidechainId: params.sidechainId } : {}),
         ...projectOpenCodeRuntimeScope(params.scope),
         ...outputScope,
         toolCallId: params.part.callID,
-        toolName: question?.toolName ?? toolName,
+        toolName: question?.toolName ?? (params.part.nativeChildLaunch ? 'SubAgent' : toolName),
         toolInput: question?.toolInput ?? toolInput,
         emittedAtMs,
       });
@@ -142,6 +147,7 @@ export function publishOpenCodeToolPartRuntimeEvents(params: Readonly<{
     const output = buildOpenCodeToolResultOutput({ ...params.part, tool: toolName });
     params.publishRuntimeEvent({
       kind: 'tool-result',
+      ...(params.sidechainId ? { sidechainId: params.sidechainId } : {}),
       ...projectOpenCodeRuntimeScope(params.scope),
       ...outputScope,
       toolCallId: params.part.callID,

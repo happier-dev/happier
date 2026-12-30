@@ -1,13 +1,15 @@
 import type { ProfileCatalogRecordV1, ProfileCatalogSnapshotV1 } from './profileCatalogV1.js';
 import { hasRetainedProfileAttachmentsV1 } from './convertRetainedProfileAttachmentsV1.js';
 import { buildProfileArtifactReferenceRecordV1, ProfileRecordV1Schema, parseProfileRecordForMutationV1, hasChangedReadonlyProfileDefinitionV1, type ProfileRecordV1, type ProfileRowMutationV1, type ProfileLegacyCloneSourceV1 } from './profileRecordSchemaV1.js';
-import { createLegacyProfileCloneRecordV1, isLegacyProfileSourcePreservingCloneV1, isBuiltInAiLaunchProfileV1, isHistoricalBuiltInAiLaunchProfileIdV1, isLaunchProfileV2, readAiLaunchProfileEnabledV1, readAiLaunchProfileRecords, readEffectiveProfileSecretBindingsV1, removeProfileEnabledPreferenceV1, type AiLaunchProfile } from './read.js';
-import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { createLegacyProfileCloneRecordV1, isLegacyProfileSourcePreservingCloneV1, isBuiltInAiLaunchProfileV1, isHistoricalBuiltInAiLaunchProfileIdV1, isLaunchProfileV2, readAiLaunchProfileEnabledV1, readAiLaunchProfileRecords, readEffectiveProfileSecretBindingsV1, removeProfileEnabledPreferenceV1, type AiLaunchProfile, type AiLaunchProfileSaveV1 } from './read.js';
+import { createStoredReadSchema, replaceStoredObject } from '../json/storedReadSchema.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '../json/strictJsonValue.js';
-import { LaunchProfileV2Schema, StoredLaunchProfileV2Schema } from './v2/schema.js';
+import { LaunchProfileV2Schema, StoredLaunchProfileV2Schema, type LaunchProfileV2 } from './v2/schema.js';
 import type { LaunchProfilePlacementPreferenceV1, LaunchProfileCheckoutPreferenceV1 } from './launchPreferencesV1.js';
 import { LaunchProfileIdV2Schema } from './v2/profileId.js';
 import { AIBackendProfileSchema } from './backendProfileSchema.js';
+import type { EnvironmentVariable, ProfileActionEnvironmentVariableV1 } from './environmentVariables.js';
+import { isProfileSecretEnvironmentValuePresent } from './profileRequirements.js';
 import type { ArtifactSharingResourceV1 } from '../artifacts/artifactSharingV1.js';
 import { formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { accountSettingsParse } from '../account/settings/accountSettings.js';
@@ -69,6 +71,7 @@ export type ProfileOperationResult =
   | Readonly<{ status: 'invalid'; reason: 'duplicate-id' | 'duplicate-name' | 'profile-not-found' | 'read-only' | 'legacy-creation-unsupported' | 'invalid-definition' | 'entry_conflict' | 'entry_not_found' | 'invalid_parameters'; id?: string }>;
 /** A save that reached a shared body names that body's version. `revision` is only ever the person's own record, so without one it is left out. */
 export type ProfileSaveResultV1 = ProfileOperationResult
+  | Extract<ReturnType<typeof resolveProfileEnvironmentForSaveV1>, { status: 'invalid' }>
   | Readonly<{ status: 'updated'; id: string; revision?: number; location: Readonly<{ kind: 'artifact'; artifactId: string }> & ArtifactRevisionV1 }>;
 export type ProfileBuiltinEnabledInputV1 = Readonly<{ subject: Readonly<{ kind: 'builtin'; id: string }>; enabled: boolean; expectedSettingsVersion: number }>;
 export type ProfileBuiltinEnabledResultV1 = Readonly<{ status: 'preference-updated'; id: string; enabled: boolean; settingsVersion: number }>;
@@ -197,20 +200,54 @@ export function readAdmittedProfileRecordV1(row: ProfileCatalogRecordV1, artifac
     : { status: 'invalid' as const, reason: 'profile-not-found' as const, id };
 }
 
-type ProfileSaveInputV1 = Readonly<{ profile: AiLaunchProfile; secretBindings?: ProfileRecordV1['secretBindings']; expectedRevision?: number | 'absent'; expectedArtifactRevision?: ArtifactRevisionV1; savedSecretRevisions?: ProfileRowMutationV1['savedSecretRevisions']; legacyCloneSource?: ProfileLegacyCloneSourceV1 }>;
+type ProfileSaveInputV1 = Readonly<{ profile: AiLaunchProfileSaveV1; secretBindings?: ProfileRecordV1['secretBindings']; expectedRevision?: number | 'absent'; expectedArtifactRevision?: ArtifactRevisionV1; savedSecretRevisions?: ProfileRowMutationV1['savedSecretRevisions']; legacyCloneSource?: ProfileLegacyCloneSourceV1 }>;
 
-function parseProfileSaveDefinition(input: ProfileSaveInputV1, existingInlineUpdate: boolean) {
-  const artifactBody = input.profile.artifactId !== undefined;
+/** A withheld value carries the existing variable through an edit by name. */
+export function resolveProfileEnvironmentForSaveV1(id: string, variables: readonly ProfileActionEnvironmentVariableV1[],
+  previous: readonly EnvironmentVariable[] = []) {
+  const resolved: EnvironmentVariable[] = [];
+  let previousByName: Map<string, EnvironmentVariable> | undefined;
+  for (const { name, value, ...visibility } of variables) {
+    if (typeof value === 'string') {
+      resolved.push({ name, value, ...visibility });
+      continue;
+    }
+    previousByName ??= new Map(previous.map(variable => [variable.name, variable]));
+    const stored = previousByName.get(name);
+    if (!stored || !isProfileSecretEnvironmentValuePresent(stored.value)) {
+      return { status: 'invalid' as const, reason: 'withheld-value-missing' as const, id,
+        message: `There is no saved value for ${name}. Enter a value or remove the variable.` };
+    }
+    resolved.push(stored);
+  }
+  return { status: 'resolved' as const, variables: resolved };
+}
+
+function parseProfileSaveDefinition(input: ProfileSaveInputV1, existingInlineUpdate: boolean,
+  previous: ProfileRecordV1['definition'] | undefined, previousArtifactPreset?: LaunchProfileV2) {
+  const { profile } = input;
+  const inline = isLaunchProfileV2(profile);
+  const existingVariables = previous?.kind === 'inline' ? previous.profile.extraEnvironmentVariables
+    : previous?.kind === 'legacy' ? previous.profile.environmentVariables : undefined;
+  const environment = resolveProfileEnvironmentForSaveV1(profile.id,
+    inline ? profile.extraEnvironmentVariables : profile.environmentVariables, existingVariables);
+  if (environment.status === 'invalid') return environment;
+  const artifactBody = profile.artifactId !== undefined;
+  const previousPreset = previous?.kind === 'inline' ? previous.profile : previousArtifactPreset;
   const inlineSchema = existingInlineUpdate || artifactBody ? StoredLaunchProfileV2Schema : LaunchProfileV2Schema;
-  const name = input.profile.name.trim();
-  const source = isLaunchProfileV2(input.profile)
-    ? createStoredReadSchema(inlineSchema).safeParse({ ...input.profile, name: existingInlineUpdate || artifactBody ? input.profile.name : name })
-    : createStoredReadSchema(AIBackendProfileSchema).safeParse({ ...input.profile, name: artifactBody ? input.profile.name : name });
-  if (!source.success) return null;
-  const definition = isLaunchProfileV2(input.profile)
+  const name = profile.name.trim();
+  const source = inline
+    ? createStoredReadSchema(inlineSchema).safeParse(replaceStoredObject(inlineSchema.shape, previousPreset, {
+        ...profile, name: existingInlineUpdate || artifactBody ? profile.name : name,
+        extraEnvironmentVariables: environment.variables,
+      }, ['settings']))
+    : createStoredReadSchema(AIBackendProfileSchema).safeParse({ ...profile, name: artifactBody ? profile.name : name,
+        environmentVariables: environment.variables });
+  if (!source.success) return { status: 'invalid' as const, reason: 'invalid-definition' as const, id: profile.id };
+  const definition = inline
     ? { kind: 'inline' as const, profile: inlineSchema.parse(source.data) }
     : { kind: 'legacy' as const, profile: AIBackendProfileSchema.parse(source.data) };
-  return { source: source.data, definition };
+  return { status: 'ready' as const, source: source.data, definition };
 }
 
 function buildSavedProfileRecord(input: ProfileSaveInputV1, definition: ProfileRecordV1['definition'], existing?: ProfileRecordV1) {
@@ -233,15 +270,15 @@ function writeSavedProfileRecord(input: ProfileSaveInputV1, record: ProfileRecor
 
 /** An existing private definition can keep its admitted name without enumerating other names. */
 export async function saveExistingUnrenamedProfileV1(input: ProfileSaveInputV1, existing: ProfileCatalogRecordV1,
-  write: ProfileOperationsPorts['writeRecord']): Promise<ProfileOperationResult | null> {
+  write: ProfileOperationsPorts['writeRecord']): Promise<ProfileSaveResultV1 | null> {
   const { id, definition } = existing.record;
   if (input.profile.id !== id || definition.kind === 'artifact' || input.profile.artifactId !== undefined
     || input.legacyCloneSource || input.profile.name !== definition.profile.name) return null;
   const expected = input.expectedRevision ?? input.profile.profileRecordRevision;
   if (expected !== undefined && expected !== existing.revision) return { status: 'conflict', id, revision: existing.revision };
   if (!isLaunchProfileV2(input.profile) && definition.kind !== 'legacy') return { status: 'invalid', id, reason: 'legacy-creation-unsupported' };
-  const parsed = parseProfileSaveDefinition(input, typeof expected === 'number');
-  if (!parsed) return { status: 'invalid', id, reason: 'invalid-definition' };
+  const parsed = parseProfileSaveDefinition(input, typeof expected === 'number', definition);
+  if (parsed.status !== 'ready') return parsed;
   return writeSavedProfileRecord(input, buildSavedProfileRecord(input, parsed.definition, existing.record), write, existing);
 }
 
@@ -396,13 +433,16 @@ export function createProfileOperations(ports: ProfileOperationsPorts) {
       const existingName = existingDefinition && existingDefinition.kind !== 'artifact' ? existingDefinition.profile.name.trim() : undefined;
       if ((ports.builtinNames?.includes(name) && existingName !== name)
         || opened.profiles.some(profile => profile.id !== id && profile.name.trim() === name)) return invalid('duplicate-name', id);
-      const parsed = parseProfileSaveDefinition(input, existing !== undefined && typeof expected === 'number');
-      if (!parsed) return invalid('invalid-definition', id);
+      const artifactIdForEdit = existingDefinition?.kind === 'artifact' ? existingDefinition.artifactId : input.profile.artifactId;
+      const shared = artifactIdForEdit === undefined ? undefined
+        : opened.profiles.find(profile => profile.id === id && profile.artifactId === artifactIdForEdit);
+      const previousArtifactPreset = shared && isLaunchProfileV2(shared) ? shared : undefined;
+      const parsed = parseProfileSaveDefinition(input, existing !== undefined && typeof expected === 'number', existingDefinition, previousArtifactPreset);
+      if (parsed.status !== 'ready') return parsed;
       const { source } = parsed;
       // Whoever may edit a shared body saves it as its members do, without needing a private record of their own first.
       let addressed: Readonly<{ record: ProfileRecordV1; revision: number | 'absent' }> | undefined = existing;
       if (!existing && input.profile.artifactId) {
-        const shared = opened.profiles.find(profile => profile.id === id && profile.artifactId === input.profile.artifactId);
         if (!shared) return invalid('invalid-definition', id);
         const sharedBody = isLaunchProfileV2(shared)
           ? createStoredReadSchema(StoredLaunchProfileV2Schema).safeParse(shared)

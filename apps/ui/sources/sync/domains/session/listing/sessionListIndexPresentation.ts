@@ -183,6 +183,9 @@ function resolveSessionQueryPresentation(input: Readonly<{
         if (reason === 'error') hasTerminalError = true;
     }
 
+    if (unavailableHomes.some(home => home.reason === 'not_selected')) {
+        return { kind: 'partial', unavailableHomes };
+    }
     if (hasPendingHome) {
         return input.retainedRowCount > 0
             ? { kind: 'refreshing', retainedRows: true }

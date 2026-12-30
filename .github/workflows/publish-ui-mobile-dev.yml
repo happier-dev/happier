@@ -327,6 +327,7 @@ jobs:
         with:
           ref: ${{ inputs.source_ref || (inputs.environment == 'alpha' && 'v0.3' || 'dev') }}
           fetch-depth: 0
+          filter: blob:none
           token: ${{ steps.app_token.outputs.token }}
           persist-credentials: false
 
@@ -412,6 +413,7 @@ jobs:
         with:
           ref: ${{ inputs.source_ref || (inputs.environment == 'alpha' && 'v0.3' || 'dev') }}
           fetch-depth: 0
+          filter: blob:none
           token: ${{ steps.app_token.outputs.token }}
           persist-credentials: false
 

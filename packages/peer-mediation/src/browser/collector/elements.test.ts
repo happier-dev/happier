@@ -12,9 +12,9 @@ describe('browser element description', () => {
     const hitPoints: unknown[] = [];
     const document = { elementFromPoint: (x: number, y: number) => { hitPoints.push({ x, y }); return button; } };
     // The DOM is the platform boundary; evaluate the exact expression used by CDP.
-    const result: unknown = new Function('document', `return ${buildBrowserElementAtPointExpression({ x: 15, y: 25 })}`)(document);
+    const result: unknown = new Function('document', `return ${buildBrowserElementAtPointExpression({ x: 15, y: 25 }, true)}`)(document);
     expect(hitPoints).toEqual([{ x: 15, y: 25 }]);
-    expect(result).toEqual({ selectorPath: 'button:nth-of-type(1)', accessibleName: 'Checkout',
+    expect(result).toEqual({ selectorPath: 'read-only=button:nth-of-type(1)', accessibleName: 'Checkout',
       rect: { x: 10, y: 20, width: 80, height: 30 }, componentName: 'CheckoutButton',
       sourceLocation: { file: 'src/Checkout.tsx', line: 12, column: 4 } });
   });
@@ -42,11 +42,11 @@ describe('browser element description', () => {
       '__reactFiber$test': fiber,
     };
     // DOM and React metadata are page-owned inputs to the exact shipped expression.
-    const result: unknown = new Function('document', `return ${buildBrowserElementAtPointExpression({ x: 1, y: 1 })}`)({
+    const result: unknown = new Function('document', `return ${buildBrowserElementAtPointExpression({ x: 1, y: 1 }, true)}`)({
       elementFromPoint: () => node,
     });
     expect(result).toEqual({
-      selectorPath: `${tagName}:nth-of-type(1)`, accessibleName, componentName,
+      selectorPath: `read-only=${tagName}:nth-of-type(1)`, accessibleName, componentName,
       rect: { x: 0, y: 0, width: 80, height: 30 },
       sourceLocation: { file, line: 12, column: 4 },
     });

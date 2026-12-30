@@ -34,7 +34,7 @@ import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/act
 import { projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
-import { BrowserAutomationActionRequestV1Schema } from '@happier-dev/protocol/browser/automation/v1';
+import { BrowserAutomationActionRequestV1Schema, BrowserAutomationTimelineV1Schema } from '@happier-dev/protocol/browser/automation/v1';
 import { buildBrowserAdapterCapabilities } from '@/sync/domains/browser/adapters/capabilities';
 import {
     applyBrowserControlEvent,
@@ -497,20 +497,21 @@ describe('BrowserSurfaceHost runtime control registration', () => {
             const command = BrowserCommandV1Schema.parse(input);
             if (command.kind !== 'openView') throw new Error('Expected launchpad open');
             requests.push({ target: context.target, command });
-            if (command.engineOverride === 'userBrowser') {
-                return { v: 1, commandId: command.commandId, status: 'dispatched', adapterKind: 'userBrowserExtension', events: [] };
-            }
-            const events = [BrowserEventV1Schema.parse({ kind: 'sessionCreated', eventId: 'launchpad-session',
-                browserSessionId: command.browserSessionId, profileId: 'profile_1', occurredAt: 1_000 }),
-            BrowserEventV1Schema.parse({ kind: 'viewOpened', eventId: 'launchpad-opened',
-                browserSessionId: command.browserSessionId, viewId: command.viewId, target,
-                platform: 'web', currentUrl: target.url, adapterKind: 'chromiumSidecar', engineKind: 'streamedSurface',
-                adapterCapabilities: buildBrowserAdapterCapabilities({ adapterKind: 'chromiumSidecar',
-                    supportedTargetKinds: ['externalUrl'], supportedRenderEngines: ['streamedSurface'] }), occurredAt: 1_001 }),
-            BrowserEventV1Schema.parse({ kind: 'navigationStateChanged', eventId: 'launchpad-ready',
-                browserSessionId: command.browserSessionId, viewId: command.viewId, occurredAt: 1_002,
-                currentUrl: target.url, title: 'Example documentation', loadingState: 'ready', canGoBack: false, canGoForward: false })];
-            return { v: 1, commandId: command.commandId, status: 'dispatched', adapterKind: 'chromiumSidecar', events };
+            const adapterKind = command.engineOverride === 'userBrowser' ? 'userBrowserExtension' : 'chromiumSidecar';
+            const view = { browserSessionId: command.browserSessionId, viewId: command.viewId };
+            const opened = BrowserEventV1Schema.parse({ kind: 'viewOpened', eventId: `${command.commandId}:opened`,
+                ...view, target: command.target, platform: 'web', currentUrl: target.url, adapterKind, engineKind: 'streamedSurface',
+                adapterCapabilities: buildBrowserAdapterCapabilities({ adapterKind,
+                    supportedTargetKinds: ['externalUrl'], supportedRenderEngines: ['streamedSurface'] }), occurredAt: 1_001 });
+            const events = adapterKind === 'userBrowserExtension' ? [opened] : [
+                BrowserEventV1Schema.parse({ kind: 'sessionCreated', eventId: `${command.commandId}:session`,
+                    browserSessionId: view.browserSessionId, profileId: 'profile_1', occurredAt: 1_000 }),
+                opened,
+                BrowserEventV1Schema.parse({ kind: 'navigationStateChanged', eventId: `${command.commandId}:ready`,
+                    ...view, occurredAt: 1_002, currentUrl: target.url, title: 'Example documentation',
+                    loadingState: 'ready', canGoBack: false, canGoForward: false }),
+            ];
+            return { v: 1, commandId: command.commandId, status: 'dispatched', adapterKind, events };
         } });
         actionRequest = (input, init) => boundary.handle(new URL(String(input)), init);
         const targetSwitching = browserTarget === 'userBrowser' ? {
@@ -520,14 +521,15 @@ describe('BrowserSurfaceHost runtime control registration', () => {
         const screen = await renderScreen(<BrowserSurfaceHost browserSessionId="browser-launchpad" platform="web"
             initialBrowserState={createBrowserControlState()}
             pluginBrowserActionContext={{ machineId, sessionId }}
-            {...targetSwitching}
+            {...targetSwitching} testID="browser-surface"
             policy={{ browserEnabled: true, viewTargetsEnabled: true, diagnosticsEnabled: false,
                 contextEnabled: false, automationEnabled: false, recordingEnabled: false }} />);
         await flushHookEffects();
-        if (browserTarget === 'userBrowser') {
+        const choose = async (choice: 'userBrowser' | 'managed') => {
             await screen.pressByTestIdAsync('browser-target-switcher-trigger');
-            await screen.pressByTestIdAsync('browser-target-option-userBrowser');
-        }
+            await screen.pressByTestIdAsync(`browser-target-option-${choice}`);
+        };
+        if (browserTarget === 'userBrowser') await choose('userBrowser');
         let result: unknown;
         await act(async () => { result = await screen.findByType(BrowserShell).props.onNavigateInPlace(target); });
         expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'dispatched',
@@ -539,6 +541,36 @@ describe('BrowserSurfaceHost runtime control registration', () => {
             expect(Object.values(screen.findByType(BrowserShell).props.state.viewsById))
                 .toEqual([expect.objectContaining({ browserSessionId: sessionId, target, currentUrl: target.url,
                     adapterKind: 'chromiumSidecar', engineKind: 'streamedSurface', loadingState: 'ready', title: 'Example documentation' })]);
+        } else {
+            const shell = screen.findByType(BrowserShell);
+            const viewId = shell.props.viewId;
+            if (!viewId) throw new Error('Expected the opened Chrome view');
+            const view = { browserSessionId: sessionId, viewId };
+            expect(shell.props.state.viewsById[viewId]).toMatchObject({ adapterKind: 'userBrowserExtension', currentUrl: target.url });
+
+            await choose('userBrowser');
+            await flushHookEffects();
+            expect(requests, 'Choosing the live Chrome page must preserve its tab').toHaveLength(1);
+
+            const { readRegisteredBrowserRuntimeControlAdapter } = await import('@/sync/domains/browser/actions/runtimeControlRegistry');
+            const control = readRegisteredBrowserRuntimeControlAdapter(sessionId, viewId);
+            if (!control?.applyDaemonEvents) throw new Error('Expected the registered Browser view');
+            await act(async () => { await control.applyDaemonEvents?.([
+                { kind: 'adapterUnavailable', eventId: 'launchpad-closed', ...view,
+                    adapterKind: 'userBrowserExtension', reasonCode: 'tab_closed', occurredAt: 1_003 },
+            ]); });
+            await screen.pressByTestIdAsync('browser-surface-presence-ended-action');
+            await vi.waitFor(() => {
+                expect(requests).toHaveLength(2);
+                expect(screen.findByTestId('browser-surface-presence-ended-action')).toBeNull();
+            });
+
+            await choose('managed');
+            await vi.waitFor(() => expect(screen.findByType(BrowserShell).props.state.viewsById[viewId])
+                .toMatchObject({ adapterKind: 'chromiumSidecar', currentUrl: target.url }));
+            expect(requests.slice(1)).toEqual(['userBrowser', 'managed'].map(engineOverride => expect.objectContaining({
+                command: expect.objectContaining({ kind: 'openView', ...view, engineOverride, currentUrl: target.url }),
+            })));
         }
         await screen.unmount();
     });
@@ -561,6 +593,68 @@ describe('BrowserSurfaceHost runtime control registration', () => {
         expect(systemOpen).toHaveBeenCalledWith(target.url, '_blank', 'noopener,noreferrer');
         expect(screen.findByType(BrowserShell).props.state).toEqual(initialBrowserState);
         await screen.unmount();
+    });
+
+    it('keeps typed text and result details out of the Automation list', async () => {
+        const browserSessionId = 'browser_timeline';
+        const viewId = 'view_timeline';
+        const machineId = 'machine_timeline';
+        const page = { kind: 'externalUrl', targetId: 'timeline-page',
+            url: 'https://preview.example.test/search?q=draft+plan' } satisfies BrowserViewTargetV1;
+        const initialBrowserState = stateFromEvents([
+            { kind: 'sessionCreated', eventId: 'timeline-session', browserSessionId, profileId: 'profile_1', occurredAt: 1_000 },
+            { kind: 'viewOpened', eventId: 'timeline-view', browserSessionId, viewId, target: page, platform: 'web',
+                currentUrl: page.url, adapterKind: 'chromiumSidecar', engineKind: 'streamedSurface',
+                adapterCapabilities: buildBrowserAdapterCapabilities({ adapterKind: 'chromiumSidecar',
+                    supportedTargetKinds: ['externalUrl'], supportedRenderEngines: ['streamedSurface'] }), occurredAt: 1_001 },
+            { kind: 'viewFocused', eventId: 'timeline-focus', browserSessionId, viewId, occurredAt: 1_002 },
+        ]);
+        const timeline = BrowserAutomationTimelineV1Schema.parse({
+            v: 1,
+            browserSessionId,
+            viewId,
+            entries: [{
+                v: 1,
+                timelineEntryId: 'entry_type',
+                automationRequestId: 'request_type',
+                browserSessionId,
+                viewId,
+                actionKind: 'type',
+                requesterKind: 'agent',
+                status: 'succeeded',
+                adapterKind: 'chromiumSidecar',
+                fidelity: 'cdp',
+                trustedInput: true,
+                queuedAtMs: 1_003,
+                navigationGenerationBefore: 0,
+                navigationGenerationAfter: 0,
+                controlEpochBefore: 0,
+                controlEpochAfter: 0,
+                targetSummary: { text: 'draft plan' },
+                resultSummary: { valueChanged: true, url: page.url },
+            }],
+        });
+        const boundary = await createExternalActionAccountHttpBoundary({
+            serverUrl: 'https://browser-control-home.example.test',
+            serverIdentityId: 'srv_browser_fresh',
+            accountId: 'account-a',
+            machineId,
+            actionId: 'browser.automation.timeline.get',
+            tokenEpoch: 1,
+            requesterInvocation: 'none',
+            execute: () => timeline,
+        });
+        actionRequest = (input, init) => boundary.handle(new URL(String(input)), init);
+        const screen = await renderScreen(<BrowserSurfaceHost browserSessionId={browserSessionId} platform="web"
+            initialBrowserState={initialBrowserState} pluginBrowserActionContext={{ machineId, sessionId: 'session_1' }}
+            policy={{ browserEnabled: true, viewTargetsEnabled: true, diagnosticsEnabled: true,
+                contextEnabled: false, automationEnabled: true, recordingEnabled: false }} />);
+        const read = screen.findByType(BrowserShell).props.readAutomationTimeline as
+            NonNullable<React.ComponentProps<typeof BrowserShell>['readAutomationTimeline']>;
+        await expect(read({ browserSessionId, viewId })).resolves.toStrictEqual({
+            ok: true,
+            entries: [{ timelineEntryId: 'entry_type', actionKind: 'type', status: 'succeeded', queuedAtMs: 1_003 }],
+        });
     });
 
     it('observes the current daemon page through the captured Account Action transport and waits for authoritative recovery', async () => {
@@ -923,6 +1017,90 @@ describe('BrowserSurfaceHost runtime control registration', () => {
         const stated = readPresentationNotices().filter(notice => notice.message === 'browserPresence.closedUnanswered');
         retirePresentationNotice();
         expect(stated).toHaveLength(condition === 'refused' ? 0 : 1);
+        await screen.unmount();
+    });
+    it('says when the person\'s browser keeps a tab open, on Close and on replacing its page', async () => {
+        const browserSessionId = 'browser_session_kept';
+        const viewId = 'view_kept';
+        const pageTarget = { kind: 'externalUrl', targetId: 'external_kept', url: 'https://browser.example.test/start' } satisfies BrowserViewTargetV1;
+        const initialBrowserState = stateFromEvents([
+            { kind: 'sessionCreated', eventId: 'event_session', browserSessionId, profileId: 'profile_1', occurredAt: 1_000 },
+            { kind: 'viewOpened', eventId: 'event_view', browserSessionId, viewId, target: pageTarget, platform: 'desktop',
+                currentUrl: pageTarget.url, adapterKind: 'userBrowserExtension', engineKind: 'streamedSurface',
+                adapterCapabilities: buildBrowserAdapterCapabilities({ adapterKind: 'userBrowserExtension',
+                    supportedTargetKinds: ['externalUrl'], supportedRenderEngines: ['streamedSurface'] }), occurredAt: 1_001 },
+            { kind: 'viewFocused', eventId: 'event_focus', browserSessionId, viewId, occurredAt: 1_002 },
+        ]);
+        let closeRefusal: 'permission_denied' | 'tab_still_open' | null = 'permission_denied';
+        const machineId = 'machine-kept';
+        let closeAttempts = 0;
+        const boundaries = await Promise.all((['browser.view.open', 'browser.view.close'] as const).map(async actionId => ({ actionId,
+            boundary: await createExternalActionAccountHttpBoundary({ serverUrl: 'https://browser-control-home.example.test',
+                serverIdentityId: 'srv_browser_fresh', accountId: 'account-a', machineId, actionId, tokenEpoch: 1,
+                requesterInvocation: 'none', execute: input => {
+                    const command = BrowserCommandV1Schema.parse(input);
+                    const reply = { v: 1, commandId: command.commandId, adapterKind: 'userBrowserExtension' };
+                    if (command.kind === 'openView') return { ...reply, status: 'dispatched', events: [], cleanupFailure: {
+                        viewId: 'view_old_tab', error: { code: 'tab_still_open', message: 'raw browser refusal' } } };
+                    closeAttempts += 1;
+                    return closeRefusal
+                        ? { ...reply, status: 'failed', completion: 'known', error: { code: closeRefusal, message: 'raw browser refusal' } }
+                        : { ...reply, status: 'dispatched', events: [{ kind: 'viewClosed', eventId: 'event_closed', browserSessionId, viewId, occurredAt: 1_003 }] };
+                } }) })));
+        actionRequest = async (input, init) => {
+            const url = new URL(String(input));
+            return (boundaries.find(({ actionId }) => url.pathname === `/v1/actions/${actionId}`) ?? boundaries[0]!).boundary.handle(url, init);
+        };
+        const tab = createBrowserViewDetailsTab({ browserSessionId, viewId, target: pageTarget });
+        const paneRef: { current?: AppPaneScopeApi } = {};
+        function Workspace() {
+            const pane = useAppPaneScope('session:kept-browser-close');
+            paneRef.current = pane;
+            return <DetailsSplitWorkspace pane={pane} testIds={{ tabClose: () => 'kept-browser-close-tab' }}
+                renderTabContent={() => <BrowserSurfaceHost browserSessionId={browserSessionId} platform="desktop"
+                    initialBrowserState={initialBrowserState} pluginBrowserActionContext={{ machineId, sessionId: 'session-kept' }}
+                    policy={{ browserEnabled: true, viewTargetsEnabled: true, diagnosticsEnabled: false,
+                        contextEnabled: false, automationEnabled: false, recordingEnabled: false }}
+                    testID="browser-surface" onCloseTab={() => pane.closeDetailsTab(tab.key)} />} />;
+        }
+        retirePresentationNotice();
+        const screen = await renderScreen(<AppPaneProvider><Workspace /></AppPaneProvider>);
+        await act(async () => { paneRef.current!.openDetailsTab(tab, { intent: 'pinned' }); });
+        await flushHookEffects();
+        const messages = () => readPresentationNotices().map(notice => notice.message);
+        const openTabs = () => paneRef.current!.scopeState?.details.tabs.map(item => item.key);
+        const pressClose = () => act(async () => { screen.findByTestId('kept-browser-close-tab')!.props.onPress({}); });
+        // Resolves with the answer, once the host has handled it.
+        const closeAnswered = () => act(async () => screen.findByType(BrowserShell).props.onCommand({
+            kind: 'closeView', commandId: `command_close_${closeAttempts}`, browserSessionId, viewId }));
+
+        // The replacement opened, and the tab it replaced stayed.
+        await act(async () => {
+            await screen.findByType(BrowserShell).props.onNavigateInPlace?.({ kind: 'externalUrl', targetId: 'external_next',
+                url: 'https://browser.example.test/next' }, { platform: 'desktop', engineOverride: 'userBrowser' });
+        });
+        expect(messages()).toEqual(['browserPresence.replacedTabKept']);
+        retirePresentationNotice();
+
+        // Another refusal keeps the page and says nothing here.
+        expect(await closeAnswered()).toMatchObject({ ok: false, errorCode: 'permission_denied' });
+        expect(messages()).toEqual([]);
+        expect(openTabs()).toEqual([tab.key]);
+
+        // Closing again while the browser still refuses leaves one notice and the page.
+        closeRefusal = 'tab_still_open';
+        await pressClose();
+        await vi.waitFor(() => expect(messages()).toEqual(['browserPresence.closeRefused']), { timeout: 5_000 });
+        await closeAnswered();
+        expect(messages()).toEqual(['browserPresence.closeRefused']);
+        expect(openTabs()).toEqual([tab.key]);
+
+        closeRefusal = null;
+        await pressClose();
+        await vi.waitFor(() => expect(openTabs()).toEqual([]), { timeout: 5_000 });
+        await flushHookEffects();
+        expect(messages()).toEqual([]);
+        expect(closeAttempts).toBe(4);
         await screen.unmount();
     });
 });

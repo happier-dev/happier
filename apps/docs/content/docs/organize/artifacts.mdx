@@ -103,6 +103,10 @@ page to save the folder as one HTML Artifact. Saving leaves the workspace
 unchanged. If the copy succeeds and sharing fails, retry sharing from the
 save dialog or open the Artifact and share it there.
 
+In 0.3 development, the saved Artifact shows the source path and the date
+you copied the file. Select that line to return to the original file when
+you have access to its Session or Project.
+
 ### Copy to another owner
 
 In 0.3 development, the owner you choose when you create an item is fixed. To put a
@@ -120,6 +124,60 @@ when someone starts it.
 
 Use [Share access](/organize/artifacts#share-access) when someone needs to work on the
 same item.
+
+## Results agents give back
+
+In 0.3 development, a session can report with `session.update.post` and list the
+files it made. Happier keeps each listed file or web page from its working folder
+as an Artifact in your Account before the report arrives. It opens later even when
+the agent has ended, its folder is gone or its computer is off. The original file
+isn't changed. Only you can open the kept copy until you share it.
+
+Results appear in two places:
+
+- **Came back** shows the latest ones: in the
+  [session's Overview](/sessions/session-board#overview), those of that session and
+  of agents that report to it; in the
+  [Project's Overview](/organize/projects-and-worktrees#overview-dashboards), those
+  of the whole Project.
+- **All results**, beside that heading, lists every one of that session or Project
+  with its version, where it came from and when it last changed. For a Project it
+  is also in the **⋯** menu. Search looks at the names. Snapshots you posted are
+  listed here too, marked **Snapshot**.
+
+A result opens in the version the agent gave back, also after somebody has saved
+a newer one. All results then says **Latest:** with the newest version number, and
+the open result leads to it, for example with **Go to version 3**, and offers
+**Compare with latest** in its **⋯** menu. When an agent
+reports the same document again and names a newer version, that version becomes
+the one that opens. The Home's history limit applies to results as well: if the
+version is no longer kept, Happier says so and offers **View latest**.
+
+In a chat, a result opens beside the conversation. On a phone it opens as a page,
+and Back returns you to where you were. The actions stand under the work:
+**Download** or **Share**, and for a web page **Open the page**, which shows it
+alone on the whole screen. The version number opens the list of versions.
+
+A `.csv` or `.tsv` file opens as a table. When it is wider than the screen, scroll it
+sideways: the first column stays in view, and a soft edge shows that more follows.
+
+When the agent said what it checked, an opened result lists it under **Checked by
+Claude on version 3**, with the agent's own name. A check that failed is red, and one
+it left out says **Skipped**. In a chat, the result's line names the checks, a failed
+one first. These are the maker's own words about that one version: a newer version
+starts without them, and they never mean that somebody else reviewed the result.
+People you share the document with see them, visitors of its public link don't. On a
+document that a Team owns, only people who manage who can open it see them.
+
+**Ask for a change** takes you to the chat of the agent that made it, with the result
+and its version already in your message. Write what should be different and send it.
+When you can't write in that chat any more, the button isn't shown.
+
+A file that couldn't be kept stays in the report with the reason, such as a file
+outside the agent's folder or one that wasn't there. Ask the agent to send it
+again. A file from work somebody else asked for doesn't go into your Account.
+All results shows the Home you are using; for a session or Project on another
+Home, switch to that Home first.
 
 ## Passage comments and proposed edits in development
 
@@ -168,6 +226,11 @@ overwrite the current version in place. The history sheet shows the Home's
 retention limit. History keeps the newest versions and spaces out older saves.
 Pinned Design versions can stay beyond the limit.
 
+In 0.3 development, **Open this version** in the history opens a document's or
+file's earlier version on a page of its own, under the line **This is an earlier
+version.** You can download or share exactly that version there, choose
+**Compare with latest** in the **⋯** menu, or go to the newest version.
+
 A Home's operator can set the limit with `HAPPIER_ARTIFACT_REVISION_RETENTION_COUNT`.
 A failed history read offers **Retry**.
 
@@ -175,6 +238,27 @@ In 0.3 development source, `artifact.revisions.trim` clears the saved versions
 of one Artifact you own. It keeps the current version and the file that version
 uses. The result reports the bytes freed and your updated Artifact usage.
 Agents ask for approval before clearing history.
+
+## Return one version to a Task
+
+When a colleague makes you Responsible for a Task, choose **Work on my own…** in
+the Task's start menu. An ordinary private composer opens with the Task's title
+and notes as text you can edit. You can add a short note to the
+Task first. Nothing about your Session, computer or cost appears there.
+
+When you have something to show, open the document at the version you want, choose
+**Share** and then **Return to a Task**. Write a sentence, check who will be able
+to open it, and choose **Return**. Those people get a copy of exactly that version.
+Your document and its other versions stay private.
+
+If your account is encrypted, the copy is too. Somebody whose account uses
+Home-managed storage can't open it, and the sheet says so at their name before you
+return. You can still return it: put the result into your sentence.
+
+The Task's Activity shows your sentence and the version as **Reported · not
+reviewed**. It stays there when somebody else becomes Responsible. If the Task was
+given to somebody else before you return, nothing is shared and your text stays in
+the sheet.
 
 ## Share access
 
@@ -188,6 +272,17 @@ on your access to that artifact.
 In 0.3 development, **Can view** on a shared folder lets people open eligible
 items and comment on Docs and Designs that support comments. **Can edit**
 allows changes, and **Admin** also allows managing folder sharing.
+If you can see a folder’s People list, an item’s **Share** sheet shows the roles
+people get **Via** that folder. Each visible ancestor folder is named beside its
+people, including its active owner. Change those roles in the folder’s own
+**Share** sheet.
+
+In 0.3 development, you can share one version of a document you can share. Open
+that version, choose **Share** and pick **Only version**, then choose people or
+turn on a link for signed-in people. The sheet previews what goes out. Happier
+makes a private copy of that version in your own library and opens access only to
+the copy, so your later edits and the document's history stay with you. If giving
+access fails, choose **Share** again; the same copy is used.
 
 A copied app link points at the artifact; it does not grant access by itself.
 The recipient must already have access. Granting Account or Team access does
@@ -222,6 +317,11 @@ Home's hostname and can preview inline on an isolated share host. The setting
 does not control private HTML previews or change which Artifact kinds may be
 published. See the
 [public-link hosting prerequisites](/self-hosting/local-service-previews#stored-content-public-links-in-03-development).
+
+Permanently deleting an item removes its public link. Guests who open it again
+see the same unavailable page as for an unknown link. Deleting a stored Design
+also removes guest links created from that Design's Share sheet on its Home.
+Use Share to turn off a preview link you published on Happier Cloud.
 
 In the unreleased 0.3 development version, guests open a portable copy of a
 Workflow. Saving the Workflow keeps your edits private until you choose
@@ -310,10 +410,14 @@ recipient to fill in.
 Download supported document files to the device you are using. The
 `artifact.export` Action can also write a document to the invoking Session's
 workspace. In a command that you type yourself, name one of your own Sessions on
-this computer with `--session-id`. Text documents are saved as Markdown, other
-files as they are.
-An existing workspace file is only replaced when the call asks for it with
-`overwrite`.
+this computer with `--session-id`. In 0.3, `--body-version 2` exports saved
+version 2. Omit the flag for the latest version. If that saved version is no
+longer available, the export stops without writing a file.
+
+Client downloads save HTML documents as `.html` and keep recognized source
+code extensions on text documents. Other text downloads use `.md`. Binary
+files retain their original bytes. To replace an existing workspace file, ask
+for `overwrite`.
 
 ## Storage and failed saves
 

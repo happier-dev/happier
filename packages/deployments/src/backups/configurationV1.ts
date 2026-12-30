@@ -3,6 +3,7 @@ import { isRecord } from '@happier-dev/protocol/common/records';
 import { readDeploymentBackupManagedTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { parseDeploymentComposeSourceV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { isBackupVaultDestinationRefV1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
 
 import { readSQLiteRuntimeAvailabilityV1, type SQLiteRuntimeUnavailableV1 } from './sqliteRuntime.js';
 import type { DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
@@ -154,14 +155,22 @@ export function prepareDeploymentBackupRetentionV1(input: Readonly<{ currentBack
 }
 
 /**
- * Whether a copy is where this Environment backs up now. The saved backup credentials open only that place, so a copy
- * made before the destination changed can't be read; without a saved destination there is nothing to compare with.
+ * Whether a copy matches the Environment's current backup place. Without a saved destination there is nothing to compare.
  */
 export function isDeploymentBackupInSavedPlaceV1(copy: Pick<DeploymentBackupConfigurationV1, 'destinationRef' | 'config'>,
     saved: DeploymentEnvironmentBackupV1 | undefined): boolean {
     if (!saved || 'notNeeded' in saved) return true;
     return sameStrictJsonValue({ destinationRef: copy.destinationRef, config: copy.config },
         { destinationRef: saved.destinationRef, config: saved.config });
+}
+
+/**
+ * A recorded Vault can use the requester's Vault reader after the backup place changes.
+ * Other copies need matching saved destination settings. Actual read access is decided when the repository opens.
+ */
+export function canOpenRecordedDeploymentBackupV1(copy: Pick<DeploymentBackupConfigurationV1, 'destinationRef' | 'config'>,
+    saved: DeploymentEnvironmentBackupV1 | undefined): boolean {
+    return isBackupVaultDestinationRefV1(copy.destinationRef) || isDeploymentBackupInSavedPlaceV1(copy, saved);
 }
 
 /** The Action host supplies its current configuration and authored-backup Automation lookup, not caller booleans. */

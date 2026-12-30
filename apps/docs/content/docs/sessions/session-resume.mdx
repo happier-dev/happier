@@ -183,7 +183,7 @@ In development builds, use `--background` when the session should stay online af
 happier resume <session-id> --background
 ```
 
-Pass a full session ID or an unambiguous prefix. The session’s machine must have a reachable Happier daemon. Happier waits for the daemon to confirm the session is ready, then returns to your shell. If the daemon cannot resume the session, the command exits with an error.
+Pass a full session ID or an unambiguous prefix. The command returns when the resume request is accepted. Follow the link it prints to check the session in the app. If the request is refused, the command exits with an error.
 
 ## Resume a folderless session
 

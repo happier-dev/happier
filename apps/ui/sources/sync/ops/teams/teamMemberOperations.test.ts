@@ -5,6 +5,7 @@ import { createDeferred, standardCleanup, teamGroupFixture, teamMembershipFixtur
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { TEAM_MEMBER_ADD_ACTION_ID_V1, TEAM_MEMBER_REMOVE_ACTION_ID_V1, TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
+import { Modal } from '@/modal';
 import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
 
 const harness = createHomeGovernanceHarness();
@@ -138,6 +139,32 @@ describe('teamMemberOperations', () => {
             }
         },
     );
+
+    it.each(['remove', 'leave'] as const)('acknowledges a completed %s without a withdrawal alert', async operation => {
+        const serverId = await addHome();
+        const { scope, address } = await scopeAndAddress(serverId);
+        harness.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {
+            actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
+                'teams.members.remove': ['ui'], 'teams.members.leave': ['ui'],
+            } }),
+        } }, version: 1 } });
+        harness.answer(serverId, '/v1/teams/get', { body: teamSummaryFixture() });
+        harness.answer(serverId, '/v1/teams/list', { body: { items: [], nextCursor: null } });
+        const response = { status: 'removed', membershipId: 'membership-1' };
+        harness.answer(serverId, `/v1/teams/members/${operation}`, { body: response });
+        const present = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        const owner = await operations();
+        if (operation === 'remove') holdNativeConfirmation().settle(true);
+        const leave = vi.fn();
+        try {
+            const result = operation === 'remove'
+                ? await owner.removeTeamMember({ scope, address, membershipId: 'membership-1' })
+                : await owner.leaveTeam({ scope, address, onSucceeded: leave });
+            expect(result).toEqual({ kind: 'succeeded', value: response });
+            expect(present).not.toHaveBeenCalled();
+            if (operation === 'leave') expect(leave).toHaveBeenCalledTimes(1);
+        } finally { present.mockRestore(); }
+    });
 
     it('lists the effective Groups for one membership through the canonical Action', async () => {
         const serverId = await addHome();

@@ -69,7 +69,7 @@ export function designPackageAssetIdFromSha256(mime: string, sha256: string): st
     return `asset-${computeSha256HexDigest(`${mime}:${sha256}`)}`;
 }
 
-function fontFaceIdentityKey(face: DesignPackageFontFaceV1): string {
+export function fontFaceIdentityKey(face: DesignPackageFontFaceV1): string {
     return JSON.stringify([face.assetId, face.family, face.style ?? null, face.weight ?? null, face.unicodeRange ?? null]);
 }
 
@@ -175,6 +175,7 @@ export function decodeDesignPackageV1(bytes: Uint8Array, options?: DesignPackage
     snapshot: string;
     assets: ReadonlyMap<string, DesignPackageAssetV1>;
     mimeByAssetId: ReadonlyMap<string, string>;
+    sha256ByImageId?: ReadonlyMap<string, string>;
     fontFaces: readonly DesignPackageFontFaceV1[];
     rewriteSnapshot?: (snapshot: string) => Uint8Array;
 }> {
@@ -193,6 +194,7 @@ export function decodeDesignPackageV1(bytes: Uint8Array, options?: DesignPackage
 
     const assets = new Map<string, DesignPackageAssetV1>();
     const mimeByAssetId = new Map<string, string>();
+    const sha256ByImageId = new Map<string, string>();
     const entries: AssetEntry[] = [];
     let offset = newline + 1;
     for (const entry of manifest.assets as readonly unknown[]) {
@@ -210,13 +212,14 @@ export function decodeDesignPackageV1(bytes: Uint8Array, options?: DesignPackage
         const content = bytes.subarray(offset, offset + sizeBytes);
         if (computeSha256HexDigest(content) !== sha256) invalidPackage('Design package asset digest mismatch.');
         checkMedia(mime, content);
+        if (mime.startsWith('image/')) sha256ByImageId.set(assetId, sha256);
         if (options?.prepareSnapshotRewrite) entries.push({ assetId, path, mime, sizeBytes, sha256 });
         else if (options?.includeAssets !== false) assets.set(assetId, { assetId, mime, bytes: new Uint8Array(content) });
         offset += sizeBytes;
     }
     if (offset !== bytes.byteLength) invalidPackage('Invalid Design package length.');
     const fontFaces = parseFontFaces(manifest.fontFaces, mimeByAssetId);
-    const opened = { snapshot: manifest.snapshot, assets, mimeByAssetId, fontFaces };
+    const opened = { snapshot: manifest.snapshot, assets, mimeByAssetId, sha256ByImageId, fontFaces };
     if (!options?.prepareSnapshotRewrite) return opened;
     // Keep an owned copy of the validated payload. The caller can still mutate its input bytes.
     const payload = new Uint8Array(bytes.subarray(newline + 1));

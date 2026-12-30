@@ -781,12 +781,13 @@ describe('Project Services source feed plus actual native binding', () => {
     }
   });
 
-  it("keeps launcher subscriptions intact across unrelated project-row edits and emits zero fetchMachineRows requests per service status tick", async () => {
+  it.each(['unrelated relationships', 'last declaration removed'] as const)(
+    'scopes Project service binding demand when %s', async (scenario) => {
     let censusReads = 0;
     home = await createPlainArtifactHomeFixture("https://project-services-stability.test", { handleRequest: async path => {
       if (path !== "/v1/machines?includeRevoked=true&daemonStateScope=active") return null;
       censusReads += 1;
-      return new Response(JSON.stringify([{ id: "source", revokedAt: null, replacedByMachineId: null }]));
+      return Response.json(["source", "other-beta"].map(id => ({ id, revokedAt: null, replacedByMachineId: null })));
     } });
     const serverId = home.home.id;
     const scope = { serverId, accountId: "artifact-account" };
@@ -802,6 +803,11 @@ describe('Project Services source feed plus actual native binding', () => {
     const runningActual = LocalServiceLaunchTargetV1Schema.parse({ ...declaration, id: "running-service",
       sourceClass: { kind: "managed_service", managedServiceId: "managed-1" },
       serviceState: "healthy", readiness: "ready", actions: ["manage"] });
+    const beta = { ...source, id: 'other-beta', machineId: 'other-beta', rootPath: '/beta' };
+    const connectedActual = LocalServiceLaunchTargetV1Schema.parse({ ...runningActual, id: 'connected-service',
+      machineId: beta.machineId, workspaceId: beta.id, cwd: beta.rootPath,
+      workspace: { serverId, machineId: beta.machineId, workspaceId: beta.id, rootPath: beta.rootPath },
+      declaration: { ...declaration.declaration, workspaceRefId: beta.id } });
     const bindingWatches: Array<(reply: unknown) => void> = [];
     let abortedBindingWatches = 0;
     let bindingReads = 0;
@@ -823,7 +829,7 @@ describe('Project Services source feed plus actual native binding', () => {
       if (method === RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT) {
         if (payload?.projection === "managed_bindings") bindingReads += 1;
         return { protocolVersion: 1, snapshot: { v: 1 as const, machineId, updatedAt,
-          targets: payload?.projection === "managed_bindings" ? [] : currentTargets } };
+          targets: payload?.projection === "managed_bindings" ? machineId === beta.machineId ? [connectedActual] : [] : currentTargets } };
       }
       return { protocolVersion: 1, snapshot: { v: 1, machineId, generatedAt: 1, refreshState: "idle", entries: [], diagnostics: [] } };
     });
@@ -834,12 +840,36 @@ describe('Project Services source feed plus actual native binding', () => {
       await vi.waitFor(() => expect(censusReads).toBe(1));
       const bindingReadsAfterMount = bindingReads;
 
-      // 1. Unrelated project-row edits must not tear down launcher subscriptions or re-run fetchMachineRows.
+      if (scenario === 'last declaration removed') {
+        const key = { ...(await readCatalogBinding(serverId)), machineId: source.machineId,
+          scope: 'workspace' as const, workspaceRoot: source.rootPath };
+        await act(async () => {
+          currentTargets = [];
+          publishLocalServiceLauncherSnapshot(key, { v: 1, machineId: source.machineId, updatedAt: ++updatedAt, targets: [] });
+        });
+        await vi.waitFor(() => expect(hook.getCurrent().launcherState?.targetsById.has(declaration.id)).toBe(false));
+        await vi.waitFor(() => expect(abortedBindingWatches).toBe(1));
+        await act(async () => {
+          currentTargets = [declaration];
+          publishLocalServiceLauncherSnapshot(key, { v: 1, machineId: source.machineId, updatedAt: ++updatedAt, targets: currentTargets });
+        });
+        await vi.waitFor(() => expect(bindingWatches).toHaveLength(2));
+        return;
+      }
+
+      const alpha = { ...source, id: 'other-alpha', machineId: 'other-alpha', rootPath: '/alpha' };
+      const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+      const unrelatedRelationship = WorkspaceSyncRelationshipV1Schema.parse({ v: 1, relationshipId: 'unrelated',
+        controllerMachineId: alpha.machineId, alphaWorkspaceRefId: alpha.id, betaWorkspaceRefId: beta.id,
+        mode: 'keep_synced', enabled: false, contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) },
+        createdAtMs: 1, updatedAtMs: 1 });
+      // Account row edits disconnected from this Project do not renew its binding watches or census.
       for (let i = 1; i <= 3; i += 1) {
         await act(async () => {
           storage.getState().applyProjectAccountRowsForScope(scope, {
             ...baseRows,
-            workspaceRefs: [source, { id: `unrelated-ref-${i}`, machineId: "other-machine", serverId, rootPath: `/other/${i}`, createdAtMs: i + 1 }],
+            workspaceRefs: [source, alpha, beta],
+            relationships: [{ ...unrelatedRelationship, updatedAtMs: i + 1 }],
           });
         });
       }
@@ -862,6 +892,14 @@ describe('Project Services source feed plus actual native binding', () => {
         await vi.waitFor(() => expect(hook.getCurrent().launcherState?.targetsById.get("running-service")?.serviceState).toBe(serviceState));
       }
       expect(censusReads).toBe(1);
+      await act(async () => {
+        storage.getState().applyProjectAccountRowsForScope(scope, {
+          ...baseRows, workspaceRefs: [source, beta],
+          relationships: [{ ...unrelatedRelationship, relationshipId: 'connected',
+            alphaWorkspaceRefId: source.id, controllerMachineId: source.machineId }],
+        });
+      });
+      await vi.waitFor(() => expect(hook.getCurrent().launcherState?.targetsById.get(connectedActual.id)).toEqual(connectedActual));
     } finally {
       await hook.unmount();
     }

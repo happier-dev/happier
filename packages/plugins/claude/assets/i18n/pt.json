@@ -33,6 +33,8 @@
   "settingsAgents.plugins.claude.sessionRetention.invalidSettings": "Repare o JSON das definições do Claude e volte a ligar esta máquina para tentar novamente.",
   "settingsAgents.plugins.claude.sessionRetention.permissionDenied": "Permita o acesso ao ficheiro de definições do Claude e volte a ligar esta máquina.",
   "settingsAgents.plugins.claude.sessionRetention.writeFailed": "Não foi possível guardar as definições do Claude. Verifique o acesso ao ficheiro e volte a ligar a máquina.",
+  "settingsAgents.plugins.claude.sessionRetention.accountRevisionConflict": "O período mínimo da sua conta mudou. Confira o valor atual antes de salvar novamente.",
+  "settingsAgents.plugins.claude.sessionRetention.accountWriteFailed": "Não foi possível salvar o período mínimo da sua conta. Tente novamente.",
   "settingsAgents.plugins.claude.sessionRetention.managedUnreadable": "Não foi possível ler as definições da organização. Verifique as permissões no Claude antes de alterar a retenção.",
   "settingsAgents.plugins.claude.sessionRetention.group": "Grupo",
   "settingsAgents.plugins.claude.sessionRetention.title": "Retenção de sessões",

@@ -70,7 +70,7 @@ export async function captureSavedSecretRecipientCurrentnessInTx(
         if (readEncryptedDataKeyEnvelopeV1Tag(envelope.encryptedDataKey) === null) {
             return { status: 'update_required', encryptedDataKey: null };
         }
-        const encryptedDataKey = projectResourceRecipientEnvelope(reader, envelope, readiness, recipient, 'ordinary_read');
+        const encryptedDataKey = projectResourceRecipientEnvelope(reader, envelope, readiness, recipient);
         return { status: encryptedDataKey ? 'ready' : 'preparing_encrypted_access', encryptedDataKey };
     };
 }

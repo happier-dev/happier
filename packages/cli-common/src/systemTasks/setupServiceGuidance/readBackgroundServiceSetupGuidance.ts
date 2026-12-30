@@ -44,7 +44,7 @@ export async function readBackgroundServiceSetupGuidance(params: Readonly<{
   return buildBackgroundServiceSetupGuidance({
     targetReleaseChannel: params.targetReleaseChannel,
     targetServerUrl: params.targetServerUrl,
-    currentHappierHomeDir: resolveHappyHomeDirFromEnvironment(process.env),
+    currentHappierHomeDir: resolveHappyHomeDirFromEnvironment(process.env, params.targetReleaseChannel),
     managedReleaseChannelInventory,
     services: serviceInventory.services,
     currentRelayOwner: params.currentRelayOwner,

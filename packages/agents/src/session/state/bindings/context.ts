@@ -11,6 +11,13 @@ import {
 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import type { SessionStateBinding } from './_types.js';
 import { readSessionVoicePreferenceV1, writeSessionVoicePreferenceV1ToMetadata } from '@happier-dev/protocol/sessions/instructions/sessionVoicePreferenceV1Schema';
+import { readSessionWorkCapacityV1, writeSessionWorkCapacityLimitV1ToMetadata } from '@happier-dev/protocol/sessions/work/workCapacityV1';
+
+export const sessionWorkCapacityLimitBinding: SessionStateBinding<'intent.workCapacityLimit'> = {
+  readMutationBasis: metadata => readSessionWorkCapacityV1(metadata)?.limit ?? null,
+  read: metadata => ({ value: readSessionWorkCapacityV1(metadata)?.limit ?? null, updatedAt: null }),
+  write: (metadata, update) => writeSessionWorkCapacityLimitV1ToMetadata(metadata, update.value),
+};
 
 export const sessionVoicePreferenceBinding: SessionStateBinding<'intent.voicePreference'> = {
   readMutationBasis: (metadata) => sessionVoicePreferenceBinding.read(metadata).value,

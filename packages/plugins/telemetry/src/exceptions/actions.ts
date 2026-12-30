@@ -4,7 +4,7 @@ import {
   type ProtocolActionSchemaInput,
 } from '@happier-dev/plugin-sdk';
 import type { ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
-import { TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1, TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1, TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1, TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1 } from '@happier-dev/database-protocol';
+import { TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1, TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1, TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1, TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1, TELEMETRY_EXCEPTION_STATUS_TRANSITIONS_V1 } from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1, databaseActionMetadata } from '@happier-dev/plugin-sdk/actions';
 import { environmentIssuesInputSchema, environmentIssuesResultSchema, type ExceptionIssueRecord } from './issueRecord.js';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
@@ -49,13 +49,13 @@ function metadata(id: Id) {
 }
 
 /**
- * R16 decides, once per request, that this principal may read the
- * Environment's telemetry on this collector. D34: the same principals may change
- * a native issue's lifecycle, always through the collector's single writer.
+ * Admit reads on this collector and request Home's status capability for
+ * lifecycle changes made through the collector's single writer.
  */
 async function admit(
   input: Readonly<{ serverId: string; environmentId: string }>,
   context: PluginInvocationContext,
+  requiredCapability?: 'changeIssueStatus',
 ) {
   const admitTelemetryRead =
     context.services.deploymentDatabases?.admitTelemetryRead;
@@ -64,7 +64,7 @@ async function admit(
   const admitted = await admitTelemetryRead({
     serverId: input.serverId,
     environmentId: input.environmentId,
-  });
+  }, requiredCapability);
   return {
     admitted,
     environment: {
@@ -220,7 +220,8 @@ export const exceptionActions = {
       inputSchema: exceptionIssueTransitionInputSchema,
       resultSchema: exceptionIssueTransitionResultSchema,
       async run(input: ProtocolActionSchemaInput<typeof exceptionIssueTransitionInputSchema>, context: PluginInvocationContext): Promise<ProtocolSchemaOutput<typeof exceptionIssueTransitionResultSchema>> {
-        const { environment: selected } = await admit(input, context);
+        const changesStatus = TELEMETRY_EXCEPTION_STATUS_TRANSITIONS_V1.some(action => action === input.action);
+        const { environment: selected } = await admit(input, context, changesStatus ? 'changeIssueStatus' : undefined);
         const { serverId: _serverId, environmentId: _environmentId, issueId, ...edit } = input;
         const outcome = await writer().transition({
           environment: selected,

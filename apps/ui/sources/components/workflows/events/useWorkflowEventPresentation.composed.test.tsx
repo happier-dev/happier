@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { buildAutomationPluginEventOccurrenceEvidenceV1, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { GITHUB_EVENT_SETUP_ACTIONS_V1, GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { FOLDER_FILE_ARRIVED_EVENT_REF_V1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import { AutomationDefinitionListRequestSchema, AutomationDefinitionListResponseSchema, AutomationRunCauseSchema, AutomationV3RunDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
@@ -9,7 +10,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { SESSION_CONSUMPTION_REPLACE_EVENT, SessionConsumptionReplaceV1Schema } from '@happier-dev/protocol/sessions';
 import { socketRpcCodec } from '@happier-dev/sync-client';
-import { act, createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, createDeferred, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createWorkflowActionHttpTransport } from '@/dev/testkit/fixtures/workflowActionHttpTransport';
 import { EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE } from '@/dev/testkit/fixtures/executionRunCapabilitiesDescribe';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -28,6 +29,7 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
 
 await initializeRealAppRuntimeForTests();
 const { WorkflowEventDetailPage } = await import('./WorkflowEventDetail');
+const { WorkflowLiveEventsPane } = await import('./WorkflowLiveEventsPane');
 const { WorkflowEventsRows, useWorkflowEventsFeed } = await import('./WorkflowEventsList');
 const { CollectionNavigationRow } = await import('@/components/ui/lists/collection/CollectionList');
 const { PageHeader } = await import('@/components/ui/layout/PageHeader');
@@ -78,6 +80,31 @@ beforeEach(async () => {
   });
 });
 afterEach(async () => { await standardCleanup(); await connection?.dispose(); connection = undefined; vi.restoreAllMocks(); });
+
+it('hides the phone action bar when the expanded event is filtered out', async () => {
+  workflowResponse = async actionId => actionId === 'workflow.trigger.list'
+    ? { ok: true, result: { sets: [] } }
+    : { ok: true, result: { runs: [], projection: 'activity', metadataByRunId: {} } };
+  const events = await renderHook(() => useWorkflowEventsFeed(true));
+  const projection = events.getCurrent().feed.projection;
+  const event = { key: 'machine-came-online', kind: 'machine', machineId, event: 'online',
+    sourceRevision: 1, occurredAt: Date.now(), coverage: 'live' } as const;
+  await act(async () => { projection.apply([event]); });
+  const screen = await renderScreen(<WorkflowLiveEventsPane active presentation="sheet" testID="phone-events"
+    onClose={null} onAddTrigger={async () => undefined} hasTriggerRow={null} />);
+  try {
+    const rows = () => screen.findAllByType(CollectionNavigationRow);
+    await expect.poll(() => rows().length).toBe(1);
+    await screen.pressByTestIdAsync(rows()[0]!.props.testID);
+    expect(screen.findByTestId('phone-events:add')).toBeTruthy();
+    await screen.pressByTestIdAsync('phone-events:filter:session');
+    expect(rows()).toHaveLength(0);
+    expect(screen.findByTestId('phone-events:add')).toBeNull();
+    expect(screen.findByTestId('phone-events:bar')).toBeNull();
+    await screen.pressByTestIdAsync('phone-events:filter:all');
+    expect(screen.findByTestId('phone-events:add')).toBeTruthy();
+  } finally { await screen.unmount(); await events.unmount(); }
+});
 
 it('names retained History rows and the selected event from the same Workflow labels as Runs', async () => {
   const workflows = [
@@ -146,9 +173,22 @@ it('names MCP rows by their kind and the Workflow they started, without private 
     return createWorkflowRunSummaryFixture({ id: `mcp-run-${index}`, state: 'succeeded',
       origin: { kind: 'automation', automationId: pluginFact.automationId, cause } });
   });
+  const githubTriggerId = AutomationTriggerIdSchema.parse('github-push');
+  const github = buildAutomationPluginEventOccurrenceEvidenceV1({
+    eventRef: { pluginId: GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId, localId: GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 },
+    sourceSelectorId: '11111111-1111-4111-8111-111111111111', occurredAt: 1_000, occurrenceId: 'github-push-1',
+    payload: { ref: 'refs/heads/main' },
+  });
+  const githubCause = AutomationRunCauseSchema.parse({
+    kind: 'trigger', triggerKind: 'pluginEvent', triggerRevision: 1, triggerId: githubTriggerId,
+    occurredAt: github.occurredAt, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: githubTriggerId, evidence: github }),
+    evidence: { eventRef: github.eventRef, sourceSelectorId: github.sourceSelectorId },
+  });
+  const githubRun = createWorkflowRunSummaryFixture({ id: 'github-run', state: 'succeeded',
+    origin: { kind: 'automation', automationId: pluginFact.automationId, cause: githubCause } });
   workflowResponse = async actionId => actionId === 'workflow.trigger.list'
     ? { ok: true, result: { sets: [] } }
-    : { ok: true, result: { runs: summaries, metadataByRunId: {}, projection: 'activity' } };
+    : { ok: true, result: { runs: [...summaries, githubRun], metadataByRunId: {}, projection: 'activity' } };
   const definitions = AutomationDefinitionListResponseSchema.parse({ automations: [{ id: pluginFact.automationId, name: 'Incident intake',
     description: null, enabled: true, targetType: null, existingSessionId: null, templateVersion: 1, lastRunAt: null,
     createdAt: 1, updatedAt: 1, assignments: [], triggers: [] }], nextCursor: null });
@@ -161,11 +201,12 @@ it('names MCP rows by their kind and the Workflow they started, without private 
       surface="plane" active testID="source-produced-events" />;
   }
   const screen = await renderScreen(<Events />);
-  await expect.poll(() => screen.findAllByType(CollectionNavigationRow).map(row => row.props.subtitle))
+  const rows = () => screen.findAllByType(CollectionNavigationRow);
+  await expect.poll(() => rows().filter(row => row.props.title === t('workflows.events.mcpEvent')).map(row => row.props.subtitle))
     .toEqual(['Incident intake', 'Incident intake', 'Incident intake']);
-  for (const row of screen.findAllByType(CollectionNavigationRow)) {
-    expect(row.props.title).toBe(t('workflows.events.mcpEvent'));
-  }
+  const githubRow = rows().find(row => row.props.title !== t('workflows.events.mcpEvent'));
+  expect(githubRow?.props.subtitle).toContain('GitHub');
+  expect(githubRow?.props.subtitle).toContain('Incident intake');
   for (const fixture of fixtures) expect(screen.getTextContent()).not.toContain(fixture.eventRef.localId);
   expect(sourceReads).not.toHaveBeenCalled();
   await screen.unmount();
@@ -281,14 +322,14 @@ it('names each arrived file in its row and opens it once, however often the list
 
 it('shows the file, folder and size of a selected arrival, and what is locked when it cannot be opened', async () => {
   const { arrivals } = installFolderArrivals([
-    { runId: 'arrival-a', relativePath: 'march/invoice-0412.pdf', sizeBytes: 2_100_000 },
+    { runId: 'arrival-a', relativePath: 'march/budget\\draft.pdf', sizeBytes: 2_100_000 },
     { runId: 'arrival-c', relativePath: 'secret.pdf', sizeBytes: 10, locked: true },
   ]);
   const screen = await renderScreen(<WorkflowEventDetailPage eventKey={arrivals[0]!.eventKey} />);
   const header = () => screen.findAllByType(PageHeader).find(node => node.props.testID === 'workflow-events:detail:header')?.props.title;
   const carried = (key: string) => screen.findAllByType(Item).find(row => row.props.testID === `workflow-events:detail:carries:${key}`)?.props;
-  await expect.poll(header).toBe(t('workflows.events.fileArrived', { file: 'invoice-0412.pdf' }));
-  expect(carried('file')?.detail).toBe('march/invoice-0412.pdf');
+  await expect.poll(header).toBe(t('workflows.events.fileArrived', { file: 'budget\\draft.pdf' }));
+  expect(carried('file')?.detail).toBe('march/budget\\draft.pdf');
   expect(carried('source')?.title).toBe(t('workflows.events.folder'));
   expect(carried('size')?.detail).toMatch(/2/);
   await screen.update(<WorkflowEventDetailPage eventKey={arrivals[1]!.eventKey} />);

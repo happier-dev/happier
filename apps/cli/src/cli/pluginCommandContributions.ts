@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { readPluginCommandPath, renderPluginCommandHelp } from './pluginCommandHelp';
 import { errorFrame, ok } from '@happier-dev/cli-common/output';
 
@@ -7,6 +8,8 @@ import type {
   ResolvedActionContribution,
   ResolvedContributionRegistry,
 } from '@/plugins/projection/registry/types';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
@@ -15,6 +18,7 @@ import {
   type PluginCommandProjection,
 } from './pluginCommandProjection';
 import {
+  PLUGIN_COMMAND_INPUT_JSON_ALIASES,
   normalizePluginCommandActionInputTokens,
   resolvePluginCommandActionInputContract,
 } from './pluginCommandFields';
@@ -68,25 +72,16 @@ function parseInvocationArgs(args: readonly string[]): Readonly<
   for (let index = 0; index < args.length; index += 1) {
     const token = args[index] ?? '';
     if (token === '--json') continue;
-    if (token === '--input') {
-      if (hasInput) return { ok: false, message: 'Plugin commands accept --input exactly once' };
-      const raw = args[index + 1];
-      if (raw === undefined) return { ok: false, message: '--input requires a JSON value' };
+    const equalsIndex = token.indexOf('=');
+    const flag = equalsIndex < 0 ? token : token.slice(0, equalsIndex);
+    if (PLUGIN_COMMAND_INPUT_JSON_ALIASES.includes(flag)) {
+      if (hasInput) return { ok: false, message: 'Provide whole-input JSON only once' };
+      const raw = equalsIndex < 0 ? args[++index] : token.slice(equalsIndex + 1);
+      if (raw === undefined) return { ok: false, message: `${flag} requires a JSON value` };
       try {
-        input = JSON.parse(raw) as unknown;
+        input = JSON.parse(raw);
       } catch {
-        return { ok: false, message: 'Invalid --input JSON' };
-      }
-      hasInput = true;
-      index += 1;
-      continue;
-    }
-    if (token.startsWith('--input=')) {
-      if (hasInput) return { ok: false, message: 'Plugin commands accept --input exactly once' };
-      try {
-        input = JSON.parse(token.slice('--input='.length)) as unknown;
-      } catch {
-        return { ok: false, message: 'Invalid --input JSON' };
+        return { ok: false, message: `Invalid ${flag} JSON` };
       }
       hasInput = true;
       continue;
@@ -144,6 +139,7 @@ type ResolvedPluginCommandInvocation = Readonly<{
   qualifiedCommandId: string;
   qualifiedActionId: string;
   sessionActionId: string;
+  accountAction?: PluginContributionIdentityV1;
   input: unknown;
 }>;
 
@@ -228,8 +224,72 @@ function resolvePluginCommandInvocation(params: Readonly<{
     qualifiedCommandId: matched.qualifiedId,
     qualifiedActionId: matched.qualifiedActionId,
     sessionActionId: contribution.identity ? formatQualifiedPluginActionId(contribution.identity) : matched.qualifiedActionId,
+    ...(contribution.identity && contribution.admittedTarget?.declaration.execution?.target === 'account'
+      ? { accountAction: contribution.identity }
+      : {}),
     input: parsed.input,
   };
+}
+
+async function executeNamedAccountAction(
+  action: PluginContributionIdentityV1,
+  input: unknown,
+  args: readonly string[],
+  signal?: AbortSignal,
+) {
+  const [
+    { resolveActionCliCredentialTarget },
+    { createCliActionApprovalPresenter },
+    { readStoredCredentials },
+    { getServerProfile },
+    { createCliActionExecutorFromCredentials },
+  ] = await Promise.all([
+    import('@/cli/actions/actionServerTarget'),
+    import('@/cli/actions/createCliActionApprovalPresenter'),
+    import('@/persistence'),
+    import('@/server/serverProfiles'),
+    import('@/session/actions/createCliActionExecutorFromCredentials'),
+  ]);
+  try {
+    const { credentials, serverIdentityId } = await resolveActionCliCredentialTarget({
+      requestedServerId: null,
+      signal,
+      deps: {
+        readCredentialsFn: readStoredCredentials,
+        readCredentialsForServerIdFn: serverId => readStoredCredentials({ serverId }),
+        getServerProfileFn: getServerProfile,
+      },
+    });
+    if (!credentials) {
+      const { readCliToolName } = await import('@/cli/runtime/publicReleaseChannel');
+      return { ok: false as const, errorCode: 'not_authenticated', error: `Not authenticated. Run "${readCliToolName()} auth login" first.` };
+    }
+    const home = serverIdentityId ? { serverIdentityId } : {};
+    const invocationInput = { action, input };
+    const executor = createCliActionExecutorFromCredentials({
+      credentials,
+      readCredentials: readStoredCredentials,
+      externalActionClient: true,
+      onApprovalRequested: createCliActionApprovalPresenter({
+        actionId: ACTION_INVOKE_ACTION_ID_V1,
+        json: wantsPluginCommandJson(args),
+        envelopeKind: 'plugin_command',
+        credentialToken: credentials.token,
+        getInput: () => invocationInput,
+      }),
+      ...home,
+    });
+    return await executor.execute(ACTION_INVOKE_ACTION_ID_V1, invocationInput, {
+      surface: 'cli',
+      actionRequestId: randomUUID(),
+      ...(signal ? { signal } : {}),
+      ...home,
+    });
+  } catch (error) {
+    const { normalizeCliActionThrownError } = await import('./commands/session/shared/normalizeActionExecuteResult');
+    const { failure } = normalizeCliActionThrownError(error);
+    return { ok: false as const, errorCode: failure.errorCode, error: failure.errorMessage };
+  }
 }
 
 async function printPluginCommandFailure(
@@ -309,6 +369,9 @@ export async function handlePluginCommandCliCommand(
   const { executeAgentShellAction } = await import('@/session/actions/agentShellAction');
   const asked = await executeAgentShellAction(invocation.sessionActionId, invocation.input, { signal: context.signal });
   const requestAsPerson = async () => {
+    if (invocation.accountAction) {
+      return { matched: true as const, result: await executeNamedAccountAction(invocation.accountAction, invocation.input, context.args, context.signal) };
+    }
     const [{ ensureDaemonRunningForSessionCommand }, { requestDaemonPluginActionExecution }] = await Promise.all([
       import('@/daemon/ensureDaemon'),
       import('@/daemon/controlClient'),
@@ -333,7 +396,7 @@ export async function handlePluginCommandCliCommand(
       ? {
         ok: false,
         code: attempt.result.errorCode,
-        message: attempt.result.error,
+        message: attempt.result.error ?? attempt.result.errorCode,
         qualifiedCommandId: invocation.qualifiedCommandId,
         qualifiedActionId: invocation.qualifiedActionId,
       }

@@ -4,20 +4,30 @@ import {
     PluginUiUpdateEntityDragDropRequestV1Schema,
     PluginUiWatchEntityDragDropRequestV1Schema,
     type EntityDragItemV1,
+    type EntityDropOutcomeV1,
+    type PluginUiEntityDropDestinationV1,
     type PluginUiJsonValueV1,
 } from '@happier-dev/protocol/plugins/ui';
 import { entityHostedPointerToWindow, entityHostedRectToWindow } from '@/components/ui/treeDragDrop/geometry/entityDragCoordinateSpace';
 import type { WindowBounds } from '@/components/ui/treeDragDrop/treeDragDropTypes';
-import type { EntityDragCarry } from '@/components/ui/treeDragDrop/entityDragDropTypes';
+import type { EntityDragCarry, EntityDropDestination } from '@/components/ui/treeDragDrop/entityDragDropTypes';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import type { PluginEntityDragDropBinding, PluginEntityDragSourceMount, PluginEntityDropTargetMount } from '../surfaces/entityDragDrop/pluginEntityDragDropBinding';
 import { createPluginSurfaceHostApiError, type PluginSurfaceHostApiHandlers } from '../surfaces/createPluginSurfaceHostApi';
+
+/** What a hosted page may read of a place. The App's own mark stays here, and the place's name becomes its group. */
+const hostedDestination = ({ targetId, destination, label, group, place, admission }: EntityDropDestination): PluginUiEntityDropDestinationV1 => {
+    const heading = group ?? place;
+    return { targetId, admission, ...(destination !== undefined ? { destination } : {}), ...(label !== undefined ? { label } : {}),
+        ...(heading ? { group: heading } : {}) };
+};
 
 /** Host-owned retirement handles and local coordinates; target selection belongs only to E01. */
 export function createHostedEntityDragDropHandlers(input: Readonly<{
     binding: PluginEntityDragDropBinding;
     isCurrent: () => boolean;
     readSessionItem: () => EntityDragItemV1 | null;
+    mentionInComposer?: (sourceId: string, signal: AbortSignal) => Promise<EntityDropOutcomeV1 | null>;
 }>): Readonly<{ handlers: PluginSurfaceHostApiHandlers; dispose: () => void }> {
     const mounts = new Map<string, Readonly<{ id: string; dispose: () => void; source?: PluginEntityDragSourceMount; sourceKind?: import('@happier-dev/protocol/plugins/ui').EntityDragKindV1; target?: PluginEntityDropTargetMount; layout?: { bounds: WindowBounds; viewport: { width: number; height: number } } }>>();
     let frameBounds: WindowBounds | null = null;
@@ -60,7 +70,7 @@ export function createHostedEntityDragDropHandlers(input: Readonly<{
                         phase: own ? snapshot.phase : 'idle' as const,
                         admission: own ? snapshot.admission : null,
                         outcome: own ? snapshot.outcome : null,
-                        destinations: valid && mounted?.source ? [...input.binding.runtime.getDestinations(owner.id)] : [],
+                        destinations: valid && mounted?.source ? input.binding.runtime.getDestinations(owner.id).map(hostedDestination) : [],
                     };
                     if (lastPublished !== null && sameStrictJsonValue(lastPublished, nextState)) return;
                     lastPublished = nextState;
@@ -150,10 +160,16 @@ export function createHostedEntityDragDropHandlers(input: Readonly<{
                     const source = mounts.get(command.mountId)?.source;
                     if (!source?.isCurrent()) return { accepted: false };
                     const description = input.binding.runtime.describeSource(source.id);
-                    return { accepted: true, destinations: [...input.binding.runtime.getDestinations(source.id)], description: description ? {
+                    return { accepted: true, destinations: input.binding.runtime.getDestinations(source.id).map(hostedDestination), description: description ? {
                         title: description.title,
                         ...(description.subtitle !== undefined ? { subtitle: description.subtitle } : {}),
                     } : null };
+                }
+                if (command.kind === 'mentionInComposer') {
+                    const source = mounts.get(command.mountId)?.source;
+                    if (!source?.isCurrent() || !input.mentionInComposer) return { accepted: false };
+                    const outcome = await input.mentionInComposer(source.id, cancellation.signal);
+                    return { accepted: true, outcome };
                 }
                 if (command.kind === 'choose') {
                     const source = mounts.get(command.mountId)?.source;

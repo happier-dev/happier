@@ -10,9 +10,8 @@ type SharedValueEntry = {
 };
 
 /**
- * One Account/plugin/generation fixture with independently mounted transport
- * origins. Each returned scope is a distinct host facade, while their opaque
- * values remain generation-shared exactly like the product registry.
+ * One Account/plugin fixture with independently mounted transport origins.
+ * Each returned scope is a distinct host facade.
  */
 export function createTriageEphemeralSharedScopeOriginFixture(): Readonly<{
   forExecutionOrigin(executionOriginKey: string, isCurrent?: () => boolean): PluginUiEphemeralSharedScope;
@@ -97,7 +96,9 @@ export function createTriageEphemeralSharedScopeOriginFixture(): Readonly<{
       });
       const acquireExecutionBound: PluginUiEphemeralSharedScope['acquire'] = (key, create) =>
         scope.acquire(JSON.stringify(['execution', executionOriginKey, key]), create);
-      return Object.freeze({ ...scope, acquireExecutionBound });
+      const acquireAccountBound: PluginUiEphemeralSharedScope['acquire'] = (key, create) =>
+        scope.acquire(JSON.stringify(['account', key]), create);
+      return Object.freeze({ ...scope, acquireExecutionBound, acquireAccountBound });
     },
   });
 }

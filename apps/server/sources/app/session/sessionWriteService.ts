@@ -1,3 +1,5 @@
+import { readRemainingNativeRequestCountsInTx } from '@/app/session/personal/pendingRequestAttention';
+import type { RemainingNativeRequestCountsV1 } from '@happier-dev/protocol/sessions/personal/viewer';
 import { readExternalLinkedInputAuthority } from "@/app/session/externalLinkedTakeoverInputAuthority";
 import type { ReadyAccountEncryptionTransitionFence } from '@/app/encryption/accountEncryptionTransition';
 import { areAccountScopedWritesAllowedForFencedRow, readAccountScopedTargetWritesRejectionInTx } from '@/app/encryption/accountScopedWritePolicy';
@@ -13,15 +15,18 @@ import { decodeStoredSessionMessage } from "@/storage/sessionMessageContent";
 import { prepareSessionMessageToolOutputForWrite, SessionMessageToolOutputInvalidError } from '@/storage/sessionMessageToolOutput';
 import type { StrictSessionStoredMessageContentEnvelope } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { refreshTeamCredentialUsageCountersInTx } from '@/app/teams/credentials/teamCredentialUsageCounters';
-import { UsageSessionTimingV1Schema, UsageTimingBoundsV1Schema, type UsageTimingBoundsV1, type UsageSessionTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
+import { type UsageTimingBoundsV1, type UsageSessionTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { nextSessionUsageTiming } from './metadata/sessionUsageTiming';
-import { normalizeSessionMessageContentForStorage } from "@/app/session/normalizeSessionMessageContentForStorage";
+import { normalizeSessionMessageContentForStorage, stripUnboundHomePictureCustody } from "@/app/session/normalizeSessionMessageContentForStorage";
 import { projectSessionInputRepliesFromTurnInTx } from './messages/sessionMessageReply';
 import * as z from 'zod/mini';
-import { buildSessionInputAdmissionReceipt, isSameSessionInputAdmissionIssuer, readStoredSessionInputAdmissionReceipt, SessionInputPermissionModesDisjointError } from "./messages/sessionInputAdmission";
-import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { buildSessionInputAdmissionReceipt, isSameSessionInputAdmissionIssuer, readRetainedSessionMachineBinding, readStoredSessionInputAdmissionReceipt, SessionInputPermissionModesDisjointError } from "./messages/sessionInputAdmission";
 import type { MachineReachDenialDetailsV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import type { MachineDriveCaller, VerifiedMachineDriveReach } from '@/app/machines/machineDriveReach';
+import { SESSION_MODEL_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { MachineSessionSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { matchesAdmittedDirectModelChange, readAdmittedDirectModelChangeInTx, requiresDirectModelInstallationGrantInTx,
+    writeDirectModelInstallationGrantInTx } from './secretGrants/directModelChange';
 import { readDatabaseErrorCode } from '@/storage/transactionErrors';
 import { assertSessionCapabilityInTx, assertSessionOwnerInTx, buildSessionDeliveryAccessSelect, isSessionCollaborationEnabled, readSessionAccessProjectionContextInTx, readSessionDeliveryAccessInTx, readSessionMachineDriveRefusalInTx, resolveSessionAccessForOperation, type SessionCapabilityAssertion, type EffectiveSessionAccess, type SessionCapability, type SessionDeliveryAccess, type SessionDeliveryAccessRow } from "@/app/session/access/sessionAccess";
 import { TEAM_PRINCIPAL_ROLES_V1 } from "@happier-dev/protocol/teams";
@@ -43,6 +48,7 @@ import {
 import { sessionAccessGrantMutationCursorLockOptions } from "@/app/session/access/sessionAccessGrantService";
 import { acquireSessionAccessTransitionCursorLocksInTx } from "@/app/session/access/sessionAccessTransitionEffects";
 import { reconcileAutonomousExchangeAcceptedTurnInTx } from "@/app/session/pending/reconcileAutonomousExchangeAcceptedTurnInTx";
+import { holdUnreadPendingAfterQuotaStopInTx } from "@/app/session/pending/pendingMessageService";
 import { observeCreateSessionMessageStage } from "@/app/monitoring/metrics/sessionWriteMetrics";
 import { db } from "@/storage/db";
 import { afterTx, inReadSnapshot, inTx, transactionResult, type TransactionResult, type Tx } from "@/storage/inTx";
@@ -66,13 +72,13 @@ import { projectSessionFollowCandidatesFromRows, readSessionFollowCandidatesInTx
 import { SESSION_MESSAGE_NO_USER_ATTENTION_IMPACT, agentEventLocalIdAttentionImpact, buildAgentEventLocalId, type SessionMessageAttentionImpact } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { AccountEncryptionMigrateSessionsDirectiveSchema, isAccountEncryptionMigrateRetainedSessionItem, type AccountEncryptionMigrateSessionsDirective } from '@happier-dev/protocol/account/encryptionMigrate';
 import { VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG } from '@happier-dev/protocol/sessions/control/contract';
-import { ExactSessionTurnEndMutationV1Schema, SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE, SESSION_HOST_LOST_TURN_ISSUE_CODE, SessionTurnMutationActionV1Schema, SessionTurnMutationV1Schema, type SessionTurnMutationActionV1, type SessionTurnMutationDecisionV1, type SessionTurnMutationReceiptV1, type SessionTurnMutationV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { ExactSessionTurnEndMutationV1Schema, isSessionTurnEndNoticeIssueCode, SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE, SESSION_HOST_LOST_TURN_ISSUE_CODE, SessionTurnMutationActionV1Schema, SessionTurnMutationV1Schema, type SessionTurnMutationActionV1, type SessionTurnMutationDecisionV1, type SessionTurnMutationReceiptV1, type SessionTurnMutationV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { sanitizeSessionRuntimeIssueV1, type PrimaryTurnStatusV1, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { parseSessionRuntimeActivityProjectionFields, sessionRuntimeScheduledWakesEqual, SessionRuntimeActivitySnapshotSchema, SessionRuntimeScheduledWakeSchema, type SessionRuntimeScheduledWakeOutcome, type SessionRuntimeActivityState, type SessionRuntimeScheduledWake } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import { SessionTranscriptObservationProvenanceV1Schema, isRecoveredHistoryTranscriptObservationProvenance, type SessionTranscriptObservationProvenanceV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
-import { SessionInputAdmissionReceiptV1Schema, type SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import type { SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { deriveSessionMessageAuthorAccountIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionSharedMetadataV1, validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1, SessionSharedMetadataV1Schema, SessionMetadataTuplePatchV1Schema, SessionMetadataInactiveModelIntentOwnerPatchV1Schema, SESSION_METADATA_LAYOUT_VERSION_V1, type SessionMetadataInactiveModelIntentExpectationV1, type SessionOwnerMetadataEnvelopeV1, type SessionMetadataOwnerMigrationPatchV1, type SessionMetadataOwnerPatchV1, type SessionMetadataInactiveModelIntentOwnerPatchV1, type SessionMetadataPublisherPreconditionV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SessionUserActionRequiredOccurrenceV1Schema, type SessionNewAgentRequestV1, type SessionUserActionRequiredOccurrenceV1 } from '@happier-dev/protocol/sessions/userActionRequiredOccurrenceV1';
@@ -85,6 +91,7 @@ import {
     scheduleSessionActivityRemoteAlerts,
     type SubmitSessionActivityRemoteAlertsParams,
 } from "@/app/activity/remoteAlerts/submitSessionActivityRemoteAlerts";
+import { scheduleSessionTurnFollowAlertInTx } from '@/app/activity/remoteAlerts/scheduleSessionTurnFollowAlert';
 import { parseSessionMessageSidechainId } from "./parseSessionMessageSidechainId";
 import {
     type SessionReadCursorOperation,
@@ -150,10 +157,11 @@ import { producesAutomationSessionLifecycleOccurrence } from "@/app/automations/
 import { SESSION_MESSAGE_WRITE_SELECT, SessionMessageRowRevisionRaceError, SessionMessageToolOutputAlreadyExpiredError, updateSessionMessageAtCurrentRevisionInTx } from './sessionMessageRevisionWrite';
 import { loadSessionRollbackEligibleTurnStartsInTx } from "./turns/sessionRollbackEligibilityProjection";
 import { SessionTeamCredentialBindingMetadataPatchV1Schema, type SessionTeamCredentialBindingMetadataPatchV1, type SessionTeamCredentialBindingRejectionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
-import { TEAM_CREDENTIAL_ROUTES_V1, type TeamCredentialRouteV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import type { TeamCredentialRouteV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import {
-    readSessionTeamCredentialBindingsForSlotInTx,
+    readSessionProviderModelTeamCredentialBindingsInTx,
     areSessionTeamCredentialBindingIntentsCurrentInTx,
+    readSessionTeamCredentialBindingInTx,
     validateExistingSessionTeamCredentialResourceInTx,
     writeSessionTeamCredentialBindingsInTx,
 } from "@/app/teams/credentials/sessionBinding";
@@ -608,17 +616,6 @@ function getRuntimeActivitySnapshotSchema(): typeof SessionRuntimeActivitySnapsh
         ) as typeof SessionRuntimeActivitySnapshotSchema;
     }
     return resolvedRuntimeActivitySnapshotSchema;
-}
-
-let resolvedUsageTimingBoundsSchema: typeof UsageTimingBoundsV1Schema | null = null;
-function getUsageTimingBoundsSchema(): typeof UsageTimingBoundsV1Schema {
-    if (resolvedUsageTimingBoundsSchema === null) {
-        void UsageTimingBoundsV1Schema._zod;
-        resolvedUsageTimingBoundsSchema = getResolvedLazyDefinitionValue(
-            UsageTimingBoundsV1Schema,
-        ) as typeof UsageTimingBoundsV1Schema;
-    }
-    return resolvedUsageTimingBoundsSchema;
 }
 
 function toSessionMessageWriteRow(
@@ -1907,7 +1904,6 @@ async function createSessionMessageAttempt(
     params: CreateSessionMessageParams,
     retryOnRowRevisionRace: boolean,
 ): Promise<CreateSessionMessageResult> {
-    if (params.usageTimingV1 !== undefined && params.usageTimingV1 !== null && !getUsageTimingBoundsSchema().safeParse(params.usageTimingV1).success) return { ok: false, error: 'invalid-params' };
     const totalStartedAt = Date.now();
     const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
     const actorUserId = typeof params.actorUserId === "string" ? params.actorUserId : "";
@@ -1978,7 +1974,7 @@ async function createSessionMessageAttempt(
     if (rawContent.t === "plain" && !("v" in rawContent)) {
         return { ok: false, error: "invalid-params" };
     }
-    const content = normalizeSessionMessageContentForStorage(rawContent);
+    const content = normalizeSessionMessageContentForStorage(stripUnboundHomePictureCustody(rawContent));
     if (!content) return { ok: false, error: "invalid-params" };
     const readPlainRecord = createPlainTranscriptRecordReader(content);
 
@@ -2383,15 +2379,15 @@ async function createSessionMessageAttempt(
 
                     const resolvedRole = resolveRoleForStorageMode(access.sessionEncryptionMode, access.sessionOwnerId);
                     const storedReceipt = existing.inputAdmissionReceipt == null ? null
-                        : createStoredReadSchema(SessionInputAdmissionReceiptV1Schema).safeParse(existing.inputAdmissionReceipt);
+                        : readStoredSessionInputAdmissionReceipt(existing.inputAdmissionReceipt);
                     const admittedReceipt = params.inputAdmission === "authenticatedAccount"
                         && (resolvedRole === "user" || access.access.level !== "owner" || params.authentication.sentByEmbedVisitor !== undefined)
                         ? buildSessionInputAdmissionReceipt({ issuer: "authenticatedAccount", access: access.access,
                             sentByEmbedVisitor: params.authentication.sentByEmbedVisitor,
                             callerInputConstraints: params.authentication.callerInputConstraints ?? params.authentication.apiTokenGrant })
                         : null;
-                    if (storedReceipt !== null && (!storedReceipt.success
-                        || admittedReceipt !== null && !isSameSessionInputAdmissionIssuer(storedReceipt.data, admittedReceipt))) {
+                    if (storedReceipt !== null && (!storedReceipt
+                        || admittedReceipt !== null && !isSameSessionInputAdmissionIssuer(storedReceipt, admittedReceipt))) {
                         return { ok: false as const, error: "local-id-conflict" as const };
                     }
                     // Every row another Account wrote carries that Account's receipt. A row without one
@@ -2400,7 +2396,7 @@ async function createSessionMessageAttempt(
                     if (storedReceipt === null && actorUserId !== access.sessionOwnerId) {
                         return { ok: false as const, error: "local-id-conflict" as const };
                     }
-                    const settledReceipt = storedReceipt?.success ? storedReceipt.data : admittedReceipt;
+                    const settledReceipt = storedReceipt ?? admittedReceipt;
                     const derivedAuthor = deriveSessionMessageAuthorAccountIdV1({
                         messageRole: parseSessionMessageRole(existing.messageRole) ?? resolvedRole,
                         inputAdmissionReceipt: settledReceipt,
@@ -2633,7 +2629,6 @@ export async function updateSessionMetadata(params: {
     publisherAuthority?: CurrentSessionPublisherAuthority;
     publishCurrentView?: true;
 }): Promise<UpdateSessionMetadataResult> {
-    if (params.usageTimingV1 !== undefined && !UsageSessionTimingV1Schema.safeParse(params.usageTimingV1).success) return { ok: false, error: 'invalid-params' };
     const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
     const actorUserId = typeof params.actorUserId === "string" ? params.actorUserId : "";
     const metadataCiphertext = typeof params.metadataCiphertext === "string" ? params.metadataCiphertext : "";
@@ -2724,7 +2719,9 @@ export type UpdateSessionAgentStateResult =
         pendingPermissionRequestCount?: number;
         pendingUserActionRequestCount?: number;
         pendingRequestObservedAt?: number | null;
+        remainingNativeRequestCountsV1?: RemainingNativeRequestCountsV1;
         newAgentRequests?: readonly SessionNewAgentRequestV1[];
+        newAgentRequestCreatedAtById?: Readonly<Record<string, number>>;
       }
     | { ok: false; error: "invalid-params" | "forbidden" | "session-not-found" | "version-mismatch" | "metadata_privacy_upgrade_required" | "internal"; current?: { version: number; agentState: string | null } };
 
@@ -3174,11 +3171,16 @@ async function publishCommittedSessionRequestOccurrencesInTx(tx: Tx, input: Read
         afterTx(tx, () => scheduleSessionActivityRemoteAlerts({
             sessionId: input.sessionId, event, committedRequestId: occurrence.requestId,
             committedTurnId: occurrence.sourceTurnId,
+            committedRequestCreatedAt: occurrence.occurredAt,
             followEvent: occurrence.followEvent, onceOccurrence, acceptedOnceAccountIds,
             ...(input.runtimeComposition ? { runtimeComposition: input.runtimeComposition } : {}),
         }));
         afterTx(tx, () => eventRouter.announceMcpEventNotice({ name: 'session.needs_you', accountId: input.ownerAccountId, sessionId: input.sessionId,
-            turnId: occurrence.sourceTurnId, requestId: occurrence.requestId, occurredAt: Date.now() }));
+            turnId: occurrence.sourceTurnId, requestId: occurrence.requestId, occurredAt: Date.now(),
+            ...(occurrence.requestKind === 'user_action' ? { askedAt: occurrence.occurredAt } : {}),
+            // Only a structured question has a mode, and only its answer may name the time it was asked.
+            ...(occurrence.followEvent?.kind === 'needs_you' && occurrence.followEvent.mode !== undefined
+                ? { requestCreatedAt: occurrence.occurredAt } : {}) }));
     }
 }
 
@@ -3186,8 +3188,10 @@ const SessionUserActionRequiredOccurrencesArraySchema = z.array(SessionUserActio
 
 function projectNewAgentRequests(occurrences: readonly SessionUserActionRequiredOccurrenceV1[]) {
     if (occurrences.length === 0) return {};
-    return { newAgentRequests: occurrences.map(({ requestId, sourceTurnId, requestKind }) =>
-        ({ requestId, sourceTurnId, requestKind })) };
+    return {
+        newAgentRequests: occurrences.map(({ requestId, sourceTurnId, requestKind }) => ({ requestId, sourceTurnId, requestKind })),
+        newAgentRequestCreatedAtById: Object.fromEntries(occurrences.map(({ requestId, occurredAt }) => [requestId, occurredAt])),
+    };
 }
 
 export async function updateSessionAgentState(params: {
@@ -3208,7 +3212,6 @@ export async function updateSessionAgentState(params: {
         principal: VerifiedEphemeralSessionRunnerPrincipal;
     }>;
 }): Promise<UpdateSessionAgentStateResult> {
-    if (params.usageTimingV1 !== undefined && !UsageSessionTimingV1Schema.safeParse(params.usageTimingV1).success) return { ok: false, error: 'invalid-params' };
     const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
     const actorUserId = typeof params.actorUserId === "string" ? params.actorUserId : "";
     const expectedVersion = typeof params.expectedVersion === "number" ? params.expectedVersion : NaN;
@@ -3321,8 +3324,13 @@ export async function updateSessionAgentState(params: {
             });
             const settledPendingRequestObservedAt = pendingSummary.pendingRequestObservedAt instanceof Date
                 ? pendingSummary.pendingRequestObservedAt.getTime() : pendingSummary.pendingRequestObservedAt;
+            const remainingNativeRequestCountsV1 = params.publishCurrentView
+                && (written.agentStateChanged || pendingSummary.pendingPermissionRequestCount !== undefined
+                    || pendingSummary.pendingUserActionRequestCount !== undefined)
+                ? await readRemainingNativeRequestCountsInTx(tx, sessionId, { onlyWhenRetained: true })
+                : undefined;
             return sessionRecipientPublicationResult({
-                ok: true, version: written.agentState.version, agentState: written.agentState.value,
+                ok: true, remainingNativeRequestCountsV1, version: written.agentState.version, agentState: written.agentState.value,
                 recipientCursors,
                 ...(written.agentStateChanged ? projectNewAgentRequests(parsedUserActionRequiredOccurrences.data) : {}),
                 ...(pendingSummary.pendingPermissionRequestCount !== undefined
@@ -3434,18 +3442,15 @@ function projectTurnBindingRefusal(error: SessionTurnTeamCredentialBindingCurren
 async function resolveSessionTurnTeamCredentialWitnessInTx(params: Readonly<{
     tx: Tx;
     sessionId: string;
-    actorAccountId: string;
+    publisherAccountId: string;
+    homeRequesterAccountId?: string;
     authentication: SessionAccessAuthentication;
 }>): Promise<Readonly<{
     usageActorAccountId: string | null;
     teamCredentialResourceId: string | null;
     credentialDeliveryMode: TeamCredentialRouteV1 | null;
 }>> {
-    const bindings = await readSessionTeamCredentialBindingsForSlotInTx(params.tx, {
-        sessionId: params.sessionId,
-        slot: { kind: "provider_model" },
-        deliveryModes: TEAM_CREDENTIAL_ROUTES_V1,
-    });
+    const bindings = await readSessionProviderModelTeamCredentialBindingsInTx(params.tx, params.sessionId);
     if (bindings.length > 1) {
         throw new SessionTurnTeamCredentialBindingCurrentnessError("resource_corrupt", {
             stage: "accepted_bindings", bindingCount: bindings.length,
@@ -3461,7 +3466,8 @@ async function resolveSessionTurnTeamCredentialWitnessInTx(params: Readonly<{
     }
     const admission = await validateExistingSessionTeamCredentialResourceInTx(params.tx, {
         sessionId: params.sessionId,
-        accountId: params.actorAccountId,
+        accountId: params.publisherAccountId,
+        homeRequesterAccountId: params.homeRequesterAccountId,
         resourceId: binding.resourceId,
         // The witness names the accepted resource and route; its recorded
         // revision is not a lock. The resource's policy is admitted as it is
@@ -3469,15 +3475,18 @@ async function resolveSessionTurnTeamCredentialWitnessInTx(params: Readonly<{
         deliveryMode: binding.deliveryMode,
         authentication: params.authentication,
     });
-    if (!admission.ok) {
+    // A native Agent can take the input before the broker refuses a withdrawn share.
+    // Publish that receipt and its failed answer; the broker still owns provider access.
+    if (!admission.ok && !(binding.deliveryMode === "brokered"
+        && (admission.reason === "disabled" || admission.reason === "access_removed"))) {
         throw new SessionTurnTeamCredentialBindingCurrentnessError(admission.reason, {
             stage: "binding_validation", deliveryMode: binding.deliveryMode,
         });
     }
     return {
-        usageActorAccountId: params.actorAccountId,
-        teamCredentialResourceId: admission.binding.resourceId,
-        credentialDeliveryMode: admission.binding.deliveryMode,
+        usageActorAccountId: params.homeRequesterAccountId ?? params.publisherAccountId,
+        teamCredentialResourceId: binding.resourceId,
+        credentialDeliveryMode: binding.deliveryMode,
     };
 }
 
@@ -3583,14 +3592,15 @@ function mergeTranscriptAnchorsJson(
 }
 
 /**
- * A host records its turn's prompts when it ends the turn. A host that died never did, so the turn takes
- * the prompts it had accepted. Where the answer ended stays unknown.
+ * Use the turn's accepted prompts to fill missing anchors for a turn-end notice.
  */
 async function withAcceptedPromptAnchors(
     tx: Tx, mutation: SessionTurnMutationV1, issue: SessionRuntimeIssueV1 | null,
-): Promise<SessionTurnMutationV1> {
-    if ((issue?.code !== SESSION_HOST_LOST_TURN_ISSUE_CODE && issue?.code !== SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE)
-        || !("turnId" in mutation) || !mutation.turnId) return mutation;
+    anchorsJson: string | null | undefined,
+): Promise<string | undefined> {
+    if (!isSessionTurnEndNoticeIssueCode(issue?.code) || !("turnId" in mutation) || !mutation.turnId) return undefined;
+    const anchors = parseStoredSessionTurnTranscriptAnchors(anchorsJson);
+    if (anchors?.startUserMessageSeq !== undefined && anchors.userMessageSeqs !== undefined) return undefined;
     const prompts = await tx.sessionMessage.findMany({
         where: {
             sessionId: mutation.sessionId, acceptedTurnId: mutation.turnId,
@@ -3599,12 +3609,12 @@ async function withAcceptedPromptAnchors(
         select: { seq: true },
         orderBy: { seq: "asc" },
     });
-    if (!prompts[0]) return mutation;
-    return {
-        v: mutation.v, sessionId: mutation.sessionId, mutationId: mutation.mutationId, observedAt: mutation.observedAt,
-        action: "append_transcript_anchors", turnId: mutation.turnId,
-        transcriptAnchors: { startUserMessageSeq: prompts[0].seq, userMessageSeqs: prompts.map(({ seq }) => seq) },
-    };
+    if (!prompts[0]) return undefined;
+    return JSON.stringify({
+        ...anchors,
+        startUserMessageSeq: anchors?.startUserMessageSeq ?? prompts[0].seq,
+        userMessageSeqs: anchors?.userMessageSeqs ?? prompts.map(({ seq }) => seq),
+    });
 }
 
 class InvalidSessionTurnCompletionAnchorError extends Error {}
@@ -3614,10 +3624,8 @@ async function assertValidFinalAssistantAnchor(params: Readonly<{
     mutation: SessionTurnMutationV1;
     transcriptAnchorsJson: string | null | undefined;
 }>): Promise<void> {
-    if ((params.mutation.action !== "complete" && params.mutation.action !== "append_transcript_anchors")
-        || !params.mutation.transcriptAnchors) return;
-    if (!Object.prototype.hasOwnProperty.call(params.mutation.transcriptAnchors, "finalAssistantMessageSeq")) return;
-    const finalSeq = params.mutation.transcriptAnchors.finalAssistantMessageSeq;
+    if (params.mutation.action !== "complete" && params.mutation.action !== "append_transcript_anchors") return;
+    const finalSeq = params.mutation.transcriptAnchors?.finalAssistantMessageSeq;
     if (finalSeq === null || finalSeq === undefined) return;
     const anchors = parseTranscriptAnchorsJson(params.transcriptAnchorsJson);
     const startSeqInclusive = readFiniteNumber(anchors.startSeqInclusive);
@@ -3928,20 +3936,11 @@ export async function publishSettledSessionFinishedInTx(params: Readonly<{
         });
         if (acceptedOnceAccountIds.length === 0) continue;
         const turn = params.completedTurn?.sessionId === session.id && params.completedTurn.turnId === turnId
-            ? params.completedTurn
-            : await tx.sessionTurn.findUnique({
-                where: { sessionId_turnId: { sessionId: session.id, turnId } },
-                select: { transcriptAnchorsJson: true },
-            });
-        const finalSeq = parseStoredSessionTurnTranscriptAnchors(turn?.transcriptAnchorsJson)?.finalAssistantMessageSeq;
-        const committedSeq = finalSeq ?? onceOccurrence.transcriptSeq;
-        afterTx(tx, () => scheduleSessionActivityRemoteAlerts({
-            sessionId: session.id, event: "ready", committedTurnId: turnId,
-            onceOnly: true, onceOccurrence, acceptedOnceAccountIds,
-            ...(committedSeq > 0 ? { committedMessage: { domain: "session_transcript", seq: committedSeq } } : {}),
-            ...(finalSeq == null && committedSeq > 0 ? { previewCeiling: "status_only" } : {}),
+            ? params.completedTurn : undefined;
+        await scheduleSessionTurnFollowAlertInTx(tx, {
+            sessionId: session.id, onceOccurrence, turn, acceptedOnceAccountIds,
             ...(session.id === sessionId && params.runtimeComposition ? { runtimeComposition: params.runtimeComposition } : {}),
-        }));
+        });
     }
 }
 
@@ -4009,10 +4008,11 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
     runtimeComposition?: SubmitSessionActivityRemoteAlertsParams["runtimeComposition"];
     presetPoolSelections?: SessionLifecyclePoolSelections;
     admittedAccess?: EffectiveSessionAccess;
+    preserveAcceptedCloudTurn?: true;
 }): Promise<SessionWriteInTxResult<ApplySessionTurnMutationResult>> {
     const tx = params.tx;
     const sessionId = params.turnMutation.sessionId;
-    const terminalStatus = resolveSessionTurnTerminalStatus(params.turnMutation);
+    const requestedTerminalStatus = resolveSessionTurnTerminalStatus(params.turnMutation);
     // These annotations change only SessionTurn and its durable receipt. They
     // publish neither a Session projection nor an Account cursor. Serialize all
     // turn mutations at Session instead of making annotations join that audience.
@@ -4092,7 +4092,7 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
         // SessionTurn can be changed so a non-current Account cannot commit
         // the turn without its eligible Run. A committed mutation receipt
         // remains independently replayable above.
-        if (terminalStatus !== null) {
+        if (requestedTerminalStatus !== null) {
             const accountFence = await acquireAccountEncryptionTransitionFenceInTx(
                 tx,
                 writeAuthority.accountId,
@@ -4172,7 +4172,7 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
         }) as SessionTurnApplicationRow | null;
         const transition = await decideSessionTurnMutation({
             mutation: params.turnMutation, currentTurn, targetTurnId, requestedTurnId,
-            latestTurnId: session.latestTurnId, terminalStatus,
+            latestTurnId: session.latestTurnId, terminalStatus: requestedTerminalStatus,
             readCurrentTurnIssue: () => sessionTurnRowRuntimeIssue(currentTurn),
             archiveWaitingTurn: params.archiveWaitingTurn,
             loadLatestTurnStatus: async turnId => {
@@ -4190,11 +4190,24 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
             });
         }
         const { updatesRollbackFacet } = transition;
+        if (transition.cancelsCurrentRefusal) {
+            await holdUnreadPendingAfterQuotaStopInTx(tx, {
+                sessionId, changedByAccountId: params.actorUserId, observedAt: params.turnMutation.observedAt,
+            });
+        }
         const observedAt = toObservedAtBigInt(params.turnMutation.observedAt);
         const lastRuntimeIssue = resolveSessionTurnLastRuntimeIssue(params.turnMutation, currentTurn);
-        const transcriptAnchorsJson = currentTurn
-            ? mergeTranscriptAnchorsJson(currentTurn.transcriptAnchorsJson, await withAcceptedPromptAnchors(tx, params.turnMutation, lastRuntimeIssue))
+        // Detaching the publisher leaves accepted work running at the cloud provider.
+        const keepsAcceptedCloudTurn = params.preserveAcceptedCloudTurn && currentTurn?.status === "in_progress"
+            && lastRuntimeIssue?.code === SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE;
+        const terminalStatus = keepsAcceptedCloudTurn ? null : requestedTerminalStatus;
+        const mergedTranscriptAnchorsJson = currentTurn
+            ? mergeTranscriptAnchorsJson(currentTurn.transcriptAnchorsJson, params.turnMutation)
             : buildTranscriptAnchorsJson(params.turnMutation);
+        const transcriptAnchorsJson = currentTurn
+            ? await withAcceptedPromptAnchors(tx, params.turnMutation, lastRuntimeIssue,
+                mergedTranscriptAnchorsJson ?? currentTurn.transcriptAnchorsJson) ?? mergedTranscriptAnchorsJson
+            : mergedTranscriptAnchorsJson;
         const transcriptAnchorProjection = deriveSessionTurnTranscriptAnchorProjection(
             transcriptAnchorsJson ?? currentTurn?.transcriptAnchorsJson,
         );
@@ -4228,7 +4241,8 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
             teamCredentialWitness = await resolveSessionTurnTeamCredentialWitnessInTx({
                 tx,
                 sessionId: params.turnMutation.sessionId,
-                actorAccountId: turnRequester.accountId,
+                publisherAccountId: params.actorUserId,
+                homeRequesterAccountId: params.principal.kind === "home_publisher" ? turnRequester.accountId : undefined,
                 authentication: turnRequester.authentication,
             });
         }
@@ -4309,7 +4323,7 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
                     updatedAt: observedAt,
                     ...(terminalStatus ? { terminalAt: observedAt } : {}),
                     ...usageWaitWrite,
-                    ...(terminalStatus ? { lastRuntimeIssueJson } : {}),
+                    ...(terminalStatus || keepsAcceptedCloudTurn ? { lastRuntimeIssueJson } : {}),
                     ...(terminalStatus ? { automationLifecycleFactsJson: 'automationLifecycleFacts' in params.turnMutation
                         && params.turnMutation.automationLifecycleFacts !== undefined
                         ? JSON.stringify(params.turnMutation.automationLifecycleFacts) : null } : {}),
@@ -4345,6 +4359,10 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
             });
         }
         await projectSessionInputRepliesFromTurnInTx(tx, appliedTurn);
+        if (terminalStatus !== null && terminalStatus !== 'waiting') {
+            // Held reads of inputs without reply custody still observe the committed turn.
+            afterTx(tx, () => eventRouter.announceSessionInputReplyChange({ sessionId }));
+        }
 
         const lifecycleEvent = !currentTurn && params.turnMutation.action === "begin"
             ? "parentTurnStarted" as const
@@ -4408,7 +4426,8 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
 
         const nextLatestTurnId = params.turnMutation.action === "begin" ? targetTurnId : session.latestTurnId ?? targetTurnId;
         const shouldMaterialize = nextLatestTurnId === targetTurnId
-            && (params.turnMutation.action === "begin" || params.turnMutation.action === "touch_active" || terminalStatus !== null);
+            && (params.turnMutation.action === "begin" || params.turnMutation.action === "touch_active"
+                || keepsAcceptedCloudTurn || terminalStatus !== null);
         // Non-current settlements and annotations still change stored Turn facts.
         // The update returns this Session's publication fields for the recipient fanout below and its
         // recipient projection for the after-commit push (no re-read).
@@ -4418,7 +4437,7 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
         const statusObservedAtMs = shouldMaterialize && terminalStatus !== null
             ? Math.max(params.turnMutation.observedAt, session.meaningfulActivityAt?.getTime() ?? 0)
             : params.turnMutation.observedAt;
-        const statusObservedAt = params.turnMutation.action === "touch_active"
+        const statusObservedAt = params.turnMutation.action === "touch_active" || keepsAcceptedCloudTurn
             ? session.latestTurnStatusObservedAt : toObservedAtBigInt(statusObservedAtMs);
         const publication = await tx.session.update({
             where: { id: params.turnMutation.sessionId },
@@ -4605,6 +4624,7 @@ export async function applyLatestSessionTurnEndInTx(params: Readonly<{
     observedAt: number;
     machineDeleted?: true;
     publisherDisconnected?: true;
+    preserveAcceptedCloudTurn?: true;
     presetPoolSelections?: SessionLifecyclePoolSelections;
     admittedAccess?: EffectiveSessionAccess;
 }>): Promise<ApplySessionTurnMutationResult | null> {
@@ -4635,6 +4655,7 @@ export async function applyLatestSessionTurnEndInTx(params: Readonly<{
         principal: { kind: "session_owner_runtime" },
         presetPoolSelections: params.presetPoolSelections,
         admittedAccess: params.admittedAccess,
+        preserveAcceptedCloudTurn: params.preserveAcceptedCloudTurn,
     });
     if ("resolveResult" in result) {
         throw new Error("Turn settlement without participant publication returned deferred cursors");
@@ -4804,6 +4825,8 @@ export type PatchSessionResult =
  * client body into the tuple owner, and no client may select this precondition.
  */
 export type SessionMetadataWritePreconditionsV1 = Readonly<{
+    /** Candidate sealed publication carried by the grant route. */
+    directModelPublication?: Readonly<{ proof: string; grant: MachineSessionSecretGrantV1 }>;
     requireUnarchivedSession?: boolean;
     /** Internal authority from Home's active publisher, distinct from a Machine wire precondition. */
     homePublisher?: HomeSessionPublisherAuthority;
@@ -4877,7 +4900,6 @@ async function patchSessionAfterAdmissionInTx(
     preconditions?: SessionMetadataWritePreconditionsV1,
     admittedAccess?: EffectiveSessionAccess,
 ): Promise<SessionWriteInTxResult<PatchSessionResult>> {
-    if (params.usageTimingV1 !== undefined && !UsageSessionTimingV1Schema.safeParse(params.usageTimingV1).success) return { ok: false, error: 'invalid-params' };
     const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
     const actorUserId = typeof params.actorUserId === "string" ? params.actorUserId : "";
     const metadata = params.metadata;
@@ -5470,6 +5492,9 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
     const sharedConfirmationSummary = "sharedActionConfirmationSummaryV1" in params && params.sharedActionConfirmationSummaryV1
         ? { pendingSharedActionConfirmationCount: params.sharedActionConfirmationSummaryV1.pendingPermissionRequestCount }
         : {};
+    const pendingRequestCountsWereWritten = pendingSummary.pendingPermissionRequestCount !== undefined
+        || pendingSummary.pendingUserActionRequestCount !== undefined
+        || sharedConfirmationSummary.pendingSharedActionConfirmationCount !== undefined;
 
     if (params.mode !== "shared_editor") {
         await acquireAccountSessionOwnerMetadataFenceInTx(tx, params.actorUserId, "content");
@@ -5721,7 +5746,10 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
             recipientCursors,
             access.sessionOwnerId,
             accountCurrentness.currentness.encryptionMode,
-            { ...runtimeProjection, ...projectNewAgentRequests(sessionMetadataTupleRequestOccurrences(params)) },
+            { ...runtimeProjection, ...projectNewAgentRequests(sessionMetadataTupleRequestOccurrences(params)),
+                ...(publication?.publishCurrentView && (pendingRequestCountsWereWritten || nextAgentStateVersion !== current.agentStateVersion)
+                    ? { remainingNativeRequestCountsV1: await readRemainingNativeRequestCountsInTx(tx, params.sessionId,
+                        sharedConfirmationSummary.pendingSharedActionConfirmationCount === undefined ? { onlyWhenRetained: true } : undefined) } : {}) },
         );
     }
 
@@ -5782,6 +5810,7 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
             botPausedAt: true,
             projectKeyNone: true,
             encryptionMode: true,
+            lastActiveAt: true,
             displayProjectionV1: true,
             metadataLayoutVersion: true,
             metadataVersion: true,
@@ -5856,6 +5885,42 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
         )
     ) {
         return toMetadataEnvelopeTupleVersionMismatch(current, params);
+    }
+    const modelPublication = preconditions?.directModelPublication;
+    let previousDirectModel: Awaited<ReturnType<typeof readSessionTeamCredentialBindingInTx>> = null;
+    const modelIntent = params.mode === 'owner_team_credential_binding' && params.operation === SESSION_MODEL_SET_ACTION_ID_V1
+        ? params.teamCredentialBindings[0] : undefined;
+    if (modelPublication && (!modelIntent || params.mode !== 'owner_team_credential_binding')) {
+        return { ok: false, error: 'invalid-params' };
+    }
+    const modelPlacement = modelIntent && readRetainedSessionMachineBinding({
+        id: params.sessionId, accountId: access.sessionOwnerId,
+        runtimeMachineTarget: access.sessionState.runtimeMachineTarget,
+    });
+    if (modelIntent && modelPlacement) {
+        previousDirectModel = await readSessionTeamCredentialBindingInTx(tx, {
+            sessionId: params.sessionId, slot: modelIntent.slot, deliveryMode: 'direct',
+        });
+    }
+    if (modelPublication && params.mode === 'owner_team_credential_binding') {
+        const admitted = await readAdmittedDirectModelChangeInTx(tx, {
+            proof: modelPublication.proof, sessionId: params.sessionId, accountId: params.actorUserId, lockAuthority: true,
+        });
+        const { grant } = modelPublication;
+        const credential = grant.credential;
+        if (!admitted || !matchesAdmittedDirectModelChange(admitted.selection, params.teamCredentialBindings)
+            || grant.sessionId !== admitted.placement.sessionId || grant.machineId !== admitted.placement.machineId
+            || grant.installationId !== admitted.placement.installationId || credential.kind !== 'teamCredential'
+            || credential.resourceId !== admitted.selection.resourceId || credential.teamId !== admitted.selection.teamId
+            || credential.resourceRevision !== admitted.selection.expectedResourceRevision) {
+            return { ok: false, error: 'session_team_credential_binding_rejected', reason: 'access_removed' };
+        }
+    } else if (modelIntent?.resourceId != null && modelIntent.deliveryMode === 'direct' && modelPlacement
+        && (previousDirectModel?.resourceId !== modelIntent.resourceId
+            || previousDirectModel.resourceRevision !== modelIntent.expectedResourceRevision)
+        && await requiresDirectModelInstallationGrantInTx(tx, modelPlacement)) {
+        // An older device has no installation seal for this change.
+        return { ok: false, error: 'session_team_credential_binding_rejected', reason: 'authentication_unavailable' };
     }
     const nextMetadataVersion =
         params.sharedMetadata.expectedVersion + 1;
@@ -6025,16 +6090,33 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
             intents: params.teamCredentialBindings,
             authentication: params.authentication,
             teamVisibilityGrantConsent: params.teamVisibilityGrantConsent,
+            sealedDirectModelGrant: modelPublication?.grant.sealedContent,
         });
         if (!bindingWrite.ok) {
             throw new SessionTeamCredentialBindingMutationError(bindingWrite.reason);
         }
+        if (modelPublication) await writeDirectModelInstallationGrantInTx(tx, modelPublication.grant);
+        if (previousDirectModel && modelPlacement && (modelIntent?.resourceId == null || modelIntent.deliveryMode !== 'direct'
+            || modelIntent.resourceId !== previousDirectModel.resourceId
+            || modelIntent.expectedResourceRevision !== previousDirectModel.resourceRevision)) {
+            const oldResource = { resourceId: previousDirectModel.resourceId, resourceRevision: previousDirectModel.resourceRevision };
+            const retained = await tx.sessionTeamCredentialBinding.findFirst({
+                where: { sessionId: params.sessionId, ...oldResource, slotKind: { endsWith: ':direct' } },
+                select: { sessionId: true },
+            });
+            // Its sealed key goes. The row stays, so an open Run that began on this model still hears of a withdrawal.
+            if (!retained) await tx.machineSecretGrant.updateMany({ where: {
+                kind: 'session', sessionId: params.sessionId, machineId: modelPlacement.machineId, installationId: modelPlacement.installationId,
+                teamCredentialResourceId: oldResource.resourceId, resourceRevision: oldResource.resourceRevision,
+            }, data: { contentEnvelope: '' } });
+        }
     }
 
-    if (params.mode === 'owner' && params.usageLimitWaitV1) {
+    const usageLimitWait = 'usageLimitWaitV1' in params ? params.usageLimitWaitV1 : undefined;
+    if (usageLimitWait) {
         await publishSessionUsageLimitWaitInTx(tx, {
             sessionId: params.sessionId, accountId: access.sessionOwnerId, archived: current.archivedAt !== null,
-            intentRevision: nextMetadataVersion, wait: params.usageLimitWaitV1,
+            intentRevision: nextMetadataVersion, wait: usageLimitWait,
         });
     }
 
@@ -6045,6 +6127,13 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
         agentStateVersion: nextAgentStateVersion,
         occurrences: sessionMetadataTupleRequestOccurrences(params),
         presetPoolSelections,
+        ...(machinePublisher ? { runtimeComposition: {
+            publisherAuthority: {
+                accountId: params.actorUserId, sessionId: params.sessionId,
+                machineId: machinePublisher.machineId, committedFence: current.lastActiveAt,
+            },
+            ownerActivityDelivery: "rich_sender" as const,
+        } } : {}),
     });
     const recipientCursors = await markSessionProjectionRecipientsChanged({
         tx,
@@ -6052,7 +6141,7 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
         recipientAccountIds: access.recipientAccountIds,
         hintForRecipient: accountId => ({
             sharedMetadataVersion: nextMetadataVersion,
-            ...(accountId === access.sessionOwnerId && params.mode === 'owner' && params.usageLimitWaitV1
+            ...(accountId === access.sessionOwnerId && usageLimitWait
                 ? { usageLimitWaitChanged: true } : {}),
         }),
         ...(publication?.publishCurrentView ? { currentViewPublication: { kind: 'envelope_tuple_v1', sessionOwnerId: access.sessionOwnerId } } as const : {}),
@@ -6068,9 +6157,13 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
         recipientCursors,
         access.sessionOwnerId,
         accountCurrentness.currentness.encryptionMode,
-        agentStateChanged
-            ? { ...runtimeProjection, ...projectNewAgentRequests(sessionMetadataTupleRequestOccurrences(params)) }
-            : runtimeProjection,
+        {
+            ...runtimeProjection,
+            ...(agentStateChanged ? projectNewAgentRequests(sessionMetadataTupleRequestOccurrences(params)) : {}),
+            ...(publication?.publishCurrentView && (agentStateChanged || pendingRequestCountsWereWritten)
+                ? { remainingNativeRequestCountsV1: await readRemainingNativeRequestCountsInTx(tx, params.sessionId,
+                    sharedConfirmationSummary.pendingSharedActionConfirmationCount === undefined ? { onlyWhenRetained: true } : undefined) } : {}),
+        },
         { ownerMetadata: ownerMetadataChanged, agentState: agentStateChanged },
         ownerMetadataMode !== accountMode ? sessionPlacement : undefined,
     );

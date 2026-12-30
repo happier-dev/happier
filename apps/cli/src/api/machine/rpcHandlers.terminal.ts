@@ -1,3 +1,5 @@
+import { readRestrictedSessionShellTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { readRunningNativeSessionShellPlacement } from '@/daemon/sessionRegistry';
 import { readAgentIsolationMemberDirectories } from '@/daemon/agentIsolation/prepareNativeOperation';
 import { readMemberAgentCliLaunchContext } from '@/plugins/runtime/exec/system/tools/memberAgentCliLaunch';
 import { matchesTerminalRequesterCustody } from '@/terminal/pty/custody';
@@ -31,7 +33,7 @@ import { findDeclaredPackageScript } from '@/daemon/local/services/launch/runTar
 import { isWorkspacePathWithin } from '@/daemon/local/services/inventory/provenance';
 import { readNativePackage } from '@/workspaces/projectSetup/nativePackageScripts';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { projectRuntimeAccountRowsInput, readProjectAccountRows, type ProjectRuntimeAccountAccess } from '@/workspaces/projectAccountRows';
+import { projectRuntimeAccountRowsInput, readProjectAccountRows, type ProjectLiveRuntimeAccountAccess } from '@/workspaces/projectAccountRows';
 import { readAcceptedManagedWorkspaceRef } from '@/workspaces/acceptedManagedWorkspace';
 import { ensureAcceptedManagedWorkspaceTarget } from '@/daemon/sessions/sessionTargetWorkspaces';
 import type { ProjectFiniteActionRuntime } from '@/workspaces/projectSetup/projectFiniteAction';
@@ -161,7 +163,7 @@ export type MachineTerminalAccountReadRuntime = Readonly<{
   serverHttpBaseUrl: string;
   isCurrent?: () => Promise<boolean>;
 }>;
-export type MachineTerminalOwnSessionReadRuntime = Omit<MachineTerminalAccountReadRuntime, 'credentials'> & ProjectRuntimeAccountAccess;
+export type MachineTerminalOwnSessionReadRuntime = Omit<MachineTerminalAccountReadRuntime, 'credentials'> & ProjectLiveRuntimeAccountAccess;
 
 function terminalStreamUnavailable(): { ok: false; code: 'terminal_byte_stream_unavailable'; message: string } {
   return {
@@ -284,19 +286,21 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
       && identity.requester.accountId === context?.machineAdmission?.custodianAccountId
       ? undefined : params.deps?.agentIsolation;
 
-  const resolveTerminalPlacement = (identity: HostRequesterExecutionIdentity, context?: RpcHandlerContext, ownSessionRunsAsMember?: boolean) =>
+  const resolveTerminalPlacement = (identity: HostRequesterExecutionIdentity, context?: RpcHandlerContext, ownSessionRunsAsMember?: boolean,
+    sessionShellIsolation?: ReturnType<NonNullable<MachineTerminalRpcHandlerDeps['agentIsolation']>['read']>) =>
     resolveHostRequesterTerminalPlacementForHost({
       identity,
       ownSessionRunsAsMember,
-      readPolicy: () => resolveTerminalAgentIsolation(identity, context)?.read(),
+      readPolicy: () => sessionShellIsolation ?? resolveTerminalAgentIsolation(identity, context)?.read(),
       platform: params.deps?.platform,
     });
 
   // The placement owner refuses an unread isolation policy with Session launch's typed cause.
   // The terminal then runs as the identity its placement selects.
-  const placeTerminal = (identity: Exclude<HostRequesterExecutionIdentity, { kind: 'unknown' }>, context?: RpcHandlerContext, ownSessionRunsAsMember?: boolean) => {
+  const placeTerminal = (identity: Exclude<HostRequesterExecutionIdentity, { kind: 'unknown' }>, context?: RpcHandlerContext, ownSessionRunsAsMember?: boolean,
+    sessionShellIsolation?: Parameters<typeof resolveTerminalPlacement>[3]) => {
     try {
-      const placement = resolveTerminalPlacement(identity, context, ownSessionRunsAsMember);
+      const placement = resolveTerminalPlacement(identity, context, ownSessionRunsAsMember, sessionShellIsolation);
       return { ok: true as const, placement, identity: resolveHostRequesterTerminalIdentityForHost(identity, placement) };
     } catch (error) { if (!isPluginError(error)) throw error; return { ok: false as const, error }; }
   };
@@ -379,11 +383,38 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
     return undefined;
   };
 
+  const readSessionShellBinding = (context?: RpcHandlerContext) => {
+    const binding = context?.localActionContext?.externalActionExecutionAuthorization?.binding;
+    const target = binding && readRestrictedSessionShellTargetV1(binding);
+    return target && binding ? { target, binding } : undefined;
+  };
+
   const resolveOwnSessionCustody = async (sessionId: string, cwdInput: string | undefined, context: RpcHandlerContext,
     memberRequester?: RequesterWorkAttributionV1)
     : Promise<Readonly<{ ok: true; cwd: string; custody: TerminalPtyCustody; ownSessionRunsAsMember?: true }> | DaemonTerminalError> => {
     const admission = context.machineAdmission;
     if (!admission || context.signal.aborted) return err('terminal_forbidden');
+    const sessionShell = readSessionShellBinding(context);
+    if (sessionShell) {
+      const { binding, target } = sessionShell;
+      const serverId = params.deps?.serverId;
+      if (target.sessionId !== sessionId || !serverId) return err('terminal_forbidden');
+      const placement = await readRunningNativeSessionShellPlacement(sessionId, {
+        serverId: binding.serverIdentityId, accountId: admission.actorAccountId,
+        machineId: admission.machineId, installationId: admission.installationId,
+      });
+      if (!placement || context.signal.aborted) return err('terminal_forbidden');
+      const root = resolveCwd(placement.directory);
+      if (!root.ok) return root;
+      if (cwdInput !== undefined) {
+        const requested = resolveCwd(cwdInput);
+        if (!requested.ok || normalizeWorkspaceRootPathV1(requested.cwd) !== normalizeWorkspaceRootPathV1(root.cwd)) return err('terminal_cwd_denied');
+      }
+      return { ok: true, cwd: root.cwd,
+        ...(placement.ownSessionRunsAsMember ? { ownSessionRunsAsMember: true as const } : {}),
+        custody: { kind: 'session', serverId, requesterAccountId: admission.actorAccountId,
+          machineId: admission.machineId, installationId: admission.installationId, sessionId, rootPath: root.cwd } };
+    }
     try {
       const runtime = await params.deps?.accountReadRuntime?.(context);
       if (!runtime) return err('terminal_unavailable');
@@ -516,13 +547,20 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
     request: Parameters<typeof resolveTerminalCustody>[0], context?: RpcHandlerContext) => {
     // Machine Shell retains person placement. A custodian opening a Shell in
     // their own Session can use the member that actually started that Session.
-    const cwd = (params.deps?.platform ?? process.platform) === 'linux'
+    const sessionShell = readSessionShellBinding(context);
+    const cwd = sessionShell && context ? await resolveOwnSessionCustody(sessionShell.target.sessionId, request.cwd, context)
+      : (params.deps?.platform ?? process.platform) === 'linux'
       && identity.kind === 'owner_person' && !identity.machineManager && request.sessionId && !request.workspace && !request.launch
       && !params.deps?.requiredSessionId && context?.machineAdmission
       ? await resolveOwnSessionCustody(request.sessionId, request.cwd, context, identity.requester) : undefined;
     if (cwd && !cwd.ok) return cwd;
-    const placed = placeTerminal(identity, context, cwd?.ownSessionRunsAsMember);
-    return placed.ok ? { ...placed, cwd } : { ok: false as const, ...normalizeActionExecutorThrownError(placed.error) };
+    const sessionShellIsolation = sessionShell ? resolveTerminalAgentIsolation(identity, context)?.read() : undefined;
+    if (sessionShell && !sessionShellIsolation) return unavailableIdentityTransport();
+    const placed = placeTerminal(identity, context, cwd?.ownSessionRunsAsMember, sessionShellIsolation);
+    if (!placed.ok) return { ok: false as const, ...normalizeActionExecutorThrownError(placed.error) };
+    if (sessionShell && (placed.placement !== (cwd?.ownSessionRunsAsMember ? 'member' : 'daemon')
+      || placed.placement === 'member' && !params.deps?.nativeOperationRuntime)) return unavailableIdentityTransport();
+    return { ...placed, cwd };
   };
 
   /** Open-ended viewers end on Machine access loss; other reads end at their next admission. */
@@ -538,6 +576,8 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
     const requesterIdentity = purpose === 'control' && !managedProject ? (await resolveRequesterIdentity(context)).identity : undefined;
     if (requesterIdentity?.kind === 'unknown') return false;
     const terminal = manager.get(terminalId);
+    const sessionShell = readSessionShellBinding(context);
+    if (terminal && sessionShell && (custody?.kind !== 'session' || custody.sessionId !== sessionShell.target.sessionId)) return false;
     // Removal ends terminal custody. A still-admitted reader must reach the
     // manager's not-found result; only a live owner can require custody checks.
     if (!terminal) return context?.machineAdmission
@@ -789,7 +829,8 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
       return { ...launchProcess, env: { ...launchProcess.env, [SESSION_REQUESTED_DIRECTORY_ENV]: '~' } };
     }
     const runtime = params.deps?.nativeOperationRuntime;
-    if (!input.sessionId || request.launch?.kind === 'agent_login' || !runtime || !input.context) return launchProcess;
+    if (!input.sessionId || request.launch?.kind === 'agent_login' || !runtime || !input.context
+      || readSessionShellBinding(input.context)) return launchProcess;
     const credentials = await runtime.prepareConnectedAccountProcessEnvironment({
       authorization: input.context.callerInputAuthorization, requesterAccountId: input.requesterAccountId,
       sessionId: input.sessionId, operationId: input.context.transportRequestId ?? input.terminalKey,
@@ -937,8 +978,16 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
     const parsed = DaemonTerminalListRequestV1Schema.safeParse(raw);
     if (!parsed.success) return err('terminal_invalid_request');
     if (context?.machineAdmission && context.signal.aborted) return err('terminal_forbidden');
+    const sessionShell = readSessionShellBinding(context);
     let qualifiedCustody: TerminalPtyCustody | undefined;
-    if (parsed.data.workspace) {
+    if (sessionShell) {
+      if (parsed.data.workspace || parsed.data.machineShell) return err('terminal_forbidden');
+      const resolved = await resolveRequesterIdentity(context);
+      if (resolved.identity.kind === 'unknown') return unavailableIdentityTransport(resolved.cause);
+      const availability = await placeRequestedTerminal(resolved.identity, {}, context);
+      if (!availability.ok) return availability;
+      qualifiedCustody = availability.cwd?.custody;
+    } else if (parsed.data.workspace) {
       const admitted = await resolveTerminalCustody({ workspace: parsed.data.workspace }, context);
       if (!admitted.ok) return admitted;
       if (!admitted.custody || admitted.custody.kind === 'session') return err('terminal_forbidden');
@@ -959,10 +1008,16 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
     });
   });
 
+  const refusesSessionShellLaunch = (request: Parameters<typeof resolveTerminalCustody>[0], context?: RpcHandlerContext) => {
+    const shell = readSessionShellBinding(context);
+    return shell && (request.workspace || request.sessionId !== shell.target.sessionId || request.launch);
+  };
+
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_TERMINAL_ENSURE, async (raw: unknown, context) => {
     if (!config.enabled) return err('terminal_disabled');
     const parsed = DaemonTerminalEnsureRequestSchema.safeParse(raw);
     if (!parsed.success) return err('terminal_invalid_request');
+    if (refusesSessionShellLaunch(parsed.data, context)) return err('terminal_forbidden');
     if (parsed.data.workspace && isManagedWorkspaceRefV2(parsed.data.workspace)) {
       return openManagedProjectShell({ ...parsed.data, workspace: parsed.data.workspace }, context, false);
     }
@@ -1163,6 +1218,7 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
     if (!config.enabled) return err('terminal_disabled');
     const parsed = DaemonTerminalRestartRequestSchema.safeParse(raw);
     if (!parsed.success) return err('terminal_invalid_request');
+    if (refusesSessionShellLaunch(parsed.data, context)) return err('terminal_forbidden');
     if (parsed.data.recordedTerminalId !== undefined) {
       const { recordedTerminalId, terminalKey, sessionId } = parsed.data;
       if (!context || !await authorizeTerminal(recordedTerminalId, context)) return err('terminal_forbidden');

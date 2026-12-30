@@ -8,13 +8,13 @@ import { SystemTaskExecutionError } from '../runSystemTask.js';
 import { prepareDedicatedDaemonBootstrap, type DedicatedDaemonBootstrapExec } from './dedicatedDaemonBootstrap.js';
 import { buildDedicatedDaemonAccountCommand, buildDedicatedDaemonInvocationCommand, buildRemoteHappierInvocationCommand, DEDICATED_DAEMON_INSTALL_HOME } from './remoteBootstrapCommandBuilder.js';
 import { buildEnsureCurrentUserLingerCommand, readCurrentUserLingerOutcome } from '../../machineSetup/userLinger.js';
+import { resolveManagedGuestCliHomePlacement, type ManagedGuestCliHomePlacement } from './managedGuestCliSupplier.js';
 
 /** Installation placement is selected once here; platform adapters supply only IO. */
 export type RemoteCliInstallation = Readonly<{
   remoteHomeDir?: string;
   daemonUsername?: 'happier';
-  guestCli?: RemoteBootstrapMachineParams['guestCli'];
-} & ({ requireHomePayload: true; homeUrl: string } | { requireHomePayload?: false; homeUrl?: undefined })>;
+} & ManagedGuestCliHomePlacement>;
 
 export type RemoteCliInstallTransport = Readonly<{
   exec: DedicatedDaemonBootstrapExec;
@@ -81,10 +81,9 @@ export async function installRemoteCli(input: Readonly<{
   // A Home that this setup creates on the host does not run yet, so it cannot name its CLI.
   const homeUrl = homeTarget?.applicationUrl
     ?? (bootstrap?.parsed.relayRuntime?.enabled ? undefined : bootstrap?.parsed.relay.relayUrl);
-  // Standalone alpha setup follows the App's release even when joining an older Home.
-  const sourcePlacement: RemoteCliInstallation = homeUrl && (managedEnrollment || input.channel !== 'alpha')
-    ? { requireHomePayload: true, homeUrl,
-      ...(managedEnrollment && bootstrap?.parsed.guestCli ? { guestCli: bootstrap.parsed.guestCli } : {}) } : {};
+  const sourcePlacement = resolveManagedGuestCliHomePlacement({
+    homeUrl, channel: input.channel, managedEnrollment: !!managedEnrollment, guestCli: managedEnrollment ? bootstrap?.parsed.guestCli : undefined,
+  });
   const preparedCliPath = bootstrap?.preparedCliPath;
   let inherited: Readonly<{ binaryPath: string }> | undefined;
   if (preparedCliPath) {

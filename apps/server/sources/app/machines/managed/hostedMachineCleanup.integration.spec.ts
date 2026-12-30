@@ -47,7 +47,7 @@ import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happi
 import type { ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import { deleteQualifiedConnectedServiceCredential, mutateQualifiedConnectedServiceCredential } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { admitManagedControl, reportManagedAcquire, submitManagedAcquire } from './managedMutations';
-import { ManagedMachineError, readManagedAdmissionState, readStoredOpaquePresetLaunch, storeOpaquePresetLaunch } from './managedRows';
+import { ManagedMachineError, readManagedAcquisitionIdentity, readManagedAdmissionState, readStoredOpaquePresetLaunch, storeOpaquePresetLaunch } from './managedRows';
 import { startHostedPresetWorker } from '@/app/workers/hostedPresetWorker';
 import { isManagedHomeOwnedControlV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 
@@ -497,6 +497,54 @@ it('purges an Account after its own cloud provider still refuses on the retentio
         expect(pending.value).not.toContain(readManagedAdmissionState(row.admittedInput).hostedTeardownCopyDataKeySealed);
         await finishPendingAccountErasures();
         expect(providerAttempts()).toHaveLength(2);
+    } finally {
+        fetchBoundary.mockRestore();
+    }
+});
+
+it('keeps the connected provider credential needed to finish a computer erasure', async () => {
+    const sandboxId = 'erasure-own-connected-sandbox';
+    const { account, row } = await createEncryptedHostedCleanupFixture({ sandboxId, connectedKey: 'e2b-connected-test-key' });
+    const machine = await db.machine.create({ data: {
+        id: randomUUID(), accountId: account.id, metadata: 'metadata', metadataBytes: Buffer.from('metadata bytes'),
+        daemonState: 'daemon state', daemonStateBytes: Buffer.from('daemon state bytes'),
+        dataEncryptionKey: Buffer.from('key'), daemonStateVersion: 4, active: true,
+    } });
+    const admission = readManagedAdmissionState(row.admittedInput);
+    const acquisition = readManagedAcquisitionIdentity(row.admittedInput);
+    await db.managedMachine.update({ where: { id: row.id }, data: {
+        enrolledMachineId: machine.id, machineSetup: { state: 'pending' },
+        admittedInput: { ...admission, homeCreation: { agentStart: { prompt: 'Initial request' } } },
+    } });
+    const removed: string[] = [];
+    const providerFetch = createFakeE2bDeleteFetch({ deletedIds: removed, managedIdBySandboxId: new Map([[sandboxId, row.id]]) });
+    let available = false;
+    const fetchBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+        if (!available && init?.method === 'DELETE') {
+            return Promise.resolve(Response.json({ message: 'provider unavailable' }, { status: 503 }));
+        }
+        return providerFetch(input, init);
+    });
+    try {
+        expect(await deleteAccountForErasure({ accountId: account.id }))
+            .toMatchObject({ status: 'disabled_pending_completion', unconfirmedMachines: [{ managedId: row.id }] });
+        await expect(db.serviceAccountToken.count({ where: { accountId: account.id } })).resolves.toBe(1);
+        await expect(db.machine.findUnique({ where: { id: machine.id } })).resolves.toMatchObject({
+            metadata: '', metadataBytes: null, daemonState: null, daemonStateBytes: null, dataEncryptionKey: null,
+            daemonStateVersion: 4, active: true,
+        });
+        const retained = await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
+        expect(retained).toMatchObject({ machineSetup: null, launch: row.launch, resource: row.resource });
+        const retainedAdmission = readManagedAdmissionState(retained.admittedInput);
+        expect(retainedAdmission.homeCreation?.agentStart).toBeUndefined();
+        expect(readManagedAcquisitionIdentity(retained.admittedInput)).toEqual(acquisition);
+        expect(retainedAdmission).toMatchObject(admission);
+
+        available = true;
+        await finishPendingAccountErasures();
+        expect(removed).toEqual([sandboxId]);
+        await expect(db.account.findUnique({ where: { id: account.id } })).resolves.toBeNull();
+        await expect(db.serviceAccountToken.count({ where: { accountId: account.id } })).resolves.toBe(0);
     } finally {
         fetchBoundary.mockRestore();
     }

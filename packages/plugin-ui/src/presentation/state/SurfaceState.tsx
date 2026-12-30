@@ -253,8 +253,8 @@ function disclosesDiagnostic(kind: HappierSurfaceStateKind) {
   return kind === 'error' || kind === 'unavailable' || kind === 'warning';
 }
 
-function diagnosticText(code: string, detail?: string | null) {
-  return detail ? `${code}\n${detail}` : code;
+function diagnosticText(code?: string | null, detail?: string | null) {
+  return code && detail ? `${code}\n${detail}` : code || detail || '';
 }
 
 /** The present: a working ring (when busy) and one tabular line. */
@@ -580,6 +580,9 @@ export function HappierSurfaceState(props: HappierSurfaceStateProps) {
   );
 }
 
+/** In a row beside other controls the line still ends at its container's edge, so its sentence wraps instead of leaving the page. */
+const LINE_BOUNDS = { minWidth: 0, maxWidth: '100%' } as const;
+
 /**
  * One error, empty or waiting line (final-acceptance 10, owner 11-06): the cause on the leading edge and its
  * recovery on the trailing edge of the same row. A failure that carries Details is a small block instead (owner
@@ -599,9 +602,9 @@ function HappierSurfaceStateLineView(props: HappierSurfaceStateProps) {
       style={{ width: 0, height: 0 }}
     />
   ) : null;
-  // A line among a menu's rows stays one sentence; a failure line anywhere else keeps its code one press away.
-  const details = props.diagnosticCode && disclosesDiagnostic(props.kind) && props.lineDensity !== 'menu'
-    ? diagnosticText(props.diagnosticCode, props.diagnosticDetail)
+  // A line among a menu's rows stays one sentence; other failure lines disclose their diagnostics.
+  const details = disclosesDiagnostic(props.kind) && props.lineDensity !== 'menu'
+    ? diagnosticText(props.diagnosticCode, props.diagnosticDetail) || null
     : null;
   // With Details the sentence, Details and the recovery all read in the body face, so the block has one type.
   const cause = props.lineAppearance === 'cause';
@@ -680,12 +683,20 @@ function HappierSurfaceStateLineView(props: HappierSurfaceStateProps) {
   ) : (
     props.actionSlot
   ));
+  const sentenceRegion = details && props.accessibilitySemantics ? liveRegionProps : undefined;
+  const blockRegion = sentenceRegion ? undefined : liveRegionProps;
   if (cause) {
+    const sentence = (
+      <>
+        {bindings.renderText({ role: 'causeTitle', metrics: CAUSE_TITLE_METRICS, children: props.lineText })}
+        {props.lineSubtitle != null ? bindings.renderText({ role: 'line', metrics: textMetrics, children: props.lineSubtitle }) : null}
+      </>
+    );
     return (
-      <View>
+      <View style={LINE_BOUNDS}>
         <View
           testID={props.testID}
-          {...liveRegionProps}
+          {...blockRegion}
           style={{
             backgroundColor: bindings.causeFill,
             borderRadius: CAUSE_BLOCK_METRICS.radiusPx,
@@ -694,8 +705,7 @@ function HappierSurfaceStateLineView(props: HappierSurfaceStateProps) {
             gap: CAUSE_BLOCK_METRICS.gapPx,
           }}
         >
-          {bindings.renderText({ role: 'causeTitle', metrics: CAUSE_TITLE_METRICS, children: props.lineText })}
-          {props.lineSubtitle != null ? bindings.renderText({ role: 'line', metrics: textMetrics, children: props.lineSubtitle }) : null}
+          {sentenceRegion ? <View {...sentenceRegion} style={{ gap: CAUSE_BLOCK_METRICS.gapPx }}>{sentence}</View> : sentence}
           {lineActions}
           {detailsBesideToggle ? null : openedDetails}
         </View>
@@ -707,11 +717,11 @@ function HappierSurfaceStateLineView(props: HappierSurfaceStateProps) {
     <View
       style={
         props.fillsContainer
-          ? { flexGrow: 1, justifyContent: 'center' }
-          : undefined
+          ? { ...LINE_BOUNDS, flexGrow: 1, justifyContent: 'center' }
+          : LINE_BOUNDS
       }
     >
-      <View {...liveRegionProps}>
+      <View {...blockRegion}>
         <HappierStateLine
           testID={props.testID}
           icon={props.glyph}
@@ -724,15 +734,15 @@ function HappierSurfaceStateLineView(props: HappierSurfaceStateProps) {
           below={detailsBesideToggle ? undefined : openedDetails}
         >
           {props.lineSubtitle != null ? (
-            <View>
+            <View {...sentenceRegion}>
               {bindings.renderText({ role: 'lineTitle', metrics: textMetrics, children: props.lineText })}
               {bindings.renderText({ role: 'line', metrics: textMetrics, children: props.lineSubtitle })}
             </View>
-          ) : bindings.renderText({
-            role: 'line',
-            metrics: textMetrics,
-            children: props.lineText,
-          })}
+          ) : sentenceRegion ? (
+            <View {...sentenceRegion}>
+              {bindings.renderText({ role: 'line', metrics: textMetrics, children: props.lineText })}
+            </View>
+          ) : bindings.renderText({ role: 'line', metrics: textMetrics, children: props.lineText })}
         </HappierStateLine>
       </View>
       {/* With Details offered the toggle is the QA handle; the code stays out of the tree until opened. */}

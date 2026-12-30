@@ -530,11 +530,13 @@ type AccountEncryptionIdentityReadOptions = AccountEncryptionCurrentnessReadOpti
     canonicalServerId?: string;
     /** Internal opt-in for socket-boot admission handoff (resolveScopedAccountEncryption -> apiSocket.initialize). */
     seedSocketBootWitness?: true;
+    /** How long an unanswered `readTransport` read may take. */
+    timeoutMs?: number;
 }>;
 
 async function readPendingAccountEncryptionCurrentness(
     credentials: AuthCredentials,
-    { request, readTransport, canonicalServerId, seedSocketBootWitness, signal }: AccountEncryptionIdentityReadOptions,
+    { request, readTransport, canonicalServerId, seedSocketBootWitness, signal, timeoutMs }: AccountEncryptionIdentityReadOptions,
 ): Promise<AccountEncryptionCurrentnessResponse> {
     const credScopeKey = resolveAuthCredentialsScopeKey(credentials);
     if (!readTransport && !request) {
@@ -592,7 +594,8 @@ async function readPendingAccountEncryptionCurrentness(
     const homeScopeId = transportHome?.portableIdentity ?? transportHome?.profileId ?? effectiveServerId ?? '';
     const physicalRequest: AccountEncryptionCurrentnessReadOptions['request'] = readTransport
         ? lendHttpConditionalTransportScope(
-            (path, init, options) => readTransport.read(path, init, { ...options, recoveryRead: false }, bufferResponse),
+            (path, init, options) => readTransport.read(path, init, { ...options, recoveryRead: false,
+                ...(timeoutMs === undefined ? {} : { timeoutMs }) }, bufferResponse),
             readTransport,
         )
         : request;

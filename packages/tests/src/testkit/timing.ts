@@ -10,12 +10,17 @@ type WaitOptions = {
   context?: string;
 };
 
+// Most waits read a Home. 20 reads a second pass a person's limits (300 to 600
+// a minute) within seconds, so a wait that lasts longer asks at waitForApi's pace.
+const QUICK_WAIT_MS = 2_000;
+const QUICK_INTERVAL_MS = 50;
+const API_INTERVAL_MS = 500;
+
 export async function waitFor(
   predicate: () => boolean | Promise<boolean>,
   opts?: WaitOptions,
 ): Promise<void> {
   const timeoutMs = opts?.timeoutMs ?? 15_000;
-  const intervalMs = opts?.intervalMs ?? 50;
   const failFast = opts?.failFast === true;
   const shouldRetryOnError = opts?.shouldRetryOnError ?? (() => true);
   const contextSuffix = typeof opts?.context === 'string' && opts.context.trim().length > 0 ? ` (${opts.context.trim()})` : '';
@@ -41,7 +46,8 @@ export async function waitFor(
         throw error;
       }
     }
-    await sleep(intervalMs);
+    await sleep(opts?.intervalMs
+      ?? (Date.now() - startedAt < QUICK_WAIT_MS ? QUICK_INTERVAL_MS : API_INTERVAL_MS));
   }
 
   if (lastError) {
@@ -57,5 +63,5 @@ export function waitForApi(
   predicate: () => boolean | Promise<boolean>,
   opts?: Omit<WaitOptions, 'intervalMs'>,
 ): Promise<void> {
-  return waitFor(predicate, { ...opts, intervalMs: 500 });
+  return waitFor(predicate, { ...opts, intervalMs: API_INTERVAL_MS });
 }

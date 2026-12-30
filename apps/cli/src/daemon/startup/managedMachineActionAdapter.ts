@@ -20,7 +20,7 @@ import type { SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/crea
 import { projectManagedWorkflowGuestProjectV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type { ManagedMachineFullV1, ManagedMachineV1, ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { ManagedPolicyPurposeV1Schema, type ManagedPolicyPurposeV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
+import { ManagedPolicyPurposeV1Schema, type ManagedPendingAcquisitionWakeV1, type ManagedPolicyPurposeV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import { readTriggerPresetV1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { randomUUID } from 'node:crypto';
@@ -218,8 +218,14 @@ async function withBoundDriver<T>(params: ManagedMachineActionAdapterParams, sig
                 registry: lease.registry, isCurrent: () => current, readCredentialConfigurationRevision });
         } finally {
             current = false;
-            try { if (accountRuntime) await accountRuntime.then(runtime => runtime.registry.dispose(), () => {}); }
-            finally { await lease.release(); }
+            try {
+                if (accountRuntime) await accountRuntime.then(runtime => runtime.registry.dispose(), () => {});
+            } catch {
+                try { logger.warnLocalFile('[managed] Failed to dispose the bound Account runtime'); }
+                catch { /* Logging cannot replace the Action result. */ }
+            } finally {
+                await lease.release();
+            }
         }
 }
 
@@ -430,7 +436,7 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
             try {
                 return await withBoundDriver(params, signal, async (_driver, _credentials, host) =>
                     await prepareMachinePresetOnHost({ ...request, signal, context: { ...request.context, signal } },
-                        { ...host, machineId: params.machineId, serverBaseUrl: params.serverBaseUrl }));
+                        { ...host, machineId: params.machineId, serverBaseUrl: params.serverBaseUrl, daemonShutdownSignal: shutdown }));
             } catch (error) {
                 // The generic executor hides a thrown error's code; this owner's typed failure keeps it, as its siblings do.
                 if (error instanceof ManagedMachineControllerError) return error.toActionFailure(MACHINE_PRESET_PREPARE_ACTION_ID_V1);
@@ -766,94 +772,111 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
                 ? request.purpose.target : undefined;
             const requestId = finiteRequestId ?? request.retentionRequestId ?? randomUUID();
             const schedulerSignal = finiteRequestId === undefined ? request.signal : undefined;
-            let completion: Promise<ActionExecuteResult> | undefined;
-            // Who asked: a person never waits for the answer to somebody else's question, nor to their Agent's or their token's.
-            const origin = finiteTarget && request.actionOrigin?.binding;
-            const requester = origin ? [origin.accountId, 'credentialId' in origin ? origin.credentialId : null,
-                origin.sessionActionOrigin?.caller.sessionId ?? null] : null;
-            const observed = await params.observeActionExecution({ actionId,
-                input: { managedId: request.machine.id, purpose: request.purpose, ...(requester ? { requester } : {}) },
-                ...(finiteTarget ? { joinEarlierActive: (input: unknown) => {
-                    if (!input || typeof input !== 'object' || Reflect.get(input, 'managedId') !== request.machine.id
-                        || !isDeepStrictEqual(Reflect.get(input, 'requester') ?? null, requester)) return false;
-                    const purpose = ManagedPolicyPurposeV1Schema.safeParse(Reflect.get(input, 'purpose'));
-                    if (!purpose.success || purpose.data.kind !== 'accepted-input-start'
-                        || purpose.data.target.origin.kind !== 'finite-command') return false;
-                    const target = purpose.data.target;
-                    return target.homeId === finiteTarget.homeId && target.managedId === finiteTarget.managedId
-                        && target.expectedIntentRevision === finiteTarget.expectedIntentRevision
-                        && target.enrolledMachineId === finiteTarget.enrolledMachineId
-                        && target.controller?.machineId === finiteTarget.controller?.machineId
-                        && target.controller?.installationId === finiteTarget.controller?.installationId;
-                } } : {}),
-                ...(request.response ? { response: request.response } : {}),
-                actionRequestId: requestId, execute: operation => {
-                    operation.operationOwnerUpdate?.update({ domainRef: { kind: 'managedMachine', id: request.machine.id } });
-                    completion = (async () => {
-                        // Scheduler withdrawal retires scheduler work. Finite RPC
-                        // transport retirement only detaches its observer.
-                        const lifetime = schedulerSignal ? AbortSignal.any([operation.signal, schedulerSignal]) : operation.signal;
-                        const cancel = () => {
-                            try { logger.warnLocalFile('[managed-policy.operation-abort]', { managedId: request.machine.id,
-                                operationId: operation.operationAcceptance?.operationId,
-                                reasonCode: operation.signal.aborted ? 'operation_cancelled' : 'policy_scheduler_aborted' }); } catch { /* Diagnostic only. */ }
-                        };
-                        lifetime.addEventListener('abort', cancel, { once: true });
-                        if (lifetime.aborted) cancel();
-                        let retained: Awaited<ReturnType<NonNullable<NonNullable<ReturnType<typeof readRequesterAccountActionContext>>['retainForOperation']>>> | undefined;
-                        try {
-                            if (finiteTarget && operation.earlierActiveResult) {
-                                return await waitForObservation(operation.earlierActiveResult, lifetime);
+            type BoundDriver = Parameters<Parameters<typeof withBoundDriver>[2]>[0];
+            type WakeQualification = NonNullable<Awaited<ReturnType<BoundDriver['qualifyWakeTakeover']>>>;
+            const observe = params.observeActionExecution;
+            const observePolicy = async (takeover?: { driver: BoundDriver; qualification: WakeQualification }): Promise<ActionExecuteResult> => {
+                let completion: Promise<ActionExecuteResult> | undefined;
+                // Who asked: a person never waits for the answer to somebody else's question, nor to their Agent's or their token's.
+                const origin = finiteTarget && request.actionOrigin?.binding;
+                const requester = origin ? [origin.accountId, 'credentialId' in origin ? origin.credentialId : null,
+                    origin.sessionActionOrigin?.caller.sessionId ?? null] : null;
+                const observed = await observe({ actionId,
+                    input: { managedId: request.machine.id, purpose: request.purpose, ...(requester ? { requester } : {}) },
+                    ...(finiteTarget ? { joinEarlierActive: (input: unknown) => {
+                        if (!input || typeof input !== 'object' || Reflect.get(input, 'managedId') !== request.machine.id
+                            || !isDeepStrictEqual(Reflect.get(input, 'requester') ?? null, requester)) return false;
+                        const purpose = ManagedPolicyPurposeV1Schema.safeParse(Reflect.get(input, 'purpose'));
+                        if (!purpose.success || purpose.data.kind !== 'accepted-input-start'
+                            || purpose.data.target.origin.kind !== 'finite-command') return false;
+                        const target = purpose.data.target;
+                        return target.homeId === finiteTarget.homeId && target.managedId === finiteTarget.managedId
+                            && target.expectedIntentRevision === finiteTarget.expectedIntentRevision
+                            && target.enrolledMachineId === finiteTarget.enrolledMachineId
+                            && target.controller?.machineId === finiteTarget.controller?.machineId
+                            && target.controller?.installationId === finiteTarget.controller?.installationId;
+                    } } : {}),
+                    ...(request.response ? { response: request.response } : {}),
+                    actionRequestId: requestId, execute: operation => {
+                        operation.operationOwnerUpdate?.update({ domainRef: { kind: 'managedMachine', id: request.machine.id } });
+                        completion = (async () => {
+                            // Scheduler withdrawal retires scheduler work. Finite RPC
+                            // transport retirement only detaches its observer.
+                            const lifetime = schedulerSignal ? AbortSignal.any([operation.signal, schedulerSignal]) : operation.signal;
+                            const cancel = () => {
+                                try { logger.warnLocalFile('[managed-policy.operation-abort]', { managedId: request.machine.id,
+                                    operationId: operation.operationAcceptance?.operationId,
+                                    reasonCode: operation.signal.aborted ? 'operation_cancelled' : 'policy_scheduler_aborted' }); } catch { /* Diagnostic only. */ }
+                            };
+                            lifetime.addEventListener('abort', cancel, { once: true });
+                            if (lifetime.aborted) cancel();
+                            let retained: Awaited<ReturnType<NonNullable<NonNullable<ReturnType<typeof readRequesterAccountActionContext>>['retainForOperation']>>> | undefined;
+                            try {
+                                if (finiteTarget && operation.earlierActiveResult) {
+                                    return await waitForObservation(operation.earlierActiveResult, lifetime);
+                                }
+                                if (finiteTarget && request.machine.intentRevision !== finiteTarget.expectedIntentRevision) {
+                                    return { ok: false as const, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+                                }
+                                const requester = finiteRequestId === undefined ? null : readRequesterAccountActionContext(request.actionOrigin);
+                                retained = await requester?.retainForOperation?.(lifetime);
+                                const actionOrigin = retained?.authorization ?? request.actionOrigin;
+                                const context = { ...operation, signal: lifetime };
+                                const executePolicy = (driver: BoundDriver) => driver.executePolicy(
+                                    request.machine, request.purpose, { requestId, context, signal: lifetime,
+                                        policySchedulerSignal: schedulerSignal,
+                                        ...(request.retentionContinuationRequestId ? { retentionContinuationRequestId: request.retentionContinuationRequestId } : {}),
+                                        ...(actionOrigin ? { actionOrigin } : {}),
+                                        runPolicyAction: (machine, runApproved, reviewedMachineRead, cause) => params.executeManagedPolicyAction!(
+                                            machine, context, runApproved, request.purpose, actionOrigin, reviewedMachineRead, cause) },
+                                    takeover?.qualification,
+                                );
+                                const result = await (takeover ? executePolicy(takeover.driver) : withBoundDriver(params, lifetime, executePolicy));
+                                return { ok: true as const, result };
+                            } catch (error) {
+                                const actionFailure = error && typeof error === 'object' && 'actionFailure' in error
+                                    ? ActionExecuteFailureSchema.safeParse(error.actionFailure) : null;
+                                if (!lifetime.aborted && actionFailure?.success) return actionFailure.data;
+                                if (lifetime.reason === MANAGED_MACHINE_POLICY_RETENTION_SATISFIED_ABORT
+                                    && operation.operationAcceptance?.operationId) {
+                                    return { ok: true as const, result: ManagedIntentResultSchema.parse({
+                                        kind: 'accepted', managedId: request.machine.id,
+                                        intentRevision: request.machine.intentRevision,
+                                        operation: { operationId: operation.operationAcceptance.operationId },
+                                    }) };
+                                }
+                                const supersededWait = request.purpose.kind === 'retention' && error instanceof ManagedRetentionWaitSuperseded;
+                                if (supersededWait) {
+                                    try { logger.warnLocalFile('[managed-policy.wait-superseded]', { managedId: request.machine.id,
+                                        operationId: operation.operationAcceptance?.operationId, reasonCode: error.code }); } catch { /* Diagnostic only. */ }
+                                }
+                                if (lifetime.aborted || supersededWait) {
+                                    return { ok: false as const, errorCode: 'cancelled', error: 'cancelled' };
+                                }
+                                return error instanceof ManagedMachineControllerError
+                                    ? error.toActionFailure(actionId)
+                                    : { ok: false as const, ...normalizeActionExecutorThrownError(error, actionId) };
+                            } finally {
+                                lifetime.removeEventListener('abort', cancel);
+                                await retained?.dispose();
                             }
-                            if (finiteTarget && request.machine.intentRevision !== finiteTarget.expectedIntentRevision) {
-                                return { ok: false as const, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
-                            }
-                            const requester = finiteRequestId === undefined ? null : readRequesterAccountActionContext(request.actionOrigin);
-                            retained = await requester?.retainForOperation?.(lifetime);
-                            const actionOrigin = retained?.authorization ?? request.actionOrigin;
-                            const context = { ...operation, signal: lifetime };
-                            const result = await withBoundDriver(params, lifetime, async driver => await driver.executePolicy(
-                                request.machine, request.purpose, { requestId, context, signal: lifetime,
-                                    policySchedulerSignal: schedulerSignal,
-                                    ...(request.retentionContinuationRequestId ? { retentionContinuationRequestId: request.retentionContinuationRequestId } : {}),
-                                    ...(actionOrigin ? { actionOrigin } : {}),
-                                    runPolicyAction: (machine, runApproved, reviewedMachineRead, cause) => params.executeManagedPolicyAction!(
-                                        machine, context, runApproved, request.purpose, actionOrigin, reviewedMachineRead, cause) },
-                            ));
-                            return { ok: true as const, result };
-                        } catch (error) {
-                            const actionFailure = error && typeof error === 'object' && 'actionFailure' in error
-                                ? ActionExecuteFailureSchema.safeParse(error.actionFailure) : null;
-                            if (!lifetime.aborted && actionFailure?.success) return actionFailure.data;
-                            if (lifetime.reason === MANAGED_MACHINE_POLICY_RETENTION_SATISFIED_ABORT
-                                && operation.operationAcceptance?.operationId) {
-                                return { ok: true as const, result: ManagedIntentResultSchema.parse({
-                                    kind: 'accepted', managedId: request.machine.id,
-                                    intentRevision: request.machine.intentRevision,
-                                    operation: { operationId: operation.operationAcceptance.operationId },
-                                }) };
-                            }
-                            const supersededWait = request.purpose.kind === 'retention' && error instanceof ManagedRetentionWaitSuperseded;
-                            if (supersededWait) {
-                                try { logger.warnLocalFile('[managed-policy.wait-superseded]', { managedId: request.machine.id,
-                                    operationId: operation.operationAcceptance?.operationId, reasonCode: error.code }); } catch { /* Diagnostic only. */ }
-                            }
-                            if (lifetime.aborted || supersededWait) {
-                                return { ok: false as const, errorCode: 'cancelled', error: 'cancelled' };
-                            }
-                            return error instanceof ManagedMachineControllerError
-                                ? error.toActionFailure(actionId)
-                                : { ok: false as const, ...normalizeActionExecutorThrownError(error, actionId) };
-                        } finally {
-                            lifetime.removeEventListener('abort', cancel);
-                            await retained?.dispose();
-                        }
-                    })();
-                    return completion;
-                } });
-            // Finite RPC acknowledges admission; scheduler callers continue
-            // awaiting this same host operation's terminal result.
-            return request.response === 'admission' ? observed : completion ? await completion : observed;
+                        })();
+                        return completion;
+                    } });
+                // Finite RPC acknowledges admission; scheduler callers continue
+                // awaiting this same host operation's terminal result.
+                return request.response === 'admission' ? observed : completion ? await completion : observed;
+            };
+            if (request.purpose.kind !== 'accepted-input-start' || request.purpose.target.origin.kind !== 'session-input'
+                || !request.machine.controller || request.machine.controller.machineId === params.machineId) return observePolicy();
+            return withBoundDriver(params, schedulerSignal, async driver => {
+                const qualification = await driver.qualifyWakeTakeover(request.machine, request.purpose, { requestId, signal: schedulerSignal });
+                return qualification ? observePolicy({ driver, qualification })
+                    : { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+            });
+        },
+        acquirePendingCreation: async (wake: ManagedPendingAcquisitionWakeV1, signal: AbortSignal): Promise<void> => {
+            await withBoundDriver(params, signal, driver => driver.acquirePendingCreation(wake, signal));
         },
         acquirePresetForRun: async (wake: ManagedPresetAcquisitionWakeV1, signal: AbortSignal): Promise<void> => {
             signal.throwIfAborted();

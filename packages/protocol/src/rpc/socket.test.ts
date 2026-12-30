@@ -27,8 +27,7 @@ it('retains Home admission for fresh starts while a trusted admitted start recei
       .toEqual({ kind: 'session.write', sessionId: 'session-a', authority: 'sessionOwner' });
   }
   expect(socketProtocol.resolveSocketRpcSameAccountSessionAuthorizationV1(SESSION_RPC_METHODS.EXECUTION_RUN_STOP,
-    'session-a', { admittedAgentStart: true })).toEqual(socketProtocol.resolveSocketRpcSameAccountSessionAuthorizationV1(
-    SESSION_RPC_METHODS.EXECUTION_RUN_STOP, 'session-a'));
+    'session-a')).toEqual({ kind: 'session.write', sessionId: 'session-a', authority: 'sessionOwner' });
   // Admission of a start supplies neither a permission actor nor another Session's access.
   expect(socketProtocol.resolveSocketRpcSameAccountSessionAuthorizationV1(RPC_METHODS.SESSION_PERMISSION_RESPOND,
     'session-a', { admittedAgentStart: true })).toBeNull();

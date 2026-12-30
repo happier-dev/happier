@@ -449,7 +449,7 @@ describe('Devcontainer native roles', () => {
 
   it.each([
     { runtime: 'docker', selected: 'docker' }, { runtime: 'podman', selected: 'podman' }, { runtime: undefined, selected: 'docker' },
-  ] as const)('settles an unacknowledged acquisition as absent through $selected (runtime=$runtime) without evaluating launch effects', async ({ runtime, selected }) => {
+  ] as const)('keeps an unacknowledged acquisition unknown through $selected (runtime=$runtime) without evaluating launch effects', async ({ runtime, selected }) => {
     const { requests, tools } = native({ runtime, inventory: result('') });
     const dependencies: string[] = [];
     const services = { exec: tools.exec, managedServices: { dependencies: { status: async (id: string) => {
@@ -460,7 +460,7 @@ describe('Devcontainer native roles', () => {
     try {
       expect(await kit.invokeAction('reconcile', { correlation: { managedId: 'managed-a', requestId: 'request-a',
         launch: { ...(runtime ? { runtime } : {}), workspaceFolder: configurationRoot, configuration: { kind: 'inline', config: '{}' } } } }, { surface: 'plugin' }))
-        .toEqual({ kind: 'rejected', code: 'managed_not_found' });
+        .toEqual({ kind: 'unknown', recovery: { reference: 'managed-a', reason: 'native_realization_unknown' } });
       expect(dependencies).toEqual([selected]);
       expect(requests.map(request => request.args)).toEqual([['ps', '--all', '--no-trunc', '--filter',
         'label=happier.managed-machine=managed-a', '--format', '{{.ID}}']]);
@@ -501,14 +501,24 @@ describe('Devcontainer native roles', () => {
     } finally { await kit.dispose(); }
   });
 
-  it.each(['docker', 'podman'] as const)('deletes the one %s container an unacknowledged acquisition left, and nothing else', async runtime => {
+  it.each(['docker', 'podman'] as const)('keeps checking an unacknowledged %s acquisition and deletes only its late container', async runtime => {
     const { requests, tools } = native({ runtime, deleteAbsent: true });
-    const services = { exec: tools.exec, managedServices: { dependencies: { status: async (id: string) => id === runtime
+    let registered = false;
+    const nativeRun = tools.exec.run;
+    const services = { exec: { ...tools.exec, run: async (...args: Parameters<ExecService['run']>) => {
+      if (!registered && args[0].args?.[0] === 'ps') return result('');
+      return nativeRun(...args);
+    } }, managedServices: { dependencies: { status: async (id: string) => id === runtime
       ? { state: 'ready', executable: tools.docker } : { state: 'missing', supported: true } } } } as unknown as PluginTestServicesFixture;
     const kit = await createPluginTestkit({ manifest: DEVCONTAINER_PLUGIN.manifest, module: DEVCONTAINER_PLUGIN, services });
     try {
-      const found = DEVCONTAINER_RECONCILIATION_SCHEMAS.result.parse(await kit.invokeAction('reconcile', { correlation: { managedId: 'managed-a',
-        requestId: 'request-a', launch: { runtime, configuration: { kind: 'image', image: 'example:latest' } } } }, { surface: 'plugin' }));
+      const correlation = { correlation: { managedId: 'managed-a', requestId: 'request-a',
+        launch: { runtime, configuration: { kind: 'image', image: 'example:latest' } } } };
+      expect(await kit.invokeAction('reconcile', correlation, { surface: 'plugin' })).toMatchObject({ kind: 'unknown' });
+      registered = true;
+      const found = DEVCONTAINER_RECONCILIATION_SCHEMAS.result.parse(
+        await kit.invokeAction('reconcile', correlation, { surface: 'plugin' }),
+      );
       if (found.kind !== 'pending') throw new Error(`Expected a removable container, got ${found.kind}`);
       const { value } = found.nativeOperationRef;
       expect(requests.some(request => request.args?.[0] === 'rm')).toBe(false);

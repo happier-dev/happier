@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { SUPPORTER_PROFILE_PATH_V1 } from '@happier-dev/protocol/plans/supporterV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
@@ -32,6 +33,11 @@ describe('SupporterCreditsRow', () => {
         const binding = await activateStorageAccountScope({ serverId, accountId });
         let publicName: string | null = 'Ada Lovelace';
         let fail = true;
+        for (const method of ['GET', 'PATCH']) {
+            homes.answer(serverId, `${method} ${SUPPORTER_PROFILE_PATH_V1}`, {
+                status: 404, body: { error: 'Not found', path: SUPPORTER_PROFILE_PATH_V1, method },
+            });
+        }
         homes.answer(serverId, '/v1/account/supporter', { select: () => ({ body: {
             record: { number: 1, kind: 'supporter_once', grantedAt: 1, recurringActive: false, revokedAt: null, code: 'a'.repeat(32), publicName },
         } }) });
@@ -65,16 +71,16 @@ describe('SupporterCreditsRow', () => {
         });
         // The plan page is open on this signed-in Account.
         const binding = await activateStorageAccountScope({ serverId, accountId: 'supporter-account' });
-        // The supporter's own record carries the name they chose.
         let publicName: string | null = null;
-        let githubLogin: string | null = null;
-        homes.answer(serverId, '/v1/account/supporter', { select: () => ({ body: {
-            record: { number: 1, kind: 'supporter_once', grantedAt: 1, recurringActive: false, revokedAt: null, code: 'a'.repeat(32), publicName, githubLogin },
-        } }) });
+        let label = false;
+        homes.answer(serverId, SUPPORTER_PROFILE_PATH_V1, { select: () => ({ body: { publicName, label } }) });
         const patches: unknown[] = [];
-        homes.answer(serverId, 'PATCH /v1/supporter/profile', { select: (input) => {
+        homes.answer(serverId, `PATCH ${SUPPORTER_PROFILE_PATH_V1}`, { select: (input) => {
             patches.push(input);
-            if (input && typeof input === 'object' && 'githubLogin' in input && input.githubLogin === null) githubLogin = null;
+            if (input && typeof input === 'object') {
+                if ('publicName' in input) publicName = input.publicName as string | null;
+                if ('label' in input) label = input.label === true;
+            }
             return { body: { ok: true } };
         } });
 
@@ -99,7 +105,7 @@ describe('SupporterCreditsRow', () => {
 
         // Someone already on the wall opens the row with their name in place.
         publicName = 'Ada Lovelace';
-        githubLogin = 'ada';
+        label = true;
         const again = await renderScreen(<SupporterCreditsRow />);
         await vi.waitFor(() => expect(again.root.find((node) => node.props.testID === 'plan-supporter-credits-switch' && typeof node.props.onValueChange === 'function').props.value).toBe(true));
         expect(again.root.find((node) => node.props.testID === 'plan-supporter-credits-name' && typeof node.props.onChangeText === 'function').props.value).toBe('Ada Lovelace');
@@ -108,7 +114,8 @@ describe('SupporterCreditsRow', () => {
         expect(labelSwitch().props.value).toBe(true);
         await act(async () => { labelSwitch().props.onValueChange(false); });
         await vi.waitFor(() => expect(again.findAllByTestId('plan-supporter-github-label-switch')).toHaveLength(0));
-        expect(patches.at(-1)).toEqual({ githubLogin: null });
+        expect(patches.at(-1)).toEqual({ label: false });
+        expect(label).toBe(false);
         expect(again.root.find((node) => node.props.testID === 'plan-supporter-credits-name' && typeof node.props.onChangeText === 'function').props.value).toBe('Ada Lovelace');
         await again.unmount();
         binding.dispose();

@@ -1,12 +1,12 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
-import {
-  createCartesiaTts, createDeepgramStt, createOpenAiCompatibleLlm, createOpenAiTts, type Llm, type Stt, type Tts,
-} from '../index.js';
+import { defaultHappierVoicePersonaId } from '@happier-dev/protocol/voice/hostedVoice';
+import type { Llm, Stt, Tts } from '../index.js';
+import { createVoiceRealtimeProvidersFromEnv, readVoiceBridgeSpeechRates } from '../serve.js';
 import { record } from '../adapters.js';
 import { corpus, expectedTools, terms } from './corpus.js';
-import { gates, runCorpus } from './measure.js';
+import { estimateBenchmarkModelCost, gates, runCorpus } from './measure.js';
 
 type Scenario = typeof corpus[number];
 function deterministicProviders(scenario: Scenario, barge: boolean) {
@@ -61,11 +61,6 @@ function monoPcm24k(wav: Buffer) {
   return output;
 }
 
-const env = (name: string) => {
-  const value = process.env[name];
-  if (!value) throw new Error('benchmark_requires_' + name);
-  return value;
-};
 function positiveInteger(value: string) {
   const number = Number(value);
   if (!Number.isSafeInteger(number) || number < 1) throw new Error('benchmark_expected_positive_integer');
@@ -78,8 +73,8 @@ function dollars(value: unknown) {
 
 async function main() {
   const { values } = parseArgs({ options: {
-    live: { type: 'boolean' }, 'wav-dir': { type: 'string' }, llm: { type: 'string', default: 'openai' },
-    tts: { type: 'string', default: 'openai' }, concurrency: { type: 'string', default: '1' },
+    live: { type: 'boolean' }, 'wav-dir': { type: 'string' }, llm: { type: 'string' },
+    tts: { type: 'string' }, concurrency: { type: 'string', default: '1' },
     rounds: { type: 'string', default: '1' }, 'scenario-timeout-ms': { type: 'string', default: '60000' },
     'cpu-bandwidth-usd-hour': { type: 'string' }, 'invoice-json': { type: 'string' }, 'report-json': { type: 'string' },
   } });
@@ -105,39 +100,36 @@ async function main() {
   }
 
   if (!values['wav-dir']) throw new Error('benchmark_requires_wav_dir');
-  if (values.llm !== 'openai' && values.llm !== 'gemini') throw new Error('benchmark_invalid_llm_selection');
-  if (values.tts !== 'openai' && values.tts !== 'cartesia') throw new Error('benchmark_invalid_tts_selection');
-  const gemini = values.llm === 'gemini';
-  const cartesia = values.tts === 'cartesia';
-  const stt = createDeepgramStt({ apiKey: env('DEEPGRAM_API_KEY'), keyterms: terms });
-  const llm = createOpenAiCompatibleLlm({
-    url: gemini ? 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions' : 'https://api.openai.com/v1/chat/completions',
-    model: gemini ? 'gemini-3.5-flash-lite' : 'gpt-4.1-mini', apiKey: env(gemini ? 'GEMINI_API_KEY' : 'OPENAI_API_KEY'), includeUsage: true,
-  });
-  const ttsKey = env(cartesia ? 'CARTESIA_API_KEY' : 'OPENAI_API_KEY');
-  const voice = cartesia ? env('CARTESIA_VOICE_ID') : 'alloy';
-  const createTts = () => cartesia
-    ? createCartesiaTts({ apiKey: ttsKey, voiceId: voice })
-    : { synthesize: createOpenAiTts({ apiKey: ttsKey, voice }) };
+  const { stt, llm, ttsForPersona, llmProvider, ttsProvider, model, nativeGemini } = createVoiceRealtimeProvidersFromEnv({
+    ...process.env,
+    ...(values.llm === undefined ? {} : { VOICE_BRIDGE_LLM_PROVIDER: values.llm }),
+    ...(values.tts === undefined ? {} : { VOICE_BRIDGE_TTS_PROVIDER: values.tts }),
+  }, terms);
 
   // Validate all input and expense configuration before opening a single provider connection.
   const path = values['wav-dir'];
   const audio = new Map(await Promise.all(corpus.map(async ({ id }) =>
     [id, monoPcm24k(await readFile(join(path, String(id).padStart(2, '0') + '.wav')))] as const)));
   const cpu = values['cpu-bandwidth-usd-hour'] === undefined ? undefined : dollars(Number(values['cpu-bandwidth-usd-hour']));
-  const report = await runCorpus({ audio, providers: () => ({ stt, llm, tts: createTts() }), realtime: true, concurrency, rounds, timeoutMs,
-    ...(cpu === undefined ? {} : {
-      // Rate assumptions from PLAN.md r2. Only explicit invoice totals can pass the measured cost gate.
-      estimateCost: (usage, elapsedMinutes) => ({
-        stt: usage.audioInputMs / 60_000 * 0.0092,
-        llm: (usage.input * (gemini ? 0.10 : 0.40) + usage.output * (gemini ? 0.40 : 1.60)
-          - usage.cached * (gemini ? 0 : 0.30)) / 1_000_000,
-        tts: cartesia ? usage.ttsChars / 1000 * 0.0374 : usage.ttsAudioMs / 60_000 * 0.015,
-        cpuBandwidth: cpu * elapsedMinutes / 60,
-      }),
+  const speechRates = cpu === undefined ? undefined : readVoiceBridgeSpeechRates(process.env);
+  const report = await runCorpus({
+    audio, providers: () => ({ stt, llm, tts: ttsForPersona(defaultHappierVoicePersonaId), nativeGemini }),
+    realtime: true, concurrency, rounds, timeoutMs,
+    ...(cpu === undefined || speechRates === undefined ? {} : {
+      estimateCost: (usage, elapsedMinutes) => {
+        const llm = estimateBenchmarkModelCost(model, usage);
+        if (llm === undefined) return;
+        return {
+          stt: usage.audioInputMs / 60_000 * speechRates.sttPerMinute,
+          llm,
+          tts: usage.ttsChars / 1_000_000 * speechRates.ttsPerMillionCharacters,
+          cpuBandwidth: cpu * elapsedMinutes / 60,
+        };
+      },
     }),
   });
-  return { mode: 'live', providers: { stt: 'deepgram', llm: values.llm, tts: values.tts }, ...report };
+  return { mode: 'live', providers: { stt: 'deepgram', llm: llmProvider,
+    llmTransport: nativeGemini ? 'gemini-native' : 'openai-compatible', model, tts: ttsProvider }, ...report };
 }
 
 main().then(result => {

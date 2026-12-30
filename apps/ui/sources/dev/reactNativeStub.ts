@@ -1,6 +1,7 @@
 // Vitest/node stub for `react-native`.
 // This avoids Vite trying to parse the real React Native entrypoint (Flow syntax).
 
+import { Buffer } from 'node:buffer';
 import * as React from 'react';
 import type { AppStateStatus, StatusBarProps } from 'react-native';
 
@@ -93,6 +94,8 @@ export const I18nManager = {
     getConstants: () => ({ isRTL: false, doLeftAndRightSwapInRTL: true }),
 } as const;
 export const UIManager = {
+    // No native view is registered here; a test that needs one says so itself.
+    hasViewManagerConfig: (_name: string): boolean => false,
     getViewManagerConfig: (_name: string) => null,
 } as const;
 export const AppState = {
@@ -136,10 +139,13 @@ export const StyleSheet = Object.assign(
 // Many components spread this object into style definitions.
 (StyleSheet as any).absoluteFill = {};
 export const NativeModules = {} as const;
-export const TurboModuleRegistry = {
-    get: (_name: string) => ({}),
-    getEnforcing: (_name: string) => ({}),
-} as const;
+// The base64 package's JavaScript stays real; its two functions live in a native module.
+const quickBase64Module = {
+    base64FromArrayBuffer: (bytes: ArrayBuffer, urlSafe: boolean) => Buffer.from(bytes).toString(urlSafe ? 'base64url' : 'base64'),
+    base64ToArrayBuffer: (value: string) => Uint8Array.from(Buffer.from(value, 'base64')).buffer,
+};
+const turboModule = (name: string) => name === 'QuickBase64' ? quickBase64Module : {};
+export const TurboModuleRegistry = { get: turboModule, getEnforcing: turboModule } as const;
 export const registerCallableModule = () => {};
 
 class AnimatedValue {

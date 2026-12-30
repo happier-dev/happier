@@ -10,7 +10,7 @@ import { executeMountedCurrentUiContextCommand } from './currentUiContextActionR
 import type { PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
 import type { CurrentUiContextVoiceInvocationOutcome } from './currentUiContextVoiceToolPort';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import { followSignal, usePluginSurfaceFocusEligibilityStore } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { followSignal, useCapturedPluginSurfaceFocusEligibility, usePluginSurfaceFocusEligibilityStore, type PluginSurfaceFocusEligibility } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 type LocalCommandResult = boolean | void | CurrentUiContextVoiceInvocationOutcome;
 export type CurrentUiContextMountedCommandExecution = Pick<ReturnType<typeof useMountedActionExecution>, 'execute' | 'executeForCaller' | 'binding'>;
@@ -405,6 +405,16 @@ function createLocalCommandInvoker(binding: { current: LocalCommandInvocationSta
     };
 }
 
+/** A modal keeps its commands behind another one; elsewhere the layout may withhold them (a rail preview). */
+function layoutAdmitsLocalCommands(modalId: string | null, layout: PluginSurfaceFocusEligibility | null): boolean {
+    return modalId !== null || layout?.currentUiContextEffective !== false;
+}
+
+/** Whether a command declared here can run, for a control that is only its command: without it, it is no control. */
+export function useCurrentUiContextLocalCommandsAdmitted(): boolean {
+    return layoutAdmitsLocalCommands(useModalContentId(), useCapturedPluginSurfaceFocusEligibility());
+}
+
 export function useCurrentUiContextLocalCommands(commands: readonly CurrentUiContextLocalCommand[], options?: Readonly<{
     /** A mounted presenter may lend its commands to the exact overlay that requested them. */
     foregroundModalId?: string | null;
@@ -432,7 +442,7 @@ export function useCurrentUiContextLocalCommands(commands: readonly CurrentUiCon
     // current-context composer selects them by modalId when that modal returns.
     // Eligibility is followed by subscription, so a layout focus move does not render the command's owner.
     const eligible = React.useMemo(() => ({
-        get: () => foregroundModalIdRef.current !== undefined || modalId !== null || layoutEligibility.read()?.currentUiContextEffective !== false,
+        get: () => foregroundModalIdRef.current !== undefined || layoutAdmitsLocalCommands(modalId, layoutEligibility.read()),
         subscribe: layoutEligibility.subscribe,
     }), [layoutEligibility, modalId]);
     const isCurrent = React.useCallback(() => eligible.get() && composition?.isCurrent() === true, [composition, eligible]);

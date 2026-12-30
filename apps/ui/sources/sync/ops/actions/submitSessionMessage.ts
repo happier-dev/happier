@@ -1,6 +1,6 @@
 import { createFrontDoorActionExecute, requireActionSuccess } from './frontDoorRuntimeActionExecutor';
 import { completeActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
-import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { buildExistingSessionMessageActionInput } from '@happier-dev/protocol/sessions/authoring/existingSessionActionInputs';
 import { readSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
@@ -12,6 +12,7 @@ import { projectHomeSessionInputReceipt, submitSessionUserMessage } from '@/sync
 import { SESSION_INPUT_ACCOUNT_SCOPE_RETIRED_ERROR_CODE, type HomeResumeIntent, type SessionSubmitPort, type SubmitSessionUserMessageOptions, type SubmitSessionUserMessageResult } from '@/sync/domains/session/input/types';
 import { storage } from '@/sync/domains/state/storage';
 import type { SessionMessageDelivery } from './sessionMessageDelivery';
+import { recordHelperWorkEvent } from '@/sync/ops/sessions/sessionWorkEvents';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import type { PendingActivationHoldReasonV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 
@@ -24,7 +25,7 @@ export function isWaitingForPersonRefusal(result: Readonly<{ failureCause?: unkn
 
 /** The admitted domain submit owner chooses mode/interrupt; Home owns every resulting delivery effect. */
 function createHomeDeliverySubmitPort(port: SessionSubmitPort, args: Parameters<SessionMessageDelivery>[0],
-    delivery: SessionMessageDelivery): SessionSubmitPort {
+    delivery: SessionMessageDelivery, onAdmittedStartRefusal: (refusal: ActionExecuteFailure) => void): SessionSubmitPort {
     const send = async (sessionId: string, text: string, displayText: string | undefined,
         messageMeta: Record<string, unknown> | undefined,
         requestedAction: Parameters<SessionMessageDelivery>[0]['requestedAction'], localId?: string | null,
@@ -35,7 +36,7 @@ function createHomeDeliverySubmitPort(port: SessionSubmitPort, args: Parameters<
             authoredInput: { ...args.authoredInput, sessionId, message: text,
                 messageMeta: withoutComputerHeldModelNote({ ...args.authoredInput.messageMeta, ...messageMeta }), requestedAction,
                 ...(localId ? { localId } : {}) },
-        }, homeResume)));
+        }, homeResume, onAdmittedStartRefusal)));
         if (sent.status === 'outcomeUnknown') {
             // The Home was away, but this device kept the message and sends it again by itself. A failure here
             // would leave the text in the composer beside its waiting row.
@@ -68,17 +69,32 @@ function readSendReceipt(result: ActionExecuteResult) {
     const sent = SessionMessageSendResultV1Schema.parse(result.result);
     if (sent.status === 'rejected' || sent.status === 'cancelled'
         || (sent.status === 'failed' && sent.code !== 'resume_failed')) {
-        throw new HappyError(sent.code, false, { code: sent.code, details: sent });
+        throw new HappyError(sent.code, false, { code: sent.code, details: sent,
+            ...(sent.status === 'rejected' ? { failureCause: sent.failureCause } : {}) });
     }
     return sent;
 }
 
-/** Composer and option-chip Send share Action admission; the incumbent submit owner keeps delivery and draft custody. */
+/** Every message the person sends from the App. What reached a helper stands as a line in its lead's chat too. */
 export async function submitUiSessionMessage(port: SessionSubmitPort, options: SubmitSessionUserMessageOptions): Promise<SubmitSessionUserMessageResult> {
+    const result = await sendUiSessionMessage(port, options);
+    // A message for one of its Runs, or one the App sends by itself, is none the person wrote to this helper.
+    if (result.type !== 'send_failed' && result.type !== 'wake_failed' && result.type !== 'rejected'
+        && !options.recipient && !options.hostAdmissionOrigin && !isEmbedWindowContext()) {
+        recordHelperWorkEvent({ kind: 'wrote', sessionId: options.sessionId, serverId: options.serverId });
+    }
+    return result;
+}
+
+/** Composer and option-chip Send share Action admission; the incumbent submit owner keeps delivery and draft custody. */
+async function sendUiSessionMessage(port: SessionSubmitPort, options: SubmitSessionUserMessageOptions): Promise<SubmitSessionUserMessageResult> {
     const embedded = isEmbedWindowContext();
     // The frame hands the message to Home's queue, which keeps it for the Session and asks the owner.
-    const keepAtHome = () => submitSessionUserMessage(port, { ...options, homeKeepsMessage: true, explicitMode: 'server_pending',
-        requestedAction: options.requestedAction ?? { v: 1, kind: 'send_now' } });
+    const keepAtHome = () => {
+        const interruptRequested = options.forceImmediate === true || (options.explicitMode ?? options.configuredMode) === 'interrupt';
+        return submitSessionUserMessage(port, { ...options, homeKeepsMessage: true, explicitMode: 'server_pending',
+            requestedAction: options.requestedAction ?? (interruptRequested ? { v: 1, kind: 'send_now' } : undefined) });
+    };
     if (embedded) {
         const { sync } = await import('@/sync/sync');
         const scope = sync.getEmbedSessionRequestContext();
@@ -86,8 +102,10 @@ export async function submitUiSessionMessage(port: SessionSubmitPort, options: S
             return { type: 'rejected', persistence: 'none', errorCode: SESSION_INPUT_ACCOUNT_SCOPE_RETIRED_ERROR_CODE,
                 wake: { attempted: false, state: 'not_needed' } };
         }
-        if (options.homeKeepsMessage) return await keepAtHome();
+        if (options.homeKeepsMessage && !options.homePictureSubmission) return await keepAtHome();
         if (scope.accountMode !== 'plain' || options.session.encryptionMode !== 'plain') {
+            if (options.homePictureSubmission) throw new HappyError('session_input_picture_target_unavailable', false,
+                { code: 'session_input_picture_target_unavailable' });
             // Session input carries the frame's Session cipher and child authority.
             // The public Action carrier has no encrypted Session-input body.
             return await submitSessionUserMessage(port, options);
@@ -96,6 +114,11 @@ export async function submitUiSessionMessage(port: SessionSubmitPort, options: S
     const surface = options.actionContext?.surface ?? (options.hostAdmissionOrigin === 'voice' ? 'voice' : 'ui');
     let submitted: SubmitSessionUserMessageResult | undefined;
     const execute = createFrontDoorActionExecute(undefined, {
+        ...(options.homePictureSubmission?.drafts.length ? { sessionMessageComposerSubmission: {
+            sourceComposerRef: { kind: 'session' as const, sessionId: options.sessionId },
+            isCurrent: () => options.accountLifetime?.isCurrent() === true,
+            homePictureSubmission: options.homePictureSubmission,
+        } } : {}),
         sessionMessageAuthoringInput: settings => {
             const record = buildOutgoingUserTextRecord({ text: options.text, displayText: options.displayText,
                 session: options.session, permissionMode: options.session.permissionMode ?? 'default',
@@ -120,12 +143,23 @@ export async function submitUiSessionMessage(port: SessionSubmitPort, options: S
         },
         sessionSendMessage: async (args, delivery) => {
             const { permissionModeOverride, context } = args;
-            const submitPort = delivery ? createHomeDeliverySubmitPort(port, args, delivery) : port;
+            let startRefusal: ActionExecuteFailure | undefined;
+            // The Action receipt carries custody. The local composer also needs the start refusal for recovery and diagnostics.
+            const submitPort = delivery ? createHomeDeliverySubmitPort(port, args, delivery, refusal => {
+                startRefusal = refusal;
+            }) : port;
             submitted = await submitSessionUserMessage(submitPort, { ...options, actionContext: context,
                 metaOverrides: permissionModeOverride
                     ? { ...options.metaOverrides, permissionMode: permissionModeOverride }
                     : options.metaOverrides,
             });
+            if (submitted.type === 'wake_failed' && startRefusal) {
+                submitted = {
+                    ...submitted,
+                    ...(startRefusal.details !== undefined ? { details: startRefusal.details } : {}),
+                    ...(startRefusal.failureCause !== undefined ? { failureCause: startRefusal.failureCause } : {}),
+                };
+            }
             if (submitted.wakeFailureReceipt) return submitted.wakeFailureReceipt;
             if (submitted.type === 'send_failed' || submitted.type === 'wake_failed' || submitted.type === 'rejected') {
                 throw new HappyError(submitted.errorMessage ?? submitted.type, false, {
@@ -148,7 +182,7 @@ export async function submitUiSessionMessage(port: SessionSubmitPort, options: S
     // An admitted local effect retains the submit owner's failure/custody result.
     // Admission refusals still throw below because no local effect ran.
     if (submitted && (submitted.type === 'send_failed' || submitted.type === 'wake_failed' || submitted.type === 'rejected')) return submitted;
-    if (embedded && !execution.ok && isWaitingForPersonRefusal(execution)) {
+    if (embedded && !options.homePictureSubmission && !execution.ok && isWaitingForPersonRefusal(execution)) {
         // Nothing is starting, whatever an earlier resume announced.
         storage.getState().clearSessionResuming(options.sessionId);
         return await keepAtHome();

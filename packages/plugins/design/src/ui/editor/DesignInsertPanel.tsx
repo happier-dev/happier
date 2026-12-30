@@ -713,9 +713,9 @@ function UploadsPane({ work, media, resolveAsset, loadUploads, browse, place, on
 }
 
 /** The desktop tool pill offers the panel's shapes in place, while the dock stays available for browsing. */
-export function DesignQuickInsert({ onOpen, onShape }: { onOpen(): void; onShape: DesignInsertCommands['shape'] }) {
+export function DesignQuickInsert({ panelOpen, onOpen, onShape }: { panelOpen: boolean; onOpen(): void; onShape: DesignInsertCommands['shape'] }) {
   return (
-    <DesignMenu label={say('plugins.design.ui.insert', 'Insert')} triggerClassName="tb" side="above" onOpen={onOpen}
+    <DesignMenu label={say('plugins.design.ui.insert', 'Insert')} triggerClassName="tb" side="above" canStayOpen={panelOpen} onOpen={onOpen}
       trigger={<span className="dce-crumbw" title={say('plugins.design.ui.insertI', 'Insert  I')}><DesignIcon name="plus" /></span>}>
       {close => SHAPES.map(([kind, icon, label, key], index) => (
         <button key={kind} type="button" className="dce-mi2" role="menuitem" autoFocus={index === 0}

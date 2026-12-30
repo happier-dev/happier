@@ -7,13 +7,22 @@ import { getResolvedBackendCatalogEntries } from '@/agents/backendCatalog/getRes
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
 import { getEnabledAgentIds } from '@/agents/catalog/enabled';
+import type { LaunchProfileV2 } from '@happier-dev/protocol/profiles/v2/schema';
+
+import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
+import { resolveRoleEngineTargetKey } from '@/components/roles/catalog/useRoleEnginePresentation';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
+import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { readProfileEnabledById, type ProfileEnabledById } from '@/sync/domains/profiles/profileEnablement';
 import { resolveVisibleBuiltInLaunchProfiles } from '@/sync/domains/profiles/visibleBuiltInLaunchProfiles';
 import { useCurrentSecretBindingsByProfileIdMutable, useSetting } from '@/sync/domains/state/storage';
+import { t } from '@/text';
 
 import { resolveProfileBackendTargetKeyForEntry } from './edit/profileBackendEntryStorage';
 import { buildProfilesListGroups, getDefaultProfileListStrings, getProfileFacts, getProfileSubtitle } from './profileListModel';
+
+type PresentedProfile = AIBackendProfile & Pick<LaunchProfileV2, 'preferredAgentTargetKey' | 'startsAs'>;
 
 /**
  * The profiles a list shows, grouped (favorites, your profiles, built-in), with what each row says
@@ -21,14 +30,15 @@ import { buildProfilesListGroups, getDefaultProfileListStrings, getProfileFacts,
  * page and its collection rail.
  */
 export function useProfilesListModel(params: Readonly<{
-    customProfiles: AIBackendProfile[];
+    customProfiles: PresentedProfile[];
     favoriteProfileIds: string[];
     profileEnabledById?: ProfileEnabledById | null;
     includeDisabledProfiles?: boolean;
     machineId: string | null;
     serverId?: string | null;
+    addressed?: ServerAccountScopeLifetime;
 }>) {
-    const { snapshot: acpCatalog } = useAcpCatalogForServer(params.serverId);
+    const { snapshot: acpCatalog } = useAcpCatalogForServer(params.serverId, params.addressed?.scope);
     const backendEnabledByTargetKey = useSetting('backendEnabledByTargetKey');
     const settingsProfileEnabledByIdRaw = useSetting('profileEnabledById');
     const settingsProfileEnabledById = React.useMemo(
@@ -66,35 +76,39 @@ export function useProfilesListModel(params: Readonly<{
         daemonMergedProjection.inputs?.mergedProviderProjectionById,
         enabledAgentIds,
     ]);
+    const builtInProfiles = React.useMemo(() => resolveVisibleBuiltInLaunchProfiles({
+        lastUsedProfile,
+        favoriteProfileIds: params.favoriteProfileIds,
+        profileEnabledById: profileEnabledById ?? {},
+        secretBindingsByProfileId: secretBindingsByProfileId ?? {},
+        migration: providerMigration,
+    }), [lastUsedProfile, params.favoriteProfileIds, profileEnabledById, providerMigration, secretBindingsByProfileId]);
+    const needsRoles = [...params.customProfiles, ...builtInProfiles].some((profile: PresentedProfile) => !profile.preferredAgentTargetKey && profile.startsAs?.kind === 'role');
+    const { entries: roles } = useRoleCatalog(params.serverId, params.addressed, needsRoles);
+    const rolesById = React.useMemo(() => new Map(roles.map(entry => [entry.roleId, entry.role])), [roles]);
     const strings = React.useMemo(() => getDefaultProfileListStrings(enabledAgentIds), [enabledAgentIds]);
 
-    const groups = React.useMemo(() => {
-        const builtInProfiles = resolveVisibleBuiltInLaunchProfiles({
-            lastUsedProfile,
-            favoriteProfileIds: params.favoriteProfileIds,
-            profileEnabledById: profileEnabledById ?? {},
-            secretBindingsByProfileId: secretBindingsByProfileId ?? {},
-            migration: providerMigration,
-        });
-        return buildProfilesListGroups({
-            customProfiles: params.customProfiles,
-            builtInProfiles,
-            favoriteProfileIds: params.favoriteProfileIds,
-            backendEntries: params.includeDisabledProfiles ? undefined : resolvedBackendEntries,
-            profileEnabledById,
-            includeDisabledProfiles: params.includeDisabledProfiles,
-        });
-    }, [resolvedBackendEntries, lastUsedProfile, profileEnabledById, params.customProfiles, params.favoriteProfileIds, params.includeDisabledProfiles, providerMigration, secretBindingsByProfileId]);
+    const groups = React.useMemo(() => buildProfilesListGroups({
+        customProfiles: params.customProfiles,
+        builtInProfiles,
+        favoriteProfileIds: params.favoriteProfileIds,
+        backendEntries: params.includeDisabledProfiles ? undefined : resolvedBackendEntries,
+        profileEnabledById,
+        includeDisabledProfiles: params.includeDisabledProfiles,
+    }), [builtInProfiles, resolvedBackendEntries, profileEnabledById, params.customProfiles, params.favoriteProfileIds, params.includeDisabledProfiles]);
 
-    const describe = React.useCallback((profile: AIBackendProfile, preferredAgentTargetKey?: string | null) => {
-        // A Session preset names the Agent it starts, which says more than the Agents it could run on.
-        const preferred = preferredAgentTargetKey ?? ('preferredAgentTargetKey' in profile ? profile.preferredAgentTargetKey : null);
+    const describe = React.useCallback((profile: PresentedProfile, preferredAgentTargetKey?: string | null) => {
+        // A Session Preset names the Agent it starts, including an Agent fixed by its Role.
+        const preferred = preferredAgentTargetKey ?? profile.preferredAgentTargetKey;
+        const role = !preferred && profile.startsAs?.kind === 'role' ? rolesById.get(profile.startsAs.roleId) : undefined;
+        const roleEngine = role?.engine;
+        const targetKey = preferred ?? (roleEngine ? resolveRoleEngineTargetKey(roleEngine.agentTargetKey) : undefined);
+        const title = targetKey ? resolvedBackendEntries.find(entry => entry.backendTargetKey === targetKey
+            || resolveProfileBackendTargetKeyForEntry(entry) === targetKey)?.title : undefined;
         return { profile, enabledAgentIds, backendEntries: resolvedBackendEntries, strings,
-            preferredAgentTitle: preferred
-                ? resolvedBackendEntries.find((entry) => resolveProfileBackendTargetKeyForEntry(entry) === preferred
-                    || entry.backendTargetKey === preferred)?.title ?? null
-                : null };
-    }, [enabledAgentIds, resolvedBackendEntries, strings]);
+            // A Role without its own Agent is named itself: what it starts as is what tells this Preset apart.
+            preferredAgentTitle: title ?? (role ? roleDisplayName(role) : !preferred && profile.startsAs ? t('crews.roleDefault') : null) };
+    }, [enabledAgentIds, resolvedBackendEntries, rolesById, strings]);
     const describeProfile = React.useCallback((profile: AIBackendProfile) => getProfileSubtitle(describe(profile)), [describe]);
     const describeProfileFacts = React.useCallback((profile: AIBackendProfile, preferredAgentTargetKey?: string | null) =>
         getProfileFacts(describe(profile, preferredAgentTargetKey)), [describe]);

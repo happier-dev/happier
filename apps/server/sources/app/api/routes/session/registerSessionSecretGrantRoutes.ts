@@ -8,12 +8,24 @@ import {
     SessionSecretGrantResultV1Schema,
 } from "@happier-dev/protocol/deployments/machineSessionSecretGrantV1";
 
+import { SESSION_METADATA_LAYOUT_VERSION_V1 } from "@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1";
+import { enforceCurrentAccountStoredContentCompatibilityForHttpRequest } from "@/app/clientCompatibility/accountStoredContentCompatibility";
+import { publishSessionCurrentViewUpdates } from "@/app/session/metadata/publishSessionCurrentViewUpdates";
+import {
+    matchesAdmittedDirectModelChange,
+    readAdmittedDirectModelChangeInTx,
+} from "@/app/session/secretGrants/directModelChange";
+import { toEnvelopeTupleCurrentViewSource, updateAdmittedSessionMetadataEnvelopeTuple } from "@/app/session/sessionWriteService";
+import { validateSessionTeamCredentialBindingIntentsInTx } from "@/app/teams/credentials/sessionBinding";
+import { log } from "@/utils/logging/log";
+
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from "@happier-dev/protocol/actions";
 
 import { publishApiTokenStartSecretsInTx } from "@/app/session/secretGrants/apiTokenStartSecrets";
 import {
     accessSessionSecretGrantsInTx,
     readSessionLentAccountsInTx,
+    readSessionProjectSelectionInTx,
     listWaitingRequesterSignInRenewalsInTx,
 } from "@/app/session/secretGrants/sessionSecretGrants";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
@@ -36,7 +48,78 @@ export function registerSessionSecretGrantRoutes(app: Fastify) {
         }
         const restricted = request.restrictedMachineSessionAdmission;
         const proof = request.headers[RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER];
-        const presentUserIssuer = isNonMachinePresentUserSignIn(request);
+        const body = request.body;
+        if (body.operation === "pick" && body.modelChange) {
+            if (typeof proof !== "string") {
+                return reply.code(403).send({ ok: false, error: "machine_unavailable" });
+            }
+            const result = await inReadSnapshot(async tx => {
+                const admitted = await readAdmittedDirectModelChangeInTx(tx, {
+                    proof, sessionId: body.sessionId, accountId: request.userId,
+                });
+                if (!admitted || admitted.placement.machineId !== body.machineId
+                    || admitted.placement.installationId !== body.installationId
+                    || !matchesAdmittedDirectModelChange(admitted.selection, body.teamCredentialBindings)) {
+                    return { ok: false, reason: "authentication_unavailable" } as const;
+                }
+                return validateSessionTeamCredentialBindingIntentsInTx(tx, {
+                    sessionId: body.sessionId, accountId: request.userId, intents: body.teamCredentialBindings,
+                    authentication: readSessionAccessAuthenticationFromRequest(request),
+                });
+            });
+            return result.ok ? reply.send({ ok: true, grants: [] })
+                : reply.code(400).send({ ok: false, error: "grant_invalid", reason: result.reason });
+        }
+
+        if (body.operation === "set" && body.modelChange) {
+            const [grant] = body.grants;
+            if (typeof proof !== "string" || body.requesterSignInId || body.project !== undefined || body.grants.length !== 1 || !grant
+                || grant.sessionId !== body.sessionId || grant.machineId !== body.machineId
+                || grant.installationId !== body.installationId) {
+                return reply.code(400).send({ ok: false, error: "grant_invalid", reason: "authentication_unavailable" });
+            }
+            if (!await enforceCurrentAccountStoredContentCompatibilityForHttpRequest(request, reply)) return;
+            const result = await updateAdmittedSessionMetadataEnvelopeTuple({
+                ...body.modelChange, actorUserId: request.userId, sessionId: body.sessionId,
+                authentication: readSessionAccessAuthenticationFromRequest(request),
+            }, { publishCurrentView: true }, { io: app.machineDaemonPresence },
+            { requireUnarchivedSession: true, directModelPublication: { proof, grant } });
+            if (!result.ok) {
+                if (result.error === "version-mismatch" && result.current?.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1) {
+                    return reply.send({ ok: true, grants: [], metadataWrite: {
+                        code: "session_metadata_version_conflict", metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
+                        sharedMetadata: { version: result.current.sharedMetadata.version },
+                        ...(result.current.agentState ? { agentState: { version: result.current.agentState.version } } : {}),
+                    } });
+                }
+                if (result.error === "session-not-found") {
+                    return reply.code(404).send({ ok: false, error: "session_unavailable" });
+                }
+                return reply.code(400).send({
+                    ok: false, error: "grant_invalid", reason: result.reason ?? "authentication_unavailable",
+                });
+            }
+            reply.send({ ok: true, grants: [], metadataWrite: {
+                success: true, metadataLayoutVersion: result.metadataLayoutVersion,
+                sharedMetadata: { version: result.sharedMetadata.version }, agentState: { version: result.agentState.version },
+            } });
+            try {
+                const published = await publishSessionCurrentViewUpdates({
+                    sessionId: body.sessionId, recipientCursors: result.recipientCursors,
+                    source: toEnvelopeTupleCurrentViewSource(result),
+                });
+                if (published.ok) return reply;
+            } catch {
+                // Publication follows the committed mutation receipt.
+            }
+            log({ module: "session-metadata", sessionId: body.sessionId, level: "warn", phase: "publication_failed" },
+                "Failed to publish committed Session metadata");
+            return reply;
+        }
+        const changesAttachedSelection = request.body.operation === "set"
+            && (request.body.project !== undefined || request.body.connectedAccountPick !== undefined);
+        const presentUserIssuer = isNonMachinePresentUserSignIn(request)
+            && !(changesAttachedSelection && (request.authOtherComputer || request.externalActionExecutionAuthorized));
         const actor = { accountId: request.userId, presentUserIssuer,
             ...(presentUserIssuer && request.authSignInId ? { requesterSignInIssuerEpoch: request.authTokenEpoch } : {}),
             ...(request.authSignInId && (request.authMachineId && isVerifiedPresentPersonRequest(request)
@@ -69,10 +152,17 @@ export function registerSessionSecretGrantRoutes(app: Fastify) {
     app.get("/v1/sessions/:sessionId/machine-secret-grants/lent", {
         preHandler: app.authenticate,
         schema: { params: z.strictObject({ sessionId: z.string().check(z.minLength(1)) }),
+            querystring: z.object({ project: z.optional(z.literal("1")) }),
             response: { 200: SessionLentAccountsResponseV1Schema, 403: z.union([result, AccountRouteAuthenticationForbiddenResponseSchema]) } },
     }, async (request, reply) => {
-        if (!isNonMachinePresentUserSignIn(request)) return reply.code(403).send({ ok: false, error: "machine_unavailable" });
-        return { lent: await inReadSnapshot(tx => readSessionLentAccountsInTx(tx,
-            { accountId: request.userId, sessionId: request.params.sessionId })) };
+        const project = request.query.project === "1";
+        if (!isNonMachinePresentUserSignIn(request) || (project && (request.authOtherComputer || request.externalActionExecutionAuthorized))) {
+            return reply.code(403).send({ ok: false, error: "machine_unavailable" });
+        }
+        const input = { accountId: request.userId, sessionId: request.params.sessionId };
+        return inReadSnapshot(async tx => ({
+            lent: await readSessionLentAccountsInTx(tx, input),
+            ...(project ? { projectSelection: await readSessionProjectSelectionInTx(tx, input) } : {}),
+        }));
     });
 }

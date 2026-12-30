@@ -97,7 +97,13 @@ class MockCodeLinesShikiWorker implements MockCodeLinesWorkerHandle {
         }
         queueMicrotask(() => {
             if (this.terminated) return;
-            const tokensByLine = String(message.code).split('\n').map((text) => [{ text, color: '#f00' }]);
+            let inBlockComment = false;
+            const tokensByLine = String(message.code).split('\n').map((text) => {
+                if (text.startsWith('/*')) inBlockComment = true;
+                const color = inBlockComment ? '#666' : '#f00';
+                if (text.endsWith('*/')) inBlockComment = false;
+                return [{ text, color }];
+            });
             this.onmessage?.({ data: { id: message.id, ok: true, type: 'tokenizeLines', fg: '#000', tokensByLine } });
         });
     }
@@ -592,6 +598,68 @@ describe('CodeLinesView (web)', () => {
         expect(event.nativeEvent.preventDefault).toHaveBeenCalled();
         expect(onPressLineRange).toHaveBeenCalledTimes(1);
         expect(onPressLineRange.mock.calls[0]?.[0].map((line: any) => line.id)).toEqual(['f:1', 'f:2', 'f:3']);
+    });
+
+    it('colors an added statement as it appears in the clean file after removing a comment opener', async () => {
+        const { CodeLinesView } = await import('./CodeLinesView.web');
+        const { buildCodeLinesFromUnifiedDiff } = await import('../model/buildCodeLinesFromUnifiedDiff');
+        const { buildCodeLinesFromFile } = await import('../model/buildCodeLinesFromFile');
+        const statement = 'const rankDiffSides = 42;';
+        const unifiedDiff = ['--- a/file.ts', '+++ b/file.ts', '@@ -1,3 +1,2 @@', '-/*',
+            `+${statement}`, ' const sharedAfterChange = true;', '-*/'].join('\n');
+        const syntaxHighlighting = {
+            mode: 'advanced', language: 'typescript', maxBytes: 1_000_000, maxLines: 10_000, maxLineLength: 10_000,
+        } as const;
+
+        const clean = await renderScreen(<CodeLinesView
+            lines={buildCodeLinesFromFile({ text: `${statement}\nconst sharedAfterChange = true;` })}
+            syntaxHighlighting={syntaxHighlighting} />);
+        const diff = await renderScreen(<CodeLinesView
+            lines={buildCodeLinesFromUnifiedDiff({ unifiedDiff })} syntaxHighlighting={syntaxHighlighting} />);
+        try {
+            await flushReactAsyncWork();
+            const fileRows = await findCodeRows(clean.tree);
+            const diffRows = await findCodeRows(diff.tree);
+            const cleanTokens = fileRows.find((row) => row.props.line.renderCodeText === statement)?.props.advancedTokens;
+            const addedTokens = diffRows.find((row) => row.props.line.kind === 'add')?.props.advancedTokens;
+            const contextTokens = diffRows.find((row) => row.props.line.kind === 'context')?.props.advancedTokens;
+            const removedTokens = diffRows.find((row) => row.props.line.kind === 'remove')?.props.advancedTokens;
+            expect(cleanTokens).toEqual([{ text: statement, color: '#f00' }]);
+            expect(addedTokens).toEqual(cleanTokens);
+            expect(contextTokens).toEqual(fileRows[1]?.props.advancedTokens);
+            expect(removedTokens).toEqual([{ text: '/*', color: '#666' }]);
+        } finally {
+            await diff.unmount();
+            await clean.unmount();
+        }
+    });
+
+    it.each([
+        { diff: '@@ -1,3 +1 @@\n-/*\n const onlySurvivor = true;\n-*/',
+            inputs: ['/*\nconst onlySurvivor = true;\n*/', 'const onlySurvivor = true;'],
+            statement: 'const onlySurvivor = true;' },
+        { diff: '@@ -1 +1,2 @@\n const stillPresent = true;\n+const justAdded = 1;',
+            inputs: ['const stillPresent = true;\nconst justAdded = 1;'],
+            statement: 'const stillPresent = true;' },
+    ])('tokenizes removed and surviving rows independently when needed ($statement)', async ({ diff, inputs, statement }) => {
+        const { CodeLinesView } = await import('./CodeLinesView.web');
+        const { buildCodeLinesFromUnifiedDiff } = await import('../model/buildCodeLinesFromUnifiedDiff');
+        const screen = await renderScreen(<CodeLinesView
+            lines={buildCodeLinesFromUnifiedDiff({ unifiedDiff: diff })}
+            syntaxHighlighting={{ mode: 'advanced', language: 'typescript', maxBytes: 1_000_000, maxLines: 10_000, maxLineLength: 10_000 }}
+        />);
+        try {
+            await flushReactAsyncWork();
+            const workerInputs = mockCodeLinesWorkerHandles.flatMap(({ requests }) => requests
+                .filter(request => request.type === 'tokenizeLines')
+                .map(request => String(request.code).trim()));
+            expect.soft(workerInputs).toEqual(inputs);
+            const rows = await findCodeRows(screen.tree);
+            expect(rows.find(row => row.props.line.kind === 'context')?.props.advancedTokens)
+                .toEqual([{ text: statement, color: '#f00' }]);
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('retries highlighter initialization after a cached failure', async () => {

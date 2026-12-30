@@ -165,6 +165,56 @@ describe('Session MCP through the native holder relay', () => {
         } finally { await rm(directory, { recursive: true, force: true }); }
     }, 120_000);
 
+    it.runIf(process.platform !== 'win32')('routes both ordinary offer Actions to the lead when its Run also serves tools', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'mcp-ordinary-offer-'));
+        try {
+            await runAddedHostedSession({ environment: { ...process.env }, workingDirectory: directory, end: () => {} }, async () => {
+                const lead = await startSessionMcp('ordinary-offer', {}, accountSettingsParse({
+                    actionsSettingsV1: { v: 1, actions: {
+                        'subagents.delegate.start': { enabled: false }, 'execution.run.start': { enabled: false },
+                    } },
+                }));
+                const run = await startSessionMcp('ordinary-offer');
+                try {
+                    const vendor = await createIsolatedFakeClaudeControlShim({ testDir: directory,
+                        invocationId: 'ordinary-offer', captureEnvironmentKeys: [], logFullStdin: true, scenario: 'organise-offer' });
+                    const contextFile = lead.happierMcpServer.contextFilePath;
+                    if (!contextFile) throw new Error('missing Session MCP Agent context');
+                    const configPath = join(directory, 'mcp.json');
+                    await writeFile(configPath, JSON.stringify({ mcpServers: lead.mcpServers }), { mode: 0o600 });
+                    const child = spawnSessionHolderChild({ executablePath: requireSessionHolderExecutablePath(),
+                        socketPath: createSessionHolderSocketPath(), command: process.execPath,
+                        args: [vendor.executablePath, '--output-format', 'stream-json', '--input-format', 'stream-json', '--mcp-config', configPath],
+                        env: { ...process.env, [SESSION_MCP_CONTEXT_FILE_ENV]: contextFile } });
+                    let stderr = '';
+                    child.stdout.resume();
+                    child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString('utf8'); });
+                    const closed = once(child, 'close');
+                    try {
+                        child.stdin.end(`${JSON.stringify({ type: 'message', message: { role: 'user', content: [{ type: 'text',
+                            text: 'Prepare the spring offer. Check the sale page and recommend pictures for the campaign.',
+                        }] } })}\n`);
+                        const [code] = await closed;
+                        expect(code, stderr).toBe(0);
+                        const events = await readFakeClaudeLogEvents(vendor.logPath);
+                        const results = events.filter(event => event.type === 'session_mcp_action_result');
+                        expect(results).toMatchObject([
+                            { requestId: 'spring-sale-page', result: { ok: false, errorCode: 'action_disabled' } },
+                            { requestId: 'spring-pictures', result: { ok: false, errorCode: 'action_disabled' } },
+                        ]);
+                        const bearer = lead.happierMcpServer.localContext?.bearerToken;
+                        expect(typeof bearer === 'string' && !JSON.stringify(events).includes(bearer)).toBe(true);
+                    } finally {
+                        if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+                        await closed;
+                    }
+                } finally {
+                    await Promise.all([lead.happierMcpServer.stop(), run.happierMcpServer.stop()]);
+                }
+            });
+        } finally { await rm(directory, { recursive: true, force: true }); }
+    }, 120_000);
+
     it.runIf(process.platform === 'linux')('routes a placed Run to its own catalog when its Session registered first', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'mcp-run-'));
         const primarySocketPath = join(directory, 'p.sock');

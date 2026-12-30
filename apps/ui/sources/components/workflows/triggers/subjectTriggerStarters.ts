@@ -90,7 +90,7 @@ export function subjectStarterWhen(starter: SubjectSentenceStarter | null): Trig
 
 /**
  * A subject page's suggested entries: an ordinary sentence starter, or `addCheck`, which opens the trigger editor at
- * the service's own health form (a service can have several checks, so it is always offered).
+ * the service's own health form (a service can have several checks, so it stays offered wherever the service can have one).
  */
 export type SubjectTriggerStarter = SubjectSentenceStarter | 'addCheck' | 'scheduledJob' | 'deployOnPush';
 

@@ -9,8 +9,10 @@ import { readStoreArtifactCopyLineageV1, isWave2CommunityPayloadV1, RegistryCopy
 import { WorkflowDefinitionArtifactHeaderV1ReadSchema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 
 import { useDestinationGlobalParamsSelector } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { useArtifactInventoryRead } from '@/components/artifacts/useArtifactInventoryRead';
 import { readStoreCopyRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
+import { promptCollectionItemHref } from '@/components/settings/prompts/collection/promptCollectionRoutes';
 import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
 import { isArtifactInventoryReady } from '@/sync/domains/artifacts/artifactInventory';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
@@ -52,6 +54,11 @@ export function readStoreCopySource(artifact: DecryptedArtifact) {
     return lineage && lineage.memberKey === undefined ? lineage.source : null;
 }
 
+/** Where a copied document opens: a Prompt in Prompts, the others in the document view. */
+export function storeCopyHref(kind: RegistryItemV1['payload']['kind'], artifactId: string, serverId: string): string {
+    return kind === 'prompt' ? promptCollectionItemHref('doc', artifactId, { serverId }) : artifactViewRoute(artifactId);
+}
+
 /**
  * The Account's own copy of the listing. Prefer its exact version, except when
  * Review named one copy. The Design and Workflow editors handle their own updates.
@@ -90,7 +97,7 @@ export function useHeldStoreCopy(item: RegistryItemV1 | null, enabled: boolean):
     }), artifactKind ? heldCopyScope : noSubscription);
     const { failed, retry } = useArtifactInventoryRead(artifactKind !== null && !held.loaded, kinds);
     const { artifactId, version } = held;
-    const waitingForCopy = artifactKind !== null && (reviewed !== null || exactBotCopy) && artifactId === null && !held.loaded;
+    const waitingForCopy = artifactKind !== null && artifactId === null && !held.loaded;
     const resolving = waitingForCopy && !failed;
     const retryCopy = waitingForCopy && failed ? retry : null;
     return React.useMemo(() => ({ copy: artifactId && version ? { artifactId, version } : null, resolving,

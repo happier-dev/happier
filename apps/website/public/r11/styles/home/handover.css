@@ -1,0 +1,16 @@
+/* Home, handover: two who juggle on an empty floor. */
+.sc--handover { --light: rgba(255, 236, 200, .07); --coat: #46506a; padding-bottom: clamp(56px, 8vh, 92px); }
+:root[data-theme="light"] .sc--handover { --light: rgba(60, 40, 10, .07); --coat: #3f4a66; }
+.sc--handover .crw { --u: max(1px, 100vw / 2000); position: relative; height: calc(var(--h) * var(--u)); margin-top: -6px; overflow-x: clip; }
+.sc--handover .crw__d { position: absolute; left: 50%; top: 0; width: calc(2000 * var(--u)); height: 100%; margin-left: calc(-1000 * var(--u)); overflow: visible; }
+.sc--handover .hnd__coat { opacity: 0; transition: opacity .2s; }
+.sc--handover .hnd__say { position: absolute; left: calc(50% + var(--x) * var(--u)); top: calc(var(--y) * var(--u)); translate: -100% -100%; margin: 0; padding: 10px 17px; border-radius: 17px 17px 4px 17px; background: var(--fg); color: var(--bg); font-size: 18px; font-weight: 500; line-height: 1.3; white-space: nowrap; opacity: 0; transform: translateY(8px) scale(.9); transform-origin: 100% 100%; transition: opacity .14s, transform .28s cubic-bezier(.3, 1.6, .5, 1); }
+.sc--handover .hnd__say[data-on] { opacity: 1; transform: none; }
+.sc--handover .hnd__do { margin: 14px 0 0; text-align: center; }
+.sc--handover .hnd__do button { min-width: 176px; height: 46px; padding: 0 24px; border-radius: 23px; background: var(--btn); color: var(--on-btn); font-size: 16px; font-weight: 600; transition: transform .12s; }
+.sc--handover .hnd__do button:active { transform: scale(.97); }
+.sc--handover .hnd__l { margin: 24px auto 0; padding: 0 24px; max-width: 66ch; text-align: center; font-size: 15px; line-height: 1.5; color: var(--fg-2); text-wrap: balance; }
+@media (max-width: 819px) {
+  .sc--handover .crw { --u: .6px; margin-top: 30px; }
+  .sc--handover .hnd__say { left: max(178px, 50% + var(--x) * var(--u)); font-size: 16px; }
+}

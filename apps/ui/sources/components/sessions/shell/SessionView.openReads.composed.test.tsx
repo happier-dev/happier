@@ -1,9 +1,10 @@
+import { preloadTranslationsForSettings, setPreferredLanguageFromSettings } from '@/text';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
-import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createHomeGovernanceHarness, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createPlainSessionByIdResponseFixture, createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createPlainSessionWithDisplayRecordFixture } from '@/dev/testkit/fixtures/sessionDisplayFixtures';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
@@ -15,6 +16,7 @@ import { PaneColumnsHost } from '@/components/appShell/panes/PaneColumnsHost';
 import { storage } from '@/sync/domains/state/storageStore';
 import { createSessionRouteServerScope, listSessionRouteHomeServerIds } from '@/hooks/session/sessionRouteServerScope';
 import { sync } from '@/sync/sync';
+import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { hasCurrentSessionTurnsProjection } from '@/sync/domains/session/hasAuthoritativeSessionRouteData';
 import { getSessionSurfaceVisibilitySnapshot } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { buildSessionTurnsProjectionV1, type SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
@@ -67,6 +69,19 @@ vi.mock('react-native-safe-area-context', async () => ({
 const reads: string[] = [];
 const httpRequests: string[] = [];
 const pendingReadPaths: string[] = [];
+const cloudModelRefusals = [
+    { id: 'pending-open-cloud-model-local', agentId: 'cursor', name: 'Cursor', code: 'cursor_cloud_model_unavailable', reason: 'runtime_config_blocked' },
+    { id: 'pending-open-cloud-model-broker', agentId: 'cursor', name: 'Cursor', code: 'cursor_cloud_model_unavailable', reason: 'provider_rejected_before_acceptance' },
+    { id: 'pending-open-cloud-kilo-model', agentId: 'kilo', name: 'Kilo', code: 'model_unavailable', reason: 'provider_rejected_before_acceptance' },
+] as const;
+
+function cloudModelRefusalMetadata(agentId: 'cursor' | 'kilo') {
+    return { path: '/Users/tester/project', host: 'tester.local', runtimeDescriptorV1: {
+        v: 1 as const, agentId, agent: { source: 'cloud' as const },
+    } };
+}
+const otherPendingHomeUrl = 'https://other-pending-home.test';
+const otherPendingHome = createHomeGovernanceHarness();
 let recoveringDetails: { id: string; readable: boolean } | null = null;
 let sentPendingInput = false;
 let pendingRecoveryPhase: 'partial' | 'unavailable' | 'ready' = 'ready';
@@ -121,13 +136,19 @@ function agentText(seq: number, text: string) {
 
 function markerTurn(id: string): SessionTurnV1 {
     return { turnId: 'settled', status: id === failedId ? 'failed' : 'completed', startedAt: 1, terminalAt: 4001, updatedAt: 4001,
-        transcriptAnchors: { startUserMessageSeq: 1, endSeqInclusive: 3 } };
+        transcriptAnchors: { startUserMessageSeq: 1, endSeqInclusive: 3 },
+        ...(id === failedId ? { lastRuntimeIssue: {
+            v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit',
+            code: 'usage_limit', occurredAt: 4001,
+            failureCause: { phase: 'turn', failureReason: 'usage_limit', providerErrorCode: 'billing_error' },
+        } } : {}) };
 }
 const machineRequests: string[] = [];
 const socketRequests: string[] = [];
 const physicalSockets = new Set<Socket>();
 const recordSocketRequest = (event: string) => { socketRequests.push(event); };
 const runtime = installSessionPaneRuntimeTestHarness({
+    additionalRequestOrigins: [otherPendingHomeUrl],
     rpc: async method => { machineRequests.push(method); return null; },
     onHttpRequest: (input, init) => {
         httpRequests.push(String(input));
@@ -167,6 +188,7 @@ const runtime = installSessionPaneRuntimeTestHarness({
     },
     request: async (input, init) => {
         const url = new URL(String(input));
+        if (url.origin === otherPendingHomeUrl) return otherPendingHome.request(input, init);
         // A Home answers its Agent catalog; one that doesn't is asked again at each show of the Session.
         if (url.pathname === ACP_CATALOG_ROWS_ROUTE_V1) return Response.json(AcpCatalogRowReadResponseV1Schema.parse({
             status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, definitions: [] } },
@@ -234,11 +256,15 @@ const runtime = installSessionPaneRuntimeTestHarness({
             return Response.json(buildSessionTurnsProjectionV1({ sessionId: linkedOpenId, updatedAt: 1, turns: [] }));
         }
         const pendingSessionId = /^\/v[12]\/sessions\/(pending-open-[^/]+)/.exec(url.pathname)?.[1];
+        const cloudModelRefusal = cloudModelRefusals.find(refusal => refusal.id === pendingSessionId);
         if (pendingSessionId && url.pathname === `/v2/sessions/${pendingSessionId}`) {
             const queued = ['pending-open-queued', 'pending-open-partial', 'pending-open-invalidated'].includes(pendingSessionId)
+                || cloudModelRefusal !== undefined
                 || (pendingSessionId === 'pending-open-send' && !sentPendingInput);
             const discarded = pendingSessionId === 'pending-open-recovery' || (pendingSessionId === 'pending-open-send' && sentPendingInput);
-            return Response.json({ session: { ...createPlainSessionWithDisplayRecordFixture({ id: pendingSessionId, seq: 3 }),
+            return Response.json({ session: { ...createPlainSessionWithDisplayRecordFixture({ id: pendingSessionId, seq: 3,
+                ...(cloudModelRefusal ? { metadata: cloudModelRefusalMetadata(cloudModelRefusal.agentId) } : {}),
+            }),
                 pendingCount: pendingSessionId === 'pending-open-partial' ? 2 : queued ? 1 : 0, pendingVersion: discarded ? 2 : queued ? 1 : 0,
             } });
         }
@@ -247,12 +273,30 @@ const runtime = installSessionPaneRuntimeTestHarness({
         }
         if (pendingSessionId && url.pathname.endsWith('/pending')) {
             if ((init?.method ?? 'GET') === 'GET') pendingReadPaths.push(url.pathname);
+            if (cloudModelRefusal) {
+                return Response.json({ pendingVersion: 1, pending: [{
+                    localId: 'refused-input', status: 'queued', deliveryState: 'blocked',
+                    deliveryBlockedReason: cloudModelRefusal.reason, position: 0, createdAt: 1, updatedAt: 2,
+                    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Keep my model-refused input' } } },
+                    deliveryStatus: { status: 'blocked', reason: cloudModelRefusal.reason, runtimeIssueV1: {
+                        v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+                        code: cloudModelRefusal.code, occurredAt: 2,
+                    } },
+                }] });
+            }
             if (pendingSessionId === 'pending-open-partial' || pendingSessionId === 'pending-open-invalidated') {
                 if (pendingRecoveryPhase === 'unavailable') throw new Error('Pending read unavailable');
                 const row = { localId: 'input-1', content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Keep this input' } } },
                     status: 'queued', position: 0, createdAt: 1, updatedAt: 2 };
                 const second = { ...row, localId: 'second-input', position: pendingRecoveryPhase === 'partial' ? null : 1 };
                 return Response.json({ pendingVersion: 1, pending: pendingSessionId === 'pending-open-partial' ? [row, second] : [row] });
+            }
+            if (pendingSessionId === 'pending-open-other-home') {
+                return Response.json({ pendingVersion: 1, pending: [{
+                    localId: 'focused-home-input',
+                    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Waiting on the focused Home' } } },
+                    status: 'queued', position: 0, createdAt: 1, updatedAt: 2,
+                }] });
             }
             const send = url.pathname.includes('pending-open-send');
             const discarded = url.pathname.includes('pending-open-recovery') || (send && sentPendingInput);
@@ -395,6 +439,26 @@ it.each([
     }
 });
 
+it('leaves Automation reads to the Session Automations destination', async () => {
+    const { SessionAutomationsPane } = await import('@/components/sessions/panes/SessionAutomationsPane');
+    const id = 's1';
+    const serverId = runtime.serverId;
+    const before = httpRequests.length;
+    const automationReads = () => httpRequests.slice(before).map(request => new URL(request).pathname)
+        .filter(path => path === '/v3/automations' || path === '/v3/automations/query');
+    const destination = (body: React.ReactNode) => <DestinationInstanceHost tabId={id}
+        ref={{ kind: 'session', params: { id, serverId } }} pathname={`/session/${id}`} focused visible
+        navigation={{ push() {}, replace() {}, back() {} }}>{body}</DestinationInstanceHost>;
+    const screen = await renderScreen(destination(<SessionDestinationBody />), { wrapper: runtime.Wrapper });
+    try {
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`session-view-retained-surface:${id}`)).toBeTruthy());
+        await flushHookEffects({ cycles: 3, turns: 3 });
+        expect(automationReads()).toEqual([]);
+        await screen.update(destination(<SessionAutomationsPane sessionId={id} serverId={serverId} />));
+        await waitForHomeGovernance(() => expect(automationReads()).toContain('/v3/automations/query'));
+    } finally { await screen.unmount(); }
+});
+
 it.each([
     { home: 'current Home', servesBatchPage: true, expectedMessageGets: 0 },
     { home: 'older read-batch Home', servesBatchPage: false, expectedMessageGets: 1 },
@@ -514,8 +578,7 @@ it('opens a cold linked list row with one Session snapshot and no hosted transcr
     expect(linkedOpenTranscripts).toEqual([null]);
 });
 
-function mountPendingSession(id: string) {
-    const serverId = runtime.serverId;
+function mountPendingSession(id: string, serverId = runtime.serverId) {
     return renderScreen(
         <DestinationInstanceHost tabId={id}
             ref={{ kind: 'session', params: { id, serverId } }} pathname={`/session/${id}`} focused visible
@@ -528,6 +591,69 @@ function mountPendingSession(id: string) {
 function pendingReadCount(id: string): number {
     return pendingReadPaths.filter(path => path === `/v2/sessions/${id}/pending`).length;
 }
+
+it.each([
+    { start: 'All Homes list rows', focusedShell: false },
+    { start: 'a hydrated same-id Session on the focused Home', focusedShell: true },
+])('loads only the qualified Home’s waiting message from $start', async ({ focusedShell }) => {
+    const id = 'pending-open-other-home';
+    const focusedScope = getActiveServerAccountScope();
+    const previousViewport = legendViewport.renderAllRows;
+    legendViewport.renderAllRows = true;
+    const pendingPath = `/v2/sessions/${id}/pending`;
+    const before = httpRequests.length;
+    try {
+        const serverId = await otherPendingHome.addHome({
+            serverUrl: otherPendingHomeUrl, name: 'Other Pending Home', accountId: 'account-b', active: false,
+        });
+        otherPendingHome.answer(serverId, `/v2/sessions/${id}`, { body: { session: {
+            ...createPlainSessionWithDisplayRecordFixture({ id, seq: 0 }),
+            pendingCount: 1, pendingVersion: 1,
+        } } });
+        otherPendingHome.answer(serverId, `/v1/sessions/${id}/turns`, {
+            body: buildSessionTurnsProjectionV1({ sessionId: id, updatedAt: 1, turns: [] }),
+        });
+        otherPendingHome.answer(serverId, pendingPath, { body: { pendingVersion: 1, pending: [{
+            localId: 'other-home-input',
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Waiting on the other Home' } } },
+            status: 'queued', position: 0, createdAt: 1, updatedAt: 2,
+        }] } });
+        for (const homeId of [runtime.serverId, serverId]) {
+            storage.getState().applyServerScopedSessionListRows(homeId, [
+                createSessionListRenderableSessionFixture({
+                    id, serverId: homeId, pendingCount: 1, pendingVersion: 1,
+                }),
+            ], { source: 'ordinary', mode: 'append' });
+        }
+        if (focusedShell) {
+            storage.getState().applySessions([createSessionFixture({
+                id, serverId: runtime.serverId, pendingCount: 1, pendingVersion: 1,
+            })]);
+        } else {
+            expect(storage.getState().sessions[id]).toBeUndefined();
+        }
+        expect(storage.getState().sessionPending[id]).toBeUndefined();
+
+        const screen = await mountPendingSession(id, serverId);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findAllByType(ChatList)).toHaveLength(1));
+            const reads = () => httpRequests.slice(before).map(value => new URL(value))
+                .filter(url => url.pathname === pendingPath).map(url => url.origin);
+            await waitForHomeGovernance(() => expect(reads()).toContain(otherPendingHomeUrl));
+            expect(reads()).toEqual([otherPendingHomeUrl]);
+            await waitForHomeGovernance(() => expect(
+                screen.findAllHostsByTestId('pendingMessages.message:other-home-input').length,
+            ).toBeGreaterThan(0));
+            expect(screen.findAllHostsByTestId('pendingMessages.message:focused-home-input')).toHaveLength(0);
+            expect(getActiveServerAccountScope()).toEqual(focusedScope);
+        } finally {
+            await screen.unmount();
+        }
+    } finally {
+        legendViewport.renderAllRows = previousViewport;
+        await otherPendingHome.reset();
+    }
+});
 
 it.each([
     { kind: 'empty', pendingCount: 0, pendingVersion: 0, reads: 0 },
@@ -569,6 +695,27 @@ it.each([
             await reopened?.unmount();
             vi.useRealTimers();
         }
+    }
+});
+
+it.each(cloudModelRefusals)('renders a cloud model refusal from $id', async ({ id, agentId, name, reason, code }) => {
+    const previousViewport = legendViewport.renderAllRows;
+    legendViewport.renderAllRows = true;
+    storage.getState().applySessions([createSessionFixture({ id, serverId: runtime.serverId, pendingCount: 1, pendingVersion: 1,
+        metadata: cloudModelRefusalMetadata(agentId),
+    })]);
+    const screen = await mountPendingSession(id);
+    try {
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Keep my model-refused input'));
+        expect(storage.getState().sessionPending[id]?.messages[0]).toMatchObject({
+            pendingDeliveryBlockedReason: reason,
+            pendingDeliveryRuntimeIssue: { code },
+        });
+        expect(screen.getTextContent()).toContain(`${name} doesn't offer this model for your account. Choose another one.`);
+        expect(screen.getTextContent()).not.toContain(code);
+    } finally {
+        await screen.unmount();
+        legendViewport.renderAllRows = previousViewport;
     }
 });
 
@@ -760,16 +907,23 @@ it('shows a duration in a jumped historical window only when its closing anchor 
     }
 });
 
-it('shows Stopped after on a cold open when the failed terminal row was absorbed by the reducer', async () => {
+it.each([
+    { language: 'en', expected: 'Failed after 4s' },
+    { language: 'de', expected: 'Nach 4 s fehlgeschlagen' },
+])('shows a usage-limited turn’s failure duration in $language when the terminal row was absorbed by the reducer', async ({ language, expected }) => {
+    await preloadTranslationsForSettings(language);
+    setPreferredLanguageFromSettings(language);
     legendViewport.renderAllRows = true;
     const screen = await renderScreen(coldMarkerTab(failedId, 3), { wrapper: runtime.Wrapper });
     try {
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Marker reply'));
         expect(storage.getState().sessionMessages[failedId]?.latestNonRenderableMessageSeq).toBe(3);
-        expect(screen.getTextContent()).toContain('Stopped after');
+        expect(screen.getTextContent()).toContain(expected);
+        expect(screen.getTextContent()).not.toContain('Stopped after');
     } finally {
         await screen.unmount();
         legendViewport.renderAllRows = false;
+        setPreferredLanguageFromSettings('en');
     }
 });
 
@@ -917,7 +1071,9 @@ it('renders only its focus readers when its retained Session tab is hidden and s
         // Since then, measured 105: focus readers that did not exist yet, each drawn once per hide and per show (the
         // review suggestion, header Task links and their provider, the header menu's demand, the pending pill, the
         // composer corner, route hydration, the presented list and the Inbox summary).
-        expect(total, summary).toBeLessThan(110);
+        // Measured 113: the Work list's selection and stop providers below its sources, once each per hide and show;
+        // nothing that reads them draws.
+        expect(total, summary).toBeLessThan(118);
     } finally {
         await screen.unmount();
     }

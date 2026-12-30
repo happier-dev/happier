@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
-import { dirname, isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { canonicalizePath, isCanonicalAbsolutePathInsideRoot, writeAtomicTextFile } from '@happier-dev/plugin-sdk/fs';
 import type { MachineProvisionerNativeCauseV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import type { DevcontainerLaunch, DevcontainerReviewQuery } from './schemas.js';
@@ -14,6 +14,14 @@ export class DevcontainerConfigUnreadable extends Error {
   constructor(location?: ConfigUnreadableCause['location']) {
     super(location ? `Couldn’t read devcontainer.json (${location.line}:${location.column}).` : 'Couldn’t read devcontainer.json.');
     this.nativeCause = { localCause: this.code, ...(location ? { location } : {}) };
+  }
+}
+
+export class DevcontainerReviewRefusal extends Error {
+  readonly code = 'invalid_request';
+
+  constructor(status: string, readonly fieldPath?: 'workspaceFolder' | 'configPath') {
+    super(status);
   }
 }
 
@@ -68,9 +76,11 @@ async function materializeManagedWorkspaceConfiguration(launch: Omit<Devcontaine
   return launch;
 }
 
-export async function containedDevcontainerPath(root: string, candidate: string): Promise<string> {
+export async function containedDevcontainerPath(root: string, candidate: string, fieldPath?: 'configPath'): Promise<string> {
   const path = await canonicalizePath(candidate);
-  if (!isCanonicalAbsolutePathInsideRoot(root, path)) throw Object.assign(new Error('invalid_request'), { code: 'invalid_request' });
+  if (!isCanonicalAbsolutePathInsideRoot(root, path)) {
+    throw new DevcontainerReviewRefusal('Configuration and build files must be inside the configuration folder.', fieldPath);
+  }
   return path;
 }
 
@@ -83,13 +93,19 @@ export async function materializeDevcontainerConfiguration(query: DevcontainerRe
         ...(query.configuration.setupScript ? { setupScript: query.configuration.setupScript } : {}) } };
   }
   if (!query.workspaceFolder) throw Object.assign(new Error('invalid_request'), { code: 'invalid_request' });
-  if (!isAbsolute(query.workspaceFolder)) throw Object.assign(new Error('invalid_request'), { code: 'invalid_request' });
+  if (!isAbsolute(query.workspaceFolder)) {
+    throw new DevcontainerReviewRefusal('Use an absolute path for the configuration folder.', 'workspaceFolder');
+  }
   const workspaceFolder = await canonicalizePath(query.workspaceFolder);
   const source = query.configuration;
   if (!source || source.kind === 'file') {
-    if (!query.configPath || !isAbsolute(query.configPath)) throw Object.assign(new Error('invalid_request'), { code: 'invalid_request' });
+    if (!query.configPath) throw Object.assign(new Error('invalid_request'), { code: 'invalid_request' });
+    if (/^~(?:[\\/]|$)/u.test(query.configPath)) {
+      throw new DevcontainerReviewRefusal('Use an absolute path or a path relative to the configuration folder.', 'configPath');
+    }
+    const candidate = isAbsolute(query.configPath) ? query.configPath : resolve(workspaceFolder, query.configPath);
     return materializeManagedWorkspaceConfiguration({ ...(query.runtime ? { runtime: query.runtime } : {}), workspaceFolder,
-      configPath: await containedDevcontainerPath(workspaceFolder, query.configPath) });
+      configPath: await containedDevcontainerPath(workspaceFolder, candidate, 'configPath') });
   }
   const content = JSON.stringify(await parseDevcontainerConfiguration(source.config));
   const digest = createHash('sha256').update(content).digest('hex');

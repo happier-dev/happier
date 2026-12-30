@@ -234,12 +234,15 @@ async function withMachineRpcTimeout<T>(
         timeoutMs: number;
         totalTimeoutMs?: number;
     }>,
+    onLateResult?: (value: T) => void,
 ): Promise<T> {
     if (!(params.timeoutMs > 0)) {
         return await promise;
     }
     return await new Promise<T>((resolve, reject) => {
+        let timedOut = false;
         const timeoutId = setTimeout(() => {
+            timedOut = true;
             reject(createMachineRpcTimeoutError({
                 scope: params.scope,
                 method: params.method,
@@ -250,7 +253,8 @@ async function withMachineRpcTimeout<T>(
         promise.then(
             (value) => {
                 clearTimeout(timeoutId);
-                resolve(value);
+                if (timedOut) onLateResult?.(value);
+                else resolve(value);
             },
             (error) => {
                 clearTimeout(timeoutId);
@@ -273,6 +277,7 @@ function createMachineRpcTimeoutBudget(params: Readonly<{
         async runWithinTimeout<T>(
             scope: MachineRpcTimeoutScope,
             operation: (timeoutMs: number) => Promise<T>,
+            onLateResult?: (value: T) => void,
         ): Promise<T> {
             const timeoutMs = resolveRemainingTimeoutMs();
             if (timeoutMs <= 0) {
@@ -292,6 +297,7 @@ function createMachineRpcTimeoutBudget(params: Readonly<{
                         timeoutMs,
                         totalTimeoutMs: params.timeoutMs,
                     },
+                    onLateResult,
                 );
             } catch (error) {
                 // A subordinate read uses this same deadline and can settle its
@@ -385,6 +391,9 @@ async function machineRpcWithServerTransport<R, A>(
                     forceScoped: preferScoped,
                     timeoutMs,
                 }),
+            (lateContext) => {
+                if (lateContext.scope === 'scoped') void releaseCompletedServerRequest(lateContext);
+            },
         );
         if (params.signal?.aborted && context.scope === 'scoped') {
             await releaseCompletedServerRequest(context);

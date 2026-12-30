@@ -3,11 +3,21 @@ import type { DeploymentEnvironmentHeaderV1, DeploymentReceiptHeaderV1 } from '.
 import type { DeploymentEnvironmentListInputV1, DeploymentTargetLinkHeaderV1 } from './deploymentActionsV1.js';
 import type { ScmHostingRepositoryIdentityV1 } from '../scm/hostingRepositoryIdentity.js';
 import { z } from '../zodRuntimePolicy.js';
+import type { DeploymentTargetLinkProviderContentV1 } from '../plugins/contributions/deploymentTargetRolesV1.js';
+import { requiresPrivateBrokerDeploymentCustodyV1 } from './vercelDeploymentIdentityV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { ScmHostingRepositoryIdentityV1Schema } from '../scm/hostingRepositoryIdentity.js';
 import { deploymentInProgressStates, deploymentSettledReceiptStateV1 } from './deploymentStateV1.js';
 import { DeploymentIdentifierV1Schema as id } from './deploymentIdentifiersV1.js';
+
+/** Marks the Deploy that starts only a preview's database, before its data is in. */
+export const PREVIEW_DATA_PROVISION_REQUEST = '-provision-';
+
+/** Such a Deploy succeeds without the app: the preview serves nothing yet. */
+export function startsOnlyPreviewDatabase(receipt: Readonly<{ requestKey: string }>): boolean {
+    return receipt.requestKey.includes(PREVIEW_DATA_PROVISION_REQUEST);
+}
 
 /** Protected provenance only; the admitted template relation owns live Action preferences. */
 export const DeploymentPreviewProvenanceV1Schema = lazyZodSchema(() => z.strictObject({
@@ -42,6 +52,41 @@ export function selectCurrentPreviewEnvironmentsV1<T extends Pick<DeploymentEnvi
 
 export function isOwnServerPreviewTargetV1(link: Pick<DeploymentTargetLinkHeaderV1, 'source' | 'targetKind'>): boolean {
   return link.source.kind === 'host' && link.source.id === 'own-server' && link.targetKind === 'ownServer';
+}
+
+export function vercelDeploymentPreviewBranchScopeV1(branch: string): string {
+    return `preview:${JSON.stringify(branch)}`;
+}
+
+export function readDeploymentManagedPreviewRuntimeV1(link: Pick<DeploymentTargetLinkHeaderV1, 'source' | 'targetKind'>): 'ownServer' | 'vercel' | null {
+    if (isOwnServerPreviewTargetV1(link)) return 'ownServer';
+    return link.source.kind === 'plugin' && requiresPrivateBrokerDeploymentCustodyV1(link.source.contribution.pluginId, link.targetKind)
+        ? 'vercel' : null;
+}
+
+export function readDeploymentHostedPreviewReadinessV1<T extends Pick<DeploymentTargetLinkProviderContentV1,
+    'repositoryAccess' | 'sourceMethod' | 'preparedNative'>>(
+    environment: Pick<DeploymentEnvironmentHeaderV1, 'controllerMachineId'>,
+    provider: T | undefined,
+) {
+    if (!environment.controllerMachineId) return { kind: 'needsController' } as const;
+    if (provider?.repositoryAccess?.status !== 'ready' || provider.sourceMethod === 'upload' || !provider.preparedNative?.gitSource)
+        return { kind: 'needsGitConnection' } as const;
+    return { kind: 'ready', provider: { ...provider, repositoryAccess: provider.repositoryAccess,
+        preparedNative: provider.preparedNative } } as const;
+}
+
+export function readDeploymentManagedHostedPreviewCleanupV1(
+    environment: Pick<DeploymentEnvironmentHeaderV1, 'id' | 'purpose' | 'previewTemplateEnvironmentId' | 'runtimeTargetLinkId'>,
+    link: Pick<DeploymentTargetLinkHeaderV1, 'id' | 'source' | 'targetKind'>,
+    provider: Partial<DeploymentTargetLinkProviderContentV1> | undefined,
+) {
+    const selection = provider?.providerEnvironment?.kind === 'native' ? provider.providerEnvironment.selection : null;
+    if (readDeploymentManagedPreviewRuntimeV1(link) !== 'vercel' || environment.purpose !== 'preview'
+        || !environment.previewTemplateEnvironmentId || environment.runtimeTargetLinkId !== link.id
+        || provider?.preparedNative?.managedPreviewEnvironmentId !== environment.id || selection?.kind !== 'preview'
+        || typeof selection.gitBranch !== 'string' || !selection.gitBranch) return undefined;
+    return { environmentId: environment.id };
 }
 
 type PreviewDomain = Pick<DeploymentDomainHeaderV1, 'environmentId' | 'targetLinkId' | 'state' | 'deletedAtMs'>;

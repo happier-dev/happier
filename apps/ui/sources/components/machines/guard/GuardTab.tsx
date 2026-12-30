@@ -11,6 +11,7 @@ import { MachineOfflineNotice } from '@/components/machines/page/MachineOfflineN
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { DEFAULT_MACHINE_GUARD_ACTIVITY_QUERY } from '@/sync/domains/machines/guard/machineGuardRpc';
@@ -191,6 +192,8 @@ function GuardLoading(props: Readonly<{ machineName: string }>) {
 
 const styles = StyleSheet.create((theme) => ({
     introBlock: {
+        // The sentence starts where the section titles beneath it do.
+        paddingLeft: PAGE_LIST_METRICS.headingOpticalInsetPx,
         gap: theme.space.s8,
     },
     intro: {

@@ -2,6 +2,7 @@ import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serv
 import { parseActionExecuteFailure, readActionErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { hasRawSessionAttachmentSelectionV1, readIngressComposerAttachmentSelectionV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { SessionInputAdmissionRejectionCodeV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
+import { readSessionInputHeldCauseV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import type { PendingMessageRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import type { SessionInputAdmissionResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { ParticipantRecipientV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
@@ -78,7 +79,8 @@ export type ServerScopedSessionSendMessageDeps = Readonly<{
     displayText: string | undefined,
     metaOverrides: Record<string, unknown> | undefined,
     options: Readonly<{ localId: string; requestedAction: PendingMessageRequestedActionV1; recipient?: ParticipantRecipientV1; targetMachineId?: string;
-      hostAdmissionOrigin?: SessionMessageHostAdmissionOrigin; resumeWhenAvailable?: boolean; serverId?: string }>,
+      hostAdmissionOrigin?: SessionMessageHostAdmissionOrigin; resumeWhenAvailable?: boolean; retainForRetry?: true;
+      reviewApplyRetrySelection?: string; serverId?: string }>,
   ) => Promise<Readonly<{ localId: string; accepted: boolean; cancelled?: true; terminal?: true }>>;
   schedulePendingOutboxRetry: (params: Readonly<{
     sessionId: string;
@@ -143,9 +145,12 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
     providerDeliveryIntent?: 'immediate' | 'first_turn' | null;
     requestedAction?: PendingMessageRequestedActionV1;
     resumeWhenAvailable?: boolean;
+    retainForRetry?: true;
+    reviewApplyRetrySelection?: string;
     recipient?: ParticipantRecipientV1;
     targetMachineId?: string;
     hostAdmissionOrigin?: SessionMessageHostAdmissionOrigin;
+    requireOwnBoundKey?: true;
     signal?: AbortSignal;
   }>) => Promise<ServerScopedSessionSendMessageResult>;
 }> {
@@ -183,12 +188,20 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
         serverId: args.serverId,
         // A cold exact target uses the incumbent scoped read/enqueue owner even
         // on the active Home; it must not depend on a mounted Session projection.
-        ...(!d.getSession(sessionId, serverId) ? { preferScoped: true } : {}),
+        ...(args.requireOwnBoundKey || !d.getSession(sessionId, serverId) ? { preferScoped: true } : {}),
         timeoutMs: typeof args.timeoutMs === 'number' && args.timeoutMs > 0 ? args.timeoutMs : DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS,
+        signal: args.signal,
+      }).catch((error: unknown) => {
+        if (args.signal?.aborted) return null;
+        throw error;
       });
+      if (!context) return { ok: false, errorCode: 'tool_cancelled', error: 'tool_cancelled' };
       try {
       if (args.signal?.aborted) {
         return { ok: false, errorCode: 'tool_cancelled', error: 'tool_cancelled' };
+      }
+      if (args.requireOwnBoundKey && context.scope !== 'scoped') {
+        return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable', effectAttempted: false };
       }
       const displayText = typeof args.displayText === 'string' ? args.displayText : undefined;
       const metaOverrides = { ...(args.metaOverrides ?? {}), ...(profileId ? { profileId } : {}) };
@@ -211,6 +224,9 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
           providerDeliveryIntent: args.providerDeliveryIntent,
           serverWireMode,
         });
+        if (args.signal?.aborted) {
+          return { ok: false, errorCode: 'tool_cancelled', error: 'tool_cancelled' };
+        }
         result = await d.enqueuePendingMessageActive(
           sessionId,
           message,
@@ -224,6 +240,8 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
             ...(args.targetMachineId ? { targetMachineId: args.targetMachineId } : {}),
             ...(args.hostAdmissionOrigin ? { hostAdmissionOrigin: args.hostAdmissionOrigin } : {}),
             ...(args.resumeWhenAvailable !== undefined ? { resumeWhenAvailable: args.resumeWhenAvailable } : {}),
+            retainForRetry: args.retainForRetry,
+            reviewApplyRetrySelection: args.reviewApplyRetrySelection,
           },
         );
       } else {
@@ -248,12 +266,16 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
           },
           log: { log: () => {} },
           timeoutMs: context.timeoutMs,
+          signal: args.signal,
           isCurrent: () => args.signal?.aborted !== true,
+        }).catch((error: unknown) => {
+          if (args.signal?.aborted) return null;
+          throw error;
         });
         const acquiredSession = acquired.find((session) => session.id === sessionId && session.serverId === context.targetServerId);
         // Discovery is read-only. Cancellation must stop before this invocation
         // transfers custody to the Pending owner, never after its receipt.
-        if (args.signal?.aborted) {
+        if (!fetched || args.signal?.aborted) {
           return { ok: false, errorCode: 'tool_cancelled', error: 'tool_cancelled' };
         }
         if (!fetched.ok) {
@@ -261,6 +283,9 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
           return { ok: false, errorCode, error: errorCode };
         }
         if (!acquiredSession) return { ok: false, errorCode: 'session_not_found', error: 'session_not_found' };
+        if (args.requireOwnBoundKey && acquiredSession.encryptionMode !== 'e2ee') {
+          return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable', effectAttempted: false };
+        }
         const session: Session = {
           ...acquiredSession,
           ...resolveSessionInputModes({
@@ -300,10 +325,14 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
           requestedAction,
           ...(args.resumeWhenAvailable !== undefined ? { resumeWhenAvailable: args.resumeWhenAvailable } : {}),
           hostAdmissionOrigin: args.hostAdmissionOrigin,
+          retainForRetry: args.retainForRetry,
+          reviewApplyRetrySelection: args.reviewApplyRetrySelection,
           metaOverrides: Object.keys(metaOverrides).length > 0 ? metaOverrides : undefined,
           encryption: {
             getSessionEncryption: async (candidateSessionId) => candidateSessionId === sessionId
-              ? await d.getScopedSessionEncryption({ context, sessionId })
+              ? args.requireOwnBoundKey
+                ? await resolveScopedSessionEncryption({ context, sessionId, requireOwnBoundKey: true, signal: args.signal })
+                : await d.getScopedSessionEncryption({ context, sessionId })
               : null,
           },
           outboxScope,
@@ -314,6 +343,7 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
         if (
           !result.accepted
           && result.cancelled !== true
+          && !args.retainForRetry
           && shouldSchedulePendingOutboxTransportRetry(serverWireMode)
         ) {
           d.schedulePendingOutboxRetry({ sessionId, localId: result.localId, outboxScope });
@@ -333,10 +363,16 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
         },
       };
       } catch (error) {
+        const errorCode = readActionErrorCodeV1(error);
+        if (errorCode === 'content_unavailable' && args.requireOwnBoundKey) {
+          return { ok: false, errorCode, error: errorCode, effectAttempted: false };
+        }
         // The Session that took the files no longer runs. Nothing was sent, and the sender uploads them again.
-        if (readActionErrorCodeV1(error) === STALE_SESSION_ATTACHMENTS) {
+        if (errorCode === STALE_SESSION_ATTACHMENTS) {
           return { ok: false, errorCode: STALE_SESSION_ATTACHMENTS, error: STALE_SESSION_ATTACHMENTS };
         }
+        const held = readSessionInputHeldCauseV1(errorCode);
+        if (held) return { ok: false, errorCode: held, error: held };
         const rejection = SessionInputAdmissionRejectionCodeV1Schema.safeParse(
           error && typeof error === 'object' && 'code' in error
             ? (error as Readonly<{ code?: unknown }>).code

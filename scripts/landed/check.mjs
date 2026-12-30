@@ -40,19 +40,22 @@ const FREE_DISK = (process.env.LANDED_DISK || 9) * 2 ** 30;
 const NEWEST = 'refs/remotes/origin/v0.3';
 const CURRENT = 'refs/p03/generated-current'; // the newest source with the generated files made from it: repo-dev runs it
 const FIRST_LOOK = 'c8fdbfb2cad'; // the last revision whose types were read before this tool
-// The launcher gives these types a large place each, all others share a small one. Of the apps the one whose
-// last reading is the oldest comes first, without one in this order. All of them come before the runs of others and in the
-// order they asked (--queue-first): everybody needs their lists, and reads them here instead of making them again.
-const APPS = [['apps/server', 'apps/ui'], ['apps/cli']];
-export const LARGE = [...APPS, ['packages/tests']]; // each group has a loop of its own
+// The launcher gives these types a large place each, all others share a small one. Each has a loop of its own: Server's five
+// minutes don't wait for the App's half hour. They wait for their place in the order they came: with an hour's advance they
+// stood before tests that others had waited for since long before.
+const APPS = ['apps/server', 'apps/ui', 'apps/cli'];
+export const LARGE = [...APPS, 'packages/tests'];
 const LONGEST = 90; // minutes for a run of several packages: what it did not begin is the next one's
 const MEASURED = '--env=CI=true --env=HAPPIER_TYPESCRIPT_CLI_MEASURE_RSS=1';
-const TEST_PLACES = 6; // runs at the same time with the ordinary tests of a round
+const TEST_PLACES = 6; // loops of the ordinary tests: each takes its next files when its own are through, not when the slowest is
 const TESTS_AT_ONCE = 20; // files in one run of Vitest, with two processes: the workers have other work
 const INTEGRATION_AT_ONCE = 5; // one such file can take nine minutes
+const MANY_FILES = 20; // from 24 to 29 December 2026 only a setting or an import that reached a whole package gave one message in so many files
+const OWN_LANE = 'LANDED-CHECK';
 // Each kind has a loop of its own, so that one that waits long for its place, such as Docker, holds up no other. How many
 // files a round of it takes: new ones, a quarter of them the oldest, and repeated ones.
-const KINDS = { ordinary: [160, 60], integration: [12, 3], core: [4, 1], agents: [4, 1], stress: [2, 1], database: [4, 1], large: [2, 3] };
+// The contracts with the database share one run: to start and fill the database costs more than most of them.
+const KINDS = { ordinary: [80, 20], integration: [12, 3], core: [4, 1], agents: [4, 1], stress: [2, 1], database: [1000, 1000], large: [2, 3] };
 
 /** Runs a shell command and returns its output, also when it fails. The two streams come mixed, but only in whole lines. */
 function sh(command, { cwd = root, env, minutes = 15, onLine } = {}) {
@@ -75,13 +78,14 @@ function needRoom() {
 
 // ---------------------------------------------------------------- whose change was it
 
-/** The landed commits after `from`, newest first, with the files each one changed. */
+/** The landed commits after `from`, newest first, with the files each one changed. Those of this check are left out: they hold
+ *  only generated files, and the change behind these is in a commit before them. */
 export function commitsSince(from, to) {
   return git('log', '--no-merges', '--name-only', '--format=%x01%H%x02%s%x02%(trailers:key=Lane,valueonly,separator=%x2C)%x02', `${from}..${to}`)
     .split('\x01').slice(1).map(entry => {
       const [sha, subject, lane, files] = entry.split('\x02');
       return { sha, subject, lane: lane.trim(), files: lines(files) };
-    });
+    }).filter(({ lane }) => lane !== OWN_LANE);
 }
 
 /** The files or package folders a source file imports, as path starts. */
@@ -102,8 +106,9 @@ const meets = (path, start) => path === start || path.startsWith(`${start}.`) ||
 
 export function likelyCommit(file, commits, read = path => readFileSync(join(root, path), 'utf8'), otherwise) {
   const say = (commit, why) => ({ sha: commit.sha.slice(0, 11), subject: commit.subject, lane: commit.lane, why });
-  const own = commits.find(commit => commit.files.includes(file));
-  if (own) return say(own, 'changed this file');
+  const folder = file.endsWith('/');
+  const own = commits.find(commit => commit.files.some(path => path === file || folder && path.startsWith(file)));
+  if (own) return say(own, folder ? 'changed this package' : 'changed this file');
   let imports = [];
   try { imports = importsOf(file, read(file)); } catch { /* the file is gone or not in the repository */ }
   const near = commits.find(commit => commit.files.some(path => imports.some(start => meets(path, start))));
@@ -141,17 +146,22 @@ async function generated({ entry, sha, tell }) {
   if (safe.length) git('add', '--intent-to-add', '--', ...safe);
   const patches = Object.fromEntries(safe.map(path => [path, git('diff', '--binary', '--no-ext-diff', 'HEAD', '--', path)]));
   if (safe.length) git('reset', '--quiet');
-  const failures = new Map(failed.map(({ name, reason }) => [`${name}: ${reason}`, { file: /(?:apps|packages|scripts)\/[\w./@-]+\.\w+/u.exec(reason)?.[0], text: `generator ${name}: ${reason}` }]));
+  const failures = new Map(failed.map(({ name, reason, file }) => [`${name}: ${reason}`, { file: file ?? /(?:apps|packages|scripts)\/[\w./@-]+\.\w+/u.exec(reason)?.[0], text: `generator ${name}: ${reason}` }]));
   const events = compare(entry, { failures }, sha, 'generated');
-  Object.assign(entry, { sha, notes: [`${safe.length} generated files were out of date`, `${Math.round((Date.now() - started) / 1000)} s${longest ? `, longest ${longest[2]} ${longest[1]} s` : ''}`] });
+  // The website and the docs are built from these files alone. No package or app needs them. A script without a listed file
+  // writes what Git ignores and the packages read.
+  const ofSite = ({ writes }) => writes.length > 0 && writes.every(start => /^apps\/(?:website|docs)\//u.test(start));
+  const missing = { needed: failed.filter(one => !ofSite(one)).map(({ name }) => name), site: [...new Set(failed.filter(ofSite).map(({ name }) => name))] };
+  Object.assign(entry, { sha, missing, notes: [`${safe.length} generated files were out of date`, `${Math.round((Date.now() - started) / 1000)} s${longest ? `, longest ${longest[2]} ${longest[1]} s` : ''}`] });
   tell({ events, patches });
 }
 
 /** Why something failed: its first line that names an error, and how it ended. */
 function tail(output) {
-  const told = lines(output.replace(/\u001b\[[\d;]*m/gu, '')).filter(line => !/^\s*at |ELIFECYCLE|^\[typescript\]/u.test(line));
-  const cause = told.find(line => /(?:^|\s)\[?\w*Error\]?: |Cannot find |ERR_/u.test(line));
-  return [...new Set([...cause ? [cause.trim().slice(0, 250)] : [], ...told.slice(-3)])].join(' | ').slice(0, 400);
+  const told = lines(output.replace(/\u001b\[[\d;]*m/gu, '')).filter(line => !/^\s*at |ELIFECYCLE|^\[typescript\]|^Entrypoints: /u.test(line));
+  const at = told.findIndex(line => /(?:^|\s)\[?\w*Error\]?: |Cannot find |ERR_/u.test(line));
+  // What an error names stands right below it; other programs may speak after it.
+  return [...new Set(at < 0 ? told.slice(-3) : [told[at].trim().slice(0, 250), ...told.slice(at + 1, at + 4), told.at(-1)])].join(' | ').slice(0, 600);
 }
 /** The first line of a failure. When a command failed, what it said last follows that line, and the page is read by everybody. */
 function cause(message) {
@@ -167,26 +177,32 @@ function strayErrors(output) {
     return { file: file?.[1] ?? file?.[2] ?? '', text: /^Caused by: (.*)$/mu.exec(one)?.[1] ?? lines(one)[0] ?? '' };
   });
 }
-const WORKER = /\/[^\s"'()]*?\/(?:run\/runs\/[^/]+|installed-[^/]+)\//gu; // a run's own folder, or the packages it shares
+const WORKER = /\/[^\s"'()]*?\/(?:run\/runs\/[^/]+|installed-[^/]+)\/(?:[^\s"'()]*?happier-workspace-capture[^/]+\/repo\/)?/gu; // a run's own folder, or the packages it shares, or the copy a build is made in
 const DIAGNOSTIC = /^(?:(.+?)\((\d+),\d+\): )?error (TS\d+): (.*)$/u;
 
-/** The compiler's messages in one output; file names become repository paths, line numbers stay out of the key. */
+/** The compiler's messages in one output; file names become repository paths, line numbers stay out of the key. An error that
+ *  stops the declaration of a file gives a line to each file that imports it (TS6305). Only its own line says what to repair. */
 export function diagnostics(output, folder) {
   const found = new Map();
   for (const line of output.split('\n')) {
     const match = DIAGNOSTIC.exec(line.replace(/\u001b\[[\d;]*m/gu, ''));
     if (!match) continue;
     const file = !match[1] ? `${folder}/tsconfig.json` : match[1].startsWith('/') ? match[1].replace(WORKER, '') : posix.join(folder, match[1]);
-    const said = match[4].replace(WORKER, ''); // so that an error stays the same one on another worker
+    // So that an error stays the same one on another worker. The compiler cuts a long text at a fixed length, the folder's
+    // name included, so a path that it cut ends elsewhere there.
+    const said = match[4].replace(WORKER, '').replace(/(?<=import\(")[^"']*(?=\.\.\.')/gu, '');
     const key = `${file} ${match[3]} ${said}`;
     found.set(key, { file, times: (found.get(key)?.times ?? 0) + 1, text: `${file}(${match[2] ?? 1}): ${match[3]}: ${said.slice(0, 300)}` });
   }
+  const follows = key => / TS6305 .*has not been built from source file '([^']+)'/u.exec(key)?.[1];
+  const wrong = new Set([...found].filter(([key]) => !follows(key)).map(([, { file }]) => file));
+  for (const key of found.keys()) if (wrong.has(follows(key))) found.delete(key);
   return found;
 }
 
 const SOURCE = /\.[cm]?[jt]sx?$/u;
-const AGENT_CODE = /^(?:apps\/cli\/src\/agent|packages\/(?:agents|plugins))\//u;
 const ENGINE_TEST = /^apps\/cli\/src\/(?:testkit\/engines|agent\/runtime\/bridges\/executionRun)\//u;
+const DATABASE_TEST = /^apps\/server\/.*\.dbcontract\./u;
 const APP_RUN_TEST = /^apps\/ui\/sources\/(?:components\/(?:sessions|machines)\/runs|sync\/(?:runtime|domains)\/executionRuns)\//u;
 const TEST = /\.(?:test|spec)\.[cm]?tsx?$/u;
 // The browser journeys need Playwright, the slow ones a large place for up to half an hour each.
@@ -194,7 +210,6 @@ const ON_GITHUB = /^packages\/tests\/suites\/(?:ui-e2e\/|core-e2e\/.*\.slow\.e2e
 const STACK_TEST = /^apps\/stack\/(?:scripts|tests)\/.*\.test\.mjs$/u;
 const NODE_TEST = /^(?:apps\/stack\/(?:scripts|tests)\/|scripts\/).*\.test\.mjs$/u;
 const TEXT = /\.(?:md|txt|css|svg|png|jpe?g|gif|webp|ico|woff2?|ttf|mp[34]|wav)$/u;
-const pause = folder => (folder === 'apps/cli' ? 0 : 120) * MINUTE; // between the starts of two readings of a large one; most sessions work on the CLI
 const FIRST = ['apps/cli', 'apps/server', 'packages/protocol', 'apps/ui'];
 
 /** The packages whose types can differ after a change, `changed` missing means all. A source file reaches what imports it,
@@ -227,7 +242,7 @@ function revisionOf(sha) {
   const text = file => (texts ??= importLines(sha))(file);
   const packages = files.filter(path => /^(?:apps|packages|packages\/plugins)\/[^/]+\/package\.json$/u.test(path)).map(path => {
     const manifest = JSON.parse(git('show', `${sha}:${path}`));
-    return { folder: posix.dirname(path), name: manifest.name, checked: Boolean(manifest.scripts?.typecheck),
+    return { folder: posix.dirname(path), name: manifest.name, checked: Boolean(manifest.scripts?.typecheck), builds: Boolean(manifest.scripts?.build),
       uses: Object.keys({ ...manifest.dependencies, ...manifest.devDependencies, ...manifest.peerDependencies, ...manifest.optionalDependencies }) };
   });
   const changes = new Map();
@@ -241,13 +256,15 @@ function revisionOf(sha) {
     }
     return changes.get(from);
   };
-  return revision = { sha, packages, text, since };
+  return revision = { sha, packages, files: new Set(files), text, since };
 }
 
 const ASCII = 'not ASCII ';
+const IMPORT = 'forbidden import ';
 /** The setup package and the installer refuse code with a regular expression that is not ASCII, and that showed only when
- *  somebody built them. This asks their own check about the changed files that can get into them. */
-async function asciiRules({ entry, sha, tell, text }) {
+ *  somebody built them. This asks their own check about the changed files that can get into them, and the check of the
+ *  plugins' imports about changed plugin files: what it said before the change already is not named. */
+async function sourceRules({ entry, sha, tell, text }) {
   const from = entry.ascii ?? sha;
   if (from === sha) { entry.ascii = sha; return; }
   const refused = Object.entries(entry.failures).filter(([key]) => key.startsWith(ASCII)).map(([, { file }]) => file);
@@ -270,74 +287,148 @@ async function asciiRules({ entry, sha, tell, text }) {
       failures.set(`${ASCII}${file}`, { file, from, text: `${file}(${originalLine + 1}): a regular expression with a character that is not ASCII; the setup package and the installer refuse it, write it as \\u....: ${why}` });
     }
   }
-  const events = compare(entry, { failures, keep: (failure, key) => !key.startsWith(ASCII) }, sha, 'types', text);
+  const known = Object.entries(entry.failures).filter(([key]) => key.startsWith(IMPORT));
+  const plugins = [...new Set([...known.map(([, { file }]) => file), ...lines(git('diff', '--no-renames', '--diff-filter=d', '--name-only', from, sha, '--', 'packages/plugins'))])].filter(file => SOURCE.test(file) && !inTests({ file }));
+  if (plugins.length) {
+    const { validateExtensionImportBoundaries } = await import(pathToFileURL(join(root, 'scripts/testing/migrations/lib/extensionImportBoundaries.ts')));
+    const read = commit => new Map(validateExtensionImportBoundaries({ rootDir: root, inventory: plugins.map(filePath => [filePath, spawnSync('git', ['show', `${commit}:${filePath}`], { cwd: root, encoding: 'utf8', maxBuffer: 2 ** 30 })])
+      .filter(([, { status }]) => status === 0).map(([filePath, { stdout }]) => ({ filePath, content: stdout })) })
+      .violations.map(({ filePath, specifier, kind, details }) => [`${IMPORT}${filePath} ${kind} ${specifier}`, { file: filePath, from, text: `${filePath}: ${kind} ${specifier}: ${details}` }]));
+    const before = read(from);
+    for (const [key, failure] of read(sha)) if (entry.failures[key] || !before.has(key)) failures.set(key, failure);
+  }
+  const events = compare(entry, { failures, keep: (failure, key) => !key.startsWith(ASCII) && !key.startsWith(IMPORT) }, sha, 'types', text);
   entry.ascii = sha;
   tellLanes([...failures.keys()].map(key => entry.failures[key]).filter(({ since }) => since === sha));
   tell({ events });
 }
 
-/** Reads the types of one group of large packages (`large`), each as a run on whichever worker has room, or of all others in
- *  one run. The launcher brings the packages and the database clients. */
+/** Reads the types of one large package (`large`) in a run on whichever worker has room, or of all others in one run. The launcher brings the packages and the database clients. */
 export async function types({ entry, sha, tell, large }) {
   const { source } = entry; // another loop may set it meanwhile
   const { packages, text, since } = revisionOf(sha);
   delete entry.notRun;
   const known = entry.packages ?? {};
   entry.packages = Object.fromEntries(packages.filter(({ checked }) => checked).map(({ folder }) => [folder, { ...known[folder] }]));
-  entry.failures = Object.fromEntries(Object.entries(entry.failures).filter(([key, { folder }]) => key.startsWith(ASCII) || entry.packages[folder]));
+  entry.failures = Object.fromEntries(Object.entries(entry.failures).filter(([, { folder }]) => !folder || entry.packages[folder]));
   entry.sha = sha;
-  await asciiRules({ entry, sha, tell, text });
+  await sourceRules({ entry, sha, tell, text });
   // Each package was read at its own revision. What no change since then can reach is as good as read at this one.
   let due = [];
   // Of those never read, the ones somebody works on come first.
   const recent = new Set(Object.values(entry.packages).every(one => one.sha) ? [] : lines(git('log', '--since=2 days ago', '--format=', '--name-only', sha, '--', 'apps', 'packages')).map(packageOf));
-  for (const [folder, one] of Object.entries(entry.packages).filter(([folder]) => large ? large.includes(folder) : !LARGE.flat().includes(folder))) {
+  for (const [folder, one] of Object.entries(entry.packages).filter(([folder]) => large ? folder === large : !LARGE.includes(folder))) {
     if (one.sha && !since(one.sha).reached.has(folder)) one.sha = sha;
-    else if (large && Date.now() < one.began + pause(folder)) one.next = one.began + pause(folder);
     else if (one.tried !== sha) due.push({ folder, changed: one.sha ? since(one.sha).own.has(folder) : recent.has(folder) });
   }
   if (!due.length) return;
-  // Of the large ones the oldest reading comes first. Of the small ones, what may end the run again comes last, and
-  // first those with a change of their own, then those never read, then those read longest ago.
+  // What may end the run again comes last, and first those with a change of their own, then those never read, then those read longest ago.
   const last = folder => entry.packages[folder];
-  due = due.sort((a, b) => large ? (last(a.folder).began ?? 0) - (last(b.folder).began ?? 0) || large.indexOf(a.folder) - large.indexOf(b.folder)
-    : Boolean(last(a.folder).reason) - Boolean(last(b.folder).reason) || b.changed - a.changed || Boolean(last(a.folder).sha) - Boolean(last(b.folder).sha) || (last(a.folder).began ?? 0) - (last(b.folder).began ?? 0)).map(({ folder }) => folder);
+  due = due.sort((a, b) => Boolean(last(a.folder).reason) - Boolean(last(b.folder).reason) || b.changed - a.changed || Boolean(last(a.folder).sha) - Boolean(last(b.folder).sha) || (last(a.folder).began ?? 0) - (last(b.folder).began ?? 0)).map(({ folder }) => folder);
   const finish = (folder, started, run) => {
     const found = diagnostics(run.output, folder);
     // The compiler runner says itself when a project did not get to its end. A failure without any message never got to the compiler.
     const unbuilt = /^\[typecheck-declaration-failure\].*$/mu.exec(run.output)?.[0] ?? /^\[hstack-exec\] (the database clients could not be generated)$/mu.exec(run.output)?.[1];
-    const broken = unbuilt ?? /^\[typecheck-failure\] (?!.*reason=compiler-exit).*$/mu.exec(run.output)?.[0];
+    const broken = unbuilt ?? /^\[typecheck-reference-cycle\].*$/mu.exec(run.output)?.[0] ?? /^\[typecheck-failure\] (?!.*reason=compiler-exit).*$/mu.exec(run.output)?.[0];
     const complete = run.code === 0 || (found.size > 0 && !broken && ![75, 124, 137].includes(run.code));
     const from = entry.packages[folder].sha ?? null;
     for (const failure of found.values()) Object.assign(failure, { folder, from });
-    // Without the packages it reads, a check reports the gap a thousand times. That is no result.
-    if (unbuilt) found.clear();
+    const seconds = Math.round((Date.now() - started) / 1000);
+    if (!complete) {
+      // What it saw until then is no result: the reading before stays as it was. Without the packages it reads, a check even
+      // reports the gap a thousand times.
+      const seen = found.size && !unbuilt ? `, ${found.size} errors seen until then` : '';
+      Object.assign(entry.packages[folder], { began: started, tried: sha,
+        reason: `tried ${sha.slice(0, 11)}, interrupted after ${seconds} s${run.worker ? ` on ${run.worker}` : ''}${seen}: ${(run.code !== 124 && broken) || run.reason}` });
+      tell({ now: [] });
+      return;
+    }
     const before = perLane(entry, folder);
-    const events = compare(entry, { failures: found, keep: failure => !complete || failure.folder !== folder }, sha, 'types', text);
-    if (complete && from) tellLanes(Object.values(entry.failures).filter(failure => failure.folder === folder && failure.since === sha && failure.known && !inTests(failure) && !borrowed(entry, failure)));
-    const change = complete && from ? { before, fresh: perLane(entry, folder, failure => failure.known && failure.since === sha) } : entry.packages[folder].change;
-    entry.packages[folder] = { began: started, change, tried: sha, sha: complete ? sha : from, reason: complete ? undefined : broken ?? run.reason, worker: run.worker, seconds: Math.round((Date.now() - started) / 1000), waited: run.waited, prepared: run.prepared,
+    const events = compare(entry, { failures: found, keep: failure => failure.folder !== folder }, sha, 'types', text);
+    if (from) tellLanes(Object.values(entry.failures).filter(failure => failure.folder === folder && failure.since === sha && failure.known && !inTests(failure) && !borrowed(entry, failure)));
+    const change = from ? { before, fresh: perLane(entry, folder, failure => failure.known && failure.since === sha) } : undefined;
+    entry.packages[folder] = { began: started, read: Date.now(), change, tried: sha, sha, worker: run.worker, seconds, waited: run.waited, prepared: run.prepared,
       projects: [...run.output.matchAll(new RegExp(COMPILED, 'gmu'))]
         .map(([, project, size, time]) => `${basename(project).replace(/^source-tsconfig\.|\.?json$/gu, '') || 'one project'} ${(size / 2 ** 20).toFixed(1)} GB ${Math.round(time / 1000)} s`) };
     const own = Object.values(entry.failures).filter(failure => packageOf(failure.file) === folder && !borrowed(entry, failure));
     const tests = own.filter(inTests).length;
-    tell({ events, now: [], notes: complete && APPS.flat().includes(folder) ? { [folder]: `${own.length - tests} different errors in product code, ${tests} in tests at ${sha.slice(0, 11)}${source ? ` (v0.3 up to ${source})` : ''}. List: LANDED-types.txt beside this file, the lines that start with ${folder}/` } : {} });
+    tell({ events, now: [], notes: APPS.includes(folder) ? { [folder]: `${own.length - tests} different errors in product code, ${tests} in tests at ${sha.slice(0, 11)}${source ? ` (v0.3 up to ${source})` : ''}. List: LANDED-types.txt beside this file, the lines that start with ${folder}/` } : {} });
   };
-  if (large) {
-    for (const folder of due) {
-      tell({ now: [folder] });
-      const started = Date.now();
-      finish(folder, started, await launch(sha, folder, 'pnpm --silent run typecheck', { minutes: 90, options: `--queue-first ${MEASURED}` }));
-    }
-    return;
-  }
   const started = Date.now();
+  if (large) {
+    tell({ now: due });
+    return finish(large, started, await launch(sha, large, 'pnpm --silent run typecheck', { minutes: 0, options: MEASURED }));
+  }
   const starts = [];
   const { begun, peak, worker, reason } = await launchAll(sha, `--types ${due.join(' ')}`, { options: MEASURED,
     onStart: i => { starts[i] = Date.now(); tell({ now: [due[i]] }); }, onEnd: (i, run) => finish(due[i], starts[i], run) });
   if (!begun) throw new Error(`the small packages: ${reason}`);
-  entry.notes = [`${begun} of ${due.length} small packages in one run on ${worker}, ${Math.round((Date.now() - started) / 1000)} s with waiting, at most ${(peak / 2 ** 30).toFixed(1)} GB of memory`];
+  entry.notes = [`${begun} of ${due.length} small packages in one run at ${sha.slice(0, 11)} on ${worker}, ${Math.round((Date.now() - started) / 1000)} s with waiting, at most ${(peak / 2 ** 30).toFixed(1)} GB of memory`];
   tell({});
+}
+
+const BUILD = 'build ';
+const READERS = 12; // Two build at a time, each for about two minutes, after eight for the packages that all of them use.
+/** Builds the packages a change reaches with GitHub's own command, in one run beside the readings of the types: some errors
+ *  only show in the declarations a build writes. The command goes on past a package that fails and says of each how it ended.
+ *  Nothing is said of a package that needs one that failed. Packages with a change of their own come first; of those that only
+ *  use a changed one, some in each round: on 29 December 2026 all 148 at once were not through after 39 minutes. */
+export async function builds({ entry, sha, tell }) {
+  const { packages, files, text, since } = revisionOf(sha);
+  const folders = new Map(packages.filter(({ folder, builds }) => builds && folder.startsWith('packages/')).map(({ folder, name }) => [name, folder]));
+  const known = entry.builds ?? {};
+  entry.builds = Object.fromEntries([...folders.values()].map(folder => [folder, { ...known[folder] }]));
+  const of = key => key.startsWith(BUILD) ? key.split(' ')[1] : undefined;
+  entry.failures = Object.fromEntries(Object.entries(entry.failures).filter(([key]) => !of(key) || entry.builds[of(key)]));
+  const due = [...folders].filter(([, folder]) => {
+    const one = entry.builds[folder];
+    if (one.sha && !since(one.sha).reached.has(folder)) one.sha = sha;
+    return one.sha !== sha && one.tried !== sha;
+  });
+  if (!due.length) return;
+  const last = ([, folder]) => entry.builds[folder].sha ?? entry.builds[folder].tried;
+  const { own = [], readers = [] } = Object.groupBy(due, one => last(one) && since(last(one)).own.has(one[1]) ? 'own' : 'readers');
+  readers.sort(([, a], [, b]) => (entry.builds[a].at ?? 0) - (entry.builds[b].at ?? 0));
+  const now = [...own, ...readers.slice(0, READERS)];
+  const run = await launch(sha, '.', `node scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs --skip-plugin-publication ${now.map(([name]) => name).join(' ')}`,
+    { minutes: LONGEST, options: '--large --env=CI=true --env=HAPPIER_WORKSPACE_BUILD_MODE=source-dev' });
+  const said = run.output.split('\n');
+  const ends = said.flatMap((line, at) => {
+    const [, name, how] = /^\[workspace-build\] (\S+): (\S+);/u.exec(line) ?? [];
+    // One is built although a declaration of it could not be written: that is told like a failure, and those that need it are built.
+    return folders.has(name) ? [{ at, folder: folders.get(name), failed: ['failed', 'undeclared'].includes(how) }] : [];
+  });
+  // What was killed says nothing about the code.
+  const killed = [75, 124, 137].includes(run.code) || /sig(?:nal)?[= ]SIG|ENOSPC|out of memory/iu.test(run.output);
+  const [failures, ended] = [new Map(), new Set(ends.filter(({ failed }) => !failed).map(({ folder }) => folder))];
+  const from = folder => entry.builds[folder].sha ?? null;
+  for (const [at, line] of said.entries()) {
+    // Several packages build at once, so a message belongs to the next one that failed and has this file.
+    for (const { folder } of ends.filter(one => one.failed && one.at > at)) {
+      const [found] = diagnostics(line, folder);
+      if (!found) break;
+      if (!files.has(found[1].file)) continue;
+      failures.set(`${BUILD}${folder} ${found[0]}`, { ...found[1], from: from(folder) });
+      ended.add(folder);
+      break;
+    }
+  }
+  const told = (start, at) => tail(said.slice(start, at).join('\n'));
+  for (const [i, { at, folder }] of ends.entries()) if (!ended.has(folder) && !killed) {
+    failures.set(`${BUILD}${folder}`, { file: `${folder}/`, from: from(folder), text: `${folder}/: it does not build: ${told((ends[i - 1]?.at ?? -1) + 1, at) || told(0, at)}` });
+    ended.add(folder);
+  }
+  const events = compare(entry, { failures, keep: (failure, key) => !ended.has(of(key)) }, sha, 'types', text);
+  for (const [, folder] of now) Object.assign(entry.builds[folder], { tried: sha, at: Date.now() });
+  for (const folder of ended) entry.builds[folder].sha = sha;
+  const missing = now.filter(([, folder]) => !ended.has(folder)).map(([, folder]) => folder);
+  const later = due.length - now.length;
+  entry.unbuilt = [
+    missing.length && `the build of ${missing.length} packages, ${ended.size && !killed ? 'they need one that failed' : run.reason}: ${missing.slice(0, 5).join(', ')}${missing.length > 5 ? ', ...' : ''}`,
+    later && `the build of ${later} more packages that use a changed one: they come in the next rounds`,
+  ].filter(Boolean).join('; ') || undefined;
+  tellLanes([...failures.keys()].map(key => entry.failures[key]).filter(failure => failure.since === sha && failure.known));
+  tell({ events });
 }
 
 /** Who imports a file, over all source files. Reading them takes about ten seconds, once in a step. */
@@ -397,11 +488,12 @@ export default async function* nodeReport(events) {
 }
 // The contracts with the database need one: this command starts it in Docker and fills it.
 const RUN_DATABASE_TESTS = 'node packages/tests/scripts/run-extended-db-docker.mjs --db postgres --mode contract --contract-report "$TMPDIR/report" "$@"; code=$?; cat "$TMPDIR/report"; exit $code';
-/** Runs a command at a revision on whichever worker has room. Waiting for one has no limit, the run itself has. */
+/** Runs a command at a revision on whichever worker has room. Waiting for one has no limit, the run itself has. The types of
+ *  an app have none (0): the slowest worker needs far longer than the others, and a reading that was cut off is worth nothing. */
 async function launch(sha, folder, command, { minutes = 15, options = '' } = {}) {
   const [asked, said] = [Date.now(), []];
   let [placed, checking] = [];
-  const { code } = await sh(`apps/stack/bin/hstack-exec --base=${sha} --cwd=${folder} ${options} -- timeout -k 10 ${minutes}m ${command}`, { minutes: 1440, onLine: line => {
+  const { code } = await sh(`apps/stack/bin/hstack-exec --base=${sha} --cwd=${folder} ${options} -- ${minutes ? `timeout -k 10 ${minutes}m ` : ''}${command}`, { minutes: 1440, onLine: line => {
     said.push(line);
     if (runningOn(line)) placed = Date.now();
     const first = COMPILED.exec(line);
@@ -416,9 +508,13 @@ const COMPILED = /^\[typescript\] \{"project":"([^"]+)".*"maxRssKiB":(\d+).*"ela
 const runningOn = output => /^\[hstack-exec\] running on (\S+)/mu.exec(output)?.[1];
 function result({ code, output }, minutes, worker) {
   const [reports, said] = [[], []];
-  for (const line of lines(output)) (/^\{"(?:numTotalTestSuites|graph)"/u.test(line) ? reports : said).push(line);
-  const reason = code === 124 ? `stopped after ${minutes} minutes` : tail(said.join('\n')) || `exit ${code}`;
-  return { code, output, worker, reports: reports.map(line => JSON.parse(line)), reason: worker ? `${reason}, on ${worker}` : reason };
+  for (const line of lines(output)) {
+    if (!/^\{"(?:numTotalTestSuites|graph)"/u.test(line)) said.push(line);
+    else try { reports.push(JSON.parse(line)); } catch { said.push('its report is cut in half'); }
+  }
+  const last = tail(said.join('\n'));
+  const reason = code === 124 ? `stopped after ${minutes} minutes${last && `; it said last: ${last}`}` : last || `exit ${code}`;
+  return { code, output, worker, reports, reason: worker ? `${reason}, on ${worker}` : reason };
 }
 
 /** Runs several commands one after the other in one run (`each` there), so that they ask for one place and share the packages
@@ -474,8 +570,9 @@ function startsLoad({ entry, sha, tell, read }, { code, reports, reason }) {
 }
 
 /** Runs edited test files, the last landed first, then red and interrupted ones again. What a round has no room for waits in
- *  `entry.open`, so a restart loses only what was running. `only` takes the tests of one of the KINDS. */
-export async function tests({ entry, sha, tell, only }) {
+ *  `entry.open`, so a restart loses only what was running. `only` takes the tests of one of the KINDS, `busy` holds
+ *  what the other loops run now. */
+export async function tests({ entry, sha, tell, only, busy = new Set() }) {
   if (!entry.sha) {
     Object.assign(entry, { sha, notRun: ['tests: not run yet, they start with the next change'] });
     return tell();
@@ -493,6 +590,9 @@ export async function tests({ entry, sha, tell, only }) {
   const leave = (group, reason, next) => { for (const file of group) if (same(file)) entry.open[file] = { ...entry.open[file], reason, next, tried: Date.now() }; };
   const noMemory = run => run.code === 137 && run.output.includes('OUT OF MEMORY');
   const waits = file => ['round', 'revision'].includes(entry.open[file]?.next);
+  // Tests of the engines and of the database find faults in code far from them. They run again when code beside them changed,
+  // and all of them once a night (UTC).
+  const repeat = chosen => { for (const file of known) if ((ENGINE_TEST.test(file) || DATABASE_TEST.test(file)) && isTest(file) && !waits(file) && entry.open[file]?.next !== 'change' && chosen(file)) entry.open[file] = { from: entry.ran[file] ?? null, reason: AGAIN, next: 'round', tried: Date.now() }; };
   const moved = entry.sha !== sha;
   if (moved) {
     entry.notRun = entry.notRun.filter(line => !line.startsWith('tests: '));
@@ -503,19 +603,19 @@ export async function tests({ entry, sha, tell, only }) {
     const before = changed.length ? listed(entry.sha) : undefined;
     // A failure is somebody's only when the same file ran before, or did not exist.
     for (const [i, file] of changed.entries()) entry.open[file] = { from: waits(file) ? entry.open[file].from : entry.ran[file] ?? (before.has(file) ? null : entry.sha), reason: WAITS, next: 'round', since: landed.get(file) - i };
-    // One changed file of an Agent can break any engine, and no test beside it says so. They take turns with the repeated ones.
-    if ([...landed.keys()].some(file => AGENT_CODE.test(file) && SOURCE.test(file) && !isTest(file))) {
-      for (const file of known) if (ENGINE_TEST.test(file) && isTest(file) && !waits(file) && entry.open[file]?.next !== 'change') entry.open[file] = { from: entry.ran[file] ?? null, reason: AGENTS, next: 'round', tried: Date.now() };
-    }
+    const folders = new Set([...landed.keys()].filter(file => SOURCE.test(file) && !isTest(file)).map(file => posix.dirname(file)));
+    repeat(file => folders.has(posix.dirname(file)));
     if (!changed.length) entry.notRun.push('tests: no edited test files at this commit');
     entry.sha = entry.at = sha;
   }
+  const today = new Date().toISOString().slice(0, 10);
+  if ((entry.night ??= today) !== today) { entry.night = today; repeat(() => true); }
   for (const list of [entry.open, entry.ran]) for (const file of Object.keys(list)) if (!known.has(file) || !isTest(file)) delete list[file];
   const removed = compare(entry, { failures: new Map(), keep: (failure, key) => key.startsWith('start file ') || known.has(failure.file) && isTest(failure.file) }, sha, 'tests', read);
   if (moved || removed.length) tell({ events: removed });
   const integrationNode = file => NODE_TEST.test(file) && isIntegrationTestFile(file);
   const waiting = Object.keys(entry.open).filter(waits);
-  leave(waiting.filter(integrationNode), 'needs the Node integration runner', 'change');
+  leave(waiting.filter(integrationNode), STACK_ONLY, 'change');
   const failed = Object.entries(entry.failures).flatMap(([key, { file }]) => !key.startsWith('start file ') && isTest(file) ? [file] : []);
   const ran = new Set();
   // The usual setup leaves integration tests out. A package names the setups for them, one after the other, in its own script.
@@ -535,7 +635,7 @@ export async function tests({ entry, sha, tell, only }) {
   ].map(([files, script, kind]) => ({ files, kind, setups: testScriptSetups(testScripts?.[`test:${script}`]) }));
   const kindOf = file => {
     if (NODE_TEST.test(file)) return 'node';
-    if (/^apps\/server\/.*\.dbcontract\./u.test(file)) return 'database';
+    if (DATABASE_TEST.test(file)) return 'database';
     const folder = packageOf(file);
     if (file.includes('.integration.') && setupsOf(folder).length) return 'integration';
     if (folder === testPackage) {
@@ -546,13 +646,16 @@ export async function tests({ entry, sha, tell, only }) {
   };
   const large = file => Boolean(entry.open[file]?.large);
   const loopOf = file => large(file) ? 'large' : ['usual', 'node'].includes(kindOf(file)) ? 'ordinary' : kindOf(file);
-  const mine = [...new Set([...waiting, ...failed])].filter(file => !integrationNode(file) && (!only || only === loopOf(file)));
+  const mine = [...new Set([...waiting, ...failed])].filter(file => !busy.has(file) && !integrationNode(file) && (!only || only === loopOf(file)));
+  // One that failed has no open entry: its failure says when it last ran, or it would come before all that wait.
+  const redAt = new Map(Object.values(entry.failures).map(({ file, ranAt }) => [file, ranAt]));
+  const lastTry = file => entry.open[file]?.tried ?? redAt.get(file) ?? 0;
   const [never, again] = [mine.filter(file => entry.open[file]?.since && !entry.open[file].tried), mine.filter(file => !entry.open[file]?.since || entry.open[file].tried)];
   const [fresh, repeated] = KINDS[only ?? 'ordinary'];
   // Changed tests of Runs and engines first: most of what people do goes through them.
   const first = file => Number(ENGINE_TEST.test(file) || APP_RUN_TEST.test(file));
   const newest = never.sort((a, b) => first(b) - first(a) || entry.open[b].since - entry.open[a].since).splice(0, Math.floor(fresh * 3 / 4));
-  const chosen = [...newest, ...never.slice(newest.length - fresh), ...again.sort((a, b) => (entry.open[a]?.tried ?? 0) - (entry.open[b]?.tried ?? 0)).slice(0, repeated)];
+  const chosen = [...newest, ...never.slice(newest.length - fresh), ...again.sort((a, b) => lastTry(a) - lastTry(b)).slice(0, repeated)];
   for (const file of chosen) taken.set(file, entry.open[file]?.since);
   const folderOf = file => NODE_TEST.test(file) && !STACK_TEST.test(file) ? '.' : packageOf(file);
   const groups = [...Map.groupBy(chosen, file => `${folderOf(file)} ${kindOf(file)} ${large(file)}`).values()].flatMap(all => {
@@ -560,7 +663,7 @@ export async function tests({ entry, sha, tell, only }) {
     const kind = kindOf(all[0]);
     const setups = kind === 'integration' ? setupsOf(folder) : configuredSuites.find(suite => suite.kind === kind)?.setups ?? [known.has(`${folder}/vitest.config.ts`) ? 'vitest.config.ts' : posix.relative(folder, 'vitest.config.ts')];
     const quickly = loopOf(all[0]) === 'ordinary';
-    const size = quickly ? TESTS_AT_ONCE : INTEGRATION_AT_ONCE;
+    const size = quickly ? TESTS_AT_ONCE : kind === 'database' ? all.length : INTEGRATION_AT_ONCE;
     return Array.from({ length: Math.ceil(all.length / size) }, (_, i) => ({ folder, kind, quickly, large: large(all[0]), setups, setup: 0, group: all.slice(i * size, (i + 1) * size) }));
   });
   const command = ({ folder, group, setups, setup, kind }) => {
@@ -568,18 +671,19 @@ export async function tests({ entry, sha, tell, only }) {
     if (kind !== 'node') return `sh -c ${quote(RUN_TESTS)} sh --config ${setups[setup]} --maxWorkers=2 --passWithNoTests ${files}`;
     const node = `node --conditions=happier-source --import ./${posix.relative(folder, 'packages/cli-common/registerSourceRuntime.mjs')}`;
     return folder === 'apps/stack'
-      ? `NODE_OPTIONS="$NODE_OPTIONS --test-reporter=\\"$PWD/../../scripts/landed/check.mjs\\"" ${node} scripts/test_ci.mjs ${files}`
-      : `${node} --test --test-concurrency=2 --test-reporter=./scripts/landed/check.mjs ${files}`;
+      ? `sh -c ${quote(`NODE_OPTIONS="$NODE_OPTIONS --test-reporter=\\"$PWD/../../scripts/landed/check.mjs\\"" exec ${node} scripts/test_ci.mjs "$@"`)} sh ${files}`
+      // The release programs load this package as it is built; GitHub builds it before these tests too.
+      : `sh -c ${quote(`node scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs @happier-dev/release-runtime >/dev/null 2>&1; exec ${node} --test --test-concurrency=2 --test-reporter=./scripts/landed/check.mjs "$@"`)} sh ${files}`;
   };
   const finish = (one, run) => {
     let { group } = one;
     const { folder, setups, setup, kind } = one;
-    const { code, output, reports: [report], reason } = run;
+    const { code, output, reports, reason } = run;
     const leftOut = [];
     const seen = new Set();
     const skipped = new Set();
     const failures = new Map();
-    if (!report) {
+    if (!reports.length) {
       // The report comes at the end, but each file has its line: `✓ file (3 tests) 5ms`, with more in the brackets when a case failed or was skipped.
       const plain = output.replace(/\u001b\[[\d;]*m/gu, '');
       const passed = new Set([...plain.matchAll(/^ *✓ (?:\|[^|]*\| )?(\S+) \(\d+ tests?\) /gmu)].map(([, file]) => file));
@@ -591,30 +695,45 @@ export async function tests({ entry, sha, tell, only }) {
       leave(ended.get(true) ?? [], `finished, but their run did not: ${reason}`, 'round');
     }
     else {
-      const suites = report.testResults;
+      const suites = reports.flatMap(({ testResults }) => testResults); // the Stack's command runs two batches
       const strays = strayErrors(output);
       const belongsTo = (stray, file) => `/${stray.file}`.endsWith(`/${posix.relative(folder, file)}`);
       const unassigned = strays.filter(stray => !group.some(file => belongsTo(stray, file)));
       entry.notRun = entry.notRun.filter(line => !line.startsWith(`tests of ${folder}: `));
       if (unassigned.length) entry.notRun.push(`tests of ${folder}: ${unassigned.map(({ text }) => cause(text)).join(' | ')}`);
-      const healthy = code === 0 || kind === 'node' && code === 1 && report.numFailedTests > 0 || suites.some(suite => suite.status === 'failed') || strays.length > 0;
+      const healthy = code === 0 || kind === 'node' && code === 1 && reports.some(({ numFailedTests }) => numFailedTests > 0) || suites.some(suite => suite.status === 'failed') || suites.length > 0 && strays.length > 0;
       // What failed did fail. Nothing else is known, not even that an earlier failure is gone.
-      const lost = code === 137 ? `a part of the run was killed: ${reason}` : code === 124 ? reason : healthy ? '' : `no test failed, but the run did: ${reason}`;
+      const lost = code === 137 ? `a part of the run was killed: ${reason}` : code === 124 ? reason : healthy ? '' : !suites.length && strays.length ? `no test ran: ${strays.map(({ text }) => cause(text)).join(' | ')}` : `no test failed, but the run did: ${reason}`;
+      // A copy of the sources has no built packages, no full Chrome and no released version beside it. A case that needs one didn't run; GitHub, which has them, answers.
+      const unbuilt = /(?:Cannot find module '[^']*\/|entrypoint modules: |ENOENT: [^']*'[^']*\/)dist(?:\/|')|(?:Cannot find module '|Could not resolve ")@happier-dev(?:-canonical-workspace)?\/|Real built SDK closure is missing|use a full Chrome via|Host system is missing dependencies to run browsers|require native preparation of the target artifacts|The released checkout was not found/u;
+      // Vitest shortens the message in its report, not in what it prints: a block for each error, headed by the cases that had it.
+      const blocks = output.replace(/\u001b\[[\d;]*m/gu, '').split(/^⎯+\[\d+\/\d+\]⎯$/mu);
+      const heads = (block, title) => lines(block).some(line => / FAIL {2}(?:\|[^|]*\| )?(.*)$/u.exec(line)?.[1].replaceAll(' > ', ' ') === title);
+      const said = (file, { fullName, failureMessages = [] }) => [...failureMessages, ...blocks.filter(block => heads(block, `${posix.relative(folder, file)} ${fullName}`))].join('\n');
       for (const file of group) {
         const suite = suites.find(({ name }) => name.endsWith(`/${file}`));
-        const red = (suite?.assertionResults ?? []).filter(({ status }) => status === 'failed');
-        if (lost) leave([file], lost, 'round');
-        if (lost && !red.length) continue;
+        const cases = suite?.assertionResults ?? [];
+        const lacking = cases.filter(one => one.status === 'failed' && unbuilt.test(said(file, one)));
+        for (const one of lacking) one.status = 'unbuilt';
+        const red = cases.filter(({ status }) => status === 'failed');
+        if (lacking.length && !red.length) suite.status = 'passed';
+        // What failed before the database server ended did fail, like what failed before a run was lost.
+        const end = kind === 'database' ? red.findIndex(one => NO_DATABASE.test(said(file, one))) : -1;
+        const ended = end >= 0 || kind === 'database' && NO_DATABASE.test(suite?.message);
+        if (end >= 0) red.splice(end);
+        const unknown = ended ? 'the database server ended under it' : lost;
+        if (unknown) leave([file], unknown, 'round');
+        if (unknown && !red.length) continue;
         if (!suite) { leftOut.push(file); continue; }
         for (const { status, fullName } of suite.assertionResults) if (!['passed', 'failed'].includes(status)) skipped.add(`${file} ${fullName}`);
-        if (suite.status !== 'failed' && noneRan(suite.assertionResults.map(({ status }) => status))) { leave([file], 'skipped, no test of it ran', 'change'); continue; }
+        if (suite.status !== 'failed' && !suite.assertionResults.some(({ status }) => status === 'unbuilt') && noneRan(suite.assertionResults.map(({ status }) => status))) { leave([file], SKIPPED, 'change'); continue; }
         const from = entry.ran[file] ?? entry.open[file]?.from ?? null;
-        if (!lost) {
+        if (!unknown) {
           seen.add(file);
           if (suite.assertionResults.every(({ status }) => ['passed', 'failed'].includes(status))) { if (same(file)) delete entry.open[file]; }
-          else leave([file], 'ran in part, some of its cases did not run', 'part');
+          else leave([file], IN_PART, 'part');
         }
-        const outside = [...suite.message ? [suite.message] : [], ...strays.filter(stray => belongsTo(stray, file)).map(({ text }) => text)];
+        const outside = ended ? [] : [...suite.message ? [suite.message] : [], ...strays.filter(stray => belongsTo(stray, file)).map(({ text }) => text)];
         if (outside.length || !red.length && suite.status === 'failed') red.push({ fullName: suite.assertionResults.length ? 'outside its tests' : 'does not load', failureMessages: [outside.map(cause).join(' | ')] });
         for (const { fullName, failureMessages } of red) {
           failures.set(`${file} ${fullName}`, { file, from, text: `${file}: ${fullName}: ${cause(failureMessages?.[0] ?? '')}` });
@@ -625,16 +744,20 @@ export async function tests({ entry, sha, tell, only }) {
     if (one.quickly && (noMemory(run) || code === 124)) for (const file of group) if (entry.open[file]?.next === 'round') entry.open[file].large = true;
     const next = leftOut.length && setups[setup + 1] && { ...one, setup: setup + 1, group: leftOut };
     if (kind === 'node') leave(leftOut, `Node did not finish these files: ${cause(reason)}`, 'round');
-    else leave(leftOut, 'the configuration leaves it out', 'change');
+    else leave(leftOut, LEFT_OUT, 'change');
     const events = compare(entry, { failures, keep: ({ file }, key) => !seen.has(file) || skipped.has(key) || key.startsWith('start file ') }, sha, 'tests', read);
     for (const file of seen) { ran.add(file); entry.ran[file] = sha; }
+    for (const failure of Object.values(entry.failures)) if (seen.has(failure.file)) failure.ranAt = Date.now();
     tell({ events, now: [] });
     return next;
   };
   // Ordinary tests share these runs, behind the question whether the start files load, and wait like everybody. Each other group
-  // has its own place and lets all others go first.
+  // has its own place in the same line. Only scheduled repeats let the others go first.
   const together = groups.filter(({ quickly }) => quickly).map(one => [one.folder, command(one), run => finish(one, run), one.group]);
-  if ((only ?? 'ordinary') === 'ordinary' && entry.startsSeen !== sha && known.has(ENTRY_LOADS)) together.unshift(['.', `node ${ENTRY_LOADS}`, run => startsLoad({ entry, sha, tell, read }, run), []]);
+  if ((only ?? 'ordinary') === 'ordinary' && entry.startsSeen !== sha && !busy.has(ENTRY_LOADS) && known.has(ENTRY_LOADS)) {
+    chosen.push(ENTRY_LOADS);
+    together.unshift(['.', `node ${ENTRY_LOADS}`, run => startsLoad({ entry, sha, tell, read }, run), []]);
+  }
   const shared = async part => {
     const argument = quote(JSON.stringify(part.map(([folder, command]) => [folder, command])));
     const { begun, reason } = await launchAll(sha, `--tests ${argument}`, { onStart: i => tell({ now: [part[i][0]] }), onEnd: (i, run) => part[i][2](run) });
@@ -643,14 +766,17 @@ export async function tests({ entry, sha, tell, only }) {
   const alone = async one => { // what its first setup leaves out goes to the next one; what needs more memory runs again with more
     while (one) {
       tell({ now: [one.folder] });
-      const options = one.large ? '--large --queue-first' : '--queue-last';
+      const repeats = one.group.every(file => entry.open[file]?.reason === AGAIN);
+      const options = [one.large && '--large', repeats && '--queue-last'].filter(Boolean).join(' ');
       const run = await (one.kind === 'database'
-        ? launch(sha, '.', `sh -c ${quote(RUN_DATABASE_TESTS)} sh ${one.group.map(file => `--contract-file ${quote(posix.relative(one.folder, file))}`).join(' ')}`, { minutes: 45, options: `--required-tools=docker ${options}` })
+        ? launch(sha, '.', `sh -c ${quote(RUN_DATABASE_TESTS)} sh ${one.group.map(file => `--contract-file ${quote(posix.relative(one.folder, file))}`).join(' ')}`, { minutes: LONGEST, options: `--required-tools=docker ${options}` })
         : launch(sha, one.folder, command(one), { minutes: 45, options }));
       one = !one.large && noMemory(run) ? { ...one, large: true } : finish(one, run);
     }
   };
-  await Promise.all([...[...Map.groupBy(together, (_, i) => i % TEST_PLACES).values()].map(shared), ...groups.filter(({ quickly }) => !quickly).map(alone)]);
+  for (const file of chosen) busy.add(file);
+  try { await Promise.all([...together.length ? [shared(together)] : [], ...groups.filter(({ quickly }) => !quickly).map(alone)]); }
+  finally { for (const file of chosen) busy.delete(file); }
 }
 
 /** Counts what a finished run on GitHub found green at `sha`. A file that landed again after it stays open, and so do the
@@ -677,7 +803,7 @@ function firstLook(sha) {
   return spawnSync('git', ['merge-base', '--is-ancestor', FIRST_LOOK, sha], { cwd: root }).status === 0 ? FIRST_LOOK : lines(git('rev-list', '--max-count=300', sha)).at(-1);
 }
 function lastChange(file) {
-  const [sha, subject, lane] = file ? git('log', '-1', '--no-merges', '--format=%h%x02%s%x02%(trailers:key=Lane,valueonly,separator=%x2C)', '--', file).trim().split('\x02') : [];
+  const [sha, subject, lane] = file ? git('log', '-1', '--no-merges', '--invert-grep', `--grep=^Lane: ${OWN_LANE}$`, '--format=%h%x02%s%x02%(trailers:key=Lane,valueonly,separator=%x2C)', '--', file).trim().split('\x02') : [];
   return sha ? { sha, subject, lane, why: `last changed this file, before ${FIRST_LOOK}`, before: true } : undefined;
 }
 
@@ -686,22 +812,34 @@ function lastChange(file) {
 const borrowed = (entry, { file, folder }) => Boolean(folder && folder !== packageOf(file) && entry.packages?.[packageOf(file)]);
 const laneOf = ({ by: commit }) => commit && !commit.before ? commit.lane || 'no Lane' : undefined;
 /** How many errors one package's check found, per Lane: [in product code, in tests]. */
-function perLane(entry, folder, chosen = () => true) {
+function perLane(entry, folder, chosen = () => true, failures = Object.values(entry.failures)) {
   const lanes = {};
-  for (const failure of Object.values(entry.failures)) {
+  for (const failure of failures) {
     const lane = laneOf(failure);
     if (lane && failure.folder === folder && !borrowed(entry, failure) && chosen(failure)) (lanes[lane] ??= [0, 0])[Number(inTests(failure))] += 1;
   }
   return lanes;
 }
 
-/** New type errors in product code go to the Lane whose commit most likely made them, into the file it reads anyway. */
+/** New type errors in product code and failed generators go to the Lane whose commit most likely made them, into the file it reads
+ *  anyway. The same message in many files has one cause, so it is one letter. Who last changed each file did not make it: unless
+ *  they all name one commit, the letter goes to the Lane of this check. */
 function tellLanes(failures) {
-  for (const failure of failures) {
-    const lane = laneOf(failure);
+  const tell = (lane, text) => {
     const file = lane && /^[\w.-]+$/u.test(lane) && join(root, '.project/tmp', lane, 'FROM-P03.md');
-    if (file && existsSync(file)) appendFileSync(file, `- ${clock(Date.now())} (type reading of v0.3): new error, most likely from your ${failure.by.sha} ${failure.by.subject}: ${failure.text.slice(0, 400)}\n`);
+    if (file && existsSync(file)) appendFileSync(file, `- ${clock(Date.now())} (check of v0.3): ${text}\n`);
+  };
+  const likely = ({ by: { sha, subject } = {} }) => `most likely from your ${sha} ${subject}`;
+  const alike = Map.groupBy(failures, ({ text }) => text.replace(/^\S+\(\d+\): /u, '').split("'", 2).join("'"));
+  const unknown = [];
+  for (const group of alike.values()) {
+    const files = new Set(group.map(({ file }) => file)).size;
+    const many = `${group.length} times in ${files} files: ${group[0].text.slice(0, 400)}`;
+    if (files < MANY_FILES) for (const failure of group) tell(laneOf(failure), `new error, ${likely(failure)}: ${failure.text.slice(0, 400)}`);
+    else if (group.every(({ by: commit }) => commit?.sha && commit.sha === group[0].by.sha)) tell(laneOf(group[0]), `new error, ${likely(group[0])}, ${many}`);
+    else unknown.push(many);
   }
+  if (unknown.length) tell(OWN_LANE, `new errors, each message with one cause that is not known yet. Find the commit and tell its Lane. ${unknown.join(' | ')}`);
 }
 
 /** Replaces the failures of an entry by those of a new run and returns what changed. `keep` names those the run could not see. */
@@ -709,35 +847,22 @@ export function compare(entry, { failures, keep }, sha, name, read) {
   const before = entry.failures;
   const events = [];
   const ranges = new Map();
-  // Few tests ran before this tool, so most that are red at first have long been. The last landing beside them is a place to ask.
-  const history = (...paths) => {
-    const [shaOfChange, subject, lane] = git('log', '-1', '--no-merges',
-      '--format=%h%x02%s%x02%(trailers:key=Lane,valueonly,separator=%x2C)', sha, '--', ...paths).trim().split('\x02');
-    return { sha: shaOfChange, subject, lane };
-  };
-  const beside = new Map();
-  const firstRuns = new Map();
-  const firstRun = file => {
-    if (firstRuns.has(file)) return firstRuns.get(file);
-    const own = history(file);
-    let contact = own.lane ? { ...own, why: 'last changed this test, contact only' } : undefined;
-    if (!contact) {
-      const folder = posix.dirname(file);
-      if (!beside.has(folder)) beside.set(folder, history(`:(glob)${folder}/*`, ...['test', 'spec', 'testkit', 'integration'].map(kind => `:(exclude,glob)${folder}/*.${kind}.*`)));
-      const product = beside.get(folder);
-      if (product.sha) contact = { ...product, why: 'last changed code beside this test, contact only' };
-    }
-    const result = { why: 'red the first time it ran here', ...contact, before: true, beside: '' };
-    firstRuns.set(file, result);
-    return result;
+  // A test runs after its own file landed. Who edited it last, or a file it imports, is seldom the cause.
+  const causeOfTest = from => {
+    if (!from) return { why: 'cause unknown: red the first time it ran here', before: true, firstRun: true };
+    const commits = ranges.get(from);
+    if (!commits.length) return { why: 'cause unknown: no commit since it was green' };
+    const [{ sha: only, subject, lane }] = commits;
+    return commits.length === 1 ? { sha: only.slice(0, 11), subject, lane, why: 'the only commit since it was green' }
+      : { why: `cause unknown: one of ${commits.length} commits ${commits.at(-1).sha.slice(0, 11)}..${only.slice(0, 11)}` };
   };
   entry.failures = Object.fromEntries(Object.entries(before).filter(([key, failure]) => keep?.(failure, key)));
   for (const [key, { file, text, times, folder, from = entry.sha ?? null }] of failures) {
     // The check of the file's own package takes over what another one came upon first.
-    if (before[key] && (before[key].folder === folder || folder !== packageOf(file))) { entry.failures[key] = { ...before[key], text, times, ...name === 'tests' && !before[key].known && file ? { by: firstRun(file) } : {} }; continue; }
+    if (before[key] && (before[key].folder === folder || folder !== packageOf(file))) { entry.failures[key] = { ...before[key], text, times }; continue; }
     if ((from || name !== 'tests') && !ranges.has(from)) ranges.set(from, commitsSince(from ?? firstLook(sha), sha));
     entry.failures[key] = { file, text, times, folder, since: sha, known: Boolean(from),
-      by: !from && name === 'tests' ? firstRun(file) : likelyCommit(file ?? '', ranges.get(from), read, from ? undefined : lastChange) };
+      by: name === 'tests' && !key.startsWith('start file ') ? causeOfTest(from) : likelyCommit(file ?? '', ranges.get(from), read, from ? undefined : lastChange) };
     if (from) events.push(`NEW ${name} ${text} <- ${by(entry.failures[key].by)}`);
   }
   for (const [key, { text }] of Object.entries(before)) if (!entry.failures[key]) events.push(`GONE ${name} ${text}`);
@@ -802,12 +927,32 @@ const MARK = '\t';
 /** One line of a complete list: the failure, how sure the commit is, the commit, its Lane. */
 export const row = ({ file, text, by: commit, known, times = 1 }) => [`${text}${times > 1 ? ` (${times} times)` : ''}`, !known ? 'first look' : inTests({ file }) ? 'new in a test' : 'new', commit?.sha ? `${commit.sha.slice(0, 11)} ${commit.subject} [${commit.why}]` : commit?.why ?? 'no commit found', commit?.lane || 'no Lane'].join(MARK);
 const WAITS = 'waits for its turn';
-const AGENTS = 'code of an Agent changed, they run again';
+const AGAIN = 'they run again, as each night or after a change beside them';
+// What a worker can run of these files has run. They aren't open: only an edit brings them back.
+const STACK_ONLY = 'needs the Node integration runner';
+const LEFT_OUT = 'the configuration leaves it out';
+const SKIPPED = 'skipped, no test of it ran';
+const NO_DATABASE = /the server terminated abnormally|terminating connection because of crash of another server process|the database system is (?:in recovery mode|not yet accepting connections|starting up|shutting down)/u;
+const IN_PART = 'ran in part, some of its cases did not run';
+const ELSEWHERE = {
+  [STACK_ONLY]: 'GitHub runs them, workflow "CI — Tests", job "Stack Tests"',
+  [LEFT_OUT]: 'they run where their package has a setup for them; the scripts in its package.json name it',
+  [SKIPPED]: 'they run where the program, account, platform or switch is there that their own condition names',
+  [IN_PART]: 'the other cases run where the program, platform or switch is there that their own condition names',
+};
 /** How many test files landed and did not run yet, and since when. */
 export function untried({ open = {} } = {}) {
   const since = Object.values(open).filter(({ reason }) => reason === WAITS).map(one => one.since);
-  return since.length ? `${since.length} edited test files wait for their turn, three quarters of a round are the last landed and a quarter the oldest; the oldest landed ${clock(since.reduce((a, b) => Math.min(a, b)))}` : '';
+  return since.length ? `${since.length} edited test files are waiting to be checked, red or green is not known, three quarters of a round are the last landed and a quarter the oldest; the oldest landed ${clock(since.reduce((a, b) => Math.min(a, b)))}` : '';
 }
+/** What the next rounds take, by why it waits. */
+function waitingFor({ open = {}, ran = {} } = {}) {
+  const kinds = Object.entries(open).filter(([, { next }]) => next === 'round')
+    .map(([file, { reason }]) => reason === AGAIN ? 'repeat' : reason !== WAITS ? 'unfinished' : ran[file] ? 'changed' : 'never');
+  const count = kind => kinds.filter(one => one === kind).length;
+  return `${count('never')} test files that never ran, ${count('changed')} changed since their last run, ${count('unfinished')} whose last run gave no result, ${count('repeat')} scheduled repeats`;
+}
+const elsewhere = ({ open = {} } = {}) => Object.entries(open).filter(([, { reason }]) => ELSEWHERE[reason]);
 const clock = time => `${new Date(time).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 
 const standsStill = ({ since, reason }) => `standing still since ${clock(since)}, ${reason.replace(/\s*\n\s*/gu, ' | ')}`;
@@ -823,7 +968,7 @@ function took({ seconds, waited, prepared, projects = [], worker }) {
 
 /** Results are of different ages: what was read at the newest commit, at which older ones, and never. Each with its own errors. */
 function apart(name, entry, newest) {
-  const [what, done] = name === 'types' ? ['packages', 'read'] : ['test files', 'run'];
+  const [what, done, bad] = name === 'types' ? ['packages', 'read', 'errors'] : ['test files', 'run', 'red'];
   const readAt = name === 'types' ? new Map(Object.entries(entry.packages ?? {}).filter(([, one]) => one.sha).map(([folder, one]) => [folder, one.sha])) : new Map(Object.entries(entry.ran ?? {}));
   const all = Object.keys(entry.packages ?? {}).length;
   const errors = Map.groupBy(Object.entries(entry.failures).filter(([, failure]) => !borrowed(entry, failure)), ([key, { folder, file }]) => key.startsWith('start file ') ? 'start' : readAt.get(name === 'types' ? folder : file));
@@ -835,34 +980,43 @@ function apart(name, entry, newest) {
   const unread = Object.keys(entry.packages ?? {}).filter(folder => !readAt.has(folder));
   const inPart = Object.entries(entry.open ?? {}).filter(([file, { next }]) => next === 'part' && readAt.get(file) === newest).length;
   return [
-    `at this commit: ${[...readAt.values()].filter(sha => sha === newest).length}${all ? ` of ${all}` : ''} ${what} ${done}${inPart ? `, ${inPart} of them in part` : ''}, ${wrong(newest)} errors`,
-    ...older.length ? [`at older commits: ${sum(1)} ${what}, ${sum(0)} errors (${older.map(([sha, number]) => `${sha.slice(0, 11)}: ${number} ${what}, ${wrong(sha)} errors`).join('; ')})`] : [],
-    ...unread.length ? [`never read: ${unread.length} packages (${unread.slice(0, 5).join(', ')}${unread.length > 5 ? ', ...' : ''})${wrong(undefined) ? `, ${wrong(undefined)} errors seen before a check of them ended` : ''}`] : [],
+    `at this commit: ${[...readAt.values()].filter(sha => sha === newest).length}${all ? ` of ${all}` : ''} ${what} ${done}${inPart ? `, ${inPart} of them in part` : ''}, ${wrong(newest)} ${bad}`,
+    ...older.length ? [`at older commits: ${sum(1)} ${what}, ${sum(0)} ${bad} (${older.map(([sha, number]) => `${sha.slice(0, 11)}: ${number} ${what}, ${wrong(sha)} ${bad}`).join('; ')})`] : [],
+    ...unread.length ? [`never read: ${unread.length} packages (${unread.slice(0, 5).join(', ')}${unread.length > 5 ? ', ...' : ''})`] : [],
     ...starts,
   ];
+}
+
+/** A line of LANDED-types.txt stays until the next reading of its package has ended, so the file says how old each one is. */
+export function lastChecked({ packages = {}, failures = {} } = {}) {
+  const named = new Set([...LARGE, ...Object.values(failures).map(({ folder }) => folder)]);
+  const own = Object.entries(packages).filter(([folder, one]) => named.has(folder) && one.sha).sort(([, a], [, b]) => (a.read ?? 0) - (b.read ?? 0));
+  return own.map(([folder, one]) => `# ${folder}: last checked ${clock(one.read ?? one.began)} at ${one.sha.slice(0, 11)}${one.reason ? `; ${one.reason}` : ''}\n`).join('');
 }
 
 /** What people read: the state of each step, what is new, and older failures as numbers per folder. */
 export function render(state, { running = {}, landing, note, restart }) {
   const out = ['# What has landed on v0.3: generated files, types, tests', '', ...state.still ? [`**Generated files: ${standsStill(state.still)}`.replace(', ', '**, '), ''] : [], ...note ? [note, ''] : []];
   out.push('The follower runs edited or added test files and retries red or interrupted ones. It says nothing about the other tests: whole runs of every package are on GitHub, workflow "CI — Tests" (.github/workflows/tests.yml).', '');
+  const red = name => Object.values(state[name]?.failures ?? {}).filter(failure => !borrowed(state[name], failure)).length;
+  out.push(`Red now: ${red('types')} type errors, ${red('tests')} tests. Waiting to be checked: ${waitingFor(state.tests)}.`, '');
   const active = Object.entries(running).map(([name, { since, now }]) => `${name}${now?.size ? ` of ${[...now].map(([folder, start]) => `${folder} since ${clock(start)}`).join(', ')}` : ` since ${clock(since)}`}`);
   if (active.length) out.push(`Running now: ${active.join('; ')}. Everything below is what was finished before.`, '');
   const gaps = [];
   for (const name of STEPS) {
     const entry = state[name];
-    const own = [...entry?.stopped ? [`${name}: ${entry.stopped}`] : [], ...entry?.starts ? [entry.starts] : [], ...entry?.notRun ?? []];
+    const own = [...entry?.stopped ? [`${name}: ${entry.stopped}`] : [], ...entry?.starts ? [entry.starts] : [], ...entry?.unbuilt ? [entry.unbuilt] : [], ...entry?.notRun ?? []];
     gaps.push(own);
     if (!entry?.sha) { out.push(`- **${name}**: not run yet`); continue; }
-    const open = Object.entries(entry.open ?? {}).filter(([, { reason }]) => reason !== WAITS);
+    const open = Object.entries(entry.open ?? {}).filter(([, { reason }]) => reason !== WAITS && !ELSEWHERE[reason]);
     if (untried(entry)) own.push(`tests: ${untried(entry)}`);
     for (const [group, files] of Map.groupBy(open, ([file, { reason }]) => `tests of ${packageOf(file)}: ${reason}`)) {
       const names = files.map(([file]) => posix.relative(packageOf(file), file));
-      own.push(`${group}: ${group.endsWith(AGENTS) ? `${names.length} files` : names.join(', ')}`);
+      own.push(`${group}: ${group.endsWith(AGAIN) ? `${names.length} files` : names.join(', ')}`);
     }
     const packages = Object.entries(entry.packages ?? {});
     const waiting = packages.filter(([, one]) => one.sha !== entry.sha && !(one.tried === entry.sha && one.reason));
-    for (const [folder, { reason, tried }] of packages) if (reason && tried === entry.sha) own.push(`types of ${folder}: ${reason}`);
+    for (const [folder, { reason }] of packages) if (reason) own.push(`types of ${folder}: ${reason}`);
     if (waiting.length) own.push(`types of ${waiting.length} packages at this revision, they wait for their turn: ${waiting.map(([folder]) => folder).slice(0, 5).join(', ')}${waiting.length > 5 ? ', ...' : ''}`);
     const count = Object.values(entry.failures).filter(failure => !borrowed(entry, failure)).length;
     const newest = entry.at ?? entry.sha;
@@ -871,6 +1025,8 @@ export function render(state, { running = {}, landing, note, restart }) {
     const missing = name === 'generated' && entry.landed !== entry.sha && (entry.notLanded ?? `what was out of date at ${entry.sha.slice(0, 11)} is not on v0.3 yet`);
     out.push(`- **${name}**: ${missing ? 'NOT LANDED, ' : ''}${own.length ? 'NOT COMPLETE' : count ? parts.length ? 'NOT GREEN' : `${count} failures` : missing ? 'made' : 'green'} at ${newest.slice(0, 11)}${name === 'types' ? `, which is ${entry.source ?? 'a commit of v0.3'} with its generated files: what landed after that is not in here` : ''}${entry.notes?.length ? ` (${entry.notes.join(', ')})` : ''}`);
     out.push(...parts.map(part => `  - ${part}`));
+    const settled = elsewhere(entry).length;
+    if (settled) out.push(`  - not open here: ${settled} test files, listed below with who runs the rest`);
     // Nothing else looks at these files, so what is wrong with them stays here until it is repaired.
     if (name === 'generated') out.push(...[missing, ...Object.values(entry.failures).map(({ text }) => text)].filter(Boolean).map(text => `  - ${text.slice(0, 1500)}`));
     // An error counts where its file lives, and once, as in the lists by Lane.
@@ -886,7 +1042,7 @@ export function render(state, { running = {}, landing, note, restart }) {
     if (shown.length) out.push('', '| package | different errors in product code | in tests | seconds | memory and time of its compiler runs, worker | read at |', '|---|---|---|---|---|---|');
     const order = ([folder]) => (FIRST.indexOf(folder) + FIRST.length + 1) % (FIRST.length + 1);
     for (const [folder, one] of shown.sort((a, b) => order(a) - order(b) || sum(b[0], false) - sum(a[0], false) || sum(b[0], true) - sum(a[0], true))) {
-      const now = [one.reason && one.tried === entry.sha ? 'NOT COMPLETE, see below' : one.sha?.slice(0, 11) ?? 'not run yet', ...reading.has(folder) ? [`next reading runs since ${clock(reading.get(folder))}`] : one.next > Date.now() ? [`next reading after ${clock(one.next)}`] : []].join(', ');
+      const now = [`${one.sha?.slice(0, 11) ?? 'not run yet'}${one.reason ? `, tried ${one.tried.slice(0, 11)} and interrupted, see below` : ''}`, ...reading.has(folder) ? [`next reading runs since ${clock(reading.get(folder))}`] : []].join(', ');
       const counts = one.sha ? `${told(folder, false)} | ${told(folder, true)}` : ' | ';
       out.push(`| ${folder} | ${counts} | ${one.seconds ?? ''} | ${took(one)} | ${now} |`);
     }
@@ -904,10 +1060,17 @@ export function render(state, { running = {}, landing, note, restart }) {
   };
   byLane('New at this revision', all.filter(failure => failure.fresh));
   if (gaps.flat().length) out.push('', '## Not run', ...gaps.flat().map(gap => `- not run: ${gap}`));
+  const settled = elsewhere(state.tests);
+  if (settled.length) out.push('', `## Not open here: another setup runs the rest of these test files (${settled.length})`);
+  for (const [reason, files] of Map.groupBy(settled, ([, one]) => one.reason)) {
+    out.push(`- ${reason}: ${ELSEWHERE[reason]} (${files.length})`);
+    for (const [folder, own] of Map.groupBy(files, ([file]) => packageOf(file))) out.push(`  - ${folder}: ${own.map(([file]) => posix.relative(folder, file)).join(', ')}`);
+  }
   const older = all.filter(failure => !failure.fresh);
   const near = older.filter(laneOf);
   // What the last reading of each package changed. A Lane without errors stays for as long as it has a change to show.
-  const changes = Object.entries(state.types?.packages ?? {}).filter(([, { change }]) => change).map(([folder, { change }]) => ({ ...change, now: perLane(state.types, folder) }));
+  const found = Map.groupBy(Object.values(state.types?.failures ?? {}), ({ folder }) => folder);
+  const changes = Object.entries(state.types?.packages ?? {}).filter(([, { change }]) => change).map(([folder, { change }]) => ({ ...change, now: perLane(state.types, folder, undefined, found.get(folder) ?? []) }));
   const open = Map.groupBy(all.filter(laneOf), laneOf);
   const total = (lane, key, i) => changes.reduce((sum, one) => sum + (one[key][lane]?.[i] ?? 0), 0);
   const count = (lane, i) => (open.get(lane) ?? []).filter(one => Number(inTests(one)) === i).length;
@@ -921,10 +1084,10 @@ export function render(state, { running = {}, landing, note, restart }) {
   if (lanes.length) out.push('', `## Open by Lane: the file or one it imports changed since ${FIRST_LOOK}`, 'The commit is the nearest change, not proof. 57 → 41, new 2: before and after the last reading, and how many of the 41 are new. Those in tests are only in the complete lists.', '',
     '| Lane | in product code | in tests |', '|---|---|---|', ...lanes.sort((a, b) => count(b, 0) - count(a, 0) || count(b, 1) - count(a, 1)).map(lane => `| ${lane} | ${told(lane, 0)} | ${told(lane, 1)} |`));
   byLane('Open in product code, by Lane', near.filter(one => !inTests(one)));
-  const firstRuns = [...Map.groupBy(older.filter(({ by: commit }) => commit?.beside !== undefined), ({ file }) => file)];
-  if (firstRuns.length) out.push('', `## Tests that were red the first time they ran here (${firstRuns.length} files)`, 'The last change to the test or nearby code gives a contact. The cause of the failure is unknown.', '',
-    ...firstRuns.map(([file, [{ text, by: commit }, ...others]]) => `- ${text.slice(0, 400)}${others.length ? ` (and ${others.length} more in this file)` : ''} <- ${commit.sha ? by(commit) : commit.beside || 'no code in the same folder'}`));
-  const rest = Map.groupBy(older.filter(({ by: commit }) => !commit || commit.before && commit.beside === undefined), ({ file }) => file ? posix.dirname(file).split('/').slice(0, 5).join('/') : 'no file');
+  const firstRuns = [...Map.groupBy(older.filter(({ by: commit }) => commit?.firstRun), ({ file }) => file)];
+  if (firstRuns.length) out.push('', `## Tests that were red the first time they ran here (${firstRuns.length} files)`, 'The cause is unknown.', '',
+    ...firstRuns.map(([, [{ text }, ...others]]) => `- ${text.slice(0, 400)}${others.length ? ` (and ${others.length} more in this file)` : ''}`));
+  const rest = Map.groupBy(older.filter(({ by: commit }) => !commit || commit.before && !commit.firstRun), ({ file }) => file ? posix.dirname(file).split('/').slice(0, 5).join('/') : 'no file');
   if (rest.size) out.push('', `## Open and nobody's: no change near them since ${FIRST_LOOK}. Number per folder`, ...[...rest].sort((a, b) => b[1].length - a[1].length).map(([folder, list]) => `- ${list.length} ${folder}`));
   const others = Object.values(state.types?.failures ?? {}).filter(failure => borrowed(state.types, failure));
   if (others.length) out.push('', `Left out, because the package's own check does not report them: ${[...Map.groupBy(others, ({ file, folder }) => `in files of ${packageOf(file)} from the check of ${folder}`)].map(([where, list]) => `${list.length} ${where}`).join('; ')}.`);
@@ -945,7 +1108,7 @@ async function follow(folder) {
   const running = {};
   const publish = () => {
     write('landed-state.json', JSON.stringify(state));
-    for (const name of steps) write(`LANDED-${name}.txt`, `${untried(state[name]) && `NOT COMPLETE, a file that is not in this list is not green for that: ${untried(state[name])}\n`}${Object.values(state[name]?.failures ?? {}).filter(failure => !borrowed(state[name], failure)).sort((a, b) => inTests(a) - inTests(b)).map(failure => `${row(failure)}\n`).join('')}`);
+    for (const name of steps) write(`LANDED-${name}.txt`, `${name === 'types' ? lastChecked(state.types) : ''}${untried(state[name]) && `NOT COMPLETE, a file that is not in this list is not green for that: ${untried(state[name])}\n`}${Object.values(state[name]?.failures ?? {}).filter(failure => !borrowed(state[name], failure)).sort((a, b) => inTests(a) - inTests(b)).map(failure => `${row(failure)}\n`).join('')}`);
     write('LANDED.md', render(state, { running, landing, note: get('Note'), restart }));
   };
   const heard = (name, { now, events, notes = {} }) => {
@@ -991,37 +1154,41 @@ async function follow(folder) {
         try { message = JSON.parse(line); } catch { return; } // cut off with the connection: the next round makes it again
         if (message.state) state[name] = { ...message.state[name], landed: state[name]?.landed, notLanded: state[name]?.notLanded };
         patches ??= message.patches;
+        if (message.events?.length) tellLanes(Object.values(state[name].failures).filter(({ since, known }) => known && since === state[name].sha));
         heard(name, message);
       } });
       delete running[name];
       if (run.code !== 0) state[name] = { failures: {}, ...state[name], stopped: tail(readFileSync(errors, 'utf8')) || run.reason };
       let still = run.code !== 0 && state[name].stopped;
       if (run.code === 0 && patches) {
-        landing = await land(patches, state[name].sha, folder, lands, !Object.keys(state[name].failures).length).catch(error => `generated files NOT landed: ${error.message}`);
-        if (/not landed/iu.test(landing)) state[name].notLanded = `${landing} (${Object.keys(patches).join(', ')})`.replace(/\s*\n\s*/gu, ' | ');
+        landing = await land(patches, state[name].sha, folder, lands, state[name].missing).catch(error => `generated files NOT landed: ${error.message}`);
+        // A state that could not be delivered stays open like files that did not land: an unchanged source makes nothing again.
+        if (/not landed|stays: (?!not every)/iu.test(landing)) state[name].notLanded = `${landing} (${Object.keys(patches).join(', ')})`.replace(/\s*\n\s*/gu, ' | ');
         else {
           state[name].landed = state[name].sha;
           delete state[name].notLanded;
         }
         appendFileSync(join(folder, 'LANDED.log'), `${clock(Date.now())} ${landing}\n`);
-        if (/NOT landed|stays: /u.test(landing)) still = landing.replace(/\s*\n\s*/gu, ' | ');
+        if (/NOT landed|stays: /u.test(landing)) still = [landing, ...Object.values(state[name].failures).map(({ text }) => text)].join(' | ').replace(/\s*\n\s*/gu, ' | ');
       }
       // Everybody builds from these files, so the page begins with it, counted from the end of the last good round.
-      // A repeated worker report can have no patches. It cannot resolve a failed landing.
-      if (still) state.still = { since: state.still?.since ?? state.lastGood ?? started, reason: still.slice(0, 1000) };
-      else if (patches || !state[name]?.notLanded) { delete state.still; state.lastGood = Date.now(); }
-      writeOwnLine(join(folder, 'NOW.md'), OWN_LINE, state.still && standsStill(state.still)); // gone after a good round
+      // A repeated worker report can have no patches. It cannot resolve a failed landing or a failed generator.
+      if (still) state.still = { since: state.still?.since ?? state.lastGood ?? started, reason: still.slice(0, 2000) };
+      else if (patches || !(state[name]?.notLanded || Object.keys(state[name]?.failures ?? {}).length)) { delete state.still; state.lastGood = Date.now(); }
+      // Gone after a good round. No Stack starts anew without these files, so after a quarter of an hour the coordinator is asked.
+      writeOwnLine(join(folder, 'NOW.md'), OWN_LINE, state.still && `${Date.now() - state.still.since > 15 * MINUTE ? 'NEEDS P03: ' : ''}${standsStill(state.still)}`);
       publish();
       await new Promise(next => setTimeout(next, Math.max(5_000, MINUTE - (Date.now() - started))));
     }
   };
-  const loops = { generated: () => remote('generated'), tests: () => Promise.all(Object.keys(KINDS).map(only => local('tests', options => tests({ ...options, only }), () => git('rev-parse', NEWEST).trim(), `tests (${only})`))),
-    // One group that waits long for a place holds up no other.
-    types: () => Promise.all([...LARGE, undefined].map(large => local('types', options => types({ ...options, large }), () => {
+  const busy = new Set();
+  const loops = { generated: () => remote('generated'), tests: () => Promise.all([...Object.keys(KINDS), ...Array(TEST_PLACES - 1).fill('ordinary')].map((only, i) => local('tests', options => tests({ ...options, only, busy }), () => git('rev-parse', NEWEST).trim(), `tests (${only}${i < Object.keys(KINDS).length ? '' : ` ${i}`})`))),
+    // One that waits long for a place holds up no other.
+    types: () => Promise.all([...LARGE, undefined, BUILD].map(large => local('types', options => large === BUILD ? builds(options) : types({ ...options, large }), () => {
       const sha = git('ls-remote', '--exit-code', 'origin', CURRENT).split(MARK)[0];
       state.types.source = git('merge-base', NEWEST, sha).slice(0, 11);
       return sha;
-    }, large ? `types (${large})` : 'types (small packages)'))) };
+    }, large === BUILD ? 'types (builds of the packages)' : large ? `types (${large})` : 'types (small packages)'))) };
   // What Stacks built on a worker is none of the launcher's files, so no run cleans it up.
   const sweep = async worker => {
     for (;;) {
@@ -1037,8 +1204,8 @@ const quote = text => `'${text.replaceAll("'", "'\\''")}'`;
 /** Points CURRENT, on origin and in this checkout where repo-dev reads it, at a source with the generated files made from it.
  *  The landed commit is no such thing: others land source while the files are made. So this makes a commit of its own. The one
  *  before is its second parent, and without force Git only moves the ref forward. */
-async function moveCurrent(patches, sha, folder, complete) {
-  if (!complete) return `; ${CURRENT} stays: not every generator ran`;
+async function moveCurrent(patches, sha, folder, { needed, site }) {
+  if (needed.length) return `; ${CURRENT} stays: not every generator ran`;
   const patch = join(folder, 'generated.all.patch');
   writeFileSync(patch, Object.values(patches).join(''));
   const run = await sh(`set -e
@@ -1052,21 +1219,24 @@ async function moveCurrent(patches, sha, folder, complete) {
     git push -q --no-follow-tags origin "$made:${CURRENT}"
     git -c core.logAllRefUpdates=always fetch -q --no-tags --no-write-fetch-head --no-auto-maintenance origin ${CURRENT}:${CURRENT}
     echo "$made"`, { env: { GIT_INDEX_FILE: join(folder, 'generated.index') } });
-  return run.code === 0 ? `; ${CURRENT} is at ${run.output.trim().slice(-40, -29)}, made of ${sha.slice(0, 11)}` : `; ${CURRENT} stays: ${(run.output.trim() || run.reason).replace(/\s*\n\s*/gu, ' | ').slice(0, 600)}`;
+  return run.code === 0 ? `; ${CURRENT} is at ${run.output.trim().slice(-40, -29)}, made of ${sha.slice(0, 11)}${site.length ? `, with older files of ${site.join(', ')}` : ''}` : `; ${CURRENT} stays: ${(run.output.trim() || run.reason).replace(/\s*\n\s*/gu, ' | ').slice(0, 600)}`;
 }
 
-/** Lands the generated files that nobody changed since they were made. The next revision makes the others again. */
-export async function land(patches, sha, folder, really = true, complete = true) {
-  const current = really ? await moveCurrent(patches, sha, folder, complete) : '';
+/** Lands the generated files that nobody changed since they were made. Those of one script import each other, so they land
+ *  together or not at all. The next revision makes the others again. */
+export async function land(patches, sha, folder, really = true, missing = { needed: [], site: [] }) {
+  const current = really ? await moveCurrent(patches, sha, folder, missing) : '';
   if (!Object.keys(patches).length) return `the generated files were current at ${sha.slice(0, 11)}${current}`;
   git('fetch', '-q', '--no-tags', 'origin', `+refs/heads/v0.3:${NEWEST}`);
   const moved = new Set(lines(git('diff', '--no-renames', '--name-only', sha, NEWEST)));
   const [patch, message] = [join(folder, 'generated.patch'), join(folder, 'generated.message')];
   writeFileSync(message, 'chore(generated): refresh generated files\n\nLane: LANDED-CHECK\n');
-  const own = Object.keys(patches).filter(path => !moved.has(path));
+  const { writerOf } = await import('./generated.mjs');
+  const changed = new Set(Object.keys(patches).filter(path => moved.has(path)).map(path => writerOf(path) ?? path));
+  const own = Object.keys(patches).filter(path => !changed.has(writerOf(path) ?? path));
   writeFileSync(patch, own.map(path => patches[path]).join(''));
   const dropped = Object.keys(patches).length - own.length;
-  const count = `${own.length} generated files made at ${sha.slice(0, 11)}${dropped ? `, without ${dropped} that changed since` : ''}`;
+  const count = `${own.length} generated files made at ${sha.slice(0, 11)}${dropped ? `, without ${dropped} that changed since, or the others of their script` : ''}`;
   if (!own.length || !really) return `${count}: not landed${own.length ? ', the patch is generated.patch beside this file' : ''}${current}`;
   // They were written from everything landed up to that revision, so an older line in them may go.
   const merged = own.map(path => `--merged ${quote(`${path}@${sha}`)}`).join(' ');

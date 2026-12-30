@@ -1,4 +1,5 @@
 import { staticCommandDescriptors } from './commandDescriptors';
+import { isReleasedRegistryAgentCommand } from './releasedRegistryAgentCommand';
 import { installConsoleWriteErrorGuards, shouldInstallConsoleWriteErrorGuards } from '@/utils/writeConsoleBestEffort';
 import { takeCliApiTokenEnvironmentFrom } from '@/auth/cliApiTokenEnvironmentCore';
 import { argvBeforeOptionTerminator, isFamilyHelpRequest } from './processArgs';
@@ -105,7 +106,7 @@ export async function tryPrintFamilyHelp(args: readonly string[]): Promise<boole
       agentHelp = await prepareBundledAgentHelp(args, happyHomeDir, declarations);
     } else {
       pluginHelp = await (await import('./pluginCommandHelp')).resolveReadOnlyPluginCommandHelp(args, happyHomeDir, declarations);
-      if (pluginHelp === null && !descriptor) {
+      if (pluginHelp === null && !descriptor && !isReleasedRegistryAgentCommand(root)) {
         agentHelp = await prepareBundledAgentHelp(args, happyHomeDir, declarations, { allowDefaultAgentFallback: true });
       }
     }

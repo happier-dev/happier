@@ -1,4 +1,3 @@
-import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { describe, expect, it } from 'vitest';
 
 import { accountSettingsParse, BUILT_IN_ROLES_V1, deriveBoxPublicKeyFromSeed, MEMORY_RECALL_GUIDANCE_REQUIRED_ACTION_IDS, renderSessionRoleBlockV1,
@@ -14,6 +13,7 @@ import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/pr
 import { buildMemoryRecallGuidanceBlockV1 } from '@happier-dev/protocol/prompts/memoryRecallGuidanceV1';
 import { PromptStackEntryV1Schema } from '@happier-dev/protocol/prompts/library/promptStacksV1';
 import { RoleArtifactV1Schema } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { readSessionInputPromptUserTextV1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
 import { HAPPIER_VISUAL_SUGGESTION_GUIDANCE } from '@/agent/tools/happierTools/runtime/visualActionPromptGuidance';
@@ -88,6 +88,72 @@ function createCredentials(): DataKeyCredentials {
 }
 
 describe('resolveEffectiveCodingPromptText', () => {
+  it('uses the installed Claude question declaration while honoring the response options preference', async () => {
+    const input = {
+      settings: {},
+      toolDelivery: 'native_mcp' as const,
+      profileId: null,
+      memoryRecallGuidanceEnabled: false,
+    };
+    const claude = await resolveEffectiveCodingPromptText({ ...input, agentId: 'claude' });
+    expect(claude).toMatch(/if .*AskUserQuestion.*available/i);
+    expect(claude).toContain('optional next steps');
+    expect(claude).toContain('<options>');
+    expect(claude).toContain('required output format');
+    expect(claude).not.toContain('# Plan mode with options');
+    expect(claude).toMatch(/tracked decision.*session_needs_you_raise/i);
+
+    const other = await resolveEffectiveCodingPromptText({ ...input, agentId: 'codex' });
+    expect(other).toContain('# Plan mode with options');
+    expect(other).not.toContain('AskUserQuestion');
+
+    const disabled = await resolveEffectiveCodingPromptText({
+      ...input, agentId: 'claude', settings: { codingPromptBehaviorV1: { responseOptions: 'disabled' } },
+    });
+    expect(disabled).not.toContain('<options>');
+    expect(disabled).not.toContain('# Asking the user');
+    expect(disabled).toContain('session_needs_you_raise');
+  });
+
+  it('delivers one Session helper block after the shared base on the shell bridge', async () => {
+    const result = await resolveEffectiveCodingPromptPlan({ settings: {}, profileId: null,
+      toolDelivery: 'shell_bridge', toolDeliverySessionId: 'session', toolDeliveryDirectory: '/repo',
+      memoryRecallGuidanceEnabled: false });
+    expect(result.plan.blocks.slice(0, 2)).toMatchObject([
+      { id: 'coding.base' }, { id: 'coding.working_with_helpers', scope: 'session' },
+    ]);
+    expect(result.plan.blocks.filter(block => block.id === 'coding.working_with_helpers')).toHaveLength(1);
+  });
+
+  it('gives a selected Crew the same helper block while keeping its callable assignments', async () => {
+    const result = await resolveEffectiveCodingPromptPlan({ settings: {}, profileId: null,
+      toolDelivery: 'native_mcp', memoryRecallGuidanceEnabled: false,
+      roleContext: { role: { ...BUILT_IN_ROLES_V1.orchestrator, roleId: 'orchestrator' },
+        crewRows: [{ rowId: 'implementation', as: 'session', label: 'Implementer', job: 'Implement the fix' }] } });
+    expect(result.plan.blocks.filter(block => block.id === 'coding.working_with_helpers')).toHaveLength(1);
+    const role = result.plan.blocks.find(block => block.id === 'session.role_instructions')?.text;
+    expect(role).toMatch(/Implement the fix.+session\.spawn_new/u);
+    expect(role).not.toMatch(/native subagent|end your turn|choose a session for ongoing work/i);
+  });
+
+  it('inserts one Session helper block after the personal base', async () => {
+    const { plan } = await resolveEffectiveCodingPromptPlan({ settings: {}, profileId: null,
+      toolDelivery: 'native_mcp', baseOverride: 'BASE', memoryRecallGuidanceEnabled: false });
+    expect(plan.blocks.slice(0, 2)).toMatchObject([
+      { id: 'coding.base', text: 'BASE' }, { id: 'coding.working_with_helpers', scope: 'session' },
+    ]);
+    expect(plan.blocks.filter(block => block.id === 'coding.working_with_helpers')).toHaveLength(1);
+  });
+
+  it.each([
+    { toolDelivery: 'unsupported', baseOverride: 'BASE' },
+    { toolDelivery: 'native_mcp', baseOverride: null },
+  ] as const)('omits helper guidance for $toolDelivery with base $baseOverride', async args => {
+    const result = await resolveEffectiveCodingPromptPlan({ settings: {}, profileId: null,
+      memoryRecallGuidanceEnabled: false, ...args });
+    expect(result.plan.blocks.some(block => block.id === 'coding.working_with_helpers')).toBe(false);
+  });
+
   it.each([undefined, 'Custom instructions', null])('retains the reaction guidance in a Session prompt with base %s', async baseOverride => {
     const args = { profileId: null, settings: {}, toolDelivery: 'unsupported' as const,
       memoryRecallGuidanceEnabled: false, baseOverride };
@@ -105,6 +171,7 @@ describe('resolveEffectiveCodingPromptText', () => {
     expect(result.text).not.toContain('memory_search');
     expect(result.text).not.toContain('session.board.item.upsert');
     expect(result.text).not.toContain('action_execute');
+    expect(result.plan.blocks.some(block => block.id === 'coding.working_with_helpers')).toBe(false);
     expect(result.text).toContain('Linked workspace files');
   });
 
@@ -477,8 +544,8 @@ describe('resolveEffectiveCodingPromptText', () => {
       },
     });
 
-    expect(first).toContain('BASE\n\nHello from coding\n\nHello from profile');
-    expect(second).toContain('BASE\n\nCurrent coding text\n\nHello from profile');
+    expect(first).toContain('Hello from coding\n\nHello from profile');
+    expect(second).toContain('Current coding text\n\nHello from profile');
     expect(second).not.toContain('Hello from coding');
   });
 

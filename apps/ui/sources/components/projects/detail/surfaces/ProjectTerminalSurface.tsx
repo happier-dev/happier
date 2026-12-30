@@ -130,12 +130,10 @@ export const ProjectTerminalSurface = React.memo((props: Readonly<{
     const tabs = React.useMemo(() => describeSessionTerminalTabs(presentedWorkspace.tabs, summaries, context), [context, summaries, presentedWorkspace.tabs]);
     const run = React.useCallback(async (actionId: Parameters<typeof execute>[0], input: Readonly<Record<string, unknown>> = {}) => {
         if (!authority?.lifetime.isCurrent() || retired) return { ok: false as const, error: 'project_terminal_scope_unavailable' };
-        if (recovering && (actionId === 'session.terminals.focus' || actionId === 'session.terminals.open'
-            || actionId === 'session.terminals.close_tab')) {
-            const member = running.workspace.tabs.flatMap(tab => tab.terminals).find(candidate => candidate.id === input.terminalId);
-            const tab = actionId === 'session.terminals.close_tab'
-                ? running.workspace.tabs.find(candidate => candidate.id === input.tabId) : null;
-            if (member || tab || actionId === 'session.terminals.open') {
+        if (recovering) {
+            const actsOnRecoveredShells = running.workspace.tabs.some(tab =>
+                tab.id === input.tabId || tab.terminals.some(member => member.id === input.terminalId));
+            if (actsOnRecoveredShells || actionId === 'session.terminals.open') {
                 if (!initializeSessionTerminalWorkspaceForScope(props.scopeId, EMPTY_TERMINAL_WORKSPACE)) {
                     return { ok: false as const, error: 'project_terminal_scope_unavailable' };
                 }
@@ -152,7 +150,7 @@ export const ProjectTerminalSurface = React.memo((props: Readonly<{
         if (!result.ok) presentTerminalActionFailure(result);
         return result;
     }, [authority, dispatch, execute, props.scopeId, recovering, retired, running]);
-    const tabMenu = useSessionTerminalTabMenu({ scopeId: props.scopeId, workspace, tabs, run });
+    const tabMenu = useSessionTerminalTabMenu({ scopeId: props.scopeId, workspace: presentedWorkspace, tabs, run });
     const openShell = React.useCallback(() => { void run('session.terminals.open', { target: { kind: 'workspace_shell' } }); }, [run]);
     const focus = React.useCallback((terminalId: string) => { void run('session.terminals.focus', { terminalId }); }, [run]);
     const [newMenuOpen, setNewMenuOpen] = React.useState(false);

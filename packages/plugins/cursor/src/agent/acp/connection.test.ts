@@ -154,6 +154,7 @@ it('asks the questions of a background Run and publishes nothing into a Session'
   await openCursorConversation({ kind: 'create', runId: 'run', cwd: '/tmp/cursor', input: { text: 'Work.' },
     profile: { pluginId: 'happier.agent.cursor', localId: 'cursor' },
     launchEnvironment: { values: { HOME: '/tmp/cursor-home', USERPROFILE: '/tmp/cursor-home' }, unset: [] } }, context);
+  expect(openRun.mock.calls[0]![1].transport).toMatchObject({ args: ['--trust', 'acp'] });
   const requests = openRun.mock.calls[0]![1].extensions?.requests;
   const signal = new AbortController().signal;
   const call = (method: string, params: unknown) => requests?.[method]?.(params, { method, requestId: method, signal });

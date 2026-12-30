@@ -1,4 +1,4 @@
-import { MANAGED_SESSION_HOOKS_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_SUBAGENTS_CONTROL_ACTION_ID, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1, type ActionId } from '../actions/actionIds.js';
+import { MANAGED_SESSION_HOOKS_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_SUBAGENTS_CONTROL_ACTION_ID, SESSION_UPDATE_POST_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1, type ActionId } from '../actions/actionIds.js';
 import { CREW_UPDATE_ACTION_ID_V1 } from '../sessions/crews/crewActionIdsV1.js';
 import type { SessionCapabilityV1 } from '../sessions/access/sessionEffectiveAccessV1.js';
 import { SESSION_WORKSPACE_RETURN_ACTION_IDS_V1, SESSION_WORKSPACE_RETURN_CAPTURE_ACTION_ID_V1 } from '../actions/sessionWorkspaceReturnActionIdsV1.js';
@@ -46,6 +46,8 @@ export type SocketRpcSessionWriteClassificationV1 = Readonly<{
   optionalSessionScope?: true;
   /** The same method also serves detached Runs under exact Machine admission. */
   machineScope?: true;
+  /** Preserve owner identity for Run-specific requester binding when an owner calls a shared method. */
+  forwardSessionOwner?: true;
   /** New provider work or workspace mutation requires the Session owner's current Machine access at RPC admission. */
   startsAgentWork?: true;
   /** Exact signed Session route. Retained custody opens the addressed Session's own material. */
@@ -54,9 +56,13 @@ export type SocketRpcSessionWriteClassificationV1 = Readonly<{
   actionId?: ActionId;
   /** Signed Action binding for a method without raw API-token admission. */
   signedOnlyActionId?: ActionId;
+  /** A shared method that can also carry signed Side Question authority. */
+  signedSideQuestionActionId?: ActionId;
   serverMintedContext?: 'session.read' | 'session.permission.respond' | 'session.presentation.origin' | 'session.mcpApp';
   /** Decoded request field bound to the server-admitted Session at the daemon. */
   sessionIdParam?: 'sourceSessionId' | 'parentSessionId';
+  /** Released Clients sent only Machine content to these owner-only predecessor reads. */
+  releasedOwnerMachineRead?: true;
   /**
    * True when the mutation must execute on the Session owner's daemon. A shared
    * collaborator holding the required capability needs no personal AccessKey for
@@ -75,7 +81,7 @@ type RpcMethodValue = (typeof RPC_METHODS)[keyof typeof RPC_METHODS]
   | Extract<(typeof import('./methods.js'))[keyof typeof import('./methods.js')], string>;
 type DeclaredSessionRpcMethod = (typeof SESSION_RPC_METHODS)[keyof typeof SESSION_RPC_METHODS];
 type DeclaredSessionRpcAuthority = SocketRpcSessionWriteAuthorityV1 | (
-  Pick<SocketRpcSessionWriteClassificationV1, 'authority' | 'actionId' | 'machineScope' | 'startsAgentWork' | 'serverMintedContext' | 'sessionIdParam' | 'signedSessionEffect' | 'signedOnlyActionId'>
+  Pick<SocketRpcSessionWriteClassificationV1, 'authority' | 'actionId' | 'machineScope' | 'startsAgentWork' | 'serverMintedContext' | 'sessionIdParam' | 'releasedOwnerMachineRead' | 'signedSessionEffect' | 'signedOnlyActionId' | 'signedSideQuestionActionId' | 'forwardSessionOwner'>
   & Partial<Pick<SocketRpcSessionWriteClassificationV1, 'routeToSessionOwnerDaemon' | 'optionalSessionScope'>>
 ) | null;
 
@@ -111,6 +117,8 @@ const SESSION_RPC_DECLARED_AUTHORITIES = Object.freeze({
   [SESSION_RPC_METHODS.SESSION_STRUCTURED_QUESTION_RESPOND_V1]: { authority: 'submitAgentInput', actionId: 'session.user_action.answer', serverMintedContext: 'session.permission.respond' },
   [SESSION_RPC_METHODS.SESSION_GOAL_GET]: 'readTranscript',
   [SESSION_RPC_METHODS.SESSION_GOAL_SET]: { authority: 'submitAgentInput', startsAgentWork: true },
+  [SESSION_RPC_METHODS.SESSION_GOAL_SET_IF_CURRENT]: { authority: 'submitAgentInput', startsAgentWork: true },
+  [SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS]: { authority: 'submitAgentInput', startsAgentWork: true, forwardSessionOwner: true },
   [SESSION_RPC_METHODS.SESSION_GOAL_CLEAR]: 'submitAgentInput',
   [SESSION_RPC_METHODS.SESSION_CONNECTED_SERVICE_AUTH_INVALIDATE_TRANSPORTS]: 'sessionOwner',
   [SESSION_RPC_METHODS.SESSION_CONNECTED_SERVICE_AUTH_APPLY_GENERATION]: 'sessionOwner',
@@ -160,8 +168,9 @@ const SESSION_RPC_DECLARED_AUTHORITIES = Object.freeze({
   [SESSION_RPC_METHODS.EXECUTION_RUN_USER_TRANSCRIPT_COMMIT_V1]: { authority: 'sessionOwner', machineScope: true },
   [SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ]: { authority: 'readTranscript', machineScope: true },
   [SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_CANCEL]: { authority: 'sessionOwner', machineScope: true },
-  [SESSION_RPC_METHODS.EXECUTION_RUN_CANCEL_TURN_V1]: { authority: 'sessionOwner', machineScope: true },
-  [SESSION_RPC_METHODS.EXECUTION_RUN_STOP]: { authority: 'sessionOwner', machineScope: true },
+  [SESSION_RPC_METHODS.EXECUTION_RUN_CANCEL_TURN_V1]: { authority: 'submitAgentInput', machineScope: true, forwardSessionOwner: true,
+    signedSideQuestionActionId: 'execution.run.cancel_turn' },
+  [SESSION_RPC_METHODS.EXECUTION_RUN_STOP]: { authority: 'submitAgentInput', machineScope: true, forwardSessionOwner: true },
   [SESSION_RPC_METHODS.SIDE_QUESTION_START_V1]: { authority: 'submitAgentInput', actionId: 'execution.run.start', startsAgentWork: true },
   [SESSION_RPC_METHODS.SIDE_QUESTION_STOP_V1]: { authority: 'submitAgentInput', actionId: 'execution.run.stop' },
   [SESSION_RPC_METHODS.SIDE_QUESTION_PROMOTE_V1]: { authority: 'submitAgentInput', actionId: 'execution.run.action' },
@@ -202,13 +211,14 @@ const SESSION_RPC_DECLARED_AUTHORITIES = Object.freeze({
   ['session.permission.remote.grants.list']: { authority: 'sessionOwner', actionId: 'session.permission.remote.grants.list', routeToSessionOwnerDaemon: true },
   ['session.permission.remote.grants.revoke']: { authority: 'sessionOwner', actionId: 'session.permission.remote.grants.revoke', routeToSessionOwnerDaemon: true },
   ['session.user_action.answer']: { authority: 'submitAgentInput', actionId: 'session.user_action.answer', routeToSessionOwnerDaemon: true, serverMintedContext: 'session.permission.respond' },
-  ['session.update.post']: { authority: 'submitAgentInput', actionId: 'session.update.post', routeToSessionOwnerDaemon: true },
+  [SESSION_UPDATE_POST_ACTION_ID_V1]: { authority: 'submitAgentInput', actionId: SESSION_UPDATE_POST_ACTION_ID_V1, routeToSessionOwnerDaemon: true },
   [RPC_METHODS.SESSION_FORK]: { authority: 'sessionOwner', routeToSessionOwnerDaemon: false },
   [RPC_METHODS.SESSION_FORK_PROVIDER_SAFE]: { authority: 'sessionOwner', routeToSessionOwnerDaemon: false },
   [RPC_METHODS.SESSION_CONTINUE_WITH_REPLAY]: { authority: 'sessionOwner', routeToSessionOwnerDaemon: false },
   [RPC_METHODS.SESSION_AGENT_TRANSITION]: { authority: 'submitAgentInput', routeToSessionOwnerDaemon: false },
-  [RPC_METHODS.SESSION_CONTINUATION_INSPECT]: { authority: 'readTranscript', serverMintedContext: 'session.read', sessionIdParam: 'sourceSessionId', routeToSessionOwnerDaemon: false },
-  [RPC_METHODS.SESSION_CONTINUATION_INSPECT_BATCH]: { authority: 'readTranscript', serverMintedContext: 'session.read', sessionIdParam: 'sourceSessionId', routeToSessionOwnerDaemon: false },
+  [RPC_METHODS.SESSION_CONTINUATION_INSPECT]: { authority: 'readTranscript', serverMintedContext: 'session.read', sessionIdParam: 'sourceSessionId', releasedOwnerMachineRead: true, routeToSessionOwnerDaemon: false },
+  [RPC_METHODS.SESSION_CONTINUATION_INSPECT_BATCH]: { authority: 'readTranscript', serverMintedContext: 'session.read', sessionIdParam: 'sourceSessionId', releasedOwnerMachineRead: true, routeToSessionOwnerDaemon: false },
+  [RPC_METHODS.SESSION_CONTINUATION_INSPECT_BACKEND_TARGETS]: { authority: 'readTranscript', serverMintedContext: 'session.read', sessionIdParam: 'sourceSessionId', releasedOwnerMachineRead: true, routeToSessionOwnerDaemon: false },
   [RPC_METHODS.SESSION_AGENT_TRANSITION_BRIEF_PREVIEW]: { authority: 'readTranscript', serverMintedContext: 'session.read', routeToSessionOwnerDaemon: false },
   // New Session creation has Machine/Action admission and no existing Session proof.
   [RPC_METHODS.SESSION_SPAWN_NEW]: null,
@@ -403,6 +413,10 @@ export function isSignedSideQuestionSessionRpc(method: string): boolean {
     || unscoped === SESSION_RPC_METHODS.SIDE_QUESTION_STOP_V1 || unscoped === SESSION_RPC_METHODS.SIDE_QUESTION_PROMOTE_V1;
 }
 
+export function readSignedSideQuestionSessionRpcActionId(rule: SocketRpcSessionWriteClassificationV1 | null): ActionId | undefined {
+  return rule?.signedSideQuestionActionId ?? (rule && isSignedSideQuestionSessionRpc(rule.method) ? rule.actionId : undefined);
+}
+
 /**
  * Session context for a caller that holds the Session's own Account on the Session's host machine
  * (the same-OS-user local channel). Only rows whose context the server mints from the Session id
@@ -424,7 +438,7 @@ export function resolveSocketRpcSameAccountSessionAuthorizationV1(
   if (rule.serverMintedContext === 'session.read') return { kind: SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_READ, sessionId };
   if (rule.serverMintedContext !== undefined) return null;
   // The local channel has already matched the Session Account.
-  const owner = rule.authority === 'sessionOwner' || rule.method === SESSION_RPC_METHODS.EXECUTION_RUN_START
+  const owner = rule.authority === 'sessionOwner' || rule.forwardSessionOwner || rule.method === SESSION_RPC_METHODS.EXECUTION_RUN_START
     || isAttachedRunObservationSessionRpc(rule.method) || isExecutionRunTurnSessionRpc(rule.method);
   return { kind: SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_WRITE, sessionId,
     ...(owner ? { authority: 'sessionOwner' as const } : {}) };

@@ -1,6 +1,7 @@
+import { describeScmSshFailure } from '@/scm/operations/userFacingErrors';
 import { t } from '@/text';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
+import { readProjectOpenRefusalGuidanceV1, type OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import type { MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
@@ -14,7 +15,7 @@ type ProjectOpenRefusalPresentation = Readonly<{ title: string; description?: st
 
 /**
  * The refusal in the person's terms: what went wrong, then what to do next. Codes stay behind Details:
- * the refusal code, then the failed step's own code or error class and its native reason when supplied.
+ * the refusal code, then the failed step's own code or error class, its native reason, and target phase when supplied.
  */
 export function projectOpenRefusalPresentation(code: string, gitRef: string | null,
     remediation?: Extract<OpenProjectResultV1, { kind: 'refused' }>['remediation'],
@@ -23,25 +24,42 @@ export function projectOpenRefusalPresentation(code: string, gitRef: string | nu
     failureCause?: ActionFailureCauseV1,
     /** The subfolder this Open asked for; null when it asked for the whole repository. */
     subfolder?: string | null,
-    unavailableMachine?: Readonly<{ reason: MachineAvailabilityDiagnosticV1['reason']; name: string }>, message?: string): ProjectOpenRefusalPresentation {
+    unavailableMachine?: Readonly<{ reason: MachineAvailabilityDiagnosticV1['reason']; name: string }>, message?: string, sshUrl?: string): ProjectOpenRefusalPresentation {
     const failed = failureCause?.errorCode ?? failureCause?.errorClass;
     const nativeReason = failureCause && 'nativeErrorReason' in failureCause ? failureCause.nativeErrorReason : undefined;
+    const targetPhase = failureCause?.phase;
     const details = [code];
     if (failed && failed !== code) details.push(failed);
     if (nativeReason && !details.includes(nativeReason)) details.push(nativeReason);
+    if (targetPhase === 'projects.open.target_profile' || targetPhase === 'projects.open.target_currentness') {
+        details.push(targetPhase);
+    }
     const shown = (title: string, description?: string): ProjectOpenRefusalPresentation =>
         ({ title, ...(description ? { description } : {}), details });
+    if (targetPhase === 'projects.open.target_profile') return shown(t('newApp.machineHomeMismatch'));
+    if (targetPhase === 'projects.open.target_currentness') {
+        return shown(t('projects.open.targetMismatch'), t('projects.open.targetMismatchHint'));
+    }
     if (message) return shown(message);
+    if (code === 'invalid_materialization') {
+        const guidance = readProjectOpenRefusalGuidanceV1(code);
+        if (guidance) return shown(guidance);
+    }
     if (code === PAIRING_CONTENT_RELINK_REQUIRED) return shown(t('errors.ownMachineKeysOutdated'));
     if (isInstallationKeyRefusalV1(code)) return shown(t('deploymentRecovery.remedy.installation_key_unbound'));
+    const ssh = describeScmSshFailure(nativeReason, sshUrl);
+    if (ssh?.title) return shown(ssh.title, ssh.description);
     if (code === 'REMOTE_AUTH_REQUIRED') return shown(
         repository ? t('projects.open.gitDenied', { repository }) : t('errors.authenticationFailed'),
-        remediation?.label ?? t('projects.open.gitDeniedHint'));
+        ssh?.description ?? remediation?.label ?? t('projects.open.gitDeniedHint'));
     if (code === 'github_account_access_required') return shown(
         repository ? t('projects.open.gitDenied', { repository }) : t('errors.authenticationFailed'),
         t('projects.open.githubAccountNeeded'));
     if (code === 'REMOTE_RATE_LIMITED') return shown(t('projects.open.githubRateLimited'),
         remediation?.action === 'connect_github' ? t('projects.open.githubConnectHint') : undefined);
+    if (code === 'REMOTE_NOT_FOUND') return shown(t('projects.open.repositoryNotFound'));
+    if (code === 'REMOTE_NETWORK_FAILED') return shown(t('errors.networkError'), t('diagnosis.findings.noOnlineMachines.steps.checkNetwork'));
+    if (code === 'NOT_REPOSITORY') return shown(t('files.sourceControlOperations.preflightReasons.notRepository'));
     if (code === 'FEATURE_UNSUPPORTED') return shown(t('projects.open.cloneUnsupported'), t('projects.open.cloneUnsupportedHint'));
     if (code === 'BACKEND_UNAVAILABLE') return shown(t('projects.open.hostingProviderUnavailable'), t('projects.open.hostingProviderUnavailableHint'));
     if (code === 'target_mismatch') return shown(t('projects.open.targetMismatch'), t('projects.open.targetMismatchHint'));

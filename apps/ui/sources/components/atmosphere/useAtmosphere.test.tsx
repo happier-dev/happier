@@ -75,11 +75,12 @@ describe('Atmosphere input locality', () => {
             expect(fetch).not.toHaveBeenCalled();
         } finally { await screen?.unmount(); transaction.mockRestore(); fetch.mockRestore(); await pictureStore.remove(localId); }
     });
-    it.each([true, false])('shows a cached thumbnail before acquisition settles (success=%s)', async success => {
+    it.each([true, false])('shows the current thumbnail ahead of stale full bytes (acquisition success=%s)', async success => {
         const picture = ATMOSPHERE_PICTURES.find(picture => picture.id === 'snowy-alps')!;
         const localId = 'builtin:' + picture.id;
         const thumbId = 'builtin-thumb:' + picture.id;
-        await pictureStore.remove(localId);
+        await pictureStore.put({ localId, kind: 'builtin', data: new Blob(['old full']),
+            source: { full: 'old-full', thumb: 'old-thumb' } });
         await pictureStore.put({ localId: thumbId, kind: 'builtin', data: new Blob(['thumbnail']), source: picture.src });
         storage.setState(state => ({ settings: { ...state.settings, homeAtmosphere: {
             ...DEFAULT_HOME_ATMOSPHERE, source: 'picture', moments: { idleResettle: false },

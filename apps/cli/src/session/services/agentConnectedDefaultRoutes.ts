@@ -1,7 +1,11 @@
 import type { StoredCredentials } from '@/persistence';
 import { readActiveConnectedAccountCatalog } from '@/settings/connectedAccounts/hydrateConnectedAccountCatalog';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
-import { readAgentPurposeDefaults, resolveSpawnConnectedServicesDefaultDisposition, type SpawnConnectedServicesDefaultDisposition } from './spawnConnectedServicesDefaults';
+import {
+  readAgentPurposeDefaults,
+  resolveSpawnConnectedServicesDefaultDisposition, type ResolveSpawnConnectedServicesTeamResourceCatalog,
+  type SpawnConnectedServicesDefaultDisposition,
+} from './spawnConnectedServicesDefaults';
 
 export type CliConnectedDefaultSelection = 'connectedAccount' | 'native' | null;
 
@@ -16,7 +20,8 @@ export type AgentConnectedDefaultRoute = SpawnConnectedServicesDefaultDispositio
 
 /**
  * The Account's connected-service default for each Agent, as run admission
- * decides it: one purpose-catalog read, then the spawn default owner per Agent.
+ * decides it: read the purpose catalog and each needed Team once, then apply
+ * the spawn default owner per Agent.
  * Readiness readers (the background-task candidates and the Agent backend
  * inventory) consume this so a connected route counts as signed in the same way
  * everywhere. Without credentials there is no catalog and nothing is decided.
@@ -26,6 +31,7 @@ export async function readAgentConnectedDefaultRoutes(params: Readonly<{
   agentIds: readonly string[];
   signal?: AbortSignal;
   operationContext?: SavedSecretOperationContextV1;
+  resolveTeamCredentialResourceCatalog?: ResolveSpawnConnectedServicesTeamResourceCatalog;
   authorizeRequest?: Parameters<typeof readActiveConnectedAccountCatalog>[0]['authorizeRequest'];
 }>) {
   const purposeCatalog = params.credentials ? await readActiveConnectedAccountCatalog({
@@ -36,10 +42,32 @@ export async function readAgentConnectedDefaultRoutes(params: Readonly<{
   const selections = new Map<string, CliConnectedDefaultSelection>();
   const dispositions = new Map<string, SpawnConnectedServicesDefaultDisposition>();
   if (purposeCatalog) {
-    for (const agentId of params.agentIds) {
-      selections.set(agentId, resolveCliConnectedDefaultSelection({ agentId, purposeCatalog }));
-      dispositions.set(agentId, resolveSpawnConnectedServicesDefaultDisposition({
-        accountSettings: undefined, agentId, purposeCatalog,
+    const decisions = params.agentIds.map(agentId => {
+      const input = { agentId, purposeCatalog, accountSettings: undefined };
+      const purposeDefaults = readAgentPurposeDefaults(input);
+      return { input, purposeDefaults };
+    });
+    const readTeam = params.resolveTeamCredentialResourceCatalog;
+    const teamIds = new Set(decisions.flatMap(({ purposeDefaults }) => purposeDefaults.flatMap(
+      ({ teamResource }) => teamResource ? [teamResource.teamId] : [],
+    )));
+    const teamCatalogs = readTeam ? await Promise.all([...teamIds].map(async teamId => {
+      try {
+        return await readTeam({ teamIds: [teamId], signal: params.signal });
+      } catch {
+        params.signal?.throwIfAborted();
+        // This Team supplies no current resources. Defaults from other Teams can still resolve.
+        return null;
+      }
+    })) : [];
+    const scope = teamCatalogs.find(catalog => catalog !== null);
+    const teamCredentialResourceCatalog = scope
+      ? { ...scope, resources: teamCatalogs.flatMap(catalog => catalog?.resources ?? []) }
+      : undefined;
+    for (const { input, purposeDefaults } of decisions) {
+      selections.set(input.agentId, resolveCliConnectedDefaultSelection(input));
+      dispositions.set(input.agentId, resolveSpawnConnectedServicesDefaultDisposition({
+        ...input, purposeDefaults, teamCredentialResourceCatalog,
       }));
     }
   }

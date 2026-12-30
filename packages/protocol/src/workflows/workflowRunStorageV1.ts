@@ -1,7 +1,9 @@
+import { WorkflowTurnPurposeV1Schema } from './workflowTurnPurposeV1.js';
 import { SerializedUsageCostUsdSchema } from '../usage/usageMoney.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import type { WorkflowRunSummariesRequestV1 } from './actionsV1.js';
+import type { WorkflowRunReadingsRequestV1 } from './workflowRunReadingsV1.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { WORKFLOW_ACTION_APPROVAL_SIGNING_KIND_BYTE } from '../crypto/accountScopedCipherEnvelope.js';
@@ -10,7 +12,47 @@ import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js'
 import { AgentPermissionIntentV1Schema } from '../runtime/permissionIntentV1.js';
 import { SessionInputEnqueueResultV1Schema } from '../sessions/messages/sessionInputAdmission.js';
 import { WorkflowInvocationRecordIdSchema } from './workflowIdsV1.js';
+import { BinaryBlobContentKindV1Schema } from '../storage/binaryBlobV1.js';
 import { deriveWorkflowReplacementId } from './workflowInvocationIdentityV1.js';
+
+export const WORKFLOW_RUN_FILM_CAPABILITY_HTTP_PATH = '/v3/workflow-runs/film-capability';
+export function supportsWorkflowRunFilmV1(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && 'workflowRunFilm' in value && value.workflowRunFilm === 1;
+}
+
+export const WORKFLOW_RUN_FILM_HTTP_PATH = '/v3/workflow-runs/:runId/invocations/:invocationId/film';
+export const WORKFLOW_RUN_FILM_CONTENT_TYPE_V1 = 'application/vnd.happier.workflow-run-film-v1';
+
+export function bindWorkflowRunFilmHttpPathV1(runId: string, invocationId: string): string {
+  return WORKFLOW_RUN_FILM_HTTP_PATH.replace(':runId', encodeURIComponent(runId))
+    .replace(':invocationId', encodeURIComponent(invocationId));
+}
+
+export const WORKFLOW_RUN_FILE_DOWNLOAD_HTTP_PATH = '/v3/workflow-runs/:runId/files/:fileId';
+export const WORKFLOW_RUN_FILE_CONVERSION_HTTP_PATH = '/v3/workflow-runs/:runId/files/:fileId/conversion';
+export const WORKFLOW_RUN_FILE_CANCEL_CONVERSION_HTTP_PATH = '/v3/workflow-runs/file-conversions/:uploadId';
+
+export function bindWorkflowRunFileHttpPathV1(path: typeof WORKFLOW_RUN_FILE_DOWNLOAD_HTTP_PATH | typeof WORKFLOW_RUN_FILE_CONVERSION_HTTP_PATH,
+  runId: string, fileId: string): string {
+  return path.replace(':runId', encodeURIComponent(runId)).replace(':fileId', encodeURIComponent(fileId));
+}
+
+export const WorkflowRunFileUploadSegmentV1Schema = lazyZodSchema(() => z.strictObject({
+  t: BinaryBlobContentKindV1Schema,
+  storedSizeBytes: z.number().check(z.int(), z.nonnegative()),
+}));
+
+export const WorkflowRunFilmUploadV1Schema = lazyZodSchema(() => z.strictObject({
+  publisherMachineId: z.string().check(z.minLength(1)),
+  parentAttempt: z.number().check(z.int(), z.nonnegative()),
+  filmEnvelope: z.string().check(z.minLength(1)),
+  previousEnvelope: z.optional(z.string()),
+  file: z.optional(z.strictObject({
+    id: z.uuid(),
+    ...WorkflowRunFileUploadSegmentV1Schema.shape,
+  })),
+}));
+export type WorkflowRunFilmUploadV1 = z.infer<typeof WorkflowRunFilmUploadV1Schema>;
 
 export const WorkflowRunObservationReservationResponseV1Schema = lazyZodSchema(() => z.strictObject({
   reserved: z.boolean(),
@@ -29,6 +71,8 @@ export const WorkflowPaidWorkMonthV1Schema = lazyZodSchema(() => z.strictObject(
 }));
 
 export const WORKFLOW_RUN_STORAGE_HTTP_PATH = '/v3/automations/runs/workflow-storage';
+/** A worker carrying a pressed Run names it before Home considers the held assignment. This is a routing hint. */
+export const PRESSED_WORKFLOW_RUN_HEADER_V1 = 'x-happier-pressed-workflow-run';
 
 /** A host-owned sibling of the execution root, outside the authored member slots. */
 export const WORKFLOW_ADMISSION_REVIEW_SLOT_V1 = Object.freeze({
@@ -109,6 +153,7 @@ export function isWorkflowRunExecutorStorageOperationV1(operation: unknown): boo
     case 'wait':
     case 'list':
     case 'summaries':
+    case 'readings':
     case 'delivery.pull':
     case 'delivery.ack':
     case 'origin-input.withdrawn':
@@ -133,6 +178,7 @@ export const WorkflowRunHomeOriginInputV1Schema = lazyZodSchema(() => z.strictOb
   invocationRecordId: WorkflowInvocationRecordIdSchema,
   text: z.string().check(z.minLength(1)),
   permissionMode: z.optional(asProtocolZod(AgentPermissionIntentV1Schema)),
+  turnPurpose: z.optional(WorkflowTurnPurposeV1Schema),
 }));
 export type WorkflowRunHomeOriginInputV1 = z.infer<typeof WorkflowRunHomeOriginInputV1Schema>;
 
@@ -164,7 +210,7 @@ export type WorkflowRunStorageOperation = Readonly<Record<string, unknown> & {
   operation: 'summaries';
   request: WorkflowRunSummariesRequestV1;
   pageByteLimit: number;
-}> | Readonly<Record<string, unknown> & {
+}> | Readonly<Record<string, unknown> & WorkflowRunReadingsRequestV1> | Readonly<Record<string, unknown> & {
   runId: string;
   parentAttempt: number;
 } & (

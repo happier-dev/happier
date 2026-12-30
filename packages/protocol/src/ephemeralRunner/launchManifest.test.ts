@@ -95,7 +95,7 @@ describe('Runner prepared authoring commitment', () => {
       credentialSelectionBinding: { v: 1, resourceId: 'resource-a', brokerMachineId: 'broker-a', revision: 1,
         application: { agentTargetKey: 'agent:happier.codex/codex', implementationIdentity: { pluginId: 'happier.provider.openai', localId: 'openai' }, endpointTemplateId: 'responses', protocol: 'openai-responses' },
         sourceRevision: 'source-revision-1' },
-      displayFacts: { v: 1, homeId: 'srv_runner', homeName: 'Acme Home', requesterId: 'creator', requesterName: 'Alice', teamId: 'team-a', teamName: 'Platform' },
+      displayFacts: { v: 1, homeId: 'srv_runner', homeName: 'Acme Home', requesterId: 'creator', requesterName: 'Alice', credentialScope: { kind: 'team' as const, teamId: 'team-a', teamName: 'Platform' } },
       reviewedProviderModel: {
         selection: { kind: 'team_credential_provider_model', resourceId: 'resource-a', teamId: 'team-a', expectedResourceRevision: 1, deliveryMode: 'brokered', agentTargetKey: 'agent:happier.codex/codex', modelId: 'gpt-5' },
         descriptor: { id: 'gpt-5', name: 'GPT-5' },
@@ -348,7 +348,7 @@ describe('Runner prepared authoring commitment', () => {
       credentialSelectionBinding: { v: 1, resourceId: 'resource-a', brokerMachineId: 'broker-a', revision: 1,
         application: { agentTargetKey: 'agent:happier.codex/codex', implementationIdentity: { pluginId: 'happier.provider.openai', localId: 'openai' }, endpointTemplateId: 'responses', protocol: 'openai-responses' },
         sourceRevision: 'source-revision-1' },
-      displayFacts: { v: 1, homeId: 'srv_runner', homeName: 'Acme Home', requesterId: 'creator', requesterName: 'Alice', teamId: 'team-a', teamName: 'Platform' },
+      displayFacts: { v: 1, homeId: 'srv_runner', homeName: 'Acme Home', requesterId: 'creator', requesterName: 'Alice', credentialScope: { kind: 'team' as const, teamId: 'team-a', teamName: 'Platform' } },
       reviewedProviderModel: {
         selection: { kind: 'team_credential_provider_model', resourceId: 'resource-a', teamId: 'team-a', expectedResourceRevision: 1, agentTargetKey: 'agent:happier.codex/codex', modelId: 'gpt-5' },
         descriptor: { id: 'gpt-5', name: 'GPT-5' },

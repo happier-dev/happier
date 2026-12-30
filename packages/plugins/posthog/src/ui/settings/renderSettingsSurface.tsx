@@ -147,7 +147,7 @@ function WindowPolicyEditor(props: Readonly<{
 }
 
 /** Organization and window policy remain source-owned; Include and Save are shared. */
-function PosthogDraftFields({ draft, busy, onChange }: TriageSourceSettingsDraftFieldsPropsV1): React.ReactElement {
+function PosthogDraftFields({ draft, control, busy, onChange }: TriageSourceSettingsDraftFieldsPropsV1): React.ReactElement {
   const text = usePluginTranslation();
   const decoded = decodePosthogConfiguration(draft.configuration);
   const lastValid = React.useRef(decoded);
@@ -163,6 +163,7 @@ function PosthogDraftFields({ draft, busy, onChange }: TriageSourceSettingsDraft
   const action = React.useMemo(() => ({ pluginId: POSTHOG_PLUGIN_ID, localId: POSTHOG_ACTION_IDS.configuration }), []);
   const { execute } = useExecutePluginAction(action);
   const binding = draft.binding;
+  const restoring = control === 'restore';
   const loadOrganizations = React.useCallback(async (cursor?: string) => {
     pending.current?.abort();
     const controller = new AbortController();
@@ -189,7 +190,11 @@ function PosthogDraftFields({ draft, busy, onChange }: TriageSourceSettingsDraft
       if (pending.current === controller) { pending.current = null; setLoading(false); }
     }
   }, [binding, execute, text]);
-  React.useEffect(() => { void loadOrganizations(); return () => { pending.current?.abort(); pending.current = null; }; }, [loadOrganizations]);
+  React.useEffect(() => {
+    if (restoring) return;
+    void loadOrganizations();
+    return () => { pending.current?.abort(); pending.current = null; };
+  }, [loadOrganizations, restoring]);
   if (!isTriageSourceConnectedAccountInstanceV1(draft) || configuration === null) {
     return <Banner tone="warning" title={text('plugins.posthog.ui.settings.attention', 'Configuration needs attention')}
       description={text('plugins.posthog.ui.settings.readFailed', 'PostHog could not read this configuration page.')} />;
@@ -212,13 +217,18 @@ function PosthogDraftFields({ draft, busy, onChange }: TriageSourceSettingsDraft
       <TriageSourceReadFailureDetails failures={[notice.failure ?? null]} /></>}
     <Form.Select label={text('plugins.posthog.ui.settings.organization', 'Organization')}
       options={options.map((row) => ({ value: row.organizationUuid, label: row.displayName }))}
-      value={configuration.organizationUuid} disabled={busy}
+      value={configuration.organizationUuid} disabled={busy || restoring}
       onChange={(value) => {
         const organization = organizations.find((row) => row.organizationUuid === value);
         if (organization === undefined || organization.organizationUuid === configuration.organizationUuid) return;
         const encoded = encodePosthogConfiguration({ ...configuration, organizationUuid: organization.organizationUuid,
           include: { kind: 'all' }, environments: [], scopeUnits: [] });
-        if (encoded.ok) onChange({ ...draft, localInstanceKey: organization.localInstanceKey,
+        if (!encoded.ok) return;
+        if (decoded === null) {
+          setScanWindow(windowDraft(configuration.scanWindowPolicy));
+          setDetailWindow(windowDraft(configuration.detailWindowPolicy));
+        }
+        onChange({ ...draft, localInstanceKey: organization.localInstanceKey,
           configuration: { v: 1, token: encoded.token }, locator: { v: 1, displayLabel: organization.displayName } });
       }} />
     {next === undefined ? null : <Button title="Load more organizations" titleKey="plugins.posthog.ui.settings.loadMoreOrganizations"

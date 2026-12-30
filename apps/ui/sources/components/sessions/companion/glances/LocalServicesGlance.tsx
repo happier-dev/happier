@@ -14,6 +14,7 @@ import { useLocalServicePresentationFeatures } from '@/components/sessions/local
 import type { FeatureAvailabilityArm } from '@/hooks/server/resolveFeatureAvailabilityArm';
 import { retryServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { SERVICE_STATUS_LABEL_KEYS, ServiceStatusDot } from '@/components/sessions/localServices/ServiceStatusDot';
+import { useLocalServiceActionRunner } from '@/components/sessions/localServices/localServiceActionOutcome';
 import { useServicesOpenInBrowser } from '@/components/sessions/localServices/useServicesOpenInBrowser';
 import { useMachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
 import { useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
@@ -260,6 +261,7 @@ type LocalServicesGlanceProps = Readonly<{
     onAfterDetailsOpen?: () => void;
     menu?: React.ReactNode;
     measurementOnly: boolean;
+    readEnabled?: boolean;
     testID: string;
 }>;
 
@@ -300,16 +302,18 @@ export function LocalServicesGlance(props: LocalServicesGlanceProps) {
  * The explicit Local services glance shares the pane's inventory watch, launcher read, ranked row
  * model and Open in the browser. The default Running section consumes the passive count instead.
  */
-function useSessionLocalServicesGlance(input: Readonly<{ sessionId: string; serverId: string | null; onAfterDetailsOpen?: () => void }>) {
+function useSessionLocalServicesGlance(input: Pick<LocalServicesGlanceProps, 'sessionId' | 'serverId' | 'readEnabled' | 'onAfterDetailsOpen'>) {
     const machineId = useSessionMachineTarget(input.sessionId, input.serverId)?.machineId ?? null;
     const machine = useMachinePresenceSummary(input.serverId, machineId);
-    const { localServicesArm } = useLocalServicePresentationFeatures(input.serverId);
+    const { localServicesArm } = useLocalServicePresentationFeatures(input.serverId, { enabled: input.readEnabled });
     const feeds = useLocalServiceLiveFeeds({
         available: localServicesArm === 'available',
         machineId,
         serverId: input.serverId,
         sessionId: input.sessionId,
         scope: 'workspace',
+        observe: input.readEnabled,
+        resumeFromSnapshot: input.readEnabled !== undefined,
     });
     const scopeId = useDestinationPaneScopeId(createSessionPaneScopeId(input.sessionId, input.serverId));
     const openInBrowser = useServicesOpenInBrowser({
@@ -343,9 +347,16 @@ function useSessionLocalServicesGlance(input: Readonly<{ sessionId: string; serv
         }
         return { kind: 'ready', rows: resolveLocalServicesGlanceRows(rows), runningCount: selectLocalServiceRunningCount(rows), refreshFailed };
     }, [inventoryRows, inventoryRefreshState, inventoryObserved, feeds.launcherState, localServicesArm, machineId, input.sessionId]);
+    const { run: runBrowserOpen } = useLocalServiceActionRunner();
     const open = React.useCallback((target: LocalServiceLaunchTarget) => {
-        void openInBrowser(target);
-    }, [openInBrowser]);
+        void runBrowserOpen({
+            id: target.id,
+            action: () => openInBrowser(target),
+            failureTitle: target.title,
+            serviceName: target.title,
+            serviceTarget: target,
+        });
+    }, [openInBrowser, runBrowserOpen]);
     const away = machine.reachability === 'unreachable';
     const asOf = away || (state.kind === 'ready' && state.refreshFailed)
         ? feeds.launcherState?.updatedAt ?? feeds.inventoryState.generatedAt

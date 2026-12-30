@@ -78,6 +78,66 @@ async function flushMicrotasks(): Promise<void> {
 }
 
 describe('AgentStateRequestStore', () => {
+    it('links successive foreground revisions to the first offer after earlier completions are pruned', async () => {
+        const session = new FakeSession();
+        const store = new AgentStateRequestStore({ session, logPrefix: '[Plan revisions]' });
+        const first = { requestId: 'first', toolName: 'ExitPlanMode', toolInput: { plan: 'First' }, createdAt: 1 };
+        const second = { requestId: 'second', toolName: 'exit_plan_mode', toolInput: { plan: 'Second' }, createdAt: 2 };
+        const third = { requestId: 'third', toolName: 'ExitPlanMode', toolInput: { plan: 'Third' }, createdAt: 3 };
+        try {
+            await store.publishRequestAndWait(first);
+            expect(await store.completeRequest({ requestId: first.requestId, status: 'denied',
+                extraCompletedFields: { nativeChoice: { requirementId: 'offer', choiceId: 'deny', feedback: 'Move the tests.' } },
+            })).toBe(true);
+            delete session.agentState.completedRequests?.first;
+
+            for (const other of [
+                { ...second, requestId: 'sidechain', sidechainId: 'helper' },
+                { ...second, requestId: buildRunScopedExecutionPermissionRequestId({
+                    runId: 'run', controllerOccurrenceId: 'controller', providerRequestId: 'offer',
+                }) },
+            ]) {
+                await store.publishRequestAndWait(other);
+                expect(session.agentState.requests?.[other.requestId]).not.toHaveProperty('revisesPlanRequestId');
+                await store.completeRequest({ requestId: other.requestId, status: 'denied', nativePlanAnswerFeedback: 'Different work.' });
+            }
+
+            await store.publishRequestAndWait(second);
+            expect(session.agentState.requests?.second).toMatchObject({ revisesPlanRequestId: 'first' });
+            const rejoined = new AgentStateRequestStore({ session, logPrefix: '[Replay]' });
+            try {
+                await rejoined.publishRequestAndWait(second);
+                expect(session.agentState.requests?.second).toMatchObject({ revisesPlanRequestId: 'first' });
+            } finally { rejoined.dispose(); }
+            expect(await store.completeRequest({ requestId: second.requestId, status: 'denied', nativePlanAnswerFeedback: 'Move them further.' })).toBe(true);
+            expect(session.agentState.completedRequests?.second).toMatchObject({ revisesPlanRequestId: 'first' });
+            delete session.agentState.completedRequests?.second;
+            await store.publishRequestAndWait(third);
+            expect(session.agentState.requests?.third).toMatchObject({ revisesPlanRequestId: 'first' });
+        } finally { store.dispose(); }
+    });
+
+    it.each([
+        { status: 'approved' }, { status: 'canceled' }, { status: 'denied' },
+        { status: 'denied', nativePlanAnswerFeedback: 'The person decided against this plan. Keep the existing code.' },
+        { status: 'denied', extraCompletedFields: { nativeChoice: {
+            requirementId: 'offer', choiceId: 'deny', feedback: 'The person decided against this plan.',
+        } } },
+    ])('ends the chain after a final $status answer', async (answer) => {
+        const session = new FakeSession();
+        const store = new AgentStateRequestStore({ session, logPrefix: '[Plan revisions]' });
+        const plan = { toolName: 'ExitPlanMode', toolInput: {} };
+        try {
+            await store.publishRequestAndWait({ ...plan, requestId: 'first', createdAt: 1 });
+            await store.completeRequest({ requestId: 'first', status: 'denied', nativePlanAnswerFeedback: 'Change the tests.' });
+            await store.publishRequestAndWait({ ...plan, requestId: 'second', createdAt: 2 });
+            expect(session.agentState.requests?.second).toMatchObject({ revisesPlanRequestId: 'first' });
+            await store.completeRequest({ ...answer, requestId: 'second' });
+            await store.publishRequestAndWait({ ...plan, requestId: 'third', createdAt: 3 });
+            expect(session.agentState.requests?.third).not.toHaveProperty('revisesPlanRequestId');
+        } finally { store.dispose(); }
+    });
+
     it.each(['linked', 'standalone'] as const)('keeps a refused %s offer blocked when it loads from an older page', async (kind) => {
         const { resolveToolStatusIndicatorKind } = await import('@happier-dev/session-core/tools');
         const records: NonNullable<ReturnType<typeof normalizeRawMessage>>[] = [];
@@ -551,6 +611,30 @@ describe('AgentStateRequestStore', () => {
             store.notifyPermissionRequestPushBestEffort({ permissionId: 'joined', toolName: 'AskUserQuestion', toolInput: {} });
             await new Promise(resolve => setImmediate(resolve));
             expect(sendToAllDevicesAsync).toHaveBeenCalledTimes(1);
+        } finally { store.dispose(); }
+    });
+    it.each([
+        ['this process sends it', { sessionRemoteAlertsEnabled: true }, true, 0, true],
+        ['the Home was away too long', { sessionRemoteAlertsEnabled: true }, true, configuration.permissionRequestPushRetryMaxMs + 60_000, undefined],
+        ['the person has no general alerts', {}, true, 0, undefined],
+        ['this process has no sender', { sessionRemoteAlertsEnabled: true }, false, 0, undefined],
+    ] as const)('tells the Home whether the request has its own push: %s', async (_name, settingsInput, hasSender, ageMs, expected) => {
+        const flags: (true | undefined)[] = [];
+        class RecordingSession extends FakeSession {
+            override updateAgentState(updater: (state: AgentState) => AgentState, ownRequestPush?: true) {
+                flags.push(ownRequestPush);
+                super.updateAgentState(updater);
+            }
+        }
+        const settings = notificationSettingsSnapshotFixture(settingsInput);
+        const store = new AgentStateRequestStore({ session: new RecordingSession(), logPrefix: '[Own push]',
+            getAccountSettings: () => settings, getPushSender: () => hasSender ? { sendToAllDevicesAsync: vi.fn(async () => true),
+                readAccountSessionDeliveryMutedScopes: async () => [],
+                fetchSessionNotificationContext: async sessionId => createSessionNotificationContextFixture(sessionId) } : null,
+        });
+        try {
+            await store.publishRequestAndWait({ requestId: 'own', toolName: 'Bash', toolInput: {}, createdAt: Date.now() - ageMs });
+            expect(flags[0]).toBe(expected);
         } finally { store.dispose(); }
     });
     it('keeps the original closed-app request alert when the source daemon is unavailable', async () => {
@@ -1075,6 +1159,50 @@ describe('AgentStateRequestStore', () => {
             currentHandler: manager })).resolves.toBe(false);
         store.dispose();
     });
+    it('reopens the latest addressed handover to the same person without notifying through the original question', async () => {
+        let state: AgentState = { requests: {}, completedRequests: {} };
+        const notifyRequest = vi.fn();
+        const open = () => new AgentStateRequestStore({
+            logPrefix: '[Handover]',
+            target: {
+                scopeId: 'asking-session',
+                readState: () => state,
+                updateState: update => {
+                    const snapshot = structuredClone(update(state));
+                    const durable = AgentStateSchema.parse(JSON.stringify(snapshot));
+                    expect(durable.requests).toEqual(snapshot.requests);
+                    expect(durable.completedRequests).toEqual(snapshot.completedRequests);
+                    state = snapshot;
+                },
+                notifyRequest,
+            },
+        });
+        const firstStore = open();
+        const original = { kind: 'person' } as const;
+        const first = { kind: 'person', accountId: 'sam', handover: { localId: 'post-1', discussionId: 'talk', byAccountId: 'alex' } } as const;
+        const second = { ...first, handover: { ...first.handover, localId: 'post-2' } } as const;
+        firstStore.publishRequest({
+            requestId: 'question', toolName: 'AskUserQuestion', toolInput: { questions: [{ question: 'Choose a revision' }] },
+            kind: 'user_action', createdAt: 100, turnId: 'source-turn',
+            questionV1: { mode: 'wait', lasting: false }, currentHandler: original,
+        });
+        notifyRequest.mockClear();
+
+        const occurrence = { requestId: 'question', expectedCreatedAt: 100 };
+        await expect(firstStore.changeQuestionHandler({ ...occurrence, expectedHandler: original, currentHandler: first })).resolves.toBe(true);
+        expect(notifyRequest).not.toHaveBeenCalled();
+        firstStore.dispose();
+
+        const reopened = open();
+        expect(reopened.readOutstandingRequest('question')?.currentHandler).toEqual(first);
+        await expect(reopened.changeQuestionHandler({ ...occurrence, expectedHandler: first, currentHandler: original })).resolves.toBe(true);
+        await expect(reopened.changeQuestionHandler({ ...occurrence, expectedHandler: original, currentHandler: second })).resolves.toBe(true);
+        await expect(reopened.changeQuestionHandler({ ...occurrence, expectedHandler: first, currentHandler: original })).resolves.toBe(false);
+        expect(reopened.readOutstandingRequest('question')?.currentHandler).toEqual(second);
+        expect(state.completedRequests).toEqual({});
+        reopened.dispose();
+    });
+
     it('withdraws nothing and writes nothing when a Stop finds no request to cancel', async () => {
         // Every person Stop and "Send now" interrupt awaits this withdrawal before the
         // abort answers; with nothing pending it must not queue an Agent-state write.

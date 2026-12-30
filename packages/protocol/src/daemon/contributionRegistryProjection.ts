@@ -1,4 +1,5 @@
 import { ConnectedAccountActionFormSelectionV1Schema } from '../connect/connectedAccountPurposeBindings.js';
+import { TeamCredentialResourceCatalogEntryV1Schema } from '../teams/credentials/resourceV1.js';
 import * as zMini from '../zodRuntimePolicy.js';
 export { buildPluginBrowserProjectionEntryId, normalizePluginBrowserProjection, EMPTY_PLUGIN_BROWSER_PROJECTION,
   type PluginBrowserProjectionEntry, type PluginBrowserTargetProjection, type PluginBrowserActionProjectionEntry,
@@ -759,6 +760,7 @@ export type DaemonPluginActionFormConnectedAccountOptionsResolveRequest = z.infe
 export const DaemonPluginActionFormConnectedAccountOptionSchema = lazyZodSchema(() => z.union([z.strictObject({
   value: ConnectedAccountActionFormSelectionV1Schema,
   label: z.string().check(z.trim(), z.minLength(1), z.maxLength(512)),
+  sourceOwnerDisplayName: z.optional(TeamCredentialResourceCatalogEntryV1Schema.shape.sourceOwnerDisplayName.def.innerType),
 }), z.strictObject({
   value: PluginContributionIdentityV1Schema,
   label: z.string().check(z.trim(), z.minLength(1), z.maxLength(512)),
@@ -998,6 +1000,17 @@ export const DaemonPluginUiArtifactBytesReadRequestSchema = lazyZodSchema(() => 
 export type DaemonPluginUiArtifactBytesReadRequest = z.infer<
   typeof DaemonPluginUiArtifactBytesReadRequestSchema
 >;
+
+export const PLUGIN_UI_ARTIFACT_ZIP_TRANSFER_NAME = 'plugin-ui-artifact.zip';
+export const PLUGIN_UI_ARTIFACT_JSON_TRANSFER_NAME = 'plugin-ui-artifact.json';
+
+export const DaemonPluginUiArtifactDownloadRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  t: z.literal('plugin_ui_artifact_download_v1'),
+  request: DaemonPluginUiArtifactBytesReadRequestSchema,
+  /** Omitted by App versions that expect the JSON file-set envelope. */
+  format: z.optional(z.literal('zip')),
+}));
+export type DaemonPluginUiArtifactDownloadRequestV1 = z.infer<typeof DaemonPluginUiArtifactDownloadRequestV1Schema>;
 
 const DaemonPluginReactNativeArtifactBytesReadSuccessBaseShape = {
   ok: z.literal(true),

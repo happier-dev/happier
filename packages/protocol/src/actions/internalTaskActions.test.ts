@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import { ActionIdSchema } from './actionIds.js';
 import { InternalTaskEditInputSchema, InternalTaskListOutputSchema } from './internalTaskActions.js';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
+import { getActionSpec } from './actionSpecs.js';
 
 it('dispatches internal tasks without intercepting unrelated Agent Actions', async () => {
   // Only the client/daemon transport boundaries are substituted; admission and dispatch are real.
@@ -17,6 +18,23 @@ it('dispatches internal tasks without intercepting unrelated Agent Actions', asy
     result: { status: 'ok', scope: { serverId: 'home', accountId: 'viewer' }, todos: [] } });
   expect(await executor.execute('machines.agents.install.status', { machineId: 'machine', jobId: 'install-job' }, context))
     .toEqual({ ok: true, result: { ok: true, events: [], steps: [], progress: [], nextCursor: 0, done: false, outcome: null } });
+});
+
+it('executes an ordinary Task child when the host placement route declines it', async () => {
+  const taskList = { status: 'ok' as const, scope: { serverId: 'home', accountId: 'viewer' },
+    todos: [], undoneOrder: [], completedOrder: [] };
+  const taskChild = { ok: true, result: taskList };
+  let observed: unknown;
+  const executor = createActionExecutor({
+    executeOrdinaryChildAction: async () => null,
+    internalTaskAction: async () => taskList,
+    uiCommandPaletteAction: async ({ context }) => {
+      observed = await context.executeOrdinaryChildAction!('tasks.internal.list', {});
+      return { ok: true, result: { commands: [] } };
+    },
+  });
+  await executor.execute('ui.command_palette.list', {}, { surface: 'agent', authority: 'account_automation', serverId: 'home' });
+  expect(observed).toEqual(taskChild);
 });
 
 it('publishes the canonical personal-task Actions and removes the replaced todo Action identities', () => {
@@ -42,4 +60,9 @@ it('keeps the authenticated viewer separate from the addressed task owner', () =
     { ...task, ownerAccountId: 'owner', access: 'edit' },
   ] };
   expect(InternalTaskListOutputSchema.safeParse(output)).toMatchObject({ success: true, data: output });
+});
+
+it('keeps the Task of an exact read a required text field beside the saved-plan look-up', () => {
+  expect(getActionSpec('tasks.internal.read').inputHints?.fields.find(field => field.path === 'taskId'))
+    .toMatchObject({ widget: 'text', required: true });
 });

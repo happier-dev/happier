@@ -1,6 +1,8 @@
+import { isRetryableTriageSourceFailureV1 } from '../sourceResourceFailure.js';
 import { isPluginError, type PluginCancellationOptions } from '@happier-dev/plugin-sdk';
 import type { SessionInputForgeEvidenceV1 } from '@happier-dev/plugin-sdk/sessions';
 import { throwIfAborted } from '@happier-dev/plugin-sdk/async';
+import { TRIAGE_EXACT_READ_CONTENT_WITHHELD_MESSAGE_V1 } from '../sourceResourceFailure.js';
 import {
     describeTriageSourceFailureV1,
     normalizeTriageSingleLineV1,
@@ -192,17 +194,6 @@ function blocked(
 ): TriageEntryDispatchOutcomeV1 {
     return { instanceId, status, retryable, ...(message === undefined ? {} : { message }),
         ...(sourceFailureCode === undefined ? {} : { sourceFailureCode }) };
-}
-
-/**
- * Whether a failed read is worth trying again.
- *
- * The source's own classification decides. A rate limit and a transient blip
- * both clear on their own; an authentication or permission refusal needs a
- * person, and an unsupported contract needs a release.
- */
-function retryableFailure(failure: TriageSourceFailureV1): boolean {
-    return failure.class === 'transient' || failure.class === 'rateLimit';
 }
 
 function sameLocalRef(
@@ -452,6 +443,9 @@ async function executeOneRead(
                 },
             };
         }
+        case 'present_content_withheld':
+            return { kind: 'outcome', outcome: blocked(attachment.instanceId, 'unavailable', false,
+                TRIAGE_EXACT_READ_CONTENT_WITHHELD_MESSAGE_V1, observation.reason) };
         case 'absent':
             return { kind: 'outcome', outcome: blocked(attachment.instanceId, 'notFound', false, 'It no longer exists in its source.') };
         case 'merged':
@@ -465,7 +459,7 @@ async function executeOneRead(
             const status = failure.class === 'permission' || failure.class === 'authentication' ? 'unavailable' : 'failed';
             return {
                 kind: 'outcome',
-                outcome: blocked(attachment.instanceId, status, retryableFailure(failure),
+                outcome: blocked(attachment.instanceId, status, isRetryableTriageSourceFailureV1(failure),
                     describeTriageSourceFailureV1(failure, 'Its source could not confirm this entry.', undefined, 'en'),
                     status === 'failed' ? failure.code : undefined),
             };

@@ -1,3 +1,4 @@
+import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 /**
  * HTTP client helpers for daemon communication
@@ -20,6 +21,7 @@ import { configuration } from '@/configuration';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { SpawnDaemonSessionRequest } from '@/rpc/handlers/spawnSessionOptionsContract';
 import type {
+  BirthResult,
   ForegroundAgentRuntimeAdmissionRequestV1,
   ForegroundAgentRuntimeAdmissionResponseV1,
   ForegroundAgentRuntimeClaimRequestV1,
@@ -27,6 +29,7 @@ import type {
   ForegroundAgentRuntimeReleaseRequestV1,
   ForegroundAgentRuntimeSessionOptionsRequestV1,
   ForegroundAgentRuntimeSessionOptionsResponseV1,
+  ForegroundPendingBirthRequestV1,
 } from './agentRuntime/foregroundAdmissionContract';
 import type { ConnectedServiceBindingsV2, ConnectedAccountServiceKey, ConnectedServiceUsageSourceV1, ProviderAccountUsageSnapshotV1, RestartAllSessionRunnersRequestV1, RestartAllSessionRunnersResultV1, RestartSessionRunnerRequestV1, RestartSessionRunnerRequestV2, RestartSessionRunnerResultV1, SessionRunnerRestartModeV1, SessionMetadataPublisherPreconditionV1, SshTunnelEnsureRequest, SshTunnelEnsureResponse, SshTunnelListResponse, SshTunnelMutationResponse, SshTunnelProbeResponse, SessionUsageLimitRecoveryResumePromptModeV1, SpawnSessionNonceResolution } from '@happier-dev/protocol';
 import type { StopSessionResult } from './sessions/stopSessionContract';
@@ -50,13 +53,14 @@ import type {
   ConnectedServiceRunReleaseRequest,
   ConnectedServiceRunGenerationCurrentRequest,
   ConnectedServiceRunMaterializeSuccessResponse,
+  ConnectedServiceRunTeamPoolResponse,
 } from './connectedServices/runs/materializeContract';
 import type {
   PersistedTakeoverAdmissionPhase,
   TakeoverAdmissionMode,
 } from './spawn/persistedTakeoverAdmission';
 import { isNetworkConnectionErrorCode } from '@/api/client/classifyServerEndpointError';
-import { DAEMON_CONTROL_NOT_SENT_NO_DAEMON, daemonPost, type DaemonControlRequestOptions } from './controlHttp';
+import { DAEMON_CONTROL_NOT_SENT_NO_DAEMON, daemonPost, isDaemonControlConnectionLost, resolveDaemonControlState, type DaemonControlRequestOptions } from './controlHttp';
 export type { DaemonControlRequestOptions } from './controlHttp';
 import {
   createPublishedDaemonOwnerObservation,
@@ -433,6 +437,24 @@ async function normalizeDaemonRuntimeAuthRefreshResponse(
   return parsed.data;
 }
 
+export type ScopedRuntimeAuthUsageLimitWaitControlRequest = Readonly<{
+  operation: 'check' | 'cancel';
+  sessionId: string;
+  attemptId: string;
+  resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
+}>;
+
+export async function controlDaemonScopedRuntimeAuthUsageLimitWait(
+  request: ScopedRuntimeAuthUsageLimitWaitControlRequest,
+  options: DaemonControlRequestOptions = {},
+): Promise<unknown> {
+  const response = await daemonPost('/connected-service-usage-limit/scoped-wait-control', request, {
+    timeoutMs: null, includeFailureDiagnostics: true, ...options,
+  });
+  if (response?.ok === true) return response.result;
+  return { ok: false, errorCode: response?.errorCode ?? 'session_usage_limit_recovery_control_target_machine_unavailable' };
+}
+
 export async function notifyDaemonConnectedServiceRuntimeAuthFailure(
   body: Readonly<{
     reportId: string;
@@ -440,21 +462,62 @@ export async function notifyDaemonConnectedServiceRuntimeAuthFailure(
     switchesThisTurn?: number;
     resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
     classification?: unknown;
-    modelSourceFailure?: Readonly<{ runtimeIssueFingerprint: string }>;
+    modelSourceFailure?: Readonly<{ runtimeIssueFingerprint: string; turnId?: string }>;
     requestedSwitch?: true;
     usageLimitContinuation?: true;
+    inputLocalId?: string;
   }>,
   options: DaemonControlRequestOptions = {},
 ): Promise<{ error?: string } | any> {
-  return await daemonPost('/connected-service-runtime-auth/failure', {
+  const path = '/connected-service-runtime-auth/failure';
+  const report = {
     reportId: body.reportId,
     sessionId: body.sessionId,
     switchesThisTurn: body.switchesThisTurn ?? 0,
     ...(body.resumePromptMode ? { resumePromptMode: body.resumePromptMode } : {}),
     ...(body.requestedSwitch ? { requestedSwitch: true } : {}),
     ...(body.usageLimitContinuation ? { usageLimitContinuation: true } : {}),
-    ...(body.modelSourceFailure ? { modelSourceFailure: body.modelSourceFailure } : { classification: body.classification }),
-  }, options);
+    ...(body.inputLocalId ? { inputLocalId: body.inputLocalId } : {}),
+    ...(body.modelSourceFailure ? { modelSourceFailure: body.modelSourceFailure } : {}),
+    ...(body.classification ? { classification: body.classification } : {}),
+  };
+  if (body.requestedSwitch) return await daemonPost(path, report, options);
+  return await postRuntimeAuthFailureFromRetainedRunner(path, report, options, body.sessionId);
+}
+
+async function postRuntimeAuthFailureFromRetainedRunner(
+  path: string,
+  report: unknown,
+  options: NonNullable<Parameters<typeof daemonPost>[2]>,
+  sessionId?: string,
+  hasStreamedResult?: () => boolean,
+): ReturnType<typeof daemonPost> {
+  const { signal } = options;
+  if (!signal || options.target) return await daemonPost(path, report, options);
+  const { prepareRunnerRuntimeAuthReportReplacement } = await import('@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient');
+  const waitForReplacement = await prepareRunnerRuntimeAuthReportReplacement(signal, sessionId);
+  if (!waitForReplacement) return await daemonPost(path, report, options);
+
+  let target = await resolveDaemonControlState();
+  let askedAgain = false;
+  for (;;) {
+    const result = await daemonPost(path, report, { ...options, target, includeFailureDiagnostics: true });
+    const connectionLost = isDaemonControlConnectionLost(result.transportErrorCode);
+    // A running daemon can also refuse a report. Only one that is going away has a successor.
+    const daemonLeaving = !target || connectionLost || result.errorCode === 'daemon_shutting_down'
+      || (result.httpStatus === 503 && result.response?.reason === 'runtime_recovery_unavailable')
+      || (result.result?.status === 'daemon_lifecycle_unavailable' && result.result.reason === 'recovery_deferred_shutdown');
+    if (!daemonLeaving || signal.aborted || hasStreamedResult?.()) return result;
+    if (connectionLost && !askedAgain) {
+      // One connection can drop while its daemon keeps running.
+      askedAgain = true;
+      continue;
+    }
+    const replacement = await waitForReplacement(target);
+    if (!replacement) return result;
+    target = replacement;
+    askedAgain = false;
+  }
 }
 
 export async function notifyDaemonConnectedServiceTurnLifecycle(
@@ -467,6 +530,7 @@ export async function notifyDaemonConnectedServiceTurnLifecycle(
     event: body.event,
     ...(body.terminalStatus ? { terminalStatus: body.terminalStatus } : {}),
     ...(body.providerAnswered ? { providerAnswered: true } : {}),
+    ...(body.nativeSignInRefused ? { nativeSignInRefused: true } : {}),
     ...(body.connectedServiceSelectionsEnvRaw
       ? { connectedServiceSelectionsEnvRaw: body.connectedServiceSelectionsEnvRaw }
       : {}),
@@ -589,6 +653,7 @@ export async function stopDaemonSession(
   const { StopSessionResultSchema } = await import('./sessions/stopSessionContract');
   const result: unknown = await daemonPost('/stop-session', { sessionId }, {
     ...options,
+    allowLocalSessionControl: true,
     reportNoDaemonBeforeDispatch: true,
   });
   if (result === DAEMON_CONTROL_NOT_SENT_NO_DAEMON) return DAEMON_CONTROL_NOT_SENT_NO_DAEMON;
@@ -753,9 +818,15 @@ export async function admitDaemonForegroundAgentRuntime(
     },
   );
   await throwIfDaemonAdmissionRefused(result);
-  const parsed = ForegroundAgentRuntimeAdmissionResponseV1Schema.safeParse(
-    result?.httpStatus ? result.response : result,
-  );
+  return readForegroundAdmissionAnswer(ForegroundAgentRuntimeAdmissionResponseV1Schema, result);
+}
+
+/** One reading of the daemon's answer for admission, session options and claim: a failed request is a refusal with a sentence. */
+function readForegroundAdmissionAnswer<Answer>(
+  schema: Readonly<{ safeParse(value: unknown): { success: true; data: Answer } | { success: false } }>,
+  result: any,
+): Answer | Readonly<{ ok: false; error: SessionSpawnLaunchErrorV1 }> {
+  const parsed = schema.safeParse(result?.httpStatus ? result.response : result);
   if (parsed.success) return parsed.data;
   const transportFailure = result?.transportErrorCode;
   const httpStatus = result?.httpStatus;
@@ -780,6 +851,30 @@ export async function admitDaemonForegroundAgentRuntime(
   };
 }
 
+export async function commitDaemonForegroundBirth(
+  request: ForegroundPendingBirthRequestV1,
+  options: DaemonControlRequestOptions = {},
+): Promise<BirthResult> {
+  const {
+    FOREGROUND_AGENT_RUNTIME_COMMIT_BIRTH_PATH,
+    ForegroundPendingBirthRequestV1Schema,
+    ForegroundPendingBirthResultV1Schema,
+  } = await import('./agentRuntime/foregroundAdmissionContract');
+  const body = ForegroundPendingBirthRequestV1Schema.parse(request);
+  options.signal?.throwIfAborted();
+  const result = await daemonPost(FOREGROUND_AGENT_RUNTIME_COMMIT_BIRTH_PATH, body, {
+    ...options,
+    authTokenOverride: body.capability,
+    timeoutMs: options.timeoutMs ?? null,
+    includeFailureDiagnostics: true,
+    mutation: true,
+  });
+  options.signal?.throwIfAborted();
+  await throwIfDaemonAdmissionRefused(result);
+  const answer = readForegroundAdmissionAnswer(ForegroundPendingBirthResultV1Schema, result);
+  return 'kind' in answer ? answer : { kind: 'refused', error: answer.error };
+}
+
 export async function claimDaemonForegroundAgentRuntime(
   request: ForegroundAgentRuntimeClaimRequestV1,
   options: DaemonControlRequestOptions = {},
@@ -798,10 +893,11 @@ export async function claimDaemonForegroundAgentRuntime(
       authTokenOverride: body.capability,
       timeoutMs:
         options.timeoutMs === undefined ? 300_000 : options.timeoutMs,
+      includeFailureDiagnostics: true,
     },
   );
   await throwIfDaemonAdmissionRefused(result);
-  return ForegroundAgentRuntimeClaimResponseV1Schema.parse(result);
+  return readForegroundAdmissionAnswer(ForegroundAgentRuntimeClaimResponseV1Schema, result);
 }
 
 export async function resolveDaemonForegroundAgentRuntimeSessionOptions(
@@ -817,10 +913,10 @@ export async function resolveDaemonForegroundAgentRuntimeSessionOptions(
   const result = await daemonPost(
     FOREGROUND_AGENT_RUNTIME_SESSION_OPTIONS_PATH,
     body,
-    options,
+    { ...options, includeFailureDiagnostics: true },
   );
   await throwIfDaemonAdmissionRefused(result);
-  return ForegroundAgentRuntimeSessionOptionsResponseV1Schema.parse(result);
+  return readForegroundAdmissionAnswer(ForegroundAgentRuntimeSessionOptionsResponseV1Schema, result);
 }
 
 export async function releaseDaemonForegroundAgentRuntime(
@@ -937,6 +1033,7 @@ export async function requestExecutionRunConnectedServicesMaterialization(
   options: Readonly<{ signal?: AbortSignal }> = {},
 ): Promise<
   | ConnectedServiceRunMaterializeSuccessResponse
+  | ConnectedServiceRunTeamPoolResponse
   | ExecutionRunConnectedServicesRefusal
 > {
   options.signal?.throwIfAborted();
@@ -948,6 +1045,7 @@ export async function requestExecutionRunConnectedServicesMaterialization(
     {
       CONNECTED_SERVICE_RUN_MATERIALIZE_PATH,
       ConnectedServiceRunMaterializeSuccessResponseSchema,
+      ConnectedServiceRunTeamPoolResponseSchema,
       ConnectedServiceRunReleaseResultSchema,
     },
   ] = await Promise.all([
@@ -968,6 +1066,8 @@ export async function requestExecutionRunConnectedServicesMaterialization(
   const identityMatches = parsed.success && parsed.data.result.activationId === activationId
     && parsed.data.result.registration.activationId === activationId;
   if (parsed.success && identityMatches && !options.signal?.aborted) return parsed.data;
+  const teamPool = ConnectedServiceRunTeamPoolResponseSchema.safeParse(response);
+  if (teamPool.success && teamPool.data.activationId === activationId && !options.signal?.aborted) return teamPool.data;
 
   // Keep cleanup independent of the ended observation and on the issuing daemon.
   // The canonical release owner distinguishes absence from retained cleanup failure.
@@ -985,7 +1085,7 @@ export async function requestExecutionRunConnectedServicesMaterialization(
       runId: request.runId, activationId, errorCode,
     });
   }
-  if (parsed.success && !identityMatches) {
+  if ((parsed.success && !identityMatches) || (teamPool.success && teamPool.data.activationId !== activationId)) {
     return { ok: false, errorCode: 'connected_service_run_activation_mismatch',
       errorMessage: 'Execution-run connected-services activation did not match its request' };
   }
@@ -1029,6 +1129,27 @@ export async function completeExecutionRunConnectedServiceRuntimeTurn(request: C
   if (!parsed.success || !parsed.data.accepted) throw new Error('connected_service_run_completion_unavailable');
 }
 
+export function createAttachedExecutionRunWaitRecovery(
+  sessionId: string,
+): import('@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge').RetainedRunWaitRecovery {
+  const request = async (operation: 'wait' | 'cancel', runId: string, signal?: AbortSignal) => {
+    const { CONNECTED_SERVICE_RUN_RESTORE_WAIT_PATH, ConnectedServiceRunRestoreWaitResultSchema } =
+      await import('./connectedServices/runs/materializeContract');
+    const body = { operation, runId, runnerPid: process.pid, sessionId };
+    const response = signal
+      ? await postRuntimeAuthFailureFromRetainedRunner(CONNECTED_SERVICE_RUN_RESTORE_WAIT_PATH, body,
+        { authScope: 'connected-service-run-materialize', timeoutMs: null, signal }, sessionId)
+      : await daemonPost(CONNECTED_SERVICE_RUN_RESTORE_WAIT_PATH, body, { authScope: 'connected-service-run-materialize' });
+    const parsed = ConnectedServiceRunRestoreWaitResultSchema.safeParse(response);
+    if (!parsed.success && operation === 'cancel') throw new Error('runtime_recovery_unavailable');
+    return parsed.success ? parsed.data : { status: 'cancelled' as const };
+  };
+  return {
+    wait: (record, signal) => request('wait', record.state.runId, signal),
+    async cancel(runId) { await request('cancel', runId); },
+  };
+}
+
 export async function recoverExecutionRunConnectedServiceRuntimeFailure(
   request: ConnectedServiceRunRuntimeFailureRecoveryRequest,
   options: Readonly<{ signal: AbortSignal; onRecoveryWaiting?: (recovery: import('@happier-dev/protocol').SessionUsageLimitRecoveryV1) => void }>,
@@ -1040,7 +1161,7 @@ export async function recoverExecutionRunConnectedServiceRuntimeFailure(
   } = await import('./connectedServices/runs/materializeContract');
   let showedWait = false;
   const streamed: { result?: ConnectedServiceRunRuntimeFailureRecoveryResult } = {};
-  const response = await daemonPost(CONNECTED_SERVICE_RUN_RECOVER_RUNTIME_FAILURE_PATH, request, {
+  const response = await postRuntimeAuthFailureFromRetainedRunner(CONNECTED_SERVICE_RUN_RECOVER_RUNTIME_FAILURE_PATH, request, {
     authScope: 'connected-service-run-materialize', timeoutMs: null, signal: options.signal, includeFailureDiagnostics: true,
     ...(options.onRecoveryWaiting ? { onJsonLine(value: unknown) {
       const frame = ConnectedServiceRunRuntimeFailureRecoveryFrameSchema.safeParse(value);
@@ -1052,7 +1173,7 @@ export async function recoverExecutionRunConnectedServiceRuntimeFailure(
         streamed.result = frame.data.result;
       }
     } } : {}),
-  });
+  }, undefined, () => streamed.result !== undefined);
   if (streamed.result) return streamed.result;
   const frame = ConnectedServiceRunRuntimeFailureRecoveryFrameSchema.safeParse(response);
   const parsed = ConnectedServiceRunRuntimeFailureRecoveryResultSchema.safeParse(frame.success && frame.data.type === 'result' ? frame.data.result : response);

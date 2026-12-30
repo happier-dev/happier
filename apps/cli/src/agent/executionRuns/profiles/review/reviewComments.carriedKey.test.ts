@@ -9,6 +9,8 @@ import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testki
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { requesterAccountEncryptionMode, requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { bindRequesterReviewRunPorts } from './reviewComments';
 
 const reviewId = 'discussion-1';
@@ -82,5 +84,47 @@ describe('an encrypted guest’s Review on somebody else’s computer, which hol
         header: seal({ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: wrongId, title: 'Different Review' }) });
       await expect(reviewRecords.read(wrongId)).rejects.toMatchObject({ code: 'artifact_encryption_material_unavailable' });
     }
+  });
+
+  it.each([
+    ['with the request that named its Review', { reviewId, roundOrdinal: 2 }],
+    ['with the guest’s own sign-in when the request named none', undefined],
+  ] as const)('sends the findings of a new round %s', async (_name, reviewNewRound) => {
+    const home = serveHome();
+    const reviewDataKey = new Uint8Array(randomBytes(32));
+    const seal = (value: unknown) => encodeBase64(encryptWithDataKey(value, reviewDataKey), 'base64');
+    home.rows.set(reviewId, { id: reviewId, access: 'owner', ownerAccountId: 'guest', publicAudience: 'none', encryptionMode: 'e2ee', dataEncryptionKey,
+      kindHint: null, seq: 1, createdAt: 1, updatedAt: 1, headerVersion: 1, bodyVersion: 1,
+      header: seal({ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId, title: 'Review' }), body: seal({ body: '{}' }) });
+    const sent: unknown[] = [];
+    const answer = vi.mocked(axios.post).getMockImplementation()!;
+    vi.mocked(axios.post).mockImplementation(async (url, value, config) => {
+      const path = new URL(url).pathname;
+      if (!path.startsWith('/v1/reviews/comments/')) return answer(url, value, config);
+      sent.push({ path, headers: config?.headers });
+      return { status: 401, data: { error: 'invalid_token' } };
+    });
+    const serverHttpBaseUrl = 'http://home.test';
+    // The signature itself is the installed request projection's; here it only shows what it was asked to sign.
+    const authorization = {
+      v: 1, token: 'signed-request', binding: { accountId: 'guest', actionId: 'review.new_round', machineId: 'machine-1',
+        ...(reviewNewRound ? { reviewNewRound } : {}) },
+      requesterHttpProjection: { serverHttpBaseUrl, createRequestHeaders: async (request: Readonly<{ method: string; path: string; effectActionId: string }>) => ({
+        [requesterAccountEncryptionMode]: 'e2ee', 'x-signed': `${request.method.toUpperCase()} ${request.path} ${request.effectActionId}` }) },
+      requesterAccountProjection: {},
+    } as unknown as ExternalActionExecutionAuthorizationV1;
+    Object.assign(authorization.requesterAccountProjection!, { [requesterActionContext]: { authorization, serverHttpBaseUrl,
+      credentials: { token: guestToken, encryption: null },
+      reviewRunKey: { discussionId: reviewId, reviewDataKey: encodeBase64(reviewDataKey), dataEncryptionKey } } });
+    const { execute } = bindRequesterReviewRunPorts({ authorization })!;
+
+    await expect(execute.createBatch!([{ input: { workspace: { machineId: 'machine-1', path: '/repo' }, reviewId,
+      anchor: { kind: 'file', filePath: 'a.ts' }, snapshot: { kind: 'none', capturedAt: 1 }, body: 'Check the failure path.',
+      clientMutationId: 'finding-1' } }])).rejects.toThrow('review_comment_request_failed:401');
+
+    const path = '/v1/reviews/comments/mutations/prepareBatch';
+    expect(sent).toEqual([{ path, headers: reviewNewRound
+      ? expect.objectContaining({ 'x-signed': `POST ${path} review.new_round` })
+      : expect.objectContaining({ Authorization: `Bearer ${guestToken}` }) }]);
   });
 });

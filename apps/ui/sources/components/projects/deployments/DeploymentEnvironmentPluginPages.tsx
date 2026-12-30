@@ -1,5 +1,8 @@
 import * as React from 'react';
+import { View } from 'react-native';
+import { ContentInset } from '@happier-dev/plugin-ui';
 import type { PluginSurfaceTarget } from '@happier-dev/plugin-sdk/ui';
+import { SEO_PLUGIN_ID } from '@happier-dev/plugins-seo/identity';
 import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { normalizePluginUiSubPathV1, PluginUiDestinationReferenceV1Schema } from '@happier-dev/protocol/plugins/ui';
 
@@ -16,6 +19,8 @@ import {
 } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import { isBundledEnvironmentDatabasePlacement } from '@/components/plugins/surfaces/pluginSurfaceExecutionOrigin';
 import { PluginSurfacePlacementHost } from '@/components/plugins/surfaces';
+import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -24,7 +29,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
-import { selectDeploymentEnvironmentPluginPagePlacements } from './deploymentEnvironmentPluginPageNavigation';
+import { selectDeploymentEnvironmentPluginPagePlacements, selectDeploymentEnvironmentSearchPlacement } from './deploymentEnvironmentPluginPageNavigation';
 
 type EnvironmentTarget = Extract<PluginSurfaceTarget, { kind: 'deploymentEnvironment' }>;
 
@@ -32,13 +37,16 @@ type EnvironmentPageScope = Readonly<{
     target: EnvironmentTarget | null;
     lifetime: ServerAccountScopeLifetime | null;
     targetPluginIdsKey: string;
+    includeOverviewSearch?: boolean;
 }>;
 
-export function useDeploymentEnvironmentPluginPages({ target, lifetime, targetPluginIdsKey }: EnvironmentPageScope) {
+export function useDeploymentEnvironmentPluginPages({ target, lifetime, targetPluginIdsKey, includeOverviewSearch = false }: EnvironmentPageScope) {
     const addressed = target !== null && lifetime?.isCurrent() === true
         && areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, target.serverId);
     const linkedPluginIds = React.useMemo(() => new Set(targetPluginIdsKey ? targetPluginIdsKey.split('\n') : []), [targetPluginIdsKey]);
-    const accountPluginIds = React.useMemo(() => [...new Set([DATABASE_PLUGIN_ID_V1, ...linkedPluginIds])], [linkedPluginIds]);
+    const accountPluginIds = React.useMemo(() => [...new Set([
+        DATABASE_PLUGIN_ID_V1, ...linkedPluginIds, ...(includeOverviewSearch ? [SEO_PLUGIN_ID] : []),
+    ])], [linkedPluginIds, includeOverviewSearch]);
     const projection = useScopedPluginUiProjection({
         serverId: addressed ? lifetime.scope.serverId : null,
         machineId: addressed && linkedPluginIds.size > 0 ? target.machineId ?? target.controllerMachineId : null,
@@ -52,6 +60,9 @@ export function useDeploymentEnvironmentPluginPages({ target, lifetime, targetPl
         if (!addressed) return [];
         return selectDeploymentEnvironmentPluginPagePlacements(projection.pluginUiProjection, linkedPluginIds);
     }, [addressed, linkedPluginIds, projection.pluginUiProjection]);
+    const searchPlacement = React.useMemo(() => addressed && includeOverviewSearch
+        ? selectDeploymentEnvironmentSearchPlacement(projection.pluginUiProjection) : undefined,
+    [addressed, includeOverviewSearch, projection.pluginUiProjection]);
     const pages = usePluginPages({ target, placements, localize });
     const handler = usePluginPageDestinationHandler({ pages });
     const owner = React.useMemo(() => ({ container: 'appPage' as const, handler, openWindow: handler }), [handler]);
@@ -61,7 +72,7 @@ export function useDeploymentEnvironmentPluginPages({ target, lifetime, targetPl
     });
     useRegisterPluginSurfaceDestinationNavigationOwner(owner, binding);
     const hasWorkbenchPage = pages.some(page => isBundledEnvironmentDatabasePlacement(page.pluginId, page.placement));
-    return { projection, pages, binding, hasWorkbenchPage };
+    return { projection, pages, binding, hasWorkbenchPage, searchPlacement };
 }
 
 export function useSelectedDeploymentEnvironmentPluginPage() {
@@ -99,13 +110,29 @@ export function DeploymentEnvironmentPluginPages({ target, lifetime, catalog }: 
     lifetime: ServerAccountScopeLifetime;
     catalog: ReturnType<typeof useDeploymentEnvironmentPluginPages>;
 }>): React.ReactElement {
-    const { projection, pages } = catalog;
+    const { projection, pages, searchPlacement } = catalog;
     const openPage = usePluginPageCatalogActivationHandler();
     return <PluginSurfaceFocusEligibilityProvider active>
+        {searchPlacement && projection.phase === 'current' && projection.interactionEnabled ? (
+            <PageContentColumn>
+                <PluginSurfacePlacementHost
+                    placement={searchPlacement}
+                    deploymentEnvironment={target}
+                    serverId={target.serverId}
+                    platform={projection.platform}
+                    pluginUiProjection={projection.pluginUiProjection}
+                    isHostCurrent={lifetime.isCurrent}
+                    projectionInteractionEnabled={projection.interactionEnabled}
+                    optionalContent
+                />
+            </PageContentColumn>
+        ) : null}
         {pages.filter(page => !isBundledEnvironmentDatabasePlacement(page.pluginId, page.placement)).map(page => <ItemGroup key={page.id} title={page.label} description={page.description}
             action={<SectionActionButton testID={`environment-plugin-page-expand:${page.id}`}
                 title={t('common.expand')} destination onPress={() => openPage(page)} />}>
-            <PluginSurfacePlacementHost
+            {/* The rows' own edge, given once: a page that insets its content for Expand adds nothing here. */}
+            <View style={{ paddingVertical: PAGE_LIST_METRICS.rowPaddingVerticalPx }}><ContentInset>
+              <PluginSurfacePlacementHost
                 placement={page.placement}
                 deploymentEnvironment={target}
                 serverId={target.serverId}
@@ -113,7 +140,8 @@ export function DeploymentEnvironmentPluginPages({ target, lifetime, catalog }: 
                 pluginUiProjection={projection.pluginUiProjection}
                 isHostCurrent={lifetime.isCurrent}
                 projectionInteractionEnabled={projection.phase === 'current' && projection.interactionEnabled}
-            />
+              />
+            </ContentInset></View>
         </ItemGroup>)}
     </PluginSurfaceFocusEligibilityProvider>;
 }

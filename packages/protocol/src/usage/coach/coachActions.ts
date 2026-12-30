@@ -15,7 +15,7 @@ export const UsageCoachSuppressionV1Schema = lazyZodSchema(() => z.discriminated
     z.strictObject({ kind: z.literal('snoozed'), evidenceKey, untilMs: z.number().check(z.int(), z.nonnegative(), z.int()) }),
 ]));
 
-export const USAGE_COACH_SUPPRESSIONS_KV_KEY = 'workspace:usage-coach:suppressions';
+export { USAGE_COACH_SUPPRESSIONS_KV_KEY } from './coachSuppressionsKey.js';
 export const UsageCoachSuppressionStateV1Schema = lazyZodSchema(() => z.strictObject({
     v: z.literal(1), suppressions: z.array(UsageCoachSuppressionV1Schema),
 }));

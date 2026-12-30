@@ -37,12 +37,21 @@ export function projectExternalSessionSourceRefusalDiagnostics(
     for (const refusal of refusals) {
         const identity = identitiesByAgentId.get(refusal.agentId);
         if (!identity) continue;
+        const { providerCode, retryable } = refusal;
+        const reason = providerCode ? `${refusal.code}, provider reason ${providerCode}` : refusal.code;
         const diagnostic: PluginCompatibilityDiagnostic = Object.freeze({
             code: 'plugin_external_session_source_refused',
             message:
                 `Configured External Sessions source for Agent '${refusal.agentId}' was refused `
-                + `(${refusal.code}): ${refusal.message}`,
+                + `(${reason}): ${refusal.message}`
+                + (retryable ? ' The source will be checked again on the next request.' : ''),
             contribution: identity,
+            ...((providerCode || retryable) ? {
+                details: Object.freeze({
+                    ...(providerCode ? { providerCode } : {}),
+                    ...(retryable ? { retryable } : {}),
+                }),
+            } : {}),
         });
         const existing = diagnosticsByPluginId[identity.pluginId] ?? [];
         if (existing.some((entry) => (

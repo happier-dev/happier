@@ -39,6 +39,7 @@ import {
 import { describeNoActiveHome, getServerProfile, resolveServerProfileHomeIdentityId, type ServerProfile } from '@/server/serverProfiles';
 import type { ServerFeaturesSnapshotStore } from '@/features/serverFeaturesSnapshotStore';
 import type { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
+import type { LiveDaemonSignedRootFastPathResult, LiveDaemonTargetProbe } from '@/session/actions/liveDaemonSignedRootAction';
 
 import type { CompiledActionCliCommand } from './compileSingleCommand';
 import { isWorkflowActionCliCommand, readActionCliExecutionTarget } from './executionTarget';
@@ -124,9 +125,13 @@ export async function resolveDefaultCliWorkspaceForCwd(params: Readonly<{
   machineId?: string | null;
   signal?: AbortSignal;
 }>): Promise<ActionCliWorkspaceResolutionResult> {
+  const fixedServer = params.serverApiUrl === undefined ? undefined : {
+    serverId: params.serverId,
+    serverApiUrl: params.serverApiUrl,
+  };
   const accountId = readAccountIdFromToken(params.credentials.token);
   const localMachineId = await readRegisteredMachineId(params.serverId, accountId)
-    ?? await readActiveMachineId();
+    ?? (fixedServer ? null : await readActiveMachineId());
   const requestedMachineId = params.machineId?.trim() || null;
   if (requestedMachineId && requestedMachineId !== localMachineId) {
     return {
@@ -144,9 +149,8 @@ export async function resolveDefaultCliWorkspaceForCwd(params: Readonly<{
     };
   }
   const homeId = params.serverIdentityId ?? await resolveServerProfileHomeIdentityId(params.serverId) ?? params.serverId;
-  const serverHttpBaseUrl = params.serverApiUrl ?? resolveServerHttpBaseUrl();
   const { readProjectAccountRows } = await import('@/workspaces/projectAccountRows');
-  const rows = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readProjectAccountRows({
+  const rows = await runWithServerHttpBaseUrl(fixedServer ?? resolveServerHttpBaseUrl(), () => readProjectAccountRows({
     credentials: params.credentials,
     serverId: homeId,
     ...(params.signal ? { signal: params.signal } : {}),
@@ -203,7 +207,7 @@ function requestSignalForCommand(
 
 /** The command's own deadline ended the wait: say so, not that it was cancelled or failed for no known reason. */
 const REQUEST_TIMEOUT_FAILURE = Object.freeze({ ok: false as const, errorCode: 'timeout',
-  error: 'The Home did not answer in time. Try again.' });
+  error: 'The Home did not answer in time. Make sure it is running and reachable, then try again.' });
 
 function requestTimedOut(signal: AbortSignal | undefined): boolean {
   return signal?.aborted === true && signal.reason instanceof Error && signal.reason.name === 'TimeoutError';
@@ -211,6 +215,8 @@ function requestTimedOut(signal: AbortSignal | undefined): boolean {
 
 async function reportFailure(params: Readonly<{
   actionId?: string;
+  serverApiUrl?: string;
+  serverId?: string;
   json: boolean;
   kind: string;
   failure: ActionCliFailure;
@@ -229,7 +235,7 @@ async function reportFailure(params: Readonly<{
         ...(params.failure.automationNotices ? { automationNotices: params.failure.automationNotices } : {}),
         error: {
           ...(params.extraFields ?? {}),
-          ...projectCliActionFailure(params.failure, undefined, { actionId: params.actionId }),
+          ...projectCliActionFailure(params.failure, undefined, params),
         },
       },
       { exitCode: params.unexpected ? 2 : 1 },
@@ -237,7 +243,9 @@ async function reportFailure(params: Readonly<{
     return;
   }
   const { formatCliActionFailureText } = await import('@/cli/commands/session/shared/normalizeActionExecuteResult');
-  console.error(chalk.red('Error:'), formatCliActionFailureText(undefined, params.failure, { actionId: params.actionId, suffix: params.humanSuffix }));
+  console.error(chalk.red('Error:'), formatCliActionFailureText(undefined, params.failure, {
+    ...params, suffix: params.humanSuffix,
+  }));
   if (params.failure.candidates?.length) {
     console.error(`Candidates: ${params.failure.candidates.join(', ')}`);
   }
@@ -336,6 +344,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
   let context: ActionCliPresentationContext = { command, json, input, callerInput };
 
   let result: ActionExecuteResult;
+  let fixedServer: ActionCliFixedServerTarget | null = null;
   let bridgeSessionId = params.agentBridgeSessionId;
   type FollowUpExecuteFn = (actionId: ActionId, actionInput: unknown, signal?: AbortSignal) => Promise<ActionExecuteResult>;
   let followUpExecute: FollowUpExecuteFn | null = null;
@@ -385,9 +394,8 @@ export async function runParsedActionCliCommand(params: Readonly<{
         extraFields: null, humanSuffix: null, unexpected: mapped.unexpected, help: null });
       return;
     }
-  } else {
+  } else cliCommand: {
   let credentials: StoredCredentials | null;
-  let fixedServer: ActionCliFixedServerTarget | null = null;
   let serverIdentityId: string | undefined;
   let machineId: string | null;
   let executionTarget: ReturnType<typeof readActionCliExecutionTarget>;
@@ -402,6 +410,27 @@ export async function runParsedActionCliCommand(params: Readonly<{
         new Error(`Option ${ACTION_CLI_SERVER_ID_FLAG} is required for this Home-scoped command.`),
         { code: 'invalid_arguments' },
       );
+    }
+    if (!bridgeSessionId && requestedServerId === null && !command.binding.observation
+      && deps.createExecutorFn === DEFAULT_DEPS.createExecutorFn) {
+      const { isLocalSessionControl, requiresHomeForLocalSessionControl } = await import('@/session/actions/localSessionControl');
+      if (isLocalSessionControl(command.actionId) || requiresHomeForLocalSessionControl(command.actionId)) {
+        const saved = await deps.readCredentialsFn();
+        if (saved) {
+          const signal = requestSignalForCommand(command, params.signal);
+          const local = await (await import('@/session/actions/liveDaemonSignedRootAction')).tryExecuteLiveDaemonSignedRootAction({
+            spec: command.spec, input, requestId: invocationId, credentials: saved, readCredentials: deps.readCredentialsFn,
+            duringStartup: true, externalActionClient: true,
+            ...(signal ? { signal } : {}),
+            ...(machineId !== null ? { machineId } : {}),
+            ...(executionTarget ? { externalActionTarget: executionTarget } : {}),
+          });
+          if (local.kind === 'handled') {
+            result = local.result;
+            break cliCommand;
+          }
+        }
+      }
     }
     ({ credentials, fixedServer, serverIdentityId } = await resolveActionCliCredentialTarget({
       requestedServerId,
@@ -472,6 +501,16 @@ export async function runParsedActionCliCommand(params: Readonly<{
     ? params.signal ? AbortSignal.any([params.signal, observation.signal]) : observation.signal
     : params.signal;
   const requestSignal = requestSignalForCommand(command, callerSignal);
+  const tryLocalSessionControl = async (errorCode: string | undefined, effectAttempted?: boolean) => {
+    if (errorCode !== 'server_unreachable' || effectAttempted || !credentials || machineId !== null || executionTarget || fixedServer
+      || deps.createExecutorFn !== DEFAULT_DEPS.createExecutorFn) return null;
+    const { isExactLocalSessionControl } = await import('@/session/actions/localSessionControl');
+    if (!isExactLocalSessionControl(command.actionId)) return null;
+    const { tryExecuteLiveDaemonSignedRootAction } = await import('@/session/actions/liveDaemonSignedRootAction');
+    const live = await tryExecuteLiveDaemonSignedRootAction({ spec: command.spec, input, requestId: invocationId,
+      credentials, readCredentials: deps.readCredentialsFn, signal: requestSignal, afterHomeUnavailable: true });
+    return live.kind === 'handled' ? live.result : null;
+  };
   try {
     const createServerFeaturesSnapshotStore = deps.createServerFeaturesSnapshotStoreFn
       ?? (await import('@/features/serverFeaturesSnapshotStore')).createServerUrlServerFeaturesSnapshotStore;
@@ -492,6 +531,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
     const answersHere = answersOwnTerminalQuestion(command.spec, credentials.token);
     const approve = isWorkflowStart ? typedYes : params.confirmedByPerson === true || answersHere && typedYes;
     const { isInteractiveTerminal } = await import('@/terminal/prompts/promptInput');
+    const selectedServerId = fixedServer?.serverId;
     const executorOptions = {
       credentials,
       ...(!json && isSessionListActionId(command.actionId) && callerInput.plain === true
@@ -519,8 +559,8 @@ export async function runParsedActionCliCommand(params: Readonly<{
           ? writeLineAndWaitForStdout(url) : writeFile('/dev/tty', `${url}\n`),
       } : {}),
       ...(serverIdentityId ? { serverIdentityId } : {}),
-      readCredentials: fixedServer
-        ? () => deps.readCredentialsForServerIdFn(fixedServer.serverId)
+      readCredentials: selectedServerId !== undefined
+        ? () => deps.readCredentialsForServerIdFn(selectedServerId)
         : deps.readCredentialsFn,
       resolveServerFeaturesSnapshot,
       ...(machineId !== null ? { machineId } : {}),
@@ -548,6 +588,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
         await reportFailure({
           json,
           kind,
+          ...fixedServer,
           failure: { errorCode: resolvedWorkspace.errorCode, errorMessage: resolvedWorkspace.errorMessage },
           extraFields: null,
           humanSuffix: null,
@@ -603,12 +644,17 @@ export async function runParsedActionCliCommand(params: Readonly<{
       input = Object.freeze(validated.data as Record<string, unknown>);
       context = { command, json, input, callerInput };
     }
-    const executor = await deps.createExecutorFn(fixedServer
-      ? { ...executorOptions, ...fixedServer }
-      : executorOptions);
+    let liveDaemonTargetProbe: LiveDaemonTargetProbe | undefined;
+    let executorPromise: Promise<Executor> | undefined;
+    const readExecutor = () => {
+      const options = liveDaemonTargetProbe
+        ? { ...executorOptions, initialLiveDaemonTargetProbe: liveDaemonTargetProbe }
+        : executorOptions;
+      return executorPromise ??= Promise.resolve(deps.createExecutorFn(fixedServer ? { ...options, ...fixedServer } : options));
+    };
     resolvedOperationServerId = serverIdentityId ?? fixedServer?.serverId ?? configuration.activeServerId;
     followUpUseSharedTransport = true;
-    followUpExecute = (actionId, actionInput, signal) => executor.execute(actionId, actionInput, {
+    followUpExecute = async (actionId, actionInput, signal) => (await readExecutor()).execute(actionId, actionInput, {
       surface: bridgeSessionId ? 'agent' : 'cli',
       actionRequestId: randomUUID(),
       defaultSessionId: bridgeSessionId ?? (typeof input.sessionId === 'string' ? input.sessionId : null),
@@ -621,7 +667,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
     // typed presenter both receive the immutable Session id. The Action binder
     // stays pure and cannot accidentally become another Session resolver.
     if (typeof input.sessionId === 'string') {
-      const resolved = await executor.resolveSessionTarget(input.sessionId);
+      const resolved = await (await readExecutor()).resolveSessionTarget(input.sessionId);
       if (!resolved.ok) {
         await reportFailure({
           json,
@@ -641,14 +687,14 @@ export async function runParsedActionCliCommand(params: Readonly<{
       context = { command, json, input, callerInput };
     }
     if (params.agentBridgeSessionId) {
-      const resolved = await executor.resolveSessionTarget(params.agentBridgeSessionId);
+      const resolved = await (await readExecutor()).resolveSessionTarget(params.agentBridgeSessionId);
       if (!resolved.ok) throw Object.assign(new Error(resolved.code), { code: resolved.code });
       bridgeSessionId = resolved.sessionId;
     }
     if (prepareInput) {
       input = await prepareSavedSecretsCliInput({ actionId: command.actionId, input, signal: requestSignal,
         secretInput: command.spec,
-        execute: (actionId, readInput) => executor.execute(actionId, readInput, {
+        execute: async (actionId, readInput) => (await readExecutor()).execute(actionId, readInput, {
           surface: bridgeSessionId ? 'agent' : 'cli', actionRequestId: randomUUID(),
           defaultSessionId: bridgeSessionId ?? null,
           ...(requestSignal ? { signal: requestSignal } : {}),
@@ -661,7 +707,24 @@ export async function runParsedActionCliCommand(params: Readonly<{
       input = validated.data as Readonly<Record<string, unknown>>;
       context = { command, json, input, callerInput };
     }
-    result = await executor.execute(command.actionId, input, {
+    // The running background service has the Action code loaded already, so a read starts there first.
+    let live: LiveDaemonSignedRootFastPathResult | null = null;
+    if (!executorPromise && !command.binding.observation && deps.createExecutorFn === DEFAULT_DEPS.createExecutorFn) {
+      const { tryExecuteLiveDaemonSignedRootAction } = await import('@/session/actions/liveDaemonSignedRootAction');
+      live = await tryExecuteLiveDaemonSignedRootAction({
+        spec: command.spec, input, requestId: invocationId, credentials,
+        readCredentials: executorOptions.readCredentials,
+        externalActionClient: true,
+        ...fixedServer,
+        ...(serverIdentityId ? { serverIdentityId } : {}),
+        ...(machineId !== null ? { machineId } : {}),
+        ...(executionTarget ? { externalActionTarget: executionTarget } : {}),
+        ...(executorOptions.onApprovalRequested ? { onApprovalRequested: executorOptions.onApprovalRequested } : {}),
+        ...(requestSignal ? { signal: requestSignal } : {}),
+      });
+      if (live.kind === 'fallback') liveDaemonTargetProbe = live.liveDaemonTargetProbe;
+    }
+    result = live?.kind === 'handled' ? live.result : await (await readExecutor()).execute(command.actionId, input, {
       surface: bridgeSessionId ? 'agent' : 'cli',
       actionRequestId: invocationId,
       defaultSessionId: bridgeSessionId ?? (typeof input.sessionId === 'string' ? input.sessionId : null),
@@ -680,31 +743,37 @@ export async function runParsedActionCliCommand(params: Readonly<{
       } : {}),
     });
     if (!result.ok && requestTimedOut(requestSignal)) result = REQUEST_TIMEOUT_FAILURE;
+    if (!result.ok) result = await tryLocalSessionControl(result.errorCode, result.effectAttempted) ?? result;
   } catch (error) {
     if (error instanceof SavedSecretsInputReadApproval) {
       await tryHandleApprovalRequestCreated({ envelopeKind: kind, json, result: error.result });
       return;
     }
     if (error instanceof SavedSecretsInputFailure) {
-      await reportFailure({ json, kind, failure: error.failure, extraFields: null, humanSuffix: null,
+      await reportFailure({ json, kind, ...fixedServer, failure: error.failure, extraFields: null, humanSuffix: null,
         unexpected: false, help: null });
       return;
     }
     const { normalizeCliActionThrownError } = await import('@/cli/commands/session/shared/normalizeActionExecuteResult');
     const mapped = requestTimedOut(requestSignal)
       ? { failure: { errorCode: REQUEST_TIMEOUT_FAILURE.errorCode, errorMessage: REQUEST_TIMEOUT_FAILURE.error }, unexpected: false }
-      : normalizeCliActionThrownError(error);
-    await reportFailure({
-      json,
-      kind,
-      actionId: command.actionId,
-      failure: mapped.failure,
-      extraFields: presentation?.failureFields?.(mapped.failure, context) ?? null,
-      humanSuffix: null,
-      unexpected: mapped.unexpected,
-      help: null,
-    });
-    return;
+      : normalizeCliActionThrownError(error, fixedServer ?? undefined);
+    const local = await tryLocalSessionControl(mapped.failure.errorCode, mapped.failure.effectAttempted);
+    if (!local) {
+      await reportFailure({
+        json,
+        kind,
+        actionId: command.actionId,
+        ...fixedServer,
+        failure: mapped.failure,
+        extraFields: presentation?.failureFields?.(mapped.failure, context) ?? null,
+        humanSuffix: null,
+        unexpected: mapped.unexpected,
+        help: null,
+      });
+      return;
+    }
+    result = local;
   } finally {
     if (observation) process.removeListener('SIGINT', onInterrupt);
   }
@@ -737,6 +806,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
         json,
         kind,
         actionId: command.actionId,
+        ...fixedServer,
         failure: { ...classified, ...(result.automationNotices ? { automationNotices: result.automationNotices } : {}) },
         extraFields: presentation?.failureFields?.(classified, context) ?? null,
         data: json ? presentation?.failureData?.(classified, context) : null,
@@ -748,13 +818,14 @@ export async function runParsedActionCliCommand(params: Readonly<{
     }
   }
 
-  const normalized = normalizeActionExecuteResult(result, { actionId: command.actionId });
+  const normalized = normalizeActionExecuteResult(result, { actionId: command.actionId, ...fixedServer });
   if (!normalized.ok) {
     const failure: ActionCliFailure = normalized;
     await reportFailure({
       json,
       kind,
       actionId: command.actionId,
+      ...fixedServer,
       failure,
       extraFields: presentation?.failureFields?.(failure, context) ?? null,
       humanSuffix: presentation?.describeFailure?.(failure, context) ?? null,
@@ -957,10 +1028,11 @@ export async function runParsedActionCliCommand(params: Readonly<{
           await drainAndPropagate();
         }
       } catch (error) {
-        const mapped = normalizeCliActionThrownError(error);
+        const mapped = normalizeCliActionThrownError(error, fixedServer ?? undefined);
         await reportFailure({
           json: false,
           kind,
+          ...fixedServer,
           failure: mapped.failure,
           extraFields: null,
           humanSuffix: null,
@@ -978,8 +1050,8 @@ export async function runParsedActionCliCommand(params: Readonly<{
     try {
       if (await params.consumeSuccess(payload)) return;
     } catch (error) {
-      const mapped = normalizeCliActionThrownError(error);
-      await reportFailure({ json, kind,
+      const mapped = normalizeCliActionThrownError(error, fixedServer ?? undefined);
+      await reportFailure({ json, kind, ...fixedServer,
         failure: mapped.failure,
         extraFields: null, humanSuffix: null, unexpected: mapped.unexpected, help: null });
       return;

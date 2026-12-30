@@ -15,7 +15,7 @@ export const HOSTED_DATA_VIEW_LIMITS = {
     queryTimeoutMs: 20_000,
 } as const satisfies HostedDataViewEffectLimits & Readonly<{ queryTimeoutMs: number }>;
 
-export type HostedDataViewDeadlines = Readonly<{ leaseExpiresAt: Date; queryExpiresAt: Date }>;
+export type HostedDataViewDeadlines = Readonly<{ leaseExpiresAt?: Date; queryExpiresAt: Date }>;
 
 export type HostedDataViewEffectRefusal = Readonly<{
     status: number;
@@ -28,6 +28,7 @@ export type HostedDataViewEffectResult<P> = HostedDataViewEffectRefusal | Readon
         ok: true;
         projection: P;
         rowCount: number;
+        sourceRevision?: number;
         metricSeries?: AnalyticsViewSeriesResult;
         cleanupCode?: 'database_cleanup_failed';
     }>;
@@ -41,7 +42,7 @@ export function resolveHostedDataViewDeadline({ leaseExpiresAt, queryExpiresAt }
     remainingMs: number;
     refusal: HostedDataViewEffectRefusal;
 }> {
-    const leaseDeadline = leaseExpiresAt.getTime();
+    const leaseDeadline = leaseExpiresAt?.getTime() ?? Infinity;
     const queryDeadline = queryExpiresAt.getTime();
     return {
         remainingMs: Math.min(leaseDeadline, queryDeadline) - Date.now(),
@@ -77,6 +78,7 @@ export const HostedDataViewStoredProjectionV1Schema = z.strictObject({
     v: z.literal(1),
     sourceKind: z.enum(['database_query', 'analytics_view']),
     projection: z.unknown(),
+    sourceRevision: z.optional(z.number().check(z.int(), z.positive())),
     reportSnapshot: z.optional(z.unknown()),
 });
 

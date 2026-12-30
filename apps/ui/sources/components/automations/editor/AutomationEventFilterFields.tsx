@@ -3,6 +3,7 @@ import { Platform, View } from 'react-native';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { useUnistyles } from 'react-native-unistyles';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
@@ -25,6 +26,8 @@ const filterOperatorLabelKeys = {
 } as const satisfies Record<FilterOperator, string>;
 const scalarFilterOperators = (Object.keys(filterOperatorLabelKeys) as FilterOperator[]).filter(op => op !== 'contains');
 const collectionFilterOperators = ['contains'] as const;
+/** Yes or no is the whole question. A saved "one of" keeps its words until the person changes it. */
+const booleanFilterOperators = ['eq'] as const;
 
 const pickerEscapePriority = ESCAPE_LAYER_PRIORITIES.modal + 1;
 
@@ -172,8 +175,10 @@ function AutomationEventFilterFieldsContent(props: Readonly<{
                                     )}
                                     <View style={styles.filterBuilder}>
                                         {props.labelledBy === 'host' ? add : null}
-                                        {props.model.filterClauses.map((clause) => (
-                                            <View
+                                        {props.model.filterClauses.map((clause) => {
+                                            const field = props.model.payloadBrowser.fields.find(candidate => candidate.pointer === clause.field);
+                                            const yesNo = field?.scalarKind === 'boolean' && !field.collection;
+                                            return <View
                                                 key={clause.id}
                                                 testID={`automation-event-filter-clause-${clause.id}`}
                                                 style={styles.filterClause}
@@ -197,7 +202,7 @@ function AutomationEventFilterFieldsContent(props: Readonly<{
                                                         }}
                                                         style={({ pressed }) => [styles.filterPicker, pressed ? styles.pressed : null]}
                                                     >
-                                                        <Text numberOfLines={1} style={styles.filterPickerText}>{props.model.payloadBrowser.fields.find((field) => field.pointer === clause.field)?.label ?? clause.field}</Text>
+                                                        <Text numberOfLines={1} style={styles.filterPickerText}>{field?.label ?? clause.field}</Text>
                                                         <Icon name="caret-down" size={12} color={theme.colors.text.secondary} />
                                                     </HappierPressable>
                                                     <HappierPressable
@@ -238,24 +243,24 @@ function AutomationEventFilterFieldsContent(props: Readonly<{
                                                         testID={`automation-event-filter-clause-${clause.id}-field-options`}
                                                         style={styles.filterOptionList}
                                                     >
-                                                        {selectableFields.map((field) => (
+                                                        {selectableFields.map((option) => (
                                                             <HappierPressable
-                                                                key={field.pointer}
-                                                                testID={`automation-event-filter-clause-${clause.id}-field-option-${field.pointer}`}
+                                                                key={option.pointer}
+                                                                testID={`automation-event-filter-clause-${clause.id}-field-option-${option.pointer}`}
                                                                 accessibilityRole="button"
-                                                                selected={clause.field === field.pointer}
+                                                                selected={clause.field === option.pointer}
                                                                 onPress={() => {
-                                                                    props.model.setFilterClauseField(clause.id, field.pointer);
+                                                                    props.model.setFilterClauseField(clause.id, option.pointer);
                                                                     notePickerCollapsed(`filterField:${clause.id}`);
                                                                     setFilterFieldPickerOpenFor(null);
                                                                 }}
                                                                 style={({ pressed }) => [
                                                                     styles.filterOption,
-                                                                    clause.field === field.pointer ? styles.optionRowSelected : null,
+                                                                    clause.field === option.pointer ? styles.optionRowSelected : null,
                                                                     pressed ? styles.pressed : null,
                                                                 ]}
                                                             >
-                                                                <Text style={styles.filterOptionText}>{field.label}</Text>
+                                                                <Text style={styles.filterOptionText}>{option.label}</Text>
                                                             </HappierPressable>
                                                         ))}
                                                     </View>
@@ -265,8 +270,8 @@ function AutomationEventFilterFieldsContent(props: Readonly<{
                                                         testID={`automation-event-filter-clause-${clause.id}-operator-options`}
                                                         style={styles.filterOptionList}
                                                     >
-                                                        {(props.model.payloadBrowser.fields.find(field => field.pointer === clause.field)?.collection
-                                                            ? collectionFilterOperators : scalarFilterOperators).map((op) => (
+                                                        {(field?.collection ? collectionFilterOperators
+                                                            : yesNo ? booleanFilterOperators : scalarFilterOperators).map((op) => (
                                                             <HappierPressable
                                                                 key={op}
                                                                 testID={`automation-event-filter-clause-${clause.id}-operator-option-${op}`}
@@ -290,7 +295,16 @@ function AutomationEventFilterFieldsContent(props: Readonly<{
                                                         ))}
                                                     </View>
                                                 ) : null}
-                                                <FieldTextInput
+                                                {yesNo && clause.op === 'eq' && clause.valueText !== 'null' ? <SegmentedTabBar<'true' | 'false'>
+                                                    compact
+                                                    role="radiogroup"
+                                                    segmentSizing="content"
+                                                    testIDPrefix={`automation-event-filter-clause-${clause.id}-value`}
+                                                    accessibilityLabel={t('settingsPlugins.eventAutomationComposer.filterValue')}
+                                                    activeTabId={clause.valueText === 'true' || clause.valueText === 'false' ? clause.valueText : null}
+                                                    tabs={[{ id: 'true', label: t('common.yes') }, { id: 'false', label: t('common.no') }]}
+                                                    onSelectTab={(value) => props.model.setFilterClauseValueText(clause.id, value)}
+                                                /> : <FieldTextInput
                                                     testID={`automation-event-filter-clause-${clause.id}-value`}
                                                     accessibilityLabel={t('settingsPlugins.eventAutomationComposer.filterValue')}
                                                     accessibilityHint={showsInvalid
@@ -302,9 +316,9 @@ function AutomationEventFilterFieldsContent(props: Readonly<{
                                                     onChangeText={(valueText) => props.model.setFilterClauseValueText(clause.id, valueText)}
                                                     placeholder={t(clause.op === 'in' ? 'settingsPlugins.eventAutomationComposer.filterValuePlaceholder'
                                                         : 'settingsPlugins.eventAutomationComposer.filterValue')}
-                                                />
-                                            </View>
-                                        ))}
+                                                />}
+                                            </View>;
+                                        })}
                                     </View>
                                     {showsInvalid ? (
                                         <Text

@@ -3,6 +3,10 @@ import * as React from 'react';
 import { useOptionalAuth } from '@/auth/context/AuthContext';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import {
+    readBoundServerCredentials,
+    readCurrentServerCredentialAccountScopeResolution,
+} from '@/sync/domains/scope/serverCredentialAccountScope';
 import { serverFetch } from '@/sync/http/client';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
@@ -25,7 +29,14 @@ export function useAccountEncryptionModeRevision(serverId: string | null | undef
     return React.useSyncExternalStore(subscribe, getRevision, getRevision);
 }
 
-async function readScopedAccountEncryptionMode(scope: ServerAccountScope, signal: AbortSignal) {
+export function peekScopedAccountEncryptionMode(scope: ServerAccountScope) {
+    const resolution = readCurrentServerCredentialAccountScopeResolution(scope.serverId);
+    if (resolution?.scope.accountId !== scope.accountId) return null;
+    const credentials = readBoundServerCredentials(resolution);
+    return credentials ? getCachedAccountEncryptionMode(credentials, scope.serverId) : null;
+}
+
+export async function readScopedAccountEncryptionMode(scope: ServerAccountScope, signal: AbortSignal) {
     return await runWithServerRequestAuthorityForServerAccountScope({ scope, signal, activeRequest: serverFetch }, async authority =>
         (await fetchAccountEncryptionMode(authority.context.credentials ?? { token: authority.context.token }, {
             request: authority.request, readTransport: authority.readTransport, signal, usage: 'identity',

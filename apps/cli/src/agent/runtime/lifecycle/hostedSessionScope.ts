@@ -29,6 +29,7 @@ import type { ObserveProtectedSessionLiveSettings, ProtectedSessionLiveSettings,
  *   instead of the process cwd (never `process.chdir`).
  */
 export type HostedSessionScope = {
+  runnerRestartAdmission?: (request: unknown, signal: AbortSignal) => Promise<unknown>;
   readonly environment: NodeJS.ProcessEnv;
   /** Parsed once at admission; independent of the host's Home/install identity. */
   runtimeConfiguration: SessionRuntimeConfiguration;
@@ -53,6 +54,8 @@ export type HostedSessionScope = {
    * when it adds the Session). Absent in a one-Session runner: its command ends the process.
    */
   readonly end?: (exitCode: number, observedProviderSessionId?: string) => void;
+  /** The installed Account's identity for the first contact with its exact bearer and Home. */
+  readAdmittedInstalledAccountId?: (token: string, serverHttpBaseUrl: string) => string | undefined;
   /** Installed Account contact is bound only on the ordinary, daemon-admitted credential path. */
   onInstalledAccountAuthRefusal?: (refusal: import('@/api/connection/createLoopbackReadinessProbe').InstalledAccountAuthRefusal, token: string) => void;
   /** The primary runner binds its lock release before the host can report that it ended. */

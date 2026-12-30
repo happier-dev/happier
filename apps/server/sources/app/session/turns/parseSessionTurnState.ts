@@ -1,5 +1,6 @@
+import { projectSessionRuntimeIssueForRecipientV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { PrimaryTurnStatusV1Schema, sanitizeSessionRuntimeIssueV1, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { SessionTurnFactsV1Schema, type SessionTurnFactsV1, SessionTurnMutationActionV1Schema, SessionTurnMutationDecisionV1Schema, SessionTurnRollbackStateV1Schema, SessionTurnTranscriptAnchorsV1Schema, SessionTurnUsageWaitsV1Schema, type SessionTurnMutationReceiptV1, type SessionTurnTranscriptAnchorsV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { SESSION_HOST_LOST_TURN_ISSUE_CODE, SessionTurnFactsV1Schema, type SessionTurnFactsV1, SessionTurnMutationActionV1Schema, SessionTurnMutationDecisionV1Schema, SessionTurnRollbackStateV1Schema, SessionTurnTranscriptAnchorsV1Schema, SessionTurnUsageWaitsV1Schema, SessionTurnWorkflowInvocationV1Schema, type SessionTurnMutationReceiptV1, type SessionTurnTranscriptAnchorsV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { SessionTurnAuthorityInputV1Schema, type SessionTurnAuthorityInputV1, type SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { AutomationSessionLifecycleFactsSchema, type AutomationSessionLifecycleFacts } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 
@@ -62,6 +63,12 @@ export function parseStoredSessionRuntimeIssue(value: string | null | undefined)
     return sanitizeSessionRuntimeIssueV1(parseJsonObject(value));
 }
 
+/** The Session's process is known to be lost: its latest turn failed because the process was gone. */
+export function isStoredSessionProcessLost(session: Readonly<{ latestTurnStatus?: string | null; lastRuntimeIssue?: string | null }>): boolean {
+    return session.latestTurnStatus === 'failed'
+        && parseStoredSessionRuntimeIssue(session.lastRuntimeIssue)?.code === SESSION_HOST_LOST_TURN_ISSUE_CODE;
+}
+
 export function parseStoredSessionTurnUsageWaits(value: string) {
     const parsed = SessionTurnUsageWaitsV1Schema.safeParse(parseJsonObject(value));
     return parsed.success ? parsed.data : undefined;
@@ -74,6 +81,12 @@ export function parseStoredSessionTurnTranscriptAnchors(value: string | null | u
 
 export function parseStoredAutomationLifecycleFacts(value: string | null | undefined): AutomationSessionLifecycleFacts | undefined {
     const parsed = AutomationSessionLifecycleFactsSchema.safeParse(parseJsonObject(value));
+    return parsed.success ? parsed.data : undefined;
+}
+
+/** Stored invocation evidence is optional on historical Turns. */
+export function readStoredSessionTurnWorkflowInvocation(value: string | null | undefined) {
+    const parsed = SessionTurnWorkflowInvocationV1Schema.safeParse(parseJsonObject(value));
     return parsed.success ? parsed.data : undefined;
 }
 
@@ -99,7 +112,7 @@ export function readStoredSessionTurnAuthorityInput(value: string | null | undef
     return authorityInput.success ? authorityInput.data : undefined;
 }
 
-export function parseStoredSessionTurn(row: SessionTurnStoredRow): SessionTurnV1 | null {
+export function parseStoredSessionTurn(row: SessionTurnStoredRow, isOwner = true): SessionTurnV1 | null {
     const status = PrimaryTurnStatusV1Schema.safeParse(row.status);
     const startedAt = readStoredNumber(row.startedAt);
     const updatedAt = readStoredNumber(row.updatedAt);
@@ -111,7 +124,7 @@ export function parseStoredSessionTurn(row: SessionTurnStoredRow): SessionTurnV1
     const storedAnchors = parseStoredSessionTurnTranscriptAnchors(row.transcriptAnchorsJson);
     const anchorFields: SessionTurnTranscriptAnchorsV1 = storedAnchors ?? {};
     const { admittedAuthorityInput: _authorityInput, ...transcriptAnchors } = anchorFields;
-    const lastRuntimeIssue = parseStoredSessionRuntimeIssue(row.lastRuntimeIssueJson);
+    const lastRuntimeIssue = projectSessionRuntimeIssueForRecipientV1(parseStoredSessionRuntimeIssue(row.lastRuntimeIssueJson), isOwner);
     const automationLifecycleFacts = parseStoredAutomationLifecycleFacts(row.automationLifecycleFactsJson);
 
     return {
@@ -146,9 +159,9 @@ export function parseStoredSessionTurn(row: SessionTurnStoredRow): SessionTurnV1
     };
 }
 
-export function parseStoredSessionTurns(rows: readonly SessionTurnStoredRow[]): readonly SessionTurnV1[] {
+export function parseStoredSessionTurns(rows: readonly SessionTurnStoredRow[], isOwner: boolean): readonly SessionTurnV1[] {
     return rows.flatMap((row) => {
-        const parsed = parseStoredSessionTurn(row);
+        const parsed = parseStoredSessionTurn(row, isOwner);
         return parsed ? [parsed] : [];
     });
 }

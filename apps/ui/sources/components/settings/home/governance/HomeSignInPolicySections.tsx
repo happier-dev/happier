@@ -671,17 +671,22 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
                 ) : null}
                 {/* One decision: which account types this Home allows. "None" is not a choice, so the last
                     type can never be switched off (lab `hcPolicies-A`, "Account modes allowed"). */}
-                <SettingAnchor setting={HOME_AUTHENTICATION_SETTINGS.settings.permittedAccountModes}><SegmentedChoiceItem<AccountModeSet>
-                    testID="home-policy-auth-modes"
-                    testIDPrefix="home-policy-auth-modes"
-                    title={t('homeGovernance.signInPolicy.accountTypes')}
-                    subtitle={accountModeSetDescription(accountModeSetOf(modes))}
-                    subtitleLines={0}
-                    options={ACCOUNT_MODE_SETS.map((set) => ({ id: set, label: accountModeSetLabel(set) }))}
-                    value={accountModeSetOf(modes)}
-                    onChange={(set) => patch({ permittedAccountModes: [...ACCOUNT_MODE_SET_MODES[set]] })}
-                    disabled={!interactive}
-                /></SettingAnchor>
+                <SettingAnchor setting={HOME_AUTHENTICATION_SETTINGS.settings.permittedAccountModes}>
+                    {options.permittedAccountModes.length === 0 ? <Item
+                        title={t('homeGovernance.signInPolicy.accountTypes')}
+                        subtitle={t('homeGovernance.signInPolicy.admissionNobodyDescription')}
+                    /> : <SegmentedChoiceItem<AccountModeSet>
+                        testID="home-policy-auth-modes"
+                        testIDPrefix="home-policy-auth-modes"
+                        title={t('homeGovernance.signInPolicy.accountTypes')}
+                        subtitle={accountModeSetDescription(accountModeSetOf(modes))}
+                        subtitleLines={0}
+                        options={ACCOUNT_MODE_SETS.map((set) => ({ id: set, label: accountModeSetLabel(set) }))}
+                        value={accountModeSetOf(modes)}
+                        onChange={(set) => patch({ permittedAccountModes: [...ACCOUNT_MODE_SET_MODES[set]] })}
+                        disabled={!interactive}
+                    />}
+                </SettingAnchor>
                 {/* A recommendation chooses between types; with one type allowed it has nothing to choose, unless a
                     stored one no longer fits and must stay reachable to be fixed. */}
                 {modes.length > 1 || !recommendationFits ? <SettingAnchor setting={HOME_AUTHENTICATION_SETTINGS.settings.recommendedProvisioningMode}><SegmentedChoiceItem<AccountMode | 'inherited'>

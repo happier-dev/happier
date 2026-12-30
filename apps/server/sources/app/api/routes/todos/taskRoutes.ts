@@ -1,14 +1,17 @@
 import type { FastifyError, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod/mini';
+import { AccountScopedWritePolicyChangedResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { TaskResourcesListQueryV1Schema, TaskResourceSelectionV1Schema, type TaskResourceSelectionV1 } from '@happier-dev/protocol/actions/internalTaskActions';
 import { TaskResourceAddressV1Schema, TaskResourceV1Schema, TaskResourcesListResponseV1Schema,
-    TaskResourceMutateRequestV1Schema, TaskResourceDeleteResponseV1Schema, TaskAccessGrantSetRequestV1Schema, TaskAccessGrantRemoveRequestV1Schema,
+    TaskPlanBatchRequestV1Schema, TaskPlanBatchSuccessV1Schema, TaskPlanBatchFailureV1Schema, TaskResourceMutateRequestV1Schema, TaskResourceDeleteRequestV1Schema, TaskResourceDeleteResponseV1Schema, TASK_RESOURCE_DELETE_SUFFIX_V1, TaskAccessGrantSetRequestV1Schema, TaskAccessGrantRemoveRequestV1Schema,
     TaskAccessGrantsListResponseV1Schema, TaskAccessGrantMutationResponseV1Schema,
     TaskAccessRecipientCensusRequestV1Schema, TaskAccessRecipientCensusResponseV1Schema,
     TaskRecipientKeyEnvelopeCommitInputV1Schema, TaskRecipientKeyEnvelopeCommitResponseV1Schema,
     TaskResourceErrorResponseV1Schema, TaskOwedRecipientCensusPageV1Schema,
     type TaskResourceAddressV1, type TaskResourceErrorV1 } from '@happier-dev/protocol/actions/internalTaskActions';
 import type { Fastify } from '@/app/api/types';
+import { AccountScopedWritePolicyChangedError } from '@/app/encryption/accountScopedWritePolicy';
+import { mutateTaskPlanBatch } from '@/app/todos/taskPlanBatch';
 import { resolveApiHotEndpointRateLimit } from '@/app/api/utils/apiRateLimitCatalog';
 import { createScopedHttpEntityTagOnSend } from '@/app/api/utils/httpEntityTagOnSend';
 import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
@@ -20,7 +23,7 @@ function failureStatus(error: TaskResourceErrorV1): 400 | 403 | 404 | 409 {
     if (error === 'task_not_found') return 404;
     if (error === 'task_access_forbidden' || error === 'team_authentication_required') return 403;
     if (error === 'task_version_conflict' || error === 'task_content_unavailable'
-        || error === 'task_data_key_changed') return 409;
+        || error === 'task_data_key_changed' || error === 'task_has_discussion' || error === 'task_share_required') return 409;
     return 400;
 }
 function sendResult(reply: FastifyReply, result: TaskResult<unknown>) {
@@ -96,13 +99,30 @@ export function taskRoutes(app: Fastify): void {
     app.get(taskPath, { ...options, onSend: taskDetailEntityTagOnSend,
         schema: { params: TaskResourceAddressV1Schema, response: { 200: TaskResourceV1Schema, 304: z.undefined(), ...failures } },
     }, async (request, reply) => sendResult(reply, await readTaskResource(taskActor(request))));
+    app.post('/v1/tasks/batch', { ...options,
+        schema: { body: TaskPlanBatchRequestV1Schema, response: {
+            200: TaskPlanBatchSuccessV1Schema, 400: TaskPlanBatchFailureV1Schema, 403: TaskPlanBatchFailureV1Schema, 404: TaskPlanBatchFailureV1Schema,
+            409: z.union([TaskPlanBatchFailureV1Schema, AccountScopedWritePolicyChangedResponseSchema]),
+        } },
+    }, async (request, reply) => {
+        try {
+            const result = await mutateTaskPlanBatch(request.userId, readSessionAccessAuthenticationFromRequest(request), request.body);
+            return 'success' in result ? reply.send(result) : reply.code(failureStatus(result.error)).send(result);
+        } catch (error) {
+            if (error instanceof AccountScopedWritePolicyChangedError) {
+                return reply.code(409).send({ error: error.code, currentness: error.currentness });
+            }
+            throw error;
+        }
+    });
     app.put(taskPath, { ...options,
         schema: { params: TaskResourceAddressV1Schema, body: TaskResourceMutateRequestV1Schema,
             response: { 200: TaskResourceV1Schema, ...failures } },
     }, async (request, reply) => sendResult(reply, await mutateTaskResource({ ...taskActor(request), request: request.body })));
-    app.delete(taskPath, { ...options,
-        schema: { params: TaskResourceAddressV1Schema, response: { 200: TaskResourceDeleteResponseV1Schema, ...failures } },
-    }, async (request, reply) => sendResult(reply, await deleteTaskResource(taskActor(request))));
+    app.delete(`${taskPath}${TASK_RESOURCE_DELETE_SUFFIX_V1}`, { ...options,
+        schema: { params: TaskResourceAddressV1Schema, body: TaskResourceDeleteRequestV1Schema,
+            response: { 200: TaskResourceDeleteResponseV1Schema, ...failures } },
+    }, async (request, reply) => sendResult(reply, await deleteTaskResource({ ...taskActor(request), request: request.body })));
     app.get(`${taskPath}/grants`, { ...options, onSend: taskGrantsEntityTagOnSend,
         schema: { params: TaskResourceAddressV1Schema, response: { 200: TaskAccessGrantsListResponseV1Schema, 304: z.undefined(), ...failures } },
     }, async (request, reply) => sendResult(reply, await listTaskGrants(taskActor(request))));

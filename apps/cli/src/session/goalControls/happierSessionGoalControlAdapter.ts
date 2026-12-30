@@ -41,7 +41,8 @@ export const happierSessionGoalControlAdapter: SessionGoalControlAdapter = {
     return writeGoal(params, {
       ...retained, id: goalId, kind: 'goal', origin: 'happier', title, status,
       ...(request.tokenBudget === undefined ? {} : { tokenBudget: request.tokenBudget }),
-      createdAt: current?.createdAt ?? now, startedAt: current?.startedAt ?? now, updatedAt: now,
+      // A Goal is as old as its sentence: work done before it doesn't count toward it.
+      createdAt: (current?.title === title ? current.createdAt : undefined) ?? now, startedAt: current?.startedAt ?? now, updatedAt: now,
       ...(status === 'complete' ? { completedAt: current?.completedAt ?? now } : {}),
     });
   },

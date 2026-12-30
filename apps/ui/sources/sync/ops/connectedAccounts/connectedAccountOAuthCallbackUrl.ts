@@ -1,4 +1,5 @@
 import { CONNECTED_ACCOUNT_OAUTH_CALLBACK_PATH_V1, resolveConnectedAccountOAuthCallbackUrlV1 } from '@happier-dev/protocol/connect/oauthAuthorizationResponse';
+import { readBrokerOAuthAppReturnV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
 import { MCP_OAUTH_CALLBACK_URL_V1 } from '@happier-dev/protocol/mcp/oauth/mcpOAuthClientIdentityV1';
 
 type CallbackBrowser = Readonly<{
@@ -44,8 +45,10 @@ export function captureConnectedAccountOAuthCallbackUrl(
   const pathname = url.pathname.replace(/\/+$/, '');
   const callbackUrl = [resolveConnectedAccountOAuthCallbackPageUrl(url), MCP_OAUTH_CALLBACK_URL_V1]
     .find(callback => new URL(callback).pathname === pathname);
-  if (!callbackUrl || !url.search || readConnectedAccountOAuthContinuation(url.href, callbackUrl)) return;
-  captured = { callbackUrl, originalUrl: `${callbackUrl}${url.search}` };
+  if (!callbackUrl) return;
+  const brokerReturn = readBrokerOAuthAppReturnV1(url.href, callbackUrl);
+  if (!brokerReturn && (!url.search || readConnectedAccountOAuthContinuation(url.href, callbackUrl))) return;
+  captured = { callbackUrl, originalUrl: brokerReturn ? url.href : `${callbackUrl}${url.search}` };
   browser.history.replaceState(browser.history.state, '', new URL(callbackUrl).pathname);
 }
 

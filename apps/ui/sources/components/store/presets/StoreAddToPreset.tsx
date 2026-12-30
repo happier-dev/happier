@@ -87,11 +87,9 @@ export function StoreAddToPresetButton(
 ) {
   const { theme } = useUnistyles();
   const [open, setOpen] = React.useState(false);
-  // Demand is sticky once opened, so reopening the menu shows the held list instead of a fresh wait.
-  const [demanded, setDemanded] = React.useState(false);
   const serverIds = React.useMemo(
-    () => (demanded && props.serverId ? [props.serverId] : NO_SERVERS),
-    [demanded, props.serverId],
+    () => (open && props.serverId ? [props.serverId] : NO_SERVERS),
+    [open, props.serverId],
   );
   const presets = useStorePresets(serverIds, { paged: true });
   const { loadMore } = presets;
@@ -172,16 +170,12 @@ export function StoreAddToPresetButton(
     [runOn],
   );
   const waiting =
-    demanded && (!state || (state.loading && state.value == null));
+    open && (!state || (state.loading && state.value == null));
   const presetsUnavailable = waiting || (!!state?.error && !hasMore);
   const visibleItems = React.useMemo(() => presetsUnavailable
     ? items.filter((entry) => entry.id === NEW_PRESET || entry.category === 'machines')
     : items, [items, presetsUnavailable]);
   const disabled = !props.item || (!props.serverId && !runOn);
-  const onOpenChange = React.useCallback((next: boolean) => {
-    if (next) setDemanded(true);
-    setOpen(next);
-  }, []);
   const { name, onChoose, serverId } = props;
   const newPreset = React.useMemo<StorePresetChoice | null>(() => serverId
     ? { serverId, preset: null, itemName: name }
@@ -204,7 +198,7 @@ export function StoreAddToPresetButton(
     const openCommand = {
       key: `plugin.setup.open:${commandScope}`,
       title: `${runOn.title}: ${name}`,
-      invoke: () => onOpenChange(true),
+      invoke: () => setOpen(true),
     };
     if (!open) return [openCommand];
     return [openCommand, ...visibleItems.filter((entry) => !entry.disabled && (entry.id !== NEW_PRESET || newPreset)).map((entry) => {
@@ -222,13 +216,13 @@ export function StoreAddToPresetButton(
         invoke,
       };
     })];
-  }, [disabled, name, newPreset, onOpenChange, onSelect, open, runOn, visibleItems]);
+  }, [disabled, name, newPreset, onSelect, open, runOn, visibleItems]);
   useCurrentUiContextLocalCommands(recipeCommands, { contextKey: runOn?.commandScope });
   return (
     <DropdownMenu
       testID={`${props.testID}.menu`}
       open={open}
-      onOpenChange={onOpenChange}
+      onOpenChange={setOpen}
       items={visibleItems}
       {...(categoryTitles ? { categoryTitles } : {})}
       emptyLabel={null}

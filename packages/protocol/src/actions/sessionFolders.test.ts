@@ -37,6 +37,10 @@ describe('Session section Actions', () => {
     };
     expect.soft(await executeSessionSectionActionV1('session.folders.create', { name: 'New folder', project }, port))
       .toMatchObject({ folder: { folderId: 'new-folder', sortKey: 'a8' } });
+    expect(port.upsertFolder).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      folderId: 'new-folder', folderKey: 'new-folder', sortKey: 'a8',
+      display: { t: 'plain', v: { name: 'New folder', icon: null, workspace: project } },
+    }));
     expect.soft(await executeSessionSectionActionV1('session.folders.reorder', { folderId: 'new-folder', beforeFolderId: 'imported' }, port))
       .toMatchObject({ folderId: 'new-folder', sortKey: expect.any(String) });
     expect.soft(folders.find(folder => folder.folderId === 'new-folder')!.sortKey! < 'a7').toBe(true);

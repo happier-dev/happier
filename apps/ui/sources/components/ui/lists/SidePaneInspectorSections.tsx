@@ -12,10 +12,14 @@ import { PageRowDensityProvider } from './useResolvedItemDensity';
  * (owner 2026-11-11 desktop #16).
  */
 export function SidePaneInspectorSections(
-  props: Readonly<{ children?: React.ReactNode }>,
+  props: Readonly<{
+    /** `contained`: the place around it (a picker's details) already stands on the text edge. */
+    insets?: 'contained';
+    children?: React.ReactNode;
+  }>,
 ) {
   return (
-    <ListPresentationProvider value="page">
+    <ListPresentationProvider value="page" pageInsets={props.insets}>
       <PageRowDensityProvider value="inspector">
         <ItemGroupDefaultSurfaceProvider value="flat">
           {props.children}

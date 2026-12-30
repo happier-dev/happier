@@ -65,7 +65,7 @@ built-in < baked build default < organization policy default
          < explicit user choice < organization policy lock
 ```
 
-A policy default fills an unset choice. Each supplied `accountService`, `home`, or `personalHome` field requires an explicit boolean `locked`: `false` supplies a default; `true` fixes that field's effective value and refuses selection changes at its existing owner. Policy does not overwrite saved user choices with its projected values; setting the lock to `false` or removing the field and restarting restores normal selection precedence.
+A policy default fills an unset choice. Each supplied `accountService`, `home`, or `personalHome` field requires an explicit boolean `locked`: `false` supplies a default; `true` fixes that field's effective value and refuses selection changes at its existing owner. Policy does not overwrite saved user choices with its projected values; setting the lock to `false` or removing the field and restarting restores normal selection precedence. A completed sign-in is a choice of its own: signing in while an `accountService` is locked saves that service as the person's selection, so it stays selected after the lock is gone.
 
 Feature denies and forced relay configuration have their own semantics below. They are not editable defaults.
 

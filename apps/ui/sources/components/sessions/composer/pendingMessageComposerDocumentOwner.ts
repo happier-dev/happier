@@ -6,7 +6,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import type { createDefaultActionExecutor, UiActionExecutorContext } from '@/sync/ops/actions/defaultActionExecutor';
 import type { ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 import { awaitActionApprovalResult, createActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
-import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionPendingWithdrawResultV1Schema } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
 
 import {
@@ -40,7 +40,7 @@ export function createPendingMessageComposerDocumentOwner(input: Readonly<{
 
 export type PendingMessageWithdrawRecoveryResult = Readonly<{
     outcome: PendingMessageWithdrawOutcomeV1;
-    status: 'restored' | 'not_removed' | 'context_retired' | 'composer_changed';
+    status: 'restored' | 'restorable' | 'not_removed' | 'context_retired' | 'composer_changed';
     failure?: ActionExecuteFailure;
 }>;
 
@@ -63,17 +63,25 @@ export function appendMessageToComposer(composer: ComposerDocumentOwner, documen
     });
 }
 
-/** Withdrawal settles pending custody first, then the text goes back to the composer. */
+/**
+ * Withdrawal settles pending custody first, then the text goes back to the composer: at once, or when the person
+ * presses the Undo that `offerRestore` shows.
+ */
 export async function withdrawPendingMessageToComposer(input: Readonly<{
     composer: ComposerDocumentOwner;
     document: ComposerDraftDocument;
     isCurrent: () => boolean;
     withdraw: () => Promise<PendingMessageWithdrawOutcomeV1>;
+    offerRestore?: (restore: () => boolean) => void;
 }>): Promise<PendingMessageWithdrawRecoveryResult> {
     if (!input.isCurrent()) return { outcome: 'delivery_unknown', status: 'context_retired' };
     const outcome = await input.withdraw();
     if (outcome !== 'removed') return { outcome, status: 'not_removed' };
     if (!input.isCurrent()) return { outcome, status: 'context_retired' };
+    if (input.offerRestore) {
+        input.offerRestore(() => appendMessageToComposer(input.composer, input.document).status === 'applied');
+        return { outcome, status: 'restorable' };
+    }
     const result = appendMessageToComposer(input.composer, input.document);
     return {
         outcome,
@@ -136,5 +144,5 @@ export async function withdrawPendingMessageToComposerWithActionApproval(
         failure = result.failure;
         return result.outcome;
     } });
-    return failure && !isActionApprovalDeclinedErrorCode(failure.errorCode) ? { ...recovery, failure } : recovery;
+    return failure ? { ...recovery, failure } : recovery;
 }

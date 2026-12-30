@@ -22,10 +22,14 @@ import {
 import { isInteractiveTerminal, promptInput } from '@/terminal/prompts/promptInput';
 import { promptMultipleChoice } from '@/terminal/prompts/promptMultipleChoice';
 import type { CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
-import type { runCliAccountServiceSetupEntry } from '@/auth/accountService/cliAccountServiceSetupEntry';
+import type { PrivateHomeKeySignup, runCliAccountServiceSetupEntry } from '@/auth/accountService/cliAccountServiceSetupEntry';
+import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
+import { isPrivateHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
+import { warnAboutPrivateHomeHttp } from '@/server/warnAboutPrivateHomeHttp';
 import { isLoopbackServerHost } from '@/server/serverUrlClassification';
 import { readSettings, readStoredCredentials } from '@/persistence';
 import { resolveActiveServerAuthReadiness } from '@/auth/resolveActiveServerAuthReadiness';
+import { certificateGatewayNeeded } from '@/auth/resolveCliHomeCertificateTarget';
 import { configuration, reloadConfiguration } from '@/configuration';
 import {
     applyResolvedServerSelectionNonFocusing,
@@ -34,7 +38,7 @@ import {
     resolveServerSelectionFromArgs,
     runWithResolvedServerSelection,
 } from '@/server/serverSelection';
-import { readSavedCliHomeProfile, resolveCliHomeTarget, resolveCurrentCliHomeTarget } from '@/server/homeTarget';
+import { readSavedCliHomeProfile, resolveCliHomeTarget, resolveCurrentCliHomeTarget, resolveCurrentCliHomeTargetWithProfile } from '@/server/homeTarget';
 import {
     parseCliHomeTargetArgs,
     projectCliHomeTargetToServerSelectionArgs,
@@ -46,6 +50,7 @@ import {
 } from '@happier-dev/cli-common/firstPartyRuntime';
 import { AGENTS_CORE } from '@happier-dev/agents/manifest';
 import { getAgentCliSetupRecommendedIds } from '@happier-dev/agents/cli/runtime';
+import { buildPosixShellCommand, buildPowerShellCommand, buildWindowsCmdCommand } from '@happier-dev/agents/process/shellCommand';
 import { resolvePublicReleaseRingIdForLabel } from '@happier-dev/release-runtime/releaseRings';
 import {
     buildSetupPlan,
@@ -58,6 +63,8 @@ import type {
     BackgroundServiceSetupGuidance,
     BackgroundServiceSetupGuidanceCancellationReason,
 } from '@happier-dev/cli-common/systemTasks';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
+import { describeAccountServiceKeyRequired } from './auth/serviceHelp';
 
 
 function takeFlag(args: readonly string[], flag: string): Readonly<{ present: boolean; rest: string[] }> {
@@ -170,7 +177,7 @@ function describeAccountServiceEntryOutcome(result: AccountServiceEntryOutcome):
         case RestrictedMachineRecoveryKeySignInError.code:
             return RestrictedMachineRecoveryKeySignInError.message;
         case 'key_required':
-            return 'That account needs its account key to sign in on this computer. You can still connect directly to a Home.';
+            return describeAccountServiceKeyRequired(result.service.endpoint);
         case 'signup-disabled':
             return 'This sign-in service does not allow creating an account with that method.';
         case 'account-not-found':
@@ -199,7 +206,7 @@ async function promptForExistingHomeTargetArgs(
         question: 'How will you connect to the Home?',
         choices: [
             { id: 'saved', key: 's', label: 'Saved Home', isDefault: true },
-            { id: 'https', key: 'h', label: 'HTTPS address' },
+            { id: 'https', key: 'h', label: 'Home address' },
             { id: 'descriptor', key: 'd', label: 'Home descriptor file', description: 'including Iroh-only Homes' },
             { id: 'exit', key: 'x', label: 'Exit' },
         ],
@@ -230,7 +237,7 @@ async function promptForExistingHomeTargetArgs(
     const prompt = connection === 'saved'
         ? 'Saved Home name: '
         : connection === 'https'
-            ? 'Home HTTPS address: '
+            ? 'Home address: '
             : 'Home descriptor file: ';
     const value = (await promptInputFn(prompt)).trim();
     if (!value) return null;
@@ -241,7 +248,7 @@ async function promptForExistingHomeTargetArgs(
 
 async function runHappyCliStep(
     args: readonly string[],
-    opts?: Readonly<{ env?: NodeJS.ProcessEnv; signal?: AbortSignal; stdio?: StdioOptions }>,
+    opts?: Readonly<{ env?: NodeJS.ProcessEnv; signal?: AbortSignal; stdio?: StdioOptions; onStderr?: (text: string) => void }>,
 ): Promise<number> {
     const { spawnHappyCLI } = await import('@/utils/spawnHappyCLI');
     const child = spawnHappyCLI([...args], {
@@ -250,8 +257,11 @@ async function runHappyCliStep(
         signal: opts?.signal,
         shell: false,
     });
+    child.stderr?.setEncoding('utf8').on('data', (text: string) => opts?.onStderr?.(text));
     return await new Promise<number>((resolve) => {
-        child.once('exit', (code) => resolve(typeof code === 'number' ? code : 1));
+        child.once('exit', (code) => { if (code === 0) resolve(0); });
+        // A failure waits for the last of its output, which can come after 'exit'.
+        child.once('close', (code) => resolve(typeof code === 'number' ? code : 1));
         child.once('error', () => resolve(1));
     });
 }
@@ -279,6 +289,13 @@ async function listInstalledAgentIds(): Promise<readonly string[]> {
     }).map((agent) => agent.id);
 }
 
+function renderSetupCommand(invoker: string, ...args: string[]): string {
+    const argv = [invoker, ...args];
+    if (argv.every(value => /^[a-zA-Z0-9._/-]+$/u.test(value))) return cmd(argv.join(' '));
+    if (process.platform !== 'win32') return cmd(buildPosixShellCommand(argv));
+    return `PowerShell: ${cmd(buildPowerShellCommand(argv))} or cmd.exe: ${cmd(buildWindowsCmdCommand(argv))}`;
+}
+
 /**
  * Happier runs a coding agent and ships none, so a machine that finishes setup
  * without one is paired but unusable — and today that only surfaces later, as a
@@ -295,11 +312,11 @@ function printNoCodingAgentWarning(): void {
     if (recommendedIds.length > 0) {
         out.blank();
         for (const agentId of recommendedIds) {
-            out.line(`  ${cmd(`${happier} agents install ${agentId}`)}`);
+            out.line(`  ${renderSetupCommand(happier, 'agents', 'install', agentId)}`);
         }
     }
     out.blank();
-    out.line(`  See them all with ${cmd(`${happier} agents list`)}, or choose interactively with ${cmd(`${happier} agents setup`)}.`);
+    out.line(`  See them all with ${renderSetupCommand(happier, 'agents', 'list')}, or choose interactively with ${renderSetupCommand(happier, 'agents', 'setup')}.`);
     out.blank();
     out.line('This computer is connected, but you still need a coding agent before starting a session.');
     out.line('  App: Settings → Agents → CLI & Authentication');
@@ -316,7 +333,7 @@ async function printSetupAgentReadiness(
         // Advisory, so a check that cannot run must not fail a setup that otherwise
         // succeeded — but it must not be silent either.
         const out = createOutputBuilder();
-        out.line(neutral(`Could not check which coding agents are installed. Run ${cmd(`${resolveRunnableInvoker()} agents list`)} to check.`));
+        out.line(neutral(`Could not check which coding agents are installed. Run ${renderSetupCommand(resolveRunnableInvoker(), 'agents', 'list')} to check.`));
         console.log(out.render());
         return;
     }
@@ -332,7 +349,7 @@ async function printSetupAgentReadiness(
     out.line(ok('Computer connected. Coding agent installed.'));
     out.line('Start your first session:');
     out.line(`  App: New session → this computer → choose a project`);
-    out.line(`  CLI: ${cmd(`${resolveRunnableInvoker()} ${cliSubcommand}`)}`);
+    out.line(`  CLI: ${renderSetupCommand(resolveRunnableInvoker(), cliSubcommand)}`);
     out.line('Agent installation and sign-in are separate. Manage both in the app:');
     out.line('  Settings → Agents → CLI & Authentication');
     console.log(out.render());
@@ -486,12 +503,14 @@ async function continueSetupForSelectedHome(input: Readonly<{
 
         daemonSteps = resolveBackgroundServiceSetupReconciliationDisposition({
             guidance,
-            targetChanged: input.relaySelectionChanged,
+            // Creating a Home selects it before setup compares; a service that already runs still follows the Home before it.
+            targetChanged: input.relaySelectionChanged
+                || (input.authenticatedHomeCreateContinuation && guidance.exactDefaultServiceRunning),
             tookOverManualRelayRuntime: guidanceDecision.shouldTakeOverManualRelayRuntime,
             replacedExistingServices: guidanceDecision.shouldReplaceExistingServices,
         }).map((action) => {
             if (action.kind === 'restart') {
-                return { argv: ['service', 'restart'], display: 'happier service restart' };
+                return { argv: ['service', 'restart'], display: `${readCliToolName()} service restart` };
             }
             // Replacement is part of the install: the CLI removes exactly the conflict plan's
             // services for this target, never every service on the machine (R3-7).
@@ -501,12 +520,12 @@ async function continueSetupForSelectedHome(input: Readonly<{
                 ...(action.takeover ? ['--takeover'] : []),
                 ...(action.kind === 'install' && action.replaceExisting ? ['--replace-existing=all', '--yes'] : []),
             ];
-            return { argv, display: `happier ${argv.join(' ')}` };
+            return { argv, display: `${readCliToolName()} ${argv.join(' ')}` };
         });
         // A container or a Linux without systemd still runs Happier; it only can't start it again by itself.
         if (!await input.isUserServiceManagerAvailableFn()) {
             startsWithoutService = true;
-            daemonSteps = [{ argv: ['daemon', 'start'], display: 'happier daemon start' }];
+            daemonSteps = [{ argv: ['daemon', 'start'], display: `${readCliToolName()} daemon start` }];
         }
     }
 
@@ -516,13 +535,16 @@ async function continueSetupForSelectedHome(input: Readonly<{
         display: string;
     }>): Promise<SetupContinuationOutcome | null> => {
         const display = step.display;
-        const exitCode = await input.runHappyCliStepFn(
-            step.argv,
-            input.signal ? { signal: input.signal } : undefined,
-        );
+        let stderr = '';
+        const exitCode = await input.runHappyCliStepFn(step.argv, {
+            ...(input.signal ? { signal: input.signal } : {}),
+            onStderr: (text) => { stderr += text; },
+        });
         if (exitCode !== 0) {
             if (input.quiet || input.authenticatedHomeCreateContinuation) {
-                throw Object.assign(new Error(`Setup step failed (exit ${exitCode}): ${display}`), {
+                throw Object.assign(new Error([
+                    `Setup step failed (exit ${exitCode}): ${display}`, redactBugReportSensitiveText(stderr.trim()),
+                ].filter(Boolean).join('\n')), {
                     code: 'home_create_reconciliation_failed',
                 });
             }
@@ -562,7 +584,7 @@ async function continueSetupForSelectedHome(input: Readonly<{
     const out = createOutputBuilder();
     out.line(ok('Setup complete.'));
     if (startsWithoutService) {
-        out.line(neutral(`This computer can't start Happier by itself after a restart. Run ${cmd(`${resolveRunnableInvoker()} daemon start`)} then.`));
+        out.line(neutral(`This computer can't start Happier by itself after a restart. Run ${renderSetupCommand(resolveRunnableInvoker(), 'daemon', 'start')} then.`));
     }
     if (!input.quiet) console.log(out.render());
     if (!input.quiet) {
@@ -662,7 +684,7 @@ export async function handleSetupCommand(
     const argsForRun = planMode ? args.slice(1) : args;
     const assumeYesFlag = argsForRun.includes('--yes');
     // Under --yes a step can't wait for an answer. With --json its output leaves stdout to the one JSON result.
-    const stepStdio: StdioOptions = quiet ? 'ignore'
+    const stepStdio: StdioOptions = quiet ? ['ignore', 'ignore', 'pipe']
         : json ? ['ignore', 2, 2]
             : assumeYesFlag && !authenticatedHomeCreateContinuation ? ['ignore', 'inherit', 'inherit'] : 'inherit';
     const runHappyCliStepFn = deps.runHappyCliStepFn
@@ -676,7 +698,7 @@ export async function handleSetupCommand(
     // descriptor stdin merely to report that setup requires interaction.
     if (!planMode && forcedNonInteractive) {
         const out = createOutputBuilder();
-        out.line(neutral('Non-interactive setup changes nothing. Run `happier setup` in a terminal, or name a Home and pass `--yes`.'));
+        out.line(neutral(`Non-interactive setup changes nothing. Run \`${readCliToolName()} setup\` in a terminal, or name a Home and pass \`--yes\`.`));
         if (json) {
             await printJsonEnvelope({ ok: false, kind, error: { code: 'interactive_required', state: 'incomplete', mutated: false } });
         } else {
@@ -688,7 +710,7 @@ export async function handleSetupCommand(
 
     if (!planMode && !assumeYesFlag && !isInteractiveTerminalFn()) {
         const out = createOutputBuilder();
-        out.line(neutral('Setup needs an interactive terminal and changed nothing. Re-run `happier setup`, or name a Home and pass `--yes`.'));
+        out.line(neutral(`Setup needs an interactive terminal and changed nothing. Re-run \`${readCliToolName()} setup\`, or name a Home and pass \`--yes\`.`));
         console.log(out.render());
         process.exitCode = 1;
         return;
@@ -706,7 +728,7 @@ export async function handleSetupCommand(
     // per relay profile: signing in first and pointing at a self-hosted relay
     // afterwards leaves two accounts rather than a moved one.
     const relayNamedOnCommandLine = parsedHomeTargetArgs.target !== null;
-    let useDefaultAccountService = false;
+    let findLinkedHomes = false;
     let createPersonalHome = false;
 
     // `--yes` authorizes deterministic work, but it cannot choose the relay: a
@@ -715,7 +737,7 @@ export async function handleSetupCommand(
     if (!planMode && assumeYesFlag && !relayNamedOnCommandLine) {
         const out = createOutputBuilder();
         out.line(warn('Setup needs you to choose a Home before it can continue.'));
-        out.line(`Run ${cmd('happier setup')} in a terminal, or name the Home explicitly and pass ${cmd('--yes')}.`);
+        out.line(`Run ${cmd(`${readCliToolName()} setup`)} in a terminal, or name the Home explicitly and pass ${cmd('--yes')}.`);
         if (json) {
             await printJsonEnvelope({ ok: false, kind, error: { code: 'target_required', state: 'incomplete', mutated: false } });
         } else {
@@ -732,13 +754,7 @@ export async function handleSetupCommand(
             ...(signal ? { signal } : {}),
         })
         : null;
-    let initialDecision = readiness
-        ? decideSetupReadiness({
-            credentialState: readiness.credentialState,
-            machineRegistrationState: readiness.machineRegistrationState,
-            hasExplicitTarget: false,
-        })
-        : null;
+    let initialDecision = readiness ? decideSetupReadiness({ ...readiness, hasExplicitTarget: false }) : null;
     // Setup identifies the Home it is acting on. A run that will not ask which
     // Home to use must not open with the "choose or create a Home" subtitle.
     const activeHomeLabel = !planMode && initialDecision !== null && initialDecision.kind !== 'select-home'
@@ -797,15 +813,11 @@ export async function handleSetupCommand(
                 readMachineRegistrationFn: deps.readMachineRegistrationFn,
                 ...(signal ? { signal } : {}),
             });
-            initialDecision = decideSetupReadiness({
-                credentialState: readiness.credentialState,
-                machineRegistrationState: readiness.machineRegistrationState,
-                hasExplicitTarget: false,
-            });
+            initialDecision = decideSetupReadiness({ ...readiness, hasExplicitTarget: false });
             if (initialDecision.kind === 'home-unavailable') {
                 const retryOut = createOutputBuilder();
                 retryOut.line(warn(`Home at ${currentRelayUrl} still did not answer.`));
-                retryOut.line(neutral('Stored sign-in was kept. Run `happier setup` to retry later.'));
+                retryOut.line(neutral(`Stored sign-in was kept. Run \`${readCliToolName()} setup\` to retry later.`));
                 console.log(retryOut.render());
                 process.exitCode = 1;
                 return;
@@ -820,16 +832,23 @@ export async function handleSetupCommand(
 
     if (!planMode && !relayNamedOnCommandLine && !assumeYesFlag) {
         if (initialDecision?.kind === 'select-home') {
+            const { canFindHomesThroughAccountService } = await import('@/auth/accountService/cliAccountServiceSetupTarget');
+            const canFindHomes = await canFindHomesThroughAccountService();
             const firstChoice = {
                 question: 'How would you like to set up this computer?',
                 description: 'A Home keeps your Happier account, sessions, and settings together.',
                 choices: [
-                    { id: 'find', key: 'f', label: 'Find my linked Homes (recommended)', description: 'Sign in through your sign-in service', isDefault: true },
-                    { id: 'existing', key: 'e', label: 'Connect to an existing Home' },
-                    { id: 'create', key: 'c', label: 'Create a Personal Home on this computer' },
+                    ...(canFindHomes ? [
+                        { id: 'find', key: 'f', label: 'Find my linked Homes (recommended)', description: 'Sign in through your sign-in service', isDefault: true },
+                        { id: 'existing', key: 'e', label: 'Connect to an existing Home' },
+                        { id: 'create', key: 'c', label: 'Create a Personal Home on this computer' },
+                    ] : [
+                        { id: 'create', key: 'c', label: 'Create a Personal Home on this computer (recommended)', isDefault: true },
+                        { id: 'existing', key: 'e', label: 'Connect to an existing Home' },
+                    ]),
                     { id: 'exit', key: 'x', label: 'Exit' },
                 ],
-            } as const;
+            };
             const setupChoicePrompt = setupWelcomeRendered
                 ? createSetupSubmenuPrompt(firstChoice)
                 : createSetupChoicePrompt({
@@ -840,13 +859,13 @@ export async function handleSetupCommand(
             const choice = await promptMultipleChoice(
                 setupChoicePrompt.message,
                 [
-                    { id: 'find', keys: ['f', 'find', ''], short: 'f' },
+                    ...(canFindHomes ? [{ id: 'find', keys: ['f', 'find', ''], short: 'f' }] as const : []),
                     { id: 'existing', keys: ['e', 'existing'], short: 'e' },
-                    { id: 'create', keys: ['c', 'create'], short: 'c' },
+                    { id: 'create', keys: ['c', 'create', ...(canFindHomes ? [] : [''])], short: 'c' },
                     { id: 'exit', keys: ['x', 'exit'], short: 'x' },
                 ] as const,
                 {
-                    defaultId: 'find',
+                    defaultId: canFindHomes ? 'find' : 'create',
                     maxAttempts: 3,
                     promptInputFn,
                     ...('renderMessage' in setupChoicePrompt && setupChoicePrompt.renderMessage
@@ -863,7 +882,7 @@ export async function handleSetupCommand(
                 return;
             }
             if (choice === 'find') {
-                useDefaultAccountService = true;
+                findLinkedHomes = true;
             } else if (choice === 'create') {
                 createPersonalHome = true;
             } else {
@@ -888,32 +907,34 @@ export async function handleSetupCommand(
         return;
     }
 
+    const directHomeOptions: { keySignup?: PrivateHomeKeySignup } = {};
+    const onPrivateHomeKeySignup = (signup: PrivateHomeKeySignup) => { directHomeOptions.keySignup = signup; };
+    let advertisedWebappUrl: string | undefined;
+    const onHomeAdvertisedWebappUrl = (webappUrl: string) => { advertisedWebappUrl = webappUrl; };
     let accountServiceContinuationCompleted = false;
     let accountServiceHomeAuthRecoveryRequired = false;
-    const targetedAccountServiceContext = !useDefaultAccountService
+    const targetedAccountServiceContext = !findLinkedHomes
         && (parsedHomeTargetArgs.target?.kind === 'descriptor'
             || parsedHomeTargetArgs.target?.kind === 'https_url')
         ? { kind: 'explicit' as const, target: parsedHomeTargetArgs.target }
-        : !useDefaultAccountService && parsedHomeTargetArgs.target?.kind === 'saved_profile'
+        : !findLinkedHomes && parsedHomeTargetArgs.target?.kind === 'saved_profile'
           ? { kind: 'selected' as const, target: parsedHomeTargetArgs.target }
           : null;
-    if (!planMode && !assumeYesFlag && (useDefaultAccountService || targetedAccountServiceContext)) {
-        const defaultAccountService = configuration.buildDefaultProfile.accountService;
+    if (!planMode && !assumeYesFlag && (findLinkedHomes || targetedAccountServiceContext)) {
         const accountServiceExecution = parseSetupExecutionOptions(
             parsedHomeTargetArgs.rest.filter((argument) => argument !== '--persist' && argument !== '--no-persist'),
         );
-        if (useDefaultAccountService) {
+        if (findLinkedHomes) {
             console.log(neutral('Signing in through your sign-in service. This may link or create its Account.'));
         }
         let result: AccountServiceEntryOutcome = await runAccountServiceHomeEntryFn({
             context: targetedAccountServiceContext ?? { kind: 'none' },
-            ...(defaultAccountService
-                ? { builtInNoTargetDefault: { endpoint: defaultAccountService.url } }
-                : {}),
             ...(targetedAccountServiceContext
                 ? {}
                 : { intent: { kind: 'enter' as const, target: { kind: 'automatic' as const } } }),
             promptInputFn,
+            onPrivateHomeKeySignup,
+            onHomeAdvertisedWebappUrl,
             ...(signal ? { signal } : {}),
             continueMachineAndService: async () => {
                 // `runCliAccountServiceHomeEntry` deliberately crosses a
@@ -1058,10 +1079,10 @@ export async function handleSetupCommand(
             && result.kind !== 'direct_home_selected'
             && result.kind !== 'home_entered'
             && result.kind !== 'home_material_required'
+            && result.kind !== 'key_required'
             && !(result.kind === 'failure' && result.homeCredentialCommitted);
         if (result.kind === 'direct_home_selected' || targetedServiceFallback) {
             if ('refusal' in result) console.log(warn(result.refusal.message));
-            useDefaultAccountService = false;
         } else if (result.kind === 'account_connected_no_homes'
             || result.kind === 'account_service_unavailable'
             || result.kind === 'home_unavailable'
@@ -1077,6 +1098,7 @@ export async function handleSetupCommand(
             || result.kind === 'choose_home'
             || result.kind === 'explicit_target_not_linked'
             || (result.kind === 'failure' && !result.homeCredentialCommitted)) {
+            advertisedWebappUrl = undefined;
             // §7.1's fourth action: the dual-role sign-in service is a Home too,
             // so a signed-in account with no linked Homes can enter that one.
             const availableCloudHomeUrl = result.kind === 'account_connected_no_homes'
@@ -1121,7 +1143,6 @@ export async function handleSetupCommand(
                         ? { readDescriptorText: async (source) => await deps.readHomeDescriptorTextFn!(source) }
                         : undefined,
                 );
-                useDefaultAccountService = false;
             } else if (choice === 'create') {
                 const exitCode = await runHappyCliStepFn(['home', 'create'], signal ? { signal } : undefined);
                 if (exitCode !== 0) process.exitCode = exitCode;
@@ -1138,7 +1159,17 @@ export async function handleSetupCommand(
                         ? { readDescriptorText: async (source) => await deps.readHomeDescriptorTextFn!(source) }
                         : undefined,
                 );
-                useDefaultAccountService = false;
+                const target = parsedHomeTargetArgs.target;
+                if (target?.kind === 'https_url' && isPrivateHttpHomeApplicationUrl(target.url)) {
+                    await runAccountServiceHomeEntryFn({
+                        context: { kind: 'explicit', target },
+                        directHomeOnly: true,
+                        onPrivateHomeKeySignup,
+                        onHomeAdvertisedWebappUrl,
+                        ...(signal ? { signal } : {}),
+                    });
+                    signal?.throwIfAborted();
+                }
             } else {
                 // A step that already failed owns its exit code.
                 if (process.exitCode === undefined || process.exitCode === 0) process.exitCode = 1;
@@ -1150,7 +1181,6 @@ export async function handleSetupCommand(
                 source: '--home',
                 rest: parsedHomeTargetArgs.rest,
             };
-            useDefaultAccountService = false;
             accountServiceHomeAuthRecoveryRequired = true;
         } else if (result.kind === 'failure' && result.homeCredentialCommitted && result.profileId) {
             // The Home credential is committed; only machine registration (or
@@ -1165,7 +1195,6 @@ export async function handleSetupCommand(
                 source: '--home',
                 rest: parsedHomeTargetArgs.rest,
             };
-            useDefaultAccountService = false;
             if (result.stage === 'material') accountServiceHomeAuthRecoveryRequired = true;
         } else if (result.kind !== 'home_entered') {
             if (process.exitCode === undefined || process.exitCode === 0) {
@@ -1178,7 +1207,7 @@ export async function handleSetupCommand(
         } else {
             if (accountServiceContinuationCompleted) return;
             const out = createOutputBuilder();
-            out.line(warn('Setup entered the Home without completing machine and service setup. Run `happier setup` to retry.'));
+            out.line(warn(`Setup entered the Home without completing machine and service setup. Run \`${readCliToolName()} setup\` to retry.`));
             console.log(out.render());
             process.exitCode = 1;
             return;
@@ -1225,6 +1254,7 @@ export async function handleSetupCommand(
             const adopted = await adoptHomeDescriptorFn({
                 descriptor,
                 suggestedName: descriptor.homeServerIdentityId,
+                ...(advertisedWebappUrl ? { advertisedWebappUrl } : {}),
                 observation: 'exact',
                 use: false,
             });
@@ -1232,7 +1262,7 @@ export async function handleSetupCommand(
                 homeTarget: resolved,
                 serverUrl: resolved.canonicalAuthUrl,
                 localServerUrl: null,
-                webappUrl: resolved.webappUrl,
+                webappUrl: advertisedWebappUrl ? adopted.profile.webappUrl : resolved.webappUrl,
                 activeServerId: adopted.profile.id,
                 application: { kind: 'ephemeralEnv' },
             });
@@ -1262,7 +1292,10 @@ export async function handleSetupCommand(
             plannedSelection = resolution.selection
                 && { ...resolution.selection, activeServerId: saved?.id ?? resolution.selection.activeServerId };
         } else {
-            const prepared = await prepareServerSelectionFromArgsFn(serverSelectionArgs);
+            const prepared = await prepareServerSelectionFromArgsFn(
+                serverSelectionArgs,
+                explicitHomeTarget?.kind === 'https_url' && !explicitHomeTarget.webappUrl ? advertisedWebappUrl : undefined,
+            );
             argsAfterServerSelection = [...prepared.rest];
             pendingHomeProfileId = prepared.profileId;
         }
@@ -1291,11 +1324,7 @@ export async function handleSetupCommand(
             ? await runWithResolvedServerSelection(plannedSelection, readSelectedHomeReadiness)
             : await readSelectedHomeReadiness();
     if (readiness === null) throw new Error('Setup readiness was not resolved for the selected Home.');
-    const readinessDecision = decideSetupReadiness({
-        credentialState: readiness.credentialState,
-        machineRegistrationState: readiness.machineRegistrationState,
-        hasExplicitTarget: hasSelectedHomeTarget,
-    });
+    const readinessDecision = decideSetupReadiness({ ...readiness, hasExplicitTarget: hasSelectedHomeTarget });
     if (readinessDecision.kind === 'home-unavailable') {
         if (authenticatedHomeCreateContinuation) {
             throw Object.assign(new Error(`Created Home at ${relayUrl} did not answer during service reconciliation.`), {
@@ -1308,12 +1337,12 @@ export async function handleSetupCommand(
         }
         const unavailable = createOutputBuilder();
         unavailable.line(warn(`Home at ${relayUrl} did not answer.`));
-        unavailable.line(neutral('Stored sign-in was kept. Run `happier setup` to retry or choose another Home.'));
+        unavailable.line(neutral(`Stored sign-in was kept. Run \`${readCliToolName()} setup\` to retry or choose another Home.`));
         console.log(unavailable.render());
         process.exitCode = 1;
         return;
     }
-    const includeAuth = accountServiceHomeAuthRecoveryRequired
+    let includeAuth = accountServiceHomeAuthRecoveryRequired
         || readinessDecision.kind === 'authenticate'
         || readinessDecision.kind === 'select-home';
     const selectedHomeTarget = plannedHomeTarget
@@ -1363,22 +1392,61 @@ export async function handleSetupCommand(
 
     // Registering this computer needs no one; signing in does.
     if (yesFlag && !authenticatedHomeCreateContinuation && readiness.credentialState !== 'valid') {
-        const continuation = `happier setup ${argsForRun.filter((argument) => argument !== '--yes' && argument !== '--json').join(' ')}`;
+        const selection = await resolveCurrentCliHomeTargetWithProfile().catch(() => null);
+        const gateway = selection?.keptEnrollment?.kind === 'public_only' ? selection.keptEnrollment.gatewayUrl : undefined;
+        const continuation = `${readCliToolName()} setup ${argsForRun.filter((argument) => argument !== '--yes' && argument !== '--json').join(' ')}`;
         if (json) {
             await printJsonEnvelope({
                 ok: false,
                 kind,
-                error: { code: 'interactive_approval_required', state: 'incomplete', targetApplied: true, continuation },
+                error: {
+                    code: 'interactive_approval_required', state: 'incomplete', targetApplied: true, continuation,
+                    ...(gateway ? { message: certificateGatewayNeeded(gateway) } : {}),
+                },
             });
         } else {
             const out = createOutputBuilder();
-            out.line(warn('Setup needs you for the last step — signing in has to be approved on a device.'));
+            out.line(warn(gateway
+                ? certificateGatewayNeeded(gateway)
+                : 'Setup needs you for the last step — signing in has to be approved on a device.'));
             out.blank();
             out.line(`  ${cmd(continuation)}`);
             console.log(out.render());
         }
         process.exitCode = 1;
         return;
+    }
+
+    const privateHomeKeySignup = directHomeOptions.keySignup;
+    if (includeAuth && privateHomeKeySignup) {
+        warnAboutPrivateHomeHttp(privateHomeKeySignup.serverApiUrl);
+        const choice = await promptMultipleChoice(
+            [
+                'How would you like to sign in to this Home?',
+                '  c) Continue with a phone or browser',
+                '  n) New here? Create an account key',
+                '  x) Cancel',
+            ].join('\n'),
+            [
+                { id: 'continue', keys: ['c', 'continue', ''], short: 'c' },
+                { id: 'create', keys: ['n', 'new'], short: 'n' },
+                { id: 'cancel', keys: ['x', 'cancel'], short: 'x' },
+            ] as const,
+            { defaultId: 'continue', maxAttempts: 3, promptInputFn },
+        );
+        if (choice === 'cancel') {
+            process.exitCode = 1;
+            return;
+        }
+        if (choice === 'create') {
+            const { provisionHomeAccountWithRecoveryKey } = await import('./auth/nativeEmail');
+            const failure = await provisionHomeAccountWithRecoveryKey(privateHomeKeySignup, signal);
+            if (failure) {
+                process.exitCode = 1;
+                return;
+            }
+            includeAuth = false;
+        }
     }
 
     let pendingHomeFocused = false;

@@ -65,7 +65,8 @@ import { resolvePluginStorePaths } from '@/plugins/store/paths';
 import { createProductionEphemeralRunnerApplication } from './runtimeIntegrations';
 import { readVerifiedEphemeralRunnerActivationFile } from './activationFile';
 import { createEphemeralRunnerController } from './controlPlane';
-import { createEphemeralRunnerNativeShellUi } from './endpointNativeShellUi';
+import { createEphemeralRunnerNativeShellUi, type EphemeralRunnerNativeShellResponse } from './endpointNativeShellUi';
+import { createEphemeralRunnerTerminalUi } from './endpointTerminalUi';
 import { createEphemeralRunnerNativeShellStdioTransport } from './nativeShellStdioTransport';
 import packageJson from '../../package.json';
 
@@ -336,9 +337,82 @@ describe('Runner acquisition of an Agent from a creator-added marketplace source
     await expect(access(join(resolvePluginStorePaths({ happyHomeDir: activationHome }).stateDir, 'marketplace-source-registry.v1.json'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
-  it('asks the endpoint to select a private registry profile, never uses the creator credential, and installs through the canonical owners', async () => {
+  it.each([
+    { endpoint: 'native', allowAnonymous: true },
+    { endpoint: 'terminal', allowAnonymous: true },
+    { endpoint: 'terminal', allowAnonymous: false },
+  ] as const)('uses the $endpoint answer after rejected sign-in (anonymous allowed: $allowAnonymous)', async ({ endpoint, allowAnonymous }) => {
     const fixture = await createSampleAgentNpmFixture(PRIVATE_REGISTRY_ORIGIN);
     boundary.client = fixture.client;
+    boundary.snapshot = fixture.snapshot;
+    boundary.acceptedAuthorizations = [];
+    const commitment = await creatorCommitment(fixture);
+    const root = await mkdtemp(join(tmpdir(), 'runner-registry-retry-'));
+    roots.push(root);
+    const activationFilePath = join(root, 'happier-runner.activation.json');
+    await writeActivationFile(activationFilePath, 42);
+    const app = await createProductionEphemeralRunnerApplication({ activationFilePath });
+    const activation = await readVerifiedEphemeralRunnerActivationFile(activationFilePath, { artifact: app.artifact });
+    const activationHome = await mkdtemp(join(root, 'activation-home-'));
+    const signal = new AbortController().signal;
+    const token = 'rejected-endpoint-token';
+    const nativeAnswers: EphemeralRunnerNativeShellResponse[] = [
+      { v: 1, type: 'registry_profile_decision', decision: 'sign_in', token },
+      { v: 1, type: 'registry_profile_decision', decision: 'without_token' },
+    ];
+    const terminalAnswers = ['s', 'w'];
+    const ui = endpoint === 'native' ? createEphemeralRunnerNativeShellUi({
+      request: async () => nativeAnswers.shift()!,
+      subscribe: () => () => undefined,
+    }) : createEphemeralRunnerTerminalUi({
+      activation: { ...activation.binding, artifact: app.artifact },
+      interactive: true,
+      write: () => {},
+      readInput: async () => terminalAnswers.shift()!,
+      readSecret: async () => token,
+    });
+
+    const first = await app.dependencies.prepareReviewedPluginAcquisition({
+      manifest: { preparedAuthoring: { agentPluginDistribution: commitment } } as never,
+      homeDirectory: activationHome,
+      signal,
+    });
+    if (!('kind' in first)) throw new Error('Expected the endpoint registry prompt');
+    const signIn = await ui.requestRegistryProfile({ requirement: first.requirement, signal });
+    if (signIn === null) throw new Error('Expected the sign-in answer');
+    const retry = await first.selectRegistryProfile({ ...signIn, signal });
+    if (!('kind' in retry)) throw new Error('Expected a registry retry after rejected sign-in');
+    expect(boundary.registryAuthorizations).toEqual([null, 'Bearer ' + token]);
+
+    const profiles = createNpmRegistryProfileService({ happyHomeDir: activationHome });
+    const before = await profiles.snapshot();
+    expect(before.profiles).toMatchObject([{ profileId: retry.requirement.registryProfileId, hasCredentials: true,
+      availability: 'sign_in_required' }]);
+    boundary.registryAuthorizations.length = 0;
+    boundary.acceptedAuthorizations = allowAnonymous ? [''] : [];
+    const anonymous = await ui.requestRegistryProfile({ requirement: retry.requirement, signal });
+    if (anonymous === null) throw new Error('Expected the anonymous answer');
+    const selected = await retry.selectRegistryProfile({ ...anonymous, signal });
+    if (!('kind' in selected)) await selected.release();
+    expect(boundary.registryAuthorizations[0]).toBeNull();
+    expect(boundary.registryAuthorizations.every(authorization => authorization === null)).toBe(true);
+    const after = await profiles.snapshot();
+    expect(after.profiles).toMatchObject([{ profileId: before.profiles[0]!.profileId, hasCredentials: false,
+      availability: allowAnonymous ? 'available' : 'sign_in_required' }]);
+    if (allowAnonymous) {
+      if ('kind' in selected) throw new Error('Expected acquisition to reach installation review anonymously');
+      expect(selected.review?.pluginId).toBe(SAMPLE_PLUGIN_ID);
+    } else {
+      expect(selected).toMatchObject({ kind: 'registryProfileRequired', requirement: retry.requirement });
+      expect(boundary.registryAuthorizations).toEqual([null]);
+      expect(after.pausedSources).toMatchObject([{ origin: PRIVATE_REGISTRY_ORIGIN, reason: 'authentication_failed' }]);
+    }
+  });
+
+  it.each([{ credential: 'endpoint-secret' }, { credential: null }])('installs using the endpoint profile with credential $credential', async ({ credential }) => {
+    const fixture = await createSampleAgentNpmFixture(PRIVATE_REGISTRY_ORIGIN);
+    const getJson = vi.fn<NonNullable<typeof boundary.client>['getJson']>(fixture.client.getJson);
+    boundary.client = { ...fixture.client, getJson };
     boundary.snapshot = fixture.snapshot;
     boundary.acceptedAuthorizations = ['Bearer creator-secret', 'Bearer endpoint-secret'];
 
@@ -386,7 +460,9 @@ describe('Runner acquisition of an Agent from a creator-added marketplace source
     // Nothing reached the private registry before the endpoint answered.
     expect(boundary.registryCalls).toEqual([]);
 
-    const selected = await first.selectRegistryProfile({ credential: 'endpoint-secret', signal });
+    if (credential === null) boundary.acceptedAuthorizations = [''];
+    getJson.mockClear();
+    const selected = await first.selectRegistryProfile({ credential, signal });
     if ('kind' in selected) throw new Error('Expected the installation review after the endpoint selection');
     expect(selected.review).toMatchObject({ pluginId: SAMPLE_PLUGIN_ID });
     await selected.apply({ signal, optionalSelections: [] });
@@ -396,7 +472,7 @@ describe('Runner acquisition of an Agent from a creator-added marketplace source
     const endpointProfiles = await createNpmRegistryProfileService({ happyHomeDir: activationHome }).snapshot();
     expect(endpointProfiles.profiles).toHaveLength(1);
     const endpointProfile = endpointProfiles.profiles[0]!;
-    expect(endpointProfile).toMatchObject({ origin: PRIVATE_REGISTRY_ORIGIN, scopes: ['@acme'], hasCredentials: true });
+    expect(endpointProfile).toMatchObject({ origin: PRIVATE_REGISTRY_ORIGIN, scopes: ['@acme'], hasCredentials: credential !== null });
     expect(endpointProfile.profileId).not.toBe('creator_registry');
     await expect(access(join(resolvePluginStorePaths({ happyHomeDir: activationHome }).stateDir, 'marketplace-source-registry.v1.json'))).rejects.toMatchObject({ code: 'ENOENT' });
     const installed = await createPluginRegistryStateStore({ happyHomeDir: activationHome }).read();
@@ -406,8 +482,14 @@ describe('Runner acquisition of an Agent from a creator-added marketplace source
       registryProfileId: endpointProfile.profileId,
       packageName: PACKAGE_NAME,
     });
-    // Adding the profile checks the registry once before sign-in; the only credential ever sent is the endpoint's.
-    expect(new Set(boundary.registryAuthorizations.filter((sent) => sent !== null))).toEqual(new Set(['Bearer endpoint-secret']));
+    if (credential === null) {
+      expect(boundary.registryAuthorizations.every(authorization => authorization === null)).toBe(true);
+      expect(getJson.mock.calls.filter(([request]) => request.url === `${PRIVATE_REGISTRY_ORIGIN}/-/ping`)).toHaveLength(1);
+    } else {
+      expect(new Set(boundary.registryAuthorizations.filter((sent) => sent !== null))).toEqual(new Set(['Bearer ' + credential]));
+    }
+    await expect(creatorProfiles.withAuthorization('creator_registry', async access => access.authorizationHeader))
+      .resolves.toBe('Bearer creator-secret');
   });
 
   it('installs only the reviewed bytes when the catalog changes after the review', async () => {

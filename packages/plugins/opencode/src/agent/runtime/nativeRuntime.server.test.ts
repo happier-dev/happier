@@ -32,6 +32,7 @@ vi.mock('./server/nativeConversation.js', () => ({
       : openOpenCodeServerSession(request, ...rest),
 }));
 
+import { buildOpenCodeAgentRuntimeDescriptorV1 } from '../identity/runtimeDescriptor.js';
 import { createOpenCodeAgentRuntime } from './nativeRuntime.js';
 import { unsetAccountSettings } from './server/assembly.managedServices.testkit.js';
 
@@ -183,13 +184,9 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
     expect(openOpenCodeServerExecutionRunConversation).toHaveBeenCalledWith(
       expect.objectContaining({ runId: request.runId }),
       context,
+      expect.objectContaining({ hasSelectedAccount: false }),
     );
-    expect(openOpenCodeServerSession).not.toHaveBeenCalledWith(
-      expect.objectContaining({ sessionId: request.runId }),
-      expect.anything(),
-      expect.anything(),
-      undefined,
-    );
+    expect(openOpenCodeServerSession).not.toHaveBeenCalled();
   });
 
   it.each(['supported', 'unsupported'] as const)('keeps negotiated ACP latest fork %s and historical fork unavailable', async (conversation) => {
@@ -287,14 +284,15 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
   });
 
   it('opens a conversation on the OpenCode version its Account chose, and stops when that choice cannot be read', async () => {
-    const open = async (read: () => Promise<unknown>, options: NonNullable<AgentSessionOpenRequest['configuration']>['options'] = {}) => {
+    const open = async (read: () => Promise<unknown>, options: NonNullable<AgentSessionOpenRequest['configuration']>['options'] = {},
+      runtimeDescriptorV1?: AgentSessionOpenRequest['runtimeDescriptorV1']) => {
       const openAcp = vi.fn(async (_request: AgentSessionOpenRequest, _options: unknown) => createSession());
       const runtime = createOpenCodeAgentRuntime({
         plugin: { id: 'happier.agent.opencode', version: '0.0.0' },
         agent: { id: 'opencode' },
         signal: new AbortController().signal,
       });
-      await runtime.sessions.open({ kind: 'create', sessionId: 'happier-version', cwd: '/repo',
+      await runtime.sessions.open({ kind: 'create', sessionId: 'happier-version', cwd: '/repo', runtimeDescriptorV1,
         configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
           permissionIntent: { value: null, updatedAtMs: 0 },
           options: { opencodeBackendMode: { value: 'acp', updatedAtMs: 1 }, ...options } } }, {
@@ -311,13 +309,16 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
     await expect(open(refuse('plugin_settings_scope_unavailable'))).resolves.toMatchObject(on('opencode-cli'));
     await expect(open(refuse('plugin_settings_persistence_unavailable'))).rejects.toMatchObject({ code: 'plugin_settings_persistence_unavailable' });
     // "Stable" picks the command Happier launches. A server the person runs is asked which version it is; "V2" can still be required of it.
-    const own = async (choice: string) => {
+    const own = async (choice: string, moved?: AgentSessionOpenRequest['runtimeDescriptorV1']) => {
       openOpenCodeServerSession.mockReset().mockResolvedValue(createSession());
-      await open(async () => choice, { opencodeBackendMode: { value: 'server', updatedAtMs: 1 }, opencodeServerBaseUrl: { value: 'http://127.0.0.1:4096', updatedAtMs: 1 } });
+      await open(async () => choice, { opencodeBackendMode: { value: 'server', updatedAtMs: 1 }, opencodeServerBaseUrl: { value: 'http://127.0.0.1:4096', updatedAtMs: 1 } }, moved);
       return openOpenCodeServerSession.mock.calls[0]?.[0]?.configuration?.options.opencodeCliGeneration?.value;
     };
     await expect(own('stable')).resolves.toBeUndefined();
     await expect(own('v2')).resolves.toBe('v2');
+    // A moved Session keeps its version for Happier's own server only, not for one the person points it at later.
+    const moved = buildOpenCodeAgentRuntimeDescriptorV1({ backendMode: 'server', cliGeneration: 'stable', providerSessionId: 'ses_moved' }) ?? undefined;
+    await expect(own('auto', moved)).resolves.toBeUndefined();
   });
 
   it('preserves the host-prepared Provider config in the ACP launch environment', async () => {
@@ -677,8 +678,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
         }),
       }),
       expect.any(Object),
-      expect.any(Function),
-      'account_unverified',
+      expect.objectContaining({ catalogConfidence: 'account_unverified', hasSelectedAccount: true }),
     );
     await opened.dispose();
   });
@@ -789,8 +789,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
         }),
       }),
       expect.any(Object),
-      expect.any(Function),
-      'account_unverified',
+      expect.objectContaining({ catalogConfidence: 'account_unverified', hasSelectedAccount: true }),
     );
   });
 
@@ -944,13 +943,9 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
       path: '/repo/.agents/skills/reviewer/SKILL.md',
       enabled: true,
     }]);
-    openOpenCodeServerSession.mockImplementationOnce(async (...args: unknown[]) => {
-      const bindActiveSkillsReader = args[2] as
-        | ((
-          sessionId: string,
-          reader: (options?: Readonly<{ signal?: AbortSignal }>) => Promise<unknown>,
-        ) => Readonly<{ dispose(): void }>)
-        | undefined;
+    openOpenCodeServerSession.mockImplementationOnce(async (
+      _request, _context, { bindActiveSkillsReader }: NonNullable<Parameters<typeof import('./server/nativeConversation.js').openOpenCodeServerConversation>[2]>,
+    ) => {
       if (!bindActiveSkillsReader) {
         throw new Error('expected explicit OpenCode active skills reader binding');
       }
@@ -1098,8 +1093,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
       expect(openOpenCodeServerSession).toHaveBeenCalledWith(
         expect.objectContaining(request),
         context,
-        expect.any(Function),
-        undefined,
+        expect.objectContaining({ bindActiveSkillsReader: expect.any(Function), hasSelectedAccount: false }),
       );
     },
   );
@@ -1146,8 +1140,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
     expect(openOpenCodeServerSession).toHaveBeenCalledWith(
       expect.objectContaining({ configuration, providerBinding }),
       context,
-      expect.any(Function),
-      undefined,
+      expect.objectContaining({ hasSelectedAccount: false }),
     );
     await openedSession.dispose();
   });

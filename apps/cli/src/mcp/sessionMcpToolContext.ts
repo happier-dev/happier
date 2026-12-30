@@ -1,7 +1,6 @@
 import type { AgentCompositionToolSelection } from '@/plugins/runtime/hooks/execution/dispatchAgentTurnHooks';
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
 import type { HappyMcpSessionClient } from './startHappyServer';
-import type { createSessionMcpToolInventory } from './server/sessionMcpToolInventory';
 import type { ActionId } from '@happier-dev/protocol';
 import { SKILL_READ_ACTION_ID_V1 } from '@happier-dev/protocol/prompts/library/skills/skillActionIdsV1';
 import type { StoredCredentials } from '@/persistence';
@@ -57,17 +56,6 @@ export function filterPluginToolsForActiveAgentComposition(
         ...currentUnmanagedTools,
         ...selectedTurnTools,
     ].sort((left, right) => left.name.localeCompare(right.name) || left.toolId.localeCompare(right.toolId)));
-}
-
-export async function readCurrentPluginToolCatalog(
-    client: HappyMcpSessionClient,
-    inventory: ReturnType<typeof createSessionMcpToolInventory>,
-    signal?: AbortSignal,
-): Promise<readonly ProjectedPluginToolCatalogEntry[]> {
-    return filterPluginToolsForActiveAgentComposition(
-        await inventory.readPluginToolCatalog(signal),
-        client.getActiveAgentCompositionToolSelection?.() ?? null,
-    );
 }
 
 export function readMcpToolExecutionSignal(client: HappyMcpSessionClient, requestSignal?: AbortSignal): AbortSignal | undefined {

@@ -38,15 +38,28 @@ describe('installed managed browser snapshots', () => {
             partitionOwner: createBrowserStoragePartitionOwner({ storageRootDirectory: root }) });
         let runtime: Awaited<ReturnType<ReturnType<typeof createProductBrowserSidecarControlAdapterFactory>>> | undefined;
         let service: ReturnType<typeof createBrowserAutomationDaemonService> | undefined;
+        let unsubscribeNavigation: (() => void) | undefined;
         try {
             expect((await resolveManagedBrowserSidecarCandidate())?.available, 'A preinstalled pinned managed browser is required').toBe(true);
             runtime = await createProductBrowserSidecarControlAdapterFactory({ profileStore: profiles })({ machineId: 'snapshot_machine' });
             if (!runtime.ok || !runtime.contextCapture) throw new Error('Managed browser runtime unavailable');
             const capture = runtime.contextCapture;
             const view = { browserSessionId: 'snapshot-session', viewId: 'snapshot-view' };
+            const navigation = Promise.withResolvers<{ loadingState: 'ready' | 'failed'; navigationGeneration: number | undefined }>();
+            unsubscribeNavigation = capture.subscribeBrowserEvents?.(event => {
+                if (event.kind === 'navigationStateChanged' && event.browserSessionId === view.browserSessionId
+                    && event.viewId === view.viewId && (event.loadingState === 'ready' || event.loadingState === 'failed')) {
+                    navigation.resolve({ loadingState: event.loadingState, navigationGeneration: event.navigationGeneration });
+                }
+            });
+            expect(unsubscribeNavigation).toBeTypeOf('function');
             expect(await runtime.adapter.dispatchCommand({ kind: 'openView', commandId: 'snapshot-open', focus: true, ...view,
                 platform: 'web', target: { kind: 'externalUrl', targetId: 'fixture', url: `http://127.0.0.1:${address.port}/` },
             })).toMatchObject({ status: 'dispatched' });
+            const ready = await navigation.promise;
+            expect(ready.loadingState).toBe('ready');
+            const navigationGeneration = ready.navigationGeneration;
+            if (navigationGeneration === undefined) throw new Error('Expected the terminal navigation to include its generation');
             const context = createBrowserContextRoutes({ ownerAccountId: 'snapshot_machine',
                 source: createSidecarCdpBrowserContextSource({ contextCapture: capture, workingDirectory: root,
                     screenshotMediaStorage: 'daemon', pathAllowanceRegistry: createTransferPathAllowanceRegistry() }),
@@ -59,7 +72,7 @@ describe('installed managed browser snapshots', () => {
             let request = 0;
             const action = (actionKind: BrowserAutomationActionRequestV1['actionKind'], payload = {}) => automation.execute({
                 v: 1, ...view, automationRequestId: `snapshot:${++request}`, actionKind, payload,
-                navigationGeneration: capture.getNavigationState?.(view)?.navigationGeneration ?? 0,
+                navigationGeneration,
                 requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'snapshot-fixture' }, timeoutMs: 60_000,
             });
             expect(await action('waitFor', { selector: '#public' })).toMatchObject({ status: 'succeeded' });
@@ -70,6 +83,7 @@ describe('installed managed browser snapshots', () => {
                 expect(JSON.stringify(result)).not.toContain('css-canary');
             }
         } finally {
+            unsubscribeNavigation?.();
             service?.dispose();
             try { if (runtime?.ok) await runtime.dispose?.(); }
             finally {

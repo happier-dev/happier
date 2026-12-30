@@ -47,7 +47,45 @@ describe.skipIf(provider !== "postgres" && provider !== "mysql")("task ciphertex
         return row;
     }
 
-    it("refuses resource reads, raw writes, deletes and conflicts without changing bytes or socket publication", async () => {
+    it.skipIf(provider !== "mysql")("requires the exact stored Task id and protects the private index from aliasing", async () => {
+        const owner = await account("plain");
+        const content = { t: "plain", v: { id: "a", title: "Original" } };
+        const revised = { ...content, v: { ...content.v, title: "Revised" } };
+        const indexValue = Buffer.from(JSON.stringify({ t: "plain", v: { undoneOrder: [], completedOrder: [] } })).toString("base64");
+        const fields = { accountId: owner.id, version: 1 };
+        await db.userKVStore.createMany({ data: [
+            { ...fields, key: "todo.a", value: Buffer.from(JSON.stringify(content)) },
+            { ...fields, key: "todo.index", value: Buffer.from(indexValue, "base64") },
+        ] });
+        const read = () => db.userKVStore.findMany({ where: { accountId: owner.id }, orderBy: { key: "asc" } });
+        const original = await read();
+
+        await withAuthenticatedTestApp(taskRoutes, async app => {
+            const headers = { ...currentHeaders, "x-test-user-id": owner.id };
+            const payload = { index: { expectedVersion: 1, value: indexValue },
+                writes: [{ taskId: "a", expectedVersion: 1, content: revised }],
+            };
+            for (const taskId of ["a ", "index ", "index"]) {
+                const batch = await app.inject({ method: "POST", url: "/v1/tasks/batch", headers, payload: {
+                    ...payload, removals: [{ taskId, expectedVersion: 2 }],
+                } });
+                const error = batch.json().error;
+                if (taskId === "index") {
+                    expect(batch.statusCode, batch.body).toBe(400);
+                    expect(error).toBe("task_invalid_content");
+                } else {
+                    expect(batch.statusCode, batch.body).toBe(404);
+                    expect(batch.json()).toEqual({ error: "task_not_found", key: "todo." + taskId });
+                }
+                expect(await read()).toEqual(original);
+            }
+            const exact = await app.inject({ method: "POST", url: "/v1/tasks/batch", headers, payload: { ...payload, removals: [] } });
+            expect(exact.statusCode, exact.body).toBe(200);
+            expect((await read()).map(row => [row.key, row.version])).toEqual([["todo.a", 2], ["todo.index", 2]]);
+        });
+    });
+
+    it("refuses raw resource reads and content writes, including stale writes, without changing bytes or socket publication", async () => {
         const owner = await account();
         const key = "todo.shared";
         await db.userKVStore.create({ data: { accountId: owner.id, key, value: taskBytes, version: 7 } });
@@ -61,7 +99,7 @@ describe.skipIf(provider !== "postgres" && provider !== "mysql")("task ciphertex
                         { method: "GET" as const, url: `/v1/kv/${key}` },
                         { method: "GET" as const, url: "/v1/kv?prefix=todo." },
                         { method: "POST" as const, url: "/v1/kv/bulk", payload: { keys: [key] } },
-                        ...[taskBytes.toString("base64"), accountBytes.toString("base64"), null].flatMap(value => [7, 6].map(version => ({
+                        ...[taskBytes.toString("base64"), accountBytes.toString("base64")].flatMap(value => [7, 6].map(version => ({
                             method: "POST" as const, url: "/v1/kv", payload: { mutations: [{ key, value, version }] },
                         }))),
                         { method: "POST" as const, url: "/v1/kv", payload: { mutations: [{ key: "todo.fabricated", value: taskBytes.toString("base64"), version: -1 }] } },

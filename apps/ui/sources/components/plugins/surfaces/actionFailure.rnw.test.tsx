@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -22,7 +23,7 @@ afterEach(async () => {
 describe('unknown Action settlement at the existing manual Retry surface', () => {
     it.each([true, false])('shows Retry only for a declared read (readOnly=%s)', async readOnly => {
         const outcome = actionOutcomeUnknownFailure(PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE, { readOnly }, {});
-        expect(outcome).toMatchObject({ code: 'timeout', retryable: readOnly });
+        expect(outcome).toMatchObject({ code: readOnly ? 'plugin_ui_action_read_failed' : 'timeout', retryable: readOnly });
         if (!outcome) throw new Error('Expected an unknown-settlement failure');
         const failure = createPluginSurfaceActionFailureError(outcome);
         expect(failure).toMatchObject({ retryable: readOnly });
@@ -40,7 +41,7 @@ describe('unknown Action settlement at the existing manual Retry surface', () =>
                 adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope, overlays: true }),
                 handlers: {
                     publishCurrentUiContext: () => undefined,
-                    executeAction: async ({ action }) => {
+                    executeAction: async ({ action }): Promise<JsonValue> => {
                         // Independent Account state remains readable; only the list read is under test.
                         if (action === TRIAGE_READ_SAVED_VIEWS_ACTION_LOCAL_ID_V1) return { v: 1, availability: 'absent', views: [], revision: 'revision-1' };
                         if (action === TRIAGE_LIST_PINNED_ENTRIES_ACTION_LOCAL_ID_V1) return { v: 1, pins: [] };
@@ -56,7 +57,7 @@ describe('unknown Action settlement at the existing manual Retry surface', () =>
             const retry = await fixture.getByRole('button', { name: 'Retry' });
             const before = attempts;
             await act(async () => { await fixture.press(retry); });
-            expect(attempts).toBeGreaterThan(before);
+            expect(attempts).toBe(before + 1);
         } else {
             await expect(fixture.queryByRole('button', { name: 'Retry' })).resolves.toBeUndefined();
         }

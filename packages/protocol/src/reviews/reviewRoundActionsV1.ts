@@ -1,16 +1,18 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
+import { ReviewTryItInputV1Schema } from './reviewTryItV1.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { ScmComparisonSchema } from '../scm/comparison.js';
 import { ScmComparisonCaptureInputSchema } from '../scm/diffSummary.js';
-import { ReviewRoundBindingV1Schema } from './reviewArtifactV1.js';
+import { ReviewRoundBindingV1Schema } from './reviewRoundAddressV1.js';
 import { ReviewScmScopeV1Schema } from './scope.js';
-import { ReviewReviewerChangeV1Schema, ReviewStartInputSchema } from './reviewStart.js';
+import { ReviewReviewerChangeV1Schema, ReviewStartInputSchema, ReviewWorkflowReviewerUpdateV1Schema } from './reviewStart.js';
 import { ReviewFindingSeveritySchema } from './reviewFindingClassification.js';
 import { ReviewFindingSchema } from './ReviewFinding.js';
 import { ExecutionRunStartResponseSchema, type ExecutionRunPublicState } from '../execution/runs/responseSchemas.js';
 import { WorkflowRunStartResultV1Schema } from '../workflows/actionsV1.js';
-import { ExecutionRunActionResponseSchema } from '../execution/runs/index.js';
+import { ExecutionRunActionResponseSchema } from '../execution/runs/runPrimitives.js';
+import { ReviewDocumentSubjectV1Schema } from './reviewKindsV1.js';
 import { ReviewNewRoundScopeV1Schema } from './reviewNewRoundScopeV1.js';
 export { ReviewNewRoundRefusalV1Schema, type ReviewNewRoundRefusalV1, type ReviewNewRoundScopeV1 } from './reviewNewRoundScopeV1.js';
 
@@ -21,12 +23,16 @@ export const ReviewPrepareRoundInputV1Schema: z.ZodMiniObject<{
     comparison: z.ZodMiniOptional<typeof ScmComparisonSchema>;
     comparisonCapture: z.ZodMiniOptional<typeof ScmComparisonCaptureInputSchema>;
     previousRoundContext: z.ZodMiniOptional<typeof StrictJsonValueSchema>;
+    afterCorrection: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
+    previousCorrection: z.ZodMiniOptional<typeof ReviewRoundBindingV1Schema>;
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   reviewRound: ReviewRoundBindingV1Schema,
   reviewInput: ReviewStartInputSchema,
   comparison: z.optional(ScmComparisonSchema),
   comparisonCapture: z.optional(ScmComparisonCaptureInputSchema),
   previousRoundContext: z.optional(StrictJsonValueSchema),
+  afterCorrection: z.optional(z.literal(true)),
+  previousCorrection: z.optional(ReviewRoundBindingV1Schema),
 }));
 export type ReviewPrepareRoundInputV1 = z.infer<typeof ReviewPrepareRoundInputV1Schema>;
 
@@ -44,6 +50,7 @@ export const ReviewPreparedRoundV1Schema: z.ZodMiniObject<{
     inlineThreshold: z.ZodMiniOptional<typeof ReviewFindingSeveritySchema>;
     comparisonId: z.ZodMiniOptional<z.ZodMiniString<string>>;
     comparison: z.ZodMiniOptional<typeof ScmComparisonSchema>;
+    unchanged: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
     scmReviewScope: z.ZodMiniOptional<typeof ReviewScmScopeV1Schema>;
     earlierFindings: z.ZodMiniOptional<z.ZodMiniArray<typeof ReviewEarlierFindingV1Schema>>;
     skippedReviewers: z.ZodMiniOptional<z.ZodMiniRecord<z.ZodMiniString<string>, z.ZodMiniLiteral<true>>>;
@@ -54,6 +61,7 @@ export const ReviewPreparedRoundV1Schema: z.ZodMiniObject<{
   inlineThreshold: z.optional(ReviewFindingSeveritySchema),
   comparisonId: z.optional(z.string().check(z.minLength(1))),
   comparison: z.optional(ScmComparisonSchema),
+  unchanged: z.optional(z.literal(true)),
   scmReviewScope: z.optional(ReviewScmScopeV1Schema),
   /** What this Review's earlier rounds reported, for a reviewer to name when it finds the same problem again. */
   earlierFindings: z.optional(z.array(ReviewEarlierFindingV1Schema)),
@@ -67,6 +75,7 @@ export type ReviewPreparedRoundV1 = z.infer<typeof ReviewPreparedRoundV1Schema>;
 export const ReviewSessionInputV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('review_session.v1'),
   reviewerId: z.string().check(z.minLength(1)),
+  tryIt: z.optional(ReviewTryItInputV1Schema),
 }));
 
 export const ReviewSettleRoundInputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -120,7 +129,8 @@ export const ReviewNativeNewRoundInputV1Schema = lazyZodSchema(() => z.strictObj
   /** Another Agent or model reads this round, starting fresh. Omission repeats the Run's own reviewer. */
   reviewer: z.optional(ReviewReviewerChangeV1Schema),
   scope: z.optional(ReviewNewRoundScopeV1Schema),
-  /** Fresh acknowledgement of the paid reviewers displayed for this launch. */
+  subject: z.optional(ReviewDocumentSubjectV1Schema),
+  /** Legacy input retained for older clients and saved approvals. */
   costConsent: z.optional(z.boolean()),
   /** The Review the person continues. Only the device that sends the request reads it, to pick that Discussion's key. */
   continuedReviewId: z.optional(z.string().check(z.minLength(1))),
@@ -128,19 +138,23 @@ export const ReviewNativeNewRoundInputV1Schema = lazyZodSchema(() => z.strictObj
 
 /** Person-only records and explicit native routing share the existing Workflow replay Action. */
 export const ReviewNewRoundInputV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ reviewId: z.string().check(z.minLength(1)), scope: z.optional(ReviewNewRoundScopeV1Schema) }),
+  z.strictObject({ reviewId: z.string().check(z.minLength(1)), scope: z.optional(ReviewNewRoundScopeV1Schema),
+    subject: ReviewNativeNewRoundInputV1Schema.shape.subject }),
   z.strictObject({ runId: z.string().check(z.minLength(1)), costConsent: z.optional(z.boolean()),
     continuedReviewId: ReviewNativeNewRoundInputV1Schema.shape.continuedReviewId,
     scope: z.optional(ReviewNewRoundScopeV1Schema),
+    subject: z.optional(ReviewDocumentSubjectV1Schema),
     /** Retry only these admitted reviewers in a new round; earlier findings carry over by identity. */
     reviewerIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
-    /** Another Agent or model per reviewer id; the others run as before. */
-    reviewers: z.optional(z.record(z.string().check(z.minLength(1)), ReviewReviewerChangeV1Schema)) })
+    /** New options or another Agent per reviewer id; the others run as before. */
+    reviewers: z.optional(z.record(z.string().check(z.minLength(1)), ReviewWorkflowReviewerUpdateV1Schema)) })
     .check(z.refine(input => input.scope !== 'new_commits' || input.reviewerIds === undefined)),
   z.strictObject({ runId: z.string().check(z.minLength(1)), sessionId: z.string().check(z.minLength(1)),
     ...ReviewNativeNewRoundInputV1Schema.shape }),
   z.strictObject({ runId: z.string().check(z.minLength(1)), target: z.strictObject({ kind: z.literal('detached') }),
-    ...ReviewNativeNewRoundInputV1Schema.shape }),
+    ...ReviewNativeNewRoundInputV1Schema.shape,
+    reviewChoicesReceipt: z.optional(z.base64()),
+  }),
 ]));
 
 export const ReviewNativeNewRoundResultV1Schema = lazyZodSchema(() => z.looseObject({

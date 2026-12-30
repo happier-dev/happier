@@ -30,11 +30,23 @@ export const postgresqlReadRoleScope: PostgresqlCompiledStatement = {
     values: [],
 };
 
+// The verified-provider path binds the password in a SELECT. Reject configurations that can log that bind.
+export const postgresqlReadRolePasswordLogging: PostgresqlCompiledStatement = {
+    text: `SELECT COALESCE(pg_catalog.current_setting('pgaudit.log_parameter', true), 'off') = 'off'
+        AND (pg_catalog.current_setting('log_parameter_max_length', true) = '0'
+            OR (pg_catalog.current_setting('log_statement') <> 'all'
+                AND pg_catalog.current_setting('log_min_duration_statement') = '-1'
+                AND COALESCE(pg_catalog.current_setting('log_min_duration_sample', true), '-1') = '-1'
+                AND COALESCE(pg_catalog.current_setting('log_transaction_sample_rate', true), '0')::numeric = 0))`,
+    values: [],
+};
+
 /** Check the named role's effective rights including PUBLIC, without switching roles.
  * Members can activate other roles, so they require a dedicated direct-grant login. */
-export function postgresqlReadRoleProof(role: string | null, schemas: readonly string[] | null): PostgresqlCompiledStatement {
+export function postgresqlReadRoleProof(role: string | null, schemas: readonly string[] | null,
+    { database, enabled = true }: Readonly<{ database?: string; enabled?: boolean }> = {}): PostgresqlCompiledStatement {
     return {
-        text: postgresqlWorkbenchReadSql(`SELECT r.rolcanlogin AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
+        text: postgresqlWorkbenchReadSql(`SELECT r.rolcanlogin = ${enabled} AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
             AND NOT EXISTS (SELECT FROM pg_catalog.pg_auth_members m WHERE m.member = r.oid)
             AND pg_catalog.has_database_privilege(r.oid, pg_catalog.current_database(), 'CONNECT')
             AND NOT pg_catalog.has_database_privilege(r.oid, pg_catalog.current_database(), 'CREATE, CONNECT WITH GRANT OPTION')
@@ -66,7 +78,8 @@ export function postgresqlReadRoleProof(role: string | null, schemas: readonly s
                         AND c.relkind IN ${readRoleRelationKinds}
                         AND NOT pg_catalog.has_table_privilege(r.oid, c.oid, 'SELECT'))
             )
-            FROM pg_catalog.pg_roles r WHERE r.rolname = COALESCE($1, current_user)`),
-        values: [role, schemas ? JSON.stringify(schemas) : null],
+            FROM pg_catalog.pg_roles r WHERE r.rolname = COALESCE($1, current_user)
+            ${database === undefined ? '' : 'AND r.rolname = current_user AND r.rolname = session_user AND pg_catalog.current_database() = $3'}`),
+        values: [role, schemas ? JSON.stringify(schemas) : null, ...(database === undefined ? [] : [database])],
     };
 }

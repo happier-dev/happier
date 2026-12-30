@@ -174,6 +174,46 @@ describe('M-P21E Network adapters through the real public Action owner', () => {
     }
   });
 
+  it.each([
+    { reply: 'lost', title: 'machineDetailPage.network.outcomeUnknown' },
+    { reply: 'refused', title: 'machineDetailPage.network.applyFailed' },
+  ] as const)('reports a $reply reply after sending Leave', async ({ reply, title }) => {
+    const { t } = await import('@/text');
+    const provider = { kind: 'builtin', id: 'tailscale' } as const;
+    const joined = MachineReachabilityInspectResultV1Schema.parse({ ...observed, observation: { ...observed.observation,
+      privateNetworks: [{ provider, networkIdentity: 'work', displayName: 'work', dnsName: null, state: 'ready',
+        addresses: ['100.101.7.12'], interfaceName: 'tailscale0', sourceRanges: [], magicDnsEnabled: false }],
+    } });
+    const inspect = 'machines.reachability.inspect';
+    const configure = 'machines.reachability.configure';
+    homes.answer(serverId, `/v1/actions/${inspect}`, { select: body => {
+      const request = readEnvelope(body);
+      const input = request.input as { change?: unknown };
+      const reviewed = input.change ? MachineReachabilityPlanV1Schema.parse({ ...plan, basis: { ...plan.basis, change: input.change } }) : undefined;
+      return { body: { v: 1, actionId: inspect, requestId: request.requestId, execution: { ok: true, result: { ...joined, plan: reviewed } } } };
+    } });
+    homes.answer(serverId, `/v1/actions/${configure}`, { select: body => {
+      const request = readEnvelope(body);
+      requests.push({ actionId: configure, ...request });
+      return reply === 'lost' ? { dispatchThenFail: true } : {
+        body: { v: 1, actionId: configure, requestId: request.requestId,
+          execution: { ok: false, errorCode: 'plan_changed', error: 'plan_changed', effectAttempted: false } },
+      };
+    } });
+    const page = await loadNetworkPage();
+    const screen = await renderScreen(page(true));
+    try {
+      const leave = 'machine-network-private-tailscale:work-leave';
+      await vi.waitFor(() => expect(screen.findHostByTestId(leave)).toBeTruthy());
+      await screen.pressByTestIdAsync(leave);
+      await vi.waitFor(() => expect(screen.findHostByTestId('machine-network-apply')).toBeTruthy());
+      await screen.pressByTestIdAsync('machine-network-apply');
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain(t(title, { machine: 'Network Machine' })));
+      expect(screen.getTextContent()).toContain(t('common.refresh'));
+      expect(requests).toMatchObject([{ actionId: configure, input: { change: { kind: 'privateNetwork', intent: 'leave' } } }]);
+    } finally { await screen.unmount(); }
+  });
+
   it('consumes effective service bindings only while visible and follows a real binding change without another native inspect', async () => {
     const row = MachineServiceRowV1Schema.parse({ serviceId: 'web', name: 'Web', authority: 'project', lifecyclePurpose: 'deployment',
       environmentId: 'shop-production',

@@ -4,13 +4,26 @@ import { DeploymentRuntimeContentCasV1Schema } from './deploymentArtifactContent
 import { DeploymentPendingDeployV1Schema } from './storedAppInputV1.js';
 import { DeploymentHostedCredentialPinV1Schema, DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from './deploymentIdentifiersV1.js';
 import { DeploymentOnFailureV1Schema, DeploymentSourceIntentV1Schema, DeploymentSourceMethodV1Schema, DeploymentServiceSubsetV1Schema } from './storedAppInputV1.js';
+import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
+import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
+import { projectNativeJsonValueForTransport } from '../json/strictJsonValue.js';
 import { ScmCommitOidSchema } from '../scm/commitPublication.js';
 import { ScmBranchSourceRefSchema } from '../scm/remoteNormalization.js';
 
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from './deploymentActionIdsV1.js';
+import { DeploymentTargetLinkProviderContentV1Schema, type DeploymentTargetLinkProviderContentV1 } from '../plugins/contributions/deploymentTargetRolesV1.js';
+import type { DeploymentGitIntegrationSourceIntentV1Schema, DeploymentHostedRepositorySourceIntentV1Schema } from './storedAppInputV1.js';
 import { PrivateBrokerDeploymentEffectReviewV1Schema } from './deploymentBrokerEffectV1.js';
 
+import { AccountEncryptionCurrentnessResponseSchema } from '../account/encryptionMode.js';
+import { SavedSecretResourceMaterialV1Schema } from '../account/settings/savedSecretCatalogV1.js';
+
 export { DeploymentHostedCredentialPinV1Schema };
+
+// `as const` keeps the exact key in inferred results; without it the platform keys widen to string.
+export const RAILWAY_DEPLOYMENT_TARGET_KEY_V1 = 'happier.deploy.railway/railway' as const;
+
+export const AUTOMATIC_DEPLOYMENT_ENVIRONMENT_OWNER_CHANGED_MESSAGE_V1 = 'This Environment has a new owner. Open the trigger and save it again.';
 
 /** Authored deploy operands shared by deployment and token preparation. */
 export const DeploymentDeploySemanticInputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -52,6 +65,92 @@ export const DeploymentDeployInputV1Schema = lazyZodSchema(() => z.strictObject(
   z.refine(input => input.pendingDeploy?.t !== 'plain'
     || (input.pendingDeploy.v.requestKey === input.requestKey && input.pendingDeploy.v.targetLinkId === input.targetLinkId),
   { message: 'Pending intent must match the admitted deploy identity.' })));
+const priorHostedDeploymentSchema = lazyZodSchema(() => z.strictObject({
+  environmentId: DeploymentIdentifierV1Schema, deploymentId: DeploymentIdentifierV1Schema,
+  expectedRevision: DeploymentRevisionV1Schema, providerDeploymentId: DeploymentIdentifierV1Schema,
+}));
+
+export const HostedDeploymentBrokerEntryV1Schema = lazyZodSchema(() => z.strictObject({
+  entryMaterial: SavedSecretResourceMaterialV1Schema,
+  accountCurrentness: AccountEncryptionCurrentnessResponseSchema,
+}));
+export type HostedDeploymentBrokerEntryV1 = z.infer<typeof HostedDeploymentBrokerEntryV1Schema>;
+
+const hostedDeploymentReviewSchema = lazyZodSchema(() => z.strictObject({
+  environmentRevision: DeploymentRevisionV1Schema, targetLinkRevision: DeploymentRevisionV1Schema,
+  target: DeploymentIdentifierV1Schema, targetLocalId: z.optional(DeploymentIdentifierV1Schema),
+  claim: DeploymentTargetLinkProviderContentV1Schema,
+  source: z.optional(z.strictObject({
+    id: DeploymentIdentifierV1Schema, revision: DeploymentRevisionV1Schema, defaultBranch: z.optional(ScmBranchSourceRefSchema),
+  })),
+  priorDeployment: z.optional(priorHostedDeploymentSchema),
+}));
+export type HostedDeploymentReviewV1 = z.infer<typeof hostedDeploymentReviewSchema>;
+
+export function projectHostedDeploymentSourceIntentV1(input: Readonly<{
+  source: NonNullable<HostedDeploymentReviewV1['source']>;
+  target: string;
+  preparedBranch?: string;
+  branch?: string;
+  commitSha?: string;
+  usesLegacyGrant?: boolean;
+}>): z.infer<typeof DeploymentHostedRepositorySourceIntentV1Schema> {
+  const { source, target, preparedBranch, branch, commitSha, usesLegacyGrant } = input;
+  return { kind: 'repositoryRef', projectSourceId: source.id, sourceRevision: source.revision,
+    branch: branch ?? (usesLegacyGrant ? preparedBranch
+      : target === 'happier.deploy.cloudflare/cloudflare-workers' && !commitSha ? preparedBranch ?? source.defaultBranch : undefined),
+    commitSha };
+}
+
+/** A link with a signed target is named before it is saved, so its owner can sign that name. */
+export function deriveDeploymentTargetLinkIdV1(environmentId: string, requestKey: string): string {
+  return computeCanonicalDomainSeparatedDigest('happier:deployment-target-link-id:v1', [environmentId, requestKey]);
+}
+
+export type DeploymentTargetClaimSubjectV1 = Readonly<{
+  environmentId: string;
+  targetLinkId: string;
+  /** Plugin id and target kind, as the provider operation names its target. */
+  target: string;
+  targetLocalId: string | undefined;
+  provider: Pick<DeploymentTargetLinkProviderContentV1, 'providerIdentity' | 'providerEnvironment' | 'repositoryAccess' | 'preparedNative'>;
+}>;
+
+/** Covers the link row and every link value `projectHostedDeploymentOperationV1` hands to the provider operation. */
+export function createDeploymentTargetClaimSigningInputV1(input: DeploymentTargetClaimSubjectV1
+  & Readonly<{ homeId: string; accountId: string }>): Uint8Array {
+  const { homeId, accountId, environmentId, targetLinkId, target, targetLocalId, provider } = input;
+  const { providerIdentity, providerEnvironment, repositoryAccess, preparedNative } = provider;
+  const signed = projectNativeJsonValueForTransport({ v: 1, homeId, accountId, environmentId, targetLinkId, target, targetLocalId,
+    providerIdentity, providerEnvironment, repositoryAccess, preparedNative });
+  return new TextEncoder().encode(`happier:deployment-target-claim:v1\0${createCanonicalJsonSigningInput(signed)}`);
+}
+
+type HostedDeploymentRoleAddress = Readonly<{
+  serverId: string; environmentId: string; environmentRevision: number;
+  targetLinkId: string; targetLinkRevision: number; claim: DeploymentTargetLinkProviderContentV1;
+}>;
+
+export function projectHostedDeploymentRoleAddressV1(input: HostedDeploymentRoleAddress) {
+  const { serverId, environmentId, environmentRevision, targetLinkId, targetLinkRevision, claim } = input;
+  const { credentialPrincipal: principal, providerIdentity, providerEnvironment, repositoryAccess, preparedNative } = claim;
+  return {
+    v: 1 as const, serverId, environmentId, expectedRevision: environmentRevision,
+    targetLinkId, expectedTargetLinkRevision: targetLinkRevision,
+    ...(principal.kind === 'account' && principal.target.kind === 'account' ? { credentialRef: principal.target.account } : {}),
+    credentialPrincipal: principal, providerIdentity, providerEnvironment, repositoryAccess, preparedNative,
+  };
+}
+
+export function projectHostedDeploymentOperationV1(input: HostedDeploymentRoleAddress & { actionOperationId: string } & (
+  | Readonly<{ role: 'deploy'; sourceIntent: Extract<z.infer<typeof DeploymentGitIntegrationSourceIntentV1Schema>, { kind: 'repository' | 'repositoryRef' }> }>
+  | Readonly<{ role: 'rollback'; priorDeployment: z.infer<typeof priorHostedDeploymentSchema> }>
+)) {
+  const operands = { ...projectHostedDeploymentRoleAddressV1(input), actionOperationId: input.actionOperationId };
+  return input.role === 'rollback' ? { role: input.role, operands: { ...operands, priorDeployment: input.priorDeployment } }
+    : { role: input.role, operands: { ...operands, sourceIntent: input.sourceIntent, sourceMethod: 'gitIntegration' as const } };
+}
+
 export const DeploymentHostedDeployIntentInputV1Schema = lazyZodSchema(() => z.strictObject({
   serverId: DeploymentIdentifierV1Schema,
   environmentId: DeploymentIdentifierV1Schema,
@@ -62,6 +161,7 @@ export const DeploymentHostedDeployIntentInputV1Schema = lazyZodSchema(() => z.s
   reason: z.optional(z.string()),
   requestKey: z.optional(DeploymentIdentifierV1Schema),
   brokerReview: z.optional(PrivateBrokerDeploymentEffectReviewV1Schema),
+  hostedReview: z.optional(hostedDeploymentReviewSchema),
 }));
 export type DeploymentHostedDeployIntentInputV1 = z.infer<typeof DeploymentHostedDeployIntentInputV1Schema>;
 
@@ -83,7 +183,7 @@ export const DeploymentRollbackIntentInputV1Schema = lazyZodSchema(() => z.stric
 }));
 export const DeploymentHostedRollbackIntentInputV1Schema = lazyZodSchema(() => z.extend(
   z.pick(DeploymentHostedDeployIntentInputV1Schema, {
-    serverId: true, environmentId: true, targetLinkId: true, hostedCredential: true, requestKey: true, brokerReview: true,
+    serverId: true, environmentId: true, targetLinkId: true, hostedCredential: true, requestKey: true, brokerReview: true, hostedReview: true,
   }),
   { deploymentId: DeploymentRollbackInputV1Schema.shape.deploymentId },
 ));
@@ -105,3 +205,8 @@ export type DeploymentDeployActionInputV1 = z.infer<typeof DeploymentDeployActio
 export type DeploymentRollbackInputV1 = z.infer<typeof DeploymentRollbackInputV1Schema>;
 export type DeploymentRollbackIntentInputV1 = z.infer<typeof DeploymentRollbackIntentInputV1Schema>;
 export type DeploymentRollbackActionInputV1 = z.infer<typeof DeploymentRollbackActionInputV1Schema>;
+
+/** The Stop press authorizes one retained deployment receipt. */
+export const DeploymentHostedStopIntentV1Schema = lazyZodSchema(() => z.strictObject({
+  originalOperationId: z.uuid(), expectedReceiptRevision: DeploymentRevisionV1Schema,
+}));

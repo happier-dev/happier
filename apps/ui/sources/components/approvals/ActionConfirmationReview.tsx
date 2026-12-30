@@ -16,6 +16,7 @@ import { isDeploymentRolloutActionIdV1 } from '@happier-dev/protocol/deployments
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { storage } from '@/sync/domains/state/storageStore';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
+import { ApprovalSessionTagNamesContext } from './approvalReferenceReading';
 import { ApprovalReviewFacts, type ApprovalReviewFactsInput } from './ApprovalReviewFacts';
 import { describeDeploymentBackupConfigureDecision, describeDeploymentReviewDecision, describePlatformDeployDecision,
   readDeploymentReviewApproval, readSoleDeploymentReviewMachineId, useDeploymentEnvironmentDecision } from './DeploymentReviewApprovalFacts';
@@ -24,6 +25,7 @@ import { readPlatformDeploySubject } from '@/components/projects/deployments/dep
 /** The exact review a receiving executor carried back for the person's own press (`{ review, reviewDigest }`). */
 export type ActionConfirmationReviewInput = Pick<ApprovalReviewFactsInput, 'actionId' | 'actionArgs' | 'preview' | 'authoredCompose'> & Readonly<{
   principalNames?: ReadonlyMap<string, string>;
+  sessionTagNames?: ReadonlyMap<string, string>;
   presetSubject?: React.ComponentProps<typeof ApprovalReviewFacts>['presetSubject'];
 }>;
 
@@ -44,10 +46,19 @@ export const ActionConfirmationReviewFacts = React.memo(function ActionConfirmat
     () => (props.principalNames ? { serverId: props.serverId, names: props.principalNames } : null),
     [props.principalNames, props.serverId],
   );
+  const sessionTagNamesContext = React.useMemo(
+    () => (props.sessionTagNames ? { serverId: props.serverId, names: props.sessionTagNames } : null),
+    [props.sessionTagNames, props.serverId],
+  );
   return <SharePrincipalNamesContext.Provider value={principalNamesContext}>
-    <ApprovalReviewFacts {...props} technical="diagnostics" />
+    <ApprovalSessionTagNamesContext.Provider value={sessionTagNamesContext}>
+      <ApprovalReviewFacts {...props} technical="diagnostics" />
+    </ApprovalSessionTagNamesContext.Provider>
   </SharePrincipalNamesContext.Provider>;
 });
+
+/** The caller's own part of the question. While `onHold` has a reason, the question stays open and can only be cancelled. */
+type RenderConfirmationDetails = (onHold: (reason: string | null) => void) => React.ReactNode;
 
 type ConfirmationReviewModalProps = CustomModalInjectedProps &
   ActionConfirmationReviewInput &
@@ -60,11 +71,12 @@ type ConfirmationReviewModalProps = CustomModalInjectedProps &
     summaryPlacement?: 'body' | 'host';
     typedConfirmation?: TypedConfirmation;
     reviewRecovery?: ReviewRecovery;
+    renderDetails?: RenderConfirmationDetails;
     onAnswer: (confirmed: boolean) => void;
   }>;
 
 function ConfirmationReviewModal(props: ConfirmationReviewModalProps) {
-  const { onAnswer, onClose, setChrome, irreversible, destructive, typedConfirmation, reviewRecovery } = props;
+  const { onAnswer, onClose, setChrome, irreversible, destructive, typedConfirmation, reviewRecovery, renderDetails } = props;
   // An Environment update or a preview Create says what it does once its Project and Environment are read
   // ("Turn on previews for field-guide-site Production"): the card's title and its verb, never the Action's name.
   const decision = useDeploymentEnvironmentDecision(props, props.serverId);
@@ -85,13 +97,14 @@ function ConfirmationReviewModal(props: ConfirmationReviewModalProps) {
   }, [reviewRecovery, retrying]);
   // Until the exact word stands there the question stays open: a wrong word is never taken for a Cancel.
   const awaitingWord = typedConfirmation !== undefined && typedValue !== typedConfirmation.text;
+  const [hold, setHold] = React.useState<string | null>(null);
   const answer = React.useCallback(
     (confirmed: boolean) => {
-      if (confirmed && awaitingWord) return;
+      if (confirmed && (awaitingWord || hold !== null)) return;
       onAnswer(confirmed && !notice);
       onClose();
     },
-    [awaitingWord, notice, onAnswer, onClose],
+    [awaitingWord, hold, notice, onAnswer, onClose],
   );
   React.useEffect(() => {
     setChrome?.({
@@ -104,6 +117,7 @@ function ConfirmationReviewModal(props: ConfirmationReviewModalProps) {
           cancel={{ onPress: () => answer(false), testID: 'actions.confirmation-review.decision-reject' }}
           note={!notice && irreversible ? t('approvals.irreversibleNote') : null}
           noteTestID="approvals.irreversible-note"
+          status={notice ? null : hold}
         >
           {notice ? <RoundButton
             testID="actions.confirmation-review.retry-review"
@@ -118,13 +132,13 @@ function ConfirmationReviewModal(props: ConfirmationReviewModalProps) {
             display={irreversible || destructive ? 'destructive' : 'default'}
             title={confirmLabel}
             onPress={() => answer(true)}
-            disabled={awaitingWord}
-            disabledReason={typedConfirmation?.instruction}
+            disabled={awaitingWord || hold !== null}
+            disabledReason={hold ?? typedConfirmation?.instruction}
           />}
         </ModalCardFooterActions>
       ),
     });
-  }, [answer, awaitingWord, confirmLabel, destructive, environmentDecision, irreversible, notice, retryResult, retryReview, retrying, setChrome, typedConfirmation]);
+  }, [answer, awaitingWord, confirmLabel, destructive, environmentDecision, hold, irreversible, notice, retryResult, retryReview, retrying, setChrome, typedConfirmation]);
   return (
     // A dialog body is a column under its card head: its sections stand at the column heading rhythm, and a review with
     // nothing to show draws nothing, so the footer follows the head (owner 2026-12-15).
@@ -139,6 +153,7 @@ function ConfirmationReviewModal(props: ConfirmationReviewModalProps) {
             placeholder={typedConfirmation.placeholder ?? typedConfirmation.text} autoCapitalize="none"
             onSubmitEditing={() => answer(true)} returnKeyType="done" />
         </View> : null}
+        {notice ? null : renderDetails?.(setHold)}
         {notice ? <View accessibilityRole="alert" accessibilityLiveRegion="polite" style={styles.challenge}>
           <Text variant="body" emphasis="semiBold" style={styles.ink}>{notice.title}</Text>
           <Text variant="body" style={styles.secondaryInk}>{notice.body}</Text>
@@ -147,6 +162,7 @@ function ConfirmationReviewModal(props: ConfirmationReviewModalProps) {
           actionArgs={props.actionArgs}
           preview={retryResult?.ok ? retryResult.preview : props.preview}
           principalNames={props.principalNames}
+          sessionTagNames={props.sessionTagNames}
           presetSubject={props.presetSubject}
           serverId={props.serverId}
           testID="actions.confirmation-review"
@@ -171,6 +187,7 @@ export function confirmActionReview(
       summaryPlacement?: 'body' | 'host';
       typedConfirmation?: TypedConfirmation;
       reviewRecovery?: ReviewRecovery;
+      renderDetails?: RenderConfirmationDetails;
       confirmLabel: string;
       irreversible: boolean;
       destructive?: boolean;
@@ -205,6 +222,7 @@ export function confirmActionReview(
         actionArgs: input.actionArgs,
         preview: input.preview,
         principalNames: input.principalNames,
+        sessionTagNames: input.sessionTagNames,
         presetSubject: input.presetSubject,
         serverId: input.serverId,
         confirmLabel: decision?.approve ?? input.confirmLabel,
@@ -213,6 +231,7 @@ export function confirmActionReview(
         summaryPlacement: input.summaryPlacement,
         typedConfirmation: input.typedConfirmation,
         reviewRecovery: input.reviewRecovery,
+        renderDetails: input.renderDetails,
         onAnswer: settle,
       },
       onRequestClose: () => settle(false),

@@ -246,7 +246,7 @@ describe('useMachineTerminalSession', () => {
             featureToggles: { 'terminal.embeddedPty': true },
             actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: {
                 'machines.terminal.open': ['ui'], 'machines.terminal.restart': ['ui'],
-                'action.operations.cancel': ['ui'],
+                'action.operations.cancel': ['ui'], 'clipboard.write': ['ui'],
             } },
         };
         const homeSpecs = [
@@ -825,7 +825,7 @@ describe('useMachineTerminalSession', () => {
     it('does not restore a finished borrowed surface before its Account scope is proven', async () => {
         const terminalKey = 'borrowed-other-account';
         replaceTerminalSurfaceState(terminalKey, {
-            terminalId: 'borrowed-other-account-pty', cursor: 7, output: 'private', detectedUrl: { kind: 'generic', url: 'http://localhost:4173/private' },
+            terminalId: 'borrowed-other-account-pty', cursor: 7, output: 'private', detectedUrl: { t: 'url', kind: 'generic', url: 'http://localhost:4173/private' },
             exit: { exitCode: 17, signal: null, scope: { serverId: homeIds.primary, accountId: 'another-account' } },
             outputRetention: { mode: 'byte-offset', retainedFromCursor: 10, availableCursor: 100, truncated: true },
         });
@@ -847,7 +847,7 @@ describe('useMachineTerminalSession', () => {
     });
 
     it.each(['terminal-account', 'another-account'])('shows the address of a kept terminal only to its own Account (%s)', async accountId => {
-        const url = { kind: 'generic' as const, url: 'http://localhost:4173/kept' };
+        const url = { t: 'url' as const, kind: 'generic' as const, url: 'http://localhost:4173/kept' };
         const scope = { serverId: homeIds.primary, accountId };
         const own = accountId === 'terminal-account';
         const { useMachineTerminalSession } = await import('./useMachineTerminalSession');
@@ -1002,7 +1002,7 @@ describe('useMachineTerminalSession', () => {
         expect(terminalOps.ensure).toHaveBeenCalledTimes(1);
         await first.unmount();
 
-        const url = { kind: 'generic' as const, url: 'http://localhost:4173/finished' };
+        const url = { t: 'url' as const, kind: 'generic' as const, url: 'http://localhost:4173/finished' };
         replaceTerminalSurfaceState(terminalKey, { ...readTerminalSurfaceState(terminalKey)!, detectedUrl: url });
         const reopened = await mount();
         await act(async () => reopened.getCurrent().onReady(80, 24));
@@ -1162,7 +1162,7 @@ describe('useMachineTerminalSession', () => {
         const machine = createMachineFixture({ id: 'machine', isShared: true, activeAt: Date.now() });
         await publishMachineInventoryForTest(scope, [machine]);
         const terminalId = 'shared-shell';
-        const url = { kind: 'generic' as const, url: 'http://localhost:4173/shared' };
+        const url = { t: 'url' as const, kind: 'generic' as const, url: 'http://localhost:4173/shared' };
         replaceTerminalSurfaceState(terminalId, { terminalId, cursor: 0, output: 'ready', detectedUrl: url, scope });
         const heldRead = createDeferred<unknown>();
         terminalOps.streamReadBytes.mockResolvedValueOnce({
@@ -1692,7 +1692,7 @@ describe('useMachineTerminalSession', () => {
         );
         const controller = hook.getCurrent() as typeof hook extends { getCurrent: () => infer T } ? T & Readonly<{
             terminalTitle?: string | null;
-            terminalBell?: string | null;
+            terminalBell?: Readonly<{ label: string }> | null;
             copySelection?: (request?: Readonly<{ source: 'user-selection' | 'remote-osc52'; text: string }>) => void;
         }> : never;
 
@@ -1707,10 +1707,59 @@ describe('useMachineTerminalSession', () => {
         expect(updatedController.terminalTitle).toHaveLength(120);
         expect(updatedController.terminalTitle).toContain('status[31m');
         expect(updatedController.terminalTitle).not.toContain('\u001b');
-        expect(updatedController.terminalBell).toBe('ding[31m');
+        expect(updatedController.terminalBell?.label).toBe('ding[31m');
         expect(clipboardState.setClipboardStringSafe).toHaveBeenCalledWith('selected terminal output');
         expect(clipboardState.setClipboardStringSafe).not.toHaveBeenCalledWith('remote clipboard payload');
 
+        await hook.unmount();
+    });
+
+    it('shows each background bell even when it has no label and the previous bell was read', async () => {
+        const { useMachineTerminalSession } = await import('./useMachineTerminalSession');
+        const { useEmbeddedTerminalPresentation } = await import('@/components/terminal/embedded/useEmbeddedTerminalPresentation');
+        const { peekTerminalSurfaceSummary } = await import('@/components/sessions/terminal/terminalSurfaceSummary');
+        const terminalKey = 'session:terminal-background-bell';
+        const terminalRef = { current: null };
+        let focused = false;
+        const hook = await renderHook(() => {
+            const controller = useMachineTerminalSession({ machineId: null, cwd: null, terminalKey, terminalRef });
+            useEmbeddedTerminalPresentation({
+                scopeId: 'session:bell', terminalKey, terminalId: null, available: false, focused, terminalRef, controller,
+            });
+            return controller;
+        });
+
+        await act(async () => { hook.getCurrent().onBell?.(''); });
+        expect(peekTerminalSurfaceSummary(terminalKey)?.bell).toBe('');
+        focused = true;
+        await hook.rerender();
+        expect(peekTerminalSurfaceSummary(terminalKey)?.bell).toBeNull();
+        focused = false;
+        await hook.rerender();
+        expect(peekTerminalSurfaceSummary(terminalKey)?.bell).toBeNull();
+        await act(async () => { hook.getCurrent().onBell?.(''); });
+        expect(peekTerminalSurfaceSummary(terminalKey)?.bell).toBe('');
+        await hook.unmount();
+    });
+
+    it('copies a native renderer selection through its user-selection event once', async () => {
+        const { Platform } = await import('react-native');
+        const previousPlatform = Platform.OS;
+        Platform.OS = 'ios';
+        onTestFinished(() => { Platform.OS = previousPlatform; });
+        const { useMachineTerminalSession } = await import('./useMachineTerminalSession');
+        const terminalRef: { current: EmbeddedTerminalRendererHandle | null } = { current: null };
+        const hook = await renderHook(() => useMachineTerminalSession({
+            machineId: 'machine', cwd: '/repo', terminalKey: 'native-copy', terminalRef,
+            workspace: { serverId: homeIds.primary, machineId: 'machine', workspaceId: 'repo', rootPath: '/repo' },
+        }));
+        terminalRef.current = {
+            write: vi.fn(), clear: vi.fn(),
+            copySelection: () => hook.getCurrent().copySelection({ source: 'user-selection', text: '  selected  ' }),
+        };
+        await flushHookEffects();
+        await act(async () => { hook.getCurrent().copySelection(); });
+        await vi.waitFor(() => expect(clipboardState.setClipboardStringSafe.mock.calls).toEqual([['  selected  ']]));
         await hook.unmount();
     });
 

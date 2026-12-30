@@ -29,7 +29,8 @@ import {
 export type InactiveSessionResumeRuntimeOptions = Partial<Pick<SpawnSessionOptions,
   'permissionMode' | 'permissionModeUpdatedAt' | 'modelSelection' | 'resume' | 'environmentVariables'
   | 'profileId' | 'terminal' | 'windowsRemoteSessionLaunchMode' | 'windowsRemoteSessionConsole' | 'windowsTerminalWindowName'
-  | 'agentModeId' | 'capabilitySelection' | 'connectedServices' | 'transcriptStorage' | 'runtimeDescriptorV1' | 'sessionConfigOptionOverrides'>>;
+  | 'agentModeId' | 'capabilitySelection' | 'connectedServices' | 'transcriptStorage' | 'runtimeDescriptorV1'
+  | 'sessionConfigOptionOverrides' | 'sessionEncryptionMode'>>;
 
 export type BuildInactiveSessionResumeSpawnOptionsParams = Readonly<{
   fallbackMachineId?: string | null;
@@ -170,12 +171,15 @@ export function buildInactiveSessionResumeSnapshot(
   if (rawMachineId && metadataMachineId && rawMachineId !== metadataMachineId) return null;
   const recordedMachineId = rawMachineId ?? metadataMachineId ?? readNonEmptyString(params.fallbackMachineId);
   const machineId = readNonEmptyString(params.executionMachineId) ?? recordedMachineId;
-  const rawDirectory = resolveCanonicalPersistedDirectory(resolveSessionMachineWorkspacePath({
-    metadata: params.metadata, currentMachineId: machineId, candidatePath: rawSession.path,
+  const resolveDirectory = (candidatePath: unknown) => resolveCanonicalPersistedDirectory(resolveSessionMachineWorkspacePath({
+    metadata: params.metadata, currentMachineId: machineId, candidatePath,
   }));
-  const metadataDirectory = resolveCanonicalPersistedDirectory(resolveSessionMachineWorkspacePath({
-    metadata: params.metadata, currentMachineId: machineId, candidatePath: params.metadata.path,
-  }));
+  const hasRowPath = readNonEmptyString(rawSession.path) !== null;
+  const hasMetadataPath = readNonEmptyString(params.metadata.path) !== null;
+  // A Machine mapping can recover a missing workspace, but a missing carrier
+  // cannot use that fallback to contradict a recorded path on the other carrier.
+  const rawDirectory = hasRowPath ? resolveDirectory(rawSession.path) : null;
+  const metadataDirectory = hasMetadataPath || !hasRowPath ? resolveDirectory(params.metadata.path) : null;
 
   const rawCorrespondence = params.metadata.sessionCreationCorrespondenceV1;
   const parsedCorrespondence = SessionCreationCorrespondenceV1ReadSchema.safeParse(rawCorrespondence);

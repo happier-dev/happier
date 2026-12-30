@@ -1,6 +1,7 @@
 import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServer, type RequestListener, type Server } from 'node:http';
+import { createServer as createTcpServer, type AddressInfo, type Socket } from 'node:net';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol';
 import { createNodeIrohHomeTunnelSession, IrohError } from '@happier-dev/iroh-native/node';
 
@@ -15,12 +16,13 @@ import { readMcpExecutionSource } from '@/mcp/runtime/mcpExecutionSource';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
+import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
 
 import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { validateStoredAuthTokenAgainstActiveServer } from '@/auth/validateStoredAuthTokenAgainstActiveServer';
 
-import { runWithRunnerHomeTransport } from './runWithRunnerHomeTransport';
+import { runWithRunnerHomeTransport, runWithTypedCommandHomeTransport } from './runWithRunnerHomeTransport';
 import { createLoopbackReadinessProbe } from './createLoopbackReadinessProbe';
 
 type NativeModule = NonNullable<Parameters<typeof createNodeIrohHomeTunnelSession>[0]['native']>;
@@ -174,6 +176,313 @@ describe('runWithRunnerHomeTransport', () => {
     reloadConfiguration();
     await removeTempDir(homeDir);
     vi.unstubAllGlobals();
+  });
+
+  describe('a command typed on a computer', () => {
+    async function saveHomeAt(canonicalServerUrl: string) {
+      await seedTestServerProfile({ id: SERVER_ID, homeId: DESCRIPTOR.homeServerIdentityId, serverUrl: canonicalServerUrl });
+      await updateSettings(settings => ({ ...settings, activeServerId: SERVER_ID, servers: { ...settings.servers,
+        [SERVER_ID]: { ...settings.servers![SERVER_ID], homeConnectionDescriptor: { ...DESCRIPTOR, canonicalServerUrl } } } }));
+      reloadConfiguration();
+    }
+    async function listenAsHome(identity: string) {
+      const requests: string[] = [];
+      const server = createServer((request, response) => {
+        requests.push(String(request.url));
+        response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ features: {}, capabilities: {
+          ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: identity } } }));
+      });
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Expected a TCP address');
+      return { requests, origin: `http://127.0.0.1:${address.port}`,
+        close: () => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); }) };
+    }
+
+    it.each(['nothing', 'another Home'] as const)('uses the private connection where %s answers at the Home’s own address', async (there) => {
+      const listener = await listenAsHome('srv_other_home');
+      if (there === 'nothing') await listener.close();
+      await saveHomeAt(listener.origin);
+      try {
+        const answered = await runWithTypedCommandHomeTransport(async () => {
+          expect(resolveServerHttpBaseUrl()).not.toBe(listener.origin);
+          const features = await (await fetchWithConfiguredHomeTransport(`${resolveServerHttpBaseUrl()}/v1/features`)).json() as {
+            capabilities: { serverIdentity: { serverIdentityId: string } } };
+          return features.capabilities.serverIdentity.serverIdentityId;
+        });
+        expect(answered).toBe(DESCRIPTOR.homeServerIdentityId);
+        expect(boundary.endpoints.size).toBe(0);
+        expect(resolveServerHttpBaseUrl()).toBe(listener.origin);
+      } finally {
+        if (there !== 'nothing') await listener.close();
+      }
+    });
+
+    it('carries a typed command that reads the Account, and leaves one that only manages this computer alone', async () => {
+      const listener = await listenAsHome('srv_other_home');
+      await listener.close();
+      await saveHomeAt(listener.origin);
+      await writeCredentialsTokenOnlyForServerId(SERVER_ID, { token: 'fixture-typed-command' });
+      const read: string[] = [];
+      boundary.serveAccountRoutes((request, response) => {
+        if (request.headers.authorization === 'Bearer fixture-typed-command') read.push(String(request.url).split('?')[0]!);
+        response.writeHead(request.url === '/v1/auth/ping' ? 200 : 404, { 'content-type': 'application/json' }).end('{}');
+      });
+      const { dispatchCli } = await import('@/cli/dispatch');
+      const type = async (...args: string[]) => {
+        const output = captureStdoutJsonOutput();
+        const exitCode = process.exitCode;
+        try {
+          await dispatchCli({ args, rawArgv: ['happier', ...args], terminalRuntime: null });
+        } finally {
+          process.exitCode = exitCode;
+          output.restore();
+        }
+      };
+
+      await type('server', 'list', '--json');
+      expect(boundary.openedTunnels()).toBe(0);
+      await type('machines', 'list', '--json');
+      expect(read.filter(path => path.startsWith('/v1/machines'))).not.toEqual([]);
+      expect(boundary.endpoints.size).toBe(0);
+    }, 60_000);
+
+    it('says that the Home did not answer when an installed Agent can’t be started because of it', async () => {
+      const listener = await listenAsHome('srv_other_home');
+      await listener.close();
+      await saveHomeAt(listener.origin);
+      await writeCredentialsTokenOnlyForServerId(SERVER_ID, { token: 'fixture-typed-command' });
+      boundary.failWith(new IrohError('home_unreachable', 'Home is off'));
+      const { dispatchCli } = await import('@/cli/dispatch');
+      const output = captureStdoutJsonOutput<{ ok: boolean; error: { code: string } }>();
+      const exitCode = process.exitCode;
+      try {
+        await dispatchCli({ args: ['claude', '--json'], rawArgv: ['happier', 'claude', '--json'], terminalRuntime: null });
+        expect(output.json()).toMatchObject({ ok: false, error: { code: 'plugin_account_census_failed', command: 'claude' } });
+      } finally {
+        process.exitCode = exitCode;
+        output.restore();
+      }
+    }, 60_000);
+
+    it('serves other programs from the focused Home, never through the Home of the environment', async () => {
+      const away = await listenAsHome('srv_other_home');
+      await away.close();
+      await saveHomeAt(away.origin);
+      const focused = await listenAsHome('srv_focused_home');
+      await seedTestServerProfile({ id: 'focused-home', homeId: 'srv_focused_home', serverUrl: focused.origin });
+      await updateSettings(settings => ({ ...settings, activeServerId: 'focused-home' }));
+      reloadConfiguration();
+      await writeCredentialsTokenOnlyForServerId('focused-home', { token: 'fixture-focused' });
+      const { dispatchCli } = await import('@/cli/dispatch');
+      const { disableMcpStdioConsolePatch } = await import('@/mcp/server/mcpStdioConsolePatch');
+      const ended = Object.getOwnPropertyDescriptor(process.stdin, 'readableEnded');
+      const exitCode = process.exitCode;
+      // The other program has already closed the stream, so the command ends after its first reads.
+      Object.defineProperty(process.stdin, 'readableEnded', { configurable: true, value: true });
+      try {
+        await dispatchCli({ args: ['mcp', 'serve'], rawArgv: ['happier', 'mcp', 'serve'], terminalRuntime: null });
+        expect(focused.requests).not.toEqual([]);
+        expect(boundary.openedTunnels()).toBe(0);
+      } finally {
+        if (ended) Object.defineProperty(process.stdin, 'readableEnded', ended);
+        else Reflect.deleteProperty(process.stdin, 'readableEnded');
+        process.exitCode = exitCode;
+        disableMcpStdioConsolePatch();
+        await focused.close();
+      }
+    }, 60_000);
+
+    it('serves other programs over the private connection until they close the stream', async () => {
+      const listener = await listenAsHome('srv_other_home');
+      await listener.close();
+      await saveHomeAt(listener.origin);
+      await writeCredentialsTokenOnlyForServerId(SERVER_ID, { token: 'fixture-typed-command' });
+      const { handleMcpCommand } = await import('@/cli/commands/mcp');
+      const { disableMcpStdioConsolePatch } = await import('@/mcp/server/mcpStdioConsolePatch');
+      const served: string[] = [];
+      try {
+        await handleMcpCommand(['serve'], {
+          bootstrapAccountSettingsContext: vi.fn(async () => ({ settings: {} }) as any),
+          ensureMachineIdForCredentials: async () => ({ machineId: 'machine-1' }),
+          connectMcpStdio: async () => {
+            const features = await (await fetchWithConfiguredHomeTransport(`${resolveServerHttpBaseUrl()}/v1/features`)).json() as {
+              capabilities: { serverIdentity: { serverIdentityId: string } } };
+            served.push(features.capabilities.serverIdentity.serverIdentityId);
+          },
+        });
+      } finally {
+        disableMcpStdioConsolePatch();
+      }
+      expect(served).toEqual([DESCRIPTOR.homeServerIdentityId]);
+      expect(boundary.endpoints.size).toBe(0);
+    }, 60_000);
+
+    it.each([
+      { where: 'in a terminal', isTTY: true, waitingLine: true, shown: true },
+      { where: 'for a program that reads the answer', isTTY: true, waitingLine: false, shown: false },
+      { where: 'in a pipe', isTTY: false, waitingLine: true, shown: false },
+    ])('names the Home it waits for $where: $shown', async ({ isTTY, waitingLine, shown }) => {
+      const listener = await listenAsHome('srv_other_home');
+      await listener.close();
+      await saveHomeAt(listener.origin);
+      const ensureHomeTunnel = boundary.native.ensureHomeTunnel;
+      let reached = () => {};
+      let answer = () => {};
+      const waiting = new Promise<void>(resolve => { reached = resolve; });
+      const answered = new Promise<void>(resolve => { answer = resolve; });
+      vi.spyOn(boundary.native, 'ensureHomeTunnel').mockImplementation(async input => {
+        reached();
+        await answered;
+        return await ensureHomeTunnel(input);
+      });
+      const terminals = [process.stdout, process.stderr].map(stream => ({ stream, isTTY: Object.getOwnPropertyDescriptor(stream, 'isTTY') }));
+      for (const { stream } of terminals) Object.defineProperty(stream, 'isTTY', { configurable: true, value: isTTY });
+      const written = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      const lines = () => written.mock.calls.map(([text]) => String(text)).join('').split('Connecting to').length - 1;
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const command = runWithTypedCommandHomeTransport(async () => 'done', { waitingLine });
+        await waiting;
+        await vi.advanceTimersByTimeAsync(1_900);
+        expect(lines()).toBe(0);
+        await vi.advanceTimersByTimeAsync(200);
+        expect(lines()).toBe(shown ? 1 : 0);
+        vi.useRealTimers();
+        answer();
+        expect(await command).toBe('done');
+        expect(lines()).toBe(shown ? 1 : 0);
+      } finally {
+        vi.useRealTimers();
+        answer();
+        written.mockRestore();
+        for (const { stream, isTTY: saved } of terminals) {
+          if (saved) Object.defineProperty(stream, 'isTTY', saved);
+          else Reflect.deleteProperty(stream, 'isTTY');
+        }
+      }
+    });
+
+    it('uses the private connection, and says what it waits for, where the own address accepts and stays silent', async () => {
+      const connections = new Set<Socket>();
+      const silent = createTcpServer(socket => { connections.add(socket); socket.resume().on('error', () => {}).on('close', () => connections.delete(socket)); });
+      await new Promise<void>(resolve => silent.listen(0, '127.0.0.1', resolve));
+      await saveHomeAt(`http://127.0.0.1:${(silent.address() as AddressInfo).port}`);
+      const patience = new AbortController();
+      const timeLimit = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(patience.signal);
+      const terminals = [process.stdout, process.stderr].map(stream => ({ stream, isTTY: Object.getOwnPropertyDescriptor(stream, 'isTTY') }));
+      for (const { stream } of terminals) Object.defineProperty(stream, 'isTTY', { configurable: true, value: true });
+      const written = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      try {
+        const command = runWithTypedCommandHomeTransport(async () => 'done', { waitingLine: true });
+        await vi.waitFor(() => expect(connections.size).toBe(1), { timeout: 5_000 });
+        await vi.waitFor(() => expect(written.mock.calls.flat().join('')).toContain('Connecting to'), { timeout: 5_000 });
+        patience.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+        expect(await command).toBe('done');
+        expect(boundary.openedTunnels()).toBe(1);
+        await vi.waitFor(() => expect(connections.size).toBe(0));
+      } finally {
+        patience.abort();
+        written.mockRestore();
+        timeLimit.mockRestore();
+        for (const { stream, isTTY } of terminals) {
+          if (isTTY) Object.defineProperty(stream, 'isTTY', isTTY);
+          else Reflect.deleteProperty(stream, 'isTTY');
+        }
+        for (const socket of connections) socket.destroy();
+        await new Promise<void>(resolve => silent.close(() => resolve()));
+      }
+    }, 30_000);
+
+    it('tells the person at once that the Home is off when they list Sessions', async () => {
+      const listener = await listenAsHome('srv_other_home');
+      await listener.close();
+      await saveHomeAt(listener.origin);
+      await writeCredentialsTokenOnlyForServerId(SERVER_ID, { token: 'fixture-typed-command' });
+      boundary.failWith(new IrohError('home_unreachable', 'Home is off'));
+      const { dispatchCli } = await import('@/cli/dispatch');
+      const exitCode = process.exitCode;
+      const output = captureStdoutJsonOutput<{ ok: boolean; error: { code: string } }>();
+      try {
+        await dispatchCli({ args: ['session', 'list', '--json'], rawArgv: ['happier', 'session', 'list', '--json'], terminalRuntime: null });
+        // Not `timeout`: the command doesn't keep asking a Home that already failed to answer.
+        expect(output.json()).toMatchObject({ ok: false, error: { code: 'server_unreachable' } });
+      } finally {
+        output.restore();
+      }
+      const written = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        await dispatchCli({ args: ['session', 'list'], rawArgv: ['happier', 'session', 'list'], terminalRuntime: null });
+        expect(written.mock.calls.flat().join('\n')).toContain(`Home ${new URL(listener.origin).host} could not be reached`);
+      } finally {
+        written.mockRestore();
+        process.exitCode = exitCode;
+      }
+    }, 150_000);
+
+    it('ends instead of serving other programs without a connection when the Home is off', async () => {
+      const listener = await listenAsHome('srv_other_home');
+      await listener.close();
+      await saveHomeAt(listener.origin);
+      await writeCredentialsTokenOnlyForServerId(SERVER_ID, { token: 'fixture-typed-command' });
+      const { runMcpServeCommand } = await import('@/cli/commands/mcp/serve');
+      const { resolveMcpCommandDeps } = await import('@/cli/commands/mcp/deps');
+      const { disableMcpStdioConsolePatch } = await import('@/mcp/server/mcpStdioConsolePatch');
+      const connectMcpStdio = vi.fn(async () => undefined);
+      const serve = async () => await runMcpServeCommand(['serve'], resolveMcpCommandDeps({
+        bootstrapAccountSettingsContext: vi.fn(async () => ({ settings: {} }) as any),
+        ensureMachineIdForCredentials: async () => ({ machineId: 'machine-1' }),
+        connectMcpStdio,
+      }));
+      try {
+        boundary.failWith(new IrohError('home_unreachable', 'Home is off'));
+        await expect(serve()).rejects.toMatchObject({ code: 'home_unreachable' });
+        // A refusal is not an outage: its own cause stays.
+        boundary.failWith(new IrohError('identity_mismatch', 'Not this Home'));
+        await expect(serve()).rejects.toMatchObject({ code: 'identity_mismatch' });
+      } finally {
+        disableMcpStdioConsolePatch();
+      }
+      expect(connectMcpStdio).not.toHaveBeenCalled();
+      expect(boundary.endpoints.size).toBe(0);
+    }, 60_000);
+
+    it('checks the stored sign-in for the status report over the private connection', async () => {
+      const listener = await listenAsHome('srv_other_home');
+      await listener.close();
+      await saveHomeAt(listener.origin);
+      await writeCredentialsTokenOnlyForServerId(SERVER_ID, { token: 'fixture-typed-command' });
+      boundary.serveAccountRoutes((request, response) => {
+        const signedIn = request.headers.authorization === 'Bearer fixture-typed-command';
+        response.writeHead(signedIn ? 200 : 401, { 'content-type': 'application/json' }).end(JSON.stringify({ id: 'account-a' }));
+      });
+      const { resolveDoctorRepairAuthContext } = await import('@/diagnostics/doctorRepair/resolveDoctorRepairAuthContext');
+      for (const targetServerId of [null, SERVER_ID]) {
+        const { authSignals } = await runWithTypedCommandHomeTransport(() => resolveDoctorRepairAuthContext({ targetServerId }));
+        expect(authSignals.find(signal => signal.serverId === SERVER_ID)).toMatchObject({ isActive: true, credentialState: 'valid' });
+      }
+    }, 60_000);
+
+    it('stays at the Home’s own address on the Home’s own computer', async () => {
+      const listener = await listenAsHome(DESCRIPTOR.homeServerIdentityId);
+      await saveHomeAt(listener.origin);
+      try {
+        expect(await runWithTypedCommandHomeTransport(async () => resolveServerHttpBaseUrl())).toBe(listener.origin);
+        expect(boundary.openedTunnels()).toBe(0);
+      } finally {
+        await listener.close();
+      }
+    });
+
+    it('still runs, and reports the outage itself, when the private connection fails too', async () => {
+      const listener = await listenAsHome('srv_other_home');
+      await listener.close();
+      await saveHomeAt(listener.origin);
+      boundary.failWith(new IrohError('home_unreachable', 'Home is off'));
+
+      expect(await runWithTypedCommandHomeTransport(async () => resolveServerHttpBaseUrl())).toBe(listener.origin);
+      expect(boundary.endpoints.size).toBe(0);
+    });
   });
 
   it.each(['private connection', 'private connection beside an unreachable address', 'saved local address', 'native cleanup failure'] as const)(
@@ -345,7 +654,7 @@ describe('runWithRunnerHomeTransport', () => {
     expect(boundary.endpoints.size).toBe(0);
   });
 
-  it.each(['socket reconnect', 'new Session'] as const)('recovers the Session Host bridge when %s reaches it first after Home returns', async (first) => {
+  it.each(['socket reconnect', 'new Session', 'new Session with unreadable native state'] as const)('recovers the Session Host bridge when %s reaches it first after Home returns', async (first) => {
     let serving = false;
     const web = createServer((request, response) => {
       response.setHeader('content-type', 'application/json');
@@ -362,10 +671,11 @@ describe('runWithRunnerHomeTransport', () => {
     try {
       const address = web.address();
       if (!address || typeof address === 'string') throw new Error('Expected HTTP test address');
-      const descriptor = HomeConnectionDescriptorV1Schema.parse({ ...DESCRIPTOR,
-        endpoints: [...DESCRIPTOR.endpoints, { kind: 'https', url: `http://127.0.0.1:${address.port}` }] });
+      const homeUrl = `http://127.0.0.1:${address.port}`;
+      const descriptor = HomeConnectionDescriptorV1Schema.parse({ ...DESCRIPTOR, canonicalServerUrl: homeUrl,
+        endpoints: [...DESCRIPTOR.endpoints, { kind: 'https', url: homeUrl }] });
       await updateSettings(settings => ({ ...settings, servers: { ...settings.servers, [SERVER_ID]: {
-        ...settings.servers![SERVER_ID], homeConnectionDescriptor: descriptor,
+        ...settings.servers![SERVER_ID], serverUrl: homeUrl, homeConnectionDescriptor: descriptor,
       } } }));
       const probe = (serverUrl: string) => createLoopbackReadinessProbe({ serverUrl, token: 'fixture-session-token' });
       await runWithRunnerHomeTransport(async () => {
@@ -375,17 +685,27 @@ describe('runWithRunnerHomeTransport', () => {
         boundary.disconnectHome();
         expect(await readiness()).toMatchObject({ status: 'server_unreachable' });
         serving = true;
+        const statusRead = first === 'new Session with unreadable native state'
+          ? vi.spyOn(boundary.native, 'getTunnelStatus').mockRejectedValue(new Error('Cannot read tunnel status'))
+          : null;
         if (first === 'socket reconnect') expect(await readiness()).toEqual({ status: 'ready' });
 
-        await runAddedHostedSession({ environment: {}, workingDirectory: homeDir, end: () => undefined }, async () => {
+        const startSession = () => runAddedHostedSession({ environment: {}, workingDirectory: homeDir, end: () => undefined }, async () => {
           await runWithRunnerHomeTransport(async () => {
             const nextSession = createAccountSessionClientTransport('fixture-session-token');
             expect(nextSession.serverUrl).toBe(runningSession.serverUrl);
             expect((await fetchWithConfiguredHomeTransport(`${nextSession.serverUrl}/v1/features`)).status).toBe(200);
           });
         });
-        expect(await readiness()).toEqual({ status: 'ready' });
-        expect(boundary.listeners.size).toBe(0);
+        try {
+          await startSession();
+          expect(boundary.listeners.size).toBe(0);
+          await startSession();
+          if (statusRead) expect(statusRead).toHaveBeenCalledOnce();
+          expect(await readiness()).toEqual({ status: 'ready' });
+        } finally {
+          statusRead?.mockRestore();
+        }
       });
       await runWithRunnerHomeTransport(async () => {
         expect(resolveServerHttpBaseUrl()).toBe(`http://127.0.0.1:${address.port}`);
@@ -460,6 +780,33 @@ describe('runWithRunnerHomeTransport', () => {
     expect(boundary.listeners.size).toBe(0);
     expect(boundary.endpoints.size).toBe(0);
   });
+
+  it.each(['missing', 'expired', 'key_mismatch', 'rejected'] as const)(
+    'stops a fresh Session Host on a protected certificate failure (%s) before dialing', async reason => {
+      const descriptor = HomeConnectionDescriptorV1Schema.parse({ ...DESCRIPTOR, endpoints: [
+        { kind: 'https', url: DESCRIPTOR.canonicalServerUrl }, ...DESCRIPTOR.endpoints,
+      ] });
+      await updateSettings(settings => ({ ...settings, servers: { ...settings.servers, [SERVER_ID]: {
+        ...settings.servers![SERVER_ID], homeConnectionDescriptor: descriptor,
+      } } }));
+      reloadConfiguration();
+      vi.stubGlobal('fetch', vi.fn(async input => {
+        if (String(input) === DESCRIPTOR.canonicalServerUrl + '/v1/features') {
+          throw new HomeClientCertificateUnavailableError(reason);
+        }
+        return new Response(JSON.stringify({ features: {}, capabilities: {
+          serverIdentity: { serverIdentityId: DESCRIPTOR.homeServerIdentityId },
+        } }));
+      }));
+      const run = vi.fn(async () => 'must-not-run');
+
+      await expect(runWithRunnerHomeTransport(run)).rejects.toMatchObject({
+        probe: { failure: { code: 'client_certificate_unavailable', reason } },
+      });
+      expect(run).not.toHaveBeenCalled();
+      expect(boundary.openedTunnels()).toBe(0);
+    },
+  );
 
   it('settles an unavailable Iroh-only Home with its typed error and releases the endpoint', async () => {
     const unavailable = new IrohError('home_unreachable', 'Home unavailable at native boundary');

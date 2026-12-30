@@ -6,6 +6,8 @@ import type { PluginActionApprovalScopeV2 } from './v2.js';
 import { isSavedDatabaseQueryReadActionV1, readDatabaseActionAutomationMetadataV1 } from '../../actions/databaseActionMetadata.js';
 import type { DatabaseTargetV1 } from '../../databases/databaseTargetIdentityV1.js';
 import { projectAutomationDatabaseFindingSubjectV1 } from '../../automations/automationSubjectV1.js';
+import { ActionArtifactApprovalScopeV1Schema, type ActionArtifactApprovalScopeV1 } from '../../actions/actionSettings.js';
+import { projectTargetActionApprovalInput } from '../../actions/targetActionApprovalInputProjection.js';
 import { readInputPath } from '../../inputs/inputPredicates.js';
 
 /** Static picker metadata comes from the same approval scope used at invocation. */
@@ -21,6 +23,7 @@ export function readPluginActionApprovalScopeSubjectKindV1(args: Readonly<{
 > {
   if (!args.declaration) return { ok: true, subjectKind: null };
   if (typeof args.declaration === 'string') return { ok: true, subjectKind: { kind: args.declaration } };
+  if (args.declaration.kind === 'artifact') return { ok: true, subjectKind: null };
   const definition = readPluginAutomationSubjectKindV1({ ...args, subjectKindId: args.declaration.subjectKindId });
   if (!definition) return { ok: false, code: 'subject_kind_unavailable' };
   return { ok: true, subjectKind: { kind: 'plugin', pluginId: args.pluginId,
@@ -34,8 +37,9 @@ export function projectPluginActionApprovalScopeV1(args: Readonly<{
   pluginId?: string;
   subjectKinds?: readonly PluginAutomationSubjectKindDeclarationV1[];
   input: unknown;
+  secretInputPaths?: readonly string[];
   serverId: string | null | undefined;
-}>): PluginAutomationSubjectProjectionReadV1 {
+}>): PluginAutomationSubjectProjectionReadV1 & Readonly<{ artifactApprovalScope?: ActionArtifactApprovalScopeV1 }> {
   const database = args.actionId ? readDatabaseActionAutomationMetadataV1(args.actionId) : undefined;
   if (database) {
     // Workbench resolves a saved revision and admits its connection during execution.
@@ -47,6 +51,19 @@ export function projectPluginActionApprovalScopeV1(args: Readonly<{
       subject: projectAutomationDatabaseFindingSubjectV1(args.serverId, target) }] };
   }
   if (typeof args.declaration === 'object') {
+    if (args.declaration.kind === 'artifact') {
+      // Scope metadata shares the approval input's confidentiality boundary.
+      const visibleInput = projectTargetActionApprovalInput(args.input, args.secretInputPaths ?? []);
+      const ref = readRecord(readInputPath(visibleInput?.input, args.declaration.field));
+      if (!args.serverId || ref.serverId !== args.serverId || (ref.kind !== undefined && ref.kind !== 'artifact')) {
+        return { ok: true, subjects: [] };
+      }
+      // The visible approval substitutes a string for an exact secret field. Its
+      // value cannot be used as an identity, even when the real value was that string.
+      if (visibleInput?.confidentialPaths.includes(`${args.declaration.field}.artifactId`)) return { ok: true, subjects: [] };
+      const scope = ActionArtifactApprovalScopeV1Schema.safeParse({ kind: 'artifact', artifactId: ref.artifactId });
+      return { ok: true, subjects: [], ...(scope.success ? { artifactApprovalScope: scope.data } : {}) };
+    }
     if (!args.serverId || !args.pluginId) return { ok: false, code: 'subject_kind_unavailable' };
     return projectPluginAutomationSubjectsV1({ serverId: args.serverId, pluginId: args.pluginId,
       projections: [args.declaration], value: args.input, subjectKinds: args.subjectKinds ?? [] });

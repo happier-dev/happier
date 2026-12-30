@@ -40,16 +40,19 @@ vi.mock('@/sync/domains/state/storage', () =>
 );
 
 import { useSessionCompanionController } from './useSessionCompanionController';
+import type { SessionCompanionItemRefV1 } from './sessionCompanionPreference';
 
-const SUMMARY = { kind: 'builtin', id: 'session_summary' };
+const SUMMARY = { kind: 'builtin', id: 'session_summary' } as const;
 /** What a first Show seeds (crows B): the status block, then the four row sections. */
-const SECTIONS = ['environment', 'running', 'usage', 'links'].map(id => ({ kind: 'builtin', id }));
+const SECTIONS = (['environment', 'running', 'usage', 'links'] as const)
+    .map((id): SessionCompanionItemRefV1 => ({ kind: 'builtin', id }));
 const DEFAULT_ITEMS = [SUMMARY, ...SECTIONS];
 
-async function mountController(serverId: string | null = 'home-a') {
+async function mountController(serverId: string | null = 'home-a', presentation?: 'full') {
     return await renderHook(() => useSessionCompanionController({
         sessionId: 'session-1',
         serverId,
+        presentation,
         openFullSurface: () => {},
     }));
 }
@@ -93,6 +96,57 @@ describe('useSessionCompanionController', () => {
     });
 
     const storedNow = (accountId = local.accountId) => local.byKey[`${accountId}:home-a:session-1`];
+
+    it('projects first-open defaults for the full page without opting into the inset or writing', async () => {
+        const full = await mountController('home-a', 'full');
+        const inset = await mountController();
+        expect(full.getCurrent().preference).toMatchObject({ visible: false, items: DEFAULT_ITEMS });
+        expect(inset.getCurrent().preference).toMatchObject({ visible: false, items: [] });
+        expect(storedNow()).toBeUndefined();
+
+        inset.getCurrent().show({ kind: 'builtin', id: 'agent_plan' });
+        expect((await full.rerender()).preference).toMatchObject({
+            visible: true, items: [{ kind: 'builtin', id: 'agent_plan' }],
+        });
+    });
+
+    it('adds to the defaults through the shared mutation controller before the first full-page write', async () => {
+        const writer = (await mountController()).getCurrent();
+        const plan = { kind: 'builtin', id: 'agent_plan' } as const;
+        writer.addItem(plan);
+        expect(storedNow()).toMatchObject({ visible: false, items: [...DEFAULT_ITEMS, plan] });
+    });
+
+    it('reopens Overview with the person’s order and the removed widget still hidden', async () => {
+        const owner = await mountController();
+        const writer = owner.getCurrent();
+        writer.moveItem(SUMMARY, 2);
+        writer.removeItem(SECTIONS[1]!);
+        await owner.unmount();
+
+        const reopened = await mountController('home-a', 'full');
+        try {
+            expect(reopened.getCurrent().preference.items).toEqual([SECTIONS[0], SUMMARY, ...SECTIONS.slice(2)]);
+        } finally {
+            await reopened.unmount();
+        }
+    });
+
+    it('restyles a default item on the first write', async () => {
+        const writer = (await mountController()).getCurrent();
+        writer.setItemFrameStyle(SUMMARY, 'card');
+        expect(storedNow()).toMatchObject({ visible: false, items: [{ ...SUMMARY, frameStyle: 'card' }, ...SECTIONS] });
+    });
+
+    it('removes from the defaults on the first write and reopens with an explicitly emptied composition', async () => {
+        const writer = (await mountController()).getCurrent();
+        writer.removeItem(SUMMARY);
+        expect(storedNow()).toMatchObject({ visible: false, items: SECTIONS });
+        for (const section of SECTIONS) writer.removeItem(section);
+        const reopened = await mountController('home-a', 'full');
+        expect(reopened.getCurrent().preference.items).toEqual([]);
+        expect(storedNow()).toMatchObject({ visible: false, items: [] });
+    });
 
     it('seeds and persists the status block and row sections when the Companion is first revealed', async () => {
         const hook = await mountController();

@@ -43,10 +43,12 @@ import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionErro
 import {
     deleteWorkflowDefinition,
     exportSavedWorkflowDocument,
+    getWorkflowDefinition,
 } from '@/sync/domains/workflows/workflowDefinitionActions';
-import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
+import { createWorkflowDefinitionRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { t } from '@/text';
 
+import { showWorkflowCopyTo } from '../actions/showWorkflowCopyTo';
 import { confirmWorkflowDocumentExport } from '../actions/confirmWorkflowDocumentExport';
 import { readAccountCloudDataViewSchedule } from '../triggers/accountTriggerRows';
 import { WORKFLOWS_IMPORT_ROUTE, WORKFLOWS_NEW_ROUTE } from '../workflowsRoutes';
@@ -58,9 +60,9 @@ import {
     useWorkflowRunWindow,
     type WorkflowLibraryDefinition,
 } from './workflowLibraryReads';
-import { WorkflowRunStripView } from './WorkflowRunStripView';
+import { renderWorkflowRowNote, WorkflowRunStripView } from './WorkflowRunStripView';
 import { readCollectionPluginDetails, useCollectionListExtensions } from '@/components/ui/lists/collection/useCollectionListExtensions';
-import { buildWorkflowLibraryCard, buildWorkflowLibraryFields, readWorkflowLibraryRowFacts, readWorkflowLibraryRowMarks, readWorkflowLineThree, resolveWorkflowRowDetails, workflowLibraryExtensionFacts, workflowRowDetailChoices,
+import { buildWorkflowLibraryCard, buildWorkflowLibraryFields, readWorkflowLibraryRowFacts, readWorkflowLibraryRowMarks, readWorkflowLineThree, resolveWorkflowRowDetails, workflowLibraryExtensionFacts, workflowCardDetailChoices,
     WorkflowLibraryStateWord, readWorkflowLibraryLineTrigger, type WorkflowLibraryRowFacts } from './workflowLibraryCells';
 import { WorkflowMarks } from '../presentation/WorkflowMarks';
 import { WorkflowListExtensionDemand, WORKFLOWS_COLLECTION_ID } from './WorkflowListExtensionDemand';
@@ -68,6 +70,7 @@ import { WorkflowsViewGroupBy, WorkflowsViewNewSection, WorkflowsViewRowDetails 
 import { WorkflowsLibraryHeaderActions } from './WorkflowsLibraryHeaderActions';
 import { workflowLibraryProjectAxis } from './workflowLibraryProjectGroups';
 import { WorkflowExamplesSection } from './WorkflowExamplesSection';
+import { WorkflowsWaitingDates } from './WorkflowsWaitingDates';
 import { WorkflowBuiltinsSection } from './WorkflowBuiltinsSection';
 import { WorkflowRepositorySection } from './WorkflowRepositorySection';
 import { showWorkflowRepositoryCopySheet } from './WorkflowRepositoryCopySheet';
@@ -76,17 +79,14 @@ import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountS
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
 import { useWorkflowAgentAuthoring } from '../authoring/useWorkflowAgentAuthoring';
 import { buildWorkflowAgentAuthoringSeed } from '@/sync/domains/workflows/workflowAgentAuthoringSeed';
-import { formatNextScheduledRun } from '../triggers/formatTriggerSummary';
-import { isWorkflowTriggerSourceGone } from '../triggers/sessionTriggerGroups';
+import { describeWorkflowTriggerUnavailableSource, isWorkflowTriggerSourceGone } from '../triggers/sessionTriggerGroups';
 import { formatWorkflowDefinitionContentUnavailableReason, formatWorkflowDefinitionLibraryTitle, formatWorkflowProblemMessage } from '../presentation/workflowProblemPresentation';
 import { useAccountWorkflowEditor } from '../triggers/useAccountWorkflowEditor';
 
 import { AddressedAccountTriggers } from '../triggers/AddressedAccountTriggers';
 import { readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
-import { AccountWorkflowRowAnchor, isAccountWorkflowOff, isAccountWorkflowReviewRequired,
-    type AccountWorkflowLibraryRow } from './AccountWorkflowRowAnchor';
-import { isWorkflowLibraryTriggerSetOff } from './workflowLibraryCollection';
-import { accountWorkflowTriggerSets } from '@/sync/domains/workflows/workflowTriggerQuery';
+import { AccountWorkflowRowAnchor, type AccountWorkflowLibraryRow } from './AccountWorkflowRowAnchor';
+import { readDefinitionToggle } from './workflowDefinitionToggle';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { useWorkflowLibraryView, workflowLibraryRowTitle as rowTitle, type WorkflowLibraryRow } from './useWorkflowLibraryView';
 import { groupSessionFolderSelectionTargets, projectSessionFolderSelectionTargets, useSessionFolderProjectDisplay } from '@/components/sessions/organization/sessionFolderSelectionOptions';
@@ -96,7 +96,8 @@ import { useActiveHomeUnavailable } from '@/components/navigation/connectionStat
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { WorkflowCollectionSelection } from './WorkflowCollectionSelection';
 import { SelectionActionBarReserve } from '@/components/ui/selection/SelectionActionBar';
-import { openWorkflowToRun } from '../run/workflowRunPress';
+import { readPressedStartAnchor, useWorkflowPressedStart } from '../run/useWorkflowPressedStart';
+import type { WorkflowPressedStartRequest } from '../run/WorkflowPressedStart';
 
 /**
  * The Collection's rows: saved and Account Workflows (one Library, Q7), shared and plugin workflows.
@@ -123,14 +124,18 @@ const BUILTIN_CARDS = { minCardWidth: WORKFLOW_CARD_MIN_WIDTH_PX } as const;
 
 type LibraryRowCommands = Readonly<{
     deleting: ReadonlySet<string>;
+    /** The row whose start sheet is being prepared. */
+    startingKey: string | null;
     focusRequest: Readonly<{ key: string }> | undefined;
     /** Opens the exact run the summary names as needing you, at its first actionable item. */
     openRun: (runId: string) => void;
-    run: (definitionId: string) => void;
+    /** Opens the start sheet at the pressed row's own control; the page stays. */
+    run: (rowKey: string, request: WorkflowPressedStartRequest) => void;
     exportJson: (definitionId: string) => void;
+    copyTo: (definitionId: string, anchor?: ShareSheetAnchor) => void;
     copyToRepository: (definitionId: string, remove: () => void) => void;
     /** Opens the one document share sheet (INT I2) for a workflow the caller owns (07 S7 Share). */
-    share: (definition: WorkflowLibraryDefinition, href: string, anchor?: ShareSheetAnchor) => void;
+    share: (definition: WorkflowLibraryDefinition, anchor?: ShareSheetAnchor) => void;
     remove: (definition: WorkflowLibraryDefinition) => void;
     workflowSections: ReturnType<typeof useWorkflowLibraryView>['workflowSections'];
 }>;
@@ -176,7 +181,8 @@ export function WorkflowsLibraryHome(): React.ReactElement {
     const display = useCollectionDisplayOptions('workflow', phone);
     // The visible column owns scope, filter and search. The page keeps its own list controller,
     // and presents those controls when the column is collapsed; the phone head lends its controller.
-    const ownLibraryView = useWorkflowLibraryView(focused && lent === null, lent === null, {
+    const ownLibraryView = useWorkflowLibraryView(presented && lent === null, lent === null, {
+        focused,
         enabled: lent === null,
         projectGrouping: display.groupBy === 'project',
     });
@@ -199,6 +205,8 @@ export function WorkflowsLibraryHome(): React.ReactElement {
         && !libraryView.hasActiveFilter;
     // Only a presented, eligible empty library needs history to distinguish first visit from returning to it.
     const history = useWorkflowRunWindow('all', { enabled: firstVisitEligible, demanded: presented });
+    // Without a schedule no date can wait, so the page asks for none.
+    const hasSchedule = libraryView.accountWorkflows.sets.some(set => set.triggers.some(trigger => trigger.kind === 'schedule'));
     const allRows = libraryView.rows;
     const rows = React.useMemo(() => allRows.filter((row): row is LibraryRow => row.group !== 'builtin'), [allRows]);
     const accountEditor = useAccountWorkflowEditor({ read: libraryView.accountWorkflows, titlesEnabled: false });
@@ -207,14 +215,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
         openers.current.set(key, open);
         return () => { if (openers.current.get(key) === open) openers.current.delete(key); };
     }, []);
-    const setsByDefinition = React.useMemo(() => {
-        const byDefinition = new Map<string, WorkflowTriggerSetV1[]>();
-        for (const set of accountWorkflowTriggerSets(libraryView.accountWorkflows.sets)) {
-            if (set.target?.kind !== 'workflow') continue;
-            byDefinition.set(set.target.ref, [...byDefinition.get(set.target.ref) ?? [], set]);
-        }
-        return byDefinition;
-    }, [libraryView.accountWorkflows.sets]);
+    const { setsByDefinition } = libraryView;
     const accountRows = React.useMemo((): AccountWorkflowRows => ({ editor: accountEditor, setsByDefinition, register,
         deepLinkAutomationId: !addressedHome && typeof params.trigger === 'string' ? params.trigger : null }),
         [accountEditor, setsByDefinition, register, params.trigger, addressedHome]);
@@ -288,7 +289,8 @@ export function WorkflowsLibraryHome(): React.ReactElement {
         openKey: null,
         onOpenChange: openDefinition,
     });
-    const commands = useLibraryRowCommands(library.deletedDefinitionId, workflowSections, libraryView.lifetime);
+    const { start, startSheet } = useWorkflowPressedStart();
+    const commands = useLibraryRowCommands(library.deletedDefinitionId, workflowSections, libraryView.lifetime, start);
     const { anatomy, pluginDetails } = useLibraryAnatomy(display.presentation, commands.openRun, display.lines, display.details);
     const groupOptions = <WorkflowsViewGroupBy groupBy={display.groupBy} onChange={display.setGroupBy} testIDPrefix="workflows-home:view:group" />;
     const newSectionOption = <WorkflowsViewNewSection onPress={workflowSections.create} testID="workflows-home:view:new-section" />;
@@ -423,14 +425,14 @@ export function WorkflowsLibraryHome(): React.ReactElement {
             action={library.failure?.repairLabel ? { label: library.failure.repairLabel, onPress: library.retry } : undefined}
             accessibilitySemantics="alert"
         />
-    ) : libraryView.filteredToNoMatches ? (
+    ) : library.status === 'failed' || libraryView.accountWorkflows.status === 'failed' ? null : libraryView.filteredToNoMatches ? (
         <EmptyState
             testID="workflows-home:noMatch"
             layout="inline"
             iconName="magnifying-glass"
             title={t('common.noMatches')}
         />
-    ) : libraryLoading || accountFailed ? null : inHunts ? (
+    ) : libraryLoading ? null : inHunts ? (
         // The Hunts view with no saved Hunt yet: what a Hunt is, and New hunt (lab hunts-empty).
         <EmptyState
             testID="workflows-home:huntsEmpty"
@@ -466,6 +468,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
                             <WorkflowsFirstVisit onNewWorkflow={newWorkflow} onCreateWithAgent={createWithAgent} />
                         ) : <>
                             {header}
+                            <WorkflowsWaitingDates demanded={presented && hasSchedule} editor={accountEditor} />
                             {libraryStateBesideRows ? empty : null}
                             <Collection<LibraryRow>
                                 testID="workflows-home:collection"
@@ -491,13 +494,15 @@ export function WorkflowsLibraryHome(): React.ReactElement {
                                 loading={libraryLoading}
                                 empty={empty}
                             />
-                            <WorkflowLibraryFreshness library={library} hasRows={library.definitions.length > 0} sourceSummaries={libraryView.sourceSummaries} />
+                            <WorkflowLibraryFreshness library={library} hasRows={library.definitions.length > 0} sourceSummaries={libraryView.sourceSummaries} hasHomeStatus={columnListsBuiltins} />
                             {accountFailed ? <SurfaceFreshnessLine testID="workflows-home:account-failed" tone="warning"
                                 reason={t('workflows.triggers.section.accountLoadFailed')}
                                 action={{ label: t('workflows.triggers.popover.tryAgain'), onPress: libraryView.accountWorkflows.retry }} /> : null}
                             <AddressedAccountTriggers triggerLinkAnchor={libraryFrame} />
                         </>}
-                        <WorkflowRepositorySection lifetime={libraryView.lifetime} focused={focused} needle={needle}
+                        <WorkflowRepositorySection lifetime={libraryView.lifetime} needle={needle}
+                            showRecentRuns={resolveWorkflowRowDetails(display.details).recentRuns}
+                            presentation={display.presentation === 'list' ? 'list' : 'table'}
                             onNewWorkflow={newWorkflow} />
                         {firstVisit ? (
                             <View style={styles.importLine}>
@@ -526,6 +531,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
                     rows={ownedDefinitions} lifetime={libraryView.lifetime} /> : null}
                 </View>
                 {firstVisit ? null : accountEditor.popover}
+                {startSheet}
             </AccountWorkflowRowsContext.Provider>
         </LibraryRowCommandsContext.Provider>
     );
@@ -589,7 +595,7 @@ function WorkflowsHomeToolbar(props: WorkflowsHomeSpaceHeaderBandProps & Readonl
                     afterColumns={props.newSectionOption}
                 /> : <CollectionColumnsMenuTrigger testID="workflows-home:view" trigger="labelled" label={t('workflows.destination.columns.view')}>
                     {props.groupOptions}
-                    <WorkflowsViewRowDetails choices={workflowRowDetailChoices(display.details, props.pluginDetails)} onChange={display.setDetail}
+                    <WorkflowsViewRowDetails choices={workflowCardDetailChoices(display.details)} onChange={display.setDetail}
                         testIDPrefix="workflows-home:view:detail" />
                     {props.newSectionOption}
                 </CollectionColumnsMenuTrigger>}
@@ -638,20 +644,10 @@ function useLibraryAnatomy(
             },
         };
     }, [details, extensions.details, readFacts, rowDetails]);
-    const nextRun = React.useMemo(() => [{
-        key: 'nextRun',
-        title: t('automations.detail.overview.nextRunTitle'),
-        minWidth: 112,
-        priority: 0,
-        defaultHidden: true,
-        render: row => !isAccountRow(row) && row.group !== 'fromPlugins' && row.definition.nextRunAt !== null
-            ? formatNextScheduledRun(row.definition.nextRunAt) : null,
-    }] satisfies readonly CollectionField<LibraryRow>[], []);
-    // Scene 8 table order: Workflow, Uses, Trigger, Steps, Last run, Next run (opt-in), Last 8 runs, State.
     const fields = React.useMemo(() => {
-        const [uses, trigger, steps, lastRun, recentRuns, state] = buildWorkflowLibraryFields(readFacts, (runId) => openRunRef.current(runId));
-        return [uses!, trigger!, steps!, lastRun!, ...nextRun, recentRuns!, ...extensions.columns, state!];
-    }, [extensions.columns, nextRun, readFacts]);
+        const [uses, trigger, steps, lastRun, nextRun, recentRuns, state] = buildWorkflowLibraryFields(readFacts, (runId) => openRunRef.current(runId));
+        return [uses!, trigger!, steps!, lastRun!, nextRun!, recentRuns!, ...extensions.columns, state!];
+    }, [extensions.columns, readFacts]);
 
     const anatomy = React.useMemo((): CollectionAnatomy<LibraryRow> => ({
         wrapItem: (row, children) => isAccountRow(row) ? <AccountWorkflowHomeRow row={row}>{children}</AccountWorkflowHomeRow>
@@ -668,7 +664,7 @@ function useLibraryAnatomy(
             const trigger = !rowDetails.trigger ? null
                 : readWorkflowLibraryLineTrigger(readFacts(row)) ?? (row.group === 'fromPlugins' ? row.plugin.description ?? null : null);
             const extension = readCollectionPluginDetails(extensions.details, details, row, 'context');
-            return [trigger, extension].filter(Boolean).join(' · ') || null;
+            return [rowDetails.recentRuns ? readFacts(row).testStop : null, trigger, extension].filter(Boolean).join(' · ') || null;
         },
         // Lines 3 (scene 8 "Lines × details"): the row's opt-in details on their own line.
         listDetail: lines === 3 && !table ? (row) => {
@@ -699,7 +695,7 @@ function useLibraryAnatomy(
         }),
         // A plugin row's read-only fact is its group's description, not a per-row note (F9). The table draws no Reason
         // column: its rows keep one height, so the reason follows the name on its line, quiet (UI refinements 21:44Z, 6b).
-        ...(table ? { titleSuffix: readLibraryRowReason } : { reason: readLibraryRowReason }),
+        ...(table ? { titleSuffix: (row: LibraryRow) => renderWorkflowRowNote(readLibraryRowReason(row) ?? (rowDetails.recentRuns ? readFacts(row).testStop : null)) } : { reason: readLibraryRowReason }),
         // The compact trigger cell keeps one line. The row announces the full summary and opens the trigger details.
         accessibilityLabel: (row) => {
             const title = rowTitle(row);
@@ -712,9 +708,10 @@ function useLibraryAnatomy(
     return { anatomy, pluginDetails: extensions.details };
 }
 
-/** Why a row can't run as it is: a legacy Account trigger to review, or a saved definition that can't be read. */
+/** Why a row can't run as it is: an Account trigger to review or whose computer or file is unavailable, or a saved definition that can't be read. */
 function readLibraryRowReason(row: LibraryRow): string | null {
-    if (isAccountRow(row)) return isAccountWorkflowReviewRequired(row) ? t('workflows.triggers.legacy.reviewReason') : null;
+    if (isAccountRow(row)) return row.reviewRequired ? t('workflows.triggers.legacy.reviewReason')
+        : describeWorkflowTriggerUnavailableSource(row.accountTrigger);
     if (row.group === 'fromPlugins') return null;
     return row.definition.contentStatus === 'unavailable'
         ? formatWorkflowDefinitionContentUnavailableReason(row.definition.contentUnavailableReason) : null;
@@ -734,31 +731,16 @@ function useLibraryRowActions(row: LibraryRow): CollectionRowActions {
             if (id === 'remove') void accountRows?.editor.remove(target);
         },
     };
-    const off = isAccountWorkflowOff(row);
+    const off = row.triggerSetOff;
     return {
         busy: accountRows?.editor.pending.has(row.accountTrigger.automationId) === true,
         secondaryActionAccessibilityLabel: t('workflows.destination.rowMenu.accessibility'),
         secondaryActions: [{ id: 'toggle', label: t(off ? 'workflows.triggers.popover.turnOn' : 'workflows.triggers.popover.turnOff'),
-            disabled: isAccountWorkflowReviewRequired(row) }],
+            disabled: row.reviewRequired }],
         onSecondaryAction: (id) => {
             if (id === 'toggle') void accountRows?.editor.toggle(target, off);
         },
     };
-}
-
-/**
- * Switches a saved Workflow on or off as a whole, so its triggers keep their own switches. A single trigger that is off
- * by its own switch goes on itself; which of several to switch on is chosen in the editor, so nothing is offered then.
- */
-function readDefinitionToggle(sets: readonly WorkflowTriggerSetV1[]) {
-    const switchable = sets.filter(set => set.triggers.length > 0 && !set.turnOffPending && !set.contentLost
-        && set.legacy?.lockedReason !== 'review_required');
-    const off = switchable.every(isWorkflowLibraryTriggerSetOff);
-    const targets = switchable.filter(set => isWorkflowLibraryTriggerSetOff(set) === off).flatMap((set): { automationId: string; triggerId: typeof set.triggers[number]['id'] | null }[] => {
-        if (set.triggers.some(trigger => trigger.enabled)) return [{ automationId: set.automationId, triggerId: null }];
-        return set.triggers.length === 1 ? [{ automationId: set.automationId, triggerId: set.triggers[0]!.id }] : [];
-    });
-    return targets.length === 0 ? null : { off, targets };
 }
 
 /** A saved, shared or plugin row's own menu: Run now, Turn on or off, Export JSON, and Delete for workflows you own. */
@@ -773,7 +755,7 @@ function useDefinitionRowActions(row: Exclude<LibraryRow, AccountWorkflowLibrary
         : readDefinitionToggle(accountRows?.setsByDefinition.get(row.definition.definitionId) ?? []);
     const unavailable = row.group !== 'fromPlugins' && row.definition.contentStatus === 'unavailable';
     return {
-        busy: commands?.deleting.has(row.key) === true
+        busy: commands?.deleting.has(row.key) === true || commands?.startingKey === row.key
             || toggle?.targets.some(target => accountRows?.editor.pending.has(target.automationId)) === true,
         secondaryActionAccessibilityLabel: t('workflows.destination.rowMenu.accessibility'),
         secondaryActions: [
@@ -781,9 +763,13 @@ function useDefinitionRowActions(row: Exclude<LibraryRow, AccountWorkflowLibrary
             ...(row.group !== 'fromPlugins' && commands?.workflowSections.assignmentFor(row.definition.definitionId) !== undefined
                 ? [{ id: 'moveToSection', label: t('sessionsList.moveToFolder') }] : []),
             { id: 'run', label: t('workflows.destination.rowMenu.runNow'), disabled: unavailable },
-            ...(toggle ? [{ id: 'toggle', label: t(toggle.off ? 'workflows.triggers.popover.turnOn' : 'workflows.triggers.popover.turnOff') }] : []),
+            ...(row.group !== 'fromPlugins' && row.definition.purpose === 'suite' && !unavailable
+                ? [{ id: 'chooseTests', label: t('workflows.start.tests.choose') }] : []),
+            ...(toggle ? [{ id: 'toggle', label: t(toggle.labelKey) }] : []),
             ...(owned ? [{ id: 'share', label: t('workflows.destination.rowMenu.share') }] : []),
             ...(row.group === 'fromPlugins' ? [] : [{ id: 'export', label: t('workflows.exportJson') }]),
+            ...(row.group !== 'fromPlugins' && !unavailable && commands
+                ? [{ id: 'copyTo', label: t('artifacts.browser.actions.copyTo') }] : []),
             ...(owned && !unavailable ? [{ id: 'copyToRepository', label: t('workflows.destination.repository.copy') }] : []),
             ...(owned ? [{ id: 'delete', label: t('common.delete'), destructive: true }] : []),
         ],
@@ -797,15 +783,19 @@ function useDefinitionRowActions(row: Exclude<LibraryRow, AccountWorkflowLibrary
                 return;
             }
             if (commands === null) return;
+            const anchorRef = readPressedStartAnchor({ currentTarget: selection?.anchorRef?.current });
             if (row.group === 'fromPlugins') {
-                if (id === 'run') commands.run(row.plugin.workflow);
+                if (id === 'run') commands.run(row.key, { workflow: { kind: 'catalog', entry: row.plugin }, anchorRef });
                 return;
             }
             const definitionId = row.definition.definitionId;
-            if (id === 'run' && !unavailable) commands.run(definitionId);
+            if (id === 'run' && !unavailable) commands.run(row.key, { workflow: { kind: 'saved', definitionId }, anchorRef });
+            else if (id === 'chooseTests') commands.run(row.key, { workflow: { kind: 'saved', definitionId }, anchorRef, choosingTests: true });
             else if (id === 'moveToSection') void commands.workflowSections.move(definitionId, rowTitle(row));
-            else if (id === 'share') commands.share(row.definition, row.openTarget.href, resolvePressTriggerAnchor({ currentTarget: selection?.anchorRef?.current }));
+            else if (id === 'share') commands.share(row.definition, resolvePressTriggerAnchor({ currentTarget: selection?.anchorRef?.current }));
             else if (id === 'export') commands.exportJson(definitionId);
+            else if (id === 'copyTo' && !unavailable) commands.copyTo(definitionId,
+                resolvePressTriggerAnchor({ currentTarget: selection?.anchorRef?.current }));
             else if (id === 'copyToRepository') commands.copyToRepository(row.definition.definitionId, () => commands.remove(row.definition));
             else if (id === 'delete') commands.remove(row.definition);
         },
@@ -843,24 +833,35 @@ function WorkflowDefinitionDragRow(props: Readonly<{ row: Exclude<LibraryRow, Ac
 }
 
 function useLibraryRowCommands(deletedDefinitionId: string | null, workflowSections: LibraryRowCommands['workflowSections'],
-    accountLifetime: ServerAccountScopeLifetime | null): LibraryRowCommands {
+    accountLifetime: ServerAccountScopeLifetime | null, start: ReturnType<typeof useWorkflowPressedStart>['start']): LibraryRowCommands {
     const router = useRouter();
     const scope = useActiveServerAccountScope();
     const [admitted] = React.useState(() => ({ current: new Set<string>() }));
     const retirement = React.useRef<Readonly<{ dispose(): void }> | null>(null);
     const [deleting, setDeleting] = React.useState<ReadonlySet<string>>(() => new Set());
+    const [startingKey, setStartingKey] = React.useState<string | null>(null);
     const [focusRequest, setFocusRequest] = React.useState<Readonly<{ key: string }>>();
     React.useEffect(() => { setFocusRequest(undefined); }, [deletedDefinitionId]);
     React.useEffect(() => () => retirement.current?.dispose(), []);
     return React.useMemo(() => ({
         deleting,
+        startingKey,
         focusRequest,
         workflowSections,
         openRun: (runId) => router.push(createWorkflowRunRoute(runId, scope?.serverId) as never),
-        // A saved row holds an Artifact identity, not a reviewed machine or inputs: Run now opens the
-        // exact revision in the editor, whose Run review admits the run.
-        run: (definitionId) => openWorkflowToRun(router, definitionId),
+        run: (rowKey, request) => {
+            setStartingKey(rowKey);
+            void start(request).then(() => setStartingKey(current => current === rowKey ? null : current));
+        },
         exportJson: (definitionId) => { void exportDefinition(definitionId); },
+        copyTo: (definitionId, anchor) => {
+            const lifetime = accountLifetime;
+            if (!lifetime?.isCurrent()) return;
+            showWorkflowCopyTo({ lifetime, anchor,
+                readSaved: signal => getWorkflowDefinition({ definitionId, accountLifetime: lifetime, signal }),
+                onCopied: id => router.push(createWorkflowDefinitionRoute(id, lifetime.scope.serverId) as never),
+            });
+        },
         copyToRepository: (definitionId, remove) => {
             const lifetime = accountLifetime;
             if (!lifetime?.isCurrent()) return;
@@ -870,14 +871,14 @@ function useLibraryRowCommands(deletedDefinitionId: string | null, workflowSecti
                     if (lifetime.isCurrent() && areServerAccountScopesEqual(lifetime.scope, active?.scope)) remove();
                 } } : {}) });
         },
-        share: (definition, href, anchor) => {
+        share: (definition, anchor) => {
             void import('@/components/sharing/documents/showDocumentShareSheet').then(({ showDocumentShareSheet }) =>
                 showDocumentShareSheet({
                     ...(anchor ? { anchor } : {}),
                     kind: 'workflow-definition.v1', artifactId: definition.definitionId, name: formatWorkflowDefinitionLibraryTitle(definition),
                     subtitle: definition.contentStatus === 'available'
                         ? t('workflows.examples.stepCount', { count: definition.stepCount }) : t('common.unavailable'),
-                    linkPath: href,
+                    linkPath: createWorkflowDefinitionRoute(definition.definitionId),
                     // "Send a copy instead" is the existing JSON export (INT I2).
                     onSendCopy: () => { void exportDefinition(definition.definitionId); },
                 }),

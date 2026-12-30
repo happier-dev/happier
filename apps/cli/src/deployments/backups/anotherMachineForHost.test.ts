@@ -51,7 +51,7 @@ describe('Another Machine configuration through existing Setup children', () => 
                     readCredentials: async () => credentials }));
             expect(fixture.writes.length).toBe(0);
             expect(requests.length).toBe(0);
-            expect(result).toMatchObject({ status: 'partial', errorCode: 'invalid_parameters' });
+            expect(result).toMatchObject({ status: 'partial', errorCode: 'backup_receiver_same_machine' });
         } finally { await fixture.close(); }
     });
 

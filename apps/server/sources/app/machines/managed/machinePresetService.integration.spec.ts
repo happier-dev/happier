@@ -1,3 +1,5 @@
+import { deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
+import { WORKFLOW_PRESET_MANAGED_BY_OTHER_MEMBER } from '@happier-dev/protocol/workflows/workflowOperationErrorCodeV1';
 import { randomUUID } from 'node:crypto';
 import { installationRecipientAnswerFixture, installationXWingPublicKeyFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
@@ -219,7 +221,7 @@ describe("Machine preset relational owner", () => {
         expect(transactions).toEqual({ readSnapshots: 1, writeTransactions: 0 });
     });
 
-    it('persists quiet-stop choices across preset edits and clears the override on request', async () => {
+    it('persists quiet-stop and Workflow end-effect choices across preset edits and clears the override on request', async () => {
         const accountId = 'preset-quiet-stop-owner';
         const homeId = await getOrCreateServerIdentityId();
         await db.account.create({ data: { id: accountId, encryptionMode: 'plain' } });
@@ -228,25 +230,28 @@ describe("Machine preset relational owner", () => {
         const seal = (name: string) => sealManagedMachinePresetContentV1({
             presetId: id, mode: 'plain', content: { v: 1, name, launch },
         });
-        const create = { homeId, id, owner, contentEncryptionMode: 'plain', ...seal('Quiet guest'), stopWhenQuiet: true };
+        const create = { homeId, id, owner, contentEncryptionMode: 'plain', ...seal('Quiet guest'), stopWhenQuiet: true, workflowRunEndEffect: 'delete' };
         const created = await requestPreset(accountId, 'create', create);
         expect(created.statusCode, created.body).toBe(200);
-        expect(created.json()).toMatchObject({ kind: 'saved', preset: { stopWhenQuiet: true, revision: 0 } });
+        expect(created.json()).toMatchObject({ kind: 'saved', preset: { stopWhenQuiet: true, workflowRunEndEffect: 'delete', revision: 0 } });
         const replay = await requestPreset(accountId, 'create', create);
         expect(replay.json()).toEqual(created.json());
         const update = (expectedRevision: number, patch: object) =>
             requestPreset(accountId, 'update', { homeId, id, expectedRevision, patch });
-        const disabled = await update(0, { stopWhenQuiet: false });
+        const disabled = await update(0, { stopWhenQuiet: false, workflowRunEndEffect: 'stop' });
         expect(disabled.statusCode, disabled.body).toBe(200);
-        expect(disabled.json()).toMatchObject({ kind: 'saved', preset: { stopWhenQuiet: false, revision: 1 } });
+        expect(disabled.json()).toMatchObject({ kind: 'saved', preset: { stopWhenQuiet: false, workflowRunEndEffect: 'stop', revision: 1 } });
         const renamed = await update(1, seal('Renamed guest'));
         expect(renamed.statusCode, renamed.body).toBe(200);
-        expect(renamed.json()).toMatchObject({ kind: 'saved', preset: { stopWhenQuiet: false, revision: 2 } });
+        expect(renamed.json()).toMatchObject({ kind: 'saved', preset: { stopWhenQuiet: false, workflowRunEndEffect: 'stop', revision: 2 } });
         const read = await requestPreset(accountId, 'get', { homeId, id });
         expect(read.json()).toEqual({ kind: 'found', preset: renamed.json().preset });
-        const cleared = await update(2, { stopWhenQuiet: null });
+        const kept = await update(2, { workflowRunEndEffect: 'keep' });
+        expect(kept.json()).toMatchObject({ kind: 'saved', preset: { workflowRunEndEffect: 'keep', revision: 3 } });
+        const cleared = await update(3, { stopWhenQuiet: null, workflowRunEndEffect: null });
         expect(cleared.statusCode, cleared.body).toBe(200);
         expect(cleared.json().preset).not.toHaveProperty('stopWhenQuiet');
+        expect(cleared.json().preset).not.toHaveProperty('workflowRunEndEffect');
     });
 
     it.each(['plain', 'e2ee'] as const)('persists successive %s configuration counters independently of row revisions', async mode => {
@@ -1347,7 +1352,7 @@ describe("Machine preset relational owner", () => {
         expect(await db.machineGrant.count({ where: { principalKind: 'account', machineId: controller.machineId, accountId: member } })).toBe(0);
     });
 
-    it.each(['stays', 'stays while the Preset is archived', 'stays behind a required sign-in',
+    it.each(['stays', 'starts a standalone Pool computer', 'stays while the Preset is archived', 'stays behind a required sign-in',
         'leaves', 'becomes a Guest without a seat', 'stays but the computer’s owner leaves', 'stays but members may no longer start with it'] as const)(
         'creates a machine from an admitted Session Preset only for its current people: the requester %s', async change => {
         const homeId = await getOrCreateServerIdentityId();
@@ -1395,6 +1400,23 @@ describe("Machine preset relational owner", () => {
             await db.managedMachinePreset.update({ where: { id: definition.id }, data: { teamAcquireDelegated: false } });
         }
 
+        if (change === 'starts a standalone Pool computer') {
+            const poolId = 'plain-team-preset-pool';
+            await db.machinePool.create({ data: { id: poolId, accountId: member, name: storedPlainPrivateLabel('Team computers'),
+                presetMembers: { create: { presetId: definition.id, priorityTier: 0, sessionsPerMachine: 1, maximumMachines: 1 } },
+            } });
+            const standalone = { custodianAccountId: owner, requesterAccountId: member, managedAcquireDelegation: true as const,
+                requestEnvelopeDigest: 'standalone-plain-team-pool',
+                input: { requestId: 'standalone-plain-team-pool', continuationPresent: false,
+                    input: { ...request.input.input, selection: { ...selection, poolId } } } };
+            const created = await admitManagedAcquire(standalone);
+            expect(await db.managedMachine.findUniqueOrThrow({ where: { id: created.machine.id } })).toMatchObject({
+                machinePoolId: poolId, custodianAccountId: owner, admittedInput: { enrollmentAccountId: member },
+                admittedActionRequestId: standalone.input.requestId,
+            });
+            expect(await admitManagedAcquire(standalone)).toMatchObject({ replayed: true, machine: { id: created.machine.id } });
+            return;
+        }
         if (change.startsWith('stays') && !withdrawn) {
             const admitted = await admitManagedAcquire(request);
             await db.teamMembership.delete({ where: { teamId_accountId: { teamId: team.id, accountId: member } } });
@@ -1524,7 +1546,7 @@ describe("Machine preset relational owner", () => {
         expect(recipients.map(recipient => recipient.accountId)).not.toContain(outsider);
     });
 
-    it('projects an opaque E2EE managed row to only the authenticated recipient envelope', async () => {
+    it('projects an E2EE Team allocation to its recipient and refuses a marked Run before spending', async () => {
         const homeId = await getOrCreateServerIdentityId();
         const owner = 'preset-managed-read-owner';
         const member = 'preset-managed-read-member';
@@ -1554,7 +1576,7 @@ describe("Machine preset relational owner", () => {
         });
         const created = await requestPreset(owner, 'create', {
             id, homeId, owner: { kind: 'team', teamId: team.id }, controller,
-            teamAcquireDelegated: true, contentEncryptionMode: 'e2ee',
+            teamAcquireDelegated: true, workflowRunEndEffect: 'delete', contentEncryptionMode: 'e2ee',
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
             content: sealed.content, recipients: sealed.recipients,
         });
@@ -1577,6 +1599,22 @@ describe("Machine preset relational owner", () => {
                 presetContentOverride,
             } },
         };
+        const runId = randomUUID();
+        const runRequestId = deriveWorkflowReplacementId(['workflow.run.computer', runId, JSON.stringify(['preset', homeId, id])]);
+        await expect(admitManagedAcquire({ ...request, requestEnvelopeDigest: runRequestId, input: {
+            ...request.input, requestId: runRequestId, input: { ...request.input.input, workflowRunId: runId },
+        } })).rejects.toMatchObject({ code: WORKFLOW_PRESET_MANAGED_BY_OTHER_MEMBER });
+        expect(await db.managedMachine.count({ where: { presetId: id } })).toBe(0);
+        expect(await db.hostedSandboxLease.count({ where: { accountId: { in: [member, owner] } } })).toBe(0);
+
+        const poolId = 'preset-managed-read-pool';
+        await db.machinePool.create({ data: { id: poolId, accountId: member, name: storedPlainPrivateLabel('Team computers'),
+            presetMembers: { create: { presetId: id, priorityTier: 0, sessionsPerMachine: 1, maximumMachines: 1 } },
+        } });
+        await expect(admitManagedAcquire({ ...request, input: { ...request.input, input: {
+            ...request.input.input, selection: { ...request.input.input.selection, poolId },
+        } } })).rejects.toMatchObject({ code: 'full_access_required' });
+        expect(await db.managedMachine.count({ where: { machinePoolId: poolId } })).toBe(0);
         const admitted = await admitManagedAcquire(request);
 
         const app = createAuthenticatedTestApp();
@@ -2113,6 +2151,50 @@ describe("Machine preset relational owner", () => {
         }
     });
 
+    it('takes the same unstarted computer when an encrypted member presses again on a Team Preset', async () => {
+        const homeId = await getOrCreateServerIdentityId();
+        const owner = 'pressed-team-owner';
+        const member = 'pressed-team-member';
+        await db.account.createMany({ data: [owner, member].map(id => ({
+            id, encryptionMode: 'e2ee', ...createSignedAccountContentBinding(tweetnacl.box.keyPair().publicKey),
+        })) });
+        const team = await db.team.create({ data: { name: 'Pressed Team' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner, role: 'admin' },
+            { teamId: team.id, accountId: member, role: 'member' },
+        ] });
+        const controller = await seedCurrentProvisioner(owner, homeId);
+        const id = 'pressed-team-preset';
+        const target = { homeId, owner: { kind: 'team' as const, teamId: team.id }, controller };
+        await enrollPresetAccounts(owner, member);
+        const census = await readReadyPresetRecipientCensus(owner, target);
+        const sealed = await sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee', homeId, actor: null, teamId: team.id,
+            content: { v: 1, name: 'Team computer', launch }, recipientCensus: census.recipients, randomBytes: tweetnacl.randomBytes });
+        const definition = { ...target, id, teamAcquireDelegated: true, simultaneousLimit: { maximum: 1 },
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false, contentEncryptionMode: 'e2ee', ...sealed };
+        expect((await requestPreset(owner, 'create', definition)).statusCode).toBe(200);
+        const input = ManagedAcquireInputV1Schema.parse({
+            selection: { kind: 'preset', homeId, id: definition.id, revision: 0 }, controller, reuse: true,
+        });
+        const presetPolicy = { retention: { kind: 'until-delete' as const }, wakeOnAcceptedMessage: false };
+        const press = (requestId: string) => admitManagedAcquire({
+            custodianAccountId: owner, requesterAccountId: member, managedAcquireDelegation: true,
+            requestEnvelopeDigest: requestId, input: { requestId, continuationPresent: false, input, presetPolicy,
+                originalActionEnvelope: ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, input }) },
+        });
+        const first = await press('first-team-press');
+        expect(first).toMatchObject({ replayed: false, machine: { id: expect.any(String) } });
+        expect(first.machine.enrolledMachineId).toBeUndefined();
+        const guestId = 'pressed-team-guest';
+        await db.machine.create({ data: { id: guestId, accountId: member, active: true, accessClass: 'restricted',
+            metadata: '{}', managedActivityKind: 'idle' } });
+        await db.managedMachine.update({ where: { id: first.machine.id }, data: { enrolledMachineId: guestId, allocation: 'bound' } });
+        expect(await press('second-team-press')).toMatchObject({ replayed: true,
+            machine: { id: first.machine.id, creationRequestId: 'first-team-press', enrolledMachineId: guestId } });
+        expect(await db.managedMachine.count({ where: { presetId: definition.id } })).toBe(1);
+        expect(await db.automationRun.count({ where: { accountId: member } })).toBe(0);
+    });
+
     it('uses current Team membership and controller ownership for delegation without creating a Machine grant', async () => {
         const homeId = await getOrCreateServerIdentityId();
         const owner = 'preset-team-owner';
@@ -2311,9 +2393,12 @@ describe("Machine preset relational owner", () => {
             { teamId: team.id, accountId: member, role: 'member' },
         ] });
         const controller = { machineId: 'exact-preset-controller', installationId: 'exact-preset-installation' };
-        const publicKey = new Uint8Array(tweetnacl.sign.keyPair().publicKey);
+        const keys = tweetnacl.sign.keyPair();
+        const recipient = installationRecipientAnswerFixture(keys, controller.installationId);
         await db.machine.create({ data: { id: controller.machineId, accountId: owner, metadata: '{}',
-            installationId: controller.installationId, installationPublicKey: publicKey } });
+            installationId: controller.installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+            installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
+            installationXWingKeySignature: Uint8Array.from(decodeBase64(recipient.installationXWingKeySignature!, 'base64url')) } });
         const definition = taggedPlainPreset({ id: 'exact-delegated-preset', homeId,
             owner: { kind: 'team', teamId: team.id }, name: 'Private exact preset',
             privateFields: { launch: { provider: { pluginId: 'missing.private.provider', localId: 'opaque' },
@@ -2324,7 +2409,9 @@ describe("Machine preset relational owner", () => {
         const resolved = await requestPreset(member, 'resolve-acquire', payload);
         expect(resolved.statusCode, resolved.body).toBe(200);
         expect(resolved.json()).toEqual({ kind: 'resolved', controller,
-            controllerAccess: { custodian: { accountId: owner }, installationPublicKey: encodeBase64(publicKey, 'base64url') } });
+            controllerAccess: { custodian: { accountId: owner }, installationPublicKey: encodeBase64(keys.publicKey, 'base64url'),
+                recipient: { installationXWingPublicKey: recipient.installationXWingPublicKey,
+                    installationXWingKeySignature: recipient.installationXWingKeySignature } } });
         expect(resolved.body).not.toContain('missing.private.provider');
         const admitted = await admitManagedAcquire({ requesterAccountId: member, custodianAccountId: owner,
             managedAcquireDelegation: true,
@@ -2367,9 +2454,13 @@ describe("Machine preset relational owner", () => {
         ] });
         const controller = { machineId: 'preset-team-pool-controller', installationId: 'preset-team-pool-installation' };
         const lowerTierController = { machineId: 'preset-team-pool-lower', installationId: 'preset-team-pool-lower-installation' };
+        const controllerKeys = tweetnacl.sign.keyPair();
+        const recipient = installationRecipientAnswerFixture(controllerKeys, controller.installationId);
         await db.machine.create({ data: {
             id: controller.machineId, accountId: owner, metadata: '{}', installationId: controller.installationId,
-            installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey), pluginMaterializationRevision: BigInt(1),
+            installationPublicKey: new Uint8Array(controllerKeys.publicKey), pluginMaterializationRevision: BigInt(1),
+            installationXWingPublicKey: installationXWingPublicKeyFixture(controllerKeys.publicKey),
+            installationXWingKeySignature: Uint8Array.from(decodeBase64(recipient.installationXWingKeySignature!, 'base64url')),
         } });
         await db.machine.create({ data: {
             id: lowerTierController.machineId, accountId: owner, metadata: '{}', installationId: lowerTierController.installationId,
@@ -2409,7 +2500,9 @@ describe("Machine preset relational owner", () => {
                 managedPreset: {
                     preset: { id: definition.id, revision: 0, contentEncryptionMode: 'plain' },
                     controller,
-                    controllerAccess: { custodian: { accountId: owner }, installationPublicKey: expect.any(String) },
+                    controllerAccess: { custodian: { accountId: owner }, installationPublicKey: expect.any(String),
+                        recipient: { installationXWingPublicKey: recipient.installationXWingPublicKey,
+                            installationXWingKeySignature: recipient.installationXWingKeySignature } },
                     retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
                 } });
             for (const key of ['content', 'recipients', 'launch', 'setup', 'credentials', 'provisioner', 'reviewedFacts']) {

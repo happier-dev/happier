@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { basename, isAbsolute } from 'node:path';
 
 import { PluginError, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
-import { resolveExecutableSearchPath } from '@happier-dev/cli-common/process';
+import { isExecutableFileAsync, resolveExecutableSearchPath } from '@happier-dev/cli-common/process';
 import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
 import type {
@@ -101,15 +101,6 @@ function createDeniedSystemToolError(params: Readonly<{
             },
         })]),
     });
-}
-
-async function isExecutableFile(path: string): Promise<boolean> {
-    try {
-        await access(path, constants.X_OK);
-        return true;
-    } catch {
-        return false;
-    }
 }
 
 async function isReadableJavaScriptFile(path: string): Promise<boolean> {
@@ -223,7 +214,7 @@ export async function resolveReadySystemToolLaunch<T>(params: Readonly<{
     for (const name of tool.readiness.legacyExecutableNames) {
         for (const candidate of resolveSystemToolLookupCandidates(name, env, platform, true)) {
             assertNotAborted(request.signal);
-            if (await isExecutableFile(candidate)) legacyCandidates.push(candidate);
+            if (await isExecutableFileAsync(candidate, platform)) legacyCandidates.push(candidate);
         }
     }
     assertNotAborted(request.signal);
@@ -406,6 +397,27 @@ function projectSystemToolGrant(params: SystemToolGrantProjectionInput): SystemT
     });
 }
 
+export function createUnavailableSystemToolError(
+    definition: PluginExecSystemToolDefinition,
+    request: SystemToolResolveRequestV1,
+): PluginError {
+    assertNotAborted(request.signal);
+    assertSystemToolSupportedOnHost(definition);
+    const diagnostic = createMissingSystemToolDiagnostic({
+        toolId: definition.toolId,
+        displayName: definition.displayName,
+        executablePath: request.preferredPath ?? definition.executablePath,
+        lookupNames: definition.lookupNames,
+    });
+    return new PluginError({
+        code: 'plugin_exec_system_tool_unavailable',
+        message: definition.readiness?.unidentifiedGuidance
+            ?? `${definition.displayName} isn’t available on this Machine. Install it there and make sure the daemon finds it on its PATH.`,
+        details: { ...MISSING_SYSTEM_TOOL_DETAILS, toolId: definition.toolId },
+        diagnostics: projectSystemToolDiagnostics([diagnostic]),
+    });
+}
+
 export function createPluginExecSystemToolResolver(params: CreatePluginExecSystemToolResolverParams) {
     const definitions = new Map<string, PluginExecSystemToolDefinition>();
     for (const definition of params.definitions ?? []) {
@@ -461,7 +473,7 @@ export function createPluginExecSystemToolResolver(params: CreatePluginExecSyste
                     && request.preferredPath?.trim() === candidate
                     && await isReadableJavaScriptFile(candidate)
                 );
-                if (!(await isExecutableFile(candidate) || isCanonicalReadableJavaScriptPath)) {
+                if (!(await isExecutableFileAsync(candidate, params.platform) || isCanonicalReadableJavaScriptPath)) {
                     return null;
                 }
                 return isCanonicalReadableJavaScriptPath
@@ -512,20 +524,7 @@ export function createPluginExecSystemToolResolver(params: CreatePluginExecSyste
                 }
             }
 
-            assertNotAborted(request.signal);
-            const diagnostic = createMissingSystemToolDiagnostic({
-                toolId: definition.toolId,
-                displayName: definition.displayName,
-                executablePath: request.preferredPath ?? definition.executablePath,
-                lookupNames: definition.lookupNames,
-            });
-            throw new PluginError({
-                code: 'plugin_exec_system_tool_unavailable',
-                message: tool.readiness?.unidentifiedGuidance
-                    ?? `System tool '${definition.toolId}' is unavailable. Install it on this Machine and make it executable on the daemon PATH.`,
-                details: { ...MISSING_SYSTEM_TOOL_DETAILS, toolId: definition.toolId },
-                diagnostics: projectSystemToolDiagnostics([diagnostic]),
-            });
+            throw createUnavailableSystemToolError(definition, request);
         },
     });
 }

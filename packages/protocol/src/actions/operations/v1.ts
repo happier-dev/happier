@@ -1,6 +1,5 @@
 import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
 import { LocalServiceStartFailureDetailsV1Schema } from '../../local/services/launcher/v1.js';
-import { HttpsOrLoopbackApplicationOriginV1Schema } from '../../auth/homeApplicationOriginV1.js';
 import { DeploymentReceiptSettlementFailureDetailsV1Schema, readDeploymentReceiptFailureCodeV1 } from '../../deployments/deploymentReceiptResultV1.js';
 import { DeploymentExecutionFailureDetailsV1Schema } from '../../deployments/deploymentReceiptEventsV1.js';
 import { ActionActorV1Schema } from '../actionRequestAttributionV1.js';
@@ -13,10 +12,11 @@ import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '../../machines/managed/actionI
 import { MachineSetupOperationReferenceV1Schema, MachineSetupReviewedStepV1Schema } from '../../machines/setup/machineSetupOperationV1.js';
 import { MachineSetupSourceProposalV1Schema } from '../../machines/setup/machineSetupSourcesV1.js';
 import { MachineServiceAdoptResultV1Schema } from '../../local/services/adoptionV1.js';
-import { MACHINE_SERVICE_ADOPT_ACTION_ID } from '../../local/services/actionIdsV1.js';
+import { MachineServiceCommandOutcomeV1Schema } from '../../local/services/serviceExecV1.js';
+import { MACHINE_SERVICE_ADOPT_ACTION_ID, MACHINE_SERVICE_EXEC_ACTION_ID } from '../../local/services/actionIdsV1.js';
 import { OpenProjectResultV1Schema } from '../../projects/openProjectV1.js';
 import { ProjectSourceIdentityV1Schema } from '../../projects/sources/projectSourceIdentityV1.js';
-import { SessionAgentUpdateNoticeV1Schema, SessionSpawnNewActionResultV1Schema, projectSessionSpawnNewRefusalFailureV1 } from '../../sessions/creation/sessionSpawnNewResultV1.js';
+import { SessionAgentUpdateNoticeV1Schema, SessionSpawnNewActionResultV1Schema, isSessionStartOutcomeUnknownV1, projectSessionSpawnNewRefusalFailureV1 } from '../../sessions/creation/sessionSpawnNewResultV1.js';
 import { SessionIdSchema } from '../../sessions/idsV1.js';
 import { PendingLocalIdSchema } from '../../sessions/pending/pendingLocalId.js';
 import { MachineServiceHealthCheckSubjectV1Schema } from '../../deployments/healthCheckSubjectV1.js';
@@ -26,6 +26,7 @@ import { PluginLocalizedStringV2Schema } from '../../plugins/contributions/publi
 import { parseQualifiedPluginContributionKey } from '../../plugins/contributionIdentity.js';
 import { PluginActionFailureResponseV1Schema } from '../../plugins/actions/failureResponse.js';
 
+import { HandoffWorkspaceOutcomeV1Schema } from '../../sessions/control/handoff/workspaceSyncSchemas.js';
 import { SessionForkStrategySchema } from '../../sessions/fork.js';
 import { SESSION_HANDOFF_ACTION_ID_V1 } from '../actionIds.js';
 import {
@@ -37,15 +38,15 @@ import {
   SessionHandoffTargetImportFailureDetailsV1Schema,
 } from '../../sessions/control/handoff/handoffStatus.js';
 import { isProjectCheckoutRemovalActionIdV1 } from '../projectActionIdsV1.js';
-import { ProjectSetupConsentFailureDetailsV1Schema, ProjectScriptEffectChangedFailureDetailsV1Schema } from '../projectSetupConsentFailure.js';
+import { PROJECT_ENVIRONMENT_BINDING_UNAVAILABLE, ProjectSetupConsentFailureDetailsV1Schema, ProjectScriptEffectChangedFailureDetailsV1Schema } from '../projectSetupConsentFailure.js';
 import { ProjectWorkerNoAcceptanceFailureDetailsV1Schema, readProjectWorkerNoAcceptanceFailureV1 } from '../projectWorkerRefusal.js';
 import { ApprovalStaleFailureDetailsSchema } from '../../approvals/approvalStaleReason.js';
 import { WorkspaceAddressV1Schema } from '../../workspaces/workspaceRefV1.js';
-import { ProjectCommandSourceV1Schema } from '../../workspaces/projectSetup/projectManifestV1.js';
+import { ProjectCommandSourceV1Schema, ProjectPackageManagerVersionV1Schema } from '../../workspaces/projectSetup/projectManifestV1.js';
 import { LocalServiceManagedServiceActionTargetV1Schema, ProjectServiceDeclarationRefV1Schema } from '../../local/services/actions/v1.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { ManagedControllerV1Schema } from '../../machines/managed/managedMachineV1.js';
-import { ManagedResourceV1Schema, MachineProvisionerNativeCauseV1Schema, ManagedGuestHomeNetworkHintV1Schema } from '../../machines/managed/providerFactsV1.js';
+import { ManagedResourceV1Schema } from '../../machines/managed/providerFactsV1.js';
 import { MachineAdministratorUsernameV1Schema } from '../../machines/adminAccessV1.js';
 import { ActionApprovalRequestCreatedResultSchema, ActionOperationCredentialUseV1Schema, ActionFailureCauseV1Schema,
   ActionExecuteFailureSchema, isActionOutcomeUnknownErrorCodeV1, readActionFailureCauseV1,
@@ -54,12 +55,10 @@ import { WorkspaceExecutionConfigAddressV1Schema } from '../../workspaces/projec
 import { ActionOperationIdentifierV1Schema, ACTION_OPERATION_REQUEST_ID_MAX_LENGTH_V1 } from './identifierV1.js';
 import { ActionOperationProgressPhaseV1Schema } from './progressV1.js';
 import { FiniteCommandFailureDetailsV1Schema } from './finiteCommandFailureV1.js';
-import { MachineAgentIsolationReadyPreviewV1Schema, MachineAgentIsolationUnavailableStatusV1Schema, MachineAgentIsolationPolicyV1Schema,
-  MachineAgentIsolationSetResultV1Schema } from '../../machines/agentIsolationV1.js';
+import { MachineAgentIsolationReadyPreviewV1Schema, MachineAgentIsolationSetResultV1Schema } from '../../machines/agentIsolationV1.js';
 import { DeploymentTargetLinkProvisionedResultV1Schema, projectDeploymentTargetLinkFailureV1 } from '../../deployments/deploymentActionsV1.js';
 import { DeploymentTemplateInstantiationPartialV1Schema } from '../../deployments/deploymentTemplateInstantiationV1.js';
 import { HomeAuthorityMismatchFailureDetailsV1Schema } from '../../ssh/homeAuthorityMismatch.js';
-import { GuestServiceFailureFactsV1Schema, HomeEnrollmentCarrierFailureV1Schema } from '../../ssh/commandFailure.js';
 import { OpenProjectRefusalV1Schema } from '../../projects/openProjectV1.js';
 import { DeploymentDomainFailureDetailsV1Schema } from '../../deployments/deploymentDomainFailureV1.js';
 import { MachineReachabilityConfigureFailureDetailsV1Schema, MachineReachabilityConfigureResultV1Schema } from '../../machines/reachability/actionsV1.js';
@@ -75,6 +74,23 @@ export { ActionOperationIdentifierV1Schema, ACTION_OPERATION_REQUEST_ID_MAX_LENG
 export { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2 } from './methodsV1.js';
 export { ACTION_OPERATION_PROGRESS_PHASE_MAX_LENGTH_V1, ActionOperationProgressPhaseV1Schema } from './progressV1.js';
 export { FiniteCommandFailureDetailsV1Schema, type FiniteCommandFailureDetailsV1 } from './finiteCommandFailureV1.js';
+import { ActionOperationErrorCodeV1Schema, ManagedMachineFailureDetailsV1Schema, managedMachineFailureDetailsMatchCodeV1 } from './managedMachineFailureV1.js';
+export {
+  ManagedControllerRequestFailureDetailsV1Schema,
+  type ManagedControllerRequestFailureDetailsV1,
+  ManagedNativeFailureDetailsV1Schema,
+  type ManagedNativeFailureDetailsV1,
+  ManagedBootstrapFailureDetailsV1Schema,
+  type ManagedBootstrapFailureDetailsV1,
+  ManagedServiceFailureDetailsV1Schema,
+  type ManagedServiceFailureDetailsV1,
+  ManagedAgentIsolationFailureDetailsV1Schema,
+  type ManagedAgentIsolationFailureDetailsV1,
+  ManagedAgentStartFailureDetailsV1Schema,
+  ManagedGuestHomeFailureDetailsV1Schema,
+  ManagedMachineFailureDetailsV1Schema,
+  type ManagedMachineFailureDetailsV1,
+} from './managedMachineFailureV1.js';
 
 /** Existing operations that may hold their original Project setup invocation. */
 export function canRetainProjectSetupReviewV1(actionId: string): boolean {
@@ -97,7 +113,6 @@ export const ACTION_OPERATION_REVISION_EPHEMERAL_EVENT_V1 = 'action-operation-up
 
 export const ACTION_OPERATION_PROGRESS_LABEL_MAX_LENGTH_V1 = 1_000;
 const ACTION_OPERATION_TITLE_MAX_LENGTH_V1 = 10_000;
-const ACTION_OPERATION_ERROR_CODE_MAX_LENGTH_V1 = 200;
 const ACTION_OPERATION_ERROR_MAX_LENGTH_V1 = 10_000;
 
 
@@ -179,6 +194,7 @@ export const ActionOperationProgressV1Schema = lazyZodSchema(() => z.discriminat
     kind: z.literal('phase'),
     phase: ActionOperationProgressPhaseV1Schema,
     label: ActionOperationProgressLabelV1Schema,
+    review: z.optional(z.strictObject({ title: z.string().check(z.minLength(1)), destination: z.string().check(z.minLength(1)) })),
     steps: z.optional(z.readonly(z.array(ActionOperationProgressStepV1Schema))),
     /** Current target FIFO observation, not a percentage or admission token. */
     queueAhead: z.optional(z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER))),
@@ -202,96 +218,6 @@ export const ActionOperationProgressV1Schema = lazyZodSchema(() => z.discriminat
 ]));
 export type ActionOperationProgressV1 = Readonly<z.infer<typeof ActionOperationProgressV1Schema>>;
 
-/** Public, redacted projection of the canonical terminal Action failure. */
-const ActionOperationErrorCodeV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(ACTION_OPERATION_ERROR_CODE_MAX_LENGTH_V1)));
-/** Credential-free controller diagnostics on the current operation read epoch. */
-export const ManagedControllerRequestFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('managedControllerRequest'),
-  path: z.string().check(z.regex(/^\/v1\/machines\/(?:managed\/(?:controller|actions)\/[a-z.-]+|setup\/report)$/)),
-  category: z.enum(['transport', 'status', 'schema', 'currentness']),
-  status: z.optional(z.number().check(z.int(), z.minimum(100), z.maximum(599))),
-  code: z.optional(z.string().check(z.regex(/^[a-z][a-z0-9_-]*$/i), z.maxLength(ACTION_OPERATION_ERROR_CODE_MAX_LENGTH_V1))),
-  schemaIssuePath: z.optional(z.array(z.union([z.string(), z.int().check(z.gte(0))]))),
-}));
-export type ManagedControllerRequestFailureDetailsV1 = Readonly<z.infer<typeof ManagedControllerRequestFailureDetailsV1Schema>>;
-export const ManagedNativeFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('managedNative'), nativeCause: MachineProvisionerNativeCauseV1Schema,
-}));
-export type ManagedNativeFailureDetailsV1 = Readonly<z.infer<typeof ManagedNativeFailureDetailsV1Schema>>;
-/** Interpreter process facts only; native output and submitted plans never cross this seam. */
-export const ManagedBootstrapFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('managedBootstrap'),
-  phase: z.enum(['check', 'apply']),
-  response: z.enum(['missing_result', 'invalid_response', 'result']),
-  exitStatus: z.number().check(z.int()),
-  stdoutPresent: z.boolean(),
-  stderrPresent: z.boolean(),
-  resultStatus: z.optional(z.enum(['checked', 'applied', 'plan_changed', 'unsupported', 'unavailable', 'failed', 'cancelled', 'outcome_unknown'])),
-  reason: z.optional(z.string().check(z.regex(/^[a-z][a-z0-9_]*$/i), z.maxLength(ACTION_OPERATION_ERROR_CODE_MAX_LENGTH_V1))),
-}).check(z.refine(value => value.response === 'result'
-  ? value.resultStatus !== undefined
-  : value.resultStatus === undefined && value.reason === undefined)));
-export type ManagedBootstrapFailureDetailsV1 = Readonly<z.infer<typeof ManagedBootstrapFailureDetailsV1Schema>>;
-/** Service CLI failures carry closed JSON facts; retain stored/native-process tails. */
-export const ManagedServiceFailureDetailsV1Schema = lazyZodSchema(() => z.union([z.strictObject({
-  kind: z.literal('managedService'),
-  step: z.enum(['install', 'restart']),
-  exitStatus: z.number().check(z.int()),
-  cause: z.nullable(GuestServiceFailureFactsV1Schema),
-}), z.strictObject({
-  kind: z.literal('managedService'),
-  step: z.enum(['install', 'restart', 'start']),
-  exitStatus: z.number().check(z.int()),
-  stderrTail: z.string(),
-})]));
-export type ManagedServiceFailureDetailsV1 = Readonly<z.infer<typeof ManagedServiceFailureDetailsV1Schema>>;
-/** Preserve the isolation owner's closed refusal without native output or recovery payloads. */
-export const ManagedAgentIsolationFailureDetailsV1Schema = lazyZodSchema(() => z.union([z.strictObject({
-  kind: z.literal('managedAgentIsolation'),
-  phase: z.literal('machines.agentIsolation.preview'),
-  status: MachineAgentIsolationUnavailableStatusV1Schema,
-}), z.strictObject({
-  kind: z.literal('managedAgentIsolation'),
-  phase: z.literal('machines.agentIsolation.set'),
-  code: z.enum(['conflict', 'plan_changed']),
-  expectedMetadataVersion: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)),
-  metadataVersion: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)),
-  expectedPolicy: MachineAgentIsolationPolicyV1Schema,
-  policy: MachineAgentIsolationPolicyV1Schema,
-})]));
-export type ManagedAgentIsolationFailureDetailsV1 = Readonly<z.infer<typeof ManagedAgentIsolationFailureDetailsV1Schema>>;
-/** Exact enrolled target needed by the existing Agent setup recovery. */
-export const ManagedAgentStartFailureDetailsV1Schema: z.ZodMiniObject<{
-    kind: z.ZodMiniLiteral<"managedAgentStart">;
-    machineId: z.ZodMiniString<string>;
-    agentId: z.ZodMiniString<string>;
-    failure: z.ZodMiniOptional<typeof SessionSpawnNewActionResultV1Schema>;
-}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('managedAgentStart'),
-  machineId: z.string().check(z.minLength(1)),
-  agentId: z.string().check(z.minLength(1)),
-  failure: z.optional(SessionSpawnNewActionResultV1Schema),
-}));
-/** Selected, credential-free application carrier for guest reachability failures. */
-export const ManagedGuestHomeFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('managedGuestHome'), homeOrigin: HttpsOrLoopbackApplicationOriginV1Schema,
-  reason: z.optional(ManagedGuestHomeNetworkHintV1Schema),
-  carrierFailure: z.optional(HomeEnrollmentCarrierFailureV1Schema),
-}));
-export const ManagedMachineFailureDetailsV1Schema: z.ZodMiniUnion<readonly [
-    typeof ManagedControllerRequestFailureDetailsV1Schema,
-    typeof ManagedNativeFailureDetailsV1Schema,
-    typeof ManagedBootstrapFailureDetailsV1Schema,
-    typeof ManagedServiceFailureDetailsV1Schema,
-    typeof ManagedAgentIsolationFailureDetailsV1Schema,
-    typeof ManagedAgentStartFailureDetailsV1Schema,
-    typeof ManagedGuestHomeFailureDetailsV1Schema,
-]> = lazyZodSchema(() => z.union([
-  ManagedControllerRequestFailureDetailsV1Schema, ManagedNativeFailureDetailsV1Schema,
-  ManagedBootstrapFailureDetailsV1Schema, ManagedServiceFailureDetailsV1Schema, ManagedAgentIsolationFailureDetailsV1Schema,
-  ManagedAgentStartFailureDetailsV1Schema, ManagedGuestHomeFailureDetailsV1Schema,
-]));
-export type ManagedMachineFailureDetailsV1 = Readonly<z.infer<typeof ManagedMachineFailureDetailsV1Schema>>;
 /** Pre-native Setup availability facts only; no Account, installation or native content. */
 export const MachineSetupTargetUnavailableFailureV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('target_unavailable'),
@@ -353,8 +279,12 @@ export const ActionOperationFailureV1Schema: z.ZodMiniObject<{
 }).check(z.refine(failure => !failure.details || ('type' in failure.details
   ? failure.details.type === 'error' && failure.details.code === failure.errorCode
   : !('kind' in failure.details)
-  ? ('setupOutcome' in failure.details && !('remedy' in failure.details) && failure.effectAttempted === true)
-    || 'establishmentFailure' in failure.details || 'domainId' in failure.details || ('state' in failure.details ? readDeploymentReceiptFailureCodeV1(failure.details.state) === failure.errorCode
+  ? ('requirementNames' in failure.details && failure.details.requirementNames !== undefined
+      && failure.errorCode === PROJECT_ENVIRONMENT_BINDING_UNAVAILABLE)
+    || ('setupOutcome' in failure.details && !('remedy' in failure.details) && failure.effectAttempted === true)
+    || ('packageManagerVersion' in failure.details && failure.details.packageManagerVersion !== undefined
+      && (failure.errorCode === 'native_tool_version_mismatch' || failure.errorCode === 'native_tool_version_unresolved'))
+    || ('establishmentFailure' in failure.details && failure.details.establishmentFailure !== undefined) || 'domainId' in failure.details || ('state' in failure.details ? readDeploymentReceiptFailureCodeV1(failure.details.state) === failure.errorCode
     : 'failure' in failure.details ? (!!failure.details.failure && ('kind' in failure.details.failure
       ? DeploymentDomainCaddyFailureDetailsV1Schema.safeParse(failure.details).success
         ? failure.errorCode === failure.details.failure.reason
@@ -381,22 +311,10 @@ export const ActionOperationFailureV1Schema: z.ZodMiniObject<{
   ? failure.details.errorCode === failure.errorCode
   : failure.details.kind === 'refused'
   ? failure.details.code === failure.errorCode
-  : failure.details.kind === 'managedControllerRequest'
-  ? !failure.details.code || failure.details.code === failure.errorCode
-  : failure.details.kind === 'managedNative'
-  ? true
-  : failure.details.kind === 'managedGuestHome'
-  ? failure.errorCode === 'home_not_guest_reachable'
-  : failure.details.kind === 'managedAgentStart'
-  ? !failure.details.failure || failure.details.failure.type === 'error'
-    && failure.details.failure.code === failure.errorCode && 'agentId' in failure.details.failure
-    && failure.details.failure.agentId === failure.details.agentId
-  : failure.details.kind === 'managedBootstrap'
-  ? /^bootstrap_effect_[a-z_]+$/u.test(failure.errorCode)
-  : failure.details.kind === 'managedService'
-  ? failure.errorCode === 'background_service_failed'
-  : failure.details.kind === 'managedAgentIsolation'
-  ? (failure.details.phase === 'machines.agentIsolation.preview' ? failure.details.status.code : failure.details.code) === failure.errorCode
+  : failure.details.kind === 'managedControllerRequest' || failure.details.kind === 'managedNative'
+    || failure.details.kind === 'managedGuestHome' || failure.details.kind === 'managedAgentStart'
+    || failure.details.kind === 'managedBootstrap' || failure.details.kind === 'managedService' || failure.details.kind === 'managedAgentIsolation'
+  ? managedMachineFailureDetailsMatchCodeV1(failure.details, failure.errorCode)
   : failure.details.kind === 'homeAuthorityMismatch'
   ? failure.errorCode === 'HOME_AUTHORITY_MISMATCH' || failure.errorCode === 'remote_command_failed'
   : failure.details.kind === 'pendingApproval'
@@ -415,6 +333,13 @@ const ActionOperationHandoffTargetImportFailureV1Schema = lazyZodSchema(() => z.
   errorCode: z.literal(SESSION_HANDOFF_TARGET_IDENTITY_CONFLICT_CODE),
   details: z.pick(SessionHandoffTargetImportFailureDetailsV1Schema, { diagnostics: true }),
 }));
+const ActionOperationHandoffWorkspaceOutcomeFailureV1Schema = lazyZodSchema(() => z.strictObject({
+  ...ActionOperationFailureV1Schema.shape,
+  details: z.strictObject({ handoffWorkspace: HandoffWorkspaceOutcomeV1Schema }),
+}).check(z.refine(failure => failure.effectAttempted !== false && isSessionStartOutcomeUnknownV1(failure.errorCode)
+  && failure.details.handoffWorkspace.kind !== 'none', {
+  path: ['details'], message: 'A committed workspace can accompany an unconfirmed Session start.',
+})));
 export type ActionOperationFailureV1 = Readonly<z.infer<typeof ActionOperationFailureV1ReadSchema>>;
 
 /** Transient failure diagnostics are additive-open/drop; lifecycle and known details stay closed. */
@@ -438,6 +363,7 @@ export const ActionOperationFailureV1ReadSchema = lazyZodSchema(() => z.pipe(z.t
   ActionOperationFailureV1Schema,
   ActionOperationHandoffExportFailureV1Schema,
   ActionOperationHandoffTargetImportFailureV1Schema,
+  ActionOperationHandoffWorkspaceOutcomeFailureV1Schema,
 ])));
 
 /** Actual command/output target, independent of the operation's observation custody. */
@@ -453,6 +379,7 @@ export const ProjectCommandAttachmentV1Schema = lazyZodSchema(() => z.strictObje
   /** Final execution-target edge, observed only after its completed clean Sync barrier. */
   lastCleanSyncAtMs: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)))),
   terminalId: z.optional(ActionOperationIdentifierV1Schema),
+  packageManagerVersion: z.optional(ProjectPackageManagerVersionV1Schema),
   sourceWorkspace: z.optional(WorkspaceAddressV1Schema),
   steps: z.optional(z.array(z.strictObject({
     index: z.number().check(z.int(), z.nonnegative()),
@@ -732,8 +659,8 @@ export const ActionOperationSnapshotV1Schema: z.ZodMiniObject<{
     context.addIssue({ code: 'custom', path: ['error'], message: 'Errors require failure settlement or an unconfirmed observation.' });
   }
   if (snapshot.actionId !== SESSION_HANDOFF_ACTION_ID_V1 && snapshot.error?.details
-    && 'diagnostics' in snapshot.error.details) {
-    context.addIssue({ code: 'custom', path: ['error', 'details'], message: 'Only Session handoff retains handoff diagnostics.' });
+    && ('diagnostics' in snapshot.error.details || 'handoffWorkspace' in snapshot.error.details)) {
+    context.addIssue({ code: 'custom', path: ['error', 'details'], message: 'Only Session handoff retains handoff outcomes and diagnostics.' });
   }
   if (snapshot.result !== undefined && snapshot.state !== 'succeeded') {
     // This new Action returns closed domain refusals, not physical success.
@@ -765,6 +692,8 @@ export const ActionOperationSnapshotV1Schema: z.ZodMiniObject<{
         : snapshot.error?.errorCode === (isolation.data.setup?.failure?.kind ?? isolation.data.code));
     const handoffCancellation = snapshot.actionId === SESSION_HANDOFF_ACTION_ID_V1 && snapshot.state === 'cancelled'
       && SessionHandoffCancellationDetailsV1Schema.safeParse(snapshot.result).success;
+    const stoppedServiceCommand = snapshot.state === 'cancelled' && snapshot.actionId === MACHINE_SERVICE_EXEC_ACTION_ID
+      && MachineServiceCommandOutcomeV1Schema.safeParse(snapshot.result).success;
     const backupSettlement = snapshot.state === 'failed' || snapshot.state === 'cancelled';
     const backup = backupSettlement && isDeploymentBackupActionIdV1(snapshot.actionId)
       ? DeploymentBackupFailureResultV1Schema.safeParse(snapshot.result) : null;
@@ -784,7 +713,7 @@ export const ActionOperationSnapshotV1Schema: z.ZodMiniObject<{
     if (!setupRunLink && (!rebootRefusal?.success || rebootRefusal.data.kind === 'accepted')
       && (!adoptionContinuation?.success || adoptionContinuation.data.kind !== 'partial')
       && !readCommittedServiceAdoptionContinuationV1(snapshot) && !projectOpenReceipt && !spawnRefusal
-      && !handoffCancellation && !backupFailure && !restore?.success && !linkProvisioned?.success && !contributedRefusal && !isolationRefusal && !reachabilityReceipt) {
+      && !handoffCancellation && !stoppedServiceCommand && !backupFailure && !restore?.success && !linkProvisioned?.success && !contributedRefusal && !isolationRefusal && !reachabilityReceipt) {
       context.addIssue({ code: 'custom', path: ['result'], message: 'Results must match their operation settlement or typed continuation.' });
     }
   }
@@ -892,7 +821,8 @@ export function readActionOperationTerminalResultV1(snapshot: ActionOperationSna
   if (snapshot.state === 'cancelled') {
     const details = snapshot.actionId === SESSION_HANDOFF_ACTION_ID_V1
       ? SessionHandoffCancellationDetailsV1Schema.safeParse(snapshot.result).data
-      : projectDeploymentBackupFailureResultV1(snapshot.actionId, 'cancelled', snapshot.result);
+      : snapshot.actionId === MACHINE_SERVICE_EXEC_ACTION_ID ? MachineServiceCommandOutcomeV1Schema.safeParse(snapshot.result).data
+        : projectDeploymentBackupFailureResultV1(snapshot.actionId, 'cancelled', snapshot.result);
     return { ok: false, errorCode: 'cancelled', error: 'cancelled', ...(details ? { details } : {}), ...metadata };
   }
   return null;
@@ -915,7 +845,7 @@ export function projectActionOperationSnapshotForV1Reader(snapshot: ActionOperat
     // Keep newer typed refusals on the full owner read, outside the released V1 shape.
     ...(result !== undefined && !(snapshot.state === 'failed' && (snapshot.actionId === 'session.spawn_new'
       || parseQualifiedPluginContributionKey(snapshot.actionId)))
-      && !(snapshot.actionId === SESSION_HANDOFF_ACTION_ID_V1 && snapshot.state === 'cancelled')
+      && !((snapshot.actionId === SESSION_HANDOFF_ACTION_ID_V1 || snapshot.actionId === MACHINE_SERVICE_EXEC_ACTION_ID) && snapshot.state === 'cancelled')
       && !(snapshot.actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1 && snapshot.state !== 'succeeded')
       && !((snapshot.state === 'failed' || snapshot.state === 'cancelled') && snapshot.actionId === 'machines.agentIsolation.set')
       ? { result } : {}),

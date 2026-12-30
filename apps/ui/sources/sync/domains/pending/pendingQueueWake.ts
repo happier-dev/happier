@@ -6,7 +6,6 @@ import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import type { ResumeCapabilityOptions } from '@/agents/runtime/resumeCapabilities';
 import type { PermissionModeOverrideForSpawn } from '@/sync/domains/permissions/permissionModeOverride';
 import { buildResumeSessionBaseOptionsFromSession } from '@/sync/domains/session/resume/resumeSessionBase';
-import { readMachineControlTargetForSession } from '@/sync/ops/sessionMachineTarget';
 import { deriveSessionInputReadinessState } from '@/sync/domains/session/control/deriveSessionInputReadinessState';
 import {
     deriveLatestPendingRequestObservedAtFromSession,
@@ -20,12 +19,6 @@ type PendingQueueWakeTargetOverride = Readonly<{
     machineId?: string | null;
     directory?: string | null;
 }>;
-
-function normalizeNonEmptyString(value: unknown): string | null {
-    if (typeof value !== 'string') return null;
-    const trimmed = value.trim();
-    return trimmed.length > 0 ? trimmed : null;
-}
 
 function resolvePendingQueueWakeCursor(session: Session): number | null {
     const seq = session.seq;
@@ -66,23 +59,13 @@ export function getPendingQueueWakeResumeOptions(opts: {
         if (!inputReadiness.canWakePendingQueue) return null;
     }
 
-    const overrideMachineId = normalizeNonEmptyString(resumeTargetOverride?.machineId);
-    const overrideDirectory = normalizeNonEmptyString(resumeTargetOverride?.directory);
-    const reachableTarget = overrideMachineId && overrideDirectory
-        ? null
-        : readMachineControlTargetForSession(sessionId);
-    const machineId = overrideMachineId
-        ?? normalizeNonEmptyString(reachableTarget?.machineId);
-    const directory = overrideDirectory
-        ?? normalizeNonEmptyString(reachableTarget?.basePath);
-    if (!machineId || !directory) return null;
-
     const base = buildResumeSessionBaseOptionsFromSession({
         sessionId,
         session,
         resumeCapabilityOptions,
-        resumeTargetOverride: resumeTargetOverride ?? { machineId, directory },
+        resumeTargetOverride,
         permissionOverride,
+        deferUnknownResumeToMachine: true,
     });
     if (!base) return null;
 

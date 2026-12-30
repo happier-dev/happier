@@ -22,6 +22,7 @@ import {
   QualifiedConnectedAccountGroupListResponseV4Schema,
   QualifiedConnectedAccountGroupResponseV4Schema,
   QualifiedConnectedAccountGroupDeleteV4Schema,
+  QualifiedConnectedAccountGroupMemberAddV4Schema,
   QualifiedConnectedAccountGroupMemberDeleteV4Schema,
   QualifiedConnectedAccountGroupMemberMutationV4Schema,
   QualifiedConnectedAccountListResponseV4Schema,
@@ -1480,4 +1481,14 @@ describe('qualified connected-account V4 wire contract', () => {
       authenticationModeId: 'OAuth Device',
     }).success).toBe(false);
   });
+});
+
+it('rejects adding a personal credential grant to a Team credential pool', () => {
+  const request = { group: { service, groupId: 'pool' }, expectedGeneration: 1 };
+  expect(QualifiedConnectedAccountGroupMemberAddV4Schema.safeParse({
+    ...request, teamCredential: { teamId: 'team', resourceId: 'resource' },
+  }).success).toBe(true);
+  expect(QualifiedConnectedAccountGroupMemberAddV4Schema.safeParse({
+    ...request, teamCredential: { teamId: null, resourceId: 'resource' },
+  }).success).toBe(false);
 });

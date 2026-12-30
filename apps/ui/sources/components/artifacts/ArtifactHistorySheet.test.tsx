@@ -33,6 +33,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ProseDiffViewer } from '@/components/ui/code/diff/prose/ProseDiffViewer';
 import { sync } from '@/sync/sync';
 import { showArtifactHistorySheet } from './ArtifactHistorySheet';
+import { ArtifactHtmlBody } from './ArtifactHtmlBody';
 import { ArtifactReadOnlyPreview } from './ArtifactReadOnlyPreview';
 import { ArtifactEditProposal } from './ArtifactEditProposal';
 import { createArtifactActionsClient } from './artifactActionsClient';
@@ -48,7 +49,7 @@ const artifact: DecryptedArtifact = { id: 'document', title: 'Notes', isDecrypte
     header: { title: 'Notes' }, rawHeader: { title: 'Notes' }, headerVersion: 3, bodyVersion: 3, seq: 3,
     body: 'Current notes', createdAt: 1, updatedAt: 3, ownerAccountId: 'owner', access: 'owner', storageMode: 'plain' };
 /** The Home's stored row: only what it keeps, never the App's opened document. */
-const storedHead = { id: 'document', headerVersion: 3, bodyVersion: 3, seq: 3, createdAt: 1, updatedAt: 3, ownerAccountId: 'owner', access: 'owner',
+const storedHead: Parameters<ReturnType<typeof createArtifactStoreBoundary>['replaceStoredRow']>[0] = { id: 'document', headerVersion: 3, bodyVersion: 3, seq: 3, createdAt: 1, updatedAt: 3, ownerAccountId: 'owner', access: 'owner',
     publicAudience: 'none', header: encodePlainArtifactStoredContent({ title: 'Notes' }),
     body: encodePlainArtifactStoredContent({ body: 'Current notes' }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, encryptionMode: 'plain' };
 const revisions = { retentionCount: 10, revisions: [3, 2, 1].map(bodyVersion => ({ bodyVersion,
@@ -114,6 +115,48 @@ async function setup(route: Parameters<typeof serveActionHomes>[0]['route'], set
 }
 
 describe('Artifact History continuity', () => {
+    it('uses the Home writer for names and self, even when a note claims somebody else', async () => {
+        const { screen } = await setup(request => request.path.endsWith('/revisions') ? Response.json({
+            ...revisions, historyWriters: [{ bodyVersion: 3, displayName: null }, { bodyVersion: 2, displayName: 'Bob' }],
+            revisions: revisions.revisions.map(revision => ({
+                ...revision,
+                provenance: encodePlainArtifactStoredContent({ v: 1, artifactId: artifact.id,
+                    bodyVersion: revision.bodyVersion, provenance: { savedBy: { kind: 'person', accountId: revision.bodyVersion === 3 ? 'other' : 'owner' } } }),
+            })),
+        }) : undefined);
+        try {
+            await waitForHomeGovernance(() => {
+                const list = screen.findAllByType(HappierArtifactRevisionList)[0];
+                expect(list).toBeDefined();
+                expect(list?.props.currentSubtitle).toContain('artifacts.browser.provenance.savedByYou');
+                expect(list?.props.revisions.find((row: { bodyVersion: number }) => row.bodyVersion === 2)?.subtitle).toContain('Bob');
+                expect(list?.props.revisions.find((row: { bodyVersion: number }) => row.bodyVersion === 1)?.subtitle)
+                    .toContain('artifacts.browser.history.savedByUser');
+            });
+        } finally { await screen.unmount(); }
+    });
+
+    it('names the member an Agent saved for', async () => {
+        const { screen } = await setup(request => request.path.endsWith('/revisions') ? Response.json({
+            ...revisions, historyWriters: [{ bodyVersion: 3, displayName: null }, { bodyVersion: 2, displayName: 'Bob' }],
+            revisions: revisions.revisions.map(revision => ({
+                ...revision,
+                provenance: encodePlainArtifactStoredContent({ v: 1, artifactId: artifact.id,
+                    bodyVersion: revision.bodyVersion, provenance: { savedBy: { kind: 'agent', accountId: 'other' } } }),
+            })),
+        }) : undefined);
+        try {
+            await waitForHomeGovernance(() => {
+                const list = screen.findAllByType(HappierArtifactRevisionList)[0];
+                const saved = list?.props.revisions.find((row: { bodyVersion: number }) => row.bodyVersion === 2)?.subtitle;
+                expect(saved).toContain('artifacts.browser.history.savedByAgentSessionFor');
+                expect(saved).toContain('Bob');
+                expect(list?.props.revisions.find((row: { bodyVersion: number }) => row.bodyVersion === 1)?.subtitle)
+                    .toMatch(/savedByAgentSession$/);
+            });
+        } finally { await screen.unmount(); }
+    });
+
     it('opens the affected Memory facts after Undo encounters a newer revision', async () => {
         const { TranscriptToolResultCard } = await import('@/components/sessions/transcript/references/TranscriptToolResultCard');
         const { createTestSessionTranscriptSource, wrapWithSessionTranscriptSource } = await import('@/dev/testkit/sessionTranscriptSource');
@@ -154,6 +197,61 @@ describe('Artifact History continuity', () => {
                 .toEqual([['owner', 'owner']]);
         } finally {
             await screen.unmount();
+        }
+    });
+
+    it('restores a Design through its own version preparation from Artifacts History', async () => {
+        const { DESIGN_WORK_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+        const { plugin, activateAccount } = await import('../../../../../packages/plugins/design/src/manifest');
+        const header = { title: 'Design', kind: DESIGN_WORK_ARTIFACT_KIND_V1 };
+        const frame = (frameRevision: number, label: string) => ({
+            frameId: 'desktop', frameRevision, styles: {}, stylesheet: '',
+            layerTree: { roots: ['label'], nodes: { label: { kind: 'text', text: label } } },
+        });
+        const work = (version: number, label: string) => ({
+            v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, roots: ['desktop'], viewports: [], themeModes: [], assets: [],
+            nodes: { desktop: { kind: 'frame', title: 'Desktop', children: [] } },
+            frames: { desktop: frame(version, label) },
+        });
+        const body = (version: number, label: string) => encodePlainArtifactStoredContent({ body: JSON.stringify(work(version, label)) });
+        const home = createArtifactStoreBoundary({ ownerAccountId: () => 'owner', encryptionMode: 'plain' });
+        home.replaceStoredRow({ ...storedHead, header: encodePlainArtifactStoredContent(header), body: body(3, 'Current') });
+        const served = await serveActionHomes({ homes: [{ key: 'owner', serverUrl: 'https://design-history.test', accountId: 'owner', currentAccount: true }],
+            route: request => {
+                if (request.path.endsWith('/restore')) return Response.json({ error: 'Invalid parameters' }, { status: 400 });
+                if (request.path.endsWith('/revisions')) return Response.json({ retentionCount: 10, revisions: [
+                    { bodyVersion: 1, body: body(1, 'Earlier'), createdAt: 1, sizeBytes: 20 },
+                ] });
+                if (request.path.endsWith('/revisions/1')) return Response.json({ bodyVersion: 1, body: body(1, 'Earlier'), createdAt: 1, sizeBytes: 20 });
+                return home.handle(request.path, { method: request.method, ...(request.body ? { body: JSON.stringify(request.body) } : {}) }) ?? undefined;
+            } });
+        disposeHome = served.dispose;
+        await served.restoreActiveConnection();
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime) throw new Error('Expected the active History Account');
+        const installed = await installPortableAccountPluginReleaseForTest({
+            manifest: plugin.manifest, activate: activateAccount, accountLifetime, publishProjection: true,
+        });
+        getStorage().getState().addArtifact({ ...artifact, header, rawHeader: header, body: JSON.stringify(work(3, 'Current')) });
+        const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
+        try {
+            await act(async () => showArtifactHistorySheet({ artifactId: artifact.id, canRestore: true, compareFromBodyVersion: 1 }));
+            await waitForHomeGovernance(() => expect(screen.findByTestId('artifact-history:restore')).not.toBeNull());
+            await screen.pressByTestIdAsync('artifact-history:restore');
+            await waitForHomeGovernance(() => expect(home.read(artifact.id)?.bodyVersion,
+                JSON.stringify({
+                    refusal: screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'artifact-history:restore-failed')?.props.diagnosticCode,
+                    paths: served.requests.map(request => request.path),
+                })).toBe(4));
+            const stored = home.readPlainBody(artifact.id);
+            expect(stored && JSON.parse(stored)).toMatchObject({ frames: { desktop: frame(4, 'Earlier') } });
+            await waitForHomeGovernance(() => expect(screen.findByTestId('artifact-history')).toBeNull());
+            expect(served.requests.some(request => request.path.endsWith('/restore'))).toBe(false);
+        } finally {
+            await screen.unmount();
+            await installed.dispose();
         }
     });
 
@@ -350,6 +448,14 @@ describe('Artifact History continuity', () => {
         expect(getStorage().getState().artifacts.document).toBeUndefined();
     });
 
+    it("lists a picture under the picture's own size, not that of its stored record", async () => {
+        const reference = { blobId: 'dd983306-d7e5-4ce6-a09c-d33f1a4828a3', mime: 'image/png', sizeBytes: 7_000, sha256: 'c'.repeat(64) };
+        const { screen } = await setup(request => request.path.endsWith('/revisions') ? Response.json({ retentionCount: 10, revisions: [{ bodyVersion: 1,
+            body: encodePlainArtifactStoredContent({ body: reference }), createdAt: 1, sizeBytes: 521 }] }) : undefined);
+        const { formatAppDataBytes } = await import('@/utils/datetime/formatAppDataBytes');
+        expect(screen.getTextContent()).toContain(formatAppDataBytes(7_000, { kind: 'storage' }));
+        expect(screen.getTextContent()).not.toContain(formatAppDataBytes(521, { kind: 'storage' }));
+    });
     it('does not offer Restore for a version whose document is gone', async () => {
         // The document was deleted while History stayed open: the version's bytes answer the Home's typed 404.
         const reference = { blobId: 'dd983306-d7e5-4ce6-a09c-d33f1a4828a2', mime: 'image/png', sizeBytes: 1, sha256: 'b'.repeat(64) };
@@ -411,6 +517,31 @@ describe('Artifact History continuity', () => {
             expect(screen.findAllByType(HappierArtifactRevisionList).map(list => list.props.selectedVersion)).toEqual(width === 900 ? [1] : []);
             await act(async () => { Modal.hideAll(); await disposeHome?.(); disposeHome = undefined; });
         }
+    });
+
+    it('compares a page with the current one by looking at each in the same place', async () => {
+        const header = { title: 'Notes', kind: 'html' };
+        const pages = { ...revisions, revisions: revisions.revisions.map(revision => ({ ...revision,
+            body: encodePlainArtifactStoredContent({ body: `<h1>Page ${revision.bodyVersion}</h1>` }) })) };
+        const { screen } = await setup(request => request.path.endsWith('/revisions') ? Response.json(pages)
+            : request.path === '/v1/artifacts/document' ? Response.json({ ...storedHead, header: encodePlainArtifactStoredContent(header) }) : undefined, undefined, 900, 1);
+        await act(async () => getStorage().getState().addArtifact({ ...artifact, header, rawHeader: header, body: '<h1>Page 3</h1>' }));
+        await flushHookEffects();
+        const shown = () => screen.findByType(ArtifactHtmlBody).props.bodyVersion;
+        expect(shown()).toBe(1);
+        expect(screen.findAllByType(ProseDiffViewer)).toHaveLength(0);
+        await screen.pressByTestIdAsync('artifact-history:compare:now');
+        expect(shown()).toBe(3);
+        await screen.pressByTestIdAsync('artifact-history:compare:version');
+        expect(shown()).toBe(1);
+    });
+
+    it('opens the chosen version on its own page, and offers that for no other than an earlier one', async () => {
+        const { screen } = await setup(request => request.path.endsWith('/revisions') ? Response.json(revisions) : undefined);
+        await screen.pressByTestIdAsync('artifact-history:version:2');
+        await screen.pressByTestIdAsync('artifact-history:open');
+        expect(navigation.push).toHaveBeenCalledWith(expect.stringMatching(/^\/artifacts\/document\?.*bodyVersion=2/));
+        expect(screen.findByTestId('artifact-history:preview')).toBeNull();
     });
 
     it.each([true, false])('explains when the reviewed version is no longer retained, with other earlier versions: %s', async hasEarlierVersions => {

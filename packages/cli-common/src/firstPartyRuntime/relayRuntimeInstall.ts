@@ -53,15 +53,17 @@ import { readPersonalHomeIdentityValueFromSqlite, validateCanonicalPersonalHomeL
 import { resolvePersonalHomeRuntimeLayout } from './personalHome/layout.js';
 import type { PersonalHomeRuntimeLayout } from './personalHome/layout.js';
 import type { PersonalHomeRestorePoint } from './personalHome/restorePoint.js';
-import type { PersonalHomeRestoreHooks } from './personalHome/restore.js';
+import { inspectPersonalHomeRestoreRecovery, type PersonalHomeRestoreHooks } from './personalHome/restore.js';
 import { syncPersonalHomeParentDirectory, syncPersonalHomeTree } from './personalHome/durableFile.js';
 import { parsePersonalHomeAuthenticatedReadiness, type PersonalHomeAuthenticatedReadiness } from './personalHome/readiness.js';
 import {
     readPersonalHomeUpdateRecoveryRecord,
+    readPreviousPersonalHomeVersion,
     removePersonalHomeUpdateRecoveryRecord,
     resolvePersonalHomeUpdateRecoveryReferences,
     writePersonalHomeUpdateRecoveryRecord,
     type PersonalHomeUpdateCandidateState,
+    type PreviousPersonalHomeVersion,
     type PersonalHomeUpdateRecoveryRecordV1,
 } from './personalHome/updateRecovery.js';
 import { readEffectivePersonalHomeSignupPolicy } from './personalHomeSignupPolicy.js';
@@ -117,6 +119,15 @@ function readInstallFailureCause(error: unknown): string {
     return message.replace(/^\[relay-runtime\]\s*/u, '').replace(/[.\s]+$/u, '') || 'unknown error';
 }
 
+export class RelayRuntimeSettingsMissingError extends Error {
+    readonly code = 'RELAY_RUNTIME_SETTINGS_MISSING' as const;
+
+    constructor(readonly envPath: string) {
+        super(`This Home's settings file was not found at ${envPath}. Nothing was changed. Copy the Home's own server.env there and run the update again.`);
+        this.name = 'RelayRuntimeSettingsMissingError';
+    }
+}
+
 export class RelayRuntimeInstallRollbackIncompleteError extends Error {
     readonly code = 'RELAY_RUNTIME_INSTALL_ROLLBACK_INCOMPLETE' as const;
 
@@ -147,16 +158,16 @@ export class RelayRuntimeInstallRollbackIncompleteError extends Error {
 
 type RelayRuntimeInstallRootMigration = Readonly<{
     platform: NodeJS.Platform;
-    backend?: ServiceBackend;
-    homeDir?: string;
+    backend: ServiceBackend;
+    homeDir: string;
     migratedInstallRoot: string;
     originalInstallRoot: string;
-    runServiceCommands?: boolean;
+    runServiceCommands: boolean;
     serverBinaryName: string;
-    serviceName?: string;
+    serviceName: string;
     shimPath: string;
-    stdoutPath?: string;
-    stderrPath?: string;
+    stdoutPath: string;
+    stderrPath: string;
 }>;
 
 type RelayRuntimeInstallRootMigrationSource = Readonly<{
@@ -409,14 +420,16 @@ async function migrateOwnedCurrentLaneRelayRuntimeInstallRootIfNeeded(params: Re
     const backend = resolveServiceBackend({ platform: params.platform, mode: params.mode });
     if (backend !== 'systemd-user' && backend !== 'launchd-user') return null;
     const serverBinaryName = params.platform === 'win32' ? 'happier-server.exe' : 'happier-server';
+    const stdoutPath = join(ownedInstallRootKey, 'logs', 'server.out.log');
+    const stderrPath = join(ownedInstallRootKey, 'logs', 'server.err.log');
     if (params.runServiceCommands) {
         const stopSpec = buildRelayRuntimeServiceSpec({
             serviceName: defaults.serviceName,
             installRoot: ownedInstallRootKey,
             serverBinaryPath: join(ownedInstallRootKey, 'bin', serverBinaryName),
             env: {},
-            stdoutPath: join(ownedInstallRootKey, 'logs', 'server.out.log'),
-            stderrPath: join(ownedInstallRootKey, 'logs', 'server.err.log'),
+            stdoutPath,
+            stderrPath,
         });
         const stopDefinition = buildServiceDefinition({ backend, homeDir: params.homeDir, spec: stopSpec });
         const stopPlan = planServiceAction({
@@ -435,10 +448,16 @@ async function migrateOwnedCurrentLaneRelayRuntimeInstallRootIfNeeded(params: Re
 
     return {
         platform: params.platform,
+        backend,
+        homeDir: params.homeDir,
         migratedInstallRoot: defaults.installRoot,
         originalInstallRoot: ownedInstallRootKey,
+        runServiceCommands: params.runServiceCommands,
         serverBinaryName,
+        serviceName: defaults.serviceName,
         shimPath: join(defaults.binDir, serverBinaryName),
+        stdoutPath,
+        stderrPath,
     };
 }
 
@@ -562,10 +581,7 @@ async function migrateLegacyUnsuffixedRelayRuntimeInstallRootIfNeeded(params: Re
     };
 }
 
-async function rollbackRelayRuntimeInstallRootMigration(
-    migration: RelayRuntimeInstallRootMigration,
-    previousEnvText: string | null,
-): Promise<void> {
+async function rollbackRelayRuntimeInstallRootMigration(migration: RelayRuntimeInstallRootMigration): Promise<void> {
     if (!existsSync(migration.migratedInstallRoot)) return;
     if (existsSync(migration.originalInstallRoot)) return;
 
@@ -573,29 +589,25 @@ async function rollbackRelayRuntimeInstallRootMigration(
     await rename(migration.migratedInstallRoot, migration.originalInstallRoot);
 
     const restoredServerBinaryPath = join(migration.originalInstallRoot, 'bin', migration.serverBinaryName);
-    const hasRestoredServerBinary = existsSync(restoredServerBinaryPath);
-    if (hasRestoredServerBinary) {
-        await installBinaryShim({
-            platform: migration.platform,
-            sourcePath: restoredServerBinaryPath,
-            destPath: migration.shimPath,
-        });
-    }
+    if (!existsSync(restoredServerBinaryPath)) return;
 
-    if (
-        migration.runServiceCommands
-        && hasRestoredServerBinary
-        && migration.backend
-        && migration.homeDir
-        && migration.serviceName
-        && migration.stdoutPath
-        && migration.stderrPath
-    ) {
+    const envPath = join(migration.originalInstallRoot, 'config', 'server.env');
+    const restoredEnvText = await readFile(envPath, 'utf8').catch((cause: unknown) => {
+        throw new Error(`Could not read the previous Home's settings at ${envPath}`, { cause });
+    });
+
+    await installBinaryShim({
+        platform: migration.platform,
+        sourcePath: restoredServerBinaryPath,
+        destPath: migration.shimPath,
+    });
+
+    if (migration.runServiceCommands) {
         const restoreServiceSpec = buildRelayRuntimeServiceSpec({
             serviceName: migration.serviceName,
             installRoot: migration.originalInstallRoot,
             serverBinaryPath: restoredServerBinaryPath,
-            env: parseEnvText(previousEnvText ?? ''),
+            env: parseEnvText(restoredEnvText),
             stdoutPath: migration.stdoutPath,
             stderrPath: migration.stderrPath,
         });
@@ -1105,16 +1117,43 @@ export class PersonalHomeUpdateRecoveryRequiredError extends Error {
     }
 }
 
+/** The update never started its new version, so the previous one runs again with everything it had. */
+export class PersonalHomeUpdateReturnedError extends Error {
+    readonly code = 'personal_home_update_returned' as const;
+    constructor(cause: unknown, version: string | null) {
+        super([
+            `The Home update did not finish: ${readInstallFailureCause(cause)}.`,
+            `Your Home is back on ${version ? `version ${version}` : 'its previous version'}; nothing was lost.`,
+        ].join(' '), { cause });
+        this.name = 'PersonalHomeUpdateReturnedError';
+    }
+}
+
+class PersonalHomeGoBackUnavailableError extends Error {
+    readonly code = 'personal_home_go_back_unavailable' as const;
+    constructor(hasUnfinishedUpdate: boolean) {
+        super(hasUnfinishedUpdate
+            ? 'This update can only be finished: there is no previous version with a copy of its data to go back to. Run Install or update again.'
+            : 'There is no unfinished Home update to go back from.');
+        this.name = 'PersonalHomeGoBackUnavailableError';
+    }
+}
+
 /** The interrupted update keeps its data and its own cause, whichever attempt reports it. */
 function createInterruptedUpdateError(
     recoveryAction: PersonalHomeUpdateRecoveryRequiredError['recoveryAction'],
     cause: unknown,
-    stopFailure?: unknown,
+    detail: Readonly<{ stopFailure?: unknown; goBackFailure?: unknown; previous?: PreviousPersonalHomeVersion | null }> = {},
 ): PersonalHomeUpdateRecoveryRequiredError {
     return new PersonalHomeUpdateRecoveryRequiredError(recoveryAction, [
-        `The Home update did not finish: ${readInstallFailureCause(cause)}.`,
-        ...(stopFailure === undefined ? [] : [`The Home could not be stopped: ${readInstallFailureCause(stopFailure)}.`]),
-        'Your data was kept. Run Install or update again to finish it.',
+        recoveryAction === 'retry_prior_runtime'
+            ? `Going back to the previous version did not finish: ${readInstallFailureCause(cause)}.`
+            : `The Home update did not finish: ${readInstallFailureCause(cause)}.`,
+        ...(detail.stopFailure === undefined ? [] : [`The Home could not be stopped: ${readInstallFailureCause(detail.stopFailure)}.`]),
+        ...(detail.goBackFailure === undefined ? [] : [`The previous version could not be put back: ${readInstallFailureCause(detail.goBackFailure)}.`]),
+        recoveryAction === 'retry_prior_runtime' && detail.previous
+            ? `Your data was kept. Go back to version ${detail.previous.version} again to finish it, or run Install or update again.`
+            : `Your data was kept. Run Install or update again to finish it${detail.previous ? `, or go back to version ${detail.previous.version}` : ''}.`,
     ].join(' '), { cause });
 }
 
@@ -1223,6 +1262,19 @@ async function selectNewerInterruptedUpdateCandidate(params: Readonly<{
             payloadRoot: prepared.payloadRoot, provenance: { channel: params.channel, version },
         });
         backupRoot = await mkdtemp(join(dirname(layout.installRoot), '.relay-runtime-backup-'));
+        // The previous version stays available until a new one has answered.
+        const canGoBack = record.phase === 'prepared';
+        const previous = resolvePersonalHomeUpdateRecoveryReferences({ layout, record });
+        if (canGoBack && previous.payloadBackupDir) {
+            await copyNamedRootEntries({
+                sourceDir: previous.payloadBackupDir,
+                destDir: join(backupRoot, 'payload'),
+                entryNames: await listRelayRuntimeManagedRootEntries(previous.payloadBackupDir),
+            });
+        }
+        if (canGoBack && previous.migrationsBackupDir) {
+            await copyDirectoryContents({ sourceDir: previous.migrationsBackupDir, destDir: join(backupRoot, 'migrations') });
+        }
         const payload = await stagePersonalHomeUpdateCandidate({ ...params, payloadRoot: prepared.payloadRoot, backupRoot });
         const uiDeployment = await resolvePayloadUiDeployment({
             payloadRoot: prepared.payloadRoot, platform: layout.platform, previousStateText: JSON.stringify(record.candidate.state),
@@ -1244,15 +1296,14 @@ async function selectNewerInterruptedUpdateCandidate(params: Readonly<{
                 },
                 payload,
             },
-            // A started update only goes forward, so the program from before it is not carried along.
             runtimeBackup: {
                 ...record.runtimeBackup, directoryName: basename(backupRoot),
-                hasPayload: false, hasRestorableServerBinary: false, hasMigrations: false,
+                ...(canGoBack ? {} : { hasPayload: false, hasRestorableServerBinary: false, hasMigrations: false }),
             },
         };
         await writePersonalHomeUpdateRecoveryRecord(layout, next);
         backupRoot = null;
-        await rm(resolvePersonalHomeUpdateRecoveryReferences({ layout, record }).runtimeBackupRoot, { recursive: true, force: true });
+        await rm(previous.runtimeBackupRoot, { recursive: true, force: true });
         return next;
     } finally {
         if (backupRoot) await rm(backupRoot, { recursive: true, force: true }).catch(() => undefined);
@@ -1277,6 +1328,26 @@ export async function readUnfinishedPersonalHomeUpdatePayload(params: Readonly<{
     return candidatePayloadDir ? { payloadRoot: candidatePayloadDir, versionId: record.candidate.state.version } : null;
 }
 
+/**
+ * A put-back that only needs finishing: the previous version opened the Home afterwards, or nobody had to start it.
+ * Null while the previous version still owes its answer.
+ */
+async function readFinishedPersonalHomePutBack(params: Readonly<{
+    layout: PersonalHomeRuntimeLayout;
+    record: PersonalHomeUpdateRecoveryRecordV1;
+}>): Promise<Readonly<{ startReceipt: string | null }> | null> {
+    if ((await inspectPersonalHomeRestoreRecovery(params.layout)).status !== 'finalization_available') return null;
+    if (!params.record.priorRunning || !params.record.previousServiceDefinitionExisted) return { startReceipt: null };
+    const text = await readFile(join(params.layout.dataDir, 'startup-receipt.json'), 'utf8').catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return '';
+        throw error;
+    });
+    const receipt = tryParseJsonObject(text);
+    return receipt?.nonce === params.record.expectedStartupNonce
+        && parsePersonalHomeAuthenticatedReadiness(receipt?.personalHomeReadiness)?.homeServerIdentityId === params.record.restorePoint.homeServerIdentityId
+        ? { startReceipt: text } : null;
+}
+
 async function reconcileInterruptedPersonalHomeUpdate(params: Readonly<{
     layout: PersonalHomeRuntimeLayout;
     record: PersonalHomeUpdateRecoveryRecordV1;
@@ -1299,11 +1370,16 @@ async function reconcileInterruptedPersonalHomeUpdate(params: Readonly<{
     personalHomeRestoreHooks?: PersonalHomeRestoreHooks;
     onDatabaseUpgradeLine?: (line: string) => void;
     runMigrationCommand?: (params: Readonly<{ command: string; args: readonly string[]; cwd: string; env: Record<string, string> }>) => Promise<void>;
+    /** Put back the version and the data from before the update instead of finishing it. */
+    goBack?: boolean;
 }>): Promise<Readonly<{ baseUrl: string; version: string | null; keptInstalledVersion?: string }>> {
     const references = resolvePersonalHomeUpdateRecoveryReferences({ layout: params.layout, record: params.record });
-    const cleanup = async () => {
+    const removeBackups = async () => {
         await rm(references.runtimeBackupRoot, { recursive: true, force: true });
         await rm(references.restorePointPath, { force: true });
+    };
+    const cleanupFinishedUpdate = async () => {
+        await removeBackups();
         await removePersonalHomeUpdateRecoveryRecord(params.layout);
     };
     const serverBinaryPath = join(params.installRoot, 'bin', params.serverBinaryName);
@@ -1315,7 +1391,7 @@ async function reconcileInterruptedPersonalHomeUpdate(params: Readonly<{
         const purpose = parsePersonalHomeRuntimePurpose(state?.purpose);
         if (!(await lstat(serverBinaryPath)).isFile()) throw new Error('The committed Personal Home runtime is unavailable');
         const result = { baseUrl: purpose.canonicalServerUrl, version: typeof state?.version === 'string' ? state.version : null };
-        await cleanup();
+        await cleanupFinishedUpdate();
         return result;
     }
     const candidateSpec = buildRelayRuntimeServiceSpec({
@@ -1329,15 +1405,42 @@ async function reconcileInterruptedPersonalHomeUpdate(params: Readonly<{
             definitionPath: candidateDefinition.path, persistent: true,
         }), { runCommands: params.runServiceCommands });
     };
+    const restoreFacts = await inspectPersonalHomeRestoreRecovery(params.layout);
+    const finishedPutBack = await readFinishedPersonalHomePutBack(params);
+    const openRestorePoint = async (): Promise<PersonalHomeRestorePoint> => {
+        if (!params.openPersonalHomeRestorePoint) {
+            throw new Error('The canonical Personal Home restore-point owner is unavailable');
+        }
+        return await params.openPersonalHomeRestorePoint({
+            archivePath: references.restorePointPath,
+            expectedHomeServerIdentityId: params.record.restorePoint.homeServerIdentityId,
+            schemaVersion: params.record.restorePoint.schemaVersion,
+            layout: params.layout,
+        });
+    };
+    const stopHome = async () => {
+        await quarantine();
+        await params.assertPersonalHomeStopped();
+        // Going back was interrupted before the previous version opened the Home: the data from before it is
+        // the Home's data again.
+        if (restoreFacts.status === 'none' || finishedPutBack) return;
+        const recovered = await (await openRestorePoint()).recover();
+        if (recovered.outcome === 'recovery_required') throw new Error(recovered.error ?? 'The interrupted return to the previous version could not be undone');
+    };
     const candidate = params.record.candidate;
     const nonce = params.record.expectedStartupNonce;
-    if (!candidate || !nonce) {
+    if (params.goBack || !candidate || !nonce) {
+        const previousNonce = nonce ?? randomUUID();
+        const receiptPath = join(params.layout.dataDir, 'startup-receipt.json');
+        let restorePoint: PersonalHomeRestorePoint | null = null;
+        let previousAnswered = false;
         try {
-            if (!params.openPersonalHomeRestorePoint) {
-                throw new Error('The canonical Personal Home restore-point owner is unavailable');
-            }
-            await quarantine();
-            await params.assertPersonalHomeStopped();
+            await stopHome();
+            restorePoint = await openRestorePoint();
+            // The previous program opens this Home only with the start its unfinished update waits for.
+            if (!nonce) await writePersonalHomeUpdateRecoveryRecord(params.layout, { ...params.record, expectedStartupNonce: previousNonce });
+            // From here a receipt can only come from the previous version. Once it has opened the Home, that stays known.
+            if (!finishedPutBack) await rm(receiptPath, { force: true });
             await restoreRelayRuntimeInstallState({
                 platform: params.layout.platform,
                 payloadDir: params.installRoot,
@@ -1350,18 +1453,19 @@ async function reconcileInterruptedPersonalHomeUpdate(params: Readonly<{
                 previousEnvText: params.record.runtimeBackup.previousEnvText,
                 previousStateText: params.record.runtimeBackup.previousStateText,
             });
-            const restorePoint = await params.openPersonalHomeRestorePoint({
-                archivePath: references.restorePointPath,
-                expectedHomeServerIdentityId: params.record.restorePoint.homeServerIdentityId,
-                schemaVersion: params.record.restorePoint.schemaVersion,
-                layout: params.layout,
-            });
-            const restored = await restorePoint.restore(params.personalHomeRestoreHooks ?? {});
-            if (restored.outcome !== 'restored') {
-                throw new Error(`Personal Home restore did not complete (${restored.outcome})${restored.error ? `: ${restored.error}` : ''}`);
+            // A copy that was already put back is only finished: the previous version may have run since.
+            if (!finishedPutBack) {
+                const restored = await restorePoint.restore(params.personalHomeRestoreHooks ?? {});
+                if (restored.outcome !== 'restored') {
+                    throw new Error(`Personal Home restore did not complete (${restored.outcome})${restored.error ? `: ${restored.error}` : ''}`);
+                }
             }
             if (params.record.previousServiceDefinitionExisted) {
-                const priorEnv = parseEnvText(params.record.runtimeBackup.previousEnvText ?? '');
+                const priorEnv = {
+                    ...parseEnvText(params.record.runtimeBackup.previousEnvText ?? ''),
+                    [SERVER_STARTUP_RECEIPT_PATH_ENV]: receiptPath,
+                    [SERVER_STARTUP_RECEIPT_NONCE_ENV]: previousNonce,
+                };
                 const priorSpec = buildRelayRuntimeServiceSpec({
                     serviceName: params.serviceName,
                     installRoot: params.installRoot,
@@ -1391,25 +1495,49 @@ async function reconcileInterruptedPersonalHomeUpdate(params: Readonly<{
                         probePortOpen,
                         fetchJson,
                     });
-                    if (!health.reachable) throw new Error('The prior Personal Home runtime did not become healthy');
+                    if (!health.reachable) throw new Error(`The previous version did not become healthy (${priorBaseUrl}); its logs are in ${dirname(params.stderrPath)}`);
+                    const receipt = await waitForRelayRuntimeStartupReceipt({ path: receiptPath, nonce: previousNonce });
+                    if (receipt.readiness?.homeServerIdentityId !== params.record.restorePoint.homeServerIdentityId) {
+                        throw new Error('The previous version did not open the expected Home');
+                    }
                 }
             }
+            previousAnswered = true;
             const finalization = await restorePoint.finalize();
             if (finalization.outcome !== 'finalized' && finalization.outcome !== 'none') {
                 throw new Error(`Personal Home restore finalization did not complete (${finalization.outcome})${finalization.error ? `: ${finalization.error}` : ''}`);
             }
+            // Once the previous Home has answered, stop offering to restore its older data.
             await restorePoint.dispose();
-            const priorState = tryParseJsonObject(params.record.runtimeBackup.previousStateText ?? '');
-            const priorBaseUrl = resolveConfiguredSelfHostBaseUrl({
-                fallbackBaseUrl: 'http://127.0.0.1:3005',
-                envText: params.record.runtimeBackup.previousEnvText ?? '',
-            });
-            await cleanup();
-            return { baseUrl: priorBaseUrl, version: typeof priorState?.version === 'string' ? priorState.version : null };
         } catch (error) {
-            await quarantine().catch(() => undefined);
-            throw createInterruptedUpdateError('retry_prior_runtime', error);
+            let stopFailure: unknown;
+            try {
+                await quarantine();
+                // When a restore cannot be undone safely, keep its journal for the next attempt.
+                // A copy an earlier attempt put back may have been used since: both sides stay as they are.
+                if (restorePoint && !previousAnswered && !finishedPutBack) {
+                    await params.assertPersonalHomeStopped();
+                    await restorePoint.recover().catch(() => undefined);
+                }
+            } catch (failure) {
+                stopFailure = failure;
+            }
+            // A later start that fails doesn't undo that this version had opened the Home and may have written to it.
+            if (finishedPutBack?.startReceipt) await writeOwnerOnlyTextFile(receiptPath, finishedPutBack.startReceipt);
+            throw createInterruptedUpdateError('retry_prior_runtime', error, {
+                stopFailure,
+                previous: await readPreviousPersonalHomeVersion(params).catch(() => null),
+            });
         }
+        const priorState = tryParseJsonObject(params.record.runtimeBackup.previousStateText ?? '');
+        const priorBaseUrl = resolveConfiguredSelfHostBaseUrl({
+            fallbackBaseUrl: 'http://127.0.0.1:3005',
+            envText: params.record.runtimeBackup.previousEnvText ?? '',
+        });
+        // Without its record the update can't select the prepared runtime any more; only then it may go.
+        await removePersonalHomeUpdateRecoveryRecord(params.layout);
+        await removeBackups();
+        return { baseUrl: priorBaseUrl, version: typeof priorState?.version === 'string' ? priorState.version : null };
     }
     const result = { baseUrl: candidate.state.purpose.canonicalServerUrl, version: candidate.state.version };
     try {
@@ -1428,8 +1556,7 @@ async function reconcileInterruptedPersonalHomeUpdate(params: Readonly<{
             throw new Error('The completed candidate payload or configuration is no longer available');
         }
         if (!params.runServiceCommands) throw new Error('Exact candidate recovery requires service activation and authenticated readiness');
-        await quarantine();
-        await params.assertPersonalHomeStopped();
+        await stopHome();
         if (candidate.payload && references.candidatePayloadDir) {
             const candidateMigrationsSource = join(references.candidatePayloadDir, 'bin', 'prisma', 'sqlite', 'migrations');
             const migrationsDir = join(params.layout.dataDir, 'migrations', 'sqlite');
@@ -1479,9 +1606,11 @@ async function reconcileInterruptedPersonalHomeUpdate(params: Readonly<{
         await writePersonalHomeUpdateRecoveryRecord(params.layout, { ...activated, phase: 'committed' });
     } catch (error) {
         const stopFailure = await quarantine().then(() => undefined, (failure: unknown) => failure);
-        throw createInterruptedUpdateError('retry_exact_candidate', error, stopFailure);
+        throw createInterruptedUpdateError('retry_exact_candidate', error, {
+            stopFailure, previous: await readPreviousPersonalHomeVersion(params).catch(() => null),
+        });
     }
-    await cleanup();
+    await cleanupFinishedUpdate();
     return result;
 }
 
@@ -1522,6 +1651,8 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
     skipHealthCheck?: boolean;
     purpose?: ManagedRelayPurpose;
     onDatabaseUpgradeLine?: (line: string) => void;
+    /** Ends an unfinished Personal Home update by putting back the version and data from before it. */
+    goBackToPreviousVersion?: true;
     runMigrationCommand?: (params: Readonly<{
         command: string;
         args: readonly string[];
@@ -1550,8 +1681,8 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
     personalHomeRestoreHooks?: PersonalHomeRestoreHooks;
     /** RelayHostEngine-owned lifecycle assertion, required for Personal Home mutation. */
     assertPersonalHomeStopped?: () => Promise<void>;
-    /** RelayHostEngine-owned bootstrap state check, evaluated under the incumbent Home lock. */
-    assertPersonalHomeMutationPrecondition?: () => Promise<void>;
+    /** Verifies bootstrap state and returns true when first install can continue without an identity. */
+    assertPersonalHomeMutationPrecondition?: () => Promise<boolean>;
     /** RelayHostEngine-owned legacy service cleanup, executed only after mutation locks are held. */
     cleanupLegacyServiceBeforeInstall?: () => Promise<void>;
 }>, rootMigrationSource: RelayRuntimeInstallRootMigrationSource | null,
@@ -1649,6 +1780,22 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
     const interruptedUpdate = personalHomeUpdateLayout
         ? await readPersonalHomeUpdateRecoveryRecord(personalHomeUpdateLayout)
         : null;
+    const interruptedUpdateContext = {
+        homeDir,
+        backend,
+        serviceName,
+        serverBinaryName,
+        installRoot: defaults.installRoot,
+        shimPath: join(defaults.binDir, serverBinaryName),
+        stdoutPath,
+        stderrPath,
+        runServiceCommands: params.runServiceCommands !== false,
+        assertPersonalHomeStopped: params.assertPersonalHomeStopped!,
+        openPersonalHomeRestorePoint: params.openPersonalHomeRestorePoint,
+        personalHomeRestoreHooks: params.personalHomeRestoreHooks,
+        onDatabaseUpgradeLine: params.onDatabaseUpgradeLine,
+        runMigrationCommand: params.runMigrationCommand,
+    };
     if (interruptedUpdate && personalHomeUpdateLayout) {
         if (rootMigrationSource) {
             await migrateInstallRootAfterCandidateBoundary();
@@ -1660,9 +1807,18 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
                 installRoot: defaults.installRoot,
             });
         }
-        return await reconcileInterruptedPersonalHomeUpdate({
+        if (params.goBackToPreviousVersion
+            && !await readPreviousPersonalHomeVersion({ layout: personalHomeUpdateLayout, record: interruptedUpdate })) {
+            throw new PersonalHomeGoBackUnavailableError(true);
+        }
+        // The previous version was already put back and only its answer is outstanding: finish that before any update.
+        const finishGoingBack = await readFinishedPersonalHomePutBack({ layout: personalHomeUpdateLayout, record: interruptedUpdate }) !== null;
+        const goBack = params.goBackToPreviousVersion === true || finishGoingBack;
+        const finished = await reconcileInterruptedPersonalHomeUpdate({
+            ...interruptedUpdateContext,
             layout: personalHomeUpdateLayout,
-            record: await selectNewerInterruptedUpdateCandidate({
+            goBack,
+            record: goBack ? interruptedUpdate : await selectNewerInterruptedUpdateCandidate({
                 layout: personalHomeUpdateLayout,
                 record: interruptedUpdate,
                 serverBinaryPath: params.serverBinaryPath,
@@ -1670,34 +1826,29 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
                 channel: params.channel,
                 version: params.version ?? null,
             }),
-            homeDir,
-            backend,
-            serviceName,
-            serverBinaryName,
-            installRoot: defaults.installRoot,
-            shimPath: join(defaults.binDir, serverBinaryName),
-            stdoutPath,
-            stderrPath,
-            runServiceCommands: params.runServiceCommands !== false,
-            assertPersonalHomeStopped: params.assertPersonalHomeStopped!,
-            openPersonalHomeRestorePoint: params.openPersonalHomeRestorePoint,
-            personalHomeRestoreHooks: params.personalHomeRestoreHooks,
-            onDatabaseUpgradeLine: params.onDatabaseUpgradeLine,
-            runMigrationCommand: params.runMigrationCommand,
+        });
+        if (!finishGoingBack || params.goBackToPreviousVersion) return finished;
+    }
+    if (params.goBackToPreviousVersion) throw new PersonalHomeGoBackUnavailableError(false);
+
+    const installedState = tryParseJsonObject(await readFile(incumbentStatePath, 'utf8').catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return '';
+        throw error;
+    }));
+    if (resolvePersistedManagedRelayPurpose(installedState)?.kind === 'generic') {
+        await readFile(incumbentConfigEnvPath, 'utf8').catch((error: NodeJS.ErrnoException) => {
+            if (error.code === 'ENOENT') throw new RelayRuntimeSettingsMissingError(incumbentConfigEnvPath);
+            throw error;
         });
     }
 
     if (params.version && existsSync(join(incumbentInstallRoot, 'bin', serverBinaryName))) {
-        const incumbent = tryParseJsonObject(await readFile(incumbentStatePath, 'utf8').catch((error: NodeJS.ErrnoException) => {
-            if (error.code === 'ENOENT') return '';
-            throw error;
-        }));
-        const installedVersion = typeof incumbent?.version === 'string' ? incumbent.version : null;
+        const installedVersion = typeof installedState?.version === 'string' ? installedState.version : null;
         if (installedVersion
-            && typeof incumbent?.baseUrl === 'string' && incumbent.baseUrl
+            && typeof installedState?.baseUrl === 'string' && installedState.baseUrl
             && compareSemVer(installedVersion, params.version) !== null
             && compareVersions(installedVersion, params.version) > 0) {
-            return { baseUrl: incumbent.baseUrl, version: installedVersion, keptInstalledVersion: installedVersion };
+            return { baseUrl: installedState.baseUrl, version: installedVersion, keptInstalledVersion: installedVersion };
         }
     }
 
@@ -1731,8 +1882,8 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
                 payloadRoot: preparedPayload.payloadRoot,
                 provenance: { channel: params.channel, version: params.version ?? null },
             });
-            await params.cleanupLegacyServiceBeforeInstall?.();
         }
+        await params.cleanupLegacyServiceBeforeInstall?.();
         if (params.purpose?.kind !== 'personal-home') {
             const migrated = await migrateInstallRootAfterCandidateBoundary();
             ownedRootMigration = migrated.owned;
@@ -1938,6 +2089,7 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
             uiDeploymentId: uiDeployment?.deploymentId,
             serverBinDir: dirname(installServerBinaryPath),
             platform,
+            env: { ...process.env, ...params.env },
         });
         const preservedClosedSignup = params.purpose?.kind === 'personal-home'
             && readEffectivePersonalHomeSignupPolicy(existingEnvText) === 'disabled';
@@ -1950,6 +2102,7 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
                     ...(preservedClosedSignup ? { AUTH_ANONYMOUS_SIGNUP_ENABLED: '0' } : {}),
                 },
                 baseEnv: existingEnv,
+                releaseChannel: params.channel,
             })
             : null;
         // Home device approval is owned by the Home auth/enrollment path. It is
@@ -2238,6 +2391,16 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
         if (candidateStateCommitted) throw error;
         const candidateMayHaveAcceptedWrites = personalHomeUpdateRecoveryRecord?.phase === 'activated';
         const candidateActivationAmbiguous = personalHomeUpdateRecoveryRecord?.phase === 'prepared';
+        if (candidateActivationAmbiguous && !candidateServiceActivationAttempted && personalHomeUpdateRecoveryRecord && personalHomeUpdateLayout) {
+            const update = { layout: personalHomeUpdateLayout, record: personalHomeUpdateRecoveryRecord };
+            const previous = await readPreviousPersonalHomeVersion(update);
+            if (previous) {
+                preserveRecoveryArtifacts = true;
+                await reconcileInterruptedPersonalHomeUpdate({ ...interruptedUpdateContext, ...update, goBack: true })
+                    .catch((goBackFailure: unknown) => { throw createInterruptedUpdateError('retry_exact_candidate', error, { goBackFailure, previous }); });
+                throw new PersonalHomeUpdateReturnedError(error, previous.version);
+            }
+        }
         if (!candidateMayHaveAcceptedWrites && !candidateActivationAmbiguous) {
             await rm(startupReceiptPath, { force: true }).catch(() => undefined);
         }
@@ -2276,7 +2439,12 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
 
         if (candidateMayHaveAcceptedWrites || candidateActivationAmbiguous) {
             preserveRecoveryArtifacts = true;
-            throw createInterruptedUpdateError('retry_exact_candidate', error, rollbackFailures[0]?.error);
+            throw createInterruptedUpdateError('retry_exact_candidate', error, {
+                stopFailure: rollbackFailures[0]?.error,
+                previous: personalHomeUpdateRecoveryRecord && personalHomeUpdateLayout
+                    ? await readPreviousPersonalHomeVersion({ layout: personalHomeUpdateLayout, record: personalHomeUpdateRecoveryRecord }).catch(() => null)
+                    : null,
+            });
         }
 
         if (rollbackCanProceed && candidateEnv) {
@@ -2305,7 +2473,9 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
                     });
                 }
             } catch (rollbackError) {
-                rollbackFailures.push({ phase: 'irreversible_boundary', error: rollbackError });
+                rollbackFailures.push({ phase: 'irreversible_boundary', error: params.purpose?.kind === 'personal-home' && candidatePglite
+                    ? new Error('a Home with a PGlite database keeps no copy of its data from before an update; only trying the update again is possible', { cause: rollbackError })
+                    : rollbackError });
                 rollbackCanProceed = false;
             }
         }
@@ -2377,7 +2547,7 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
             for (const migration of [ownedRootMigration, legacyRootMigration]) {
                 if (!migration) continue;
                 try {
-                    await rollbackRelayRuntimeInstallRootMigration(migration, previousInstallState?.previousEnvText ?? null);
+                    await rollbackRelayRuntimeInstallRootMigration(migration);
                 } catch (rollbackError) {
                     rollbackFailures.push({ phase: 'install_root_restore', error: rollbackError });
                     rollbackCanProceed = false;
@@ -2567,12 +2737,8 @@ export async function installOrUpdateRelayRuntimeLocal(
                 homeDir,
             });
             const installUnderHeldLocks = async () => {
-                await params.assertPersonalHomeMutationPrecondition?.();
                 // Activation and recovery require the task host before incumbent cleanup or stop.
                 await preflightServiceInstallAssets({ backend: resolveServiceBackend({ platform, mode }) });
-                if (params.purpose?.kind !== 'personal-home') {
-                    await params.cleanupLegacyServiceBeforeInstall?.();
-                }
                 return installOrUpdateRelayRuntimeLocalUnderMutationLocks(params, rootMigrationSource, defaults);
             };
             if (params.purpose?.kind === 'personal-home') {
@@ -2598,6 +2764,7 @@ export async function installOrUpdateRelayRuntimeLocal(
                     })
                     : sourceLayout;
                 const purpose = params.purpose;
+                let identityFailure: { cause: unknown } | undefined;
                 return withPersonalHomeOperationAdmission({
                     request: { kind: 'upgrade' },
                     readValidatedTarget: async () => {
@@ -2610,15 +2777,26 @@ export async function installOrUpdateRelayRuntimeLocal(
                         const envText = await readFile(join(layout.configDir, 'server.env'), 'utf8').catch((error: NodeJS.ErrnoException) => error.code === 'ENOENT' ? '' : Promise.reject(error));
                         const canonicalServerUrl = parseEnvText(envText).HAPPIER_CANONICAL_SERVER_URL ?? purpose.canonicalServerUrl;
                         if (canonicalServerUrl !== purpose.canonicalServerUrl) throw new Error('Personal Home canonical origin changed before update admission.');
-                        return {
-                            layout,
-                            canonicalServerUrl,
-                            homeServerIdentityId: existsSync(layout.databasePath) ? (await readPersonalHomeIdentityValueFromSqlite(layout.databasePath)).homeServerIdentityId : null,
-                        };
+                        identityFailure = undefined;
+                        let homeServerIdentityId: string | null = null;
+                        if (existsSync(layout.databasePath)) {
+                            try {
+                                ({ homeServerIdentityId } = await readPersonalHomeIdentityValueFromSqlite(layout.databasePath));
+                            } catch (cause) {
+                                if (!params.assertPersonalHomeMutationPrecondition) throw cause;
+                                // A first install can have a database before its identity exists.
+                                identityFailure = { cause };
+                            }
+                        }
+                        return { layout, canonicalServerUrl, homeServerIdentityId };
                     },
                     isHomeRunning: async () => params.readPersonalHomeWasRunning ? await params.readPersonalHomeWasRunning() : false,
                     ...(rootMigrationSource && sourceLayout.dataDir !== destinationLayout.dataDir ? { movedToDataDir: destinationLayout.dataDir } : {}),
-                }, installUnderHeldLocks);
+                }, async () => {
+                    const continuingBootstrapInstall = await params.assertPersonalHomeMutationPrecondition?.();
+                    if (identityFailure && !continuingBootstrapInstall) throw identityFailure.cause;
+                    return installUnderHeldLocks();
+                });
             }
             return installUnderHeldLocks();
         },

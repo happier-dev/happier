@@ -65,6 +65,7 @@ type AuthTokenCoreParams = Readonly<{
     proofSuite: KeyChallengeProofSuite | 'discover';
     credentialTarget: AuthCredentialTarget;
     confirmAlternateAddress?: false;
+    onProofSent?: () => void;
     request: AuthRequest;
     probe: () => Promise<ServerFeaturesSnapshot>;
     resolveAudience: (features: ServerFeaturesSnapshot & { status: 'ready' }) => Readonly<{
@@ -253,7 +254,7 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
             ...(replacesBearer ? { Authorization: `Bearer ${replacesBearer}` } : {}),
         },
         body: JSON.stringify({ ...body, ...contentBinding }),
-    }, { includeAuth: false });
+    }, { includeAuth: false, ...(params.onProofSent ? { onIssued: params.onProofSent } : {}) });
     const redeemProof = async (proofSuite: KeyChallengeProofSuite) => await redeem(await prepareBody(proofSuite));
     const isProofRefusal = async (answer: Response): Promise<boolean> => {
         if (answer.status !== 401) return false;
@@ -311,6 +312,8 @@ export type AuthGetTokenAtEndpointParams = Readonly<{
     issuedChallenge?: KeyChallengeV2IssueResponse;
     proofSuite?: KeyChallengeProofSuite | 'discover';
     onRedeemedKeyProof?: (proof: RedeemedKeyProof) => void;
+    /** The proof left this device: without an answer the Home may still have made the Account. */
+    onProofSent?: () => void;
     /** What the invitation in `admission` came to: the joined Team, or `null` while its seat waits for approval. */
     onAdmittedTeam?: (teamId: string | null) => void;
     secret: Uint8Array;
@@ -417,6 +420,7 @@ export async function authGetTokenAtEndpoint(
         proofSuite,
         credentialTarget,
         confirmAlternateAddress: params.confirmAlternateAddress,
+        onProofSent: params.onProofSent,
         request,
         probe,
         resolveAudience: (snapshot) => {

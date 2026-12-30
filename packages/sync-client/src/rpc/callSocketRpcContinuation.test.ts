@@ -29,3 +29,24 @@ it('does not send an acknowledged continuation whose encryption was held across 
         expect(settled).toBeInstanceOf(Error);
     } finally { continuation.dispose(); }
 });
+
+it('settles an outstanding callback when its relay closes the App side', async () => {
+    let receive!: (value: unknown) => void;
+    let sent!: () => void;
+    const emitted = new Promise<void>(resolve => { sent = resolve; });
+    const continuation = createSocketRpcContinuation({
+        socket: { emit: sent, on: (_event, listener) => { receive = listener; }, off: () => {} },
+        requestId: 'target-request', method: 'machine:test', content: { mode: 'plain' },
+        returnTo: { socketId: 'peer', requestId: 'caller-request' },
+        onRequest: async () => null,
+    });
+    try {
+        const callback = continuation.call({ collectionId: 'saved-queries' }).catch(error => error);
+        await emitted;
+        receive({ requestId: 'wrong-request', closed: true });
+        receive({ requestId: 'target-request', closed: true });
+        const outcome = await Promise.race([callback, new Promise(resolve => setImmediate(() => resolve('pending')))]);
+        expect(outcome).toMatchObject({ name: 'AbortError' });
+        await expect(continuation.call({ collectionId: 'saved-queries' })).rejects.toMatchObject({ name: 'AbortError' });
+    } finally { continuation.dispose(); }
+});

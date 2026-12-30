@@ -15,7 +15,7 @@ describe('server runtime issue credential recovery', () => {
 
         expect(published).toMatchObject({ code: 'provider_endpoint_auth_required', source: 'auth_error', agentId: 'droid',
             failureCause: { phase: 'client_start', failureReason: 'authentication_required', providerErrorCode: -32000 } });
-        expect(published.sanitizedPreview).toBe('Sign in to Factory Droid or choose a Factory Droid account.');
+        expect(published.sanitizedPreview).toBe('Sign in to Factory Droid or choose an account for Factory Droid.');
         expect(readSessionRuntimeIssueNativeAuthAgentId(published)).toBe('droid');
         expect(resolveSessionRuntimeIssueSignInRecovery(published, 'qa-machine')).toEqual({
             kind: 'agent_sign_in', machineId: 'qa-machine', agentId: 'droid',

@@ -72,6 +72,8 @@ export function describeStorageFailure(failure: Omit<MachineStorageFailure, 'ok'
     return {
         ...(failure?.reason === 'permission_denied' ? {
             reason: `${t('machineStorage.states.permissionDeniedReason')} ${t('machineStorage.states.permissionDeniedRemedy')}`,
+        } : code === RPC_ERROR_CODES.FORBIDDEN ? {
+            reason: t('machineStorage.states.machineAccessDenied'),
         } : failure?.reason === 'policy_unavailable' ? {
             reason: t('machineStorage.states.policyUnavailableReason'),
         } : options?.machine && failure?.reason === 'older_happier' ? {
@@ -228,8 +230,8 @@ export function resolveStorageVolumeParts(volume: StorageVolume): StorageVolumeP
         trash,
         free,
         purgeable,
-        afterCleanupFree: pile > 0 && volume.pileFreesBytes !== undefined
-            ? free + Math.min(pile, Math.max(0, volume.pileFreesBytes)) : null,
+        afterCleanupFree: volume.pileBytes > 0 && volume.pileFreesBytes !== undefined
+            ? Math.min(total, free + Math.max(0, volume.pileFreesBytes)) : null,
         afterTrashFree: trash > 0 && volume.trashFreesBytes !== undefined
             ? free + Math.min(trash, Math.max(0, volume.trashFreesBytes)) : null,
     };

@@ -29,14 +29,22 @@ export const artifactRevision = defineProtocolObject({ bodyVersion: timestamp, h
 /** A project on a Machine: where a scheduled post's Automation runs and where an app page reads attached files. */
 export const scheduledProject = defineProtocolObject({ machineId: text, directory: text, workspaceRefId: text.optional() }, closed);
 export const cloudCredential = defineProtocolObject({ resourceId: text, revision: defineProtocolNumber({ integer: true, minimum: 1 }) }, closed);
+const brokerPublication = defineProtocolObject({
+    brokerId: text, entryDigest: text,
+    permission: defineProtocolObject({ permissionId: text, permissionDigest: text }, closed),
+    stop: defineProtocolUnion([
+        defineProtocolObject({ t: defineProtocolLiteral('plain'), v: jsonValue }, closed),
+        defineProtocolObject({ t: defineProtocolLiteral('encrypted'), c: text }, closed),
+    ]).optional(),
+}, closed);
 export const mimeType = defineProtocolUnion([defineProtocolLiteral('image/png'), defineProtocolLiteral('image/jpeg'), defineProtocolLiteral('video/mp4')]);
 export const attachmentFields = {
     path: text, altText: text.optional(), sha256: sha256.optional(), artifactId: text.optional(),
     artifactRevision: artifactRevision.optional(), size: timestamp.optional(), mimeType: mimeType.optional(), mediaDeliveryUrl: text.optional(),
 };
 export const attachment = defineProtocolObject(attachmentFields, closed);
-const postText = defineProtocolString();
-const article = defineProtocolObject({ title: text, canonicalUrl: text.optional(), tags: defineProtocolArray(text).optional() }, closed);
+export const postText = defineProtocolString();
+export const article = defineProtocolObject({ title: text, canonicalUrl: text.optional(), tags: defineProtocolArray(text).optional() }, closed);
 export const providerOperand = {
     account: ConnectedAccountActionFormSelectionV1Schema.optional(),
     contributedAccount: QualifiedConnectedAccountRefSchema.optional(),
@@ -59,10 +67,25 @@ export const selection = ConnectedAccountActionFormSelectionV1Schema;
 export type StoredPart = ReturnType<typeof part.parse>;
 export type StoredAttachment = NonNullable<StoredPart['media']>[number];
 export const postRefs = defineProtocolArray(defineProtocolObject({ id: text, url: text, cid: text.optional() }, closed));
+export const brokerTextPublicationOutcome = defineProtocolUnion([
+    defineProtocolObject({ status: defineProtocolLiteral('published'), posts: postRefs }, closed),
+    defineProtocolObject({
+        status: defineProtocolLiteral('partial'), posts: postRefs, failedIndex: timestamp,
+        cause: defineProtocolObject({ code: text, details: jsonValue.optional() }, closed),
+    }, closed),
+    defineProtocolObject({
+        status: defineProtocolLiteral('outcome_unknown'), posts: postRefs, failedIndex: timestamp,
+        profileUrl: defineProtocolString(), code: defineProtocolLiteral('reconnect_required').optional(),
+        container: defineProtocolObject({
+            id: text, createdAt: timestamp, expiresAt: timestamp.optional(),
+            finalizing: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]).optional(),
+        }, closed).optional(),
+    }, closed),
+]);
 export const scheduledPublicationClaim = { status: 'outcome_unknown', code: 'publish_in_progress' } as const;
 const approvedScheduledDraft = defineProtocolObject({
     triggerRevision: timestamp, parts, scheduledAt: timestamp, contentHash: sha256.optional(),
-    cloudCredential: cloudCredential.optional(), outcome: jsonValue.optional(),
+    cloudCredential: cloudCredential.optional(), brokerPublication: brokerPublication.optional(), outcome: jsonValue.optional(),
 }, closed);
 
 /** Read only worker checkpoint evidence from the existing loose receipt format. */
@@ -88,7 +111,7 @@ export const scheduledPosts = defineAccountCollection({
     migrationArtifact: { artifactId: SOCIAL_POSTS_MIGRATIONS_ARTIFACT_ID, exportName: 'collectionMigrations' },
     schema: defineProtocolObject({
         id: text, account: QualifiedConnectedAccountRefSchema, parts, scheduledAt: timestamp,
-        siteId: text.optional(), teamId: text.optional(), cloudCredential: cloudCredential.optional(),
+        siteId: text.optional(), teamId: text.optional(), cloudCredential: cloudCredential.optional(), brokerPublication: brokerPublication.optional(),
         ...publicationFields, contentHash: sha256.optional(), approvedDrafts: defineProtocolArray(approvedScheduledDraft).optional(),
         activeDraftRevision: timestamp.optional(),
         automationId: defineProtocolUnion([text, defineProtocolLiteral(null)]), outcome: jsonValue,
@@ -97,19 +120,20 @@ export const scheduledPosts = defineAccountCollection({
 
 type ScheduledPostValue = ReturnType<typeof scheduledPosts.schema.parse>;
 type ScheduledDraftContent = Pick<ReturnType<typeof approvedScheduledDraft.parse>,
-    'parts' | 'scheduledAt' | 'contentHash' | 'cloudCredential'>;
+    'parts' | 'scheduledAt' | 'contentHash' | 'cloudCredential' | 'brokerPublication'>;
 
-export function scheduledDraftContent({ parts, scheduledAt, contentHash, cloudCredential }: ScheduledDraftContent) {
+export function scheduledDraftContent({ parts, scheduledAt, contentHash, cloudCredential, brokerPublication }: ScheduledDraftContent) {
     return {
         parts, scheduledAt,
         ...(contentHash === undefined ? {} : { contentHash }),
         ...(cloudCredential === undefined ? {} : { cloudCredential }),
+        ...(brokerPublication === undefined ? {} : { brokerPublication }),
     };
 }
 
 export function withScheduledDraft(value: ScheduledPostValue, draft: ScheduledDraftContent): ScheduledPostValue {
     // An older draft can omit a hash or credential that the current copy has.
-    const { contentHash: _currentHash, cloudCredential: _currentCredential, ...sharedFields } = value;
+    const { contentHash: _currentHash, cloudCredential: _currentCredential, brokerPublication: _currentPermission, ...sharedFields } = value;
     return { ...sharedFields, ...scheduledDraftContent(draft) };
 }
 
@@ -145,13 +169,19 @@ export function withScheduledOutcome<Outcome>(saved: ScheduledPostValue, outcome
     };
 }
 
-export function collection(context: PluginInvocationContext) {
+type SocialPostStorage = Pick<PluginInvocationContext['services']['storage'], 'account'>;
+
+export function collection(context: { services: { storage: SocialPostStorage } }) {
     return requireAccountStorage(context, {
         code: 'social_storage_unavailable', message: 'Social post history is unavailable.',
     }).collection(scheduledPosts);
 }
 
-export async function savedPost(id: string, context: PluginInvocationContext) {
+type SocialPostReader = Pick<PluginInvocationContext, 'signal'> & {
+    services: { storage: SocialPostStorage; actions: Pick<PluginInvocationContext['services']['actions'], 'execute'> };
+};
+
+export async function savedPost(id: string, context: SocialPostReader) {
     const row = await collection(context).get(id, { signal: context.signal });
     if (row) return row;
     const cloud = await cloudPost(id, context);
@@ -162,7 +192,7 @@ export async function savedPost(id: string, context: PluginInvocationContext) {
 export type SavedPostValue = ReturnType<typeof scheduledPosts.schema.parse>;
 export type SavedPost = { rowId: string; revision: number; value: SavedPostValue };
 
-async function cloudPost(id: string, context: PluginInvocationContext): Promise<SavedPost | null> {
+async function cloudPost(id: string, context: SocialPostReader): Promise<SavedPost | null> {
     const openedRows: { value: JsonValue; revision: number }[] = [];
     const result = await context.services.actions.execute(SOCIAL_SCHEDULED_POST_ACTION_V1.get, { scheduledPostId: id }, {
         signal: context.signal, cloudSocialPost: { opened: row => { if (row) openedRows.push(row); } },

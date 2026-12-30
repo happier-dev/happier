@@ -19,6 +19,7 @@ export const INJECTED_PAGE_AUTOMATION_ACTIONS = [
     { action: 'drag', capability: 'drag', handler: 'handleAutomationDrag' },
     { action: 'scroll', capability: 'scroll', handler: 'handleAutomationScroll' },
     { action: 'waitFor', capability: 'waitFor', handler: 'handleAutomationWaitFor' },
+    { action: 'check', capability: 'check', handler: 'handleAutomationWaitFor' },
 ] as const satisfies ReadonlyArray<Readonly<{
     action: BrowserAutomationActionKindV1;
     capability: BrowserAutomationAdapterCapabilityKindV1;

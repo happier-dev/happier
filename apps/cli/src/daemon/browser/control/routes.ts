@@ -16,6 +16,9 @@ import type { BrowserExtensionService } from '../extensions/service';
 import type { BrowserBridgeActionHandler } from '../extensionBridge/extensionBridgeActionHandler';
 import { projectBrowserDaemonViews } from './viewDiscovery';
 import type { BrowserProfileStore } from '../profiles/store';
+import type { SaveReviewedHar } from '../diagnostics/saveHar';
+import type { BrowserSidecarHarSurface } from '../sidecar/diagnostics/har';
+import type { CapturePagePicture } from '../sidecar/pagePicture';
 
 type ImportPasskeys = (input: BrowserProfilePasskeyActivation & Readonly<{ principalAccountId?: string }>) => Promise<BrowserProfileLoginsImportResultV1>;
 
@@ -31,6 +34,11 @@ export type BrowserDaemonControlRoutes = Readonly<{
   extensions?: BrowserExtensionService;
   profiles?: BrowserProfileStore;
   bridge?: BrowserBridgeActionHandler;
+  requestRules?: import('../sidecar/requestRulesOwner').BrowserRequestRulesOwner;
+  har?: BrowserSidecarHarSurface;
+  capturePagePicture?: CapturePagePicture;
+  saveReviewedHar?: SaveReviewedHar;
+  readRequestRulesRecording?: (path: string, context: ActionExecutorContext) => Promise<Uint8Array>;
 }>;
 
 /** The input owner's reason, in the same codes the Automation Actions use, with what helps next. */
@@ -53,8 +61,18 @@ export function createBrowserDaemonControlRoutes(input: Readonly<{
   extensions?: BrowserExtensionService;
   profiles?: BrowserProfileStore;
   bridge?: BrowserBridgeActionHandler;
+  requestRules?: import('../sidecar/requestRulesOwner').BrowserRequestRulesOwner;
+  har?: BrowserSidecarHarSurface;
+  capturePagePicture?: CapturePagePicture;
+  saveReviewedHar?: SaveReviewedHar;
+  readRequestRulesRecording?: (path: string, context: ActionExecutorContext) => Promise<Uint8Array>;
 }>): BrowserDaemonControlRoutes {
   async function dispatchToBroker(command: BrowserCommandV1, context?: Parameters<BrowserDaemonControlRoutes['dispatchCommand']>[1]): Promise<BrowserCommandDispatchResultV1> {
+    if ((command.kind === 'openView' || command.kind === 'setTarget') && command.engineOverride === 'userBrowser'
+      && input.requestRules?.forBrowser(command.browserSessionId)) {
+      return browserCommandDispatchFailure({ commandId: command.commandId, code: 'browser_request_rules_unsupported',
+        message: 'Prepared request rules require a managed Session Browser.', completion: 'known' });
+    }
     return input.broker.dispatchCommand(command, browserCommandScope(context));
   }
 
@@ -75,6 +93,11 @@ export function createBrowserDaemonControlRoutes(input: Readonly<{
     ...(input.extensions ? { extensions: input.extensions } : {}),
     ...(input.profiles ? { profiles: input.profiles } : {}),
     ...(input.bridge ? { bridge: input.bridge } : {}),
+    requestRules: input.requestRules,
+    har: input.har,
+    capturePagePicture: input.capturePagePicture,
+    saveReviewedHar: input.saveReviewedHar,
+    readRequestRulesRecording: input.readRequestRulesRecording,
     listViews(browserSessionId, context) {
       return projectBrowserDaemonViews(input.broker.listViews?.(browserSessionId, browserCommandScope(context)) ?? [], input.captureRegistry);
     },

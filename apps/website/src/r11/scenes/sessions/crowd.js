@@ -49,7 +49,7 @@ export function mount(host) {
       list.forEach((s) => { const p = place.get(s), i = hits.indexOf(s); if (i >= 0) Object.assign(p, { x: left + (i % cols) * (cw + gap), y: first + Math.floor(i / cols) * rowH, r: 0, a: 1 }); else Object.assign(p, { x: p.mx, y: p.my, r: p.mr, a: 0.1 }); });
     } else if (!way) list.forEach((s) => { const p = place.get(s); Object.assign(p, { x: p.mx, y: p.my, r: p.mr, a: 1 }); });
     else {
-      const [, of, names] = WAYS[way], groups = names.map((name, i) => ({ name, all: list.filter((s) => of(s) === i) })).filter((g) => g.all.length), columns = groups.map((g) => Math.ceil(g.all.length / rows)), used = columns.reduce((a, b) => a + b, 0), apart = Math.min(46, (W - 24 - used * (cw + gap)) / Math.max(1, groups.length - 1)); let x = (W - used * (cw + gap) - apart * (groups.length - 1)) / 2, y = 4;
+      const [, of, names] = WAYS[way], groups = names.map((name, i) => ({ name, all: list.filter((s) => of(s) === i) })).filter((g) => g.all.length), columns = groups.map((g) => Math.ceil(g.all.length / rows)), used = columns.reduce((a, b) => a + b, 0), apart = Math.min(46, (W - 88 - used * (cw + gap)) / Math.max(1, groups.length - 1)); let x = (W - used * (cw + gap) - apart * (groups.length - 1)) / 2, y = 4;
       groups.forEach((g, n) => {
         // Beside each other; on a narrow screen under each other, a few slips in a row.
         const left = small ? (W - per * (cw + gap) + gap) / 2 : x; heads[n].style.transform = `translate(${left.toFixed(1)}px, ${small ? y : 8}px)`; heads[n].toggleAttribute('data-on', true); set(heads[n].firstElementChild, g.name); set(heads[n].lastElementChild, String(g.all.length));
@@ -64,7 +64,7 @@ export function mount(host) {
     async layout(w, h, _phone, dpr) {
       W = w; H = h; small = w < 1000; per = w < 600 ? 3 : 6; ch = small ? 27 : 32; const rows = Math.floor((H - 58) / (ch + 7)), most = () => Math.max(...WAYS.slice(1).map(([, of, names]) => names.reduce((n, _, i) => n + Math.ceil(list.filter((s) => of(s) === i).length / rows), 0)));
       // As many slips as there is room for, each wide enough to read its name.
-      if (small) { list = PROJECTS.flatMap((_, p) => ALL.filter((s) => s.p === p ).slice(0, 2 * per)); cw = Math.floor((W - 32) / per - 5); } else for (let share = 1; share > 0.3; share -= 0.04) { list = ALL.filter((s, i) => hash(i, 21) < share || s.title === 'Checkout retry' || s.title === 'Docs refresh'); cw = Math.floor(Math.min(176, (W - 40 - 6 * 16) / most() - 7)); if (cw >= 132) break; }
+      if (small) { list = PROJECTS.flatMap((_, p) => ALL.filter((s) => s.p === p ).slice(0, 2 * per)); cw = Math.floor((W - 32) / per - 5); } else for (let share = 1; share > 0.3; share -= 0.04) { list = ALL.filter((s, i) => hash(i, 21) < share || s.title === 'Checkout retry' || s.title === 'Docs refresh'); cw = Math.floor(Math.min(176, (W - 96 - 6 * 16) / most() - 7)); if (cw >= 132) break; }
       const ids = [...new Set(list.map((s) => s.agent))].filter((id) => MARKS[id]), fills = isDark() ? { claude: '#e58a63', antigravity: '#7c9cff' } : { claude: '#b4512a', antigravity: '#2f5bd8' }; art = new Map(await Promise.all(ids.map(async (id) => [id, await bitmap(id, 28, fills[id] ?? (isDark() ? '#ebe7e1' : '#24211d'))])));
       slips = new Map(list.map((s) => [s, paint(s, dpr, art.get(s.agent))]));
       list.forEach((s, i) => { const u = hash(i, 11), v = hash(i, 12), p = { mx: -cw * 0.4 + u * (W - cw * 0.2), my: 8 + v * (H - ch - 16), mr: (hash(i, 13) - 0.5) * 0.7 }; const old = place.get(s); place.set(s, { px: p.mx, py: p.my, pr: p.mr, pa: 1, ...(old ? { px: old.px, py: old.py, pr: old.pr, pa: old.pa } : {}), ...p, late: hash(i, 14) }); });
@@ -72,7 +72,7 @@ export function mount(host) {
     },
     frame(c, t, dt) {
       if (!STILL && !held) {
-        const now = t % 27, n = now < 2 ? 0 : now < 9 ? 1 : now < 15 ? 2 : now < 20 ? 3 : 4;
+        const now = (t + 1.6) % 27, n = now < 2 ? 0 : now < 9 ? 1 : now < 15 ? 2 : now < 20 ? 3 : 4;
         if (n < 4 && n !== step) { step = n; input.value = ''; show(n); } else if (n === 4) { const text = FIND.slice(0, Math.floor((now - 20) / 0.3) + 1); step = 4; if (text !== input.value) { input.value = text; show(way, text); } }
       }
       const k = STILL ? 1 : clamp(dt * 7);

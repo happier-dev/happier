@@ -67,7 +67,7 @@ export type LoopbackTunnelAdapter<
 
 export type LoopbackTunnelProbeResult<Reason extends string = string> =
     | Readonly<{ ok: true }>
-    | Readonly<{ ok: false; reason: Reason; transient?: true }>;
+    | Readonly<{ ok: false; reason: Reason; transient?: true; retryAfterMs?: number }>;
 
 /**
  * Probes receive the tunnel request so carrier-specific verification facts
@@ -76,7 +76,7 @@ export type LoopbackTunnelProbeResult<Reason extends string = string> =
 export type LoopbackTunnelProbe<
     Request extends LoopbackTunnelRequest = LoopbackTunnelRequest,
     Reason extends string = string,
-> = (url: string, request: Request) => Promise<LoopbackTunnelProbeResult<Reason>>;
+> = (url: string, request: Request, signal?: AbortSignal) => Promise<LoopbackTunnelProbeResult<Reason>>;
 
 export type LoopbackTunnelFailureCodes = Readonly<{ suspended: string; probeFailed: string; staleGeneration: string; disposed?: string; }>;
 
@@ -132,9 +132,9 @@ export type LoopbackTunnelSupervisor<
     Lease extends LoopbackTunnelLease = LoopbackTunnelLease,
     Limitation extends LoopbackTunnelLimitation = LoopbackTunnelLimitation,
 > = Readonly<{
-    ensureTunnel: (request: Request) => Promise<Lease>;
+    ensureTunnel: (request: Request, signal?: AbortSignal) => Promise<Lease>;
     listTunnels: () => LoopbackTunnelSnapshot<Lease, Limitation>;
-    canUseTunnel: (key: string, leaseId: string) => boolean;
+    canUseTunnel: (key: string, leaseId: string, localUrl?: string) => boolean;
     releaseTunnel: (leaseId: string) => Promise<void>;
     /** Stops one key and rejects its pending acquisitions, including acquisitions shared by live holders. */
     retireTunnel: (key: string) => Promise<void>;

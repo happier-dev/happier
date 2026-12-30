@@ -1,0 +1,86 @@
+// The club: a village race of rubber ducks under an old stone bridge, through one year. Walter has always done it, and only he knows that the heron comes
+// first, that there are two ducks with number 88 and that the right arch eats ducks. The letters swim off in bottles when he lets them (data-go), with the
+// last line he chose (data-line), so everybody comes with cake or with an umbrella. Next June Edda has the whistle.
+import { person, put, robot, say } from '../parts.js';
+import { mini } from '../crowd.js';
+
+const each = (list, draw) => list.map(draw).join('');
+const N = (n) => [...Array(n)].map((_, i) => i);
+const WALTER = { hair: 'bald', tint: 5, skin: 0, cloth: '#5f7f4a', extra: 'beard' }, EDDA = { hair: 'bob', tint: 3, skin: 0, cloth: '#e4604e' };
+const CAP = '<path d="M34 44q-2-30 26-30t27 26l12 6q-4 6-16 3-20-8-40-2z" fill="#8a6a4a"/>', WHISTLE = '<path d="M46 80q14 26 28 0" fill="none" stroke="#c9302c" stroke-width="3.500"/><path d="M52 98h18a8 8 0 1 1-8 8h-10z" fill="#d6dbe4"/>';
+const walter = (opt = {}, whistle = '') => person(WALTER, opt).replace('</svg>', `${CAP}${whistle}</svg>`);
+const edda = (opt = {}) => person(EDDA, opt).replace('</svg>', `${WHISTLE}</svg>`);
+const DUCK = '<g id="dk-d"><ellipse cy="1" rx="30" ry="5" fill="#fff" opacity=".45"/><path d="M-28-14q-6-10-4-18 8 8 20 6 14-4 26 2 14 6 8 16-6 10-26 10-18 0-24-16z" style="fill:var(--c)"/><path d="M-12-14q12 10 22-2-10-8-22 2z" fill="#000" opacity=".12"/><circle cx="14" cy="-36" r="14" style="fill:var(--c)"/><path d="M26-38q14-2 14 4t-15 4z" fill="#f08a2c"/><circle cx="18" cy="-40" r="2.800" fill="#221d1b"/></g>';
+const TINT = ['#ffd23c', '#ffd23c', '#ffc21f', '#ffd23c', '#fff3dc', '#ffcf33', '#f59ab5', '#ffd23c', '#7cc6e8'];
+const duck = (n) => `<use href="#dk-d" style="--c:${TINT[n % 9]}"/>`;
+/** A duck in the race: --x where it is when it reaches us, --p how far it is in a picture that stands still. */
+const RACE = N(26).map((i) => ({ i, x: 470 + ((i * i * 131 + i * 57) % 640), p: ((i * 0.618) % 1).toFixed(3) })).sort((a, b) => a.p - b.p);
+/** A duck on the table, with its number. */
+const shown = (x, n, cls = '', now = '') => `<g class="td ${cls}" transform="translate(${x} 640)"><g class="td__in">${`<g transform="scale(1.25)">${duck(0)}</g>`}<g class="no"><path d="M-20-22h32v20h-32z" fill="#fff"/><text x="-4" y="-7" text-anchor="middle">${n}</text></g>${now ? `<g class="no no--now"><path d="M-22-22h37v20h-37z" fill="#bfe8c4"/><text x="-4" y="-7" text-anchor="middle">${now}</text></g>` : ''}</g></g>`;
+const BOTTLE = '<g><path d="M-26-7q0-8 8-8h26l8 4h10v11H16l-8 4h-26q-8 0-8-8z" fill="#cdeee4" fill-opacity=".85" stroke="#7fb8a8" stroke-width="2"/><path d="M-18-10h22v9h-22z" fill="#fffaf0"/><path d="M-13-6h13" stroke="#c9302c" stroke-width="2"/><path d="M26-12h7v10h-7z" fill="#b9824a"/></g>';
+const HERON = '<g class="he"><path d="M-6 0v-34M8 0v-34" stroke="#d99a3a" stroke-width="4"/><path d="M-40-38q8-26 38-26 22 0 26 16-10 18-34 18-18 0-30-8z" fill="#8fa3b8"/><path d="M-40-38q-10 6-16 14 22 2 34-6z" fill="#5f7389"/><path class="he__n" d="M20-50q14-10 4-30t8-30" fill="none" stroke="#dfe6ee" stroke-width="11" stroke-linecap="round"/><path d="M30-118l42 10-40 6z" fill="#f0a83a"/><circle cx="32" cy="-111" r="10" fill="#dfe6ee"/><path d="M34-120q-16-8-30-2 14 4 24 8z" fill="#2f3a4a"/><circle cx="35" cy="-112" r="2.400" fill="#221d1b"/></g>';
+const CHICK = '<path d="M0 0v-14" stroke="#b9c4d0" stroke-width="8" stroke-linecap="round"/><circle cy="-18" r="7" fill="#dfe6ee"/><path class="bk" d="M3-20l14-6-10 9z" fill="#f0a83a"/><circle cx="2" cy="-20" r="1.800" fill="#221d1b"/>';
+const board = (x, y, w, t, cls, r = 0) => `<g class="bd ${cls}"><g transform="translate(${x} ${y}) rotate(${r})"><path d="M${-w / 2} -16h${w}v32h${-w}z" fill="#f1d9a4" stroke="#a9743f" stroke-width="4"/><text y="7" text-anchor="middle">${t}</text></g></g>`;
+const tree = (x, y, s) => `<g transform="translate(${x} ${y}) scale(${s})"><path d="M0 0v-70" stroke="#7a5a42" stroke-width="16" stroke-linecap="round"/><path d="M-56-60q-34-10-20-42-14-34 24-42 12-34 50-24 40-8 44 26 34 12 18 44 8 34-36 38z" class="leaf"/></g>`;
+const reeds = (x, y) => `<path d="M${x} ${y}q2-40-6-62M${x + 12} ${y}q0-46 6-70M${x + 24} ${y}q0-30 10-46" fill="none" stroke="var(--reed)" stroke-width="5" stroke-linecap="round"/><path d="M${x + 18} ${y - 66}v-20" stroke="#8a5f3c" stroke-width="9" stroke-linecap="round"/>`;
+const guest = (i) => `<g class="vs" style="--i:${i}" transform="translate(${452 + i * 66 + (i > 4 ? 62 : 0)} 354) scale(.72)">${mini(i + 1, true)}<g class="cake"><path d="M8-34h34v5H8z" fill="#fff"/><path d="M12-35v-13q13-8 26 0v13z" fill="${['#e98bb0', '#fff3dc', '#a8683f'][i % 3]}"/><circle cx="25" cy="-53" r="4" fill="#c9302c"/></g><g class="um"><path d="M20-34v-72" stroke="#4a4358" stroke-width="4"/><path d="M-26-98q46-52 92 0-8-8-15 0-8-8-16 0-7-8-15 0-8-8-16 0-7-8-15 0-7-8-15 0z" fill="${['#c9302c', '#2f7fa8', '#f2b632', '#6a4a9c'][i % 4]}"/></g></g>`;
+
+const world = `<defs><linearGradient id="dk-sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="s-1"/><stop offset="1" class="s-2"/></linearGradient>${DUCK}</defs>
+  <rect x="-3000" y="-1200" width="9000" height="1900" fill="url(#dk-sky)"/><circle class="sun" r="44"/>
+  <g class="cl"><path d="M210 190q-28-2-24-24 4-20 30-18 8-30 44-26 24 2 30 24 26-4 30 20 2 22-22 24zM1230 150q-28-2-24-24 4-20 30-18 8-30 44-26 24 2 30 24 26-4 30 20 2 22-22 24zM-420 230q-28-2-24-24 4-20 30-18 8-30 44-26 24 2 30 24 26-4 30 20 2 22-22 24z" fill="#fff"/></g>
+  <path d="M-3000 560V430q600-90 1400-30t1300-40 1300 30 1400-50 1600 40 2000-10v190z" fill="var(--hill)"/>
+  <g class="town"><path d="M1290 440V330h70v110zM1370 440v-80h60v80zM170 440v-90h66v90zM246 440V340h60v100zM1450 440v-96h64v96z" fill="var(--wall)"/><path d="M1282 332l43-40 43 40zM1364 362l36-32 36 32zM162 352l41-36 41 36zM240 342l36-34 36 34zM1444 346l38-34 38 34z" fill="#b9594a"/><path d="M1530 440V260h44v180z" fill="var(--wall)"/><path d="M1522 262l30-66 30 66z" fill="#6d7fa6"/></g>
+  ${tree(60, 470, .8)}${tree(-90, 480, 1)}${tree(1660, 470, .9)}${tree(1780, 484, 1.1)}
+  <path d="M-3000 470h9000v2100h-9000z" fill="var(--grass)"/><path d="M-3000 560q700-20 1700 0t1700-10 2000 10 3600-6v2000h-9000z" fill="var(--grass-2)"/>
+  <path d="M530 470H1070V505Q1104 640 1176 800T1420 1500H200Q340 960 424 800T530 505z" fill="var(--water)"/><g class="wv">${each(N(16), (i) => `<path style="--i:${i}" d="M${430 + ((i * 263) % 700)} ${540 + ((i * 47) % 270)}q14-7 28 0t28 0" fill="none" stroke="#fff" stroke-width="3.500" stroke-linecap="round" opacity=".5"/>`)}</g>
+  <g class="town2">${each(N(11), guest)}</g>
+  <g class="bridge"><path d="M330 520V372q220-46 470-46t470 46v148h-90V500a118 118 0 0 0-236 0v20H768V500a118 118 0 0 0-236 0v20z" transform="translate(6 0)" fill="var(--stone)" fill-rule="evenodd"/><path d="M340 372q220-46 466-46t466 46v-18q-220-46-466-46t-466 46z" fill="var(--stone-2)"/><path d="M524 500a132 132 0 0 1 264 0h-14a118 118 0 0 0-236 0zM936 500a132 132 0 0 1 264 0h-14a118 118 0 0 0-236 0z" fill="var(--stone-2)"/><path d="M360 420h70M390 456h84M420 390h60M820 390h80M840 430h70M806 470h60M1216 420h44M1210 460h50M640 352h70M960 350h80M1100 372h70" stroke="#000" stroke-opacity=".12" stroke-width="5" stroke-linecap="round"/><path d="M790 520l36-46h70l34 46z" fill="var(--stone-2)"/></g>
+  <g class="dark"><path d="M950 500a118 118 0 0 1 236 0z" fill="#1d2a3a"/><g class="lost">${each([[990, 500, .5], [1028, 506, .62], [1070, 500, .55], [1108, 508, .66], [1146, 502, .52], [1046, 480, .42], [1092, 482, .42]], ([x, y, s], i) => `<g transform="translate(${x} ${y}) scale(${i % 2 ? -s : s} ${s})">${duck(i + 3)}<path d="M-8-26q8-8 16 0" stroke="#6a9a4a" stroke-width="7" stroke-linecap="round" fill="none"/></g>`)}</g><g class="yes"><circle cx="1050" cy="466" r="5" fill="#ffd34d"/><circle cx="1072" cy="466" r="5" fill="#ffd34d"/></g></g>
+  <g class="nest"><path d="M812 474q48 20 96 0l-8-18h-80z" fill="#8a6a42"/><path d="M806 470l28-12M916 470l-30-12M820 480l80-8M824 462l70 14" stroke="#6b4f30" stroke-width="5" stroke-linecap="round"/><g class="chicks"><g transform="translate(842 462)">${CHICK}</g><g transform="translate(866 460)">${CHICK}</g></g></g><g class="heron"><g transform="translate(862 460) scale(.92)">${HERON}</g></g>
+  <g class="banner"><path d="M628 318h340v46H628z" fill="#fffaf0"/><path d="M628 318h340v46H628z" fill="none" stroke="#c9302c" stroke-width="5"/><text x="748" y="349" text-anchor="middle" class="ban">Duck race</text><text x="882" y="349" text-anchor="middle" class="ban old">8 June</text><text x="882" y="349" text-anchor="middle" class="ban now">15 June</text><path class="cross" d="M852 342h72" stroke="#c9302c" stroke-width="5" stroke-linecap="round"/></g>
+  <g class="post"><path d="M392 720V600" stroke="#8a5f3c" stroke-width="11" stroke-linecap="round"/><path d="M336 584h112v46H336z" fill="#f1d9a4" stroke="#a9743f" stroke-width="5"/><text x="392" y="615" text-anchor="middle" class="ban old">8 June</text><text x="392" y="615" text-anchor="middle" class="ban now">15 June</text><path class="cross" d="M356 608h72" stroke="#c9302c" stroke-width="5" stroke-linecap="round"/></g>
+  ${board(650, 408, 112, 'This one', 'bd--l', -3)}${board(1068, 408, 124, 'Eats ducks', 'bd--r', 4)}${board(860, 512, 118, 'Heron first', 'bd--h')}
+  <g class="race">${each(RACE, ({ i, x, p }) => `<g class="du" style="--i:${i};--x:${x}px;--p:${p}">${duck(i)}</g>`)}</g>
+  <g class="win"><g transform="scale(1.7)">${duck(0)}<path d="M-20-20h30v18h-30z" fill="#fff"/><text x="-5" y="-6" text-anchor="middle">88</text><path d="M2-26l12 16 14-14" fill="none" stroke="#c9302c" stroke-width="5"/><circle cx="14" cy="-8" r="6" fill="#f4c542"/></g></g>
+  <g class="table"><g transform="translate(-196)"><path d="M306 720v-74M610 720v-74" stroke="#8a5f3c" stroke-width="12" stroke-linecap="round"/><path d="M280 638h356v15H280z" fill="#b9824a"/>${shown(326, '87')}${shown(392, '88', 'td--a')}${shown(462, '88', 'td--b', '213')}${shown(530, '89')}${shown(596, '90')}</g></g>
+  <g class="boom"><g class="boom__in"><path d="M440 640L1160 640" stroke="#8a5f3c" stroke-width="15" stroke-linecap="round"/><path d="${each(N(8), (i) => `M${490 + i * 90} 632v18`)}" stroke="#c9302c" stroke-width="13"/></g></g>
+  <g class="btls">${each(N(13), (i) => `<g class="bt" style="--i:${i};--bx:${486 + ((i * 97) % 640)}px;--by:${562 + ((i * 31) % 62)}px">${BOTTLE}</g>`)}</g>
+  <g class="shed"><path d="M1330 720V566h170v154z" fill="#b9594a"/><path d="M1364 566v154M1398 566v154M1432 566v154M1466 566v154" stroke="#9a4638" stroke-width="4"/><path d="M1314 572l101-66 101 66z" fill="#6b4a3a"/><path d="M1366 720v-112h96v112z" fill="#3a2a2e"/><g class="in"><g transform="translate(1390 706) scale(.7)">${duck(1)}</g><g transform="translate(1436 710) scale(.7)">${duck(4)}</g><g transform="translate(1412 684) scale(.6)">${duck(7)}</g><path d="M1448 616v14" stroke="#d6dbe4" stroke-width="3"/><path d="M1448 634a7 7 0 1 1-.1 0zM1448 648v20h8M1448 660h7" fill="none" stroke="#f4c542" stroke-width="4"/></g><g class="keeper">${put(robot('opencode'), 1376, 632, 66)}</g><g class="door"><path d="M1366 720v-112h96v112z" fill="#e9c98a"/><path d="M1366 608l96 112M1366 720l96-112" stroke="#b9824a" stroke-width="6"/><path d="M1366 720v-112h96v112z" fill="none" stroke="#b9824a" stroke-width="7"/></g><text x="1415" y="558" text-anchor="middle" class="sh">Ducks</text></g>
+  <g class="mill"><g class="mill__w"><circle r="58" fill="none" stroke="#8a5f3c" stroke-width="10"/><path d="${each(N(8), (i) => `M0 0L${(66 * Math.cos((i * Math.PI) / 4)).toFixed(1)} ${(66 * Math.sin((i * Math.PI) / 4)).toFixed(1)}`)}" stroke="#a9743f" stroke-width="9" stroke-linecap="round"/><circle r="10" fill="#6b4a33"/></g><path d="M0 0L40 96M0 0L-30 96" stroke="#6b4a33" stroke-width="9" stroke-linecap="round"/><g class="bell"><path d="M58-96h34" stroke="#6b4a33" stroke-width="6"/><path d="M75-96v8q-15 2-15 26h30q0-24-15-26z" fill="#f4c542"/><circle cx="75" cy="-60" r="5" fill="#b9872a"/></g><path d="M-62-110h100v34h-100z" fill="#fffaf0" stroke="#a9743f" stroke-width="4"/><text x="-12" y="-86" text-anchor="middle">1 June</text></g>
+  <g class="fresh">${BOTTLE}</g>
+  ${each([[1010, 820], [1226, 712], [330, 800]], ([x, y]) => (x > 1100 || x < 400 ? reeds(x, y) : ''))}
+  <g class="r r--1"><g class="r__in">${put(robot('claude'), -38, -99, 76)}</g></g><g class="r r--2"><g class="r__in">${put(robot('codex'), -38, -99, 76)}</g><g class="brush"><path d="M30-40l26-22" stroke="#8a5f3c" stroke-width="6" stroke-linecap="round"/><path d="M52-68l12 8-4-16z" fill="#2f8f5a"/></g></g>
+  <g class="r r--3"><path class="boat" d="M-56-16h112q-10 30-34 30h-44q-24 0-34-30z" fill="#a9643f"/><g class="r__in">${put(robot('antigravity'), -36, -106, 72)}</g><g class="beamlight"><path d="M34-62l150-46v104z" fill="#ffe9a0" opacity=".55"/><path d="M22-70h20v16H22z" fill="#4a4358"/></g></g>
+  <g class="walter"><g class="walter__in">${put(walter({ full: true, arm: 'hold' }, WHISTLE), -42, -168, 84)}</g></g><g class="walter2">${put(walter({ full: true, arm: 'up' }), -42, -168, 84)}</g>
+  <g class="deck"><path d="M-60 0L40-86M44 0L-52-70" stroke="#8a5f3c" stroke-width="9" stroke-linecap="round"/><path d="M-46-20L36-88l12 10Q10-8-34-8z" fill="#2f7fa8"/><g transform="translate(-52 -118) rotate(8)">${put(walter().replace(/<g class="pp__e">.*?<\/g>/, '<path d="M46 54q5 4 10 0M64 54q5 4 10 0" fill="none" stroke="#221d1b" stroke-width="2.600" stroke-linecap="round"/>'), 0, 0, 84)}</g><path d="M-34-28L-92-22M-28-16L-84-4" stroke="#2c3242" stroke-width="17" stroke-linecap="round"/><path class="thumb" d="M30-46l26-34" stroke="#5f7f4a" stroke-width="13" stroke-linecap="round"/><circle class="thumb" cx="58" cy="-84" r="8" fill="#f3cfb3"/></g>
+  <g class="edda"><g class="edda__in">${put(edda({ full: true, arm: 'up' }), -40, -160, 80)}</g><g class="tweet"><path d="M52-122l20-10M56-108h24M52-94l20 10" stroke="#fff" stroke-width="5" stroke-linecap="round"/></g></g>`;
+
+const over = [
+  say('q q--which', 486, 268, 'Which arch, Walter?'), say('q q--when', 1080, 268, 'Walter, when?'), say('q q--net', 740, 268, 'Where’s the net?'),
+  say('q q--week', 452, 536, 'She needs one more week.'),
+  say('q q--a', 184, 582, 'I’m 88.'), say('q q--b', 290, 582, 'No, I’m 88!'),
+  `<div class="st-say pick" data-xy="800 500"><b>The last line:</b><span><button type="button" data-set="line=cake" aria-pressed="true">Bring cake.</button><button type="button" data-set="line=umbrella" aria-pressed="false">Bring umbrellas.</button></span><button type="button" class="go" data-set="go=1" aria-pressed="false" aria-label="Send the letters off">Let them swim</button></div>`,
+  say('q q--fine', 1330, 610, 'Fine. Off it goes.'),
+  say('q q--eats', 430, 536, 'Not that one. It eats ducks.'), say('q q--there', 1068, 350, 'There you all are.'),
+  say('q q--key', 1218, 562, 'And the key?'), say('q q--stays', 1430, 486, 'Stays in here with me.'),
+  say('q q--88', 1010, 566, 'And the winner is 88!'), say('q q--two', 486, 556, 'Which one?'),
+].join('');
+
+export default {
+  title: 'Ask Walter.\nNext year, ask Edda.',
+  lede: 'Look after your club’s page, its list of members and the letter by saying what should change. What only you know gets written down on the way, and next year somebody else can do it.',
+  alt: 'An old stone bridge over a river, and hundreds of rubber ducks racing through its left arch towards you. On the bridge everybody asks Walter, the only one who knows how it works.',
+  open: { focus: [330, 216, 940, 510], phone: [470, 250, 480, 480] },
+  intro: { focus: [340, 236, 900, 500], phone: [420, 250, 560, 480] },
+  steps: [
+    { at: 'March', focus: [240, 236, 760, 500], phone: [250, 290, 720, 440], says: 'The race is on 8 June, as always. But there’s a nest on the bridge, and she won’t be done by then. The date stands in two places, and both have to change.' },
+    { at: 'April', focus: [40, 460, 540, 276], phone: [70, 520, 400, 230], says: 'The ducks come out of the shed to be counted. 87. 88. 88. That has been so since 2014, and every year somebody wins twice.' },
+    { at: 'May', focus: [360, 370, 820, 366], phone: [440, 400, 700, 330], says: 'Two hundred and twelve letters, one bottle each. They’re all in the water, and none of them leaves before Walter has read the last line.' },
+    { at: '1 June', focus: [1010, 440, 520, 300], phone: [1060, 480, 420, 260], says: 'The river does the next one. The wheel goes round, a letter falls out, the bell rings, and it waits. Walter only has to lift a thumb.' },
+    { at: '15 June', focus: [340, 236, 860, 500], phone: [380, 300, 840, 440], says: '“Left arch! Why? Because the right one eats ducks.” Somebody finally looks. Somebody else writes it on a board.' },
+    { at: 'September', focus: [1010, 420, 520, 320], phone: [1110, 460, 420, 270], says: 'Edda gets the whistle. She doesn’t get the key. She whistles, and the shed opens from the inside.' },
+  ],
+  end: { at: 'June, a year later', focus: [350, 236, 970, 500], phone: [400, 300, 780, 440], title: 'Nobody asked Walter all day.', text: 'The boards say it, the ducks have a number each, and the letter went out in time. He had wet feet and a very good afternoon.' },
+  close: 'What do only you know?',
+  world, over,
+};

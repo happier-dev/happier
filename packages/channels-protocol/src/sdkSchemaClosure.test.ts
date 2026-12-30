@@ -330,6 +330,7 @@ describe('Channels SDK schema closure', () => {
                 (entry.endsWith('.ts') || entry.endsWith('.tsx'))
                 && !entry.endsWith('.test.ts')
                 && !entry.endsWith('.test.tsx')
+                && entry.split(/[\\/]/)[0] !== 'testkit'
             ))
             .map((entry) => readFile(new URL(entry, channelsSourceDirectory), 'utf8')));
         const packageJsonSource = await readFile(new URL('./package.json', channelsRoot), 'utf8');

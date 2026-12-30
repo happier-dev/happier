@@ -1,7 +1,12 @@
 import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
-import { prepaidLotBalance } from '@/app/plans/prepaidLotBalance';
+import { earliestPossiblyUnexpiredPrepaidLotPurchase, prepaidLotBalance, prepaidLotExpiry } from '@/app/plans/prepaidLotBalance';
+
+const POLAR_VOICE_PACK_KEY_PREFIX = "polar:voice-pack:";
+const POLAR_VOICE_PACK_KEY_END = "polar:voice-pacl";
+const polarVoicePackKey = (orderId: string) => `${POLAR_VOICE_PACK_KEY_PREFIX}${orderId}`;
+const voiceLeaseDebitKey = (leaseId: string) => `voice:lease:${leaseId}`;
 
 export type PolarVoicePackOrder = Readonly<{
     id: string;
@@ -9,6 +14,30 @@ export type PolarVoicePackOrder = Readonly<{
     refund: "full" | Readonly<{ refundedMinor: number; orderNetMinor: number }> | null;
     purchasedAt?: Date;
 }>;
+
+/** Page original purchases through the ledger key range, including packs whose refund can still be reversed. */
+export async function* readAccountIdsWithUnexpiredVoicePackPurchases(now: Date, pageSize: number): AsyncGenerator<string> {
+    const purchaseFloor = earliestPossiblyUnexpiredPrepaidLotPurchase(now);
+    let afterKey: string | undefined;
+    do {
+        const rows: { key: string; accountId: string; polarOrderId: string | null; createdAt: Date }[] =
+            await db.voicePackCreditEntry.findMany({
+                where: {
+                    key: { ...(afterKey ? { gt: afterKey } : { gte: POLAR_VOICE_PACK_KEY_PREFIX }), lt: POLAR_VOICE_PACK_KEY_END },
+                    ...(purchaseFloor ? { createdAt: { gte: purchaseFloor } } : {}),
+                },
+                orderBy: { key: "asc" },
+                select: { key: true, accountId: true, polarOrderId: true, createdAt: true },
+                take: pageSize,
+            });
+        for (const { key, accountId, polarOrderId, createdAt } of rows) {
+            if (polarOrderId !== null && key === polarVoicePackKey(polarOrderId) && prepaidLotExpiry(createdAt) > now) {
+                yield accountId;
+            }
+        }
+        afterKey = rows.length === pageSize ? rows.at(-1)?.key : undefined;
+    } while (afterKey);
+}
 
 export async function readKnownVoicePackOrderIdsByAccount(
     accountIds: readonly string[],
@@ -42,7 +71,7 @@ export async function readVoicePackBalanceInTx(tx: Tx, accountId: string, now: D
     const balance = prepaidLotBalance([
         ...entries.map(entry => ({ amount: entry.seconds, createdAt: entry.createdAt,
             orderId: entry.polarOrderId,
-            refundAdjustment: entry.polarOrderId !== null && entry.key !== `polar:voice-pack:${entry.polarOrderId}` })),
+            refundAdjustment: entry.polarOrderId !== null && entry.key !== polarVoicePackKey(entry.polarOrderId) })),
         ...reservations.map(reservation => ({ amount: -reservation.seconds, createdAt: reservation.admittedAt,
             orderId: null })),
     ], now);
@@ -52,8 +81,16 @@ export async function readVoicePackBalanceInTx(tx: Tx, accountId: string, now: D
 export async function recordVoicePackDebitInTx(tx: Tx, accountId: string, leaseId: string, seconds: number,
     admittedAt: Date): Promise<void> {
     if (seconds === 0) return;
-    await tx.voicePackCreditEntry.create({ data: { key: `voice:lease:${leaseId}`, accountId, seconds: -seconds,
+    await tx.voicePackCreditEntry.create({ data: { key: voiceLeaseDebitKey(leaseId), accountId, seconds: -seconds,
         createdAt: admittedAt } });
+}
+
+export async function readVoicePackDebitSeconds(accountId: string, leaseId: string): Promise<number> {
+    const debit = await db.voicePackCreditEntry.findUnique({
+        where: { key: voiceLeaseDebitKey(leaseId), accountId },
+        select: { seconds: true },
+    });
+    return debit ? -debit.seconds : 0;
 }
 
 function readRevokedSeconds(grant: number, refund: NonNullable<PolarVoicePackOrder["refund"]>): number {
@@ -86,7 +123,7 @@ export async function reconcileVoicePackOrdersInTx(
     let checkoutCredit: { purchasedSeconds: number; fullyReversed: boolean } | undefined;
     for (const order of orders) {
         const entries = recorded.get(order.id) ?? [];
-        const key = `polar:voice-pack:${order.id}`;
+        const key = polarVoicePackKey(order.id);
         const priorGrant = entries.find(entry => entry.key === key);
         const grant = priorGrant?.seconds || order.grantSeconds;
         if (!grant) continue;

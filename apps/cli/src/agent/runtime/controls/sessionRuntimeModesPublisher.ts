@@ -1,40 +1,31 @@
-import { isDeepStrictEqual } from 'node:util';
+import { projectSessionRuntimeModes } from '@happier-dev/agent-session-host/sessionControlsMetadata';
+import { resolveSessionModeKind } from '@happier-dev/agents/sessionModes';
+import { applyAcpSessionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import type { Metadata } from '@/api/types';
 import { readSessionModesMetadata } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import type { SessionOwnerModeCatalogV2 } from '@happier-dev/protocol';
 import type { AgentSessionModesSnapshot, AgentSessionModesSource } from '@happier-dev/plugin-sdk/agents/runtime';
 import { applySessionControlsMetadata } from './publishSessionControlsMetadataBestEffort';
 
-type SessionModesState = SessionOwnerModeCatalogV2;
-
-/** Project observed inventory and accepted current facts; desired mode overrides are not evidence. */
-export function projectSessionRuntimeModes(params: Readonly<{
-  agentId: string;
-  snapshot: AgentSessionModesSnapshot;
-  previous?: SessionModesState | null;
-}>): SessionModesState | null {
-  const previous = params.previous?.agentId === params.agentId ? params.previous : null;
-  if (params.snapshot.modes === null && !params.snapshot.currentModeId) return previous;
-  const currentModeId = (params.snapshot.currentModeId || previous?.currentModeId) ?? null;
-  const modes = params.snapshot.modes ?? previous?.availableModes;
-  if (!modes) return null;
-  if (previous?.currentModeId === currentModeId && isDeepStrictEqual(previous.availableModes, modes)) return previous;
-  return {
-    v: 2,
-    agentId: params.agentId,
-    updatedAt: params.snapshot.observedAt ?? previous?.updatedAt ?? 0,
-    currentModeId,
-    availableModes: [...modes],
-  };
-}
-
 /** Apply native mode observations through the same metadata projection at startup and on push. */
 export function applySessionRuntimeModes(metadata: Metadata, agentId: string, snapshot: AgentSessionModesSnapshot): Metadata {
-  const state = projectSessionRuntimeModes({ agentId, snapshot, previous: readSessionModesMetadata(metadata) });
-  return !state || JSON.stringify(state) === JSON.stringify(metadata.sessionModesV2)
-    ? metadata : applySessionControlsMetadata(metadata, { sessionModesStateV2: state });
+  const previous = readSessionModesMetadata(metadata);
+  const state = projectSessionRuntimeModes({ agentId, snapshot, previous });
+  if (!state) return metadata;
+  // Carry forward Plan entered before the host persisted native entries as explicit intents.
+  const withPreviousHold = previous?.currentModeId && resolveSessionModeKind(metadata) === 'plan'
+    && resolveSessionModeKind({ ...metadata, sessionModesV2: undefined }) !== 'plan'
+    ? applyAcpSessionModeIntentSessionMetadata(metadata, { v: 1, modeId: previous.currentModeId, updatedAt: previous.updatedAt })
+    : metadata;
+  if (JSON.stringify(state) === JSON.stringify(metadata.sessionModesV2)) return withPreviousHold;
+  const next = applySessionControlsMetadata(withPreviousHold, { sessionModesStateV2: state });
+  if (!state.currentModeId || resolveSessionModeKind(withPreviousHold) === 'plan' || resolveSessionModeKind(next) !== 'plan') return next;
+  // Keep the new inventory without treating a refresh of the same native mode as another entry.
+  if (previous?.currentModeId === state.currentModeId) {
+    return applySessionControlsMetadata(metadata, { sessionModesStateV2: { ...state, updatedAt: previous.updatedAt } });
+  }
+  return applyAcpSessionModeIntentSessionMetadata(next, { v: 1, modeId: state.currentModeId, updatedAt: state.updatedAt });
 }
 
 export function createSessionRuntimeModesPublisher(params: Readonly<{

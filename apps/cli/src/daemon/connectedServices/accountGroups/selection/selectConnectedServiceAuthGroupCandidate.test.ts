@@ -329,14 +329,14 @@ describe('a used-up account in a pool with hand-picked limits', () => {
     memberStatesByProfileId: new Map([['first', first], ['second', spent(5_000_000)]]),
   });
 
-  it('waits for the other member’s reset when the first still reads used up after its reset', () => {
+  it('schedules the first member’s next look while it still reads used up after its reset', () => {
     const { selected, excluded } = select(spent(99_500));
     expect(selected).toBeNull();
-    expect(excluded).toContainEqual({ profileId: 'first', reason: 'quota_exhausted', retryAtMs: 99_500 });
+    expect(excluded).toContainEqual({ profileId: 'first', reason: 'quota_exhausted', retryAtMs: 100_900 });
     expect(resolveRuntimeAuthRecoveryResultDisposition({ nowMs, classificationResetsAtMs: 99_500,
       classificationProfileId: 'first', classificationFailureKind: 'usage_limit',
       result: { status: 'no_eligible_member', groupExhausted: true, activeProfileId: 'first', generation: 1, excluded },
-    })).toMatchObject({ kind: 'durable_wait', nextRetryAtMs: 5_000_000 });
+    })).toMatchObject({ kind: 'durable_wait', nextRetryAtMs: 100_900 });
   });
 
   it('is free to use when that reading is older than its freshness and the reset has passed', () => {

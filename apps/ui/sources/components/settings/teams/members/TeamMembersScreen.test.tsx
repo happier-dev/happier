@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -247,6 +248,7 @@ describe('TeamMembersScreen', () => {
         await screen.pressByTestIdAsync('team-members-bulk-remove');
         await vi.waitFor(() => expect(completed).toEqual(['second-peer', 'first-peer', 'self']));
         expect(Modal.confirm).toHaveBeenCalledTimes(1);
+        expect(vi.mocked(Modal.confirm).mock.calls[0]?.[1]).toContain('teams.leave.description');
     });
 
     it('reads the seats for the billing owner before asking to remove several people', async () => {
@@ -383,6 +385,41 @@ describe('TeamMembersScreen', () => {
         expect(ids.includes('team-members-leave:membership-1')).toBe(leave);
         expect(ids).not.toContain('team-members-leave:other');
         expect(ids.includes('team-members-status:membership-1')).toBe(status === 'suspended');
+    });
+
+    it('names a readable item on cold Leave refusal and keeps a withheld item count-only', async () => {
+        const serverId = await addHome(teamSummaryFixture({ viewerRole: 'owner', capabilities: teamCapabilitiesFixture({ leave: true }) }));
+        harness.answer(serverId, MEMBERS_LIST_PATH, { body: { items: [teamMembershipFixture({ role: 'owner' })], nextCursor: null } });
+        const readableId = '11111111-1111-4111-8111-000000000001';
+        const withheldId = '11111111-1111-4111-8111-000000000002';
+        harness.answer(serverId, '/v1/teams/members/leave', { status: 409, body: {
+            error: 'artifact_key_handoff_required', details: { items: [readableId, withheldId].map(artifactId => ({
+                artifactId, teamId: 'team-1', kind: null,
+            })) },
+        } });
+        harness.answer(serverId, 'POST /v1/artifacts/read', { select: input => {
+            expect(input).toEqual({ artifactIds: [readableId, withheldId], projection: 'headers' });
+            return { body: { projection: 'headers', items: [
+                { artifactId: readableId, ok: true, artifact: { id: readableId, ownerAccountId: 'account-ada',
+                    access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
+                    header: encodePlainArtifactStoredContent({ title: 'Checkout handoff' }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                    headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } },
+                { artifactId: withheldId, ok: false, error: 'artifact_not_found', status: 404, retryable: false },
+            ] } };
+        } });
+        const { Modal } = await import('@/modal');
+        vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(true);
+        vi.mocked(Modal.alert).mockClear();
+        await harness.requireUiApproval(serverId, 'teams.members.leave');
+        const screen = await renderMembers(serverId);
+        await waitForTestId(screen, 'team-members-leave:membership-1');
+        await screen.pressByTestIdAsync('team-members-leave:membership-1');
+        await vi.waitFor(() => {
+            const message = vi.mocked(Modal.alert).mock.calls.at(-1)?.[1] ?? '';
+            expect(message).toContain('count=2');
+            expect(message).toContain('Checkout handoff');
+            expect(message).not.toContain(withheldId);
+        });
     });
 
     it('formats member join dates for the device region and updates the mounted row on language change', async () => {

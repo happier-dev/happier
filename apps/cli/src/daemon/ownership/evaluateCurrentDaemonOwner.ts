@@ -46,6 +46,29 @@ function resolveCurrentCliVersion(): string {
   });
 }
 
+function readDaemonPublicationCompatibility(
+  state: DaemonLocallyPersistedState,
+  currentCliVersion: string,
+  currentPublicReleaseChannel: PublicReleaseRingLabel,
+) {
+  const versionMatches = state.startedWithCliVersion === currentCliVersion;
+  const releaseChannelMatches = state.startedWithPublicReleaseChannel === currentPublicReleaseChannel;
+  const compatible = versionMatches && (releaseChannelMatches || !state.startedWithPublicReleaseChannel);
+  return { versionMatches, releaseChannelMatches, compatible };
+}
+
+/** A routing hint. Foreground admission still verifies live control and authorizes the operation. */
+export async function hasCompatibleDaemonControlPublication(): Promise<boolean> {
+  const { readDaemonState } = await import('@/persistence');
+  const state = await readDaemonState();
+  if (!state?.httpPort || !state.controlToken) return false;
+  return readDaemonPublicationCompatibility(
+    state,
+    resolveCurrentCliVersion(),
+    getReleaseRingCatalogEntry(configuration.publicReleaseRing).publicLabel,
+  ).compatible;
+}
+
 export { isDaemonProcessForCurrentRuntimeRoot } from './daemonProcessScopeIdentity';
 
 async function findStateLessDaemonProcessForCurrentRuntimeRoot(): Promise<HappyProcessInfo | null> {
@@ -96,12 +119,9 @@ export async function evaluateCurrentDaemonOwner(
   }
 
   const state = inspection.state;
-  const versionMatches = state.startedWithCliVersion === currentCliVersion;
-  const releaseChannelMatches = Boolean(
-    state.startedWithPublicReleaseChannel
-    && state.startedWithPublicReleaseChannel === currentPublicReleaseChannel,
+  const { versionMatches, releaseChannelMatches, compatible } = readDaemonPublicationCompatibility(
+    state, currentCliVersion, currentPublicReleaseChannel,
   );
-  const hasLegacyMissingReleaseChannel = !state.startedWithPublicReleaseChannel;
   const startupSource = state.startupSource ?? 'unknown';
   const owner: CurrentDaemonOwner = {
     status: inspection.status,
@@ -115,7 +135,7 @@ export async function evaluateCurrentDaemonOwner(
     startupSource,
   };
 
-  return versionMatches && (releaseChannelMatches || hasLegacyMissingReleaseChannel)
+  return compatible
     ? { kind: 'compatible', owner }
     : { kind: 'conflict', owner };
 }

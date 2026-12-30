@@ -4,6 +4,7 @@ import type { Message } from '../messages/messageTypes.js';
 import type { TranscriptObservationMetadata } from '../messages/transcriptObservationProvenance.js';
 import type { ReducerMessage, ReducerState } from './reducer.js';
 import { readTranscriptIndex } from './helpers/transcriptIndex.js';
+import { readStreamSegmentMetaV1 } from './helpers/streamSegmentMeta.js';
 
 type PublishedEntry = {
     message: Message;
@@ -68,6 +69,15 @@ export function convertReducerMessageToMessage(
     changedIds?: ReadonlySet<string>,
 ): Message | null {
     let published = publishedByState.get(state);
+    // The existing retraction event seals the assistant segment with an empty rewrite.
+    // Keep its reducer identity for late frames, but remove it from published messages.
+    if (row.role === 'agent' && row.text === '') {
+        const segment = readStreamSegmentMetaV1(row.meta);
+        if (segment?.segmentKind === 'assistant' && segment.segmentState === 'complete' && segment.textGeneration > 0) {
+            published?.delete(row);
+            return null;
+        }
+    }
     const previousEntry = published?.get(row);
     const previous = previousEntry?.message;
     // During an incremental reducer pass, any row outside `changedIds` was not mutated.
@@ -178,6 +188,7 @@ function projectReducerMessage(
             kind: 'agent-text',
             text: reducerMsg.text,
             ...(reducerMsg.isThinking && { isThinking: true }),
+            ...(reducerMsg.thinkingUpdatedAtMs === undefined ? {} : { thinkingUpdatedAtMs: reducerMsg.thinkingUpdatedAtMs }),
             ...(reducerMsg.peer && { peer: reducerMsg.peer }),
             meta: reducerMsg.meta,
             ...(reducerMsg.structuredPresentation !== undefined

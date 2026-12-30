@@ -40,7 +40,7 @@
   "plugins.deployVercel.text.linkThisVercelProjectQuestion": "連結此 Vercel 專案？",
   "plugins.deployVercel.text.readTheSelectedVercelRuntimeLogs": "讀取所選 Vercel 的執行階段記錄",
   "plugins.deployVercel.text.uploadTheReviewedVercelSource": "上傳已審核的 Vercel 原始碼",
-  "plugins.deployVercel.text.uploadThisReviewedCommitToVercelQuestion": "將此已審核的提交上傳到 Vercel？",
+  "plugins.deployVercel.text.uploadThisReviewedCommitToVercelQuestion": "將已審閱的原始碼上傳到 Vercel？",
   "plugins.deployVercel.text.readVercelVariableMetadata": "讀取 Vercel 變數中繼資料",
   "plugins.deployVercel.text.synchronizeTheReviewedVercelVariables": "同步已審核的 Vercel 變數",
   "plugins.deployVercel.text.saveTheseVariablesToVercelQuestion": "將這些變數儲存到 Vercel？",

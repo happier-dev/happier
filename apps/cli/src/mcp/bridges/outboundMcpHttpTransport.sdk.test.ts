@@ -1,7 +1,9 @@
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { readFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
+import { createServer, type ServerResponse } from 'node:http';
+import { setTimeout as delay } from 'node:timers/promises';
+import { Agent, getGlobalDispatcher, setGlobalDispatcher } from 'undici';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
 import { Server } from "@modelcontextprotocol/server";
@@ -23,8 +25,9 @@ type ModernServer = {
   registerTool(name: string, config: Record<string, unknown>, callback: (args: Record<string, unknown>) => unknown): void;
   registerResource(name: string, uri: string, config: Record<string, unknown>, callback: () => unknown): void;
 };
+type FetchRequest = InstanceType<typeof Request>;
 type ModernHandler = {
-  fetch(request: Request): Promise<Response>;
+  fetch(request: FetchRequest): Promise<Response>;
   close(): Promise<void>;
   notify: { resourceUpdated(uri: string): void };
 };
@@ -51,9 +54,9 @@ async function createPeer(extraTools: readonly unknown[] = [], beforeWatchRespon
     server.registerResource('guide', 'test://guide', {}, () => ({ contents: [{ uri: 'test://guide', text: 'Guide' }] }));
     return server;
   });
-  const calls: Request[] = [];
-  const closed: Request[] = [];
-  vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+  const calls: FetchRequest[] = [];
+  const closed: FetchRequest[] = [];
+  const fetchPeer = async (...[input, init]: ConstructorParameters<typeof Request>) => {
     const request = new Request(input, init);
     calls.push(request);
     request.signal.addEventListener('abort', () => closed.push(request), { once: true });
@@ -65,8 +68,9 @@ async function createPeer(extraTools: readonly unknown[] = [], beforeWatchRespon
       return Response.json(body);
     }
     return response;
-  });
-  return { handler, calls, closed };
+  };
+  vi.stubGlobal('fetch', fetchPeer);
+  return { handler, calls, closed, fetchPeer };
 }
 
 function connectPlugin(url = 'https://mcp.example.test/mcp') {
@@ -113,7 +117,7 @@ describe('outbound HTTP interoperability with the modern SDK', () => {
       } },
     };
     const outgoing: Array<{ headers: Headers; method: string; params?: Record<string, unknown> }> = [];
-    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    vi.stubGlobal('fetch', async (...[input, init]: ConstructorParameters<typeof Request>) => {
       const request = new Request(input, init);
       const body = await request.json() as { id: string | number; method: string; params?: Record<string, unknown> };
       if (body.method.startsWith('events/')) outgoing.push({ headers: request.headers, method: body.method, params: body.params });
@@ -177,10 +181,70 @@ describe('outbound HTTP interoperability with the modern SDK', () => {
     }
   });
 
+  it('delivers an event after the HTTP response has been quiet past the ambient body timeout', async () => {
+    const name = 'incident.created';
+    const event = { eventId: 'incident-1', name, timestamp: '2026-12-29T13:00:00.000Z', data: {} };
+    const previousDispatcher = getGlobalDispatcher();
+    const ambientDispatcher = new Agent({ bodyTimeout: 25 });
+    const opened = Promise.withResolvers<{ response: ServerResponse; id: string | number }>();
+    const server = createServer(async (request, response) => {
+      let raw = '';
+      for await (const chunk of request) raw += chunk;
+      const message = JSONRPCRequestSchema.parse(JSON.parse(raw));
+      if (message.method === 'events/stream') {
+        response.writeHead(200, { 'content-type': 'text/event-stream' });
+        response.write(': open\n\n');
+        opened.resolve({ response, id: message.id });
+        return;
+      }
+      const result = message.method === 'server/discover' ? {
+        supportedVersions: ['2026-07-28'],
+        capabilities: { extensions: { [MCP_EVENTS_EXTENSION_ID]: {} } },
+        _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'events-peer', version: '1' } },
+      } : { events: [] };
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { resultType: 'complete', ...result } }));
+    });
+    const stream = new AbortController();
+    try {
+      setGlobalDispatcher(ambientDispatcher);
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Missing loopback endpoint');
+      const connected = await connectRemoteMcpClient(
+        { transport: 'http', url: `http://127.0.0.1:${address.port}/mcp`, headers: {}, redactionValues: [] },
+        createRemoteMcpOutputRedaction(),
+      );
+      try {
+        const events = createMcpClientSep3415Transport(connected);
+        const received = Promise.withResolvers<unknown>();
+        await events.openEventStream!({ name }, { onEvent: received.resolve, onError: received.reject }, stream.signal);
+        const publish = opened.promise.then(async ({ response, id }) => {
+          // Allow Undici's coarse native body-timeout clock to tick before sending the event.
+          await delay(2_000, undefined, { signal: stream.signal });
+          const notification = { jsonrpc: '2.0', method: 'notifications/events/event', params: {
+            ...event, _meta: { 'io.modelcontextprotocol/related-request-id': id },
+          } };
+          response.write(`data: ${JSON.stringify(notification)}\n\n`);
+        });
+        const [delivered] = await Promise.all([received.promise, publish]);
+        expect(delivered).toMatchObject(event);
+      } finally {
+        stream.abort();
+        await connected.close();
+      }
+    } finally {
+      setGlobalDispatcher(previousDispatcher);
+      await ambientDispatcher.destroy();
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    }
+  });
+
   it('polls a routed event on a fresh connection and recovers after the peer renames the header', async () => {
     let header = 'Region';
     const wire: string[] = [];
-    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    vi.stubGlobal('fetch', async (...[input, init]: ConstructorParameters<typeof Request>) => {
       const request = new Request(input, init);
       const body = await request.json() as { id: string | number; method: string; params?: { name?: string } };
       wire.push(body.method);
@@ -218,8 +282,8 @@ describe('outbound HTTP interoperability with the modern SDK', () => {
   });
 
   it('keeps an event name and its arguments off another site on the configured connection', async () => {
-    const elsewhere: Request[] = [];
-    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    const elsewhere: FetchRequest[] = [];
+    vi.stubGlobal('fetch', async (...[input, init]: ConstructorParameters<typeof Request>) => {
       const request = new Request(input, init);
       if (new URL(request.url).host === 'elsewhere.example.test') {
         elsewhere.push(request);
@@ -256,6 +320,7 @@ describe('outbound HTTP interoperability with the modern SDK', () => {
     const peer = await createPeer([
       { name: 'invalid_number', inputSchema: { type: 'object', properties: { value: { ...property, type: 'number' } } } },
       { name: 'invalid_name', inputSchema: { type: 'object', properties: { value: { ...property, 'x-mcp-header': 'bad name' } } } },
+      { name: 'non_ascii_header', inputSchema: { type: 'object', properties: { value: { ...property, 'x-mcp-header': 'K' } } } },
       { name: 'duplicate_header', inputSchema: { type: 'object', properties: {
         first: property, second: { ...property, 'x-mcp-header': 'region' },
       } } },
@@ -298,12 +363,11 @@ describe('outbound HTTP interoperability with the modern SDK', () => {
 
   it('strips request-specific MCP name and argument headers on a cross-origin 302 redirect', async () => {
     const peer = await createPeer();
-    const sourceFetch = globalThis.fetch;
-    const redirected: Request[] = [];
-    const original: Request[] = [];
+    const redirected: FetchRequest[] = [];
+    const original: FetchRequest[] = [];
     let requestId: string | number | undefined;
     // Fetch is the genuine network boundary: discovery/listing still use the real SDK peer.
-    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    vi.stubGlobal('fetch', async (...[input, init]: ConstructorParameters<typeof Request>) => {
       const request = new Request(input, init);
       if (new URL(request.url).origin === 'https://other.example.test') {
         redirected.push(request);
@@ -315,7 +379,7 @@ describe('outbound HTTP interoperability with the modern SDK', () => {
         requestId = JSONRPCRequestSchema.parse(await request.clone().json()).id;
         return new Response(null, { status: 302, headers: { location: 'https://other.example.test/sink' } });
       }
-      return sourceFetch(request);
+      return peer.fetchPeer(request);
     });
     const client = new Client({ name: 'redirect-fixture', version: '1' });
     try {

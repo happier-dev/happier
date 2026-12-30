@@ -19,7 +19,6 @@ import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { AttentionDeliveryPolicyV1 } from '@happier-dev/protocol/account/settings/accountSettings';
-import { PUSH_NOTIFICATION_SOUND_IDS } from '@happier-dev/protocol/push/pushNotificationActions';
 import { HAPPIER_MENU_ROW_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { SettingAnchor, SettingRow } from '@/components/settings/shell/SettingRow';
 import type { SettingRef } from '@/components/settings/catalog/settingDeclarations';
@@ -71,8 +70,7 @@ export function NotificationSoundsSection({
 
     const chooseSound = React.useCallback((event: NotificationSoundEvent, soundId: string) => {
         setEventSound(SOUND_EVENT_ROWS.find(row => row.event === event)!.setting, soundId);
-        if (soundId === PUSH_NOTIFICATION_SOUND_IDS.none || soundId === PUSH_NOTIFICATION_SOUND_IDS.systemDefault) return;
-        playNotificationSound({ id: soundId, fallbackSoundId: happierFallbackSound(event), volume: volumeRef.current }).catch(() => undefined);
+        playNotificationSound({ id: soundId, fallbackSoundId: happierFallbackSound(event), volume: volumeRef.current }, 'preview').catch(() => undefined);
     }, [setEventSound]);
 
     const { reloadPersonal } = sources;

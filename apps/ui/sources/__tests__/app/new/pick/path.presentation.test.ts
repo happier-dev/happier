@@ -58,7 +58,7 @@ beforeEach(() => {
         host: 'tester.local', platform: 'darwin', happyCliVersion: '0.0.0-test',
         happyHomeDir: '/Users/tester/.happy-dev', homeDir: '/home',
     } })], true, { sourceServerId: runtime.serverId });
-    storage.getState().applySettingsLocal({ usePathPickerSearch: false, favoriteDirectories: [] });
+    storage.getState().applySettingsLocal({ favoriteDirectories: [] });
 });
 
 describe('PathPickerScreen (iOS presentation)', () => {

@@ -2,7 +2,6 @@ import { addAbortListener } from 'node:events';
 import type { ManagedHomeHttpsBinding } from '@happier-dev/iroh-native/node';
 
 import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
-import { resolveCliIrohNative } from '@/packagedRuntime/installables/resolveCliIrohNative';
 
 export type CertificateScope = 'home' | 'accountService';
 type Transport = ReturnType<typeof import('./managedHomeHttpsTransport').createManagedHomeHttpsTransport>;
@@ -59,7 +58,8 @@ export async function resolveManagedHomeHttpsTransport(input: Readonly<{
     const [{ IrohNativeOperationError }, {
       createManagedHomeHttpsTransport, readManagedHomeHttpsFailure, readManagedHomeProxy,
     }, loaded] = await Promise.all([
-      import('@happier-dev/iroh-native/node'), import('./managedHomeHttpsTransport'), resolveCliIrohNative('wait'),
+      import('@happier-dev/iroh-native/node'), import('./managedHomeHttpsTransport'),
+      import('@/packagedRuntime/installables/resolveCliIrohNative').then(({ resolveCliIrohNative }) => resolveCliIrohNative('wait')),
     ]);
     if (!loaded.available || !loaded.native.prepareManagedHomeHttps || !loaded.native.stopManagedHomeHttps) {
       throw new HomeClientCertificateUnavailableError('managed_identity_unavailable');

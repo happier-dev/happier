@@ -1,0 +1,119 @@
+import { z } from '../zodRuntimePolicy.js';
+import { lazyZodSchema } from '../lazyZodSchema.js';
+import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
+import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
+import { WorkflowMetricPeriodV1Schema, WorkflowMetricSeriesV1Schema,
+  WorkflowMetricSeriesUnavailableReasonV1Schema } from './workflowMetricSeriesV1.js';
+import { WorkflowAcceptedInvocationAddressV1Schema } from './workflowIdsV1.js';
+
+const name = z.string().check(z.minLength(1));
+const measurement = { measure: name, unit: name, subject: name };
+
+/** Saved source operands, including connection references in the Action's declared input fields. */
+export const WorkflowReadingBindingV1Schema = lazyZodSchema(() => z.strictObject({
+  action: asProtocolZod(PluginContributionIdentityV1Schema),
+  inputs: z.record(z.string(), StrictJsonValueSchema),
+  ...measurement,
+  granularity: z.union([z.enum(['hour', 'day', 'week']), z.number().check(z.int(), z.positive())]),
+  rangeInput: name,
+}).check(z.refine(binding => !Object.hasOwn(binding.inputs, binding.rangeInput),
+  { path: ['rangeInput'], message: 'A requested range must have its own Action input' })));
+export type WorkflowReadingBindingV1 = z.infer<typeof WorkflowReadingBindingV1Schema>;
+
+const readingMetadata = { ...measurement, period: WorkflowMetricPeriodV1Schema };
+export const WorkflowReadingMetadataV1Schema = lazyZodSchema(() => z.strictObject(readingMetadata));
+
+export const WorkflowReadingUnavailableReasonV1Schema = lazyZodSchema(() => z.union([
+  WorkflowMetricSeriesUnavailableReasonV1Schema,
+  z.enum(['unit_changed', 'measure_changed', 'subject_changed', 'estimate', 'missing_report',
+    'malformed_report', 'truncated_report', 'command_failed', 'revision_unavailable', 'report_unreadable']),
+]));
+
+const sampleCount = z.number().check(z.int(), z.nonnegative());
+const reportedContext = {
+  workload: z.optional(name),
+  harness: z.optional(name),
+  fixtures: z.optional(name),
+  samples: z.optional(z.strictObject({ observed: sampleCount, expected: sampleCount })
+    .check(z.refine(samples => samples.observed <= samples.expected))),
+};
+
+/** A producer reports its measurement. The containing invocation owns custody and execution facts. */
+export const WorkflowReadingV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('value'), ...readingMetadata, ...reportedContext, value: z.number(),
+    coverage: z.enum(['complete', 'partial']) }),
+  z.strictObject({ kind: z.literal('series'), ...readingMetadata, ...reportedContext, series: WorkflowMetricSeriesV1Schema }),
+  z.strictObject({ kind: z.literal('unavailable'), reason: WorkflowReadingUnavailableReasonV1Schema }),
+]));
+export type WorkflowReadingV1 = z.infer<typeof WorkflowReadingV1Schema>;
+export const WorkflowReadingV1ProtocolSchema = projectZodProtocolSchema(WorkflowReadingV1Schema);
+
+const revisionReadingSource = z.strictObject({
+  invocation: WorkflowAcceptedInvocationAddressV1Schema,
+  revision: z.optional(name),
+  environment: name,
+  runner: name,
+});
+
+export const WorkflowRevisionAddressedReadingV1Schema = lazyZodSchema(() => z.strictObject({
+  reading: WorkflowReadingV1Schema,
+  source: revisionReadingSource,
+}));
+export type WorkflowRevisionAddressedReadingV1 = z.infer<typeof WorkflowRevisionAddressedReadingV1Schema>;
+
+/** The Workflow host attaches these facts from the invocation which actually ran. */
+export const WorkflowAddressedReadingV1Schema = lazyZodSchema(() => z.extend(WorkflowRevisionAddressedReadingV1Schema, {
+  source: z.union([revisionReadingSource, z.strictObject({
+    kind: z.literal('catalog'),
+    invocation: WorkflowAcceptedInvocationAddressV1Schema,
+    action: asProtocolZod(PluginContributionIdentityV1Schema),
+  })]),
+}));
+export type WorkflowAddressedReadingV1 = z.infer<typeof WorkflowAddressedReadingV1Schema>;
+
+export function prepareWorkflowReadingInvocationV1(
+  binding: WorkflowReadingBindingV1,
+  range: z.infer<typeof WorkflowMetricPeriodV1Schema>,
+) {
+  return {
+    action: binding.action,
+    input: { ...binding.inputs, [binding.rangeInput]: range },
+    requiredReadOnly: true as const,
+  };
+}
+
+export function resolveWorkflowReadingV1(
+  reading: WorkflowReadingV1,
+  binding: Pick<WorkflowReadingBindingV1, 'measure' | 'unit' | 'subject'>,
+  range: z.infer<typeof WorkflowMetricPeriodV1Schema>,
+): WorkflowReadingV1 {
+  if (reading.kind === 'unavailable') return reading;
+  if (reading.measure !== binding.measure) return { kind: 'unavailable', reason: 'measure_changed' };
+  if (reading.unit !== binding.unit) return { kind: 'unavailable', reason: 'unit_changed' };
+  if (reading.subject !== binding.subject) return { kind: 'unavailable', reason: 'subject_changed' };
+  if (reading.period.from !== range.from || reading.period.to !== range.to)
+    return { kind: 'unavailable', reason: 'range_out_of_bounds' };
+  return reading;
+}
+
+/** One settled view of a check, scoped to the Run that performed the look. */
+export const WorkflowCheckReadingV1Schema = lazyZodSchema(() => z.strictObject({
+  at: z.number().check(z.int(), z.nonnegative()),
+  period: z.optional(WorkflowMetricPeriodV1Schema),
+  outcome: z.enum(['good', 'crossed', 'failed']),
+  value: z.optional(z.number()),
+  limits: z.optional(z.array(z.number())),
+  reason: z.optional(name),
+}).check(z.superRefine((reading, context) => {
+  if ((reading.value === undefined) !== (reading.limits === undefined)) {
+    context.addIssue({ code: 'custom', path: ['limits'], message: 'A measured value carries its compared limits' });
+  }
+  if (reading.outcome === 'failed' && reading.value !== undefined) {
+    context.addIssue({ code: 'custom', path: ['value'], message: 'A failed check has no value' });
+  }
+  if (reading.outcome !== 'failed' && reading.reason !== undefined) {
+    context.addIssue({ code: 'custom', path: ['reason'], message: 'A failure reason belongs to a failed check' });
+  }
+})));
+export type WorkflowCheckReadingV1 = z.infer<typeof WorkflowCheckReadingV1Schema>;

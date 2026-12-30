@@ -95,22 +95,20 @@ export const HubWidgetSection = React.memo(function HubWidgetSection(props: Read
     // Copies are named by what they are bound to, in the source slot (lab dbind H, N1).
     const bindingLabel = useWidgetInstanceBindingLabel(props.instance, descriptor);
     const definition = props.instance.definition;
-    const { holdsFootprint, keepsTitle } = readWidgetHomeFrameHold(definition);
+    const { holdsFootprint, restingTitle, bareName } = readWidgetHomeFrameHold(definition);
     // A card whose body names what it shows never says its binding or plugin in that place first.
     const bodyNamesSource = readWidgetFrameSourcePolicy(definition, HOME_OWNER) === 'bodyCaption';
-    const defaultCaption = definition.kind === 'builtin' && definition.id === 'usage_capacity'
-        ? t('usage.board.plans.capacityCaption')
-        : bodyNamesSource ? null : bindingLabel ?? (descriptor && definition.kind !== 'builtin' ? pluginName : null);
+    const defaultCaption = bodyNamesSource ? null : bindingLabel ?? (descriptor && definition.kind !== 'builtin' ? pluginName : null);
     // Until the body names it, the line it will fill keeps its room.
-    const holdsCaption = bodyNamesSource && defaultCaption === null
-        && readWidgetFrameCaptionNamed(definition, props.instance.bindings, false);
+    const holdsCaption = bodyNamesSource && !bareName
+        && readWidgetFrameCaptionNamed(definition);
     // The body may name what it shows ("Tokens by agent · last 7 days"), as it does in every area.
     const [bodyCaption, setBodyCaption] = React.useState<string | null>(null);
     // …and may say its one live fact in the header's meta slot ("1 needs you").
     const [bodyMeta, setBodyMeta] = React.useState<React.ReactNode>(null);
     // …and, when nobody named the widget, its name and mark ("CPU", not the generic "Metric").
     const [bodyIdentity, setBodyIdentity] = React.useState<WidgetFrameBodyIdentity | null>(null);
-    const lentIdentity = props.instance.displayName == null && !keepsTitle ? bodyIdentity : null;
+    const lentIdentity = props.instance.displayName == null ? bodyIdentity : null;
     // A built-in withdrawn by its own switch (Your Home's atmosphere moment) keeps its place in the layout, undrawn.
     const switchedOff = isBuiltinWidgetSwitchedOff(props.instance.definition, useAtmosphereMoments());
     const followed = props.followSource?.value;
@@ -155,7 +153,7 @@ export const HubWidgetSection = React.memo(function HubWidgetSection(props: Read
             <View testID={`${props.testID}.body`} onLayout={onBodyLayout} style={{ flexGrow: 1 }}>
                 <WidgetFrameBodyCaptionContext.Provider value={setBodyCaption}>
                 <WidgetFrameBodyMetaContext.Provider value={setBodyMeta}>
-                <WidgetFrameBodyIdentityContext.Provider value={keepsTitle ? null : setBodyIdentity}>
+                <WidgetFrameBodyIdentityContext.Provider value={setBodyIdentity}>
                     <PluginUiScrollActivityProvider tracker={props.tracker}>
                         <HappierDataValuesMenuContext.Provider value={props.lendValues ?? null}>
                         <WidgetFrameInstanceIdContext.Provider value={props.instance.id}>
@@ -171,7 +169,7 @@ export const HubWidgetSection = React.memo(function HubWidgetSection(props: Read
             // The body's last height, so leaving and returning never moves the page.
             <View testID={`${props.testID}.deferred`} style={{ minHeight: lastBodyHeight.read() }} />
         ),
-    }), [active, prepainting, lastBodyHeight, onBodyLayout, onDefinitionRead, props.testID, descriptor, props.instance, props.groupBindings, props.onRepairInputs, props.tracker, props.lendValues, size, keepsTitle]);
+    }), [active, prepainting, lastBodyHeight, onBodyLayout, onDefinitionRead, props.testID, descriptor, props.instance, props.groupBindings, props.onRepairInputs, props.tracker, props.lendValues, size]);
 
     const settledMatch = React.useMemo<EntityDropSettledMatch>(() => ({
         item: item => item.kind === 'home-section' && item.sectionId === props.instance.id,
@@ -186,7 +184,7 @@ export const HubWidgetSection = React.memo(function HubWidgetSection(props: Read
             widgetPresentation={widgetPresentation}
             {...(props.sectionHost ? { title: null } : {
                 mark: lentIdentity?.mark ?? descriptor?.icon ?? 'squares-four',
-                title: props.titleEditor ?? lentIdentity?.title ?? frameTitle,
+                title: props.titleEditor ?? lentIdentity?.title ?? (props.instance.displayName == null ? restingTitle : null) ?? frameTitle,
                 source,
                 ...(holdsCaption ? { sourcePlacement: 'below' as const, sourceHeld: true } : {}),
                 meta: bodyMeta,

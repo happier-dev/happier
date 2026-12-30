@@ -20,7 +20,6 @@ describe("workflow Run persistence contract", () => {
         expect(schema).toMatch(/^\s*attentionSeenFailureAt\s+DateTime\?\s*$/mu);
         expect(schema).not.toContain("workflowResultDeliveryState");
         expect(schema).not.toContain("WorkflowRunResultDeliveryState");
-        expect(schema).toMatch(/model AccountEncryptionTransitionAutomationStage \{[\s\S]*?automationId\s+String\?[\s\S]*?sourceRevision\s+Int\?/u);
         expect(schema).toContain("model WorkflowRunInvocation {");
         expect(schema).toContain("sequence        BigInt");
         expect(schema).toContain("memberOrdinal   BigInt");

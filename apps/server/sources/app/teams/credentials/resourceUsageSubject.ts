@@ -9,7 +9,11 @@ import { resolveTeamCredentialCapabilities } from '../capabilities';
 import { admitTeamCredentialResourceReaderInTx, qualifyTeamCredentialOperationInTx } from './resourceRead';
 import { requiresTeamCredentialSeat } from './resourceAccess';
 import { hasTeamCredentialNonBrokeredRoute, readTeamCredentialAllowedRoutes } from './resourceDeliveryRead';
-import { hasTeamCredentialDirectDeliveryActivityInTx, hasTeamCredentialResourceDirectDeliveryActivityInTx } from './resourceActivity';
+import {
+    hasTeamCredentialDirectDeliveryActivityInTx,
+    hasTeamCredentialResourceDirectDeliveryActivityInTx,
+    readRetainedTeamCredentialResourceIdsInTx,
+} from './resourceActivity';
 
 const BROKERED_ONLY_DELIVERY_MODES = ['brokered', '["brokered"]'] as const;
 
@@ -63,7 +67,29 @@ async function hasHomeNonBrokeredTeamCredentialRouteInTx(tx: Tx): Promise<boolea
             return routes.success && routes.data.some(route => route !== 'brokered');
         })) return true;
     }
-    return false;
+    return hasAccountGrantNonBrokeredRouteInTx(tx);
+}
+
+async function hasAccountGrantNonBrokeredRouteInTx(tx: Tx, resourceId?: string): Promise<boolean> {
+    const accountCandidateWhere = {
+        ...(resourceId === undefined ? { resource: { enabled: true } } : { resourceId }),
+        deliveryMode: { notIn: [...BROKERED_ONLY_DELIVERY_MODES] },
+    };
+    const accountCandidate = await tx.teamCredentialAccountGrant.findFirst({
+        where: accountCandidateWhere,
+        select: { deliveryMode: true },
+    });
+    if (!accountCandidate) return false;
+    const routes = readTeamCredentialAllowedRoutes(accountCandidate.deliveryMode);
+    if (routes.success && routes.data.some(route => route !== 'brokered')) return true;
+    const candidates = await tx.teamCredentialAccountGrant.findMany({
+        where: accountCandidateWhere,
+        select: { deliveryMode: true },
+    });
+    return candidates.some(row => {
+        const routes = readTeamCredentialAllowedRoutes(row.deliveryMode);
+        return routes.success && routes.data.some(route => route !== 'brokered');
+    });
 }
 
 const usageResourceSelect = {
@@ -89,13 +115,15 @@ async function authorizeResourceUsageInTx(tx: Tx, accountId: string, resourceId:
     if (!admitted.ok) return admitted;
     const { actor, manager } = admitted;
     if (manager) {
-        if (actor.membership && isEffectiveTeamMembership({ accountStatus: actor.accountStatus,
+        if (actor?.membership && isEffectiveTeamMembership({ accountStatus: actor.accountStatus,
             membershipStatus: actor.membership.status, teamArchivedAt: actor.team.archivedAt })
             && requiresTeamCredentialSeat(actor.team, actor.membership.role)) {
             return { ok: false as const, error: 'team_seat_required' as const };
         }
         return { ok: true as const, resource, manager,
-            directUsePossible: hasEnabledNonBrokeredRoute(resource)
+            directUsePossible: (resource.teamId === null
+                ? resource.enabled && await hasAccountGrantNonBrokeredRouteInTx(tx, resourceId)
+                : hasEnabledNonBrokeredRoute(resource))
                 || await hasTeamCredentialResourceDirectDeliveryActivityInTx(tx, { resourceId }) };
     }
     return { ok: true as const, resource, manager,
@@ -142,14 +170,10 @@ export async function authorizeTeamCredentialUsageSubjectInTx(tx: Tx, accountId:
     const resources = await tx.teamCredentialResource.findMany({
         where: { teamId: subject.teamId }, select: usageResourceSelect,
     });
-    // Activity already retains the Team identity after resource deletion.
-    const retained = await tx.teamCredentialActivityEvent.findMany({
-        where: { subjectKind: 'team_credential', teamId: subject.teamId },
-        select: { resourceId: true }, distinct: ['resourceId'],
-    });
+    const retained = await readRetainedTeamCredentialResourceIdsInTx(tx, { teamId: subject.teamId });
     return { ok: true as const, resource: null, manager: true as const,
         resourceIds: [...new Set([
-            ...resources.map(resource => resource.id), ...retained.map(event => event.resourceId),
+            ...resources.map(resource => resource.id), ...retained,
         ])],
         directUsePossible: resources.some(hasEnabledNonBrokeredRoute)
             || await hasTeamCredentialResourceDirectDeliveryActivityInTx(tx, { teamId: subject.teamId }),

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import * as runtime from './runtime';
 
 describe('daemon browser sidecar runtime planning', () => {
-    it.each(['darwin', 'linux', 'win32'] as const)('isolates headless managed profiles from the login Keychain on %s without changing other platforms', (platform) => {
+    it.each(['darwin', 'linux', 'win32'] as const)('keeps headless managed profiles away from the person’s login password store on %s', (platform) => {
         const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
         Object.defineProperty(process, 'platform', { configurable: true, value: platform });
         try {
@@ -19,8 +19,9 @@ describe('daemon browser sidecar runtime planning', () => {
                 expect(new Set(plan.privateLaunch?.args)).toEqual(new Set([
                     '--headless=new',
                     '--user-data-dir=/profiles/managed', '--remote-debugging-pipe',
+                    '--enable-features=CDPScreenshotNewSurface',
                     '--no-first-run', '--no-default-browser-check',
-                    ...(platform === 'darwin' ? ['--use-mock-keychain'] : []),
+                    ...(platform === 'darwin' ? ['--use-mock-keychain'] : platform === 'linux' ? ['--password-store=basic'] : []),
                 ]));
             }
         } finally {
@@ -28,7 +29,7 @@ describe('daemon browser sidecar runtime planning', () => {
         }
     });
 
-    it.each(['darwin', 'linux', 'win32'] as const)('isolates windowed managed profiles from the login Keychain on %s without changing other platforms', (platform) => {
+    it.each(['darwin', 'linux', 'win32'] as const)('keeps windowed managed profiles away from the person’s login password store on %s', (platform) => {
         const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
         Object.defineProperty(process, 'platform', { configurable: true, value: platform });
         try {
@@ -43,8 +44,9 @@ describe('daemon browser sidecar runtime planning', () => {
                 expect(plan.publicResult.accepted).toBe(true);
                 expect(new Set(plan.privateLaunch?.args)).toEqual(new Set([
                     '--user-data-dir=/profiles/managed', '--remote-debugging-pipe',
+                    '--enable-features=CDPScreenshotNewSurface',
                     '--no-first-run', '--no-default-browser-check',
-                    ...(platform === 'darwin' ? ['--use-mock-keychain'] : []),
+                    ...(platform === 'darwin' ? ['--use-mock-keychain'] : platform === 'linux' ? ['--password-store=basic'] : []),
                 ]));
             }
         } finally {

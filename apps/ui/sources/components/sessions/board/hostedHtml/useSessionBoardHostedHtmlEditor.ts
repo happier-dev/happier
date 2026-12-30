@@ -106,6 +106,7 @@ export function useSessionBoardHostedHtmlEditor(input: SessionBoardHostedHtmlEdi
         expectedRevision: editor.expectedRevision,
         latestHtml: input.latestHtml ?? null,
         canSave: editor.canSave,
+        conflictReview: editor.conflictReview,
         save: editor.save,
         flushToContinuity: editor.flushToContinuity,
     } as const;

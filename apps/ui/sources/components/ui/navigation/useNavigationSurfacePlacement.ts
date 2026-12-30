@@ -1,6 +1,7 @@
 import * as React from 'react';
 
 import { useSettingActionWriter } from '@/components/settings/catalog/useSettingActionWriter';
+import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
 import { useLocalSetting } from '@/sync/store/settingsReadHooks';
 import {
     EMPTY_NAVIGATION_PLACEMENT_PREFERENCES,
@@ -49,10 +50,9 @@ export function useDetailPageTabsPositionActionWriter(pageKind: string) {
 
 /** Only placement editors mount Action admission; read-only chrome retains its local subscription. */
 export function useNavigationSurfacePlacementActionWriter(surfaceId: NavigationPlacementAddress) {
-    const writeSetting = useSettingActionWriter();
+    const { setSetting } = useSettingActionFeedback();
     return React.useCallback(async (preferences: NavigationPlacementPreferences): Promise<boolean> => {
         const value = NavigationSurfacePlacementsV1Schema.parse(navigationPlacementPatch(surfaceId, preferences));
-        const outcome = await writeSetting({ anchor: 'appearance.navigationPlacements' }, value, { confirmed: true });
-        return outcome.ok;
-    }, [surfaceId, writeSetting]);
+        return setSetting({ anchor: 'appearance.navigationPlacements' }, value, { confirmed: true });
+    }, [surfaceId, setSetting]);
 }

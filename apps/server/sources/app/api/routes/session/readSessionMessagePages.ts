@@ -67,6 +67,7 @@ export async function readSessionMessagePages(input: Readonly<{
                 }>();
                 const denials = new Map<string, SessionMessagePageResponse>();
                 const failures = new Map<string, PromiseRejectedResult>();
+                const ownerSessionIds = new Set<string>();
                 // SQL identifiers are static here; only values enter the parameterized query.
                 const mysql = getDbProviderFromEnv(process.env, 'postgres') === 'mysql';
                 const column = (name: 'SessionMessage' | 'sessionId' | 'seq' | 'messageRole' | 'sidechainId') => prismaRuntime.raw(mysql ? '`' + name + '`' : '"' + name + '"');
@@ -80,8 +81,10 @@ export async function readSessionMessagePages(input: Readonly<{
                 const allowed = batch.flatMap(sessionId => {
                     const witness = transcriptAccess?.get(sessionId);
                     const decision = witness === undefined ? access?.decisions.get(sessionId) : witness?.decision;
-                    if (decision?.status === 'allowed')
+                    if (decision?.status === 'allowed') {
+                        if (decision.access.level === 'owner') ownerSessionIds.add(sessionId);
                         return [witness?.row ?? access!.rows.get(sessionId)!];
+                    }
                     denials.set(sessionId, sessionTranscriptReadDenial(decision));
                     return [];
                 });
@@ -211,14 +214,14 @@ export async function readSessionMessagePages(input: Readonly<{
                     'session_message',
                     [...pages.values()].flatMap(({ rows }) => rows.slice(0, limit).map(row => row.id)),
                 );
-                return { pages, denials, failures, reactionFactsByTarget };
+                return { pages, denials, failures, ownerSessionIds, reactionFactsByTarget };
             });
             for (const sessionId of batch) {
                 try {
                     const denied = captured.denials.get(sessionId);
                     const page = captured.pages.get(sessionId);
                     results.set(sessionId, captured.failures.get(sessionId) ?? { status: 'fulfilled', value: denied ?? projectSessionMessagePage({
-                            sessionId, afterSeq: messageAfterSeqBySessionId?.get(sessionId), resultMessages: page?.rows.slice(0, limit) ?? [],
+                            sessionId, isOwner: captured.ownerSessionIds.has(sessionId), afterSeq: messageAfterSeqBySessionId?.get(sessionId), resultMessages: page?.rows.slice(0, limit) ?? [],
                             hasMore: (page?.rows.length ?? 0) > limit,
                             availableToolOutputIds: page?.availableToolOutputIds,
                             reactionFactsByTarget: captured.reactionFactsByTarget,

@@ -266,7 +266,7 @@ describe('shared Home Discord Gateway', () => {
             await vi.waitFor(async () => { expect(await db.globalLock.count()).toBe(0); });
             expect(openWebSocket).toHaveBeenCalledOnce();
             expect(logs).toHaveBeenCalledWith(
-                expect.objectContaining({ reason: 'shardingRequired' }), 'Home Discord Gateway unavailable',
+                { module: 'webhooks', reason: 'shardingRequired' }, 'Home Discord Gateway unavailable',
             );
 
             bindings.push(await bindDirectMessages('144000000000000012'));

@@ -1,6 +1,6 @@
 import type { UsageQuerySourceState } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { describe, expect, it } from 'vitest';
-import { canRetryUsageCoverageFailure } from './usageReadFailure';
+import { canRetryUsageCoverageFailure, isUsageCoverageFailure } from './usageReadFailure';
 
 describe('Work coverage recovery', () => {
     const cases = [
@@ -14,5 +14,9 @@ describe('Work coverage recovery', () => {
 
     it.each(cases)('decides Retry for a settled partial read with $name', ({ name: _name, retryable, ...gap }) => {
         expect(canRetryUsageCoverageFailure({ source: 'work', status: 'partial', ...gap })).toBe(retryable);
+    });
+
+    it.each(['work_evidence_failed', 'REMOTE_AUTH_REQUIRED'])('still says that part of the work could not be read after %s', errorCode => {
+        expect(isUsageCoverageFailure({ source: 'work', status: 'partial', errorCode, unreadSessions: { failed: 1 } })).toBe(true);
     });
 });

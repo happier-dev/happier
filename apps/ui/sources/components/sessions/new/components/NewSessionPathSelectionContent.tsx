@@ -33,9 +33,6 @@ export type NewSessionPathSelectionContentProps = Readonly<{
     submitBehavior?: 'showRow' | 'confirm';
     commitDraftOnBlur?: boolean;
     recentPaths: ReadonlyArray<string>;
-    usePickerSearch: boolean;
-    searchQuery: string;
-    onChangeSearchQuery: (value: string) => void;
     favoriteDirectories: ReadonlyArray<string>;
     onChangeFavoriteDirectories: (dirs: string[]) => void;
     focusInputOnSelect?: boolean;

@@ -28,7 +28,7 @@ export function useSessionWorkMenuActions(input: Readonly<{
         });
         if (crewOffer && crewOffer.kind !== 'updated') actions.push({
             id: 'crew.saveAsNew', icon: 'plus',
-            title: t(crewOffer.kind === 'save' ? 'crews.saveFromSession' : crewOffer.kind === 'copy' ? 'crews.saveCopy' : 'crews.saveAsNew'),
+            title: crewOffer.kind === 'save' ? crewOffer.title : t(crewOffer.kind === 'copy' ? 'crews.saveCopy' : 'crews.saveAsNew'),
             inlineTestID: 'session-work-more.crew.saveAsNew', onPress: crewOffer.saveAsNew,
         });
         if (overrides.length > 0) actions.push({

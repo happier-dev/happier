@@ -29,7 +29,7 @@ import { sessionUsageLimitRecoveryBinding } from './usageLimitRecovery.js';
 import { summaryTextBinding } from './summaryText.js';
 import { sessionBotBinding, sessionBotFaceBinding } from './sessionIdentity.js';
 import { sessionStatusProgressBinding, sessionStatusReasonBinding } from './statusReason.js';
-import { sessionMemoryEnabledBinding, sessionContextBinding, sessionVoicePreferenceBinding, sessionApprovalProfileBinding, sessionTemplateDraftRefBinding, sessionTemplateInstanceBinding } from './context.js';
+import { sessionMemoryEnabledBinding, sessionContextBinding, sessionVoicePreferenceBinding, sessionApprovalProfileBinding, sessionTemplateDraftRefBinding, sessionTemplateInstanceBinding, sessionWorkCapacityLimitBinding } from './context.js';
 import { transcriptToolCallsBinding } from './transcriptToolCalls.js';
 import {
   getLegacyProviderSessionIdMetadataKeys,
@@ -44,6 +44,7 @@ const SESSION_STATE_METADATA_BINDINGS = {
   'intent.role': sessionRoleBinding,
   'intent.sessionRoles': sessionRoleConfigurationBinding,
   'intent.memoryEnabled': sessionMemoryEnabledBinding,
+  'intent.workCapacityLimit': sessionWorkCapacityLimitBinding,
   'intent.approvalProfileId': sessionApprovalProfileBinding,
   'intent.voicePreference': sessionVoicePreferenceBinding,
   'intent.templateDraftRef': sessionTemplateDraftRefBinding,
@@ -142,6 +143,8 @@ export function clearSessionStateFieldFromMetadata(
       return sessionTemplateDraftRefBinding.write(metadata, { value: null });
     case 'intent.templateInstance':
       return sessionTemplateInstanceBinding.write(metadata, { value: null });
+    case 'intent.workCapacityLimit':
+      return sessionWorkCapacityLimitBinding.write(metadata, { value: null });
     case 'intent.approvalProfileId':
       return sessionApprovalProfileBinding.write(metadata, { value: null });
     case 'intent.sessionRoles':

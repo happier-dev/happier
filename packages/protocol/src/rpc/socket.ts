@@ -4,13 +4,14 @@ import { AuthTokenAuthenticationEvidenceSnapshotV1Schema, RestrictedMachineCrede
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { SessionActionRpcOriginV1Schema, WorkspaceSyncSourceContextV1Schema, WorkspaceSyncTargetRoutingV1Schema, type SessionActionRpcOriginV1, type WorkspaceSyncTargetRoutingV1 } from './socketWorkspaceSyncRoutingV1.js';
 export { SessionActionRpcOriginV1Schema, WorkspaceSyncSourceContextV1Schema, WorkspaceSyncTargetRoutingV1Schema, type SessionActionRpcOriginV1, type WorkspaceSyncSourceContextV1, type WorkspaceSyncTargetRoutingV1 } from './socketWorkspaceSyncRoutingV1.js';
-import { SOCKET_RPC_TRANSPORT_RESPONSE_ENVELOPE_VERSION_V1, SocketRpcRequestIdSchema } from './socketTransport.js';
+import { SOCKET_RPC_TRANSPORT_RESPONSE_ENVELOPE_VERSION_V1, SOCKET_RPC_REQUEST_ID_MAX_LENGTH, SocketRpcRequestIdSchema } from './socketTransport.js';
 import { SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS } from './socketSessionAuthorization.js';
 export {
   SOCKET_RPC_EVENTS,
   SOCKET_RPC_TRANSPORT_RESPONSE_ENVELOPE_VERSION_V1,
   SocketRpcCancellationPayloadSchema,
   SocketRpcRequestIdSchema,
+  SOCKET_RPC_REQUEST_ID_MAX_LENGTH,
   SocketRpcTransportAcknowledgementV1Schema,
   SocketRpcTransportResponseEnvelopeV1Schema,
   projectSocketRpcTargetAcknowledgementV1,
@@ -197,6 +198,7 @@ export const SocketRpcContinuationFrameV1Schema = lazyZodSchema(() => z.strictOb
   returnTo: z.optional(SocketRpcContinuationReturnV1Schema),
 }));
 export const SocketRpcContinuationDeliveryV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ requestId: SocketRpcRequestIdSchema, closed: z.literal(true) }),
   z.strictObject({ requestId: SocketRpcRequestIdSchema, selectedSocketId: z.string().check(z.minLength(1)) }),
   z.strictObject({ requestId: SocketRpcRequestIdSchema, senderSocketId: z.string().check(z.minLength(1)), params: z.unknown(),
     callId: z.string().check(z.regex(/^[0-9a-f]{32}$/u)), reply: z.optional(z.literal(true)), notification: z.optional(z.literal(true)) }),
@@ -226,6 +228,8 @@ export function isSessionActionRpcMethodV1(method: string): boolean {
     || unscoped === 'skills.read'
     || unscoped === SESSION_RPC_METHODS.SESSION_NEEDS_YOU_RAISE
     || unscoped === SESSION_RPC_METHODS.SESSION_GOAL_SET
+    || unscoped === SESSION_RPC_METHODS.SESSION_GOAL_SET_IF_CURRENT
+    || unscoped === SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS
     || unscoped === RPC_METHODS.SESSION_USER_ACTION_ANSWER
     || unscoped === SESSION_RPC_METHODS.SESSION_MESSAGE_REPLY
     || unscoped === SESSION_RPC_METHODS.SESSION_ROLES_CONFIGURATION_SET
@@ -247,6 +251,7 @@ export const SessionTransferRoutingV1Schema = lazyZodSchema(() => z.strictObject
   method: SessionTransferRpcMethodV1Schema,
   t: z.enum(['session_attachment_upload_v1', 'session_attachment_download_v1']),
   sessionId: asProtocolZod(SessionIdSchema),
+  machineId: z.optional(z.string().check(z.minLength(1))),
 }).check(z.refine(value => ([RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT, RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK,
   RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE, RPC_METHODS.DAEMON_TRANSFER_UPLOAD_ABORT] as readonly string[]).includes(value.method)
   ? value.t === 'session_attachment_upload_v1'
@@ -580,6 +585,8 @@ export type SocketRpcRequestPayload = Readonly<{
   modelInventoryAccessObserved?: true;
   /** Opt into Home retention of this exact native answer if the Session publisher is unreachable. */
   pendingAnswerLocalId?: string;
+  /** Caller-observed AgentState revision for an exact, settling answer. Home uses it only for request attention. */
+  pendingAnswerObservedAgentStateVersion?: number;
   /** Payload-free diagnostics only; never grants cancellation or execution custody. */
   traceId?: string;
   /** Optional initiator code metadata. Home consumes it locally without relaying it. */

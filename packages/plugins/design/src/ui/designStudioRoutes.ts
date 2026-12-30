@@ -6,11 +6,13 @@
 import { z } from 'zod/v4';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
-import { DiscussionMessageRefV1Schema } from '@happier-dev/plugin-sdk/actions';
+import { DiscussionMessageRefV1Schema, type WorkspaceAddressV1 } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactActionInputSchemasV1, ArtifactRevisionV1Schema, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 
 import { DesignRepoRefSchema, type DesignRepoRef } from '../actions/designRepoContracts.js';
 import { DesignEvidenceV1Schema, type DesignEvidenceV1 } from '../sources/designEvidenceV1.js';
+import { designId } from '../artifacts/designMarkup.js';
+import { DesignPanelVisitorTestSchema } from '../workflows/designPanelVisitorTest.js';
 import { DESIGN_STUDIO_ID } from './designPage.js';
 import type { DesignOwnerSelection, DesignTeamOwner } from './designArtifactWrites.js';
 
@@ -30,7 +32,7 @@ export type PublishedDesignSystemScope = Readonly<{
 export type DesignStudioRoute =
   | Readonly<{ kind: 'work'; artifactId: string }>
   | Readonly<{ kind: 'repo-work'; ref: DesignRepoRef }>
-  | Readonly<{ kind: 'system'; artifactId: string; scope?: PublishedDesignSystemScope }>
+  | Readonly<{ kind: 'system'; artifactId: string; scope?: PublishedDesignSystemScope; comment?: DesignStudioProposal }>
   | Readonly<{ kind: 'import' }>
   | Readonly<{ kind: 'systems'; flow: DesignHomeSystemFlow }>
   | Readonly<{ kind: 'project'; flow: DesignProjectSystemFlow }>;
@@ -59,6 +61,11 @@ export const designStudioRepoWorkPath = ({ workspaceId, machineId, path }: Desig
 export function designStudioSystemPath(artifactId: string, scope?: PublishedDesignSystemScope) {
   const path = `system/${encodeURIComponent(artifactId)}`;
   return scope ? `${path}/${encodeURIComponent(scope.projectSourceId)}/${scope.revision.bodyVersion}` : path;
+}
+export function designStudioSystemCommentPath(artifactId: string, comment: DesignStudioProposal) {
+  return [designStudioSystemPath(artifactId), 'comment', ...[
+    comment.discussion.serverId, comment.discussion.discussionId, comment.messageId,
+  ].map(encodeURIComponent)].join('/');
 }
 export function resolveDesignStudioArtifactPath(kind: unknown, artifactId: string): string | null {
   if (kind === DESIGN_WORK_ARTIFACT_KIND_V1) return designStudioWorkPath(artifactId);
@@ -90,6 +97,11 @@ export function readDesignStudioRoute(
     try {
       const artifactId = decodeURIComponent(value);
       if (!rest.length) return { kind: 'system', artifactId };
+      if (rest[0] === 'comment' && rest.length === 4) {
+        const [serverId, discussionId, messageId] = rest.slice(1).map(decodeURIComponent);
+        const comment = DiscussionMessageRefV1Schema.safeParse({ kind: 'discussion', discussion: { serverId, discussionId }, messageId });
+        return comment.success ? { kind: 'system', artifactId, comment: comment.data } : null;
+      }
       const [encodedSourceId, encodedBodyVersion] = rest;
       if (rest.length !== 2 || !encodedSourceId || !encodedBodyVersion || !/^\d+$/u.test(encodedBodyVersion)) return null;
       const bodyVersion = ArtifactRevisionV1Schema.shape.bodyVersion.safeParse(Number(encodedBodyVersion));
@@ -136,10 +148,19 @@ export const DesignStudioProjectSchema = z.object({
       workspaceId: z.string().min(1),
       machineId: z.string().min(1),
       rootPath: z.string().min(1),
+      machineName: z.optional(z.string().min(1)),
     })
     .optional(),
 });
 export type DesignStudioProject = z.infer<typeof DesignStudioProjectSchema>;
+
+export function designStudioProjectCheckoutAddress(
+  { projectKey, checkout }: Pick<DesignStudioProject, 'projectKey' | 'checkout'>,
+): { projectKey: string; workspace: WorkspaceAddressV1 } | undefined {
+  if (!checkout) return undefined;
+  const { serverId, workspaceId, machineId, rootPath } = checkout;
+  return { projectKey, workspace: { serverId, workspaceId, machineId, rootPath } };
+}
 
 /** The draft and destination from Social’s Design visual. The destination suggests the first frame size. */
 const DesignSocialDraftSchema = z.object({
@@ -154,7 +175,16 @@ export type DesignStudioProposal = z.infer<typeof DiscussionMessageRefV1Schema>;
 
 /** What Home, the Project tab, Social and a chat's proposal row open the Studio with; each fact is read on its own, so one bad one drops only itself. */
 export type DesignStudioStarter = 'figma' | 'assets';
+const DesignStudioVisitorImprovementSchema = z.strictObject({
+  sessionId: designId,
+  revision: ArtifactRevisionV1Schema,
+  frameId: designId,
+  visitorTest: DesignPanelVisitorTestSchema,
+});
+export type DesignStudioVisitorImprovement = z.infer<typeof DesignStudioVisitorImprovementSchema>;
+
 export type DesignStudioLaunch = Readonly<{
+  visitorImprovement?: DesignStudioVisitorImprovement;
   project?: DesignStudioProject;
   owner?: DesignTeamOwner;
   ownerLabel?: string;
@@ -163,12 +193,18 @@ export type DesignStudioLaunch = Readonly<{
   starter?: DesignStudioStarter;
   systemTab?: 'components';
   proposal?: DesignStudioProposal;
+  /** One saved build of the opened design, at one size. */
+  built?: DesignStudioBuilt;
 }>;
 
 function launchField(launchInput: unknown, key: keyof DesignStudioLaunch): unknown {
   return typeof launchInput === 'object' && launchInput !== null
     ? (launchInput as Record<string, unknown>)[key]
     : undefined;
+}
+
+export function readDesignStudioVisitorImprovement(launchInput: unknown): DesignStudioVisitorImprovement | undefined {
+  return DesignStudioVisitorImprovementSchema.safeParse(launchField(launchInput, 'visitorImprovement')).data;
 }
 
 export function readDesignStudioOwner(launchInput: unknown): DesignOwnerSelection | undefined {
@@ -189,6 +225,12 @@ export function readDesignStudioProposal(
   launchInput: unknown,
 ): DesignStudioProposal | undefined {
   return DiscussionMessageRefV1Schema.safeParse(launchField(launchInput, 'proposal')).data;
+}
+
+const DesignStudioBuiltSchema = z.object({ number: z.number().int().positive(), viewId: z.string().optional() });
+export type DesignStudioBuilt = z.infer<typeof DesignStudioBuiltSchema>;
+export function readDesignStudioBuilt(launchInput: unknown): DesignStudioBuilt | undefined {
+  return DesignStudioBuiltSchema.safeParse(launchField(launchInput, 'built')).data;
 }
 
 export function readDesignSocialDraft(

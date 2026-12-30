@@ -1,6 +1,8 @@
 import './utils/env/env.mjs';
 import { spawnSync } from 'node:child_process';
+import { constants } from 'node:os';
 import { join } from 'node:path';
+import { runForegroundChild } from './utils/execution_host/foreground_child.mjs';
 import { parseArgs } from './utils/cli/args.mjs';
 import { printResult, wantsHelp, wantsJson } from './utils/cli/cli.mjs';
 import { configureStackCliIdentitySharedFolders } from './utils/stack/cli_identities.mjs';
@@ -286,24 +288,15 @@ async function main() {
     });
   }
   const cliEnv = omitServerOnlyEnv(env);
-  const res =
-    resolvedCli.kind === 'runtime'
-      ? spawnSync(resolvedCli.command, [...resolvedCli.args, ...forwardedArgv], {
-          stdio: 'inherit',
-          env: cliEnv,
-        })
-      : spawnSync(process.execPath, ['--no-warnings', '--no-deprecation', ...resolvedCli.nodeArgs, ...forwardedArgv], {
-          stdio: 'inherit',
-          env: cliEnv,
-        });
+  const invocation = resolvedCli.kind === 'runtime'
+    ? { command: resolvedCli.command, args: [...resolvedCli.args, ...forwardedArgv] }
+    : { command: process.execPath, args: ['--no-warnings', '--no-deprecation', ...resolvedCli.nodeArgs, ...forwardedArgv] };
+  const result = await runForegroundChild({
+    ...invocation,
+    options: { stdio: 'inherit', env: cliEnv },
+  });
 
-  if (res.error) {
-    const msg = res.error instanceof Error ? res.error.message : String(res.error);
-    console.error(`[happier] failed to run CLI: ${msg}`);
-    process.exit(1);
-  }
-
-  process.exit(res.status ?? 1);
+  process.exitCode = result.exitCode ?? (result.signal ? 128 + constants.signals[result.signal] : 1);
 }
 
 main().catch((err) => {

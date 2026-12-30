@@ -1,21 +1,28 @@
+import { ARTIFACT_VIEW_ONLY_V1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { DatabaseAccessRefusalV1Schema, type DatabaseAccessRefusalV1 } from '@happier-dev/protocol/databases/databaseAccessSummaryV1';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm';
 import { readRoleLeftOutV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
 import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
-import { describeAccountRoleSettingsStartRefusalV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
+import { describeAccountRoleSettingsStartRefusalV1, REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { REASONING_EFFORT_NOT_ALLOWED } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
-import { KEEP_ENCRYPTION_KEYS_COMMAND } from '@/sync/domains/machines/machineDaemonRpcErrors';
+import { isMachineDaemonRpcUnsupportedError, KEEP_ENCRYPTION_KEYS_COMMAND } from '@/sync/domains/machines/machineDaemonRpcErrors';
+import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
+import { readMachineName } from '@/utils/sessions/machineDisplayNames';
 import { describeMachineRestartBlockedFailure } from '@/sync/domains/machines/restartBlockedCopy';
 import { resolveSshSignInFailureCopy } from '@/sync/domains/machines/sshSignInFailureCopy';
 import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { VENDOR_HANDOFF_UNSUPPORTED } from '@happier-dev/agents';
-import { isManagedPowerOrDeleteActionIdV1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { isManagedPowerOrDeleteActionIdV1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_INSPECT_ACTION_ID_V1, MANAGED_REBUILD_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
+import { MANAGED_LIFECYCLE_PENDING } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
+import { readManagedWakeFailureCopyKind } from '@happier-dev/protocol/machines/managed/managedWakeFailureCopy';
 import { MACHINE_MANAGE_REQUIRED } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { PendingActivationHoldReasonV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { INPUT_STOPPED_BEFORE_READ, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { SESSION_MODEL_CHOICE_BY_OWNER_V1, SESSION_MODEL_NOT_SAVED_V1, SessionModelTransitionResultV1Schema } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
+import { GEMINI_ACP_CREDENTIALS_UNAVAILABLE, SessionRuntimeTeamCredentialDenialDetailsV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { SESSION_ROLE_NOT_SAVED_V1 } from '@happier-dev/protocol/prompts/roles/sessionRoleEditV1';
 import { readPluginUiOpenSurfaceFailureReasonV1, type PluginUiActionFailureV1, type PluginUiActionFailurePresentationV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { readSafeFailureDetails } from '@/utils/errors/actionFailureDetails';
@@ -24,7 +31,7 @@ import { formatApprovalDecisionFailureLabel } from '@/components/approvals/appro
 import { isPluginError } from '@happier-dev/protocol/plugins/errors';
 import { readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
 import { PluginDiagnosticRemediationV1Schema } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
-import { isActionOutcomeUnknownErrorCodeV1, isActionTurnedOffErrorCode, readActionFailureCauseV1, SAVED_CONTENT_AUTHORSHIP_REQUIRED, type SavedContentAuthorshipKind } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionOutcomeUnknownErrorCodeV1, isActionTurnedOffErrorCode, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DiscussionErrorCodeV1Schema } from '@happier-dev/protocol/discussions/api';
 import { MachineElevationFailureV1Schema } from '@happier-dev/protocol/machines/adminAccessV1';
 import { MachineReachabilityNativeFailureDetailsV1Schema } from '@happier-dev/protocol/machines/reachability/actionsV1';
@@ -35,16 +42,18 @@ import { readDeploymentInstallationReplacementRefusalV1, readDeploymentMoveStora
 import { readDeploymentRefusalRecoveryText } from '@/components/projects/deployments/deploymentRecoveryText';
 import { PRIVATE_BINARY_STORAGE_UNAVAILABLE_CODE_V1 } from '@happier-dev/protocol/storage/binaryBlobV1';
 import { FeatureDecisionSchema } from '@happier-dev/protocol/features/decision';
-import { readTeamCreationPolicyRefusalV1 } from '@happier-dev/protocol/teams';
+import { isTeamActiveSubscriptionRequiredV1, isTeamSeatPriceConfirmationRequiredV1, readTeamCreationPolicyRefusalV1 } from '@happier-dev/protocol/teams';
 import { PLUGIN_WEBHOOK_HEARTBEAT_DISABLED_V1, PLUGIN_WEBHOOK_HEARTBEAT_ENROLL_FAILURE_PHASE_V1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { teamsCreateRefusalText } from '@/components/settings/teams/collection/teamsCreateGuidanceText';
 
 import { DEFAULT_LANGUAGE, getPreferredLanguage, getTranslationValue, t, tLoose } from '@/text';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
+import { normalizeSpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 import { readProviderRefusalCodeV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { connectedServiceUxDiagnosticBodyKey } from '@/components/sessions/connectedServices/diagnostics/connectedServiceUxDiagnostics';
 import { describeManagedAcquisitionRefusal } from './managedAcquisitionFailureCopy';
+import { describeRequesterAccountMaterialUnavailable } from './describeRequesterAccountMaterialUnavailable';
 import { isMachineAgentStartRefusalCode } from '@/components/machines/agents/machineAgentStartRefusalCode';
 import { discussionFailureLabel } from '@/components/discussions/discussionFailureLabel';
 import { describeUploadFailure } from '@/components/transfers/describeUploadFailure';
@@ -52,9 +61,10 @@ import { getSessionInputFailureLabelKey } from '@/components/sessions/pending/pe
 import { presentExecutionRunStartupUnavailable, presentModelChangeRefusedByAgent, presentRunTeamCredentialRejection, presentSessionStartupFailureCause, presentSessionStartupFailureRecovery, readExecutionRunTeamCredentialRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
 import { isFetchTransportFailure } from '@/sync/runtime/connectivity/transientConnectivityErrors';
-import { presentStartSavedSecretUnavailable, readSessionSpawnNewFailure, resolveSessionSpawnNewResultFailureMessage, type SessionSpawnFailureCodePlacement } from './sessionSpawnFailurePresentation';
-import { resolveApprovalNotSupportedDescriptionKey, resolveExternalActionEnvelopeRefusalCopy, resolveMachineAvailabilityReasonCopy, resolveRequesterAccountMaterialCauseCopy, resolveMachineCustodyRefusalCopy, resolveMachineTargetUnavailableReasonCopy, resolveMachineUnsupportedOperationReasonCopy, resolvePluginSurfaceStaleReasonMessage, resolveReasonCopy, resolveTeamAuthenticationRefusalCopy, type MachineUnsupportedOperationContext } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { presentStartSavedSecretUnavailable, readSessionSpawnNewFailure, resolveSessionSpawnErrorDetailFailureMessage, resolveSessionSpawnNewResultFailureMessage, type SessionSpawnFailureCodePlacement } from './sessionSpawnFailurePresentation';
+import { resolveApprovalNotSupportedDescriptionKey, resolveExternalActionEnvelopeRefusalCopy, resolveMachineAvailabilityReasonCopy, resolveRequesterAccountMaterialCauseCopy, describeSavedContentAuthorshipRefusal, resolveMachineCustodyRefusalCopy, resolveMachineTargetUnavailableReasonCopy, resolveMachineUnsupportedOperationReasonCopy, resolvePluginSurfaceStaleReasonMessage, resolveReasonCopy, resolveTeamAuthenticationRefusalCopy, type MachineUnsupportedOperationContext } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { resolveFeatureAvailabilityArm } from '@/hooks/server/resolveFeatureAvailabilityArm';
+import { teamCredentialReconnectPresentation } from '@/components/settings/teams/credentials/sourceHealthPresentation';
 import { getUiFeatureDefinition } from '@/sync/domains/features/featureRegistry';
 import { readSessionInputHeldCauseV1, type SessionInputHeldCauseV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 
@@ -145,6 +155,11 @@ export function describeMachineNativeFailureCode(code: unknown, details?: unknow
         case 'native_check_unavailable': return t('errors.machineNativeCheckUnavailable');
         case 'native_check_unsupported': return t('errors.machineNativeCheckUnsupported');
         case 'native_effect_failed': return t('errors.machineNativeEffectFailed');
+        case 'native_adapter_activation_failed': return t('errors.nativePluginStartFailed');
+        case 'native_adapter_unavailable': return t('errors.nativePluginUnavailable');
+        case 'native_adapter_unsupported': return t('errors.nativePluginUnsupported');
+        case 'native_adapter_retired': return t('errors.nativePluginRetired');
+        case 'native_adapter_reference_mismatch': return t('errors.nativePluginResponseMismatch');
         default: return null;
     }
 }
@@ -166,8 +181,9 @@ export function readRuntimeActionDisabledReason(value: unknown): Readonly<{ fami
 export type FailurePresentationOptions = Readonly<{ safeToRetry?: boolean; notAppliedMessage?: string; closedCodesOnly?: boolean;
     outcomeUnknownMessage?: string;
     reviewStart?: boolean;
+    boardDigestTest?: boolean;
     retryIntent?: 'send-question-answer';
-    /** The caller knows where a fetch without a typed refusal was sent. */
+    /** The caller knows where a request went whose own failure names no target. */
     transportTarget?: 'home';
     discussionInSession?: boolean;
     /** Replaces the generic "selected target is unavailable" sentence when the refusal names no more exact reason. */
@@ -188,7 +204,7 @@ export function isHomeUnreachableFailureCode(code: unknown): boolean {
 
 /** The Machine itself did not answer: its daemon is offline or its socket is gone. */
 export function isMachineUnreachableFailureCode(code: unknown): boolean {
-    return code === 'machine_unavailable' || code === 'machine_offline' || code === 'machine_socket_unavailable'
+    return code === 'machine_unavailable' || code === 'machine_unreachable' || code === 'machine_offline' || code === 'machine_socket_unavailable'
         || code === MACHINE_RPC_UNREACHABLE_ERROR_CODE;
 }
 
@@ -220,23 +236,6 @@ export function describeActionExecutionPrerequisite(code: unknown): Readonly<{
     if (code === MACHINE_MANAGE_REQUIRED) return { message: t('toolView.actionOutcome.cause.machineManageRequired'), recovery: 'access' };
     if (code === 'manager_forbidden') return { message: t('sessionWork.putUnder.errors.forbidden'), recovery: 'access' };
     return null;
-}
-
-function describeSavedContentAuthorshipRefusal(code: unknown, details: unknown): string | null {
-    if (code !== SAVED_CONTENT_AUTHORSHIP_REQUIRED) return null;
-    const recovery = asRecord(details);
-    const keys = {
-        workflow: 'errors.workflowAuthorshipRequired',
-        environment: 'errors.environmentAuthorshipRequired',
-        preset: 'errors.presetAuthorshipRequired',
-        pluginArchive: 'errors.pluginArchiveAuthorshipRequired',
-    } as const satisfies Record<SavedContentAuthorshipKind, string>;
-    const kind = recovery?.savedContentKind;
-    if (typeof kind !== 'string' || !Object.hasOwn(keys, kind)) return null;
-    const message = t(keys[kind as SavedContentAuthorshipKind]);
-    return recovery?.finishDeviceUpdate === true
-        ? t('errors.savedContentAuthorshipUpdateFirst', { recovery: message })
-        : message;
 }
 
 const MACHINE_CODE_TOKEN = /^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)+$/;
@@ -294,14 +293,37 @@ const databaseAccessRefusalKeys = {
     database_statistics_manage_required: 'plugins.database.failure.database_statistics_manage_required',
 } as const satisfies Record<DatabaseAccessRefusalV1, string>;
 
-function readFailureMessage(value: unknown, options?: FailurePresentationOptions): string | null {
+export function describePresetArchiveShareRecordFailure(code: unknown, details: unknown): string | null {
+    return code === 'share_record_unavailable' && asRecord(details)?.actionId === MACHINE_PRESET_ARCHIVE_ACTION_ID_V1
+        ? t('machinePresets.archiveShareRecordUnavailable') : null;
+}
+
+type FailureMessageOptions = FailurePresentationOptions & Readonly<{ onQuestionHomeUnreachable?: () => void }>;
+
+function readFailureMessage(value: unknown, options?: FailureMessageOptions): string | null {
     if (isDemoUnavailable(value)) return t('common.demo.notInDemoReason');
     const record = asRecord(value);
     if (!record) return null;
     const code = record.errorCode ?? record.code ?? record.rpcErrorCode;
+    if (code === 'task_claimed') return t('inbox.actionOperations.taskAlreadyClaimed');
+    if (code === 'on_hold') return t('plugins.triage.tasks.hold.startDisabled');
+    const archiveShareFailure = describePresetArchiveShareRecordFailure(code, record.details);
+    if (archiveShareFailure) return archiveShareFailure;
     const databaseRefusal = DatabaseAccessRefusalV1Schema.safeParse(code);
     if (databaseRefusal.success) return t(databaseAccessRefusalKeys[databaseRefusal.data]);
-    const authorship = describeSavedContentAuthorshipRefusal(code, record.details);
+    if (code === 'database_target_unavailable' && !options?.closedCodesOnly && options?.detailsAudience !== 'recipient') {
+        const machineId = asRecord(record.details)?.machineId;
+        if (typeof machineId === 'string') {
+            const displays = readRegisteredStorageState()?.machineDisplayById;
+            const machine = displays && Object.hasOwn(displays, machineId) ? displays[machineId] : undefined;
+            const name = machine?.revokedAt ? null : readMachineName(machine);
+            const key = name ? 'plugins.database.failure.database_target_unavailable.wrongMachineNamed'
+                : 'plugins.database.failure.database_target_unavailable.wrongMachine';
+            const sentence = getTranslationValue(key);
+            if (typeof sentence === 'string') return name ? sentence.replace('{machine}', () => name) : sentence;
+        }
+    }
+    const authorship = describeSavedContentAuthorshipRefusal(code, record.details ?? record);
     if (authorship) return authorship;
     if (code === 'invalid_skill_name' && options?.detailsAudience !== 'recipient') {
         const name = asRecord(record.details)?.skillTitle;
@@ -316,6 +338,10 @@ function readFailureMessage(value: unknown, options?: FailurePresentationOptions
         && readActionFailureCauseV1(record.failureCause).phase === PLUGIN_WEBHOOK_HEARTBEAT_ENROLL_FAILURE_PHASE_V1) {
         return t('errors.heartbeatPluginWebhooksDisabled');
     }
+    if (options?.boardDigestTest && code === 'requester_account_material_unavailable'
+        && asRecord(record.failureCause)?.nativeErrorReason === REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1) {
+        return t('boards.digest.testSettingsWithheld');
+    }
     const settings = describeActionAccountSettingsRefusal({
         errorCode: code,
         details: options?.detailsAudience === 'recipient' ? undefined : record.details,
@@ -325,14 +351,30 @@ function readFailureMessage(value: unknown, options?: FailurePresentationOptions
     if (settings) return t(settings.messageKey);
     const roleLeftOut = readRoleLeftOutV1(options?.detailsAudience === 'recipient' ? undefined : record.details);
     if (roleLeftOut) return t(`workflows.problem.roleLeftOut.${roleLeftOut.reason}`, { role: roleLeftOut.name });
-    if (options?.closedCodesOnly) return readFailureFallbackMessage({
-        errorCode: code,
-        // Only the runtime refusal's closed reason is read from it; its text never becomes the sentence here.
-        error: record.error,
-        details: options.detailsAudience === 'recipient' ? undefined : record.details,
-        failureCause: record.failureCause,
-        status: record.status,
-    }, options);
+    if (options?.detailsAudience !== 'recipient') {
+        const details = asRecord(record.details);
+        const teamCredential = SessionRuntimeTeamCredentialDenialDetailsV1Schema.safeParse(details?.teamCredential).data;
+        if (teamCredential && teamCredential.reasonCode === code) {
+            const reconnect = teamCredentialReconnectPresentation(teamCredential.reasonCode);
+            if (reconnect) return reconnect.message;
+        }
+        const detail = normalizeSpawnSessionErrorDetail(details?.errorDetail);
+        const spawnFailure = resolveSessionSpawnErrorDetailFailureMessage(detail);
+        if (spawnFailure) return spawnFailure;
+    }
+    if (options?.closedCodesOnly) {
+        // This closed reason describes the recipient's own Account and is safe to use in their copy.
+        const recipientDetails = code === 'recipient_key_unavailable' && asRecord(record.details)?.reason === 'plain_account'
+            ? { reason: 'plain_account' } : undefined;
+        return readFailureFallbackMessage({
+            errorCode: code,
+            // Only the runtime refusal's closed reason is read from it; its text never becomes the sentence here.
+            error: record.error,
+            details: options.detailsAudience === 'recipient' ? recipientDetails : record.details,
+            failureCause: record.failureCause,
+            status: record.status,
+        }, options);
+    }
     if (record.type === 'error') {
         const spawn = readSessionSpawnNewFailure(record);
         return spawn ? resolveSessionSpawnNewResultFailureMessage(spawn, undefined, options?.spawnCodePlacement) : null;
@@ -347,7 +389,9 @@ function readFailureMessage(value: unknown, options?: FailurePresentationOptions
         : PluginDiagnosticRemediationV1Schema.safeParse(record.remediation).data;
     // A bare machine token in the message slot ("outcome_unknown") is a code, not the author's words: the typed code says it.
     const authored = message && message !== code && !MACHINE_CODE_TOKEN.test(message) ? message : null;
-    const reason = readPluginFailureText(code, authored, options) ?? authored ?? readFailureFallbackMessage(record, options);
+    // The host refused this one, in English and by the setting's ID; the setting that fixes it is offered beside it.
+    const secretMissing = code === 'plugin_secret_missing' && remediation?.kind === 'openSettings' ? t('pluginRuntime.secretMissing') : null;
+    const reason = readPluginFailureText(code, authored, options) ?? secretMissing ?? authored ?? readFailureFallbackMessage(record, options);
     return reason && remediation?.kind === 'retry' ? `${reason} ${t('errors.tryAgain')}` : reason;
 }
 
@@ -374,7 +418,7 @@ export function describeDeploymentMoveStorageFailure(code: unknown, details: unk
 }
 
 /** Host code copy is the fallback when the author supplied no reason. */
-function readFailureFallbackMessage(record: Record<string, unknown>, options?: FailurePresentationOptions): string | null {
+function readFailureFallbackMessage(record: Record<string, unknown>, options?: FailureMessageOptions): string | null {
     const childSession = readSessionSpawnNewFailure(record);
     if (childSession) {
         return resolveSessionSpawnNewResultFailureMessage(childSession, undefined, options?.spawnCodePlacement);
@@ -386,15 +430,27 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     const code = (explicitCode == null || explicitCode === 'action_failed') && isHomeUnreachableFailureCode(adapterMessage)
         ? adapterMessage
         : explicitCode;
+    if (code === 'linked_session_reconciliation_required' || code === 'linked_session_invalid') {
+        return t('session.agentContinuation.handedOver.unavailableSource');
+    }
     // Surfaces that know the Agent and the Machine word this with their names before they ask here.
-    if (isMachineAgentStartRefusalCode(code)) return t('machineAgents.agentNotReady');
+    if (code === GEMINI_ACP_CREDENTIALS_UNAVAILABLE) {
+        return t('session.startFailure.cause.gemini_acp_credentials_unavailable');
+    }
+    if (isMachineAgentStartRefusalCode(code)) {
+        return t('machineAgents.agentNotReady');
+    }
     if (record.error === API_TOKEN_ENCRYPTED_CONTENT_REFUSAL) return t('errors.apiTokenEncryptedContentRefusal');
     if (record.error === API_TOKEN_PRESENT_USER_REFUSAL) return t('errors.apiTokenPresentUserRefusal');
     if (code === 'invalid_access_provider_selection' && record.error === 'missing_upstream_url') {
         return t('settings.relayAccess.missingUpstreamUrl');
     }
+    if (code === 'client_update_required') return t('errors.accountKeyProofRequired');
+    if (code === 'artifact_kind_not_shareable') return t('shareSheet.documents.errors.unavailable');
     if (code === 'api_token_required') return t('approvalProfileConnections.failure.connectionGone');
     if (code === REASONING_EFFORT_NOT_ALLOWED) return t('teams.credentials.share.reasoningEffortNotAllowed');
+    if (code === 'community_index_publication_changed') return t('homeGovernance.communityReports.changedElsewhere');
+    if (code === 'session_config_option_choice_not_offered') return t('errors.thinkingLevelNotOffered');
     const savedSecret = presentStartSavedSecretUnavailable(code, record.details);
     if (savedSecret) return savedSecret;
     if (code === 'content_unavailable' && reason === 'key_not_held') {
@@ -410,6 +466,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
         return t('settingsAccount.encryptionUpdateRequired');
     }
     if (isAccountModeDowngradeUnverifiedError({ code })) {
+        if (asRecord(record.details)?.resourceKind === 'session') return t('session.access.unavailable');
         // A computer refused the work before it started; without that fact it is this device that asks.
         return record.effectAttempted === false
             ? `${t('machineDetailPage.recovery.enrollmentRequired')}. ${t('machineDetailPage.recovery.enrollmentOwner', { command: KEEP_ENCRYPTION_KEYS_COMMAND })}`
@@ -430,11 +487,19 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     }
     // A runtime family's refusal is read by its typed reason, not by the family-wide wrapper code. A bare reason
     // code (a Service flow's own refusal) keeps its caller's named copy.
+    if (code === RPC_ERROR_CODES.MACHINE_ROLE_INACTIVE && asRecord(record.details)?.roleId === 'devices') {
+        return t('machineDetailPage.roles.devicesOff');
+    }
     const runtimeRefusal = readRuntimeActionDisabledReason(record);
     if (runtimeRefusal?.reason === 'browser_view_unavailable') return t('localServices.actions.failure.browserViewUnavailable');
     if (runtimeRefusal?.reason === 'browser_control_unavailable') return t('localServices.actions.failure.browserNotOpenHere');
+    if (runtimeRefusal?.family === 'browser' && runtimeRefusal.reason === 'browser_control_route_unavailable') {
+        return resolveReasonCopy({ kind: 'browserFrame', reasonCode: 'sidecar_runtime_unavailable' }).body;
+    }
     const installationReplacement = readDeploymentInstallationReplacementRefusalV1(code, record.details);
     if (installationReplacement) return installationReplacement.remedy;
+    if (code === 'plugin_ui_action_read_failed') return t('ui.pluginUi.actionReadFailed');
+    if (code === 'telemetry_role_inactive') return t('deploymentTelemetry.sheet.refused.telemetry_role_inactive');
     if (isDeploymentTelemetryNotSetUpV1(code, record.details)) return t('deploymentTelemetry.sheet.refused.collector_required');
     const moveStorage = describeDeploymentMoveStorageFailure(code, record.details);
     if (moveStorage) return moveStorage;
@@ -446,7 +511,18 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (teamCreationRefusal) return teamsCreateRefusalText(teamCreationRefusal.reason === 'managed_only'
         ? { kind: 'administered', administratorNames: [] }
         : { kind: 'off' });
-    if (code === RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE) return t('errors.networkError');
+    if (code === 'home_policy_widening_unconfirmed') return t('homeGovernance.signInPolicy.errorWideningUnconfirmed');
+    const waitingForTeamPlan = readTeamSeatSubscriptionRefusalMessage(code, record.details);
+    if (waitingForTeamPlan) return waitingForTeamPlan;
+    if (code === 'team_seats_required' || isTeamSeatPriceConfirmationRequiredV1(code, record.details)) return t('teams.billing.neededOnSeats');
+    if (code === RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE && options?.transportTarget !== 'home') return t('errors.networkError');
+    // Send had yet to run when the schema read failed.
+    const schemaRead = asRecord(record.failureCause);
+    if (schemaRead?.phase === 'session.message.input_schema') {
+        if (isActionOutcomeUnknownErrorCodeV1(schemaRead.errorCode)) return t('errors.tryAgain');
+        const availability = readTransientAvailabilityFailure(schemaRead.errorCode, { safeToRetry: true });
+        if (availability) return availability.message;
+    }
     // Refused before anything ran, for a cause the Machine could not name: the same press can simply be given again.
     if (code === 'action_not_admitted') return `${t('ui.pluginUi.actionFailed')} ${t('errors.tryAgain')}`;
     if (code === INPUT_STOPPED_BEFORE_READ) return t('session.runtimeFailure.inputStopped');
@@ -469,7 +545,25 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (cause && !('kind' in cause) && cause.nativeErrorReason === PROVIDER_REJECTED_BEFORE_ACCEPTANCE) {
         return t('session.runtimeFailure.inputRejected');
     }
-    if (isMachineStartRequiredFailureCause(cause)) return t('managedWake.startBeforeSend');
+    if (cause && 'nativeErrorReason' in cause && cause.nativeErrorReason) {
+        if (cause.phase === MANAGED_REBUILD_ACTION_ID_V1) {
+            return describeManagedAcquisitionRefusal(cause.nativeErrorReason) ?? t('managedMachines.detail.controllerRequestFailed');
+        }
+        if (cause.phase === 'machines.managed.wake') {
+            if (cause.nativeErrorReason === MANAGED_LIFECYCLE_PENDING) return t('session.pendingActivation.waiting.title');
+            if (cause.nativeErrorReason === 'managed_not_found') return t('session.startFailure.cause.managed_not_found');
+        }
+    }
+    switch (readManagedWakeFailureCopyKind(cause)) {
+        case 'startFailed':
+            return t('managedWake.startFailed', {
+                machine: options?.machine?.displayName ?? t('localServices.scope.machine'),
+                messageQueued: false,
+            });
+        case 'controllerUnavailable':
+            return t('managedMachines.controller.requiredUnnamed');
+    }
+    if (code === 'managed_power_required' || isMachineStartRequiredFailureCause(cause)) return t('managedWake.startBeforeSend');
     const openSurfaceReason = readPluginUiOpenSurfaceFailureReasonV1(cause ?? undefined);
     if (openSurfaceReason) return t(`pluginSurfaces.openRefusal.${openSurfaceReason}`);
     if (code === 'recipient_key_unavailable' && cause?.phase === 'approval.artifact_create'
@@ -530,6 +624,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'plugin_connected_account_binding_out_of_scope') {
         return t('connectedServices.errors.accountAccessUnavailable');
     }
+    if (code === 'service_command_no_shell') return t('machineServices.command.reason.stopNoShell');
+    if (code === 'service_command_stop_failed') return t('machineServices.command.reason.stopFailed');
     if (options?.serviceCommand) {
         const { service, machine } = options.serviceCommand;
         switch (code) {
@@ -571,8 +667,9 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     // The Home names neither person, so the sentence holds for whichever of the two has no username.
     if (code === 'username-required') return t('friends.bothNeedUsername');
     if (code === 'friends-disabled') return t('friends.disabled');
-    if (code === 'cancelled') return t('approvals.failureUnworded');
+    if (code === 'cancelled') return t('voiceSurface.actionCanceled');
     if (code === 'admission_unavailable') return t('session.startFailure.cause.admission_unavailable');
+    if (code === 'review_fix_requires_workspace_writes') return t('workflows.problem.reviewFixRequiresWorkspaceWrites');
     if (code === 'role_policy_unenforceable') return t('errors.rolePolicyUnenforceable');
     if (code === 'compose_docker_tool_unavailable') return t('errors.machineComposeDockerToolUnavailable');
     if (code === 'systemd_tool_unavailable') return t('errors.machineSystemdToolUnavailable');
@@ -584,15 +681,18 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'agent_isolation_unavailable') return t('errors.agentIsolationUnavailable');
     // Sync and Service moves to another person's Machine wait for an owner-decided consent step; none exists yet.
     if (code === 'requester_credential_disclosure_required') return t('errors.requesterCredentialDisclosureRequired');
-    if (code === 'requester_account_material_unavailable') return t('errors.requesterAccountMaterialUnavailable', {
-        machine: options?.machine?.displayName ?? options?.serviceCommand?.machine ?? t('machines.sharing.accessClass.thisMachine') });
+    if (code === 'requester_account_material_unavailable') {
+        return describeRequesterAccountMaterialUnavailable(options?.machine?.displayName ?? options?.serviceCommand?.machine);
+    }
     const heldCause = describeSessionInputHeldCause(code);
     if (heldCause) return heldCause;
-    if (code === 'sandbox_unavailable' || code === 'managed_package_missing' || code === 'browser_runtime_provisioning_failed') {
+    if (code === 'sandbox_unavailable' || code === 'browser_root_unsupported' || code === 'managed_package_missing' || code === 'browser_runtime_provisioning_failed') {
         return resolveReasonCopy({ kind: 'browserFrame', reasonCode: code }).body;
     }
     if (code === 'reviewed_form_changed') return t('errors.reviewedFormChanged');
+    if (code === 'selector_ambiguous') return t('errors.browserSelectorAmbiguous');
     if (code === 'field_value_rejected') return t('errors.browserFieldValueRejected');
+    if (code === 'automation_busy') return t('errors.browserPageBusy');
     if (code === SCM_OPERATION_ERROR_CODES.NOT_REPOSITORY) {
         return [t('files.sourceControlOperations.preflightReasons.notRepository'), t('reviewWalkthrough.detail.chooseRepositoryFolder')].join(' ');
     }
@@ -620,21 +720,25 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
         || code === 'plugin_settings_invalid_value') return t('settings.writeValueRefused');
     // The plugin Settings owner's typed refusals: the declaration or target moved before the write. Its storage-unavailable codes keep the caller's save-failed sentence.
     if (code === 'plugin_settings_unknown_key' || code === 'plugin_settings_target_not_current') return t('settings.writeContextChanged');
-    // A Settings write sets a value, so repeating it after no answer is safe.
-    if (code === 'account_settings_mutation_outcome_unknown') return t('errors.tryAgain');
+    if (code === 'account_settings_mutation_outcome_unknown') return t('settingsProviders.errors.mutationOutcomeUnknownDescription');
     // The computer was taking over the Account's new state, for example after encryption was switched, and started nothing.
     if (code === 'requester_account_context_unavailable' && record.effectAttempted === false) return t('errors.tryAgain');
     if (code === 'setting_not_bound' || code === 'action_account_scope_changed'
         || code === 'account_settings_mutation_conflict' || code === 'space_not_found') return t('settings.writeContextChanged');
     if (code === 'settings-conflict') return t('settings.writeConcurrentChange');
     if (code === 'mcp_catalog_conflict' || code === 'acp_catalog_conflict' || code === 'revision_conflict'
+        || code === 'registry_revision_conflict'
         || code === 'resource_changed' || code === 'settings_conflict' || code === 'references_conflict'
         || code === 'currentness_conflict' || code === 'coach_remedy_unavailable' || code === 'coach_evidence_not_current') {
         return t('approvals.conflictFailure');
     }
     if (code === 'bot_template_release_version_required') return t('botTemplates.releaseVersionRequired');
     if (code === 'version_mismatch' || code === 'version-mismatch') return t('artifacts.browser.conflict.title');
+    if (code === ARTIFACT_VIEW_ONLY_V1) return t('session.sharing.viewOnly');
     if (code === 'artifact_not_found' || code === 'not_found') return t('artifacts.notFound');
+    // Not found and not shared read alike, unless the Home names the Team whose sign-in opens the Review.
+    if (code === 'review_not_found') return typeof asRecord(record.details)?.signInTeamId === 'string'
+        ? resolveTeamAuthenticationRefusalCopy('team_authentication_required') : t('artifacts.notFoundReason');
     if (code === 'artifact_content_unavailable') {
         return t((record.status ?? cause?.httpStatus) === 503 ? 'common.unavailable' : 'artifacts.contentUnavailable');
     }
@@ -644,14 +748,20 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     // A raw fetch rejection only identifies a Home when the caller supplied that context.
     const fetchMessage = code == null || code === 'action_failed'
         ? record instanceof TypeError ? record.message
-            : cause?.errorClass === 'TypeError' && cause.errorCode == null && cause.httpStatus == null && typeof record.error === 'string'
-                ? record.error : null
+            : cause?.errorCode == null && cause?.httpStatus == null
+                ? typeof record.error === 'string' ? record.error : record instanceof Error ? record.message : null
+                : null
         : null;
-    const fetchTransportFailed = fetchMessage !== null && isFetchTransportFailure(fetchMessage, true);
-    if (isHomeUnreachableFailureCode(code) || (fetchTransportFailed && options?.transportTarget === 'home')) {
-        return options?.retryIntent === 'send-question-answer'
-            ? t('tools.askUserQuestion.offlineRetry')
-            : t('settingsPlugins.targetSelection.unreachableThisHome');
+    // A failure can arrive without its cause; a browser's "Failed to fetch" is still told by its text.
+    const fetchTransportFailed = fetchMessage !== null
+        && isFetchTransportFailure(fetchMessage, record instanceof TypeError || cause?.errorClass === 'TypeError');
+    if (isHomeUnreachableFailureCode(code)
+        || (options?.transportTarget === 'home' && (fetchTransportFailed || code === RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE))) {
+        if (options?.retryIntent === 'send-question-answer') {
+            options.onQuestionHomeUnreachable?.();
+            return t('tools.askUserQuestion.offlineRetry');
+        }
+        return t('settingsPlugins.targetSelection.unreachableThisHome');
     }
     if (code === 'unreachable' || (code == null && record.kind === 'unreachable')) return t('errors.networkError');
     if (code === 'invalid_encrypted_envelope' || code === 'plugin_action_input_schema_invalid') return t('common.requestFailed');
@@ -720,11 +830,21 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     // The Home refused the target Machine as offline (its admission's typed availability diagnostic, carried as the
     // HTTP refusal body or as the diagnostic itself): say so instead of a bare "Request failed."
     const targetDetails = code === 'target_unavailable' ? asRecord(record.details) : null;
-    const availabilityCopy = targetDetails && resolveMachineTargetUnavailableReasonCopy(targetDetails, options?.machine?.displayName);
+    const machineDisplayName = options?.detailsAudience !== 'recipient' && typeof targetDetails?.machineDisplayName === 'string'
+        ? targetDetails.machineDisplayName : undefined;
+    const availabilityCopy = targetDetails && resolveMachineTargetUnavailableReasonCopy(targetDetails, options?.machine?.displayName ?? machineDisplayName);
     if (availabilityCopy) return availabilityCopy;
+    if (options?.machine && isMachineDaemonRpcUnsupportedError({ rpcErrorCode: code })) {
+        return t('errors.machineOperationUnsupported');
+    }
+    // A routing refusal alone establishes neither daemon availability nor method support.
+    if (code === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE) {
+        return options?.targetUnavailableMessage ?? t('errors.actionTargetUnavailable');
+    }
     const teardownPreviewCopy = resolveTeardownPreviewUnavailableMessage(code, record.error, cause);
     if (teardownPreviewCopy) return teardownPreviewCopy;
     if (code === 'workspace_unavailable' || targetDetails?.reason === 'workspace_unavailable') return t('errors.workspaceUnavailableOnMachine');
+    if (code === 'client_surface_unavailable') return t('errors.actionClientSurfaceUnavailable');
     if (code === 'target_unavailable') return options?.targetUnavailableMessage ?? t('errors.actionTargetUnavailable');
     if (code === 'activity_entry_unavailable') return t('errors.actionTargetUnavailable');
     // The chosen window closed before the choice was saved: the picker's own sentence asks for another one.
@@ -739,6 +859,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'role_target_unavailable' || code === 'role_runs_as_mismatch') return t('workflows.problem.roleTargetUnavailable');
     // A typed Session id that opens no Session for this Account (unknown, or not this Account's).
     if (code === 'session_not_found') return t('errors.sessionNotFound');
+    if (code === 'workspace_managed_missing') return presentSessionStartupFailureCause(code);
+    if (code === 'session_not_running') return t('errors.sessionNotRunning');
     if (code === 'session_runner_unavailable') return t('errors.sessionRunnerUnavailable');
     const runStartupUnavailable = presentExecutionRunStartupUnavailable(code);
     if (runStartupUnavailable) return runStartupUnavailable;
@@ -785,6 +907,22 @@ export function resolveActionExecutionErrorMessage(error: unknown, fallbackMessa
     return readFailureMessage(error, options) ?? fallbackMessage;
 }
 
+export type QuestionAnswerFailure = Readonly<{ failure: string; homeUnreachable?: true }>;
+
+/** Preserve the Home refusal for the question presenter that owns the retry interaction. */
+export function resolveQuestionAnswerFailure(
+    error: unknown,
+    fallbackMessage: string,
+): QuestionAnswerFailure {
+    let homeUnreachable = false;
+    const failure = readFailureMessage(error, {
+        retryIntent: 'send-question-answer',
+        transportTarget: 'home',
+        onQuestionHomeUnreachable: () => { homeUnreachable = true; },
+    }) ?? fallbackMessage;
+    return homeUnreachable ? { failure, homeUnreachable: true } : { failure };
+}
+
 export function resolveSideChatFailureMessage(reason?: string): string {
     const unavailable = t('sideChat.unavailable');
     if (reason === 'route_claim_unavailable') return `${unavailable} ${t('errors.tryAgain')}`;
@@ -797,6 +935,9 @@ export function resolveSideChatFailureMessage(reason?: string): string {
 /** A failed plugin-setting save: the owner's typed refusal in its Settings copy, any other failure in the generic save sentence. */
 export function presentPluginSettingSaveFailure(refusalCode: string | null | undefined): string {
     const generic = t('settingsPlugins.genericSettingsSaveError');
+    if (refusalCode === 'whole_number_required') return t('connectedServices.detail.groupActions.invalidPriorityBody');
+    if (refusalCode === 'number_required') return t('settingsAgents.invalidNumber');
+    if (refusalCode === 'json_required') return t('settingsAgents.invalidJson');
     return refusalCode ? resolveActionExecutionErrorMessage({ code: refusalCode }, generic) : generic;
 }
 
@@ -819,6 +960,11 @@ export function readActionExecutionFailureRecord(value: unknown): Record<string,
     if (isFailedResult(inner)) return inner;
     const results = Array.isArray(inner?.results) ? inner.results : [];
     return asRecord(results.find(isFailedResult));
+}
+
+export function readTeamSeatSubscriptionRefusalMessage(code: unknown, details: unknown): string | undefined {
+    if (!isTeamActiveSubscriptionRequiredV1(code, details)) return undefined;
+    return t('teams.billing.activePlanNeeded');
 }
 
 export function resolveActionExecutionFailureMessage(

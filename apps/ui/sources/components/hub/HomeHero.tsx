@@ -185,6 +185,9 @@ export function useHomeHeroFrame(
   const destinationKey = useDestinationInstanceKey();
   const holdsStage = destinationKey !== null ? visible : input.focused;
   const stageId = useAtmosphereStage(holdsStage ? 'home' : null, holdsStage ? geometry : null, input.focused, input.active, input.backdrop);
+  React.useEffect(() => {
+    if (holdsStage) atmosphereStageStore.setScrollY(stageId, scrollY.current);
+  }, [holdsStage, stageId]);
   const { theme } = useUnistyles();
   const restingCardTopInset = resolveAgentInputRestingCardTopInset(theme);
   const hero = React.useMemo<HomePlanetHero | null>(

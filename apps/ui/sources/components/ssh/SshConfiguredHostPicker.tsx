@@ -88,7 +88,7 @@ export const SshConfiguredHostPicker = React.memo(function SshConfiguredHostPick
 
     return (
         <View testID={props.testID} style={inline ? styles.inlineRoot : undefined}>
-            {inline && items.length > 0 ? (
+            {inline && (items.length > 0 || (props.error && props.trailingChip)) ? (
                 // The detected hosts as one centred row of chips, the step's own chip last (lab direction A "Which
                 // machine?"); each names where it was found as its hint.
                 <View style={styles.suggestions}>

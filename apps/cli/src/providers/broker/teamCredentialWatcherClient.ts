@@ -36,7 +36,7 @@ export type TeamCredentialWatcherRepository = Readonly<{ owner: string; name: st
 export function createTeamCredentialWatcherRead(input: TeamCredentialWatcherTransport & Readonly<{
   caller: ProviderBrokerWatcherOpenRequestV1['caller'];
   activation: ProviderBrokerWatcherRefreshRequestV1['activation'];
-  teamId: string;
+  teamId: string | null;
   resourceId: string;
   purpose: QualifiedConnectedAccountPurposeV1;
   repository: TeamCredentialWatcherRepository;

@@ -103,6 +103,13 @@ export type BrowserDiagnosticsReleaseObjectGroupCommandInput = Readonly<{
     objectGroupId: string;
 }>;
 
+type ManagedBrowserDocument = Pick<BrowserControlViewState, 'browserSessionId' | 'viewId' | 'navigationGeneration' | 'currentUrl'>;
+type ManagedBrowserActionScope = Readonly<{
+    document: ManagedBrowserDocument;
+    serverId: string;
+    accountId: string;
+}>;
+
 export type BrowserDiagnosticsRuntimeProjection = Readonly<{
     state: BrowserDiagnosticsUiStore;
     eventSource?: Pick<StoreApi<BrowserDiagnosticsUiStore>, 'getState' | 'subscribe'>;
@@ -112,6 +119,10 @@ export type BrowserDiagnosticsRuntimeProjection = Readonly<{
     bridge?: BrowserDiagnosticsEngineBridgeConfig | null;
     interaction?: BrowserDiagnosticsInteractionControls;
     runtimeAdapter?: BrowserRuntimeDiagnosticsAdapter;
+    executeForManagedDocument?: (
+        scope: ManagedBrowserActionScope,
+        ...args: Parameters<FrontDoorActionExecute>
+    ) => ReturnType<FrontDoorActionExecute>;
     requestEval: (input: BrowserDiagnosticsEvalCommandInput) => boolean;
     requestGetProperties: (input: BrowserDiagnosticsGetPropertiesCommandInput) => boolean;
     requestReleaseObjectGroup: (input: BrowserDiagnosticsReleaseObjectGroupCommandInput) => boolean;
@@ -361,6 +372,30 @@ export function useBrowserDiagnosticsRuntime(
 
     const currentRef = React.useRef({ input, interactionEnabled, bridgeBase, interactionSupported });
     currentRef.current = { input, interactionEnabled, bridgeBase, interactionSupported };
+    const executeForManagedDocument = React.useCallback<NonNullable<BrowserDiagnosticsRuntimeProjection['executeForManagedDocument']>>(
+        async ({ document, serverId, accountId }, actionId, request, context) => {
+            const isCurrent = () => {
+                const current = currentRef.current;
+                const { view, actionContext } = current.input;
+                return view && isDaemonAuthoritativeBrowserView(view) && current.interactionSupported
+                    && current.input.isCurrent?.() !== false
+                    && actionContext?.serverId === serverId && actionContext.expectedAccountId === accountId
+                    && document.browserSessionId === view.browserSessionId && document.viewId === view.viewId
+                    && document.navigationGeneration === view.navigationGeneration && document.currentUrl === view.currentUrl;
+            };
+            const stale = { ok: false, errorCode: 'navigation_stale', error: 'navigation_stale' } as const;
+            if (!isCurrent() || context?.signal?.aborted) return stale;
+            if (currentRef.current.interactionEnabled === false
+                && (actionId === 'browser.diagnostics.elementPicker.start' || actionId === 'browser.diagnostics.eval')) {
+                return { ok: false, errorCode: 'feature_disabled', error: 'feature_disabled' };
+            }
+            const result = await actionExecute(actionId, request, {
+                surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                ...currentRef.current.input.actionContext, ...(context?.signal ? { signal: context.signal } : {}),
+            });
+            return isCurrent() && !context?.signal?.aborted ? result : stale;
+        }, [actionExecute],
+    );
     const settleResult = React.useCallback((requestId: string, result: unknown) => {
         const pending = pendingResults.current.get(requestId);
         if (!pending) return;
@@ -791,10 +826,12 @@ export function useBrowserDiagnosticsRuntime(
             bridge,
             interaction,
             ...(bridgeBase && interactionSupported ? { runtimeAdapter: diagnostics } : {}),
+            ...(interactionSupported && interactionTier === 'cdp' ? { executeForManagedDocument } : {}),
             requestEval,
             requestGetProperties,
             requestReleaseObjectGroup,
         };
     }, [input.enabled, input.automationEnabled, previewNavigation, input.view, eventSource, diagnosticsAvailability, daemonSnapshot, bridge, interaction,
-        requestEval, requestGetProperties, requestReleaseObjectGroup, bridgeBase, interactionSupported, diagnostics]);
+        requestEval, requestGetProperties, requestReleaseObjectGroup, bridgeBase, interactionSupported, interactionTier,
+        diagnostics, executeForManagedDocument]);
 }

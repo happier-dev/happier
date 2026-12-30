@@ -22,12 +22,6 @@ vi.mock('@/utils/fs/protectedLocalState', async importOriginal => {
     return await actual.writeProtectedLocalStateFileAtomic(...args);
   } };
 });
-// Isolate only the OS-user startup lock of the Codex client.
-vi.mock('node:os', async importOriginal => {
-  const actual = await importOriginal<typeof import('node:os')>();
-  return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: process.env.TMPDIR || actual.userInfo().homedir }) };
-});
-
 let home: string;
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), 'happier-run-end-'));

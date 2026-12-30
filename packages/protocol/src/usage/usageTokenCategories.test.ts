@@ -34,3 +34,9 @@ it('keeps an output that includes an unmeasured reasoning part whole, and only w
   expect(priced(false)).toBeNull();
   expect(priced()).toBeNull();
 });
+
+it('keeps measured inputs when nothing says whether the output includes its reasoning', () => {
+  const tokens = { input: 12, output: 5, reasoning: 7, cacheRead: 0, cacheWrite: 0, total: 24 };
+  expect(resolveObservedUsageTokenCategories(tokens, null)).toEqual({ ...tokens, output: null, reasoning: null });
+  expect(resolveUsageTokenCategories(tokens, null)).toBeNull();
+});

@@ -5,9 +5,8 @@ import {
   resolveInstallablesRegistry,
 } from '@happier-dev/protocol/installables';
 
-import { CHECKLIST_IDS } from './checklistIds';
-import { resumeChecklistId } from './checklistIds';
-import { checklists, createCapabilityChecklists } from './checklists';
+import { CHECKLIST_IDS, resumeChecklistId } from './checklistIds';
+import { createCapabilityChecklists } from './checklists';
 
 describe('capabilities checklists', () => {
   afterEach(() => {
@@ -16,12 +15,12 @@ describe('capabilities checklists', () => {
   });
 
   it('includes tool.executionRuns in MACHINE_DETAILS checklist', () => {
-    const entries = checklists[CHECKLIST_IDS.MACHINE_DETAILS] ?? [];
+    const entries = createCapabilityChecklists()[CHECKLIST_IDS.MACHINE_DETAILS] ?? [];
     expect(entries.some((e) => e.id === 'tool.executionRuns')).toBe(true);
   });
 
   it('derives machine detail dependency checks from installable descriptors', () => {
-    const entries = checklists[CHECKLIST_IDS.MACHINE_DETAILS] ?? [];
+    const entries = createCapabilityChecklists()[CHECKLIST_IDS.MACHINE_DETAILS] ?? [];
     const expectedIds = BUILT_IN_INSTALLABLES_REGISTRY.descriptors.map((entry) => entry.descriptor.capabilityId);
 
     expect(entries.map((entry) => entry.id)).toEqual(expect.arrayContaining(expectedIds));
@@ -53,12 +52,12 @@ describe('capabilities checklists', () => {
   });
 
   it('does not request ACP capabilities in normal checklists', () => {
-    const entries = Object.values(checklists).flat();
-    expect(entries.some((e) => (e as any)?.params?.includeAcpCapabilities === true)).toBe(false);
+    const entries = Object.values(createCapabilityChecklists()).flat();
+    expect(entries.some((e) => e.params?.includeAcpCapabilities === true)).toBe(false);
   });
 
   it('does not emphasize Codex ACP installables for the default resume checklist', () => {
-    const entries = checklists[resumeChecklistId('codex')] ?? [];
+    const entries = createCapabilityChecklists()[resumeChecklistId('codex')] ?? [];
     expect(entries.some((entry) => entry.id === CODEX_ACP_DEP_ID)).toBe(false);
   });
 
@@ -74,13 +73,13 @@ describe('capabilities checklists', () => {
     }));
 
     const moduleExports = await import('./checklists');
-    expect(moduleExports.checklists[CHECKLIST_IDS.NEW_SESSION]?.map((entry) => entry.id)).toContain(
+    expect(moduleExports.createCapabilityChecklists()[CHECKLIST_IDS.NEW_SESSION]?.map((entry) => entry.id)).toContain(
       'cli.claude',
     );
 
     agents.push({ id: 'acme.later' });
 
-    expect(moduleExports.checklists[CHECKLIST_IDS.NEW_SESSION]?.map((entry) => entry.id)).toContain(
+    expect(moduleExports.createCapabilityChecklists()[CHECKLIST_IDS.NEW_SESSION]?.map((entry) => entry.id)).toContain(
       'cli.acme.later',
     );
   });
@@ -103,7 +102,7 @@ describe('capabilities checklists', () => {
     const moduleExports = await import('./checklists');
     initialized = true;
 
-    expect(moduleExports.checklists[CHECKLIST_IDS.NEW_SESSION]).toEqual(
+    expect(moduleExports.createCapabilityChecklists()[CHECKLIST_IDS.NEW_SESSION]).toEqual(
       expect.arrayContaining([{ id: 'cli.claude' }]),
     );
   });

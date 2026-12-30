@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { HttpStatusError } from '@/api/client/httpStatusError';
 import type { Metadata, UserMessage } from '@/api/types';
-import type { RuntimeActivitySnapshotTail } from '@/api/session/sessionClientPort';
+import type { MaterializeNextPendingOptions, RuntimeActivitySnapshotTail } from '@/api/session/sessionClientPort';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { registerPermissionModeMessageQueueBinding } from '@/agent/runtime/permissions/bindModeQueue';
 import { combinePermissionModeQueuedPrompts } from '@/agent/runtime/permissions/queuedPrompt';
@@ -1072,7 +1072,7 @@ describe('createSessionProviderInputConsumer', () => {
       session: {
         waitForMetadataUpdate: async () => false,
         shouldAttemptPendingMaterialization: () => true,
-        materializeNextPendingMessageSafely: vi.fn(async () => {
+        materializeNextPendingMessageSafely: async options => options!.runAdmittedMaterialization!(async () => {
           materializationStarted();
           await materializationPaused;
           queue.pushIsolateAndClear('claimed X', { id: 'mode' });
@@ -1104,11 +1104,13 @@ describe('createSessionProviderInputConsumer', () => {
     const firstStarted = new Promise<void>((resolve) => {
       observeFirst = resolve;
     });
-    const materializeNextPendingMessageSafely = vi.fn(async () => {
-      observeFirst();
-      await firstPaused;
-      return { type: 'no_pending' as const };
-    });
+    const materializeNextPendingMessageSafely = vi.fn(async (options?: MaterializeNextPendingOptions) =>
+      options!.runAdmittedMaterialization!(async () => {
+        observeFirst();
+        await firstPaused;
+        return { type: 'no_pending' as const };
+      }),
+    );
     const consumer = createDrainConsumer({
       waitForMetadataUpdate: async () => false,
       shouldAttemptPendingMaterialization: () => true,
@@ -1292,9 +1294,10 @@ describe('createSessionProviderInputConsumer', () => {
     const result = await consumer.waitForNextInput({ abortSignal: new AbortController().signal });
 
     expect(result?.message).toBe('from-pending');
-    expect(materializeNextPendingMessageSafely).toHaveBeenCalledWith({
+    expect(materializeNextPendingMessageSafely).toHaveBeenCalledWith(expect.objectContaining({
+      admissionSignal: expect.any(AbortSignal),
       reconcileWhenEmpty: 'throttled',
-    });
+    }));
     expect(popPendingMessage).not.toHaveBeenCalled();
   });
 
@@ -1455,10 +1458,11 @@ describe('createSessionProviderInputConsumer', () => {
     const result = await consumer.waitForNextInput({ abortSignal: new AbortController().signal });
 
     expect(result?.message).toBe('from-runtime-idle-pending');
-    expect(materializeNextPendingMessageSafely).toHaveBeenCalledWith({
+    expect(materializeNextPendingMessageSafely).toHaveBeenCalledWith(expect.objectContaining({
+      admissionSignal: expect.any(AbortSignal),
       reconcileWhenEmpty: 'throttled',
       deliveryTiming: 'after_runtime_idle',
-    });
+    }));
   });
 
   it('routes passive known-empty materialization through the safe policy without force reconciliation', async () => {
@@ -1485,9 +1489,10 @@ describe('createSessionProviderInputConsumer', () => {
 
     await expect(consumer.waitForNextInput({ abortSignal: abortController.signal })).resolves.toBeNull();
 
-    expect(materializeNextPendingMessageSafely).toHaveBeenCalledWith({
+    expect(materializeNextPendingMessageSafely).toHaveBeenCalledWith(expect.objectContaining({
+      admissionSignal: abortController.signal,
       reconcileWhenEmpty: 'skip',
-    });
+    }));
     expect(reconcilePendingQueueState).not.toHaveBeenCalled();
   });
 
@@ -1712,10 +1717,11 @@ describe('createSessionProviderInputConsumer', () => {
       materialized: 1,
       stoppedReason: 'materialized',
     });
-    expect(materializeNextPendingMessageSafely).toHaveBeenCalledWith({
+    expect(materializeNextPendingMessageSafely).toHaveBeenCalledWith(expect.objectContaining({
+      admissionSignal: expect.any(AbortSignal),
       reconcileWhenEmpty: 'force',
       deliveryTiming: 'after_foreground_ready',
-    });
+    }));
     expect(popPendingMessage).not.toHaveBeenCalled();
   });
 
@@ -1739,10 +1745,11 @@ describe('createSessionProviderInputConsumer', () => {
       materialized: 0,
       stoppedReason: 'deferred',
     });
-    expect(materializeNextPendingMessageSafely).toHaveBeenCalledWith({
+    expect(materializeNextPendingMessageSafely).toHaveBeenCalledWith(expect.objectContaining({
+      admissionSignal: expect.any(AbortSignal),
       reconcileWhenEmpty: 'force',
       deliveryTiming: 'after_runtime_idle',
-    });
+    }));
   });
 
   it('retries an ordinary runtime-idle claim with the exact applied Activity-tail revision', async () => {
@@ -1783,15 +1790,17 @@ describe('createSessionProviderInputConsumer', () => {
       materialized: 1,
       stoppedReason: 'materialized',
     });
-    expect(materializeNextPendingMessageSafely).toHaveBeenNthCalledWith(1, {
+    expect(materializeNextPendingMessageSafely).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      admissionSignal: expect.any(AbortSignal),
       reconcileWhenEmpty: 'force',
       deliveryTiming: 'after_runtime_idle',
-    });
-    expect(materializeNextPendingMessageSafely).toHaveBeenNthCalledWith(2, {
+    }));
+    expect(materializeNextPendingMessageSafely).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      admissionSignal: expect.any(AbortSignal),
       reconcileWhenEmpty: 'force',
       deliveryTiming: 'after_runtime_idle',
       expectedRuntimeActivityRevision: 42,
-    });
+    }));
     expect(readRuntimeActivitySnapshotTail).toHaveBeenCalledTimes(1);
     expect(waitForRuntimeActivitySnapshotTailChange).not.toHaveBeenCalled();
   });
@@ -1846,11 +1855,12 @@ describe('createSessionProviderInputConsumer', () => {
       materialized: 1,
     });
     expect(waitForRuntimeActivitySnapshotTailChange).toHaveBeenCalledTimes(1);
-    expect(materializeNextPendingMessageSafely).toHaveBeenNthCalledWith(2, {
+    expect(materializeNextPendingMessageSafely).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      admissionSignal: expect.any(AbortSignal),
       reconcileWhenEmpty: 'force',
       deliveryTiming: 'after_runtime_idle',
       expectedRuntimeActivityRevision: 43,
-    });
+    }));
   });
 
   it.each([

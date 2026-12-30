@@ -130,6 +130,7 @@ it('creates the pasted-repository Project Source and Environment once at final r
             name: _name,
             definition: _definition,
             firstTargetLink: _first,
+            expectedOwner: _expectedOwner,
             ...selectors
           } = intent;
           return DeploymentEnvironmentCreatePreviewV1Schema.parse({
@@ -320,6 +321,7 @@ it.each(['normal', 'lost Create response'] as const)('settles one carried pasted
             name: _name,
             definition: _definition,
             firstTargetLink: _first,
+            expectedOwner: _expectedOwner,
             ...selectors
           } = intent;
           return DeploymentEnvironmentCreatePreviewV1Schema.parse({
@@ -590,6 +592,7 @@ it.each(['empty', 'different', 'same', 'changed', 'denied'] as const)(
               name: _name,
               definition: _definition,
               firstTargetLink: _first,
+              expectedOwner: _expectedOwner,
               ...selectors
             } = intent;
             return DeploymentEnvironmentCreatePreviewV1Schema.parse({

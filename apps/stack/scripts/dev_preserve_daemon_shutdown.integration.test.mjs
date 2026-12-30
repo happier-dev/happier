@@ -246,7 +246,7 @@ test('dev lifecycle-owner shutdown consumes a fresh preserveDaemon request', { t
     return result;
   }, { label: 'dev owner shutdown' });
 
-  assert.equal(exit.code, 0, `stdout:\n${stdout}\nstderr:\n${stderr}`);
+  assert.deepEqual(exit, { code: 0, signal: null }, `stdout:\n${stdout}\nstderr:\n${stderr}`);
   assert.equal(isPidAlive(daemonPid), true, 'fresh preserveDaemon request must keep the daemon alive');
   assert.equal(await readFile(stopMarkerPath, 'utf8').catch(() => ''), stopMarkerBeforeShutdown);
   const finalized = await readStackRuntimeStateFile(runtimeStatePath);
@@ -414,7 +414,7 @@ test('run lifecycle owner admits an early stop once and preserves the daemon', {
   owner.kill('SIGTERM');
   const [stopResult, exit] = await Promise.all([stopPromise, ownerExit]);
 
-  assert.equal(exit.code, 0, `stdout:\n${stdout}\nstderr:\n${stderr}`);
+  assert.deepEqual(exit, { code: 0, signal: null }, `stdout:\n${stdout}\nstderr:\n${stderr}`);
   assert.equal((stdout.match(/\[local\] shutting down/g) ?? []).length, 1, 'two signals must dispatch one shutdown');
   assert.equal(stopResult.stopAuthorization?.authorized, true);
   assert.equal(stopResult.preserveDaemon, true);

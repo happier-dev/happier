@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
 import type { CustomModalInjectedProps } from '@/modal/types';
-import { SessionReminderDateTimeModal } from '@/components/sessions/shell/row/actionMenu/SessionReminderDateTimeModal';
+import { SessionReminderDateTimeModal } from '@/components/reminders/laterMenu/SessionReminderDateTimeModal';
 import { TemporaryComputerExpiryModal } from '@/components/sessions/new/components/machineSelection/TemporaryComputerExpiryModal';
 import { DateTimePickerPopover } from './DateTimePickerPopover.native';
 

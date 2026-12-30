@@ -292,17 +292,14 @@ describe('Project Source detail › Sharing', () => {
     withSource('change', async ({ screen, updates }) => {
       const { PageHeader } = await import('@/components/ui/layout/PageHeader');
       const { Item } = await import('@/components/ui/lists/Item');
-      const { SourceSetupSection } = await import('./SourceSetupSection');
       const { t } = await import('@/text');
       const header = () => screen.findAllByType(PageHeader).find(node => node.props.testID === 'projects.sources.detail.header')!;
       const audience = () => screen.findAllByType(Item).find(node => node.props.testID === 'projects.sources.detail.audience')!;
-      const setupAudience = () => screen.findByType(SourceSetupSection).props.audience;
       await act(async () => { header().props.titleEditor.onChangeText('Renamed Shop'); });
       await act(async () => { header().props.titleEditor.onCommit('Renamed Shop'); });
       await addPayments(screen);
       await waitForHomeGovernance(() => expect(screen.findByTestId('project-source-share:project-source-share-grant-team:payments')).not.toBeNull());
       expect.soft(audience().props.detail).toBe(t('projects.sources.teamEveryone', { team: 'Payments' }));
-      expect.soft(setupAudience()).toBe(t('projects.sources.teamEveryone', { team: 'Payments' }));
       expect.soft(header().props.meta).toContainEqual(expect.objectContaining({ text: t('projects.sources.sharedWithTeam', { team: 'Payments' }) }));
       await screen.pressByTestIdAsync('project-source-share:project-source-share-grant-team:payments');
       await screen.pressByTestIdAsync('project-source-share:project-source-share-remove:team:payments');

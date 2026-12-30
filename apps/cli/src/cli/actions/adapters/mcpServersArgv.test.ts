@@ -97,6 +97,17 @@ describe('MCP compiled CLI predecessor spellings', () => {
     expect(MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1['mcp.servers.create'].safeParse(envelope.data).success).toBe(true);
   });
 
+  it('passes split help-looking arguments to the child command', async () => {
+    const owner = fixture();
+    expect(await owner.run([
+      'mcp', 'servers', 'add', 'fixture', '--command', 'fixture-command',
+      '--arg', '--help', '--arg', '-h', '--json',
+    ])).toBe(true);
+    expect(owner.current().servers).toEqual([expect.objectContaining({
+      stdio: { command: 'fixture-command', args: ['--help', '-h'] },
+    })]);
+  });
+
   it('binds remote headers and environment through metadata without resolving secret bytes', async () => {
     const owner = fixture();
     expect(await owner.run(['mcp', 'servers', 'add', 'remote', '--transport', 'http', '--url', 'https://mcp.example.test',
@@ -219,11 +230,11 @@ afterEach(() => { terminal.prompt.mockReset(); terminal.inventory.mockReset(); v
   vi.unstubAllEnvs(); reloadConfiguration(); process.exitCode = 0; });
 
 describe('MCP compiled CLI tools', () => {
-  function fixture(changed?: 'account' | 'home', conflict = false, requireApproval = false) {
+  function fixture(changed?: 'account' | 'home', conflict = false, requireApproval = false, name = 'fixture') {
     let catalog: McpServerCatalogV1 = { v: 1, bindings: [], servers: [
       { id: 'decoy', name: 'server-id', transport: 'stdio', stdio: { command: 'fixture', args: [] },
         env: {}, createdAt: 1, updatedAt: 1 },
-      { id: 'server-id', name: 'fixture', transport: 'stdio', stdio: { command: 'fixture', args: [] },
+      { id: 'server-id', name, transport: 'stdio', stdio: { command: 'fixture', args: [] },
         env: {}, createdAt: 1, updatedAt: 1, tools: { default: 'ask', overrides: { keep: 'off', read: 'ask' } } },
     ] };
     let revision = 9;
@@ -254,6 +265,40 @@ describe('MCP compiled CLI tools', () => {
     return { run: (argv: readonly string[]) => tryHandleMcpServerCliCommand({ argv, actionExecutionDeps: deps }),
       current: () => catalog, revision: () => revision, writes, output };
   }
+
+  it('lists and edits a named server through the advertised tools commands', async () => {
+    const owner = fixture();
+    const run = (...args: string[]) => owner.run(['mcp', 'servers', 'tools', ...args, '--json']);
+    await run('list', 'fixture');
+    expect(owner.output.json()).toMatchObject({ ok: true, data: { serverId: 'server-id' } });
+    await run('set', 'fixture', 'set', 'read', 'allow');
+    expect(owner.current().servers[1]?.tools?.overrides).toEqual({ keep: 'off', read: 'allow' });
+    await run('set', 'fixture', 'default', 'read-only');
+    expect(owner.current().servers[1]?.tools?.default).toBe('allow_read_only');
+    await run('list', '--item-id=fixture');
+    expect(owner.output.json()).toMatchObject({ ok: true, data: { serverId: 'server-id' } });
+    expect(owner.writes).toEqual([9, 10]);
+  });
+
+  it.each(['list', 'set'])('shows help for the explicit tools %s command', async leaf => {
+    const owner = fixture();
+    await owner.run(['mcp', 'servers', 'tools', leaf, '--help', '--json']);
+    expect(owner.output.json()).toMatchObject({ ok: true, data: { help: expect.stringContaining(
+      `happier mcp servers tools ${leaf} <itemId>`,
+    ) } });
+    expect(owner.writes).toEqual([]);
+  });
+
+  it.each(['list', 'set'])('keeps name-first commands for a server named %s', async name => {
+    const owner = fixture(undefined, false, false, name);
+    const run = (...args: string[]) => owner.run(['mcp', 'servers', 'tools', name, ...args, '--json']);
+    await run();
+    expect(owner.output.json()).toMatchObject({ ok: true, data: { serverId: 'server-id' } });
+    await run('set', 'read', 'allow');
+    expect(owner.current().servers[1]?.tools?.overrides).toEqual({ keep: 'off', read: 'allow' });
+    await run('default', 'all');
+    expect(owner.current().servers[1]?.tools?.default).toBe('allow_all');
+  });
 
   it('resolves id before name and patches only named tools through the real catalog CAS', async () => {
     const owner = fixture();

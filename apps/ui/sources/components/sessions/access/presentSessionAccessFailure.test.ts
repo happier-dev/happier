@@ -16,8 +16,9 @@ describe('session access failure presentation', () => {
         'session_key_not_transferable',
     ]);
     const grantAndContextOutcomes: Partial<Record<SessionAccessErrorCodeV1, readonly [number, () => string]>> = {
-        session_access_forbidden: [403, () => t('errors.permissionDenied')],
+        session_access_forbidden: [403, () => t('session.access.ownerOrAdminOnly')],
         session_access_session_not_found: [404, () => t('session.access.sessionNotAvailable')],
+        session_transcript_not_shareable: [409, () => t('externalSessions.sharingImportIncomplete')],
         session_access_subject_not_found: [404, () => t('session.access.subjectNotFound')],
         session_access_subject_ineligible: [400, () => t('session.access.subjectIneligible')],
         session_access_owner_grant_invalid: [400, () => t('session.access.ownerGrantManaged')],
@@ -116,7 +117,7 @@ describe('session access failure presentation', () => {
     });
 
     it.each([
-        ['session_access_subject_ineligible', 'This person, group, or team can no longer receive access.'],
+        ['session_access_subject_ineligible', 'This person, group, or team can’t receive access. A person must first be your friend or in a Team with you.'],
         ['session_access_team_policy_required', 'Team policy requires this access.'],
     ] as const)('keeps %s distinct for locked manager controls', (code, message) => {
         expect(presentSessionAccessReason(code)).toEqual({ code, message });

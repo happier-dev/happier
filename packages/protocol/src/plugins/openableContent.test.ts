@@ -7,6 +7,7 @@ import {
   OpenableContentReadResultV1Schema,
   OpenableContentRefV1Schema,
   OpenableContentStatRequestV1Schema,
+  OpenableContentStatResultV1Schema,
   PluginOpenableContentViewerContributionV1Schema,
   compareOpenableContentViewerMatchesV1,
   matchOpenableContentViewerV1,
@@ -41,6 +42,21 @@ describe('openable workspace content contract', () => {
     expect(OpenableContentStatRequestV1Schema.parse({ ref })).toEqual({ ref });
     expect(OpenableContentStatRequestV1Schema.safeParse(ref).success).toBe(false);
     expect(OpenableContentStatRequestV1Schema.safeParse({ ref, extra: true }).success).toBe(false);
+  });
+
+  it('uses an opaque kept Artifact handle and preserves typed unavailability', () => {
+    const ref = { kind: 'artifact', handle: 'm_kept-2' };
+    expect(OpenableContentStatRequestV1Schema.parse({ ref })).toEqual({ ref });
+    expect(OpenableContentReadRequestV1Schema.safeParse({
+      ref, expectedRevision: 'artifact:2:hash', maxBytes: 64,
+    }).success).toBe(true);
+    for (const invalid of [{ ...ref, handle: '' }, { ...ref, handle: '/private/path' },
+      { kind: 'artifact', artifactId: 'kept-result', bodyVersion: 2 }, { ...ref, blobId: 'private-storage' }, { ...ref, key: 'secret' }]) {
+      expect(OpenableContentRefV1Schema.safeParse(invalid).success).toBe(false);
+    }
+    const unavailable = { status: 'unavailable', errorCode: 'artifact_revision_unavailable' };
+    expect(OpenableContentStatResultV1Schema.parse(unavailable)).toEqual(unavailable);
+    expect(OpenableContentReadResultV1Schema.parse(unavailable)).toEqual(unavailable);
   });
 
   it('accepts only bounded opaque read requests and JSON-safe ready content', () => {

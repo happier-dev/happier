@@ -53,6 +53,8 @@ const querySchemas = {
   retention: asQuerySchemas(analytics.retention),
   live: asQuerySchemas(analytics.live),
   funnel: asQuerySchemas({ input: HostedAnalyticsFunnelReadInputV1Schema, result: analytics.funnelRead.hostedResult }),
+  goalRate: asQuerySchemas(analytics.goalRate),
+  versionComparison: asQuerySchemas(analytics.versionComparison),
   overview: asQuerySchemas({ input: HostedAnalyticsOverviewInputV1Schema, result: HostedAnalyticsOverviewResultV1Schema }),
 } as const;
 export type HostedAnalyticsQueryOperationV1 = keyof typeof querySchemas;
@@ -63,7 +65,7 @@ const queryClause = <const K extends HostedAnalyticsQueryOperationV1>(operation:
 export const HostedAnalyticsQueryInputV1Schema = lazyZodSchema(() => z.discriminatedUnion('operation', [
   queryClause('names'), queryClause('properties'), queryClause('trend'), queryClause('breakdown'),
   queryClause('retention'), queryClause('live'), queryClause('funnel'), queryClause('overview'),
-  queryClause('botTraffic'), queryClause('webVitals'), queryClause('referralChannels'),
+  queryClause('botTraffic'), queryClause('webVitals'), queryClause('referralChannels'), queryClause('versionComparison'), queryClause('goalRate'),
 ]));
 export type HostedAnalyticsQueryInputV1 = z.infer<typeof HostedAnalyticsQueryInputV1Schema>;
 

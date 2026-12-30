@@ -56,6 +56,14 @@ describe('Workflow Session step execution', () => {
     const outcome = { kind: 'failed' as const, runtimeIssueV1 };
     expect(classifyWorkflowSessionInputResult({ kind: 'fulfilled', outcome })).toMatchObject({ kind: 'needs_attention', runtimeIssueV1 });
   });
+  it('preserves the provider process failure code and cause from the original Session reply', () => {
+    const runtimeIssueV1 = {
+      v: 1, scope: 'primary_session', status: 'failed', source: 'agent_process_exit',
+      code: 'claude_sdk_no_result', occurredAt: 2, sanitizedPreview: 'Agent process exited during the turn',
+    } as const;
+    expect(classifyWorkflowSessionInputResult({ kind: 'fulfilled', outcome: { kind: 'failed', runtimeIssueV1 } }))
+      .toMatchObject({ kind: 'failed', code: runtimeIssueV1.code, message: runtimeIssueV1.sanitizedPreview, runtimeIssueV1 });
+  });
   it.each([
     { outcome: { kind: 'pass' as const }, expected: { kind: 'completed', result: '' } },
     { outcome: { kind: 'terminal_no_result' as const }, expected: { kind: 'needs_attention', code: 'session_input_result_unavailable' } },
@@ -573,11 +581,11 @@ describe('Workflow detached Execution Run step execution', () => {
     const send = (localInputId: string, resultContract: NonNullable<Parameters<typeof sendBackendLongLivedRun>[0]['params']['resultContract']> = { kind: 'text' }) => sendBackendLongLivedRun({
       runId: run.runId, params: { message: `Work on ${localInputId}`, delivery: 'prompt',
         localInputId, resultContract }, runs, controllers,
-      budgetRegistry: null, createRuntime: () => runtime, maxTurns: null, getNowMs: () => 2,
+      maxTurns: null, getNowMs: () => 2,
       finishRun: async (runId, next, toolResult) => { await finishExecutionRun({ runId, next, toolResult,
         runs, controllers, budgetRegistry: null, parentProvider: 'daemon.executionRuns', sendAcp: async () => {},
         enqueueMarkerWrite: async () => {}, terminalMarkerWritePromises: new Map() }); },
-      sendAcp: async () => {}, parentProvider: 'daemon.executionRuns', streamedTranscriptSession: null,
+      sendAcp: async () => {}, parentProvider: 'daemon.executionRuns',
       writeActivityMarker: async () => {},
       onPublicStateUpdated: () => {
         const turn = runs.get(run.runId)?.inputTurns?.last;
@@ -713,6 +721,28 @@ describe('Workflow detached Execution Run step execution', () => {
         },
       },
     }));
+
+    await expect(observeWorkflowDetachedExecutionRunInput({
+      runId: 'run-1', localInputId: 'workflow-input-1', get,
+    })).resolves.toEqual({ kind: 'failed', ...error });
+  });
+
+  it('keeps an acknowledged Claude input failed when its process exits', async () => {
+    const error = {
+      code: 'claude_sdk_no_result',
+      message: 'Claude process exited during the turn',
+      runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', code: 'claude_sdk_no_result',
+        source: 'agent_process_exit', occurredAt: 2 },
+    } as const;
+    const get = async () => ({ run: {
+      runId: 'run-1', callId: 'call-1', sidechainId: 'sidechain-1', intent: 'agent',
+      backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+      permissionMode: 'default', retentionPolicy: 'resumable', runClass: 'long_lived',
+      ioMode: 'request_response', status: 'failed', startedAtMs: 1, finishedAtMs: 2,
+      inputTurns: { occurrenceId: 'occurrence-1', last: {
+        turnId: 'turn-1', inputIds: ['workflow-input-1'], state: 'failed', error,
+      } },
+    } });
 
     await expect(observeWorkflowDetachedExecutionRunInput({
       runId: 'run-1', localInputId: 'workflow-input-1', get,

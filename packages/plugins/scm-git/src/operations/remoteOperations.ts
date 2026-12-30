@@ -5,7 +5,7 @@ import { normalizeScmOperationOutcome, resolveScmReviewBranchPushTarget, SCM_OPE
 import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv.js';
 import type { ScmBackendContext } from '../types.js';
 import { getScmCommandIndeterminateErrorCode, runScmCommand, type ScmExecResult } from '../runtime.js';
-import { buildGitPullArgs, buildGitPushArgs, mapGitErrorCode, normalizeScmRemoteRequest } from '../remote.js';
+import { buildGitPullCommand, buildGitPushArgs, mapGitErrorCode, normalizeScmRemoteRequest } from '../remote.js';
 import { evaluateRemoteMutationPreconditions } from '../remoteGuards.js';
 import { resolvePullRequestHeadBranch } from '../reviewBranch.js';
 import { invalidatePrStatusCacheAfterSuccessfulScmMutation } from '../hostingProviders/prStatusCacheInvalidation.js';
@@ -154,7 +154,8 @@ export async function gitRemotePull(input: { context: ScmBackendContext; request
         if (!stash.ok) return { ...failure(stash.errorCode, stash.error), stdout: stash.stdout, stderr: stash.stderr, ...(stash.outcome ? { outcome: stash.outcome } : {}) };
         if (stash.stashCreated && stash.stashOid) recoveryStash = { stashOid: stash.stashOid, ...(stash.stashRef ? { stashRef: stash.stashRef } : {}) };
     }
-    const command = await gitFetchFrom(context, request.remote, buildGitPullArgs(request));
+    const pull = buildGitPullCommand(request);
+    const command = await gitFetchFrom(context, pull.remote, pull.args);
     const effect: ScmOperationEffect = { kind: 'branch', name: snapshot.branch.head ?? 'HEAD' };
     if (command.success) invalidatePrStatusCacheAfterSuccessfulScmMutation({ response: { success: true }, context, headBranch: snapshot.branch.head });
     if (command.success && recoveryStash) {

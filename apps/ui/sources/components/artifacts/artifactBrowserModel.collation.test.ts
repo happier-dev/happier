@@ -11,7 +11,7 @@ it('shares one base collator across title and folder sorts without changing acce
   let optionComparisons = 0;
   // Intl is the platform boundary; all comparisons still execute its real implementation.
   Object.defineProperty(Intl, 'Collator', { ...descriptor, value: function CountingCollator(...args: ConstructorParameters<typeof Intl.Collator>) {
-    constructions++;
+    if (args[0] === undefined && args[1]?.sensitivity === 'base') constructions++;
     return new RealCollator(...args);
   } });
   vi.spyOn(String.prototype, 'localeCompare').mockImplementation(function (this: string, other, locales, options) {

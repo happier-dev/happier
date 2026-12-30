@@ -44,7 +44,11 @@ export function sessionReminderPresetRuleKey(rule: SessionReminderPresetRule): s
 export function upsertSessionReminderPreset(presets: readonly SessionReminderPresetV1[], preset: SessionReminderPresetV1): SessionReminderPresetV1[] {
   const key = sessionReminderPresetRuleKey(preset.rule);
   const index = presets.findIndex(candidate => sessionReminderPresetRuleKey(candidate.rule) === key);
-  return index < 0 ? [...presets, preset] : presets.map((candidate, offset) => offset === index ? preset : candidate);
+  if (index < 0) return [...presets, preset];
+  return presets.map((candidate, offset) => {
+    if (offset !== index) return candidate;
+    return preset.label === undefined && candidate.label !== undefined ? { ...preset, label: candidate.label } : preset;
+  });
 }
 
 export class SessionReminderPresetConflictError extends Error {

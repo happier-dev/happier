@@ -57,8 +57,7 @@ function isApprovalRequestCreated(value: unknown): boolean {
 }
 
 /** The checkpoint's typed status when it did not put the files back; its English diagnostics stay in its log. */
-function readCheckpointRollbackFailure(value: unknown): CheckpointRollbackFailureStatus | null {
-    const status = asRecord(value)?.status;
+function readCheckpointRollbackFailure(status: unknown): CheckpointRollbackFailureStatus | null {
     return status === 'conflict' || status === 'aborted' || status === 'unavailable' ? status : null;
 }
 
@@ -155,10 +154,14 @@ export async function runTranscriptRewind(
             ...(draftScope ? { expectedAccountId: draftScope.accountId } : {}),
             surface: 'ui',
         });
-        const failure = result.ok !== true ? null : readCheckpointRollbackFailure(result.result);
+        const checkpointResult = result.ok === true ? asRecord(result.result) : null;
+        const failure = readCheckpointRollbackFailure(checkpointResult?.status);
+        const backupCheckpointRef = checkpointResult?.status === 'applied' && typeof checkpointResult.backupCheckpointRef === 'string'
+            ? checkpointResult.backupCheckpointRef : undefined;
+        const backup = backupCheckpointRef ? { backupCheckpointRef } : {};
         const codeOutcome: TranscriptRewindOutcome = result.ok !== true ? { kind: 'failed', failure: result }
             : failure ? (rewindsConversation ? { kind: 'partial', checkpointStatus: failure } : { kind: 'refused', checkpointStatus: failure })
-                : { kind: 'done' };
+                : { kind: 'done', ...backup };
         if (!rewindsConversation) return codeOutcome;
         // The conversation already went back: a code failure leaves it there and says the files did not follow.
         const range = outcome.kind === 'partial' && outcome.rangePublicationFailure
@@ -166,7 +169,8 @@ export async function runTranscriptRewind(
             : null;
         if (codeOutcome.kind === 'failed') outcome = { kind: 'partial', failure: codeOutcome.failure, ...range };
         else if (codeOutcome.kind === 'partial') outcome = { ...codeOutcome, ...range };
-        else if (range) outcome = { kind: 'partial', ...range, filesRestored: true };
+        else if (range) outcome = { kind: 'partial', ...range, filesRestored: true, ...backup };
+        else if (outcome.kind === 'done') outcome = codeOutcome;
     }
     if (draftScope && restoredDraft) {
         const owner = createExistingSessionComposerDocumentOwner({

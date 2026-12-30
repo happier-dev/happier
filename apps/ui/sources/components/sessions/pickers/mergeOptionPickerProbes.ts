@@ -28,9 +28,12 @@ export function mergeOptionPickerProbes(
         || candidate.loadingAccessibilityLabel
         || candidate.refreshingAccessibilityLabel
     )) ?? null;
-    const failureMessage = candidates.find((candidate) => candidate.failed && candidate.refreshErrorMessage)?.refreshErrorMessage;
-
-    const failureCause = candidates.find((candidate) => candidate.failed && candidate.failureCause)?.failureCause;
+    const headlineProbe = candidates.find((candidate) => candidate.failed && candidate.refreshErrorMessage);
+    const causeProbe = candidates.find((candidate) => candidate.failed && candidate.failureCause);
+    const detailProbe = headlineProbe ?? causeProbe ?? candidates.find((candidate) => candidate.failed && candidate.diagnosticDetail);
+    const failureMessage = headlineProbe?.refreshErrorMessage;
+    const failureCause = causeProbe?.failureCause;
+    const diagnosticDetail = detailProbe?.diagnosticDetail;
 
     const merged: OptionPickerProbeState = {
         phase,
@@ -38,6 +41,7 @@ export function mergeOptionPickerProbes(
         failed: candidates.some((candidate) => candidate.failed === true),
         ...(failureMessage === undefined ? {} : { refreshErrorMessage: failureMessage }),
         ...(failureCause === undefined ? {} : { failureCause }),
+        ...(diagnosticDetail === undefined ? {} : { diagnosticDetail }),
         ...(refreshFns.length > 0
             ? {
                 onRefresh: () => {

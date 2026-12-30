@@ -65,6 +65,73 @@ export function useProjectSessionDefaultsSelectionForOrigin(origin: PluginUiNewS
     return useProjectSessionDefaultsSelection(workspace);
 }
 
+function createProjectSessionDefaultsObservation(key: string, scope: ServerAccountScope, selected: ProjectSessionDefaultsGetInputV1) {
+    let snapshot = EMPTY;
+    const listeners = new Set<() => void>();
+    const publish = (update: (previous: Snapshot) => Snapshot) => {
+        const next = retainShallow(snapshot, update(snapshot));
+        if (next === snapshot) return;
+        snapshot = next;
+        for (const listener of listeners) listener();
+    };
+    const rowKey = selected.projectRef && scope ? buildProjectAccountRowPhysicalKeyV1({
+        kind: 'project-session-defaults', ...selected.projectRef, serverId: scope.serverId }) : null;
+    const loader = createScopedSnapshotLoader<ScopedLoadTarget>({
+        load: async (_target, context) => {
+            publish(previous => ({ ...previous, status: previous.data ? 'refreshing' : 'loading', error: null }));
+            try {
+                const data = await getProjectSessionDefaults(scope, selected, context.signal);
+                if (!context.signal.aborted) publish(previous => ({ data: retainDeep(previous.data ?? undefined, data),
+                    status: context.isCurrent() ? 'ready' : 'refreshing', error: null }));
+            } catch (error) {
+                if (!context.signal.aborted) publish(previous => ({ ...previous, status: 'error', error }));
+            }
+        },
+        shouldLoadOnObserve: () => true,
+        invalidateServer: () => {},
+        invalidateTarget: () => publish(previous => ({ ...previous, status: previous.data ? 'refreshing' : 'loading' })),
+        projectAccountRows: true,
+        matchesWake: event => !event.entityIds || event.entityIds.some(id => id === rowKey
+            || id === HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 || id === TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1
+            || Boolean(selected.sourceRef && id === PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1)),
+        prepareWake: () => true,
+    });
+    const target = { key, serverId: scope.serverId };
+    let unsubscribe: (() => void) | undefined;
+    return {
+        read: () => snapshot,
+        subscribe(listener: () => void) {
+            listeners.add(listener);
+            unsubscribe ??= loader.observe(target);
+            return () => {
+                listeners.delete(listener);
+                if (listeners.size > 0) return;
+                unsubscribe?.();
+                projectDefaultsObservations.delete(key);
+            };
+        },
+        refresh: () => loader.invalidate(target),
+        applyPersonalDefaultsReceipt: (row: ProjectSessionDefaultsRowV1) => publish(previous => {
+            const data = previous.data;
+            if (!data || (data.personalDefaultsRow?.revision ?? -1) > row.revision) return previous;
+            return { ...previous, data: { ...data, personalDefaultsRow: row,
+                context: { ...data.context, personalProjectDefaults: row.defaults } } };
+        }),
+        applySourceReceipt: (result: Extract<ProjectSourcesUpdateOutputV1, { ok: true }>) => publish(previous => {
+            const data = previous.data;
+            if (!data?.source || result.source.revision < data.source.revision) return previous;
+            const { id, revision, name, owner } = result.source;
+            const row = result.sessionDefaults;
+            return { ...previous, data: {
+                ...data, source: { id, revision, name, owner },
+                ...(row ? { sourceDefaultsRow: row, context: { ...data.context, projectDefaults: row.defaults } } : {}),
+            } };
+        }),
+    };
+}
+
+const projectDefaultsObservations = new Map<string, ReturnType<typeof createProjectSessionDefaultsObservation>>();
+
 /** Selected record demand only; the incumbent scoped lifecycle owns push and cancellation. */
 export function useProjectSessionDefaults(input: ProjectSessionDefaultsGetInputV1 & Readonly<{
     demanded: boolean;
@@ -80,73 +147,35 @@ export function useProjectSessionDefaults(input: ProjectSessionDefaultsGetInputV
         && !input.sourceRef && input.primaryTeamId == null && !input.sharedTeamIds?.length
         ? candidate : null;
     const needsObservation = input.demanded && reuse === null;
-    const inputKey = JSON.stringify([input.projectRef, input.sourceRef, input.primaryTeamId, input.sharedTeamIds]);
+    const sharedTeamIds = input.sharedTeamIds?.length ? input.sharedTeamIds : undefined;
+    const inputKey = JSON.stringify([input.projectRef, input.sourceRef, input.primaryTeamId ?? null, sharedTeamIds]);
     const selected = React.useMemo<ProjectSessionDefaultsGetInputV1>(() => ({
         ...(input.projectRef ? { projectRef: input.projectRef } : {}),
         ...(input.sourceRef ? { sourceRef: input.sourceRef } : {}),
-        ...(input.primaryTeamId !== undefined ? { primaryTeamId: input.primaryTeamId } : {}),
-        ...(input.sharedTeamIds ? { sharedTeamIds: input.sharedTeamIds } : {}),
+        ...(input.primaryTeamId ? { primaryTeamId: input.primaryTeamId } : {}),
+        ...(sharedTeamIds ? { sharedTeamIds } : {}),
     }), [inputKey]);
     const key = JSON.stringify([scope?.serverId, scope?.accountId, inputKey]);
-    const [stored, setStored] = React.useState<Readonly<{ key: string; snapshot: Snapshot }>>({ key, snapshot: EMPTY });
-    const snapshot = stored.key === key ? stored.snapshot : EMPTY;
-    const lifecycle = React.useMemo(() => {
-        const publish = (update: (previous: Snapshot) => Snapshot) => setStored(previous => {
-            const previousSnapshot = previous.key === key ? previous.snapshot : EMPTY;
-            return retainShallow(previous, { key, snapshot: retainShallow(previousSnapshot, update(previousSnapshot)) });
-        });
-        const rowKey = selected.projectRef && scope ? buildProjectAccountRowPhysicalKeyV1({
-            kind: 'project-session-defaults', ...selected.projectRef, serverId: scope.serverId }) : null;
-        const loader = createScopedSnapshotLoader<ScopedLoadTarget>({
-            load: async (_target, context) => {
-                if (!scope) return;
-                publish(previous => ({ ...previous, status: previous.data ? 'refreshing' : 'loading', error: null }));
-                try {
-                    const data = await getProjectSessionDefaults(scope, selected, context.signal);
-                    if (!context.signal.aborted) publish(previous => ({ data: retainDeep(previous.data ?? undefined, data),
-                        status: context.isCurrent() ? 'ready' : 'refreshing', error: null }));
-                } catch (error) {
-                    if (!context.signal.aborted) publish(previous => ({ ...previous, status: 'error', error }));
-                }
-            },
-            shouldLoadOnObserve: () => true,
-            invalidateServer: () => {},
-            invalidateTarget: () => publish(previous => ({ ...previous, status: previous.data ? 'refreshing' : 'loading' })),
-            projectAccountRows: true,
-            matchesWake: event => !event.entityIds || event.entityIds.some(id => id === rowKey
-                || id === HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 || id === TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1
-                || Boolean(selected.sourceRef && id === PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1)),
-            prepareWake: () => true,
-        });
-        const target = scope ? { key, serverId: scope.serverId } : null;
-        return { loader, target };
-    }, [key, selected]);
-    React.useEffect(() => {
-        if (!needsObservation || !lifecycle.target) return;
-        return lifecycle.loader.observe(lifecycle.target);
-    }, [needsObservation, lifecycle]);
+    const subscribe = React.useCallback((listener: () => void) => {
+        if (!needsObservation || !scope) return () => {};
+        let observation = projectDefaultsObservations.get(key);
+        if (!observation) {
+            observation = createProjectSessionDefaultsObservation(key, scope, selected);
+            projectDefaultsObservations.set(key, observation);
+        }
+        return observation.subscribe(listener);
+    }, [needsObservation, scope, key, selected]);
+    const readSnapshot = React.useCallback(() => needsObservation
+        ? projectDefaultsObservations.get(key)?.read() ?? EMPTY : EMPTY, [needsObservation, key]);
+    const snapshot = React.useSyncExternalStore(subscribe, readSnapshot, readSnapshot);
     const refresh = React.useCallback(async () => {
-        if (input.demanded && lifecycle.target) await lifecycle.loader.invalidate(lifecycle.target);
-    }, [input.demanded, lifecycle]);
+        if (input.demanded) await projectDefaultsObservations.get(key)?.refresh();
+    }, [input.demanded, key]);
     const applyPersonalDefaultsReceipt = React.useCallback((row: ProjectSessionDefaultsRowV1) => {
-        setStored(previous => {
-            if (previous.key !== key || !previous.snapshot.data) return previous;
-            const data = previous.snapshot.data;
-            return { key, snapshot: { ...previous.snapshot, data: { ...data, personalDefaultsRow: row,
-                context: { ...data.context, personalProjectDefaults: row.defaults } } } };
-        });
+        projectDefaultsObservations.get(key)?.applyPersonalDefaultsReceipt(row);
     }, [key]);
     const applySourceReceipt = React.useCallback((result: Extract<ProjectSourcesUpdateOutputV1, { ok: true }>) => {
-        setStored(previous => {
-            const data = previous.snapshot.data;
-            if (previous.key !== key || !data?.source || result.source.revision < data.source.revision) return previous;
-            const { id, revision, name, owner } = result.source;
-            const row = result.sessionDefaults;
-            return { key, snapshot: { ...previous.snapshot, data: {
-                ...data, source: { id, revision, name, owner },
-                ...(row ? { sourceDefaultsRow: row, context: { ...data.context, projectDefaults: row.defaults } } : {}),
-            } } };
-        });
+        projectDefaultsObservations.get(key)?.applySourceReceipt(result);
     }, [key]);
     const visible: Snapshot = !input.demanded ? EMPTY : resolution.kind !== 'bound'
         ? { data: null, status: resolution.kind === 'resolving' ? 'loading' : 'unavailable', error: resolution }
@@ -191,7 +220,7 @@ export function useProjectSessionDefaultsEditor(input: Readonly<{
                 const result = ProjectOrganizationUpdateOutputV1Schema.parse(await executeProjectDefaultsAction(accountScope,
                     'projects.organization.update', { projectRef, expectedRevision: 'absent',
                         sessionDefaults: { expectedRevision: data.personalDefaultsRow?.revision ?? 'absent', defaults: next } }));
-                if (!result.ok) throw Object.assign(new Error(result.errorCode), { code: result.errorCode });
+                if (!result.ok) throw createActionExecuteFailureError({ ok: false, errorCode: result.errorCode, error: result.errorCode });
                 if ('sessionDefaults' in result && result.sessionDefaults) {
                     read.applyPersonalDefaultsReceipt(result.sessionDefaults);
                     announceAccessibilityMessage(t('projects.sessionDefaults.saved'));

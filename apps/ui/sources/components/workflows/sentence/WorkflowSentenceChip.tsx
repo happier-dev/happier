@@ -10,6 +10,7 @@ import {
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { Text } from '@/components/ui/text/Text';
+import { StartEllipsisText } from '@/components/ui/text/StartEllipsisText';
 import { Typography } from '@/constants/Typography';
 import { renderWorkflowCardFieldRow } from '@/components/workflows/editor/workflowCardFieldRow';
 
@@ -29,6 +30,8 @@ export type WorkflowSentenceChipKind =
 export type WorkflowSentenceChipProps = Readonly<{
   kind: WorkflowSentenceChipKind;
   label: string;
+  /** Keep the end of a path visible when the chip is narrow. */
+  labelIsPath?: boolean;
   /** The field the chip changes, for its accessible name ("Machine: MacBook Pro"). */
   title?: string;
   icon?: IconName;
@@ -58,8 +61,11 @@ export type WorkflowSentenceChipProps = Readonly<{
    * control, so the card stays the one press target and the card's name covers it for assistive tech.
    */
   onPress?: () => void;
-  /** `compact`: the card's smaller sentence (lab `.lw-sent`), at the meta size. The editor keeps the reading size. */
-  size?: 'compact';
+  /**
+   * `compact`: the card's smaller sentence (lab `.lw-sent`), at the meta size. The editor keeps the reading size.
+   * `title`: the sentence is a flow sheet's own question, so its choices read at the title's size.
+   */
+  size?: 'compact' | 'title';
   anchorRef?: React.Ref<View>;
   testID?: string;
 }>;
@@ -109,11 +115,13 @@ export const WorkflowSentenceChip = React.memo(function WorkflowSentenceChip(
       />
     ));
   const compact = props.size === 'compact';
+  const title = props.size === 'title';
   const labelStyle = [
     styles.label,
     compact ? styles.compactLabel : null,
+    title ? styles.titleLabel : null,
     props.mono ? styles.mono : null,
-    filled && (props.kind === 'step' || props.kind === 'verb')
+    filled && !title && (props.kind === 'step' || props.kind === 'verb')
       ? compact ? styles.compactSelectedLabel : styles.selectedLabel
       : null,
     quiet && !filled ? compact ? styles.compactQuietLabel : styles.quietLabel : null,
@@ -160,6 +168,7 @@ export const WorkflowSentenceChip = React.memo(function WorkflowSentenceChip(
           styles.chip,
           props.wraps ? styles.wrappingChip : null,
           compact ? styles.compactChip : null,
+          title ? styles.titleChip : null,
           { borderColor, borderWidth: props.open === true ? 1.5 : 1 },
           filled ? { backgroundColor: theme.colors.surface.selected } : null,
           pressed ? { backgroundColor: theme.colors.surface.pressed } : null,
@@ -170,9 +179,9 @@ export const WorkflowSentenceChip = React.memo(function WorkflowSentenceChip(
         ]}
       >
         {glyph}
-        <Text numberOfLines={props.wraps ? undefined : 1} style={labelStyle}>
-          {props.label}
-        </Text>
+        {props.labelIsPath
+          ? <StartEllipsisText style={labelStyle}>{props.label}</StartEllipsisText>
+          : <Text numberOfLines={props.wraps ? undefined : 1} style={labelStyle}>{props.label}</Text>}
         {props.kind === 'verb' || props.caret === true ? (
           <Icon
             name="caret-down"
@@ -193,6 +202,11 @@ export const WorkflowSentenceChip = React.memo(function WorkflowSentenceChip(
   );
 });
 
+/** A sentence that is its window's own title: the chips stand in its lines, so the lines leave them room. */
+export function WorkflowSentenceTitle(props: Readonly<{ children: React.ReactNode }>) {
+  return <Text style={styles.sentenceTitle}>{props.children}</Text>;
+}
+
 /** A word of the sentence: copy, never a control. It wraps together with the chip it introduces. */
 export function WorkflowSentenceWord(
   props: Readonly<{ children: string; testID?: string; size?: 'compact' }>,
@@ -209,6 +223,8 @@ export function WorkflowSentenceWord(
  * and Folder down the label track instead of wrapping prose. Wide hosts keep the prose.
  */
 export const WorkflowSentenceRowsContext = React.createContext(false);
+/** The clause stands under a heading that already says "When", so it starts without the word. */
+export const WorkflowSentenceWhenHeadingContext = React.createContext(false);
 /** Inside a labelled row's control column: its chips stay on that column. */
 const WorkflowSentenceRowControlContext = React.createContext(false);
 
@@ -285,6 +301,19 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: (theme.space.s20 + theme.space.s2) / 2,
     paddingHorizontal: theme.space.s8,
     gap: theme.space.s4,
+  },
+  titleChip: {
+    height: 'auto',
+    borderRadius: theme.borderRadius.md,
+    paddingHorizontal: theme.space.s10,
+  },
+  sentenceTitle: {
+    ...Typography.variant('display'),
+    lineHeight: 44,
+    color: theme.colors.text.primary,
+  },
+  titleLabel: {
+    ...Typography.variant('display'),
   },
   compactLabel: {
     ...Typography.variant('meta'),

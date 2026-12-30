@@ -12,6 +12,7 @@ import type { TerminalJumpTarget } from '@/components/sessions/terminal/jump/ter
 export type UniversalSearchModalProps = CustomModalInjectedProps & Readonly<{
     commands: readonly Command[];
     openWorkspaceFile?: UniversalSearchControllerProps['openWorkspaceFile'];
+    navigateToSession?: UniversalSearchControllerProps['navigateToSession'];
     symbols?: UniversalSearchControllerProps['symbols'];
     initialQuery?: string;
     initialSource?: UniversalSearchSourceFocus;
@@ -44,6 +45,7 @@ export function UniversalSearchModal(props: UniversalSearchModalProps): React.Re
         <UniversalSearchController
             commands={props.commands}
             openWorkspaceFile={props.openWorkspaceFile}
+            navigateToSession={props.navigateToSession}
             symbols={props.symbols}
             initialQuery={props.initialQuery}
             initialSource={props.initialSource}

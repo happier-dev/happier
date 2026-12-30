@@ -43,6 +43,11 @@ export function readComputerPictureConcealment(document: ImageMarksDocumentV1): 
     return document.crop ? 'crop' : null;
 }
 
+/** A person's drawing holds an automatic view. Crop and covers hold even an explicit look. */
+export function shouldReuseComputerPicture(document: ImageMarksDocumentV1, automatic: boolean): boolean {
+    return !!readComputerPictureConcealment(document) || (automatic && document.marks.length > 0);
+}
+
 /** A picture nobody has marked yet. */
 export function unmarkedPicture<Picture extends HeldPicture>(picture: Picture): PictureMarks & { picture: Picture } {
     return { picture, person: { v: 1, image: picture.image, marks: [] }, voice: { v: 1, image: picture.image, marks: [] } };
@@ -62,7 +67,11 @@ export function createVoicePictureMarks<Picture extends HeldPicture = HeldPictur
 
     return {
         present(picture: Picture | null) {
-            if (selectionSignal.aborted || (picture && current?.picture.id === picture.id)) return;
+            if (selectionSignal.aborted) return;
+            if (picture && current?.picture.id === picture.id) {
+                if (picture.chosen && !current.picture.chosen) publish({ ...current, picture });
+                return;
+            }
             publish(picture && unmarkedPicture(picture));
         },
         read: () => current,
@@ -81,7 +90,7 @@ export function createVoicePictureMarks<Picture extends HeldPicture = HeldPictur
 export function executeComputerAnnotation(
     marks: Pick<ReturnType<typeof createVoicePictureMarks>, 'read' | 'update'> & Readonly<{
         /** What Voice drew on the picture before this one, while the person still sees it. */
-        readEarlier?(): ImageMarksDocumentV1 | undefined;
+        readEarlier?(): PictureMarks | null;
     }> | undefined, request: MediaAnnotationActionRequestV1,
 ): MediaAnnotationReadResultV1 | MediaAnnotationApplyResultV1 {
     const current = marks?.read();
@@ -98,19 +107,33 @@ export function executeComputerAnnotation(
     }
     // Voice counts in thousandths of the picture, here as in its clicks.
     const { image } = current.picture;
+    const unavailable = { status: 'unavailable', reason: 'annotation.targetUnavailable' } as const;
+    if (request.input.reset) {
+        return marks?.update(current.picture, 'voice', []) ? { status: 'reverted' } : unavailable;
+    }
     const earlier = marks?.readEarlier?.();
-    // Moving or removing an earlier mark works on the earlier drawing. A new drawing starts on the clean picture.
-    const continues = earlier && request.input.operations?.some(operation => {
-        const id = operation.kind === 'mark.update' ? operation.mark.id : operation.kind === 'mark.remove' ? operation.id : undefined;
-        return earlier.marks.some(mark => mark.id === id);
-    });
-    const drawn = continues ? { ...current.voice, marks: earlier.marks.map(mark => resizeImageMark(mark, earlier.image, image)) } : current.voice;
-    const next = applyImageMarksOperations(drawn, request.input.reset ? [{ kind: 'reset' }]
-        : request.input.operations!.map(operation => 'mark' in operation
-            ? { ...operation, mark: resizeImageMark(operation.mark, NORMALIZED_IMAGE_SIZE_V1, image) } : operation));
-    if (next.crop) return { status: 'unavailable', reason: 'annotation.targetUnavailable' };
-    marks?.update(current.picture, 'voice', next.marks);
-    return { status: request.input.reset ? 'reverted' : 'replaced' };
+    const operations = request.input.operations!;
+    // An edit to existing marks continues the earlier drawing. A new drawing starts on the clean picture.
+    const continues = earlier && operations.some(operation =>
+        operation.kind === 'mark.update' || operation.kind === 'mark.remove' || operation.kind === 'mark.reorder');
+    const picture = continues && operations.every(operation => operation.kind === 'mark.reorder') ? earlier.picture : current.picture;
+    const drawn = continues ? {
+        ...earlier.voice, image: picture.image,
+        marks: picture === earlier.picture ? earlier.voice.marks
+            : earlier.voice.marks.map(mark => resizeImageMark(mark, earlier.picture.image, image)),
+    } : current.voice;
+    let next = drawn;
+    for (const operation of operations) {
+        const id = operation.kind === 'mark.update' ? operation.mark.id
+            : operation.kind === 'mark.remove' || operation.kind === 'mark.reorder' ? operation.id : undefined;
+        if (id !== undefined && !next.marks.some(mark => mark.id === id)) return unavailable;
+        next = applyImageMarksOperations(next, ['mark' in operation
+            ? { ...operation, mark: resizeImageMark(operation.mark, NORMALIZED_IMAGE_SIZE_V1, picture.image) } : operation]);
+    }
+    if (next.crop) return unavailable;
+    if (next !== drawn && JSON.stringify(next.marks) !== JSON.stringify(drawn.marks)
+        && !marks?.update(picture, 'voice', next.marks)) return unavailable;
+    return { status: 'replaced' };
 }
 
 export function recordComputerPicturePoint(
@@ -130,7 +153,9 @@ export function computerCaptureReceipt(captureId: string, geometry: ComputerCapt
 }
 
 /** Install ephemeral pixels in the mounted viewer and return only the picture address and geometry. */
-export function presentComputerCapture(selection: VoiceVisualComputerBinding, answer: ActionExecuteResult): ActionExecuteResult {
+export function presentComputerCapture(
+    selection: VoiceVisualComputerBinding, answer: ActionExecuteResult, chosen = true,
+): ActionExecuteResult {
     if (!answer.ok) return answer;
     if (selection.signal.aborted) return { ok: false, errorCode: 'tool_cancelled', error: 'tool_cancelled' };
     if (ActionApprovalRequestCreatedResultSchema.safeParse(answer.result).success) return answer;
@@ -143,6 +168,6 @@ export function presentComputerCapture(selection: VoiceVisualComputerBinding, an
     }
     const { frame, captureId, geometry } = capture.data;
     selection.marks.present({ id: captureId, geometry, image: { width: geometry.captureWidth, height: geometry.captureHeight, scale: 1 },
-        uri: `data:${frame.mimeType};base64,${frame.base64}` });
+        uri: `data:${frame.mimeType};base64,${frame.base64}`, ...(chosen ? { chosen: true } : {}) });
     return { ...answer, result: computerCaptureReceipt(captureId, geometry) };
 }

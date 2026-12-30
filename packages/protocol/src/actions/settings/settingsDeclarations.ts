@@ -1,5 +1,7 @@
 import { ACCOUNT_SETTING_DEFINITIONS, accountSettingsParse, type AccountSettingKey } from '../../account/settings/accountSettings.js';
 import { SettingsDeclarationActionInputSchemasV1, SettingsDeclarationValueV1Schema, type SettingsDeclarationActionIdV1, type SettingsDeclarationOperationInputV1, type SettingsDeclarationTargetKindV1 } from '../settingsDeclarationActionFamily.js';
+export * from './leveledSettingsDeclarationAction.js';
+export { executeLeveledTeamSettingDeclaration } from './leveledTeamSettingsDeclarationAction.js';
 import { BUILT_IN_SETTINGS_METADATA_V1 } from './builtInSettingsMetadata.js';
 import type { z } from '../../zodRuntimePolicy.js';
 import type { TeamSettingBindingV1 } from './settingsOwnerActions.js';
@@ -163,13 +165,13 @@ export function readAccountEncryptionConversionApprovalCopyV1(input: unknown) {
     return {
       titleKey: 'settingsAccount.enableEncryptionConfirmTitle',
       summaryKey: 'settingsAccount.enableEncryptionConfirmSummary',
-      summary: 'Your Account content will be encrypted. Keep your recovery key to open encrypted content on another device. If you paired any computers while encryption was off, you’ll need to pair them again. Connected-service usage history is deleted.',
+      summary: 'Your Account content will be encrypted. Your unencrypted Sessions stay readable to this Home and to the people you shared them with, including anything you add to them. Start a new Session to use end-to-end encryption. Keep your recovery key to open encrypted content on another device. If you paired any computers while encryption was off, you’ll need to pair them again. Connected-service usage history is deleted.',
     } as const;
   }
   return {
     titleKey: 'settingsAccount.turnOffEncryption',
     summaryKey: 'settingsAccount.turnOffEncryptionSummary',
-    summary: 'Without end-to-end encryption, this Home can read your Account content and the items you own. That includes comments and reviews other people wrote on them, even people who no longer have access. Your encrypted sessions stay encrypted and become read-only. You can continue them in a new session. Workflow triggers for these sessions stop until you save them again. Connected-service usage history is deleted.',
+    summary: 'Without end-to-end encryption, this Home can read your Account content and the items you own. That includes comments and reviews other people wrote on them, even people who no longer have access. Your encrypted sessions stay encrypted and become read-only. Work already running in those sessions can’t continue in the App, and requests waiting there can’t be answered. You can still stop it. You can continue them in a new session. Workflow triggers for these sessions stop until you save them again. Connected-service usage history is deleted.',
   } as const;
 }
 

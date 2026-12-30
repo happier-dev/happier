@@ -44,6 +44,10 @@ export const SelectedProviderConnectionV1Schema = lazyZodSchema(() => z.strictOb
   }
 })));
 
+export const SelectedProviderConnectionWithoutCredentialsV1Schema = lazyZodSchema(() => SelectedProviderConnectionV1Schema.check(
+  z.refine(selected => selected.credentials === undefined, 'Start values carry no secret value'),
+));
+
 export type SelectedProviderConnectionV1 = z.infer<typeof SelectedProviderConnectionV1Schema>;
 
 /**

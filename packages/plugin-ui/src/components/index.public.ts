@@ -43,6 +43,7 @@ export { ConnectedAccountPurposeTargetChooser, type ConnectedAccountPurposeTarge
 export {
   Button,
   IconButton,
+  PinnedLeadAction,
   type ButtonProps,
   type ButtonSize,
   type ButtonVariant,
@@ -138,7 +139,7 @@ export {
   type StatusCapsuleProps,
 } from './Copresence.js';
 export { Avatar, type AvatarProps } from './Avatar.js';
-export { DetailPage, DetailsPane, DetailsPaneFooter, useDetailPageLead, type DetailPageProps, type DetailsPaneProps } from './DetailsPane.js';
+export { DetailPage, DetailsPane, DetailsPaneFooter, useDetailPageLead, useDetailPlace, type DetailPageProps, type DetailPlaceItem, type DetailsPaneProps } from './DetailsPane.js';
 export { DetailsPaneOpenAsPageButton, type DetailsPaneOpenAsPageButtonProps } from './DetailsPaneOpenAsPageButton.js';
 export { HappierDisclosureCaret } from './DisclosureCaret.js';
 export { DiffStat, type DiffStatProps } from './DiffStat.js';
@@ -192,6 +193,8 @@ export {
 } from './List.js';
 export { CountedDisclosureItem, type CountedDisclosureItemProps } from './CountedDisclosureItem.js';
 export { WorkflowRunsForSubject, type WorkflowRunsForSubjectProps } from './WorkflowRunsForSubject.js';
+export { describeWorkflowLocator, type WorkflowControlKind, type WorkflowControlWords } from './workflowLocatorWords.js';
+export { createWorkflowInvocationRoute, createWorkflowRunRoute, resolveWorkflowRunOccurrenceTarget } from './workflowRunRoute.js';
 export { WorkflowRunFoldHeader, type WorkflowRunFoldHeaderProps } from './WorkflowRunFoldHeader.js';
 export {
   TechnicalDetailsDisclosure, type TechnicalDetailsDisclosureProps, type TechnicalDetailsLine,
@@ -245,9 +248,11 @@ export {
 } from './SavedSecretChoiceList.js';
 export { HostedConnectedAccountCredential, type HostedConnectedAccountCredentialPin } from './HostedConnectedAccountCredential.js';
 export * from './Session.js';
+export { SessionQuestion, type SessionQuestionProps } from './SessionQuestion.js';
 export { SessionCard, useSessionReadTitle, type SessionCardProps, type SessionCardStatus, type SessionReadTitle } from './SessionCard.js';
 export { WorkerUpdateCard, type WorkerUpdateCardProps, type WorkerUpdateCardRunV1 } from './WorkerUpdateCard.js';
 export { AnchoredDiscussionThread, type AnchoredDiscussionThreadProps } from './AnchoredDiscussionThread.js';
+export { TaskPersonTop, type TaskPersonTopProps } from './TaskPersonTop.js';
 export * from './Spinner.js';
 export * from './State.js';
 export * from './Status.js';
@@ -763,7 +768,16 @@ export {
   type HappierPresenceTakeControlResult,
 } from '../presentation/copresence/PresenceCapsule.js';
 // Live viewer input (browser, Computer and simulator viewers) and the disclosure caret authors compose.
+export {
+  HappierPictureComparison,
+  type HappierPictureComparisonColors,
+  type HappierPictureComparisonMark,
+  type HappierPictureComparisonProps,
+  type HappierPictureComparisonSide,
+  type HappierPictureComparisonView,
+} from '../presentation/media/PictureComparison.js';
 export { HappierLiveStreamInputLayer } from '../presentation/media/LiveStreamInputLayer.js';
+export { HappierValueField, type HappierValueFieldColors, type HappierValueFieldNumber, type HappierValueFieldProps } from '../presentation/form/ValueField.js';
 export {
   HappierDisclosureToggle,
   type HappierDisclosureCaretDensity,
@@ -1121,6 +1135,7 @@ export {
   formatHappierLocalTimeInput,
   parseHappierLocalDateTime,
   resolveHappierFutureLocalDateTime,
+  resolveHappierLocalDayStart,
   toHappierLocalDateTimeDraft,
   type HappierLocalDateTimeDraft,
 } from '../presentation/form/localDateTimeValue.js';
@@ -1999,3 +2014,20 @@ export {
   type AlwaysOnWakeStep,
   type AlwaysOnWakeViewProps,
 } from './alwaysOn/AlwaysOnWakeView.js';
+export {
+  PieceMark,
+  PiecePicture,
+  PiecePictureMini,
+  type PiecePictureGroup,
+  type PiecePictureProps,
+  type PiecePictureWords,
+} from '../presentation/work/pieces/PiecePicture.js';
+export { type PiecePictureMark } from '../presentation/work/pieces/piecePictureLayout.js';
+export {
+  PIECE_GROUP_ORDER,
+  readPieceAgentFacts,
+  resolvePieceGroup,
+  type PieceAgentFacts,
+  type PieceGroup,
+  type PieceGroupInput,
+} from '../presentation/work/pieces/pieceGroup.js';

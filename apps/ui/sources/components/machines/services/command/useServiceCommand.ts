@@ -4,7 +4,7 @@ import {
   type MachineServiceExecInputV1,
 } from '@happier-dev/protocol/actions/specs/machine/services';
 import { tokenizeShellWords } from '@happier-dev/protocol/tools/shellWords';
-import type { WorkflowMachineCommandOutputV1 } from '@happier-dev/protocol/workflows/commandOutputV1';
+import { MachineServiceCommandOutcomeV1Schema, type MachineServiceCommandOutcomeV1 } from '@happier-dev/protocol/local/services/serviceExecV1';
 
 import {
   isActionOutcomeUnknownErrorCodeV1,
@@ -12,6 +12,8 @@ import {
   type ActionExecuteResult,
 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
+import { useActionOperationStopControl } from '@/components/inbox/actionOperations/useActionOperationStopControl';
+import { requestActionOperationStop, type ActionOperationStopTarget, type ActionOperationStopContext } from '@/components/inbox/actionOperations/requestActionOperationStop';
 import { useScopedActionRun } from '@/components/machines/security/useScopedActionRun';
 import { randomUUID } from '@/platform/randomUUID';
 import { useIssuedMachineActionOperation } from '@/sync/domains/actionOperations/useActionOperations';
@@ -29,8 +31,9 @@ export type ServiceCommandTarget = Extract<MachineServiceExecInputV1['target'], 
 
 export type ServiceCommandFinished = Readonly<{
   kind: 'finished';
-  output: WorkflowMachineCommandOutputV1;
+  output: MachineServiceCommandOutcomeV1;
   durationMs: number;
+  stopped?: true;
 }>;
 
 type IssuedServiceCommand = Readonly<{
@@ -47,6 +50,7 @@ export type ServiceCommandState =
       previous: ServiceCommandFinished | null;
       requestId: string;
       issued?: IssuedServiceCommand;
+      retained?: ServiceCommandFinished;
     }>
   | ServiceCommandFinished
   /** The command was dispatched but its exit never came back: it may have run, so it never reads as done. */
@@ -55,9 +59,15 @@ export type ServiceCommandState =
 
 const defaultExecute = createFrontDoorActionExecute();
 const serviceExecAction = 'machines.services.exec';
+const confirmStop = (operation: ActionOperationStopTarget, context: ActionOperationStopContext) =>
+  requestActionOperationStop(operation, { ...context, confirmed: true });
 
 function projectServiceCommandOutcome(result: ActionExecuteResult, startedAt: number): Extract<ServiceCommandState, { kind: 'finished' | 'unknown' | 'failed' }> {
   if (!result.ok) {
+    if (result.errorCode === 'cancelled') {
+      const output = MachineServiceCommandOutcomeV1Schema.safeParse(result.details);
+      if (output.success) return { kind: 'finished', stopped: true, output: output.data, durationMs: Date.now() - startedAt };
+    }
     return isActionOutcomeUnknownErrorCodeV1(result.errorCode)
       ? { kind: 'unknown' }
       : { kind: 'failed', code: result.errorCode, failure: result };
@@ -116,14 +126,24 @@ export function useServiceCommand(
     ? state.issued : undefined;
   const running = state.kind === 'running';
   const onSettled = React.useCallback((result: ActionExecuteResult, requestId: string) => {
-    if (!issued) return;
-    if (running) abort();
+    if (issued?.requestId !== requestId) return;
     const outcome = projectServiceCommandOutcome(result, issued.startedAt);
+    if (running && outcome.kind === 'finished' && !('stdout' in outcome.output)) {
+      // Only the originating reply carries incomplete output. Hold the retained exit in case that reply is lost.
+      setState(current => current.kind === 'running' && current.issued?.requestId === requestId
+        ? { ...current, retained: outcome } : current);
+      return;
+    }
+    if (running) abort();
     setState(current => (current.kind === 'running' || current.kind === 'unknown') && current.issued?.requestId === requestId
       ? outcome : current);
   }, [abort, issued, running]);
-  useIssuedMachineActionOperation({ requestId: issued?.requestId ?? null, machineId, actionId: serviceExecAction,
+  const operation = useIssuedMachineActionOperation({ requestId: issued?.requestId ?? null, machineId, actionId: serviceExecAction,
     lifetime, onSettled });
+  const stop = useActionOperationStopControl(running ? operation : null, confirmStop);
+  const canStop = running && (operation?.snapshot.state === 'running' || operation?.snapshot.state === 'accepted')
+    && operation.snapshot.cancellation === 'supported';
+  const stopping = stop.pending || stop.stopRequested;
 
   const run = React.useCallback(
     async (argv: readonly string[]) => {
@@ -159,15 +179,19 @@ export function useServiceCommand(
       );
       if (!result) return;
       const outcome = projectServiceCommandOutcome(result, startedAt);
-      setState(current => current.kind !== 'running' || current.requestId !== requestId ? current
-        : outcome.kind === 'unknown' && current.issued ? { ...outcome, issued: current.issued } : outcome);
+      setState(current => {
+        if (current.kind !== 'running' || current.requestId !== requestId) return current;
+        if (outcome.kind === 'finished') return outcome;
+        if (current.retained) return current.retained;
+        return outcome.kind === 'unknown' && current.issued ? { ...outcome, issued: current.issued } : outcome;
+      });
       // `target` is read through its key: callers pass a fresh object for the same service each render.
       // eslint-disable-next-line react-hooks/exhaustive-deps
     },
     [execute, inFlight, machineId, requestApproval, runScoped, serverId, targetKey],
   );
 
-  return { state, run, approvalPending, openApproval };
+  return { state, run, approvalPending, openApproval, stop, canStop, stopping };
 }
 
 /** The literal words the Action runs, or null when the text needs a shell (pipes, variables, wildcards). */

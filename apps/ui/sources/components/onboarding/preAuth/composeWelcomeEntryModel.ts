@@ -39,7 +39,8 @@ export type WelcomeAction =
     | Readonly<{ kind: 'open_terminal_link' }>
     | Readonly<{ kind: 'use_service_as_home'; name: string; url: string }>
     | Readonly<{ kind: 'open_organization_team'; organization: string }>
-    | Readonly<{ kind: 'create_personal_home' }>;
+    | Readonly<{ kind: 'create_personal_home' }>
+    | Readonly<{ kind: 'run_own_home' }>;
 
 export type WelcomeEntryModel = Readonly<{
     heading: 'first_time' | 'returning';
@@ -61,6 +62,8 @@ export type WelcomeEntryModel = Readonly<{
     /** The actions are one Home's ways in as a single list to choose from (context `ways`), not doors and quiet ways. */
     waysList?: true;
     targetContext?: Readonly<{ label: string }>;
+    /** The offered providers through which this Home makes new Accounts without end-to-end encryption, and no other kind. */
+    plainSignUpMethods?: readonly CatalogMethod[];
     actions: readonly Readonly<{
         id: string;
         emphasis: 'primary' | 'secondary' | 'tertiary';
@@ -149,6 +152,12 @@ function oauthProviderOf(row: WelcomeAuthenticationMethod): string | null {
     return row.execution.kind === 'oauth' ? row.execution.providerId : null;
 }
 
+/** What the Home says about a provider's new Accounts: sign-up without a key, and no sign-up with one to choose instead. */
+function isPlainSignUpOnly(homeMethods: readonly WelcomeAuthenticationMethod[], providerId: string): boolean {
+    const signUps = homeMethods.filter((row) => row.action.id === 'provision' && oauthProviderOf(row) === providerId);
+    return signUps.length > 0 && signUps.every((row) => row.action.mode === 'keyless');
+}
+
 function isRecordedMethod(row: WelcomeAuthenticationMethod, methodId: string): boolean {
     if (row.action.id === 'provision') return false;
     return row.method.id === methodId || (row.execution.kind === 'oauth' && row.execution.providerId === methodId);
@@ -215,7 +224,7 @@ function withoutSameServerDuplicates(
 
 /** A door someone walks through stays a card; everything else is a quiet way in beneath the doors. */
 function emphasisOf(action: WelcomeAction, hasAuthentication: boolean): 'secondary' | 'tertiary' {
-    if (action.kind === 'create_personal_home' || action.kind === 'open_organization_team') return 'secondary';
+    if (action.kind === 'create_personal_home' || action.kind === 'run_own_home' || action.kind === 'open_organization_team') return 'secondary';
     if ((action.kind === 'authenticate' || action.kind === 'scan_or_paste_home') && action.labelRole !== 'method') return 'secondary';
     if (!hasAuthentication && (action.kind === 'choose_home' || action.kind === 'choose_sign_in_service')) return 'secondary';
     return 'tertiary';
@@ -398,6 +407,11 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
         unique.unshift(pairingLogin);
         if (placement.serviceHome) unique.push({ kind: 'use_service_as_home', ...placement.serviceHome });
     }
+    // Nobody new can start here: a Home of one's own is a door then, not the corner. It leads where no Home is known yet.
+    if (placement && firstTime && input.context.kind === 'home' && input.allowedNavigation.changeHome
+        && newHere.length + createPersonalHome.length === 0 && !catalogPending && input.serviceCatalogState.kind !== 'loading') {
+        unique.splice(hasHome ? 1 : 0, 0, { kind: 'run_own_home' });
+    }
     if (dominantActionId) {
         const dominantIndex = unique.findIndex((action) => actionIdentity(action) === dominantActionId);
         if (dominantIndex > 0) unique.unshift(unique.splice(dominantIndex, 1)[0]!);
@@ -433,7 +447,12 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
             hasUsableHomeMethods: input.homeMethods.length > 0,
         };
 
-    const hasAuthentication = unique.some((action) => action.kind === 'authenticate');
+    const hasAuthentication = unique.some((action) => action.kind === 'authenticate' || action.kind === 'run_own_home');
+    const plainSignUpMethods = unique.flatMap((action) => {
+        if (action.kind !== 'authenticate' || action.request.authority.purpose !== 'home') return [];
+        const provider = oauthProviderOf(action.request);
+        return provider !== null && isPlainSignUpOnly(input.homeMethods, provider) ? [action.request.method] : [];
+    });
     const leadWithLink = placement?.platform === 'phone';
     const qrAvailable = leadWithLink && (placement.canScanQr || placement.canShowQr);
     return {
@@ -463,6 +482,7 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
         ...(input.target.kind === 'none'
             ? input.serviceCatalogState.kind === 'ready' ? { targetContext: { label: input.serviceCatalogState.name } } : {}
             : { targetContext: { label: input.target.label } }),
+        ...(plainSignUpMethods.length > 0 ? { plainSignUpMethods } : {}),
         actions: unique.map((action, index) => ({
             id: actionIdentity(action),
             emphasis: isRestore ? 'tertiary' : index === 0 && !preservePrimaryDoor ? 'primary' : emphasisOf(action, hasAuthentication),

@@ -4,7 +4,7 @@ import type { AdmittedActionInputById } from '../../actionSpecs.js';
 import { readActionFailureEnvelope } from '../actionFailureEnvelope.js';
 import { readRecord, readNonEmptyString } from '../../../inputs/inputRecords.js';
 import { resolveAcpPlatformFitV1 } from '../../../acp/catalog/registry/acpPlatformFitV1.js';
-import { MachinesAgentsListOutputSchema, MachineAcpInventoryDefinitionSchema } from '../../../capabilities/machineAgentInventory.js';
+import { MachinesAgentsListOutputSchema, MachineAcpInventoryDefinitionSchema, type MachineAgentInventoryItem } from '../../../capabilities/machineAgentInventory.js';
 import { buildConfiguredAcpAgentSelectionV1 } from '../../../agents/executionTargetV1.js';
 import type { CoreInvocation, DispatchFacts, PreparedCoreAdmission } from '../coreInvocation.js';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '../types.js';
@@ -59,6 +59,7 @@ export async function dispatchAgentsAcp(inv: Pick<CoreInvocation, 'actionId' | '
               platform: readNonEmptyString(machine.platform) ?? null, arch: readNonEmptyString(machine.arch) ?? null,
             });
             let commandFound: boolean | null = null;
+            let preparation: MachineAgentInventoryItem['preparation'];
             if (outcome.backend.launch.kind === 'command' && machine.presence === 'online' && deps.machinesAgentsList) {
               ctx.signal?.throwIfAborted();
               const draft = MachineAcpInventoryDefinitionSchema.parse({ definitionId: outcome.backend.id,
@@ -70,13 +71,16 @@ export async function dispatchAgentsAcp(inv: Pick<CoreInvocation, 'actionId' | '
                 }, ctx));
                 const facts = result.success ? result.data.items.find(item => item.agentId === selection.agentId
                   && item.definitionId === draft.definitionId) : undefined;
-                if (facts) commandFound = facts.installed;
+                if (facts) {
+                  preparation = facts.preparation;
+                  if (!preparation) commandFound = facts.installed;
+                }
               } catch {
                 ctx.signal?.throwIfAborted();
                 // Unreachable probes supply no existence fact; offline fit remains useful.
               }
             }
-            return { machineId, fit, commandFound };
+            return { machineId, fit, commandFound, ...(preparation ? { preparation } : {}) };
           }));
           return { ok: true, result: AgentsAcpBackendsUpsertOutputV1Schema.parse({ dryRun: true, backend: outcome.backend, machines }) };
         }

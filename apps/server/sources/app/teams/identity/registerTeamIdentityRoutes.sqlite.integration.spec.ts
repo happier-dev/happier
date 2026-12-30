@@ -297,6 +297,12 @@ describe("Team identity WorkOS routes", () => {
             firstEnabledAt: new Date("2026-09-06T00:00:00.000Z"),
             config: { v: 1, kind: "workos_sso" },
         } });
+        const brokerOrganization = {
+            setupOperationId: "de084453-4e8d-4c55-990d-c71b094b1520",
+            organizationId: "org_shared",
+            entryDigest: "A".repeat(43),
+            operatorEntryDigest: "A".repeat(43),
+        };
         const connection = await db.teamIdentityConnection.create({ data: {
             teamId: team.id,
             providerInstanceId: provider.id,
@@ -305,6 +311,7 @@ describe("Team identity WorkOS routes", () => {
                 kind: "workos_sso",
                 organizationId: "org_shared",
                 connectionId: "conn_shared",
+                brokerOrganization,
             },
             settings: { v: 1, kind: "workos_sso" },
             enabled: true,
@@ -371,6 +378,7 @@ describe("Team identity WorkOS routes", () => {
                     kind: "workos_sso",
                     organizationId: "org_shared",
                     connectionId: null,
+                    brokerOrganization,
                 },
             });
         await expect(db.accountIdentity.findUnique({

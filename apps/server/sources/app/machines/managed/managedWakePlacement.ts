@@ -112,7 +112,7 @@ export async function readManagedWakeForPendingReplayInTx(tx: Tx, session: Manag
     if (retainedLocalId === pending.localId) return target;
 
     const origin = await tx.sessionPendingMessage.findUnique({
-        where: { sessionId_localId: { sessionId: session.id, localId: retainedLocalId }, targetExecutionRunId: null },
+        where: { sessionId_localId: { sessionId: session.id, localId: retainedLocalId } },
         select: { status: true, messageRole: true, authorAccountId: true, deliveryState: true, providerAction: true, inputAdmissionReceipt: true },
     });
     return sameManagedInput(replayTarget, readQueuedManagedWakeInputTarget(session, origin ?? undefined, target)) ? target : undefined;
@@ -120,7 +120,7 @@ export async function readManagedWakeForPendingReplayInTx(tx: Tx, session: Manag
 
 /** Pending recovery and the census consume the same exact binding and receipt owners. */
 export async function readPendingManagedWakeTargetsInTx(tx: Tx, sessions: readonly ManagedWakeSession[],
-    options?: Readonly<{ onlyStartingByItself: boolean }>): Promise<ReadonlyMap<string, ManagedWakeTargetV1>> {
+    options?: Readonly<{ onlyStartingByItself: boolean; takeoverAccountId?: string; takeoverManagedIds?: ReadonlySet<string> }>): Promise<ReadonlyMap<string, ManagedWakeTargetV1>> {
     const retained = sessions.flatMap(session => {
         const target = readStoredPendingManagedWakeTarget(session);
         return target && session.archivedAt === null ? [{ session, target }] : [];
@@ -135,11 +135,10 @@ export async function readPendingManagedWakeTargetsInTx(tx: Tx, sessions: readon
                 p."deliveryState", p."providerAction", p."inputAdmissionReceipt"
          FROM "SessionPendingMessage" p
          JOIN jsonb_to_recordset($1::jsonb) AS requested("sessionId" text, "localId" text)
-         ON p."sessionId" = requested."sessionId" AND p."localId" = requested."localId"
-         WHERE p."targetExecutionRunId" IS NULL`, JSON.stringify(pendingIds)));
-    else for (const ids of portableQueryChunks({ values: pendingIds, bindingsPerValue: 2, fixedBindings: 1 })) {
+         ON p."sessionId" = requested."sessionId" AND p."localId" = requested."localId"`, JSON.stringify(pendingIds)));
+    else for (const ids of portableQueryChunks({ values: pendingIds, bindingsPerValue: 2, fixedBindings: 0 })) {
         pendingRows.push(...await tx.sessionPendingMessage.findMany({
-            where: { OR: [...ids], targetExecutionRunId: null },
+            where: { OR: [...ids] },
             select: PENDING_MANAGED_WAKE_SELECT,
         }));
     }
@@ -149,8 +148,11 @@ export async function readPendingManagedWakeTargetsInTx(tx: Tx, sessions: readon
         if (!binding || !hasManagedWakeAuthority(binding.controllerRole, binding.wakeOnAcceptedMessage, 'session-input')) return [];
         const current = ManagedWakeTargetV1Schema.parse({ ...binding.binding, origin: target.origin });
         const pending = byPending.get(pendingWakeKey(session.id, session.pendingActivationRequestId!));
-        if (options?.onlyStartingByItself && pending && !mayInputStartComputer(
-            readPendingSessionInputAdmission({ sessionId: session.id, accountId: session.accountId, pending }), binding.owners)) return [];
+        const takeover = options?.takeoverManagedIds?.has(current.managedId);
+        const receipt = pending && readPendingSessionInputAdmission({ sessionId: session.id, accountId: session.accountId, pending });
+        if (takeover && (session.accountId !== options?.takeoverAccountId || !receipt || receipt.actorAccountId !== session.accountId
+            || receipt.followDeliveryV1)) return [];
+        if ((options?.onlyStartingByItself || takeover) && pending && !mayInputStartComputer(receipt, binding.owners)) return [];
         const admittedTarget = readPendingManagedWakeInputTarget(session, pending, current);
         return admittedTarget ? [{ sessionId: session.id, current, admittedTarget }] : [];
     });

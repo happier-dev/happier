@@ -1,3 +1,7 @@
+import { resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agents';
+import { resolveToolEnvelopeMeta, UNANSWERED_TOOL_RESULT_ERROR } from '@happier-dev/protocol/tools/v2';
+import { isAsyncSubAgentLaunchToolResult } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
+
 import { readStreamedTranscriptSourceMessageId } from './streamedTranscriptSourceMessageId.js';
 
 import type { CommittedHolderReplayStream } from './streamedTranscriptWriter/holderReplayCoverage.js';
@@ -34,16 +38,41 @@ export function shareSessionCommittedTranscriptLocalIds(target: object, session:
   committedLocalIdsBySession.set(target, getSessionCommittedTranscriptLocalIds(session));
 }
 
-const launchCreationTimesByLocalIds = new WeakMap<object, Map<string, number>>();
+type CommittedToolLaunch = Readonly<{ createdAt: number; toolCallId?: string; sidechainId?: string }>;
 
-/** Result rows that still hold only a background launch, with the creation time a later answer has to keep. */
-export function getCommittedLaunchCreationTimes(localIds: Set<string>): Map<string, number> {
-  let creationTimes = launchCreationTimesByLocalIds.get(localIds);
-  if (!creationTimes) {
-    creationTimes = new Map();
-    launchCreationTimesByLocalIds.set(localIds, creationTimes);
+export function readCommittedToolLaunch(body: unknown, sourceCreatedAt: number | undefined): CommittedToolLaunch | undefined {
+  if (sourceCreatedAt === undefined || !body || typeof body !== 'object' || !('type' in body) || body.type !== 'tool-result'
+    || !('output' in body)) return undefined;
+  if (isAsyncSubAgentLaunchToolResult(body.output)) return { createdAt: sourceCreatedAt };
+  if (!('callId' in body) || typeof body.callId !== 'string' || !body.output || typeof body.output !== 'object') return undefined;
+  const launch = { createdAt: sourceCreatedAt, toolCallId: body.callId,
+    ...('sidechainId' in body && typeof body.sidechainId === 'string' ? { sidechainId: body.sidechainId } : {}) };
+  const output = body.output;
+  if ('isError' in body && body.isError === true && 'error' in output && output.error === UNANSWERED_TOOL_RESULT_ERROR) return launch;
+
+  const producer = resolveToolEnvelopeMeta(output);
+  if (producer?.v !== 3 || producer.protocol !== 'native'
+    || resolveBundledAgentIdFromContributionIdentity(producer.agent) !== 'opencode') return undefined;
+  if ('isError' in body && body.isError === true && 'errorCode' in output && output.errorCode === 'opencode_background_shell_restarted') return launch;
+
+  // OpenCode 2 stores a completed shell tool result while the command itself is still running.
+  const metadata = 'metadata' in output ? output.metadata : undefined;
+  if (producer.rawToolName === 'shell' && metadata && typeof metadata === 'object'
+    && 'status' in metadata && metadata.status === 'running'
+    && 'shellID' in metadata && typeof metadata.shellID === 'string' && metadata.shellID.startsWith('sh_')) return launch;
+  return undefined;
+}
+
+const launchesByLocalIds = new WeakMap<Set<string>, Map<string, CommittedToolLaunch>>();
+
+/** Result rows that can receive a later answer, with the creation time a revision has to keep. */
+export function getCommittedLaunchCreationTimes(localIds: Set<string>): Map<string, CommittedToolLaunch> {
+  let launches = launchesByLocalIds.get(localIds);
+  if (!launches) {
+    launches = new Map();
+    launchesByLocalIds.set(localIds, launches);
   }
-  return creationTimes;
+  return launches;
 }
 
 type TranscriptLocalIdBaselinePage = Readonly<{
@@ -54,8 +83,8 @@ type TranscriptLocalIdBaselinePage = Readonly<{
     openStream?: CommittedHolderReplayStream;
     /** The identity under which this stored row's source would replay it. */
     replayLocalId?: string;
-    /** Set when this row acknowledges a background launch and holds no result yet. */
-    launchCreatedAtMs?: number;
+    /** Set when this row records a background launch or a provisional result. */
+    launch?: CommittedToolLaunch;
   }>[];
   hasMore: boolean;
   nextBeforeSeq: number | null;
@@ -94,8 +123,8 @@ export async function loadCommittedTranscriptLocalIdBaseline(params: Readonly<{
       if (row.replayLocalId) localIds.add(row.replayLocalId);
       if (typeof row.localId === 'string' && row.localId.trim().length > 0) {
         localIds.add(row.localId);
-        if (row.launchCreatedAtMs === undefined) getCommittedLaunchCreationTimes(localIds).delete(row.localId);
-        else getCommittedLaunchCreationTimes(localIds).set(row.localId, row.launchCreatedAtMs);
+        if (row.launch) getCommittedLaunchCreationTimes(localIds).set(row.localId, row.launch);
+        else launchesByLocalIds.get(localIds)?.delete(row.localId);
         const sourceMessageId = readStreamedTranscriptSourceMessageId(row.localId, row.meta);
         if (sourceMessageId) localIds.add(sourceMessageId);
       }

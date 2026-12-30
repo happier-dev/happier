@@ -17,6 +17,7 @@ function makeThemeFixture(overrides?: { dark?: boolean }) {
         colors: {
             surface: { inset: '#111111', elevated: '#222222', base: '#111111' },
             text: { primary: '#eeeeee', secondary: '#aaaaaa', link: '#58a6ff' },
+            edge: { fill: '#333333' },
             border: { default: '#303030' },
             state: { active: { background: '#0a84ff33', foreground: '#0a84ff' } },
             find: { matchAll: '#332211', matchCurrent: '#665522', matchCurrentForeground: '#ffffff' },
@@ -42,6 +43,10 @@ describe('resolveMarkdownEditorTheme', () => {
             findCurrentBackgroundColor: '#665522',
             findForegroundColor: '#ffffff',
         });
+    });
+
+    it('gives a form field the ground of the text fields beside it', () => {
+        expect(resolveMarkdownEditorTheme(makeThemeFixture(), 'field').backgroundColor).toBe('#333333');
     });
 
     it('reflects the dark flag from the theme', () => {

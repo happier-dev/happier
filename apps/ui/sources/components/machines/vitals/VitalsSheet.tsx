@@ -31,6 +31,8 @@ export const VitalsSheet = React.memo(function VitalsSheet(
      * last-known in secondary ink, so they never pass for the machine's present.
      */
     held?: boolean;
+    /** Two tiles share a phone's row, each with the room of half its width (the Overview, lab b1 at 390); default one per row. */
+    phoneColumns?: 2;
     /** One line under the tiles, across the sheet (the Overview's Alerts line, lab b1 `vitfoot`). */
     foot?: React.ReactNode;
   }>,
@@ -41,13 +43,14 @@ export const VitalsSheet = React.memo(function VitalsSheet(
     const width = readHappierVisibleLayoutWidth(event.nativeEvent.layout.width);
     if (width !== null) setNarrow(width < TWO_COLUMN_MIN_WIDTH_PX);
   }, []);
-  const columns = phone || narrow ? 1 : (props.columns ?? 2);
+  const half = (phone || narrow) && props.phoneColumns === 2;
+  const columns = half ? 2 : phone || narrow ? 1 : (props.columns ?? 2);
   const stacked = columns === 1;
   const tiles = React.Children.toArray(props.children);
   const rows: React.ReactNode[][] = [];
   for (let index = 0; index < tiles.length; index += columns)
     rows.push(tiles.slice(index, index + columns));
-  return (
+  const sheet = (
     // Inside a section of the page (the Processes tab's, which caps the table) the sheet stands on the page's text edge too.
     <BareSectionContent>
     <ItemGroup header="none">
@@ -79,6 +82,7 @@ export const VitalsSheet = React.memo(function VitalsSheet(
     </ItemGroup>
     </BareSectionContent>
   );
+  return half ? <VitalsTileRoomContext.Provider value={HALF_TILE_ROOM}>{sheet}</VitalsTileRoomContext.Provider> : sheet;
 });
 
 /**
@@ -134,8 +138,14 @@ export type VitalsTileRoom = Readonly<{
    * open target.
    */
   title: boolean;
+  /**
+   * The tile has half a phone's width: a lower chart without scale or key, two lines for its line of facts, and none of
+   * what only restates or opens more (the fact at the right, per core, the composition's names, "of 994 GB").
+   */
+  half?: boolean;
 }>;
 const FULL_TILE_ROOM: VitalsTileRoom = Object.freeze({ layout: 'stack', instruments: 'all', chartMaximum: true, inset: true, chart: 'plot', fill: false, title: true });
+const HALF_TILE_ROOM: VitalsTileRoom = Object.freeze({ ...FULL_TILE_ROOM, half: true });
 export const VitalsTileRoomContext = React.createContext<VitalsTileRoom>(FULL_TILE_ROOM);
 export function useVitalsTileRoom(): VitalsTileRoom {
   return React.useContext(VitalsTileRoomContext);
@@ -143,11 +153,12 @@ export function useVitalsTileRoom(): VitalsTileRoom {
 
 /**
  * A tile's instrument after its first: `secondary` (per-core, composition) is drawn unless the host gives only
- * the primary room; `tertiary` (swap) only where the host gives the tile all of its room.
+ * the primary room; `tertiary` (swap) only where the host gives the tile all of its room; a `disclosure` (per-core)
+ * needs more than half a phone's width.
  */
-export function VitalsTileSecondary(props: Readonly<{ children: React.ReactNode; tier?: 'secondary' | 'tertiary' }>) {
-  const instruments = useVitalsTileRoom().instruments;
-  const shown = instruments === 'all' || (instruments === 'secondary' && props.tier !== 'tertiary');
+export function VitalsTileSecondary(props: Readonly<{ children: React.ReactNode; tier?: 'secondary' | 'tertiary' | 'disclosure' }>) {
+  const { instruments, half } = useVitalsTileRoom();
+  const shown = (instruments === 'all' || (instruments === 'secondary' && props.tier !== 'tertiary')) && !(half && props.tier === 'disclosure');
   return shown ? <>{props.children}</> : null;
 }
 
@@ -177,12 +188,9 @@ export const VitalsTile = React.memo(function VitalsTile(
   const stacked = React.useContext(VitalsSheetStackedContext);
   const room = useVitalsTileRoom();
   const side = room.layout === 'side' && props.children != null;
-  const figure = (
-    <>
-      <View style={styles.valueRow}>{props.value}</View>
-      {props.sub ? <View style={styles.sub}>{props.sub}</View> : null}
-    </>
-  );
+  const hasMeta = props.meta !== undefined && props.meta !== null && !room.half;
+  const reading = <View style={styles.valueRow}>{props.value}</View>;
+  const sub = props.sub ? <View style={styles.sub}>{props.sub}</View> : null;
   if (room.layout === 'line') {
     return (
       <View testID={props.testID} style={[styles.tile, styles.lineTile]}>
@@ -223,44 +231,48 @@ export const VitalsTile = React.memo(function VitalsTile(
     );
   }
   return (
-    <View testID={props.testID} style={[styles.tile, room.inset ? null : styles.tileFlush, side ? styles.tileSide : null, room.fill ? styles.tileFill : null]}>
+    <View testID={props.testID} style={[styles.tile, room.half ? styles.tileHalf : null, room.inset ? null : styles.tileFlush, side ? styles.tileSide : null, room.fill ? styles.tileFill : null]}>
       <View style={side ? styles.sideLead : null}>
-      {room.title || props.labelAccessory || (props.meta !== undefined && props.meta !== null) ? (
-      <View style={[styles.labelRow, room.title ? null : styles.labelRowUntitled]}>
-        {!room.title ? null : open ? (
-          <HappierPressable
-            testID={props.testID ? `${props.testID}.open` : undefined}
-            accessibilityRole="button"
-            accessibilityLabel={open.accessibilityLabel}
-            onPress={open.onOpen}
-          >
-            {(state) => (
-              <Text numberOfLines={1} style={[styles.label, state.hovered ? styles.labelHovered : null]}>
-                {props.label}
-              </Text>
+        <View style={hasMeta ? styles.leadWithMeta : null}>
+          <View style={hasMeta ? styles.readingLead : null}>
+            {room.title || props.labelAccessory || hasMeta ? (
+              <View style={[styles.labelRow, room.title ? null : styles.labelRowUntitled]}>
+                {!room.title ? null : open ? (
+                  <HappierPressable
+                    testID={props.testID ? `${props.testID}.open` : undefined}
+                    accessibilityRole="button"
+                    accessibilityLabel={open.accessibilityLabel}
+                    onPress={open.onOpen}
+                  >
+                    {(state) => (
+                      <Text numberOfLines={1} style={[styles.label, state.hovered ? styles.labelHovered : null]}>
+                        {props.label}
+                      </Text>
+                    )}
+                  </HappierPressable>
+                ) : (
+                  <Text accessibilityRole="header" numberOfLines={1} style={styles.label}>
+                    {props.label}
+                  </Text>
+                )}
+                {props.labelAccessory}
+              </View>
+            ) : null}
+            {room.title || !open ? reading : (
+              <HappierPressable
+                testID={props.testID ? `${props.testID}.open` : undefined}
+                accessibilityRole="button"
+                accessibilityLabel={open.accessibilityLabel}
+                onPress={open.onOpen}
+              >
+                {reading}
+                {sub}
+              </HappierPressable>
             )}
-          </HappierPressable>
-        ) : (
-          <Text accessibilityRole="header" numberOfLines={1} style={styles.label}>
-            {props.label}
-          </Text>
-        )}
-        {props.labelAccessory}
-        {props.meta !== undefined && props.meta !== null ? (
-          <View style={styles.meta}>{props.meta}</View>
-        ) : null}
-      </View>
-      ) : null}
-      {room.title || !open ? figure : (
-        <HappierPressable
-          testID={props.testID ? `${props.testID}.open` : undefined}
-          accessibilityRole="button"
-          accessibilityLabel={open.accessibilityLabel}
-          onPress={open.onOpen}
-        >
-          {figure}
-        </HappierPressable>
-      )}
+          </View>
+          {hasMeta ? <View style={styles.meta}>{props.meta}</View> : null}
+        </View>
+        {room.title || !open ? sub : null}
       </View>
       {props.children ? (
         <View style={[side ? styles.sideBody : styles.body, room.fill ? styles.bodyFill : null]}>{props.children}</View>
@@ -281,6 +293,7 @@ export function VitalsValue(
 ) {
   const inRow = React.useContext(VitalsValueInRowContext);
   const held = React.useContext(VitalsHeldContext);
+  const { half } = useVitalsTileRoom();
   return (
     <>
       {props.leading}
@@ -296,7 +309,7 @@ export function VitalsValue(
         </Text>
       ) : null}
       {props.phrase ? (
-        <Text numberOfLines={1} style={[styles.phrase, inRow ? styles.phraseInRow : null]}>
+        <Text numberOfLines={1} style={[styles.phrase, inRow || half ? styles.phraseInRow : null]}>
           {props.phrase}
         </Text>
       ) : null}
@@ -308,8 +321,9 @@ export function VitalsValue(
 export function VitalsSubLine(
   props: Readonly<{ children: React.ReactNode; testID?: string }>,
 ) {
+  const { half } = useVitalsTileRoom();
   return (
-    <Text testID={props.testID} numberOfLines={1} style={styles.subText}>
+    <Text testID={props.testID} numberOfLines={half ? 2 : 1} style={styles.subText}>
       {props.children}
     </Text>
   );
@@ -333,7 +347,7 @@ export function VitalsMeta(
   return (
     <View style={styles.metaRow}>
       {props.leading}
-      <Text numberOfLines={1} style={styles.metaText}>
+      <Text style={styles.metaText}>
         {props.children}
       </Text>
     </View>
@@ -387,10 +401,20 @@ const styles = StyleSheet.create((theme) => ({
   labelHovered: {
     color: theme.colors.text.primary,
   },
+  leadWithMeta: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'flex-start',
+    columnGap: theme.space.s8,
+  },
+  readingLead: {
+    maxWidth: '100%',
+  },
   meta: {
     marginLeft: 'auto',
-    minWidth: 0,
-    flexShrink: 1,
+    maxWidth: '100%',
+    minHeight: 18,
+    justifyContent: 'center',
   },
   metaRow: {
     flexDirection: 'row',
@@ -407,6 +431,7 @@ const styles = StyleSheet.create((theme) => ({
   valueRow: {
     marginTop: theme.space.s6,
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'baseline',
     gap: theme.space.s4,
     minHeight: HAPPIER_DATA_METRICS.statValue.lineHeight,
@@ -435,7 +460,8 @@ const styles = StyleSheet.create((theme) => ({
     marginLeft: theme.space.s6,
     flexShrink: 1,
   },
-  // A row's figure reads as one run ("84.4 GB free"); the headline's extra air before its phrase is a tile's.
+  // A row's figure reads as one run ("84.4 GB free"), and in half a phone the phrase may wrap to a line's start; the
+  // headline's extra air before its phrase is a full tile's.
   phraseInRow: {
     marginLeft: 0,
   },
@@ -451,6 +477,11 @@ const styles = StyleSheet.create((theme) => ({
   strong: {
     ...Typography.default('medium'),
     color: theme.colors.text.primary,
+  },
+  tileHalf: {
+    paddingVertical: theme.space.s12,
+    paddingTop: theme.space.s12,
+    paddingBottom: theme.space.s12,
   },
   tileFlush: {
     paddingHorizontal: 0,

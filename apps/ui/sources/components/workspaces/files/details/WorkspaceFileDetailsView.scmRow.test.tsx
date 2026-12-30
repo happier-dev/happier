@@ -1,13 +1,22 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createDeferred, createMachineFixture, flushHookEffects, standardCleanup } from '@/dev/testkit';
 import { createSessionFilesViewFixture, fileViewSnapshot, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { buildScmReviewedMarksKey } from '@happier-dev/protocol/scm';
+import { buildReviewUnits, buildScmReviewScopeId } from '@happier-dev/protocol/scm/comparisonOccurrences';
+import { encodeBase64StoredJsonContentEnvelope } from '@/sync/encryption/base64StoredJsonContent';
 
 installSessionFilesViewBoundaries({ platformOS: 'android' });
 await prepareSessionFilesViewTestkit();
+const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+const { PaneRegionProvider } = await import('@/components/appShell/panes/paneRegionContext');
+const { createSessionFileDetailsTab } = await import('@/components/sessions/panes/url/sessionPaneUrlState');
+const { createSessionPaneScopeId } = await import('@/components/sessions/panes/sessionPaneScopeId');
+const { FileChangesStrip } = await import('../file/changes/FileChangesRegions');
 const { FilePageHeader } = await import('../file/FilePageHeader');
 const { t } = await import('@/text');
 const { scmStatusSync } = await import('@/scm/scmStatusSync');
@@ -26,6 +35,8 @@ let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>>;
 let statusReads: StatusPayload[];
 let failedPath: string | null;
 let refreshedPath: string | null;
+let fileDiff: string;
+let reviewedPath: string | null;
 let beforeStatusResponse: (() => Promise<void>) | undefined;
 const scmPagingMachine = { operationProtocolCapabilitiesRevision: 1,
     operationProtocolCapabilities: { scmStatusSnapshotPaging: { protocolVersions: [1] } } } satisfies Parameters<typeof createMachineFixture>[0];
@@ -35,6 +46,8 @@ beforeEach(async () => {
     statusReads = [];
     failedPath = null;
     refreshedPath = null;
+    fileDiff = '';
+    reviewedPath = null;
     beforeStatusResponse = undefined;
     const read = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://session-file-views.test',
         serverIdentityId: 'srv_scm_row', accountId: 'alice', machineId: 'm1', tokenEpoch: 0,
@@ -48,6 +61,14 @@ beforeEach(async () => {
         request: async (url, init) => {
             const parsed = new URL(String(url));
             if (parsed.pathname === '/v1/machines/m1') return Response.json({ machine: read.machine });
+            if (parsed.pathname === '/v1/kv/bulk' && reviewedPath) {
+                const scopeId = buildScmReviewScopeId({ repositoryRootPath: fixture.scope.rootPath, source: { kind: 'workingTree' } });
+                const key = buildScmReviewedMarksKey(scopeId);
+                const { keys } = JSON.parse(String(init?.body)) as { keys: string[] };
+                const record = { v: 1 as const, scopeId, reviewedChangeKeys: buildReviewUnits(reviewedPath, undefined, fileDiff).map(unit => unit.key) };
+                return Response.json({ values: keys.includes(key)
+                    ? [{ key, value: encodeBase64StoredJsonContentEnvelope({ t: 'plain', v: record }), version: 1 }] : [] });
+            }
             return await read.handle(parsed, init) ?? new Response('{}', { status: 404 });
         },
         rpc: async (request) => {
@@ -70,7 +91,7 @@ beforeEach(async () => {
                 return { success: true, snapshot: { ...base, entries: rows, totals, summary,
                     ...(page ? { entriesPage: { totalFiles, nextCursor: !page.path && cursor + page.limit < totalFiles ? cursor + page.limit : null } } : {}) } };
             }
-            if (request.method === RPC_METHODS.SCM_DIFF_FILE) return { success: true, diff: '' };
+            if (request.method === RPC_METHODS.SCM_DIFF_FILE) return { success: true, diff: fileDiff };
             return { success: true, exists: true, kind: 'file', sizeBytes: 20 };
         } });
     // The Project header already read the shared counts; the file opens on top of that summary slot.
@@ -93,6 +114,39 @@ it('reads the open file\'s own change row, never the checkout\'s whole changed-f
         await flushHookEffects({ cycles: 20 });
         expect(statusReads.filter(read => !read.detail && !read.entriesPage), 'full changed-file list reads').toHaveLength(0);
         expect(fixture.storage.getState().getWorkspaceScmSnapshot(fixture.scope)?.entries.map(row => row.path)).toContain(filePath);
+    } finally { await screen.unmount(); }
+});
+
+it('loads the next SCM page when continuing from a directly opened changed file', async () => {
+    const filePath = entries[0]!.path;
+    fileDiff = 'diff --git a/src/file-0.ts b/src/file-0.ts\n--- a/src/file-0.ts\n+++ b/src/file-0.ts\n@@ -1 +1 @@\n-old\n+new\n';
+    reviewedPath = filePath;
+    const scopeId = createSessionPaneScopeId(fixture.session.id, fixture.scope.serverId);
+    const changesScope = { kind: 'workingTree' } as const;
+    const destination = createSessionFileDetailsTab({ path: entries[1]!.path, view: 'changes', changesScope })!;
+    let pane!: ReturnType<typeof useAppPaneScope>;
+    function Scene() {
+        pane = useAppPaneScope(scopeId);
+        return <PaneRegionProvider region="details">
+            <WorkspaceFileDetailsView scopeId={scopeId} scope={fixture.scope} filePath={filePath}
+                sessionIdForAugmentation={fixture.session.id} initialView={{ view: 'changes' }} />
+        </PaneRegionProvider>;
+    }
+    const screen = await fixture.render(<PluginSurfaceFocusEligibilityProvider active><KeyboardShortcutProvider handlers={{}}>
+        <Scene />
+    </KeyboardShortcutProvider></PluginSurfaceFocusEligibilityProvider>);
+    try {
+        await act(async () => { pane.openDetailsTab(createSessionFileDetailsTab({ path: filePath, view: 'changes', changesScope })!, { present: false }); });
+        await vi.waitFor(() => expect(fixture.storage.getState().getWorkspaceScmSnapshot(fixture.scope)?.entriesPage?.nextCursor).toBe(1));
+        const getStrip = () => screen.findByType(FileChangesStrip).props.review.controller.strip;
+        await vi.waitFor(() => expect(getStrip().fileComplete).toBe(true));
+        expect(getStrip().canLoadNextFile).toBe(true);
+        const nextId = screen.findByTestId('review-bar-next-file') ? 'review-bar-next-file' : 'review-strip-next-file';
+        expect(screen.findByTestId(nextId)).toBeTruthy();
+        expect(statusReads.some(read => (read.entriesPage?.cursor ?? 0) > 0)).toBe(false);
+        await screen.pressByTestIdAsync(nextId);
+        await vi.waitFor(() => expect(pane.scopeState?.details.tabs.map(tab => tab.key)).toContain(destination.key));
+        expect(statusReads.filter(read => !read.detail && !read.entriesPage)).toHaveLength(0);
     } finally { await screen.unmount(); }
 });
 

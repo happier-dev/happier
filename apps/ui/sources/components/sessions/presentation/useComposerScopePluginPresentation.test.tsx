@@ -56,6 +56,7 @@ function registerMountedComposer(ref: ComposerRefV1): void {
 }
 
 const pluginSurfaceHostSpy = vi.hoisted(() => vi.fn());
+const quietSurfaceSpy = vi.hoisted(() => vi.fn());
 
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
@@ -69,12 +70,16 @@ vi.mock('react-native', async () => {
     });
 });
 
-vi.mock('@/components/plugins/surfaces/PluginSurfaceHost', () => ({
+vi.mock('@/components/plugins/surfaces/PluginSurfaceHost', async () => {
+    const { PluginSurfaceCompanionContext } = await import('@/components/plugins/shared/pluginSurfaceInteractionAvailability');
+    return {
     PluginSurfaceHost: (props: Record<string, unknown>) => {
         pluginSurfaceHostSpy(props);
+        quietSurfaceSpy(React.useContext(PluginSurfaceCompanionContext));
         return React.createElement('PluginSurfaceHost', props);
     },
-}));
+    };
+});
 
 const region = {
     id: 'acme.compose/summary',
@@ -611,7 +616,7 @@ describe('useComposerScopePluginPresentation', () => {
         const pickerRow = { focus: vi.fn(), isConnected: true, getAttribute: (name: string) => name === 'data-testid' ? 'picker-details' : null };
         let candidates = [opener, pickerRow];
         vi.stubGlobal('document', { activeElement: pickerRow, body: {}, documentElement: {}, querySelectorAll: () => candidates });
-        onTestFinished(() => vi.unstubAllGlobals());
+        onTestFinished(() => { vi.unstubAllGlobals(); });
         let setFocused!: React.Dispatch<React.SetStateAction<boolean>>;
         const openSurface = vi.fn<PluginSurfaceOpenHandler>()
             .mockResolvedValueOnce({ ok: false, code: 'unsupported_method', reason: 'destination unavailable' })
@@ -1045,6 +1050,121 @@ describe('useComposerScopePluginPresentation', () => {
         expect(retired.getCurrentActionSnapshot()).toBeNull();
         expect(retired.actionController.listSlashCommands()).toEqual([]);
 
+        await hook.unmount();
+    });
+
+    it('mounts a posted attachment through the Session catalog while editing a pending draft', async () => {
+        const identity = { pluginId: 'acme.compose', localId: 'issue' };
+        const attachment = {
+            v: 1,
+            instanceId: 'posted-issue-42',
+            attachment: identity,
+            key: '42',
+            value: { issueId: 42 },
+            presentation: { typeLabel: 'Issue', label: 'Issue #42' },
+            availability: { status: 'ready' },
+        } as const;
+        const catalogEntry = DaemonPluginUiComposerSurfaceCatalogEntryV1Schema.parse({
+            ...createCatalogEntry(), contribution: identity, role: 'attachmentDisplay',
+        });
+        const baseProjection = createProjection();
+        const projection = PluginProjectionV2Schema.parse({
+            ...baseProjection,
+            familiesById: {
+                ...baseProjection.familiesById,
+                composerAttachments: { family: 'composerAttachments', entriesById: {
+                    'acme.compose/issue': {
+                        id: 'acme.compose/issue', pluginId: identity.pluginId, identity,
+                        occurrenceId: catalogEntry.occurrenceId,
+                        definition: {
+                            id: identity.localId, title: 'Issue', icon: 'file', cardinality: 'many', valueSchema: { type: 'object' },
+                            display: { kind: 'surface', renderer: { renderer: 'summary-renderer' }, sizing: 'content' },
+                        },
+                    },
+                } },
+            },
+        });
+        const publishInputs = (entries: readonly DaemonPluginUiComposerSurfaceCatalogEntryV1[]) => (
+            publishDaemonMergedProjectionInputs({ projection, composerSurfaceCatalog: entries })
+        );
+        const hook = await renderHook((projectionInputs: ReturnType<typeof publishInputs>) => useComposerScopePluginPresentation({
+            composer: { kind: 'pendingMessage', sessionId: 'session-1', localId: 'pending-1' },
+            physicalTarget: { kind: 'session', sessionId: 'session-1' },
+            resourceContext: { kind: 'session', sessionId: 'session-1' },
+            machineId: 'machine-1',
+            serverId: accountScope.serverId,
+            projectionPhase: 'ready',
+            projectionInputs,
+            accountLifetime,
+            isScopeCurrent: () => true,
+            attachmentsEnabled: true,
+            includeSessionActions: false,
+        }), { initialProps: publishInputs([catalogEntry]) });
+
+        const source = { sessionId: 'session-1', serverId: accountScope.serverId, canOpenFiles: true };
+        pluginSurfaceHostSpy.mockClear();
+        const screen = await renderScreen(<>{hook.getCurrent().renderPostedAttachmentSurface(attachment, source)?.content}</>);
+        expect(pluginSurfaceHostSpy).toHaveBeenLastCalledWith(expect.objectContaining({
+            sessionId: 'session-1',
+            projectionInteractionEnabled: false,
+            composerMount: expect.objectContaining({ mount: expect.objectContaining({
+                mount: expect.objectContaining({ input: expect.objectContaining({
+                    composer: { kind: 'session', sessionId: 'session-1' },
+                    instance: attachment,
+                }) }),
+            }) }),
+        }));
+        expect(pluginSurfaceHostSpy.mock.lastCall?.[0].composerMount).not.toHaveProperty('binding');
+        // What was sent does not change: it never says that the computer is away.
+        expect(quietSurfaceSpy).toHaveBeenLastCalledWith(true);
+
+        pluginSurfaceHostSpy.mockClear();
+        await screen.update(<>{hook.getCurrent().renderPostedAttachmentSurface(attachment, { ...source, sessionId: 'fork-origin' })?.content}</>);
+        expect(pluginSurfaceHostSpy).not.toHaveBeenCalled();
+
+        await hook.rerender(publishInputs([]));
+        await screen.update(<>{hook.getCurrent().renderPostedAttachmentSurface(attachment, source)?.content}</>);
+        expect(pluginSurfaceHostSpy).not.toHaveBeenCalled();
+        await hook.unmount();
+    });
+
+    it('keeps the posted file location actionable when its display plugin is unavailable', async () => {
+        const hook = await renderHook(() => useComposerScopePluginPresentation({
+            composer: { kind: 'session', sessionId: 'session-1' },
+            physicalTarget: { kind: 'session', sessionId: 'session-1' },
+            resourceContext: { kind: 'session', sessionId: 'session-1' },
+            machineId: 'machine-1',
+            serverId: accountScope.serverId,
+            projectionPhase: 'ready',
+            projectionInputs: null,
+            accountLifetime,
+            isScopeCurrent: () => true,
+            attachmentsEnabled: true,
+            includeSessionActions: false,
+        }));
+
+        const attachment = {
+            v: 1,
+            instanceId: 'prices-b6',
+            attachment: { pluginId: 'happier.document-previews', localId: 'office-selection' },
+            key: 'prices-b6',
+            value: {},
+            presentation: {
+                typeLabel: 'Workbook selection',
+                label: 'Prices, B6',
+                openFile: {
+                    kind: 'workspace_file', workspaceId: 'checkout-1', machineId: 'machine-1', path: 'prices.xlsx',
+                    filePosition: { pluginId: 'happier.document-previews', position: { sheet: 'Prices', range: 'B6' } },
+                },
+            },
+            availability: { status: 'ready' },
+        } as const;
+        const source = { sessionId: 'session-1', serverId: accountScope.serverId, canOpenFiles: true };
+        const display = hook.getCurrent().renderPostedAttachmentSurface(attachment, source);
+        expect(display?.onPress).toEqual(expect.any(Function));
+        expect(display?.content).toBeNull();
+        expect(hook.getCurrent().renderPostedAttachmentSurface(attachment, { ...source, canOpenFiles: false })).toBeUndefined();
+        expect(hook.getCurrent().renderPostedAttachmentSurface(attachment, { ...source, serverId: 'another-server' })).toBeUndefined();
         await hook.unmount();
     });
 

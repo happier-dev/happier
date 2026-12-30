@@ -5,7 +5,7 @@ import type { ActionExecutorContext, ActionPrepareResult } from '@happier-dev/pr
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
-import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionRequestEnvelopeV1Schema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveWorkflowStepSessionSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -13,15 +13,16 @@ import { areSessionMcpSelectionsEquivalent } from '@happier-dev/protocol/mcp/ser
 import { selectPromptStackSystemAppendEntriesV1 } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { readLaunchValuesPresetIdV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
-import { selectStartSkills } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { listStartToolKeysV1 } from '@happier-dev/protocol/sessions/creation/restrictedStartToolServersV1';
+import { readRestrictedRunStartProjectV1, selectStartSkills } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { readWorkflowRunLaunchProfileV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { publishRestrictedSpawnSessionKeyV1, publishRestrictedSpawnSessionV1, verifyRestrictedSpawnSessionRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { publishRestrictedSpawnSessionKeyV1, publishRestrictedSpawnSessionV1, verifyRestrictedSpawnSessionRecipientV1, type RestrictedSpawnSelectedGrantV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { admitSessionSpawnNewActionInputV2, projectSessionSpawnNewActionInputV2, SessionSpawnNewMachineActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { deriveWorkflowSessionCreationTag, SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { createSessionOwnerMetadataV1, type SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { AccountRecipientKeyUnavailableError, requireAccountSealCurrentnessProofV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { describeWorkflowStepProviderRefusalV1, describeWorkflowStepSignInRefusalV1, replaceWorkflowRunPoolsV1, selectRunOwnAgentV1, selectRunStartEnvironmentV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { AccountRecipientKeyUnavailableError, requireAccountSealCurrentnessProofV1, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { readWorkflowStepStartContentV1, describeWorkflowStepProviderRefusalV1, describeWorkflowStepSignInRefusalV1, replaceWorkflowRunPoolsV1, selectRunOwnAgentV1, selectRunStartEnvironmentV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { sealWorkflowStepSessionBirthV1 } from '@happier-dev/protocol/workflows/workflowStepSessionV1';
 
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
@@ -30,6 +31,7 @@ import { createSessionDataKeyCipher } from '@/api/encryption';
 import { requireOwnAccountSealRecipient } from '@/api/encryption/resourceDataKey';
 import { mintExternalActionExecutionAuthorization } from '@/api/externalActionAuthorizationHttp';
 import { projectExternalActionRequesterHttpAuthorization, type ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
+import { matchesRestrictedPressedWorkflowRunV1 } from '@happier-dev/protocol/auth/authToken';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
@@ -40,10 +42,66 @@ import { createDefaultPluginInstallationPublisherHeader } from '@/plugins/instal
 import { readDefaultSessionAgentTarget } from '@/session/creation/resolveSessionCreationAgentTarget';
 
 import { deriveHeldWorkflowStepSessionId, readHeldWorkflowStartEnvironments, selectHeldWorkflowStepProvider } from './heldWorkflowStepSession';
+import type { PressedWorkflowRunAdmission } from './heldWorkflowAction';
 import { WorkflowSessionCompositionError } from './workflowConversation';
 import type { WorkflowSessionStartup } from './sessionStepExecutor';
 
 type StepAdmission = NonNullable<Parameters<WorkflowSessionStartup>[0]['actionAdmission']>;
+
+function prepareWorkflowStepSessionPublication(input: Readonly<{
+  authorization: ExternalActionExecutionAuthorizationV1;
+  authority: NonNullable<ReturnType<typeof readRestrictedSessionHttpAuthority>>;
+  installation: Parameters<typeof publishRestrictedSpawnSessionKeyV1>[0]['installation'];
+  selected: readonly RestrictedSpawnSelectedGrantV1[];
+  encodedSessionKey?: string;
+  managedId?: string | undefined;
+  enrolled: boolean;
+  run: Pick<Parameters<typeof prepareHeldWorkflowSessionStart>[0], 'credentials' | 'isCurrent' | 'signal' | 'serverHttpBaseUrl'>;
+}>) {
+  const { authorization, authority, installation, selected, encodedSessionKey, managedId, enrolled, run } = input;
+  const { credentials: { token }, signal, serverHttpBaseUrl } = run;
+  return async (sessionId: string): Promise<void> => {
+    const dataKey = encodedSessionKey === undefined ? undefined : decodeBase64(encodedSessionKey);
+    try {
+      const publication: Parameters<typeof publishRestrictedSpawnSessionKeyV1>[0] = {
+        authorization, installation, sessionId, dataKey, managedId,
+        randomBytes: length => new Uint8Array(nodeRandomBytes(length)),
+        checkCurrent: async () => {
+          signal?.throwIfAborted();
+          if (!await run.isCurrent()) throw new WorkflowSessionCompositionError('credential_scope_denied');
+        },
+        request: async (method, path, body, headers) => {
+          // An enrolled computer's sign-in writes nothing by itself; this start's signature admits publication.
+          const credential = enrolled ? await authority.authorizeRequest({ method, path, body }, signal) : { Authorization: `Bearer ${token}` };
+          if (!credential) throw new WorkflowSessionCompositionError('credential_scope_denied');
+          const response = await axios[method === 'POST' ? 'post' : 'put']<unknown>(`${serverHttpBaseUrl}${path}`, body, {
+            headers: { ...credential, ...headers }, ...(signal ? { signal } : {}), maxRedirects: 0, validateStatus: () => true });
+          return { status: response.status, ok: response.status === 200, body: response.data };
+        },
+      };
+      if (selected.length > 0) await publishRestrictedSpawnSessionV1({ ...publication, authorization, selected,
+        createSessionCipher: createSessionDataKeyCipher });
+      else await publishRestrictedSpawnSessionKeyV1(publication);
+    } finally { dataKey?.fill(0); }
+  };
+}
+
+function selectWorkflowStepSessionGrants(input: Readonly<{
+  connectedAccounts: readonly RestrictedSpawnSelectedGrantV1[];
+  project: ReturnType<typeof readRestrictedRunStartProjectV1>;
+  environment: Record<string, string>;
+  startSkills: NonNullable<ReturnType<typeof readWorkflowStepStartContentV1>>['startSkills'];
+}>): RestrictedSpawnSelectedGrantV1[] {
+  const { connectedAccounts, project, environment, startSkills } = input;
+  return [...connectedAccounts,
+    ...(project ? [{ credential: { kind: 'startProject' as const },
+      open: async () => ({ kind: 'startProject' as const, project }) }] : []),
+    ...(Object.keys(environment).length > 0 ? [{ credential: { kind: 'startEnvironment' as const },
+      open: async () => ({ kind: 'startEnvironment' as const, values: environment }) }] : []),
+    ...(startSkills?.length ? [{ credential: { kind: 'startSkills' as const },
+      open: async () => ({ kind: 'startSkills' as const, skills: startSkills }) }] : []),
+  ];
+}
 
 /** The Home signs a cold computer's step only for the installation that holds the Run's lease. */
 export function signAsThisComputer(token: string) {
@@ -107,6 +165,7 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
   creationKey: string;
   workDepth: number;
   admission: StepAdmission;
+  pressed?: PressedWorkflowRunAdmission;
   serverId: string;
   serverIdentityId: string;
   serverHttpBaseUrl: string;
@@ -114,15 +173,26 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
   installation: Readonly<{ installationId: string; publicKey: string; privateKey: ExternalActionMachineRequestSigningKey }>;
   isCurrent: () => Promise<boolean>;
   /** Whether the definition this computer opened for the Run has the step with this name. */
-  isAcceptedStep: (creationKey: string) => boolean;
+  isAcceptedStep: (creationKey: string) => ReturnType<NonNullable<Parameters<WorkflowSessionStartup>[0]['isAcceptedStep']>> | boolean;
   signal?: AbortSignal;
 }>): Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; admission: StepAdmission }>> {
   const { credentials, runId, creationKey, machineId, installation, serverIdentityId, serverHttpBaseUrl, signal } = input;
   const { heldWorkflowRun, token } = credentials;
-  const accountId = readAccountIdFromToken(token);
-  if (!accountId || heldWorkflowRun?.runId !== runId) throw new WorkflowSessionCompositionError('credential_scope_denied');
+  const { pressed } = input;
   const ownScope = readRestrictedMachineCredentialScope(token);
-  if (ownScope !== undefined && ownScope?.managedEnrollment?.requestId !== runId) throw new WorkflowSessionCompositionError('credential_scope_denied');
+  const admission = input.admission.context.machineAdmission;
+  const accountId = pressed ? admission?.actorAccountId : readAccountIdFromToken(token);
+  if (!accountId || (pressed ? pressed.runId !== runId || (ownScope && !matchesRestrictedPressedWorkflowRunV1(ownScope, runId))
+    || !admission || admission.custodianAccountId !== readAccountIdFromToken(token) || admission.installationId !== installation.installationId
+    || admission.machineId !== machineId || admission.encryptionMode !== pressed.accountCurrentness.mode
+    : ownScope !== undefined && ownScope?.managedEnrollment?.requestId !== runId)) {
+    throw new WorkflowSessionCompositionError('credential_scope_denied');
+  }
+  if (pressed?.accountCurrentness.mode === 'plain' && admission) {
+    return await preparePlainPressedWorkflowSessionStart(input, admission);
+  }
+  if (heldWorkflowRun?.runId !== runId) throw new WorkflowSessionCompositionError('credential_scope_denied');
+  const enrolled = Boolean(ownScope || pressed);
   const managedId = ownScope?.managedEnrollment?.managedId;
   // The accounts the guest's device lent this Run. One it could not lend stops this step with that account's own reason.
   const { signIns } = heldWorkflowRun.birth;
@@ -149,14 +219,6 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
   // Nor can it read their Providers: the one the step's model names comes with the start, and its keys apart from it.
   const named = selectHeldWorkflowStepProvider(credentials, sessionInput.modelSelection, machineId);
   if (named && !named.ok) throw new WorkflowSessionCompositionError(named.code, describeWorkflowStepProviderRefusalV1(named));
-  const startKeys = { ...carried?.values, ...ownAgent?.secretEnvironment, ...named?.keys };
-  const startKeyNames = Object.keys(startKeys);
-  const selected = [...lent.selected, ...(startKeyNames.length > 0 ? [{ credential: { kind: 'startEnvironment' as const },
-    open: async () => ({ kind: 'startEnvironment' as const, values: startKeys }) }] : [])];
-  const checkCurrent = async () => {
-    signal?.throwIfAborted();
-    if (!await input.isCurrent()) throw new WorkflowSessionCompositionError('credential_scope_denied');
-  };
   const randomBytes = (length: number) => new Uint8Array(nodeRandomBytes(length));
   // The person's device named this key when it started or saved the Workflow. The Home may only confirm it.
   const confirmRecipient = (signedXWingRecipient: unknown) => requireOwnAccountSealRecipient({ credentials, homeId: serverIdentityId, accountId,
@@ -165,7 +227,7 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
     if (error instanceof AccountRecipientKeyUnavailableError) throw new WorkflowSessionCompositionError('recipient_changed');
     throw error;
   });
-  const guestRecipient = ownScope ? undefined : await confirmRecipient(requireAccountSealCurrentnessProofV1(
+  const guestRecipient = enrolled ? undefined : await confirmRecipient(requireAccountSealCurrentnessProofV1(
     await fetchAccountEncryptionCurrentness({ credentials, token, serverBaseUrl: serverHttpBaseUrl, ...(signal ? { signal } : {}) })));
   const runDataKey = decodeBase64(heldWorkflowRun.birth.runDataKey);
   try {
@@ -181,27 +243,37 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
     });
     const minted = await mintExternalActionExecutionAuthorization({ actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, envelope, machineId,
       serverHttpBaseUrl, restrictedSpawnBeforeActionSelection: [], ...(signal ? { signal } : {}),
-      ...(ownScope ? { enrolledWorkflowRunStep: { runId, creationKey }, signRequest: signAsThisComputer(token) }
+      ...(enrolled ? { enrolledWorkflowRunStep: { runId, creationKey }, signRequest: signAsThisComputer(token) }
         : { pat: token, authorityCeiling: 'account_automation' as const }) });
     // The Home names no reason to somebody who may no longer use this computer. It can't be offline: it is the one asking.
-    if (!minted.ok && !ownScope && minted.code === 'target_unavailable' && !minted.diagnostic && !minted.failureCause) {
+    if (!minted.ok && !enrolled && minted.code === 'target_unavailable' && !minted.diagnostic && !minted.failureCause) {
       throw new WorkflowSessionCompositionError('machine_access_withdrawn' satisfies SessionLifecycleStateReason);
     }
     if (!minted.ok) throw new WorkflowSessionCompositionError(minted.code, minted.code, undefined, undefined, undefined, minted.failureCause);
     const { installationRecipient, ...signed } = minted.authorization;
     const { binding } = signed;
+    const acceptedStep = input.isAcceptedStep(creationKey);
     if (!installationRecipient || binding.accountId !== accountId || binding.serverIdentityId !== serverIdentityId
       || binding.machineId !== machineId || binding.installationId !== installation.installationId || binding.requestId !== creationKey
       // The Session's key and its accounts are sealed to this computer itself, never to a key the Home names for it.
       || installationRecipient.installationXWingPublicKey !== await readInstallationXWingPublicKey(installation)
       || binding.restrictedSessionSpawnCodec !== true || binding.restrictedTarget !== true
-      || binding.enrolledWorkflowRunStep?.runId !== (ownScope ? runId : undefined)
+      || binding.enrolledWorkflowRunStep?.runId !== (enrolled ? runId : undefined)
+      || (pressed && (binding.enrolledWorkflowRunStep?.pressed !== true || binding.sealsRequesterSignIn
+        || binding.custodianAccountId !== admission?.custodianAccountId || binding.accountEncryptionMode !== 'e2ee'))
       // The Home's signature doesn't make a step: the opened definition must have the one it signed.
-      || !input.isAcceptedStep(binding.requestId)
+      || !acceptedStep
       || !await verifyRestrictedSpawnSessionRecipientV1({ binding, installation: installationRecipient, managedId })) {
       throw new WorkflowSessionCompositionError('credential_scope_denied');
     }
-    const { recipient } = guestRecipient ?? await confirmRecipient(installationRecipient.custodianRecipient?.signedXWingRecipient);
+    let recipient: VerifiedOtherResourceRecipientV1;
+    if (pressed) {
+      if (!credentials.accountXWingPublicKey || !pressed.recipientFingerprint) throw new WorkflowSessionCompositionError('credential_scope_denied');
+      recipient = { recipientAccountId: accountId, publicKey: credentials.accountXWingPublicKey,
+        bindingFingerprint: pressed.recipientFingerprint };
+    } else {
+      ({ recipient } = guestRecipient ?? await confirmRecipient(installationRecipient.custodianRecipient?.signedXWingRecipient));
+    }
     const sessionId = deriveHeldWorkflowStepSessionId(runDataKey, creationKey);
     const { directory } = sessionInput;
     if (directory.kind !== 'path' && directory.kind !== 'managed') throw new WorkflowSessionCompositionError('target_unavailable');
@@ -209,6 +281,17 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
       ...sessionInput, directory, accountSettings: heldWorkflowRun.birth.launchFacts,
     }) });
     if (!owner.ok) throw new WorkflowSessionCompositionError('target_unavailable');
+    const brought = readWorkflowStepStartContentV1(signIns, typeof acceptedStep === 'object' ? acceptedStep : undefined);
+    const tools = brought?.mcp && listStartToolKeysV1(brought.mcp);
+    const toolKeys = tools && Object.fromEntries(tools.flatMap(({ name }) => {
+      const value = brought?.toolKeys?.[name];
+      return value === undefined ? [] : [[name, value]];
+    }));
+    const startKeys = { ...carried?.values, ...ownAgent?.secretEnvironment, ...named?.keys, ...toolKeys };
+    const startKeyNames = Object.keys(startKeys);
+    const project = directory.kind === 'path' ? readRestrictedRunStartProjectV1(brought, directory.path) : undefined;
+    const selected = selectWorkflowStepSessionGrants({ connectedAccounts: lent.selected, project,
+      environment: startKeys, startSkills: brought?.startSkills });
     // The step's Session acts at the Home with the sign-in this Run already holds, never with this computer's own.
     const birth = { ...sealWorkflowStepSessionBirthV1({ runDataKey, sessionId, ownerMetadata: owner.ownerMetadata,
       recipient, kem: await loadXWingDraft11(), randomBytes }),
@@ -220,49 +303,113 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
     if (!authorization || !authority) throw new WorkflowSessionCompositionError('credential_scope_denied');
     const launchProfile = presetId ? readWorkflowRunLaunchProfileV1(heldWorkflowRun.birth, presetId) : null;
     const omissions = signIns?.startContentOmissions;
+    const projectLeftOut = Boolean(brought?.project && !project) || omissions?.includes('project_setup');
     // Action steps can choose content at runtime, after the requester prepares the Run.
     const hasChosenSkills = !omissions?.includes('skill') && sessionInput.capabilitySelection?.skills &&
       (await selectStartSkills({ spawnInput: sessionInput, readSkillRules: async () => null })).selected.length > 0;
     const hasChosenPrompts = !omissions?.includes('prompt_library') &&
       selectPromptStackSystemAppendEntriesV1({ surface: 'coding', sessionEntries: sessionInput.promptStack }).length > 0;
     const startContentItems = [
-      ...(omissions?.includes('project_setup') ? [{ kind: 'project_setup' as const, name: 'Project variables and setup', code: SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1 }] : []),
+      ...(projectLeftOut ? [{ kind: 'project_setup' as const, name: 'Project variables and setup', code: SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1 }] : []),
       ...(omissions?.includes('git_identity') ? [{ kind: 'git_identity' as const, name: 'Commit identity', code: 'content_unreadable' }] : []),
     ];
     const mcp = sessionInput.capabilitySelection?.mcp;
     // The guest picked a tool server, but this held Run cannot read their tool list.
-    const toolListUnreadable = !omissions?.includes('mcp_server') && guestRecipient && mcp && !areSessionMcpSelectionsEquivalent(mcp, { ...mcp, forceIncludeServerIds: [] });
+    const toolListUnreadable = !omissions?.includes('mcp_server') && (guestRecipient || pressed) && mcp && !areSessionMcpSelectionsEquivalent(mcp, { ...mcp, forceIncludeServerIds: [] });
     retainRestrictedSessionBirthCarrier(authorization, { birth,
       startValues: {
+        ...(project ? { project: true as const } : {}),
         ...(ownAgent ? { agent: ownAgent.definition } : {}),
         ...(launchProfile ? { launchProfile } : {}),
         ...(named ? { provider: named.provider } : {}),
         ...(startKeyNames.length > 0 ? { secretEnvironmentNames: startKeyNames } : {}),
-        ...(omissions?.includes('skill') || hasChosenSkills ? { skillsIncomplete: true } : {}),
-        ...(omissions?.includes('prompt_library') || hasChosenPrompts ? { prompts: { inheritedBlocks: [], sessionBlocks: [], incomplete: true } } : {}),
-        ...(omissions?.includes('mcp_server') || toolListUnreadable ? { mcp: { servers: [], unreadable: true } } : {}),
+        ...(brought?.skills ? { skills: brought.skills } : {}),
+        ...(brought?.skillsIncomplete || (!brought && (omissions?.includes('skill') || hasChosenSkills)) ? { skillsIncomplete: true } : {}),
+        ...(brought?.prompts ? { prompts: brought.prompts }
+          : !brought && (omissions?.includes('prompt_library') || hasChosenPrompts) ? { prompts: { inheritedBlocks: [], sessionBlocks: [], incomplete: true } } : {}),
+        ...(brought?.mcp ? { mcp: brought.mcp }
+          : !brought && (omissions?.includes('mcp_server') || toolListUnreadable) ? { mcp: { servers: [], unreadable: true } } : {}),
       },
       workflowStep: { runId, workDepth: input.workDepth, recipientFingerprint: recipient.bindingFingerprint,
-      ...(startContentItems.length ? { startContentNotice: { v: 1, items: startContentItems } } : {}),
-      // The Session's own process reads its key back from here, as every Session of another person does.
-      publishKey: async bornSessionId => {
-        const publication: Parameters<typeof publishRestrictedSpawnSessionKeyV1>[0] = { authorization, installation: installationRecipient,
-          sessionId: bornSessionId, dataKey: decodeBase64(birth.sessionDataKey), managedId, randomBytes, checkCurrent,
-          request: async (method, path, body, headers) => {
-            // A cold computer's own sign-in writes nothing by itself; this start's signature admits the Session's key.
-            const credential = ownScope ? await authority.authorizeRequest({ method, path, body }, signal) : { Authorization: `Bearer ${token}` };
-            if (!credential) throw new WorkflowSessionCompositionError('credential_scope_denied');
-            const response = await axios[method === 'POST' ? 'post' : 'put']<unknown>(`${serverHttpBaseUrl}${path}`, body, {
-              headers: { ...credential, ...headers }, ...(signal ? { signal } : {}), maxRedirects: 0, validateStatus: () => true });
-            return { status: response.status, ok: response.status === 200, body: response.data };
-          } };
-        if (selected.length > 0) await publishRestrictedSpawnSessionV1({ ...publication, authorization, selected,
-          createSessionCipher: createSessionDataKeyCipher });
-        else await publishRestrictedSpawnSessionKeyV1(publication);
-      } } });
+        ...(startContentItems.length ? { startContentNotice: { v: 1, items: startContentItems } } : {}),
+        publish: prepareWorkflowStepSessionPublication({ authorization, authority, installation: installationRecipient, selected,
+          encodedSessionKey: birth.sessionDataKey, managedId, enrolled, run: input }),
+      },
+    });
     return { authorization, admission: { ...input.admission, input: sessionInput, context: { ...input.admission.context,
       externalActionExecutionAuthorization: authorization, externalActionTarget: target } } };
   } finally {
     runDataKey.fill(0);
   }
+}
+
+/** A plain claimed Run uses the same scoped Session write and carries its admitted step grants. */
+async function preparePlainPressedWorkflowSessionStart(
+  input: Parameters<typeof prepareHeldWorkflowSessionStart>[0],
+  machineAdmission: NonNullable<StepAdmission['context']['machineAdmission']>,
+): ReturnType<typeof prepareHeldWorkflowSessionStart> {
+  const { runId, creationKey, machineId, installation, serverIdentityId, serverHttpBaseUrl, signal } = input;
+  const target = { kind: 'machine' as const, machineId };
+  const acceptedStep = input.isAcceptedStep(creationKey);
+  if (!acceptedStep) throw new WorkflowSessionCompositionError('credential_scope_denied');
+  const saved = input.credentials.pressedWorkflowRun;
+  const signIns = saved?.signIns;
+  const { secretReferenceOverlay, ...start } = input.admission.input;
+  const presetId = readLaunchValuesPresetIdV1({ admittedPreset: input.admission.context.admittedPresetSecretBindingsV1,
+    profileId: start.profileId });
+  const carried = selectRunStartEnvironmentV1(signIns?.startEnvironments, { ...start, profileId: presetId, secretReferenceOverlay });
+  const sessionInput = { ...start, ...(!carried && secretReferenceOverlay ? { secretReferenceOverlay } : {}),
+    ...(start.connectedServices ? { connectedServices: replaceWorkflowRunPoolsV1(start.connectedServices, signIns?.pools) } : {}) };
+  const lent = selectWorkflowStepSignInGrantsV1(signIns, signIns ? start.connectedServices : undefined);
+  if (!lent.ok) throw new WorkflowSessionCompositionError(lent.code, describeWorkflowStepSignInRefusalV1(lent));
+  const named = selectHeldWorkflowStepProvider(input.credentials, sessionInput.modelSelection, machineId);
+  if (named && !named.ok) throw new WorkflowSessionCompositionError(named.code, describeWorkflowStepProviderRefusalV1(named));
+  const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: creationKey, target, input: { creationKey } });
+  const minted = await mintExternalActionExecutionAuthorization({ actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, envelope, machineId,
+    serverHttpBaseUrl, enrolledWorkflowRunStep: { runId, creationKey }, signRequest: signAsThisComputer(input.credentials.token),
+    ...(signal ? { signal } : {}) });
+  if (!minted.ok) throw new WorkflowSessionCompositionError(minted.code, minted.code, undefined, undefined, undefined, minted.failureCause);
+  const { binding } = minted.authorization;
+  if (binding.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1 || binding.accountId !== machineAdmission.actorAccountId
+    || binding.custodianAccountId !== machineAdmission.custodianAccountId || binding.accountEncryptionMode !== 'plain'
+    || binding.serverIdentityId !== serverIdentityId || binding.installationId !== installation.installationId || binding.machineId !== machineId
+    || binding.requestId !== creationKey || binding.enrolledWorkflowRunStep?.runId !== runId
+    || binding.enrolledWorkflowRunStep.pressed !== true || binding.restrictedTarget !== true
+    || binding.restrictedSessionSpawnCodec || binding.sealsRequesterSignIn) throw new WorkflowSessionCompositionError('credential_scope_denied');
+  const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: minted.authorization, serverId: input.serverId,
+    serverIdentityId, serverHttpBaseUrl, target, installationId: installation.installationId, privateKey: installation.privateKey,
+    isCurrent: input.isCurrent, rootAdmitted: true, ...(signal ? { signal } : {}) });
+  const authority = authorization && readRestrictedSessionHttpAuthority(authorization, input.credentials.token);
+  if (!authorization || !authority) throw new WorkflowSessionCompositionError('credential_scope_denied');
+  const brought = readWorkflowStepStartContentV1(signIns, typeof acceptedStep === 'object' ? acceptedStep : undefined);
+  const { directory } = sessionInput;
+  const project = directory.kind === 'path' ? readRestrictedRunStartProjectV1(brought, directory.path) : undefined;
+  const projectLeftOut = Boolean(brought?.project && !project) || signIns?.startContentOmissions?.includes('project_setup');
+  const toolKeys = brought?.mcp && Object.fromEntries(listStartToolKeysV1(brought.mcp).flatMap(({ name }) => {
+    const value = brought.toolKeys?.[name];
+    return value === undefined ? [] : [[name, value]];
+  }));
+  const ownAgent = selectRunOwnAgentV1(signIns?.ownAgents, sessionInput.agentTarget);
+  const launchProfile = presetId ? saved?.launchProfiles?.find(profile => profile.id === presetId) : undefined;
+  const environment = { ...carried?.values, ...ownAgent?.secretEnvironment, ...named?.keys, ...toolKeys };
+  const startKeyNames = Object.keys(environment);
+  const selected = selectWorkflowStepSessionGrants({ connectedAccounts: lent.selected, project,
+    environment, startSkills: brought?.startSkills });
+  const publish = selected.length > 0 ? prepareWorkflowStepSessionPublication({ authorization, authority,
+    // The verified start places this Session here. Seal its grants to this installation's own registered keys.
+    installation: { installationId: installation.installationId, installationPublicKey: installation.publicKey,
+      installationXWingPublicKey: await readInstallationXWingPublicKey(installation) },
+    selected, enrolled: true, run: input,
+  }) : undefined;
+  retainRestrictedSessionBirthCarrier(authorization, {
+    startValues: { ...(named ? { provider: named.provider } : {}), ...(ownAgent ? { agent: ownAgent.definition } : {}),
+      ...(project ? { project: true as const } : {}), ...(launchProfile ? { launchProfile } : {}), ...(brought?.skills ? { skills: brought.skills } : {}),
+      ...(brought?.skillsIncomplete || (!brought && signIns?.startContentOmissions?.includes('skill')) ? { skillsIncomplete: true } : {}), ...(brought?.prompts ? { prompts: brought.prompts } : {}),
+      ...(brought?.mcp ? { mcp: brought.mcp } : {}), ...(startKeyNames.length > 0 ? { secretEnvironmentNames: startKeyNames } : {}) },
+    workflowStep: { runId, workDepth: input.workDepth, ...(publish ? { publish } : {}),
+      ...(projectLeftOut ? { startContentNotice: { v: 1, items: [{ kind: 'project_setup',
+        name: 'Project variables and setup', code: SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1 }] } } : {}) },
+  });
+  return { authorization, admission: { ...input.admission, input: sessionInput, context: { ...input.admission.context,
+    externalActionExecutionAuthorization: authorization, externalActionTarget: target } } };
 }

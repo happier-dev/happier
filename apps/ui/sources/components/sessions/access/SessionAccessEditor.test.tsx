@@ -160,7 +160,7 @@ describe('SessionAccessEditor', () => {
         await screen.pressByTestIdAsync('session-access-grant-account:alice');
         await screen.pressByTestIdAsync('session-access-retry:account:alice');
 
-        expect(intent.retryMutation).toHaveBeenCalledWith(failed.grant);
+        expect(intent.retryMutation).toHaveBeenCalledWith(failed.grant, 'account:alice');
     });
     it.each(['compact', 'full'] as const)('renders the same truthful inspection-only access projection in %s', async (presentation) => {
         const screen = await renderScreen(<SessionAccessEditor model={model({
@@ -325,22 +325,22 @@ describe('SessionAccessEditor', () => {
         const screen = await renderScreen(<SessionAccessEditor model={model()} actions={intent} presentation="compact" />);
         await screen.pressByTestIdAsync('session-access-grant-account:alice');
         await screen.pressByTestIdAsync('session-access-level:account:alice:view');
-        expect(intent.setAccessLevel).toHaveBeenCalledWith(alice.grant, 'view');
+        expect(intent.setAccessLevel).toHaveBeenCalledWith(alice.grant, 'view', 'account:alice');
         expect(intent.setPermissionDelegation).not.toHaveBeenCalled();
         await screen.pressByTestIdAsync('session-access-remove:account:alice');
-        expect(intent.requestRemove).toHaveBeenCalledWith(alice.grant);
+        expect(intent.requestRemove).toHaveBeenCalledWith(alice.grant, 'account:alice');
         expect(intent.confirmRemove).not.toHaveBeenCalled();
         const removableTeam: SessionAccessGrantRowModel = { ...team, requiredByTeamPolicy: false, removal: { kind: 'allowed' } };
         await screen.update(<SessionAccessEditor model={model({ revision: 2, grants: [alice, removableTeam] })} actions={intent} presentation="compact" />);
         await screen.pressByTestIdAsync('session-access-grant-team:acme');
         await screen.pressByTestIdAsync('session-access-remove:team:acme');
-        expect(intent.requestRemove).toHaveBeenCalledWith(team.grant);
+        expect(intent.requestRemove).toHaveBeenCalledWith(team.grant, 'team:acme');
         const confirmingTeam: SessionAccessGrantRowModel = {
             ...removableTeam, removal: { kind: 'confirming', consequences: ['Deploy key will be unavailable.'] },
         };
         await screen.update(<SessionAccessEditor model={model({ revision: 3, grants: [alice, confirmingTeam] })} actions={intent} presentation="compact" />);
         await screen.pressByTestIdAsync('session-access-remove-confirm:team:acme');
-        expect(intent.confirmRemove).toHaveBeenCalledWith(team.grant);
+        expect(intent.confirmRemove).toHaveBeenCalledWith(team.grant, 'team:acme');
     });
     it('offers the anchored composer editor a route into the full Collaboration surface', async () => {
         const intent = actions();
@@ -367,8 +367,11 @@ describe('SessionAccessEditor', () => {
     it('explains a policy lock and exposes no read-only mutations', async () => {
         const intent = actions();
         const screen = await renderScreen(<SessionAccessEditor model={model()} actions={intent} presentation="full" />);
+        expect(screen.getTextContent()).not.toContain('Team policy requires this access.');
         await screen.pressByTestIdAsync('session-access-level:team:acme');
-        expect(intent.explain).toHaveBeenCalledWith(team.level.kind === 'locked' ? team.level.reason : undefined);
+        // Said beneath the pressed row, where every held level's reason stands.
+        expect(screen.getTextContent()).toContain('Team policy requires this access.');
+        expect(intent.explain).not.toHaveBeenCalled();
         expect(intent.requestRemove).not.toHaveBeenCalled();
         await screen.update(<SessionAccessEditor model={model({ accessMode: 'read_only' })} actions={intent} presentation="full" />);
         await screen.pressByTestIdAsync('session-access-grant-account:alice');

@@ -117,8 +117,9 @@ export async function createRemoteManagedProviderSessionProjection<TLaunchAuthor
         throw new PluginError({ code: 'plugin_services_managed_provider_materialization_authority_changed',
           message: 'Remote managed gateway endpoint is invalid' });
       }
-      if (!input.capturedAgentProviderBinding || !input.metadata.model || !basis.runtimeCredentialTransport
-        || credentialPlaceholder === null || endpoint.locality !== 'loopback'
+      const transport = basis.runtimeCredentialTransport;
+      if (!input.capturedAgentProviderBinding || !input.metadata.model
+        || (credentialPlaceholder === null) !== (transport === null) || endpoint.locality !== 'loopback'
         || new URL(endpoint.normalizedUrl).hostname !== '127.0.0.1'
         || new URL(endpoint.normalizedUrl).protocol !== 'http:'
         || new URL(endpoint.normalizedUrl).pathname !== new URL(access.endpointUrl).pathname) {
@@ -133,7 +134,9 @@ export async function createRemoteManagedProviderSessionProjection<TLaunchAuthor
         runtimeBindingBasis: basis, model: input.metadata.model, endpointUrl: endpoint.normalizedUrl,
         modelSettings: input.metadata.modelSettings,
         compatibilityFingerprint: input.metadata.compatibilityFingerprint,
-        credential: { kind: 'apiKey', transport: basis.runtimeCredentialTransport, value: credentialPlaceholder },
+        credential: transport && credentialPlaceholder !== null
+          ? { kind: 'apiKey', transport, value: credentialPlaceholder }
+          : { kind: 'none' },
       });
     },
     isCurrent,

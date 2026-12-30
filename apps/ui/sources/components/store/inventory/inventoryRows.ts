@@ -20,7 +20,7 @@ import type { ManagedInventoryRow as InstalledRow } from './useManagedInventory'
 import { t } from '@/text';
 import type { ManagedInventoryAttention } from './inventoryAttention';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
-import { buildServiceCheckHref } from '@/components/projects/deployments/deploymentNavigation';
+import { buildDeploymentEnvironmentHref, buildServiceCheckHref } from '@/components/projects/deployments/deploymentNavigation';
 import { formatServiceCheckPeriod, readServiceCheckFacts, serviceCheckShownDefinition, serviceCheckStatusWord,
     serviceCheckTitle } from '@/components/projects/deployments/serviceCheckPresentation';
 import { isHomeMonitorEventSourceV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
@@ -47,6 +47,7 @@ export type ManagedInventoryRowPresentation = Readonly<{
     facts: SettingsCollectionRowFacts<ManagedInventoryField>;
     /** A route is display/navigation context, never an execution target or an admission grant. */
     home: Readonly<{ href: string | ReturnType<typeof buildPluginDetailRoute> | ReturnType<typeof buildStoreListingRoute> | null; scope: ServerAccountScope; onMachine?: (machine: MachineAdministrationTargetV1) => string }>;
+    backupHistoryHref?: string;
     machines: readonly MachineAdministrationTargetV1[] | null;
     projects: readonly string[] | null;
     /**
@@ -216,6 +217,7 @@ function presentInventoryRowInternal(
     let context: string | null = null;
     let href: ManagedInventoryRowPresentation['home']['href'];
     let onMachine: ManagedInventoryRowPresentation['home']['onMachine'];
+    let backupHistoryHref: string | undefined;
     let statuses: readonly string[] | null = null;
     let included = false;
     let machines: readonly MachineAdministrationTargetV1[] | null = input.machine ? [input.machine] : null;
@@ -250,12 +252,22 @@ function presentInventoryRowInternal(
             machines = portable(row.machineId) ? [portable(row.machineId)!] : null;
             break;
         case 'app':
-        case 'configuredBackup':
+        case 'configuredBackup': {
+            if (row.kind === 'app' && row.native.backupConfigured === true) {
+                const { owner, serverId, projectSourceId, id } = row.native.environment;
+                if (owner.kind !== 'account' || owner.accountId !== row.scope.accountId) {
+                    context = t('storeInstalled.backupConfigured');
+                    backupHistoryHref = buildDeploymentEnvironmentHref({
+                        serverId, projectSourceId, environmentId: id, tab: 'settings', section: 'backups',
+                    });
+                }
+            }
             title = row.native.title;
             href = row.home;
             if (!input.machine) machines = serverIdentityId && row.native.runtimeTargetLink
                 ? row.native.runtimeTargetLink.machines.flatMap(machineId => portable(machineId) ?? []) : null;
             break;
+        }
         case 'watchedService':
             title = row.native.name;
             href = machinePageHref({ door: 'rail', target: { serverId: row.scope.serverId, machineId: row.machineId },
@@ -337,7 +349,7 @@ function presentInventoryRowInternal(
             }
             break;
     }
-    return { row, home: { href, scope: row.scope, onMachine }, machines, projects, included,
+    return { row, home: { href, scope: row.scope, onMachine }, backupHistoryHref, machines, projects, included,
         facts: { key: row.key, title, context, status: statuses?.[0] ?? null, fields: {
             kind: [row.kind], status: statuses, machine: machines?.map(machine => inventoryMachineKey(row.scope, machine)) ?? null,
             project: projects,

@@ -17,6 +17,7 @@ import { t } from '@/text';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import type { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { BotTemplateSoftwareSetup } from './BotTemplateSoftwareSetup';
+import { selectBotTemplateMcpSecretInput } from './selectBotTemplateMcpSecretInput';
 
 export const EMPTY_BOT_TEMPLATE_SETUP: BotTemplateSetupSelectionsV1 = { software: [], accounts: [], mcpServers: [] };
 export const getBotTemplateSetupReadiness = checkBotTemplateSetupReadinessV1;
@@ -110,10 +111,8 @@ export function BotTemplateConnectionsSetup(props: ConnectionProps) {
                         const value = inputs[input.key];
                         return input.secret ? <Item key={input.key} testID={`bot-template-mcp-${need.key}-${input.key}`}
                             title={input.label} subtitle={value ? t('botTemplateRecipient.keySelected') : input.purpose}
-                            onPress={() => { void presentConnectSheet({ scope: props.scope, intent: 'link', service: { kind: 'key', suggestedName: input.label },
-                                ...(value?.t === 'savedSecret' ? { current: value.secretId } : {}) }).then(result => {
-                                if (result.kind !== 'dismissed') bindMcpInput(need.key, input.key, { t: 'savedSecret', secretId: result.secretRef });
-                            }); }} /> : <Item key={input.key} title={input.label} subtitle={input.purpose} showChevron={false} accessoryLayout="adaptive"
+                            onPress={() => { void selectBotTemplateMcpSecretInput({ scope: props.scope, label: input.label, current: value })
+                                .then(selected => { if (selected) bindMcpInput(need.key, input.key, selected); }); }} /> : <Item key={input.key} title={input.label} subtitle={input.purpose} showChevron={false} accessoryLayout="adaptive"
                                 rightElement={<FieldTextInput accessibilityLabel={input.label} value={value?.t === 'literal' ? value.v : ''}
                                     testID={`bot-template-mcp-${need.key}-${input.key}`} onChangeText={text => bindMcpInput(need.key, input.key, { t: 'literal', v: text })} />} />;
                     })}

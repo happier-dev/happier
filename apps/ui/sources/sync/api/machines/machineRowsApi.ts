@@ -1,8 +1,14 @@
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import type { ServerFetchOptions } from '@/sync/http/client';
 import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MACHINE_PREPARED_BIRTH_PROJECTION_V1, MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
-import { MachinePublishedRowWireV1Schema, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
-import { MACHINE_PRESENCE_EVENTS_PROJECTION_V1, MachinePresenceTransitionsV1Schema } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
+import { MACHINE_PAIRING_STATUS_QUERY_V1, MACHINE_RENTAL_WAKE_OWNER_QUERY_V1, MachinePublishedRowWireV1Schema, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
+import {
+    MACHINE_CARETAKING_OBSERVATION_PROJECTION_V1,
+    MACHINE_PRESENCE_EVENTS_PROJECTION_V1,
+    type MachineCaretakingObservationV1,
+    MachineCaretakingObservationV1Schema,
+    MachinePresenceTransitionsV1Schema,
+} from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
 import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { getCachedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -115,11 +121,60 @@ function assertMachineReadResponse(response: Response): void {
         { status: response.status, kind: response.status >= 500 ? 'server' : 'config' });
 }
 
+const machineDetailResponse = z.object({ machine: MachinePublishedRowWireV1Schema });
+
+/** Read the narrow projection that includes the public recipient of one named computer. */
+export async function readMachineActionBootstrap(params: Readonly<{
+    request: MachineRowsRequest;
+    machineId: string;
+    includeAccessClass?: true;
+    signal?: AbortSignal;
+}>): Promise<MachinePublishedRowV1 | null> {
+    const response = await params.request(`/v1/machines/${encodeURIComponent(params.machineId)}`, {
+        headers: { Accept: MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1,
+            ...(params.includeAccessClass ? { [MACHINE_ACCESS_CLASS_HTTP_HEADER_V1]: '1' } : {}) }, signal: params.signal,
+    }, {
+        requestOrigin: { owner: 'machine-rows', purpose: 'read-machine-rows',
+            callSite: 'sync/api/machines/machineRowsApi.ts#readMachineActionBootstrap' },
+    });
+    if (response.status === 404) return null;
+    assertMachineReadResponse(response);
+    const { machine } = machineDetailResponse.parse(await response.json());
+    if (machine.id !== params.machineId) throw new Error('Invalid Machine detail response');
+    return machine;
+}
+
+const machineCaretakingResponse = z.object({
+    machine: z.object({ id: z.string() }),
+    caretakingObservation: z.optional(MachineCaretakingObservationV1Schema),
+});
+
+/** An absent observation leaves caretaking status unknown on an older Home. */
+export async function readMachineCaretaking(params: Readonly<{
+    request: MachineRowsRequest;
+    machineId: string;
+    signal?: AbortSignal;
+}>): Promise<MachineCaretakingObservationV1 | null> {
+    const response = await params.request(`/v1/machines/${encodeURIComponent(params.machineId)}`, {
+        headers: { Accept: MACHINE_CARETAKING_OBSERVATION_PROJECTION_V1 }, signal: params.signal,
+    }, {
+        requestOrigin: { owner: 'machine-rows', purpose: 'read-machine-rows',
+            callSite: 'sync/api/machines/machineRowsApi.ts#readMachineCaretaking' },
+    });
+    if (response.status === 404) return null;
+    assertMachineReadResponse(response);
+    const { machine, caretakingObservation } = machineCaretakingResponse.parse(await response.json());
+    if (machine.id !== params.machineId) throw new Error('Invalid Machine detail response');
+    return caretakingObservation ?? null;
+}
+
 /** Exact selected IDs, not ordinary discovery: ephemeral targets retain exact admission. */
 type MachineRowsReadOptions = Readonly<{
     readTransport: CapturedServerReadTransport;
     signal?: AbortSignal;
     includeAccessClass?: boolean;
+    includePairingStatus?: true;
+    includeRentalWakeOwner?: true;
     projection?: typeof MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 | typeof MACHINE_PREPARED_BIRTH_PROJECTION_V1;
     /** Conditional mutation/readback witnesses must not borrow an older read. */
     fresh?: boolean;
@@ -129,7 +184,7 @@ type MachineRowsReadOptions = Readonly<{
 export function prepareMachineRows(params: MachineRowsReadOptions) {
     const transportKey = params.readTransport.key;
     const projection = params.projection ?? MACHINE_PRESENCE_EVENTS_PROJECTION_V1;
-    const reservation = selectedReads.reserve(JSON.stringify(['machine-exact-v1', transportKey, projection, params.includeAccessClass === true]), {
+    const reservation = selectedReads.reserve(JSON.stringify(['machine-exact-v1', transportKey, projection, params.includeAccessClass === true, params.includePairingStatus === true, params.includeRentalWakeOwner === true]), {
         scope: params.readTransport.scope ?? transportKey, signal: params.signal, fresh: params.fresh,
     });
     return {
@@ -146,7 +201,7 @@ export function prepareMachineRows(params: MachineRowsReadOptions) {
 export type PreparedMachineRows = ReturnType<typeof prepareMachineRows>;
 
 type MachineRowsRequest = (path: string, init: RequestInit, options?: ServerFetchOptions) => Promise<Response>;
-type MachineRowsSource = Pick<MachineRowsReadOptions, 'projection' | 'includeAccessClass'> & (
+type MachineRowsSource = Pick<MachineRowsReadOptions, 'projection' | 'includeAccessClass' | 'includePairingStatus' | 'includeRentalWakeOwner'> & (
     Readonly<{ readTransport: CapturedServerReadTransport; request?: MachineRowsRequest }>
     | Readonly<{ readTransport?: CapturedServerReadTransport; request: MachineRowsRequest }>
 );
@@ -156,7 +211,7 @@ export async function readMachineRows(params: MachineRowsSource & Readonly<{ mac
         return await prepareMachineRows({ ...params, readTransport: params.readTransport }).read(params.machineIds);
     }
     // A request-only carrier proves equivalence for the same callable and exact selection.
-    const key = JSON.stringify(['machine-exact-request-v1', params.projection ?? MACHINE_PRESENCE_EVENTS_PROJECTION_V1, params.machineIds, params.includeAccessClass === true]);
+    const key = JSON.stringify(['machine-exact-request-v1', params.projection ?? MACHINE_PRESENCE_EVENTS_PROJECTION_V1, params.machineIds, params.includeAccessClass === true, params.includePairingStatus === true, params.includeRentalWakeOwner === true]);
     return await selectedReads.run(key, params.machineIds, (ids, signal) => readMachineRowsBatch(params, ids, signal),
         { scope: params.request, signal: params.signal, fresh: params.fresh });
 }
@@ -197,10 +252,15 @@ async function readMachineRowsBatch(source: MachineRowsSource, ids: readonly str
             assertMachineReadResponse(response);
             return MachineReadBatchResponseV1Schema.parse(normalizeMachineBatchAccessClasses(await response.json()));
         };
+        const query = new URLSearchParams();
+        if (source.includePairingStatus) query.set(MACHINE_PAIRING_STATUS_QUERY_V1, '1');
+        if (source.includeRentalWakeOwner) query.set(MACHINE_RENTAL_WAKE_OWNER_QUERY_V1, '1');
+        const search = query.toString();
+        const path = search ? `/v1/machines/read-batch?${search}` : '/v1/machines/read-batch';
         const body = source.readTransport
-            ? await source.readTransport.read('/v1/machines/read-batch', init, { requestOrigin: REQUEST_ORIGIN }, consume)
+            ? await source.readTransport.read(path, init, { requestOrigin: REQUEST_ORIGIN }, consume)
             // Request-only API-token/embed Accounts have no shared read transport.
-            : await consume(await source.request!('/v1/machines/read-batch', init, { requestOrigin: REQUEST_ORIGIN }));
+            : await consume(await source.request!(path, init, { requestOrigin: REQUEST_ORIGIN }));
         const expected = new Set(machineIds);
         for (const row of body.results) {
             if (!expected.delete(row.machineId) || (row.status === 'found' && row.machine.id !== row.machineId)) {
@@ -222,6 +282,8 @@ export async function readMachineCensus(params: Readonly<{
     fresh?: boolean;
     validator?: string;
     compactRevoked?: true;
+    includePairingStatus?: true;
+    includeRentalWakeOwner?: true;
     daemonStateScope?: 'active';
     /** Shared Home+Account key for coalescing ambient census reads when no captured readTransport is supplied. */
     sharedScopeKey?: string;
@@ -229,6 +291,8 @@ export async function readMachineCensus(params: Readonly<{
     const query = new URLSearchParams({ includeRevoked: 'true' });
     if (params.compactRevoked) query.set('revokedProjection', 'compact');
     if (params.daemonStateScope) query.set('daemonStateScope', params.daemonStateScope);
+    if (params.includePairingStatus) query.set(MACHINE_PAIRING_STATUS_QUERY_V1, '1');
+    if (params.includeRentalWakeOwner) query.set(MACHINE_RENTAL_WAKE_OWNER_QUERY_V1, '1');
     const path = `/v1/machines?${query}`;
     const headers = new Headers(params.headers);
     const rawAuthorization = headers.get('Authorization');

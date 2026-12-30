@@ -66,21 +66,6 @@ type Primitive = Readonly<{
 
 const num = (value: number) => String(Number(value.toFixed(4)));
 const channels = ['R', 'G', 'B'] as const;
-const LUMA =
-  '0.2126 0.7152 0.0722 0 0 0.2126 0.7152 0.0722 0 0 0.2126 0.7152 0.0722 0 0 0 0 0 1 0';
-
-function rgb(hex: string): [number, number, number] {
-  const match = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/iu.exec(
-    hex.trim(),
-  );
-  return match
-    ? ([1, 2, 3].map((i) => parseInt(match[i]!, 16) / 255) as [
-        number,
-        number,
-        number,
-      ])
-    : [0, 0, 0];
-}
 const hex = (values: readonly number[]) =>
   `#${values
     .map((value) =>
@@ -106,29 +91,27 @@ function primitives(grading: DesignGrading): Primitive[] {
     },
   };
   if (grading.kind === 'duotone') {
-    const shadows = rgb(grading.shadows);
-    const highlights = rgb(grading.highlights);
+    // Use luminance as a mask for the two CSS paints, then restore the source alpha.
+    // Flood colors read the frame's live CSS tokens in every renderer and in exported markup.
     return [
       {
         tag: 'feColorMatrix',
         attributes: {
           in: 'SourceGraphic',
           type: 'matrix',
-          values: LUMA,
+          values: '0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.2126 0.7152 0.0722 0 0',
           result: 'luma',
         },
       },
+      { tag: 'feFlood', attributes: { 'flood-color': grading.shadows, result: 'shadows' } },
+      { tag: 'feComposite', attributes: { in: 'shadows', in2: 'luma', operator: 'out', result: 'dark' } },
+      { tag: 'feFlood', attributes: { 'flood-color': grading.highlights, result: 'highlights' } },
+      { tag: 'feComposite', attributes: { in: 'highlights', in2: 'luma', operator: 'in', result: 'light' } },
       {
-        tag: 'feComponentTransfer',
-        attributes: { in: 'luma', result: 'graded' },
-        children: channels.map((channel, i) => ({
-          tag: `feFunc${channel}`,
-          attributes: {
-            type: 'table',
-            tableValues: `${num(shadows[i]!)} ${num(highlights[i]!)}`,
-          },
-        })),
+        tag: 'feComposite',
+        attributes: { in: 'dark', in2: 'light', operator: 'arithmetic', k1: '0', k2: '1', k3: '1', k4: '0', result: 'duotone' },
       },
+      { tag: 'feComposite', attributes: { in: 'duotone', in2: 'SourceGraphic', operator: 'in', result: 'graded' } },
       blend,
     ];
   }
@@ -224,6 +207,13 @@ function readGrading(
     composite?.tag === 'feComposite'
       ? Math.round(Number(composite.attributes.k2) * 100)
       : 100;
+  const tones = new Map(kids.filter(node => node.tag === 'feFlood')
+    .map(node => [node.attributes.result, node.attributes['flood-color']] as const));
+  const shadows = tones.get('shadows');
+  const highlights = tones.get('highlights');
+  if (shadows && highlights) return { kind: 'duotone', shadows, highlights, opacity };
+
+  // Previously authored literal Duotone filters remain readable until their next edit.
   const table = kids.find(
     (node) =>
       node.tag === 'feComponentTransfer' && funcs(node)[0]?.type === 'table',

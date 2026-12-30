@@ -232,6 +232,13 @@ export function readSessionCreationCorrespondence(metadata: unknown): SessionCre
   return correspondence.success ? correspondence.data : null;
 }
 
+/** A placed Session can outlive the workspace holder that serves it. */
+export function requiresManagedSessionWorkspace(metadata: unknown): boolean {
+  const recipe = readSessionCreationCorrespondence(metadata)?.recipe;
+  return recipe !== undefined && (recipe.inPlaceWorkspace !== undefined || !recipe.managedPlacementEnded && (recipe.managedTargetPlacement !== undefined
+    || recipe.projectFilesOrigin?.targetWorkspace.kind === 'managed'
+    || recipe.managedCreationOrigin !== undefined && recipe.managedCreation !== undefined));
+}
 
 export function normalizeSessionCreationOrganizationPlacementV1(
   input: z.input<typeof SessionOrganizationPlacementV1Schema> | undefined,

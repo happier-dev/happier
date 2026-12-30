@@ -73,7 +73,7 @@ describe('updateAccountSettingsV2WithRetry canonical mutation contract', () => {
   });
 
   it('clears a saved depth of four without changing the other Account settings', async () => {
-    let saved: unknown = { showLineNumbers: true, workDepthLimit: 4 };
+    let saved: Record<string, unknown> = { showLineNumbers: true, workDepthLimit: 4 };
     const result = await updateAccountSettingsV2WithRetry({
       credentials: createTokenOnlyCredentials(),
       mutation: { operations: [{ op: 'set', key: 'workDepthLimit', value: null }] },
@@ -82,7 +82,8 @@ describe('updateAccountSettingsV2WithRetry canonical mutation contract', () => {
         resolveAccountEncryptionMode: async () => 'plain',
         updateSettings: async request => {
           expect(request.expectedVersion).toBe(4);
-          if (request.content.t === 'plain') saved = request.content.v;
+          if (request.content?.t !== 'plain') throw new Error('Expected a plain settings update');
+          saved = request.content.v;
           return { success: true, version: 5 };
         },
       },

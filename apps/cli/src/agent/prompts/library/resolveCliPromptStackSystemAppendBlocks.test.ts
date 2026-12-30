@@ -299,7 +299,6 @@ async function startPromptPreparationDispatch(prepare: () => Promise<string>, op
     subscribeRuntimeEvents: () => () => {}, respondToPermission: vi.fn(async () => {}),
     cancelTurn: vi.fn(async () => {}), readSessionIdentity: () => ({ sessionId: 'native-session' }),
     updateSessionRuntimeConfig: vi.fn(async () => {}), resetOrDisposeRuntime: vi.fn(async () => {}),
-    shouldResumeAfterPermissionModeChange: () => true,
   } as unknown as Options['runtime'];
   let done = false;
   const messageBuffer = new MessageBuffer();

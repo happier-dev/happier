@@ -2,7 +2,7 @@ import { HomeCarrierPolicyError } from '@happier-dev/cli-common/homeEnrollment';
 import { ACCOUNT_DIRECTORY_ERROR_CODES_V1, AccountDirectoryErrorCodeV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { isHomeIdentityMismatch } from '@/auth/flows/authenticationFailure';
 import { resolveHomeDisplayAddressForUrl } from '@/components/settings/server/homeDisplayName';
-import { AccountDirectoryRequestError } from '@/sync/api/accountDirectory/accountDirectoryClient';
+import { AccountDirectoryRequestError, AccountDirectoryResponseError } from '@/sync/api/accountDirectory/accountDirectoryClient';
 import { readHomeTransportFailure } from '@/sync/http/client';
 import { NonRetryableServerResponseError, RetryableServerResponseError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { t } from '@/text';
@@ -105,7 +105,8 @@ export function describeAccountServiceFailure(code: AccountServiceFailureCode): 
                 case 'partial_commit':
                     return homeEnrollmentFailure(t('connect.homeEnrollmentPartialCommitBody'));
                 case 'transport_unavailable':
-                    return homeEnrollmentFailure(t('connect.homeEnrollmentRetryBody'));
+                    return homeEnrollmentFailure(t(code.reason === 'relays_missing'
+                        ? 'connect.browserHomeUnreachable' : 'connect.homeEnrollmentRetryBody'));
                 case 'failed':
                     return code.reason === NATIVE_CRYPTO_WORKER_UNAVAILABLE_CODE
                         ? { title: t('connect.updateRequiredTitle'), body: t('connect.updateRequiredBody') }
@@ -224,6 +225,13 @@ export function describeHomeOAuthFinalizeFailure(code: string, status: number, h
     if (code === 'signup-disabled') {
         return { title: t('errors.permissionDenied'), body: t('errors.signupDisabled'), action: { kind: 'leave', label: t('common.done') } } as const;
     }
+    if (code === 'keyless-disabled') {
+        return {
+            title: t('errors.permissionDenied'),
+            body: t('settingsAccount.accountServiceOAuth.keylessDisabled'),
+            action: { kind: 'leave', label: t('common.done') },
+        } as const;
+    }
     if (code === 'not-eligible') {
         return {
             ...oauthError('notAllowed'),
@@ -242,13 +250,17 @@ export function describeHomeOAuthFinalizeFailure(code: string, status: number, h
 
 /** A Directory write can refuse a stale target or leave the outcome unconfirmed. */
 export function describeAccountDirectoryMutationFailure(error: unknown, operation: 'set_preferred' | 'remove'): string {
+    if (readHomeTransportFailure(error) !== null) return t('errors.scmOutcomeUnknown');
     if (!(error instanceof AccountDirectoryRequestError)) return t('errors.operationFailed');
     if (error.code === ACCOUNT_DIRECTORY_ERROR_CODES_V1.invalidToken) return t('settingsAccount.accountServiceReconnectDescription');
     if (operation === 'set_preferred' && error.status === 404 && error.code === ACCOUNT_DIRECTORY_ERROR_CODES_V1.directoryUnavailable) {
         return t('settingsAccount.accountServicePreferredHomeMissing');
     }
     if (error.status === 408 || error.status >= 500) return t('errors.scmOutcomeUnknown');
-    return error.code ? describeAccountServiceFailure({ source: 'directory', code: error.code }).body : t('errors.operationFailed');
+    if (error.code) return describeAccountServiceFailure({ source: 'directory', code: error.code }).body;
+    if (error.status === 401) return t('settingsAccount.accountServiceReconnectDescription');
+    if (error.status === 403) return t('errors.permissionDenied');
+    return t('errors.operationFailed');
 }
 
 export function describeAccountHomeUnlinkFailure(
@@ -266,6 +278,9 @@ export function describeAccountHomeUnlinkFailure(
             default:
                 return unreachable(result.reason);
         }
+    }
+    if (result.error instanceof AccountDirectoryResponseError || readHomeTransportFailure(result.error) !== null) {
+        return t('errors.scmOutcomeUnknown');
     }
     if (result.error instanceof AccountDirectoryRequestError) {
         if (result.error.status === 401) return t('server.homes.signInAgainTitle', { name: homeName });
@@ -300,7 +315,9 @@ export function describeAccountPostAuthResultReason(
         case 'account_connected_no_homes':
             return t('settingsAccount.accountServiceOAuth.noHomes.body');
         case 'home_material_required':
-            return t('welcome.accountKeyDescription', { service: homeName });
+            return result.reason === 'invalid_material'
+                ? t('connect.invalidSecretKey')
+                : t('welcome.accountKeyDescription', { service: homeName });
         case 'failure':
             if (result.recovery === 'reauthenticate_account') return t('settingsAccount.accountServiceDiscoveryUnavailableDescription');
             if (result.recovery === 'use_home_auth') {

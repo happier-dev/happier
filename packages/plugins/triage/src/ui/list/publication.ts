@@ -2,7 +2,7 @@ import type { TriageListRowV1 } from '../../projection/listWindow.js';
 import { triageEntryRowKey } from '../../projection/listWindow.js';
 import type { TriageListWindowChangeV1, TriageListWindowSnapshotV1 } from '../../projection/listWindowStore.js';
 import { sameTriagePreviewAddressV1 } from '../../projection/listWindowPreview.js';
-import { readTriageTaskBlockerNameV1, type TriageListItemV1 } from './sections.js';
+import { readTriageTaskBlockerNameV1, sameTriageTaskTransitionsV1, type TriageListItemV1 } from './sections.js';
 
 export type TriageListItemPlannerV1 = (
   rows: readonly TriageListRowV1[], previous: readonly TriageListItemV1[], incremental?: boolean,
@@ -73,6 +73,7 @@ export function createTriageListPublicationV1() {
           || previousPreview?.nativeHead !== itemPreview?.nativeHead
           || (itemPreview?.nativeHead !== undefined && previousPreview?.headSha !== itemPreview.headSha)
           || previous.row.sourceInstanceId !== item.row.sourceInstanceId
+          || !sameTriageTaskTransitionsV1(previous, item)
           || previous.row.detailKind !== item.row.detailKind || previous.row.detail !== item.row.detail
           || (previous.signal === null) !== (item.signal === null)
           || (previous.agent === null) !== (item.agent === null);

@@ -3,6 +3,8 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { encodeBase64, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { createPortablePathCollisionRegistry, isPortableRelativePath } from '@happier-dev/plugin-sdk/protocol';
 import type { z } from 'zod/v4';
+import { designBlockParameterKey } from '../artifacts/designBlocks.js';
+import { projectDesignFrameHandoff } from '../artifacts/designExport.js';
 import { sameDesignInlineStyles, sameDesignLayerTree } from '../artifacts/designMarkup.js';
 
 import {
@@ -12,15 +14,18 @@ import {
     collectDesignFrameAssetIds, computeRepoFrameRevision, createDesignRepoFrameEntries, decodeDesignRepoFrame, decodeDesignRepoManifest, decodeDesignRepoWork,
     encodeDesignRepoFrame, encodeDesignRepoManifest, type DesignRepoManifest,
 } from '../artifacts/designRepoFormat.js';
-import { collectDesignSceneAssetIds, designLayerEditUsesMode, DesignWorkV1Schema, type DesignFrameV1, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
-import { editDesignWithLinkedTokens } from '../render/resolveDesignRenderScene.js';
+import {
+    collectDesignSceneAssetIds, designLayerEditRemovesToken, designLayerEditUsesMode, DesignWorkV1Schema,
+    setDesignWorkPages, type DesignFrameV1, type DesignWorkV1,
+} from '../artifacts/designWorkV1.js';
+import { designWorkWithEffectiveTokens, editDesignWithLinkedTokens } from '../render/resolveDesignRenderScene.js';
 import { readDeclaredDesignTokens } from '../sources/extractDesignEvidence.js';
 import { applyDesignFrameOperations, checksAfterEdit } from './designFrameEditing.js';
 import type { DesignBreakpointProjection } from '../artifacts/designSystemV1.js';
 import {
     DESIGN_REPO_DIRECTORY, DESIGN_REPO_MANIFEST, DESIGN_REPO_MEDIA_CHUNK_BYTES, DesignRepoRefSchema,
     type DesignRepoAssetChunkRequest, type DesignRepoAssetChunkResult, type DesignRepoAssetDemand,
-    type DesignRepoFrameEditInputSchema, type DesignRepoListResult, type DesignRepoMarkupConfirmation, type DesignRepoRef, type DesignRepoSaveBasis, type DesignRepoSaveResult,
+    type DesignRepoFrameEditInputSchema, type DesignRepoListResult, type DesignRepoMarkupConfirmation, type DesignRepoPagesInputSchema, type DesignRepoRef, type DesignRepoSaveBasis, type DesignRepoSaveResult,
 } from './designRepoContracts.js';
 
 type AdmitCheckout = NonNullable<NonNullable<PluginInvocationContext['services']['worktreeEnvironment']>['admitCheckout']>;
@@ -35,7 +40,7 @@ type RepoMedia = Readonly<{ assets: readonly DesignPackageAssetV1[]; fontFaces?:
 type CopyInput = Readonly<{ ref: DesignRepoRef; title: string; work: DesignWorkV1; media?: RepoMedia }>;
 type SaveInput = Omit<CopyInput, 'title'> & Readonly<{
     repoSaveBasis: DesignRepoSaveBasis; before: DesignWorkV1; title?: string; confirmUnsupportedMarkup?: DesignRepoMarkupConfirmation;
-    linkedTokens?: true;
+    linkedTokens?: true; preserveTokenBindings?: true;
 }>;
 
 function fail(code: string, message: string, details?: JsonValue): never {
@@ -461,11 +466,12 @@ export async function editDesignRepoFrame(checkout: DesignRepoCheckout, input: z
     const { ref, repoSaveBasis, confirmUnsupportedMarkup, edit } = input;
     const { frameId, expectedFrameRevision, operations, allowLocked } = edit;
     const manifest = await readManifest(checkout, ref, repoSaveBasis.manifestHash);
-    const { opened, operands } = await openDesignRepoManifest(checkout, ref, manifest, {
+    const source = await openDesignRepoManifest(checkout, ref, manifest, {
         includeAssets: false, repoSaveBasis, verifyAllObserved: false,
         // A token edit needs the linked tokens; every other edit reads only its frames.
         linkedTokens: operations.some(designLayerEditUsesMode),
     });
+    const { opened } = source;
     const before = opened.work;
     const frame = before.frames[frameId];
     if (frame?.frameRevision !== expectedFrameRevision) {
@@ -482,8 +488,9 @@ export async function editDesignRepoFrame(checkout: DesignRepoCheckout, input: z
     }
     const saved = await writeDesignRepoWork(checkout, { ref, repoSaveBasis, before, work: updated.data, confirmUnsupportedMarkup,
         ...(opened.repoTokenModes ? { linkedTokens: true } : {}),
+        ...(operations.some(designLayerEditRemovesToken) ? { preserveTokenBindings: true } : {}),
         ...(asset ? { media: { assets: [asset] } } : {}),
-    }, manifest, operands);
+    }, manifest, source);
     const frameRevision = saved.frameRevisions[frameId]!;
     updated.data.frames[frameId] = { ...updated.data.frames[frameId]!, frameRevision };
     const [designCheck] = await checksAfterEdit({ ref, repoSaveBasis: saved.repoSaveBasis }, updated.data, [frameId],
@@ -492,20 +499,59 @@ export async function editDesignRepoFrame(checkout: DesignRepoCheckout, input: z
         ...(designCheck ? { designCheck } : {}) };
 }
 
-export function saveDesignRepoWork(checkout: DesignRepoCheckout, input: SaveInput): Promise<DesignRepoSaveResult> {
-    return writeDesignRepoWork(checkout, input);
+export async function updateDesignRepoPages(checkout: DesignRepoCheckout, input: z.output<typeof DesignRepoPagesInputSchema>) {
+    const { ref, repoSaveBasis, confirmUnsupportedMarkup, pages } = input;
+    const manifest = await readManifest(checkout, ref, repoSaveBasis.manifestHash);
+    const source = await openDesignRepoManifest(checkout, ref, manifest, {
+        includeAssets: false, repoSaveBasis, verifyAllObserved: false,
+    });
+    const { opened, operands } = source;
+    const before = opened.work;
+    const updated = DesignWorkV1Schema.safeParse(setDesignWorkPages(before, pages));
+    if (!updated.success) fail('design_invalid_edit', 'The updated work has invalid scene references.');
+    const work = updated.data;
+    const saved = await writeDesignRepoWork(checkout, { ref, repoSaveBasis, before, work, confirmUnsupportedMarkup, observeSceneAssets: true }, manifest, source);
+    // This receipt includes the full Work, so it can also acknowledge the retained frames it read.
+    const files = { ...saved.repoSaveBasis.files };
+    for (const id of Object.keys(work.frames)) {
+        const entry = manifest.value.frames[id]!;
+        for (const file of frameFiles(entry)) files[file] = operands.hashes.get(file)!;
+    }
+    const diagnostics = opened.diagnostics.filter(({ file }) => Object.hasOwn(files, file));
+    return { ...saved, repoSaveBasis: { ...saved.repoSaveBasis, files }, work, diagnostics };
 }
 
-async function writeDesignRepoWork(checkout: DesignRepoCheckout, input: SaveInput,
-    observed?: ObservedManifest, operands?: Awaited<ReturnType<typeof openDesignRepoManifest>>['operands']): Promise<DesignRepoSaveResult> {
+export function saveDesignRepoWork(checkout: DesignRepoCheckout, input: SaveInput): Promise<DesignRepoSaveResult> {
+    return writeDesignRepoWork(checkout, { ...input, observeSceneAssets: true });
+}
+
+function removedWorkTokenNames(previous: DesignRepoManifest, work: DesignWorkV1) {
+    const next = new Map(work.themeModes.map(mode => [mode.id, mode.tokens]));
+    return previous.themeModes.flatMap(({ id, tokens }) => {
+        const retained = next.get(id);
+        const names = Object.keys(tokens).filter(name => !retained || !Object.hasOwn(retained, name));
+        return names.length ? [{ id, names }] : [];
+    });
+}
+
+async function writeDesignRepoWork(checkout: DesignRepoCheckout,
+    input: SaveInput & { observeSceneAssets?: true },
+    observed?: ObservedManifest, source?: Awaited<ReturnType<typeof openDesignRepoManifest>>): Promise<DesignRepoSaveResult> {
     const { ref, repoSaveBasis, before, work, media } = input;
     const write = writer(checkout);
     const folder = folderPath(ref);
-    const { value: previous, eol, manifestHash } = observed ?? await readManifest(checkout, ref, repoSaveBasis.manifestHash);
+    const manifestBasis = observed ?? await readManifest(checkout, ref, repoSaveBasis.manifestHash);
+    const { value: previous, eol, manifestHash } = manifestBasis;
+    const removedNames = removedWorkTokenNames(previous, work);
+    // Restores can remove a token incidentally, so also check for surviving bindings there.
+    const recoveryRemovals = input.preserveTokenBindings ? removedNames : [];
+    const retainedParameters = new Set(work.parameters?.map(({ key }) => key));
+    const removedParameters = new Set(previous.parameters?.map(({ key }) => key).filter(key => !retainedParameters.has(key)));
+    let operands = source?.operands;
     const { assets, fontFaces, pending: addedAssets } = planAssets(work, media, previous);
     const files = { ...repoSaveBasis.files };
     const pathsToGuard: Record<string, string | null> = {};
-    if (input.linkedTokens) {
+    if (input.linkedTokens || recoveryRemovals.length) {
         for (const file of linkedSystemPaths(previous.designSystemRef)) {
             const hash = repoSaveBasis.systemFiles?.[file];
             if (hash === undefined) conflict(file);
@@ -518,6 +564,43 @@ async function writeDesignRepoWork(checkout: DesignRepoCheckout, input: SaveInpu
         files[file] = hash;
         pathsToGuard[folder + file] = hash;
     };
+    const guardBindingFrames = () => {
+        // Sibling edits can add bindings without changing the manifest. Guard the observed frame
+        // versions through publication, including frames that this save leaves untouched.
+        for (const file of Object.values(previous.frames).flatMap(frameFiles)) {
+            if (operands && repoSaveBasis.files[file] !== operands.hashes.get(file)) conflict(file);
+            guard(file);
+        }
+    };
+    if (recoveryRemovals.length || removedParameters.size) {
+        const read = source ?? await openDesignRepoManifest(checkout, ref, manifestBasis, {
+            includeAssets: false, repoSaveBasis, verifyAllObserved: false, linkedTokens: recoveryRemovals.length > 0,
+        });
+        operands = read.operands;
+        const effective = recoveryRemovals.length ? designWorkWithEffectiveTokens(work, read.opened.repoTokenModes) : work;
+        const modes = new Map(effective.themeModes.map(mode => [mode.id, mode]));
+        const removed = recoveryRemovals.flatMap(({ id, names }) => {
+            const mode = modes.get(id) ?? effective.themeModes[0];
+            const missing = names.filter(name => !mode || !Object.hasOwn(mode.tokens, name));
+            return missing.length ? [{ mode, names: new Set(missing) }] : [];
+        });
+        if (removed.length || removedParameters.size) {
+            guardBindingFrames();
+            const frames = Object.values(effective.frames);
+            const parameterStillBound = removedParameters.size > 0 && frames.some(frame =>
+                Object.values(frame.layerTree.nodes).some(layer => {
+                    const key = designBlockParameterKey(layer);
+                    return key !== undefined && removedParameters.has(key);
+                }));
+            const tokenStillBound = removed.some(({ mode, names }) => {
+                const tokenScope = { ...effective, themeModes: mode ? [mode] : [] };
+                return frames.some(frame => projectDesignFrameHandoff(tokenScope, frame).tokenNames.some(name => names.has(name)));
+            });
+            if (parameterStillBound || tokenStillBound) fail('design_invalid_edit', 'The updated work has invalid scene references.');
+        }
+    } else if (removedNames.length) {
+        guardBindingFrames();
+    }
     const guardExistingAsset = (assetId: string, selectedBytes?: Uint8Array) => {
         const file = previous.assets[assetId]?.file;
         if (file) guard(file, selectedBytes);
@@ -578,8 +661,8 @@ async function writeDesignRepoWork(checkout: DesignRepoCheckout, input: SaveInpu
                 if (!bytes || pathsToGuard[folder + file] !== hash) conflict(file);
             }
         }
-        const decoded = entry && oldHtml ? decodeDesignRepoFrame(entry, oldHtml, oldCss) : undefined;
-        const encoded = encodeDesignRepoFrame(next, decoded?.eol ?? { html: eol, css: eol });
+        const decoded = entry && oldHtml ? decodeDesignRepoFrame(entry, oldHtml, oldCss, html) : undefined;
+        const encoded = encodeDesignRepoFrame(next, decoded?.eol ?? { html: eol, css: eol }, decoded?.layout);
         if (html && !sameBytes(oldHtml, encoded.html)) {
             writes.push({ frame, field: 'file', bytes: encoded.html, replace: entry !== undefined });
         }
@@ -602,6 +685,18 @@ async function writeDesignRepoWork(checkout: DesignRepoCheckout, input: SaveInpu
     const manifest = { ...manifestFields(work), title: input.title ?? previous.title, frames, assets, fontFaces,
         ...(previous.designSystemRef ? { designSystemRef: previous.designSystemRef } : {}) };
     const manifestChanged = !pluginJsonValuesEqual(manifest, previous);
+    // Full Work receipts can introduce media through an externally edited frame. Observe only the
+    // newly required members, keeping the caller's hashes for bytes it has already seen.
+    if (input.observeSceneAssets) {
+        const unobserved = [...collectDesignSceneAssetIds(work, fontFaces)].flatMap(id => {
+            const file = previous.assets[id]?.file;
+            return file && !Object.hasOwn(files, file) ? [file] : [];
+        });
+        for (const [file, bytes] of await readOperands(checkout, ref, unobserved)) {
+            if (bytes === undefined) missing(file);
+            files[file] = computeSha256HexDigest(bytes);
+        }
+    }
     const stageAssets = () => Object.values(assets).flatMap(asset => {
         const bytes = addedAssets.get(asset.file);
         if (!bytes) return [];
@@ -622,7 +717,7 @@ async function writeDesignRepoWork(checkout: DesignRepoCheckout, input: SaveInpu
         return { repoSaveBasis: { ...repoSaveBasis, files }, frameRevisions,
             workspaceFileWrite: { workspaceId: ref.workspaceId, path, hash } };
     }
-    if (!manifestChanged && writes.length === 0 && !addedAssets.size) return { repoSaveBasis, frameRevisions };
+    if (!manifestChanged && writes.length === 0 && !addedAssets.size) return { repoSaveBasis: { ...repoSaveBasis, files }, frameRevisions };
 
     await Promise.all([
         ...writes.map(async member => {

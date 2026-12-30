@@ -213,11 +213,16 @@ export async function executeDesktopActivityOverlayInteractionWithResult(
     return result;
 }
 
+export type DesktopActivityOverlayWindowStateEvent = DesktopActivityOverlayWindowStatePayload | Readonly<{
+    availability: Partial<DesktopHostAvailability>;
+    displayPlacementChanged?: true;
+}>;
+
 export async function listenDesktopActivityOverlayWindowState(
-    handler: (payload: DesktopActivityOverlayWindowStatePayload) => void,
+    handler: (payload: DesktopActivityOverlayWindowStateEvent) => void,
 ): Promise<() => void> {
     await requireDesktopHostRole('activity');
-    return listenDesktopHostEvent<DesktopActivityOverlayWindowStatePayload>(DESKTOP_ACTIVITY_OVERLAY_EVENTS.state, handler);
+    return listenDesktopHostEvent<DesktopActivityOverlayWindowStateEvent>(DESKTOP_ACTIVITY_OVERLAY_EVENTS.state, handler);
 }
 
 export async function listenDesktopActivityOverlayInteraction(

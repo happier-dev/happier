@@ -25,7 +25,8 @@ it.runIf(!!nativeDocker)('discovers and renders required app bindings for Docker
             cwd: request.cwd, env: request.env, input: request.stdin, encoding: 'utf8',
         });
         if (result.error) throw result.error;
-        return { exitCode: result.status, stdout: result.stdout, stderr: result.stderr };
+        if (result.status === null) throw new Error('Compose process did not return an exit status');
+        return { exitCode: result.status, stdout: result.stdout.toString(), stderr: result.stderr.toString() };
     };
     const project = async (required: string) => {
         const carrier = createAttachmentRuntimeCarrierForHost({ source, redaction, assertCurrent: source.assertCurrent,

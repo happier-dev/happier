@@ -15,9 +15,10 @@ import {
     ServerFetchAbortedForServerSwitchError,
     StaleServerGenerationError,
 } from '@/sync/http/client';
-import { getActiveServerCertificateEndpoint, getActiveServerHomeCarrier, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { getActiveServerCertificateEndpoint, getActiveServerHomeCarrier, getActiveServerSnapshot, subscribeActiveServer } from '@/sync/domains/server/serverRuntime';
 import {
     areServerProfileIdentifiersEquivalent,
+    getSavedHomeConnectionAddress,
     getServerProfileById,
     isOtherIdentifiedHomeAtLoopbackUrl,
     readActiveHomeTransport,
@@ -38,8 +39,7 @@ import { recordAccountStoredContentServerRequirements } from '@/sync/http/accoun
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import type { ResolvedServerScopedTransport } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
-import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
-import { isServerRuntimeTransportPublished, requiresSelectedTransportAtCanonicalLoopback } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
+import { isServerRuntimeTransportPublished, requiresSelectedHomeTransport } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { isAbortError } from '@/sync/http/abortError';
 import { resolveIndependentHttpsServerOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 
@@ -108,7 +108,8 @@ const endpointCache = new AsyncTtlCache<ServerFeaturesSnapshot>({
     successTtlMs: TTL_READY_MS,
     errorTtlMs: TTL_ERROR_NETWORK_MS,
 });
-const snapshotListeners = new Set<(invalidated: boolean) => void>();
+const snapshotListeners = new Map<(invalidated: boolean) => void, readonly string[] | undefined>();
+let unsubscribeSnapshotActiveHome: (() => void) | undefined;
 const retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const transientRetryAtByHome = new Map<string, number>();
 const PUBLIC_SNAPSHOT_STORAGE_PREFIX = 'server-features-snapshot-v1:';
@@ -200,7 +201,7 @@ function persistPublicSnapshot(cacheKey: string): void {
 }
 
 function notifyServerFeaturesSnapshotChanged(invalidated = false): void {
-    for (const listener of snapshotListeners) {
+    for (const listener of snapshotListeners.keys()) {
         listener(invalidated);
     }
 }
@@ -211,16 +212,31 @@ function clearSnapshotRetry(cacheKey: string): void {
     retryTimers.delete(cacheKey);
 }
 
+function hasSnapshotDemand(cacheKey: string): boolean {
+    if (snapshotListeners.size === 0) return false;
+    const activeKey = getCacheKey();
+    for (const serverIds of snapshotListeners.values()) {
+        if (serverIds === undefined ? activeKey === cacheKey : serverIds.some(id => getCacheKey(id) === cacheKey)) return true;
+    }
+    return false;
+}
+
+function clearUnobservedSnapshotRetries(): void {
+    for (const key of retryTimers.keys()) {
+        if (!hasSnapshotDemand(key)) clearSnapshotRetry(key);
+    }
+}
+
 /** Recovery uses the snapshot's existing retry deadline, once per Home while observed. */
 function armSnapshotRetry(cacheKey: string): void {
     clearSnapshotRetry(cacheKey);
-    if (snapshotListeners.size === 0) return;
+    if (!hasSnapshotDemand(cacheKey)) return;
     const entry = cache.get(cacheKey);
     if (entry?.kind !== 'success') return;
     const delay = getServerFeaturesSnapshotRetryDelayMs({ serverId: cacheKey, snapshot: entry.value });
     if (delay === null) return;
     const timer = setTimeout(() => {
-        if (retryTimers.get(cacheKey) !== timer || snapshotListeners.size === 0) return;
+        if (retryTimers.get(cacheKey) !== timer) return;
         retryTimers.delete(cacheKey);
         fireAndForget(getServerFeaturesSnapshot({ serverId: cacheKey }), { tag: 'serverFeaturesClient.retrySnapshot' });
     }, delay);
@@ -329,15 +345,28 @@ function writeEndpointServerFeaturesSnapshot(
     endpointCache.setSuccess(cacheKey, snapshot, { ttlMs });
 }
 
+/** Omit serverIds to follow the active Home. An empty list subscribes only to cached changes. */
 export function subscribeServerFeaturesSnapshot(
     listener: (invalidated: boolean) => void,
+    serverIds?: readonly string[],
 ): () => void {
-    const first = snapshotListeners.size === 0;
-    snapshotListeners.add(listener);
-    if (first) for (const key of cache.keys()) armSnapshotRetry(key);
+    if (snapshotListeners.size === 0) {
+        unsubscribeSnapshotActiveHome = subscribeActiveServer(({ serverId }) => {
+            clearUnobservedSnapshotRetries();
+            if (!retryTimers.has(serverId)) armSnapshotRetry(serverId);
+        });
+    }
+    snapshotListeners.set(listener, serverIds);
+    for (const key of serverIds?.map(getCacheKey) ?? [getCacheKey()]) {
+        if (!retryTimers.has(key)) armSnapshotRetry(key);
+    }
     return () => {
         snapshotListeners.delete(listener);
-        if (snapshotListeners.size === 0) for (const key of retryTimers.keys()) clearSnapshotRetry(key);
+        clearUnobservedSnapshotRetries();
+        if (snapshotListeners.size === 0) {
+            unsubscribeSnapshotActiveHome?.();
+            unsubscribeSnapshotActiveHome = undefined;
+        }
     };
 }
 
@@ -547,7 +576,10 @@ async function getServerFeaturesSnapshotWithRetry(
     const explicitServerUrl = isExplicitServerRequest
         ? normalizeBaseUrl(explicitServerProfile?.serverUrl ?? '')
         : null;
-    const explicitRuntimeOrigin = explicitServerProfile ? resolveHomeConnectionAddress(explicitServerProfile) : null;
+    const explicitRuntimeOrigin = explicitServerProfile ? getSavedHomeConnectionAddress({
+        canonicalServerUrl: explicitServerProfile.canonicalServerUrl ?? explicitServerProfile.serverUrl,
+        serverIdentityId: explicitServerProfile.id,
+    }) : null;
     if (projection === 'public') restorePublicSnapshot(cacheKey);
 
     // A previous explicit probe can finish its feature response before its
@@ -779,7 +811,7 @@ async function getServerFeaturesSnapshotWithRetry(
                                 }
                             }
                         } else {
-                            if (explicitRuntimeOrigin && requiresSelectedTransportAtCanonicalLoopback(explicitServerProfile, explicitRuntimeOrigin)) {
+                            if (explicitRuntimeOrigin && requiresSelectedHomeTransport(explicitServerProfile, explicitRuntimeOrigin)) {
                                 return publishSnapshot({ status: 'error', reason: 'home_unreachable' });
                             }
                             response = await runtimeFetchWithServerReachability({
@@ -1043,7 +1075,14 @@ async function getServerFeaturesSnapshotWithRetry(
                 // Publish their failure so subscribers leave cold Loading and can recover.
                 return publishSnapshot({ status: 'error', reason: 'network' });
             } finally {
-                if (releaseExplicitTransport) await releaseExplicitTransport();
+                if (releaseExplicitTransport) {
+                    try {
+                        await releaseExplicitTransport();
+                    } catch {
+                        // The carrier owner retains a failed release for its next drain.
+                        console.warn('[serverFeaturesClient] Feature transport release failed');
+                    }
+                }
             }
         }
     }
@@ -1119,6 +1158,7 @@ async function waitForServerFeaturesSnapshot(
  */
 export async function observeAuthenticatedServerFeaturesFresh(params: Readonly<{
     request: ServerFetch;
+    signal?: AbortSignal;
     timeoutMs?: number;
 }>): Promise<ServerFeaturesSnapshot> {
     return await observeServerFeaturesFresh({ ...params, projection: 'authenticated' });
@@ -1134,13 +1174,14 @@ export async function observePublicServerFeaturesFresh(params: Readonly<{
 
 async function observeServerFeaturesFresh(params: Readonly<{
     request: ServerFetch;
+    signal?: AbortSignal;
     timeoutMs?: number;
     projection: 'public' | 'authenticated';
 }>): Promise<ServerFeaturesSnapshot> {
     try {
         const response = await params.request(
             params.projection === 'authenticated' ? '/v1/features/authenticated' : '/v1/features',
-            { method: 'GET' },
+            { method: 'GET', ...(params.signal ? { signal: params.signal } : {}) },
             { includeAuth: params.projection === 'authenticated', retry: 'none', ...(params.timeoutMs === undefined ? {} : { timeoutMs: params.timeoutMs }) },
         );
         if (!response.ok) {
@@ -1269,7 +1310,7 @@ export function expireServerFeaturesSnapshotForReconnect(params: { serverId: str
     const cacheKey = getCacheKey(params.serverId);
     const entry = cache.get(cacheKey);
     if (entry?.kind === 'success') cache.setSuccess(cacheKey, entry.value, { nowMs: entry.updatedAt, ttlMs: 0 });
-    if (snapshotListeners.size === 0) return;
+    if (!hasSnapshotDemand(cacheKey)) return;
     fireAndForget(getServerFeaturesSnapshot({ serverId: params.serverId }), { tag: 'serverFeaturesClient.reconnect' });
 }
 
@@ -1409,7 +1450,7 @@ export async function probeServerFeaturesAtUrl(
             && cache.isFresh(canonicalEntry)
             && !transientRetryAtByHome.has(canonicalKey)
             && normalizeExplicitEndpointUrl(publicSnapshotServerUrl(canonicalKey) ?? '') === endpointUrl
-            && !requiresSelectedTransportAtCanonicalLoopback(getServerProfileById(canonicalKey), endpointUrl)
+            && !requiresSelectedHomeTransport(getServerProfileById(canonicalKey), endpointUrl)
         ) {
             return canonicalEntry.value;
         }
@@ -1529,6 +1570,7 @@ export async function verifyHomeEndpointIdentity(target: Readonly<{
     redirect?: 'error';
     reuseVerifiedHttps?: boolean;
     force?: boolean;
+    timeoutMs?: number;
     signal?: AbortSignal;
 }>): Promise<HomeEndpointIdentityVerification> {
     throwIfAborted(target.signal);
@@ -1564,6 +1606,7 @@ export async function verifyHomeEndpointIdentity(target: Readonly<{
         runtimeOrigin: target.runtimeOrigin,
         serverId,
         force: target.force,
+        timeoutMs: target.timeoutMs,
         redirect: target.redirect,
         certificateEndpoint: target.certificateEndpoint,
         signal: target.signal,
@@ -1596,7 +1639,9 @@ export function resolveCurrentVerifiedServerFeaturesSnapshotForTarget(params: Re
 
     const targetEndpointUrl = normalizeExplicitEndpointUrl(params.endpointUrl);
     const verifiedEndpointUrl = normalizeExplicitEndpointUrl(verified.endpointUrl);
-    if (!targetEndpointUrl || !verifiedEndpointUrl || targetEndpointUrl !== verifiedEndpointUrl) {
+    const expectedIdentity = String(params.serverIdentityId ?? '').trim() || null;
+    // A Home saved at the address it was reached at also has its main address; its identity below joins the two.
+    if (!targetEndpointUrl || !verifiedEndpointUrl || (targetEndpointUrl !== verifiedEndpointUrl && !expectedIdentity)) {
         return null;
     }
 
@@ -1608,7 +1653,6 @@ export function resolveCurrentVerifiedServerFeaturesSnapshotForTarget(params: Re
     const verifiedCarrierId = verified.homeCarrierEndpointId ?? null;
     if (targetCarrierId !== verifiedCarrierId) return null;
 
-    const expectedIdentity = String(params.serverIdentityId ?? '').trim() || null;
     const verifiedIdentity = String(
         verified.serverIdentityId
         ?? verified.snapshot.serverIdentityId

@@ -9,7 +9,7 @@ import {
 } from '../githubAutomationEvents.js';
 import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/plugin-sdk/scm';
 import { readGithubRepositoryRouteFromApiUrl } from '../triage/mapping/entry.js';
-import { readGithubEventLabelName, readGithubWorkItemEventMetadata } from './githubWorkItemEventMetadata.js';
+import { readGithubEventAssigneeLogin, readGithubEventLabelName, readGithubWorkItemEventMetadata } from './githubWorkItemEventMetadata.js';
 import { githubIssueCommentOccurrenceId } from './githubIssueCommentIngress.js';
 
 /** Only an attributable GitHub User is authoritative for Channels input. */
@@ -32,6 +32,10 @@ export type GithubIssueCommentWebhookObservationV1 = Readonly<{
   updatedAtMs: number;
   action: 'created' | 'edited';
   isUnsupportedEdit: boolean;
+  /** The person who wrote the comment changed it. Nobody else's change counts as something that person said. */
+  isAuthorEdit: boolean;
+  /** Somebody other than the author changed the comment, so its text isn't what the author said. */
+  isForeignEdit: boolean;
   actor: GithubActorV1;
 }>;
 
@@ -149,6 +153,8 @@ function normalizeIssueComment(payload: JsonObject): GithubIssueCommentWebhookOb
   const commentId = String(readPositiveInteger(comment, 'id'));
   const createdAtMs = readTimestamp(comment, 'created_at');
   const updatedAtMs = readTimestamp(comment, 'updated_at');
+  const actor = readActor(comment.user, 'comment.user');
+  const editedByAuthor = isObject(payload.sender) && String(payload.sender.id) === actor.id;
   return Object.freeze({
     occurrenceKey: githubIssueCommentOccurrenceId(repository.id, commentId),
     repositoryId: repository.id,
@@ -168,7 +174,10 @@ function normalizeIssueComment(payload: JsonObject): GithubIssueCommentWebhookOb
     updatedAtMs,
     action,
     isUnsupportedEdit: action === 'edited' || createdAtMs !== updatedAtMs,
-    actor: readActor(comment.user, 'comment.user'),
+    // Bots rewrite one status comment again and again: each of their comments counts once.
+    isAuthorEdit: action === 'edited' && actor.kind === 'human' && editedByAuthor,
+    isForeignEdit: action === 'edited' && !editedByAuthor,
+    actor,
   });
 }
 
@@ -240,6 +249,7 @@ export function normalizeGithubPullRequestLifecycle(
     ...(typeof pullRequest.title === 'string' && pullRequest.title.trim() ? { title: pullRequest.title } : {}),
     ...readGithubWorkItemEventMetadata(pullRequest),
     baseRepository: identity(base.repo),
+    baseRepositoryId: String(readPositiveInteger(readObject(base.repo, 'base.repo'), 'id')),
     headRepository: head.repo === null ? null : identity(head.repo),
     author: readActor(pullRequest.user === undefined && repositoryEventContext !== undefined
       ? repositoryEventContext.actor : pullRequest.user, 'pull_request.user'),
@@ -294,7 +304,7 @@ function normalizeAutomationEvent(
     });
   }
   if (eventType === 'issues') {
-    if (payload.action !== 'opened' && payload.action !== 'labeled') return null;
+    if (payload.action !== 'opened' && payload.action !== 'labeled' && payload.action !== 'assigned') return null;
     const rawIssue = readObject(payload.issue, 'issue');
     const issue = Object.freeze({
       id: String(readPositiveInteger(rawIssue, 'id')),
@@ -303,7 +313,12 @@ function normalizeAutomationEvent(
       ...readGithubWorkItemEventMetadata(rawIssue),
     });
     const occurredAtMs = readTimestamp(rawIssue, payload.action === 'opened' ? 'created_at' : 'updated_at');
-    const facts: GithubAutomationEventFactsV1 = payload.action === 'opened'
+    let facts: GithubAutomationEventFactsV1;
+    if (payload.action === 'assigned') {
+      const assigneeLogin = readGithubEventAssigneeLogin(payload.assignee);
+      if (assigneeLogin === undefined) return null;
+      facts = { kind: 'issueAssigned', repository: repositoryPayload, issue, assigneeLogin };
+    } else facts = payload.action === 'opened'
       ? { kind: 'issueOpened', repository: repositoryPayload, issue }
       : { kind: 'issueLabeled', repository: repositoryPayload, issue, label: readGithubEventLabelName(payload.label) };
     return createAutomationWebhookObservation({
@@ -340,6 +355,19 @@ function normalizeAutomationEvent(
   });
 }
 
+/** GitHub authenticates only the body. Project only shapes this contribution consumes. */
+function readSignedEventType(payload: JsonObject): string {
+  if (typeof payload.ref === 'string' && typeof payload.before === 'string' && typeof payload.after === 'string') return 'push';
+  if ('issue' in payload && 'comment' in payload) return 'issue_comment';
+  if ('pull_request' in payload && !('review' in payload || 'comment' in payload || 'thread' in payload)) return 'pull_request';
+  if ('issue' in payload) return 'issues';
+  if ('workflow_run' in payload) {
+    if (payload.action === 'approved' || payload.action === 'rejected' || 'since' in payload) return 'deployment_review';
+    return 'workflow_run';
+  }
+  return 'unhandled';
+}
+
 /**
  * This is the single raw-body parser used by the provider webhook Action. The
  * generic webhook owner has already authenticated, bounded, and durably
@@ -354,13 +382,14 @@ function normalizeAutomationEvent(
  */
 export function normalizeGithubWebhookDelivery(input: Readonly<{
   rawBody: Uint8Array;
-  eventType: string | undefined;
+  /** Ingress metadata only. The event type is projected from the signed body. */
+  eventType?: string;
   providerDeliveryId: string;
   receivedAtMs: number;
   consumesIssueComments?: boolean;
   parseJson?: GithubWebhookJsonParser;
 }>): GithubNormalizedWebhookDeliveryV1 {
-  if (!input.eventType || !input.providerDeliveryId) {
+  if (!input.providerDeliveryId) {
     throw new GithubWebhookPayloadError('GitHub webhook delivery is missing verified event identity');
   }
   let parsed: unknown;
@@ -372,9 +401,10 @@ export function normalizeGithubWebhookDelivery(input: Readonly<{
     );
   }
   const payload = readObject(parsed, 'payload');
-  const automationEvent = normalizeAutomationEvent(payload, input.eventType, input.providerDeliveryId, input.receivedAtMs);
+  const eventType = readSignedEventType(payload);
+  const automationEvent = normalizeAutomationEvent(payload, eventType, input.providerDeliveryId, input.receivedAtMs);
   const automationEvents = automationEvent === null ? [] : [automationEvent];
-  if (input.eventType === 'pull_request') {
+  if (eventType === 'pull_request') {
     const pullRequest = normalizeGithubPullRequestLifecycle(payload.pull_request, payload.action);
     if (pullRequest !== null) {
       const rawPullRequest = readObject(payload.pull_request, 'pull_request');
@@ -389,8 +419,8 @@ export function normalizeGithubWebhookDelivery(input: Readonly<{
     }
   }
   let deploymentRun: GithubDeploymentWebhookRunV1 | undefined;
-  if ((input.eventType === 'deployment_review' && ['requested', 'approved', 'rejected'].includes(String(payload.action)))
-    || (input.eventType === 'workflow_run' && ['requested', 'in_progress', 'completed'].includes(String(payload.action)))) {
+  if ((eventType === 'deployment_review' && ['requested', 'approved', 'rejected'].includes(String(payload.action)))
+    || (eventType === 'workflow_run' && ['requested', 'in_progress', 'completed'].includes(String(payload.action)))) {
     // GitHub's deployment_review contract explicitly permits a null run.
     if (payload.workflow_run !== null) {
       const repository = readRepository(payload.repository);
@@ -401,9 +431,9 @@ export function normalizeGithubWebhookDelivery(input: Readonly<{
   }
   return Object.freeze({
     providerDeliveryId: input.providerDeliveryId,
-    eventType: input.eventType,
+    eventType,
     ...(deploymentRun === undefined ? {} : { deploymentRun }),
-    comment: input.eventType === 'issue_comment' && input.consumesIssueComments !== false
+    comment: eventType === 'issue_comment' && input.consumesIssueComments !== false
       ? normalizeIssueComment(payload)
       : null,
     automationEvent,

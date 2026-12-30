@@ -1,12 +1,10 @@
-import { GITHUB_REPO_URL, LICENSE_URL } from '../data/downloads';
+import { DOWNLOAD_TOTAL, GITHUB_REPO_URL, LICENSE_URL } from '../data/downloads';
 import { DISCORD_INVITE_URL } from '../data/community';
 import { formatStatCount, readCount, statsUrl, usePublicStat } from './publicStats';
 import { useGitHubStats } from './GitHubStats';
 import { RollingNumber } from './RollingNumber';
 import { useSiteData } from '../i18n/siteData';
 
-/** Measured 2026-08-08 from stats.happier.dev/downloads.json. */
-const FALLBACK_DOWNLOAD_TOTAL = 36783;
 /** Measured 2026-08-08 from stats.happier.dev/discord.json. */
 const FALLBACK_MEMBER_COUNT = 486;
 
@@ -54,7 +52,7 @@ export function ProofStrip() {
     const { providers: { PROVIDERS } } = useSiteData();
 
     const { totalDownloads } = usePublicStat(statsUrl('downloads.json'), parseDownloads, {
-        totalDownloads: FALLBACK_DOWNLOAD_TOTAL,
+        totalDownloads: DOWNLOAD_TOTAL,
     });
     const { memberCount } = usePublicStat(statsUrl('discord.json'), parseDiscord, {
         memberCount: FALLBACK_MEMBER_COUNT,

@@ -1,4 +1,5 @@
-import { CreateOrUpdateSessionOrganizationTagRequestSchema, CreateOrUpdateSessionOrganizationTagResponseSchema, type SessionOrganizationFolderWriteRequest } from '@happier-dev/protocol/sessions/organization/mutations';
+import { randomUUID } from 'node:crypto';
+import { formatSessionOrganizationOpaqueIdV1, prepareSessionOrganizationTagCreateV1, CreateOrUpdateSessionOrganizationTagRequestSchema, CreateOrUpdateSessionOrganizationTagResponseSchema, type SessionOrganizationFolderWriteRequest } from '@happier-dev/protocol/sessions/organization/mutations';
 import { SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
 import { createSessionOrganizationDisplayReaderV1, prepareSessionOrganizationDisplayEnvelopeForAccountModeV1 } from '@happier-dev/protocol/sessions/organization/content';
 import type { SessionOrganizationFolder } from '@happier-dev/protocol/sessions/organization/folders';
@@ -59,8 +60,15 @@ export async function captureSessionOrganizationDisplayHost(params: Readonly<{
       ({ ...request, display: prepare(request.display) }),
     openFolders,
     openFolder: async (folder: SessionOrganizationFolder): Promise<SessionSectionFolderV1> => (await openFolders([folder]))[0]!,
+    prepareTagCreate: async (input: unknown, readTags: Parameters<typeof prepareSessionOrganizationTagCreateV1>[0]['readTags']) => {
+      const result = await prepareSessionOrganizationTagCreateV1({ input, mode: storage.mode,
+        allocateTagId: () => formatSessionOrganizationOpaqueIdV1('tag', randomUUID()), readTags });
+      return result.kind === 'existing' ? result : { kind: 'write' as const, request: {
+        ...result.request, display: prepare(result.request.display),
+      } };
+    },
     prepareInput: (actionId: HomeDomainActionIdV1, input: unknown): unknown => {
-      if (actionId === 'session.tags.create' || actionId === 'session.tags.rename') {
+      if (actionId === 'session.tags.rename') {
         const parsed = CreateOrUpdateSessionOrganizationTagRequestSchema.parse(input);
         return { ...parsed, display: prepare(parsed.display) };
       }

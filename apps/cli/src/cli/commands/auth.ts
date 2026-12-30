@@ -4,6 +4,7 @@ import { argvBeforeOptionTerminator, hasFlagValue } from '@/cli/commands/shared/
 import { showAuthHelp } from './auth/help';
 import type { SignInFailure } from './auth/exitCodes';
 import { wantsJson, writeJsonStdout } from '@/cli/output/jsonEnvelope';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 const PREPARE_HOSTED_MANAGED_PAIRING_AUTH_SUBCOMMAND = 'prepare-hosted-managed-pairing';
 
@@ -81,9 +82,15 @@ export async function handleAuthCommand(
     case 'logout':
       await (await import('./auth/logout')).handleAuthLogout(args.slice(1), signal);
       return;
-    case 'status':
-      await (await import('./auth/status')).handleAuthStatus(args.slice(1), signal);
+    case 'status': {
+      const endHomeWaits = (await import('@/api/client/silentHomeWait')).waitOnceForSilentHomes();
+      try {
+        await (await import('./auth/status')).handleAuthStatus(args.slice(1), signal);
+      } finally {
+        endHomeWaits();
+      }
       return;
+    }
     case 'keep-encryption-keys':
       await (await import('./auth/keepEncryptionKeys')).handleAuthKeepEncryptionKeys(args.slice(1), signal);
       return;
@@ -92,7 +99,7 @@ export async function handleAuthCommand(
       return;
     default:
       const { errorFrame } = await import('@happier-dev/cli-common/output');
-      console.error(errorFrame('Error:', ['Unknown auth subcommand. Run `happier auth help` for supported commands.']));
+      console.error(errorFrame('Error:', [`Unknown auth subcommand. Run \`${readCliToolName()} auth help\` for supported commands.`]));
       showAuthHelp();
       process.exit(1);
   }
@@ -117,7 +124,7 @@ export async function handleAuthCliCommand(context: CommandContext): Promise<voi
       ? readGuestAuthCarrierFailure(diagnostic.code, error.carrierFailure) : undefined;
     const exitCode = phase === 'wait' && diagnostic.code === 'AUTH_WAIT_INVALID_ARGUMENT' ? 2 : 1;
     if (phase === 'approve' && wantsJson(context.args)
-      && context.args.some((await import('./auth/approve')).isCliHomeQrApprovalLink)) {
+      && (await import('./auth/approve')).usesCliHomeQrApprovalInput(context.args.slice(2))) {
       await writeJsonStdout({ success: false, error: diagnostic });
       process.exit(exitCode);
     }

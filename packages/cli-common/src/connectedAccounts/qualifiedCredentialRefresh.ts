@@ -59,6 +59,8 @@ export type QualifiedConnectedAccountRefreshSettlement =
       basis: QualifiedConnectedAccountEstablishedInvocationBasis;
     }>;
 
+type RefreshedCredential = Extract<QualifiedConnectedAccountRefreshSettlement, { status: 'refreshed' }>;
+
 function createStagedCredentialStore(): Readonly<{
   store: PluginConnectedAccountCredentialStore;
   readMutation(): Readonly<{
@@ -109,17 +111,29 @@ const QUALIFIED_CREDENTIAL_SNAPSHOT_STORED_READ_SCHEMA = createStoredReadSchema(
   QualifiedConnectedAccountCredentialSnapshotV4Schema,
 );
 
-export async function refreshQualifiedConnectedAccountAtOwner(input: Readonly<{
+export const HOSTED_QUALIFIED_CREDENTIAL_REFRESH_LEASE_MS = 2 * 60_000;
+
+type ExpectedRefreshCredential = Readonly<{
+  expectedCredential: QualifiedConnectedAccountCredentialSnapshotV4;
+  singleProcessCredential?: never;
+}> | Readonly<{
+  expectedCredential?: never;
+  /** A host-owned, single-process credential keeps its lease for restart recovery. */
+  singleProcessCredential: Pick<Extract<QualifiedConnectedAccountCredentialSnapshotV4, { revisionSemantics: 'revisioned' }>,
+    'ref' | 'credentialRevision' | 'configurationRevision' | 'revisionSemantics'>;
+}>;
+
+export async function refreshQualifiedConnectedAccountAtOwner(input: ExpectedRefreshCredential & Readonly<{
   account: QualifiedConnectedAccountRef;
   ownerId: string;
   leaseMs: number;
   operationId: string;
   reason?: 'provider_context';
-  expectedCredential: QualifiedConnectedAccountCredentialSnapshotV4;
   signal?: AbortSignal;
   invokeRefreshWithReceipt(input: Readonly<{ account: QualifiedConnectedAccountRef; expectedCredentialRevision: string;
     operation: Readonly<{ kind: 'refresh' | 'enrichCredentialContext'; operationId: string; stagedCredentials: PluginConnectedAccountCredentialStore }>;
     signal?: AbortSignal }>): Promise<Readonly<{ result: PluginConnectedAccountRefreshResult; basis: QualifiedConnectedAccountEstablishedInvocationBasis }>>;
+  onCredentialDeliveryFailed?(error: unknown, retry: (signal?: AbortSignal) => Promise<RefreshedCredential>): void;
   acquireRefreshLease(input: Readonly<{ lease: Readonly<{ ref: QualifiedConnectedAccountRef; expectedCredentialRevision: string; ownerId: string; ttlMs: number }>; signal?: AbortSignal }>): Promise<Readonly<{ acquired: boolean; ownerId: string; credentialRevision: string; leaseUntil: number }>>;
   mutateCredential(input: Readonly<{ mutation: Readonly<{
     ref: QualifiedConnectedAccountRef;
@@ -131,9 +145,8 @@ export async function refreshQualifiedConnectedAccountAtOwner(input: Readonly<{
     refreshLeaseOwnerId: string;
   }>; signal?: AbortSignal }>): Promise<Readonly<{ credentialRevision: string; configurationRevision: string | null }>>;
 }>): Promise<QualifiedConnectedAccountRefreshSettlement> {
-  const expectedCredential = QUALIFIED_CREDENTIAL_SNAPSHOT_STORED_READ_SCHEMA.parse(
-    input.expectedCredential,
-  );
+  const expectedCredential = input.singleProcessCredential
+    ?? QUALIFIED_CREDENTIAL_SNAPSHOT_STORED_READ_SCHEMA.parse(input.expectedCredential);
   if (!sameQualifiedConnectedAccountRef(input.account, expectedCredential.ref)) {
     throw new Error(
       'Qualified Connected Account refresh snapshot does not match the exact account',
@@ -192,7 +205,7 @@ export async function refreshQualifiedConnectedAccountAtOwner(input: Readonly<{
     1_000,
     Math.trunc(input.leaseMs / 2),
   );
-  const renewalTimer = setInterval(() => {
+  const renewalTimer = input.singleProcessCredential ? undefined : setInterval(() => {
     renewalInFlight = renewalInFlight.then(async () => {
       exchangeSignal?.throwIfAborted();
       const renewed = await acquireRefreshLease({
@@ -217,7 +230,7 @@ export async function refreshQualifiedConnectedAccountAtOwner(input: Readonly<{
       leaseCurrent = false;
     });
   }, renewalEveryMs);
-  (renewalTimer as unknown as { unref?: () => void }).unref?.();
+  (renewalTimer as unknown as { unref?: () => void } | undefined)?.unref?.();
 
   const staged = createStagedCredentialStore();
   let invocation: Readonly<{
@@ -307,38 +320,43 @@ export async function refreshQualifiedConnectedAccountAtOwner(input: Readonly<{
         'Qualified Connected Account refresh generation or lease changed before credential settlement',
       );
     }
-    const mutateCredential = input.mutateCredential;
-    persistenceOutcome = 'unknown';
-    const settled = await mutateCredential({
-      ...(exchangeSignal ? { signal: exchangeSignal } : {}),
-      mutation: Object.freeze({
-        ref: input.account,
-        authenticationModeId: replacement.authenticationModeId,
-        content: replacement.content,
-        metadata: replacement.metadata,
-        expectedCredentialRevision:
-          invocation.basis.credentialRevision,
-        expectedConfigurationRevision: configurationRevision,
-        refreshLeaseOwnerId: ownerId,
-      }),
-    });
-    persistenceOutcome = 'confirmed';
-    if (
-      settled.credentialRevision === invocation.basis.credentialRevision
-      || settled.configurationRevision !== configurationRevision
-      || (optionalContext && (!invocation.basis.isCurrent() || !leaseCurrent))
-    ) {
-      throw new Error(
-        'Qualified Connected Account refresh mutation did not settle against the exact current invocation basis',
-      );
-    }
-    return Object.freeze({
-      status: 'refreshed' as const,
-      credentialRevision: settled.credentialRevision,
+    const result = invocation.result;
+    const { basis } = invocation;
+    const credentialMutation = Object.freeze({
+      ref: input.account,
+      authenticationModeId: replacement.authenticationModeId,
+      content: replacement.content,
       metadata: replacement.metadata,
-      result: invocation.result,
-      basis: invocation.basis,
+      expectedCredentialRevision: basis.credentialRevision,
+      expectedConfigurationRevision: configurationRevision,
+      refreshLeaseOwnerId: ownerId,
     });
+    const deliver = async (signal?: AbortSignal, retainOnFailure = false): Promise<RefreshedCredential> => {
+      signal?.throwIfAborted();
+      persistenceOutcome = 'unknown';
+      const settled = await input.mutateCredential({ mutation: credentialMutation, ...(signal ? { signal } : {}) }).catch(error => {
+        if (tokenRenewed && retainOnFailure) input.onCredentialDeliveryFailed?.(error, deliver);
+        throw error;
+      });
+      persistenceOutcome = 'confirmed';
+      if (
+        settled.credentialRevision === basis.credentialRevision
+        || settled.configurationRevision !== configurationRevision
+        || (optionalContext && (!basis.isCurrent() || !leaseCurrent))
+      ) {
+        throw new Error(
+          'Qualified Connected Account refresh mutation did not settle against the exact current invocation basis',
+        );
+      }
+      return Object.freeze({
+        status: 'refreshed' as const,
+        credentialRevision: settled.credentialRevision,
+        metadata: replacement.metadata,
+        result,
+        basis,
+      });
+    };
+    return await deliver(exchangeSignal, true);
   } catch (error) {
     if (tokenRenewed) {
       throw new QualifiedConnectedAccountRefreshSettlementError(persistenceOutcome, error);

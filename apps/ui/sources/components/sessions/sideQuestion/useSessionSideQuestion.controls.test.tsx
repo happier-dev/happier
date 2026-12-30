@@ -292,6 +292,46 @@ describe('useSessionSideQuestion controls', () => {
     }
   });
 
+  it('marks a new collapsed answer and keeps it read after reopening the Session', async () => {
+    let status: 'running' | 'succeeded' = 'running';
+    const pending = (runStatus: typeof status) => ({
+      runId: FIRST.runId, callId: 'call-first', sidechainId: FIRST.sidechainId, intent: 'side_question',
+      permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'streaming',
+      status: runStatus, startedAtMs: 1, backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+    });
+    let finishReload: (() => void) | undefined;
+    let loadingAfterReload = false;
+    vi.spyOn(workflowActions, 'callWorkflowAction').mockImplementation(async ({ parseResult }) => {
+      if (loadingAfterReload) await new Promise<void>(resolve => { finishReload = resolve; });
+      return parseResult({ run: pending(status) });
+    });
+    const execute = vi.fn(async () => ({ ok: true as const, result: null }));
+    const mounted = await mount(execute);
+    const { target, current } = mounted;
+    let hook = mounted.hook;
+    try {
+      await settle(() => openSessionSideQuestion(target, FIRST));
+      await settle(() => current()?.setOpen(false));
+      status = 'succeeded';
+      await settle(() => notifyExecutionRunActivity({ serverId: scope.serverId, sessionId: target.sessionId }, { runId: FIRST.runId }));
+      await vi.waitFor(() => expect(readSessionSideQuestionState(target).unread).toBe(true));
+      await settle(() => current()?.setOpen(true));
+      await settle(() => current()?.setOpen(false));
+      expect(readSessionSideQuestionState(target).unread).toBe(false);
+      await hook.unmount();
+
+      loadingAfterReload = true;
+      hook = await renderHook(() => useSessionSideQuestion({ sessionId: target.sessionId, accountLifetime, actionExecutor: { execute } }));
+      await vi.waitFor(() => expect(finishReload).toBeTypeOf('function'));
+      await settle(() => finishReload?.());
+      await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ status: { phase: 'answered' } }));
+      expect(readSessionSideQuestionState(target).unread).toBe(false);
+    } finally {
+      dismissSessionSideQuestion(target, FIRST.runId);
+      await hook.unmount();
+    }
+  });
+
   it('ends the empty question field when it is collapsed: there is no chip to collapse into', async () => {
     const execute = vi.fn(async () => ({ ok: true as const, result: null }));
     const { target, hook, current } = await mount(execute);

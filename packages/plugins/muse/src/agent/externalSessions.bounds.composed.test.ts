@@ -30,9 +30,12 @@ import { createMuseMspProcessFixture, readMuseMspProcessAudit } from './testkit/
 // Loading the App's readers and the Server's writer can take most of a minute on a busy host.
 vi.setConfig({ testTimeout: 120_000 });
 
-// The page reader publishes reactions to the App's live store, which needs React Native. No page here
-// belongs to a signed-in reader, so that store is never reached; the reader itself stays real.
-vi.mock('../../../../../apps/ui/sources/sync/api/session/sessionMessageReactions', () => ({ publishSessionMessagePageReactions: vi.fn() }));
+// The Node fixture has no signed-in App reaction store. The page reader can request an
+// admission token, but no reaction publication consumes it in this transcript journey.
+vi.mock('../../../../../apps/ui/sources/sync/api/session/sessionMessageReactions', () => ({
+  admitSessionMessageReactionPage: () => 0,
+  publishSessionMessagePageReactions: vi.fn(),
+}));
 
 let publicationTx: Tx | null = null;
 const publicationDbBoundary = createDbTransactionMock(() => {

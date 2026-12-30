@@ -14,9 +14,10 @@ export function ApprovalDetailPage() {
   const inheritedBack = useNavigationBackControl();
   // A phone opened straight on an approval (a link, a notification) goes back to the Inbox that lists it.
   const { control: phoneBack, onBack } = usePhoneDestinationBackActions('approvals:back', '/inbox') ?? {};
-  const { id, serverId, completionHref, completionFocusFrom, completionFocusTo } = useLocalSearchParams<{
+  const { id, serverId, sessionId, completionHref, completionFocusFrom, completionFocusTo } = useLocalSearchParams<{
     id: string;
     serverId?: string;
+    sessionId?: string;
     completionHref?: string;
     completionFocusFrom?: string;
     completionFocusTo?: string;
@@ -31,6 +32,7 @@ export function ApprovalDetailPage() {
   const detailProps: React.ComponentProps<typeof ApprovalDetailScreen> = {
     artifactId: id,
     serverId: single(serverId),
+    sessionId: single(sessionId),
     onBack,
     completionHref: normalizedCompletionHref,
     completionFocusFrom: single(completionFocusFrom),

@@ -10,7 +10,7 @@ import { DeploymentEnvironmentCreateActionInputV1Schema, DeploymentEnvironmentCr
     DeploymentBindingsSetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentDeployActionInputV1Schema } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import { DeploymentBindingsPatchInputV1Schema } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
-import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { normalizeStrictJsonValue, sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import type { EnvironmentVariableBindingInputV1 } from '@happier-dev/protocol';
@@ -22,6 +22,7 @@ type ReadInvocations = (input: Readonly<{ runId: string; cursor?: string }>) => 
 export async function readPreviewUnfinishedCreationForHost(
     child: Pick<Awaited<ReturnType<typeof readDeploymentEnvironmentForHost>>, 'content'>,
     { readInvocations, readCreationState }: Readonly<{ readInvocations: ReadInvocations; readCreationState: (runId: string) => Promise<string> }>,
+    hosted?: Awaited<ReturnType<typeof readDeploymentEnvironmentForHost>>['environment'],
 ): Promise<Readonly<Record<string, JsonValue>> | undefined> {
     const runId = child.content.previewCreationRunId;
     if (!runId) return undefined;
@@ -33,7 +34,7 @@ export async function readPreviewUnfinishedCreationForHost(
     do {
         const page = await readInvocations({ runId, ...(cursor ? { cursor } : {}) });
         for (const { index, progress: { execution, invocationPath } } of page.invocationDetails ?? []) {
-            if (execution?.kind !== 'action') continue;
+            if (index.runId !== runId || execution?.kind !== 'action') continue;
             if (state === 'interrupted') {
                 // A step that may still act would work on the same database as the next push.
                 if (WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1.some(lifecycle => lifecycle === index.lifecycle)) return undefined;
@@ -41,6 +42,12 @@ export async function readPreviewUnfinishedCreationForHost(
             }
             if (index.lifecycle === 'completed' && isRecord(execution.output)
                 && execution.actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1) created[invocationPath.blockId] = execution.output;
+            if (hosted && execution.actionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1
+                && (invocationPath.blockId === 'preview-variables' || invocationPath.blockId.startsWith('preview-data-bind-'))) {
+                const input = DeploymentBindingsPatchInputV1Schema.safeParse(execution.input);
+                if (input.success && input.data.serverId === hosted.serverId && input.data.environmentId === hosted.id)
+                    created.hostedBindings = normalizeStrictJsonValue(input.data);
+            }
         }
         cursor = page.nextCursor;
     } while (cursor);
@@ -55,6 +62,7 @@ export async function readPreviewCopyReadinessForHost(
         readCreationDefinition: (runId: string) => Promise<Pick<WorkflowDefinitionV1, 'blocks'>>;
     }>,
     companionChild?: Pick<Awaited<ReturnType<typeof readDeploymentEnvironmentForHost>>, 'environment' | 'content'> | null,
+    hosted = false,
 ): Promise<boolean> {
     const expected = readPreviewTemplateNativeDataForHost(child.content);
     const runId = child.content.previewCreationRunId;
@@ -143,6 +151,7 @@ export async function readPreviewCopyReadinessForHost(
         || !connections.some(connection => companionBindings.every(expected =>
             connection.set.some(binding => sameStrictJsonValue(binding, expected)))))) return false;
     if (appDeployAdmitted) return true;
+    if (hosted) return false;
     if (dataTargetsCreated) {
         // Both provider-native and Happier-managed selections produce these links at Create.
         // The accepted graph is the original decision to require a managed branch relink.

@@ -1,6 +1,6 @@
 import type { ProviderBrokerApplicationBindingV1, ProviderWireProtocol, QualifiedConnectedAccountPurposeV1, ResolvedProviderManagedRuntimeDeclarationV1 } from '@happier-dev/protocol';
 import type { ProviderBrokerSourceApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
-import { projectApplicationEndpoint, projectAgentProviderBrokerApplications as projectDeclaredAgentProviderBrokerApplications } from '@happier-dev/protocol/providers/catalog/brokerApplicationProjectionV1';
+import { projectApplicationEndpoint, projectOwnApiKeyAccountBrokerPurpose, projectAgentProviderBrokerApplications as projectDeclaredAgentProviderBrokerApplications } from '@happier-dev/protocol/providers/catalog/brokerApplicationProjectionV1';
 import { resolveProviderConnectedAccountDeclarationsV1 } from '@happier-dev/protocol/providers/contributions';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
@@ -99,6 +99,35 @@ export function resolveTeamCredentialPurposeProvider(input: Readonly<{
   const key = buildQualifiedPluginContributionKey(input.purpose.consumer);
   if (input.application && buildQualifiedPluginContributionKey(input.application.implementationIdentity) !== key) return null;
   return getProviderContribution(input.registry, key);
+}
+
+/** Resolves the Provider purpose authorized by an exact Team account source. */
+export function resolveTeamCredentialAccountProvider(input: Readonly<{
+  registry: ProviderContributionRegistryView;
+  target: NonNullable<DaemonProviderModelProjectionRequestV1['connectedAccountTarget']>;
+  purpose?: QualifiedConnectedAccountPurposeV1;
+  application?: ProviderBrokerSourceApplicationBindingV1;
+}>) {
+  if (input.purpose) {
+    const provider = resolveTeamCredentialPurposeProvider({ ...input, purpose: input.purpose });
+    return provider ? { provider, purpose: input.purpose } : null;
+  }
+  if (input.target.kind !== 'account') return null;
+  const serviceKey = buildQualifiedPluginContributionKey(input.target.account.service);
+  const application = input.application;
+  const exactProvider = application
+    ? getProviderContribution(input.registry, buildQualifiedPluginContributionKey(application.implementationIdentity))
+    : undefined;
+  const providers = application ? (exactProvider ? [exactProvider] : []) : input.registry.providersByContributionKey.values();
+  const matches = [];
+  for (const provider of providers) {
+    const family = projectOwnApiKeyAccountBrokerPurpose(provider);
+    if (!family || buildQualifiedPluginContributionKey(family.service) !== serviceKey) continue;
+    if (application && (!family.endpointTemplateIds?.includes(application.endpointTemplateId)
+      || !projectApplicationEndpoint({ ...application, endpointTemplates: provider.definition.endpointTemplates }))) continue;
+    matches.push({ provider, purpose: { consumer: provider.identity, purpose: family.purpose } });
+  }
+  return matches.length === 1 ? matches[0]! : null;
 }
 
 /**

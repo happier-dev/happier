@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
+import { readCompleteActionSpecV1 } from './actionSpecSections.js';
 import Ajv2020 from 'ajv/dist/2020.js';
 import Ajv from 'ajv';
 import { z } from 'zod/mini';
 import * as m from 'zod/mini';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { AutomationDefinitionCreateRequestSchema } from '../automations/automationApiV3.js';
-import { getActionSpec, listActionSpecs, PUBLIC_ACTION_OUTPUT_SCHEMAS } from './actionSpecs.js';
+import { getActionSpec, listActionSpecs } from './actionSpecs.js';
 import { actionSpecToActionDefinitionV1 } from './actionCatalog.js';
 import { createActionExecutor } from './actionExecutor.js';
 import { RawIngressStructuredInputV1Schema } from '../runtime/input/structuredInputV1.js';
@@ -122,38 +123,20 @@ describe('actionInputJsonSchema', () => {
       { ...input.configuration, permissionIntent: { value: 'read_only', updatedAtMs: 3 } },
       { ...input.configuration, options: { v: 1, updatedAt: 4, overrides: {} } },
     ];
-    const read = async (schemaPath?: string) => {
-      const result = await executor.execute('action.spec.get', { id: 'session.spawn_new',
-        ...(schemaPath ? { schemaPath } : {}) }, { surface });
-      if (!result.ok) throw new Error(result.errorCode);
-      return PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.get'].parse(result.result);
-    };
-    const root = (await read()).actionSpec.inputSchema;
-    // A Machine start and a Home Cloud start are separate branches that share one configuration.
+    const { inputSchema: root } = await readCompleteActionSpecV1({
+      actionId: 'session.spawn_new', includeOutputSchema: false,
+      read: async input => {
+        const response = await executor.execute('action.spec.get', input, { surface });
+        if (!response.ok) throw new Error(response.errorCode);
+        return response.result;
+      },
+    });
+    // A Machine start and a Home Cloud start share one configuration grammar.
     const starts = (root.anyOf ?? [root]) as { properties: Record<string, JsonSchemaObject> }[];
     const configurationSchema = starts[0]!.properties.configuration!;
     for (const start of starts) expect(start.properties.configuration).toEqual(configurationSchema);
-    // Read the configuration's actual referenced sections, without pulling unrelated
-    // trigger/workflow grammars into this configuration contract test.
-    const definitions: Record<string, unknown> = { ...(root.definitions as Record<string, unknown> ?? {}) };
-    const pending: unknown[] = [configurationSchema];
-    while (pending.length) {
-      const node = pending.pop();
-      if (!node || typeof node !== 'object' || Array.isArray(node)) continue;
-      const schema = node as JsonSchemaObject;
-      if (typeof schema.$ref === 'string' && schema.$ref.startsWith('#/definitions/')) {
-        const name = schema.$ref.slice('#/definitions/'.length);
-        if (!(name in definitions)) {
-          const section = (await read(`/inputSchema/definitions/${name}`)).schemaSection;
-          if (!section) throw new Error('Missing configuration section');
-          definitions[name] = section.schema;
-          pending.push(section.schema);
-        }
-      }
-      forEachJsonSchemaChild(schema, child => pending.push(child));
-    }
     const validate = new Ajv({ strict: false, validateFormats: false }).compile({
-      ...configurationSchema, definitions,
+      ...configurationSchema, definitions: root.definitions,
     });
     expect(validate(input.configuration), surface).toBe(true);
     expect(getActionSpec('session.spawn_new').inputSchema.safeParse(input).success).toBe(true);
@@ -513,7 +496,10 @@ it('keeps ref-rich lazy Action roots at their concrete public projection', async
  for(const target of ['draft-7','draft-2020-12'] as const) {
   expect(zodSchemaToJsonSchemaObject(lazyZodSchema(()=>concrete),{target})).toEqual(zodSchemaToJsonSchemaObject(concrete,{target}));
   const automation=zodSchemaToJsonSchemaObject(automationDefinitionSchema,{target});
-  expect(automation.anyOf).toMatchObject([
+  const definitions = (automation.definitions ?? automation.$defs) as Record<string, JsonSchemaObject> | undefined;
+  const branches = (automation.anyOf as JsonSchemaObject[]).map(branch =>
+   typeof branch.$ref === 'string' ? definitions?.[branch.$ref.split('/').at(-1)!] : branch);
+  expect(branches).toMatchObject([
    {type:'object',required:['automationId','name','enabled','triggers','executionRecipe']},
    {type:'object',required:['automationId','name','enabled','triggers','observationOnly']},
   ]);

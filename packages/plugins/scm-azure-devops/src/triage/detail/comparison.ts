@@ -4,7 +4,7 @@ import type { TriageConfiguredSourceInstanceV1, TriageSourceEntryLocalRefV1 } fr
 import { AZURE_DEVOPS_PLUGIN_ID, AZURE_DEVOPS_SCM_HOSTING_PROVIDER_LOCAL_ID } from '../../azureDevopsContracts.js';
 import { readCommitId } from '../decode.js';
 import { createAzureSourceFailure, projectAzureSourceFailure } from '../failureProjection.js';
-import { readAzureIterationObservation } from '../iterationRead.js';
+import { readAzureIterationObservation, selectAzureComparisonIteration } from '../iterationRead.js';
 import type { AzurePullRequestRow } from '../types.js';
 import { AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS, type AzureIterationChangesResultV1 } from './contracts.js';
 import type { AzureProjectedChangedFileRowV1 } from './projection.js';
@@ -54,19 +54,7 @@ export async function readAzureComparisonIteration(
 ) {
   const iterations = await readAzureIterationObservation(address, dependencies);
   if (!iterations.ok) return { kind: 'unavailable' as const, failure: projectAzureSourceFailure(iterations.failure) };
-  const headOid = revision.headOid.toLowerCase();
-  const baseOid = revision.baseOid.toLowerCase();
-  let latestHead: (typeof iterations.value.rows)[number] | undefined;
-  let latestPair: typeof latestHead;
-  for (const candidate of iterations.value.rows) {
-    if (readCommitId(candidate.raw.sourceRefCommit)?.toLowerCase() !== headOid) continue;
-    if (!latestHead || candidate.id > latestHead.id) latestHead = candidate;
-    if (readCommitId(candidate.raw.targetRefCommit)?.toLowerCase() === baseOid
-      && (!latestPair || candidate.id > latestPair.id)) {
-      latestPair = candidate;
-    }
-  }
-  const iteration = latestPair ?? latestHead;
+  const iteration = selectAzureComparisonIteration(iterations.value.rows, revision, true);
   const beforeOid = iteration && readCommitId(iteration.raw.commonRefCommit)?.toLowerCase();
   if (!iteration || !beforeOid || !FULL_COMMIT.test(beforeOid)) return { kind: 'missing' as const };
   return { kind: 'recorded' as const, id: iteration.id, beforeOid };

@@ -1,3 +1,5 @@
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
@@ -5,11 +7,17 @@ import { accountSettingsParse } from '@happier-dev/protocol/account/settings/acc
 import { RestrictedStartLaunchProfileV1Schema, type RestrictedStartLaunchProfileV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 
 import type { CreateCliExecutionRunBackendParams } from '@/agent/runtime/registry/engineRegistryTypes';
-import type { ResolvedCliEngineRegistry } from '@/agent/runtime/registry/engineRegistry';
+import { resolveCliEngineRegistry, type ResolvedCliEngineRegistry } from '@/agent/runtime/registry/engineRegistry';
 import { redactTranscriptSecrets, runInExecutionRunTranscriptSecretScope } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
+import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
+import { withTempDir } from '@/testkit/fs/tempDir';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { CODEX_PROVIDER_OWNED_ENV_KEYS } from '../../../../../../../../packages/plugins/codex/src/agent/providerBinding/adapter';
 import { projectExecutionRunError } from '../errors';
@@ -18,6 +26,8 @@ import { buildLaunchEnvironment } from '../nativeAgentExecutionRun';
 import { createExecutionRunRuntime } from './create';
 
 const PRESET = 'shared-id';
+const RUN_PRESET = 'run-selected-preset';
+let ownerPresetId = PRESET;
 const providerRequirements = { acceptsProtocols: ['openai-responses'], required: { streaming: true },
   credentialSupport: { supportsNoAuth: true, apiKeyTransports: [] },
   authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys: [...CODEX_PROVIDER_OWNED_ENV_KEYS] },
@@ -41,7 +51,7 @@ beforeAll(async () => {
       : path === '/v1/account/encryption' ? { mode, updatedAt: 1 }
       : path === '/v2/account/settings' ? { version: 7, content: { t: 'plain', v: {} } }
       : path === '/v1/artifacts' ? artifactListResponse(request.url ?? '', [])
-      : readPresetHomeAnswers(PRESET, accountId ? values[accountId] : undefined)[path ?? ''];
+      : readPresetHomeAnswers(accountId === 'owner' ? ownerPresetId : PRESET, accountId ? values[accountId] : undefined)[path ?? ''];
     response.setHeader('Content-Type', 'application/json');
     response.statusCode = !accountId ? 401 : answer ? 200 : 404;
     response.end(JSON.stringify(answer ?? { error: 'unsupported' }));
@@ -52,6 +62,7 @@ beforeAll(async () => {
 afterAll(async () => { home.closeAllConnections(); await new Promise(resolve => home.close(resolve)); });
 beforeEach(() => {
   vi.stubEnv('COMPUTER_ONLY', 'from-the-computer');
+  ownerPresetId = PRESET;
   values.owner = [{ name: 'CHOICE', value: 'owner-value' }, { name: 'COPIED', value: '${COMPUTER_ONLY}' }];
   values.requester = [{ name: 'CHOICE', value: 'requester-value' }, { name: 'COPIED', value: '${COMPUTER_ONLY}' },
     { name: 'TYPED_SECRET', value: 'typed-secret-value', isSecret: true }];
@@ -172,3 +183,95 @@ it("names an unreadable Preset in a shared Session through the same start failur
     expect(result.error).toEqual(detached.error);
   }
 });
+
+it.skipIf(process.platform === 'win32').each([
+  { name: 'a detached Run selecting its own Preset', scope: 'detached', inherited: false, executable: 'run-opencode' },
+  { name: 'a Run inside a Session selecting its own Preset', scope: 'session_owned', inherited: false, executable: 'run-opencode' },
+  { name: 'a Run inside a Session inheriting the Session Preset', scope: 'session_owned', inherited: true, executable: 'session-opencode' },
+] as const)('starts the right OpenCode program for $name', async ({ scope, inherited, executable }) => {
+  await withTempDir('opencode-run-preset-', async directory => {
+    const config = join(directory, 'config');
+    const data = join(directory, 'data');
+    const cache = join(directory, 'cache');
+    const state = join(directory, 'state');
+    await Promise.all([config, data, cache, state].map(path => mkdir(path)));
+    for (const fileName of ['daemon-opencode', 'session-opencode', 'run-opencode']) {
+      writeExecutableShimSync({ dir: directory, fileName, contents: `#!/bin/sh
+if [ "$1" = "--version" ]; then printf "1.19.0\n"; exit 0; fi
+exit 1
+` });
+    }
+    vi.stubEnv('HAPPIER_OPENCODE_PATH', join(directory, 'daemon-opencode'));
+    ownerPresetId = inherited ? PRESET : RUN_PRESET;
+    values.owner = [{ name: 'HAPPIER_OPENCODE_PATH', value: join(directory, executable) }];
+    const session = scope === 'session_owned' ? createMutableApiSessionClientFixture({ sessionId: 'parent-opencode' }) : null;
+    const fixture = await createAdmittedPluginRuntimeFixture({
+      happyHomeDir: directory, runtimeOptions: {
+        pluginIds: ['happier.agent.opencode'],
+        connectedAccounts: {
+          getBinding: async () => null,
+          watch: () => ({ dispose() {} }),
+          async requestSelection() { throw new Error('No Connected Account is configured'); },
+          async materialize() { throw new Error('No Connected Account is configured'); },
+          async listAccounts() { throw new Error('No Connected Account is configured'); },
+          async materializeListedAccount() { throw new Error('No Connected Account is configured'); },
+        },
+      },
+    });
+    try {
+      await runAddedHostedSession({
+        environment: { PATH: directory, HAPPIER_OPENCODE_PATH: join(directory, session ? 'session-opencode' : 'daemon-opencode'), HOME: directory, XDG_CONFIG_HOME: config, XDG_DATA_HOME: data,
+          XDG_CACHE_HOME: cache, XDG_STATE_HOME: state },
+        workingDirectory: directory, end() {},
+      }, async () => {
+        const launches: (string | undefined)[] = [];
+        const failures: unknown[] = [];
+        const registry = {
+          ...fixture.registry,
+          async createAgentInvocationServices(input: Parameters<NonNullable<typeof fixture.registry.createAgentInvocationServices>>[0]) {
+            const services = await fixture.registry.createAgentInvocationServices!(input);
+            return {
+              ...services,
+              exec: { ...services.exec, systemTools: {
+                async resolve(request: Parameters<typeof services.exec.systemTools.resolve>[0]) {
+                  try {
+                    const result = await services.exec.systemTools.resolve(request);
+                    launches.push(result.executablePath);
+                    return result;
+                  } catch (error) {
+                    failures.push(error);
+                    throw error;
+                  }
+                },
+              } },
+            };
+          },
+        };
+        const run = createExecutionRunRuntime({ launchAuthority: 'installed_account', cwd: directory,
+          scope, runId: 'opencode-run-preset', backendId: 'opencode', permissionMode: 'default',
+          ...(session ? { happierSessionId: session.sessionId, callId: 'call-opencode', sidechainId: 'side-opencode',
+            controllerOccurrenceId: 'occurrence-opencode', sessionInteractionHost: { session, machineId: 'preset-machine',
+              permissionHandler: new ProviderEnforcedPermissionHandler(session, { logPrefix: '[OpenCode Preset fixture]' }) },
+          } : {}),
+          connectedServices: null, start: { intent: 'delegate', retentionPolicy: 'resumable' },
+          presetId: ownerPresetId, presetInherited: inherited,
+          resolveAccountSettingsSnapshot: accountReader('owner'),
+          engineRegistry: await resolveCliEngineRegistry({ runtimeRegistry: registry }),
+        });
+        try {
+          // The shim exits at the process boundary. Read the actual tool grant used before serving.
+          const failure: unknown = await (async () => {
+            const { runtimeId } = await run.provisionRuntime();
+            await run.deliverInput(runtimeId, { text: 'Start OpenCode.' });
+          })().catch((error: unknown) => error);
+          expect(launches[0], JSON.stringify([...failures, failure].map(error => String(error)))).toBe(join(directory, executable));
+        } finally {
+          await run.dispose();
+        }
+      });
+    } finally {
+      await session?.close();
+      await fixture.dispose();
+    }
+  });
+}, 30_000);

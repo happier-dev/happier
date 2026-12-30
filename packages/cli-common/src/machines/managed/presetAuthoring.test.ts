@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as managed from './index.js';
-import { MachineProvisionerContributionV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { MachineProvisionerContributionV1Schema, readMachineProvisionerOptionsRefusalV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { isPluginErrorData } from '@happier-dev/protocol/plugins/errors';
 import { openManagedMachinePresetContentV1, openManagedMachinePresetRecipientProjectionV1,
   openManagedMachinePresetRecipientProjectionWithDataKeyV1,
   replaceManagedMachinePresetPreparationV1, replaceManagedMachinePresetSetupV1,
@@ -162,6 +163,37 @@ describe('preset author source review', () => {
     expect(prepared).not.toHaveProperty('ok');
     expect(nativeInputs).toEqual([{ homeId: 'home', contribution, controller, selectors: { source: 'file' } }]);
   });
+  it('returns the controller’s configuration refusal to the preset author before Save', async () => {
+    const choices = { source: 'file' };
+    const content = { v: 1 as const, name: 'Preset', launch: { provider: contribution, schemaVersion: 1,
+      name: 'Container', choices } };
+    const { content: sealed } = sealManagedMachinePresetContentV1({ presetId: 'preset', mode: 'plain', content });
+    const status = 'Choose a configuration file inside the workspace folder.';
+    const prepared = await managed.prepareManagedMachinePresetAuthoringV1({
+      actionId: 'machines.presets.create', context: { runtimeAccountId: 'author' },
+      input: { id: 'preset', homeId: 'home', owner: { kind: 'account', accountId: 'author' },
+        contentEncryptionMode: 'plain', content: sealed, recipients: [], controller },
+      // The installed controller’s Options Action is the external boundary.
+      invokeChild: async () => ({ ok: true, result: {
+        base: { launch: choices, available: false, unavailableReason: { code: 'invalid_request', status, fieldPath: 'source' } },
+        dimensions: { size: [], image: [], location: [], network: [], duration: [] },
+      } }),
+    }, {
+      custody: { accountId: 'author', readWriterMode: async () => 'plain',
+        open: params => openManagedMachinePresetRecipientProjectionV1({ ...params, mode: 'plain' }),
+        withE2eeAccountKey: () => null, readRecipientCensus: async () => plainCensus },
+      readSelectedProvisioners: async () => [{ contribution, occurrenceId: 'installed', acquireExecutionTarget: 'daemon',
+        descriptor: MachineProvisionerContributionV1Schema.parse(descriptor) }],
+      randomBytes: length => new Uint8Array(length),
+    });
+    expect(prepared).toMatchObject({ ok: false, errorCode: 'invalid_request' });
+    if (!prepared || !('ok' in prepared) || !isPluginErrorData(prepared.details) || !('details' in prepared.details)) {
+      throw new Error('Expected the authored Options refusal');
+    }
+    expect(readMachineProvisionerOptionsRefusalV1(prepared.errorCode, prepared.details.details))
+      .toMatchObject({ available: false, code: 'invalid_request', status });
+  });
+
   it('captures source effects before Save approval with Prepare off and leaves image saves native-free', async () => {
     for (const source of ['file', 'image'] as const) {
       const content = { v: 1 as const, name: 'Team preset', preparation: { enabled: false },

@@ -21,7 +21,7 @@ import type { ExecutionRunHostRuntime } from './executionRunHostRuntime';
 import type { RegisterExecutionRunOccurrence } from './runOccurrenceWitness';
 import type { ExecutionRunPermissionRequestStoreProvider } from './executionRunPermissionResponseTarget';
 import type { ExecutionRunProfileContributionCatalog } from '@/agent/executionRuns/profiles/intentRegistry';
-import { isExecutionRunControllerCurrent, settleExecutionRunController } from './settleExecutionRunController';
+import { cancelExecutionRunController, isExecutionRunControllerCurrent, settleExecutionRunController } from './settleExecutionRunController';
 import type { ExecutionRunBackendStartContext } from '@/agent/executionRuns/registry/executionRunBackendTypes';
 import { resolveExecutionRunLifecycle } from './resolveExecutionRunLifecycle';
 import { resolveExecutionRunRequesterAccountId } from './requesterScope';
@@ -54,6 +54,7 @@ export async function ensureExecutionRun(args: Readonly<{
     signal?: AbortSignal;
     /** Host-only: the caller will couple bounded recovery to an admitted input. */
     inputFollowsResume?: boolean;
+    continuationAfterRestart?: 'resume' | 'restart_input';
     causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
     actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1;
   }>;
@@ -118,10 +119,10 @@ export async function ensureExecutionRun(args: Readonly<{
     return { ok: false, errorCode: 'execution_run_input_required',
       error: run.sessionId === null
         ? 'Use execution.run.send with sessionId=null, resume=true, a fresh localInputId and a message to resume this bounded Run'
-        : 'Use session.message.send with the Run recipient, requestedAction={v:2,kind:"recover_execution_run"}, a fresh localId and a message to recover this failed bounded Run',
+        : 'Use session.message.send with the Run recipient, requestedAction={v:2,kind:"recover_execution_run"}, a fresh localId and a message to recover this bounded Run',
       resumeFailureKind: 'permanent' };
   }
-  if (lifecycle.projection.state === 'unavailable') {
+  if (lifecycle.projection.state === 'unavailable' && !args.params.continuationAfterRestart) {
     if (lifecycle.unavailableReason === 'explicit_resume_required') {
       return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Explicit resume required', resumeFailureKind: 'permanent' };
     }
@@ -219,7 +220,7 @@ export async function ensureExecutionRun(args: Readonly<{
         controllers: args.controllers,
       });
       if (owned) {
-        voiceCtrl.cancelled = true;
+        cancelExecutionRunController(voiceCtrl);
         if (needsBudget) args.budgetRegistry?.releaseExecutionRun(args.runId);
       }
       await settleExecutionRunController({
@@ -384,7 +385,8 @@ export async function ensureExecutionRun(args: Readonly<{
     controllers: args.controllers,
     budgetRegistry: args.budgetRegistry,
     finishRun: args.finishRun,
-    createRuntime: ({ controllerOccurrenceId, backendId, backendTarget, permissionMode, causalPermissionAuthority, accountSettings, onConnectedServicesSelection, onConnectedServicesRegistration }) =>
+    continuationAfterRestart: args.params.continuationAfterRestart,
+    createRuntime: ({ controllerOccurrenceId, backendId, backendTarget, permissionMode, causalPermissionAuthority, accountSettings, onConnectedServicesSelection, onConnectedServicesRegistration, start }) =>
       args.createRuntime({
         runId: args.runId,
         controllerOccurrenceId,
@@ -396,6 +398,7 @@ export async function ensureExecutionRun(args: Readonly<{
         accountSettings,
         onConnectedServicesSelection,
         onConnectedServicesRegistration,
+        ...(start ? { start } : {}),
       }),
     sendAcp: args.sendAcp,
     parentProvider: args.parentProvider,

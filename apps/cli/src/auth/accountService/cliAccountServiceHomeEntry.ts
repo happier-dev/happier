@@ -14,6 +14,7 @@ import type { CliAccountServiceRestrictedCredential as SessionCliAccountServiceR
 
 export type CliAccountServiceRequestedMethod =
   | Readonly<{ kind: 'key'; action?: 'login' | 'provision'; mode?: 'keyed' }>
+  | Readonly<{ kind: 'certificate'; action: 'login' | 'provision'; mode: 'keyed' | 'keyless' }>
   | Readonly<{
       kind: 'provider';
       providerId: string;
@@ -66,7 +67,7 @@ export type CliAccountServiceHomeEntryOutcome =
       recovery: 'retry_stage' | 'use_home_auth';
       retry?: () => Promise<CliAccountServiceHomeEntryOutcome>;
     }>
-  | Readonly<{ kind: 'key_required' }>
+  | Readonly<{ kind: 'key_required'; service: CliAccountServiceSelection }>
   | Readonly<{ kind: 'account-not-found' }>
   | Readonly<{ kind: 'signup-disabled' }>
   | Readonly<{ kind: typeof import('@/auth/assertRecoveryKeySignInAllowed').RestrictedMachineRecoveryKeySignInError.code }>
@@ -288,7 +289,7 @@ async function runCliAccountServiceHomeEntryWithSignal(
     && input.method.kind === 'key'
     && input.method.action !== 'provision'
     && input.key === undefined) {
-    return { kind: 'key_required' };
+    return { kind: 'key_required', service: input.service };
   }
 
   const authentication = input.existingAuthentication ?? await ports.authenticateExactMethod({

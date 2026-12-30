@@ -141,7 +141,12 @@ export type VirtualizedListProps<T> = Readonly<{
         onTouchMove?: (event: unknown) => void;
         onPointerMove?: React.PointerEventHandler<HTMLElement>;
         onPointerLeave?: React.PointerEventHandler<HTMLElement>;
+        /** A list whose rows are wider than itself scrolls sideways too; `onScroll` tells only its own axis. */
+        onScrollCapture?: React.UIEventHandler<HTMLElement>;
     }>;
+
+    /** Items that stay at the top while the rows under them scroll, such as a table's head. */
+    stickyHeaderIndices?: number[];
 
     /**
      * Rerenders every row when it changes. Prefer per-row subscriptions; kept

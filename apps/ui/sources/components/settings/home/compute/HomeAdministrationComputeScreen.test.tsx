@@ -2,13 +2,21 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
-import type { HomeComputeMachineV1, HomeComputeReadV1 } from '@happier-dev/protocol/home/governance';
+import { HomeAccountListInputV1Schema, type HomeComputeConnectionInventoryV1, type HomeComputeMachineV1, type HomeComputeReadV1 } from '@happier-dev/protocol/home/governance';
+import type { HomeComputeSizeV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { HOME_BROKER_JOBS_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { accountDisplayProfileFixture, homeGovernanceProjectionFixture, homePlansFixture, homeSettingEntryFixture, homeSettingsProjectionFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
+import { accountDisplayProfileFixture, homeAccountRowFixture, homeGovernanceProjectionFixture, homePlansFixture, homeSettingEntryFixture, homeSettingsProjectionFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { createCapturingLegendListMock } from '@/dev/testkit/mocks/legendList';
 import { createModalModuleMock } from '@/dev/testkit/mocks/modal';
 import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
@@ -30,10 +38,17 @@ const device = vi.hoisted(() => ({ type: 'desktop' as 'desktop' | 'phone' }));
 vi.mock('@/utils/platform/responsive', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/utils/platform/responsive')>(), useDeviceType: () => device.type }));
 
+const { module: capturedLegendList, state: legendListState } = createCapturingLegendListMock({ renderItems: true });
+vi.mock('@legendapp/list/react-native', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@legendapp/list/react-native')>(),
+    LegendList: capturedLegendList.LegendList,
+}));
+
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { HomeAdministrationComputeScreen } = await import('./HomeAdministrationComputeScreen');
+const { HomeComputePlanHourRows } = await import('./HomeComputePlanHours');
 const { HomeAdministrationComputeProviderScreen } = await import('./HomeAdministrationComputeProviderScreen');
 const { resetHomeGovernanceEngineForTests } = await import('@/sync/engine/home/governance/homeGovernanceEngine');
 
@@ -44,13 +59,22 @@ const provider = (id: string, choice: typeof e2b, more: Partial<HomeComputeReadV
     entry: { id, provider: choice.provider, state: 'active' }, name: choice.name, service: choice.service,
     hasKey: true, running: 0, stopped: 0, standardHoursThisMonth: 0, ...more,
 });
+const withPolicy = (choice: typeof e2b, ...sizes: HomeComputeSizeV1[]) => ({ ...choice, sizes });
+/** What a Home keeps of a saved entry: sizes nobody mentions stay as they are, and none named means every size again. */
+function withSizes(row: HomeComputeReadV1['providers'][number], { allowedSizes, ...entry }: HomeComputeReadV1['providers'][number]['entry']) {
+    const sizes = allowedSizes ?? row.entry.allowedSizes;
+    return { ...row, entry: { ...entry, ...(sizes?.length ? { allowedSizes: sizes } : {}) } };
+}
 const twoProviders = () => [provider('first', boat, { running: 1 }), provider('second', e2b)];
 
 /** A Home that keeps what is written to it and refuses a write made against an older state. */
-async function openHome(options: Readonly<{ role?: 'owner' | 'admin'; paid?: boolean; read?: Partial<HomeComputeReadV1>; machines?: readonly HomeComputeMachineV1[] }> = {}) {
+async function openHome(options: Readonly<{ role?: 'owner' | 'admin'; paid?: boolean; read?: Partial<HomeComputeReadV1>; machines?: readonly HomeComputeMachineV1[];
+    inventory?: readonly HomeComputeConnectionInventoryV1[]; identity?: string; isOlder?: boolean; teamsEnabled?: boolean }> = {}) {
     const catalogue = options.read?.plansDecide === true;
     const serverId = await harness.addHome({
         name: 'Acme', serverUrl: 'https://acme.example', accountId: 'account-ada',
+        ...(options.identity ? { serverIdentityId: options.identity } : {}),
+        ...(options.teamsEnabled ? { teamsEnabled: true } : {}),
         ...(catalogue ? { plansEnabled: true, paidPlansEnabled: options.paid ?? false } : {}),
     });
     if (catalogue && !options.paid) {
@@ -63,25 +87,38 @@ async function openHome(options: Readonly<{ role?: 'owner' | 'admin'; paid?: boo
         ? { ...projection, viewer: { ...projection.viewer, homeRole: 'admin' }, capabilities: { ...projection.capabilities, manageHomeSettings: false } } : projection });
     let read: HomeComputeReadV1 = { revision: 3, isDeploymentLocked: false, providers: [], choices: [boat, e2b], access: { who: 'everyone' }, plansDecide: false, ...options.read };
     const refusals = new Map<string, { status: number; body: { error: string } }>();
-    harness.answer(serverId, `${PATH}/get`, { select: () => ({ body: read }) });
+    // Sizes are only for an App that asks for them: an older one refuses them, and an older Home refuses the question.
+    const answered = (input: unknown) => (input as { includeProviderPolicy?: true }).includeProviderPolicy ? read : { ...read,
+        choices: read.choices.map(({ sizes: _sizes, ...choice }) => choice),
+        providers: read.providers.map((row) => { const { allowedSizes: _allowed, ...entry } = row.entry; return { ...row, entry }; }) };
+    harness.answer(serverId, `${PATH}/get`, { select: (input) => options.isOlder && (input as { includeProviderPolicy?: true }).includeProviderPolicy
+        ? { status: 400, body: { error: 'invalid_home_input' } } : { body: answered(input) } });
     const onWrite = (path: string, next: (input: any) => Partial<HomeComputeReadV1>) => harness.answer(serverId, `${PATH}/${path}`, { select: (input) => {
         const refusal = refusals.get(path);
         if (refusal) return refusal;
         if ((input as { expectedRevision: number }).expectedRevision !== read.revision) return { status: 409, body: { error: 'home_settings_revision_conflict' } };
         read = { ...read, ...next(input), revision: read.revision + 1 };
-        return { body: read };
+        return { body: answered(input) };
     } });
-    onWrite('providers/set', ({ providers, dailySpendUsd }) => ({
+    onWrite('providers/set', ({ providers, dailySpendUsd, monthlySpendUsd }) => ({
         ...(providers ? { providers: providers.map((entry: HomeComputeReadV1['providers'][number]['entry']) =>
-            ({ ...read.providers.find((row) => row.entry.id === entry.id)!, entry })) } : {}),
+            withSizes(read.providers.find((row) => row.entry.id === entry.id)!, entry)) } : {}),
         ...(dailySpendUsd === undefined ? {} : { dailySpendUsd: dailySpendUsd ?? undefined }),
+        ...(read.payerSpendLimits ? { payerSpendLimits: { ...read.payerSpendLimits,
+            ...(dailySpendUsd === undefined ? {} : { dailySpendUsd: dailySpendUsd ?? undefined }),
+            ...(monthlySpendUsd === undefined ? {} : { monthlySpendUsd: monthlySpendUsd ?? undefined }) } } : {}),
     }));
     onWrite('providers/connect', ({ provider: chosen }) => ({ providers: [...read.providers, provider('added', chosen.localId === 'boat' ? boat : e2b)] }));
     onWrite('providers/key/replace', () => ({}));
     onWrite('providers/remove', ({ providerId }) => ({ providers: read.providers.filter(({ entry }) => entry.id !== providerId) }));
     onWrite('access/set', ({ access }) => ({ access }));
     let machines = [...options.machines ?? []];
-    harness.answer(serverId, `${PATH}/machines/list`, { select: () => ({ body: { items: machines, nextCursor: null } }) });
+    harness.answer(serverId, `${PATH}/machines/list`, { select: (input) => {
+        const { includeInventory, includeRecovery } = input as { includeInventory?: true; includeRecovery?: true };
+        // A Home from before these options refuses the whole request.
+        if (options.isOlder && (includeInventory || includeRecovery)) return { status: 400, body: { error: 'invalid_home_input' } };
+        return { body: { items: machines, ...(includeInventory && options.inventory ? { inventory: options.inventory } : {}), nextCursor: null } };
+    } });
     harness.answer(serverId, `${PATH}/machines/stop`, { select: () => { machines = []; return { body: { ok: true } }; } });
     resetHomeGovernanceEngineForTests();
     return { serverId, refuse: (path: string, status: number, error: string) => refusals.set(path, { status, body: { error } }),
@@ -106,12 +143,12 @@ async function openedSheet() {
     const setChrome = vi.fn();
     const Sheet = component;
     const screen = await renderScreen(<Sheet {...props} onClose={onClose} setChrome={setChrome} />);
-    const save = async () => {
+    const pressFooter = async (testID: string) => {
         const footer = await renderScreen(setChrome.mock.calls.at(-1)![0].footer);
-        await act(async () => { footer.findByTestId('home-compute-key-save')?.props.onPress(); });
+        await act(async () => { footer.findByTestId(testID)?.props.onPress(); });
         await footer.unmount();
     };
-    return { screen, save, onClose };
+    return { screen, save: () => pressFooter('home-compute-key-save'), pressFooter, onClose };
 }
 
 beforeEach(async () => {
@@ -163,13 +200,13 @@ describe('Cloud computers', () => {
         ]);
     });
 
-    it('connects the first provider, and keeps the sheet open with the reason while the provider refuses the key', async () => {
+    it('connects the first provider, keeps the sheet open while the provider refuses the key, and goes on to who may use it', async () => {
         const home = await openHome({ read: { dailySpendUsd: 2.5 } });
         const page = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);
         await appears(page, 'home-compute-empty');
         expect(ids(page)).not.toContain('home-compute-daily-spend.input');
         await page.pressByTestIdAsync('home-compute-empty-add');
-        const { screen, save, onClose } = await openedSheet();
+        const { screen, save, pressFooter, onClose } = await openedSheet();
         await screen.pressByTestIdAsync('home-compute-choice:happier.machine.e2b/e2b');
         await act(async () => { field(screen, 'home-compute-key-input').props.onChangeText(' e2b_key '); });
 
@@ -180,9 +217,80 @@ describe('Cloud computers', () => {
 
         home.allow('providers/connect');
         await save();
-        await waitForHomeGovernance(() => expect(onClose).toHaveBeenCalled());
+        await appears(screen, 'home-compute-who:everyone');
         expect(sent('providers/connect').at(-1)).toEqual({ expectedRevision: 3, provider: e2b.provider, key: 'e2b_key' });
         await appears(page, 'home-compute-provider:added');
+        expect(onClose).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync('home-compute-who:nobody');
+        await waitForHomeGovernance(() => expect(sent('access/set')).toEqual([{ expectedRevision: 4, access: { who: 'nobody' } }]));
+        await pressFooter('home-compute-key-done');
+        expect(onClose).toHaveBeenCalledOnce();
+    });
+
+    it('closes after the key where plans decide who may use a provider', async () => {
+        const home = await openHome({ read: { plansDecide: true } });
+        const page = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);
+        await appears(page, 'home-compute-empty');
+        await page.pressByTestIdAsync('home-compute-empty-add');
+        const { screen, save, onClose } = await openedSheet();
+        await screen.pressByTestIdAsync('home-compute-choice:happier.machine.e2b/e2b');
+        await act(async () => { field(screen, 'home-compute-key-input').props.onChangeText('e2b_key'); });
+        await save();
+        await waitForHomeGovernance(() => expect(onClose).toHaveBeenCalledOnce());
+        expect(ids(screen)).not.toContain('home-compute-who');
+    });
+
+    it('keeps the monthly limit of the Home apart from the daily one, 0 apart from none, and says why a change was refused', async () => {
+        const priced = provider('first', boat);
+        const home = await openHome({ read: { payerSpendLimits: { dailySpendUsd: 5 },
+            providers: [{ ...priced, entry: { ...priced.entry, standardHourUsd: 0.12 } }, provider('second', e2b)] } });
+        const page = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);
+        const MONTHLY = 'home-compute-monthly-spend.input';
+        await appears(page, MONTHLY);
+        // Only a provider with a price counts.
+        expect(page.getTextContent()).toContain('homeGovernance.compute.notCounted(providers=E2B)');
+        expect(field(page, 'home-compute-daily-spend.input').props.value).toBe('5');
+        expect(field(page, MONTHLY).props.value).toBe('');
+        await fill(page, MONTHLY, '0');
+        await waitForHomeGovernance(() => expect(field(page, MONTHLY).props.value).toBe('0'));
+        await fill(page, MONTHLY, '');
+        await waitForHomeGovernance(() => expect(sent('providers/set')).toHaveLength(2));
+        expect(sent('providers/set')).toMatchObject([
+            { expectedRevision: 3, monthlySpendUsd: 0, includePayerSpendLimits: true }, { expectedRevision: 4, monthlySpendUsd: null }]);
+        expect(sent('providers/set').every((input) => !('dailySpendUsd' in input) && !('providers' in input))).toBe(true);
+        home.refuse('providers/set', 403, 'home_governance_forbidden');
+        await fill(page, MONTHLY, '20');
+        await appears(page, `${MONTHLY}.error`);
+        expect(field(page, MONTHLY).props.value).toBe('20');
+    });
+
+    it('says what a provider costs and how often it failed, and nothing a Home does not report', async () => {
+        const running = { managedId: 'm1', accountId: 'mia', profile: accountDisplayProfileFixture('Mia Chen'), providerId: 'first', size: 'small',
+            status: 'running', canStop: true, since: Date.now() } as const;
+        const home = await openHome({ read: { providers: twoProviders(), operatorDetails: {
+            first: {
+                sizeRates: [{ size: 'small', estimatedHourUsd: 0.06 }],
+                billing: { location: 'cloud', stoppedBilling: 'unknown', storageCharges: [
+                    { amount: '0.1', currency: 'USD', unit: 'gb-month', source: 'boat', observedAt: 1 },
+                ] },
+                failedLeaseCount: 2,
+            },
+            second: { sizeRates: [], failedLeaseCount: 0 } } }, machines: [running, { ...running, managedId: 'm2', providerId: 'second' }] });
+        const page = await renderScreen(<HomeAdministrationComputeProviderScreen serverId={home.serverId} providerId="first" />);
+        await appears(page, 'home-compute-failed-starts');
+        expect(page.getTextContent(page.findByTestId('home-compute-failed-starts')!)).toContain('2');
+        expect(page.getTextContent(page.findByTestId('home-compute-rate:small')!)).toContain('homeGovernance.compute.anHour(amount=$0.06)');
+        expect(page.getTextContent(page.findByTestId('home-compute-stopped-cost')!)).toContain('homeGovernance.compute.storageRate');
+        const unknown = await renderScreen(<HomeAdministrationComputeProviderScreen serverId={home.serverId} providerId="second" />);
+        await appears(unknown, 'home-compute-at-once');
+        expect(ids(unknown).filter((id) => /^home-compute-(rate|stopped-cost|failed-starts)/.test(id))).toEqual([]);
+        const list = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);
+        await appears(list, 'home-compute-tab:running');
+        await list.pressByTestIdAsync('home-compute-tab:running');
+        await appears(list, 'home-compute-machine:m2');
+        const row = (id: string) => list.getTextContent(list.findByTestId(`home-compute-machine:${id}`)!);
+        expect(row('m1')).toContain('homeGovernance.compute.anHour(amount=$0.06)');
+        expect(row('m2')).not.toContain('homeGovernance.compute.anHour');
     });
 
     it('saves the order the operator makes, with each provider as it was', async () => {
@@ -240,6 +348,16 @@ describe('Cloud computers', () => {
         expect([...new Set(ids(page).filter((id) => order.includes(id)))]).toEqual(order);
     });
 
+    it('does not present a Home-stored key as a Broker key when the Home advertises a Broker', async () => {
+        const home = await openHome({ read: { providers: [provider('first', boat)] } });
+        harness.answer(home.serverId, '/v1/account/plan', { status: 404, body: { error: 'not_found',
+            offers: { deploymentCredentialCustody: 'home', privateBrokerConfigured: true } } });
+        const page = await renderScreen(<HomeAdministrationComputeProviderScreen serverId={home.serverId} providerId="first" />);
+        await appears(page, 'home-compute-key');
+        expect(harness.requestsFor('/v1/account/plan')).toHaveLength(0);
+        expect(page.getTextContent()).not.toContain('homeGovernance.compute.brokerStoredKey');
+    });
+
     it('drains a provider and saves its limits, a spending limit only with a price', async () => {
         const home = await openHome({ read: { providers: twoProviders() } });
         const page = await renderScreen(<HomeAdministrationComputeProviderScreen serverId={home.serverId} providerId="first" />);
@@ -261,6 +379,82 @@ describe('Cloud computers', () => {
         await fill(page, 'home-compute-hour-price.input', '');
         expect(page.getTextContent()).toContain('homeGovernance.compute.spendLimitFirst');
         expect(sent('providers/set')).toHaveLength(4);
+    });
+
+    describe('the sizes new computers may have', () => {
+        const ROW = 'home-compute-sizes';
+        const openProvider = async (options: Parameters<typeof openHome>[0]) => {
+            const home = await openHome(options);
+            const page = await renderScreen(<HomeAdministrationComputeProviderScreen serverId={home.serverId} providerId="first" />);
+            await appears(page, 'home-compute-at-once');
+            return { home, page };
+        };
+        /** Opens the choice, presses these entries, and closes it, which saves. */
+        const choose = async (page: Screen, ...entries: string[]) => {
+            const menu = () => page.tree.findAll((node) => node.props?.items && node.props?.onOpenChange && node.props?.onSelect)[0]!.props;
+            await act(async () => { menu().onOpenChange(true); });
+            const items = menu().items as ReadonlyArray<{ id: string; title: string; subtitle?: string; checked: boolean }>;
+            for (const entry of entries) await act(async () => { menu().onSelect(entry); });
+            await act(async () => { menu().onOpenChange(false); });
+            return items;
+        };
+        const row = (page: Screen) => page.getTextContent(page.findByTestId(ROW)!);
+
+        it('starts with all, saves the ticked ones, keeps them when another limit changes, and goes back to all', async () => {
+            const { page } = await openProvider({ read: { providers: twoProviders(), choices: [withPolicy(boat, 'small', 'standard', 'large'), e2b] } });
+            await appears(page, ROW);
+            expect(row(page)).toContain('homeGovernance.compute.allSizes');
+            const items = await choose(page, 'standard', 'small');
+            expect(items.map(({ id, checked }) => [id, checked])).toEqual([['all', true], ['small', false], ['standard', false], ['large', false]]);
+            await waitForHomeGovernance(() => expect(row(page)).toContain('machineSummary.sizeCpu(count=2)'));
+            expect(row(page)).not.toContain('homeGovernance.compute.allSizes');
+            await fill(page, 'home-compute-at-once.input', '5');
+            await waitForHomeGovernance(() => expect(sent('providers/set')).toHaveLength(2));
+            await waitForHomeGovernance(() => expect(field(page, 'home-compute-at-once.input').props.value).toBe('5'));
+            expect(row(page)).toContain('machineSummary.sizeCpu(count=2)');
+            // The last tick doesn’t come off by itself: only "All sizes" lifts the rule.
+            await choose(page, 'small', 'standard');
+            await choose(page, 'all');
+            await waitForHomeGovernance(() => expect(row(page)).toContain('homeGovernance.compute.allSizes'));
+            const boats = { id: 'first', provider: boat.provider, state: 'active' };
+            const other = { id: 'second', provider: e2b.provider, state: 'active' };
+            expect(sent('providers/set')).toEqual([
+                { expectedRevision: 3, includeProviderPolicy: true, providers: [{ ...boats, allowedSizes: ['small', 'standard'] }, other] },
+                { expectedRevision: 4, includeProviderPolicy: true, providers: [{ ...boats, machinesAtOnce: 5 }, other] },
+                { expectedRevision: 5, includeProviderPolicy: true, providers: [{ ...boats, machinesAtOnce: 5, allowedSizes: ['standard'] }, other] },
+                { expectedRevision: 6, includeProviderPolicy: true, providers: [{ ...boats, machinesAtOnce: 5, allowedSizes: [] }, other] },
+            ]);
+        });
+
+        it('keeps a ticked size the provider no longer offers until the operator unticks it', async () => {
+            const first = provider('first', boat);
+            const { page } = await openProvider({ read: { choices: [withPolicy(boat, 'small', 'standard')],
+                providers: [{ ...first, entry: { ...first.entry, allowedSizes: ['small', 'xlarge'] } }] } });
+            await appears(page, ROW);
+            // An unrelated limit edit leaves the saved sizes alone.
+            await fill(page, 'home-compute-at-once.input', '5');
+            await waitForHomeGovernance(() => expect(sent('providers/set').at(-1)?.providers[0]).toEqual({ ...first.entry, machinesAtOnce: 5 }));
+            const items = await choose(page, 'standard');
+            expect(items.find(({ id }) => id === 'xlarge')).toMatchObject({ checked: true, subtitle: 'homeGovernance.compute.sizeGone' });
+            await waitForHomeGovernance(() => expect(sent('providers/set').at(-1).providers[0].allowedSizes).toEqual(['small', 'standard', 'xlarge']));
+            await waitForHomeGovernance(() => expect(row(page)).toContain('homeGovernance.compute.sizesAllowed(count=3)'));
+            await choose(page, 'xlarge');
+            await waitForHomeGovernance(() => expect(sent('providers/set').at(-1).providers[0].allowedSizes).toEqual(['small', 'standard']));
+            expect((await choose(page)).map(({ id }) => id)).toEqual(['all', 'small', 'standard']);
+        });
+
+        it('has no such row for a provider that names no sizes', async () => {
+            const { page } = await openProvider({ read: { providers: twoProviders(), choices: [boat, withPolicy(e2b, 'small')] } });
+            expect(ids(page)).not.toContain(ROW);
+        });
+
+        it('leaves the page as it was on a Home from before them', async () => {
+            const { page } = await openProvider({ isOlder: true, read: { providers: twoProviders(), choices: [withPolicy(boat, 'small'), e2b] } });
+            expect(ids(page)).not.toContain(ROW);
+            await fill(page, 'home-compute-at-once.input', '5');
+            await waitForHomeGovernance(() => expect(sent('providers/set')).toHaveLength(1));
+            expect(sent('providers/set')[0]).not.toHaveProperty('includeProviderPolicy');
+        });
     });
 
     it('says when a new key belongs to another account', async () => {
@@ -295,6 +489,70 @@ describe('Cloud computers', () => {
         expect(sent('providers/remove')).toEqual([{ expectedRevision: 3, providerId: 'second' }]);
     });
 
+    it('asks the person to revoke a lost provider key externally before removing the Home row', async () => {
+        const homeId = 'srv_compute_removal';
+        const accountId = 'account-ada';
+        const brokerId = 'test-compute-broker';
+        const row = provider('9b6b16cc-3eaa-4ac7-a3fd-877a2c865498', boat);
+        const wrappingKey = { keyId: 'test-key',
+            publicKey: encodeBase64((await createXWingDraft11Recipient(new Uint8Array(32).fill(13))).publicKey, 'base64url') };
+        const { prepareInstalledBrokerEntry } = await import('@/sync/ops/actions/actionAccountAutomationArming');
+        const old = await prepareInstalledBrokerEntry({
+            homeId, accountId, encryptionMode: 'e2ee', isCurrent: () => true,
+            credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }),
+                secret: encodeBase64(new Uint8Array(32).fill(39), 'base64url') },
+        }, { brokerId, wrappingKey, secret: 'boat-key',
+            entry: { entryId: row.entry.id, entryVersion: 1, authenticationModeId: 'token', destination: null,
+                ref: { service: boat.service, accountId: row.entry.id },
+                settings: { rental: { authority: 'operator', provider: row.entry } } } });
+        if (!old) throw new Error('Expected the old App to enroll a Broker entry');
+        const config = await import('@/sync/runtime/appConfig');
+        const pin = vi.spyOn(config, 'loadAppConfig').mockReturnValue({ ...config.loadAppConfig(), happierCloudBrokerPin: {
+            v: 1, homeId, homeOrigin: 'https://acme.example', brokerId, wrappingKey, proofLifetimeMs: 55_000,
+            callbackUrl: 'https://broker.example.test/oauth/callback', appCallbackUrl: 'happier://broker/callback',
+        } });
+        try {
+            const home = await openHome({ identity: homeId, read: { brokerRequired: true, providers: [{
+                ...row, entry: { ...row.entry, broker: { signedEntry: old.signedEntry, entryDigest: old.entryDigest } },
+            }] } });
+            const screen = await renderScreen(<HomeAdministrationComputeProviderScreen serverId={home.serverId} providerId={row.entry.id} />);
+            await appears(screen, 'home-compute-remove');
+            modal.spies.confirm.mockResolvedValueOnce(false);
+            await screen.pressByTestIdAsync('home-compute-remove');
+            await waitForHomeGovernance(() => expect(modal.spies.confirm).toHaveBeenCalledWith(
+                expect.stringContaining('homeGovernance.compute.removeProvider'),
+                expect.stringContaining('homeGovernance.compute.removeWithoutBrokerWithdrawalBody'),
+                { confirmText: 'common.remove', destructive: true }));
+            expect(sent('providers/remove')).toEqual([]);
+            await screen.pressByTestIdAsync('home-compute-remove');
+            await waitForHomeGovernance(() => expect(routerBoundary.replace).toHaveBeenCalledWith(`/settings/home/${homeId}/compute`));
+            expect(sent('providers/remove')).toEqual([{ expectedRevision: 3, includeProviderPolicy: true,
+                providerId: row.entry.id, removeWithoutBrokerWithdrawal: true }]);
+            expect(harness.requestsFor(HOME_BROKER_JOBS_PATH_V1)).toEqual([]);
+        } finally {
+            pin.mockRestore();
+        }
+    });
+
+    it('opens and stops a retained cloud computer with no deployment providers', async () => {
+        const home = await openHome({ read: { isDeploymentLocked: true }, machines: [{
+            managedId: 'retained', accountId: 'mia', profile: accountDisplayProfileFixture('Mia Chen'),
+            providerId: 'removed-provider', size: 'large', since: Date.now() - 3_600_000,
+            status: 'running', canStop: true,
+        }] });
+        const page = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);
+        await appears(page, 'home-compute-empty');
+        expect(sent('machines/list')).toEqual([]);
+        await appears(page, 'home-compute-tab:running');
+        await page.pressByTestIdAsync('home-compute-tab:running');
+        await appears(page, 'home-compute-stop:retained');
+        await page.pressByTestIdAsync('home-compute-stop:retained');
+        await appears(page, 'home-compute-running-empty');
+        expect(sent('machines/stop')).toEqual([{ managedId: 'retained' }]);
+        await page.pressByTestIdAsync('home-compute-tab:providers');
+        await appears(page, 'home-compute-empty');
+    });
+
     it('shows Stop for a bound restart and a running computer', async () => {
         const machine = { accountId: 'mia', profile: accountDisplayProfileFixture('Mia Chen'),
             providerId: 'first', size: 'large' as const, since: Date.now() - 2 * 3_600_000 };
@@ -318,6 +576,136 @@ describe('Cloud computers', () => {
         await page.pressByTestIdAsync('home-compute-stop:running');
         await appears(page, 'home-compute-running-empty');
         expect(sent('machines/stop')).toEqual([{ managedId: 'running' }]);
+    });
+
+    describe('computers without a Happier record', () => {
+        const DELETE = managedMachineActionEndpointPathV1('machines.managed.delete');
+        const checkedAt = Date.now() - 12 * 60_000;
+        const left = (nativeId: string) => ({ nativeId, managedId: `managed-${nativeId}` });
+        const boatLeftovers = (more: Partial<HomeComputeConnectionInventoryV1> = {}): HomeComputeConnectionInventoryV1 =>
+            ({ providerId: 'first', status: 'checked', lastCheckedAt: checkedAt, items: [left('sbx-one'), left('sbx-two')], ...more });
+        async function openRunning(options: Parameters<typeof openHome>[0]) {
+            const home = await openHome({ read: { providers: twoProviders() }, identity: 'srv_acme', ...options });
+            const page = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);
+            await appears(page, 'home-compute-tab:running');
+            await page.pressByTestIdAsync('home-compute-tab:running');
+            return { home, page };
+        }
+
+        it('names the provider and the ID, asks first, and drops the row once it is deleted', async () => {
+            const { home, page } = await openRunning({ inventory: [boatLeftovers()] });
+            harness.answer(home.serverId, DELETE, { body: { kind: 'provider-inventory-deleted' } });
+            await appears(page, 'home-compute-leftover:sbx-one');
+            const row = page.getTextContent(page.findByTestId('home-compute-leftover:sbx-one')!);
+            expect(row).toContain('Boat');
+            expect(row).toContain('sbx-one');
+            expect(row).toContain('homeGovernance.compute.lastLooked');
+            // They are on, so the page doesn’t say that nothing is.
+            expect(ids(page)).not.toContain('home-compute-running-empty');
+
+            modal.spies.confirm.mockResolvedValueOnce(false);
+            await page.pressByTestIdAsync('home-compute-leftover-delete:sbx-one');
+            expect(modal.spies.confirm).toHaveBeenCalledExactlyOnceWith('homeGovernance.compute.leftoverDeleteTitle(provider=Boat)',
+                expect.stringMatching(/sbx-one[^]*homeGovernance\.compute\.leftoverDeleteBody/), expect.objectContaining({ confirmText: 'common.delete', destructive: true }));
+            expect(harness.requestsFor(DELETE)).toEqual([]);
+
+            await page.pressByTestIdAsync('home-compute-leftover-delete:sbx-one');
+            await waitForHomeGovernance(() => expect(ids(page)).not.toContain('home-compute-leftover:sbx-one'));
+            expect(harness.requestsFor(DELETE).map(({ input }) => input)).toEqual([{ homeId: 'srv_acme', intent: 'delete', reviewedDependencies: true,
+                providerInventory: { providerId: 'first', nativeId: 'sbx-one', managedId: 'managed-sbx-one' } }]);
+            expect(ids(page)).toContain('home-compute-leftover:sbx-two');
+            // The Home asked the person once; the Action doesn’t ask again.
+            expect(modal.spies.confirm).toHaveBeenCalledTimes(2);
+        });
+
+        it('keeps a pending delete through refresh and reopening, and offers Delete again when blocked', async () => {
+            const { home, page } = await openRunning({ inventory: [boatLeftovers()] });
+            const rowId = 'home-compute-leftover:sbx-one';
+            const deleteId = 'home-compute-leftover-delete:sbx-one';
+            const answerList = (deletion: 'pending' | 'native_delete_blocked') => harness.answer(home.serverId, `${PATH}/machines/list`, {
+                body: { items: [], inventory: [boatLeftovers({ items: [{ ...left('sbx-one'), deletion }] })], nextCursor: null },
+            });
+            await appears(page, rowId);
+            harness.answer(home.serverId, DELETE, { select: () => {
+                answerList('pending');
+                return { status: 409, body: { code: 'inventory_delete_pending' } };
+            } });
+            await page.pressByTestIdAsync(deleteId);
+            const status = (view: Screen, label: string) => waitForHomeGovernance(() =>
+                expect(view.getTextContent(view.findByTestId(rowId)!)).toContain(label));
+            await status(page, 'homeGovernance.compute.deleting');
+            expect(modal.spies.alertAsync).not.toHaveBeenCalled();
+            await page.unmount();
+
+            // Reopen with an empty client store, as on reload.
+            resetHomeGovernanceEngineForTests();
+            const { resetHomeGovernanceSnapshotsForTests } = await import('@/sync/store/home/governance/homeGovernanceSnapshots');
+            resetHomeGovernanceSnapshotsForTests();
+            const reopened = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);
+            await appears(reopened, 'home-compute-tab:running');
+            await reopened.pressByTestIdAsync('home-compute-tab:running');
+            await status(reopened, 'homeGovernance.compute.deleting');
+            harness.answer(home.serverId, DELETE, { select: () => {
+                answerList('native_delete_blocked');
+                return { status: 409, body: { code: 'native_delete_blocked' } };
+            } });
+            await reopened.pressByTestIdAsync(deleteId);
+            await status(reopened, 'homeGovernance.compute.leftoverDeleteBlocked(provider=Boat)');
+            expect(reopened.findByTestId(deleteId)).not.toBeNull();
+            expect(harness.requestsFor(DELETE)).toHaveLength(2);
+        });
+
+        it.each([
+            ['inventory_connection_unavailable', 503, 'homeGovernance.compute.leftoverNotConnected', true],
+            ['inventory_resource_missing', 404, 'homeGovernance.compute.leftoverMissing', false],
+            ['inventory_ownership_mismatch', 409, 'homeGovernance.compute.leftoverNotOurs(provider=Boat)', true],
+            ['inventory_resource_recorded', 409, 'homeGovernance.compute.leftoverRecorded', false],
+            ['permission_denied', 403, 'errors.permissionDenied', true],
+            ['provider_unavailable', 503, 'homeGovernance.compute.refusedUnavailable', true],
+        ] as const)('says why it was not deleted (%s)', async (code, status, sentence, stays) => {
+            const { home, page } = await openRunning({ inventory: [boatLeftovers()] });
+            harness.answer(home.serverId, DELETE, { status, body: { code } });
+            await appears(page, 'home-compute-leftover:sbx-one');
+            await page.pressByTestIdAsync('home-compute-leftover-delete:sbx-one');
+            await waitForHomeGovernance(() => expect(modal.spies.alertAsync.mock.calls.at(-1)).toContain(sentence));
+            await waitForHomeGovernance(() => expect(ids(page).includes('home-compute-leftover:sbx-one')).toBe(stays));
+        });
+
+        it('keeps the last computers of a provider it can’t reach, and says which it hasn’t looked at', async () => {
+            const { page } = await openRunning({ inventory: [boatLeftovers({ status: 'unavailable' }),
+                { providerId: 'second', status: 'pending', lastCheckedAt: null, items: [] }] });
+            await appears(page, 'home-compute-leftover:sbx-one');
+            expect(page.getTextContent(page.findByTestId('home-compute-leftovers-note:first')!)).toContain('homeGovernance.compute.leftoverUnreached(provider=Boat)');
+            expect(page.getTextContent(page.findByTestId('home-compute-leftovers-note:second')!)).toContain('homeGovernance.compute.leftoverPending(provider=E2B)');
+        });
+
+        it('adds nothing when nothing is left over', async () => {
+            const { page } = await openRunning({ inventory: [boatLeftovers({ items: [] })] });
+            await appears(page, 'home-compute-running-empty');
+            expect(ids(page).filter((id) => id.includes('leftover'))).toEqual([]);
+        });
+
+        it('lists the computers of a Home that doesn’t know about them', async () => {
+            const { page } = await openRunning({ isOlder: true, machines: [{ managedId: 'running', accountId: 'mia', profile: accountDisplayProfileFixture('Mia Chen'),
+                providerId: 'first', size: 'small', status: 'running', canStop: true, since: Date.now() }] });
+            await appears(page, 'home-compute-stop:running');
+            expect(ids(page)).not.toContain('home-compute-running-failed');
+        });
+
+        it('says that a recorded computer may not exist, and opens it at the provider', async () => {
+            const { page } = await openRunning({ machines: [{ managedId: 'unsure', accountId: 'mia', profile: accountDisplayProfileFixture('Mia Chen'),
+                providerId: 'first', size: 'small', status: 'starting', canStop: false, since: Date.now(),
+                recovery: { reference: 'unsure', reason: 'provider_unavailable', consoleUrl: 'https://boat.example/sandboxes/unsure' } }] });
+            await appears(page, 'home-compute-machine:unsure');
+            const row = page.getTextContent(page.findByTestId('home-compute-machine:unsure')!);
+            expect(row).toContain('homeGovernance.compute.existenceUnanswered(provider=Boat)');
+            const open = vi.fn();
+            vi.stubGlobal('open', open);
+            try {
+                await page.pressByTestIdAsync('home-compute-open:unsure');
+                expect(open).toHaveBeenCalledWith('https://boat.example/sandboxes/unsure', '_blank', 'noopener,noreferrer');
+            } finally { vi.unstubAllGlobals(); }
+        });
     });
 
     it('refreshes the Running row and count on hosted settlement without refocus', async () => {
@@ -542,6 +930,114 @@ describe('Cloud computers', () => {
         await waitForHomeGovernance(() => expect(sent('access/set')).toHaveLength(2));
         expect(sent('access/set').at(-1)).toEqual({ expectedRevision: 4, access: { who: 'nobody', standardHoursPerPersonPerMonth: 40 } });
         await waitForHomeGovernance(() => expect(ids(page)).not.toContain('home-compute-person-hours'));
+    });
+
+    it('lets chosen people and Teams start computers, and takes one away again', async () => {
+        const home = await openHome({ teamsEnabled: true, read: { providers: twoProviders(), access: { who: 'everyone', accountIds: ['gone'] } } });
+        await harness.selectHomes([home.serverId]);
+        harness.answer(home.serverId, '/v1/home/accounts/list', { body: { items: [
+            homeAccountRowFixture('mia', { profile: accountDisplayProfileFixture('Mia Chen') })], nextCursor: null } });
+        harness.answer(home.serverId, '/v1/home/accounts/get', { status: 404, body: { error: 'home_account_not_found' } });
+        harness.answer(home.serverId, '/v1/teams/list', { body: { items: [teamSummaryFixture({ id: 'research', name: 'Research' })], nextCursor: null } });
+        const page = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);
+        await appears(page, 'home-compute-tab:access');
+        await page.pressByTestIdAsync('home-compute-tab:access');
+        expect(ids(page)).not.toContain('home-compute-chosen-add');
+        await page.pressByTestIdAsync('home-compute-who:selected');
+        await appears(page, 'home-compute-chosen:gone');
+        // Somebody who left the Home still has a row, so that it can be taken away.
+        await waitForHomeGovernance(() => expect(page.getTextContent(page.findByTestId('home-compute-chosen:gone')!)).toContain('homeGovernance.compute.chosenGone'));
+        await page.pressByTestIdAsync('home-compute-chosen-add');
+        const { component: Picker, props } = modal.spies.show.mock.calls.at(-1)![0] as { component: React.ComponentType<any>; props: object };
+        const picker = await renderScreen(<Picker {...props} onClose={vi.fn()} setChrome={vi.fn()} />);
+        await appears(picker, 'home-compute-pick:mia');
+        await appears(picker, 'home-compute-pick:research');
+        await picker.pressByTestIdAsync('home-compute-pick:mia');
+        await appears(page, 'home-compute-chosen:mia');
+        await picker.pressByTestIdAsync('home-compute-pick:research');
+        await appears(page, 'home-compute-chosen:research');
+        await page.pressByTestIdAsync('home-compute-chosen-remove:gone');
+        await waitForHomeGovernance(() => expect(ids(page)).not.toContain('home-compute-chosen:gone'));
+        expect(sent('access/set').map(({ access }) => access)).toEqual([
+            { who: 'selected', accountIds: ['gone'] },
+            { who: 'selected', accountIds: ['gone', 'mia'] },
+            { who: 'selected', accountIds: ['gone', 'mia'], teamIds: ['research'] },
+            { who: 'selected', accountIds: ['mia'], teamIds: ['research'] },
+        ]);
+        expect(page.getTextContent()).toContain('homeGovernance.compute.chosenRemoved');
+    });
+
+    it('loads the next roster page each time the audience picker reaches the end', async () => {
+        const home = await openHome({ read: { providers: twoProviders(), access: { who: 'selected' } } });
+        await harness.selectHomes([home.serverId]);
+        harness.answer(home.serverId, '/v1/home/accounts/list', { select: input => {
+            const { cursor } = HomeAccountListInputV1Schema.parse(input);
+            if (cursor === undefined) return { body: { items: [homeAccountRowFixture('mia')], nextCursor: 'page-2' } };
+            if (cursor === 'page-2') return { body: { items: [homeAccountRowFixture('ada')], nextCursor: 'page-3' } };
+            if (cursor === 'page-3') return { body: { items: [homeAccountRowFixture('kai')], nextCursor: null } };
+            throw new Error(`Unexpected roster cursor ${cursor}`);
+        } });
+        const page = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);
+        await appears(page, 'home-compute-tab:access');
+        await page.pressByTestIdAsync('home-compute-tab:access');
+        await page.pressByTestIdAsync('home-compute-chosen-add');
+        const modalContent = modal.spies.show.mock.calls.at(-1)?.[0];
+        if (!modalContent) throw new Error('The audience picker did not open');
+        const { component: Picker, props } = modalContent;
+        const picker = await renderScreen(<Picker {...props} onClose={vi.fn()} setChrome={vi.fn()} />);
+        const reachEnd = () => act(async () => {
+            const onEndReached = legendListState.props?.onEndReached;
+            if (!onEndReached) throw new Error('The picker has no end-of-list handler');
+            onEndReached();
+        });
+        await appears(picker, 'home-compute-pick:mia');
+        await reachEnd();
+        await appears(picker, 'home-compute-pick:ada');
+        await reachEnd();
+        await appears(picker, 'home-compute-pick:kai');
+        expect(ids(picker)).toContain('home-compute-pick:mia');
+    });
+
+    it('keeps the choice as it was when the Home refuses it', async () => {
+        const home = await openHome({ read: { providers: twoProviders() } });
+        const page = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);
+        await appears(page, 'home-compute-tab:access');
+        await page.pressByTestIdAsync('home-compute-tab:access');
+        home.refuse('access/set', 403, 'home_governance_forbidden');
+        await page.pressByTestIdAsync('home-compute-who:nobody');
+        await waitForHomeGovernance(() => expect(modal.spies.alertAsync).toHaveBeenCalledOnce());
+        expect(ids(page)).toContain('home-compute-person-hours');
+    });
+
+    it('says the hours each plan gives where plans decide, 0 as 0', async () => {
+        const home = await openHome({ read: { providers: twoProviders(), plansDecide: true } });
+        const page = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);
+        const hours = (id: string) => page.getTextContent(page.findByTestId(`home-compute-plan-hours:${id}`)!);
+        harness.answer(home.serverId, '/v1/plans', { status: 503, body: { error: 'unavailable' } });
+        await appears(page, 'home-compute-tab:access');
+        await page.pressByTestIdAsync('home-compute-tab:access');
+        await appears(page, 'home-compute-plan-hours-failed');
+        const plans = homePlansFixture({ planIds: ['pro'], limits: { pro: { cloudComputerHoursPerMonth: 40 } } });
+        harness.answer(home.serverId, '/v1/plans', { body: { ...plans, baseLimits: { ...plans.baseLimits, cloudComputerHoursPerMonth: 0 } } });
+        await page.pressByTestIdAsync('home-compute-plan-hours-failed-retry');
+        await appears(page, 'home-compute-plan-hours:pro');
+        expect(hours('pro')).toContain('cloudComputers.planHours(hours=40)');
+        expect(hours('free')).toContain('cloudComputers.planHours(hours=0)');
+        expect(ids(page)).toContain('home-compute-open-plans');
+    });
+
+    it('shows zero hours for a null plan allowance without Intl.NumberFormat', async () => {
+        const plans = homePlansFixture({ planIds: ['pro'], limits: { pro: { cloudComputerHoursPerMonth: null } } });
+        const intl = Intl;
+        vi.stubGlobal('Intl', Object.create(intl, { NumberFormat: { value: undefined } }));
+        try {
+            const page = await renderScreen(<HomeComputePlanHourRows plans={plans} />);
+            const planHours = page.findByTestId('home-compute-plan-hours:pro');
+            expect(planHours).not.toBeNull();
+            expect(page.getTextContent(planHours!)).toContain('cloudComputers.planHours(hours=0)');
+        } finally {
+            vi.unstubAllGlobals();
+        }
     });
 
     it.each([false, true])('links to Plans when the catalogue controls access (paid=%s)', async (paid) => {

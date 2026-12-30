@@ -8,6 +8,7 @@ import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/contro
 import type { ProviderLaunchCleanup } from '@/providers/lifecycle/resourceScope';
 import type { DirectManagedProviderEndpointPreparer } from '@/providers/lifecycle/prepareDirectLaunch';
 import type { RunnerExecutionRunSnapshotV1 } from '@/agent/runtime/session/process/executionRunSnapshotProtocol';
+import { resolveOrdinaryNativeHome } from '@/agent/runtime/resolveAgentNativeHomeLaunchEnvironment';
 import { logger } from '@/ui/logger';
 import { readExecutionRunFactoryBinding } from '@/plugins/runtime/lifecycle/contributions/targetAgents';
 import {
@@ -19,8 +20,9 @@ import {
 } from '@/agent/runtime/bridges/executionRun/runtime/providerLaunch';
 
 export type RunnerExecutionRunProviderPreparation = Omit<ExecutionRunProviderSelectionInput,
-    'selection' | 'sessionConfigOptionOverrides' | 'backendTarget' | 'agentId' | 'runId' | 'connectedServices' | 'runtimeRegistryLease'> & Readonly<{
+    'selection' | 'sessionConfigOptionOverrides' | 'backendTarget' | 'agentId' | 'runId' | 'connectedServices' | 'providerConnectedServices' | 'runtimeRegistryLease'> & Readonly<{
     providerAccountId: string;
+    daemonNativeHomeEnvironment?: NodeJS.ProcessEnv;
     prepareManagedEndpoint?: DirectManagedProviderEndpointPreparer;
     prepareTeamCredentialProviderBinding?: ExecutionRunTeamCredentialProviderBindingPreparer;
     readCurrentnessRefusal(): Promise<RunProviderAuthorizationRefusal | null>;
@@ -99,9 +101,22 @@ export function createRunnerExecutionRunProviderLaunchServices(input: Readonly<{
                 signal: signal ?? preparation.signal,
                 runtimeRegistryLease: input.runtimeRegistryLease, retainCleanup: input.retainCleanup });
             const readRefusal = async () => readSourceRefusal(request) ?? await preparation.readCurrentnessRefusal();
-            const preparationRefusal = await readRefusal();
-            if (preparationRefusal) { await prepared.cleanupOnExit?.(); throw changed(preparationRefusal); }
+            let ordinaryNativeHome: string | undefined;
+            try {
+                const material = prepared.providerBinding?.materialization;
+                if (preparation.daemonNativeHomeEnvironment && material?.kind === 'spawnEnv' && material.nativeSignInStandInEnvKeys?.length) {
+                    const catalog = await input.runtimeRegistryLease.registry.acquireAgentCatalogEntry?.(request.agentId);
+                    const descriptor = await catalog?.getConnectedServiceStateSharingDescriptor?.();
+                    ordinaryNativeHome = resolveOrdinaryNativeHome(descriptor?.nativeHome, preparation.daemonNativeHomeEnvironment);
+                }
+                const preparationRefusal = await readRefusal();
+                if (preparationRefusal) throw changed(preparationRefusal);
+            } catch (error) {
+                await prepared.cleanupOnExit?.();
+                throw error;
+            }
             return Object.freeze({ ...prepared,
+                ...(ordinaryNativeHome ? { ordinaryNativeHome } : {}),
                 providerAccountId: preparation.providerAccountId,
                 revalidateBeforeCommit: async (signal?: AbortSignal) => {
                     let reason = await readRefusal();
@@ -127,7 +142,9 @@ export function projectRunnerExecutionRunProviderLaunch(prepared: PreparedExecut
         ...prepared.unsetEnvKeys.map(name => ({ name, value: null, source: 'provider' as const })),
     ];
     return { ok: true as const, environmentOverlay,
+        ...(prepared.ordinaryNativeHome ? { ordinaryNativeHome: prepared.ordinaryNativeHome } : {}),
         ...(prepared.providerBinding ? { providerBinding: AgentSessionProviderBindingV1Schema.parse(prepared.providerBinding) } : {}),
         ...(prepared.connectedServices !== undefined ? { connectedServices: prepared.connectedServices } : {}),
+        ...(prepared.retainedConnectedServices ? { retainedConnectedServices: prepared.retainedConnectedServices } : {}),
         additionalRedactionValues: [...prepared.additionalRedactionValues] };
 }

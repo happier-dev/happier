@@ -17,6 +17,7 @@ import {
     type MessageStructuredReferences,
 } from './references/messageStructuredReferences';
 import { readApprovalResultReceiptText } from './references/approvalResultInput';
+import { readInvestigationText } from '@/components/inbox/investigation/investigationText';
 
 export type UserTextMessageDisplayOptions = Readonly<{
     /** Selection callers already know whether an attachment row replaced the legacy suffix. */
@@ -115,6 +116,8 @@ export function prepareUserTextMessageBody(
 export function readableMessageText(text: string, meta?: unknown): string {
     const hostOnboarding = readHostOnboardingDisplayText(meta);
     if (hostOnboarding !== null) return hostOnboarding;
+    const investigation = readInvestigationText(text);
+    if (investigation !== null) return investigation;
     if (meta == null) return projectInlineReferenceLabelsV1(text);
     return readableMessageTextWithReferences(text, resolveMessageStructuredReferences({ text, meta }).inline);
 }

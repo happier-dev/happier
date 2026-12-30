@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { createRecoverySelectedResealHistoryReader, type RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 
-type History = Pick<ReturnType<typeof createRecoverySelectedResealHistoryReader>, 'read'>;
+import { createResourceDataKeyRead, type ResourceDataKeyHistory } from '../encryption/resourceDataKeyRead';
 type Credential = Readonly<{ token?: string }>;
 
 const readers = new WeakMap<Credential, Readonly<{
@@ -9,7 +9,7 @@ const readers = new WeakMap<Credential, Readonly<{
   resolveHome: () => Promise<string | undefined>;
   load: (home: string) => Promise<RecoverySelectedResealHistory | null>;
 }>>();
-const operation = new AsyncLocalStorage<Readonly<{ reader: NonNullable<ReturnType<typeof readers.get>>; history: History }>>();
+const operation = new AsyncLocalStorage<Readonly<{ reader: NonNullable<ReturnType<typeof readers.get>>; history: ResourceDataKeyHistory }>>();
 
 /** The installed sign-in's association is private to the credential object. */
 export function bindStoredCredentialRecoveryHistory(
@@ -39,15 +39,15 @@ export function lendStoredCredentialRecoveryHistory<T extends Credential>(instal
 
 export async function withStoredCredentialRecoveryHistory<T>(
   credentials: Credential,
-  use: (history?: History) => Promise<T>,
+  use: (history?: ResourceDataKeyHistory) => Promise<T>,
 ): Promise<T> {
   const reader = readers.get(credentials);
   if (!reader || credentials.token !== reader.token) return await use();
   const active = operation.getStore();
   if (active?.reader === reader) return await use(active.history);
   let leasedHome: string | undefined;
-  const lease = createRecoverySelectedResealHistoryReader(async () => leasedHome ? await reader.load(leasedHome) : null);
-  const history: History = { read: async () => {
+  const lease = createResourceDataKeyRead(async () => leasedHome ? await reader.load(leasedHome) : null);
+  const history: ResourceDataKeyHistory = { openAtRoot: lease.openAtRoot, read: async () => {
     const home = await reader.resolveHome();
     if (!home || credentials.token !== reader.token || (leasedHome && leasedHome !== home)) return null;
     leasedHome = home;

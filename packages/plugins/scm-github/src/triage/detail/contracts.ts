@@ -532,6 +532,7 @@ export const GithubFeedbackCommentV1Schema = defineProtocolObject({
   truncated: defineProtocolLiteral(true).optional(),
   /** GitHub's own `viewerCanUpdate`: this viewer may edit the body. */
   editable: defineProtocolLiteral(true).optional(),
+  deletable: defineProtocolLiteral(true).optional(),
   suggestions: defineProtocolArray(ScmSuggestionV1ProtocolSchema).optional(),
 }, { policy: 'closed' });
 

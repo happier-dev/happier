@@ -1,0 +1,316 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
+import { useShallow } from 'zustand/react/shallow';
+import { Collection, useHappierCollection, type CollectionAnatomy } from '@happier-dev/plugin-ui';
+import { DetailsPaneOpenAsPageButton } from '@happier-dev/plugin-ui/components';
+import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
+import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+
+import { DetailsPaneHost } from '@/components/appShell/panes/details/DetailsPaneHost';
+import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/detailsPaneAvailability';
+import { useIsFocused, useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { ArtifactProvenanceLabel, ConversationProvenanceLine, readArtifactProvenanceFallback } from '@/components/artifacts/ArtifactProvenance';
+import { ArtifactVersionChoice } from '@/components/artifacts/ArtifactVersionChoice';
+import { ArtifactView } from '@/components/artifacts/ArtifactView';
+import { opensInArtifactView, readArtifactProvenance, resolveArtifactOpenRoute } from '@/components/artifacts/artifactBrowserModel';
+import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
+import { MainScreenHeader } from '@/components/navigation/shell/MainScreenHeader';
+import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
+import { useAddressedWorkspaceRefResolutionById } from '@/components/projects/detail/useWorkspaceRefById';
+import { ProjectOpenResolutionPage } from '@/components/projects/ProjectOpenResolution';
+import { resolveWorkspaceRefDisplayName } from '@/components/projects/resolveWorkspaceRefDisplayName';
+import { keptPageHref } from '@/components/sessions/board/kept/KeptPagesGroup';
+import { useKeptPages, type KeptPage } from '@/components/sessions/board/kept/useKeptPages';
+import { SESSION_BOARD_DESTINATION } from '@/components/sessions/board/sessionBoardDestination';
+import { EmptyState } from '@/components/ui/empty/EmptyState';
+import { NavigationBackChromeProvider, useNavigationBackControl } from '@/components/ui/layout/NavigationBackChrome';
+import { PageFrame } from '@/components/ui/layout/PageFrame';
+import { PhonePageBackLine, usePhonePushedPageBack } from '@/components/ui/layout/usePageBackControl';
+import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
+import { VirtualizedList } from '@/components/ui/lists/virtualized';
+import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
+import { Text } from '@/components/ui/text/Text';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { createProjectSessionListMatcher } from '@/sync/domains/session/listing/projectSessionList';
+import { useAccountSettingsScope, useSessionListRowsByServerId, useWorkspaceRefs } from '@/sync/domains/state/storage';
+import { t } from '@/text';
+import { useDeviceType } from '@/utils/platform/responsive';
+import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
+
+import { RESULT_PICTURE_SIZE, ResultPicture } from './ResultPicture';
+import { ResultRow, ResultSheet } from './WhatCameBack';
+import { presentReturnedResult, readReturnedArtifactReference } from './returnedResult';
+import { useReturnedResults, type ReturnedResultRow, type ReturnedResultsScope } from './useReturnedResults';
+
+const LIST_MIN_WIDTH_PX = 320;
+/** Below this the page is too narrow to keep the table beside an open result. */
+const PAGE_MIN_WIDTH_PX = 560;
+
+const readParam = (value: string | string[] | undefined) => (Array.isArray(value) ? value[0] : value)?.trim() || null;
+
+/** `/projects/results`: everything agents gave back to one project, or to one conversation. */
+export function AllResultsScreen(): React.ReactElement {
+    const params = useLocalSearchParams<Record<string, string | string[]>>();
+    const serverId = readParam(params.serverId);
+    const sessionId = readParam(params.sessionId);
+    const workspaceRefId = sessionId ? null : readParam(params.workspaceRefId);
+    const active = useAccountSettingsScope();
+    // The results inventory belongs to the Home in use. Even a Project address needs a Home switch first.
+    const elsewhere = (sessionId !== null || workspaceRefId !== null) && active != null && serverId !== null
+        && !areServerProfileIdentifiersEquivalent(active.serverId, serverId);
+    const project = useAddressedWorkspaceRefResolutionById(elsewhere ? null : workspaceRefId, serverId);
+    const ref = project.kind === 'resolved' ? project.ref : null;
+    const projectKey = ref ? projectWorkspaceRefV1(ref).projectKey : null;
+    const scope = React.useMemo((): ReturnedResultsScope | null => {
+        if (sessionId && serverId) return { kind: 'session', serverId, sessionId };
+        return ref && projectKey ? { kind: 'project', serverId: ref.serverId, projectKey } : null;
+    }, [projectKey, ref, serverId, sessionId]);
+    const purpose = sessionId ? t('sessionWork.allResults.inSession')
+        : ref ? t('sessionWork.allResults.inProject', { project: resolveWorkspaceRefDisplayName(ref) }) : null;
+    if (elsewhere) return <AllResults rows={[]} purpose={purpose} state="otherHome" onRetry={() => {}} />;
+    if (scope?.kind === 'session') return <SessionResults scope={scope} purpose={purpose} />;
+    if (scope && ref) return <ProjectResults scope={scope} workspaceRef={ref} purpose={purpose} />;
+    return <ProjectOpenResolutionPage resolution={workspaceRefId ? project : undefined} />;
+}
+
+function SessionResults({ scope, purpose }: Readonly<{ scope: Extract<ReturnedResultsScope, { kind: 'session' }>; purpose: string | null }>) {
+    const belongs = React.useCallback((sessionId: string) => sessionId === scope.sessionId, [scope.sessionId]);
+    return <ScopedResults scope={scope} belongs={belongs} purpose={purpose} />;
+}
+
+/** The live pages of a Project are those its conversations made. */
+function ProjectResults({ scope, workspaceRef, purpose }: Readonly<{ scope: ReturnedResultsScope; workspaceRef: WorkspaceRefV1; purpose: string | null }>) {
+    const { serverId } = scope;
+    const viewer = useAccountSettingsScope();
+    const workspaceRefs = useWorkspaceRefs();
+    const homes = React.useMemo(() => [serverId], [serverId]);
+    const matches = React.useMemo(() => createProjectSessionListMatcher({
+        project: projectWorkspaceRefV1(workspaceRef), viewer, workspaceRefs, includeNonUserFacing: true,
+    }), [viewer, workspaceRef, workspaceRefs]);
+    const sessionIds = useSessionListRowsByServerId(homes, useShallow((rowsByHome: ReturnType<typeof useSessionListRowsByServerId>) =>
+        Object.entries(rowsByHome).flatMap(([home, rows]) => Object.values(rows).filter(row => matches(row, home) === 'match').map(row => row.id))));
+    const belongs = React.useMemo(() => {
+        const ids = new Set(sessionIds);
+        return (sessionId: string) => ids.has(sessionId);
+    }, [sessionIds]);
+    return <ScopedResults scope={scope} belongs={belongs} purpose={purpose} />;
+}
+
+function ScopedResults({ scope, belongs, purpose }: Readonly<{ scope: ReturnedResultsScope; belongs: (sessionId: string) => boolean; purpose: string | null }>) {
+    const focused = useIsFocused();
+    const { rows, loaded, failed, retry } = useReturnedResults(scope, { enabled: focused, reuseCurrent: true, snapshots: true });
+    const kept = useKeptPages({ serverId: scope.serverId, belongs, enabled: focused });
+    // One that is gone or can't be opened now stays in "You keep here", where it can be taken out.
+    const pages = React.useMemo(() => kept.entries.flatMap((page): LivePageRow[] => page.availability === 'available' && page.title !== null
+        ? [{ key: `page:${page.id}`, livePage: page, title: page.title }] : []), [kept.entries]);
+    const pagesReading = kept.loading || kept.entries.some(page => page.availability === 'loading');
+    return <AllResults rows={rows} pages={pages} purpose={purpose} onRetry={retry}
+        state={failed ? 'failed' : loaded && !(pagesReading && rows.length + pages.length === 0) ? 'ready' : 'reading'} />;
+}
+
+/** A page that changes by itself. It has no versions, and opens at its own place. */
+type LivePageRow = Readonly<{ key: string; title: string; livePage: KeptPage }>;
+type ListedRow = ReturnedResultRow | LivePageRow;
+const NO_PAGES: readonly LivePageRow[] = Object.freeze([]);
+
+type AllResultsState = 'reading' | 'ready' | 'failed' | 'otherHome';
+
+/** The table itself, over the rows it is given (the screen reads them; `/dev/all-results` binds fixtures). */
+export function AllResults(props: Readonly<{
+    rows: readonly ReturnedResultRow[];
+    pages?: readonly LivePageRow[];
+    purpose: string | null;
+    state: AllResultsState;
+    onRetry: () => void;
+}>): React.ReactElement {
+    const { rows, pages = NO_PAGES, state } = props;
+    const held = rows.length + pages.length;
+    const router = useRouter();
+    const phone = useDeviceType() === 'phone';
+    const inheritedBack = useNavigationBackControl();
+    const phoneBack = usePhonePushedPageBack('results:back');
+    const besidePage = useDetailsPaneAvailable();
+    const [query, setQuery] = React.useState('');
+    const [openedAt, setOpenedAt] = React.useState<Readonly<{ key: string; bodyVersion: number }> | null>(null);
+    const listed = React.useMemo(() => {
+        const search = query.trim().toLocaleLowerCase();
+        return [...rows, ...pages].filter(row => !search || present(row).title.toLocaleLowerCase().includes(search))
+            .sort((left, right) => changedAt(right) - changedAt(left));
+    }, [pages, query, rows]);
+    const rowByKey = React.useMemo(() => new Map(rows.map(row => [row.key, row])), [rows]);
+    const open = React.useCallback((key: string | null) => {
+        const page = pages.find(row => row.key === key);
+        if (page) { router.pushRetainingCurrent(keptPageHref(page.livePage) as never); return; }
+        const row = key === null ? undefined : rowByKey.get(key);
+        if (!row) { setOpenedAt(null); return; }
+        // The page stays behind whatever opens over it, so Back finds the search, the open result and the scroll.
+        if (!opensInArtifactView(row.artifact)) router.pushRetainingCurrent(resolveArtifactOpenRoute(row.artifact, row.serverId) as never);
+        else if (besidePage) setOpenedAt({ key: row.key, bodyVersion: row.returnedVersion });
+        else router.pushRetainingCurrent(artifactViewRoute(row.key, { serverId: row.serverId, bodyVersion: row.returnedVersion }) as never);
+    }, [besidePage, pages, router, rowByKey]);
+    const close = React.useCallback(() => setOpenedAt(null), []);
+    const opened = openedAt === null ? null : rowByKey.get(openedAt.key) ?? null;
+    // The version that came back, until another one is chosen in the head.
+    const shownVersion = openedAt?.bodyVersion ?? opened?.returnedVersion ?? 1;
+    const showVersion = (bodyVersion: number) => { if (opened) setOpenedAt({ key: opened.key, bodyVersion }); };
+    const model = useHappierCollection<ListedRow>({ items: listed, keyOf, openKey: opened?.key ?? null, onOpenChange: open });
+    const anatomy = useAllResultsAnatomy(rows, pages);
+    const search = React.useMemo(() => held === 0 ? null
+        : { value: query, onChangeText: setQuery, placeholder: t('sessionWork.allResults.search'), testID: 'results:search' }, [held, query]);
+
+    // Above the table, so the title, the search and the column heads stay while the rows scroll.
+    const head = <View style={styles.head}>
+        <MainScreenHeader testID="results:header" title={t('sessionWork.allResults.title')} alwaysShowTitle
+            description={props.purpose ?? undefined} search={search} />
+        {state === 'failed' && held > 0 ? <SurfaceFreshnessLine testID="results:stale" tone="warning"
+            reason={t('sessionWork.allResults.stale')} action={{ label: t('common.retry'), onPress: props.onRetry }} /> : null}
+        {state === 'reading' && held > 0 ? <SurfaceFreshnessLine testID="results:pending" busy reason={t('artifacts.browser.loadingBody')} /> : null}
+    </View>;
+    const empty = state === 'otherHome' ? <EmptyState testID="results:otherHome" layout="page" iconName="stack"
+            title={t('sessionWork.allResults.otherHomeTitle')} subtitle={t('sessionWork.allResults.otherHomeBody')} />
+        : state === 'failed' && held === 0 ? <EmptyState testID="results:failed" layout="page" iconName="warning-circle"
+            title={t('sessionWork.allResults.failedTitle')} subtitle={t('sessionWork.allResults.failedBody')}
+            primaryAction={{ label: t('common.retry'), onPress: props.onRetry }} />
+        : query.trim() ? <EmptyState testID="results:noMatch" layout="line" title={t('sessionWork.allResults.noMatch', { query: query.trim() })} />
+        : <EmptyState testID="results:empty" layout="page" iconName="stack"
+            title={t('sessionWork.allResults.emptyTitle')} subtitle={t('sessionWork.allResults.emptyBody')} />;
+
+    return <NavigationBackChromeProvider control={phone ? null : inheritedBack}>
+        <View style={styles.screen}>
+            {phone && !opened ? <PhonePageBackLine control={phoneBack} page /> : null}
+            <DetailsPaneHost testID="results:detail"
+                mainColumn={{
+                    hideLabel: t('panes.mainColumn.hidePage', { title: t('sessionWork.allResults.title') }),
+                    showLabel: t('panes.mainColumn.showPage', { title: t('sessionWork.allResults.title') }),
+                    identity: { name: t('sessionWork.allResults.title') },
+                }}
+                main={<PageFrame column="wide" content="column" style={styles.column}>
+                    {head}
+                    <View style={[styles.rows, phone && styles.phoneRows]}>
+                        {phone ? listed.length > 0
+                            ? <VirtualizedList testID="results:list" keyboardShouldPersistTaps="handled" data={listed} keyExtractor={keyOf} contentContainerStyle={styles.cards}
+                                renderItem={({ item }) => <ResultCard row={item} onOpen={open} />} />
+                            : state === 'reading' && held === 0 ? <SkeletonRows testID="results:loading" rows={4} rowHeight={RESULT_PICTURE_SIZE.regular.height + 24} accessibilityLabel={t('common.loading')} /> : empty
+                        : <CoreCollectionScope>
+                            <Collection<ListedRow> testID="results:collection" model={model} anatomy={anatomy}
+                                accessibilityLabel={t('sessionWork.allResults.title')} presentation="table" detail="none"
+                                minListWidth={LIST_MIN_WIDTH_PX} minDetailWidth={LIST_MIN_WIDTH_PX} preferredListRatio={1}
+                                loading={state === 'reading' && held === 0} empty={empty}
+                                afterRows={listed.length > 0 ? PAGE_END : undefined} />
+                        </CoreCollectionScope>}
+                    </View>
+                </PageFrame>}
+                mainMinWidthPx={PAGE_MIN_WIDTH_PX}
+                onCloseDetails={close}
+                details={opened ? {
+                    header: {
+                        title: present(opened).title,
+                        actions: <CorePluginUiPresentationScope>
+                            <ArtifactVersionChoice artifactId={opened.key} bodyVersion={shownVersion} latestVersion={opened.latestVersion} onChoose={showVersion} />
+                            <DetailsPaneOpenAsPageButton testID="results:detail:openAsPage"
+                            accessibilityLabel={t('artifacts.browser.openAsPage')}
+                            onPress={() => router.pushRetainingCurrent(artifactViewRoute(opened.key, { serverId: opened.serverId, bodyVersion: shownVersion }) as never)} />
+                        </CorePluginUiPresentationScope>,
+                    },
+                    content: <ArtifactView key={opened.key} artifactId={opened.key} artifact={opened.artifact}
+                        bodyVersion={shownVersion} onChooseVersion={showVersion} presentation="pane" onDeleted={close} />,
+                } : null} />
+        </View>
+    </NavigationBackChromeProvider>;
+}
+
+const keyOf = (row: ListedRow) => row.key;
+
+const isPage = (row: ListedRow): row is LivePageRow => 'livePage' in row;
+
+const rowTestID = (row: ListedRow) => isPage(row) ? `results:page:${row.livePage.itemId}` : `results:row:${row.key}`;
+
+const changedAt = (row: ListedRow) => isPage(row) ? row.livePage.changedAt ?? 0 : row.artifact.updatedAt;
+
+const entryOf = (row: ReturnedResultRow) => ({ serverId: row.serverId, artifactId: row.key, bodyVersion: row.returnedVersion });
+
+/** The same words and mark the small What came back gives it. */
+const present = (row: ListedRow) => {
+    if (isPage(row)) return { icon: SESSION_BOARD_DESTINATION.icon, title: row.title, fact: null, open: t('sessionWork.cameBack.open.page') };
+    const { artifact, returned } = row;
+    const said = presentReturnedResult(readReturnedArtifactReference(artifact));
+    return isSnapshot(returned) ? { ...said, fact: t('sessionWork.allResults.snapshot') } : said;
+};
+
+/** The picture of a live page is the page as it is now. */
+const pictureOf = (row: ListedRow) => isPage(row) ? { livePage: row.livePage.page } : { entry: entryOf(row) };
+
+const isPostedSnapshot = (row: ListedRow) => !isPage(row) && isSnapshot(row.returned);
+
+const isSnapshot = (returned: ReturnedResultRow['returned']) => returned.by.kind === 'account';
+
+const versionWords = (row: ListedRow) => isPage(row) ? t('sessionWork.allResults.alwaysNewest') : t('artifacts.browser.history.version', { n: row.returnedVersion });
+
+/** Said beside the returned version once somebody has saved a newer one; the opened result offers it. */
+const latestWords = (row: ListedRow) => !isPage(row) && row.latestVersion !== undefined && row.latestVersion > row.returnedVersion
+    ? t('sessionWork.allResults.latest', { n: row.latestVersion }) : null;
+
+const changedWords = (row: ListedRow) => changedAt(row) > 0 ? formatShortRelativeTime(changedAt(row)) : null;
+
+function MadeBy({ row }: Readonly<{ row: ListedRow }>) {
+    return isPage(row) ? <ConversationProvenanceLine serverId={row.livePage.serverId} sessionId={row.livePage.sessionId} testID={`${rowTestID(row)}:by`} />
+        : <ResultMadeBy row={row} />;
+}
+
+function ResultMadeBy({ row }: Readonly<{ row: ReturnedResultRow }>) {
+    const provenance = readArtifactProvenance(row.artifact);
+    const fallback = readArtifactProvenanceFallback(row.artifact);
+    return !hasOrigin(row) ? null
+        : <ArtifactProvenanceLabel provenance={provenance} fallback={fallback ?? ''} returned={row.returned} serverId={row.serverId} presentation="line" testID={`${rowTestID(row)}:by`} />;
+}
+
+const hasOrigin = (row: ReturnedResultRow) => isSnapshot(row.returned) || readArtifactProvenance(row.artifact) !== null || readArtifactProvenanceFallback(row.artifact) !== null;
+
+/** A phone has no table: each result is the same card an Overview shows, with its version, its age and who made it. */
+function ResultCard({ row, onOpen }: Readonly<{ row: ListedRow; onOpen: (key: string) => void }>) {
+    const said = present(row);
+    return <View style={styles.card}><ResultSheet>
+        <ResultRow testID={rowTestID(row)} icon={said.icon} {...pictureOf(row)} title={said.title}
+            fact={[isPostedSnapshot(row) ? said.fact : versionWords(row), latestWords(row), changedWords(row)].filter(Boolean).join(' · ')}
+            below={<MadeBy row={row} />} open={{ label: said.open ?? said.title, onPress: () => onOpen(row.key) }} />
+    </ResultSheet></View>;
+}
+
+function useAllResultsAnatomy(rows: readonly ReturnedResultRow[], pages: readonly LivePageRow[]): CollectionAnatomy<ListedRow> {
+    // A column nobody has a fact for isn't drawn.
+    const origins = pages.length > 0 || rows.some(hasOrigin);
+    return React.useMemo((): CollectionAnatomy<ListedRow> => ({
+        glyph: row => <ResultPicture icon={present(row).icon} {...pictureOf(row)} size="regular" />,
+        glyphPicture: PICTURE,
+        title: row => present(row).title,
+        // The picture says what kind of thing it is; a snapshot looks like the page it was taken of, so it says so.
+        titleSuffix: (row: ListedRow) => isPostedSnapshot(row) ? present(row).fact : null,
+        ...(origins ? { where: (row: ListedRow) => <MadeBy row={row} /> } : {}),
+        fields: [{ key: 'version', title: t('sessionWork.allResults.version'), minWidth: 160, priority: 8, leading: true,
+            render: (row: ListedRow) => <Text variant="body" style={styles.fact}>{[versionWords(row), latestWords(row)].filter(Boolean).join(' · ')}</Text> },
+        // A field, not the narrow age slot: its heading needs the room.
+        { key: 'changed', title: t('sessionWork.allResults.changed'), minWidth: 96, maxWidth: 120, priority: 9, align: 'end',
+            render: (row: ListedRow) => <Text variant="body" style={styles.fact}>{changedWords(row)}</Text> }],
+        accessibilityLabel: row => [present(row).title, present(row).fact, versionWords(row), latestWords(row)].filter(Boolean).join(', '),
+        testID: rowTestID,
+        columnTitles: { title: t('sessionWork.allResults.result'), where: t('sessionWork.allResults.madeBy') },
+    }), [origins]);
+}
+
+const PICTURE = { widthPx: RESULT_PICTURE_SIZE.regular.width, heightPx: RESULT_PICTURE_SIZE.regular.height } as const;
+const PAGE_END = <View style={{ height: HAPPIER_PAGE_METRICS.pagePaddingBottomPx }} />;
+
+const styles = StyleSheet.create(theme => ({
+    screen: { flex: 1 },
+    column: { flex: 1, minHeight: 0 },
+    head: { gap: theme.space.s12, paddingBottom: HAPPIER_PAGE_METRICS.collectionHeaderGapPx },
+    // The rows' own inset brings their text to the title's edge.
+    rows: { flex: 1, minHeight: 0, paddingHorizontal: HAPPIER_COLLECTION_LIST_METRICS.rowInset },
+    phoneRows: { paddingHorizontal: theme.space.s16 },
+    cards: { paddingBottom: HAPPIER_PAGE_METRICS.pagePaddingBottomPx },
+    card: { paddingBottom: theme.space.s8 },
+    fact: { color: theme.colors.text.secondary, flexShrink: 0 },
+}));

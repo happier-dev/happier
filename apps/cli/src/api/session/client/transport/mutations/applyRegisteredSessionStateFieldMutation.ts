@@ -7,7 +7,7 @@ import { SessionRunnerRuntimeStateV1Schema } from '@happier-dev/protocol/session
 import { SessionStateUsageLimitRecoveryValueSchema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { SessionWorkStateV1Schema as SessionStateWorkStateValueSchema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { SessionRuntimeActivitySnapshotSchema } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
-import { SessionContextIntentV1Schema, migrateRetainedSessionWorkContextV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
+import { AdmittedSessionContextIntentV1Schema, migrateRetainedSessionWorkContextV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import { SessionVoicePreferenceV1Schema } from '@happier-dev/protocol/sessions/instructions/sessionVoicePreferenceV1Schema';
 import { z } from 'zod/mini';
 import { ApprovalProfileIdV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
@@ -63,7 +63,7 @@ export function applyRegisteredSessionStateFieldMutationToMetadata(
     }
 
     let value = mutation.op.value;
-    if (mutation.fieldId === 'intent.context') value = SessionContextIntentV1Schema.parse(value);
+    if (mutation.fieldId === 'intent.context') value = AdmittedSessionContextIntentV1Schema.parse(value);
     if (mutation.fieldId === 'intent.memoryEnabled') value = z.boolean().parse(value);
     if (mutation.fieldId === 'intent.approvalProfileId') value = z.nullable(ApprovalProfileIdV1Schema).parse(value);
     if (mutation.fieldId === 'intent.voicePreference') value = z.nullable(SessionVoicePreferenceV1Schema).parse(value);

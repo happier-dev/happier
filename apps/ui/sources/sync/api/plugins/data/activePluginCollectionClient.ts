@@ -7,14 +7,15 @@ import { PLUGIN_DATA_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@h
 import { PluginCollectionRowIdV1Schema } from '@happier-dev/protocol/plugins/data/collectionUiQueryWireV1';
 import { compilePluginJsonSchema, createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { admitAccountWritePolicy, resolveAccountContentSecretKey, type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { createPluginCollectionLogicalRowReaderV1, decodePluginCollectionLogicalRowV1, encodePluginCollectionLogicalValueV1, preparePluginCollectionLogicalMutationRequestV1, type PluginCollectionLogicalMutationRequestOutcomeV1, type PluginCollectionLogicalMutationV1, type PluginCollectionRowKeyV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { doesPluginCollectionContractMatchRefV1 as contractMatchesRef, type PluginCollectionContractRefV1 } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
-import { createPluginCollectionSharingClientV1 } from '@happier-dev/protocol/plugins/data/collectionSharingClientV1';
+import { admitsPluginCollectionRowResourceKeyV1, createPluginCollectionSharingClientV1 } from '@happier-dev/protocol/plugins/data/collectionSharingClientV1';
+import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { mergeAbortSignals } from '@happier-dev/plugin-sdk/async';
 import type {
@@ -24,7 +25,9 @@ import type {
 } from '@happier-dev/plugin-sdk/collections';
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { encodeBase64 } from '@/encryption/base64';
 import { getRandomBytes } from '@/platform/cryptoRandom';
+import { isResourceDataKeyAuthoredByAccount } from '@/sync/encryption/resourceDataKey';
 import { fetchAccountEncryptionIdentity, invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { readAccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
 import { bufferResponse } from '@/sync/http/bufferResponse';
@@ -131,6 +134,7 @@ export type ActivePluginCollectionQueryOutcomeV1<
         status: 'ready';
         rows: readonly ActivePluginCollectionLogicalRowV1<TValue>[];
         nextCursor?: string;
+        writerContractRef?: NonNullable<ReturnType<typeof PluginCollectionQueryResultV1Schema.parse>['writerContractRef']>;
         changeCursor: number;
     }>
     | ActivePluginCollectionUnavailableV1
@@ -163,6 +167,7 @@ export type ActivePluginCollectionQueryInputV1 = Readonly<{
     order: 'asc' | 'desc';
     cursor?: string;
     limit?: number;
+    includeWriterContractRef?: true;
 }>;
 
 export type ActivePluginCollectionMutationInputV1<
@@ -659,7 +664,7 @@ export async function encodePluginCollectionLogicalValue<TValue extends PluginAc
     const resourceDataKey = input.preopenedResourceDataKey !== undefined
         ? input.preopenedResourceDataKey.key
         : input.sourceRow?.encryptedDataKey
-            ? await openCollectionResourceKey(input.sourceRow.encryptedDataKey, input.operation, { currentDataKeyOnly: true }) : null;
+            ? await openCollectionResourceKey(input.sourceRow.encryptedDataKey, input.operation, { collection: input.contract, owned: true }, { currentDataKeyOnly: true }) : null;
     if (input.sourceRow?.content.t === 'encrypted' && input.sourceRow.content.k === 'collection' && !resourceDataKey) return null;
     const rowKey: PluginCollectionRowKeyV1 = resourceDataKey ? { resourceDataKey, ownerAccountId: input.operation.lifetime.scope.accountId } : {};
     const encoded = encodePluginCollectionLogicalValueV1({
@@ -692,7 +697,7 @@ export async function mergeLogicalRow<TValue extends PluginAccountCollectionValu
     const resourceDataKey = input.preopenedResourceDataKey !== undefined
         ? (input.preopenedResourceDataKey.key ?? undefined)
         : input.row.encryptedDataKey
-            ? (await openCollectionResourceKey(input.row.encryptedDataKey, input.operation)) ?? undefined : undefined;
+            ? (await openCollectionResourceKey(input.row.encryptedDataKey, input.operation, { collection: input.contract, owned: true })) ?? undefined : undefined;
     const rowKey: PluginCollectionRowKeyV1 = resourceDataKey ? { resourceDataKey, ownerAccountId: input.operation.lifetime.scope.accountId } : {};
     const opening = {
         contract: input.contract,
@@ -728,12 +733,27 @@ type CollectionResourceKeyOpeningOptions = Readonly<{
     currentDataKeyOnly?: true;
     preserveFailure?: true;
 }>;
+type CollectionRowOwnership = Readonly<{
+    collection: Pick<PluginCollectionContractRefV1, 'pluginId' | 'collectionId'>;
+    owned: boolean;
+}>;
 
-/** Resource wraps use the Account's existing recipient identity and envelope codec. */
 export async function openCollectionResourceKeys(
     envelopes: readonly (string | null | undefined)[],
     operation: PreparedCollectionOperation,
+    ownership: CollectionRowOwnership,
     options?: CollectionResourceKeyOpeningOptions,
+): Promise<Array<Uint8Array | null>> {
+    return await decryptCollectionResourceKeys(envelopes, operation, options,
+        authoredBy => admitsPluginCollectionRowResourceKeyV1(ownership.collection, ownership.owned, authoredBy));
+}
+
+/** The sharing client admits custody itself after it validates the resource and its owner. */
+async function decryptCollectionResourceKeys(
+    envelopes: readonly (string | null | undefined)[],
+    operation: PreparedCollectionOperation,
+    options: CollectionResourceKeyOpeningOptions | undefined,
+    admits?: (authoredBy: 'account' | undefined) => boolean,
 ): Promise<Array<Uint8Array | null>> {
     const results: Array<Uint8Array | null> = new Array(envelopes.length).fill(null);
     if (envelopes.length === 0) return results;
@@ -747,7 +767,9 @@ export async function openCollectionResourceKeys(
         if (!envelope) continue;
         const boxed = decodeEncryptedDataKeyEnvelopeV1Base64(envelope);
         if (!boxed) continue;
-        if (boxed[0] === ENCRYPTED_DATA_KEY_OTHER_TAG || useScopedRotationOwner) {
+        const authoredBy = boxed[0] === ENCRYPTED_DATA_KEY_SELF_TAG ? 'account' : undefined;
+        if (admits && !admits(authoredBy)) continue;
+        if (authoredBy || boxed[0] === ENCRYPTED_DATA_KEY_OTHER_TAG || useScopedRotationOwner) {
             scoped.push({ index, envelope });
         } else if (material) {
             localLegacy.push({ index, boxed });
@@ -807,8 +829,8 @@ export async function openCollectionResourceKeys(
 }
 
 async function openCollectionResourceKey(envelope: string, operation: PreparedCollectionOperation,
-    options?: CollectionResourceKeyOpeningOptions): Promise<Uint8Array | null> {
-    const [opened] = await openCollectionResourceKeys([envelope], operation, options);
+    ownership: CollectionRowOwnership, options?: CollectionResourceKeyOpeningOptions): Promise<Uint8Array | null> {
+    const [opened] = await openCollectionResourceKeys([envelope], operation, ownership, options);
     return opened ?? null;
 }
 
@@ -1069,10 +1091,11 @@ export function createActivePluginCollectionClient<
             if (response.status === 'unavailable') return response;
             if (!response.ok) return mapReadError(response.body, response.httpStatus);
             const result = PluginCollectionQueryResultV1Schema.safeParse(response.body);
-            if (!result.success) return unavailable('response-invalid');
+            if (!result.success || (input.includeWriterContractRef && !result.data.writerContractRef)) return unavailable('response-invalid');
             const resourceKeys = await openCollectionResourceKeys(
                 result.data.rows.map((row) => row.encryptedDataKey),
                 prepared.operation,
+                { collection: params.contract, owned: true },
             );
             const currentnessAfterKeys = getPreparedCollectionOperationCurrentness(prepared.operation);
             if (currentnessAfterKeys) return unavailable(currentnessAfterKeys);
@@ -1096,6 +1119,7 @@ export function createActivePluginCollectionClient<
                 status: 'ready',
                 rows,
                 ...(result.data.nextCursor ? { nextCursor: result.data.nextCursor } : {}),
+                ...(result.data.writerContractRef ? { writerContractRef: result.data.writerContractRef } : {}),
                 changeCursor: result.data.changeCursor,
             };
         } finally {
@@ -1158,7 +1182,7 @@ export function createActivePluginCollectionClient<
         }
         if (pendingKeys.length > 0) {
             const openedKeys = await openCollectionResourceKeys(pendingKeys.map(entry => entry.envelope), operation,
-                { currentDataKeyOnly: true });
+                { collection: params.contract, owned: true }, { currentDataKeyOnly: true });
             const currentness = getPreparedCollectionOperationCurrentness(operation);
             if (currentness) return unavailable(currentness);
             for (let index = 0; index < pendingKeys.length; index += 1) {
@@ -1430,13 +1454,19 @@ export function createActivePluginCollectionClient<
                 },
                 crypto: { accountMaterial: operation.material, readPredecessorHistory: operation.readPredecessorHistory,
                     readWritePolicy: async () => operation.writePolicy, randomBytes: getRandomBytes,
+                    sealOwnDataKey: async key => {
+                        const encryption = await resolveEncryption();
+                        if (!encryption) throw new AccountRecipientKeyUnavailableError('update_required');
+                        return encodeBase64(await encryption.sealOwnResourceDataKey(key, { custody: 'content-root', purpose: 'collection' }), 'base64');
+                    },
                     readOwnXWingPublicKey: async () => await (await resolveEncryption())?.readOwnAccountXWingPublicKey(),
                     openKey: async (envelope, history) => {
-                        const current = await openCollectionResourceKey(envelope, operation, { currentDataKeyOnly: true, preserveFailure: true });
-                        if (current) return { dataKey: current };
+                        const [current] = await decryptCollectionResourceKeys([envelope], operation, { currentDataKeyOnly: true, preserveFailure: true });
+                        const authorship = isResourceDataKeyAuthoredByAccount(envelope) ? { authoredBy: 'account' as const } : {};
+                        if (current) return { dataKey: current, ...authorship };
                         if (!history) return null;
-                        const retained = await openCollectionResourceKey(envelope, operation, { preserveFailure: true });
-                        return retained ? { dataKey: retained, historical: true } : null;
+                        const [retained] = await decryptCollectionResourceKeys([envelope], operation, { preserveFailure: true });
+                        return retained ? { dataKey: retained, ...authorship, historical: true } : null;
                     } },
                 openShareRecord: async () => {
                     if (operation.encryptionMode === 'plain') return { mode: 'plain' };
@@ -1456,6 +1486,7 @@ export function createActivePluginCollectionClient<
         setGrant: (rowId, request, options) => withSharing(options, client => client.setGrant(rowId, request)),
         listGrants: (rowId, options) => withSharing(options, client => client.listGrants(rowId)),
         revokeGrant: (rowId, request, options) => withSharing(options, client => client.revokeGrant(rowId, request)),
+        revokeTeamGrants: (rowIds, options) => withSharing(options, client => client.revokeTeamGrants(rowIds)),
         sharedWithMe: (request, options) => withSharing(options, client => client.sharedWithMe(request)),
         get: (address, options) => withSharing(options, client => client.get(address)),
         put: (request, options) => withSharing(options, client => client.put(request), 'fresh-authority'),

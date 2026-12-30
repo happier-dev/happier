@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ScrollView } from 'react-native';
+import { ScrollView, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { WidgetPresentationProvider } from '@happier-dev/plugin-ui';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
@@ -15,10 +15,12 @@ import type { UsageSourceV1 } from '@happier-dev/protocol/usage/usageSources';
 import { Text } from '@/components/ui/text/Text';
 import { UsageCapacityWidget } from '@/components/settings/usage/widgets/UsageCapacityWidget';
 import { UsageProjectionsWidget } from '@/components/settings/usage/widgets/UsageProjectionsWidget';
+import { UsageParallelWidget } from '@/components/settings/usage/widgets/UsageParallelWidget';
 import { UsageResetPlannerWidget } from '@/components/settings/usage/widgets/UsageResetPlannerWidget';
 import { UsageSourcesMachines } from '@/components/settings/usage/widgets/UsageSourcesWidget';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import { UsageWidgetPageHeaderContext } from '@/components/settings/usage/widgets/usageWidgetPageContext';
+import { createUsageChartHarnessSlice } from '@/dev/usage/usageChartHarnessSlice';
 
 /** Development harness: the real Limits, Projections, Resets and Sources bodies in states a healthy Account never shows. */
 const query = normalizeUsageQuery({});
@@ -63,6 +65,17 @@ const quietPlans = plans([plan('ada@example.com', 'Max', [])]);
 const PLAN_WIDGETS = [['usage_capacity', 'Limits', UsageCapacityWidget], ['usage_projections', 'Projections', UsageProjectionsWidget],
   ['usage_resets', 'Resets', UsageResetPlannerWidget]] as const;
 
+/** Home cards as the Home widgets lab draws them: plans that run out before they start over, their resets, and a day with runs. */
+const week = (usedPct: number, hoursLeft: number): readonly Window[] => [{ meterId: 'weekly', label: 'Weekly', usedPct, hoursLeft, hours: 168 }];
+const plansAtRisk = plans([
+  plan('lab@example.com', 'Max', [{ meterId: 'five_hour', label: '5-hour', usedPct: 96, hoursLeft: 3, hours: 5 }]),
+  plan('work@example.com', 'Max', [{ meterId: 'five_hour', label: '5-hour', usedPct: 62, hoursLeft: 2.2, hours: 5 }]),
+  plan('team@example.com', 'Pro', week(88, 18)), plan('studio@example.com', 'Pro', week(45, 90)),
+  plan('ada@example.com', 'Pro', week(36, 70)), plan('home@example.com', 'Pro', week(20, 120)), plan('spare@example.com', 'Pro', week(8, 150)),
+]);
+const runs = createUsageChartHarnessSlice(1);
+const HOME_CARDS = [['small', 1, 1, 520, 144], ['medium', 1, 2, 520, 300], ['wide', 2, 1, 1040, 144], ['full', 2, 2, 1040, 300]] as const;
+
 const model = { refresh: async () => {} };
 const footprint = { size: 'medium' as const, footprint: { columns: 2 as const, columnSpan: 1 as const, rowSpan: 2 as const, width: 'half' as const, height: 'regular' as const },
   geometry: { width: 520, height: 320 } };
@@ -102,6 +115,14 @@ export function UsageStatesHarness() {
     {[['connected plan', connectedPlans], ['plan reports nothing', quietPlans]].flatMap(([state, slice]) => PLAN_WIDGETS.map(([id, name, Body]) =>
       <React.Fragment key={`${state}.${id}`}>{card(`${name}, ${state}`,
         <Body id={id} slice={slice as typeof empty} query={query} serverId="harness" testID={`h.${id}`} model={model} />, true)}</React.Fragment>))}
+    {([['Limits', 'usage_capacity', UsageCapacityWidget, plansAtRisk, query], ['Resets', 'usage_resets', UsageResetPlannerWidget, plansAtRisk, query],
+      ['Today', 'usage_parallel', UsageParallelWidget, runs.slice, runs.query]] as const).flatMap(([name, id, Body, slice, asked]) =>
+      HOME_CARDS.filter(([size]) => id !== 'usage_capacity' || size !== 'full').map(([size, columnSpan, rowSpan, width, height]) =>
+        <View key={`${id}.${size}`} style={{ width, height }}><WidgetFrame testID={`h.home.${id}.${size}`} frameStyle="card" placement="home"
+          mark={id === 'usage_parallel' ? 'pulse' : id === 'usage_resets' ? 'timer' : 'speedometer'} title={name}
+          widgetPresentation={{ size, footprint: { columns: 2, columnSpan, rowSpan, width: columnSpan === 2 ? 'full' : 'half', height: rowSpan === 2 ? 'regular' : 'compact' }, geometry: { width, height } }}
+          body={{ kind: 'content', children: <Body id={id} slice={slice as typeof empty} query={asked} serverId="harness" testID={`h.home.${id}.${size}.body`} model={model}
+            {...(id === 'usage_parallel' ? { presentation: { style: 'timeline' } } : {})} /> }} /></View>))}
     {machineReads.map(([title, id, online, executor]) => <React.Fragment key={id}>{card(title, <UsageSourcesMachines lifetime={lifetime} serverId="harness"
       executor={executor} testID={`h.sources.${id}`} input={{ agents: [], machines: [], sources: [] }}
       machines={[{ id, name: 'MacBook Pro', online, homeDir: '/Users/ada' }]} />)}</React.Fragment>)}
@@ -109,6 +130,6 @@ export function UsageStatesHarness() {
 }
 
 const styles = StyleSheet.create((theme) => ({
-  page: { padding: theme.space.s16, gap: theme.space.s16, maxWidth: 720, width: '100%', alignSelf: 'center' },
+  page: { padding: theme.space.s16, gap: theme.space.s16, maxWidth: 1080, width: '100%', alignSelf: 'center' },
   note: { color: theme.colors.text.secondary },
 }));

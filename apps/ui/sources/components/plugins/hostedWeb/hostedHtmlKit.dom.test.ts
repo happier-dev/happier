@@ -19,7 +19,7 @@ describe('hosted HTML kit', () => {
     ].join('');
     const dom = await openKitDocument(body);
     try {
-      const { document } = dom.window;
+      const document: Document = dom.window.document;
 
       // The kit sheet comes first in <head>, so the author's own rules win by order.
       const firstSheet = document.head.querySelector(
@@ -128,7 +128,7 @@ async function openKitDocument(body: string): Promise<JSDOM> {
       runScripts: 'dangerously',
       pretendToBeVisual: true,
       // jsdom lacks the encoding globals every browser frame has; the bootstrap's modules read them at load.
-      beforeParse(window) {
+      beforeParse(window: Window) {
         Object.assign(window, { TextEncoder, TextDecoder });
       },
     },

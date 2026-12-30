@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from 'privacy-kit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -91,22 +91,38 @@ describe('signed template parent HTTP purposes', () => {
         } finally { await f.app.close(); }
     });
 
-    it('serves ordinary Artifact reads under a full PAT Prompt create root while a scoped PAT cannot', async () => {
+    it('serves Artifact reads under a full PAT Prompt create root and refuses that root for a Machine-scoped PAT', async () => {
         const artifactId = randomUUID();
         const path = `/v1/artifacts/${artifactId}`;
         const full = await signedFixture(undefined, [], false, undefined, { artifactReads: true });
         try {
+            const body = encodePlainArtifactStoredContent({ markdown: 'Stored prompt' });
+            await db.artifact.create({ data: { id: artifactId, accountId: full.account.id,
+                kind: deriveArtifactStoredKindV1({ kind: 'prompt_doc.v2' }),
+                header: Buffer.from(encodePlainArtifactStoredContent({ title: 'Stored' }), 'base64'),
+                body: Buffer.from(body, 'base64'), dataEncryptionKey: Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64') } });
             const root = await full.mint('prompt_doc.create', { title: 'Saved', markdown: 'Text' });
             const headers = createExternalActionAuthorizedRequestHeaders({ authorization: root,
                 effectActionId: root.binding.actionId, target: root.binding.target,
                 installationId: full.machine.installationId!, privateKey: full.keyPair.secretKey,
                 method: 'GET', path });
-            expect((await full.app.inject({ method: 'GET', url: path, headers })).statusCode).toBe(404);
+            const response = await full.app.inject({ method: 'GET', url: path, headers });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toMatchObject({ id: artifactId, body });
         } finally { await full.app.close(); }
         const scoped = await signedFixture('prompt_doc.create', [], false, undefined, { artifactReads: true });
         try {
-            const root = await scoped.mint('prompt_doc.create', { title: 'Saved', markdown: 'Text' });
-            await expect(scoped.verify(root, { method: 'GET', path })).resolves.toBeNull();
+            const requestId = randomUUID();
+            const response = await scoped.app.inject({
+                method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1('prompt_doc.create'),
+                headers: { authorization: `Bearer ${scoped.pat.token}` },
+                payload: { v: 1, machineId: scoped.machine.id, envelope: ExternalActionRequestEnvelopeV1Schema.parse({
+                    v: 1, requestId, target: { kind: 'machine', machineId: scoped.machine.id },
+                    input: { title: 'Saved', markdown: 'Text' },
+                }) },
+            });
+            expect(response.statusCode, response.body).toBe(403);
+            expect(response.json()).toEqual({ error: 'credential_scope_denied', requestId });
         } finally { await scoped.app.close(); }
     });
 

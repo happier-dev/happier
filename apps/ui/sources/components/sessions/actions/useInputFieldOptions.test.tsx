@@ -241,7 +241,7 @@ describe('qualified input field options scope', () => {
         }
         const screen = await renderScreen(<RecipientProbe />);
         try {
-            await waitForHomeGovernance(() => expect(readStates.at(-1)).toMatchObject({ status: 'ready', options: [] }));
+            await waitForHomeGovernance(() => expect(readStates.at(-1)).toMatchObject({ status: 'ready', options: [], unlisted: true }));
             expect(target).toMatchObject({ machineId: 'controller-a' });
         } finally { await screen.unmount(); }
     });
@@ -443,14 +443,10 @@ describe('qualified input field options scope', () => {
         try {
             expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(true);
             await screen.pressByTestIdAsync('workflow-run-inputs-participant_1-chip');
-            await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-participant_1-picker')?.props.disabled).toBe(false));
-            await screen.pressByTestIdAsync('workflow-run-inputs-participant_1-picker');
-            await vi.waitFor(() => expect(screen.findByTestId('executable-participant-picker-back')).not.toBeNull());
-            await screen.pressByTestIdAsync('executable-participant-picker-back');
+            await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewer:capture-reviewer'), screen.getTextContent()).not.toBeNull());
+            expect(screen.findByTestId('executable-participant-picker-back')).toBeNull();
             expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(true);
             expect(onRun).not.toHaveBeenCalled();
-            await screen.pressByTestIdAsync('workflow-run-inputs-participant_1-picker');
-            await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewer:capture-reviewer'), screen.getTextContent()).not.toBeNull());
             await screen.pressByTestIdAsync('second-opinion.reviewer:capture-reviewer');
             await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled, screen.getTextContent()).toBe(false));
             await screen.pressByTestIdAsync('workflow-run-inputs-run');

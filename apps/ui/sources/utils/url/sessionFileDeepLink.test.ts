@@ -194,3 +194,10 @@ describe('sessionFileDeepLink', () => {
         });
     });
 });
+
+it('keeps the older Project checkout in a pasted file link and prefers its explicit file root', () => {
+    const link = '/projects/project-1/code?serverId=home-b&initialFile=src%2Findex.ts&activeRootPath=%2Fworktrees%2Frelease%20';
+    const target = { path: 'src/index.ts', workspaceRefId: 'project-1', serverId: 'home-b' };
+    expect(parseSearchFileTarget(link)).toEqual({ ...target, rootPath: '/worktrees/release ' });
+    expect(parseSearchFileTarget(`${link}&rootPath=%2Fworktrees%2Fexplicit`)).toEqual({ ...target, rootPath: '/worktrees/explicit' });
+});

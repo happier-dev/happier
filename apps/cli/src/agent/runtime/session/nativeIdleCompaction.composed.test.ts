@@ -226,7 +226,12 @@ async function openCodeFixture(): Promise<NativeFixture> {
       await operations.handleProviderEvent({ type: 'session.idle', properties: { sessionID: 'native' } });
     },
     compactCount: () => summarizeCount,
-    async settleCompact() {}, // The native V1 HTTP result settles summarize, independently of foreground turns.
+    async settleCompact() {
+      await operations.handleProviderEvent({ type: 'message.updated', properties: { info: {
+        id: 'native-summary', sessionID: 'native', role: 'assistant', summary: true,
+        time: { completed: Date.now() },
+      } } });
+    },
     async nextInput() { expect(await send(runtime, 'next-host')).toMatchObject({ status: 'admitted' }); },
   };
 }

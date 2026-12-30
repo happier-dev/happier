@@ -171,6 +171,7 @@ resetRouteBoundary();
 ({ publishLocalDaemonStatus } = await import('@/components/settings/machines/localControl/localDaemonSharedState'));
 
 describe('production peer mediation machine RPC route adapter', () => {
+    const unpairedDaemonStatus = { serviceInstalled: true, daemonRunning: true, needsAuth: true, machineId: null };
     afterEach(() => resetRuntimeFetch());
 
     beforeEach(() => {
@@ -181,7 +182,7 @@ describe('production peer mediation machine RPC route adapter', () => {
         });
     });
 
-    it.each([null, { machineId: 'other-machine', daemonAccountId: 'account-1', daemonServerUrl: 'https://server-a.example.test' },
+    it.each([unpairedDaemonStatus, { machineId: 'other-machine', daemonAccountId: 'account-1', daemonServerUrl: 'https://server-a.example.test' },
         { machineId: 'machine_1', daemonAccountId: 'other-account', daemonServerUrl: 'https://server-a.example.test' },
         { machineId: 'machine_1', daemonAccountId: 'account-1', daemonServerUrl: 'https://other-home.example.test' },
     ])('uses Home without a direct POST or probe when local Machine identity is unproven: %j', async (localStatus) => {
@@ -246,8 +247,7 @@ describe('production peer mediation machine RPC route adapter', () => {
         expect(getReadyServerFeaturesSpy).not.toHaveBeenCalled();
         expect(storageGetStateSpy).not.toHaveBeenCalled();
 
-        // Simulate unproven local daemon status (mobile/browser or stopped local daemon)
-        publishLocalDaemonStatus(getSystemTasksRunner(), null);
+        publishLocalDaemonStatus(getSystemTasksRunner(), unpairedDaemonStatus);
         const unprovenResult = await module.resolveProductionMachineRpcDirectRoute({
             serverId: 'server-a',
             accountId: 'account-1',

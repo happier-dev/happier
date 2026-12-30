@@ -1,5 +1,6 @@
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { routeSessionCatalogControl as routeCatalogControl, unavailableSessionCatalog } from '@happier-dev/session-core/state';
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
 
 import { resolveInactiveSessionCatalogControls } from '@/agent/catalog/sessionControlAdapters';
 import type { CatalogAgentId } from '@/agent/catalog/ids';
@@ -37,7 +38,7 @@ function readString(value: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
-function resolveRawSessionString(rawSession: RawSessionRecord, key: 'path' | 'machineId' | 'host' | 'homeDir'): string | null {
+function resolveRawSessionString(rawSession: RawSessionRecord, key: 'machineId' | 'host' | 'homeDir'): string | null {
   return readString((rawSession as Partial<Record<typeof key, unknown>>)[key]);
 }
 
@@ -75,9 +76,9 @@ function buildAdapterParams(
     cwd: resolveSessionMachineWorkspacePath({
       metadata,
       currentMachineId: params.currentMachineId,
-      candidatePath: readString(params.cwd)
-        ?? resolveRawSessionString(params.rawSession, 'path')
-        ?? readString(metadata.path),
+      candidatePath: readWorkspacePathSpellingV1(params.cwd)
+        ?? readWorkspacePathSpellingV1(params.rawSession.path)
+        ?? readWorkspacePathSpellingV1(metadata.path),
     }),
   } as const;
   return params.mode === 'plain'

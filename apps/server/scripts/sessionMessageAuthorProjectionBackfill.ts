@@ -3,6 +3,7 @@ import {
     createDbMaintenanceClient,
     requireDbProviderFromEnv,
 } from "../sources/storage/db";
+import { pathToFileURL } from "node:url";
 
 async function main(): Promise<void> {
     // Deployment supplies the exact database; do not silently select a user's
@@ -20,9 +21,11 @@ async function main(): Promise<void> {
     }
 }
 
-void main().catch(() => {
-    // Database errors may include connection strings or row data. The operator
-    // gets a failing status without disclosing those values in ordinary logs.
-    process.stderr.write("Session message author backfill failed; verify the target database and rerun before enabling author-based Session scopes.\n");
-    process.exitCode = 1;
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+    void main().catch(() => {
+        // Database errors may include connection strings or row data. The operator
+        // gets a failing status without disclosing those values in ordinary logs.
+        process.stderr.write("Session message author backfill failed; verify the target database and rerun before enabling author-based Session scopes.\n");
+        process.exitCode = 1;
+    });
+}

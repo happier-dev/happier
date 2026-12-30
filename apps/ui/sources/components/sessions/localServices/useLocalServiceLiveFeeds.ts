@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { observeProjectServicePlacementActualV1, type ProjectServicePlacementGetResultV1 } from '@happier-dev/protocol/workspaces/projectServicePlacementV1';
+import { groupWorkspaceSyncConnectedRelationships } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { storage, useStorage } from '@/sync/domains/state/storage';
 import { readCurrentProjectAccountRows } from '@/sync/store/domains/projectAccountRows';
@@ -49,6 +50,7 @@ export type LocalServiceLiveFeedsInput = Readonly<{
     available?: boolean;
     /** Open and reachable detail presentation. False keeps held rows without live detail reads. */
     observe?: boolean;
+    resumeFromSnapshot?: boolean;
     /** Supplied state replaces the live feed (tests, previews); `undefined` reads live. */
     inventoryState?: LocalServiceInventoryState;
     launcherState?: LocalServiceLauncherState | null;
@@ -74,6 +76,7 @@ export function useLocalServiceLiveFeeds(input: LocalServiceLiveFeedsInput): Loc
         sessionId: input.sessionId,
         enabled: available && input.inventoryState === undefined,
         observe: input.observe,
+        resumeFromSnapshot: input.resumeFromSnapshot,
         snapshotClient: input.inventorySnapshotClient,
     });
     const liveLauncher = useLocalServiceLauncherStateController({
@@ -84,6 +87,7 @@ export function useLocalServiceLiveFeeds(input: LocalServiceLiveFeedsInput): Loc
         workspaceRoot: input.workspaceRoot ?? null,
         enabled: available && input.launcherState === undefined,
         observe: input.observe,
+        resumeFromSnapshot: input.resumeFromSnapshot,
         snapshotClient: input.launcherSnapshotClient,
     });
     // Launcher freshness is owned by its shared store for every consumer and mutation surface.
@@ -148,18 +152,16 @@ const EMPTY_TOPOLOGY: RelevantServiceTopology = Object.freeze({
     topologyKey: '',
 });
 
-/**
- * Derive stable topology keys for a workspace while preserving full refs/relationships for
- * bind-mounted parent-child resolution inside `observeProjectServicePlacementActualV1`.
- * Unrelated workspace-ref edits that touch neither this workspace nor any relationship endpoint
- * keep `topologyKey` and `relationshipIdsKey` stable.
- */
+/** Key the observation by its connected definitions, including links the topology owner may reject. */
 function selectRelevantServiceTopology(
     rows: ProjectAccountRowsSnapshot | null,
     workspaceRefId: string | null | undefined,
 ): RelevantServiceTopology {
     if (!rows || !workspaceRefId) return EMPTY_TOPOLOGY;
-    const relationships = [...rows.relationships].sort((left, right) => left.relationshipId.localeCompare(right.relationshipId));
+    const component = groupWorkspaceSyncConnectedRelationships(rows.relationships).find(edges => edges.some(
+        edge => edge.alphaWorkspaceRefId === workspaceRefId || edge.betaWorkspaceRefId === workspaceRefId,
+    ));
+    const relationships = [...(component ?? [])].sort((left, right) => left.relationshipId.localeCompare(right.relationshipId));
     const relevantRefIds = new Set<string>([workspaceRefId]);
     for (const relationship of relationships) {
         relevantRefIds.add(relationship.alphaWorkspaceRefId);
@@ -170,7 +172,7 @@ function selectRelevantServiceTopology(
         .sort((left, right) => left.id.localeCompare(right.id));
     const relationshipIdsKey = JSON.stringify(relationships.map(relationship => relationship.relationshipId));
     const topologyKey = JSON.stringify({ workspaceRefs: relevantWorkspaceRefs, relationships });
-    return { workspaceRefs: rows.workspaceRefs, relationships: rows.relationships, relationshipIdsKey, topologyKey };
+    return { workspaceRefs: relevantWorkspaceRefs, relationships, relationshipIdsKey, topologyKey };
 }
 
 function isProjectRowsReadyForBinding(
@@ -235,11 +237,12 @@ function useProjectServiceBindings(input: LocalServiceLiveFeedsInput, sourceStat
         previous?.account.dispose();
     }, []);
 
-    // Launcher subscriptions track only the workspace's connected relationships, never unrelated project rows.
+    const hasDeclarations = declarations.length > 0;
+    // The existing release effect retires connected watches when the last declaration is removed.
     const subscriptions = React.useMemo(() => new Map<string, Readonly<{ key: LocalServiceLauncherStoreKeyInput; dispose: () => void }>>(),
-        [binding, enabled, input.serverId, input.workspaceRefId, input.launcherSnapshotClient, topology.relationshipIdsKey]);
+        [binding, enabled, hasDeclarations, input.serverId, input.workspaceRefId, input.launcherSnapshotClient, topology.relationshipIdsKey]);
     React.useEffect(() => {
-        if (!canObserve || !binding || !input.machineId) return;
+        if (!canObserve || !hasDeclarations || !binding || !input.machineId) return;
         // Project admission can fail independently of healthy native snapshots. Reconnect
         // must renew that observation even when the launcher has no changed facts to publish.
         return subscribeMachineRpcRecovery({ machineId: input.machineId, serverId: input.serverId,
@@ -251,7 +254,7 @@ function useProjectServiceBindings(input: LocalServiceLiveFeedsInput, sourceStat
                 }
                 renewCensus();
             });
-    }, [binding, canObserve, input.machineId, input.serverId, subscriptions]);
+    }, [binding, canObserve, hasDeclarations, input.machineId, input.serverId, subscriptions]);
     React.useEffect(() => {
         const release = () => {
             for (const subscription of subscriptions.values()) subscription.dispose();

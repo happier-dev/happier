@@ -1,5 +1,5 @@
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
-import { readDeploymentRuntimeLinkCollectorPinV1 } from '@happier-dev/protocol/deployments/deploymentTargetLinkContentV1';
+import { readDeploymentRuntimeLinkCollectorPinV1, readDeploymentTargetLinkArtifactV1 } from '@happier-dev/protocol/deployments/deploymentTargetLinkContentV1';
 import type { DeploymentTargetLinkHeaderV1 } from '@happier-dev/protocol/deployments/deploymentTargetLinkHeaderV1';
 import { readOwnMachineRecipientV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
@@ -86,7 +86,12 @@ export async function readTelemetryCollectorKeyPinsV1(
       if (!link || link.id !== header.runtimeTargetLinkId || link.environmentId !== header.id || !link.contentArtifactId)
         refuseRuntimeLinkCollectorKeyV1(header.id);
       const artifact = await ports.readArtifactWithKey?.(link.contentArtifactId);
-      if (artifact?.encryptionMode === 'plain') throw unavailable(pinPhase('deployment.telemetry.pin.key'));
+      if (artifact?.encryptionMode === 'plain') {
+        if (artifact.dataKey !== null) throw unavailable(pinPhase('deployment.telemetry.pin.key'));
+        const opened = readDeploymentTargetLinkArtifactV1(link, artifact);
+        if (!opened.ok) throw unavailable(opened.failureCause);
+        return { environmentId: header.id, runtimeLinkPin: 'plain' as const };
+      }
       const runtimeLinkPin = artifact?.encryptionMode === 'e2ee' && artifact.dataKey !== null
         ? readDeploymentRuntimeLinkCollectorPinV1(link, artifact, header.id) : undefined;
       if (!runtimeLinkPin) refuseRuntimeLinkCollectorKeyV1(header.id);

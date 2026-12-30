@@ -4,6 +4,7 @@
  * `system/blend` returns after reading. Pure: every decision here comes from an owner's result (`projectDesignBreakpoints`,
  * `sources/extract`, `system/blend`); the hosted page only executes the owners' Actions.
  */
+import type { ActionSessionAddressV1 } from '@happier-dev/plugin-sdk/sessions';
 import { compositeThemeColor, parseThemeColorValue, themeContrastRatio, themeRelativeLuminance } from '@happier-dev/plugin-sdk/ui';
 
 import { DEFAULT_DESIGN_BREAKPOINTS, projectDesignBreakpoints, type DesignSystemV1, type DesignTokenModeV1 } from '../../artifacts/designSystemV1.js';
@@ -24,6 +25,8 @@ export type DesignReference = Readonly<{
     detail: string;
     /** Absent when the hosted page cannot form the owner's input; `missing` then says what is needed. */
     input?: DesignExtractInput;
+    /** A window is read through the Session that listed it. */
+    sourceSession?: ActionSessionAddressV1;
     missing?: string;
     /** Colours already read (sampled when the reference landed), in reading order. */
     colours?: readonly string[];
@@ -115,12 +118,21 @@ export function routeDesignDrop(drop: DesignDrop): DesignDropRouting {
 
 /* ───────── default breakpoints: work → Project → Account → Happier ───────── */
 
+const BREAKPOINT_LABELS = {
+    desktop: ['plugins.design.ui.desktop', 'Desktop'],
+    tablet: ['plugins.design.ui.tablet', 'Tablet'],
+    phone: ['plugins.design.ui.phone', 'Phone'],
+} as const;
+
 export type DesignBreakpointLevel = 'work' | 'project' | 'account' | 'default';
-export type DesignBreakpointChip = Readonly<{ width: number; label: string; personal: boolean }>;
+export type DesignBreakpointDevice = keyof typeof BREAKPOINT_LABELS;
+export type DesignBreakpointChip = Readonly<{ width: number; device: DesignBreakpointDevice; label: string; personal: boolean }>;
 export type DesignBreakpointView = Readonly<{ level: DesignBreakpointLevel; chips: readonly DesignBreakpointChip[] }>;
 
-export function breakpointLabel(width: number) {
-    return width >= 1024 ? say('plugins.design.ui.desktop', 'Desktop') : width >= 600 ? say('plugins.design.ui.tablet', 'Tablet') : say('plugins.design.ui.phone', 'Phone');
+function breakpointChip(width: number, personal: boolean): DesignBreakpointChip {
+    const device = width >= 1024 ? 'desktop' : width >= 600 ? 'tablet' : 'phone';
+    const [key, fallback] = BREAKPOINT_LABELS[device];
+    return { width, device, label: say(key, fallback), personal };
 }
 
 /** The widths a viewer sees, read through the one breakpoint owner, plus their personal widths when they asked. */
@@ -131,9 +143,9 @@ export function resolveBreakpointView(input: Readonly<{
     const level: DesignBreakpointLevel = input.work ? 'work' : input.project ? 'project' : input.account ? 'account' : 'default';
     return {
         level,
-        chips: [...breakpoints.map(width => ({ width, label: breakpointLabel(width), personal: false })),
+        chips: [...breakpoints.map(width => breakpointChip(width, false)),
             ...personalBreakpoints.filter(width => !breakpoints.includes(width))
-                .map(width => ({ width, label: breakpointLabel(width), personal: true }))],
+                .map(width => breakpointChip(width, true))],
     };
 }
 

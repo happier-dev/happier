@@ -14,7 +14,7 @@ import { parseActionExecuteFailure, projectActionFailureCauseV1, type ActionFail
 import { buildInactiveSessionResumeSpawnOptions, type InactiveSessionResumeRuntimeOptions } from '@/daemon/sessions/runtimeSnapshot/buildInactiveSessionResumeSpawnOptions';
 import type { AccountEncryptionMode } from '@happier-dev/protocol/features/payload/capabilities/encryptionCapabilities';
 import { readProtectedSessionDataKeyScope } from '@/api/client/openSessionDataEncryptionKey';
-import { prepareUnattendedOwnSessionStart } from '@/daemon/sessions/ownSessionWakeEvidence';
+import { describeUnattendedSessionStartRefusal, prepareUnattendedOwnSessionStart } from '@/daemon/sessions/ownSessionWakeEvidence';
 import type { StoredCredentials } from '@/persistence';
 import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { createStableSpawnNonce } from '@/session/shared/spawnNonce';
@@ -150,6 +150,7 @@ export function buildMachineResumeRequest(
       ? { connectedServicesUpdatedAt: options.connectedServicesUpdatedAt }
       : {}),
     ...(options.transcriptStorage ? { transcriptStorage: options.transcriptStorage } : {}),
+    ...(options.sessionEncryptionMode ? { sessionEncryptionMode: options.sessionEncryptionMode } : {}),
     ...(options.attachMetadataIdentityPolicy
       ? { attachMetadataIdentityPolicy: options.attachMetadataIdentityPolicy }
       : {}),
@@ -227,6 +228,7 @@ export async function requestInactiveSessionResume(params: Readonly<{
   metadata: Record<string, unknown>;
   /** Existing Stop recorded by the computer holding this requester's Session. */
   localPersonStopAt?: number;
+  sessionEncryptionMode?: SpawnSessionOptions['sessionEncryptionMode'];
   incomingOptions?: InactiveSessionResumeRuntimeOptions;
   selectedWorkspaceDirectory?: string;
   timeoutMs?: number;
@@ -346,10 +348,10 @@ export async function requestInactiveSessionResume(params: Readonly<{
       cancelled: params.signal?.aborted === true,
       transport: machineRpcTransport && !params.externalAction ? 'direct' : 'machine_rpc',
     });
-    if (failure.code !== 'timeout') return failure;
     const requestDisposition = readRpcRequestDisposition(error);
-    return { ...failure, failureCause: failure.failureCause
-      ?? projectActionFailureCauseV1(error ?? { code: cause }, `session.resume.${phase}`),
+    return { ...failure,
+      ...(failure.code === 'timeout' && !failure.failureCause
+        ? { failureCause: projectActionFailureCauseV1(error ?? { code: cause }, `session.resume.${phase}`) } : {}),
       ...(requestDisposition ? { requestDisposition } : {}) };
   };
   const refuseSpawn = (response: unknown, fallbackMessage: string, error?: unknown) => {
@@ -365,10 +367,13 @@ export async function requestInactiveSessionResume(params: Readonly<{
   };
 
   try {
+    const sessionEncryptionMode = params.sessionEncryptionMode === 'e2ee' ? 'e2ee'
+      : params.incomingOptions?.sessionEncryptionMode ?? params.sessionEncryptionMode;
     const buildOptions = (source: Pick<Parameters<typeof buildInactiveSessionResumeSpawnOptions>[0],
       'rawSession' | 'metadata' | 'fallbackMachineId' | 'incomingOptions'>) => buildInactiveSessionResumeSpawnOptions({
       sessionId: params.sessionId,
       ...source,
+      ...(sessionEncryptionMode ? { incomingOptions: { ...source.incomingOptions, sessionEncryptionMode } } : {}),
       ...(params.selectedWorkspaceDirectory ? { selectedWorkspaceDirectory: params.selectedWorkspaceDirectory } : {}),
       ...(typeof params.rawSession.seq === 'number' ? { initialTranscriptAfterSeq: params.rawSession.seq } : {}),
       executionAuthorization,
@@ -383,7 +388,7 @@ export async function requestInactiveSessionResume(params: Readonly<{
       : null;
     if (unattended && !unattended.admitted) {
       return refuse({ ok: false, code: 'resume_failed', runtimeFailureReason: 'encryption_material_unavailable',
-        message: 'This Session can only be started by its owner' }, 'encryption_material_unavailable');
+        message: describeUnattendedSessionStartRefusal(params.rawSession) }, 'encryption_material_unavailable');
     }
     const options = unattended ? unattended.options : buildOptions({ rawSession: params.rawSession, metadata: params.metadata,
       ...(params.incomingOptions ? { incomingOptions: params.incomingOptions } : {}) });
@@ -505,7 +510,7 @@ export async function requestInactiveSessionResume(params: Readonly<{
       }, error.code, error);
     }
     const actionFailure = projectResumeActionFailure(error);
-    if (actionFailure) return refuse(actionFailure, undefined);
+    if (actionFailure) return refuse(actionFailure, undefined, error);
     const code = readRpcErrorCode(error) ?? (error && typeof error === 'object' ? Reflect.get(error, 'code') : null);
     const details = error && typeof error === 'object' ? Reflect.get(error, 'details') : undefined;
     return refuseSpawn({ errorCode: code,

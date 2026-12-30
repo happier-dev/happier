@@ -18,6 +18,8 @@ export type WorkflowAnnouncementTerminalKind =
   | 'completed'
   | 'completed_with_failures'
   | 'failed'
+  | 'not_set_up'
+  | 'tests_failed'
   | 'outcome_uncertain'
   | 'paused'
   | 'interrupted';
@@ -54,6 +56,10 @@ export const EMPTY_WORKFLOW_ANNOUNCEMENT_STATE: WorkflowAnnouncementState = {
   historyIncomplete: false,
 };
 
+export type WorkflowStructuralEdit =
+  | Readonly<{ kind: 'removed'; blockId: string; label: string }>
+  | Readonly<{ kind: 'reordered'; blockId: string }>;
+
 export type WorkflowAnnouncement =
   | Readonly<{ kind: 'terminal'; terminal: WorkflowAnnouncementTerminalKind; attentionCount: number; attentionHasMore: boolean }>
   | Readonly<{ kind: 'attention'; attentionCount: number; attentionHasMore: boolean }>
@@ -61,7 +67,7 @@ export type WorkflowAnnouncement =
   /** The last blocking issue was repaired: the live region says so rather than keep the fixed issue. */
   | Readonly<{ kind: 'ready' }>
   | Readonly<{ kind: 'inserted'; blockId: string; position: number; total: number }>
-  | Readonly<{ kind: 'removed'; blockId: string; total: number }>
+  | Readonly<{ kind: 'removed'; blockId: string; total: number; label?: string }>
   | Readonly<{ kind: 'reordered'; blockId: string; position: number; total: number }>
   | Readonly<{ kind: 'selectedRowUpdated'; blockId: string }>
   | Readonly<{ kind: 'progress'; changedRowCount: number; attentionCount: number; attentionHasMore: boolean; historyIncomplete: boolean }>;
@@ -99,6 +105,7 @@ function firstStructuralDifference(
 export function selectWorkflowAnnouncement(
   previous: WorkflowAnnouncementState,
   next: WorkflowAnnouncementState,
+  edit?: WorkflowStructuralEdit,
 ): WorkflowAnnouncement | null {
   if (next.terminal !== null && next.terminal !== previous.terminal) {
     return {
@@ -127,14 +134,26 @@ export function selectWorkflowAnnouncement(
 
   const structural = firstStructuralDifference(previous.blockIds, next.blockIds);
   if (structural !== null) {
-    return structural.kind === 'removed'
-      ? { kind: 'removed', blockId: structural.blockId, total: next.blockIds.length }
-      : {
-        kind: structural.kind,
+    if (structural.kind === 'removed') {
+      return {
+        kind: 'removed',
         blockId: structural.blockId,
-        position: structural.position + 1,
         total: next.blockIds.length,
+        ...(edit?.kind === 'removed' && edit.blockId === structural.blockId ? { label: edit.label } : {}),
       };
+    }
+    if (structural.kind === 'reordered' && edit?.kind === 'reordered') {
+      const position = next.blockIds.indexOf(edit.blockId);
+      if (position >= 0 && position !== previous.blockIds.indexOf(edit.blockId)) {
+        return { kind: 'reordered', blockId: edit.blockId, position: position + 1, total: next.blockIds.length };
+      }
+    }
+    return {
+      kind: structural.kind,
+      blockId: structural.blockId,
+      position: structural.position + 1,
+      total: next.blockIds.length,
+    };
   }
 
   // After a structural change (removing the offending block says "removed"), a repaired last issue

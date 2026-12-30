@@ -8,7 +8,8 @@ import { readWorkspaceSyncProjectOpenV1, projectWorkspaceSyncRequestSnapshotV1, 
   type WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import { resolveWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { resolveWorkspaceSyncExecutionMachineIdV1 } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
-import { readRequesterWorkspaceSyncRows } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { readRequesterWorkspaceSyncRows, readRestrictedProjectCopySourceSeal } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { replaceWorkspaceSyncCustodyRows, retireRequesterSessionCredentialCustody,
   type RequesterSessionCredentialBinding } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import type { ActiveProjectAccountRowsSnapshot, ProjectAccountSnapshotMutation } from '@/workspaces/projectAccountRows';
@@ -50,8 +51,9 @@ export function selectWorkspaceSyncRequesterRows(authorization?: ExternalActionE
 
 export function projectWorkspaceSyncDeviceSnapshot(
   rows: Parameters<typeof projectWorkspaceSyncRequestSnapshotV1>[0], accountId: string,
+  accountMode: ActiveProjectAccountRowsSnapshot['accountMode'] = 'e2ee',
 ): ActiveProjectAccountRowsSnapshot {
-  return { ...projectWorkspaceSyncRequestSnapshotV1(rows), source: 'network', accountMode: 'e2ee', organizations: [], rows: [],
+  return { ...projectWorkspaceSyncRequestSnapshotV1(rows), source: 'network', accountMode, organizations: [], rows: [],
     graphRevision: 0, loadedAtMs: Date.now(), scopeKey: `workspace-sync-device:${accountId}` };
 }
 
@@ -62,20 +64,27 @@ export function readWorkspaceSyncOpenDeviceSnapshot(
   const binding = authorization?.binding;
   const actionInput = readWorkspaceSyncProjectOpenV1(input);
   const source = binding?.workspaceSyncAdmission?.source;
-  if (!binding || !actionInput || !source || binding.accountEncryptionMode !== 'e2ee') return undefined;
+  const restrictedCopy = readRestrictedProjectCopySourceSeal(authorization) !== undefined;
+  if (restrictedCopy && (!actionInput || actionInput.kind !== 'copy_once' || actionInput.targetManaged
+    || binding?.workspaceSyncAdmission?.child || binding?.workspaceSyncAdmission?.sourceWorkspaceRefId !== actionInput.sourceWorkspaceRefId)) {
+    throw failure('workspace_ref_not_ready', 'The Sync folders do not match this request');
+  }
+  if (!binding || !actionInput || !source || (!restrictedCopy && binding.accountEncryptionMode !== 'e2ee')) return undefined;
   const rows = readRequesterWorkspaceSyncRows(authorization);
   if (!rows && binding.accountId === binding.custodianAccountId && binding.accountId === source.custodianAccountId) return undefined;
   if (!rows) throw Object.assign(failure(WORKSPACE_SYNC_CLIENT_REQUIRED_CODE_V1, WORKSPACE_SYNC_CLIENT_REQUIRED_MESSAGE_V1), { effectAttempted: false });
   if (binding.serverIdentityId !== serverId || rows.workspaceRefs.some(ref => ref.serverId !== serverId)) {
     throw failure('workspace_ref_not_ready', 'The Sync folders do not match this Home');
   }
-  const snapshot = projectWorkspaceSyncDeviceSnapshot(rows, binding.accountId);
+  const snapshot = projectWorkspaceSyncDeviceSnapshot(rows, binding.accountId, binding.accountEncryptionMode);
   if (actionInput.kind === 'copy_once') {
     const sourceRef = snapshot.workspaceRefs.find(ref => ref.id === actionInput.sourceWorkspaceRefId);
     const target = actionInput.targetManaged
       ? resolveWorkspaceRefV1(snapshot.workspaceRefs, { v: 2, kind: 'managed', serverId, ...actionInput.targetManaged, rootPath: actionInput.targetPath })
       : resolveWorkspaceRefV1(snapshot.workspaceRefs, { serverId, machineId: actionInput.targetMachineId, rootPath: actionInput.targetPath });
     if (!sourceRef || resolveWorkspaceSyncExecutionMachineIdV1(sourceRef) !== source.machineId
+      || restrictedCopy && (isManagedWorkspaceRefV2(sourceRef)
+        || resolveWorkspaceRefV1(snapshot.workspaceRefs, actionInput.checkout).kind !== 'resolved')
       || target.kind !== 'resolved' || target.ref.id === sourceRef.id || rows.relationship) {
       throw failure('workspace_ref_not_ready', 'The Sync folders do not match this request');
     }
@@ -87,14 +96,14 @@ export function readWorkspaceSyncOpenDeviceSnapshot(
 
 /** The rows serve only a link that this computer runs and that has a folder here. */
 export function admitWorkspaceSyncDeviceSnapshot(rows: Parameters<typeof projectWorkspaceSyncDeviceSnapshot>[0], input: Readonly<{
-  accountId: string; serverId: string; localMachineId: string;
+  accountId: string; serverId: string; localMachineId: string; accountMode?: ActiveProjectAccountRowsSnapshot['accountMode'];
 }>): ActiveProjectAccountRowsSnapshot {
   if (rows.workspaceRefs.some(ref => ref.serverId !== input.serverId)
     || !rows.workspaceRefs.some(ref => resolveWorkspaceSyncExecutionMachineIdV1(ref) === input.localMachineId)
     || rows.relationship && rows.relationship.controllerMachineId !== input.localMachineId) {
     throw failure('workspace_ref_not_ready', 'The Sync folders do not belong to this computer');
   }
-  return projectWorkspaceSyncDeviceSnapshot(rows, input.accountId);
+  return projectWorkspaceSyncDeviceSnapshot(rows, input.accountId, input.accountMode);
 }
 
 /** A creation's rows name exactly the folders the person chose, and only this link or the one it replaces. */

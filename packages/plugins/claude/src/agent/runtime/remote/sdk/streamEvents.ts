@@ -11,7 +11,8 @@ import { resolveClaudeAgentSdkRuntimeAuthRetryDecision } from './runtimeAuthRetr
 function collectAgentSdkResultErrorText(value: unknown, output: string[]): void {
     if (typeof value === 'string') {
         const trimmed = value.trim();
-        if (trimmed) output.push(trimmed);
+        // Claude can put a machine-only abort diagnostic next to actual error text.
+        if (trimmed && !trimmed.startsWith('[ede_diagnostic]')) output.push(trimmed);
         return;
     }
     if (value instanceof Error) {
@@ -67,7 +68,10 @@ export function readClaudeAgentSdkResultFailure(message: unknown): string | null
     const resultText = readClaudeAgentSdkResultText(message);
     if (resultText) errorParts.push(resultText);
     const detail = trimBugReportTextToMaxBytes(redactBugReportSensitiveText(errorParts.join('; ')), 1_024).trim();
-    return detail ? `${code}: ${detail}` : code;
+    if (detail) return `${code}: ${detail}`;
+    if (record.terminal_reason === 'aborted_tools') return `${code}: Claude ended the turn while processing a tool.`;
+    if (code === 'error_max_turns') return `${code}: Claude reached its turn limit.`;
+    return `${code}: Claude reported an execution error without details.`;
 }
 
 const claudeRuntimeAuthAdapter = createClaudeConnectedServiceRuntimeAuthAdapter();

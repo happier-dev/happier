@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { isSessionWithoutRequesterSignInCauseV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { selectAgentConnectedAccountPurposesForSessionSource } from '@happier-dev/protocol/connect/connected-account-purposes';
 import { ConnectedServiceBindingSelectionV2Schema, type ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { ConnectedServicesServiceBinding } from '@/sync/domains/connectedServices/connectedServicesAgentOptionStateBindings';
@@ -449,6 +450,9 @@ function resolveTargetRowUnavailableText(
     agentLabel: string,
 ): string | null {
     if (eligibility.kind === 'refused') {
+        if (isSessionWithoutRequesterSignInCauseV1(eligibility.failure.failureCause)) {
+            return t('session.agentContinuation.unavailable.startNewSessionForAnotherAgent');
+        }
         return resolveActionExecutionFailureMessage(eligibility.failure, t('session.agentContinuation.unavailable.updateOrReconnect'));
     }
     if (eligibility.kind === 'continuation') {
@@ -492,7 +496,15 @@ function resolveTargetRowUnavailableText(
 export function useInSessionAgentPickerControls(
     params: UseInSessionAgentPickerControlsParams,
 ): InSessionAgentPickerControls {
-    const { accountScope, currentAgentId, currentAgentLabel, entries, sessionId, source } = params;
+    const { accountScope, currentAgentLabel, entries, sessionId, source } = params;
+    const { currentBackendTargetKey } = source;
+    const currentAgentId = React.useMemo(() => {
+        if (!currentBackendTargetKey) return params.currentAgentId;
+        // The running row's presentation id can be shared by several configured Agents.
+        const target = parseBackendTargetKeyV2(currentBackendTargetKey);
+        const definitionId = target.kind === 'agent' ? target.definitionId : target.configuredBackendId;
+        return definitionId ? formatLegacyConfiguredAcpAgentId(definitionId) : params.currentAgentId;
+    }, [currentBackendTargetKey, params.currentAgentId]);
     const accountScopeIsCurrent = params.accountScopeIsCurrent ?? ACCOUNT_SCOPE_ALWAYS_CURRENT;
     const featureEnabled = params.featureDecision?.state === 'enabled';
     const featureDefinitelyDisabled = params.featureDecision?.state === 'disabled';
@@ -1050,7 +1062,8 @@ export function useInSessionAgentPickerControls(
                 // reason on the row itself, including an inconclusive read.
                 if (eligibility.status === 'unavailable' || eligibility.status === 'indeterminate') {
                     const text = resolveTargetRowUnavailableText(eligibility, entry.title);
-                    if (text && (unavailableTextCounts.get(text) ?? 0) > 1) {
+                    if (text && (text === t('session.agentContinuation.unavailable.startNewSessionForAnotherAgent')
+                        || (unavailableTextCounts.get(text) ?? 0) > 1)) {
                         return {
                             accessibilityLabel: `${entry.title}, ${text}`,
                             section: { id: `unavailable:${text}`, label: text, rank: 1 },
@@ -1106,6 +1119,7 @@ export function useInSessionAgentPickerControls(
                         selectedMachineId={params.detail.machineId}
                         capabilityServerId={params.detail.capabilityServerId}
                         cwd={params.detail.cwd}
+                        includeProviderConnectedAccounts
                         // The same disclosure, told truthfully for this Session:
                         // an empty transcript has no conversation to carry, so the
                         // line keeps only the half that still holds.

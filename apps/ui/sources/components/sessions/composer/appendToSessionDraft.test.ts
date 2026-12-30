@@ -11,6 +11,7 @@ import { COMPUTER_RECORDING_ACTION_IDS_V1 as recordingIds } from '@happier-dev/p
 import { COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/computer';
 import { ComputerRecordingCapturePreparedV1Schema } from '@happier-dev/protocol/computer/recording';
 import { PreparedTransferRpcRequestV1Schema } from '@happier-dev/protocol/machines/transfer/preparedTransferRpcV1';
+import { buildSessionRunnerUnavailableRefusal, createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { t } from '@/text';
@@ -60,6 +61,7 @@ const ref = { kind: 'session', sessionId: 'capture-session' } as const;
 let attachmentScope: ReturnType<typeof resolveSessionAttachmentDraftScope>;
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 let rpcRequests = 0;
+let secureStorage: ReturnType<typeof createDesktopSecureStorageBoundary>;
 const originalState = storage.getState();
 const image = (name: string) => ({ kind: 'image' as const,
     source: { kind: 'memory' as const, bytes: new Uint8Array([137, 80, 78, 71]), name,
@@ -70,7 +72,8 @@ const captureExecutor = (screenCaptureAction: NonNullable<ActionExecutorDeps['sc
     createActionExecutor({ screenCaptureAction } as ActionExecutorDeps);
 
 async function prepareDraftFixture({ machineTransfer }: { machineTransfer?: boolean } = {}) {
-    vi.stubGlobal('__TAURI_INTERNALS__', { invoke: createDesktopSecureStorageBoundary().invoke });
+    secureStorage = createDesktopSecureStorageBoundary();
+    vi.stubGlobal('__TAURI_INTERNALS__', { invoke: secureStorage.invoke });
     await homes.reset();
     storage.setState(originalState, true);
     const serverIdentityId = machineTransfer ? 'srv_capture_draft_test' : undefined;
@@ -136,6 +139,26 @@ async function disposeDraftFixture() {
 describe('appendToSessionDraft', () => {
     beforeEach(() => prepareDraftFixture());
     afterEach(disposeDraftFixture);
+
+    it('keeps the issued checkpoint when an already uploaded document is added as an ordinary attachment', async () => {
+        const { admitAttachmentDraftSources } = await import('../attachments/attachmentDraftAdmission');
+        const { uploadAttachmentDraftsToSession } = await import('../attachments/uploadAttachmentDraftsToSession');
+        const source = { kind: 'memory' as const, bytes: new Uint8Array([9, 8, 7]), name: 'kept-result.docx',
+            mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' };
+        let draft = admitAttachmentDraftSources({ sources: [source], maxFileBytes: 1024 }).drafts[0]!;
+        const attachmentHandle = { v: 1 as const, sessionId: sessionTarget.sessionId, id: 'uploaded_kept_result' };
+        const path = '.happier/uploads/messages/kept-result.docx';
+        const sha256 = 'a'.repeat(64);
+        const uploadFile = vi.fn(async () => ({ success: true as const, path, sha256, sizeBytes: 3, attachmentHandle }));
+        await uploadAttachmentDraftsToSession({ sessionId: sessionTarget.sessionId, sessionTarget, drafts: [draft],
+            config: { uploadLocation: 'workspace', workspaceRelativeDir: '.happier/uploads', vcsIgnoreStrategy: 'none',
+                vcsIgnoreWritesEnabled: false, maxFileBytes: 1024 }, uploadFile,
+            applyDraftPatch: (_id, patch) => { draft = { ...draft, ...patch }; },
+        });
+        const file = { kind: 'file' as const, source, draft };
+        expect(await appendToSessionDraft({ sessionTarget, items: [file] })).toMatchObject({ status: 'applied', attachmentIds: [draft.id] });
+        expect(readSessionAttachmentDrafts(attachmentScope)).toMatchObject([{ id: draft.id, uploadedPath: path, sha256, attachmentHandle }]);
+    });
 
     it('attaches a frozen browser document through one capture, flatten, upload and composer publication', async () => {
         const admissionOwner = await import('../attachments/attachmentDraftAdmission');
@@ -292,20 +315,30 @@ describe('appendToSessionDraft', () => {
             imageRef: { mediaId: uploaded[0]!.attachmentHandle.id, file: { path: uploaded[0]!.path } } });
         expect(uploadFile).toHaveBeenCalledTimes(2);
     });
-    it('leaves the composer unchanged when the flattened browser PNG cannot upload', async () => {
+    it('keeps the composer unchanged and carries the upload refusal when the Session attachment connection is unavailable', async () => {
         const { commitBrowserAnnotation } = await import('../browser/commitBrowserAnnotation');
+        const { sessionAttachmentsUploadFile } = await import('@/sync/domains/transfers/ops/uploadSessionAttachment');
         const before = readComposerPresentationSnapshot(ref)!;
-        const uploadFile = vi.fn(async () => ({ success: false as const, error: 'offline' }));
+        const refusal = buildSessionRunnerUnavailableRefusal();
+        const call = vi.fn(async () => { throw createRpcCallError(refusal); });
+        const uploadFile: typeof sessionAttachmentsUploadFile = args => sessionAttachmentsUploadFile({ ...args,
+            transferContext: { kind: 'sessionBound', sessionId: sessionTarget.sessionId, call } });
         const result = await commitBrowserAnnotation({ sessionTarget, config: {
             uploadLocation: 'workspace', workspaceRelativeDir: '.happier/uploads', vcsIgnoreStrategy: 'none',
             vcsIgnoreWritesEnabled: false, maxFileBytes: 1024,
         }, uploadFile }, { png: new Uint8Array([137, 80, 78, 71]), width: 40, height: 30,
             original: { uri: 'data:image/png;base64,AQIDBA==', width: 40, height: 30, scale: 1 },
             annotationId: 'annotation_1', document: { v: 1, image: { width: 40, height: 30, scale: 1 }, marks: [] }, comment: 'Keep my marks' });
-        expect(result.ok).toBe(false);
+        expect(result).toMatchObject({ ok: false, reason: { failure: { ok: false, errorCode: refusal.errorCode,
+            failureCause: refusal.failureCause } } });
+        if (result.ok || typeof result.reason === 'string') throw new Error('Expected the typed Browser refusal');
+        const { Modal } = await import('@/modal');
+        const { alertBrowserContextUnavailable } = await import('../browser/alertBrowserContextUnavailable');
+        alertBrowserContextUnavailable(result.reason);
+        expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]).toBe(t('errors.sessionRunnerUnavailable'));
         expect(readSessionAttachmentDrafts(attachmentScope)).toHaveLength(0);
         expect(readComposerPresentationSnapshot(ref)).toEqual(before);
-        expect(uploadFile).toHaveBeenCalledTimes(1);
+        expect(call).toHaveBeenCalledTimes(1);
     });
     it('copies a stage picture through one flatten and the shared append owner while leaving its source untouched', async () => {
         const { useMediaStageAnnotation } = await import('@/components/ui/media/stage/useMediaStageAnnotation');
@@ -430,7 +463,6 @@ describe('appendToSessionDraft', () => {
         const video = { captureRef: 'recording', kind: 'video', path: '/Other-Desktop/recording.mp4', mimeType: 'video/mp4',
             byteSize: 100, pixelSize: { width: 4, height: 4 }, scale: 1, origin: null, source: null, windowTextRef: null };
         const commands: string[] = [];
-        const secureStorage = createDesktopSecureStorageBoundary();
         // Browser media decoding and native file I/O are genuine system boundaries;
         // document projection, delivery, draft admission and transaction remain real.
         let videoTime = 0;

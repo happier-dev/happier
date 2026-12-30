@@ -1,4 +1,21 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import {
+    CONNECTED_ACCOUNT_CATALOG_RETAINED_ROOTS_V1,
+    CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1,
+    emptyConnectedAccountCatalogRecordV1,
+} from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import {
+    CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1,
+    CONNECTED_PRESENTATION_ROWS_ROUTE_V1,
+    CONNECTED_PRESENTATION_SOURCE_ROOTS_V1,
+} from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
+import {
+    DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+    PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1,
+    PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
+} from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { PROVIDER_CONNECTIONS_SOURCE_ROOTS_V1 } from '@happier-dev/protocol/providers/connections/providerConnectionsCatalogV1';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
@@ -20,7 +37,15 @@ import {
 } from '@/sync/runtime/orchestration/changesPlanner';
 import { storage } from '@/sync/domains/state/storage';
 import { resetAccountSettingsRawSnapshotsForTests } from '@/sync/engine/settings/accountSettingsRawSnapshot';
+import { observeAcpCatalog, refreshAcpCatalog } from '@/sync/engine/settings/acpCatalogEngine';
+import { observeConnectedAccountCatalog, refreshConnectedAccountCatalog } from '@/sync/engine/settings/connectedAccountCatalogEngine';
+import { observeConnectedMetadataCatalog, readConnectedMetadataCatalogSnapshot } from '@/sync/engine/settings/connectedMetadataCatalogEngine';
+import { observeProviderCatalog, refreshProviderCatalog } from '@/sync/engine/settings/providerCatalogEngine';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
+import { getAcpCatalogSnapshot } from '@/sync/store/settings/acpCatalogSnapshot';
+import { getConnectedAccountCatalogValue } from '@/sync/store/settings/connectedAccountCatalogSnapshot';
+import { getConnectedMetadataCatalog } from '@/sync/store/settings/connectedMetadataCatalogSnapshot';
+import { getProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
 
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -65,6 +90,7 @@ async function setupAccountHome(params: Readonly<{
     initialRawSettings: Record<string, unknown>;
     activation?: 'switch';
     onPostSettings?: (body: unknown) => { version: number; raw: Record<string, unknown> };
+    readCatalogRow?: (path: string) => Response | undefined;
     onGetChanges?: (after: string | null) => { changes: unknown[]; nextCursor: number };
 }>) {
     const requests: RecordedRequest[] = [];
@@ -127,7 +153,7 @@ async function setupAccountHome(params: Readonly<{
                 }
                 return Response.json({ changes: [], nextCursor: params.initialCursor });
             }
-            return createEmptyAccountBootstrapHttpResponse(url.pathname, init);
+            return params.readCatalogRow?.(url.pathname) ?? createEmptyAccountBootstrapHttpResponse(url.pathname, init);
         },
     });
     disposers.push(restored.dispose);
@@ -148,6 +174,11 @@ async function setupAccountHome(params: Readonly<{
         restored,
         runtime,
         requests,
+        setRemoteSettings: (version: number, raw: Record<string, unknown>) => {
+            currentSettingsVersion = version;
+            currentRawSettings = raw;
+            return { t: 'plain' as const, v: raw };
+        },
         changesRequests: () => requests.filter(r => r.pathname === '/v2/changes'),
         settingsGetRequests: () => requests.filter(r => r.method === 'GET' && r.pathname === '/v2/account/settings'),
         settingsPostRequests: () => requests.filter(r => r.method === 'POST' && r.pathname === '/v2/account/settings'),
@@ -312,6 +343,137 @@ describe('syncEngine account-settings pushed wake suppression (PDH-OWN-WRITE-SET
             expect(homeAccountChangeAffectsSavedSecretCatalog(feedEvents[0]!)).toBe(false);
         } finally {
             unsubscribe();
+        }
+    });
+
+    it('applies five Library column saves from another device without re-reading warm catalogs', async () => {
+        const accountId = 'remote-library-settings-account';
+        const purposesRoute = `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`;
+        const observedCatalogRoutes: ReadonlySet<string> = new Set([
+            ACP_CATALOG_ROWS_ROUTE_V1, purposesRoute, CONNECTED_PRESENTATION_ROWS_ROUTE_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
+        ]);
+        let providerRevision = 1;
+        let feedAfter: number | undefined;
+        const home = await setupAccountHome({
+            serverUrl: 'https://remote-library-settings.test',
+            accountId,
+            initialCursor: 10,
+            initialSettingsVersion: 5,
+            initialRawSettings: { collectionColumnPreferencesV1: {}, theme: 'dark' },
+            readCatalogRow: path => {
+                if (path === ACP_CATALOG_ROWS_ROUTE_V1) return Response.json({ status: 'deleted', revision: 1 });
+                if (path === purposesRoute) return Response.json({ status: 'present', revision: 1,
+                    content: { t: 'plain', v: emptyConnectedAccountCatalogRecordV1('purposes') } });
+                if (path === CONNECTED_PRESENTATION_ROWS_ROUTE_V1 || path === CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1) return Response.json({ status: 'present', revision: 1,
+                    content: { t: 'plain', v: { v: 1, entries: [] } } });
+                if (path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1) return Response.json({ status: 'present', revision: providerRevision,
+                    content: { t: 'plain', v: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } });
+                return undefined;
+            },
+            onGetChanges: after => {
+                if (feedAfter === undefined) return { changes: [], nextCursor: Number(after) };
+                const cursor = feedAfter + 1;
+                return { changes: after === String(feedAfter) ? [{
+                    kind: 'account', entityId: PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1, cursor, changedAt: cursor,
+                    hint: { providerConnections: true, revision: providerRevision },
+                }] : [], nextCursor: cursor };
+            },
+        });
+        const catalogScope = { serverId: home.restored.serverId, accountId };
+        const releaseCatalogs = [
+            observeAcpCatalog(catalogScope), observeConnectedAccountCatalog(catalogScope, 'purposes'),
+            observeConnectedMetadataCatalog(catalogScope, 'presentation'), observeProviderCatalog(catalogScope),
+        ];
+
+        const feedEvents: HomeAccountChangeEvent[] = [];
+        const unsubscribe = subscribeHomeAccountChange(event => feedEvents.push(event));
+
+        try {
+            await Promise.all([
+                refreshAcpCatalog(catalogScope), refreshConnectedAccountCatalog(catalogScope, 'purposes'),
+                readConnectedMetadataCatalogSnapshot(catalogScope, undefined, 'presentation'), refreshProviderCatalog(catalogScope),
+            ]);
+            expect(getAcpCatalogSnapshot(catalogScope)?.catalog).toMatchObject({ status: 'ready', revision: 1 });
+            expect(getConnectedAccountCatalogValue(catalogScope, 'purposes')).toMatchObject({ status: 'ready', revision: 1 });
+            expect(getConnectedMetadataCatalog(catalogScope)).toMatchObject({
+                presentation: { status: 'ready', revision: 1 }, acknowledgements: { status: 'loading' },
+            });
+            expect(getProviderCatalogSnapshot(catalogScope)).toMatchObject({ status: 'ready', revision: 1 });
+            home.requests.length = 0;
+            feedEvents.length = 0;
+
+            const placements: Record<string, 'pinned' | 'hidden'> = {};
+            const columnSettings = () => ({
+                theme: 'dark',
+                collectionColumnPreferencesV1: {
+                    'sessions-library': { placements: { ...placements }, orderedIds: [] },
+                },
+            });
+            const pushSettings = async (version: number, raw: Record<string, unknown>) => {
+                const seq = Number(home.runtime.changesCursor) + 1;
+                const content = home.setRemoteSettings(version, raw);
+                await home.runtime.handleUpdate(buildUpdateAccountSettingsFrame({
+                    id: `remote-library-settings-${seq}`, seq, accountId, version, content,
+                }));
+                await home.runtime.handleUpdate(buildAccountSettingsChangedFrame({
+                    id: `remote-library-wake-${seq}`, seq, settingsVersion: version,
+                }));
+                await new Promise<void>(resolve => setImmediate(resolve));
+            };
+            let version = 5;
+            for (const [field, placement] of [
+                ['cpu', 'pinned'], ['memory', 'pinned'], ['project', 'hidden'], ['startedBy', 'hidden'], ['updated', 'hidden'],
+            ] as const) {
+                placements[field] = placement;
+                await pushSettings(++version, columnSettings());
+            }
+
+            expect(storage.getState().settings.collectionColumnPreferencesV1['sessions-library']).toEqual({ placements, orderedIds: [] });
+            expect(storage.getState().settingsVersion).toBe(10);
+            expect(home.settingsPostRequests()).toEqual([]);
+            expect(home.changesRequests()).toEqual([]);
+            expect(home.settingsGetRequests()).toEqual([]);
+            expect(home.runtime.changesCursor).toBe('15');
+            expect(feedEvents).toHaveLength(5);
+            for (const event of feedEvents) {
+                expect(event).toMatchObject({
+                    feedPageConsumed: true,
+                    entityIds: [],
+                    settingsDocumentChange: 'only',
+                    changedAccountSettingsKeys: ['collectionColumnPreferencesV1'],
+                });
+            }
+            const catalogReads = () => home.requests.filter(request => request.method === 'GET' && observedCatalogRoutes.has(request.pathname))
+                .map(request => request.pathname);
+            expect.soft(catalogReads(), 'five incoming Library column saves leave all four admitted rows current').toEqual([]);
+            home.requests.length = 0;
+
+            providerRevision = 2;
+            feedAfter = Number(home.runtime.changesCursor);
+            const { sync } = await import('./syncEngine');
+            await sync.resumeSync('changes-catch-up');
+            await vi.waitFor(() => expect(getProviderCatalogSnapshot(catalogScope)).toMatchObject({ status: 'ready', revision: 2 }));
+            expect(catalogReads(), 'one addressed row change reads only the newer row').toEqual([PROVIDER_CONNECTIONS_ROWS_ROUTE_V1]);
+            home.requests.length = 0;
+
+            const retainedSources = {
+                acpCatalogSettingsV1: { v: 2, backends: [] },
+                [CONNECTED_ACCOUNT_CATALOG_RETAINED_ROOTS_V1.purposes]: emptyConnectedAccountCatalogRecordV1('purposes').value,
+                [CONNECTED_PRESENTATION_SOURCE_ROOTS_V1[0]]: {},
+                [PROVIDER_CONNECTIONS_SOURCE_ROOTS_V1[0]]: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+            };
+            await pushSettings(++version, { ...columnSettings(), ...retainedSources });
+            expect(feedEvents.at(-1)).toMatchObject({
+                feedPageConsumed: true,
+                entityIds: [],
+                settingsDocumentChange: 'only',
+                changedAccountSettingsKeys: Object.keys(retainedSources).sort(),
+            });
+            expect(catalogReads().sort(), 'newly retained source wakes each catalog at its existing row revision')
+                .toEqual([...observedCatalogRoutes].sort());
+        } finally {
+            unsubscribe();
+            for (const release of releaseCatalogs) release();
         }
     });
 

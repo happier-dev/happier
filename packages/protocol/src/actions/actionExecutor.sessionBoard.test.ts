@@ -43,6 +43,28 @@ function mutationResult(operation: 'upsert_item' | 'remove_item' | 'update_layou
 }
 
 describe('createActionExecutor (Session Board family)', () => {
+  it('admits counted groups and returns field-specific repairs for an invalid document', async () => {
+    const save = vi.fn(async () => mutationResult('upsert_item'));
+    const executor = createActionExecutor({ sessionBoardAction: save });
+    const context = { surface: 'agent' as const, serverId: 'home-1', defaultSessionId: 'session-1', bypassApprovals: true };
+    const group = { name: 'Billing', count: 40, state: 'known' };
+    const root = { kind: 'countedGroups', label: 'Questions', rows: [], data: { kind: 'value', value: [group] },
+      name: { path: ['name'], type: 'string' }, count: { path: ['count'], type: 'number' }, state: { path: ['state'], type: 'string' } };
+    const execute = (root: unknown) => executor.execute('session.board.item.upsert', { ...upsertInput,
+      item: { ...item, source: { kind: 'declarative', document: { version: 1, root } } },
+    }, context);
+    for (const [invalid, repair] of [
+      [{ ...root, data: { ...root.data, value: [group, { ...group, state: 'later' }] } }, /group 2.*state.*known.*needsYou.*asks/i],
+      ...[-1, 1.5, '40'].map(count => [{ ...root, data: { ...root.data, value: [{ ...group, count }] } }, /group 1.*count.*whole number.*0/i] as const),
+      [{ ...root, total: 40 }, /unrecognized input fields: total/i],
+    ] as const) {
+      await expect(execute(invalid)).resolves.toMatchObject({ ok: false, errorCode: 'invalid_parameters',
+        details: { issues: expect.arrayContaining([expect.objectContaining({ message: expect.stringMatching(repair) })]) },
+      });
+    }
+    expect(save).not.toHaveBeenCalled();
+    await expect(execute(root)).resolves.toMatchObject({ ok: true, result: { result: { itemRevision: revision } } });
+  });
   it('publishes the canonical Home identity only after validating the exact transport target', async () => {
     let transportHome = 'daemon-profile';
     const executor = createActionExecutor({

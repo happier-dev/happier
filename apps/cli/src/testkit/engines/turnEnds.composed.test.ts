@@ -89,7 +89,7 @@ const engines: ReadonlyArray<{
   { name: 'OpenCode', withEngine: withOpenCodeEngine, limit: async engine => {
     await engine.vendor.say(partial);
     await finishOpenCode(engine, 'length');
-  }, empty: { replay: engine => finishOpenCode(engine, 'stop'), reason: /without publishing assistant text|completion grace expired/i } },
+  }, empty: { replay: engine => finishOpenCode(engine, 'stop'), reason: /OpenCode (?:finished|stopped) without writing an answer/ } },
   // Pi RPC from a local Anthropic SSE response with stop_reason max_tokens.
   { name: 'Pi', withEngine: withPiEngine, limit: engine => engine.vendor.replay!(piOutputLimit.frames),
     empty: { replay: engine => engine.vendor.finishTurn(), reason: /Pi completed the turn without returning an assistant message/ } },

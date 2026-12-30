@@ -106,7 +106,7 @@ async function executeScmDiffSummaryActionInAccountScope(
     // No per-run model: the stored runner, or Auto through the task-runner owner. Auto stays on the
     // cheapest ready model; the Session's own Agent wins a tie; nothing ready is a typed failure.
     let ownerResolved = false;
-    let modelSelectionFailure: 'stored' | 'auto' | null = null;
+    let modelSelectionFailure: 'stored' | 'auto' | 'native_sign_in_required' | null = null;
     if (!selector?.modelId && !selector?.profileId) {
         const saved = LlmTaskRunnerChoiceV1Schema.safeParse(settings[SCM_DIFF_SUMMARY_SETTING_KEYS.runner] ?? null);
         const choice = resolveLlmTaskRunnerChoiceV1({
@@ -117,25 +117,31 @@ async function executeScmDiffSummaryActionInAccountScope(
         const stored = isLlmTaskRunnerAutoV1(choice) ? null : choice;
         const catalog = await createCliSettingsCatalogServices({ signal: params.signal, credentials: params.credentials })
             .readScmDiffSummaryCatalog?.(settings, readScmDiffSummaryRunnerCatalogId(stored));
-        const current = () => catalog?.isCurrent(getActiveAccountSettingsSnapshot()?.settings ?? settings) === true;
-        if (stored) {
+        const current = catalog?.isCurrent(getActiveAccountSettingsSnapshot()?.settings ?? settings) === true;
+        const chosenAgent = stored?.modelSelection.agentTargetKey ?? selector?.backendTargetKey ?? null;
+        const machine = projectLlmTaskRunnerCandidatesFromCatalog({ profiles: catalog?.profiles ?? [], unavailableTargets: catalog?.unavailableTargets });
+        const resolved = resolveLlmTaskRunnerV1({ task: 'scm_diff_summary', choice,
+            unavailableAgents: chosenAgent
+                ? machine.unavailableAgents.filter(agent => agent.agentTargetKey === chosenAgent)
+                : machine.unavailableAgents,
+            candidates: chosenAgent
+                ? machine.candidates.filter(candidate => candidate.modelSelection.agentTargetKey === chosenAgent)
+                : machine.candidates,
+            sessionAgentTargetKey: chosenAgent ?? (sessionId && params.backendTarget ? buildBackendTargetKeyV2(params.backendTarget) : null),
+        });
+        if (current && !resolved.ok && resolved.reason === 'no_ready_agent' && resolved.unavailableAgents.length > 0
+            && resolved.unavailableAgents.every(agent => agent.reason === 'sign_in_required')) {
+            modelSelectionFailure = 'native_sign_in_required';
+            selectedTarget = stored ? parseBackendTargetKeyV2(stored.modelSelection.agentTargetKey) : requestedTarget;
+        } else if (stored) {
             const selection = resolveScmDiffSummaryModelSelection({ runner: stored, catalogProfiles: catalog?.profiles ?? [] });
             // A missing model profile can also mean the saved Agent disappeared.
             // Carry the saved identity to the same host resolution as every other selection.
             selectedTarget = selection.success ? selection.backendTarget : parseBackendTargetKeyV2(stored.modelSelection.agentTargetKey);
-            if (!selection.success || !current()) modelSelectionFailure = 'stored';
+            if (!selection.success || !current) modelSelectionFailure = 'stored';
             if (selection.success) selector = selection.modelSelector;
         } else {
-            // A per-run Agent without a model is the person's Agent: Auto picks only its models.
-            // Otherwise only a hosting Session names an Agent, for the tie-break.
-            const chosenAgent = selector?.backendTargetKey ?? null;
-            const machine = projectLlmTaskRunnerCandidatesFromCatalog({ profiles: catalog?.profiles ?? [], unavailableTargets: catalog?.unavailableTargets });
-            const resolved = resolveLlmTaskRunnerV1({ task: 'scm_diff_summary',
-                choice,
-                unavailableAgents: machine.unavailableAgents,
-                candidates: chosenAgent ? machine.candidates.filter(candidate => candidate.modelSelection.agentTargetKey === chosenAgent) : machine.candidates,
-                sessionAgentTargetKey: chosenAgent ?? (sessionId && params.backendTarget ? buildBackendTargetKeyV2(params.backendTarget) : null) });
-            const selection = resolved.ok && resolved.source === 'auto' && current()
+            const selection = resolved.ok && resolved.source === 'auto' && current
                 ? resolveScmDiffSummaryModelSelection({ runner: resolved.runner, catalogProfiles: catalog?.profiles ?? [] })
                 : null;
             if (selection?.success) {
@@ -152,6 +158,9 @@ async function executeScmDiffSummaryActionInAccountScope(
         ? resolveExecutionRunRuntimeBackendTarget(selectedTarget, readAgentCatalogSnapshot()) : null;
     if (selectedTarget && !runtimeTarget) {
         return failure('The selected Agent is unavailable on this machine', 'MODEL_UNAVAILABLE', 'execution_run_target_unavailable');
+    }
+    if (modelSelectionFailure === 'native_sign_in_required') {
+        return failure('Sign in to the Agent on its computer, or choose another model', 'MODEL_UNAVAILABLE', modelSelectionFailure);
     }
     if (modelSelectionFailure === 'stored') return failure('Diff-summary model is unavailable', 'MODEL_UNAVAILABLE');
     if (modelSelectionFailure === 'auto') {

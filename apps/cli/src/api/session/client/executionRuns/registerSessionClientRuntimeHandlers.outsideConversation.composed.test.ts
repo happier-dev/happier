@@ -17,6 +17,7 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createSessionRpcAuthorization } from '../sessionRpcAuthorization';
 import { registerSessionClientRuntimeHandlers } from './registerSessionClientRuntimeHandlers';
+import * as actionHarness from '@/session/actions/createCliActionExecutorHarness';
 
 const [guests, others] = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'];
 
@@ -68,6 +69,7 @@ it('answers a guest from the conversation its running Agent named, whatever conv
             return await readOwnConversation(operation);
         } });
         const environment = { ...process.env };
+        const harness = vi.spyOn(actionHarness, 'createCliActionExecutorHarness');
         const registration = hostedSessionScope.run({
             sessionId, environment, termination: undefined, runtimeConfiguration: new SessionRuntimeConfiguration(environment),
         }, () => registerSessionClientRuntimeHandlers({
@@ -93,6 +95,7 @@ it('answers a guest from the conversation its running Agent named, whatever conv
             authorization: { kind: 'session.read', sessionId },
         }, undefined, 'authenticated_home_socket');
         try {
+            expect(harness.mock.calls.length).toBe(0);
             expect(JSON.parse(await page()), 'the Agent has named no conversation yet').toMatchObject({ ok: false });
 
             address = { agentId: 'codex', remoteSessionId: guests, source: { kind: 'codexHome', home: 'user', homePath: codexHome } };
@@ -151,6 +154,7 @@ it('answers a guest from the conversation its running Agent named, whatever conv
             await page({ agentRunsAsAnotherUser: false });
             expect(startedSeparately, 'the computer learns how the Agent was started, not what a reader says').toEqual([true]);
         } finally {
+            harness.mockRestore();
             await registration.disposeExecutionRuns();
             await registration.dispose();
             await daemon.close();

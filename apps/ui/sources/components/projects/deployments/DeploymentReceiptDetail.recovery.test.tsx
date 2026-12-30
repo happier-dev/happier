@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createDeploymentReadControllerV1, projectDeploymentReceiptFactsV1, projectDeploymentReceiptHistoryEntryV1 } from '@happier-dev/deployments';
+import { createDeploymentReadControllerV1, projectDeploymentReceiptFactsV1, projectDeploymentReceiptHistoryEntryV1, projectOpenedDeploymentHistoryEntryV1 } from '@happier-dev/deployments';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 
@@ -10,9 +10,11 @@ function createOpenedReceiptHeaderV1(overrides?: Parameters<typeof createDeploym
 }
 import { DeploymentOwnServerContentV1Schema, type OwnServerEnvironmentConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
 import { DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { BACKUP_VAULT_DESTINATION_REF_V1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
 import { DeploymentActionInputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { act, createDeferred, standardCleanup, waitForTestEvent } from '@/dev/testkit';
 import { t } from '@/text';
+import { HappyError } from '@/utils/errors/errors';
 import { renderAccountScreen as renderScreen } from '@/dev/testkit/render/renderAccountScreen';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
@@ -66,7 +68,9 @@ describe('failed deployment migration recovery', () => {
   beforeEach(async () => { await homes.reset(); triage.runs.length = 0; triage.readGate = null; triage.editorOpens.length = 0; triage.catalogContexts.length = 0; });
   afterEach(standardCleanup);
 
-  it('shows a native cleanup warning beside the successful Receipt outcome', async () => {
+  it.each(['succeeded', 'failed'] as const)('shows the operation diagnostic beside the %s Receipt outcome', async state => {
+    const migrationFailure = { code: 'deployment_migration_failed', phase: 'activate' as const };
+    const rollbackFailureCode = 'action_forbidden';
     const { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } = await import('@happier-dev/protocol/deployments/deploymentActionIdsV1');
     const { ActionOperationSnapshotV1Schema } = await import('@happier-dev/protocol/actions/operations/v1');
     const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
@@ -78,8 +82,8 @@ describe('failed deployment migration recovery', () => {
     const machineId = 'cleanup-test-machine';
     const receipt = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({
       environmentId: environment.environment.id, actionOperationId: 'cleanup-warning-operation',
-      acceptedExecution: { v: 1, controller: { machineId, installationId: 'installation' } },
-    }) });
+      state, acceptedExecution: { v: 1, controller: { machineId, installationId: 'installation' } },
+    }), ...(state === 'failed' ? { content: { ...createDeploymentReceiptDetailV1().content, failure: migrationFailure } } : {}) });
     const controller = createDeploymentReadControllerV1({ scope: { serverId: homeId, accountId, projectSourceId: 'source-app' }, transport: {
       listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
       readEnvironment: async () => ({ ok: true, value: environment }),
@@ -87,22 +91,34 @@ describe('failed deployment migration recovery', () => {
       readReceipt: async () => ({ ok: true, value: receipt }),
     } });
     const snapshot = ActionOperationSnapshotV1Schema.parse({ version: 1, operationId: receipt.deployment.actionOperationId,
-      revision: 1, actionId: DEPLOYMENT_DEPLOY_ACTION_ID_V1, state: 'succeeded', scope: { accountId, machineId },
+      revision: 1, actionId: DEPLOYMENT_DEPLOY_ACTION_ID_V1, state, scope: { accountId, machineId },
       title: 'Deploy', createdAt: 1, startedAt: 2, settledAt: 3, cancellation: 'supported',
-      result: { ok: true, environmentId: environment.environment.id, revision: 1, deploymentId: receipt.deployment.id,
-        deploymentRevision: receipt.deployment.revision, state: 'succeeded',
-        nativeCleanupWarnings: [{ machineId, code: 'image_removal_failed' }] } });
+      ...(state === 'succeeded' ? {
+        result: { ok: true, environmentId: environment.environment.id, revision: 1, deploymentId: receipt.deployment.id,
+          deploymentRevision: receipt.deployment.revision, state, nativeCleanupWarnings: [{ machineId, code: 'image_removal_failed' }] },
+      } : {
+        error: { errorCode: migrationFailure.code, error: migrationFailure.code, details: {
+          serverId, environmentId: environment.environment.id, deploymentId: receipt.deployment.id,
+          targetLinkId: receipt.deployment.targetLinkId, failure: migrationFailure, rollbackFailureCode,
+        } },
+      }) });
     actionOperationStore.mergeSnapshots({ serverId, snapshots: [snapshot] });
     try {
       const screen = await renderScreen(<DeploymentReceiptDetail controller={controller} environmentId={environment.environment.id}
         deploymentId={receipt.deployment.id} environmentName="Production" demand={{ mounted: true, visible: true, focused: true }}
         accountId={accountId} serverId={serverId} readLogs={null} onBack={() => {}} rollback={null}
         cancel={null} deploy={null} phone={false} linkPath={null} review={{ pendingId: null, request() {}, open() {} }} onOpenReceipt={() => {}} />);
-      const banner = 'project-deployments.receipt.cleanupWarning';
-      await act(async () => { await waitForTestEvent(screen.subscribe, () => screen.findByTestId('project-deployments.receipt.outcome.succeeded'), value => value !== null); });
+      const outcome = `project-deployments.receipt.outcome.${state}`;
+      const banner = state === 'succeeded' ? 'project-deployments.receipt.cleanupWarning' : outcome;
+      await act(async () => { await waitForTestEvent(screen.subscribe, () => screen.findByTestId(outcome), value => value !== null); });
       expect(screen.findByTestId(banner)).not.toBeNull();
       await screen.pressByTestIdAsync(`${banner}.details`);
-      expect(screen.getTextContent()).toContain('image_removal_failed');
+      if (state === 'failed') {
+        expect(screen.getTextContent()).toContain(migrationFailure.code);
+        expect(screen.getTextContent()).toContain(rollbackFailureCode);
+      } else {
+        expect(screen.getTextContent()).toContain('image_removal_failed');
+      }
       await screen.unmount();
     } finally {
       controller.retire();
@@ -169,7 +185,8 @@ describe('failed deployment migration recovery', () => {
       const gate = createDeferred<void>();
       const readLogs = vi.fn<ReadLogs>(async input => {
         await gate.promise;
-        return log === 'refused' ? { ok: false, error: 'deployment_log_unavailable' } : {
+        if (log === 'refused') throw new HappyError('deployment_log_unavailable', false, { code: 'deployment_log_unavailable' });
+        return {
           ...input, ok: true, kind: 'build', logs: { kind: 'page', page: {
             sourceRevision: 'migration-log', text: log === 'empty' ? '' : log, truncated: false, nextCursor: null,
           } },
@@ -239,6 +256,65 @@ describe('failed deployment migration recovery', () => {
     }
   });
 
+  it.each(['refusedBeforeStart', 'refusedAfterStart', 'buildFailed'] as const)('says what a failed deploy needs and what still serves: %s', async kind => {
+    const homeId = `srv_${'a'.repeat(32)}`;
+    const serverId = await homes.addHome({ name: 'Recovery', serverUrl: 'https://receipt-recovery.test',
+      serverIdentityId: homeId, accountId: 'account-owner', currentAccount: true });
+    const environment = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: homeId }) });
+    const base = createDeploymentReceiptDetailV1();
+    const { sourceIntent } = base.content;
+    const runtime = environment.targetLinks[0]!.targetLink;
+    const member = runtime.members[0]!;
+    const log = (ref: string) => ({ machineId: member.machineId, installationId: member.installationId,
+      relativePath: '.happier/deploy.log', steps: [{ ref, range: { start: 0, end: null } }] });
+    const receipt = createDeploymentReceiptDetailV1({
+      deployment: createOpenedReceiptHeaderV1({ state: 'failed', settledAtMs: 2000, predecessorDeploymentId: 'incumbent' }),
+      content: DeploymentOwnServerContentV1Schema.parse({ ...base.content,
+        failure: kind === 'buildFailed' ? { code: 'native_build_failed', phase: 'build' } : { code: 'invalid-token', phase: 'activate',
+          failureCause: { phase: 'rpc.connect', errorClass: 'RpcError', errorCode: 'invalid-token', httpStatus: 401 } },
+        ownServer: { approvedInputBasis: {
+          v: 1, environmentId: environment.environment.id, environmentRevision: 1, targetLinkId: runtime.id,
+          targetLinkRevision: 1, sourceIntent, manifestFingerprint: 'manifest', configInputDigests: [],
+          physicalProjectName: 'project', toolVersion: '2.40.1', services: ['app'], profiles: [],
+          members: [{ machineId: member.machineId, installationId: member.installationId }], bindings: [], images: [],
+        }, rollbackTarget: { deploymentId: 'incumbent', revision: { kind: 'repository', sha: 'b'.repeat(40) } },
+          ...(kind === 'refusedAfterStart' ? { stageLogs: [log('activate')] } : {}) },
+      }),
+    });
+    const controller = createDeploymentReadControllerV1({ scope: { serverId: homeId, accountId: 'account-owner', projectSourceId: 'source-app' }, transport: {
+      listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+      readEnvironment: async () => ({ ok: true, value: environment }),
+      listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
+      readReceipt: async () => ({ ok: true, value: receipt }),
+    } });
+    try {
+      const screen = await renderScreen(<DeploymentReceiptDetail controller={controller} environmentId={environment.environment.id}
+        deploymentId={receipt.deployment.id} environmentName="Production" demand={{ mounted: true, visible: true, focused: true }}
+        accountId="account-owner" serverId={serverId} readLogs={null} onBack={() => {}} rollback={null}
+        cancel={null} deploy={vi.fn()} phone={false} linkPath={null} review={{ pendingId: null, request() {}, open() {} }}
+        onOpenReceipt={() => {}} onOpenRecoveryDestination={() => {}} />);
+      const banner = 'project-deployments.receipt.outcome.failed';
+      await act(async () => { await waitForTestEvent(screen.subscribe, () => screen.findByTestId(`${banner}.details`), value => value !== null); });
+      const signIn = t('deploymentRecovery.remedy.home_sign_in_refused');
+      const kept = t('projects.deployments.failureKeptServing', { sha: 'bbbbbbb' });
+      if (kind === 'buildFailed') {
+        expect(screen.getTextContent()).toContain(t('deploymentRecovery.remedy.native_build_failed'));
+        expect(screen.getTextContent()).not.toContain(signIn);
+        return;
+      }
+      expect(screen.getTextContent()).toContain(signIn);
+      // Another computer may already have switched versions; only an untouched one keeps its promise.
+      expect(screen.getTextContent().includes(kept)).toBe(kind === 'refusedBeforeStart');
+      // Deploy again is on the card already, so the cause adds no second button for it.
+      expect(screen.findByTestId(`${banner}.recovery`)).toBeNull();
+      expect(screen.getTextContent()).not.toContain('invalid-token');
+      await screen.pressByTestIdAsync(`${banner}.details`);
+      expect(screen.getTextContent()).toContain('invalid-token');
+    } finally {
+      controller.retire();
+    }
+  });
+
   it('names the Home that could not complete the deploy and retries its reviewed revision', async () => {
     const { t } = await import('@/text');
     const homeId = `srv_${'a'.repeat(32)}`;
@@ -285,7 +361,7 @@ describe('failed deployment migration recovery', () => {
     }
   });
 
-  it.each([['incumbent', 'c', true], ['newer', 'b', false]] as const)(
+  it.each([['incumbent', 'c', true], ['newer', 'b', false], ['failed', 'b', true]] as const)(
     'a failed deploy with the %s release serving now leads back to %s: %s', async (servingNow, previous, offered) => {
       const { t } = await import('@/text');
       const homeId = `srv_${'a'.repeat(32)}`;
@@ -300,31 +376,144 @@ describe('failed deployment migration recovery', () => {
       const older = release('older', 'c', 500);
       const incumbent = release('incumbent', 'b', 1000);
       const newer = release('newer', 'd', 3000);
+      const read = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: homeId }) });
+      const runtime = read.targetLinks[0]!.targetLink;
+      const member = runtime.members[0]!;
+      const failedReplacementRunning = servingNow === 'failed';
+      const failedSource = { ...sourceIntent, sha: 'e'.repeat(40) };
       const failed = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: 'failed', state: 'failed',
         requestedAtMs: 2000, startedAtMs: 2001, settledAtMs: 2002, predecessorDeploymentId: 'incumbent' }),
-        content: DeploymentOwnServerContentV1Schema.parse({ ...base.content, failure: { code: 'native_activate_failed', phase: 'activate' } }) });
-      const read = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: homeId }) });
+        content: DeploymentOwnServerContentV1Schema.parse({ ...base.content,
+          failure: { code: failedReplacementRunning ? 'deployment_health_check_failed' : 'native_activate_failed', phase: 'activate' },
+          ...(failedReplacementRunning ? {
+            sourceIntent: failedSource,
+            machineResults: [{ machineId: member.machineId, installationId: member.installationId,
+              steps: [], activation: 'succeeded', currentDeploymentId: 'failed', health: 'unhealthy', incumbentStopped: true }],
+            ownServer: { approvedInputBasis: {
+              v: 1, environmentId: read.environment.id, environmentRevision: 1, targetLinkId: runtime.id,
+              targetLinkRevision: 1, sourceIntent: failedSource, manifestFingerprint: 'manifest', configInputDigests: [],
+              physicalProjectName: 'project', toolVersion: '2.40.1', services: ['app'], profiles: [],
+              members: [{ machineId: member.machineId, installationId: member.installationId }], bindings: [], images: [],
+            }, rollbackTarget: { deploymentId: incumbent.deployment.id, revision: { kind: 'repository', sha: 'b'.repeat(40) } } },
+          } : {}),
+        }) });
       const environment = { ...read, targetLinks: read.targetLinks.map(link => ({ ...link,
-        targetLink: { ...link.targetLink, activeDeploymentId: servingNow } })) };
+        targetLink: { ...link.targetLink, activeDeploymentId: failedReplacementRunning ? incumbent.deployment.id : servingNow } })) };
+      const rollback = vi.fn(async (_input: unknown) => ({ ok: false as const, error: 'deployment_conflict' as const }));
       const controller = createDeploymentReadControllerV1({ scope: { serverId: homeId, accountId: 'account-owner', projectSourceId: 'source-app' }, transport: {
         listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
         readEnvironment: async () => ({ ok: true, value: environment }),
         listHistory: async () => ({ ok: true, value: { ok: true, items: (servingNow === 'newer' ? [newer, failed, incumbent, older] : [failed, incumbent, older])
-          .map(row => ({ ...row.deployment, source: projectDeploymentReceiptFactsV1(row).source })), nextCursor: null } }),
+          .map(row => projectOpenedDeploymentHistoryEntryV1(row, row.deployment.id)), nextCursor: null } }),
         readReceipt: async (_scope, _environmentId, id) => ({ ok: true, value: id === 'newer' ? newer : id === 'incumbent' ? incumbent : id === 'older' ? older : failed }),
       } });
       try {
         const screen = await renderScreen(<DeploymentReceiptDetail controller={controller} environmentId={environment.environment.id}
           deploymentId="failed" environmentName="Production" demand={{ mounted: true, visible: true, focused: true }}
           accountId="account-owner" serverId={serverId} readLogs={null} onBack={() => {}}
-          rollback={async () => ({ ok: false, error: 'deployment_conflict' })}
+          rollback={rollback}
           cancel={null} deploy={null} phone={false} linkPath={null} review={{ pendingId: null, request() {}, open() {} }} onOpenReceipt={() => {}} />);
         // What serves now is named from History, which answers after the receipt.
         await act(async () => { await waitForTestEvent(screen.subscribe, () => screen.getTextContent().includes(t('projects.deployments.servingNow')) || null, value => value !== null); });
         expect(screen.findByTestId('project-deployments.receipt.outcome.failed')).not.toBeNull();
         // Once a later release serves, going back from this page would undo that one.
         const back = t('projects.deployments.rollbackTo', { version: previous.repeat(7) });
-        expect(screen.getTextContent().includes(back) || screen.findByTestId('project-deployments.receipt.rollback') !== null).toBe(offered);
+        if (failedReplacementRunning) {
+          expect(screen.getTextContent()).toContain(t('projects.deployments.failureNotRestored', { sha: 'bbbbbbb' }));
+          const action = 'project-deployments.receipt.outcome.failed.action';
+          expect(screen.getTextContent()).toContain(back);
+          await screen.pressByTestIdAsync(action);
+          expect(rollback.mock.calls[0]?.[0]).toMatchObject({ deploymentId: incumbent.deployment.id });
+        } else {
+          expect(screen.getTextContent().includes(back) || screen.findByTestId('project-deployments.receipt.rollback') !== null).toBe(offered);
+        }
+        await screen.unmount();
+      } finally { controller.retire(); }
+    });
+
+  it.each(['unhealthy', 'restored', 'unknown', 'superseded', 'agree'] as const)(
+    'says per server what runs after a partly failed deploy (%s)', async scenario => {
+      const homeId = `srv_${'a'.repeat(32)}`;
+      const accountId = 'account-owner';
+      const serverId = await homes.addHome({ name: 'Fleet', serverUrl: 'https://receipt-fleet.test',
+        serverIdentityId: homeId, accountId, currentAccount: true });
+      const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+      const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+      const names = { 'server-a': 'vps-2', 'server-b': 'vps-3' };
+      const members = Object.keys(names).map(machineId => ({ machineId, installationId: `${machineId}-installation`, state: 'active' as const }));
+      await publishMachineInventoryForTest({ serverId, accountId }, members.map(({ machineId, installationId }) => {
+        const machine = createMachineFixture({ id: machineId, installationId, active: true, activeAt: Date.now(), storageMode: 'plain' });
+        return { ...machine, metadata: { ...machine.metadata!, displayName: names[machineId as keyof typeof names] } };
+      }));
+      const base = createDeploymentReceiptDetailV1();
+      if (base.content.sourceIntent.kind !== 'repository') throw new Error('Expected repository fixture');
+      const { sourceIntent } = base.content;
+      const incumbentRevision = { kind: 'repository' as const, sha: 'b'.repeat(40) };
+      const ran = (id: string, index: number, over: object = {}) => ({ machineId: members[index]!.machineId,
+        installationId: members[index]!.installationId, steps: [], activation: 'succeeded', currentDeploymentId: id, health: 'healthy', ...over });
+      const release = (id: string, sha: string, requestedAtMs: number, state: 'succeeded' | 'failed', machineResults: object[], over: object = {}) =>
+        createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id, state, requestedAtMs, startedAtMs: requestedAtMs + 1,
+          settledAtMs: requestedAtMs + 2, ...(id === 'incumbent' ? {} : { predecessorDeploymentId: 'incumbent' }) }),
+          content: DeploymentOwnServerContentV1Schema.parse({ ...base.content, sourceIntent: { ...sourceIntent, sha: sha.repeat(40) },
+            machines: members.map(member => member.machineId), machineResults, ...over }) });
+      const incumbent = release('incumbent', 'b', 1000, 'succeeded', [ran('incumbent', 0), ran('incumbent', 1)]);
+      const failedOn = scenario === 'unknown' ? { activation: 'failed', health: 'unknown', currentDeploymentId: undefined, restoration: 'outcome_unknown' }
+        : scenario === 'restored' || scenario === 'agree'
+          ? { activation: 'failed', health: 'healthy', currentDeploymentId: 'incumbent', restoration: 'succeeded' }
+          : { activation: 'succeeded', health: 'unhealthy' };
+      const read = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: homeId }) });
+      const runtime = read.targetLinks[0]!.targetLink;
+      const failed = release('failed', 'e', 2000, 'failed', [
+        // Agree: the first server failed and went back, so the rollout never reached the second one.
+        ...(scenario === 'agree' ? [ran('failed', 0, failedOn), ran('incumbent', 1, { activation: 'pending', health: 'unknown', currentDeploymentId: undefined })]
+          : [ran('failed', 0), ran('failed', 1, failedOn)]),
+      ], { failure: { code: 'native_failed', phase: 'activate' }, ownServer: { approvedInputBasis: {
+        v: 1, environmentId: read.environment.id, environmentRevision: 1, targetLinkId: runtime.id, targetLinkRevision: 1,
+        sourceIntent, manifestFingerprint: 'manifest', configInputDigests: [], physicalProjectName: 'project', toolVersion: '2.40.1',
+        services: ['app'], profiles: [], members: members.map(({ machineId, installationId }) => ({ machineId, installationId })),
+        bindings: [], images: [],
+      }, rollbackTarget: { deploymentId: 'incumbent', revision: incumbentRevision } } });
+      // A later release reached only the first server before it failed too.
+      const later = release('later', 'd', 3000, 'failed', [ran('later', 0), ran('later', 1, { activation: 'pending', health: 'unknown', currentDeploymentId: undefined })],
+        { failure: { code: 'native_failed', phase: 'activate' } });
+      const history = [...(scenario === 'superseded' ? [later] : []), failed, incumbent];
+      const environment = { ...read, targetLinks: read.targetLinks.map(link => ({ ...link, targetLink: { ...link.targetLink,
+        machines: members.map(member => member.machineId), members, activeDeploymentId: 'incumbent' } })) };
+      const controller = createDeploymentReadControllerV1({ scope: { serverId: homeId, accountId, projectSourceId: 'source-app' }, transport: {
+        listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+        readEnvironment: async () => ({ ok: true, value: environment }),
+        listHistory: async () => ({ ok: true, value: { ok: true,
+          items: history.map(row => projectOpenedDeploymentHistoryEntryV1(row, row.deployment.id)), nextCursor: null } }),
+        readReceipt: async (_scope, _environmentId, id) => ({ ok: true, value: history.find(row => row.deployment.id === id)! }),
+      } });
+      try {
+        const screen = await renderScreen(<DeploymentReceiptDetail controller={controller} environmentId={environment.environment.id}
+          deploymentId="failed" environmentName="Production" demand={{ mounted: true, visible: true, focused: true }}
+          accountId={accountId} serverId={serverId} readLogs={null} onBack={() => {}} rollback={null}
+          cancel={null} deploy={null} phone={false} linkPath={null} review={{ pendingId: null, request() {}, open() {} }} onOpenReceipt={() => {}} />);
+        await vi.waitFor(async () => {
+          await act(async () => {});
+          expect(screen.getTextContent()).toContain(t('projects.deployments.servingNow'));
+        });
+        const server = (machineId: string) => screen.findAll(node => node.props.testID === `project-deployments.receipt.server.${machineId}`
+          && node.props.title !== undefined)[0]?.props;
+        const said = (machineId: string) => { const row = server(machineId); return row && [row.title, row.subtitle, row.detail]; };
+        const word = (key: Parameters<typeof t>[0]) => t(key as 'projects.deployments.servingNow');
+        const failedWord = word('projects.deployments.stateFailed');
+        const healthy = word('projects.deployments.healthHealthy');
+        const unconfirmed = word('projects.deployments.stateUnknownShort');
+        const back = word('projects.deployments.restoredPrevious');
+        if (scenario === 'agree') {
+          expect(server('server-a')).toBeUndefined();
+          expect(screen.getTextContent()).toContain('bbbbbbb');
+        } else {
+          expect(said('server-a')).toEqual(['vps-2', healthy, scenario === 'superseded' ? 'ddddddd' : 'eeeeeee']);
+          expect(said('server-b')).toEqual(scenario === 'restored' ? ['vps-3', [failedWord, back, healthy].join(' · '), 'bbbbbbb']
+            : scenario === 'unknown' ? ['vps-3', [failedWord, word('projects.deployments.stateUnknown'), word('projects.deployments.healthUnknown')].join(' · '), unconfirmed]
+              : ['vps-3', [failedWord, word('projects.deployments.healthUnhealthy')].join(' · '), unconfirmed]);
+        }
+        // What runs is said per server or once for all; "couldn't confirm" beside it would contradict that.
+        expect(screen.getTextContent()).not.toContain(t('projects.deployments.failureRestoreUnknown'));
         await screen.unmount();
       } finally { controller.retire(); }
     });
@@ -353,6 +542,7 @@ describe('failed deployment migration recovery', () => {
     { policy: 'rollbackCodeOnly', capture: true, choice: 'code' },
     { policy: 'restoreBackupAndRollbackCode', capture: 'atAnEarlierPlace', choice: 'code' },
     { policy: 'ask', capture: 'atAnEarlierPlace', choice: 'code' },
+    { policy: 'ask', capture: 'inVaultAtAnEarlierPlace', choice: 'restore' },
     { policy: 'restoreBackupAndRollbackCode', capture: false, choice: 'code' },
     { policy: 'restoreBackupAndRollbackCode', capture: false, choice: 'unavailable' },
   ] as const)('$policy, capture=$capture, choice=$choice, incumbentServing=$incumbentServing reaches the public rollback with the chosen recovery', async scenario => {
@@ -365,7 +555,7 @@ describe('failed deployment migration recovery', () => {
     const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
     const environment = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: homeId }) });
     // The copy is kept with an empty destination config; this Environment backs up somewhere else since.
-    if (capture === 'atAnEarlierPlace') environment.content!.backup = { configRevision: 2,
+    if (capture === 'atAnEarlierPlace' || capture === 'inVaultAtAnEarlierPlace') environment.content!.backup = { configRevision: 2,
       destinationRef: { pluginId: 'happier.backup.destinations', localId: 'open' }, occurrenceId: 'destination',
       config: { bucket: 'moved' }, credentialBindings: [], sources: [{ kind: 'dump', sourceId: 'database', service: 'app', consistency: 'logical' }],
       ownership: { environmentId: environment.environment.id, prefix: 'app' }, retention: { kind: 'keepEverything' } };
@@ -391,7 +581,8 @@ describe('failed deployment migration recovery', () => {
       ...(capture ? { preMigrationBackup: {
         sourceFormat: 'postgresCustom', target: { service: 'app', adapter: 'postgres-v1', database: 'attached-database' },
         repository: { repository: 's3:https://backup.test/bucket' },
-        configuration: { configRevision: 1, destinationRef: { pluginId: 'happier.backup.destinations', localId: 'open' },
+        configuration: { configRevision: 1, destinationRef: capture === 'inVaultAtAnEarlierPlace' ? BACKUP_VAULT_DESTINATION_REF_V1
+          : { pluginId: 'happier.backup.destinations', localId: 'open' },
           occurrenceId: 'destination', config: {}, credentialBindings: [], sources: [{ kind: 'dump', sourceId: 'database',
             service: 'app', consistency: 'logical' }], ownership: { environmentId: detail.environment.id, prefix: 'app' },
           retention: { kind: 'keepEverything' } },

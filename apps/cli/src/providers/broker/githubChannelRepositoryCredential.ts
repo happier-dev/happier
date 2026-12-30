@@ -1,5 +1,5 @@
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { deriveBoxSecretKeyFromSeed, openBoxBundleWithSecretKey } from '@happier-dev/protocol/crypto/boxBundle';
+import { openXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { CONVERSATION_CORE_PLUGIN_ID_V1 } from '@happier-dev/channels-protocol/v1';
 import {
     GITHUB_CHANNEL_ACTION_IDS,
@@ -24,6 +24,7 @@ import type { PluginMachineMaterializationRefV1 } from '@happier-dev/protocol/pl
 import axios from '@/api/client/credentialAxios';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
+import { withInstallationXWingIdentity } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { readCurrentMachineInstallation, type CurrentMachineInstallation } from '@/daemon/identity/currentMachineInstallation';
 import { readStoredCredentials } from '@/persistence';
 import { signPluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
@@ -108,17 +109,10 @@ export async function readGitHubChannelRepositoryCredential(input: Readonly<{
     if (!parsed.data.ok) return parsed.data;
     const { sealedCredential } = parsed.data;
     try {
-        const seed = decodeBase64(identity.privateKey, 'base64url');
-        const secret = deriveBoxSecretKeyFromSeed(seed.subarray(0, 32));
-        seed.fill(0);
-        const clear = (() => {
-            try {
-                return openBoxBundleWithSecretKey({
-                    bundle: decodeBase64(sealedCredential, 'base64'),
-                    recipientSecretKey: secret,
-                });
-            } finally { secret.fill(0); }
-        })();
+        const clear = await withInstallationXWingIdentity(identity, opener => openXWingBoxV1({
+            ...opener, envelope: decodeBase64(sealedCredential, 'base64'),
+            purpose: 'team-credential', context: new TextEncoder().encode(path),
+        }));
         if (!clear) return { ok: false, code: 'publisher_unavailable' };
         try {
             const credential = GitHubChannelRepositoryCredentialV1Schema.parse(JSON.parse(new TextDecoder().decode(clear)));

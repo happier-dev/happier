@@ -24,6 +24,21 @@ describe('extractFrontMatter', () => {
         expect(body).toBe('Body.');
     });
 
+    it.each([
+        { newline: '\n', close: '---' },
+        { newline: '\r\n', close: '...' },
+    ])('keeps the first body after an empty header ($close)', ({ newline, close }) => {
+        const header = ['---', close, ''].join(newline);
+        const content = ['# Field notes', '', '---', '', 'Pack gloves.'].join(newline);
+        const { frontmatter, body } = extractFrontMatter(header + content);
+        expect(frontmatter).toBe(header);
+        expect(body).toBe(content);
+        expect(reattachFrontMatter(frontmatter, body)).toBe(header + content);
+        expect(reattachFrontMatter(frontmatter, body.replace('gloves', 'boots'))).toBe(
+            header + content.replace('gloves', 'boots'),
+        );
+    });
+
     it('does not treat a horizontal rule mid-document as frontmatter', () => {
         const raw = '# Title\n\n---\n\nMore.';
         expect(extractFrontMatter(raw)).toEqual({ frontmatter: null, body: raw });

@@ -59,6 +59,8 @@ export type AgentInputContentPopoverConfig = Readonly<{
     header?: AgentInputContentPopoverHeader;
     /** See `AgentInputContentPopover`'s `phonePresentation`. */
     phonePresentation?: 'panel' | 'sheet';
+    /** See `AgentInputContentPopover`'s `phoneSheetHeightFraction`. */
+    phoneSheetHeightFraction?: number;
     onRequestOpen?: () => void;
     /** Invoked before the shared overlay closes so content-owned async work can be invalidated. */
     onRequestClose?: () => void;
@@ -91,6 +93,11 @@ export type AgentInputContentPopoverProps = Readonly<{
      * screen, which stays in view above it) instead of the composer's phone panel.
      */
     phonePresentation?: 'panel' | 'sheet';
+    /**
+     * A phone sheet that is chosen from rather than read beside the screen (Start as): it dims the screen and
+     * holds this fraction of it, whatever the desktop popover's height cap.
+     */
+    phoneSheetHeightFraction?: number;
     onSheetHeightChange?: (height: number) => void;
     boundaryRef?: React.RefObject<any> | null;
     content: AgentInputPopoverContent;
@@ -141,6 +148,7 @@ function OpenAgentInputContentPopover(props: AgentInputContentPopoverProps) {
             Math.max(0, Math.floor(windowWidth - MOBILE_WEB_AGENT_INPUT_POPOVER_VIEWPORT_MARGIN * 2)),
         );
     }, [props.anchor, props.maxWidthCap, spansFloatingFormColumn, usesMobileWebBoundaryLayout, windowWidth]);
+    const pickerSheetFraction = phone && props.phonePresentation === 'sheet' ? props.phoneSheetHeightFraction : undefined;
     // The header sits outside the content's own height budget, so the content keeps what is left.
     const [headerHeight, setHeaderHeight] = React.useState(0);
 
@@ -153,11 +161,14 @@ function OpenAgentInputContentPopover(props: AgentInputContentPopoverProps) {
             {...(props.anchor === undefined ? {} : { anchor: props.anchor })}
             boundaryRef={props.boundaryRef}
             clearanceRef={clearanceRef}
-            maxHeightCap={props.maxHeightCap === null ? undefined : props.maxHeightCap ?? 420}
+            maxHeightCap={props.maxHeightCap === null || pickerSheetFraction !== undefined ? undefined : props.maxHeightCap ?? 420}
             {...(props.fit ? { fit: props.fit } : {})}
             maxWidthCap={maxWidthCap}
             portalTopBottomLayout={usesMobileWebBoundaryLayout || spansFloatingFormColumn ? 'boundary' : undefined}
-            {...(props.phonePresentation === 'sheet' ? { phonePresentation: 'sheet' as const, sheetBackdrop: 'none' as const } : {})}
+            {...(props.phonePresentation === 'sheet' ? {
+                phonePresentation: 'sheet' as const,
+                ...(pickerSheetFraction === undefined ? { sheetBackdrop: 'none' as const } : { sheetHeightFraction: pickerSheetFraction }),
+            } : {})}
             // A titled popover names itself beside a pushed view's Back; an untitled one (the machine list, led by
             // its own search) shows the Back alone. A sheet whose content leads with its own title keeps only its grabber.
             sheetHeader={props.header && !(props.phonePresentation === 'sheet' && props.header.placement === 'label') ? 'band' : 'none'}

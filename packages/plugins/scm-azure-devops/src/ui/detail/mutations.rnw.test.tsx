@@ -756,6 +756,39 @@ describe('the mounted Azure DevOps review publication', () => {
     });
   });
 
+  it('rereads threads after publishing a reply and shows it on Activity', async () => {
+    readResults = { [AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS.readThreads]: THREADS_RESULT };
+    nextResult = {
+      kind: 'settled',
+      publication: {
+        publicationPlanId: 'P'.repeat(43),
+        entries: [{
+          happierCommentId: 'azure-review-comment-1',
+          publicationCorrelationId: 'A'.repeat(43),
+          outcome: { kind: 'published', externalRef: '7:2' },
+        }],
+        verdict: { kind: 'notRequested' },
+      },
+    };
+    const detail = await mountDetail(REVIEW_INPUT);
+    await detail.press(await detail.getByRole('tab', { name: 'Activity' }));
+    await detail.press(await detail.getByRole('button', { name: 'Reply to thread 7' }));
+    await detail.press(await detail.getByRole('radio', { name: 'Please keep this branch explicit.' }));
+    const published = projectAzureThreadRows([{
+      id: 7, status: 'active', comments: [
+        { id: 1, content: 'Please rename this' },
+        { id: 2, content: 'Please keep this branch explicit.' },
+      ],
+    }], AZURE_DETAIL_BOUNDS_V1);
+    readResults = { [AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS.readThreads]: { kind: 'threads', ...published } as JsonValue };
+
+    await act(async () => detail.controls.press('Publish reply'));
+
+    expect(recorded.filter(({ action }) => (action as { localId?: string }).localId === AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS.readThreads))
+      .toHaveLength(2);
+    await expect(detail.getByText(projectAzureThreadSubtitle(published.rows[0]!, 2))).resolves.toBeDefined();
+  });
+
   it('requires reload after confirmed publication that could not be recorded', async () => {
     nextResult = {
       kind: 'settled',
@@ -821,7 +854,7 @@ describe('the mounted Azure DevOps review publication', () => {
     await act(async () => detail.controls.press('Publish 1 comment'));
 
     await expect(detail.queryByText(
-      '1 comment is on Azure DevOps. Verdict not published. The review summary was published.',
+      '1 comment was posted to Azure DevOps. Verdict not published. The review summary was published.',
     )).resolves.toBeDefined();
     expect(completedMutations).toBe(1);
   });
@@ -877,6 +910,9 @@ describe('the mounted Azure DevOps thread status', () => {
     }]);
     await expect(detail.queryByText('Azure DevOps confirmed this thread is now fixed.'))
       .resolves.toBeDefined();
+    await expect(detail.getByText('On the pull request · Fixed')).resolves.toBeDefined();
+    expect(recorded.filter(({ action }) => (action as { localId?: string }).localId === AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS.readThreads))
+      .toHaveLength(1);
   });
 
   it('will not write a status nobody chose', async () => {

@@ -766,9 +766,12 @@ describe('routeSpawnModeAndWaitForWebhook', () => {
       addSession: vi.fn(),
       prestart: vi.fn(),
       readIdleHost: vi.fn(),
+      lendIdleHost: vi.fn(async () => false),
+      warmAfterLoan: vi.fn(),
       stopIdleHost: vi.fn(),
       setIdleWarmth: vi.fn(),
       adoptReattachedSessions: vi.fn(() => 0),
+      followTypedStart: vi.fn(),
     };
     const base = createParams();
     const runtimeBackedEnv = {

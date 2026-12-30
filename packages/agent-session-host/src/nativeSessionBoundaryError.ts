@@ -3,7 +3,7 @@ import {
     readSessionRuntimeFailureCause,
     RunnerDaemonPluginServicesPreparationCauseV1Schema,
 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 
 import { RuntimeTranscriptRequiredAdmissionError } from './runtimeTranscriptAdmissionError.js';
 

@@ -354,9 +354,14 @@ export function createTerminalQaSession(input: Readonly<{
             scheduleRetry();
         },
         clear: () => {
+            if (retryTimer !== null) clearTimeout(retryTimer);
+            retryTimer = null;
+            queue.splice(0);
+            inFlight = null;
             replayFrames = [];
             replayByteLength = 0;
             input.rendererRef.current?.clear();
+            publish({ queuedFrames: 0, inFlight: false });
         },
         retry: () => {
             if (retryTimer !== null) {

@@ -1,5 +1,16 @@
-import { describe, expect, it } from 'vitest';
+import { networkInterfaces, type NetworkInterfaceInfo } from 'node:os';
+
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveJoinScreenHomeDisplayName, resolveJoinScreenHomeHosting, resolveTeamJoinLinkTarget } from './joinScreenHome';
+
+// The computer's own network is the operating system boundary.
+vi.mock('node:os', async (original) => ({ ...await original<typeof import('node:os')>(), networkInterfaces: vi.fn() }));
+function onNetworks(networks: Readonly<Record<string, string>>) {
+  vi.mocked(networkInterfaces).mockReturnValue(Object.fromEntries(Object.entries(networks).map(([name, address]) => [
+    name, [{ address, family: 'IPv4', internal: false } as NetworkInterfaceInfo],
+  ])));
+}
+beforeEach(() => onNetworks({}));
 
 describe('resolveJoinScreenHomeDisplayName', () => {
   it('names the Home by the name it published, and by its configured host only while it has none', () => {
@@ -92,6 +103,25 @@ describe('resolveTeamJoinLinkTarget', () => {
       write: async () => ({ status: 'unchanged' as const, continuity: { revision: 1, contentKey: 'v1:n:' + 'a'.repeat(64) } }),
     }, async () => ({ v: 1, homeServerIdentityId: 'home-identity-1', canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: published }));
     expect(JSON.parse(result.homeTarget!).descriptor.endpoints).toEqual(linked);
+  });
+
+  it.each<{ name: string; networks: Record<string, string>; published?: string[]; linked: string[] }>([
+    { name: 'a computer with containers', networks: { docker0: '172.17.0.1', 'br-29f082817686': '10.200.1.1', eth0: '192.168.1.20', br0: '192.168.7.1' },
+      linked: ['192.168.1.20:41000', '192.168.7.1:41000'] },
+    { name: 'container networks whose containers are stopped, which the system no longer lists', networks: { eth0: '192.168.1.20' },
+      published: ['10.200.1.1:41000', '[fd00:29f0::1]:41000', '192.168.1.20:41000', '8.8.4.4:41000'],
+      linked: ['192.168.1.20:41000', '8.8.4.4:41000'] },
+    { name: 'a computer with nothing but container networks', networks: { docker0: '172.17.0.1', 'br-29f082817686': '10.200.1.1', br0: '10.0.0.1' },
+      published: ['10.200.1.1:41000', '172.17.0.1:41000'], linked: ['10.200.1.1:41000', '172.17.0.1:41000'] },
+  ])('names only addresses another device can reach when a link has no other way in: $name', async ({ networks, published, linked }) => {
+    onNetworks(networks);
+    const directAddresses = published ?? ['10.200.1.1:41000', '172.17.0.1:41000', '192.168.1.20:41000', '192.168.7.1:41000'];
+    const result = await resolveTeamJoinLinkTarget({}, {
+      read: async () => null,
+      write: async () => ({ status: 'unchanged' as const, continuity: { revision: 1, contentKey: 'v1:n:' + 'a'.repeat(64) } }),
+    }, async () => ({ v: 1, homeServerIdentityId: 'home-identity-1', canonicalServerUrl: loopback.url, revision: 1,
+      endpoints: [loopback, { ...iroh, directAddresses }] }));
+    expect(JSON.parse(result.homeTarget!).descriptor.endpoints).toEqual([loopback, { ...iroh, directAddresses: linked }]);
   });
 
   it('fails closed when descriptor publication is unavailable', async () => {

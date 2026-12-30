@@ -134,7 +134,7 @@ function ConfirmMachineConflict(props: ReviewProps & Readonly<{
                         expectedCandidateFingerprint: props.conflict.candidateFingerprint,
                         decision,
                     },
-                });
+                }, { presentUserConfirmation: { actionId: 'launch_profiles.legacy.resolve_conflict' } });
             } catch (caught) {
                 const error = providerErrorFromRpcFailure(caught, {
                     machineId: props.machineId,

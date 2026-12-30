@@ -65,6 +65,55 @@ async function host(respond: (request: HttpRequest) => unknown | Promise<unknown
 }
 
 describe('activated Supabase managed data target', () => {
+  it.each(['exact', 'wrong repository', 'missing number', 'wrong branch'] as const)(
+    'matches the linked GitHub repository and exact pull request before saving an existing branch (%s)', async scenario => {
+      const branchRef = 'native-preview';
+      const headRef = 'feature/preview';
+      const h = await host(request => {
+        expect(request.method).toBe('GET');
+        const { pathname, searchParams } = new URL(request.url);
+        if (pathname === '/v2/organizations/org-example/integrations/github/connections') {
+          expect(searchParams.get('filter[project_ref]')).toBe('parent-ref');
+          return { data: [{ type: 'github_connection', attributes: { project: { ref: 'parent-ref' },
+            repository: { id: scenario === 'wrong repository' ? 43 : 42 } } }], links: { next: null } };
+        }
+        if (pathname === '/v1/projects/parent-ref/branches' && scenario !== 'wrong repository') {
+          const actual = { id: 'native-preview-uuid', name: 'Preview', project_ref: branchRef,
+            parent_project_ref: 'parent-ref', persistent: false,
+            git_branch: scenario === 'wrong branch' ? `${headRef}-other` : headRef,
+            preview_project_status: 'ACTIVE_HEALTHY', ...(scenario === 'missing number' ? {} : { pr_number: 17 }) };
+          return [{ ...actual, project_ref: 'wrong-pr', pr_number: 18 }, actual];
+        }
+        if (pathname === `/v1/branches/${branchRef}` && scenario === 'exact') {
+          return { ref: branchRef, status: 'ACTIVE_HEALTHY', db_pass: 'provider-preview-password' };
+        }
+        if (pathname === `/v1/projects/${branchRef}/config/database/pooler` && scenario === 'exact') return [
+          { db_host: 'pool.example', db_port: 6543, db_user: `postgres.${branchRef}`, db_name: 'postgres', pool_mode: 'transaction' },
+          { db_host: 'pool.example', db_port: 5432, db_user: `postgres.${branchRef}`, db_name: 'postgres', pool_mode: 'session' },
+        ];
+        throw new Error(`Unexpected Supabase path ${pathname}`);
+      });
+      try {
+        const lookup = h.kit.invokeAction('branches-list', { ...linked,
+          providerNativePreview: { repository: { kind: 'github', deployment: 'https://github.com', repository: 'acme/widgets' },
+            repositoryId: '42', pullRequestNumber: 17, headRef } });
+        if (scenario !== 'exact') {
+          await expect(lookup).rejects.toMatchObject({ code: scenario === 'wrong repository'
+            ? 'source_mismatch' : 'deployment_preview_provider_branch_missing' });
+          expect(h.saved).toHaveLength(0);
+          return;
+        }
+        const nativeBranch = { providerIdentity: { ...linked.providerIdentity!, providerEnvironment: branchRef },
+          providerEnvironment: { kind: 'native', selection: { branchId: branchRef } } };
+        await expect(lookup).resolves.toMatchObject({ nativeBranch });
+        const { password: _password, ...save } = pair;
+        const outcome = await h.kit.invokeAction('connections-save', { ...linked, ...nativeBranch, ...save });
+        expect(outcome).toMatchObject({ status: 'complete' });
+        expect(JSON.stringify(outcome)).not.toContain('provider-preview-password');
+        expect(h.saved).toHaveLength(2);
+      } finally { await h.kit.dispose(); }
+    });
+
   it('reads real database names for the exact linked parent without offering role choice', async () => {
     const h = await host(request => {
       const path = new URL(request.url).pathname;
@@ -224,9 +273,9 @@ describe('activated Supabase managed data target', () => {
   });
 
   it.each(['ui', 'agent'] as const)('reads project choices before Environment creation through %s', async surface => {
-    const h = await host(request => request.url.includes('available-regions')
-      ? availableRegions
-      : request.url.includes('entitlements') ? { entitlements: [] } : [project]);
+    const h = await host(request => request.url.includes('available-regions') ? availableRegions
+      : request.url.includes('/entitlements') ? { message: 'Service unavailable' } : [project],
+    undefined, request => request.url.includes('/entitlements') ? 503 : 200);
     // COR3B-DATA-1115 captured this production draft without Environment coordinates.
     // The organization is the admitted selected-account default or the person's override.
     const draft = (localId: string) => {
@@ -238,7 +287,10 @@ describe('activated Supabase managed data target', () => {
         .toEqual({ organizationSlug: 'org-example', regions: [
           { code: 'emea', name: 'Europe', type: 'smartGroup' },
           { code: 'eu-central-1', name: 'Central EU (Frankfurt)', type: 'specific', provider: 'AWS' }],
-        subscription: 'organization', price: 'unknown', entitlementsObserved: true });
+        subscription: 'organization', price: 'unknown', entitlementsObserved: false });
+      expect(h.requests.map(request => request.url)).toEqual([
+        'https://api.supabase.com/v1/projects/available-regions?organization_slug=org-example',
+      ]);
       expect(await h.kit.invokeAction('projects-list', draft('projects-list'), { surface }))
         .toMatchObject({ projects: [{ ref: project.ref, organizationSlug: 'org-example' }] });
       expect(h.requests.every(request => request.method === 'GET')).toBe(true);
@@ -259,10 +311,14 @@ describe('activated Supabase managed data target', () => {
     } finally { await h.kit.dispose(); }
   });
 
-  it('offers only observed region objects as creation choices through the options Action', async () => {
-    const h = await host(request => request.url.includes('available-regions')
-      ? availableRegions
-      : { entitlements: [] });
+  it('offers eligible regions for the chosen instance size through the options Action', async () => {
+    const h = await host(request => request.url.includes('available-regions') ? {
+      ...availableRegions,
+      all: { ...availableRegions.all, specific: [
+        ...availableRegions.all.specific,
+        { name: 'London', code: 'eu-west-2', type: 'specific', provider: 'AWS', status: 'unavailable' },
+      ] },
+    } : { entitlements: [] });
     try {
       const resource = h.kit.registration('resources', 'input-options');
       expect(resource).toBeDefined();
@@ -278,13 +334,28 @@ describe('activated Supabase managed data target', () => {
           .rejects.toMatchObject({ code: 'missing_option_dependency', details: { requiredDraftPath: 'providerAccountId' } });
       }
       expect(h.requests).toHaveLength(0);
-      const bytes = await resource.read({ ...context, query: { draftInput: preparation('projects-provision'), fieldPath: 'regionSelection' } });
+      const bytes = await resource.read({ ...context, query: {
+        draftInput: { ...preparation('projects-provision'), desiredInstanceSize: 'small' }, fieldPath: 'regionSelection',
+      } });
       expect(JSON.parse(typeof bytes === 'string' ? bytes : new TextDecoder().decode(bytes)))
         .toEqual({ options: [{ value: { type: 'smartGroup', code: 'emea' }, label: 'Europe' },
           { value: { type: 'specific', code: 'eu-central-1' }, label: 'Central EU (Frankfurt)' }] });
-      expect(h.requests.every(request => request.method === 'GET')).toBe(true);
+      expect(h.requests.map(request => [request.method, request.url])).toEqual([
+        ['GET', 'https://api.supabase.com/v1/projects/available-regions?organization_slug=org-example&desired_instance_size=small'],
+      ]);
     } finally { await h.kit.dispose(); }
   });
+
+  it('blocks provisioning review when the regions read fails', async () => {
+    const h = await host(request => request.url.includes('available-regions')
+      ? { message: 'Service unavailable' } : { entitlements: [] },
+    undefined, request => request.url.includes('available-regions') ? 503 : 200);
+    try {
+      await expect(h.kit.invokeAction('provision-options', preparation('provision-options'), { surface: 'ui' }))
+        .rejects.toMatchObject({ code: 'provider_request_failed', details: { httpStatus: 503 } });
+    } finally { await h.kit.dispose(); }
+  });
+
   it('contributes data-only roles with no activation-time provider work or guessed query API', async () => {
     const h = await host(() => ({}));
     try {

@@ -1,3 +1,6 @@
+import { WorkosBrokerPlatformBindingV1Schema, type WorkosBrokerPlatformBindingV1 } from '@happier-dev/protocol/teams';
+import { readHomeConfigEnvOrigin } from '@/app/home/settings/homeConfigOverlay';
+import { readPrivateDeploymentBrokerOrigin } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { WorkOS } from "@workos-inc/node";
 import { computeCanonicalDomainSeparatedDigest } from "@happier-dev/protocol/crypto/canonicalDigest";
 
@@ -11,6 +14,7 @@ export type WorkosPlatformConfigResolution =
         available: true;
         clientId: string;
         client: WorkOS;
+        mode?: "direct";
         runtimeFingerprint: string;
     }>
     | Readonly<{
@@ -19,7 +23,24 @@ export type WorkosPlatformConfigResolution =
         reason: WorkosPlatformUnavailableReason;
     }>;
 
+export const HOME_WORKOS_BROKER_SETTING = 'workosBroker';
+
+export type WorkosBrokerPlatform = Readonly<{
+    available: true;
+    mode: 'broker';
+    clientId: string;
+    runtimeFingerprint: string;
+    binding: WorkosBrokerPlatformBindingV1;
+}>;
+
+export function readWorkosBrokerHomeConfiguration(env: NodeJS.ProcessEnv): { binding: WorkosBrokerPlatformBindingV1 | null } | undefined {
+    if (!readPrivateDeploymentBrokerOrigin(env)) return undefined;
+    const parsed = WorkosBrokerPlatformBindingV1Schema.safeParse(readHomeConfigEnvOrigin(env)?.settingsValues[HOME_WORKOS_BROKER_SETTING]);
+    return { binding: parsed.success ? parsed.data : null };
+}
+
 export type WorkosPlatformRuntimeMetadata =
+    | WorkosBrokerPlatform
     | Readonly<{
         available: true;
         clientId: string;
@@ -87,6 +108,15 @@ function readWorkosPlatformCredentials(env: NodeJS.ProcessEnv): Readonly<{
 export function resolveWorkosPlatformRuntimeMetadata(
     env: NodeJS.ProcessEnv,
 ): WorkosPlatformRuntimeMetadata {
+    const broker = readWorkosBrokerHomeConfiguration(env);
+    if (broker) {
+        const { binding } = broker;
+        if (!binding) return { available: false, code: 'workos_platform_unavailable', reason: 'not_configured' };
+        return {
+            available: true, mode: 'broker', clientId: binding.clientId, binding,
+            runtimeFingerprint: `workos-broker:v1:${binding.brokerId}:${binding.entryDigest}:${binding.permissionDigest}`,
+        };
+    }
     const { apiKey, clientId } = readWorkosPlatformCredentials(env);
     if (!apiKey && !clientId) {
         return Object.freeze({
@@ -120,6 +150,7 @@ export function resolveWorkosPlatformConfig(
     const credentials = readWorkosPlatformCredentials(env);
     const metadata = resolveWorkosPlatformRuntimeMetadata(env);
     if (!metadata.available) return metadata;
+    if ('mode' in metadata) return { available: false, code: 'workos_platform_unavailable', reason: 'not_configured' };
 
     try {
         const client = (dependencies.createClient ?? createSdkClient)({

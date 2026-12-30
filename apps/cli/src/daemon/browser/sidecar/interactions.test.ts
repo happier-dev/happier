@@ -24,7 +24,9 @@ describe('managed browser human interactions', () => {
     const transport = {
       openPage: async () => nextPage,
       async dispatchPageCommand(command: { method: string; sessionId?: string; params?: Record<string, unknown> }) {
-        if (command.method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main' } } };
+        if (command.method === 'Page.getFrameTree') return { frameTree: { frame: {
+          id: 'main', loaderId: `document-${command.sessionId}`, url: 'https://example.test/',
+        } } };
         if (command.sessionId === candidate.sessionId && command.method === 'Runtime.evaluate') {
           startReadiness();
           return readiness;
@@ -51,7 +53,7 @@ describe('managed browser human interactions', () => {
     const capture = result.contextCapture;
     const interactions = capture.interactions!;
     const open = (commandId: string) => result.adapter.dispatchCommand({
-      ...view, kind: 'openView', commandId, platform: 'web',
+      ...view, kind: 'openView', commandId, platform: 'web', focus: false,
       target: { kind: 'externalUrl', targetId: 'external', url: 'https://example.test/' },
     });
     let opening: ReturnType<typeof open> | undefined;
@@ -67,7 +69,9 @@ describe('managed browser human interactions', () => {
       expect(capture.resolvePageHandle(view)).toEqual(candidate);
       expect(closedTargets).toEqual(mode === 'replacement' ? [original.targetId] : []);
       for (const listener of [...listeners]) listener({
-        method: 'Page.javascriptDialogOpening', sessionId: candidate.sessionId, params: { type: 'alert', message: 'Loading dialog' },
+        method: 'Page.javascriptDialogOpening', sessionId: candidate.sessionId, params: {
+          frameId: 'main', url: 'https://example.test/', hasBrowserHandler: false, type: 'alert', message: 'Loading dialog',
+        },
       });
       const dialog = interactions.getState(view)?.dialog;
       expect(updates).toContainEqual(expect.objectContaining({ type: 'alert', message: 'Loading dialog' }));

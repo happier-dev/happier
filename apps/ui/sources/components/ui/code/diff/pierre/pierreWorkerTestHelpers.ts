@@ -1,4 +1,7 @@
 // Browser Worker transport boundary for tests using the real Pierre pool manager.
+// Match the EventTarget realm even after a browser fixture installs its DOM globals.
+const WorkerEvent = globalThis.Event;
+
 export class BrowserWorker extends EventTarget {
     static instances: BrowserWorker[] = [];
     static successfulConstructionsBeforeFailure: number | undefined;
@@ -30,7 +33,7 @@ export class BrowserWorker extends EventTarget {
         }
         const respond = () => {
             if (this.terminated) return;
-            this.dispatchEvent(new MessageEvent('message', {
+            this.dispatchEvent(Object.assign(new WorkerEvent('message'), {
                 data: { type: 'success', requestType: type, id, sentAt: Date.now() },
             }));
         };

@@ -46,6 +46,7 @@ export interface UsageResultProjectionInput {
     coverageReasons?: readonly UsageAccountingCoverageReason[];
     scope?: ReadonlySet<UsageAnalyticsBreakdownDimension>;
     missingDimensions?: UsageAnalyticsBreakdownDimension[];
+    dimensionRows?: ReadonlyMap<UsageAnalyticsBreakdownDimension, readonly UsageResultDimensionRow[]>;
     request: UsageAnalyticsQueryRequest;
     ranked?: readonly RankedCoverage[];
     timelineTruncated?: boolean;
@@ -93,11 +94,11 @@ function coverageDimensions(request: UsageAnalyticsQueryRequest): UsageAnalytics
     return [...new Set<UsageAnalyticsBreakdownDimension>(['model', 'machine', ...request.breakdowns ?? []])];
 }
 
-type DimensionRow = Parameters<typeof resolveUsageContributionDimensionKey>[0];
+export type UsageResultDimensionRow = Parameters<typeof resolveUsageContributionDimensionKey>[0];
 
-export function* projectUsageResultDimensions(rows: Iterable<DimensionRow>, request: UsageAnalyticsQueryRequest,
+export function* projectUsageResultDimensions(rows: Iterable<UsageResultDimensionRow>, request: UsageAnalyticsQueryRequest,
     scope: ReadonlySet<UsageAnalyticsBreakdownDimension>,
-    shouldYield?: () => boolean) {
+    shouldYield?: () => boolean, dimensionRows?: UsageResultProjectionInput['dimensionRows']) {
     const coverage = new Set(coverageDimensions(request));
     const dimensions = [...new Set([...scope, ...coverage])].map(dimension => ({
         dimension,
@@ -106,30 +107,38 @@ export function* projectUsageResultDimensions(rows: Iterable<DimensionRow>, requ
         projectMachines: scope.has(dimension) && dimension === 'project' ? new Map<string, Set<string>>() : undefined,
     }));
     const missing = new Set<UsageAnalyticsBreakdownDimension>();
-    let active = dimensions;
-    for (const row of rows) {
-        let coverageOnlyResolved = false;
-        for (const state of active) {
-            const { dimension, keys, projectMachines } = state;
-            const resolved = resolveUsageContributionDimensionKey(row, dimension);
-            if (state.checkCoverage && !resolved) {
-                missing.add(dimension);
-                state.checkCoverage = false;
-                coverageOnlyResolved ||= !keys;
+    function* collect(selected: Iterable<UsageResultDimensionRow>, active: typeof dimensions) {
+        for (const row of selected) {
+            let coverageOnlyResolved = false;
+            for (const state of active) {
+                const { dimension, keys, projectMachines } = state;
+                const resolved = resolveUsageContributionDimensionKey(row, dimension);
+                if (state.checkCoverage && !resolved) {
+                    missing.add(dimension);
+                    state.checkCoverage = false;
+                    coverageOnlyResolved ||= !keys;
+                }
+                const key = resolved ?? 'unknown';
+                keys?.add(key);
+                if (projectMachines && row.projectKey && row.machineId) {
+                    let machines = projectMachines.get(key);
+                    if (!machines) projectMachines.set(key, machines = new Set());
+                    machines.add(row.machineId);
+                }
             }
-            const key = resolved ?? 'unknown';
-            keys?.add(key);
-            if (projectMachines && row.projectKey && row.machineId) {
-                let machines = projectMachines.get(key);
-                if (!machines) projectMachines.set(key, machines = new Set());
-                machines.add(row.machineId);
+            if (coverageOnlyResolved) {
+                active = active.filter(state => state.keys || state.checkCoverage);
+                if (active.length === 0) break;
             }
+            if (shouldYield?.()) yield;
         }
-        if (coverageOnlyResolved) {
-            active = active.filter(state => state.keys || state.checkCoverage);
-            if (active.length === 0) break;
-        }
-        if (shouldYield?.()) yield;
+    }
+
+    const common = dimensions.filter(({ dimension }) => !dimensionRows?.has(dimension));
+    if (common.length) yield* collect(rows, common);
+    for (const state of dimensions) {
+        const selected = dimensionRows?.get(state.dimension);
+        if (selected) yield* collect(selected, [state]);
     }
 
     const scopeKeys: NonNullable<UsageAnalyticsQueryResponse['scopeKeys']> = [];
@@ -190,7 +199,7 @@ export function* buildUsageResultProjectionSteps(input: UsageResultProjectionInp
         contributions.push(row);
         if (shouldYield()) yield;
     }
-    const { scopeKeys, missingDimensions } = yield* projectUsageResultDimensions(contributions, input.request, input.scope ?? new Set(), shouldYield);
+    const { scopeKeys, missingDimensions } = yield* projectUsageResultDimensions(contributions, input.request, input.scope ?? new Set(), shouldYield, input.dimensionRows);
     const coverageFacts: UsageResultCoverageFacts = {
         coverageReasons: [...coverageReasons],
         missingDimensions: input.missingDimensions ?? missingDimensions,

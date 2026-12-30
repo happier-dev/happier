@@ -3,6 +3,7 @@ import { SESSION_SUBAGENTS_CONTROL_ACTION_ID } from '@happier-dev/protocol/actio
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { alertComposerActionResultFailure } from '@/components/sessions/composer/alertComposerFailure';
+import { useSessionViewWriteKnownDenied } from '@/components/sessions/shell/sessionViewStableSession';
 import { readSessionComposerMessageAdmission } from '@/components/sessions/composer/readSessionComposerMessageAdmission';
 
 import type { ContextMenuItem } from '@/components/ui/forms/dropdown/ContextMenu';
@@ -14,7 +15,7 @@ import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { t } from '@/text';
 
-type SessionSubagentActionId = 'open-full' | 'advanced' | 'stop' | 'delete';
+type SessionSubagentActionId = 'open-full' | 'stop' | 'delete';
 
 export function alertSessionSubagentCommandFailure(result: ActionExecuteResult): void {
     if (!result.ok) {
@@ -33,7 +34,7 @@ export function alertSessionSubagentCommandFailure(result: ActionExecuteResult):
 /**
  * The operations a roster row offers on one unit of work, as menu items (right-click on web,
  * long-press on touch). The row itself stays a two-line summary (agents lab AG1): the actions a
- * person reaches for — stopping a run, shutting a teammate down, the full or advanced view — live
+ * person reaches for — stopping a run, shutting a teammate down, the full view — live
  * one gesture away rather than as a strip of icon buttons on every row.
  *
  * Each item is offered only when the unit's canonical capabilities allow it; mutations also
@@ -44,7 +45,8 @@ export function useSessionSubagentActions(params: Readonly<{
     serverId?: string | null;
     subagent: SessionSubagent;
     onOpenFull: (() => void) | null;
-    onOpenAdvanced: (() => void) | null;
+    /** Work's own Stop for this row, which shows its outcome there. */
+    onStop?: () => void;
 }>): Readonly<{
     items: readonly ContextMenuItem[];
     select: (itemId: string) => void;
@@ -58,16 +60,17 @@ export function useSessionSubagentActions(params: Readonly<{
     const pendingRef = React.useRef(false);
     const actionExecution = useMountedActionExecution(exactServerId);
 
-    const canStop = exactServerId !== null && subagent.capabilities.canStop && (runId !== null || nativeToolId !== null);
-    const canDelete = exactServerId !== null && subagent.capabilities.canDelete && teammate !== null;
+    const writeDenied = useSessionViewWriteKnownDenied(sessionId, exactServerId);
+    const canStop = !writeDenied && exactServerId !== null && subagent.capabilities.canStop && (runId !== null || nativeToolId !== null);
+    const canDelete = !writeDenied && exactServerId !== null && subagent.capabilities.canDelete && teammate !== null;
 
     const items = React.useMemo((): readonly ContextMenuItem[] => {
         const result: ContextMenuItem[] = [];
         if (params.onOpenFull) {
-            result.push({ id: 'open-full', testID: `session-subagent-open-full:${subagent.id}`, title: t('session.subagents.panel.openFull') });
-        }
-        if (params.onOpenAdvanced) {
-            result.push({ id: 'advanced', testID: `session-subagent-open-advanced:${subagent.id}`, title: t('session.subagents.panel.openAdvancedRun') });
+            result.push({
+                id: 'open-full', testID: `session-subagent-open-full:${subagent.id}`,
+                title: t(subagent.kind === 'execution_run' ? 'session.subagents.panel.openAdvancedRun' : 'session.subagents.panel.openFull'),
+            });
         }
         if (canStop) {
             result.push({ id: 'stop', testID: `session-subagent-stop:${subagent.id}`, title: t('runs.stop.stopRunA11y') });
@@ -81,7 +84,7 @@ export function useSessionSubagentActions(params: Readonly<{
             });
         }
         return result;
-    }, [canDelete, canStop, params.onOpenAdvanced, params.onOpenFull, subagent.id]);
+    }, [canDelete, canStop, params.onOpenFull, subagent.id, subagent.kind]);
 
     const stop = React.useCallback(() => {
         if (!canStop || pendingRef.current) return;
@@ -109,7 +112,7 @@ export function useSessionSubagentActions(params: Readonly<{
     }, [canStop, nativeToolId, runId, sessionId, actionExecution.execute, actionExecution.isCurrent]);
 
     const deleteTeammate = React.useCallback(() => {
-        if (!teammate || !exactServerId || pendingRef.current) return;
+        if (!canDelete || !teammate || !exactServerId || pendingRef.current) return;
         pendingRef.current = true;
         fireAndForget((async () => {
             try {
@@ -132,16 +135,15 @@ export function useSessionSubagentActions(params: Readonly<{
                 pendingRef.current = false;
             }
         })(), { tag: 'useSessionSubagentActions.deleteTeammate' });
-    }, [exactServerId, sessionId, teammate, actionExecution.execute, actionExecution.isCurrent]);
+    }, [canDelete, exactServerId, sessionId, teammate, actionExecution.execute, actionExecution.isCurrent]);
 
-    const { onOpenFull, onOpenAdvanced } = params;
+    const { onOpenFull, onStop } = params;
     const select = React.useCallback((itemId: string) => {
         const id = itemId as SessionSubagentActionId;
         if (id === 'open-full') onOpenFull?.();
-        else if (id === 'advanced') onOpenAdvanced?.();
-        else if (id === 'stop') stop();
+        else if (id === 'stop') (onStop ?? stop)();
         else if (id === 'delete') deleteTeammate();
-    }, [deleteTeammate, onOpenAdvanced, onOpenFull, stop]);
+    }, [deleteTeammate, onOpenFull, onStop, stop]);
 
     return { items, select, approval: actionExecution.approval };
 }

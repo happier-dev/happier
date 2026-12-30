@@ -116,6 +116,7 @@ export function MachineSetupSummarySection(props: Readonly<{
       titleAccessory={count !== null && count > 0 ? <ManagedSectionCount count={count} /> : undefined}
       description={t('machineDetailPage.toolsTab.setupDescription')}
       descriptionPlacement="inline"
+      actionLayout="trailing"
       action={canManage && props.online !== false ? (
         <SectionActionButton
           testID="machine-tools-setup.attach"
@@ -131,7 +132,6 @@ export function MachineSetupSummarySection(props: Readonly<{
           testID="machine-tools-setup.none"
           title={t('machinePresets.setup.tab.noRecipes')}
           reason={t('machinePresets.setup.tab.noRecipesHelp')}
-          action={{ label: t('machinePresets.setup.tab.attachPreset'), onPress: props.onOpenSetup }}
         />
       ) : rows.map((row) => (
         <Item

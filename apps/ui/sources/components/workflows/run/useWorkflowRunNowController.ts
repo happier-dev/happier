@@ -41,8 +41,10 @@ import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction'
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { isWorkflowPoolProject } from '@/sync/domains/workflows/workflowProjectTarget';
 import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
+import { getProfileCatalogSnapshot } from '@/sync/store/settings/profileCatalogSnapshot';
+import { readSessionPresetName } from '@/sync/store/useAiLaunchProfiles';
 
-import { projectAcceptedWorkflowRunTarget } from './projectAcceptedWorkflowRunTarget';
+import { projectAcceptedWorkflowRunTarget } from '@/sync/domains/workflows/projectAcceptedWorkflowRunTarget';
 import { resolveWorkflowRunPoolMachine, resolveWorkflowRunPresetMachine, type WorkflowRunComputerPlacement, type WorkflowRunComputerRequest, type WorkflowRunComputers, type WorkflowRunPendingComputer } from './resolveWorkflowRunPresetMachine';
 
 /**
@@ -61,6 +63,7 @@ export function withWorkflowStartVisibility(
     visibleTeamId: string | undefined,
 ): WorkflowRunStartRequestV1['source'] {
     return source.kind === 'catalog' || source.kind === 'repo' || visibleTeamId === undefined
+        || (source.kind === 'inline' && source.testStep !== undefined)
         ? source : { ...source, visibleTeamId };
 }
 
@@ -76,10 +79,13 @@ export type WorkflowRunNowRequest = Readonly<{
     subject?: WorkflowRunStartRequestV1['subject'];
     /** Immutable birth relationship for a Machine created for this task. */
     managedCreation?: WorkflowRunStartRequestV1['managedCreation'];
+    acquiredWorkflowComputer?: true;
     /** Declared-input values collected by the input sheet, in the Protocol shape. */
     inputs?: WorkflowRunStartRequestV1['inputs'];
     /** Reviewed run-layer overrides; admission resolves and freezes them. */
     roleOverrides?: WorkflowRunStartRequestV1['roleOverrides'];
+    /** Which tests of a suite run; absent is all of them. */
+    testSelection?: WorkflowRunStartRequestV1['testSelection'];
     /**
      * Run-wide runtime choice. Session is the protocol default and is omitted
      * on the wire so older/current callers retain the same canonical shape.
@@ -176,7 +182,7 @@ export type WorkflowRunNowController = Readonly<{
     clearRefusal: () => void;
 }>;
 
-type WorkflowRunStartContent = Pick<WorkflowRunNowRequest, 'source' | 'subject' | 'metadata' | 'managedCreation' | 'inputs' | 'roleOverrides'
+type WorkflowRunStartContent = Pick<WorkflowRunNowRequest, 'source' | 'subject' | 'metadata' | 'managedCreation' | 'inputs' | 'roleOverrides' | 'testSelection'
     | 'executionTarget' | 'onComplete' | 'origin'> & Readonly<{ runId: string }>;
 
 function readWorkflowRunStartInput(request: WorkflowRunStartContent): WorkflowRunStartRequestV1 {
@@ -190,6 +196,7 @@ function readWorkflowRunStartInput(request: WorkflowRunStartContent): WorkflowRu
         ...(request.managedCreation === undefined ? {} : { managedCreation: request.managedCreation }),
         ...(request.inputs === undefined ? {} : { inputs: request.inputs }),
         ...(request.roleOverrides === undefined ? {} : { roleOverrides: request.roleOverrides }),
+        ...(request.testSelection === undefined ? {} : { testSelection: request.testSelection }),
         ...(request.executionTarget === undefined || request.executionTarget.kind === 'session'
             ? {}
             : { executionTarget: request.executionTarget }),
@@ -219,8 +226,11 @@ async function resolveWorkflowRunNowPlacement(request: WorkflowRunNowRequest & R
 async function prepareWorkflowRunNowRequest(request: WorkflowRunNowRequest & Readonly<{ runId: string }>,
     computer: Pick<WorkflowRunComputerRequest, 'computers' | 'onRequest'>, lifetime: ActiveServerAccountScopeLifetime) {
     const reviewed = readWorkflowRunStartInput(request);
-    const { project, input = reviewed } = await resolveWorkflowRunNowPlacement(request, computer, lifetime);
-    const context = project === undefined && request.originSessionId === undefined ? undefined : {
+    const placement = await resolveWorkflowRunNowPlacement(request, computer, lifetime);
+    const { project, input = reviewed } = placement;
+    const acquiredWorkflowComputer = placement.acquiredWorkflowComputer ?? request.acquiredWorkflowComputer;
+    const context = project === undefined && request.originSessionId === undefined && !acquiredWorkflowComputer ? undefined : {
+        ...(acquiredWorkflowComputer ? { acquiredWorkflowComputer } : {}),
         ...(request.originSessionId === undefined ? {} : { defaultSessionId: request.originSessionId }),
         ...(project === undefined ? {} : { externalActionTarget: {
             kind: 'machine' as const,
@@ -828,18 +838,18 @@ export function useWorkflowRunNowController(
                         reportWorkflowStopFailure(runId, error);
                         return;
                     }
-                    // The Automation formatter knows no workflow code, so every
-                    // admission refusal — no access, a conflicting rejoin, a
-                    // definition that needs repair — read as one generic sentence.
                     const machineId = submitted?.context?.externalActionTarget?.machineId;
                     const machine = machineId ? resolveServerScopedMachine(storage.getState(), requestLifetime.scope.serverId, machineId) : null;
                     const machineName = machine ? getMachineDisplayName(machine) : null;
                     const described = nameMissingAgentProblem(resolveWorkflowProblemPresentation(
-                        admission.unresolved ? unresolvedAdmission() : error, undefined, { machineName }),
+                        admission.unresolved ? unresolvedAdmission() : error, undefined, {
+                            machineName,
+                            readPresetName: profileId => readSessionPresetName(getProfileCatalogSnapshot(requestLifetime.scope), profileId),
+                        }),
                     { name: machineName, canManage: canManageMachine(machine) });
                     // A computer a preset or pool gave this start stays on after the refusal, so the person can reach it.
                     const page = described.repair === 'agent_setup' ? 'agents' as const : undefined;
-                    const problem: WorkflowProblemPresentation = machineId && (page || machineId !== namedMachineId && !admission.unresolved) ? { ...described,
+                    const problem: WorkflowProblemPresentation = machineId && (page || described.startRecovery === 'choose_own_machine' || machineId !== namedMachineId && !admission.unresolved) ? { ...described,
                         // Another place gets a computer of its own, so the person hears about the one this start got from its preset.
                         ...(!page && [...computers.values()].some(computer => computer.managedId)
                             ? { message: `${described.message} ${t('workflows.start.computerStaysOn')}` } : {}),

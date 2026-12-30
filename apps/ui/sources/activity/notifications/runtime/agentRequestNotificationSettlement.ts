@@ -1,3 +1,4 @@
+import { SessionQuestionRequestCreatedAtSchema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { loadExpoNotifications } from '@/utils/platform/loadExpoNotifications';
@@ -8,6 +9,7 @@ export type AgentRequestNotificationIdentity = ServerAccountScope & Readonly<{
     sessionId: string;
     requestId: string;
     turnId: string;
+    requestCreatedAt?: number;
 }>;
 
 function readIdentity(value: unknown): AgentRequestNotificationIdentity | null {
@@ -20,10 +22,15 @@ function readIdentity(value: unknown): AgentRequestNotificationIdentity | null {
         || typeof sessionId !== 'string' || !sessionId
         || typeof requestId !== 'string' || !requestId
         || typeof turnId !== 'string' || !turnId) return null;
+    const stamp = data.requestCreatedAt === undefined
+        ? { success: true as const, data: undefined }
+        : SessionQuestionRequestCreatedAtSchema.safeParse(data.requestCreatedAt);
+    if (!stamp.success) return null;
     const home = resolveNotificationSavedHome({ serverId: typeof data.serverId === 'string' ? data.serverId : undefined, serverUrl });
     if (!home) return null;
     const serverId = resolveServerProfileScopeIdForIdentifier(home.id);
-    return { serverId, accountId, kind, sessionId, requestId, turnId };
+    return { serverId, accountId, kind, sessionId, requestId, turnId,
+        ...(stamp.data !== undefined ? { requestCreatedAt: stamp.data } : {}) };
 }
 
 /** Current OS inventory supplies presentation demand. The caller supplies proof of settlement. */
@@ -44,7 +51,8 @@ export async function dismissSettledAgentRequestNotifications(
         if (settled && identity.accountId === settled.accountId
             && areServerProfileIdentifiersEquivalent(identity.serverId, settled.serverId)
             && identity.kind === settled.kind && identity.sessionId === settled.sessionId
-            && identity.requestId === settled.requestId && identity.turnId === settled.turnId) {
+            && identity.requestId === settled.requestId && identity.turnId === settled.turnId
+            && identity.requestCreatedAt === settled.requestCreatedAt) {
             identifiersToDismiss.push(identifier);
         } else {
             remainingSessionIds.add(identity.sessionId);

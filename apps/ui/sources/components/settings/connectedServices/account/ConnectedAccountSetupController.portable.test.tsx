@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { ModalCardFrame } from '@/modal/components/card/ModalCardFrame';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { fork, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
@@ -156,6 +157,15 @@ await prepareAuthenticationInventory(packaged, { manifest: CLOUDFLARE_MANIFEST,
     projectPath: 'packages/plugins/deploy-cloudflare',
     entryPath: 'packages/plugins/deploy-cloudflare/src/connectedAccounts/portableAuthentication.ts',
     packageName: '@happier-dev/plugins-deploy-cloudflare' });
+const { PLUGIN_MANIFEST: OPENROUTER_MANIFEST_SOURCE } = await import('../../../../../../../packages/plugins/openrouter/src/manifest');
+const OPENROUTER_MANIFEST = PluginPortableReleaseManifestV1Schema.parse(OPENROUTER_MANIFEST_SOURCE);
+const openRouter = { pluginId: OPENROUTER_MANIFEST.id, localId: 'openrouter-api-key' };
+const openRouterDescriptor = OPENROUTER_MANIFEST.contributes.connectedAccountDescriptors?.find(row => row.id === openRouter.localId);
+if (!openRouterDescriptor?.authentication.account) throw new Error('Missing OpenRouter Account authentication declaration');
+await prepareAuthenticationInventory(packaged, { manifest: OPENROUTER_MANIFEST,
+    target: openRouterDescriptor.authentication.account,
+    projectPath: 'packages/plugins/openrouter', entryPath: 'packages/plugins/openrouter/src/auth/account.ts',
+    packageName: '@happier-dev/plugins-openrouter' });
 const { PLUGIN_MANIFEST: CLAUDE_MANIFEST_SOURCE } = await import('../../../../../../../packages/plugins/claude/src/manifest');
 const CLAUDE_MANIFEST = PluginPortableReleaseManifestV1Schema.parse(CLAUDE_MANIFEST_SOURCE);
 const claude = { pluginId: CLAUDE_MANIFEST.id, localId: 'claude-subscription' };
@@ -216,7 +226,7 @@ afterEach(async () => {
 
 function PortableSetup(props: Readonly<{ credentials: NonNullable<Awaited<ReturnType<typeof restoreServerAccountForTest>>['credentials']>;
     onCancel: () => void; onConnected?: () => void; controllerKey?: number; controllerMounted?: boolean; service?: typeof service; modeId?: string; sheet?: boolean; registry?: ConnectedServiceRegistrySnapshot;
-    initialTarget?: Readonly<{ serverIdentityId: string; machineId: string }> | null; reconnectAccountId?: string; connectSheet?: boolean; linkExistingAccount?: boolean; children?: React.ReactNode }>) {
+    initialTarget?: Readonly<{ serverIdentityId: string; machineId: string }> | null; reconnectAccountId?: string; connectSheet?: boolean; connectFrame?: 'card' | 'sheet'; linkExistingAccount?: boolean; children?: React.ReactNode }>) {
     const [machineRequired, setMachineRequired] = React.useState(false);
     const selection = useMachineAdministrationTargetSelection(MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.connectedAccounts,
         { enabled: machineRequired, ...(props.initialTarget !== undefined ? { initialTarget: props.initialTarget } : {}) });
@@ -227,18 +237,24 @@ function PortableSetup(props: Readonly<{ credentials: NonNullable<Awaited<Return
     const setChrome = React.useCallback((next: CustomModalChromeConfig | null) =>
         setChromeState(current => mergeChromeConfig(current, next)), []);
     const onSheetResult = React.useCallback(() => {}, []);
-    const sheetRequest = React.useMemo<ConnectSheetAccountRequest>(() => ({ service: selectedService,
+    const sheetRequest = React.useMemo<ConnectSheetAccountRequest>(() => ({ ...(props.connectFrame ? {} : { service: selectedService }),
         intent: props.reconnectAccountId ? 'reconnect' : props.linkExistingAccount ? 'link' : 'add',
         ...(props.reconnectAccountId ? { account: { service: selectedService, accountId: props.reconnectAccountId } } : {}),
         ...(props.initialTarget !== undefined ? { initialMachineTarget: props.initialTarget } : {}),
-    }), [selectedService, props.reconnectAccountId, props.linkExistingAccount, props.initialTarget]);
+    }), [selectedService, props.connectFrame, props.reconnectAccountId, props.linkExistingAccount, props.initialTarget]);
     // As in CustomModal: publishing chrome redraws the frame without re-entering the content that published it.
     const { onCancel } = props;
     const sheetContent = React.useMemo(() => <ConnectSheetContent request={sheetRequest} onClose={onCancel} onResult={onSheetResult}
         setChrome={setChrome} />, [sheetRequest, onCancel, onSheetResult, setChrome]);
     return <InjectedAuthProvider credentials={props.credentials}>
         <AppShellPluginUiProjectionProvider>
-        {props.controllerMounted === false ? null : props.connectSheet ? <>
+        {props.controllerMounted === false ? null : props.connectSheet ? props.connectFrame ? (
+            <ModalCardFrame presentation={props.connectFrame} header="question"
+                title={chrome?.kind === 'card' ? chrome.title : undefined}
+                onClose={onCancel} {...(chrome?.kind === 'card' ? { back: chrome.back, footer: chrome.footer } : {})}>
+                {sheetContent}
+            </ModalCardFrame>
+        ) : <>
             <View testID="portable-connect-sheet-header">{chrome?.kind === 'card' ? chrome.footer : null}</View>
             {sheetContent}
         </> : props.sheet ? <ConnectedServiceSetupPanel chrome="sheet" target={props.reconnectAccountId
@@ -320,7 +336,7 @@ async function restorePortableFixture(requestedService = service, homeClient = f
         : machinePresence ? [createPlainMachineRowFixture({ id: 'offline-controller', accountId,
             machine: createMachineFixture({ id: 'offline-controller', active: false, activeAt: 0 }) })] : [];
     connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId, accountId, credentials,
-        additionalRequestOrigins: ['https://dash.cloudflare.com', 'https://api.cloudflare.com', 'https://console.neon.tech', 'https://api.supabase.com', 'https://api.vercel.com', 'https://ai-gateway.vercel.sh'],
+        additionalRequestOrigins: ['https://dash.cloudflare.com', 'https://api.cloudflare.com', 'https://console.neon.tech', 'https://api.supabase.com', 'https://api.vercel.com', 'https://ai-gateway.vercel.sh', 'https://openrouter.ai'],
         configureSocket: socket => {
             configureConnectedServerSocketBoundary(socket);
             vi.spyOn(socket, 'emitWithAck').mockImplementation(async (event: string, payload: SocketRpcRequestPayload) => {
@@ -332,7 +348,7 @@ async function restorePortableFixture(requestedService = service, homeClient = f
                     if (providerRpc && providerMethod) {
                         const machineId = payload.method.slice(0, -providerMethod.length - 1);
                         return { ok: true, result: await providerRpc.machineRpc({ machineId, serverId,
-                            method: providerMethod, payload: payload.params }) };
+                            method: providerMethod, payload: payload.params, notifyContinuation: async () => {} }) };
                     }
                     // The existing selector acquires the selected Machine's Agent/plugin catalog.
                     if (payload.method.endsWith(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE)) {
@@ -380,7 +396,10 @@ async function restorePortableFixture(requestedService = service, homeClient = f
                         : Response.json({ error: { code: 'forbidden' } }, { status: vercelTeamStatus });
                 }
                 await vendorResponseReady;
-                if (vendorResults) return Response.json({ success: true, result: vendorResults[request.pathname] });
+                if (vendorResults) {
+                    const result = vendorResults[request.pathname];
+                    return Response.json(request.origin === 'https://openrouter.ai' ? result : { success: true, result });
+                }
                 return new Response(null, { status: vendorStatus });
             }
             paths.push(request.pathname);
@@ -669,7 +688,7 @@ it.each(['persists it', 'cannot persist it'] as const)('returns a Vercel project
     }
 }));
 
-describe('Vercel browser sign-in with a shared Home and separate tab runtimes', () => {
+describe('browser sign-in with a shared Home', () => {
     const nativeFetch = globalThis.fetch.bind(globalThis);
     let child: ChildProcess;
     let exited: Promise<unknown>;
@@ -695,6 +714,87 @@ describe('Vercel browser sign-in with a shared Home and separate tab runtimes', 
         if (child?.connected) child.disconnect();
         await exited;
     });
+
+    it('reconnects a browser-issued OpenRouter key only for its saved provider account', () => withPortableSheetBrowser(async () => {
+        const { accountId, token } = home.accounts[0]!;
+        const fixture = await restorePortableFixture(openRouter, false, undefined, false, undefined, 503,
+            undefined, undefined, undefined, undefined, false, 200, accountId, 'plain',
+            { token, request: (input, init) => {
+                const request = new URL(String(input));
+                return nativeFetch(home.baseUrl + request.pathname + request.search, init);
+            } });
+        const { encodeQualifiedConnectedAccountV4StructuredQueryValue } = await import('@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec');
+        const { QualifiedConnectedAccountServiceRefSchema } = await import('@happier-dev/protocol/connect/qualified-connected-account-projections');
+        const { QualifiedConnectedAccountRefSchema } = await import('@happier-dev/protocol/connect/qualified-connected-account-persistence');
+        const { ConnectedAccountOAuthCallbackPage } = await import('../setup/ConnectedAccountOAuthCallbackPage');
+        const { CONNECTED_ACCOUNT_OAUTH_CALLBACK_PROTOCOL } = await import('@/sync/ops/connectedAccounts/connectedAccountOAuthCallback');
+        const headers = { authorization: `Bearer ${token}` };
+        const accountsUrl = new URL('/v4/connect/qualified/accounts', home.baseUrl);
+        accountsUrl.searchParams.set('service', encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountServiceRefSchema, openRouter));
+
+        const open = vi.fn<(url: string, target: string, features: string) => void>();
+        vi.stubGlobal('open', open);
+        async function signIn(userId: string, key: string, reconnectAccountId?: string, refused = false) {
+            open.mockClear();
+            route.params = {};
+            fixture.answerVendor({ '/api/v1/auth/keys': { key, user_id: userId }, '/api/v1/key': { data: { usage: 0 } } });
+            const sheet = await renderScreen(<PortableSetup credentials={fixture.credentials} service={openRouter}
+                {...(reconnectAccountId ? { reconnectAccountId } : { sheet: true })} onCancel={() => {}} />);
+            try {
+                if (!reconnectAccountId) {
+                    await vi.waitFor(() => expect(sheet.findHostByTestId('connected-account-oauth:start')?.props.disabled,
+                        sheet.getTextContent()).toBe(false));
+                    await sheet.pressByTestIdAsync('connected-account-oauth:start');
+                }
+                await vi.waitFor(() => expect(sheet.findHostByTestId('connected-account-oauth:open')).not.toBeNull());
+                await sheet.pressByTestIdAsync('connected-account-oauth:open');
+                await vi.waitFor(() => expect(open).toHaveBeenCalled());
+                const authorization = new URL(open.mock.calls[0]![0]);
+                const callbackUrl = authorization.searchParams.get('callback_url');
+                if (!callbackUrl) throw new Error('Missing callback URL from OpenRouter sign-in');
+                route.params = { code: 'fixture-approved-code', state: authorization.searchParams.get('state')! };
+                const returned = await renderScreen(<InjectedAuthProvider credentials={fixture.credentials}>
+                    <AppShellPluginUiProjectionProvider><ConnectedAccountOAuthCallbackPage protocol={{
+                        ...CONNECTED_ACCOUNT_OAUTH_CALLBACK_PROTOCOL, callbackUrl,
+                    }} /></AppShellPluginUiProjectionProvider>
+                </InjectedAuthProvider>);
+                try {
+                    const outcome = refused ? 'unfinished' : 'connected';
+                    await vi.waitFor(() => expect(returned.findHostByTestId('connected-account-oauth-callback:' + outcome),
+                        returned.getTextContent()).not.toBeNull());
+                    if (refused) {
+                        expect(returned.findHostByTestId('connected-account-oauth-callback:answer')).toBeNull();
+                        expect(returned.findHostByTestId('connected-account-oauth-callback:copy')).toBeNull();
+                    }
+                } finally { await returned.unmount(); }
+            } finally { await sheet.unmount(); }
+        }
+
+        try {
+            await signIn('fixture-openrouter-alice', 'original-stand-in-key');
+            const inventory = await nativeFetch(accountsUrl, { headers });
+            expect(inventory.ok).toBe(true);
+            const { accounts } = await inventory.json();
+            const [saved] = accounts.map((row: unknown) => QualifiedConnectedAccountProfileV4Schema.parse(row));
+            await publishPortableProfile(fixture.serverId, [saved], accountId);
+            const credentialUrl = new URL('/v4/connect/qualified/credential', home.baseUrl);
+            credentialUrl.searchParams.set('ref', encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountRefSchema, saved.ref));
+            const readCredential = async () => QualifiedConnectedAccountCredentialSnapshotV4Schema.parse(
+                await (await nativeFetch(credentialUrl, { headers })).json());
+            const original = await readCredential();
+            expect(original.metadata).toMatchObject({ accessMode: 'apiKey', providerIdentity: { accountId: 'fixture-openrouter-alice' } });
+
+            await signIn('fixture-openrouter-bob', 'different-account-key', saved.ref.accountId, true);
+            expect(await readCredential()).toEqual(original);
+
+            await signIn('fixture-openrouter-alice', 'same-account-replacement-key', saved.ref.accountId);
+            const replacement = await readCredential();
+            expect(replacement).toMatchObject({ ref: saved.ref,
+                content: { t: 'plain', v: { values: { token: 'same-account-replacement-key' } } } });
+            expect(replacement.credentialRevision).not.toBe(original.credentialRevision);
+            expect(fixture.vendorRequests).toEqual(Array.from({ length: 3 }, () => 'https://openrouter.ai/api/v1/auth/keys'));
+        } finally { vi.unstubAllGlobals(); }
+    }));
 
     it.each(['opens the form', 'recovers the form on Retry'] as const)('%s in the tab that started OAuth', scenario => withPortableSheetBrowser(async () => {
         const { accountId, token } = home.accounts[scenario === 'opens the form' ? 0 : 1]!;
@@ -794,6 +894,102 @@ describe('Vercel browser sign-in with a shared Home and separate tab runtimes', 
         }
     }));
 });
+
+it('offers OpenRouter browser sign-in and keeps the manual key available', () => withPortableSheetBrowser(async () => {
+    const fixture = await restorePortableFixture(openRouter);
+    const open = vi.fn<(url: string, target: string, features: string) => void>();
+    vi.stubGlobal('open', open);
+    const screen = await renderScreen(<PortableSetup credentials={fixture.credentials} service={openRouter} sheet onCancel={() => {}} />);
+    try {
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-oauth:start')?.props.disabled,
+            screen.getTextContent()).toBe(false));
+        expect(screen.findHostByTestId('connected-service-setup:method:token')).not.toBeNull();
+        await screen.pressByTestIdAsync('connected-account-oauth:start');
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-oauth:open')).not.toBeNull());
+        await screen.pressByTestIdAsync('connected-account-oauth:open');
+        await vi.waitFor(() => expect(open).toHaveBeenCalledWith(
+            expect.stringMatching(/^https:\/\/openrouter\.ai\/auth\?/u), '_blank', 'noopener,noreferrer'));
+        expect(fixture.creates).toBe(1);
+    } finally { await screen.unmount(); vi.unstubAllGlobals(); }
+}));
+
+it('reconnects a pasted OpenRouter key through the saved account', () => withPortableSheetBrowser(async () => {
+    const fixture = await restorePortableFixture(openRouter, true);
+    fixture.answerVendor({ '/api/v1/key': { data: { usage: 0 } } });
+    const ref = { service: openRouter, accountId: 'saved-openrouter-key' };
+    const revisions = { credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationRevision: null };
+    const profile = QualifiedConnectedAccountProfileV4Schema.parse({
+        ref, status: 'needs_reauth', authenticationModeId: 'token', revisionSemantics: 'revisioned',
+        ...revisions, configurationReady: true,
+    });
+    homes.answer(fixture.serverId, '/v4/connect/qualified/accounts', { body: { service: openRouter, accounts: [profile] } });
+    homes.answer(fixture.serverId, 'GET /v4/connect/qualified/credential', { body: QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+        ref, authenticationModeId: 'token', revisionSemantics: 'revisioned', ...revisions,
+        content: { t: 'plain', v: { v: 1, values: { token: 'fixture-saved-key' } } },
+        metadata: { kind: 'token', scopes: [] },
+        health: { v: 1, status: 'needs_reauth', reconnectRequired: true },
+    }) });
+    await publishPortableProfile(fixture.serverId, [profile]);
+    const screen = await renderScreen(<PortableSetup credentials={fixture.credentials} service={openRouter}
+        reconnectAccountId={ref.accountId} onCancel={() => {}} />);
+    try {
+        expect(screen.findHostByTestId('connected-account-oauth:start')).toBeNull();
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-manual:token'), screen.getTextContent()).not.toBeNull());
+        await act(async () => screen.changeTextByTestId('connected-account-manual:token', 'fixture-replacement-key'));
+        await screen.pressByTestIdAsync('connected-account-manual:submit');
+        await vi.waitFor(() => expect(fixture.promotions[0]?.connectedAccountCredentialMutation).toMatchObject({
+            ref, authenticationModeId: 'token', expectedCredentialRevision: revisions.credentialRevision,
+        }));
+        expect(fixture.vendorRequests).toEqual(['https://openrouter.ai/api/v1/key']);
+    } finally { await screen.unmount(); }
+}));
+
+it.each(['denial without state', 'expired code'] as const)('shows recovery for an OpenRouter %s', outcome => withPortableSheetBrowser(async () => {
+    const fixture = await restorePortableFixture(openRouter, false, undefined, false, undefined, 403);
+    const { ConnectedAccountOAuthCallbackPage } = await import('../setup/ConnectedAccountOAuthCallbackPage');
+    const { CONNECTED_ACCOUNT_OAUTH_CALLBACK_PROTOCOL } = await import('@/sync/ops/connectedAccounts/connectedAccountOAuthCallback');
+    const open = vi.fn<(url: string, target: string, features: string) => void>();
+    vi.stubGlobal('open', open);
+    const onCancel = vi.fn();
+    const sheet = await renderScreen(<PortableSetup credentials={fixture.credentials} service={openRouter} sheet onCancel={onCancel} />);
+    try {
+        await vi.waitFor(() => expect(sheet.findHostByTestId('connected-account-oauth:start')?.props.disabled).toBe(false));
+        await sheet.pressByTestIdAsync('connected-account-oauth:start');
+        await vi.waitFor(() => expect(sheet.findHostByTestId('connected-account-oauth:open')).not.toBeNull());
+        await sheet.pressByTestIdAsync('connected-account-oauth:open');
+        await vi.waitFor(() => expect(open).toHaveBeenCalled());
+        const authorization = new URL(open.mock.calls[0]![0]);
+        const callbackUrl = authorization.searchParams.get('callback_url');
+        if (!callbackUrl) throw new Error('Missing callback URL from OpenRouter sign-in');
+        const denied = outcome === 'denial without state';
+        route.params = denied ? { error: 'access_denied' } : {
+            code: 'fixture-expired-code', state: authorization.searchParams.get('state')!,
+        };
+        const returned = await renderScreen(<InjectedAuthProvider credentials={fixture.credentials}>
+            <AppShellPluginUiProjectionProvider><ConnectedAccountOAuthCallbackPage protocol={{
+                ...CONNECTED_ACCOUNT_OAUTH_CALLBACK_PROTOCOL, callbackUrl,
+            }} /></AppShellPluginUiProjectionProvider>
+        </InjectedAuthProvider>);
+        try {
+            if (!denied) await vi.waitFor(() => expect(fixture.vendorRequests).toEqual(['https://openrouter.ai/api/v1/auth/keys']));
+            await vi.waitFor(() => expect(returned.getTextContent()).toContain(denied
+                ? t('capabilities.connectedAccountCallback.cancelledTitle')
+                : t('capabilities.connectedAccountCallback.codeRefusedTitle')));
+            expect(returned.getTextContent()).toContain(denied
+                ? t('capabilities.connectedAccountCallback.returnToCancel')
+                : t('capabilities.connectedAccountCallback.startAgain'));
+            expect(returned.findHostByTestId('connected-account-oauth-callback:copy')).toBeNull();
+            expect(returned.findHostByTestId('connected-account-oauth-callback:answer')).toBeNull();
+            const recovery = denied ? 'retry' : 'open-connections';
+            await returned.pressByTestIdAsync('connected-account-oauth-callback:' + recovery);
+            expect(route.replace).toHaveBeenCalled();
+            if (denied) {
+                expect(fixture.vendorRequests).toEqual([]);
+                expect([...fixture.transactions.values()].map(({ scope }) => scope.phase)).toEqual(['awaitingOAuth']);
+            }
+        } finally { await returned.unmount(); }
+    } finally { await sheet.unmount(); vi.unstubAllGlobals(); }
+}));
 
 it('starts adding a Vercel account with its token when the Home has no client for the browser sign-in', () => withPortableSheetBrowser(async () => {
     const fixture = await restorePortableFixture(vercel);
@@ -937,6 +1133,26 @@ it('names the sign-in Machine as a body field and keeps Cancel in the footer whi
         expect(inFooter('connect-sheet:cancel') || inFooter('connected-account-setup:cancel')).toBe(true);
         expect(screen.findHostByTestId('connected-service-setup-target.chip')?.props.accessibilityLabel)
             .toContain(t('connectedServicesSetup.signInOn'));
+    } finally { await screen.unmount(); }
+}));
+
+it.each(['card', 'sheet'] as const)('uses the Connect frame Back to return to the service catalog (%s)', connectFrame => withPortableSheetBrowser(async () => {
+    const fixture = await restoreClaudeBrowserMachineFixture('online', 'add');
+    const onCancel = vi.fn();
+    const screen = await renderScreen(<PortableSetup credentials={fixture.credentials} connectSheet connectFrame={connectFrame}
+        initialTarget={null} onCancel={onCancel} />);
+    try {
+        const claudeRow = `connected-service-setup:service:${claude.pluginId}/${claude.localId}`;
+        const continueId = 'connected-service-setup:catalog-continue';
+        await vi.waitFor(() => expect(screen.findHostByTestId(claudeRow)).not.toBeNull());
+        await screen.pressByTestIdAsync(claudeRow);
+        await screen.pressByTestIdAsync(continueId);
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-service-setup:method:oauth')).not.toBeNull());
+        const backId = connectFrame === 'sheet' ? 'connect-sheet:back-head' : 'connect-sheet:back';
+        await screen.pressByTestIdAsync(backId);
+        await vi.waitFor(() => expect(screen.findHostByTestId(claudeRow)).not.toBeNull());
+        expect(screen.findHostByTestId(backId)).toBeNull();
+        expect(onCancel).not.toHaveBeenCalled();
     } finally { await screen.unmount(); }
 }));
 
@@ -1753,14 +1969,15 @@ it('explains why a pasted Vercel token cannot show Gateway Usage without idle Ma
 }));
 
 it.each([
-    ['owner', 'plain', 'missing', 'balance'],
-    ['owner', 'e2ee', 'expired', 'balance'],
-    ['team-member', 'plain', 'missing', 'missing'],
-    ['owner', 'e2ee', 'expired', 'expired'],
-    ['owner', 'e2ee', 'expired', 'invalid'],
+    ['owner', 'plain', 'missing', 'balance', 'manual refresh'],
+    ['owner', 'e2ee', 'expired', 'balance', 'manual refresh'],
+    ['team-member', 'plain', 'missing', 'missing', 'missing account'],
+    ['owner', 'e2ee', 'expired', 'expired', 'opens Reconnect'],
+    ['owner', 'e2ee', 'expired', 'invalid', 'opens Reconnect'],
+    ['owner', 'e2ee', 'expired', 'expired', 'renewed externally'],
 ] as const)(
-    'reads or clears Gateway credits without a Machine for %s on a %s Account (%s credential, %s first result)',
-    (requester, accountMode, credentialFailure, firstResult) => withPortableSheetBrowser(async () => {
+    'reads or clears Gateway credits without a Machine for %s on a %s Account (%s credential, %s first result, %s)',
+    (requester, accountMode, credentialFailure, firstResult, renewal) => withPortableSheetBrowser(async () => {
     const providerRpc = createProviderSettingsHarness();
     installBundledProviderDeclarationsRpcBoundary(providerRpc);
     let releaseAccounts: (() => void) | undefined;
@@ -1769,7 +1986,7 @@ it.each([
     const fixture = await restorePortableFixture(vercel, credentialFailure === 'expired', undefined, false,
         undefined, undefined, accountsReady, undefined, undefined, providerRpc, false, 200, requester, accountMode);
     const account = { service: vercel, accountId: 'credits-vercel' };
-    const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+    let credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
     const configurationRevision = 'configured-vercel';
     const profile = QualifiedConnectedAccountProfileV4Schema.parse({
         ref: account, authenticationModeId: 'oauth', kind: 'oauth', revisionSemantics: 'revisioned', status: 'connected',
@@ -1784,6 +2001,7 @@ it.each([
     };
     // Both requesters address the identical ref. Only the owner holds it in their personal Home storage.
     await publishPortableProfile(fixture.serverId, [profile], fixture.accountId);
+    if (renewal === 'renewed externally') homes.answer(fixture.serverId, '/v4/connect/qualified/accounts', { body: { service: vercel, accounts: [profile] } });
     const ownerAuthorization = `Bearer ${createAccountTokenForTests('owner')}`;
     const credentialRequests: string[] = [];
     const credential = (expired: boolean) => QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
@@ -1840,7 +2058,21 @@ it.each([
             : t('connectedServices.errors.profileNotFound')));
         expect(new Set(credentialRequests)).toEqual(new Set([`Bearer ${fixture.credentials.token}`]));
         expect(fixture.machineRpcs).toBe(0);
-        if (credentialFailure === 'expired') {
+        if (renewal === 'renewed externally') {
+            const readsBeforeRenewal = credentialRequests.length;
+            credentialRevision = 'csr_1123456789ABCDEFGHJKMNPQRS';
+            credentialExpired = false;
+            const renewed = QualifiedConnectedAccountProfileV4Schema.parse({ ...profile, credentialRevision });
+            // The Home publishes a profile change while the already-open service description still contains the old row.
+            await act(async () => publishPortableProfile(fixture.serverId, [renewed], fixture.accountId));
+            await vi.waitFor(() => expect(screen.findHostByTestId('provider-connection-usage:meter:balance')).not.toBeNull());
+            expect(screen.findHostByTestId('provider-connection-usage:error:credits')).toBeNull();
+            expect(screen.getTextContent()).toContain('12.34');
+            await act(async () => publishPortableProfile(fixture.serverId, [renewed], fixture.accountId));
+            expect(credentialRequests).toHaveLength(readsBeforeRenewal + 1);
+            expect(fixture.vendorRequests).toEqual(['https://ai-gateway.vercel.sh/v1/credits?teamId=team_fixture']);
+            expect(fixture.machineRpcs).toBe(0);
+        } else if (credentialFailure === 'expired') {
             const action = 'provider-connection-usage:error:credits:action';
             expect(screen.findByTestId(action)?.props.accessibilityLabel).toBe(t('connectedServices.detail.actions.reconnect'));
             await screen.pressByTestIdAsync(action);

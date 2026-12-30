@@ -153,9 +153,11 @@ describe('Inbox selection through the shared keyboard runtime', () => {
         expect(opened).toEqual(['/session/first?serverId=home-a']);
         await act(async () => {
             storage.setState({ settings: { ...storage.getState().settings,
-                keyboardShortcutDisabledCommandIdsV1: ['inbox.item.next'] } });
+                keyboardShortcutDisabledCommandIdsV1: ['inbox.item.next', 'inbox.item.close'] } });
         });
         await act(async () => key('ArrowDown'));
+        expect(state?.focus?.id).toBe('first');
+        await act(async () => key('Escape'));
         expect(state?.focus?.id).toBe('first');
         await act(async () => {
             storage.setState({ settings: { ...storage.getState().settings, keyboardSingleKeyShortcutsEnabled: true,

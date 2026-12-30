@@ -1,10 +1,12 @@
 import { createHash } from 'node:crypto';
 
+import { AccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client/account/accountEncryptionCurrentnessObservation';
+
 import type { MemorySettingsV1, SessionOwnerMetadataV1 } from '@happier-dev/protocol';
 
 import type { RawSessionListRow } from '@/session/transport/http/sessionsHttp';
 import type { StoredCredentials } from '@/persistence';
-import { openSessionForRead, readSessionOwnerLocality, readSessionOwnerMetadataWithHistory, tryDecryptSessionOwnerMetadata, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { openSessionForRead, readSessionOwnerLocality, readSessionOwnerMetadataWithHistory, resolveSessionStoredContentEncryptionMode, tryDecryptSessionOwnerMetadata, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { readSessionRollbackRangesV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
@@ -76,18 +78,31 @@ export async function readMemorySessionLocality(params: MemoryLocalityInput): Pr
 }
 
 export async function readMemorySessionOwnerFacts(params: MemoryLocalityInput) {
-  if (readSessionAccessProjectionRoleV1(params.session) !== 'owner') return { local: false, rollbackRanges: [] };
+  if (readSessionAccessProjectionRoleV1(params.session) !== 'owner') return { local: false } as const;
   if (params.session.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1) {
     const owner = await readSessionOwnerMetadataWithHistory({ credentials: params.credentials,
       accountEncryptionMode: params.accountEncryptionMode, rawSession: params.session });
-    return owner ? { local: isLocalOwner(owner, params.machineId),
-      rollbackRanges: owner.history?.sessionRollbackRangesV1?.ranges ?? [] } : null;
+    if (!owner) return null;
+    if (!isLocalOwner(owner, params.machineId)) return { local: false } as const;
+    const rollbackRanges = owner.history?.sessionRollbackRangesV1?.ranges ?? [];
+    try {
+      const mode = resolveSessionStoredContentEncryptionMode(params.session, false, {
+        credentials: params.credentials,
+        openedSealedOwnerMetadata: params.session.ownerMetadata?.t === 'encrypted' ? owner : undefined,
+      });
+      return { local: true, mode, rollbackRanges } as const;
+    } catch (error) {
+      if (error instanceof AccountModeDowngradeUnverifiedError) return { local: true, mode: null, rollbackRanges } as const;
+      throw error;
+    }
   }
-  const { ownerMetadata: metadata } = await openSessionForRead({ credentials: params.credentials,
+  const { ownerMetadata: metadata, crypto } = await openSessionForRead({ credentials: params.credentials,
     accountEncryptionMode: params.accountEncryptionMode, rawSession: params.session });
   const machineId = readSessionOwnerLocality({ metadata, rawSession: params.session })?.machineId;
-  return machineId == null && metadata === null ? null : { local: machineId === params.machineId,
-    rollbackRanges: readSessionRollbackRangesV1FromMetadata(metadata)?.ranges ?? [] };
+  if (machineId == null && metadata === null) return null;
+  return machineId === params.machineId
+    ? { local: true, mode: crypto?.mode ?? null, rollbackRanges: readSessionRollbackRangesV1FromMetadata(metadata)?.ranges ?? [] } as const
+    : { local: false } as const;
 }
 
 export function createMemorySessionLocalityReader(params: Readonly<{

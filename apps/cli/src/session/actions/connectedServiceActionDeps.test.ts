@@ -192,7 +192,7 @@ describe('native connected-service Action adapter', () => {
       ...await createArtifactOwnerRecipientFixture({ homeId, accountId: 'direct-key-requester', accountSecret: material.secret }) }] }));
     const promotions: ReturnType<typeof SharedSavedSecretPromoteInputV1Schema.parse>[] = [];
     server.get('/v1/account/saved-secrets/resources', async () => ({ resources: promotions.map(promotion => ({
-      ref: formatSharedSavedSecretRefV1(promotion.resourceId), source: 'shared_resource', relationship: 'owner', name: promotion.displayName,
+      ref: formatSharedSavedSecretRefV1(promotion.resourceId), source: 'shared_resource', relationship: 'owner', name: promotion.displayName ?? null,
       kind: promotion.kind, revision: 1, materialStatus: 'ready',
       capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } })) }));
     server.post(homeDomainActionTransportV1('secrets.shared.promote').path, async request => {
@@ -229,7 +229,8 @@ describe('native connected-service Action adapter', () => {
         // The product names this key, not the person: the next one doesn't take the first one's name.
         await createActionExecutor({ ...createUnavailableActionTransportDeps(), connectedServiceAction: action }).execute('connectedServices.accounts.credentials.save',
           { account: { service, accountId: 'second-account' }, modeId: 'api-key', fields: { token: 'second-key-value' } }, accountDirectUserContext);
-        expect(promotions[1]?.displayName).toBe(`${promotion.displayName} 2`);
+        // An encrypted Account's names stay in the sealed content; the Home gets none.
+        expect(promotions[1]?.displayName).toBe(mode === 'plain' ? `${promotion.displayName} 2` : undefined);
         const write = promotion.connectedAccountCredentialMutation!;
         expect(promotion).toMatchObject({ kind: 'apiKey', encryptionMode: mode, referenceCensus: { scope: 'catalogs', accountMode: mode, catalogs: {} } });
         expect(write).toMatchObject({ ref: { service }, authenticationModeId: 'api-key', expectedCredentialRevision: null, metadata: { scopes: [] },

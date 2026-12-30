@@ -1,4 +1,8 @@
+import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
+import { createAccountPqCurrentBindingSigningInput } from '../../crypto/accountPqCurrentBinding.js';
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '../../crypto/accountPqEnrollment.js';
+import { computeContentPublicKeyFingerprint } from '../../machines/identity/contentPublicKeyFingerprint.js';
 import type { InternalTaskActionOutput } from '../internalTaskActions.js';
 import { createActionExecuteFailureError } from '../actionExecutionResult.js';
 import { ENCRYPTED_DATA_KEY_ENVELOPE_SUITES, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
@@ -101,13 +105,40 @@ describe('recording whom an item is shared with', () => {
 });
 
 describe('recording the owner’s choice to let a Team create computers', () => {
+  it('archives an Account preset when the share record service cannot be opened', async () => {
+    const preset = {
+      id: 'my-preset', homeId: 'home', revision: 1,
+      owner: { kind: 'account', accountId: 'owner' },
+      contentEncryptionMode: 'e2ee', content: { t: 'encrypted', c: Buffer.alloc(64, 1).toString('base64') },
+      recipients: [], controller: { machineId: 'controller', installationId: 'install' },
+    };
+    const saved = { kind: 'saved', preset: { ...preset, revision: 2, archivedAt: 2 } };
+    const result = await dispatchMachineManaged({
+      actionId: 'machines.presets.archive',
+      admittedInput: { id: preset.id, homeId: preset.homeId, expectedRevision: preset.revision },
+      ctx: { surface: 'cli', authority: 'present_user' },
+      openRecord: async () => { throw new Error('Account KV unavailable'); },
+      deps: {
+        machinePresetAction: async request => request.actionId === 'machines.presets.get'
+          ? { kind: 'found', preset } : saved,
+      },
+      isDeferredApprovalResult: () => false,
+      retireOpenManagedDeleteApprovals: async () => {},
+    });
+    expect(result).toEqual({ ok: true, result: saved });
+  });
+
   it.each(['e2ee', 'plain'] as const)('uses the preset Action press for %s update and archive', async mode => {
     const events: string[] = [];
     let value: unknown = null;
     let failWrite = false;
+    let failRead = false;
     let unreadable = false;
     const store = createItemShareStoreV1('machine_preset', {
-      read: async () => ({ value: unreadable ? { damaged: true } : value, version: 1 }),
+      read: async () => {
+        if (failRead) throw new Error('KV read unavailable');
+        return { value: unreadable ? { damaged: true } : value, version: 1 };
+      },
       compareAndSet: async next => {
         events.push('record');
         if (failWrite) throw new Error('KV write unavailable');
@@ -156,7 +187,17 @@ describe('recording the owner’s choice to let a Team create computers', () => 
     expect(await recorded()).toEqual([]);
     await call('machines.presets.update', { teamAcquireDelegated: true });
     events.splice(0);
-    await call('machines.presets.archive');
+    if (mode === 'e2ee') {
+      failRead = true;
+      await expect(call('machines.presets.archive')).resolves.toMatchObject({
+        ok: false, errorCode: 'share_record_unavailable',
+        details: { actionId: 'machines.presets.archive', resourceId: preset.id },
+      });
+      expect(events).toEqual([]);
+      failRead = false;
+      expect(await recorded()).toEqual([{ id: preset.id, audience: audience([], ['this-team']) }]);
+    }
+    await expect(call('machines.presets.archive')).resolves.toMatchObject({ ok: true });
     expect(events).toEqual(mode === 'plain' ? ['home'] : ['record', 'home']);
     expect(await recorded()).toEqual([]);
     if (mode === 'e2ee') {
@@ -476,10 +517,21 @@ describe('for whom a folder press delivers keys', () => {
     const listed = ['ada', 'stranger'];
     const opened = openArtifactSealedHeaderV1({ projectSource: { id: 'project', owner: { kind: 'team', teamId: 'studio' } },
       sealedFor: { artifactId: 'theirs', ownerAccountId: 'manager' } }, 'theirs')!;
+    const recipients = await Promise.all(listed.map(async recipientAccountId => {
+      const proof = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+        homeId: 'srv_folder-press', accountId: recipientAccountId, recoverySecret: randomBytes(32), randomBytes,
+      });
+      return { recipientAccountId, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null,
+        signedXWingRecipient: proof, recipientEd25519Pk: proof.binding.ed25519Pk,
+        contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(createAccountPqCurrentBindingSigningInput(proof.binding)),
+        contentKey: { status: 'unavailable' as const, reason: 'encryption_setup_required' as const },
+      };
+    }));
     const reached = async (record: object) => {
-      const { admits } = await admitArtifactRecipientsV1({ artifactId: 'theirs', ownerAccountId: 'manager', access: 'admin', encryptionMode: 'e2ee', dataEncryptionKey: 'key',
-        callerDataEncryptionKey: envelope(ENCRYPTED_DATA_KEY_OTHER_TAG), recipients: listed.map(recipientAccountId => ({ recipientAccountId, encryptedDataKey: null,
-          contentPublicKeyFingerprint: 'print', recipientContentPublicKeyFingerprint: null, contentKey: { status: 'available' } })) } as never, {
+      const { admits } = await admitArtifactRecipientsV1({
+        artifactId: 'theirs', ownerAccountId: 'manager', access: 'admin', encryptionMode: 'e2ee', dataEncryptionKey: 'key',
+        callerDataEncryptionKey: envelope(ENCRYPTED_DATA_KEY_OTHER_TAG), recipients,
+      }, {
         accountId: 'me', readOpenedItem: async () => ({ ...opened, privateDetails: null }),
         readRecorded: async () => admitFolderPressRecipientsV1({ ...empty, folders: [{ id: 'folder', audience: audience() }], ...record },
           { ...press, input: { ...press.input, principal: account('ada') } }, 'me') });

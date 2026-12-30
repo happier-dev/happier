@@ -22,6 +22,9 @@ export type AutomationEventCallerV1 = Readonly<{
     sourceCustody: PluginSourceCustodyV1;
 }>;
 
+export type AutomationEventCallerMaterializationV1 = Pick<AutomationEventCallerV1,
+    "pluginId" | "machineId" | "machineInstallationId" | "materializationId">;
+
 export class AutomationEventCurrentnessError extends Error {
     readonly code: "caller_materialization_not_current" | "event_contribution_not_current";
 
@@ -107,7 +110,7 @@ export async function readCurrentAutomationEventDurablePushEndpointTargetTxV1(pa
     tx: Tx;
     accountId: string;
     webhookEndpointId: string;
-    caller: AutomationEventCallerV1;
+    caller: AutomationEventCallerMaterializationV1;
     callerVersion: string;
     purpose?: "delivery" | "observation";
 }>) {
@@ -270,14 +273,17 @@ export async function resolveCurrentAutomationEventContributionsTx(params: Reado
     machineId: string;
     machineInstallationId: string;
     prefetchedIntents?: ReadonlyMap<string, DeclarationIntentIdentity | null>;
+    skipMissingEvents?: boolean;
     definitions: readonly Readonly<{
         eventLocalId: string;
         sourceContractVersion: number;
     }>[];
 }>): Promise<ReadonlyMap<string, CurrentAutomationEventContributionV1>> {
     const manifest = await resolveCurrentAutomationEventManifestTx(params);
+    const declaredEventIds = params.skipMissingEvents ? new Set(manifest.contributes.events.map(event => event.id)) : undefined;
     const resolved = new Map<string, CurrentAutomationEventContributionV1>();
     for (const definition of params.definitions) {
+        if (declaredEventIds && !declaredEventIds.has(definition.eventLocalId)) continue;
         const current = resolveCurrentAutomationEventContributionFromManifest({
             manifest,
             eventLocalId: definition.eventLocalId,

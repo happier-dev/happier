@@ -7,11 +7,10 @@ import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingD
 import { DeploymentBrokerEnrollmentPackageV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { PrivateWebhookEnrollmentPackageV1Schema } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { PrivateBrokerDataViewEnrollmentPackageV1Schema } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
-import { DeploymentIdentifierV1Schema } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
-import { readGscOAuthWebClient } from '@/app/growth/gscOAuth';
+import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
+import { readHostedBrokerOperatorApps, readHostedBrokerSlackWebhook } from '@/app/plugins/webhooks/readHostedBrokerOperatorApps';
 import { awaitShutdown, onShutdown } from '@/utils/process/shutdown';
-import { connectPrivateBrokerStore } from './privateBrokerStore';
-import { createPrivateGscOAuth } from './privateGscOAuth';
+import { readPinnedBrokerReceiptSeed } from './privateBrokerReceiptSigning';
 import { createPrivateDeploymentBroker, registerPrivateBrokerCredential } from './privateDeploymentBroker';
 
 /** One key file: the 32 bytes its X-Wing pair comes from. */
@@ -44,25 +43,28 @@ export async function startPrivateDeploymentBroker(env: NodeJS.ProcessEnv): Prom
             ? { homeId: '', token: '' }
             : { homeId: assignment.slice(0, separator), token: assignment.slice(separator + 1) };
     }));
-    const gscCallbackUri = env.HAPPIER_PRIVATE_GSC_OAUTH_CALLBACK_URI?.trim();
-    const gscCallbackPort = Number(env.HAPPIER_PRIVATE_GSC_OAUTH_CALLBACK_PORT?.trim());
-    const gscClient = gscCallbackUri && readGscOAuthWebClient(env);
-    const gscOAuth = gscClient && gscCallbackUri ? { redirectUri: gscCallbackUri, client: gscClient, env } : undefined;
     const pinFile = env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_PIN_FILE?.trim();
     const portText = env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_PORT?.trim();
     const port = Number(portText);
+    const proofLifetimeText = env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_PROOF_LIFETIME_MS?.trim();
+    const proofLifetimeMs = proofLifetimeText === undefined ? undefined : DeploymentRevisionV1Schema.parse(Number(proofLifetimeText));
+    const rentalOperatorSigningPublicKey = env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_RENTAL_OPERATOR_SIGNING_PUBLIC_KEY?.trim() || undefined;
+    const rentalReceiptSeedFile = env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_RENTAL_RECEIPT_SEED_FILE?.trim();
+    const restoredAtText = env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_RESTORED_AT?.trim();
+    const restoredAt = restoredAtText === undefined ? undefined : Number(restoredAtText);
+    if (restoredAt !== undefined && (!/^\d+$/u.test(restoredAtText ?? '')
+        || !Number.isSafeInteger(restoredAt) || restoredAt < 1 || restoredAt > Date.now())) {
+        throw new Error('Private deployment broker restore time must be a past epoch millisecond');
+    }
     if (!databaseUrl || !brokerId || !keyId || !keyFile || !submissionTokens.success || submissionTokens.data.length === 0
         || (!pinFile && (!portText || !/^\d+$/u.test(portText) || port < 1 || port > 65535))) {
         throw new Error('Private deployment broker worker configuration is incomplete');
     }
 
-    if (gscCallbackUri && (!gscOAuth || (!pinFile && (!Number.isInteger(gscCallbackPort)
-        || gscCallbackPort < 1 || gscCallbackPort > 65535 || gscCallbackPort === port)))) {
-        throw new Error('Private Search Console OAuth requires a distinct callback listener and its provider client');
-    }
     const previous = env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_PREVIOUS_KEYS?.split(/\s+/u).filter(Boolean) ?? [];
     const key = await readBrokerKey(keyId, keyFile);
     const previousKeys: Awaited<ReturnType<typeof readBrokerKey>>[] = [];
+    let rentalReceiptSeed: Uint8Array | undefined;
     try {
         for (const assignment of previous) {
             const separator = assignment.indexOf('=');
@@ -74,24 +76,6 @@ export async function startPrivateDeploymentBroker(env: NodeJS.ProcessEnv): Prom
         }
         if (pinFile) {
             const operatorInput: unknown = JSON.parse(await readFile(pinFile, 'utf8'));
-            const kind = operatorInput && typeof operatorInput === 'object' && 'kind' in operatorInput ? operatorInput.kind : undefined;
-            if (kind === 'gsc-oauth') {
-                if (!gscOAuth) throw new Error('Private Search Console OAuth is unavailable');
-                const input = z.strictObject({ kind: z.literal('gsc-oauth'), enrollment: z.unknown() }).parse(operatorInput);
-                const store = await connectPrivateBrokerStore(databaseUrl);
-                try {
-                    const enrollment = await createPrivateGscOAuth(store, { ...gscOAuth, brokerId,
-                        key, fetcher: globalThis.fetch });
-                    try {
-                        process.stdout.write(`${await enrollment.beginEnrollment(input.enrollment)}\n`);
-                    } finally {
-                        await enrollment.callback.close();
-                    }
-                } finally {
-                    await store.close();
-                }
-                return;
-            }
             const pinned = await registerPrivateBrokerCredential(databaseUrl, operatorInput, brokerId);
             const schema = 'provider' in pinned.target ? PrivateWebhookEnrollmentPackageV1Schema
                 : 'kind' in pinned.target ? PrivateBrokerDataViewEnrollmentPackageV1Schema : DeploymentBrokerEnrollmentPackageV1Schema;
@@ -101,6 +85,24 @@ export async function startPrivateDeploymentBroker(env: NodeJS.ProcessEnv): Prom
             });
             process.stdout.write(`${JSON.stringify(enrollment)}\n`);
             return;
+        }
+        const oauthCallbackUrl = env.HAPPIER_PRIVATE_BROKER_OAUTH_CALLBACK_URL?.trim();
+        const oauthAppCallbackUrl = env.HAPPIER_PRIVATE_BROKER_OAUTH_APP_CALLBACK_URL?.trim();
+        const operatorApps = proofLifetimeMs !== undefined && oauthCallbackUrl && oauthAppCallbackUrl
+            ? readHostedBrokerOperatorApps(env) : undefined;
+        const installedPinJson = env.HAPPIER_CLOUD_BROKER_PIN_JSON;
+        if (rentalReceiptSeedFile && installedPinJson) {
+            const receiptPin = z.object({
+                brokerId: DeploymentIdentifierV1Schema,
+                rentalReceiptPublicKey: z.optional(z.string()),
+            }).parse(JSON.parse(installedPinJson));
+            if (receiptPin.rentalReceiptPublicKey !== undefined) {
+                if (receiptPin.brokerId !== brokerId) throw new Error('Broker rental receipt pin has a different Broker ID');
+                rentalReceiptSeed = await readPinnedBrokerReceiptSeed(
+                    (await readFile(rentalReceiptSeedFile, 'utf8')).trim(), receiptPin.rentalReceiptPublicKey,
+                ) ?? undefined;
+                if (!rentalReceiptSeed) throw new Error('Broker rental receipt seed does not match the installed pin');
+            }
         }
         const broker = await createPrivateDeploymentBroker({
             databaseUrl, brokerId, key, previousKeys, submissionTokens: submissionTokens.data,
@@ -113,10 +115,10 @@ export async function startPrivateDeploymentBroker(env: NodeJS.ProcessEnv): Prom
                 HAPPIER_COMPUTE_PROVIDERS: env.HAPPIER_COMPUTE_PROVIDERS,
                 HAPPIER_COMPUTE_PROVIDER_KEYS: env.HAPPIER_COMPUTE_PROVIDER_KEYS,
             },
-            gscOAuth,
+            operatorApps, oauthCallbackUrl, oauthAppCallbackUrl, slackWebhook: readHostedBrokerSlackWebhook(env),
+            restoredAt, proofLifetimeMs, rentalOperatorSigningPublicKey, rentalReceiptSeed,
         });
         try {
-            if (broker.gscOAuth) await broker.gscOAuth.callback.listen({ host: '127.0.0.1', port: gscCallbackPort });
             await broker.app.listen({ host: '127.0.0.1', port });
         } catch (error) {
             await broker.close();
@@ -129,6 +131,7 @@ export async function startPrivateDeploymentBroker(env: NodeJS.ProcessEnv): Prom
             unregister();
         }
     } finally {
+        rentalReceiptSeed?.fill(0);
         for (const { privateKey } of [key, ...previousKeys]) privateKey.fill(0);
     }
 }

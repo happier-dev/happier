@@ -25,6 +25,7 @@ import {
     stopSessionBackgroundProgram,
     type LocalServiceInventoryAnnotationStore,
     type LocalServiceInventoryRegistry,
+    type LocalServiceInventoryScanScope,
 } from './inventory/registry';
 import type { ProcessTreeTerminationInput, ProcessTreeTerminationResult } from '@/processes/terminate/terminateProcessTree';
 import { createLocalServiceInventoryRoutes, type LocalServiceInventoryRoutes } from './inventory/routes';
@@ -32,6 +33,7 @@ import {
     createLocalServicePreviewRegistry,
     registerLocalServicePreview,
     refreshManagedLocalServicePreviewOccurrences,
+    unregisterLocalServicePreview,
     type LocalServicePreviewRegistry,
 } from './preview/registry';
 import { createLocalServicePreviewRoutes, type LocalServicePreviewRoutes } from './preview/routes';
@@ -304,9 +306,9 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
     };
     const staleAfterMs = params.staleAfterMs ?? DEFAULT_LOCAL_SERVICE_CAPABILITIES.inventory.staleAfterMs;
     // `localServices.inventory` is server-represented (default-allow): the server is the gate.
-    // We cache the latest server-features snapshot (refreshed on each inventory tick) and resolve
-    // the decision against it. With no snapshot the decision is fail-closed (probe_failed) and the
-    // daemon does not scan — matching the connected-service quotas daemon gate.
+    // Detailed scans refresh the server-features snapshot. The socket-only loop reuses
+    // it while inventory is enabled and retries on its normal cadence when disabled or
+    // unresolved. With no snapshot the gate fails closed and the daemon does not scan.
     let cachedServerFeaturesSnapshot: CliServerFeaturesSnapshot | undefined;
     const resolveDecision = (): FeatureDecision => resolveCliFeatureDecision({
         featureId: 'localServices.inventory',
@@ -373,9 +375,13 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
                 return registered;
             },
             unregisterPreview: async (previewId) => {
-                const result = await previewRoutes.revoke({ machineId: params.machineId, previewId });
-                if (!result.ok) {
-                    throw new Error(result.reasonCode);
+                try {
+                    const result = await previewRoutes.revoke({ machineId: params.machineId, previewId });
+                    if (!result.ok) throw new Error(result.reasonCode);
+                } catch (error) {
+                    // The static asset lifecycle closes the listener even if Home is unavailable.
+                    unregisterLocalServicePreview(previewRegistry, previewId);
+                    throw error;
                 }
             },
         })
@@ -386,19 +392,22 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
         diagnostics: readonly LocalServiceInventoryDiagnostic[];
     }> | undefined;
     const runInventoryRefresh = async (
-        includeWorkspaceDetails: boolean,
+        scope: LocalServiceInventoryScanScope,
         onNative: (snapshot: NormalizedLocalServiceInventorySnapshot) => void,
     ): Promise<NormalizedLocalServiceInventorySnapshot> => {
         const previous = inventoryRegistry.getSnapshot();
+        const publish = async (snapshot: Parameters<typeof inventoryRegistry.replaceSnapshot>[0], scanUnavailable?: true) => {
+            if (scope !== 'listeners') return await publishInventorySnapshot(snapshot, false, { scanScope: scope, scanUnavailable });
+            inventoryRegistry.replaceSnapshot(snapshot, { scanScope: scope, scanUnavailable });
+            return inventoryRegistry.getSnapshot();
+        };
         const publishNonAuthoritativeInventory = async (diagnostics: readonly LocalServiceInventoryDiagnostic[], generatedAt: number) => {
             const { entries, ...previous } = inventoryRegistry.getSnapshot();
             const snapshot = nonAuthoritativeInventorySnapshot({ previous, machineId: params.machineId, now: generatedAt, diagnostics });
             onNative({ ...snapshot, entries });
-            return await publishInventorySnapshot(snapshot);
+            return await publish(snapshot, true);
         };
-        // Refresh the server-features snapshot before resolving the gate so a server that toggled
-        // the bit takes effect on the next tick (the refresh loop keeps it current).
-        await refreshServerFeaturesSnapshot();
+        if (scope !== 'listeners' || !isInventoryEnabled()) await refreshServerFeaturesSnapshot();
         let generatedAt = now();
         const decision = resolveDecision();
         if (!isInventoryEnabled()) {
@@ -420,11 +429,11 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
                 diagnostic,
             });
             onNative(snapshot);
-            return await publishInventorySnapshot(snapshot);
+            return await publish(snapshot, true);
         }
 
         // Finish Account/workspace transports before measuring native sockets.
-        if (includeWorkspaceDetails && workspaceFacts) {
+        if (scope === 'full' && workspaceFacts) {
             try {
                 const source = await readWorkspaceFacts();
                 declarationWatch.updateWorkspaceFacts(source);
@@ -443,12 +452,24 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
         const workspaceDiagnostics = lastWorkspaceFacts?.diagnostics ?? [];
         const sessionProcessPids = params.activeSessionProcessPids?.() ?? [];
         const internalProcessPids = [...params.internalProcessPids?.() ?? [process.pid], ...sessionProcessPids];
+        let result = await scan({ includeProcessFacts: false });
+        if (scope === 'listeners') {
+            generatedAt = now();
+            if (!hasAuthoritativeListenerFacts(result)) return await publishNonAuthoritativeInventory(result.diagnostics, generatedAt);
+            const snapshot = normalizeLocalServiceScan({
+                machineId: params.machineId, now: generatedAt,
+                previous: { ...previous, entries: inventoryRegistry.readListenerScan()?.entries ?? [] },
+                listeners: result.listeners, processes: result.processes, workspaces: [], ownership: [],
+                staleAfterMs, internalProcessPids, internalEndpointUrls: params.internalEndpointUrls?.(),
+            });
+            onNative(snapshot);
+            return await publish({ ...snapshot, diagnostics: result.diagnostics });
+        }
         const sessionTerminals = terminalRegistry.listSessionTerminals();
         const processSeeds = new Set([...sessionProcessPids, ...sessionTerminals.flatMap(terminal => terminal.pids)]);
         for (const root of params.readEndedProcessRoots?.() ?? []) {
             if ((root.owner.kind === 'terminal' || root.owner.kind === 'session') && root.owner.sessionId) processSeeds.add(root.pid);
         }
-        let result = await scan({ includeProcessFacts: false });
         if (result.readProcessFacts) {
             result = { ...result, processes: await result.readProcessFacts([...processSeeds]) };
         }
@@ -508,7 +529,7 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
                 enricher: params.pageTitleEnricher,
             });
         }
-        return await publishInventorySnapshot(snapshotWithDiagnostics);
+        return await publish(snapshotWithDiagnostics);
     };
 
     // Single-flight + coalesce manual refreshes onto one in-flight scan. The periodic loop
@@ -517,12 +538,13 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
     // `lsof`/`/proc`/`netstat` scan and resolve to the same snapshot instead of stacking a
     // second scan on a busy daemon.
     type InventoryRefreshFlight = {
-        includesWorkspaceDetails: boolean;
+        scope: LocalServiceInventoryScanScope;
         nativePending: boolean;
         native: Promise<NormalizedLocalServiceInventorySnapshot>;
         full: Promise<NormalizedLocalServiceInventorySnapshot>;
     };
     let currentRefresh: InventoryRefreshFlight | null = null;
+    const scanDepth: Record<LocalServiceInventoryScanScope, number> = { listeners: 0, summary: 1, full: 2 };
     const observeNative = async (pending: Promise<NormalizedLocalServiceInventorySnapshot>, signal?: AbortSignal) => {
         if (signal) {
             await waitForChangeOrDeadline({ signal, waitForChange: () => pending.then(() => undefined) });
@@ -532,13 +554,13 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
     };
     const refreshInventory = (
         request?: Parameters<LocalServicesDaemonRuntime['refreshInventoryNow']>[0],
-        includeWorkspaceDetails = true,
+        scope: LocalServiceInventoryScanScope = 'full',
     ): Promise<NormalizedLocalServiceInventorySnapshot> => {
         const signal = request?.stage === 'native' ? request.signal : undefined;
         if (signal?.aborted) return Promise.reject(signal.reason);
         if (currentRefresh) {
-            if (includeWorkspaceDetails && !currentRefresh.includesWorkspaceDetails) {
-                const successor = () => refreshInventory(request);
+            if (scanDepth[scope] > scanDepth[currentRefresh.scope]) {
+                const successor = () => refreshInventory(request, scope);
                 const fresh = currentRefresh.full.then(successor, successor);
                 return request?.stage === 'native' ? observeNative(fresh, signal) : fresh;
             }
@@ -559,31 +581,25 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
         });
         // Ordinary inventory callers need not subscribe to the intermediate native stage.
         void native.catch(() => undefined);
-        if (!includeWorkspaceDetails) lastInventoryObservationAt = null;
-        const flight: InventoryRefreshFlight = { includesWorkspaceDetails: includeWorkspaceDetails, nativePending: true, native, full: Promise.resolve().then(async () => {
+        const flight: InventoryRefreshFlight = { scope, nativePending: true, native, full: Promise.resolve().then(async () => {
             try {
-                let observedAt: number | null = null;
-                const published = await runInventoryRefresh(includeWorkspaceDetails, snapshot => {
-                    observedAt = snapshot.generatedAt;
+                return await runInventoryRefresh(scope, snapshot => {
                     flight.nativePending = false;
                     resolveNative(snapshot);
                 });
-                if (includeWorkspaceDetails) lastInventoryObservationAt = observedAt;
-                return published;
             } catch (error) {
                 const nativeFailed = flight.nativePending;
                 if (nativeFailed) {
                     flight.nativePending = false;
                     rejectNative(error);
                 }
-                if (includeWorkspaceDetails) lastInventoryObservationAt = now();
                 const { entries: _visibleEntries, ...previous } = inventoryRegistry.getSnapshot();
                 inventoryRegistry.replaceSnapshot(nonAuthoritativeInventorySnapshot({
                     previous,
                     machineId: params.machineId,
                     now: now(),
                     diagnostics: [{ code: 'local_services_inventory_scan_failed', severity: 'error' }],
-                }));
+                }), { scanScope: scope, scanUnavailable: true });
                 (params.onError ?? ((error) => logger.debug('[DAEMON RUN] Local-service inventory refresh failed', error)))(error);
                 // Full readers consume the scan owner's typed failure alongside independent
                 // declarations. Native-only consumers still reject: no socket facts were read.
@@ -603,18 +619,12 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
     const refreshInventoryNow: LocalServicesDaemonRuntime['refreshInventoryNow'] = request => refreshInventory(request);
 
     const scanIntervalMs = params.refreshIntervalMs ?? DEFAULT_LOCAL_SERVICE_CAPABILITIES.inventory.refreshIntervalMs;
-    // Discovery freshness is independent of the last material publication's watch cursor.
-    let lastInventoryObservationAt: number | null = null;
-
-    // The mounted inventory observation holds demand across individual value replies.
-    // The Machine summary publisher is passive and owns no observation lifetime.
-    // Plain inventory reads stay fresh through the same single-flight owner.
-    let activeInventoryWatchers = 0;
-    const ensureFreshInventory = async (): Promise<void> => {
-        if (lastInventoryObservationAt !== null && now() - lastInventoryObservationAt < scanIntervalMs) {
-            return;
-        }
-        await refreshInventoryNow();
+    const ensureFreshInventory = async (scope: 'full' | 'listeners' = 'full'): Promise<void> => {
+        const observedAt = inventoryRegistry.readObservationAt(scope);
+        const needsListenerDecision = scope === 'listeners' && !isInventoryEnabled();
+        const narrowerRefresh = scope === 'full' && currentRefresh && currentRefresh.scope !== 'full';
+        if (!needsListenerDecision && !narrowerRefresh && observedAt !== undefined && now() - observedAt < scanIntervalMs) return;
+        await refreshInventory(undefined, scope);
     };
 
     const loop: SingleFlightIntervalLoopHandle | null = params.startLoop === false
@@ -622,18 +632,17 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
         : startSingleFlightIntervalLoop({
             intervalMs: scanIntervalMs,
             task: async () => {
-                if (activeInventoryWatchers === 0) {
-                    return;
-                }
-                await refreshInventoryNow();
+                if (inventoryRoutes.watcherCount() > 0) await refreshInventoryNow();
+                else if (inventoryRoutes.hasListenerDemand()) await refreshInventory(undefined, 'listeners');
             },
             onError: params.onError ?? ((error) => logger.debug('[DAEMON RUN] Local-service inventory refresh failed', error)),
             unref: true,
         });
     const updateInventoryDemand = (): void => {
-        if (activeInventoryWatchers > 0) loop?.resume();
+        const full = inventoryRoutes.watcherCount() > 0;
+        if (full || inventoryRoutes.hasListenerDemand()) loop?.resume();
         else loop?.pause();
-        declarationWatch.setDemand(activeInventoryWatchers > 0);
+        declarationWatch.setDemand(full);
     };
 
     let processRefreshPending = false;
@@ -644,7 +653,7 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
         const refresh = () => {
             processRefreshPending = false;
             if (endpointCancellation.signal.aborted) return;
-            void refreshInventory(undefined, inventoryRoutes.hasLifecycleDemand()).catch(params.onError ?? (error => {
+            void refreshInventory(undefined, inventoryRoutes.hasLifecycleDemand() ? 'full' : 'summary').catch(params.onError ?? (error => {
                 logger.debug('[DAEMON RUN] Session program inventory refresh failed', error);
             }));
         };
@@ -660,10 +669,9 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
         getSummary: () => summary,
         refreshSnapshot: refreshInventoryNow,
         ensureFreshSnapshot: ensureFreshInventory,
-        onWatcherCountChanged: (count) => {
-            activeInventoryWatchers = count;
-            updateInventoryDemand();
-        },
+        ensureFreshListeners: () => ensureFreshInventory('listeners'),
+        isInventoryEnabled,
+        onWatcherCountChanged: updateInventoryDemand,
         async observeLauncherScopes(scopes, signal) {
             const paths = (await Promise.all(scopes.map(scope => scannedLauncherFeed.resolveWorkspaceScope(scope))))
                 .flatMap(roots => roots ?? []);
@@ -728,7 +736,12 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
         now,
     });
     let declarationObservationFailure: LocalServiceInventoryDiagnostic | undefined;
-    const publishInventorySnapshot = async (snapshot?: Parameters<typeof inventoryRegistry.replaceSnapshot>[0], previewRegistrationChanged = false): Promise<NormalizedLocalServiceInventorySnapshot> => {
+    let publishedWorktreePortDefinitions = scannedLauncherFeed.getObservedWorktreePortDefinitions();
+    const publishInventorySnapshot = async (
+        snapshot?: Parameters<typeof inventoryRegistry.replaceSnapshot>[0],
+        previewRegistrationChanged = false,
+        scan?: Parameters<typeof inventoryRegistry.replaceSnapshot>[1],
+    ): Promise<NormalizedLocalServiceInventorySnapshot> => {
         // Scan ticks project admitted declarations and endpoint-free managed occurrences. Reuse
         // the real launcher projection so suppressing observation metadata cannot hide those
         // changes, or give a second implementation authority over its material fields.
@@ -740,8 +753,11 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
             snapshot?.entries ?? inventoryRegistry.readScannedEntries());
         // A registration's direct binding can change without changing a launcher
         // row (for example its initial path). Preview readers still need that wake.
-        const invalidate = previewRegistrationChanged || !isDeepStrictEqual(publishedLauncherTargets, launcher.targets);
+        const portDefinitions = scannedLauncherFeed.getObservedWorktreePortDefinitions();
+        const invalidate = previewRegistrationChanged || publishedWorktreePortDefinitions !== portDefinitions
+            || !isDeepStrictEqual(publishedLauncherTargets, launcher.targets);
         publishedLauncherTargets = launcher.targets;
+        publishedWorktreePortDefinitions = portDefinitions;
         // Only native scans replace listener facts. The registry's public snapshot
         // omits forgotten entries and cannot replace its retained scan authority.
         if (snapshot) {
@@ -750,7 +766,7 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
             inventoryRegistry.replaceSnapshot({ ...snapshot, recordedProgramFailures, diagnostics: [
                 ...snapshot.diagnostics.filter(item => item.code !== 'local_services_declaration_observation_unavailable'),
                 ...(declarationObservationFailure ? [declarationObservationFailure] : []),
-            ] }, { invalidate });
+            ] }, { ...scan, invalidate });
         } else if (invalidate) inventoryRegistry.invalidate(previewRegistrationChanged ? 'preview' : undefined);
         return inventoryRegistry.getSnapshot();
     };

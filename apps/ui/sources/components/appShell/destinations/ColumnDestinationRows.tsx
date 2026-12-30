@@ -12,6 +12,7 @@ import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import {
     BROWSE_EXISTING_SESSIONS_DESTINATION_ID,
     SEARCH_DESTINATION_ID,
+    isCompactAppDestinationInvokable,
     isCompactAppDestinationVisible,
     resolveCurrentAppDestination,
     selectAppDestinationsInPlacement,
@@ -32,7 +33,7 @@ import {
 import { sessionListStyles } from '@/components/sessions/shell/sessionListStyles';
 import { useCollectionRowSelectedOnPlaneFill } from '@/components/ui/lists/collection/CollectionList';
 import { useLocalSetting } from '@/sync/domains/state/storage';
-import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
+import { buildActionRowAccessibilityLabel } from '@/components/ui/lists/actionRowAccessibility';
 import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
 import { useIsTablet } from '@/utils/platform/responsive';
 
@@ -175,6 +176,7 @@ export const ColumnRow = React.memo(function ColumnRow(props: Readonly<{
         titleLines={1}
         quietTitle
         subtitle={props.subtitle}
+        accessibilityLabel={props.disabled && props.subtitle ? buildActionRowAccessibilityLabel([props.title, props.subtitle]) : undefined}
         subtitleLines={1}
         // `icon`, not `leftElement`: only `icon` is resized to the density's glyph scale.
         icon={<Icon name={props.icon} color={theme.colors.text.secondary} />}
@@ -247,15 +249,11 @@ export const ColumnDestinationRows = React.memo(function ColumnDestinationRows(p
                 />
             ))}
             {destinations.map((destination) => {
-                const subtitle = destination.kind === 'plugin' && destination.availability === 'unavailable'
-                    ? resolveReasonCopy({
-                        reasonCode: destination.unavailableReason,
-                        kind: 'pluginRuntime',
-                    }).message
-                    : undefined;
+                const invokable = isCompactAppDestinationInvokable(destination);
+                const subtitle = destination.kind === 'plugin' ? destination.unavailableCopy?.message : undefined;
                 return <ColumnRow
                     key={destination.id}
-                    href={destination.activation === 'navigate' && destination.availability === 'available' ? destination.routePath : null}
+                    href={destination.activation === 'navigate' && invokable ? destination.routePath : null}
                     testID={destinationRowTestId(destination)}
                     title={destination.title}
                     icon={destination.icon}
@@ -264,9 +262,9 @@ export const ColumnDestinationRows = React.memo(function ColumnDestinationRows(p
                         <CompactAppDestinationBadge destination={destination} />
                     ) : undefined}
                     rowHeight={rowHeight}
-                    disabled={destination.availability !== 'available'}
+                    disabled={!invokable}
                     selected={destination.id === currentId}
-                    onPress={destination.availability === 'available'
+                    onPress={invokable
                         ? () => activate(destination, { searchScope: props.universalSearchScope })
                         : undefined}
                 />;

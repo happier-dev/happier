@@ -68,14 +68,7 @@ type InspectorPluginSummary = Readonly<{
   diagnostics?: readonly InspectorPluginDiagnostic[];
 }>;
 
-type InspectorReloadSummary = Readonly<{
-  ok: boolean;
-  generation?: number | null;
-  changedPluginIds?: readonly string[];
-  affectedPluginIds?: readonly string[];
-  registryStatus?: string | null;
-  diagnostics?: readonly InspectorPluginDiagnostic[];
-}>;
+type InspectorReloadResult = Readonly<{ ok: boolean }>;
 
 type InspectorRequestError = Readonly<{
   message: string;
@@ -158,22 +151,12 @@ function readPluginsListResult(result: unknown):
   return { ok: true, plugins: Array.isArray(record.plugins) ? record.plugins.filter(isPluginSummary) : [] };
 }
 
-function readReloadResult(result: unknown): InspectorReloadSummary | null {
-  if (!result || typeof result !== 'object') {
-    return null;
+function readReloadResult(result: unknown): InspectorReloadResult | null {
+  if (result && typeof result === 'object' && 'ok' in result && typeof result.ok === 'boolean') {
+    // The development Action owns the status and diagnostics copied by the user.
+    return { ...result, ok: result.ok };
   }
-  const record = result as Record<string, unknown>;
-  if (typeof record.ok !== 'boolean') {
-    return null;
-  }
-  return {
-    ok: record.ok,
-    generation: typeof record.generation === 'number' ? record.generation : null,
-    changedPluginIds: Array.isArray(record.changedPluginIds) ? record.changedPluginIds as readonly string[] : [],
-    affectedPluginIds: Array.isArray(record.affectedPluginIds) ? record.affectedPluginIds as readonly string[] : [],
-    registryStatus: typeof record.registryStatus === 'string' ? record.registryStatus : null,
-    diagnostics: Array.isArray(record.diagnostics) ? record.diagnostics as readonly InspectorPluginDiagnostic[] : [],
-  };
+  return null;
 }
 
 function readErrorMessage(error: unknown): string | undefined {
@@ -235,7 +218,7 @@ export function InspectorSurface({ hostApi, signal, surface, subPath }: Inspecto
   const inventoryRead = React.useRef<Promise<void> | null>(null);
   const [error, setError] = React.useState<InspectorSurfaceError | null>(null);
   const [reloadingPluginId, setReloadingPluginId] = React.useState<string | null>(null);
-  const [lastReload, setLastReload] = React.useState<InspectorReloadSummary | null>(null);
+  const [lastReload, setLastReload] = React.useState<InspectorReloadResult | null>(null);
   const [quickActionsMenuOpen, setQuickActionsMenuOpen] = React.useState(false);
   const [selfCheckSettlement, setSelfCheckSettlement] = React.useState<InspectorSelfCheckSettlement>('not-run');
   const [quickActionsContextMenuOpen, setQuickActionsContextMenuOpen] = React.useState(false);
@@ -541,14 +524,6 @@ export function InspectorSurface({ hostApi, signal, surface, subPath }: Inspecto
           accessoryOutsidePressable
           accessoryWraps
         />
-        {canOpenSurface ? (
-          <Item
-            testID="inspector-open-diagnostics"
-            title={text('plugins.inspector.surface.openDiagnostics', 'Open diagnostics')}
-            subtitle={text('plugins.inspector.surface.openDiagnosticsHint', 'Per-plugin diagnostic details on their own page.')}
-            onPress={() => { void openLocation('diagnostics'); }}
-          />
-        ) : null}
       </ItemGroup>
       <ItemGroup
         testID="inspector-inventory-title"
@@ -659,26 +634,6 @@ export function InspectorSurface({ hostApi, signal, surface, subPath }: Inspecto
                 ? text('plugins.inspector.surface.reloadSucceeded', 'Last reload succeeded')
                 : text('plugins.inspector.surface.reloadFailed', 'Last reload failed')}
             />
-            {lastReload.registryStatus ? (
-              <Text
-                value={text(
-                  'plugins.inspector.surface.registryStatus',
-                  'Registry: {status}',
-                  { status: lastReload.registryStatus },
-                )}
-                variant="micro"
-                tone="secondary"
-              />
-            ) : null}
-            {lastReload.changedPluginIds && lastReload.changedPluginIds.length > 0 ? (
-              <Text
-                value={text(
-                  'plugins.inspector.surface.changedPlugins',
-                  'Changed: {plugins}',
-                  { plugins: lastReload.changedPluginIds.join(', ') },
-                )}
-              />
-            ) : null}
             <CodeBlock
               code={lastReloadJson}
               language="json"

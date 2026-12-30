@@ -2,6 +2,9 @@
 import { act, cloneElement, useState, type ReactElement } from 'react';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { PluginActionConfirmationV2Schema } from '@happier-dev/protocol';
+import { projectTargetActionApprovalInput, resolveTargetActionConfirmationPresentation } from '@happier-dev/protocol/actions/actionApprovalPresentation';
+import { accountDefinition } from '../accountActions.js';
 import { definePlugin, type JsonValue } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit, createSurfaceContextFixture, type PluginTestServicesFixture, type PluginUiTestkitExecuteActionInput } from '@happier-dev/plugin-sdk/testing';
 import { dataForSeoAccountRef, dataForSeoBrokenBacklinksRef, dataForSeoKeywordGapRef, seoChecksProtocol } from '@happier-dev/seo-protocol/v1';
@@ -15,7 +18,9 @@ import {
 import { gscServiceRef, PRODUCT_CONTEXT_PATH, SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import { renderSurface as renderGrowthColumn } from './GrowthColumnSurface.js';
 import { useSeoPrivateDeployLabels } from './historyReads.js';
+import { formatSeoWeekdayDay } from './seoIntlCache.js';
 import { SEO_SITES_RESOURCE } from './siteReads.js';
+import { createTriageEphemeralSharedScopeOriginFixture } from '../../../triage/src/ui/window/ephemeralSharedScope.test-support.js';
 import { defineUiSurface } from '@happier-dev/plugin-ui';
 import { createPluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
 import { saveSiteInput, sites } from '../sites.js';
@@ -31,7 +36,7 @@ import {
   growthGscDimensionRowPrefix,
   growthGscSyncStateRowId,
 } from '@happier-dev/protocol/growth/gscRowsV1';
-import type { GrowthRow } from '@happier-dev/plugin-sdk/protocol';
+import type { GrowthPlacementRecord, GrowthRow } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 
 let mounted: MountedSeo | undefined;
@@ -148,12 +153,29 @@ function changeResearchField(label: string, value: string) {
 }
 
 describe('the site surface', () => {
-  it.each([undefined, 'cloud', 'machine'] as const)('only promises a deploy crawl with a saved schedule on this placement (%s)', async placementKind => {
+  it.each([
+    [undefined, 'missing'],
+    ['cloud', 'active'],
+    ['machine', 'active'],
+    ['machine', 'missing'],
+    ['machine', 'paused'],
+    ['machine', 'unreadable'],
+  ] as const)('only promises a deploy crawl with an active schedule on this placement (%s, %s)', async (placementKind, schedule) => {
     const site = { ...SITES[0]!, crawlAfterDeploy: true, ...(placementKind ? {
       workflowTriggers: { deploy: { automationId: 'deploy-crawl', triggerId: 'deploy', placementKind } },
     } : {}) };
     const boundary = handlers(false, []);
+    let deployScheduleReads = 0;
     mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction: async call => {
+      if (call.action === 'workflow.trigger.list') {
+        deployScheduleReads++;
+        expect(call.input).toEqual({ automationId: 'deploy-crawl' });
+        return json({ sets: schedule === 'missing' ? [] : [{
+          automationId: 'deploy-crawl', revision: 1, enabled: true,
+          health: schedule === 'unreadable' ? 'source_unavailable' : 'available',
+          triggers: [{ id: 'deploy', kind: 'pluginEvent', enabled: schedule !== 'paused' }],
+        }] });
+      }
       const { localId } = call.action as { localId?: string };
       if (localId === SEO_ACTION_IDS.sitesList) return json({ items: [site], nextCursor: null });
       if (localId === SEO_ACTION_IDS.sitePlacement) return json({
@@ -161,8 +183,13 @@ describe('the site surface', () => {
       });
       return boundary.executeAction(call);
     } }, { siteId: site.id });
-    await vi.waitFor(() => expect(mounted!.byTestId('seo-crawls')).not.toBeNull());
-    expect(mounted.byTestId('seo-crawls')?.textContent?.includes('Each deploy starts a crawl.')).toBe(placementKind === 'machine');
+    await vi.waitFor(() => {
+      const crawls = mounted!.byTestId('seo-crawls');
+      expect(crawls).not.toBeNull();
+      expect(crawls?.textContent?.includes('Set to crawl after each deploy.'))
+        .toBe(placementKind === 'machine' && schedule === 'active');
+      expect(deployScheduleReads).toBe(placementKind === 'machine' ? 1 : 0);
+    });
   });
 
   it.each(['cloud', 'machine'] as const)('shows a failed daily Search Console run on the %s beside the last available data, and clears it after recovery', async placementKind => {
@@ -236,6 +263,26 @@ describe('the site surface', () => {
     await settle(mounted, second!.displayName);
     expect(mounted.text()).toContain(second!.displayName);
     expect(nameField()).toBeNull();
+  });
+
+  it('reads the list again before saying that a Site opened right after it was added is gone', async () => {
+    const snapshot = (items: typeof SITES) => {
+      const bytes = new TextEncoder().encode(JSON.stringify({ items }));
+      return { ...history, bytes, digest: computePluginUiArtifactSha256DigestV1(bytes) };
+    };
+    const [first, added] = SITES;
+    const next = Promise.withResolvers<ReturnType<typeof snapshot>>();
+    const readSitesResource = vi.fn(async () => next.promise).mockImplementationOnce(async () => snapshot([first!]));
+    mounted = await mountSeoSurface(renderSeoSurface, { ...handlers(false, []), readSitesResource }, { siteId: added!.id });
+    await vi.waitFor(() => expect(readSitesResource).toHaveBeenCalledTimes(2));
+    expect(mounted.text()).toContain('Reading the site');
+    expect(mounted.text()).not.toContain('This site could not be read');
+    await act(async () => next.resolve(snapshot([first!, added!])));
+    await settle(mounted, added!.displayName);
+
+    // A Site that is still missing after the fresh read is gone.
+    await act(async () => mounted!.kit.updateLaunchInput(json({ siteId: 'removed-site' })));
+    await settle(mounted, 'This site could not be read');
   });
 
   it('uses one Account Site read when the desktop rail directly opens the selected site', async () => {
@@ -454,6 +501,9 @@ describe('the site surface', () => {
   it('reads the selected deploy’s Search impact on demand and keeps missing top rows distinct', async () => {
     const boundary = handlers(false, []);
     const deployCrawlId = 'crawl-142';
+    const site = liveSites(() => SITES.map(item => item.id === 'site-fathom'
+      ? { ...item, bingProperty: 'https://fathom.dev/' }
+      : item));
     const countryReport = Promise.withResolvers<JsonValue>();
     const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
       const { localId } = call.action as { localId?: string };
@@ -466,11 +516,15 @@ describe('the site surface', () => {
           after: { startDate: '2026-03-23', endDate: '2026-03-29' },
           changes: [{ url: 'https://fathom.dev/measured-drop', impressionsDelta: input.country ? -8 : -26 },
             { url: 'https://fathom.dev/unobserved', impressionsDelta: null, status: 'not_in_top_rows', beforeImpressions: 80 }],
+        }, bingDeployComparison: {
+          status: 'comparable',
+          before: { startDate: '2026-03-16', endDate: '2026-03-22', clicks: 0, impressions: 70 },
+          after: { startDate: '2026-03-23', endDate: '2026-03-29', clicks: 14, impressions: 140 },
         } });
       }
       return boundary.executeAction(call);
     });
-    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: 'site-fathom' });
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, ...site.host, executeAction }, { siteId: 'site-fathom' });
     await settle(mounted, '11.7k');
     mounted.measure('seo-overview-chart', 900);
     const comparisonCalls = () => executeAction.mock.calls.filter(([{ input }]) =>
@@ -489,6 +543,11 @@ describe('the site surface', () => {
     expect(mounted.text()).toContain('−26');
     expect(mounted.text()).toContain('/unobserved');
     expect(mounted.text()).toContain('Outside the reported top pages');
+    expect(mounted.text()).toContain('Google Search Console');
+    expect(mounted.text()).toContain('Bing Webmaster Tools');
+    expect(mounted.text()).toContain('Clicks 0 → 14');
+    expect(mounted.text()).toContain('Bing Webmaster Tools shows single pages');
+    expect(mounted.text()).not.toContain('Microsoft:');
 
     await settle(mounted, 'All countries');
     await mounted.pressByName('Country: All countries');
@@ -510,6 +569,34 @@ describe('the site surface', () => {
     expect(comparisonCalls().at(-1)?.[0].input).not.toHaveProperty('country');
     expect(executeAction.mock.calls.filter(([call]) => isCountryChoices(call.input))).toHaveLength(1);
 
+  });
+
+  it('opens Bing Search impact without a Google connection or chart', async () => {
+    const boundary = handlers(false, []);
+    const site = liveSites(() => SITES.map(item => item.id === 'site-fathom'
+      ? { ...item, bingProperty: 'https://fathom.dev/', gscProperty: null, gscConnectedAccountId: null }
+      : item));
+    const readComparison = vi.fn(async (_input: unknown) => json({
+      deployComparison: { status: 'awaiting_final_data', changes: [] },
+      bingDeployComparison: { status: 'insufficient_data' },
+    }));
+    const executeAction = async (call: Parameters<typeof boundary.executeAction>[0]) => {
+      if ((call.action as { localId?: string }).localId !== SEO_ACTION_IDS.gscReport) return boundary.executeAction(call);
+      const input = call.input as { comparisonOnly?: boolean };
+      if (input.comparisonOnly) return readComparison(input);
+      return json({ ...REPORT, daily: [], latestFinalDate: null });
+    };
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, ...site.host, executeAction }, { siteId: 'site-fathom' });
+    await settle(mounted, 'Search impact · 4f2a91c');
+    expect(readComparison).not.toHaveBeenCalled();
+    await mounted.pressByName('Search impact · 4f2a91c');
+    await settle(mounted, 'Some days have no Bing numbers yet.');
+    expect(mounted.text()).toContain('Some days have no Bing numbers yet.');
+    // The page note belongs to a comparison; without one it says nothing the person can use.
+    expect(mounted.text()).not.toContain('Bing Webmaster Tools shows single pages');
+    expect(readComparison.mock.calls).toEqual([[{
+      compareDeployCrawlId: 'crawl-142', comparisonOnly: true, siteId: 'site-fathom',
+    }]]);
   });
 
   it('refreshes an open deploy’s Search impact when Search Console sync supplies final days', async () => {
@@ -850,7 +937,9 @@ describe('the site surface', () => {
     await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Keywords' })));
     await settle(mounted, 'No list attached to this site yet.');
     await pressPaidResearchControl(mounted, 'AI mentions');
+    expect(mounted.text()).toContain('Still missing: DataForSEO account, Questions, Location code, Language code');
     await pressPaidResearchControl(mounted, 'Choose DataForSEO account');
+    expect(mounted.text()).toContain('Still missing: Questions, Location code, Language code');
     await act(async () => {
       changeResearchField('Questions', 'best analytics tool\n\n cookie-free analytics \nprivacy analytics\nbest analytics tool');
       changeResearchField('Location code', '2826');
@@ -887,6 +976,136 @@ describe('the site surface', () => {
     }));
   });
 
+  it('checks live Overviews and reopens saved history with no additional paid calls', async () => {
+    const site = SITES[0]!;
+    const boundary = handlers(false, []);
+    const credentialRef = { service: dataForSeoAccountRef, accountId: 'research' };
+    const openResource = vi.fn(async () => {});
+    const summary = { provider: 'dataforseo', surface: 'google_ai_overview', domain: 'fathom.dev',
+      locationCode: 2826, languageCode: 'en', observedAtMs: NOW, cited: 1, successful: 2, total: 3 };
+    const paidSearch = vi.fn((_input: unknown) => json({
+      ...summary, observations: [
+        { query: 'best analytics tool', status: 'shown', citedPages: ['https://fathom.dev/docs'] },
+        { query: 'cookie-free analytics', status: 'not_shown' },
+        { query: 'privacy analytics', status: 'failed', code: 'rate_limited' },
+      ], saved: { artifactId: 'new-overview' },
+    }));
+    const historyReads = vi.fn();
+    const admissions = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+    mounted = await mountSeo(() => <SeoSiteSurface siteId={site.id} initialSite={site} now={NOW} />, {
+      ...boundary, openResource,
+      async openConnectedAccounts() { return { kind: 'selected', account: credentialRef }; },
+      async executeAction(call) {
+        const { action, input } = call;
+        if (action === 'artifact.list') {
+          historyReads(input);
+          return json({ items: [
+            ...(paidSearch.mock.calls.length ? [{
+              artifactId: 'new-overview', header: { aiOverview: summary },
+            }] : []),
+            { artifactId: 'old-overview', header: { title: 'Renamed report', aiOverview: {
+              ...summary, observedAtMs: NOW - 86_400_000, cited: 1, successful: 1, total: 1,
+            } } },
+            { artifactId: 'other-site', header: { aiOverview: {
+              ...summary, domain: 'other.fathom.dev',
+            } } },
+            { artifactId: 'other-market', header: { aiOverview: {
+              ...summary, locationCode: 2840, cited: 0, successful: 5, total: 5,
+            } } },
+          ] });
+        }
+        if (typeof action === 'object' && action !== null && 'localId' in action) {
+          if (action.localId === 'ai/google-overviews') {
+            if (!admissions()) throw new PluginError({ code: 'plugin_action_current_intent_rejected' });
+            return paidSearch(input);
+          }
+          if (action.localId === SEO_ACTION_IDS.keywordsList) return json({ items: [], nextCursor: null });
+        }
+        return boundary.executeAction(call);
+      },
+    });
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Keywords' })));
+    await settle(mounted, 'No list attached to this site yet.');
+    await pressPaidResearchControl(mounted, 'AI mentions');
+    expect(historyReads).not.toHaveBeenCalled();
+    await pressPaidResearchControl(mounted, 'Choose DataForSEO account');
+    await act(async () => {
+      changeResearchField('Questions', 'best analytics tool\ncookie-free analytics\nprivacy analytics');
+      changeResearchField('Location code', '2826');
+      changeResearchField('Language code', 'en');
+    });
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('radio', { name: 'Google AI Overviews' })));
+    expect(mounted.text()).toMatch(/Queries: 3 · up to \S*\$0\.018 in total/);
+    expect(mounted.text()).toContain('United Kingdom · English');
+    expect(mounted.text()).not.toContain('Still missing');
+    await settle(mounted, 'Saved runs shown');
+    expect(mounted.text()).toContain('United States · English');
+    expect(mounted.text()).not.toContain('2840 · en');
+    expect(paidSearch).not.toHaveBeenCalled();
+    expect(historyReads).toHaveBeenCalledExactlyOnceWith({
+      kind: 'seo.ai-overview.v1', sort: 'created_desc',
+    });
+
+    await pressPaidResearchControl(mounted, 'Check Google AI Overviews');
+    await vi.waitFor(() => expect(admissions).toHaveBeenCalledOnce());
+    expect(paidSearch).not.toHaveBeenCalled();
+    await pressPaidResearchControl(mounted, 'Check Google AI Overviews');
+    await settle(mounted, 'https://fathom.dev/docs');
+    expect(await mounted.kit.findByRole('link', { name: 'https://fathom.dev/docs' })).toBeDefined();
+    expect(mounted.text()).toContain('No Overview shown');
+    expect(mounted.text()).toContain('Not measured');
+    expect(mounted.text()).toContain('Cited for 1 of 2 measured queries.');
+    await settle(mounted, 'Cited for 2 of 3 measured queries.');
+    expect(mounted.text()).toContain('Not measured: 1.');
+    expect(historyReads).toHaveBeenCalledTimes(2);
+    expect(paidSearch).toHaveBeenCalledExactlyOnceWith({
+      credentialRef, domain: site.baseUrl, queries: ['best analytics tool', 'cookie-free analytics', 'privacy analytics'],
+      locationCode: 2826, languageCode: 'en',
+    });
+    await pressPaidResearchControl(mounted, 'Cancel');
+    await pressPaidResearchControl(mounted, 'AI mentions');
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('radio', { name: 'Google AI Overviews' })));
+    await settle(mounted, 'Saved runs shown');
+    const savedRuns = await mounted!.kit.getAllByRole('button', { name: 'Open' });
+    await act(async () => mounted!.kit.press(savedRuns[1]!));
+    expect(openResource).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      resource: { kind: 'artifact', artifactId: 'old-overview' },
+    }));
+    expect(paidSearch).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the last DataForSEO account and market chosen when paid research is opened again', async () => {
+    const site = SITES[0]!;
+    const boundary = handlers(false, []);
+    const scope = createTriageEphemeralSharedScopeOriginFixture().forExecutionOrigin('machine');
+    const openConnectedAccounts = vi.fn(async () => ({ kind: 'selected' as const,
+      account: { service: dataForSeoAccountRef, accountId: 'research' } }));
+    const open = async () => {
+      mounted = await mountSeoSurface(defineUiSurface(() => <SeoSiteSurface siteId={site.id} initialSite={site} now={NOW} />), {
+        ...boundary, openConnectedAccounts,
+        executeAction: async call => (call.action as { localId?: string }).localId === SEO_ACTION_IDS.keywordsList
+          ? json({ items: [], nextCursor: null }) : boundary.executeAction(call),
+      }, undefined, undefined, undefined, undefined, scope);
+      await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Keywords' })));
+      await settle(mounted, 'No list attached to this site yet.');
+    };
+    await open();
+    await pressPaidResearchControl(mounted!, 'AI mentions');
+    await pressPaidResearchControl(mounted!, 'Choose DataForSEO account');
+    await act(async () => {
+      changeResearchField('Location code', '2826');
+      changeResearchField('Language code', 'en');
+    });
+    await pressPaidResearchControl(mounted!, 'Cancel');
+    await mounted!.dispose();
+    await open();
+    await pressPaidResearchControl(mounted!, 'Competitor keyword gap');
+    expect(mounted!.text()).toContain('Account selected');
+    expect(mounted!.text()).toContain('United Kingdom · English');
+    expect(mounted!.text()).toContain('Still missing: Competitor domain');
+    expect(openConnectedAccounts).toHaveBeenCalledOnce();
+  });
+
   it('opens the latest Deploy Diff directly and follows an explicit historical selection into the agent', async () => {
     const sessions: unknown[] = [];
     const boundary = handlers(false, sessions);
@@ -921,7 +1140,7 @@ describe('the site surface', () => {
     expect(auditText()).toContain('/previous-regression');
     await mounted.pressByName('Investigate and draft fix PR');
     expect.soft(directDiff).toContain(`Crawl ${CRAWLS[0]!.crawlId}`);
-    expect(sessions[1]).toMatchObject({ skills: ['seo-regressions'], prompt: expect.stringMatching(/site-fathom.*crawl-141/s) });
+    expect(sessions[1]).toMatchObject({ skills: ['seo-regressions'], prompt: expect.stringMatching(/fathom\.dev.*crawl-141/s) });
   });
 
   it('uses the bound Search Console account and requests the next diff page on demand', async () => {
@@ -932,7 +1151,7 @@ describe('the site surface', () => {
       if (localId !== SEO_ACTION_IDS.crawlDiff) return boundary.executeAction(call);
       const { crawlId, after } = call.input as { crawlId: string; after?: string };
       return json({ crawlId, previousCrawlId: 'earlier', banners: [], nextCursor: after ? null : 'next',
-        counts: { critical: after ? 1 : 0, warning: 0, info: 0 },
+        counts: { critical: after ? 1 : 0, warning: after ? 0 : 1, info: 0 },
         changes: after ? [{ code: 'became_noindex', severity: 'Critical', url: 'https://fathom.dev/later-regression',
           previous: null, current: null }] : [] });
     });
@@ -956,18 +1175,18 @@ describe('the site surface', () => {
       (action as { localId?: string }).localId === SEO_ACTION_IDS.crawlDiff);
     await vi.waitFor(() => expect(diffRequests()).toHaveLength(1));
     expect(mounted.text()).not.toContain('/later-regression');
-    expect(mounted.text()).toContain('0 critical, 0 warnings, 0 info in the pages loaded so far.');
+    expect(mounted.text()).toContain('0 critical, 1 warning, 0 info in the pages loaded so far.');
     await mounted.pressByName('Load more changes');
     await settle(mounted, '/later-regression');
-    expect(mounted.text()).toContain('1 critical, 0 warnings, 0 info.');
+    expect(mounted.text()).toContain('1 critical, 1 warning, 0 info.');
     expect(mounted.text()).toContain('/later-regression');
     expect(diffRequests()).toHaveLength(2);
   });
 
-  it('offers daily Search Console setup at Home and manual sync after moving to a Machine', async () => {
+  it.each(['settled', 'moving'] as const)('offers daily Search Console setup at Home and manual sync on a %s Machine source', async (state) => {
     const boundary = handlers(false, []);
     let site = { ...SITES[0]!, gscConnectedAccountId: null as string | null };
-    let placement = { revision: 1, placement: { kind: 'cloud' } as { kind: 'cloud' } | { kind: 'machine'; machineId: string } };
+    let placement = { revision: 1, placement: { kind: 'cloud' } as GrowthPlacementRecord['placement'] };
     const account = { service: gscServiceRef, accountId: 'new-google-account' };
     const syncs: unknown[] = [];
     const inventory = liveSites(() => [site]);
@@ -1010,7 +1229,9 @@ describe('the site surface', () => {
     await mounted.pressByName('Back to the site');
     await mounted.pressByName('More site actions');
     expect.soft(await mounted.queryByRole('menuitem', { name: 'Sync Search Console now' })).toBeUndefined();
-    placement = { revision: 2, placement: { kind: 'machine', machineId: site.homeMachineId } };
+    const machine = { kind: 'machine', machineId: site.homeMachineId } as const;
+    placement = { revision: 2, placement: state === 'settled' ? machine
+      : { kind: 'moving', from: machine, to: { kind: 'cloud' }, imported: false } };
     expect(notifyPlacement).toBeDefined();
     await act(async () => notifyPlacement?.());
     await vi.waitFor(() => expect(mounted!.text()).toContain('History on dev-box-2'));
@@ -1161,7 +1382,7 @@ describe('the site surface', () => {
     await selectSiteAction(mounted, 'Remove site');
     await settle(mounted, 'See how search finds your site');
     expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({ action: expect.objectContaining({ localId: SEO_ACTION_IDS.siteRemove }),
-      input: { siteId: 'site-fathom' } }));
+      input: { siteId: 'site-fathom', siteName: 'Edited site' } }));
     expect(mounted.text()).toContain('See how search finds your site');
   });
 
@@ -1200,8 +1421,12 @@ describe('the site surface', () => {
     expect(prompt).not.toContain('https://fathom.dev/integrations/jira');
     expect(prompt).toMatch(/happier\.design/i);
     expect(prompt).toMatch(/Open Graph/i);
+    expect(sessions[0]).toMatchObject({ skills: ['seo-growth'] });
     expect(prompt).toContain('DESIGN.md');
+    expect(prompt).toContain('artifact.export');
+    expect(prompt).toMatch(/reviewed revision/i);
     expect(prompt).toContain('og:image');
+    expect(prompt).toMatch(/decodable image/i);
     expect(prompt).toMatch(/public asset URL/i);
   });
 
@@ -1558,7 +1783,7 @@ describe('the site surface', () => {
     expect(readResource).toHaveBeenCalledTimes(1);
     const count = (localId: string) => executeAction.mock.calls.filter(([call]) =>
       (call.action as { localId: string }).localId === localId).length;
-    expect.soft(count(SEO_ACTION_IDS.gscReport)).toBe(1);
+    expect.soft(count(SEO_ACTION_IDS.gscReport)).toBe(0);
     expect.soft(count(SEO_ACTION_IDS.audit)).toBe(1);
     await act(async () => {
       const bytes = new TextEncoder().encode(JSON.stringify({ items: [], searchSyncedAt: null }));
@@ -1569,11 +1794,11 @@ describe('the site surface', () => {
     }
   });
 
-  it('reconciles early Report, filtered Report and Audit with a newer first History snapshot', async () => {
+  it('reads the baseline and selected filter once after the first History snapshot', async () => {
     const boundary = handlers(false, []);
     const readHistory = Promise.withResolvers<typeof history>();
     let committed = false;
-    const audit = vi.fn(() => committed ? json(AUDIT) : json({ crawl: null, findings: [], extensions: [], sourceErrors: [] }));
+    const audit = vi.fn(() => json(AUDIT));
     const report = vi.fn((_device?: string) => committed ? json(REPORT)
       : json({ ...REPORT, daily: [], latestFinalDate: null, deploys: [] }));
     const executeAction = async (call: { action: unknown; input?: unknown }) => {
@@ -1588,7 +1813,7 @@ describe('the site surface', () => {
       { siteId: 'site-fathom' });
     await settle(mounted, 'fathom.dev');
     await act(async () => mounted!.kit.press(await mounted!.getByRole('radio', { name: 'Mobile' })));
-    expect(report.mock.calls).toEqual([[undefined], ['mobile']]);
+    expect(report).not.toHaveBeenCalled();
     expect(audit).toHaveBeenCalledOnce();
     expect(mounted.text()).not.toContain('11.7k');
 
@@ -1599,8 +1824,8 @@ describe('the site surface', () => {
     await settle(mounted, '11.7k');
     expect.soft(mounted.text()).toContain('11.7k');
     expect.soft(mounted.text()).toContain('Fix 3 critical with agent');
-    expect.soft(report.mock.calls).toEqual([[undefined], ['mobile'], [undefined], ['mobile']]);
-    expect(audit).toHaveBeenCalledTimes(2);
+    expect.soft(report.mock.calls).toEqual([[undefined], ['mobile']]);
+    expect(audit).toHaveBeenCalledOnce();
   }, 30000);
 
   it('reads the site, its history and audit, and asks the agent for the critical fix', async () => {
@@ -1623,6 +1848,122 @@ describe('the site surface', () => {
     await mounted.pressByName('Fix 3 critical with agent');
     expect(sessions).toHaveLength(1);
     expect(sessions[0]).toMatchObject({ prompt: expect.stringContaining('seo-regressions'), skills: ['seo-regressions'] });
+  });
+
+  it('shows the Search numbers when only the crawl history could not be read', async () => {
+    mounted = await mountSeoSurface(
+      defineUiSurface(() => <SeoSiteSurface siteId={SITES[0]!.id} initialSite={SITES[0]!} now={NOW} />),
+      { ...handlers(false, []), readResource: () => { throw new PluginError({ code: 'history_read_failed' }); } },
+    );
+    await settle(mounted, '11.7k');
+  });
+
+  it('keeps the Overview on return and reads each distinct Site input once', async () => {
+    const account = createTriageEphemeralSharedScopeOriginFixture().forExecutionOrigin('machine');
+    const otherAccount = createTriageEphemeralSharedScopeOriginFixture().forExecutionOrigin('machine');
+    const boundary = handlers(false, []);
+    const site = SITES[0]!;
+    const otherSite = { ...site, id: 'other-site', displayName: 'Other site' };
+    let historyAnswer = Promise.withResolvers<typeof history>();
+    const refreshed = Promise.withResolvers<void>();
+    let holdRefresh = false;
+    const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
+      const { localId } = call.action as { localId?: string };
+      if (localId === SEO_ACTION_IDS.sitePlacement) return json({
+        placement: { placement: { kind: 'machine', machineId: site.homeMachineId }, revision: 1 },
+        rebindPending: false,
+      });
+      if (holdRefresh && (localId === SEO_ACTION_IDS.audit || localId === SEO_ACTION_IDS.gscReport)) {
+        await refreshed.promise;
+        if (localId === SEO_ACTION_IDS.audit) return json({ crawl: null, findings: [], extensions: [], sourceErrors: [] });
+        return json(isCountryChoices(call.input) ? { countries: [] } : { ...REPORT, daily: [], latestFinalDate: null });
+      }
+      return boundary.executeAction(call);
+    });
+    const mount = (chosen = site, scope = account) => mountSeoSurface(
+      defineUiSurface(() => <SeoSiteSurface siteId={chosen.id} initialSite={chosen} now={NOW} />),
+      { ...boundary, executeAction, readResource: () => historyAnswer.promise,
+        watchResource: () => ({ digest: history.digest }) },
+      undefined, 'e2ee', true, undefined, scope,
+    );
+    const inputs = (id: string) => executeAction.mock.calls
+      .filter(([{ action }]) => (action as { localId?: string }).localId === id)
+      .map(([call]) => call.input);
+
+    mounted = await mount();
+    await settle(mounted, 'History on dev-box-2');
+    await act(async () => historyAnswer.resolve(history));
+    await settle(mounted, '11.7k');
+    expect(mounted.text()).toContain('Fix 3 critical with agent');
+    expect.soft(inputs(SEO_ACTION_IDS.gscReport)).toEqual([
+      { siteId: site.id },
+      { siteId: site.id, connectedAccount: { accountId: site.gscConnectedAccountId, service: gscServiceRef }, countriesOnly: true },
+    ]);
+    expect.soft(inputs(SEO_ACTION_IDS.audit)).toEqual([{ siteId: site.id }]);
+    await mounted.dispose();
+    mounted = undefined;
+
+    holdRefresh = true;
+    for (const [chosen, scope] of [[otherSite, account], [site, otherAccount]] as const) {
+      mounted = await mount(chosen, scope);
+      expect(mounted.text()).not.toContain('11.7k');
+      expect(mounted.text()).not.toContain('Fix 3 critical with agent');
+      await mounted.dispose();
+      mounted = undefined;
+    }
+
+    executeAction.mockClear();
+    historyAnswer = Promise.withResolvers<typeof history>();
+    mounted = await mount();
+    await settle(mounted, 'History on dev-box-2');
+    expect.soft(mounted.text()).toContain('11.7k');
+    expect.soft(mounted.text()).toContain('Fix 3 critical with agent');
+    await act(async () => historyAnswer.resolve(history));
+    await vi.waitFor(() => expect(inputs(SEO_ACTION_IDS.audit)).toEqual([{ siteId: site.id }]));
+    expect(inputs(SEO_ACTION_IDS.gscReport)).toEqual([
+      { siteId: site.id },
+      { siteId: site.id, connectedAccount: { accountId: site.gscConnectedAccountId, service: gscServiceRef }, countriesOnly: true },
+    ]);
+    expect.soft(mounted.text()).toContain('11.7k');
+    await act(async () => refreshed.resolve());
+    expect(mounted.text()).not.toContain('11.7k');
+    await mounted.dispose();
+    mounted = undefined;
+  });
+
+  it('reads each Cloud Overview projection once and reuses it on tab return', async () => {
+    const site = SITES[0]!;
+    const boundary = handlers(false, []);
+    const requests: string[] = [];
+    mounted = await mountSeoSurface(renderSeoSurface, {
+      ...boundary,
+      async executeAction(call) {
+        const { localId } = call.action as { localId: string };
+        requests.push(isCountryChoices(call.input) ? 'gsc country choices' : localId);
+        if (localId === SEO_ACTION_IDS.sitePlacement) return json({
+          placement: { placement: { kind: 'cloud' }, revision: 1 }, rebindPending: false,
+        });
+        if (localId === SEO_ACTION_IDS.crawlsList) return json({ items: CRAWLS, searchSyncedAt: NOW });
+        if (isCountryChoices(call.input)) return json({ countries: ['GBR'] });
+        return boundary.executeAction(call);
+      },
+    }, { siteId: site.id }, 'plain');
+    await vi.waitFor(() => {
+      expect(mounted!.text()).toContain('11.7k');
+      expect(mounted!.text()).toContain('Fix 3 critical with agent');
+      expect(mounted!.text()).toContain('All countries');
+    });
+    expect([...requests].sort()).toEqual([
+      SEO_ACTION_IDS.sitesList, SEO_ACTION_IDS.sitePlacement, SEO_ACTION_IDS.crawlsList,
+      SEO_ACTION_IDS.audit, SEO_ACTION_IDS.gscReport, 'gsc country choices',
+    ].sort());
+
+    requests.length = 0;
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Audit' })));
+    expect(requests).toEqual([]);
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Overview' })));
+    expect(mounted.text()).toContain('All countries');
+    expect(requests).toEqual([]);
   });
 
   it('uses the rail site result without listing sites again', async () => {
@@ -1881,12 +2222,10 @@ describe('the site surface', () => {
     const { id: siteId, serverId, homeMachineId: machineId } = SITES[0]!;
     const label = Promise.withResolvers<Awaited<ReturnType<typeof boundary.readMachineDisplayName>>>();
     const readMachineDisplayName = vi.fn(() => label.promise);
-    // Hold History separately so its initial reconciliation cannot affect the Machine label check.
-    const readHistory = Promise.withResolvers<typeof history>();
     const executeAction = vi.fn((call: PluginUiTestkitExecuteActionInput) => boundary.executeAction(call));
     mounted = await mountSeo(() => <SeoSiteSurface siteId={siteId} now={NOW} />,
-      { ...boundary, readMachineDisplayName, executeAction, readResource: () => readHistory.promise });
-    await settle(mounted, 'Fix 3 critical with agent');
+      { ...boundary, readMachineDisplayName, executeAction });
+    await settle(mounted, '11.7k');
     expect(mounted.text()).toContain('11.7k');
     expect(mounted.text()).toContain('Fix 3 critical with agent');
     expect(mounted.text()).toContain('History on its home Machine');
@@ -1965,7 +2304,7 @@ describe('the site surface', () => {
     const removeAction = await mounted.getByRole('menuitem', { name: 'Remove site' });
     expect(removeAction.state?.disabled).not.toBe(true);
     await act(async () => mounted!.kit.press(removeAction));
-    expect(removeRequests).toEqual([{ siteId: 'site-fathom' }]);
+    expect(removeRequests).toEqual([{ siteId: 'site-fathom', siteName: SITES[0]!.displayName }]);
   });
 
   it('never says there was no crawl while the finished crawl is being read or could not be read', async () => {
@@ -1977,25 +2316,37 @@ describe('the site surface', () => {
     });
     mounted = await mountSeo(
       () => <SeoSiteSurface siteId="site-fathom" now={NOW} />,
-      { ...boundary, executeAction: async (call: { action: unknown }) => {
-        if ((call.action as { localId?: string }).localId === SEO_ACTION_IDS.audit && !recovered) return firstRead;
-        return boundary.executeAction(call);
-      } } as never,
+      {
+        ...boundary,
+        // The local snapshot has no cached crawl. Audit is the first read that can confirm the finished crawl.
+        readResource: () => ({ ...history, bytes: new TextEncoder().encode(JSON.stringify({ items: [], searchSyncedAt: NOW })) }),
+        executeAction: async (call: { action: unknown }) => {
+          if ((call.action as { localId?: string }).localId === SEO_ACTION_IDS.audit && !recovered) return firstRead;
+          return boundary.executeAction(call);
+        },
+      } as never,
     );
     await settle(mounted, 'Site health');
     const health = () => mounted!.byTestId('seo-site-health')?.textContent;
     expect(mounted.byTestId('seo-site-health')?.querySelector('[aria-label="Reading the latest crawl"]')).not.toBeNull();
-    expect(health()).not.toContain('No finished crawl yet');
+    const loadingHealth = health();
     // This site has no Environment, so no deploy starts a crawl.
-    expect(mounted.byTestId('seo-crawls')?.textContent).not.toContain('Each deploy starts a crawl.');
+    expect(mounted.byTestId('seo-crawls')?.textContent).not.toContain('Set to crawl after each deploy.');
 
     await act(async () => failAudit());
     await settle(mounted, 'The latest crawl could not be read');
-    expect(health()).toContain('The latest crawl could not be read');
-    expect(health()).not.toContain('No finished crawl yet');
+    const failedHealth = health();
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Audit' })));
+    await settle(mounted, 'The latest crawl could not be read');
+    expect(mounted.text()).not.toContain('Not crawled yet');
+    expect(loadingHealth).not.toContain('No finished crawl yet');
+    expect(failedHealth).toContain('The latest crawl could not be read');
+    expect(failedHealth).not.toContain('No finished crawl yet');
     recovered = true;
     await mounted.pressByName('Retry');
-    await settle(mounted, 'indexable');
+    await settle(mounted, 'Crawled ');
+    expect(mounted.text()).not.toContain('Not crawled yet');
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Overview' })));
     expect(health()).toContain('indexable');
   });
 
@@ -2529,6 +2880,35 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     }));
   });
 
+  it('shows a retryable Learning read failure and confirms an empty history after recovery', async () => {
+    const boundary = handlers(false, []);
+    let recovered = false;
+    mounted = await mountSeoSurface(renderSeoSurface, {
+      ...boundary,
+      executeAction: async (call: { action: unknown }) => {
+        if (call.action === 'workflow.trigger.list') {
+          if (!recovered) throw new PluginError({ code: 'internal_error', message: 'Failed to fetch' });
+          return json({ sets: [] });
+        }
+        if ((call.action as { localId?: string }).localId === SEO_ACTION_IDS.sitePlacement) {
+          return json({ placement: null, rebindPending: false });
+        }
+        return boundary.executeAction(call);
+      },
+    }, { siteId: SITES[0]!.id });
+    await settle(mounted, '11.7k');
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Learning' })));
+    await mounted.getByRole('button', { name: 'Retry' });
+    expect(mounted.text()).not.toContain('No run yet.');
+    expect(mounted.text()).not.toContain('Failed to fetch');
+    expect(mounted.text()).toContain('Deploy reviews could not be read');
+    recovered = true;
+    await mounted.pressByName('Retry');
+    await settle(mounted, 'No run yet.');
+    expect(mounted.text()).toContain('No run yet.');
+    expect(mounted.text()).not.toContain('Deploy reviews could not be read');
+  });
+
   it('opens Learning and reads the Always-On offer from the Home', async () => {
     const boundary = handlers(false, []);
     const executeAction = vi.fn(async (call: { action: unknown }) => {
@@ -2552,7 +2932,10 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     await mounted.getByRole('button', { name: 'Run deploy review' });
   });
 
-  it('explains the hosted Always-On offer as Pro $19/mo and Team $24 a seat', async () => {
+  it.each([
+    ['en-US', '$19', '$24'],
+    ['fr-FR', '19 $US', '24 $US'],
+  ])('uses %s prices for Pro and Team in the Always-On offer', async (locale, pro, team) => {
     const boundary = handlers(false, []);
     const limits = { sessionRetentionDays: 30, subagentRetentionDays: 7, toolOutputRetentionDays: 7, pinnedSessions: 3,
       artifactStorageBytes: null, includedManagedServers: null, includedServerMonitors: null };
@@ -2570,10 +2953,11 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: SITES[0]!.id });
     await settle(mounted, '11.7k');
     await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Learning' })));
+    await act(async () => mounted!.kit.updateSurface(createSurfaceContextFixture({ colorScheme: 'light', locale })));
     await settle(mounted, 'Always-On is included in Pro');
     const card = mounted.byTestId('seo-learning-always-on')!.textContent;
-    expect(card).toContain('$19/mo');
-    expect(card).toContain('$24 a seat');
+    expect(card).toContain(`${pro}/mo`);
+    expect(card).toContain(`${team} a seat`);
     expect(mounted.text()).not.toContain('$15');
     expect(await mounted.queryByRole('radio')).toBeUndefined();
   });
@@ -2616,6 +3000,22 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     await vi.waitFor(() => expect(openConnectedAccounts).toHaveBeenCalledOnce());
   });
 
+  it('counts the same Search Console days in Referrals as in Overview', async () => {
+    const boundary = handlers(false, []);
+    // Google reports a few days late: its last 28 days end before today.
+    const daily = Array.from({ length: 40 }, (_, index) => ({
+      date: new Date(Date.UTC(2026, 9, 21 + index)).toISOString().slice(0, 10), clicks: index + 1, impressions: 100, ctr: 0.1, position: 4,
+    }));
+    const executeAction = async (call: { action: unknown }) =>
+      (call.action as { localId?: string }).localId === SEO_ACTION_IDS.gscReport
+        ? json({ ...REPORT, daily, latestFinalDate: daily.at(-1)!.date }) : boundary.executeAction(call);
+    mounted = await mountSeo(() => <SeoSiteSurface siteId={SITES[0]!.id} initialSite={SITES[0]!} now={NOW} />, { ...boundary, executeAction });
+    await vi.waitFor(() => expect(mounted!.byTestId('seo-kpi-clicks')?.textContent).toContain('742'));
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Growth' })));
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Referrals' })));
+    await vi.waitFor(() => expect(mounted!.byTestId('seo-referrals-organic')?.textContent).toContain('Google742'));
+  });
+
   it.each(['gsc', 'bing'] as const)('shows a measured %s zero alongside the disconnected provider', async (source) => {
     const boundary = handlers(false, []);
     const site = {
@@ -2634,7 +3034,7 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     ];
     const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
       const { localId } = call.action as { localId?: string };
-      if (localId === SEO_ACTION_IDS.gscReport) return json({ ...REPORT, daily: source === 'gsc' ? observations : [] });
+      if (localId === SEO_ACTION_IDS.gscReport) return json({ ...REPORT, daily: source === 'gsc' ? observations.slice(1, 3) : [] });
       if (localId === SEO_ACTION_IDS.searchReport) {
         const { startDate, endDate } = call.input as { startDate: string; endDate?: string };
         const daily = observations.filter((row) => row.date >= startDate && (!endDate || row.date <= endDate));
@@ -2661,12 +3061,13 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     }
   });
 
-  it.each(['connected', 'dismissed', 'refused'] as const)('takes the Bing key in the account picker (%s)', async (outcome) => {
+  it.each(['connected', 'dismissed', 'refused', 'unavailable'] as const)('takes the Bing key in the account picker (%s)', async (outcome) => {
     const boundary = handlers(false, []);
     let site: (typeof SITES)[number] = { ...SITES[0]!, baseUrl: 'https://fathom.dev/docs', bingProperty: null, bingConnectedAccountId: null };
     const inventory = liveSites(() => [site]);
     const account = { service: { pluginId: 'happier.seo', localId: 'bing' }, accountId: 'bing-account' };
     const openNewSession = vi.fn();
+    let failBingOnce = outcome === 'unavailable';
     const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
       const { localId } = call.action as { localId?: string };
       if (localId === SEO_ACTION_IDS.siteSave) {
@@ -2675,6 +3076,10 @@ describe('the Growth v2 tabs on the mounted site page', () => {
       }
       if (localId === SEO_ACTION_IDS.searchSync) {
         if (outcome === 'refused') throw new PluginError({ code: 'bing_access_denied' });
+        if (failBingOnce) {
+          failBingOnce = false;
+          throw new PluginError({ code: 'bing_unavailable', retryable: true });
+        }
         return json({ source: 'bing', dailyRows: 1, dimensionRows: 1 });
       }
       return boundary.executeAction(call);
@@ -2702,6 +3107,16 @@ describe('the Growth v2 tabs on the mounted site page', () => {
       id: site.id, displayName: site.displayName, gscConnectedAccountId: site.gscConnectedAccountId,
       bingProperty: 'https://fathom.dev/', bingConnectedAccountId: account.accountId,
     })]);
+    if (outcome === 'unavailable') {
+      const syncInput = { siteId: site.id, source: 'bing', bingAccount: account };
+      await vi.waitFor(() => expect(mounted!.text()).toContain('Bing Webmaster is not available right now.'));
+      await mounted.pressByName('Retry');
+      await vi.waitFor(() => expect(inputsOf(SEO_ACTION_IDS.searchSync)).toEqual([syncInput, syncInput]));
+      await vi.waitFor(() => expect(mounted!.text()).not.toContain('Bing Webmaster is not available right now.'));
+      expect(inputsOf(SEO_ACTION_IDS.siteSave)).toHaveLength(1);
+      expect(openConnectedAccounts).toHaveBeenCalledOnce();
+      return;
+    }
     await inventory.publish(mounted);
     await settle(mounted, 'https://fathom.dev/');
     if (outcome === 'refused') await settle(mounted, 'bing_access_denied');
@@ -2761,7 +3176,8 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     const boundary = handlers(false, []);
     const site = { ...SITES[0]!, bingProperty: SITES[0]!.baseUrl, bingConnectedAccountId: 'bing-account' };
     const syncs: unknown[] = [];
-    mounted = await mountSeo(() => <SeoSiteSurface siteId={site.id} initialSite={site} now={NOW} />, { ...boundary,
+    const openConnectedAccounts = vi.fn(async (_input: unknown) => ({ kind: 'dismissed' as const }));
+    mounted = await mountSeo(() => <SeoSiteSurface siteId={site.id} initialSite={site} now={NOW} />, { ...boundary, openConnectedAccounts,
       executeAction: async (call) => {
         if ((call.action as { localId?: string }).localId !== SEO_ACTION_IDS.searchSync) return boundary.executeAction(call);
         syncs.push(call.input);
@@ -2772,13 +3188,23 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     await selectSiteAction(mounted, 'Sync Bing Webmaster now');
     await vi.waitFor(() => expect(syncs).toEqual([{ siteId: site.id, source: 'bing',
       bingAccount: { service: { pluginId: 'happier.seo', localId: 'bing' }, accountId: 'bing-account' } }]));
-    if (outcome === 'refused') await settle(mounted, 'bing_access_denied');
+    if (outcome === 'read') return;
+    const refusal = 'Bing refused this API key, or the key may not read this site.';
+    await settle(mounted, refusal);
+    // The refusal belongs to this site: below its title, with the account that was refused one press away.
+    expect(mounted.byTestId('seo-site-page')?.textContent).toContain(refusal);
+    await mounted.pressByName('Change account');
+    expect(openConnectedAccounts).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      request: { service: { pluginId: 'happier.seo', localId: 'bing' } },
+    }));
   });
 
-  it.each(['machine', 'cloud'] as const)('updates open Referrals when a Bing sync settles on %s', async (placement) => {
+  it.each(['machine', 'cloud'] as const)('reuses Bing on Referrals return and updates after sync on %s', async (placement) => {
     const boundary = handlers(false, []);
     const site = { ...SITES[0]!, bingProperty: SITES[0]!.baseUrl, bingConnectedAccountId: 'bing-account' };
     let clicks = 3;
+    const bingReads: unknown[] = [];
+    const syncs: unknown[] = [];
     let content = history;
     let change: (() => void) | undefined;
     const surface: typeof renderSeoSurface = context => cloneElement(
@@ -2798,15 +3224,30 @@ describe('the Growth v2 tabs on the mounted site page', () => {
         if (localId === SEO_ACTION_IDS.sitePlacement) return json({ placement: { revision: 1,
           placement: placement === 'cloud' ? { kind: 'cloud' } : { kind: 'machine', machineId: site.homeMachineId } } });
         if (localId === SEO_ACTION_IDS.crawlsList && placement === 'cloud') return json({ items: CRAWLS, searchSyncedAt: null });
+        if (localId === SEO_ACTION_IDS.searchSync) {
+          syncs.push(call.input);
+          clicks = 8;
+          return json({ source: 'bing', dailyRows: 1, dimensionRows: 0 });
+        }
         if (localId !== SEO_ACTION_IDS.searchReport) return boundary.executeAction(call);
+        bingReads.push(call.input);
         return json({ source: 'bing', property: site.bingProperty, dimensions: [],
           daily: [{ date: '2026-12-02', clicks, impressions: 19, ctr: 0, position: 4 }] });
       },
     }, { siteId: site.id });
     await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Growth' })));
+    expect(bingReads).toEqual([]);
     await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Referrals' })));
     await vi.waitFor(() => expect(mounted!.byTestId('seo-referrals-organic')?.textContent).toContain('Bing3'));
-    clicks = 8;
+    expect(bingReads).toEqual([expect.objectContaining({ siteId: site.id, source: 'bing' })]);
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Overview' })));
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Growth' })));
+    await vi.waitFor(() => expect(mounted!.byTestId('seo-referrals-organic')?.textContent).toContain('Bing3'));
+    expect.soft(bingReads).toHaveLength(1);
+    bingReads.length = 0;
+
+    await selectSiteAction(mounted, 'Sync Bing Webmaster now');
+    expect(syncs).toEqual([expect.objectContaining({ siteId: site.id, source: 'bing' })]);
     if (placement === 'cloud') {
       expect(change).toBeTypeOf('function');
       await act(async () => change?.());
@@ -2816,6 +3257,44 @@ describe('the Growth v2 tabs on the mounted site page', () => {
       await act(async () => mounted!.kit.invalidateResource(SEO_HISTORY_RESOURCE, content.digest));
     }
     await vi.waitFor(() => expect(mounted!.byTestId('seo-referrals-organic')?.textContent).toContain('Bing8'));
+    expect(bingReads).toHaveLength(1);
+  });
+
+  it.each(['no stored Bing data', 'unknown_action'] as const)('keeps Referrals usable when Home returns %s', async response => {
+    const boundary = handlers(false, []);
+    const site = { ...SITES[0]!, bingProperty: SITES[0]!.baseUrl };
+    let bingReads = 0;
+    mounted = await mountSeoSurface(renderSeoSurface, {
+      ...boundary,
+      async executeAction(call) {
+        const { localId } = call.action as { localId: string };
+        if (localId === SEO_ACTION_IDS.sitesList) return json({ items: [site] });
+        if (localId === SEO_ACTION_IDS.sitePlacement) return json({
+          placement: { placement: { kind: 'cloud' }, revision: 1 }, rebindPending: false,
+        });
+        if (localId === SEO_ACTION_IDS.crawlsList) return json({ items: CRAWLS, searchSyncedAt: NOW });
+        if (localId !== SEO_ACTION_IDS.searchReport) return boundary.executeAction(call);
+        bingReads += 1;
+        if (response === 'unknown_action' && bingReads === 1) throw new PluginError({ code: response });
+        const daily = response === 'unknown_action'
+          ? [{ date: '2026-12-02', clicks: 4, impressions: 19, ctr: 0, position: 4 }]
+          : [];
+        return json({ source: 'bing', property: site.bingProperty, dimensions: [], daily });
+      },
+    }, { siteId: site.id }, 'plain');
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Growth' })));
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Referrals' })));
+    await vi.waitFor(() => {
+      expect(bingReads).toBe(1);
+      expect(mounted!.byTestId('seo-referrals-organic')?.textContent).toContain('Bing—');
+    });
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Overview' })));
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Growth' })));
+    await vi.waitFor(() => {
+      const expected = response === 'unknown_action' ? 'Bing4' : 'Bing—';
+      expect(mounted!.byTestId('seo-referrals-organic')?.textContent).toContain(expected);
+    });
+    expect(bingReads).toBe(response === 'unknown_action' ? 2 : 1);
   });
 
   it.each([
@@ -2910,14 +3389,39 @@ describe('the Growth v2 tabs on the mounted site page', () => {
       expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({ action: query }));
       expect(mounted!.byTestId('seo-referrals-ai')).toBeNull();
       expect(mounted!.byTestId('seo-referrals-social')).toBeNull();
+      expect(mounted!.byTestId('seo-bots')).toBeNull();
     });
     expect(mounted.byTestId('seo-referrals-organic')).not.toBeNull();
-    expect(mounted.byTestId('seo-bots')).toBeNull();
     expect(await mounted.queryByRole('button', { name: 'Retry' })).toBeUndefined();
     const queryId = typeof query === 'string' ? query : 'happier.telemetry/actions/events/referral-channels';
     expect(executeAction).not.toHaveBeenCalledWith(expect.objectContaining({
       action: 'action.spec.get', input: expect.objectContaining({ id: queryId }),
     }));
+  });
+
+  it.each(['unlinked', 'events disabled'])('starts Analytics setup when %s from one control', async scenario => {
+    const sessions: unknown[] = [];
+    const boundary = handlers(false, sessions);
+    mounted = await mountSeoSurface(renderSeoSurface, {
+      ...boundary,
+      async executeAction(call) {
+        if ((call.action as { localId?: string }).localId === SEO_ACTION_IDS.sitesList)
+          return json({ items: [{ ...SITES[0], environmentId: scenario === 'unlinked' ? undefined : 'referral-environment' }] });
+        if (call.action === 'action.spec.get') return json({ actionSpec: {} });
+        if (isAnalyticsRead(call, 'referralChannels')) throw new PluginError({ code: 'events_disabled' });
+        return boundary.executeAction(call);
+      },
+    }, { siteId: SITES[0]!.id });
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Growth' })));
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Referrals' })));
+    await mounted.kit.findByRole('button', { name: 'Add Analytics with agent' });
+    const buttons = await mounted.kit.getAllByRole('button', { name: 'Add Analytics with agent' });
+    expect(buttons).toHaveLength(1);
+    expect(mounted.byTestId('seo-referrals-organic')).not.toBeNull();
+    expect(mounted.byTestId('seo-referrals-ai')).toBeNull();
+    expect(mounted.byTestId('seo-referrals-social')).toBeNull();
+    await act(async () => mounted!.kit.press(buttons[0]!));
+    expect(sessions).toEqual([expect.objectContaining({ skills: ['seo-growth'] })]);
   });
 
   it('reads Analytics again when the computer that keeps it comes back', async () => {
@@ -2956,6 +3460,7 @@ describe('the Growth v2 tabs on the mounted site page', () => {
         if (++reads === 1) throw new PluginError({ code: 'analytics_store_unavailable', message: 'Analytics history read failed' });
         return json({ ok: true, result: { rows: [] } });
       }
+      if (isAnalyticsRead(call, 'botTraffic')) return json({ ok: true, result: { source: 'script', rows: [], hasMore: false } });
       return boundary.executeAction(call);
     });
     mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: SITES[0]!.id });
@@ -2972,38 +3477,55 @@ describe('the Growth v2 tabs on the mounted site page', () => {
   });
 
   it.each([
-    { scenario: 'without a Site goal', goal: null, socialMissing: false },
-    { scenario: 'with a Site goal and Social', goal: 'subscription', socialMissing: false },
-    { scenario: 'with a Site goal and Social unavailable at navigation', goal: 'subscription', socialMissing: true },
-    { scenario: 'with a Site goal and Social unavailable in the catalogue', goal: 'subscription', socialMissing: true, unavailableAtDiscovery: true },
-  ])('opens Analytics Referrals with one grouped request $scenario', async ({ goal, socialMissing, unavailableAtDiscovery }) => {
+    { scenario: 'without a Site goal', goal: null },
+    { scenario: 'when the Social Action catalog returns unknown_action', goal: null,
+      discoveryRefusal: 'invalid_parameters' },
+    { scenario: 'with a Site goal and Social', goal: 'subscription' },
+    { scenario: 'with a Site goal and one visit', goal: 'subscription', one: true },
+    { scenario: 'with a Site goal and a temporary Social navigation failure', goal: 'subscription', outage: true },
+  ])('opens Analytics Referrals with one grouped request $scenario', async ({ goal, discoveryRefusal, outage, one }) => {
     const boundary = handlers(false, []);
+    let socialUnavailable = outage;
     const openSurface = vi.fn(async () => {
-      if (socialMissing) throw new PluginError({ code: 'unavailable' });
+      if (socialUnavailable) throw new PluginError({ code: 'unavailable', failureCause: {
+        phase: 'plugin.open_surface', errorClass: 'Error', errorCode: null, httpStatus: null,
+        nativeErrorReason: 'plugin_surface_open_origin_unavailable',
+      } });
     });
     const publicationKey = 'post.exact.from.preview';
+    const publishedAt = Date.UTC(2026, 11, 3, 12);
+    const answer = Promise.withResolvers<void>();
     const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
       if (call.action === 'action.spec.get') {
         const { id } = call.input as { id: string };
-        if (unavailableAtDiscovery && id === 'happier.social/actions/scheduled-list')
-          throw new PluginError({ code: 'plugin_action_unavailable' });
+        if (discoveryRefusal && id === 'happier.social/actions/scheduled-list')
+          throw new PluginError({ code: discoveryRefusal, details: { issues: [{ code: 'unknown_action', path: ['id'] }] } });
         return json({ actionSpec: {} });
       }
       const { localId } = call.action as { localId?: string };
+      if (localId === 'scheduled-list') {
+        if (discoveryRefusal) throw new PluginError({ code: discoveryRefusal });
+        // The post is not on the first page of the history, and another one is.
+        return json((call.input as { cursor?: string }).cursor === undefined
+          ? { items: [{ publicToken: 'post.other', parts: [{ text: 'Another post' }], outcome: null }], nextCursor: 'more' }
+          : { items: [{ publicToken: publicationKey, parts: [{ text: 'The first roses\n\nare open.' }, { text: 'Second part' }],
+            outcome: { status: 'published', publishedAt } }], nextCursor: 'never-read' });
+      }
       if (localId === SEO_ACTION_IDS.sitesList)
         return json({ items: [{ ...SITES[0], environmentId: 'referral-environment', ...(goal ? { conversionGoalEvent: goal } : {}) }] });
       if (localId === SEO_ACTION_IDS.gscReport)
         throw new PluginError({ code: 'seo_history_machine_unavailable' });
       if (call.action === 'deployments.environments.analytics.query') {
         const { attribution } = TELEMETRY_ANALYTICS_SCHEMAS_V1.referralChannels.input.parse((call.input as { input: unknown }).input);
+        await answer.promise;
         return json({
           ok: true, result: { rows: [
             { channel: 'ai_referrals', entries: 17 },
-            { channel: 'social_referrals', entries: 5 },
+            { channel: 'social_referrals', entries: one ? 1 : 5 },
           ], ...(attribution ? { attribution: {
             since: 0, until: 1, observedEntries: 5,
-            posts: [{ postKey: publicationKey, siteClicks: 3, cohortLandings: 2,
-              goals: attribution.goalEvents.map(event => ({ event, count: 0 })) }],
+            posts: [{ postKey: publicationKey, siteClicks: one ? 1 : 3, cohortLandings: 2,
+              goals: attribution.goalEvents.map(event => ({ event, count: one ? 1 : 0 })) }],
           } } : {}) },
         });
       }
@@ -3012,9 +3534,13 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction, openSurface }, { siteId: SITES[0]!.id });
     await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Growth' })));
     await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Referrals' })));
+    // Until Analytics answers, nothing is said about what Social shares.
+    await vi.waitFor(() => expect(mounted!.byTestId('seo-referral-posts')?.innerHTML).toContain('Reading posts'));
+    expect(mounted.text()).not.toContain('Visits by post appear once');
+    answer.resolve();
     await vi.waitFor(() => {
-      expect(mounted!.byTestId('seo-referrals-ai')?.textContent).toContain('17');
-      expect(mounted!.byTestId('seo-referrals-social')?.textContent).toContain('5');
+      expect(mounted!.byTestId('seo-referrals-ai')?.textContent).toContain('17visits');
+      expect(mounted!.byTestId('seo-referrals-social')?.textContent).toMatch(one ? /1visit(?!s)/u : /5visits/u);
     });
     expect(mounted.byTestId('seo-referrals-organic')?.textContent).toContain('Google—');
     const analyticsCalls = executeAction.mock.calls.filter(([call]) => isAnalyticsRead(call, 'referralChannels'));
@@ -3026,37 +3552,33 @@ describe('the Growth v2 tabs on the mounted site page', () => {
         attribution: { goalEvents: goal ? [goal] : [] },
       } },
     })]]);
+    // Each row is named by its post, from Social's own history, read only until every counted post is found.
+    await vi.waitFor(() => expect(mounted!.byTestId('seo-referral-posts')?.textContent)
+      .toContain(discoveryRefusal ? 'Social post' : `The first roses are open.${formatSeoWeekdayDay(publishedAt, createSurfaceContextFixture().locale)} · `));
     expect(executeAction.mock.calls.filter(([{ action }]) => (action as { pluginId?: string })?.pluginId === 'happier.social'))
-      .toHaveLength(0);
+      .toHaveLength(discoveryRefusal ? 1 : 2);
     expect(openSurface).not.toHaveBeenCalled();
-    if (!goal) {
-      expect(mounted.text()).toContain('Choose a goal');
-      const posts = mounted.byTestId('seo-referral-posts')?.textContent;
-      expect(posts).toContain('3 visits');
-      expect(posts).not.toContain('—');
-      await mounted.pressByName('Open post');
-      expect(openSurface).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ input: { publicationKey } }));
-    } else {
-      expect(mounted.byTestId('seo-referral-posts')?.textContent).toContain('3 visits · 0 conversions');
-      if (unavailableAtDiscovery) {
-        expect(await mounted.queryByRole('button', { name: 'Open post' })).toBeUndefined();
-        expect(openSurface).not.toHaveBeenCalled();
-        return;
-      }
-      await mounted.pressByName('Open post');
-      expect(openSurface).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-        view: { pluginId: 'happier.social', localId: 'posts' }, input: { publicationKey },
-      }));
-      if (socialMissing) {
-        expect(await mounted.queryByRole('button', { name: 'Open post' })).toBeUndefined();
-        expect(mounted.byTestId('seo-referrals-ai')?.textContent).toContain('17');
-        expect(mounted.byTestId('seo-referrals-social')?.textContent).toContain('5');
-        expect(mounted.byTestId('seo-referral-posts')?.textContent).toContain('3 visits · 0 conversions');
-      }
-      expect(executeAction.mock.calls.filter(([call]) => isAnalyticsRead(call, 'referralChannels'))).toHaveLength(1);
-      expect(executeAction.mock.calls.filter(([{ action }]) => (action as { pluginId?: string })?.pluginId === 'happier.social'))
-        .toHaveLength(0);
+    if (!goal) expect(mounted.text()).toContain('Choose a goal');
+    const postLine = one ? '1 visit · 1 conversionOpen post' : goal ? '3 visits · 0 conversions' : '3 visits';
+    const destination = expect.objectContaining({ view: { pluginId: 'happier.social', localId: 'posts' }, input: { publicationKey } });
+    expect(mounted.byTestId('seo-referral-posts')?.textContent).toContain(postLine);
+    await mounted.pressByName('Open post');
+    expect(openSurface).toHaveBeenCalledExactlyOnceWith(destination);
+    if (outage) {
+      expect(mounted.byTestId('seo-referrals-ai')?.textContent).toContain('17');
+      expect(mounted.byTestId('seo-referrals-social')?.textContent).toContain('5');
+      expect(mounted.byTestId('seo-referral-posts')?.textContent).toContain(postLine);
+      socialUnavailable = false;
+      const failure = mounted.byTestId('seo-referral-open-post-failure');
+      const retry = [...failure!.querySelectorAll<HTMLElement>('[role="button"], button')]
+        .find(button => button.textContent === 'Retry' || button.getAttribute('aria-label') === 'Retry');
+      expect(retry).toBeDefined();
+      await act(async () => retry!.click());
+      expect(openSurface).toHaveBeenCalledTimes(2);
+      expect(openSurface).toHaveBeenLastCalledWith(destination);
+      expect(mounted.byTestId('seo-referral-open-post-failure')).toBeNull();
     }
+    expect(executeAction.mock.calls.filter(([call]) => isAnalyticsRead(call, 'referralChannels'))).toHaveLength(1);
   });
 
   it('requires an explicit goal for the newly selected Analytics Environment', async () => {
@@ -3199,12 +3721,18 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     const selectedUrl = new URL('/late-report-page', SITES[0]!.baseUrl).href;
     const report = Promise.withResolvers<JsonValue>();
     const run = { ...LAB_RUN, id: `${source}-retained`, url: selectedUrl, source };
+    const earlierRun = {
+      ...run,
+      id: 'other-runner',
+      source: source === 'local' ? 'psi' : 'local',
+      observedAt: run.observedAt - 86_400_000,
+    };
     const executeAction = async (call: { action: unknown; input?: unknown }) => {
       const { localId } = call.action as { localId?: string };
       if (localId === SEO_ACTION_IDS.gscReport) return report.promise;
       if (localId === SEO_ACTION_IDS.cwvRead) {
         const { url } = call.input as { url: string };
-        return json({ ...CWV, lab: url === selectedUrl ? [run] : [] });
+        return json({ ...CWV, lab: url === selectedUrl ? [run, earlierRun] : [] });
       }
       if (call.action === 'deployments.environments.analytics.query') {
         const { input } = call.input as { input: { until: number; path: string } };
@@ -3227,6 +3755,8 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     expect(mounted.byTestId('seo-speed-value-lab')?.textContent).toContain('2.4 s');
     expect(mounted.byTestId(`seo-lab-row-${run.id}`)?.textContent)
       .toContain(source === 'local' ? 'Local Chrome' : 'PageSpeed Insights');
+    expect(mounted.byTestId(`seo-lab-row-${earlierRun.id}`)?.textContent)
+      .toContain(source === 'local' ? 'PageSpeed Insights' : 'Local Chrome');
   });
 
   it.each([false, true])('discovers DataForSEO without paying for a request (available %s)', async (available) => {
@@ -3284,18 +3814,20 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     const prior = { windowStart: '2026-10-11', windowEnd: '2026-11-07' };
     const list = { id: 'list-1', name: 'Site terms', terms: [
       { id: 'term-1', keyword: 'growth', priority: 1, source: 'manual' as const },
+      { id: 'term-2', keyword: 'retention', priority: 1, source: 'manual' as const },
     ] };
     const site = { ...SITES[0]!, gscProperty: property, keywordAttachments: [
       { listId: list.id, targets: [{ termId: 'term-1', targetUrl: 'https://fathom.dev/pricing' }] },
     ] };
-    const query = (window: typeof current, clicks: number, impressions: number, position: number): GrowthRow => ({
-      kind: 'gscDimension', id: growthGscDimensionRowId(growthGscDimensionRowPrefix(property, 'query', window), 'growth'),
-      value: { ...window, property, dimension: 'query', key: 'growth', clicks, impressions, position, ctr: clicks / impressions },
+    const query = (window: typeof current, clicks: number, impressions: number, position: number, key = 'growth'): GrowthRow => ({
+      kind: 'gscDimension', id: growthGscDimensionRowId(growthGscDimensionRowPrefix(property, 'query', window), key),
+      value: { ...window, property, dimension: 'query', key, clicks, impressions, position, ctr: clicks / impressions },
     });
     const retained: GrowthRow[] = [
       { kind: 'site', id: growthGscSyncStateRowId(property), value: { ...current, property, syncedAt: NOW } },
-      query(prior, 4, 32, 11),
-      query(current, 12, 96, 8),
+      query(prior, 234, 2_320, 11),
+      query(current, 1_234, 9_600, 8.5),
+      query(current, 1, 1, 4, 'retention'),
     ];
     type Placement = NonNullable<PluginAccountActionContext['services']['growthPlacement']>;
     const providerFetch = vi.fn(() => { throw new Error('Viewing retained evidence must not contact the provider'); });
@@ -3330,12 +3862,18 @@ describe('the Growth v2 tabs on the mounted site page', () => {
           return boundary.executeAction(call);
         },
       }, { siteId: site.id });
+      await act(async () => mounted!.kit.updateSurface(createSurfaceContextFixture({ colorScheme: 'light', locale: 'fr-FR' })));
       await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Keywords' })));
       await vi.waitFor(() => {
-        expect(mounted!.text()).toContain('2026-11-08 to 2026-12-05 vs 2026-10-11 to 2026-11-07');
-        expect(mounted!.text()).toContain('12 clicks (+8), 96 impressions (+64)');
+        expect(mounted!.text()).toContain('Search Console: 8 nov. – 5 déc. compared with 11 oct. – 7 nov.');
+        expect(mounted!.text()).toContain('Google: position 8,5 (-2,5)');
+        expect(mounted!.text()).toContain('1\u202f234 clicks (+1\u202f000), 9\u202f600 impressions (+7\u202f280)');
+        expect(mounted!.text()).toMatch(/1 click(?!s).*, 1 impression(?!s)/u);
         expect(mounted!.text()).toContain('Competing pages appear after the next Search Console sync.');
       });
+      expect(mounted.text()).not.toContain('2026-1');
+      // Bing isn't connected to this site, so no row speaks of it.
+      expect(mounted.text()).not.toContain('Bing');
       expect(mounted.text()).not.toContain('pages compete');
       expect(providerFetch).not.toHaveBeenCalled();
     } finally { await owner.dispose(); }
@@ -3425,6 +3963,8 @@ describe('the Growth v2 tabs on the mounted site page', () => {
   });
 
   it('keeps one shared Site inventory while refreshing the keyword library after its research Session', async () => {
+    let refuseUndo = true;
+    const refusal = 'The keyword list changed. Try Undo again.';
     const sessions: Array<{ prompt?: string }> = [];
     const boundary = handlers(false, sessions);
     let active = true;
@@ -3477,7 +4017,10 @@ describe('the Growth v2 tabs on the mounted site page', () => {
           if (call.action === 'action.spec.get') throw new PluginError({ code: 'plugin_action_unavailable' });
           const localId = (call.action as { localId?: string }).localId;
           if (localId === SEO_ACTION_IDS.keywordsList) return readLibrary();
-          if (localId === SEO_ACTION_IDS.keywordsSave) return owner.invokeAction(localId, call.input as JsonValue, { surface: 'ui' });
+          if (localId === SEO_ACTION_IDS.keywordsSave) {
+            if (refuseUndo) throw new PluginError({ code: 'revision_conflict', message: refusal });
+            return owner.invokeAction(localId, call.input as JsonValue, { surface: 'ui' });
+          }
           return directSiteRead(call);
         },
       }, { view: 'keywords' });
@@ -3509,6 +4052,12 @@ describe('the Growth v2 tabs on the mounted site page', () => {
           terms: [{ id: 'proposed', keyword: 'pricing optimization', priority: 1, source: 'agent' }] }, { surface: 'agent' });
       });
       await vi.waitFor(() => expect(mounted!.text()).toContain('pricing optimization'));
+      await mounted.pressByName('Undo');
+      await vi.waitFor(() => {
+        expect(mounted!.text()).toContain('pricing optimization');
+        expect(mounted!.text()).toContain(refusal);
+      });
+      refuseUndo = false;
       await mounted.pressByName('Undo');
       await vi.waitFor(() => expect(mounted!.text()).not.toContain('pricing optimization'));
       expect(stored.value.terms).toEqual([manual]);
@@ -3868,7 +4417,8 @@ describe('the Growth v2 tabs on the mounted site page', () => {
         if (inspectionRequests === 1) throw new PluginError({ code: 'gsc_invalid_response' });
         return json({ inspectionResult: { indexStatusResult: { verdict: 'PASS',
           userCanonical: 'https://fathom.dev/pricing', googleCanonical: 'https://fathom.dev/plans',
-          lastCrawlTime: '2026-12-02T06:14:00Z', sitemap: [] } } });
+          lastCrawlTime: '2026-12-02T06:14:00Z', sitemap: [], crawledAs: 'MOBILE',
+          pageFetchState: 'SUCCESSFUL', indexingState: 'INDEXING_ALLOWED', robotsTxtState: 'FUTURE_ROBOTS_STATE' } } });
       }
       return boundary.executeAction(call);
     });
@@ -3902,5 +4452,23 @@ describe('the Growth v2 tabs on the mounted site page', () => {
         connectedAccount: expect.objectContaining({ accountId: 'gsc-fathom' }) }),
     }));
     expect(await mounted.queryByRole('button', { name: 'Request indexing' })).toBeUndefined();
+    for (const fact of ['Mobile crawler', 'Fetched successfully', 'Indexing allowed', 'FUTURE_ROBOTS_STATE']) {
+      expect.soft(mounted.text()).toContain(fact);
+    }
   });
+});
+
+it.each([
+  { destination: { kind: 'cloud' }, label: 'Move to Happier Cloud', disclosure: 'its workers can read' },
+  { destination: { kind: 'machine', machineId: 'machine-1' }, label: 'Move to computer', disclosure: 'to your computer' },
+])('confirms the actual destination of a Site move ($destination.kind)', ({ destination, label, disclosure }) => {
+  const declaration = PluginActionConfirmationV2Schema.parse(accountDefinition.actions[SEO_ACTION_IDS.siteMove].confirmation);
+  const input = projectTargetActionApprovalInput({ siteId: SITES[0]!.id, destination }, []);
+  const confirmation = resolveTargetActionConfirmationPresentation(declaration, input);
+  expect(confirmation?.title).toMatchObject({ fallback: label });
+  expect(confirmation?.confirmLabel).toMatchObject({ fallback: label });
+  expect(confirmation?.body).toMatchObject({ fallback: expect.stringContaining(disclosure) });
+  if (destination.kind === 'machine') {
+    expect(confirmation?.body).not.toMatchObject({ fallback: expect.stringContaining('its workers can read') });
+  }
 });

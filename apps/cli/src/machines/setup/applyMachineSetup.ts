@@ -107,6 +107,7 @@ export type ApplyMachineSetupInput = Readonly<{
   /** Native first-presence belongs to the executor that observed it before mutation. */
   onSetupApplied?: (plans: readonly MachineSetupEffectPlanV1[], result: MachineSetupApplyResultV1) => void;
   /** Receiving metadata publication retains these confirmed completions if a later script fails. */
+  onScriptExecuted?: (index: number) => void;
   onScriptCompleted?: (index: number) => void;
   isCurrent(): Promise<boolean>;
 }>;
@@ -484,6 +485,7 @@ async function applyAdmittedMachineSetup(input: AdmittedMachineSetupInput, onUns
     if (input.boundTarget) {
       input.operation.operationProgress.update({ phase, label: phase === 'install' ? 'Installing machine tools' : 'Setting up machine' });
       const result = await input.boundTarget.run({ command, args, cwd: input.userHomeDirectory, env: launchEnv, signal });
+      if (phase === 'setup' && step !== undefined) input.onScriptExecuted?.(step);
       if (signal.aborted) return fail('cancelled');
       return result.exitCode === 0 ? { ok: true as const, result: { operationId } } : {
         ok: false as const, errorCode: failureCode, error: failureCode,
@@ -501,6 +503,7 @@ async function applyAdmittedMachineSetup(input: AdmittedMachineSetupInput, onUns
         if (phase === 'install' || phase === 'setup') terminals[phase] = observation.terminalId;
         return { ...attachment, ...observation, terminals: { ...terminals } };
       } });
+    if (outcome.kind === 'process_settled' && phase === 'setup' && step !== undefined) input.onScriptExecuted?.(step);
     terminalId = outcome.terminalId;
     if (outcome.kind === 'outcome_uncertain') onUnsettledNativeProcess();
     return outcome.result;

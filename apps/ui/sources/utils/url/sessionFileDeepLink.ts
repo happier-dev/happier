@@ -1,3 +1,5 @@
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { ManagedWorkspaceAddressV2Schema, type WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { ReviewCommentCreateRequestV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 import type { ReviewCommentAnchor, ReviewCommentSource } from '@/sync/domains/input/reviewComments/reviewCommentTypes';
 import { isLineContentHash } from '@/utils/text/lineContentHash';
@@ -30,7 +32,7 @@ function firstString(value: unknown): string | null {
     return null;
 }
 
-export type WorkspaceFileLinkView = Readonly<Pick<WorkspaceFileOpenInput, 'view' | 'viewer' | 'blame' | 'rootPath'> & { openAs?: 'preview' | 'pinned' }>;
+export type WorkspaceFileLinkView = Readonly<Pick<WorkspaceFileOpenInput, 'view' | 'viewer' | 'blame' | 'rootPath' | 'filePosition'> & { openAs?: 'preview' | 'pinned' }>;
 
 export type CapturedFileReviewContext = Readonly<{ reviewId: string; roundOrdinal: number }>;
 
@@ -53,9 +55,29 @@ export type CapturedWorkspaceFileTarget = Readonly<{
 export function buildCapturedWorkspaceFileLink(input: CapturedWorkspaceFileTarget): string {
     const query = new URLSearchParams({ serverId: input.scope.serverId, machineId: input.scope.machineId,
         rootPath: input.scope.rootPath, path: input.path, fileView: 'changes',
+        ...(input.scope.workspace ? { managedWorkspace: JSON.stringify(input.scope.workspace) } : {}),
         ...serializeScmReviewTarget({ comparison: input.comparison, evidenceSessionId: input.comparisonSessionId }),
         ...(input.review ? { reviewId: input.review.reviewId, reviewRound: String(input.review.roundOrdinal) } : {}) });
     return `/files/captured?${query}`;
+}
+
+export function readCapturedFileWorkspace(value: unknown): Extract<WorkspaceAddressV2, { kind: 'managed' }> | undefined {
+    const encoded = firstString(value);
+    if (!encoded) return undefined;
+    try {
+        return ManagedWorkspaceAddressV2Schema.safeParse(JSON.parse(encoded)).data;
+    } catch {
+        return undefined;
+    }
+}
+
+function readFilePositionParam(value: unknown): WorkspaceFileOpenInput['filePosition'] {
+    const encoded = firstString(value);
+    if (!encoded) return undefined;
+    try {
+        const parsed = WorkspaceFileOpenInputSchema.shape.filePosition.safeParse(JSON.parse(encoded));
+        return parsed.success ? parsed.data : undefined;
+    } catch { return undefined; }
 }
 
 /** URL launch fields share the Action's view validator; unknown intent stays absent. */
@@ -66,9 +88,11 @@ export function readWorkspaceFileLinkView(params: unknown): WorkspaceFileLinkVie
     const viewer = WorkspaceFileOpenInputSchema.shape.viewer.safeParse(firstString(record.fileViewer) ?? undefined);
     const blame = typeof record.blame === 'boolean' ? record.blame : firstString(record.blame);
     const openAs = firstString(record.fileOpenAs);
+    const filePosition = readFilePositionParam(record.filePosition);
     const rootPath = WorkspaceFileOpenInputSchema.shape.rootPath.safeParse(firstString(record.rootPath) ?? undefined);
     return {
         ...(rootPath.success && rootPath.data ? { rootPath: rootPath.data } : {}),
+        ...(filePosition ? { filePosition } : {}),
         ...(mode.success && mode.data ? { view: mode.data } : {}),
         ...(viewer.success && viewer.data ? { viewer: viewer.data } : {}),
         ...(typeof blame === 'boolean' ? { blame } : blame === '1' || blame === '0' ? { blame: blame === '1' } : {}),
@@ -108,6 +132,7 @@ export function buildWorkspaceFileLink(input: WorkspaceFileOpenInput): string {
         ...(input.changesScope ? serializeScmReviewTarget({ comparison: fileChangesComparisonOfScope(input.changesScope) }) : {}),
         ...(input.view ? { fileView: input.view } : {}),
         ...(input.viewer ? { fileViewer: input.viewer } : {}),
+        ...(input.filePosition ? { filePosition: JSON.stringify(input.filePosition) } : {}),
         ...(input.blame === undefined ? {} : { blame: input.blame ? '1' : '0' }),
     };
     const source = input.anchorSource ?? (input.anchor?.kind === 'diffLine' ? 'diff' : 'file');
@@ -159,7 +184,8 @@ export function parseSearchFileTarget(query: string): SearchFileTarget | null {
         if (((session && (url.pathname.endsWith('/file') || url.searchParams.get('details') === 'file')) || project) && path) {
             const parsed = parseSessionFileDeepLinkAnchor({ ...Object.fromEntries(url.searchParams), path });
             const serverId = url.searchParams.get('serverId');
-            const { rootPath } = readWorkspaceFileLinkView(Object.fromEntries(url.searchParams));
+            const { rootPath: explicitRootPath } = readWorkspaceFileLinkView(Object.fromEntries(url.searchParams));
+            const rootPath = explicitRootPath ?? (project ? readWorkspacePathSpellingV1(url.searchParams.get('activeRootPath')) : null);
             return { path, ...(parsed ? { anchor: parsed.anchor } : {}),
                 ...(rootPath ? { rootPath } : {}),
                 ...(parsed?.source === 'diff' ? { anchorSource: parsed.source } : {}),

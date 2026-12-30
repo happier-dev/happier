@@ -1,4 +1,5 @@
 import { z } from '../../zodRuntimePolicy.js';
+import { SessionPeerWakeV1Schema } from './projectionV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 
 /** Recap reads existing memory or delivered updates; it never generates or stores a summary. */
@@ -24,9 +25,9 @@ export type SessionRecapState = z.infer<typeof SessionRecapStateSchema>;
 
 /** Closed representation marker: an older activity digest cannot masquerade as a Recap. */
 export const SessionRecapActionResultV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ view: z.literal('recap'), sessionId: z.string().check(z.minLength(1)),
+  z.strictObject({ view: z.literal('recap'), sessionId: z.string().check(z.minLength(1)), peerWake: z.optional(SessionPeerWakeV1Schema),
     status: z.literal('ready'), recap: SessionRecapSchema }),
-  z.strictObject({ view: z.literal('recap'), sessionId: z.string().check(z.minLength(1)),
+  z.strictObject({ view: z.literal('recap'), sessionId: z.string().check(z.minLength(1)), peerWake: z.optional(SessionPeerWakeV1Schema),
     status: z.enum(['loading', 'empty', 'unavailable']), recap: z.null() }),
 ]));
 export type SessionRecapActionResultV1 = z.infer<typeof SessionRecapActionResultV1Schema>;

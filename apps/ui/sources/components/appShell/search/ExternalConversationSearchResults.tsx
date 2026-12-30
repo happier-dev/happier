@@ -222,7 +222,9 @@ function ActivatedResults(props: ExternalConversationSearchResultsProps) {
     listRowsRef.current = listRows;
     const firstMatchedRow = listRows.find((row): row is Extract<ConversationResultRow, { kind: 'candidate' }> => row.kind === 'candidate' && Boolean(row.candidate.match));
     React.useEffect(() => {
-        if (wide && highlight === null && firstMatchedRow) setHighlight(firstMatchedRow.source.describe(firstMatchedRow.candidate));
+        if (!wide || !firstMatchedRow || highlight?.isCurrent()) return;
+        const next = firstMatchedRow.source.describe(firstMatchedRow.candidate);
+        if (next.isCurrent()) setHighlight(next);
     }, [wide, highlight, firstMatchedRow]);
     if (browseScope) return <ExternalSessionsBrowseScreen lockScope={browseScope} accountLifetime={props.accountLifetime} initialSearchTarget="content" initialSearchQuery={props.query} onRequestClose={props.onRequestClose} closeButton />;
     // Lab H1r: the palette keeps its band (the query, and the way back to Search), one group named for where

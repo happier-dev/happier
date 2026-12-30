@@ -179,6 +179,21 @@ it('focuses the presented Home composer for an ordinary entry but docks a seeded
   }
 });
 
+it('opens the Wizard route from the shell when both Wizard and Docked are selected', async () => {
+  await account.restore({ settings: { newSessionPresentationModeV1: 'docked', useEnhancedSessionWizard: true } });
+  boundary.pathname = '/session/s-existing';
+  const screen = await renderScreen(<Journey />);
+  try {
+    await screen.pressByTestIdAsync('open-dock');
+    expect(screen.tree.root.findByType('DockState' as never).props.visible).toBe(false);
+    expect(boundary.push).toHaveBeenCalledWith(expect.objectContaining({ pathname: '/new' }));
+  } finally {
+    await screen.unmount();
+    await account.reset();
+    boundary.pathname = '/';
+  }
+});
+
 it('keeps the entry router the Session list and the open Session hold while the dock opens', async () => {
   await account.restore({ settings: { newSessionPresentationModeV1: 'docked', glassPreset: 'solid' } });
   boundary.pathname = '/session/s-existing';
@@ -502,7 +517,7 @@ describe('web shell Docked composer', () => {
     for (let index = 0; index < 6; index += 1) {
       await act(async () => {
         const state = getStorage().getState();
-        state.applySettingsLocal({ usePathPickerSearch: !state.settings.usePathPickerSearch });
+        state.applySettingsLocal({ showLineNumbers: !state.settings.showLineNumbers });
       });
     }
     const hidden = counter.read();
@@ -515,6 +530,80 @@ describe('web shell Docked composer', () => {
     await vi.waitFor(() => expect(input()?.props.value).toBe('Keep this folded draft'));
     expect(input()).toBe(retainedInput);
     await act(async () => screen.unmount());
+  });
+
+  it('folds a pending start with Continue later and reopens the same activation', async () => {
+    const { RunnerActivationProjectionV1Schema } = await import('@happier-dev/protocol/ephemeralRunner/projection');
+    const { ephemeralRunnerActivationPathV1 } = await import('@happier-dev/protocol/ephemeralRunner/routes');
+    const { SESSION_DRAFT_V2_ROUTE_LIST, SESSION_DRAFT_V2_ROUTE_READ } = await import('@happier-dev/protocol/drafts/sessionDraftsV2');
+    const { encodeBase64 } = await import('@/encryption/base64');
+    const { writeNewSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+    const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+    const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+    const activationId = crypto.randomUUID();
+    const draftId = crypto.randomUUID();
+    const homeServerIdentityId = 'srv_runner_home';
+    const accountId = 'account-a';
+    const workspace = { kind: 'choose_on_endpoint' } as const;
+    const target = 'linux-x64';
+    // The pending projection has no signed claim. Use the RFC 8032 fixture public key.
+    const signingKey = '11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo';
+    const authoringCommitment = encodeBase64(new Uint8Array(32).fill(7), 'base64url');
+    const projection = RunnerActivationProjectionV1Schema.parse({
+      activationId, draftId, homeServerIdentityId, creatorAccountId: accountId, creatorTokenEpoch: 1,
+      activationExpiresAt: null, workspace, sessionId: 'runner-session', machineId: 'runner-machine',
+      activationSigningPublicKey: signingKey, authoringCommitment,
+      artifact: { product: 'happier-runner', version: '0.3.0', target, sha256: 'a'.repeat(64) },
+      endpointFactsRecipient: { mode: 'plain', creatorAccountId: accountId },
+      state: 'pending', closeReason: null, claim: null, endpointFacts: null,
+    });
+    const readActivation = vi.fn(() => ({ body: projection }));
+    const restored = await account.restore({
+      accountId, serverIdentityId: homeServerIdentityId, currentAccount: true,
+      settings: { newSessionPresentationModeV1: 'docked', glassPreset: 'solid' },
+      httpAnswers: {
+        [SESSION_DRAFT_V2_ROUTE_LIST]: { body: { items: [] } },
+        [SESSION_DRAFT_V2_ROUTE_READ]: { body: { status: 'absent' } },
+        [ephemeralRunnerActivationPathV1(activationId)]: { select: readActivation },
+      },
+    });
+    const scope = { accountId, serverId: resolveServerProfileScopeIdForIdentifier(restored.serverId) };
+    const activation = { v: 1, activationId, createdOnDeviceLabel: 'Creating device' } as const;
+    await act(async () => {
+      writeNewSessionDraft({
+        scope, draftId, materializationIntent: 'userEdit',
+        patch: { text: 'Keep this pending start', authoring: {
+          executionTarget: { kind: 'temporary_computer', serverId: scope.serverId, artifactTarget: target, workspace },
+          temporaryComputerActivationRef: activation,
+        } },
+      });
+    });
+    const screen = await renderScreen(<Journey />);
+    try {
+      await act(async () => {
+        expect(interceptNewSessionEntry({ pathname: '/new', params: { draftId, spawnServerId: scope.serverId } })).toBe(true);
+      });
+      expect(screen.tree.root.findByType('DockState' as never).props).toMatchObject({ draftId, visible: true });
+      expect(readNewSessionDraftFromRepository({ scope, draftId })?.temporaryComputerActivationRef).toEqual(activation);
+      const continueLater = 'temporary-computer-continue-later';
+      const pill = 'new-session-docked-pill';
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(screen.findByTestId('new-session-draft-loading')).toBeNull();
+        expect(readActivation).toHaveBeenCalled();
+        expect(screen.findByTestId(continueLater)).not.toBeNull();
+      });
+      await screen.pressByTestIdAsync(continueLater);
+      await vi.waitFor(() => expect(screen.findAllHostsByTestId(pill)).toHaveLength(1));
+
+      await screen.pressByTestIdAsync(pill);
+      await vi.waitFor(() => expect(screen.findAllHostsByTestId(pill)).toHaveLength(0));
+      expect(screen.findByTestId(continueLater)).not.toBeNull();
+      expect(screen.tree.root.findByType('DockState' as never).props.draftId).toBe(draftId);
+      expect(readNewSessionDraftFromRepository({ scope, draftId })?.temporaryComputerActivationRef).toEqual(activation);
+    } finally {
+      await screen.unmount();
+    }
   });
 
   it('folds to its pill when Open takes the person to the Session it started, uncovering that Session composer', async () => {

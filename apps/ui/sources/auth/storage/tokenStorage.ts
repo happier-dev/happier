@@ -2,6 +2,7 @@ import type { AccountE2eeAuthCredentials, AuthCredentials, TokenOnlyAuthCredenti
 export type { AccountE2eeAuthCredentials, AuthCredentials, TokenOnlyAuthCredentials, LegacyAuthCredentials, DataKeyAuthCredentials, RotatedContentAuthCredentials, AccountE2eeMaterialCustody } from './authCredentials';
 import { isSameAuthBearerSignIn, resolveAuthCredentialsScopeKey } from './resolveAuthCredentialsScopeKey';
 import { Platform } from 'react-native';
+import { log } from '@/log';
 import tweetnacl from 'tweetnacl';
 import { parseToken } from '@/utils/auth/parseToken';
 import { z } from 'zod/mini';
@@ -10,9 +11,9 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import type { AccountContinuationIntent } from '@happier-dev/cli-common/accountService';
 import { RotatedAccountContentCredentialV1Schema } from '@happier-dev/protocol/account/encryptionMode';
 import { AccountEncryptionMigrateRequestBindingDigestV1Schema } from '@happier-dev/protocol/account/encryptionMigrateBindingDigestV1';
-import { AuthEntryProviderPresentationV1Schema } from '@happier-dev/protocol/auth/entry';
+import { AuthEntryProviderPresentationV1Schema } from '@happier-dev/protocol/auth/providerPresentationV1';
 import { TeamInvitationPostAuthContinuationV1Schema } from '@happier-dev/protocol/teams/invitation';
-import type { AuthEntryProviderPresentationV1} from '@happier-dev/protocol/auth/entry';
+import type { AuthEntryProviderPresentationV1} from '@happier-dev/protocol/auth/providerPresentationV1';
 import type { TeamInvitationPostAuthContinuationV1 } from '@happier-dev/protocol/teams/invitation';
 import { readStorageScopeFromEnv, scopedStorageId } from '@/utils/system/storageScope';
 import { TeamSignInDraftIntentSchema } from '@/components/sessions/access/teamSignInDraftIntent';
@@ -26,6 +27,7 @@ import {
     areServerProfileIdentifiersEquivalent,
     getActiveServerId,
     getActiveServerUrl,
+    getServerProfileById,
     isOtherIdentifiedHomeAtLoopbackUrl,
     listServerProfiles,
 } from '@/sync/domains/server/serverProfiles';
@@ -37,7 +39,6 @@ import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { PublicShareReviewEncryptedEmailV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
-import { Encryption, openPublicShareReviewEmailsWithAvailableKeys } from '@/sync/encryption/encryption';
 import { admitReportedAccountMode, type AccountE2eeCustody } from '@happier-dev/sync-client/account/accountModeAdmission';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -134,7 +135,19 @@ function credentialBelongsToAccount(credential: AuthCredentials, accountId: stri
     }
 }
 
-type HomeCredentialWriteOptions = ServerCredentialLookupOptions & Readonly<{
+type ReviewedHomeCredentialWriteOptions = ServerCredentialLookupOptions & Readonly<{
+    /** The shared Home record the new sign-in was reviewed against. Null records reviewed absence. */
+    reviewedCredentials?: AuthCredentials | null;
+}>;
+
+export class HomeCredentialReviewChangedError extends Error {
+    constructor() {
+        super('Stored sign-in changed during review');
+        this.name = 'HomeCredentialReviewChangedError';
+    }
+}
+
+type HomeCredentialWriteOptions = ReviewedHomeCredentialWriteOptions & Readonly<{
     /** A key challenge proved renewal of the exact bearer in expectedCredentials. */
     keyChallengeRenewal?: true;
 }>;
@@ -214,10 +227,19 @@ function writeAndroidPreviewCredential(scope: ServerAccountScope | null, token: 
 
 /** Adoption calls this only after its credential write and profile commit have succeeded. */
 export async function completeHomeCredentialReplacement(serverUrl: string, serverId: string | null, previousToken: string | undefined, nextToken: string): Promise<void> {
-    if (desktopHostKind() !== 'tauri') return;
     const previous = homeAccountCredentialScope(serverId, previousToken);
     if (!previous || previous.accountId === homeAccountCredentialScope(serverId, nextToken)?.accountId) return;
-    await completeDesktopAccountCredentialReplacement([previous], { kind: 'credentials_set', serverId: previous.serverId, serverUrl: normalizeUrl(serverUrl) });
+    const { forgetStoredAccountConsultations, forgetStoredLists, reportSavedListsRemovalFailure, storedHomeIds } =
+        await import('@/sync/domains/state/forgetStoredAccounts');
+    const stored = { homeIds: storedHomeIds(previous.serverId), accountId: previous.accountId };
+    if (Platform.OS === 'web') void forgetStoredLists(stored).catch(reportSavedListsRemovalFailure);
+    else {
+        try { forgetStoredAccountConsultations(stored); }
+        catch { void reportSavedListsRemovalFailure(); }
+    }
+    if (desktopHostKind() === 'tauri') {
+        await completeDesktopAccountCredentialReplacement([previous], { kind: 'credentials_set', serverId: previous.serverId, serverUrl: normalizeUrl(serverUrl) });
+    }
 }
 
 type HomeCredentialMutationListener = (event: HomeCredentialMutationEvent) => void;
@@ -300,7 +322,7 @@ function observeBrowserHomeCredentials(): (() => void) | undefined {
                         continue;
                     }
                     if ([keys.primary, ...keys.legacy].every((slot) => storageArea.getItem(slot) === null)) {
-                        emitHomeCredentialMutation('credentials_removed', serverUrl, lookup);
+                        emitHomeCredentialMutation('credentials_removed', serverUrl, lookup, undefined, parseCredentialsRaw(oldValue) ?? undefined);
                     }
                 }
                 return gainedAtFocus;
@@ -977,18 +999,25 @@ function getPendingExternalConnectGlobalKey(): string {
 }
 
 type HomeSignOutIntentTarget = Readonly<{ serverUrl: string; serverId?: string | null }>;
+type DeliberateSignOutTarget = HomeSignOutIntentTarget | Readonly<{ endpoint: string; serverIdentityId: string }>;
 
 // Retain the explicit intent in this runtime when its durable write is refused.
 const unsavedHomeSignOutIntents = new Set<string>();
 
-async function getHomeDeliberateSignOutKey(target: HomeSignOutIntentTarget): Promise<string | null> {
+async function getDeliberateSignOutKey(target: DeliberateSignOutTarget): Promise<string | null> {
+    if ('endpoint' in target) {
+        const normalized = normalizeAccountDirectoryTarget(target);
+        if (!normalized?.serverIdentityId) return null;
+        const key = await getServerHashScopeForNormalizedUrl(JSON.stringify([normalized.endpoint, normalized.serverIdentityId]));
+        return getAccountDirectoryStorageKey(`${HOME_DELIBERATE_SIGN_OUT_KEY}-directory-${key}`);
+    }
     const keys = await getServerScopedKeys(HOME_DELIBERATE_SIGN_OUT_KEY, target.serverUrl, { serverId: target.serverId }, false);
     return keys?.primary ?? null;
 }
 
-async function persistHomeDeliberateSignOut(target: HomeSignOutIntentTarget): Promise<boolean> {
+async function persistDeliberateSignOut(target: DeliberateSignOutTarget): Promise<boolean> {
     try {
-        const key = await getHomeDeliberateSignOutKey(target);
+        const key = await getDeliberateSignOutKey(target);
         if (!key) return false;
         unsavedHomeSignOutIntents.add(key);
         await writeDeviceLocalStorageString(key, 'true');
@@ -1325,6 +1354,7 @@ export interface PendingExternalAuth {
         accountId: string;
         requestDigest: string;
         requestJson: string;
+        selectedFinishedRunCount?: number;
         sharedReadersAwaitingEncryption?: true;
         createdAt: number;
         expiresAt: number;
@@ -1722,7 +1752,9 @@ function isPendingExternalAuthFieldsValid(value: unknown): value is PendingExter
         if (!parsed.success) return false;
         const team = parsed.data;
         if (
-            !isNonEmptyString(team.admissionReference)
+            (team.purpose === 'team_admission' && !isNonEmptyString(team.admissionReference))
+            || (team.purpose === 'account_identity_connect' && (maybe.provider !== 'mtls' || !hasProof
+                || hasSecret || maybe.intent !== undefined || maybe.accountEncryptionFirstKey !== undefined))
             || !isNonEmptyString(team.teamId)
             || !isNonEmptyString(team.homeServerIdentityId)
             || team.homeServerIdentityId !== maybe.serverId
@@ -1731,7 +1763,7 @@ function isPendingExternalAuthFieldsValid(value: unknown): value is PendingExter
             || team.destination.teamId !== team.teamId
             || (team.draftIntent !== undefined && (!team.returnTo || !matchesTeamSignInDraftIntent(team.returnTo, team.teamId, team.draftIntent)))
         ) return false;
-        continuationTeamId = team.teamId;
+        if (team.purpose === 'team_admission') continuationTeamId = team.teamId;
     }
     if (maybe.postAuthInvitation !== undefined) {
         const parsed = TeamInvitationPostAuthContinuationV1Schema.safeParse(maybe.postAuthInvitation);
@@ -1764,6 +1796,8 @@ function isPendingExternalAuthFieldsValid(value: unknown): value is PendingExter
             || !AccountEncryptionMigrateRequestBindingDigestV1Schema
                 .safeParse(continuation.requestDigest).success
             || !isNonEmptyString(continuation.requestJson)
+            || (continuation.selectedFinishedRunCount !== undefined
+                && (!Number.isSafeInteger(continuation.selectedFinishedRunCount) || Number(continuation.selectedFinishedRunCount) < 0))
             || !Number.isSafeInteger(continuation.createdAt)
             || !Number.isSafeInteger(continuation.expiresAt)
             || Number(continuation.createdAt) < 0
@@ -1803,13 +1837,22 @@ function isPendingExternalAuthFieldsValid(value: unknown): value is PendingExter
     return maybe.intent === 'signup' || maybe.intent === 'reset';
 }
 
-const TeamAuthContinuationSchema = z.strictObject({
-    v: z.literal(1), purpose: z.literal('team_admission'),
-    admissionReference: z.string(), teamId: z.string(), homeServerIdentityId: z.string(),
+const teamAuthContinuationFields = {
+    teamId: z.string(), homeServerIdentityId: z.string(),
     destination: z.strictObject({ kind: z.literal('team_sign_in'), teamId: z.string() }),
     returnTo: z.optional(ContinuationEntryReturnSchema),
     draftIntent: z.optional(TeamSignInDraftIntentSchema),
-});
+};
+const TeamAuthContinuationSchema = z.discriminatedUnion('purpose', [
+    z.strictObject({
+        v: z.literal(1), purpose: z.literal('team_admission'), admissionReference: z.string(),
+        ...teamAuthContinuationFields,
+    }),
+    z.strictObject({
+        v: z.literal(1), purpose: z.literal('account_identity_connect'), admissionReference: z.optional(z.never()),
+        ...teamAuthContinuationFields,
+    }),
+]);
 
 const PendingExternalAuthSchema = z.strictObject({
     provider: z.string(),
@@ -1827,6 +1870,7 @@ const PendingExternalAuthSchema = z.strictObject({
     postAuthInvitation: zMini.optional(TeamInvitationPostAuthContinuationV1Schema),
     accountEncryptionFirstKey: z.optional(z.strictObject({
         accountId: z.string(), requestDigest: z.string(), requestJson: z.string(),
+        selectedFinishedRunCount: z.optional(z.number()),
         sharedReadersAwaitingEncryption: z.optional(z.literal(true)),
         createdAt: z.number(), expiresAt: z.number(), pending: z.optional(z.string()),
         migrationSubmissionAttempted: z.optional(z.literal(true)), rejectedCredentialTokenDigest: z.optional(z.string()),
@@ -1897,6 +1941,7 @@ function matchesAttemptedFirstKeyMigration(
             === expectedContinuation.requestDigest
         && continuation.requestJson
             === expectedContinuation.requestJson
+        && continuation.selectedFinishedRunCount === expectedContinuation.selectedFinishedRunCount
         && continuation.sharedReadersAwaitingEncryption
             === expectedContinuation.sharedReadersAwaitingEncryption
         && continuation.createdAt
@@ -2675,6 +2720,7 @@ async function commitAccountDirectoryOAuthCredentialValue(input: Readonly<{
             return { kind: 'storage_failed', accountCredentialCommitted: false };
         }
         if (await writePendingAccountDirectoryAuthRecords(nextPending)) {
+            await TokenStorage.clearHomeDeliberateSignOut(target);
             if (
                 accountDirectoryOAuthReturnCustody?.endpoint === target.endpoint
                 && accountDirectoryOAuthReturnCustody.serverIdentityId === target.serverIdentityId
@@ -2737,7 +2783,13 @@ async function removeAccountDirectoryCredentialsForTarget(
     });
 }
 
-async function clearAccountDirectoryCredentials(): Promise<boolean> {
+async function rememberAccountDirectorySignOut(target: AccountDirectoryCredentialTarget): Promise<void> {
+    if (!await persistDeliberateSignOut({ endpoint: target.endpoint, serverIdentityId: target.serverIdentityId })) {
+        log.log('Could not remember the deliberate Account Service sign-out');
+    }
+}
+
+async function clearAccountDirectoryCredentials(deliberateSignOut: boolean): Promise<boolean> {
     return await serializeAccountDirectoryStorageMutation(async () => {
         const [credentialRead, pendingRead] = await Promise.all([
             readAccountDirectoryCredentialRecords(),
@@ -2752,6 +2804,15 @@ async function clearAccountDirectoryCredentials(): Promise<boolean> {
         const previousCredentials = credentialRead.kind === 'valid' ? credentialRead.value : [];
         if (!await writeAccountDirectoryCredentialRecords([])) return false;
         if (await writePendingAccountDirectoryAuthRecords([])) {
+            if (deliberateSignOut) {
+                const previousPending = pendingRead.kind === 'valid' ? pendingRead.value : [];
+                const signedOutTargets = new Map(
+                    [...previousCredentials, ...previousPending].map(record => [
+                        JSON.stringify([record.endpoint, record.serverIdentityId]), record,
+                    ] as const),
+                );
+                for (const target of signedOutTargets.values()) await rememberAccountDirectorySignOut(target);
+            }
             clearAccountDirectoryOAuthReturnCustody();
             return true;
         }
@@ -2762,6 +2823,7 @@ async function clearAccountDirectoryCredentials(): Promise<boolean> {
 
 async function setPendingAccountDirectoryAuthValue(
     value: PendingAccountDirectoryAuthInput,
+    automatic = false,
 ): Promise<boolean> {
     const normalized = normalizePendingAccountDirectoryAuth(value);
     if (!normalized) return false;
@@ -2770,13 +2832,21 @@ async function setPendingAccountDirectoryAuthValue(
         const read = await readPendingAccountDirectoryAuthRecords();
         if (read.kind === 'corrupt' || read.kind === 'unavailable') return false;
         const records = read.kind === 'valid' ? read.value : [];
-        const next = records.filter((record) => !pendingAccountDirectoryAuthMatchesTarget(record, {
-            endpoint: normalized.endpoint,
-            serverIdentityId: normalizeAccountDirectoryIdentity(normalized.serverIdentityId),
-        }));
+        const target = { endpoint: normalized.endpoint, serverIdentityId: normalized.serverIdentityId };
+        if (automatic) {
+            if (await TokenStorage.readHomeAutomaticSignInIntent(target) !== 'eligible') return false;
+            if ((await getAccountDirectoryCredentialRecordForTarget(target)).kind !== 'absent') return false;
+            const isDirectCertificate = normalized.provider === 'mtls' && !normalized.state;
+            if (records.some((record) => pendingAccountDirectoryAuthMatchesTarget(record, target)
+                && Date.now() < record.expiresAt
+                // An approved direct certificate can replace a pending browser return for this service.
+                && !(isDirectCertificate && record.provider === 'mtls' && record.state))) return false;
+        }
+        const next = records.filter((record) => !pendingAccountDirectoryAuthMatchesTarget(record, target));
         next.push(normalized);
         const written = await writePendingAccountDirectoryAuthRecords(next);
-        if (written) clearAccountDirectoryOAuthReturnCustody();
+        if (written && accountDirectoryOAuthReturnCustody?.endpoint === target.endpoint
+            && accountDirectoryOAuthReturnCustody.serverIdentityId === target.serverIdentityId) clearAccountDirectoryOAuthReturnCustody();
         return written;
     });
 }
@@ -2801,7 +2871,17 @@ async function getPendingAccountDirectoryAuthValue(
 
 async function resolvePendingAccountDirectoryAuthCustodyValue(
     provider: string,
+    target?: PendingAccountDirectoryAuthTarget,
 ): Promise<PendingAccountDirectoryAuthCustodyResolution> {
+    if (target) {
+        try {
+            const pending = await getPendingAccountDirectoryAuthValue(target, { includeExpired: true });
+            return pending ? { kind: 'matched', pending } : { kind: 'absent' };
+        } catch (error) {
+            if (error instanceof AccountDirectoryStorageReadError) return { kind: error.reason };
+            throw error;
+        }
+    }
     const normalizedProvider = provider.trim().toLowerCase();
     if (!normalizedProvider) return { kind: 'absent' };
     const read = await readPendingAccountDirectoryAuthRecords();
@@ -2881,6 +2961,7 @@ async function logoutAccountDirectoryTarget(
         );
         if (!await writeAccountDirectoryCredentialRecords(nextCredentials)) return false;
         if (await writePendingAccountDirectoryAuthRecords(nextPending)) {
+            await rememberAccountDirectorySignOut(normalized);
             if (accountDirectoryOAuthReturnCustody?.endpoint === normalized.endpoint
                 && accountDirectoryOAuthReturnCustody.serverIdentityId === normalized.serverIdentityId) clearAccountDirectoryOAuthReturnCustody();
             return true;
@@ -2972,6 +3053,7 @@ function createAccountDirectoryCredentialCustody(
         const contentRoot = retainedContentKey.contentRoot === undefined
             ? undefined : decodeBase64(retainedContentKey.contentRoot, 'base64');
         try {
+            const { Encryption } = await import('@/sync/encryption/encryption');
             const encryption = await Encryption.createFromContentKeyPair({
                 publicKey: decodeBase64(retainedContentKey.publicKey, 'base64'),
                 machineKey,
@@ -3021,6 +3103,7 @@ function createAccountDirectoryCredentialCustody(
         const contentRoot = record.retainedContentKey.contentRoot === undefined
             ? undefined : decodeBase64(record.retainedContentKey.contentRoot, 'base64');
         try {
+            const { openPublicShareReviewEmailsWithAvailableKeys } = await import('@/sync/encryption/encryption');
             const addresses = await openPublicShareReviewEmailsWithAvailableKeys({
                 emails, legacyContentKey, contentRoots: contentRoot ? [contentRoot] : undefined, signal,
             });
@@ -3194,7 +3277,7 @@ export interface AccountDirectoryAuthCredentialsFacade {
         retention?: AccountDirectoryCredentialRetention,
     ): Promise<boolean>;
     remove(target: AccountDirectoryCredentialTarget): Promise<boolean>;
-    clear(): Promise<boolean>;
+    clear(deliberateSignOut?: boolean): Promise<boolean>;
     logout(target: AccountDirectoryCredentialTarget): Promise<boolean>;
 }
 
@@ -3232,8 +3315,8 @@ export const accountDirectoryAuthCredentials: AccountDirectoryAuthCredentialsFac
         return await removeAccountDirectoryCredentialsForTarget(target);
     },
 
-    async clear(): Promise<boolean> {
-        return await clearAccountDirectoryCredentials();
+    async clear(deliberateSignOut = false): Promise<boolean> {
+        return await clearAccountDirectoryCredentials(deliberateSignOut);
     },
 
     async logout(
@@ -3345,7 +3428,8 @@ async function writeHomeCredentialsForServerScope(
     if (!keys) return { stored: false, serverId: null, rollback: null };
 
     return await serializeCredentialScopeOperations([keys.primary, ...keys.legacy], async () => {
-    const readFailure = options.preserveHistoricalEncryption || desktopHostKind() === 'tauri' ? 'surface' : 'absent';
+    const readFailure = options.reviewedCredentials !== undefined || options.preserveHistoricalEncryption || desktopHostKind() === 'tauri'
+        ? 'surface' : 'absent';
     const previousPrimaryRaw = await readCredentialRawByKey(keys.primary, readFailure);
     const previousLegacyRaws = await Promise.all(keys.legacy.map((legacyKey) => readCredentialRawByKey(legacyKey, readFailure)));
     const currentCredentials = parseCredentialsRaw(previousPrimaryRaw)
@@ -3463,6 +3547,16 @@ export async function getHomeCredentialsUnderMutationAuthority(
     return null;
 }
 
+/** A Home that announces a new address keeps its sign-in at the saved address until adoption. */
+export async function readHomeCredentialsBeforeAdoptionUnderMutationAuthority(
+    authority: HomeMutationAuthority,
+    serverUrl: string,
+    options: Pick<ServerCredentialReadOptions, 'serverId' | 'storageReadFailure'>,
+): Promise<AuthCredentials | null> {
+    const saved = options.serverId ? getServerProfileById(options.serverId) : null;
+    return await getHomeCredentialsUnderMutationAuthority(authority, saved?.serverUrl ?? serverUrl, options);
+}
+
 /** Internal composition seam for profile adoption while it owns the Home lock. */
 export async function setHomeCredentialsWithRollbackUnderMutationAuthority(
     authority: HomeMutationAuthority,
@@ -3543,7 +3637,7 @@ export async function removeHomeCredentialsUnderMutationAuthority(
             owned,
         );
         if (!removed) return false;
-        if (options.deliberateSignOut && !await persistHomeDeliberateSignOut({ serverUrl, serverId: options.serverId })) {
+        if (options.deliberateSignOut && !await persistDeliberateSignOut({ serverUrl, serverId: options.serverId })) {
             options.onDeliberateSignOutPersistenceFailure?.();
         }
         try {
@@ -3566,6 +3660,15 @@ async function storeHomeCredentialsForServerUrl(
     credentials: AuthCredentials,
 ): Promise<boolean> {
     return await withHomeMutationAuthority(undefined, async (authority) => {
+        const reviewed = options.reviewedCredentials;
+        if (reviewed !== undefined) {
+            const saved = await readHomeCredentialsBeforeAdoptionUnderMutationAuthority(authority, serverUrl, {
+                serverId: options.serverId, storageReadFailure: 'surface',
+            });
+            if (reviewed === null ? saved !== null : !areCredentialsEqual(saved, reviewed)) {
+                throw new HomeCredentialReviewChangedError();
+            }
+        }
         const outcome = await writeHomeCredentialsForServerScope(serverUrl, options, credentials, authority);
         if (outcome.stored) await completeHomeCredentialReplacement(serverUrl, outcome.serverId, outcome.previousToken, credentials.token);
         return outcome.stored;
@@ -3581,9 +3684,9 @@ export const TokenStorage = {
         return await withHomeMutationAuthority(undefined, listHomeCredentialContextsUnderMutationAuthority);
     },
 
-    async readHomeAutomaticSignInIntent(target: HomeSignOutIntentTarget): Promise<'eligible' | 'signed_out' | 'unavailable'> {
+    async readHomeAutomaticSignInIntent(target: DeliberateSignOutTarget): Promise<'eligible' | 'signed_out' | 'unavailable'> {
         try {
-            const key = await getHomeDeliberateSignOutKey(target);
+            const key = await getDeliberateSignOutKey(target);
             if (!key) return 'unavailable';
             const raw = await readDeviceLocalStorageString(key);
             if (unsavedHomeSignOutIntents.has(key)) return 'unavailable';
@@ -3594,9 +3697,9 @@ export const TokenStorage = {
         }
     },
 
-    async clearHomeDeliberateSignOut(target: HomeSignOutIntentTarget): Promise<boolean> {
+    async clearHomeDeliberateSignOut(target: DeliberateSignOutTarget): Promise<boolean> {
         try {
-            const key = await getHomeDeliberateSignOutKey(target);
+            const key = await getDeliberateSignOutKey(target);
             if (!key) return false;
             await removeDeviceLocalStorageString(key);
             unsavedHomeSignOutIntents.delete(key);
@@ -3800,7 +3903,7 @@ export const TokenStorage = {
     /** Persist credentials for an explicit Home without changing focused-server state. */
     async setCredentialsForServerUrl(
         serverUrl: string,
-        options: ServerCredentialLookupOptions,
+        options: ReviewedHomeCredentialWriteOptions,
         credentials: AuthCredentials,
     ): Promise<boolean> {
         return await storeHomeCredentialsForServerUrl(serverUrl, options, credentials);
@@ -3886,7 +3989,7 @@ export const TokenStorage = {
             if (targetRemoved) {
                 const signedOut = options?.deliberatelySignedOutHomes.find(home =>
                     home.serverId && mutationTarget && areServerProfileIdentifiersEquivalent(home.serverId, mutationTarget.serverId));
-                if (signedOut && !await persistHomeDeliberateSignOut(signedOut)) {
+                if (signedOut && !await persistDeliberateSignOut(signedOut)) {
                     options?.onDeliberateSignOutPersistenceFailure?.();
                 }
                 if (mutationTarget) {
@@ -4023,8 +4126,9 @@ export const TokenStorage = {
      */
     async setPendingAccountDirectoryAuth(
         value: PendingAccountDirectoryAuthInput,
+        options?: Readonly<{ automatic?: boolean }>,
     ): Promise<boolean> {
-        return await setPendingAccountDirectoryAuthValue(value);
+        return await setPendingAccountDirectoryAuthValue(value, options?.automatic);
     },
 
     async commitAccountDirectoryOAuthCredential(input: Readonly<{
@@ -4068,11 +4172,15 @@ export const TokenStorage = {
         return await getPendingAccountDirectoryAuthValue(target, options);
     },
 
-    /** Resolve OAuth callback family from persisted custody before consulting advisory URL markers. */
+    /**
+     * Resolve OAuth callback family from persisted custody before consulting advisory URL markers.
+     * A return that names its `target` is matched by that target alone, expired records included.
+     */
     async resolvePendingAccountDirectoryAuthCustody(
         provider: string,
+        target?: PendingAccountDirectoryAuthTarget,
     ): Promise<PendingAccountDirectoryAuthCustodyResolution> {
-        return await resolvePendingAccountDirectoryAuthCustodyValue(provider);
+        return await resolvePendingAccountDirectoryAuthCustodyValue(provider, target);
     },
 
     async clearPendingAccountDirectoryAuth(

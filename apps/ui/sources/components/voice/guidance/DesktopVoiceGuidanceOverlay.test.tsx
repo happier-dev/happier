@@ -61,6 +61,8 @@ vi.mock('@/utils/platform/desktopHost', async importOriginal => (await import('@
 const { default: VoiceGuidanceScreen } = await import('@/app/(app)/desktop/voice-guidance');
 const { useMachineComputerVoiceShare } = await import('@/components/computer/useMachineComputerVoiceShare');
 const { Modal } = await import('@/modal');
+const { storage } = await import('@/sync/domains/state/storage');
+const { writeVoiceVisualDeviceChoice } = await import('@/sync/domains/settings/voiceSettings');
 
 const doc = (marks: ImageMarksDocumentV1['marks']): ImageMarksDocumentV1 => ({ v: 1, image: { width: 1000, height: 500, scale: 1 }, marks });
 const assistantDocument = doc([{ id: 'a1', kind: 'arrow', color: 'blue', size: 'm', from: { x: 100, y: 100 }, to: { x: 300, y: 200 } }]);
@@ -120,7 +122,7 @@ afterEach(async () => {
 });
 
 describe('Desktop Voice guidance overlay', () => {
-    it('offers Point and Draw from the mounted Computer share once native paint is acknowledged', async () => {
+    it('offers Point and Draw on the shared window only after this device opted in, once native paint is acknowledged', async () => {
         const scope = { serverId: 'home', accountId: 'person' };
         const target = { kind: 'window', displayId: 'display', pid: 1, windowId: 'window' } as const;
         const feature = await registerVoiceVisualFeature({ attemptId: 'attempt', signal: attempt.signal, readAccountScope: () => scope });
@@ -151,6 +153,8 @@ describe('Desktop Voice guidance overlay', () => {
         const overlay = createRoot(document.createElement('div'));
         const paint = createDeferred<void>();
         host.paint = paint.promise;
+        const otherScope = { ...scope, accountId: 'other-person' };
+        expect(writeVoiceVisualDeviceChoice(otherScope, 'pointOnScreenEnabled', true)).toBe(true);
         try {
             await act(async () => root.render(<ComputerShare />));
             async function press(id: string) {
@@ -179,6 +183,11 @@ describe('Desktop Voice guidance overlay', () => {
                 binding!.marks.present(captured);
                 binding!.marks.update(captured, 'voice', assistantDocument.marks);
             });
+            // Voice's mark stays in the picture inside Happier, and nothing is reported as missing.
+            await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+            expect(calls('desktop_native_overlay_open')).toEqual([]);
+            expect(node.querySelector('[data-testid="computer-voice-guidance-fallback"]')).toBeNull();
+            await act(async () => { expect(writeVoiceVisualDeviceChoice(scope, 'pointOnScreenEnabled', true)).toBe(true); });
             await vi.waitFor(() => expect(host.route).not.toBe(''));
             host.label = 'native_overlay';
             history.replaceState(null, '', host.route);
@@ -193,7 +202,10 @@ describe('Desktop Voice guidance overlay', () => {
             expect(calls('desktop_native_overlay_set_input')).toEqual([{ input: 'pointer' }, { input: 'keyboard' }]);
         } finally {
             paint.resolve();
-            await act(async () => { overlay.unmount(); });
+            await act(async () => {
+                overlay.unmount();
+                writeVoiceVisualDeviceChoice(scope, 'pointOnScreenEnabled', false);
+            });
             confirm.mockRestore();
         }
     });

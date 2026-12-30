@@ -1,5 +1,6 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
+import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
@@ -13,8 +14,15 @@ import {
   accountSettingsParse, type ActionExecutorDeps, type ApprovalRequest, type SessionInputAdmissionReceiptV1,
 } from '@happier-dev/protocol';
 import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
+import { pickDefinedSpawnSessionOptions, SpawnDaemonSessionRequestSchema } from '@/rpc/handlers/spawnSessionOptionsContract';
+import { createSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { createProfileOperations } from '@happier-dev/protocol/profiles/profileOperations';
+import { ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { createProfileActionExecuteV1 } from '@happier-dev/protocol/profiles/profileActionsV1';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { deriveSessionInputActionRequestAttributionV1, materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { createMcpServerActionExecuteV1 } from '@happier-dev/protocol/mcp/servers/serverActionsV1';
 import { createAccountEncryptionCurrentnessFixture, createMutableApiSessionClientFixture, createSessionReadBatchResponseFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -26,6 +34,8 @@ import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createEmptyActionAutomationPort } from '@/testkit/actionTransportDeps';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { resolveCliAgentStartContextV1 } from './resolveCliAgentStartContextV1';
+import { isAuthoritativeHumanSessionFollowMessageV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowUpdateEnvelopeV1';
+import { settleSessionMessageProvenanceV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { sendSessionMessage } from '@/session/services/sendSessionMessage';
 import { buildSessionSpawnInitialInputAdmissionForLocalIdV1 } from '@/session/services/sessionInputAdmissionIdentity';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials, createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
@@ -33,6 +43,8 @@ import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { handleSessionNewMessageUpdate } from '@/api/session/sessionNewMessageUpdate';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { projectAgentRuntimeDaemonServiceTurnWitnessV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceTurnWitness';
+import { createDaemonSessionAccountActionExecutor } from '@/daemon/agentRuntime/createDaemonSessionAccountActionExecutor';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { getActionSpec, projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -41,7 +53,7 @@ import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc'
 import { resolveSessionRoleRpcOrigin } from './sessionRoleRpcOrigin';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
-import { ExternalActionRequesterInvocationV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { ExternalActionRequesterInvocationV1Schema, projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { sealExternalActionRequestV2, openExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
@@ -87,7 +99,7 @@ const accountAuthorization = {
 
 afterEach(() => { resetActiveAccountSettingsSnapshotForTests(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-function installHomeBoundary(mode: 'e2ee' | 'plain') {
+function installHomeBoundary(mode: 'e2ee' | 'plain', plainSettings?: Record<string, unknown>) {
   const credentials = mode === 'plain' ? { token, encryption: null }
     : { token, encryption: { type: 'legacy' as const, secret } };
   const metadata = { machineId, permissionMode: 'default', permissionModeUpdatedAt: 1 };
@@ -101,7 +113,11 @@ function installHomeBoundary(mode: 'e2ee' | 'plain') {
     if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200,
       data: createAccountEncryptionCurrentnessFixture({ mode }) };
     if (String(url).endsWith('/v1/account/profile')) return { status: 200, data: { id: accountId } };
-    if (String(url).endsWith('/v2/account/settings')) return { status: 200, data: { content: null, version: 0 } };
+    if (String(url).endsWith('/v2/account/settings')) return { status: 200, data: plainSettings
+      ? { content: { t: 'plain', v: plainSettings }, version: 1 } : { content: null, version: 0 } };
+    if (String(url).endsWith(`/v2/sessions/${sessionId}/messages/reply-capability`)) {
+      return { status: 200, data: { v: 1, protocolVersions: [1] } };
+    }
     if (String(url).includes(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: rawSession } };
     throw new Error(`Unexpected Home read: ${url}`);
   });
@@ -130,10 +146,11 @@ function installHomeBoundary(mode: 'e2ee' | 'plain') {
       ?? { t: 'encrypted', c: Reflect.get(body, 'ciphertext') }), pendingLocalId, 'authenticatedAccount');
     return { status: 200, data: { didWrite: true, terminal: false, suppressed: false } };
   });
-  return { credentials, reads, accept, accepted, acceptedLocalIds, acceptedIssuers, spawned: (options: Parameters<typeof buildCommittedLaunchMetadata>[0]['options']) => {
+  return { credentials, reads, accept, accepted, acceptedLocalIds, acceptedIssuers, spawned: (options: Parameters<typeof buildCommittedLaunchMetadata>[0]['options'] & { directory?: string }) => {
     const launched = buildCommittedLaunchMetadata({ options, directory: options.directory ?? '/workspace' });
     rawSession = { ...rawSession, active: true, metadata: mode === 'plain' ? JSON.stringify(launched)
       : encryptSessionPayload({ ctx: { encryptionKey: secret, encryptionVariant: 'legacy' }, payload: launched }) };
+    return launched;
   } };
 }
 
@@ -165,6 +182,114 @@ function installBirthMachine() {
 }
 
 describe('CLI input requester through protected custody and danger approval', () => {
+  it.each(['approve', 'reject', 'background'] as const)('uses the admitted requester of a hosted new-Session send when deciding a Task draft (%s)', async scenario => {
+    const { credentials, accept, accepted, reads } = installHomeBoundary('e2ee');
+    await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force' });
+    const installation = tweetnacl.sign.keyPair();
+    const writes: Array<{ content: Parameters<typeof accept>[0]; localId: string }> = [];
+    const deps = createCliActionDeps({ credentials, token, sessionId, mode: 'e2ee', ctx: null, serverId, serverIdentityId: serverId,
+      externalActionMachineRequestPrivateKey: installation.secretKey, externalActionMachineInstallationId: 'installed-machine',
+      machineAdmissionTransport: async request => {
+        writes.push(request);
+        return { status: 'accepted', localId: request.localId };
+      } });
+    const actionCaller = { kind: 'plugin', pluginId: 'happier.triage', contributionLocalId: 'tasks/create-v1' } as const;
+    const authorization = { ...accountAuthorization, binding: { ...accountAuthorization.binding,
+      actionId: ACTION_INVOKE_ACTION_ID_V1, requestId: 'mounted-task-create', custodianAccountId: accountId,
+      target: { kind: 'machine' as const, machineId } } };
+    const externalActionExecutionAuthorization = await projectRequesterAccountActionAuthorization({
+      authorization, serverIdentityId: serverId,
+      bootstrap: { credentials, attribution: { accountId, serverId, machineId, installationId: 'installed-machine' },
+        serverHttpBaseUrl: resolveServerHttpBaseUrl(), isCurrent: async () => true },
+    });
+    if (!externalActionExecutionAuthorization || !deps.sessionSendMessage) throw new Error('Missing admitted plugin sender');
+    const delivered = await deps.sessionSendMessage({
+      sessionId, localId: 'first-task-message', message: 'What would the old delivery price cost us?',
+      idempotencyKey: 'task-first-input', requestedAction: { v: 1, kind: 'enqueue' }, actionCaller, callerSurface: 'plugin',
+      context: { surface: 'plugin', authority: 'account_automation', serverId, serverIdentityId: serverId,
+        runtimeAccountId: accountId, actionCaller, externalActionExecutionAuthorization,
+        ...(scenario === 'background' ? {} : { mountedHostedUiEffect: true }) },
+    });
+    expect(delivered, JSON.stringify({ delivered, reads })).toMatchObject({ status: 'accepted' });
+    expect(writes).toHaveLength(1);
+    const { content, localId: requestRef } = writes[0]!;
+    accept(content, requestRef);
+    const request = SessionInputRequestV1Schema.parse(accepted[0]?.meta?.happierInputRequestV1);
+    expect(request.producer).toBe('pluginSession');
+    const inputAdmissionReceipt = { v: 1, issuer: 'authenticatedMachine' } as const;
+    const inputAuthority = settleSessionInputRequestV1({ request, inputAdmissionReceipt, currentSessionPermissionCeiling: 'default' });
+    expect(requestRef).toMatch(/^plugin-input-v1:/);
+    const actionRequestAttributionV1 = deriveSessionInputActionRequestAttributionV1({
+      requestRef, persona, messageRole: 'user', inputAdmissionReceipt, inputAuthority,
+      origin: null,
+    });
+
+    expect(actionRequestAttributionV1?.requester).toEqual(scenario === 'background' ? null : { serverId, accountId });
+
+    let stored: ApprovalRequest | null = null;
+    let discussionId = 'original-discussion';
+    const posted: string[] = [];
+    const daemon = (artifactReader = accountId) => createActionExecutor({
+      internalTaskAction: async () => ({ status: 'applied', scope: { serverId, accountId }, todo: {
+        id: 'task', title: 'Delivery prices', createdBy: accountId, createdAt: 1, updatedAt: 2,
+        done: true, state: 'completed', version: 5, discussion: { serverId, discussionId },
+      } }),
+      approvalsCreate: async ({ request: draft }) => { stored = ApprovalRequestV2Schema.parse(draft); return { artifactId: 'draft' }; },
+      // The Home artifact reader is Account-scoped.
+      approvalsGet: async () => artifactReader === accountId ? stored : null,
+      approvalsUpdate: async ({ request: next, expectedStatus }) => {
+        if (!stored) throw new Error('Missing approval');
+        const result = decideApprovalRequestTransition(stored, next, { expectedStatus });
+        if (!result.ok) return result;
+        stored = ApprovalRequestV2Schema.parse(next);
+        return { ok: true };
+      },
+      isApprovalExecutionOriginCurrent: async () => true,
+      sessionSendMessage: async ({ localId }) => ({ status: 'accepted', localId }),
+      discussionAction: async ({ actionId, input }) => {
+        if (actionId === 'discussion.participants.list') return { discussionId, ownerAccountId: accountId, access: 'owner', grants: [], participants: [] };
+        if (actionId !== 'discussion.post') throw new Error('Unexpected Discussion operation');
+        const post = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.post'].parse(input);
+        posted.push(post.discussionId);
+        return { v: 1, serverId, messageSeq: 1, message: { id: 'answer', discussionId: post.discussionId,
+          localId: post.localId, seq: 1, authorAccountId: null, accountActor: null,
+          producerV1: { v: 1, kind: 'agent', sessionId }, content: post.content, mentionedAccountIds: [], createdAt: 1,
+          messageRef: { kind: 'discussion', discussion: { serverId, discussionId: post.discussionId }, messageId: 'answer' } } };
+      },
+    });
+    expect(await daemon().execute('tasks.internal.transition', { taskId: 'task', expectedVersion: 4, state: 'completed',
+      claim: { kind: 'result', report: 'Found the old delivery prices.' } }, {
+      surface: 'agent', authority: 'account_automation', serverId, serverIdentityId: serverId, runtimeAccountId: accountId,
+      defaultSessionId: sessionId, defaultSessionMachineId: machineId,
+      actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 }, actionRequestId: 'finish-task',
+      sessionInputSource: { sourceSessionId: sessionId, sourceInputId: requestRef, sourceTurnId: 'first-task-turn', via: 'action' },
+      actionRequestAttributionV1,
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'tasks.internal.transition': ['agent'], 'discussion.post': ['agent'] } }),
+    })).toMatchObject({ ok: true, result: { status: 'applied' } });
+    expect(stored).toMatchObject({ v: 2, status: 'open', actionId: 'discussion.post', discussionDraftReview: true,
+      executionOriginV1: { accountId, caller: { kind: 'session', sessionId }, actionRequestAttributionV1 } });
+
+    // Reopen the stored draft on a new executor after the Task has been relinked.
+    discussionId = 'relinked-discussion';
+    const decide = (runtimeAccountId: string, decision: 'approve' | 'reject') => daemon(runtimeAccountId).execute('approval.request.decide', {
+      artifactId: 'draft', decision, ...(decision === 'approve' ? { narrowedInput: { reviewedAudience: 'reviewed-audience' } } : {}),
+    }, { surface: 'ui', authority: 'present_user', serverId, serverIdentityId: serverId, runtimeAccountId });
+    await expect(decide('colleague', 'approve')).resolves.toMatchObject({ ok: false });
+    await expect(decide('colleague', 'reject')).resolves.toMatchObject({ ok: false });
+    expect(stored).toMatchObject({ status: 'open' });
+    if (scenario === 'background') {
+      for (const decision of ['approve', 'reject'] as const) {
+        await expect(decide(accountId, decision)).resolves.toMatchObject({ ok: false, errorCode: 'approval_requester_unavailable' });
+      }
+      expect(stored).toMatchObject({ status: 'open' });
+    } else {
+      const result = await decide(accountId, scenario);
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+      expect(stored).toMatchObject({ status: scenario === 'approve' ? 'executed' : 'rejected' });
+    }
+    expect(posted).toEqual(scenario === 'approve' ? ['original-discussion'] : []);
+  });
+
   it.each(['plain', 'e2ee'] as const)('retains the requester when an approval result resumes the agent before Browser navigation (%s)', async mode => {
     const { credentials, accept, accepted, acceptedLocalIds, acceptedIssuers, reads } = installHomeBoundary(mode);
     vi.spyOn(axios, 'request').mockImplementation(async config => {
@@ -298,6 +423,28 @@ describe('CLI input requester through protected custody and danger approval', ()
     publish?.({ kind: 'input-accepted', sequence: 0, sessionId, emittedAtMs: 0,
       inputIds: [original.requestRef], delivery: { kind: 'newTurn', turnId: 'doc-turn' } });
     publish?.({ kind: 'turn-start', sequence: 1, sessionId, emittedAtMs: 1, turnId: 'doc-turn', startedBy: 'host' });
+    if (mode === 'plain') {
+      // Capture what the real Session Action executor asks Home to sign for the Send.
+      const prepare = vi.fn<NonNullable<Parameters<typeof createDaemonSessionAccountActionExecutor>[0]['prepareExternalActionAuthorization']>>()
+        .mockResolvedValue({ ok: false, errorCode: 'test_home_boundary', error: 'test_home_boundary' });
+      const execute = createDaemonSessionAccountActionExecutor({
+        serverId, serverHttpBaseUrl: resolveServerHttpBaseUrl(), token, credentials, machineId,
+        readAccountEncryptionMode: async () => 'plain', createExecutor: () => executor,
+        prepareExternalActionAuthorization: prepare,
+      });
+      const witness = native.readActiveTurnAdmissionWitness?.();
+      if (!witness) throw new Error('Missing active owner turn');
+      const send = await execute({ kind: 'action.execute', actionId: 'execution.run.send', surface: 'agent', requestId: 'owner-run-send',
+        input: { sessionId, runId: 'owner-run', message: 'Continue the Run.', resume: true },
+        witness: projectAgentRuntimeDaemonServiceTurnWitnessV1(witness),
+      }, { sessionId, signal: new AbortController().signal, isCurrent: async () => true });
+      expect(send, JSON.stringify({ send, reads })).toMatchObject({ ok: false, errorCode: 'test_home_boundary' });
+      expect(prepare).toHaveBeenCalledWith(expect.objectContaining({
+        sessionActionOrigin: expect.objectContaining({ actionRequestAttributionV1: expect.objectContaining({
+          requester: { serverId, accountId }, requestRef: original.requestRef,
+        }) }),
+      }));
+    }
     const agent = { surface: 'agent' as const, authority: 'account_automation' as const, runtimeAccountId: accountId,
       serverId, serverIdentityId: 'srv_request_attribution', defaultSessionId: sessionId, defaultSessionMachineId: machineId,
       actionCaller: { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 } };
@@ -565,6 +712,143 @@ describe('CLI input requester through protected custody and danger approval', ()
     expect(cardCount).toBe(1);
   });
 
+  it.each([
+    { scenario: 'Me', afterMinutes: 3, intervalMs: 180_000 },
+    { scenario: 'Me Never', afterMinutes: null, intervalMs: null },
+    { scenario: 'Preset Never over Project', afterMinutes: 3, intervalMs: null, hasPreset: true },
+    { scenario: 'Crew row Never over Project', afterMinutes: 3, intervalMs: null, hasCrewRow: true },
+    { scenario: 'guest uses Home instead of the lead’s Project or Me', afterMinutes: 3, intervalMs: 420_000, guest: true },
+    { scenario: 'the lead’s typed Project read refusal', afterMinutes: 3, leadRefused: true },
+  ])('retains the quiet choice at managed Session birth ($scenario)', async ({ afterMinutes, intervalMs, hasPreset, hasCrewRow, guest, leadRefused }) => {
+      const projectRef = { serverId, projectKey: 'quiet-project' };
+      const projectSettings = { coordinationHelperQuietReport: { afterMinutes: 5 } };
+      const projectKey = { kind: 'project-session-defaults', ...projectRef };
+      const { credentials: accountCredentials, spawned } = installHomeBoundary('plain', {
+        coordinationHelperQuietReport: { afterMinutes },
+      });
+      // The local person's sign-in opens the private Account preference through the real settings reader.
+      const credentials = { ...accountCredentials, credentialProvenance: 'stored_session' as const };
+      installBirthMachine();
+      const leadId = 'cmv3guestledsessionaaaaaa';
+      const lead = createSessionRecordFixture({ id: leadId, active: true, encryptionMode: 'plain', machineId,
+        dataEncryptionKey: null, metadata: JSON.stringify({ machineId }) });
+      const readHome = vi.mocked(axios.get).getMockImplementation()!;
+      vi.mocked(axios.get).mockImplementation(async (url, options) => {
+        const path = new URL(String(url)).pathname;
+        if (path === `/v2/sessions/${leadId}`) return { status: 200, data: { session: lead } };
+        if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+        if (path === '/v1/account/entity-rows/connected-accounts/purposes') {
+          return { status: 200, data: { status: 'present', revision: 1,
+            content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [] } } } } };
+        }
+        return await readHome(url, options);
+      });
+      const postHome = vi.mocked(axios.post).getMockImplementation()!;
+      vi.mocked(axios.post).mockImplementation(async (url, body, options) => {
+        if ((hasPreset || hasCrewRow) && String(url).endsWith('/v1/account/project-rows/read')) {
+          expect(body).toEqual({ key: projectKey });
+          return { status: 200, data: { status: 'present', row: { revision: 1, key: projectKey,
+            content: { t: 'plain', v: { key: projectKey, value: { settings: projectSettings } } } } } };
+        }
+        return await postHome(url, body, options);
+      });
+      vi.spyOn(axios, 'request').mockImplementation(async ({ method, url }) => {
+        if (method === 'POST' && new URL(String(url)).pathname === '/v1/home/governance/get') {
+          return { status: 200, data: { homeDefaults: guest
+            ? { settings: { coordinationHelperQuietReport: { afterMinutes: 7 } } } : null } };
+        }
+        throw new Error(`Unexpected Home Action: ${method} ${url}`);
+      });
+      // Sign in with this case's Settings before starting the helper under this Account.
+      await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force', allowCacheFallback: false });
+      const births: ReturnType<typeof spawned>[] = [];
+      const refusal = { ok: false as const, effectAttempted: false as const, errorCode: 'project_forbidden', error: 'Project access withdrawn' };
+      const readLeadDefaults = vi.fn(async () => leadRefused ? { readFailures: { 'personal-project': refusal } }
+        : { personalProjectDefaults: { settings: projectSettings } });
+      const deps = createCliActionDeps({ token, credentials, sessionId: leadId, mode: 'plain', ctx: null, serverId,
+        isCredentialCurrent: async () => true,
+        readCurrentSessionManagedDefaults: readLeadDefaults,
+        sessionSpawnDirectTargetTransport: { machineId, prepare: async () => preparedTarget,
+          readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }),
+          spawnedSession: {
+            spawn: async options => {
+              const request = SpawnDaemonSessionRequestSchema.parse(options);
+              births.push(spawned({ ...pickDefinedSpawnSessionOptions(request), directory: request.directory }));
+              return { type: 'success', sessionId,
+                sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } } };
+            },
+            resolveSpawnSessionByNonce: async () => ({ status: 'not_found' }),
+          } },
+      });
+      const profileId = 'quiet-preset';
+      const profile = ProfileRecordV1Schema.parse({
+        v: 1, id: profileId, enabled: true, secretBindings: {},
+        definition: { kind: 'inline', profile: {
+          v: SESSION_PRESET_BODY_VERSION, id: profileId, name: 'Quiet helper', createdAt: 1, updatedAt: 1,
+          settings: { coordinationHelperQuietReport: { afterMinutes: null } },
+        } },
+      });
+      const profileActionExecute = hasPreset ? createProfileActionExecuteV1({ operations: createProfileOperations({
+        readCatalog: () => ({ status: 'ready', source: 'destination', authority: 'active', control: null, controlRevision: 'absent',
+          referenceGuardRevision: 1, diagnostics: [], records: [{ record: profile, revision: 1 }] }),
+        writeRecord: async () => { throw new Error('Unexpected Profile write'); },
+        deleteRecord: async () => { throw new Error('Unexpected Profile deletion'); },
+      }) }) : deps.profileActionExecute;
+      const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+      const guestStart = resolveCliAgentStartContextV1({ sessionId: leadId, machineId, directory: '/workspace', metadata: {},
+        backendTarget: agentTarget, starterDepth: 0, turnDepth: 0, callerPermissionMode: 'default', settings: accountSettingsParse({}), roles: {} });
+      if (!guestStart || 'ok' in guestStart) throw new Error('Missing Agent start context');
+      const prepare = deps.prepareSessionSpawnNewInput!;
+      const result = await createActionExecutor({
+        ...deps, profileActionExecute,
+        ...(hasCrewRow ? { readPersonSessionCrewStart: async (id: string) => id === leadId ? {
+          roles: { v: 1 as const, crew: { source: { kind: 'session_edit' as const, sessionId: leadId }, rows: [{
+            rowId: 'quiet-review', as: 'session' as const, label: 'Quiet review', job: 'Read the diff',
+            setup: { kind: 'custom' as const, setup: {
+              defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {},
+              settings: { coordinationHelperQuietReport: { afterMinutes: null } },
+            } },
+          }] } },
+          parent: { agentTarget, executionTarget: { serverId, machineId }, directory: { kind: 'path' as const, path: '/workspace' } },
+        } : undefined } : {}),
+        // The signed private invocation serializes these host-stamped facts between Machines.
+        ...(hasPreset || leadRefused ? { prepareSessionSpawnNewInput: async (...args: Parameters<typeof prepare>) => {
+          const prepared = await prepare(...args);
+          const defaults = ExternalActionRequesterInvocationV1Schema.shape.sessionCreationDefaults.parse(
+            JSON.parse(JSON.stringify(prepared.defaults)));
+          if (!defaults) throw new Error('Expected prepared Session defaults');
+          return { ...prepared, defaults };
+        } } : {}),
+      }).execute('session.spawn_new', {
+        creationKey: 'managed-quiet-start', executionTarget: { serverId, machineId },
+        directory: { kind: 'path', path: '/workspace' },
+        agentTarget,
+        ...(hasPreset ? { profileId } : {}),
+        ...(hasCrewRow ? { crewRowId: 'quiet-review' } : {}),
+        ...(hasPreset || hasCrewRow ? { projectContext: { projectRef } } : {}),
+        connectedServices: { v: 2, bindingsByServiceId: {} }, memoryEnabled: false, manager: { sessionId: leadId },
+      }, { serverId, runtimeAccountId: accountId, bypassApprovals: true,
+        ...(guest || leadRefused ? {
+          surface: 'agent', authority: 'account_automation', defaultSessionId: leadId, defaultSessionMachineId: machineId,
+          actionCaller: { kind: 'session', sessionId: leadId, starterDepth: 0, turnDepth: 0 }, agentStartContext: guestStart,
+          callerPermissionMode: 'default', causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+          sessionInputSource: { sourceSessionId: leadId, sourceTurnId: 'guest-turn', via: 'action' },
+          ...(guest ? { actionRequestAttributionV1: { requestRef: 'guest-message', requester: { serverId, accountId: 'guest' },
+            persona: { serverId, sessionId: leadId }, origin: null } } : {}),
+        } : { surface: 'cli', authority: 'present_user' }),
+      });
+      if (leadRefused) {
+        expect(result).toMatchObject(refusal);
+        expect(births).toEqual([]);
+        return;
+      }
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'success', sessionId } });
+      if (guest) expect(readLeadDefaults).not.toHaveBeenCalled();
+      expect(births).toEqual([expect.objectContaining({ tellLeadWhenQuietAfterMs: intervalMs })]);
+      expect(createSessionOwnerMetadataV1({ metadata: births[0] })).toMatchObject({
+        ok: true, ownerMetadata: { runtime: { tellLeadWhenQuietAfterMs: intervalMs } },
+      });
+    });
 
   // A fork starts without a message: what the guest's Agent sends there next is its first input.
   it.each(['session.spawn_new', 'session.input.handoff', 'session.message.send'] as const)('keeps the guest\u2019s limits in a Session their Agent starts, until the owner types there (%s)', async actionId => {
@@ -682,6 +966,139 @@ describe('CLI input requester through protected custody and danger approval', ()
       requester: { accountId, serverId }, persona, origin: null });
     expect(request.producer).toBe(surface === 'ui' ? 'happierApp' : 'voiceInput');
     expect(request.permission).toEqual({});
+  });
+
+  it.each([
+    { effect: 'send', author: 'agent', actionId: 'session.message.send', producer: 'sessionAction' },
+    { effect: 'send', author: 'person', actionId: 'session.message.send', producer: 'happierApp' },
+    { effect: 'start', author: 'agent', actionId: 'session.spawn_new', producer: 'sessionAction' },
+    { effect: 'start', author: 'person', actionId: 'session.spawn_new', producer: 'happierApp' },
+  ] as const)('attributes App $effect input to its $author author', async ({ effect, author, actionId, producer }) => {
+    const { credentials, accept, accepted } = installHomeBoundary('e2ee');
+    const askingSessionId = 'asking-session';
+    const target = { kind: 'machine', machineId } as const;
+    const custodianAccountId = author === 'agent' ? 'machine-owner' : accountId;
+    const spawnResult = { type: 'success', disposition: 'created', sessionId, executionTarget: { serverId, machineId },
+      organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'accepted', localId } } as const;
+    const message = 'Please answer.';
+    const actionArgs = effect === 'send' ? { sessionId, localId, message, reply: 'wait' }
+      : { creationKey: localId, executionTarget: { serverId, machineId: target.machineId },
+        directory: { kind: 'path', path: '/workspace' },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        initialInput: { text: message } };
+    const askingCause = materializeActionRequestAttributionV1({
+      requestRef: 'asking-turn-input', requester: { serverId, accountId },
+      persona: { serverId, sessionId: askingSessionId }, origin: null,
+    });
+    let request: ApprovalRequest = ApprovalRequestV2Schema.parse({
+      v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+      createdBy: { surface: 'agent', sessionId: askingSessionId },
+      requestedSurface: 'agent', actionId, actionArgs,
+      summary: 'Agent input', approval: { flow: 'deferred', result: 'required' },
+      deciderRequirement: 'person',
+      preview: effect === 'send' ? { requesterAppSessionAccess: true } : {
+        requesterCredentialDisclosure: { disposition: 'ordinary_requester', accountId, machineId: target.machineId },
+      },
+      executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent',
+        serverId,
+        serverIdentityId: serverId, accountId, actionId, requestId: 'asking-action', actionRequestAttributionV1: askingCause,
+        caller: { kind: 'session', sessionId: askingSessionId, starterDepth: 0, turnDepth: 0 },
+        sessionId, machineId: effect === 'start' ? target.machineId : 'asking-machine', requesterSessionMachineId: 'asking-machine',
+        target: effect === 'send' ? { kind: 'session', sessionId } : target },
+    });
+    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(69));
+    const authentication = { kind: 'account', tokenEpoch: 0 } as const;
+    const binding = { serverIdentityId: serverId, accountId, authentication, actionId,
+      requestId: 'asking-action', target };
+    const material = { type: 'dataKey', machineKey: secret } as const;
+    const authorization = { v: 1 as const, token: 'home-issued-input-authorization', binding: {
+      ...binding, custodianAccountId, machineId, installationId: 'installed-machine',
+      requestEnvelopeDigest: accountAuthorization.binding.requestEnvelopeDigest, accountEncryptionMode: 'e2ee' as const,
+    } };
+    const admit = async (text: string, context: Parameters<NonNullable<ActionExecutorDeps['sessionSendMessage']>>[0]['context'],
+      callerSurface: typeof context.surface) => {
+      expect(context).toMatchObject({ surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+      const firstInput = effect === 'start' ? buildSessionSpawnInitialInputAdmissionForLocalIdV1({
+        actionCaller: { kind: 'host' }, callerSurface, callerAuthority: context.authority, localId,
+        actionRequestAttributionV1: context.actionRequestAttributionV1,
+      }) : undefined;
+      const sent = await sendSessionMessage({
+        credentials, idOrPrefix: sessionId, targetMachineId: machineId, expectedSessionAddress: persona,
+        localId, message: text, wait: false, timeoutMs: 30_000,
+        ...(effect === 'send' ? { replyIntent: { mode: 'wait' } } : {}),
+        inputAdmission: firstInput?.inputAdmission
+          ?? buildTrustedHostSessionInputAdmissionV1(callerSurface, context.actionRequestAttributionV1),
+        executionAuthority: context.authority, callerInputAuthorization: context.externalActionExecutionAuthorization,
+        machineAdmissionTransport: async admission => {
+          accept(admission.content, admission.localId);
+          return { status: 'accepted', localId: admission.localId };
+        },
+      });
+      expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true, admissionResult: { status: 'accepted', localId } });
+      return sent.admissionResult!;
+    };
+    const actionAutomations = createEmptyActionAutomationPort(accountId);
+    const receiver = createActionExecutor({
+      actionAutomations,
+      sessionSendMessage: input => admit(input.message, input.context, input.callerSurface ?? undefined),
+      sessionSpawnNew: async input => {
+        if (!input.context || !input.initialInput) throw new Error('Missing admitted Start input');
+        await admit(input.initialInput.text, input.context, input.callerSurface ?? undefined);
+        return spawnResult;
+      },
+    });
+    const forward = async (context: Parameters<NonNullable<ActionExecutorDeps['sessionSendMessage']>>[0]['context'],
+      input: unknown) => {
+      const invocation = projectExternalActionRequesterInvocationV1({
+        actionId, context, account: { accountId, serverId, serverIdentityId: serverId }, target,
+      });
+      if (!invocation) throw new Error('Missing Account invocation');
+      expect(invocation).toMatchObject({ authority: 'present_user', caller: { kind: 'host' } });
+      const requestEnvelope = sealExternalActionRequestV2({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+        binding, material, input, randomBytes: tweetnacl.randomBytes,
+        projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+      });
+      const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope: requestEnvelope,
+        principal: { accountId, authority: 'present_user', authentication }, localRootInvocation: invocation,
+        currentMachineId: machineId, currentServerId: serverId, currentInstallationId: 'installed-machine',
+        executionAuthorization: { ...authorization, binding: { ...authorization.binding,
+          requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(requestEnvelope) } },
+        externalActionMachineRequestPrivateKey: installation.secretKey,
+        resolveEncryption: async () => ({ serverIdentityId: serverId, material }),
+        verifyExecutionAuthorization: async () => true,
+        resolveTarget: createDaemonExternalActionTargetResolver({ credentials, serverApiUrl: resolveServerHttpBaseUrl() }),
+        executor: receiver,
+      });
+      if (result.kind !== 'response') throw new Error(`Missing private execution receipt: ${JSON.stringify(result)}`);
+      const execution = openExternalActionResponseV2({ envelope: result.response, binding, material, request: requestEnvelope });
+      if (!execution) throw new Error('Invalid private execution response');
+      return execution.ok ? execution.result : execution;
+    };
+    const app = createActionExecutor({
+      actionAutomations,
+      approvalsGet: async () => request,
+      approvalsUpdate: async ({ request: next }) => { request = next; return { ok: true }; },
+      isApprovalExecutionOriginCurrent: async () => true,
+      sessionSendMessage: async input => input.sessionId === askingSessionId ? { status: 'accepted', localId: input.localId }
+        : forward(input.context, input.authoredInput),
+      sessionSpawnNew: input => forward(input.context, input.admittedInput),
+    });
+    const appContext = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      runtimeAccountId: accountId, serverId, serverIdentityId: serverId } as const;
+    const result = author === 'agent' ? await app.execute('approval.request.decide', { artifactId: 'input-ask', decision: 'approve' }, appContext)
+      : await app.execute(actionId, actionArgs, appContext);
+    expect(result, JSON.stringify(result)).toMatchObject(author === 'agent'
+      ? { ok: true, result: { status: 'executed', execution: { ok: true } } } : { ok: true });
+    expect(accepted).toHaveLength(1);
+    const inputRequest = SessionInputRequestV1Schema.parse(accepted[0]?.meta?.happierInputRequestV1);
+    const provenance = settleSessionMessageProvenanceV1({ request: inputRequest,
+      requestedProvenance: accepted[0]?.meta?.happierProvenanceV1, inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine' } });
+    expect([inputRequest.producer, provenance.kind, isAuthoritativeHumanSessionFollowMessageV1({ provenance })])
+      .toEqual([producer, author === 'agent' ? 'host' : 'happierApp', author === 'person']);
+    expect(inputRequest.actionRequestAttributionV1).toMatchObject({
+      requestRef: localId, requester: { serverId, accountId }, persona, origin: null,
+    });
   });
 
   it.each((['e2ee', 'plain'] as const).flatMap(mode => (['cli', 'ui', 'voice'] as const).map(surface => ({ mode, surface }))))('attributes an admitted shared Machine $surface $mode send to its authenticated Account rather than the custodian', async ({ mode, surface }) => {

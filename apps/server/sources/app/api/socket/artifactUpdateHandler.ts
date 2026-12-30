@@ -10,6 +10,7 @@ import { readArtifactForCallerInTx } from "@/app/artifacts/artifactAccessService
 import { projectArtifactHttpAuthority } from "@/app/artifacts/artifactHttpRead";
 import { readSessionAccessAuthenticationFromSocket } from "@/app/session/access/sessionAccessAuthentication";
 import { hasCurrentSocketCredential } from "./socketCredentialCurrentness";
+import { readArtifactWriteAccessRefusalV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactStoredKindV1Schema } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ApprovalArtifactQueryHintsV1Schema, type ApprovalArtifactQueryHintsV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { ContentPublicKeyFingerprintSchema } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
@@ -186,7 +187,7 @@ export function artifactUpdateHandler(userId: string, socket: Socket) {
                     callback?.({ result: 'error', error: result.error, budget: result.budget, limitBytes: result.limitBytes, usedBytes: result.usedBytes });
                     return;
                 }
-                if (result.error === 'artifact_access_forbidden' || result.error === 'artifact_content_unavailable') {
+                if (readArtifactWriteAccessRefusalV1(result.error) || result.error === 'artifact_content_unavailable') {
                     callback?.({ result: 'error', error: result.error });
                     return;
                 }

@@ -3,6 +3,7 @@ import { Alert } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
+import { OPENAI_REALTIME_DEFAULT_INPUT_TRANSCRIPTION_MODEL } from '../../../../../../../packages/plugins/openai/src/protocol/voice/settings';
 import type { VoiceAccountOperationService } from '@happier-dev/plugin-sdk/voice';
 import { VoiceRealtimeJsonValueSchema, type RealtimeVoiceProviderRuntime } from '@happier-dev/plugin-sdk/voice/client';
 
@@ -24,7 +25,7 @@ import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { FieldValueItem } from '@/components/ui/forms/FieldValueItem';
 import { Slider } from '@/components/ui/forms/Slider';
 import { Switch } from '@/components/ui/forms/Switch';
-import { ModalProvider } from '@/modal';
+import { Modal, ModalProvider, useOptionalModal, useVisibleModalKind } from '@/modal';
 import { setPreferredLanguageFromSettings, tLoose } from '@/text';
 import { VoiceGreetingItem } from '../VoiceGreetingItem';
 import { resolveVoiceWelcomeSelection } from '@/voice/settings/welcome';
@@ -33,6 +34,7 @@ import { getVoiceSettingsDeclarationCatalog } from '@/voice/settings/voiceContri
 import { useBundledConversationProviderSettings } from './useBundledConversationProviderSettings';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
 import { RealtimeProviderFields } from './RealtimeProviderFields';
+import { ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS } from '../../../../../../../packages/plugins/elevenlabs/src/protocol/voice';
 
 const platform = vi.hoisted(() => ({ value: 'ios' }));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeNativeMock(
@@ -46,11 +48,17 @@ installDisconnectedServerSocketBoundary();
 
 const originalState = storage.getState();
 const nativeAlert = vi.spyOn(Alert, 'alert');
-let nextNativeAlert = createDeferred<Parameters<typeof Alert.alert>>();
 afterAll(() => nativeAlert.mockRestore());
 let modalHostActive = true;
+let modalContext: ReturnType<typeof useOptionalModal>;
+let visibleModalKind: ReturnType<typeof useVisibleModalKind>;
+function ModalProbe() {
+    modalContext = useOptionalModal();
+    visibleModalKind = useVisibleModalKind();
+    return null;
+}
 function AdmissionProviders({ children }: React.PropsWithChildren) {
-    return <ModalProvider active={modalHostActive}>{children}</ModalProvider>;
+    return <ModalProvider active={modalHostActive}><ModalProbe />{children}</ModalProvider>;
 }
 function renderScreen(element: Parameters<typeof renderAppScreen>[0]) {
     return renderAppScreen(element, { wrapper: AdmissionProviders });
@@ -59,8 +67,6 @@ beforeEach(() => {
     modalHostActive = true;
     platform.value = 'ios';
     nativeAlert.mockReset();
-    nextNativeAlert = createDeferred<Parameters<typeof Alert.alert>>();
-    nativeAlert.mockImplementation((...args) => { nextNativeAlert.resolve(args); });
     setPreferredLanguageFromSettings('en');
 });
 afterEach(() => { standardCleanup(); storage.setState(originalState, true); });
@@ -129,9 +135,10 @@ describe('declared Voice field Action admission', () => {
         } finally { standardCleanup(); await account.dispose(); }
     });
     it.each([
-        { entry: provider, path: 'inputTranscriptionModel', selected: 'whisper-1', explicit: { inputTranscriptionModel: 'whisper-1' },
+        { entry: provider, path: 'inputTranscriptionModel', selected: OPENAI_REALTIME_DEFAULT_INPUT_TRANSCRIPTION_MODEL,
+            explicit: { inputTranscriptionModel: OPENAI_REALTIME_DEFAULT_INPUT_TRANSCRIPTION_MODEL },
             automatic: { inputTranscriptionModel: '' } },
-        { entry: xai, path: 'transcription.languageHint', selected: 'fr', explicit: { transcription: { languageHint: 'fr', keyterms: [] } },
+        { entry: xai, path: 'transcription.languageHint', selected: 'bn', explicit: { transcription: { languageHint: 'bn', keyterms: [] } },
             automatic: { transcription: { languageHint: null } } },
     ])('restores Automatic for $path when settings reopen and the next call prepares', async ({ entry, path, selected, explicit, automatic }) => {
         const id = entry.providerId;
@@ -149,6 +156,9 @@ describe('declared Voice field Action admission', () => {
         try {
             const menu = await picker();
             expect(menu.props.selectedId).toBe(selected);
+            const chosen = menu.props.items.find((item: { id: string }) => item.id === selected);
+            expect(chosen).toBeDefined();
+            expect(menu.props.itemTrigger.detailFormatter(chosen)).toBe(chosen.title);
             const option = menu.props.items.find((item: { id: string }) => item.id === '');
             if (!option) throw new Error('Automatic Voice option missing');
             expect(option.title).toBe(tLoose('settingsVoice.realtimeProviders.options.automatic'));
@@ -159,10 +169,11 @@ describe('declared Voice field Action admission', () => {
 
         const reopened = await createVoiceSettingsAccountTestHarness(persistedSettings);
         try {
-            expect((await picker()).props.selectedId).toBe('');
+            const menu = await picker();
+            expect(menu.props.selectedId).toBe('');
+            expect(menu.props.itemTrigger.detailFormatter(null)).toBe(tLoose('settingsVoice.realtimeProviders.options.automatic'));
             if (entry === provider) {
                 const { activate } = await import('../../../../../../../packages/plugins/openai/src/ui/voice/runtime');
-                const { OPENAI_REALTIME_DEFAULT_INPUT_TRANSCRIPTION_MODEL } = await import('../../../../../../../packages/plugins/openai/src/protocol/voice/settings');
                 const register = vi.fn<(id: string, runtime: RealtimeVoiceProviderRuntime) => void>();
                 activate({ voiceProviders: { register } });
                 const runtime = register.mock.calls[0]?.[1];
@@ -209,12 +220,17 @@ describe('declared Voice field Action admission', () => {
     });
     it.each([
         { key: 'speed', value: 1.1, offStep: 1.15 },
+        { key: 'speed', value: 1, offStep: 1.05 },
         { key: 'similarityBoost', value: 0.65, offStep: 0.655 },
     ])('persists $key, rejects off-step input, and restores its nullable service default', async ({ key, value, offStep }) => {
         const id = elevenlabs.providerId;
         const settings = elevenlabs.providerSettings!;
+        const defaultTts = ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS.tts;
+        const initialVoiceSettings = { ...defaultTts.voiceSettings, ...(value === 1 ? { speed: 1.1 } : {}) };
         const account = await createVoiceSettingsAccountTestHarness(settingsParse({ voice: { providerId: id,
-            providers: { [id]: { schemaVersion: settings.schemaVersion, config: { ...settings.defaultConfig, billingMode: 'byo' } } } } }));
+            providers: { [id]: { schemaVersion: settings.schemaVersion, config: {
+                ...settings.defaultConfig, billingMode: 'byo', tts: { ...defaultTts, voiceSettings: initialVoiceSettings },
+            } } } } }));
         try {
             const screen = await renderScreen(<VoiceFields paths={[`tts.voiceSettings.${key}`, 'tts.voiceSettings.useSpeakerBoost']} />);
             expect(screen.findByTestId('voice-realtime-field-tts-voiceSettings-useSpeakerBoost')).toBeNull();
@@ -342,6 +358,21 @@ describe('declared Voice field Action admission', () => {
                 .toMatchObject({ voice: { kind: 'custom', id: 'my-cloned-voice' }, transcription: { keyterms } });
         } finally { standardCleanup(); await account.dispose(); }
     });
+    it('dismisses provider consent when the settings control unmounts', async () => {
+        const id = xai.providerId;
+        const settings = xai.providerSettings!;
+        const account = await createVoiceSettingsAccountTestHarness(settingsParse({ voice: { providerId: id,
+            providers: { [id]: { schemaVersion: settings.schemaVersion, config: settings.defaultConfig } } } }));
+        try {
+            const screen = await renderScreen(<VoiceFields paths={['resumptionEnabled']} />);
+            const toggle = screen.findAllByType(Switch)[0]!;
+            await act(async () => { toggle.props.onValueChange(true); });
+            await vi.waitFor(() => expect(visibleModalKind).toBe('confirm'));
+            await screen.update(<React.Fragment />);
+            await vi.waitFor(() => expect(visibleModalKind).toBeNull());
+            expect(account.writes).toEqual([]);
+        } finally { standardCleanup(); await account.dispose(); }
+    });
     it.each(['approved', 'rejected', 'unavailable'] as const)('settles real provider consent without a duplicate UI writer (%s)', async consent => {
         const id = xai.providerId;
         const settings = xai.providerSettings!;
@@ -361,10 +392,6 @@ describe('declared Voice field Action admission', () => {
             const screen = await renderScreen(<VoiceFields paths={['resumptionEnabled']} />);
             const toggle = screen.findAllByType(Switch)[0];
             if (!toggle) throw new Error('Privacy control missing');
-            // The unavailable case exercises the web host's actual absence; native
-            // availability cases exercise the OS-presented decision buttons. Only the
-            // press runs on web: the Account's saved sign-in was restored on the device.
-            if (consent === 'unavailable') platform.value = 'web';
             let eventResult: unknown;
             await act(async () => { eventResult = toggle.props.onValueChange(true); });
             expect(eventResult).toBeUndefined();
@@ -375,11 +402,13 @@ describe('declared Voice field Action admission', () => {
                 // of promise continuations and the synchronous failure alert.
                 await flushHookEffects();
             } else {
-                await nextNativeAlert.promise;
-                expect(nativeAlert.mock.calls.at(-1)?.[2]?.some(button => button.style === 'cancel')).toBe(true);
-                const buttons = nativeAlert.mock.calls.at(-1)?.[2];
-                nextNativeAlert = createDeferred<Parameters<typeof Alert.alert>>();
-                await act(async () => buttons?.find(button => (button.style === 'cancel') === (consent === 'rejected'))?.onPress?.());
+                await vi.waitFor(() => expect(visibleModalKind).toBe('confirm'));
+                const modal = modalContext?.state.modals.find(candidate => candidate.type === 'confirm');
+                if (!modal) throw new Error('Provider consent dialog missing');
+                await act(async () => {
+                    Modal.resolveConfirm(modal.id, consent === 'approved');
+                    modalContext?.hideModal(modal.id);
+                });
             }
             if (consent === 'approved') {
                 await waitForTestEvent(account.subscribe, () => readVoiceProviderSettingsConfig(account.persistedSettings.voice, id)?.resumptionEnabled,
@@ -390,7 +419,8 @@ describe('declared Voice field Action admission', () => {
                 // Cancel is the person's own answer: nothing is saved and no error follows it.
                 if (consent === 'rejected') {
                     await flushHookEffects();
-                    expect(nativeAlert).toHaveBeenCalledTimes(1);
+                    expect(visibleModalKind).toBeNull();
+                    expect(nativeAlert).not.toHaveBeenCalled();
                 }
                 expect(readVoiceProviderSettingsConfig(account.persistedSettings.voice, id)?.resumptionEnabled).toBe(false);
                 expect(account.writes).toEqual([]);

@@ -416,12 +416,17 @@ async function resolvePackSandboxSourceRelDirsFromWorkspaceStaging({
       }
     }
   }
-  // The CLI prepack publisher is a build owner, not a migration-tree utility.
-  // Retain its entrypoint and canonical publisher module whenever a package
-  // prepack reaches that owner from the temporary sandbox.
+  // Workspace prepack loads these build owners through the shared compiler
+  // and dependency builder, including when the candidate is only an SDK.
   const canonicalBuildOwnerRelDirs = [
     'apps/cli/scripts/buildSharedDeps.mjs',
     'apps/cli/scripts/build-owned',
+    'apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs',
+    'apps/stack/scripts/build',
+    'apps/ui/scripts/localeAssetPaths.cjs',
+    'apps/ui/scripts/sourcePluginUiGraph.mjs',
+    'apps/ui/scripts/sourceUiAssetPaths.mjs',
+    'scripts/plugins/publishable.mjs',
   ];
   const canonicalBuildOwnerSourceRelDirs = [];
   for (const relativePath of canonicalBuildOwnerRelDirs) {
@@ -1339,15 +1344,20 @@ async function applyPublicationPackSandboxTransform({
       `${JSON.stringify({ ...workspaceManifest, version: dependencyVersion }, null, 2)}\n`,
     );
   }
-  await rewritePublishedExampleInputs({ sandboxPackDir, config });
+  await rewritePublishedExampleInputs({ sandboxPackDir, config, packageVersion, packageFiles: manifest.files });
   await removePackSandboxTestFiles(sandboxPackDir);
 }
 
-async function rewritePublishedExampleInputs({ sandboxPackDir, config }) {
+async function rewritePublishedExampleInputs({ sandboxPackDir, config, packageVersion, packageFiles }) {
   const exampleRoot = join(sandboxPackDir, 'examples');
   if (!(await pathExists(exampleRoot))) return;
   for (const entry of await readdir(exampleRoot, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
+    // Examples the manifest doesn't publish may use packages that nobody outside can install.
+    const examplePath = `examples/${entry.name}`;
+    if (Array.isArray(packageFiles) && !packageFiles.some((file) => (
+      file === 'examples' || file === examplePath || file.startsWith(`${examplePath}/`)
+    ))) continue;
     const exampleDir = join(exampleRoot, entry.name);
     const manifestPath = join(exampleDir, 'package.json');
     if (await pathExists(manifestPath)) {
@@ -1365,7 +1375,9 @@ async function rewritePublishedExampleInputs({ sandboxPackDir, config }) {
         for (const [dependencyName, dependencyVersion] of Object.entries(entries)) {
           if (!dependencyName.startsWith(INTERNAL_PACKAGE_PREFIX)) continue;
           if (dependencyVersion !== WORKSPACE_SOURCE_DEPENDENCY_VERSION) continue;
-          const publishedVersion = config.exampleDependencyVersions[dependencyName];
+          const publishedVersion = dependencyName === config.expectedPackageName
+            ? packageVersion
+            : config.exampleDependencyVersions[dependencyName];
           if (publishedVersion === undefined) {
             // The reader installs this example from the published tarball, so
             // the release owner must either supply the exact published version
@@ -1439,15 +1451,20 @@ async function validatePublicationApiGovernance({
       env,
     });
     const packageRoot = join(extractionRoot, 'package');
-    const { runApiGovernance, renderApiGovernanceSummary } = await import(
-      '../../../scripts/api-governance/apiGovernance.mjs'
+    const { renderApiGovernanceSummary } = await import('../../../scripts/api-governance/apiGovernance.mjs');
+    const { runRepositoryApiGovernance } = await import(
+      '../../../scripts/pipeline/release/public-api-governance.mjs'
     );
-    const report = await runApiGovernance({
-      profileId,
-      packageRoot,
-      packageRootKind: 'extracted-final-candidate',
-      governanceRecordsRoot: sandboxPackDir,
-      check: true,
+    const report = await runRepositoryApiGovernance({
+      repositoryRoot: fileURLToPath(new URL('../../../', import.meta.url)),
+      options: {
+        profileId,
+        packageRoot,
+        packageRootKind: 'extracted-final-candidate',
+        governanceRecordsRoot: sandboxPackDir,
+        check: true,
+      },
+      env,
     });
     if (!isPlainRecord(report) || report.status !== 'current') {
       const summary = isPlainRecord(report)

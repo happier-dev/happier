@@ -33,8 +33,10 @@ export function usePluginMediaSourceReadiness(
         if (!hasMediaSources || !readHomeBuiltInMediaServicesEnabled(serverId)) return 'off';
         return hasKlipy && readHomeKlipyConfigured(serverId) ? 'klipy-configured' : 'on';
     };
+    const subscribeHomeReadiness = React.useCallback((listener: () => void) =>
+        subscribeServerFeaturesSnapshot(listener, serverId ? [serverId] : undefined), [serverId]);
     const homeReadiness = React.useSyncExternalStore(
-        hasMediaSources ? subscribeServerFeaturesSnapshot : noSubscription, readHomeReadiness, readHomeReadiness,
+        hasMediaSources ? subscribeHomeReadiness : noSubscription, readHomeReadiness, readHomeReadiness,
     );
     const target = hasKlipy && lifetime ? resolveScopedPluginSettingsTarget({
         scope: KLIPY_SETTINGS_SCOPE,

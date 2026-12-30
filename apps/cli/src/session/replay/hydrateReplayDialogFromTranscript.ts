@@ -22,14 +22,8 @@ export async function hydrateReplayDialogFromTranscript(params: Readonly<{
   const session = await fetchSessionById({ reason: 'session-replay', token: params.credentials.token, sessionId: params.previousSessionId });
   if (!session) return null;
 
-  const rawSession = session as Readonly<{
-    seq?: unknown;
-    encryptionMode?: unknown;
-    dataEncryptionKey?: unknown;
-  }>;
-
   const sessionSeq =
-    typeof rawSession.seq === 'number' && Number.isFinite(rawSession.seq) ? Math.max(0, Math.floor(rawSession.seq)) : 0;
+    typeof session.seq === 'number' && Number.isFinite(session.seq) ? Math.max(0, Math.floor(session.seq)) : 0;
 
   const sourceCutoffSeqInclusive =
     typeof params.upToSeqInclusive === 'number' && Number.isFinite(params.upToSeqInclusive)
@@ -39,6 +33,7 @@ export async function hydrateReplayDialogFromTranscript(params: Readonly<{
   const beforeSeq =
     typeof sourceCutoffSeqInclusive === 'number' ? Math.max(0, Math.floor(sourceCutoffSeqInclusive) + 1) : undefined;
 
+  const encryptionMode = resolveSessionStoredContentEncryptionMode(session, false, { credentials: params.credentials });
   const rows = await fetchEncryptedTranscriptMessages({
     token: params.credentials.token,
     sessionId: params.previousSessionId,
@@ -46,7 +41,6 @@ export async function hydrateReplayDialogFromTranscript(params: Readonly<{
     ...(typeof beforeSeq === 'number' ? { beforeSeq } : {}),
   });
 
-  const encryptionMode = resolveSessionStoredContentEncryptionMode(rawSession);
   if (encryptionMode === 'plain') {
     const slice = decryptTranscriptReplaySlice({
       rows,

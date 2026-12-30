@@ -315,8 +315,10 @@ describe('registered Session native auth refresh through the canonical coordinat
     it('settles two refreshes and retained replay after replacing the exact native home, without disclosing refresh tokens', async () => {
         const registry = new ConnectedServiceRuntimeRegistry();
         const registerSessionTranscriptSecrets = vi.fn(async () => {});
+        let accountRuntimeCurrent = true;
         const h = await createBuiltInQualifiedNativeRefreshHarness({
             controller: pluginReloadController, runtimeRegistry: registry, registerSessionTranscriptSecrets,
+            isAccountRuntimeCurrent: async () => accountRuntimeCurrent,
         });
         const serviceId = 'happier.agent.codex/openai-codex';
         const bindings = ConnectedServiceBindingsV2IngressSchema.parse({ v: 2, bindingsByServiceId: {
@@ -355,6 +357,9 @@ describe('registered Session native auth refresh through the canonical coordinat
                         if (!context || !request.refreshAttemptId || !request.expectedCredentialRevision) {
                             return { status: 'unavailable', reason: 'missing_authority' };
                         }
+                        if (renewals.mock.calls.length === 1 && request.refreshAttemptId === 'attempt-1') {
+                            retryAtCoordinator.resolve();
+                        }
                         return await h.coordinator.refreshConnectedServiceCredentialForRuntimeAuthBridge({
                             target: context.target, authority: context.authority, isCurrent: context.isCurrent,
                             acceptSettledCredentialRevision: context.acceptSettledCredentialRevision,
@@ -365,12 +370,25 @@ describe('registered Session native auth refresh through the canonical coordinat
                     },
                 }) });
             const request = { sessionId: 'session', selection, refreshAttemptId: 'attempt-1', expectedCredentialRevision: h.firstRevision };
-            const renewals = vi.fn().mockResolvedValueOnce(oauthResponse('access-new')).mockResolvedValueOnce(oauthResponse('access-next'));
+            const providerEntered = Promise.withResolvers<void>();
+            const providerResponse = Promise.withResolvers<Response>();
+            const retryAtCoordinator = Promise.withResolvers<void>();
+            const renewals = vi.fn()
+                .mockImplementationOnce(() => {
+                    providerEntered.resolve();
+                    return providerResponse.promise;
+                })
+                .mockResolvedValueOnce(oauthResponse('access-next'));
             stubUndiciFetch(renewals);
             const firstSettlement = { ok: true, result: { status: 'refreshed', result: {
                 credentialRevision: h.secondRevision, accessToken: 'access-new', providerAccountId: 'work',
             } } };
-            await expect(refresh(request)).resolves.toEqual(firstSettlement);
+            const first = refresh(request);
+            await providerEntered.promise;
+            const retry = refresh(request);
+            await retryAtCoordinator.promise;
+            providerResponse.resolve(oauthResponse('access-new'));
+            await expect(Promise.all([first, retry])).resolves.toEqual([firstSettlement, firstSettlement]);
             await expect(refresh(request)).resolves.toEqual(firstSettlement);
             const root = materialized.env.CODEX_HOME;
             if (!root) throw new Error('Native home unavailable');
@@ -403,6 +421,13 @@ describe('registered Session native auth refresh through the canonical coordinat
                 .resolves.toEqual({ ok: true, result: { status: 'refreshed', result: {
                     credentialRevision: elsewhere.credentialRevision, accessToken: 'access-elsewhere', providerAccountId: 'work',
                 } } });
+            expect(renewals).toHaveBeenCalledTimes(2);
+
+            // The Session still has its handler and attempt, but the Account runtime has switched.
+            accountRuntimeCurrent = false;
+            await expect(refresh({ ...request, refreshAttemptId: 'attempt-3',
+                failingAccessTokenFingerprint: computeConnectedServiceAccessTokenFingerprint('access-next') }))
+                .rejects.toThrow('connected_account_runtime_not_current');
             expect(renewals).toHaveBeenCalledTimes(2);
         } finally {
             lease.dispose();

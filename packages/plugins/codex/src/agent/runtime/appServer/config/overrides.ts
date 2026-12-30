@@ -13,7 +13,17 @@ import { resolveCodexTerminalPermissionPolicy } from '../../terminal/permissionP
 
 export type CodexAppServerMcpServerConfig = AgentSessionMcpLaunchConfig;
 
-type CodexToolRestrictionConfiguration = Pick<AgentSessionConfigurationSnapshot, 'allowedTools' | 'unlistedTools'>;
+type CodexToolRestrictionConfiguration = Pick<AgentSessionConfigurationSnapshot, 'allowedTools' | 'unlistedTools' | 'workspaceWrites'>;
+
+export function buildCodexNativeHelperConfig(configuration?: CodexToolRestrictionConfiguration): Record<string, JsonValue> {
+    if (configuration?.unlistedTools !== 'deny' && configuration?.workspaceWrites !== 'deny') return {};
+    // Native helpers can bypass Happier approval. V3 uses the same native-tool gate as V2.
+    return {
+        'features.multi_agent': false,
+        'features.multi_agent_v2.enabled': true,
+        'features.multi_agent_v2.disable_native_tools': true,
+    };
+}
 
 export type CodexCodeModePreference = Readonly<{
     sessionsCodeModeEnabled?: boolean;
@@ -57,10 +67,6 @@ function buildCodexUnlistedToolConfigRecord(configuration?: CodexToolRestriction
         'features.view_image': false,
         'features.apps': false,
         'features.plugins': false,
-        'features.multi_agent': false,
-        // Model-selected multi-agent V3 uses the same native-tool gate as V2.
-        'features.multi_agent_v2.enabled': true,
-        'features.multi_agent_v2.disable_native_tools': true,
         'features.browser_use': false,
         'features.browser_use_external': false,
         'features.computer_use': false,
@@ -77,7 +83,10 @@ function buildCodexUnlistedToolConfigRecord(configuration?: CodexToolRestriction
 }
 
 export function buildCodexUnlistedToolConfigOverrides(configuration?: CodexToolRestrictionConfiguration): string[] {
-    return serializeTomlConfigEntries(buildCodexUnlistedToolConfigRecord(configuration));
+    return serializeTomlConfigEntries({
+        ...buildCodexUnlistedToolConfigRecord(configuration),
+        ...buildCodexNativeHelperConfig(configuration),
+    });
 }
 
 const MAX_CODEX_HAPPIER_MCP_TOOL_CALL_TIMEOUT_MS = 2_147_000_000;
@@ -209,6 +218,7 @@ export function buildCodexAppServerConfigOverrides(
     const injectedKeys = assignInjectedServerKeys(serverNames);
     const processConfig: Record<string, JsonValue> = {
         ...buildCodexUnlistedToolConfigRecord(options),
+        ...buildCodexNativeHelperConfig(options),
         ...buildCodexShellSessionConfig(options.processEnv ?? {}),
         ...buildCodexReasoningSummaryConfig(options.codexReasoningSummaries),
     };

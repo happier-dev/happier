@@ -15,7 +15,7 @@ export function homeAccountApprovalReferenceForField(accountPath: string): Appro
 export function homeDomainApprovalField(
   path: string,
   title: string,
-  options: Partial<Pick<ActionInputFieldHint, 'widget' | 'required' | 'listSeparator'>> = {},
+  options: Partial<Pick<ActionInputFieldHint, 'widget' | 'required' | 'listSeparator' | 'options' | 'visibleWhen'>> = {},
 ): ActionInputFieldHint {
   return { path, title, widget: options.widget ?? 'text', ...options };
 }
@@ -56,6 +56,7 @@ type HomeDomainActionRowInput<
   changesAccount?: PreNormalizedActionSpec['changesAccount'];
   returnsContent?: PreNormalizedActionSpec['returnsContent'];
   cliPath?: readonly string[];
+  cliUsesActiveHome?: true;
   inputSchema: TInputSchema;
   /** Sealed effect grammar when the Action input describes authored plaintext. */
   wireInputSchema?: z.ZodMiniType;
@@ -84,6 +85,7 @@ type HomeDomainActionRowInput<
    */
   agent?: boolean;
   mcp?: boolean;
+  api?: false;
   /** null keeps the MCP Action surface available by Action ID without a named tool. */
   mcpToolName?: string | null;
   voiceClientToolName?: string;
@@ -154,7 +156,7 @@ export function homeDomainActionRow<
     ...(spec.cliPath ? { cli: {
       commands: [{ path: [...spec.cliPath], visibility: 'canonical' }],
       acceptsServerId: true,
-      requiresServerId: true,
+      ...(spec.cliUsesActiveHome ? {} : { requiresServerId: true as const }),
     } } : {}),
     ...(spec.sdkMethod || spec.voiceClientToolName || mcpToolName ? { bindings: {
       ...(spec.sdkMethod ? { sdkMethod: spec.sdkMethod } : {}),
@@ -169,6 +171,7 @@ export function homeDomainActionRow<
       mcp: spec.mcp ?? (mcpToolName !== undefined),
       cli: spec.cliPath !== undefined,
       rpc: false,
+      ...(spec.api === false ? { api: false as const } : {}),
     },
     sideEffectClass: spec.sideEffectClass,
     ...(spec.changesAccount === undefined ? {} : { changesAccount: spec.changesAccount }),

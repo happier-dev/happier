@@ -43,7 +43,7 @@ import { TRIAGE_LIST_PINNED_ENTRIES_ACTION_LOCAL_ID_V1, TRIAGE_SET_ENTRY_PINNED_
 import { createTriageUnlinkEntryFromSessionActionHandler, createTriageVerifyExistingReviewWorkspaceActionHandler } from './actions/entrySession.js';
 import { TRIAGE_UNLINK_ENTRY_FROM_SESSION_ACTION_LOCAL_ID_V1, TRIAGE_VERIFY_EXISTING_REVIEW_WORKSPACE_ACTION_LOCAL_ID_V1, TriageUnlinkEntryFromSessionActionInputV1Schema, TriageUnlinkEntryFromSessionActionResultV1Schema, TriageVerifyExistingReviewWorkspaceInputV1Schema, TriageVerifyExistingReviewWorkspaceResultV1Schema } from './actions/entrySessionProtocol.js';
 import { createTriageLinkEntryToSessionActionHandler, createTriageReadSourceSessionLinksActionHandler } from './actions/sessionLinks.js';
-import { TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1, TriageLinkEntryToSessionActionResultV1Schema, TriageLinkEntryToSessionInputV1Schema, TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1, TriageReadSourceSessionLinksInputV1Schema, TriageReadSourceSessionLinksActionResultV1Schema } from './actions/sessionLinksProtocol.js';
+import { TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1, TriageLinkEntryToSessionActionResultV1Schema, TriageLinkEntryToSessionInputV1Schema, TriageLinkExistingSessionInputV1Schema, TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1, TriageReadSourceSessionLinksInputV1Schema, TriageReadSourceSessionLinksActionResultV1Schema } from './actions/sessionLinksProtocol.js';
 import { createTriageAdministerActionActionHandler, createTriageReadActionsActionHandler } from './actions/actionsCatalog.js';
 import { TRIAGE_ADMINISTER_ACTION_ACTION_LOCAL_ID_V1, TRIAGE_READ_ACTIONS_ACTION_LOCAL_ID_V1, TriageAdministerActionInputV1Schema, TriageAdministerActionResultV1Schema, TriageReadActionsActionInputV1Schema, TriageReadActionsActionResultV1Schema } from './actions/actionsCatalogProtocol.js';
 import { createTriageAdministerSavedViewActionHandler, createTriageReadSavedViewsActionHandler } from './actions/savedViews.js';
@@ -65,7 +65,7 @@ export type TriageAccountActionSchemas = {
   readonly [TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1]: readonly [typeof TriageEditTaskActionInputV1Schema, typeof TriageTaskWriteResultV1Schema];
   readonly [TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1]: readonly [typeof TriageTransitionTaskActionInputV1Schema, typeof TriageTaskWriteResultV1Schema];
   readonly [TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1]: readonly [typeof TriageDeleteTaskActionInputV1Schema, typeof TriageDeleteTaskActionResultV1Schema];
-  readonly [TRIAGE_TASKS_LINK_ACTION_LOCAL_ID_V1]: readonly [typeof TriageLinkEntryToSessionInputV1Schema, typeof TriageLinkEntryToSessionActionResultV1Schema];
+  readonly [TRIAGE_TASKS_LINK_ACTION_LOCAL_ID_V1]: readonly [typeof TriageLinkExistingSessionInputV1Schema, typeof TriageLinkEntryToSessionActionResultV1Schema];
   readonly [TRIAGE_LIST_ENTRIES_ACTION_LOCAL_ID_V1]: readonly [typeof TriageListEntriesInputV1Schema, typeof TriageListEntriesResultV1Schema];
   readonly [TRIAGE_SEARCH_ENTRIES_ACTION_LOCAL_ID_V1]: readonly [typeof PluginSearchQueryV1Schema, typeof PluginSearchResultV1Schema];
   readonly [TRIAGE_SET_ENTRY_PINNED_ACTION_LOCAL_ID_V1]: readonly [typeof TriageSetEntryPinnedInputV1Schema, typeof TriageSetEntryPinnedResultV1Schema];
@@ -381,7 +381,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
             { path: 'display.locator.displayPath', title: { key: 'plugins.triage.text.location', fallback: 'Location' } },
           ],
         },
-        inputSchema: TriageLinkEntryToSessionInputV1Schema,
+        inputSchema: TriageLinkExistingSessionInputV1Schema,
         resultSchema: TriageLinkEntryToSessionActionResultV1Schema,
         hostAccess: ['account-storage'],
         execution: { ...TRIAGE_DATA_ACTION_EXECUTION_V1, invokingUi: true },
@@ -606,7 +606,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
       },
 [TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1]: {
         title: { key: 'plugins.triage.text.resolveAGithubIssueOrOtherResource', fallback: 'Resolve a GitHub issue or other resource URL' },
-        description: 'Resolve a GitHub issue or pull request URL before pin issue, unpin, subscribe or other source Actions, without scanning the list. Pass v:1 and resource:{kind:"issue",url:"https://github.com/OWNER/REPO/issues/NUMBER"}; pull requests use kind:"pullRequest" and /pull/NUMBER. For a manual review, pass v:1, kind:"pullRequestForSession", the link or number as reference, and sessionId. The resolved result contains entryRef, sourceInstance and locator.routingToken. Next call happier.triage/actions/entries/read-detail-v1 with v:1, entryRef and sourceInstanceId:sourceInstance.sourceInstanceId to obtain result.instance. For source Actions, use that instance, localRef:{kindId,collisionScope,entryId} from entryRef, and routingToken from locator.routingToken. Keep these returned values unchanged; do not invent routing fields. The returned instance.configuration.token is non-secret source-selection data required by source Actions; pass it unchanged rather than substituting [REDACTED], while keeping its contents out of user-facing prose. A missing route or unavailable result cannot be used for a write.',
+        description: 'Resolve a GitHub issue or pull request URL before pin issue, unpin, subscribe or other source Actions, without scanning the list. Pass v:1 and resource:{kind:"issue",url:"https://github.com/OWNER/REPO/issues/NUMBER"}; pull requests use kind:"pullRequest" and /pull/NUMBER. For a manual review, pass v:1, kind:"pullRequestForSession", the link or number as reference, and sessionId. To resolve the first accessible issue or pull request in a Task’s links, pass v:1, kind:"conversationAmongLinks", and links. The resolved result contains entryRef, sourceInstance and locator.routingToken. Next call happier.triage/actions/entries/read-detail-v1 with v:1, entryRef and sourceInstanceId:sourceInstance.sourceInstanceId to obtain result.instance. For source Actions, use that instance, localRef:{kindId,collisionScope,entryId} from entryRef, and routingToken from locator.routingToken. Keep these returned values unchanged; do not invent routing fields. The returned instance.configuration.token is non-secret source-selection data required by source Actions; pass it unchanged rather than substituting [REDACTED], while keeping its contents out of user-facing prose. A missing route or unavailable result cannot be used for a write.',
         surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
         placementBindings: [],
         dangerLevel: 'safe',

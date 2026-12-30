@@ -1,4 +1,5 @@
 import type { ProcessCensusDependencies, ProcessCensusRow } from '@/processes/census/processCensus';
+import type { HappierProcessRoot } from '../../processes/ownership/types';
 import { createProcessOwnershipRuntime } from '../../processes/ownership/processOwnershipRuntime';
 import { createLeftBehindTracker } from '../../processes/leftBehind/leftBehindTracker';
 import { listHappierProcessRoots, type HappierProcessRootSource } from '../../processes/roots/listHappierProcessRoots';
@@ -16,8 +17,9 @@ export function createGuardLeftBehindFixture() {
     memory: { kind: 'rss', bytes: pid * 10 }, cpuTimeUs: 0, ...(tag ? { ownerTag: tag } : {}) });
   const rows = new Map([row(process.pid), row(300, `v1.${scope}.session.${guardLeftBehindOwner.sessionId}`),
     row(301, `v1.${scope}.session.${guardLeftBehindOwner.sessionId}`)].map(item => [item.pid, item]));
-  const roots: HappierProcessRootSource[] = [{ owner: guardLeftBehindOwner, pid: 200, start: row(200).start,
-    ownerCreatedAtMs: 200, live: false, requesterWorkAttributionV1: guardLeftBehindAttribution }];
+  const root: HappierProcessRoot = { owner: guardLeftBehindOwner, pid: 200, start: row(200).start,
+    ownerCreatedAtMs: 200, live: false, requesterWorkAttributionV1: guardLeftBehindAttribution };
+  const roots: HappierProcessRootSource[] = [root];
   // Only native census transport and clock are substituted. Ownership and confirmation remain real.
   const censusDependencies: ProcessCensusDependencies = { platform: 'darwin', selfPid: process.pid,
     helperExecutablePath: '/fixture/native-helper', now: () => now,
@@ -31,6 +33,6 @@ export function createGuardLeftBehindFixture() {
     if (result.status !== 'ok') throw new Error('Native fixture unavailable');
     tracker.observe({ status: 'ok', capturedAtMs: result.snapshot.capturedAtMs, rows: result.rows });
   };
-  return { tracker, ownership, rows, roots, censusDependencies, observe, now: () => now,
+  return { tracker, ownership, rows, root, roots, censusDependencies, observe, now: () => now,
     advance(ms: number) { now += ms; } };
 }

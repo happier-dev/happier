@@ -241,12 +241,20 @@ App's private key and client secret encrypted. For GitHub Enterprise Server, cre
 on the approved enterprise host and enter its App id, client id, private key, and optional
 secrets through the manual setup path. Credentials are write-only after submission.
 
-Next, install the App on the organization and verify the installation in Happier. Verification
-opens a fresh GitHub authorization so Happier can prove that the signed-in GitHub user
-administers the exact organization. Happier also checks the installation identity,
+To replace a private key, create a new one at GitHub and save it for the App in Happier.
+On Happier Cloud, enter the App's client secret and webhook secret again too. Then delete
+the old key at GitHub. Happier can't delete it there, so a leaked key keeps working until
+you do.
+
+Next, install the App on the organization and verify the installation in Happier. If you edit
+the installation or organization ID while verification opens, choose **Verify installation**
+again. Verification opens a fresh GitHub authorization so Happier can prove that the signed-in
+GitHub user administers the exact organization. Happier also checks the installation identity,
 permissions, suspension state, and host before making it eligible for a managed identity
 connection. If your browser stays on the installation page, choose **Continue** to open
 GitHub in the current tab. The App needs **Organization permissions → Members: Read**.
+If verification fails and you return in the browser that started it, Happier shows the
+reason and takes you back to that App when it can match the attempt.
 
 The installation detail separates **Current access**, needed by enabled consumers,
 from **Setup and repair access**, which also includes configured providers that are

@@ -96,17 +96,25 @@ export function resolveSessionBoardEntityDrop(input: Context & Readonly<{ viewId
     } } }, ['session-board-position', input.scope, input.address.sessionId, target.id, index]);
 }
 
+type CompanionDropAnchor = Readonly<{ side: 'before' | 'after'; itemKey: string }>;
+
+function companionDropIndex(items: readonly SessionCompanionPresentationItemRefV1[], anchor: CompanionDropAnchor | undefined): number {
+    if (!anchor) return items.length;
+    const index = items.findIndex(ref => sessionCompanionItemKey(ref) === anchor.itemKey);
+    return index < 0 || anchor.side === 'before' ? index : index + 1;
+}
+
 /** Ordinary Keep beside chat copies a reference; configured copies delegate movement to the widget Action. */
-export function resolveSessionCompanionEntityDrop(input: Context & Readonly<{ items: readonly SessionCompanionPresentationItemRefV1[]; ready: boolean; anchor?: Readonly<{ side: 'before' | 'after'; itemKey: string }> }>): EntityDropAdmissionV1 {
+export function resolveSessionCompanionEntityDrop(input: Context & Readonly<{ items: readonly SessionCompanionPresentationItemRefV1[]; ready: boolean; anchor?: CompanionDropAnchor }>): EntityDropAdmissionV1 {
     const configuredRef = widgetEntitySourceRef(input.item);
     if (configuredRef && (input.item.kind === 'widget-area-instance' || input.item.kind === 'home-section' || input.item.kind === 'work-board-widget' || input.item.kind === 'companion-item' && input.item.address.sessionId !== input.address.sessionId
         || input.item.kind === 'session-board-item' && input.item.address.sessionId !== input.address.sessionId && input.widgetSourceRef)) {
         if (!entityDragScopesEqualV1(input.item.scope, input.scope)) return sessionSurfaceDropRefused('scope-mismatch');
         if (!input.ready) return sessionSurfaceDropRefused('companion-unavailable');
-        const index = input.anchor ? input.items.findIndex(ref => sessionCompanionItemKey(ref) === input.anchor!.itemKey) : input.items.length;
+        const index = companionDropIndex(input.items, input.anchor);
         if (index < 0) return sessionSurfaceDropRefused('anchor-gone');
         return { status: 'allowed', effect: { actionId: 'widgets.item.move', preview: { ...input.preview, glyph: 'move' }, input: { ref: configuredRef,
-            to: { surface: { ...input.scope, owner: { kind: 'companion', sessionId: input.address.sessionId } }, index: index + (input.anchor?.side === 'after' ? 1 : 0) } } } };
+            to: { surface: { ...input.scope, owner: { kind: 'companion', sessionId: input.address.sessionId } }, index } } } };
     }
     if (!exactSession(input)) return sessionSurfaceDropRefused('scope-mismatch');
     if (!input.ready) return sessionSurfaceDropRefused('companion-unavailable');
@@ -116,26 +124,27 @@ export function resolveSessionCompanionEntityDrop(input: Context & Readonly<{ it
         const state = input.board?.itemsById.get(item.itemId)?.state;
         if (state?.kind === 'ready' && state.item.source.kind === 'widget') {
             if (!input.board?.canEdit) return sessionSurfaceDropRefused('board-read-only');
-            const index = anchor ? items.findIndex(ref => sessionCompanionItemKey(ref) === anchor.itemKey) : items.length;
+            const index = companionDropIndex(items, anchor);
             if (index < 0) return sessionSurfaceDropRefused('anchor-gone');
             return { status: 'allowed', effect: { actionId: 'widgets.item.move', preview: { ...input.preview, glyph: 'move' }, input: {
                 ref: { surface: { ...input.scope, owner: { kind: 'sessionBoard', sessionId: input.address.sessionId } }, instanceId: state.item.source.instance.id },
-                to: { surface: { ...input.scope, owner: { kind: 'companion', sessionId: input.address.sessionId } }, index: index + (anchor?.side === 'after' ? 1 : 0) },
+                to: { surface: { ...input.scope, owner: { kind: 'companion', sessionId: input.address.sessionId } }, index },
             } } };
         }
         if (items.some(ref => ref.kind === 'widget' && ref.widgetId === item.itemId)) return sessionSurfaceDropRefused('already-kept');
+        const index = companionDropIndex(items, anchor);
+        if (index < 0) return sessionSurfaceDropRefused('anchor-gone');
         return atDestination({ status: 'allowed', effect: { actionId: 'session.presentation.apply', preview: { ...input.preview, glyph: 'copy' },
-            input: { intent: { kind: 'companion.item.add', item: { kind: 'widget', widgetId: item.itemId } } } } },
-            ['companion-position', input.scope, input.address.sessionId, items.length]);
+            input: { intent: { kind: 'companion.item.add', item: { kind: 'widget', widgetId: item.itemId }, index } } } },
+            ['companion-position', input.scope, input.address.sessionId, index]);
     }
     if (item.kind !== 'companion-item') return sessionSurfaceDropRefused('unsupported-kind');
     const key = sessionCompanionItemKey(item.item);
     const current = items.findIndex(ref => sessionCompanionItemKey(ref) === key);
     if (current < 0) return sessionSurfaceDropRefused('source-gone');
     const without = items.filter(ref => sessionCompanionItemKey(ref) !== key);
-    const anchorIndex = anchor ? without.findIndex(ref => sessionCompanionItemKey(ref) === anchor.itemKey) : without.length;
-    if (anchor && anchorIndex < 0) return sessionSurfaceDropRefused('anchor-gone');
-    const toIndex = anchorIndex + (anchor?.side === 'after' ? 1 : 0);
+    const toIndex = companionDropIndex(without, anchor);
+    if (toIndex < 0) return sessionSurfaceDropRefused('anchor-gone');
     if (toIndex === current) return sessionSurfaceDropRefused('same-position');
     if (item.item.kind === 'instance') {
         const surface = { ...input.scope, owner: { kind: 'companion' as const, sessionId: input.address.sessionId } };

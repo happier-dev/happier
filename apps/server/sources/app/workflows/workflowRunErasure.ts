@@ -13,7 +13,7 @@ import { readWorkflowRunOwnerCurrentnessInTx } from './workflowRunAccess';
 const RELEASED_PERSONAL_START = {
     originKind: 'direct', automationId: null, automationScopeCaptured: false, automationScopeSessionId: null,
     triggerId: null, causeKind: null, causeTriggerKind: null, causeTriggerRevision: null,
-    causeEventPluginId: null, causeEventLocalId: null, causeOccurredAt: null, causeScheduledFor: null,
+    causeEventPluginId: null, causeEventLocalId: null, causeOccurredAt: null, causeScheduledFor: null, causeScheduleTimezone: null,
     causeSessionLifecycleEvent: null, causeSourceSessionId: null, causeSourceTurnId: null, causeSourceProjectId: null,
     causeRunLifecycleEvidenceJson: null, causeActionEvidenceJson: null, causePluginEventEvidenceJson: null, causeOriginRunId: null,
     causeSessionLifecycleRequestId: null, causeSessionLifecycleRequestKind: null, causeSessionLifecycleAttentionKind: null,
@@ -47,7 +47,11 @@ export async function detachTeamOwnedWorkflowReceiptsInTx(tx: Tx, accountId: str
     }
     for (const { sourceArtifactId, visibleTeamId } of candidates) {
         if (!sourceArtifactId || !visibleTeamId || ownerTeamByArtifact.get(sourceArtifactId) !== visibleTeamId) continue;
-        await tx.automationRun.updateMany({ where: { ...receipts, sourceArtifactId, visibleTeamId },
+        const where = { ...receipts, sourceArtifactId, visibleTeamId };
+        await tx.workflowRunInvocation.updateMany({
+            where: { filmEnvelope: { not: null }, run: where }, data: { filmEnvelope: null },
+        });
+        await tx.automationRun.updateMany({ where,
             data: { ...RELEASED_PERSONAL_START, linkedAccountId: null, detachedOwnerCurrentness } });
     }
 }
@@ -55,4 +59,7 @@ export async function detachTeamOwnedWorkflowReceiptsInTx(tx: Tx, accountId: str
 /** The saved witness, never a missing Account link, is what keeps a Run past its owner's erasure. */
 export async function deleteErasedAccountRunsInTx(tx: Tx, accountId: string): Promise<void> {
     await tx.automationRun.deleteMany({ where: { accountId, detachedOwnerCurrentness: { equals: prismaRuntime.DbNull } } });
+    // Receipts kept for a Team retain their result without the erased Account's lookup equality.
+    await tx.automationRun.updateMany({ where: { accountId, repositoryWorkflowLookupKey: { not: null } },
+        data: { repositoryWorkflowLookupKey: null } });
 }

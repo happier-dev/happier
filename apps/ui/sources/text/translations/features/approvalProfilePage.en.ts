@@ -1,4 +1,5 @@
 import { createApprovalProfilePageTranslations } from '../approvalProfilePageTranslations.shared';
+import { fillCount } from '../fillTranslation';
 export const approvalProfilePage = createApprovalProfilePageTranslations({
     sectionDescription: "A profile sets what the Sessions that use it can do.",
     offDescription: "Only the Actions listed here can run. Everything else is off.",
@@ -16,7 +17,7 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     emptyExceptionsBody: "{name} works like your Account settings until you add Actions.",
     defaultTitle: "Default for other Actions",
     defaultOff: "Off (only what I add)",
-    defaultOffDescription: "Everything not listed is off, including Actions added later.",
+    defaultOffDescription: fillCount('en', { other: "Everything not listed ({count}) is off, including Actions added later." }),
     defaultInherit: "Inherit my Account settings",
     defaultInheritDescription: "Everything not listed works as your Account settings say.",
     remove: "Remove from this profile",
@@ -34,6 +35,8 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     conflictTitle: "This profile changed elsewhere",
     conflictBody: "Your changes can’t be saved over it. Cancel them to see the current profile, then make them again.",
     widenTitle: "Allow more?",
+    widenTitleCount: fillCount('en', { one: "Allow {count} more Action?", other: "Allow {count} more Actions?" }),
+    widenConnectionsNamed: "{names} use this profile; your Account settings and each key’s own limits still apply to them.",
     widenBody: "{names} can do more wherever {profile} is used, even where your Account settings ask you first.",
     widenNamesMore: "{names} and {count} more",
     widenDefault: "Actions not listed will follow your Account settings instead of being off.",
@@ -54,6 +57,9 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     copyFrom: "Copy from",
     affects: "connections affected: {count}",
     stopsEmbeds: "Embed keys made from {names} stop working when you save ({count}). Make new ones in Embeds afterwards. The connections themselves stay.",
+    stopsEmbedsTitle: fillCount('en', { one: "Saving stops {count} embed key made from {names}.", other: "Saving stops {count} embed keys made from {names}." }),
+    stopsEmbedsAfter: "Make new ones in Embeds afterwards.",
+    staysConnected: fillCount('en', { one: "{names} stays connected.", other: "{names} stay connected." }),
     stopsEmbedsUnknown: "Your connections couldn’t be read. Embed keys made from any that use this profile stop working when you save; make new ones in Embeds afterwards.",
     widenConnections: "For connections, your Account settings and each key’s own limits still apply.",
     saveAsTitle: "Save as profile",

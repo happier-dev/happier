@@ -1,10 +1,11 @@
+import type { ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import type { RoleSourceInventoryV1 } from './accountRoleActions.js';
 import { BUILT_IN_ROLES_V1 } from './builtInRolesV1.js';
 import { RoleArtifactV1Schema, RoleEngineV1Schema } from './roleArtifactV1.js';
 import { RoleInstructionsV1Schema } from './roleInstructionsV1.js';
-import { listRolesLeftOutV1, RoleLeftOutV1Schema, type RoleLeftOutV1 } from './roleLeftOutV1.js';
+import { createRoleLeftOutFailureV1, listRolesLeftOutV1, RoleLeftOutV1Schema, type RoleLeftOutV1 } from './roleLeftOutV1.js';
 import type { AccountRoleOverridesReadV1 } from './roleOverrideRecordV1.js';
 import { RoleInstructionsOverrideV1Schema } from './rolesV1.js';
 
@@ -94,6 +95,16 @@ export function projectRequesterRolesV1(input: Readonly<{
       : { status: 'unavailable' },
     leftOut: [...leftOut.values()],
   });
+}
+
+export function readRequesterReviewerRoleRefusalV1(roles: RequesterRolesV1): ActionExecuteFailure | null {
+  const [leftOut] = roles.leftOut;
+  if (leftOut) return createRoleLeftOutFailureV1(leftOut);
+  if (roles.changes.status !== 'ready' || roles.own.status !== 'ready') {
+    return { ok: false, errorCode: 'account_role_overrides_unavailable', error: 'account_role_overrides_unavailable',
+      effectAttempted: false, details: { reason: 'source-unavailable' } };
+  }
+  return null;
 }
 
 /** Every Role these say something about: what the person has, or why it stayed behind. */

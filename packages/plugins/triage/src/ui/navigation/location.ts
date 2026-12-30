@@ -3,7 +3,11 @@ import { TriageListSortV1Schema } from '@happier-dev/triage-protocol/v1';
 import { normalizePluginUiSubPathV1, type PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/plugin-sdk/manifest';
 import { PluginUiResourceIntentV1Schema, type PluginUiResourceIntentV1 } from '@happier-dev/plugin-sdk/protocol';
-import { buildTriageEntryRouteSegmentV1, readTriageEntryRouteSegmentV1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
+import {
+  buildTriageEntryRouteSegmentV1, readTriageEntryRouteSegmentV1, buildTriageLabelRouteSegmentV1,
+  buildTriageReadyRouteSegmentV1, buildTriageScopeUnitRouteSegmentV1, TRIAGE_UNSTARTED_READY_ROUTE_VALUE_V1,
+  type TriageEntryRefV1,
+} from '@happier-dev/triage-protocol/v1';
 
 import {
   CORPUS_DEFAULT_SMART_POLICY_V1,
@@ -297,6 +301,7 @@ export function parseTriageRouteSubPathV1(subPath: string | undefined): TriageRo
     }
     if (key === 'fr' && components.length === 1) {
       if (components[0] === '1' || components[0] === '0') ready = components[0] === '1';
+      else if (components[0] === TRIAGE_UNSTARTED_READY_ROUTE_VALUE_V1) ready = TRIAGE_UNSTARTED_READY_ROUTE_VALUE_V1;
       continue;
     }
     if (key === 'q' && components.length === 1) {
@@ -365,8 +370,7 @@ function buildTriageRouteLensPrefixSubPathV1(lens: Omit<TriageRouteLensV1, 'sele
     seenScopeKeys.add(key);
     const source = [value.source.pluginId, value.source.localId];
     if (shareable.unitId !== undefined) {
-      segments.push(['fu', ...source, shareable.unitId,
-        ...(shareable.collisionScope === undefined ? [] : [shareable.collisionScope])].map(encode).join(','));
+      segments.push(buildTriageScopeUnitRouteSegmentV1(value.source, shareable.unitId, shareable.collisionScope));
     } else if (shareable.collisionScope !== undefined) {
       segments.push(['fp', ...source, shareable.collisionScope].map(encode).join(','));
     } else {
@@ -379,8 +383,8 @@ function buildTriageRouteLensPrefixSubPathV1(lens: Omit<TriageRouteLensV1, 'sele
   if (lens.filters.attention.length > 0) {
     segments.push(['fa', ...lens.filters.attention.map(encode)].join(','));
   }
-  if (lens.filters.labels?.length) segments.push(['fl', ...lens.filters.labels.map(encode)].join(','));
-  if (lens.filters.ready !== undefined) segments.push(`fr,${lens.filters.ready ? '1' : '0'}`);
+  if (lens.filters.labels?.length) segments.push(buildTriageLabelRouteSegmentV1(lens.filters.labels));
+  if (lens.filters.ready !== undefined) segments.push(buildTriageReadyRouteSegmentV1(lens.filters.ready));
   if (lens.query.length > 0) segments.push(`q,${encode(lens.query)}`);
   return segments.join('/');
 }

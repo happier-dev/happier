@@ -114,6 +114,37 @@ function pendingAgentState(kind: 'permission' | 'user_action', createdAt = 950) 
     };
 }
 
+it('clears the Inbox approval when the current Session request settles ahead of viewer attention', () => {
+    const shell = { tool: 'Bash', kind: 'permission', arguments: { command: 'printf ran' }, createdAt: 850 };
+    const edit = { tool: 'Edit', kind: 'permission', arguments: { path: '/workspace/large.txt' }, createdAt: 950 };
+    const completedShell = { ...shell, status: 'approved', completedAt: 875 } as const;
+    const waiting = createSessionFixture({
+        id: 'shell-then-edit', serverId: 'server-a', active: true, updatedAt: 950,
+        metadata: { name: 'ACP_STUB_SHELL=run', path: '/workspace', host: 'qa' },
+        pendingPermissionRequestCount: 1, pendingUserActionRequestCount: 0, pendingRequestObservedAt: 950,
+        agentState: { requests: { edit }, completedRequests: { shell: completedShell } },
+        viewer: createSessionViewerFixture({
+            relevance: { relevant: true, reasons: ['owned_by_me'] },
+            attention: { needsAttention: true, reasons: ['permission_required'], primary: 'permission_required', presentation: 'full' },
+        }),
+    });
+    const waitingSource = createSource({ sessions: [waiting] });
+    const readInbox = (source: ActivityAttentionSource) =>
+        buildInboxSessionPresentation({ overview: buildActivityOverviewFromSource({ source, nowMs: 1_100 }) });
+    expect(readInbox(waitingSource).sessionsNeedingAttention[0]?.pendingPermissions.map(request => request.id)).toEqual(['edit']);
+    expect(buildActivityOverviewSummaryFromSource({ source: waitingSource, nowMs: 1_100 }).needsYouCount).toBe(1);
+
+    // The Session update publishes settlement and counts before the separate viewer projection catches up.
+    const settled = createSessionFixture({
+        ...waiting, agentStateVersion: waiting.agentStateVersion + 1, updatedAt: 1_050, latestTurnStatus: 'completed',
+        pendingPermissionRequestCount: 0, pendingRequestObservedAt: null,
+        agentState: { requests: {}, completedRequests: { shell: completedShell, edit: { ...edit, status: 'approved', completedAt: 1_040 } } },
+    });
+    const settledSource = createSource({ sessions: [settled] });
+    expect(readInbox(settledSource).sessionsNeedingAttention).toEqual([]);
+    expect(buildActivityOverviewSummaryFromSource({ source: settledSource, nowMs: 1_100 }).needsYouCount).toBe(0);
+});
+
 it('counts manually kept Sessions in the Inbox Needs you summary', () => {
     const session = createSessionFixture({ id: 'manual', serverId: 'server-a',
         viewer: createSessionViewerFixture({ attention: { needsAttention: true, reasons: ['manual'], primary: 'manual', presentation: 'full' } }) });
@@ -617,7 +648,7 @@ describe('buildActivityOverviewFromSource', () => {
     });
     it.each([
         { name: 'Studio', expected: 'Studio' },
-        { name: 'peer.example.test', expected: 'https://peer.example.test' },
+        { name: 'peer.example.test', expected: 'peer.example.test' },
     ])('keeps a non-active Home distinct from the source Home ($name)', ({ name, expected }) => {
         const source = createSource({ sessions: [createSessionFixture({ id: 'peer-permission', serverId: 'server-b',
             agentState: pendingAgentState('permission') })] });

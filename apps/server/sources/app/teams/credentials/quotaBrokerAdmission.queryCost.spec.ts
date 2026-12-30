@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
-import { deriveBoxSecretKeyFromSeed, openBoxBundleWithSecretKey } from '@happier-dev/protocol/crypto/boxBundle';
+import { openXWingBoxV1WithPortableKem } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import {
     mutateQualifiedConnectedServiceCredential, readQualifiedConnectedAccountSourceIdentityInTx,
 } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
@@ -207,6 +208,7 @@ describe('quotaBrokerAdmission query cost', () => {
             operationProtocolCapabilitiesRevision: 1,
         } });
         const brokerKey = tweetnacl.sign.keyPair();
+        const recipientKey = await createXWingDraft11Recipient(tweetnacl.randomBytes(32));
         const broker = await db.machine.create({ data: {
             id: 'quota-cost-broker', accountId: custodian.id, active: true, metadata: '{}',
             operationProtocolCapabilities: {
@@ -215,6 +217,7 @@ describe('quotaBrokerAdmission query cost', () => {
             },
             operationProtocolCapabilitiesRevision: 1,
             installationPublicKey: Uint8Array.from(brokerKey.publicKey),
+            installationXWingPublicKey: Uint8Array.from(recipientKey.publicKey),
         } });
         const createPlacement = (id: string) => db.machinePool.create({ data: {
             id, accountId: custodian.id, name: storedPlainPrivateLabel(id),
@@ -335,9 +338,9 @@ describe('quotaBrokerAdmission query cost', () => {
         }
         if (!admission.ok) throw new Error(admission.reasonCode);
         expect(admissionRequests.filter(request => request.model?.startsWith('ConnectedService'))).toEqual([]);
-        const sealed = openBoxBundleWithSecretKey({
-            bundle: Buffer.from(admission.sealedSources, 'base64'),
-            recipientSecretKey: deriveBoxSecretKeyFromSeed(brokerKey.secretKey.subarray(0, 32)),
+        const sealed = await openXWingBoxV1WithPortableKem({
+            envelope: Buffer.from(admission.sealedSources, 'base64'), recipient: recipientKey, purpose: 'team-credential',
+            context: new TextEncoder().encode(shared.authority.payload.grantId),
         });
         expect(sealed).not.toBeNull();
         expect(JSON.parse(Buffer.from(sealed!).toString('utf8'))).toEqual(sources.map(source => (

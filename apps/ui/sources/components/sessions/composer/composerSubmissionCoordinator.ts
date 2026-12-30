@@ -362,7 +362,7 @@ export async function submitComposerSnapshot(input: Readonly<{
     /** Upload drafts live beside plugin attachment views in their scope's transfer owner. */
     attachmentDraftIds?: readonly string[];
     /** The captured message leaves the box when it is sent, and comes back unless it was handed over. */
-    submitted?: Readonly<{ hold: () => void | Promise<void>; restore: (errorCode?: string) => void }>;
+    submitted?: Readonly<{ hold: () => void; restore: (errorCode?: string) => void }>;
     /** Clears through the owner token associated with the exact captured snapshot. */
     clearAcceptedSnapshot: (capturedSnapshot: ComposerSnapshotV1) => boolean;
 }>): Promise<ComposerSubmissionResult> {
@@ -394,18 +394,7 @@ export async function submitComposerSnapshot(input: Readonly<{
     if (stagedMedia.status === 'invalid') {
         return { status: 'blocked', reason: 'mediaContentUnavailable', snapshot };
     }
-    if (input.submitted) {
-        try {
-            const held = input.submitted.hold();
-            if (held) await held;
-        } catch {
-            // A local draft save is best effort. Admission decides whether to return the submitted text.
-        }
-        if (input.signal?.aborted) {
-            input.submitted.restore();
-            return { status: 'unavailable', reason: 'documentUnavailable' };
-        }
-    }
+    input.submitted?.hold();
     if (stagedMedia.status === 'ready' && !await isStagedMediaAdmissionAvailable(stagedMedia.handles, input.route, input.signal)) {
         input.submitted?.restore('mediaContentUnavailable');
         if (input.signal?.aborted) return { status: 'unavailable', reason: 'documentUnavailable' };

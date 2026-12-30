@@ -12,8 +12,9 @@ import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest, settleInitialHomeReadsForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { publishHomeAccountChangeWake } from '@/sync/runtime/orchestration/homeAccountChange';
 import { installSettingsViewCommonModuleMocks } from '@/components/settings/settingsViewTestHelpers';
 
 installSettingsViewCommonModuleMocks({ storage: 'real',
@@ -56,7 +57,13 @@ const publishedRecord = {
   layout: { v: 1, items: [] }, appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, publishedAtMs: 1_700_000_000_000,
 };
 
-async function renderOwnerPage(restricted: boolean, options: { enabled?: boolean; record?: unknown; loseUnpublishReply?: boolean } = {}) {
+async function renderOwnerPage(restricted: boolean, options: {
+  enabled?: boolean;
+  record?: unknown;
+  loseUnpublishReply?: boolean;
+  usernameReleased?: boolean;
+  onRender?: React.ProfilerOnRenderCallback;
+} = {}) {
   const serverUrl = 'https://profile-restriction.test';
   const serverId = await harness.addHome({ name: 'Profile restriction', serverUrl,
     accountId: 'account-a', currentAccount: true });
@@ -77,23 +84,73 @@ async function renderOwnerPage(restricted: boolean, options: { enabled?: boolean
   if (!home?.token) throw new Error('Expected the Profile Home credential');
   connection = await restoreServerAccountForTest({ serverUrl, accountId: 'account-a',
     credentials: { token: home.token }, request: harness.request });
+  await settleInitialHomeReadsForTest();
   const ownerRead = PublicProfileOwnerReadV1Schema.parse({ kind: 'ready', context,
     record: options.record ?? { ...unpublishedRecord, restriction: restricted ? restriction : null } });
   let withdrawn = false;
   harness.answer(serverId, 'GET /v1/account/public-profile', {
-    select: () => ({ body: withdrawn ? { kind: 'absent', context } : ownerRead }),
+    select: () => ({ body: options.usernameReleased
+      ? PublicProfileOwnerReadV1Schema.parse({ kind: 'absent', context: { ...context, handle: null } })
+      : withdrawn ? { kind: 'absent', context } : ownerRead }),
   });
   harness.answer(serverId, 'DELETE /v1/account/public-profile', { select: () => {
     withdrawn = true;
     return options.loseUnpublishReply ? { dispatchThenFail: true } : { body: { kind: 'updated', record: null } };
   } });
   primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
-  const screen = await renderScreen(<PublicProfileSettingsScreen />);
+  if (options.usernameReleased) {
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    storage.setState(state => ({ profile: { ...state.profile, username: 'leeroy' } }));
+  }
+  const view = <PublicProfileSettingsScreen />;
+  const screen = await renderScreen(options.onRender
+    ? <React.Profiler id="public-profile" onRender={options.onRender}>{view}</React.Profiler>
+    : view);
   await vi.waitFor(() => expect(screen.findByTestId('settings-public-profile-loading')).toBeNull());
   return screen;
 }
 
 describe('PublicProfileSettingsScreen', () => {
+  it('ignores unrelated profile mutations and shows the renamed Home handle', async () => {
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    let renders = 0;
+    const screen = await renderOwnerPage(false, { record: publishedRecord, onRender: () => { renders += 1; } });
+    if (!connection) throw new Error('Expected the Profile Home connection');
+    const { serverId } = connection;
+    expect(screen.getTextContent()).toContain(context.handle);
+
+    // Flush the mounted profile's initial commit before measuring unrelated store writes.
+    await act(async () => {});
+    const rendersBefore = renders;
+    for (let index = 0; index < 20; index += 1) {
+      await act(async () => {
+        storage.setState(state => ({
+          profile: { ...state.profile, firstName: `User-${index}`, lastName: `Last-${index}` },
+        }));
+      });
+    }
+    expect(renders - rendersBefore).toBe(0);
+
+    const handle = 'renamed-owner';
+    harness.answer(serverId, 'GET /v1/account/public-profile', { body: PublicProfileOwnerReadV1Schema.parse({
+      kind: 'ready', context: { ...context, handle }, record: publishedRecord,
+    }) });
+    await act(async () => {
+      publishHomeAccountChangeWake(serverId, { t: 'account-change', changeKinds: ['account'],
+        entityIds: ['self'], sessionSystemRecords: [] }, 'socket');
+    });
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(handle));
+    expect(screen.getTextContent()).not.toContain(context.handle);
+    expect(renders - rendersBefore).toBeGreaterThanOrEqual(1);
+  });
+
+  it('offers to choose a username after Home releases the cached username', async () => {
+    const screen = await renderOwnerPage(false, { usernameReleased: true });
+
+    expect(screen.findByTestId('settings-public-profile-choose-username')).toBeTruthy();
+    expect(screen.findByTestId('settings-public-profile-preview')).toBeNull();
+  });
+
   it('tells the owner why their page was removed even after they unpublished it', async () => {
     const screen = await renderOwnerPage(true);
 
@@ -118,10 +175,22 @@ describe('PublicProfileSettingsScreen', () => {
     expect(harness.requestsFor('/v1/account/public-profile').filter(request => request.method === 'DELETE')).toHaveLength(1);
   });
 
+  it('withholds Resume and Edit for a paused profile while the Home has public profiles off', async () => {
+    const screen = await renderOwnerPage(false, { enabled: false, record: { ...publishedRecord, state: 'paused' } });
+
+    await vi.waitFor(() => expect(screen.findByTestId('settings-public-profile-unpublish')?.props.disabled).toBe(false));
+    expect.soft(screen.findByTestId('settings-public-profile-resume')).toBeNull();
+    expect(screen.findByTestId('settings-public-profile-edit')).toBeNull();
+  });
+
   it('lets the owner remove a page that is still published after the Home turned public profiles off', async () => {
     const screen = await renderOwnerPage(false, { enabled: false, record: publishedRecord });
 
     await vi.waitFor(() => expect(screen.findByTestId('settings-public-profile-unpublish')?.props.disabled).toBe(false));
+    expect.soft(screen.findByTestId('settings-public-profile-sync')).toBeNull();
+    expect.soft(screen.findByTestId('settings-public-profile-edit')).toBeNull();
+    expect(screen.findByTestId('settings-public-profile-indexing-switch')?.props.disabled).toBe(true);
+    expect(screen.findByTestId('settings-public-profile-pause')?.props.disabled).toBe(false);
     await act(async () => { screen.pressByTestId('settings-public-profile-unpublish'); });
 
     await vi.waitFor(() => expect(harness.requestsFor('/v1/account/public-profile').filter(request => request.method === 'DELETE')).toHaveLength(1));

@@ -1,5 +1,6 @@
 import type { CliProbeDependencies, CliProbeRequestContext } from '@/capabilities/probes/agentPreflight';
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
+import { isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
 import type { AgentCatalogEntry } from '@/agent/catalog/types';
 import { parseCapabilityId, readCapabilityInvokeFailure, type CapabilitiesDescribeRequest, type InstalledPluginCapabilityEntryV1 } from '@happier-dev/protocol/capabilities';
 import { createCapabilityChecklists } from '@/capabilities/checklists';
@@ -400,14 +401,13 @@ function createGenericCliCapability(
             return buildCliCapabilityData({ request, entry, agentInstallExecutionScope: context.agentInstallExecutionScope,
                 askedByGuest: context.askedByGuest });
         },
-        invoke: async ({ method, params, signal, machineSystemTaskResponse }) => {
+        invoke: async ({ method, params, signal, machineAdmission }) => {
             const sharedResult = await invokeCliProbeOrInstallMethod(
                 agentId,
                 method,
                 params,
                 dependencies,
-                { ...(signal ? { signal } : {}),
-                  ...(machineSystemTaskResponse ? { machineAdmission: machineSystemTaskResponse.admission } : {}) },
+                { signal, machineAdmission },
             );
             if (sharedResult) return sharedResult;
             return { ok: false, error: { message: `Unsupported method: ${method}`, code: 'unsupported-method' } };
@@ -694,7 +694,7 @@ export function registerCapabilitiesHandlers(
         try {
             const admission = ingress?.machineAdmission;
             const response = await service.detect(data, { accountId: admission?.actorAccountId,
-                askedByGuest: admission !== undefined && admission.actorAccountId !== admission.custodianAccountId,
+                askedByGuest: admission !== undefined && !isCustodianMachineAdmission(admission),
                 executeEffects: effectExecution(RPC_METHODS.CAPABILITIES_DETECT, data, ingress) });
             if (ingress?.machineAdmission?.role !== 'use') return response;
             return { ...response, results: Object.fromEntries(Object.entries(response.results).map(([id, result]) => [id,
@@ -720,7 +720,7 @@ export function registerCapabilitiesHandlers(
         const managed = ManagedInstallationServerOriginV1Schema.safeParse(context?.authorization);
         const response = await service.invoke(
             data,
-            { ...(context?.signal ? { signal: context.signal } : {}),
+            { signal: context?.signal, machineAdmission: context?.machineAdmission,
                 executeEffects: effectExecution(RPC_METHODS.CAPABILITIES_INVOKE, data, context),
                 ...(context?.machineAdmission && context.verifyMachineAdmissionCurrent ? {
                     machineSystemTaskResponse: { admission: context.machineAdmission,

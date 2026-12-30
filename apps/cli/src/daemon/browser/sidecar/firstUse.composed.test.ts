@@ -18,7 +18,8 @@ vi.mock('@/configuration', async importOriginal => ({ ...await importOriginal<ty
     ...(await importOriginal<typeof import('@/configuration')>()).configuration,
     get happyHomeDir() { return boundary.home; },
     set happyHomeDir(value: string) { boundary.home = value; },
-    get logsDir() { return join(boundary.home, 'logs'); },
+    // Read while modules still load, before the path import is ready.
+    get logsDir() { return `${boundary.home}/logs`; },
 } }));
 // The daemon listener is an OS boundary; installed ingress and Action execution stay real.
 vi.mock('@/daemon/controlServer', () => ({ startDaemonControlServer: async () => ({ port: 44322, stop: async () => {} }) }));
@@ -135,7 +136,7 @@ async function setup(pageOpenFailure?: Error, publishControlBeforeInstall = fals
                 },
                 dispatchPageCommand: async (request: { targetId: string; method: string; params?: Record<string, unknown> }) => {
                     if (request.method === 'Page.getFrameTree') {
-                        return { frameTree: { frame: { id: 'main', url: targets.get(request.targetId) } } };
+                        return { frameTree: { frame: { id: 'main', loaderId: `document-${request.targetId}`, url: targets.get(request.targetId) } } };
                     }
                     if (request.method === 'Runtime.evaluate' && request.params?.expression === 'document.readyState') {
                         return { result: { value: 'complete' } };
@@ -551,7 +552,7 @@ describe('managed Browser provisioning through the approved first open', () => {
             expect(fixture.opened).toHaveLength(2);
             if (terminal.kind === 'found' && accountId !== 'alice') {
                 const published: unknown[] = [];
-                await createActionOperationSnapshotPublisher({ resolveAccountId: async () => 'alice', serverBaseUrl: 'https://browser-first-use.test',
+                await createActionOperationSnapshotPublisher({ readAccountId: () => 'alice', serverBaseUrl: 'https://browser-first-use.test',
                     readCredentials: async () => fixture.credentials, publishContent: content => published.push(content) })(terminal.operation);
                 expect(published).toEqual([]);
             }
@@ -611,8 +612,16 @@ describe('managed Browser provisioning through the approved first open', () => {
         const fixture = await setup();
         try {
             fixture.clearRoutes();
-            expect(await fixture.execute()).toMatchObject({ ok: false, errorCode: 'runtime_action_disabled',
+            const unavailable = await fixture.execute({ ...command, engineOverride: 'managed',
+                target: { ...command.target, url: 'http://localhost:5173/' } });
+            expect(unavailable).toMatchObject({ ok: false, errorCode: 'runtime_action_disabled',
                 details: { cause: 'browser_control_route_unavailable', phase: 'browser.control.route_resolution', retryable: false } });
+            const { resolveActionExecutionFailureMessage } = await import(
+                '../../../../../ui/sources/sync/ops/actions/resolveActionExecutionFailureMessage'
+            );
+            const { t } = await import('../../../../../ui/sources/text');
+            expect(resolveActionExecutionFailureMessage(unavailable, t('common.requestFailed')))
+                .toBe(t('browserShell.unavailable.sidecarRuntimeUnavailable'));
             fixture.disableSidecar();
             expect(await fixture.execute({ ...command, commandId: 'disabled-open' })).toMatchObject({ ok: false,
                 errorCode: 'runtime_action_disabled',

@@ -2,9 +2,10 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
+import { z } from 'zod';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
-import { FeaturesResponseSchema, SessionExecutionRunPendingEnqueueRequestV1Schema, type SessionPendingEnqueueByMachineRequestV1, type SessionPendingExecutionRunEnqueueByMachineRequestV2 } from '@happier-dev/protocol';
+import { FeaturesResponseSchema, PendingLocalIdSchema, SessionExecutionRunPendingEnqueueRequestV1Schema, SessionStoredMessageContentSchema, type SessionPendingEnqueueByMachineRequestV1, type SessionPendingExecutionRunEnqueueByMachineRequestV2 } from '@happier-dev/protocol';
 import type { AgentState } from '@/api/types';
 import { BasePermissionHandler } from '@/agent/permissions/BasePermissionHandler';
 import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
@@ -35,6 +36,10 @@ import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 // The Session's portable Home identity, distinct from the transport's local profile id.
 const questionHomeIdentity = 'srv_question_home';
+const accountPendingBodySchema = z.union([
+    z.object({ localId: PendingLocalIdSchema, targetMachineId: z.string().optional(), ciphertext: z.string() }),
+    z.object({ localId: PendingLocalIdSchema, targetMachineId: z.string().optional(), content: SessionStoredMessageContentSchema }),
+]);
 
 class QuestionHandler extends BasePermissionHandler { protected getLogPrefix() { return '[Question]'; } }
 
@@ -367,14 +372,18 @@ describe('Session-owned question answer return', () => {
         const recovered = await bindRecoveredClient(false);
         await vi.waitFor(() => expect(state.completedRequests?.question).not.toHaveProperty('responseTarget'));
         expect(pending).toHaveLength(failure === 'original-read' ? 1 : 2);
-        if (failure === 'receipt') expect(pending[1]?.localId).toBe(pending[0]?.localId);
+        // This AgentState row predates occurrence-based IDs and the old input may already be admitted.
+        expect(pending.map(request => request.localId)).toEqual(Array(pending.length).fill('question-reply-v1:hr-95pAJB59b4KXrrMVzdkZJs_h1cyTe5EyRUGI2asI'));
         for (const attempt of pending) expect(attempt.content).toMatchObject({ t: 'plain', v: { meta: {
             happierInputRequestV1: { actionRequestAttributionV1: cause },
         } } });
         const content = pending.at(-1)?.content;
         if (content?.t !== 'plain') throw new Error('Expected the plain Account answer envelope');
-        expect(content.v).toMatchObject({ content: { text: JSON.stringify({ requestId: 'question',
-            question: { questions }, context: { mode: 'wait', lasting: false }, answers }) } });
+        expect(content.v).toMatchObject({ content: { text: expect.any(String) } });
+        const answerText = (content.v.content as { text: string }).text;
+        expect(JSON.parse(answerText)).toEqual({ requestId: 'question',
+            question: { questions }, context: { mode: 'wait', lasting: false }, answers,
+            reportsOccurrence: { kind: 'question_answer', requestId: 'question', createdAt: 1 } });
         expect(content.v).not.toHaveProperty('meta.happierInputRequestV1.returnedAnswer.senderSessionId');
         expect(content.v).toMatchObject({ meta: { happierInputRequestV1: { returnedAnswer: {
             answeredBy: { v: 1, kind: 'happierApp', actor: { kind: 'person', accountId: 'carol-answerer' } },
@@ -438,23 +447,29 @@ describe('Session-owned question answer return', () => {
             const credentials: StoredCredentials = { token: guestSignIn, encryption: mode === 'plain' ? null : encryption,
                 requesterSessionCredentialScope: { serverId: 'guest-home', serverHttpBaseUrl: home, requesterSession: { sessionId,
                     attribution: { accountId: 'bob', serverId: 'guest-home', machineId: computerId, installationId: 'anas-installation' } } } };
-            const sent: Array<SessionPendingEnqueueByMachineRequestV1 | SessionPendingExecutionRunEnqueueByMachineRequestV2> = [];
+            const sent: Array<
+                SessionPendingEnqueueByMachineRequestV1
+                | (Omit<SessionPendingExecutionRunEnqueueByMachineRequestV2, 'requestedAction'>
+                    & Pick<ReturnType<typeof SessionExecutionRunPendingEnqueueRequestV1Schema.parse>, 'requestedAction'>)
+            > = [];
             const accountPending: Array<{ localId: string; content: unknown; targetMachineId?: string }> = [];
             vi.mocked(axios.post).mockImplementation(async (url, body, config) => {
                 if (options.wake) {
                     expect(String(url)).toBe(`${home}/v2/sessions/${sessionId}/pending`);
                     expect(config?.headers?.Authorization).toBe(`Bearer ${guestSignIn}`);
                     expect(body).toMatchObject({ automatedInput: true, requestedAction: { v: 1, kind: 'enqueue' } });
+                    const pending = accountPendingBodySchema.parse(body);
                     accountPending.push({
-                        localId: body.localId,
-                        content: body.ciphertext ? { t: 'encrypted', c: body.ciphertext } : body.content,
-                        targetMachineId: body.targetMachineId,
+                        localId: pending.localId,
+                        content: 'ciphertext' in pending ? { t: 'encrypted', c: pending.ciphertext } : pending.content,
+                        targetMachineId: pending.targetMachineId,
                     });
-                    return { status: 200, data: { didWrite: true, message: { localId: body.localId } } };
+                    return { status: 200, data: { didWrite: true, message: { localId: pending.localId } } };
                 }
                 expect(String(url)).toBe(`${home}/v2/sessions/${sessionId}/execution-runs/guest-kept-run/pending`);
                 expect(config?.headers?.Authorization).toBe(`Bearer ${guestSignIn}`);
                 const pending = SessionExecutionRunPendingEnqueueRequestV1Schema.parse(body);
+                if (!pending.targetMachineId) throw new Error('Expected a Machine target for the guest Run');
                 sent.push({ v: 2, sessionId, recipient: { kind: 'execution_run', runId: 'guest-kept-run' },
                     localId: pending.localId, targetMachineId: pending.targetMachineId, content: pending.content,
                     requestedAction: pending.requestedAction });
@@ -527,7 +542,7 @@ describe('Session-owned question answer return', () => {
                 vi.setSystemTime(timestamp + 60_000);
                 const signal = new AbortController().signal;
                 await expect(wakes.waitForDue(signal)).resolves.toBe(true);
-                const results = [];
+                const results: Awaited<ReturnType<typeof client.enqueueSessionUserMessageWithDisposition>>[] = [];
                 const attempts: string[] = [];
                 const admit: Parameters<typeof wakes.flushDue>[0] = async input => {
                     attempts.push(input.localId);

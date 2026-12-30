@@ -45,6 +45,7 @@ export function useNewSessionPermissionModeState(params: Readonly<{
     permissionModeLock: OrganizationPolicyLock | null;
     allowedPermissionModes: readonly PermissionMode[] | undefined;
     permissionModeSource: ReturnType<typeof resolveNewSessionDefaultPermissionModeDecision>['source'];
+    permissionStartSource: import('@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1').SessionStartComposerSourcesV1['permission'];
     hasUserSelectedPermissionModeRef: React.MutableRefObject<boolean>;
     permissionModeRef: React.MutableRefObject<PermissionMode>;
     applyPermissionMode: (mode: PermissionMode, source: 'user' | 'auto') => void;
@@ -125,6 +126,7 @@ export function useNewSessionPermissionModeState(params: Readonly<{
         permissionModeLock: decision.lock,
         allowedPermissionModes,
         permissionModeSource: decision.source,
+        permissionStartSource: decision.source === 'explicit' ? 'composer' : decision.source,
         hasUserSelectedPermissionModeRef,
         permissionModeRef,
         applyPermissionMode,

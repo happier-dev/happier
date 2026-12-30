@@ -143,9 +143,9 @@ export type DeploymentNewDefinitionKind = 'compose' | 'image' | 'folder';
 /** A Project's new-Environment draft, opened on a stored definition (Store → Apps' Paste a Compose file, Run an image). */
 export function buildDeploymentNewDefinitionHref(input: Readonly<{ serverId: string; projectSourceId?: string; kind: DeploymentNewDefinitionKind;
     /** The Machine a "Deploy an app here" door already chose; the draft starts on it (as the repository draft does). */
-    machineId?: string | null }>): string {
-    return `/deployments/${input.projectSourceId ? encodeURIComponent(input.projectSourceId) : 'new'}?serverId=${encodeURIComponent(input.serverId)}&newDefinition=${input.kind}`
-        + (input.machineId ? `&deployMachine=${encodeURIComponent(input.machineId)}` : '');
+    machineId?: string | null }>): `/deployments/${string}?${string}` {
+    const machine = input.machineId ? `&deployMachine=${encodeURIComponent(input.machineId)}` : '';
+    return `/deployments/${input.projectSourceId ? encodeURIComponent(input.projectSourceId) : 'new'}?serverId=${encodeURIComponent(input.serverId)}&newDefinition=${input.kind}${machine}`;
 }
 
 /**

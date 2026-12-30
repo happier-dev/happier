@@ -6,13 +6,16 @@ named by `HAPPIER_AGENT_ID` (`codex` by default), which must be installed on the
 selected machine.
 
 Use the [basic example](../basic/README.md) for the shortest local happy path.
-For a daemon-local endpoint, obtain its current port and let that daemon supply
-its own Machine target:
+For a daemon-local endpoint, obtain its current port and Machine ID. An
+encryption-enabled token needs that exact Machine ID to create a Session.
 
 ```sh
-DAEMON_PORT="$(happier daemon status --json | jq -er '.daemon.httpPort')"
+DAEMON_STATUS="$(happier daemon status --json)"
+DAEMON_PORT="$(printf '%s\n' "$DAEMON_STATUS" | jq -er '.daemon.httpPort')"
+DAEMON_MACHINE_ID="$(printf '%s\n' "$DAEMON_STATUS" | jq -er '.auth.machineId')"
 HAPPIER_API_ENDPOINT="http://127.0.0.1:$DAEMON_PORT" \
 HAPPIER_TOKEN='hap_v1_…' \
+HAPPIER_MACHINE_ID="$DAEMON_MACHINE_ID" \
 HAPPIER_ENDPOINT_MODE=daemon \
 HAPPIER_AGENT_ID=codex \
 pnpm exec tsx packages/sdk/examples/comprehensive/index.ts

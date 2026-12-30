@@ -22,6 +22,9 @@ export const OWNER_WAITS = {
     quotaWait: { type: 'agent-quota-wait', serviceId: 'happier.agents/openai-codex', profileId: 'acme-work', resetAtMs: 1_800_000_000_000, reason: 'usage_limit' },
     terminalDraft: { type: 'terminal-composer-draft-blocked', reason: 'idle_draft_guard' },
     limitReached: { type: 'limit-reached', endsAt: 1_800_000_000 },
+    usageLimitRetry: { type: 'connected-service-runtime-auth-recovery', status: 'retry_scheduled', serviceId: 'happier.agents/openai-codex', profileId: 'acme-work',
+        groupId: 'team', reason: 'no_eligible_member', nextRetryAtMs: null, diagnostic: { code: 'recovery_retry_scheduled', failurePhase: 'runtime_auth_recovery',
+            source: 'runtime_auth_recovery', diagnostics: { runtimeFailureKind: 'usage_limit' }, suggestedActions: ['retry'] } },
     signInRecovery: { type: 'connected-service-runtime-auth-recovery', status: 'dead_lettered', serviceId: 'happier.agents/openai-codex', profileId: 'acme-work' },
 } as const satisfies Record<string, unknown>;
 

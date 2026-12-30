@@ -13,6 +13,7 @@ import {
     normalizeRemoteReleaseArch,
     normalizeRemoteReleaseOs,
     parseRemoteBootstrapMachineParamsAsync,
+    readManagedGuestCliInstallIdentity,
     resolveRemoteSelfDownloadFirstPartyInstallPlan,
     resolveSshBootstrapHostKeyPin,
     SystemTaskExecutionError,
@@ -131,27 +132,35 @@ async function installRemoteCliViaNativeSelfDownload(params: Readonly<{
     const os = normalizeRemoteReleaseOs(target.platform);
     const arch = normalizeRemoteReleaseArch(target.arch);
     const channel = normalizePublicReleaseRingId(params.channel) || 'stable';
-    if (params.requireHomePayload) {
-        return await withHomeCertificateFetch(params.homeUrl, params.signal, homeFetchImpl => installManagedGuestCliViaRemoteDownload({
-            homeUrl: params.homeUrl, channel, os, arch, remoteHomeDir: params.remoteHomeDir,
-            ...(params.guestCli ? { guestCli: params.guestCli } : {}),
-            signal: params.signal, ...(homeFetchImpl ? { homeFetchImpl } : {}), fetchImpl: runtimeFetch,
-            transferArchive: ({ path, chunks }) => {
-                const exec: DedicatedDaemonBootstrapExec = request => params.runTextCommand(params.daemonUsername
-                    ? buildDedicatedDaemonInvocationCommand(request.command, channel) : request.command,
-                    { input: request.input });
-                return deliverManagedNativeArchive({ chunks, guestPath: path, resource: {}, signal: params.signal }, {
-                    exec,
-                    putFile: async ({ path, bytes, signal }) => {
-                        signal?.throwIfAborted();
-                        const result = await exec({ command: `umask 077; base64 -d > ${safeBashSingleQuote(path)}`, input: encodeBase64(bytes) });
-                        if (result.status !== 0) throw new SystemTaskExecutionError('remote_command_failed', 'Native SSH payload transfer failed.');
-                    },
-                });
-            },
-            runRemoteText: command => params.runTextCommand(params.daemonUsername
-                ? buildDedicatedDaemonInvocationCommand(command, channel) : command),
-        }));
+    const { homeUrl } = params;
+    if (homeUrl) {
+        const installed = await withHomeCertificateFetch(homeUrl, params.signal, async homeFetchImpl => {
+            const guestCli = await readManagedGuestCliInstallIdentity({
+                homeUrl, requireHomePayload: params.requireHomePayload, guestCli: params.guestCli,
+                signal: params.signal, homeFetchImpl, fetchImpl: runtimeFetch,
+            });
+            if (!guestCli) return undefined;
+            return await installManagedGuestCliViaRemoteDownload({
+                homeUrl, channel, os, arch, remoteHomeDir: params.remoteHomeDir, guestCli,
+                signal: params.signal, ...(homeFetchImpl ? { homeFetchImpl } : {}), fetchImpl: runtimeFetch,
+                transferArchive: ({ path, chunks }) => {
+                    const exec: DedicatedDaemonBootstrapExec = request => params.runTextCommand(params.daemonUsername
+                        ? buildDedicatedDaemonInvocationCommand(request.command, channel) : request.command,
+                        { input: request.input });
+                    return deliverManagedNativeArchive({ chunks, guestPath: path, resource: {}, signal: params.signal }, {
+                        exec,
+                        putFile: async ({ path, bytes, signal }) => {
+                            signal?.throwIfAborted();
+                            const result = await exec({ command: `umask 077; base64 -d > ${safeBashSingleQuote(path)}`, input: encodeBase64(bytes) });
+                            if (result.status !== 0) throw new SystemTaskExecutionError('remote_command_failed', 'Native SSH payload transfer failed.');
+                        },
+                    });
+                },
+                runRemoteText: command => params.runTextCommand(params.daemonUsername
+                    ? buildDedicatedDaemonInvocationCommand(command, channel) : command),
+            });
+        });
+        if (installed) return installed;
     }
     const plan = params.resolveInstallPlan
         ? await params.resolveInstallPlan({ channel, os, arch, ...(params.remoteHomeDir ? { remoteHomeDir: params.remoteHomeDir } : {}) })

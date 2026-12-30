@@ -22,7 +22,7 @@ it.each([
     if (context.requesterAccount?.accountId !== 'alice' || context.chosenMachine?.machineId !== worker.machineId) {
       throw new PluginError({ code: 'capture_source_unavailable' });
     }
-    expect(context.chosenMachine).toEqual(worker);
+    expect(context.chosenMachine).toEqual({ ...worker, serverIdentityId: 'srv_home' });
     effects += 1;
   }, undefined, () => currentPlacement, undefined, undefined, 'writesRemote', undefined, { surfaces: ['mcp'] });
   const lease = { registry: runtime, source: 'ephemeral' as const, durableRevision: -1, release: async () => {} };

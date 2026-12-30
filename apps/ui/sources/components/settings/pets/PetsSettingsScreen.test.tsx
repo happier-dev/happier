@@ -39,8 +39,8 @@ const featureState = vi.hoisted(() => ({
     companionEnabled: true,
     syncEnabled: false,
 }));
-const tauriDesktopState = vi.hoisted(() => ({
-    current: true,
+const desktopHostState = vi.hoisted(() => ({
+    kind: 'tauri' as 'tauri' | 'electron' | null,
 }));
 const localSettingsState = vi.hoisted(() => ({
     petsDetectCodexPets: true,
@@ -309,8 +309,8 @@ vi.mock('@/utils/platform/desktopHost', async (importOriginal) => {
     return createDesktopHostModuleMock({
         importOriginal,
         overrides: {
-            desktopHostKind: () => tauriDesktopState.current ? 'tauri' : null,
-            isDesktopHost: () => tauriDesktopState.current,
+            desktopHostKind: () => desktopHostState.kind,
+            isDesktopHost: () => desktopHostState.kind !== null,
             getDesktopHostWindowLabel: () => null,
             listenDesktopHostEvent: async () => () => {},
         },
@@ -320,7 +320,11 @@ vi.mock('@/utils/platform/desktopHost', async (importOriginal) => {
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     return createTextModuleMock({
-        translate: (key: string) => `${translationPrefix}:${key}`,
+        translate: (key: string, args?: { code?: string }) => (
+            key === 'settingsPets.removeFromDeviceDaemonErrorSubtitle' && args?.code
+                ? `${translationPrefix}:${key} (${args.code})`
+                : `${translationPrefix}:${key}`
+        ),
         translateLoose: (key: string) => `${translationPrefix}:${key}`,
         getPreferredLanguage: () => translationPrefix,
     });
@@ -521,7 +525,7 @@ describe('PetsSettingsScreen', () => {
         standardCleanup();
         featureState.companionEnabled = true;
         featureState.syncEnabled = false;
-        tauriDesktopState.current = true;
+        desktopHostState.kind = 'tauri';
         localSettingsState.petsDetectCodexPets = true;
         localSettingsState.petsCompanionSizeScale = 1;
         localSettingsState.petsSelectedPetOverride = { kind: 'inherit' };
@@ -672,14 +676,24 @@ describe('PetsSettingsScreen', () => {
         }
     });
 
-    it('hides desktop overlay controls outside the Tauri desktop shell', async () => {
-        tauriDesktopState.current = false;
+    it('hides desktop overlay controls in the browser', async () => {
+        desktopHostState.kind = null;
 
         const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
         const screen = await renderScreen(<PetsSettingsScreen />);
 
         expect(screen.findByTestId('settings-pets-desktop-overlay-enabled')).toBeNull();
         expect(screen.findByTestId('settings-pets-desktop-overlay-device-override')).toBeNull();
+        expect(screen.findByTestId('settings-pets-desktop-overlay-reset-position')).toBeNull();
+    });
+
+    it('keeps desktop overlay controls but hides position reset on Electron', async () => {
+        desktopHostState.kind = 'electron';
+        const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
+        const screen = await renderScreen(<PetsSettingsScreen />);
+
+        expect(screen.findByTestId('settings-pets-desktop-overlay-enabled')).not.toBeNull();
+        expect(screen.findByTestId('settings-pets-desktop-overlay-device-override')).not.toBeNull();
         expect(screen.findByTestId('settings-pets-desktop-overlay-reset-position')).toBeNull();
     });
 
@@ -798,7 +812,7 @@ describe('PetsSettingsScreen', () => {
     });
 
     it('cancels unanswered discovery through real scoped transport and retries after target replacement', async () => {
-        tauriDesktopState.current = false;
+        desktopHostState.kind = null;
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
         const { upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
@@ -1070,6 +1084,23 @@ describe('PetsSettingsScreen', () => {
 
         expect(screen.findByTestId('settings-pets-detected-codex-pets-empty')).not.toBeNull();
         expect(screen.findByTestId('settings-pets-detected-codex-pets-list')).toBeNull();
+    });
+
+    it.each([
+        { pets: [], hasPet: false },
+        { pets: [detectedPet], hasPet: true },
+    ])('discloses a partial Codex scan with results present: $hasPet', async ({ pets, hasPet }) => {
+        machineRpcWithServerScopeMock.mockImplementation(async ({ method }: { method: string }) =>
+            method === PET_DAEMON_RPC_METHODS.DISCOVER_PACKAGES ? { ok: true, pets, partial: true } : null,
+        );
+        const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
+        const screen = await renderScreen(<PetsSettingsScreen />);
+
+        await screen.pressByTestIdAsync('settings-pets-detect-codex-pets');
+
+        expect(screen.findByTestId('settings-pets-detected-codex-pets-partial')).not.toBeNull();
+        expect(screen.findByTestId('settings-pets-detected-codex-pets-empty')).toBeNull();
+        expect(screen.findByTestId('settings-pets-detected-source-blink-e2e-fixture') !== null).toBe(hasPet);
     });
 
     it('shows an error state when Codex pet detection fails', async () => {
@@ -1577,6 +1608,31 @@ describe('PetsSettingsScreen', () => {
         expect(removeLocalPetSourceSpy).toHaveBeenCalledWith(importedLocalPetMetadata.sourceKey);
         expect(applyLocalSettingsSpy).not.toHaveBeenCalled();
         expect(screen.findByTestId('settings-pets-select-source-local-blink-e2e-fixture')).toBeNull();
+    });
+
+    it('reports the daemon cleanup refusal and rediscovers the retained package after reopening', async () => {
+        localPetSourcesState.current = { [importedLocalPetMetadata.sourceKey]: importedLocalPetMetadata };
+        machineRpcWithServerScopeMock.mockImplementation(async ({ method }: { method: string }) => {
+            if (method === PET_DAEMON_RPC_METHODS.FORGET_LOCAL_PACKAGE) {
+                return { ok: false, errorCode: 'rate_limited', error: 'Pet removal is rate limited.' };
+            }
+            if (method === PET_DAEMON_RPC_METHODS.DISCOVER_PACKAGES) {
+                return { ok: true, pets: [{ ...importedLocalPet, packageFormat: PET_PACKAGE_FORMAT_CODEX_ATLAS_V1 }] };
+            }
+            return null;
+        });
+        const { Modal } = await import('@/modal');
+        const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
+        const screen = await renderScreen(<PetsSettingsScreen />);
+
+        await screen.pressByTestIdAsync('settings-pets-remove-from-device-blink-e2e-fixture');
+        expect(screen.findByTestId('settings-pets-select-source-local-blink-e2e-fixture')).toBeNull();
+        expect(Modal.alert).toHaveBeenCalledWith(expect.any(String), expect.stringContaining('rate_limited'));
+
+        await act(async () => { screen.unmount(); });
+        const reopened = await renderScreen(<PetsSettingsScreen />);
+        await reopened.pressByTestIdAsync('settings-pets-detect-codex-pets');
+        expect(reopened.findByTestId('settings-pets-select-source-local-blink-e2e-fixture')).not.toBeNull();
     });
 
     it('deduplicates repeated remove presses while daemon removal is running', async () => {

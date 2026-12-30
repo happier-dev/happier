@@ -2,7 +2,7 @@ import * as React from 'react';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { UsageAccountingMetricSchema } from '@happier-dev/protocol/inputs/usageQuery';
-import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import { readUsageAuthorityRefusalCode, type UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
@@ -92,7 +92,7 @@ import {
 } from './widgets/usageWidgetBatch';
 import { useOpenNewSession } from '@/components/sessions/new/navigation/newSessionEntry';
 import type { UsagePageHistoryFact } from './useUsageWidgetPageContext';
-import { describeUsagePageNewerServerSources, describeUsagePagePartialSources, describeUsagePagePendingSources, isUsageNothingFoundYet, isUsageNothingToMiss, isUsageTotalMissingUsage, readUsageCoverageGaps, readUsagePageFailure, readUsagePageFreshness, readUsagePageWorkOffline, UsagePageCaptionHost, usageQuerySingleSession, USAGE_COST_BASIS_CHIP_WIDGETS, UsagePagePlanOwnershipNoticeContext, UsagePageDependencyNoticeContext, type UsagePageDependency, UsageScopeRefusalLine, UsageSessionPageHost, usageAdmittedAccountingCoverage, usageSourceTitle, useUsageSessionRecipient } from './widgets/usageBodyKit';
+import { describeUsagePageNewerServerSources, describeUsagePagePartialSources, describeUsagePagePendingSources, isUsageNothingFoundYet, isUsageNothingToMiss, isUsageTotalMissingUsage, readUsageCoverageGaps, readUsagePageFailure, readUsagePageFreshness, readUsagePageWorkOffline, UsagePageCaptionHost, USAGE_COST_BASIS_CHIP_WIDGETS, UsagePagePlanOwnershipNoticeContext, UsagePageDependencyNoticeContext, type UsagePageDependency, UsageScopeRefusalLine, UsageSessionPageHost, usageAdmittedAccountingCoverage, usageSourceTitle, useUsageSessionRecipient } from './widgets/usageBodyKit';
 import { readUsagePageWorkCauses, readUsageWorkPlacementAllocationReasons, usageWorkAllocationReasonLabel, usageWorkCauseLabel, type UsageWorkUnallocatedReason } from './widgets/usageWorkPresentation';
 
 const PRESET_ICON: Readonly<Record<UsageWidgetPresetId, IconName>> = {
@@ -658,6 +658,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
     <UsageAgentColorProvider value={agentColor}>
       {publication}
       <UsagePageHeader facts={facts} sharedReading={sharedReading} retry={pageReadRetry ? retryRead : null} history={history}
+        historyRefusal={readUsageAuthorityRefusalCode(historyRead.state?.errorCode)}
         appsShown={appsShown} pageUnread={pageUnread} dependencies={cardsWithdrawn ? NO_PAGE_DEPENDENCIES : dependencyReasons}
         homeUnavailable={homeUnavailable} outcomesOwnUnreachable={outcomesOwnUnreachable} phone={phone} onChangeScope={changeScopeField ? changeScope : undefined}
         layouts={layoutsFact} {...(props.sessionId
@@ -700,11 +701,9 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
       <View testID="usage-page.cards" style={cardsWithdrawn ? styles.cardsWithdrawn : undefined}
         accessibilityElementsHidden={cardsWithdrawn} importantForAccessibility={cardsWithdrawn ? 'no-hide-descendants' : 'auto'}>
         <UsageDrillProvider value={drill}>
-          {/* The filter bar says the period and the lens once; cards reading the same ones don't repeat them. The admitted
-              period, which the cards read, decides it: a period change in flight never flashes their captions back. */}
+          {/* The filter bar says the lens once; cards reading it don't repeat it. */}
           <UsagePageCaptionHost layoutId={ready?.preset?.id ?? null} allowance={page.allowance}
-            period={props.sessionId === undefined ? props.admittedPeriod ?? page.scope.period : null}
-            session={props.sessionId === undefined ? usageQuerySingleSession({ session: page.scope.session }) : null} metric={lensApplies ? metric : null} basisSaid={basisSaid}
+            metric={lensApplies ? metric : null} basisSaid={basisSaid}
             costBasisKind={costBasisOptions.length >= 2 ? costBasis.resolvedKind : null}>
           <UsagePagePlanOwnershipNoticeContext.Provider value={planOwnershipNotice}>
           <UsagePageDependencyNoticeContext.Provider value={registerDependency}>
@@ -848,8 +847,8 @@ function resolveUsagePageNotice(
   pageUnread: boolean,
   shared?: UsagePageReading,
 ): UsagePageNotice | null {
-  // Only the shared reading ranks the Account headline. The selected cards still own their recovery and reasons.
-  const headline = resolveHeadline(shared ?? facts, pageUnread ? null : retry, shared ? null : history,
+  // The shared reading ranks the Account headline with the explicit history control for the selected view.
+  const headline = resolveHeadline(shared ?? facts, pageUnread ? null : retry, history,
     layouts, startSession);
   if (!shared) return headline;
   const more = [...new Set([...(headline?.more ?? []), facts.failure?.reason, history?.text, facts.newerServer,
@@ -938,6 +937,7 @@ function UsagePageHeader(
     homeUnavailable?: boolean;
     /** Sessions a wide window has not read yet, with Read now (or a running read with Cancel). */
     history?: UsagePageHistoryFact | null;
+    historyRefusal?: ReturnType<typeof readUsageAuthorityRefusalCode>;
     /** The saved views could not be read: the bar shows the built-in views and this header says so once. */
     layouts?: Readonly<{ retry: () => void }> | null;
     /** A session's own usage: the page is about that session, so it opens with its name (`surf-SES`). */
@@ -959,7 +959,8 @@ function UsagePageHeader(
   const sessionTitle = useSessionDisplayTitles(React.useMemo(() => props.sessionId ? [{ sessionId: props.sessionId }] : [], [props.sessionId]))[0] ?? null;
   const isRecipient = useUsageSessionRecipient(props.sessionId ?? null, props.serverId);
   const scopeRefusal = props.facts.failure?.scopeRefusal;
-  const subtitle = props.sessionId && scopeRefusal ? undefined : isRecipient
+  const { historyRefusal } = props;
+  const subtitle = props.sessionId && (scopeRefusal || historyRefusal) ? undefined : isRecipient
     ? t('usage.board.page.sessionRecipientSubtitle')
     : t(props.sessionId ? 'usage.board.page.sessionSubtitle' : 'usage.board.page.subtitle');
   const { observedAtMs, olderReadAtMs, olderSource: sharedOlderSource, machines, agents } = props.sharedReading ?? props.facts;
@@ -992,7 +993,8 @@ function UsagePageHeader(
     const showFreshness = !hideReading && (
       !!resolved || observedAtMs !== null || olderReadAtMs !== null || olderSource !== null || workCauses.length > 0 || dependencies.length > 0
     );
-    if (!scopeRefusal && !showFreshness) return null;
+    if (!scopeRefusal && !historyRefusal && !showFreshness) return null;
+    const refusalCodes = [...new Set([...(scopeRefusal?.codes ?? []), ...(historyRefusal ? [historyRefusal] : [])])];
     const testID = resolved?.testID ?? 'usage-page.header.freshness';
     const noticeKey = `${testID}:${resolved?.reason ?? ''}`;
     const noticeOpen = openNotice === noticeKey;
@@ -1019,7 +1021,7 @@ function UsagePageHeader(
     return (
       <SurfaceFreshnessOnSheetProvider>
         <View style={styles.headerLine}>
-        {scopeRefusal && <UsageScopeRefusalLine testID="usage-page.header.scopeRefused" codes={scopeRefusal.codes} onChangeScope={onChangeScope} />}
+        {refusalCodes.length > 0 && <UsageScopeRefusalLine testID="usage-page.header.scopeRefused" codes={refusalCodes} onChangeScope={onChangeScope} />}
         {showFreshness && <SurfaceFreshnessLine
           // A phone's notice is a line, never an ellipsis: its date (and "older reading") and the words share one
           // line when they fit and stack when they do not, so nothing is cut before Details and Retry (#9, 11-21 #17).
@@ -1040,7 +1042,7 @@ function UsagePageHeader(
         </View>
       </SurfaceFreshnessOnSheetProvider>
     );
-  }, [props.facts, props.homeUnavailable, props.appsShown, props.pageUnread, props.sharedReading, hideReading, observedAtMs, retry, history, layouts, startSession, phone, openNotice, olderReadAtMs, olderSource, workCauses, props.outcomesOwnUnreachable, counts, scopeRefusal, onChangeScope, dependencies]);
+  }, [props.facts, props.homeUnavailable, props.appsShown, props.pageUnread, props.sharedReading, hideReading, observedAtMs, retry, history, layouts, startSession, phone, openNotice, olderReadAtMs, olderSource, workCauses, props.outcomesOwnUnreachable, counts, scopeRefusal, historyRefusal, onChangeScope, dependencies]);
   const facts = React.useMemo((): PageHeaderMetaFact[] => [
     ...(observedAtMs !== null
       ? [{ key: 'asOf', icon: 'clock' as const, text: t('usage.board.page.asOf', { time: formatUsageObservedAt(observedAtMs) }) }]

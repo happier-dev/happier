@@ -100,10 +100,16 @@ describe('projectThemeSurfacePaintMap', () => {
     it('reports the actual off-switch thumb token and leaves instance-dependent title ink fixed', async () => {
         const { projectThemeSurfacePaintMap } = await import('./themeSurfacePaintMap');
         const map = projectThemeSurfacePaintMap(document({ light: {
-            'control.switch.thumb.active': '#184261', 'control.switch.thumb.inactive': '#abcdef',
+            'control.switch.thumb.active': '#184261', 'control.switch.thumb.off': '#abcdef',
         }, dark: {} }), 'light');
         expect(roles(map, { surface: 'switch', part: 'thumb' })).toContainEqual({
+            facet: 'background', source: { kind: 'token', ref: 'control.switch.thumb.off' },
+        });
+        expect(roles(map, { surface: 'switch', part: 'thumb', state: 'checked' })).toContainEqual({
             facet: 'background', source: { kind: 'token', ref: 'control.switch.thumb.active' },
+        });
+        expect(roles(map, { surface: 'switch', part: 'thumb', state: 'disabled' })).toContainEqual({
+            facet: 'background', source: { kind: 'fixed' },
         });
         expect(roles(map, { surface: 'session-row', part: 'title', state: 'selected' })).toContainEqual({
             facet: 'foreground', source: { kind: 'fixed' },

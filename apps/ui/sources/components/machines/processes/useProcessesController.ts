@@ -28,9 +28,11 @@ import { createFrontDoorRuntimeActionExecutor } from '@/sync/ops/actions/frontDo
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
+import { formatMachineDuration } from '@/components/machines/durationWords';
 import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
+import { describeProcessStartAgainFailure } from './describeProcessStartAgainFailure';
 import { showLeftBehindReview } from './LeftBehindReview';
 import { describeEndedOwner, describeProcessRequester } from './processOwnerIdentity';
 import { resolveProcessesOwnerStopTarget } from './resolveProcessesOwnerStopTarget';
@@ -139,8 +141,15 @@ const PLATFORM_NAMES = {
   win32: 'Windows',
 } as const;
 
+/** What it uses: a CPU share that isn't measured yet is left out, not drawn as a dash. */
+function usingValue(item: Readonly<{ memoryBytes: number | null; cpuPercent: number | null }>): string {
+  const memory = formatProcessMemory(item.memoryBytes);
+  return item.cpuPercent === null ? memory
+    : t('machineProcesses.kill.usingValue', { memory, cpu: formatProcessCpu(item.cpuPercent).replace('%', '') });
+}
+
 function durationSince(startedAtMs: number): string {
-  return formatRelativeTimeShort(startedAtMs, Date.now());
+  return formatMachineDuration(Math.max(0, Date.now() - startedAtMs));
 }
 
 function readActionResult<T>(
@@ -229,7 +238,7 @@ function describeCleanupSkipReason(code: string | undefined): string | undefined
 
 /**
  * The tab's one controller for what a person does to rows (plan 30 PROC-18, R16): Stop is gentle and
- * immediate with Start again; Kill asks; anything not proven is re-checked when confirmed. Every effect is
+ * immediate with Start again; Kill asks, and checks one process again while it asks. Every effect is
  * a canonical Process or Session lifecycle Action. Approval belongs to that Action's policy.
  */
 export function useProcessesController(
@@ -354,7 +363,9 @@ export function useProcessesController(
                 ? t('machineProcesses.results.resumesOnMessage')
                 : result.kind === 'approval'
                   ? t('machineProcesses.results.approvalPending')
-                  : resolveActionExecutionErrorMessage(outcome.processAction, t('machineProcesses.results.startAgainFailed', { name })),
+                  : result.kind === 'ok'
+                    ? describeProcessStartAgainFailure(result.value, t('machineProcesses.results.startAgainFailed', { name }))
+                    : resolveActionExecutionErrorMessage(outcome.processAction, t('machineProcesses.results.startAgainFailed', { name })),
           });
         })(),
         { tag: 'MachineProcesses.startAgain' },
@@ -571,10 +582,7 @@ export function useProcessesController(
       const name = titleOf(item);
       const using: ProcessConfirmFact = {
         label: t('machineProcesses.kill.facts.using'),
-        value: t('machineProcesses.kill.usingValue', {
-          memory: formatProcessMemory(item.memoryBytes),
-          cpu: formatProcessCpu(item.cpuPercent).replace('%', ''),
-        }),
+        value: usingValue(item),
       };
       if (item.kind === 'appMember') {
         runKill(item.key, name, { ref: item.row.ref, expect: { level: 'not_happier' } }, false, {
@@ -673,7 +681,9 @@ export function useProcessesController(
                 detail: t(`machineProcesses.detail.reasons.${met.reason}`),
               }
             : null,
-          ...(proven ? {} : { recheck: recheck(row.ref) }),
+          // Every kill of one process says it's still the same one (lab r3b `tab-kill`).
+          recheck: recheck(row.ref),
+          proven,
           confirmLabel: t('machineProcesses.kill.confirmProcess'),
       });
     },
@@ -707,12 +717,20 @@ export function useProcessesController(
           ],
           facts: [
             {
-              label: t('machineProcesses.kill.facts.frees'),
-              value: t('machineProcesses.kill.usingValue', {
-                memory: formatProcessMemory(item.memoryBytes),
-                cpu: formatProcessCpu(item.cpuPercent).replace('%', ''),
-              }),
+              label: t('machineProcesses.kill.facts.using'),
+              value: usingValue(item),
             },
+            ...(root
+              ? [
+                  {
+                    label: t('machineProcesses.kill.facts.running'),
+                    value: t('machineProcesses.kill.runningSince', {
+                      time: formatAsOfTime(root.startedAtMs),
+                      duration: durationSince(root.startedAtMs),
+                    }),
+                  },
+                ]
+              : []),
             ...(canResumeOwnSessionTree(item)
               ? [
                   {

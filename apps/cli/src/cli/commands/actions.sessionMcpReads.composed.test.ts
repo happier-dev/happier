@@ -16,6 +16,7 @@ import {
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { captureStdout } from '@/testkit/logger/captureOutput';
 import { handleActionsCommand } from './actions';
+import { handleSessionCommand } from './session/handleSessionCommand';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -80,6 +81,117 @@ it.each([
         .toMatchObject({ ok: false, error: { code: 'invalid_arguments', message: expect.stringContaining('--server-id') } });
       expect(home.mock.calls).toHaveLength(reads);
       expect(await invoke(['--session-id', sessionId, ...flags])).toMatchObject({ ok: true, data: response });
+      expect(readCredentialsFn).not.toHaveBeenCalled();
+    } finally {
+      try { await fixture?.close(); } finally { await daemon.close(); }
+    }
+  });
+});
+
+it.each([
+  ['plain', 'actions'], ['e2ee', 'actions'], ['plain', 'providers'], ['e2ee', 'providers'],
+] as const)('guides a guest enabling a Provider from a restricted %s Session using %s', async (mode, command) => {
+  await withTempDir('happier-session-mcp-provider-', async directory => {
+    const { readRestrictedRequesterAccountRefusalV1 } = await import('@happier-dev/protocol/auth/restrictedMachineCredentialScope');
+    const operations: string[] = [];
+    const daemon = await createSessionDaemonAuthorityFixture({
+      sessionId: 'code-mode-session',
+      execute: async operation => {
+        operations.push(operation.actionId);
+        return readRestrictedRequesterAccountRefusalV1({ accountEncryptionMode: mode, restrictedTarget: true }, 'account_credentials')!;
+      },
+    });
+    let fixture: Awaited<ReturnType<typeof openCodeModeMcpFixture>> | undefined;
+    try {
+      fixture = await openCodeModeMcpFixture({ servers: [] });
+      const contextPath = join(directory, 'context.json');
+      await writeFile(contextPath, JSON.stringify(fixture.profile.sessionMcpContext), { mode: 0o600 });
+      vi.stubEnv(SESSION_MCP_CONTEXT_FILE_ENV, contextPath);
+      const readCredentialsFn = vi.fn(async () => null);
+      const output = captureStdout();
+      try {
+        const input = { action: 'setEnabled', scope: 'machine', connectionId: 'pc_saved', enabled: true };
+        if (command === 'providers') {
+          const { handleProvidersCliCommand } = await import('@/cli/commands/providers');
+          const argv = ['providers', 'enable', 'pc_saved', '--machine', 'fixture-machine', '--json'];
+          await handleProvidersCliCommand({ args: argv, rawArgv: argv, terminalRuntime: null }, async () => {
+            throw new Error('The restricted Session must use its own Action transport');
+          });
+          expect(operations).toEqual(['providers.connections.describe']);
+        } else {
+          await handleActionsCommand(['invoke', 'providers.connections.enabled.set', '--machine-id', 'fixture-machine',
+            '--input-json', JSON.stringify(input), '--json'], { readCredentialsFn });
+          expect(operations).toEqual(['providers.connections.enabled.set']);
+          expect(readCredentialsFn).not.toHaveBeenCalled();
+        }
+        expect(JSON.parse(output.text())).toMatchObject({ ok: false, error: {
+          code: 'requester_account_material_unavailable',
+          ...(command === 'actions' ? { failureCause: { nativeErrorReason: 'session_runs_without_requester_sign_in' } } : {}),
+          message: expect.stringMatching(/Settings > Providers.*your own computer/),
+        } });
+      } finally { output.restore(); }
+    } finally {
+      try { await fixture?.close(); } finally { await daemon.close(); }
+    }
+  });
+});
+
+it('creates and reads a child through the inherited Session connection without signing in', async () => {
+  await withTempDir('happier-session-mcp-child-', async directory => {
+    const childId = 'guest-child';
+    const localId = 'saved-first-input';
+    const firstInput = { status: 'accepted' as const, localId };
+    const seen: string[] = [];
+    const daemon = await createSessionDaemonAuthorityFixture({
+      sessionId: 'code-mode-session',
+      execute: async operation => {
+        seen.push(operation.actionId);
+        switch (operation.actionId) {
+          case 'session.spawn_new':
+            expect(operation.input).toMatchObject({
+              directory: { kind: 'path', path: directory },
+              initialInput: { text: 'Child prompt' },
+            });
+            return { ok: true, result: { type: 'success', sessionId: childId, disposition: 'created',
+              executionTarget: { serverId: 'code-mode-home', machineId: 'fixture-machine' },
+              organizationPlacement: { sectionId: null, tagIds: [] }, initialInput: firstInput } };
+          case 'session.input.result.get':
+            expect(operation.input).toMatchObject({ sessionId: childId, localId, timeoutSeconds: 30 });
+            return { ok: true, result: { ok: true, sessionId: childId, localId, result: { kind: 'final_text', text: 'Child answer' } } };
+          case 'session.transcript.get':
+            expect(operation.input).toMatchObject({ sessionId: childId });
+            return { ok: true, result: { sessionId: childId, items: [{ id: 'answer', kind: 'text', role: 'assistant', text: 'Child answer' }] } };
+          default:
+            throw new Error(`Unexpected Action: ${operation.actionId}`);
+        }
+      },
+    });
+    let fixture: Awaited<ReturnType<typeof openCodeModeMcpFixture>> | undefined;
+    try {
+      fixture = await openCodeModeMcpFixture({ servers: [] });
+      const contextPath = join(directory, 'context.json');
+      await writeFile(contextPath, JSON.stringify(fixture.profile.sessionMcpContext), { mode: 0o600 });
+      vi.stubEnv(SESSION_MCP_CONTEXT_FILE_ENV, contextPath);
+      const readCredentialsFn = vi.fn(async () => null);
+      const invoke = async (args: string[]) => {
+        process.exitCode = undefined;
+        const output = captureStdout();
+        try {
+          await handleSessionCommand([...args, '--json'], { readCredentialsFn });
+          return JSON.parse(output.text());
+        } finally { output.restore(); }
+      };
+      expect(await invoke(['create', '--path', directory, '--agent', 'opencode',
+        '--prompt', 'Child prompt', '--wait', '--timeout', '30'])).toEqual({
+        v: 1, ok: true, kind: 'session_create', data: { created: true, session: { id: childId }, initialInput: firstInput },
+      });
+      expect(await invoke(['history', childId])).toMatchObject({
+        ok: true, kind: 'session_history', data: { sessionId: childId, messages: [expect.objectContaining({ text: 'Child answer' })] },
+      });
+      expect(await invoke(['history', childId, '--machine-id', 'another-computer'])).toMatchObject({
+        ok: false, error: { code: 'invalid_arguments', message: expect.stringContaining('--machine-id') },
+      });
+      expect(seen).toEqual(['session.spawn_new', 'session.input.result.get', 'session.transcript.get']);
       expect(readCredentialsFn).not.toHaveBeenCalled();
     } finally {
       try { await fixture?.close(); } finally { await daemon.close(); }

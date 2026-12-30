@@ -56,6 +56,31 @@ describe('Session shared browser changed-only, header and View menu', () => {
     }
     const rowId = (path: string) => `repository-tree-row-${toTestIdSafeValue(path)}`;
 
+    it('shows each listed name once without opening a non-file entry as a file', async () => {
+        const nested = await createSessionFilesViewFixture({
+            rootPath: '/files-with-links',
+            serverUrl: 'https://files-with-links.test',
+            rpc: request => request.method === RPC_METHODS.LIST_DIRECTORY
+                ? { success: true, entries: [{ name: 'target.txt', type: 'file' }, { name: 'alias.txt', type: 'other' }] }
+                : { success: false, error: 'Unavailable boundary operation' },
+        });
+        secondary.push(nested);
+        const { SessionRepositoryTreeBrowserView } = await import('./SessionRepositoryTreeBrowserView');
+        const open = vi.fn();
+        const screen = await nested.render(
+            <SessionRepositoryTreeBrowserView sessionId="s1" serverId={nested.scope.serverId} onOpenFile={open} />,
+        );
+
+        await vi.waitFor(() => {
+            expect(screen.findAllHostsByTestId(rowId('target.txt'))).toHaveLength(1);
+            expect(screen.findAllHostsByTestId(rowId('alias.txt'))).toHaveLength(1);
+        });
+        expect(screen.findByTestId(`${rowId('alias.txt')}-drop-target`)).toBeTruthy();
+        expect(screen.findByTestId(`repository-tree-row-menu-${toTestIdSafeValue('alias.txt')}`)).toBeNull();
+        await screen.pressByTestIdAsync(rowId('target.txt'));
+        expect(open).toHaveBeenCalledExactlyOnceWith('target.txt');
+    });
+
     it('prunes the same tree in place under Changed and restores all files under All', async () => {
         const { WorkspaceRepositoryTreeList } = await import('@/components/projects/files/WorkspaceRepositoryTreeList');
         const screen = await render();
@@ -344,6 +369,25 @@ describe('Session shared browser changed-only, header and View menu', () => {
         await vi.waitFor(() => expect(Modal.show).toHaveBeenLastCalledWith(expect.objectContaining({
             props: expect.objectContaining({ source: expect.objectContaining({ sourceSessionId: 's1', filePath: rootPath }) }),
         })));
+    });
+
+    it('saves one file of the tree as an Artifact, with its Project, as the open file does', async () => {
+        const { nested, screen, rootPath } = await renderNestedFiles();
+        const { Modal } = await import('@/modal');
+        const { applyProjectAccountRowsFixture } = await import('@/dev/testkit');
+        const { WorkspaceRepositoryTreeList } = await import('@/components/projects/files/WorkspaceRepositoryTreeList');
+        const node = { type: 'file', path: 'package.json', name: 'package.json' };
+        const { workspaceScope } = screen.findAllByType(WorkspaceRepositoryTreeList)[0]!.props.renderRowActions(node, { open: true }).props.share;
+        applyProjectAccountRowsFixture(nested.storage, { workspaceRefs: [{ id: 'checkout-a', serverId: workspaceScope.serverId,
+            machineId: workspaceScope.machineId, rootPath, createdAtMs: 1, lastOpenedAtMs: 1 }] });
+        await openRowMenu(screen, 'package.json');
+        await screen.pressByTestIdAsync('repository-tree-menuitem-saveAsArtifact');
+        await vi.waitFor(() => expect(Modal.show).toHaveBeenLastCalledWith(expect.objectContaining({
+            props: expect.objectContaining({ source: expect.objectContaining({ sourceSessionId: 's1', filePath: 'package.json',
+                sourceProject: expect.objectContaining({ id: 'checkout-a' }) }) }),
+        })));
+        // One file: nothing asks which page it opens with.
+        expect(vi.mocked(Modal.show).mock.lastCall![0].props).not.toHaveProperty('source.entrypoint');
     });
 
     it.each([{ sessionFolder: undefined }, { sessionFolder: '/linked-workspace' }])('creates, saves, and uploads from the changed folder with Session alias $sessionFolder', async ({ sessionFolder }) => {

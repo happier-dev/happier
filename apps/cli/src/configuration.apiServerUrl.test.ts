@@ -41,7 +41,29 @@ describe('configuration apiServerUrl', () => {
       runtime.reloadConfiguration();
 
       expect(runtime.configuration.activeServerId).toBe(profile.id);
-      expect(runtime.configuration.homeClientCertificate).toEqual(binding);
+      expect(runtime.configuration.readHomeClientCertificateForUrl(origin)).toEqual(binding);
+
+      // A pinned address that has no saved profile keeps the current other-origin policy.
+      process.env.HAPPIER_SERVER_URL = 'https://unsaved.example.test';
+      runtime.reloadConfiguration();
+      expect(runtime.configuration.readHomeClientCertificateForUrl(origin)).toEqual(binding);
+      expect(runtime.configuration.readHomeClientCertificateForUrl('https://home.example.test')).toBeUndefined();
+      expect(runtime.configuration.readHomeClientCertificateForUrl('http://home.example.test:8443')).toBeUndefined();
+
+      await addServerProfile({
+        name: 'Second Certificate Home', serverUrl: `${origin}/another`, webappUrl: origin, use: false,
+        clientCertificate: { ...binding, certificatePath: join(homeDir, 'another.pem') },
+      });
+      runtime.reloadConfiguration();
+      expect(runtime.configuration.readHomeClientCertificateForUrl(origin)).toBeUndefined();
+
+      // Removing the explicitly selected Home's certificate cannot borrow the other binding.
+      const { setServerProfileClientCertificate } = await import('./server/serverProfiles');
+      await setServerProfileClientCertificate({ serverId: profile.id, credential: null });
+      process.env.HAPPIER_SERVER_URL = `${origin}/home`;
+      runtime.reloadConfiguration();
+      expect(runtime.configuration.activeServerId).toBe(profile.id);
+      expect(runtime.configuration.readHomeClientCertificateForUrl(origin)).toBeUndefined();
     });
   });
 

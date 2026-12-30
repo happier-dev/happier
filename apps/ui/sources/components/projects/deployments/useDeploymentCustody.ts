@@ -1,0 +1,86 @@
+import { useEffect, useState } from 'react';
+import { requiresPrivateBrokerDeploymentCustodyV1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
+import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { HostedDeploymentBrokerEntryV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
+import { withInstalledBrokerJobSigningSeed } from '@/sync/ops/actions/actionAccountAutomationArming';
+import { readBoundServerCredentials, readCurrentServerCredentialAccountScopeResolution } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { inspectUiDeploymentBrokerProfileCustody } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
+import { useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { readInstalledBrokerClient } from '@/sync/runtime/installedBrokerClient';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+
+/** `null`: the Home answered without naming one. `undefined`: it hasn't answered yet. */
+const selectDeploymentCredentialCustody = (entry: AccountPlanEntry) => entry.data?.offers?.deploymentCredentialCustody ?? entry.deploymentCredentialCustody
+  ?? (entry.status === 'ready' || entry.status === 'unavailable' ? null : undefined);
+
+/** `phone`: only the app on a phone or tablet can sign for this Home. `checking`: not known yet, so nothing is claimed. */
+type HostedVariablesPlacement = 'home' | 'broker' | 'phone' | 'unavailable' | 'checking';
+
+export function canSendHostedDeploymentVariables(placement: HostedVariablesPlacement,
+  hostedBrokerEntry: HostedDeploymentBrokerEntryV1 | undefined): boolean {
+  return placement === 'home' ? hostedBrokerEntry === undefined : placement === 'broker' && hostedBrokerEntry !== undefined;
+}
+
+/** What helps where this device can't send them: a Machine, or the phone app as well. Null: they can be sent, or it isn't known yet. */
+export function hostedDeploymentVariablesNeed(placement: HostedVariablesPlacement,
+  hostedBrokerEntry: HostedDeploymentBrokerEntryV1 | undefined): 'machine' | 'phoneOrMachine' | null {
+  if (placement === 'checking' || canSendHostedDeploymentVariables(placement, hostedBrokerEntry)) return null;
+  return placement === 'phone' && hostedBrokerEntry !== undefined ? 'phoneOrMachine' : 'machine';
+}
+
+/** Who keeps the token of a deploy without a Machine on this Home: the Home itself, or only its private Broker. */
+export function useDeploymentCustody(serverId: string, enabled: boolean, variableAccount?: ServerAccountScopeLifetime | null) {
+  const activeServer = getActiveServerSnapshot();
+  const activeHome = areServerProfileIdentifiersEquivalent(activeServer.serverId, serverId);
+  const installedCustody = inspectUiDeploymentBrokerProfileCustody(serverId);
+  const cloudHome = installedCustody.kind !== 'none' && installedCustody.cloud;
+  const custody = useAccountPlan(selectDeploymentCredentialCustody, { enabled: enabled && !cloudHome, serverId });
+  const signedSavedSecrets = installedCustody.kind === 'bound' || (installedCustody.kind === 'unbound' && installedCustody.matchesInstalledPin);
+  const holdsVariables = installedCustody.kind === 'none' && custody === 'home';
+  const brokerHomeId = installedCustody.kind === 'bound' && readInstalledBrokerClient() !== null ? installedCustody.pin.homeId : null;
+  const accountMode = useAccountEncryptionMode({ binding: variableAccount ?? null, enabled: enabled && (holdsVariables || brokerHomeId !== null) });
+  const [signer, setSigner] = useState<{
+    lifetime: ServerAccountScopeLifetime; homeId: string; mode: 'plain' | 'e2ee'; available: boolean;
+  } | null>(null);
+  useEffect(() => {
+    if (!enabled || !brokerHomeId || !variableAccount || !variableAccount.isCurrent() || !accountMode) return;
+    const resolution = readCurrentServerCredentialAccountScopeResolution(variableAccount.scope.serverId);
+    if (resolution?.scope.accountId !== variableAccount.scope.accountId) return;
+    const credentials = readBoundServerCredentials(resolution);
+    if (!credentials) return;
+    const abort = new AbortController();
+    const isCurrent = () => variableAccount.isCurrent() && !abort.signal.aborted;
+    void withInstalledBrokerJobSigningSeed({
+      homeId: brokerHomeId, accountId: variableAccount.scope.accountId, credentials,
+      encryptionMode: accountMode, signal: abort.signal, isCurrent,
+    }, false, async () => true).then(
+      available => { if (isCurrent()) setSigner({ lifetime: variableAccount, homeId: brokerHomeId, mode: accountMode, available: available === true }); },
+      () => { if (isCurrent()) setSigner({ lifetime: variableAccount, homeId: brokerHomeId, mode: accountMode, available: false }); },
+    );
+    return () => abort.abort();
+  }, [enabled, brokerHomeId, variableAccount, accountMode]);
+
+  const hostedVariablesPlacement = ((): HostedVariablesPlacement => {
+    if (!enabled) return 'checking';
+    // Only an installed App (phone or packaged desktop) carries this Home's pin; a browser tab knows its key service from the Home alone.
+    if (readInstalledBrokerClient() === null && (installedCustody.kind !== 'none' || custody === 'broker')) return 'phone';
+    if (installedCustody.kind === 'none') {
+      if (custody === undefined) return 'checking';
+      if (custody !== 'home') return 'unavailable';
+      return accountMode === null ? 'checking' : accountMode === 'plain' ? 'home' : 'unavailable';
+    }
+    if (installedCustody.kind === 'unbound') return 'unavailable';
+    if (!signer || !variableAccount?.isCurrent() || signer.lifetime !== variableAccount || signer.homeId !== brokerHomeId
+      || signer.mode !== accountMode) return 'checking';
+    return signer.available ? 'broker' : 'unavailable';
+  })();
+  return { activeHome, cloudHome, custody, signedSavedSecrets, hostedVariablesPlacement,
+    legacyBrokerOnly: !signedSavedSecrets && (cloudHome || custody === 'broker') };
+}
+
+/** The legacy Broker pilot supports Vercel. */
+export function deploymentNeedsMachine(legacyBrokerOnly: boolean, target: Readonly<{ pluginId: string; targetKind: string }> | null): boolean {
+  return legacyBrokerOnly && target !== null && !requiresPrivateBrokerDeploymentCustodyV1(target.pluginId, target.targetKind);
+}

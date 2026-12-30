@@ -633,12 +633,11 @@ describe("Account encryption migration exact replay", () => {
                         where: { accountId: account.id },
                     }),
                 ]);
-            const expectRejectedWithoutMutation = async (
-                payload: AccountEncryptionMigrateRequest = request,
+            const replayWithoutMutation = async (
+                payload: AccountEncryptionMigrateRequest,
             ) => {
-                const beforeRejectedReplay =
-                    await readReplayState();
-                const rejected = await app.inject({
+                const beforeReplay = await readReplayState();
+                const response = await app.inject({
                     method: "POST",
                     url: "/v1/account/encryption/migrate",
                     headers: {
@@ -649,18 +648,20 @@ describe("Account encryption migration exact replay", () => {
                     },
                     payload,
                 });
-                expect(
-                    rejected.statusCode,
-                    rejected.body,
-                ).toBe(400);
+                expect(await readReplayState()).toEqual(beforeReplay);
+                expect(ioTo).not.toHaveBeenCalled();
+                expect(socketEmit).not.toHaveBeenCalled();
+                return response;
+            };
+            const expectRejectedWithoutMutation = async (
+                payload: AccountEncryptionMigrateRequest = request,
+            ) => {
+                const rejected = await replayWithoutMutation(payload);
+                expect(rejected.statusCode, rejected.body).toBe(400);
                 expect(rejected.json()).toEqual({
                     error: "invalid-params",
                     reason: "migration_inventory_changed",
                 });
-                expect(await readReplayState())
-                    .toEqual(beforeRejectedReplay);
-                expect(ioTo).not.toHaveBeenCalled();
-                expect(socketEmit).not.toHaveBeenCalled();
             };
             const canonicalHint = {
                 settingsVersion: 1,
@@ -724,8 +725,17 @@ describe("Account encryption migration exact replay", () => {
                 await writeAccountChange(invalidHint);
                 await expectRejectedWithoutMutation();
             }
+            // Account change cursors are publication metadata. An exact replay
+            // still uses the original binding and verifies the stored content.
             await writeAccountChange(canonicalHint, 0);
-            await expectRejectedWithoutMutation();
+            const replay = await replayWithoutMutation(request);
+            expect(replay.statusCode, replay.body).toBe(200);
+            expect(replay.json()).toEqual({
+                success: true,
+                mode: "plain",
+                accountVersion: 7,
+                settingsVersion: 1,
+            });
 
             await db.accountChange.delete({
                 where: {

@@ -149,9 +149,6 @@ function createParams(overrides: Partial<HookParams> = {}): HookParams {
         setSelectedPath: vi.fn(),
         setDraftSelectedPath: vi.fn(),
         recentPaths: [],
-        usePathPickerSearch: false,
-        pathPickerSearchQuery: '',
-        setPathPickerSearchQuery: vi.fn(),
         favoriteDirectories: [],
         setFavoriteDirectories: vi.fn(),
         machineGroups: [{

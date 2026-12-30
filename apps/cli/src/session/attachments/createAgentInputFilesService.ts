@@ -20,6 +20,7 @@ export function createAgentInputFilesService(params: Readonly<{
     signal: AbortSignal;
     directory: string;
     sessionId?: string;
+    acceptInlineVoiceImages?: true;
     assertAvailable?(): void;
     readVerifiedWorkflowImage?: (input: Parameters<AgentSessionInputFilesService['readVerifiedImage']>[0]) => AgentSessionVerifiedImageInput | null;
 }>): AgentSessionInputFilesService {
@@ -30,8 +31,9 @@ export function createAgentInputFilesService(params: Readonly<{
             signal.throwIfAborted();
             const workflowImage = input.kind === 'image' ? params.readVerifiedWorkflowImage?.(input) : null;
             if (workflowImage) return workflowImage;
-            if (input.kind === 'image' && typeof input.provenance === 'object' && input.provenance && 'kind' in input.provenance
-                && input.provenance.kind === SESSION_ATTACHMENT_UPLOAD_STRUCTURED_INPUT_PROVENANCE_KIND
+            if (input.kind === 'image' && (params.acceptInlineVoiceImages
+                || (typeof input.provenance === 'object' && input.provenance && 'kind' in input.provenance
+                    && input.provenance.kind === SESSION_ATTACHMENT_UPLOAD_STRUCTURED_INPUT_PROVENANCE_KIND))
                 && input.mimeType && input.url?.startsWith(`data:${input.mimeType};base64,`)) {
                 const base64 = input.url.slice(input.url.indexOf(',') + 1);
                 const byteCount = Buffer.byteLength(base64, 'base64');

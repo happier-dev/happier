@@ -94,8 +94,9 @@ export async function gitWorktreeCreate(input: {
     context: ScmBackendContext;
     request: ScmWorktreeCreateRequest;
 }): Promise<ScmWorktreeCreateResponse> {
+    const branchMode = normalizeBranchMode(input.request.branchMode);
     const explicitDisplayName = String(input.request.displayName ?? '');
-    if (explicitDisplayName.trim() && hasForbiddenGitRefName(explicitDisplayName)) {
+    if (explicitDisplayName.trim() && hasForbiddenGitRefName(explicitDisplayName, branchMode)) {
         return {
             success: false,
             error: 'Invalid Git worktree name',
@@ -104,7 +105,6 @@ export async function gitWorktreeCreate(input: {
     }
 
     const displayName = normalizeWorktreeDisplayName(explicitDisplayName) ? explicitDisplayName : 'worktree';
-    const branchMode = normalizeBranchMode(input.request.branchMode);
     const explicitBaseRef = normalizeBaseRef(input.request.baseRef);
     if (input.request.baseRef != null && String(input.request.baseRef).trim() && explicitBaseRef == null) {
         return {

@@ -1,4 +1,3 @@
-// @happier-test-preparation host-native
 import { randomUUID } from 'node:crypto';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
@@ -8,12 +7,16 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { readNonAuthoritativeLinkedExternalSessionV1FromMetadata, type ExternalSessionTakeoverStartInputV1, type SessionReadBatchResponseV1 } from '@happier-dev/protocol';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { callSocketRpc } from '@happier-dev/sync-client';
 import { resolveClaudeProjectId } from '../../src/testkit/claudeProjectId.cjs';
 import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { fetchJson } from '../../src/testkit/http';
 import { createIsolatedFakeClaudeControlShim, readFakeClaudeLogEvents } from '../../src/testkit/fakeClaude';
 import { createRunDirs } from '../../src/testkit/runDir';
+import { createPlainSession, currentSessionContentHeaders } from '../../src/testkit/sessions';
+import { addFriend, fetchAccountId, setUsername } from '../../src/testkit/socialFriends';
+import { createUserScopedSocketCollector } from '../../src/testkit/socketClient';
 import { createCliMachineRpcClient } from '../../src/testkit/syntheticAgent/rpcClient';
 import { waitFor } from '../../src/testkit/timing';
 import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
@@ -130,6 +133,8 @@ describe('continuing a conversation begun outside Happier', () => {
 
     home = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite',
       ...(encryptionMode === 'plain' ? { daemonAuthentication: 'existing-terminal' as const } : {}), serverEnv: {
+        HAPPIER_FEATURE_SOCIAL_FRIENDS__ENABLED: '1',
+        HAPPIER_FEATURE_SOCIAL_FRIENDS__ALLOW_USERNAME: '1',
         HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
         HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: encryptionMode === 'plain' ? 'plain' : 'e2ee',
       } });
@@ -145,7 +150,8 @@ describe('continuing a conversation begun outside Happier', () => {
       } finally { db.close(); }
     };
     const rpc = createCliMachineRpcClient({ credentials: account.credentials, serverUrl: server.baseUrl });
-    const call = async (method: string, payload: unknown) => await rpc.call(`${machineId}:${method}`, payload, 600_000);
+    const rpcTimeoutMs = 600_000;
+    const call = async (method: string, payload: unknown) => await rpc.call(`${machineId}:${method}`, payload, rpcTimeoutMs);
     const cli = async (label: string, args: string[]) => await runCliJson({ testDir, cliHomeDir: machine.homeDir, serverUrl: server.baseUrl,
       webappUrl: server.baseUrl, label, env: { ...process.env, NODE_OPTIONS: sourceOptions },
       launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true }, acceptedExitCodes: [1], args, timeoutMs: 900_000 });
@@ -163,9 +169,111 @@ describe('continuing a conversation begun outside Happier', () => {
       titleHint: 'Garden', directoryHint: project, source, ...(candidate?.linkData ? { linkData: candidate.linkData } : {}) });
     expect(opened, JSON.stringify(opened)).toMatchObject({ ok: true, result: { ok: true, sessionId: expect.any(String) } });
     const sessionId = (opened as { result: { sessionId: string } }).result.sessionId;
-    const linked = readNonAuthoritativeLinkedExternalSessionV1FromMetadata(await account.readSessionMetadata(sessionId));
+    const linkedMetadata = await account.readSessionMetadata(sessionId);
+    const linked = readNonAuthoritativeLinkedExternalSessionV1FromMetadata(linkedMetadata);
     if (!linked?.qualifiedIdentity) throw new Error('Expected a readable link');
-    const status = await call(RPC_METHODS.DAEMON_EXTERNAL_SESSION_STATUS_GET, { machineId, sessionId, agentId, remoteSessionId, source: linked.source });
+    const statusInput = { machineId, sessionId, remoteSessionId, source: linked.source };
+    const takeoverInput = { request: { v: 1, idempotencyKey: `takeover-${randomUUID()}`, sessionId,
+      source: { machineId, remoteSessionId, qualifiedIdentity: linked.qualifiedIdentity, linkGeneration: String(linked.linkedAtMs) },
+      plan: 'takeover', targetStorageMode: 'external-linked', targetDirectory: project, targetRuntimeMode: 'terminal' } satisfies ExternalSessionTakeoverStartInputV1['request'] };
+    let takeOverFromApp = call;
+    if (agentId === 'claude' && storage === 'machine_only' && encryptionMode === 'plain') {
+      const { baseUrl } = server;
+      const guest = await home.createAccount('Session guest', { encryptionMode: 'plain' });
+      const requester = await home.createAccount('Session owner on shared computer', { encryptionMode: 'plain' });
+      const [ownerId, guestId, requesterId] = await Promise.all(
+        [account, guest, requester].map(({ auth }) => fetchAccountId(baseUrl, auth.token)),
+      );
+      for (const [member, username] of [[account, 'takeover_owner'], [guest, 'takeover_guest'], [requester, 'takeover_requester']] as const) {
+        await setUsername(baseUrl, member.auth.token, username);
+      }
+      for (const [member, memberId] of [[guest, guestId], [requester, requesterId]] as const) {
+        await addFriend(baseUrl, account.auth.token, memberId);
+        await addFriend(baseUrl, member.auth.token, ownerId);
+      }
+      if (linkedMetadata === null) throw new Error('Expected linked Session metadata');
+      const requesterSessionId = await createPlainSession({
+        baseUrl, token: requester.auth.token, tag: 'requester-linked', metadata: linkedMetadata,
+      });
+
+      // The confirmed App Action uses this Machine socket without Session authorization or an admission proof.
+      const appMachineCall = (token: string): typeof call => {
+        const socket = createUserScopedSocketCollector(baseUrl, token, {
+          autoReconnect: false, declareCurrentAccountStoredContentCompatibility: true,
+        });
+        cleanups.push(() => socket.close());
+        socket.connect();
+        return async (method, params) => {
+          await waitFor(() => socket.isConnected(), { context: 'the App Account is signed in to Home' });
+          let ack: unknown;
+          try {
+            const result = await callSocketRpc({
+              socket: {
+                emit: (event, data) => socket.emit(event, data),
+                emitWithAck: (event, data) => socket.emitWithAck(event, data, rpcTimeoutMs),
+              },
+              target: { kind: 'machine', id: machineId }, method, params, content: { mode: 'plain' },
+              signal: new AbortController().signal, timeoutMs: rpcTimeoutMs,
+              onResponse: response => { ack = response; },
+            });
+            return { ok: true, result };
+          } catch (error) {
+            if (typeof ack !== 'object' || ack === null || !('ok' in ack) || ack.ok !== false) {
+              throw new Error(`The App Machine socket did not return a usable ACK for ${method}`, { cause: error });
+            }
+            return ack as Awaited<ReturnType<typeof call>>;
+          }
+        };
+      };
+      takeOverFromApp = appMachineCall(account.auth.token);
+      expect(await takeOverFromApp(RPC_METHODS.DAEMON_DIRECT_SESSION_STATUS_GET_LEGACY, { ...statusInput, providerId: agentId }))
+        .toMatchObject({ ok: true, result: { ok: true, canTakeOverDirect: true } });
+
+      const assertRefused = async (label: string, appCall: typeof call, linkedSessionId: string, reason: string) => {
+        for (const [method, input] of [
+          [RPC_METHODS.DAEMON_EXTERNAL_SESSION_STATUS_GET, { ...statusInput, agentId, sessionId: linkedSessionId }],
+          [RPC_METHODS.DAEMON_DIRECT_SESSION_STATUS_GET_LEGACY, { ...statusInput, providerId: agentId, sessionId: linkedSessionId }],
+          [RPC_METHODS.DAEMON_EXTERNAL_SESSION_TAKEOVER_START, {
+            request: { ...takeoverInput.request, sessionId: linkedSessionId, idempotencyKey: randomUUID() },
+          }],
+        ] as const) {
+          expect(await appCall(method, input), `${label}: ${method}`).toMatchObject({
+            ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false,
+            failureCause: { phase: 'rpc.admission.machine', errorCode: reason, httpStatus: 403 },
+          });
+        }
+      };
+      const ownerHeaders = {
+        Authorization: `Bearer ${account.auth.token}`,
+        'Content-Type': 'application/json',
+        ...currentSessionContentHeaders,
+      };
+      const guestCall = appMachineCall(guest.auth.token);
+      for (const accessLevel of ['edit', 'view'] as const) {
+        const grant = await fetchJson(`${baseUrl}/v2/sessions/access-grants/set`, {
+          method: 'POST', headers: ownerHeaders,
+          body: JSON.stringify({ sessionId, subject: { kind: 'account', accountId: guestId }, accessLevel, canApprovePermissions: false }),
+        });
+        expect(grant, JSON.stringify(grant.data)).toMatchObject({ status: 200, data: { grant: { accessLevel } } });
+        await assertRefused(`Session guest with ${accessLevel}`, guestCall, sessionId, 'access_denied');
+      }
+      const requesterCall = appMachineCall(requester.auth.token);
+      for (const [level, role] of [['view', 'use'], ['admin', 'manage']] as const) {
+        const grant = await fetchJson(`${baseUrl}/v1/machines/${machineId}/access`, {
+          method: 'PUT', headers: ownerHeaders,
+          body: JSON.stringify({ principal: { kind: 'account', accountId: requesterId }, level }),
+        });
+        expect(grant, JSON.stringify(grant.data)).toMatchObject({ status: 200, data: { kind: 'saved', grant: { level }, readiness: 'ready' } });
+        const openedMachine = await fetchJson(`${baseUrl}/v1/machines/${machineId}`, {
+          headers: { ...currentSessionContentHeaders, Authorization: `Bearer ${requester.auth.token}` },
+        });
+        expect(openedMachine, JSON.stringify(openedMachine.data)).toMatchObject({
+          status: 200, data: { machine: { access: { role, accessState: 'ready' } } },
+        });
+        await assertRefused(`Session owner with Machine ${role}`, requesterCall, requesterSessionId, 'custodian_only');
+      }
+    }
+    const status = await takeOverFromApp(RPC_METHODS.DAEMON_EXTERNAL_SESSION_STATUS_GET, { ...statusInput, agentId });
     expect(status, JSON.stringify(status)).toMatchObject({ ok: true, result: { runnerActive: false, canTakeOverDirect: true, canTakeOverPersist: true } });
 
     if (follow) {
@@ -217,9 +325,7 @@ describe('continuing a conversation begun outside Happier', () => {
     expect(originalHomeTranscript.state).toBe(storage);
     if (storage === 'machine_only') expect(originalHomeTranscript.messages).toBe(0);
 
-    const started = await call(RPC_METHODS.DAEMON_EXTERNAL_SESSION_TAKEOVER_START, { request: { v: 1, idempotencyKey: `takeover-${randomUUID()}`, sessionId,
-      source: { machineId, remoteSessionId, qualifiedIdentity: linked.qualifiedIdentity, linkGeneration: String(linked.linkedAtMs) },
-      plan: 'takeover', targetStorageMode: 'external-linked', targetDirectory: project, targetRuntimeMode: 'terminal' } satisfies ExternalSessionTakeoverStartInputV1['request'] });
+    const started = await takeOverFromApp(RPC_METHODS.DAEMON_EXTERNAL_SESSION_TAKEOVER_START, takeoverInput);
     expect(started, JSON.stringify(started)).toMatchObject({ ok: true, result: { ok: true, progress: { operationId: expect.any(String), revision: expect.any(Number) } } });
     const { operationId } = (started as OperationResult).result.progress;
     await waitForCompleted(operationId, 'taken over');

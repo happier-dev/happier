@@ -81,6 +81,10 @@ export const instrumentStripStyles = StyleSheet.create((theme) => ({
         flexShrink: 1,
         minWidth: 0,
     },
+    /** Its second line fills the strip, so the room a single line has above and below comes from the text itself. */
+    connectionTextLines: {
+        marginVertical: theme.space.s6,
+    },
     /** The sentence of a line whose action is a name: the sentence keeps its width and the name gives way. */
     connectionTextKept: {
         flexShrink: 0,

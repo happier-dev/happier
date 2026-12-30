@@ -59,8 +59,12 @@ export function createHomeCertificateEndpointSupervisor(adapter: HomeCertificate
             },
             stopLoopbackTunnel: adapter.stopEndpoint,
         },
-        probe: async (localUrl, request) => await adapter.isEndpointListening(request.origin, request.bindingId, Number(new URL(localUrl).port))
-            ? { ok: true } : { ok: false, reason: 'home_certificate_endpoint_closed' },
+        probe: async (localUrl, request) => {
+            // The supervisor uses an HTTP loopback URL even for a direct HTTPS endpoint.
+            const port = Number(new URL(localUrl).port || '80');
+            return await adapter.isEndpointListening(request.origin, request.bindingId, port)
+                ? { ok: true } : { ok: false, reason: 'home_certificate_endpoint_closed' };
+        },
         buildKey: scopeKey,
         buildVerificationKey: scopeKey,
         createLease({ key, request, native }) {

@@ -1,3 +1,5 @@
+import type { ExternalActionExecutionAuthorizationBindingV1 } from '../actions/externalActionApi.js';
+import { EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, isScopedDetachedRunActionIdV1 } from '../actions/actionIds.js';
 import type { ActionExecuteFailure, ActionExecuteResult } from '../actions/actionExecutionResult.js';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actions/sessionSpawnNewActionIdV1.js';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '../machines/managed/acquireActionIdV1.js';
@@ -74,12 +76,82 @@ function isSessionTeamKeyDelivery(binding: Readonly<{ managedAdmission?: Readonl
   return release || binding.nativeCredentialSpawnChild !== undefined;
 }
 
+export function isRestrictedWorkflowStartBindingV1(binding: ExternalActionExecutionAuthorizationBindingV1):
+  binding is ExternalActionExecutionAuthorizationBindingV1 & {
+    restrictedWorkflowStart: true;
+    accountEncryptionMode: 'plain' | 'e2ee';
+    workflowRequesterConfirmation: NonNullable<ExternalActionExecutionAuthorizationBindingV1['workflowRequesterConfirmation']>;
+  } {
+  return binding.restrictedWorkflowStart === true;
+}
+
+type ScopedRunBindingFactsV1 = Parameters<typeof isDelegatedPresetStartV1>[0]
+  & Partial<Pick<ExternalActionExecutionAuthorizationBindingV1, 'target' | 'machineId' | 'fullRequesterStart'
+    | 'sessionActionOrigin' | 'sessionActionSource' | 'workflowActionOrigin' | 'enrolledWorkflowRunStep'
+    | 'managedContinuation' | 'handoffAdmission' | 'handoffContinuation' | 'handoffPreflight'>>
+  & Readonly<{ managedAdmission?: unknown; nativeCredentialSpawnChild?: unknown }>;
+
+function isBoundMachineTargetV1(binding: Pick<ScopedRunBindingFactsV1, 'target' | 'machineId'>): boolean {
+  return binding.target?.kind === 'machine' && binding.target.machineId === binding.machineId;
+}
+
+function isDirectRunRequesterV1(binding: ScopedRunBindingFactsV1): boolean {
+  return 'authentication' in binding && !binding.fullRequesterStart
+    && (binding.accountEncryptionMode === 'plain' || binding.accountEncryptionMode === 'e2ee')
+    && !binding.sessionActionOrigin && !binding.sessionActionSource && !binding.workflowActionOrigin && !binding.enrolledWorkflowRunStep
+    && !binding.managedAdmission && !binding.managedContinuation && !binding.sessionPresetAcquisition
+    && !binding.nativeCredentialSpawnChild && !binding.handoffAdmission && !binding.handoffContinuation && !binding.handoffPreflight;
+}
+
+/** An exact machine-targeted Run invocation admitted without Account custody. */
+export function isScopedDetachedRunBindingV1(binding: ScopedRunBindingFactsV1): boolean {
+  return binding.restrictedTarget === true && binding.actionId !== undefined && isScopedDetachedRunActionIdV1(binding.actionId)
+    && isBoundMachineTargetV1(binding) && isDirectRunRequesterV1(binding);
+}
+
+/** A machine-targeted Review scoped to the Review it starts. */
+export function isScopedReviewStartTargetV1(binding: Pick<ExternalActionExecutionAuthorizationBindingV1,
+  'actionId' | 'target' | 'machineId' | 'restrictedTarget' | 'restrictedReviewStartCodec'>): boolean {
+  return binding.actionId === REVIEW_START_ACTION_ID_V1 && isBoundMachineTargetV1(binding)
+    && (binding.restrictedTarget === true || binding.restrictedReviewStartCodec === true);
+}
+
+/** A direct Review start whose children inherit the requester's scoped admission. */
+export function isScopedReviewStartBindingV1(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
+  return isScopedReviewStartTargetV1(binding) && isDirectRunRequesterV1(binding)
+    && (binding.accountEncryptionMode === 'plain' ? binding.restrictedTarget === true : binding.restrictedReviewStartCodec === true);
+}
+
+/** A direct plain Review on a shared computer signs its finding writes with its admission. */
+export function isPlainSharedReviewStartBindingV1(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
+  return binding.actionId === REVIEW_START_ACTION_ID_V1 && binding.accountEncryptionMode === 'plain'
+    && binding.custodianAccountId !== undefined && binding.accountId !== binding.custodianAccountId
+    && !binding.restrictedTarget && isBoundMachineTargetV1(binding) && isDirectRunRequesterV1(binding);
+}
+
+export function isAdmittedReviewStartBindingV1(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
+  return isScopedReviewStartBindingV1(binding) || isPlainSharedReviewStartBindingV1(binding);
+}
+
+/** The exact plain guest starts that can bring launch content without a sign-in. */
+export function isPlainRestrictedBackgroundStartBindingV1(binding: ScopedRunBindingFactsV1 & Readonly<{
+  restrictedWorkflowStart?: true;
+}>): boolean {
+  return binding.accountEncryptionMode === 'plain' && binding.restrictedTarget === true
+    && binding.accountId !== undefined && binding.custodianAccountId !== undefined
+    && binding.accountId !== binding.custodianAccountId
+    && isBoundMachineTargetV1(binding) && isDirectRunRequesterV1(binding)
+    && (binding.actionId === EXECUTION_RUN_START_ACTION_ID_V1 || binding.actionId === REVIEW_START_ACTION_ID_V1
+      || binding.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && binding.restrictedWorkflowStart === true);
+}
+
 /** Signed scoped codecs carry only installation-specific Action material. */
 export function readRestrictedRequesterAccountRefusalV1(
   binding: Readonly<{
     restrictedTarget?: true;
     restrictedSessionSpawnCodec?: true;
     restrictedReviewStartCodec?: true;
+    restrictedWorkflowStart?: true;
     telemetryCollectorCodec?: true;
     managedAcquireDelegation?: true;
     managedAdmission?: Readonly<{ actionId: string; authority?: 'creator_recovery'; input?: unknown }>;
@@ -88,7 +160,7 @@ export function readRestrictedRequesterAccountRefusalV1(
     actionId?: string;
     accountId?: string;
     custodianAccountId?: string;
-  }> & Parameters<typeof isDelegatedPresetStartV1>[0],
+  }> & ScopedRunBindingFactsV1,
   carrier: 'account_credentials' | 'forwarded_context',
 ) {
   // Home derives delegation from the preset. An Account or terminal root sent
@@ -106,7 +178,8 @@ export function readRestrictedRequesterAccountRefusalV1(
       || isManagedEnrollmentRecoveryChildV1(managedAdmission.actionId, 'machines.agentIsolation.preview'));
   // A requester's read of its own operations travels with a one-use transport codec, never the person's sign-in.
   const scopedCodec = binding.restrictedSessionSpawnCodec || binding.restrictedReviewStartCodec || binding.telemetryCollectorCodec || binding.requesterOperationRead
-    || delegatedAcquire || managedCodec || isDelegatedPresetStartV1(binding);
+    || delegatedAcquire || managedCodec || isDelegatedPresetStartV1(binding) || isPlainRestrictedBackgroundStartBindingV1(binding)
+    || (binding.accountEncryptionMode === 'e2ee' && (binding.restrictedWorkflowStart || isScopedDetachedRunBindingV1(binding)));
   if (scopedCodec ? carrier === 'forwarded_context' : !binding.restrictedTarget) return null;
   return refuseActionOnSessionWithoutRequesterSignInV1();
 }

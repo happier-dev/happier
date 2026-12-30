@@ -1,12 +1,14 @@
 import * as React from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { Switch } from '@/components/ui/forms/Switch';
+import { router } from 'expo-router';
 import { MachineServiceRowV1Schema } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { MachineServiceAdoptResultV1 } from '@happier-dev/protocol/actions/specs/machine/serviceAdoption';
 
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { t } from '@/text';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
@@ -115,6 +117,36 @@ it('says why a Compose project cannot be read and what to do about it', async ()
     machineName="shop-prod" service={row()} onClose={() => {}} execute={createFrontDoorActionExecute()} />);
   await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-adopt.read-failed')).not.toBeNull());
   expect(screen.getTextContent()).toContain(t('machineServices.adopt.reason.composeFiles', { service: 'analytics' }));
+});
+
+it('names the submitted Environment when Apply settles after the draft is edited', async () => {
+  const apply = createDeferred<MachineServiceAdoptResultV1>();
+  adoptionTransport.mockImplementation(({ payload }: { payload: { mode: string } }) =>
+    payload.mode === 'review' ? { ...review, variables: [] } : apply.promise);
+  const screen = await renderScreen(<MachineServiceAdoptionReview serverId={serverId} machineId={machineId}
+    machineName="shop-prod" service={row()} onClose={() => {}} execute={createFrontDoorActionExecute()} />);
+  await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-adopt.confirm')?.props.accessibilityState?.disabled).toBe(false));
+  await screen.pressByTestIdAsync('machine-service-adopt.confirm');
+  await vi.waitFor(() => expect(adoptCalls()[1]?.payload.destination).toMatchObject({ name: 'analytics' }));
+  screen.changeTextByTestId('machine-service-adopt.name', 'another-environment');
+  apply.resolve({ kind: 'adopted', environmentId: 'env-1', revision: 2, targetLinkId: 'link-1', projectSourceId: 'new-source' });
+  await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-adopt.open')).not.toBeNull());
+  expect(screen.getTextContent()).toContain(t('machineServices.adopt.adoptedTitle', { service: 'analytics', environment: 'analytics' }));
+  await screen.pressByTestIdAsync('machine-service-adopt.open');
+  expect(router.push).toHaveBeenLastCalledWith(`/deployments/new-source?serverId=${encodeURIComponent(serverId)}&deploymentEnvironment=env-1`);
+});
+
+it('shows the failed profile reread alongside the retained review', async () => {
+  adoptionTransport.mockResolvedValueOnce({ ...review, availableProfiles: ['metrics'] })
+    .mockResolvedValueOnce({ ok: false, errorCode: 'compose_source_unavailable', error: 'Source unavailable' });
+  const screen = await renderScreen(<MachineServiceAdoptionReview serverId={serverId} machineId={machineId}
+    machineName="shop-prod" service={row()} onClose={() => {}} execute={createFrontDoorActionExecute()} />);
+  await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-adopt.profile.metrics')).not.toBeNull());
+  await screen.pressByTestIdAsync('machine-service-adopt.profile.metrics');
+  await vi.waitFor(() => expect(adoptCalls()[1]?.payload.profiles).toEqual(['metrics']));
+  await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machineServices.adopt.reason.composeFiles', { service: 'analytics' })));
+  expect(screen.findByTestId('machine-service-adopt.profile.metrics')?.findByType(Switch).props.value).toBe(false);
+  expect(screen.findHostByTestId('machine-service-adopt.variable.MB_SITE_URL')).not.toBeNull();
 });
 
 it('keeps a partial adoption in its own words and continues it with Try again', async () => {

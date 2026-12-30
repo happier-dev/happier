@@ -6,6 +6,7 @@ import {
 import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import type { MachinePoolErrorV1, MachinePoolUpdateInputV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { TEAM_AUTHENTICATION_REQUIRED_MESSAGE } from '@happier-dev/protocol/teams';
 import fastify from 'fastify';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
@@ -546,7 +547,7 @@ describe('private external Action origins with the real CLI executor', () => {
       expected: {
         ok: false,
         errorCode: 'team_authentication_required',
-        error: 'team_authentication_required',
+        error: TEAM_AUTHENTICATION_REQUIRED_MESSAGE,
       },
     },
   ])('RED: preserves credential-specific Team qualification when a $name', async ({

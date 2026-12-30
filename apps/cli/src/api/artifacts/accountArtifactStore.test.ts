@@ -1347,7 +1347,8 @@ describe('createAccountArtifactStore', () => {
       { read: () => store.readHeader('candidate', { prepareRecipients: false }), signed: false },
     ]) {
       const error: unknown = await read().catch((error: unknown) => error);
-      const code = signed && status !== 503 ? 'action_forbidden' : 'artifact_read_unavailable';
+      const code = signed && status !== 503 ? 'action_forbidden'
+        : status === 401 ? 'not_authenticated' : 'artifact_read_unavailable';
       expect(error).toMatchObject({ code });
       const failure = normalizeActionExecuteResult(projectDeploymentFailure(code, error));
       if (failure.ok) throw new Error('Failed Artifact read cannot become success');
@@ -1398,6 +1399,23 @@ describe('createAccountArtifactStore', () => {
     await expect(store.update({ artifactId: 'approval', expectedRevision: { headerVersion: 1, bodyVersion: 1 },
       header: {}, body: 'replacement' })).resolves.toMatchObject({ ok: false,
         errorCode: 'database_transaction_conflict_exhausted', error: 'database_transaction_conflict_exhausted' });
+  });
+
+  it('preserves the Home edit refusal for a Design its requester can view', async () => {
+    const store = createAccountArtifactStore({ credentials: { token: 'synthetic-token', encryption: null },
+      getAccountEncryptionMode: async () => 'plain' });
+    mockGet.mockResolvedValue({ status: 200, data: {
+      id: 'shared-design', ownerAccountId: 'owner', access: 'view', encryptionMode: 'plain',
+      dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+      header: encodePlainArtifactStoredContent({ kind: 'design_work.v1', title: 'Design' }),
+      body: encodePlainArtifactStoredContent({ body: 'original' }),
+      headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+    } });
+    mockPost.mockResolvedValue({ status: 403, data: { error: 'artifact_view_only' } });
+    await expect(store.update({ artifactId: 'shared-design', expectedRevision: { headerVersion: 1, bodyVersion: 1 },
+      header: { kind: 'design_work.v1', title: 'Design' }, body: 'replacement',
+      mutationAuthorizationHeaders: async () => ({ authorization: 'Bearer requester' }),
+    })).resolves.toMatchObject({ ok: false, errorCode: 'artifact_view_only' });
   });
 
   it.each(['retired', 'aborted', 'forbidden'] as const)('does not retry a revision update after live admission is %s', async outcome => {
@@ -1889,7 +1907,9 @@ describe('createAccountArtifactStore', () => {
   it.each([401, 403, 503])('keeps HTTP %i distinct from definitive Artifact absence', async (status) => {
     const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: null }, getAccountEncryptionMode: async () => 'plain' });
     mockGet.mockResolvedValue({ status, data: { error: 'unavailable' } });
-    await expect(store.read('required-doc')).rejects.toMatchObject({ code: 'artifact_read_unavailable', status });
+    await expect(store.read('required-doc')).rejects.toMatchObject({
+      code: status === 401 ? 'not_authenticated' : 'artifact_read_unavailable', status,
+    });
     mockGet.mockResolvedValue({ status: 404, data: { error: 'not_found' } });
     expect(await store.read('required-doc')).toBeNull();
   });
@@ -2582,6 +2602,50 @@ describe('createAccountArtifactStore', () => {
     expect(mockGet.mock.calls.some(([url]) => new URL(String(url)).pathname === '/v1/public-shares')).toBe(false);
   });
 
+  it('ends a returned file commit when Home exceeds the Session Control HTTP budget', async () => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    const budget = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => timeout(ms === configuration.sessionControlHttpTimeoutMs ? 10 : ms));
+    const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: null },
+      getAccountEncryptionMode: async () => 'plain' });
+    const lifecycle = new AbortController();
+    mockPost.mockImplementation(async () => {
+      await new Promise(resolve => setTimeout(resolve, 60));
+      return { status: 200, data: { id: 'keep', headerVersion: 1, bodyVersion: 1 } };
+    });
+    try {
+      await expect(store.create({ artifactId: 'keep', body: 'return', signal: lifecycle.signal,
+        header: { returned: { v: 1, at: 1, by: { kind: 'session', id: 'worker' } } } }))
+        .rejects.toMatchObject({ code: 'transport_timeout' });
+      expect(lifecycle.signal.aborted).toBe(false);
+    } finally {
+      budget.mockRestore();
+    }
+  });
+
+  it('keeps the Run lifecycle on a returned file upload past the Session Control HTTP budget', async () => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    const budget = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => timeout(ms === configuration.sessionControlHttpTimeoutMs ? 10 : ms));
+    const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: null },
+      getAccountEncryptionMode: async () => 'plain' });
+    const lifecycle = new AbortController();
+    const artifactId = '00000000-0000-4000-8000-000000000033';
+    mockPost.mockImplementation(async (url: string, wire: unknown, options: { signal: AbortSignal }) => {
+      expect(new URL(url).pathname).toBe('/v1/artifacts/content/upload');
+      expect(Buffer.isBuffer(wire)).toBe(true);
+      expect(options.signal).toBe(lifecycle.signal);
+      await new Promise(resolve => setTimeout(resolve, 60));
+      return { status: 200, data: { id: artifactId, headerVersion: 1, bodyVersion: 1 } };
+    });
+    try {
+      await expect(store.create({ artifactId, signal: lifecycle.signal,
+        header: { returned: { v: 1, at: 1, by: { kind: 'session', id: 'worker' } } },
+        binary: { bytes: Uint8Array.of(1, 2, 3), mime: 'application/octet-stream' } }))
+        .resolves.toMatchObject({ artifactId, revision: { bodyVersion: 1 } });
+    } finally {
+      budget.mockRestore();
+    }
+  });
+
   it('lets the operation lifecycle govern slow Artifact HTTP responses and cancellation', async () => {
     // Keep Axios real: the loopback HTTP peer is the only substituted boundary,
     // so a phase-local Axios timeout rejects valid work in this regression.
@@ -2808,7 +2872,7 @@ describe('createAccountArtifactStore', () => {
     ]);
   });
 
-  it.each(['plain', 'e2ee'] as const)('opens opt-in batched list bodies with the existing %s Artifact codec', async (mode) => {
+  it.each(['plain', 'e2ee'] as const)('opens opt-in batched list bodies with the %s Workflow key', async (mode) => {
     const secret = randomBytes(32);
     const store = createAccountArtifactStore({ credentials: ownerCredentials(mode, secret), getAccountEncryptionMode: async () => mode });
     const workflowBody = JSON.stringify({ kind: 'workflow-definition.v1', definition: {
@@ -2818,17 +2882,31 @@ describe('createAccountArtifactStore', () => {
     } });
     let stored: Record<string, unknown> = {};
     mockPost.mockImplementation(async (_url: string, input: Record<string, unknown>) => {
-      stored = { ...input, id: 'workflow-list', ownerAccountId: 'owner', access: 'owner', encryptionMode: mode,
+      stored = { ...input, ownerAccountId: 'owner', access: 'owner', encryptionMode: mode,
         headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
       return { status: 200, data: stored };
     });
     await store.create({ artifactId: 'workflow-list', header: { kind: 'workflow-definition.v1', definitionId: 'workflow-list',
       revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Authored workflow' } }, body: workflowBody });
-    const contentKey = mode === 'plain' ? null : await openEnvelopeAs(deviceCustody(secret), stored.dataEncryptionKey);
-    const other = contentKey ? { ...stored, header: encodeBase64(encryptWithDataKey({ kind: 'workflow-definition.v1' }, contentKey)) } : stored;
-    mockGet.mockResolvedValue({ status: 200, data: [stored,
-      { ...other, id: 'missing-body', body: undefined, bodyVersion: undefined },
-      { ...other, id: 'bad-body', body: 'not encoded content' },
+    const saved = stored;
+    if (mode === 'e2ee') {
+      const contentKey = await openResourceDataKeyEnvelope({
+        credentials: { encryption: deviceCustody(secret) }, dataEncryptionKey: String(saved.dataEncryptionKey),
+        purpose: 'library-item', artifactId: 'workflow-list',
+      });
+      expect(contentKey).toBeInstanceOf(Uint8Array);
+    }
+    const saveAnother = async (id: string) => {
+      await store.create({ artifactId: id, header: { kind: 'workflow-definition.v1', definitionId: id,
+        revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: id } }, body: workflowBody });
+      return stored;
+    };
+    const missing = await saveAnother('missing-body');
+    const bad = await saveAnother('bad-body');
+    stored = saved;
+    mockGet.mockResolvedValue({ status: 200, data: [saved,
+      { ...missing, body: undefined, bodyVersion: undefined },
+      { ...bad, body: 'not encoded content' },
     ] });
     const result = await store.list({ ...{ includeBody: true }, limit: 4 });
     expect(result.items[0]).toMatchObject({ body: workflowBody, bodyVersion: 1 });
@@ -2936,7 +3014,7 @@ describe('createAccountArtifactStore', () => {
   });
 
   it.each(['set', 'remove'] as const)('reports a committed %s when this device cannot open the key it has to pass on', async operation => {
-    const credentials = { token: OWNER_TOKEN, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } };
+    const credentials = sealAtHome({ token: OWNER_TOKEN, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } });
     // The stored key copy belongs to another recovery key, so nobody can be given the item from here.
     const key = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', mode: 'e2ee',
       credentials: { encryption: { type: 'legacy', secret: new Uint8Array(32).fill(8) } } });
@@ -3673,11 +3751,13 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     const revisions = { revisions: [{ bodyVersion: 3, body: encode({ body: 'intervening' }), createdAt: 2, sizeBytes: 27 },
       { bodyVersion: 2, body: encode({ body: reference }), createdAt: 1, sizeBytes: 45 }], retentionCount: 2 };
     const requests: string[] = [];
+    let readable = true;
     mockGet.mockImplementation(async (url: string, config: { headers: Record<string, string> }) => {
       const path = new URL(url).pathname;
       requests.push(path);
       expect(config.headers.Authorization).toBe('Bearer token');
-      if (path === '/v1/artifacts/shared') return { status: 200, data: stored };
+      if (path === '/v1/artifacts/shared') return readable ? { status: 200, data: stored } : { status: 404 };
+      if (path === '/v1/artifacts/shared/revisions/1') return { status: 404 };
       if (path === `/v1/artifacts/shared/blobs/${blobId}`) return { status: 200, data: { blobId, content } };
       if (path === '/v1/artifacts/shared/revisions' || path === '/v1/artifacts/shared/revisions/2')
         return { status: 200, data: artifactRevisionHttpData(path, revisions) };
@@ -3705,7 +3785,18 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     expect(requests.splice(0)).toEqual(exactReads);
     await expect(execute({ actionId: 'artifact.get', input: { artifactId: 'shared',
       revision: { headerVersion: 4, bodyVersion: 2 } }, context })).resolves.toMatchObject({ ok: false, errorCode: 'artifact_revision_unavailable' });
+    expect(requests.splice(0)).toEqual(['/v1/artifacts/shared']);
+    await expect(execute({ actionId: 'artifact.get', input: { artifactId: 'shared',
+      revision: { bodyVersion: 1 } }, context })).resolves.toMatchObject({
+      ok: false, errorCode: 'artifact_revision_unavailable', error: 'Version 1 is no longer kept.',
+    });
+    expect(requests.splice(0)).toEqual(['/v1/artifacts/shared', '/v1/artifacts/shared/revisions/1']);
+    readable = false;
+    opened.mockClear();
+    await expect(execute({ actionId: 'artifact.get', input: { artifactId: 'shared',
+      revision: { bodyVersion: 1 } }, context })).resolves.toMatchObject({ ok: false, errorCode: 'not_found' });
     expect(requests).toEqual(['/v1/artifacts/shared']);
+    expect(opened).not.toHaveBeenCalled();
   });
 
   it.each(['plain', 'e2ee'] as const)('restores retained %s body custody without inferring new caller attribution', async mode => {
@@ -3845,9 +3936,11 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     homeNamesItself();
     const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: deviceCustody(memberSecret) }, getAccountEncryptionMode: async () => 'e2ee' });
     expect(await store.update({ artifactId: team.id, expectedRevision: { headerVersion: 1, bodyVersion: 1 }, header: { title: 'Sealed guide' }, body: 'new',
-      savedBy: { kind: 'person', accountId: 'member' } })).toMatchObject({ ok: true });
+      checks: [{ name: 'Links', outcome: 'passed' }], savedBy: { kind: 'person', accountId: 'member' } })).toMatchObject({ ok: true });
     const [[, write]] = mockPost.mock.calls;
-    expect(decryptWithDataKey(decodeBase64(write.body), dataKey)).toEqual({ body: 'new' });
+    expect(decryptWithDataKey(decodeBase64(write.body), dataKey)).toEqual({
+      body: 'new', savedBy: { kind: 'person', accountId: 'member' },
+    });
     expect(write).not.toHaveProperty('provenance');
     expect(write).not.toHaveProperty('provenanceDataEncryptionKey');
   });

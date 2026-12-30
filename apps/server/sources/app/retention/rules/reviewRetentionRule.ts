@@ -1,4 +1,5 @@
-import { deleteArtifact } from '@/app/artifacts/artifactWriteService';
+import { artifactOrdinaryWhere } from '@/app/artifacts/artifactClassification';
+import { deleteExpiredReviewArtifact, reviewRetentionFinishedBefore } from '@/app/artifacts/artifactWriteService';
 import { resolveEffectiveRetentionDomains } from '@/app/retention/config/retentionPolicyState';
 import type { RetentionRule } from '@/app/retention/runtime/retentionRuleRegistry';
 import { db } from '@/storage/db';
@@ -18,8 +19,8 @@ export function createReviewRetentionRule(): RetentionRule {
             // resets it for a new round. No run reads or second lifecycle classification belong here.
             const candidates = await db.reviewMetadata.findMany({
                 where: {
-                    artifact: { accountId: { not: null } },
-                    finishedAt: { lt: cutoff },
+                    artifact: artifactOrdinaryWhere,
+                    ...reviewRetentionFinishedBefore(cutoff),
                     ...(after ? { OR: [
                         { finishedAt: { gt: after.finishedAt } },
                         { finishedAt: after.finishedAt, artifactId: { gt: after.artifactId } },
@@ -27,10 +28,7 @@ export function createReviewRetentionRule(): RetentionRule {
                 },
                 orderBy: [{ finishedAt: 'asc' }, { artifactId: 'asc' }],
                 take: limit,
-                select: {
-                    artifactId: true, finishedAt: true,
-                    artifact: { select: { accountId: true } },
-                },
+                select: { artifactId: true, finishedAt: true },
             });
             let deleted = 0;
             let candidatesExamined = 0;
@@ -39,17 +37,11 @@ export function createReviewRetentionRule(): RetentionRule {
                 candidatesExamined += 1;
                 // The SQL age predicate excludes null, while Prisma retains the nullable field type.
                 after = { finishedAt: candidate.finishedAt!, artifactId: candidate.artifactId };
-                const ownerAccountId = candidate.artifact.accountId;
-                if (ownerAccountId === null) continue;
                 if (dryRun) {
                     deleted += 1;
                     continue;
                 }
-                const result = await deleteArtifact({
-                    actorUserId: ownerAccountId,
-                    artifactId: candidate.artifactId,
-                    artifactWhereGuard: { reviewMetadata: { finishedAt: { lt: cutoff } } },
-                });
+                const result = await deleteExpiredReviewArtifact({ artifactId: candidate.artifactId, cutoff });
                 if (result.ok) deleted += 1;
             }
             return { id: 'reviews', deleted, candidatesExamined, hasMore: candidates.length === limit };

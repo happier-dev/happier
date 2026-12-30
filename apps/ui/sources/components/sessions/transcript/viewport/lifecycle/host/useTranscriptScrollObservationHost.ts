@@ -1207,6 +1207,7 @@ export function useTranscriptScrollObservationHost(
         sessionId: deps.sessionId,
         targetWindowEdgeLoadInFlightRef: deps.targetWindowEdgeLoadInFlightRef,
     });
+    const windowOwnsOlderEdge = deps.targetWindowHostFacts.activeWindowState?.hasMoreOlder !== false;
     const observeOlderPaginationScroll = React.useCallback((params: Readonly<{
         offsetY: number;
         layoutHeight: number;
@@ -1245,10 +1246,10 @@ export function useTranscriptScrollObservationHost(
         if (deps.targetWindowActiveRef.current) {
             const underfilled = layoutHeight > 0 && contentHeight <= layoutHeight + 16;
             targetWindowContinuationOwner.observeProximity({
-                older: underfilled || deps.olderPagination.isNearOlderEdge({
+                older: windowOwnsOlderEdge && (underfilled || deps.olderPagination.isNearOlderEdge({
                     ...paginationObservation,
                     scrollable,
-                }),
+                })),
                 newer: underfilled || deps.olderPagination.isNearOlderEdge({
                     itemsToOlderEdge: itemsToNewerEdge,
                     offsetY: distanceFromBottom,
@@ -1256,7 +1257,8 @@ export function useTranscriptScrollObservationHost(
                     trigger: params.trigger,
                 }),
             });
-            return deps.targetWindowEdgeLoadInFlightRef.current !== null;
+            const loadingWindowEdge = deps.targetWindowEdgeLoadInFlightRef.current !== null;
+            if (windowOwnsOlderEdge || loadingWindowEdge) return loadingWindowEdge;
         }
         deps.olderPagination.onScrollObservation(paginationObservation);
         const loadOlderInFlightAfterObservation = deps.loadOlderInFlightRef.current;
@@ -1298,10 +1300,11 @@ export function useTranscriptScrollObservationHost(
         deps.targetWindowActiveRef,
         deps.targetWindowEdgeLoadInFlightRef,
         targetWindowContinuationOwner,
+        windowOwnsOlderEdge,
     ]);
 
     const observePaginationEdgeReachedNudge = React.useCallback((visualEdge: 'older' | 'newer') => {
-        if (deps.targetWindowActiveRef.current) {
+        if (deps.targetWindowActiveRef.current && (visualEdge === 'newer' || windowOwnsOlderEdge)) {
             targetWindowContinuationOwner.observeReachedEdge(visualEdge);
             return;
         }
@@ -1338,6 +1341,7 @@ export function useTranscriptScrollObservationHost(
         deps.targetWindowActiveRef,
         observeOlderPaginationScroll,
         targetWindowContinuationOwner,
+        windowOwnsOlderEdge,
     ]);
     const observeCommittedProjectionLayout = React.useCallback(() => {
         if (!deps.sessionActive || deps.isWarmKeepAliveInstance) return;

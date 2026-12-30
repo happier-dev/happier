@@ -136,8 +136,8 @@ export type AccountProfileActionResultById = {
             appearance: ActionDtoShape_efa21926a80eb3b9;
             state: 'published';
             v: 1;
-            metadata: ActionDtoShape_21c9a730baef9264;
             identity: ActionDtoShape_ff42bca4c6b34b06;
+            metadata: ActionDtoShape_21c9a730baef9264;
             layout: ActionDtoShape_479fde77ca70ac48;
             snapshot: ActionDtoShape_918c26fba6dacb90;
             handle: string;

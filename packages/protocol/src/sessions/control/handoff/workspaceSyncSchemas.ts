@@ -16,6 +16,18 @@ const MAX_RELATIONSHIP_ID_LENGTH = 256;
 const MAX_MACHINE_ID_LENGTH = 256;
 const MAX_WORKSPACE_REF_ID_LENGTH = 256;
 const MAX_PATH_LENGTH = 4096;
+export const SessionHandoffRecapFrameV1Schema = lazyZodSchema(() => z.discriminatedUnion('phase', [
+  z.strictObject({ phase: z.literal('leave') }),
+  z.strictObject({ phase: z.literal('start'), handoffId: z.string().check(z.minLength(1)),
+    targetPath: z.string().check(z.minLength(1)) }),
+]));
+export type SessionHandoffRecapFrameV1 = z.infer<typeof SessionHandoffRecapFrameV1Schema>;
+export const SessionHandoffRecapReplyV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
+  z.strictObject({ ok: z.literal(true) }),
+  z.strictObject({ ok: z.literal(false), errorCode: z.string().check(z.minLength(1)),
+    effectAttempted: z.optional(z.boolean()) }),
+]));
+export type SessionHandoffRecapReplyV1 = z.infer<typeof SessionHandoffRecapReplyV1Schema>;
 const BoundedWorkspacePathSpellingV1Schema = lazyZodSchema(() => WorkspacePathSpellingV1Schema.check(z.maxLength(MAX_PATH_LENGTH)));
 export const WORKSPACE_SYNC_MAX_PATTERN_BYTES = 1024;
 export const WORKSPACE_SYNC_MAX_PATTERNS = 128;

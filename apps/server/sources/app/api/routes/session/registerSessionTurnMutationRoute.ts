@@ -58,15 +58,15 @@ export function registerSessionTurnMutationRoute(app: Fastify) {
     }, async (request, reply) => {
         const userId = request.userId;
         const { sessionId } = request.params;
-        const parsed = SessionTurnMutationV1Schema.safeParse(request.body);
-        if (!parsed.success || parsed.data.sessionId !== sessionId) {
+        const mutation = request.body;
+        if (mutation.sessionId !== sessionId) {
             return reply.code(400).send({ error: "Invalid parameters" });
         }
 
         const applyStartedAt = Date.now();
         const result = await applySessionTurnMutation({
             actorUserId: userId,
-            mutation: parsed.data,
+            mutation,
             authentication: readSessionAccessAuthenticationFromRequest(request),
         });
         const committedAt = Date.now();
@@ -98,7 +98,7 @@ export function registerSessionTurnMutationRoute(app: Fastify) {
         // Acknowledge on commit, like the socket path; the fan-out follows in the Session's commit order.
         const published = publishSessionTurnMutationAfterCommit({
             sessionId, actorUserId: userId, result,
-            action: parsed.data.action, applyStartedAtMs: applyStartedAt, committedAtMs: committedAt,
+            action: mutation.action, applyStartedAtMs: applyStartedAt, committedAtMs: committedAt,
         });
         reply.send({
             success: true as const,
@@ -130,7 +130,9 @@ export function registerSessionTurnMutationRoute(app: Fastify) {
             response: {
                 200: SessionTurnsProjectionV1Schema,
                 304: z.undefined(),
+                403: z.strictObject({ error: z.literal("team_authentication_required") }),
                 404: z.object({ error: z.literal("Session not found") }),
+                503: z.strictObject({ error: z.literal("team_authentication_unavailable") }),
             },
         },
     }, async (request, reply) => {

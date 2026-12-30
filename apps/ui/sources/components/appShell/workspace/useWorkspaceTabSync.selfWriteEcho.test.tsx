@@ -92,7 +92,6 @@ describe('workspace tab sync self-write echo suppression (B1 Root 1)', () => {
             await dispatchKvBatchUpdate({
                 kvUpdate: { changes: [{ key: 'workspace:tabs:v1', value: null, version: 2 }] },
                 credentials, cursor: 10, shouldContinue: () => true,
-                applyTodoSocketUpdates: async () => {}, invalidateTodosSync: () => {}, log: { log: () => {} },
             });
             await vi.advanceTimersByTimeAsync(50);
         });
@@ -109,7 +108,6 @@ describe('workspace tab sync self-write echo suppression (B1 Root 1)', () => {
             await dispatchKvBatchUpdate({
                 kvUpdate: { changes: [{ key: 'workspace:tabs:v1', value: null, version: 3 }] },
                 credentials, cursor: 11, shouldContinue: () => true,
-                applyTodoSocketUpdates: async () => {}, invalidateTodosSync: () => {}, log: { log: () => {} },
             });
         });
         holdNextWrite.resolve();
@@ -127,7 +125,6 @@ describe('workspace tab sync self-write echo suppression (B1 Root 1)', () => {
             await dispatchKvBatchUpdate({
                 kvUpdate: { changes: [{ key: 'workspace:tabs:v1', value: null, version: 4 }] },
                 credentials, cursor: 12, shouldContinue: () => true,
-                applyTodoSocketUpdates: async () => {}, invalidateTodosSync: () => {}, log: { log: () => {} },
             });
         });
         await vi.waitFor(() => expect(owner().sharedTabs?.order).toEqual(['remote-device']));
@@ -149,7 +146,6 @@ describe('workspace tab sync self-write echo suppression (B1 Root 1)', () => {
             await dispatchKvBatchUpdate({
                 kvUpdate: { changes: [{ key: 'workspace:tabs:v1', value: null, version: 99 }] },
                 credentials, cursor: 14, shouldContinue: () => true,
-                applyTodoSocketUpdates: async () => {}, invalidateTodosSync: () => {}, log: { log: () => {} },
             });
         });
         expect(workspaceReads()).toHaveLength(readsBeforeRetiredPush);

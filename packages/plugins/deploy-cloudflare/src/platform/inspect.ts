@@ -1,10 +1,10 @@
 import { DeploymentTargetDraftInspectResultV1ProtocolSchema, DeploymentTargetPreparationBaseV1ProtocolSchema, type DeploymentTargetPreparationBaseV1, type JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginAccountActionContext, PluginActionDeclaration, PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
-import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { workersPrepare, workerPrepareInput, workerLinkSchema } from './workersActions.js';
 import { pagesPrepare, pagesPrepareInput, pagesLinkSchema } from './pagesPrepare.js';
 import { cloudflareRoleSchema } from './targetSelection.js';
+import { cloudflareGitGrantUrl } from './pagesSource.js';
 
 import { targetOptionInputHints, targetProductInputHints } from './targetOptions.js';
 import { cloudflareReviewNotice } from './reviewNotice.js';
@@ -33,13 +33,12 @@ function withPreCreateNotice(action: typeof workersPrepare & { inputSchema: Plug
       if (!request.providerIdentity && !request.providerAccountId) {
         const target = product ?? request.product;
         const sourceMethod = request.sourceMethod!;
-        // Pages creates its Git link when it creates the project. The requester’s Forge
-        // read does not authenticate as that Pages App installation.
-        if (target === 'pages' && sourceMethod === 'gitIntegration') {
-          throw new PluginError({ code: 'repository_access_unobservable', retryable: false });
-        }
         return { preparedNative: {
           reviewNotice: cloudflareReviewNotice(target, sourceMethod),
+          // Cloudflare Pages exposes the Git connection after project creation.
+          ...(target === 'pages' && sourceMethod === 'gitIntegration'
+            ? { repositoryAccessUnobservable: { grantUrl: cloudflareGitGrantUrl('pages') } }
+            : {}),
           ...(sourceMethod === 'upload' ? { buildRuntime: {
             name: 'Node.js', version: CLOUDFLARE_BUILD_NODE_VERSION, pin: CLOUDFLARE_BUILD_IMAGE_PIN,
             tool: 'Wrangler', toolVersion: CLOUDFLARE_WRANGLER_VERSION,

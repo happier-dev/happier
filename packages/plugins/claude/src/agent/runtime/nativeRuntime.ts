@@ -1,3 +1,4 @@
+import { readLeadingSlashCommandName, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/plugin-sdk/sessions';
 import { projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
 import { readClaudeIdleReleaseMs } from '../../agentSettings/idleRelease.js';
 import type { ClaudeIssuedRequestIdentity } from '../auth/services/runtime/requestIdentity.js';
@@ -23,7 +24,8 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AgentInputImageUnavailableError, assertAgentModelAcceptsImageInput, compareVersions, readAgentInputImageReferences, resolveVerifiedAgentInputImages } from '@happier-dev/plugin-sdk/agents/runtime';
 import { claudeHandoffSurface } from '../surfaces/sessions/handoff/providerOps.js';
-import { describeOpenedClaudeTranscriptSource } from '../surfaces/sessions/external/files.js';
+import { describeOpenedClaudeTranscriptSource, lookupClaudeJsonlSessionFile } from '../surfaces/sessions/external/files.js';
+import { resolveClaudeProjectId } from '../surfaces/sessions/handoff/path.js';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
 import { AgentRuntimeJsonValueSchema } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -49,8 +51,8 @@ import type {
 } from './effectiveModelEvidence.js';
 import { createClaudeAgentSdkTurnOperations } from './remote/sdk/session.js';
 import { forkClaudeSdkSessionAtMessage } from './remote/sdk/forkAtMessage.js';
-import { resolveClaudeOwnModelAfterProvider } from './ownModelAfterProvider.js';
-import { readClaudeRuntimeConfigModelUpdate } from './shared/runtimeHelpers.js';
+import { resolveClaudeResumeModelOverride } from './ownModelAfterProvider.js';
+import { explicitlySelectedClaudeDefault, readClaudeRuntimeConfigModelUpdate } from './shared/runtimeHelpers.js';
 import { projectClaudeImageInputRefusal } from './providerOperations.js';
 import type {
   ClaudeRuntimePromptSendMeta,
@@ -68,6 +70,7 @@ import {
 } from './nativeServices.js';
 import { createClaudeNativeGoalControl } from './goalControl/nativeControl.js';
 import { createClaudeSessionSkillCatalog } from './skillCatalog.js';
+import { retainClaudeNativeCommandAliases, type ClaudeNativeCommand } from '../transcripts/nativeCommands.js';
 import {
   parseClaudeTerminalRawSpawnOptionOverrides,
   partitionClaudeTerminalUserArgs,
@@ -155,6 +158,7 @@ function isClaudeEventFromAnotherTurn(
 type ClaudeNativePromptCustodyOperations =
   | Readonly<{
     promptCustody: 'unified_terminal';
+    publishInitialSteerStatus: ClaudeUnifiedTerminalNativeRuntime['publishInitialSteerStatus'];
     retirePendingInputs(localIds: readonly string[], turnId: string): void;
     setOnPromptAcceptedByProvider: ClaudeUnifiedTerminalNativeRuntime['setOnPromptAcceptedByProvider'];
     setOnPromptTerminallyRejectedBeforeProvider: (
@@ -357,7 +361,7 @@ function projectClaudeTurnCancellationCause(reason: string | undefined): Extract
 function mapEvent(event: ClaudeProviderEvent, runtimeAuthServiceId: string | null, issuedIdentity?: ClaudeIssuedRequestIdentity | null): AgentExecutionRunConversationEventV1 | null {
   switch (event.kind) {
     case 'available-commands':
-      return { kind: event.kind, commands: event.commands };
+      return { kind: event.kind, commands: projectAvailableCommands(event.commands) };
     case 'context-compaction':
       return { kind: event.kind, compactionId: event.compactionId, phase: event.phase, trigger: event.trigger,
         ...(event.tokenCountBefore === undefined ? {} : { tokenCountBefore: event.tokenCountBefore }),
@@ -427,6 +431,7 @@ function mapEvent(event: ClaudeProviderEvent, runtimeAuthServiceId: string | nul
     case 'message-delta': {
       const delta = textDelta(event.delta);
       return delta ? { kind: event.kind, turnId: event.turnId, ...(event.sidechainId ? { sidechainId: event.sidechainId } : {}),
+        ...(event.streamMessageId ? { streamMessageId: event.streamMessageId } : {}),
         ...(event.phase ? { phase: event.phase } : {}), ...delta } : null;
     }
     case 'tool-call':
@@ -483,6 +488,7 @@ function mapEvent(event: ClaudeProviderEvent, runtimeAuthServiceId: string | nul
       const message = committedMessage(event);
       return message
         ? { kind: 'transcript-message-committed', messageId: event.localId,
+          ...(event.streamMessageId ? { streamMessageId: event.streamMessageId } : {}),
           ...(event.phase ? { phase: event.phase } : {}),
           ...(event.turnId ? { turnId: event.turnId } : {}),
           ...(event.sidechainId ? { sidechainId: event.sidechainId } : {}),
@@ -678,6 +684,10 @@ function projectClaudeUsageObservation(
  * owner directly: the reachable native path never constructs or adapts a predecessor session
  * runtime carrier.
  */
+function projectAvailableCommands(commands: readonly ClaudeNativeCommand[]) {
+  return commands.map(({ name, description }) => description === undefined ? { name } : { name, description });
+}
+
 export function createClaudeNativeSessionRuntimeFromOperations(
   operations: ClaudeNativeSessionOperations,
   request: AgentSessionOpenRequest,
@@ -685,6 +695,8 @@ export function createClaudeNativeSessionRuntimeFromOperations(
   onDispose?: () => void | Promise<void>,
 ): AgentSessionRuntime {
   const listeners = new Set<(event: AgentSessionRuntimeEvent) => void>();
+  let availableCommands: ReturnType<typeof projectAvailableCommands> | undefined;
+  let commandAliases: ClaudeNativeCommand[] = [];
   let sequence = 0;
   let disposed = false;
   const release = createClaudeRelease(async (reason) => {
@@ -738,22 +750,29 @@ export function createClaudeNativeSessionRuntimeFromOperations(
   const modelListeners = new Set<(snapshot: ReturnType<typeof readModels>) => void>();
   const selectedKeyCatalogConfidence = request.connectedAccounts?.some(row => row.purpose === CLAUDE_KIMI_PURPOSE)
     ? 'account_unverified' as const : undefined;
+  const withObservedEffort = (model: AgentSessionModel, value: string | null): AgentSessionModel => model.modelOptions
+    ? { ...model, modelOptions: model.modelOptions.map(option => option.id === 'reasoning_effort'
+      ? { ...option, currentValue: value } : option) }
+    : model;
   function readModels() {
     const binding = currentProviderBinding;
     const effort = binding ? null : observedEffort;
-    const currentReasoningEffort = binding?.connectionId && (currentModelId === null || currentModelId === binding.model.id)
-      ? { modelId: binding.model.id, providerConnectionId: binding.connectionId,
-          value: observedEffort?.modelId === binding.model.id ? observedEffort.value : null }
+    const currentBinding = binding && (currentModelId === null || currentModelId === binding.model.id) ? binding : null;
+    const boundEffort = observedEffort?.modelId === currentBinding?.model.id ? observedEffort?.value ?? null : null;
+    const currentReasoningEffort = currentBinding?.connectionId
+      ? { modelId: currentBinding.model.id, providerConnectionId: currentBinding.connectionId, value: boundEffort }
+      : undefined;
+    // A shared model publishes its running controls alongside the offered catalog.
+    const sharedModel = currentBinding?.source?.kind === 'team_resource'
+      ? models.find(model => model.id === currentBinding.model.id)
       : undefined;
     return {
       // Unbound Sessions still take their active option values from the native catalog.
-      models: effort ? models.map(model => (model.id === effort.modelId || model.extendedContextModelId === effort.modelId)
-        && model.modelOptions
-        ? { ...model, modelOptions: model.modelOptions.map(option => option.id === 'reasoning_effort'
-          ? { ...option, currentValue: effort.value } : option) }
-        : model) : models,
+      models: effort ? models.map(model => model.id === effort.modelId || model.extendedContextModelId === effort.modelId
+        ? withObservedEffort(model, effort.value) : model) : models,
       observedAt: 0,
       currentModelId,
+      ...(sharedModel ? { currentModel: withObservedEffort(sharedModel, boundEffort) } : {}),
       ...(currentReasoningEffort ? { currentReasoningEffort } : {}),
       ...(currentModelId === null ? {} : { currentModelEvidence: 'provider_observed' as const }),
       ...(selectedKeyCatalogConfidence ? { catalogConfidence: selectedKeyCatalogConfidence } : {}),
@@ -800,12 +819,14 @@ export function createClaudeNativeSessionRuntimeFromOperations(
     identity: ClaudeUnifiedPromptDeliveryIdentity,
     reason = 'Claude rejected the input before provider custody.',
     error?: unknown,
-    code?: ClaudeUnifiedPromptDeliveryOutcome['code'],
+    code?: ClaudeUnifiedPromptDeliveryOutcome['code'] | 'runtime_config_blocked',
+    retryable = !(error instanceof Error && 'retryable' in error && error.retryable === false),
   ): void => {
     const delivery = readTerminalPromptDelivery(identity);
     if (!delivery || delivery.decision !== null) return;
-    const retryable = !(error instanceof Error && 'retryable' in error && error.retryable === false);
-    const failure = sendFailure('rejected', reason, retryable, code, error);
+    const startupCode = error instanceof PluginError && error.code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING
+      ? error.code : undefined;
+    const failure = sendFailure('rejected', reason, retryable, code ?? startupCode, error);
     delivery.decision = { kind: 'rejected_before_effect', failure };
     clearTerminalPromptDelivery(delivery);
     delivery.replayAllowed = publishAgentSessionInputCustody(delivery, { kind: 'rejected', ...failure }, emit);
@@ -823,13 +844,20 @@ export function createClaudeNativeSessionRuntimeFromOperations(
   };
   unifiedPromptAcceptanceOperations?.setOnPromptAcceptedByProvider(acceptTerminalPromptDelivery);
   unifiedPromptAcceptanceOperations?.setOnPromptTerminallyRejectedBeforeProvider(
-    (identity) => rejectTerminalPromptDelivery(identity),
+    (identity) => {
+      if (identity.deliveryBlockedReason === 'runtime_config_blocked') {
+        rejectTerminalPromptDelivery(identity, "Claude's terminal could not apply the requested session configuration.",
+          undefined, identity.deliveryBlockedReason);
+      } else {
+        rejectTerminalPromptDelivery(identity);
+      }
+    },
   );
   unifiedPromptAcceptanceOperations?.setOnPromptDeliveryOutcome((outcome) => {
     if (outcome.type === 'provider_accepted') {
       acceptTerminalPromptDelivery(outcome);
-    } else if (outcome.type === 'rejected_before_write') {
-      rejectTerminalPromptDelivery(outcome, outcome.reason, outcome.error, outcome.code);
+    } else if (outcome.type === 'rejected_before_write' || outcome.type === 'steer_not_received') {
+      rejectTerminalPromptDelivery(outcome, outcome.reason, outcome.error, outcome.code, outcome.retryable);
     } else if (outcome.type === 'possible_write') {
       markTerminalPromptCustodyUnknown(outcome, outcome.reason);
     }
@@ -858,6 +886,15 @@ export function createClaudeNativeSessionRuntimeFromOperations(
   };
   const runtimeAuthServiceId = readClaudeConnectedServiceRuntimeServiceFromEnv(request.launchEnvironment?.values);
   const unsubscribeEvents = operations.subscribeProviderEvents((event) => {
+    if (event.kind === 'available-commands') {
+      const commands = operations.promptCustody === 'unified_terminal'
+        ? retainClaudeNativeCommandAliases(event.commands, commandAliases)
+        : event.commands;
+      commandAliases = commands.filter(command => command.canonicalName);
+      availableCommands = projectAvailableCommands(commands);
+      emit({ kind: 'available-commands', commands: availableCommands }, event.emittedAtMs);
+      return;
+    }
     const mapped = mapEvent(event, runtimeAuthServiceId, event.kind === 'turn-failed' ? operations.runtimeAuthIdentity?.readFailure(event.issue.occurredAt, operations.readProviderIdentity().sessionId) : undefined);
     if (mapped) enqueueOrEmit(mapped, event.emittedAtMs);
   });
@@ -881,12 +918,30 @@ export function createClaudeNativeSessionRuntimeFromOperations(
     }
     enqueueOrEmit(input, emittedAtMs);
   }) ?? (() => undefined);
-  // Claude may answer with another listed name of the same model. Keep the catalog's name,
-  // unless the person asked for the other one.
+  const pendingProviderModelUpdates = new Set<{ modelId: string }>();
+  type UpdateConfiguration = NonNullable<AgentSessionRuntime['updateConfiguration']>;
+  const trackPendingProviderModel = (update: UpdateConfiguration): UpdateConfiguration => async (configuration) => {
+    const nextModelId = configuration.providerBinding?.model.id;
+    if (!unifiedPromptAcceptanceOperations || !currentProviderBinding || !nextModelId
+      || nextModelId === currentProviderBinding.model.id) {
+      return update(configuration);
+    }
+    const pending = { modelId: nextModelId };
+    pendingProviderModelUpdates.add(pending);
+    try {
+      return await update(configuration);
+    } finally {
+      pendingProviderModelUpdates.delete(pending);
+    }
+  };
   const nameRunningModel = (observedModelId: string): string => {
     const asked = currentProviderBinding?.model.id ?? appliedConfiguration?.model.value;
-    return asked === observedModelId ? observedModelId
-      : CLAUDE_STATIC_MODELS.find(model => model.aliases?.includes(observedModelId))?.id ?? observedModelId;
+    if (asked === observedModelId) return observedModelId;
+    // The terminal can confirm the requested model before its Provider binding is applied.
+    for (const { modelId } of pendingProviderModelUpdates) {
+      if (modelId === observedModelId) return observedModelId;
+    }
+    return CLAUDE_STATIC_MODELS.find(model => model.aliases?.includes(observedModelId))?.id ?? observedModelId;
   };
   const nameContextModel = <T extends Readonly<{ modelId: string | null }>>(snapshot: T): T => (
     snapshot.modelId ? { ...snapshot, modelId: nameRunningModel(snapshot.modelId) } : snapshot
@@ -982,6 +1037,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
           };
     },
   });
+  unifiedPromptAcceptanceOperations?.publishInitialSteerStatus();
   operations.setSteerAvailabilityListener?.((steerAvailable) => {
     try {
       context.session.services.activeInput.publishStatus({
@@ -1016,10 +1072,11 @@ export function createClaudeNativeSessionRuntimeFromOperations(
     agent: { backendMode: unifiedPromptAcceptanceOperations ? 'unifiedTerminal' : 'agentSdk' },
   };
   const sourceRuntimeAgent = readClaudeRuntimeDescriptorAgent(sourceRuntimeDescriptor);
-  const configDir = resolveClaudeConfigDir(resolveClaudeNativeBaseLaunchEnvironment({
+  const launchEnvironment = resolveClaudeNativeBaseLaunchEnvironment({
     launchEnvironment: request.launchEnvironment,
     exec: context.services?.exec,
-  }));
+  });
+  const configDir = resolveClaudeConfigDir(launchEnvironment);
   const runtimeDescriptorV1 = sourceRuntimeDescriptor
     && sourceRuntimeAgent
     && typeof sourceRuntimeAgent === 'object'
@@ -1034,6 +1091,25 @@ export function createClaudeNativeSessionRuntimeFromOperations(
     : undefined;
 
   return {
+    ...(request.kind === 'resume' && !context.session.services.nativeLaunch?.separateNativeIdentity ? {
+      async readResumedConversationTitle(signal: AbortSignal) {
+        const transcript = await lookupClaudeJsonlSessionFile({
+          source: { kind: 'claudeConfig', configDir, projectId: resolveClaudeProjectId(request.cwd) },
+          env: launchEnvironment,
+          remoteSessionId: request.providerSessionId,
+          signal,
+        });
+        if ('code' in transcript) {
+          if (transcript.code === 'transcript_missing') return null;
+          throw new Error(`Claude resume title lookup failed (${transcript.code})`);
+        }
+        const { readClaudeJsonlSessionTitleWithIndex } = await import('../surfaces/sessions/external/metadata.js');
+        const result = await readClaudeJsonlSessionTitleWithIndex({
+          filePath: transcript.filePath, remoteSessionId: request.providerSessionId, signal,
+        });
+        return result.title === null ? null : { title: result.title, source: result.titleSource };
+      },
+    } : {}),
     describeExternalTranscriptSource: ({ providerSessionId, nativeSessionLogPath }) => nativeSessionLogPath
       ? describeOpenedClaudeTranscriptSource(configDir, providerSessionId, nativeSessionLogPath)
       : undefined,
@@ -1125,6 +1201,15 @@ export function createClaudeNativeSessionRuntimeFromOperations(
           terminalPromptDeliveriesByInputId.set(inputId, terminalPromptDelivery);
         }
       }
+      if (terminalPromptDelivery) {
+        const name = readLeadingSlashCommandName(nativeRequest.input.text);
+        const canonical = commandAliases.find(alias => alias.name === name)?.canonicalName;
+        if (canonical) {
+          // Terminal acceptance records Claude's canonical command even when an alias was typed.
+          const text = nativeRequest.input.text.replace(/^(\s*)\/\S+/u, (_, leading: string) => `${leading}/${canonical}`);
+          nativeRequest = { ...nativeRequest, input: { ...nativeRequest.input, text } };
+        }
+      }
       let submissionOutcome: ClaudeRuntimePromptSubmissionOutcome;
       try {
         submissionOutcome = await submitClaudeProviderInput(operations, nativeRequest, {
@@ -1177,7 +1262,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
         };
       }
     },
-    async updateConfiguration(configuration) {
+    updateConfiguration: trackPendingProviderModel(async (configuration) => {
       if (configuration.mcpToolPolicy !== undefined && !isDeepStrictEqual(configuration.mcpToolPolicy, request.mcpToolPolicy ?? {})) {
         return { status: 'unsupported', diagnostic: diagnostic('claude_mcp_tool_policy_restart_required',
           'Claude MCP tool filters require a native process restart.') };
@@ -1268,11 +1353,9 @@ export function createClaudeNativeSessionRuntimeFromOperations(
           ),
         };
       }
-      if (
-        nextProviderBinding
-        && currentProviderBinding
-        && !isDeepStrictEqual(nextProviderBinding.model, currentProviderBinding.model)
-      ) {
+      const providerModelDescriptorChanged = nextProviderBinding !== undefined
+        && !isDeepStrictEqual(nextProviderBinding.model, currentProviderBinding?.model);
+      if (providerModelDescriptorChanged) {
         const configuredEffort = configuration.options.reasoning_effort?.value;
         const configuredUltracode = configuration.options.ultracode?.value;
         const reasoningSupported = configuredEffort === null
@@ -1332,16 +1415,29 @@ export function createClaudeNativeSessionRuntimeFromOperations(
         || (configuration.mode.value !== null && configuration.mode.updatedAtMs !== appliedConfiguration?.mode.updatedAtMs);
       const permissionChanged = configuration.permissionIntent.value !== appliedConfiguration?.permissionIntent.value
         || configuration.permissionIntent.updatedAtMs !== appliedConfiguration?.permissionIntent.updatedAtMs;
-      const result = await operations.updateProviderConfiguration({
+      const modelChanged = configuration.model.value !== (appliedConfiguration?.model.value ?? null)
+        || configuration.model.updatedAtMs !== (appliedConfiguration?.model.updatedAtMs ?? 0);
+      // The terminal refuses a model it can't type. The SDK takes the same model again and says when it applies.
+      const repeatsModel = !unifiedPromptAcceptanceOperations;
+      const providerUpdate = {
         ...(modeChanged ? { modeId: configuration.mode.value } : {}),
         ...(configuration.workspaceWrites !== undefined ? { workspaceWrites: configuration.workspaceWrites } : {}),
         ...(!permissionChanged || configuration.permissionIntent.value === null
           ? {}
           : { permissionMode: configuration.permissionIntent.value }),
-        modelId: configuration.model.value,
-        ...(nextProviderBinding ? { providerBinding: nextProviderBinding } : {}),
+        ...(repeatsModel || modelChanged || providerModelDescriptorChanged ? {
+          modelId: effectiveProviderBinding || explicitlySelectedClaudeDefault(configuration.model)
+            ? configuration.model.value
+            : readClaudeRuntimeConfigModelUpdate(configuration.model.value),
+        } : {}),
+        ...(nextProviderBinding && (repeatsModel || providerModelDescriptorChanged || effectiveConfigOption)
+          ? { providerBinding: nextProviderBinding }
+          : {}),
         ...(effectiveConfigOption ? { configOption: effectiveConfigOption } : {}),
-      });
+      };
+      const result = Object.keys(providerUpdate).length === 0
+        ? undefined
+        : await operations.updateProviderConfiguration(providerUpdate);
       const deferred = isRuntimeConfigUpdateOutcomeDeferred(result);
       if (isRuntimeConfigUpdateOutcomeApplied(result) || deferred) {
         if (nextProviderBinding) {
@@ -1363,11 +1459,24 @@ export function createClaudeNativeSessionRuntimeFromOperations(
       }
       return {
         status: result?.status === 'unsupported' ? 'unsupported' : 'rejected',
-        diagnostic: diagnostic(result?.reason ?? 'claude_configuration_rejected', 'Claude rejected the configuration update.'),
+        diagnostic: diagnostic(
+          result?.failureCause?.code ?? result?.reason ?? 'claude_configuration_rejected',
+          'Claude rejected the configuration update.',
+          result?.failureCause ? result : undefined,
+        ),
       };
-    },
+    }),
     watch(listener) {
       listeners.add(listener);
+      if (availableCommands && !disposed) {
+        listener(Object.freeze({
+          kind: 'available-commands',
+          commands: availableCommands,
+          sequence: ++sequence,
+          sessionId: request.sessionId,
+          emittedAtMs: Date.now(),
+        }));
+      }
       if (!disposed) operations.startHeldAgentAdoption?.();
       if (initialProviderSessionId && !disposed) {
         listener(Object.freeze({
@@ -1380,12 +1489,9 @@ export function createClaudeNativeSessionRuntimeFromOperations(
       }
       if (currentActivity && !disposed) {
         listener(Object.freeze({
-          kind: currentActivity.kind,
-          state: currentActivity.state,
-          activeCount: currentActivity.activeCount,
+          ...currentActivity,
           sequence: ++sequence,
           sessionId: request.sessionId,
-          emittedAtMs: currentActivity.emittedAtMs,
         }));
       }
       return { dispose: () => { listeners.delete(listener); } };
@@ -1445,12 +1551,14 @@ function createClaudeExecutionRunConversationFromOperations(
     const mapped = mapEvent(providerEvent, runtimeAuthServiceId, providerEvent.kind === 'turn-failed'
       ? operations.runtimeAuthIdentity?.readFailure(providerEvent.issue.occurredAt, operations.readProviderIdentity().sessionId)
       : undefined);
-    if (mapped) forward(mapped, providerEvent.emittedAtMs);
+    if (mapped?.kind === 'available-commands') emit(mapped, providerEvent.emittedAtMs);
+    else if (mapped) forward(mapped, providerEvent.emittedAtMs);
   });
-  const unsubscribeCompaction = operations.subscribeCanonicalAgentSessionEvents(event => {
-    if (event.kind !== 'context-compaction') return;
+  const unsubscribeCanonicalEvents = operations.subscribeCanonicalAgentSessionEvents(event => {
+    if (event.kind !== 'context-compaction' && event.kind !== 'runtime-activity-snapshot') return;
     const { sequence: _sequence, sessionId: _sessionId, emittedAtMs, ...input } = event;
-    forward(input, emittedAtMs);
+    if (input.kind === 'runtime-activity-snapshot') emit(input, emittedAtMs);
+    else forward(input, emittedAtMs);
   });
   const unsubscribeUsage = operations.subscribeUsageObservation((observation) => {
     const { emittedAtMs, ...event } = projectClaudeUsageObservation(observation, context => context);
@@ -1518,7 +1626,7 @@ function createClaudeExecutionRunConversationFromOperations(
       bufferedEvents?.dispose();
       bufferedEvents = null;
       unsubscribe();
-      unsubscribeCompaction();
+      unsubscribeCanonicalEvents();
       unsubscribeUsage();
       listeners.clear();
       await release();
@@ -1623,8 +1731,7 @@ export function createClaudeNativeRuntime(
     context: AgentSessionRuntimeContext,
   ): Promise<AgentSessionRuntime> => {
     request = prepareClaudeConnectedAccountKeyRequest(request);
-    const launchControls = await resolveLaunchControls({ request, context },
-      request.kind !== 'fork' && Boolean(request.startupInstructions));
+    const launchControls = await resolveLaunchControls({ request, context }, request.kind !== 'fork' && Boolean(request.startupInstructions));
     const operations = await options.openSession({ request, context, ...launchControls });
     const releaseGoals = goals.bind(request.sessionId, operations);
     const catalogBinding = skillCatalog.bind(request);
@@ -1636,6 +1743,8 @@ export function createClaudeNativeRuntime(
         context,
         releaseControls,
       );
+      // The host classifies its first input from the catalog replayed by watch().
+      await operations.awaitEagerStartup?.().catch(() => undefined);
       const refreshSkills = runtime.refreshSkills;
       return refreshSkills ? { ...runtime, async refreshSkills(refresh, options) {
         const outcome = await refreshSkills(refresh, options);
@@ -1770,10 +1879,12 @@ async function openClaudeNativeAgentSdkConversation(input: ClaudeNativeSdkOpenIn
       initialProviderSessionId: input.request.kind === 'resume' ? input.request.checkpointId : null,
       publishSdkMessages: true,
     };
-  const ownModelAfterProvider = await resolveClaudeOwnModelAfterProvider({
+  const initialResetToDefault = !providerModel && explicitlySelectedClaudeDefault(request.configuration?.model);
+  const initialModelOverride = await resolveClaudeResumeModelOverride({
     providerSessionId: ('materializedForkChildProviderSessionId' in scopeOptions
       ? scopeOptions.materializedForkChildProviderSessionId : scopeOptions.initialProviderSessionId) ?? null,
-    selectedModelId: initialModelId, launchEnv: launchSettings.launchEnv, signal: context.signal,
+    selectedModelId: initialModelId, resetToDefault: initialResetToDefault, directory: request.cwd,
+    settingSources: launchSettings.settingSources, launchEnv: launchSettings.launchEnv, signal: context.signal,
   });
   return createClaudeAgentSdkTurnOperations({
     ...scopeOptions,
@@ -1782,6 +1893,7 @@ async function openClaudeNativeAgentSdkConversation(input: ClaudeNativeSdkOpenIn
     permissionEngine: createClaudeNativePermissionEngine(context,
       input.scope === 'session' && !input.context.session.executionRunId ? input.context.session.services.modes : undefined),
     directory: request.cwd,
+    ...(input.scope === 'session' ? { nativeArgs: input.request.nativeArgs } : {}),
     launchEnv: launchSettings.launchEnv,
     providerSettingsEnv: launchSettings.providerSettingsEnv,
     advancedOptions: launchSettings.advancedOptions,
@@ -1795,7 +1907,8 @@ async function openClaudeNativeAgentSdkConversation(input: ClaudeNativeSdkOpenIn
     supportsEffort: input.supportsEffort === true,
     supportsSystemPromptSnapshotOff: input.supportsSystemPromptSnapshotOff === true,
     initialModelId,
-    ownModelAfterProvider,
+    initialModelOverride,
+    initialResetToDefault,
     ...(initialEffort ? { initialEffort } : {}),
     ...(initialUltracode ? { initialUltracode: true } : {}),
     ...(providerModel ? { providerModel } : {}),

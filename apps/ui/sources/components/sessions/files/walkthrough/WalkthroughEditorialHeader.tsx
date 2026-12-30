@@ -196,17 +196,25 @@ function WalkthroughOverviewStrip(props: Readonly<{
     if (!props.open) return <View testID="walkthrough-overview" style={styles.overview}>{toggle}</View>;
     const tiles = props.files.map((file) => {
         const outlined = highlighted ? file.stopIds.includes(highlighted.id) : false;
+        const testID = `walkthrough-overview-file-${file.path}`;
+        const firstStopId = file.stopIds[0];
+        const content = (
+            <>
+                <Miniature file={file} size="tile" outlined={outlined} />
+                <Text style={styles.tileLabel} numberOfLines={1}>{file.label}</Text>
+            </>
+        );
+        if (!firstStopId) return <View key={file.path} testID={testID} style={styles.tileFrame}>{content}</View>;
         return (
             <HappierPressable
                 key={file.path}
-                testID={`walkthrough-overview-file-${file.path}`}
+                testID={testID}
                 accessibilityRole="button"
                 accessibilityLabel={file.label}
-                onPress={() => { if (file.stopIds[0]) props.onSelectStop(file.stopIds[0]); }}
+                onPress={() => props.onSelectStop(firstStopId)}
                 style={styles.tileFrame}
             >
-                <Miniature file={file} size="tile" outlined={outlined} />
-                <Text style={styles.tileLabel} numberOfLines={1}>{file.label}</Text>
+                {content}
             </HappierPressable>
         );
     });

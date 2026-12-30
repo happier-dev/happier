@@ -1,4 +1,3 @@
-// @happier-test-preparation source
 // Probes authored graphs with installed tooling; no workspace dist/publication inputs.
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
@@ -278,6 +277,33 @@ function collectUiWebGraph(entries, platform = 'web') {
     entries.forEach(file => visit(join(repoRoot, file)));
     return { graph, required };
 }
+
+test('stored pictures keep the native pixel decoder and its dependencies out of the web graph', () => {
+    const media = 'apps/ui/sources/components/ui/media';
+    const entry = join(repoRoot, media, 'StoredImagePicture.tsx');
+    const nativeDecoder = join(repoRoot, media, 'PixelatedPicture.tsx');
+    const decoderImport = collectEmittedImports(entry).find(({ path }) => path === './PixelatedPicture');
+    assert.ok(decoderImport && !decoderImport.dynamic, 'the stored picture uses the platform renderer');
+    for (const platform of ['ios', 'android']) {
+        assert.equal(resolveUiSource(entry, join(dirname(entry), decoderImport.path), platform)?.filePath,
+            nativeDecoder, `${platform} retains the native pixel decoder`);
+    }
+
+    const { graph } = collectUiWebGraph([
+        relative(repoRoot, entry),
+        'apps/ui/index.ts',
+        'apps/ui/sources/app/_layout.tsx',
+        'apps/ui/sources/app/(app)/_layout.tsx',
+        `${media}/stage/MediaStage.tsx`,
+        `${media}/ImageWell.tsx`,
+    ]);
+    assert.ok(!graph.has(nativeDecoder), 'no web reader resolves the native pixel decoder');
+    const webDecoder = join(repoRoot, media, 'PixelatedPicture.web.tsx');
+    assert.ok(graph.get(entry).some(({ file }) => file === webDecoder));
+    const nativePackages = new Set(['@shopify/react-native-skia', 'expo-file-system']);
+    assert.deepEqual([entry, webDecoder].flatMap(file => collectEmittedImports(file))
+        .filter(({ path }) => nativePackages.has(path)), []);
+});
 
 test('mounted native Action approval summaries do not import their preview Card', () => {
     const entry = 'apps/ui/sources/components/approvals/useActionApprovalContinuation.ts';

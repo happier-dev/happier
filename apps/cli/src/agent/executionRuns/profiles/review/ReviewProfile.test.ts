@@ -8,6 +8,7 @@ import type { ExecutionRunStartRequest } from '@happier-dev/protocol';
 import type { ExecutionRunProfileStartParams } from '../ExecutionRunIntentProfile';
 import { resolveScmPullRequestReviewScope, ScmComparisonSchema, ScmDiffSummaryGenerateOutputSchema } from '@happier-dev/protocol';
 import { describe, expect, it, vi } from 'vitest';
+import { AGENT_TURN_OUTPUT_LIMIT } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 import { ReviewProfile } from './ReviewProfile';
 import { createExecutionRunSidechainStreamText } from '@/agent/runtime/bridges/executionRun/sidechainStreamText';
@@ -104,6 +105,25 @@ describe('ReviewProfile', () => {
     }) });
     expect(completed.structuredMeta?.payload).toMatchObject({
       questions: [{ id: 'question' }], assumptions: [{ id: 'assumption' }],
+    });
+  });
+  it.each([
+    ['{"findings":[', ',{"id":"unfinished","summary":"Cut off'],
+    ['{\n  "summary": "Inspected the changed paths.",\n  "findings": [', ', {"id":"unfinished","summary":"Cut off'],
+    ['{"findings":[', '],"questions":[{"id":"unfinished","text":"Cut off'],
+  ])('retains the finished finding when the Review hits its output limit (%s)', async (before, after) => {
+    const finding = { id: 'checked', title: 'Unclosed resource', summary: 'Close it before returning `"}`.',
+      severity: 'high', category: 'correctness' };
+    const finished = await ReviewProfile.onTerminal!({
+      start: { sessionId: null, runId: 'native', callId: 'native', sidechainId: 'native', intent: 'review',
+        backendId: 'codex', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, instructions: 'Review',
+        permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', startedAtMs: 1 },
+      rawText: before + JSON.stringify(finding) + after, finishedAtMs: 2, status: 'failed',
+      diagnostic: { code: AGENT_TURN_OUTPUT_LIMIT, message: 'Output limit reached.' },
+    });
+    expect(finished).toMatchObject({
+      status: 'succeeded',
+      structuredMeta: { kind: 'review_findings.v2', payload: { reviewOutcome: 'partial', findings: [finding] } },
     });
   });
   it.each(['selectedPaths', 'selectedFiles'])('refuses unsupported repository %s before preparing an engine Run', async key =>
@@ -308,6 +328,17 @@ describe('ReviewProfile', () => {
     expect(ReviewProfile.computeSidechainStreamText?.({ fullText: 'The config uses {"allow":true} exactly.' }))
       .toBe('The config uses {"allow":true} exactly.');
     });
+  });
+  it('hides quality-first Review output while retaining unrelated prose JSON', () => {
+    const project = createExecutionRunSidechainStreamText(ReviewProfile);
+    const prose = 'The config uses {"allow":true} exactly.';
+    let fullText = prose + '\n';
+    for (const chunk of ['{"qua', 'lity":', '{"status":"partial"}', ',"summary":"Review complete","findings":[]}']) {
+      const previousLength = fullText.length;
+      fullText += chunk;
+      expect(project(fullText, previousLength)).toBe(prose);
+    }
+    expect(ReviewProfile.computeSidechainStreamText?.({ fullText })).toBe(prose);
   });
   it('does not slice the growing structured suffix on Review stream appends', () => {
     const project = createExecutionRunSidechainStreamText(ReviewProfile);

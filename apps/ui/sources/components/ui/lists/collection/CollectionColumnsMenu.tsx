@@ -86,8 +86,8 @@ const TRAILING_EDGE_PORTAL = {
 
 const NO_EMPTY_COLUMNS: readonly string[] = Object.freeze([]);
 
-/** What a Collection's `onColumnsFit` last reported; `fittedIds` is `null` while its rows draw no columns. */
-export type CollectionColumnsFit = Readonly<{ fittedIds: readonly string[] | null; emptyIds: readonly string[] }>;
+/** The last measured fit. A list admits no columns, represented by an empty array. */
+export type CollectionColumnsFit = Readonly<{ fittedIds: readonly string[]; emptyIds: readonly string[] }>;
 
 /**
  * Holds a Collection's column fit for its Columns menu: pass `onColumnsFit` to the Collection and `fit` (`null` until
@@ -96,7 +96,7 @@ export type CollectionColumnsFit = Readonly<{ fittedIds: readonly string[] | nul
 export function useCollectionColumnsFit() {
   const [fit, setFit] = React.useState<CollectionColumnsFit | null>(null);
   const onColumnsFit = React.useCallback(
-    (fittedIds: readonly string[] | null, emptyIds: readonly string[]) => setFit({ fittedIds, emptyIds }),
+    (fittedIds: readonly string[] | null, emptyIds: readonly string[]) => setFit({ fittedIds: fittedIds ?? NO_EMPTY_COLUMNS, emptyIds }),
     [],
   );
   return { fit, onColumnsFit };
@@ -162,7 +162,8 @@ export function CollectionColumnsMenuButton(
 export function CollectionColumnsMenuTrigger(
   props: Readonly<{
     testID: string;
-    children: React.ReactNode;
+    /** Content that opens another page takes the function form and closes the menu as it leaves. */
+    children: React.ReactNode | ((close: () => void) => React.ReactNode);
     initiallyOpen?: boolean;
     label?: string;
     trigger?: 'icon' | 'labelled';
@@ -228,7 +229,7 @@ export function CollectionColumnsMenuTrigger(
         >
           {({ maxHeight }) => (
             <FloatingOverlay maxHeight={maxHeight} surfaceChrome="theme">
-              {props.children}
+              {typeof props.children === 'function' ? props.children(() => setOpen(false)) : props.children}
             </FloatingOverlay>
           )}
         </Popover>

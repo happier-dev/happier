@@ -160,6 +160,8 @@ function createSupervisorFake(): {
     const supervisor = {
         ensureTunnel,
         listTunnels,
+        canUseTunnel: (key: string, leaseId: string) => stored.lease?.key === key && stored.lease.leaseId === leaseId
+            && stored.lease.status === 'ready' && referenceCounts.has(leaseId),
         releaseTunnel,
         dispose,
         markSuspended,
@@ -297,6 +299,73 @@ describe('Iroh Home tunnel lifecycle runtime', () => {
             native.module.ensureHomeTunnel.mockRejectedValueOnce(new Error('Home start unavailable'));
             await expect(runtime.ensureHomeTunnel(request)).rejects.toThrow();
             expect(originsAtStop).toEqual([undefined]);
+            expect(profiles.getActiveServerSnapshot().runtimeOrigin).toBeUndefined();
+        } finally {
+            await runtime.dispose();
+        }
+    });
+
+    it('refuses to publish the replaced port of a verified native listener', async () => {
+        const home = await profiles.upsertServerProfile({ serverUrl: 'https://replaced-port.example.test', source: 'manual' });
+        await profiles.setActiveServerId(home.id, { scope: 'device' });
+        const native = createRecordingNativeLifecycle();
+        const runtime = createIrohHomeTunnelRuntime({
+            native: {
+                ...native.module,
+                getTunnelStatus: async (leaseId) => leaseId === 'native-lease-1' && closed
+                    ? null : { active: true, observedPath: 'direct' },
+            },
+        });
+        let closed = false;
+        setRuntimeFetch(async input => String(input).endsWith('/v1/features')
+            ? jsonResponse(200, identityFeaturesPayload(HOME_IDENTITY_A))
+            : jsonResponse(200, { ok: true }));
+        vi.useFakeTimers();
+        try {
+            const target = profiles.captureActiveServerRuntimeTarget();
+            const request = {
+                homeServerIdentityId: HOME_IDENTITY_A, endpoint: { endpointId: 'endpoint-a' },
+                canonicalServerUrl: home.serverUrl, verification: { kind: 'authenticated' as const, token: 'token-a' },
+            };
+            const old = await runtime.acquireHomeRuntimeOrigin(request);
+            await vi.advanceTimersByTimeAsync(0);
+            closed = true;
+            await vi.advanceTimersByTimeAsync(2_000);
+            expect(runtime.listTunnels().leases[0]?.status).toBe('stopped');
+            const replacement = await runtime.acquireHomeRuntimeOrigin(request);
+            expect(replacement.leaseId).toBe(old.leaseId);
+            expect(replacement.runtimeOrigin).not.toBe(old.runtimeOrigin);
+
+            await expect(runtime.publishHomeTunnel(old, target)).rejects.toThrow();
+            expect(profiles.getActiveServerSnapshot().runtimeOrigin).toBeUndefined();
+        } finally {
+            await runtime.dispose();
+        }
+    });
+
+    it('refuses to publish an admitted native listener already observed closed', async () => {
+        const home = await profiles.upsertServerProfile({ serverUrl: 'https://closed-before-publication.example.test', source: 'manual' });
+        await profiles.setActiveServerId(home.id, { scope: 'device' });
+        const native = createRecordingNativeLifecycle();
+        let active = true;
+        const runtime = createIrohHomeTunnelRuntime({
+            native: { ...native.module, getTunnelStatus: async () => active ? { active, observedPath: 'direct' } : null },
+        });
+        setRuntimeFetch(async input => String(input).endsWith('/v1/features')
+            ? jsonResponse(200, identityFeaturesPayload(HOME_IDENTITY_A))
+            : jsonResponse(200, { ok: true }));
+        vi.useFakeTimers();
+        try {
+            const target = profiles.captureActiveServerRuntimeTarget();
+            const lease = await runtime.acquireHomeRuntimeOrigin({
+                homeServerIdentityId: HOME_IDENTITY_A, endpoint: { endpointId: 'endpoint-a' },
+                canonicalServerUrl: home.serverUrl, verification: { kind: 'authenticated', token: 'token-a' },
+            });
+            await vi.advanceTimersByTimeAsync(0);
+            active = false;
+            await vi.advanceTimersByTimeAsync(2_000);
+            expect(runtime.listTunnels().leases[0]?.status).toBe('stopped');
+            await expect(runtime.publishHomeTunnel(lease, target)).rejects.toThrow();
             expect(profiles.getActiveServerSnapshot().runtimeOrigin).toBeUndefined();
         } finally {
             await runtime.dispose();

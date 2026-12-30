@@ -91,6 +91,7 @@ function createPgMockTx(params: Readonly<{
         causeEventPluginId: null,
         causeEventLocalId: null,
         causeScheduledFor: params.causeTriggerKind === 'schedule' ? now : null,
+        causeScheduleTimezone: null,
         causeSessionLifecycleEvent: null,
         causeSourceSessionId: null,
         causeSourceTurnId: null,

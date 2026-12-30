@@ -1,10 +1,9 @@
 import { readRecord, hasOwn } from '../inputs/inputRecords.js';
-import type { AccountSettings } from '../account/settings/accountSettings.js';
+import { tryNormalizeExecutionBackendOptionValue } from '../actions/resolveActionBackendTargetSelection.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ExecutionRunRetentionPolicySchema } from '../execution/runs/runPrimitives.js';
 import { MachineAgentExecutionStateV1Schema } from '../capabilities/machineAgentInventory.js';
-import { readReviewEngineOptionsV1, type ReviewStartInput, type ReviewReviewerSelectionV1 } from './reviewStart.js';
 import { PluginSourceCustodyV1Schema, pluginSourceCustodyV1Equal } from '../plugins/runtime/sourceCustody.js';
 import { PluginLocalizedStringV2Schema } from '../plugins/contributions/publicTypes.js';
 import { ExecutionRunProfileDescriptorSchema } from '../plugins/contributions/executionRunProfiles.js';
@@ -55,6 +54,7 @@ export const ReviewEngineListItemSchema = lazyZodSchema(() => z.strictObject({
   profileId: z.optional(z.string()),
   profileSourceCustody: z.optional(PluginSourceCustodyV1Schema),
   /** Optional acknowledgement for this start; the engine decides whether it is required at admission. */
+  // Legacy Daemons advertised this field. Current inventory does not publish it.
   costConsent: z.optional(z.strictObject({
     optionKey: z.string(),
     title: z.string(),
@@ -72,6 +72,18 @@ export const ReviewEngineProfileSelectionSchema = lazyZodSchema(() => z.strictOb
   profileSourceCustody: ReviewEngineListItemSchema.shape.profileSourceCustody,
 }));
 export type ReviewEngineProfileSelection = z.infer<typeof ReviewEngineProfileSelectionSchema>;
+
+/** One key for the saved and current names of the same backend target. */
+export function reviewEngineInventoryKeyV1(engineId: string): string {
+  return tryNormalizeExecutionBackendOptionValue(engineId) ?? engineId;
+}
+
+/** Match inventory rows across saved and current names for the same backend target. */
+export function matchReviewEngineInventoryIdV1(engineId: string) {
+  const key = reviewEngineInventoryKeyV1(engineId);
+  const matches = (id: string | undefined) => id !== undefined && reviewEngineInventoryKeyV1(id) === key;
+  return (row: Readonly<{ engineId?: string; value?: string }>) => matches(row.value) || matches(row.engineId);
+}
 
 /** Match an addressed Profile. A legacy row without custody can only describe a single candidate. */
 export function selectReviewEngineProfileRowV1<Row extends Pick<ReviewEngineListItem, 'profileId' | 'profileSourceCustody'>>(
@@ -118,44 +130,3 @@ export function resolveReviewNarratorPolicy(params: Readonly<{
   };
 }
 
-/** A paid Review engine exposes consent, but no estimate to compare with a budget. */
-export function resolveReviewCostConsentDefaultV1(explicit: boolean | undefined, preference: AccountSettings['paidAutomaticWorkV1'] | undefined): boolean {
-  return explicit ?? (preference?.mode === 'unlimited');
-}
-
-/** Refresh only the selected paid options; retained consent never admits another paid launch. */
-export function refreshReviewNewRoundCostConsentV1(input: ReviewStartInput,
-  selection: ReviewEngineInventory | ReviewEngineListItem, costConsent?: boolean): ReviewStartInput {
-  const engines = { ...input.engines };
-  const confirmed: Record<string, boolean> = {};
-  const refreshItem = (item: ReviewEngineListItem, reviewerEngineId?: string) => {
-    if (!item.costConsent) return;
-    const key = item.costConsent.optionKey;
-    confirmed[key] = costConsent === true;
-    for (const engineId of new Set([item.engineId, item.value, reviewerEngineId])) {
-      if (engineId && (engineId === reviewerEngineId || Object.hasOwn(engines, engineId))) {
-        engines[engineId] = { ...engines[engineId], [key]: costConsent === true };
-      }
-    }
-  };
-  // A native Run supplies its actual selected profile, independently of the retained roster.
-  if (!('items' in selection)) refreshItem(selection);
-  const refresh = (candidate: ReviewReviewerSelectionV1): ReviewReviewerSelectionV1 => {
-    if (candidate.kind !== 'engine') return candidate;
-    const profileId = candidate.profileId ?? input.profileId;
-    const items = 'items' in selection
-      ? profileId ? selection.selectionItems ?? selection.items : selection.items : [selection];
-    const matchesEngine = (item: ReviewEngineListItem) => item.engineId === candidate.engineId || item.value === candidate.engineId;
-    const item = 'items' in selection && profileId
-      ? selectReviewEngineProfileRowV1(items, { profileId, profileSourceCustody: candidate.profileSourceCustody ?? input.profileSourceCustody }, matchesEngine)
-      : items.find(matchesEngine);
-    if (!item?.costConsent) return candidate;
-    refreshItem(item, candidate.engineId);
-    // Preserve the reviewer's admitted JSON intersection; a spread widens opaque native option fields.
-    // Its own options replace the saved ones of its engine, so those must be carried in.
-    return Object.assign({}, candidate, { options: { ...readReviewEngineOptionsV1({ reviewers: [candidate], engines: input.engines }), [item.costConsent.optionKey]: costConsent === true } });
-  };
-  const reviewers = input.reviewers.map(refresh);
-  const steps = input.steps?.map(step => ({ ...step, reviewers: step.reviewers.map(refresh) }));
-  return { ...input, ...confirmed, engines, reviewers, ...(steps ? { steps } : {}) };
-}

@@ -43,6 +43,7 @@ describe('host Action confirmation in a transcript tool row', () => {
                 source: 'happier_action',
                 status: 'pending',
                 turnId: 'actionwait-turn',
+                requestCreatedAt: 41,
             },
         });
         const screen = await renderWithSessionTranscriptSource(
@@ -60,6 +61,7 @@ describe('host Action confirmation in a transcript tool row', () => {
             approved: decision === 'approve',
             decision: decision === 'approve' ? 'approved' : 'denied',
             turnId: 'actionwait-turn',
+            requestCreatedAt: 41,
         }]);
     });
 });

@@ -83,7 +83,7 @@ describe('HomeQrInviteV2 deep link', () => {
         };
         const result = buildRenderableHomeQrInviteDeepLink({ invite });
         expect(result).toMatchObject(renderable ? { ok: true } : { ok: false, reason: 'qr_unavailable' });
-        expect(result.link && parseHomeQrInviteDeepLink(result.link)?.invite).toEqual(invite);
+        expect('link' in result && parseHomeQrInviteDeepLink(result.link)?.invite).toEqual(invite);
     });
 
     it('preserves every Iroh reachability alternative in a renderable invite', () => {

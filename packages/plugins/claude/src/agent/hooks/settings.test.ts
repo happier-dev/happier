@@ -17,6 +17,8 @@ const WINDOWS_SESSION_HOOK_NAMES = [
     'StopFailure',
     'SessionEnd',
     'PostToolUse',
+    'PreCompact',
+    'PostCompact',
     'Notification',
     'SubagentStart',
     'SubagentStop',
@@ -72,7 +74,11 @@ describe('Claude hook settings leaf', () => {
         expect(Object.keys(sdkHooks.hooks)).toEqual(['SessionStart']);
         const sdkCallbacks = buildClaudeSdkSessionHooks();
         expect(sdkCallbacks.SessionStart).toBeUndefined();
-        const { Notification, ...terminalLifecycleHooks } = hooksJson.hooks;
+        const { Notification, PreCompact, PostCompact, ...terminalLifecycleHooks } = hooksJson.hooks;
+        expect(PreCompact?.[0]?.matcher).toBe('');
+        expect(PostCompact?.[0]?.matcher).toBe('');
+        expect(sdkCallbacks.PreCompact).toBeUndefined();
+        expect(sdkCallbacks.PostCompact).toBeUndefined();
         expect(Object.keys({ ...sdkHooks.hooks, ...sdkCallbacks }).sort()).toEqual(Object.keys(terminalLifecycleHooks).sort());
         expect(Notification?.[0]?.matcher).toBe('agent_needs_input');
         expect(Object.keys(sdkCallbacks).filter(event => event in sdkHooks.hooks)).toEqual([]);
@@ -85,6 +91,8 @@ describe('Claude hook settings leaf', () => {
             'SessionEnd',
             'PostToolUse',
             'Notification',
+            'PreCompact',
+            'PostCompact',
             'SubagentStart',
             'SubagentStop',
         ]) {

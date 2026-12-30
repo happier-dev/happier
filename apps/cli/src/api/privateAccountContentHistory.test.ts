@@ -84,7 +84,6 @@ describe('ordinary CLI private Account content after two replacements', () => {
     const name = 'Retained secret';
     const value = 'fixture-value';
     let revision = 1;
-    let displayName = name;
     let prepared: Awaited<ReturnType<typeof prepareSavedSecretResourceCreateForOperation>>;
     let currentEnvelope: NonNullable<typeof prepared.keyEnvelopes>[number] | undefined;
     let repairs = 0;
@@ -92,7 +91,7 @@ describe('ordinary CLI private Account content after two replacements', () => {
     const ordinaryRead = operation === 'read' || operation === 'recipient read';
     const recipient = operation === 'recipient' || operation === 'recipient read';
     const entry = (ready: boolean) => ({
-      source: 'shared_resource', ref, name: displayName, kind: 'token', relationship: recipient ? 'recipient' : 'owner',
+      source: 'shared_resource', ref, name: null, kind: 'token', relationship: recipient ? 'recipient' : 'owner',
       ownerAccountId: recipient ? 'other-account' : accountId, revision,
       materialStatus: ready ? 'ready' : 'preparing_encrypted_access',
       capabilities: { use: ready, reveal: ready, rename: !recipient, rotate: !recipient, manageAccess: !recipient, delete: !recipient },
@@ -176,7 +175,7 @@ describe('ordinary CLI private Account content after two replacements', () => {
         });
         const read = async (operationContext: ReturnType<typeof createOperation>) => {
           const snapshot = await readSavedSecretCatalogForOperation({ expectedScopeKey: scopeKey, operationContext, references: [{ ref }] });
-          return createSavedSecretMaterializerFromSnapshotV1(snapshot).resolve(ref);
+          return createSavedSecretMaterializerFromSnapshotV1(snapshot).resolveContent(ref);
         };
         if (ordinaryRead) await expect(read(createOperation(original))).resolves.toMatchObject({ status: 'ready' });
         state.replaced = true;
@@ -187,7 +186,10 @@ describe('ordinary CLI private Account content after two replacements', () => {
         const operationContext = createOperation(credentials);
         if (ordinaryRead) {
           const reopened = await read(operationContext);
-          expect(reopened.status === 'ready' && reopened.value === value).toBe(true);
+          if (reopened.status !== 'ready' || !('value' in reopened.content)) {
+            throw new Error('Expected the reopened scalar Saved Secret');
+          }
+          expect(reopened.content.value).toBe(value);
           await expect(read(createOperation({ ...installed, credentialProvenance: 'api_token' })))
             .rejects.toMatchObject({ reason: 'reference_unavailable' });
           expect(state.historyReads).toBe(1);
@@ -210,7 +212,7 @@ describe('ordinary CLI private Account content after two replacements', () => {
               expect(update.expectedRevision).toBe(revision);
               writes += 1;
               revision += 1;
-              displayName = update.displayName;
+              expect(update.displayName).toBeUndefined();
               prepared = { ...prepared, storedContent: update.storedContent };
               return { resourceId, revision };
             },
@@ -229,8 +231,8 @@ describe('ordinary CLI private Account content after two replacements', () => {
           }
           await expect(changed).resolves.toMatchObject({ secretId: resourceId, updatedAt: 2 });
           const reopened = await read(createOperation(installed));
-          expect(reopened.status === 'ready' && reopened.value === nextValue).toBe(true);
-          expect(displayName).toBe(operation === 'rename' ? 'Renamed fixture' : name);
+          expect(reopened).toMatchObject({ status: 'ready',
+            content: { name: operation === 'rename' ? 'Renamed fixture' : name, value: nextValue } });
         }
         expect(repairs).toBe(1);
         expect(writes).toBe(1);

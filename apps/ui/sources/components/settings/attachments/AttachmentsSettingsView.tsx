@@ -3,13 +3,14 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { FieldValueItem } from '@/components/ui/forms/FieldValueItem';
 import { t, type TranslationKeyNoParams } from '@/text';
-import { useSettingMutable } from '@/sync/domains/state/storage';
+import { useSetting, useSettingMutable } from '@/sync/domains/state/storage';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { Switch } from '@/components/ui/forms/Switch';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { SettingAnchor, SettingRow } from '@/components/settings/shell/SettingRow';
 import { ATTACHMENTS_SETTINGS } from '@/components/settings/attachments/attachmentsSettings';
+import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { normalizeAttachmentsUploadsWorkspaceRelativeDir } from '@happier-dev/protocol/account/settings/accountSettings';
 import { MAX_ATTACHMENT_UPLOAD_FILE_BYTES_V1 } from '@happier-dev/protocol/transfers/attachments/attachmentLimitsV1';
@@ -66,10 +67,11 @@ export const AttachmentsSettingsView = React.memo(function AttachmentsSettingsVi
     const attachmentsEnabled = useFeatureEnabled('attachments.uploads');
 
     const [uploadLocation, setUploadLocation] = useSettingMutable('attachmentsUploadsUploadLocation');
-    const [workspaceRelativeDir, setWorkspaceRelativeDir] = useSettingMutable('attachmentsUploadsWorkspaceRelativeDir');
+    const workspaceRelativeDir = useSetting('attachmentsUploadsWorkspaceRelativeDir');
     const [vcsIgnoreStrategy, setVcsIgnoreStrategy] = useSettingMutable('attachmentsUploadsVcsIgnoreStrategy');
     const [vcsIgnoreWritesEnabled, setVcsIgnoreWritesEnabled] = useSettingMutable('attachmentsUploadsVcsIgnoreWritesEnabled');
-    const [maxFileBytes, setMaxFileBytes] = useSettingMutable('attachmentsUploadsMaxFileBytes');
+    const maxFileBytes = useSetting('attachmentsUploadsMaxFileBytes');
+    const { setSetting } = useSettingActionFeedback();
     const [directoryError, setDirectoryError] = React.useState<string | null>(null);
     const [maxFileBytesError, setMaxFileBytesError] = React.useState<string | null>(null);
 
@@ -136,8 +138,7 @@ export const AttachmentsSettingsView = React.memo(function AttachmentsSettingsVi
                                 setDirectoryError(t('settingsAttachments.workspaceDirectory.uploadsDirectory.invalidDirectoryMessage'));
                                 return;
                             }
-                            setWorkspaceRelativeDir(normalized);
-                            return normalized;
+                            return setSetting(ATTACHMENTS_SETTINGS.settings.uploadsDirectory, normalized);
                         }}
                     />
                 </SettingAnchor>
@@ -198,8 +199,7 @@ export const AttachmentsSettingsView = React.memo(function AttachmentsSettingsVi
                                 }));
                                 return;
                             }
-                            setMaxFileBytes(parsed);
-                            return String(parsed);
+                            return setSetting(ATTACHMENTS_SETTINGS.settings.maxAttachmentSize, parsed);
                         }}
                     />
                 </SettingAnchor>

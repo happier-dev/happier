@@ -374,6 +374,192 @@ describe('global Voice post-End permission custody', () => {
         expect(routerPush).not.toHaveBeenCalled();
     });
 
+    it('shows and settles only the question available to the Task requester', async () => {
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { createPluginSurfaceSessionHandlers } = await import('@/components/plugins/surfaces/pluginSurfaceSessionState');
+        const { createPluginUiPrivatePresentationHost } = await import('@/components/plugins/surfaces/pluginUiPrivatePresentationHost');
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { createSessionAccessFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const account = await captureLazyActionAccountContext(serverIdA);
+        expect(account.accountLifetime.scope.accountId).toBe('account-a');
+        const installed = await captureLazyActionAccountContext(serverIdB);
+        expect(installed.accountLifetime.scope.accountId).toBe('account-b');
+
+        const questionNow = Date.now();
+        const request = { tool: 'AskUserQuestion', kind: 'user_action' as const, createdAt: questionNow - 10,
+            arguments: { questions: [{ question: 'Choose a destination', options: [{ label: 'Paris' }] }] } };
+        const base = createPendingPostEndSession();
+        const session = createSessionFixture({ ...base,
+            metadata: { name: 'Task worker', path: '/work/task', host: 'worker', machineId: 'shared-machine' },
+            activeAt: questionNow - 100, updatedAt: questionNow - 10, pendingRequestObservedAt: questionNow - 10,
+            pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 1,
+            agentState: { requests: { [REQUEST_ID]: request }, completedRequests: {} },
+        });
+        const denied = createSessionFixture({ ...session, id: 'hidden-question',
+            access: createSessionAccessFixture('view', { readTranscript: false }), agentState: {
+                requests: { [REQUEST_ID]: { ...request, arguments: { questions: [{ question: 'Private destination' }] } } },
+                completedRequests: {},
+            },
+        });
+        function publish(next: Session) {
+            storage.getState().applySessions([next]);
+        }
+        publish(denied);
+        externalQuestionSession = session;
+        storage.setState({ sessionListRowsByServerId: {
+            [serverIdA]: { [session.id]: buildSessionListRenderableFromSession(session) },
+        } });
+        expect(storage.getState().sessions[session.id]).toBeUndefined();
+        const host = createPluginUiPrivatePresentationHost(undefined, { automations: {
+            accountLifetime: account.accountLifetime, target: { kind: 'app' }, isCurrent: account.accountLifetime.isCurrent,
+        } });
+        type Candidate = { sessionId: string; requestId: string; detail: React.ReactNode };
+        const renderQuestion = (host as typeof host & {
+            renderSessionQuestion?: (input: { candidates: readonly Candidate[] }) => React.ReactNode;
+        }).renderSessionQuestion;
+        const deniedCandidate = { sessionId: denied.id, requestId: REQUEST_ID, detail: <Text>9 tasks wait</Text> };
+        const visibleCandidate = { sessionId: session.id, requestId: REQUEST_ID, detail: <Text>2 tasks wait</Text> };
+        const view = (candidates: readonly Candidate[]) =>
+            <AppPaneProvider>{renderQuestion?.({ candidates })}</AppPaneProvider>;
+        const screen = await renderScreen(view([deniedCandidate, visibleCandidate]));
+        expect(screen.getTextContent()).toBe('');
+        const linkedSession = createPluginSurfaceSessionHandlers({
+            accountScope: account.accountLifetime.scope, accountLifetime: account.accountLifetime,
+            isCurrent: account.accountLifetime.isCurrent, deliver() {},
+        });
+        try {
+            await act(async () => {
+                expect(await linkedSession.readSession(session.id, { includeActivity: false })).toMatchObject({
+                    taskClaimFacts: { questionPending: true },
+                });
+            });
+        } finally { linkedSession.dispose(); }
+        await vi.waitFor(() => expect(screen.findByTestId('ask-user-question.option:0:0')).not.toBeNull());
+        expect(screen.getTextContent()).toContain('2 tasks wait');
+        expect(screen.getTextContent()).not.toContain('9 tasks wait');
+        expect(screen.getTextContent()).not.toContain('Private destination');
+
+        await act(async () => publish(createSessionFixture({ ...session, access: createSessionAccessFixture('view') })));
+        expect(screen.getTextContent()).toContain('Choose a destination');
+        expect(screen.findByTestId('ask-user-question.submit')).toBeNull();
+
+        await act(async () => publish(session));
+        await screen.pressByTestIdAsync('ask-user-question.option:0:0');
+        await screen.pressByTestIdAsync('ask-user-question.submit');
+        await waitForHomeGovernance(() => expect(permissionRpc).toHaveBeenCalledWith(expect.objectContaining({
+            serverUrl: 'https://a.example.test', method: `${session.id}:${RPC_METHODS.SESSION_USER_ACTION_ANSWER}`,
+            params: expect.objectContaining({ id: REQUEST_ID, answers: { 'Choose a destination': ['Paris'] } }),
+        })));
+        const settle = (next: Session, id: string) => createSessionFixture({ ...next,
+            seq: next.seq + 1, agentStateVersion: next.agentStateVersion + 1, pendingUserActionRequestCount: 0,
+            agentState: { requests: {}, completedRequests: { [id]: { ...request, status: 'approved', completedAt: Date.now() } } },
+        });
+        const answered = settle(session, REQUEST_ID);
+        await act(async () => publish(answered));
+        expect(screen.findByTestId('user-action-prompt-card')).toBeNull();
+        expect(screen.getTextContent()).toBe('');
+
+        const externalId = 'external-finish';
+        const external = createSessionFixture({ ...session, seq: answered.seq + 1, agentStateVersion: answered.agentStateVersion + 1,
+            agentState: { requests: { [externalId]: request }, completedRequests: {} },
+        });
+        await act(async () => publish(external));
+        await screen.update(view([deniedCandidate, { ...visibleCandidate, requestId: externalId }]));
+        await vi.waitFor(() => expect(screen.findByTestId('user-action-prompt-card')).not.toBeNull());
+        await act(async () => publish(settle(external, externalId)));
+        expect(screen.getTextContent()).toBe('');
+        await screen.unmount();
+        const reopened = await renderScreen(view([deniedCandidate, { ...visibleCandidate, requestId: externalId }]));
+        expect(reopened.findByTestId('user-action-prompt-card')).toBeNull();
+        expect(reopened.getTextContent()).toBe('');
+    });
+
+    async function renderTaskQuestion(sessionIds: readonly string[], detail?: (sessionId: string) => React.ReactNode) {
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { createPluginUiPrivatePresentationHost } = await import('@/components/plugins/surfaces/pluginUiPrivatePresentationHost');
+        const { PluginUiPresentationHostProviderInternal } = await import('../../../../../../packages/plugin-ui/src/presentationHost/context');
+        const { SessionQuestion } = await import('@happier-dev/plugin-ui/components');
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { accountLifetime } = await captureLazyActionAccountContext(serverIdA);
+        const host = createPluginUiPrivatePresentationHost(undefined, { automations: {
+            accountLifetime, target: { kind: 'app' }, isCurrent: accountLifetime.isCurrent,
+        } });
+        return renderScreen(<AppPaneProvider>
+            <PluginUiPresentationHostProviderInternal host={host}>
+                <SessionQuestion candidates={sessionIds.map(sessionId => ({ sessionId, detail: detail?.(sessionId) }))} />
+            </PluginUiPresentationHostProviderInternal>
+        </AppPaneProvider>);
+    }
+
+    function createTaskQuestionSession(id: string, requestId: string): Session {
+        const now = Date.now();
+        return createSessionFixture({ ...createPendingPostEndSession(), id,
+            metadata: { name: 'Task worker', path: '/work/task', host: 'worker', machineId: 'shared-machine' },
+            activeAt: now - 100, updatedAt: now - 10, pendingRequestObservedAt: now - 10,
+            pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 1,
+            agentState: { requests: { [requestId]: {
+                tool: 'AskUserQuestion', kind: 'user_action', createdAt: now - 10,
+                arguments: { questions: [{ question: 'Choose a destination', options: [{ label: 'Paris' }] }] },
+            } }, completedRequests: {} },
+        });
+    }
+
+    it('mounts one transcript provider for the pending winner among 250 linked Sessions', async () => {
+        const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
+        const winner = createTaskQuestionSession('winning-task-session', REQUEST_ID);
+        const other = createTaskQuestionSession('later-task-session', REQUEST_ID);
+        const pendingPermission = createPendingPostEndSession();
+        const sessions = [
+            ...Array.from({ length: 248 }, (_, index) => createSessionFixture({
+                ...pendingPermission, metadata: winner.metadata, id: `task-session-${index}`,
+            })),
+            winner, other,
+        ];
+        storage.getState().applySessions(sessions);
+        const screen = await renderTaskQuestion(sessions.map(session => session.id));
+        await vi.waitFor(() => expect(screen.findByTestId('ask-user-question.option:0:0')).not.toBeNull());
+        expect(screen.findAllByType(AppSessionTranscriptSourceProvider).map(node => node.props.sessionId))
+            .toEqual([winner.id]);
+    });
+
+    it('skips an inactive Task Session with a retained question and only draws detail beside the active question', async () => {
+        const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
+        const inactive = createSessionFixture({ ...createTaskQuestionSession('inactive-task-session', REQUEST_ID), active: false, presence: 0 });
+        const active = createTaskQuestionSession('active-task-session', REQUEST_ID);
+        storage.getState().applySessions([inactive, active]);
+        const detail = (sessionId: string) => <Text>{`Tasks wait on ${sessionId}`}</Text>;
+
+        const screen = await renderTaskQuestion([inactive.id, active.id], detail);
+        await vi.waitFor(() => expect(screen.findAllByType(AppSessionTranscriptSourceProvider)).toHaveLength(1));
+        expect(screen.findAllByType(AppSessionTranscriptSourceProvider)[0]?.props.sessionId).toBe(active.id);
+        expect(screen.findByTestId('ask-user-question.option:0:0')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(`Tasks wait on ${active.id}`);
+        expect(screen.getTextContent()).not.toContain(`Tasks wait on ${inactive.id}`);
+        await screen.unmount();
+
+        const inactiveOnly = await renderTaskQuestion([inactive.id], detail);
+        expect(inactiveOnly.getTextContent()).toBe('');
+        expect(inactiveOnly.findAllByType(AppSessionTranscriptSourceProvider)).toHaveLength(0);
+    });
+
+    it('answers an attached background Run question with its Session request identity', async () => {
+        const { buildRunScopedExecutionPermissionRequestId } = await import('@happier-dev/protocol/execution/runs/runPrimitives');
+        const requestId = buildRunScopedExecutionPermissionRequestId({
+            runId: 'attached-run', controllerOccurrenceId: 'controller-occurrence', providerRequestId: 'provider-question',
+        });
+        const session = createTaskQuestionSession('attached-run-task-session', requestId);
+        storage.getState().applySessions([session]);
+        const screen = await renderTaskQuestion([session.id]);
+        await vi.waitFor(() => expect(screen.findByTestId('ask-user-question.option:0:0')).not.toBeNull());
+        await screen.pressByTestIdAsync('ask-user-question.option:0:0');
+        await screen.pressByTestIdAsync('ask-user-question.submit');
+        await waitForHomeGovernance(() => expect(permissionRpc).toHaveBeenCalledWith(expect.objectContaining({
+            serverUrl: 'https://a.example.test', method: `${session.id}:${RPC_METHODS.SESSION_USER_ACTION_ANSWER}`,
+            params: expect.objectContaining({ id: requestId, requestCreatedAt: session.agentState?.requests?.[requestId]?.createdAt,
+                answers: { 'Choose a destination': ['Paris'] } }),
+        })));
+    });
+
     it('hydrates and answers the original person question from a list-only row through the Inbox owner', async () => {
         const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
         const base = createPendingPostEndSession();
@@ -690,7 +876,7 @@ describe('global Voice post-End permission custody', () => {
                     excluding: null,
                     excludingAnsweredRequests: {
                         address: { serverId: serverIdA, sessionId: SESSION_ID },
-                        requestIds: new Set([REQUEST_ID]),
+                        occurrences: [expect.objectContaining({ serverId: serverIdA, sessionId: SESSION_ID, requestId: REQUEST_ID })],
                     },
                     afterAnswer: true,
                 }));
@@ -703,6 +889,7 @@ describe('global Voice post-End permission custody', () => {
                 method: `${SESSION_ID}:${RPC_METHODS.SESSION_PERMISSION_RESPOND}`,
                 params: {
                     id: REQUEST_ID,
+                    requestCreatedAt: NOW_MS - 10,
                     approved,
                     decision: rpcDecision,
                     answeringClientCategory: 'web',
@@ -748,7 +935,7 @@ describe('global Voice post-End permission custody', () => {
         expect(permissionRpc).toHaveBeenCalledWith(expect.objectContaining({
             serverUrl: 'https://b.example.test',
             method: `${SESSION_ID}:${RPC_METHODS.SESSION_PERMISSION_RESPOND}`,
-            params: { id: REQUEST_ID, approved: true, decision: 'approved', answeringClientCategory: 'web' },
+            params: { id: REQUEST_ID, requestCreatedAt: NOW_MS - 10, approved: true, decision: 'approved', answeringClientCategory: 'web' },
         }));
     });
 

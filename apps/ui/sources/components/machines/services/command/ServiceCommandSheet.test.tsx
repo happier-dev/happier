@@ -4,6 +4,7 @@ import sodium from 'libsodium-wrappers';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import type { WorkflowMachineCommandOutputV1 } from '@happier-dev/protocol/workflows/commandOutputV1';
 import {
   ExternalActionExecutionAuthorizationRequestV1Schema,
   ExternalActionRequestEnvelopeV1Schema,
@@ -11,7 +12,7 @@ import {
 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { ACTION_OPERATION_RPC_METHODS_V2, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2, ActionOperationSnapshotV1Schema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 
 import type { LibsodiumKeyPair } from '@/encryption/libsodium.lib';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
@@ -240,7 +241,7 @@ it('returns to the command output when a Machine asks for approval', async () =>
 });
 
 it("hands the typed words and the person's press to the Machine once, then shows the redacted output and exit code", async () => {
-  let output = {
+  let output: WorkflowMachineCommandOutputV1 = {
     exitCode: 0,
     stdout: 'Prisma schema loaded\nDatabase schema is up to date!\n',
     stderr: '',
@@ -273,22 +274,21 @@ it("hands the typed words and the person's press to the Machine once, then shows
     // The person's press is the approval: the daemon receives it as a present-user confirmation of this Action.
     expect(received[0]!.confirmedActionId).toBe(actionId);
     expect(screen.getTextContent()).toContain('Database schema is up to date!');
-    expect(screen.getTextContent()).toContain(
-      t('machineServices.command.redacted'),
-    );
+    expect(screen.getTextContent()).not.toContain(t('machineServices.command.redactedTruncated'));
     // Run again sends exactly one more exec and replaces the output with the new run's.
-    output = { exitCode: 1, stdout: '', stderr: 'Drift detected\n' };
+    output = { exitCode: 1, stdout: '', stderr: 'Drift detected\n', stderrTruncated: true };
     await screen.pressByTestIdAsync('service-command.run');
     await vi.waitFor(() =>
       expect(screen.getTextContent()).toContain('Drift detected'),
     );
+    expect(screen.getTextContent()).toContain(t('machineServices.command.redactedTruncated'));
     expect(received).toHaveLength(2);
   } finally {
     await screen.unmount();
   }
 });
 
-it('shows the retained service command exit while the original reply is held', async () => {
+it.each([false, true])('handles Activity settlement ahead of the live reply (incomplete masking: %s)', async incomplete => {
   const admitted = createDeferred<ActionOperationSnapshotV1>();
   const releaseReply = createDeferred<void>();
   operationRpc.request.mockImplementation(async request => {
@@ -306,9 +306,11 @@ it('shows the retained service command exit while the original reply is held', a
       version: 1, operationId: 'service-command-operation', requestId: envelope.requestId,
       revision: 2, actionId, state: 'succeeded', cancellation: 'supported', settledAt: 3,
       scope: { accountId: 'account', machineId: 'machine' }, title: 'Run a command', createdAt: 1, startedAt: 2,
-      result: { exitCode: 7, stdout: 'retained service output\n', stderr: 'command warning\n' },
+      result: incomplete ? { exitCode: 7, secretMasking: 'incomplete' }
+        : { exitCode: 7, stdout: 'retained service output\n', stderr: 'command warning\n' },
     });
     await releaseReply.promise;
+    if (incomplete) return { exitCode: 7, stdout: 'private live service output', stderr: '', secretMasking: 'incomplete' };
     throw new TypeError('Service command response lost');
   });
   const screen = await render();
@@ -317,6 +319,16 @@ it('shows the retained service command exit while the original reply is held', a
     await vi.waitFor(() => expect(screen.findHostByTestId('service-command.run')!.props.accessibilityState?.disabled).toBe(false));
     await screen.pressByTestIdAsync('service-command.run');
     await vi.waitFor(() => expect(received).toHaveLength(1));
+    if (incomplete) {
+      await vi.waitFor(() => expect(operationRpc.request.mock.calls.some(([request]) => request.method === ACTION_OPERATION_RPC_METHODS_V2.list)).toBe(true));
+      expect(screen.getTextContent()).not.toContain('private live service output');
+      releaseReply.resolve();
+      await vi.waitFor(() => {
+        expect(screen.getTextContent()).toContain('private live service output');
+        expect(screen.getTextContent()).toContain(t('machineServices.logs.maskingIncomplete'));
+      });
+      return;
+    }
     await vi.waitFor(() => {
       expect(screen.getTextContent()).toContain('retained service output');
       expect(screen.getTextContent()).toContain('command warning');
@@ -326,6 +338,74 @@ it('shows the retained service command exit while the original reply is held', a
     expect(screen.findHostByTestId('service-command.unknown')).toBeNull();
     expect(received).toHaveLength(1);
   } finally {
+    releaseReply.resolve();
+    await screen.unmount();
+  }
+});
+
+it('uses the same primary action to stop the command and shows its retained output', async () => {
+  const { installOwnMachineApprovalReplayBoundary } = await import('@/dev/testkit/harness/approvalInbox');
+  await installOwnMachineApprovalReplayBoundary({ harness: homes, serverId, accountId: 'account', machineId: 'machine' });
+  const admitted = createDeferred<ActionOperationSnapshotV1>();
+  const settled = createDeferred<ActionOperationSnapshotV1>();
+  const releaseReply = createDeferred<void>();
+  const releaseStop = createDeferred<void>();
+  operationRpc.request.mockImplementation(async request => {
+    if (request.method === ACTION_OPERATION_RPC_METHODS_V1.cancel) {
+      expect(request.payload).toEqual({ operationId: 'running-service-command' });
+      await releaseStop.promise;
+      return { kind: 'requested' };
+    }
+    if (request.method === ACTION_OPERATION_RPC_METHODS_V2.list && request.payload && typeof request.payload === 'object'
+      && 'requestIdentity' in request.payload) {
+      return { items: [await admitted.promise], nextCursor: null };
+    }
+    if (request.method === ACTION_OPERATION_RPC_METHODS_V2.get) {
+      const waits = request.payload && typeof request.payload === 'object'
+        && 'waitForTerminal' in request.payload && request.payload.waitForTerminal === true;
+      return { kind: 'found', operation: await (waits ? settled.promise : admitted.promise) };
+    }
+    return { items: [], nextCursor: null };
+  });
+  const received = answerExec(async envelope => {
+    admitted.resolve({
+      version: 1, operationId: 'running-service-command', requestId: envelope.requestId,
+      revision: 1, actionId, state: 'running', cancellation: 'supported',
+      scope: { accountId: 'account', machineId: 'machine' }, title: 'Run a command', createdAt: 1, startedAt: 2,
+    });
+    await releaseReply.promise;
+    return { exitCode: 0, stdout: '', stderr: '' };
+  });
+  const screen = await render();
+  try {
+    screen.changeTextByTestId('service-command.input', 'sleep 60');
+    await vi.waitFor(() => expect(screen.findHostByTestId('service-command.run')?.props.accessibilityState?.disabled).toBe(false));
+    await screen.pressByTestIdAsync('service-command.run');
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    await vi.waitFor(() => {
+      expect(screen.getTextContent()).toContain(t('inbox.actionOperations.cancel.stop'));
+      expect(screen.findHostByTestId('service-command.run')?.props.accessibilityState?.disabled).toBe(false);
+    });
+    expect(screen.getTextContent()).toContain(t('machineServices.command.continuesInActivity'));
+    await screen.pressByTestIdAsync('service-command.run');
+    await vi.waitFor(() => {
+      expect(operationRpc.request.mock.calls.some(([request]) => request.method === ACTION_OPERATION_RPC_METHODS_V1.cancel)).toBe(true);
+      expect(screen.getTextContent()).toContain(t('machineServices.state.stopping'));
+      expect(screen.findHostByTestId('service-command.run')?.props.accessibilityState?.disabled).toBe(true);
+    });
+    const running = await admitted.promise;
+    await act(async () => {
+      releaseStop.resolve();
+      settled.resolve(ActionOperationSnapshotV1Schema.parse({ ...running, state: 'cancelled',
+        revision: 2, settledAt: 3, result: { exitCode: 143, stdout: 'partial command output', stderr: '' } }));
+    });
+    await vi.waitFor(() => {
+      expect(screen.getTextContent()).toContain('partial command output');
+      expect(screen.getTextContent()).toContain(t('machineServices.state.stopped'));
+    });
+    expect(received).toHaveLength(1);
+  } finally {
+    releaseStop.resolve();
     releaseReply.resolve();
     await screen.unmount();
   }

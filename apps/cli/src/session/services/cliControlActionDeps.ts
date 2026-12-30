@@ -315,7 +315,13 @@ export function createCliControlActionDeps(
       }
     }),
 
-    sessionModeSet: async ({ sessionId, modeId }) => {
+    sessionModeSet: async ({ sessionId, modeId, context }) => {
+      if (params.enterCurrentSessionPlan && context?.surface === 'agent'
+        && context.actionCaller?.kind === 'session' && context.actionCaller.sessionId === params.sessionId
+        && sessionId === params.sessionId) {
+        const result = await params.enterCurrentSessionPlan(modeId);
+        if (result !== undefined) return result;
+      }
       if (!params.credentials) {
         return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       }

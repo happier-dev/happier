@@ -67,9 +67,9 @@ function readStringPropertyBestEffort(value: object, key: 'message' | 'name' | '
  * Errors are therefore described here, at the boundary, once, at any depth.
  */
 function isErrorLikeForLog(value: unknown): value is object {
-  if (value instanceof Error) return true
   if (!value || typeof value !== 'object') return false
   try {
+    if (value instanceof Error) return true
     // Cross-realm Errors fail `instanceof`, so shape is the only usable test.
     return 'stack' in value && 'message' in value
   } catch {
@@ -91,9 +91,14 @@ function describeErrorForLog(error: object): Record<string, unknown> | undefined
   const message = readStringPropertyBestEffort(error, 'message')
   // `stack` normally opens with `name: message`, but a cross-realm or trimmed
   // Error may carry only one of the three, so each is emitted on its own.
-  const stack = readStringPropertyBestEffort(error, 'stack')
+  let stack = readStringPropertyBestEffort(error, 'stack')
   const code = readUnknownPropertyBestEffort(error, 'code')
   const cause = readUnknownPropertyBestEffort(error, 'cause')
+  const causeStack = isErrorLikeForLog(cause) ? readStringPropertyBestEffort(cause, 'stack') : null
+  const repeatedCause = causeStack ? `\nCaused by: ${causeStack}` : null
+  if (stack && repeatedCause && stack.endsWith(repeatedCause)) {
+    stack = stack.slice(0, -repeatedCause.length)
+  }
   return {
     ...(name ? { name } : {}),
     ...(message ? { message } : {}),
@@ -101,6 +106,17 @@ function describeErrorForLog(error: object): Record<string, unknown> | undefined
     ...(typeof code === 'string' || typeof code === 'number' ? { code } : {}),
     ...(cause === undefined ? {} : { cause }),
     failureCause: readSessionRuntimeFailureCause(error) ?? projectActionFailureCauseV1(error, 'cli.log'),
+  }
+}
+
+function formatConsoleArgument(value: unknown, diagnostic: boolean): unknown {
+  if (typeof value === 'string') return diagnostic ? redactBugReportSensitiveText(value) : value
+  if (value === null || typeof value !== 'object') return value
+
+  try {
+    return redactBugReportSensitiveText(safeJsonStringify(value, 2, describeErrorForLog))
+  } catch {
+    return '[Unreadable log argument]'
   }
 }
 
@@ -226,14 +242,21 @@ async function pruneCurrentProcessLogsBestEffort(currentLogPath: string): Promis
     const keepCount = resolveDaemonLogKeepCount()
     if (keepCount === undefined) return
     const stderrLogPath = process.env[DAEMON_STDERR_LOG_PATH_ENV]
-    await pruneLogs({ dir: logsDir, suffix: DAEMON_LOG_SUFFIX, keepCount, keepPath: currentLogPath, keepPaths: stderrLogPath ? [stderrLogPath] : [] })
+    await pruneLogs({
+      dir: logsDir, suffix: DAEMON_LOG_SUFFIX, keepCount, keepPath: currentLogPath,
+      keepPaths: stderrLogPath ? [stderrLogPath] : [],
+      resolveKeepPaths: names => resolveLiveProcessLogKeepPaths(logsDir, names),
+    })
     return
   }
   const keepCount = resolveSessionLogKeepCount()
   if (keepCount === undefined) return
   await pruneLogs({
     dir: logsDir, suffix: LOG_FILE_SUFFIX, excludeSuffix: DAEMON_LOG_SUFFIX, keepCount, keepPath: currentLogPath,
-    keepPaths: [...resolveCrashedSessionLogKeepPaths(logsDir), ...resolveLiveProcessLogKeepPaths(logsDir)],
+    resolveKeepPaths: names => [
+      ...resolveCrashedSessionLogKeepPaths(logsDir, process.env, names),
+      ...resolveLiveProcessLogKeepPaths(logsDir, names),
+    ],
   })
 }
 
@@ -653,30 +676,35 @@ export class Logger {
   }
   
   private logToConsole(level: 'debug' | 'error' | 'info' | 'warn', prefix: string, message: string, ...args: unknown[]): void {
+    // Unprefixed info is also used for terminal output.
+    const diagnostic = level !== 'info' || prefix !== ''
+    const consolePrefix = diagnostic ? redactBugReportSensitiveText(prefix) : prefix
+    const consoleMessage = diagnostic ? redactBugReportSensitiveText(message) : message
+    const consoleArgs = args.map(arg => formatConsoleArgument(arg, diagnostic))
     switch (level) {
       case 'debug': {
-        writeConsoleLogBestEffort(chalk.gray(prefix), message, ...args)
+        writeConsoleLogBestEffort(chalk.gray(consolePrefix), consoleMessage, ...consoleArgs)
         break
       }
 
       case 'error': {
-        writeConsoleErrorBestEffort(chalk.red(prefix), message, ...args)
+        writeConsoleErrorBestEffort(chalk.red(consolePrefix), consoleMessage, ...consoleArgs)
         break
       }
 
       case 'info': {
-        writeConsoleLogBestEffort(chalk.blue(prefix), message, ...args)
+        writeConsoleLogBestEffort(chalk.blue(consolePrefix), consoleMessage, ...consoleArgs)
         break
       }
 
       case 'warn': {
-        writeConsoleErrorBestEffort(chalk.yellow(prefix), message, ...args)
+        writeConsoleErrorBestEffort(chalk.yellow(consolePrefix), consoleMessage, ...consoleArgs)
         break
       }
 
       default: {
         this.debug('Unknown log level:', level)
-        writeConsoleLogBestEffort(chalk.blue(prefix), message, ...args)
+        writeConsoleLogBestEffort(chalk.blue(consolePrefix), consoleMessage, ...consoleArgs)
         break
       }
     }
@@ -712,9 +740,7 @@ export class Logger {
       try {
         return safeJsonStringify(arg, undefined, describeErrorForLog)
       } catch {
-        // Circular references, BigInt, exotic getters, etc.
-        if (arg && typeof arg === 'object' && 'stack' in arg) return (arg as Error).stack || String(arg)
-        return String(arg)
+        return '[Unreadable log argument]'
       }
     }).join(' ')}${formatHostedSessionLogTag()}\n`
     const logLine = this.redactFileOutput || !allowRemote
@@ -740,7 +766,7 @@ export class Logger {
 
   private handleFileWriteError(error: unknown): void {
     if (!this.hasLoggedFileWriteError) {
-      writeConsoleErrorBestEffort('[DEV MODE ONLY] Failed to append to log file:', error)
+      this.logToConsole('error', '', '[DEV MODE ONLY] Failed to append to log file:', error)
       this.hasLoggedFileWriteError = true
     }
   }

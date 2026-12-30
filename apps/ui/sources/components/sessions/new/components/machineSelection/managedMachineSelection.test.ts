@@ -42,7 +42,7 @@ describe('managed machine selection draft', () => {
         const preset = { retention: hours(1), stopWhenQuiet: true };
         const read = (patch: Partial<typeof receipt> | { retention: ReturnType<typeof hours> }, archiveEffect?: 'delete') => readScheduledPresetRule(
             createManagedMachineSelectionDraft({ selection, receipt: { ...receipt, ...patch }, ...(archiveEffect ? { archiveEffect } : {}) }), preset);
-        const rule = t('managedOneOff.scheduledUsesPreset', { rule: t('managedRetention.stopAfterUnused', { duration: formatRetentionDuration(3_600_000) }) });
+        const rule = t('managedOneOff.presetRuleStops', { duration: formatRetentionDuration(3_600_000) });
         expect(read({ retention: hours(2) })).toBe(rule);
         expect(read({ retention: hours(1) }, 'delete')).toBe(rule);
         expect(read({ retention: hours(1) })).toBeNull();

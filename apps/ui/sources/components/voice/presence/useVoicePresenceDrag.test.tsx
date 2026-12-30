@@ -98,6 +98,59 @@ describe('useVoicePresenceDrag reduced motion', () => {
         await hook.unmount();
     });
 
+    it('lets a tap finish without interrupting an in-flight web settle', async () => {
+        const onDragRelease = vi.fn();
+        const hook = await renderHook(() => useVoicePresenceDrag({
+            bounds: { minX: 12, maxX: 282, minY: 71, maxY: 394 },
+            initialPoint: { x: 120, y: 200 }, noDragRegions: [], onDragRelease,
+        }));
+        const handle = document.createElement('div');
+        handle.setAttribute('data-voice-orb', 'true');
+        document.body.appendChild(handle);
+        hook.getCurrent().dragTargetRef(handle as never);
+        try {
+            await act(async () => {
+                handle.dispatchEvent(pointerEvent('pointerdown', 120, 200, 0));
+                window.dispatchEvent(pointerEvent('pointermove', 150, 170, 20));
+                window.dispatchEvent(pointerEvent('pointerup', 150, 170, 40));
+            });
+            cancelled.length = 0;
+            await act(async () => {
+                handle.dispatchEvent(pointerEvent('pointerdown', 140, 180, 100));
+                window.dispatchEvent(pointerEvent('pointerup', 140, 180, 120));
+            });
+            expect(cancelled).toHaveLength(0);
+            expect(onDragRelease).toHaveBeenCalledTimes(1);
+        } finally {
+            hook.getCurrent().dragTargetRef(null);
+            handle.remove();
+            await hook.unmount();
+        }
+    });
+
+    it('keeps programmatic native placement after a tap', async () => {
+        platformState.os = 'ios';
+        const hook = await renderHook(() => useVoicePresenceDrag({
+            bounds: { minX: 12, maxX: 282, minY: 71, maxY: 394 },
+            initialPoint: { x: 120, y: 200 }, noDragRegions: [], onDragRelease: vi.fn(),
+            motionPolicy: 'snap',
+        }));
+        try {
+            const gesture = hook.getCurrent().gesture as unknown as {
+                __handlers: Record<string, (...args: unknown[]) => void>;
+            };
+            await act(async () => { hook.getCurrent().moveTo({ x: 240, y: 100 }); });
+            expect([hook.getCurrent().translateX.value, hook.getCurrent().translateY.value]).toEqual([240, 100]);
+            await act(async () => {
+                gesture.__handlers.onBegin({ absoluteX: 240, absoluteY: 100 });
+                gesture.__handlers.onFinalize({}, false);
+            });
+            expect([hook.getCurrent().translateX.value, hook.getCurrent().translateY.value]).toEqual([240, 100]);
+        } finally {
+            await hook.unmount();
+        }
+    });
+
     it('snaps web lift and release while keeping pointer movement direct', async () => {
         const hook = await renderHook(() => useVoicePresenceDrag({
             bounds: { minX: 12, maxX: 282, minY: 71, maxY: 394 },

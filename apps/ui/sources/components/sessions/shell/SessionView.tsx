@@ -5,6 +5,7 @@ import { SessionComposerSeatContext, useSessionComposerSeat } from '@/components
 import { useSessionManagedWakePresentation, type SessionManagedWakePresentation } from '@/components/sessions/pending/useSessionManagedWakePresentation';
 import { VisibleUsageLimitFailureContext } from '@/components/sessions/usageLimitRecovery/VisibleUsageLimitFailureContext';
 import { SessionManagedRunContext } from '@/components/sessions/pending/ManagedRunTranscriptSurface';
+import { SessionDeliveryFailureContext } from '@/components/sessions/pending/sessionDeliveryFailureContext';
 import { Typography } from "@/constants/Typography";
 import { SESSION_PLUGIN_UI_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { usePluginLocalizedTextResolver } from "@/sync/domains/plugins/ui/i18n";
@@ -32,7 +33,7 @@ import { useLocalServicePresentationFeatures } from '@/components/sessions/local
 import { SessionLineageBreadcrumb } from "@/components/sessions/work/SessionLineageBreadcrumb";
 import { PhoneOpenTabsRail } from "@/components/appShell/workspace/PhoneOpenTabsRail";
 import { SessionAllTabsOpenerBridge } from "@/components/sessions/shell/useSessionAllTabsOpener";
-import { useWorkflowMakeRepeatable } from "@/components/workflows/authoring/useWorkflowMakeRepeatable";
+import { useSessionUseAgain } from "@/components/sessions/work/useSessionUseAgain";
 import { mergeAbortSignals } from "@/utils/runtime/abortSignals";
 import { useOpenAttachedSessionTerminal } from "@/components/sessions/terminal/openAttachedSessionTerminal";
 import { ChatList, type TranscriptViewportChangeState } from "@/components/sessions/transcript/ChatList";
@@ -61,14 +62,16 @@ import { useSessionExecutionRunsSupported } from "@/hooks/server/useSessionExecu
 import { Modal } from "@/modal";
 import { resolveActionExecutionErrorMessage } from "@/sync/ops/actions/resolveActionExecutionFailureMessage";
 import { COMPOSER_SETTLED_APPROVAL_PRESENTATIONS, selectComposerApprovalAttention, TRANSCRIPT_SETTLED_APPROVAL_PRESENTATIONS } from "@/components/tools/shell/approvals/transcriptSettledApprovalPresentations";
-import { storage, useStorage, useEnabledAutomationsCountForSession, useComposerApprovalArtifactsForSession, useEndpointConnectivity, useIsDataReady, useLocalSetting, useTranscriptApprovalArtifactsForSession, useSessionPendingMessages, useSessionSelector, useSessionTranscriptCommittedPresence, useSessionTranscriptIds, useSessionVisibleReadSeq, useServerScopedMachineLabel, useSetting, useSyncError } from "@/sync/domains/state/storage";
+import { storage, useStorage, useComposerApprovalArtifactsForSession, useEndpointConnectivity, useIsDataReady, useLocalSetting, useTranscriptApprovalArtifactsForSession, useSessionPendingMessages, useSessionSelector, useSessionTranscriptCommittedPresence, useSessionTranscriptIds, useSessionVisibleReadSeq, useServerScopedMachineLabel, useSetting, useSyncError } from "@/sync/domains/state/storage";
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { StorageSubscriptionScope } from "@/sync/domains/state/storageSubscriptions";
 import type { StorageState } from "@/sync/store/types";
 import type { SessionRouteHydrationState } from "@/sync/domains/session/sessionRouteHydrationState";
 import { readSessionContentAvailability } from "@/sync/domains/session/encryptedContentAvailability";
 import { appendSessionDraftText } from "@/components/sessions/composer/sessionDraftAppendAction";
 import { Session } from "@/sync/domains/state/storageTypes";
-import { readSessionOwnerMetadataView } from "@/sync/domains/session/readSessionOwnerMetadataView";
+import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from "@/sync/domains/session/readSessionOwnerMetadataView";
+import { resolveAgentUiBehavior } from "@/agents/registry/registryUiBehavior";
 import { presentTranscriptLoadIssue } from '@/components/sessions/shell/transcriptLoadIssuePresentation';
 import { buildExternalSessionsAgentBrowseHref } from '@/components/sessions/external/browse/externalSessionBrowseNavigation';
 import { usePreferredLanguage } from '@/text';
@@ -84,7 +87,7 @@ import { NO_PERMISSION_COMPOSER, PermissionComposerPlacementContext } from '@/co
 import { SessionDiscussionSourceLinksProvider } from "@/components/discussions/SessionDiscussionSourceLinks";
 import { useSessionTranscriptSource } from "@/components/sessions/transcript/source/SessionTranscriptSourceContext";
 import { fireAndForget } from "@/utils/system/fireAndForget";
-import { runAfterInteractionsWithFallback } from "@/utils/timing/runAfterInteractionsWithFallback";
+import { useSessionPendingMessagesRead } from "@/components/sessions/transcript/source/useSessionPendingMessagesRead";
 import type { BrowserContextState } from "@/sync/domains/browser/context";
 import { SessionBrowserContextRuntimeProvider, type SessionBrowserContextRuntime, useSessionBrowserContextRuntime } from "@/components/sessions/browser/sessionBrowserContextRuntime";
 import { alertBrowserContextUnavailable } from "@/components/sessions/browser/alertBrowserContextUnavailable";
@@ -123,6 +126,8 @@ import { useAutomationsSupport } from "@/hooks/server/useAutomationsSupport";
 import { buildExactTurnAutomationRouteParams, EXACT_TURN_AUTOMATION_HEADER_ACTION_ID, readExactActiveParentTurn } from "@/components/automations/sessionLifecycle/exactTurnAutomationPrefill";
 import { SESSION_WORK_STATE_STATUS_BADGE_KEY } from "@/components/sessions/workState/sessionWorkStatePresentation";
 import { projectUiSessionAwareness } from "@/sync/domains/session/awareness/sessionAwareness";
+import { HandOverHeader, HandOverPage } from "@/components/sessions/stayInCharge/HandOverPage";
+import { useHandOverPageOpen } from "@/components/sessions/stayInCharge/handOverPageState";
 import { SessionWorkSourcesProvider, useSessionWorkSourcesOwner, useStableWorkSummary } from "@/components/sessions/work/sessionWorkSources";
 import type { SessionRunnerRuntimeStatusSnapshot } from "@/sync/domains/sessionRunnerRuntime/sessionRunnerRuntimeStatusRetention";
 import { useSessionRunnerRuntimeStatusRetention } from "@/components/sessions/sessionRunner/useSessionRunnerRuntimeStatusRetention";
@@ -146,8 +151,7 @@ import { useTerminalJumpShortcut } from "@/components/sessions/terminal/jump/use
 import { useSessionAddressForSessionId, useSessionPluginRuntime, type SessionPluginRuntimeState } from "@/components/sessions/plugins/useSessionPluginRuntime";
 import { createSessionPaneScopeId } from "@/components/sessions/panes/sessionPaneScopeId";
 import { SessionBoardControllerProvider, useMountedSessionBoardController } from "@/components/sessions/board/SessionBoardControllerProvider";
-import { SessionScreenTestIdsProvider } from "./sessionScreenTestIds";
-import { SessionSurfacePresenceProvider, useSessionSurfacePresence, useSessionSurfacePresenceSignal } from "./sessionSurfacePresence";
+import { SessionSurfacePresenceProvider, useSessionSurfacePresence, useSessionSurfacePresenceSignal, useSessionTranscriptPresentation } from "./sessionSurfacePresence";
 import { useSessionSurfaceActivation } from "./view/useSessionSurfaceActivation";
 import { useVisibleSessionTranscriptRefresh } from './view/useVisibleSessionTranscriptRefresh';
 import { resolveMultiPaneDeviceType } from "@/components/appShell/panes/layout/resolveMultiPaneDeviceType";
@@ -157,7 +161,7 @@ import { useExternalSessionRuntime } from "@/components/sessions/model/useExtern
 import { SessionExternalSessionRuntimeProvider } from "@/components/sessions/model/useSessionExternalSessionRuntime";
 import { useAuth } from "@/auth/context/AuthContext";
 import type { SessionParticipantTarget } from "@/sync/domains/session/participants/participantTargets";
-import type { PendingMessage } from "@/sync/domains/state/storageTypes";
+import type { DiscardedPendingMessage, PendingMessage } from "@/sync/domains/state/storageTypes";
 import { useSessionViewBootstrap } from "./view/useSessionViewBootstrap";
 import { SessionPaneUrlSyncHost } from "./view/SessionPaneUrlSyncHost";
 import { readUnseenExternalSessionProgress } from '@/sync/domains/session/readState/sessionViewerAttention';
@@ -186,6 +190,7 @@ import { SessionHandoffFailureNotice } from "@/components/sessions/handoff/Sessi
 import { createSessionAgentSignInRoute } from "@/components/sessions/presentation/sessionAgentAuthRequiredPresentation";
 import { dispatchProviderRecoveryAction, resolveSessionProviderRecoveryTarget } from '@/providers/connection/recovery';
 import { resolveResumeFailurePresentation } from "@/sync/domains/session/resume/resolveResumeFailurePresentation";
+import { MissingRegistryAgentNotice } from "@/components/settings/agents/add/MissingRegistryAgentNotice";
 import { resolveSessionActionDefaultBackend, resolveSessionActionDefaultTarget } from "@/sync/domains/session/resolveSessionActionDefaultBackend";
 import { buildPluginDetailRoute, storeMachineRouteParams } from "@/components/settings/plugins/model/pluginsSurfaceRoutes";
 import { SessionComputerPresenceLine } from "@/components/computer/SessionComputerPresenceLine";
@@ -227,6 +232,7 @@ import { SessionViewRouteLoading } from "@/components/sessions/shell/SessionView
 import { SurfaceStateCard } from "@/components/ui/surfaces/SurfaceStateCard";
 import { Icon, ICON_SIZE } from "@/components/ui/icons/Icon";
 import { useSessionComposerController, SessionAuthRecoveryBanner } from "@/components/sessions/composer/useSessionComposerController";
+import { TranscriptComposerAttachmentDisplayContext } from '@/components/sessions/transcript/composerAttachments/messageComposerAttachments';
 import type { SessionComposerModel, SessionComposerRenderer } from '@/components/sessions/composer/sessionComposerModel';
 import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 
@@ -261,6 +267,8 @@ type SessionViewProps = Readonly<{
     contentOverride?: React.ReactNode;
     /** Drawn under the Session header on every surface (a cockpit phone's top page strip). */
     headerAccessory?: React.ReactNode;
+    /** Publishes cockpit navigation for the same presentation that can show the header's page tabs. */
+    navigationPublication?: React.ReactNode;
     /** Seats the existing composer once in the session slot or its sheet, under these providers. */
     renderComposer?: SessionComposerRenderer;
     safeAreaTopMode?: 'internal' | 'external';
@@ -376,10 +384,6 @@ const SessionTerminalJumpShortcut = React.memo(function SessionTerminalJumpShort
     return null;
 });
 
-function SessionSurfaceTestIdsProvider(props: Readonly<{ children: React.ReactNode }>) {
-    return <SessionScreenTestIdsProvider enabled={useSessionSurfacePresence().focused}>{props.children}</SessionScreenTestIdsProvider>;
-}
-
 const SessionWorkspaceFileOriginReturn = React.memo(function SessionWorkspaceFileOriginReturn(props: Readonly<{ scopeId: string }>) {
     useWorkspaceFileOriginReturn(props.scopeId, useSessionSurfaceActive());
     return null;
@@ -412,21 +416,13 @@ const SessionContentOverrideViewedLifecycle = React.memo(function SessionContent
 const SessionPendingMessagesRefresh = React.memo(function SessionPendingMessagesRefresh({
     sessionId,
     sessionAccepted,
+    accountLifetime,
 }: Readonly<{
     sessionId: string;
     sessionAccepted: boolean;
+    accountLifetime: ServerAccountScopeLifetime | null;
 }>) {
-    const pendingVersion = useStorage((state) => state.sessions[sessionId]?.pendingVersion ?? null, { sessions: [sessionId] });
-
-    React.useEffect(() => {
-        if (!sessionAccepted) return;
-        return runAfterInteractionsWithFallback(() => {
-            fireAndForget(sync.fetchPendingMessages(sessionId, undefined, undefined, { reason: 'session_open' }), {
-                tag: 'SessionView.fetchPendingMessages',
-            });
-        });
-    }, [sessionAccepted, sessionId, pendingVersion]);
-
+    useSessionPendingMessagesRead(sessionId, accountLifetime, sessionAccepted);
     return null;
 });
 
@@ -475,14 +471,17 @@ function resolveSessionTranscriptTimeline({
     isLocallyAttached,
     pendingMessagesCount,
     committedMessagesCount,
+    onlyGoalNotes,
     asksProjectSetup,
-}: Omit<SessionTranscriptRenderStateInput, 'sessionId'> & Readonly<{ committedMessagesCount: number; asksProjectSetup: boolean }>) {
+}: Omit<SessionTranscriptRenderStateInput, 'sessionId'> & Readonly<{
+    committedMessagesCount: number; onlyGoalNotes: boolean; asksProjectSetup: boolean;
+}>) {
     const shouldForceRenderTranscriptFooter =
         isForkedSessionV1
         || asksProjectSetup
         || readExternalSessionLink(readSessionOwnerMetadataView(session)) !== null
         || readExternalSessionOperationPresentationFromMetadata(session.metadata) !== null
-        || ((session.seq ?? 0) > 0 && committedMessagesCount === 0);
+        || ((session.seq ?? 0) > 0 && committedMessagesCount === 0 && !onlyGoalNotes);
     const shouldRenderChatTimeline = !isEncryptedSessionLocked
         && shouldRenderChatTimelineForSession({
             committedMessagesCount,
@@ -498,9 +497,11 @@ function resolveSessionTranscriptTimeline({
 
 /** The timeline-or-placeholder decision only: it depends on emptiness, so arriving messages do not re-render it. */
 function useSessionTranscriptTimelineDecision({ sessionId, ...input }: SessionTranscriptRenderStateInput) {
-    const { hasCommittedMessages } = useSessionTranscriptCommittedPresence(sessionId);
+    const { hasCommittedMessages, onlyGoalNotes } = useSessionTranscriptCommittedPresence(sessionId);
     const asksProjectSetup = useSessionAsksProjectSetup(sessionId, input.session.serverId);
-    return resolveSessionTranscriptTimeline({ ...input, asksProjectSetup, committedMessagesCount: hasCommittedMessages ? 1 : 0 });
+    return resolveSessionTranscriptTimeline({
+        ...input, asksProjectSetup, onlyGoalNotes, committedMessagesCount: hasCommittedMessages && !onlyGoalNotes ? 1 : 0,
+    });
 }
 
 function useSessionTranscriptRenderState({
@@ -508,12 +509,14 @@ function useSessionTranscriptRenderState({
     ...input
 }: SessionTranscriptRenderStateInput) {
     const { ids: committedMessageIds, isLoaded } = useSessionTranscriptIds(sessionId);
+    const { onlyGoalNotes } = useSessionTranscriptCommittedPresence(sessionId);
+    const committedMessagesCount = onlyGoalNotes ? 0 : committedMessageIds.length;
     const asksProjectSetup = useSessionAsksProjectSetup(sessionId, input.session.serverId);
     const { shouldForceRenderTranscriptFooter, shouldRenderChatTimeline } = resolveSessionTranscriptTimeline({
-        ...input, asksProjectSetup, committedMessagesCount: committedMessageIds.length,
+        ...input, asksProjectSetup, onlyGoalNotes, committedMessagesCount,
     });
     return {
-        committedMessagesCount: committedMessageIds.length,
+        committedMessagesCount,
         isLoaded,
         shouldForceRenderTranscriptFooter,
         shouldRenderChatTimeline,
@@ -619,6 +622,7 @@ const SessionTranscriptContent = React.memo(function SessionTranscriptContent({
     routeHydrationPending,
 }: SessionTranscriptContentProps) {
     const transcriptSource = useSessionTranscriptSource();
+    const transcriptPresentation = useSessionTranscriptPresentation();
     const openToTranscriptTelemetryRef = React.useRef<{
         recorded: boolean;
         sessionId: string;
@@ -719,6 +723,7 @@ const SessionTranscriptContent = React.memo(function SessionTranscriptContent({
                     onViewportChange={onViewportChange}
                     onEditPendingMessage={onEditPendingMessage}
                     onJumpLanded={handleTranscriptJumpLanded}
+                    onFirstPaintRevealed={transcriptPresentation?.publish}
                     routeHydrationPending={routeHydrationPending}
                 />
             ) : null}
@@ -998,11 +1003,17 @@ const SessionTranscriptPlaceholder = React.memo(function SessionTranscriptPlaceh
     // "No messages yet" is a settled fact only once queued input has been read too: a cold open reads
     // the queue after the committed transcript, and a queued-only Session was flashing empty first.
     return isLoaded && pendingMessagesSettled ? (
-        <EmptyMessages session={session} />
+        <PresentedEmptyTranscript session={session} />
     ) : (
         <ActivitySpinner size="small" color={activityColor} />
     );
 });
+
+function PresentedEmptyTranscript({ session }: Readonly<{ session: Session }>) {
+    const publish = useSessionTranscriptPresentation()?.publish;
+    React.useEffect(() => { publish?.(); }, [publish]);
+    return <EmptyMessages session={session} />;
+}
 
 export const SessionView = React.memo((props: SessionViewProps) => {
     const sessionId = normalizeSessionId(props.id);
@@ -1054,6 +1065,8 @@ export const SessionView = React.memo((props: SessionViewProps) => {
     return (
         <SessionSurfacePresenceProvider
             sessionId={sessionId}
+            // A page in Chat's place (the phone's Overview) has no transcript to wait for.
+            transcriptAddressKey={props.contentOverride == null ? sessionSurfaceKey : undefined}
             focusedOverride={typeof props.surfaceFocusedOverride === 'boolean' ? props.surfaceFocusedOverride : null}
             visibleOverride={typeof props.surfaceVisibleOverride === 'boolean' ? props.surfaceVisibleOverride : null}
             sceneActive={typeof props.surfaceSceneActive === 'boolean' ? props.surfaceSceneActive : null}
@@ -1231,7 +1244,8 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
     const ownerMetadata = session
         ? readSessionOwnerMetadataView(session)
         : null;
-    const cloudSession = sessionUsesCloudRuntime(ownerMetadata);
+    const homeSession = session?.runtimePlacement?.kind === 'home';
+    const cloudSession = homeSession || sessionUsesCloudRuntime(ownerMetadata);
     const embedded = readEmbeddedSessionPresentation(props.presentation);
     const isDataReady = useIsDataReady();
     const { theme } = useUnistyles();
@@ -1405,7 +1419,8 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         sessionPath: cloudSession ? null : ownerMetadata?.path ?? null,
         sessionAccepted: session != null,
     });
-    const { messages: pendingMessages, isLoaded: pendingMessagesLoaded, readState: pendingReadState } = useSessionPendingMessages(sessionId);
+    const { messages: pendingMessages, discarded: discardedMessages, isLoaded: pendingMessagesLoaded, readState: pendingReadState } =
+        useSessionPendingMessages(sessionId, undefined, sessionAccountBinding?.scope ?? null);
     const managedWakePresentation = useSessionManagedWakePresentation({
         session: !headerBlockedSurface ? session : null,
         active: surfacePresentedSignal,
@@ -1438,6 +1453,14 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
     const attachmentsUploadsEnabled = !cloudSession && attachmentsUploadsFeatureEnabled
         && resolveEmbeddedComposerControls(embedded)?.attachments !== false;
     const attachmentsUploadsAvailable = attachmentsUploadsEnabled && attachmentsUploadsTransferAvailable;
+    const homePicturesTransferEnabled = useFeatureEnabled(homeSession ? 'attachments.homeSessionPictures' : null, {
+        scopeKind: 'spawn', serverId: currentSessionRouteServerId,
+    });
+    const homePictureMaxFileBytes = homeSession
+        && session.encryptionMode === 'plain' && homePicturesTransferEnabled
+        && resolveEmbeddedComposerControls(embedded)?.attachments !== false
+        ? resolveAgentUiBehavior(readSessionPresentationAgentId(session)).cloud?.inputPictures?.maxFileBytes
+        : undefined;
     const sessionBrowserContextRuntime = useSessionBrowserContextRuntime({
         // The runtime only serves this Session's own subtree (its composer and Browser pane); it is not a
         // focus-elected target, so a visible pane keeps it while another pane has focus.
@@ -1469,6 +1492,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         sessionId: acceptedSessionId,
         serverId: expectedRouteServerId ?? session?.serverId ?? null,
         ownerMetadata,
+        accountScope: sessionAccountBinding?.scope ?? null,
         runningWorkCount,
         agentActivity: sessionAgentActivity,
         enabled: acceptedSessionId !== '',
@@ -1477,10 +1501,6 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
     const shouldShowSubagentsButton = subagentCounts.total > 0 || sessionExecutionRunsSupported
         || hasSessionSubagentLaunchCards(session, sessionAccountBinding?.scope ?? null);
 
-    const sessionAutomationsEnabledCount = useEnabledAutomationsCountForSession(sessionId, {
-        enabled: showAutomations && acceptedSessionId !== '',
-        serverId: currentSessionRouteServerId ?? undefined,
-    });
     const paneRef = React.useRef(pane);
     paneRef.current = pane;
     // The mounted AppPane host owns pane selection and persistence. This
@@ -1538,16 +1558,18 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
     // The same exact-Home `sessions.board` decision the sidebar tab, the Details
     // destination, the Companion surfaces and the mobile Cockpit apply.
     const boardDestinationAvailable = useSessionBoardFeatureEnabled(currentSessionRouteServerId);
-    const repeatableWorkflow = useWorkflowMakeRepeatable({ sessionId, serverId: currentSessionRouteServerId });
+    const openSessionWork = React.useCallback(() => {
+        paneRef.current.openRight({ tabId: 'agents' });
+        paneRef.current.setRightTab('agents');
+    }, []);
+    const { item: useAgainItem, select: selectUseAgain, panel: useAgainPanel } = useSessionUseAgain({ sessionId, serverId: currentSessionRouteServerId ?? null, session,
+        accountScope: sessionAccountBinding?.scope ?? null, iconColor: theme.colors.text.secondary, loading: routeHydrationPending, openWork: openSessionWork, accountLifetime: sessionAccountBinding });
     const handleHeaderExtraItemSelect = React.useCallback((actionId: string, anchor?: ShareSheetAnchor) => {
         if (actionId === 'header.openRunningPrograms' && programsAvailable) {
             setProgramsPanel({ key: programsKey, fromOverflow: true });
             return true;
         }
-        if (actionId === 'header.makeRepeatable') {
-            repeatableWorkflow.openRepeatable();
-            return true;
-        }
+        if (selectUseAgain(actionId, anchor)) return true;
         if (actionId === 'header.openCollaboration') {
             openSessionCollaboration();
             return true;
@@ -1574,8 +1596,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
             return true;
         }
         if (actionId === 'header.openSubagents') {
-            paneRef.current.openRight({ tabId: 'agents' });
-            paneRef.current.setRightTab('agents');
+            openSessionWork();
             return true;
         }
         if (actionId === 'header.openAutomations') {
@@ -1615,7 +1636,8 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
     }, [
         programsAvailable,
         programsKey,
-        repeatableWorkflow.openRepeatable,
+        selectUseAgain,
+        openSessionWork,
         openSessionCollaboration,
         openSessionAccess,
         openSessionBoard,
@@ -1638,14 +1660,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
                 icon: <Icon name="list-bullets" size={16} color={theme.colors.text.secondary} />,
             });
         }
-        if (repeatableWorkflow.available) {
-            items.push({
-                id: 'header.makeRepeatable',
-                title: t('workflows.authoring.repeatable'),
-                subtitle: t('workflows.authoring.repeatableDescription'),
-                icon: <Icon name="arrows-clockwise" size={16} color={theme.colors.text.secondary} />,
-            });
-        }
+        if (useAgainItem) items.push(useAgainItem);
         if (attachedSessionTerminal.available) {
             items.push({
                 id: 'header.openAttachedSessionTerminal',
@@ -1669,7 +1684,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
             });
         }
         return items.length > 0 ? items : undefined;
-    }, [attachedSessionTerminal.available, mobileWorkspaceExperience, programsAvailable, repeatableWorkflow.available, showAutomations, showWorkspaceExperienceToggle, theme.colors.text.secondary, workspaceExperienceToggleLabelKey]);
+    }, [attachedSessionTerminal.available, mobileWorkspaceExperience, programsAvailable, showAutomations, showWorkspaceExperienceToggle, theme.colors.text.secondary, useAgainItem, workspaceExperienceToggleLabelKey]);
 
     const headerWorkspaceDisplay = useSessionWorkspaceDisplayPresentation({
         serverId: currentSessionRouteServerId,
@@ -1787,7 +1802,6 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         actionRailVisible,
         mobileTerminalTabAvailable: mobileTerminalTabAvailable || !headerTerminalAction.available,
         browserMenuEntryAvailable,
-        sessionAutomationsEnabledCount,
         sessionExecutionRunsSupported,
         showAutomations,
         shouldShowSubagentsButton,
@@ -1795,6 +1809,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         workSummary,
         navigateWithBlurOnWeb,
         handleHeaderExtraItemSelect,
+        openWork: openSessionWork,
         headerMenuExtraItems,
         taskSession: headerTaskSession,
         collaborationHeader,
@@ -1844,6 +1859,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         clientExecutableRegistrationRevision,
         currentSessionMachineId,
         handleHeaderExtraItemSelect,
+        openSessionWork,
         handleOpenSessionPluginSurface,
         headerPluginScopeIsCurrent,
         sessionAccountBinding,
@@ -1873,7 +1889,6 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         paneScopeId,
         routeHydrationState,
         stableSessionForHeader,
-        sessionAutomationsEnabledCount,
         sessionExecutionRunsSupported,
         sessionId,
         shouldShowSubagentsButton,
@@ -1903,12 +1918,14 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
                 overflowAnchorRef={programsOverflowAnchorRef}
                 onOpenChange={setProgramsOpen}
             />
+            {useAgainPanel}
             {headerProps.rightElement}
             <PaneMainHideButton color={theme.colors.chrome.header.foreground} />
         </>
     ), [
         theme.colors.chrome.header.foreground,
         headerProps.rightElement,
+        useAgainPanel,
         sessionId,
         paneScopeId,
         currentSessionRouteServerId,
@@ -1917,73 +1934,6 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         programsOpen,
         programsPanel?.fromOverflow,
         setProgramsOpen,
-    ]);
-
-    // Header - always shown on desktop/Mac, hidden in landscape mode only on actual phones.
-    // Phone: pulling the title down opens All tabs; the opener lives in a leaf so this screen never
-    // subscribes to the workspace's tab set.
-    const openAllTabsRef = React.useRef<(() => void) | null>(null);
-    const handlePullAllTabs = React.useCallback(() => { openAllTabsRef.current?.(); }, []);
-    const mayRenameFromHeader = !sessionWithheld && stableSessionForHeader?.access?.capabilities.renameSession === true;
-    const sessionHeader = React.useMemo(() => showTopHeader ? (
-        <View ref={programsOverflowAnchorRef} collapsable={false} style={{ zIndex: 1000 }} {...pane.overlayFocusReturnCaptureProps}>
-            {isTablet ? null : (
-                <SessionAllTabsOpenerBridge sessionId={sessionId} serverId={currentSessionRouteServerId || null} openRef={openAllTabsRef} />
-            )}
-            <SessionViewLiveStatusPaneHeader
-                {...headerProps}
-                rightElement={headerRightElement}
-                rename={mayRenameFromHeader
-                    ? { sessionId, serverId: currentSessionRouteServerId || null,
-                        presentation: isTablet && Platform.OS === 'web' ? 'inline' : 'prompt' }
-                    : undefined}
-                editBotFace={mayRenameFromHeader
-                    ? { sessionId, serverId: currentSessionRouteServerId || null, accountLifetime: sessionAccountBinding } : undefined}
-                agentIdentity={headerProps.agentId ? (
-                    // An accepted Make this a bot / regular session acknowledges itself on the mark (lab `b-promote`).
-                    <BotMarkerFeedback kind="mark" session={{ serverId: currentSessionRouteServerId, sessionId }}>
-                        <SessionAgentCatalogIdentityIcon
-                            agentId={headerProps.agentId}
-                            machineId={headerMachineTarget?.machineId ?? null}
-                            serverId={currentSessionRouteServerId}
-                            color={theme.colors.chrome.header.foreground}
-                            size={HEADER_BAND_IDENTITY_MARK_PX}
-                        />
-                    </BotMarkerFeedback>
-                ) : null}
-                // Wide headers show the root-first breadcrumb; a phone header names only who it reports to,
-                // one tappable line, as the desktop peek does (DA3 D15).
-                lineage={sessionWithheld ? undefined
-                    : <SessionLineageBreadcrumb sessionId={sessionId} serverId={currentSessionRouteServerId || null} presentation={isTablet ? 'breadcrumb' : 'manager'} />}
-                // A Session that runs in a sandbox names it after the folder and opens its detail (lab firstsend-chip).
-                sandbox={sessionWithheld ? undefined
-                    : <SessionHeaderSandboxChip sessionId={sessionId} serverId={currentSessionRouteServerId || null} />}
-                onBackPress={handleBackPress}
-                showBackButton={!isTablet}
-                includeTopInset={headerSafeAreaTopMode !== 'external'}
-                onPullAllTabs={isTablet ? undefined : handlePullAllTabs}
-            />
-            {isTablet ? null : <PhoneOpenTabsRail />}
-            {/* The Session's own page tabs touch the content they switch, under the app's open-tabs rail. */}
-            {sessionWithheld ? null : props.headerAccessory}
-        </View>
-    ) : null, [
-        props.headerAccessory,
-        handlePullAllTabs,
-        sessionId,
-        currentSessionRouteServerId,
-        handleBackPress,
-        headerMachineTarget?.machineId,
-        headerProps,
-        headerRightElement,
-        headerSafeAreaTopMode,
-        isTablet,
-        sessionAccountBinding,
-        mayRenameFromHeader,
-        sessionWithheld,
-        pane.overlayFocusReturnCaptureProps,
-        showTopHeader,
-        theme.colors.chrome.header.foreground,
     ]);
 
     const handleBlockedSurfaceAction = React.useCallback(async (
@@ -2076,13 +2026,83 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         return null;
     })();
 
+    const presentsSessionNavigation = sessionStateSurface === null || sessionStateSurface.state === 'loading';
+
+    // Header - always shown on desktop/Mac, hidden in landscape mode only on actual phones.
+    // Phone: pulling the title down opens All tabs; the opener lives in a leaf so this screen never
+    // subscribes to the workspace's tab set.
+    const openAllTabsRef = React.useRef<(() => void) | null>(null);
+    const handlePullAllTabs = React.useCallback(() => { openAllTabsRef.current?.(); }, []);
+    const mayRenameFromHeader = !sessionWithheld && stableSessionForHeader?.access?.capabilities.renameSession === true;
+    const sessionHeader = React.useMemo(() => showTopHeader ? (
+        <View ref={programsOverflowAnchorRef} collapsable={false} style={{ zIndex: 1000 }} {...pane.overlayFocusReturnCaptureProps}>
+            {isTablet ? null : (
+                <SessionAllTabsOpenerBridge sessionId={sessionId} serverId={currentSessionRouteServerId || null} openRef={openAllTabsRef} />
+            )}
+            <SessionViewLiveStatusPaneHeader
+                {...headerProps}
+                rightElement={headerRightElement}
+                rename={mayRenameFromHeader
+                    ? { sessionId, serverId: currentSessionRouteServerId || null,
+                        presentation: isTablet && Platform.OS === 'web' ? 'inline' : 'prompt' }
+                    : undefined}
+                editBotFace={mayRenameFromHeader
+                    ? { sessionId, serverId: currentSessionRouteServerId || null, accountLifetime: sessionAccountBinding } : undefined}
+                agentIdentity={headerProps.agentId ? (
+                    // An accepted Make this a bot / regular session acknowledges itself on the mark (lab `b-promote`).
+                    <BotMarkerFeedback kind="mark" session={{ serverId: currentSessionRouteServerId, sessionId }}>
+                        <SessionAgentCatalogIdentityIcon
+                            agentId={headerProps.agentId}
+                            machineId={headerMachineTarget?.machineId ?? null}
+                            serverId={currentSessionRouteServerId}
+                            color={theme.colors.chrome.header.foreground}
+                            size={HEADER_BAND_IDENTITY_MARK_PX}
+                        />
+                    </BotMarkerFeedback>
+                ) : null}
+                // Wide headers show the root-first breadcrumb; a phone header names only who it reports to,
+                // one tappable line, as the desktop peek does (DA3 D15).
+                lineage={sessionWithheld ? undefined
+                    : <SessionLineageBreadcrumb sessionId={sessionId} serverId={currentSessionRouteServerId || null} presentation={isTablet ? 'breadcrumb' : 'manager'} />}
+                // A Session that runs in a sandbox names it after the folder and opens its detail (lab firstsend-chip).
+                sandbox={sessionWithheld ? undefined
+                    : <SessionHeaderSandboxChip sessionId={sessionId} serverId={currentSessionRouteServerId || null} />}
+                onBackPress={handleBackPress}
+                showBackButton={!isTablet}
+                includeTopInset={headerSafeAreaTopMode !== 'external'}
+                onPullAllTabs={isTablet ? undefined : handlePullAllTabs}
+            />
+            {isTablet ? null : <PhoneOpenTabsRail />}
+            {/* The Session's own page tabs touch the content they switch, under the app's open-tabs rail. */}
+            {presentsSessionNavigation ? props.headerAccessory : null}
+        </View>
+    ) : null, [
+        props.headerAccessory,
+        presentsSessionNavigation,
+        handlePullAllTabs,
+        sessionId,
+        currentSessionRouteServerId,
+        handleBackPress,
+        headerMachineTarget?.machineId,
+        headerProps,
+        headerRightElement,
+        headerSafeAreaTopMode,
+        isTablet,
+        sessionAccountBinding,
+        mayRenameFromHeader,
+        sessionWithheld,
+        pane.overlayFocusReturnCaptureProps,
+        showTopHeader,
+        theme.colors.chrome.header.foreground,
+    ]);
+
     const cockpitSurfaceOverride = sessionStateSurface === null && Boolean(props.contentOverride);
 
     return (
         <SessionWorkSourcesProvider value={sessionWorkSources}>
         <SessionBrowserContextRuntimeProvider runtime={sessionBrowserContextRuntime}>
         <SessionExternalSessionRuntimeProvider value={externalSessionRuntime}>
-        <SessionSurfaceTestIdsProvider>
+            {presentsSessionNavigation ? props.navigationPublication : null}
             <SessionSurfaceActivationHost
                 sessionId={sessionId}
                 serverId={session?.serverId ?? currentSessionRouteServerId}
@@ -2104,6 +2124,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
                 <SessionPendingMessagesRefresh
                     sessionId={sessionId}
                     sessionAccepted={session != null}
+                    accountLifetime={sessionAccountBinding}
                 />
             ) : null}
             {session ? (
@@ -2206,11 +2227,13 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
                            initialAttachmentDrafts={props.initialAttachmentDrafts ?? null}
                            attachmentsUploadsEnabled={attachmentsUploadsEnabled}
                            attachmentsUploadsAvailable={attachmentsUploadsAvailable}
+                           homePictureMaxFileBytes={homePictureMaxFileBytes}
                            browserContextStateForComposer={browserContextStateForComposer}
                            browserContextComposerContext={browserContextComposerContext}
                            paneScopeId={paneScopeId}
                            sessionPluginRuntime={props.sessionPluginRuntime}
                            pendingMessages={pendingMessages}
+                           discardedMessages={discardedMessages}
                            pendingMessagesLoaded={pendingMessagesLoaded}
                            pendingReadState={pendingReadState}
                            showAutomations={showAutomations}
@@ -2239,7 +2262,6 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
                   )}
                 </PaneHeaderScrollScope>
             </View>
-        </SessionSurfaceTestIdsProvider>
         </SessionExternalSessionRuntimeProvider>
         </SessionBrowserContextRuntimeProvider>
         </SessionWorkSourcesProvider>
@@ -2258,15 +2280,19 @@ function SessionViewLoaded(props: Omit<Parameters<typeof SessionViewLoadedConten
     });
     const interaction = React.useMemo(
         () => narrowTranscriptInteractionForPresentation(deriveTranscriptInteractionFromSession(props.session, props.machineReachability, props.machinePower?.word), props.embedded, ownsComposerSeat),
-        [props.session.access, props.session.active, props.session.presence, props.machineReachability, props.machinePower?.word, props.embedded, ownsComposerSeat],
+        [props.session.access, props.session.active, props.session.presence, props.session.archivedAt, props.session.metadata,
+            props.session.ownerMetadataView, props.session.historicalContentReadOnly, props.session.latestTurnStatus, props.session.lastRuntimeIssue, props.machineReachability,
+            props.machinePower?.word, props.embedded, ownsComposerSeat],
     );
-    return <AppSessionTranscriptSourceProvider sessionId={props.sessionId} serverId={props.routeServerId ?? props.session.serverId} interaction={interaction} navigation={props.embedded?.navigation}>
-        <SessionDraftAdmissionContext.Provider value={ownsComposerSeat && draftHydrationAdmitted}>
-            <SessionDiscussionSourceLinksProvider sessionId={props.sessionId} serverId={props.routeServerId ?? props.session.serverId ?? null}>
-                <SessionViewLoadedContent {...props} ownsComposerSeat={ownsComposerSeat} />
-            </SessionDiscussionSourceLinksProvider>
-        </SessionDraftAdmissionContext.Provider>
-    </AppSessionTranscriptSourceProvider>;
+    return <SessionViewerSourceAccountScopeProvider accountLifetime={props.accountBinding}>
+        <AppSessionTranscriptSourceProvider sessionId={props.sessionId} serverId={props.routeServerId ?? props.session.serverId} interaction={interaction} navigation={props.embedded?.navigation}>
+            <SessionDraftAdmissionContext.Provider value={ownsComposerSeat && draftHydrationAdmitted}>
+                <SessionDiscussionSourceLinksProvider sessionId={props.sessionId} serverId={props.routeServerId ?? props.session.serverId ?? null}>
+                    <SessionViewLoadedContent {...props} ownsComposerSeat={ownsComposerSeat} />
+                </SessionDiscussionSourceLinksProvider>
+            </SessionDraftAdmissionContext.Provider>
+        </AppSessionTranscriptSourceProvider>
+    </SessionViewerSourceAccountScopeProvider>;
 }
 type SessionComposerView = ReturnType<typeof useSessionComposerController>['view'];
 const SessionComposerModelContext = React.createContext<SessionComposerModel | null>(null);
@@ -2302,13 +2328,17 @@ function SessionViewLoadedContent({ ownsComposerSeat, ...props }: Omit<React.Com
     // neither the controller nor the loaded frame.
     const presence = useSessionSurfacePresenceSignal();
     const seat = React.useContext(SessionComposerSeatContext);
-    const { composer, view, visibleUsageLimitFailure } = useSessionComposerController({ ...props, presence, ownsComposerSeat, readComposerSeatCurrent: seat.get });
+    const { composer, view, visibleUsageLimitFailure, renderPostedAttachmentSurface } = useSessionComposerController({ ...props, presence, ownsComposerSeat, readComposerSeatCurrent: seat.get });
     return <SessionComposerModelContext.Provider value={composer}>
         <PermissionComposerPlacementContext.Provider value={composer.permissionComposer ?? NO_PERMISSION_COMPOSER}>
             <SessionManagedRunContext.Provider value={composer.managedRun ?? null}>
-                <VisibleUsageLimitFailureContext.Provider value={visibleUsageLimitFailure}>
-                    <SessionViewLoadedFrame {...props} {...view} />
-                </VisibleUsageLimitFailureContext.Provider>
+                <SessionDeliveryFailureContext.Provider value={composer.deliveryFailure ?? null}>
+                    <VisibleUsageLimitFailureContext.Provider value={visibleUsageLimitFailure}>
+                        <TranscriptComposerAttachmentDisplayContext.Provider value={renderPostedAttachmentSurface}>
+                            <SessionViewLoadedFrame {...props} {...view} />
+                        </TranscriptComposerAttachmentDisplayContext.Provider>
+                    </VisibleUsageLimitFailureContext.Provider>
+                </SessionDeliveryFailureContext.Provider>
             </SessionManagedRunContext.Provider>
         </PermissionComposerPlacementContext.Provider>
     </SessionComposerModelContext.Provider>;
@@ -2441,11 +2471,13 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
     initialAttachmentDrafts: readonly AttachmentDraft[] | null;
     attachmentsUploadsEnabled: boolean;
     attachmentsUploadsAvailable: boolean;
+    homePictureMaxFileBytes: number | undefined;
     browserContextStateForComposer: BrowserContextState | null;
     browserContextComposerContext: SessionBrowserContextRuntime['composerContext'] | null;
     paneScopeId: string;
     sessionPluginRuntime: SessionPluginRuntimeState;
     pendingMessages: readonly PendingMessage[];
+    discardedMessages: readonly DiscardedPendingMessage[];
     pendingMessagesLoaded: boolean;
     pendingReadState: 'loading' | 'error' | undefined;
     showAutomations: boolean;
@@ -2475,6 +2507,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
     companionEdge: SessionCompanionEdge;
     openWorkStateRequestKey: number | null;
 } & SessionComposerView) {
+    const visibleFailure = React.useContext(VisibleSessionStartFailureContext);
     const { theme } = useUnistyles();
     const input = hasComposerInput ? <SessionComposerSlot renderComposer={renderComposer} /> : null;
     const presence = useSessionSurfacePresenceSignal();
@@ -2704,7 +2737,9 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
       const disabledPluginId = startFailureRecovery?.kind === 'plugin_disabled' ? startFailureRecovery.pluginId : null;
       const startFailureSignInRoute = startFailureNotice
           ? createSessionAgentSignInRoute(startFailureNotice.issue, ownerMetadata?.machineId, session.serverId) : null;
-      const startFailureBanner = startFailureNotice
+      const failureAlreadyVisible = visibleFailure?.code === startFailureNotice?.issue.code
+          && visibleFailure?.occurredAt === startFailureNotice?.issue.occurredAt;
+      const startFailureBanner = startFailureNotice && !failureAlreadyVisible
           ? <SessionStartFailureBanner notice={startFailureNotice} retry={startFailureRetry}
               {...(startFailureSignInRoute ? { signIn: () => router.push(startFailureSignInRoute as never) } : {})}
               {...(startFailureSignInRoute || startFailureNotice.recovery === 'choose_account'
@@ -2752,12 +2787,18 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
               )}
               {externalTranscriptSnapshotNotice}
               {authRecoveryNotice}{requesterRecoveryBanner}{recoveredHistoryBanner}{startFailureBanner}
+              {!embedded && hasWriteAccess && !session.active && !isEncryptedSessionLocked && sessionAccountScope ? (
+                  <MissingRegistryAgentNotice
+                      backendTarget={resolveSessionActionDefaultTarget(resolveSessionActionDefaultBackend({ session }))}
+                      scope={sessionAccountScope}
+                  />
+              ) : null}
               {sessionAccountScope && !isEncryptedSessionLocked
                   ? <SessionHandoffFailureNotice scope={sessionAccountScope} sessionId={sessionId} /> : null}
           </>
       );
       const content = (
-          <VisibleSessionStartFailureContext.Provider value={startFailureBanner ? startFailureNotice?.issue ?? null : null}>
+          <VisibleSessionStartFailureContext.Provider value={startFailureBanner ? startFailureNotice?.issue ?? visibleFailure : visibleFailure}>
               <SessionTranscriptContent
                   sessionId={sessionId}
                   sessionSurfaceKey={sessionSurfaceKey}
@@ -2933,12 +2974,16 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
         </>
     );
 
+    // Handing over is a page of this chat: it stands in the transcript's place, so the message field and a question stay.
+    const handOverAsked = useHandOverPageOpen({ sessionId, serverId: sessionAccountLifetime?.scope.serverId ?? '' });
+    const handOver = handOverAsked && !embedded ? sessionAccountLifetime : null;
+    const handOverPage = handOver ? <HandOverPage sessionId={sessionId} lifetime={handOver} scopeId={paneScopeId} /> : null;
     const main = (
         <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
             {/* The header and the desktop page tabs under it stay put: a page in this column starts below them. */}
             {/* The header opens the transcript column, so a docked Companion rail's width is left beside it on the
                 rail's side: its title and controls then stand on the transcript's column, as they do without the rail. */}
-            {embedded ? null : <PaneMainTopAnchor>
+            {embedded ? null : handOver ? <HandOverHeader sessionId={sessionId} serverId={handOver.scope.serverId} title={headerTitle} /> : <PaneMainTopAnchor>
                 <SessionHeaderBesideCompanionRail sessionId={sessionId} serverId={companionAddress?.serverId ?? null} paneScopeId={paneScopeId}>
                     <SessionHeaderSlot />
                 </SessionHeaderBesideCompanionRail>
@@ -2974,7 +3019,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
                     isForkedSessionV1={isForkedSessionV1}
                     isLocallyAttached={isLocallyAttached}
                     pendingMessagesCount={pendingMessages.length}
-                    content={content}
+                    content={handOver && deviceType !== 'phone' ? <>{content}{handOverPage}</> : content}
                     input={inputWithTranscriptSelection}
                     placeholder={placeholder}
                     isLandscape={isLandscape}
@@ -2989,6 +3034,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
             </SessionTranscriptSelectionBoundary>
             {/* The Session's floating viewer floats over this same positioning context (63s1/70s3). */}
             {embedded ? null : <SessionViewerHost sessionId={sessionId} serverId={sessionRouteServerId} pluginProjection={sessionPluginRuntime} />}
+            {deviceType === 'phone' ? handOverPage : null}
             </View>
             {embedded?.repliesBanner ?? null}
         </View>

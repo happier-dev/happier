@@ -80,7 +80,10 @@ export function useUntakenWebhookMessages(signal: AbortSignal): UntakenWebhookMe
  * messages comes first: starting it wouldn't change that. Otherwise the machine it waits for. A webhook connection waits only while messages are kept for it: an idle cloud
  * machine that is off is normal, a message wakes it. Any other connection reads nothing while its machine is off.
  */
-export function useConnectionWaiting(connection: WaitingConnection, messages: UntakenWebhookMessages, t: Translate): ConnectionWaiting | null {
+export function useConnectionWaiting(connection: WaitingConnection, messages: UntakenWebhookMessages, t: Translate): Readonly<{
+  waiting: ConnectionWaiting | null;
+  machine: PluginUiWaitingMachine | null;
+}> {
   const machineId = connection.enabled && connection.deletionState === 'none' ? connection.selectedMachineId : null;
   const machine = useWaitingMachine(machineId);
   const intakeOff = useMachineRoleOff(machineId, WORK_INTAKE_ROLE_ID);
@@ -92,7 +95,7 @@ export function useConnectionWaiting(connection: WaitingConnection, messages: Un
   }, [connection, machineState, read, webhook]);
   if (intakeOff !== null) {
     const { turnOn } = intakeOff;
-    return {
+    return { machine, waiting: {
       title: intakeOffTitle(intakeOff, t),
       reason: intakeOff.reason ?? t('plugins.channels.surface.intakeOffDescription', 'People who write get no answer until it does.'),
       tone: 'warning',
@@ -101,10 +104,10 @@ export function useConnectionWaiting(connection: WaitingConnection, messages: Un
       ...(turnOn === undefined ? (machine?.action === undefined ? {} : { action: machine.action }) : {
         action: { label: t('plugins.channels.surface.intakeTurnOn', 'Take in messages'), onPress: () => { if (!intakeOff.busy) void turnOn(); } },
       }),
-    };
+    } };
   }
-  return webhook && !messages.sourceInstanceIds.has(conversationConnectionWebhookSourceInstanceIdV1(connection.connectionId))
-    ? null : machine;
+  return { machine, waiting: webhook && !messages.sourceInstanceIds.has(conversationConnectionWebhookSourceInstanceIdV1(connection.connectionId))
+    ? null : machine };
 }
 
 /** `consequence: false` when the reason already says what follows for the people who write. */

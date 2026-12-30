@@ -86,11 +86,11 @@ export async function discoverScmRepositories(input: Readonly<{
             const { rootPath } = outcome;
             try {
               const origin = await runScmCommand({ bin: 'git', cwd: rootPath,
-                args: ['config', '--local', '--get', 'remote.origin.url'], signal: input.signal });
+                args: ['remote', 'get-url', 'origin'], signal: input.signal });
               input.signal?.throwIfAborted();
-              // Git's exit 1 with no diagnostic means this repository has no origin.
               if (!origin.success) {
-                if (origin.exitCode === 1 && !origin.stderr.trim()) return {};
+                // git remote exits 2 when the named remote is absent.
+                if (origin.exitCode === 2) return {};
                 return { skipped: { rootPath, errorCode: origin.executableMissing
                   ? SCM_OPERATION_ERROR_CODES.BACKEND_NOT_INSTALLED : SCM_OPERATION_ERROR_CODES.COMMAND_FAILED,
                   error: origin.stderr || 'Repository origin is unavailable.' } };

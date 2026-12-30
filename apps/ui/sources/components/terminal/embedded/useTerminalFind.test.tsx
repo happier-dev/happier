@@ -15,7 +15,37 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({ Platform: { OS: 'ios', select: <T,>(values: { ios?: T; native?: T; default?: T }) => values.ios ?? values.native ?? values.default } }));
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+const readClipboard = vi.hoisted(() => vi.fn());
+vi.mock('expo-clipboard', () => ({ getStringAsync: readClipboard }));
+
 describe('mounted terminal Find presentation', () => {
+    it('pastes the complete clipboard through the mounted tab menu', async () => {
+        const workspace = reduceSessionTerminalWorkspace(EMPTY_TERMINAL_WORKSPACE, {
+            type: 'open', terminal: { id: 'shell', target: { kind: 'workspace_shell' } },
+        });
+        const onPaste = vi.fn();
+        const noop = () => {};
+        const controller: EmbeddedTerminalPaneController = {
+            status: 'connected', error: null, detectedUrl: null, onInput: noop, onPaste,
+            onResize: noop, onReady: noop, onWriteComplete: noop, clearTerminal: noop,
+            requestRestart: noop, retryConnect: noop, dismissDetectedUrl: noop,
+        };
+        let menu: ReturnType<typeof useSessionTerminalTabMenu>;
+        function Pane() {
+            menu = useSessionTerminalTabMenu({ scopeId: 'menu-paste', workspace, tabs: [], run: noop });
+            const terminalRef = React.useRef(null);
+            useEmbeddedTerminalPresentation({ scopeId: 'menu-paste', terminalKey: 'shell', terminalId: 'shell',
+                available: true, presentationId: menu.presentationId, controller, terminalRef });
+            return null;
+        }
+        const screen = await renderScreen(<KeyboardShortcutProvider handlers={{}}><Pane /></KeyboardShortcutProvider>);
+        readClipboard.mockResolvedValueOnce('  echo hi\n').mockResolvedValueOnce('   ').mockResolvedValueOnce('');
+        for (let index = 0; index < 3; index++) {
+            await act(async () => menu.select(workspace.activeTabId!, 'paste'));
+        }
+        expect(onPaste.mock.calls).toEqual([['  echo hi\n'], ['   ']]);
+        await screen.unmount();
+    });
     it('focuses the same retained renderer only when its Shell becomes active', async () => {
         const focus = vi.fn();
         const terminalRef = { current: { focus, write: () => true, clear: () => {} } };

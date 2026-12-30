@@ -1,0 +1,352 @@
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowTriggerSetV1Schema, type WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+
+import { createMachineFixture, createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import type { Message } from '@happier-dev/session-core/messages';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+
+const viewport = vi.hoisted(() => ({ width: 1440, height: 900, scale: 1, fontScale: 1 }));
+type Call = Readonly<{ actionId: string; input: Record<string, unknown>; sessionId?: string }>;
+/** The Home behind the one Workflow Action dispatch, and the scheduler's own dates. */
+const server = vi.hoisted(() => ({ calls: [] as Call[], answer: (_call: Call): unknown => { throw new Error('unanswered'); } }));
+
+vi.mock('socket.io-client', async (importOriginal) => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({ useWindowDimensions: () => viewport }));
+vi.mock('@shopify/react-native-skia', async () => (await import('@/dev/testkit/mocks/reactNativeSkia')).createReactNativeSkiaMock());
+vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock());
+vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+vi.mock('@/components/ui/popover', async (importOriginal) => (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal, { maxHeight: 640, maxWidth: 320, placement: 'bottom' }));
+vi.mock('@/components/ui/popover/Popover', async (importOriginal) => (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal, { maxHeight: 640, maxWidth: 320, placement: 'bottom' }));
+vi.mock('@/sync/domains/workflows/callWorkflowAction', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/sync/domains/workflows/callWorkflowAction')>()),
+    callWorkflowAction: async (args: Readonly<{ actionId: string; input: Record<string, unknown>; context?: Readonly<{ defaultSessionId?: string }>; parseResult: (value: unknown) => unknown }>) => {
+        const call = { actionId: args.actionId, input: args.input, sessionId: args.context?.defaultSessionId };
+        server.calls.push(call);
+        return args.parseResult(server.answer(call));
+    },
+}));
+vi.mock('@/sync/api/automations/apiAutomations', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/sync/api/automations/apiAutomations')>()),
+    previewAutomationSchedule: async () => ({ status: 'ready', nextRunAt: Date.parse('2099-04-06T07:00:00Z'),
+        nextRunAts: [Date.parse('2099-04-06T07:00:00Z'), Date.parse('2099-05-04T07:00:00Z')] }),
+}));
+
+const home = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(home);
+await import('@/sync/syncEngine');
+const { getStorage } = await import('@/sync/domains/state/storageStore');
+const { setRuntimeFetch, resetRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+const { Modal, ModalProvider } = await import('@/modal');
+const { AuthProvider } = await import('@/auth/context/AuthContext');
+const { WorkflowActionError } = await import('@/sync/domains/workflows/workflowActionError');
+const { showRepeatResultSheet } = await import('./RepeatResultSheet');
+const { UseResultAgainButton } = await import('./UseResultAgainButton');
+const { AnswerResults } = await import('@/components/sessions/transcript/markers/AnswerResultsRow');
+const { createTestSessionTranscriptSource, wrapWithSessionTranscriptSource } = await import('@/dev/testkit/sessionTranscriptSource');
+const { RepeatResultLine } = await import('./RepeatResultButton');
+const { createRepeatResultForm, followRepeatResultSchedule } = await import('./repeatResult');
+const { buildTriggerTarget } = await import('../triggers/sessionTriggerForm');
+
+const SESSION = 'shop-session';
+const PROMPT = 'Tell me how our marketing went last month.';
+const HEADER = { v: 1, title: 'Marketing in February', mimeType: 'text/html', returned: { v: 1, at: 25, by: { kind: 'session', id: SESSION } } };
+const ARTIFACT: DecryptedArtifact = { id: 'report', title: 'Marketing in February', header: HEADER, rawHeader: HEADER, headerVersion: 1,
+    bodyVersion: 1, seq: 1, createdAt: 25, updatedAt: 25, isDecrypted: true };
+
+let serverId = '';
+let saved: WorkflowTriggerSetV1[] = [];
+let previousState = getStorage().getState();
+/** The Agent's own step that kept the page; it proves which turn made it. */
+const SAVED = { kind: 'tool-call', id: 'saved', localId: null, seq: 5, createdAt: 20, children: [], tool: { id: 'call', name: 'mcp__happier__action_execute', state: 'completed',
+    createdAt: 20, startedAt: 20, completedAt: 20, description: null, input: { actionId: 'artifact.publish_from_file', input: { path: 'report.html', title: 'Marketing in February' } },
+    result: { ok: true, result: { artifactId: 'report', revision: { headerVersion: 1, bodyVersion: 1 } } } } } as const;
+const TURN = { turnId: 'first', initiator: 'user', status: 'completed', startedAt: 10, updatedAt: 30, terminalAt: 30,
+    transcriptAnchors: { startUserMessageSeq: 4, startSeqInclusive: 4, endSeqInclusive: 6 } } as const;
+const readRow = () => ({ key: 'report', serverId, artifact: ARTIFACT, returned: { v: 1, at: 25, by: { kind: 'session', id: SESSION } }, returnedVersion: 1, latestVersion: 1 }) as const;
+const hosts = (screen: Awaited<ReturnType<typeof renderScreen>>, testID: string) => screen.findAllByTestId(testID).filter(node => typeof node.type === 'string');
+const written = () => server.calls.filter(call => call.actionId !== 'workflow.trigger.list');
+
+function savedSet(enabled: boolean, target: unknown, name: string | null = null, scheduleExpr = '0 9 * * 1#1'): WorkflowTriggerSetV1 {
+    return WorkflowTriggerSetV1Schema.parse({ automationId: 'repeat', scopeSessionId: SESSION, revision: 4, enabled, health: 'available', target,
+        ...(name ? { display: { name, description: null } } : {}),
+        triggers: [{ id: 'monthly', revision: 1, createdAt: 1, updatedAt: 1, triggerDefinitionEnvelope: null, kind: 'schedule', enabled,
+            schedule: { kind: 'cron', scheduleExpr, everyMs: null, timezone: 'Europe/Berlin' }, nextRunAt: Date.parse('2099-04-06T07:00:00Z') }] });
+}
+const DAILY = { kind: 'schedule', schedule: { repeat: 'daily', day: 1, hour: 9, minute: 0 }, expression: '0 9 * * *', timezone: 'Europe/Berlin' } as const;
+function readTarget(when?: typeof DAILY) {
+    const form = createRepeatResultForm({ result: readRow(), session: { serverId, sessionId: SESSION,
+        turns: [TURN],
+        messages: [{ kind: 'user-text', id: 'asked', localId: null, seq: 4, text: PROMPT, createdAt: 10 }, SAVED as unknown as Message] }, timezone: 'Europe/Berlin' });
+    const target = buildTriggerTarget((when ? followRepeatResultSchedule(form, when) : form).then);
+    if (!target) throw new Error('the fixture needs a runnable target');
+    return target;
+}
+async function openWindow() {
+    const screen = await renderScreen(<ModalProvider><></></ModalProvider>);
+    await act(async () => { showRepeatResultSheet(readRow()); });
+    await waitForHomeGovernance(() => { expect(screen.findByTestId('repeat-result.deck:date-0')).toBeTruthy(); });
+    return screen;
+}
+
+beforeEach(async () => {
+    previousState = getStorage().getState();
+    await home.reset();
+    serverId = await home.addHome({ name: 'Shop', serverUrl: `https://repeat-${crypto.randomUUID()}.test`, accountId: 'nora', currentAccount: true });
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    home.answer(serverId, '/v1/auth/ping', { body: { ok: true } });
+    home.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+    setRuntimeFetch(home.request);
+    const session = createSessionFixture({ id: SESSION, serverId, metadata: { path: '/shop', host: 'laptop', name: 'Marketing report' } });
+    getStorage().setState({
+        profileScope: { serverId, accountId: 'nora' }, settingsScope: { serverId, accountId: 'nora' },
+        artifacts: { report: ARTIFACT },
+        sessions: { [SESSION]: { ...session, sessionTurns: { v: 1, turns: [TURN] } as never } },
+    });
+    getStorage().getState().applyMessages(SESSION, [{ id: 'asked', localId: null, seq: 4, createdAt: 10, role: 'user', isSidechain: false, content: { type: 'text', text: PROMPT } },
+        { id: 'saved', localId: null, seq: 5, createdAt: 20, role: 'agent', isSidechain: false, content: [{ type: 'tool-call', id: 'call', name: SAVED.tool.name,
+            input: SAVED.tool.input, description: null, uuid: 'call', parentUUID: null }] },
+        { id: 'saved-result', localId: null, seq: 6, createdAt: 21, role: 'agent', isSidechain: false, content: [{ type: 'tool-result', tool_use_id: 'call',
+            content: SAVED.tool.result, is_error: false, uuid: 'result', parentUUID: null }] }] as never);
+    saved = [];
+    server.calls = [];
+    server.answer = ({ actionId, input }) => {
+        if (actionId === 'workflow.trigger.list') return { sets: saved };
+        if (actionId === 'workflow.trigger.add') saved = [savedSet(true, input.target)];
+        else if (actionId === 'workflow.trigger.update') saved = [savedSet((input.patch as { enabled?: boolean }).enabled !== false, saved[0]!.target)];
+        else throw new Error(`no answer for ${actionId}`);
+        return { set: saved[0], triggerId: 'monthly' };
+    };
+});
+afterEach(async () => {
+    Modal.hideAll();
+    await standardCleanup();
+    resetRuntimeFetch();
+    await home.reset();
+    getStorage().setState(previousState);
+});
+
+describe('One like this every month?', () => {
+    it('turns the words that asked for the result into a monthly schedule and then says when the next one comes', async () => {
+        const screen = await openWindow();
+        expect(screen.findByTestId('repeat-result.deck:date-1')).toBeTruthy();
+        await screen.pressByTestIdAsync('repeat-result.save');
+        expect(written()).toMatchObject([{ actionId: 'workflow.trigger.add', input: { lifetimeSession: { sessionId: SESSION },
+            trigger: { kind: 'schedule', enabled: true, schedule: { scheduleExpr: '0 9 * * 1#1' } },
+            target: { definition: { blocks: [{ document: { text: PROMPT } }] } } } }]);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('repeat-result.done')).toBeTruthy());
+        expect(screen.findByTestId('repeat-result.save')).toBeNull();
+    });
+
+    it.each([
+        { computer: 'a computer of their own', managedMachineRef: null, waits: true },
+        { computer: 'a cloud computer that is woken for the work', managedMachineRef: { homeId: 'home', managedId: 'cloud' }, waits: false },
+    ])('says that it waits while the computer is off only for $computer', async ({ managedMachineRef, waits }) => {
+        const held = getStorage().getState().sessions[SESSION]!;
+        getStorage().setState({
+            machineListByServerId: { [serverId]: [createMachineFixture({ id: 'laptop', managedMachineRef })] },
+            sessions: { [SESSION]: { ...held, metadata: { ...held.metadata!, machineId: 'laptop' } } },
+        });
+        const screen = await openWindow();
+        expect(screen.findByTestId('repeat-result.runs-on')).toBeTruthy();
+        expect(screen.findByTestId('repeat-result.only-while') !== null).toBe(waits);
+    });
+
+    it('turns the one that was turned off on again instead of adding a second', async () => {
+        saved = [savedSet(false, readTarget())];
+        const screen = await openWindow();
+        expect(screen.findByTestId('repeat-result.turn-off')).toBeNull();
+        await screen.pressByTestIdAsync('repeat-result.save');
+        expect(written()).toMatchObject([{ actionId: 'workflow.trigger.update', input: { automationId: 'repeat', triggerId: 'monthly', expectedRevision: 4, patch: { enabled: true } } }]);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('repeat-result.done')).toBeTruthy());
+    });
+
+    it('opens the one that is on with Turn off, and turns off only its trigger', async () => {
+        saved = [savedSet(true, readTarget())];
+        const screen = await openWindow();
+        await screen.pressByTestIdAsync('repeat-result.turn-off');
+        expect(written()).toMatchObject([{ actionId: 'workflow.trigger.update', input: { triggerId: 'monthly', patch: { enabled: false } } }]);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('repeat-result.deck')).toBeNull());
+    });
+
+    it('keeps the window and says why when the Home refuses', async () => {
+        const answer = server.answer;
+        server.answer = (call) => {
+            if (call.actionId === 'workflow.trigger.add') throw new WorkflowActionError({ message: 'access_denied', rawCode: 'access_denied' });
+            return answer(call);
+        };
+        const screen = await openWindow();
+        await screen.pressByTestIdAsync('repeat-result.save');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('repeat-result.status')).toBeTruthy());
+        expect(screen.findByTestId('repeat-result.done')).toBeNull();
+        expect(screen.findByTestId('repeat-result.save')?.props.disabled).not.toBe(true);
+    });
+
+    it('makes one now as an ordinary Run for the days so far, and turns nothing on', async () => {
+        const answer = server.answer;
+        server.answer = (call) => {
+            if (call.actionId === 'workflow.run.start') throw new WorkflowActionError({ message: 'access_denied', rawCode: 'access_denied' });
+            return answer(call);
+        };
+        const screen = await openWindow();
+        await screen.pressByTestIdAsync('repeat-result.make');
+        const starts = written();
+        expect(starts.map(call => call.actionId)).toEqual(['workflow.run.start']);
+        expect(starts[0]).toMatchObject({ sessionId: SESSION, input: { source: { kind: 'inline' }, inputs: { period: { startDate: expect.any(String), endDate: expect.any(String) } } } });
+        await waitForHomeGovernance(() => expect(screen.findByTestId('repeat-result.status')).toBeTruthy());
+    });
+
+    it('stops saying that it is making one when that Run has ended', async () => {
+        const answer = server.answer;
+        server.answer = (call) => call.actionId === 'workflow.run.start'
+            ? { admission: 'created', run: createWorkflowRunSummaryFixture({ id: String(call.input.runId), origin: { kind: 'direct', originSessionId: SESSION }, state: 'succeeded', finishedAt: '2026-09-08T10:01:00.000Z' }) }
+            : answer(call);
+        const screen = await openWindow();
+        await screen.pressByTestIdAsync('repeat-result.make');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('repeat-result.open-made')).toBeTruthy());
+        expect(screen.findByTestId('repeat-result.stop')).toBeNull();
+    });
+});
+
+describe('the ways into it', () => {
+    const chat = () => wrapWithSessionTranscriptSource(<>
+        {[false, true].map(newest => <AnswerResults key={String(newest)} newest={newest}
+            results={[{ kind: 'artifact', artifactId: 'report', bodyVersion: 1, title: 'Marketing in February' }]} />)}
+    </>, { ...createTestSessionTranscriptSource({ serverId, sessionId: SESSION }), kind: 'app' });
+
+    it('offers it once in a chat, under the newest answer', async () => {
+        const both = await renderScreen(chat());
+        await waitForHomeGovernance(() => expect(hosts(both, 'repeat-result.open')).toHaveLength(1));
+        expect(hosts(both, 'transcript-results')).toHaveLength(2);
+    });
+
+    it('says when the next one comes under the newest answer only once one is on', async () => {
+        saved = [savedSet(true, readTarget())];
+        const both = await renderScreen(chat());
+        await waitForHomeGovernance(() => expect(hosts(both, 'repeat-result.on')).toHaveLength(1));
+        expect(both.findByTestId('repeat-result.open')).toBeNull();
+    });
+
+    it('offers it for a file the Agent saved itself while it answered, with the words that asked for it', async () => {
+        const header = { v: 1, title: 'Marketing in February', mimeType: 'text/html' };
+        const own = { ...ARTIFACT, header, rawHeader: header };
+        getStorage().setState({ artifacts: { report: own } });
+        const screen = await renderScreen(<ModalProvider><RepeatResultLine artifactId="report" bodyVersion={1} serverId={serverId} sessionId={SESSION} /></ModalProvider>);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('repeat-result.open')).toBeTruthy());
+        await screen.pressByTestIdAsync('repeat-result.open');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('repeat-result.save')).toBeTruthy());
+        await screen.pressByTestIdAsync('repeat-result.save');
+        expect(written()).toMatchObject([{ actionId: 'workflow.trigger.add', input: { target: { definition: { blocks: [{ document: { text: PROMPT } }] } } } }]);
+        await screen.unmount();
+        const page = await renderScreen(<UseResultAgainButton size="small" iconOnly={false} artifact={{ ...own, provenance: { savedBy: { kind: 'agent', accountId: 'nora', sessionId: SESSION } } }} bodyVersion={1} serverId={serverId} />);
+        expect(page.findByTestId('artifact:use-again')).toBeTruthy();
+    });
+
+    it('offers nothing to somebody who may only read the conversation', async () => {
+        const held = getStorage().getState().sessions[SESSION]!;
+        getStorage().setState({ sessions: { [SESSION]: { ...held, accessLevel: 'view' } } });
+        const screen = await renderScreen(<RepeatResultLine artifactId="report" bodyVersion={1} serverId={serverId} />);
+        expect(screen.findByTestId('repeat-result.open')).toBeNull();
+    });
+
+    it.each([{ chat: 'no schedule', when: null }, { chat: 'one that comes every day', when: DAILY }])('asks which month for another one, and starts exactly that month, in a chat with $chat', async ({ when }) => {
+        if (when) saved = [savedSet(true, readTarget(when), null, when.expression)];
+        const answer = server.answer;
+        server.answer = (call) => {
+            if (call.actionId === 'workflow.run.start') throw new WorkflowActionError({ message: 'access_denied', rawCode: 'access_denied' });
+            return answer(call);
+        };
+        const february = { ...ARTIFACT, createdAt: Date.parse('2026-03-02T12:00:00Z') };
+        const screen = await renderScreen(<AuthProvider initialCredentials={null}><ModalProvider><UseResultAgainButton size="small" iconOnly={false} artifact={february} bodyVersion={1} serverId={serverId} /></ModalProvider></AuthProvider>);
+        await screen.pressByTestIdAsync('artifact:use-again');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('use-again.month')).toBeTruthy());
+        await screen.pressByTestIdAsync('use-again.month');
+        // The two before the one that is here, the nearest one chosen.
+        await waitForHomeGovernance(() => expect(screen.findByTestId('result-month.2025-12')).toBeTruthy());
+        expect(screen.findByTestId('result-month.2026-02')).toBeNull();
+        await waitForHomeGovernance(() => expect(screen.findByTestId('result-month.make')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('result-month.make');
+        expect(written()).toMatchObject([{ actionId: 'workflow.run.start', input: { inputs: { period: { startDate: '2026-01-01', endDate: '2026-01-31' } } } }]);
+    });
+
+    it('recovers the same chat month Run after closing the review with a lost answer', async () => {
+        const runId = 'c0af8351-0f52-43bd-8777-1ddc0660b040';
+        const now = Date.parse('2026-03-02T12:00:00Z');
+        const header = { ...HEADER, returned: { v: 1, at: now, by: { kind: 'workflow_run', id: runId, sessionId: SESSION } } };
+        const february = { ...ARTIFACT, header, rawHeader: header, createdAt: now };
+        const target = readTarget();
+        if (target.kind !== 'inline') throw new Error('test needs an inline method');
+        const edited = 'Summarize last month with a separate section for online sales.';
+        saved = [savedSet(true, { ...target, definition: { ...target.definition,
+            blocks: target.definition.blocks.map(block => block.kind === 'step'
+                ? { ...block, document: { ...block.document, text: edited } } : block),
+        } })];
+        const previous = WorkflowRunGetResultV1Schema.parse({
+            run: createWorkflowRunSummaryFixture({ id: runId, state: 'succeeded', origin: { kind: 'direct', originSessionId: SESSION } }),
+            authoredDefinition: target.definition, definition: target.definition, checkpoint: null, callerAccess: { canEdit: true },
+            acceptedContext: { startedBy: 'user', source: { kind: 'inline' },
+                inputs: { period: { startDate: '2026-02-01', endDate: '2026-02-28' } },
+                machineId: 'machine-1', executionTarget: { kind: 'session' }, workspaceTarget: { project: { machineId: 'machine-1', directory: '/shop', checkoutRootPath: '/shop' } },
+                origin: { kind: 'direct', originSessionId: SESSION }, materializedLeaves: [], frozenChildren: {} },
+        });
+        const answer = server.answer;
+        let lost = false;
+        server.answer = (call) => {
+            if (call.actionId === 'workflow.run.get' && call.input.runId === runId) return previous;
+            if (call.actionId !== 'workflow.run.start') return answer(call);
+            if (!lost) {
+                lost = true;
+                throw new WorkflowActionError({ message: 'outcome_unknown', rawCode: 'outcome_unknown' });
+            }
+            return { admission: 'created', run: createWorkflowRunSummaryFixture({ id: String(call.input.runId),
+                origin: { kind: 'direct', originSessionId: SESSION }, state: 'succeeded' }) };
+        };
+        const screen = await renderScreen(<AuthProvider initialCredentials={null}><ModalProvider><UseResultAgainButton size="small" iconOnly={false}
+            artifact={february} bodyVersion={1} serverId={serverId} /></ModalProvider></AuthProvider>);
+        const openMonth = async () => {
+            await screen.pressByTestIdAsync('artifact:use-again');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('use-again.month')).toBeTruthy());
+            await screen.pressByTestIdAsync('use-again.month');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('result-month.make')?.props.disabled).toBe(false));
+        };
+        await openMonth();
+        await screen.pressByTestIdAsync('result-month.2025-12');
+        await screen.pressByTestIdAsync('result-month.make');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('result-month.status')).toBeTruthy());
+        await act(async () => { Modal.hideAll(); });
+        await openMonth();
+        await screen.pressByTestIdAsync('result-month.make');
+        const starts = written().filter(call => call.actionId === 'workflow.run.start');
+        expect(starts).toHaveLength(2);
+        expect(starts[0]).toMatchObject({ sessionId: SESSION, input: {
+            source: { kind: 'inline', definition: { blocks: [{ document: { text: edited } }] } },
+            inputs: { period: { startDate: '2025-12-01', endDate: '2025-12-31' } },
+        } });
+        expect(starts[0]?.input.source).not.toHaveProperty('replay');
+        expect(starts[1]).toEqual(starts[0]);
+    });
+
+    it('chooses no month while it is not known which one the result is about', async () => {
+        const unnamed = { ...ARTIFACT, title: 'Marketing report' };
+        const screen = await renderScreen(<AuthProvider initialCredentials={null}><ModalProvider><UseResultAgainButton size="small" iconOnly={false} artifact={unnamed} bodyVersion={1} serverId={serverId} /></ModalProvider></AuthProvider>);
+        await screen.pressByTestIdAsync('artifact:use-again');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('use-again.month')).toBeTruthy());
+        await screen.pressByTestIdAsync('use-again.month');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('result-month.make')).toBeTruthy());
+        expect(screen.findByTestId('result-month.make')?.props.disabled).toBe(true);
+    });
+
+    it('offers nothing for a file no conversation gave back', async () => {
+        const header = { v: 1, title: 'Notes', mimeType: 'text/plain' };
+        const screen = await renderScreen(<UseResultAgainButton size="small" iconOnly={false} artifact={{ ...ARTIFACT, header, rawHeader: header }} bodyVersion={1} serverId={serverId} />);
+        expect(screen.findByTestId('artifact:use-again')).toBeNull();
+    });
+});

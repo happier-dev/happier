@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
@@ -347,6 +347,57 @@ describe('workspace sync seed transfer', () => {
       expect(envelope.workspaceExportArtifacts.excludedPaths).toEqual(['secret.env']);
       expect(envelope.blobTransferIds).toEqual({});
     } finally { await rm(repository.rootPath, { recursive: true, force: true }); }
+  });
+
+  it.skipIf(process.platform === 'win32')('copies distinct literal filenames through the finite workspace seed', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'literal-seed-paths-'));
+    const sourcePath = join(root, 'source');
+    const targetPath = join(root, 'target');
+    const operationId = 'literal-paths';
+    const registry = createScmBackendRegistry([]);
+    const files = {
+      'notes': 'plain',
+      'notes ': 'trailing space',
+      'folder /nested': 'trailing space directory',
+      ' leading/nested': 'leading space directory',
+      'nbsp\u00a0': 'trailing non-breaking space',
+      ' ': 'space-only filename',
+    };
+    try {
+      for (const [path, content] of Object.entries(files)) {
+        const file = join(sourcePath, path);
+        await mkdir(dirname(file), { recursive: true });
+        await writeFile(file, content);
+      }
+      await symlink('notes ', join(sourcePath, 'link'));
+      await symlink(' ', join(sourcePath, 'space-link'));
+      const exported = await createWorkspaceSyncSeedExport({
+        operationId, sourcePath, activeServerDir: root, registry,
+        workspaceTransfer: resolveWorkspaceSyncSeedTransfer({ selection: 'all_files', extraIncludePatterns: [], extraIgnorePatterns: [] }),
+      });
+      try {
+        const received = await materializeWorkspaceSyncSeedExport({
+          operationId, targetPath,
+          requestPayload: async request => {
+            const payload = request.transferId === operationId ? exported.payloadSource
+              : await exported.onDemandScope.resolvePayloadSourceOnOpen({ transferId: request.transferId, requestBody: {} });
+            try { await writeTransferPayloadSourceToFile({ source: payload, destinationPath: request.destinationPath }); }
+            finally { if (payload !== exported.payloadSource) await payload.dispose?.(); }
+          },
+          materializeWorkspaceExportArtifacts: input => materializeWorkspaceExportArtifactsWithScmWorkspace({ ...input, registry }),
+        });
+        await received.commit();
+        expect((await readdir(targetPath)).sort()).toEqual([' ', ' leading', 'folder ', 'link', 'notes', 'notes ', 'nbsp\u00a0', 'space-link'].sort());
+        expect(await readFile(join(targetPath, 'link'), 'utf8')).toBe(files['notes ']);
+        expect(await readFile(join(targetPath, 'space-link'), 'utf8')).toBe(files[' ']);
+        for (const [path, content] of Object.entries(files)) {
+          expect(await readFile(join(targetPath, path), 'utf8')).toBe(content);
+        }
+        expect(received.excludedPaths ?? []).toEqual([]);
+      } finally {
+        await exported.payloadSource.dispose?.();
+      }
+    } finally { await rm(root, { recursive: true, force: true }); }
   });
 
   it('retains the original manifest when a received finite seed materializes for later three-way return', async () => {

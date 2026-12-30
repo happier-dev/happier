@@ -189,6 +189,7 @@ export async function searchTier2Memory(params: Readonly<{
     let cursor: PageCursor = params.query.cursor
       ? readPageCursor(params.query.cursor, getPageKey())
       : { v: 1, key: '', offset: 0, position: 0 };
+    let queryEmbeddingRequest: Promise<MemoryQueryEmbedding<Float32Array> | null> | undefined;
     while (true) {
       params.signal?.throwIfAborted();
       const candidates = (sessionsRequested && !summaryDb) || externalRequested ? db.search({
@@ -224,7 +225,8 @@ export async function searchTier2Memory(params: Readonly<{
       if (embeddings?.enabled === true && typeof params.embedQuery === 'function' && ranked.length > 0) {
         try {
           params.signal?.throwIfAborted();
-          const queryEmbedding = await params.embedQuery(params.query.query, params.signal);
+          queryEmbeddingRequest ??= params.embedQuery(params.query.query, params.signal);
+          const queryEmbedding = await queryEmbeddingRequest;
           params.signal?.throwIfAborted();
           if (queryEmbedding) {
             const embeddingMap = db.loadEmbeddings({

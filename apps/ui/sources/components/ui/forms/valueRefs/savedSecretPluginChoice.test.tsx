@@ -14,6 +14,7 @@ import { resetSavedSecretCatalogEngineForTests, refreshSavedSecretCatalog } from
 import { resetSavedSecretCatalogSnapshotsForTests, resolveSavedSecretReference } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { act } from 'react-test-renderer';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { ACTION_ID_FAMILIES_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { renderMountedCurrentUiContext } from '@/dev/testkit/harness/mountedCurrentUiContext';
 import { readCurrentUiContextActionReader } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
@@ -301,6 +302,71 @@ describe('plugin saved-secret choice', () => {
         expect(listed.findByTestId('saved-secret-create-name')).toBeNull();
         await listed.pressByTestIdAsync('picker:mode:new');
         expect(listed.findByTestId('saved-secret-create-name')).not.toBeNull();
+    });
+
+    it('replaces a refused personal database password and retries the same reference at the new revision', async () => {
+        const { withProfileAccount } = await import('@/sync/api/account/apiProfileCatalog');
+        const { readSavedSecretReferenceInContext } = await import('@/sync/api/account/apiSavedSecretCatalog');
+        const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+        const scope = home!.scope;
+        const database = vi.fn(async ({ password }: { ref: string; revision: number; password: string }) =>
+            password === 'correct-password' ? 'Connected' : 'Password refused');
+        const prompt = vi.mocked(Modal.prompt).mockResolvedValueOnce('correct-password');
+
+        function DatabaseCredentialFixture() {
+            const [selectedRef, setSelectedRef] = React.useState<string | null>(null);
+            const [result, setResult] = React.useState<string | null>(null);
+            return <View style={{ width: 390 }}>
+                <SavedSecretChoiceList testIDPrefix="database-connect-secret" selectedRef={selectedRef}
+                    connectionStringLabel="Connection string" onSelect={({ ref }) => setSelectedRef(ref)} />
+                <RoundButton testID="test-connection" title={result ? 'Try again' : 'Connect'} disabled={!selectedRef}
+                    onPress={async () => {
+                        if (!selectedRef) return;
+                        const secret = await withProfileAccount(scope, undefined,
+                            context => readSavedSecretReferenceInContext(context, selectedRef));
+                        if (!secret.ok) throw new Error(`Fixture could not read the selected secret: ${secret.reason}`);
+                        setResult(await database({ ref: selectedRef, revision: secret.revision, password: secret.value }));
+                    }} />
+                {result ? <View accessibilityLabel={result} testID="connection-result" /> : null}
+            </View>;
+        }
+
+        try {
+            const screen = await renderScreen(
+                <PluginUiPresentationHostProviderInternal host={presentationHost()}>
+                    <DatabaseCredentialFixture />
+                </PluginUiPresentationHostProviderInternal>,
+            );
+            await vi.waitFor(() => expect(screen.findByTestId('saved-secret-create-value')).not.toBeNull());
+            await act(async () => {
+                screen.changeTextByTestId('saved-secret-create-name', 'Billing database');
+                screen.changeTextByTestId('saved-secret-create-value', 'wrong-password');
+            });
+            await screen.pressByTestIdAsync('saved-secret-create-submit');
+            await vi.waitFor(() => expect(home!.creations).toHaveLength(1));
+            const resource = home!.creations[0]!;
+            const ref = formatSharedSavedSecretRefV1(resource.resourceId);
+            const selectedMark = `database-connect-secret:selected:${ref}`;
+            await vi.waitFor(() => expect(screen.findByTestId(selectedMark)).not.toBeNull());
+            await screen.pressByTestIdAsync('test-connection');
+            expect(screen.findByTestId('connection-result')?.props.accessibilityLabel).toBe('Password refused');
+            expect(database).toHaveBeenLastCalledWith({ ref, revision: 1, password: 'wrong-password' });
+
+            await screen.pressByTestIdAsync('database-connect-secret:replace');
+            expect(prompt).toHaveBeenCalledWith(
+                'secrets.prompts.replaceValueTitle', 'secrets.prompts.replaceValueDescription',
+                expect.objectContaining({ inputType: 'secure-text' }),
+            );
+            await vi.waitFor(() => expect(home!.updates).toMatchObject([{ resourceId: resource.resourceId, expectedRevision: 1 }]));
+            expect(screen.findByTestId(selectedMark)).not.toBeNull();
+
+            await screen.pressByTestIdAsync('test-connection');
+            expect(screen.findByTestId('connection-result')?.props.accessibilityLabel).toBe('Connected');
+            expect(database).toHaveBeenLastCalledWith({ ref, revision: 2, password: 'correct-password' });
+            expect(home!.creations).toHaveLength(1);
+        } finally {
+            prompt.mockReset();
+        }
     });
 
     it('shows a newly saved key by name and marks it selected when other keys already exist', async () => {

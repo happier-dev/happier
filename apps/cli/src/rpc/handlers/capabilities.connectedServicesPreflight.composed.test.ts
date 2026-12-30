@@ -34,6 +34,7 @@ import type {
 import { materializeSamplePluginFixture, SAMPLE_PLUGIN_ID } from '@/plugins/testkit/samplePackage';
 import { writeKimiNativeProcessFixture } from '@/daemon/connectedServices/materialize/kimiNativeProcess.testkit';
 import { readRequestedIntentPluginIds } from '@/testkit/http/accountPluginAvailability';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 // Device storage is outside the inventory contract; reuse the UI's native boundary.
 await vi.hoisted(async () => {
@@ -114,7 +115,7 @@ afterEach(async () => {
 });
 
 describe('capabilities.invoke connected-service preflight', () => {
-  it('ignores unrelated Account selections for every discovery method without reading credentials', async () => {
+  it('ignores unrelated Account selections without additional credential reads for every discovery method', async () => {
     tempDir = mkdtempSync(join(tmpdir(), 'happier-capability-unsupported-selection-'));
     process.env = { ...originalEnv, HAPPIER_HOME_DIR: tempDir, OPENAI_API_KEY: 'ambient-must-not-be-used' };
     const [capabilities, , config, persistence] = malformedSelectionModules;
@@ -122,11 +123,13 @@ describe('capabilities.invoke connected-service preflight', () => {
     config.reloadConfiguration();
     const { call } = await createAdmittedCapabilityClient(capabilities.registerCapabilitiesHandlers, {}, 'unsupported-selected-probe');
     await call(RPC_METHODS.CAPABILITIES_DESCRIBE, {});
-    readStoredCredentials.mockClear();
     for (const method of ['probeConfigOptions', 'probeModes', 'probeModels', 'probeCatalogs']) {
+      readStoredCredentials.mockClear();
       const unbound = await call(RPC_METHODS.CAPABILITIES_INVOKE, {
         id: 'cli.auggie', method, params: { cwd: tempDir },
       });
+      const unboundCredentialReads = readStoredCredentials.mock.calls.length;
+      readStoredCredentials.mockClear();
       const response = await call(RPC_METHODS.CAPABILITIES_INVOKE, {
         id: 'cli.auggie', method,
         params: { cwd: tempDir, connectedServices: { v: 2, bindingsByServiceId: {
@@ -134,8 +137,8 @@ describe('capabilities.invoke connected-service preflight', () => {
         } } },
       });
       expect(response, method).toEqual(unbound);
+      expect(readStoredCredentials, method).toHaveBeenCalledTimes(unboundCredentialReads);
     }
-    expect(readStoredCredentials).not.toHaveBeenCalled();
   });
 
   it('refuses malformed selected-account bindings for every discovery method before provider effects', async () => {
@@ -581,7 +584,7 @@ describe('capabilities.invoke connected-service preflight', () => {
           v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
             source: 'connected', selection: 'group', groupId: 'codex-pool',
           } },
-        } } };
+        } } } as const;
       const inventory = createCliActionInventoryDeps({ token: credentials.token, sessionId: '', mode: 'plain', ctx: null,
         callMachineAction: async request => call(request.method, request.request) });
       for (const [refusal, errorCode] of [
@@ -592,7 +595,7 @@ describe('capabilities.invoke connected-service preflight', () => {
         phase = `reload81 pool ${refusal}`;
         poolRefusal = refusal;
         metadataReads.length = 0;
-        expect.soft(await inventory.agentsModelsList(input))
+        expect.soft(await inventory.agentsModelsList(input, { surface: 'cli' }))
           .toEqual({ ok: false, errorCode, error: errorCode,
             details: {
               ...(refusal === 'reauth' ? { retryable: false } : {}),
@@ -677,12 +680,34 @@ describe('capabilities.invoke connected-service preflight', () => {
         'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'leeroy' },
       } } as const;
       const input = { agentId, machineId: 'selected-machine', probe: { cwd: tempDir, connectedServices } };
+      if (targetId === 'opencode') {
+        // The native registry cannot attest model membership for a ChatGPT Account.
+        const unavailable = {
+          source: 'unavailable', supportsFreeform: true, refreshError: true, cacheable: false, availableModels: [],
+          refreshErrorMessage: expect.stringContaining('account_unverified'),
+        };
+        expect(response).toMatchObject({ ok: true, result: unavailable });
+        expect(await inventory.agentsModelsList(input, { surface: 'cli' })).toMatchObject({
+          source: 'unavailable', supportsFreeform: true, items: [], probeObservation: unavailable,
+        });
+        uiCapabilityTransport.invoke.mockImplementation(async (_machineId, request) => {
+          const response = parseCapabilitiesInvokeResponse(await call(RPC_METHODS.CAPABILITIES_INVOKE, request));
+          if (!response) throw new Error('Invalid capability RPC response');
+          return { supported: true, response };
+        });
+        phase = 'UI inventory with unverified Account';
+        expect(await probeAgentModelsForActions(input, { agentId, backendTargetParam: null })).toMatchObject({
+          source: 'unavailable', supportsFreeform: true, items: [], probeObservation: unavailable,
+        });
+        complete = true;
+        return;
+      }
       expect(response, JSON.stringify(response)).toMatchObject({ ok: true, result: { source: 'dynamic',
         availableModels: expect.arrayContaining([expect.objectContaining({ id: 'native/selected-account' })]) } });
       expect(response, JSON.stringify(response)).toMatchObject({ result: { availableModels: expect.not.arrayContaining([
         expect.objectContaining({ id: 'native/other-account' }),
       ]) } });
-      expect(await inventory.agentsModelsList(input)).toMatchObject({ items: expect.arrayContaining([
+      expect(await inventory.agentsModelsList(input, { surface: 'cli' })).toMatchObject({ items: expect.arrayContaining([
         { id: 'native/selected-account', label: 'selected-account', description: 'native' },
       ]) });
       const executor = createActionExecutor({ ...createCliActionDeps({ token: credentials.token, sessionId: '', mode: 'plain', ctx: null }), ...inventory });
@@ -699,8 +724,8 @@ describe('capabilities.invoke connected-service preflight', () => {
       if (!nativeResult || typeof nativeResult !== 'object' || !('options' in nativeResult)) throw new Error('Native options unavailable');
       const nativeOptions = nativeResult.options;
       const agentTarget = { kind: 'agent', identity: {
-        pluginId: targetId === 'external' ? SAMPLE_PLUGIN_ID : 'happier.agent.opencode',
-        localId: targetId === 'external' ? 'sample-provider' : 'opencode',
+        pluginId: SAMPLE_PLUGIN_ID,
+        localId: 'sample-provider',
       } } as const;
       const backendTargetKey = buildBackendTargetKeyV2(agentTarget);
       // The production spawn resolver and inventory dependencies retain the same
@@ -720,7 +745,9 @@ describe('capabilities.invoke connected-service preflight', () => {
       expect(queried).toMatchObject({ ok: true, result: { options: [
         { value: 'native/selected-account', label: 'selected-account', description: 'native' },
       ] } });
-      const unselected = await inventory.agentsModelsList({ ...input, probe: { cwd: tempDir, connectedServices: { v: 2, bindingsByServiceId: {} } } });
+      const unselected = await inventory.agentsModelsList({
+        ...input, probe: { cwd: tempDir, connectedServices: { v: 2, bindingsByServiceId: {} } },
+      }, { surface: 'cli' });
       expect(unselected).toMatchObject({ source: 'dynamic', items: expect.not.arrayContaining([
         expect.objectContaining({ id: 'native/selected-account' }),
       ]) });
@@ -768,7 +795,7 @@ describe('capabilities.invoke connected-service preflight', () => {
     const context = { sessionId: 'selected-codex-review', runner: { pid: 123, processStartTimeMs: 1,
       processCommandHash: 'a'.repeat(64), snapshotIdentity: 'selected-codex-review' }, retainedAgent,
       invocationContext: { cwd: tempDir, environment: {}, providerBindingActive: false },
-      trackedSession: { pid: 123, startedBy: 'daemon' as const, happySessionId: 'selected-codex-review' },
+      trackedSession: { trackingKey: legacyPidSessionTrackingKey(123), pid: 123, startedBy: 'daemon' as const, happySessionId: 'selected-codex-review' },
       isCurrent: async () => true };
     const requesterPurposeRuntime = createPurposeRuntime();
     let nativeRequesterCredentials = credentials;

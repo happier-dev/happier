@@ -8,7 +8,7 @@ import type { FocusReturnRef } from '@/keyboard/focusReturn';
 import { t } from '@/text';
 
 import type { HomeAdministrationContext } from '../../governance/homeAdministrationContext';
-import { buildHomeSettingWrite, type HomeSettingDraft, type HomeSettingDraftValue } from '../../governance/homeSettingDraft';
+import { buildHomeSettingWrite, dropChoicesRecordedMeanwhile, type HomeSettingDraft, type HomeSettingDraftValue } from '../../governance/homeSettingDraft';
 import { useHomeSettingsWrite } from '../../governance/useHomeSettingsWrite';
 import { confirmHomeCertificateMapping } from './HomeCertificateMappingReviewSheet';
 import { homeCertificateIdentityFormatWarning, homeCertificateSectionValue } from './homeCertificatePresentation';
@@ -95,7 +95,7 @@ export function useHomeCertificateEditor(context: HomeAdministrationContext, hom
     const saving = React.useRef(false);
     const save = React.useCallback(async (focusReturnRef?: FocusReturnRef) => {
         if (saving.current || !settings) return false;
-        const { values: draft, baseline: original, rejectedRevision } = store.getState();
+        const { values: staged, baseline: original, rejectedRevision } = store.getState();
         if (!original) return true;
         // Linked identities can invalidate a review without changing the settings revision.
         // An in-flight review still keeps its original revision.
@@ -107,6 +107,7 @@ export function useHomeCertificateEditor(context: HomeAdministrationContext, hom
             }
         }
         const baseline = rejectedRevision === null ? original : settings;
+        const draft = rejectedRevision === null ? staged : dropChoicesRecordedMeanwhile(staged, original.entries, settings.entries);
         const built = buildHomeSettingWrite(baseline.entries, draft);
         if (!built.ok) {
             for (const key of built.invalidKeys) homeCertificateDraftActions.setError(store, key, t('homeSettings.row.invalid'));
@@ -164,12 +165,12 @@ export function useHomeCertificateEditor(context: HomeAdministrationContext, hom
                     review: proposed.review,
                     onPage: async (cursor) => (await reviewChange(cursor)).review,
                 });
-                if (!confirmation || mountedStore.current !== store || store.getState().values !== draft) return false;
+                if (!confirmation || mountedStore.current !== store || store.getState().values !== staged) return false;
                 if (!(await write({ ...request, mtlsMappingConfirmation: confirmation }))) return false;
             } else if (!proposed.saved) {
                 return false;
             }
-            if (mountedStore.current !== store || store.getState().values !== draft) return false;
+            if (mountedStore.current !== store || store.getState().values !== staged) return false;
             homeCertificateDraftActions.clear(store);
             if (proposed.review) announceAccessibilityMessage(t('homeGovernance.certificate.mappingReview.saved'));
             return true;

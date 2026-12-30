@@ -217,6 +217,19 @@ describe('resolveRemoteSshHostTrustDefault', () => {
         }
     });
 
+    it('says that a computer which gives no host key cannot be reached', async () => {
+        const fakeKeyscan = createFakeSsh({ outputs: [{ stdout: 'hostname example.test\nport 22\n' }], keyscan: '' });
+        try {
+            await withPatchedPath(fakeKeyscan.binDir, async () => {
+                await expect(resolveRemoteSshHostTrustDefault({
+                    ssh: { target: 'dev@example.test', auth: 'agent' }, knownHostsMode: 'app',
+                })).rejects.toMatchObject({ code: 'native_ssh_host_key_unavailable' });
+            });
+        } finally {
+            fakeKeyscan.cleanup();
+        }
+    });
+
     it('fails closed when an explicit trusted host key does not match the fresh scan result', async () => {
         const fakeKeyscan = createFakeSsh({
             outputs: [{ stdout: 'hostname example.test\nport 22\n' }],

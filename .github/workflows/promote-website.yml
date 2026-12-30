@@ -238,6 +238,7 @@ jobs:
           ref: ${{ needs.resolve_source.outputs.candidate_sha }}
           path: candidate
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
@@ -316,6 +317,7 @@ jobs:
           repository: ${{ job.workflow_repository }}
           ref: ${{ needs.apply_bump.outputs.release_sha }}
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
@@ -373,6 +375,8 @@ jobs:
       - name: Build website
         env:
           HAPPIER_NEXT_DEPLOYMENT: ${{ inputs.environment == 'next' }}
+          # The next site shows the 0.3 community catalogue, which the alpha server serves.
+          EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL: ${{ inputs.environment == 'next' && 'alpha' || '' }}
           # PostHog project keys are public by design — posthog-js ships this
           # value to every browser — so it is a var, not a secret, and this job
           # stays secret-free. vite.config.ts hard-fails when it is undefined

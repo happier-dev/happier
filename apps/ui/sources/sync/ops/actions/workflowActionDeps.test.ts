@@ -342,7 +342,9 @@ function createdAutomation(input: AutomationDefinitionCreateRequest): Automation
 function reconciledAutomation(row: AutomationDefinitionDetail, input: AutomationDefinitionReconcileRequest): AutomationDefinitionDetail {
     return { ...row, enabled: input.enabled, templateVersion: row.templateVersion + 1,
         ...(input.cloudGrowth?.jobKind === 'gsc_sync' ? { cloudGscSchedule: { siteId: input.cloudGrowth.siteId,
-            property: input.cloudGrowth.gscProperty, issuer: input.cloudGrowth.secret.issuer ?? 'home' } } : {}),
+            property: input.cloudGrowth.gscProperty, connectedAccountId: input.cloudGrowth.connectedAccountId,
+            issuer: input.cloudGrowth.broker ? 'private_broker' : input.cloudGrowth.secret?.issuer ?? 'home',
+            ...(input.cloudGrowth.broker ? { brokerPermission: input.cloudGrowth.broker.permission } : {}) } } : {}),
         ...(input.workflowDefinitionId === undefined ? {} : { workflowDefinitionId: input.workflowDefinitionId }),
         ...(input.executionRecipe ? { executionRecipe: input.executionRecipe, templateCiphertext: undefined, targetType: null, existingSessionId: null } : {}),
         ...(input.executionRecipe?.v === 2 && input.executionRecipe.managedTarget !== undefined
@@ -1140,7 +1142,7 @@ describe('UI Workflow Action front door', () => {
         } finally { h.account.dispose(); }
     });
 
-    it.each(['plain', 'e2ee'] as const)('saves person action approval without %s captured-Home deployment content reads through the UI factory', async mode => {
+    it.each(['plain', 'e2ee'] as const)('saves person action approval through the UI factory on a %s Account without opening deployment contents', async mode => {
         const h = await createHarness(mode, { identity: true });
         const detail = createDeploymentEnvironmentDetailV1();
         detail.environment.serverId = h.account.serverIdentityId!;
@@ -1189,7 +1191,9 @@ describe('UI Workflow Action front door', () => {
             if (!saved.set.context) throw new Error('Expected saved action approval context');
             expect(saved.set.context.deploymentTriggers?.[0]).not.toHaveProperty('approval');
             expect(h.automationWrites).toHaveLength(1);
-            expect({ deploymentReads, artifactBatches, sourceReads }).toEqual({ deploymentReads: [], artifactBatches: [], sourceReads: 0 });
+            // An encrypted Account records the Environment's owner in its sealed trigger, so it reads that Environment once.
+            const ownerReads = mode === 'e2ee' ? [`/v1/deployments/environments/${detail.environment.id}`] : [];
+            expect({ deploymentReads, artifactBatches, sourceReads }).toEqual({ deploymentReads: ownerReads, artifactBatches: [], sourceReads: 0 });
             expect(h.transport).not.toHaveBeenCalled();
         } finally { h.account.dispose(); }
     });
@@ -1228,10 +1232,26 @@ describe('UI Workflow Action front door', () => {
             expect(currentnessReads - beforeDetail).toBe(0);
         } finally { h.account.dispose(); await connection?.dispose(); }
     });
+    it('opens Workflow Runs with a legacy Account sign-in', async () => {
+        const h = await createHarness();
+        const request = runtimeFetch.getMockImplementation()!;
+        runtimeFetch.mockImplementation(async (url, init) => {
+            if (new URL(String(url)).pathname === '/v3/automations/runs/workflow-storage'
+                && JSON.parse(String(init?.body)).retainedHistory === true) {
+                return Response.json({ error: 'run_access_denied' }, { status: 403 });
+            }
+            return request(url, init);
+        });
+        try {
+            await expect(h.execute('workflow.run.get', { runId }, h.context))
+                .resolves.toMatchObject({ ok: true, result: { run: { id: runId } } });
+        } finally { h.account.dispose(); }
+    });
+
     it.each([
-        { outcome: 'Home unreachable', code: 'server_unreachable', error: 'storage_unavailable' },
-        { outcome: 'missing key', code: null, error: 'content_unavailable' },
-    ])('continues a waiting Workflow with the real cause when $outcome', async ({ code, error }) => {
+        { outcome: 'Home unreachable', offline: true, error: 'server_unreachable' },
+        { outcome: 'missing key', offline: false, error: 'content_unavailable' },
+    ])('refuses to continue a waiting Workflow with the real cause when $outcome', async ({ offline, error }) => {
         const h = await createHarness('e2ee');
         const { ServerReachabilityOfflineError } = await import('@/sync/runtime/connectivity/transientConnectivityErrors');
         const request = runtimeFetch.getMockImplementation()!;
@@ -1240,7 +1260,7 @@ describe('UI Workflow Action front door', () => {
             if (new URL(String(url)).pathname === '/v1/account/encryption/currentness'
                 && h.operations.some(operation => operation.operation === 'get')) {
                 currentnessAttempted = true;
-                if (code === 'server_unreachable') throw new ServerReachabilityOfflineError('Home offline');
+                if (offline) throw new ServerReachabilityOfflineError('Home offline');
                 const currentness = await (await request(url, init)).json();
                 const differentKey = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
                     material: { type: 'legacy', secret: new Uint8Array(32).fill(25) } });
@@ -1254,7 +1274,7 @@ describe('UI Workflow Action front door', () => {
                 runId, invocation: { recordId: 'held-review' }, expectedContentRevision: '1', mode: 'use_result',
             }, h.context);
             expect(currentnessAttempted).toBe(true);
-            expect(result).toMatchObject({ ok: false, errorCode: error, failureCause: { errorCode: code } });
+            expect(result).toMatchObject({ ok: false, errorCode: error, ...(offline ? {} : { failureCause: { errorCode: null } }) });
         } finally { h.account.dispose(); }
     });
     it('keeps concurrent Automation set selections distinct at the shared read transport', async () => {
@@ -1350,7 +1370,8 @@ describe('UI Workflow Action front door', () => {
     it('preserves a failed Home feature read as temporary storage unavailability', async () => {
         const h = await createHarness('plain', { featureReadFailure: true });
         try {
-            await expect(h.execute('workflow.run.get', { runId }, h.context))
+            // Finding Runs needs the feature; a Run somebody names opens without it.
+            await expect(h.execute('workflow.run.list', {}, h.context))
                 .resolves.toMatchObject({ ok: false, errorCode: 'storage_unavailable' });
             expect(h.operations).toEqual([]);
         } finally { h.account.dispose(); }
@@ -1358,7 +1379,7 @@ describe('UI Workflow Action front door', () => {
     it('keeps a permanent Home feature refusal out of storage retry', async () => {
         const h = await createHarness('plain', { featureReadStatus: 403 });
         try {
-            await expect(h.execute('workflow.run.get', { runId }, h.context))
+            await expect(h.execute('workflow.run.list', {}, h.context))
                 .resolves.toMatchObject({ ok: false, errorCode: 'content_unavailable' });
             expect(h.operations).toEqual([]);
         } finally { h.account.dispose(); }
@@ -2120,110 +2141,6 @@ describe('UI Workflow Action front door', () => {
                 inlineDefinition: { defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
                     permissionMode: 'default', conversation: { kind: 'existing_session', sessionId: 'session-old', machineId: 'machine-a' } } } } }] } });
         } finally { h.account.dispose(); await connection?.dispose(); storage.setState(previousState); }
-    });
-    it.each([true, false])('retries a Search Console move and offers Google account access only after confirmed withdrawal (%s)', async (brokerAnswers) => {
-        const h = await createHarness('e2ee', { identity: true });
-        const { Platform } = await import('react-native');
-        const originalPlatform = Platform.OS;
-        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
-        try {
-            const ordinary = { siteId: 'growth-site', jobKind: 'gsc_sync', gscProperty: 'sc-domain:example.test',
-                connectedAccountId: 'legacy-gsc', secret: { resourceId: 'old-credential', revision: 1 } } as const;
-            const scheduled = await h.execute('workflow.trigger.add', { target: { kind: 'inline', definition },
-                project: { machineId: 'machine-a', directory: '/repo' }, cloudGrowth: ordinary,
-                trigger: { kind: 'schedule', enabled: true,
-                    schedule: { kind: 'interval', everyMs: 86_400_000, scheduleExpr: null, timezone: null } },
-            }, h.context);
-            if (!scheduled.ok) throw new Error(`Expected the existing Search Console Automation: ${scheduled.errorCode}`);
-            const saved = WorkflowTriggerWriteResultV1Schema.parse(scheduled.result);
-            if (!saved.triggerId || !h.account.serverIdentityId) throw new Error('Expected a saved trigger on an identified Home');
-            const { deriveAccountMlDsa65PublicKey, verifyAccountMlDsa65 } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
-            const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
-            const { decodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
-            const {
-                HOSTED_GSC_BROKER_CONSENT_PATH, SignedPrivateGscOAuthIntentSchema, createPrivateGscOAuthSigningInput,
-            } = await import('@happier-dev/protocol/growth/privateGscOAuth');
-            const publicKey = await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(new Uint8Array(32).fill(24)));
-            const enrolled = { ...ordinary, connectedAccountId: 'new-gsc',
-                secret: { issuer: 'private_broker', resourceId: 'broker:gsc', revision: 1 } } as const;
-            const enrollment = { binding: { homeId: h.account.serverIdentityId, brokerId: 'broker', accountId,
-                tenantId: accountId, projectId: enrolled.siteId, resourceId: enrolled.secret.resourceId, resourceRevision: 1 },
-                property: enrolled.gscProperty, connectedAccountId: enrolled.connectedAccountId,
-                accountSigningPublicKey: encodeBase64(publicKey, 'base64url'), proofLifetimeMs: 60_000 };
-            const transport = runtimeFetch.getMockImplementation();
-            if (!transport) throw new Error('Expected the real Action at the Home network boundary');
-            const proposedStarts: number[] = [];
-            const savedStarts: number[] = [];
-            const consents: string[] = [];
-            runtimeFetch.mockImplementation(async (url: unknown, init?: RequestInit) => {
-                const target = new URL(String(url));
-                if (target.pathname === HOSTED_GSC_BROKER_CONSENT_PATH) {
-                    const proof = SignedPrivateGscOAuthIntentSchema.parse(JSON.parse(String(init?.body)));
-                    expect(await verifyAccountMlDsa65(createPrivateGscOAuthSigningInput(proof.request),
-                        decodeBase64(proof.signature, 'base64url'), publicKey)).toBe(true);
-                    consents.push(proof.request.operation);
-                    if (proof.request.operation === 'gsc.withdraw') {
-                        return brokerAnswers ? json({ ok: true }) : json({ error: 'broker_operation_outcome_uncertain' }, 502);
-                    }
-                    expect(proof.request).toMatchObject({ automationId: saved.set.automationId, triggerId: saved.triggerId });
-                    if (proof.request.operation === 'gsc.disarm') return json({ ok: true });
-                    if (proof.request.operation !== 'gsc.arm') throw new Error('Expected schedule consent');
-                    proposedStarts.push(proof.request.startsAt);
-                    return json({ ok: true, startsAt: proposedStarts[0] });
-                }
-                if (target.pathname === `/v3/automations/${encodeURIComponent(saved.set.automationId)}`
-                    && init?.method === 'PUT' && proposedStarts.length > savedStarts.length) {
-                    const write = AutomationDefinitionReconcileRequestSchema.parse(JSON.parse(String(init.body)));
-                    const item = write.triggers.find(candidate => candidate.triggerId === saved.triggerId);
-                    if (item?.kind !== 'existing' || item.intervalStartsAt === undefined) {
-                        throw new Error('Expected the signed first Search Console occurrence at the Home write');
-                    }
-                    savedStarts.push(item.intervalStartsAt);
-                    if (savedStarts.length === 1) return json({ error: 'currentness_conflict' }, 409);
-                }
-                return transport(url, init);
-            });
-            const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
-            const interactive = createFrontDoorActionExecute(createDefaultActionExecutor({
-                workflowAction: h.createUiWorkflowAction({ account: h.account, transport: h.transport }),
-                presentUserActionConfirmation: async () => true,
-            }));
-            const move = { automationId: saved.set.automationId, triggerId: saved.triggerId, expectedRevision: saved.set.revision,
-                privateGscEnrollment: enrollment, patch: { cloudGrowth: enrolled } };
-            const now = Date.now();
-            vi.useFakeTimers({ toFake: ['Date'] });
-            vi.setSystemTime(now);
-            const first = await interactive('workflow.trigger.update', move, h.context);
-            expect(first, JSON.stringify(first)).toMatchObject({ ok: false, errorCode: 'currentness_conflict' });
-            expect(proposedStarts).toHaveLength(1);
-            expect(savedStarts).toEqual([proposedStarts[0]]);
-            vi.setSystemTime(now + 4_000);
-            const retry = await interactive('workflow.trigger.update', move, h.context);
-            expect(retry).toMatchObject({ ok: true, result: { triggerId: saved.triggerId } });
-            expect(proposedStarts).toEqual([now + 86_400_000, now + 86_404_000]);
-            expect(savedStarts).toEqual([proposedStarts[0], proposedStarts[0]]);
-            const { readPresentationNotice, retirePresentationNotice } =
-                await import('@/components/sessions/presentation/presentationNotices');
-            retirePresentationNotice();
-            try {
-                const removed = await interactive('workflow.trigger.remove', { automationId: saved.set.automationId,
-                    triggerId: saved.triggerId }, h.context);
-                expect(removed, JSON.stringify(removed)).toMatchObject({ ok: true });
-                expect(consents).toEqual(['gsc.arm', 'gsc.arm', 'gsc.disarm', 'gsc.withdraw']);
-                if (brokerAnswers) {
-                    expect(readPresentationNotice()).toMatchObject({ severity: 'info', action: { run: expect.any(Function) } });
-                } else {
-                    expect(removed).toMatchObject({ ok: true, result: { postWriteFailure: {
-                        errorCode: 'gsc_access_withdrawal_unconfirmed',
-                    } } });
-                    expect(readPresentationNotice()).toBeNull();
-                }
-            } finally { retirePresentationNotice(); }
-        } finally {
-            vi.useRealTimers();
-            Object.defineProperty(Platform, 'OS', { configurable: true, value: originalPlatform });
-            h.account.dispose();
-        }
     });
     it('settles mounted active Session Habits through installed Account Channels while its Machine never acknowledges', async () => {
         const previousState = storage.getState();
@@ -3650,7 +3567,7 @@ describe('UI Workflow Action front door', () => {
         const { SESSION_MESSAGE_SEND_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
         const { sealOwnResourceDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
         const action = SESSION_MESSAGE_SEND_ACTION_ID_V1;
-        const policyFor = (choice: typeof approval) => ({ kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, profile: { name: `Guest ${choice}`, actions: {
+        const policyFor = (choice: typeof approval): Parameters<typeof buildApprovalProfileArtifactHeaderV1>[0] => ({ kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, profile: { name: `Guest ${choice}`, actions: {
             [action]: { approvalRequiredSurfaces: choice === 'Ask' ? ['agent' as const] : [] },
         }, ...(choice === 'Allow' ? { approvalWaivedSurfaces: { [action]: ['agent' as const] } } : {}) } });
         const dataKey = sealing.randomBytes(32);
@@ -3800,9 +3717,9 @@ describe('UI Workflow Action front door', () => {
                     resolveTargetAvailability: async () => true,
                     readLaunchProfile: async id => dueWithoutKey.launchProfiles?.find(profile => profile.id === id) ?? null,
                 },
-                context: { source: { kind: 'inline' }, inputs: {}, machineId: 'machine-a', executionTarget: 'session',
+                context: { source: { kind: 'inline' }, inputs: {}, machineId: 'machine-a', executionTarget: { kind: 'session' },
                     workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } },
-                    origin: { kind: 'automation', automationId }, authorization: { principal: { kind: 'host' } } },
+                    authorization: { principal: { kind: 'host' } } },
             });
             expect(missingPreset).toMatchObject({ ok: false, error: { code: 'target_unavailable', reason: 'profile_unavailable' } });
             revision = 4;
@@ -4309,8 +4226,8 @@ describe('UI Workflow Action front door', () => {
                 const [detail, invocations] = await pending;
                 expect(detail).toMatchObject({ run: { id: runId } });
                 expect(invocations).toMatchObject({ invocations: [{ id: invocation.id }], invocationDetails: [] });
-                // Both share the settings read behind the feature check, then the read that opens content.
-                expect(currentnessReads).toBe(2);
+                // An existing Run opens without a feature check, so the shared read that opens content is the only one.
+                expect(currentnessReads).toBe(1);
             } finally { invocationAccount.dispose(); }
         } finally { release.resolve(); h.account.dispose(); }
     });

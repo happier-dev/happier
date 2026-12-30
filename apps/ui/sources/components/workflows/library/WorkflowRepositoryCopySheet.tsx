@@ -17,6 +17,7 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { serverAccountScopeKeySuffix, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { exportRepositoryWorkflowCopy, readRepositoryCopyDestination, writeRepositoryWorkflowCopy } from '@/sync/domains/workflows/workflowRepositoryActions';
+import { workflowRepositoryFileName } from '@/sync/domains/workflows/workflowRepositoryFileName';
 import { isWorkflowProjectTarget, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { t } from '@/text';
 import { resolveWorkflowProblemPresentation, type WorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
@@ -63,8 +64,7 @@ function WorkflowRepositoryCopySheet({ definitionId, lifetime, onRemove, onClose
         void exportRepositoryWorkflowCopy({ definitionId, accountLifetime: lifetime, signal: controller.signal }).then(result => {
             if (controller.signal.aborted) return;
             setExported(result);
-            const stem = result.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-            setFilename(`${stem || 'workflow'}.yaml`);
+            setFilename(workflowRepositoryFileName(result.title));
         }, error => {
             if (!controller.signal.aborted) setFailure(resolveWorkflowProblemPresentation(error));
         });

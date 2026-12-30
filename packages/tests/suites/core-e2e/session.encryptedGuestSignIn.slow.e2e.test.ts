@@ -1,10 +1,17 @@
-// @happier-test-preparation host-native
 
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { describe, expect, it, onTestFailed, onTestFinished } from 'vitest';
 import { installBundledPluginUiDeclarationsForTests, installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary } from '@happier-tests/ui-action-client';
+import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
+import { ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { PROMPT_DOC_ARTIFACT_KIND_V2 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { HomeGovernanceProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
+import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { ProviderConnectionIdSchema, normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers';
+import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { ActionOperationListV1ResponseSchema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { bindMachineAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions/machineAccessActionFamily';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -16,25 +23,31 @@ import { refuseAgentActionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTER_SI
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { ScmComparisonCaptureOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { readReviewStartActionResultV1, readReviewWorkflowStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ReviewCommentListResponseV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { reviewReviewerIdForSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { ReviewNativeNewRoundResultV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
+import { SESSION_FOLLOW_GUEST_SOURCE_KEY_ROUTE_V1, SessionFollowGuestSourceKeyRecipientResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
+import { SetSessionFollowSourceResponseSchema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
+import { deriveSessionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { prepareSavedSecretResourceCreateForOperation } from '../../../../apps/cli/src/settings/secrets/hydrateSavedSecretCatalog';
 import { enrollProjectDaemonHome, startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { createIsolatedFakeClaudeControlShim, fakeClaudeEchoResponseText, readFakeClaudeLogEvents, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
-import { CLAUDE_ACCOUNT_SERVICE as SERVICE, connectEncryptedClaudeAccount, readClaudeSignInDeclaration } from '../../src/testkit/encryptedClaudeAccount';
+import { CLAUDE_ACCOUNT_SERVICE as SERVICE, connectClaudeAccountForReconnect, connectEncryptedClaudeAccount, readClaudeSignInDeclaration } from '../../src/testkit/encryptedClaudeAccount';
+import { addFriend, setUsername } from '../../src/testkit/socialFriends';
 import { fetchJson } from '../../src/testkit/http';
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
 import { listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
-import { waitFor } from '../../src/testkit/timing';
+import { waitFor, waitForApi } from '../../src/testkit/timing';
 import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 import { execGit, initGitRepo } from '../../src/testkit/uiE2e/gitRepoFixtures';
 import { buildReviewTriageTransitionRequestV1 } from '@happier-dev/protocol/reviews/comments/triageTransition';
@@ -112,13 +125,14 @@ async function readRunner(homeDir: string, sessionId: string): Promise<{ pid: nu
 }
 
 /** An encrypted guest with their own AI account, and somebody else's computer they may use fully. */
-async function shareComputer(scenario: 'echo-user-text' | 'review-json', workspaceDir?: string,
-  guestJourney?: Readonly<{ mode?: 'plain' | 'e2ee'; holdProviderReceipt?: true; ownComputer?: true }>) {
+async function shareComputer(scenario: 'auth-refused-while-stale-key' | 'echo-user-text' | 'review-json', workspaceDir?: string,
+  guestJourney?: Readonly<{ mode?: 'plain' | 'e2ee'; holdProviderReceipt?: true; ownComputer?: true; plainOwner?: true; providers?: true }>) {
   onTestFinished(installPersonFirstUseAnswerBoundary());
   onTestFinished(installPersonTransientConfirmationBoundary());
   onTestFinished(installBundledPluginUiDeclarationsForTests([await readClaudeSignInDeclaration()]));
   const testDir = createRunDirs({ runLabel: 'core' }).testDir(`encrypted-guest-${randomUUID()}`);
   const plainGuest = guestJourney?.mode === 'plain';
+  const plainOwner = plainGuest || guestJourney?.plainOwner;
   const releaseProviderReceipt = join(testDir, 'release-provider-receipt');
   const reviewFailurePath = /^\/v1\/reviews(?:\/|$)/u;
   const fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite',
@@ -134,29 +148,46 @@ async function shareComputer(scenario: 'echo-user-text' | 'review-json', workspa
     } : {}) }),
     serverEnv: {
       ...(guestJourney?.mode ? { HAPPIER_SERVER_LOG_FORMAT: 'json' } : {}),
-      ...(plainGuest ? { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
-        HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain' } : {}),
+      ...(plainOwner ? { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } : {}),
+      ...(plainGuest ? { HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain' } : {}),
+      ...(guestJourney?.plainOwner || guestJourney?.providers || plainGuest && scenario === 'review-json'
+        ? { HAPPIER_FEATURE_PROVIDERS__ENABLED: '1' } : {}),
     } });
   onTestFinished(() => fixture.stop());
-  const accountMode = plainGuest ? { encryptionMode: 'plain' as const } : {};
-  const owner = await fixture.createAccount('owner', accountMode);
-  const guest = guestJourney?.ownComputer ? owner : await fixture.createAccount('guest', accountMode);
-  await fixture.claimHomeOwner(owner);
-  if (guest !== owner) {
-    const team = TeamSummaryV1Schema.parse(await accept(owner, 'teams.create', { v: 1, name: 'Shared computer',
-      initialOwnerAccountId: accountIdOf(owner), requestKey: randomUUID() }));
-    await accept(owner, 'teams.members.add', { v: 1, teamId: team.id, accountId: accountIdOf(guest), role: 'member', historyAccess: 'all_existing' });
+  const mixedModeGuest = guestJourney?.plainOwner ? await fixture.createAccount('guest') : undefined;
+  const homeOwner = mixedModeGuest ? await fixture.createAccount('home-owner') : undefined;
+  if (homeOwner) {
+    await fixture.claimHomeOwner(homeOwner);
+    const home = HomeGovernanceProjectionV1Schema.parse(await accept(homeOwner, 'home.governance.get', {}));
+    await accept(homeOwner, 'home.policy.set', {
+      expectedRevision: home.policy.revision, confirmWidening: true,
+      authenticationPolicy: { v: 1, permittedAccountModes: ['e2ee', 'plain'], recommendedProvisioningMode: 'plain' },
+    });
   }
-  const agent = await createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: SHOP_NAMES, logFullStdin: true, scenario, keepLaunchConfigDir: true,
+  const accountMode = plainOwner ? { encryptionMode: 'plain' as const } : {};
+  const owner = await fixture.createAccount('owner', accountMode);
+  const guest = mixedModeGuest ?? (guestJourney?.ownComputer ? owner : await fixture.createAccount('guest', accountMode));
+  if (!homeOwner) await fixture.claimHomeOwner(owner);
+  if (guest !== owner) {
+    const teamOwner = homeOwner ?? owner;
+    const team = TeamSummaryV1Schema.parse(await accept(teamOwner, 'teams.create', { v: 1, name: 'Shared computer',
+      initialOwnerAccountId: accountIdOf(teamOwner), requestKey: randomUUID() }));
+    for (const member of homeOwner ? [owner, guest] : [guest]) {
+      await accept(teamOwner, 'teams.members.add', { v: 1, teamId: team.id, accountId: accountIdOf(member), role: 'member', historyAccess: 'all_existing' });
+    }
+  }
+  const agent = await createIsolatedFakeClaudeControlShim({ testDir,
+    captureEnvironmentKeys: scenario === 'auth-refused-while-stale-key' ? ['ANTHROPIC_API_KEY'] : SHOP_NAMES,
+    logFullStdin: true, scenario, keepLaunchConfigDir: true,
     ...(guestJourney?.holdProviderReceipt ? { runtimeContinuityReleaseFile: releaseProviderReceipt } : {}),
     captureStartupInstructions: true });
   const machine = await fixture.enrollDaemon(owner, { ...(workspaceDir ? { workspaceDir } : {}), env: { HAPPIER_CLAUDE_PATH: agent.executablePath } });
   if (guest !== owner) {
     await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
       principal: { kind: 'account', accountId: accountIdOf(guest) } });
-    await accept(owner, 'machines.access.prepareKeys', machine.target);
+    if (!mixedModeGuest) await accept(owner, 'machines.access.prepareKeys', machine.target);
   }
-  const connectedServices: Awaited<ReturnType<typeof connectEncryptedClaudeAccount>> = plainGuest
+  const connectedServices: Awaited<ReturnType<typeof connectEncryptedClaudeAccount>> = plainGuest || mixedModeGuest
     ? { v: 2, bindingsByServiceId: {} }
     : await connectEncryptedClaudeAccount(fixture.server.baseUrl, guest);
   return { fixture, owner, guest, agent, machine, connectedServices, testDir, releaseProviderReceipt };
@@ -186,6 +217,132 @@ function guestCalls(execute: Execute, { machine, connectedServices }: Awaited<Re
   };
   return { act, start };
 }
+
+it.each(['e2ee', 'plain', 'access changes'] as const)('queues a completed Follow once for a guest after a shared daemon restart (%s)', async scenario => {
+  const mode = scenario === 'plain' ? 'plain' : 'e2ee';
+  const shared = await shareComputer('echo-user-text', undefined, mode === 'plain' ? { mode } : undefined);
+  const { fixture, owner, guest, agent, machine } = shared;
+  const baseUrl = fixture.server.baseUrl;
+  const token = guest.auth.token;
+  await guest.withPersonActionClient(async (execute, _compose, openSession) => {
+    const { start, act } = guestCalls(execute, shared);
+    const destinationSessionId = await start();
+    const sourceSessionId = await start();
+    await openSession(destinationSessionId);
+    await openSession(sourceSessionId);
+    const edge = {
+      receiver: { kind: 'session', sessionId: destinationSessionId },
+      source: { kind: 'session', sessionId: sourceSessionId },
+    };
+    const attached = SetSessionFollowSourceResponseSchema.parse(await act('follow.set', {
+      ...edge, policy: { preset: 'custom', events: { finished: { delivery: 'quiet' } } },
+    }));
+    expect(attached.source).toMatchObject({ sourceSessionId, destinationSessionId });
+    const grantPath = SESSION_FOLLOW_GUEST_SOURCE_KEY_ROUTE_V1
+      .replace(':destinationSessionId', encodeURIComponent(destinationSessionId))
+      .replace(':sourceSessionId', encodeURIComponent(sourceSessionId));
+    const readGrant = () => fetchJson<unknown>(`${baseUrl}${grantPath}`, { headers: { Authorization: `Bearer ${token}` } });
+    if (mode === 'e2ee') {
+      const installed = await readGrant();
+      expect(installed.status).toBe(200);
+      expect(SessionFollowGuestSourceKeyRecipientResponseV1Schema.parse(installed.data).outcome).toBe('installed');
+    }
+
+    const stopReceiver = async () => {
+      await act('session.stop', { sessionId: destinationSessionId });
+      await waitForApi(async () => !(await fetchSessionV2(baseUrl, token, destinationSessionId)).active,
+        { context: 'the Follow recipient is stopped', timeoutMs: 60_000 });
+    };
+    const keepsReceiverWorkSignIn = async () =>
+      (await readdir(join(machine.homeDir, 'requester-session-credentials'), { recursive: true }).catch(() => []))
+        .some(name => name.endsWith(`session-${encodeURIComponent(destinationSessionId)}.json`));
+    if (scenario === 'access changes') expect(await keepsReceiverWorkSignIn()).toBe(true);
+    await stopReceiver();
+    await machine.restart();
+
+    const finishSourceTurn = async (sourceSessionId: string) => {
+      const prior = (await fetchSessionV2(baseUrl, token, sourceSessionId)).latestTurnId;
+      await act('session.message.send', { sessionId: sourceSessionId, message: `follow-source-${randomUUID()}`, reply: 'none' });
+      let turnId: string | null = null;
+      await waitForApi(async () => {
+        const row = await fetchSessionV2(baseUrl, token, sourceSessionId);
+        const latestTurnId = row.latestTurnId;
+        if (typeof latestTurnId !== 'string' || !latestTurnId || latestTurnId === prior || row.latestTurnStatus !== 'completed') return false;
+        turnId = latestTurnId;
+        return true;
+      }, { context: 'Home commits a new completed source turn', timeoutMs: 90_000 });
+      if (!turnId) throw new Error('Home did not identify the completed turn');
+      return deriveSessionFollowInputLocalIdV1({ destinationSessionId,
+        original: { sourceSessionId, sourceTurn: { id: turnId, status: 'completed' } } });
+    };
+    const pending = async () => {
+      const result = await listPendingQueueV2({ baseUrl, token, sessionId: destinationSessionId });
+      expect(result.status).toBe(200);
+      return result.data.pending ?? [];
+    };
+    const expectQueuedFollow = async (localId: string) => {
+      await waitForApi(async () => (await pending()).some(row => row.localId === localId),
+        { context: 'Home queues the completed Follow for the stopped guest recipient', timeoutMs: 60_000, failFast: true });
+      expect((await pending()).filter(row => row.localId === localId)).toEqual([
+        expect.objectContaining({ status: 'queued', content: mode === 'e2ee'
+          ? { t: 'encrypted', c: expect.any(String) }
+          : { t: 'plain', v: expect.anything() } }),
+      ]);
+    };
+    const first = await finishSourceTurn(sourceSessionId);
+    await expectQueuedFollow(first);
+
+    await machine.restart();
+    expect((await pending()).filter(row => row.localId === first)).toHaveLength(1);
+    if (scenario === 'access changes') {
+      const setAccess = async (accessClass: 'full' | 'restricted') => {
+        // Keep the guest App connected while the owner changes the grant from their own sign-in.
+        const grant = bindMachineAccessActionHttpRequestV1('machines.access.grant.set', {
+          ...machine.target, level: 'view', accessClass, principal: { kind: 'account', accountId: accountIdOf(guest) },
+        });
+        expect(await fetchJson(new URL(grant.path, baseUrl).href, { method: grant.method,
+          headers: { Authorization: `Bearer ${owner.auth.token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify(grant.body) })).toMatchObject({ status: 200 });
+      };
+      await setAccess('restricted');
+      await waitFor(async () => !await keepsReceiverWorkSignIn(),
+        { context: 'the stopped receiver loses its Full Work sign-in', timeoutMs: 60_000 });
+      const restricted = await finishSourceTurn(sourceSessionId);
+      await expectQueuedFollow(restricted);
+      await expectQueuedFollow(first);
+
+      const reopenText = `follow-receiver-reopen-${randomUUID()}`;
+      await act('session.message.send', { sessionId: destinationSessionId, message: reopenText, reply: 'none' });
+      await waitForFakeClaudeUserText(agent.logPath, text => text.includes(reopenText), { timeoutMs: 60_000 });
+      expect(await keepsReceiverWorkSignIn()).toBe(false);
+      await stopReceiver();
+      await expectQueuedFollow(await finishSourceTurn(sourceSessionId));
+
+      await setAccess('full');
+      await expectQueuedFollow(await finishSourceTurn(sourceSessionId));
+      expect(await keepsReceiverWorkSignIn()).toBe(false);
+    }
+    await act('follow.remove', edge);
+    if (mode === 'e2ee') expect((await readGrant()).status).toBe(404);
+    const withdrawn = await finishSourceTurn(sourceSessionId);
+    await machine.restart();
+    expect((await pending()).some(row => row.localId === withdrawn)).toBe(false);
+
+    if (scenario === 'e2ee') {
+      const ownMachine = await fixture.enrollDaemon(guest, { env: { HAPPIER_CLAUDE_PATH: shared.agent.executablePath } });
+      const ownSource = await guestCalls(execute, { ...shared, machine: ownMachine }).start();
+      await openSession(ownSource);
+      await act('follow.set', {
+        ...edge, source: { kind: 'session', sessionId: ownSource },
+        policy: { preset: 'custom', events: { finished: { delivery: 'quiet' } } },
+      });
+      const crossMachine = await finishSourceTurn(ownSource);
+      await expectQueuedFollow(crossMachine);
+      await Promise.all([ownMachine.restart(), machine.restart()]);
+      expect((await pending()).filter(row => row.localId === crossMachine)).toHaveLength(1);
+    }
+  }, { surface: 'coreAction' });
+});
 
 it.each(['e2ee', 'plain'] as const)('reopens the guest’s retained Run from the App and CLI after its Session stops (%s)', async mode => {
   const shared = await shareComputer('echo-user-text', undefined, { mode });
@@ -309,6 +466,81 @@ it.each(['full', 'restricted'] as const)('sends an encrypted guest message from 
   expect(JSON.stringify(await readFakeClaudeLogEvents(agent.logPath)).includes(wrongPin)).toBe(false);
   if (accessClass === 'restricted') expect(await holdsGuestSignIn()).toBe(false);
 });
+
+it('lends the reconnected guest sign-in on the next App Send after a vendor refusal', async () => {
+  const shared = await shareComputer('auth-refused-while-stale-key', undefined, { mode: 'e2ee' });
+  const { fixture, owner, guest, agent, machine } = shared;
+  await accept(owner, 'machines.access.grant.set', {
+    ...machine.target, level: 'view', accessClass: 'restricted',
+    principal: { kind: 'account', accountId: accountIdOf(guest) },
+  });
+  const oldKey = `sk-ant-synthetic-stale-${randomUUID()}`;
+  const newKey = `sk-ant-synthetic-renewed-${randomUUID()}`;
+  const { connectedServices, reconnect } = await connectClaudeAccountForReconnect(fixture.server.baseUrl, guest, oldKey);
+
+  await guest.withPersonActionClient(async (execute, compose, openSession) => {
+    const { act, start } = guestCalls(execute, { ...shared, connectedServices });
+    const sessionId = await start({ creationKey: randomUUID() }, true);
+    const page = await openSession(sessionId);
+    const refused = `refused-${randomUUID()}`;
+    const next = `next-${randomUUID()}`;
+    const send = async (message: string) => {
+      expect(await compose(sessionId, message)).toMatchObject({ type: 'success' });
+    };
+    const grantWrites = () => (fixture.requestProxy?.entries() ?? []).filter(entry =>
+      entry.method === 'POST' && entry.path === `/v1/sessions/${sessionId}/machine-secret-grants`
+        && entry.statusCode === 200 && JSON.parse(entry.body?.text ?? '{}').operation === 'set');
+    const expectVendorSignIn = async (invocationId: unknown, key: string) => {
+      const invocation = (await readFakeClaudeLogEvents(agent.logPath)).find(event =>
+        event.type === 'invocation' && event.invocationId === invocationId);
+      expect(invocation?.environmentAttestation).toMatchObject({
+        ANTHROPIC_API_KEY: { sha256: createHash('sha256').update(key).digest('hex') },
+      });
+    };
+    const attempts = async () => (await readFakeClaudeLogEvents(agent.logPath))
+      .filter(event => event.type === 'sdk_auth_refused' || event.type === 'sdk_auth_accepted');
+    try {
+      await send(refused);
+      await waitFor(async () => (await attempts()).length > 0, {
+        timeoutMs: 65_000, context: 'Claude receives the first App Send',
+      });
+      const receivedRefusal = await attempts();
+      expect(receivedRefusal).toEqual([expect.objectContaining({ type: 'sdk_auth_refused', userText: expect.stringContaining(refused) })]);
+      await expectVendorSignIn(receivedRefusal[0]!.invocationId, oldKey);
+      await waitFor(() => {
+        const transcript = page.text();
+        return transcript.includes('connected-service-runtime-auth-recovery') && transcript.includes('provider_access_withdrawn');
+      }, { timeoutMs: 65_000, context: 'the open Session receives the terminal lent sign-in refusal' }).catch(async error => {
+        const transcript = await act('session.transcript.get', { sessionId, includeEvents: true, includeRaw: true });
+        const observed = transcript && typeof transcript === 'object' && 'items' in transcript && Array.isArray(transcript.items)
+          ? transcript.items.map(item => ({
+              kind: item.kind, rawKind: item.raw?.content?.type, event: item.raw?.content?.data?.type,
+              issue: item.raw?.meta?.runtimeIssueV1?.code, failureCause: item.raw?.meta?.runtimeIssueV1?.failureCause?.failureReason,
+            }))
+          : [];
+        throw new Error(`${error.message}. Committed transcript evidence ${JSON.stringify(observed)}. Session status ${JSON.stringify(await page.status())}.`);
+      });
+      const previousGrants = grantWrites().length;
+      expect(previousGrants).toBeGreaterThan(0);
+
+      await reconnect(newKey);
+      await send(next);
+      const delivered = await waitForFakeClaudeUserText(agent.logPath, text => text.includes(next), { timeoutMs: 65_000 });
+      await waitFor(() => page.text().includes(fakeClaudeEchoResponseText(delivered)), {
+        timeoutMs: 65_000, context: 'the same Session answers the next App Send',
+      });
+      expect(grantWrites().length).toBe(previousGrants + 1);
+      const received = await attempts();
+      expect(received).toEqual([
+        ...receivedRefusal,
+        expect.objectContaining({ type: 'sdk_auth_accepted', sessionId: receivedRefusal[0]!.sessionId, userText: expect.stringContaining(next) }),
+      ]);
+      await expectVendorSignIn(received[1]!.invocationId, newKey);
+    } finally {
+      page.close();
+    }
+  });
+}, 720_000);
 
 it("lets an encrypted guest hand work to a background Agent in their own Session on somebody else's computer, also after a restart", async () => {
   const shared = await shareComputer('echo-user-text');
@@ -1407,10 +1639,11 @@ it.each([
       const appearances = findings.flatMap(comment => (comment.appearances ?? []).map(appearance => appearance.runId));
       expect(new Set(appearances).size).toBe(2);
     }
+    const fixReviewId = started.reviewRound.reviewId;
     const fixInThisSession = async () => {
       const finding = await acceptFinding(findings);
       const applied = ReviewFindingsApplyResultV1Schema.parse(await act('review.apply', {
-        sessionId, reviewId: started.reviewRound.reviewId, commentIds: [finding.id],
+        sessionId, reviewId: fixReviewId, commentIds: [finding.id],
       }));
       console.info('Review Fix result', applied.status);
       expect(applied).toMatchObject({ status: 'accepted' });
@@ -1510,6 +1743,277 @@ it.each([
   }
 }, 480_000);
 
+
+it.each([
+  { review: 'detached', requester: 'e2ee', installation: 'plain' },
+  { review: 'of a Session comparison', requester: 'e2ee', installation: 'plain' },
+  { review: 'of a Session comparison', requester: 'e2ee', installation: 'e2ee' },
+  { review: 'of a Session comparison', requester: 'plain', installation: 'plain' },
+] as const)('starts a Review $review with a $requester guest Provider on a $installation Machine', async ({ review, requester, installation }) => {
+  const workspaceDir = createRunDirs({ runLabel: 'core' }).testDir(`mixed-mode-review-${randomUUID()}`);
+  await initGitRepo({ repoDir: workspaceDir });
+  await writeFile(join(workspaceDir, 'README.md'), 'Committed line\n');
+  execGit(workspaceDir, ['add', 'README.md']);
+  execGit(workspaceDir, ['commit', '-m', 'Create the Review baseline']);
+  await writeFile(join(workspaceDir, 'README.md'), 'Changed line\n');
+
+  const shared = await shareComputer('review-json', workspaceDir,
+    requester === 'plain' ? { mode: 'plain', providers: true }
+      : installation === 'plain' ? { plainOwner: true } : { providers: true });
+  onTestFailed(() => printReviewWorkflowDiagnostics(shared));
+  const { fixture, owner, guest, machine, agent } = shared;
+  const guestMode = await fetchJson(`${fixture.server.baseUrl}/v1/account/encryption/currentness`, {
+    headers: { Authorization: `Bearer ${guest.credentials.token}` },
+  });
+  expect(guestMode).toMatchObject({ status: 200, data: { mode: requester } });
+  await guest.withPersonActionClient(async execute => {
+    const { act, start } = guestCalls(execute, shared);
+    const access = MachineAccessGrantsListResponseV1Schema.parse(await act('machines.access.grants.list', {
+      ...machine.target, includeAccessClass: true,
+    }));
+    expect(access.access).toMatchObject({
+      custodian: { accountId: accountIdOf(owner) }, resourceMode: installation, accessState: 'ready', effectiveAccessClass: 'full',
+    });
+    const connectionId = ProviderConnectionIdSchema.parse('pc_mixed_mode_guest_review');
+    const { secretRef } = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.create'].parse(await act('secrets.create', {
+      name: 'Guest Provider key', kind: 'apiKey', value: randomUUID(),
+    }));
+    const modelId = 'mixed-mode-guest-model';
+    expect(await act('providers.connections.create_custom', {
+      action: 'createCustom', connectionId, savedSecretId: secretRef, enable: true, manualModels: [{ id: modelId }],
+      // The manual catalog and fake Agent issue no request to this address.
+      template: normalizeCustomProviderTemplateV1({
+        name: 'Guest Provider', protocol: 'anthropic', baseUrl: 'https://1.1.1.1', catalog: 'manual', credentialStyle: 'bearer',
+      }),
+    })).toMatchObject({ status: 'success' });
+    expect(await act('providers.connections.enabled.set', {
+      action: 'setEnabled', scope: 'machine', enabled: true, connectionId, machineId: machine.target.machineId,
+    })).toMatchObject({ status: 'success' });
+    const projection = DaemonProviderModelProjectionResponseV1Schema.parse(await act('providers.models.projection', {
+      machineId: machine.target.machineId, agentTargetKey: buildBackendTargetKeyV2(agentTarget), sourceConnectionId: connectionId,
+    }));
+    if (projection.status !== 'success') throw new Error(`Model picker refused: ${projection.error.code}`);
+    const selected = projection.groups.flatMap(group => group.rows).find(({ ref }) =>
+      'providerConnectionId' in ref && ref.providerConnectionId === connectionId && ref.modelId === modelId);
+    if (!selected) throw new Error('The saved guest model was missing from the picker');
+    const modelSelection = { v: 2, updatedAt: Date.now(), ref: {
+      source: 'account_provider_connection', agentTargetKey: buildBackendTargetKeyV2(agentTarget), providerConnectionId: connectionId, modelId,
+    } } as const;
+
+    const reviewPrompt = 'Review the workspace change with the guest Provider.';
+    let origin: { target: { kind: 'detached' }; cwd: string } | { sessionId: string; comparisonId: string };
+    if (review === 'detached') {
+      origin = { target: { kind: 'detached' }, cwd: workspaceDir };
+    } else {
+      const sessionId = await start({ modelSelection, creationKey: randomUUID() }, true);
+      const captured = ScmComparisonCaptureOutputSchema.parse(await act('scm.diffSummary.capture', {
+        sessionId, cwd: workspaceDir, source: { kind: 'workingTree', area: 'both' },
+      }));
+      if (!captured.success) throw new Error(`The guest's comparison could not be captured: ${captured.errorCode}`);
+      origin = { sessionId, comparisonId: captured.comparison.id };
+    }
+    const reviewStart = await execute('review.start', {
+      ...origin, instructions: reviewPrompt, changeType: 'uncommitted',
+      reviewCommentAuthorIntent: 'open',
+      reviewers: [{ kind: 'model', launch: {
+        executionTarget: machine.target, directory: { kind: 'path', path: workspaceDir }, agentTarget, modelSelection,
+      } }],
+    }, 'sessionId' in origin ? {} : { externalActionTarget: { kind: 'machine', machineId: machine.target.machineId } });
+    if (!reviewStart.ok) throw new Error(`Start Review refused: ${reviewStart.errorCode} ${JSON.stringify(reviewStart.details)}`);
+    const admitted = readReviewWorkflowStartActionResultV1(reviewStart);
+    if (!admitted?.reviewRound) throw new Error('The Review did not admit its first round');
+    const { runId } = admitted.workflow;
+    const waited = WorkflowRunWaitResultV1Schema.parse(await act('workflow.run.wait', {
+      runId, conditions: ['terminal', 'attention', 'paused'], timeoutSeconds: 120,
+    }));
+    const prompt = 'Open an ordinary Session with the guest Provider.';
+    if (review === 'detached') {
+      await start({ modelSelection, initialInput: { text: prompt } });
+      await waitForFakeClaudeUserText(agent.logPath, text => text.includes(prompt));
+    }
+    if (waited.run.state !== 'succeeded') {
+      const listed = WorkflowInvocationListResultV1Schema.parse(await act('workflow.run.invocations.list', { runId, includeContent: true }));
+      const reasons = listed.invocationDetails?.map(({ progress }) => progress.reason).filter(Boolean);
+      throw new Error(`Fresh Review ${waited.run.state}: ${JSON.stringify(reasons)}`);
+    }
+    await waitForFakeClaudeUserText(agent.logPath, text => text.includes(reviewPrompt));
+    const comments = ReviewCommentListResponseV1Schema.parse(await act('reviews.comments.list', { reviewId: admitted.reviewRound.reviewId }));
+    expect(comments.items).toContainEqual(expect.objectContaining({ body: expect.stringContaining('Fake finding summary') }));
+    const invocations = (await readFakeClaudeLogEvents(agent.logPath)).filter(event => event.type === 'invocation' && event.mode === 'sdk');
+    expect(invocations.filter(event => Array.isArray(event.argv) && event.argv.includes(modelId)).length).toBeGreaterThanOrEqual(2);
+  }, { confirmation: 'direct' });
+}, 480_000);
+
+it.each([
+  { outcome: 'reviews', mode: 'e2ee', caller: 'App' }, { outcome: 'reviews', mode: 'plain', caller: 'App' },
+  { outcome: 'refuses', mode: 'e2ee', caller: 'Agent' }, { outcome: 'refuses', mode: 'plain', caller: 'Agent' },
+] as const)('$outcome the guest’s selected Document edition in $mode from $caller', async ({ mode, caller }) => {
+  const workspaceDir = createRunDirs({ runLabel: 'core' }).testDir(`guest-document-review-${randomUUID()}`);
+  await mkdir(workspaceDir, { recursive: true });
+  const shared = await shareComputer('review-json', workspaceDir, { mode });
+  const { owner, guest, machine, agent, fixture } = shared;
+  const ownerId = accountIdOf(owner);
+  const guestId = accountIdOf(guest);
+  expect(guestId).not.toBe(ownerId);
+  const principal = { kind: 'account', accountId: guestId } as const;
+  await setUsername(fixture.server.baseUrl, owner.auth.token, 'document_review_owner');
+  await setUsername(fixture.server.baseUrl, guest.auth.token, 'document_review_guest');
+  await addFriend(fixture.server.baseUrl, owner.auth.token, guestId);
+  await addFriend(fixture.server.baseUrl, guest.auth.token, ownerId);
+
+  const save = async (author: Person, name: string, selectHead: boolean) => {
+    const header = { v: 1, kind: PROMPT_DOC_ARTIFACT_KIND_V2, title: `Release notes from ${name}` };
+    const first = `The ${name} edition says the switch is manual.`;
+    const second = `The ${name} edition says the switch is automatic.`;
+    const body = (markdown: string, updatedAtMs: number) => JSON.stringify({ v: 1, markdown, createdAtMs: 1, updatedAtMs });
+    const { artifactId, revision } = ArtifactActionOutputSchemasV1['artifact.create'].parse(
+      await accept(author, 'artifact.create', { header, body: body(first, 1) }),
+    );
+    const { revision: head } = ArtifactActionOutputSchemasV1['artifact.update'].parse(
+      await accept(author, 'artifact.update', { artifactId, header, expectedRevision: revision, body: body(second, 2) }),
+    );
+    return {
+      selected: selectHead ? second : first,
+      other: selectHead ? first : second,
+      body: selectHead ? body(second, 2) : body(first, 1),
+      subject: { kind: 'document', artifactId, bodyVersion: (selectHead ? head : revision).bodyVersion } as const,
+    };
+  };
+  const hostDocument = await save(owner, 'host', false);
+  const guestDocument = await save(guest, 'guest', true);
+  const { machineId } = machine.target;
+  const access = MachineAccessGrantsListResponseV1Schema.parse(await accept(guest, 'machines.access.grants.list', {
+    ...machine.target, includeAccessClass: true,
+  }));
+  expect(access.access).toMatchObject({
+    custodian: { accountId: ownerId }, resourceMode: mode, accessState: 'ready', effectiveAccessClass: 'full',
+  });
+  const modelSelection = mode === 'plain' ? await (async () => {
+    const connectionId = ProviderConnectionIdSchema.parse('pc_guest_document_review');
+    const { secretRef } = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.create'].parse(
+      await accept(guest, 'secrets.create', { name: 'Guest Provider key', kind: 'apiKey', value: randomUUID() }),
+    );
+    const modelId = 'guest-document-review-model';
+    expect(await accept(guest, 'providers.connections.create_custom', {
+      action: 'createCustom', connectionId, savedSecretId: secretRef, enable: true, manualModels: [{ id: modelId }],
+      // The manual catalog and stand-in Agent never call this address.
+      template: normalizeCustomProviderTemplateV1({
+        name: 'Guest Provider', protocol: 'anthropic', baseUrl: 'https://1.1.1.1', catalog: 'manual', credentialStyle: 'bearer',
+      }),
+    })).toMatchObject({ status: 'success' });
+    expect(await accept(guest, 'providers.connections.enabled.set', {
+      action: 'setEnabled', scope: 'machine', enabled: true, connectionId, machineId,
+    })).toMatchObject({ status: 'success' });
+    return { v: 2, updatedAt: Date.now(), ref: {
+      source: 'account_provider_connection', agentTargetKey: buildBackendTargetKeyV2(agentTarget), providerConnectionId: connectionId, modelId,
+    } } as const;
+  })() : undefined;
+  const reviewers = [{ kind: 'engine' as const, engineId: 'claude', runnerAgentTarget: agentTarget,
+    ...(modelSelection ? { modelSelection: {
+      agentTargetKey: modelSelection.ref.agentTargetKey,
+      providerConnectionId: modelSelection.ref.providerConnectionId,
+      modelId: modelSelection.ref.modelId,
+    } } : { connectedServices: shared.connectedServices }),
+  }];
+  const options = { executionRunTargetMachineId: machineId,
+    externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: workspaceDir } } } as const;
+  const runAsGuest = <Result>(run: (execute: Execute) => Promise<Result>) =>
+    guest.withPersonActionClient(run, { surface: 'coreAction', confirmation: 'direct' });
+  // The encrypted requester opens the edition on their own computer and sends the admitted start to the shared one.
+  const usesOwnSource = caller === 'Agent' && mode === 'e2ee';
+  const sourceAgent = usesOwnSource ? await createIsolatedFakeClaudeControlShim({
+    testDir: join(shared.testDir, 'source-agent'), captureEnvironmentKeys: [], logFullStdin: true, scenario: 'echo-user-text',
+  }) : agent;
+  const sourceMachine = usesOwnSource
+    ? await fixture.enrollDaemon(guest, { workspaceDir, env: { HAPPIER_CLAUDE_PATH: sourceAgent.executablePath } })
+    : machine;
+  const agentSessionId = caller === 'Agent'
+    ? await runAsGuest(execute => guestCalls(execute, { ...shared, machine: sourceMachine }).start({
+      creationKey: randomUUID(), permissionMode: 'yolo', ...(modelSelection ? { modelSelection } : {}),
+    }, true))
+    : undefined;
+  onTestFailed(() => {
+    console.info('Document Review Home requests', fixture.requestProxy?.entries()
+      .filter(({ path }) => /^\/v1\/(artifacts|reviews|actions)(?:\/|$)/u.test(path))
+      .map(({ method, path, statusCode }) => ({ method, path: path.split('?')[0], statusCode })).slice(-30));
+  });
+  const start = async (execute: Execute, subject: typeof hostDocument.subject) => {
+    const input = {
+      target: { kind: 'detached' }, cwd: workspaceDir, scope: 'document', subject, reviewers,
+      instructions: 'Review the clarity of the release notes.', ...(agentSessionId ? { machineId } : {}),
+    };
+    if (!agentSessionId) return execute('review.start', input, options);
+    const requestId = randomUUID();
+    const sent = SessionMessageSendResultV1Schema.parse(await guestCalls(execute, shared).act('session.message.send', {
+      sessionId: agentSessionId, reply: 'none',
+      message: `SESSION_MCP_ACTION_JSON:${JSON.stringify({ requestId, actionId: 'review.start', input })}`,
+    }));
+    expect(['accepted', 'alreadyAccepted'], JSON.stringify(sent)).toContain(sent.status);
+    await waitForFakeClaudeUserText(sourceAgent.logPath, prompt => prompt.includes(requestId), { timeoutMs: 65_000 });
+    let outcome: unknown;
+    await waitFor(async () => {
+      const match = (await readFakeClaudeLogEvents(sourceAgent.logPath)).find(event =>
+        event.type === 'session_mcp_action_result' && event.requestId === requestId);
+      outcome = match?.result;
+      return match !== undefined;
+    }, { timeoutMs: 120_000, intervalMs: 1_000, context: 'the guest Agent receives its Review start result' });
+    return ActionExecuteResultSchema.parse(outcome);
+  };
+  const readPrompts = async () => (await readFakeClaudeLogEvents(agent.logPath).catch((error: Error) => {
+    if (error.message.includes('ENOENT')) return [];
+    throw error;
+  })).flatMap(event => event.type === 'sdk_stdin' ? [String(event.userText)] : []);
+  const refusesHost = async () => {
+    const promptsBefore = (await readPrompts()).filter(prompt => prompt.includes(hostDocument.selected));
+    const refused = await runAsGuest(execute => start(execute, hostDocument.subject));
+    expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false, errorCode: 'not_found' });
+    expect((await readPrompts()).filter(prompt => prompt.includes(hostDocument.selected))).toEqual(promptsBefore);
+  };
+  const reviewsSelectedEdition = (document: typeof guestDocument) => runAsGuest(async execute => {
+    const { artifactId, bodyVersion } = document.subject;
+    expect(await execute('artifact.get', { artifactId, revision: { bodyVersion } }))
+      .toMatchObject({ ok: true, result: { artifact: { body: document.body } } });
+    const started = await start(execute, document.subject);
+    if (!started.ok) throw new Error(`Authorized Document Review refused: ${JSON.stringify(started)}`);
+    const review = readReviewStartActionResultV1(started.result, { reviewers });
+    if (review.kind !== 'native' || review.runs.length !== 1 || !review.reviewRound) {
+      throw new Error(`Edition Review did not admit its Run: ${JSON.stringify(review)}`);
+    }
+    const [run] = review.runs;
+    const waited = await execute('execution.run.wait', {
+      runId: run!.runId, condition: 'terminal', timeoutSeconds: 30,
+    }, options);
+    expect(waited, JSON.stringify(waited)).toMatchObject({ ok: true, result: { status: 'succeeded' } });
+    const prompts = await readPrompts();
+    expect(prompts.some(prompt => prompt.includes(document.selected))).toBe(true);
+    expect(prompts.some(prompt => prompt.includes(document.other))).toBe(false);
+  });
+
+  if (caller === 'Agent') {
+    // A Session-origin start on somebody else's computer has no admission: the guest's Agent reads the refusal, no reviewer starts.
+    const started = await runAsGuest(execute => start(execute, guestDocument.subject));
+    if (mode === 'e2ee') {
+      expect(started, JSON.stringify(started)).toMatchObject({ ok: false, errorCode: 'pq_account_foreign_machine' });
+    } else {
+      if (!started.ok) throw new Error(`Plain Review start returned no Review: ${JSON.stringify(started)}`);
+      expect(readReviewStartActionResultV1(started.result, { reviewers }), JSON.stringify(started)).toMatchObject({
+        kind: 'native', runs: [],
+        startRefusal: { ok: false, errorCode: 'execution_run_target_unavailable', details: { reason: 'local_account_admission_unavailable' } },
+      });
+    }
+    expect((await readPrompts()).filter(prompt => prompt.includes(guestDocument.selected))).toEqual([]);
+    return;
+  }
+
+  await reviewsSelectedEdition(guestDocument);
+  await refusesHost();
+  const artifactId = hostDocument.subject.artifactId;
+  expect(await owner.executeReviewed('artifact.access.grants.set', { artifactId, principal, accessLevel: 'view' }))
+    .toMatchObject({ ok: true });
+  await reviewsSelectedEdition(hostDocument);
+  expect(await owner.executeReviewed('artifact.access.grants.remove', { artifactId, principal })).toMatchObject({ ok: true });
+  await refusesHost();
+}, 480_000);
 
 it.each(['e2ee', 'plain'] as const)('starts a detached Review with the guest’s Saved Secret Preset (%s)', async mode => {
   const workspaceDir = createRunDirs({ runLabel: 'core' }).testDir(`guest-detached-review-${randomUUID()}`);

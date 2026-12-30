@@ -7,6 +7,7 @@ import { createWorktreePortsOwner } from '@/workspaces/execution/worktreePorts';
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 
+import { listenerAdapter, listenerResourceId, observeListener } from '@happier-dev/plugins-machine-services/manifest';
 import { LocalServiceInventorySnapshotV1Schema, DaemonLocalServiceInventoryWatchResponseV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
 import { projectLocalServiceInventorySnapshotDeltaV1 } from './wire';
 import { createLocalServiceInventoryAnnotationsFileStore } from './annotationsFile';
@@ -39,7 +40,57 @@ function snapshotAt(generatedAt: number, entryId = 'entry-1') {
     };
 }
 
+async function watchSocket(routes: ReturnType<typeof createLocalServiceInventoryRoutes>, port = 5173) {
+    const phases: string[] = [];
+    const observation = await observeListener({
+        adapter: listenerAdapter,
+        nativeResourceId: listenerResourceId({ protocol: 'tcp', address: '127.0.0.1', port }),
+    }, value => phases.push(value.phase), routes.listenerInventory);
+    return { phases, dispose: observation.dispose };
+}
+
 describe('createLocalServiceInventoryRoutes', () => {
+    it('keeps a forgotten listener present until a complete scan observes its disappearance', async () => {
+        const registry = createLocalServiceInventoryRegistry();
+        registry.replaceSnapshot(snapshotAt(1_000));
+        const watch = await watchSocket(createLocalServiceInventoryRoutes({ registry }));
+        try {
+            expect(registry.forgetEntry({ inventoryId: 'entry-1', updatedAt: 1_100 }).ok).toBe(true);
+            expect(registry.getSnapshot().entries).toEqual([]);
+            expect(watch.phases).toEqual(['running']);
+            registry.replaceSnapshot({ ...snapshotAt(2_000), entries: [] });
+            expect(watch.phases).toEqual(['running', 'stopped']);
+        } finally { await watch.dispose(); }
+    });
+
+    it('stays unknown when invalidation precedes the first accepted scan', async () => {
+        const registry = createLocalServiceInventoryRegistry();
+        registry.invalidate('preview');
+        const watch = await watchSocket(createLocalServiceInventoryRoutes({ registry }));
+        try {
+            expect(watch.phases).toEqual(['unknown']);
+            registry.replaceSnapshot({ ...snapshotAt(2_000), entries: [] });
+            expect(watch.phases).toEqual(['unknown', 'stopped']);
+        } finally { await watch.dispose(); }
+    });
+
+    it.each(['darwin_lsof_scan_partial', 'windows_netstat_scan_partial'])(
+        'observes presence but cannot prove absence from %s', async code => {
+            const registry = createLocalServiceInventoryRegistry();
+            registry.replaceSnapshot({ ...snapshotAt(1_000), diagnostics: [{ code, severity: 'warning' as const }] });
+            const routes = createLocalServiceInventoryRoutes({ registry });
+            const present = await watchSocket(routes);
+            const missing = await watchSocket(routes, 5174);
+            try {
+                expect(present.phases).toEqual(['running']);
+                expect(missing.phases).toEqual(['unknown']);
+                registry.replaceSnapshot({ ...snapshotAt(2_000), entries: [] });
+                expect(present.phases).toEqual(['running', 'stopped']);
+                expect(missing.phases).toEqual(['unknown', 'stopped']);
+            } finally { await Promise.all([present.dispose(), missing.dispose()]); }
+        },
+    );
+
     it('wakes a passive Session summary for recorded exits without acquiring native demand', async () => {
         const registry = createLocalServiceInventoryRegistry();
         registry.replaceSnapshot(snapshotAt(1_000));
@@ -61,6 +112,54 @@ describe('createLocalServiceInventoryRoutes', () => {
             expect(demand).not.toHaveBeenCalled();
             expect(routes.watcherCount()).toBe(0);
         } finally { abort.abort(); await pending; }
+    });
+
+    it('counts workers with excluded listeners without exposing their ports to guests', async () => {
+        const registry = createLocalServiceInventoryRegistry();
+        const base = snapshotAt(1_000).entries[0]!;
+        const program = (id: string, pid: number, port: number) => ({
+            id, sessionId: 'session-a', pid, label: id, command: id, workspacePath: '/repo', status: 'running' as const,
+            ports: [{ port, address: '127.0.0.1', addressLabel: `localhost:${port}`, protocol: 'tcp' as const, inventoryId: `entry-${port}` }],
+        });
+        const classified = (port: number, kind: string, lowSignal: boolean) => ({
+            ...base, id: `entry-${port}`, port,
+            classification: { kind, displayName: kind, confidence: 'high' as const, lowSignal, signals: [] },
+        });
+        const database = classified(5432, 'system', true);
+        const databaseWorker = program('database', 10, 5432);
+        registry.replaceSnapshot({ ...snapshotAt(1_000), entries: [database], backgroundPrograms: [databaseWorker] });
+        const routes = createLocalServiceInventoryRoutes({ registry, accountId: 'owner', machineId: 'machine-a' });
+        const { getSummary } = routes;
+        if (!getSummary) throw new Error('Expected the local service summary route');
+        const read = async (guest: boolean) => {
+            const result = await routes.watchSessionProgramSummary({ sessionId: 'session-a' }, guest ? {
+                machineAdmission: { actorAccountId: 'guest', custodianAccountId: 'owner', machineId: 'machine-a',
+                    installationId: 'installation-a', role: 'use', encryptionMode: 'plain' },
+                ownSessionReadId: 'session-a', signal: new AbortController().signal,
+                verifyMachineAdmissionCurrent: async () => true,
+            } : undefined);
+            if (!result.changed) throw new Error('missing summary');
+            return result.snapshot;
+        };
+
+        expect(await read(true)).toEqual({ runningCount: 1, ports: [] });
+        expect(await read(false)).toEqual({ runningCount: 1, ports: [5432] });
+        await expect(getSummary()).resolves.toEqual({ v: 1, state: 'ready', runningCount: 1 });
+
+        const web = classified(5173, 'vite', false);
+        const webWorker = program('web', 11, 5173);
+        registry.replaceSnapshot({ ...snapshotAt(2_000), entries: [database, web],
+            backgroundPrograms: [databaseWorker, webWorker] });
+        expect(await read(true)).toEqual({ runningCount: 2, ports: [5173] });
+        await expect(getSummary()).resolves.toEqual({ v: 1, state: 'ready', runningCount: 2 });
+
+        const onBothPorts = {
+            ...databaseWorker,
+            ports: [...databaseWorker.ports, ...webWorker.ports],
+        };
+        registry.replaceSnapshot({ ...snapshotAt(3_000), entries: [database, web], backgroundPrograms: [onBothPorts] });
+        expect(await read(true)).toEqual({ runningCount: 1, ports: [5173] });
+        await expect(getSummary()).resolves.toEqual({ v: 1, state: 'ready', runningCount: 1 });
     });
 
     afterEach(() => {

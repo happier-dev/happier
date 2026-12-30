@@ -111,6 +111,7 @@ function ConnectSheetFlowFooter(
     sheetCancel: Readonly<{ onPress: () => void; testID: string }>;
     /** The flow's own Cancel: its test id in this sheet, unless the flow names it. */
     flowCancelTestID: string;
+    showCancel?: boolean;
     lead?: React.ReactNode;
   }>,
 ) {
@@ -118,7 +119,8 @@ function ConnectSheetFlowFooter(
   const { flowFooter } = props;
   return (
     <ModalCardFooterActions lead={props.lead}
-      cancel={flowFooter.cancel ? { onPress: flowFooter.cancel, testID: flowFooter.cancelTestID ?? props.flowCancelTestID } : props.sheetCancel}>
+      cancel={props.showCancel === false ? undefined : flowFooter.cancel
+        ? { onPress: flowFooter.cancel, testID: flowFooter.cancelTestID ?? props.flowCancelTestID } : props.sheetCancel}>
       {flowFooter.primary ? (
         <RoundButton
           testID={flowFooter.primary.testID}
@@ -341,6 +343,10 @@ function ConnectAccountSheetLeaf(
   const hosted = props.setChrome !== undefined;
   const [flowFooter, setFlowFooter] = React.useState<ConnectedServiceSetupFooter | null>(null);
   const savedMode = mode === 'saved';
+  const [catalogBack, setCatalogBack] = React.useState<Readonly<{ onPress: () => void; testID: string }> | undefined>();
+  const onCatalogBackChange = React.useCallback((back: (() => void) | null) =>
+    setCatalogBack(back ? { onPress: back, testID: 'connect-sheet:back' } : undefined), []);
+  const back = mode === 'new' ? catalogBack : undefined;
   // One footer element per change of what it shows: a host that re-renders its content on chrome must not loop.
   const chosenId = chosen?.ref.accountId ?? null;
   const chosenSignedOut = chosen ? isConnectedAccountSignedOut(chosen.status) : false;
@@ -377,11 +383,11 @@ function ConnectAccountSheetLeaf(
       {renderSavedPrimary()}
     </ModalCardFooterActions>
   ) : mode === 'new' && flowFooter ? (
-    <ConnectSheetFlowFooter flowFooter={flowFooter} sheetCancel={sheetCancel} flowCancelTestID="connected-account-setup:cancel"
+    <ConnectSheetFlowFooter flowFooter={flowFooter} sheetCancel={sheetCancel} flowCancelTestID="connected-account-setup:cancel" showCancel={back === undefined}
       lead={<ConnectSheetTrustLine />} />
     // Between steps (a catalog, a sign-in still preparing) the sheet can still be left.
-  ) : <ModalCardFooterActions lead={<ConnectSheetTrustLine />} cancel={sheetCancel} />;
-  }, [savedMode, mode, flowFooter, model.close, usePrimary, chosenId, chosenSignedOut, chosenLabel, nativeChosen, nativeTool, purposeRequest, purposeSetup.selectionDisabled, theme]);
+  ) : <ModalCardFooterActions lead={<ConnectSheetTrustLine />} cancel={back ? undefined : sheetCancel} />;
+  }, [back, savedMode, mode, flowFooter, model.close, usePrimary, chosenId, chosenSignedOut, chosenLabel, nativeChosen, nativeTool, purposeRequest, purposeSetup.selectionDisabled, theme]);
   const showingLoading = !model.unavailableReason && model.loading;
   useConnectSheetHeading(props, {
     title,
@@ -398,6 +404,7 @@ function ConnectAccountSheetLeaf(
     leadingKey: selectedEntry?.serviceKey ?? 'catalog',
     footer: hosted ? footer : undefined,
     contentReady: !showingLoading,
+    back: hosted ? back : undefined,
   });
 
   if (showingLoading) {
@@ -454,12 +461,14 @@ function ConnectAccountSheetLeaf(
           target={target}
           catalog={model.catalog}
           onTargetChange={model.setTarget}
+          onBackChange={hosted ? onCatalogBackChange : undefined}
           onClose={model.close}
+          renderServiceFlow={props.request.renderServiceFlow}
           onConnected={(account, _serviceKey, facts) => model.onConnected(account, facts)}
           targetSelection={targetSelection}
           initialMachineTarget={props.request.initialMachineTarget}
           onMachineRequirementChange={model.onMachineRequirementChange}
-          registry={purposeSetup.registry}
+          registry={purposeSetup.registry ?? props.request.registry}
           targetLocked={Boolean(purposeRequest)}
           methodOrder={props.request.methodOrder}
           credentialKinds={props.request.credentialKinds}
@@ -477,6 +486,7 @@ function ConnectAccountSheetLeaf(
         <>
           <ConnectSheetSavedChoices
             accounts={model.savedAccounts}
+            accountInventory={props.request.accountInventory}
             names={names}
             catalog={model.catalog}
             fallbackEntry={selectedEntry}
@@ -515,6 +525,7 @@ type ConnectSheetAccountModel = ReturnType<typeof useConnectAccountSheetModel>;
  */
 function ConnectSheetSavedChoices(props: Readonly<{
   accounts: ConnectSheetAccountModel['savedAccounts'];
+  accountInventory?: ConnectSheetAccountRequest['accountInventory'];
   names: ReturnType<typeof presentConnectedAccountNames>;
   catalog: ConnectSheetAccountModel['catalog'];
   fallbackEntry: ConnectSheetAccountModel['catalog'][number] | null;
@@ -530,7 +541,11 @@ function ConnectSheetSavedChoices(props: Readonly<{
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
   const serviceKeys = [...new Set(props.accounts.map((profile) => buildQualifiedPluginContributionKey(profile.ref.service)))];
-  const { indexModel } = useConnectedServicesIndex({ agents: 'cached', ...(serviceKeys.length === 1 ? { serviceKey: serviceKeys[0] } : {}) });
+  const { indexModel } = useConnectedServicesIndex({
+    agents: 'cached',
+    accountInventory: props.accountInventory,
+    ...(serviceKeys.length === 1 ? { serviceKey: serviceKeys[0] } : {}),
+  });
   return (
     <HappierRadioChoiceList<string>
       presentation="rows"

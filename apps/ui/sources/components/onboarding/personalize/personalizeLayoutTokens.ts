@@ -5,6 +5,10 @@ export const personalizeLayoutTokens = {
         minWidth: 400,
         maxWidth: 460,
     },
+    /** The narrowest stage beside the narration: room for two style tiles a row with their badges. */
+    stage: {
+        minWidth: 360,
+    },
     action: {
         trailingRailWidth: 136,
     },

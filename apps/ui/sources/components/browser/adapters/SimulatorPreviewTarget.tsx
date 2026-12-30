@@ -8,6 +8,7 @@ import type { SimulatorPreviewActions } from '@/sync/domains/devices/simulator/u
 export function SimulatorPreviewTarget(props: Readonly<{
     viewModel: SimulatorPreviewViewModel;
     actions: Partial<SimulatorPreviewActions>;
+    recordingView?: React.ComponentProps<typeof SimulatorPreviewPane>['recordingView'];
     testID: string;
 }>): React.ReactElement {
     return (
@@ -15,6 +16,7 @@ export function SimulatorPreviewTarget(props: Readonly<{
             <SimulatorPreviewPane
                 viewModel={props.viewModel}
                 actions={props.actions}
+                recordingView={props.recordingView}
                 testID={`${props.testID}-preview`}
             />
         </View>

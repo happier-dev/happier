@@ -18,7 +18,7 @@ import { claimEphemeralRunnerActivation } from "@/app/ephemeralRunner/activation
 import { storeRunnerEndpointFacts } from "@/app/ephemeralRunner/activationFacts";
 import { setMachineMaintenancePolicyInTx } from "@/app/machines/machineMaintenancePolicy";
 import { changeDeliveryMute } from "@/app/session/follow/sessionDeliveryMuteService";
-import { recordLiveActivityTargetFailure } from "@/app/activity/liveActivities/recordLiveActivityTargetFailure";
+import { recordLiveActivityTargetFailure } from "@/app/activity/liveActivities/recordLiveActivityTargetDelivery";
 import type { AccountChangePublication } from "@/app/changes/markAccountChanged";
 
 function extractReturningClause(sql: string): string {
@@ -94,6 +94,7 @@ describe("W74-NETWORK-WIRE-STORAGE-P3: Server fat-model DB wire & storage projec
         await inTx((tx) => retainArtifactBodyRevisionInTx(tx, {
             artifactId: artifact.id,
             bodyVersion: 1,
+            bodyWrittenBy: null,
             body: bodyBytes,
             provenance: new Uint8Array([1, 2, 3, 4]),
             createdAt: new Date(),
@@ -290,12 +291,12 @@ describe("W74-NETWORK-WIRE-STORAGE-P3: Server fat-model DB wire & storage projec
         expect(acctMuteRes.ok).toBe(true);
 
         await recordLiveActivityTargetFailure({
-            targetId: target.id,
+            target,
             now: new Date(),
             code: "transient",
             classification: { action: "transient_retry", reason: "retry" },
             diagnostics: { detail: "x" },
-            env: { ...process.env, HAPPIER_LIVE_ACTIVITIES_TRANSIENT_FAILURE_LIMIT: "1" },
+            env: { HAPPIER_LIVE_ACTIVITY_TARGET_TRANSIENT_FAILURE_BUDGET: "1" },
         });
 
         const machineUpdates = observedStatements.filter((sql) =>
@@ -331,7 +332,7 @@ describe("W74-NETWORK-WIRE-STORAGE-P3: Server fat-model DB wire & storage projec
         }
 
         const targetEndedUpdates = observedStatements.filter((sql) =>
-            /UPDATE\b[\s\S]*?["`]AccountLiveActivityTarget["`]/i.test(sql) && /endedAt/i.test(sql) && !/failureCount/i.test(sql),
+            /UPDATE\b[\s\S]*?["`]AccountLiveActivityTarget["`]/i.test(sql) && /\bSET\s+["`]endedAt["`]\s*=/i.test(sql),
         );
         expect(targetEndedUpdates.length).toBeGreaterThanOrEqual(1);
         for (const sql of targetEndedUpdates) {

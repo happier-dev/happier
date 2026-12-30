@@ -1,3 +1,8 @@
+import {
+    deriveQuotaMeterValues,
+    selectLeastRemainingQuotaMeter,
+    type QuotaUtilizationMeterLike,
+} from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
 import { isConnectedServiceQuotaObservationFresh } from '@happier-dev/protocol/connect/quotaObservationTime';
 import * as React from 'react';
 import { resolveConnectedAccountAccessMode } from '../model/resolveConnectedAccountAccessMode';
@@ -29,7 +34,6 @@ import { useConnectedAccountIdentityPrivacy, type ConnectedAccountIdentityPresen
 import { useQualifiedConnectedAccountQuota } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountQuota';
 import { buildConnectedAccountSettingsRoute, buildNewConnectedAccountPoolRoute } from '@/sync/domains/connectedServices/connectedAccountSettingsRoute';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
-import { deriveAccountCapacityPct } from '@/sync/domains/connectedServices/deriveAccountCapacityPct';
 import { resolveQuotaTone } from '@/sync/domains/connectedServices/resolveQuotaTone';
 import { selectConnectedMetadataLabels, useConnectedMetadataCatalog } from '@/hooks/server/connectedServices/useConnectedMetadataCatalog';
 import { t } from '@/text';
@@ -665,17 +669,17 @@ const RailAccountRow = React.memo(function RailAccountRow(props: Readonly<{
             status={props.meta !== undefined ? props.meta : <LiveAccountMeta sheet={props.sheet} account={props.account} />} />;
 });
 
+function readTightestRailQuotaPct(meters: readonly QuotaUtilizationMeterLike[]): number | null {
+    return selectLeastRemainingQuotaMeter(meters, meter => deriveQuotaMeterValues(meter).remainingPct)?.remainingPct ?? null;
+}
+
 const QualifiedRailAccountRow = React.memo(function QualifiedRailAccountRow(props: React.ComponentProps<typeof RailAccountRow> & Readonly<{
     account: Extract<ConnectedServicesIndexAccount, { kind: 'qualified' }>;
 }>) {
     const quota = useQualifiedConnectedAccountQuota(props.account.profile.ref, { fetchPolicy: 'cache_only' });
     const snapshot = quota.snapshot;
     const accessMode = resolveConnectedAccountAccessMode(props.account.profile, snapshot?.subscription ?? null);
-    const tightest = snapshot ? deriveAccountCapacityPct(snapshot.meters.flatMap((meter) => (
-        meter.status === 'unavailable' || meter.remainingPct === null || meter.remainingPct === undefined
-            ? []
-            : [{ remainingPct: meter.remainingPct }]
-    ))) : null;
+    const tightest = readTightestRailQuotaPct(snapshot?.meters ?? []);
     const status = tightest !== null && snapshot
         ? <RailAccountMeta meta={{ kind: 'usage', tightestPct: tightest, stale: !isConnectedServiceQuotaObservationFresh({
                 observedAtMs: snapshot.fetchedAt, maxAgeMs: snapshot.staleAfterMs, nowMs: Date.now(),
@@ -750,11 +754,7 @@ const QualifiedAccountMeta = React.memo(function QualifiedAccountMeta(props: Rea
 }>) {
     const quota = useQualifiedConnectedAccountQuota(props.account.profile.ref, { fetchPolicy: 'cache_only' });
     const snapshot = quota.snapshot;
-    const tightest = snapshot ? deriveAccountCapacityPct(snapshot.meters.flatMap((meter) => (
-        meter.status === 'unavailable' || meter.remainingPct === null || meter.remainingPct === undefined
-            ? []
-            : [{ remainingPct: meter.remainingPct }]
-    ))) : null;
+    const tightest = readTightestRailQuotaPct(snapshot?.meters ?? []);
     if (tightest === null || !snapshot) return null;
     const stale = !isConnectedServiceQuotaObservationFresh({
         observedAtMs: snapshot.fetchedAt, maxAgeMs: snapshot.staleAfterMs, nowMs: Date.now(),

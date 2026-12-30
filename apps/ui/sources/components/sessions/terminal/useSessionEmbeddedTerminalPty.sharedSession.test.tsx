@@ -27,4 +27,27 @@ describe('the terminal of a Session without a folder this person may know', () =
         await expect.poll(() => hook.getCurrent().status).toBe('error');
         expect(hook.getCurrent().error).toBe(error);
     });
+
+    it.each([
+        ['machine_access_withdrawn', 'terminal_access_denied'],
+        ['machine_deleted', 'terminal_rpc_target_unavailable'],
+    ] as const)('starts no Shell and preserves the cause of an absent Machine after %s', async (lifecycleStateReason, error) => {
+        const serverId = getActiveServerSnapshot().serverId;
+        const id = 'ended-guest-session';
+        const metadata = { path: '/repo', host: 'host', lifecycleState: 'stopped' as const };
+        storage.getState().applySessions([createSessionFixture({
+            id, serverId, active: false, lifecycleStateReason, metadataLayoutVersion: 1,
+            metadata, ownerMetadataView: { ...metadata, machineId: 'absent-machine' },
+        })]);
+        storage.getState().applyMachines([], true, { sourceServerId: serverId });
+        storage.setState(state => ({
+            machineListStatusByServerId: { ...state.machineListStatusByServerId, [serverId]: 'idle' },
+        }));
+        const hook = await renderHook(() => useSessionEmbeddedTerminalPty({
+            sessionId: id, serverId, terminalKey: id, terminalMode: 'workspace_shell', terminalRef: { current: null },
+        }));
+        await expect.poll(() => hook.getCurrent().status).toBe('error');
+        expect(hook.getCurrent().error).toBe(error);
+        expect(hook.getCurrent().terminalId).toBeNull();
+    });
 });

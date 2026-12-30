@@ -20,7 +20,7 @@ import { createSecretSettingsTestHarness } from '@/components/settings/secrets/s
  * create request the way the server does, so a screen sees the row it would see live.
  */
 export type ApiTokenSettingsControllerHarnessOptions = Readonly<{
-    failure?: 'network' | 'mismatch' | 'unsupported' | 'malformed' | 'conflict' | 'account-disabled';
+    failure?: 'network' | 'mismatch' | 'unsupported' | 'malformed' | 'conflict' | 'account-disabled' | 'team-authentication-required';
     updateFailure?: 'network' | 'unsupported' | 'lost-response' | 'encryption-unavailable' | 'scope-denied';
     revokeFailure?: 'network' | 'not-revoked' | 'present-user-required';
     /** Holds the create response after the Home has durably accepted it. */
@@ -148,6 +148,9 @@ export async function createApiTokenSettingsControllerHarness(options: ApiTokenS
             }
             if (failure === 'account-disabled') {
                 return new Response(JSON.stringify({ error: 'account-disabled' }), { status: 403 });
+            }
+            if (failure === 'team-authentication-required' && body.authorizeUnattendedTeamAccess !== true) {
+                return new Response(JSON.stringify({ error: 'team_authentication_required' }), { status: 403 });
             }
             const encryptionArm = body.encryption as { access?: unknown } | undefined;
             const tokenId = failure === 'mismatch'

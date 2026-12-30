@@ -59,6 +59,7 @@ export async function speakKokoroText(opts: {
       if (controller.signal.aborted) break;
     }
   } finally {
+    controller.abort();
     clearStopper();
   }
 }

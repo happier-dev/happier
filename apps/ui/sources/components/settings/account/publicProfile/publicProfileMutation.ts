@@ -21,7 +21,7 @@ export function publicProfileMutationNotice(result: unknown): string | null {
 
 /** A lost reply leaves the effect unknown. Refresh the captured owner once without replaying it. */
 export async function reportPublicProfileMutationFailure(failure: ActionExecuteFailure | undefined,
-  setNotice: (notice: string | null) => void, reload: () => Promise<void>): Promise<void> {
+  setNotice: (notice: string | null) => void, reload: () => Promise<unknown>): Promise<void> {
   if (!failure || failure.errorCode === 'outcome_unknown') {
     setNotice(t('publicIdentity.profile.actionUncertain'));
     await reload();
@@ -32,10 +32,12 @@ export async function reportPublicProfileMutationFailure(failure: ActionExecuteF
 
 /** Keep typed causes from the Action without parsing host annotations as part of its result. */
 export function publicProfileActionRefusalNotice(failure: Readonly<{ errorCode: string; details?: unknown }>): string | null {
-  if (failure.errorCode === 'repository_unavailable') {
-    return t('publicIdentity.profile.reasons.project_visibility_unavailable');
-  }
   const details = failure.details;
+  if (failure.errorCode === 'repository_unavailable') {
+    const message = t('publicIdentity.profile.reasons.project_visibility_unavailable');
+    const repository = details !== null && typeof details === 'object' && 'repository' in details ? details.repository : undefined;
+    return typeof repository === 'string' ? `${message}\n${repository}` : message;
+  }
   const reason = failure.errorCode === 'public_profile_preparation_unavailable'
     && details !== null && typeof details === 'object' && 'reason' in details
     ? PublicProfilePreparationUnavailableReasonV1Schema.safeParse(details.reason) : null;

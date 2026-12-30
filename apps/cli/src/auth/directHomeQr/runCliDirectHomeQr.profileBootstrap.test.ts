@@ -278,7 +278,7 @@ describe('direct Home QR from authenticated URL-only profiles', () => {
   it('keeps the carrier refusal when an exact Home cannot be reached', async () => {
     const outcome = await runCase({ source: 'stack', exact: true, unreachable: true, commandMessage: CLI_HOME_UNREACHABLE_MESSAGE });
     expect(outcome.result).toMatchObject({
-      kind: 'carrier_failed', reason: 'unavailable', carrierFailure: { attemptedCarrier: 'https', reason: 'unavailable' },
+      kind: 'carrier_failed', reason: 'unavailable', carrierFailure: { attemptedCarrier: 'https', reason: 'home_unreachable' },
     });
     expect(outcome.requests.map((request) => request.path)).toEqual(['/v1/features']);
   });

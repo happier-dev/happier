@@ -50,19 +50,17 @@ export function HomeIdentityProvidersCollection(props: Readonly<{ context: HomeA
             }}
         /> : <SurfaceStateCard testID={testID} size="line" kind="error" title={title} action={action} accessibilitySemantics="alert" />;
     };
-    const rows = state.kind === 'loading' ? <ItemLoadStateRows testID="home-workos-connections-loading" state={{ kind: 'loading' }} rows={1} accessibilityLabel={t('homeGovernance.signInProviders.companySignIn')} />
+    const connectionReadStatus = state.kind === 'loading' ? <ItemLoadStateRows testID="home-workos-connections-loading" state={{ kind: 'loading' }} rows={1} accessibilityLabel={t('homeGovernance.signInProviders.companySignIn')} />
         : state.kind === 'unavailable' ? readFailed('home-workos-connections-unavailable', state.failure)
-        : connections.length === 0 && !state.failure ? null : <>
-            {state.failure ? readFailed('home-workos-connections-stale', state.failure) : null}
-            {connections.map((connection) => {
-                const status = teamIdentityConnectionStatus(connection.state);
-                const tone = signInConnectionStatusTone(status);
-                return <Item key={connection.id} testID={`home-identity-connection:${connection.id}`} icon={<WorkosMark />}
-                    title={connection.provider.displayName} subtitle={[signInConnectionStatusLabel(status), identityConnectionNextStepLabel(connection)].filter(Boolean).join(' · ')}
-                    subtitleLeading={tone === 'quiet' ? undefined : <StatusDot color={tone === 'trouble' ? theme.colors.state.danger.foreground : theme.colors.state.warning.foreground} />}
-                    onPress={() => router.push(homeAdministrationIdentityConnectionPath(context.scope.serverId, connection.id))} />;
-            })}
-        </>;
+        : state.failure ? readFailed('home-workos-connections-stale', state.failure) : null;
+    const connectionRows = connections.length === 0 ? null : connections.map((connection) => {
+        const status = teamIdentityConnectionStatus(connection.state);
+        const tone = signInConnectionStatusTone(status);
+        return <Item key={connection.id} testID={`home-identity-connection:${connection.id}`} icon={<WorkosMark />}
+            title={connection.provider.displayName} subtitle={[signInConnectionStatusLabel(status), identityConnectionNextStepLabel(connection)].filter(Boolean).join(' · ')}
+            subtitleLeading={tone === 'quiet' ? undefined : <StatusDot color={tone === 'trouble' ? theme.colors.state.danger.foreground : theme.colors.state.warning.foreground} />}
+            onPress={() => router.push(homeAdministrationIdentityConnectionPath(context.scope.serverId, connection.id))} />;
+    });
     const addAction = (managedProvidersWritable: boolean) => <SettingAnchor setting={HOME_SIGN_IN_PROVIDERS_SETTINGS.settings.addProvider}><DropdownMenu
         testID="home-identity-provider-add-menu" open={menuOpen} onOpenChange={setMenuOpen}
         // A section action opens a menu sized to its choices, not to the button (as on the Team page).
@@ -81,9 +79,17 @@ export function HomeIdentityProvidersCollection(props: Readonly<{ context: HomeA
         }}
         trigger={({ toggle }) => <SectionActionButton testID="home-identity-provider-add" icon="plus" title={t('homeGovernance.signInProviders.addProvider')} disabled={!canMutateHome || (!managedProvidersWritable && !actionable)} onPress={toggle} />}
     /></SettingAnchor>;
-    if (canManage) return <ManagedIdentityProvidersSection context={context} deploymentRows={props.deploymentRows} connectionRows={rows} addAction={addAction} />;
+    if (canManage) return <ManagedIdentityProvidersSection
+        context={context}
+        deploymentRows={props.deploymentRows}
+        connectionRows={connectionRows}
+        connectionReadStatus={connectionReadStatus}
+        addAction={addAction}
+    />;
     return <SettingAnchor setting={HOME_SIGN_IN_PROVIDERS_SETTINGS.settings.homeConnections}><ItemGroup title={t('homeGovernance.signInProviders.companySignIn')} description={t('homeGovernance.signInProviders.ownersOnlyBody')}>
         <SurfaceStateCard testID="home-sign-in-providers-owners-only" kind="denied" size="line" title={t('homeGovernance.signInProviders.ownersOnlyTitle')} />
-        {rows}{props.deploymentRows}
+        {connectionReadStatus}
+        {connectionRows}
+        {props.deploymentRows}
     </ItemGroup></SettingAnchor>;
 }

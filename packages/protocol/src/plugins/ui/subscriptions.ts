@@ -12,12 +12,15 @@ import { PluginUiMachineServiceReadReferenceV1Schema } from '../../daemon/machin
 import { ManagedListInputV1Schema } from '../../machines/managed/actionsV1.js';
 import { DeploymentEnvironmentListInputV1Schema } from '../../deployments/deploymentActionsV1.js';
 import { ReviewGetRequestV1Schema } from '../../reviews/reviewListV1.js';
-import { ReviewRoundBindingV1Schema } from '../../reviews/reviewRoundBindingV1.js';
+import { ReviewRoundBindingV1Schema } from '../../reviews/reviewRoundAddressV1.js';
 import { ArtifactActionInputSchemasV1 } from '../../artifacts/artifactActionsV1.js';
 import { WorkflowRunIdV1Schema } from '../../workflows/workflowIdsV1.js';
 import type { ActionId } from '../../actions/actionIds.js';
 import { ActionApprovalRequestCreatedResultSchema } from '../../actions/actionExecutionResult.js';
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, APPROVAL_REQUEST_GET_ACTION_ID_V1 } from '../../actions/actionIds.js';
+import { PluginUiSessionWorkReadReferenceV1Schema } from './sessionWorkResource.js';
+
+export { declaresSessionWork, PluginUiSessionWorkReadReferenceV1Schema } from './sessionWorkResource.js';
 export { PluginUiMachineServiceLogsReadReferenceV1Schema } from '../../daemon/machineServiceLogsResource.js';
 
 /** Closed, invocation-qualified authority observation; it never returns credential material. */
@@ -66,7 +69,7 @@ export const PluginUiHostReadReferenceV1Schema = lazyZodSchema(() => z.union([z.
 }), z.strictObject({
   hostRead: z.literal('workflow.run.invocations.list'),
   input: z.strictObject({ runId: WorkflowRunIdV1Schema, includeContent: z.literal(true) }),
-}), PluginUiMachineServiceReadReferenceV1Schema]));
+}), PluginUiMachineServiceReadReferenceV1Schema, PluginUiSessionWorkReadReferenceV1Schema]));
 export type PluginUiHostReadReferenceV1 = z.infer<typeof PluginUiHostReadReferenceV1Schema>;
 
 /** Host Resource aliases borrow the original Action's admission in every host. */

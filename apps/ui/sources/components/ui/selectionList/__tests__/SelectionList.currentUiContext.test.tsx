@@ -179,7 +179,7 @@ describe('SelectionList mounted commands', () => {
             return <>
                 <SelectionList currentUiContextCommandScope="inline" rootStep={step} onSelect={() => {}} onRequestClose={() => {}} />
                 <AgentInputSelectionListPopover open={open} anchorRef={anchorRef} currentUiContextCommandScope="popup.list"
-                    rootStep={step} onSelect={id => selected.push(id)} onRequestClose={() => setOpen(false)} />
+                    rootStep={step} onSelect={id => { selected.push(id); }} onRequestClose={() => setOpen(false)} />
             </>;
         }
         await renderMountedCurrentUiContext(<Choices />);

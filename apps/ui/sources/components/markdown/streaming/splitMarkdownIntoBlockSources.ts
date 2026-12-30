@@ -1,4 +1,5 @@
 import { parseMarkdownSyntax } from '../markdownSyntax';
+import { readMarkdownReferenceDefinitions } from '../markdownReferenceSyntax';
 import type { MarkdownBlock } from '../parseMarkdown';
 import { containsMarkdownCode, readMarkdownCodeBlock, readMarkdownContainerBlock, type MarkdownContainerBlock } from './readMarkdownContainerBlock';
 import { readIncompleteMarkdownBlockKind, type IncompleteMarkdownBlockKind } from './isIncompleteMarkdownBlockSource';
@@ -33,61 +34,6 @@ function readImageParagraph(markdown: string, node: ReturnType<typeof parseMarkd
         type: 'image', alt,
         destination: imageDestination,
     };
-}
-
-type SyntaxNode = ReturnType<typeof parseMarkdownSyntax>['topNode'];
-
-function readReferenceDefinitionNodes(tree: ReturnType<typeof parseMarkdownSyntax>): SyntaxNode[] {
-    const definitions: SyntaxNode[] = [];
-    tree.iterate({ enter(node) {
-        if (node.name === 'LinkReference') definitions.push(node.node);
-    } });
-    return definitions;
-}
-
-/** Reference definitions belong to the document, including when its prose is rendered in separate runs. */
-export function readMarkdownReferenceDefinitions(markdown: string, tree = parseMarkdownSyntax(markdown)): string {
-    const definitions: string[] = [];
-    for (const node of readReferenceDefinitionNodes(tree)) {
-        // Container markers are grammar tokens, not part of a global definition.
-        let cursor = node.from;
-        let definition = '';
-        for (const marker of node.getChildren('QuoteMark')) {
-            definition += markdown.slice(cursor, marker.from);
-            cursor = marker.to;
-        }
-        definitions.push(definition + markdown.slice(cursor, node.to));
-    }
-    return definitions.join('\n');
-}
-
-function referenceKey(label: string): string {
-    return label.trim().replace(/\s+/gu, ' ').toUpperCase();
-}
-
-export function readMarkdownReferenceDestination(
-    source: string, node: SyntaxNode, labelStart: number, labelEnd: number, destinations: ReadonlyMap<string, string>,
-): string | undefined {
-    const reference = node.getChild('LinkLabel');
-    const label = reference && reference.to - reference.from > 2
-        ? source.slice(reference.from + 1, reference.to - 1) : source.slice(labelStart, labelEnd);
-    return destinations.get(referenceKey(label));
-}
-
-/** Lezer reads any bracketed words as a link; only a label defined in the document is one. */
-export function readMarkdownReferenceDestinations(
-    markdown: string, tree: ReturnType<typeof parseMarkdownSyntax>,
-): ReadonlyMap<string, string> {
-    const destinations = new Map<string, string>();
-    if (!markdown.includes(']:')) return destinations;
-    for (const node of readReferenceDefinitionNodes(tree)) {
-        const label = node.getChild('LinkLabel');
-        const url = node.getChild('URL');
-        if (!label || !url) continue;
-        const key = referenceKey(markdown.slice(label.from + 1, label.to - 1));
-        if (!destinations.has(key)) destinations.set(key, markdown.slice(url.from, url.to).replace(/^<(.*)>$/u, '$1'));
-    }
-    return destinations;
 }
 
 export function markdownReferenceDefinitionPrefix(definitions: string): string {

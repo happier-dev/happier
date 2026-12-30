@@ -111,14 +111,12 @@ function buildBaseParams(overrides: Partial<HandleUpdateContainerBaseParams> = {
         markSessionMaterializedMaxSeq: vi.fn(),
         onMessageGapDetected: vi.fn(),
         assumeUsers: vi.fn(async () => {}),
-        applyTodoSocketUpdates: vi.fn(async () => {}),
         invalidateMachines: vi.fn(),
         invalidateSessions: vi.fn(),
         invalidateArtifacts: vi.fn(),
         invalidateFriends: vi.fn(),
         invalidateFeed: vi.fn(),
         invalidateAutomations: vi.fn(),
-        invalidateTodos: vi.fn(),
         onTaskLifecycleEvent: vi.fn(),
         log: { log: vi.fn() },
         ...overrides,
@@ -126,6 +124,29 @@ function buildBaseParams(overrides: Partial<HandleUpdateContainerBaseParams> = {
 }
 
 describe('socket update handling: plaintext update-session', () => {
+    it('updates a held Session and its row from inline metadata with list-display demand', async () => {
+        const sessionId = 'held-list-display-rename';
+        const serverId = String(getActiveServerSnapshot().serverId);
+        const session = { ...buildSession(sessionId), metadata: { path: '/tmp', host: 'localhost', name: 'Before' } };
+        storage.getState().applySessions([session]);
+        const release = retainVisibleSessionListSurfaces([{ serverId, sessionId }], 'list-display');
+        try {
+            const params = buildBaseParams({ applySessions: storage.getState().applySessions });
+            await handleUpdateContainer({ ...params, sourceServerId: serverId, updateData: {
+                id: 'list-display-rename', seq: 2, createdAt: 2, body: {
+                    t: 'update-session', id: sessionId,
+                    metadata: { version: 2, value: JSON.stringify({ ...session.metadata, name: 'Renamed' }) },
+                },
+            } });
+            socketApplyFrame.flushNow();
+            expect(storage.getState().sessions[sessionId]?.metadata?.name).toBe('Renamed');
+            expect(storage.getState().sessionListRowsByServerId[serverId]?.[sessionId]?.metadata?.name).toBe('Renamed');
+            expect(params.hydrateSessionById).not.toHaveBeenCalled();
+            expect(params.fetchSessions).not.toHaveBeenCalled();
+            expect(params.invalidateSessions).not.toHaveBeenCalled();
+        } finally { release(); }
+    });
+
     it.each(['single Home', 'two Homes'] as const)('publishes the omitted-metadata update only on its Home (%s)', async (homes) => {
         vi.useFakeTimers();
         const activeServerId = String(getActiveServerSnapshot().serverId);
@@ -2690,7 +2711,9 @@ describe('socket update handling: plaintext update-session', () => {
                     metadataDocument: 'omitted', metadataLayoutVersion: 0, metadataVersion: 1,
                     agentState: { version, value: encryptionMode === 'plain' ? '{}' : 'opaque-agent-state' },
                     pendingUserActionRequestCount: 1, pendingPermissionRequestCount: 1,
-                    ...(requests ? { newAgentRequests: requests } : {}),
+                    ...(requests ? { newAgentRequests: requests,
+                        newAgentRequestCreatedAtById: Object.fromEntries(requests.map(({ requestId }) => [requestId, version * 10])),
+                    } : {}),
                 },
             } });
 
@@ -2702,8 +2725,8 @@ describe('socket update handling: plaintext update-session', () => {
         await send(6, [question]);
         await send(6, [question]);
         await send(7, [approval]);
-        expect(notifyActivityAgentRequest.mock.calls.map(([event]) => [event.requestId, event.turnId, event.requestKind]))
-            .toEqual([['question', 'turn-1', 'user_action'], ['approval', 'turn-1', 'permission']]);
+        expect(notifyActivityAgentRequest.mock.calls.map(([event]) => [event.requestId, event.turnId, event.requestKind, event.requestCreatedAt]))
+            .toEqual([['question', 'turn-1', 'user_action', 60], ['approval', 'turn-1', 'permission', 70]]);
         expect(params.hydrateSessionById).not.toHaveBeenCalled();
         expect(refreshSessionRows).not.toHaveBeenCalled();
         expect(params.applySessions).not.toHaveBeenCalled();
@@ -2717,16 +2740,20 @@ describe('socket update handling: plaintext update-session', () => {
         notifyActivityAgentRequest.mockClear();
         const state = { requests: { approval: {
             tool: 'Bash', kind: 'permission' as const, turnId: 'turn-1', arguments: { command: 'echo fixture' },
+            createdAt: 600,
         } } };
         storage.getState().applySessions([{ ...session, agentStateVersion: 6, agentState: state }]);
         markSessionSurfaceVisible(session.id, serverId);
         const params = buildBaseParams({ sourceServerId: serverId, applySessions: storage.getState().applySessions });
-        const send = async (version: number, requestId: string, value: Session['agentState']) => handleSocketUpdate({
+        const send = async (version: number, requestId: string, value: Session['agentState'], requestCreatedAt?: number) => handleSocketUpdate({
             ...params,
             update: { id: `u-${version}`, seq: version, createdAt: version * 100, body: {
                 t: 'update-session', id: session.id,
                 agentState: { version, value: JSON.stringify(value) },
                 newAgentRequests: [{ requestId, sourceTurnId: 'turn-1', requestKind: 'permission' }],
+                ...(requestCreatedAt !== undefined ? {
+                    newAgentRequestCreatedAtById: { [requestId]: requestCreatedAt },
+                } : {}),
             } },
         });
 
@@ -2737,7 +2764,13 @@ describe('socket update handling: plaintext update-session', () => {
         await send(7, 'approval2', nextState);
         expect(notifyActivityAgentRequest).toHaveBeenCalledExactlyOnceWith({
             address: { serverId, sessionId: session.id }, requestId: 'approval2', turnId: 'turn-1',
-            requestKind: 'permission', toolName: 'Bash', toolArgs: { command: 'echo fixture' },
+            requestKind: 'permission', requestCreatedAt: 600, toolName: 'Bash', toolArgs: { command: 'echo fixture' },
+        });
+        notifyActivityAgentRequest.mockClear();
+        await send(8, 'approval2', { requests: { approval2: { ...state.requests.approval, createdAt: 800 } } }, 700);
+        expect(notifyActivityAgentRequest).toHaveBeenCalledExactlyOnceWith({
+            address: { serverId, sessionId: session.id }, requestId: 'approval2', turnId: 'turn-1',
+            requestKind: 'permission', requestCreatedAt: 700,
         });
     });
 

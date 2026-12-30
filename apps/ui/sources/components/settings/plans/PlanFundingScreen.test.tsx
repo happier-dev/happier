@@ -230,7 +230,7 @@ describe('PlanFundingScreen', () => {
     await vi.waitFor(() => expect(reopened.getCurrent()).toMatchObject({ status: 'ready', offers: [] }));
   });
 
-  it('does not advertise Team or Supporter prices absent from a live Home projection', async () => {
+  it('does not advertise Team, add-on or Supporter prices absent from a live Home projection', async () => {
     offers = () => Response.json({ offers: [] });
     plan = () => Response.json({
       plan: null,
@@ -244,12 +244,37 @@ describe('PlanFundingScreen', () => {
     const screen = await renderScreen(<PlanFundingScreen />);
     await flush();
 
-    for (const id of ['seats', 'supporters']) {
+    for (const id of ['seats', 'addOns', 'supporters']) {
       expect(chargeText(screen, id)).not.toContain('$');
     }
   });
 
-  it.each(['ios', 'android'] as const)('names what Happier charges for without plan, seat or Supporter prices on %s', async (os) => {
+  it('uses the monitor pack price when it is the least expensive Home add-on', async () => {
+    offers = () => Response.json({ offers: [] });
+    plan = () => Response.json({
+      plan: null,
+      limits: { sessionRetentionDays: 60, subagentRetentionDays: 7, toolOutputRetentionDays: null,
+        pinnedSessions: 50, artifactStorageBytes: null },
+      usage: { pinnedSessions: 0, artifactStorageBytes: null },
+      supporter: { active: false, since: null, number: null, recurringSince: null },
+      supporterRing: false,
+      offers: {
+        baseLimits: null, graceDays: 0, supporter: null, plans: [], teams: null, portalUrl: null,
+        alwaysOn: {
+          homeKind: 'cloud', homeName: 'Test Home',
+          alwaysOn: { status: 'active', monthlyPriceCents: 500, currency: 'usd' },
+          managedServers: { active: 0, included: 1, addOnUnits: 0, unitPriceCents: 499 },
+          serverMonitors: { active: 0, included: 0, addOnUnits: 0, addOnPackSize: 25, packPriceCents: 273 },
+        },
+      },
+    });
+    const screen = await renderScreen(<PlanFundingScreen />);
+    await flush();
+
+    expect(chargeText(screen, 'addOns')).toContain('$2.73');
+  });
+
+  it.each(['ios', 'android'] as const)('names what Happier charges for without web prices on %s', async (os) => {
     offers = () => Response.json({ offers: [] });
     const usd = (amountMinor: number) => ({ interval: 'month', amountMinor, currency: 'usd' });
     plan = () => Response.json({
@@ -264,6 +289,10 @@ describe('PlanFundingScreen', () => {
         plans: [{ id: 'plus', name: 'Plus', limits: { sessionRetentionDays: 365, subagentRetentionDays: 30,
           toolOutputRetentionDays: null, pinnedSessions: 500, artifactStorageBytes: null }, prices: [usd(699)] }],
         teams: { freeSeats: 3, seatPrices: [usd(800)] },
+        backupVault: [
+          { offerId: 'vault-large', storageBytes: 500_000_000_000, amountMinor: 950, currency: 'usd' },
+          { offerId: 'vault-small', storageBytes: 100_000_000_000, amountMinor: 417, currency: 'usd' },
+        ],
       },
     });
     const web = await renderScreen(<PlanFundingScreen />);
@@ -271,13 +300,15 @@ describe('PlanFundingScreen', () => {
     expect(chargeText(web, 'plans')).toContain('$6.99');
     expect(chargeText(web, 'seats')).toContain('$8');
     expect(chargeText(web, 'supporters')).toContain('$3');
+    expect.soft(chargeText(web, 'addOns')).toContain('$4.17');
+    expect({ planReads, offerReads }).toEqual({ planReads: 1, offerReads: 1 });
     await web.unmount();
 
     Platform.OS = os;
     resetAccountPlanResourceForTests();
     const native = await renderScreen(<PlanFundingScreen />);
     await flush();
-    for (const id of ['plans', 'seats', 'supporters']) {
+    for (const id of ['plans', 'seats', 'addOns', 'supporters']) {
       expect(chargeText(native, id)).not.toContain('$');
     }
   });

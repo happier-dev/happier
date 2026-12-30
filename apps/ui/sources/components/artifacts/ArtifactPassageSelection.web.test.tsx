@@ -1,11 +1,19 @@
 // @vitest-environment jsdom
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
+import { PublicShareReviewCommentInputV1Schema } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseMarkdown } from 'react-native-enriched-markdown/src/web/parseMarkdown';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { View } from 'react-native';
+import { createMarkdownReviewAnchorsV1 } from '../../../../server/sources/app/api/routes/share/markdownReviewAnchors';
+import { disposePublicShareViewerContent, renderPublicShareViewer } from '../../../../server/sources/app/api/routes/share/publicShareViewerClient';
+import { locatePublicReviewPinInMarkdown, mapMarkdownSourceToRenderedRange } from '../markdown/rendering/markdownSelectionSource';
+import { buildDocGuestThreads, type DocPassageMarginMessage } from './docPassageMargin';
+import { renderPublicTextHtml } from './publicTextHtml';
+import { MarkdownWorkspaceFileLinksContext } from '../markdown/rendering/MarkdownLinkPolicyContext';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
 
 vi.mock('react-native', async () => {
@@ -386,4 +394,204 @@ describe('web painted suggestion', () => {
     expect(onOpen).toHaveBeenCalledWith('sug');
     expect(onFocus).not.toHaveBeenCalled();
   });
+});
+
+describe('reference-link passage comments', () => {
+  const doc = 'Before [a [b]][name] after [words][name].\n\n[name]: https://example.test/guide';
+
+  function select(node: Node, start: number, quote: string) {
+    const range = document.createRange();
+    range.setStart(node, start);
+    range.setEnd(node, start + quote.length);
+    document.getSelection()!.removeAllRanges();
+    document.getSelection()!.addRange(range);
+    document.dispatchEvent(new Event('selectionchange'));
+  }
+
+  it.each([
+    {
+      name: 'a nested reference', source: doc, displayed: 'Before a [b] after words.', quotes: ['Before', 'b', 'after'],
+    },
+    {
+      name: 'a reference after an unmatched bracket',
+      source: 'Range [0, 10) is in [the spec][n].\n\n[n]: https://example.test/spec',
+      displayed: 'Range [0, 10) is in the spec.',
+      quotes: ['[0, 10)', 'the spec'],
+    },
+    {
+      name: 'workspace, App and footnote references',
+      source: 'Before [the guide][g] and [the session][s]. A claim[^1] after.\n\n'
+        + '[g]: docs/guide.md\n[s]: happier://session/1\n[^1]: https://example.test/note',
+      displayed: 'Before the guide and the session. A claim^1 after.',
+      quotes: ['Before', 'the guide', 'the session', '^1', 'after'],
+    },
+  ])('comments around $name in the App and maps the saved ranges after reopening', async ({ source, displayed, quotes }) => {
+    const complete = vi.fn();
+    const renderBody = () => <MarkdownWorkspaceFileLinksContext.Provider value={true}>
+      <ArtifactPassageSelection artifactId="runbook" markdown={source}
+      revision={{ headerVersion: 1, bodyVersion: 1 }} margin={{
+        passages: [], focusedId: null, onFocus: vi.fn(), onOpen: vi.fn(), renderCard: () => null,
+        attach: { discussionId: 'discussion', complete },
+      }} />
+    </MarkdownWorkspaceFileLinksContext.Provider>;
+    const prose = document.createElement('div');
+    body.replaceChildren(prose);
+    vi.spyOn(prose, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 50, 600, 30));
+    const mount = () => renderScreen(renderBody(), { createNodeMock: element =>
+      element.props.testID === 'artifact:passage-body' ? body : prose });
+    const screen = await mount();
+    const readRenderedText = async (mounted: typeof screen) => {
+      const rendered = mounted.findAllByType('EnrichedMarkdownText')[0]!.props.markdown;
+      const parsed = await parseMarkdown(rendered);
+      const paragraph = parsed.children?.find(node => node.type === 'Paragraph');
+      return paragraph?.children?.map(function text(node): string {
+        return node.content ?? node.children?.map(text).join('') ?? '';
+      }).join('');
+    };
+    prose.textContent = await readRenderedText(screen) ?? '';
+    expect(prose.textContent).toBe(displayed);
+    for (const quote of quotes) {
+      const offset = prose.textContent.indexOf(quote);
+      await act(async () => select(prose.firstChild!, offset, quote));
+      await screen.pressByTestIdAsync('artifact:passage-comment');
+      expect(complete).toHaveBeenLastCalledWith(expect.objectContaining({
+        range: { start: source.indexOf(quote), end: source.indexOf(quote) + quote.length }, quote,
+      }));
+    }
+    await screen.unmount();
+    const reopened = await mount();
+    const display = await readRenderedText(reopened);
+    expect(display).toBe(prose.textContent);
+    for (const [{ range, quote }] of complete.mock.calls) {
+      expect(mapMarkdownSourceToRenderedRange({ markdown: source, rendered: display!, ...range })).toEqual({
+        start: display!.indexOf(quote), end: display!.indexOf(quote) + quote.length,
+      });
+    }
+  });
+
+  it('comments through the public viewer and reopens the same passages in the viewer and App', () => {
+    const html = renderPublicTextHtml(doc);
+    body.innerHTML = html;
+    const onPick = vi.fn();
+    const viewer = createMarkdownReviewAnchorsV1(body, { onPick });
+    try {
+      const links = [...body.querySelectorAll('a')];
+      expect(links.map(link => [link.textContent, link.getAttribute('href')])).toEqual([
+        ['a [b]', 'https://example.test/guide'], ['words', 'https://example.test/guide'],
+      ]);
+      const nested = links[0]!;
+      const pick = document.querySelector<HTMLButtonElement>('[data-markdown-review-pick]')!;
+      for (const [node, offset, quote] of [
+        [nested.previousSibling!, 0, 'Before'], [nested.firstChild!, 3, 'b'], [nested.nextSibling!, 1, 'after'],
+      ] as const) {
+        select(node, offset, quote);
+        expect(pick.hidden).toBe(false);
+        pick.click();
+        expect(onPick).toHaveBeenLastCalledWith(expect.anything(), expect.any(String), expect.objectContaining({ exact: quote }));
+      }
+    } finally {
+      viewer.dispose();
+    }
+    body.innerHTML = html;
+    const reopened = createMarkdownReviewAnchorsV1(body);
+    try {
+      for (const [anchor, , { exact }] of onPick.mock.calls) {
+        reopened.reveal(anchor);
+        expect(body.querySelector('[data-markdown-review-highlight]')?.textContent).toBe(exact);
+        expect(locatePublicReviewPinInMarkdown(doc, anchor)).toEqual({ start: doc.indexOf(exact), end: doc.indexOf(exact) + exact.length });
+      }
+    } finally {
+      reopened.dispose();
+    }
+  });
+});
+
+it('finds the second mixed Markdown selection after a guest posts and the owner reopens the Doc', async () => {
+  const section = '- now\n- here\n\nWalk to nowhere.';
+  const source = `${section}\n\nInterlude.\n\n${section}`;
+  const review = { commentMode: 'open', commentVisibility: 'everyone', sealedDiscussionKey: null, email: { mode: 'hidden' } } as const;
+  const guest = document.body.appendChild(document.createElement('main'));
+  const posted: DocPassageMarginMessage[] = [];
+  let saved: { id: string; mine: boolean; createdAt: number; content: unknown } | undefined;
+  const commentId = 'mixed-passage';
+  const discussionId = 'link-review';
+  const text = 'Could we name the destination?';
+  try {
+    renderPublicShareViewer(guest, { status: 'ready', title: 'Runbook', text: source, nextBeforeSeq: null,
+      messagesAccessToken: null, review: { open: review, lookupId: 'link', fragmentSecret: '',
+        guestSecret: 'guest-secret', consent: false },
+    }, undefined, { renderText: renderPublicTextHtml, review: {
+      origin: 'https://viewer.example.test', storage: null, randomBytes: length => new Uint8Array(length),
+      fetch: async (_url, init) => {
+        if (init?.method !== 'POST') return Response.json({ ...review, nextBeforeSeq: null,
+          comments: saved ? [{ ...saved, author: 'guest' }] : [] });
+        const { content } = PublicShareReviewCommentInputV1Schema.parse(JSON.parse(String(init.body)));
+        if (content.t !== 'plain') throw new Error('Expected a plain review');
+        posted.push({ id: commentId, discussionId, seq: 1, createdAt: 1, authorAccountId: null,
+          producerV1: { v: 1, kind: 'public_share_guest', shareId: 'link' }, replyTarget: undefined,
+          docEditProposalDispositionV1: undefined, content: content.v });
+        saved = { id: commentId, mine: true, createdAt: 1, content };
+        return Response.json({ comment: saved });
+      },
+    } });
+    await vi.waitFor(() => expect(guest.querySelector('[data-comments-empty]')).not.toBeNull());
+    const prose = guest.querySelector('[data-public-share-prose]')!;
+    const items = prose.querySelectorAll('li');
+    const paragraph = prose.querySelectorAll('p')[2]!.firstChild!;
+    const range = document.createRange();
+    range.setStart(items[2]!.firstChild!, 0);
+    range.setEnd(paragraph, paragraph.textContent!.length);
+    document.getSelection()!.addRange(range);
+    document.dispatchEvent(new Event('selectionchange'));
+
+    guest.querySelector<HTMLButtonElement>('[data-markdown-review-pick]:not([hidden])')!.click();
+    const composer = guest.querySelector<HTMLFormElement>('[data-comments-composer]')!;
+    composer.querySelector<HTMLInputElement>('input[autocomplete="name"]')!.value = 'Guest';
+    const comment = composer.querySelector<HTMLTextAreaElement>('textarea')!;
+    comment.value = text;
+    comment.dispatchEvent(new Event('input'));
+    const post = composer.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    expect(post.disabled).toBe(false);
+    post.click();
+    await vi.waitFor(() => expect(guest.querySelector(`[data-comment-thread="${commentId}"]`)?.textContent).toContain(text));
+  } finally {
+    disposePublicShareViewerContent(guest);
+    guest.remove();
+    document.getSelection()?.removeAllRanges();
+  }
+
+  const passages = buildDocGuestThreads({ source, reviews: [{ summary: { id: discussionId }, messages: posted }] });
+  expect(passages).toHaveLength(1);
+  expect(passages[0]?.quote).toBe('nowhere Walk to nowhere.');
+  const sourceStart = source.lastIndexOf(section) + 2;
+  expect(passages[0]?.location).toEqual({ state: 'exact', range: { start: sourceStart, end: source.length } });
+
+  body.innerHTML = renderPublicTextHtml(source);
+  const onOpen = vi.fn();
+  const screen = await renderScreen(<ArtifactPassageSelection artifactId="runbook" markdown={source}
+    revision={{ headerVersion: 1, bodyVersion: 1 }} margin={{
+      passages, focusedId: null, onFocus: vi.fn(), onOpen, renderCard: () => null,
+    }} />, { createNodeMock: () => body });
+  await act(async () => {
+    const pending = [...frames.values()];
+    frames.clear();
+    pending.forEach(callback => callback(0));
+  });
+  expect(screen.findAllHostsByTestId(`artifact:passage-mark:${commentId}`)).toHaveLength(1);
+  await act(async () => {
+    body.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 108, clientY: 60 }));
+  });
+  expect(onOpen).toHaveBeenCalledWith(commentId);
+});
+
+it('renders public caller HTML without the App-only page client', () => {
+  const guest = document.createElement('main');
+  renderPublicShareViewer(guest, { status: 'ready', title: 'Public widget', text: '',
+    html: artifactHtmlBundleFromBodyV1('<p>Published widget</p>'),
+    nextBeforeSeq: null, messagesAccessToken: null,
+  });
+  const html = guest.querySelector('iframe')?.srcdoc;
+  expect(html).toContain('Published widget');
+  expect(html).not.toContain('happier.pluginUi.hostApiCorrelationSequence.v1');
+  disposePublicShareViewerContent(guest);
 });

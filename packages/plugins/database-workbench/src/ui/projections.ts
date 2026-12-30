@@ -9,7 +9,7 @@ const cellKinds = { text: 'text', boolean: 'bool', integer: 'number', decimal: '
     json: 'json', binary: 'bytes', temporal: 'time', unknown: 'text' } as const;
 
 type IndexedStructure = Readonly<{
-    enumColumns: ReadonlyMap<string, DatabaseRelationStructureV1['columns'][number]>;
+    columnsByName: ReadonlyMap<string, DatabaseRelationStructureV1['columns'][number]>;
     primaryKey: ReadonlySet<string>;
     foreignKeysByColumn: ReadonlyMap<string, Readonly<{ foreign: DatabaseForeignKeyV1; targetColumn: string }>>;
 }>;
@@ -29,21 +29,22 @@ function indexRelationStructure(structure: DatabaseRelationStructureV1): Indexed
             }
         }
     }
-    const enumColumns = new Map(structure.columns.filter(column => column.allowedValues !== undefined).map(column => [column.name, column]));
-    return { primaryKey, foreignKeysByColumn, enumColumns };
+    const columnsByName = new Map(structure.columns.map(column => [column.name, column]));
+    return { primaryKey, foreignKeysByColumn, columnsByName };
 }
 
 function projectColumnWithIndex(column: DatabaseColumnV1, indexed?: IndexedStructure) {
     const match = indexed?.foreignKeysByColumn.get(column.name);
-    const enumColumn = indexed?.enumColumns.get(column.name);
+    const structureColumn = indexed?.columnsByName.get(column.name);
     const foreign = match?.foreign;
     const foreignColumn = match?.targetColumn;
     // A query result, a view and a table without a key declare no identifier, so their labels tell.
     const identifierLabel = (indexed === undefined || indexed.primaryKey.size === 0) && column.semanticType === 'integer'
         && (/(?:^|_)(?:id|key)$/i.test(column.name) || /[a-z0-9](?:Id|ID|Key)$/.test(column.name));
     return { name: column.name, typeLabel: column.nativeType, semanticType: column.semanticType, kind: cellKinds[column.semanticType],
-        primaryKey: indexed?.primaryKey.has(column.name), identifierLabel, nullable: enumColumn?.nullable ?? (column.nullable !== false),
-        ...(enumColumn?.allowedValues === undefined ? {} : { allowedValues: enumColumn.allowedValues }),
+        primaryKey: indexed?.primaryKey.has(column.name), generated: structureColumn?.generated, identifierLabel,
+        nullable: structureColumn?.allowedValues === undefined ? column.nullable !== false : structureColumn.nullable,
+        ...(structureColumn?.allowedValues === undefined ? {} : { allowedValues: structureColumn.allowedValues }),
         ...(foreign && foreignColumn ? { foreignKey: { ...foreign, schema: foreign.target.schema, table: foreign.target.name, column: foreignColumn } } : {}) };
 }
 

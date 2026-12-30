@@ -10,7 +10,11 @@ import { createBundledTerminalLauncher } from '@/testkit/process/terminalLaunche
 
 import type { HostAgentNativeLaunchAuthority } from '@/plugins/runtime/invocation/services/exec';
 import { isHostProviderCliAttachSurface } from '@/session/attach/providerCliAttach';
+import { PLUGIN_MANIFEST as OPENCODE_MANIFEST } from '@happier-dev/plugins-opencode/manifest';
+import { PluginManifestV2Schema } from '@happier-dev/protocol';
+import { projectNativeAgentCliRuntimeDescriptor } from './agentCliMetadata';
 import { projectAgentProviderCliAttachCatalogEntry } from './agentCatalogEntryHooks';
+import { OPEN_CODE_V2_SYSTEM_TOOL_ID, resolveOpenCodeSystemToolId } from '../../../../../../packages/plugins/opencode/src/agent/systemTool';
 import { buildOpenCodeAgentRuntimeDescriptorV1 } from '../../../../../../packages/plugins/opencode/src/agent/identity/runtimeDescriptor';
 import {
     createOpenCodeAttachArgs,
@@ -65,7 +69,7 @@ describe('Agent provider CLI attach catalog projection', () => {
             await rm(executable);
 
             await expect(attach?.evaluateAvailability?.(request)).resolves.toMatchObject({
-                available: false, reasonCode: 'agent_unavailable', safeMessage: expect.stringMatching(/tool|CLI/i),
+                available: false, reasonCode: 'agent_unavailable', safeMessage: expect.stringMatching(/Attach fixture.*Install it.*PATH/i),
             });
             expect(http).not.toHaveBeenCalled();
         } finally {
@@ -192,6 +196,51 @@ describe('Agent provider CLI attach catalog projection', () => {
                 environmentKey: 'EXACT_SERVER_PASSWORD',
             });
         } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
+    it('prepares an own-terminal attach with the OpenCode 2 program outside PATH', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-opencode-own-terminal-'));
+        const windows = process.platform === 'win32';
+        const executable = writeExecutableShimSync({
+            dir: root, fileName: windows ? 'opencode.cmd' : 'opencode',
+            contents: windows ? '@echo 2.6.7' : '#!/bin/sh\nprintf "2.6.7\n"',
+        });
+        vi.stubEnv('PATH', join(root, 'empty'));
+        vi.stubEnv('HAPPIER_OPENCODE_PATH', executable);
+        try {
+            const manifest = PluginManifestV2Schema.parse(OPENCODE_MANIFEST);
+            const agent = manifest.contributes.agents[0];
+            if (!agent?.cli) throw new Error('Expected the OpenCode CLI declaration');
+            const hooks = projectAgentProviderCliAttachCatalogEntry({
+                agentId: 'opencode', pluginId: manifest.id, localAgentId: agent.id,
+                agentCliSystemTool: agent.catalog?.agentCliSystemTool,
+                runtimeSpec: projectNativeAgentCliRuntimeDescriptor({ agentId: 'opencode', pluginId: manifest.id,
+                    title: agent.title, cli: agent.cli }),
+                systemTools: manifest.contributes.systemTools,
+                providerCliAttach: {
+                    commandToolIds: [OPEN_CODE_V2_SYSTEM_TOOL_ID],
+                    resolveCommandToolId: ({ accountSettings }) => resolveOpenCodeSystemToolId(accountSettings?.opencodeCliGeneration),
+                    cliVersionArgs: ['--version'],
+                    resolveTarget: resolveOpenCodeAttachTarget, createArgs: createOpenCodeAttachArgs,
+                    resolveReachability: resolveOpenCodeAttachReachability,
+                },
+                resolvePluginSettings: async () => ({ account: { opencodeCliGeneration: 'v2' } }),
+            });
+            const attach = (await hooks.resolveHostAgentRuntimeSurfaces?.())?.attach;
+            if (!isHostProviderCliAttachSurface(attach)) throw new Error('Expected the host attach surface');
+            const baseUrl = 'http://127.0.0.1:4096/';
+            await expect(attach.prepareInvocation({ sessionId: 'session-v2', metadata: { path: root,
+                runtimeDescriptorV1: buildOpenCodeAgentRuntimeDescriptorV1({
+                    backendMode: 'server', providerSessionId: 'native-session',
+                    serverBaseUrl: baseUrl, serverBaseUrlExplicit: true,
+                }),
+            } })).resolves.toMatchObject({ ok: true, value: { invocation: {
+                command: executable, args: ['--server', baseUrl, '--session', 'native-session', root],
+            } } });
+        } finally {
+            vi.unstubAllEnvs();
             await rm(root, { recursive: true, force: true });
         }
     });

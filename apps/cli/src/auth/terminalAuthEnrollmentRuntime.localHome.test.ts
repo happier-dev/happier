@@ -110,7 +110,7 @@ it.skipIf(!loaded.available)('reaches the local Home from its saved Iroh-only de
     if (!directAddresses?.length) throw new Error('Expected the Home Iroh endpoint to advertise its direct addresses');
     await withSavedHome({
       canonicalUrl: `http://127.0.0.1:${port}`,
-      endpoints: [{ kind: 'iroh', endpointId: endpoint.endpointId, directAddresses }],
+      endpoints: [{ kind: 'iroh', endpointId: endpoint.endpointId, directAddresses: [...directAddresses] }],
     }, async (target) => {
       await expectHome(await acquireTerminalAuthEnrollmentRuntime(target, {
         createSession: async (input) => await createNodeIrohHomeTunnelSession({ ...input, native }),

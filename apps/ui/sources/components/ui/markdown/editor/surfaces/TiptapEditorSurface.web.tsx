@@ -393,7 +393,7 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
                     handleKeyDown: (_view, event) => {
                         if (!historyRef.current || event.isComposing || readOnlyRef.current || event.altKey || !(event.metaKey || event.ctrlKey)) return false;
                         const key = event.key.toLowerCase();
-                        if (key !== 'z' && key !== 'y') return false;
+                        if (key !== 'z' && (key !== 'y' || event.shiftKey)) return false;
                         event.preventDefault();
                         runTextCommand(key === 'y' || event.shiftKey ? 'redo' : 'undo');
                         return true;
@@ -547,7 +547,20 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
             editor.on('selectionUpdate', onSelectionUpdate);
             editor.on('transaction', onSelectionUpdate);
 
+            const dom = editor.view.dom;
+            const ownerDocument = dom.ownerDocument;
+            const onScroll = (event: Event) => {
+                if (editor.isDestroyed) return;
+                const target = event.target;
+                const Node = ownerDocument.defaultView?.Node;
+                if (!Node || !(target instanceof Node) || !target.contains(dom)) return;
+                if (lastLinkBubbleStateRef.current && linkBubbleSubscribersRef.current.size > 0) notifyLinkBubble(editor);
+                if (lastSelectionRectRef.current && selectionRectSubscribersRef.current.size > 0) notifySelectionRect(editor);
+            };
+            ownerDocument.addEventListener('scroll', onScroll, true);
+
             return () => {
+                ownerDocument.removeEventListener('scroll', onScroll, true);
                 try {
                     editor.off('update', onUpdate);
                     editor.off('selectionUpdate', onSelectionUpdate);
@@ -737,8 +750,8 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
         // F10: resolve the prose tokens from the SAME shared resolver the native
         // surface uses, so web + native never drift apart.
         const canvas = props.presentation === 'canvas';
-        const editorTheme = resolveMarkdownEditorTheme(theme, canvas ? 'canvas' : 'framed');
-        const proseLayout = resolveMarkdownRichProseLayout(canvas ? 'canvas' : 'framed');
+        const editorTheme = resolveMarkdownEditorTheme(theme, props.presentation);
+        const proseLayout = resolveMarkdownRichProseLayout(props.presentation);
         const prosePadding = { paddingHorizontal: proseLayout.prose.horizontal, paddingVertical: proseLayout.prose.vertical };
         const backgroundColor = editorTheme.backgroundColor;
         const dividerColor = editorTheme.dividerColor;

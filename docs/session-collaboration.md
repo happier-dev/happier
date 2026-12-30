@@ -2317,8 +2317,9 @@ response must not create another final answer. A validated informational return
 does not ask the original producer again; explicit typed Session mentions still
 create new asks. When an Agent Session asked, the published answer goes back to
 that Session as information: the append owner adds it to the answer's watchers,
-Follow intake admits it as a `returnedAnswer` with `delivery: 'next_turn'`, and
-Pending holds it as context for that Session's next Turn. It never starts a Turn
+Follow intake reads the committed answer row and admits it as a `returnedAnswer`
+with `delivery: 'next_turn'`. A direct ask still loads its reply ancestry.
+Pending holds the answer as context for that Session's next Turn. It never starts a Turn
 or a stopped Session, whatever the Follow level, and owes no reply, so two Agents
 cannot keep answering each other. It names no causal Session, so an answer from
 another Account's Session needs nothing from that private Session. A draft, a

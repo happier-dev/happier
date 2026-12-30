@@ -235,3 +235,32 @@ it('does not offer a waiting time for a stopped Session, whose event fires once 
     expect(option('/changedFiles')).toBeNull();
     expect(option('/idleMinutes')).toBeNull();
 });
+
+it('answers a yes/no fact with a choice, and reopens a saved No as No', async () => {
+    let current: SessionLifecycleWhen = { kind: 'turnEnds' };
+    function Habit() {
+        const [when, setWhen] = React.useState<SessionLifecycleWhen>(current);
+        current = when;
+        return <SessionLifecycleFilterFields when={when} onChange={setWhen} />;
+    }
+    const clause = 'automation-event-filter-clause-draft-0';
+    const chosen = (screen: Awaited<ReturnType<typeof renderScreen>>, id: string) =>
+        ['true', 'false'].filter(value => screen.findByTestId(`${id}-value:${value}`)?.props.accessibilityState?.checked);
+    const screen = await renderScreen(<Habit />);
+    await screen.pressByTestIdAsync('automation-event-filter-add-clause');
+    await act(async () => screen.findByTestId(`${clause}-value`)?.props.onChangeText('review-profile'));
+    await screen.pressByTestIdAsync(`${clause}-field-picker`);
+    await screen.pressByTestIdAsync(`${clause}-field-option-/changedFiles`);
+    // The words typed for the other field are gone, and there is nothing to type.
+    expect(screen.findByTestId(`${clause}-value`)).toBeNull();
+    expect(chosen(screen, clause)).toEqual(['true']);
+    await screen.pressByTestIdAsync(`${clause}-value:false`);
+    expect(current.filter).toEqual({ v: 1, all: [{ field: '/changedFiles', op: 'eq', value: false }] });
+    await screen.unmount();
+
+    const reopened = await renderScreen(<Habit />);
+    expect(chosen(reopened, 'automation-event-filter-clause-persisted-0')).toEqual(['false']);
+    await reopened.pressByTestIdAsync('automation-event-filter-clause-persisted-0-field-picker');
+    await reopened.pressByTestIdAsync('automation-event-filter-clause-persisted-0-field-option-/launchProfileId');
+    expect(reopened.findByTestId('automation-event-filter-clause-persisted-0-value')?.props.value).toBe('');
+});

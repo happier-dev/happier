@@ -52,18 +52,12 @@ function untilThere(capture: WidgetSnapshotCaptureSlot, over: AbortSignal): Prom
     });
 }
 
-/** A card that is refreshing or behind reconciles before capture. */
-const catchUp = async (capture: WidgetSnapshotCaptureSlot) => {
-    const shown = capture.capture();
-    if (shown && !shown.current) await shown.refresh().catch(() => {});
-};
-
 /** The report a digest would send, from the numbers on screen. */
 function readShownReport(input: BoardReportPdfInput): BoardReportSnapshotV1 | null {
     const asOf = new Date().toISOString();
     const widgets = input.widgets.map(({ ref, title, capture }): BoardReportSnapshotV1['widgets'][number] => {
         const shown = capture?.capture();
-        const preview = shown?.current && shown.readAuthorized
+        const preview = shown?.readAuthorized
             ? projectWidgetSnapshotPreviewV1({ document: shown.document, frozenByPath: shown.frozenByPath, asOf, provenance: [] }) : null;
         return preview ? { kind: 'snapshot', ref, title, preview } : { kind: 'failure', ref, title, errorCode: 'widget_definition_unavailable' };
     });
@@ -86,14 +80,14 @@ export function useBoardReportPdf(): Readonly<{
         if (input.wait && endWait.current) return endWait.current(true);
         try {
             const captures = input.widgets.flatMap(({ title, capture }) => capture ? [{ title, capture }] : []);
-            const missing = new Set(captures.filter(({ capture }) => { const shown = capture.capture(); return !isThere(shown) || !shown!.current; }));
+            const missing = new Set(captures.filter(({ capture }) => !isThere(capture.capture())));
             if (input.wait && missing.size > 0) {
                 const over = new AbortController();
                 const name = () => { if (!over.signal.aborted) setWaitingFor([...missing].map(({ title }) => title)); };
                 name();
                 const goOn = await new Promise<boolean>(resolve => {
                     endWait.current = resolve;
-                    for (const widget of [...missing]) void untilThere(widget.capture, over.signal).then(() => catchUp(widget.capture)).then(() => {
+                    for (const widget of [...missing]) void untilThere(widget.capture, over.signal).then(() => {
                         missing.delete(widget);
                         name();
                         if (missing.size === 0) resolve(true);
@@ -103,7 +97,7 @@ export function useBoardReportPdf(): Readonly<{
                 endWait.current = null;
                 setWaitingFor(NOBODY);
                 if (!goOn) return;
-            } else await Promise.all(captures.map(({ capture }) => catchUp(capture)));
+            }
             const shownSnapshot = readShownReport(input);
             if (!shownSnapshot) return void Modal.alert(t('boards.digest.downloadPdf'), t('boards.digest.pdfEmpty'));
             const response = await createServerFetchForActiveServer()(REPORT_SNAPSHOT_RENDER_PATH_V1, {

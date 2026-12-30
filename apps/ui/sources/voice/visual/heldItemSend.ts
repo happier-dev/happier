@@ -5,6 +5,7 @@ import type { VoiceHeldItemV1 } from '@happier-dev/protocol/actions/specs/sessio
 import type { VoiceVisualComputerBinding } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 
 import type { AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
+import { captureSessionMessageAttachmentDrafts } from '@/components/sessions/attachments/uploadSessionMessageAttachmentDrafts';
 import { readAttachmentsUploadConfig } from '@/components/sessions/attachments/useAttachmentsUploadConfig';
 import { readPrivateEntryMediaSignal } from '@/components/ui/forms/privateEntry';
 import { flattenAnnotatedImage } from '@/components/ui/media/annotation/flattenImage';
@@ -24,7 +25,7 @@ export function createHeldAttachmentSubmission(
 ): NonNullable<SendOptions['sessionMessageComposerSubmission']> {
     return {
         sourceComposerRef: { kind: 'session', sessionId }, isCurrent, reviewLabel,
-        legacyAttachments: { drafts: [{ id: randomUUID(), source, status: 'pending' }],
+        legacyAttachments: { drafts: captureSessionMessageAttachmentDrafts([{ id: randomUUID(), source, status: 'pending' }]),
             config: readAttachmentsUploadConfig(), originalMessage: message,
             onUploadedDraftCheckpoint: () => {}, onUploadedDraftCheckpointStale: () => {} },
     };
@@ -38,8 +39,8 @@ type HeldFile = Readonly<{ ok: true; source: AttachmentDraft['source'];
 // The bare code sounds like an unreachable Session; the reason says what is missing.
 const unavailable = { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false,
     details: { reason: 'held_item_unavailable' } } as const;
-const noMarkedPicture = { ...unavailable, details: { ...unavailable.details,
-    explanation: "I haven't sent anything, because no picture is marked. If you mean the last recording, say so and I'll send that." } } as const;
+const noSendablePicture = { ...unavailable, details: { ...unavailable.details,
+    explanation: "There is no requested or marked picture to send. If you mean the last recording, ask to send that." } } as const;
 
 export function renderHeldComputerAttachment(
     held: NonNullable<ReturnType<VoiceVisualComputerBinding['marks']['read']>>, uri: string,
@@ -54,18 +55,19 @@ async function readHeldPicture(share: VoiceVisualComputerBinding): Promise<HeldF
     const held = share.marks.read();
     const uri = held?.picture.uri;
     if (privateEntry.aborted) return unavailable;
-    if (!held || !uri) return noMarkedPicture;
-    if (!held.person.marks.length && !held.voice.marks.length && !held.person.crop) return noMarkedPicture;
+    if (!held || !uri) return noSendablePicture;
+    const marked = held.person.marks.length > 0 || !!held.person.crop;
+    if (!marked && !held.picture.chosen) return noSendablePicture;
     const image = await renderHeldComputerAttachment(held, uri);
     if (!image.ok) return unavailable;
-    // The marks of the question leave the screen once it is answered; this picture has them. Only what the person covers meanwhile counts.
+    // Review holds this exact drawing. A change to its covers or crop withdraws it.
     const covers = (picture: typeof held) => JSON.stringify([picture.person.crop, picture.person.marks.filter(mark => mark.kind === 'blur')]);
     const refusal = () => {
         const now = share.marks.read();
         return privateEntry.aborted || (now?.picture.id === held.picture.id && covers(now) !== covers(held)) ? unavailable : null;
     };
-    return { ok: true, label: t('voicePresence.heldPicture.marked'), refusal,
-        source: { kind: 'memory', bytes: image.png, name: 'Marked picture.png', mimeType: 'image/png' } };
+    return { ok: true, label: marked ? t('voicePresence.heldPicture.marked') : t('voicePresence.heldPicture.screen'), refusal,
+        source: { kind: 'memory', bytes: image.png, name: marked ? 'Marked picture.png' : 'Picture.png', mimeType: 'image/png' } };
 }
 
 async function readHeldRecording(share: VoiceVisualComputerBinding, recordingId: string, signal: AbortSignal): Promise<HeldFile | ActionExecuteFailure> {

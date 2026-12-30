@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage } from 'node:http';
-import { connect, type AddressInfo, type Socket } from 'node:net';
+import { connect, createServer as createTcpServer, type AddressInfo, type Socket } from 'node:net';
 import { join } from 'node:path';
 import axios from 'axios';
 import { Server as SocketServer } from 'socket.io';
@@ -15,7 +15,7 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 const SAVED = 'srv_saved';
 const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
   'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL',
-  'HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy', 'NO_PROXY', 'no_proxy']);
+  'HAPPIER_CONNECTED_SERVICES_API_TIMEOUT_MS', 'HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy', 'NO_PROXY', 'no_proxy']);
 const stops: Array<() => Promise<void>> = [];
 beforeEach(() => {
   vi.resetModules();
@@ -336,6 +336,57 @@ it('reads no stored sign-in to tell entries apart when they all expect the same 
     expect(reads).not.toHaveBeenCalled();
     expect(right.paths).toEqual(['/v1/features']);
     reads.mockRestore();
+  });
+});
+
+it('preserves the saved Home refusal through machines list JSON', async () => {
+  await withTempDir('happier-saved-http-home-machines-', async homeDir => {
+    const home = await listen(SAVED, []);
+    await saveHome(homeDir, home.serverUrl);
+    await home.stop();
+    const { dispatchCli } = await import('@/cli/dispatch');
+    const { captureStdout } = await import('@/testkit/logger/captureOutput');
+    const stdout = captureStdout();
+    const exitCode = process.exitCode;
+    try {
+      const args = ['machines', 'list', '--json'];
+      await dispatchCli({ args, rawArgv: ['happier', ...args], terminalRuntime: null });
+      expect(process.exitCode).toBe(1);
+      expect(JSON.parse(stdout.text())).toMatchObject({
+        ok: false, kind: 'machines_list', error: { code: 'server_unreachable' },
+      });
+    } finally {
+      process.exitCode = exitCode;
+      stdout.restore();
+    }
+  });
+});
+
+it('says that a silent Home is unreachable, without a second wait or an open connection afterwards', async () => {
+  await withTempDir('happier-saved-http-home-gate-silent-', async homeDir => {
+    const connections = new Set<Socket>();
+    const silent = createTcpServer(socket => { connections.add(socket); socket.resume().on('error', () => {}).on('close', () => connections.delete(socket)); });
+    await new Promise<void>(resolve => silent.listen(0, '127.0.0.1', resolve));
+    stops.push(async () => { for (const socket of connections) socket.destroy(); await new Promise<void>(resolve => silent.close(() => resolve())); });
+    const { token } = await saveHome(homeDir, `http://127.0.0.1:${(silent.address() as AddressInfo).port}`);
+    const { assertSavedHttpHomeAnswering } = await import('./savedHttpHomeAnswer');
+    const { runWithTypedCommandHomeTransport } = await import('@/api/connection/runWithRunnerHomeTransport');
+    const { observeServerFeaturesSnapshot } = await import('@/features/serverFeaturesClient');
+    env.patch({ HAPPIER_CONNECTED_SERVICES_API_TIMEOUT_MS: '1000' });
+    const url = `http://127.0.0.1:${(silent.address() as AddressInfo).port}/v1/anything`;
+    const unreachable = { name: 'SavedHttpHomeUnavailableError', readiness: { status: 'server_unreachable' } };
+    await runWithTypedCommandHomeTransport(async () => {
+      await expect(assertSavedHttpHomeAnswering(url, { token })).rejects.toMatchObject(unreachable);
+      const askedAgain = Date.now();
+      // Later requests of the same command don't wait again, however patient they are.
+      await expect(assertSavedHttpHomeAnswering(url, { token, timeoutMs: 20_000 })).rejects.toMatchObject(unreachable);
+      expect(await observeServerFeaturesSnapshot({ serverUrl: new URL(url).origin })).toEqual({ status: 'error', reason: 'timeout' });
+      expect(Date.now() - askedAgain).toBeLessThan(750);
+      await expect(assertSavedHttpHomeAnswering(url, { token, signal: AbortSignal.abort(new Error('stopped')) })).rejects.toThrow('stopped');
+    });
+    await vi.waitFor(() => expect(connections.size).toBe(0));
+    // A request without a limit of its own ends as well.
+    await expect(assertSavedHttpHomeAnswering(url, { token })).rejects.toMatchObject(unreachable);
   });
 });
 

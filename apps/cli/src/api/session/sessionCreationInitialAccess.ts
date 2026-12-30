@@ -5,7 +5,8 @@ import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/proto
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { PatchSessionDataKeyEnvelopesResultV1Schema, PatchSessionDataKeyEnvelopesV1Schema, SessionDataKeyEnvelopePageV1Schema } from '@happier-dev/protocol/sessions/encryption/sessionDataKeyEnvelopes';
 import { hasCollectiveSessionInitialAccessV1, SessionInitialAccessDraftV1Schema } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
-import { PREPARE_INITIAL_SESSION_GRANT_RECIPIENT_PATH_V1, SessionAccessErrorCodeV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
+import { PREPARE_INITIAL_SESSION_GRANT_RECIPIENT_PATH_V1, SessionAccessErrorCodeV1Schema, SessionInitialAccessIneligibleSubjectsV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
+import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { shareStatementAdmitsAudienceAccountV1 } from '@happier-dev/protocol/teams/shareStatementV1';
 import { sealSessionDataKeyEnvelopeItemV1 } from '@happier-dev/protocol/sessions/encryption/prepareSessionDataKeyEnvelopeItemV1';
@@ -193,6 +194,7 @@ export class SessionInitialAccessServerError extends Error {
   constructor(
     readonly code: SessionAccessErrorCodeV1,
     readonly status: number,
+    readonly ineligibleSubjects?: readonly PrincipalRefV1[],
   ) {
     super(code);
     this.name = 'SessionInitialAccessServerError';
@@ -306,8 +308,11 @@ export function readSessionInitialAccessServerError(
   status: number,
 ): SessionInitialAccessServerError | null {
   if (body === null || typeof body !== 'object' || Array.isArray(body)) return null;
-  const parsed = SessionAccessErrorCodeV1Schema.safeParse(
-    (body as Readonly<Record<string, unknown>>).error,
-  );
-  return parsed.success ? new SessionInitialAccessServerError(parsed.data, status) : null;
+  const record = body as Readonly<Record<string, unknown>>;
+  const parsed = SessionAccessErrorCodeV1Schema.safeParse(record.error);
+  if (!parsed.success) return null;
+  const ineligibleSubjects = parsed.data === 'session_access_subject_ineligible'
+    ? SessionInitialAccessIneligibleSubjectsV1Schema.safeParse(record.ineligibleSubjects).data
+    : undefined;
+  return new SessionInitialAccessServerError(parsed.data, status, ineligibleSubjects);
 }

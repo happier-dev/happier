@@ -1,11 +1,14 @@
 import * as React from 'react';
+import { View } from 'react-native';
 
 import { resolveLocalPreviewIframeSandbox } from '@/sync/domains/browser/adapters/targets/localPreview';
 
 import { WEBVIEW_LOAD_FAILED_ERROR_CODE } from '@/sync/domains/browser/control/lifecycle';
 import type { BrowserViewLifecycleEmitter } from '@/sync/domains/browser/control';
 
+import { BrowserFirstPictureCover } from '../frame/BrowserFirstPictureCover';
 import { BrowserViewFrame } from '../frame/BrowserViewFrame.web';
+import { browserFrameStyles } from '../frame/styles';
 import { DesktopWebViewEngine, type DesktopWebViewEngineBridge } from '../frame/engines/DesktopWebViewEngine';
 import type { BrowserControlViewState } from '@/sync/domains/browser/control/state';
 import type { BrowserSurfaceLifecycleState } from '../surfaces/browserSurfaceLifecycle';
@@ -25,6 +28,7 @@ export function LocalPreviewTarget(props: Readonly<{
     bridge?: DesktopWebViewEngineBridge;
     occlusionProbe?: () => boolean;
     lifecycleState?: BrowserSurfaceLifecycleState;
+    onHoveredLinkChange?: (destination: string | null) => void;
     navigationKey?: string;
     navigationCommand?: BrowserFrameNavigationCommand;
     onLoad?: () => void;
@@ -52,6 +56,9 @@ export function LocalPreviewTarget(props: Readonly<{
             props.onLifecycle?.(signal);
         }
     }, [props.onLifecycle]);
+    // The view whose page has reported itself, though one hanging file may hold its load, or whose frame has a message of its own.
+    const [shownViewId, setShownViewId] = React.useState<string | null>(null);
+    const showFrame = () => setShownViewId(props.view?.viewId ?? null);
     if (props.view?.engineKind === 'desktopWebView') {
         if (!props.profileId) {
             return <BrowserViewFrame engine={{ kind: 'unavailable', reasonCode: 'browser_profile_missing', testID: props.testID }} />;
@@ -64,6 +71,7 @@ export function LocalPreviewTarget(props: Readonly<{
             bridge={props.bridge}
             occlusionProbe={props.occlusionProbe}
             lifecycleState={props.lifecycleState}
+            onHoveredLinkChange={props.onHoveredLinkChange}
             diagnostics={props.diagnostics}
             automation={props.automation}
             navigationCommand={props.navigationCommand}
@@ -71,38 +79,44 @@ export function LocalPreviewTarget(props: Readonly<{
         />;
     }
     return (
-        <BrowserViewFrame
-            engine={{
-                kind: 'webIframe',
-                localPreview: true,
-                title: props.title,
-                url: props.url,
-                sandbox: resolveLocalPreviewIframeSandbox(props.url),
-                testID: props.testID,
-                navigationKey: props.navigationKey,
-                navigationCommand: props.navigationCommand,
-                onLoad: () => {
-                    props.onLoad?.();
-                    onLifecycle?.({ kind: 'loadFinished' });
-                },
-                onError: () => {
-                    props.onError?.();
-                    onLifecycle?.({ kind: 'loadFailed', errorCode: WEBVIEW_LOAD_FAILED_ERROR_CODE, url: props.url });
-                },
-                // The preview's own documents are the only source of its history truth.
-                onNavigationStateChange: (navigationState) => onLifecycle?.({
-                    kind: 'navigationStateChanged',
-                    ...navigationState,
-                }),
-                // The proxy's refusal is the page's outcome: the view settles as failed with that reason.
-                onPreviewRefused: (reasonCode) => {
-                    props.onError?.();
-                    onLifecycle?.({ kind: 'loadFailed', errorCode: reasonCode, url: props.url });
-                },
-                recovery: props.recovery,
-                diagnostics: props.diagnostics,
-                automation: props.automation,
-            }}
-        />
+        <View style={browserFrameStyles.root}>
+            <BrowserViewFrame
+                engine={{
+                    kind: 'webIframe',
+                    localPreview: true,
+                    title: props.title,
+                    url: props.url,
+                    sandbox: resolveLocalPreviewIframeSandbox(props.url),
+                    testID: props.testID,
+                    navigationKey: props.navigationKey,
+                    navigationCommand: props.navigationCommand,
+                    onLoad: () => {
+                        props.onLoad?.();
+                        onLifecycle?.({ kind: 'loadFinished' });
+                    },
+                    onError: () => {
+                        showFrame();
+                        props.onError?.();
+                        onLifecycle?.({ kind: 'loadFailed', errorCode: WEBVIEW_LOAD_FAILED_ERROR_CODE, url: props.url });
+                    },
+                    // The preview's own documents are the only source of its history truth.
+                    onNavigationStateChange: (navigationState) => {
+                        if (navigationState.url) showFrame();
+                        onLifecycle?.({ kind: 'navigationStateChanged', ...navigationState });
+                    },
+                    // The proxy's refusal is the page's outcome: the view settles as failed with that reason.
+                    onPreviewRefused: (reasonCode) => {
+                        showFrame();
+                        props.onError?.();
+                        onLifecycle?.({ kind: 'loadFailed', errorCode: reasonCode, url: props.url });
+                    },
+                    recovery: props.recovery,
+                    diagnostics: props.diagnostics,
+                    automation: props.automation,
+                }}
+            />
+            <BrowserFirstPictureCover testID={props.testID} view={props.view} host={props.title} url={props.url}
+                pending={props.view?.loadingState === 'loading' && shownViewId !== props.view.viewId} />
+        </View>
     );
 }

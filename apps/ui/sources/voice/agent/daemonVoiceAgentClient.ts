@@ -5,7 +5,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { isSocketIoAckTimeoutError } from '@happier-dev/sync-client';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ExecutionRunActionResponseSchema, ExecutionRunEnsureResponseSchema } from '@happier-dev/protocol/execution/runs/index';
-import { ExecutionRunStartFailureDetailsV1Schema, ExecutionRunStartResponseSchema, ExecutionRunStopResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunStartFailureDetailsV1Schema, ExecutionRunStartResponseSchema, ExecutionRunStopResponseSchema, VOICE_RUNTIME_START_REFUSAL_PHASE } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunTurnStreamCancelResponseSchema, ExecutionRunTurnStreamReadResponseSchema, ExecutionRunTurnStreamStartResponseSchema, ExecutionRunUserTranscriptCommitResponseSchema, type ExecutionRunTurnStreamReadResponse } from '@happier-dev/protocol/execution/runs/streaming';
 import { ExecutionRunPreparedInstructionsForSchema } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import type { ExecutionRunUserTranscriptDirective} from '@happier-dev/protocol/execution/runs/streaming';
@@ -164,7 +164,8 @@ export class DaemonVoiceAgentClient implements VoiceAgentClient {
         const error = Object.assign(createRpcCallError(res),
           failure.success ? { details: failure.data, providerError: failure.data.providerError } : {},
           uxDiagnostic ? { uxDiagnostic } : {});
-        if (failure.success && failure.data.executionRunStart.runCreation === 'outcomeUnknown') {
+        if (failure.success && failure.data.executionRunStart.runCreation === 'outcomeUnknown'
+          && res.failureCause?.phase !== VOICE_RUNTIME_START_REFUSAL_PHASE) {
           throw new VoiceAgentStartOutcomeUnknownError(error);
         }
         throw error;
@@ -222,6 +223,7 @@ export class DaemonVoiceAgentClient implements VoiceAgentClient {
     return await streamVoiceAgentTurn({
       sessionId: params.sessionId,
       handle,
+      preserveLegacyEffectIdentity: false,
       userText: params.userText,
       picture: params.picture,
       displayUserText: typeof params.displayUserText === 'string' ? params.displayUserText : params.userText,

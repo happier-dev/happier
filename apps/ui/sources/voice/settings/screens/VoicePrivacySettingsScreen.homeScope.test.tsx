@@ -33,12 +33,16 @@ it('withdraws a pending Forget confirmation when another Home opens', async () =
     await act(async () => { screen.pressByTestId('settings.voice.memory.forget'); });
     await vi.waitFor(() => expect(confirmationIsVisible()).toBe(true));
     await act(async () => {
-      homeB = await createVoiceSettingsAccountTestHarness(settingsParse({}), {
-        accountId: 'ephemeral-account', serverUrl: 'https://other-voice-memory.test',
-      });
+      homeB = await createVoiceSettingsAccountTestHarness(settingsParse({ voice: writeLocalConversationVoiceSettings(voiceSettingsDefaults, {
+        ...local, agent: { ...local.agent, transcript: { persistenceMode: 'ephemeral' } },
+      }) }), { accountId: 'ephemeral-account', serverUrl: 'https://other-voice-memory.test' });
     });
-    expect(remember()).toBe(false);
-    expect(confirmationIsVisible()).toBe(false);
+    await vi.waitFor(() => {
+      expect(remember()).toBe(false);
+      expect(confirmationIsVisible()).toBe(false);
+    });
+    expect(homeA.writes).toHaveLength(0);
+    expect(homeB?.writes).toHaveLength(0);
   } finally {
     await screen.unmount();
     await homeB?.dispose();

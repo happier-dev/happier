@@ -13,9 +13,10 @@ import { createPluginUiArtifactArchiveV1, openPluginUiArtifactArchiveV1 } from '
 import type { PluginUiArtifactsManifestEntryV2 } from '@happier-dev/protocol/plugins/ui/uiArtifactsManifest';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { classifyServerEndpointError } from '../../api/client/classifyServerEndpointError';
 import {
-    assertIntentPage, postAvailability, readCurrentAccountPluginIntent, readNamedAccountPluginIntentReads,
-    type AccountReadBinding, type AccountPluginDeclarationCensus,
+    assertIntentPage, postAvailability, readAvailability, readCurrentAccountPluginEnablementIntents, readCurrentAccountPluginIntent,
+    readNamedAccountPluginIntentReads, type AccountReadBinding,
 } from '@/plugins/availability/accountReads';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { StoredCredentials } from '@/persistence';
@@ -81,7 +82,7 @@ async function readCurrentAccountPluginIntentCensus(input: AccountReadBinding & 
     const reads = new Map<string, PluginAvailabilityIntentReadActionOutputV1>();
     let cursor: string | undefined;
     do {
-        const page = PluginAvailabilityIntentsListActionOutputV1Schema.parse(await postAvailability(input,
+        const page = PluginAvailabilityIntentsListActionOutputV1Schema.parse(await readAvailability(input,
             PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'], {
                 knownPluginIds: knownPluginIds.filter(id => !cursor || id > cursor).slice(0, PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE + 1),
                 ...(cursor ? { cursor } : {}),
@@ -102,22 +103,6 @@ export async function readCurrentAccountPluginEnablements(input: AccountReadBind
 }>): Promise<ReadonlyMap<string, boolean>> {
     const intents = await readCurrentAccountPluginEnablementIntents(input);
     return new Map(input.pluginIds.map(pluginId => [pluginId, intents.get(pluginId)?.enabled ?? true]));
-}
-
-/** Exact admitted intent facts for Machine and Session contribution availability. */
-export async function readCurrentAccountPluginEnablementIntents(input: AccountReadBinding & Readonly<{
-    pluginIds: readonly string[];
-    onDeclarationCensus?: (census: AccountPluginDeclarationCensus) => void;
-    failedPluginIds?: Set<string>;
-}>) {
-    const reads = await readNamedAccountPluginIntentReads({ ...input,
-        includeDeclarationIdentities: input.onDeclarationCensus !== undefined });
-    input.onDeclarationCensus?.({
-        accountScopeKey: resolveAccountSettingsScopeKey(input.credentials),
-        serverUrl: input.serverUrl,
-        reads,
-    });
-    return new Map([...reads].map(([pluginId, read]) => [pluginId, read.intent]));
 }
 
 /** Cold discovery uses Account custody without loading or activating a daemon module. */
@@ -217,6 +202,7 @@ export async function resolveAccountPluginActivationSources(input: AccountPlugin
             // or retaining transport content that may contain credentials.
             throw new PluginError({ code: 'plugin_account_execution_unavailable',
                 message: 'Account execution custody is unavailable',
+                retryable: classifyServerEndpointError(error).retryable,
                 failureCause: projectActionFailureCauseV1(error, 'plugin.account_execution.revalidate') });
         }
     };

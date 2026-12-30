@@ -8,14 +8,14 @@ import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
 import { createHostApiStub, createSurfaceContext } from '../../surfaceFixture.testSupport.js';
 import type { HappierLayoutChangeEvent } from '../portableTypes.js';
 import { HappierDataChart } from './Chart.js';
-import { HappierDataRows } from './DataRows.js';
+import { HappierDataRows, HappierDataTable } from './DataRows.js';
 import { HappierDataMetric } from './Metric.js';
 import { ChartInteractionProvider } from './ChartDatum.js';
 import { RankedRows } from './RankedRows.js';
-import { HappierDataTable } from './DataRows.js';
 import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
 import { HappierBodyEdgeContext } from '../layout/columnEdge.js';
 import { HappierPageSheet } from '../layout/PageSection.js';
+import { HappierRetainedScrollContextInternal, PluginUiScrollActivityProvider, type PluginUiScrollActivityTracker } from '../../presentationHost/scrollActivity.js';
 
 const query = (root: HTMLElement, testID: string) => root.querySelector<HTMLElement>(`[data-testid="${testID}"]`);
 
@@ -27,6 +27,63 @@ function layout(element: Element | null, width: number) {
 // Owner 2026-11-19 (COMPETITOR-1118, BOARD 14:17Z): every table sits in a rounded sheet with its outer edge, and keeps
 // exactly one perimeter: a widget body or a page section's sheet that already encloses it draws the only one.
 describe('a data table in its sheet', () => {
+  it('draws the viewport and keeps the remaining 10,000 rows reachable', async () => {
+    const listeners = new Set<() => void>();
+    let window = { top: 0, bottom: 400 };
+    const tracker: PluginUiScrollActivityTracker = {
+      onScroll() {}, onLayout() {}, onContentSizeChange() {},
+      subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+      getWindow: () => window,
+      getLayoutRevision: () => 0,
+      measureSpan: async () => ({ top: 0 }),
+      invalidateLayout() {},
+    };
+    const scrollToOffset = vi.fn();
+    const scroll = { tracker, readOffset: () => window.top, restoreOffset: () => () => {}, scrollToOffset };
+    const theme = createSurfaceContext().theme;
+    const columns = [{ label: 'Order' }, { label: 'Description' }];
+    const rows = Array.from({ length: 10_000 }, (_, index) => [String(index + 1), 'x'.repeat(120)]);
+    const element = (count: number) => <PluginUiScrollActivityProvider tracker={tracker}>
+      <HappierRetainedScrollContextInternal.Provider value={scroll}>
+        <HappierDataTable theme={theme} testID="wide-table" columns={columns} rows={rows.slice(0, count)}
+          columnsOverflow="scroll" windowRows />
+      </HappierRetainedScrollContextInternal.Provider>
+    </PluginUiScrollActivityProvider>;
+    const started = performance.now();
+    const mount = mountThroughReactNativeWeb(element(rows.length));
+    try {
+      await act(async () => {});
+      const drawn = () => mount.container.querySelectorAll('[data-testid^="wide-table-row-"]').length;
+      const count = drawn();
+      console.info(`10,000 wide rows: ${count} mounted in ${Math.round(performance.now() - started)} ms (RNW/jsdom)`);
+      expect(query(mount.container, 'wide-table-row-0')).not.toBeNull();
+      expect(query(mount.container, 'wide-table-row-9999')).toBeNull();
+      await mount.render(element(100));
+      expect(drawn()).toBe(count);
+      const firstRow = query(mount.container, 'wide-table-row-0')!;
+      const rowStyle = getComputedStyle(firstRow);
+      const textStyle = getComputedStyle(firstRow.querySelector('[dir="auto"]')!);
+      const rowHeight = parseFloat(rowStyle.paddingTop) + parseFloat(rowStyle.paddingBottom)
+        + parseFloat(rowStyle.borderBottomWidth) + parseFloat(textStyle.lineHeight);
+      const scrollTo = async (top: number) => {
+        await act(async () => {
+          window = { top, bottom: top + 400 };
+          for (const listener of listeners) listener();
+        });
+      };
+      await scrollTo(95 * rowHeight);
+      const visibleRow = query(mount.container, 'wide-table-row-95');
+      expect(visibleRow).not.toBeNull();
+      scrollToOffset.mockClear();
+      await mount.render(element(rows.length));
+      expect(query(mount.container, 'wide-table-row-95')).toBe(visibleRow);
+      expect(scrollToOffset).not.toHaveBeenCalled();
+
+      await scrollTo((rows.length - 1) * rowHeight - 200);
+      expect(query(mount.container, 'wide-table-row-9999')?.textContent).toContain('10000');
+      expect(query(mount.container, 'wide-table-row-0')).toBeNull();
+    } finally { mount.unmount(); }
+  });
   const edged = (node: HTMLElement | null) => node !== null
     && getComputedStyle(node).borderTopLeftRadius === `${HAPPIER_PAGE_METRICS.sheetRadiusPx}px`
     && Number.parseFloat(getComputedStyle(node).borderTopWidth || '0') > 0;

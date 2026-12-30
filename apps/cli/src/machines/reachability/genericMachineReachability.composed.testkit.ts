@@ -109,13 +109,15 @@ import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentReadAction
 import { defineAccessProviderSchemas } from '@happier-dev/plugin-sdk/access-providers';
 import { defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
 
+type SyncFixtureOperation = (...args: never[]) => unknown;
+
 // The VM's named builtin imports must enter the same OS boundary as the
 // interpreter. Native plugin modules contain no private filesystem authority.
 const fixtureOs = vi.hoisted(() => ({
   promises: null as typeof import('node:fs/promises') | null,
   sync: null as typeof import('node:fs') | null,
   promiseRoute: null as ((method: string, args: unknown[]) => unknown) | null,
-  syncRoute: null as ((method: string, args: unknown[]) => unknown) | null,
+  syncRoute: null as ((method: string, args: unknown[], operation: SyncFixtureOperation) => unknown) | null,
   initialRoots: new Set<string>(),
 }));
 
@@ -147,6 +149,7 @@ vi.mock('node:fs/promises', async importOriginal => {
 vi.mock('node:fs', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs')>(); fixtureOs.sync = actual;
   const path = await import('node:path');
+  const { EMBEDDED_PUBLIC_RELEASE_RING_MARKER_FILE } = await import('@happier-dev/cli-common/firstPartyRuntime/installLayoutContract');
   const repo = path.resolve(new URL('../../../../../', import.meta.url).pathname);
   // This exact disposable root is installed by the canonical Vitest
   // createTestHomeEnvironment owner BEFORE Configuration is imported.
@@ -158,24 +161,32 @@ vi.mock('node:fs', async importOriginal => {
   const inBootstrap = (target: string) => bootstrap !== null
     && (target === bootstrap || target.startsWith(bootstrap + path.sep));
   const functions: Record<string, unknown> = { ...actual };
-  for (const method of ['existsSync', 'lstatSync', 'statSync', 'readFileSync', 'accessSync', 'realpathSync', 'readlinkSync', 'readdirSync',
-    'readFile', 'lstat', 'stat', 'access', 'realpath', 'readlink', 'readdir', 'createReadStream']) {
-    functions[method] = (...args: unknown[]) => {
-      if (fixtureOs.syncRoute) return fixtureOs.syncRoute(method, args);
+  const readMethods = ['existsSync', 'lstatSync', 'statSync', 'readFileSync', 'accessSync', 'realpathSync', 'readlinkSync', 'readdirSync',
+    'readFile', 'lstat', 'stat', 'access', 'realpath', 'readlink', 'readdir', 'createReadStream'] as const;
+  const guardRead = (method: typeof readMethods[number], operation: SyncFixtureOperation) =>
+    (...args: unknown[]) => {
       const target = typeof args[0] === 'string' ? path.resolve(args[0]) : '';
+      // The fixture runs from source and has no installed release marker.
+      if (method === 'lstatSync' && path.basename(target) === EMBEDDED_PUBLIC_RELEASE_RING_MARKER_FILE
+        && args[1] && typeof args[1] === 'object' && 'throwIfNoEntry' in args[1]
+        && args[1].throwIfNoEntry === false) return undefined;
+      if (fixtureOs.syncRoute) return fixtureOs.syncRoute(method, args, operation);
       if (target === repo || target.startsWith(repo + path.sep) || method === 'existsSync' && inBootstrap(target)) {
-        const original: unknown = Reflect.get(actual, method);
-        if (typeof original === 'function') return Reflect.apply(original, actual, args);
+        return Reflect.apply(operation, actual, args);
       }
       throw Object.assign(new Error('Fixture filesystem is not admitted'), { code: 'generic_fixture_os_refused' });
     };
+  for (const method of readMethods) {
+    const guarded = guardRead(method, actual[method]);
+    functions[method] = method === 'realpathSync'
+      ? Object.assign(guarded, { native: guardRead(method, actual.realpathSync.native) })
+      : guarded;
   }
   for (const [method, value] of Object.entries(actual)) {
     if (typeof value === 'function' && !['Dirent', 'Stats'].includes(method)
-      && !['existsSync', 'lstatSync', 'statSync', 'readFileSync', 'accessSync', 'realpathSync', 'readlinkSync', 'readdirSync',
-        'readFile', 'lstat', 'stat', 'access', 'realpath', 'readlink', 'readdir', 'createReadStream'].includes(method)) {
+      && !readMethods.some(readMethod => readMethod === method)) {
       functions[method] = (...args: unknown[]) => {
-        if (fixtureOs.syncRoute && ['mkdirSync', 'chmodSync', 'writeFileSync', 'renameSync', 'unlinkSync'].includes(method)) return fixtureOs.syncRoute(method, args);
+        if (fixtureOs.syncRoute && ['mkdirSync', 'chmodSync', 'writeFileSync', 'renameSync', 'unlinkSync'].includes(method)) return fixtureOs.syncRoute(method, args, value);
         const target = typeof args[0] === 'string' ? path.resolve(args[0]) : '';
         if (!fixtureOs.syncRoute && ['mkdirSync', 'chmodSync'].includes(method) && inBootstrap(target)) {
           return Reflect.apply(value, actual, args);
@@ -845,7 +856,7 @@ export async function installGenericRootFileSystemBoundary(directory: string) {
     }
     return result;
   };
-  fixtureOs.syncRoute = (method, args) => {
+  fixtureOs.syncRoute = (method, args, operation) => {
     // The canonical settings lock observes only this runner's real procfs
     // identity. Other runtime paths still require scratch confinement.
     const writing = ['mkdirSync', 'chmodSync', 'writeFileSync', 'renameSync', 'unlinkSync'].includes(method);
@@ -853,9 +864,7 @@ export async function installGenericRootFileSystemBoundary(directory: string) {
     const mappedArgs = [paths[0], ...args.slice(1)];
     if (method === 'renameSync') { paths.push(mapped(args[1], true)); mappedArgs[1] = paths[1]; }
     if (writing) mutations.push({ method, paths });
-    const original: unknown = Reflect.get(sync, method);
-    if (typeof original !== 'function') return refused();
-    const result: unknown = Reflect.apply(original, sync, mappedArgs);
+    const result: unknown = Reflect.apply(operation, sync, mappedArgs);
     return method === 'lstatSync' || method === 'statSync' ? ownedStat(result, paths[0]!) : result;
   };
   // Prove the named VM imports enter the fail-closed adapter BEFORE any

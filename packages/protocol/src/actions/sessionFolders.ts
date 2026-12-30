@@ -19,7 +19,7 @@ import type { WorkspaceRefV1 } from '../workspaces/workspaceRefV1.js';
 import type { WorkspaceRefResolutionContextV1 } from '../workspaces/workspaceRefResolutionV1.js';
 import { pluginJsonValuesEqual } from '../plugins/contributions/jsonSchemaValues.js';
 import { SessionSectionRefV1Schema, isSessionStopChildEffectV1 } from './sessionFolderArchive.js';
-export { SessionSectionRefV1Schema, readSessionStopChildTargetV1, isSessionStopChildV1, isSessionStopChildRootV1, isSessionStopChildEffectV1, isSessionStopPhaseRootV1 } from './sessionFolderArchive.js';
+export { readAdmittedSessionStopRpcV1, SessionSectionRefV1Schema, readSessionStopChildTargetV1, isSessionStopChildV1, isSessionStopChildRootV1, isSessionStopChildEffectV1, isSessionStopPhaseRootV1 } from './sessionFolderArchive.js';
 import { SessionArchiveActionResultV1Schema } from '../sessions/control/contract.js';
 import { readActionFailureEnvelope } from './executor/actionFailureEnvelope.js';
 import { isActionOutcomeUnknownErrorCodeV1, projectUnexpectedActionFailureV1, type ActionExecuteFailure, type ActionExecuteResult } from './actionExecutionResult.js';

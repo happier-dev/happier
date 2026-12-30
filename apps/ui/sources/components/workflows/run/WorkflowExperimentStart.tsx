@@ -1,0 +1,114 @@
+import * as React from 'react';
+import type { RoleOverrideV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
+
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { FieldItem } from '@/components/ui/forms/FieldItem';
+import { ExperimentStartWindow } from '@/components/experiments/ExperimentStartWindow';
+import { describeExperimentRequest } from '@/components/experiments/experimentCopy';
+import { EMPTY_EXPERIMENT_START_DRAFT, type ExperimentStartDraft, type ExperimentStartSubject } from '@/components/experiments/experimentStartDraft';
+import { readExperimentStart, writeExperimentStartInputs } from '@/components/experiments/experimentStartInputs';
+import { openOrdinaryNewSessionSeed } from '@/components/sessions/new/newSessionSeedNavigation';
+import { useWorkspaceScmSnapshotController } from '@/hooks/workspaces/scm/useWorkspaceScmSnapshotController';
+import type { CustomModalInjectedProps } from '@/modal';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { t } from '@/text';
+import { useServerScopedMachineLabel } from '@/sync/domains/state/storage';
+import { isWorkflowTriggerProject } from '@/sync/domains/workflows/workflowProjectTarget';
+import { buildWorkflowRunStartInputs, projectWorkflowRunInputFields } from '@/sync/domains/workflows/workflowAuthoring';
+import type { WorkflowRunNowRequest } from './useWorkflowRunNowController';
+
+import { WorkflowProjectTargetControl } from '../editor/WorkflowProjectTargetControl';
+import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
+import type { WorkflowRunComposerModalProps } from './useWorkflowRunComposerModal';
+import { useWorkflowRunRoleSelections, workflowUsedRoleIds, WorkflowRunRoles } from './WorkflowRunRoles';
+import { prepareExperimentScheduleEditorEntry } from './experimentSchedule';
+import { WorkflowPendingRunApprovalNotice } from './WorkflowStartingLine';
+
+type StartInputs = NonNullable<WorkflowRunNowRequest['inputs']>;
+
+const OPEN_SUBJECT: ExperimentStartSubject = { heading: null, now: null, versions: [] };
+
+/**
+ * The start of an experiment: its own window over the same start review every Workflow has. The review keeps the place,
+ * the one admission and its refusal; this says what to improve instead of listing the Workflow's inputs.
+ */
+export function WorkflowExperimentStart(props: WorkflowRunComposerModalProps & CustomModalInjectedProps & Readonly<{
+    accountLifetime?: ServerAccountScopeLifetime | null;
+}>) {
+    const { onRun, onCancel, startPlacement, retainedRequest } = props;
+    // Without a Home of its own the start belongs to the one in front, as everywhere in the review.
+    const [focusedLifetime] = React.useState(captureActiveServerAccountScopeLifetime);
+    const accountLifetime = props.accountLifetime === undefined ? focusedLifetime : props.accountLifetime;
+    const [original] = React.useState(() => {
+        if (retainedRequest) return { ...(retainedRequest.input.inputs ?? props.values) };
+        const fields = projectWorkflowRunInputFields({
+            inputs: props.inputs,
+            values: props.values,
+            ...(props.originSession ? { originSession: props.originSession } : {}),
+        });
+        return { ...props.values, ...buildWorkflowRunStartInputs(fields) };
+    });
+    const [start] = React.useState(() => readExperimentStart(original) ?? { subject: OPEN_SUBJECT, draft: EMPTY_EXPERIMENT_START_DRAFT });
+    const target = startPlacement?.target ?? null;
+    const directory = typeof target?.directory === 'string' ? target.directory : null;
+    const machineName = useServerScopedMachineLabel(props.serverId, startPlacement?.machineName ? null : target?.machineId);
+    const [chosenAgents, setChosenAgents] = React.useState<readonly RoleOverrideV1[]>([]);
+    const agentChoices = retainedRequest?.input.roleOverrides ?? chosenAgents;
+    const roleIds = React.useMemo(() => props.definition ? workflowUsedRoleIds(props.definition) : [], [props.definition]);
+    const roles = useWorkflowRunRoleSelections(props.definition, roleIds, agentChoices, { enabled: roleIds.length > 0,
+        start: retainedRequest ? undefined : { serverId: props.serverId, machineId: target?.machineId ?? null } });
+    // An agent could not be asked: the start review only knows refusals of a Run.
+    const [askRefusal, setAskRefusal] = React.useState<string | null>(null);
+    const router = useRouter();
+    const folder = target && isWorkflowTriggerProject(target) && target.directory.trim() !== '' ? target : null;
+    // The tries fork from the last commit: what is only in the folder is left out, and it is said before the start.
+    const { snapshot } = useWorkspaceScmSnapshotController(props.serverId && folder ? { serverId: props.serverId, machineId: folder.machineId, rootPath: folder.directory } : null, { detail: 'summary' });
+    const uncommitted = snapshot !== null && snapshot.totals.includedFiles + snapshot.totals.pendingFiles + snapshot.totals.untrackedFiles > 0;
+    const { definition } = props;
+    const canSchedule = !retainedRequest && folder !== null && definition != null && accountLifetime != null;
+    const begin = React.useCallback(async (draft: ExperimentStartDraft) => {
+        setAskRefusal(null);
+        if (draft.measurement !== null && draft.when === 'schedule') {
+            const entry = canSchedule && accountLifetime ? prepareExperimentScheduleEditorEntry({ name: draft.objective.trim(), definition, project: folder,
+                inputs: writeExperimentStartInputs(start.subject, draft, original) as StartInputs, roleOverrides: roles.startOverrides }, accountLifetime) : null;
+            if (!entry) { setAskRefusal(t('pluginRuntime.actionUnavailable')); return false; }
+            onCancel?.();
+            router.push(entry as never);
+            return false;
+        }
+        if (draft.measurement !== null) {
+            // The review closes this window itself once the Run is accepted.
+            onRun(writeExperimentStartInputs(start.subject, draft, original) as StartInputs, roles.startOverrides);
+            return false;
+        }
+        if (!accountLifetime?.isCurrent()) return false;
+        const outcome = await openOrdinaryNewSessionSeed({
+            scope: accountLifetime.scope, isCurrent: () => accountLifetime.isCurrent(),
+            seed: { prompt: describeExperimentRequest(start.subject, draft),
+                ...(target ? { placement: { kind: 'exactTarget', serverId: accountLifetime.scope.serverId, machineId: target.machineId,
+                    ...(directory === null ? {} : { directory }) } } : {}),
+                // Without a Project the computer makes the folder: an intent, not a path.
+                ...(target?.directory && typeof target.directory === 'object' ? { directoryIntent: target.directory } : {}) },
+        });
+        if (outcome.kind === 'opened') onCancel?.();
+        else setAskRefusal(t('pluginRuntime.actionUnavailable'));
+        return false;
+    }, [accountLifetime, canSchedule, definition, folder, onCancel, onRun, original, roles.startOverrides, router, start.subject, target, directory]);
+    return (
+        <WorkflowAccountLifetimeProvider value={props.accountLifetime}>
+            <ExperimentStartWindow {...start} canSchedule={canSchedule} onClose={props.onClose} setChrome={props.setChrome} onStart={begin}
+                busy={props.pending === true} blocked={props.startDisabled === true} problem={props.startProblem?.message ?? askRefusal}
+                notice={props.pendingApproval ? <WorkflowPendingRunApprovalNotice approval={props.pendingApproval} testID="experiment-start-approval" /> : null}
+                agents={roleIds.length > 0 ? <WorkflowRunRoles roles={roles} overrides={agentChoices} onChange={setChosenAgents} pending={props.pending === true || retainedRequest != null}
+                    prefix="experiment-start" engineOnly serverId={props.serverId} machineId={target?.machineId ?? null} directory={directory} /> : undefined}
+                place={startPlacement ? (
+                    <FieldItem label={t('experiments.placeTitle')} supportingText={uncommitted ? t('experiments.rounds.uncommitted') : undefined}>
+                        <WorkflowProjectTargetControl purpose="workflow" presentation={retainedRequest || !startPlacement.onChange ? 'value' : 'inline'} title={t('experiments.placeTitle')} accountLifetime={accountLifetime}
+                            target={target} machines={startPlacement.machines} machineName={startPlacement.machineName ?? machineName}
+                            onChange={retainedRequest ? undefined : startPlacement.onChange} testIDPrefix="experiment-start-place" />
+                    </FieldItem>
+                ) : null} />
+        </WorkflowAccountLifetimeProvider>
+    );
+}

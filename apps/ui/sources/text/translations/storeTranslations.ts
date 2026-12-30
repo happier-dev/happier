@@ -3,6 +3,7 @@
 import { REGISTRY_KIND_WORDS_EN } from '@happier-dev/protocol/registries/registryKindCopy';
 import { storeSoftwareTranslations, type StoreSoftwareTranslation } from './storeSoftwareTranslations';
 import { storeAppTranslations } from './storeAppTranslations';
+import { storeStartHereTranslations, type StoreStartHereTranslation } from './storeStartHereTranslations';
 import { storeBrowserExtensionTranslations, storeBrowserExtensionInstallTranslations, storeBrowserExtensionProfileTranslations,
     type StoreBrowserExtensionInstallTranslation, type StoreBrowserExtensionProfileTranslation } from './storeBrowserExtensionTranslations';
 import { storeAppPageTranslations, type StoreAppPageTranslation } from './storeAppPageTranslations';
@@ -81,6 +82,8 @@ export type StoreTranslation = Readonly<{
   loadMore: string;
   add: string;
   added: string;
+  /** Two versions of an asset pack, compared picture by picture. */
+  packComparison: Readonly<Record<'added' | 'removed' | 'changed' | 'unchanged', string>>;
   retry: string;
   /** One line for several catalogs that didn't answer; the names wait behind Details. */
   sourcesUnreachable: (params: Readonly<{ count: number }>) => string;
@@ -96,6 +99,9 @@ export type StoreTranslation = Readonly<{
   listing: Readonly<{
     removed: string;
     removedBody: string;
+    /** A withdrawn listing is a final state: copies stay, and the Store is the way on. */
+    removedCopies: string;
+    backToStore: string;
     failed: string;
     open: string;
   }>;
@@ -240,6 +246,7 @@ const en: StoreTranslation = {
   loadMore: 'Load more',
   add: 'Add',
   added: 'Added',
+  packComparison: { added: 'Added', removed: 'Removed', changed: 'Changed', unchanged: 'Unchanged' },
   retry: 'Retry',
   sourcesUnreachable: ({ count }) => `Couldn’t reach ${count} sources`,
   sourcesHidden: ({ count }) => count === 1 ? 'Its items are hidden for now; everything else is here.' : 'Their items are hidden for now; everything else is here.',
@@ -251,8 +258,10 @@ const en: StoreTranslation = {
   listingLabel: 'Listing',
   openAsPage: 'Open as page',
   listing: {
-    removed: 'No longer in this catalog',
+    removed: 'No longer in the Store',
     removedBody: 'It may have moved or been withdrawn. Search the Store to find it again.',
+    removedCopies: 'Anything you already added stays with you.',
+    backToStore: 'Back to the Store',
     failed: 'Couldn\'t load this listing',
     open: 'Open',
   },
@@ -392,6 +401,7 @@ const ca: StoreTranslation = {
   loadMore: 'Carrega’n més',
   add: 'Afegeix',
   added: 'Afegit',
+  packComparison: { added: 'Afegit', removed: 'Eliminat', changed: 'Canviat', unchanged: 'Sense canvis' },
   retry: 'Torna-ho a provar',
   sourcesUnreachable: ({ count }) => `No es pot contactar amb ${count} fonts`,
   sourcesHidden: () => 'Els seus elements queden amagats de moment; la resta és aquí.',
@@ -403,8 +413,10 @@ const ca: StoreTranslation = {
   listingLabel: 'Fitxa',
   openAsPage: 'Obre com a pàgina',
   listing: {
-    removed: 'Ja no és en aquest catàleg',
+    removed: 'Ja no és a la botiga',
     removedBody: 'Potser s\'ha mogut o retirat. Cerca a la botiga per tornar-lo a trobar.',
+    removedCopies: 'Tot el que ja has afegit continua sent teu.',
+    backToStore: 'Torna a la botiga',
     failed: 'No s\'ha pogut carregar aquesta fitxa',
     open: 'Obre',
   },
@@ -543,6 +555,7 @@ const de: StoreTranslation = {
   loadMore: 'Mehr laden',
   add: 'Hinzufügen',
   added: 'Hinzugefügt',
+  packComparison: { added: 'Hinzugefügt', removed: 'Entfernt', changed: 'Geändert', unchanged: 'Unverändert' },
   retry: 'Erneut versuchen',
   sourcesUnreachable: ({ count }) => `${count} Quellen nicht erreichbar`,
   sourcesHidden: () => 'Ihre Einträge sind vorerst ausgeblendet; alles andere ist da.',
@@ -554,8 +567,10 @@ const de: StoreTranslation = {
   listingLabel: 'Eintrag',
   openAsPage: 'Als Seite öffnen',
   listing: {
-    removed: 'Nicht mehr in diesem Katalog',
+    removed: 'Nicht mehr im Store',
     removedBody: 'Vielleicht wurde es verschoben oder zurückgezogen. Suche im Store, um es wiederzufinden.',
+    removedCopies: 'Was du schon hinzugefügt hast, bleibt dir erhalten.',
+    backToStore: 'Zurück zum Store',
     failed: 'Dieser Eintrag konnte nicht geladen werden',
     open: 'Öffnen',
   },
@@ -694,6 +709,7 @@ const es: StoreTranslation = {
   loadMore: 'Cargar más',
   add: 'Añadir',
   added: 'Añadido',
+  packComparison: { added: 'Añadido', removed: 'Eliminado', changed: 'Cambiado', unchanged: 'Sin cambios' },
   retry: 'Reintentar',
   sourcesUnreachable: ({ count }) => `${count} fuentes inaccesibles`,
   sourcesHidden: () => 'Sus elementos quedan ocultos por ahora; todo lo demás está aquí.',
@@ -705,8 +721,10 @@ const es: StoreTranslation = {
   listingLabel: 'Ficha',
   openAsPage: 'Abrir como página',
   listing: {
-    removed: 'Ya no está en este catálogo',
+    removed: 'Ya no está en la tienda',
     removedBody: 'Puede que se haya movido o retirado. Busca en la tienda para encontrarlo de nuevo.',
+    removedCopies: 'Lo que ya has añadido se queda contigo.',
+    backToStore: 'Volver a la tienda',
     failed: 'No se pudo cargar esta ficha',
     open: 'Abrir',
   },
@@ -846,6 +864,7 @@ const fr: StoreTranslation = {
   loadMore: 'Charger plus',
   add: 'Ajouter',
   added: 'Ajouté',
+  packComparison: { added: 'Ajoutés', removed: 'Retirés', changed: 'Modifiés', unchanged: 'Inchangés' },
   retry: 'Réessayer',
   sourcesUnreachable: ({ count }) => `Impossible de joindre ${count} sources`,
   sourcesHidden: ({ count }) => count === 1 ? 'Ses éléments sont masqués pour l’instant ; tout le reste est là.' : 'Leurs éléments sont masqués pour l’instant ; tout le reste est là.',
@@ -857,8 +876,10 @@ const fr: StoreTranslation = {
   listingLabel: 'Fiche',
   openAsPage: 'Ouvrir en page',
   listing: {
-    removed: 'N\'est plus dans ce catalogue',
+    removed: 'N\'est plus dans le Store',
     removedBody: 'Il a peut-être été déplacé ou retiré. Cherchez dans le Store pour le retrouver.',
+    removedCopies: 'Vous gardez ce que vous avez déjà ajouté.',
+    backToStore: 'Retour au Store',
     failed: 'Impossible de charger cette fiche',
     open: 'Ouvrir',
   },
@@ -997,6 +1018,7 @@ const it: StoreTranslation = {
   loadMore: 'Carica altri',
   add: 'Aggiungi',
   added: 'Aggiunto',
+  packComparison: { added: 'Aggiunti', removed: 'Rimossi', changed: 'Modificati', unchanged: 'Invariati' },
   retry: 'Riprova',
   sourcesUnreachable: ({ count }) => `${count} fonti non raggiungibili`,
   sourcesHidden: ({ count }) => count === 1 ? 'I suoi elementi sono nascosti per ora; tutto il resto è qui.' : 'I loro elementi sono nascosti per ora; tutto il resto è qui.',
@@ -1008,8 +1030,10 @@ const it: StoreTranslation = {
   listingLabel: 'Scheda',
   openAsPage: 'Apri come pagina',
   listing: {
-    removed: 'Non è più in questo catalogo',
+    removed: 'Non è più nello Store',
     removedBody: 'Potrebbe essere stato spostato o ritirato. Cerca nello Store per ritrovarlo.',
+    removedCopies: 'Ciò che hai già aggiunto resta tuo.',
+    backToStore: 'Torna allo Store',
     failed: 'Impossibile caricare questa scheda',
     open: 'Apri',
   },
@@ -1147,6 +1171,7 @@ const ja: StoreTranslation = {
   loadMore: 'さらに読み込む',
   add: '追加',
   added: '追加済み',
+  packComparison: { added: '追加', removed: '削除', changed: '変更', unchanged: '変更なし' },
   retry: '再試行',
   sourcesUnreachable: ({ count }) => `${count} 件のソースに接続できません`,
   sourcesHidden: () => 'そのアイテムは一時的に非表示です。それ以外はすべて表示されています。',
@@ -1158,8 +1183,10 @@ const ja: StoreTranslation = {
   listingLabel: '掲載情報',
   openAsPage: 'ページとして開く',
   listing: {
-    removed: 'このカタログにはもうありません',
+    removed: 'ストアにはもうありません',
     removedBody: '移動または取り下げられた可能性があります。ストアで検索して見つけてください。',
+    removedCopies: 'すでに追加したものはそのまま残ります。',
+    backToStore: 'ストアに戻る',
     failed: 'この掲載情報を読み込めませんでした',
     open: '開く',
   },
@@ -1298,6 +1325,7 @@ const pl: StoreTranslation = {
   loadMore: 'Wczytaj więcej',
   add: 'Dodaj',
   added: 'Dodano',
+  packComparison: { added: 'Dodane', removed: 'Usunięte', changed: 'Zmienione', unchanged: 'Bez zmian' },
   retry: 'Spróbuj ponownie',
   sourcesUnreachable: ({ count }) => `Niedostępne źródła: ${count}`,
   sourcesHidden: () => 'Ich elementy są na razie ukryte; cała reszta jest tutaj.',
@@ -1309,8 +1337,10 @@ const pl: StoreTranslation = {
   listingLabel: 'Opis',
   openAsPage: 'Otwórz jako stronę',
   listing: {
-    removed: 'Nie ma go już w tym katalogu',
+    removed: 'Nie ma go już w Sklepie',
     removedBody: 'Mógł zostać przeniesiony lub wycofany. Wyszukaj go w Sklepie.',
+    removedCopies: 'To, co już dodano, zostaje u Ciebie.',
+    backToStore: 'Wróć do Sklepu',
     failed: 'Nie udało się wczytać tej karty',
     open: 'Otwórz',
   },
@@ -1450,6 +1480,7 @@ const pt: StoreTranslation = {
   loadMore: 'Carregar mais',
   add: 'Adicionar',
   added: 'Adicionado',
+  packComparison: { added: 'Adicionados', removed: 'Removidos', changed: 'Alterados', unchanged: 'Sem alterações' },
   retry: 'Tentar novamente',
   sourcesUnreachable: ({ count }) => `${count} fontes inacessíveis`,
   sourcesHidden: () => 'Os seus itens estão ocultos por agora; todo o resto está aqui.',
@@ -1461,8 +1492,10 @@ const pt: StoreTranslation = {
   listingLabel: 'Ficha',
   openAsPage: 'Abrir como página',
   listing: {
-    removed: 'Já não está neste catálogo',
+    removed: 'Já não está na loja',
     removedBody: 'Pode ter sido movido ou retirado. Pesquise na loja para encontrá-lo de novo.',
+    removedCopies: 'O que já adicionou continua consigo.',
+    backToStore: 'Voltar à loja',
     failed: 'Não foi possível carregar esta ficha',
     open: 'Abrir',
   },
@@ -1601,6 +1634,7 @@ const ru: StoreTranslation = {
   loadMore: 'Загрузить ещё',
   add: 'Добавить',
   added: 'Добавлено',
+  packComparison: { added: 'Добавлено', removed: 'Удалено', changed: 'Изменено', unchanged: 'Без изменений' },
   retry: 'Повторить',
   sourcesUnreachable: ({ count }) => `Недоступно источников: ${count}`,
   sourcesHidden: () => 'Их элементы пока скрыты; всё остальное на месте.',
@@ -1612,8 +1646,10 @@ const ru: StoreTranslation = {
   listingLabel: 'Описание',
   openAsPage: 'Открыть страницей',
   listing: {
-    removed: 'Больше нет в этом каталоге',
+    removed: 'Больше нет в магазине',
     removedBody: 'Возможно, его перенесли или отозвали. Найдите его через поиск в магазине.',
+    removedCopies: 'То, что вы уже добавили, останется у вас.',
+    backToStore: 'Назад в магазин',
     failed: 'Не удалось загрузить карточку',
     open: 'Открыть',
   },
@@ -1750,6 +1786,7 @@ const zhHans: StoreTranslation = {
   loadMore: '加载更多',
   add: '添加',
   added: '已添加',
+  packComparison: { added: '新增', removed: '移除', changed: '更改', unchanged: '未更改' },
   retry: '重试',
   sourcesUnreachable: ({ count }) => `${count} 个来源无法连接`,
   sourcesHidden: () => '其中的项目暂时隐藏；其他内容都在这里。',
@@ -1761,8 +1798,10 @@ const zhHans: StoreTranslation = {
   listingLabel: '详情',
   openAsPage: '以页面打开',
   listing: {
-    removed: '已不在此目录中',
+    removed: '已不在商店中',
     removedBody: '它可能已被移动或撤下。在商店中搜索即可再次找到。',
+    removedCopies: '你已添加的内容会保留。',
+    backToStore: '返回商店',
     failed: '无法加载此条目',
     open: '打开',
   },
@@ -1899,6 +1938,7 @@ const zhHant: StoreTranslation = {
   loadMore: '載入更多',
   add: '新增',
   added: '已新增',
+  packComparison: { added: '新增', removed: '移除', changed: '變更', unchanged: '未變更' },
   retry: '重試',
   sourcesUnreachable: ({ count }) => `${count} 個來源無法連線`,
   sourcesHidden: () => '其中的項目暫時隱藏；其他內容都在這裡。',
@@ -1910,8 +1950,10 @@ const zhHant: StoreTranslation = {
   listingLabel: '詳情',
   openAsPage: '以頁面開啟',
   listing: {
-    removed: '已不在此目錄中',
+    removed: '已不在商店中',
     removedBody: '它可能已被移動或撤下。在商店中搜尋即可再次找到。',
+    removedCopies: '你已新增的內容會保留。',
+    backToStore: '返回商店',
     failed: '無法載入此項目',
     open: '開啟',
   },
@@ -1969,21 +2011,21 @@ const zhHant: StoreTranslation = {
 };
 
 const storeByLocale = {
-  en: { ...en, community: storeCommunityTranslations.en, softwarePage: storeSoftwareTranslations.en, appPage: storeAppPageTranslations.en, browserExtensionInstall: storeBrowserExtensionInstallTranslations.en, browserExtensionProfile: storeBrowserExtensionProfileTranslations.en },
-  ca: { ...ca, community: storeCommunityTranslations.ca, softwarePage: storeSoftwareTranslations.ca, appPage: storeAppPageTranslations.ca, browserExtensionInstall: storeBrowserExtensionInstallTranslations.ca, browserExtensionProfile: storeBrowserExtensionProfileTranslations.ca },
-  de: { ...de, community: storeCommunityTranslations.de, softwarePage: storeSoftwareTranslations.de, appPage: storeAppPageTranslations.de, browserExtensionInstall: storeBrowserExtensionInstallTranslations.de, browserExtensionProfile: storeBrowserExtensionProfileTranslations.de },
-  es: { ...es, community: storeCommunityTranslations.es, softwarePage: storeSoftwareTranslations.es, appPage: storeAppPageTranslations.es, browserExtensionInstall: storeBrowserExtensionInstallTranslations.es, browserExtensionProfile: storeBrowserExtensionProfileTranslations.es },
-  fr: { ...fr, community: storeCommunityTranslations.fr, softwarePage: storeSoftwareTranslations.fr, appPage: storeAppPageTranslations.fr, browserExtensionInstall: storeBrowserExtensionInstallTranslations.fr, browserExtensionProfile: storeBrowserExtensionProfileTranslations.fr },
-  it: { ...it, community: storeCommunityTranslations.it, softwarePage: storeSoftwareTranslations.it, appPage: storeAppPageTranslations.it, browserExtensionInstall: storeBrowserExtensionInstallTranslations.it, browserExtensionProfile: storeBrowserExtensionProfileTranslations.it },
-  ja: { ...ja, community: storeCommunityTranslations.ja, softwarePage: storeSoftwareTranslations.ja, appPage: storeAppPageTranslations.ja, browserExtensionInstall: storeBrowserExtensionInstallTranslations.ja, browserExtensionProfile: storeBrowserExtensionProfileTranslations.ja },
-  pl: { ...pl, community: storeCommunityTranslations.pl, softwarePage: storeSoftwareTranslations.pl, appPage: storeAppPageTranslations.pl, browserExtensionInstall: storeBrowserExtensionInstallTranslations.pl, browserExtensionProfile: storeBrowserExtensionProfileTranslations.pl },
-  pt: { ...pt, community: storeCommunityTranslations.pt, softwarePage: storeSoftwareTranslations.pt, appPage: storeAppPageTranslations.pt, browserExtensionInstall: storeBrowserExtensionInstallTranslations.pt, browserExtensionProfile: storeBrowserExtensionProfileTranslations.pt },
-  ru: { ...ru, community: storeCommunityTranslations.ru, softwarePage: storeSoftwareTranslations.ru, appPage: storeAppPageTranslations.ru, browserExtensionInstall: storeBrowserExtensionInstallTranslations.ru, browserExtensionProfile: storeBrowserExtensionProfileTranslations.ru },
-  zhHans: { ...zhHans, community: storeCommunityTranslations.zhHans, softwarePage: storeSoftwareTranslations.zhHans, appPage: storeAppPageTranslations.zhHans, browserExtensionInstall: storeBrowserExtensionInstallTranslations.zhHans, browserExtensionProfile: storeBrowserExtensionProfileTranslations.zhHans },
-  zhHant: { ...zhHant, community: storeCommunityTranslations.zhHant, softwarePage: storeSoftwareTranslations.zhHant, appPage: storeAppPageTranslations.zhHant, browserExtensionInstall: storeBrowserExtensionInstallTranslations.zhHant, browserExtensionProfile: storeBrowserExtensionProfileTranslations.zhHant },
-} satisfies Record<string, StoreTranslation & Readonly<{ community: StoreCommunityTranslation; softwarePage: StoreSoftwareTranslation; appPage: StoreAppPageTranslation; browserExtensionInstall: StoreBrowserExtensionInstallTranslation; browserExtensionProfile: StoreBrowserExtensionProfileTranslation }>>;
+  en: { ...en, community: storeCommunityTranslations.en, startHere: storeStartHereTranslations.en, softwarePage: storeSoftwareTranslations.en, appPage: storeAppPageTranslations.en, browserExtensionInstall: storeBrowserExtensionInstallTranslations.en, browserExtensionProfile: storeBrowserExtensionProfileTranslations.en },
+  ca: { ...ca, community: storeCommunityTranslations.ca, startHere: storeStartHereTranslations.ca, softwarePage: storeSoftwareTranslations.ca, appPage: storeAppPageTranslations.ca, browserExtensionInstall: storeBrowserExtensionInstallTranslations.ca, browserExtensionProfile: storeBrowserExtensionProfileTranslations.ca },
+  de: { ...de, community: storeCommunityTranslations.de, startHere: storeStartHereTranslations.de, softwarePage: storeSoftwareTranslations.de, appPage: storeAppPageTranslations.de, browserExtensionInstall: storeBrowserExtensionInstallTranslations.de, browserExtensionProfile: storeBrowserExtensionProfileTranslations.de },
+  es: { ...es, community: storeCommunityTranslations.es, startHere: storeStartHereTranslations.es, softwarePage: storeSoftwareTranslations.es, appPage: storeAppPageTranslations.es, browserExtensionInstall: storeBrowserExtensionInstallTranslations.es, browserExtensionProfile: storeBrowserExtensionProfileTranslations.es },
+  fr: { ...fr, community: storeCommunityTranslations.fr, startHere: storeStartHereTranslations.fr, softwarePage: storeSoftwareTranslations.fr, appPage: storeAppPageTranslations.fr, browserExtensionInstall: storeBrowserExtensionInstallTranslations.fr, browserExtensionProfile: storeBrowserExtensionProfileTranslations.fr },
+  it: { ...it, community: storeCommunityTranslations.it, startHere: storeStartHereTranslations.it, softwarePage: storeSoftwareTranslations.it, appPage: storeAppPageTranslations.it, browserExtensionInstall: storeBrowserExtensionInstallTranslations.it, browserExtensionProfile: storeBrowserExtensionProfileTranslations.it },
+  ja: { ...ja, community: storeCommunityTranslations.ja, startHere: storeStartHereTranslations.ja, softwarePage: storeSoftwareTranslations.ja, appPage: storeAppPageTranslations.ja, browserExtensionInstall: storeBrowserExtensionInstallTranslations.ja, browserExtensionProfile: storeBrowserExtensionProfileTranslations.ja },
+  pl: { ...pl, community: storeCommunityTranslations.pl, startHere: storeStartHereTranslations.pl, softwarePage: storeSoftwareTranslations.pl, appPage: storeAppPageTranslations.pl, browserExtensionInstall: storeBrowserExtensionInstallTranslations.pl, browserExtensionProfile: storeBrowserExtensionProfileTranslations.pl },
+  pt: { ...pt, community: storeCommunityTranslations.pt, startHere: storeStartHereTranslations.pt, softwarePage: storeSoftwareTranslations.pt, appPage: storeAppPageTranslations.pt, browserExtensionInstall: storeBrowserExtensionInstallTranslations.pt, browserExtensionProfile: storeBrowserExtensionProfileTranslations.pt },
+  ru: { ...ru, community: storeCommunityTranslations.ru, startHere: storeStartHereTranslations.ru, softwarePage: storeSoftwareTranslations.ru, appPage: storeAppPageTranslations.ru, browserExtensionInstall: storeBrowserExtensionInstallTranslations.ru, browserExtensionProfile: storeBrowserExtensionProfileTranslations.ru },
+  zhHans: { ...zhHans, community: storeCommunityTranslations.zhHans, startHere: storeStartHereTranslations.zhHans, softwarePage: storeSoftwareTranslations.zhHans, appPage: storeAppPageTranslations.zhHans, browserExtensionInstall: storeBrowserExtensionInstallTranslations.zhHans, browserExtensionProfile: storeBrowserExtensionProfileTranslations.zhHans },
+  zhHant: { ...zhHant, community: storeCommunityTranslations.zhHant, startHere: storeStartHereTranslations.zhHant, softwarePage: storeSoftwareTranslations.zhHant, appPage: storeAppPageTranslations.zhHant, browserExtensionInstall: storeBrowserExtensionInstallTranslations.zhHant, browserExtensionProfile: storeBrowserExtensionProfileTranslations.zhHant },
+} satisfies Record<string, StoreTranslation & Readonly<{ community: StoreCommunityTranslation; startHere: StoreStartHereTranslation; softwarePage: StoreSoftwareTranslation; appPage: StoreAppPageTranslation; browserExtensionInstall: StoreBrowserExtensionInstallTranslation; browserExtensionProfile: StoreBrowserExtensionProfileTranslation }>>;
 
 export const storeTranslations: Readonly<
-  Record<keyof typeof storeByLocale, StoreTranslation & Readonly<{ community: StoreCommunityTranslation; softwarePage: StoreSoftwareTranslation; appPage: StoreAppPageTranslation;
+  Record<keyof typeof storeByLocale, StoreTranslation & Readonly<{ community: StoreCommunityTranslation; startHere: StoreStartHereTranslation; softwarePage: StoreSoftwareTranslation; appPage: StoreAppPageTranslation;
     browserExtensionInstall: StoreBrowserExtensionInstallTranslation; browserExtensionProfile: StoreBrowserExtensionProfileTranslation }>>
 > = storeByLocale;

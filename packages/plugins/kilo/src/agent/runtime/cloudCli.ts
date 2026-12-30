@@ -55,11 +55,15 @@ export function readKiloCloudCliDiagnostic(line: string, operation?: 'lookup') {
     }
     if (Object.hasOwn(diagnosticCodes, sentence)) {
         const code = diagnosticCodes[sentence as keyof typeof diagnosticCodes];
+        const serverStatus = operation === 'lookup' && code === 'agent_unavailable'
+            ? / \(HTTP (5\d{2})\)$/.exec(message)?.[1]
+            : undefined;
         return {
             code, message,
             ...(code === 'insufficient_balance' ? {
                 details: buildAgentProviderLimitDiagnostic({ limitCategory: 'plan_invalid', message }).details,
             } : {}),
+            ...(serverStatus ? { details: { httpStatus: Number(serverStatus) } } : {}),
         };
     }
     if (/^Cloud Agent rejected the request (?:with status [45]\d{2}|\(HTTP [45]\d{2}\))$/.test(message)) {

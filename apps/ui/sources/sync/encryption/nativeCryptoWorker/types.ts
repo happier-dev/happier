@@ -97,7 +97,10 @@ export type NativeCryptoWorkerBatchDropped = Readonly<{
 
 export type NativeCryptoWorkerBatchResult<T> = NativeCryptoWorkerBatchOk<T> | NativeCryptoWorkerBatchDropped;
 
-export type NativeCryptoWorkerDataKeyEnvelopeItem = Readonly<{ envelopeBase64: string }>;
+export type NativeCryptoWorkerDataKeyEnvelopeItem = Readonly<{
+    envelopeBase64: string;
+    selfWrappingKeyBase64?: string;
+}>;
 
 export type NativeCryptoWorkerDataKeyEnvelopeMaterial = Readonly<{
     recipientSecretKeyOrSeedBase64?: string;

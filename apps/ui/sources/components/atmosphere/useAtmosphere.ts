@@ -78,7 +78,7 @@ export function useAtmosphere(surface: AtmosphereTarget, enabled = true) {
     const pictureRef = settings.picture.ref;
     const builtin = demanded && settings.source === 'picture' && pictureRef.kind === 'builtin'
         ? pictures.find(picture => picture.id === pictureRef.id) : undefined;
-    const stored = useStoredPictureRecord(localId, builtin ? builtinThumbnailLocalId(builtin.id) : undefined);
+    const stored = useStoredPictureRecord(localId, builtin ? builtinThumbnailLocalId(builtin.id) : undefined, builtin?.src);
     const [failedAcquisition, setFailedAcquisition] = React.useState<typeof builtin>(undefined);
     const presented = useLayoutPresentationActive();
 

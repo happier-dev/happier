@@ -1,10 +1,12 @@
 import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { enrollPresetRecipient } from '../../../../../../packages/protocol/src/machines/managed/managedMachinePresetContentV1.testkit';
+import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { createElement } from 'react';
 import { Pressable } from 'react-native';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ApprovalRequestSchema, ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -17,14 +19,21 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
     ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { describeApprovalRequestFields } from '@/components/approvals/approvalFieldValues';
+import { toSharedFieldRow } from '@/components/approvals/approvalFieldRows';
+import { t } from '@/text';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { openExternalActionRequestV2, projectExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { createEmptyActionAutomationPortV1 } from '../../../../../../packages/protocol/src/actions/executor/actionAutomationAdmission.testkit';
 import { buildApprovalOriginFailure, type ApprovalStaleReason } from '@happier-dev/protocol/approvals/approvalStaleReason';
-import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { readSpawnSessionRpcTimeoutMsFromEnv } from '@/sync/domains/session/spawn/spawnSessionRpcTimeout';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewInputV2Schema, SessionSpawnNewMachineActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { MemoryDocBodyV1Schema } from '@happier-dev/protocol/prompts/library/memoryDocV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createExistingSessionDirectoryPreflightResult, createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -46,6 +55,9 @@ import { PROJECT_TRUST_ROUTE_V1, ProjectWorkflowTrustMutationRequestV1Schema } f
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { getRandomBytes } from '@/platform/cryptoRandom';
+import { snapshotSessionRolesAtSpawnV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { SessionSetupBodyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSetupBodyV1';
+import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { requesterMachineNoticeKey } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
 
 const harness = createHomeGovernanceHarness();
@@ -421,6 +433,7 @@ describe('requester credential disclosure at the human Action front door', () =>
         { actionId: 'workflow.trigger.add', lifetimeSession: false, accessClass: 'restricted' },
         { actionId: 'workflow.trigger.update', lifetimeSession: false, accessClass: 'restricted' },
         { actionId: 'workflow.run.start', lifetimeSession: false, accessClass: 'restricted' },
+        { actionId: 'workflow.run.start', lifetimeSession: false, accessClass: 'restricted-scoped' },
         { actionId: 'workflow.trigger.add', lifetimeSession: false, accessClass: undefined },
         { actionId: 'workflow.trigger.add', lifetimeSession: false, accessClass: 'refused' },
         { actionId: 'workflow.trigger.add', lifetimeSession: false, accessClass: 'http-refused' },
@@ -430,6 +443,7 @@ describe('requester credential disclosure at the human Action front door', () =>
         { actionId: 'workflow.trigger.add', lifetimeSession: false, accessClass: 'key_pending' },
     ] as const)(
         'reviews requester retention before approving $actionId on a shared Machine (Session lifetime=$lifetimeSession, class=$accessClass)', async ({ actionId, lifetimeSession, accessClass }) => {
+        const scopedStart = accessClass === 'restricted-scoped';
         const serverId = await addHomeWithMachineAccessClass({ name: 'Workflow requester Home', serverUrl: 'https://workflow-disclosure.test',
             serverIdentityId: 'srv_workflow_disclosure', accountId: 'bob', currentAccount: true });
         await harness.requireUiApproval(serverId, actionId);
@@ -445,7 +459,8 @@ describe('requester credential disclosure at the human Action front door', () =>
             : accessClass === 'machine-unavailable' ? { body: { kind: 'refused', code: 'machine_unavailable' } }
             : accessClass === 'unreachable' ? { status: 503, body: { error: 'unavailable' } } : { body: {
             machineId: 'alice-machine', custodian, access: { ...machine.access,
-                ...(accessClass === 'key_pending' ? { accessState: 'key_pending' } : { effectiveAccessClass: accessClass }) },
+                ...(accessClass === 'key_pending' ? { accessState: 'key_pending' } : scopedStart
+                    ? { effectiveAccessClass: 'restricted', sessionStart: 'scoped' } : { effectiveAccessClass: accessClass }) },
             canManage: false, grants: [], ownDirectGrant: true, ownAccessSources: [],
         } });
         harness.answer(serverId, '/v3/automations/workflow-trigger', { body: {
@@ -480,7 +495,7 @@ describe('requester credential disclosure at the human Action front door', () =>
         });
         try {
             const result = await pending;
-            if (accessClass !== 'full') {
+            if (accessClass !== 'full' && !scopedStart) {
                 expect(ActionExecuteFailureSchema.parse(result)).toMatchObject({ ok: false,
                     errorCode: accessClass === 'key_pending' ? 'session_data_key_unavailable'
                         : accessClass === 'unreachable' ? 'machine_access_request_failed'
@@ -506,13 +521,20 @@ describe('requester credential disclosure at the human Action front door', () =>
             const request = review?.props as ActionConfirmationReviewInput | undefined;
             if (!request) throw new Error('Missing native confirmation review');
             expect(request).toMatchObject({ actionId, preview: { requesterCredentialDisclosure: {
-                disposition: 'ordinary_requester', accountId: 'bob', machineId: 'alice-machine', fullSignIn: true,
+                disposition: 'ordinary_requester', accountId: 'bob', machineId: 'alice-machine', fullSignIn: !scopedStart,
             } } });
             const { readApprovalPreviewSummary } = await import('@/components/approvals/actionApprovalPresentation');
             const { t } = await import('@/text');
-            expect(readApprovalPreviewSummary(request.preview, request)).toContain(t('machineRequester.fullSignIn', {
+            const summary = readApprovalPreviewSummary(request.preview, request);
+            const fullSignIn = t('machineRequester.fullSignIn', {
                 machine: 'alice-machine', retention: actionId === 'workflow.run.start' ? 'run' : 'trigger',
-            }));
+            });
+            if (scopedStart) {
+                expect(summary).not.toContain(fullSignIn);
+                expect(summary).toContain(t('machineRequester.scopedRunSignIn', { machine: 'alice-machine' }));
+            } else {
+                expect(summary).toContain(fullSignIn);
+            }
             expect(machineDispatch).not.toHaveBeenCalled();
             expect(harness.requestsFor(`/v1/actions/${actionId}`)).toEqual([]);
             // No requester authorization is minted (and no credential sealed) before the person confirms.
@@ -943,6 +965,44 @@ describe('requester credential disclosure at the human Action front door', () =>
         expect(harness.requestsFor('/v1/actions/workflow.run.start/execution-authorization')).toEqual([]);
     });
 
+    it('keeps the typed Account-only step refusal after confirming a saved Workflow Start', async () => {
+        const serverId = await addHomeWithMachineAccessClass({ name: 'Saved Workflow Home', serverUrl: 'https://saved-workflow.test',
+            serverIdentityId: 'srv_saved_workflow', accountId: 'bob', currentAccount: true, accountEncryptionMode: 'e2ee',
+            credentials: { token: createAccountTokenForTests('bob', { currentAccount: true }),
+                secret: Buffer.from(new Uint8Array(32).fill(24)).toString('base64url') } });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: await createSealingLegacyAccountEncryptionCurrentnessFixture({
+            secret: new Uint8Array(32).fill(24), homeId: 'srv_saved_workflow', accountId: 'bob' }) });
+        const custodian = { accountId: 'alice', displayName: 'Alice' };
+        const machine = { ...createPlainMachineRowFixture({ id: 'alice-machine', accountId: 'alice' }),
+            installationId: 'alice-installation',
+            installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey),
+            accessClass: 'restricted' as const,
+            access: { custodian, role: 'use', resourceMode: 'e2ee', accessState: 'ready', sessionStart: 'scoped' } as const };
+        answerMachineAccessClass(serverId, machine, () => 'restricted');
+        harness.answer(serverId, 'GET /v1/machines/alice-machine/access', { body: {
+            machineId: 'alice-machine', custodian, access: { ...machine.access, effectiveAccessClass: 'restricted' }, canManage: false,
+            grants: [], ownDirectGrant: true, ownAccessSources: [],
+        } });
+        const definition = { version: 1 as const, inputs: [], defaults: {}, blocks: [
+            { kind: 'action' as const, id: 'list-sections', name: 'List my sections', actionId: 'session.folders.list', input: {} },
+        ] };
+        const saved = await createWorkflowDefinition({ definitionId: '66666666-6666-4666-8666-666666666667',
+            definition, metadata: { title: 'Saved sections' }, context: { serverId, runtimeAccountId: 'bob' } });
+        const confirm = vi.fn(async () => true);
+        const execute = createFrontDoorActionExecute(createDefaultActionExecutor({ presentUserActionConfirmation: confirm }));
+        const result = await execute('workflow.run.start', {
+            runId: '77777777-7777-4777-8777-777777777779',
+            source: { kind: 'saved', definitionId: saved.definitionId, revision: saved.revision },
+        }, { surface: 'ui', serverId, actionRequestId: 'saved-sections-start', externalActionTarget: {
+            kind: 'machine', machineId: 'alice-machine', project: { machineId: 'alice-machine', directory: '~' },
+        } });
+        expect(confirm, JSON.stringify(result)).toHaveBeenCalledOnce();
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable', effectAttempted: false,
+            details: { blockId: 'list-sections', blockTitle: 'List my sections', actionId: 'session.folders.list' } });
+        expect(harness.requestsFor('/v1/actions/workflow.run.start/execution-authorization')).toEqual([]);
+        expect(harness.requestsFor('/v1/actions/workflow.run.start')).toEqual([]);
+    });
+
     // The composer's own dispatch, Project and typed input through the real confirmation sheet: what Start sends live.
     // A press after a cancelled one opens the sheet again rather than sending an unconfirmed Start.
     it.each([['plain', 'default', 'inline'], ['plain', 'ask', 'inline'], ['plain', 'default', 'saved'], ['e2ee', 'default', 'inline'], ['e2ee', 'default', 'inline', 'scoped']] as const)('shows the requester disclosure on the sheet each Start press opens, and cancelling sends nothing (%s Account, %s policy, %s Workflow, Home starts it %s)', async (mode, policy, sourceKind, sessionStart?) => {
@@ -1306,7 +1366,7 @@ describe('requester credential disclosure at the human Action front door', () =>
     });
 
     // On an encrypted scoped start, the person's Before rules are settled here and the Home signs the result. Full can also send a sign-in. `[]` means no rule holds this start; rules nobody could read hold it no more than on the person's own computer.
-    it.each(['restricted', 'own-restricted', 'answers-restrict', 'rules-unreadable', 'full-post-quantum'] as const)('sends the checked Before rules with an encrypted scoped start (%s)', async scenario => {
+    it.each(['restricted', 'own-restricted', 'answers-restrict', 'rules-unreadable', 'full-post-quantum', 'agent-ask', 'agent-reject'] as const)('sends the checked Before rules with an encrypted scoped start (%s)', async scenario => {
         // The start reads the Machine list through the app's Sync runtime, which the app always has loaded.
         await loadSyncSingletonForTests();
         // One Home per case: an Action index already read for this Account would answer the unreadable case.
@@ -1324,10 +1384,13 @@ describe('requester credential disclosure at the human Action front door', () =>
         primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
         harness.answer(serverId, '/v1/features', { body: features });
         harness.answer(serverId, '/v1/features/authenticated', { body: features });
+        const agentApproval = scenario === 'agent-ask' || scenario === 'agent-reject';
         answerNoDefaultAccounts(serverId);
         harness.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', rows: [], coverage: 'complete' } });
         harness.answer(serverId, '/v1/home/governance/get', { body: { homeDefaults: null } });
-        harness.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: agentApproval
+            ? await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret: new Uint8Array(32).fill(7), homeId, accountId: 'bob' })
+            : createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
         harness.answer(serverId, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, scenario === 'rules-unreadable'
             ? { status: 500, body: { error: 'internal_error' } } : { body: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) });
         // The owner chose Restricted for their own computer: it holds none of their sign-ins either, so their start is the guest's.
@@ -1341,7 +1404,7 @@ describe('requester credential disclosure at the human Action front door', () =>
             revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
             access: custody } as const;
         const asks = scenario === 'answers-restrict' || scenario === 'full-post-quantum';
-        let accessClass: 'full' | 'restricted' = asks ? 'full' : 'restricted';
+        let accessClass: 'full' | 'restricted' = asks || agentApproval ? 'full' : 'restricted';
         const startsScoped = () => accessClass === 'restricted' || scenario === 'full-post-quantum';
         answerMachineAccessClass(serverId, machine, () => accessClass, startsScoped);
         harness.answer(serverId, 'GET /v1/machines/alice-machine/access', { select: () => ({ body: {
@@ -1357,10 +1420,46 @@ describe('requester credential disclosure at the human Action front door', () =>
             return { body: { kind: 'saved', grant: { machineId: 'alice-machine', principal, level: 'view', accessClass: 'full' },
                 readiness: 'ready', canPrepareKeys: false } };
         } });
-        // The Home's own answer is proved in machines.restrictedAppStart; here only what this app asks it to sign matters.
-        const sent: unknown[] = [];
-        harness.answer(serverId, '/v1/actions/session.spawn_new/execution-authorization', { select: body => {
-            sent.push(ExternalActionExecutionAuthorizationRequestV1Schema.parse(body).restrictedSpawnBeforeActionSelection);
+        const sent: ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse>[] = [];
+        const received: unknown[] = [];
+        const actionPath = '/v1/actions/session.spawn_new';
+        const installationId = machine.installationId;
+        const installationKeys = installationRecipientAnswerFixture(installation, installationId);
+        harness.answer(serverId, `${actionPath}/execution-authorization`, { select: async body => {
+            const mint = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            sent.push(mint);
+            if (!agentApproval) return { status: 403, body: { error: 'credential_scope_denied' } };
+            const { census: { signedXWingRecipient, recipientEd25519Pk } } = await enrollPresetRecipient(homeId, 'alice', 72, getRandomBytes);
+            if (!signedXWingRecipient || !recipientEd25519Pk) throw new Error('Missing enrolled custodian');
+            const installationBinding = await signMachineInstallationBindingV1({ recoverySecret: new Uint8Array(32).fill(72),
+                accountMlDsa65Pk: signedXWingRecipient.binding.mlDsa65Pk, randomBytes: getRandomBytes,
+                payload: { v: 1, homeId, accountId: 'alice', machineId: machine.id, installationId,
+                    installationEd25519Pk: installationKeys.installationPublicKey, installationXWingPk: installationKeys.installationXWingPublicKey } });
+            if (!installationBinding) throw new Error('Missing signed installation');
+            const { envelope } = mint;
+            return { body: { v: 1, token: 'home-approved-agent-start', binding: {
+                serverIdentityId: homeId, accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 0 },
+                machineId: machine.id, installationId, custodianAccountId: 'alice', admittedMachineRole: 'use',
+                accountEncryptionMode: 'e2ee', actionId: 'session.spawn_new', requestId: envelope.requestId, target: envelope.target,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
+                restrictedTarget: true, restrictedSessionSpawnCodec: true,
+                restrictedSpawnBeforeActionSelection: mint.restrictedSpawnBeforeActionSelection,
+            }, installationRecipient: { ...installationKeys, installationBinding,
+                custodianRecipient: { recipientEd25519Pk, signedXWingRecipient }, accessClass } } };
+        } });
+        harness.answer(serverId, actionPath, { select: body => {
+            const { envelope, executionAuthorization: authorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            if (!authorization) throw new Error('Expected the App-sealed start');
+            const opened = openManagedControllerActionCodecV1({ authorization, machineId: machine.id, installationId,
+                serverIdentityId: homeId, installationXWing: installationXWingFixture(installation.secretKey), includeInvocation: true });
+            if (!opened?.restrictedSessionBirth) throw new Error('Expected the requester-prepared birth');
+            const start = openExternalActionRequestV2({ envelope, binding: projectExternalActionEncryptionBindingV2(authorization.binding),
+                material: opened.material, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
+            received.push({ depth: opened.startValues?.agentStartWorkDepth, input: start?.input,
+                caller: opened.invocation?.caller, surface: opened.invocation?.surface,
+                authority: opened.invocation?.authority, confirmation: opened.invocation?.presentUserConfirmation });
+            // The installed Action and its outcome are covered in the CLI suite.
             return { status: 403, body: { error: 'credential_scope_denied' } };
         } });
         const { t } = await import('@/text');
@@ -1368,11 +1467,65 @@ describe('requester credential disclosure at the human Action front door', () =>
         // One question, one answer: the now-scoped start goes ahead without telling the same person again.
         choiceAnswer.text = scenario === 'answers-restrict'
             ? t('machines.sharing.accessClass.firstUseRestrict') : t('machines.sharing.accessClass.scopedStartContinue');
-        const result = await createFrontDoorActionExecute(createDefaultActionExecutor())('session.spawn_new', SessionSpawnNewInputV2Schema.parse({
+        const input = SessionSpawnNewInputV2Schema.parse({
             executionTarget: { serverId: homeId, machineId: 'alice-machine' },
             directory: { kind: 'path', path: '/workspace/project' },
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-        }), { surface: 'ui', serverId, actionRequestId: `encrypted-restricted-${scenario}` });
+        });
+        const execute = createFrontDoorActionExecute(createDefaultActionExecutor());
+        if (agentApproval) {
+            const target = { kind: 'machine', machineId: 'alice-machine' } as const;
+            const initialInput = { text: 'Start with the approved text.' };
+            const actionArgs = { ...input, creationKey: 'agent-approved-start', permissionMode: 'read-only', initialInput };
+            const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+                createdBy: { surface: 'agent', sessionId: 'asking-session' }, requestedSurface: 'agent',
+                actionId: 'session.spawn_new', actionArgs, approval: { result: 'optional', flow: 'deferred' }, summary: 'Start a Session',
+                preview: { actionId: 'session.spawn_new', actionArgs, summary: 'Start a Session', requesterCredentialDisclosure: {
+                    disposition: 'ordinary_requester', accountId: 'bob', machineId: target.machineId, custodian,
+                    effectiveAccessClass: accessClass, fullSignIn: false,
+                    selectedPurposeRuntimeAuth: false, hostCanInspectLocalProcess: true,
+                } },
+                executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', serverId: homeId,
+                    serverIdentityId: homeId, accountId: 'bob', machineId: target.machineId, sessionId: 'asking-session',
+                    caller: { kind: 'session', sessionId: 'asking-session', starterDepth: 0, turnDepth: 0 },
+                    actionId: 'session.spawn_new', requestId: 'agent-approved-start', target,
+                    agentStartWorkDepth: 2 },
+            });
+            const account = await captureLazyActionAccountContext(serverId);
+            let artifactId: string;
+            try { artifactId = await account.createArtifact(buildApprovalRequestArtifactHeaderV1(request), JSON.stringify(request)); }
+            finally { account.dispose(); }
+            const decision = scenario === 'agent-reject' ? 'reject' : 'approve';
+            const permissionRow = describeApprovalRequestFields(request).rows.find(row => row.path === 'permissionMode');
+            expect(permissionRow && toSharedFieldRow(permissionRow, serverId, false, request.actionId)).toMatchObject({
+                value: t('agentInput.permissionMode.readOnly'),
+            });
+            const decide = () => execute('approval.request.decide', { artifactId, decision },
+                { surface: 'ui', serverId, expectedAccountId: 'bob' });
+            const result = await decide();
+            if (decision === 'reject') {
+                expect(result).toMatchObject({ ok: true, result: { status: 'rejected' } });
+                expect(sent).toEqual([]);
+                return;
+            }
+            const trace = JSON.stringify({ result, paths: harness.requests.map(item => item.path) });
+            expect(sent, trace).toEqual([expect.objectContaining({ restrictedSpawnBeforeActionSelection: [],
+                envelope: expect.objectContaining({ v: 2, target }) })]);
+            expect(sent[0]?.startsWithoutSignIn).toBe(true);
+            expect(sent[0]).not.toHaveProperty('sessionActionOrigin');
+            expect(sent[0]).not.toHaveProperty('installationProof');
+            expect(received, trace).toEqual([{
+                depth: 2,
+                input: expect.objectContaining({ permissionMode: 'read-only', initialInput }),
+                caller: { kind: 'host' },
+                surface: 'agent',
+                authority: 'present_user',
+                confirmation: undefined,
+            }]);
+            return;
+        }
+        const result = await execute('session.spawn_new', input,
+            { surface: 'ui', serverId, actionRequestId: `encrypted-restricted-${scenario}` });
         const scopedTitle = t('machines.sharing.accessClass.scopedStartTitle', { owner: 'Alice' });
         expect(choiceAnswer.titles).toEqual(scenario === 'answers-restrict'
             ? [t('machines.sharing.accessClass.firstUseTitle', { owner: 'Alice' })] : scenario === 'full-post-quantum' ? [scopedTitle] : []);
@@ -1384,12 +1537,20 @@ describe('requester credential disclosure at the human Action front door', () =>
         }
         expect(choiceAnswer.asked.some(({ buttons }) => buttons.includes(t('machines.sharing.accessClass.firstUseRestrict'))))
             .toBe(asks);
-        expect(sent, JSON.stringify(result)).toEqual([[]]);
+        expect(sent.map(mint => mint.restrictedSpawnBeforeActionSelection), JSON.stringify(result)).toEqual([[]]);
         expect(result).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
     });
 
-    it('shows an encrypted guest the saved review status of each repository Workflow in one list', async () => {
+    it.each(['Workflow library', 'mounted plugin'] as const)('shows an encrypted guest the titles and saved review status of repository Workflows in one list (%s)', async caller => {
         await loadSyncSingletonForTests();
+        const { mkdir, mkdtemp, rm, writeFile } = await import('node:fs/promises');
+        const { tmpdir } = await import('node:os');
+        const { join } = await import('node:path');
+        const { default: axios } = await import('axios');
+        const { computeSha256HexDigest } = await import('@happier-dev/protocol/crypto/canonicalDigest');
+        const { createRepositoryWorkflowDefinitions } = await import('../../../../../cli/src/session/actions/repositoryWorkflowDefinitions');
+        const { executeConfiguredFilesystemEffect } = await import('../../../../../cli/src/rpc/handlers/fileSystem/filesystemEffectOperation');
+        const { createProjectSetupTrustClient } = await import('../../../../../cli/src/workspaces/projectSetup/projectSetupTrust');
         const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
         const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
@@ -1407,26 +1568,61 @@ describe('requester credential disclosure at the human Action front door', () =>
             accountScopedWriteV2At: 1 } });
         const sealing = { writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), randomBytes: getRandomBytes,
             material: { type: 'contentRoot' as const, contentRoot: deriveAccountContentRootV2(secret) } };
-        const folder = { id: 'guest-folder', serverId: homeId, machineId: 'anna-machine', rootPath: '/project', projectKey: 'ben-project', createdAtMs: 1 };
+        const rootPath = await mkdtemp(join(tmpdir(), 'happier-mounted-repo-'));
+        onTestFinished(() => rm(rootPath, { recursive: true, force: true }));
+        const folder = { id: 'guest-folder', serverId: homeId, machineId: 'anna-machine', rootPath, projectKey: 'ben-project', createdAtMs: 1 };
         const key = { kind: 'workspace-ref' as const, serverId: homeId, id: folder.id };
         harness.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', coverage: 'complete',
             rows: [{ key, revision: 0, content: createProjectAccountRowCipherV1({ mode: 'e2ee', ...sealing }).seal({ key, value: folder }) }] } });
         harness.answer(serverId, `${PROJECT_TRUST_ROUTE_V1}/list`, { body: { rows: [] } });
         const project = { serverId: homeId, projectId: folder.projectKey };
-        const [reviewed, changed, neverReviewed] = ['.happier/workflows/reviewed.yaml', '.happier/workflows/changed.yaml', '.happier/workflows/unreviewed.yaml'] as const;
-        const digest = 'a'.repeat(64);
+        const [reviewed, changed, neverReviewed] = ['.happier/workflows/approved.yaml', '.happier/workflows/changed.yaml', '.happier/workflows/unreviewed.yaml'] as const;
+        const title = 'Review the revised checkout';
+        const yamlFor = (path: string) => `kind: happier.workflow\nversion: 1\n${path === changed ? `title: ${title}\n` : ''}definition:\n  version: 1\n  blocks:\n    - { kind: wait, id: review, document: { text: '${path}', references: [], attachments: [] } }\n`;
+        await mkdir(join(rootPath, '.happier', 'workflows'), { recursive: true });
+        await Promise.all([reviewed, changed, neverReviewed].map(path => writeFile(join(rootPath, path), yamlFor(path))));
+        const digest = computeSha256HexDigest(yamlFor(reviewed));
         const digestsByPath = { [reviewed]: digest, [changed]: 'b'.repeat(64) };
         const trustRead = `${PROJECT_TRUST_ROUTE_V1}/read`;
         harness.answer(serverId, trustRead, { body: { status: 'present', revision: 1, content: { t: 'encrypted',
             c: sealAccountScopedBlobCiphertext({ ...sealing, kind: PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, payload: { project, digestsByPath } }) } } });
         const sent: unknown[] = [];
-        const boundary = await answerExternalActionAccountForHome(harness, serverId, { custodian: { accountId: 'anna', displayName: 'Anna' }, accessClass: 'full',
-            sessionStart: 'scoped', machineId: folder.machineId, installationId: 'anna-installation', actionId: 'workflow.definition.list', tokenEpoch: 0,
-            execute(input, { invocation }) {
+        const expectedTarget = { kind: 'machine', machineId: folder.machineId,
+            project: { machineId: folder.machineId, directory: folder.rootPath, workspaceRefId: folder.id } } as const;
+        const boundaryOptions = { custodian: { accountId: 'anna', displayName: 'Anna' }, accessClass: 'full',
+            sessionStart: 'scoped', machineId: folder.machineId, installationId: 'anna-installation', tokenEpoch: 0 } as const;
+        const machineHome = 'https://workflow-catalog-machine.test';
+        const get = vi.spyOn(axios, 'get').mockImplementation(async url => String(url) === `${machineHome}/v1/account/encryption/currentness`
+            ? { status: 200, data: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) } : { status: 404 });
+        const post = vi.spyOn(axios, 'post').mockImplementation(async url => String(url) === `${machineHome}${trustRead}`
+            ? { status: 200, data: { status: 'absent' } } : { status: 404 });
+        onTestFinished(() => { get.mockRestore(); post.mockRestore(); });
+        const repository = createRepositoryWorkflowDefinitions({ project, rootPath,
+            // The guest's saved trust is on the invoking Account. The installed reader has received none.
+            trust: createProjectSetupTrustClient({ serverHttpBaseUrl: machineHome,
+                credentials: { token: credentials.token, encryption: { type: 'legacy', secret } } }),
+            context: { surface: 'plugin', externalActionTarget: expectedTarget },
+            executeFilesystem: ({ actionId, input, context }) => executeConfiguredFilesystemEffect(
+                { workingDirectory: rootPath, accessPolicy: { kind: 'restrictedRoots', roots: [rootPath] } }, { actionId, input }, context.signal),
+        });
+        const boundary = await answerExternalActionAccountForHome(harness, serverId, { ...boundaryOptions, actionId: 'workflow.definition.list',
+            async execute(input, { authorization, invocation, pluginInvocation, target }) {
                 expect(input).toEqual({ repositoryOnly: true });
+                expect(target).toEqual(expectedTarget);
+                expect(authorization.binding.accountId).toBe('ben');
+                if (caller === 'mounted plugin') expect(pluginInvocation).toMatchObject({ kind: 'mountedPluginSurface',
+                    mountedBinding: { pluginId: 'happier.qa', contributionLocalId: 'qa', occurrenceId: 'qa-current' } });
                 sent.push(invocation.requesterPolicy?.projectRows?.setups?.flatMap(({ value }) => Object.keys(value.trustedWorkflows ?? {})) ?? []);
-                return { definitions: [], repoWorkflows: [reviewed, changed, neverReviewed].map(path => ({ status: 'available',
-                    workflow: `repo:${path}`, path, digest, consent: 'review_required' })) };
+                return { definitions: [], repoWorkflows: (await repository.list()).entries };
+            } });
+        if (caller === 'mounted plugin') await answerExternalActionAccountForHome(harness, serverId, { ...boundaryOptions, actionId: 'workflow.definition.get',
+            async execute(input, { authorization, pluginInvocation, target }) {
+                const workflow = `repo:${changed}`;
+                expect(input).toEqual({ workflow });
+                expect(target).toEqual(expectedTarget);
+                expect(authorization.binding.accountId).toBe('ben');
+                expect(pluginInvocation).toMatchObject({ kind: 'mountedPluginSurface', mountedBinding: { pluginId: 'happier.qa' } });
+                return await repository.get(workflow);
             } });
         answerMachineAccessClass(serverId, boundary.machine);
         answerAccountKvRows(serverId);
@@ -1435,15 +1631,49 @@ describe('requester credential disclosure at the human Action front door', () =>
         const accountLifetime = captureActiveServerAccountScopeLifetime();
         if (!accountLifetime) throw new Error('Expected the guest’s active Account scope');
         const address = { project: { machineId: folder.machineId, directory: folder.rootPath, workspaceRefId: folder.id }, accountLifetime };
-        const { rows } = await listRepositoryWorkflows(address);
+        const rows = caller === 'Workflow library' ? (await listRepositoryWorkflows(address)).rows : await (async () => {
+            const { createAppPageActionHostApi } = await import('@/dev/testkit/harness/appPluginPage');
+            const { createCanonicalPluginReactNativeHostApiAdapter } = await import('@/components/plugins/reactNative/hostApi');
+            const { createPluginSurfaceContextFixture } = await import('@/dev/testkit/fixtures/pluginSurfaceContextFixture');
+            const pluginId = 'happier.qa';
+            const contributionId = 'qa';
+            const surfaceContext = { pluginId, contributionId, surfaceId: 'qa-repository-catalog', placement: 'appSurface' as const,
+                platform: 'web' as const, channel: 'internal' as const, resourceScope: [], diagnostics: [] };
+            const host = createAppPageActionHostApi({ surfaceContext, actionAccountLifetime: accountLifetime,
+                callerBinding: { pluginId, contributionLocalId: contributionId, occurrenceId: 'qa-current' },
+                callerSourceCustody: { kind: 'development', registeredRootId: 'qa-development-root' },
+                hostAction: { execute: createFrontDoorActionExecute(createDefaultActionExecutor()),
+                    context: { serverId, expectedAccountId: 'ben' } },
+            });
+            const adapter = createCanonicalPluginReactNativeHostApiAdapter({
+                surface: createPluginSurfaceContextFixture({ accountScope: accountLifetime.scope, target: { kind: 'app' } }),
+                requestSurface: surfaceContext, installedMethods: host.installedMethods,
+                handleRequest: host.handleRequest, isCurrent: accountLifetime.isCurrent,
+            });
+            try {
+                const { WorkflowActionOutputSchemasV1 } = await import('@happier-dev/protocol/workflows/actionsV1');
+                const result = await adapter.api.executeAction('workflow.definition.list', { repositoryOnly: true }, {
+                    externalActionTarget: { kind: 'machine', machineId: address.project.machineId, project: address.project },
+                });
+                const listed = WorkflowActionOutputSchemasV1['workflow.definition.list'].parse(result).repoWorkflows;
+                const selected = listed?.find(row => row.path === changed);
+                if (!selected) throw new Error('Expected the mounted list to include the changed Workflow');
+                const opened = await adapter.api.executeAction('workflow.definition.get', { workflow: selected.workflow }, { externalActionTarget: expectedTarget });
+                expect(WorkflowActionOutputSchemasV1['workflow.definition.get'].parse(opened)).toMatchObject({ path: changed, yaml: yamlFor(changed) });
+                return listed;
+            } finally {
+                adapter.dispose();
+                host.dispose?.();
+            }
+        })();
         expect(rows).toMatchObject([
             { path: reviewed, consent: 'trusted' },
-            { path: changed, consent: 'changed_since_approved' },
+            { path: changed, title, consent: 'changed_since_approved' },
             { path: neverReviewed, consent: 'review_required' },
         ]);
         expect(sent).toEqual([[]]);
-        expect(harness.requestsFor(trustRead).map(request => request.input)).toEqual([{ project, purpose: 'workflows' }]);
-        expect(harness.requestsFor('/v1/actions/workflow.definition.get')).toHaveLength(0);
+        expect(harness.requestsFor(trustRead).map(request => request.input)).toContainEqual({ project, purpose: 'workflows' });
+        expect(harness.requestsFor('/v1/actions/workflow.definition.get')).toHaveLength(caller === 'mounted plugin' ? 1 : 0);
     });
 
     // That computer can't read or keep an encrypted person's yes to Workflow files, so their App asks, saves and sends it.
@@ -1574,10 +1804,13 @@ describe('requester credential disclosure at the human Action front door', () =>
 
     // Without encryption nothing is sealed either, and that Machine reads neither this person's rules nor their Action
     // settings. Both are applied here before the Home is asked to sign.
-    it.each(['allowed', 'switched-off'] as const)('applies the person\'s own rules and Action settings to a start without encryption and without a sign-in (%s)', async scenario => {
+    it.each(['allowed', 'switched-off', 'crew-member', 'crew-member-with-memory'] as const)('applies the person\'s own rules and Action settings to a start without encryption and without a sign-in (%s)', async scenario => {
         await loadSyncSingletonForTests();
+        const crew = scenario === 'crew-member' || scenario === 'crew-member-with-memory';
+        const includesMemory = scenario === 'crew-member-with-memory';
         const homeId = `srv_plain_scoped_${scenario}`;
-        const serverId = await harness.addHome({ name: 'Team Home', serverUrl: `https://plain-scoped-${scenario}.test`,
+        const serverUrl = `https://plain-scoped-${scenario}.test`;
+        const serverId = await harness.addHome({ name: 'Team Home', serverUrl,
             serverIdentityId: homeId, accountId: 'bob', currentAccount: true });
         const features = createRootLayoutFeaturesResponse({
             features: { machines: { enabled: true, accessClassRead: { enabled: true } } },
@@ -1591,6 +1824,7 @@ describe('requester credential disclosure at the human Action front door', () =>
         answerNoDefaultAccounts(serverId);
         harness.answer(serverId, '/v1/home/governance/get', { body: { homeDefaults: null } });
         harness.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {
+            memoryUseInNewSessions: !includesMemory,
             actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'session.spawn_new': ['ui'] },
                 ...(scenario === 'switched-off' ? { actions: { 'session.spawn_new': { enabled: false } } } : {}) },
         } }, version: 1 } });
@@ -1613,21 +1847,103 @@ describe('requester credential disclosure at the human Action front door', () =>
             ownAccessSources: [{ principal: { kind: 'team', teamId: 'team' }, displayName: 'Shared with Bob', accessClass: 'restricted', selfRestricted: false }],
         } });
         answerAccountKvRows(serverId);
-        const minted: unknown[] = [];
+        const leadId = 'crew-lead';
+        const attachment = { id: 'crew-memory', ref: { kind: 'doc', artifactId: 'crew-memory', serverId },
+            enabled: true, placement: 'system_append' } as const;
+        const memoryFact = 'Keep coverage for the parser.';
+        if (includesMemory) {
+            await harness.artifacts(serverId).handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({
+                id: attachment.ref.artifactId,
+                header: encodePlainArtifactStoredContent({ v: 1, kind: 'memory_doc.v1', title: 'Crew memory' }),
+                body: encodePlainArtifactStoredContent({ body: JSON.stringify(MemoryDocBodyV1Schema.parse({
+                    v: 1, index: [{ id: 'fact', text: memoryFact, createdAtMs: 1, sourceSessionRef: null }], topics: [],
+                })) }),
+                dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            }) });
+        }
+        if (crew) {
+            const metadata = { host: 'fixture', homeDir: '/home/user', path: '/lead', machineId: 'lead-machine', flavor: 'codex',
+                work: { memoryEnabled: includesMemory, ...(includesMemory ? { promptStack: [attachment] } : {}),
+                    sessionRolesV1: snapshotSessionRolesAtSpawnV1({ roles: {}, crew: {
+                    source: { kind: 'account' }, rows: [{
+                        rowId: 'worker', as: 'session', label: 'Worker', job: 'Read the diff',
+                        setup: { kind: 'custom', setup: SessionSetupBodyV1Schema.parse({
+                            placement: { fixed: { serverId, machineId: machine.id }, directory: '/workspace/project' },
+                        }) },
+                    }],
+                } }) } };
+            const session = createPlainSessionCurrentProjectionRecordFixture({ id: leadId, active: true, metadata });
+            harness.answer(serverId, `GET /v2/sessions/${leadId}`, { body: { session } });
+        }
+        const minted: ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse>['envelope'][] = [];
         harness.answer(serverId, '/v1/actions/session.spawn_new/execution-authorization', { select: body => {
-            minted.push(ExternalActionExecutionAuthorizationRequestV1Schema.parse(body).envelope.v);
+            minted.push(ExternalActionExecutionAuthorizationRequestV1Schema.parse(body).envelope);
             return { status: 403, body: { error: 'credential_scope_denied' } };
         } });
         const { t } = await import('@/text');
         choiceAnswer.text = t('machines.sharing.accessClass.scopedStartContinue');
-        const result = await createFrontDoorActionExecute(createDefaultActionExecutor())('session.spawn_new', SessionSpawnNewInputV2Schema.parse({
+        const executor = createDefaultActionExecutor();
+        const creationKey = SessionCreationKeyV1Schema.parse('plain-scoped-' + scenario);
+        const context = { surface: 'ui' as const, serverId, expectedAccountId: 'bob', actionRequestId: creationKey };
+        const { executeSessionSpawnNewAction } = await import('./sessionSpawnNewAction');
+        const result = crew
+            ? await executeSessionSpawnNewAction({ creationKey, crewRowId: 'worker', manager: { sessionId: leadId } }, context, executor)
+            : await createFrontDoorActionExecute(executor)('session.spawn_new', SessionSpawnNewInputV2Schema.parse({
             executionTarget: { serverId: homeId, machineId: 'alice-machine' },
             directory: { kind: 'path', path: '/workspace/project' },
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-        }), { surface: 'ui', serverId, actionRequestId: `plain-scoped-${scenario}` });
-        expect(minted, JSON.stringify(result)).toEqual(scenario === 'allowed' ? [1] : []);
-        expect(result).toMatchObject({ ok: false, errorCode: scenario === 'allowed' ? 'credential_scope_denied' : 'action_disabled' });
-        expect(ownRuleReads).toBe(scenario === 'allowed' ? 1 : 0);
+        }), context);
+        expect(minted.map(envelope => envelope.v), JSON.stringify(result)).toEqual(scenario === 'switched-off' ? [] : [1]);
+        expect(result).toMatchObject({ ok: false, errorCode: scenario === 'switched-off' ? 'action_disabled' : 'credential_scope_denied' });
+        expect(ownRuleReads).toBe(scenario === 'switched-off' ? 0 : 1);
+        if (crew) {
+            // The saved row takes the lead's Memory preference over the Account default.
+            expect(minted[0]).toMatchObject({ target: { machineId: machine.id },
+                startValues: { crewLeadMemoryEnabled: includesMemory } });
+        }
+        if (includesMemory) {
+            const envelope = minted[0];
+            if (envelope?.v !== 1) throw new Error('Expected the plain requester’s authorization envelope');
+            expect(envelope.startValues?.prompts?.sessionBlocks).toEqual(expect.arrayContaining([expect.stringContaining(memoryFact)]));
+            const input = SessionSpawnNewMachineActionInputV2Schema.parse(envelope.input);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-spawn', binding: {
+                actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
+                accountId: 'bob', custodianAccountId: custodian.accountId, serverIdentityId: homeId,
+                machineId: machine.id, installationId: machine.installationId, requestId: envelope.requestId,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                target: envelope.target, restrictedTarget: true,
+            } });
+            const requesterHttpProjection = { accountId: 'bob', serverId: homeId, serverIdentityId: homeId,
+                serverHttpBaseUrl: serverUrl, accountEncryptionMode: 'plain' as const,
+                isCurrent: async () => true, createRequestHeaders: async () => ({ 'x-test-action-proof': 'installed' }),
+            };
+            const { commitDaemonLaunchSession } = await import('../../../../../cli/src/daemon/spawn/commitDaemonLaunchSession');
+            const { default: axios } = await import('axios');
+            const post = vi.spyOn(axios, 'post').mockResolvedValue({
+                status: 200, data: { created: true, session: { id: 'crew-child', encryptionMode: 'plain' } },
+            });
+            const committed = new Error('Stop after the child is committed, before the launch reads its grants');
+            const onCommitted = vi.fn(() => { throw committed; });
+            try {
+                await expect(commitDaemonLaunchSession({
+                    api: { getOrCreateSession: async () => { throw new Error('The receiving computer must use the signed Home POST'); } },
+                    credentials: { token: createAccountTokenForTests(custodian.accountId), encryption: null },
+                    directory: '/workspace/project', onCommitted,
+                    options: { directory: '/workspace/project', promptStack: input.promptStack,
+                        memoryEnabled: envelope.startValues?.crewLeadMemoryEnabled,
+                        spawnActionContext: { externalActionExecutionAuthorization: { ...authorization, requesterHttpProjection } },
+                    },
+                })).rejects.toBe(committed);
+                expect(onCommitted).toHaveBeenCalledWith({ sessionId: 'crew-child', created: true });
+                expect(post).toHaveBeenCalledWith(`${serverUrl}/v1/sessions`, expect.objectContaining({
+                    encryptionMode: 'plain', ownerMetadata: { t: 'plain', v: expect.objectContaining({
+                        work: expect.objectContaining({ memoryEnabled: true, promptStack: [attachment] }),
+                    }) },
+                }), expect.anything());
+            } finally {
+                post.mockRestore();
+            }
+        }
     });
 
     // P03 R11 ruling: the rare review→confirm path re-dispatches as a fresh invocation and may re-read

@@ -8,6 +8,7 @@ import {
     readDatabaseProviderReadRecoveryDetailsV1,
 } from '@happier-dev/database-protocol';
 import {
+    DatabaseTargetsListResultV1Schema,
     type DatabaseAccessReadResultV1,
     type DatabaseDescriptorV1,
     type DatabaseOperationResultV1,
@@ -23,8 +24,10 @@ import { createPluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
 import { encodeWorkbenchSubPath, type WorkbenchPlace, type WorkbenchTargetDisplay } from './subPath.js';
 import type { WorkbenchClient } from '../models.js';
 import { WorkbenchOperationError } from '../operationError.js';
+import { DATABASE_CHECKOUT_SAVED_TARGETS_ACTION_LOCAL_ID_V1, DATABASE_ENGINE_CAPABILITIES_ACTION_LOCAL_ID_V1 } from '../../actionIdsDatabaseConnections.js';
+import { databaseEngineCapabilitiesResult } from '../../capabilities.js';
 import { databaseOperationActions } from '../../operationActions.js';
-import { isOneTimeConnectionTarget, workbenchTargetKey } from '../../targetIdentity.js';
+import { isOneTimeConnectionTarget, ONE_TIME_CONNECTION_AGENT_ACCESS, workbenchTargetKey } from '../../targetIdentity.js';
 import type { OneTimeConnection } from './oneTimeConnection.js';
 import { pendingOneTimeConnectionDemand } from '../../connectionDemand.js';
 
@@ -35,7 +38,7 @@ type HostOptions = Readonly<{
   pageDisplay?: WorkbenchTargetDisplay;
 }>;
 
-export function createHostTargetCatalogueClient(hostApi: PluginUiHostApi) {
+export function createHostTargetCatalogueClient(hostApi: Pick<PluginUiHostApi, 'executeAction'>) {
   return {
     async targets(input: DatabaseTargetsListInputV1, signal?: AbortSignal): Promise<DatabaseTargetsListResultV1> {
       const result: unknown = await hostApi.executeAction(
@@ -43,8 +46,44 @@ export function createHostTargetCatalogueClient(hostApi: PluginUiHostApi) {
         projectNativeJsonValueForTransport(input),
         { signal },
       );
-      // The daemon validates the declared result in packages/protocol/src/plugins/actions/invocation.ts:916.
-      return result as DatabaseTargetsListResultV1;
+      // The daemon validates the declared result.
+      const discovered = result as DatabaseTargetsListResultV1;
+      if (input.scope.kind !== 'worktree' || input.include || discovered.completeness.complete) return discovered;
+
+      let saved: DatabaseTargetsListResultV1;
+      try {
+        saved = DatabaseTargetsListResultV1Schema.parse(await hostApi.executeAction(
+          DATABASE_CHECKOUT_SAVED_TARGETS_ACTION_LOCAL_ID_V1,
+          projectNativeJsonValueForTransport(input),
+          { signal },
+        ));
+      } catch {
+        signal?.throwIfAborted();
+        return discovered;
+      }
+      const seen = new Set(discovered.targets.map(({ target }) => workbenchTargetKey(target)));
+      const local = saved.targets.filter(({ target }) => !seen.has(workbenchTargetKey(target)));
+      const { installationId, workspace } = input.scope;
+      const machineId = workspace.kind === 'managed' ? workspace.controller.machineId : workspace.machineId;
+      let engineCapabilities: ReturnType<typeof databaseEngineCapabilitiesResult.parse> = [];
+      if (local.length) {
+        try {
+          engineCapabilities = databaseEngineCapabilitiesResult.parse(await hostApi.executeAction(
+            DATABASE_ENGINE_CAPABILITIES_ACTION_LOCAL_ID_V1, { machineId, installationId }, { signal },
+          ));
+        } catch {
+          signal?.throwIfAborted();
+        }
+      }
+      const contributed = new Map(engineCapabilities.map(({ engine, capabilities }) => [engine, capabilities]));
+      return {
+        ...discovered,
+        targets: [...discovered.targets, ...local.map(descriptor => {
+          const capabilities = contributed.get(descriptor.engine);
+          return capabilities ? { ...descriptor, capabilities: [...capabilities] } : descriptor;
+        })],
+        completeness: saved.completeness,
+      };
     },
   };
 }
@@ -236,6 +275,7 @@ export function createHostWorkbenchClient(
   }
   async function waitForConnectionDemand(target: DatabaseTargetV1, signal?: AbortSignal) {
     signal?.throwIfAborted();
+    if (target.kind === 'session_file') return;
     const held = demand(target);
     const snapshot = await (signal ? new Promise<DatabaseDemandSnapshotV1 | null>((resolve, reject) => {
       const onAbort = () => reject(signal.reason);
@@ -305,6 +345,12 @@ export function createHostWorkbenchClient(
       }
     },
     async access(target, signal) {
+      if (isOneTimeConnectionTarget(target)) {
+        const demand = await waitForConnectionDemand(target, signal);
+        const access = demand?.snapshot.descriptor.access;
+        if (!access) throw new PluginError({ code: 'database_target_unavailable' });
+        return { setBy: 'connectionOwner', agentAccess: ONE_TIME_CONNECTION_AGENT_ACCESS, access };
+      }
       const result: unknown = await hostApi.executeAction(
         databaseActionLocalIdV1(DATABASE_ACCESS_READ_ACTION_ID_V1),
         projectNativeJsonValueForTransport({ target }),

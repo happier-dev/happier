@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { WORKFLOW_STEP_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { WorkflowTriggerSetV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
-import { EMPTY_WORKFLOW_TRIGGER_DRAFT, editWorkflowTriggerDraft } from '@/components/workflows/triggers/workflowTriggerDraft';
+import { EMPTY_WORKFLOW_TRIGGER_DRAFT, editWorkflowTriggerDraft, saveWorkflowTriggerDraft } from '@/components/workflows/triggers/workflowTriggerDraft';
 
 import { readWorkflowApprovalReading, readWorkflowApprovalStarts, type WorkflowApprovalStart } from './workflowApprovalStarts';
 
@@ -85,6 +86,39 @@ describe('every way an edited Workflow can start', () => {
         expect(reading([nightly, { ...asks, enabled: false }])).toEqual({ kind: 'one', outcome: nothing });
         expect(reading([asks], undefined, editWorkflowTriggerDraft(EMPTY_WORKFLOW_TRIGGER_DRAFT,
             { kind: 'remove', triggerId: AutomationTriggerIdSchema.parse('watch') }))).toEqual({ kind: 'one', outcome: nothing });
+    });
+
+    it('keeps Events and a newly rearmed Before Action trigger out of a paused set’s starts after Save', async () => {
+        const triggerId = AutomationTriggerIdSchema.parse('before');
+        const paused = WorkflowTriggerSetV1Schema.parse({
+            automationId: 'set-1', revision: 1, enabled: false, health: 'available',
+            project: { machineId: 'machine-1', directory: '/src/happier' },
+            triggers: [
+                { ...event, eventRef: { pluginId: 'acme.forge', localId: 'pushed' }, sourceContractVersion: 1,
+                    observation: { kind: 'checkpointedPull', watcher: null }, sourceStatus: null, sourceCatalogStatus: null,
+                    defaultApprovalProfileId: careful },
+                { ...row, id: triggerId, enabled: false, kind: 'action', phase: 'before', mode: 'wait',
+                    onFailure: 'ask', actionIds: [...WORKFLOW_STEP_ACTION_IDS_V1.code] },
+            ],
+        });
+        const draft = editWorkflowTriggerDraft(EMPTY_WORKFLOW_TRIGGER_DRAFT, { kind: 'update', triggerId, enabled: true });
+        expect(readWorkflowApprovalStarts(paused, draft)).toEqual([runNow]);
+        const unexpectedWrite = async () => { throw new Error('Only the Before Action trigger should be updated'); };
+        const saved = await saveWorkflowTriggerDraft({
+            workflow: '00000000-0000-4000-8000-000000000001', project: null, set: paused, draft,
+            writer: {
+                add: unexpectedWrite,
+                remove: unexpectedWrite,
+                update: async request => ({
+                    set: { ...paused, revision: paused.revision + 1,
+                        triggers: paused.triggers.map(trigger => trigger.id !== request.triggerId ? trigger
+                            : { ...trigger, enabled: request.patch.enabled ?? trigger.enabled }) },
+                }),
+            },
+        });
+        expect(saved).toMatchObject({ kind: 'saved', set: { enabled: false, revision: 2 } });
+        expect(saved.set?.triggers.find(trigger => trigger.id === triggerId)?.enabled).toBe(true);
+        expect(readWorkflowApprovalStarts(saved.set, EMPTY_WORKFLOW_TRIGGER_DRAFT)).toEqual([runNow]);
     });
 
     it('reads the profile chosen on a pull request trigger, saved or just edited', () => {

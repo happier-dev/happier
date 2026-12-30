@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { createServer } from 'node:net';
+import { createRoot } from 'react-dom/client';
 import { act, cloneElement, isValidElement, Profiler, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { DatabaseOperationResultV1Schema, DatabaseTargetsListInputV1Schema, type DatabaseFilterV1 } from '@happier-dev/plugin-sdk/database';
 import { describe, expect, it, vi } from 'vitest';
@@ -29,18 +30,19 @@ import {
   DATABASE_CONNECTION_COLLECTION_ID_V1, SAVED_DATABASE_QUERY_COLLECTION_ID_V1, SavedDatabaseQueryReadResultV1Schema,
 } from '@happier-dev/database-protocol/v1';
 import { SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1 } from '../../actionIdsSavedQueries.js';
-import { databaseActionLocalIdV1, type PluginClientActionHandler } from '@happier-dev/plugin-sdk/actions';
+import { databaseActionLocalIdV1, type PluginAccountActionContext, type PluginClientActionHandler } from '@happier-dev/plugin-sdk/actions';
 import { readAutomationDatabaseSubjectV1 } from '@happier-dev/plugin-sdk/automations';
 import { runSessionInputHandoffV1, SessionInputHandoffInputV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import { DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1, DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1, type DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
 import { TEAM_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams/capabilities';
-import { TeamsPageV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TeamsListInputV1Schema, TeamsPageV1Schema } from '@happier-dev/protocol/teams/projections';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
 import { createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
 import {
   DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1,
   DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1,
+  DATABASE_CONNECTION_UNSHARE_IN_APP_ACTION_LOCAL_ID_V1,
   DATABASE_CONNECTION_SHARED_SECRET_ID, DATABASE_CONNECTION_SHARED_SECRET_PURPOSE, DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1,
 } from '../../actionIdsDatabaseConnections.js';
 import { createMemoryDaemonStorageFixture } from '../../daemonStorage.testkit.js';
@@ -58,6 +60,7 @@ import { projectContributedActionFailure } from '../../../../../../apps/cli/src/
 import { settleTargetActionExecution } from '../../../../../../apps/cli/src/session/actions/approvals/targetActionSettlement';
 import type { JsonValue, PluginEphemeralSharedScope } from '@happier-dev/plugin-sdk';
 import { createPluginDeviceStorageFixture } from '../../../../../../apps/ui/sources/dev/testkit/fixtures/pluginDeviceStorageFixture';
+import { teamSummaryFixture } from '../../../../../../apps/ui/sources/dev/testkit/fixtures/teamFixtures';
 import { computeSha256HexDigest, createCanonicalJsonSigningInput, isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import {
   createPluginUiActionControlTestHost,
@@ -106,6 +109,7 @@ import { ENVIRONMENT_WORKBENCH_PAGE_VIEW_ID, WORKBENCH_PAGE_ARTIFACT_ID, WORKBEN
 import { encodeWorkbenchPageSubPath, encodeWorkbenchRootSubPath, encodeWorkbenchSubPath } from './subPath.js';
 import { PLUGIN_MANIFEST, plugin } from '../../manifest.js';
 import { computerOwnerEngines } from '../../computerFiles.testkit.js';
+import { unshareDatabaseConnectionInAppAction } from '../../shareConnectionReadOnlyInApp.js';
 
 /**
  * The app's phone sheet at the host boundary: the host draws the content as its bottom sheet and pins the footer the
@@ -339,6 +343,86 @@ it('says an empty schema has no tables instead of leaving its name bare', async 
     }));
     expect(await page.queryByText('No tables in this schema')).toBeTruthy();
   } finally { await page.dispose(); }
+});
+
+it.each([
+  { engine: 'clickhouse', viewport: 1100, oldTableLink: true },
+  { engine: 'bigquery', viewport: 390, oldTableLink: false },
+  { engine: 'clickhouse', viewport: 390, oldTableLink: false },
+] as const)('opens a saved $engine database in Console at $viewport px', async ({ engine, viewport, oldTableLink }) => {
+  const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(viewport);
+  const target = { kind: 'connection', ownerAccountId: 'owner', connectionId: 'query-only' } as const;
+  const connected: DatabaseDescriptorV1 = { ...descriptor, target, engine,
+    capabilities: [{ operation: 'statement.run', available: true }] };
+  const connection = connectionResourceHandlers(connected);
+  const admitted = createDeferred<void>();
+  const sql = 'SELECT 42 AS value';
+  const daemon = daemonAnswers([connected]);
+  const executeAction = vi.fn((request: PluginUiTestkitExecuteActionInput) =>
+    request.action === SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1 ? Promise.resolve({ queries: [] }) : daemon(request));
+  const run = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async () => ({ ok: true, result: {
+    ok: true, operation: 'statement.run', results: [],
+  } }));
+  const control = createPluginUiActionControlTestHost(run);
+  const phone = viewport === 390 && engine === 'clickhouse';
+  let navigationActions: ReactNode;
+  const chrome = {
+    showsTitle: true,
+    renderNavigationActions: (actions: ReactNode) => {
+      navigationActions = actions;
+      return null;
+    },
+  };
+  const menu = document.createElement('div');
+  document.body.append(menu);
+  const menuRoot = createRoot(menu);
+  const page = await createPluginUiTestkit({
+    identity: { instanceId: 'query-only', mountNonce: 'query-only' },
+    authorPlugin: { id: 'happier.database', version: '0.0.0' },
+    surface: context => phone ? <HappierPageChromeProvider chrome={chrome}>{renderPage(context)}</HappierPageChromeProvider>
+      : renderPage(context),
+    subPath: oldTableLink ? encodeWorkbenchSubPath({ mode: 'data', relation: invoices }, target) : encodeWorkbenchRootSubPath(target),
+    surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database',
+      localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    handlers: { ...connection, executeAction, actionControl: control.handler,
+      watchResource: async () => { await admitted.promise; return connection.watchResource(); },
+      deviceState: request => ({ status: 'ready', value: request.operation === 'read' && request.key?.includes('database-console')
+        ? { sql, history: [] } : null }),
+    },
+  });
+  const browseActions = [DATABASE_SCHEMAS_LIST_ACTION_ID_V1, DATABASE_RELATIONS_LIST_ACTION_ID_V1,
+    DATABASE_STRUCTURE_READ_ACTION_ID_V1, DATABASE_ROWS_READ_ACTION_ID_V1, DATABASE_STATS_READ_ACTION_ID_V1].map(databaseActionLocalIdV1);
+  try {
+    await settle();
+    expect(await page.queryByRole('button', { name: 'Overview' })).toBeUndefined();
+    expect(document.querySelector('textarea[aria-label="Code"]')).toBeNull();
+    await act(async () => { admitted.resolve(); });
+    await vi.waitFor(() => expect(control.presentation('Run')?.disabled).toBe(false));
+    if (phone) {
+      // The App mounts the menu in its header, outside the database page's React tree.
+      await act(async () => menuRoot.render(navigationActions));
+      expect(menu.textContent).toContain('Save query');
+      expect(menu.textContent).not.toContain('Read only');
+      expect(await page.queryByRole('button', { name: 'Read only' })).toBeTruthy();
+    }
+    await act(async () => control.press('Run'));
+    expect(run).toHaveBeenCalledWith(expect.objectContaining({
+      action: databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1),
+      input: expect.objectContaining({ target, mode: 'read', statement: { sql, parameters: [] } }),
+    }));
+    expect(await page.queryByRole('button', { name: 'Overview' })).toBeUndefined();
+    expect(await page.queryByRole('button', { name: 'Insights' })).toBeUndefined();
+    expect(document.querySelector('input[aria-label="Find a table"]')).toBeNull();
+    expect(executeAction.mock.calls.map(([request]) => request.action).filter(action => browseActions.some(id => id === action)))
+      .toEqual([]);
+  } finally {
+    admitted.resolve();
+    await act(async () => menuRoot.unmount());
+    menu.remove();
+    await page.dispose();
+    width.mockRestore();
+  }
 });
 
 it.each(['postgresql', 'mysql', 'sqlite', 'clickhouse'] as const)('reads a %s Console result one page at a time and keeps the page when the next one fails', async engine => {
@@ -771,6 +855,14 @@ describe('Database workbench surfaces', () => {
       ...descriptor, label: 'Shared billing database',
       target: { kind: 'connection' as const, ownerAccountId: 'owner-account', connectionId: 'billing' },
     };
+    const environment = { ...descriptor, label: 'Linked Environment database', target: {
+      kind: 'deployment_service', environment: { serverId: 'home', environmentId: 'env', projectSourceId: 'source' },
+      deploymentId: 'deployment', targetLinkId: 'link', serviceId: 'postgres', database: 'billing_dev',
+    } } as const;
+    const saved = { ...shared, label: 'First personal connection', target: {
+      ...shared.target, ownerAccountId: scope.accountId, connectionId: 'first',
+    } };
+    const later = { ...saved, label: 'Later personal connection', target: { ...saved.target, connectionId: 'later' } };
     const query = SavedDatabaseQueryReadResultV1Schema.parse({
       ownerAccountId: shared.target.ownerAccountId, rowId: 'billing-query:1', queryId: 'billing-query', revision: 1,
       label: 'Shared billing query', connectionRef: {
@@ -828,6 +920,11 @@ describe('Database workbench surfaces', () => {
             if (!reachable) throw new PluginError({ code: 'offline' });
             await connectionsRecovered.promise;
           }
+          if (scope.kind === 'catalog' && !scope.teamId) {
+            return projectNativeJsonValueForTransport(scope.cursor
+              ? { targets: [saved, later], completeness: { complete: true } }
+              : { targets: [environment, saved], completeness: { complete: false, reason: 'page' }, nextCursor: 'later-connections' });
+          }
           return projectNativeJsonValueForTransport({
             targets: grantActive && isTeam ? [shared] : [],
             completeness: { complete: true },
@@ -845,10 +942,19 @@ describe('Database workbench surfaces', () => {
       } },
     });
     try {
+      const more = (await fixture.queryAllByRole('button')).find(button => button.name?.startsWith('More connections'));
+      await fixture.press(more!);
+      await settle();
+      expect(await fixture.getByText(later.label)).toBeTruthy();
+      expect.soft(await fixture.queryByText(environment.label)).toBeTruthy();
+      expect(await fixture.getByText(saved.label)).toBeTruthy();
       await fixture.press(await fixture.findByRole('button', { name: 'Show: Yours' }));
       await fixture.press(await fixture.findByRole('menuitemradio', { name: 'Analytics' }));
       await fixture.findByRole('button', { name: 'Show: Analytics' });
       await settle();
+      for (const label of [environment.label, saved.label, later.label]) {
+        expect(await fixture.queryByText(label)).toBeUndefined();
+      }
       const retryButtons = await fixture.queryAllByRole('button', { name: 'Try again' });
       expect(retryButtons).toHaveLength(1);
       const beforeRetry = { ...reads };
@@ -890,6 +996,11 @@ describe('Database workbench surfaces', () => {
       await settle();
       expect(await connectionIsVisible()).toBe(true);
       expect(await fixture.getByText(query.label)).toBeTruthy();
+      await fixture.press(await fixture.getByRole('button', { name: 'Show: Analytics' }));
+      await fixture.press(await fixture.findByRole('menuitemradio', { name: 'Yours' }));
+      await settle();
+      expect(await fixture.getByText(environment.label)).toBeTruthy();
+      expect(await fixture.queryByText(later.label)).toBeUndefined();
     } finally { await fixture.dispose(); }
     expect(observers.size).toBe(0);
   });
@@ -1090,7 +1201,7 @@ describe('Database workbench surfaces', () => {
       if (files.length === 1) return new Promise(resolve => {
         refuseSave = () => resolve({ ok: false, errorCode: 'file_save_unavailable', error: 'The save destination is unavailable.' });
       });
-      return { ok: true, result: { status: files.length === 3 ? 'canceled' : 'saved' } };
+      return { ok: true, result: { status: files.length === 5 ? 'canceled' : 'saved' } };
     });
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'selected-export', mountNonce: 'selected-export' },
@@ -1146,7 +1257,27 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.queryByText('The save destination is unavailable.')).toBeUndefined();
       expect(files.slice(0, 2)).toEqual(Array.from({ length: 2 }, () => ({ name: 'database-rows.csv',
         text: 'id,number,status\r\n48212,INV-2026-04812,"Élodie, ""東京""\nsecond line"' })));
+      const expectedRows = [
+        { cells: [{ value: '48212' }, { value: 'INV-2026-04812' }, { value: description }] },
+        { cells: [{ value: '48213' }, { value: 'INV-2026-04813' }, { value: 'paid' }] },
+      ];
       await fixture.press(await fixture.findByRole('radio', { name: 'JSON' }));
+      await fixture.press(await fixture.findByRole('button', { name: 'Save file…' }));
+      await settle(20);
+      expect(JSON.parse(files.at(-1)!.text)).toMatchObject({
+        rows: expectedRows.slice(0, 1),
+        completeness: { complete: false, reason: 'page' },
+      });
+      await fixture.findByRole('button', { name: '48213' });
+      const secondRow = document.querySelector('[role="button"][aria-label="48213"]');
+      await act(async () => { secondRow?.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true })); });
+      expect(await fixture.getByText('2 selected rows · every column')).toBeTruthy();
+      await fixture.press(await fixture.findByRole('button', { name: 'Save file…' }));
+      await settle(20);
+      expect(JSON.parse(files.at(-1)!.text)).toMatchObject({
+        rows: expectedRows,
+        completeness: { complete: true },
+      });
       await fixture.press(await fixture.findByRole('radio', { name: 'Loaded' }));
       await fixture.press(await fixture.findByRole('button', { name: 'Save file…' }));
       await settle(20);
@@ -1154,10 +1285,7 @@ describe('Database workbench surfaces', () => {
       expect(toolbar.querySelector('[aria-label="Export selected…"]')?.getAttribute('aria-busy')).not.toBe('true');
       const json = files.at(-1);
       expect(json?.name).toBe('database-rows.json');
-      expect(JSON.parse(json?.text ?? '')).toMatchObject({ rows: [
-        { cells: [{ value: '48212' }, { value: 'INV-2026-04812' }, { value: description }] },
-        { cells: [{ value: '48213' }, { value: 'INV-2026-04813' }, { value: 'paid' }] },
-      ] });
+      expect(JSON.parse(json?.text ?? '')).toMatchObject({ completeness: { complete: true }, rows: expectedRows });
     } finally { await fixture.dispose(); }
   });
 
@@ -1463,12 +1591,14 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); width.mockRestore(); }
   });
 
-  it.each(['unavailable', 'stopped'] as const)('keeps the rail mounted and navigable beside a %s database’s state (lab dbFind/offline, D2)', async state => {
+  it.each(['unavailable', 'stopped', 'session-file'] as const)('keeps the rail mounted and navigable beside a %s database’s state (lab dbFind/offline, D2)', async state => {
     const stopped = state === 'stopped';
     const target = stopped
       ? { ...scope, source: { kind: 'service', serviceId: 'project-service:billing', variable: 'DATABASE_URL' } } as const
-      : descriptor.target;
-    const display = { engine: 'postgres', label: 'billing_dev', origin: 'web' };
+      : state === 'session-file'
+        ? { kind: 'session_file', sessionId: 'sqlite-session', path: '/folder/selected.sqlite' } as const
+        : descriptor.target;
+    const display = state === 'session-file' ? undefined : { engine: 'postgres', label: 'billing_dev', origin: 'web' };
     const watchResource = vi.fn(async (): Promise<{ digest: string }> => {
       throw stopped
         ? new PluginError({ code: 'database_service_stopped', message: 'The dev server that provides this database is stopped.' })
@@ -1494,15 +1624,24 @@ describe('Database workbench surfaces', () => {
       surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
         pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
-      handlers: { ...connectionResourceHandlers(), watchResource, replacePageLocation },
+      handlers: { ...connectionResourceHandlers(), watchResource, replacePageLocation,
+        ...(state === 'session-file' ? { async executeAction() {
+          throw new PluginError({ code: 'database_target_unavailable', message: 'Database is offline.' });
+        } } : {}) },
     });
     const recovery = stopped ? 'Start' : 'Try again';
     const railRows = () => [...document.querySelectorAll<HTMLElement>('[role="button"]')]
       .filter(row => ['Overview', 'Console', 'Insights'].includes(row.textContent ?? ''));
     try {
       await fixture.findByRole('button', { name: recovery });
+      if (state === 'session-file') {
+        expect(document.body.textContent).toContain('This SQLite file can’t be opened');
+        expect(document.body.textContent).toContain('Check the path or open another file.');
+        await fixture.press(await fixture.getByRole('button', { name: 'Details' }));
+        expect(await fixture.getByText('database_target_unavailable')).toBeTruthy();
+      }
       // The rail names the database it is beside and keeps its places, with one Tab stop for its rows.
-      expect(document.body.textContent).toContain('billing_devpostgres · web');
+      expect(document.body.textContent).toContain(state === 'session-file' ? 'selected.sqlite' : 'billing_devpostgres · web');
       expect(railRows().map(row => row.textContent)).toEqual(['Overview', 'Console', 'Insights']);
       expect(railRows().filter(row => row.tabIndex === 0)).toHaveLength(1);
       const reads = watchResource.mock.calls.length;
@@ -3350,13 +3489,146 @@ describe('Database workbench surfaces', () => {
     try {
       await fixture.findByRole('button', { name: 'Try again' });
       expect(await fixture.queryByRole('button', { name: 'Share with Team' })).toBeTruthy();
-      expect(await fixture.getByText('Share it with a Team, or remove it from Happier. Sharing it or stopping sharing works only on a computer signed in to your Account.')).toBeTruthy();
+      expect(await fixture.getByText('Share it with a Team or remove it from Happier.')).toBeTruthy();
       await fixture.press(await fixture.getByRole('button', { name: 'Remove connection' }));
       await act(async () => control.press('Remove connection'));
       await settle();
       expect(write.mock.calls.map(([request]) => request.action)).toEqual([databaseActionLocalIdV1(DATABASE_TARGETS_FORGET_ACTION_ID_V1)]);
       expect(await fixture.getByText('billing_dev is no longer connected')).toBeTruthy();
       expect(await fixture.queryByRole('button', { name: 'Try again' })).toBeUndefined();
+    } finally { await fixture.dispose(); }
+  });
+
+  it.each(['reader', 'publication-pending', 'computer-saved-full'] as const)('handles Team access from the page of an unreachable database on somebody else’s computer (%s)', async (scenario) => {
+    const fullLogin = scenario === 'computer-saved-full';
+    const target = { ownerAccountId: scope.accountId, connectionId: 'refused-guest-url' };
+    const machine = { machineId: 'someone-elses-computer', installationId: 'their-installation' };
+    const accountScope = { serverId: 'home', accountId: target.ownerAccountId };
+    const teamReadSecretRef = formatSharedSavedSecretRefV1('7ddc6380-44bf-49d5-ad86-534db571620a');
+    const { collection } = createWorkbenchAccountCollectionFixture({ definition: databaseConnections, pluginId: PLUGIN_MANIFEST.id });
+    await collection.put({ ...target, engine: 'postgresql', label: 'billing_dev', placement: 'machine', agentAccess: 'none',
+      originMachine: machine, originScope: { kind: 'machine', ...accountScope },
+      ...(fullLogin ? { savedSecretRef: teamReadSecretRef } : { savedSecretRef: 'own-login', teamReadSecretRef }) },
+    { expectedRevision: 'absent' });
+    let rowGranted = true;
+    let secretGranted = scenario !== 'publication-pending';
+    let retirementRefused = true;
+    const connection = { ...collection, sharing: {
+      ...collection.sharing,
+      async listGrants() { return { ownerAccountId: target.ownerAccountId, access: 'owner' as const, grants: rowGranted ? [{
+        principal: { kind: 'team' as const, teamId: 'analytics' }, accessLevel: 'view' as const,
+        createdByAccountId: target.ownerAccountId, createdAt: 1, display: { name: null },
+      }] : [] }; },
+      async revokeTeamGrants() { rowGranted = false; return { changed: true }; },
+    } };
+    const account: PluginAccountStorageScope = {
+      get kv(): never { throw new Error('Connections are Collection rows'); },
+      collection: declared => resolveWorkbenchAccountCollectionFixture(declared, databaseConnections, connection),
+    };
+    const unexpected = async (): Promise<never> => { throw new Error('Stop must not publish credentials'); };
+    // This Account boundary fixture supplies only the services Stop reaches.
+    const services = { storage: { account }, secrets: { databaseReadOnlyShare: {
+      prepare: unexpected, discard: unexpected, share: unexpected,
+      async withdraw({ ref, ifManagedLogin }: { ref: string; ifManagedLogin?: true }) {
+        expect(ref).toBe(teamReadSecretRef);
+        if (ifManagedLogin) return false;
+        secretGranted = false;
+        return true;
+      },
+      async provision() { if (retirementRefused) throw new PluginError({ code: 'offline' }); },
+    } } } as unknown as PluginAccountActionContext['services'];
+    const hostWorkbench = {
+      pageMachineId: machine.machineId,
+      useSomebodyElsesComputer: (id: string) => id === 'page' || id === machine.machineId,
+      activityResource(): never { throw new Error('Unreachable databases do not open Activity'); },
+      lastLook(): never { throw new Error('Unreachable databases do not read statistics'); },
+    };
+    const control = createPluginUiActionControlTestHost(async ({ action, input, signal }) => {
+      if (action !== DATABASE_CONNECTION_UNSHARE_IN_APP_ACTION_LOCAL_ID_V1) throw new Error('Unexpected Workbench Action');
+      try {
+        const result = await unshareDatabaseConnectionInAppAction.run(unshareDatabaseConnectionInAppAction.inputSchema.parse(input), {
+          accountScope, plugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version },
+          contribution: { id: action, qualifiedId: PLUGIN_MANIFEST.id + '/' + action },
+          surface: 'ui', ui: {} as NonNullable<PluginAccountActionContext['ui']>, invokedAtMs: 1, signal, services,
+        });
+        return { ok: true, result: projectNativeJsonValueForTransport(result) };
+      } catch (error) {
+        if (!isPluginError(error)) throw error;
+        return { ok: false, errorCode: error.data.code, error: error.message };
+      }
+    });
+    const mount = (mountNonce: string) => createPluginUiTestkit({
+      identity: { instanceId: 'page-refused-guest-login', mountNonce },
+      authorPlugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version },
+      surface: context => <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)} presentationHost={{
+        renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: input => phoneSheet(input, 600),
+        databaseWorkbench: hostWorkbench,
+      }}>{renderPage(context)}</PluginUiHostPresentationScope>,
+      subPath: encodeWorkbenchRootSubPath({ kind: 'connection', ...target }, { engine: 'postgresql', label: 'billing_dev', origin: 'connection' }),
+      surfaceContext: { ...createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: PLUGIN_MANIFEST.id, localId: WORKBENCH_PAGE_VIEW_ID,
+      }, container: 'appPage' }, target: { kind: 'app' } }), accountScope, accountEncryptionMode: 'e2ee' },
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+      handlers: { ...connectionResourceHandlers(), watchResource: async () => {
+        throw new PluginError({ code: 'database_engine_error', message: 'password authentication failed' });
+      }, executeAction: async request => {
+        if (request.action === DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1) {
+          const linkedReader = (await collection.get(target.connectionId))?.value.teamReadSecretRef;
+          return { engine: 'postgresql', ...(linkedReader ? { teamReadSecretRef: linkedReader } : {}), teamIds: rowGranted ? ['analytics'] : [] };
+        }
+        if (request.action === TEAM_LIST_ACTION_ID_V1) return projectNativeJsonValueForTransport({
+          items: [teamSummaryFixture({ id: 'analytics', name: 'Analytics' })], nextCursor: null,
+        });
+        return daemonAnswers([])(request);
+      },
+      actionControl: control.handler, replacePageLocation: async ({ subPath }) => subPath },
+    });
+    let fixture = await mount('first');
+    try {
+      await fixture.findByRole('button', { name: 'Try again' });
+      await fixture.press(await fixture.getByRole('button', { name: 'Share with Team' }));
+      await settle();
+      expect(await fixture.getByText('Shared with Analytics')).toBeTruthy();
+      if (scenario === 'publication-pending') {
+        expect({ rowGranted, secretGranted }).toEqual({ rowGranted: true, secretGranted: false });
+        expect(control.presentation('Share with Team')).toBeDefined();
+        await fixture.press(await fixture.getByRole('button', { name: 'Team' }));
+        await act(async () => fixture.press(await fixture.getByRole('menuitemradio', { name: 'Analytics' })));
+        expect(control.presentation('Share with Team')?.disabled).toBe(false);
+        return;
+      }
+      await act(async () => control.press('Stop sharing with Team'));
+      await settle();
+      expect({ rowGranted, secretGranted }).toEqual({ rowGranted: false, secretGranted: fullLogin });
+      expect(await fixture.queryByText('Shared with Analytics')).toBeUndefined();
+      if (fullLogin) {
+        expect(await fixture.getByText('The Team keeps a copy of this login until you delete it in Saved Secrets.')).toBeTruthy();
+        return;
+      }
+      const warning = 'The Team’s read-only login still works in the database.';
+      expect(document.body.textContent).toContain(warning);
+      expect((await collection.get(target.connectionId))?.value.teamReadSecretRef).toBe(teamReadSecretRef);
+
+      await fixture.dispose();
+      fixture = await mount('after-refusal');
+      await fixture.findByRole('button', { name: 'Try again' });
+      await fixture.press(await fixture.getByRole('button', { name: 'Share with Team' }));
+      await settle();
+      expect(document.body.textContent).toContain(warning);
+      expect(control.presentation('Stop sharing with Team')).toBeDefined();
+      expect(control.presentation('Share with Team')).toMatchObject({ disabled: true });
+      await fixture.press(await fixture.getByRole('button', { name: 'Team' }));
+      await act(async () => fixture.press(await fixture.getByRole('menuitemradio', { name: 'Analytics' })));
+      expect(control.presentation('Share with Team')?.disabled).toBe(false);
+
+      retirementRefused = false;
+      await act(async () => control.press('Stop sharing with Team'));
+      await settle();
+      expect((await collection.get(target.connectionId))?.value.teamReadSecretRef).toBeUndefined();
+      await fixture.press(await fixture.getByRole('button', { name: 'Share with Team' }));
+      await settle();
+      expect(document.body.textContent).not.toContain(warning);
+      expect(await fixture.queryByRole('button', { name: 'Stop sharing with Team' })).toBeUndefined();
     } finally { await fixture.dispose(); }
   });
 
@@ -3368,16 +3640,22 @@ describe('Database workbench surfaces', () => {
     const notify = vi.fn(async () => {});
     let shared = false;
     let leftLogin = false;
+    let databaseReachable = false;
     const openResource = vi.fn<NonNullable<NonNullable<Parameters<typeof createPluginUiTestkit>[0]['handlers']>['openResource']>>();
     const write = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async request => {
+      if (request.action === DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1) {
+        shared = false;
+        leftLogin = !databaseReachable;
+        return { ok: true, result: { ok: true, sharedSecretRef: teamLogin, teamLogin: leftLogin
+          ? { status: 'not_disabled', code: 'database_team_login_not_disabled' } : { status: 'disabled' } } };
+      }
       const created = !shared && request.action === DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1;
-      shared = request.action !== DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1;
-      return shared ? { ok: true, result: { ok: true, ...(created ? { omittedSchemas: ['vendor'] } : {}) } }
-        : { ok: true, result: { ok: true, sharedSecretRef: teamLogin, teamLogin: { status: 'disabled' } } };
+      shared = true;
+      return { ok: true, result: { ok: true, ...(created ? { omittedSchemas: ['vendor'] } : {}) } };
     });
     const control = createPluginUiActionControlTestHost(write);
-    const fixture = await createPluginUiTestkit({
-      identity: { instanceId: 'page-team-read-only', mountNonce: 'page-team-read-only' },
+    const mount = (mountNonce: string) => createPluginUiTestkit({
+      identity: { instanceId: 'page-team-read-only', mountNonce },
       authorPlugin: { id: 'happier.database', version: '0.0.0' },
       surface: context => renderPage({ ...context, hostApi: { ...context.hostApi, notify } }),
       launchInput: projectNativeJsonValueForTransport({ scope, descriptor: shown }), subPath: 'overview',
@@ -3387,16 +3665,24 @@ describe('Database workbench surfaces', () => {
         if (request.action === DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1) return {
           engine: 'postgresql', secretId: 'owner-url', teamIds: shared ? ['analytics'] : [], ...(shared || leftLogin ? { teamReadSecretRef: teamLogin } : {}),
         };
-        if (request.action === TEAM_LIST_ACTION_ID_V1) return TeamsPageV1Schema.parse({ items: [['analytics', 'Analytics'], ['support', 'Support']].map(([id, name]) => ({ id, name, description: null, logo: null,
-          archivedAt: null, recovery: null, viewerRole: 'member', counts: null,
-          policy: { v: 1, sessionCreationPolicy: 'private_default', externalSharingPolicy: 'allowed', defaultSessionHistoryAccess: 'from_membership',
-            admissionMode: 'invite_only', authenticationPolicy: null, authenticationPolicyStatus: 'available' },
-          capabilities: { ...NO_TEAM_CAPABILITIES_V1, viewTeam: true },
-          admission: { historyChoice: { admin: 'choice', member: 'choice', guest: 'hidden' } } })), nextCursor: null }) as never;
+        if (request.action === TEAM_LIST_ACTION_ID_V1) {
+          const { cursor } = TeamsListInputV1Schema.parse(request.input);
+          const teams = cursor === 'after-accounting' ? [['analytics', 'Analytics']] : [['accounting', 'Accounting']];
+          return TeamsPageV1Schema.parse({
+            items: teams.map(([id, name]) => ({ id, name, description: null, logo: null,
+              archivedAt: null, recovery: null, viewerRole: 'member', counts: null,
+              policy: { v: 1, sessionCreationPolicy: 'private_default', externalSharingPolicy: 'allowed', defaultSessionHistoryAccess: 'from_membership',
+                admissionMode: 'invite_only', authenticationPolicy: null, authenticationPolicyStatus: 'available' },
+              capabilities: { ...NO_TEAM_CAPABILITIES_V1, viewTeam: true },
+              admission: { historyChoice: { admin: 'choice', member: 'choice', guest: 'hidden' } } })),
+            nextCursor: cursor ? null : 'after-accounting',
+          });
+        }
         if (request.action === 'secrets.list') return { secrets: [{ secretId: 'owner-url', name: 'Reporting', kind: 'other', updatedAt: 4 }] };
         return daemonAnswers([shown])(request);
       }, actionControl: control.handler, openResource, replacePageLocation: async ({ subPath }) => subPath },
     });
+    let fixture = await mount('first');
     try {
       await settle(20);
       await fixture.press(await fixture.getByRole('button', { name: 'Share with Team' }));
@@ -3424,15 +3710,16 @@ describe('Database workbench surfaces', () => {
       // A shared connection says with whom. Another Team can join them; it reads with the same login.
       expect(await fixture.getByText('Shared with Analytics')).toBeTruthy();
       expect(await fixture.queryByRole('radio', { name: 'A read-only login, The database makes a new one that can only read, also tables your login creates later.' })).toBeUndefined();
+      expect(control.presentation('Share with Team')).toMatchObject({ disabled: true });
       await fixture.press(await fixture.getByRole('button', { name: 'Team' }));
       await settle();
       expect(await fixture.queryByRole('menuitemradio', { name: 'Analytics' })).toBeUndefined();
-      await act(async () => fixture.press(await fixture.getByRole('menuitemradio', { name: 'Support' })));
+      await act(async () => fixture.press(await fixture.getByRole('menuitemradio', { name: 'Accounting' })));
       await settle();
       await act(async () => control.press('Share with Team'));
       await settle();
       expect(write.mock.calls.at(-1)?.[0]).toMatchObject({ action: DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1,
-        input: { audience: { teamGrants: ['analytics', 'support'] } } });
+        input: { audience: { teamGrants: ['analytics', 'accounting'] } } });
       await fixture.press(await fixture.getByRole('button', { name: 'Share with Team' }));
       await settle();
       await act(async () => control.press('Stop sharing with Team'));
@@ -3441,22 +3728,31 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.getByText('Delete the Team’s read-only login in Saved Secrets to retire it.')).toBeTruthy();
       await fixture.press(await fixture.getByRole('button', { name: 'Open Saved Secret' }));
       expect(openResource).toHaveBeenCalledExactlyOnceWith({ resource: { kind: 'saved_secret', ref: teamLogin }, signal: expect.any(AbortSignal) });
-      // A login that could not be turned off goes to nobody else: the form only offers to stop sharing again.
-      leftLogin = true;
+      await fixture.dispose();
+      fixture = await mount('reopened');
+      await settle(20);
       await fixture.press(await fixture.getByRole('button', { name: 'Share with Team' }));
       await settle();
       expect(await fixture.getByText('The Team’s read-only login still works in the database. Stop sharing again once the database is reachable and your login may change roles.')).toBeTruthy();
+      expect(await fixture.queryByText('Shared with Analytics')).toBeUndefined();
       expect(await fixture.queryByRole('button', { name: 'Team' })).toBeUndefined();
       expect(control.presentation('Stop sharing with Team')).toBeTruthy();
-      await fixture.press(await fixture.getByRole('button', { name: 'Cancel' }));
-      leftLogin = false;
+      databaseReachable = true;
+      await act(async () => control.press('Stop sharing with Team'));
+      await settle();
+      expect(write.mock.calls.at(-1)?.[0]).toMatchObject({ action: DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1, input: { target: ref } });
       // The owner's own login is the other choice, once the read-only share has ended.
       await fixture.press(await fixture.getByRole('button', { name: 'Share with Team' }));
+      await settle();
+      expect(await fixture.queryByText('The Team’s read-only login still works in the database. Stop sharing again once the database is reachable and your login may change roles.')).toBeUndefined();
+      expect(await fixture.queryByRole('button', { name: 'Stop sharing with Team' })).toBeUndefined();
+      await fixture.press(await fixture.getByRole('button', { name: 'Team' }));
+      await act(async () => fixture.press(await fixture.getByRole('menuitemradio', { name: 'Accounting' })));
       await fixture.press(await fixture.getByRole('radio', { name: 'My own login, The Team can only look here, but holds your login and keeps it after you stop sharing.' }));
       await settle();
       await act(async () => control.press('Share with Team'));
       await settle();
-      expect(write.mock.calls.at(-1)?.[0]).toMatchObject({ action: DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1, input: { audience: { teamGrants: ['support'] } } });
+      expect(write.mock.calls.at(-1)?.[0]).toMatchObject({ action: DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1, input: { audience: { teamGrants: ['accounting'] } } });
     } finally { await fixture.dispose(); }
   });
 
@@ -4719,10 +5015,11 @@ describe('Database workbench surfaces', () => {
 
   it('edits a number, refuses text that is not one, and says which values are only read', async () => {
     const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1280);
-    const writable = { ...descriptor, access: { canRead: true, canWrite: true } };
+    const writable = { ...descriptor, engine: 'sqlite' as const, access: { canRead: true, canWrite: true } };
     const daemon = daemonAnswers([writable], true);
+    const total = { name: 'total', nativeType: 'INTEGER', semanticType: 'integer', nullable: true } as const;
     const extra = [{ name: 'amount', nativeType: 'int4', semanticType: 'integer', nullable: true }, { name: 'paid', nativeType: 'bool', semanticType: 'boolean', nullable: false },
-      { name: 'attachment', nativeType: 'bytea', semanticType: 'binary', nullable: true }];
+      total, { name: 'attachment', nativeType: 'bytea', semanticType: 'binary', nullable: true }];
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'typed-values', mountNonce: 'typed-values' },
       authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
@@ -4736,11 +5033,19 @@ describe('Database workbench surfaces', () => {
         },
       }),
       handlers: { ...connectionResourceHandlers(writable), async executeAction(request) {
+        if (request.action === databaseActionLocalIdV1(DATABASE_STRUCTURE_READ_ACTION_ID_V1)) {
+          const result = DatabaseOperationResultV1Schema.parse(await daemon(request));
+          if (!result.ok || result.operation !== 'relation.structure') throw new Error('Expected structure');
+          return projectNativeJsonValueForTransport({ ...result, structure: {
+            ...result.structure, columns: [...result.structure.columns, { ...total, generated: true }],
+          } });
+        }
         if (request.action !== databaseActionLocalIdV1(DATABASE_ROWS_READ_ACTION_ID_V1)) return daemon(request);
         return projectNativeJsonValueForTransport({ ok: true, operation: 'rows.read', result: {
           columns: [{ name: 'id', nativeType: 'int8', semanticType: 'integer', nullable: false }, ...extra],
           rows: [{ identity: { key: [{ column: 'id', value: { type: 'integer', value: '48212' } }] }, cells: [
-            { type: 'integer', value: '48212' }, { type: 'integer', value: '49900' }, { type: 'boolean', value: false }, { type: 'binary', encoding: 'base64', value: 'AP8Q' }] }],
+            { type: 'integer', value: '48212' }, { type: 'integer', value: '49900' }, { type: 'boolean', value: false }, { type: 'integer', value: '49910' },
+            { type: 'binary', encoding: 'base64', value: 'AP8Q' }] }],
           estimate: '1', completeness: { complete: true },
         } });
       } },
@@ -4756,8 +5061,15 @@ describe('Database workbench surfaces', () => {
       await act(async () => { row!.focus(); });
       await key('ArrowRight');
       await key('ArrowRight');
+      await key('ArrowRight');
       await key('F2');
       await settle(20);
+      expect.soft(await fixture.queryByRole('textbox', { name: 'amount' })).toBeUndefined();
+      await key('ArrowLeft');
+      await key('F2');
+      await settle(20);
+      expect.soft(await fixture.queryByRole('textbox', { name: 'total' })).toBeUndefined();
+      expect(document.body.textContent).toContain('49,910');
       const paid = document.querySelector('[role="radiogroup"][aria-label="paid"] [role="radio"][aria-checked="true"]');
       expect(paid).not.toBeNull();
       expect(document.activeElement, 'F2 focuses the selected boolean editor').toBe(paid);
@@ -4783,8 +5095,39 @@ describe('Database workbench surfaces', () => {
       for (const value of ['49,900', '50,000', 'false', 'true']) expect(review).toContain(value);
     } finally { await fixture.dispose(); width.mockRestore(); }
   });
-  it('keeps reference navigation beside an editable text foreign-key cell', async () => {
+  it('offers reference navigation only for a complete composite key beside an editable field', async () => {
     const writable = { ...descriptor, access: { canRead: true, canWrite: true } };
+    const daemon = daemonAnswers([writable], true);
+    const destinationReads: DatabaseFilterV1[] = [];
+    const executeAction = async (request: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
+      const answer = await daemon(request);
+      if (request.action !== databaseActionLocalIdV1(DATABASE_STRUCTURE_READ_ACTION_ID_V1)
+        && request.action !== databaseActionLocalIdV1(DATABASE_ROWS_READ_ACTION_ID_V1)) return answer;
+      const result = DatabaseOperationResultV1Schema.parse(answer);
+      if (!result.ok) return answer;
+      if (result.operation === 'relation.structure') {
+        return projectNativeJsonValueForTransport({ ...result, structure: {
+          ...result.structure,
+          columns: result.structure.columns.map(column => column.name === 'status' ? { ...column, nullable: true } : column),
+          foreignKeys: result.structure.foreignKeys.map(key => ({
+            ...key, columns: ['number', 'status'], targetColumns: ['code', 'region'],
+          })),
+        } });
+      }
+      if (result.operation === 'rows.read') {
+        const input = request.input as { relation: { name: string }; filter?: DatabaseFilterV1 };
+        if (input.relation.name === 'customers' && input.filter) destinationReads.push(input.filter);
+        return projectNativeJsonValueForTransport({ ...result, result: {
+          ...result.result,
+          columns: result.result.columns.map(column => column.name === 'status' ? { ...column, nullable: true } : column),
+          rows: [...result.result.rows, {
+            identity: { key: [{ column: 'id', value: { type: 'integer', value: '48213' } }] },
+            cells: [{ type: 'integer', value: '48213' }, { type: 'text', value: 'INV-2026-04813' }, { type: 'null' }],
+          }],
+        } });
+      }
+      return projectNativeJsonValueForTransport(result);
+    };
     const replacePageLocation = vi.fn(async ({ subPath }: { subPath: string }) => subPath);
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'text-reference', mountNonce: 'text-reference' },
@@ -4792,17 +5135,25 @@ describe('Database workbench surfaces', () => {
       launchInput: projectNativeJsonValueForTransport({ scope, descriptor: writable }), subPath: 'data/public/invoices',
       surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'database-workbench' }, container: 'appPage' }, target: { kind: 'app' } }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ detailsPane: { available: true } }),
-      handlers: { ...connectionResourceHandlers(writable), executeAction: daemonAnswers([writable], true), replacePageLocation },
+      handlers: { ...connectionResourceHandlers(writable), executeAction, replacePageLocation },
     });
     try {
       await settle(20);
+      await fixture.press(await fixture.getByRole('button', { name: '48213' }));
+      expect(await fixture.getByRole('textbox', { name: 'number' })).toBeTruthy();
+      expect.soft(await fixture.queryByRole('button', { name: 'Open in customers' })).toBeUndefined();
       // A key names its row: its digits stay ungrouped.
       await act(async () => { await fixture.press(await fixture.getByRole('button', { name: '48212' })); });
       await settle(20);
       expect(await fixture.getByRole('textbox', { name: 'number' })).toBeTruthy();
-      await fixture.press(await fixture.getByRole('button', { name: 'Open in customers' }));
+      const opened = await fixture.getAllByRole('button', { name: 'Open in customers' });
+      await fixture.press(opened[0]!);
       await settle(20);
       expect(replacePageLocation).toHaveBeenCalledWith(expect.objectContaining({ subPath: 'data/public/customers' }));
+      expect(destinationReads).toContainEqual({ kind: 'and', filters: [
+        { kind: 'comparison', column: 'code', operator: 'eq', value: { type: 'text', value: 'INV-2026-04812' } },
+        { kind: 'comparison', column: 'region', operator: 'eq', value: { type: 'text', value: 'open' } },
+      ] });
     } finally { await fixture.dispose(); }
   });
   it.each(['text', 'null'] as const)('edits long text and leaves unchanged NULL unstaged (original: %s)', async (original) => {
@@ -5265,6 +5616,13 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.getByText('This needs Manage on this computer.')).toBeTruthy();
       expect(await fixture.getByText('Nothing was changed.')).toBeTruthy();
       expect(await fixture.queryByRole('button', { name: 'Open Environment settings' })).toBeUndefined();
+
+      write.mockResolvedValueOnce({ ok: true, result: { ok: false, status: 'failed', code: 'database_engine_error',
+        cause: { source: 'engine', code: '23514', message: 'violates check constraint' } } });
+      await act(async () => control.press('Run'));
+      await fixture.press(await fixture.getByRole('button', { name: 'Details' }));
+      expect(document.body.textContent).toContain('The transaction did not commit.');
+      expect(document.body.textContent).not.toContain('Nothing was changed.');
     } finally { await fixture.dispose(); }
   });
 
@@ -5544,10 +5902,10 @@ describe('Database workbench surfaces', () => {
     const sql = 'SELECT code, note FROM coupons';
     const columns = [{ name: 'code', nativeType: 'text', semanticType: 'text' }, { name: 'note', nativeType: 'text', semanticType: 'text' }];
     const row = (code: string, note: string) => ({ cells: [{ type: 'text', value: code }, { type: 'text', value: note }] });
+    const continuation = { kind: 'rerun', snapshot: false, input: 'original',
+      demand: { rows: CONSOLE_RESULT_PAGE_ROWS, window: { kind: 'rows', offset: CONSOLE_RESULT_PAGE_ROWS } } };
     const answers = [
-      { columns, rows: [row('SPRING', 'ten, off'), row('SUMMER', 'free')], completeness: { complete: false, reason: 'page', continuation: {
-        kind: 'rerun', snapshot: false, input: 'original',
-        demand: { rows: CONSOLE_RESULT_PAGE_ROWS, window: { kind: 'rows', offset: CONSOLE_RESULT_PAGE_ROWS } } } } },
+      { columns, rows: [row('SPRING', 'ten, off'), row('SUMMER', 'free')], completeness: { complete: false, reason: 'page', continuation } },
       { columns, rows: [row('WINTER', 'last')], completeness: { complete: true } },
       { columns, rows: [row('ONLY', 'one')], completeness: { complete: true } },
       { columns, rows: [], completeness: { complete: true } },
@@ -5595,14 +5953,16 @@ describe('Database workbench surfaces', () => {
       await press('Save file…');
       expect(saved.at(-1)!.fileName).toBe('database-rows.json');
       expect(JSON.parse(saved.at(-1)!.source.text)).toMatchObject({ columns,
-        rows: [row('SPRING', 'ten, off'), row('SUMMER', 'free')], completeness: { complete: false } });
+        rows: [row('SPRING', 'ten, off'), row('SUMMER', 'free')], completeness: { complete: false, reason: 'page', continuation } });
       // The last page answers "complete", but the rows before it are not in this file.
       await press('Next page');
       await openExport();
       expect(document.body.textContent).toContain('1 loaded · not the whole result');
       await fixture.press(await fixture.getByRole('radio', { name: 'JSON' }));
       await press('Save file…');
-      expect(JSON.parse(saved.at(-1)!.source.text)).toMatchObject({ rows: [row('WINTER', 'last')], completeness: { complete: false } });
+      const laterPage = JSON.parse(saved.at(-1)!.source.text);
+      expect(laterPage.rows).toEqual([row('WINTER', 'last')]);
+      expect(laterPage.completeness).toEqual({ complete: false, reason: 'page' });
       await fixture.press(await fixture.getByRole('radio', { name: 'Write' }));
       const editor = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Code"]')!;
       await act(async () => {
@@ -6063,7 +6423,7 @@ describe('Database workbench surfaces', () => {
       await act(async () => { run?.publish({ kind: 'prepare', requestId: 'run-stopped-waiting' }); });
       await settle();
       expect(await fixture.getByText('Stopped waiting. This query may still finish on Supabase.')).toBeTruthy();
-      expect(await fixture.queryByText('Stopped. Nothing was changed.')).toBeFalsy();
+      expect(await fixture.queryByText('Stopped.')).toBeFalsy();
 
       renderHeader.mockClear();
       for (const at of [2, 4, 6]) await act(async () => setSelection({ start: at, end: at }));
@@ -6272,6 +6632,59 @@ describe('Database workbench surfaces', () => {
     }
   });
 
+  it.each(['servicesPanel', 'rightSidebarTab'] as const)(
+    'offers the guest their Databases page when %s cannot query their saved rows', async container => {
+      const storage = createMemoryDaemonStorageFixture().storage;
+      const { collection } = createWorkbenchAccountCollectionFixture({ definition: databaseConnections, pluginId: PLUGIN_MANIFEST.id });
+      const account: PluginAccountStorageScope = {
+        get kv(): never { throw new Error('Saved connections use a Collection'); },
+        collection: definition => resolveWorkbenchAccountCollectionFixture(definition, databaseConnections, {
+          ...collection,
+          async query() { throw new PluginError({ code: 'requester_account_material_unavailable' }); },
+        }),
+      };
+      const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: plugin, services: { storage: { ...storage, account } } });
+      const identity = {
+        requesterAccount: { accountId: scope.accountId },
+        chosenMachine: { machineId: descriptor.placement.machineId, installationId: scope.installationId },
+        authority: 'present_user' as const, agentCaller: false,
+      };
+      const navigations: Parameters<NonNullable<PluginUiTestkitHostHandlers['openSurface']>>[0][] = [];
+      const fixture = await createPluginUiTestkit({
+        identity: { instanceId: container, mountNonce: 'guest-saved-connections' },
+        authorPlugin: { id: PLUGIN_MANIFEST.id, version: '0.0.0' },
+        surface: container === 'servicesPanel' ? renderPanel : renderRail,
+        launchInput: projectNativeJsonValueForTransport({ scope }),
+        surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+          pluginId: PLUGIN_MANIFEST.id, localId: container === 'servicesPanel' ? 'databases-panel' : 'database-session-rail',
+        }, container }, target: container === 'servicesPanel' ? { kind: 'services' } : { kind: 'session', sessionId: 'session' } }),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+        handlers: {
+          executeAction: async ({ action, input }) => {
+            const list = databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1);
+            if (action !== list || input === undefined) throw new Error('Expected the database list Action with its checkout input');
+            return projectNativeJsonValueForTransport(await kit.invokeAction(list, input, identity));
+          },
+          openSurface: request => { navigations.push(request); },
+        },
+      });
+      try {
+        await settle();
+        const emptyTitle = container === 'servicesPanel' ? 'No databases found in this checkout’s services' : 'No database for this project yet';
+        expect(await fixture.queryByText(emptyTitle)).toBeUndefined();
+        expect(await fixture.getByText('Some database connections could not be read.')).toBeTruthy();
+        await fixture.press(await fixture.getByRole('button', { name: 'Databases' }));
+        expect(navigations).toHaveLength(1);
+        expect(navigations[0]?.view).toMatchObject({ localId: WORKBENCH_PAGE_VIEW_ID });
+        expect(navigations[0]?.subPath).toBeUndefined();
+        expect(navigations[0]?.input).toBeUndefined();
+      } finally {
+        await fixture.dispose();
+        await kit.dispose();
+      }
+    },
+  );
+
   it('says plainly when the checkout’s services name no database', async () => {
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'empty', mountNonce: 'empty' },
@@ -6331,7 +6744,7 @@ describe('Database workbench surfaces', () => {
         if (discovery === 'legacy' && input.include) throw new PluginError({ code: 'invalid_input', message: 'Unrecognized key: "include"' });
         const asked = input.include === 'dotenvDiscovery';
         if (discovery === 'partial') return { targets: [descriptor], dotenvFilesRead: ['.env.local'],
-          completeness: { complete: false, reason: 'transport_unproven' }, dotenvUnavailable: [{
+          completeness: { complete: true }, dotenvUnavailable: [{
             code: 'project_environment_binding_unavailable',
             details: { file: '.env.local', name: 'BROKEN_DATABASE_URL', code: 'unresolved_dotenv_reference' },
           }] };
@@ -6348,6 +6761,7 @@ describe('Database workbench surfaces', () => {
       reachable = true;
       await fixture.press(await fixture.findByRole('button', { name: 'Try again' }));
       if (discovery === 'partial') {
+        expect(await fixture.queryByText('Some database connections could not be read.')).toBeUndefined();
         expect(await fixture.getByText(descriptor.label)).toBeTruthy();
         await fixture.press(await fixture.findByRole('button', { name: 'Unavailable database bindings, 1' }));
         expect(await fixture.getByText('.env.local · BROKEN_DATABASE_URL')).toBeTruthy();
@@ -6887,19 +7301,30 @@ describe('Database workbench surfaces', () => {
     }
   });
 
-  it('starts fresh pagination after sorting and goes back only within the new order', async () => {
+  it('keeps pagination across Structure and starts fresh after changing the row query', async () => {
     const measured = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1440);
+    const mountId = 'data-paging';
+    const sharedScope = createMountedTestScope();
+    const registration = await createPluginClientTestkit({ manifest: PLUGIN_MANIFEST, activate,
+      target: { artifactId: WORKBENCH_PAGE_ARTIFACT_ID, exportName: 'activate', platform: 'web' } });
+    const action = databaseActionLocalIdV1(UI_DATABASE_NAVIGATE_ACTION_ID_V1);
+    const navigate = registration.registration('actions', action);
+    if (!navigate) throw new Error('Mounted Workbench navigation Action was not registered');
+    let mounted: RenderContext | undefined;
     const daemon = daemonAnswers([descriptor]);
     const fixture = await createPluginUiTestkit({
-      identity: { instanceId: 'data-paging', mountNonce: 'data-paging' },
+      identity: { instanceId: mountId, mountNonce: mountId },
       authorPlugin: { id: 'happier.database', version: '0.0.0' },
-      surface: renderPage,
+      surface: context => {
+        mounted = context;
+        return renderPage(context);
+      },
       launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
       subPath: 'data/public/invoices',
       surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
         pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID,
-      }, container: 'appPage' }, target: { kind: 'app' } }),
-      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      }, container: 'appPage' }, target: { kind: 'app' }, mountId }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: sharedScope }),
       handlers: {
         ...connectionResourceHandlers(),
         replacePageLocation: async ({ subPath }) => subPath,
@@ -6909,12 +7334,15 @@ describe('Database workbench surfaces', () => {
           const result = DatabaseOperationResultV1Schema.parse(answer);
           if (!result.ok || result.operation !== 'rows.read') throw new Error('Expected rows');
           const input = request.input as Record<string, JsonValue>;
-          const { target, relation, columns, order } = input;
+          const { target, relation, columns, order, filter } = input;
           const page = input.page as { continuation?: { offset: number } };
+          const offset = page.continuation?.offset ?? 0;
           return projectNativeJsonValueForTransport({ ...result, result: { ...result.result,
+            rows: result.result.rows.map(row => ({ ...row, cells: row.cells.map((cell, index) =>
+              index === 1 ? { type: 'text', value: offset === 0 ? 'First invoice' : 'Later invoice' } : cell) })),
             completeness: { complete: false, reason: 'page', continuation: {
-              kind: 'offset', offset: (page.continuation?.offset ?? 0) + 1,
-              binding: { target, relation, columns, order },
+              kind: 'offset', offset: offset + 1,
+              binding: { target, relation, columns, order, filter },
             } },
           } });
         },
@@ -6928,8 +7356,35 @@ describe('Database workbench surfaces', () => {
         await settle(20);
       };
       await next();
-      await next();
+      expect(await fixture.getByText('Later invoice')).toBeTruthy();
+      await fixture.press(await fixture.getByRole('radio', { name: 'Structure' }));
+      await settle(20);
+      await fixture.press(await fixture.getByRole('radio', { name: 'Data' }));
+      await settle(20);
+      expect(await fixture.getByText('Later invoice')).toBeTruthy();
       expect((await previous()).state?.disabled).not.toBe(true);
+      await fixture.press(await previous());
+      await settle(20);
+      expect(await fixture.getByText('First invoice')).toBeTruthy();
+      await next();
+      if (!mounted) throw new Error('Workbench page was not mounted');
+      const { hostApi, plugin, signal } = mounted;
+      const place = { mode: 'data', relation: invoices };
+      const filters = { kind: 'null', column: 'number', isNull: false };
+      await act(async () => {
+        await expect(navigate({ address: { mountId }, ...place, filters }, {
+          plugin, signal, invocationSurface: 'agent', ephemeralSharedScope: sharedScope,
+          contribution: { id: action, qualifiedId: UI_DATABASE_NAVIGATE_ACTION_ID_V1 },
+          ui: { ...hostApi, context: async options => {
+            const current = await hostApi.context(options);
+            return { accountScope: current.accountScope, targetedContributions: current.targetedContributions ?? null };
+          } },
+        })).resolves.toEqual({ status: 'accepted', ...place, filters });
+      });
+      await settle(20);
+      expect(await fixture.getByText('First invoice')).toBeTruthy();
+      expect((await previous()).state?.disabled).toBe(true);
+      await next();
       await fixture.press(await fixture.getByRole('button', { name: 'number' }));
       await settle(20);
       expect((await previous()).state?.disabled).toBe(true);
@@ -6939,6 +7394,7 @@ describe('Database workbench surfaces', () => {
       expect((await previous()).state?.disabled).toBe(true);
     } finally {
       await fixture.dispose();
+      await registration.dispose();
       measured.mockRestore();
     }
   });
@@ -7030,14 +7486,15 @@ describe('Database workbench surfaces', () => {
   ])('keeps large assembled text out of Row Detail before opening it ($scenario)', async ({ editable, switchRows, size, scenario }) => {
     const makeValue = (label: string) => label + ' start ' + 'x'.repeat(size) + ' ' + label + ' end';
     const complete = makeValue('Description');
-    const partial = makeValue('Comments');
-    const fullComments = partial + ' complete';
+    const large = scenario === 'too long for a field';
+    const commentsType = large ? 'json' : 'text';
+    const partial = large ? `{"exact":9007199254740993,"marker":1,"payload":"${makeValue('Comments')}` : makeValue('Comments');
+    const fullComments = partial + (large ? '"}' : ' complete');
     const next = switchRows ? makeValue('Next description') : '';
     const nextKey = [{ column: 'id', value: { type: 'integer', value: '48213' } }];
     const key = [{ column: 'id', value: { type: 'integer', value: '48212' } }];
-    const copied = vi.fn((_value: string) => {});
     const readCell = vi.fn(async (_input: unknown) => projectNativeJsonValueForTransport({
-      ok: true, operation: 'cell.read', value: { type: 'text', value: fullComments },
+      ok: true, operation: 'cell.read', value: { type: commentsType, value: fullComments },
       completeness: { complete: true },
     }));
     const target = { ...descriptor, access: { canRead: true, canWrite: editable } };
@@ -7054,7 +7511,6 @@ describe('Database workbench surfaces', () => {
       adapter: createPluginUiRnwSemanticSurfaceAdapter(switchRows ? { detailsPane: { available: true } } : undefined),
       handlers: {
         ...connectionResourceHandlers(target),
-        writeClipboard: ({ value }) => { copied(value); },
         async executeAction(request) {
           if (request.action === databaseActionLocalIdV1(DATABASE_CELL_READ_ACTION_ID_V1)) return readCell(request.input);
           if (request.action !== databaseActionLocalIdV1(DATABASE_ROWS_READ_ACTION_ID_V1)) return execute(request);
@@ -7065,12 +7521,12 @@ describe('Database workbench surfaces', () => {
               columns: [
                 { name: 'id', nativeType: 'int8', semanticType: 'integer', nullable: false },
                 { name: 'description', nativeType: 'text', semanticType: 'text', nullable: scenario === 'too long for a field' },
-                { name: 'comments', nativeType: 'text', semanticType: 'text', nullable: false },
+                { name: 'comments', nativeType: large ? 'jsonb' : 'text', semanticType: commentsType, nullable: false },
               ],
               rows: [{ identity: { key }, cells: [
                 { type: 'integer', value: '48212' },
                 { type: 'text', value: complete },
-                { type: 'partial', valueType: 'text', value: partial, encoding: 'utf8',
+                { type: 'partial', valueType: commentsType, value: partial, encoding: 'utf8',
                   range: { offset: 0, length: partial.length, total: fullComments.length, unit: 'utf8_bytes' } },
               ] }, ...(switchRows ? [{ identity: { key: nextKey }, cells: [
                 { type: 'integer', value: '48213' },
@@ -7102,18 +7558,32 @@ describe('Database workbench surfaces', () => {
       expect(readCell).not.toHaveBeenCalled();
 
       await fixture.press(await fixture.getByRole('button', { name: 'Show full value for description' }));
-      if (scenario === 'too long for a field') {
-        // The page would freeze on every keystroke: the value is read and copied here, and the row says why.
-        expect(document.querySelectorAll('textarea')).toHaveLength(0);
-        expect(document.body.textContent).toContain('Too long to edit here, use the Console');
-        await fixture.press(await fixture.getByRole('button', { name: 'Copy value' }));
-        expect(copied).toHaveBeenCalledOnce();
-        expect(copied.mock.calls[0]?.[0] === complete).toBe(true);
-        // Only typing in it is slow, so the row can still clear it.
-        await fixture.press(await fixture.getByRole('button', { name: 'Set description to NULL' }));
+      if (large) {
+        const code = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Code"]');
+        expect(code?.value === complete).toBe(true);
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(code, complete + ' edited');
+          code!.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await fixture.press(await fixture.getByRole('button', { name: 'Stage row' }));
         expect(await fixture.findByRole('button', { name: 'Review' })).toBeTruthy();
         expect(document.body.textContent).toContain('Edited');
-        expect(document.body.textContent).not.toContain('Too long to edit here');
+        await fixture.press(await fixture.getByRole('button', { name: 'Set description to NULL' }));
+        expect(document.body.textContent).toContain('Edited');
+        await fixture.press(openComments);
+        const editorForJson = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Code"]');
+        await vi.waitFor(() => expect(editorForJson()?.value === fullComments).toBe(true));
+        const jsonDraft = fullComments.replace('"marker":1', '"marker":2');
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(editorForJson(), jsonDraft);
+          editorForJson()!.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await fixture.press(await fixture.getByRole('button', { name: 'Stage row' }));
+        expect(readCell).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ key, column: 'comments' }));
+        await fixture.press(await fixture.getByRole('button', { name: 'Review' }));
+        const changes = [...document.querySelectorAll('[data-testid="database-workbench-review-change"]')];
+        expect(changes.some((change) => change.textContent === `description${complete}→NULL`)).toBe(true);
+        expect(changes.some((change) => change.textContent === `comments${fullComments}→${jsonDraft}`)).toBe(true);
         return;
       } else if (editable) expect(editor()?.value === complete).toBe(true);
       else expect(hasDetailsText('Description end')).toBe(true);
@@ -7131,7 +7601,9 @@ describe('Database workbench surfaces', () => {
       }
 
       await fixture.press(openComments);
-      await vi.waitFor(() => expect(hasDetailsText('Comments end complete')).toBe(true));
+      await vi.waitFor(() => expect(editable
+        ? document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Code"]')?.value === fullComments
+        : hasDetailsText('Comments end complete')).toBe(true));
       expect(readCell).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ key, column: 'comments' }));
     } finally { await fixture.dispose(); }
   });

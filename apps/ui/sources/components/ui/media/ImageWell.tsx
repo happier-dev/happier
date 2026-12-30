@@ -39,9 +39,10 @@ export type ImageWellProps = Readonly<{
   alphaCapable: boolean;
   /**
    * `fill`: the well is the page body (File page, Artifact) and centres the picture in it.
+   * `slot`: the well fills a small box the page gave it (a picture beside a choice), edge to edge.
    * `inline`: the well takes the column width and the picture's height (Markdown image, Review side).
    */
-  layout: 'fill' | 'inline';
+  layout: 'fill' | 'slot' | 'inline';
   /** The picture's rect, measured by the Media stage for its flight. */
   originRef?: React.RefObject<View | null>;
   onOpenStage?: () => void;
@@ -92,8 +93,23 @@ function ImageWellPicture(
     enabled: props.source.enabled && !heldSvg,
   });
   const svgUri = useSvgTextObjectUrl(heldSvg && Platform.OS === 'web' ? props.svgText! : null);
+  // Held SVG text: web draws it from this well's own pinned Blob, native validates the text itself.
+  const uri = heldSvg
+    ? Platform.OS === 'web'
+      ? svgUri
+      : ''
+    : preview.status === 'loaded'
+      ? preview.uri
+      : null;
+  const svgText = heldSvg ? props.svgText : null;
+  const [pictureSource, setPictureSource] = React.useState(() => ({ kind: props.kind, uri, svgText }));
   const [natural, setNatural] = React.useState<MediaPictureSize | null>(null);
   const [failed, setFailed] = React.useState<string | null>(null);
+  if (pictureSource.kind !== props.kind || pictureSource.uri !== uri || pictureSource.svgText !== svgText) {
+    setPictureSource({ kind: props.kind, uri, svgText });
+    setNatural(null);
+    setFailed(null);
+  }
   const fit =
     natural && props.well
       ? resolveImageWellFit({
@@ -101,6 +117,7 @@ function ImageWellPicture(
           imageHeight: natural.height,
           wellWidth: props.well.width,
           wellHeight: props.well.height,
+          enlarge: props.layout === 'slot',
         })
       : null;
   const { onImageInfo } = props;
@@ -124,14 +141,6 @@ function ImageWellPicture(
       });
   }, [fit?.pixelated, fit?.scale, natural, onImageInfo]);
 
-  // Held SVG text: web draws it from this well's own pinned Blob, native validates the text itself.
-  const uri = heldSvg
-    ? Platform.OS === 'web'
-      ? svgUri
-      : ''
-    : preview.status === 'loaded'
-      ? preview.uri
-      : null;
   if (preview.status === 'error' || failed) {
     // A picture that failed to decode is an unfinished read too: Retry draws it again.
     const card = previewUnavailableCard(preview.status === 'error'
@@ -217,7 +226,7 @@ export function ImageWell(props: ImageWellProps) {
   }, []);
   // Inline wells are as wide as the column; their height follows the picture, so fitting uses the width.
   const { theme } = useUnistyles();
-  const inset = (props.layout === 'fill' ? theme.space.s32 : theme.space.s16) * 2;
+  const inset = (props.layout === 'fill' ? theme.space.s32 : props.layout === 'slot' ? 0 : theme.space.s16) * 2;
   const fitBox = well
     ? {
         width: Math.max(0, well.width - inset),
@@ -230,12 +239,13 @@ export function ImageWell(props: ImageWellProps) {
       onLayout={onLayout}
       style={[
         styles.well,
-        props.layout === 'fill' ? styles.fill : styles.inline,
+        styles[props.layout],
       ]}
     >
       <ImageWellPicture
         key={attempt}
         {...props}
+        source={{ ...props.source, retryCount: (props.source.retryCount ?? 0) + attempt }}
         well={fitBox}
         onRetry={() => setAttempt((value) => value + 1)}
       />
@@ -254,6 +264,10 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     alignSelf: 'stretch',
     padding: theme.space.s32,
+  },
+  slot: {
+    flex: 1,
+    alignSelf: 'stretch',
   },
   inline: {
     alignSelf: 'stretch',

@@ -28,8 +28,7 @@ export const ScriptChildPrompt = React.memo(function ScriptChildPrompt(props: Pr
         messageId: approval?.approval.origin?.messageId,
     }), [approval?.approval.origin?.messageId]);
     if (approval?.approval.status === 'open' && composerPointer) {
-        return <PendingPromptPointer testID="approval-pending-pointer" inset={composerPointer}
-            sessionId={promptProps.sessionId} requestId={approval.artifact.id} />;
+        return <PendingPromptPointer testID="approval-pending-pointer" inset={composerPointer} />;
     }
     const approvalCard = approval ? <ApprovalPromptCard {...promptProps} key={approval.artifact.id} chrome="inline"
         artifact={approval.artifact} approval={approval.approval} location={location} contentDemand={contentDemand} /> : null;
@@ -58,7 +57,8 @@ function PendingScriptPermission({ ids, fallback, composerPointer, ...props }: P
     if (composerPointer) {
         return <>
             {fallback}
-            <PendingPromptPointer testID="permission-pending-pointer" inset={composerPointer} sessionId={props.sessionId} requestId={request.id} />
+            <PendingPromptPointer testID="permission-pending-pointer" inset={composerPointer}
+                canAnswer={props.canApprovePermissions} />
         </>;
     }
     return <PermissionPromptCard {...props} key={request.id} request={request} chrome="inline" location={null} />;

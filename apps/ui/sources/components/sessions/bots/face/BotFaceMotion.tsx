@@ -121,8 +121,9 @@ export function BotFaceMotion(props: Readonly<{
   const frameRef = React.useRef<ReturnType<typeof useFrameCallback> | null>(null);
   const brainMode = activityEligible && (props.mode === 'lively' || props.mode === 'reactions') ? props.mode : null;
   const [heldBrainState, setBrainLook] = React.useState<BotFaceLook | 'loop'>(BOT_FACE_LOOK_REST);
-  // Without a brain the face rests; the held look is the next brain's to replace, so releasing one is not a render.
-  const brainState = brainMode ? heldBrainState : BOT_FACE_LOOK_REST;
+  // Only Lively owns a looping look. Reactions can still draw the look from a new gesture.
+  const brainState = brainMode === 'lively' || (brainMode === 'reactions' && heldBrainState !== 'loop')
+    ? heldBrainState : BOT_FACE_LOOK_REST;
   const looping = brainState === 'loop';
   const seed = props.identity ?? 0;
   const turns = props.turns;
@@ -269,6 +270,7 @@ export function BotFaceMotion(props: Readonly<{
   const brain = React.useRef<BotFaceBrainHandle | null>(null);
   React.useEffect(() => {
     if (!brainMode) return;
+    if (brainMode === 'reactions') setBrainLook(BOT_FACE_LOOK_REST);
     const handle = registerBotFaceBrain({
       seed, mode: brainMode, turns, mood: restingMouth.current,
       onLook: setBrainLook,

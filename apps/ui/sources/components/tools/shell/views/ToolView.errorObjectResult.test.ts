@@ -15,10 +15,9 @@ vi.mock('@/sync/sync', () => ({
     },
 }));
 
-const { toolErrorSpy, detailLevelDefault, catalog } = vi.hoisted(() => ({
+const { toolErrorSpy, detailLevelDefault } = vi.hoisted(() => ({
     toolErrorSpy: vi.fn(),
     detailLevelDefault: { value: 'summary' as 'summary' | 'title' },
-    catalog: { knownTools: {} as Record<string, unknown> },
 }));
 
 installToolShellCommonModuleMocks({
@@ -55,12 +54,15 @@ installToolShellCommonModuleMocks({
 
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 
+const EmptyToolView = vi.hoisted(() => () => null);
+
 vi.mock('@/components/tools/renderers/core/_registry', () => ({
-    getToolViewComponent: () => null,
+    getToolViewComponent: (_name: string, options?: { includeUnknownFallback: boolean }) =>
+        options?.includeUnknownFallback === false ? null : EmptyToolView,
 }));
 
 vi.mock('@/components/tools/catalog', () => ({
-    get knownTools() { return catalog.knownTools; },
+    knownTools: {},
 }));
 
 vi.mock('@/components/tools/renderers/system/MCPToolView', () => ({
@@ -164,21 +166,5 @@ describe('ToolView (error message formatting)', () => {
             .findAll((node) => typeof node.type === 'string' && node.props?.name === 'warning-circle');
         expect(warningGlyphs).toHaveLength(1);
         detailLevelDefault.value = 'summary';
-    });
-    it('states the error once for a tool that hides its default error and has no view of its own', async () => {
-        toolErrorSpy.mockClear();
-        catalog.knownTools = { QuietFailTool: { hideDefaultError: true } };
-        const tool = makeToolCall({
-            name: 'QuietFailTool',
-            state: 'error',
-            input: { anything: true },
-            result: { error: 'Tool call failed', status: 'failed' },
-        });
-        const screen = await renderScreen(
-            React.createElement(ToolView, { tool, metadata: null, messages: [], sessionId: 's1', messageId: 'm1' }),
-        );
-        catalog.knownTools = {};
-        expect(toolErrorSpy).toHaveBeenCalled();
-        expect(headerTexts(screen as never)).toEqual([]);
     });
 });

@@ -17,6 +17,7 @@ vi.mock('socket.io-client', () => ({ io: () => { throw new Error('Unexpected ord
 import { setSessionModel } from './setSessionModel';
 
 it.each([
+  { active: true, applyTiming: 'next_prompt' as const, explicit: false, deliveryMode: 'direct' as const, expectedStatus: 'intent_updated' },
   { active: true, applyTiming: 'next_prompt' as const, explicit: false, deliveryMode: 'brokered' as const, expectedStatus: 'intent_updated' },
   { active: false, applyTiming: 'next_prompt' as const, explicit: false, deliveryMode: 'brokered' as const, expectedStatus: 'intent_updated' },
   { active: true, applyTiming: 'immediate' as const, explicit: false, deliveryMode: 'brokered' as const, expectedStatus: 'restart_required' },
@@ -50,9 +51,22 @@ it.each([
   const patch = patchSessionMetadataEnvelopeTuple.mock.calls[0]?.[0]?.patch;
   expect(patch).toMatchObject({ mode: 'owner_team_credential_binding', teamCredentialBindings: [{
     resourceId: ref.resourceId, teamId: ref.teamId, deliveryMode: ref.deliveryMode,
+    ...(deliveryMode !== 'vendor-native' ? { providerModelSelection: { agentTargetKey: ref.agentTargetKey, modelId: 'muse-spark-1.3' } } : {}),
   }] });
   expect(readSessionModelSelectionV2FromMetadata(projectSessionOwnerCompatibilityViewV1({
     sharedMetadata: { v: 1 }, ownerMetadata: patch.ownerMetadata.v,
   }))?.ref)
     .toEqual({ ...ref, modelId: 'muse-spark-1.3' });
+  if (deliveryMode !== 'vendor-native') {
+    patchSessionMetadataEnvelopeTuple.mockResolvedValue({
+      success: false, error: 'session_team_credential_binding_rejected', reason: 'model_not_allowed',
+    });
+    await expect(setSessionModel({ credentials: { token: 'fixture', encryption: null },
+      idOrPrefix: raw.id, modelId: 'excluded-model', applyTiming })).rejects.toMatchObject({
+      code: 'session_team_credential_binding_rejected', reason: 'model_not_allowed',
+    });
+    expect(patchSessionMetadataEnvelopeTuple.mock.lastCall?.[0]?.patch).toMatchObject({
+      teamCredentialBindings: [{ deliveryMode, providerModelSelection: { modelId: 'excluded-model' } }],
+    });
+  }
 });

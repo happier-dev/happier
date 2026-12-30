@@ -73,7 +73,7 @@ it.each(['target-kind', 'retired-dispatch', 'retired-delivery'] as const)(
 );
 
 it('retains the selected Machine issuer when its requester retires after inventory', async () => {
-  const result = await resolveOriginalAccountMachineTarget({ actionId: 'machines.managed.acquire',
+  const result = await resolveOriginalAccountMachineTarget({
     machineId: 'selected-machine', machines: [{ id: 'selected-machine', label: 'Selected', kind: 'persistent',
       managedMachineRef: null, installationId: 'installation', active: false, revokedAt: null, replacedByMachineId: null,
       access: { custodian: { accountId: 'requester', displayName: 'Requester' }, role: 'manage',

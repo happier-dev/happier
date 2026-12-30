@@ -8,10 +8,12 @@ import type { SessionSideQuestionPresentation } from '@/sync/domains/session/sub
 
 import type { SessionComposerSendResolution } from './resolveSessionComposerSend';
 import type { ExecutionRunLauncherDraftSeed } from '@/components/sessions/runs/launcher/prepareExecutionRunLauncherDraft';
+import { reviewQaStartSeed } from '@/components/reviews/reviewQaStartSeed';
 
 import { buildExecutionRunActionDraftInputForUi } from '@/sync/domains/actions/buildExecutionRunActionDraftInputForUi';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { resolveSessionGoalFailurePresentation } from '@/sync/ops/sessionGoalOperationFailure';
+import type { SessionGoalMutationRequest } from '@/sync/ops/sessionGoals';
 import { t } from '@/text';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
@@ -25,7 +27,7 @@ export type SessionGoalOperationResult =
 
 type SetSessionGoal = (
   sessionId: string,
-  request: Readonly<{ objective?: string; status?: 'active' | 'paused' | 'complete' }>,
+  request: Pick<SessionGoalMutationRequest, 'objective' | 'status' | 'resumeInactiveWithInitialGoal'>,
 ) => Promise<SessionGoalOperationResult>;
 
 type ClearSessionGoal = (sessionId: string) => Promise<SessionGoalOperationResult>;
@@ -166,7 +168,7 @@ export async function executeSessionComposerResolution(args: Readonly<{
       }
       args.setMessage('');
       args.clearDraft();
-      const result = await args.setSessionGoal(args.sessionId, { objective: args.resolved.objective });
+      const result = await args.setSessionGoal(args.sessionId, { objective: args.resolved.objective, resumeInactiveWithInitialGoal: false });
       if (!result.ok) {
         restorePreviousComposerSnapshot(args);
         showGoalOperationFailure(result, args.modalAlert);
@@ -313,10 +315,17 @@ export async function executeSessionComposerResolution(args: Readonly<{
 
   if (actionId === 'review.start') {
     const instructions = rest.trim();
-    if (instructions.length === 0) {
+    const qa = args.resolved.reviewMode === 'qa';
+    if (qa || instructions.length === 0) {
       if (!accountScope || !isAccountCurrent() || !args.openExecutionRunDraft) return false;
-      clearAcceptedComposer(args);
-      args.openExecutionRunDraft?.({ scope: accountScope, sessionId: args.sessionId, actionId: 'review.start' });
+      if (qa) {
+        const seed = reviewQaStartSeed({ scope: accountScope, sessionId: args.sessionId, instructions });
+        args.openExecutionRunDraft(seed.sessionId === null ? seed : { ...seed, appendInstructions: true });
+      } else {
+        args.openExecutionRunDraft({ scope: accountScope, sessionId: args.sessionId, actionId: 'review.start' });
+      }
+      // The launcher shares the Session draft; consume only the parent composer's command.
+      args.setMessage('');
       return true;
     }
 

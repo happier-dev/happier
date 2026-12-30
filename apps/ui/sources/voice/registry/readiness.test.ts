@@ -457,7 +457,7 @@ describe('resolveVoiceRoleReadiness', () => {
     if (!openAi) throw new Error('expected_openai_voice_provider');
 
     expect(projectVoiceProviderRequirements(openAi, 'byo', 'savedSecret'))
-      .toContain('execution_machine');
+      .not.toContain('execution_machine');
     expect(projectVoiceProviderRequirements(openAi, 'byo', 'connectedAccount'))
       .toContain('execution_machine');
     expect(resolveVoiceRoleReadiness({
@@ -481,7 +481,7 @@ describe('resolveVoiceRoleReadiness', () => {
       credentialSourceKind: 'savedSecret',
       settingsRequirements: [],
       facts: { ...readyFacts, executionMachine: 'missing' },
-    })).toMatchObject({ status: 'needs_setup', code: 'execution_machine_missing' });
+    })).toMatchObject({ status: 'ready' });
   });
 
   it('projects a disabled deployment feature through the same requirement owner', () => {

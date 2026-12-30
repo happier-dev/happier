@@ -72,6 +72,32 @@ Practical guidance:
 
 For service ids, security model, and environment overrides, see [Connected services](/accounts/connected-services).
 
+## Claude Code startup options
+
+On the 0.3 development line, pass Claude Code options when starting a terminal
+Session. For example, `happier claude --max-turns 3 --mcp-config ./mcp.json
+--strict-mcp-config "Review this change"` sends a first message and applies the
+options to Claude Code. Repeat `--mcp-config` for several files when providing
+a positional first message. Use Happier's `--model`, `--resume` and
+`--permission-mode` controls alongside Claude Code's options.
+
+Claude Code conversation selectors such as `--continue`, `--session-id`,
+`--fork-session` and `--from-pr` apply on the first launch. Happier uses the
+active conversation's ID when switching modes or restarting Claude within the
+Session. With an explicit Happier resume, that conversation takes precedence.
+If Claude has yet to confirm the conversation, Happier refuses to restart it.
+
+In 0.3 development builds, starting a new Happier Session with
+`happier claude --resume <session-id>` can carry over the saved title from the
+Claude conversation in the selected project and configuration. If Claude has no
+saved title, Happier can use the first message when the transcript is stored in
+Home. A title you choose takes precedence.
+
+Use `-p` or `--print` to supply a first message. Use `--help` or `--version`
+to display information and exit. Happier manages the transport and refuses
+`--input-format`, `--output-format`, `--init-only` and `--maintenance` when
+starting a Session.
+
 ## Modes: local vs remote
 
 Happier supports two ways of running Claude:
@@ -88,6 +114,8 @@ Remote mode has **three runtimes**:
 | **Legacy remote** | Fallback | Happier’s older streaming shim that spawns `claude` with a streaming output format and uses hook forwarding for session info. |
 
 Selection order is: unified terminal when enabled, otherwise Agent SDK, otherwise legacy. Happier chooses the runtime when the Claude session starts and keeps it for the life of that session, so changing the setting affects the next Claude session you start rather than one already running.
+
+In unreleased 0.3 development builds, when a prompt hook blocks a message in Agent SDK remote mode, Happier marks the turn as failed and shows the hook’s reason. You can send another message in the same Session. A blocked prompt also fails the background Run turn or Workflow step that submitted it.
 
 The unified terminal runtime is a **remote** mode, not local mode: Happier drives it from the app, while still giving you a real Claude Code TUI to attach to and type in. Happier reads the composer before every write so an app message never lands on top of what you are typing.
 
@@ -186,7 +214,7 @@ These are the control labels in 0.3 development.
 | --- | --- | --- |
 | **Discover models dynamically** | On | Asks Anthropic which models are available to the selected Connected Service or native Claude Code login. Turn it off to use Happier's built-in Claude catalog without reading those credentials or making the catalog request. |
 | **Use unified terminal mode** | Off | Runs Claude Code’s own TUI in a terminal session and drives it from the app. Takes precedence over the Agent SDK runner. See [Claude unified terminal](/sessions/claude-unified-terminal). |
-| **Terminal host** | Auto | Unified terminal only. **Auto** uses `tmux` when available, otherwise Happier’s bundled zellij. You can also force **tmux**, **zellij**, or **Herdr**. An already-active supported terminal host is reused. |
+| **Terminal host** | Auto | Unified terminal only. **Auto** uses `tmux` when available, otherwise Happier’s bundled zellij. You can also force **tmux**, **zellij**, or **Herdr**. On a computer that several people use, install tmux: with zellij, other users of that computer can see a prompt for a moment while it is sent. An already-active supported terminal host is reused. |
 | **Large-session resume** | Ask every time | Unified terminal only. How Happier answers Claude’s question about resuming a large session: ask, resume from summary, or resume the full session. |
 | **Workspace trust** | Ask every time | Unified terminal only. How Happier answers Claude’s workspace trust question: ask, always trust Happier workspaces, or always reject them. |
 | **Setting sources** | User + Project | Controls what Claude settings get loaded: **Project only** loads repo config (for example `CLAUDE.md`); **User + Project** includes user-global config too (including user-defined MCP servers); **None** ignores both for maximum determinism. |

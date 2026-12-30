@@ -1105,6 +1105,50 @@ describe('server profiles', () => {
     });
   });
 
+  it('adopts an alpha CLI sign-in into the named profile in the alpha home', async () => {
+    await withTempDir('happier-alpha-server-profile-', async (home) => {
+      vi.stubEnv('HOME', home);
+      vi.stubEnv('USERPROFILE', home);
+      vi.stubEnv('HAPPIER_STACK_CLI_HOME_DIR', undefined);
+      vi.stubEnv('HAPPIER_PUBLIC_RELEASE_CHANNEL', 'alpha');
+      const serverUrl = 'http://127.0.0.1:31005';
+      const sourceId = deriveServerIdFromUrl(serverUrl);
+      const targetId = deriveServerIdFromName('alpha local Home');
+      const alphaHome = join(home, '.happier-alpha');
+      const stableHome = join(home, '.happier');
+      vi.resetModules();
+      const { reloadConfiguration } = await import('@/configuration');
+      const { readStoredCredentialsForServerId, writeCredentialsDataKey } = await import('@/persistence');
+      const { setHappyHomeReleaseRing } = await import('@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel');
+      const previous = setHappyHomeReleaseRing('alpha');
+      try {
+        for (const [folder, byte] of [[stableHome, 7], [alphaHome, 8]] as const) {
+          envScope.patch({ HAPPIER_HOME_DIR: folder, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: serverUrl, HAPPIER_WEBAPP_URL: serverUrl });
+          reloadConfiguration();
+          const machineKey = new Uint8Array(32).fill(byte);
+          await writeCredentialsDataKey({ token: `token-${byte}`, publicKey: deriveBoxPublicKeyFromSeed(machineKey), machineKey });
+        }
+        const stableKeyPath = join(stableHome, 'servers', sourceId, 'access.key');
+        const stableBefore = await readFile(stableKeyPath, 'utf8');
+        envScope.patch({ HAPPIER_HOME_DIR: undefined, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
+        reloadConfiguration();
+        const { upsertServerProfileByUrl } = await import('./serverProfiles');
+        const created = await upsertServerProfileByUrl({
+          name: 'alpha local Home', serverUrl: 'http://localhost:33005', localServerUrl: serverUrl,
+          webappUrl: 'http://localhost:33005', use: true,
+        });
+        expect(created.id).toBe(targetId);
+        reloadConfiguration();
+        expect(await readStoredCredentialsForServerId(targetId)).toMatchObject({ token: 'token-8' });
+        expect(await readFile(stableKeyPath, 'utf8')).toBe(stableBefore);
+        expect(existsSync(join(stableHome, 'servers', targetId))).toBe(false);
+      } finally {
+        setHappyHomeReleaseRing(previous);
+        vi.unstubAllEnvs();
+      }
+    });
+  });
+
   it('migrates server-scoped access.key from legacy env-derived serverId when selecting a named profile', async () => {
     await withTempDir('happier-cli-servers-migrate-access-key-legacy-', async (homeDir) => {
       envScope.patch({

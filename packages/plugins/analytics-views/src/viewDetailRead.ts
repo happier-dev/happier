@@ -4,11 +4,13 @@ import {
 } from '@happier-dev/plugin-ui/hostApi';
 import { createPluginUiHostApiResourceClient, createPluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { ResourceContent } from '@happier-dev/plugin-sdk/ui';
 
 import { ANALYTICS_VIEW_DETAIL_RESOURCE_ID, ANALYTICS_VIEWS_PLUGIN_ID } from './actionIds.js';
 import { AnalyticsViewDetailSchema, databaseViewQueryFailure } from './viewDetail.js';
 import type { AnalyticsViewWidgetInputV1Schema } from './viewInput.js';
+import { readAnalyticsViewPage } from './viewPage.js';
 
 const detailResource = { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_DETAIL_RESOURCE_ID } as const;
 const detailProjection = {
@@ -24,7 +26,7 @@ const detailProjection = {
             throw new TypeError('Invalid saved view document');
         }
         return {
-            root: document.root,
+            page: readAnalyticsViewPage('page' in contentValue ? contentValue.page : undefined, document.root),
             detail: AnalyticsViewDetailSchema.parse(contentValue.detail),
             canEditChart: 'canEditChart' in contentValue && contentValue.canEditChart === true,
             queryFailed: 'failureCode' in contentValue && contentValue.failureCode === databaseViewQueryFailure.code,
@@ -60,7 +62,10 @@ export function useAnalyticsViewDetail(input: ReturnType<typeof AnalyticsViewWid
     const unavailable = useMemo<PluginUiResourceError | undefined>(() => !pending && ready === false ? {
         code: 'unavailable', message: 'Resource execution is unavailable', ...(cause === undefined ? {} : { readinessCause: cause }),
     } : undefined, [pending, ready, cause]);
+    const readPage = useCallback(async (pageInput: JsonValue, signal: AbortSignal) =>
+        detailProjection.decode(await host.readResource(detailResource, { input: pageInput, signal, fresh: true })).page.children, [host]);
     return {
+        readPage: enabled ? readPage : undefined,
         value: unavailable ? undefined : snapshot.value,
         error: unavailable ?? snapshot.error,
         refresh,

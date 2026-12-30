@@ -25,6 +25,8 @@ export function createDesignExploreComposer(
         return { snapshot: result.snapshot, attachment, explore: parsed.success ? parsed.data : undefined };
     }
 
+    const composerChanged = () => say('plugins.design.ui.theComposerChangedTryAdding', 'The composer changed. Try adding these parts again.');
+
     return {
         async active(previous: DesignExploreAttachmentValue['previous']) {
             const current = await read();
@@ -33,7 +35,21 @@ export function createDesignExploreComposer(
         async write(next: DesignExploreAttachmentValue, recovery?: { note: string; restore?: boolean }) {
             const current = await read();
             if (!current?.snapshot.state.editable) return undefined;
-            const existing = recovery?.restore ? undefined : current.explore;
+            // The sent text becomes the whole brief, so another message must not be taken for it.
+            if (next.previous.editBrief && current.snapshot.text && !current.explore?.previous.editBrief) {
+                throw new PluginError({ code: 'conflict',
+                    message: say('plugins.design.ui.yourMessageAlreadyHasText', 'Your message already has text. Send or clear it, then try again.') });
+            }
+            const active = current.explore;
+            // Edit Brief restores a request with no parts. Keep the current picks available to Send.
+            if (recovery?.restore && active && (
+                (next.previous.editBrief && active.parts.length > 0)
+                || active.previous.runId !== next.previous.runId
+                || (active.previous.recoveryRunId !== undefined && active.previous.recoveryRunId !== next.previous.recoveryRunId)
+            )) {
+                throw new PluginError({ code: 'conflict', message: composerChanged() });
+            }
+            const existing = recovery?.restore ? undefined : active;
             const parts = new Map((existing?.parts ?? []).map(part => [designExplorePartKey(part), part]));
             for (const part of next.parts) parts.set(designExplorePartKey(part), part);
             const draft: DesignExploreAttachmentValue = existing
@@ -50,7 +66,7 @@ export function createDesignExploreComposer(
                 throw new PluginError({
                     code: result.status === 'invalidOperation' ? result.reason : result.status,
                     details: result,
-                    message: result.status === 'conflict' ? say('plugins.design.ui.theComposerChangedTryAdding', 'The composer changed. Try adding these parts again.')
+                    message: result.status === 'conflict' ? composerChanged()
                         : result.status === 'invalidOperation' && result.reason === 'attachment_authority_mismatch'
                             ? say('plugins.design.ui.theSessionComposerCouldNot', 'The Session composer could not verify this Design badge.')
                             : say('plugins.design.ui.theExploreBadgeCouldNot', 'The Explore badge could not be added.'),

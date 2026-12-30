@@ -26,7 +26,9 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { renderScreen as renderBareScreen } from '@/dev/testkit/render/renderScreen';
+import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
 import type { WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { buildTrustedHostSessionInputAdmissionV1, SESSION_MESSAGE_PROVENANCE_META_KEY, withSessionInputAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { Message } from '@happier-dev/session-core/messages';
 
 /**
@@ -82,6 +84,7 @@ const { deleteServerFeaturesSnapshot, primeServerFeaturesSnapshot, resetServerFe
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { ToolTimelineRow } = await import('@/components/tools/shell/views/ToolTimelineRow');
+const { MessageView } = await import('../MessageView');
 const { ToolView } = await import('@/components/tools/shell/views/ToolView');
 const { useTranscriptWorkflowRunNotice } = await import('../source/useTranscriptWorkflowRuns');
 const { TranscriptWorkflowRunAnswerProvider } = await import('../source/TranscriptWorkflowRunAnswer');
@@ -159,7 +162,7 @@ function runStorage(body: RunListBody & Readonly<{ heldProgressByRunId?: unknown
         const operation = (input as { operation?: unknown }).operation;
         if (operation === 'get') return { body: { run: body.runs[0], acceptedEnvelope: body.acceptedEnvelopesByRunId[RUN_ID] ?? null,
             keyCensus: body.keyCensusByRunId[RUN_ID], checkpointEnvelope: null, resultEnvelope: null } };
-        if (operation === 'invocations.list') return { body: { invocations: [], progressEnvelopesByInvocationId: {} } };
+        if (operation === 'invocations.list') return { body: { invocations: [], parentRevision: body.runs[0]!.revision, progressEnvelopesByInvocationId: {} } };
         return { body };
     } };
 }
@@ -585,6 +588,98 @@ describe('inline transcript workflow Run result', () => {
         await settle();
         expect(saved.findAllHostsByTestId(`transcript-workflow-run-${RUN_ID}-save`)).toHaveLength(0);
         expect(collectHostText(saved.tree)).not.toContain('workflows.transcriptCard.writtenForTask');
+    });
+
+    it('draws a started experiment as its path and what happens now, and leaves every other Run its steps', async () => {
+        await answerRun('running');
+        const card = `transcript-workflow-run-${RUN_ID}`;
+        const experiment = await renderCardRow(startToolCall({ input: { runId: RUN_ID, source: { kind: 'catalog', workflow: 'builtin:improve-through-experiments' }, inputs: {} } }));
+        await settle();
+        expect(experiment.findAllHostsByTestId('experiment-summary')).toHaveLength(1);
+        expect(collectHostText(experiment.tree).join(' ')).toContain('experiments.headlineMeasuring');
+        expect(collectHostText(experiment.tree).join(' ')).toContain('experiments.startedOne');
+        expect(experiment.findAllHostsByTestId(`${card}-save`)).toHaveLength(0);
+        await experiment.pressByTestIdAsync(`${card}-open`);
+        expect(pushSpy.mock.calls[0]?.[0]).toContain(RUN_ID);
+        await experiment.unmount();
+
+        const ordinary = await renderCardRow();
+        await settle();
+        expect(ordinary.findAllHostsByTestId('experiment-summary')).toHaveLength(0);
+        expect(collectHostText(ordinary.tree).join(' ')).toContain('workflows.transcriptCard.startedWorkflow');
+    });
+
+    /** The Home says that this Run is an experiment, as it does for every Run it lists. */
+    async function answerExperiment(state: 'running' | 'succeeded') {
+        const answer = await getResult(state, 2, { title: 'How fast the teapot search answers' });
+        const { displayEnvelope: _summary, ...body } = answer;
+        home.answer(serverId, STORAGE_ROUTE, runStorage({ ...body,
+            runs: [{ ...answer.runs[0]!, starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN }] }));
+    }
+
+    it('leads a waiting experiment to the experiment, not to the step that waits', async () => {
+        storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(createWorkflowRunSummaryFixture({
+            id: RUN_ID, ownerAccountId: ACCOUNT_ID, origin: { kind: 'direct', originSessionId: 'session-1' }, state: 'waiting_for_review',
+            attentionRequired: true, invocationAttentionRequired: true, heldStep: { invocationId: 'ask-me-0', label: 'Ask me' },
+            starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN, revision: 2,
+        }))]);
+        const screen = await renderCardRow();
+        await settle();
+        expect(screen.findAllHostsByTestId(`transcript-workflow-run-${RUN_ID}-review`)).toHaveLength(0);
+        await screen.pressByTestIdAsync(`transcript-workflow-run-${RUN_ID}-open`);
+        expect(pushSpy).toHaveBeenCalledWith(`/workflows/runs/${RUN_ID}?serverId=${encodeURIComponent(serverId)}`);
+    });
+
+    it('draws the experiment that a person approved later, below the approval', async () => {
+        await answerExperiment('running');
+        const artifactId = 'proposal';
+        const { provenance, request } = buildTrustedHostSessionInputAdmissionV1('mcp');
+        const message: Extract<Message, { kind: 'user-text' }> = {
+            kind: 'user-text', id: 'approved', localId: `approval-result:${artifactId}`, createdAt: 4,
+            text: JSON.stringify({ artifactId, actionId: WORKFLOW_RUN_START_ACTION_ID_V1, status: 'executed',
+                execution: { executedAtMs: 3, ok: true, result: JSON.parse(startResult()) } }),
+            meta: {
+                ...withSessionInputAuthorityV1({}, { ...request, permission: { admittedPermissionCeiling: 'read-only' } }),
+                [SESSION_MESSAGE_PROVENANCE_META_KEY]: provenance,
+            },
+        };
+        const screen = await renderScreen(<MessageView sessionId="session-1" serverId={serverId} metadata={null} message={message} />);
+        await settle();
+        expect(screen.findAllHostsByTestId('experiment-summary')).toHaveLength(1);
+        expect(collectHostText(screen.tree).join(' ')).toContain('How fast the teapot search answers');
+        await screen.pressByTestIdAsync(`transcript-workflow-run-${RUN_ID}-open`);
+        expect(pushSpy.mock.calls[0]?.[0]).toContain(RUN_ID);
+    });
+
+    it('says how an experiment ended in its own words and opens the experiment, not its last step', async () => {
+        await answerExperiment('succeeded');
+        const update: WorkerUpdateV1 = { v: 1, workerKind: 'workflow_run', workerId: RUN_ID, ownerState: 'succeeded', wake: 'finished',
+            headline: 'Workflow succeeded', result: JSON.stringify({ mode: 'keep_trying', outcome: { kind: 'exhausted', rounds: 2 } }), canInspect: true,
+            transcriptPointer: { kind: 'workflow_run', runId: RUN_ID, invocationRecordId: 'last-step' } };
+        const screen = await renderScreen(<>
+            <ToolView tool={startToolCall()} metadata={null} messages={[]} sessionId="session-1" serverId={serverId} messageId="message-1" />
+            <WorkerUpdateCard update={update} serverId={serverId} />
+        </>);
+        await settle();
+        expect(screen.findAllHostsByTestId('experiment-summary')).toHaveLength(2);
+        expect(collectHostText(screen.tree).join(' ')).not.toContain('keep_trying');
+        await screen.pressByTestIdAsync('worker-update-inspect');
+        expect(pushSpy.mock.calls[0]?.[0]).toContain(RUN_ID);
+        expect(pushSpy.mock.calls[0]?.[0]).not.toContain('last-step');
+    });
+
+    it('opens a kept Run on the transcript without offering to save it as a Workflow', async () => {
+        const run = createWorkflowRunSummaryFixture({
+            id: RUN_ID, ownerAccountId: ACCOUNT_ID, origin: { kind: 'direct', originSessionId: 'session-1' },
+            state: 'succeeded', revision: 3, sourceArtifactId: null,
+        });
+        storage.getState().upsertWorkflowRuns([{
+            ...workflowRunRowFromSummary(run), callerAccess: { canEdit: false, historyOnly: true },
+        }]);
+        const screen = await renderCardRow();
+        await settle();
+        expect(screen.findByTestId(`transcript-workflow-run-${RUN_ID}-open`)).toBeTruthy();
+        expect(screen.findAllHostsByTestId(`transcript-workflow-run-${RUN_ID}-save`)).toHaveLength(0);
     });
 
     it.each(['dedicated', 'generic'] as const)('opens the exact Run route for a %s start', async (carrier) => {

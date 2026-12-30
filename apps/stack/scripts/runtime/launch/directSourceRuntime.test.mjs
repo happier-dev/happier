@@ -3,14 +3,14 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { writeFileSync } from 'node:fs';
-import fs, { mkdir, readFile, stat, utimes, writeFile } from 'node:fs/promises';
+import fs, { mkdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { delimiter, join, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
-  directSourceEditsReach, isDirectSourceRuntimeMode, prepareDirectSourceServerDatabase, resolveDirectSourceRuntimeLaunch, waitForGeneratedFiles,
+  directSourceEditsReach, isDirectSourceRuntimeMode, prepareDirectSourceServerDatabase, resolveDirectSourceRuntimeLaunch,
 } from './directSourceRuntime.mjs';
 import { resolveCliRuntimeLaunchSpec } from './resolveCliRuntimeLaunchSpec.mjs';
 import { resolveServerRuntimeLaunchSpec } from './resolveServerRuntimeLaunchSpec.mjs';
@@ -124,50 +124,52 @@ test('direct mode prepares a Home restart from the checkout without building a s
     'each preparation is a new generation, so the reload owner never skips a changed checkout');
 });
 
-test('a direct Home and daemon wait while the generated files are behind the landed sources, and say so when it takes long', async t => {
-  const fixture = await createCheckout(t, 'hstack-direct-generated-');
-  const repo = fixture.root;
-  const sourceRuntimeOptions = { repoDir: repo, stackBaseDir: fixture.path('stack'), logger: { log() {}, warn() {} }, retryMs: 20 };
-  const check = 'apps/cli/scripts/build-owned/bundledPlugins/actionSurfaceParity.ts';
-  await mkdir(fixture.path('apps/cli/scripts/build-owned/bundledPlugins'), { recursive: true });
-  await writeFile(fixture.path(check), `import { readFileSync } from 'node:fs';
-    export const readBundledManifestFindings = () => JSON.parse(readFileSync(${JSON.stringify(fixture.path('findings'))}, 'utf8'));`);
-  const behind = value => writeFile(fixture.path('findings'), value);
-  const said = [];
-  const wait = options => waitForGeneratedFiles({ ...sourceRuntimeOptions,
-    logger: { log: line => said.push(line), warn: line => said.push(line) }, sayAfterMs: 0, ...options });
-
-  await mkdir(fixture.path('packages/plugins/deploy'), { recursive: true });
-  await writeFile(fixture.path('packages/plugins/deploy/manifest.ts'), '');
-  for (const args of [['add', 'packages/plugins'], ['commit', '-qm', 'feat(deploy): add a field\n\nLane: SOMEBODY']]) {
-    execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args]);
-  }
-  await behind('["@happier-dev/plugins-deploy target: missing field"]');
-  await wait();
-  assert.deepEqual(said, [], 'a checkout without the shared note has no generator to wait for');
-
-  const note = fixture.path('.project/tmp/P03-ASSESS-1223/NOW.md');
-  await mkdir(join(note, '..'), { recursive: true });
-  await writeFile(note, '# Now\n- a line of somebody else\n');
-  const settled = [];
+test('a direct daemon gets plugin manifests of its own while the stored ones do not fit the source, and a Home does not wait', async t => {
+  const fixture = await createCheckout(t, 'hstack-direct-manifests-');
+  const stackBaseDir = fixture.path('stack');
+  const tools = 'apps/cli/scripts/build-owned';
+  await mkdir(fixture.path(tools, 'bundledPlugins'), { recursive: true });
+  const write = (path, text) => writeFile(fixture.path(path), text);
+  await write(`${tools}/bundledPlugins/actionSurfaceParity.ts`, `import { readFileSync } from 'node:fs';
+    export const readBundledManifestFindings = root => JSON.parse(readFileSync(root + '/findings', 'utf8'));`);
+  const generator = after => write(`${tools}/generateBundledPluginEntries.ts`, `import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+    appendFileSync(${JSON.stringify(fixture.path('made'))}, 'x');
+    const root = process.argv[process.argv.indexOf('--daemon-output-root') + 1] + '/apps/cli';
+    mkdirSync(root, { recursive: true });
+    writeFileSync(root + '/findings', '[]');
+    ${after}`);
+  await generator('');
   const env = { HAPPIER_STACK_RUNTIME_MODE: 'direct', HAPPIER_DB_PROVIDER: 'sqlite', RUN_MIGRATIONS: '0' };
-  const waits = [wait().then(() => settled.push('wait')),
-    preflightDevServerRestart({ serverDir: fixture.path('apps/server'), serverComponentName: 'happier-server-light',
-      serverEnv: env, sourceRuntimeOptions }).then(() => settled.push('home')),
-    prepareDevDaemonSourceRuntime({ sourceRuntimeOptions, env }, { logger: { log() {} } }).then(() => settled.push('daemon'))];
-  while (!/deploy target: missing field\).*feat\(deploy\): add a field \(Lane: SOMEBODY\)/u.test(await readFile(note, 'utf8'))) await new Promise(resolve => setTimeout(resolve, 20));
-  assert.deepEqual(settled, []);
-  await behind('[]');
-  await Promise.all(waits);
-  assert.equal(await readFile(note, 'utf8'), '# Now\n- a line of somebody else\n');
-  assert.equal(said.filter(line => line.includes('deploy target: missing field')).length, 1);
+  const said = [];
+  const logger = { log: line => said.push(line), warn: line => said.push(line) };
+  const root = async options => (await prepareDevDaemonSourceRuntime({ sourceRuntimeOptions: { repoDir: fixture.root, stackBaseDir, ...options }, env }, { logger }))
+    .launch.env.HAPPIER_SOURCE_RUNTIME_PLUGIN_MANIFEST_ROOT;
+  const made = () => readFile(fixture.path('made'), 'utf8').catch(() => '');
+  const checkout = fixture.path('apps/cli');
+  const own = join(stackBaseDir, 'cache/direct-plugin-manifests/apps/cli');
 
-  await writeFile(fixture.path(check), 'throw new Error("cannot load");');
-  await wait();
-  assert.match(said.at(-1), /cannot load/u, 'a check that cannot run holds nothing up');
+  await write('apps/cli/findings', '[]');
+  assert.equal(await root(), checkout);
+  await write('apps/cli/findings', '["deploy target: missing field"]');
+  await preflightDevServerRestart({ serverDir: fixture.path('apps/server'), serverComponentName: 'happier-server-light', serverEnv: { ...env },
+    sourceRuntimeOptions: { repoDir: fixture.root, stackBaseDir, logger } });
+  assert.equal(await made(), '');
+  assert.equal(await root(), own);
+  assert.match(said.join('\n'), /deploy target: missing field\); writing this Stack's own/u);
+  assert.equal(await root(), own);
+  assert.equal(await made(), 'x', 'those of the last start still fit');
 
-  await writeFile(fixture.path(check), 'export const readBundledManifestFindings = () => ["behind"];');
-  await assert.rejects(wait({ signal: AbortSignal.timeout(1_000) }), { name: 'TimeoutError' });
+  await writeFile(join(own, 'findings'), '["another field"]');
+  assert.equal(await root(), own);
+  assert.equal(await made(), 'xx');
+
+  await writeFile(join(own, 'findings'), '["another field"]');
+  await generator("throw new Error('cannot generate');");
+  assert.equal(await root(), checkout, 'a daemon with some refused plugins is better than none');
+  assert.match(said.at(-1), /could not prepare plugin manifests/u);
+  await generator('setInterval(() => {}, 1000);');
+  await assert.rejects(root({ signal: AbortSignal.timeout(3_000) }));
+  assert.deepEqual((await fs.readdir(join(stackBaseDir, 'cache'))).filter(name => name.startsWith('direct-plugin')), ['direct-plugin-manifests']);
 });
 
 test('an exporting direct Home serves while its guest package failure is logged', { timeout: 15_000 }, async t => {

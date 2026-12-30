@@ -1,7 +1,9 @@
+import { savedQueryParameterKey } from '../statementParameters.js';
 import {
   type SavedDatabaseQueryReadResultV1,
   type SavedDatabaseQueryRefV1,
 } from '@happier-dev/database-protocol/v1';
+import { bigQueryParameterSlots } from '@happier-dev/databases/statements';
 import { TEAM_LIST_ACTION_ID_V1, TeamsPageV1Schema } from '@happier-dev/plugin-sdk/actions';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
@@ -29,6 +31,10 @@ export function normalizeSavedQuerySql(sql: string): string {
   return sql.trim().replace(/;\s*$/u, '').trim();
 }
 
+export function matchesSavedQuerySql(query: Pick<SavedQuery, 'sql'>, consoleSql: string): boolean {
+  return query.sql !== undefined && normalizeSavedQuerySql(consoleSql) === normalizeSavedQuerySql(query.sql);
+}
+
 /**
  * Trust follows the exact revision: the saved status stands only while the Console still holds that revision's SQL.
  * Any edit is a new draft until it is saved, so an edited query is never shown as Verified.
@@ -37,10 +43,7 @@ export function savedQueryBadge(
   query: Pick<SavedQuery, 'status' | 'sql'>,
   consoleSql: string,
 ): SavedQueryBadge {
-  return query.sql !== undefined &&
-    normalizeSavedQuerySql(consoleSql) === query.sql
-    ? query.status
-    : 'edited';
+  return matchesSavedQuerySql(query, consoleSql) ? query.status : 'edited';
 }
 
 /**
@@ -55,6 +58,20 @@ export function isOwnSavedQuery(
   query: Pick<SavedQuery, 'access'>,
 ): boolean {
   return query.access === 'owner';
+}
+
+export function retainBigQueryParameters(savedSql: string, sql: string, parameters: SavedQuery['parameters']): SavedQuery['parameters'] {
+  if (parameters.length === 0 || sql === savedSql) return parameters;
+  const previous = bigQueryParameterSlots(savedSql);
+  const current = bigQueryParameterSlots(sql);
+  if (!previous || !current) return parameters;
+  const byName = new Map(parameters.map(parameter => [parameter.name, parameter]));
+  const definitions = new Map(previous.map(slot => [savedQueryParameterKey(slot, 'bigquery'),
+    slot.placeholder === '?' ? parameters[slot.index - 1] : byName.get(slot.placeholder.slice(1))]));
+  return current.flatMap(slot => {
+    const definition = definitions.get(savedQueryParameterKey(slot, 'bigquery'));
+    return definition ? [definition] : [];
+  });
 }
 
 export function savedQueryRowKey(query: Pick<SavedQuery, 'ownerAccountId' | 'rowId'>): string {
@@ -125,12 +142,19 @@ export async function listSavedQueryTeams(
   hostApi: Pick<PluginUiHostApi, 'executeAction'>,
   signal: AbortSignal,
 ): Promise<readonly SavedQueryTeam[]> {
-  const page = TeamsPageV1Schema.parse(
-    await hostApi.executeAction(
-      TEAM_LIST_ACTION_ID_V1,
-      { v: 1, scope: 'member', archived: 'active' },
-      { signal },
-    ),
-  );
-  return page.items.map((team) => ({ id: team.id, name: team.name }));
+  const teams: SavedQueryTeam[] = [];
+  let cursor: string | null = null;
+  do {
+    signal.throwIfAborted();
+    const page = TeamsPageV1Schema.parse(
+      await hostApi.executeAction(
+        TEAM_LIST_ACTION_ID_V1,
+        { v: 1, scope: 'member', archived: 'active', ...(cursor === null ? {} : { cursor }) },
+        { signal },
+      ),
+    );
+    for (const { id, name } of page.items) teams.push({ id, name });
+    cursor = page.nextCursor;
+  } while (cursor !== null);
+  return teams;
 }

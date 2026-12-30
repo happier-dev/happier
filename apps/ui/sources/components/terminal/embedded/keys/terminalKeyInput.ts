@@ -13,9 +13,9 @@ const ARROW_FINAL: Readonly<Record<TerminalArrowDirection, string>> = { up: 'A',
 function controlCharacter(character: string): string {
     if (character === ' ' || character === '@') return '\u0000';
     if (character === '?') return '\u007f';
-    const code = character.toUpperCase().charCodeAt(0);
-    // A–Z and [ \ ] ^ _ map to 0x01–0x1f.
-    if (code >= 0x40 && code <= 0x5f) return String.fromCharCode(code & 0x1f);
+    const code = character.charCodeAt(0);
+    // ASCII letters and [ \ ] ^ _ map to control characters. Unicode case folding can expand a key.
+    if ((code >= 0x40 && code <= 0x5f) || (code >= 0x61 && code <= 0x7a)) return String.fromCharCode(code & 0x1f);
     return character;
 }
 
@@ -30,9 +30,9 @@ export function applyTerminalKeyModifiers(data: string, modifiers: TerminalKeyMo
 }
 
 /** Cursor keys; a latched modifier uses xterm's `CSI 1;<mod>` form (⌥ = 3, Ctrl = 5, both = 7). */
-export function terminalArrowSequence(direction: TerminalArrowDirection, modifiers: TerminalKeyModifiers): string {
+export function terminalArrowSequence(direction: TerminalArrowDirection, modifiers: TerminalKeyModifiers, applicationCursorMode = false): string {
     const parameter = 1 + (modifiers.alt ? 2 : 0) + (modifiers.ctrl ? 4 : 0);
-    return parameter === 1 ? `\u001b[${ARROW_FINAL[direction]}` : `\u001b[1;${parameter}${ARROW_FINAL[direction]}`;
+    return parameter === 1 ? `\u001b${applicationCursorMode ? 'O' : '['}${ARROW_FINAL[direction]}` : `\u001b[1;${parameter}${ARROW_FINAL[direction]}`;
 }
 
 export type TerminalRailKey =

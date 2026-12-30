@@ -10,7 +10,7 @@ const TURNS = [
   { you: 'Ask which day they want it.', agent: 'Days added. Mondays you’re closed.', other: 'Just ask for a name and a day.', then: 'Two fields. It fits on a small phone.' },
   { you: 'Make it feel like our shop.', agent: 'Warm colours, and the cake on top.', other: 'Make it feel like a magazine.', then: 'Big type, one cake a page.' },
 ];
-const SETTLED = 1, EVERY = 8;
+const SETTLED = 1, EVERY = 7;
 const CAKE = '<svg viewBox="0 0 120 92" aria-hidden="true"><path class="k1" d="M10 44h100v34q0 8-8 8H18q-8 0-8-8z"/><path class="k2" d="M10 58h100v9H10z"/><path class="k3" d="M10 44q0-14 14-14h72q14 0 14 14v6q-6 9-12 0t-13 0-13 0-13 0-13 0-13 0-12 0-11 0z"/><g class="k4"><circle cx="38" cy="25" r="6.5"/><circle cx="60" cy="22" r="6.5"/><circle cx="82" cy="25" r="6.5"/></g></svg>';
 /** The four pages: the one you had, and the one each fork leads to. */
 const PAGES = [
@@ -28,7 +28,7 @@ export const html = `<div class="fk" style="--at:${SETTLED}"><div class="fk__g" 
   <div class="fk__r" data-w="b"><div aria-hidden="true">${TURNS.map((_, i) => page(i + 1, i === SETTLED)).join('')}</div><p><b>Cake orders (fork 1)</b><span data-from>Forked at message ${SETTLED + 1}</span></p></div></div>`;
 
 export function mount(host) {
-  const el = host.querySelector('.fk'), turns = [...el.querySelectorAll('.fk__o li')], keys = [...el.querySelectorAll('.fk__o button')], said = el.querySelector('.fk__you'), reply = el.querySelector('.fk__re'), then = reply.querySelector('span'), pages = [...el.querySelectorAll('[data-w="b"] .fk__pg')], from = el.querySelector('[data-from]'); let at = SETTLED, since = -9, next = EVERY - 2;
+  const el = host.querySelector('.fk'), turns = [...el.querySelectorAll('.fk__o li')], keys = [...el.querySelectorAll('.fk__o button')], said = el.querySelector('.fk__you'), reply = el.querySelector('.fk__re'), then = reply.querySelector('span'), pages = [...el.querySelectorAll('[data-w="b"] .fk__pg')], from = el.querySelector('[data-from]'); let at = SETTLED, since = -9, next = 0.3;
   const go = (i, t) => {
     at = i; since = t; next = t + EVERY; el.style.setProperty('--at', i); set(from, `Forked at message ${i + 1}`);
     turns.forEach((n, k) => { n.toggleAttribute('data-off', k >= i); keys[k].setAttribute('aria-pressed', String(k === i)); }); if (STILL) show(9);
@@ -36,9 +36,9 @@ export function mount(host) {
   /** Your own message first, as it was; then it is taken back and written again, the agent answers, and the page appears. */
   const show = (k) => {
     const { you, other, then: answer } = TURNS[at]; let same = 0; while (you[same] === other[same]) same++;
-    const back = clamp((k - 1.3) / 0.6), on = clamp((k - 2) / 1.2), done = k > 3.6;
-    if (k < 1.9) typed(said, you, 1 - back * (1 - same / you.length)); else typed(said, other, (same + (other.length - same) * on) / other.length);
-    el.toggleAttribute('data-writing', !done && k > 1.2); reply.toggleAttribute('data-on', done); if (done) set(then, answer); pages.forEach((p, n) => p.toggleAttribute('data-on', k > 4 && n === at));
+    const back = clamp((k - 0.7) / 0.5), on = clamp((k - 1.3) / 1.1), done = k > 2.7;
+    if (k < 1.2) typed(said, you, 1 - back * (1 - same / you.length)); else typed(said, other, (same + (other.length - same) * on) / other.length);
+    el.toggleAttribute('data-writing', !done && k > 0.6); reply.toggleAttribute('data-on', done); if (done) set(then, answer); pages.forEach((p, n) => p.toggleAttribute('data-on', k > 3 && n === at));
   };
   const scene = timeline({ el, frame(t) { if (STILL) return show(9); if (t > next) go((at + 1) % 3, t); show(t - since); } });
   keys.forEach((key, i) => { key.onclick = () => { go(i, scene.t); next = scene.t + 20; scene.redraw(); }; });

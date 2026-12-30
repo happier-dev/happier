@@ -1,6 +1,8 @@
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { getSessionDraftDocumentField } from './sessionDraftDocumentFields';
 
+export const SESSION_DRAFT_STORAGE_PREFIX = 'session-drafts-repository-v1:';
+
 type SerializedSessionDraftScope = Readonly<Record<string, unknown> & { v: 1 | 2; replicas: Record<string, unknown> }>;
 
 function sessionDraftJsonValuesEqual(left: unknown, right: unknown): boolean {

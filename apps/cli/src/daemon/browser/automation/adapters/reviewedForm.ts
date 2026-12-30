@@ -5,7 +5,7 @@ import { browserContextSensitiveElementPredicate } from '@happier-dev/protocol/b
 import { parseLocator, type ParsedLocator } from '@happier-dev/protocol/browser/automation/locators';
 
 import { SYNTHESIZE_SELECTOR } from '../../context/cdp/snapshotEvaluators';
-import { synthesizeLocatorElementsExpression } from '../locators';
+import { synthesizeLocatorTargetExpression } from '../locators';
 
 /**
  * Page expressions behind a reviewed submit: read what a submit control would send, click it only while the page
@@ -32,20 +32,34 @@ const PAGE = `
     return controlsOf(field.form).filter(other => other instanceof HTMLInputElement
       && !['checkbox', 'radio', 'range', 'color', 'file'].includes(other.type)).length <= 1 ? field : null;
   };
-  // A field stands for its form only where no send button is on screen.
-  const mayReview = control => isSubmit(control) || shown(control) && enterSends(control) === control;
+  // The buttons this control can stand for, null for a send without one. A field stands for Enter only where no send
+  // button is on screen, and for a held form of the page's own making exactly as the page sent it.
+  const waysToSend = control => {
+    if (sendsForm(control)) return isSubmit(control) ? [control] : [];
+    if (!control.form || !shown(control) || !controlsOf(control.form).includes(control)) return [];
+    const byPage = globalThis.happierSentByPage?.get(control.form);
+    return [...(enterSends(control) === control ? [sendButton(control.form) ?? null] : []),
+      ...(byPage === null || byPage?.form === control.form ? [byPage] : [])];
+  };
+  const releaseForms = () => {
+    const held = globalThis.happierHeldForms;
+    held?.listening.abort();
+    globalThis.happierHeldForms = undefined;
+    return held;
+  };
   const describedIds = field => ['aria-errormessage', 'aria-describedby'].flatMap(name => (attribute(field, name) ?? '').split(/\\s+/)).filter(Boolean);
   const labelOf = field => {
     const labels = Array.from(field.labels ?? []).map(label => {
       const copy = label.cloneNode(true);
-      // A wrapping label may also hold the control and its error; neither names the field.
+      // A wrapping label may also hold the control, its value and its error; neither names the field.
       copy.querySelectorAll('*').forEach(nested => {
-        if (nested.matches('input,select,textarea,button,[role="alert"]') || describedIds(field).includes(nested.id)) nested.remove();
+        if (nested.matches('input,select,textarea,button,output,[role="alert"]') || describedIds(field).includes(nested.id)) nested.remove();
       });
       return text(copy.textContent);
     }).filter(Boolean).join(' ');
     return labels || text(attribute(field, 'aria-label')) || text(attribute(field, 'placeholder')) || text(attribute(field, 'name'));
   };
+  const reviewedFields = form => controlsOf(form).filter(field => field.type !== 'radio' || field.checked);
   const valueOf = field => {
     if (isSensitive(field)) return null;
     if (field instanceof HTMLSelectElement) return Array.from(field.selectedOptions).map(option => text(option.textContent)).join(', ');
@@ -53,27 +67,44 @@ const PAGE = `
     if (field.type === 'file') return Array.from(field.files ?? []).map(file => file.name).join(', ');
     return field.value;
   };
-  const submitButton = control => sendsForm(control) ? control : sendButton(control.form);
   const submitAction = (control, button) => {
     const override = button ? attribute(button, 'formaction') : null;
     return new URL((override ?? attribute(control.form, 'action')) || location.href, document.baseURI);
+  };
+  // What is sent and how, beyond what the question shows. This never leaves the page's isolated world.
+  const sentAs = (control, button) => {
+    const chosen = (own, from) => ((button && attribute(button, own)) ?? attribute(control.form, from) ?? '').toLowerCase();
+    const method = chosen('formmethod', 'method');
+    const values = field => field instanceof HTMLSelectElement
+      ? Array.from(field.selectedOptions).filter(option => !option.matches(':disabled')).map(option => option.value) : [field.value];
+    const fields = reviewedFields(control.form);
+    const choices = fields.filter(field => field instanceof HTMLSelectElement
+      || ['checkbox', 'radio'].includes(field.type) && field.checked);
+    // A control without a name isn't sent.
+    return JSON.stringify([
+      submitAction(control, button).href, !!button,
+      // Whether a picked file's content goes along depends on the encoding of a posted form.
+      ...(method === 'post' ? [method, chosen('formenctype', 'enctype')] : [method === 'dialog' ? method : 'get']),
+      fields.map(field => attribute(field, 'name') || null),
+      ...[...choices, ...(button ? [button] : [])].filter(field => attribute(field, 'name')).map(field => [attribute(field, 'name'), values(field)]),
+    ]);
   };
   const readForm = (control, button, action) => {
     return {
       destination: /^https?:$/.test(action.protocol) ? action.origin + action.pathname : action.protocol,
       control: !button ? labelOf(control) : text(attribute(button, 'aria-label'))
         || text(button instanceof HTMLInputElement ? button.value || button.alt : button.textContent),
-      fields: controlsOf(control.form).filter(field => field.type !== 'radio' || field.checked)
-        .map(field => ({ label: labelOf(field), value: valueOf(field) })),
+      fields: reviewedFields(control.form).map(field => ({ label: labelOf(field), value: valueOf(field) })),
     };
   };
-  const rememberProposal = (control, id) => {
-    const button = submitButton(control);
+  const rememberProposal = (control, id, button = waysToSend(control)[0]) => {
     const action = submitAction(control, button);
-    const previous = globalThis.happierFormProposal;
-    const formReviewId = previous?.action === action.href ? previous.id : id;
-    // Keep the full URL inside this document's isolated world. Only an opaque reference leaves it.
-    globalThis.happierFormProposal = { action: action.href, id: formReviewId };
+    // Every form that was read stays known, so a question that still waits survives a read of another form.
+    // Keep the full URL and the sent values inside this document's isolated world. Only an opaque reference leaves it.
+    const proposals = globalThis.happierFormProposals ??= new Map();
+    const sent = sentAs(control, button);
+    const formReviewId = [...proposals].find(([, known]) => known === sent)?.[0] ?? id;
+    proposals.set(formReviewId, sent);
     return { form: readForm(control, button, action), formReviewId };
   };
   const described = field => describedIds(field)
@@ -85,15 +116,53 @@ const PAGE = `
     .filter(shown).map(notice => text(notice.textContent)).filter(Boolean);
 `;
 
-const locate = (locator: ParsedLocator): string => synthesizeLocatorElementsExpression(locator);
+/**
+ * From here on a form that the page sends stays: its `submit` event ends before the page hears it. A step can turn its
+ * own button into a send button, so a look before the press doesn't tell. A page that sends without that event is not held.
+ */
+export function holdSentFormsExpression(): string {
+  return `(() => {
+    ${PAGE}
+    releaseForms();
+    const listening = new AbortController();
+    const held = globalThis.happierHeldForms = { listening, sent: null, watch: root => {
+      root.addEventListener('submit', event => {
+        if (!(event.target instanceof HTMLFormElement)) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        held.sent = { form: event.target, submitter: event.submitter ?? null };
+        (globalThis.happierSentByPage ??= new WeakMap()).set(held.sent.form, held.sent.submitter);
+      }, { capture: true, signal: listening.signal });
+    } };
+    held.watch(window);
+    // Back can bring this document back as it was left.
+    window.addEventListener('pagehide', releaseForms, { signal: listening.signal });
+    return true;
+  })()`;
+}
+
+/** Ends the hold. The form it kept back comes as the page sent it, `null` where nothing on screen can stand for that; `false` when it kept none. */
+export function releaseHeldFormExpression(): string {
+  return `(() => {
+    ${PAGE}
+    ${SYNTHESIZE_SELECTOR}
+    const sent = releaseForms()?.sent;
+    if (!sent) return false;
+    const control = [...(sent.submitter ? [sent.submitter] : []), ...controlsOf(sent.form)].find(control => waysToSend(control).includes(sent.submitter));
+    return control ? { ...rememberProposal(control, ${JSON.stringify(randomUUID())}, sent.submitter), locator: synth(control) } : null;
+  })()`;
+}
+
+const locate = (locator: ParsedLocator): string => synthesizeLocatorTargetExpression(locator, false);
 
 export function readReviewedFormExpression(locator: ParsedLocator): string {
   return `(() => {
     ${PAGE}
-    const controls = ${locate(locator)};
-    if (controls.length !== 1) return 'selector_not_found';
-    return mayReview(controls[0]) ? rememberProposal(controls[0], ${JSON.stringify(randomUUID())})
-      : sendsForm(controls[0]) ? 'policy_denied' : 'unsupported_action';
+    const target = ${locate(locator)};
+    if ('errorCode' in target) return target.errorCode;
+    const control = target.element;
+    return waysToSend(control).length > 0 ? rememberProposal(control, ${JSON.stringify(randomUUID())})
+      : sendsForm(control) ? 'policy_denied' : 'unsupported_action';
   })()`;
 }
 
@@ -107,15 +176,20 @@ export function readSentFormExpression(
   locator?: ParsedLocator,
 ): string {
   const key = step === 'Enter' || step === 'Space';
-  const hit = locator ? `(${locate(locator)})[0]` : 'find(document)';
+
   const find = typeof step === 'string' ? 'root.activeElement' : `root.elementFromPoint(${step.x}, ${step.y})`;
   return `(() => {
     ${PAGE}
     ${SYNTHESIZE_SELECTOR}
+    if (globalThis.happierHeldForms?.sent) return null; // The step already led to a send; no further press.
     const find = root => ${find};
-    let hit = ${hit};
+    ${locator ? `const target = ${locate(locator)};
+    if ('errorCode' in target) return target.errorCode;` : ''}
+    let hit = ${locator ? 'target.element' : 'find(document)'};
     ${locator ? '' : 'while (hit?.shadowRoot && find(hit.shadowRoot) && find(hit.shadowRoot) !== hit) hit = find(hit.shadowRoot);'}
     if (!hit) return false;
+    // A submit inside a shadow tree never leaves it, and the form can be in any tree around the pressed element.
+    for (let root = hit.getRootNode(); root instanceof ShadowRoot; root = root.host.getRootNode()) globalThis.happierHeldForms?.watch(root);
     const control = ${key
       ? `isSubmit(hit) ? hit : ${step === 'Enter' ? 'enterSends(hit)' : 'null'}`
       : `[hit.closest('button,input'), hit.closest('label')?.control].find(isSubmit)`};
@@ -130,32 +204,37 @@ export function reviewedClickExpression(
 ): string {
   const check = 'form' in reviewed
     ? `const changed = ${JSON.stringify(reviewed.formReviewId === undefined ? 'policy_denied' : 'reviewed_form_changed')};
-    const proposal = globalThis.happierFormProposal;
-    const button = submitButton(control);
-    const action = submitAction(control, button);
-    if (proposal?.action !== action.href) return changed;
-    ${reviewed.formReviewId === undefined ? '' : `if (proposal.id !== ${JSON.stringify(reviewed.formReviewId)}) return changed;`}
-    if (JSON.stringify(readForm(control, button, action)) !== ${JSON.stringify(serializeBrowserReviewedFormV1(reviewed.form))}) return changed;`
-    : `const fields = ${locate(parseLocator(reviewed.field.locator))};
-    if (fields.length !== 1) return 'selector_not_found';
-    const [input] = fields;
+    const proposals = globalThis.happierFormProposals ?? new Map();
+    const button = ways.find(button => {
+      const sent = sentAs(control, button);
+      return ${reviewed.formReviewId === undefined ? '[...proposals.values()].includes(sent)'
+      : `proposals.get(${JSON.stringify(reviewed.formReviewId)}) === sent`}
+        && JSON.stringify(readForm(control, button, submitAction(control, button))) === ${JSON.stringify(serializeBrowserReviewedFormV1(reviewed.form))};
+    });
+    if (button === undefined) return changed;`
+    : `const [button] = ways;
+    const field = ${locate(parseLocator(reviewed.field.locator))};
+    if ('errorCode' in field) return field.errorCode;
+    const input = field.element;
     if (!(input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement)
       || input.form !== control.form
       || input.type === 'password' || !input.isConnected || input.matches(':disabled')
       || input.value !== ${JSON.stringify(reviewed.field.value)}) return 'policy_denied';`;
   return `(() => {
     ${PAGE}
-    const controls = ${locate(parseLocator(locator))};
-    if (controls.length !== 1) return 'selector_not_found';
-    const [control] = controls;
-    if (!mayReview(control)) return 'policy_denied';
+    releaseForms(); // A step that broke off may have left its hold.
+    const target = ${locate(parseLocator(locator))};
+    if ('errorCode' in target) return target.errorCode;
+    const control = target.element;
+    const ways = waysToSend(control);
+    if (ways.length === 0) return 'policy_denied';
     ${check}
     ${'form' in reviewed ? `globalThis.happierReviewedForm = {
       form: control.form, seen: [...fieldErrors(control.form), ...notices()],
       skipValidation: control.form.noValidate || button?.formNoValidate === true,
     };` : ''}
     if (isSubmit(control)) HTMLElement.prototype.click.call(control);
-    else HTMLFormElement.prototype.requestSubmit.call(control.form, sendButton(control.form));
+    else HTMLFormElement.prototype.requestSubmit.call(control.form, ...(button ? [button] : []));
     return 'activated';
   })()`;
 }
@@ -173,8 +252,8 @@ export function reviewedOutcomeExpression(locator: string, form: BrowserReviewed
     if (document.readyState !== 'complete') return waiting;
     const held = globalThis.happierReviewedForm;
     const seen = held?.seen ?? [];
-    const found = ${locate(parseLocator(locator))};
-    const form = held && shown(held.form) ? held.form : found.length === 1 && found[0].form && shown(found[0].form) ? found[0].form : null;
+    const candidate = held && shown(held.form) ? held.form : (${locate(parseLocator(locator))}).element?.form;
+    const form = candidate && shown(candidate) ? candidate : null;
     const unseen = notice => !seen.includes(notice);
     const fresh = notices().filter(unseen);
     const alerted = notices(ALERTS).some(unseen);

@@ -3,7 +3,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
-import { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../crypto/accountMlDsa65.js';
+import { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../crypto/accountMlDsa65WireSizes.js';
 import { decodeBase64, readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, XWING_BOX_V1_OVERHEAD_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { ContentPublicKeyFingerprintSchema } from '../machines/identity/contentPublicKeyFingerprint.js';
@@ -27,15 +27,19 @@ export const ENCRYPTED_STORED_CONTENT_SCHEMA = z.strictObject({
 });
 export const PLAIN_STORED_CONTENT_SCHEMA = z.strictObject({ t: z.literal('plain'), v: PluginJsonValueV2Schema });
 
-export const AutomationTriggerInstallationRecipientV1Schema = lazyZodSchema(() => z.strictObject({
+const triggerRecipientBox = () => ({
   recipientFingerprint: ContentPublicKeyFingerprintSchema,
   sealedContent: z.string().check(z.refine(value => {
     const length = readCanonicalPaddedBase64DecodedLength(value);
     return length !== null && length > XWING_BOX_V1_OVERHEAD_BYTES
       && decodeBase64(value.slice(0, 4))[0] === ENCRYPTED_DATA_KEY_OTHER_TAG;
   })),
-  signature: canonicalMachineInstallationKeySchema(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES),
-}));
+});
+
+export const AutomationTriggerInstallationRecipientV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ ...triggerRecipientBox(), signature: canonicalMachineInstallationKeySchema(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES) }),
+  z.strictObject({ ...triggerRecipientBox(), keptTag: canonicalMachineInstallationKeySchema(32) }),
+]));
 
 export const AutomationEncryptedTriggerEvidenceEnvelopeV1Schema = lazyZodSchema(() => z.strictObject({
   ...ENCRYPTED_STORED_CONTENT_SCHEMA.shape,

@@ -26,7 +26,7 @@ import { isLocalServiceSupervisorControlled } from './localServiceEntryActions';
 import { readLocalServiceLogOccurrence, selectLocalServiceOccurrenceTarget, type LocalServiceLogOccurrence } from './localServiceOccurrenceActions';
 import { resolveListenersLostService, resolveLocalServiceOccurrenceFault } from '@/sync/domains/local/services/serviceFailure';
 import type { DescribeServiceDeclaration, ServiceRow } from '@/sync/domains/local/services/serviceRow';
-import type { ServiceRowOpenHandler } from './ServiceRowView';
+import { formatServiceRowDisplayAddress, type ServiceRowOpenHandler } from './ServiceRowView';
 import { useLocalServiceEntryActions } from './useLocalServiceEntryActions';
 import { useLocalServiceLiveFeeds } from './useLocalServiceLiveFeeds';
 import { useLocalServicePresentationFeatures } from './useLocalServicePublicPreviewFeature';
@@ -238,10 +238,19 @@ export function LocalServicesSurfaceHost(props: LocalServicesSurfaceHostProps): 
             },
         };
     };
-    const viewBody = worktree && shownView !== 'servers' ? (
-        openApp: LocalServiceOpenApp | null,
-        serviceRows: readonly ServiceRow[],
-    ) => (
+    const openRunningService = (serviceRows: readonly ServiceRow[]): LocalServiceOpenApp | null => {
+        const open = props.onOpenServiceInBrowser;
+        if (!checkout || !open) return null;
+        const row = serviceRows.find(candidate => candidate.status === 'running'
+            && candidate.primaryAction?.kind === 'open'
+            && candidate.target.workspace
+            && resolveWorkspaceRefByAddress([checkout], candidate.target.workspace).kind === 'resolved');
+        if (row?.primaryAction?.kind !== 'open') return null;
+        const target = row.primaryAction.openTarget;
+        return { name: row.title, address: formatServiceRowDisplayAddress(row) ?? row.title,
+            open: async () => open(target) };
+    };
+    const viewBody = worktree && shownView !== 'servers' ? (serviceRows: readonly ServiceRow[]) => (
         <React.Suspense fallback={null}>
             <LazyLocalServiceCaptureView
                 lifetime={captureLifetime}
@@ -250,7 +259,7 @@ export function LocalServicesSurfaceHost(props: LocalServicesSurfaceHostProps): 
                 active={presented}
                 machineName={machine.sentenceName ?? t('machine.thisMachineInSentence')}
                 onShowServers={showServers}
-                openApp={openApp}
+                openApp={openRunningService(serviceRows)}
                 nativeLogs={shownView === 'logs' && serverId && checkout ? (
                     <WorktreeNativeLogs
                         key={checkout.id}

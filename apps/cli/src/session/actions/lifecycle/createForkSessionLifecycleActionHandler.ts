@@ -131,7 +131,7 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
         return await withCliReadRecoveryHistory({ credentials, admittedCurrentness: accountEncryptionCurrentness,
             ...(context?.signal ? { signal: context.signal } : {}),
         }, async history => {
-            const { ownerMetadata: parentMetadata } = await openSessionForRead({
+            const { ownerMetadata: parentMetadata, crypto: parentCrypto } = await openSessionForRead({
                 credentials,
                 rawSession: parentSession,
                 accountEncryptionMode: accountEncryptionCurrentness.mode,
@@ -193,8 +193,8 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
             if (forkPoint.type === 'seq') {
                 try {
                     ({ cutoffSeqInclusive: effectiveCutoffSeqInclusive, firstPrompt, draftPrompt } = await resolveForkCutoffSeqInclusive({
-                        credentials, parentSessionId, parentRawSession: parentSession,
-                        targetSeqInclusive: forkPoint.upToSeqInclusive, history,
+                        credentials, parentSessionId, parentCrypto,
+                        targetSeqInclusive: forkPoint.upToSeqInclusive,
                     }));
                 } catch (error) {
                     if (isAuthenticationError(error)) throw error;
@@ -265,7 +265,10 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
             }
             if (context?.signal?.aborted) return cancelled();
 
-            let forkVisualCutoffSeqInclusive = effectiveCutoffSeqInclusive;
+            const seedNativeVisuals = (childSessionId: string) => seedForkVisualsBestEffort({
+                credentials, sourceSessionId: parentSessionId, childSessionId,
+                sourceRawSession: parentSession, sourceMetadata: parentMetadata, history,
+            });
             const forkPromise = (async (): Promise<ForkLifecycleResult> => {
                 if (!await isCurrent()) return requesterUnavailable();
                 const spawnNonce = createStableSpawnNonce('session.fork', forkAttemptIdentity);
@@ -301,7 +304,7 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
                     });
                     if (nativeForkOpen) {
                         if (nativeForkOpen.ok) {
-                            forkVisualCutoffSeqInclusive = nativeForkOpen.cutoffSeqInclusive ?? effectiveCutoffSeqInclusive;
+                            await seedNativeVisuals(nativeForkOpen.childSessionId);
                             return { ok: true, childSessionId: nativeForkOpen.childSessionId };
                         }
                         if (requestedStrategy !== 'auto'
@@ -337,7 +340,10 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
                         spawnSession,
                         stopSession: params.handlers.stopSession,
                     });
-                    if (surfaceFork) return surfaceFork;
+                    if (surfaceFork) {
+                        if (surfaceFork.ok) await seedNativeVisuals(surfaceFork.childSessionId);
+                        return surfaceFork;
+                    }
                     if (context?.signal?.aborted) return cancelled();
                 }
 
@@ -384,12 +390,7 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
                     ...(context?.signal ? { signal: context.signal } : {}),
                     deps: params.deps,
                 });
-            })().then(async result => {
-                if (result.ok && !firstPrompt) await seedForkVisualsBestEffort({ credentials, sourceSessionId: parentSessionId,
-                    cutoffSeqInclusive: forkVisualCutoffSeqInclusive, childSessionId: result.childSessionId,
-                    sourceRawSession: parentSession, sourceMetadata: parentMetadata, history });
-                return result;
-            }).catch((error: unknown): ForkLifecycleResult => {
+            })().catch((error: unknown): ForkLifecycleResult => {
                 if (isForkRequestCancellation(context?.signal, error)) {
                     return cancelled();
                 }

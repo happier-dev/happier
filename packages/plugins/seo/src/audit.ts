@@ -51,9 +51,7 @@ export function auditCrawl(snapshot: Snapshot, rules: readonly SeoCheckPolicy[] 
         report('ai_search_bot_blocked', `${bot.agent} is blocked by robots.txt.`, [snapshot.crawl.servingUrl]);
     }
     if (snapshot.llms?.brokenLinks.length) report('broken_llms_link', 'Links in llms.txt returned errors.', snapshot.llms.brokenLinks);
-    // A sitemap longer than the crawl's limits was read as far as they allow; the crawl already says that it stopped early.
-    const readToLimit = snapshot.crawl.truncated && snapshot.pages.some(page => page.inSitemap);
-    if (snapshot.crawl.sitemapStatus === 'inconclusive' && !readToLimit) report('sitemap_inconclusive', 'Sitemap discovery was inconclusive.', [snapshot.crawl.servingUrl]);
+    if (snapshot.crawl.sitemapStatus === 'inconclusive') report('sitemap_inconclusive', 'Sitemap discovery was inconclusive.', [snapshot.crawl.servingUrl]);
     if (snapshot.llms?.status === 'inconclusive') report('llms_inconclusive', 'The llms.txt probe was inconclusive.', [snapshot.crawl.servingUrl]);
     const detailPruned = snapshot.pages.length < snapshot.crawl.pagesTotal;
     const graph = checkCrawlGraph({ pages: snapshot.pages, links: snapshot.links, root: snapshot.crawl.servingUrl,

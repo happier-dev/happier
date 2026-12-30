@@ -1,3 +1,5 @@
+import { parseScmPatchPaths, splitUnifiedDiffByFile } from '@happier-dev/plugin-sdk/scm';
+
 export type SaplingDiffStats = Readonly<{
     pendingAdded: number;
     pendingRemoved: number;
@@ -5,45 +7,36 @@ export type SaplingDiffStats = Readonly<{
 }>;
 
 export function parseGitPatchDiffStats(diff: string): ReadonlyMap<string, SaplingDiffStats> {
-    const stats = new Map<string, { pendingAdded: number; pendingRemoved: number; isBinary: boolean }>();
-    let currentPath: string | null = null;
+    const stats = new Map<string, SaplingDiffStats>();
 
-    const ensure = (path: string) => {
-        const existing = stats.get(path);
-        if (existing) return existing;
-        const created = { pendingAdded: 0, pendingRemoved: 0, isBinary: false };
-        stats.set(path, created);
-        return created;
-    };
+    for (const patch of splitUnifiedDiffByFile(diff, { preserveText: true })) {
+        if (!patch.startsWith('diff --git ')) continue;
+        const metadata: string[] = [];
+        let inHunk = false;
+        let isBinary = false;
+        let pendingAdded = 0;
+        let pendingRemoved = 0;
 
-    const lines = diff.split(/\r?\n/g);
-    for (const line of lines) {
-        if (line.startsWith('diff --git ')) {
-            const match = /^diff --git a\/(.+?) b\/(.+)$/.exec(line);
-            currentPath = match ? (match[2] || match[1] || null) : null;
-            if (currentPath) ensure(currentPath);
-            continue;
+        for (const line of patch.split(/\r?\n/g)) {
+            if (line.startsWith('GIT binary patch') || line.startsWith('Binary files ')) {
+                isBinary = true;
+                break;
+            }
+            if (line.startsWith('@@ -')) {
+                inHunk = true;
+                continue;
+            }
+            if (!inHunk) {
+                metadata.push(line);
+                continue;
+            }
+
+            if (line[0] === '+') pendingAdded += 1;
+            if (line[0] === '-') pendingRemoved += 1;
         }
 
-        if (!currentPath) continue;
-
-        if (line.startsWith('GIT binary patch') || line.startsWith('Binary files ')) {
-            ensure(currentPath).isBinary = true;
-            continue;
-        }
-
-        if (!line) continue;
-        const first = line[0];
-        if (first !== '+' && first !== '-') continue;
-
-        // Skip diff headers.
-        if (line.startsWith('+++') || line.startsWith('---')) continue;
-
-        const entry = ensure(currentPath);
-        if (entry.isBinary) continue;
-
-        if (first === '+') entry.pendingAdded += 1;
-        else entry.pendingRemoved += 1;
+        const path = parseScmPatchPaths(metadata.join('\n')).at(-1);
+        if (path !== undefined) stats.set(path, { pendingAdded, pendingRemoved, isBinary });
     }
 
     return stats;

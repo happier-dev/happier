@@ -543,56 +543,27 @@ describe('createLocalActivityBadgeSnapshotSelector', () => {
             lastViewedSessionSeq: 5,
             seq: 50,
             updatedAt: 2_000,
-            pendingUserActionRequestCount: 1,
-            pendingRequestObservedAt: 2_000,
             metadata: { path: '/repo', host: 'local' },
         });
-        const first = selector(createStorageState({
-            sessions: { session1: session },
-            sessionListIndexByServerId: {
-                server1: [{ type: 'session', sessionId: 'session1', serverId: 'server1', serverName: undefined }],
-            },
-            sessionMessages: {
-                session1: createSessionMessages({ messagesVersion: 1 }),
-            },
-        }));
-
-        const second = selector(createStorageState({
+        const pending = createPermissionMessage(2_000);
+        const answered: Message = pending.kind === 'tool-call' ? {
+            ...pending,
+            tool: { ...pending.tool, state: 'completed', completedAt: 2_002,
+                permission: { id: 'request-permission', status: 'approved', kind: 'permission' } },
+        } : pending;
+        const read = (message: Message, messagesVersion: number) => selector(createStorageState({
             sessions: { session1: session },
             sessionListIndexByServerId: {
                 server1: [{ type: 'session', sessionId: 'session1', serverId: 'server1', serverName: undefined }],
             },
             sessionMessages: {
                 session1: createSessionMessages({
-                    messageIdsOldestFirst: ['message6'],
-                    messagesById: {
-                        message6: {
-                            kind: 'tool-call',
-                            id: 'message6',
-                            localId: null,
-                            createdAt: 2_001,
-                            children: [],
-                            tool: {
-                                id: 'request1',
-                                name: 'AskUserQuestion',
-                                state: 'error',
-                                input: { q: 'continue?' },
-                                createdAt: 2_001,
-                                startedAt: 2_001,
-                                completedAt: 2_002,
-                                description: null,
-                                permission: {
-                                    id: 'request1',
-                                    status: 'canceled',
-                                    kind: 'user_action',
-                                },
-                            },
-                        },
-                    },
-                    messagesVersion: 2,
+                    messageIdsOldestFirst: [message.id], messagesById: { [message.id]: message }, messagesVersion,
                 }),
             },
         }));
+        const first = read(pending, 1);
+        const second = read(answered, 2);
 
         expect(first.localBadgeState.count).toBe(1);
         expect(second).not.toBe(first);

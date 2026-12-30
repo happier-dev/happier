@@ -21,26 +21,39 @@ import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { runScmCommand, runWithScmCommandRunner } from '@/scm/runtime';
-import type { Metadata, UserMessage } from '@/api/types';
+import type { Metadata, PermissionMode, UserMessage } from '@/api/types';
 import { createHappierActionIngressExecutor } from '@/agent/permissions/happierActionPermission';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { registerPermissionModeMessageQueueBinding } from '@/agent/runtime/permissions/bindModeQueue';
 import { combinePermissionModeQueuedPrompts, type PermissionModeQueuedPrompt, type PermissionModeQueuedPromptMode } from '@/agent/runtime/permissions/queuedPrompt';
 import { SessionInputRequestV2Schema, settleSessionInputRequestV2, withSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { areSameAgentRoutingIdentity, getAgentCore, type BundledAgentId, type SessionModeKind } from '@happier-dev/agents';
+import { SESSION_WAKE_SCHEDULE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
 
-async function openSession(binding?: SessionTeamCredentialBindingIntentV1, connectedAccounts: NonNullable<AgentSessionOpenRequest['connectedAccounts']> = [], runtimeAuth?: AgentSessionRuntime['runtimeAuth'], attached = false, realtimeConversation?: AgentSessionRealtimeConversation, exec?: ExecService) {
-    const agentId = 'acme-applied-reader';
+async function openSession(binding?: SessionTeamCredentialBindingIntentV1, connectedAccounts: NonNullable<AgentSessionOpenRequest['connectedAccounts']> = [], runtimeAuth?: AgentSessionRuntime['runtimeAuth'], attached = false, realtimeConversation?: AgentSessionRealtimeConversation, exec?: ExecService, permissionFixture?: { agentId: BundledAgentId; getPermissionMode: () => PermissionMode }) {
+    const agentId = permissionFixture?.agentId ?? 'acme-applied-reader';
     const contributions = createExternalContributionFixtures(agentId);
+    const agent = permissionFixture
+        ? getResolvedContributionRegistry().agents.find(candidate => areSameAgentRoutingIdentity(candidate.id, agentId))
+        : contributions.agent;
+    if (!agent?.pluginId) throw new Error(`Missing Agent contribution for ${agentId}`);
     const listeners = new Set<(event: AgentSessionRuntimeEvent) => void>();
     const nativeSession: AgentSessionRuntime & { realtimeConversation?: AgentSessionRealtimeConversation } = {
         send: async () => ({ status: 'admitted' }),
+        ...(permissionFixture ? {
+            cancel: async () => ({ status: 'notRunning' as const }),
+            updateConfiguration: async () => ({ status: 'applied' as const, changed: [] }),
+            compact: async () => ({ status: 'admitted' as const }),
+        } : {}),
         watch: listener => { listeners.add(listener); return { dispose: () => { listeners.delete(listener); } }; }, dispose: async () => undefined,
         ...(runtimeAuth ? { runtimeAuth } : {}),
         ...(realtimeConversation ? { realtimeConversation } : {}),
     };
     const plan = await createNativeAgentRuntimeSessionPlan({
         runtime: { sessions: { open: async () => nativeSession } },
-        lease: createLease(agentId), backend: contributions.backend, agent: contributions.agent,
+        lease: { ...createLease(agentId), pluginId: agent.pluginId },
+        backend: { ...contributions.backend, provenance: agent.provenance, source: agent.source, pluginId: agent.pluginId }, agent,
         createSessionHostServiceOwners: () => createSessionHostServiceOwners(),
         ...(exec ? { createInvocationServices: async () => ({ ...createUnavailablePluginServices(), exec }) } : {}),
         // Runner materialization is out-of-process custody, not a replacement of host logic.
@@ -77,7 +90,7 @@ async function openSession(binding?: SessionTeamCredentialBindingIntentV1, conne
     const created = await plan.config.createSessionRuntime({
         directory: '/tmp/applied-reader', metadata: {}, machineId: 'machine-1', session,
         transcriptSession: {}, messageBuffer: {}, mcpServers: {}, permissionHandler: { cancelByPluginTurn: async () => undefined },
-        getPermissionMode: () => 'default', setThinking: () => undefined, memoryRecallGuidanceEnabled: false,
+        getPermissionMode: permissionFixture?.getPermissionMode ?? (() => 'default'), setThinking: () => undefined, memoryRecallGuidanceEnabled: false,
     } as never);
     const resolved = resolveHostSessionRuntimeFactoryResult(created);
     // Match the host loop's native-runtime-or-operations projection of existing hook controls.
@@ -86,6 +99,72 @@ async function openSession(binding?: SessionTeamCredentialBindingIntentV1, conne
 }
 
 describe('native accepted-open applied selection', () => {
+    it.each(['muse', 'opencode'] as const)('uses the active turn mode for %s Actions', async agentId => {
+        const capability = getAgentCore(agentId);
+        expect(capability.tools.delivery).toBe('native_mcp');
+        expect(capability.tools.mcpToolControl).toBeUndefined();
+        let sessionMode: PermissionMode = 'yolo';
+        let activeMode: PermissionMode = sessionMode;
+        let sessionModeKind: SessionModeKind | null = null;
+        const { created, session, emit } = await openSession(undefined, [], undefined, false, undefined, undefined, {
+            agentId, getPermissionMode: () => activeMode,
+        });
+        const unsubscribe = created.operations.subscribeRuntimeEvents(() => undefined);
+        const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(mode => mode.permissionMode, {
+            batcher: combinePermissionModeQueuedPrompts,
+        });
+        const storedMessage = vi.fn<(message: UserMessage) => void>();
+        registerPermissionModeMessageQueueBinding({
+            session: { sessionId: session.sessionId, onUserMessage: handler => { storedMessage.mockImplementation(handler); },
+                updateMetadata: (updater: (value: Metadata) => Metadata) => updater(session.getMetadataSnapshot() as Metadata) },
+            queue, getCurrentPermissionMode: () => sessionMode, setCurrentPermissionMode() {},
+        });
+        const readWitness = () => created.operations.readActiveTurnAdmissionWitness?.() ?? null;
+        const ingress = createHappierActionIngressExecutor({
+            executor: { execute: async (_id, _input, context) => ({ ok: true, result: context?.callerPermissionMode }) },
+            readPermission: () => ({ mode: sessionMode, witness: readWitness(), sessionModeKind }),
+        });
+        let sequence = 0;
+        const runTurn = async (messageMode?: PermissionMode) => {
+            const localId = `input-${sequence}`;
+            const turnId = `turn-${sequence}`;
+            storedMessage({ role: 'user', localId, content: { type: 'text', text: 'Schedule a reminder.' },
+                ...(messageMode ? { meta: { permissionMode: messageMode } } : {}) });
+            const queued = await queue.waitForMessagesAndGetAsString();
+            if (!queued) throw new Error('Stored input did not enter the Session queue');
+            activeMode = queued.mode.permissionMode;
+            await created.operations.sendTurnPrompt(queued.message.text, { turnId, localId: queued.message.localId,
+                ...(queued.message.causalPermissionAuthority ? { causalPermissionAuthority: queued.message.causalPermissionAuthority } : {}) });
+            emit({ kind: 'input-accepted', sequence: ++sequence, sessionId: session.sessionId, emittedAtMs: sequence,
+                inputIds: [localId], delivery: { kind: 'newTurn', turnId } });
+            emit({ kind: 'turn-start', sequence: ++sequence, sessionId: session.sessionId, emittedAtMs: sequence, turnId, startedBy: 'host' });
+            expect(readWitness()?.callerPermissionMode).toBe(activeMode);
+            expect(readWitness()?.causalPermissionAuthority).toBeUndefined();
+            const result = await ingress.execute(SESSION_WAKE_SCHEDULE_ACTION_ID_V1, { sessionId: session.sessionId });
+            emit({ kind: 'turn-complete', sequence: ++sequence, sessionId: session.sessionId, emittedAtMs: sequence, turnId });
+            expect(readWitness()).toBeNull();
+            return result;
+        };
+        const readOnly = { ok: false, errorCode: 'permission_exceeds_ceiling',
+            error: 'permission_exceeds_ceiling: This Action is unavailable in read-only mode.' };
+        try {
+            await expect(runTurn('read-only')).resolves.toEqual(readOnly);
+            await expect(runTurn()).resolves.toEqual({ ok: true, result: 'yolo' });
+            await expect(runTurn('yolo')).resolves.toEqual({ ok: true, result: 'yolo' });
+            await expect(runTurn('default')).resolves.toEqual({ ok: true, result: 'default' });
+            sessionMode = 'safe-yolo';
+            await expect(runTurn('yolo')).resolves.toEqual({ ok: true, result: 'safe-yolo' });
+            sessionMode = 'read-only';
+            await expect(runTurn('yolo')).resolves.toEqual(readOnly);
+            sessionMode = 'yolo';
+            sessionModeKind = 'ask-first';
+            await expect(runTurn('yolo')).resolves.toEqual({ ok: true, result: 'default' });
+            sessionModeKind = 'plan';
+            await expect(runTurn('yolo')).resolves.toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling',
+                error: expect.stringContaining('unavailable in plan mode') });
+        } finally { unsubscribe(); await created.operations.resetOrDisposeRuntime(); }
+    });
+
     it.each([undefined, EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID])(
         'saves advice from a stored Machine-admitted verify turn without approving a decision (profile: %s)',
         async approvalProfileId => {

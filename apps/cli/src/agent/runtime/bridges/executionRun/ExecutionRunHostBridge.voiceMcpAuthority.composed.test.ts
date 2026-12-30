@@ -565,7 +565,7 @@ describe('OpenCode Voice authority through shared MCP', () => {
               return;
             }
             const result = await rpc.handleRequest({ method: packet.method, params: packet.params, requestId: packet.requestId,
-              authorization: { kind: 'session.write', sessionId: session.sessionId },
+              authorization: { kind: 'session.write', sessionId: session.sessionId, authority: 'sessionOwner' },
               callerAuthority: execution ? resolveExternalActionRootInvocationAuthority(execution.authorization) : 'account_automation',
               // Home sends the Machine it admitted with every attached Run start.
               ...(packet.method === `${session.sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}` ? { machineAdmission: {

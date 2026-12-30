@@ -121,7 +121,7 @@ export const MarkdownBlockView = React.memo((props: MarkdownBlockViewProps) => {
         return <RenderOptionsBlock items={block.items} first={props.first} last={props.last} selectable={props.selectable} onOptionPress={props.onOptionPress} onOptionLongPress={props.onOptionLongPress} textStyle={props.textStyle} findRanges={props.findOptionRanges} />;
     } else if (block.type === 'image') {
         if (!props.images || !props.imageDocument || props.imageSourceStart === undefined) return null;
-        return <MarkdownImageBlock sourceStart={props.imageSourceStart} destination={block.destination} document={props.imageDocument} images={props.images} scope={props.imageScope} />;
+        return <MarkdownImageBlock sourceStart={props.imageSourceStart} destination={block.destination} document={props.imageDocument} images={props.images} scope={props.imageScope} selectable={props.selectable} findRanges={props.findRanges} />;
     } else if (block.type === 'table') {
         return <RenderTableBlock headers={block.headers} rows={block.rows} alignments={block.alignments} first={props.first} last={props.last} selectable={props.selectable} onLinkPress={props.onLinkPress} textStyle={props.textStyle} variant={props.variant} profile={props.profile} streamingReveal={props.streamingReveal} streamingRevealPreset={props.streamingRevealPreset} agentTexMath={props.agentTexMath} findRanges={props.findTableRanges} />;
     }

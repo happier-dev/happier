@@ -60,9 +60,13 @@ describe('LegacyAcpToolRuntime', () => {
         }
     });
 
-    it.each(['completed', 'cancelled'] as const)(
-        'keeps the recorded Grok pending description out of a %s result without output',
-        (status) => {
+    it.each([
+        { status: 'completed', finish: 'without content', content: undefined },
+        { status: 'completed', finish: 'with empty content', content: [] },
+        { status: 'cancelled', finish: 'during approval', content: undefined },
+    ] as const)(
+        'keeps the recorded Grok pending description on the call when $status $finish',
+        ({ status, content }) => {
             const { runtime, messages } = createFixture();
             const [start, pending] = grokRefusedTool.Session;
             const update = pending!.params.update;
@@ -74,18 +78,20 @@ describe('LegacyAcpToolRuntime', () => {
                     runtime.markRunningAfterPermission(update.toolCallId);
                     runtime.handleRawUpdate({
                         sessionUpdate: 'tool_call_update', toolCallId: update.toolCallId, status,
+                        ...(content ? { content } : {}),
                     });
                 } else {
                     runtime.terminalizeCall(update.toolCallId, status);
                 }
 
-                expect(messages.filter(message => message.type === 'tool-call').at(-1)).toMatchObject({
+                expect.soft(messages.filter(message => message.type === 'tool-call').at(-1)).toMatchObject({
                     args: { _acp: { content: update.content } },
                 });
                 const results = messages.filter(message => message.type === 'tool-result');
                 expect(results).toHaveLength(1);
                 expect(results[0]!.isError).toBe(status === 'cancelled');
-                expect(JSON.stringify(results[0]!.result)).not.toContain(update.content![0]!.content.text);
+                expect.soft(JSON.stringify(results[0]!.result)).not.toContain(update.content![0]!.content.text);
+                if (status === 'completed') expect(results[0]!.result).not.toHaveProperty('output');
             } finally {
                 runtime.dispose();
             }

@@ -5,14 +5,14 @@ import { hideAppSplash, scheduleHideAppSplashOnNextFrame } from '@/boot/hideAppS
 import { loadAsync as loadExpoFontsAsync } from 'expo-font';
 import { loadBundledFontAssets } from '@/constants/bundledFonts';
 import { Ionicons } from '@expo/vector-icons';
-import { Slot, Stack, type ErrorBoundaryProps } from 'expo-router';
+import { Slot, Stack, usePathname, type ErrorBoundaryProps } from 'expo-router';
 import { useCurrentRoutePathname, useCurrentRoutePathnameSelector, useCurrentRouteSegments } from '@/components/appShell/workspace/currentRouteLocation';
 import { ctx } from 'expo-router/_ctx';
 import { registerWorkspaceRouteContext } from '@/components/appShell/workspace/workspaceRouteContext';
 import { preloadWorkspaceDestinationBody } from '@/components/appShell/workspace/WorkspaceDestinationBody';
 import {
     PUSH_NOTIFICATION_BUNDLED_SOUND_FILES, PUSH_NOTIFICATION_ANDROID_CHANNEL_IDS, resolveAndroidNotificationSoundName, } from '@happier-dev/protocol/push/pushNotificationActions';
-import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { TokenStorage, homeAccountCredentialScope, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { isWelcomeRoute } from '@/auth/routing/authRouting';
 import { AuthProvider, InjectedAuthProvider, ConcurrentSessionCacheRuntime, useAuth } from '@/auth/context/AuthContext';
 import { WebServerOverrideGate } from '@/components/navigation/root/RootLayoutRedirectGate';
@@ -81,7 +81,8 @@ import { AppLaunchState, LaunchCurtain } from '@/components/appShell/workspace/A
 import { finishLaunchCurtain, useLaunchCurtainHold, useLaunchDestinationBodyMounted, useLaunchUsable } from '@/boot/launchCurtain';
 import { createDeferredMount } from '@/boot/createDeferredMount';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
-import { prepareWarmCacheStorage } from '@/sync/domains/state/warmCachePersistence';
+import { preparePluginUiProjectionWarmCacheEntries, prepareWarmCacheStorage } from '@/sync/domains/state/warmCachePersistence';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { installTauriMcpBridgeOnce } from '@/desktop/mcp/maybeInstallTauriMcpBridge';
 import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
 import { isTerminalConnectWebPathname } from '@/utils/path/terminalConnectUrl';
@@ -106,6 +107,7 @@ import { AppPresentationPlatformProvider } from '@/components/ui/presentation/Ap
 import { CompanionNoDragRegionProvider } from '@/components/companion/interaction/CompanionNoDragRegion';
 import { isPersonalHomeBootstrapRuntimeHost } from '@/utils/platform/personalHomeBootstrapHost';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
+import { EMBED_PREVIEW_PATH } from '@/embed/preview/embedPreviewRoute';
 
 // Primary shell wrappers and embed roots must load without waiting on launchUsable so they never hold up the first destination.
 const DeferredPersonalHomeBootstrapRuntimeMount = createDeferredMount<Readonly<{ children: React.ReactNode }>>(
@@ -730,6 +732,7 @@ function EmbedRootLayout() {
 }
 
 function EmbedAppBoot() {
+    const pathname = usePathname();
     const [ready, setReady] = React.useState(false);
     const [error, setError] = React.useState<Error | null>(null);
     React.useEffect(() => {
@@ -758,7 +761,7 @@ function EmbedAppBoot() {
     }, []);
     if (error) throw error;
     if (!ready) return null;
-    return <DeferredEmbedAppShell />;
+    return pathname === EMBED_PREVIEW_PATH ? <Slot /> : <DeferredEmbedAppShell />;
 }
 
 function FullAppRootLayout() {
@@ -856,6 +859,11 @@ const AppBootWelcomeShellLayoutBridge = React.memo(function AppBootWelcomeShellL
     return props.children(isWelcomeRoute(segments) ? undefined : props.onAcknowledgeLayout);
 });
 
+function prepareBrowserCredentialWarmCache(credentials: AuthCredentials): void {
+    const scope = homeAccountCredentialScope(browserAppWindow?.homeId ?? getActiveServerSnapshot().serverId, credentials.token);
+    if (scope) void preparePluginUiProjectionWarmCacheEntries(scope.serverId, scope.accountId);
+}
+
 function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
     //
     // Init sequence
@@ -939,6 +947,7 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
                         serverId: browserAppWindow.homeId, accountId: browserAppWindow.accountId,
                     }, receivePrepared),
             prepareWarmCache: prepareWarmCacheStorage,
+            ...(Platform.OS === 'web' ? { prepareCredentialWarmCache: prepareBrowserCredentialWarmCache } : {}),
             waitForWarmCache: Platform.OS === 'ios' || Platform.OS === 'android',
             prepareSessionDrafts: prepareSessionDraftPersistenceStorage,
             prepareTranslations: () => preloadTranslations(),

@@ -7,6 +7,7 @@ import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayout
 import { t } from '@/text';
 
 import { AgentInputChipPickerSurface } from './AgentInputChipPickerSurface';
+import type { AgentInputChipPickerSelectionHandler } from './AgentInputChipPickerTypes';
 import type { AgentInputChipPickerOption } from './AgentInputChipPickerPanel';
 
 export type AgentInputChipPickerPopoverProps = Readonly<{
@@ -18,12 +19,13 @@ export type AgentInputChipPickerPopoverProps = Readonly<{
     showCloseButton?: boolean;
     options: ReadonlyArray<AgentInputChipPickerOption>;
     selectedOptionId?: string | null;
-    onSelect: (id: string) => void;
+    onSelect: AgentInputChipPickerSelectionHandler;
     onRequestClose: () => void;
     applyLabel?: string;
     railWidth?: number;
     railMaxWidth?: number | `${number}%`;
     detailPaneHeaderAccessory?: React.ReactNode;
+    footer?: React.ReactNode;
     detailContentOwnsScroll?: boolean;
     maxHeightCap?: number;
     maxWidthCap?: number;
@@ -70,6 +72,7 @@ function OpenAgentInputChipPickerPopover(props: AgentInputChipPickerPopoverProps
                     railWidth={props.railWidth}
                     railMaxWidth={props.railMaxWidth}
                     detailPaneHeaderAccessory={props.detailPaneHeaderAccessory}
+                    footer={props.footer}
                     detailContentOwnsScroll={props.detailContentOwnsScroll}
                     maxHeight={maxHeight}
                     hostWidth={maxWidth}

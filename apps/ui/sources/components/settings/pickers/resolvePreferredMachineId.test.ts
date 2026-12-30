@@ -16,6 +16,21 @@ it('ranks only selectable machines online while retaining remembered offline lau
     expect(resolvePreferredLaunchMachineId({ ...input, machines: [machines[0]!] })).toBe('offline');
 });
 
+it('uses a remaining computer when preferred and recent machine ids are absent', () => {
+    const computer = createMachineFixture({ id: 'remaining', active: false, activeAt: 1 });
+    const input = {
+        preferredMachineId: 'removed-preference',
+        recentMachinePaths: [{ machineId: 'removed-history' }],
+    };
+    expect(resolvePreferredLaunchMachineId({ ...input, machines: [] })).toBeNull();
+    expect(listPreferredMachineIds({ ...input, machines: [computer] })).toEqual(['remaining']);
+    expect(resolvePreferredLaunchMachineId({ ...input, machines: [computer] })).toBe('remaining');
+    expect(resolvePreferredLaunchMachineId({
+        ...input,
+        machines: [createAnsweredMachineFixture({ id: 'remaining', activeAt: Date.now() })],
+    })).toBe('remaining');
+});
+
 it('defaults to an owned computer instead of a recent managed guest or shared machine', () => {
     const computer = createMachineFixture({ id: 'computer' });
     const guest = createMachineFixture({ id: 'guest', managedMachineRef: { homeId: 'home', managedId: 'managed' } });

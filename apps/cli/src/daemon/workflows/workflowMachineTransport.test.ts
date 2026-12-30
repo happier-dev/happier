@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import { randomBytes } from 'node:crypto';
+import { isRecord } from '@happier-dev/protocol/common/records';
+import { freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ArtifactJsonCreateHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
@@ -616,7 +620,7 @@ describe('Workflow Run native Machine admission', () => {
     const mounted = await createAuthoredAdmittedPluginRuntimeFixture({
       plugins: [{ manifest: databaseWorkbench.manifest, files: {
         [daemonEntrypoint]: 'export function activate() {}',
-        ...Object.fromEntries(databaseWorkbench.manifest.contributes.resources.flatMap(resource =>
+        ...Object.fromEntries((databaseWorkbench.manifest.contributes.resources ?? []).flatMap(resource =>
           'path' in resource && typeof resource.path === 'string' ? [[resource.path, '{}']] : [])),
       },
         instantiateCommittedModule: () => ({ activate: databaseWorkbench.activate }) }],
@@ -636,7 +640,7 @@ describe('Workflow Run native Machine admission', () => {
               const path = new URL(url).pathname;
               if (path === '/v1/plugins/availability/collection-writers/claim') return { status: 200, data: {} };
               if (path !== '/v1/plugins/data/query') throw new Error(`Unexpected Account Data request ${path}`);
-              catalogueReads.push(config?.headers?.Authorization);
+              catalogueReads.push(isRecord(config?.headers) ? config.headers.Authorization : undefined);
               return { status: 200, data: { rows: [], changeCursor: 0 } };
             },
           },
@@ -659,8 +663,9 @@ describe('Workflow Run native Machine admission', () => {
       }
       if (path === WORKFLOW_RUN_STORAGE_HTTP_PATH) {
         expect(config?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
-        if (body.operation === 'get') return { status: 200, data: await runStorage.execute(body) };
-        if (body.operation === 'invocations.get') {
+        if (!isRecord(body)) throw new Error('Expected a Workflow storage request');
+        if (body.operation === 'get') return { status: 200, data: await runStorage.execute({ ...body, operation: body.operation }) };
+        if (body.operation === 'invocations.get' && typeof body.invocationId === 'string') {
           const row = await store.readInvocationBindingRow(body.invocationId);
           if (!row) throw new Error('Expected the saved invocation');
           const { id: recordId, sequence, parentRecordId, memberOrdinal, attempt } = row.index;
@@ -674,7 +679,7 @@ describe('Workflow Run native Machine admission', () => {
       }
       if (path !== '/v1/artifacts') throw new Error(`Unexpected Home POST ${path}`);
       expect(config?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
-      publishedApproval = { ...body, ownerAccountId: accountId, access: 'owner', publicAudience: 'none',
+      publishedApproval = { ...ArtifactJsonCreateHttpInputV1Schema.parse(body), ownerAccountId: accountId, access: 'owner', publicAudience: 'none',
         encryptionMode: mode, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
       return { status: 200, data: { ...publishedApproval, created: true } };
     });
@@ -765,20 +770,27 @@ describe('Workflow Run native Machine admission', () => {
         });
         // The signed App ingress has opened only the catalogue result and sent it with the decision.
         const decidingAccountId = decision === 'other requester' ? 'other-account' : accountId;
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'app-decision-root',
+          binding: { accountId: decidingAccountId, custodianAccountId: 'machine-owner', serverIdentityId: homeId,
+            machineId, installationId, accountEncryptionMode: mode,
+            authentication: { kind: 'account', tokenEpoch: 0 }, actionId: 'approval.request.decide',
+            requestId: 'app-decision', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId } },
+        });
+        const requesterAccountProjection = {
+          accountId: decidingAccountId, serverId, accountEncryptionMode: mode,
+          projectAccountRowCipher: {
+            open() { throw new Error('Replaying the saved catalogue must not open Project rows'); },
+          },
+          isCurrent: async () => true,
+          readArtifact: async () => null,
+          [requesterActionContext]: {
+            savedSecretOperationContext: {},
+            invocation: { requesterPolicy: { pluginData: [{ pluginId: databaseWorkbench.manifest.id, kv: [], result: appCatalogue }] } },
+          },
+        };
         const result = await replay({ artifactId, decision: decision === 'reject' ? 'reject' : 'approve',
           context: { surface: 'ui', authority: 'present_user', runtimeAccountId: decidingAccountId, serverIdentityId: homeId,
-            externalActionExecutionAuthorization: {
-              binding: { accountId: decidingAccountId, serverIdentityId: homeId,
-                authentication: { kind: 'account', actorAccountId: decidingAccountId }, actionId: 'approval.request.decide' },
-              requesterAccountProjection: {
-                [requesterActionContext]: {
-                  savedSecretOperationContext: {},
-                  invocation: {
-                    requesterPolicy: { pluginData: [{ pluginId: databaseWorkbench.manifest.id, kv: [], result: appCatalogue }] },
-                  },
-                },
-              },
-            } as NonNullable<import('@happier-dev/protocol').ActionExecutorContext['externalActionExecutionAuthorization']>,
+            externalActionExecutionAuthorization: { ...authorization, requesterAccountProjection },
           },
         });
         if (!result) throw new Error('Missing approval replay result');
@@ -794,13 +806,13 @@ describe('Workflow Run native Machine admission', () => {
       definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'action', id: 'list', actionId,
         input: { scope: { kind: 'literal', value: { kind: 'catalog' } } } }] },
       context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
-        workspaceTarget: { project: workspace }, authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+        workspaceTarget: { project: workspace }, authorization: { principal: { kind: 'host' } },
         origin: { kind: 'direct', actionPolicy: { surface: 'ui', authority: 'present_user' }, authenticatedStarterV1: { requestRef: 'app-run-now',
           requester: { serverId: homeId, accountId } } } },
       admission: { kind: 'user' },
       effects: { resolveTargetAvailability: async () => true, readActionContract: async id => {
         const definition = listDefinitions().find(definition => definition.id === id);
-        return definition?.inputSchema && definition.outputSchema ? { inputSchema: definition.inputSchema, outputSchema: definition.outputSchema } : null;
+        return definition ? freezeWorkflowActionContractV1(definition) : null;
       } },
     });
     if (!accepted.ok) throw new Error(accepted.error.code);

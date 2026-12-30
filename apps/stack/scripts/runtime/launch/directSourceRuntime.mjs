@@ -1,9 +1,8 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync } from 'node:fs';
-import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
@@ -89,54 +88,54 @@ export function resolveDirectSourceRuntimeLaunch({ repoDir, component, stackBase
       HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR: join(stackBaseDir, 'cache', 'direct-source-tsx') } } };
 }
 
-const GENERATED_FILES_CHECK = 'apps/cli/scripts/build-owned/bundledPlugins/actionSurfaceParity.ts';
+const PLUGIN_TOOLS = 'apps/cli/scripts/build-owned';
 
-/** A landing's generated files follow it some minutes later. A process started in between serves broken plugin pages, so
- * its preparation waits here and the one that runs stays. Only the shared folder, which has the note, gets them. */
-export async function waitForGeneratedFiles({ repoDir, stackBaseDir, env = process.env, signal, logger = console,
-  retryMs = 60_000, sayAfterMs = 10 * 60_000 }) {
-  const note = join(repoDir, '.project/tmp/P03-ASSESS-1223/NOW.md');
-  if (!existsSync(note) || !existsSync(join(repoDir, GENERATED_FILES_CHECK))) return;
-  const { runCapture } = await import('../../utils/proc/proc.mjs');
-  // An installed Stack has no such file, and no note either.
-  const { writeOwnLine } = await import('../../../../../scripts/landed/ownLine.mjs');
-  const code = `const { readBundledManifestFindings } = await import(${JSON.stringify(pathToFileURL(join(repoDir, GENERATED_FILES_CHECK)).href)});
-    console.log(JSON.stringify(readBundledManifestFindings()));`;
-  const mark = `${basename(stackBaseDir)} (writes this line itself):`;
-  const startedAt = Date.now();
-  let waiting = false;
+/** The folder whose `assets/bundled-plugin-manifests` fit the source this daemon loads: the checkout's when they do, which
+ * a schema edited or landed a moment ago prevents, else the Stack's own, which the generator writes when needed. That
+ * takes about three minutes, and the daemon that runs stays up meanwhile. */
+async function preparePluginManifestRoot({ repoDir, stackBaseDir, env, signal, logger }) {
+  const checkout = join(repoDir, 'apps/cli');
+  const check = join(repoDir, PLUGIN_TOOLS, 'bundledPlugins/actionSurfaceParity.ts');
+  if (!stackBaseDir || !existsSync(check)) return checkout;
+  const { run, runCapture } = await import('../../utils/proc/proc.mjs');
+  const output = join(stackBaseDir, 'cache', 'direct-plugin-manifests');
+  const own = join(output, 'apps/cli');
+  const nodeEnv = { ...env, HAPPIER_SOURCE_RUNTIME_ONE_SHOT: '1',
+    HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR: join(stackBaseDir, 'cache', 'direct-source-tsx') };
+  const code = `const { readBundledManifestFindings } = await import(${JSON.stringify(pathToFileURL(check).href)});
+    console.log(JSON.stringify(${JSON.stringify([checkout, own])}.map(root => {
+      try { return readBundledManifestFindings(root); } catch (error) { return [error.message]; }
+    })));`;
+  const made = `${output}.${process.pid}`;
   try {
-    for (;;) {
-      let findings;
-      try {
-        findings = JSON.parse(await runCapture(process.execPath,
-          sourceBuildNodeArgs({ repoDir, scriptPath: '--input-type=module', args: ['-e', code] }),
-          { cwd: repoDir, signal, env: { ...env, HAPPIER_SOURCE_RUNTIME_ONE_SHOT: '1',
-            HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR: join(stackBaseDir, 'cache', 'direct-source-tsx') } }));
-      } catch (error) {
-        signal?.throwIfAborted();
-        logger.warn(`[local] could not compare the generated files with their sources: ${error.err?.trim() || error.message}`);
-        return;
-      }
-      if (!findings.length) return;
-      const behind = `the generated files are behind the landed sources (${findings[0]}${findings.length > 1 ? `, ${findings.length - 1} more` : ''})`;
-      if (!waiting) logger.log(`[local] ${behind}; waiting for the generator, what runs stays up`);
-      waiting = true;
-      if (Date.now() - startedAt >= sayAfterMs) {
-        const plugin = /^@happier-dev\/plugins-(\S+)/u.exec(findings[0])?.[1];
-        const landing = plugin && (await runCapture('git', ['log', '-1', '--no-merges', '--format=%h %s (Lane: %(trailers:key=Lane,valueonly,separator=%x2C))',
-          '--', `packages/plugins/${plugin}`], { cwd: repoDir, env, signal }).catch(() => '')).trim();
-        writeOwnLine(note, mark, `not started anew since ${new Date(startedAt).toISOString().slice(11, 16)}Z: ${behind}${landing ? `. Last landing in that plugin: ${landing}` : ''}`);
-      }
-      await delay(retryMs, undefined, { signal }).catch(() => signal.throwIfAborted());
+    const [stored, last] = JSON.parse(await runCapture(process.execPath,
+      sourceBuildNodeArgs({ repoDir, scriptPath: '--input-type=module', args: ['-e', code] }), { cwd: repoDir, signal, env: nodeEnv }));
+    if (!stored.length) return checkout;
+    const behind = `the stored plugin manifests don't fit the source (${stored[0]}${stored.length > 1 ? `, ${stored.length - 1} more` : ''})`;
+    if (!last.length) {
+      logger.log(`[local] ${behind}; using this Stack's own`);
+      return own;
     }
+    logger.log(`[local] ${behind}; writing this Stack's own, about three minutes`);
+    await run(process.execPath, sourceBuildNodeArgs({ repoDir, scriptPath: join(repoDir, PLUGIN_TOOLS, 'generateBundledPluginEntries.ts'),
+      args: ['--mode', 'write', '--daemon-projections', '--daemon-output-root', made] }), { cwd: repoDir, env: nodeEnv, signal,
+      stdio: ['ignore', 'ignore', 'inherit'], captureFailureDiagnostic: true, terminateGroupOnExit: true });
+    await rm(output, { recursive: true, force: true });
+    await rename(made, output);
+    return own;
+  } catch (error) {
+    signal?.throwIfAborted();
+    logger.warn(`[local] could not prepare plugin manifests of this Stack's own, using the stored ones: ${error.err?.trim() || error.message}`);
+    return checkout;
   } finally {
-    if (waiting) writeOwnLine(note, mark);
+    await rm(made, { recursive: true, force: true });
   }
 }
 
 /** Prepare host Session executables and bundled plugin screens before launching the daemon. */
-export async function prepareDirectSourceDaemonLaunch({ repoDir, stackBaseDir, env = process.env, signal }) {
+export async function prepareDirectSourceDaemonLaunch({ repoDir, stackBaseDir, env = process.env, signal, logger = console }) {
+  // Always named, so that a daemon which starts its own successor passes on what this start chose.
+  const manifests = { HAPPIER_SOURCE_RUNTIME_PLUGIN_MANIFEST_ROOT: await preparePluginManifestRoot({ repoDir, stackBaseDir, env, signal, logger }) };
   // Source-runtime fixtures can omit the entire native source closure.
   if (existsSync(join(repoDir, PROCESS_CUSTODY_ROOT)) || existsSync(join(repoDir, IROH_NATIVE_ROOT, 'rust'))) {
     const { prepareNativeCustody, prepareIrohNodeAddon } = await import('../../../../cli/scripts/prepareNativeCustody.ts');
@@ -174,7 +173,7 @@ export async function prepareDirectSourceDaemonLaunch({ repoDir, stackBaseDir, e
         import('../../build/source_revision_tree.mjs'), import('../../build/source_revision_install.mjs'),
       ]);
       await prepareSourceCliPluginUiInOwnProcess({ repoDir, compilerDir: fileURLToPath(new URL('../../../../../', import.meta.url)),
-        treesRoot: sourceRevisionTreesRoot(stackBaseDir), env, signal });
+        treesRoot: sourceRevisionTreesRoot(stackBaseDir), env: { ...env, ...manifests }, signal });
     } catch (error) {
       // The publisher reports individual plugin failures. Its own failure is
       // optional too: a Computer still has to accept ordinary Sessions.
@@ -182,7 +181,8 @@ export async function prepareDirectSourceDaemonLaunch({ repoDir, stackBaseDir, e
       console.error(redactFailureDiagnostic(`[source-ui] Unable to prepare bundled plugin screens: ${error.message}`, env));
     }
   }
-  return resolveDirectSourceRuntimeLaunch({ repoDir, stackBaseDir, component: 'daemon' });
+  const prepared = resolveDirectSourceRuntimeLaunch({ repoDir, stackBaseDir, component: 'daemon' });
+  return { ...prepared, launch: { ...prepared.launch, env: { ...prepared.launch.env, ...manifests } } };
 }
 
 const SQLITE_MIGRATIONS = 'apps/server/prisma/sqlite/migrations/';

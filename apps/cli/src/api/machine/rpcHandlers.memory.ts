@@ -10,6 +10,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 import { searchTier1Memory, searchTier2Memory } from '@/daemon/memory/searchMemory';
 import { getMemoryWindow } from '@/daemon/memory/getMemoryWindow';
+import { resolveDeepMemoryContentPolicy } from '@/daemon/memory/transcript/contentPolicy';
 import { openDeepIndexReader } from '@/daemon/memory/deepIndex/deepIndexDb';
 import { openSummaryShardIndexReader } from '@/daemon/memory/summaryShardIndexDb';
 import { resolveOperationalMemoryEmbeddingsSettings } from '@/daemon/memory/resolveOperationalMemoryEmbeddingsSettings';
@@ -341,7 +342,7 @@ export function registerMachineMemoryRpcHandlers(params: Readonly<{
       seqFrom: parsed.data.seqFrom,
       seqTo: parsed.data.seqTo,
       paddingMessages: memoryWorker.getSettings().hints.paddingMessagesOnVerify,
-      contentPolicy: settings.contentPolicy,
+      contentPolicy: settings.indexMode === 'deep' ? resolveDeepMemoryContentPolicy(settings) : settings.contentPolicy,
       ...(context?.signal ? { signal: context.signal } : {}),
     });
     return MemoryWindowV1Schema.parse(window);

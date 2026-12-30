@@ -2,11 +2,12 @@ import * as React from 'react';
 
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
-import type { UnseenUpdateCompletions } from './items/buildUpdatesSummary';
+import { isUpdateCompletionVisible, type UnseenUpdateCompletions } from './items/buildUpdatesSummary';
+import type { UpdateItem } from './items/updateItem';
 
 /**
  * Machine update completions the person has not seen yet, per server account. This is an in-memory
- * UI projection: opening Updates for one account clears only that account's projection.
+ * UI projection: Updates acknowledges the completions it shows for the current account.
  */
 let completionsByScope: ReadonlyMap<string, UnseenUpdateCompletions> = new Map();
 const NO_COMPLETIONS: UnseenUpdateCompletions = new Map();
@@ -35,10 +36,17 @@ export function recordUpdateCompleted(scope: ServerAccountScope, itemId: string,
     setCompletions(scope, next);
 }
 
-/** Opening this server account's Updates shows every result, so nothing of it is unseen afterwards. */
-export function markUpdateCompletionsSeen(scope: ServerAccountScope | null): void {
-    if (!scope || readUnseenUpdateCompletions(scope).size === 0) return;
-    setCompletions(scope, NO_COMPLETIONS);
+/** Acknowledge the completion facts the current Updates surface can show. */
+export function markUpdateCompletionsSeen(scope: ServerAccountScope | null, items: readonly UpdateItem[]): void {
+    const current = readUnseenUpdateCompletions(scope);
+    if (!scope || current.size === 0) return;
+    let next: Map<string, 'done' | 'pendingRemote'> | undefined;
+    for (const item of items) {
+        if (!isUpdateCompletionVisible(item, current.get(item.id))) continue;
+        next ??= new Map(current);
+        next.delete(item.id);
+    }
+    if (next) setCompletions(scope, next.size > 0 ? next : NO_COMPLETIONS);
 }
 
 function subscribe(listener: () => void): () => void {

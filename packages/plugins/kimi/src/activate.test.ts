@@ -22,7 +22,7 @@ describe('activate', () => {
       .toEqual({ systemTool: KIMI_ACP_COMMAND.toolId });
   });
 
-  it('exposes the custom Kimi ACP runtime with its interactive terminal surface', async () => {
+  it('exposes the custom Kimi ACP runtime', async () => {
     const activation = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
     try {
       const registration = activation.registration('agents', 'kimi');
@@ -31,14 +31,7 @@ describe('activate', () => {
         module: './agent/runtime/factory', export: 'createKimiAgentRuntime', runtimeApiVersion: 1,
       });
       expect(registration).not.toHaveProperty('terminal');
-      const runtime = await registration!.factory!({
-        plugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version },
-        agent: { id: 'kimi' }, signal: new AbortController().signal,
-      });
       expect(registration).not.toHaveProperty('cliSessionCommand');
-      await expect(runtime.surfaces?.terminal?.resolveLaunch({
-        sessionId: 'session', cwd: '/workspace', metadata: {}, modelSelection: null,
-      })).resolves.toMatchObject({ argv: [] });
     } finally {
       await activation.dispose();
     }

@@ -58,7 +58,7 @@ it('prerenders published monthly prices consistently across the site', async () 
             .toContain(`${usd(plusPrice.amountMinor)}/mo`);
         expect(featuresPage.querySelector('#r11-mega .r11-door[href="/features/self-hosting"]')?.textContent)
             .toContain(`${usd(plusPrice.amountMinor)}/mo`);
-        expect(page('/open').querySelector('#main')?.textContent).toContain(`Plus (${usd(plusPrice.amountMinor)} a month)`);
+        expect(page('/open').querySelector('main')?.textContent).toContain(`Plus (${usd(plusPrice.amountMinor)} a month)`);
     } finally {
         vi.unstubAllGlobals();
         vi.resetModules();
@@ -86,7 +86,7 @@ it('preserves published Plus limits without advertising a monthly price when non
         for (const teaser of [
             featuresPage.querySelector('main .r11-door[href="/features/self-hosting"]'),
             featuresPage.querySelector('#r11-mega .r11-door[href="/features/self-hosting"]'),
-            page('/open').querySelector('#funding .funding > li:first-child p'),
+            page('/open').querySelector('#funding .op-ways > li:first-child p'),
         ]) {
             expect(teaser).not.toBeNull();
             expect.soft(teaser?.textContent).not.toMatch(/\$\s*\d|\bPlus\b/);

@@ -17,6 +17,7 @@ import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } f
 import { DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentRollbackInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 
 import { act, standardCleanup } from '@/dev/testkit';
@@ -119,7 +120,7 @@ it('rejoins the signed rollback from a succeeded Receipt after the controller re
         const publication = context.externalActionExecutionAuthorization?.binding.deploymentCandidatePublication;
         return { input: DeploymentRollbackInputV1Schema.parse({ ...input, expectedRevision: environment.revision,
           targetLinkId: runtime.id, expectedTargetLinkRevision: runtime.revision,
-          contentArtifactId: publication?.contentArtifactId, contentHeaderVersion: 1, contentBodyVersion: 1 }), preview: review };
+          contentArtifactId: publication?.contentArtifactId, contentHeaderVersion: 1, contentBodyVersion: 1 }), preview: projectNativeJsonValueForTransport(review) };
       },
       deploymentAction: effect,
       runActionOperation: runOperation,

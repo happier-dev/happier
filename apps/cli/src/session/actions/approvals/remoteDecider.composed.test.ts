@@ -152,7 +152,7 @@ describe('signed SDK Design upload approval', () => {
             return result;
           },
           artifactAction,
-          approvalsWaitForDecision: async (args: Parameters<typeof coordinator.waitForDecision>[0]) => {
+          approvalsWaitForDecision: async (args) => {
             const result = coordinator.waitForDecision(args);
             waiting.resolve();
             const settled = await result;

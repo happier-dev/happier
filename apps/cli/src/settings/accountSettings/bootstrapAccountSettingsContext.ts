@@ -70,6 +70,7 @@ import {
 } from './accountSettingsVersion';
 import { createAccountSettingsScopeKey } from './accountSettingsScopeKey';
 import { ACCOUNT_SETTINGS_REQUEST_TIMEOUT_MS } from './accountSettingsRequestTimeout';
+import { readWithCommandHomeWait } from '@/api/client/silentHomeWait';
 import {
   isAccountSettingsEncryptionMaterialUnavailableError,
   requireAccountSettingsEncryptionCredentials,
@@ -204,16 +205,18 @@ async function requestAccountSettingsV2(
   const authorizationHeaders = resolveAuthorizationHeaders?.({ method: 'GET', path })
     ?? (resolveAuthorizationHeaders ? null : { Authorization: `Bearer ${credentials.token}` });
   if (!authorizationHeaders) throw createExternalActionHeaderRefusalError();
-  const response = await axios.get(`${resolveAccountSettingsHttpBaseUrl()}/v2/account/settings`, {
-    headers: {
-      ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
-      ...authorizationHeaders,
-      'Content-Type': 'application/json',
-    },
-    signal,
-    timeout: ACCOUNT_SETTINGS_REQUEST_TIMEOUT_MS,
-    validateStatus: () => true,
-  });
+  const serverUrl = resolveAccountSettingsHttpBaseUrl();
+  const response = await readWithCommandHomeWait(serverUrl, { timeoutMs: ACCOUNT_SETTINGS_REQUEST_TIMEOUT_MS, signal },
+    timeout => axios.get(`${serverUrl}${path}`, {
+      headers: {
+        ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+        ...authorizationHeaders,
+        'Content-Type': 'application/json',
+      },
+      signal,
+      timeout,
+      validateStatus: () => true,
+    }));
   if (response.status < 200 || response.status >= 300) {
     throw new AccountSettingsV2RequestError(response.status,
       readRetryLaterHints(AxiosHeaders.from(response.headers as Parameters<typeof AxiosHeaders.from>[0])));
@@ -415,9 +418,10 @@ export async function refreshActiveAccountSettingsFromServer(params: Readonly<{
   credentials: StoredCredentials;
   minSettingsVersion?: number | null;
   shouldCommit?: () => boolean;
+  signal?: AbortSignal;
   nowMs?: number;
 }>): Promise<AccountSettingsContext> {
-  const update = await requestAccountSettingsV2(params.credentials);
+  const update = await requestAccountSettingsV2(params.credentials, undefined, params.signal);
   const minimum = normalizeAccountSettingsVersionHint(params.minSettingsVersion);
   if (!shouldTreatVersionAsFresh(update.version, minimum)) {
     throw new AccountSettingsStaleError();
@@ -654,15 +658,17 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
           ? null
           : { Authorization: `Bearer ${credentials.token}` });
         if (!fallbackAuthorizationHeaders) throw createExternalActionHeaderRefusalError();
-        const response = await axios.get(`${resolveAccountSettingsHttpBaseUrl()}${path}`, {
-          headers: {
-            ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
-            ...fallbackAuthorizationHeaders,
-            'Content-Type': 'application/json',
-          },
-          signal,
-          timeout: 15_000,
-        });
+        const serverUrl = resolveAccountSettingsHttpBaseUrl();
+        const response = await readWithCommandHomeWait(serverUrl, { timeoutMs: ACCOUNT_SETTINGS_REQUEST_TIMEOUT_MS, signal },
+          timeout => axios.get(`${serverUrl}${path}`, {
+            headers: {
+              ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+              ...fallbackAuthorizationHeaders,
+              'Content-Type': 'application/json',
+            },
+            signal,
+            timeout,
+          }));
         const body = response.data as { settings: string | null; settingsVersion: number };
         const settingsVersion = typeof body?.settingsVersion === 'number' && Number.isFinite(body.settingsVersion)
           ? body.settingsVersion

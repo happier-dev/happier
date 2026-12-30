@@ -561,7 +561,10 @@ describe('ApiMachineClient machine admission transport', () => {
       withScmRuntime: targetKind === 'folder',
       withTargetChildRuntime: true, projectRowsFromHttp: true, targetCredentials: chosenCredentials,
       ...(copyToOwnComputer ? { targetMachineRpcContent: { mode: 'e2ee' as const, cipher: {
-        encryptRaw: async value => targetMachineCodec.encodeRpc(value),
+        encryptRaw: async value => {
+          if (targetMachineCodec.mode !== 'e2ee') throw new Error('Expected encrypted target Machine RPC content');
+          return targetMachineCodec.encodeRpc(value);
+        },
         decryptRaw: async ciphertext => targetMachineCodec.decodeRpc(ciphertext),
       } } } : {}),
       ...(encryptedGuest ? { credentials: sourceCredentials } : {}),
@@ -930,11 +933,11 @@ describe('ApiMachineClient machine admission transport', () => {
     sourceReceiver = makeReceiver(fixture.sourceRef.machineId, fixture.controller.installationId, parentKey, fixture.credentials);
     if (ownSource && !copyExpected) {
       const registerSourceHandler = sourceReceiver.registerHandler.bind(sourceReceiver);
-      vi.spyOn(sourceReceiver, 'registerHandler').mockImplementation((method, handler, options) => {
+      vi.spyOn(sourceReceiver, 'registerHandler').mockImplementation((method, handler) => {
         registerSourceHandler(method, (params, context) => {
           if (method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN) sourceHandlerEntered = true;
           return handler(params, context);
-        }, options);
+        });
       });
     }
     const chosenTarget = makeReceiver(fixture.targetChildRef.machineId, fixture.targetChildInstallationId, targetKey, chosenCredentials);

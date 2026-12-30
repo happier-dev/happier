@@ -49,6 +49,8 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
+import { joinMachinePath, normalizeAbsolutePath } from '@/utils/path/machinePath';
+import { isAtRoot, splitInputIntoDirectoryAndLeaf } from '@/utils/path/browseSegments';
 import { resolveAbsolutePath } from '@/utils/path/pathUtils';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
@@ -177,43 +179,6 @@ const styles = StyleSheet.create((theme) => ({
     },
 }));
 
-function normalizeAbsolutePath(path: string | null | undefined): string | null {
-    const value = path ?? '';
-    if (!value) return null;
-    if (value.startsWith('/')) return value.replace(/\/+$/g, '') || '/';
-    if (/^[A-Za-z]:[\\/]/.test(value)) {
-        return value.replace(/[\\/]+$/g, '') + (/[A-Za-z]:$/.test(value) ? '\\' : '');
-    }
-    return null;
-}
-
-function joinMachinePath(parentDirectoryPath: string, child: string): string {
-    if (!child) return parentDirectoryPath;
-
-    const normalizedAbsolute = normalizeAbsolutePath(child);
-    if (normalizedAbsolute) return normalizedAbsolute;
-
-    const leadingTrimmedChild = child.replace(/^[\\/]+/g, '');
-    const isWindows = /^[A-Za-z]:[\\/]/.test(parentDirectoryPath) || parentDirectoryPath.includes('\\');
-    if (isWindows) {
-        const parentIsDriveRoot = /^[A-Za-z]:[\\/]?$/.test(parentDirectoryPath);
-        if (parentIsDriveRoot) {
-            const root = parentDirectoryPath.endsWith('\\') || parentDirectoryPath.endsWith('/')
-                ? parentDirectoryPath
-                : `${parentDirectoryPath}\\`;
-            return normalizeAbsolutePath(`${root}${leadingTrimmedChild}`) ?? `${root}${leadingTrimmedChild}`;
-        }
-        const base = parentDirectoryPath.replace(/[\\/]+$/g, '');
-        return normalizeAbsolutePath(`${base}\\${leadingTrimmedChild}`) ?? `${base}\\${leadingTrimmedChild}`;
-    }
-
-    if (parentDirectoryPath === '/') {
-        return normalizeAbsolutePath(`/${leadingTrimmedChild}`) ?? `/${leadingTrimmedChild}`;
-    }
-    const base = parentDirectoryPath.replace(/\/+$/g, '');
-    return normalizeAbsolutePath(`${base}/${leadingTrimmedChild}`) ?? `${base}/${leadingTrimmedChild}`;
-}
-
 function buildInitialExpandedPaths(path: string | null): string[] {
     if (!path) return [];
     if (path.startsWith('/')) {
@@ -266,9 +231,10 @@ function typedPathKey(path: string): string {
 function readTypedMachinePath(query: string): Readonly<{ directory: string; prefix: string }> | null {
     const raw = query.trim();
     if (!raw.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(raw)) return null;
-    const cut = Math.max(raw.lastIndexOf('/'), raw.lastIndexOf('\\'));
-    const directory = normalizeAbsolutePath(raw.slice(0, cut + 1));
-    return directory ? { directory, prefix: raw.slice(cut + 1) } : null;
+    const platform = raw.startsWith('/') ? 'unix' : 'windows';
+    const { dir, leaf } = splitInputIntoDirectoryAndLeaf(raw, platform);
+    const directory = isAtRoot(dir, platform) ? dir : normalizeAbsolutePath(dir);
+    return directory ? { directory, prefix: leaf } : null;
 }
 
 function buildInitialSelectionCandidates(path: string | null): string[] {
@@ -663,16 +629,18 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
         machineId: props.machineId, serverId: deepSearchServerId, rootPath: queryRootDirectoryPath,
     }), [props.machineId, deepSearchServerId, queryRootDirectoryPath]);
     const { binding: deepSearchAccountLifetime } = useServerCredentialAccountScopeBinding(deepSearchServerId);
+    const deepSearchQuery = (typedLookupDirectory !== null ? typedPath?.prefix ?? '' : searchQuery).trim();
     const deepSearch = useWorkspaceFileQuery({
-        scope: deepSearchScope, query: typedLookupDirectory !== null ? typedPath?.prefix ?? '' : searchQuery,
+        scope: deepSearchScope, query: deepSearchQuery,
         ...(typedLookupDirectory !== null ? { maxDepth: 1 } : {}),
-        enabled: (deepSearchEnabled || typedLookupDirectory !== null) && deepSearchAccountLifetime?.isCurrent() === true, mode: 'glob',
+        enabled: deepSearchEnabled || typedLookupDirectory !== null, mode: 'glob',
         accountLifetime: deepSearchAccountLifetime ?? undefined,
         includeHidden: showHidden, resultType: selectionMode === 'file' ? 'file' : 'folder',
         reloadToken: queryRead.nonce,
         callerContext: queryRead.callerContext,
     });
     const deepSearchLoading = deepSearch.isSearching;
+    const deepSearchErrorCode = deepSearch.error?.errorCode ?? deepSearch.error?.code ?? null;
     const deepSearchError = deepSearch.error
         ? deepSearch.error.errorCode === 'root_not_found' ? t('errors.workspaceFolderMissing')
             : deepSearch.error.errorCode === 'path_not_allowed' ? t('errors.permissionDenied')
@@ -943,15 +911,21 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
         props.onRequestClose?.();
     }, [props.onRequestClose]);
 
+    const effectiveError = deepSearchEnabled ? deepSearchError : rootError;
+    const activeQuery = searchQuery.trim();
+    const pickedBeforeSearch = (deepSearchEnabled || (workspace && typedPath === null && activeQuery !== ''))
+        && pickedUnderQuery !== activeQuery;
+    const footerPathLabel = pickedBeforeSearch ? null : selectedPathLabel;
+    const confirmablePath = pickedBeforeSearch || effectiveError ? null : selectedPath;
     const handleConfirm = React.useCallback(() => {
         if (interaction !== 'confirm') return;
-        if (!selectedPath) return;
+        if (!confirmablePath) return;
         if (selectedExistingProject && props.onOpenExistingProject) {
             props.onOpenExistingProject(selectedExistingProject);
             return;
         }
-        props.onPickPath(selectedPath);
-    }, [interaction, props.onOpenExistingProject, props.onPickPath, selectedExistingProject, selectedPath]);
+        props.onPickPath(confirmablePath);
+    }, [confirmablePath, interaction, props.onOpenExistingProject, props.onPickPath, selectedExistingProject]);
 
     const selectedDirectoryPath = React.useMemo(() => {
         if (!selectedPath) return null;
@@ -1077,10 +1051,7 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
     }, [closeContextMenu, enableContextMenu, folderCaller, isCreatingFolder, props.machineId, props.serverId, retryDirectory, searchQuery, selectionMode,
         props.currentUiContextCommandScope, CommandBridge]);
 
-    const effectiveError = deepSearchEnabled ? deepSearchError : rootError;
-    const pickedBeforeSearch = deepSearchEnabled && pickedUnderQuery !== searchQuery.trim();
-    const footerPathLabel = pickedBeforeSearch ? null : selectedPathLabel;
-    const confirmDisabled = !selectedPath || pickedBeforeSearch || Boolean(effectiveError);
+    const confirmDisabled = !confirmablePath;
     const canCreateFolder = Boolean(selectedDirectoryPath) && !isCreatingFolder && enableContextMenu;
     const canCollapse = expandedPaths.length > 0;
     const toggleHidden = React.useCallback((callerContext?: ActionExecutorContext) => {
@@ -1103,7 +1074,7 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
         scope: props.currentUiContextCommandScope, nodes, selectedPath, searchQuery, showHidden, selectionMode, interaction, modal: useCardChrome,
         canConfirm: interaction === 'confirm' && !confirmDisabled, canCreateFolder, canClearSearch,
         canCollapse, contextMenuDirectoryPath,
-        rootError: deepSearchEnabled ? deepSearch.error?.errorCode ?? null : rootError,
+        rootError: deepSearchEnabled ? deepSearchErrorCode : rootError,
         searchError: typedFolderError !== null || searchStatusError !== null,
         onSelectPath: selectPath, onPickPathImmediately: pickPathImmediately, onToggleDirectory: toggleDirectoryPath,
         onOpenContextMenu: path => openContextMenu(path, props.currentUiContextCommandScope === undefined
@@ -1353,7 +1324,7 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
                     errorTestID={PATH_BROWSER_ROOT_ERROR_TEST_ID}
                     listHeaderTestID={PATH_BROWSER_ROOT_ERROR_TEST_ID}
                     rootLoading={deepSearchEnabled ? deepSearchLoading : rootLoading}
-                    rootError={deepSearchEnabled ? deepSearch.error?.errorCode ?? null : rootError}
+                    rootError={deepSearchEnabled ? deepSearchErrorCode : rootError}
                     rootErrorReason={deepSearchEnabled ? deepSearchError : undefined}
                     retryRoot={async () => { await invokeBrowserCommand('retryRoot'); }}
                     loadingLabel={t('common.loading')}

@@ -44,7 +44,7 @@ export type FieldBoxColors = Readonly<{
 export function resolveFieldBoxColors(
     theme: FieldBoxTheme,
     state: FieldBoxState = 'idle',
-    presentation: 'field' | 'document' | 'inline' = 'field',
+    presentation: 'field' | 'document' | 'inline' | 'headline' = 'field',
 ): FieldBoxColors {
     if (presentation === 'document') {
         // Prose edited in place: the input fill as a soft card, no border or raised edge until it is invalid.
@@ -78,6 +78,14 @@ export function resolveFieldBoxHoverColors<Colors extends Readonly<{ backgroundC
     colors: Colors,
 ): Colors {
     return { ...colors, backgroundColor: compositeRaisedEdgeColor(colors.backgroundColor, theme.colors.surface.hover) };
+}
+
+/** A `document` field standing on a card: the card already has the input's own fill, so the field takes the quiet ink on it. */
+export function resolveFieldBoxOnCardColors<Colors extends Readonly<{ backgroundColor: string }>>(
+    theme: Readonly<{ colors: Readonly<{ surface: Readonly<{ selected: string }> }> }>,
+    colors: Colors,
+): Colors {
+    return { ...colors, backgroundColor: theme.colors.surface.selected };
 }
 
 /**

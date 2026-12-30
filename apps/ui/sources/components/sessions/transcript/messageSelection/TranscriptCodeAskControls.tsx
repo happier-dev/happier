@@ -5,7 +5,8 @@ import { useOptionalDetailsTabOpener, type AppPaneScopeApi } from '@/components/
 import { usePaneMainColumn } from '@/components/appShell/panes/mainColumn/usePaneMainColumn';
 import { AskSelectionControls } from '@/components/ui/code/selection/AskSelectionControls';
 import type { AskSelection } from '@/components/ui/code/selection/useAskSelection';
-import { normalizeExclusiveRangeEnd } from '@/components/ui/code/selection/domSelectionRange';
+import { useOpenDiscussionSecondOpinion } from '@/components/discussions/useOpenDiscussionSecondOpinion';
+import { useOptionalSessionTranscriptSource } from '../source/SessionTranscriptSourceContext';
 import { useWorkspaceScopeForSession } from '@/sync/domains/session/resolveWorkspaceScopeForSession';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { Modal } from '@/modal';
@@ -16,33 +17,6 @@ import { TranscriptAnnotationPopover } from './TranscriptAnnotationPopover';
 
 import { buildChatListNativeId } from '../chatListNativeId';
 
-type DomNode = Readonly<{
-  parentElement?: DomElement | null;
-  nodeType?: number;
-}>;
-type DomElement = DomNode &
-  Readonly<{
-    id?: string;
-    dataset?: Readonly<Record<string, string | undefined>>;
-  }>;
-
-function closestElement(
-  node: DomNode | null | undefined,
-  matches: (element: DomElement) => boolean,
-): DomElement | null {
-  let element: DomElement | null | undefined =
-    node && node.nodeType === 1 ? (node as DomElement) : node?.parentElement;
-  while (element) {
-    if (matches(element)) return element;
-    element = element.parentElement;
-  }
-  return null;
-}
-
-/**
- * The sole web selection owner for a Session: code keeps Ask, completed prose offers Quote/Annotate.
- * Both append through the mounted composer owner. One instance per Session view.
- */
 export function TranscriptCodeAskControls(
   props: Readonly<{
     sessionId: string;
@@ -84,47 +58,12 @@ function TranscriptCodeAskControlsContent(
     /instance$/u,
     '',
   );
-  const getSelection = React.useCallback((): AskSelection | null => {
-    if (typeof window === 'undefined') return null;
-    const selection = window.getSelection?.();
-    if (!selection || selection.rangeCount === 0 || selection.isCollapsed)
-      return null;
-    const range = normalizeExclusiveRangeEnd(selection.getRangeAt(0));
-    const isBlock = (element: DomElement) =>
-      element.dataset?.happierCodeBlock === 'true';
-    const block = closestElement(range.startContainer as DomNode, isBlock);
-    if (
-      !block ||
-      block !== closestElement(range.endContainer as DomNode, isBlock)
-    )
-      return readTranscriptPassageSelection(selection, listIdPrefix);
-    if (!props.workspaceScope) return null;
-    if (
-      !closestElement(
-        block,
-        (element) =>
-          typeof element.id === 'string' && element.id.startsWith(listIdPrefix),
-      )
-    )
-      return null;
-    const text = selection.toString();
-    if (text.trim().length === 0) return null;
-    const start =
-      Array.from(range.getClientRects()).find(
-        (box) => box.width > 0 && box.height > 0,
-      ) ?? range.getBoundingClientRect();
-    return {
-      startLine: 1,
-      endLine: text.split('\n').length,
-      text,
-      rect: {
-        x: start.left,
-        y: start.top,
-        width: start.width,
-        height: start.height,
-      },
-    };
-  }, [listIdPrefix, props.workspaceScope]);
+  const openDiscussion = useOpenDiscussionSecondOpinion(props.scopeId);
+  const navigate = useOptionalSessionTranscriptSource()?.navigate;
+  const hasWorkspace = props.workspaceScope !== null;
+  const getSelection = React.useCallback(() => readTranscriptPassageSelection(
+    typeof window === 'undefined' ? null : window.getSelection?.(), listIdPrefix, hasWorkspace,
+  ), [listIdPrefix, hasWorkspace]);
   const subscribeSelection = React.useCallback((listener: () => void) => {
     document.addEventListener('selectionchange', listener);
     return () => document.removeEventListener('selectionchange', listener);
@@ -137,8 +76,9 @@ function TranscriptCodeAskControlsContent(
     [props.sessionId, revealSessionColumn],
   );
   const captured = React.useCallback((selection: AskSelection) => {
-    if (!('source' in selection) || !accountLifetime?.isCurrent()) return null;
-    return captureTranscriptPassage(selection.text, (selection as TranscriptPassageSelection).source,
+    const source = (selection as TranscriptPassageSelection).source;
+    if (!source || !accountLifetime?.isCurrent()) return null;
+    return captureTranscriptPassage(selection.text, source,
       { kind: 'session', sessionId: props.sessionId });
   }, [accountLifetime, props.sessionId]);
   const quote = React.useCallback(async (selection: AskSelection) => {
@@ -148,18 +88,40 @@ function TranscriptCodeAskControlsContent(
     else Modal.alert(t('common.error'), t('transcriptPassage.quoteError'));
     return ok;
   }, [captured, revealSessionColumn]);
-  const actionsForSelection = React.useCallback((selection: AskSelection) => 'source' in selection ? [
-    // Quote is what the selection's Ask shortcut runs on prose (`onAskSelection` below).
-    { id: 'quote', label: t('transcriptPassage.quote'), icon: 'quotes' as const, primary: true, onPress: () => quote(selection) },
-    { id: 'annotate', label: t('transcriptPassage.annotate'), icon: 'chat' as const, onPress: () => {
-      const passage = captured(selection);
-      if (passage) setAnnotation({ passage, rect: selection.rect });
-      else Modal.alert(t('common.error'), t('transcriptPassage.quoteError'));
-    } },
-  ] : null, [captured, quote]);
+  const usesQuoteShortcut = React.useCallback((selection: AskSelection) => {
+    const passage = selection as TranscriptPassageSelection;
+    return !!passage.source && (!passage.codeBlock || !hasWorkspace);
+  }, [hasWorkspace]);
+  const actionsForSelection = React.useCallback((selection: AskSelection) => {
+    const passageSelection = selection as TranscriptPassageSelection;
+    if (!passageSelection.source) return null;
+    return [
+      { id: 'quote', label: t('transcriptPassage.quote'), icon: 'quotes' as const,
+        primary: usesQuoteShortcut(selection), onPress: () => quote(selection) },
+      { id: 'annotate', label: t('transcriptPassage.annotate'), icon: 'chat' as const, onPress: () => {
+        const passage = captured(selection);
+        if (passage) setAnnotation(current => current ?? { passage, rect: selection.rect });
+        else Modal.alert(t('common.error'), t('transcriptPassage.quoteError'));
+      } },
+      ...(passageSelection.canDiscuss && navigate ? [{
+        id: 'discuss', label: t('workflows.review.discuss'), icon: 'chats-circle' as const, onPress: () => {
+          const passage = captured(selection);
+          if (!passage) return;
+          const discussionText = passageSelection.discussionText;
+          openDiscussion({
+            source: { kind: 'session', message: passage.source },
+            sourceText: discussionText ?? passage.quote,
+            selectionFormat: discussionText === undefined ? (passageSelection.codeBlock ? 'code' : 'rendered') : 'markdown',
+            intent: 'discuss',
+            onNavigate: navigate,
+          });
+        },
+      }] : []),
+    ];
+  }, [captured, navigate, openDiscussion, quote, usesQuoteShortcut]);
   const onAskSelection = React.useCallback(
-    (selection: AskSelection) => ('source' in selection ? quote(selection) : null),
-    [quote],
+    (selection: AskSelection) => usesQuoteShortcut(selection) ? quote(selection) : null,
+    [quote, usesQuoteShortcut],
   );
   return (
     <>

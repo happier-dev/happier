@@ -1,13 +1,16 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { normalizePublicReleaseRingId, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 
 import { replacePersonalHomeFileDurably, syncPersonalHomeParentDirectory } from './durableFile.js';
 import { resolvePersonalHomeRuntimeArtifactPaths, type PersonalHomeRuntimeLayout } from './layout.js';
 import { parsePersonalHomeAuthenticatedReadiness, type PersonalHomeAuthenticatedReadiness } from './readiness.js';
 import { createPersonalHomePathProtection } from './protection.js';
 import { parsePersonalHomeRuntimePurpose } from './personalHomeRuntimeSpec.js';
+import { RELAY_RUNTIME_IRREVERSIBLE_MIGRATIONS } from '../serverRuntimeContract.js';
+import { parseEnvText } from '../selfHostServerEnv.js';
 
 const RUNTIME_BACKUP_PREFIX = '.relay-runtime-backup-';
 const RESTORE_POINT_PREFIX = 'pre-upgrade-';
@@ -192,6 +195,46 @@ export function resolvePersonalHomeUpdateRecoveryReferences(params: Readonly<{
     candidatePayloadDir: params.record.candidate?.payload ? join(runtimeBackupRoot, params.record.candidate.payload.directoryName) : null,
     restorePointPath: join(params.layout.backupsDir, 'restore-points', params.record.restorePoint.fileName),
   });
+}
+
+export type PreviousPersonalHomeVersion = Readonly<{
+  version: string;
+  /** When the data copy was made; the Home was already stopped for the update. */
+  dataFrom: string;
+}>;
+
+/**
+ * The version an unfinished update can go back to, with the data copy from right before it. Null once the
+ * new version answered (the update only needs finishing), and for a version from before 0.3, which does not
+ * know this database.
+ */
+export async function readPreviousPersonalHomeVersion(params: Readonly<{
+  layout: PersonalHomeRuntimeLayout;
+  record: PersonalHomeUpdateRecoveryRecordV1;
+}>): Promise<PreviousPersonalHomeVersion | null> {
+  const { layout, record } = params;
+  if (record.phase !== 'prepared' || !record.runtimeBackup.hasRestorableServerBinary) return null;
+  let version: unknown;
+  try {
+    version = (JSON.parse(record.runtimeBackup.previousStateText ?? '') as { version?: unknown } | null)?.version;
+  } catch {
+    return null;
+  }
+  if (typeof version !== 'string' || !version.trim()) return null;
+  // The update moved the Home to another folder: the previous configuration names the old one.
+  const previousDataDir = parseEnvText(record.runtimeBackup.previousEnvText ?? '').HAPPIER_SERVER_LIGHT_DATA_DIR?.trim();
+  if (previousDataDir && resolve(previousDataDir) !== resolve(layout.dataDir)) return null;
+  const { payloadBackupDir, restorePointPath } = resolvePersonalHomeUpdateRecoveryReferences(params);
+  if (!payloadBackupDir) return null;
+  // Only the program's own steps count: the data folder also keeps those of other versions. A program carries
+  // the steps of its database alone, so one of them already tells a 0.3 from a 0.2, which has none.
+  const ownMigrations = join(payloadBackupDir, 'bin', 'prisma', 'sqlite', 'migrations');
+  if (!RELAY_RUNTIME_IRREVERSIBLE_MIGRATIONS.some(({ name }) => existsSync(join(ownMigrations, name)))) return null;
+  const copy = await stat(restorePointPath).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  return copy ? { version: version.trim(), dataFrom: copy.mtime.toISOString() } : null;
 }
 
 export async function readPersonalHomeUpdateRecoveryRecord(layout: PersonalHomeRuntimeLayout): Promise<PersonalHomeUpdateRecoveryRecordV1 | null> {

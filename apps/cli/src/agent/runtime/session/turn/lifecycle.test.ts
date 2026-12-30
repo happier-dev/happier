@@ -6,6 +6,8 @@ import {
 } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { SessionTurnMutationV1Schema, type SessionTurnMutationV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 
+import { createAgentSessionTurnInvariant } from '@happier-dev/agent-session-host/agentSessionTurnInvariant';
+import { createRuntimeTranscriptProjector } from '../transcripts/projectRuntimeTranscriptEvent';
 import { createSessionTurnLifecycle } from './lifecycle';
 import { createRuntimeFailureTranscriptProjector } from '../transcripts/runtimeFailureTranscript';
 import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
@@ -30,6 +32,29 @@ function canonicalRuntimeEvent(input: Readonly<Record<string, unknown>>): AgentS
 }
 
 describe('createSessionTurnLifecycle', () => {
+    it('publishes the failed turn when recovery preparation throws', async () => {
+        const sessionId = 'failed-preparation-session';
+        const turnId = 'failed-turn';
+        const mutations: SessionTurnMutationV1[] = [];
+        const lifecycle = createSessionTurnLifecycle({
+            session: { sessionId, enqueueSessionTurnMutation: mutation => { mutations.push(SessionTurnMutationV1Schema.parse(mutation)); } },
+            prepareTurnFailure: () => { throw new Error('recovery preparation failed'); },
+        });
+        lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({ kind: 'turn-start', sessionId, turnId, emittedAtMs: 100 }));
+        lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({
+            kind: 'turn-failed', sessionId, turnId, emittedAtMs: 200,
+            diagnostic: { code: 'provider_error', severity: 'error' },
+        }));
+        await lifecycle.drainHomeLifecycle();
+
+        expect(lifecycle.hasActiveTurn()).toBe(false);
+        expect(mutations).toEqual([
+            expect.objectContaining({ action: 'begin', turnId }),
+            expect.objectContaining({ action: 'fail', turnId }),
+        ]);
+        lifecycle.dispose();
+    });
+
     it('stops an active turn when Home refuses concurrent run admission', async () => {
         const onTurnAdmissionRejected = vi.fn();
         const lifecycle = createSessionTurnLifecycle({
@@ -190,7 +215,7 @@ describe('createSessionTurnLifecycle', () => {
     it.each([
         { reason: 'machine_unavailable', code: 'permission_denied', preview: 'This operation is not permitted.' },
         { reason: 'grant_missing', code: 'credential_unavailable', preview: 'The selected credential is unavailable.' },
-        { reason: 'resource_changed', code: 'resource_changed', issueCode: 'team_credential', preview: 'Shared Team credential refused the request' },
+        { reason: 'resource_changed', code: 'resource_changed', issueCode: 'team_credential', preview: 'Choose it again for a new Session.' },
     ])('publishes the retained Home refusal for $reason instead of a native sign-in error', async ({ reason, code, issueCode, preview }) => {
         const mutations: SessionTurnMutationV1[] = [];
         const sessionId = 'lent-account-session';
@@ -211,6 +236,75 @@ describe('createSessionTurnLifecycle', () => {
             } });
         } finally { lifecycle.dispose(); }
     });
+
+    it.each(['native child', 'sidechain with a turn ID', 'session-scoped tool'] as const)(
+        'keeps %s transcript results out of foreground automation facts', async scope => {
+            const sessionId = 'tool-scope-session';
+            const mutations: SessionTurnMutationV1[] = [];
+            const transcript: Record<string, unknown>[] = [];
+            const lifecycle = createSessionTurnLifecycle({ session: {
+                sessionId, enqueueSessionTurnMutation: mutation => { mutations.push(SessionTurnMutationV1Schema.parse(mutation)); },
+            } });
+            const invariant = createAgentSessionTurnInvariant({ sessionId });
+            const project = createRuntimeTranscriptProjector();
+            const transcriptSession = {
+                sessionId,
+                enqueueAgentMessageCommitted: async (_provider: string, body: Record<string, unknown>) => {
+                    transcript.push(body);
+                    return { persisted: true, delivered: true };
+                },
+            };
+            const observe = async (event: Record<string, unknown>) => {
+                const observed = invariant.observe(canonicalRuntimeEvent({ sessionId, emittedAtMs: 1, ...event }));
+                expect(observed.status).toBe('accepted');
+                if (observed.status !== 'accepted') throw new Error('Rejected runtime event');
+                lifecycle.observeRuntimeEvent(observed.event);
+                await project({ session: transcriptSession, provider: 'codex', event: observed.event });
+            };
+            const run = async (identity: { turnId?: string; sidechainId?: string }, toolCallId: string,
+                command: string, stdout: string, exitCode: number) => {
+                await observe({ ...identity, kind: 'tool-call', toolName: 'Bash', toolCallId, input: { command } });
+                await observe({ ...identity, kind: 'tool-result', toolCallId,
+                    output: { stdout, exitCode }, isError: exitCode !== 0 });
+            };
+            const workingTreeChanges = async (identity: { turnId?: string; sidechainId?: string }, id: string) => {
+                await run(identity, id + '-pr', 'gh pr create --fill', 'https://github.com/team/repo/pull/42', 0);
+                await run(identity, id + '-commit', 'git commit -m work', '[main 456abcd] work', 0);
+            };
+            try {
+                for (const turnId of ['child-failed', 'foreground-failed', 'foreground-changed']) {
+                    const child = scope === 'session-scoped tool' ? {} : {
+                        sidechainId: 'native-child', ...(scope === 'sidechain with a turn ID' ? { turnId } : {}),
+                    };
+                    await observe({ kind: 'turn-start', turnId, startedBy: 'provider' });
+                    if (turnId === 'child-failed') {
+                        await run({ turnId }, 'foreground-pass', 'pytest', '1 passed in 0.02s', 0);
+                        await run(child, 'child-fail', 'pytest', '1 failed in 0.02s', 1);
+                        await workingTreeChanges(child, 'child');
+                    } else if (turnId === 'foreground-failed') {
+                        await run({ turnId }, 'foreground-fail', 'pytest', '1 failed in 0.02s', 1);
+                        await run(child, 'child-pass', 'pytest', '1 passed in 0.02s', 0);
+                    } else {
+                        await workingTreeChanges({ turnId }, 'foreground');
+                    }
+                    await observe({ kind: 'turn-complete', turnId });
+                }
+                await lifecycle.drainAcceptedLifecycle();
+                const outcomes = mutations.filter(mutation => mutation.action === 'complete');
+                expect.soft(outcomes.map(mutation => mutation.automationLifecycleFacts)).toEqual([
+                    undefined, { testsFailed: true }, { prAction: 'opened' },
+                ]);
+                expect(outcomes.filter(mutation => matchesAutomationSessionLifecycleFilter(
+                    { v: 1, all: [{ field: '/testsFailed', op: 'eq', value: true }] }, mutation.automationLifecycleFacts,
+                )).map(mutation => mutation.turnId)).toEqual(['foreground-failed']);
+                expect(transcript.filter(row => row.type === 'tool-result' && String(row.callId).startsWith('child-')))
+                    .toEqual(['child-fail', 'child-pr', 'child-commit', 'child-pass'].map(callId => expect.objectContaining({
+                        callId, output: expect.objectContaining({ stdout: expect.any(String) }),
+                        ...(scope === 'session-scoped tool' ? {} : { sidechainId: 'native-child' }),
+                    })));
+            } finally { lifecycle.dispose(); }
+        },
+    );
 
     it('reports how full the context is and what the Agent did to a pull request when the turn ends', async () => {
         const mutations: SessionTurnMutationV1[] = [];
@@ -247,6 +341,13 @@ describe('createSessionTurnLifecycle', () => {
         turn('refused', () => run('refused', 'gh pr merge 12 --squash', true));
         turn('short-circuited', () => run('short-circuited', 'true || gh pr merge 42'));
         turn('existing-pr', () => run('existing-pr', 'gh pr view --json url || gh pr create --fill'));
+        turn('opened-and-merged', () => {
+            run('opened-and-merged', 'gh pr create --fill');
+            run('opened-and-merged', 'gh pr merge 12 --squash');
+        });
+        turn('opened-and-merged-in-one-call', () => {
+            run('opened-and-merged-in-one-call', 'gh pr create --fill && gh pr merge 12 --squash');
+        });
         turn('merged', () => {
             run('merged', 'gh pr edit 12 --add-label ready');
             run('merged', 'cd repo; gh -R team/repo pr merge 12');
@@ -267,9 +368,93 @@ describe('createSessionTurnLifecycle', () => {
             ['refused', { contextUsagePercent: 85 }],
             ['short-circuited', { contextUsagePercent: 85 }],
             ['existing-pr', { contextUsagePercent: 85 }],
-            ['merged', { contextUsagePercent: 85, prAction: 'merged' }],
+            ['opened-and-merged', expect.objectContaining({ contextUsagePercent: 85, prAction: 'merged' })],
+            ['opened-and-merged-in-one-call', expect.objectContaining({ contextUsagePercent: 85, prAction: 'merged' })],
+            ['merged', { contextUsagePercent: 85, prAction: 'merged', prActions: ['merged', 'updated'] }],
             ['tool', { contextUsagePercent: 85, prAction: 'updated' }],
         ]);
+        for (const turnId of ['opened-and-merged', 'opened-and-merged-in-one-call']) {
+            const combined = mutations.find(mutation => mutation.action === 'complete' && mutation.turnId === turnId);
+            const terminal = SessionTurnMutationV1Schema.parse(combined);
+            if (terminal.action !== 'complete') throw new Error('Expected a complete turn mutation');
+            for (const action of ['opened', 'merged'] as const) {
+                expect.soft(matchesAutomationSessionLifecycleFilter(
+                    { v: 1, all: [{ field: '/prAction', op: 'eq', value: action }] },
+                    terminal.automationLifecycleFacts,
+                ), `${turnId}: ${action}`).toBe(true);
+            }
+        }
+    });
+
+    const pullRequestA = 'https://github.com/team/repo/pull/41';
+    const pullRequestB = 'https://github.com/team/repo/pull/42';
+    const openA = { command: 'gh pr create --fill', stdout: pullRequestA };
+    const editA = { command: `gh pr edit ${pullRequestA} --add-label ready` };
+    const editB = { command: `gh pr edit ${pullRequestB} --add-label ready` };
+    const mergeA = { command: `gh pr merge ${pullRequestA} --squash` };
+    const openThenMerge = 'gh pr create --fill && gh pr merge 41 --squash';
+    type PullRequestStep = {
+        command: string;
+        stdout?: string;
+        stderr?: string;
+        exitCode?: number;
+        isError?: boolean;
+    };
+
+    it.each<{ scenario: string; steps: PullRequestStep[]; actions: string[] }>([
+        { scenario: 'opening A then editing B', steps: [openA, editB], actions: ['opened', 'updated'] },
+        { scenario: 'editing B then opening A', steps: [editB, openA], actions: ['opened', 'updated'] },
+        { scenario: 'opening A then editing A', steps: [openA, editA], actions: ['opened'] },
+        { scenario: 'editing A with a reported address then opening A', steps: [
+            { command: 'gh pr edit 41 --add-label ready', stdout: pullRequestA }, openA,
+        ], actions: ['opened'] },
+        { scenario: 'opening A then editing an unknown PR', steps: [openA, { command: 'gh pr edit 41 --add-label ready' }], actions: ['opened', 'updated'] },
+        { scenario: 'merging A then editing A', steps: [mergeA, editA], actions: ['merged'] },
+        { scenario: 'merging A then editing B', steps: [mergeA, editB], actions: ['merged', 'updated'] },
+        { scenario: 'opening and merging A and editing B', steps: [openA, mergeA, editB], actions: ['opened', 'merged', 'updated'] },
+        { scenario: 'opening A before the merge fails', steps: [{
+            command: openThenMerge, stdout: pullRequestA, stderr: 'Pull request is not mergeable', exitCode: 1, isError: true,
+        }], actions: ['opened'] },
+        { scenario: 'creating a PR that already exists', steps: [{
+            command: openThenMerge, stdout: pullRequestA, stderr: 'a pull request for this branch already exists', exitCode: 1, isError: true,
+        }], actions: [] },
+        { scenario: 'a failed chain with no observed PR', steps: [{
+            command: openThenMerge, stderr: 'Network error', exitCode: 1,
+        }], actions: [] },
+    ])('publishes the observed PR actions after $scenario', async ({ steps, actions }) => {
+        const sessionId = 'pull-request-facts-session';
+        const turnId = 'pull-request-facts-turn';
+        const mutations: SessionTurnMutationV1[] = [];
+        const lifecycle = createSessionTurnLifecycle({ session: {
+            sessionId, enqueueSessionTurnMutation: mutation => { mutations.push(SessionTurnMutationV1Schema.parse(mutation)); },
+        } });
+        let at = 0;
+        const observe = (event: Record<string, unknown>) => lifecycle.observeRuntimeEvent(
+            canonicalRuntimeEvent({ sessionId, turnId, emittedAtMs: ++at, ...event }));
+        try {
+            observe({ kind: 'turn-start' });
+            for (const [index, { command, stdout = '', stderr = '', exitCode = 0, isError }] of steps.entries()) {
+                const toolCallId = `pr-step-${index}`;
+                observe({ kind: 'tool-call', toolName: 'Bash', toolCallId, input: { command } });
+                observe({ kind: 'tool-result', toolCallId, output: { stdout, stderr, exitCode }, isError });
+            }
+            observe({ kind: 'turn-complete' });
+            await lifecycle.drainAcceptedLifecycle();
+        } finally {
+            lifecycle.dispose();
+        }
+
+        const terminal = mutations.find(mutation => mutation.action === 'complete');
+        expect(terminal?.automationLifecycleFacts).toEqual(actions.length === 0 ? undefined : {
+            prAction: actions.includes('merged') ? 'merged' : actions[0],
+            ...(actions.length > 1 ? { prActions: actions } : {}),
+        });
+        for (const action of ['opened', 'merged', 'updated'] as const) {
+            expect(matchesAutomationSessionLifecycleFilter(
+                { v: 1, all: [{ field: '/prAction', op: 'eq', value: action }] },
+                terminal?.automationLifecycleFacts,
+            )).toBe(actions.includes(action));
+        }
     });
 
     it.each([
@@ -335,7 +520,7 @@ describe('createSessionTurnLifecycle', () => {
         )).toBe(prAction === 'merged');
     });
 
-    it('reports failed tests from what the last test run of the turn printed', async () => {
+    it('reports failed tests from the last attributable outcome of each test command', async () => {
         const mutations: SessionTurnMutationV1[] = [];
         const lifecycle = createSessionTurnLifecycle({
             session: { sessionId: 'tests-session', enqueueSessionTurnMutation: mutation => { mutations.push(mutation); } },
@@ -357,6 +542,10 @@ describe('createSessionTurnLifecycle', () => {
         turn('cut off', ['npm test 2>&1 | tail -20', { stdout: '✖ failing tests:\n\ntest at sum.test.mjs:2:1\n✖ adds (3.05ms)\n  AssertionError [ERR_ASSERTION]: 2 !== 4', stderr: '' }]);
         turn('repaired', ['npm test', 'Tests:       1 failed, 5 passed, 6 total', true], ['npm test', 'Tests:       6 passed, 6 total']);
         turn('passed', ['python -m pytest -q', '12 passed, 0 failed in 0.10s']);
+        turn('passing-failure-count', ['pytest -s', { stdout: '1 failed\n1 passed in 0.01s', exitCode: 0 }]);
+        turn('failed test chain', ['npm test && pnpm test', {
+            stdout: 'Tests:       1 failed, 5 passed, 6 total', exitCode: 1,
+        }, true]);
         turn('passing-diagnostic', ['pytest -s', 'FAIL: expected diagnostic\n1 passed in 0.01s']);
         turn('printed text', ['false && pytest; echo "1 failed"', '1 failed']);
         turn('printed text, structured', ['false && pytest; echo "1 failed"', { stdout: '1 failed\n', exitCode: 0 }]);
@@ -367,7 +556,7 @@ describe('createSessionTurnLifecycle', () => {
         turn('build diagnostic', ['pnpm build && pnpm test; echo done', '1 failed\ndone']);
         turn('failure before a chain succeeds', ['pytest', '1 failed', true], ['cd app && pnpm test', '']);
         turn('failure before an echoed status', ['pytest', '1 failed', true], ['pnpm test; echo done', 'done']);
-        turn('failure before a confirmed pass', ['pytest', '1 failed', true], ['pnpm test; echo done', 'Tests  6 passed (6)\ndone']);
+        turn('failure before a different test passes', ['pytest', '1 failed', true], ['pnpm test; echo done', 'Tests  6 passed (6)\ndone']);
         turn('first runner failure', ['pnpm test; echo done', 'Tests  1 failed | 5 passed (6)\ndone']);
         turn('skipped branch', ['true || pnpm test; cat previous.log', '1 failed']);
         turn('skipped rerun', ['pytest', '1 failed'], ['true || pnpm test', '']);
@@ -409,16 +598,30 @@ describe('createSessionTurnLifecycle', () => {
             'go test ./...',
             'cargo test --workspace',
             './gradlew -q test',
+            'mvn clean test',
+            'make build test',
         ];
         for (const command of runningCommands) {
             turn(`fails: ${command}`, [command, '1 failed', true]);
             turn(`passes: ${command}`, [command, '1 failed', true], [command, '1 passed']);
         }
 
+        const discovery = [
+            ['pytest --fixtures', 'cache -- .../_pytest/cacheprovider.py:558'],
+            ['pnpm exec playwright test --list', 'Listing tests:\n  sample.spec.ts:1:1 \u203a sample\nTotal: 1 test in 1 file'],
+            ['pnpm exec jest --listTests', '/src/sample.test.js'],
+            ['pytest --collect-only', '1 test collected in 0.01s'],
+            ['pnpm exec vitest list', 'sample.test.ts > sample'],
+        ] as const;
+        for (const [command, stdout] of discovery) {
+            turn(`failure before ${command}`, ['pytest -q', '1 failed', true], [command, { stdout, exitCode: 0 }]);
+            turn(command, [command, { stdout, exitCode: 0 }]);
+        }
         const nonRunningCommands = [
-            'pytest --collect-only',
+            'node scripts/build.mjs --test',
+            'go run ./cmd/report test',
+            'cargo build --profile test',
             'pytest --version',
-            'pnpm exec vitest list',
             'pnpm add test',
             'pnpm install test',
             'pnpm run build --mode test',
@@ -431,6 +634,19 @@ describe('createSessionTurnLifecycle', () => {
             turn(`failure before ${command}`, ['pytest -q', '1 failed', true], [command, 'done']);
             turn(command, [command, '1 failed']);
         }
+        const runnerFailures = [
+            ['npx mocha', '  5 passing (12ms)\n  1 failing'],
+            ['bundle exec rspec', '5 examples, 1 failure'],
+            ['cargo test', 'test result: FAILED. 3 passed; 1 failed; 0 ignored; finished in 0.01s'],
+            ['mvn test', 'Tests run: 5, Failures: 1, Errors: 0, Skipped: 0'],
+            ['dotnet test', 'Failed!  - Failed:     1, Passed:     4, Skipped:     0, Total:     5'],
+        ] as const;
+        for (const [command, printed] of runnerFailures) {
+            turn(`reported by ${command}`, [command, { stdout: printed, exitCode: 1 }]);
+            turn(`reported without a status by ${command}`, [command, printed]);
+        }
+        turn('summary without a status', ['npm test', 'Tests:       1 failed, 5 passed, 6 total']);
+        turn('structured pass without a status', ['pytest -s', { stdout: '1 failed\n1 passed in 0.01s' }]);
         turn('many lines', ['npm test', `${'\n'.repeat(100_000)}6 passed`]);
         turn('denied', ['npm run test:unit', 'The user refused this command', true]);
         turn('refused rerun', ['npm test', '1 failed', true], ['npm test', 'The user refused this command', true]);
@@ -439,7 +655,7 @@ describe('createSessionTurnLifecycle', () => {
         lifecycle.dispose();
 
         const terminal = mutations.filter(mutation => mutation.action === 'complete');
-        for (const command of nonRunningCommands) {
+        for (const command of [...discovery.map(([command]) => command), ...nonRunningCommands]) {
             expect.soft(terminal.find(mutation => mutation.turnId === command)?.automationLifecycleFacts?.testsFailed).toBeUndefined();
         }
         for (const command of runningCommands) {
@@ -448,13 +664,301 @@ describe('createSessionTurnLifecycle', () => {
             expect.soft(terminal.find(mutation => mutation.turnId === `passes: ${command}`)?.automationLifecycleFacts?.testsFailed,
                 command).toBeUndefined();
         }
-        const expected = ['piped', 'structured', 'cut off', 'failure before skipped rerun', 'failure before a commented rerun', 'failure before an echoed status', 'first runner failure', 'skipped rerun', 'built first', 'failure before help', ...runningCommands.map(command => `fails: ${command}`), ...nonRunningCommands.map(command => `failure before ${command}`), 'refused rerun'];
+        const expected = ['piped', 'structured', 'cut off', 'failed test chain', 'failure before skipped rerun', 'failure before a commented rerun', 'failure before a chain succeeds', 'failure before an echoed status', 'failure before a different test passes', 'first runner failure', 'skipped rerun', 'built first', 'failure before help', ...runningCommands.map(command => `fails: ${command}`), ...[...discovery.map(([command]) => command), ...nonRunningCommands].map(command => `failure before ${command}`),
+            ...runnerFailures.flatMap(([command]) => [`reported by ${command}`, `reported without a status by ${command}`]),
+            'summary without a status', 'refused rerun'];
         expect.soft(terminal.filter(mutation => mutation.automationLifecycleFacts?.testsFailed).map(mutation => mutation.turnId))
             .toEqual(expected);
         expect(terminal.filter(mutation => matchesAutomationSessionLifecycleFilter(
             { v: 1, all: [{ field: '/testsFailed', op: 'eq', value: true }] },
             mutation.automationLifecycleFacts,
         )).map(mutation => mutation.turnId)).toEqual(expected);
+    });
+
+    it.each([
+        { name: 'ordered joined tests: first conditional runner fails', calls: [
+            ['vitest run a.test.ts && vitest run b.test.ts', 'Tests  1 failed (1)', 1],
+        ], failed: true },
+        { name: 'ordered joined tests: second conditional runner fails', calls: [
+            ['vitest run a.test.ts && vitest run b.test.ts', 'Tests  1 passed (1)\nTests  1 failed (1)', 1],
+        ], failed: true },
+        { name: 'ordered joined tests: all conditional runners pass on retry', calls: [
+            ['vitest run a.test.ts', 'Tests  1 failed (1)', 1],
+            ['vitest run b.test.ts', 'Tests  1 failed (1)', 1],
+            ['vitest run a.test.ts && vitest run b.test.ts', 'Tests  1 passed (1)\nTests  1 passed (1)', 0],
+        ], failed: false },
+        { name: 'ordered joined tests: first launcher directory fails', calls: [
+            ['pnpm --dir x exec vitest run a.test.ts && pnpm --dir y exec vitest run b.test.ts', 'Tests  1 failed (1)', 1],
+        ], failed: true },
+        { name: 'ordered joined tests: first runner fails after changing directory', calls: [
+            ['cd x && vitest run a.test.ts && vitest run b.test.ts', 'Tests  1 failed (1)', 1],
+        ], failed: true },
+        { name: 'ordered joined tests: second sequential runner fails', calls: [
+            ['vitest run a.test.ts; vitest run b.test.ts', 'Tests  1 passed (1)\nTests  1 failed (1)', 1],
+        ], failed: true },
+        { name: 'ordered joined tests: runner order lets a later standalone retry clear the second conditional failure', calls: [
+            ['vitest run a.test.ts', 'Tests  1 failed (1)', 1],
+            ['vitest run a.test.ts && vitest run b.test.ts', 'Tests  1 passed (1)\nTests  1 failed (1)', 1],
+            ['vitest run b.test.ts', 'Tests  1 passed (1)', 0],
+        ], failed: false },
+        { name: 'ordered joined tests: a standalone retry clears the first runner in its launcher directory', calls: [
+            ['pnpm --dir x exec vitest run a.test.ts && pnpm --dir y exec vitest run b.test.ts', 'Tests  1 failed (1)', 1],
+            ['pnpm --dir x exec vitest run a.test.ts', 'Tests  1 passed (1)', 0],
+        ], failed: false },
+        { name: 'ordered joined tests: the first sequential failure survives the second runner passing', calls: [
+            ['vitest run a.test.ts; vitest run b.test.ts', 'Tests  1 failed (1)\nTests  1 passed (1)', 0],
+            ['vitest run b.test.ts', 'Tests  1 passed (1)', 0],
+        ], failed: true },
+        { name: 'ordered joined tests: a partial report proves a failure that a standalone retry cannot clear', calls: [
+            ['vitest run a.test.ts; vitest run b.test.ts', 'Tests  1 failed (1)', 0],
+            ['vitest run a.test.ts', 'Tests  1 passed (1)', 0],
+        ], failed: true },
+        { name: 'ordered joined tests: a complete passing retry clears the unattributed failure', calls: [
+            ['vitest run a.test.ts; vitest run b.test.ts', 'Tests  1 failed (1)', 0],
+            ['vitest run a.test.ts; vitest run b.test.ts', 'Tests  1 passed (1)\nTests  1 passed (1)', 0],
+        ], failed: false },
+        { name: 'joined tests: conditional commit retains a failure', calls: [
+            ['pnpm test && git commit -m work', 'Tests  1 failed | 2 passed (3)', 1],
+        ], failed: true },
+        { name: 'joined tests: sequential commit retains a failure despite exit zero', calls: [
+            ['pnpm test; git commit -m work', 'Tests  1 failed | 2 passed (3)\n[main abc1234] work', 0],
+        ], failed: true },
+        { name: 'joined tests: passing conditional retry clears a failure', calls: [
+            ['pnpm test', 'Tests  1 failed | 2 passed (3)', 1],
+            ['pnpm test && git commit -m work', 'Tests  3 passed (3)\n[main abc1234] work', 0],
+        ], failed: false },
+        { name: 'joined tests: passing sequential retry clears a failure', calls: [
+            ['pnpm test', 'Tests  1 failed | 2 passed (3)', 1],
+            ['pnpm test; git commit -m work', 'Tests  3 passed (3)\n[main abc1234] work', 0],
+        ], failed: false },
+        { name: 'joined tests: standalone retries clear a failing chain', calls: [
+            ['vitest run a.test.ts && pytest b_test.py', 'Tests  1 passed (1)\n1 failed in 0.02s', 1],
+            ['vitest run a.test.ts', 'Tests  1 passed (1)', 0],
+            ['pytest b_test.py', '1 passed in 0.02s', 0],
+        ], failed: false },
+        { name: 'joined tests: standalone failure selects the trigger', calls: [
+            ['pnpm test', 'Tests  1 failed | 2 passed (3)', 1],
+        ], failed: true },
+        { name: 'joined tests: standalone passing retry clears the trigger', calls: [
+            ['pnpm test', 'Tests  1 failed | 2 passed (3)', 1],
+            ['pnpm test', 'Tests  3 passed (3)', 0],
+        ], failed: false },
+        { name: 'joined tests: sequential git status leaves an attributable failure', calls: [
+            ['pnpm test; git status', 'Tests  1 failed | 2 passed (3)\nOn branch main', 0],
+        ], failed: true },
+        { name: 'joined tests: conditional git status leaves an attributable failure', calls: [
+            ['pnpm test && git status', 'Tests  1 failed | 2 passed (3)', 1],
+        ], failed: true },
+        { name: 'joined tests: replayed failure is neutral', calls: [
+            ['pnpm test; cat previous.log', 'Tests  1 failed | 2 passed (3)', 0],
+        ], failed: false },
+        { name: 'joined tests: replayed success is neutral', calls: [
+            ['pnpm test', 'Tests  1 failed | 2 passed (3)', 1],
+            ['pnpm test; cat previous.log', 'Tests  3 passed (3)', 0],
+        ], failed: true },
+        { name: 'joined tests: one of two distinct failures is still outstanding after a retry', calls: [
+            ['vitest run a.test.ts; pytest b_test.py', 'Tests  1 failed (1)\n1 failed in 0.02s', 1],
+            ['pytest b_test.py', '1 passed in 0.02s', 0],
+        ], failed: true },
+        { name: 'joined tests: independent passing retries clear both distinct failures', calls: [
+            ['vitest run a.test.ts; pytest b_test.py', 'Tests  1 failed (1)\n1 failed in 0.02s', 1],
+            ['pytest b_test.py', '1 passed in 0.02s', 0],
+            ['vitest run a.test.ts', 'Tests  1 passed (1)', 0],
+        ], failed: false },
+        { name: 'joined tests: same-format output does not clear a prior failure', calls: [
+            ['vitest run a.test.ts', 'Tests  1 failed (1)', 1],
+            ['vitest run a.test.ts; vitest run b.test.ts', 'Tests  1 passed (1)', 0],
+        ], failed: true },
+        { name: 'a Windows test executable', calls: [
+            ['pytest.exe', '1 failed in 0.02s', 1],
+        ], failed: true },
+        { name: 'a Windows Python launcher', calls: [
+            ['python.exe -m pytest', '1 failed in 0.02s', 1],
+        ], failed: true },
+        { name: 'a Windows relative test executable path', calls: [
+            [String.raw`.\.venv\Scripts\pytest.exe`, '1 failed in 0.02s', 1],
+        ], failed: true },
+        { name: 'a quoted Windows Python executable path', calls: [
+            [String.raw`"C:\Program Files\Python\python.exe" -m pytest`, '1 failed in 0.02s', 1],
+        ], failed: true },
+        { name: 'a Windows package manager shim', calls: [
+            ['pnpm.cmd exec vitest.cmd', 'Tests  1 failed | 2 passed (3)', 1],
+        ], failed: true },
+        { name: 'Windows test help', calls: [
+            ['pytest.exe --help', '1 failed in 0.02s', 1],
+        ], failed: false },
+        { name: 'Windows test collection', calls: [
+            ['pytest.exe --collect-only', '1 test collected in 0.02s', 0],
+        ], failed: false },
+        { name: 'a similarly named Windows executable', calls: [
+            [String.raw`.\tools\not-pytest.exe`, '1 failed in 0.02s', 1],
+        ], failed: false },
+        { name: 'Go listing', calls: [
+            ['go test ./...', '--- FAIL: TestSum (0.00s)\nFAIL\texample.com/sum\t0.1s', 1],
+            ['go test -list .', 'TestSum\nok  example.com/sum  0.003s', 0],
+        ], failed: true },
+        { name: 'Cargo compile only', calls: [
+            ['cargo test', 'test result: FAILED. 0 passed; 1 failed; 0 ignored', 101],
+            ['cargo test --no-run', 'Finished test profile [unoptimized + debuginfo] target(s) in 0.01s', 0],
+        ], failed: true },
+        { name: 'pytest setup only', calls: [
+            ['pytest -q', '1 failed, 2 passed in 0.10s', 1],
+            ['pytest --setup-only', 'SETUP S tmp_path_factory\nTEARDOWN S tmp_path_factory\nno tests ran in 0.01s', 0],
+        ], failed: true },
+        { name: 'pytest version query', calls: [
+            ['pytest -q', '1 failed, 2 passed in 0.10s', 1],
+            ['pytest --version', 'pytest 8.3.4', 0],
+        ], failed: true },
+        { name: 'Node selects no tests', calls: [
+            ['node --test sample.test.cjs', '# tests 1\n# pass 0\n# fail 1', 1],
+            ['node --test --test-name-pattern=missing sample.test.cjs', '# tests 0\n# pass 0\n# fail 0', 0],
+        ], failed: true },
+        { name: 'failed tests then a successful build', calls: [
+            ['pnpm test; pnpm build', 'Tests  1 failed | 2 passed (3)\nbuild complete', 0],
+        ], failed: true },
+        { name: 'failed tests then a build without a test summary', calls: [
+            ['pnpm test; pnpm build', 'build complete', 0],
+        ], failed: false },
+        { name: 'a replayed summary before a failed prerequisite', calls: [
+            ['cat old.log; pnpm build && node --test', '# pass 2\n# fail 1\nbuild failed', 1],
+        ], failed: false },
+        { name: 'a replayed summary in a failed prerequisite chain', calls: [
+            ['cat old.log && pnpm build && node --test', '# pass 2\n# fail 1\nbuild failed', 1],
+        ], failed: false },
+        { name: 'Go tests fail before a conditional git status', calls: [
+            ['go test ./... && git status', '--- FAIL: TestSum (0.00s)\n    sum_test.go:3: wrong sum\nFAIL\nFAIL\texample.com/sum\t0.071s\nFAIL', 1],
+        ], failed: true },
+        { name: 'Cargo tests fail before a conditional git status', calls: [
+            ['cargo test --offline && git status', 'running 1 test\ntest sum ... FAILED\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\nerror: test failed, to rerun pass `--lib`', 101],
+        ], failed: true },
+        { name: 'a Cargo suite fails before another suite passes', calls: [
+            ['cargo test --offline --no-fail-fast && git status', 'running 1 test\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\nerror: test failed, to rerun pass `--lib`\nrunning 1 test\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\nrunning 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\nerror: 1 target failed:', 101],
+        ], failed: true },
+        { name: 'a verbose Go rerun passes before git status fails', calls: [
+            ['go test ./...', '--- FAIL: TestSum (0.00s)\nFAIL\texample.com/sum\t0.071s', 1],
+            ['go test -v ./... && git status', '=== RUN   TestSum\n--- PASS: TestSum (0.00s)\nPASS\nok  \texample.com/sum\t0.022s\nfatal: not a git repository (or any of the parent directories): .git', 128],
+        ], failed: false },
+        { name: 'a verbose Go rerun of the same suite', calls: [
+            ['go test ./...', '--- FAIL: TestSum (0.00s)\nFAIL\texample.com/sum\t0.1s', 1],
+            ['go test -v ./...', '=== RUN   TestSum\n--- PASS: TestSum (0.00s)\nPASS\nok  \texample.com/sum\t0.003s', undefined],
+        ], failed: false },
+        { name: 'a verbose Go rerun that still fails in another package', calls: [
+            ['go test ./...', '--- FAIL: TestSum (0.00s)\nFAIL\texample.com/sum\t0.1s', 1],
+            ['go test -v ./...', '=== RUN   TestSum\n--- PASS: TestSum (0.00s)\nPASS\nok  \texample.com/sum\t0.003s\nFAIL\texample.com/sum/other\t0.1s', 1],
+        ], failed: true },
+        { name: 'an install and a type check then failed tests', calls: [
+            ['pnpm install && pnpm typecheck && pnpm test', 'Tests  1 failed | 2 passed (3)', 1],
+        ], failed: true },
+        { name: 'sequential directory setup then failed tests', calls: [
+            ['cd tests; pytest', '1 failed in 0.02s', 1],
+        ], failed: true },
+        { name: 'newline setup then failed tests', calls: [
+            ['pnpm lint\npytest', 'lint complete\n1 failed in 0.02s', 1],
+        ], failed: true },
+        { name: 'sequential final test fails after the same test passes', calls: [
+            ['pytest; pytest', '1 passed in 0.02s\n1 failed in 0.02s', 1],
+        ], failed: true },
+        { name: 'sequential final test passes after the same test fails', calls: [
+            ['pytest', '1 failed in 0.02s', 1],
+            ['pytest; pytest', '1 failed in 0.02s\n1 passed in 0.02s', 0],
+        ], failed: false },
+        { name: 'sequential setup then a successful retry', calls: [
+            ['pytest -q', '1 failed in 0.02s', 1],
+            ['pnpm lint; pytest -q', 'lint complete\n1 passed in 0.02s', 0],
+        ], failed: false },
+        { name: 'sequential setup followed by a skipped retry', calls: [
+            ['pytest -q', '1 failed in 0.02s', 1],
+            ['echo ready; pnpm lint && pytest -q', 'ready\nlint failed', 1],
+        ], failed: true },
+        { name: 'lint then failed tests', calls: [
+            ['pnpm lint && pnpm test', 'Tests: 1 failed, 2 passed, 3 total', 1],
+        ], failed: true },
+        { name: 'failed lint prevents tests from running', calls: [
+            ['pnpm lint && pnpm test', '1 error and 2 warnings', 1],
+        ], failed: false },
+        { name: 'a different passing test after a failure', calls: [
+            ['pytest a_test.py', '1 failed in 0.10s', 1],
+            ['pytest b_test.py', '1 passed in 0.10s', 0],
+        ], failed: true },
+        { name: 'one of two failing test commands passes on retry', calls: [
+            ['pytest a_test.py', '1 failed in 0.10s', 1],
+            ['pytest b_test.py', '1 failed in 0.10s', 1],
+            ['pytest b_test.py', '1 passed in 0.10s', 0],
+        ], failed: true },
+        { name: 'both failing test commands pass on retry', calls: [
+            ['pytest a_test.py', '1 failed in 0.10s', 1],
+            ['pytest b_test.py', '1 failed in 0.10s', 1],
+            ['pytest b_test.py', '1 passed in 0.10s', 0],
+            ['pytest a_test.py', '1 passed in 0.10s', 0],
+        ], failed: false },
+        { name: 'a broader Vitest run passes after two files failed', calls: [
+            ['vitest run a.test.ts', 'Tests  1 failed (1)', 1],
+            ['vitest run b.test.ts', 'Tests  1 failed (1)', 1],
+            ['vitest run', 'Tests  2 passed (2)', 0],
+        ], failed: false },
+        { name: 'a narrower Vitest run passes after the full run failed', calls: [
+            ['vitest run', 'Tests  1 failed | 1 passed (2)', 1],
+            ['vitest run a.test.ts', 'Tests  1 passed (1)', 0],
+        ], failed: true },
+        { name: 'a broader Vitest run passes in the same directory', calls: [
+            ['cd app && vitest run a.test.ts', 'Tests  1 failed (1)', 1],
+            ['cd app && vitest run', 'Tests  1 passed (1)', 0],
+        ], failed: false },
+        { name: 'a broader Vitest run passes in a different directory', calls: [
+            ['cd app && vitest run a.test.ts', 'Tests  1 failed (1)', 1],
+            ['cd tools && vitest run', 'Tests  1 passed (1)', 0],
+        ], failed: true },
+        { name: 'a broader Vitest run passes after a chained run in another directory failed', calls: [
+            ['pytest b_test.py && cd app && vitest run a.test.ts', '1 passed in 0.02s\nTests  1 failed (1)', 1],
+            ['vitest run', 'Tests  1 passed (1)', 0],
+        ], failed: true },
+        { name: 'pnpm test passes after pnpm test a failed', calls: [
+            ['pnpm test a', 'Tests  1 failed (1)', 1],
+            ['pnpm test', 'Tests  1 passed (1)', 0],
+        ], failed: false },
+        { name: 'go test ./... passes after go test ./pkg failed', calls: [
+            ['go test ./pkg', '--- FAIL: TestSum (0.00s)\nFAIL\texample.com/pkg\t0.1s', 1],
+            ['go test ./...', 'ok  example.com/pkg  0.003s', undefined],
+        ], failed: false },
+        { name: 'successful rerun with a summary', calls: [
+            ['pytest -q', '1 failed, 2 passed in 0.10s', 1],
+            ['pytest -q', '3 passed in 0.10s', 0],
+        ], failed: false },
+        { name: 'successful rerun without a recognized summary', calls: [
+            ['go test ./...', '--- FAIL: TestSum (0.00s)\nFAIL\texample.com/sum\t0.1s', 1],
+            ['go test ./...', 'ok  example.com/sum  0.003s', 0],
+        ], failed: false },
+        { name: 'successful rerun from an Agent that marks only errors', calls: [
+            ['go test ./...', '--- FAIL: TestSum (0.00s)\nFAIL\texample.com/sum\t0.1s', 1],
+            ['go test ./...', 'ok  example.com/sum  0.003s', undefined],
+        ], failed: false },
+    ] as const)('matches a Tests fail trigger after $name', async ({ calls, failed }) => {
+        const sessionId = 'tests-session';
+        const turnId = 'test-turn';
+        const mutations: SessionTurnMutationV1[] = [];
+        const lifecycle = createSessionTurnLifecycle({
+            session: { sessionId, enqueueSessionTurnMutation: mutation => { mutations.push(mutation); } },
+        });
+        let at = 0;
+        const observe = (event: Record<string, unknown>) => lifecycle.observeRuntimeEvent(
+            canonicalRuntimeEvent({ sessionId, turnId, emittedAtMs: ++at, ...event }));
+        observe({ kind: 'turn-start' });
+        for (const [index, [command, stdout, exitCode]] of calls.entries()) {
+            const toolCallId = `test-${index}`;
+            observe({ kind: 'tool-call', toolName: 'Bash', toolCallId, input: { command } });
+            observe({ kind: 'tool-result', toolCallId, output: exitCode === undefined ? stdout : { stdout, exitCode }, isError: (exitCode ?? 0) !== 0 });
+        }
+        observe({ kind: 'turn-complete' });
+        await lifecycle.drainAcceptedLifecycle();
+        lifecycle.dispose();
+
+        const terminal = mutations.find(mutation => mutation.action === 'complete');
+        expect(terminal).toBeDefined();
+        expect.soft(terminal?.automationLifecycleFacts?.testsFailed).toBe(failed ? true : undefined);
+        expect(matchesAutomationSessionLifecycleFilter(
+            { v: 1, all: [{ field: '/testsFailed', op: 'eq', value: true }] },
+            terminal?.automationLifecycleFacts,
+        )).toBe(failed);
     });
 
     it.each([

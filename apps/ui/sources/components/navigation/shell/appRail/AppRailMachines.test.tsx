@@ -229,7 +229,7 @@ describe('AppRailMachines', () => {
         }
     });
 
-    it('forgets a seen look reason on closed recovery so the same reason badges on recurrence', async () => {
+    it('keeps a seen look episode and badges when the Machine publishes a new episode', async () => {
         const previousState = storage.getState();
         const reason = { key: 'disk:data', kind: 'disk_nearly_full', level: 'look', metric: 'disk', since: 1,
             volumeId: 'data', volumeLabel: 'Data' };
@@ -237,21 +237,18 @@ describe('AppRailMachines', () => {
         try {
             await setHomeMachines([look]);
             const key = railScopeKey();
-            machinesRailSeenState.set(key, { look: { '["another-home","other"]': ['memory'] }, guardSeenAt: 0 });
             const { AppRailMachines } = await import('./AppRailMachines');
             const { SidebarFooterPopoverButton } = await import('../sidebarFooter/SidebarFooterPopoverButton');
             const screen = await renderScreen(<AppRailMachines destination={destination} />);
             expect(screen.findByTestId('app-rail-machines-badge')).not.toBeNull();
             await act(async () => screen.root.findByType(SidebarFooterPopoverButton).props.onOpenIntent?.());
             expect(screen.findByTestId('app-rail-machines-badge')).toBeNull();
-            const acknowledgedAt = machinesRailSeenState.read(key)!.guardSeenAt;
-            await act(async () => machinesRailSeenState.set(key, {
-                ...machinesRailSeenState.read(key)!,
-                look: { ...machinesRailSeenState.read(key)!.look, '["another-home","other"]': ['memory'] },
-            }));
+            const seen = machinesRailSeenState.read(key);
             await act(async () => setHomeMachines([machine('edge-1', { daemonState: { resources: published('calm', []) } as never })]));
-            expect(machinesRailSeenState.read(key)).toEqual({ look: { '["another-home","other"]': ['memory'] }, guardSeenAt: acknowledgedAt });
-            await act(async () => setHomeMachines([look]));
+            expect(screen.findByTestId('app-rail-machines-badge')).toBeNull();
+            expect(machinesRailSeenState.read(key)).toBe(seen);
+            const recurrence = machine('edge-1', { daemonState: { resources: published('look', [{ ...reason, since: 2 }]) } as never });
+            await act(async () => setHomeMachines([recurrence]));
             expect(screen.findByTestId('app-rail-machines-badge')).not.toBeNull();
             expect(screen.findByTestId('sidebar-machines-popover-content')).toBeNull();
         } finally {

@@ -1,16 +1,22 @@
+import * as React from 'react';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { act, createDeferred, flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
+import { act, createDeferred, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { StoreInstalledInput } from './storeKinds';
+import type { ManagedInventoryView } from '../inventory/useManagedInventory';
+import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { useInstalledScope } = await import('./storeAccountAdmission');
 const { useInstalledApps } = await import('./storeApps');
+const { ManagedInventorySections } = await import('../inventory/ManagedInventorySections');
+const { ManagedInventoryDirectory } = await import('../inventory/ManagedInventoryDirectory');
+const { ItemList } = await import('@/components/ui/lists/ItemList');
 
 beforeEach(() => homes.reset());
 afterEach(async () => { standardCleanup(); await homes.reset(); });
@@ -82,4 +88,61 @@ it('distinguishes held loading, native unavailable and confirmed empty, and does
         await act(async () => { await hook.getCurrent().continuation?.(); });
         await waitForHomeGovernance(() => expect(hook.getCurrent()).toMatchObject({ rows: [], coverage: 'available' }));
     } finally { await hook.unmount(); account.dispose(); }
+});
+
+it.each([
+    ['kind', true], ['kind', false], ['machine', false], ['project', false],
+] as const)('pages installed Apps grouped by %s, also when a search matches none here (mixed section: %s)', async (groupBy, mixed) => {
+    const serverId = await homes.addHome({ name: 'Machine apps', serverUrl: 'https://machine-apps.test', accountId: 'alice' });
+    const account = await captureLazyActionAccountContext(serverId);
+    const scope = account.accountLifetime.scope;
+    const input: StoreInstalledInput = { scope, machine: { serverIdentityId: serverId, machineId: 'runtime' }, projectKey: null };
+    const first = createDeploymentEnvironmentHeaderV1({ id: 'first-app', serverId, owner: { kind: 'account', accountId: 'alice' } });
+    const later = createDeploymentEnvironmentHeaderV1({ ...first, id: 'later-app', contentArtifactId: 'later-label' });
+    for (const environment of [first, later]) {
+        const { content } = createDeploymentEnvironmentDetailV1({ environment });
+        await account.createArtifactDocument({ artifactId: environment.contentArtifactId,
+            header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: environment.id },
+            body: JSON.stringify({ ...content, title: environment.id }) });
+    }
+    homes.answer(serverId, '/v1/deployments/environments', { select: (_input, request) => {
+        const laterPage = new URL(request.url).searchParams.get('cursor') === 'later-page';
+        return { body: { ok: true, items: [laterPage ? later : first], runtimeTargetLinks: [],
+            nextCursor: laterPage ? null : 'later-page', coverage: 'complete' } };
+    } });
+    function Directory({ query = '' }: { query?: string }) {
+        const app = useInstalledApps(input, { presented: true }, useInstalledScope(input));
+        const empty = { rows: [], coverage: 'available' } as const;
+        const inventory: ManagedInventoryView = {
+            rows: app.rows, coverage: 'complete', loading: false, attention: [], noticeSource: null,
+            families: { app, theme: { ...empty, appliesToScope: true }, asset: { ...empty, appliesToScope: true },
+                browserExtension: empty, mcpServer: empty, skill: empty, agent: empty, provider: empty, plugin: empty, software: empty },
+            operationalFamilies: { watchedService: empty, configuredCheck: empty, configuredBackup: { ...empty, navigation: {
+                hasNextPage: false, hasPreviousPage: false, nextPage() {}, previousPage() {}, refresh: async () => {},
+            } } },
+        };
+        return <ManagedInventorySections inventory={inventory} input={input} groupBy={groupBy} query={mixed ? '' : query}
+            openKey={null} onOpenChange={() => {}}>
+            {state => <ItemList><ManagedInventoryDirectory state={state} input={input} groupBy={groupBy} columns={1} preview={null}
+                testIDPrefix="inventory" query={query}
+                kindSections={mixed ? [{ key: 'app', title: 'Apps', kinds: ['app', 'plugin', 'browserExtension'] }] : undefined}
+            /></ItemList>}
+        </ManagedInventorySections>;
+    }
+    const screen = await renderScreen(<Directory />);
+    const section = 'inventory.section.app';
+    const row = (id: string) => screen.root.findAll(node => typeof node.type === 'string' && typeof node.props.testID === 'string'
+        && node.props.testID.endsWith(`.row.${serverAccountScopedResourceKey(scope, 'app', id)}`))[0] ?? null;
+    try {
+        await waitForHomeGovernance(() => expect(row(first.id)).not.toBeNull());
+        expect(screen.findAllHostsByTestId(`${section}.next`)).toHaveLength(1);
+        await screen.update(<Directory query="no local match" />);
+        expect(row(first.id)).toBeNull();
+        await screen.pressByTestIdAsync(`${section}.next`);
+        await screen.update(<Directory />);
+        await waitForHomeGovernance(() => expect(row(later.id)).not.toBeNull());
+        expect(homes.requests.some(request => request.path.includes('cursor=later-page') && request.path.includes('machineId=runtime'))).toBe(true);
+        await screen.pressByTestIdAsync(`${section}.previous`);
+        await waitForHomeGovernance(() => expect(row(first.id)).not.toBeNull());
+    } finally { await screen.unmount(); account.dispose(); }
 });

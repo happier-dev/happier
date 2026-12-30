@@ -70,6 +70,7 @@ export function useInsightsStatements(targetKey: string, { shownRows, presented 
     available,
     unavailable,
     comparison: look?.comparison ?? null,
+    persistenceError: look?.persistenceError ?? null,
     views,
   };
 }
@@ -99,7 +100,7 @@ export function statementsFacts(
           },
         ),
       });
-    } else if (comparison?.status === 'unavailable' && comparison.reason === 'previous_sample_required') {
+    } else if (comparison?.status === 'unavailable' && comparison.reason === 'previous_sample_required' && !statements.persistenceError) {
       facts.push({
         key: 'compared',
         text: translate(
@@ -130,6 +131,15 @@ export function statementsFacts(
         text: translate(
           'plugins.database.insights.comparisonUnavailable',
           'comparison unavailable for this sample',
+        ),
+      });
+    }
+    if (statements.persistenceError) {
+      facts.push({
+        key: 'lastLookSaveFailed',
+        text: translate(
+          'plugins.database.insights.lastLookSaveFailed',
+          'This look could not be saved for next time.',
         ),
       });
     }

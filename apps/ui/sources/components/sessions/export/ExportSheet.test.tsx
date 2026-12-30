@@ -2,9 +2,10 @@ import * as React from 'react';
 import { BlobReader, ZipReader } from '@zip.js/zip.js';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SESSION_RETENTION_SUMMARY_PATH_V1 } from '@happier-dev/protocol/retention/sessionRetentionSummaryV1';
 import { buildSessionMessagesPath } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 
-import { renderScreen } from '@/dev/testkit';
+import { createDeferred, renderScreen } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import {
   createPlainSessionByIdResponseFixture,
@@ -16,6 +17,7 @@ import {
   installHomeGovernanceBoundaries,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createSessionListSourceFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createExpoFileSystemFileMock } from '@/dev/testkit/mocks/expoFileSystem';
 
@@ -368,7 +370,7 @@ describe('ExportSheet', () => {
     expect(screen.getTextContent()).toContain(t('transcriptExport.externalLeftOut', { count: 1 }));
   });
 
-  it('saves the named sessions, then only the one that failed when asked again', async () => {
+  it('retries only the failed session after saving its archive fails', async () => {
     const serverId = await homes.addHome({ name: 'Exports', serverUrl: 'https://export-sheet.test',
       accountId: 'export-owner', currentAccount: true, accountEncryptionMode: 'plain' });
     const answerSession = (id: string) => homes.answer(serverId, `GET /v2/sessions/${id}`, {
@@ -401,14 +403,91 @@ describe('ExportSheet', () => {
     expect(saved).toEqual([['leaving-a.md', 'README.txt']]);
 
     answerSession('leaving-b');
+    native.handoff.mockRejectedValueOnce(new Error('File handoff unavailable'));
     await screen.pressByTestIdAsync('export-sheet-retry-failed');
+    await vi.waitFor(() => expect(screen.findByTestId('export-sheet-error')).not.toBeNull());
+    const requestsBeforeRetry = homes.requests.length;
+    await screen.pressByTestIdAsync('export-sheet-start');
     await vi.waitFor(() => expect(saved).toHaveLength(2));
     expect(saved[1]).toEqual(['leaving-b.md', 'README.txt']);
+    expect(homes.requests.slice(requestsBeforeRetry).map(request => request.path)).not.toContain('/v2/sessions/leaving-a');
     await vi.waitFor(() => {
       expect(screen.getTextContent()).toMatch(/happier-export-\d{4}-\d{2}-\d{2}-1-sessions\.zip/);
     });
     expect(screen.findByTestId('export-sheet-done')).not.toBeNull();
     expect(screen.findByTestId('export-sheet-failed')).toBeNull();
+  });
+
+  it('counts completed Sessions when Storage exports both recent and older archived history', async () => {
+    const serverId = await homes.addHome({
+      name: 'Exports', serverUrl: 'https://history-export.test', accountId: 'export-owner',
+      currentAccount: true, accountEncryptionMode: 'plain', plansEnabled: true,
+    });
+    homes.answer(serverId, 'GET /v1/account/plan', { body: {
+      plan: null,
+      limits: { sessionRetentionDays: 365, subagentRetentionDays: null, toolOutputRetentionDays: null,
+        pinnedSessions: null, artifactStorageBytes: null },
+      usage: { pinnedSessions: 0, artifactStorageBytes: null },
+      supporter: { active: false, since: null, number: null, recurringSince: null },
+      supporterRing: false,
+    } });
+    const now = Date.now();
+    const old = now - 120 * 86_400_000;
+    const recent = createSessionFixture({ id: 'recent', encryptionMode: 'plain', currentStorageState: 'hosted',
+      createdAt: now, updatedAt: now, activeAt: now });
+    const archived = createSessionFixture({ id: 'old-archived', encryptionMode: 'plain', currentStorageState: 'hosted',
+      createdAt: old, updatedAt: old, activeAt: old, archivedAt: old });
+    homes.answer(serverId, SESSION_RETENTION_SUMMARY_PATH_V1, { body: {
+      rule: null, windowDays: 90, sessions: 1, pinnedOlderThanCutoff: 0,
+      ticks: [{ atMs: now, messages: 1, pinned: false, leaving: false }],
+    } });
+    for (const [path, row] of [['/v2/sessions', recent], ['/v2/sessions/archived', archived]] as const) {
+      const detail = createPlainSessionByIdResponseFixture(row);
+      homes.answer(serverId, `GET ${path}`, { body: createSessionListSourceFixture({
+        sessions: [detail.session], nextCursor: null, hasNext: false,
+      }) });
+      homes.answer(serverId, `GET /v2/sessions/${row.id}`, { body: detail });
+    }
+    const finishArchivedRead = createDeferred<void>();
+    for (const row of [recent, archived]) {
+      homes.answer(serverId, `GET ${buildSessionMessagesPath({ sessionId: row.id, scope: 'all', includeToolOutput: true })}`, {
+        body: { messages: [], nextBeforeSeq: null, hasMore: false },
+        ...(row === archived && { respondAfter: finishArchivedRead.promise }),
+      });
+    }
+    const saved: string[][] = [];
+    native.handoff.mockImplementation(async ({ fileUri }) => {
+      saved.push(await zipEntryNames(Uint8Array.from(native.fileSystem!.files.get(fileUri)!)));
+      return { canceled: false };
+    });
+
+    const { PlanHistorySection } = await import('@/components/settings/plans/PlanHistorySection');
+    const { ModalProvider } = await import('@/modal/ModalProvider');
+    const { t } = await import('@/text');
+    const screen = await renderScreen(<ModalProvider><PlanHistorySection /></ModalProvider>);
+    await vi.waitFor(() => expect(screen.findByTestId('tick-ribbon')).not.toBeNull());
+    expect(homes.requestsFor('/v1/account/plan')).toHaveLength(1);
+    expect(homes.requestsFor(SESSION_RETENTION_SUMMARY_PATH_V1)).toHaveLength(1);
+    await screen.pressByTestIdAsync('plan-export-everything');
+    const requestsBeforeExport = homes.requests.length;
+    await screen.pressByTestIdAsync('export-sheet-start');
+
+    try {
+      const archivedMessagesPath = buildSessionMessagesPath({ sessionId: archived.id, scope: 'all', includeToolOutput: true });
+      await vi.waitFor(() => expect(
+        homes.requestsFor(archivedMessagesPath),
+        `${screen.getTextContent()} ${homes.requests.slice(requestsBeforeExport).map(({ path }) => path).join(', ')}`,
+      ).toHaveLength(1));
+      const progress = screen.getTextContent(screen.findByTestId('export-step-read')!);
+      expect.soft(progress).toContain(t('transcriptExport.progressCount', { count: 1 }));
+      expect.soft(progress).not.toContain(t('transcriptExport.progressOf', { done: 1, total: 1 }));
+      expect.soft(screen.findAllByTestId('export-sheet-progress-bar')).toHaveLength(0);
+    } finally {
+      await act(async () => finishArchivedRead.resolve(undefined));
+    }
+    await vi.waitFor(() => expect(screen.findByTestId('export-sheet-done')).not.toBeNull());
+    expect(screen.getTextContent()).toContain(t('transcriptExport.progressCount', { count: 2 }));
+    expect(saved).toEqual([['recent.md', 'old-archived.md', 'README.txt']]);
   });
 
   it('says why the Home refused in plain words and offers Retry, never the address it asked', async () => {
@@ -417,7 +496,7 @@ describe('ExportSheet', () => {
     homes.answer(serverId, 'GET /v2/sessions', { status: 503, body: { error: 'unavailable' } });
     const { ExportSheet } = await import('./ExportSheet');
     const { t } = await import('@/text');
-    const screen = await renderScreen(<ExportSheet onClose={() => {}} initialScope="everything" serverId={serverId} totalSessions={2} />);
+    const screen = await renderScreen(<ExportSheet onClose={() => {}} initialScope="everything" serverId={serverId} />);
     await screen.pressByTestIdAsync('export-sheet-start');
     await vi.waitFor(() => expect(screen.findByTestId('export-sheet-error')).not.toBeNull(), { timeout: 5_000 });
     expect(screen.findByTestId('export-sheet-error')?.props.children)

@@ -37,6 +37,7 @@ vi.mock('@/configuration', () => ({
     serverUrl: 'https://iroh-installed.invalid',
     apiServerUrl: 'https://iroh-installed.invalid',
     webappUrl: 'https://iroh-installed.invalid',
+    readHomeClientCertificateForUrl: () => undefined,
     organizationPolicy: { status: 'absent' },
     buildDefaultProfile: { home: null },
     currentCliVersion: '0.2.13-dev.6',
@@ -257,6 +258,13 @@ afterEach(async () => {
 });
 
 describe.skipIf(!irohFixture)('Iroh native addon at daemon startup', () => {
+  const observeInstallCompletion = (onCompletion: (message: string) => void) =>
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      const message = String(chunk);
+      if (/try again when online|restart the daemon/i.test(message)) onCompletion(message);
+      return true;
+    });
+
   const start = (homeDescriptor?: Parameters<typeof prepareDaemonMachineIrohRuntime>[0]['homeDescriptor']) => prepareDaemonMachineIrohRuntime({
     applicationCarrierEligibility: 'automatic',
     homeDescriptor,
@@ -285,12 +293,13 @@ describe.skipIf(!irohFixture)('Iroh native addon at daemon startup', () => {
     await prepareSignedOptionalRelease('iroh-native');
     const release = Promise.withResolvers<void>();
     boundary.releaseWait = release.promise;
-    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const installation = Promise.withResolvers<string>();
+    const stderr = observeInstallCompletion(installation.resolve);
     try {
       expect(await start()).toMatchObject({ available: false, reason: 'native_unavailable' });
       await vi.waitFor(() => expect(boundary.requests).toHaveLength(1));
       release.resolve();
-      await vi.waitFor(() => expect(stderr).toHaveBeenCalledWith(expect.stringMatching(/restart the daemon/i)));
+      expect(await installation.promise).toMatch(/restart the daemon/i);
       const runtime = await start();
       try {
         expect(runtime).toMatchObject({ available: true });
@@ -323,15 +332,19 @@ describe.skipIf(!irohFixture)('Iroh native addon at daemon startup', () => {
     boundary.withoutBundledIroh = true;
     boundary.offline = true;
     await prepareSignedOptionalRelease('iroh-native');
-    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const failed = Promise.withResolvers<string>();
+    const retried = Promise.withResolvers<string>();
+    let completion = failed;
+    const stderr = observeInstallCompletion((message) => completion.resolve(message));
     try {
       expect(await start()).toMatchObject({ available: false, reason: 'native_unavailable' });
-      await vi.waitFor(() => expect(stderr).toHaveBeenCalledWith(expect.stringMatching(/try again when online/i)));
+      expect(await failed.promise).toMatch(/try again when online/i);
       const failedRequests = boundary.requests.length;
       expect(failedRequests).toBeGreaterThan(0);
+      completion = retried;
       boundary.offline = false;
       expect(await start()).toMatchObject({ available: false, reason: 'native_unavailable' });
-      await vi.waitFor(() => expect(stderr).toHaveBeenCalledWith(expect.stringMatching(/restart the daemon/i)));
+      expect(await retried.promise).toMatch(/restart the daemon/i);
       expect(boundary.requests).toHaveLength(failedRequests + 1);
     } finally {
       stderr.mockRestore();
@@ -549,6 +562,14 @@ describe('optional runtime installation through capabilities', () => {
     expect(status).toHaveProperty('binPath');
     const entry = (status as { binPath: string }).binPath;
     expect(await readFile(entry, 'utf8')).toContain('export function pipeline');
+    const reused = await capability.invoke!({ method: 'install' });
+    if (!reused?.ok) throw new Error('Expected the installed runtime to be reusable offline');
+    const result = reused.result;
+    if (!result || typeof result !== 'object' || !('logPath' in result) || typeof result.logPath !== 'string') {
+      throw new Error('Expected an install log');
+    }
+    expect(await readFile(result.logPath, 'utf8')).toContain('Already installed local-embeddings');
+    expect(boundary.requests).toHaveLength(1);
   });
 
   it('installs the exact voice runtime once and resolves the verified entrypoint offline', async () => {

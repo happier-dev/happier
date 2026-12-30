@@ -22,6 +22,11 @@
       "types": "./dist/manifest.d.ts",
       "default": "./dist/manifest.js"
     },
+    "./entries": {
+      "happier-source": "./src/entries.ts",
+      "types": "./dist/entries.d.ts",
+      "default": "./dist/entries.js"
+    },
     "./targeted-contributions": {
       "happier-source": "./src/targetedContributions.ts",
       "types": "./dist/targetedContributions.d.ts",
@@ -34,11 +39,11 @@
     "./happier-plugin-ui/triage-entity-drag-drop-native": "./src/ui/list/entryDragDrop.ts",
     "./happier-plugin-ui/triage-latest-widget-native": "./src/ui/widget/latestWidget.tsx",
     "./happier-plugin-ui/triage-tasks-widget-native": "./src/ui/widget/tasksWidget.tsx",
+    "./happier-plugin-ui/triage-session-tasks-widget-native": "./src/ui/widget/sessionTasksWidget.tsx",
     "./happier-plugin-ui/triage-entry-picker-native": "./src/composer/entryPicker.tsx",
     "./happier-plugin-ui/triage-comparison-picker-native": "./src/ui/comparisonPicker.tsx",
     "./happier-plugin-ui/triage-entries-compact-native": "./src/composer/controlCompact.tsx",
     "./happier-plugin-ui/triage-session-entries-native": "./src/sessions/cockpit/sessionLinkedEntriesSurface.tsx",
-    "./happier-plugin-ui/triage-session-work-tasks-native": "./src/sessions/work/sessionWorkTasksSection.tsx",
     "./happier-plugin-ui/triage-entry-session-native": "./src/ui/detail/sessionCompanion.tsx",
     "./happier-plugin-ui/triage-session-pull-request-native": "./src/ui/sessionPullRequestWidget.tsx",
     "./happier-plugin-ui/triage-scm-pull-request-native": "./src/ui/scmPullRequestCard.tsx",

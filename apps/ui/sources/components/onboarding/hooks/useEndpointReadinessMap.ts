@@ -106,13 +106,22 @@ export function useEndpointReadinessMap(params: Readonly<{
         if (!params.enabled) return;
         stableEndpoints.forEach((endpoint) => {
             const existing = readinessByEndpointRef.current.get(endpoint);
-            if (!existing) {
+            if (!existing || existing.status === 'checking') {
                 void runProbe(endpoint);
             }
         });
         return () => {
+            const interrupted = [...inFlightByEndpointRef.current.keys()];
             inFlightByEndpointRef.current.forEach((controller) => controller.abort());
             inFlightByEndpointRef.current.clear();
+            if (interrupted.length === 0) return;
+            setReadinessByEndpoint((prev) => {
+                const next = new Map(prev);
+                for (const endpoint of interrupted) {
+                    if (next.get(endpoint)?.status === 'checking') next.delete(endpoint);
+                }
+                return next;
+            });
         };
     }, [params.enabled, runProbe, stableEndpointsKey]);
 

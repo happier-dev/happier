@@ -594,6 +594,26 @@ describe('Follow HTTP family adapter', () => {
       context: {},
     });
   });
+  it('lists what a given Session follows for a limited token without asking for the private rules', async () => {
+    const keyPair = tweetnacl.sign.keyPair();
+    const target = { kind: 'session' as const, sessionId: 'receiver' };
+    const grant = { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: ['receiver'], machines: [] } };
+    const requests: string[] = [];
+    app.addHook('onRequest', async request => { requests.push(request.url); });
+    app.get('/v2/sessions/:destinationSessionId/follows/sessions', async () => ({ sources: [] }));
+    const deps = createSessionFollowActionDeps({ token: 'daemon-token', serverId: 'home', serverIdentityId: 'home',
+      serverHttpBaseUrl: 'http://follow.test', externalActionMachineRequestPrivateKey: keyPair.secretKey, externalActionMachineInstallationId: 'installation-1' });
+    await expect(deps.sessionFollowAction!({ actionId: 'follow.list', serverId: 'home',
+      input: { direction: 'following', receiver: { kind: 'session', sessionId: 'receiver' } },
+      context: { externalActionTarget: target,
+        externalActionCredential: { accountId: 'account-1', principalId: 'principal-1', credentialId: 'credential-1', grant },
+        externalActionExecutionAuthorization: { v: 1, token: 'execution-proof', binding: {
+          serverIdentityId: 'home', accountId: 'account-1', custodianAccountId: 'account-1', installationId: 'installation-1',
+          principalId: 'principal-1', credentialId: 'credential-1', grant, machineId: 'machine-1', actionId: 'follow.list',
+          requestId: 'request-1', requestEnvelopeDigest: 'd'.repeat(43), target } } },
+    })).resolves.toEqual({ follows: [], sources: [], rules: [], coverage: 'partial' });
+    expect(requests).toEqual(['/v2/sessions/receiver/follows/sessions']);
+  });
   it('uses the one-shot external execution authorization without disclosing the daemon bearer', async () => {
     const keyPair = tweetnacl.sign.keyPair();
     const target = { kind: 'machine' as const, machineId: 'machine-1' };

@@ -11,7 +11,7 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { storage } from '@/sync/domains/state/storageStore';
 import { renderSettingsView, standardCleanup } from '@/dev/testkit';
-import type { PluginMarketplaceCatalogEntry } from '../readPluginMarketplaceCatalog';
+import { pluginMarketplaceListingPointer, type PluginMarketplaceCatalogEntry } from '../readPluginMarketplaceCatalog';
 
 vi.mock('expo-router/build/react-navigation/native/index', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
@@ -281,14 +281,14 @@ describe('PluginListingScreen', () => {
             readOnlySnapshotNotice: { reason: 'noTarget', need: { kind: 'noMachine' } } });
         const screen = await renderListing();
         expect(screen.findByTestId('settings.plugins.listing.consent')).toBeTruthy();
-        expect(screen.root.findAll(node => node.type === 'MachineAdministrationTargetSelector')).toHaveLength(0);
+        expect(screen.root.findAll(({ type }: { type: unknown }) => type === 'MachineAdministrationTargetSelector')).toHaveLength(0);
     });
     it('keeps the Install on selector while a Machine can still be chosen', async () => {
         state.value = screenState({ administrationTargetLabel: null, canRunDiscoverActions: false,
             readOnlySnapshotNotice: { reason: 'noTarget', need: { kind: 'choose' } } });
         const screen = await renderListing();
-        expect(screen.root.findAll(node => node.type === 'MachineAdministrationTargetSelector'
-            && node.props.testIDPrefix === 'settings.plugins.listing.installOn')).toHaveLength(1);
+        expect(screen.root.findAll(({ type, props }: { type: unknown; props: { testIDPrefix?: string } }) =>
+            type === 'MachineAdministrationTargetSelector' && props.testIDPrefix === 'settings.plugins.listing.installOn')).toHaveLength(1);
     });
     describe('with no Machine in the Home', () => {
         const noMachine = async () => {
@@ -403,9 +403,15 @@ describe('PluginListingScreen', () => {
     });
 
     it('says a failed install on its install line, in place, instead of a row that pushes the page', async () => {
-        state.value = screenState({ routineOperationSettlement: { scope: 'discover', message: 'page words', outcome: 'failed',
-            pluginId: listing.id, sourceId: listing.sourceId, detail: 'The machine has no room left.' } });
+        const selected = pluginMarketplaceListingPointer(listing);
+        const settlement = { scope: 'discover', message: 'page words', outcome: 'failed',
+            pluginId: listing.id, detail: 'The machine has no room left.' };
+        state.value = screenState({ routineOperationSettlement: { ...settlement, listing: { ...selected, version: '0.2.0' } } });
         const screen = await renderListing();
+        expect(screen.findByTestId('settings.plugins.listing.installOutcome')).toBeNull();
+        expect(screen.findByTestId('settings.plugins.discover.operationSettlement')).toBeNull();
+        state.value = screenState({ routineOperationSettlement: { ...settlement, listing: selected } });
+        await act(async () => { screen.update(<PluginListingScreen {...selected} />); });
         expect(screen.findByTestId('settings.plugins.listing.installOutcome')).not.toBeNull();
         expect(screen.getTextContent()).toContain('The machine has no room left.');
         expect(screen.findByTestId('settings.plugins.discover.operationSettlement')).toBeNull();

@@ -1,11 +1,30 @@
+import packageJson from '../../../package.json' with { type: 'json' };
 import {
   resolveManagedCliReleaseChannelSync,
+  resolveManagedCliToolNameForRing,
 } from '@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel';
 import {
   getReleaseRingCatalogEntry,
   type PublicReleaseRingId,
   type PublicReleaseRingLabel,
 } from '@happier-dev/release-runtime/releaseRings';
+import { resolveInvokerName } from './resolveInvokerName';
+
+/** Startup identity comes from the program, separate from a command's target channel. */
+export function readCliProcessReleaseRing(env = process.env, argv: readonly string[] = process.argv): PublicReleaseRingId {
+  return resolveManagedCliReleaseChannelSync({
+    processEnv: env,
+    argv: argv.slice(0, 2),
+    packageVersion: packageJson.version,
+  }).ringId;
+}
+
+/** The command this program is installed as (`happier`, `halpha`, …), for sentences that tell a person what to type next. */
+export function readCliToolName(): string {
+  // The npm package has one command name on every release channel; its launcher passes the name that was typed.
+  const typed = process.env.HAPPIER_CLI_INVOKER_NAME ? resolveInvokerName() : null;
+  return typed ?? resolveManagedCliToolNameForRing(readCliProcessReleaseRing());
+}
 
 export function inferPublicReleaseRingIdFromEnvAndArgv(params: Readonly<{
   env: NodeJS.ProcessEnv;

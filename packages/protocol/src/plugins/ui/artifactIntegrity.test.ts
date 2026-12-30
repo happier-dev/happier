@@ -12,6 +12,27 @@ import {
 } from './artifactIntegrity';
 
 describe('plugin UI artifact byte integrity', () => {
+  it('gives the same verdicts with an asynchronous platform digest', async () => {
+    const files = [{ relativePath: 'entry.js', bytes: utf8ToBytes('export {};') }];
+    const sha256 = async (bytes: Uint8Array) => new Uint8Array(
+      await webcrypto.subtle.digest('SHA-256', new Uint8Array(bytes)),
+    );
+    const integrity = { digest: computePluginUiArtifactFileSetSha256DigestV1(files),
+      pluginId: 'acme.preview', contributionId: 'preview-web', artifactKind: 'hostedWebAsset' };
+    const changed = [{ relativePath: 'entry.js', bytes: utf8ToBytes('export { };') }];
+
+    for (const input of [
+      { files, integrity },
+      { files: changed, integrity },
+      { files, integrity: { ...integrity, digest: 'sha256:short' as typeof integrity.digest } },
+    ]) {
+      await expect(verifyPluginUiArtifactFileSetIntegrityV1(input, sha256))
+        .resolves.toEqual(verifyPluginUiArtifactFileSetIntegrityV1(input));
+    }
+    await expect(verifyPluginUiArtifactFileSetIntegrityV1({ files: changed, integrity }, sha256))
+      .resolves.toMatchObject({ ok: false, reasonCode: 'digest_mismatch' });
+  });
+
   it('uses an asynchronous platform digest with the identical canonical file-set encoding', async () => {
     const files = [
       { relativePath: 'assets/é.js', bytes: utf8ToBytes('😀') },

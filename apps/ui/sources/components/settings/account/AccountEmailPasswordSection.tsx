@@ -155,6 +155,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
     /** Exact credential-bound Account when a routed Security screen already resolved it. */
     accountId?: string;
     verificationToken?: string | null;
+    onEnrollmentCompleted?: (verificationToken: string) => void;
     connectIntent?: boolean;
     prefilledEmail?: string;
     /** A request from another row in the same Security page. */
@@ -379,14 +380,16 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
         closeForm();
     }, [closeForm]);
 
-    const completePlainPasswordEnrollment = React.useCallback(async () => {
+    const { onEnrollmentCompleted } = props;
+    const completePlainPasswordEnrollment = React.useCallback(async (verificationToken: string | undefined) => {
         const requestedScopeKey = scopeKey;
         if (!requestedScopeKey || !mountedRef.current || scopeKeyRef.current !== requestedScopeKey) return;
         setProblem(null);
         closeForm();
         setOutcome('set_up');
+        if (verificationToken) onEnrollmentCompleted?.(verificationToken);
         await reload();
-    }, [closeForm, reload, scopeKey]);
+    }, [closeForm, onEnrollmentCompleted, reload, scopeKey]);
 
     const reportPlainPasswordEnrollmentApprovalFailure = React.useCallback((code: string) => {
         if (!mountedRef.current || scopeKeyRef.current !== scopeKey) return;
@@ -441,7 +444,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
                     actionId: 'account.password.enroll',
                     scope: { serverId: activeServer.serverId, accountId },
                     expectedInput: actionInput,
-                    onSucceeded: completePlainPasswordEnrollment,
+                    onSucceeded: () => completePlainPasswordEnrollment(actionInput.verificationToken),
                     onFailed: reportPlainPasswordEnrollmentApprovalFailure,
                 }));
                 setProblem(describeEmailPasswordFailure(
@@ -651,7 +654,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
                 signal,
             );
             if (submission === 'approval_pending' || !mountedRef.current || signal.aborted) return;
-            await completePlainPasswordEnrollment();
+            await completePlainPasswordEnrollment(verificationToken);
         });
     }, [
         activeServer.serverId,
@@ -838,7 +841,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
                 signal,
             );
             if (!completed || !mountedRef.current || signal.aborted) return;
-            await completePlainPasswordEnrollment();
+            await completePlainPasswordEnrollment(enrollmentVerificationToken);
         }, { credentialField: 'password' });
     };
 
@@ -882,7 +885,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
                             signal,
                         });
                         const submission = await submitPreparedPlainPasswordEnrollment(enrollment, signal);
-                        if (submission === 'completed') await completePlainPasswordEnrollment();
+                        if (submission === 'completed') await completePlainPasswordEnrollment(enrollmentVerificationToken);
                     } finally {
                         key.secret.fill(0);
                         key.locator?.fill(0);
@@ -933,7 +936,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
                             signal,
                         );
                         if (!completed || !mountedRef.current || signal.aborted) return;
-                        await completePlainPasswordEnrollment();
+                        await completePlainPasswordEnrollment(enrollmentVerificationToken);
                         return;
                     } else {
                         reauthentication = {
@@ -950,7 +953,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
                     signal,
                 );
                 if (submission === 'approval_pending') return;
-                await completePlainPasswordEnrollment();
+                await completePlainPasswordEnrollment(enrollmentVerificationToken);
                 return;
             } else if (e2ee) {
                 const enrollmentToken = props.verificationToken ?? null;
@@ -1053,6 +1056,9 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
         setOutcome(openForm === 'remove_password'
             ? 'removed'
             : enrolled ? 'changed' : 'set_up');
+        if (openForm === 'change_password' && !enrolled && enrollmentVerificationToken) {
+            onEnrollmentCompleted?.(enrollmentVerificationToken);
+        }
         if (props.passwordApproval) {
             props.passwordApproval.onComplete(openForm === 'remove_password' ? 'removed' : enrolled ? 'updated' : 'enrolled');
         } else {
@@ -1331,9 +1337,9 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
         if (requestedEnrollment === enrolled) {
             return (
                 <View style={styles.body}>
-                    <FormError message={resolveEmailPasswordProblemMessage(describeEmailPasswordFailure(
-                        new HappyError('credential_revision_conflict', false, { code: 'credential_revision_conflict' }),
-                    ))} />
+                    <FormError message={requestedEnrollment
+                        ? t('settingsAccount.nativePassword.approvalPasswordAlreadySet')
+                        : t('settingsAccount.nativePassword.approvalPasswordNotSet')} />
                     <RoundButton
                         size="small"
                         display="inverted"

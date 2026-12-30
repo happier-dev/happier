@@ -141,8 +141,8 @@ export const SessionTerminalStrip = React.memo(function SessionTerminalStrip(pro
             {urlSource?.url ? <SessionTerminalLivePill url={urlSource.url}
                 onOpen={url => props.onOpenUrl(url, urlSource.terminalId)} testID={testId('live-pill')} /> : null}
             {meta ? <Text style={styles.meta} numberOfLines={1}>{meta}</Text> : null}
-            {props.canOpenNewShell !== false ? <View style={[styles.splitButton, props.newMenuOpen ? styles.splitButtonOpen : null]}>
-                <IconButton
+            <View style={[styles.splitButton, props.newMenuOpen ? styles.splitButtonOpen : null]}>
+                {props.canOpenNewShell !== false ? <IconButton
                     testID={testId('new')}
                     variant="plain"
                     size={S.actionSizePx}
@@ -154,7 +154,7 @@ export const SessionTerminalStrip = React.memo(function SessionTerminalStrip(pro
                     shortcutCommandId="terminal.newShell"
                     tooltipPlacement="top"
                     onPress={props.onNewShell}
-                />
+                /> : null}
                 <DropdownMenu
                     open={props.newMenuOpen}
                     onOpenChange={props.onNewMenuOpenChange}
@@ -184,7 +184,7 @@ export const SessionTerminalStrip = React.memo(function SessionTerminalStrip(pro
                         </Pressable>
                     )}
                 />
-            </View> : null}
+            </View>
             <IconButton
                 testID={testId('split')}
                 variant="plain"

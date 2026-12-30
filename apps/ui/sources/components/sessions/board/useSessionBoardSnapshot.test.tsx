@@ -11,6 +11,7 @@ const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 await loadSyncSingletonForTests();
 const { useSessionBoardSnapshot } = await import('./useSessionBoardSnapshot');
+const { useSessionStopRecord } = await import('@/components/sessions/transcript/events/useSessionStopRecord');
 const { useSessionSurfaceItem } = await import('@/sync/domains/session/board/useSessionSurfaceItem');
 
 const sessionId = 'record-observer-refresh';
@@ -30,6 +31,49 @@ function storedItem(itemId: string, title: string, itemRevision = revision) {
 describe('Session record observer refresh authority', () => {
     beforeEach(async () => { await homes.reset(); });
     afterEach(async () => { await homes.reset(); });
+
+    it('refreshes Board records without aborting or restarting a pending transcript stop read', async () => {
+        const serverId = await homes.addHome({ name: 'Board Home', serverUrl: 'https://board-retry.example.test', accountId: 'alice' });
+        const features = createRootLayoutFeaturesResponse();
+        if (!tryWriteServerEnabledBitInPlace(features, 'sessions.board', true)) throw new Error('Missing Board feature');
+        homes.answer(serverId, '/v1/features', { body: features });
+        homes.answer(serverId, '/v1/features/authenticated', { body: features });
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        const session = createPlainSessionByIdResponseFixture(createSessionFixture({ id: sessionId, serverId }));
+        homes.answer(serverId, detailPath, { body: session });
+        homes.answer(serverId, coldDetailPath, { body: session });
+        const listPath = `${recordsPath}?owner=host&namespace=surface`;
+        const stopAddress = { owner: 'host', namespace: 'activity', kind: 'session_stop.v1', localId: 'activity:session_stop:v1:1000' };
+        const stopPath = `${recordsPath}/record?owner=host&namespace=activity&kind=session_stop.v1&localId=${encodeURIComponent(stopAddress.localId)}`;
+        const stopBody = createDeferred<void>();
+        const record = SessionSystemRecordStoredSchema.parse({ ...storedItem('stop', 'Stop'), address: stopAddress,
+            content: { t: 'plain', v: { v: 1, at: 1000, rule: 'memory_guard', status: 'stopped' } } });
+        const stopRequest: { signal?: AbortSignal } = {};
+        homes.answer(serverId, stopPath, { select: (_input, request) => {
+            stopRequest.signal = request.signal ?? undefined;
+            return { body: { record }, bodyAfter: stopBody.promise };
+        } });
+        homes.answer(serverId, listPath, { body: { records: [], nextCursor: null, hasNext: false } });
+        const hook = await renderHook(() => ({
+            board: useSessionBoardSnapshot({ serverId, sessionId, boardFeatureEnabled: true }),
+            stop: useSessionStopRecord({ serverId, sessionId, at: 1000 }),
+        }));
+        try {
+            await waitForHomeGovernance(() => {
+                expect(hook.getCurrent().board).toMatchObject({ status: 'ready', snapshot: { loading: 'idle', incomplete: false } });
+                expect(stopRequest.signal).toBeDefined();
+            });
+            const pendingStop = stopRequest.signal;
+            const boardReads = homes.requestsFor(listPath).length;
+            await act(async () => { hook.getCurrent().board.refresh(); });
+            await waitForHomeGovernance(() => expect(homes.requestsFor(listPath)).toHaveLength(boardReads + 1));
+            expect(pendingStop?.aborted).toBe(false);
+            expect(homes.requestsFor(stopPath)).toHaveLength(1);
+            await act(async () => { stopBody.resolve(); await stopBody.promise; });
+            await waitForHomeGovernance(() => expect(hook.getCurrent().stop).toMatchObject({ status: 'stopped' }));
+        } finally { stopBody.resolve(); await hook.unmount(); }
+    });
 
     it('pauses the Board and inline item only for their observed offline Home', async () => {
         await homes.addHome({ name: 'Active Home', serverUrl: 'https://active-board.example.test', accountId: 'alice' });

@@ -138,6 +138,7 @@ export function createDesktopUpdaterStore(): DesktopUpdaterStore {
     let enabled: boolean | null = null;
     let started = false;
     let checkInFlight: Promise<void> | null = null;
+    let explicitCheck = false;
     let actionInFlight: Promise<void> | null = null;
     let lastAttemptAt: number | null = null;
     let lastAttemptOk = false;
@@ -186,7 +187,7 @@ export function createDesktopUpdaterStore(): DesktopUpdaterStore {
             lastAttemptAt = Date.now();
             lastAttemptOk = false;
             // A background re-check that fails keeps the answer already on screen.
-            if (hadAnswer && snapshot.phase !== 'failed') {
+            if (!explicitCheck && hadAnswer && snapshot.phase !== 'failed') {
                 patch({ refreshing: false });
                 return;
             }
@@ -194,16 +195,21 @@ export function createDesktopUpdaterStore(): DesktopUpdaterStore {
         }
     };
 
-    const check = (options?: Readonly<{ force?: boolean }>): Promise<void> => {
+    const check = (options?: Readonly<{ force?: boolean }>, foreground = options?.force === true): Promise<void> => {
         if (!isEnabled()) return Promise.resolve();
-        if (checkInFlight) return checkInFlight;
+        if (checkInFlight) {
+            if (foreground) explicitCheck = true;
+            return checkInFlight;
+        }
         if (actionInFlight) return Promise.resolve();
         if (options?.force !== true && lastAttemptAt != null
             && !isLatestVersionCheckDue({ checkedAt: lastAttemptAt, ok: lastAttemptOk, now: Date.now() })) {
             return Promise.resolve();
         }
+        explicitCheck = foreground;
         checkInFlight = runCheck().finally(() => {
             checkInFlight = null;
+            explicitCheck = false;
         });
         return checkInFlight;
     };
@@ -227,7 +233,7 @@ export function createDesktopUpdaterStore(): DesktopUpdaterStore {
                     unlisten?.();
                     unlisten = null;
                     actionInFlight = null;
-                    await check({ force: true });
+                    await check({ force: true }, false);
                     return;
                 }
                 patch({ phase: 'ready', downloadPercent: null });

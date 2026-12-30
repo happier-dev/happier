@@ -26,7 +26,7 @@ import { InlineRepoPathLabel } from '@/components/ui/path/InlineRepoPathLabel';
 import { DiffFileActionsMenu } from './DiffFileActionsMenu';
 import { Typography } from '@/constants/Typography';
 import type { FindTextRange } from '@happier-dev/plugin-ui/presentation';
-import type { DiffViewerBaseProps } from './diffViewerTypes';
+import type { DiffViewerBaseProps, UnifiedDiffViewerProps } from './diffViewerTypes';
 import { FindHighlightedText, sliceFindRanges } from '@/components/ui/text/FindHighlightedText';
 import { normalizeRepoPathParts } from '@/utils/path/normalizeRepoPathParts';
 import { PaneHeaderScrollIsolation, usePaneHeaderScrollSink } from '@/components/appShell/panes/paneHeaderScroll';
@@ -147,25 +147,26 @@ const InlineDiffBody = React.memo(function InlineDiffBody<TFile extends DiffFile
     containerVariant: DiffFilesListViewProps<TFile>['inlineDiffContainerVariant'];
 }>) {
     const render = React.useContext(props.rendererContext);
-    const input = React.useMemo(() => ({
-        findState: props.findState,
-        file: props.file,
-        virtualized: props.virtualized,
-        maxVirtualizedHeight: props.maxVirtualizedHeight,
-        wrapLines: props.wrapLines,
-        showLineNumbers: props.showLineNumbers,
-        showPrefix: props.showPrefix,
-    }), [props.file, props.findState, props.maxVirtualizedHeight, props.showLineNumbers, props.showPrefix, props.virtualized, props.wrapLines]);
-    const content = render?.(input);
-    if (content !== null && content !== undefined && content !== false) {
-        if (props.containerVariant === 'none') return <>{content}</>;
-        return <InlineDiffFrame virtualized={props.virtualized} maxHeight={props.maxVirtualizedHeight}>{content}</InlineDiffFrame>;
-    }
     const { file, findState } = props;
     const presentationStyleOverride =
         file.kind === 'new' || file.kind === 'deleted' || file.oldText === '' || file.newText === ''
             ? 'unified'
             : undefined;
+    const input = React.useMemo<Parameters<NonNullable<DiffFilesListViewProps<TFile>['renderInlineUnifiedDiff']>>[0]>(() => ({
+        findState: props.findState,
+        file: props.file,
+        presentationStyleOverride,
+        virtualized: props.virtualized,
+        maxVirtualizedHeight: props.maxVirtualizedHeight,
+        wrapLines: props.wrapLines,
+        showLineNumbers: props.showLineNumbers,
+        showPrefix: props.showPrefix,
+    }), [presentationStyleOverride, props.file, props.findState, props.maxVirtualizedHeight, props.showLineNumbers, props.showPrefix, props.virtualized, props.wrapLines]);
+    const content = render?.(input);
+    if (content !== null && content !== undefined && content !== false) {
+        if (props.containerVariant === 'none') return <>{content}</>;
+        return <InlineDiffFrame virtualized={props.virtualized} maxHeight={props.maxVirtualizedHeight}>{content}</InlineDiffFrame>;
+    }
     if (file.unifiedDiff) {
         return (
             <InlineDiffFrame virtualized={props.virtualized} maxHeight={props.maxVirtualizedHeight}>
@@ -457,7 +458,7 @@ export type DiffFilesListViewProps<TFile extends DiffFileEntry = DiffFileEntry> 
         showLineNumbers: boolean;
         showPrefix: boolean;
         findState?: DiffFileFindState;
-    }>) => React.ReactNode;
+    }> & Pick<UnifiedDiffViewerProps, 'presentationStyleOverride'>) => React.ReactNode;
 }>;
 
 /** The gap between the file menu and the open-file button beside it. */

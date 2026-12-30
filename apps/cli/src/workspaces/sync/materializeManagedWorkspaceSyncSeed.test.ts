@@ -1,20 +1,25 @@
 import { execFile as execFileCallback, spawn } from 'node:child_process';
 import { watch } from 'node:fs';
+import { once } from 'node:events';
 import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { Duplex } from 'node:stream';
 import { promisify } from 'node:util';
 
 import { afterEach, describe, expect, it } from 'vitest';
+import { safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
 import { ManagedMachineControllerError } from '@happier-dev/cli-common/machines/managed';
 import { computeWorkspaceSyncPolicyDigest, type WorkspaceContentPolicyV1 } from '@happier-dev/protocol';
+import type { WorkspaceManifest } from '@happier-dev/protocol/workspaces/manifestSchema';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { projectSessionTargetLaunchFailure } from '@/daemon/spawn/prepareSessionTargetPlacement';
+import { prepareSessionTargetWorkspace, projectSessionTargetLaunchFailure } from '@/daemon/spawn/prepareSessionTargetPlacement';
 
 import { createScmBackendRegistry } from '@/scm/registry';
 import { createRegisteredScmBackendAdapter } from '@/scm/pluginBackends/registeredScmBackendAdapter';
+import { resolveNativeCustodyTarget } from '@/test-setup';
+import { createDeferred } from '@/testkit/async/deferred';
 import { createLocalScmRepositoryFixture, runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { createGitScmBackendRuntimeRegistration } from '../../../../../packages/plugins/scm-git/src/backend';
 import type { ActionOperationProgressUpdate } from '@/daemon/actionOperations/actionOperationTypes';
@@ -22,6 +27,7 @@ import type { ActionOperationProgressUpdate } from '@/daemon/actionOperations/ac
 import { materializeManagedWorkspaceSyncSeed, type ManagedWorkspaceSyncSeedTarget } from './materializeManagedWorkspaceSyncSeed';
 
 const execFile = promisify(execFileCallback);
+const { executablePath: helperPath } = resolveNativeCustodyTarget(resolve('.'));
 
 function createContentPolicy(fields: Pick<WorkspaceContentPolicyV1, 'extraIgnorePatterns' | 'contentOnly'>): WorkspaceContentPolicyV1 {
   const policy = { v: 1 as const, selection: 'git_worktree' as const, extraIncludePatterns: [], ...fields };
@@ -49,6 +55,7 @@ async function fixture() {
         return { status: typeof result.code === 'number' ? result.code : 1, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
       }
     },
+    helperPath,
     openChannel(argv: readonly string[], signal: AbortSignal) {
       const child = spawn(argv[0]!, argv.slice(1), { stdio: ['pipe', 'pipe', 'ignore'], env: { ...process.env, PATH: '/usr/bin:/bin' } });
       const channel = Duplex.from({ readable: child.stdout, writable: child.stdin });
@@ -73,6 +80,7 @@ describe.skipIf(process.platform === 'win32')('managed target workspace seed', (
     let commands = 0;
     let streams = 0;
     const target = {
+      ...f.target,
       exec: async (...args: Parameters<typeof f.target.exec>) => { commands++; return await f.target.exec(...args); },
       openChannel: (...args: Parameters<typeof f.target.openChannel>) => { streams++; return f.target.openChannel(...args); },
     };
@@ -97,6 +105,7 @@ describe.skipIf(process.platform === 'win32')('managed target workspace seed', (
 
     const target: ManagedWorkspaceSyncSeedTarget = {
       transportKind: 'ssh',
+      helperPath,
       exec: async (...args) => { commands++; return await f.target.exec(...args); },
       openChannel: (argv, signal) => {
         streams++;
@@ -295,6 +304,7 @@ describe.skipIf(process.platform === 'win32')('managed target workspace seed', (
     let commands = 0;
     let streams = 0;
     const target: ManagedWorkspaceSyncSeedTarget = {
+      helperPath,
       exec: async (...args) => { commands++; return await f.target.exec(...args); },
       openChannel: (argv, signal) => {
         streams++;
@@ -363,6 +373,94 @@ describe.skipIf(process.platform === 'win32')('managed target workspace seed', (
     expect(Buffer.concat(capturedWireBytes).toString('utf8')).not.toContain('OUTSIDE_INTERVAL_SECRET');
   });
 
+  it('publishes one tree and one baseline when two managed starts reach publication together', async () => {
+    const f = await fixture();
+    await Promise.all([
+      writeFile(join(f.source, 'first.txt'), 'first workspace'),
+      writeFile(join(f.source, 'second.txt'), 'second workspace'),
+    ]);
+    const shell = [
+      'wait_for_publication() { printf "ready\n" >&3; read -r release <&3; }',
+      'mv() { wait_for_publication; command mv "$@"; }',
+      `publish() { wait_for_publication; ${safeBashSingleQuote(helperPath)} "$@"; }`,
+    ].join('\n');
+    const firstReady = createDeferred<Duplex>();
+    const secondReady = createDeferred<Duplex>();
+    const lifetime = new AbortController();
+    const baselines: (WorkspaceManifest | null)[] = [];
+    const start = (sessionKey: string, ignoreFile: string, ready: ReturnType<typeof createDeferred<Duplex>>) => prepareSessionTargetWorkspace({
+      sessionKey,
+      target: {
+        ...f.target, helperPath: 'publish', id: 'guest', holderPath: '',
+        home: f.root, lifetime: f.signal, platform: { os: 'linux', arch: 'x64', home: f.root },
+        putFile: async () => { throw new Error('unexpected guest file write'); },
+        openChannel: (argv, signal) => {
+          // Pause the guest at the OS publication boundary with its own complete stage.
+          const child = spawn('sh', ['-c', `${shell}\n${argv[2]}`], { signal, stdio: ['pipe', 'pipe', 'ignore', 'pipe'] });
+          const gate = child.stdio[3];
+          if (!(gate instanceof Duplex)) throw new Error('Missing publication gate');
+          const channel = Duplex.from({ readable: child.stdout, writable: child.stdin });
+          child.once('error', error => channel.destroy(error));
+          void once(gate, 'data').then(() => ready.resolve(gate), ready.reject);
+          return channel;
+        },
+      },
+      workspace: { hostRoot: f.source, targetRoot: f.root },
+      projectFiles: { activeServerDir: f.root, selection: { kind: 'copy_once',
+        contentPolicy: createContentPolicy({ extraIgnorePatterns: [ignoreFile] }) },
+        resolveScmRegistry: async () => createScmBackendRegistry([]),
+        onWorkspaceSeed: baseline => { if (baseline !== undefined) baselines.push(baseline); },
+      },
+    }, lifetime.signal);
+    const first = start('first', 'second.txt', firstReady);
+    const second = start('second', 'first.txt', secondReady);
+    const settled = Promise.allSettled([first, second]);
+    try {
+      const [firstGate, secondGate] = await Promise.all([
+        Promise.race([firstReady.promise, first.then(() => { throw new Error('First start bypassed publication'); })]),
+        Promise.race([secondReady.promise, second.then(() => { throw new Error('Second start bypassed publication'); })]),
+      ]);
+      firstGate.end('publish\n');
+      const { directory } = await first;
+      secondGate.end('publish\n');
+
+      const [, rejected] = await settled;
+      expect(rejected).toMatchObject({ status: 'rejected', reason: { code: 'project_files_copy_failed' } });
+      expect(await readdir(dirname(directory))).toEqual([basename(directory)]);
+      expect(await readdir(directory)).toEqual(['first.txt']);
+      expect(await readFile(join(directory, 'first.txt'), 'utf8')).toBe('first workspace');
+      expect(baselines).toEqual([expect.objectContaining({ entries: [
+        expect.objectContaining({ relativePath: 'first.txt' }),
+      ] })]);
+    } finally {
+      lifetime.abort();
+      await settled;
+    }
+  });
+
+  it('publishes a seed through a linked guest home using the physical storage parent', async () => {
+    const f = await fixture();
+    const guestHome = join(f.root, 'guest');
+    const physicalHome = join(f.root, 'physical "guest"\n');
+    const targetPath = join(guestHome, 'workspaces', 'project');
+    await mkdir(physicalHome);
+    await symlink(physicalHome, guestHome);
+    await writeFile(join(f.source, 'work.txt'), 'copied workspace file');
+
+    const result = await materializeManagedWorkspaceSyncSeed({
+      ...f, sourcePath: f.source, targetPath, activeServerDir: f.root, registry: createScmBackendRegistry([]),
+    });
+
+    expect(result).toMatchObject({
+      outcome: 'copied',
+      targetRoot: targetPath,
+      workspace: { hostRoot: f.source, targetRoot: targetPath },
+      baseline: { entries: [expect.objectContaining({ relativePath: 'work.txt' })] },
+    });
+    expect(await readFile(join(physicalHome, 'workspaces', 'project', 'work.txt'), 'utf8')).toBe('copied workspace file');
+    expect(await readdir(join(physicalHome, 'workspaces'))).toEqual(['project']);
+  });
+
   it('cleans a staged guest seed when its caller cancels before publication', async () => {
     const f = await fixture();
     const parent = dirname(f.targetPath);
@@ -383,8 +481,9 @@ describe.skipIf(process.platform === 'win32')('managed target workspace seed', (
     expect(await readdir(parent)).toEqual([]);
   });
 
-  it('copies a chosen folder with binary files, executable files and contained links', async () => {
+  it('copies a chosen folder with binary files, executable files and contained links into an empty destination', async () => {
     const f = await fixture();
+    await mkdir(f.targetPath, { recursive: true });
     await mkdir(join(f.source, 'nested'));
     await writeFile(join(f.source, 'nested', 'uncommitted.bin'), Buffer.from([0, 255, 1]));
     await writeFile(join(f.source, 'run'), '#!/bin/sh\nexit 0\n');
@@ -469,6 +568,30 @@ describe.skipIf(process.platform === 'win32')('managed target workspace seed', (
     expect(result.workspace).toEqual({ hostRoot: repository.rootPath, targetRoot: f.targetPath });
     expect(result.targetRoot).toBe(join(f.targetPath, 'nested'));
     expect(await readFile(join(f.targetPath, 'tracked.txt'), 'utf8')).toBe('base\n');
+  });
+
+  it.each(['linux', 'darwin'] as const)('copies content from the chosen nested Git folder on %s', async platform => {
+    const f = await fixture();
+    const repository = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'managed-seed-content-only-' });
+    directories.push(repository.rootPath);
+    await writeFile(join(repository.nestedPath, 'tracked.txt'), 'nest\n');
+    await writeFile(join(repository.nestedPath, 'nested-only.txt'), 'only in the selected folder');
+    const registration = createGitScmBackendRuntimeRegistration();
+    const registry = createScmBackendRegistry([createRegisteredScmBackendAdapter({
+      definition: { id: 'git', kind: 'git' }, qualifiedId: 'happier.scm.git/git',
+      executableDefinition: registration.runtime!, registration,
+    })]);
+    const result = await materializeManagedWorkspaceSyncSeed({
+      ...f, platform, sourcePath: repository.nestedPath, activeServerDir: f.root, registry,
+      contentPolicy: createContentPolicy({ extraIgnorePatterns: [], contentOnly: true }),
+      targetPath: sourceRoot => join(f.root, 'guest', sourceRoot === repository.nestedPath ? 'nested' : 'repository'),
+    });
+    const targetRoot = join(f.root, 'guest', 'nested');
+    expect(result.workspace).toEqual({ hostRoot: repository.nestedPath, targetRoot });
+    expect(result.targetRoot).toBe(targetRoot);
+    expect(await readdir(result.targetRoot)).toEqual(['nested-only.txt', 'tracked.txt']);
+    expect(await readFile(join(result.targetRoot, 'tracked.txt'), 'utf8')).toBe('nest\n');
+    expect(await readFile(join(result.targetRoot, 'nested-only.txt'), 'utf8')).toBe('only in the selected folder');
   });
 
   it('reconstructs linked-worktree Git independently and includes dirty and untracked files', async () => {

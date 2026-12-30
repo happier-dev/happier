@@ -52,7 +52,7 @@ const plainEventStorageParams = {
 vi.mock('axios', async importOriginal => {
     const { default: axios } = await importOriginal<typeof import('axios')>();
     return { default: {
-        defaults: {}, getUri: axios.getUri.bind(axios), interceptors: axios.interceptors,
+        defaults: {}, getUri: axios.getUri.bind(axios), interceptors: axios.interceptors, isAxiosError: axios.isAxiosError,
         post: vi.fn(),
         get: vi.fn(),
         patch: vi.fn(),

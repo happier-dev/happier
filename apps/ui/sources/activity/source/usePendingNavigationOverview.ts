@@ -21,6 +21,8 @@ type PendingNavigationSnapshot = PendingNavigationProjection & Readonly<{ count:
 function isSamePendingNavigationEntry(left: PendingNavigationEntry, right: PendingNavigationEntry): boolean {
     return left.nextAttentionBoundaryMs === right.nextAttentionBoundaryMs
         && left.candidate.session === right.candidate.session && left.candidate.waitsFor === right.candidate.waitsFor
+        && left.candidate.hasPendingInput === right.candidate.hasPendingInput
+        && left.candidate.presentationSource?.baseSession === right.candidate.presentationSource?.baseSession
         && areSessionAddressesEqual(left.candidate.address, right.candidate.address);
 }
 
@@ -85,6 +87,8 @@ export function usePendingNavigationOverview(excluding: SessionAddress | null, i
                 && previous.candidates.every((candidate, index) => {
                     const current = next.candidates[index]!;
                     return candidate.session === current.session && candidate.waitsFor === current.waitsFor
+                        && candidate.hasPendingInput === current.hasPendingInput
+                        && candidate.presentationSource?.baseSession === current.presentationSource?.baseSession
                         && candidate.address.serverId === current.address.serverId
                         && candidate.address.sessionId === current.address.sessionId;
                 })) return previous;

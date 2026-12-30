@@ -53,6 +53,7 @@ const {
     placement: _placement,
     approvalProfileId: _approvalProfileId,
     defaultPersistenceModeByTargetKey: _defaultPersistenceModeByTargetKey,
+    settings: _settings,
     ...AGENT_SETUP_SHAPE
 } = SessionSetupBodyV1Schema.shape;
 /** Fields that only make sense together: an Agent with its model and Tools, the variables with what they require. */

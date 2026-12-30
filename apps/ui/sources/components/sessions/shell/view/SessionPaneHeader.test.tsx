@@ -258,6 +258,33 @@ describe('SessionPaneHeader', () => {
         expect(screen.getTextContent()).toContain('2 need you');
     });
 
+    it('restores Follow when the guest pill leaves at the same header width', async () => {
+        const { useDetailsTabHeaderActionsCompact } = await import('@/components/appShell/panes/details/header/DetailsTabHeader');
+        function Controls({ showGuest }: { showGuest: boolean }) {
+            const compact = useDetailsTabHeaderActionsCompact();
+            return <>
+                {showGuest ? React.createElement('Text', null, 'Guest') : null}
+                {!compact ? React.createElement('Text', null, 'Follow') : null}
+            </>;
+        }
+        const header = (showGuest: boolean) => <SessionPaneHeader title="Fix settings modal remount" rightElement={<Controls showGuest={showGuest} />} />;
+        const screen = await renderScreen(header(true));
+        const layout = async (testID: string, width: number) => {
+            await act(async () => {
+                screen.findHostByTestId(testID)!.props.onLayout?.({ nativeEvent: { layout: { width, height: 20, x: 0, y: 0 } } });
+            });
+        };
+        await layout('session-header.actions', 180);
+        await layout('session-header.root', 320);
+        await layout('session-header.actions', 120);
+        expect(screen.getTextContent()).not.toContain('Follow');
+
+        await screen.update(header(false));
+        await layout('session-header.actions', 40);
+        await layout('session-header.actions', 100);
+        expect(screen.getTextContent()).toContain('Follow');
+    });
+
     it('keeps the storage badge and folds the Agent badge when the header compacts', async () => {
         const screen = await renderScreen(<SessionPaneHeader title="ALPHA project handoff"
             subtitle="worktrees/alpha-handoff-2026" badges={['External', 'Codex']}
@@ -447,12 +474,12 @@ describe('SessionPaneHeader', () => {
         const { t } = await import('@/text');
         const { withPopoverWebGlobals } = await import('@/dev/testkit');
         const restorePopoverGlobals = withPopoverWebGlobals();
-        try { await withLinkedTaskFixture(async ({ sessionId, serverId, key, pluginId, taskSession, present }) => {
+        try { await withLinkedTaskFixture(async ({ sessionId, serverId, key, pluginId, taskSession, present, setItem }) => {
             const session = createSessionFixture({ id: sessionId, serverId, metadata: { path: '/tmp/invoices', host: 'test-host' } });
             const header = () => resolveSessionViewHeaderProps({
                 isDataReady: true, session, sessionId, paneScopeId: 'pane-1', taskSession,
                 sessionInfoHref: `/session/${sessionId}/info`, sessionRunsHref: `/session/${sessionId}/runs`,
-                sessionAutomationsHref: `/session/${sessionId}/automations`, sessionAutomationsEnabledCount: 0,
+                sessionAutomationsHref: `/session/${sessionId}/automations`,
                 sessionExecutionRunsSupported: false, showAutomations: false, shouldShowSubagentsButton: false,
                 workSummary: { outstanding: 1, needsYou: 1, stalled: 0, sessions: 1, runs: 0 },
                 navigateWithBlurOnWeb: action => action(), handleHeaderExtraItemSelect: () => false,
@@ -497,6 +524,32 @@ describe('SessionPaneHeader', () => {
 
             const phone = await renderMeasured(192);
             try { await expectFolded(phone); } finally { await phone.unmount(); }
+
+            await act(async () => setItem('unrelated', {
+                title: 'Short', category: 'started', linkedSessions: [{ serverId, sessionId }],
+                page: { pageId: 'tasks', subPath: 'selected/other' },
+            }));
+            const afterUnlink = await renderMeasured(192);
+            try {
+                const rows = await openMenuRows(afterUnlink);
+                await vi.waitFor(() => expect(rows().filter(row => row.id.startsWith('header.task:'))).toHaveLength(2));
+                await act(async () => setItem('linked', {
+                    title: 'Reconcile invoices', category: 'started', linkedSessions: [],
+                    page: { pageId: 'tasks', subPath: 'selected/invoices' },
+                }));
+                await vi.waitFor(() => expect(afterUnlink.findByTestId('session-header-task-links')).toBeTruthy());
+                await layout(afterUnlink, 'session-header-task-links', 54);
+                expect(afterUnlink.getTextContent()).toContain('Short');
+                expect(rows().some(row => row.id.startsWith('header.task:'))).toBe(false);
+            } finally {
+                await afterUnlink.unmount();
+                await act(async () => {
+                    setItem('linked', { title: 'Reconcile invoices', category: 'started', linkedSessions: [{ serverId, sessionId }],
+                        page: { pageId: 'tasks', subPath: 'selected/invoices' } });
+                    setItem('unrelated', { title: 'Unrelated task', category: 'started', linkedSessions: [{ serverId, sessionId: 'other-session' }],
+                        page: { pageId: 'tasks', subPath: 'selected/other' } });
+                });
+            }
 
             const wide = await renderMeasured(545);
             try {

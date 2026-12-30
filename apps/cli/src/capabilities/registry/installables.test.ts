@@ -9,7 +9,7 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 
 import { createCapabilitiesService } from '@/capabilities/service';
-import { checklists } from '../checklists';
+import { createCapabilityChecklists } from '../checklists';
 import type {
   RuntimeInstallableAdapter,
   RuntimeInstallableCapabilityStatusParams,
@@ -163,7 +163,7 @@ describe('installable capability projection', () => {
     });
     const service = createCapabilitiesService({
       capabilities,
-      checklists,
+      checklists: createCapabilityChecklists(),
       buildContext: async () => ({ cliSnapshot: null }),
     });
 

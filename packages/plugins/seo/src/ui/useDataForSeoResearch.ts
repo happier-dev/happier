@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
-import { isPluginActionConfirmationDeclined, type PluginActionExecution } from '@happier-dev/plugin-ui';
+import { isPluginActionConfirmationDeclined, usePluginUiEphemeralSharedScope, type PluginActionExecution } from '@happier-dev/plugin-ui';
 import { dataForSeoKeywordIdeasRef } from '@happier-dev/seo-protocol/v1';
 import { seoSentence, useSeoRead, type Read, type SeoFailure } from './useSeoRead.js';
 
@@ -21,6 +21,34 @@ export function useDataForSeoOffered(host: PluginUiHostApi, enabled = true): [Re
   return [read, retry];
 }
 
+/** What the person last chose here. It lasts while the App is open and is stored nowhere. */
+export function useLastChosen(key: string): [string, (value: string) => void] {
+  const scope = usePluginUiEphemeralSharedScope();
+  const [value, setValue] = useState('');
+  const chosen = useRef<{ latest?: string } | null>(null);
+  useEffect(() => {
+    const lease = scope?.acquire(key, () => {
+      const kept: { latest?: string } = {};
+      return { value: kept, retainWhenIdle: true, dispose: () => { delete kept.latest; } };
+    });
+    chosen.current = lease?.value ?? null;
+    if (lease?.value.latest !== undefined) setValue(lease.value.latest);
+    return () => {
+      chosen.current = null;
+      lease?.release();
+    };
+  }, [scope, key]);
+  return [value, useCallback((next: string) => {
+    setValue(next);
+    if (chosen.current) chosen.current.latest = next;
+  }, [])];
+}
+
+/** The DataForSEO account every paid search of this App session runs on until the person changes it. */
+export function useDataForSeoAccount() {
+  return useLastChosen('research/account');
+}
+
 export function useDataForSeoResearch<Result>(
   query: readonly (string | number | null)[],
   decode: (result: unknown) => Result | null,
@@ -38,6 +66,7 @@ export function useDataForSeoResearch<Result>(
       setSettled(data === null
         ? { queryKey, status: 'failed', failure: seoSentence('seo_research_unreadable', unreadableMessage) }
         : { queryKey, status: 'success', data });
+      return data;
     } else if (outcome.status === 'outcomeUnknown' ||
       (outcome.status === 'error' && !isPluginActionConfirmationDeclined(outcome))) {
       setSettled({ queryKey, status: 'failed', failure: outcome });

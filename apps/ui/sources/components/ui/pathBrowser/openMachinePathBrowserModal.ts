@@ -56,6 +56,7 @@ export async function openMachinePathBrowserModal(
     if ('prepare' in params) {
         const prepared: { workspace: ManagedWorkspaceLocatorV2 | null } = { workspace: null };
         const deferred = createDeferredOnce<string | null>();
+        const cancel = () => deferred.resolve(null);
         Modal.show({
             commandBridge: params.commandBridge,
             webPortalTarget: params.webPortalTarget ?? null,
@@ -75,7 +76,8 @@ export async function openMachinePathBrowserModal(
                 ...(params.onOpenExistingProject ? { onOpenExistingProject: params.onOpenExistingProject } : {}),
                 onResolve: (path: string | null) => deferred.resolve(path),
             },
-            onRequestClose: () => deferred.resolve(null),
+            onRequestClose: cancel,
+            onHostUnmount: cancel,
             closeOnBackdrop: true,
             chrome: { kind: 'card', dimensions: { width: PATH_BROWSER_MODAL_WIDTH_PX, maxHeightRatio: 0.92 } },
         });
@@ -96,6 +98,7 @@ export async function openMachinePathBrowserModal(
     const signal = 'signal' in params ? params.signal : undefined;
     if (signal?.aborted) return null;
     const deferred = createDeferredOnce<Readonly<{ machineId: string; path: string }> | null>();
+    const cancel = () => deferred.resolve(null);
     const modalId = Modal.show({
         commandBridge: params.commandBridge,
         webPortalTarget: params.webPortalTarget ?? null,
@@ -117,7 +120,8 @@ export async function openMachinePathBrowserModal(
             onResolve: (path: string | null, pickedMachineId?: string) => deferred.resolve(
                 path === null ? null : { machineId: pickedMachineId ?? machineId, path }),
         },
-        onRequestClose: () => deferred.resolve(null),
+        onRequestClose: cancel,
+        onHostUnmount: cancel,
         closeOnBackdrop: true,
         chrome: {
             kind: 'card',
@@ -125,7 +129,7 @@ export async function openMachinePathBrowserModal(
         },
     });
     const abort = (): void => {
-        deferred.resolve(null);
+        cancel();
         Modal.hide(modalId);
     };
     signal?.addEventListener('abort', abort, { once: true });

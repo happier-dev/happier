@@ -76,7 +76,7 @@ export function createDirectTriageActionsTransport(
   contributed: TriageActionsDepsV1['contributed'] = [],
 ): TriageActionsTransportV1 {
   return Object.freeze({
-    read: async (options) => await readTriageActionsForSurface({ v: 1, fresh: options?.fresh }, {
+    read: async (options) => await readTriageActionsForSurface({ v: 1, fresh: options?.fresh, button: true }, {
       catalog,
       contributed,
       ...(options?.signal ? { signal: options.signal } : {}),
@@ -112,7 +112,7 @@ export async function readTriageActionsFromSurface(
 ): Promise<TriageReadActionsResultV1> {
   const result = await host.executeAction(
     TRIAGE_READ_ACTIONS_ACTION_LOCAL_ID_V1,
-    { v: 1, ...(options?.fresh ? { fresh: options.fresh } : {}) },
+    { v: 1, button: true, ...(options?.fresh ? { fresh: options.fresh } : {}) },
     options,
   );
   // The Action crosses a JSON transport, so its own published result schema —
@@ -147,12 +147,14 @@ export function readTriageActionsProjectionV1(
   projection: Readonly<{
     availability: TriageReadActionsResultV1['availability'];
     actions: TriageReadActionsResultV1['actions'];
+    shippedFix?: true;
   }>,
 ): TriageActionsReadV1 {
   if (projection.availability === 'unavailable') {
     return { kind: 'unreadable', value: { v: 1, actions: [] } };
   }
-  return { kind: projection.availability, value: { v: 1,
+  return { kind: projection.availability,
+    ...(projection.shippedFix ? { shippedFix: true as const } : {}), value: { v: 1,
     actions: appendMissingTriageDefaultActionsV1(projection.actions),
   } };
 }

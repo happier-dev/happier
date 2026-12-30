@@ -149,17 +149,14 @@ export const FriendsView = React.memo(function FriendsView() {
 
             {sharedSessions.length > 0 && (
                 <ItemGroup title={t('friends.sharedSessions')}>
-                    {sharedSessions.map((session) => {
-                        const subtitle = session.username ? `@${session.username}` : undefined;
-                        return (
-                            <Item
-                                key={sessionAddressKey(session)}
-                                title={session.title ?? t('session.untitled')}
-                                subtitle={subtitle}
-                                onPress={() => void navigateToSession(session.sessionId, { serverId: session.serverId })}
-                            />
-                        );
-                    })}
+                    {sharedSessions.map((session) => (
+                        <Item
+                            key={sessionAddressKey(session)}
+                            title={session.title ?? t('session.untitled')}
+                            subtitle={session.ownerName ?? undefined}
+                            onPress={() => void navigateToSession(session.sessionId, { serverId: session.serverId })}
+                        />
+                    ))}
                     {loadMoreShares && (
                         <Item testID="people-shared-load-more" title={t('homeGovernance.loadMore')} onPress={loadMoreShares} showChevron={false} />
                     )}

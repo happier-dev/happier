@@ -69,7 +69,9 @@ import { projectVoiceStackPrivacy } from '@/voice/settings/projectVoicePrivacyPa
 import { buildLocalVoiceConversationSteps } from '@/voice/settings/pipeline/voicePipelineSteps';
 import type { VoiceSettingsPipelineStep } from '@/voice/settings/projectVoiceSettingsPipeline';
 import { projectVoiceConfiguredAgentTarget } from '@/voice/agent/projectVoiceConfiguredAgentTarget';
-import { getVoiceContributedSettingRefs, useVoiceContributedSettingsDeclarations } from '@/voice/settings/useVoiceContributedSettingRefs';
+import { getVoiceSpeechStageSettingRefs, useVoiceContributedSettingsDeclarations } from '@/voice/settings/useVoiceContributedSettingRefs';
+import { useLocalSttProviderSpecs } from './localStt/providers/registry';
+import { useLocalTtsProviderSpecs } from './localTts/providers/registry';
 import { voiceSettingsDeclarationRegistry } from '@/voice/settings/voiceContributedSettingsDeclarations';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
@@ -84,7 +86,7 @@ const SETTINGS = VOICE_CONVERSATIONS_SETTINGS.settings;
 
 /** The Voice agent's engine: one picker answers which Agent, model, effort and sign-in. */
 const ENGINE_SETTINGS = [SETTINGS.agentSource, SETTINGS.agent, SETTINGS.connectedServices,
-  SETTINGS.chatModelSource, SETTINGS.chatModelId] as const;
+  SETTINGS.chatModelSource, SETTINGS.chatModelId, SETTINGS.effort] as const;
 const COMMIT_MODEL_SETTINGS = [SETTINGS.commitModelSource, SETTINGS.commitModelId] as const;
 
 /** The rows inside "Advanced agent behavior": search opening one of them opens the disclosure. */
@@ -145,11 +147,20 @@ function LocalStackPanel(props: LocalConversationSectionProps) {
   const declarations = useVoiceContributedSettingsDeclarations('voiceConversations');
 
   // Search opens the stage that holds the requested setting; otherwise the stage is this view's own choice.
-  const speakSettings = React.useMemo(() => [...VOICE_LOCAL_TTS_SETTINGS, ...getVoiceContributedSettingRefs(declarations, cfg.tts.provider)],
-    [declarations, cfg.tts.provider]);
-  const thinkRequested = useSettingRevealRequested(THINK_SETTINGS);
+  const sttSpecs = useLocalSttProviderSpecs();
+  const ttsSpecs = useLocalTtsProviderSpecs();
+  const hearSettings = React.useMemo(() => [
+    ...VOICE_LOCAL_STT_SETTINGS, ...VOICE_HEAR_SETTINGS,
+    ...sttSpecs.flatMap(spec => getVoiceSpeechStageSettingRefs(declarations, spec.id, cfg.stt.provider, cfg.tts.provider)),
+  ], [cfg.stt.provider, cfg.tts.provider, declarations, sttSpecs]);
+  const speakSettings = React.useMemo(() => [
+    ...VOICE_LOCAL_TTS_SETTINGS,
+    ...ttsSpecs.flatMap(spec => getVoiceSpeechStageSettingRefs(declarations, spec.id, cfg.tts.provider, cfg.stt.provider)),
+  ], [cfg.stt.provider, cfg.tts.provider, declarations, ttsSpecs]);
+  const machineRequested = useSettingRevealRequested([SETTINGS.executionMachine]);
+  const thinkRequested = useSettingRevealRequested(THINK_SETTINGS) || (machineRequested && cfg.conversationMode === 'agent');
   const speakRequested = useSettingRevealRequested(speakSettings);
-  const hearRequested = useSettingRevealRequested([...VOICE_LOCAL_STT_SETTINGS, ...VOICE_HEAR_SETTINGS]);
+  const hearRequested = useSettingRevealRequested(hearSettings);
   const requestedStage: Stage | null = thinkRequested ? 'think' : speakRequested ? 'speak' : hearRequested ? 'hear' : null;
   const [stage, setStage] = React.useState<Stage>(requestedStage ?? 'hear');
   React.useEffect(() => { if (requestedStage) setStage(requestedStage); }, [requestedStage]);
@@ -422,25 +433,19 @@ function VoiceAgentRows(props: Readonly<{
   return (
     <>
       {/* One runner picker answers which Agent, model and effort, and which sign-in it runs through. */}
-      <SettingAnchor setting={SETTINGS.agent}>
-        <SettingAnchor setting={SETTINGS.agentSource}>
-          <SettingAnchor setting={SETTINGS.chatModelSource}>
-            <SettingAnchor setting={SETTINGS.chatModelId}>
-              <SettingAnchor setting={SETTINGS.connectedServices}>
-                <View testID="settings.voice.local.engine">
-                  <ExplicitLlmTaskRunnerPicker
-                    machineId={props.executionMachineId}
-                    serverId={props.serverId || null}
-                    value={engine}
-                    onChange={onEngineChange}
-                    testIDPrefix="settings.voice.local.engine"
-                  />
-                </View>
-              </SettingAnchor>
-            </SettingAnchor>
-          </SettingAnchor>
-        </SettingAnchor>
-      </SettingAnchor>
+      {ENGINE_SETTINGS.reduceRight<React.ReactElement>((picker, setting) => (
+        <SettingAnchor setting={setting}>{picker}</SettingAnchor>
+      ), (
+        <View testID="settings.voice.local.engine">
+          <ExplicitLlmTaskRunnerPicker
+            machineId={props.executionMachineId}
+            serverId={props.serverId || null}
+            value={engine}
+            onChange={onEngineChange}
+            testIDPrefix="settings.voice.local.engine"
+          />
+        </View>
+      ))}
       {customAgentRequested ? (
         <SettingAnchor setting={SETTINGS.customAgent}>
           <FieldValueItem

@@ -1,13 +1,16 @@
 import * as React from 'react';
-import type { TeamComputeReadV1 } from '@happier-dev/protocol/home/governance';
+import type { TeamComputeProvidersSetInputV1, TeamComputeReadV1 } from '@happier-dev/protocol/home/governance';
 
-import { isComputeOutdated, useComputeWrite, type ComputeFailure, type ComputeOutcome, type ComputeOwner, type ComputeState, type ComputeWriteResult } from '@/components/settings/compute/computeOwner';
+import { computeProviderUpdates, isComputeOutdated, useComputeWrite, type ComputeFailure, type ComputeOutcome, type ComputeOwner, type ComputeState, type ComputeWriteResult } from '@/components/settings/compute/computeOwner';
+import { asksComputePolicy } from '@/components/settings/compute/computePresentation';
 import { homeGovernanceFailureNotice } from '@/components/settings/home/governance/homeGovernanceLabels';
 import { cloudComputerSizeText } from '@/components/settings/machines/managed/managedSizePresentation';
 import type { HomeActionFailure } from '@/sync/ops/home/homeActionOutcome';
+import { prepareComputeProviderConnect, prepareComputeProviderReplace } from '@/sync/ops/home/homeComputeBroker';
 import {
   connectTeamComputeProvider,
   deleteTeamComputeMachine,
+  deleteTeamUnrecordedComputer,
   listTeamComputeMachines,
   readTeamCompute,
   removeTeamComputeProvider,
@@ -27,9 +30,22 @@ import { managesTeamCompute } from '../teamOverviewDestinations';
 import { teamComputePath, teamComputeProviderPath } from '../teamsRoutes';
 import { showTeamComputeKeySheet } from './TeamComputeKeySheet';
 
+type MemberOverride = Extract<NonNullable<TeamComputeProvidersSetInputV1['memberLimit']>, { memberOverride: unknown }>['memberOverride'];
+
+type PayerSpendLimits = Extract<NonNullable<TeamComputeProvidersSetInputV1['memberLimit']>, { payerSpendLimits: unknown }>['payerSpendLimits'];
+
+function asksTeamComputePolicy(read: TeamComputeReadV1) {
+  return {
+    ...asksComputePolicy(read),
+    ...(read.memberOverrides === undefined ? {} : { includeMemberOverrides: true as const }),
+  };
+}
+
 export type TeamComputeOwner = ComputeOwner<TeamComputeReadV1> & Readonly<{
   /** Standard hours a month for each member on the Team's providers; null: no limit, 0: nobody starts one. */
   setMemberLimit: (hours: number | null) => Promise<ComputeWriteResult>;
+  setPayerSpendLimits?: (limits: PayerSpendLimits) => Promise<ComputeWriteResult>;
+  setMemberOverride?: (override: MemberOverride) => Promise<ComputeWriteResult>;
 }>;
 
 /** The Team as the owner of its compute providers, for the pages it shares with the Home. */
@@ -59,16 +75,37 @@ export function useTeamComputeOwner(context: TeamSectionContext): TeamComputeOwn
       state,
       canChange: canMutate && state.read?.isDeploymentLocked === false && state.failure === null,
       canChangeMachines: canMutate,
-      setProviders: (change) => write(({ revision, providers }) =>
-        settle(setTeamCompute(target, { expectedRevision: revision, providers: [...change(providers.map(({ entry }) => entry))] }))),
-      setMemberLimit: (hours) => write(({ revision, memberLimit }) => settle(setTeamCompute(target, {
-        expectedRevision: revision, memberLimit: { expectedRevision: memberLimit.revision, standardHoursPerMemberPerMonth: hours } }))),
-      connect: (input) => write(({ revision }) => settle(connectTeamComputeProvider(target, { expectedRevision: revision, ...input }))),
-      replaceKey: (input) => write(({ revision }) => settle(replaceTeamComputeProviderKey(target, { expectedRevision: revision, ...input }))),
-      remove: (providerId) => write(({ revision }) => settle(removeTeamComputeProvider(target, { expectedRevision: revision, providerId }))),
+      setProviders: (change) => write((read) => settle(setTeamCompute(target, { expectedRevision: read.revision,
+        ...asksTeamComputePolicy(read), providers: computeProviderUpdates(read.providers, change) }))),
+      setMemberLimit: (hours) => write((read) => settle(setTeamCompute(target, { expectedRevision: read.revision, ...asksTeamComputePolicy(read),
+        memberLimit: { expectedRevision: read.memberLimit.revision, standardHoursPerMemberPerMonth: hours } }))),
+      ...(state.read?.payerSpendLimits === undefined ? {} : {
+        setPayerSpendLimits: (payerSpendLimits: PayerSpendLimits) => write((read) => settle(setTeamCompute(target, {
+          expectedRevision: read.revision, ...asksTeamComputePolicy(read),
+          memberLimit: { expectedRevision: read.memberLimit.revision, payerSpendLimits },
+        }))),
+      }),
+      ...(state.read?.memberOverrides === undefined ? {} : {
+        setMemberOverride: (memberOverride: MemberOverride) => write((read) => settle(setTeamCompute(target, {
+          expectedRevision: read.revision, ...asksTeamComputePolicy(read),
+          memberLimit: { expectedRevision: read.memberLimit.revision, memberOverride },
+        }))),
+      }),
+      connect: (input) => write(async read => {
+        const prepared = await prepareComputeProviderConnect({ scope, read, teamId }, input);
+        return settle('kind' in prepared ? Promise.resolve(prepared)
+          : connectTeamComputeProvider(target, { ...asksTeamComputePolicy(read), ...prepared }));
+      }),
+      replaceKey: (input) => write(async read => {
+        const prepared = await prepareComputeProviderReplace({ scope, read, teamId }, input);
+        return settle('kind' in prepared ? Promise.resolve(prepared)
+          : replaceTeamComputeProviderKey(target, { ...asksTeamComputePolicy(read), ...prepared }));
+      }),
+      remove: (providerId) => write((read) => settle(removeTeamComputeProvider(target, { expectedRevision: read.revision, ...asksTeamComputePolicy(read), providerId }))),
       listMachines: (cursor) => listTeamComputeMachines(target, { cursor }),
       stopMachine: (managedId) => settle(stopTeamComputeMachine(target, managedId)),
       deleteMachine: (managedId) => settle(deleteTeamComputeMachine(target, managedId)),
+      deleteLeftover: (computer) => settle(deleteTeamUnrecordedComputer(target, computer)),
       machinesReadFailure: {
         label: teamReadFailureLabel,
         render: ({ testID, failure: failed, reload: again }) => <TeamReadFailureRows testID={testID} failure={failed} onRetry={again} address={target.address} serverId={serverId} />,

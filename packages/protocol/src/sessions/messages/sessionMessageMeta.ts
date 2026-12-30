@@ -27,6 +27,7 @@ import { SessionForkVisualOriginV1Schema } from '../board/forkVisualCopies.js';
 import { SESSION_REACTION_WAKE_META_KEY_V1, SessionReactionWakeMetaV1Schema } from './sessionReactionWakeV1.js';
 import { SessionRuntimeIssueSourceV1Schema, SessionRuntimeIssueV1Schema } from '../control/runtimeIssueV1.js';
 import { SESSION_MESSAGE_MODEL_SELECTION_V1_META_KEY } from '../../providers/selection/v1.js';
+import { HOME_PICTURE_UPLOAD_IDS_META_KEY, HomePictureUploadIdsV1Schema } from './homePictureUploadIdsV1.js';
 import {
   SESSION_INPUT_AUTHORITY_META_KEY,
   SESSION_INPUT_REQUEST_META_KEY,
@@ -141,6 +142,7 @@ export function createSessionMessageMetaSchema(zod: typeof z) {
     lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(HappierMetaEnvelopeSchema).check(z.refine((value) => value.kind !== SESSION_MEDIA_MESSAGE_META_KIND_V1))),
   ]);
   return zod.looseObject({
+      [HOME_PICTURE_UPLOAD_IDS_META_KEY]: zod.catch(zod.optional(HomePictureUploadIdsV1Schema), undefined),
       // Source-owned facts, sealed with this original record; never delivery or Account-rule authority.
       happierFollowRuleEvidenceV1: zod.optional(SessionFollowRuleSourceEvidenceV1Schema),
       happierHostOnboardingV1: zod.catch(zod.optional(SessionHostOnboardingPresentationV1Schema), undefined),

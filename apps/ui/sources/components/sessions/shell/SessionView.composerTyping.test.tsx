@@ -1,10 +1,14 @@
 import 'fake-indexeddb/auto';
+import { createServer } from 'node:http';
+import { Server } from 'socket.io';
+import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
+import { allowRealServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import * as React from 'react';
 import renderer from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen as renderCanonicalScreen } from '@/dev/testkit/render/renderScreen';
 import { createReactNavigationNativeMock } from '@/dev/testkit/mocks/reactNavigation';
-import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionAccessFixture, createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -121,8 +125,11 @@ vi.mock('@/components/sessions/actions/SessionHeaderActionMenu', () => ({ Sessio
 
 vi.mock('@/components/sessions/attachments/AttachmentFilePicker', () => ({ AttachmentFilePicker: () => null }));
 vi.mock('@/components/ui/code/editor/CodeEditor', () => ({ CodeEditor: () => null }));
+type AgentInputComponent = typeof import('@/components/sessions/agentInput/AgentInput')['AgentInput'];
+let renderedAgentInput: AgentInputComponent | undefined;
 vi.mock('@/components/sessions/agentInput', () => ({
-  AgentInput: (props: Record<string, unknown>) => React.createElement('AgentInput', props),
+  AgentInput: (props: React.ComponentProps<AgentInputComponent>) => renderedAgentInput
+    ? React.createElement(renderedAgentInput, props) : React.createElement('AgentInput', props),
 }));
 
 const { installSessionPaneRuntimeTestHarness } = await import('../panes/sessionPaneRuntimeTestHarness');
@@ -325,8 +332,7 @@ const { submitSessionDraft } = await import('@/components/sessions/composer/subm
 const { SessionComposerAgentInput } = await import('@/components/sessions/composer/SessionComposerAgentInput');
 const { SessionModelDiscoveryDetail } = await import('@/components/sessions/modelPicker/SessionModelDiscoveryDetail');
 const { ChatList } = await import('@/components/sessions/transcript/ChatList');
-const { clearSessionDraftValuesForSession } = await import('@/dev/testkit/sessionDraftRepositoryTestkit');
-const { getSessionComposerDraftSnapshot, flushSessionDraft, resetSessionDraftRepositoryForTests } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+const { deleteSessionDraft, getSessionComposerDraftSnapshot, flushSessionDraft, resetSessionDraftRepositoryForTests, writeExistingSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
 await loadSyncSingletonForTests();
 const { sync } = await import('@/sync/sync');
 
@@ -390,7 +396,10 @@ function publishSessionOwnerMetadata(
 
 describe('SessionView composer typing', () => {
   // A draft outlives its mount: one a case keeps only on this device would conflict with the next case's Home.
-  afterEach(() => { if (!syncDraftCase) clearSessionDraftValuesForSession(runtime.accountScope, 's1'); });
+  afterEach(async () => {
+    const scope = runtime.accountScope;
+    if (!syncDraftCase && scope) await deleteSessionDraft({ scope, address: { kind: 'session', sessionId: 's1' } });
+  });
   // A sent message's row waits for its transcript row, which these fixtures don't send; left behind it starts reads in the next case.
   afterEach(() => { for (const row of storage.getState().sessionPending.s1?.messages ?? []) storage.getState().removePendingMessage('s1', row.id); });
 
@@ -436,9 +445,10 @@ describe('SessionView composer typing', () => {
     { placement: 'Cloud', supported: false, showsStop: false },
     { placement: 'Cloud', supported: undefined, showsStop: false },
     { placement: 'local', supported: undefined, showsStop: true },
+    { placement: 'local', supported: undefined, showsStop: true, blockedMessages: 1 },
     { placement: 'local', supported: true, showsStop: false, accessLevel: 'view' as const },
-  ])('offers composer Stop=$showsStop for a thinking $placement Session with cancellation capability $supported and access $accessLevel', async ({
-    placement, supported, showsStop, accessLevel,
+  ])('offers composer Stop=$showsStop for a thinking $placement Session with cancellation capability $supported, access $accessLevel and blocked messages $blockedMessages', async ({
+    placement, supported, showsStop, accessLevel, blockedMessages,
   }) => {
     if (placement === 'Cloud') {
       publishSessionOwnerMetadata(metadata => ({
@@ -450,6 +460,7 @@ describe('SessionView composer typing', () => {
     const activeAt = Date.now();
     storage.getState().applySessions([{
       ...current, ...(accessLevel ? { access: createSessionAccessFixture(accessLevel) } : {}), activeAt, presence: 'online', thinking: true, thinkingAt: activeAt,
+      ...(blockedMessages ? { pendingBlockedCount: blockedMessages } : {}),
       agentStateVersion: current.agentStateVersion + 1,
       agentState: AgentStateSchema.parse({
         controlledByUser: false,
@@ -460,6 +471,11 @@ describe('SessionView composer typing', () => {
     const screen = await renderScreen();
     const input = findAgentInput(screen);
     expect(input.props.showAbortButton).toBe(showsStop);
+    if (placement === 'Cloud' && !showsStop) {
+      expect(input.props.stopUnavailableMessage).toBeTruthy();
+    } else {
+      expect(input.props.stopUnavailableMessage).toBeUndefined();
+    }
     if (accessLevel === 'view') expect(input.props.onAbort).toBeUndefined();
     if (showsStop) {
       await renderer.act(async () => { await input.props.onAbort(); });
@@ -468,6 +484,134 @@ describe('SessionView composer typing', () => {
       expect(stoppedSessions).toEqual([]);
     }
   });
+
+  it.each([
+    { placement: 'cloud', accessLevel: 'owner' },
+    { placement: 'computer', accessLevel: 'edit' },
+  ] as const)('reports a lost Stop and requires a fresh press after the Home reconnects ($placement, $accessLevel)', async ({ placement, accessLevel }) => {
+    const { apiSocket } = await import('@/sync/api/session/apiSocket');
+    const { Modal } = await import('@/modal');
+    const alert = vi.mocked(Modal.alert);
+    const abortRequests: string[] = [];
+    let holdAbort: ReturnType<typeof createDeferred<void>> | null = null;
+    async function listen(port: number) {
+      const http = createServer();
+      const relay = new Server(http, { path: '/v1/updates/' });
+      relay.on('connection', socket => {
+        socket.on(SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT, (payload, ack) => {
+          const request = SessionHumanPresenceVisibleReplaceV1Schema.parse(payload);
+          ack(SessionHumanPresenceVisibleReplaceResultV1Schema.parse({
+            v: 1, ok: true, admittedSessionIds: request.sessionIds,
+            ...(request.locations ? { admittedLocations: request.locations } : {}),
+          }));
+        });
+        socket.on(SOCKET_RPC_EVENTS.CALL, (request: SocketRpcRequestPayload, ack: (result: unknown) => void) => {
+          if (request.method === 's1:abort') {
+            abortRequests.push(request.method);
+            if (holdAbort) { holdAbort.resolve(); return; }
+            ack({ ok: true, result: null });
+          } else {
+            ack({ ok: false, error: 'Method not available', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
+          }
+        });
+      });
+      await new Promise<void>((resolve, reject) => {
+        http.once('error', reject);
+        http.listen(port, '127.0.0.1', resolve);
+      });
+      const address = http.address();
+      if (!address || typeof address === 'string') throw new Error('Expected the Home relay port');
+      return { port: address.port, close: () => relay.close() };
+    }
+    const original = storage.getState().sessions.s1!;
+    let relay = await listen(0);
+    const realSocket = allowRealServerSocketBoundary(`http://127.0.0.1:${relay.port}`);
+    let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+    let status: string | undefined;
+    const unsubscribe = apiSocket.onStatusChange(next => { status = next; });
+    try {
+      await runtime.restoreRealm({ serverUrl: `http://127.0.0.1:${relay.port}`, serverIdentityId: `srv_stopaway_${placement}`, accountId: 'account-a' });
+      await vi.waitFor(() => expect(status).toBe('connected'));
+      const now = Date.now();
+      storage.getState().applySessions([{
+        ...original, serverId: runtime.serverId, access: createSessionAccessFixture(accessLevel),
+        activeAt: now, presence: 'online', thinking: true, thinkingAt: now,
+        agentStateVersion: original.agentStateVersion + 1,
+        agentState: AgentStateSchema.parse({
+          controlledByUser: false, capabilities: { explicitTurnCancellationSupported: true },
+        }),
+      }]);
+      if (placement === 'cloud') {
+        publishSessionOwnerMetadata(metadata => ({
+          ...metadata,
+          runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'appServer', appServerTransport: 'cloud' } },
+        }));
+      }
+      renderedAgentInput = (await import('@/components/sessions/agentInput/AgentInput')).AgentInput;
+      screen = await renderScreen();
+      const stop = () => screen!.findByTestId('agent-input-abort');
+      const pressStop = async () => {
+        expect(stop()?.props.disabled).toBe(false);
+        await screen!.pressByTestIdAsync('agent-input-abort');
+      };
+      const waitForStopReady = async () => {
+        await vi.waitFor(() => expect(stop()?.props.disabled).toBe(false));
+      };
+      const pressAndObserveStop = async () => {
+        await renderer.act(async () => {
+          await pressStop();
+          await vi.waitFor(() => expect(storage.getState().sessions.s1?.thinking).toBe(false));
+        });
+        expect(stop()).toBeNull();
+      };
+      alert.mockClear();
+      await pressAndObserveStop();
+      expect(abortRequests).toHaveLength(1);
+      expect(alert).not.toHaveBeenCalled();
+
+      await renderer.act(async () => {
+        const session = storage.getState().sessions.s1!;
+        storage.getState().applySessions([{ ...session, thinking: true, thinkingAt: Date.now() }]);
+      });
+      await waitForStopReady();
+      holdAbort = createDeferred<void>();
+      await renderer.act(async () => {
+        expect(status).toBe('connected');
+        await pressStop();
+        await holdAbort!.promise;
+        await relay.close();
+      });
+      await waitForStopReady();
+      expect(status).not.toBe('connected');
+      const interruptedFailure = alert.mock.calls.map(([title, reason]) => [title, reason]);
+      alert.mockClear();
+      await pressStop();
+      await waitForStopReady();
+      const disconnectedFailure = alert.mock.calls.map(([title, reason]) => [title, reason]);
+      expect(abortRequests).toHaveLength(2);
+
+      holdAbort = null;
+      alert.mockClear();
+      await renderer.act(async () => {
+        relay = await listen(relay.port);
+        await vi.waitFor(() => expect(status).toBe('connected'), { timeout: 5000 });
+      });
+      expect(abortRequests).toHaveLength(2);
+      await pressAndObserveStop();
+      expect(abortRequests).toHaveLength(3);
+      expect(alert).not.toHaveBeenCalled();
+      expect({ interruptedFailure, disconnectedFailure }).toEqual({
+        interruptedFailure: [['toolView.pending.unknownTitle', 'session.abortFailed.unconfirmed']],
+        disconnectedFailure: [['session.abortFailed.title', 'session.abortFailed.homeUnreachable']],
+      });
+    } finally {
+      await screen?.unmount();
+      renderedAgentInput = undefined;
+      unsubscribe();
+      await relay.close();
+      realSocket.dispose();
+    }
+  }, 15_000);
 
   describe('when Stop cannot reach the agent', () => {
     async function pressStopOnThinkingSession(access: ReturnType<typeof createSessionAccessFixture>) {
@@ -542,6 +686,50 @@ describe('SessionView composer typing', () => {
     });
   });
 
+  it('hides composer Stop when the process is lost while a question still needs an answer', async () => {
+    const current = storage.getState().sessions.s1;
+    const now = Date.now();
+    storage.getState().applySessions([{
+      ...current, activeAt: now, presence: 'online',
+      pendingUserActionRequestCount: 1,
+      agentStateVersion: current.agentStateVersion + 1,
+      agentState: AgentStateSchema.parse({
+        controlledByUser: false,
+        requests: { waiting: { tool: 'AskUserQuestion', kind: 'user_action', arguments: {}, createdAt: now } },
+      }),
+    }]);
+    const screen = await renderScreen();
+    try {
+      expect(findAgentInput(screen).props.showAbortButton).toBe(true);
+      const live = storage.getState().sessions.s1;
+      await renderer.act(async () => {
+        storage.getState().applySessions([{
+          ...live, active: false, activeAt: now + 1, presence: now + 1,
+          viewer: createSessionViewerFixture({
+            attention: { needsAttention: true, primary: 'user_action_required', reasons: ['user_action_required'], presentation: 'full' },
+          }),
+          latestTurnStatus: 'failed', latestTurnStatusObservedAt: now + 1,
+          lastRuntimeIssue: {
+            v: 1, scope: 'primary_session', status: 'failed', code: 'session_host_lost',
+            source: 'stream_error', occurredAt: now + 1,
+          },
+        }]);
+      });
+      expect(findAgentInput(screen).props.showAbortButton).toBe(false);
+      const lost = storage.getState().sessions.s1;
+      await renderer.act(async () => {
+        storage.getState().applySessions([{
+          ...lost, active: true, activeAt: now + 2, presence: 'online',
+          latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: now + 2,
+          pendingUserActionRequestCount: 0, viewer: createSessionViewerFixture(),
+          agentStateVersion: lost.agentStateVersion + 1,
+          agentState: AgentStateSchema.parse({ controlledByUser: false }),
+        }]);
+      });
+      expect(findAgentInput(screen).props.showAbortButton).toBe(true);
+    } finally { await screen.unmount(); }
+  });
+
   it.each(['succeeded', 'failed'] as const)('keeps the admitted creation run and composer line on the destination Session as progress is pushed: %s', async (state) => {
     const managedMachine = ManagedMachineV1Schema.parse({ id: 'managed-vercel', homeId: runtime.serverIdentityId,
       custodianAccountId: 'account-a', enrolledMachineId: 'm1',
@@ -553,8 +741,12 @@ describe('SessionView composer typing', () => {
     storage.getState().applyMachines([{ ...storage.getState().machines.m1!,
       managedMachineRef: { homeId: managedMachine.homeId, managedId: managedMachine.id } }], false,
     { sourceServerId: runtime.serverId });
-    storage.getState().applyPendingMessages('s1', [{ id: 'launch', localId: 'first-turn',
-      text: 'Build this', createdAt: 1, updatedAt: 1, rawRecord: {}, source: 'local_outbound', pendingLaunch: { state: 'starting' } }]);
+    const { projectLaunchingNewSessionFirstTurn } = await import('@/components/sessions/new/navigation/presentCreatedNewSession');
+    const { accountScope } = runtime;
+    if (!accountScope) throw new Error('Expected the launching Account');
+    projectLaunchingNewSessionFirstTurn({
+      sessionId: 's1', localId: 'first-turn', text: 'Build this', authorScope: accountScope,
+    });
     let composer: SessionComposerModel | null = null;
     const renderComposer: SessionComposerRenderer = model => { composer = model;
       return <>{model.content}{model.managedRun?.kind === 'run' ? model.managedRun.mark : null}</>; };
@@ -569,7 +761,7 @@ describe('SessionView composer typing', () => {
       ] } };
     try {
       await renderer.act(async () => actionOperationStore.mergeSnapshots({ serverId: runtime.serverId, snapshots: [snapshot] }));
-      await vi.waitFor(() => expect(composer?.managedRun).toMatchObject({ kind: 'run', rowId: 'launch',
+      await vi.waitFor(() => expect(composer?.managedRun).toMatchObject({ kind: 'run', rowId: 'first-turn',
         steps: [{ id: 'create', state: 'succeeded', durationMs: 4000 }, { id: 'install', state: 'running' },
           { id: 'setup', state: 'pending' }, { id: 'ready', state: 'pending' }] }));
       expect(findAgentInput(screen).props.statusBadges).toEqual(expect.arrayContaining([
@@ -587,7 +779,7 @@ describe('SessionView composer typing', () => {
         domainRef: { ...snapshot.domainRef, firstTurnLocalId: 'first-turn' },
         ...(state === 'failed' ? { error: { errorCode: 'managed_start_refused', error: 'refused' } } : {}) }] }));
       if (state === 'succeeded') {
-        await vi.waitFor(() => expect(composer?.managedRun).toMatchObject({ kind: 'ready', rowId: 'launch' }));
+        await vi.waitFor(() => expect(composer?.managedRun).toMatchObject({ kind: 'ready', rowId: 'first-turn' }));
         return;
       }
       await vi.waitFor(() => expect(composer?.managedRun).toMatchObject({ kind: 'run',
@@ -611,7 +803,7 @@ describe('SessionView composer typing', () => {
       expect(readNewSessionDraftFromRepository({ scope: runtime.accountScope!, draftId: route.params.draftId }))
         .toMatchObject({ input: 'Build this' });
       expect(storage.getState().sessionPending.s1?.messages).toEqual(expect.arrayContaining([
-        expect.objectContaining({ id: 'launch', text: 'Build this' }),
+        expect.objectContaining({ id: 'first-turn', text: 'Build this' }),
       ]));
     } finally {
       await screen.unmount();
@@ -1201,10 +1393,25 @@ describe('SessionView composer typing', () => {
       sessionGuardStateV1: { v: 1, kind: 'stopping', rule: 'idle_sessions', stopAt } }));
     const screen = await renderScreen();
     const contentVersion = storage.getState().sessions.s1.metadataVersion;
-    const first = await typeCharacters(screen, '', 'the first real typing burst');
+    const scope = runtime.accountScope;
+    if (!scope) throw new Error('Expected the restored composer Account');
+    const beforeTyping = 'draft adopted by the composer';
+    await renderer.act(async () => {
+      writeExistingSessionDraft({ scope, sessionId: 's1', patch: { text: beforeTyping } });
+    });
+    expect(composerText(findAgentInput(screen))).toBe(beforeTyping);
+    expect(guardKeepRequests).toHaveLength(0);
+    const edit = async (text: string) => {
+      await renderer.act(async () => {
+        findAgentInput(screen).props.onChangeText(text);
+        findAgentInput(screen).props.onUserTextEdit(text);
+      });
+    };
+    const first = beforeTyping + '!';
+    await edit(first);
     await vi.waitFor(() => expect(guardKeepRequests).toHaveLength(1));
     expect(guardKeepRequests[0]).toMatchObject({ targetId: 'm1', input: { machineId: 'm1', sessionId: 's1' } });
-    await typeCharacters(screen, first, ' and another hundred edits'.repeat(5));
+    await edit(first + ' and another edit');
     expect(guardKeepRequests).toHaveLength(1);
     expect(storage.getState().sessions.s1.metadataVersion).toBe(contentVersion);
     await renderer.act(async () => {
@@ -1216,7 +1423,7 @@ describe('SessionView composer typing', () => {
         sessionGuardStateV1: { v: 1, kind: 'stopping', rule: 'idle_sessions', stopAt: stopAt + 300_000 } }));
     });
     expect(guardKeepRequests).toHaveLength(1);
-    await typeCharacters(screen, composerText(findAgentInput(screen)), ' another edit');
+    await edit(composerText(findAgentInput(screen)) + ' another edit');
     await vi.waitFor(() => expect(guardKeepRequests).toHaveLength(2));
     await screen.unmount();
   });

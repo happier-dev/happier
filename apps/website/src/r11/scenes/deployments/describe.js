@@ -13,5 +13,5 @@ export function mount(host) {
   const el = host.querySelector('.dq'), buttons = [...el.querySelectorAll('button')], setups = [...el.querySelectorAll('li')], why = el.querySelector('.dq__q span'); let picked = 1, held = false;
   const show = (i) => { picked = i; buttons.forEach((b, k) => b.setAttribute('aria-pressed', String(k === i))); setups.forEach((li, k) => li.toggleAttribute('data-on', k === i)); set(why, i < 0 ? 'One question, so nothing has to be guessed.' : ANSWERS[i][1]); };
   buttons.forEach((b, i) => { b.onclick = () => { held = true; show(i); }; });
-  timeline({ el, len: 15, frame(t) { if (STILL || held) return; const next = t < 2.4 ? -1 : Math.min(2, Math.floor((t - 2.4) / 4.2)); if (next !== picked) show(next); } });
+  timeline({ el, len: 11.5, frame(t) { if (STILL || held) return; const next = t < 0.5 ? -1 : Math.min(2, Math.floor((t - 0.5) / 3.4)); if (next !== picked) show(next); } });
 }

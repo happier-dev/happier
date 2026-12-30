@@ -276,21 +276,23 @@ export type WindowsScheduledTaskStatusSnapshot = Readonly<{
 }>;
 
 export function buildReadWindowsScheduledTaskStatusPowerShellCommand(params: Readonly<{
-  taskName: string;
   taskPath?: string;
   includeAutostart?: boolean;
-}>): string {
-  const taskName = String(params.taskName ?? '').trim();
+}> & ({ taskName: string } | { taskNames: readonly string[] })): string {
   const taskPath = String(params.taskPath ?? '\\Happier\\').trim() || '\\Happier\\';
+  const singleTask = 'taskName' in params;
   return [
     '$ErrorActionPreference = "Stop"',
     `$taskPath = ${psQuoted(taskPath)}`,
-    `$taskName = ${psQuoted(taskName)}`,
+    ...(singleTask
+      ? [`$taskName = ${psQuoted(String(params.taskName ?? '').trim())}`, '$taskNames = @($taskName)']
+      : [`$taskNames = @(${params.taskNames.map((name) => psQuoted(name.trim())).join(', ')})`]),
+    '$batchResults = foreach ($taskName in $taskNames) {',
+    'try {',
     queryWindowsScheduledTaskIfPresent(),
     'if ($null -eq $task) {',
-    '  [pscustomobject]@{ exists = $false; enabled = $false; active = $false; stateLabel = "not_installed"; stateValue = $null; lastRunTime = ""; lastTaskResult = $null; taskToRun = "" } | ConvertTo-Json -Compress',
-    '  exit 0',
-    '}',
+    '  $taskStatus = [pscustomobject]@{ exists = $false; enabled = $false; active = $false; stateLabel = "not_installed"; stateValue = $null; lastRunTime = ""; lastTaskResult = $null; taskToRun = "" }',
+    '} else {',
     '$taskInfo = Get-ScheduledTaskInfo -TaskPath $taskPath -TaskName $taskName -ErrorAction Stop',
     '$stateLabel = if ($null -ne $task.State) { $task.State.ToString() } elseif ($null -ne $taskInfo.State) { $taskInfo.State.ToString() } else { "" }',
     '$stateValue = if ($null -ne $task.State) { [int]$task.State } elseif ($null -ne $taskInfo.State) { [int]$taskInfo.State } else { $null }',
@@ -300,45 +302,79 @@ export function buildReadWindowsScheduledTaskStatusPowerShellCommand(params: Rea
     '$lastTaskResult = if ($null -ne $taskInfo.LastTaskResult) { [int64]$taskInfo.LastTaskResult } else { $null }',
     '$taskToRun = (@($task.Actions | ForEach-Object { $execute = if ($null -ne $_.Execute) { $_.Execute.ToString() } else { "" }; $arguments = if ($null -ne $_.Arguments) { $_.Arguments.ToString() } else { "" }; if ($execute.Trim()) { ($execute + " " + $arguments).Trim() } else { $_.ToString() } }) -join "; ")',
     ...(params.includeAutostart ? ['$autostart = @($task.Triggers | Where-Object { $_.Enabled -ne $false -and $_.CimClass.CimClassName -in @("MSFT_TaskLogonTrigger", "MSFT_TaskBootTrigger") }).Count -gt 0'] : []),
-    `[pscustomobject]@{ exists = $true; enabled = $enabled; active = $active; stateLabel = $stateLabel; stateValue = $stateValue; lastRunTime = $lastRunTime; lastTaskResult = $lastTaskResult; taskToRun = $taskToRun${params.includeAutostart ? '; autostart = $autostart' : ''} } | ConvertTo-Json -Compress`,
+    `$taskStatus = [pscustomobject]@{ exists = $true; enabled = $enabled; active = $active; stateLabel = $stateLabel; stateValue = $stateValue; lastRunTime = $lastRunTime; lastTaskResult = $lastTaskResult; taskToRun = $taskToRun${params.includeAutostart ? '; autostart = $autostart' : ''} }`,
+    '}',
+    '[pscustomobject]@{ taskName = $taskName; status = $taskStatus }',
+    '} catch {',
+    singleTask ? 'throw' : '[pscustomobject]@{ taskName = $taskName; error = $_.Exception.Message }',
+    '}',
+    '}',
+    singleTask ? '$batchResults.status | ConvertTo-Json -Compress' : 'ConvertTo-Json -Compress -Depth 4 -InputObject @($batchResults)',
   ].join('; ');
 }
 
+function parseWindowsScheduledTaskStatus(value: unknown): WindowsScheduledTaskStatusSnapshot | null {
+  if (typeof value !== 'object' || value === null || !('exists' in value) || typeof value.exists !== 'boolean') return null;
+  const parsed = value as {
+    enabled?: unknown;
+    active?: unknown;
+    stateLabel?: unknown;
+    stateValue?: unknown;
+    lastRunTime?: unknown;
+    lastTaskResult?: unknown;
+    taskToRun?: unknown;
+    autostart?: unknown;
+  };
+  const stateValue = typeof parsed.stateValue === 'number' && Number.isInteger(parsed.stateValue)
+    ? parsed.stateValue
+    : null;
+  const lastTaskResult = typeof parsed.lastTaskResult === 'number' && Number.isInteger(parsed.lastTaskResult)
+    ? parsed.lastTaskResult
+    : null;
+  return {
+    exists: value.exists,
+    enabled: parsed.enabled === true,
+    active: parsed.active === true || stateValue === 4,
+    stateLabel: typeof parsed.stateLabel === 'string' ? parsed.stateLabel.trim() : '',
+    stateValue,
+    lastRunTime: typeof parsed.lastRunTime === 'string' ? parsed.lastRunTime.trim() : '',
+    lastTaskResult,
+    taskToRun: typeof parsed.taskToRun === 'string' ? parsed.taskToRun.trim() : '',
+    ...('autostart' in parsed ? { autostart: typeof parsed.autostart === 'boolean' ? parsed.autostart : null } : {}),
+  };
+}
+
 export function parseWindowsScheduledTaskStatusPowerShellJson(text: string): WindowsScheduledTaskStatusSnapshot | null {
-  const trimmed = String(text ?? '').trim();
-  if (!trimmed) return null;
   try {
-    const parsed = JSON.parse(trimmed) as {
-      exists?: unknown;
-      enabled?: unknown;
-      active?: unknown;
-      stateLabel?: unknown;
-      stateValue?: unknown;
-      lastRunTime?: unknown;
-      lastTaskResult?: unknown;
-      taskToRun?: unknown;
-      autostart?: unknown;
-    };
-    const stateValue = typeof parsed.stateValue === 'number' && Number.isInteger(parsed.stateValue)
-      ? parsed.stateValue
-      : null;
-    const lastTaskResult = typeof parsed.lastTaskResult === 'number' && Number.isInteger(parsed.lastTaskResult)
-      ? parsed.lastTaskResult
-      : null;
-    return {
-      exists: parsed.exists === true,
-      enabled: parsed.enabled === true,
-      active: parsed.active === true || stateValue === 4,
-      stateLabel: typeof parsed.stateLabel === 'string' ? parsed.stateLabel.trim() : '',
-      stateValue,
-      lastRunTime: typeof parsed.lastRunTime === 'string' ? parsed.lastRunTime.trim() : '',
-      lastTaskResult,
-      taskToRun: typeof parsed.taskToRun === 'string' ? parsed.taskToRun.trim() : '',
-      ...('autostart' in parsed ? { autostart: typeof parsed.autostart === 'boolean' ? parsed.autostart : null } : {}),
-    };
+    return parseWindowsScheduledTaskStatus(JSON.parse(text));
   } catch {
     return null;
   }
+}
+
+export type WindowsScheduledTaskStatusResult =
+  | Readonly<{ status: WindowsScheduledTaskStatusSnapshot }>
+  | Readonly<{ error: string }>;
+
+export function parseWindowsScheduledTaskStatusesPowerShellJson(text: string): ReadonlyMap<string, WindowsScheduledTaskStatusResult> {
+  const results = new Map<string, WindowsScheduledTaskStatusResult>();
+  let rows: unknown;
+  try {
+    rows = JSON.parse(text);
+  } catch {
+    return results;
+  }
+  if (!Array.isArray(rows)) return results;
+  for (const row of rows as unknown[]) {
+    if (typeof row !== 'object' || row === null || !('taskName' in row) || typeof row.taskName !== 'string') continue;
+    if ('error' in row && typeof row.error === 'string') {
+      results.set(row.taskName, { error: row.error });
+    } else if ('status' in row) {
+      const status = parseWindowsScheduledTaskStatus(row.status);
+      if (status) results.set(row.taskName, { status });
+    }
+  }
+  return results;
 }
 
 export function buildWindowsScheduledTaskPowerShellAction(params: Readonly<{

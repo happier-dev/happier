@@ -3,6 +3,8 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createSessionFixture, createSessionMessagesFixture, createToolCallMessageFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import * as sessionAttention from '@/activity/attention/buildSessionActivityAttention';
 import { storage } from '@/sync/domains/state/storageStore';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { useSessionsHaveAttention } from '@/hooks/session/useSessionsHaveAttention';
@@ -108,6 +110,65 @@ describe('mounted Activity overview boundary clock', () => {
         expect(dot.read()).toBe(true);
         await crossTheFreshnessBoundary();
         expect(dot.read()).toBe(true);
+    });
+
+    it.each(['full overview', 'summary'] as const)('expires transient work in the %s while a turn is still running', async reader => {
+        const session = createSessionFixture({
+            id: 'legacy-session', serverId: 'server-a',
+            active: true, presence: 'online', activeAt: NOW_MS - 1_000,
+            thinking: true, thinkingAt: NOW_MS - 1_000,
+            viewer: createSessionViewerFixture({ relevance: { relevant: true, reasons: ['owned_by_me'] } }),
+        });
+        const running = {
+            ...session, id: 'running-turn', latestTurnStatus: 'in_progress' as const, latestTurnStatusObservedAt: NOW_MS - 1_000,
+        };
+        const sessions = [session, running];
+        storage.setState({
+            sessions: Object.fromEntries(sessions.map(value => [value.id, value])),
+            sessionListRowsByServerId: { 'server-a': Object.fromEntries(
+                sessions.map(value => [value.id, buildSessionListRenderableFromSession(value)]),
+            ) },
+            ordinarySessionListMembershipByServerId: { 'server-a': sessions.map(value => value.id) },
+            sessionMessages: {},
+        });
+        let working = 0;
+        function FullProbe() { working = useActivityOverview().overview.counts.thinking; return null; }
+        function SummaryProbe() { working = useActivityOverviewSummary().workingCount; return null; }
+        await renderScreen(reader === 'full overview' ? <FullProbe /> : <SummaryProbe />);
+
+        expect(working).toBe(2);
+        await crossTheFreshnessBoundary();
+        expect(working).toBe(1);
+    });
+
+    it.each(['full overview', 'summary'] as const)('reads no Session again in the %s when a running turn outlives its last signal', async reader => {
+        const running = createSessionFixture({
+            id: 'running-turn', serverId: 'server-a',
+            active: true, presence: 'online', activeAt: NOW_MS - 1_000,
+            thinking: true, thinkingAt: NOW_MS - 1_000,
+            latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: NOW_MS - 1_000,
+            viewer: createSessionViewerFixture({ relevance: { relevant: true, reasons: ['owned_by_me'] } }),
+        });
+        storage.setState({
+            sessions: { [running.id]: running },
+            sessionListRowsByServerId: { 'server-a': { [running.id]: buildSessionListRenderableFromSession(running) } },
+            ordinarySessionListMembershipByServerId: { 'server-a': [running.id] },
+            sessionMessages: {},
+        });
+        let working = 0;
+        function FullProbe() { working = useActivityOverview().overview.counts.thinking; return null; }
+        function SummaryProbe() { working = useActivityOverviewSummary().workingCount; return null; }
+        await renderScreen(reader === 'full overview' ? <FullProbe /> : <SummaryProbe />);
+        expect(working).toBe(1);
+
+        const attention = vi.spyOn(sessionAttention, 'buildSessionActivityAttention');
+        try {
+            await crossTheFreshnessBoundary();
+            expect(working).toBe(1);
+            expect(attention).toHaveBeenCalledTimes(0);
+        } finally {
+            attention.mockRestore();
+        }
     });
 
     it('keeps the overview identity when a transcript update moves no Activity fact', async () => {

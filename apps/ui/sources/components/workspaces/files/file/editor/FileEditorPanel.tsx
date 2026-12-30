@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import {
@@ -21,6 +21,7 @@ import {
 import type { EditorChangeMarkersController } from '@/components/ui/code/editor/useEditorChangeMarkers';
 import type { TextEditorHandle } from '@/components/ui/code/editor/codeEditorTypes';
 import { CODE_CANVAS_CONTENT_PADDING } from '@/components/ui/code/editor/codeEditorFontMetrics';
+import { KeyboardAwareScreen } from '@/components/ui/keyboardAvoidance/KeyboardAwareScreen';
 import type { FileEditorInlineComment } from './FileEditorInlineComment';
 import {
   MarkdownCodeEditorField,
@@ -35,7 +36,7 @@ export type FileEditorPanelProps = CodeEditorWithFindProps &
   Readonly<{
     theme?: unknown;
     /** Phone composition: the key row sits on the keyboard with Save pinned (files lab ED1p). */
-    accessory?: Pick<CodeEditorAccessoryBarProps, 'save' | 'languageIntelligence'> | null;
+    accessory?: Pick<CodeEditorAccessoryBarProps, 'save' | 'languageIntelligence' | 'onFind'> | null;
     peek?: FileEditorPeekProps;
     /** The selection Comment's open composer; it takes the peek's room under its lines. */
     inlineComment?: FileEditorInlineComment | null;
@@ -57,8 +58,9 @@ export const FileEditorPanel = React.memo(function FileEditorPanel(
     () => (hasMarkers && markers ? markers.next : undefined),
     [hasMarkers, markers],
   );
-  return (
-    <View style={{ flex: 1, minHeight: 0 }}>
+  const resizeForKeyboard = Platform.OS === 'android';
+  const content = (
+    <>
       <FileEditorPeekRegion markers={markers} handle={handle} peek={peek} inlineComment={inlineComment}>
         <CodeEditorWithFind
           {...editorProps}
@@ -74,12 +76,20 @@ export const FileEditorPanel = React.memo(function FileEditorPanel(
       {accessory ? (
         <CodeEditorAccessoryBar
           editor={handle}
+          keyboardSticky={resizeForKeyboard ? false : undefined}
           save={accessory.save}
+          onFind={accessory.onFind}
           languageIntelligence={accessory.languageIntelligence}
           onChanges={onChanges}
         />
       ) : null}
-    </View>
+    </>
+  );
+  // The key row and code viewport share the Android inset so it is applied only once.
+  return resizeForKeyboard ? (
+    <KeyboardAwareScreen automaticOffset style={{ flex: 1, minHeight: 0 }}>{content}</KeyboardAwareScreen>
+  ) : (
+    <View style={{ flex: 1, minHeight: 0 }}>{content}</View>
   );
 });
 

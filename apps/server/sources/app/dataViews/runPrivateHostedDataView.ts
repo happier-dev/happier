@@ -37,12 +37,11 @@ export async function runPrivateHostedDataView(view: PrivateHostedDataViewInput,
         }
         const definition = HostedDatabaseViewDefinitionSchema.safeParse(databaseDefinition);
         if (!definition.success) return refuse('data_view_rearm_required');
-        const { series, reportTable } = definition.data;
-        isTable = !series;
+        isTable = !definition.data.series;
         if (digest) {
-            if (reportTable === true && !series) display = { kind: 'table' };
-            else if (series && reportTable === undefined) display = { kind: 'chart', series };
-            else return refuse('data_view_rearm_required');
+            const { selectHostedDatabaseReportDisplay } = await import('./hostedDataViewReport');
+            display = selectHostedDatabaseReportDisplay(definition.data);
+            if (!display) return refuse('data_view_rearm_required');
         }
     } else if (view.sourceKind === 'analytics_view') {
         const admitted = await readScheduledHostedAnalyticsAdmission(view, claim.requesterAccountId, env, digest);
@@ -67,12 +66,14 @@ export async function runPrivateHostedDataView(view: PrivateHostedDataViewInput,
         return refuse('data_view_output_limit_exceeded', result.cleanupCode);
     }
     const { freezeHostedDataViewReport } = digest ? await import('./hostedDataViewReport') : {};
+    const provenance = result.kind === 'database_query' && result.sourceRevision !== undefined
+        ? { sourceRevision: result.sourceRevision } : {};
     const report = <P extends typeof result.projection>(projection: P) => {
-        const frozen = freezeHostedDataViewReport?.(view, claim.causeScheduledFor, { sourceKind: result.kind, projection }, display);
+        const frozen = freezeHostedDataViewReport?.(view, claim.causeScheduledFor, { sourceKind: result.kind, projection, ...provenance }, display);
         return frozen ? { projection, ciphertext: frozen.ciphertext, snapshot: frozen.snapshot } : null;
     };
     const raw = <P extends typeof result.projection>(projection: P) => {
-        const ciphertext = sealHostedDataViewRunProjection({ accountId: view.accountId, viewId: view.id }, { sourceKind: result.kind, projection });
+        const ciphertext = sealHostedDataViewRunProjection({ accountId: view.accountId, viewId: view.id }, { sourceKind: result.kind, projection, ...provenance });
         return ciphertext.byteLength <= view.outputBytesLimit ? { projection, ciphertext, snapshot: undefined } : null;
     };
     // A digest keeps only the report it can send. A bare source would be output nobody can open.

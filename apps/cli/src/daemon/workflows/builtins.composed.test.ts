@@ -1,13 +1,35 @@
+import { supportsWorkflowAnotherRoundV1, WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
+import { projectWorkflowGoalCriterionV1 } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
+import { buildImplementReviewFindingsWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/implementReviewFindings';
+import { ReviewCommentListActionRequestV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
+import { createReviewCommentListPredicate } from '@happier-dev/protocol/reviews/comments/queries';
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
 import axios from 'axios';
+import { z } from 'zod';
 import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import { encodeBase64, encryptLegacy, encryptWithDataKey } from '@/api/encryption';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
-import { readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
+import { delimiter, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { createScmBackendRegistry } from '@/scm/registry';
+import { createGitBackend } from '../../../../../packages/plugins/scm-git/src/backend';
+import { runWithRealGitScmRuntime } from '../../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support';
+import { UpdateSchema } from '@/api/types';
+import { invalidateActiveAutomationRun, type ActiveAutomationRun } from '@/daemon/automation/automationRunInvalidation';
+import { writeExecutableShim } from '@/testkit/fs/executableShim';
+import { withAdmittedSessionRun } from '@/agent/runtime/bridges/executionRun/testkit/admittedSessionRun.composed';
+import { createExecutionRunRpcActionDeps } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
+import { DEEPSEC_PLUGIN } from '../../../../../packages/plugins/review-deepsec/src/manifest';
+import type { ReviewEngineListItem } from '@happier-dev/protocol/reviews/reviewEngines';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { AGENT_TURN_OUTPUT_LIMIT } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import type { WaitForSessionInputReplyResult } from '@/session/services/sendSessionMessage';
+import { readAssistantTurnOutcomeAfterCurrentUserTurn, resultFromAssistantTurnOutcome } from '@happier-dev/session-core/transcript';
 import type { CapabilitiesDescribeResponse } from '@happier-dev/protocol/capabilities';
 import { registerCapabilitiesHandlers } from '@/rpc/handlers/capabilities';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
@@ -25,37 +47,62 @@ import {
 import { ActionDefinitionV1Schema, type ActionDefinitionV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { InternalTaskSnapshotSchema, InternalTaskTransitionInputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { executeInternalTaskAction, type AccountJsonKvCollectionPort, type AccountJsonKvRow } from '@happier-dev/protocol/todos/todoActionOperationsV1';
+import { createTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { PLUGIN_MANIFEST as TRIAGE_MANIFEST } from '@happier-dev/plugins-triage/manifest';
+import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
+import { PLUGIN_MANIFEST as GITHUB_MANIFEST } from '@happier-dev/plugins-scm-github/manifest';
+import { GITHUB_CONVERSATION_COMMENT_CREATE_ACTION_ID_V1, TRIAGE_READ_ENTRY_DETAIL_ACTION_ID_V1, TRIAGE_RESOLVE_RESOURCE_ACTION_ID_V1 } from '../../../../../packages/protocol/src/workflows/workflowEffectActionIdsV1';
 import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { ApprovalProfileV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
 import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { readSessionInputCausalPermissionAuthorityV1, SessionInputRequestV2Schema, settleSessionInputRequestV2, withSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { projectRequesterActionChoicesV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { REVIEW_COMMENT_PRINCIPAL_HEADER_V1, ReviewCommentActionOutputSchemasV1, ReviewCommentPrincipalHeaderV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
-import { sealReviewCommentSensitiveEnvelopeV1, splitReviewCommentV1, type StoredReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/content';
+import { REVIEW_COMMENT_PRINCIPAL_HEADER_V1, ReviewCommentActionOutputSchemasV1, ReviewCommentPrincipalHeaderV1Schema, type ReviewCommentPrincipalHeaderV1 } from '@happier-dev/protocol/reviews/comments/actions';
+import { openStoredReviewCommentV1, sealReviewCommentSensitiveEnvelopeV1, splitReviewCommentV1, type StoredReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/content';
 import { deriveReviewCommentStructuralMutationV1, ReviewCommentCommitMutationRequestV1Schema, ReviewCommentPrepareMutationRequestV1Schema } from '@happier-dev/protocol/reviews/comments/mutation';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createExecutionRunPermissionHandler } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
 import { createNativeRunHappierMcpBridge } from '@/agent/runtime/bridges/executionRun/nativeRunHappierMcpBridge';
 import { callSessionMcpTool } from '@/cli/commands/toolsSessionMcp';
-import { prepareRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import { prepareRequesterSessionBootstrap, type AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { bindHeldWorkflowRun, type StoredCredentials } from '@/persistence';
 import { createPluginInvocationActionsService } from '@/plugins/runtime/invocation/services/actions';
 import { createPluginActionCallerMaterializationFixture } from '@/plugins/runtime/invocation/services/actionCaller.testkit';
 import { admitAgentNativeMcpPlacementForHost, createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { bindApiSessionSocketMock, createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
-import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_GOAL_ACTION_IDS_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { definePlugin } from '@happier-dev/plugin-sdk';
+import type { AgentExecutionRunConversationRuntimeV1, AgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import { openFiniteConversationFixture } from '../../../../../packages/plugin-sdk/src/testing/finiteConversationFixture.js';
+import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
+import { resolveCliEngineRegistry } from '@/agent/runtime/registry/engineRegistry';
+import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
+import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
+import { registerExecutionRunActionRpcHandlers } from '@/rpc/handlers/executionRuns/actionRpcRegistration';
+import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
+import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createProjectSessionRuntimeFixture } from '@/daemon/testkit/projectSessionRuntimeFixture';
+import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
+import * as daemonControlClient from '@/daemon/controlClient';
+import { createWorkflowRunMachineTransport } from './workflowMachineTransport';
+import { SESSION_MCP_BEARER_ENV, SESSION_MCP_CONTEXT_FILE_ENV, SessionMcpLocalContextSchema } from '@/mcp/runtime/sessionMcpLocalContext';
+import { runGit } from '@/scm/rpc/__tests__/testRpcHarness';
+import { createTestGitScmBackendRegistry } from '@/testkit/scm/gitScmBackendRegistry';
+import { runWithScmAccountScope } from '@/scm/accountScope';
+import { captureScmComparison } from '@/scm/comparisons/captureScmComparison';
+import { executeScmActionOperation } from '@/scm/actions/executeScmActionOperation';
 import type { ReviewVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
-import { ReviewCommentCreateRequestV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
+import { readReviewFindingFixCheckV1, ReviewCommentCreateRequestV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 import { createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionCompletionRunObservationV1 } from '@happier-dev/protocol/actions/actionCompletion';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
@@ -69,21 +116,34 @@ import {
   captureWorkflowDiscussionV1,
   WorkflowTriggerRemoveRequestV1Schema, prepareWorkflowRunStartV1,
 } from '@happier-dev/protocol/workflows';
-import { workflowInvocationKey, type WorkflowStepExecutor } from './coordinator';
+import { WorkflowRuntimeInterruption, workflowInvocationKey, type WorkflowStepExecutor } from './coordinator';
 import { bindAutomationWorkflowInputs, WorkflowInputResolutionError, type WorkflowJsonValue } from './input';
 import { createWorkflowSessionStepExecutor, createProductionWorkflowConversationOwner } from './sessionStepExecutor';
 import { materializeWorkflowSessionReview } from './reviewSessionStep';
-import { enqueueWorkflowSessionInput } from './stepExecution';
-import { buildWorkflowActionContext } from './workflowActionContext';
+import { enqueueWorkflowSessionInput, type observeWorkflowSessionInputResult } from './stepExecution';
+import { buildWorkflowActionContext, createWorkflowActionReplayStartContextReader } from './workflowActionContext';
+import { createWorkflowActionAdmissionReader } from './workflowActionAdmission';
 import { createWorkflowDetachedExecutionRunStepExecutor, createWorkflowStepExecutorDispatcher } from './executionRunStepExecutor';
 import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
 import { createProductionWorkflowSessionContextReader } from './workflowSessionContext';
-import { createCoordinatorWorkspaceResolver, prepareWorkflowAcceptedWorkspaceTarget, verifyWorkflowWorkspaceCurrentness } from './resolveWorkflowWorkspace';
+import { createWorkflowGoalCheckSettlement, readWorkflowGoalCheckBatchForTrigger } from './workflowGoalChecks';
+import {
+  mergeSessionWorkStateMetadataV1, rebaseSessionWorkStateGoalConditionsV1, settleSessionGoalEditV1,
+  writeSessionGoalCheckAnswersV1, type SessionGoalCheckBatchV1,
+} from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
+import { readSessionWorkStatePrimaryGoalV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
+import { createCoordinatorWorkspaceResolver, prepareWorkflowAcceptedWorkspaceTarget, verifyWorkflowWorkspaceCurrentness, type WorkflowWorkspaceDescriptor } from './resolveWorkflowWorkspace';
 import { AgentProfile } from '@/agent/executionRuns/profiles/agent/AgentProfile';
 import { ExecutionRunResultContractV1Schema } from '@happier-dev/protocol/execution/runs/resultContractV1';
 import { routeSessionGoalControl } from '@/session/goalControls/sessionGoalControlRouter';
+import { projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
-import { SessionGoalSetRequestV1Schema, type SessionGoalSetRequestV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
+import { SessionGoalGetResponseV1Schema, SessionGoalSetRequestV1Schema, type SessionGoalSetRequestV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
+import {
+  readSessionWorkStateV1FromMetadata, SessionWorkStateV1Schema, type SessionWorkStateItemV1, type SessionWorkStateV1,
+} from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
+import { WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { workflowExperimentCheckBlocks } from '@happier-dev/protocol/workflows/workflowExperimentV1';
 import { createWorkflowTriggerActions, type WorkflowTriggerActionsDependencies } from '@happier-dev/protocol/actions/executor/workflowTriggerActions';
 import { createWorkflowActionExecutor } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
 import { createWorkflowDefinitionActions } from '@happier-dev/protocol/actions/executor/workflowDefinitions';
@@ -95,9 +155,15 @@ import { openAutomationTriggerDefinitionStoredEnvelopeV1, sealAutomationTriggerD
 import { ScmComparisonCaptureInputSchema, ScmComparisonCaptureOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
 import { createCommittedContributedActionSchemaReader, projectDaemonContributedActionDefinition } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { readWorkflowTriggerActorConsentSteps } from '@happier-dev/protocol/actions/executor/workflowTriggerConsent';
+import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
+import { createWorkflowMaterializationHostV1 } from '@happier-dev/protocol/actions/executor/workflowMaterializationHost';
+import { bindManagedRunStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
+import { WorkflowRunGetResultV1Schema, WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { projectExperimentRun } from '../../../../ui/sources/sync/domains/workflows/experimentRun';
 import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actions/executor/workflowRunActions';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1,
-  openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+  openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1,
+  sealWorkflowFinalResultStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { createWorkflowRunUsageAccumulatorV1, WorkflowRunSummaryV1Schema, type WorkflowUsageV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import type { SessionMessageReplyOutcomeV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
@@ -111,6 +177,7 @@ import { reviewReviewerIdsForStartV1, reviewReviewerIdForSelectionV1, type Revie
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { ReviewWalkthroughRequestSchema, type ReviewWalkthroughRequest } from '@happier-dev/protocol/reviews/reviewNarration';
 import * as reviewComposition from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
+import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { admitAgentStartV1 } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import { readWorkflowRunLeafStartRequestV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { RoleArtifactV1Schema } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
@@ -124,7 +191,11 @@ const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.age
 const engine = buildBackendTargetKeyV2(agentTarget);
 const otherAgentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
 const otherEngine = buildBackendTargetKeyV2(otherAgentTarget);
-const workspace = { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' };
+const deepSecEngine: ReviewEngineListItem = { value: 'deepsec',
+  engineId: buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: DEEPSEC_PLUGIN.manifest.id, localId: 'deepsec' } }),
+  label: 'DeepSec', enabled: true, capabilities: { structuredNarration: false }, retentionPolicy: 'ephemeral' };
+const defaultWorkspace = { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' };
+const workspace = defaultWorkspace;
 const credentials = { token: 'native-boundary-fixture', encryption: null };
 // Persisted user choices at the Account-settings boundary, not an executor
 // bypass or a mocked policy decision. Default confirmation is tested separately.
@@ -190,10 +261,19 @@ async function accepted(definition: WorkflowDefinitionV1, evidence: Record<strin
 
 type NativeRun = { localInputId: string; value: JsonValue; intent: string; failed?: boolean };
 type Fixtures = {
+  machineMaterialization?: ReturnType<typeof createWorkflowMaterializationHostV1>;
+  beforeInvocationCommit?: (fact: Parameters<ReturnType<typeof createInMemoryWorkflowCoordinatorStore>['commitFact']>[0]) => void;
+  beforeGoalCheckPublish?: (batch: SessionGoalCheckBatchV1) => void | Promise<void>;
+  goalCheckTrigger?: Readonly<{
+    firing: Parameters<typeof readWorkflowGoalCheckBatchForTrigger>[1];
+    read: Parameters<typeof readWorkflowGoalCheckBatchForTrigger>[2];
+  }>;
   onInvocationCommitted?: (row: ReturnType<ReturnType<typeof createInMemoryWorkflowCoordinatorStore>['list']>[number]) => void;
   workSessionId?: string;
   readRunControl?: () => Promise<'running' | 'cancel_requested'>;
   emptyReviewComparison?: boolean;
+  realReviewComparison?: boolean;
+  observeReviewComparison?: (input: z.infer<typeof ScmComparisonCaptureInputSchema>, context: ActionExecutorContext) => void;
   reviewCreateFailure?: ActionExecuteFailure;
   workDepthLimit?: number;
   attachPullRequest?: Parameters<typeof createSessionBoundScmAction>[1]['invokeSessionPullRequestBinding'];
@@ -202,6 +282,7 @@ type Fixtures = {
   reviewVerdicts?: readonly ReviewVerdictV1[];
   serverId?: string;
   happierGoal?: boolean;
+  completeGoalUnavailable?: boolean;
   checks?: readonly JsonValue[];
   rawAgentOutput?: (value: JsonValue) => string;
   agentResult?: JsonValue;
@@ -210,9 +291,11 @@ type Fixtures = {
   opinion?: 'agree' | 'disagree' | 'uncertain';
   recentSessionTurn?: string;
   sessionContext?: ReturnType<typeof createProductionWorkflowSessionContextReader>;
+  goalConditions?: SessionGoalSetRequestV1['conditions'];
   usage?: number; budget?: number;
   session?: (id: string, input: Parameters<WorkflowStepExecutor>[0]['input']) => JsonValue | Promise<JsonValue>;
   reply?: (sessionId: string, stepId: string) => SessionMessageReplyOutcomeV1;
+  sessionInputResult?: (sessionId: string, localId: string) => Promise<Extract<WaitForSessionInputReplyResult, { ok: true }>['result']>;
   discussionRead?: NonNullable<ActionExecutorDeps['discussionAction']>;
   reviewerFailureCode?: string;
   reviewerUsage?: WorkflowUsageV1;
@@ -228,28 +311,46 @@ type Fixtures = {
   startWalkthrough?: (request: ReviewWalkthroughRequest) => unknown;
   requireReviewWorkflowReadProof?: boolean;
   comments?: () => readonly ReviewCommentV1[];
+  useReviewCommentListFilters?: boolean;
+  scmHead?: () => string;
+  scmComparison?: (input: ReturnType<typeof ScmComparisonCaptureInputSchema.parse>) => Promise<ReturnType<typeof ScmComparisonCaptureOutputSchema.parse>>;
   panelCommentIds?: readonly string[];
   judgeVerdicts?: JsonValue[];
-  commentWrite?: (actionId: string, input: unknown) => Promise<unknown>;
+  commentWrite?: (actionId: string, input: unknown, principal?: ReviewCommentPrincipalHeaderV1 | null) => Promise<unknown>;
   actionsSettings?: ActionsSettingsV1;
   approvalsCreate?: ActionExecutorDeps['approvalsCreate'];
   readApprovalProfile?: ActionExecutorDeps['readApprovalProfile'];
   approvalsGet?: ActionExecutorDeps['approvalsGet'];
+  approvalsUpdate?: ActionExecutorDeps['approvalsUpdate'];
   workflowAction?: ActionExecutorDeps['workflowAction'];
   deploymentAction?: ActionExecutorDeps['deploymentAction'];
   internalTaskAction?: ActionExecutorDeps['internalTaskAction'];
   sessionTranscriptGet?: ActionExecutorDeps['sessionTranscriptGet'];
   originalCommittedRevision?: string;
+  noDefaultAgent?: boolean;
   workspaceScm?: Parameters<typeof createCoordinatorWorkspaceResolver>[0]['scm'];
   readPluginWorkflows?: Parameters<typeof createWorkflowAccountRunActionOwner>[0]['readPluginWorkflows'];
   contributedActions?: readonly ActionDefinitionV1[];
   invokeContributedAction?: ActionExecutorDeps['invokeContributedAction'];
+  machineCommandRun?: ActionExecutorDeps['machineCommandRun'];
+  bypassCommandApprovals?: boolean;
   prepareWorkspace?: Parameters<typeof createWorkflowAccountRunActionOwner>[0]['prepareWorkspace'];
   reviewSessionAccess?: (observation: number) => boolean;
-  freshSessionId?: string;
+  freshSessionId?: string | (() => string);
+  readTryItView?: Parameters<typeof materializeWorkflowSessionReview>[0]['readTryItView'];
   sessionInputEnqueue?: typeof enqueueWorkflowSessionInput;
+  observeSessionInput?: typeof observeWorkflowSessionInputResult;
+  originSessionInput?: Parameters<typeof createWorkflowSessionStepExecutor>[0]['originSessionInput'];
   onFreshSessionStart?: (launch: unknown) => void;
   machineAdmission?: ActionExecutorContext['machineAdmission'];
+  accountId?: string;
+  nativeDetachedRuns?: Pick<ActionExecutorDeps, 'executionRunStart' | 'executionRunGet'>;
+  projectDirectory?: string;
+  additionalEngine?: string;
+  deepSecEngine?: ReviewEngineListItem;
+  savedDefinition?: Parameters<typeof createWorkflowAccountRunActionOwner>[0]['definitions']['get'];
+  requesterWorkAttributionV1?: ActionExecutorContext['requesterWorkAttributionV1'];
+  createReviewPermissionRequestStore?: (invocationKey: string) => unknown;
   observeNativeStart?: (
     ...args: [...Parameters<NonNullable<ActionExecutorDeps['executionRunStart']>>, runId: string]
   ) => Promise<void>;
@@ -259,6 +360,10 @@ type Fixtures = {
  * Admission, role selection, reference binding, both leaf adapters, Action
  * preparation/completion, loop bookkeeping and result decoding remain real. */
 function harness(fixtures: Fixtures = {}) {
+  const accountId = fixtures.accountId ?? 'account';
+  const workspace = fixtures.projectDirectory
+    ? { ...defaultWorkspace, directory: fixtures.projectDirectory, checkoutRootPath: fixtures.projectDirectory }
+    : defaultWorkspace;
   // Artifact storage and the admitted Home aggregate read are boundaries. The
   // real Review record port owns start, coverage projection and settlement.
   const reviewRecords = createInMemoryReviewRecordPortV1({
@@ -271,56 +376,55 @@ function harness(fixtures: Fixtures = {}) {
   const snapshots = new Map<string, string>();
   const retainSnapshot = (runId: string, snapshot: Awaited<ReturnType<typeof accepted>>) => snapshots.set(runId,
     serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
-      binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account', runId }, acceptedSnapshot: snapshot })));
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: snapshot })));
   const openRetainedSnapshot = (runId: string) => {
     const retained = snapshots.get(runId);
     if (!retained) throw new Error('Missing admitted Workflow');
     const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
-      binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account', runId },
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
       envelope: parseWorkflowStoredContentEnvelopeV1(retained) });
     if (opened.kind !== 'available') throw new Error('Admitted Workflow unavailable');
     return opened.content;
   };
-  const keyCensus = (runId: string) => WorkflowRunRecipientCensusResponseV1Schema.parse({ runId, ownerAccountId: 'account', visibleTeamId: null,
+  const keyCensus = (runId: string) => WorkflowRunRecipientCensusResponseV1Schema.parse({ runId, ownerAccountId: accountId, visibleTeamId: null,
     encryptionMode: 'plain', access: 'owner', ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
     dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [] });
+  const managedCreations = new Map<string, string>();
   const terminalWorkflows = new Map<string, Awaited<ReturnType<ReturnType<typeof createWorkflowCoordinator>['run']>>>();
-  const runSummary = (runId: string) => WorkflowRunSummaryV1Schema.parse({ id: runId, sourceArtifactId: null, ownerAccountId: 'account', visibleTeamId: null,
+  const activeRuns = new Map<string, ActiveAutomationRun>();
+  const runSummary = (runId: string) => WorkflowRunSummaryV1Schema.parse({ id: runId, sourceArtifactId: null, ownerAccountId: accountId, visibleTeamId: null,
     attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null,
-    origin: { kind: 'direct' }, state: terminalWorkflows.get(runId)?.state ?? 'running', revision: 1, machineId: workspace.machineId,
+    origin: { kind: 'direct' }, state: store.list().some(row => row.runId === runId && row.lifecycle === 'waiting_for_approval')
+      ? 'paused' : terminalWorkflows.get(runId)?.state ?? 'running', revision: 1, machineId: managedCreations.has(runId) ? openRetainedSnapshot(runId).machineId : workspace.machineId,
     workflowCustodyState: 'pending', originDeliveryAckRevision: null,
     availability: { pause: true, resumeBoundary: false, restoreWorkspace: false, cancel: true, inspectExecution: false, disabledReasons: [] },
     createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' });
-  const runOwner = createWorkflowAccountRunActionOwner({ resolveAccountId: async () => 'account',
-    resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
-    normalizeAbsolutePath: path => path.startsWith('/') ? path : null,
-    prepareWorkspace: fixtures.prepareWorkspace ?? (async ({ projectTarget }) => ({ ok: true, workspaceTarget: { project: { ...projectTarget, checkoutRootPath: projectTarget.directory } } })),
-    randomBytes: () => { throw new Error('plain_account_needs_no_keys'); },
-    definitions: { get: async () => { throw new Error('unexpected_definition_read'); } },
-    resolveRunReportPolicy: async () => ({ preset: 'important' }),
-    readPluginWorkflows: fixtures.readPluginWorkflows,
-    resolveMaterializationContext: async () => ({
-      roleSelection: { defaultEngine: { agentTargetKey: engine }, availableAgentTargetKeys: [engine, otherEngine] },
-      effects: {
-        resolveTargetAvailability: async () => true,
-        resolveSessionTarget: async value => value && typeof value === 'object' && !Array.isArray(value)
-          && value.serverId === 'home' && typeof value.sessionId === 'string'
-          ? { address: { serverId: value.serverId, sessionId: value.sessionId }, machineId: workspace.machineId } : null,
-        readActionContract: async id => {
-          const parsed = ActionIdSchema.safeParse(id);
-          if (parsed.success) return freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(parsed.data)));
-          const action = fixtures.contributedActions?.find(definition => definition.id === id);
-          return action ? freezeWorkflowActionContractV1(action) : null;
-        },
-      },
-    }),
-    storage: { execute: async operation => {
+  const runStorage: Parameters<typeof createWorkflowAccountRunActionOwner>[0]['storage'] = { execute: async operation => {
       if (operation.operation === 'admit') {
         snapshots.set(String(operation.runId), String(operation.acceptedEnvelope));
+        const managed = WorkflowRunStartRequestV1Schema.shape.managedCreation.parse(operation.managedCreation);
+        if (managed) managedCreations.set(String(operation.runId), managed.managedId);
         return { kind: 'created', run: runSummary(String(operation.runId)) };
       }
+      if (operation.operation === 'cancel') {
+        const runId = String(operation.runId);
+        const run = runSummary(runId);
+        const claim = activeRuns.get(runId);
+        if (!claim || operation.expectedRevision !== run.revision) {
+          throw Object.assign(new Error('currentness_conflict'), { code: 'currentness_conflict' });
+        }
+        // Home storage boundary delivers the targeted wake to the actual worker invalidation owner.
+        const machineId = workspace.machineId;
+        invalidateActiveAutomationRun({ active: claim, machineId, update: UpdateSchema.parse({
+          id: 'stop-wake', seq: 2, createdAt: 1,
+          body: { t: 'automation-run-updated', runId, automationId: null, state: 'running', machineId,
+            targetMachineId: machineId, attempt: claim.attempt, scheduledAt: 1, updatedAt: 1, workflowControl: 'cancel_requested' },
+        }) });
+        return { run, intent: 'cancel_requested' };
+      }
       if (operation.operation === 'invocations.list') {
-        const rows = await Promise.all(store.list().filter(row => row.runId === operation.runId)
+        const rows = await Promise.all(store.list().filter(row => row.runId === operation.runId
+          && (!Array.isArray(operation.lifecycles) || operation.lifecycles.includes(row.lifecycle)))
           .map(row => store.readInvocationBindingRow(row.recordId)));
         const root = await store.readInvocationBindingRow(workflowInvocationKey({ runId: operation.runId, blockId: '$root', scope: [], attempt: 0 }));
         if (root && !rows.some(row => row?.index.id === root.index.id)) rows.unshift(root);
@@ -333,7 +437,7 @@ function harness(fixtures: Fixtures = {}) {
         return { invocations: selected.map(row => row.index), parentRevision: 1,
           ...(operation.progressEnvelopes === true ? { keyCensus: keyCensus(operation.runId), progressEnvelopesByInvocationId: Object.fromEntries(selected.map(row => [
             row.index.id, serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
-              binding: { v: 1, purpose: 'invocation_progress', accountId: 'account', runId: row.index.runId,
+              binding: { v: 1, purpose: 'invocation_progress', accountId, runId: row.index.runId,
                 recordId: row.index.id, sequence: row.index.sequence, parentRecordId: row.index.parentRecordId,
                 memberOrdinal: row.index.memberOrdinal, attempt: row.index.attempt }, progress: row.progress })),
           ])) } : {}) };
@@ -343,7 +447,7 @@ function harness(fixtures: Fixtures = {}) {
         if (!row || row.index.runId !== operation.runId) throw new Error('unexpected_invocation_read');
         return { invocation: { index: row.index, parentRevision: 1,
           contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
-            binding: { v: 1, purpose: 'invocation_progress', accountId: 'account', runId: row.index.runId,
+            binding: { v: 1, purpose: 'invocation_progress', accountId, runId: row.index.runId,
               recordId: row.index.id, sequence: row.index.sequence, parentRecordId: row.index.parentRecordId,
               memberOrdinal: row.index.memberOrdinal, attempt: row.index.attempt }, progress: row.progress })) } };
       }
@@ -354,11 +458,48 @@ function harness(fixtures: Fixtures = {}) {
       if (operation.operation === 'get' && !retained) throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
       if (operation.operation !== 'get' || !retained) throw new Error('unexpected_run_read');
       const runId = String(operation.runId);
+      const finalResult = terminalWorkflows.get(runId)?.finalResult;
       return { run: runSummary(runId),
         acceptedEnvelope: retained,
-        checkpointEnvelope: null, resultEnvelope: null,
+        managedCreationId: managedCreations.get(runId) ?? null,
+        checkpointEnvelope: null,
+        resultEnvelope: finalResult ? serializeWorkflowStoredContentEnvelopeV1(sealWorkflowFinalResultStoredEnvelopeV1({
+          mode: 'plain', binding: { v: 1, purpose: 'final_result', accountId, runId }, finalResult,
+        })) : null,
         keyCensus: keyCensus(runId) };
-    } },
+    } };
+  const readReplayContext = createWorkflowActionReplayStartContextReader(
+    createWorkflowActionAdmissionReader({ nativeAccountId: accountId, storage: runStorage,
+      resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+    }),
+    async execution => context(execution),
+  );
+  const runOwner = createWorkflowAccountRunActionOwner({ resolveAccountId: async () => accountId,
+    resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+    normalizeAbsolutePath: path => path.startsWith('/') ? path : null,
+    prepareWorkspace: fixtures.prepareWorkspace ?? (async ({ projectTarget }) => ({ ok: true, workspaceTarget: { project: { ...projectTarget, checkoutRootPath: projectTarget.directory } } })),
+    randomBytes: () => { throw new Error('plain_account_needs_no_keys'); },
+    definitions: { get: fixtures.savedDefinition ?? (async () => { throw new Error('unexpected_definition_read'); }) },
+    resolveRunReportPolicy: async () => ({ preset: 'important' }),
+    readPluginWorkflows: fixtures.readPluginWorkflows,
+    resolveMaterializationContext: async (_args, target) => ({
+      roleSelection: fixtures.noDefaultAgent ? {} : { defaultEngine: { agentTargetKey: engine },
+        availableAgentTargetKeys: [engine, otherEngine, ...(fixtures.additionalEngine ? [fixtures.additionalEngine] : [])] },
+      effects: {
+        resolveTargetAvailability: fixtures.machineMaterialization
+          ? (await fixtures.machineMaterialization(target)).effects.resolveTargetAvailability : async () => true,
+        resolveSessionTarget: async value => value && typeof value === 'object' && !Array.isArray(value)
+          && value.serverId === 'home' && typeof value.sessionId === 'string'
+          ? { address: { serverId: value.serverId, sessionId: value.sessionId }, machineId: workspace.machineId } : null,
+        readActionContract: async id => {
+          const parsed = ActionIdSchema.safeParse(id);
+          if (parsed.success) return freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(parsed.data)));
+          const action = fixtures.contributedActions?.find(definition => definition.id === id);
+          return action ? freezeWorkflowActionContractV1(action) : null;
+        },
+      },
+    }),
+    storage: runStorage,
   });
   const events: string[] = [];
   const nativeRuns = new Map<string, NativeRun>();
@@ -366,18 +507,56 @@ function harness(fixtures: Fixtures = {}) {
     options?: Parameters<NonNullable<ActionExecutorDeps['executionRunStart']>>[2] }[] = [];
   const notifications: unknown[] = [];
   const goals: unknown[] = [];
+  let goalReceiptWrites = 0;
   let goalMetadata: Record<string, unknown> = { machineId: 'machine', path: '/repo',
     runtimeDescriptorV1: { v: 1, agentId: 'custom-acp', agent: { definitionId: 'configured-test' } },
     acpConfiguredBackendV1: { v: 1, updatedAt: 1, backendId: 'configured-test', title: 'Configured Agent' } };
-  const goalControl = (operation: 'get' | 'set', request?: SessionGoalSetRequestV1) => routeSessionGoalControl({
-    token: credentials.token, credentials, sessionId: 'origin',
-    rawSession: createSessionRecordFixture({ id: 'origin', active: false, machineId: 'machine', path: '/repo', encryptionMode: 'plain' }),
-    metadata: goalMetadata, currentMachineId: 'machine', mode: 'plain', ctx: null, operation,
-    ...(request ? { request } : {}), callLiveSessionRpc: async () => { throw new Error('inactive Session has no RPC'); },
-    // Session persistence is the transport boundary; Goal routing/merge/custody remain real.
-    stageWorkStateMutation: async mutation => { goalMetadata = { ...goalMetadata,
-      sessionWorkStateV1: mutation.op.kind === 'set' ? mutation.op.value : null }; },
-  });
+  const goalControl = async (
+    operation: 'get' | 'set',
+    request?: SessionGoalSetRequestV1,
+    executionAuthority: ActionExecutorContext['authority'] = 'present_user',
+  ) => {
+    const guardedCompletion = request?.status === 'complete'
+      && readSessionWorkStateV1FromMetadata(goalMetadata)?.items.some(item => item.kind === 'goal' && item.conditions?.length);
+    const writesConditionMetadata = !!request?.conditionAnswer || (request?.conditions !== undefined && request.objective === undefined);
+    const usesMetadataCas = guardedCompletion || writesConditionMetadata;
+    const get = usesMetadataCas ? vi.spyOn(axios, 'get').mockImplementation(async url => {
+      if (!url.endsWith('/v1/account/encryption/currentness')) throw new Error(`Unexpected Goal read: ${url}`);
+      return { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null,
+        contentKeyFingerprint: null, updatedAt: 1 } };
+    }) : undefined;
+    const patch = usesMetadataCas ? vi.spyOn(axios, 'patch').mockImplementation(async (url, body) => {
+      if (!url.endsWith('/v2/sessions/origin') || (body.mode !== 'owner_migration' && body.mode !== 'owner')) {
+        throw new Error(`Unexpected Goal update: ${url}`);
+      }
+      const tuple = body.mode === 'owner_migration' ? body.target : body;
+      expect(tuple.ownerMetadata.t).toBe('plain');
+      goalMetadata = projectSessionOwnerCompatibilityViewV1({
+        sharedMetadata: JSON.parse(tuple.sharedMetadata.ciphertext), ownerMetadata: tuple.ownerMetadata.v,
+      });
+      return { status: 200, data: { success: true, metadataLayoutVersion: 1,
+        sharedMetadata: { version: 2 }, agentState: { version: 1 } } };
+    }) : undefined;
+    try {
+      return await routeSessionGoalControl({
+        token: credentials.token, credentials, sessionId: 'origin',
+        rawSession: createSessionRecordFixture({ id: 'origin', active: false, machineId: 'machine', path: '/repo',
+          encryptionMode: 'plain', metadata: JSON.stringify(goalMetadata), metadataVersion: 1 }),
+        metadata: goalMetadata, currentMachineId: 'machine', operation, executionAuthority,
+        ...(request ? { request } : {}), ...(request?.conditionAnswer ? { conditionAnswerAccountId: 'person' } : {}), callLiveSessionRpc: async () => { throw new Error('inactive Session has no RPC'); },
+        stageWorkStateMutation: async ({ op }) => {
+          if (op.kind === 'set' && op.goalEdit) {
+            const candidate = SessionWorkStateV1Schema.parse(op.value);
+            const settled = settleSessionGoalEditV1(goalMetadata, op.goalEdit,
+              (current, edit) => rebaseSessionWorkStateGoalConditionsV1(candidate, current, { edit }));
+            goalMetadata = settled.metadata;
+            return settled.result;
+          }
+          goalMetadata = { ...goalMetadata, sessionWorkStateV1: op.kind === 'set' ? op.value : null };
+        },
+      });
+    } finally { get?.mockRestore(); patch?.mockRestore(); }
+  };
   const removedTriggers: unknown[] = [];
   const reviewReads: string[] = [];
   const reviewInventoryReads: Parameters<NonNullable<ActionExecutorDeps['reviewEnginesList']>>[0][] = [];
@@ -416,9 +595,14 @@ function harness(fixtures: Fixtures = {}) {
   const listContributedActionDefinitions = () => fixtures.contributedActions ?? [];
   const nativeDeps: Partial<ActionExecutorDeps> = {
     reviewRecords: () => reviewRecords,
+    ...(fixtures.deepSecEngine ? { actionAutomations: {
+      select: async () => ({ status: 'ready' as const, subjects: [], before: [], after: [] }),
+      settle: async () => {},
+    } } : {}),
     ...(fixtures.deploymentAction ? { deploymentAction: fixtures.deploymentAction,
       resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(fixtures.deploymentAction) } : {}),
     internalTaskAction: fixtures.internalTaskAction,
+    ...(fixtures.machineCommandRun ? { machineCommandRun: fixtures.machineCommandRun } : {}),
     sessionTranscriptGet: fixtures.sessionTranscriptGet,
     ...(fixtures.invokeContributedAction ? {
       listContributedActionDefinitions,
@@ -428,6 +612,8 @@ function harness(fixtures: Fixtures = {}) {
     ...(fixtures.approvalsCreate ? { approvalsCreate: fixtures.approvalsCreate } : {}),
     ...(fixtures.readApprovalProfile ? { readApprovalProfile: fixtures.readApprovalProfile } : {}),
     ...(fixtures.approvalsGet ? { approvalsGet: fixtures.approvalsGet } : {}),
+    ...(fixtures.approvalsUpdate ? { approvalsUpdate: fixtures.approvalsUpdate,
+      isApprovalExecutionOriginCurrent: async () => true, resolveAgentStartContext: readReplayContext } : {}),
     ...(fixtures.reviewCounts ? {
       homeDomainAction: async ({ actionId, input }: Parameters<NonNullable<ActionExecutorDeps['homeDomainAction']>>[0]) => {
         if (actionId !== 'review.get') throw new Error('Unexpected Home aggregate Action');
@@ -439,7 +625,7 @@ function harness(fixtures: Fixtures = {}) {
         return { review: { ...metadata, reviewId, createdAt: 1, updatedAt: 2, counts },
           human: { reviewId, roundOrdinal: metadata.currentRoundOrdinal, requests: fixtures.reviewRequests ?? [], verdicts: fixtures.reviewVerdicts ?? [],
             needsYou: projectReviewNeedsYouV1({ reviewId, roundOrdinal: metadata.currentRoundOrdinal,
-              actorAccountId: 'account', canRead: true, canDecide: true,
+              actorAccountId: accountId, canRead: true, canDecide: true,
               pendingDecisionCount: counts.needsDecision,
               // This transport fixture resolves the Account principal as the human service does.
               requests: (fixtures.reviewRequests ?? []).map(request => ({ roundOrdinal: request.roundOrdinal, required: request.required,
@@ -470,6 +656,11 @@ function harness(fixtures: Fixtures = {}) {
       }
       const runId = `native-${launches.length}`;
       launches.push({ sessionId, request, ...(options ? { options } : {}) });
+      if (fixtures.nativeDetachedRuns?.executionRunStart && (fixtures.deepSecEngine
+        ? request.intent === 'review' && buildBackendTargetKeyV2(request.backendTarget) === fixtures.deepSecEngine.engineId
+        : sessionId === null)) {
+        return await fixtures.nativeDetachedRuns.executionRunStart(sessionId, request, options);
+      }
       await fixtures.observeNativeStart?.(sessionId, request, options, runId);
       let value: JsonValue = 'native result';
       const instructions = typeof request.instructions === 'string' ? request.instructions : '';
@@ -503,8 +694,11 @@ function harness(fixtures: Fixtures = {}) {
         intent: typeof request.intent === 'string' ? request.intent : 'agent' });
       return { runId, callId: `call-${runId}`, sidechainId: `sidechain-${runId}` };
     },
-    executionRunGet: async (_sessionId, input) => {
+    executionRunGet: async (_sessionId, input, options) => {
       const run = nativeRuns.get(input.runId);
+      if (!run && fixtures.nativeDetachedRuns?.executionRunGet) {
+        return await fixtures.nativeDetachedRuns.executionRunGet(_sessionId, input, options);
+      }
       if (!run) throw new Error('Missing native run');
       return { run: { runId: input.runId, callId: `call-${input.runId}`, sidechainId: `sidechain-${input.runId}`,
         intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'workspace_write',
@@ -524,11 +718,11 @@ function harness(fixtures: Fixtures = {}) {
         errorCode: 'ACP_CATALOG_UNAVAILABLE', error: 'ACP_CATALOG_UNAVAILABLE',
         failureCause: { phase: 'acp_catalog.snapshot.source_stale', errorClass: 'Error', errorCode: 'ACP_CATALOG_UNAVAILABLE',
           nativeErrorReason: 'source-stale', httpStatus: null } });
-      return { items: [engine, otherEngine].map((value) => ({ value, label: value,
-        ...(fixtures.startWalkthrough || fixtures.sessionTranscriptGet ? { capabilities: {
+      return { items: [...(fixtures.deepSecEngine ? [fixtures.deepSecEngine] : []), ...[engine, otherEngine].map((value) => ({
+        value, engineId: value, label: value, enabled: true, capabilities: {
           structuredNarration: fixtures.startWalkthrough !== undefined,
           ...(fixtures.sessionTranscriptGet ? { sessionTranscript: true } : {}),
-        } } : {}) })) };
+        } }))] } satisfies { items: ReviewEngineListItem[] };
     },
     agentsBackendsList: async () => ({ items: [engine, otherEngine].map((targetKey) => ({ targetKey, label: targetKey, enabled: true })) }),
     sessionUserActionAnswer: fixtures.sessionUserActionAnswer,
@@ -551,16 +745,19 @@ function harness(fixtures: Fixtures = {}) {
       if (actionId !== 'reviews.comments.list') {
         events.push(actionId);
         if (!fixtures.commentWrite) throw new Error('Unexpected canonical comment write');
-        return fixtures.commentWrite(actionId, input);
+        return fixtures.commentWrite(actionId, input, reviewCommentPrincipal);
       }
       const request = input as { limit?: number; cursor?: string; sessionId?: string };
       commentReads.push({ actionId });
       if (request.sessionId) reviewReads.push(request.sessionId);
       const comments = fixtures.comments?.() ?? [];
+      const filtered = fixtures.useReviewCommentListFilters
+        ? comments.filter(createReviewCommentListPredicate(ReviewCommentListActionRequestV1Schema.parse(input)))
+        : comments;
       const offset = request.cursor ? Number(request.cursor) : 0;
       const limit = request.limit ?? 50;
-      const items = comments.slice(offset, offset + limit);
-      events.push('comments'); return { items, cursor: offset + limit < comments.length ? String(offset + limit) : null };
+      const items = filtered.slice(offset, offset + limit);
+      events.push('comments'); return { items, cursor: offset + limit < filtered.length ? String(offset + limit) : null };
     }, {
       // The native HTTP boundary publishes findings through the batch transport.
       createBatch: async (items: readonly Pick<Parameters<NonNullable<ActionExecutorDeps['reviewCommentAction']>>[0], 'input'>[]) =>
@@ -581,16 +778,21 @@ function harness(fixtures: Fixtures = {}) {
     },
     sessionGoalSet: async (input) => {
       goals.push({ sessionId: input.sessionId, status: input.status });
+      if (fixtures.completeGoalUnavailable && input.status === 'complete') {
+        return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+      }
       if (fixtures.happierGoal) {
         expect(input.sessionId).toBe('origin');
         return await goalControl('set', SessionGoalSetRequestV1Schema.parse({
           objective: input.objective, status: input.status, tokenBudget: input.tokenBudget,
-        }));
+          expectedRevision: input.expectedRevision,
+        }), input.context?.authority ?? 'account_automation');
       }
       return { ok: true };
     },
     workflowAction: Object.assign(async (args: Parameters<NonNullable<ActionExecutorDeps['workflowAction']>>[0]): ReturnType<NonNullable<ActionExecutorDeps['workflowAction']>> => {
-      if (args.actionId === 'workflow.run.start' || args.actionId === 'workflow.run.get' || args.actionId === 'workflow.run.invocations.get'
+      if (args.actionId === 'workflow.run.start' || args.actionId === 'workflow.run.get' || args.actionId === 'workflow.run.cancel'
+        || args.actionId === 'workflow.run.invocations.get'
         || args.actionId === 'workflow.run.invocations.list') {
         return runOwner.execute(args);
       }
@@ -607,14 +809,28 @@ function harness(fixtures: Fixtures = {}) {
     }, { prepareTriggerMutation: fixtures.workflowAction?.prepareTriggerMutation }),
     scmActionExecute: async (request) => {
       const { actionId, input } = request;
+      if (fixtures.realReviewComparison && (actionId === 'scm.diffSummary.capture' || actionId === 'scm.status.snapshot')) {
+        if (actionId === 'scm.diffSummary.capture') fixtures.observeReviewComparison?.(ScmComparisonCaptureInputSchema.parse(input), request.context);
+        return executeScmActionOperation({
+          actionId, input, workingDirectory: workspace.directory,
+          registry: createScmBackendRegistry([createGitBackend()]), authorizeSession: async id => id === 'origin' || id === undefined,
+        });
+      }
       if (actionId === 'scm.diffSummary.capture') {
         const capture = ScmComparisonCaptureInputSchema.parse(input);
         const source = capture.source ?? { kind: 'workingTree' as const };
+        if (fixtures.scmComparison) return await fixtures.scmComparison(capture);
         const id = capture.comparisonId ?? 'c'.repeat(64);
         return ScmComparisonCaptureOutputSchema.parse({ success: true, comparison: { id, source,
-          repository: { rootPath: capture.cwd }, endpoints: {}, inventory: { state: 'complete', files: fixtures.emptyReviewComparison ? [] : [{ path: 'a.ts', changeKind: 'modified', binary: false, generated: false, lockfile: false,
+          repository: { rootPath: capture.cwd }, endpoints: {}, inventory: { state: 'complete',
+          files: fixtures.emptyReviewComparison ? [] : [{ path: 'a.ts', changeKind: 'modified', binary: false, generated: false, lockfile: false,
           evidence: { state: 'available', unifiedDiff: '' }, occurrences: [] }], reasons: [] } },
           metadata: { source, sourceKey: id } });
+      }
+      if (actionId === 'scm.log.list' && fixtures.scmHead) {
+        const sha = fixtures.scmHead();
+        return { success: true, entries: [{ sha, shortSha: sha.slice(0, 7), authorName: 'Agent',
+          authorEmail: 'agent@example.test', timestamp: 1, subject: 'Fix', body: '' }] };
       }
       if (actionId === 'scm.remote.push' && fixtures.workspaceScm) return { success: true };
       if (actionId !== 'scm.pullRequest.openOrReuse') throw new Error(`Unexpected native SCM Action: ${actionId}`);
@@ -628,11 +844,12 @@ function harness(fixtures: Fixtures = {}) {
     inputRoles?: NonNullable<ActionExecutorContext['agentStartContext']>['roles'] }): ActionExecutorContext => {
     const role = ResolvedRoleV1Schema.safeParse(params.role);
     return {
-    ...buildWorkflowActionContext(params),
+    ...buildWorkflowActionContext(params, fixtures.requesterWorkAttributionV1),
     ...(fixtures.machineAdmission ? { machineAdmission: fixtures.machineAdmission, verifyMachineAdmissionCurrent: async () => true } : {}),
     surface: 'agent', serverId: fixtures.serverId ?? 'home', authority: 'account_automation', callerPermissionMode: params.authorization.admittedPermissionCeiling,
     ...(fixtures.actionsSettings ? { actionsSettings: fixtures.actionsSettings } : {}),
-    ...(fixtures.readApprovalProfile ? { serverIdentityId: 'home', runtimeAccountId: 'account' } : {}),
+    ...(fixtures.bypassCommandApprovals ? { bypassApprovals: true } : {}),
+    ...(fixtures.readApprovalProfile || fixtures.deepSecEngine ? { serverIdentityId: 'home', runtimeAccountId: accountId } : {}),
     defaultSessionId: params.originSessionId ?? null,
     sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
     agentStartContext: { caller: { kind: 'originless', runId: params.runId, runDepth: params.workDepth ?? 0,
@@ -641,7 +858,8 @@ function harness(fixtures: Fixtures = {}) {
       callerPermissionCeiling: params.authorization.admittedPermissionCeiling,
       roles: { ...params.inputRoles, ...(role.success ? { [role.data.roleId]: role.data } : {}) }, workDepthLimit: fixtures.workDepthLimit ?? 4 },
     executionRunTargetMachineId: workspace.machineId,
-    externalActionTarget: { kind: 'machine', machineId: workspace.machineId, project: { machineId: workspace.machineId, directory: workspace.directory } },
+    externalActionTarget: { kind: 'machine', machineId: params.workspace?.machineId ?? workspace.machineId,
+      project: { machineId: params.workspace?.machineId ?? workspace.machineId, directory: workspace.directory } },
   }; };
   const freshConversations = createProductionWorkflowConversationOwner({ machineId: workspace.machineId,
     createFreshConversation: async ({ selection, launch }) => {
@@ -651,17 +869,18 @@ function harness(fixtures: Fixtures = {}) {
           configuration: { workspaceWrites: 'deny' }, executionTarget: { serverId: 'home', machineId: 'machine' } });
         expect(selection.permissionMode).toBe('read-only');
       }
-      return { sessionId: fixtures.freshSessionId!, ...workspace };
+      return { sessionId: typeof fixtures.freshSessionId === 'function' ? fixtures.freshSessionId() : fixtures.freshSessionId!, ...workspace };
     },
     resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null,
     resolveExistingSessionConversation: async () => { throw new Error('Unexpected existing model Session'); },
   });
   const usesFreshModelConversation = (params: Parameters<WorkflowStepExecutor>[0]) =>
     fixtures.freshSessionId !== undefined && params.participant?.kind === 'model';
-  const session = createWorkflowSessionStepExecutor({ credentials,
+  const session = createWorkflowSessionStepExecutor({ credentials, originSessionInput: fixtures.originSessionInput,
     materializeReview: input => materializeWorkflowSessionReview({ ...input,
       context: context({ runId: input.params.runId, authorization: input.params.authorization }),
       comments: nativeDeps.reviewCommentAction!, workspace: { machineId: workspace.machineId, path: workspace.directory },
+      readTryItView: fixtures.readTryItView,
       agentId: 'session-agent', serverId: 'home',
     }),
     prepareConversation: async (params) => {
@@ -676,7 +895,7 @@ function harness(fixtures: Fixtures = {}) {
           : conversation?.kind === 'fresh' && fixtures.workSessionId ? fixtures.workSessionId : 'origin';
       sessionTargets.push(sessionId);
       sessionSteps.set(sessionId, params);
-      return { kind: 'workflow_session_conversation', existing: { sessionId, ...workspace },
+      return { kind: 'workflow_session_conversation', existing: { sessionId, ...(managedCreations.has(params.runId) ? params.workspace : workspace) },
         ...(params.execution.conversation?.kind === 'origin_session' ? { inputPath: 'origin_session' as const } : {}) };
     },
 
@@ -693,10 +912,13 @@ function harness(fixtures: Fixtures = {}) {
       observe: async (request) => {
         const currentStep = sessionSteps.get(request.sessionId) ?? sessionStep;
         if (!currentStep) throw new Error('Missing native session input');
-        await request.onInputMaterialized?.(1);
         const step = currentStep;
         sessionInputs.push({ sessionId: request.sessionId, stepId: step.step.id, text: step.input.text });
         events.push(step.step.id);
+        if (fixtures.observeSessionInput) return fixtures.observeSessionInput(request);
+        await request.onInputMaterialized?.(1);
+        if (fixtures.sessionInputResult) return { ok: true, sessionId: request.sessionId, localId: request.localId,
+          result: await fixtures.sessionInputResult(request.sessionId, request.localId) };
         const value = await fixtures.session?.(step.step.id, step.input) ?? 'session finished';
         const replyOutcome = fixtures.reply?.(request.sessionId, step.step.id);
         return { ok: true, sessionId: request.sessionId, localId: request.localId,
@@ -716,11 +938,13 @@ function harness(fixtures: Fixtures = {}) {
     return usage.read();
   };
   const { readRunControl } = fixtures;
-  const coordinator = () => createWorkflowCoordinator({
+  const coordinator = (projectWorkspace: WorkflowWorkspaceDescriptor = workspace) => createWorkflowCoordinator({
     serverId: fixtures.serverId ?? 'home',
-    store: fixtures.onInvocationCommitted ? {
+    ...(fixtures.createReviewPermissionRequestStore ? { createReviewPermissionRequestStore: fixtures.createReviewPermissionRequestStore } : {}),
+    store: fixtures.beforeInvocationCommit || fixtures.onInvocationCommitted ? {
       ...store,
       commitFact: async (params) => {
+        fixtures.beforeInvocationCommit?.(params);
         const row = await store.commitFact(params);
         fixtures.onInvocationCommitted?.(row);
         return row;
@@ -734,7 +958,23 @@ function harness(fixtures: Fixtures = {}) {
       }),
     } : store,
     executeStep: createWorkflowStepExecutorDispatcher({ session, detachedRun }),
-    resolveWorkspace: createCoordinatorWorkspaceResolver({ store, projectWorkspace: workspace,
+    settleStepResult: createWorkflowGoalCheckSettlement(async ({ originSessionId, batch }) => {
+      expect(originSessionId).toBe('origin');
+      await fixtures.beforeGoalCheckPublish?.(batch);
+      const admitted = fixtures.goalCheckTrigger;
+      const publication = admitted
+        ? await readWorkflowGoalCheckBatchForTrigger(batch, admitted.firing, admitted.read)
+        : batch;
+      const saved = writeSessionGoalCheckAnswersV1(goalMetadata, publication, Date.now());
+      if (!saved.ok) return 'changed';
+      if (saved.metadata !== goalMetadata) {
+        goalReceiptWrites += 1;
+        goalMetadata = saved.metadata;
+      }
+      if (!saved.current) return 'changed';
+      return readSessionWorkStatePrimaryGoalV1(saved.workState)?.status === 'complete' ? 'reached' : 'current';
+    }, { readCurrent: params => store.readCurrent(params) }),
+    resolveWorkspace: createCoordinatorWorkspaceResolver({ store, projectWorkspace,
       originalCommittedRevision: fixtures.originalCommittedRevision, scm: {
       inspectLocation: async () => ({ inspection: { rootPath: workspace.checkoutRootPath } }),
       verifyRecordedWorkspace: async (descriptor, creationIntent) => verifyWorkflowWorkspaceCurrentness(descriptor, {
@@ -744,13 +984,21 @@ function harness(fixtures: Fixtures = {}) {
       ...fixtures.workspaceScm,
     } }),
     sessionContext: fixtures.sessionContext ?? {
-      resolveSessionContext: async (recentTurns) => ({
-        usage: { kind: 'unavailable' },
-        turns: recentTurns > 0 && fixtures.recentSessionTurn
-          ? [{ initiator: 'user', text: fixtures.recentSessionTurn }] : [],
-        truncated: false,
-      }),
+      resolveSessionContext: async (recentTurns) => {
+        const goal = readSessionWorkStateV1FromMetadata(goalMetadata)?.items.find(item => item.kind === 'goal');
+        return {
+          // As the Session context reader hands it over: a check never sees where a value comes from.
+          goal: goal?.conditions ? { ...goal, conditions: goal.conditions.map(projectWorkflowGoalCriterionV1) } : goal,
+          usage: { kind: 'unavailable' },
+          turns: recentTurns > 0 && fixtures.recentSessionTurn
+            ? [{ initiator: 'user', text: fixtures.recentSessionTurn }] : [],
+          truncated: false,
+        };
+      },
       resolveSessionContextField: async (field) => {
+        if (field === 'goal.currentRevision') {
+          return readSessionWorkStateV1FromMetadata(goalMetadata)?.items.find(item => item.kind === 'goal')?.revision ?? null;
+        }
         const value = field === 'usage.tokensUsed' ? fixtures.usage : fixtures.budget;
         if (value === undefined) throw new WorkflowInputResolutionError('missing_reference');
         return value;
@@ -782,18 +1030,31 @@ function harness(fixtures: Fixtures = {}) {
   });
   const runRetained = async (runId: string) => {
     const snapshot = openRetainedSnapshot(runId);
-    const run = await coordinator().run({ ...snapshot, runId,
-      ...(snapshot.origin?.kind === 'direct' && snapshot.origin.originSessionId
-        ? { originSessionId: snapshot.origin.originSessionId } : {}) });
-    terminalWorkflows.set(runId, run);
-    return run;
+    const controller = new AbortController();
+    activeRuns.set(runId, { runId, attempt: 1, controller });
+    try {
+      const run = await coordinator(managedCreations.has(runId) ? snapshot.workspaceTarget.project : workspace).run({ ...snapshot, runId,
+        signal: controller.signal,
+        ...(snapshot.origin?.kind === 'direct' && snapshot.origin.originSessionId
+          ? { originSessionId: snapshot.origin.originSessionId } : {}) });
+      terminalWorkflows.set(runId, run);
+      return run;
+    } finally {
+      activeRuns.delete(runId);
+    }
   };
   let goalInitialized = false;
-  return { get store() { return store; }, events, launches, notifications, goals, removedTriggers, scmRequests, reviewReads, commentReads, sessionTargets, sessionInputs, sentMessages, sentPermissions, aggregateReads, pendingVerification, reviewInventoryReads,
+  return { get store() { return store; }, get goalReceiptWrites() { return goalReceiptWrites; }, events, launches, notifications, goals, removedTriggers, scmRequests, reviewReads, commentReads, sessionTargets, sessionInputs, sentMessages, sentPermissions, aggregateReads, pendingVerification, reviewInventoryReads,
     readReviewMetadata: reviewRecords.readMetadata,
     readReviewTransportCounts: reviewRecords.readTransportCounts,
     readReview: (reviewId: string) => reviewRecords.read(reviewId),
-    readRunUsage, runRetained, openRetainedSnapshot, executeAction: executor.execute.bind(executor), readGoal: () => goalControl('get'),
+    editReviewBody: reviewRecords.editBody,
+    readRunUsage, runRetained, retainSnapshot, openRetainedSnapshot, executeAction: executor.execute.bind(executor), readGoal: () => goalControl('get'),
+    saveGoal: async (request: SessionGoalSetRequestV1) => {
+      const result = await goalControl('set', request);
+      if (SessionGoalGetResponseV1Schema.safeParse(result).data?.workState) goalInitialized = true;
+      return result;
+    },
     admitReview: (reviewInput: ReviewStartInput) => reviewRecords.start({ reviewId: 'review', title: 'Review',
       subjectKind: 'repository', sourceKind: 'workflow', reviewerIds: reviewReviewerIdsForStartV1(reviewInput), startedAt: 1 })
       .then(({ reviewRound }) => reviewRound),
@@ -804,11 +1065,26 @@ function harness(fixtures: Fixtures = {}) {
     run: async (definition: WorkflowDefinitionV1, evidence: Record<string, WorkflowJsonValue> = {}, origin = true, runId = 'builtin-run') => {
       store = createInMemoryWorkflowCoordinatorStore();
       if (fixtures.happierGoal && !goalInitialized) {
-        await goalControl('set', { objective: 'Finish the objective' });
+        SessionGoalGetResponseV1Schema.parse(await goalControl('set', {
+          objective: 'Finish the objective',
+          ...(fixtures.goalConditions === undefined ? {} : { conditions: fixtures.goalConditions }),
+        }));
         goalInitialized = true;
       }
+      const keepGoing = resolveBuiltinWorkflowDefinitionV1('keep-going');
       const snapshot = await accepted(definition, evidence, origin, fixtures.discussionRead !== undefined, {
+        ...(keepGoing && definition === keepGoing.definition ? {
+          source: { kind: 'catalog', ref: 'builtin:keep-going', version: keepGoing.version },
+        } : {}),
         contributedActions: fixtures.contributedActions,
+        ...(definition === builtin('keep-going') ? {
+          source: { kind: 'catalog' as const, ref: 'builtin:keep-going' as const, version: 1 },
+          effects: { readOriginGoal: async (sessionId: string) => {
+            if (sessionId !== 'origin') return null;
+            const goal = readSessionWorkStateV1FromMetadata(goalMetadata)?.items.find(item => item.kind === 'goal');
+            return goal?.revision ? { id: goal.id, revision: goal.revision, conditions: goal.conditions } : null;
+          } },
+        } : {}),
         ...(fixtures.reviewSessionAccess
           ? { admission: { kind: 'user' }, observeSessionAccess: () => fixtures.reviewSessionAccess!(++sessionAccessObservations) }
           : {}),
@@ -823,15 +1099,206 @@ function harness(fixtures: Fixtures = {}) {
   };
 }
 
+type ReviewNativeRunOptions = NonNullable<Parameters<NonNullable<ActionExecutorDeps['executionRunStart']>>[2]>;
+
+async function withDeepSecSpawn(run: (fixture: Readonly<{
+  accountId: string;
+  directory: string;
+  bin: string;
+  native: Pick<ActionExecutorDeps, 'executionRunStart' | 'executionRunGet'>;
+  assertSpawned: (count?: number) => Promise<void>;
+  assertReadOnlyRefusal: () => Promise<void>;
+}>) => Promise<void>): Promise<void> {
+  await withAdmittedSessionRun({ directOwner: true, machineRunOwner: true, machineId: defaultWorkspace.machineId,
+    prepareAccountRoleOverrides: true, runtimePluginIds: [DEEPSEC_PLUGIN.manifest.id, otherAgentTarget.identity.pluginId, 'happier.scm.backend.git'],
+    machineRunAgentIsolation: requester => ({
+      requesterIdentity: { kind: 'isolated', requester, separationRequired: false },
+      read: () => undefined,
+    }),
+    run: async fixture => {
+      await runGit(fixture.directory, ['init']);
+      await writeFile(join(fixture.directory, 'example.ts'), 'export const value = 1;\n');
+      const marker = join(fixture.directory, 'deepsec-spawned');
+      const bin = join(fixture.directory, 'fixture-bin');
+      await writeExecutableShim({ dir: bin, fileName: 'deepsec',
+        contents: `#!/bin/sh\nprintf '%s\\n' "$*" >> "${marker}"\nexit 0\n` });
+      await writeExecutableShim({ dir: bin, fileName: 'claude',
+        contents: '#!/bin/sh\nprintf "2.0.0"\nexit 0\n' });
+      vi.stubEnv('PATH', [bin, process.env.PATH].join(delimiter));
+      const bridge = fixture.bridge!;
+      const native = createExecutionRunRpcActionDeps({ manager: bridge,
+        context: { sessionId: null, cwd: fixture.directory, machineId: defaultWorkspace.machineId,
+          serverId: 'home', serverUrl: fixture.serverHttpBaseUrl, runtimeAccountId: fixture.requesterWorkAttributionV1.accountId,
+          readPromptCredentials: async () => fixture.credentials },
+        isExecutionRunsEnabled: () => true,
+        policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+      });
+      const startNative = vi.fn(native.executionRunStart);
+      const assertSpawned = async (count = 1) => {
+        expect(startNative).toHaveBeenCalledTimes(count);
+        const attempt = startNative.mock.calls[count - 1];
+        expect(attempt?.[2]?.actionCaller).toMatchObject({ kind: 'workflowRun', stepSavedByOwner: true,
+          authenticatedStarterPolicySurface: 'ui' });
+        const started = await startNative.mock.results[count - 1]?.value;
+        expect(started).toMatchObject({ runId: expect.any(String) });
+        const nativeId = started && 'runId' in started ? String(started.runId) : '';
+        await bridge.waitForTerminal(nativeId);
+        const state = bridge.get(nativeId);
+        const commands = await readFile(marker, 'utf8').catch(() => '');
+        expect(commands.split('\n').filter(command => command.startsWith('scan ')),
+          JSON.stringify({ status: state?.status, error: state?.error, commands })).toHaveLength(count);
+      };
+      const assertReadOnlyRefusal = async () => {
+        expect(startNative).toHaveBeenCalledOnce();
+        expect(startNative.mock.calls[0]?.[2]?.actionCaller).toMatchObject({ kind: 'workflowRun' });
+        expect(startNative.mock.calls[0]?.[2]?.actionCaller).not.toHaveProperty('stepSavedByOwner');
+        const started = await startNative.mock.results[0]?.value;
+        const nativeId = started && 'runId' in started ? String(started.runId) : undefined;
+        if (nativeId) await bridge.waitForTerminal(nativeId);
+        expect(nativeId ? bridge.get(nativeId)?.error?.code : started && 'errorCode' in started ? started.errorCode : undefined,
+          JSON.stringify({ started, caller: startNative.mock.calls[0]?.[2]?.actionCaller })).toBe('role_policy_unenforceable');
+        expect(await readFile(marker, 'utf8').catch(() => '')).toBe('');
+      };
+      onTestFinished(() => { vi.unstubAllEnvs(); });
+      await run({ accountId: fixture.requesterWorkAttributionV1.accountId, directory: fixture.directory, bin,
+        native: { ...native, executionRunStart: startNative }, assertSpawned, assertReadOnlyRefusal });
+    },
+  });
+}
+
+async function openNativeReviewTools(params: {
+  context: NonNullable<ReviewNativeRunOptions['runtimeAccountContext']>;
+  requester: AdmittedRequesterSessionBootstrap;
+  installedExecutor: ReturnType<typeof createCliActionExecutorFromCredentials>;
+  directory: string;
+  runId: string;
+  actorAccountId: string;
+  installationId?: string;
+  reviewVerification?: ReviewVerificationScopeV1;
+  approvalProfileId?: string;
+}) {
+  const { context, requester, installedExecutor, directory, runId, reviewVerification, approvalProfileId } = params;
+  const admission = context.machineAdmission;
+  if (!admission) throw new Error('Requester admission is missing');
+  const controller = new AbortController();
+  const { signal } = controller;
+  const isOccurrenceCurrent = () => !signal.aborted;
+  const exec = createStablePluginExecService({ signal, isOccurrenceCurrent,
+    agentIsolation: { requesterIdentity: { kind: 'isolated', separationRequired: false, accountAutomation: true, requester: requester.attribution },
+      read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
+    async resolveExecutable() { throw new Error('The fixture has no native process'); },
+    async resolvePath() { throw new Error('The fixture has no path lookup'); },
+  });
+  const placement = await admitAgentNativeMcpPlacementForHost(exec, signal);
+  if (!placement) throw new Error('The native Run MCP placement is missing');
+  const actions = createPluginInvocationActionsService({ seed: {
+    ...createPluginActionCallerMaterializationFixture('acme.verifier'),
+    plugin: { id: 'acme.verifier', version: '1.0.0' }, contribution: { id: 'verifier', qualifiedId: 'acme.verifier/agents/verifier' },
+    occurrenceId: 'review-verifier', surface: 'agent', signal, isOccurrenceCurrent,
+    processOwner: { kind: 'run', runId },
+    approvalContext: { ...context,
+      machineAdmission: { ...admission, actorAccountId: params.actorAccountId, installationId: params.installationId ?? admission.installationId },
+      requesterSessionBootstrap: requester, workspaceWrites: 'deny', reviewVerification, approvalProfileId,
+    },
+  }, actionExecutor: installedExecutor, async invokeContributedAction() { throw new Error('The verifier uses a built-in Action'); } });
+  const mcp = await createNativeRunHappierMcpBridge({ services: { ...createUnavailablePluginServices(), actions, exec },
+    signal, placement, directory, machineId: admission.machineId,
+    readPermission: () => ({ mode: 'read-only', witness: null, reviewVerification }),
+  });
+  onTestFinished(async () => { controller.abort(); await mcp.dispose(); });
+  return (actionId: ActionId, input: unknown) => callSessionMcpTool({ source: 'happier', toolName: 'action_execute',
+    args: { actionId, input }, sessionContext: mcp.readContext() });
+}
+
+function taskResultActionDefinitions() {
+  return [TRIAGE_RESOLVE_RESOURCE_ACTION_ID_V1, TRIAGE_READ_ENTRY_DETAIL_ACTION_ID_V1,
+    GITHUB_CONVERSATION_COMMENT_CREATE_ACTION_ID_V1].map(id => {
+    const manifest = id === GITHUB_CONVERSATION_COMMENT_CREATE_ACTION_ID_V1 ? GITHUB_MANIFEST : TRIAGE_MANIFEST;
+    const parsedManifest = PluginManifestV2Schema.parse(manifest);
+    const action = parsedManifest.contributes.actions.find(action => id === `${parsedManifest.id}/actions/${action.id}`);
+    if (!action) throw new Error(`Missing Action: ${id}`);
+    return projectDaemonContributedActionDefinition(parsedManifest, action);
+  });
+}
+
 describe('built-ins through accepted materialization and native leaf adapters', () => {
-  it.each([
+  it('works both free Tasks in a job once and leaves the waiting Task alone', async () => {
+    const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'work-through-a-job');
+    if (!starter) throw new Error('Expected the job starter');
+    const scope = { serverId: 'home', accountId: 'account' };
+    const todos = [
+      { id: 'job', title: 'Job', group: true },
+      { id: 'phase', title: 'Phase', group: true, parentId: 'job' },
+      { id: 'first', title: 'First free Task', parentId: 'phase' },
+      { id: 'second', title: 'Second free Task', parentId: 'job' },
+      { id: 'waiting', title: 'Waiting Task', parentId: 'phase', blockedBy: ['first'] },
+    ].map(fields => createTodoItemV1(fields, 1));
+    const rows = new Map<string, AccountJsonKvRow>(todos.map(todo => [
+      `todo.${todo.id}`, { key: `todo.${todo.id}`, value: todo, version: 1 },
+    ]));
+    const read = (key: string) => rows.get(key) ?? { key, value: null, version: -1 };
+    const port: AccountJsonKvCollectionPort = {
+      read: async key => read(key),
+      list: async prefix => [...rows.values()].filter(row => row.key.startsWith(prefix)),
+      mutate: async mutations => {
+        const errors = mutations.map(row => read(row.key)).filter((row, i) => row.version !== mutations[i]!.version);
+        if (errors.length > 0) return { success: false, errors };
+        const results = mutations.map(row => ({ ...row, version: row.version + 1 }));
+        for (const row of results) rows.set(row.key, row);
+        return { success: true, results };
+      },
+    };
+    const h = harness({
+      workSessionId: 'job-work-session',
+      originalCommittedRevision: 'a'.repeat(40),
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
+        'tasks.internal.transition': ['agent'],
+      } }),
+      workspaceScm: {
+        realizeWorktree: async () => ({ directory: '/fixture/job', checkoutRootPath: '/fixture/job', branchName: 'job' }),
+        verifyRecordedWorkspace: async () => 'available',
+      },
+      internalTaskAction: async ({ actionId, input, claimant }) => executeInternalTaskAction({
+        actionId, input, claimant, scope, port, requireCurrent() {}, createId: () => 'unused',
+      }),
+      session: () => 'Work and checks finished',
+      agentResult: 'Job summary',
+    });
+    const waiting = structuredClone(read('todo.waiting'));
+    const inputs = { taskId: 'job', ownerAccountId: scope.accountId };
+    await expect(h.run(starter.definition, inputs, false, 'job-first-start')).resolves.toMatchObject({ state: 'succeeded' });
+    for (const id of ['first', 'second']) {
+      expect(read(`todo.${id}`)).toMatchObject({ version: 3, value: {
+        state: 'ready_for_review', report: 'Work and checks finished',
+      } });
+    }
+    expect(read('todo.waiting')).toEqual(waiting);
+    const afterFirstStart = structuredClone(rows);
+    await expect(h.run(starter.definition, inputs, false, 'job-second-start')).resolves.toMatchObject({ state: 'succeeded' });
+    expect(rows).toEqual(afterFirstStart);
+    expect(h.sessionInputs.filter(input => input.stepId === 'work-task')).toHaveLength(2);
+  });
+
+  it('compiles the labelled queue with Task result posting enabled', async () => {
+    const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'work-a-labelled-queue');
+    if (!starter) throw new Error('Expected the labelled queue starter');
+    await expect(accepted(starter.definition, { base: 'main', reviewEngine: engine, postResult: true }, false, false,
+      { contributedActions: taskResultActionDefinitions() })).resolves.toMatchObject({ inputs: { postResult: true } });
+  });
+
+  it.each<{
+    ready: boolean; linked: boolean; environmentRefused: boolean; restart: boolean;
+    posting?: 'default' | 'off' | 'no-links' | 'unavailable' | 'other-provider' | 'refused-settlement' | 'applied' | 'failed' | 'uncertain';
+  }>([
     { ready: false, linked: true, environmentRefused: false, restart: false },
     { ready: true, linked: false, environmentRefused: false, restart: false },
     { ready: true, linked: true, environmentRefused: false, restart: false },
     { ready: true, linked: true, environmentRefused: false, restart: true },
     { ready: true, linked: true, environmentRefused: true, restart: false },
-  ])('handles an incident Task with ready=$ready, linked issue=$linked, Environment refusal=$environmentRefused, restart=$restart',
-    async ({ ready, linked, environmentRefused, restart }) => {
+    ...(['default', 'off', 'no-links', 'unavailable', 'other-provider', 'refused-settlement', 'applied', 'failed', 'uncertain'] as const)
+      .map(posting => ({ ready: true, linked: posting !== 'applied', environmentRefused: false, restart: false, posting })),
+  ])('handles an incident Task with ready=$ready, linked issue=$linked, Environment refusal=$environmentRefused, restart=$restart, posts Task result=$posting',
+    async ({ ready, linked, environmentRefused, restart, posting }) => {
     const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'fix-an-incident');
     if (!starter) throw new Error('Expected the incident starter');
     const transitions: ReturnType<typeof InternalTaskTransitionInputSchema.parse>[] = [];
@@ -848,9 +1315,21 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     const declaration = TRIAGE_MANIFEST.contributes.actions.find(action => action.id === TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1);
     if (!declaration) throw new Error('Expected the Task origin Action');
     const originAction = projectDaemonContributedActionDefinition(TRIAGE_MANIFEST, declaration);
+    const declarations = [originAction, ...taskResultActionDefinitions()];
+    const taskLinks = posting === undefined || posting === 'no-links' ? []
+      : [{ url: 'https://example.test/not-a-conversation' }, { url: 'https://github.com/octo/repo/issues/42', title: 'Original issue' }];
+    const source = { pluginId: posting === 'other-provider' ? 'happier.scm.forge.gitlab' : GITHUB_MANIFEST.id, localId: 'github-forge' };
+    const sourceInstance = { source, sourceInstanceId: '00000000-0000-4000-8000-000000000033' };
+    const localRef = { kindId: 'issue', collisionScope: 'github:42', entryId: '42' };
+    const locator = { v: 1, routingToken: 'octo/repo' };
+    const instance = { v: 1, instance: sourceInstance, localInstanceKey: 'octo/repo',
+      configuration: { v: 1, token: 'repo-42' }, binding: { purpose: 'github-source', source: 'native',
+        service: { pluginId: GITHUB_MANIFEST.id, localId: 'github' } } };
+    const postingActions: { id: string; input: unknown }[] = [];
+    const failure = { class: 'permission', code: 'github_request_denied' };
     const task = (version: number, state: 'unstarted' | 'started' | 'ready_for_review') =>
       InternalTaskSnapshotSchema.parse({ id: 'incident', title: 'The incident Task',
-        done: false, createdAt: 1, updatedAt: 1, version, state });
+        done: false, createdAt: 1, updatedAt: 1, version, state, links: taskLinks });
     const h = harness({
       workSessionId,
       onInvocationCommitted: row => {
@@ -859,6 +1338,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
         'tasks.internal.transition': ['agent'], 'scm.remote.push': ['agent'],
         'scm.pullRequest.openOrReuse': ['agent'], 'workflow.trigger.add': ['agent'],
+        [GITHUB_CONVERSATION_COMMENT_CREATE_ACTION_ID_V1]: ['agent'],
       } }),
       originalCommittedRevision: 'a'.repeat(40),
       checks: ['Findings'],
@@ -868,9 +1348,22 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         return environmentRefused ? { ok: false, error: 'deployment_access_denied' }
           : { ok: true, environment, targetLinks: [] };
       },
-      contributedActions: [originAction],
+      contributedActions: declarations,
       invokeContributedAction: async ({ action, input }) => {
-        expect(action).toEqual({ pluginId: TRIAGE_MANIFEST.id, localId: declaration.id });
+        const id = `${action.pluginId}/actions/${action.localId}`;
+        if (id !== originAction.id) {
+          expect(transitions.at(-1)?.claim?.kind).toBe('result');
+          postingActions.push({ id, input });
+          if (id === TRIAGE_RESOLVE_RESOURCE_ACTION_ID_V1) return { ok: true, result: posting === 'unavailable'
+            ? { kind: 'unavailable', code: 'sourceUnavailable', remedy: 'Connect a source' }
+            : { kind: 'resolved', sourceInstance, entryRef: { source, ...localRef }, locator } };
+          if (id === TRIAGE_READ_ENTRY_DETAIL_ACTION_ID_V1) return { ok: true, result: { kind: 'read', instance, linkedSessions: [] } };
+          if (id === GITHUB_CONVERSATION_COMMENT_CREATE_ACTION_ID_V1) {
+            if (posting === 'failed' || posting === 'uncertain') return { ok: true, result: { kind: posting, failure } };
+            return { ok: true, result: { kind: 'applied', effect: 'changed', comment: { id: 'comment-id', body: 'posted' } } };
+          }
+          throw new Error(`Unexpected contributed Action: ${id}`);
+        }
         expect(input).toEqual({ v: 1, entryRef: taskEntry });
         return { ok: true, result: { v: 1, originError: linked ? {
           entryRef: { source: { pluginId: 'happier.sentry', localId: 'sentry-issues' }, kindId: 'error-issue',
@@ -887,6 +1380,9 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         if (actionId !== 'tasks.internal.transition') throw new Error(`Unexpected Task Action: ${actionId}`);
         const transition = InternalTaskTransitionInputSchema.parse(input);
         transitions.push(transition);
+        if (posting === 'refused-settlement' && transition.claim?.kind === 'result') {
+          return { status: 'refused', reason: 'task_claim_conflict' };
+        }
         return { status: 'applied', scope, todo: task(17 + transitions.length,
           transition.state === 'started' ? 'started' : ready ? 'ready_for_review' : 'unstarted') };
       },
@@ -907,7 +1403,8 @@ describe('built-ins through accepted materialization and native leaf adapters', 
 
     const snapshot = await accepted(starter.definition, { taskId: 'incident', ownerAccountId: 'owner', taskEntry,
       environment: { serverId: scope.serverId, environmentId: environment.id },
-      base: 'main', reviewEngine: engine }, false, false, { contributedActions: [originAction] });
+      base: 'main', reviewEngine: engine, ...(posting !== undefined && posting !== 'default'
+        ? { postResult: posting !== 'off' } : {}) }, false, false, { contributedActions: declarations });
     const start = () => h.runAccepted(snapshot, false, 'builtin-run', interruption.signal);
     if (restart) {
       await expect(start()).rejects.toThrow('runtime_interrupted');
@@ -932,9 +1429,43 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(watches).toEqual(ready ? [expect.objectContaining({ lifetimeSession: { sessionId: workSessionId } })] : []);
     expect(transitions.map(({ claim }) => claim)).toEqual([{ kind: 'take' }, ready ? {
       kind: 'result', finish: { kind: 'leave_in_review', prRef: { url: 'https://example.test/pr/1' },
-        ...(linked ? { sentryIssueId: 'sentry-issue', deployTo: { environmentId: environment.id, projectSourceId: environment.projectSourceId } } : {}) },
+        ...(linked ? { sentryIssueRef: { source: { pluginId: 'happier.sentry', localId: 'sentry-issues' }, kindId: 'error-issue',
+            collisionScope: 'fixture', entryId: 'sentry-issue' },
+          deployTo: { environmentId: environment.id, projectSourceId: environment.projectSourceId } } : {}) },
     } : { kind: 'release' }]);
-    expect(result).toMatchObject(ready
+    const evidence = JSON.stringify({ result, steps: h.store.list().filter(row => row.lifecycle !== 'completed')
+      .map(({ blockId, lifecycle, reason }) => ({ blockId, lifecycle, reason })) });
+    const resolveTarget = { id: TRIAGE_RESOLVE_RESOURCE_ACTION_ID_V1, input: { v: 1, kind: 'conversationAmongLinks', links: taskLinks } };
+    const readDetail = { id: TRIAGE_READ_ENTRY_DETAIL_ACTION_ID_V1, input: { v: 1, entryRef: { source, ...localRef },
+      sourceInstanceId: sourceInstance.sourceInstanceId } };
+    if (posting === 'applied' || posting === 'failed' || posting === 'uncertain') {
+      expect(postingActions, evidence).toEqual([resolveTarget, readDetail,
+        { id: GITHUB_CONVERSATION_COMMENT_CREATE_ACTION_ID_V1, input: { v: 1, instance, localRef,
+          routingToken: locator.routingToken, body: 'Fix the incident\n\nPull request: https://example.test/pr/1' } },
+      ]);
+      if (posting !== 'applied') {
+        expect(h.store.list().filter(row => row.blockId === 'post-task-result')).toEqual([
+          expect.objectContaining({ lifecycle: posting === 'failed' ? 'failed' : 'outcome_uncertain', reason: failure.code }),
+        ]);
+        await h.runRetained('builtin-run');
+        expect(postingActions).toHaveLength(3);
+        expect(transitions).toHaveLength(2);
+        return;
+      }
+    } else {
+      expect(postingActions).toEqual(posting === 'unavailable' || posting === 'other-provider' ? [resolveTarget] : []);
+    }
+    if (posting === 'unavailable') {
+      expect(h.store.list().find(row => row.blockId === 'resolve-task-result-target')).toMatchObject({
+        lifecycle: 'completed', result: { kind: 'unavailable', remedy: 'Connect a source' },
+      });
+    }
+    if (posting === 'refused-settlement') {
+      expect(h.store.list().find(row => row.blockId === 'finish-task')).toMatchObject({
+        result: { status: 'refused', reason: 'task_claim_conflict' },
+      });
+    }
+    expect(result, evidence).toMatchObject(ready
       ? { state: 'succeeded', finalOutput: 'https://example.test/pr/1' }
       : { state: 'skipped', skippedReason: 'no_work' });
   });
@@ -1008,34 +1539,17 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(response?.input?.input).toContain(issue);
     expect(response?.input?.input).toContainEqual({ kind, summary: 'A deliberately lossy summary' });
   });
-  it.each([
-    { name: 'answer without a turn', decision: 'answer', turnId: undefined, answers: [{ question: 'choice', values: ['yes'] }] },
-    { name: 'answer with a turn', decision: 'answer', turnId: 'native-turn', answers: [{ question: 'choice', values: ['yes'] }] },
-    { name: 'abstain', decision: 'abstain', turnId: undefined, answers: undefined },
-    { name: 'missing answers', decision: 'answer', turnId: 'native-turn', answers: undefined },
-    { name: 'empty answers', decision: 'answer', turnId: 'native-turn', answers: [] },
-  ])('triages a native pending question ($name)', async ({ decision, turnId, answers }) => {
-    const reason = 'The person can choose';
+  it('leaves a pending question with its person when starting the triage Workflow by hand', async () => {
     const submit = vi.fn<NonNullable<ActionExecutorDeps['sessionUserActionAnswer']>>().mockResolvedValue({ ok: true });
     const h = harness({
-      agentResult: { decision, reason, ...(answers === undefined ? {} : { answers }) },
       triggeringPendingRequest: { requestId: 'native-question', kind: 'user_action', tool: 'question',
-        arguments: { questions: [{ id: 'choice', question: 'Continue?', options: [{ id: 'yes', label: 'Yes' }] }] },
-        ...(turnId === undefined ? {} : { turnId }) },
+        arguments: { questions: [{ id: 'choice', question: 'Continue?', options: [{ id: 'yes', label: 'Yes' }] }] } },
       sessionUserActionAnswer: submit,
-      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
-        approvalWaivedSurfaces: { 'session.user_action.answer': ['agent'] } }),
     });
     const { definition } = getWorkflowStarterExamplesV1().find(example => example.key === 'triage-session-questions')!;
     const outcome = await h.run(definition, { sourceSessionId: 'origin' });
-    if (decision === 'answer' && answers?.length) {
-      expect(outcome).toMatchObject({ state: 'succeeded' });
-      expect(submit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: 'origin', requestId: 'native-question', answers }));
-      expect(submit.mock.calls[0]?.[0].turnId).toBe(turnId);
-    } else {
-      expect(outcome).toMatchObject({ state: 'skipped', skippedReason: 'abstain' });
-      expect(submit).not.toHaveBeenCalled();
-    }
+    expect(outcome).toMatchObject({ state: 'skipped', skippedReason: 'no_work', skippedSummary: 'no_triggering_question' });
+    expect(submit).not.toHaveBeenCalled();
   });
   const participants = ['one', 'two'].map(sessionId => ({ kind: 'session' as const, session: { serverId: 'home', sessionId } }));
   it.each([
@@ -1366,10 +1880,10 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(h.goals).toEqual([{ sessionId: 'origin', status: 'complete' }, { sessionId: 'origin', status: 'complete' }]);
     expect(removals).toEqual([firing.triggerId]);
     expect(rows.get(firing.automationId)?.triggers).toEqual([]);
-    // A caller-supplied id without the corresponding claim must still fail,
-    // even after the legitimate trigger has gone.
-    await expect(h.run(builtin('keep-going'), { automationId: firing.automationId, triggerId: 'unrelated-trigger' }, true, 'coalesced-occurrence'))
-      .rejects.toThrow();
+    // An unrelated trigger is still refused after the legitimate trigger is gone.
+    // The failed detach stays visible while the Run follows its continue policy.
+    expect(await h.run(builtin('keep-going'), { automationId: firing.automationId, triggerId: 'unrelated-trigger' }, true, 'coalesced-occurrence'))
+      .toMatchObject({ state: 'succeeded' });
     expect(h.store.list().find(row => row.blockId === 'detach'))
       .toMatchObject({ lifecycle: 'failed', reason: 'approvals_not_supported' });
     expect(removals).toEqual([firing.triggerId]);
@@ -1388,6 +1902,262 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(h.events).toEqual(['check', 'continue', 'check']);
     expect(h.goals).toEqual([{ sessionId: 'origin', status: 'complete' }]);
   });
+  it.each(['sentence', 'trigger', 'unreachable', 'neither'] as const)('settles an opinion for %s', async (edit) => {
+    const { rows, removals, firing, workflowAction } = await firingGoalFixture();
+    const h = harness({ happierGoal: true, checks: [{ verdict: 'done' }], workflowAction,
+      completeGoalUnavailable: edit === 'unreachable',
+      observeNativeStart: async (_sessionId, request) => {
+        if (typeof request.instructions !== 'string' || !request.instructions.includes('Before this goal')) return;
+        if (edit === 'sentence') {
+          expect(await h.saveGoal({ objective: 'Finish the revised objective' }))
+            .toMatchObject({ workState: { items: [{ title: 'Finish the revised objective' }] } });
+        }
+        if (edit === 'trigger') {
+          const row = rows.get(firing.automationId)!;
+          rows.set(row.id, { ...row, templateVersion: row.templateVersion + 1,
+            triggers: row.triggers.map(trigger => ({ ...trigger, revision: trigger.revision + 1 })) });
+        }
+      },
+    });
+    expect(await h.run(builtin('keep-going'), { automationId: firing.automationId, triggerId: firing.triggerId,
+      firingTrigger: { automationId: firing.automationId, triggerId: firing.triggerId, expectedRevision: 0 },
+      secondOpinion: true }, true, 'first-occurrence'))
+      .toMatchObject({ state: 'succeeded' });
+    expect(h.store.list().find(row => row.blockId === 'second-opinion' && row.lifecycle === 'completed')?.result)
+      .toMatchObject({ verdict: 'agree' });
+    expect(await h.readGoal()).toMatchObject({ workState: { items: [{
+      title: edit === 'sentence' ? 'Finish the revised objective' : 'Finish the objective',
+      status: edit === 'neither' ? 'complete' : 'active',
+    }] } });
+    expect(removals).toEqual(edit === 'neither' ? [firing.triggerId] : []);
+    if (edit !== 'neither') {
+      expect(h.store.list().find(row => row.blockId === 'complete-goal')).toMatchObject({
+        lifecycle: 'failed',
+        reason: { sentence: 'goal_revision_conflict', trigger: 'currentness_conflict', unreachable: 'target_unavailable' }[edit],
+      });
+      expect(h.store.list()).not.toContainEqual(expect.objectContaining({ blockId: 'detach', lifecycle: 'completed' }));
+    }
+    expect(rows.get(firing.automationId)?.triggers.map(trigger => trigger.revision))
+      .toEqual(edit === 'neither' ? [] : [edit === 'trigger' ? 1 : 0]);
+  });
+  it.each([
+    { target: 'replacement', intent: 'another_round' },
+    { target: 'replacement', intent: undefined },
+    { target: 'same', intent: 'another_round' },
+    { target: 'missing commit', intent: 'another_round' },
+    { target: 'nothing kept', intent: 'another_round' },
+  ] as const)('reopens an experiment on $target with intent $intent', async ({ target, intent }) => {
+    const today = 'a'.repeat(40);
+    const kept = 'b'.repeat(40);
+    const next = 'c'.repeat(40);
+    const priorId = '00000000-0000-4000-8000-000000000ec0';
+    const newId = '00000000-0000-4000-8000-000000000ec1';
+    const moved = target !== 'same';
+    const nothingKept = target === 'nothing kept';
+    const cannotMeasureRetained = target === 'missing commit';
+    const retainedRevision = nothingKept ? today : kept;
+    const newMachine = moved ? 'other-machine' : workspace.machineId;
+    const observed: Array<{ machineId: string; revision: string; value: number }> = [];
+    const priorSamples = [{ revision: today, value: 9 }, { revision: kept, value: 3 },
+      { revision: kept, value: nothingKept ? 18 : 3 }];
+    const sampleQueue = [...priorSamples];
+    const realized: string[] = [];
+    const accountId = 'experiment-starter';
+    const h = harness({
+      accountId, noDefaultAgent: true, originalCommittedRevision: today, bypassCommandApprovals: true,
+      session: () => ({ idea: 'Candidate', change: 'Changed the page', lesson: 'Measure it' }),
+      prepareWorkspace: input => prepareWorkflowAcceptedWorkspaceTarget({ ...input,
+        pathIsDirectory: async () => true,
+        inspectLocation: async () => ({ inspection: { rootPath: workspace.directory, committedRevision: today } }),
+      }),
+      workspaceScm: {
+        verifyRecordedWorkspace: async () => 'available',
+        realizeWorktree: async ({ baseRef, displayName }) => {
+          realized.push(baseRef);
+          if ((cannotMeasureRetained || nothingKept) && observed.some(row => row.machineId === newMachine) && baseRef === kept) {
+            throw Object.assign(new Error('missing fixture commit'), { code: 'ref_unavailable' });
+          }
+          return { directory: '/repo/worktrees/' + displayName, checkoutRootPath: '/repo/worktrees/' + displayName, branchName: displayName };
+        },
+      },
+      machineCommandRun: async (_command, context) => {
+        const sample = sampleQueue.shift();
+        const machine = context.externalActionTarget;
+        if (!sample || machine?.kind !== 'machine') throw new Error('Unexpected measurement');
+        observed.push({ machineId: machine.machineId, ...sample });
+        return { exitCode: 0, stdout: '', stderr: '', report: { revision: sample.revision, environment: 'browser', runner: machine.machineId,
+          reading: { kind: 'value', measure: 'p95', subject: 'price', unit: 's', period: { from: 0, to: 1 },
+            value: sample.value, coverage: 'complete' } } };
+      },
+    });
+    const birth = (machineId: string, managedId: string) => ({ homeId: 'home', machineId, managedId });
+    const firstBirth = birth(workspace.machineId, 'initial-computer');
+    const ui = { surface: 'ui', serverId: 'home', authority: 'present_user', callerPermissionMode: 'default' } as const;
+    const projectAccountRowCipher = createProjectAccountRowCipherV1({ mode: 'plain', material: null,
+      randomBytes: () => { throw new Error('Plain Account needs no keys'); } });
+    const start = async (input: unknown, computer: ReturnType<typeof birth>) => {
+      const bound = bindManagedRunStartV1({ ownComputer: true, directory: '/repo',
+        workflowRun: WorkflowRunStartRequestV1Schema.parse(input),
+      }, computer);
+      const target = { kind: 'machine', machineId: bound.project.machineId, project: bound.project } as const;
+      const requestId = bound.input.runId;
+      if (!requestId) throw new Error('Missing fixture Run ID');
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: requestId,
+        binding: { serverIdentityId: 'home', accountId, custodianAccountId: accountId,
+          authentication: { kind: 'account', tokenEpoch: 0 }, machineId: target.machineId, installationId: 'installation',
+          requestId, requestEnvelopeDigest: 'a'.repeat(43), accountEncryptionMode: 'plain',
+          target, admittedMachineRole: 'manage', actionId: WORKFLOW_RUN_START_ACTION_ID_V1 } });
+      const response = await h.executeAction(WORKFLOW_RUN_START_ACTION_ID_V1, bound.input, {
+        ...ui, actionCaller: { kind: 'host' }, runtimeAccountId: accountId, serverIdentityId: 'home',
+        actionRequestId: requestId, externalActionTarget: target, externalActionContinuation: true,
+        externalActionExecutionAuthorization: { ...authorization, requesterAccountProjection: {
+          accountId, serverId: 'home', accountEncryptionMode: 'plain', projectAccountRowCipher,
+          isCurrent: async () => true, readArtifact: async () => null,
+        } },
+      });
+      expect(response, JSON.stringify(response)).toMatchObject({ ok: true, result: { admission: 'created' } });
+    };
+    const open = async (runId: string) => {
+      const response = await h.executeAction(WORKFLOW_RUN_GET_ACTION_ID_V1, { runId, includeUsage: false }, ui);
+      if (!response.ok) throw new Error(JSON.stringify(response));
+      return WorkflowRunGetResultV1Schema.parse(response.result);
+    };
+    const project = async (run: ReturnType<typeof WorkflowRunGetResultV1Schema.parse>['run']) => {
+      const current = await Promise.all(h.store.list().filter(row => row.runId === run.id)
+        .map(row => h.store.readInvocationBindingRow(row.recordId)));
+      return projectExperimentRun(run, current.flatMap(row => row ? [row] : []));
+    };
+    await start({ runId: priorId, source: { kind: 'catalog', workflow: 'builtin:improve-through-experiments' },
+      inputs: { objective: 'Reduce price page latency', conditions: [{ kind: 'measure', id: 'speed', name: 'Price page latency',
+        measure: 'p95', unit: 's', subject: 'price', comparator: 'lt', target: '12', precision: 2,
+        mustStay: false, proof: 'self' }], measurement: './latency-suite',
+      mode: 'try_one_change', maxTries: 1, maxElapsedMs: 60_000 },
+      roleOverrides: [
+        { roleId: 'builder', engine: { agentTargetKey: otherEngine } },
+        { roleId: 'second_opinion', engine: { agentTargetKey: engine } },
+      ],
+    }, firstBirth);
+    const first = await h.runRetained(priorId);
+    expect(first, JSON.stringify(h.store.list().filter(row => row.lifecycle !== 'completed')
+      .map(row => ({ blockId: row.blockId, reason: row.reason, issues: row.validationIssues }))))
+      .toMatchObject({ state: 'succeeded' });
+    const opened = await open(priorId);
+    expect(opened.run.machineId).toBe(workspace.machineId);
+    expect(opened.result).toMatchObject({ keptVersion: nothingKept ? { status: 'none' } : { status: 'kept', revision: kept } });
+    if (nothingKept) expect(opened.result).not.toHaveProperty('continuationRevision');
+    const oldView = await project(opened.run);
+    expect(oldView).toMatchObject({
+      baselineReadings: [{ reading: { value: 9 }, source: { invocation: { runId: priorId } } }],
+    });
+    const snapshot = h.openRetainedSnapshot(priorId);
+    const replay = prepareWorkflowRunStartV1({ definition: snapshot.authoredDefinition, acceptedContext: snapshot,
+      replay: { runId: priorId, ...(intent === undefined ? {} : { intent }) } });
+    await start({ runId: newId, source: replay.source, inputs: replay.inputs },
+      moved ? birth(newMachine, 'replacement-computer') : firstBirth);
+    const admitted = h.openRetainedSnapshot(newId).inputs[WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1];
+    expect((admitted as { replacement?: unknown } | undefined)?.replacement)
+      .toEqual(moved ? { revision: retainedRevision } : undefined);
+
+    const todayOnTarget = { revision: today, value: 14 };
+    const retainedOnTarget = { revision: retainedRevision, value: 8 };
+    const nextOnTarget = { revision: next, value: 5 };
+    const expected = cannotMeasureRetained ? [todayOnTarget]
+      : moved ? [todayOnTarget, retainedOnTarget, nextOnTarget, nextOnTarget] : [todayOnTarget, nextOnTarget, nextOnTarget];
+    sampleQueue.push(...expected);
+    realized.length = 0;
+    await h.store.commitFrontier({ nextBlockOrdinal: 0 });
+    await h.runRetained(newId);
+    expect(observed).toEqual([
+      ...priorSamples.map(row => ({ machineId: workspace.machineId, ...row })),
+      ...expected.map(row => ({ machineId: newMachine, ...row })),
+    ]);
+    expect(await open(priorId)).toEqual(opened);
+    const reopened = await open(newId);
+    expect(await project(opened.run)).toEqual(oldView);
+    const newView = await project(reopened.run);
+    expect(newView).toMatchObject({ machineId: newMachine,
+      baselineReadings: [{ reading: { value: 14 }, source: { invocation: { runId: newId } } }] });
+    if (moved && !cannotMeasureRetained) {
+      expect(newView.retainedBaseline?.readings).toMatchObject([
+        { reading: { value: 8 }, source: { revision: retainedRevision, invocation: { runId: newId } } },
+      ]);
+    }
+    if (!moved) expect(newView.retainedBaseline).toBeUndefined();
+    if (cannotMeasureRetained) {
+      expect(realized).toEqual([today, kept]);
+      expect(newView.attempts).toEqual([]);
+      expect(newView.retainedBaseline?.step.reason).toMatchObject({ code: 'committed_revision_unavailable' });
+      expect(h.sessionInputs.filter(row => row.stepId === 'build')).toHaveLength(1);
+    } else {
+      expect(realized.slice(0, moved ? 3 : 2)).toEqual(moved ? [today, retainedRevision, retainedRevision] : [today, today]);
+      expect(reopened).toMatchObject({ run: { machineId: newMachine },
+        result: { keptVersion: { status: 'kept', revision: next } } });
+    }
+
+    if (target === 'replacement' && intent === 'another_round') {
+      const replacementRun = h.openRetainedSnapshot(newId);
+      const again = prepareWorkflowRunStartV1({ definition: replacementRun.authoredDefinition, acceptedContext: replacementRun,
+        replay: { runId: newId } });
+      const againId = '00000000-0000-4000-8000-000000000ec2';
+      await start({ runId: againId, source: again.source, inputs: again.inputs }, birth(newMachine, 'replacement-computer'));
+      expect(h.openRetainedSnapshot(againId).inputs[WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1]).not.toHaveProperty('replacement');
+    }
+  });
+
+  it.each([true, false])('starts a catalog experiment without a Session only with its role agents (selected: %s)', async (selected) => {
+    const accountId = 'experiment-starter';
+    const h = harness({ accountId, noDefaultAgent: true });
+    const runId = '00000000-0000-4000-8000-000000000ec0';
+    const requestId = 'experiment-start';
+    const target = { kind: 'machine', machineId: workspace.machineId,
+      project: { machineId: workspace.machineId, directory: workspace.directory } } as const;
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: requestId,
+      binding: { serverIdentityId: 'home', accountId, custodianAccountId: accountId,
+        authentication: { kind: 'account', tokenEpoch: 0 }, machineId: target.machineId, installationId: 'installation',
+        requestId, requestEnvelopeDigest: 'a'.repeat(43), accountEncryptionMode: 'plain',
+        target, admittedMachineRole: 'manage', actionId: WORKFLOW_RUN_START_ACTION_ID_V1 } });
+    const start = await h.executeAction(WORKFLOW_RUN_START_ACTION_ID_V1, {
+      runId, source: { kind: 'catalog', workflow: 'builtin:improve-through-experiments' },
+      inputs: { objective: 'Reduce price page latency', conditions: [{ kind: 'measure', id: 'speed', name: 'Price page latency',
+        measure: 'p95', unit: 's', subject: 'price', comparator: 'lt', target: '2', precision: 2,
+        mustStay: false, proof: 'self' }], measurement: 'npm run bench -- --json',
+        mode: 'keep_trying', maxTries: 2, maxElapsedMs: 60_000 },
+      ...(selected ? { roleOverrides: [
+        { roleId: 'builder', engine: { agentTargetKey: otherEngine } },
+        { roleId: 'second_opinion', engine: { agentTargetKey: engine } },
+      ] } : {}),
+    }, { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default', actionCaller: { kind: 'host' },
+      runtimeAccountId: accountId, serverId: 'home', serverIdentityId: 'home', actionRequestId: requestId,
+      externalActionTarget: target, externalActionContinuation: true,
+      externalActionExecutionAuthorization: { ...authorization, requesterAccountProjection: {
+        accountId, serverId: 'home', accountEncryptionMode: 'plain',
+        projectAccountRowCipher: createProjectAccountRowCipherV1({ mode: 'plain', material: null,
+          randomBytes: () => { throw new Error('Plain Account needs no keys'); } }),
+        isCurrent: async () => true, readArtifact: async () => null,
+      } },
+    });
+    if (!selected) {
+      expect(start, JSON.stringify(start)).toMatchObject({ ok: false, effectAttempted: false,
+        errorCode: 'target_unavailable', details: { reason: 'engine_unavailable' } });
+      expect(() => h.openRetainedSnapshot(runId)).toThrow('Missing admitted Workflow');
+      return;
+    }
+    expect(start, JSON.stringify(start)).toMatchObject({ ok: true, result: { admission: 'created' } });
+    const snapshot = h.openRetainedSnapshot(runId);
+    expect(snapshot.origin).toMatchObject({ kind: 'direct' });
+    expect(snapshot.origin).not.toHaveProperty('originSessionId');
+    expect(supportsWorkflowAnotherRoundV1(snapshot.authoredDefinition)).toBe(true);
+    expect(snapshot.materializedLeaves.find(leaf => leaf.blockId === 'build')).toMatchObject({
+      role: { roleId: 'builder' }, selection: { agentTarget: otherAgentTarget },
+    });
+    for (const blockId of Object.values(workflowExperimentCheckBlocks)) {
+      expect(snapshot.materializedLeaves.find(leaf => leaf.blockId === blockId)).toMatchObject({
+        role: { roleId: 'second_opinion' }, executionTarget: { kind: 'detached_run' },
+        selection: { agentTarget, conversation: { kind: 'fresh' }, permissionMode: 'read-only' },
+      });
+    }
+  });
+
   it.each(['keep-going', 'review-and-converge'])('refuses %s without an origin before native effects', async (id) => {
     const h = harness();
     await expect(h.run(builtin(id), { reviewers: [{ kind: 'engine', engineId: engine }] }, false)).rejects.toThrow('invalid_input');
@@ -1660,6 +2430,497 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(h.launches.filter(({ request }) => request.intent === 'review')).toHaveLength(2);
     expect(h.sessionTargets).toEqual(['origin']);
   });
+  it.each([
+    { scenario: 'nobody confirmed', correction: 'none', reviewRounds: 1, fixTurns: 0 },
+    { scenario: 'work unchanged', correction: 'unchanged', reviewRounds: 1, fixTurns: 1 },
+    { scenario: 'retained finding was addressed', correction: 'addressed', reviewRounds: 2, fixTurns: 1 },
+    { scenario: 'acceptance was withdrawn during correction', correction: 'withdrawn', reviewRounds: 2, fixTurns: 1 },
+    { scenario: 'limit reached', correction: 'limit', reviewRounds: 2, fixTurns: 1 },
+    { scenario: 'limit reached and continuation leaves work unchanged', correction: 'limit-unchanged', reviewRounds: 2, fixTurns: 1 },
+    { scenario: 'limit reached and another round changes reviewer options', correction: 'limit-options', reviewRounds: 2, fixTurns: 1 },
+    { scenario: 'limit reached and changed reviewer options leave work unchanged', correction: 'limit-options-unchanged', reviewRounds: 2, fixTurns: 1 },
+    { scenario: 'limit reached and a reviewer is retried', correction: 'limit-retry', reviewRounds: 2, fixTurns: 1 },
+    { scenario: 'limit reached and the person resolves the finding', correction: 'limit-resolved', reviewRounds: 2, fixTurns: 1 },
+    { scenario: 'two groups fix the same checkout without commits', correction: 'groups', reviewRounds: 2, fixTurns: 2 },
+  ] as const)('reopens Improve after $scenario', async ({ correction, reviewRounds, fixTurns }) =>
+    runWithScmAccountScope('improve-review', () => runWithRealGitScmRuntime(async () => {
+      const cwd = await mkdtemp(join(tmpdir(), 'improve-review-'));
+      onTestFinished(() => rm(cwd, { force: true, recursive: true }));
+      runGit(cwd, ['init', '-b', 'main']);
+      await writeFile(join(cwd, 'a.ts'), 'export const original = true;\n');
+      runGit(cwd, ['add', 'a.ts']);
+      runGit(cwd, ['-c', 'user.name=Review fixture', '-c', 'user.email=review@example.test', 'commit', '-m', 'Initial work']);
+      await writeFile(join(cwd, 'a.ts'), 'export const original = false;\n');
+
+      let reviewId = 'unassigned';
+      const fixed = new Set<string>();
+      const paths = correction === 'groups' ? ['left/a.ts', 'right/b.ts'] : ['a.ts'];
+      for (const path of paths.filter(path => path.includes('/'))) {
+        await mkdir(join(cwd, path.split('/')[0]!), { recursive: true });
+        await writeFile(join(cwd, path), 'export const original = false;\n');
+      }
+      const initialHead = runGit(cwd, ['rev-parse', 'HEAD']).trim();
+      const turns: string[] = [];
+      const reviewsAtCorrection: number[] = [];
+      const atLimit = correction.startsWith('limit');
+      const reviewerCount = correction === 'limit-retry' ? 2 : 1;
+      const changedOptions = correction === 'limit-options' || correction === 'limit-options-unchanged'
+        ? { check: 'selected check' } : undefined;
+      const replayLeavesWorkUnchanged = correction === 'limit-unchanged' || correction === 'limit-options-unchanged';
+      const correctionComparisons: z.infer<typeof ScmComparisonCaptureInputSchema>[] = [];
+      const h = harness({ projectDirectory: cwd, realReviewComparison: true,
+        prepareWorkspace: input => prepareWorkflowAcceptedWorkspaceTarget({ ...input,
+          inspectLocation: async ({ candidatePath }) => ({
+            inspection: { rootPath: runGit(candidatePath, ['rev-parse', '--show-toplevel']).trim() },
+          }),
+        }),
+        observeReviewComparison: input => {
+          if (!input.comparisonId && input.source?.kind === 'workingTree' && input.source.baseOid) correctionComparisons.push(input);
+        },
+        reviewCounts: { total: paths.length, needsDecision: correction === 'none' ? 1 : 0 },
+        comments: () => paths.map((path, index) => ReviewCommentV1Schema.parse({
+          v: 1, id: path, accountId: 'account', reviewId, findingId: path, findingIdentity: String(index).repeat(64),
+          finding: { id: path, title: 'Unchecked input', filePath: path, severity: 'high', category: 'correctness',
+            summary: 'Validate before reading.' }, workspace: { machineId: workspace.machineId, path: cwd },
+          anchor: { kind: 'file', filePath: path }, snapshot: { kind: 'none', capturedAt: 1 }, body: 'Check the input.',
+          bodyVersion: 1, edits: [], flags: {}, dispositions: {}, threadId: path, transitions: [],
+          author: { kind: 'user', userId: 'account' },
+          state: (correction === 'groups' || correction === 'limit-resolved') && fixed.has(path) ? 'resolved' : 'open',
+          ...(correction === 'none' ? {} : { reviewTriageStatus: correction === 'withdrawn' && fixed.has(path) ? 'defer' : 'accept' }),
+          serverRevision: 1, createdAt: 1, updatedAt: 1,
+          ...(correction === 'addressed' || correction === 'withdrawn' ? { appearances: [{ roundOrdinal: 1, reviewerId: 'step-1-reviewer-1', runId: 'first-review' }] } : {}),
+        })),
+        session: async (_, input) => {
+          if (correction === 'groups') {
+            const path = paths[turns.length]!;
+            expect(input.text).toContain(path);
+            expect(input.text).not.toContain(paths[1 - turns.length]!);
+            if (turns.length) expect(await readFile(join(cwd, turns[0]!), 'utf8')).toContain('fixed');
+            turns.push(path);
+            await writeFile(join(cwd, path), 'export const fixed = true;\n');
+            fixed.add(path);
+          }
+          if (atLimit) {
+            reviewsAtCorrection.push(h.launches.filter(({ request }) => request.intent === 'review').length);
+            if (!replayLeavesWorkUnchanged || reviewsAtCorrection.length === 1) {
+              await writeFile(join(cwd, 'a.ts'), 'export const original = ' + (reviewsAtCorrection.length + 1) + ';\n');
+            }
+          }
+          if (correction === 'addressed' || correction === 'withdrawn') {
+            await writeFile(join(cwd, 'a.ts'), 'export const original = 2;\n');
+            fixed.add('a.ts');
+          }
+          return 'Finished the fix attempt.';
+        },
+      });
+      const ui = { surface: 'ui', serverId: 'home', authority: 'present_user', callerPermissionMode: 'default',
+        defaultSessionId: 'origin', defaultSessionMachineId: workspace.machineId,
+        externalActionTarget: { kind: 'session', sessionId: 'origin' } } as const;
+      const start = await h.executeAction('review.start', {
+        sessionId: 'origin', cwd, scope: 'changes', instructions: 'Review the pending change.', then: 'improve', automaticFixRounds: correction === 'addressed' || correction === 'withdrawn' ? 2 : 1,
+        reviewers: [engine, otherEngine].slice(0, reviewerCount).map(engineId => ({ kind: 'engine', engineId })),
+      }, ui);
+      expect(start, JSON.stringify(start)).toMatchObject({ ok: true, result: { admission: 'created' } });
+      if (!start.ok) throw new Error('Review admission failed');
+      const { run, reviewRound } = start.result as { run: { id: string }; reviewRound: { reviewId: string } };
+      reviewId = reviewRound.reviewId;
+      const outcome = await h.runRetained(run.id);
+      const incomplete = h.store.list().filter(row => row.lifecycle !== 'completed')
+        .map(row => ({ blockId: row.blockId, lifecycle: row.lifecycle, reason: row.reason, issues: row.validationIssues }));
+      expect(outcome, JSON.stringify(incomplete)).toMatchObject({ state: 'succeeded' });
+      if (correction === 'groups') {
+        expect(turns).toEqual(paths);
+        expect(correctionComparisons).toHaveLength(1);
+        expect(runGit(cwd, ['rev-parse', 'HEAD']).trim()).toBe(initialHead);
+      }
+      const stopReason = correction === 'addressed' || correction === 'groups' ? 'confirmed_findings_fixed'
+        : correction === 'none' ? 'nothing_confirmed'
+          : correction === 'withdrawn' ? 'no_confirmed_findings' : null;
+      if (stopReason) {
+        const decision = { kind: 'decision', value: stopReason };
+        expect(outcome.finalOutput).toEqual(decision);
+        const opened = await h.executeAction('workflow.run.get', { runId: run.id, includeUsage: false },
+          { surface: 'ui', serverId: 'home', authority: 'present_user' });
+        expect(opened, JSON.stringify(opened)).toMatchObject({ ok: true, result: { run: { state: 'succeeded' }, result: decision } });
+      }
+      if (atLimit) expect(outcome.finalOutput).toEqual({ kind: 'exhausted', rounds: 2 });
+      if (correction === 'unchanged') expect(outcome.finalOutput).toEqual({ kind: 'decision', value: 'unchanged_work' });
+      const rounds = (await h.readReview(reviewId))?.rounds;
+      expect(rounds).toEqual(Array.from({ length: reviewRounds }, (_, i) =>
+        expect.objectContaining({ ordinal: i + 1, state: 'completed', comparisonId: expect.any(String) })));
+      expect(h.sessionInputs).toHaveLength(fixTurns);
+      const turnPurposes = h.store.list().filter(row => row.runId === run.id && row.input?.turnPurpose)
+        .map(row => ({ purpose: row.input?.turnPurpose, execution: row.execution }));
+      expect(turnPurposes).toEqual(Array.from({ length: fixTurns }, () => ({
+        purpose: 'improve_fix', execution: expect.objectContaining({ kind: 'session', sessionId: 'origin' }),
+      })));
+      const launchedReviewers = () => h.launches.filter(({ request }) => request.intent === 'review');
+      const priorLaunchCount = reviewRounds * reviewerCount;
+      expect(launchedReviewers()).toHaveLength(priorLaunchCount);
+
+      if (atLimit) {
+        if (correction === 'limit-resolved') fixed.add('a.ts');
+        const next = await h.executeAction('review.new_round', { runId: run.id, continuedReviewId: reviewId,
+          ...(correction === 'limit-retry' ? { reviewerIds: ['step-1-reviewer-2'] } : {}),
+          ...(changedOptions ? { reviewers: { 'step-1-reviewer-1': { kind: 'options', options: changedOptions } } } : {}),
+        }, { ...ui, externalActionTarget: { kind: 'machine', machineId: workspace.machineId } });
+        expect(next, JSON.stringify(next)).toMatchObject({ ok: true, result: { admission: 'created' } });
+        if (!next.ok) throw new Error('Review continuation admission failed');
+        const nextRunId = (next.result as { run: { id: string } }).run.id;
+        await h.store.commitFrontier({ nextBlockOrdinal: 0 });
+        const continued = await h.runRetained(nextRunId);
+        expect(continued.state).toBe('succeeded');
+        const reviewedAfterReplay = launchedReviewers().slice(priorLaunchCount);
+        const reopened = (await h.readReview(reviewId))?.rounds;
+        if (correction === 'limit-resolved') {
+          expect(continued.finalOutput).toEqual({ kind: 'decision', value: 'no_confirmed_findings' });
+          expect(reviewsAtCorrection).toEqual([1]);
+          expect(reviewedAfterReplay).toHaveLength(0);
+          expect(reopened).toEqual(rounds);
+        } else if (correction === 'limit-retry') {
+          expect(reviewsAtCorrection).toEqual([2]);
+          expect(reviewedAfterReplay).toHaveLength(1);
+          expect(reopened).toEqual([
+            ...rounds!,
+            expect.objectContaining({ ordinal: 3, state: 'completed', reviewerIds: ['step-1-reviewer-2'] }),
+          ]);
+        } else {
+          expect(reviewsAtCorrection).toEqual([1, 2]);
+          if (replayLeavesWorkUnchanged) {
+            expect(continued.finalOutput).toEqual({ kind: 'decision', value: 'unchanged_work' });
+            expect(reviewedAfterReplay).toHaveLength(0);
+            expect(reopened).toEqual(rounds);
+          } else {
+            expect(continued.finalOutput).toMatchObject({ kind: 'exhausted' });
+            expect(reviewedAfterReplay).toHaveLength(1);
+            if (changedOptions) expect(reviewedAfterReplay[0]?.request.intentInput).toMatchObject({
+              reviewers: [{ kind: 'engine', engineId: engine, options: changedOptions }],
+            });
+            expect(reopened).toEqual([
+              ...rounds!,
+              expect.objectContaining({ ordinal: 3, state: 'completed', comparisonId: expect.any(String) }),
+            ]);
+          }
+        }
+      }
+    })));
+  it.each([
+    { interruption: 'the first correction fails', stop: false, state: 'interrupted', reason: 'session_input_failed' },
+    { interruption: 'the person stops the active correction', stop: true, state: 'cancelled', reason: 'session_input_cancelled' },
+  ] as const)('ends Improve when $interruption and leaves the second group untouched', async ({ stop, state, reason }) =>
+    runWithScmAccountScope('improve-correction-interruption', () => runWithRealGitScmRuntime(async () => {
+      const cwd = await mkdtemp(join(tmpdir(), 'improve-correction-interruption-'));
+      onTestFinished(() => rm(cwd, { force: true, recursive: true }));
+      const paths = ['left/input.ts', 'right/output.ts'];
+      runGit(cwd, ['init', '-b', 'main']);
+      for (const [index, path] of paths.entries()) {
+        await mkdir(join(cwd, index === 0 ? 'left' : 'right'));
+        await writeFile(join(cwd, path), 'export const original = true;\n');
+      }
+      runGit(cwd, ['add', ...paths]);
+      runGit(cwd, ['-c', 'user.name=Review fixture', '-c', 'user.email=review@example.test', 'commit', '-m', 'Initial work']);
+      for (const path of paths) await writeFile(join(cwd, path), 'export const original = false;\n');
+
+      let findings: readonly ReviewCommentV1[] = [];
+      const activeCorrection = Promise.withResolvers<string>();
+      const stoppedInputs: { sessionId: string; localInputId: string }[] = [];
+      const h = harness({
+        projectDirectory: cwd, realReviewComparison: true, reviewCounts: { total: paths.length, needsDecision: 0 },
+        comments: () => findings,
+        observeSessionInput: async ({ sessionId, localId, signal, onInputMaterialized }) => {
+          if (!stop) {
+            await onInputMaterialized?.(1);
+            return { ok: true, sessionId, localId, result: { kind: 'fulfilled', outcome: { kind: 'failed' } } };
+          }
+          if (stoppedInputs.some(input => input.localInputId === localId)) {
+            return { ok: true, sessionId, localId, result: { kind: 'fulfilled', outcome: { kind: 'cancelled' } } };
+          }
+          expect(signal).toBeDefined();
+          const stopped = Promise.withResolvers<void>();
+          signal!.addEventListener('abort', () => stopped.resolve(), { once: true });
+          await onInputMaterialized?.(1);
+          activeCorrection.resolve(localId);
+          await stopped.promise;
+          return { ok: false, code: 'cancelled' };
+        },
+        originSessionInput: {
+          withdraw: async () => 'dispatched',
+          cancelDispatched: async input => { stoppedInputs.push(input); },
+        },
+      });
+      const ui = { surface: 'ui', serverId: 'home', authority: 'present_user', callerPermissionMode: 'default' } as const;
+      const start = await h.executeAction('review.start', {
+        sessionId: 'origin', cwd, scope: 'changes', instructions: 'Review the pending change.', then: 'improve', automaticFixRounds: 1,
+        reviewers: [{ kind: 'engine', engineId: engine }],
+      }, { ...ui, defaultSessionId: 'origin', defaultSessionMachineId: workspace.machineId,
+        externalActionTarget: { kind: 'session', sessionId: 'origin' } });
+      expect(start, JSON.stringify(start)).toMatchObject({ ok: true, result: { admission: 'created' } });
+      if (!start.ok) throw new Error('Review admission failed');
+      const { run, reviewRound: { reviewId } } = start.result as { run: { id: string; revision: number }; reviewRound: { reviewId: string } };
+      findings = paths.map((path, index) => ReviewCommentV1Schema.parse({
+        v: 1, id: path, accountId: 'account', reviewId, findingId: path, findingIdentity: String(index).repeat(64),
+        finding: { id: path, title: 'Unchecked input', filePath: path, severity: 'high', category: 'correctness',
+          summary: 'Validate before reading.' }, workspace: { machineId: workspace.machineId, path: cwd },
+        anchor: { kind: 'file', filePath: path }, snapshot: { kind: 'none', capturedAt: 1 }, body: 'Check the input.',
+        bodyVersion: 1, edits: [], flags: {}, dispositions: {}, threadId: path, transitions: [],
+        author: { kind: 'user', userId: 'account' }, state: 'open', reviewTriageStatus: 'accept',
+        serverRevision: 1, createdAt: 1, updatedAt: 1,
+      }));
+      const listFindings = () => h.executeAction('reviews.comments.list', { reviewId }, ui);
+      const before = await listFindings();
+      expect(before).toMatchObject({ ok: true, result: { items: findings } });
+      const outcome = h.runRetained(run.id);
+      if (stop) {
+        const localInputId = await Promise.race([
+          activeCorrection.promise,
+          outcome.then(result => { throw new Error(`Improve ended before correction: ${JSON.stringify(result)}`); }),
+        ]);
+        await expect(h.executeAction('workflow.run.cancel', { runId: run.id, expectedRevision: run.revision }, ui))
+          .resolves.toMatchObject({ ok: true, result: { intent: 'cancel_requested' } });
+        await expect(outcome).resolves.toMatchObject({ state, reason });
+        expect(stoppedInputs).toEqual([{ sessionId: 'origin', localInputId }]);
+      } else {
+        await expect(outcome).resolves.toMatchObject({ state, reason });
+      }
+      const correctionPrompts = [...new Set(h.sessionInputs.map(input => input.text))];
+      expect(correctionPrompts).toEqual([expect.stringContaining(paths[0])]);
+      expect(correctionPrompts[0]).not.toContain(paths[1]);
+      expect((await h.readReview(reviewId))?.rounds).toEqual([expect.objectContaining({ ordinal: 1, state: 'completed' })]);
+      expect(h.launches.filter(({ request }) => request.intent === 'review')).toHaveLength(1);
+      await expect(listFindings()).resolves.toEqual(before);
+    })));
+  it('keeps Improve in its admitted Session when another editor changes the Review comparison placement', async () =>
+    runWithScmAccountScope('improve-edited-placement', () => runWithRealGitScmRuntime(async () => {
+      const directory = await mkdtemp(join(tmpdir(), 'improve-edited-placement-'));
+      onTestFinished(() => rm(directory, { force: true, recursive: true }));
+      const cwd = join(directory, 'admitted');
+      const other = join(directory, 'other');
+      const files = ['first.ts', 'second.ts'];
+      for (const checkout of [cwd, other]) {
+        await mkdir(checkout);
+        runGit(checkout, ['init', '-b', 'main']);
+        for (const file of files) await writeFile(join(checkout, file), 'export const original = true;\n');
+        runGit(checkout, ['add', ...files]);
+        runGit(checkout, ['-c', 'user.name=Review fixture', '-c', 'user.email=review@example.test', 'commit', '-m', 'Initial work']);
+      }
+      for (const file of files) await writeFile(join(cwd, file), 'export const original = false;\n');
+
+      let reviewId = 'unassigned';
+      let fixes = 0;
+      const liveCaptures: { cwd: string; sessionId?: string; target?: ActionExecutorContext['externalActionTarget'] }[] = [];
+      const h: ReturnType<typeof harness> = harness({
+        projectDirectory: cwd, realReviewComparison: true,
+        observeReviewComparison: (input, context) => {
+          if (!input.comparisonId) liveCaptures.push({ cwd: input.cwd, sessionId: input.sessionId, target: context.externalActionTarget });
+        },
+        reviewCounts: () => ({ total: fixes < files.length ? 1 : 0, needsDecision: 0 }),
+        comments: () => {
+          const file = files[fixes];
+          return file ? [ReviewCommentV1Schema.parse({
+            v: 1, id: file, accountId: 'account', reviewId, findingId: file, findingIdentity: String(fixes).repeat(64),
+            finding: { id: file, title: 'Unchecked input', filePath: file, severity: 'high', category: 'correctness',
+              summary: 'Validate before reading.' }, workspace: { machineId: workspace.machineId, path: cwd },
+            anchor: { kind: 'file', filePath: file }, snapshot: { kind: 'none', capturedAt: 1 }, body: 'Check the input.',
+            bodyVersion: 1, edits: [], flags: {}, dispositions: {}, threadId: file, transitions: [],
+            author: { kind: 'user', userId: 'account' }, state: 'open', reviewTriageStatus: 'accept',
+            serverRevision: 1, createdAt: 1, updatedAt: 1,
+          })] : [];
+        },
+        observeNativeStart: async (_sessionId, request) => {
+          if (request.intent === 'review' && fixes === 1) moveStoredComparison(2);
+        },
+        session: async (_, input) => {
+          const file = files[fixes++];
+          if (!file) throw new Error('Unexpected third correction');
+          expect(input.text).toContain(file);
+          expect(input.text).not.toContain(files[fixes === 1 ? 1 : 0]);
+          await writeFile(join(cwd, file), 'export const fixed = true;\n');
+          if (fixes === 1) moveStoredComparison(1);
+          return 'Finished the fix attempt.';
+        },
+      });
+      function moveStoredComparison(ordinal: number) {
+        h.editReviewBody(reviewId, body => ({ ...body, rounds: body.rounds.map(round => {
+          if (round.ordinal !== ordinal || !round.comparisonCapture) return round;
+          const capture = round.comparisonCapture;
+          return { ...round, comparisonCapture: { target: { kind: 'machine', machineId: 'other-machine' },
+            input: { ...capture.input, sessionId: 'other-session', cwd: other } } };
+        }) }));
+      }
+      const start = await h.executeAction('review.start', {
+        sessionId: 'origin', cwd, scope: 'changes', instructions: 'Review the pending change.', then: 'improve', automaticFixRounds: 2,
+        reviewers: [{ kind: 'engine', engineId: engine }],
+      }, { surface: 'ui', serverId: 'home', authority: 'present_user', callerPermissionMode: 'default',
+        defaultSessionId: 'origin', defaultSessionMachineId: workspace.machineId,
+        externalActionTarget: { kind: 'session', sessionId: 'origin' } });
+      expect(start, JSON.stringify(start)).toMatchObject({ ok: true, result: { admission: 'created' } });
+      if (!start.ok) throw new Error('Review admission failed');
+      const { run, reviewRound } = start.result as { run: { id: string }; reviewRound: { reviewId: string } };
+      reviewId = reviewRound.reviewId;
+      const outcome = await h.runRetained(run.id);
+      const failures = h.store.list().filter(row => row.lifecycle === 'failed').map(row => ({ block: row.blockId, reason: row.reason }));
+      expect(outcome, JSON.stringify(failures)).toMatchObject({
+        state: 'succeeded', finalOutput: { kind: 'decision', value: 'no_confirmed_findings' },
+      });
+      expect((await h.readReview(reviewId))?.rounds.slice(0, 2).map(round => round.comparisonCapture)).toEqual(files.map(() =>
+        expect.objectContaining({ target: { kind: 'machine', machineId: 'other-machine' },
+          input: expect.objectContaining({ cwd: other, sessionId: 'other-session' }) })));
+      expect(h.sessionInputs.map(input => input.sessionId)).toEqual(['origin', 'origin']);
+      const comparisonPlacement = { cwd, sessionId: 'origin' };
+      const retainedPlacement = { ...comparisonPlacement, target: { kind: 'machine', machineId: workspace.machineId } };
+      expect(liveCaptures).toEqual([expect.objectContaining(comparisonPlacement), retainedPlacement, retainedPlacement]);
+      for (const file of files) {
+        expect(await readFile(join(cwd, file), 'utf8')).toContain('fixed');
+        expect(await readFile(join(other, file), 'utf8')).toContain('original = true');
+      }
+    })));
+
+  it('routes findings to their own Project and refuses a finding from another folder', async () =>
+    runWithScmAccountScope('improve-projects', () => runWithRealGitScmRuntime(async () => {
+      const parent = await mkdtemp(join(tmpdir(), 'improve-projects-'));
+      onTestFinished(() => rm(parent, { force: true, recursive: true }));
+      const projects = [join(parent, 'first'), join(parent, 'second')];
+      for (const cwd of projects) {
+        await mkdir(cwd);
+        runGit(cwd, ['init', '-b', 'main']);
+        await writeFile(join(cwd, 'shared.ts'), 'original\n');
+        runGit(cwd, ['add', 'shared.ts']);
+        runGit(cwd, ['-c', 'user.name=Review fixture', '-c', 'user.email=review@example.test', 'commit', '-m', 'Initial work']);
+        await writeFile(join(cwd, 'shared.ts'), 'pending\n');
+      }
+      const fixFolders: string[] = [];
+      const improve = async (cwd: string, findingFolder: string) => {
+        let reviewId = 'unassigned';
+        let pending = true;
+        const h = harness({ projectDirectory: cwd, realReviewComparison: true, comments: () => pending ? [ReviewCommentV1Schema.parse({
+          v: 1, id: 'finding', accountId: 'account', reviewId, findingId: 'finding', findingIdentity: 'a'.repeat(64),
+          finding: { id: 'finding', title: 'Unchecked input', filePath: 'shared.ts', severity: 'high', category: 'correctness',
+            summary: 'Validate before reading.' },
+          workspace: { machineId: workspace.machineId, path: findingFolder },
+          anchor: { kind: 'file', filePath: 'shared.ts' }, snapshot: { kind: 'none', capturedAt: 1 }, body: 'Check the input.',
+          bodyVersion: 1, edits: [], flags: {}, dispositions: {}, threadId: 'finding', transitions: [],
+          author: { kind: 'user', userId: 'account' }, state: 'open', reviewTriageStatus: 'accept',
+          serverRevision: 1, createdAt: 1, updatedAt: 1,
+        })] : [], session: async (_, fix) => {
+          expect(fix.text).toContain('shared.ts');
+          fixFolders.push(cwd);
+          await writeFile(join(cwd, 'shared.ts'), 'fixed\n');
+          pending = false;
+          return 'Fixed';
+        } });
+        const start = await h.executeAction('review.start', {
+          sessionId: 'origin', cwd, scope: 'changes', instructions: 'Review the pending change.', then: 'improve', automaticFixRounds: 1,
+          reviewers: [{ kind: 'engine', engineId: engine }],
+        }, { surface: 'ui', serverId: 'home', authority: 'present_user', callerPermissionMode: 'default',
+          defaultSessionId: 'origin', defaultSessionMachineId: workspace.machineId,
+          externalActionTarget: { kind: 'session', sessionId: 'origin' } });
+        if (!start.ok) throw new Error(JSON.stringify(start));
+        const admitted = start.result as { run: { id: string }; reviewRound: { reviewId: string } };
+        reviewId = admitted.reviewRound.reviewId;
+        const result = await h.runRetained(admitted.run.id);
+        return { result, invocations: h.store.list() };
+      };
+      const refused = await improve(projects[0]!, projects[1]!);
+      expect(refused.result).toMatchObject({ state: 'interrupted', reason: 'workspace_unavailable' });
+      expect(fixFolders).toEqual([]);
+      for (const project of projects) {
+        const { result, invocations } = await improve(project, project);
+        expect(result).toMatchObject({ state: 'succeeded' });
+        expect(invocations).toContainEqual(expect.objectContaining({ blockId: 'fix-group', lifecycle: 'completed',
+          workspace: expect.objectContaining({ descriptor: expect.objectContaining({ directory: project }) }) }));
+      }
+      expect(fixFolders).toEqual(projects);
+    })));
+  it('refuses Improve before correction when Review has no retained Git comparison', async () => {
+    const h = harness({});
+    const result = await h.executeAction('review.start', {
+      sessionId: 'origin', scope: 'repository', instructions: 'Review the repository.', then: 'improve',
+      reviewers: [{ kind: 'engine', engineId: engine }],
+    }, { surface: 'ui', serverId: 'home', authority: 'present_user', callerPermissionMode: 'default',
+      defaultSessionId: 'origin', defaultSessionMachineId: workspace.machineId,
+      externalActionTarget: { kind: 'session', sessionId: 'origin' } });
+    expect(result).toMatchObject({ ok: false, errorCode: 'workspace_unavailable', effectAttempted: false });
+    expect(h.launches).toHaveLength(0);
+  });
+  it('refuses Improve before creating a Review when the comparison is in a nested folder of the Session', async () =>
+    runWithScmAccountScope('improve-placement', () => runWithRealGitScmRuntime(async () => {
+      const sessionDirectory = await mkdtemp(join(tmpdir(), 'improve-placement-'));
+      onTestFinished(() => rm(sessionDirectory, { force: true, recursive: true }));
+      const nestedDirectory = join(sessionDirectory, 'nested');
+      await mkdir(nestedDirectory);
+      runGit(sessionDirectory, ['init', '-b', 'main']);
+      await writeFile(join(nestedDirectory, 'input.ts'), 'export const original = true;\n');
+      runGit(sessionDirectory, ['add', 'nested/input.ts']);
+      runGit(sessionDirectory, ['-c', 'user.name=Review fixture', '-c', 'user.email=review@example.test', 'commit', '-m', 'Initial work']);
+      await writeFile(join(nestedDirectory, 'input.ts'), 'export const original = false;\n');
+
+      const h = harness({ projectDirectory: sessionDirectory, realReviewComparison: true });
+      const ui = { surface: 'ui', serverId: 'home', authority: 'present_user', callerPermissionMode: 'default',
+        defaultSessionId: 'origin', defaultSessionMachineId: workspace.machineId,
+        externalActionTarget: { kind: 'session', sessionId: 'origin' } } as const;
+      const startImprove = (cwd: string) => h.executeAction('review.start', {
+        sessionId: 'origin', cwd, scope: 'changes', instructions: 'Review the pending change.', then: 'improve',
+        reviewers: [{ kind: 'engine', engineId: engine }],
+      }, ui);
+      const accepted = await startImprove(sessionDirectory);
+      expect(accepted, JSON.stringify(accepted)).toMatchObject({ ok: true, result: { admission: 'created' } });
+      if (!accepted.ok) throw new Error('Review admission failed');
+      const { run } = accepted.result as { run: { id: string } };
+      expect(await h.runRetained(run.id)).toMatchObject({ state: 'succeeded' });
+      const created = h.readReviewTransportCounts().creates;
+      expect(created).toBe(1);
+
+      const refused = await startImprove(nestedDirectory);
+      expect.soft(refused).toMatchObject({ ok: false, errorCode: 'workspace_unavailable', effectAttempted: false });
+      expect(h.readReviewTransportCounts().creates).toBe(created);
+    })));
+  it.each([
+    { layout: 'sibling linked checkout', compatible: false },
+    { layout: 'nested linked checkout', compatible: false },
+    { layout: 'subdirectory in the same checkout', compatible: true },
+  ])('admits Improve with a saved comparison only in the same checkout ($layout)', async ({ layout, compatible }) =>
+    runWithScmAccountScope('improve-worktree-placement', () => runWithRealGitScmRuntime(async () => {
+      const directory = await mkdtemp(join(tmpdir(), 'improve-worktree-placement-'));
+      onTestFinished(() => rm(directory, { force: true, recursive: true }));
+      const origin = join(directory, 'origin');
+      const nested = layout === 'nested linked checkout';
+      const linked = join(nested ? origin : directory, 'linked');
+      await mkdir(origin);
+      runGit(origin, ['init', '-b', 'main']);
+      await writeFile(join(origin, 'input.ts'), 'export const original = true;\n');
+      runGit(origin, ['add', 'input.ts']);
+      runGit(origin, ['-c', 'user.name=Review fixture', '-c', 'user.email=review@example.test', 'commit', '-m', 'Initial work']);
+      if (compatible) await mkdir(join(origin, 'local'));
+      else runGit(origin, ['worktree', 'add', '-b', 'linked', linked]);
+      const sessionDirectory = compatible ? join(origin, 'local') : nested ? linked : origin;
+      const comparisonDirectory = compatible || nested ? origin : linked;
+      await writeFile(join(comparisonDirectory, 'input.ts'), 'export const original = false;\n');
+
+      const h = harness({ projectDirectory: sessionDirectory, realReviewComparison: true });
+      const ui = { surface: 'ui', serverId: 'home', authority: 'present_user', callerPermissionMode: 'default',
+        defaultSessionId: 'origin', defaultSessionMachineId: workspace.machineId,
+        externalActionTarget: { kind: 'session', sessionId: 'origin' } } as const;
+      const source = { kind: 'workingTree', area: 'pending' } as const;
+      const saved = await h.executeAction('scm.diffSummary.capture', { sessionId: 'origin', cwd: comparisonDirectory, source }, ui);
+      expect(saved).toMatchObject({ ok: true, result: { success: true } });
+      if (!saved.ok) throw new Error('Comparison capture failed');
+      const comparison = ScmComparisonCaptureOutputSchema.parse(saved.result);
+      if (!comparison.success) throw new Error('Comparison capture unavailable');
+      const result = await h.executeAction('review.start', {
+        sessionId: 'origin', cwd: sessionDirectory, scope: 'changes', instructions: 'Review the pending change.', then: 'improve',
+        comparisonId: comparison.comparison.id, source, reviewers: [{ kind: 'engine', engineId: engine }],
+      }, ui);
+      if (compatible) {
+        expect(result).toMatchObject({ ok: true, result: { admission: 'created' } });
+        if (!result.ok) throw new Error('Review admission failed');
+        const { run } = result.result as { run: { id: string } };
+        expect(await h.runRetained(run.id)).toMatchObject({ state: 'succeeded' });
+        expect(h.readReviewTransportCounts().creates).toBe(1);
+      } else {
+        expect.soft(result).toMatchObject({ ok: false, errorCode: 'workspace_unavailable', effectAttempted: false });
+        expect(h.readReviewTransportCounts().creates).toBe(0);
+      }
+    })));
   it('executes a newly authored review once without an automatic fix or model completion check', async () => {
     const h = harness({ reviewCounts: { total: 0, needsDecision: 0 } });
     const run = await h.run(builtin('review-and-converge'), { reviewers: [{ kind: 'engine', engineId: engine }] });
@@ -1971,6 +3232,34 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(h.aggregateReads).toEqual([]);
     expect(h.commentReads).toEqual([]);
   });
+  it('binds each Review question target to its own detached reviewer and settles both reviewers', async () => {
+    const requestStores = new Map<string, object>();
+    const h = harness({ createReviewPermissionRequestStore: key => {
+      const target = {};
+      requestStores.set(key, target);
+      return target;
+    } });
+    const reviewInput = ReviewStartInputSchema.parse({ target: { kind: 'detached' }, instructions: 'Review once',
+      reviewers: [engine, otherEngine].map(engineId => ({ kind: 'engine', engineId })) });
+    const binding = await h.admitReview(reviewInput);
+    const composed = reviewComposition.buildReviewStepsWorkflowV1(reviewInput, binding);
+    await expect(h.run(composed.definition, composed.inputs, false)).resolves.toMatchObject({ state: 'succeeded', finalOutput: binding });
+
+    const reviewerIds = ['step-1-reviewer-1', 'step-1-reviewer-2'];
+    const questionTargets = reviewerIds.map(reviewerId => {
+      const invocation = h.store.list().find(row => row.blockId === reviewerId && row.execution?.kind === 'action');
+      if (!invocation || invocation.execution?.kind !== 'action') throw new Error(`Missing reviewer invocation ${reviewerId}`);
+      const { sessionId, request, options } = h.launches.find(({ request }) =>
+        (request.intentInput as { reviewReviewerId?: string } | undefined)?.reviewReviewerId === reviewerId)!;
+      expect(sessionId).toBeNull();
+      expect(request.localInputId).toBe(invocation.execution.localInputId);
+      expect(options?.permissionRequestStore).toBe(requestStores.get(invocation.key));
+      return options?.permissionRequestStore;
+    });
+    expect(new Set(questionTargets).size).toBe(2);
+    expect((await h.readReview(binding.reviewId))?.rounds[0]?.reviewerOutcomes).toMatchObject(
+      reviewerIds.map(reviewerId => ({ reviewerId, outcome: 'completed' })));
+  });
   it.each([[engine], [engine, otherEngine], [engine, otherEngine, engine]].map(engineIds => ({ engineIds })))(
     'shares passive Machine reads across generated Review leaves ($engineIds)',
     async ({ engineIds }) => {
@@ -2133,8 +3422,9 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     const composed = reviewComposition.buildReviewStepsWorkflowV1(reviewInput, binding);
     const run = await h.runAccepted(await accepted(composed.definition, composed.inputs));
     expect(run).toMatchObject({ state: 'succeeded', finalOutput: binding });
-    expect(requests).toEqual([{ comparisonId: 'c'.repeat(64), narrator: { engineId: engine },
-      reviewRunIds: mode === 'one reviewer' ? ['native-0'] : ['native-0', 'native-1'] }]);
+    expect(requests.map(request => ({ ...request, reviewRunIds: request.reviewRunIds?.toSorted() })))
+      .toEqual([{ comparisonId: 'c'.repeat(64), narrator: { engineId: engine },
+        reviewRunIds: mode === 'one reviewer' ? ['native-0'] : ['native-0', 'native-1'] }]);
     expect((await h.readReview(binding.reviewId))?.rounds[0]?.reviewerOutcomes?.map(outcome => outcome.outcome))
       .toEqual(mode === 'one reviewer' ? expect.arrayContaining(['completed', 'failed']) : ['completed', 'completed']);
   });
@@ -2154,22 +3444,6 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       .toEqual(['read_only', 'read_only']);
     expect(h.aggregateReads).toEqual([binding.reviewId]);
     expect(h.commentReads).toEqual([]);
-  });
-  it('carries only the compiled verification leaf’s Review into detached Run admission', async () => {
-    const h = harness({ reviewCounts: { total: 0, needsDecision: 0 } });
-    const reviewers = [{ kind: 'engine' as const, engineId: engine }];
-    const run = await h.run(builtin('review-and-converge'), { reviewers, steps: [
-      { kind: 'review', reviewers, instructions: 'Find defects' },
-      { kind: 'verify', reviewers, instructions: 'Verify persisted findings' },
-    ] });
-    expect(run.state).toBe('succeeded');
-    const [review, verify] = h.launches.filter(({ request }) => request.intent === 'review');
-    const { reviewId } = ReviewRoundBindingV1Schema.parse(
-      (verify?.request.intentInput as { reviewRound?: unknown } | undefined)?.reviewRound,
-    );
-    expect(review?.options).not.toHaveProperty('reviewVerification');
-    expect(verify?.request.permissionMode).toBe('read_only');
-    expect(verify?.options).toMatchObject({ reviewVerification: { reviewId, verify: true } });
   });
   it.each([
     { name: 'plain guest', mode: 'plain' as const, custodian: 'installed-account', approvalProfileId: undefined },
@@ -2345,35 +3619,10 @@ describe('built-ins through accepted materialization and native leaf adapters', 
               getObservedServerIdentityId: () => 'srv_home' } });
           if (!prepared) throw new Error('Workflow requester bootstrap is missing');
           onTestFinished(prepared.cleanupOnFailure);
-          const nativeTools = async (actorAccountId: string, admittedInstallationId = installationId) => {
-            const controller = new AbortController();
-            const { signal } = controller;
-            const isOccurrenceCurrent = () => !signal.aborted;
-            const exec = createStablePluginExecService({ signal, isOccurrenceCurrent,
-              agentIsolation: { requesterIdentity: { kind: 'isolated', separationRequired: false, accountAutomation: true, requester: attribution },
-                read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
-              async resolveExecutable() { throw new Error('The fixture has no native process'); },
-              async resolvePath() { throw new Error('The fixture has no path lookup'); },
-            });
-            const placement = await admitAgentNativeMcpPlacementForHost(exec, signal);
-            if (!placement) throw new Error('The native Run MCP placement is missing');
-            const actions = createPluginInvocationActionsService({ seed: {
-              ...createPluginActionCallerMaterializationFixture('acme.verifier'),
-              plugin: { id: 'acme.verifier', version: '1.0.0' }, contribution: { id: 'verifier', qualifiedId: 'acme.verifier/agents/verifier' },
-              occurrenceId: 'team-review-verifier', surface: 'agent', signal, isOccurrenceCurrent,
-              processOwner: { kind: 'run', runId },
-              approvalContext: { ...context,
-                machineAdmission: { ...context.machineAdmission!, actorAccountId, installationId: admittedInstallationId },
-                requesterSessionBootstrap: prepared.admitted, workspaceWrites: 'deny',
-                reviewVerification: options?.reviewVerification, approvalProfileId },
-            }, actionExecutor: installedExecutor, async invokeContributedAction() { throw new Error('The verifier uses a built-in Action'); } });
-            const mcp = await createNativeRunHappierMcpBridge({ services: { ...createUnavailablePluginServices(), actions, exec },
-              signal, placement, directory: homeDir, machineId: 'machine',
-              readPermission: () => ({ mode: 'read-only', witness: null, reviewVerification: options?.reviewVerification }), });
-            onTestFinished(async () => { controller.abort(); await mcp.dispose(); });
-            return (actionId: ActionId, input: unknown) => callSessionMcpTool({ source: 'happier', toolName: 'action_execute',
-              args: { actionId, input }, sessionContext: mcp.readContext() });
-          };
+          const nativeTools = (actorAccountId: string, admittedInstallationId = installationId) => openNativeReviewTools({
+            context, requester: prepared.admitted, installedExecutor, directory: homeDir, runId,
+            actorAccountId, installationId: admittedInstallationId, reviewVerification: options?.reviewVerification, approvalProfileId,
+          });
           const ingress = await nativeTools(requester);
           const verdict = first ? 'confirm' : 'dismiss';
           const decisionFor = (commentId: string) => ({
@@ -2475,6 +3724,509 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       expect(afterDecision.filter(comment => comment.reviewTriageStatus === 'accept').map(comment => comment.id)).toEqual(['finding']);
       expect(await readFile(workspaceFile, 'utf8')).toBe('const reviewed = true;');
     }));
+  it.each([
+    { checker: 'configured ACP', builtIn: true, declaresDenial: false },
+    { checker: 'Codex', builtIn: true, declaresDenial: true },
+    { checker: 'configured ACP', builtIn: false, declaresDenial: false },
+    { checker: 'Codex', builtIn: false, declaresDenial: true },
+    { checker: 'unknown capability', builtIn: false, declaresDenial: undefined },
+    { checker: 'configured ACP with a nested input enabling the step', builtIn: false, declaresDenial: false, enabled: true },
+    { checker: 'configured ACP with a nested input disabling the step', builtIn: false, declaresDenial: false, enabled: false },
+    { checker: 'configured ACP explicitly testing the disabled step', builtIn: false, declaresDenial: false, enabled: false, testStep: 'check' },
+    { checker: 'configured ACP testing another step', builtIn: false, declaresDenial: false, enabled: false, testStep: 'other' },
+  ])('checks $checker at Start for a detached read-only step (built-in: $builtIn)', async ({ builtIn, declaresDenial, enabled, testStep }) => {
+    const acpIdentity = { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' };
+    const customAgent = { kind: 'agent' as const, identity: acpIdentity, definitionId: 'custom-checker' };
+    const selected = declaresDenial === false ? customAgent : agentTarget;
+    let codexDeclaresDenial = declaresDenial;
+    const project = { machineId: workspace.machineId, directory: workspace.directory };
+    const host = createWorkflowMaterializationHostV1({
+      serverId: 'home',
+      readAuthorizedSession: async () => null,
+      isHomeEquivalent: () => false,
+      readRoleSelection: async () => ({}),
+      readLaunchProfile: async () => null,
+      readWorkflowDefinition: async () => null,
+      readHostActionContract: async (id) => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+      acpCatalogSnapshot: { status: 'ready', revision: 1, record: AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{
+        id: customAgent.definitionId, name: customAgent.definitionId, title: 'Custom checker',
+        launch: { kind: 'command', command: 'custom-checker' }, createdAt: 0, updatedAt: 0,
+      }] }) },
+      callMachineAction: async ({ method, machineId }) => {
+        expect(machineId).toBe(project.machineId);
+        if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+          const sessionCapabilities = { open: ['create'], delivery: ['newTurn'], cancel: true, executionRunContext: { versions: [1] } };
+          const codexId = 'happier.agent.codex/codex';
+          const acpId = 'happier.agent.custom-acp/custom-acp';
+          return { protocolVersion: 1, projection: { v: 2, generation: 1, actionsById: {}, familiesById: {}, agentsById: {
+            [codexId]: { id: codexId, title: 'Codex', identity: agentTarget.identity, catalogAgentId: 'codex',
+              ...(codexDeclaresDenial === undefined ? {} : { capabilities: { sessions: { ...sessionCapabilities,
+                ...(codexDeclaresDenial ? { workspaceWrites: 'deny' } : {}) } } }) },
+            [acpId]: { id: acpId, title: 'Custom ACP', identity: acpIdentity, capabilities: { sessions: sessionCapabilities } },
+          } } };
+        }
+        if (method === RPC_METHODS.CAPABILITIES_DETECT) {
+          return { protocolVersion: 1, results: {
+            'cli.happier.agent.codex/codex': { ok: true, data: { installed: true, version: null, latestVersion: null,
+              update: { supported: false, command: null }, signIn: { status: 'unknown', loginSupport: 'unsupported' },
+              platform: { supported: true }, install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null },
+              dependencies: [] } },
+            'tool.executionRuns': { ok: true, data: { available: true, features: { detachedScope: true },
+              backends: { codex: { available: true } } } },
+          } };
+        }
+        throw new Error(`Unexpected Machine request: ${method}`);
+      },
+    });
+    const h = harness({ machineMaterialization: host });
+    const participant = (target: typeof selected) => ({ kind: 'model', launch: { agentTarget: target,
+      executionTarget: { serverId: 'home', machineId: project.machineId }, directory: { kind: 'path', path: project.directory } } });
+    const definition = builtIn
+      ? buildImplementReviewFindingsWorkflowV1({ reviewId: 'review', groups: [['finding']], checkFix: true })
+      : WorkflowDefinitionV1Schema.parse({
+        version: 1, defaults: { agentTarget: selected },
+        inputs: enabled === undefined ? [] : [{ name: 'options', valueType: 'json', required: true }],
+        blocks: [{
+          kind: 'step', id: 'check', document: { text: 'Read the files', references: [], attachments: [] },
+          execution: { executionTarget: { kind: 'detached_run' }, permissionMode: 'read-only' }, result: { kind: 'text' },
+          ...(enabled === undefined ? {} : { onlyWhen: {
+            kind: 'compare', operator: 'eq', left: { kind: 'input', name: 'options', path: ['check'] },
+            right: { kind: 'literal', value: true },
+          } }),
+        }, ...(testStep === 'other' ? [{
+          kind: 'step', id: 'other', document: { text: 'Ask Codex', references: [], attachments: [] },
+          execution: { agentTarget, executionTarget: { kind: 'detached_run' } }, result: { kind: 'text' },
+        }] : [])],
+      });
+    const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default', serverId: 'home',
+      externalActionTarget: { kind: 'machine', machineId: project.machineId, project } } as const;
+    const runId = '00000000-0000-4000-8000-000000000a12';
+    const start = await h.executeAction('workflow.run.start', { runId, source: { kind: 'inline', definition,
+      ...(testStep ? { testStep: { fromOccurrencePath: { blockId: testStep, scope: [] } } } : {}) },
+      inputs: builtIn ? { implementer: participant(agentTarget), checker: participant(selected) }
+        : enabled === undefined ? {} : { options: { check: enabled } } }, context);
+    if (declaresDenial === false && (testStep === 'check' || enabled !== false)) {
+      expect(start, JSON.stringify(start)).toMatchObject({ ok: false, effectAttempted: false,
+        errorCode: 'role_policy_unenforceable', error: 'This Agent can’t be limited to reading files. Choose another Agent.',
+        details: { blockId: 'check', ...(builtIn ? { field: 'checker' } : {}) } });
+      expect(() => h.openRetainedSnapshot(runId)).toThrow('Missing admitted Workflow');
+      expect(h.sessionInputs).toEqual([]);
+      expect(h.launches).toEqual([]);
+      expect(h.events).toEqual([]);
+      return;
+    }
+    expect(start, JSON.stringify(start)).toMatchObject({ ok: true, result: { admission: 'created' } });
+    const snapshot = h.openRetainedSnapshot(runId);
+    expect(snapshot.materializedLeaves.find(leaf => leaf.blockId === 'check')?.selection).toMatchObject({
+      agentTarget: selected, permissionMode: 'read-only',
+    });
+    if (!builtIn && declaresDenial === true) {
+      codexDeclaresDenial = false;
+      const nextRunId = '00000000-0000-4000-8000-000000000a13';
+      const repeat = await h.executeAction('workflow.run.start', { runId: nextRunId,
+        source: { kind: 'inline', definition, replay: { runId } } }, context);
+      expect(repeat, JSON.stringify(repeat)).toMatchObject({ ok: true, result: { admission: 'created' } });
+      expect(h.openRetainedSnapshot(nextRunId).materializedLeaves).toEqual(snapshot.materializedLeaves);
+    }
+  });
+
+  it.each([
+    { name: 'Machine custodian checks a commit', custodianAccountId: 'account', workingTree: false, selfCheck: false },
+    { name: 'guest requester checks a worktree edit without a new HEAD', custodianAccountId: 'installed-account', workingTree: true, selfCheck: false },
+    { name: 'the authenticated fixer cannot confirm their own work', custodianAccountId: 'account', workingTree: false, selfCheck: true },
+    { name: 'captured worktree is pruned before the checker can open it', custodianAccountId: 'account', workingTree: true, selfCheck: false, pruned: true },
+  ])('checks the resolved finding and reopens it when an Agent Session starts the implementation Workflow ($name)', async ({ custodianAccountId, workingTree, selfCheck, pruned }) => {
+      const requester = 'account';
+      const tokenFor = (id: string) => `header.${Buffer.from(JSON.stringify({ sub: id })).toString('base64url')}.signature`;
+      const requesterCredentials: StoredCredentials = { token: tokenFor(requester), encryption: null };
+      const installedCredentials = { token: tokenFor(custodianAccountId), encryption: null };
+      const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1 });
+      const authorize = (header: unknown) => expect(header).toBe(`Bearer ${requesterCredentials.token}`);
+      const { io } = await vi.importActual<typeof import('socket.io-client')>('socket.io-client');
+      socket.io.mockImplementation(io);
+      onTestFinished(() => { socket.io.mockReset(); });
+      const home = await createProjectSessionRuntimeFixture({
+        accountId: requester, credentials: requesterCredentials, serverId: 'home', serverUrl: 'https://home.example.test',
+        homeServerIdentityId: 'srv_home', accountSettings: AccountSettingsSchema.parse({ actionsSettingsV1: actionsSettings }),
+        machineAccess: { custodianAccountId, role: 'manage' }, additionalAccountCredentials: [installedCredentials],
+        async readAdditionalHttpResponse(url, config) {
+          const path = new URL(url).pathname;
+          if (path === '/v1/artifacts/review') {
+            authorize(config?.headers?.Authorization);
+            const review = await h.readReview('review');
+            if (!review) throw new Error('Review unavailable');
+            return { status: 200, data: { id: review.reviewId, ownerAccountId: requester, access: 'owner', publicAudience: 'none',
+              encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1,
+              header: encodePlainArtifactStoredContent({ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: review.reviewId, title: review.title }),
+              body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, rounds: review.rounds }) }),
+              seq: 1, createdAt: 1, updatedAt: 1 } };
+          }
+          if (path === '/v1/reviews/comments/selected' || path === '/v1/reviews/comments') {
+            authorize(config?.headers?.Authorization);
+            return { status: 200, data: path.endsWith('/selected') ? { comment: stored() } : { items: [stored()], cursor: null } };
+          }
+          return undefined;
+        },
+      });
+      const { directory: homeDir, installation: { installationId } } = home;
+      await updateMachineRegistration(() => ({ machineId: workspace.machineId }));
+      const machineAdmission = { actorAccountId: requester, custodianAccountId, machineId: workspace.machineId, installationId,
+        role: 'manage' as const, encryptionMode: 'plain' as const };
+      const repo = join(homeDir, 'project');
+      await mkdir(repo);
+      runGit(repo, ['init', '--initial-branch=main']);
+      const file = join(repo, 'a.ts');
+      const commit = (message: string) => {
+        runGit(repo, ['add', '--', 'a.ts']);
+        runGit(repo, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-m', message]);
+      };
+      await writeFile(file, 'export const guarded = false;\n');
+      commit('Initial comparison');
+      const workingSource = { kind: 'workingTree', area: 'both' } as const;
+      const registry = createTestGitScmBackendRegistry();
+      const initialEdition = (await runWithScmAccountScope(requester,
+        () => captureScmComparison({ cwd: repo, source: workingSource, registry }))).comparison;
+      const initialHead = runGit(repo, ['rev-parse', 'HEAD']);
+      let capturedForCheck: Awaited<ReturnType<typeof captureScmComparison>>['comparison'] | undefined;
+      let openedForCheck: ReturnType<typeof ScmComparisonCaptureOutputSchema.parse> | undefined;
+      const finding = (id: string, body: string) => ReviewCommentV1Schema.parse({
+        v: 1, id, accountId: requester, reviewId: 'review', findingIdentity: (id === 'selected' ? 'a' : 'b').repeat(64),
+        workspace: { machineId: workspace.machineId, path: repo }, sessionId: 'origin',
+        anchor: { kind: 'line', filePath: 'a.ts', line: 1 }, snapshot: { kind: 'none', capturedAt: 1 },
+        body, bodyVersion: 1, edits: [], author: { kind: 'workflow', runId: 'reviewer' }, state: 'open',
+        reviewTriageStatus: 'accept', flags: {}, dispositions: {}, threadId: id, transitions: [],
+        createdAt: 1, updatedAt: 1, serverRevision: 1,
+      });
+      let selected = finding('selected', 'Selected race appears after restart');
+      const outside = finding('outside', 'Outside group should never appear');
+      const reason = 'The race is still reachable after restart.';
+      const runId = '11111111-1111-4111-8111-111111111123';
+
+      const stored = (): StoredReviewCommentV1 => {
+        const { structural, sensitive } = splitReviewCommentV1(selected);
+        return { v: 1, structural, sensitiveEnvelope: sealReviewCommentSensitiveEnvelopeV1({ mode: 'plain', structural, sensitive }) };
+      };
+      let checkerRunId: string | undefined;
+      let checkedFix: unknown;
+      let checkerReopen: unknown;
+      let checkerSuggestion: unknown;
+      let ordinaryReadOnlyChecked = false;
+      let nativeFailure: unknown;
+      let preparedStructural: StoredReviewCommentV1['structural'] | undefined;
+      const receipt = 'checker-reopen-receipt';
+      const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+        authorize(config?.headers?.Authorization);
+        const path = new URL(url).pathname;
+        const principal = ReviewCommentPrincipalHeaderV1Schema.parse(JSON.parse(
+          Buffer.from(String(config?.headers?.[REVIEW_COMMENT_PRINCIPAL_HEADER_V1]), 'base64url').toString('utf8'),
+        ));
+        expect(principal).toMatchObject({ actor: { kind: 'workflow', runId, executionRunId: checkerRunId },
+          proof: { machineId: workspace.machineId, installationId, method: 'POST', path } });
+        if (path === '/v1/reviews/comments/mutations/prepare') {
+          const request = ReviewCommentPrepareMutationRequestV1Schema.parse(body);
+          expect(request.mutation.input).toMatchObject({ reviewId: 'review', commentId: selected.id,
+            expectedServerRevision: selected.serverRevision });
+          expect(['reviews.comments.transition', 'reviews.comments.setDisposition']).toContain(request.mutation.actionId);
+          const { structural, sensitiveEnvelope } = stored();
+          const { records, failed } = deriveReviewCommentStructuralMutationV1({ mutation: request.mutation, accountId: requester,
+            actor: principal.actor, current: [structural], runtime: { now: () => selected.serverRevision + 1, createId: prefix => `${prefix}-${selected.serverRevision}` } });
+          preparedStructural = records[0]?.structural;
+          const previous = { structural, source: { v: 1, layout: 'canonical_v1', envelope: sensitiveEnvelope } };
+          return { status: 200, data: { v: 1, request, receipt,
+            records: records.map(record => ({ ...record, previous })), replayed: false, failed } };
+        }
+        expect(path).toBe('/v1/reviews/comments/mutations/commit');
+        const commit = ReviewCommentCommitMutationRequestV1Schema.parse(body);
+        expect(commit.receipt).toBe(receipt);
+        const record = commit.records[0];
+        if (!preparedStructural || !record || record.commentId !== preparedStructural.id) throw new Error('Missing prepared reopen');
+        const comment: StoredReviewCommentV1 = { v: 1, structural: preparedStructural, sensitiveEnvelope: record.sensitiveEnvelope };
+        const opened = openStoredReviewCommentV1({ mode: 'plain', stored: comment });
+        if (opened.status !== 'available') throw new Error('The reopened finding was unreadable');
+        selected = opened.comment;
+        return { status: 200, data: { v: 1, comments: [comment], replayed: false, failed: [] } };
+      });
+      onTestFinished(() => { post.mockRestore(); });
+
+      vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
+      onTestFinished(() => { vi.unstubAllEnvs(); });
+      const attribution = home.bootstrap.attribution;
+      const boundary = { serverId: 'home', serverHttpBaseUrl: 'https://home.example.test', happyHomeDir: homeDir,
+        getObservedServerIdentityId: () => 'srv_home' };
+      const materializeRequesterHome = vi.spyOn(daemonControlClient, 'requestExecutionRunConnectedServicesMaterialization')
+        .mockImplementation(async request => ({ ok: true, result: { activationId: 'isolated-home', env: {},
+        connectedServicesBindings: { v: 2, bindingsByServiceId: {} }, registration: { v: 1, activationId: 'isolated-home',
+          runKey: request.runId, agentId: request.agentId, materializationKey: request.runId, sessionDirectory: request.cwd,
+          connectedServicesBindings: { v: 2, bindingsByServiceId: {} }, connectedServiceSelectionsEnv: {}, materializedRoot: null } } }));
+      const releaseRequesterHome = vi.spyOn(daemonControlClient, 'releaseExecutionRunConnectedServices')
+        .mockResolvedValue({ ok: true, released: true });
+      onTestFinished(() => { materializeRequesterHome.mockRestore(); releaseRequesterHome.mockRestore(); });
+      const open: NonNullable<AgentRuntime['executionRuns']>['open'] = async request => {
+        if (request.kind !== 'create') throw new Error('Unexpected native continuation');
+        const ordinary = request.input.text.includes('Try the same review actions without verification.');
+        if (!ordinary) {
+          checkerRunId = request.runId;
+          if (!capturedForCheck || !openedForCheck) throw new Error('The checker started before the host opened its captured comparison');
+          expect(openedForCheck.success).toBe(!pruned);
+          if (selfCheck) {
+            // The Home fixture supplies the preceding resolution by this same authenticated execution.
+            selected = { ...selected, transitions: selected.transitions.map(change => ({ ...change,
+              transitionedBy: { kind: 'workflow', runId, executionRunId: request.runId },
+            })) };
+          }
+        }
+        const relay = request.mcpServers?.happier;
+        if (!relay) throw new Error('Native Run did not publish the Happier MCP relay');
+        const sessionContext = SessionMcpLocalContextSchema.parse({
+          ...JSON.parse(await readFile(relay.env?.[SESSION_MCP_CONTEXT_FILE_ENV] ?? '', 'utf8')),
+          bearerToken: relay.env?.[SESSION_MCP_BEARER_ENV],
+        });
+        return await openFiniteConversationFixture({ request, open() {
+          let publish: Parameters<AgentExecutionRunConversationRuntimeV1['watch']>[0] | undefined;
+          return {
+            watch(listener) { publish = listener; return { dispose() { publish = undefined; } }; },
+            async send(input) {
+              publish?.({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+              publish?.({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
+              try {
+                const execute = (actionId: ActionId, operand: unknown) => callSessionMcpTool({
+                  source: 'happier', toolName: 'action_execute', args: { actionId, input: operand }, sessionContext,
+                });
+                const reopen = { reviewId: 'review', commentId: selected.id, expectedState: 'resolved', toState: 'open',
+                  expectedServerRevision: 2, clientMutationId: 'checker-reopens', reason };
+                const suggestion = { reviewId: 'review', commentId: selected.id, expectedServerRevision: selected.serverRevision,
+                  disposition: 'suggest_ignore', reason: 'The other occurrence is guarded.', clientMutationId: 'checker-suggests' };
+                const commentId = ordinary ? selected.id : outside.id;
+                const postCount = post.mock.calls.length;
+                await expect(execute('reviews.comments.transition', { ...reopen, commentId }))
+                  .resolves.toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+                await expect(execute('reviews.comments.setDisposition', { ...suggestion, commentId }))
+                  .resolves.toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+                expect(post).toHaveBeenCalledTimes(postCount);
+                if (ordinary) {
+                  ordinaryReadOnlyChecked = true;
+                } else {
+                  checkedFix = await execute('reviews.comments.setDisposition', {
+                    ...suggestion, reason: 'The fix guards both occurrences.', clientMutationId: 'checker-confirms',
+                    suggestionReason: { kind: 'already_fixed' },
+                  });
+                  checkerReopen = await execute('reviews.comments.transition', {
+                    ...reopen, expectedServerRevision: selected.serverRevision,
+                  });
+                  checkerSuggestion = await execute('reviews.comments.setDisposition', {
+                    ...suggestion, expectedServerRevision: selected.serverRevision,
+                  });
+                }
+              } catch (error) { nativeFailure = error; }
+              publish?.({ kind: 'message-delta', turnId: input.delivery.turnId, channel: 'assistant', text: 'Checked the fix.' });
+              publish?.({ kind: 'turn-complete', turnId: input.delivery.turnId });
+              return { status: 'admitted' };
+            },
+            async dispose() {},
+          };
+        } });
+      };
+      const plugin = definePlugin({ id: 'acme.fix-checker', version: '1.0.0', displayName: 'Fixture checker',
+        entrypoints: { daemon: './daemon.mjs' }, agents: { checker: { declaration: { title: 'Fixture checker', runtime: { kind: 'custom' },
+          primary: 'executionRuns', capabilities: { executionRuns: { open: ['create'], checkpoint: false, stop: true, workspaceWrites: 'deny' },
+            tools: { delivery: 'native_mcp' } } }, factory: () => ({ executionRuns: { open } }) } } });
+      const selectedAgent = { kind: 'agent' as const, identity: { pluginId: plugin.manifest.id, localId: 'checker' } };
+      const pluginRuntime = await createAuthoredAdmittedPluginRuntimeFixture({ happyHomeDir: homeDir, runtimeOptions: {
+        scopedActionRuntime: { credentials: installedCredentials, actionsSettingsProvider: { getActionsSettings: () => actionsSettings } },
+        resolveCurrentMachineId: () => workspace.machineId, externalActionHomeBinding: { serverId: 'home', serverIdentityId: 'srv_home' },
+        agentIsolation: { requesterIdentity: { kind: 'isolated', separationRequired: false, accountAutomation: true, requester: attribution },
+          read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
+      }, plugins: [{ manifest: plugin.manifest, files: {
+        'daemon.mjs': `let open; export function configure(callback) { open = callback; return { activate }; }
+          export function activate(api) { api.agents.register('checker', () => ({ executionRuns: { open } })); }`,
+      }, instantiateCommittedModule(module) {
+        if (typeof module.configure !== 'function') throw new Error('Native Agent boundary is unavailable');
+        return module.configure(open) as import('@/plugins/runtime/types').PluginDaemonModuleNamespace;
+      } }] });
+      const engineRegistry = await resolveCliEngineRegistry({ runtimeRegistry: pluginRuntime.registry });
+      const profileCatalog = await engineRegistry.resolveExecutionRunProfileCatalog({ resolveAgentIdentity: () => selectedAgent.identity });
+      const manager = new ExecutionRunHostBridge({ parentProvider: 'codex', cwd: homeDir, happyHomeDir: homeDir,
+        sendAcp: async () => {}, machineId: workspace.machineId, runtimeAccountId: custodianAccountId,
+        resolveExecutionRunProfileCatalog: () => ({ engineRegistry, profileCatalog }) });
+      const transport = createWorkflowRunMachineTransport({ runId, credentials: requesterCredentials,
+        requesterWorkAttributionV1: attribution, machineAdmission, boundary, isCurrent: async () => home.isHomeCurrent(),
+        transport: { machineId: workspace.machineId, async invoke(method, request, options) {
+          const bootstrap = options?.rpcContext?.requesterSessionBootstrap;
+          if (!bootstrap) throw new Error('Detached requester bootstrap was not admitted');
+          const ingress: RpcHandlerContext = { ...options?.rpcContext, signal: home.signal, localActionContext: options?.localActionContext };
+          const handlers = new Map<string, RpcHandler>();
+          registerExecutionRunActionRpcHandlers({ registerHandler: (name, handler) => { handlers.set(name, handler); } }, {
+            defaultSessionId: null, machineId: workspace.machineId, serverId: 'home', runtimeAccountId: custodianAccountId,
+            executor: createExecutionRunRpcActionExecutor({ manager, context: {
+              sessionId: null, cwd: homeDir, machineId: workspace.machineId, serverId: 'home', serverUrl: boundary.serverHttpBaseUrl,
+              runtimeAccountId: custodianAccountId, projectLaunchContext: { ingress, requester: { bootstrap, isCurrent: bootstrap.isCurrent },
+                isCurrent: bootstrap.isCurrent, resolveRuntime: async () => null },
+            }, policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+            isExecutionRunsEnabled: () => true }),
+          });
+          const handler = handlers.get(method);
+          if (!handler) throw new Error(`Run RPC was not registered: ${method}`);
+          return await handler(request, ingress);
+        } },
+      });
+      const deps = createCliActionDeps({ credentials: requesterCredentials, token: requesterCredentials.token,
+        sessionId: '', mode: 'plain', ctx: null, serverId: 'home', serverIdentityId: 'srv_home', serverHttpBaseUrl: boundary.serverHttpBaseUrl,
+        machineActionDirectTargetTransport: transport.transport });
+      onTestFinished(async () => { await manager.dispose(); await transport.dispose(); await pluginRuntime.dispose(); });
+      const h: ReturnType<typeof harness> = harness({ machineAdmission, comments: () => [selected, outside],
+        useReviewCommentListFilters: true, scmHead: () => runGit(repo, ['rev-parse', 'HEAD']),
+        scmComparison: async input => {
+          expect(input.cwd).toBe(repo);
+          const reply = ScmComparisonCaptureOutputSchema.parse(await runWithScmAccountScope(requester,
+            () => executeScmActionOperation({ actionId: 'scm.diffSummary.capture', input, workingDirectory: repo,
+              registry, authorizeSession: async sessionId => sessionId === undefined })));
+          if (selected.state !== 'resolved') return reply;
+          if (input.comparisonId) {
+            expect(input.comparisonId).toBe(capturedForCheck?.id);
+            openedForCheck = reply;
+          } else if (reply.success) {
+            capturedForCheck = reply.comparison;
+            if (pruned) {
+              const capturedOid = capturedForCheck.endpoints.after!;
+              const objectPath = runGit(repo, ['rev-parse', '--path-format=absolute', '--git-path', `objects/${capturedOid.slice(0, 2)}/${capturedOid.slice(2)}`]);
+              // Remove only this disposable fixture's captured snapshot before the host opens it for checking.
+              await unlink(objectPath);
+              expect(() => runGit(repo, ['show', `${capturedOid}:a.ts`])).toThrow();
+              expect(await readFile(file, 'utf8')).toContain('guarded = true');
+            }
+          }
+          return reply;
+        }, projectDirectory: repo,
+        additionalEngine: buildBackendTargetKeyV2(selectedAgent), requesterWorkAttributionV1: attribution, nativeDetachedRuns: deps,
+        session: async (id) => {
+          expect(id).toBe('fix');
+          selected = ReviewCommentV1Schema.parse({ ...selected, state: 'resolved', serverRevision: 2, transitions: [{
+            fromState: 'open', toState: 'resolved', transitionedAt: 2, serverRevision: 2,
+            transitionId: 'fix-transition',
+            transitionedBy: { kind: 'workflow', runId },
+          }] });
+          await writeFile(file, 'export const guarded = true;\n');
+          if (!workingTree) commit('Fix the missing guard');
+          return 'Fixed';
+        },
+      });
+      await h.admitReview(ReviewStartInputSchema.parse({ reviewers: [{ kind: 'engine', engineId: engine }], instructions: 'Find defects' }));
+      const caller = { kind: 'session' as const, sessionId: 'origin', starterDepth: 0, turnDepth: 0 };
+      const project = { machineId: workspace.machineId, directory: repo };
+      const participant = { kind: 'model', launch: { agentTarget, executionTarget: { serverId: 'home', machineId: workspace.machineId },
+        directory: { kind: 'path', path: repo } } };
+      const definition = buildImplementReviewFindingsWorkflowV1({ reviewId: 'review', groups: [[selected.id]], checkFix: true });
+      const start = await h.executeAction('workflow.run.start', {
+        runId, source: { kind: 'inline', definition: WorkflowDefinitionV1Schema.parse({ ...definition, blocks: [...definition.blocks, {
+          kind: 'step', id: 'ordinary-read-only',
+          document: { text: 'Try the same review actions without verification.', references: [], attachments: [] },
+          execution: { agentTarget: selectedAgent, executionTarget: { kind: 'detached_run' }, permissionMode: 'read-only' },
+          result: { kind: 'text' },
+        }] }) }, inputs: { implementer: participant, checker: { ...participant, launch: { ...participant.launch, agentTarget: selectedAgent } } },
+      }, {
+        surface: 'agent', serverId: 'home', authority: 'account_automation', actionCaller: caller, machineAdmission,
+        verifyMachineAdmissionCurrent: async () => true,
+        defaultSessionId: caller.sessionId, callerPermissionMode: 'default',
+        externalActionTarget: { kind: 'machine', machineId: workspace.machineId, project },
+        sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+        agentStartContext: { caller, baseline: { ...project, configuration: { permissionMode: 'default' } },
+          roles: {}, callerPermissionCeiling: 'default', ledSubtreeSessionIds: [], workDepthLimit: 4 },
+      });
+      expect(start, JSON.stringify(start)).toMatchObject({ ok: true, result: { admission: 'created' } });
+      expect(h.openRetainedSnapshot(runId).authorization.principal).toMatchObject({ kind: 'session', sessionId: 'origin' });
+      const run = await h.runRetained(runId);
+      if (nativeFailure) throw nativeFailure;
+      expect(run, JSON.stringify({ run, checkerOpened: checkerRunId !== undefined,
+        ordinaryReadOnlyChecked, failedSteps: h.store.list().filter(row => row.lifecycle === 'failed').map(row => [row.blockId, row.reason]) }))
+        .toMatchObject({ state: 'succeeded' });
+      const checker = h.launches.find(({ request }) => typeof request.instructions === 'string'
+        && request.instructions.includes('Review review findings:'));
+      expect(checker?.request.permissionMode).toBe('read_only');
+      if (!capturedForCheck?.endpoints.after) throw new Error('The checker comparison has no exact end');
+      const head = runGit(repo, ['rev-parse', 'HEAD']);
+      if (workingTree) expect(head).toBe(initialHead);
+      else expect(head).not.toBe(initialHead);
+      expect(capturedForCheck.id).not.toBe(initialEdition.id);
+      if (!pruned) expect(runGit(repo, ['show', `${capturedForCheck.endpoints.after}:a.ts`])).toContain('guarded = true');
+      const edition = { id: capturedForCheck.id, ...(workingTree ? {} : { commit: head }) };
+      const checkedFinding = { comparison: edition, bodyVersion: 1, expectedServerRevision: 2 };
+      const instructions = checker?.request.instructions;
+      if (typeof instructions !== 'string') throw new Error('Checker instructions are missing');
+      const opened = openedForCheck;
+      if (!opened) throw new Error('The SCM host did not report whether it could open the named edition');
+      let comparisonUnavailableReason: string | undefined;
+      if (pruned) {
+        expect(opened).toMatchObject({ success: false, errorCode: 'DIFF_UNAVAILABLE' });
+        if (opened.success) throw new Error('The missing Git snapshot opened');
+        comparisonUnavailableReason = `${opened.errorCode}: ${opened.error}`;
+        expect(instructions).toContain(comparisonUnavailableReason);
+        expect(instructions).toContain('Any suggestion is advisory.');
+      } else {
+        expect(opened).toMatchObject({ success: true, comparison: { id: edition.id } });
+        expect(instructions).toContain(head);
+        expect(instructions).toContain(workingTree ? capturedForCheck.endpoints.after : head);
+      }
+      expect(checker?.options?.runtimeAccountContext?.reviewVerification).toEqual({
+        reviewId: 'review', verify: true, commentIds: ['selected'],
+        ...(comparisonUnavailableReason ? { comparisonUnavailableReason } : { checkedFindings: { selected: checkedFinding } }),
+      });
+      const checkerFindings: unknown = JSON.parse(instructions.split('Review review findings:\n')[1] ?? 'null');
+      expect(checkerFindings).toMatchObject([{ id: selected.id, state: 'resolved', serverRevision: 2, body: selected.body }]);
+      expect(checkerFindings).toHaveLength(1);
+      expect(checkerRunId).toBeDefined();
+      if (!checkedFix || typeof checkedFix !== 'object' || !('ok' in checkedFix) || checkedFix.ok !== true) {
+        throw new Error(`The checker could not save its verdict: ${JSON.stringify(checkedFix)}`);
+      }
+      if (!('result' in checkedFix)) throw new Error('The checker did not return its saved advice');
+      const verdict = ReviewCommentActionOutputSchemasV1['reviews.comments.setDisposition'].parse(checkedFix.result).comment;
+      const priorComparison = { comparisonId: initialEdition.id, ...(workingTree ? {} : { reviewedHead: initialHead }) };
+      expect(readReviewFindingFixCheckV1(verdict, priorComparison)).toBeUndefined();
+      const fixCheck = readReviewFindingFixCheckV1(verdict, { comparisonId: edition.id });
+      expect(fixCheck).toEqual(selfCheck || pruned ? undefined : { kind: 'checked' });
+      const actorKey = `workflow:${runId}:executionRun:${checkerRunId}`;
+      const evidence = verdict.extensions?.['happier.review.suggestion-reasons'];
+      expect(evidence).toMatchObject({
+        [actorKey]: { value: { kind: 'already_fixed' }, ...(selfCheck || pruned ? {} : { checkedFinding }) },
+      });
+      if (selfCheck || pruned) expect(evidence).not.toHaveProperty([actorKey, 'checkedFinding']);
+      if (comparisonUnavailableReason) {
+        expect(verdict.dispositionNotes?.[actorKey]?.reason).toContain(comparisonUnavailableReason);
+      }
+      expect(checkerReopen, JSON.stringify(checkerReopen)).toMatchObject({ ok: true, result: { comment: { state: 'open' } } });
+      expect(checkerSuggestion, JSON.stringify(checkerSuggestion)).toMatchObject({ ok: true, result: { comment: { id: selected.id } } });
+      expect(ordinaryReadOnlyChecked).toBe(true);
+      const readAgain = createCliActionExecutor({ token: requesterCredentials.token, credentials: requesterCredentials, sessionId: '',
+        mode: 'plain', ctx: null, serverId: 'home', serverHttpBaseUrl: 'https://home.example.test', pluginActionExecutionOwner: 'current_process',
+        actionsSettingsProvider: { getActionsSettings: () => actionsSettings } });
+      const reread = await readAgain.execute('reviews.comments.get', { reviewId: 'review', commentId: selected.id }, {
+        surface: 'cli', authority: 'present_user',
+      });
+      if (!reread.ok) throw new Error(`The requester could not reopen the finding: ${JSON.stringify(reread)}`);
+      const roundTrip = ReviewCommentActionOutputSchemasV1['reviews.comments.get'].parse(reread.result).comment;
+      expect(roundTrip).toMatchObject({ accountId: requester, state: 'open', serverRevision: 5,
+        dispositions: { [`workflow:${runId}:executionRun:${checkerRunId}`]: 'suggest_ignore' },
+      });
+      if (comparisonUnavailableReason) {
+        expect(roundTrip.dispositionNotes?.[actorKey]?.reason).toContain(comparisonUnavailableReason);
+      }
+      expect(roundTrip.transitions.at(-1)).toMatchObject({ fromState: 'resolved', toState: 'open', reason,
+        transitionedBy: { kind: 'workflow', runId, executionRunId: checkerRunId } });
+
+      const verifiedReview = harness({ reviewCounts: { total: 0, needsDecision: 0 } });
+      const reviewers = [{ kind: 'engine' as const, engineId: engine }];
+      await expect(verifiedReview.run(builtin('review-and-converge'), { reviewers, steps: [
+        { kind: 'review', reviewers, instructions: 'Find defects' },
+        { kind: 'verify', reviewers, instructions: 'Verify persisted findings' },
+      ] })).resolves.toMatchObject({ state: 'succeeded' });
+      const [review, judge] = verifiedReview.launches.filter(({ request }) => request.intent === 'review');
+      const { reviewId } = ReviewRoundBindingV1Schema.parse(
+        (judge?.request.intentInput as { reviewRound?: unknown } | undefined)?.reviewRound,
+      );
+      expect(review?.options).not.toHaveProperty('reviewVerification');
+      expect(judge?.request.permissionMode).toBe('read_only');
+      expect(judge?.options?.reviewVerification).toEqual({ reviewId, verify: true });
+    });
+
   it('verifies an authored pass in the selected Session and saves its suggestion without another panel', async () => {
     let comment = ReviewCommentV1Schema.parse({ v: 1, id: 'finding', accountId: 'account', reviewId: 'review',
       findingIdentity: 'a'.repeat(64),
@@ -2539,6 +4291,120 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(h.commentReads).toEqual([{ actionId: 'reviews.comments.list' }]);
     expect(h.events).not.toContain('check');
   });
+  it.each(['admitted assignment', 'authored Workflow'] as const)('checks a Try it Session against the %s', async (assignment) => {
+    const writes: unknown[] = [];
+    const inputs: Array<{ sessionId: string; text: string; scope: ReviewVerificationScopeV1 | undefined }> = [];
+    let sessionNumber = 0;
+    const comment = ReviewCommentV1Schema.parse({ v: 1, id: 'tester-finding', accountId: 'account', reviewId: 'review',
+      findingIdentity: 'b'.repeat(64), workspace: { machineId: 'machine', path: '/repo' }, sessionId: 'tester-session',
+      body: 'Saved filter disappeared', bodyVersion: 1, edits: [], flags: {}, dispositions: {}, threadId: 'tester-finding', transitions: [],
+      anchor: { kind: 'finding', runId: 'builtin-run', findingId: 'filter' }, snapshot: { kind: 'none', capturedAt: 1 },
+      author: { kind: 'workflow', runId: 'builtin-run' }, state: 'proposed', serverRevision: 1, createdAt: 1, updatedAt: 1 });
+    const address = { scenarioId: 'filters', stepId: 'reopen', targetId: 'phone', occurrence: 1, attempt: 1 };
+    const h = harness({ freshSessionId: () => `tester-session-${++sessionNumber}`,
+      sessionInputEnqueue: async request => {
+        inputs.push({ sessionId: request.sessionId, text: request.text, scope: request.reviewVerification });
+        return { status: 'accepted', localId: `tester-input-${inputs.length}` };
+      },
+      readTryItView: async () => ({ recordings: [], actions: [{
+        requestId: 'host-failure', actionId: 'browser.automation.check', status: 'succeeded',
+        check: { met: false, expected: 'Saved filter', observed: 'All statuses' },
+      }] }),
+      session: (stepId) => {
+        const failed = stepId === 'step-1-reviewer-1';
+        const targetId = failed ? 'phone' : 'desktop';
+        return { reviewOutcome: 'complete', summary: 'Tried saved filters', findings: failed ? [{
+          id: 'filter', title: 'Saved filter disappeared', summary: 'The saved filter was missing after reopen.',
+          severity: 'high', category: 'correctness', tryItStep: address,
+        }] : [], questions: [], assumptions: [],
+        tryIt: { scenarios: [{ scenarioId: 'filters', title: 'Saved filters', steps: [
+          { stepId: 'open', title: 'Open filters', targetId, verdict: 'passed', requestIds: [] },
+          { stepId: 'reopen', title: 'Reopen Ledger', targetId, verdict: 'passed',
+            requestIds: failed ? ['host-failure', 'unknown-request'] : [] },
+          { stepId: 'unassigned', title: 'Unassigned size', targetId: failed ? 'desktop' : 'phone',
+            verdict: 'failed', requestIds: ['host-failure'] },
+        ] }], notCovered: ['Export'] } };
+      },
+      commentWrite: async (_actionId, input) => { writes.push(input); return { comment }; },
+    });
+    const reviewer = { kind: 'model', launch: { executionTarget: { serverId: 'home', machineId: 'machine' },
+      directory: { kind: 'path', path: '/repo' }, agentTarget, permissionMode: 'yolo' } };
+    const step = { kind: 'try', instructions: 'Try saved filters',
+      reviewers: [{ ...reviewer, targetIds: ['phone'] }, { ...reviewer, targetIds: ['desktop'] }],
+      tryIt: { app: { url: 'https://ledger.example.test' }, targets: [
+        { targetId: 'phone', kind: 'browser', viewport: { width: 412, height: 839 } },
+        { targetId: 'desktop', kind: 'browser', viewport: { width: 1920, height: 1080 } },
+      ] } };
+    const request = { sessionId: 'origin', cwd: workspace.directory, scope: 'repository',
+      reviewers: [reviewer], instructions: 'Try the app', steps: [step] };
+    const reviewInput = ReviewStartInputSchema.parse(request);
+    for (const targetIds of [[], ['unknown']]) {
+      expect(ReviewStartInputSchema.safeParse({ ...request, steps: [{ ...step, reviewers: [{ ...reviewer, targetIds }] }] }).success).toBe(false);
+    }
+    expect(ReviewStartInputSchema.safeParse({ ...request, reviewers: [{ ...reviewer, targetIds: ['phone'] }] }).success).toBe(false);
+    expect(ReviewStartInputSchema.safeParse({ ...request, steps: [
+      { kind: 'verify', instructions: step.instructions, reviewers: step.reviewers },
+    ] }).success).toBe(false);
+    const ui = { surface: 'ui', serverId: 'home', authority: 'present_user', callerPermissionMode: 'read-only',
+      defaultSessionId: 'origin', defaultSessionMachineId: workspace.machineId,
+      externalActionTarget: { kind: 'session', sessionId: 'origin' },
+    } as const;
+    if (assignment === 'authored Workflow') {
+      const binding = await h.admitReview(reviewInput);
+      const built = reviewComposition.buildReviewStepsWorkflowV1(reviewInput, binding);
+      await expect(h.run(built.definition, built.inputs)).rejects.toThrow('"reason":"review_output_unavailable"');
+      expect(inputs).toEqual([]);
+      expect(h.store.list()).toContainEqual(expect.objectContaining({
+        blockId: 'step-1-reviewer-1', lifecycle: 'failed', reason: 'invalid_reference_scope',
+      }));
+      return;
+    }
+    const start = await h.executeAction('review.start', reviewInput, ui);
+    expect(start, JSON.stringify(start)).toMatchObject({ ok: true, result: { admission: 'created' } });
+    if (!start.ok) throw new Error('Try it start declined');
+    const { run, reviewRound } = start.result as { run: { id: string }; reviewRound: unknown };
+    const binding = ReviewRoundBindingV1Schema.parse(reviewRound);
+    await expect(h.runRetained(run.id)).resolves.toMatchObject({ state: 'succeeded' });
+    const outcomes = [
+      { reviewerId: 'step-1-reviewer-1', tryIt: { targets: [{ targetId: 'phone' }], steps: [{ verdict: 'passed' },
+        { stepId: 'reopen', verdict: 'failed', actions: [{ requestId: 'host-failure' }],
+          expected: 'Saved filter', observed: 'All statuses', reason: expect.stringContaining('unknown-request') }],
+        notCovered: ['Export'] } },
+      { reviewerId: 'step-1-reviewer-2', tryIt: { targets: [{ targetId: 'desktop' }],
+        steps: [{ verdict: 'passed' }, { stepId: 'reopen', verdict: 'passed' }] } },
+    ];
+    expect((await h.readReview(binding.reviewId))?.rounds[0]?.reviewerOutcomes).toMatchObject(outcomes);
+    const prompts = inputs.map(input => input.text);
+    expect(prompts).toEqual(expect.arrayContaining([
+      expect.stringContaining('"targetId":"phone","kind":"browser","viewport":{"width":412,"height":839}'),
+      expect.stringContaining('"targetId":"desktop","kind":"browser","viewport":{"width":1920,"height":1080}'),
+    ]));
+    for (const prompt of prompts) expect(prompt.includes('"targetId":"phone"') && prompt.includes('"targetId":"desktop"')).toBe(false);
+    expect(inputs).toHaveLength(2);
+    for (const { sessionId, text, scope } of inputs) {
+      const match = text.match(/^Try only these targets in this Session's Browser: (.+)[.]$/m);
+      if (!match) throw new Error('Try it prompt did not name the assigned Browser target');
+      const targets: Array<{ viewId: string }> = JSON.parse(match[1]!);
+      expect(scope).toEqual({ reviewId: binding.reviewId, verify: true, tryIt: {
+        browserSessionId: sessionId, origin: 'https://ledger.example.test', viewIds: targets.map(target => target.viewId),
+      } });
+    }
+    expect(writes).toEqual([expect.objectContaining({ evidence: expect.arrayContaining([{
+      kind: 'tryIt', ...binding, ...address, reviewerId: 'step-1-reviewer-1',
+    }]) })]);
+
+    const next = await h.executeAction('review.new_round', { runId: run.id, continuedReviewId: binding.reviewId },
+      { ...ui, externalActionTarget: { kind: 'machine', machineId: workspace.machineId } });
+    expect(next, JSON.stringify(next)).toMatchObject({ ok: true, result: { admission: 'created' } });
+    if (!next.ok) throw new Error('Try it continuation declined');
+    await h.store.commitFrontier({ nextBlockOrdinal: 0 });
+    await expect(h.runRetained((next.result as { run: { id: string } }).run.id)).resolves.toMatchObject({ state: 'succeeded' });
+    expect((await h.readReview(binding.reviewId))?.rounds).toMatchObject([
+      { ordinal: binding.roundOrdinal, reviewerOutcomes: outcomes },
+      { ordinal: binding.roundOrdinal + 1, reviewerOutcomes: outcomes },
+    ]);
+  });
+
   it('finishes executable coverage while a required human verdict remains visible without a Workflow hold', async () => {
     const principal = { kind: 'account' as const, accountId: 'account' };
     const h = harness({ reviewCounts: { total: 0, needsDecision: 0 }, reviewRequests: [
@@ -2558,17 +4424,39 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         needsYou: { needsYou: true, requestedVerdict: true } } },
     });
   });
-  it('materializes a selected model reviewer finding before reporting completed coverage', async () => {
+  it.each([{ hitLimit: false, expected: 'completed' }, { hitLimit: true, expected: 'partial' }] as const)(
+    'materializes a Session reviewer finding and reopens its $expected coverage', async ({ hitLimit, expected }) => {
     const writes: unknown[] = [];
     const comment = ReviewCommentV1Schema.parse({ v: 1, id: 'model-finding', accountId: 'account', reviewId: 'review',
       findingIdentity: 'b'.repeat(64), workspace: { machineId: 'machine', path: '/repo' }, sessionId: 'model-session',
       body: 'Unchecked input', bodyVersion: 1, edits: [], flags: {}, dispositions: {}, threadId: 'model-finding', transitions: [],
       anchor: { kind: 'line', filePath: 'a.ts', line: 1 }, snapshot: { kind: 'none', capturedAt: 1 },
       author: { kind: 'workflow', runId: 'builtin-run' }, state: 'proposed', serverRevision: 1, createdAt: 1, updatedAt: 1 });
+    const finding = { id: 'input', title: 'Unchecked input', summary: 'Validate before reading.', severity: 'high',
+      category: 'correctness', filePath: 'a.ts', startLine: 1 };
     const h = harness({ freshSessionId: 'model-session', reviewCounts: () => ({ total: writes.length, needsDecision: writes.length }),
+      comments: () => writes.length ? [comment] : [],
       session: () => ({ reviewOutcome: 'complete', summary: 'One defect', overviewMarkdown: 'One defect.',
-        findings: [{ id: 'input', title: 'Unchecked input', summary: 'Validate before reading.', severity: 'high',
-          category: 'correctness', filePath: 'a.ts', startLine: 1 }], questions: [], assumptions: [] }),
+        findings: [finding], questions: [], assumptions: [] }),
+      ...(hitLimit ? { sessionInputResult: async (sessionId, localId) => {
+        const answer = { seq: 2, id: 'review-answer', content: { t: 'plain' as const, v: {
+          role: 'agent', content: { type: 'acp', agentId: 'codex',
+            data: { type: 'text', text: `{"findings":[${JSON.stringify(finding)}` } },
+        } } };
+        const laterAnswer = { ...answer, seq: 4, id: 'other-turn-answer', content: { ...answer.content, v: {
+          ...answer.content.v, content: { ...answer.content.v.content, data: { type: 'text', text: 'A later unowned answer' } },
+        } } };
+        const outcome = await readAssistantTurnOutcomeAfterCurrentUserTurn({
+          localId, materializedSeq: 1, hostTurn: { turnId: 'review-turn', status: 'failed', startedAt: 1, updatedAt: 3,
+            transcriptAnchors: { startUserMessageSeq: 1, endSeqInclusive: 3, finalAssistantMessageSeq: 2 },
+            lastRuntimeIssue: { v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+              code: AGENT_TURN_OUTPUT_LIMIT, occurredAt: 3 },
+          },
+          transcript: { openContent: content => content.t === 'plain' ? content.v : null,
+            readPage: async ({ afterSeq }) => [answer, laterAnswer].filter(row => row.seq > afterSeq) },
+        });
+        return outcome.kind === 'failed' ? outcome : resultFromAssistantTurnOutcome(outcome, { serverId: 'home', sessionId });
+      } } : {}),
       commentWrite: async (actionId, input) => {
         expect(actionId).toBe('reviews.comments.create');
         writes.push(input);
@@ -2581,13 +4469,274 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     const composed = reviewComposition.buildReviewStepsWorkflowV1(reviewInput, binding);
     const run = await h.run(composed.definition, composed.inputs);
     expect(run, JSON.stringify(h.store.list())).toMatchObject({ state: 'succeeded', finalOutput: binding });
-    expect((await h.readReview(binding.reviewId))?.rounds[0]?.state).toBe('completed');
+    expect((await h.readReview(binding.reviewId))?.rounds[0]).toMatchObject({ state: expected,
+      reviewerOutcomes: [{ outcome: expected,
+        ...(hitLimit ? { reason: { errorCode: AGENT_TURN_OUTPUT_LIMIT, reviewOutcome: 'partial' } } : {}) }] });
+    await expect(h.executeAction('reviews.comments.list', { reviewId: binding.reviewId }, { surface: 'ui' }))
+      .resolves.toMatchObject({ ok: true, result: { items: [{ id: 'model-finding' }] } });
     expect(writes).toEqual([expect.objectContaining({ reviewId: 'review', sessionId: 'model-session',
       appearance: expect.objectContaining({ roundOrdinal: 1, reviewerId: 'step-1-reviewer-1', machineId: 'machine' }) })]);
     expect(h.launches).toEqual([]);
     expect(h.sessionTargets).toEqual(['model-session']);
     expect(h.aggregateReads).toEqual([]);
   });
+  it.each([
+    { source: 'own saved Workflow', confirmedCostWarning: false },
+    { source: 'own saved Workflow', confirmedCostWarning: true },
+    { source: 'colleague’s saved Workflow', confirmedCostWarning: true },
+    { source: 'trigger set to Ask', confirmedCostWarning: true },
+    { source: 'open approval', confirmedCostWarning: false },
+    { source: 'open approval', confirmedCostWarning: true },
+  ])('runs a saved Review with the requester policy for $source (legacy option $confirmedCostWarning)',
+    async ({ source, confirmedCostWarning }) => {
+    await withDeepSecSpawn(async ({ accountId, directory, bin, native, assertSpawned, assertReadOnlyRefusal }) => {
+      const replayOpenApproval = source === 'open approval';
+      let approval: Parameters<NonNullable<ActionExecutorDeps['approvalsCreate']>>[0]['request'] | null = null;
+      const artifactId = 'retained-review-approval';
+      const approvalsCreate = vi.fn<NonNullable<ActionExecutorDeps['approvalsCreate']>>(async ({ request }) => {
+        approval = structuredClone(request);
+        return { artifactId };
+      });
+      const definition = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, inputs: [],
+        blocks: [{ kind: 'action', id: 'review', actionId: 'review.start', input: {
+          target: { kind: 'literal', value: { kind: 'detached' } },
+          scope: { kind: 'literal', value: 'repository' },
+          instructions: { kind: 'literal', value: 'Review the repository.' },
+          ...(replayOpenApproval ? { newRoundCostConsent: { kind: 'literal', value: confirmedCostWarning } } : {}),
+          reviewers: { kind: 'literal', value: [
+            { kind: 'engine', engineId: deepSecEngine.engineId, connectedServices: null, options: { confirmedCostWarning, mode: 'repository_security_audit',
+              preferredExecutablePath: join(bin, 'deepsec') }, runnerAgentTarget: otherAgentTarget },
+            ...(!replayOpenApproval ? [{ kind: 'engine', engineId: otherEngine }] : []),
+          ] },
+        } }] });
+      const h = harness({ accountId, projectDirectory: directory, nativeDetachedRuns: native, deepSecEngine, approvalsCreate,
+        ...(replayOpenApproval ? {
+          // A configured Ask uses the same durable carrier the removed cost Ask used.
+          actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {
+            'review.start': { approvalRequiredSurfaces: ['agent', 'ui'] },
+          } }),
+          approvalsGet: async () => approval,
+          approvalsUpdate: async ({ request }) => {
+            approval = structuredClone(request);
+            return { ok: true };
+          },
+        } : {}),
+        savedDefinition: async ({ definitionId }) => ({
+        definitionId, revision: { headerVersion: 1, bodyVersion: 1 }, definition, metadata: { title: 'Saved Review' },
+        savedBy: source === 'colleague’s saved Workflow' ? { kind: 'person', accountId: 'colleague' }
+          : { kind: source === 'trigger set to Ask' ? 'person' : 'agent', accountId },
+      }) });
+      const target = { kind: 'machine', machineId: defaultWorkspace.machineId,
+        project: { machineId: defaultWorkspace.machineId, directory } } as const;
+      const startSaved = (runId: string, requestId: string, caller: Pick<ActionExecutorContext,
+        'surface' | 'authority' | 'agentStartContext' | 'sessionAgentSpawnPolicyV1'>) => {
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: requestId,
+          binding: { serverIdentityId: 'home', accountId, custodianAccountId: accountId,
+            authentication: { kind: 'account', tokenEpoch: 0 }, machineId: target.machineId, installationId: 'installation',
+            requestId, requestEnvelopeDigest: 'a'.repeat(43), accountEncryptionMode: 'plain',
+            target, admittedMachineRole: 'manage', actionId: 'workflow.run.start' } });
+        return h.executeAction('workflow.run.start', {
+          runId, source: { kind: 'saved', definitionId: 'saved-review', revision: { headerVersion: 1, bodyVersion: 1 } },
+          executionTarget: { kind: 'detached_run' },
+        }, { ...caller, callerPermissionMode: 'default', actionCaller: { kind: 'host' },
+          runtimeAccountId: accountId, serverId: 'home', serverIdentityId: 'home', actionRequestId: requestId,
+          externalActionTarget: target, externalActionExecutionAuthorization: { ...authorization, requesterAccountProjection: {
+            accountId, serverId: 'home', accountEncryptionMode: 'plain',
+            projectAccountRowCipher: createProjectAccountRowCipherV1({ mode: 'plain', material: null,
+              randomBytes: () => { throw new Error('Plain Account needs no keys'); } }),
+            isCurrent: async () => true, readArtifact: async () => null,
+          } },
+        });
+      };
+      const requestId = 'project-review-start';
+      const started = await startSaved('00000000-0000-4000-8000-000000000a31', requestId,
+        { surface: 'ui', authority: 'present_user' });
+      expect(started, JSON.stringify(started)).toMatchObject({ ok: true, result: { admission: 'created' } });
+      if (!started.ok) throw new Error('Saved Workflow admission failed');
+      const { run } = started.result as { run: { id: string } };
+      const retained = h.openRetainedSnapshot(run.id);
+      expect(retained.origin?.authenticatedStarterV1).toMatchObject({ requestRef: requestId,
+        requester: { accountId, serverId: 'home' } });
+      if (source === 'trigger set to Ask') {
+        // The scheduler hands off this accepted origin for a trigger whose steps must ask.
+        await h.runAccepted({ ...retained, source: { kind: 'automation', automationId: 'ask-trigger',
+          definitionId: 'saved-review', revision: { headerVersion: 1, bodyVersion: 1 }, savedBy: { kind: 'person', accountId } },
+        origin: { ...retained.origin!, triggerAsks: true, actionPolicy: { authority: 'account_automation' } } }, false, run.id);
+      } else {
+        await h.runRetained(run.id);
+      }
+      if (replayOpenApproval) {
+        expect(approval).toMatchObject({ status: 'open', actionId: 'review.start',
+          actionArgs: { newRoundCostConsent: confirmedCostWarning,
+            reviewers: [{ options: { confirmedCostWarning } }] },
+          executionOriginV1: { accountId, caller: { kind: 'workflowRun', runId: run.id,
+            authenticatedStarterV1: { requestRef: requestId, requester: { accountId, serverId: 'home' } },
+          } },
+        });
+        expect(h.launches).toEqual([]);
+
+        const decision = await h.executeAction('approval.request.decide', { artifactId, decision: 'approve' },
+          { surface: 'ui', authority: 'present_user', serverId: 'home', serverIdentityId: 'home', runtimeAccountId: accountId,
+            runtimeActionMachineId: target.machineId });
+        expect(decision, JSON.stringify(decision))
+          .toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+        await assertSpawned();
+        expect(approvalsCreate).toHaveBeenCalledOnce();
+        return;
+      }
+      if (source === 'own saved Workflow') {
+        await assertSpawned();
+      } else {
+        await assertReadOnlyRefusal();
+      }
+      expect(approvalsCreate).not.toHaveBeenCalled();
+    });
+  });
+
+  it('runs a multi-reviewer Review and reopens its older Workflow snapshot without a cost approval', async () => {
+    await withDeepSecSpawn(async ({ accountId, directory, bin, native, assertSpawned }) => {
+      const approvalsCreate = vi.fn(async () => ({ artifactId: 'unexpected-review-approval' }));
+      const h = harness({ accountId, projectDirectory: directory, deepSecEngine,
+        nativeDetachedRuns: native, approvalsCreate,
+        prepareWorkspace: input => prepareWorkflowAcceptedWorkspaceTarget({ ...input,
+          pathIsDirectory: async () => true,
+          inspectLocation: async () => ({ inspection: { rootPath: directory } }),
+        }),
+      });
+      const ui = (actionId: 'review.start' | 'review.new_round', requestId: string): ActionExecutorContext => {
+        const target = actionId === 'review.start' ? { kind: 'session', sessionId: 'origin' } as const
+          : { kind: 'machine', machineId: defaultWorkspace.machineId } as const;
+        const account = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: requestId,
+          binding: { serverIdentityId: 'home', accountId, custodianAccountId: accountId,
+            authentication: { kind: 'account', tokenEpoch: 0 }, machineId: defaultWorkspace.machineId, installationId: 'installation',
+            requestId, requestEnvelopeDigest: 'a'.repeat(43), accountEncryptionMode: 'plain',
+            target, admittedMachineRole: 'manage', actionId } });
+        return { surface: 'ui', serverId: 'home', serverIdentityId: 'home', runtimeAccountId: accountId,
+          authority: 'present_user', callerPermissionMode: 'default', actionRequestId: requestId,
+          actionCaller: { kind: 'host' }, defaultSessionId: 'origin', defaultSessionMachineId: defaultWorkspace.machineId,
+          externalActionTarget: target,
+          actionRequestAttributionV1: { requestRef: requestId, requester: { serverId: 'home', accountId },
+            persona: { serverId: 'home', sessionId: 'origin' }, origin: null },
+          externalActionExecutionAuthorization: { ...account, requesterAccountProjection: {
+            accountId, serverId: 'home', accountEncryptionMode: 'plain',
+            projectAccountRowCipher: createProjectAccountRowCipherV1({ mode: 'plain', material: null,
+              randomBytes: () => { throw new Error('Plain Account needs no keys'); } }),
+            isCurrent: async () => true, readArtifact: async () => null,
+          } },
+        };
+      };
+      const startReview = (requestId: string, then: 'report' | 'fix') => h.executeAction('review.start', {
+        sessionId: 'origin', cwd: directory, scope: 'repository', instructions: 'Review the repository.', then,
+        sourceSession: { serverId: 'home', sessionId: 'origin' },
+        reviewers: [{ kind: 'engine', engineId: deepSecEngine.engineId, connectedServices: null, options: { confirmedCostWarning: true,
+          mode: 'repository_security_audit', preferredExecutablePath: join(bin, 'deepsec') },
+          runnerAgentTarget: otherAgentTarget },
+        { kind: 'engine', engineId: otherEngine }],
+      }, ui('review.start', requestId));
+      const result = await startReview('app-review-start', 'report');
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { admission: 'created' } });
+      if (!result.ok) throw new Error('Review admission failed');
+      const { run } = result.result as { run: { id: string } };
+      const runRound = async (id: string, nativeSlot = 'step-1-reviewer-1') => {
+        await h.store.commitFrontier({ nextBlockOrdinal: 0 });
+        await h.runRetained(id);
+        const reviewer = h.store.list().find(row => row.runId === id && row.blockId === nativeSlot);
+        expect(reviewer?.lifecycle, JSON.stringify({ reason: reviewer?.reason, failure: reviewer?.failureCause, output: reviewer?.result })).toBe('completed');
+      };
+      const startedSnapshot = h.openRetainedSnapshot(run.id);
+      expect(startedSnapshot.approvedOperation).toBeUndefined();
+      expect(startedSnapshot.inputs.reviewInput).not.toHaveProperty('reviewers.0.options.confirmedCostWarning');
+      await runRound(run.id);
+      expect(approvalsCreate).not.toHaveBeenCalled();
+      await assertSpawned();
+
+      const next = await h.executeAction('review.new_round', { runId: run.id, costConsent: false },
+        ui('review.new_round', 'app-review-next-round'));
+      expect(next, JSON.stringify(next)).toMatchObject({ ok: true, result: { admission: 'created' } });
+      if (!next.ok) throw new Error('New Review round admission failed');
+      const nextRunId = (next.result as { run: { id: string } }).run.id;
+      const snapshot = h.openRetainedSnapshot(nextRunId);
+      // Restore the required result binding written by the previous Review graph producer.
+      const withLegacyRoundBinding = (definition: WorkflowDefinitionV1): WorkflowDefinitionV1 => ({
+        ...definition,
+        blocks: definition.blocks.map(block => block.kind === 'parallel' ? {
+          ...block,
+          branches: block.branches.map(branch => ({
+            ...branch,
+            blocks: branch.blocks.map(leaf => leaf.kind === 'action' && leaf.actionId === 'review.start' ? {
+              ...leaf,
+              input: { ...leaf.input, newRoundCostConsent: { kind: 'result',
+                producer: { blockId: 'prepare', scope: { kind: 'outer', levels: 1 } }, path: ['newRoundCostConsent'] } },
+            } : leaf),
+          })),
+        } : block),
+      });
+      h.retainSnapshot(nextRunId, { ...snapshot, definition: withLegacyRoundBinding(snapshot.definition),
+        authoredDefinition: withLegacyRoundBinding(snapshot.authoredDefinition) });
+      await runRound(nextRunId);
+      expect(approvalsCreate).not.toHaveBeenCalled();
+      await assertSpawned(2);
+      expect(h.openRetainedSnapshot(nextRunId).inputs.previousRoundContext).not.toHaveProperty('costConsent');
+
+      const changedReviewers = {
+        'step-1-reviewer-1': { kind: 'engine', engineId: otherEngine },
+        'step-1-reviewer-2': { kind: 'engine', engineId: deepSecEngine.engineId, connectedServices: null,
+          options: { mode: 'repository_security_audit', preferredExecutablePath: join(bin, 'deepsec') }, runnerAgentTarget: otherAgentTarget },
+      };
+      const { reviewId: continuedReviewId } = ReviewRoundBindingV1Schema.parse(h.openRetainedSnapshot(run.id).inputs.reviewRound);
+      const changed = await h.executeAction('review.new_round', { runId: nextRunId, continuedReviewId, costConsent: true, reviewers: changedReviewers },
+        ui('review.new_round', 'app-review-changed-round'));
+      expect(changed, JSON.stringify(changed)).toMatchObject({ ok: true, result: { admission: 'created' } });
+      if (!changed.ok) throw new Error('Changed Review round admission failed');
+      const changedRunId = (changed.result as { run: { id: string } }).run.id;
+      await runRound(changedRunId, 'step-1-reviewer-2');
+      expect(approvalsCreate).not.toHaveBeenCalled();
+      await assertSpawned(3);
+
+      const another = await h.executeAction('review.new_round', { runId: changedRunId, continuedReviewId, reviewers: changedReviewers },
+        ui('review.new_round', 'app-review-round-without-legacy-option'));
+      expect(another, JSON.stringify(another)).toMatchObject({ ok: true, result: { admission: 'created' } });
+      if (!another.ok) throw new Error('Review round admission failed');
+      const anotherRunId = (another.result as { run: { id: string } }).run.id;
+      await runRound(anotherRunId, 'step-1-reviewer-2');
+      expect(approvalsCreate).not.toHaveBeenCalled();
+      await assertSpawned(4);
+
+      const improve = await startReview('app-review-improve', 'fix');
+      expect(improve, JSON.stringify(improve)).toMatchObject({ ok: true, result: { admission: 'created' } });
+      if (!improve.ok) throw new Error('Review Improve admission failed');
+      const improveRunId = (improve.result as { run: { id: string } }).run.id;
+      await runRound(improveRunId);
+      expect(approvalsCreate).not.toHaveBeenCalled();
+      await assertSpawned(5);
+    });
+  });
+
+  it('reopens only the Workflow reviewer that used the truncated transcript as partial', async () => {
+    const transcript = vi.fn<NonNullable<ActionExecutorDeps['sessionTranscriptGet']>>(async ({ sessionId }) => ({
+      ok: true, sessionId, items: [], nextCursor: null, hasMore: false,
+      diagnostics: { rawRowsScanned: 1, pagesFetched: 1, scanLimitReached: false, payloadTruncations: 1 },
+    }));
+    const h = harness({ sessionTranscriptGet: transcript });
+    const result = await h.executeAction('review.start', {
+      sessionId: 'origin', cwd: workspace.directory, scope: 'repository', instructions: 'Review the repository.',
+      sourceSession: { serverId: 'home', sessionId: 'origin' },
+      reviewers: [{ kind: 'engine', engineId: engine, includeSessionTranscript: true },
+        { kind: 'engine', engineId: otherEngine }],
+    }, { surface: 'ui', serverId: 'home', authority: 'present_user', callerPermissionMode: 'read-only',
+      defaultSessionId: 'origin', defaultSessionMachineId: workspace.machineId,
+      externalActionTarget: { kind: 'session', sessionId: 'origin' } });
+    expect(result).toMatchObject({ ok: true, result: { admission: 'created' } });
+    if (!result.ok) throw new Error('Review admission failed');
+    const { run, reviewRound } = result.result as { run: { id: string }; reviewRound: { reviewId: string } };
+    await expect(h.runRetained(run.id)).resolves.toMatchObject({ state: 'succeeded' });
+    expect(transcript).toHaveBeenCalledTimes(1);
+    expect((await h.readReview(reviewRound.reviewId))?.rounds[0]?.reviewerOutcomes).toMatchObject([
+      { reviewerId: 'step-1-reviewer-1', outcome: 'partial' },
+      { reviewerId: 'step-1-reviewer-2', outcome: 'completed' },
+    ]);
+  });
+
   it('runs a Review Workflow again in a fresh round and preserves settled evidence', async () => {
     const published: { roundOrdinal: number; summary: string }[] = [];
     let answer: unknown = 'not a review';
@@ -2610,7 +4759,13 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       throw new Error(`Unexpected Session wire read: ${url}`);
     });
     onTestFinished(() => { get.mockRestore(); });
-    const h = harness({ freshSessionId: sessionId, sessionInputEnqueue: enqueueWorkflowSessionInput,
+    const transcript = vi.fn<NonNullable<ActionExecutorDeps['sessionTranscriptGet']>>(async ({ sessionId: sourceId }) => ({
+      ok: true, sessionId: sourceId, items: [{ id: 'source-reply', semanticRole: 'assistant', role: 'assistant',
+        kind: 'message', createdAt: 1, text: `OMITTED FIRST ${'x'.repeat(MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES)} RETAINED TAIL` }],
+      nextCursor: null, hasMore: false,
+      diagnostics: { rawRowsScanned: 1, pagesFetched: 1, scanLimitReached: false, payloadTruncations: 0 },
+    }));
+    const h = harness({ freshSessionId: sessionId, sessionTranscriptGet: transcript,
       session: () => answer,
       commentWrite: async (_actionId, input) => {
         const finding = input as { reviewId: string; body: string; appearance: { roundOrdinal: number } };
@@ -2629,7 +4784,8 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     } as const;
     const start = await h.executeAction('review.start', {
       sessionId: 'origin', cwd: workspace.directory, scope: 'repository', instructions: 'Review this repository read-only.',
-      reviewers: [{ kind: 'model', launch: { executionTarget: { serverId: 'home', machineId: workspace.machineId },
+      sourceSession: { serverId: 'home', sessionId: 'origin' },
+      reviewers: [{ kind: 'model', includeSessionTranscript: true, launch: { executionTarget: { serverId: 'home', machineId: workspace.machineId },
         directory: { kind: 'path', path: workspace.directory }, agentTarget, permissionMode: 'read-only' } }],
     }, ui);
     expect(start, JSON.stringify(start)).toMatchObject({ ok: true, result: { admission: 'created' } });
@@ -2668,14 +4824,18 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     setFinding('Check the input bounds.');
     const secondRunId = '00000000-0000-4000-8000-000000000bef';
     const second = await runAgain(initialRun.id, secondRunId);
-    expect(second).toMatchObject([{ ordinal: 1, state: 'failed' }, { ordinal: 2, state: 'completed' }]);
+    expect(h.sessionInputs[1]?.text).toContain('RETAINED TAIL');
+    expect(h.sessionInputs[1]?.text).not.toContain('OMITTED FIRST');
+    expect(second).toMatchObject([{ ordinal: 1, state: 'failed' }, { ordinal: 2, state: 'partial',
+      reviewerOutcomes: [{ reviewerId: 'step-1-reviewer-1', outcome: 'partial' }] }]);
     expect(second?.[0]).toEqual(failed);
     expect(published).toEqual([{ roundOrdinal: 2, summary: expect.stringContaining('Check the input bounds.') }]);
 
     setFinding('Handle the empty input.');
     const third = await runAgain(secondRunId, '00000000-0000-4000-8000-000000000bf0', true);
-    expect(third).toMatchObject([{ ordinal: 1, state: 'failed' }, { ordinal: 2, state: 'completed' },
-      { ordinal: 3, state: 'completed' }]);
+    expect(third).toMatchObject([{ ordinal: 1, state: 'failed' }, { ordinal: 2, state: 'partial' },
+      { ordinal: 3, state: 'partial', reviewerOutcomes: [{ reviewerId: 'step-1-reviewer-1', outcome: 'partial' }] }]);
+    expect(transcript).toHaveBeenCalledTimes(1);
     expect(third?.slice(0, 2)).toEqual(second);
     expect(published[1]).toEqual({ roundOrdinal: 3, summary: expect.stringContaining('Handle the empty input.') });
   });
@@ -2813,7 +4973,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     const composed = reviewComposition.buildReviewStepsWorkflowV1(reviewInput, binding);
     expect(await h.run(composed.definition, composed.inputs)).toMatchObject({ state: 'succeeded', finalOutput: binding });
     expect((await h.readReview(binding.reviewId))?.rounds[0]).toMatchObject({ state: 'partial', reviewerOutcomes: [
-      { reviewerId: 'step-1-reviewer-1', outcome: 'failed', reason: { errorCode: 'session_input_failed',
+      { reviewerId: 'step-1-reviewer-1', outcome: 'failed', reason: { errorCode: 'agent_cli_not_ready',
         runtimeIssue: { source: 'agent_session_error', code: 'agent_cli_not_ready' } } },
       { reviewerId: 'step-1-reviewer-2', outcome: 'completed' },
     ] });
@@ -2965,6 +5125,482 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(h.events).toEqual(['check', 'continue', 'check']);
     expect(h.goals).toEqual([{ sessionId: 'origin', status: 'complete' }]);
   });
+  const goalConditions = [
+    { id: 'checkout-tests', name: 'Checkout tests', kind: 'qualitative', words: 'All checkout tests pass.', mustStay: false, proof: 'self' },
+    { id: 'payments', name: 'Payments', kind: 'qualitative', words: 'Payments still work.', mustStay: true, proof: 'self' },
+  ] satisfies NonNullable<SessionGoalSetRequestV1['conditions']>;
+  function expectNativeGoalStanding(saved: SessionWorkStateV1 | null, checked: SessionWorkStateItemV1 | undefined) {
+    const goal = saved?.items[0];
+    if (!saved || !goal || !checked?.revision) throw new Error('Expected the saved Goal and its checked revision');
+    const nativeGoal = { ...goal, origin: 'vendor' } as const;
+    const completedAt = saved.updatedAt + 1;
+    const metadata = mergeSessionWorkStateMetadataV1({
+      metadata: { sessionWorkStateV1: { ...saved, items: [nativeGoal] } },
+      nextOwned: { ...saved, updatedAt: completedAt,
+        items: [{ ...nativeGoal, status: 'complete', completedAt, updatedAt: completedAt }],
+      },
+    });
+    expect(metadata.sessionWorkStateV1.items[0]).toMatchObject({ status: 'active', providerStatus: 'complete' });
+    const answers = checked.conditionAnswers?.filter(answer => 'invocation' in answer) ?? [];
+    const reopened = writeSessionGoalCheckAnswersV1(metadata, { goalId: goal.id, revision: checked.revision, answers }, completedAt + 1);
+    expect(reopened).toMatchObject({ ok: true, current: true, workState: { items: [{
+      status: checked.status, providerStatus: 'complete', conditionAnswers: answers,
+    }] } });
+  }
+
+  it.each(['not_met', 'not_known', 'met'] as const)('settles managed and native Goal conditions with %s evidence', async verdict => {
+    const conditionAnswers = [
+      { conditionId: 'checkout-tests', verdict: 'met', reason: 'All four checkout tests passed.' },
+      { conditionId: 'payments', verdict, reason: verdict === 'not_known' ? 'Payment tests were unavailable.' : 'The payment tests returned a result.' },
+    ];
+    const h = harness({
+      happierGoal: true, goalConditions,
+      checks: [{ verdict: 'done', conditionAnswers }],
+      rawAgentOutput: value => JSON.stringify(value),
+    });
+    const saved = SessionGoalGetResponseV1Schema.parse(await h.saveGoal({
+      objective: 'Finish the objective', conditions: goalConditions,
+    })).workState;
+    const run = await h.run(builtin('keep-going'), { maxRounds: 1 });
+    const check = h.store.list().find(row => row.blockId === 'check' && row.lifecycle === 'completed');
+    expect(check?.input?.input).toContainEqual(expect.objectContaining({
+      goal: expect.objectContaining({ conditions: goalConditions }),
+    }));
+    expect(check?.result).toMatchObject({ conditionAnswers });
+    expect(h.events).toEqual(['check']);
+    const goal = SessionGoalGetResponseV1Schema.parse(await h.readGoal()).workState?.items[0];
+    expect(goal).toMatchObject({ status: verdict === 'met' ? 'complete' : 'active',
+      conditionAnswers: conditionAnswers.map(answer => ({
+        ...answer, revision: goal?.revision, invocation: {
+          runId: check?.runId, invocationRecordId: check?.recordId, invocationAttempt: String(check?.attempt),
+        },
+      })),
+    });
+    expectNativeGoalStanding(saved, goal);
+    expect(h.goals).toHaveLength(verdict === 'met' ? 1 : 0);
+    expect(h.goalReceiptWrites).toBe(1);
+    expect(run).toMatchObject({ state: 'succeeded', finalOutput: verdict === 'met'
+      ? { kind: 'stop_condition', arm: 0 } : { kind: 'exhausted', rounds: 1 } });
+  });
+
+  it('retains the paid Goal check as progress when publication fails and publishes the next round', async () => {
+    const condition = goalConditions[0]!;
+    const conditionAnswers = [{ conditionId: condition.id, verdict: 'met', reason: 'The tests passed.' }];
+    const check = { verdict: 'done', conditionAnswers };
+    const publish = vi.fn<(batch: SessionGoalCheckBatchV1) => void>()
+      .mockImplementationOnce(() => { throw new Error('Home unavailable'); });
+    const h = harness({ happierGoal: true, goalConditions: [condition], checks: [check, check],
+      rawAgentOutput: value => JSON.stringify(value), beforeGoalCheckPublish: publish });
+
+    await expect(h.run(builtin('keep-going'), { maxRounds: 2 })).resolves.toMatchObject({
+      state: 'succeeded', finalOutput: { kind: 'stop_condition', arm: 0 },
+    });
+    const completed = h.store.list().filter(row => row.blockId === 'check' && row.lifecycle === 'completed');
+    expect(completed.map(row => row.result)).toEqual([
+      { verdict: 'progress', conditionAnswers }, { verdict: 'done', conditionAnswers },
+    ]);
+    expect(h.events).toEqual(['check', 'continue', 'check']);
+    expect(publish).toHaveBeenCalledTimes(2);
+    expect(h.goalReceiptWrites).toBe(1);
+    const goal = SessionGoalGetResponseV1Schema.parse(await h.readGoal()).workState?.items[0];
+    expect(goal).toMatchObject({ status: 'complete', conditionAnswers: [{
+      conditionId: condition.id, invocation: { invocationRecordId: completed[1]?.recordId },
+    }] });
+  });
+
+  it('ends without another round when a person says the last condition holds while the check works', async () => {
+    const looked = { ...goalConditions[1]!, id: 'looked', proof: 'person' as const };
+    const conditionAnswers = [{ conditionId: goalConditions[0]!.id, verdict: 'met', reason: 'The tests passed.' }];
+    let rounds = 0;
+    const h: ReturnType<typeof harness> = harness({ happierGoal: true, goalConditions: [goalConditions[0]!, looked],
+      checks: [{ verdict: 'progress', conditionAnswers }, { verdict: 'progress', conditionAnswers }],
+      rawAgentOutput: value => JSON.stringify(value),
+      beforeGoalCheckPublish: async batch => {
+        rounds += 1;
+        if (rounds === 1) return;
+        const answered = await h.saveGoal({ conditionAnswer: { conditionId: looked.id, revision: batch.revision, answer: 'yes' } });
+        expect(SessionGoalGetResponseV1Schema.parse(answered).workState?.items[0]?.status).toBe('complete');
+      } });
+    await expect(h.run(builtin('keep-going'), { maxRounds: 4 })).resolves.toMatchObject({
+      state: 'succeeded', finalOutput: { kind: 'stop_condition', arm: 0 },
+    });
+    expect(h.events).toEqual(['check', 'continue', 'check']);
+    expect(SessionGoalGetResponseV1Schema.parse(await h.readGoal()).workState?.items[0]).toMatchObject({ status: 'complete' });
+  });
+
+  it('retains the paid independent Goal check as uncertain when publication fails', async () => {
+    const condition = { ...goalConditions[0]!, proof: 'independent' as const };
+    const conditionAnswers = [{ conditionId: condition.id, verdict: 'met', reason: 'The tests passed.' }];
+    const h = harness({ happierGoal: true, goalConditions: [condition], opinion: 'agree',
+      checks: [{ verdict: 'done', conditionAnswers }], rawAgentOutput: value => JSON.stringify(value),
+      beforeGoalCheckPublish: () => { throw new Error('Home unavailable'); } });
+
+    await expect(h.run(builtin('keep-going'), { maxRounds: 1 })).resolves.toMatchObject({
+      state: 'succeeded', finalOutput: { kind: 'exhausted', rounds: 1 },
+    });
+    expect(h.store.list().find(row => row.blockId === 'second-opinion' && row.lifecycle === 'completed')?.result)
+      .toMatchObject({ verdict: 'uncertain' });
+    expect(h.events).toEqual(['check', 'second-opinion']);
+    expect(h.goalReceiptWrites).toBe(0);
+  });
+
+  it('replays the same Goal receipt once in storage after a daemon restart before the check commits', async () => {
+    const condition = goalConditions[0]!;
+    const conditionAnswers = [{ conditionId: condition.id, verdict: 'met', reason: 'The tests passed.' }];
+    const publish = vi.fn<(batch: SessionGoalCheckBatchV1) => void>();
+    let interrupted = false;
+    const h = harness({ happierGoal: true, goalConditions: [condition], checks: [{ verdict: 'done', conditionAnswers }],
+      rawAgentOutput: value => JSON.stringify(value), beforeGoalCheckPublish: publish,
+      beforeInvocationCommit: fact => {
+        if (!interrupted && fact.lifecycle === 'completed' && publish.mock.calls.length === 1) {
+          interrupted = true;
+          throw new WorkflowRuntimeInterruption();
+        }
+      } });
+
+    await expect(h.run(builtin('keep-going'), { maxRounds: 1 })).rejects.toThrow('runtime_interrupted');
+    const row = h.store.list().find(invocation => invocation.blockId === 'check');
+    expect(row?.lifecycle).toBe('running');
+    const address = { runId: row?.runId, invocationRecordId: row?.recordId, invocationAttempt: String(row?.attempt) };
+    const before = SessionGoalGetResponseV1Schema.parse(await h.readGoal()).workState?.items[0];
+    expect(before).toMatchObject({ status: 'active', conditionAnswers: [{ conditionId: condition.id, invocation: address }] });
+
+    await expect(h.runRetained('builtin-run')).resolves.toMatchObject({
+      state: 'succeeded', finalOutput: { kind: 'stop_condition', arm: 0 },
+    });
+    expect(publish.mock.calls.map(([batch]) => batch.answers[0]?.invocation)).toEqual([address, address]);
+    const after = SessionGoalGetResponseV1Schema.parse(await h.readGoal()).workState?.items[0];
+    expect(after?.conditionAnswers).toEqual(before?.conditionAnswers);
+    expect(after?.conditionHistory ?? []).toEqual([]);
+    expect(h.goalReceiptWrites).toBe(1);
+    expect(h.events).toEqual(['check']);
+  });
+
+  it('refuses inline copies of Keep going as a Goal evidence producer', async () => {
+    const condition = goalConditions[0]!;
+    const h = harness({ happierGoal: true, goalConditions: [condition], checks: [{
+      verdict: 'done', conditionAnswers: [{ conditionId: condition.id, verdict: 'met', reason: 'Everything passed.' }],
+    }], rawAgentOutput: value => JSON.stringify(value) });
+    await expect(h.run({ ...builtin('keep-going') }, { maxRounds: 1 })).resolves.toMatchObject({ state: 'succeeded' });
+    const goal = SessionGoalGetResponseV1Schema.parse(await h.readGoal()).workState?.items[0];
+    expect(goal).toMatchObject({ status: 'active' });
+    expect(goal?.kind === 'goal' && goal.conditionAnswers).toBeUndefined();
+    expect(h.goalReceiptWrites).toBe(0);
+  });
+
+  const latencyCondition = (id: string, command?: string) => ({
+    id, name: id, kind: 'measure', measure: 'p95', subject: id, comparator: 'lt', target: '2', unit: 's',
+    precision: 1, proof: 'self', mustStay: false,
+    ...(command === undefined ? {} : { source: { kind: 'command', input: { command }, report: { kind: 'reading' } } }),
+  } as const);
+
+  const commandMeasurement = (subject: string, value: number) => ({
+    exitCode: 0, stdout: '', stderr: '',
+    report: { revision: 'checked-out-commit', environment: 'browser', runner: 'fixture-machine',
+      reading: { kind: 'value', measure: 'p95', subject, unit: 's', period: { from: 0, to: 1 },
+        value, coverage: 'complete' } },
+  } as const);
+
+  it.each([
+    { count: 0, value: 1.8, verdict: 'not_known' },
+    { count: 1, value: 3, verdict: 'not_met' },
+    { count: 1, value: 1.8, verdict: 'met' },
+    { count: 3, value: 1.8, verdict: 'met' },
+  ] as const)('uses $count sourced Goal readings once before the verdict ($value s → $verdict)', async ({ count, value, verdict }) => {
+    const subjects = Array.from({ length: Math.max(1, count) }, (_, index) => `page-${index + 1}`);
+    const calls: string[] = [];
+    const h = harness({ happierGoal: true, bypassCommandApprovals: true,
+      goalConditions: subjects.map(subject => latencyCondition(subject, count ? subject : undefined)),
+      checks: [{ verdict: 'done' }], rawAgentOutput: result => JSON.stringify(result),
+      machineCommandRun: async ({ command }) => {
+        calls.push(command);
+        return commandMeasurement(command, value);
+      },
+      observeNativeStart: async () => {
+        expect(calls).toEqual(count ? subjects : []);
+      },
+    });
+    const run = await h.run(builtin('keep-going'), { maxRounds: 1 });
+    const goal = SessionGoalGetResponseV1Schema.parse(await h.readGoal()).workState?.items[0];
+    const readingRows = h.store.list().filter(row => row.reading !== undefined);
+    expect(readingRows).toHaveLength(count);
+    expect(h.store.list().filter(row => row.blockId.startsWith('goal-source-'))).toHaveLength(count);
+    expect(h.store.list().filter(row => row.blockId === 'goal-sources')).toHaveLength(count ? 1 : 0);
+    expect(calls).toHaveLength(count);
+    expect(h.launches).toHaveLength(1);
+    expect(h.events).toEqual(['check']);
+    expect(goal).toMatchObject({ status: verdict === 'met' ? 'complete' : 'active',
+      conditionAnswers: subjects.map(conditionId => ({ conditionId, verdict,
+        ...(count ? { value: { value, unit: 's', period: { from: 0, to: 1 } } } : {}) })) });
+    expect(run.finalOutput).toMatchObject(verdict === 'met'
+      ? { kind: 'stop_condition', arm: 0 } : { kind: 'exhausted', rounds: 1 });
+  });
+
+  it('saves an unread Command condition and uses its first report on Keep going', async () => {
+    const command = vi.fn(async () => {
+      const { report, ...output } = commandMeasurement('checkout', 1.8);
+      const { revision: _revision, ...withoutRevision } = report;
+      return { ...output, report: withoutRevision };
+    });
+    const { measure: _measure, subject: _subject, ...condition } = latencyCondition('checkout', 'checkout');
+    const h = harness({ happierGoal: true, bypassCommandApprovals: true,
+      checks: [{ verdict: 'done' }], rawAgentOutput: result => JSON.stringify(result), machineCommandRun: command });
+    await expect(h.saveGoal({ objective: 'Finish the objective', conditions: [condition] })).resolves.toMatchObject({
+      workState: { items: [expect.objectContaining({ conditions: [condition] })] },
+    });
+    expect(command).not.toHaveBeenCalled();
+    await expect(h.run(builtin('keep-going'), { maxRounds: 1 })).resolves.toMatchObject({ state: 'succeeded' });
+    const goal = SessionGoalGetResponseV1Schema.parse(await h.readGoal()).workState?.items[0];
+    expect(goal).toMatchObject({ status: 'complete', conditions: [condition], conditionAnswers: [
+      { conditionId: 'checkout', verdict: 'met', value: { value: 1.8, unit: 's' } },
+    ] });
+    expect(command).toHaveBeenCalledTimes(1);
+    const source = h.store.list().find(row => row.blockId === 'goal-source-1');
+    expect(source?.reading?.source).not.toHaveProperty('revision');
+  });
+
+  it('uses the exact settled contribution for a Goal catalog reading', async () => {
+    const action = { pluginId: 'com.acme.metrics', localId: 'read' };
+    const definition = ActionDefinitionV1Schema.parse({
+      kindVersion: 1, id: 'com.acme.metrics/actions/read', title: 'Read latency', description: null, safety: 'safe',
+      placements: [], slash: null, bindings: null, examples: null, surfaces: { agent: true }, inputHints: null,
+      inputSchema: { type: 'object' }, outputSchema: { type: 'object' },
+    });
+    const invokeContributedAction = vi.fn<NonNullable<ActionExecutorDeps['invokeContributedAction']>>(
+      async () => ({ ok: true, result: commandMeasurement('checkout', 1.8).report.reading }),
+    );
+    const h = harness({ happierGoal: true, contributedActions: [definition], invokeContributedAction,
+      goalConditions: [{ ...latencyCondition('checkout'), source: {
+        kind: 'reading', binding: { action, inputs: {}, rangeInput: 'requestedPeriod',
+          granularity: 'hour', measure: 'p95', unit: 's', subject: 'checkout' },
+        range: { from: 0, to: 1 },
+      } }], checks: [{ verdict: 'done' }], rawAgentOutput: result => JSON.stringify(result) });
+    await expect(h.run(builtin('keep-going'), { maxRounds: 1 })).resolves.toMatchObject({ state: 'succeeded' });
+    expect(invokeContributedAction).toHaveBeenCalledTimes(1);
+    expect(invokeContributedAction.mock.calls[0]?.[0]).toMatchObject({
+      action, input: { requestedPeriod: { from: 0, to: 1 } }, context: { admittedReadOnlyContributedAction: true },
+    });
+    const reader = h.store.list().find(row => row.blockId === 'goal-source-1');
+    const invocation = { runId: reader?.runId, invocationRecordId: reader?.recordId, invocationAttempt: String(reader?.attempt) };
+    expect(reader?.reading).toMatchObject({ source: { kind: 'catalog', invocation, action } });
+    const goal = SessionGoalGetResponseV1Schema.parse(await h.readGoal()).workState?.items[0];
+    expect(goal).toMatchObject({ status: 'complete', conditionAnswers: [
+      { conditionId: 'checkout', verdict: 'met', value: { value: 1.8 }, evidence: [{ kind: 'invocation', invocation }] },
+    ] });
+  });
+
+  it('runs each admitted Goal source once again in the next check round', async () => {
+    const command = vi.fn(async () => commandMeasurement('checkout', 3));
+    const h = harness({ happierGoal: true, bypassCommandApprovals: true,
+      goalConditions: [latencyCondition('checkout', 'checkout')], checks: [{ verdict: 'done' }, { verdict: 'done' }],
+      rawAgentOutput: result => JSON.stringify(result), machineCommandRun: command });
+    const run = await h.run(builtin('keep-going'), { maxRounds: 2 });
+    expect(run.finalOutput).toMatchObject({ kind: 'exhausted', rounds: 2 });
+    expect(command).toHaveBeenCalledTimes(2);
+    expect(h.launches).toHaveLength(2);
+    const rows = h.store.list().filter(row => row.reading !== undefined);
+    expect(rows).toHaveLength(2);
+    expect(new Set(rows.map(row => JSON.stringify(row.path.scope))).size).toBe(2);
+  });
+
+  it('preserves the Command approval refusal on its Goal condition without dispatching', async () => {
+    const command = vi.fn(async () => commandMeasurement('checkout', 1.8));
+    const h = harness({ happierGoal: true,
+      goalConditions: [latencyCondition('checkout', 'checkout')], checks: [{ verdict: 'done' }],
+      rawAgentOutput: result => JSON.stringify(result), machineCommandRun: command });
+    await expect(h.run(builtin('keep-going'), { maxRounds: 1 })).resolves.toMatchObject({ state: 'succeeded' });
+    expect(command).not.toHaveBeenCalled();
+    const goal = SessionGoalGetResponseV1Schema.parse(await h.readGoal()).workState?.items[0];
+    const invocation = h.store.list().find(row => row.blockId === 'goal-source-1');
+    expect(invocation).toMatchObject({ lifecycle: 'failed', reason: 'approvals_not_supported' });
+    expect(goal).toMatchObject({ status: 'active', conditionAnswers: [
+      { conditionId: 'checkout', verdict: 'not_known', evidenceReason: 'source_failed', sourceFailure: {
+        code: 'approvals_not_supported', invocation: { invocationRecordId: invocation?.recordId },
+      } },
+    ] });
+  });
+
+  it('keeps a failed Goal reading typed and counts a sibling reading', async () => {
+    const h = harness({ happierGoal: true, bypassCommandApprovals: true,
+      goalConditions: [latencyCondition('checkout', 'checkout'), latencyCondition('catalog', 'catalog')],
+      checks: [{ verdict: 'done' }], rawAgentOutput: result => JSON.stringify(result),
+      machineCommandRun: async ({ command }) => command === 'checkout'
+        ? { exitCode: 1, stdout: '', stderr: 'Unavailable',
+          report: { revision: 'checked-out-commit', environment: 'browser', runner: 'fixture-machine',
+            reading: { kind: 'unavailable', reason: 'command_failed' } } }
+        : commandMeasurement(command, 1.8),
+    });
+    await expect(h.run(builtin('keep-going'), { maxRounds: 1 })).resolves.toMatchObject({ state: 'succeeded' });
+    const goal = SessionGoalGetResponseV1Schema.parse(await h.readGoal()).workState?.items[0];
+    const failed = h.store.list().find(row => row.blockId === 'goal-source-1');
+    expect(failed).toMatchObject({ lifecycle: 'failed', reason: 'command_failed',
+      reading: { reading: { kind: 'unavailable', reason: 'command_failed' } } });
+    expect(goal).toMatchObject({ status: 'active', conditionAnswers: [
+      { conditionId: 'checkout', verdict: 'not_known', evidenceReason: 'source_failed', sourceFailure: {
+        code: 'command_failed',
+        invocation: { runId: failed?.runId, invocationRecordId: failed?.recordId, invocationAttempt: String(failed?.attempt) },
+      } },
+      { conditionId: 'catalog', verdict: 'met' },
+    ] });
+    expect(h.store.list().filter(row => row.reading)).toHaveLength(2);
+  });
+
+  it('keeps a Goal reading issued before an edit in history', async () => {
+    const original = latencyCondition('checkout', 'checkout');
+    const changed = { ...original, target: '1' };
+    const h = harness({ happierGoal: true, bypassCommandApprovals: true,
+      goalConditions: [original], checks: [{ verdict: 'done' }], rawAgentOutput: result => JSON.stringify(result),
+      machineCommandRun: async () => {
+        await expect(h.saveGoal({ conditions: [changed] })).resolves.toMatchObject({
+          workState: { items: [expect.objectContaining({ conditions: [changed] })] },
+        });
+        return commandMeasurement('checkout', 1.8);
+      },
+    });
+    await expect(h.run(builtin('keep-going'), { maxRounds: 1 })).resolves.toMatchObject({ state: 'succeeded' });
+    const goal = SessionGoalGetResponseV1Schema.parse(await h.readGoal()).workState?.items[0];
+    expect(goal).toMatchObject({ status: 'active', conditions: [changed],
+      conditionHistory: [{ answer: { conditionId: 'checkout', verdict: 'met' } }] });
+    expect(goal?.conditionAnswers ?? []).toEqual([]);
+  });
+
+  it('keeps person and unaddressed measure conditions open despite the checker claiming success', async () => {
+    const conditions = [
+      { ...goalConditions[0]!, proof: 'person' as const },
+      { id: 'latency', name: 'Checkout latency', kind: 'measure', measure: 'p95', subject: 'checkout',
+        comparator: 'lte', target: '200', unit: 'ms', precision: 0, proof: 'self', mustStay: false },
+    ] satisfies NonNullable<SessionGoalSetRequestV1['conditions']>;
+    const conditionAnswers = conditions.map(condition => ({
+      conditionId: condition.id, verdict: 'met', reason: 'Everything passed.',
+    }));
+    const h = harness({ happierGoal: true, goalConditions: conditions, checks: [{ verdict: 'done', conditionAnswers }],
+      rawAgentOutput: value => JSON.stringify(value) });
+    await expect(h.run(builtin('keep-going'), { maxRounds: 1 })).resolves.toMatchObject({
+      state: 'succeeded', finalOutput: { kind: 'exhausted', rounds: 1 },
+    });
+    expect(h.events).toEqual(['check']);
+    expect(h.goals).toHaveLength(0);
+    expect(h.goalReceiptWrites).toBe(1);
+    const goal = SessionGoalGetResponseV1Schema.parse(await h.readGoal()).workState?.items[0];
+    expect(goal).toMatchObject({ status: 'active', conditionAnswers: [
+      { conditionId: 'checkout-tests', verdict: 'not_known', evidenceReason: 'proof_missing' },
+      { conditionId: 'latency', verdict: 'not_known', evidenceReason: 'selection_missing' },
+    ] });
+  });
+
+  it.each(['agree', 'disagree'] as const)('settles an independent Goal condition when the separate checker says %s', async opinion => {
+    const condition = { ...goalConditions[0]!, proof: 'independent' as const };
+    const h = harness({ happierGoal: true, goalConditions: [condition], opinion, checks: [{
+      verdict: 'done', conditionAnswers: [{ conditionId: condition.id, verdict: 'met', reason: 'The tests passed.' }],
+    }], rawAgentOutput: value => JSON.stringify(value) });
+    const saved = SessionGoalGetResponseV1Schema.parse(await h.saveGoal({
+      objective: 'Finish the objective', conditions: [condition],
+    })).workState;
+    await expect(h.run(builtin('keep-going'), { maxRounds: 1 })).resolves.toMatchObject({
+      state: 'succeeded', finalOutput: opinion === 'agree'
+        ? { kind: 'stop_condition', arm: 0 } : { kind: 'exhausted', rounds: 1 },
+    });
+    const check = h.store.list().find(row => row.blockId === 'check' && row.lifecycle === 'completed');
+    const second = h.store.list().find(row => row.blockId === 'second-opinion' && row.lifecycle === 'completed');
+    expect(second?.recordId).toBeDefined();
+    expect(h.events).toEqual(['check', 'second-opinion']);
+    expect(h.goalReceiptWrites).toBe(1);
+    const goal = SessionGoalGetResponseV1Schema.parse(await h.readGoal()).workState?.items[0];
+    expect(goal).toMatchObject({ status: opinion === 'agree' ? 'complete' : 'active',
+      conditionAnswers: [{ conditionId: condition.id, verdict: opinion === 'agree' ? 'met' : 'not_met',
+        invocation: { invocationRecordId: check?.recordId },
+        evidence: [{ kind: 'invocation', invocation: { invocationRecordId: second?.recordId } }],
+      }],
+    });
+    expectNativeGoalStanding(saved, goal);
+  });
+
+  it('keeps an independent opinion in history when only its firing trigger changed', async () => {
+    const { rows, removals, firing, workflowAction } = await firingGoalFixture();
+    const condition = { ...goalConditions[0]!, proof: 'independent' as const };
+    const firstOccurrence = { automationId: firing.automationId, triggerId: firing.triggerId, expectedRevision: 0 };
+    const h = harness({
+      happierGoal: true, goalConditions: [condition], workflowAction, opinion: 'agree',
+      goalCheckTrigger: { firing: { ...firstOccurrence, sessionId: firing.sessionId }, read: async id => rows.get(id) ?? null },
+      checks: [{ verdict: 'done', conditionAnswers: [{ conditionId: condition.id, verdict: 'met', reason: 'The tests passed.' }] }, { verdict: 'no_progress' }],
+      rawAgentOutput: value => JSON.stringify(value),
+      observeNativeStart: async (_sessionId, request) => {
+        if (typeof request.instructions !== 'string' || !request.instructions.includes('Before this goal')) return;
+        const row = rows.get(firing.automationId)!;
+        rows.set(row.id, { ...row, templateVersion: row.templateVersion + 1,
+          triggers: row.triggers.map(trigger => ({ ...trigger, revision: trigger.revision + 1 })) });
+      },
+    });
+    await expect(h.run(builtin('keep-going'), {
+      automationId: firing.automationId, triggerId: firing.triggerId, firingTrigger: firstOccurrence, maxRounds: 2,
+    }, true, 'first-occurrence'))
+      .resolves.toMatchObject({ state: 'succeeded', finalOutput: { kind: 'stop_condition', arm: 3 } });
+    expect(h.store.list().some(row => ['notify', 'complete-goal', 'detach'].includes(row.blockId)
+      && row.lifecycle === 'completed')).toBe(false);
+    const second = h.store.list().find(row => row.blockId === 'second-opinion' && row.lifecycle === 'completed');
+    expect(second?.recordId).toBeDefined();
+    expect(rows.get(firing.automationId)?.triggers.map(trigger => trigger.revision)).toEqual([1]);
+    const goal = SessionGoalGetResponseV1Schema.parse(await h.readGoal()).workState?.items[0];
+    expect(goal).toMatchObject({ title: 'Finish the objective', status: 'active', conditionHistory: [{ answer: {
+      conditionId: condition.id, verdict: 'met', evidence: [{ kind: 'invocation', invocation: { invocationRecordId: second?.recordId } }],
+    } }] });
+    expect(goal?.conditionAnswers ?? []).toEqual([]);
+    expect(removals).toEqual([]);
+    expect(h.events).toEqual(['check', 'second-opinion']);
+  });
+
+  it('keeps a revised Goal open when the old check reports its conditions met', async () => {
+    const revised = [{ ...goalConditions[0]!, words: 'The checkout tests pass on two computers.' }, goalConditions[1]!];
+    const conditionAnswers = goalConditions.map(condition => ({
+      conditionId: condition.id, verdict: 'met', reason: 'The original requirement was verified.',
+    }));
+    const h = harness({
+      happierGoal: true, goalConditions, checks: [{ verdict: 'done', conditionAnswers }],
+      rawAgentOutput: value => JSON.stringify(value),
+      observeNativeStart: async () => {
+        await expect(h.saveGoal({ objective: 'Finish the revised objective', conditions: revised })).resolves.toMatchObject({
+          workState: { items: [expect.objectContaining({ title: 'Finish the revised objective', conditions: revised })] },
+        });
+      },
+    });
+    await expect(h.run(builtin('keep-going'), { maxRounds: 1 })).resolves.toMatchObject({ state: 'succeeded' });
+    const check = h.store.list().find(row => row.blockId === 'check' && row.lifecycle === 'completed');
+    const goal = SessionGoalGetResponseV1Schema.parse(await h.readGoal()).workState?.items[0];
+    expect(goal).toMatchObject({
+      title: 'Finish the revised objective', status: 'active', conditions: revised,
+      conditionHistory: conditionAnswers.map(answer => ({ answer: {
+        ...answer, invocation: {
+          runId: check?.runId, invocationRecordId: check?.recordId, invocationAttempt: String(check?.attempt),
+        },
+      } })),
+    });
+    expect(goal?.conditionAnswers ?? []).toEqual([]);
+    expect(h.events).toEqual(['check']);
+  });
+
+  it('refuses guarded completion of a Goal with open conditions and allows manual completion', async () => {
+    const h = harness({ happierGoal: true, goalConditions, checks: [{ verdict: 'progress' }] });
+    await h.run(builtin('keep-going'), { maxRounds: 1 });
+    const goal = SessionGoalGetResponseV1Schema.parse(await h.readGoal()).workState?.items[0];
+    if (!goal?.revision) throw new Error('Goal revision unavailable');
+    // Exercise the refusal beneath the condition-based stop decision. An open
+    // Goal never needs to take that branch once the checker uses the evaluator.
+    await expect(h.run({ version: 1, defaults: {}, inputs: [], blocks: [{
+      kind: 'action', id: 'complete-goal', actionId: SESSION_GOAL_ACTION_IDS_V1.set, onFailure: { then: 'continue' },
+      input: { sessionId: { kind: 'origin_session_id' }, status: { kind: 'literal', value: 'complete' },
+        expectedRevision: { kind: 'literal', value: goal.revision } },
+    }] })).resolves.toMatchObject({ state: 'succeeded', completedWithFailures: true });
+    const completion = h.store.list().find(row => row.blockId === 'complete-goal');
+    if (!completion) throw new Error('Completion invocation unavailable');
+    await expect(h.executeAction('workflow.run.invocations.get', { runId: completion.runId, invocationId: completion.recordId },
+      { surface: 'ui' })).resolves.toMatchObject({ ok: true, result: { invocation: {
+      index: { lifecycle: 'failed' }, progress: { reason: { code: 'goal_conditions_open' } },
+    } } });
+    await expect(h.readGoal()).resolves.toMatchObject({ workState: { items: [expect.objectContaining({ status: 'active' })] } });
+    await expect(h.saveGoal({ status: 'complete' })).resolves.toMatchObject({
+      workState: { items: [expect.objectContaining({ status: 'complete' })] },
+    });
+  });
   it('lets the independent Keep Going checker verify the recent turn before completing the goal', async () => {
     const evidence = 'The session replied LOOKS3-READY as requested.';
     const checkerPrompts: string[] = [];
@@ -3021,6 +5657,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     }
     expect(usage).toHaveBeenCalledTimes(completedSteps.length);
     expect(h.goals).toEqual([{ sessionId: 'origin', status: 'complete' }]);
+    expect(h.goalReceiptWrites).toBe(0);
   });
   it.each(['disagree', 'uncertain'] as const)('notifies without completing or parking on second-opinion %s', async (opinion) => {
     const h = harness({ checks: [{ verdict: 'done' }], opinion });

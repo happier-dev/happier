@@ -1,4 +1,4 @@
-import { countClaudeCliOptionValues } from '@happier-dev/agents/cli/claude-argv';
+import { countClaudeCliOptionValues } from '@happier-dev/plugin-sdk/agents';
 import { assertClaudeMcpConfigArgsSafeForDirectSpawn } from '../../mcp/materializeConfigArgs.js';
 
 export type ClaudeTerminalSpawnOptionOverrides = Readonly<{

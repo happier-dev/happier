@@ -1,6 +1,8 @@
+import { FORGE_REVIEW_PUBLICATION_ACTIONS_V1 } from '@happier-dev/plugin-sdk/reviews';
 import type { PluginLocalizedStringV2 } from '@happier-dev/plugin-sdk';
 import { triageEntryActionInputHintsV1, triageReviewedHeadInputDescriptionV1, triageReviewPublicationPlanInputDescriptionV1, triageReviewPublicationVerdictConfirmationFieldV1 } from '@happier-dev/triage-protocol/v1';
 import { GITLAB_TRIAGE_SORT_FIELDS } from './mapping/gitlabInvolvement.js';
+import { GITLAB_ISSUE_TASK_STATES } from './mapping/gitlabEntry.js';
 import { gitlabDetailTabDeclaration } from '../ui/detail/tabDeclarations.js';
 /**
  * The one Triage boundary for this provider.
@@ -95,6 +97,7 @@ export const GITLAB_TRIAGE_ACTION_IDS = Object.freeze({
   listScopeUnits: 'triage/list-gitlab-scope-units',
   scan: 'triage/scan-gitlab',
   get: 'triage/get-gitlab-entry',
+  transition: 'gitlab/issue/transition',
   resolveResource: 'triage/resolve-gitlab-resource',
   readPullRequestStatus: 'triage/read-gitlab-pull-request-status',
   prepareReviewWorkspace: 'triage/prepare-gitlab-review-workspace',
@@ -129,9 +132,8 @@ export const GITLAB_TRIAGE_DETAIL_ACTION_IDS = Object.freeze({
  * exactly that.
  *
  * The ids are the contract's own spelling rather than this package's
- * `triage/…` read prefix, because a write is not a Triage role: `scan` and `get`
- * implement a shared operation the aggregate binds, while these are GitLab's own
- * verbs invoked from GitLab's own detail surface.
+ * `triage/…` read prefix. These are GitLab-native verbs with their own inputs.
+ * The shared task transition above uses the same issue write implementation.
  *
  * `gitlab/issue/{close,reopen}` are the first writes this source declares for a
  * kind other than `merge-request`, and they are separate ids rather than a kind
@@ -150,10 +152,10 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_IDS = Object.freeze({
   issueReopen: 'gitlab/issue/reopen',
   issueAssign: 'gitlab/issue/assign',
   issueLabel: 'gitlab/issue/label',
-  mergeRequestSubmitReview: 'gitlab/merge-request/submit-review',
-  mergeRequestReviewCommentCreate: 'gitlab/merge-request/review-comment-create',
-  mergeRequestThreadReply: 'gitlab/merge-request/thread-reply',
-  issueComment: 'gitlab/issue/comment',
+  mergeRequestSubmitReview: FORGE_REVIEW_PUBLICATION_ACTIONS_V1.gitlab.ids.mergeRequestSubmitReview,
+  mergeRequestReviewCommentCreate: FORGE_REVIEW_PUBLICATION_ACTIONS_V1.gitlab.ids.mergeRequestReviewCommentCreate,
+  mergeRequestThreadReply: FORGE_REVIEW_PUBLICATION_ACTIONS_V1.gitlab.ids.mergeRequestThreadReply,
+  issueComment: FORGE_REVIEW_PUBLICATION_ACTIONS_V1.gitlab.ids.issueComment,
 });
 
 /**
@@ -245,6 +247,12 @@ export const GITLAB_TRIAGE_SOURCE_DESCRIPTOR_V1: TriageSourceDescriptorV1 =
       {
         id: 'issue',
         ...KIND_DISPLAY.issue,
+        task: true,
+        taskCapabilities: {
+          completedScan: true,
+          completingTransitionId: GITLAB_ISSUE_TASK_STATES.closed.id,
+          transitions: Object.values(GITLAB_ISSUE_TASK_STATES),
+        },
         // Files and Checks for an issue come from its linked fix PR.
         detailTabs: [
           { kind: 'shared', id: 'overview', scrollOwner: gitlabDetailTabDeclaration('overview').scrollOwner },
@@ -306,7 +314,7 @@ type TriageActionDeclaration = Readonly<{
     ...PluginActionInvocationSurfaceV2[],
   ];
   execution: typeof GITLAB_ACCOUNT_EXECUTION | Readonly<{ target: 'daemon' }>;
-  dangerLevel: 'safe' | 'writesLocal';
+  dangerLevel: 'safe' | 'writesLocal' | 'writesRemote';
   operation?: typeof TRIAGE_REVIEW_WORKSPACE_OPERATION_V1;
   confirmation?: Readonly<{ title: PluginLocalizedStringV2; confirmLabel: PluginLocalizedStringV2; inputFields: readonly ActionConfirmationInputField[] }>;
   confirmationWhen?: Readonly<{ presentUserUi: false }>;
@@ -352,7 +360,7 @@ function declareOperationAction(input: Readonly<{
   title: PluginLocalizedStringV2;
   description: string;
   scopes: readonly ['settings'] | readonly ['global'];
-  role: 'listInstances' | 'listScopeUnits' | 'scan' | 'get' | 'resolveResource' | 'readPullRequestStatus' | 'prepareReviewWorkspace' | 'verifyReviewWorkspace';
+  role: 'listInstances' | 'listScopeUnits' | 'scan' | 'get' | 'transition' | 'resolveResource' | 'readPullRequestStatus' | 'prepareReviewWorkspace' | 'verifyReviewWorkspace';
   connectedAccountPurposeBindings?: readonly Readonly<{ path: string; purpose: string }>[];
 }>): TriageActionDeclaration {
   const declaration = sourceOperations[input.role].declaration;
@@ -370,7 +378,7 @@ function declareOperationAction(input: Readonly<{
     execution: input.role === 'prepareReviewWorkspace' || input.role === 'verifyReviewWorkspace'
       ? GITLAB_REVIEW_WORKSPACE_EXECUTION
       : GITLAB_ACCOUNT_EXECUTION,
-    dangerLevel: declaration.dangerLevel as 'safe' | 'writesLocal',
+    dangerLevel: declaration.dangerLevel as TriageActionDeclaration['dangerLevel'],
     ...(input.role === 'prepareReviewWorkspace' || input.role === 'verifyReviewWorkspace'
       ? { operation: TRIAGE_REVIEW_WORKSPACE_OPERATION_V1 } : {}),
     ...(input.role === 'prepareReviewWorkspace' ? {
@@ -391,6 +399,23 @@ function declareOperationAction(input: Readonly<{
       },
       confirmationWhen: { presentUserUi: false as const },
     } : {}),
+    ...(input.role === 'transition' ? {
+      confirmationWhen: { presentUserUi: false as const },
+      confirmation: {
+        title: input.title,
+        confirmLabel: { key: 'bundledPlugins.shared.change', fallback: 'Change' },
+        inputFields: [
+          { path: 'lastKnownLocator.routingToken', title: { key: 'bundledPlugins.shared.repository', fallback: 'Repository' } },
+          { path: 'instance.locator.displayLabel', title: { key: 'bundledPlugins.shared.source', fallback: 'Source' } },
+          { path: 'localRef.entryId', title: { key: 'bundledPlugins.shared.item', fallback: 'Item' } },
+          {
+            path: 'transitionId',
+            title: { key: 'bundledPlugins.shared.newStatus', fallback: 'New status' },
+            valueLabels: Object.fromEntries(Object.values(GITLAB_ISSUE_TASK_STATES).map(({ id, label }) => [id, label])),
+          },
+        ],
+      },
+    } : {}),
     inputSchema: TriageSourceConnectedAccountInputsV1[input.role].jsonSchema,
     resultSchema: declaration.resultSchema.jsonSchema,
     hostAccess: [...GITLAB_NETWORK_HOST_ACCESS_IDS, GITLAB_CONNECTED_ACCOUNT_PURPOSE],
@@ -402,6 +427,14 @@ function declareOperationAction(input: Readonly<{
 
 /** Action declarations derive their contracts from the contribution's shared operation roles. */
 export const GITLAB_TRIAGE_ACTION_DECLARATIONS: readonly TriageActionDeclaration[] = Object.freeze([
+  declareOperationAction({
+    id: GITLAB_TRIAGE_ACTION_IDS.transition,
+    title: { key: 'bundledPlugins.shared.newStatus', fallback: 'New status' },
+    description: 'Closes or reopens the selected GitLab issue.',
+    scopes: ['global'],
+    role: 'transition',
+    connectedAccountPurposeBindings: INSTANCE_ACCOUNT_BINDINGS,
+  }),
   declareOperationAction({
     id: GITLAB_TRIAGE_ACTION_IDS.listScopeUnits,
     title: { key: 'plugins.gitlab.actions.listProjects', fallback: 'List GitLab projects' },
@@ -943,6 +976,7 @@ export const GITLAB_TRIAGE_CONTRIBUTION_DECLARATION = TriageSourcesContributionP
     listInstances: sourceOperations.listInstances.bind(GITLAB_TRIAGE_ACTION_IDS.listInstances),
     scan: sourceOperations.scan.bind(GITLAB_TRIAGE_ACTION_IDS.scan),
     get: sourceOperations.get.bind(GITLAB_TRIAGE_ACTION_IDS.get),
+    transition: sourceOperations.transition.bind(GITLAB_TRIAGE_ACTION_IDS.transition),
     resolveResource: sourceOperations.resolveResource.bind(GITLAB_TRIAGE_ACTION_IDS.resolveResource),
     readPullRequestStatus: sourceOperations.readPullRequestStatus.bind(GITLAB_TRIAGE_ACTION_IDS.readPullRequestStatus),
     prepareReviewWorkspace: sourceOperations.prepareReviewWorkspace.bind(

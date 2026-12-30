@@ -69,6 +69,9 @@ it.each([
     { count: 1, delayed: true, targeted: false, target: 'app', retirement: 'none' },
     { count: 1, delayed: false, targeted: false, target: 'project', retirement: 'none' },
     { count: 1, delayed: false, targeted: true, target: 'app', retirement: 'none' },
+    // PRs & Issues on Home: its rows come from sources other plugins contribute, read on the chosen Machine.
+    { count: 1, delayed: false, targeted: true, target: 'app', retirement: 'none', contributedOnly: true },
+    { count: 2, delayed: false, targeted: true, target: 'app', retirement: 'none', contributedOnly: true },
     { count: 1, delayed: true, targeted: false, target: 'app', retirement: 'unmount' },
     { count: 1, delayed: true, targeted: false, target: 'app', retirement: 'request' },
     { count: 1, delayed: true, targeted: false, target: 'app', retirement: 'account' },
@@ -77,6 +80,7 @@ it.each([
     'loads an unpinned $target widget on $count Machines (%j)', async (scenario) => {
     const { count, delayed, targeted, target, retirement } = scenario;
     const analytics = target === 'workBoard';
+    const contributedOnly = 'contributedOnly' in scenario;
     const availability = 'availability' in scenario ? scenario.availability : 'online';
     const pluginId = analytics ? ANALYTICS_VIEWS_PLUGIN_ID : 'acme.widget-run-on';
     const artifactId = 'fa23cbbb-40a9-4c55-8189-3acdb9a03f4e';
@@ -223,7 +227,8 @@ it.each([
         const members = ids.map(machineId => {
             const executionOrigin = PluginMachineExecutionOriginV1Schema.parse({ serverIdentityId,
                 sourceRef: { machineId, pluginId, sourceCustody } });
-            const projection = widgetProjectionOf([{ ...surface, target: target === 'project' ? 'project' : 'app', occurrenceId, resources: [surface] }], {
+            const projection = widgetProjectionOf([{ ...surface, target: target === 'project' ? 'project' : 'app', occurrenceId,
+                ...(contributedOnly ? {} : { resources: [surface] }) }], {
                 [pluginId]: { id: pluginId, displayName: 'Latest entries', version, enabled: true,
                     source: { kind: 'localPath', locator: 'widget-auto-root' }, sourceCustody, executionOrigin, occurrenceId,
                     declaresContributionPoints: targeted, ...(analytics ? { resourceDeclarationsComplete: true } : {}) },
@@ -242,11 +247,11 @@ it.each([
                     resourcesById: buildResourcesById(registry.contributes, [], { [pluginId]: executionOrigin }),
                     surfacePlacementsById: { ...projection.surfacePlacementsById, [entryId]: {
                         ...entry, executionOrigin, runtime: { resourceCapability: analytics
-                            ? registry.getPluginUiResourceCapability?.(pluginId) : { readable: true, dynamic: false } },
+                            ? registry.getPluginUiResourceCapability?.(pluginId) : contributedOnly ? undefined : { readable: true, dynamic: false } },
                         ...(target === 'project' ? { availability: { ...entry.availability,
                             when: { fact: 'project.repository.kind', operator: 'equals' as const, value: 'github' } } } : {}),
                         renderer: { kind: 'hostedHtml', contributionId: entry.binding.renderer.localId, source: artifactHtmlBundleFromBodyV1('<p>Latest entries</p>'),
-                            requiredHostMethods: ['readResource', 'executeAction'] },
+                            requiredHostMethods: contributedOnly ? ['executeAction'] : ['readResource', 'executeAction'] },
                     } } } };
         });
         const union = unionPluginUiProjections(members, new Map([[pluginId, PluginMachineExecutionOriginV1Schema.parse({ serverIdentityId,
@@ -442,6 +447,13 @@ it.each([
         }
         expect(screen.tree.root.findAllByType(PluginHostedWebPane), JSON.stringify(screen.tree.root.findAll(node => node.props.diagnosticCode)
             .map(node => node.props.diagnosticCode)) + screen.getTextContent()).toHaveLength(1);
+        if (contributedOnly) {
+            // The Machine choice is worth its room on a glance only when there is another one to choose.
+            const chips = () => screen.findAllByTestId('plugin-surface-execution.chip').length > 0;
+            if (count > 1) await vi.waitFor(() => expect(chips()).toBe(true));
+            else { await flushHookEffects(); expect(chips()).toBe(false); }
+            return;
+        }
         const pane = screen.tree.root.findByType(PluginHostedWebPane);
         let props = pane.props as React.ComponentProps<typeof PluginHostedWebPane>;
         if (!props.hostApi || !props.surfaceContext) throw new Error('Widget must expose its admitted host facade');
@@ -449,7 +461,9 @@ it.each([
         const pointReads = rpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ);
         if (targeted) expect(pointReads.length).toBeGreaterThan(0);
         else expect(pointReads).toHaveLength(0);
-        if (projectContext) expect(props.canonicalHostApi?.target).toEqual({ ...projectContext.target, installationId: machines[0]!.installationId });
+        if (projectContext) expect(props.canonicalHostApi?.target).toEqual({
+            ...projectContext.target, installationId: machines[0]!.installationId, checkoutMachineName: 'tester.local',
+        });
         const invocationAbort = new AbortController();
         const invoke = () => props.hostApi!.handleRequest({ version: 1, requestId: 'latest-action',
             surface: props.surfaceContext!, method: 'executeAction', payload: { action: 'list', input: {} } }, { signal: invocationAbort.signal });

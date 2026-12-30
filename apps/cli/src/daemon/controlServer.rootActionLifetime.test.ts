@@ -68,6 +68,10 @@ describe('signed root Action lifetime', () => {
         response.end(JSON.stringify({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
         return;
       }
+      if (request.url === '/v2/account/settings') {
+        response.end(JSON.stringify({ version: 1, content: { t: 'plain', v: {} } }));
+        return;
+      }
       if (request.url === '/v1/machines') { response.end(JSON.stringify([machine])); return; }
       if (request.url === '/v1/machines/machine-local') { response.end(JSON.stringify({ machine })); return; }
       if (request.url === '/v1/machines/managed/actions/get') { response.end(JSON.stringify(managed)); return; }
@@ -96,6 +100,7 @@ describe('signed root Action lifetime', () => {
       events.push(`unexpected:${request.method} ${request.url}`);
       response.writeHead(403).end(JSON.stringify({ code: 'permission_denied' }));
     });
+    const sockets = new SocketIoServer(upstream, { path: '/v1/updates/' });
     upstream.listen(0, '127.0.0.1');
     await once(upstream, 'listening');
     const address = upstream.address();
@@ -169,7 +174,7 @@ describe('signed root Action lifetime', () => {
     } finally {
       await mcpClient.close(); await mcp.close();
       await app.close(); upstream.closeAllConnections();
-      await new Promise<void>(resolve => upstream.close(() => resolve()));
+      await new Promise<void>(resolve => sockets.close(() => resolve()));
     }
   });
 
@@ -209,7 +214,7 @@ describe('signed root Action lifetime', () => {
       const immediateText = immediate.content.find(entry => entry.type === 'text');
       // This row has no admitted provider descriptor: the Account owner refuses
       // that missing prerequisite without inventing or requiring a daemon.
-      expect(immediateText?.type === 'text' ? JSON.parse(immediateText.text) : null).toMatchObject({ errorCode: 'admission_unavailable' });
+      expect(immediateText?.type === 'text' ? JSON.parse(immediateText.text) : null).toMatchObject({ errorCode: 'provider_unavailable' });
       expect(paths).toContain('/v1/machines/managed/actions/get');
       expect(paths.some(path => path.startsWith('/v1/actions/'))).toBe(false);
     } finally {

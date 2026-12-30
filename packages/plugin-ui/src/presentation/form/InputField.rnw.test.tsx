@@ -41,6 +41,28 @@ describe('a confidential field the host declares multiline', () => {
   });
 });
 
+describe('a switch', () => {
+  it.each([
+    { options: undefined, off: false },
+    { options: [{ value: true, label: 'true' }], off: undefined },
+  ])('writes $off when it is switched off (options: $options)', async ({ options, off }) => {
+    const changes = vi.fn();
+    function Everything() {
+      const [value, setValue] = useState<unknown>(undefined);
+      return <HappierInputField field={{ path: 'all', title: 'Everything', widget: 'boolean', ...(options ? { options } : {}) }}
+        value={value} onChange={next => { changes(next); setValue(next); }} frame="none" theme={theme} />;
+    }
+    const view = mountThroughReactNativeWeb(<Everything />);
+    try {
+      const press = () => act(async () => { view.container.querySelector<HTMLElement>('[role="switch"]')?.click(); });
+      await press();
+      await press();
+      await press();
+      expect(changes.mock.calls).toEqual([[true], [off], [true]]);
+    } finally { view.unmount(); }
+  });
+});
+
 describe('a list typed into one text field', () => {
   it.each([
     { separator: undefined, typed: '22, 8088', items: ['22', '8088'] },

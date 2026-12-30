@@ -4,16 +4,24 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { WORKFLOW_AUTHORING_ACTION_ID } from '@happier-dev/protocol/actions/workflowAuthoringActionIds';
 import * as React from 'react';
 import { View } from 'react-native';
-import { WorkflowResultContractSchema, workflowWaitAsksForAnswerV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { readWorkflowStepResult } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
+import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, WorkflowResultContractSchema, workflowWaitAsksForAnswerV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { WorkflowReviewDraftSetInputV1Schema } from '@happier-dev/protocol/actions/workflowAuthoringAction';
 import { classifyWorkflowHoldV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { decodeExecutionRunResultObservation } from '@happier-dev/protocol/execution/runs/resultContract';
 import { registerMountedWorkflowDraftOwner } from '@/sync/ops/actions/workflowAuthoringAction';
 import type { WorkflowProgressEnvelopeV1, WorkflowRunInvocationIndexV1, WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import type { WorkflowRunAcceptedContextV1, WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { readWorkflowSourceDefinitionId, type WorkflowRunAcceptedContextV1, type WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { matchesWorkflowAcceptedDefinitionV1 } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { getWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
+import { getRepositoryWorkflow } from '@/sync/domains/workflows/workflowRepositoryActions';
+import { buildWorkflowEditorDraftFromDefinition } from '@/sync/domains/workflows/workflowAuthoring';
+import { readPressFocusReturnTarget, type FocusReturnTarget } from '@/keyboard/focusReturn';
+import { useWorkflowDraftComparison } from '../editor/WorkflowSaveStatus';
+import { repositoryWorkflowTitle } from '../presentation/repositoryWorkflowPresentation';
+import { projectAcceptedWorkflowRunTarget } from '@/sync/domains/workflows/projectAcceptedWorkflowRunTarget';
 import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { buildWorkflowPlanReviewSeed, deriveWorkflowPlanRunId, readWorkflowPlanResult,
@@ -83,7 +91,16 @@ export function WorkflowInvocationReview(props: Readonly<{
     const canAnswerActionApproval = approvalFacts !== undefined
         && props.viewerAccountId === props.run.ownerAccountId && !isTerminalWorkflowRunState(props.run.state);
     // The question's value to read is what the Action would do; the ids around it are bookkeeping.
-    const progress = React.useMemo(() => approvalFacts ? { ...props.progress, result: approvalFacts.input } : props.progress, [approvalFacts, props.progress]);
+    const block = React.useMemo(() => props.definition && props.acceptedContext
+        ? resolveWorkflowInvocationBlock({ definition: props.definition, frozenChildren: props.acceptedContext.frozenChildren,
+            invocationPath: props.progress.invocationPath })
+        : undefined, [props.definition, props.acceptedContext, props.progress.invocationPath]);
+    const progress = React.useMemo(() => {
+        if (approvalFacts) return { ...props.progress, result: approvalFacts.input };
+        if (block?.kind !== 'step' || props.progress.result === undefined) return props.progress;
+        const { value } = readWorkflowStepResult(block, props.progress.result);
+        return value === props.progress.result ? props.progress : { ...props.progress, result: value };
+    }, [approvalFacts, block, props.progress]);
     const waitIdentity = React.useMemo<WorkflowReviewCardProps['waitIdentity']>(() => {
         if (progress.blockKind !== 'wait') return undefined;
         const approvalActionId = ActionIdSchema.safeParse(approvalFacts?.actionId).data;
@@ -106,14 +123,10 @@ export function WorkflowInvocationReview(props: Readonly<{
                 consequence: t('workflows.review.prAdmissionConsequence'),
             };
         }
-        if (!props.definition || !props.acceptedContext) return undefined;
-        const block = resolveWorkflowInvocationBlock({ definition: props.definition,
-            frozenChildren: props.acceptedContext.frozenChildren, invocationPath: progress.invocationPath });
         return block?.kind === 'wait' ? { allowWithdraw: workflowWaitAsksForAnswerV1(block), title: props.stepTitle === undefined ? workflowBlockReferenceLabel(block) : undefined,
             subtitle: props.stepTitle === undefined ? props.stepSubtitle : undefined, prompt: block.document.text,
             ...props.waitPresentation } : undefined;
-    }, [props.definition, props.acceptedContext, props.stepSubtitle, props.stepTitle,
-        props.waitPresentation, invocation, progress.blockKind, progress.input, progress.invocationPath, approvalFacts]);
+    }, [block, props.stepSubtitle, props.stepTitle, props.waitPresentation, invocation, progress.blockKind, progress.input, approvalFacts]);
     const mounted = useMountedRef();
     const [draft, setDraft] = React.useState(() => buffers.drafts.get(invocation.id));
     const visibleDraft = allowAuthoring || progress.blockKind === 'wait' ? draft : undefined;
@@ -143,6 +156,29 @@ export function WorkflowInvocationReview(props: Readonly<{
     const proposalContent = React.useMemo(() => rawProposal === undefined ? undefined : stableJsonStringify(rawProposal), [rawProposal]);
     const [validated, setValidated] = React.useState<Readonly<{ content: string; proposal: WorkflowDefinitionV1 | null }> | null>(null);
     const proposal = validated?.content === proposalContent ? validated?.proposal ?? null : null;
+    const source = props.acceptedContext?.source;
+    const definitionId = source === undefined ? undefined : readWorkflowSourceDefinitionId(source);
+    const repository = source?.kind === 'repo' ? source.workflow : undefined;
+    const project = props.acceptedContext?.workspaceTarget?.project;
+    const sharesRunBlock = React.useMemo(() => {
+        if (!props.definition || !proposal) return false;
+        const runBlockIds = new Set(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(props.definition)).map(block => block.id));
+        return walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(proposal)).some(block => runBlockIds.has(block.id));
+    }, [props.definition, proposal]);
+    const canComparePlan = allowAuthoring && sharesRunBlock && (definitionId !== undefined || (repository !== undefined && project != null));
+    type Comparison = NonNullable<Parameters<typeof useWorkflowDraftComparison>[0]['comparison']>;
+    const [planComparison, setPlanComparison] = React.useState<{ proposal: WorkflowDefinitionV1; value: Comparison } | null>(null);
+    const comparisonFocusReturnRef = React.useRef<FocusReturnTarget>(null);
+    useWorkflowDraftComparison({
+        comparison: canComparePlan && props.active && props.confirmed && props.callerAccess.canEdit && invocation.lifecycle !== 'superseded'
+            && planComparison && planComparison.proposal === proposal ? planComparison.value : null,
+        title: planComparison
+            ? `${t('workflows.save.compare')} · ${planComparison.value.currentDraft.name}`
+            : t('workflows.save.compare'),
+        testIDPrefix: 'workflow-review-plan',
+        focusReturnRef: comparisonFocusReturnRef,
+        onRequestClose: () => setPlanComparison(null),
+    });
     const uncertaintyAcknowledgementRequired = requiresUncertainPriorEffectsAcknowledgement({ invocation, progress });
     const uncertaintyAcknowledged = props.acknowledgeUncertainPriorEffects?.recordId === invocation.id
         && props.acknowledgeUncertainPriorEffects.contentRevision === props.contentRevision;
@@ -188,8 +224,8 @@ export function WorkflowInvocationReview(props: Readonly<{
         buffers.readings.set(invocation.id, next);
         setReading(next);
     }, [buffers, invocation.id]);
-    const draftOwner = React.useRef({ props, contract, contractResult, changeDraft, changeReading });
-    draftOwner.current = { props, contract, contractResult, changeDraft, changeReading };
+    const draftOwner = React.useRef({ props, progress, contract, contractResult, changeDraft, changeReading });
+    draftOwner.current = { props, progress, contract, contractResult, changeDraft, changeReading };
     React.useLayoutEffect(() => {
         const lifetime = accountLifetime;
         if (!lifetime || actionApproval || !allowAuthoring) return;
@@ -223,7 +259,7 @@ export function WorkflowInvocationReview(props: Readonly<{
                         if (!hasDraft && latest.props.buffers.readings.get(id)?.revision === latest.props.contentRevision) {
                             return { status: 'unchanged' };
                         }
-                        latest.changeReading({ value: latest.props.progress.result, revision: latest.props.contentRevision });
+                        latest.changeReading({ value: latest.progress.result, revision: latest.props.contentRevision });
                     }
                     latest.changeDraft(undefined);
                     return { status: 'applied' };
@@ -259,8 +295,8 @@ export function WorkflowInvocationReview(props: Readonly<{
         if (!canReadPlanRun) return;
         const controller = new AbortController();
         let current = true;
-        void workflowRunDetailActions.getRun(basePlanRunId, controller.signal).then(({ run, authoredDefinition }) => {
-            if (current && props.current()) setBasePlanRun({ id: run.id, authoredDefinition });
+        void workflowRunDetailActions.getRun(basePlanRunId, controller.signal).then(({ run, authoredDefinition, callerAccess }) => {
+            if (current && props.current() && !callerAccess.historyOnly) setBasePlanRun({ id: run.id, authoredDefinition });
         }).catch(() => { /* An unavailable exact read leaves admission unconfirmed. */ });
         return () => { current = false; controller.abort(); };
     }, [canReadPlanRun, basePlanRunId, props.current, workflowRunDetailActions]);
@@ -274,8 +310,8 @@ export function WorkflowInvocationReview(props: Readonly<{
             let fromRunId = props.run.id;
             while (current && props.current()) {
                 const id = deriveWorkflowPlanRunId(fromRunId, invocation.id, proposal);
-                const { run, authoredDefinition } = await workflowRunDetailActions.getRun(id, controller.signal);
-                if (!current || !props.current()) return;
+                const { run, authoredDefinition, callerAccess } = await workflowRunDetailActions.getRun(id, controller.signal);
+                if (!current || !props.current() || callerAccess.historyOnly) return;
                 const matchesProposal = matchesWorkflowAcceptedDefinitionV1(authoredDefinition, proposal);
                 setProposalPlanRun({ id: run.id, baseId: baseRun.id, proposal, matchesProposal });
                 if (matchesProposal) return;
@@ -315,6 +351,36 @@ export function WorkflowInvocationReview(props: Readonly<{
             && latest.invocation.lifecycle === invocation.lifecycle && latest.contentRevision === props.contentRevision;
         props.onSettled(result.run, choice.mode === 'generate' ? undefined : invocation.id);
     });
+    const comparePlan = async (event: unknown) => perform(async (current) => {
+        if (!accountLifetime || proposal === null || !canComparePlan) return;
+        comparisonFocusReturnRef.current = readPressFocusReturnTarget(event);
+        let saved: Omit<Comparison, 'localDraft' | 'localDescription' | 'basis'>;
+        if (definitionId) {
+            const present = await getWorkflowDefinition({ definitionId, accountLifetime });
+            const runRevision = source?.kind === 'saved' || source?.kind === 'automation' ? source.revision : undefined;
+            saved = {
+                sourceChangedSinceRun: runRevision !== undefined
+                    && (runRevision.headerVersion !== present.revision.headerVersion || runRevision.bodyVersion !== present.revision.bodyVersion),
+                currentDraft: buildWorkflowEditorDraftFromDefinition({ draftId: definitionId,
+                    name: present.metadata.title, definition: present.definition }),
+                currentDescription: present.metadata.description, currentRevision: present.revision,
+                savedBy: present.savedBy, savedAt: present.savedAt,
+            };
+        } else if (repository && project) {
+            const present = await getRepositoryWorkflow({ project: projectAcceptedWorkflowRunTarget(project),
+                workflow: repository, accountLifetime });
+            saved = {
+                sourceChangedSinceRun: source?.kind === 'repo' && source.digest !== present.digest,
+                currentDraft: buildWorkflowEditorDraftFromDefinition({ draftId: repository,
+                    name: present.document.title ?? repositoryWorkflowTitle(present.path), definition: present.document.definition }),
+                currentDescription: present.document.description, currentRevision: null,
+            };
+        } else return;
+        if (!current()) return;
+        setPlanComparison({ proposal, value: { ...saved, basis: 'proposal', localDescription: saved.currentDescription,
+            localDraft: buildWorkflowEditorDraftFromDefinition({ draftId: saved.currentDraft.draftId,
+                name: saved.currentDraft.name, definition: proposal }) } });
+    });
     const editPlan = async (value: JsonValue, revision: string) => perform(async (current) => {
         if (!props.acceptedContext) return;
         const seed = buildWorkflowPlanReviewSeed({ value, proposal, run: props.run, acceptedContext: props.acceptedContext });
@@ -336,6 +402,7 @@ export function WorkflowInvocationReview(props: Readonly<{
     };
     return <View style={!props.compact ? { flexGrow: 0, flexShrink: 1, minHeight: 0 } : progress.blockKind === 'wait' ? undefined : { flex: 1, minHeight: 0 }}>
         <WorkflowReviewCard progress={progress} contract={contract} waitForYou={progress.blockKind === 'wait'} invocationId={invocation.id}
+            serverId={accountLifetime?.scope.serverId}
             onOpenWaitResource={accountLifetime?.isCurrent() ? async (intent) => (
                 accountLifetime.isCurrent() && props.current() ? openResource(intent) : false
             ) : undefined}
@@ -343,13 +410,15 @@ export function WorkflowInvocationReview(props: Readonly<{
                 stopLabel: actionApproval ? t('workflows.review.actionApprovalDeny') : undefined,
                 onStop: actionApproval ? () => complete({ mode: 'use_result', value: 'deny', expectedContentRevision: reading.revision })
                     : waitIdentity.onStop ? () => perform(async () => { await waitIdentity.onStop?.(); }) : undefined } : undefined}
-            previousAttemptResult={props.previousAttemptResult}
+            previousAttemptResult={block?.kind === 'step' && props.previousAttemptResult !== undefined
+                ? readWorkflowStepResult(block, props.previousAttemptResult).value : props.previousAttemptResult}
             generation={props.generation ? { ...props.generation,
                 onStop: props.generation.onStop ? () => perform(async () => { await props.generation?.onStop?.(); }) : undefined } : undefined}
             contentRevision={props.contentRevision} lifecycle={invocation.lifecycle} isCurrent={invocation.lifecycle !== 'superseded'}
             reading={reading} onChangeReading={changeReading}
             draft={visibleDraft} onChangeDraft={changeDraft} onComplete={complete} canEditResult={allowAuthoring}
             onDiscuss={allowAuthoring ? props.onDiscuss : undefined}
+            onComparePlan={canComparePlan ? comparePlan : undefined}
             onEditPlan={allowAuthoring ? editPlan : undefined} onRunPlan={allowAuthoring ? runPlan : undefined}
             startedPlanRunId={startedPlanRunId} earlierPlanRunId={earlierPlanRunId}
             onOpenPlanRun={props.onOpenRun} planProposalValid={proposal !== null}

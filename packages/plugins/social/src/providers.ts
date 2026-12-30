@@ -77,8 +77,9 @@ export async function publishThread(acquire: () => Promise<Adapter>, parts: read
     const adapter = await acquire();
     validateParts(adapter, parts);
     const posts = [...previous];
-    const { checkpoint, signal, ...attempt } = options;
+    const { checkpoint, onPost, signal, ...attempt } = options;
     for (const [index, part] of parts.entries()) {
+        const countBefore = posts.length;
         let container = index === 0 ? attempt.resume : undefined;
         try {
             const parent = posts.at(-1);
@@ -104,8 +105,8 @@ export async function publishThread(acquire: () => Promise<Adapter>, parts: read
             }
             posts.push(asPost(result));
         } catch (error) {
-            signal?.throwIfAborted();
-            if (isPluginError(error) && error.code === 'outcome_unknown') {
+            if (!posts.length) signal?.throwIfAborted();
+            if (signal?.aborted || (isPluginError(error) && error.code === 'outcome_unknown')) {
                 return { status: 'outcome_unknown', posts, failedIndex: previous.length + index, profileUrl: adapter.info.profileUrl,
                     ...(container ? { container } : {}) };
             }
@@ -115,6 +116,7 @@ export async function publishThread(acquire: () => Promise<Adapter>, parts: read
             return { status: 'partial', posts, failedIndex: previous.length + index, cause };
         } finally {
             part.media?.forEach(media => media.release?.());
+            if (onPost && posts.length > countBefore) await onPost(posts);
         }
     }
     return { status: 'published', posts };

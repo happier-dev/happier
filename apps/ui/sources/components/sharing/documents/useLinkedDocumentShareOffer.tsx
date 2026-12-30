@@ -2,7 +2,7 @@ import * as React from 'react';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { CREW_ARTIFACT_KIND_V1, LAUNCH_PROFILE_ARTIFACT_KIND_V1, ROLE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 
-import { publishLaunchProfileForShare } from '@/components/settings/profiles/publishLaunchProfileForShare';
+import { publishLaunchProfileForShare, type LaunchProfileSharePublication } from '@/components/settings/profiles/publishLaunchProfileForShare';
 import { useWorkflowReferenceTitles } from '@/components/workflows/presentation/workflowReferenceOptions';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -11,7 +11,7 @@ import type { DocumentShareKind } from './documentShareAdapter';
 import { sharePrincipalKey } from '../sharePrincipalPresentation';
 import type { ShareGrantRowModel } from '../shareSheetTypes';
 import {
-  presentDocumentShareFailure,
+  presentDocumentShareActionFailure,
   useDocumentShareController,
   type DocumentAudienceShareResult,
   type DocumentShareIssue,
@@ -119,13 +119,13 @@ function LinkedPresetPublishRun(
     started.current = true;
     const { presetId, scope } = latest.current;
     void publishLaunchProfileForShare(presetId, scope)
-      .catch(() => ({ kind: 'failed' as const }))
+      .catch((): LaunchProfileSharePublication => ({ kind: 'failed' }))
       .then((publication) => {
         const { onPublished, onRefused } = latest.current;
         if (publication.kind === 'published') return onPublished(publication.artifactId);
         onRefused(
           publication.kind === 'failed'
-            ? presentDocumentShareFailure('artifact_access_failed')
+            ? presentDocumentShareActionFailure(publication.failure)
             : {
                 code: publication.kind,
                 message: t(

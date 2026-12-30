@@ -64,7 +64,7 @@ import {
   defineProtocolUnion,
 } from '@happier-dev/plugin-sdk/protocol';
 
-import {
+import { readTelegramAddressedCommand,
   createTelegramBotApi,
   isTelegramUpdateOffset,
   TELEGRAM_MAX_GET_UPDATES_LIMIT,
@@ -416,13 +416,8 @@ function addressingFromMessage(message: TelegramIncomingMessage, identity: Teleg
  */
 function commandTextFromMessage(message: TelegramIncomingMessage, identity: TelegramObservationIdentity): string | null {
   if (message.text === null) return null;
-  const entity = message.textEntities.find((candidate) => candidate.type === 'bot_command' && candidate.offset === 0);
-  if (entity === undefined) return message.text;
-  const match = /^(\/[A-Za-z0-9_]+)@([A-Za-z0-9_]{5,32})$/u.exec(entity.text);
-  if (match === null || match[2]?.toLocaleLowerCase('en-US') !== identity.username.toLocaleLowerCase('en-US')) {
-    return message.text;
-  }
-  return `${match[1]}${message.text.slice(entity.text.length)}`;
+  const addressed = readTelegramAddressedCommand(message.text, message.textEntities);
+  return addressed?.username === identity.username.toLowerCase() ? addressed.text : message.text;
 }
 
 function normalizedIngressFromUpdate(
@@ -432,8 +427,13 @@ function normalizedIngressFromUpdate(
 ): ConversationNormalizedIngressV1 | null {
   if (update.message === null) return null;
   const message = update.message;
-  const endpoint = endpointFromChat(message);
+  const sharedWebhook = transport === 'webhook' && (message.chatType === 'group' || message.chatType === 'supergroup');
+  const endpoint = endpointFromChat(message, sharedWebhook ? message.chatTitle : undefined);
   if (endpoint === null) return null;
+  const { senderLabel, senderUsername } = message;
+  const actorLabel = sharedWebhook && senderUsername !== undefined
+    ? (senderLabel === undefined ? `@${senderUsername}` : `${senderLabel} (@${senderUsername})`)
+    : senderLabel ?? senderUsername;
   const addressing = addressingFromMessage(message, identity);
   const envelope = {
     v: 1,
@@ -443,7 +443,7 @@ function normalizedIngressFromUpdate(
     endpoint,
     actor: {
       principalId: message.senderId,
-      ...(message.senderLabel === undefined ? {} : { label: message.senderLabel }),
+      ...(actorLabel === undefined ? {} : { label: actorLabel }),
       kind: message.senderId === null ? 'unknown' : (message.senderIsBot ? 'bot' : 'human'),
       isIntegrationSelf: message.senderId === identity.id,
     },
@@ -729,7 +729,6 @@ export async function setupTelegramChannels(
       webhookEndpointBinding: {
         kind: 'accountEndpointV1',
         credential: 'serverGenerated',
-        // The private message that carries the person's pairing code chooses the one chat this endpoint admits.
         routingPolicy: { kind: 'telegramSenderPairingV1' },
         ...(telegramStatusNoticeSecret
           ? { telegramStatusNoticeBinding: { ...telegramStatusNoticeSecret, botId: identity.id } }

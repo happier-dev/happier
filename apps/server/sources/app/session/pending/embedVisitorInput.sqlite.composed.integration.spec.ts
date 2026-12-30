@@ -22,15 +22,16 @@ import { registerAccountApiTokenManagementRoutes } from "@/app/api/routes/auth/r
 import { sessionPendingRoutes } from "@/app/api/routes/session/pendingRoutes";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
-import { listPendingMessages } from "./pendingMessageService";
+import { listPendingMessages, materializeNextPendingMessage, resolveAcceptedPendingDelivery, settlePendingInputAdmission } from "./pendingMessageService";
+import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
 import { sessionRoutes } from "@/app/api/routes/session/sessionRoutes";
 import { machineUpdateHandler } from "@/app/api/socket/machineUpdateHandler";
 import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from "@/app/api/socket/machineSocketInstallationProof";
-import { createAuthenticatedFakeSocket, createSocketRoomDiscoveryHarness, getSocketHandler } from "@/app/api/testkit/socketHarness";
+import { createAuthenticatedFakeSocket, createFakeSocket, createSocketRoomDiscoveryHarness, getSocketHandler } from "@/app/api/testkit/socketHarness";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { auth } from "@/app/auth/auth";
 import { projectSessionInputAdmissionReceipt } from "@/app/session/messages/sessionInputAdmission";
-import { createSessionMessage } from "@/app/session/sessionWriteService";
+import { applySessionTurnMutation, createSessionMessage } from "@/app/session/sessionWriteService";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -146,6 +147,78 @@ describe("whose request a message is, by the sign-in it came with", () => {
             expect(session.refusals(await process.ownTurn()), "a turn the Agent starts by itself").toEqual(refused);
         }
         await session.home.close();
+    });
+
+    it.each([
+        { opener: "owner", waiting: "owner", steers: true },
+        { opener: "owner", waiting: "visitor", steers: false },
+        { opener: "visitor", waiting: "owner", steers: false },
+        { opener: "owner", waiting: "limited token without a requested mode", steers: false },
+    ] as const)("drains Together when $opener opens and $waiting waits (steers: $steers)", async ({ opener, waiting, steers }) => {
+        const session = await open();
+        try {
+            const machine = await db.machine.create({ data: { id: randomUUID(), accountId: session.ownerId, installationId: randomUUID(),
+                metadata: encodePlainMachineStoredContent({ host: "host", platform: "linux", happyCliVersion: "test",
+                    homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }),
+                dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+                operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } }, operationProtocolCapabilitiesRevision: 1 } });
+            await db.accessKey.create({ data: { accountId: session.ownerId, machineId: machine.id, sessionId: session.id, data: "opaque" } });
+            const binding = { accountId: session.ownerId, sessionId: session.id, machineId: machine.id };
+            await db.session.update({ where: { id: session.id }, data: { active: true, runtimeMachineTarget: {
+                ...binding, installationId: machine.installationId, homeId: await getOrCreateServerIdentityId(),
+            } } });
+            const registered = await createSessionPublisherPresence().registerPublisher({ socket: createFakeSocket() as unknown as Socket,
+                binding, completeActivitySnapshot: { state: "idle", activeCount: 0 } });
+            if (registered.status !== "registered") throw new Error("Expected the placed publisher to be admitted");
+            const publisherAuthority = { ...binding, committedFence: registered.committedFence };
+
+            const send = async (sender: typeof opener | typeof waiting) => {
+                if (sender === "owner") return await session.send(session.person);
+                if (sender === "visitor") {
+                    const message = await session.send(await session.visitor());
+                    expect(message.inputAdmissionReceipt?.sentByEmbedVisitor).toBeDefined();
+                    return message;
+                }
+                const token = await session.token({ ...session.sends, permissionModes: ["default"] });
+                const message = await session.send(token.token);
+                expect(message.meta).not.toHaveProperty("permissionMode");
+                expect(message.inputAdmissionReceipt?.callerInputConstraints).toMatchObject({ permissionModes: ["default"] });
+                return message;
+            };
+            const first = await send(opener);
+            const next = await send(waiting);
+            const context = { actorUserId: session.ownerId, sessionId: session.id };
+            const claim = (foregroundState: "ready" | "active_steerable", togetherWithLocalId?: string) =>
+                materializeNextPendingMessage({ ...context, publisherAuthority, deliveryState: "provider",
+                    deliveryTiming: "after_foreground_ready", foregroundState, togetherWithLocalId });
+            const turnId = randomUUID();
+            const publishTurn = async (action: "begin" | "complete") => {
+                expect(await applySessionTurnMutation({ ...context, authentication: createPresentUserSessionAccessAuthentication(session.ownerId),
+                    mutation: { v: 1, sessionId: session.id, mutationId: randomUUID(), action, turnId, observedAt: Date.now() },
+                })).toMatchObject({ ok: true, didApply: true });
+            };
+
+            const openingClaim = await claim("ready");
+            expect(openingClaim).toMatchObject({ ok: true, didMaterialize: true, message: { localId: first.localId, providerAction: "send" } });
+            if (!openingClaim.ok || !openingClaim.didMaterialize) throw new Error("Expected the opening message to start its turn");
+            const { localId, content } = openingClaim.message;
+            await publishTurn("begin");
+            expect(await settlePendingInputAdmission({ ...context, publisherAuthority, localId,
+                decision: { kind: "admit", finalContent: content },
+            })).toMatchObject({ ok: true, result: { status: "accepted" } });
+            expect(await resolveAcceptedPendingDelivery({ ...context, publisherAuthority, localId,
+                acceptedTurn: { kind: "newTurn", turnId },
+            })).toMatchObject({ ok: true, didResolve: true });
+
+            const active = await claim("active_steerable", localId);
+            if (steers) {
+                expect(active).toMatchObject({ ok: true, didMaterialize: true, message: { localId: next.localId, providerAction: "steer" } });
+            } else {
+                expect(active).toMatchObject({ ok: true, didMaterialize: false });
+                await publishTurn("complete");
+                expect(await claim("ready")).toMatchObject({ ok: true, didMaterialize: true, message: { localId: next.localId, providerAction: "send" } });
+            }
+        } finally { await session.home.close(); }
     });
 
     it("keeps those limits after a restart, until the owner types", async () => {

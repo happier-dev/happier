@@ -18,7 +18,8 @@ function contrast(a: string, b: string): number {
 
 // The Agent catalog's identity hues for each theme (Claude and Codex descriptors), on the card paper they draw over.
 // Pi is left out: its light catalog hue (#e87ba4) is 2.69:1 on white even at full strength, a floor the Pi Agent
-// presentation owner decides, not this chart; every tier here draws the hue it is given at full strength.
+// presentation owner decides, not this chart. A lighter tier is fainter by design (lab u3 Score); its exact time is in
+// the reading and in Exact values.
 const slices = [
   { name: 'light', paper: '#ffffff', agents: [{ id: 'claude', name: 'Claude Code', color: '#eb6834' }, { id: 'codex', name: 'Codex', color: '#2a78d6' }] },
   { name: 'dark', paper: '#221c1c', agents: [{ id: 'claude', name: 'Claude Code', color: '#d95926' }, { id: 'codex', name: 'Codex', color: '#3987e5' }] },
@@ -36,38 +37,35 @@ const labels = {
 
 describe('Score tiers', () => {
   for (const slice of slices) for (const width of [900, 560, 360]) {
-    it(`draws every tier at 3:1 or more on the ${slice.name} card and keys the tiers with the marks' own encoding (width ${width})`, () => {
+    it(`draws equal round dots whose strength is the tier, the strong one at 3:1 or more on the ${slice.name} card, and keys them the same way (width ${width})`, () => {
       const chart = mountThroughReactNativeWeb(
         <UsageScore theme={theme} paint={{ accent: '#007aff', paper: slice.paper, dark: slice.name === 'dark' }} agents={slice.agents} width={width} label="Score" testID="chart"
           model={{ weekStart: '2026-11-09', dayCount: 7, encoding: 'minutes', rows: [{ agentId: 'claude', hours: week }, { agentId: 'codex', hours: week }] }}
           labels={labels} />,
       );
       try {
-        const marks = [...chart.container.querySelectorAll('rect')]
+        const marks = [...chart.container.querySelectorAll('circle')]
           .filter((circle) => slice.agents.some((agent) => agent.color === circle.getAttribute('fill')));
         expect(marks).toHaveLength(6);
-        for (const mark of marks) {
+        const opacities = marks.slice(0, 3).map((mark) => Number(mark.getAttribute('fill-opacity') ?? 1));
+        expect(opacities).toEqual([0.36, 0.66, 1]);
+        for (const mark of [marks[2]!, marks[5]!]) {
           const drawn = mixHappierColorOverPaper(mark.getAttribute('fill')!, slice.paper, Number(mark.getAttribute('fill-opacity') ?? 1))!;
           expect(contrast(drawn, slice.paper)).toBeGreaterThanOrEqual(3);
         }
-        const heights = marks.slice(0, 3).map((mark) => Number(mark.getAttribute('height')));
-        const widths = marks.slice(0, 3).map((mark) => Number(mark.getAttribute('width')));
-        const slotWidth = Number(marks[1]!.getAttribute('x')) - Number(marks[0]!.getAttribute('x'));
-        expect(widths[0]).toBeGreaterThanOrEqual(2.75);
-        expect(heights[0]).toBeGreaterThanOrEqual(2);
-        widths.forEach((size) => expect(size).toBeCloseTo(slotWidth, 2));
-        expect(heights[0]! / heights[2]!).toBeCloseTo(1 / 3);
-        expect(heights[1]! / heights[2]!).toBeCloseTo(2 / 3);
-        expect(marks.slice(3).map((mark) => Number(mark.getAttribute('height')))).toEqual(heights);
+        const radii = marks.map((mark) => Number(mark.getAttribute('r')));
+        const slotWidth = Number(marks[1]!.getAttribute('cx')) - Number(marks[0]!.getAttribute('cx'));
+        expect(new Set(radii).size).toBe(1);
+        // Neighbouring hours never touch.
+        expect(radii[0]! * 2).toBeLessThan(slotWidth);
 
         const swatches = ['Light', 'Medium', 'Strong'].map((label) => {
           const text = [...chart.container.querySelectorAll<HTMLElement>('div')].find((node) => node.textContent === label && node.childElementCount === 0)!;
-          return text.previousElementSibling!.querySelector('rect')!;
+          return text.previousElementSibling!.querySelector('circle')!;
         });
         expect(new Set(swatches.map((swatch) => swatch.getAttribute('fill'))).size).toBe(1);
-        expect(new Set(swatches.map((swatch) => swatch.getAttribute('width'))).size).toBe(1);
-        const sizes = swatches.map((swatch) => Number(swatch.getAttribute('height')));
-        sizes.forEach((size, index) => expect(size / sizes[2]!).toBeCloseTo(heights[index]! / heights[2]!, 2));
+        expect(new Set(swatches.map((swatch) => swatch.getAttribute('r'))).size).toBe(1);
+        expect(swatches.map((swatch) => Number(swatch.getAttribute('fill-opacity') ?? 1))).toEqual(opacities);
       } finally {
         chart.unmount();
       }

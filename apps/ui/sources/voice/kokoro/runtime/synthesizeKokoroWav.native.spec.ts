@@ -10,7 +10,8 @@ import {
   synthesizeKokoroWav,
 } from '@/voice/kokoro/runtime/synthesizeKokoroWav.native';
 import { createMemFs, createMemNativeDownload } from '@/dev/testkit/mocks/modelPackFileSystem';
-import { ensureModelPackInstalled } from '@/voice/modelPacks/installer.native';
+import { ensureModelPackInstalled, getModelPackInstallSummary } from '@/voice/modelPacks/installer.native';
+import { readInstalledKokoroVoiceSelection } from '@/voice/kokoro/assets/readInstalledKokoroVoices.native';
 import { filePathToUri } from '@/platform/fileUri';
 
 const nativeArtifactDownload = vi.hoisted(() => vi.fn());
@@ -202,6 +203,36 @@ describe('synthesizeKokoroWav (native)', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('uses the installed pack default for inherited playback after the saved voice is removed', async () => {
+    class File {
+      constructor(readonly uri: string) {}
+      async arrayBuffer() { return new Uint8Array([1]).buffer; }
+      delete() {}
+    }
+    const packId = 'kokoro-retired-inherited';
+    const configuredVoiceId = 'retired-voice';
+    const fs = await createInstalledKokoroFs({
+      packId, kind: 'tts_sherpa', model: 'kokoro', version: 'v1',
+      voices: [{ id: 'alternate', title: 'Alternate', sid: 0 }, { id: 'pack-default', title: 'Pack default', sid: 2 }],
+      defaultVoiceId: 'pack-default',
+    }, { File, Paths: { cache: 'file:///tmp/', document: 'file:///docs/' } });
+    const installSummary = await getModelPackInstallSummary({ packId }, { fs });
+    const selection = await readInstalledKokoroVoiceSelection({ packId, configuredVoiceId, installSummary });
+    const kokoroNativeModule = {
+      initialize: vi.fn().mockResolvedValue(undefined),
+      listVoices: vi.fn().mockResolvedValue(loadedNativeVoices),
+      synthesizeToWavFile: vi.fn().mockResolvedValue({ wavPath: 'file:///tmp/out.wav', sampleRate: 24_000 }),
+      cancel: vi.fn().mockResolvedValue(undefined),
+    };
+    await synthesizeKokoroWav({
+      text: 'Hello', assetSetId: packId, voiceId: configuredVoiceId, speed: 1,
+      timeoutMs: 5000, signal: new AbortController().signal,
+    }, { fs, kokoroNativeModule, resolveOutWavPath: () => 'file:///tmp/out.wav' });
+
+    expect(selection.selectedVoiceId).toBe('pack-default');
+    expect(kokoroNativeModule.synthesizeToWavFile).toHaveBeenCalledWith(expect.objectContaining({ sid: 2 }));
   });
 
   it.each(['bad', null])('rejects a manifest SID outside the loaded model instead of synthesizing speaker zero (%s)', async (voiceId) => {

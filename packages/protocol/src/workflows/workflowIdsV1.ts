@@ -2,6 +2,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
+import { WorkflowDecimalV1Schema } from './workflowDecimalV1.js';
 
 /** Shared database-identity boundary; semantic schemas import these leaves without pulling progress/runtime graphs. */
 export const WorkflowRunIdV1Schema = preservedBoundedNfcString(191, 'Workflow Run ids');
@@ -22,3 +23,10 @@ export const WorkflowRunSeedAddressV1Schema = lazyZodSchema(() => z.strictObject
   seededFromRunId: WorkflowRunIdV1Schema,
   sourceAttemptId: WorkflowInvocationRecordIdSchema,
 }));
+
+/** Lookup addresses only: the publication owner reopens these under the admitted requester. */
+export const WorkflowAcceptedInvocationAddressV1Schema = z.strictObject({
+  runId: WorkflowRunIdV1Schema,
+  invocationRecordId: WorkflowInvocationRecordIdSchema,
+  invocationAttempt: WorkflowDecimalV1Schema,
+});

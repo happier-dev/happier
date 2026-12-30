@@ -4,7 +4,9 @@ import { gscServiceRef } from '@happier-dev/plugins-seo/identity';
 import type { Fastify } from '../../../types';
 import { exchangeGscOAuthGrant, readGscOAuthWebClient } from '@/app/growth/gscOAuth';
 import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
+import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
+import { hasPrivateDeploymentBrokerSubmission } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 
 const grant = z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('authorizationCode'), code: z.string().min(1),
@@ -15,6 +17,12 @@ const grant = z.discriminatedUnion('kind', [
 /** The Connected Account owner supplies its authenticated Home token and retained client ID. */
 export function registerGscOAuthRoutes(app: Fastify): void {
     app.post('/v1/connect/qualified/oauth/token', {
+        // Refuse the exchange before Fastify reads an OAuth grant from the body.
+        onRequest: async (_request, reply) => {
+            if (isHappierCloudCredentialDeployment() || hasPrivateDeploymentBrokerSubmission()) {
+                return reply.header('Cache-Control', 'no-store').code(503).send({ error: 'broker_operation_unavailable' });
+            }
+        },
         preHandler: app.authenticate,
         schema: {
             body: z.strictObject({ service: z.strictObject({ pluginId: z.string(), localId: z.string() }),

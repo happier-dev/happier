@@ -83,14 +83,17 @@ export function AgentInputFieldAccessories(props: Readonly<{
             {props.expression}
         </View>
     ) : null;
-    const dictateIndex = props.orderedIds?.indexOf('dictate') ?? -1;
-    const libraryIndex = props.orderedIds?.indexOf('promptLibrary') ?? -1;
-    const accessoryFirst = dictateIndex >= 0 && (libraryIndex < 0 || dictateIndex < libraryIndex);
+    const nodes = new Map<string, React.ReactNode>([
+        ['expression', expression],
+        ['promptLibrary', library],
+        ['dictate', accessory],
+    ]);
+    const order = new Set([...(props.orderedIds ?? []), ...nodes.keys()]);
     return (
         <View testID="agent-input-field-accessories" style={inline
             ? [styles.inlineCluster, { width: geometry.width, height: geometry.targetSize }]
             : [styles.cluster, { width: geometry.width, height: geometry.targetSize, top: geometry.top, right: geometry.right }]}>
-            {accessoryFirst ? [expression, accessory, library] : [expression, library, accessory]}
+            {Array.from(order, id => nodes.get(id))}
         </View>
     );
 }

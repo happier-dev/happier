@@ -72,10 +72,11 @@ describe('client scope Actions through canonical mounted owners', () => {
   it('reads and selects a mounted main page through one admitted Action effect', async () => {
     let activeTab = 'chat';
     let selections = 0;
-    const setVisible = vi.fn();
+    let visible = true;
+    const setVisible = vi.fn((next: boolean) => { visible = next; });
     const items = [{ id: 'chat', label: 'Chat', available: true, placement: 'pinned' as const, pageKind: 'session' },
       { id: 'info', label: 'Info', available: true, placement: 'pinned' as const, pageKind: 'session' }];
-    const unregister = registerShellColumnActionOwner('main', () => ({ present: true, visible: true, available: true,
+    const unregister = registerShellColumnActionOwner('main', () => ({ present: true, visible, available: true,
       tabs: items.map(item => item.id), items, activeTab, selectTab: tab => { activeTab = tab; selections++; }, setVisible }));
     const executor = createActionExecutor(createActionExecutorBoundaryFixture({ scopeAction: ({ actionId, input }) => invokeScopeAction(actionId, input) }));
     try {
@@ -85,6 +86,12 @@ describe('client scope Actions through canonical mounted owners', () => {
       expect(activeTab).toBe('info');
       expect(selections).toBe(1);
       expect(setVisible).not.toHaveBeenCalled();
+      expect(await executor.execute('shell.column.set', { column: 'main', visible: false, tab: 'info' }, { surface: 'ui' })).toMatchObject({ ok: true });
+      expect(await executor.execute('shell.column.get', { column: 'main' }, { surface: 'ui' }))
+        .toMatchObject({ ok: true, result: { activeTab: 'info', visible: false } });
+      expect(await executor.execute('shell.column.set', { column: 'main', visible: true, tab: 'info' }, { surface: 'ui' })).toMatchObject({ ok: true });
+      expect(await executor.execute('shell.column.get', { column: 'main' }, { surface: 'ui' }))
+        .toMatchObject({ ok: true, result: { activeTab: 'info', visible: true } });
       expect(await executor.execute('shell.column.set', { column: 'main', visible: true, tab: 'missing' }, { surface: 'ui' })).toMatchObject({ ok: false });
       expect(selections).toBe(1);
     } finally { unregister(); }

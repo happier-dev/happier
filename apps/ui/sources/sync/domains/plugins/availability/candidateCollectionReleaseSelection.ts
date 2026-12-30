@@ -170,7 +170,7 @@ function createTargetIntentSetInput(
     };
 }
 
-function selectionResultForSettledIntent(
+export function selectionResultForSettledIntent(
     set: ActivePluginAccountAvailabilityIntentSetResult,
 ): CandidateCollectionReleaseSelectionResult | null {
     switch (set.kind) {

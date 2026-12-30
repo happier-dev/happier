@@ -12,7 +12,6 @@ import { StyleSheet } from 'react-native';
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 const textScale = vi.hoisted(() => ({ value: null as number | null }));
-const confirmDeleteDraft = vi.hoisted(() => vi.fn(async () => true));
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -43,7 +42,7 @@ vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn(async () => undefined) 
 installSessionShellCommonModuleMocks({
     modal: async () => {
         const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-        return createModalModuleMock({ spies: { confirm: confirmDeleteDraft } }).module;
+        return createModalModuleMock().module;
     },
     text: async () => {
         const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
@@ -52,8 +51,6 @@ installSessionShellCommonModuleMocks({
                 'sessionDrafts.badge': 'Draft',
                 'sessionDrafts.continueEditing': 'Continue editing',
                 'sessionDrafts.delete.action': 'Delete draft',
-                'sessionDrafts.delete.confirmTitle': 'Delete draft?',
-                'sessionDrafts.delete.confirmDescription': 'This draft will be removed from your devices.',
                 'common.cancel': 'Cancel',
                 'common.delete': 'Delete',
             }[key] ?? key),
@@ -77,7 +74,6 @@ const { SessionItem } = await import('./SessionItem');
 describe('SessionItem existing-session draft presentation', () => {
     afterEach(() => {
         standardCleanup();
-        confirmDeleteDraft.mockClear();
     });
 
     // Rows lie flat on the column's plane (P4-R4, calm-shell REPORT "Flat rows on the plane, with no group
@@ -153,11 +149,6 @@ describe('SessionItem existing-session draft presentation', () => {
 
         await menu?.props.onSelect('session-draft.delete');
 
-        expect(confirmDeleteDraft).toHaveBeenCalledWith(
-            'Delete draft?',
-            'This draft will be removed from your devices.',
-            { confirmText: 'Delete', cancelText: 'Cancel', destructive: true },
-        );
         expect(onDeleteDraft).toHaveBeenCalledTimes(1);
         expect(screen.findAllHostsByTestId('session-list-item-session-draft-row')).toHaveLength(1);
         expect(screen.findByTestId('session-list-item-session-draft-row')?.props.accessibilityActions)

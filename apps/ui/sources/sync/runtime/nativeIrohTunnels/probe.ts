@@ -1,6 +1,7 @@
 import type { LoopbackTunnelProbeResult } from '@/sync/runtime/nativeLoopbackTunnels/types';
 
 import { createEndpointReadinessProbe, type EndpointReadinessProbeResult } from '@/sync/runtime/connectivity/createEndpointReadinessProbe';
+import { SERVER_PEER_LIVENESS_WINDOW_MS } from '@/sync/runtime/connectivity/serverReachabilityTuning';
 import { reportHomeCarrierIdentityVerified, type ServerReachabilityLease } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import { readServerFeaturesCertificateFailure, verifyHomeEndpointIdentity } from '@/sync/api/capabilities/serverFeaturesClient';
 import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
@@ -64,6 +65,8 @@ export async function probeIrohHomeTunnelOrigin(
         serverIdentityId: homeServerIdentityId,
         serverId: request.remoteHostId,
         force: true,
+        // An address that drops packets never answers this first question, and opening the Home waits for it.
+        timeoutMs: SERVER_PEER_LIVENESS_WINDOW_MS,
         redirect: options?.redirect,
         // A caller asking for its own readiness lease still needs the readiness check.
         reuseVerifiedHttps: options?.reuseVerifiedHttps && !options.onReadyLease,
@@ -114,7 +117,11 @@ export async function probeIrohHomeTunnelOrigin(
         const transient = readiness.blockedBy !== 'mixed_content'
             && (readiness.status === 'retry_later' || (readiness.status === 'server_unreachable'
                 && (readiness.failure?.retryable === true || readiness.transient === true)));
-        return { ok: false, reason: 'health-unavailable', ...(transient ? { transient: true } : {}) };
+        return {
+            ok: false, reason: 'health-unavailable', ...(transient ? { transient: true } : {}),
+            ...(options?.probeReadinessOnce && transient && readiness.status === 'retry_later' && readiness.blockedBy === undefined
+                && readiness.retryAfterMs !== undefined ? { retryAfterMs: readiness.retryAfterMs } : {}),
+        };
     }
     return { ok: true };
 }

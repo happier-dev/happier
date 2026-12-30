@@ -1,7 +1,12 @@
+// @vitest-environment jsdom
+import { act, createElement } from 'react';
 import { describe, expect, it } from 'vitest';
+import { Action, defineUiSurface } from '@happier-dev/plugin-ui';
+import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import { createPluginUiActionControlTestHost, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import type { PluginActionExecution } from '@happier-dev/plugin-ui';
 
-import { readTriageReviewPublication, triageReviewPublicationEffect, type TriageReviewPublicationAnswerV1 } from './reviewPublicationResult.js';
+import { readTriageReviewPublication, triageReviewPublicationEffect, useTriageReviewPublicationActionV1, type TriageReviewPublicationAnswerV1 } from './reviewPublicationResult.js';
 
 type Settled = Extract<TriageReviewPublicationAnswerV1, { kind: 'settled' }>;
 type Entry = Settled['publication']['entries'][number]['outcome'];
@@ -44,6 +49,41 @@ describe('what a publication answer means for the entry', () => {
     ['an unreadable answer', answered(null), true, true],
   ] as const)('%s', (_name, { execution, answer }, mayHaveChanged, mustReload) => {
     expect(triageReviewPublicationEffect(readTriageReviewPublication(execution, () => answer))).toEqual({ mayHaveChanged, mustReload });
+  });
+
+  it('keeps already published comments visible when another attempt is refused after the head moves', async () => {
+    const answers = [settled([{ kind: 'published' }, failed]).answer, answered({ kind: 'rejected', reason: 'head_advanced' }).answer];
+    let next = 0;
+    const host = createPluginUiActionControlTestHost(async () => ({ ok: true, result: next++ }));
+    const pluginId = 'example.source';
+    function Publication() {
+      const action = useTriageReviewPublicationActionV1({
+        forgeName: 'Example',
+        readAnswer: result => typeof result === 'number' ? answers[result] ?? null : null,
+      });
+      return createElement('div', null, createElement(Action.Control, {
+        action: { pluginId, localId: 'publish' },
+        title: 'Publish review',
+        controller: action.controllerFor(() => ({})),
+      }), action.outcome);
+    }
+    const mounted = await createPluginUiTestkit({
+      identity: { instanceId: 'publication-retry', mountNonce: 'publication-retry-mount' },
+      authorPlugin: { id: pluginId, version: '0.0.0' },
+      surface: defineUiSurface(() => createElement(Publication)),
+      surfaceContext: createSurfaceContextFixture(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { actionControl: host.handler },
+    });
+    try {
+      await act(async () => { await host.press('Publish review'); });
+      expect(await mounted.getByText('Review partially published')).toBeDefined();
+      await act(async () => { await host.press('Publish review'); });
+      expect.soft(await mounted.queryByText('This attempt was skipped because the pull request changed')).toBeDefined();
+      expect(await mounted.queryByText('1 comment was posted to Example.')).toBeDefined();
+    } finally {
+      await mounted.dispose();
+    }
   });
 
   it('does not take a request waiting for approval for an unreadable answer', () => {

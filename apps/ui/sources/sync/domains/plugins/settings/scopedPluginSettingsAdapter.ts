@@ -379,6 +379,7 @@ export type ScopedPluginSettingsWatchInput = Readonly<{
     target: ScopedPluginSettingsTarget;
     accountLifetime?: ServerAccountScopeLifetime;
     onInvalidated(): void;
+    onTerminated?(): void;
 }>;
 
 export type ScopedPluginSettingsWatch = Readonly<{

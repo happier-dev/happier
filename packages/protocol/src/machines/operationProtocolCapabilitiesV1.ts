@@ -9,6 +9,7 @@ import {
   MachineOperationProtocolCapabilityV1Schema,
   MachineOperationProtocolVersionsV1Schema,
   MachineSessionSpawnProtocolCapabilityV1Schema,
+  projectMachineProtocolVersions,
   type MachineOperationProtocolCapabilityV1,
 } from './operationProtocolCapabilityPrimitivesV1.js';
 export {
@@ -18,27 +19,43 @@ export {
   type MachineOperationProtocolCapabilityV1,
 } from './operationProtocolCapabilityPrimitivesV1.js';
 
-const MachineProviderBrokerOperationProtocolCapabilitySchema = lazyZodSchema(() => z.readonly(z.strictObject({
-  protocolVersions: z.union([
-    MachineOperationProtocolVersionsV1Schema,
-    z.readonly(z.tuple([z.literal(1), z.literal(3)])),
-    z.readonly(z.tuple([z.literal(1), z.literal(4)])),
-    z.readonly(z.tuple([z.literal(1), z.literal(2), z.literal(4)])),
-    z.readonly(z.tuple([z.literal(1), z.literal(3), z.literal(4)])),
-    z.readonly(z.tuple([z.literal(1), z.literal(2), z.literal(3), z.literal(4)])),
-    z.readonly(z.tuple([z.literal(1), z.literal(2)])),
-    z.readonly(z.tuple([z.literal(1), z.literal(2), z.literal(3)])),
-  ]),
-})));
+const MachineProviderBrokerOperationProtocolCapabilitySchema = lazyZodSchema(() => {
+  const latest = 4;
+  return z.readonly(z.strictObject({
+    protocolVersions: projectMachineProtocolVersions(z.union([
+      MachineOperationProtocolVersionsV1Schema,
+      z.readonly(z.tuple([z.literal(1), z.literal(3)])),
+      z.readonly(z.tuple([z.literal(1), z.literal(latest)])),
+      z.readonly(z.tuple([z.literal(1), z.literal(2), z.literal(latest)])),
+      z.readonly(z.tuple([z.literal(1), z.literal(3), z.literal(latest)])),
+      z.readonly(z.tuple([z.literal(1), z.literal(2), z.literal(3), z.literal(latest)])),
+      z.readonly(z.tuple([z.literal(1), z.literal(2)])),
+      z.readonly(z.tuple([z.literal(1), z.literal(2), z.literal(3)])),
+    ]), latest),
+  }));
+});
 
-const MachineSessionInputAdmissionCapabilitySchema = lazyZodSchema(() => z.readonly(z.strictObject({
-  protocolVersions: z.union([
-    MachineOperationProtocolVersionsV1Schema,
-    z.readonly(z.tuple([z.literal(1), z.literal(2)])),
-    z.readonly(z.tuple([z.literal(1), z.literal(2), z.literal(3)])),
-    z.readonly(z.tuple([z.literal(1), z.literal(2), z.literal(3), z.literal(4)])),
-  ]),
-})));
+const MachineSessionInputAdmissionCapabilitySchema = lazyZodSchema(() => {
+  const latest = 4;
+  return z.readonly(z.strictObject({
+    protocolVersions: projectMachineProtocolVersions(z.union([
+      MachineOperationProtocolVersionsV1Schema,
+      z.readonly(z.tuple([z.literal(1), z.literal(2)])),
+      z.readonly(z.tuple([z.literal(1), z.literal(2), z.literal(3)])),
+      z.readonly(z.tuple([z.literal(1), z.literal(2), z.literal(3), z.literal(latest)])),
+    ]), latest),
+  }));
+});
+
+const MachineSessionStartProvenanceCapabilitySchema = lazyZodSchema(() => {
+  const latest = 2;
+  return z.readonly(z.strictObject({
+    protocolVersions: projectMachineProtocolVersions(z.union([
+      MachineOperationProtocolVersionsV1Schema,
+      z.readonly(z.tuple([z.literal(1), z.literal(latest)])),
+    ]), latest),
+  }));
+});
 
 /**
  * Current transport identity published by the authenticated daemon through the
@@ -64,7 +81,9 @@ const MachineOperationProtocolCapabilitiesV1ObjectSchema = lazyZodSchema(() => z
     // Published only once the admitted host can open B witnesses and release held Pending input.
     sessionPendingResetStart: z.optional(MachineOperationProtocolCapabilityV1Schema),
     sessionSpawn: z.optional(MachineSessionSpawnProtocolCapabilityV1Schema),
+    sessionHelperAccountLoans: z.optional(MachineOperationProtocolCapabilityV1Schema),
     sessionSpawnPlacementOrigin: z.optional(MachineOperationProtocolCapabilityV1Schema),
+    sessionStartProvenance: z.optional(MachineSessionStartProvenanceCapabilitySchema),
     sessionSpawnAuthoringOrigin: z.optional(MachineOperationProtocolCapabilityV1Schema),
     pluginWebhookClaim: z.optional(MachineOperationProtocolCapabilityV1Schema),
     /** Exact parent-PAT plus installation-signed downstream request support. */
@@ -89,6 +108,7 @@ const MachineOperationProtocolCapabilitiesV1ObjectSchema = lazyZodSchema(() => z
     scmComparisonIndexPaging: z.optional(MachineOperationProtocolCapabilityV1Schema),
     // Live status projections accept the caller's viewport-derived page limit.
     scmStatusSnapshotPaging: z.optional(MachineOperationProtocolCapabilityV1Schema),
+    filesystemDirectoryPaging: z.optional(MachineOperationProtocolCapabilityV1Schema),
     guardActivityViewerDay: z.optional(MachineOperationProtocolCapabilityV1Schema),
     // Host-owned optional context composition. Wake is deliberately absent
     // until the centralized context-only producer exists.
@@ -104,8 +124,8 @@ export const MachineOperationProtocolCapabilitiesV1Schema = defineStoredReadProj
   lazyZodSchema(() => z.readonly(MachineOperationProtocolCapabilitiesV1ObjectSchema)),
   () => {
     const shape = MachineOperationProtocolCapabilitiesV1ObjectSchema.shape;
-    // Every optional leaf retains its own value validation. A newer or malformed
-    // leaf supplies no support, without withdrawing independently valid siblings.
+    // A leaf that cannot be negotiated supplies no support, without withdrawing
+    // independently valid siblings.
     const readShape = Object.fromEntries(Object.entries(shape).map(([name, schema]) => [
       name, z.catch(createStoredReadSchema(schema), undefined),
     ])) as { [K in keyof typeof shape]: z.ZodMiniCatch<(typeof shape)[K]> };
@@ -166,26 +186,44 @@ export const MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1 =
 const MachineOperationProtocolCapabilityMachineIdSchema = lazyZodSchema(() => z
   .string().check(z.trim(), z.minLength(1), z.maxLength(256)));
 
+const MachineCapabilityPublicationObjectSchema = lazyZodSchema(() =>
+  z.omit(MachineOperationProtocolCapabilitiesV1ObjectSchema, { enrollmentRecovery: true }));
+
+const MachineCapabilityPublicationRequestObjectSchema = lazyZodSchema(() => z.strictObject({
+  machineId: z.optional(MachineOperationProtocolCapabilityMachineIdSchema),
+  capabilities: z.readonly(MachineCapabilityPublicationObjectSchema),
+}));
+
 /**
  * A daemon always sends its complete current projection. Persisted projections
  * replace rather than merge, so omitting a leaf explicitly withdraws it.
  */
-export const MachineUpdateOperationProtocolCapabilitiesRequestV1Schema = lazyZodSchema(() => z.readonly(z.strictObject({
-    machineId: z.optional(MachineOperationProtocolCapabilityMachineIdSchema),
-    capabilities: z.readonly(z.omit(MachineOperationProtocolCapabilitiesV1ObjectSchema, { enrollmentRecovery: true })),
-  })));
+export const MachineUpdateOperationProtocolCapabilitiesRequestV1Schema = lazyZodSchema(() =>
+  z.readonly(MachineCapabilityPublicationRequestObjectSchema));
 
 export type MachineUpdateOperationProtocolCapabilitiesRequestV1 = z.infer<
   typeof MachineUpdateOperationProtocolCapabilitiesRequestV1Schema
 >;
 
 /** The recovery observation has its own write arm, independent of handler registration. */
+const MachineEnrollmentRecoveryPublicationRequestSchema = lazyZodSchema(() => z.readonly(z.strictObject({
+  machineId: z.optional(MachineOperationProtocolCapabilityMachineIdSchema),
+  enrollmentRecovery: MachineEnrollmentRecoverySchema,
+})));
+
 export const MachineRuntimeFactsPublicationRequestV1Schema = lazyZodSchema(() => z.union([
   MachineUpdateOperationProtocolCapabilitiesRequestV1Schema,
-  z.readonly(z.strictObject({
-    machineId: z.optional(MachineOperationProtocolCapabilityMachineIdSchema),
-    enrollmentRecovery: MachineEnrollmentRecoverySchema,
+  MachineEnrollmentRecoveryPublicationRequestSchema,
+]));
+
+/** Home negotiates the advertised capabilities. The mutation envelope and recovery arm stay exact. */
+export const MachineRuntimeFactsPublicationRequestV1ReadSchema = lazyZodSchema(() => z.union([
+  z.readonly(z.extend(MachineCapabilityPublicationRequestObjectSchema, {
+    capabilities: z.readonly(z.extend(createStoredReadSchema(MachineCapabilityPublicationObjectSchema), {
+      enrollmentRecovery: z.optional(z.never()),
+    })),
   })),
+  MachineEnrollmentRecoveryPublicationRequestSchema,
 ]));
 
 export type MachineRuntimeFactsPublicationRequestV1 = z.infer<typeof MachineRuntimeFactsPublicationRequestV1Schema>;
@@ -223,6 +261,12 @@ export function supportsMachineOperationProtocolCapabilityV1(
   return leaf !== undefined
     && 'protocolVersions' in leaf
     && leaf.protocolVersions[0] === 1;
+}
+
+/** The highest advertised start-provenance epoch this sender understands. */
+export function readMachineSessionStartProvenanceProtocolVersionV1(capabilities: unknown): 1 | 2 | undefined {
+  const parsed = MachineOperationProtocolCapabilitiesV1StoredReadSchema.safeParse(capabilities);
+  return parsed.success ? parsed.data.sessionStartProvenance?.protocolVersions.at(-1) : undefined;
 }
 
 export function supportsMachineSessionSpawnProtocolVersionV1(

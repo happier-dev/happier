@@ -9,6 +9,11 @@ Packing creates an installable archive from a local plugin directory.
 hdev plugins pack /absolute/path/to/plugin --out /absolute/path/to/plugin-output.happier-plugin.tgz
 ```
 
+Pass the plugin path explicitly. Use `.` from the plugin directory. In 0.3
+development builds, omitting the path exits with status 1. With `--json`, the
+command reports a `plugins_pack` failure with code `pack_failed`. Use
+`hdev plugins pack --help` to print usage.
+
 The package metadata identifies the generated cold manifest in `package.json`:
 
 ```json
@@ -25,6 +30,13 @@ archive even though authors do not keep that file in the source tree. Packing
 includes selected regular files and rejects unsafe archive paths and package
 lifecycle assumptions.
 
+If your package exports generated Action contracts through `./actions`, point
+its `types` and `import` conditions to the generated `actions/index.d.ts` and
+`actions/index.js` files next to your daemon. The authoring toolchain also owns
+`actions/package.json`. This file makes the contract files ES modules even in a
+CommonJS package. Selecting either contract file in `files` brings its module
+metadata into the archive automatically.
+
 ## Native daemon dependencies (0.3 development)
 
 List a daemon dependency with prebuilt native bindings in `dependencies` and
@@ -37,6 +49,14 @@ platform bindings. The installed daemon resolves that tree from the plugin's
 own location, and the dependency selects the binding for the running Machine.
 Use packages that publish prebuilt bindings for your target Machines. Pack and
 install skip dependency build scripts.
+
+When each binding is published as a separate optional npm package, use
+`happier.deferredOptionalDependencies` to ship just the shared loader in the
+plugin archive. Map each supported `platform-arch` target (add `-musl` for
+musl Linux) to the optional package's `name`, exact `version`, and `sha512-…`
+npm integrity. The installer downloads and verifies only the matching package
+from the public npm registry. This needs a host that supports deferred
+dependencies and an internet connection during installation or update.
 
 The archive output must be outside the plugin package root and must not already
 exist (including its `.sha256` sidecar). When no `--out` is supplied, use the
@@ -64,7 +84,7 @@ list. Changes to the plugin's own directory propose its release. An SDK-only
 change does not release every plugin.
 
 Maintainers can include a plugin in a release of all changed components or
-select only its `plugin:<directory-name>` target, such as `plugin:asciinema`.
+select only its `plugin:<directory-name>` target.
 The source package version remains a placeholder; publication allocates the
 channel version. Production requires an approved exact version for each selected
 plugin; preview and development allocate rolling

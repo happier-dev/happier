@@ -8,7 +8,7 @@ const root = resolve(tmpdir(), 'happier-materialization-safety');
 describe('workspace materialization path representations', () => {
     it('retains portable path normalization and traversal refusal', () => {
         expect(resolveContainedWorkspaceMaterializationPath({ workspaceRoot: root, candidatePath: ' folder\\file.txt ',
-            errorMessage: 'Outside' })).toBe(join(root, 'folder', 'file.txt'));
+            errorMessage: 'Outside' })).toBe(join(root, ' folder', 'file.txt '));
         for (const path of ['../outside', '..\\outside']) {
             expect(() => resolveContainedWorkspaceMaterializationPath({ workspaceRoot: root, candidatePath: path,
                 errorMessage: 'Outside' })).toThrowError(expect.objectContaining({ code: SCM_OPERATION_ERROR_CODES.INVALID_PATH }));

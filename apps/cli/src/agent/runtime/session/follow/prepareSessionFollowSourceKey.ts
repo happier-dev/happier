@@ -1,18 +1,25 @@
-import { SessionFollowSourceKeyPrepareResponseV1Schema, buildSessionFollowSourceKeyPrepareRequestV1, resolveSessionFollowSourceKeyPreparationFailureV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
+import { randomBytes } from 'node:crypto';
+import { createSessionDataKeyCipher, encodeBase64 } from '@/api/encryption';
+import {
+  SessionFollowSourceKeyPrepareResponseV1Schema,
+  buildSessionFollowSourceKeyPrepareRequestV1,
+  prepareSessionFollowGuestSourceKeyV1,
+  resolveSessionFollowSourceKeyPreparationFailureV1,
+  type SessionFollowGuestSourceKeyRequestV1,
+} from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
 import type { SessionFollowSourceKeyPreparationResultV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
-import { encodeBase64 } from '@/api/encryption';
 import type { StoredCredentials } from '@/persistence';
-import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
+import { callExactMachineRpc, MachineRpcMachineKindMismatchError } from '@/session/transport/rpc/machineRpc';
 import { resolveExpectedRunnerMachineContentKeyBindingScope } from '@/api/machine/machineDataEncryptionKey';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import type { ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
 
 /**
- * Sends one source Session DEK to the exact destination Machine. Replacement
- * resolution is intentionally impossible here; server admission validates the
- * same source/destination tuple carried outside and inside the encrypted body.
+ * Prepares one source Session DEK for the exact destination Machine. Home
+ * admits the source and destination tuple for both the Runner RPC and guest
+ * installation envelope.
  */
 export async function prepareSessionFollowSourceKey(input: Readonly<{
   credentials: StoredCredentials;
@@ -24,6 +31,13 @@ export async function prepareSessionFollowSourceKey(input: Readonly<{
   sourceDataEncryptionKey: Uint8Array | null;
   serverUrl?: string;
   signal?: AbortSignal;
+  guest?: Readonly<{
+    requesterAccountId: string;
+    relation: 'follower' | 'manager';
+    sourceDataKey: Uint8Array | null;
+    openDestinationDataKey: () => Promise<Uint8Array | null>;
+    request: (request: SessionFollowGuestSourceKeyRequestV1) => Promise<unknown>;
+  }>;
   externalAction?: Readonly<{
     context: ActionExecutorContext;
     effectActionId: string;
@@ -66,6 +80,23 @@ export async function prepareSessionFollowSourceKey(input: Readonly<{
     return { kind: 'prepared' };
   } catch (error) {
     if (error === sourceKeyUnavailable) return { kind: 'waiting', reason: 'source_key_unavailable', cause: 'source_key_unavailable' };
+    const guest = input.guest;
+    if (guest && error instanceof MachineRpcMachineKindMismatchError
+      && error.persistentCustodianAccountId && error.persistentCustodianAccountId !== guest.requesterAccountId) {
+      return await prepareSessionFollowGuestSourceKeyV1({
+        sourceSessionId: input.sourceSessionId,
+        destinationSessionId: input.destinationSessionId,
+        sourceDataKey: guest.sourceDataKey,
+        openDestinationDataKey: guest.openDestinationDataKey,
+        createSessionCipher: createSessionDataKeyCipher,
+        relation: guest.relation,
+        requesterAccountId: guest.requesterAccountId,
+        homeId: input.homeServerIdentityId,
+        machineId: input.machineId,
+        request: guest.request,
+        randomBytes,
+      });
+    }
     // One classification for both DEK-sending hosts; the UI leaf calls the same
     // Protocol owner after its own store-backed pre-checks.
     return resolveSessionFollowSourceKeyPreparationFailureV1(error);

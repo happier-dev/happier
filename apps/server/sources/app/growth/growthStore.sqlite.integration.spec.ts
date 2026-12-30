@@ -139,6 +139,37 @@ it.each(['settle', 'settle staged', 'repair'] as const)('publishes the Social Ho
     expect(await changes()).toEqual(signaled);
 });
 
+it('signals the Social Account after a post is linked and after its campaign changes', async () => {
+    const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro' } });
+    const store = createHostedGrowthStore(owner.id);
+    const siteId = randomUUID();
+    await store.createPlacement(siteId, { kind: 'cloud' });
+    const post = { id: randomUUID(), siteId, automationId: null, outcome: null,
+        account: { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'provider-account' },
+        parts: [{ text: 'Queued copy' }], scheduledAt: Date.now(),
+        cloudCredential: { resourceId: randomUUID(), revision: 1 } };
+    expect(await store.createScheduledSocialPost(post)).toEqual({ ok: true, revision: 1 });
+    const entityId = buildPluginDomainAccountChangeEntityId({ pluginDomain: 'dataKv', pluginId: 'happier.social', full: true });
+    const notice = () => db.accountChange.findFirst({ where: { entityId, accountId: owner.id }, select: { cursor: true, hint: true } });
+    const before = await notice();
+    const linked = { ...post, automationId: randomUUID() };
+    expect(await store.putAuthoringScheduledSocialPost(linked, 1)).toEqual({ ok: true, revision: 2 });
+    const link = await notice();
+    expect.soft(link?.cursor ?? 0).toBeGreaterThan(before?.cursor ?? 0);
+    const tagged = { ...linked, campaign: 'Winter launch' };
+    expect(await store.putAuthoringScheduledSocialPost(tagged, 2)).toEqual({ ok: true, revision: 3 });
+    expect((await store.readScheduledSocialPost(post.id))?.value.campaign).toBe('Winter launch');
+    const campaign = await notice();
+    expect.soft(campaign?.cursor ?? 0).toBeGreaterThan(link?.cursor ?? 0);
+    expect.soft(campaign?.hint).toMatchObject({ pluginDomain: 'dataKv', pluginId: 'happier.social', full: true });
+    expect(await store.putAuthoringScheduledSocialPost(tagged, 3)).toEqual({ ok: true, revision: 3 });
+    expect(await notice()).toEqual(campaign);
+    // The other device received no new cursor, so its open editor still holds revision 3.
+    const revised = { ...tagged, campaign: 'Spring launch' };
+    expect(await store.putAuthoringScheduledSocialPost(revised, 3)).toEqual({ ok: true, revision: 4 });
+    expect((await store.readScheduledSocialPost(post.id))?.value.campaign).toBe('Spring launch');
+});
+
 it('writes and signals only changed GSC snapshots with bounded SQL statements', async () => {
     const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
     const store = createHostedGrowthStore(owner.id);
@@ -405,6 +436,44 @@ it.each(['queued', 'running'] as const)('keeps Cloud history in place while a ho
         .toMatchObject({ ok: true, revision: 2, placement: { kind: 'moving' } });
 });
 
+it.each([false, true])('withdraws replaced transferred Search Console observations (replacement has rows: %s)', async hasRows => {
+    const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const siteId = randomUUID();
+    const property = 'https://example.test/' + 'directory/'.repeat(15);
+    const otherProperty = 'https://other.example.test/';
+    const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: 'test' } });
+    const store = createHostedGrowthStore(owner.id);
+    await store.createPlacement(siteId, { kind: 'machine', machineId: machine.id });
+    await expect(store.beginMove(siteId, 1, { kind: 'cloud' })).resolves.toMatchObject({ ok: true, revision: 2 });
+    const current = { windowStart: '2026-10-11', windowEnd: '2026-11-07' };
+    const next = { windowStart: '2026-11-08', windowEnd: '2026-12-05' };
+    const prior = { windowStart: '2026-10-10', windowEnd: '2026-11-06' };
+    const transferred = (property: string, window: typeof current, key: string, source = 'gsc', dimension = 'query') => ({
+        kind: 'seoHistory' as const, id: seoHistoryRowId('search_dimensions', siteId, source, property,
+            dimension, key, window.windowStart, window.windowEnd),
+        value: { table: 'search_dimensions', row: { site_id: siteId, source, property, dimension,
+            key, window_start: window.windowStart, window_end: window.windowEnd,
+            synced_at: 100, clicks: 1, impressions: 10, ctr: 0.1, position: 11, incomplete: 0 } },
+    });
+    const kept = [transferred(property, prior, 'prior'), transferred(otherProperty, current, 'other'),
+        transferred(property, current, 'different source', 'bing'),
+        transferred(property, current, 'joint', 'gsc', 'query_page')];
+    await expect(store.importCloudPage(siteId, 2, [...kept,
+        transferred(property, current, 'superseded'), transferred('', current, 'legacy superseded'),
+    ])).resolves.toEqual({ ok: true });
+    await expect(store.finishCloudImport(siteId, 2)).resolves.toMatchObject({ ok: true });
+    await expect(store.finishMove(siteId, 2)).resolves.toMatchObject({ ok: true, revision: 3 });
+    for (const window of [current, next]) {
+        await expect(inTx(tx => store.writeGscSnapshotInTx(tx, siteId, 3, {
+            property, window, latestFinalDate: window.windowEnd, syncedAt: 200, daily: [],
+            dimensions: window === next || hasRows ? [{ dimension: 'query', key: window === next ? 'superseded' : 'different term',
+                clicks: 2, impressions: 10, ctr: 0.2, position: 4 }] : [],
+        }))).resolves.toEqual({ ok: true });
+    }
+    const reopened = createHostedGrowthStore(owner.id);
+    expect((await reopened.listSiteRows(siteId, 'seoHistory', { take: 10 })).map(row => row.id).sort())
+        .toEqual(kept.map(row => row.id).sort());
+});
 
 it('resumes scheduled Search Console sync from the last final day moved from a Machine', async () => {
     const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });

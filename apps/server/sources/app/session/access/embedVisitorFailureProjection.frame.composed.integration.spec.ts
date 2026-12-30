@@ -1,9 +1,21 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import { createReducer, reducer } from '@happier-dev/session-core/reducer';
+import { normalizeRawMessage } from '@happier-dev/session-core/raw';
+import {
+    buildSessionAgentTransitionDividerLocalId, readSessionTransitionDivider, SESSION_AGENT_TRANSITION_DIVIDER_MESSAGE,
+    SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY,
+} from '@happier-dev/protocol/sessions/agentTransitionDivider';
+
+vi.hoisted(() => {
+    vi.stubGlobal('window', { location: new URL('https://app.example.test/embed/s1'), addEventListener() {}, removeEventListener() {} });
+});
+vi.mock('react-native', async () => (await import('../../../../../ui/sources/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { SessionInputResultGetResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputResultV1';
 import { normalizeSpawnSessionErrorDetail } from '@happier-dev/protocol/sessions/spawnSession';
-import { projectActionAnswerForRequester } from './embedVisitorFailureProjection';
+import { projectActionAnswerForRequester, projectHttpAnswerForRequester } from './embedVisitorFailureProjection';
 import { resolveResumeFailurePresentation, resumeFailureNeedsOwner } from '../../../../../ui/sources/sync/domains/session/resume/resolveResumeFailurePresentation';
 import { createMcpAlwaysAllowController } from '../../../../../ui/sources/components/tools/shell/permissions/mcpAlwaysAllow';
 import { requireActionSuccess } from '../../../../../ui/sources/sync/ops/actions/actionResult';
@@ -17,8 +29,150 @@ const tell = (actionId: string, execution: Execution): Execution => projectActio
 const diagnostic = (code: string) => ({ code, failurePhase: 'materialization', source: 'spawn_resume', retryable: false,
     profileId: 'MARK-PROFILE', suggestedActions: ['reconnect_profile'] });
 
+const eventMessage = (data: unknown, seq = 1) => ({
+    id: 'm' + seq, localId: null, createdAt: seq, seq,
+    content: { t: 'plain', v: { role: 'agent', content: { type: 'event', id: 'event-' + seq, data } } },
+});
+
+function readTranscript(messages: readonly ReturnType<typeof eventMessage>[]) {
+    return reducer(createReducer(), messages.map(row => {
+        const normalized = normalizeRawMessage(row.id, row.localId, row.createdAt, row.content.v, { seq: row.seq });
+        if (!normalized) throw new Error('Expected a transcript message');
+        return normalized;
+    })).messages;
+}
+
 /** The computer's answer, Home's projection and the frame's own decision, each one real. */
 describe("what the frame knows from a visitor's reduced answer", () => {
+    it('keeps the stopped turn in the visitor transcript', () => {
+        const data = TranscriptRawAgentEventV1Schema.parse({ type: 'task-lifecycle', event: 'turn_cancelled', cause: 'user' });
+        const messages = [eventMessage(data)];
+        const projected = projectHttpAnswerForRequester(request, { messages });
+        const expected = { kind: 'agent-event', event: { type: 'task-lifecycle', event: 'turn_cancelled', cause: 'user' } };
+        expect(readTranscript(messages)).toEqual([expect.objectContaining(expected)]);
+        expect(readTranscript(projected.messages)).toEqual([expect.objectContaining(expected)]);
+    });
+
+    it('keeps a compaction as the latest row when usage evidence follows it', () => {
+        const usageEvents = [
+            { type: 'mcp-binding-usage', usage: {
+                v: 1, evidenceId: 'sample-usage', sessionId: 'sample-session', turnId: 'sample-turn',
+                observedAtMs: 1, window: { startMs: 0, endMs: 1 }, coverage: 'complete',
+                bindings: [{ serverId: 'sample-server', bindingId: 'sample-binding', serverRevision: 0,
+                    bindingRevision: 0, catalogRevision: 0, toolCallCount: 1, schemaBytes: null }],
+            } },
+            { type: 'prompt-composition', composition: {
+                v: 1, evidenceId: 'sample-composition', sessionId: 'sample-session', turnId: null, inputId: 'sample-input',
+                observedAtMs: 1, boundary: 'host_pre_dispatch', deliveryKind: 'newTurn', coverage: 'host_only',
+                components: [], nativePrefix: null, contextWindowTokens: null,
+            } },
+        ].map(value => TranscriptRawAgentEventV1Schema.parse(value));
+        for (const event of usageEvents) {
+            const messages = [eventMessage({ type: 'context-compaction', phase: 'started' }), eventMessage(event, 2)];
+            const projected = projectHttpAnswerForRequester(request, { messages });
+            const expected = { kind: 'agent-event', event: { type: 'context-compaction', phase: 'started' } };
+            expect(readTranscript(messages)).toEqual([expect.objectContaining(expected)]);
+            expect.soft(readTranscript(projected.messages)).toEqual([expect.objectContaining(expected)]);
+            expect.soft(projected.messages.map(row => row.seq)).toEqual([1, 2]);
+            expect.soft(TranscriptRawAgentEventV1Schema.safeParse(projected.messages[1]?.content.v.content.data))
+                .toMatchObject({ success: true, data: { type: 'mcp-binding-usage', usage: { bindings: [] } } });
+            expect.soft(JSON.stringify(projected)).not.toContain('sample-');
+        }
+    });
+
+    it('keeps a worker update without its intended recipient', () => {
+        const data = { type: 'worker-update', update: {
+            v: 1, workerKind: 'session', workerId: 'worker-session', ownerState: 'settled',
+            wake: 'finished', headline: 'Finished', canInspect: false,
+            meantFor: { kind: 'execution_run', runId: 'starter-run', sessionId: 'starter-session', requestLocalId: 'starter-request' },
+        } };
+        const answer = { message: eventMessage(data) };
+        const projected = projectHttpAnswerForRequester(request, answer);
+        const projectedEvent = TranscriptRawAgentEventV1Schema.parse(projected.message.content.v.content.data);
+        expect(projectedEvent).toMatchObject({ type: 'worker-update', update: { headline: 'Finished' } });
+        expect(projectedEvent).not.toHaveProperty('update.meantFor');
+        expect(projectHttpAnswerForRequester({ ...request, externalActionExecutionAuthorized: true }, answer)).toEqual(answer);
+    });
+
+    it('draws the same waiting line from the stored event and the answer sent to the frame', async () => {
+        const { renderScreen } = await import('../../../../../ui/sources/dev/testkit');
+        const { drawnEventRows, eventRow } = await import('../../../../../ui/sources/components/sessions/transcript/events/ownerEventRows.testkit');
+        const { TranscriptEventRow: Row } = await import('../../../../../ui/sources/components/sessions/transcript/events/TranscriptEventRow');
+        const { filterVisibleTranscriptMessageIds: filter } = await import('../../../../../ui/sources/components/sessions/transcript/events/runtimeIssueRepeatProjection');
+        const answer = { message: { id: 'm1', localId: 'm1-local', createdAt: 1, seq: 1, content: {
+            t: 'plain', v: { role: 'agent', content: { type: 'event', id: 'm1-local', data: {
+                type: 'agent-quota-wait', serviceId: 'happier.agent.codex/openai-codex', profileId: 'sample-profile', resetAtMs: 100, reason: 'usage_limit',
+            } } },
+        } } };
+        const projected = projectHttpAnswerForRequester(request, answer);
+        const render = async ({ message }: typeof answer) => {
+            const normalized = normalizeRawMessage(message.id, message.localId, message.createdAt, message.content.v);
+            const event = normalized?.role === 'event' ? normalized.content : null;
+            expect(event).not.toBeNull();
+            return (await renderScreen(drawnEventRows({ filter, Row }, [eventRow(message.id, event)]))).getTextContent();
+        };
+        expect(await render(answer)).toContain('Nobody can answer right now.');
+        expect(await render(projected)).toEqual(await render(answer));
+        expect(JSON.stringify(projected)).not.toContain('sample-profile');
+    });
+
+    it('keeps the plain transition divider labels without its replay details', async () => {
+        const { eventRow } = await import('../../../../../ui/sources/components/sessions/transcript/events/ownerEventRows.testkit');
+        const { filterVisibleTranscriptMessageIds: filter } = await import('../../../../../ui/sources/components/sessions/transcript/events/runtimeIssueRepeatProjection');
+        const localId = buildSessionAgentTransitionDividerLocalId('sample-submission');
+        const answer = { message: { id: 'm1', localId, createdAt: 1, seq: 1, content: {
+            t: 'plain', v: { role: 'agent', content: { type: 'event', id: localId, data: {
+                type: 'message', message: SESSION_AGENT_TRANSITION_DIVIDER_MESSAGE,
+                [SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY]: {
+                    v: 1, fromAgentId: 'claude', toAgentId: 'codex',
+                    sourceCutoffSeqInclusive: 42, returningAgentLastSeenSeqInclusive: 16,
+                },
+            } } },
+        } } };
+        const read = ({ message }: typeof answer) => {
+            const normalized = normalizeRawMessage(message.id, message.localId, message.createdAt, message.content.v);
+            const event = normalized?.role === 'event' ? normalized.content : null;
+            const row = eventRow(message.id, event, message.localId);
+            expect(filter([message.id], { [message.id]: row })).toEqual([message.id]);
+            return readSessionTransitionDivider({ event, localId: message.localId });
+        };
+        const projected = projectHttpAnswerForRequester(request, answer);
+        expect(read(answer)).toMatchObject({ v: 1, fromAgentId: 'claude', toAgentId: 'codex' });
+        expect(read(projected)).toMatchObject({ v: 1, fromAgentId: 'claude', toAgentId: 'codex' });
+        expect(JSON.stringify(projected)).not.toContain('sample-submission');
+        expect(projected.message.content.v.content.data[SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY])
+            .toMatchObject({ v: 1, fromAgentId: 'claude', toAgentId: 'codex', sourceCutoffSeqInclusive: 0 });
+        expect(projected.message.content.v.content.data[SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY])
+            .not.toHaveProperty('returningAgentLastSeenSeqInclusive');
+        expect(projectHttpAnswerForRequester({ ...request, externalActionExecutionAuthorized: true }, answer)).toEqual(answer);
+        const encrypted = { message: { ...answer.message, content: { t: 'encrypted', c: 'sealed' } } };
+        expect(projectHttpAnswerForRequester(request, encrypted)).toEqual(encrypted);
+    });
+
+    it('groups compaction phases from the same lifecycle in the frame', async () => {
+        const { filterVisibleTranscriptMessageIds: filter } = await import('../../../../../ui/sources/components/sessions/transcript/events/runtimeIssueRepeatProjection');
+        const { eventRow } = await import('../../../../../ui/sources/components/sessions/transcript/events/ownerEventRows.testkit');
+        const messages = ['started', 'completed'].map((phase, index) => ({
+            id: 'm' + (index + 1), localId: null, createdAt: index + 1, seq: index + 1,
+            content: { t: 'plain', v: { role: 'agent', content: { type: 'event', id: phase, data: {
+                type: 'context-compaction', phase, trigger: 'manual', lifecycleId: 'compaction-1', agentSessionId: 'sample-native-session',
+            } } } },
+        }));
+        const visible = (rows: typeof messages) => {
+            const byId = Object.fromEntries(rows.map(row => {
+                const normalized = normalizeRawMessage(row.id, row.localId, row.createdAt, row.content.v);
+                expect(normalized?.role).toBe('event');
+                return [row.id, eventRow(row.id, normalized?.content)];
+            }));
+            return filter(rows.map(row => row.id), byId);
+        };
+        const projected = projectHttpAnswerForRequester(request, { messages });
+        expect(visible(messages)).toEqual(['m2']);
+        expect(visible(projected.messages)).toEqual(['m2']);
+        expect(projected.messages.map(row => row.content.v.content.data.lifecycleId)).toEqual(['compaction-1', 'compaction-1']);
+        expect(JSON.stringify(projected)).not.toContain('sample-native-session');
+    });
+
     it.each([
         ['no usable account in the pool', { kind: 'launch_error', code: 'spawn_validation_failed', message: words,
             connectedAccountPool: { serviceId: 'happier.agent.codex/openai-codex', excluded: [{ profileId: 'MARK-PROFILE', reason: 'auth_invalid' }] } }, true],

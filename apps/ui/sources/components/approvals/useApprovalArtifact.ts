@@ -19,7 +19,7 @@ import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGen
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { useFailureExplainedByUnreachableHome } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { createArtifactAccessApi } from '@/sync/api/artifacts/apiArtifacts';
-import { useDestinationFocusSignal } from '@/components/appShell/workspace/destinationInstanceContext';
+import { useDestinationPresentationSignal } from '@/components/appShell/workspace/destinationInstanceContext';
 import { useApprovalAutomaticChecksPresentation } from './useApprovalAutomaticChecksPresentation';
 
 function parseApprovalArtifact(artifact: DecryptedArtifact | null) {
@@ -62,7 +62,7 @@ export type ApprovalArtifactRead = Readonly<{
 }>;
 
 const subscribeNothing = () => () => {};
-const readFocused = () => true;
+const readPresented = () => true;
 const EMPTY_STRING_LIST: readonly string[] = Object.freeze([]);
 const NOOP_APPROVAL_REFRESH = async (): Promise<DecryptedArtifact | null | undefined> => undefined;
 const IDLE_AUTOMATIC_CHECKS_INPUT = Object.freeze({
@@ -155,16 +155,15 @@ export function useApprovalArtifact(input: Readonly<{
         ? null
         : requestedServerTarget?.serverId ?? (!hasApproval ? requestedServerIdentifier : null) ?? activeScope?.serverId ?? null;
     const { artifactId, onArtifactRead } = input;
-    // Only a requested approval follows focus. Every mounted Action writer holds this reader with no
-    // approval, so it must not render when its screen is covered or shown.
-    const focusSignal = useDestinationFocusSignal();
-    const followsFocus = artifactId !== null && input.observeWhileUnfocused !== true;
-    const focused = React.useSyncExternalStore(
-        followsFocus ? focusSignal.subscribe : subscribeNothing,
-        followsFocus ? focusSignal.get : readFocused,
-        followsFocus ? focusSignal.get : readFocused,
+    // Mounted Action writers hold this reader before requesting an approval.
+    const presentation = useDestinationPresentationSignal();
+    const followsPresentation = artifactId !== null && input.observeWhileUnfocused !== true;
+    const presented = React.useSyncExternalStore(
+        followsPresentation ? presentation.subscribe : subscribeNothing,
+        followsPresentation ? presentation.get : readPresented,
+        followsPresentation ? presentation.get : readPresented,
     );
-    const observing = focused || input.observeWhileUnfocused === true;
+    const observing = presented || input.observeWhileUnfocused === true;
     const resolution = useServerCredentialAccountScopeResolution(artifactId ? serverId : null);
     const scopeMatches = input.scope === undefined || (resolution.kind === 'bound'
         && areServerAccountScopesEqual(resolution.scope, input.scope));
@@ -342,7 +341,10 @@ export function useApprovalArtifact(input: Readonly<{
                 }
                 const observed = { artifactId, artifact: compatible ? full : null, invalidArtifact: Boolean(full && !compatible) };
                 setLoaded({ ...observed, parsed, serverId, resolution, accessGrants: compatible ? result?.grants ?? null : null });
-                setReadFailure(!full || !compatible ? { key: loadKey, code: null } : null);
+                setReadFailure(!full || !compatible ? {
+                    key: loadKey,
+                    code: result?.full === null ? 'artifact_not_found' : null,
+                } : null);
                 if (controller && full) onArtifactRead?.(observed);
                 return observed.artifact;
             } catch (failure) {

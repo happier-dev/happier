@@ -95,6 +95,10 @@ export type NewSessionEngineOptionDetailProps = Readonly<{
      * In-session callers omit this and retain the detail pane's local projection.
      */
     providerProjection?: ReturnType<typeof useProviderModelProjection>;
+    /** The composer owns discovery for the selected Home catalog. */
+    allowAutomaticModel?: boolean;
+    modelDiscovery?: Pick<ReturnType<typeof useNewSessionPreflightModelsState>,
+        'usesNativeCatalog' | 'connectedAccountSelected' | 'modelOptions' | 'preflightModels' | 'probe'>;
     /** No computer is chosen or known: list the models the Account knows, as a choice to save. */
     accountCatalog?: boolean;
     connectedServices?: SessionModelPickerProps['connectedServices'];
@@ -179,7 +183,7 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
         backendTarget: props.backendTarget,
         runtimeCarrierAgentId: props.runtimeCarrierAgentId,
     }), [props.backendTarget, props.runtimeCarrierAgentId]);
-    const { usesNativeCatalog, connectedAccountSelected, modelOptions, preflightModels, probe: modelProbe } = useNewSessionPreflightModelsState({
+    const localModelDiscovery = useNewSessionPreflightModelsState({
         backendTarget: operationalBackendTarget,
         providerConnectionId: props.selectedModelSelection ? readSessionModelSelectionProviderConnectionId(props.selectedModelSelection) : null,
         runtimeCarrierAgentId: props.runtimeCarrierAgentId ?? null,
@@ -189,7 +193,10 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
         probeContext: capabilityProbeContext,
         includeConfiguredDefaultModel: props.includeConfiguredDefaultModel,
         selectedTeamCredentialModel: props.teamModels?.selectedTeamCredentialModel,
+        enabled: !props.modelDiscovery,
     });
+    const { usesNativeCatalog, connectedAccountSelected, modelOptions, preflightModels, probe: modelProbe } =
+        props.modelDiscovery ?? localModelDiscovery;
     const { configOptions: offeredConfigOptions, modelConfigOptionId, unavailable: configOptionsUnavailable, probe: configProbe } = useNewSessionPreflightConfigOptionsState({
         backendTarget: operationalBackendTarget,
         runtimeCarrierAgentId: props.runtimeCarrierAgentId ?? null,
@@ -455,6 +462,7 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
     const connectedFavoriteModels = React.useMemo(() => getConnectedAccountFavoriteModels(props.favoriteModelSelections ?? [], agentTargetKey),
         [props.favoriteModelSelections, agentTargetKey]);
     const localProviderProjection = useProviderModelProjection({
+        mode: 'picker',
         enabled: !props.providerProjection && providersFeatureEnabled && (props.selectedMachineId !== null || readsAccountCatalog),
         machineId: props.selectedMachineId,
         serverId: props.capabilityServerId,
@@ -561,6 +569,7 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
             connectedServices={combinedPickerConnectedServices}
             includeProviderConnectedAccounts={readsAccountCatalog ? undefined : props.includeProviderConnectedAccounts}
             nativeModels={modelOptions}
+            allowAutomatic={props.allowAutomaticModel}
             nativeSourceLabel={props.nativeSourceLabel}
             providerGroups={providerGroups}
             {...props.teamModels}

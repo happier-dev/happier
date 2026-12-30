@@ -8,14 +8,16 @@ import { addSealingAccountHomeForTests, captureFixtureServerCredentialScope } fr
 import { createArtifactShareHome } from '@/dev/testkit/harness/artifactShareHome';
 import { createAccountTokenForTests, createHomeGovernanceHarness } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { serveItemShareRecord } from '@/dev/testkit/harness/itemShareRecordHome';
+import { DEPLOYMENT_VERSION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { createDeploymentReceiptArtifactHeaderV1 } from '@happier-dev/deployments';
+import { admitItemRecipientsV1, emptyItemSharesV1, setItemShareAudiencesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { nameArtifactProjectSourceV1, projectSourceOwnerShareIdV1, projectSourceShareIdV1 } from '@happier-dev/protocol/artifacts/artifactProjectSourceV1';
 import { encodeBase64 } from '@/encryption/base64';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
 import { Encryption } from '@/sync/encryption/encryption';
 import { recordItemShare } from '@/sync/ops/teams/shareRecordTransport';
-import { createArtifactWithHeaderViaApi, fetchArtifactsWithBodiesFromApi, prepareOwedArtifactRecipientKeys, restoreArtifactBodyRevisionViaApi,
+import { createArtifactWithHeaderViaApi, fetchArtifactWithBodyFromApi, fetchArtifactsWithBodiesFromApi, prepareOwedArtifactRecipientKeys, restoreArtifactBodyRevisionViaApi,
     updateArtifactWithHeaderViaApi, type ArtifactDataKeyCache } from './syncArtifacts';
 
 const homes = createHomeGovernanceHarness();
@@ -37,7 +39,8 @@ async function fixture() {
     const shared = { credentials, serverId, encryption: await Encryption.create(secret), artifactDataKeys, request };
     const read = async (id: string) => {
         const [result] = await fetchArtifactsWithBodiesFromApi({ ...shared, artifactIds: [id] });
-        if (result?.status !== 'fulfilled' || !result.value) throw new Error('Expected the Artifact');
+        if (result?.status === 'rejected') throw result.reason;
+        if (!result?.value) throw new Error('Expected the Artifact');
         return result.value;
     };
     return { ...shared, shared, rows, grants, paths, record, read,
@@ -66,7 +69,7 @@ describe('App Artifacts and the owner\'s own record of whom they shared with', (
         expect(f.rows.get(id)).toMatchObject({ headerVersion: 3 });
     });
 
-    it('opens and saves a header an earlier version wrote, and treats one of another item as unreadable', async () => {
+    it('opens and saves a header an earlier version wrote, and refuses the key and header of another item', async () => {
         const f = await fixture();
         const id = await f.create('Plan'), other = await f.create('Other');
         const earlier = await new ArtifactEncryption(f.artifactDataKeys.get(id)!.dataKey).encryptHeader(header);
@@ -77,7 +80,7 @@ describe('App Artifacts and the owner\'s own record of whom they shared with', (
         expect(await f.sealed(id)).toMatchObject({ sealedFor: { artifactId: id } });
 
         f.rows.set(id, { ...f.rows.get(other)!, id });
-        expect(await f.read(id)).toMatchObject({ isDecrypted: false, availability: { kind: 'locked', reason: 'decryption_failed' } });
+        await expect(f.read(id)).rejects.toMatchObject({ code: 'saved_content_authorship_required' });
         expect(await f.read(other)).toMatchObject({ title: 'Other', isDecrypted: true });
     });
 
@@ -152,7 +155,7 @@ describe('App Artifacts and the owner\'s own record of whom they shared with', (
         const own = f.rows.get(recorded)!;
         f.rows.set(recorded, { ...f.rows.get(other)!, id: recorded });
         await prepareOwedArtifactRecipientKeys(f.shared);
-        await f.read(recorded);
+        await expect(f.read(recorded)).rejects.toMatchObject({ code: 'saved_content_authorship_required' });
         expect(f.holders(recorded)).toEqual([]);
 
         // With its own content back, but the other item's private save details, only the content key goes out.
@@ -202,6 +205,25 @@ describe('App Artifacts and the owner\'s own record of whom they shared with', (
         await f.choose(projectSourceOwnerShareIdV1('project-1'), [], ['team-1']);
         await prepareOwedArtifactRecipientKeys(f.shared);
         expect(f.holders(id)).toEqual(['carol']);
+    });
+
+    it('prepares an encrypted version draft only for the locally recorded recipients', async () => {
+        const f = await fixture();
+        const environmentId = 'version-environment';
+        const artifactId = await f.create('Private version wording', false, {
+            kind: DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, environmentId,
+        });
+        f.grants.add('carol');
+        f.grants.add('dave');
+        const shareRecord = setItemShareAudiencesV1(emptyItemSharesV1('artifact'), [{ id: artifactId, audience: { accountIds: ['carol'], teamIds: [], groupIds: [] } }]);
+        const versionCensus = new URLSearchParams({ versionEnvironmentId: environmentId });
+        const recipients = `/v1/artifacts/${artifactId}/access/recipients`;
+        const opened = await fetchArtifactWithBodyFromApi({ ...f.shared, artifactId, versionEnvironmentId: environmentId,
+            request: (path, init) => f.request(path === `${recipients}?${versionCensus}` ? recipients : path, init),
+            readShareAdmissions: async () => census => admitItemRecipientsV1(shareRecord, census.artifactId),
+        });
+        expect(opened).toMatchObject({ isDecrypted: true, body: 'Private version wording' });
+        expect(f.holders(artifactId)).toEqual(['carol']);
     });
 
     it('delivers on opening an item only to people in the record', async () => {

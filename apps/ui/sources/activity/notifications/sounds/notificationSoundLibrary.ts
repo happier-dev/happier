@@ -22,7 +22,7 @@ export const BUNDLED_NOTIFICATION_SOUND_ASSETS = {
     blip: () => require('../../../assets/sounds/happier_blip.wav'),
     tap: () => require('../../../assets/sounds/happier_tap.wav'),
     ping: () => require('../../../assets/sounds/happier_ping.wav'),
-} satisfies Record<PushNotificationBundledSoundId, () => number>;
+} satisfies Record<PushNotificationBundledSoundId, () => number | string>;
 
 function soundLabel(label: string): string {
     const trimmed = label.trim();

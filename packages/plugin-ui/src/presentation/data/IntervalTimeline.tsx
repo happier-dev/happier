@@ -13,6 +13,7 @@ import { formatHappierDataValue, resolveHappierDataDomainFraction } from './data
 import { HAPPIER_DATA_METRICS, useHappierDataTextStyles } from './dataText.js';
 import { ChartDatum, type HappierChartDatum } from './ChartDatum.js';
 import { HappierDataValuesToggle } from './ValuesToggle.js';
+import { HappierContentInset } from '../layout/ContentInset.js';
 import { useHappierPageSection } from '../layout/PageSection.js';
 import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
 
@@ -56,6 +57,12 @@ export type IntervalTimelineInterval = Readonly<{
    */
   laneTitle?: string;
   laneDetail?: string;
+  /** `layout="lanes"`: the mark before the lane's name, drawn as given (a service's logo). */
+  laneGlyph?: ReactNode;
+  /** `layout="lanes"`: a quiet figure at the end of the lane's label (how many plans share it). */
+  laneMeta?: string;
+  /** `layout="lanes"`: what the lane holds past the domain, said at its end ("Fri 9:00 →"). The lane stays drawn for it. */
+  laneAfter?: string;
   /** `layout="lanes"`: intervals sharing a track id (one run's busy spans and waits) stay on one line. */
   track?: string;
   /**
@@ -114,7 +121,7 @@ export type IntervalTimelineProps = Readonly<{
 const validDomainFor = (domain: Readonly<{ start: number; end: number }>) =>
   Number.isFinite(domain.start) && Number.isFinite(domain.end) && domain.start < domain.end;
 
-type PackedLane = Readonly<{ label: string; title?: string; detail?: string; tracks: readonly (readonly IntervalTimelineInterval[])[] }>;
+type PackedLane = Readonly<{ label: string; title?: string; detail?: string; glyph?: ReactNode; meta?: string; after?: string; tracks: readonly (readonly IntervalTimelineInterval[])[] }>;
 
 type IntervalMarks = Readonly<{
   /** The original start's and end's positions, only where they fall inside the domain. */
@@ -189,7 +196,8 @@ function packIntervalLanes(intervals: readonly IntervalTimelineInterval[], markO
     }
     spans.sort((a, b) => a.start - b.start);
     const spanCount = spans.length;
-    if (spanCount === 0) continue;
+    const first = runs.values().next().value?.[0];
+    if (spanCount === 0 && !first?.laneAfter) continue;
     // Leftmost-fit iterative min-segment-tree over track end coordinates: exact same
     // track assignment as linear tracks.find(c => c.end + gap <= span.start) in O(S log T).
     let treeCap = 1;
@@ -221,12 +229,15 @@ function packIntervalLanes(intervals: readonly IntervalTimelineInterval[], markO
         minEndTree[parent] = leftVal <= rightVal ? leftVal : rightVal;
       }
     }
-    const first = runs.values().next().value?.[0];
+    if (spanCount === 0) trackMembers.push([]);
     // Texture last, so a wait reads on top of the run it interrupts.
     packed.push({
       label,
       ...(first?.laneTitle ? { title: first.laneTitle } : {}),
       ...(first?.laneDetail ? { detail: first.laneDetail } : {}),
+      ...(first?.laneGlyph ? { glyph: first.laneGlyph } : {}),
+      ...(first?.laneMeta ? { meta: first.laneMeta } : {}),
+      ...(first?.laneAfter ? { after: first.laneAfter } : {}),
       tracks: trackMembers.map((members) => {
         const solid: IntervalTimelineInterval[] = [];
         const hatched: IntervalTimelineInterval[] = [];
@@ -288,7 +299,8 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [valuesExpanded, setValuesExpanded] = useState(false);
   const localization = useOptionalHappierUiLocalization();
-  // Laid straight on a section's sheet (a request's waterfall), the timeline keeps the rows' insets off the sheet edge.
+  // Laid among a section's rows (a request's waterfall), the timeline stands on their text edge: off a sheet's edge, and
+  // off the margin a flat section's rows reach into.
   const pageSection = useHappierPageSection();
   const unknown = props.unknownLabel ?? 'Unknown';
   const startLabel = props.startLabel ?? 'Start';
@@ -409,7 +421,8 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
   // run under the finger (press and drag), so packed runs never share overlapping targets; its hit area
   // reaches half the gap to the next track, never a taller track (DESIGN.md → touch targets are hit areas).
   // A track holding words beside its marks is a caption line tall, so neighbouring tracks' words never touch.
-  const labelled = lanesLayout && (intervalSummary.hasPointMarkLabel || besideLabels);
+  // So is a lane of the consumer's own point marks, which stand on the lane's rule.
+  const labelled = lanesLayout && (intervalSummary.hasPointMarkLabel || besideLabels || props.renderMarker !== undefined && !hasIntervals);
   const trackHeight = labelled ? Math.max(HAPPIER_DATA_METRICS.laneBarHeightPx, captionLine) : HAPPIER_DATA_METRICS.laneBarHeightPx;
   const trackGap = HAPPIER_DATA_METRICS.laneTrackGapPx;
   // A labelled point holds its mark and its word: after the mark, or before it where the word would pass the plot's end.
@@ -468,16 +481,33 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
 
   const narrowRowStyle = { paddingVertical: HAPPIER_DATA_METRICS.cellPaddingVerticalPx,
     borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: props.theme.colors.divider };
-  const sheetInset = pageSection?.framed === true
-    ? { paddingHorizontal: pageSection.rowInsetPx, paddingVertical: HAPPIER_PAGE_METRICS.rowPaddingVerticalPx } : null;
+  // A timeline that marks now reads as a calendar: its days stand above the lanes, now beneath them (lab p2sheet-D).
+  const axisAbove = lanesLayout && nowFraction !== null;
+  const axis = <View aria-hidden importantForAccessibility="no-hide-descendants" testID={props.testID ? `${props.testID}-axis` : undefined}
+    style={{ flexDirection: 'row', justifyContent: 'space-between',
+      // Under narrow two-line rows the axis keeps a gap of its own, so it never reads as one more row.
+      ...(!sideLabels && !lanesLayout ? { marginTop: HAPPIER_DATA_METRICS.axisGapPx } : {}),
+      // The axis spans the bars only: past the lane or row labels, and short of a rows timeline's values.
+      marginLeft: !sideLabels ? 0 : lanesLayout ? besideLabels ? 0 : laneLabelWidth + HAPPIER_DATA_METRICS.blockGapPx
+        : rowLabelWidth + HAPPIER_DATA_METRICS.blockGapPx,
+      marginRight: sideLabels && !lanesLayout && rowValuesShown ? rowValueWidth + HAPPIER_DATA_METRICS.blockGapPx : 0 }}>
+    <HappierText style={text.caption} tabularNumbers>{axisStart}</HappierText>
+    {/* Centred on its position: a label box of its own width, pulled back by half (a zero-width box clips the text). */}
+    {axisTicks.map((tick) => <View key={tick.value} style={{ position: 'absolute', left: `${tick.fraction * 100}%`, width: tick.width,
+      marginLeft: -tick.width / 2, alignItems: 'center' }}>
+      <HappierText style={{ ...text.caption, textAlign: 'center' }} numberOfLines={1} tabularNumbers>{tick.label}</HappierText>
+    </View>)}
+    <HappierText style={text.caption} tabularNumbers>{axisEnd}</HappierText>
+  </View>;
   const timeline = <View testID={props.testID} onLayout={(event: HappierLayoutChangeEvent) => setMeasuredWidth(event.nativeEvent.layout.width)}
     style={{ gap: HAPPIER_DATA_METRICS.blockGapPx }}>
     {props.basis ? <HappierText style={text.caption}>{props.basis}</HappierText> : null}
     {showPlot ? <View testID={props.testID ? `${props.testID}-plot` : undefined} style={lanesLayout ? { gap: HAPPIER_DATA_METRICS.blockGapPx } : undefined}>
-      {/* Now: its word on a line of its own above the lanes, its line down through every lane to the axis. */}
+      {axisAbove ? axis : null}
+      {/* Now: its word on a line of its own above the lanes, its line down through every lane. */}
       {nowFraction !== null ? <View aria-hidden importantForAccessibility="no-hide-descendants"
         testID={props.testID ? `${props.testID}-now` : undefined}
-        style={{ position: 'absolute', pointerEvents: 'none', top: 0, bottom: captionLine + HAPPIER_DATA_METRICS.blockGapPx,
+        style={{ position: 'absolute', pointerEvents: 'none', top: axisAbove ? captionLine + HAPPIER_DATA_METRICS.blockGapPx : 0, bottom: axisAbove ? 0 : captionLine + HAPPIER_DATA_METRICS.blockGapPx,
           left: labelColumn ? laneLabelWidth + HAPPIER_DATA_METRICS.blockGapPx : 0, right: 0 }}>
         <View style={{ position: 'absolute', left: `${nowFraction * 100}%`, top: captionLine, bottom: 0,
           width: StyleSheet.hairlineWidth, backgroundColor: props.theme.colors.mutedText }} />
@@ -490,7 +520,11 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
         style={labelColumn ? { flexDirection: 'row', alignItems: 'flex-start', gap: HAPPIER_DATA_METRICS.blockGapPx } : besideLabels ? undefined : { gap: HAPPIER_DATA_METRICS.axisGapPx }}>
         {besideLabels ? null : <View aria-hidden importantForAccessibility="no-hide-descendants" style={sideLabels ? { width: laneLabelWidth,
           marginTop: (trackHeight - captionLine) / 2 } : undefined}>
-          <HappierText style={text.caption} numberOfLines={1}>{lane.title ?? lane.label}</HappierText>
+          {lane.glyph || lane.meta ? <View style={{ flexDirection: 'row', alignItems: 'center', gap: HAPPIER_DATA_METRICS.axisGapPx * 2 }}>
+            {lane.glyph}
+            <HappierText style={{ ...text.caption, color: props.theme.colors.text, flex: 1, minWidth: 0 }} numberOfLines={1}>{lane.title ?? lane.label}</HappierText>
+            {lane.meta ? <HappierText style={{ ...text.caption, flexShrink: 0 }} tabularNumbers>{lane.meta}</HappierText> : null}
+          </View> : <HappierText style={text.caption} numberOfLines={1}>{lane.title ?? lane.label}</HappierText>}
           {lane.detail ? <HappierText style={{ ...text.caption, color: props.theme.colors.mutedText }} numberOfLines={1}>{lane.detail}</HappierText> : null}
         </View>}
         <View style={{ flex: labelColumn ? 1 : undefined, minWidth: 0, gap: trackGap }}>
@@ -526,6 +560,12 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
               // A vertical scroll may take the gesture back; the selection made so far stays.
               onResponderTerminationRequest: () => true,
             } : {})}>
+            {/* A lane of moments is a quiet rule they stand on (lab p2sheet-D), so a mark far along still belongs to its name. */}
+            {labelled ? <View aria-hidden importantForAccessibility="no-hide-descendants" style={{ position: 'absolute', pointerEvents: 'none', left: 0, right: 0,
+              top: trackHeight / 2, height: StyleSheet.hairlineWidth, backgroundColor: props.theme.colors.divider }} /> : null}
+            {lane.after && trackIndex === 0 ? <HappierText testID={props.testID ? `${props.testID}-lane-after-${laneIndex}` : undefined} aria-hidden
+              importantForAccessibility="no-hide-descendants" numberOfLines={1} tabularNumbers
+              style={{ ...text.caption, color: props.theme.colors.mutedText, position: 'absolute', right: 0, top: (trackHeight - captionLine) / 2 }}>{lane.after}</HappierText> : null}
             {beside && trackIndex === 0 ? <HappierText testID={props.testID ? `${props.testID}-lane-label-${laneIndex}` : undefined} aria-hidden
               importantForAccessibility="no-hide-descendants" numberOfLines={1}
               style={{ ...text.caption, position: 'absolute', top: (trackHeight - captionLine) / 2, maxWidth: beside.maxWidth,
@@ -637,22 +677,7 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
           {visual}
         </HappierPressable>}>{visual}</ChartDatum>;
       })}
-      <View aria-hidden importantForAccessibility="no-hide-descendants" testID={props.testID ? `${props.testID}-axis` : undefined}
-        style={{ flexDirection: 'row', justifyContent: 'space-between',
-          // Under narrow two-line rows the axis keeps a gap of its own, so it never reads as one more row.
-          ...(!sideLabels && !lanesLayout ? { marginTop: HAPPIER_DATA_METRICS.axisGapPx } : {}),
-          // The axis spans the bars only: past the lane or row labels, and short of a rows timeline's values.
-          marginLeft: !sideLabels ? 0 : lanesLayout ? besideLabels ? 0 : laneLabelWidth + HAPPIER_DATA_METRICS.blockGapPx
-            : rowLabelWidth + HAPPIER_DATA_METRICS.blockGapPx,
-          marginRight: sideLabels && !lanesLayout && rowValuesShown ? rowValueWidth + HAPPIER_DATA_METRICS.blockGapPx : 0 }}>
-        <HappierText style={text.caption} tabularNumbers>{axisStart}</HappierText>
-        {/* Centred on its position: a label box of its own width, pulled back by half (a zero-width box clips the text). */}
-        {axisTicks.map((tick) => <View key={tick.value} style={{ position: 'absolute', left: `${tick.fraction * 100}%`, width: tick.width,
-          marginLeft: -tick.width / 2, alignItems: 'center' }}>
-          <HappierText style={{ ...text.caption, textAlign: 'center' }} numberOfLines={1} tabularNumbers>{tick.label}</HappierText>
-        </View>)}
-        <HappierText style={text.caption} tabularNumbers>{axisEnd}</HappierText>
-      </View>
+      {axisAbove ? null : axis}
     </View> : null}
     {selected ? <HappierText testID={props.testID ? `${props.testID}-readout` : undefined} style={text.captionStrong}
       accessibilityLiveRegion="polite" tabularNumbers>{describe(selected)}</HappierText> : null}
@@ -673,5 +698,7 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
         { label: hasIntervals ? `${startLabel} – ${endLabel}` : startLabel }, { label: '' }]}
       rows={props.intervals.map(rowValues)} />}
   </View>;
-  return sheetInset ? <View style={sheetInset}>{timeline}</View> : timeline;
+  return pageSection?.framed || pageSection?.flushRows
+    ? <HappierContentInset style={pageSection.framed ? { paddingVertical: HAPPIER_PAGE_METRICS.rowPaddingVerticalPx } : undefined}>{timeline}</HappierContentInset>
+    : timeline;
 }

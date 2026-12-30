@@ -6,6 +6,9 @@ import { proxyLocalServicePreviewHttpRequest } from '@happier-dev/peer-mediation
 
 import { findTestInstanceByTypeContainingText, renderScreen } from '@/dev/testkit';
 
+import { createBrowserViewState, openBrowserTarget, resolveBrowserViewIdForTarget } from '@/sync/domains/browser/store';
+import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
+import { WEB_IFRAME_SLOW_HINT_MS } from '../frame/engines/useWebIframeFramability';
 import { LocalPreviewTarget } from './LocalPreviewTarget.web';
 import { createBrowserAutomationControlService } from '@/sync/domains/browser/automation/controlService';
 
@@ -97,6 +100,72 @@ describe('LocalPreviewTarget web', () => {
         expect(lifecycle).toHaveBeenLastCalledWith({ kind: 'navigationStateChanged', loading: false, canGoBack: true, canGoForward: false, title: 'Checkout',
             url: 'https://preview.example.test/c', navigationGeneration: 1 });
         await screen.unmount();
+    });
+
+    describe('while the view still counts as loading', () => {
+        const url = 'https://preview.example.test/';
+        const identity = { browserSessionId: 'bs', viewId: 'v', navigationGeneration: 1, collectorId: 'c', nonce: 'n' };
+        const diagnostics = { ...identity, collectorVersion: '1.0.0', sourceOrigin: 'https://preview.example.test', webPostMessageTargetOrigin: 'https://app.example.test', onEvents: vi.fn() };
+        const target = { kind: 'externalUrl', targetId: 'preview', url } as const;
+        const view = openBrowserTarget(createBrowserViewState(), target, { platform: 'web' }).viewsById[resolveBrowserViewIdForTarget(target)]!;
+        const frame = createFrameWindowBoundary();
+        const open = async (reporter: boolean) => {
+            setReducedMotionPreferenceOverride(true);
+            const screen = await renderScreen(<LocalPreviewTarget title="Vite app" url={url} testID="local-preview" view={view}
+                {...(reporter ? { diagnostics } : {})} />, { createNodeMock: element => element.type === 'iframe' ? { contentWindow: frame } : null });
+            const covered = () => screen.findHostByTestId('local-preview-first-picture') !== null;
+            expect(covered()).toBe(true);
+            return { screen, covered };
+        };
+        afterEach(() => { vi.useRealTimers(); setReducedMotionPreferenceOverride(null); });
+
+        it('shows a page that reports itself although a hanging file holds its load', async () => {
+            const host = new EventTarget();
+            vi.stubGlobal('window', host);
+            const { screen, covered } = await open(true);
+            const report = new Event('message') as MessageEvent;
+            Object.defineProperties(report, {
+                data: { value: JSON.stringify({ v: 1, kind: 'browser.collector.navigation', ...identity, loading: true, canGoBack: false, canGoForward: false, url }) },
+                origin: { value: 'https://preview.example.test' }, source: { value: frame },
+            });
+            await act(async () => { host.dispatchEvent(report); });
+            expect(covered()).toBe(false);
+            expect(screen.findAllByType('iframe')).toHaveLength(1);
+            await screen.unmount();
+        });
+
+        it('shows a page without a reporter once it counts as slow', async () => {
+            vi.useFakeTimers();
+            const { screen, covered } = await open(false);
+            await act(async () => { vi.advanceTimersByTime(WEB_IFRAME_SLOW_HINT_MS - 1); });
+            expect(covered()).toBe(true);
+            await act(async () => { vi.advanceTimersByTime(1); });
+            expect(covered()).toBe(false);
+            await screen.unmount();
+        });
+
+        it('shows the message of a preview the proxy refuses', async () => {
+            vi.stubGlobal('window', new EventTarget());
+            vi.stubGlobal('fetch', vi.fn(async (href: string) => Object.defineProperty(new Response(JSON.stringify({ error: 'preview_not_found', reasonCode: 'preview_not_found' }), { status: 404 }), 'url', { value: href })));
+            const { screen, covered } = await open(true);
+            await act(async () => screen.findByType('iframe').props.onLoad());
+            expect(screen.findHostByTestId('local-preview-unavailable')).not.toBeNull();
+            expect(covered()).toBe(false);
+            await screen.unmount();
+        });
+
+        it('uncovers a frame that failed', async () => {
+            const { screen, covered } = await open(false);
+            await act(async () => screen.findByType('iframe').props.onError());
+            expect(covered()).toBe(false);
+            await screen.unmount();
+        });
+
+        it('never covers a preview that is unavailable', async () => {
+            const screen = await renderScreen(<LocalPreviewTarget title="Vite app" url={url} testID="local-preview" view={{ ...view, engineKind: 'desktopWebView' }} />);
+            expect(screen.findHostByTestId('local-preview-unavailable')).not.toBeNull();
+            expect(screen.findHostByTestId('local-preview-first-picture')).toBeNull();
+        });
     });
 
     it('probes the frame state without spending the one-use preview admission', async () => {

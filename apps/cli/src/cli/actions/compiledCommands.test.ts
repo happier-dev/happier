@@ -135,6 +135,23 @@ it('advertises current folder levels and still sends an explicit legacy folder g
   }
 });
 
+it('documents --yes in the Workflow start command help', async () => {
+  const path = ['workflow', 'run', 'start'];
+  const command = findCompiledActionCliCommand(path);
+  if (!command) throw new Error('Missing compiled Workflow start command');
+  expect(buildActionCliHelpModel(command).cliOptions).toContainEqual(
+    expect.objectContaining({ label: '--yes' }),
+  );
+  const { printPublishedActionCliHelp } = await import('./publishedHelp');
+  const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+  try {
+    expect(await printPublishedActionCliHelp([...path, '--help'], { exactOnly: true })).toBe(true);
+    expect(output).toHaveBeenCalledWith(expect.stringContaining('--yes'));
+  } finally {
+    output.mockRestore();
+  }
+});
+
 it('admits explicit managed Delete flags with the required dependency confirmation', () => {
   const command = findCompiledActionCliCommand(['machines', 'managed', 'delete'])!;
   const spec = getActionSpec('machines.managed.delete');
@@ -152,6 +169,20 @@ it('admits explicit managed Delete flags with the required dependency confirmati
   expect(compose('--intent', 'delete')).toMatchObject({ ok: false });
   expect(compose('--intent', 'delete', '--no-reviewed-dependencies')).toMatchObject({ ok: false });
   expect(compose('--intent', 'stop', '--reviewed-dependencies')).toMatchObject({ ok: false });
+});
+
+it('still takes the seat approval a form leaves to the Seats page', () => {
+  const command = findCompiledActionCliCommand(['teams', 'members', 'add'])!;
+  expect(parseActionCliCommandInput(command, [...command.path, '--approve-seat', '--role', 'member', '--team-id', 'team',
+    '--account-id', 'account', '--history-access', 'from_membership'])).toMatchObject({ ok: true, callerOverlay: { approveSeat: true } });
+});
+
+it('reads a switched-off flag that only accepts true as left out', () => {
+  const command = findCompiledActionCliCommand(['deployments', 'environments', 'list'])!;
+  const parse = (flag: string) => parseActionCliCommandInput(command, [...command.path, flag]);
+  expect(parse('--include-deleted')).toMatchObject({ ok: true, callerOverlay: { includeDeleted: true } });
+  const off = parse('--no-include-deleted');
+  expect(off.ok && off.callerOverlay).toEqual({});
 });
 
 it('keeps generated Session creation CLI fields and whole JSON safe for the strict pre-observation reader', () => {
@@ -655,6 +686,8 @@ describe('compileActionCliCommands', () => {
       ['description', '--description', 'string'],
       ['audience', '--audience', 'json'],
       ['routing', '--routing', 'enum'],
+      ['maximumCpuBusyPercent', '--maximum-cpu-busy-percent', 'integer'],
+      ['minimumFreeMemoryPercent', '--minimum-free-memory-percent', 'integer'],
       ['members', '--members', 'json'],
     ]);
   });
@@ -973,13 +1006,18 @@ describe('one descriptor feeds parsing, help and completion', () => {
     expect(flags).toContain('--recipient-json');
   });
 
-  it('stops suggesting a scalar flag once supplied but keeps a repeatable one', () => {
+  it('offers a second list value without offering an incompatible JSON source', () => {
     const commands = compileFixture();
     const candidates = resolveCompiledActionCliCompletionCandidates({
       committed: ['session', 'send', '--run', 'run-1', '--tags', 'a'], prefix: '--', commands,
     });
     expect(candidates).not.toContain('--run');
-    expect(candidates).toContain('--tags');
+    const repeatedFlag = candidates.find(flag => flag === '--tags');
+    expect(repeatedFlag).toBe('--tags');
+    expect(candidates).not.toContain('--tags-json');
+    expect(parseActionCliCommandInput(commands[0]!, [
+      'session', 'send', '--run', 'run-1', '--tags', 'a', repeatedFlag!, 'b',
+    ])).toMatchObject({ ok: true, callerOverlay: { tags: ['a', 'b'] } });
 
     const afterListJson = resolveCompiledActionCliCompletionCandidates({
       committed: ['session', 'send', '--tags-json', '["a"]'], prefix: '--', commands,

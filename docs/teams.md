@@ -178,11 +178,13 @@ Admin grant or create a separate execution grant. Presence and endpoint facts
 come from that Machine's actual custodian, while the signed initiator Account
 remains the recipient. Open, refresh, model disclosure and request admission
 recheck current authority; a retained AccessKey cannot preserve a revoked grant.
-The broker still requires distinct initiator and target Machine/endpoint
-identities, including for co-hosted daemons, and refuses self-custodian Team use.
-Recipient catalogs exclude resources held by the viewing Account before pagination;
-that person uses their own connection instead. Custodian administration still lists
-the resources they share with other members.
+Provider Session broker admission requires distinct initiator and target Machine
+and endpoint identities, including for co-hosted daemons. Session and generic
+recipient catalogs exclude resources held by the viewing Account before pagination.
+Finite Action forms can also list the person's own Through Happier Team share when
+the Team audience includes them and the broker route is available. The personal
+connection remains a separate choice. Custodian administration lists the resources
+the person shares with other members.
 
 The development New Session catalog qualifies entitled model reads with the selected
 Agent's admitted Provider applications. Generic resource discovery and each application
@@ -312,8 +314,10 @@ starts a fresh OAuth proof with the registered App, checks the returned GitHub u
 an installation token to prove that user administers the exact organization. The callback is
 bound to the actor, owner, registration revision, security revision, installation revision,
 network-policy fingerprint, installation id, and organization id. A changed fact makes the
-attempt fail closed. Successful verification records the observed organization identity,
-permissions, repository selection, suspension state, and events.
+attempt fail closed. A recognized browser callback includes the bound App registration ID
+on success and failure so the App can return to the initiating page. Successful verification
+records the observed organization identity, permissions, repository selection, suspension
+state, and events.
 
 Installation administration separates current access requirements from prospective setup and
 repair requirements. `requirements` includes enabled Home identity providers, enabled Team
@@ -395,7 +399,9 @@ authorize the guest's limited Team content access. Team Free admits at most thre
 active people in total, including guests. Self-hosted Teams keep their configured
 membership limit without Hosted seat billing.
 On a supported browser or desktop client, a Team owner can open paid-seat checkout from
-Seats or from the invitation sheet after the Home refuses an invitation for lack of seats.
+Seats or from the invitation sheet after the Home refuses an invitation for lack of seats
+and confirms checkout is available. To make room for a paid Team's guests, free a
+guest place or add a seated person through the normal seat request flow.
 The daily billing worker discovers missed first payments through the configured
 Polar Team product and reconciles each matching Team. An archived Team goes
 through the existing durable cancellation path.
@@ -411,9 +417,22 @@ the last reading and its freshness notice.
 
 A request to add or promote a paid member creates `TeamSeatRequest`. With
 `autoApproveSeats` off by default, the billing owner approves it; approval keeps
-the person pending until the existing Polar subscription confirms the increased
-quantity. In 0.3 development, someone joining through a directory or first sign-in sees
-that they are waiting for a seat in the Team sign-in page during both stages. The page
+the person pending until billing confirms the seat. A direct approval for an
+already-paid seat can only fill a paid place, including when billing continues
+the approval in the background. If the paid place is taken, the request goes
+back to the owner for a new price confirmation. Billing keeps the approved
+subscription when confirmation starts. After verifying a quote, it also keeps
+the currency, estimated immediate charge and monthly seat price for retries.
+When the Team changes subscriptions, a queued approval returns to the owner
+before billing fills a seat, even if the new subscription has a prepaid place
+available. A different currency or a higher
+price requires a new approval before buying. Invitation approval covers up to
+the monthly seat price shown for that subscription. When a Team opts into automatic
+seat purchases, the approval stays with the subscription that funded the Team
+when the request was made. A replacement subscription sends the request back to
+the owner.
+In 0.3 development, someone joining through a directory or first sign-in sees that
+they are waiting for a seat in the Team sign-in page during both stages. The page
 updates when the seat is confirmed and shows sign-in choices again if the request
 is declined. A failed provider update leaves the requested role ungranted. Removal,
 leave, suspension, or demotion releases the seat through the existing post-commit
@@ -709,9 +728,8 @@ consumes that typed result and rejects an unavailable mode with
 from connection rows locally. The producer's presence does not certify the remaining mounted
 consumer and loaded-runtime journeys.
 
-Brokered Provider admission refuses the resource custodian's own Account with
-`resource_unavailable`; owners use their personal connection. Non-exportable
-Connected services can remain brokered: Muse sharing uses the Meta route in a
+Brokered Provider Session admission refuses the resource custodian's own Account
+with `resource_unavailable`. Non-exportable Connected services can remain brokered: Muse sharing uses the Meta route in a
 compatible Agent, while the Muse Agent itself requires a personal login.
 
 ### Personal Browser extension
@@ -857,9 +875,15 @@ only when an amount is set and the page doesn't already show exactly those days.
 
 The Home's hourly maintenance also adds up the Team's and the members' amounts, once for each
 finished UTC day (`usageBudgetNotices.ts`), with the page's own functions
-(`teamSharedUsageCostV1.ts` in the protocol package). When one is passed, it writes an Account
+(`teamSharedUsageCostV1.ts` in the protocol package). It uses the totals already counted when
+the check runs. Usage counted afterward can trigger a notice at the next daily check. A threshold
+crossing counted after the last check for its month can miss that month's notice. When a budget
+is passed, the Home writes an Account
 notice with the topic `team_usage_budget`: to effective owners and admins, and for a member's
-amount also to that member. A marker for each month, subject and amount keeps it to one notice.
+amount also to that member. A marker for each month, subject and amount records successful
+deliveries so the next daily check retries only people still waiting for that month. Once the
+check moves to a new month, anyone who missed the previous month's notice can still see that
+amount on the Team Usage page.
 The notice holds facts, which the App words in the reader's language; its stored title is
 English. Where the Team asks for its own sign-in, it holds neither the amount nor a member's
 name, and each person gets at most one per check. Project amounts are left out, because the

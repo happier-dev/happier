@@ -88,6 +88,14 @@ describe('Browser download file handoff', () => {
         expect(boundary.choose).not.toHaveBeenCalled();
     });
 
+    it('keeps the completed native handoff when deleting its temporary file fails', async () => {
+        const { saveBrowserDownloadRanges } = await import('./browserDownload');
+        boundary.fileSystem!.deleteFile.mockImplementationOnce(() => { throw new Error('cache cleanup failed'); });
+        await expect(saveBrowserDownloadRanges({ download, request: async () => ({ kind: 'download', downloadId: download.downloadId,
+            name: download.name, offset: 0, dataBase64: encodeBase64(new Uint8Array([0, 255, 128, 42])), eof: true }) }))
+            .resolves.toEqual({ status: 'saved' });
+    });
+
     it('reports chooser cancellation and cleans its completed cache file', async () => {
         const { saveBrowserDownloadRanges } = await import('./browserDownload');
         boundary.choose.mockResolvedValue({ canceled: true });

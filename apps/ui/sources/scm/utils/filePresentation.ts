@@ -4,6 +4,7 @@
  * public-share viewer have distinct trust/transport contracts and keep theirs.
  */
 import { isHappierAlphaCapableImageMimeType } from '@happier-dev/plugin-ui/presentation';
+import { MARKDOWN_FILE_EXTENSIONS } from '@happier-dev/protocol/machines/fileLanguage';
 
 export type FileViewerKind = 'code' | 'markdown' | 'html' | 'image' | 'svg' | 'pdf' | 'video' | 'audio' | 'binary';
 export type FileViewerClass = Readonly<{
@@ -14,7 +15,7 @@ export type FileViewerClass = Readonly<{
     labelKey: string;
 }>;
 
-type FileKindRow = Readonly<{ extensions: readonly string[]; mimeType: string; kind: FileViewerKind; labelKey?: string; alphaCapable?: boolean }>;
+type FileKindRow = Readonly<{ extensions: readonly string[]; mimeType: string; kind: FileViewerKind; labelKey?: string; alphaCapable?: boolean; zipContainer?: true }>;
 const FILE_KINDS: readonly FileKindRow[] = [
     { extensions: ['png'], mimeType: 'image/png', kind: 'image', labelKey: 'files.kind.png' },
     { extensions: ['jpg', 'jpeg'], mimeType: 'image/jpeg', kind: 'image', labelKey: 'files.kind.jpeg' },
@@ -24,7 +25,7 @@ const FILE_KINDS: readonly FileKindRow[] = [
     { extensions: ['ico'], mimeType: 'image/x-icon', kind: 'image', labelKey: 'files.kind.ico' },
     { extensions: ['avif'], mimeType: 'image/avif', kind: 'image', labelKey: 'files.kind.avif' },
     { extensions: ['svg'], mimeType: 'image/svg+xml', kind: 'svg' },
-    { extensions: ['md', 'markdown', 'mdx'], mimeType: 'text/markdown', kind: 'markdown' },
+    { extensions: MARKDOWN_FILE_EXTENSIONS, mimeType: 'text/markdown', kind: 'markdown' },
     { extensions: ['html', 'htm'], mimeType: 'text/html', kind: 'html' },
     { extensions: ['pdf'], mimeType: 'application/pdf', kind: 'pdf' },
     { extensions: ['mp4'], mimeType: 'video/mp4', kind: 'video', labelKey: 'files.kind.mp4' },
@@ -41,7 +42,7 @@ const FILE_KINDS: readonly FileKindRow[] = [
     { extensions: ['ogg', 'oga'], mimeType: 'audio/ogg', kind: 'audio', labelKey: 'files.kind.ogg' },
     { extensions: ['m4a'], mimeType: 'audio/mp4', kind: 'audio', labelKey: 'files.kind.aac' },
     { extensions: ['zip'], mimeType: 'application/zip', kind: 'binary', labelKey: 'files.kind.zip' },
-    { extensions: ['epub'], mimeType: 'application/epub+zip', kind: 'binary' },
+    { extensions: ['epub'], mimeType: 'application/epub+zip', kind: 'binary', zipContainer: true },
     { extensions: ['tar'], mimeType: 'application/x-tar', kind: 'binary', labelKey: 'files.kind.tar' },
     { extensions: ['gz'], mimeType: 'application/gzip', kind: 'binary', labelKey: 'files.kind.gzip' },
     { extensions: ['rar'], mimeType: 'application/vnd.rar', kind: 'binary', labelKey: 'files.kind.rar' },
@@ -51,11 +52,11 @@ const FILE_KINDS: readonly FileKindRow[] = [
     { extensions: ['elf', 'so'], mimeType: 'application/x-elf', kind: 'binary', labelKey: 'files.kind.elf' },
     { extensions: ['dylib', 'macho'], mimeType: 'application/x-mach-binary', kind: 'binary', labelKey: 'files.kind.machO' },
     { extensions: ['doc'], mimeType: 'application/msword', kind: 'binary', labelKey: 'files.kind.office' },
-    { extensions: ['docx'], mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', kind: 'binary', labelKey: 'files.kind.office' },
+    { extensions: ['docx'], mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', kind: 'binary', labelKey: 'files.kind.office', zipContainer: true },
     { extensions: ['xls'], mimeType: 'application/vnd.ms-excel', kind: 'binary', labelKey: 'files.kind.office' },
-    { extensions: ['xlsx'], mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', kind: 'binary', labelKey: 'files.kind.office' },
+    { extensions: ['xlsx'], mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', kind: 'binary', labelKey: 'files.kind.office', zipContainer: true },
     { extensions: ['ppt'], mimeType: 'application/vnd.ms-powerpoint', kind: 'binary', labelKey: 'files.kind.office' },
-    { extensions: ['pptx'], mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', kind: 'binary', labelKey: 'files.kind.office' },
+    { extensions: ['pptx'], mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', kind: 'binary', labelKey: 'files.kind.office', zipContainer: true },
     { extensions: ['woff'], mimeType: 'font/woff', kind: 'binary', labelKey: 'files.kind.font' },
     { extensions: ['woff2'], mimeType: 'font/woff2', kind: 'binary', labelKey: 'files.kind.font' },
     { extensions: ['ttf'], mimeType: 'font/ttf', kind: 'binary', labelKey: 'files.kind.font' },
@@ -79,8 +80,23 @@ function magicMimeType(head: Uint8Array): string | null {
     if (matches([255, 216, 255])) return 'image/jpeg';
     if (matches([71, 73, 70, 56]) && (head[4] === 55 || head[4] === 57) && head[5] === 97) return 'image/gif';
     if (matches([82, 73, 70, 70]) && matches([87, 69, 66, 80], 8)) return 'image/webp';
-    for (let offset = 0; offset + 5 <= Math.min(head.length, 1024); offset++) {
-        if (matches([37, 80, 68, 70, 45], offset)) return 'application/pdf';
+    const pdfProbeEnd = Math.min(head.length, 1024);
+    const skipJsonWhitespace = (start: number) => {
+        let offset = start;
+        while (offset < pdfProbeEnd) {
+            const byte = head[offset];
+            if (byte !== 32 && byte !== 9 && byte !== 10 && byte !== 13) break;
+            offset += 1;
+        }
+        return offset;
+    };
+    const firstContentByte = skipJsonWhitespace(matches([239, 187, 191]) ? 3 : 0);
+    // A JSON object with a quoted key can contain a PDF header as text.
+    const startsJsonObject = head[firstContentByte] === 123 && head[skipJsonWhitespace(firstContentByte + 1)] === 34;
+    if (!startsJsonObject) {
+        for (let offset = firstContentByte; offset + 5 <= pdfProbeEnd; offset++) {
+            if (matches([37, 80, 68, 70, 45], offset)) return 'application/pdf';
+        }
     }
     if (matches([80, 75]) && (matches([3, 4], 2) || matches([5, 6], 2) || matches([7, 8], 2))) return 'application/zip';
     if (matches([83, 81, 76, 105, 116, 101, 32, 102, 111, 114, 109, 97, 116, 32, 51, 0])) return 'application/vnd.sqlite3';
@@ -101,7 +117,9 @@ export function resolveFileViewerKind(input: Readonly<{
     if (!specificMime) row = FILE_KINDS.find((entry) => entry.extensions.includes(extension ?? ''));
     if (input.head && (!extension || !specificMime)) {
         const magic = magicMimeType(input.head);
-        if (magic) row = FILE_KINDS.find((entry) => entry.mimeType === magic)
+        // The bytes of these formats only say ZIP; the file's own name is more precise.
+        const namedContainer = magic === 'application/zip' && row?.zipContainer === true;
+        if (magic && !namedContainer) row = FILE_KINDS.find((entry) => entry.mimeType === magic)
             ?? { extensions: [], mimeType: magic, kind: 'code' };
     }
     let kind: FileViewerKind = row?.kind ?? (specificMime

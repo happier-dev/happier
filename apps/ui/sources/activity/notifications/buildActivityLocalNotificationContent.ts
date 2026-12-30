@@ -158,7 +158,10 @@ export function buildActivityLocalNotificationContent(params: Readonly<{
             kind: params.event.requestKind,
             requestId: params.event.requestId,
             ...(question ? { questionAnswerV1: question.descriptor } : {}),
-            ...(params.event.turnId ? { turnId: params.event.turnId } : {}),
+            ...(params.event.turnId ? {
+                turnId: params.event.turnId,
+                ...(params.event.requestCreatedAt !== undefined ? { requestCreatedAt: params.event.requestCreatedAt } : {}),
+            } : {}),
         },
         expo: {
             channelId:

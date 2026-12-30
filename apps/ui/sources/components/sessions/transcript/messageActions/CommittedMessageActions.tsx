@@ -32,7 +32,7 @@ import { SessionMessageReactionsStrip } from '../reactions/SessionMessageReactio
 import { buildMessageRouteId, parseStableSessionMessageRouteId } from '@happier-dev/session-core/messages';
 import { TRANSCRIPT_MESSAGE_CURSOR_ACTION_COMMANDS, isTranscriptMessageCursorActionId, registerTranscriptMessageCursorActions, type TranscriptMessageCursorAction } from '../messageCursor/transcriptMessageCursorStore';
 
-type Props = Omit<CommittedMessageActionInput, 'openSavePrompt' | 'openSaveDecision' | 'openReaction'> & Readonly<{
+type Props = Omit<CommittedMessageActionInput, 'openSavePrompt' | 'openSaveDecision' | 'openReaction' | 'openReactors'> & Readonly<{
     showActions: boolean;
     showPinAction: boolean;
     timestampText: string | null;
@@ -85,6 +85,7 @@ export function CommittedMessageActions(props: Props) {
     const [saveOpen, setSaveOpen] = React.useState(false);
     const [quickReactOpen, setQuickReactOpen] = React.useState(false);
     const [reactPickerOpen, setReactPickerOpen] = React.useState(false);
+    const [reactorsAction, setReactorsAction] = React.useState<Readonly<{ open: () => void }> | null>(null);
     const [savedArtifactId, setSavedArtifactId] = React.useState<string | null>(null);
     const [decisionSeedSource, setDecisionSeedSource] = React.useState<SessionMessageRefV1 | null>(null);
     const [decisionSaved, setDecisionSaved] = React.useState(false);
@@ -92,6 +93,7 @@ export function CommittedMessageActions(props: Props) {
         isSelectionMode, observeReadAloudReadiness, setReadAloudReadiness } = useCommittedMessageActions({
         ...props, openSavePrompt: () => setSaveOpen(true), openSaveDecision: setDecisionSeedSource,
         openReaction: reactableMessageId === null ? undefined : () => setQuickReactOpen(open => !open),
+        openReactors: reactorsAction?.open,
     }, { rowVisible: props.showActions, menuVisible: menuOpen });
     React.useEffect(() => { setSaveOpen(false); setMenuOpen(false); setSavedArtifactId(null); setDecisionSeedSource(null); setDecisionSaved(false); }, [props.message.id]);
     React.useEffect(() => { setQuickReactOpen(false); setReactPickerOpen(false); }, [reactionViewer, reactableMessageId]);
@@ -127,15 +129,19 @@ export function CommittedMessageActions(props: Props) {
     const neighbourGapPx = resolveMessageActionNeighbourGapPx(theme);
     const hasNativeMenu = Platform.OS !== 'web' && items.length > 0;
     const touchRevealKey = props.touchRevealKey;
-    // Native: a tap on the message itself opens its timestamp and actions (a link or control inside only presses
-    // itself); a hold opens the same actions as a menu. The Tap never cancels the touches of views inside.
+    // On Android an activating RNGH Tap intercepts the UP even with cancelsTouchesInView(false).
+    // Observe the RN touch stream there so native Markdown links can receive their release.
     const nativeTap = useTranscriptRowNativeTap(Platform.OS === 'web' ? null : touchRevealKey);
     const onNativeTapEnd = nativeTap.onTapEnd;
-    const nativeGesture = React.useMemo(() => Gesture.Exclusive(
-        Gesture.LongPress().enabled(hasNativeMenu).runOnJS(true).onStart(() => setMenuOpen(true)),
-        Gesture.Tap().enabled(touchRevealKey !== null).cancelsTouchesInView(false).runOnJS(true)
-            .onEnd((_event, success) => onNativeTapEnd(success)),
-    ), [hasNativeMenu, touchRevealKey, onNativeTapEnd]);
+    const nativeGesture = React.useMemo(() => {
+        const hold = Gesture.LongPress().enabled(hasNativeMenu).runOnJS(true).onStart(() => setMenuOpen(true));
+        if (Platform.OS === 'android') return hold;
+        return Gesture.Exclusive(
+            hold,
+            Gesture.Tap().enabled(touchRevealKey !== null).cancelsTouchesInView(false).runOnJS(true)
+                .onEnd((_event, success) => onNativeTapEnd(success)),
+        );
+    }, [hasNativeMenu, touchRevealKey, onNativeTapEnd]);
     // Coarse-pointer web: a tap on the message body toggles it, a long-press (contextmenu) opens it.
     const webTouchProps = Platform.OS === 'web' && touchRevealKey !== null ? {
         onClick: (event: { target: unknown }) => {
@@ -245,6 +251,7 @@ export function CommittedMessageActions(props: Props) {
         reactPickerOpen={reactableMessageId !== null && reactPickerOpen}
         onOpenReactPicker={() => setReactPickerOpen(true)}
         onCloseReactPicker={() => setReactPickerOpen(false)}
+        onReactorsActionChange={setReactorsAction}
         reactionAnchorRef={Platform.OS === 'web' ? reactionAnchorRef : anchorRef}
     /> : null;
     const contents = <>

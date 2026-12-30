@@ -104,8 +104,11 @@ async function discussion(f: Fixture) {
 /** Post-refactor characterization using the private host or native sibling issuer and real CLI signatures. */
 export function registerAccountChildAuthorizationComposedTests(): void {
     it('exports Team credential usage through its native query sibling and refuses a freshly signed Account read', async () => {
-        // Export builds its CSV on the client. A scoped API token exercises the signed sibling without claiming a person-originated Account root.
-        const f = await createReviewedChildAuthorizationFixture({ allowedActionIds: ['teams.credentials.usage.export'] });
+        // Export builds its CSV on the client and reads Team usage under an Account-wide target grant.
+        const f = await createReviewedChildAuthorizationFixture({
+            allowedActionIds: ['teams.credentials.usage.export'],
+            accountScopedToken: true,
+        });
         const app = createAuthenticatedTestApp({ authentication: 'real' });
         registerTeamCredentialResourceRoutes(app);
         await app.ready();
@@ -500,7 +503,8 @@ export function registerAccountChildAuthorizationComposedTests(): void {
                         expect.soft(refused.statusCode).toBe(403);
                         expect.soft(refused.json()).toMatchObject({ error: 'credential_scope_denied',
                             details: { reason: 'environment_not_granted' } });
-                        expect.soft(result).toMatchObject(homeRefusal(refused.json()));
+                        expect.soft(result).toMatchObject({ ok: false, errorCode: 'credential_scope_denied',
+                            details: { actionId: DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, reason: 'environment_not_granted' } });
                         // One request reaches the Environment owner even when the child is out of scope.
                         expect.soft(listAttempts.splice(0)).toEqual([[foreign.id]]);
                         expect(collectorMints).toBe(0);

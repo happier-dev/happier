@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
 import { AccountNoticePushDataV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { evaluateMachineVitalsAlertsV1 } from '@happier-dev/protocol/machines/vitals/evaluateMachineVitalsAlertsV1';
+import { MachineVitalsAlertsPolicyV1Schema } from '@happier-dev/protocol/machines/vitals/machineVitalsAlertsV1';
+import { buildMachineVitalsAlertNotificationV1 } from '@/daemon/vitals/alerts/dispatchMachineVitalsAlertNotification';
 import type { ActivityNotificationEvent } from './activityNotificationEvent';
 import { buildActivityNotificationContent } from './buildActivityNotificationContent';
 
@@ -13,6 +16,30 @@ it('keeps the affected volume routable without including its label or measuremen
   expect(content).toMatchObject({ body: '', data: { notificationId: 'machine-vitals:["machine/a","disk_nearly_full","volume/b"]' } });
   expect(content.data).not.toHaveProperty('machineVitals');
   expect(JSON.stringify(content)).not.toMatch(/Private computer|Private disk/);
+});
+
+it.each([
+  { phase: 'started', freeBytes: 900, inodesExhausted: true },
+  { phase: 'started', freeBytes: 27, inodesExhausted: false },
+  { phase: 'recovered', freeBytes: 950, inodesExhausted: false },
+])('reports a disk alert during $phase with $freeBytes bytes free without assuming its cause', ({ phase, freeBytes, inodesExhausted }) => {
+  const policy = MachineVitalsAlertsPolicyV1Schema.parse({ disk: { enabled: true, threshold: { freeFraction: 0.1 } } });
+  const disk = (availableBytes: number, inodesExhausted: boolean) => ({
+    reported: true as const,
+    volumes: [{ id: 'volume/b', label: 'Disk', mount: '/disk', totalBytes: 1000, availableBytes, inodesExhausted }],
+  });
+  const initial = evaluateMachineVitalsAlertsV1({ policy, records: [], episodes: [], now: 60_000, disk: disk(27, false) });
+  const [transition] = evaluateMachineVitalsAlertsV1({ policy, records: [],
+    episodes: phase === 'recovered' ? initial.map(item => item.episode) : [], now: 120_000,
+    disk: disk(freeBytes, inodesExhausted),
+  });
+  if (!transition) throw new Error('Expected the disk observation to produce an alert transition');
+  const event = buildMachineVitalsAlertNotificationV1({ transition, latest: null, machineId: 'machine/a', guardEnabled: false });
+  expect(event.phase).toBe(phase);
+  const content = buildActivityNotificationContent(event, { readyIncludeMessageText: false });
+  expect(content.body).toContain(`${freeBytes} bytes free of 1000`);
+  expect(content.body).not.toContain('free-space threshold');
+  expect(content.body).toMatch(phase === 'started' ? /disk alert.*held/i : /disk alert.*cleared/i);
 });
 
 describe('connected account notification presentation', () => {

@@ -1,13 +1,14 @@
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import type { SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
-import { fetchSessionById, fetchSessionListPage, type RawCompactSessionListRow } from '@/session/transport/http/sessionsHttp';
+import { fetchSessionById, fetchSessionListPage, type RawCompactSessionListRow, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { reportPendingSessionActivationFailure } from '@/api/session/pendingActivationTransport';
 import type { AdmittedRequesterSessionBootstrap, RequesterSessionCredentialBinding, RequesterSessionRuntimeContext,
   ResolveRequesterSessionRuntimeContext, ReleaseRequesterSessionRuntimeContext, RequesterSessionRecoveryRefusal,
   RequesterPendingSessionBootstrapRecovery } from '../sessionEncryption/requesterSessionCredentials';
+import { retainRequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionRuntimeContextLifetime';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { activatePendingInactiveSession, assertPendingActivationReceiptApplied, type AwaitSourceHandoff, type PendingInactiveSessionActivationRejected, type PendingInactiveSessionActivationResult, type PendingSessionResumePort } from './activatePendingInactiveSession';
 import { logger } from '@/utils/logger';
@@ -62,7 +63,7 @@ export async function activateRequesterPendingSession(params: Readonly<{
       resolveCurrentMachineExecutionOriginContext: params.resolveCurrentMachineExecutionOriginContext,
       onActivationRejected: params.onActivationRejected,
       spawnSessionForInternalResume: (options, pendingActivation) => params.spawnSessionForInternalResume({ ...options, requesterSessionBootstrap: bootstrap,
-        requesterSessionRuntimeContext: context }, pendingActivation) });
+        requesterSessionRuntimeContext: context }, pendingActivation) }, current.session);
     if (hint?.source === 'changes') assertPendingActivationReceiptApplied(result);
     if (result.status === 'rejected') logger.warn('[DAEMON RUN] Requester Pending activation rejected; custody retained', {
       sessionId: current.sessionId, requestId: current.requestId, reason: result.reason, failureDetails: result.failureDetails,
@@ -77,8 +78,13 @@ export async function activateRequesterPendingSession(params: Readonly<{
       signInUnavailable = settlement === 'requester-sign-in-unavailable';
     }, params.pendingBootstrap);
   if (!context) return signInUnavailable ? { status: 'requester-sign-in-unavailable' } : stale;
+  // Failure settlement uses the same admitted requester even when no runner took custody.
+  const releaseOperation = retainRequesterSessionRuntimeContext(context);
   try { return await activate(context); }
-  finally { await params.releaseRequesterSessionRuntimeContext(context); }
+  finally {
+    releaseOperation();
+    await params.releaseRequesterSessionRuntimeContext(context);
+  }
 }
 
 /** Every cold requester recovery settles an existing Pending refusal through its original owner. */
@@ -118,7 +124,7 @@ export async function settleRequesterPendingSessionPreparationRefusal(params: Re
 export async function readRequesterPendingSessionActivation(params: Readonly<{
   sessionId: string; bootstrap: AdmittedRequesterSessionBootstrap;
   resolveCurrentMachineExecutionOriginContext(): Promise<CurrentMachineExecutionOriginContext | null>;
-}>): Promise<PendingSessionActivationInput | null> {
+}>): Promise<(PendingSessionActivationInput & Readonly<{ session: RawSessionRecord }>) | null> {
   const { bootstrap, sessionId } = params;
   const origin = await params.resolveCurrentMachineExecutionOriginContext();
   if (!origin || origin.machineId !== bootstrap.attribution.machineId
@@ -136,7 +142,7 @@ export async function readRequesterPendingSessionActivation(params: Readonly<{
   const finalOrigin = await params.resolveCurrentMachineExecutionOriginContext();
   if (finalOrigin?.serverIdentityId !== target.homeId || finalOrigin.machineId !== target.machineId) return null;
   return { sessionId, target, requestId: authorization.requestId, requestedAt: authorization.requestedAt,
-    pendingVersion: session.pendingVersion ?? 0, source: 'scan' };
+    pendingVersion: session.pendingVersion ?? 0, source: 'scan', session };
 }
 
 /**

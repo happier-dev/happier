@@ -51,7 +51,8 @@ export function registerProjectFiniteRpcHandlers(registrar: RpcHandlerRegistrar,
             const envelope = TargetedActionRpcRequestV1Schema.safeParse(raw);
             const parsed = PROJECT_ACTION_INPUT_SCHEMAS_V1[actionId].safeParse(envelope.success ? envelope.data.input : raw);
             if (!parsed.success) return { accepted: false, response: failure('invalid_parameters') };
-            if (!input.runtime && !await isServerProfileHomeIdentity(input.serverId, parsed.data.workspace.serverId)) {
+            const workspace = 'projectService' in parsed.data ? parsed.data.projectService : parsed.data.workspace;
+            if (!input.runtime && !await isServerProfileHomeIdentity(input.serverId, workspace.serverId)) {
                 return { accepted: false, response: failure('target_mismatch') };
             }
             return { accepted: true, input: raw };

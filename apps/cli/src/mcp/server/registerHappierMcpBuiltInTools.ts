@@ -1,13 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { readSessionMcpToolCallId, SESSION_MCP_ACTION_REQUEST_ID_META_KEY } from '../runtime/sessionMcpLocalContext';
-import type { RegisteredTool, CallToolResult, ProgressNotification, ToolAnnotations, ServerContext } from "@/mcp/sdk/server";
+import type { RegisteredTool, CallToolResult, ToolAnnotations, ServerContext } from "@/mcp/sdk/server";
 import { createHappierToolInventory, type HappierToolInventory, type BuiltInHappierToolsSurface } from '@/agent/tools/happierTools/listBuiltInHappierTools';
 import { dispatchBuiltInHappierTool } from '@/agent/tools/happierTools/dispatchBuiltInHappierTool';
 import type { ActionExecutorContext, ActionId, ActionsSettingsV1, ApprovalRequestOriginV1 } from '@happier-dev/protocol';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { APPROVAL_REQUEST_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { BROWSER_SEMANTIC_SNAPSHOT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { projectAgentBrowserSnapshot } from '@happier-dev/protocol/browser/automation/redaction';
 import { describeMachineReachabilityActionWarning, describeWorkflowApprovalReadText } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { decodeTerminalStreamBytesFrame, TerminalStreamReadOkResponseSchema } from '@happier-dev/protocol/terminal/stream';
 import type { HappierBuiltInToolDefinition, HappierBuiltInToolDispatchResult } from '@/agent/tools/happierTools/types';
@@ -21,7 +23,7 @@ import { HappierMcpStructuredContentSchema, toMcpToolInputSchema } from './toolS
 import { SessionMediaUnavailableError } from '@/session/attachments/resolveTrustedSessionAttachmentLocalImagePaths';
 import { projectActionResultImages } from './projectActionResultImages';
 
-const MCP_TOOL_PROGRESS_KEEPALIVE_INTERVAL_MS = 15_000;
+import { startMcpToolProgress } from './mcpToolProgress';
 
 type McpToolRegistrationMetadata = Pick<RegisteredTool, 'title' | 'description' | 'annotations' | '_meta'> & Readonly<{
     inputSchema: z.ZodType;
@@ -44,44 +46,6 @@ export type HappierMcpToolInventory = HappierToolInventory & Readonly<{
 }>;
 
 type DispatchDeps = Parameters<typeof dispatchBuiltInHappierTool>[0]['deps'];
-
-function startMcpToolProgress(context: ServerContext | undefined) {
-    const request = context?.mcpReq;
-    const progressToken = request?._meta?.progressToken;
-    const sendNotification = request?.notify;
-    const signal = request?.signal;
-    if (
-        (typeof progressToken !== 'string' && typeof progressToken !== 'number')
-        || typeof sendNotification !== 'function'
-        || signal?.aborted === true
-    ) {
-        return;
-    }
-
-    let progress = 0;
-    let stopped = false;
-    let timer: ReturnType<typeof setInterval> | null = null;
-    const stop = () => {
-        if (stopped) return;
-        stopped = true;
-        if (timer) clearInterval(timer);
-        signal?.removeEventListener('abort', stop);
-    };
-    const send = (metadata?: ProgressNotification['params']['_meta']) => {
-        if (stopped) return;
-        void sendNotification({
-            method: 'notifications/progress',
-            params: { progressToken, progress: ++progress, ...(metadata ? { _meta: metadata } : {}) },
-        }).catch((error) => {
-            stop();
-            logger.debug('[happierMCP] Failed to send tool progress', error);
-        });
-    };
-    timer = setInterval(send, MCP_TOOL_PROGRESS_KEEPALIVE_INTERVAL_MS);
-    timer.unref?.();
-    signal?.addEventListener('abort', stop, { once: true });
-    return { send, stop };
-}
 
 function buildSessionAgentApprovalOrigin(params: Readonly<{
     surface: BuiltInHappierToolsSurface;
@@ -195,6 +159,7 @@ export function prepareHappierMcpToolInventory(params: Readonly<{
     sessionWorkspace?: WorkspaceAddressV1 | null;
 }>): HappierMcpToolInventory {
     const registrations = params.inventory.tools.flatMap(tool => {
+        if (tool.name === 'change_title' && !params.sessionId) return [];
         try {
             const actionId = params.inventory.actionToolNameToId.get(tool.name) ?? null;
             const pluginToolMcpMeta = buildPluginToolMcpMeta(tool);
@@ -385,7 +350,9 @@ export function registerHappierMcpBuiltInTools(
                         const reviewText = requestedActionId === APPROVAL_REQUEST_GET_ACTION_ID_V1
                             ? describeWorkflowApprovalReadText(result.result) : null;
                         const warning = describeMachineReachabilityActionWarning(requestedActionId, result.result);
-                        const presentedResult = augmentProjectExecutionOutputReadResult(requestedActionId, result.result);
+                        const modelResult = params.surface === 'agent' && requestedActionId === BROWSER_SEMANTIC_SNAPSHOT_ACTION_ID_V1
+                            ? projectAgentBrowserSnapshot(result.result) : result.result;
+                        const presentedResult = augmentProjectExecutionOutputReadResult(requestedActionId, modelResult);
                         return {
                             content: [{ type: 'text' as const, text: reviewText ?? stringifyMcpToolTextPayload(presentedResult) },
                                 ...(warning ? [{ type: 'text' as const, text: warning }] : []),
@@ -395,7 +362,7 @@ export function registerHappierMcpBuiltInTools(
                             ...(tool.outputSchema === undefined && reviewText === null ? {} : {
                                 // Happier advertises object output schemas even though
                                 // Action dispatch can return arbitrary JSON values.
-                                structuredContent: HappierMcpStructuredContentSchema.parse(result.result),
+                                structuredContent: HappierMcpStructuredContentSchema.parse(modelResult),
                             }),
                             isError: false as const,
                         };

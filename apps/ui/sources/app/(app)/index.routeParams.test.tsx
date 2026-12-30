@@ -8,7 +8,9 @@ import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/prompt
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { WelcomeRoute } from '@/components/onboarding/preAuth/WelcomeHost';
 import { HomeHub } from '@/components/hub/HomeHub';
+import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
 import { beginHomeArrival, cancelHomeArrival, finishHomeArrival, readHomeArrival } from '@/components/hub/homeArrival';
 import { clearPendingSetupIntent, getPendingSetupIntent, setPendingSetupIntent } from '@/sync/domains/pending/pendingSetupIntent';
@@ -69,7 +71,7 @@ function LaunchBodyProbe() {
     return null;
 }
 
-async function renderRoot(handleMcpRequest?: (url: URL, init?: RequestInit) => Response, prepareHome?: () => Promise<void>) {
+async function renderRoot(handleMcpRequest?: (url: URL, init?: RequestInit) => Response, prepareHome?: () => Promise<void>, body: React.ReactNode = <Home />, signedOut = false) {
     const catalog = createPromptLibraryCatalogBoundary();
     const handleHomeRequest = async (url: URL, init?: RequestInit) => {
         if (handleMcpRequest && url.pathname === '/oauth/mcp/authorize') return handleMcpRequest(url, init);
@@ -91,8 +93,8 @@ async function renderRoot(handleMcpRequest?: (url: URL, init?: RequestInit) => R
     await prepareSessionDraftPersistenceStorage();
     const credentials = await TokenStorage.getCredentialsForServerUrl(homeOrigin);
     if (!credentials) throw new Error('Expected fixture Home credentials');
-    return renderScreen(<InjectedAuthProvider credentials={credentials}>
-        <MainAppTabStateProvider><Home /><LaunchBodyProbe /></MainAppTabStateProvider>
+    return renderScreen(<InjectedAuthProvider credentials={signedOut ? null : credentials}>
+        <MainAppTabStateProvider>{body}<LaunchBodyProbe /></MainAppTabStateProvider>
     </InjectedAuthProvider>);
 }
 
@@ -168,6 +170,21 @@ it('releases the Welcome cover into consent after signing in', async () => {
     expect(readHomeArrival().phase).toBe('moving');
 });
 
+it('asks a signed-out person to sign in for the request before Welcome', async () => {
+    const authorize = `${homeOrigin}/oauth/mcp/authorize?response_type=code`;
+    await openBrowser(`${homeOrigin}/?returnTo=${encodeURIComponent(authorize)}`);
+    const request = vi.fn(() => Response.json(resumedConsent));
+    const screen = await renderRoot(request, undefined, <Home />, true);
+    expect(launchBody.mounted).toBe(true);
+    expect(screen.findAllByType(WelcomeRoute)).toHaveLength(0);
+
+    await screen.pressByTestIdAsync('mcp-oauth-consent-sign-in');
+    // Welcome takes over with the request still in the address, so signing in returns to it.
+    expect(screen.findAllByType(WelcomeRoute)).toHaveLength(1);
+    expect(new URL(resolveWizardAuthReturnToRoute(), homeOrigin).searchParams.get('returnTo')).toBe(authorize);
+    expect(request).not.toHaveBeenCalled();
+});
+
 it('drops the consent token when the Home retires its browser transport during the request', async () => {
     const authorize = `${homeOrigin}/oauth/mcp/authorize?response_type=code`;
     await openBrowser(`${homeOrigin}/?returnTo=${encodeURIComponent(authorize)}`);
@@ -209,6 +226,18 @@ it.each(['awaiting_auth', 'post_auth'] as const)('lands on Home after consuming 
     expect(getPendingSetupIntent()).toBeNull();
     // The landing owner hands off to Home before its independent inventory is ready.
     expect(screen.findAllByType(HomeHub)).toHaveLength(1);
+});
+
+it.each([
+    ['draws Home beside the focused pane after a reload', true, 1],
+    ['draws nothing in a hidden tab', false, 0],
+])('%s', async (_label, visible, hubs) => {
+    await openBrowser(`${homeOrigin}/settings/appearance`);
+    const screen = await renderRoot(undefined, undefined, <DestinationInstanceHost tabId="home-tab"
+        ref={{ kind: 'home', params: {} }} pathname="/" focused={false} visible={visible}
+        navigation={{ push: vi.fn(), replace: route.replace, back: vi.fn() }}><Home /></DestinationInstanceHost>);
+    expect(screen.findAllByType(HomeHub)).toHaveLength(hubs);
+    expect(route.replace).not.toHaveBeenCalled();
 });
 
 it('still resumes a stored remote-machine setup after sign-in', async () => {

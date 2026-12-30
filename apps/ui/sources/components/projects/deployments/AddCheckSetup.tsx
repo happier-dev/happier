@@ -22,10 +22,10 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { addWorkflowTrigger, listWorkflowTriggerPage, updateWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerActions';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { resolvePluginEventSourceFailureCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { useMachineListForServer, useMachineListStatusForServer, useServerScopedMachine } from '@/sync/store/hooks';
-import { useMachinePresenceSummaries } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { useServerScopedMachine } from '@/sync/store/hooks';
+import { isOwnedCheckMachine, useOwnedCheckMachine } from '@/sync/domains/machines/reachability/useOwnedCheckMachine';
 import { sync } from '@/sync/sync';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
@@ -85,8 +85,7 @@ function canOfferHomeForNewCheck(seed: PluginUiOpenAutomationEventRequestV1 | un
     && Object.keys(seed.setupInput).every(key => key === 'v' || key === 'subject' || key === 'environmentName'));
 }
 
-const NO_CHECK_MACHINE_CANDIDATES: readonly string[] = [];
-const readMachineOwnership = (machine: Machine | null) => machine ? !machine.isShared : null;
+const readMachineOwnership = (machine: Machine | null) => machine ? isOwnedCheckMachine(machine) : null;
 
 /** The write owner's typed failure as this host says it: its reason sentence and whether the outcome is known. */
 function presentAddCheckWriteFailure(failure: PluginUiActionFailureV1) {
@@ -220,18 +219,13 @@ export function AddCheckSetup(
   const collectorId = props.collectorPlacement ? props.seed?.monitoringMachineId : undefined;
   const serverId = props.lifetime.scope.serverId;
   const ownedCollector = useServerScopedMachine(serverId, collectorId, readMachineOwnership);
-  const inventoryStatus = useMachineListStatusForServer(serverId);
   const needsOwnedMachine = Boolean(collectorId) && ownedCollector !== true;
   const offer = useActiveHomeAlwaysOnOffer(serverId, { enabled: canOfferHomeForNewCheck(props.seed) });
   const homeOffered = offer.kind !== 'unavailable';
-  const inventory = useMachineListForServer(serverId, needsOwnedMachine || homeOffered, true, 'launch');
-  const ownedMachineIds = React.useMemo(() => inventory
-    ? inventory.filter(machine => !machine.isShared).map(machine => machine.id)
-    : NO_CHECK_MACHINE_CANDIDATES, [inventory]);
-  const presence = useMachinePresenceSummaries(serverId, ownedMachineIds, props.lifetime);
-  const fallbackMachineId = ownedMachineIds[presence.findIndex(machine => machine.reachability === 'reachable')];
+  const { machineId: fallbackMachineId, pending: ownedPresencePending, inventoryStatus } = useOwnedCheckMachine(
+    serverId, needsOwnedMachine || homeOffered, props.lifetime);
   const needsFallback = needsOwnedMachine && !fallbackMachineId;
-  const awaitingOwnedPresence = needsFallback && (inventory === null || presence.some(machine => machine.reachability === 'unknown'));
+  const awaitingOwnedPresence = needsFallback && ownedPresencePending;
   const waitingForCollector = needsFallback
     && (inventoryStatus === 'loading' || (inventoryStatus === 'idle' && awaitingOwnedPresence));
   const collectorRefused = needsFallback && inventoryStatus === 'idle' && !awaitingOwnedPresence;
@@ -239,9 +233,8 @@ export function AddCheckSetup(
     if (!seedSourceInstanceId || !props.seed) return undefined;
     return needsOwnedMachine && fallbackMachineId ? { ...props.seed, monitoringMachineId: fallbackMachineId } : props.seed;
   }, [props.seed, needsOwnedMachine, fallbackMachineId, seedSourceInstanceId]);
-  const online = presence.some(machine => machine.reachability === 'reachable');
-  const presenceRead = online || (inventoryStatus !== 'loading' && inventory !== null
-    && !presence.some(machine => machine.reachability === 'unknown'));
+  const online = Boolean(fallbackMachineId);
+  const presenceRead = online || (inventoryStatus !== 'loading' && !ownedPresencePending);
   const [origin, setOrigin] = React.useState<{ from: 'home' | 'machine'; draft?: unknown } | null>(null);
   // Decided once, as the sheet opens: a computer that comes or goes later never moves an open form.
   const opensFrom = origin?.from ?? (!homeOffered ? 'machine' : !presenceRead ? null : online ? 'machine' : 'home');
@@ -330,7 +323,7 @@ export function AddCheckSetup(
                 ok: false, errorCode: failure.reason, requestId: failure.requestId,
                 message: failure.message, details: failure.details, effectAttempted: failure.effectAttempted,
                 failureCause: failure.failureCause, remediation: failure.remediation,
-              }, resolveReasonCopy({ kind: 'pluginRuntime', reasonCode: failure.code }).body);
+              }, resolvePluginEventSourceFailureCopy(failure) ?? t('workflows.problem.targetUnavailable'));
               return <SurfaceStateCard
                 testID={`${props.testID}.unavailable`}
                 size="line"

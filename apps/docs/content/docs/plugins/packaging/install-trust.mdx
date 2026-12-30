@@ -8,7 +8,9 @@ Settings to authorize the listed plugin on the selected machines. On Browse
 cards and rows, **+** installs on the Machine named by the **Install on** control.
 That press authorizes the installation.
 The daemon validates the package and manifest before executing plugin code and
-records the approved manifest at installation.
+records the approved manifest at installation. The installation review
+shows the Connected Accounts a plugin's declarations can select and use,
+including purposes declared by an Agent contribution.
 
 A command you type in your own terminal is your yes too: `plugins install`,
 `plugins update` and `plugins marketplace install` go ahead without a second
@@ -129,6 +131,8 @@ A vendor `.mcp.json` HTTP entry with an `oauth` object also declares sign-in.
 Happier uses Connected Services to discover OAuth metadata and acquire a grant
 when the person signs in. Vendor OAuth client overrides are reported in import
 review. An HTTP declaration without OAuth continues to use anonymous access.
+If a vendor's default `.mcp.json` is malformed, the import review lists the
+configuration as omitted.
 
 For local authoring, use `hdev plugins dev`. The daemon owns replacement and
 validation while the author command automatically observes the source. For an

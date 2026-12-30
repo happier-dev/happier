@@ -1,9 +1,131 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod/mini';
 
+import { DEFAULT_LIVE_ACTIVITY_REMOTE_UPDATE_CAPABILITY_DIAGNOSTICS } from '../../../activity/live/remoteUpdateCapabilities.js';
+import { FeaturesResponseSchema } from '../featuresResponseSchema.js';
+import { DEFAULT_AUTH_CAPABILITIES } from './authCapabilities.js';
 import { CapabilitiesSchema } from './capabilitiesSchema.js';
 
 describe('CapabilitiesSchema (server capabilities)', () => {
+
+  const remoteUpdates = DEFAULT_LIVE_ACTIVITY_REMOTE_UPDATE_CAPABILITY_DIAGNOSTICS;
+  const peerMediation = {
+    grantSigningKeys: [{ keyId: 'current', publicKey: 'public' }],
+    tcpTunnelRelayAuthorizationMintVersions: [2],
+  };
+  const simulatorPreview = { enabled: true, available: true, supportedPlatforms: ['ios'] };
+  const sessionMessages = { role: true, turns: true };
+  const modelCapability = { supported: true, providerToHappier: { supported: true, source: 'snapshot' } };
+  const homeFeatures = { teams: { enabled: true } };
+  const homeIdentity = { serverIdentityId: 'srv_newer_home' };
+  const retention = {
+    policyVersion: 1,
+    enabled: true,
+    sessions: {
+      mode: 'delete_inactive',
+      inactivityDays: 30,
+      requires: ['updatedAt', 'lastActiveAt'],
+    },
+    accountChanges: { mode: 'delete_older_than', days: 30 },
+    voiceSessionLeases: { mode: 'keep_forever' },
+    userFeedItems: { mode: 'delete_older_than', days: 90 },
+    publicShareAccessLogs: { mode: 'delete_older_than', days: 30 },
+    terminalAuthRequests: { mode: 'delete_older_than', days: 7 },
+    accountAuthRequests: { mode: 'delete_older_than', days: 7 },
+    authPairingSessions: { mode: 'delete_older_than', days: 7 },
+    repeatKeys: { mode: 'delete_older_than', days: 7 },
+    globalLocks: { mode: 'delete_older_than', days: 7 },
+    automationRuns: { mode: 'delete_older_than', days: 30 },
+    automationRunEvents: { mode: 'delete_older_than', days: 30 },
+    usageEvents: { mode: 'keep_forever' },
+  };
+  const publishedNeighbors = {
+    serverIdentity: homeIdentity,
+    server: { canonicalServerUrl: 'https://home.example.test' },
+  };
+
+  it.each([
+    ['browser diagnostics', { browser: { automation: { enabled: true }, diagnostics: { bodyCapture: 'future' } } },
+      { browser: { automation: { enabled: true } } }],
+    ['local preview', { localServices: { preview: { enabled: true, compressionPolicy: 'future', cookiePolicy: 'future' }, inventory: { enabled: true } } },
+      { localServices: { inventory: { enabled: true } } }],
+    ['local actions', { localServices: { actions: { supportedKinds: ['future'], terminate: { enabled: true } } } },
+      { localServices: { actions: { terminate: { enabled: true } } } }],
+    ['peer observability', { machines: { peerMediation: { ...peerMediation, observability: { enabled: true, payloadCapture: 'future' } } } },
+      { machines: { peerMediation } }],
+    ['relay mint epoch', { machines: { peerMediation: { ...peerMediation, tcpTunnelRelayAuthorizationMintVersions: [3] } } },
+      { machines: { peerMediation: { grantSigningKeys: peerMediation.grantSigningKeys } } }],
+    ['simulator inventory', { devices: { simulatorPreview: { ...simulatorPreview, availableDevices: [
+      { v: 2, platform: 'ios', simulatorId: 'sim', deviceId: 'device', displayName: 'iPhone',
+        capture: { status: 'unavailable', reasonCode: 'not_ready' } },
+    ] } } }, { devices: { simulatorPreview } }],
+    ['pet sync media types', { pets: { sync: { supportedMediaTypes: ['image/future'], maxImportedPetsPerAccount: 3 } } },
+      { pets: { sync: { maxImportedPetsPerAccount: 3 } } }],
+    ['pet sync policy', { pets: { sync: { encryptedCustomPetSyncPolicy: 'future', maxImportedPetsPerAccount: 3 } } },
+      { pets: { sync: { maxImportedPetsPerAccount: 3 } } }],
+    ['session state transport', { session: { messages: sessionMessages, state: { intent: { model: {
+      ...modelCapability, happierToProvider: { supported: true, transport: 'future' },
+    } } } } }, { session: { messages: sessionMessages, state: { intent: { model: modelCapability } } } }],
+    ['session state source', { session: { messages: sessionMessages, state: { intent: {
+      model: { ...modelCapability, providerToHappier: { supported: true, source: 'future' } }, role: modelCapability,
+    } } } }, { session: { messages: sessionMessages, state: { intent: {
+      model: { supported: true }, role: modelCapability,
+    } } } }],
+    ['session records epoch', { session: { messages: sessionMessages, systemRecords: { protocolVersions: [2] }, follow: { contextVersion: 1 } } },
+      { session: { messages: sessionMessages, follow: { contextVersion: 1 } } }],
+    ['session Follow epoch', { session: { messages: sessionMessages, systemRecords: { protocolVersions: [1] }, follow: { contextVersion: 2 } } },
+      { session: { messages: sessionMessages, systemRecords: { protocolVersions: [1] } } }],
+    ['Home search', { homeSearch: { enabled: true, reason: 'future' } }, {}],
+    ['usage analytics', { usageAnalytics: {
+      version: 2, eventsIngest: { path: '/events' }, query: { path: '/query' },
+      legacy: { usageReportsPath: '/reports', usageQueryPath: '/legacy-query' },
+    } }, {}],
+    ['file storage', { fileStorage: { public: { status: 'unavailable', reason: 'future' }, private: { status: 'available' } } }, {}],
+    ['remote Live Activities', { liveActivities: { remoteUpdates: {
+      ...remoteUpdates, capabilities: { ...remoteUpdates.capabilities, pushToStart: {
+        ...remoteUpdates.capabilities.pushToStart, events: ['start', 'future'],
+      } },
+    } } }, {}],
+    ['plugin artifact hosting', { plugins: { uiArtifactHosting: { enabled: 'future' }, homeChannelApps: ['test.app'] } },
+      { plugins: { uiArtifactHosting: { enabled: false }, homeChannelApps: ['test.app'] } }],
+  ])('reads an otherwise valid Home with unfamiliar %s', (_section, input, withoutSection) => {
+    const expected = FeaturesResponseSchema.parse({ features: homeFeatures, capabilities: { ...publishedNeighbors, ...withoutSection } });
+    const parsed = FeaturesResponseSchema.parse({ features: homeFeatures, capabilities: { ...publishedNeighbors, ...input } });
+    expect(parsed.capabilities.serverIdentity).toEqual(homeIdentity);
+    expect(parsed.features.teams.enabled).toBe(true);
+    expect(parsed).toEqual(expected);
+  });
+
+  it.each([
+    ['server identity', { serverIdentity: 'future' }],
+    ['sign-in policy', { auth: { ...DEFAULT_AUTH_CAPABILITIES, mtls: { ...DEFAULT_AUTH_CAPABILITIES.mtls, mode: 'future' } } }],
+    ['encryption policy', { encryption: { storagePolicy: 'future', allowAccountOptOut: false, defaultAccountMode: 'e2ee' } }],
+    ['stored content protocol', { accountStoredContentCompatibility: {
+      v: 2, minimumProtocolVersion: 1, currentProtocolVersion: 1, declarationTransport: 'http-header-and-socket-auth-v1',
+    } }],
+    ['account directory', { accountDirectory: {
+      version: 2, homeDirectory: true, homeEnrollment: true,
+      homeLoginAssertion: { keyId: '0'.repeat(64), publicKeyBase64Url: 'A'.repeat(43) },
+    } }],
+    ['retention', { retention: { ...retention, policyVersion: 2 } }],
+    ['legacy retention', { server: { retention: { ...retention, policyVersion: 2 } } }],
+    ['sharing readiness', { sharing: { publicLinksReady: 'future' } }],
+    ['Connected Account protocol', { connectedServices: { qualifiedAccounts: { protocolVersion: 5 } } }],
+    ['Connected Account removal protocol', { connectedServices: { credentialRemovalReview: { protocolVersion: 2 } } }],
+    ['Provider Broker protocol', { providerBroker: { protocolVersions: [1, 2, 5] } }],
+    ['Provider Broker action protocol', { providerBroker: { protocolVersions: [1, 2], actionProtocolVersions: [5] } }],
+    ['Provider Broker quota protocol', { providerBroker: { protocolVersions: [1, 2], quotaProtocolVersions: [6] } }],
+  ])('refuses unreadable %s', (_section, capabilities) => {
+    expect(FeaturesResponseSchema.safeParse({ features: homeFeatures, capabilities: { ...publishedNeighbors, ...capabilities } }).success)
+      .toBe(false);
+  });
+
+  it('refuses a malformed feature gate even when capability diagnostics are unreadable', () => {
+    const capabilities = { ...publishedNeighbors, homeSearch: { enabled: true, reason: 'future' } };
+    expect(FeaturesResponseSchema.safeParse({ features: { teams: { enabled: 'future' } }, capabilities }).success)
+      .toBe(false);
+  });
+
   it('retains exact source export target and archive pins while refusing executable descriptor drift', () => {
     const payload = { target: { os: 'linux', arch: 'x64' }, sha256: 'a'.repeat(64),
       url: '/v1/runtime/guest-cli/payloads/linux/x64' };
@@ -15,6 +137,23 @@ describe('CapabilitiesSchema (server capabilities)', () => {
       { ...guestCli, payloads: [{ ...payload, target: { os: 'windows', arch: 'x64' } }] },
       { ...guestCli, payloads: [{ ...payload, url: 'file:///tmp/cli.tar.gz' }] },
     ]) expect(CapabilitiesSchema.parse({ guestCli: invalid }).guestCli).toBeUndefined();
+  });
+  it('reads a newer Home whose lists name something this release does not know, and keeps what it knows', () => {
+    const parsed = CapabilitiesSchema.parse({
+      serverIdentity: { serverIdentityId: 'srv_newer_home' },
+      browser: {
+        automation: { enabled: true, supportedActions: ['snapshot', 'newerAction'], supportedAdapterKinds: ['newerAdapter'] },
+        internal: { supportedStorageModes: ['session', 'newerMode'] },
+      },
+      localServices: { managed: { supportedRestartPolicies: ['never', 'newerPolicy'] } },
+      machines: { peerMediation: { observability: { supportedFlowKinds: ['newerFlow'] } } },
+      devices: { simulatorPreview: { supportedPlatforms: ['newerPlatform'] } },
+    });
+    expect(parsed.serverIdentity.serverIdentityId).toBe('srv_newer_home');
+    expect(parsed.browser.automation).toMatchObject({ enabled: true, supportedActions: ['snapshot'], supportedAdapterKinds: [] });
+    expect(parsed.machines.peerMediation.observability.supportedFlowKinds).toEqual([]);
+    // A list that is no list is still refused.
+    expect(CapabilitiesSchema.safeParse({ browser: { automation: { supportedActions: 'snapshot' } } }).success).toBe(false);
   });
   it('reads the Home guest CLI artifact identity independently of release diagnostics', () => {
     for (const source of ['home-payload', 'public-release']) {
@@ -147,12 +286,21 @@ describe('CapabilitiesSchema (server capabilities)', () => {
     expect(CapabilitiesSchema.parse({
       session: { follow: { contextVersion: 1 } },
     }).session.follow).toEqual({ contextVersion: 1 });
-    expect(CapabilitiesSchema.safeParse({
-      session: { follow: { contextVersion: 2 } },
-    }).success).toBe(false);
     expect(CapabilitiesSchema.parse({
       session: { follow: { contextVersion: 1, extra: true } },
     }).session.follow).toEqual({ contextVersion: 1 });
+  });
+
+  it('recognizes positive Project Source metadata support and ignores malformed or absent declarations', () => {
+    const follow = { contextVersion: 1 };
+    const session = { follow, projectSourceId: true };
+    expect(CapabilitiesSchema.parse({ session }).session).toMatchObject({ follow, projectSourceId: true });
+
+    for (const projectSourceId of [undefined, false, 'true', {}]) {
+      const parsed = CapabilitiesSchema.parse({ session: { follow, projectSourceId } }).session;
+      expect(parsed.projectSourceId).toBeUndefined();
+      expect(parsed.follow).toEqual(follow);
+    }
   });
 
   it('defaults missing server identity capabilities for older servers', () => {
@@ -423,27 +571,7 @@ describe('CapabilitiesSchema (server capabilities)', () => {
 
   it('parses server retention capabilities when provided', () => {
     const parsed = CapabilitiesSchema.parse({
-      retention: {
-        policyVersion: 1,
-        enabled: true,
-        sessions: {
-          mode: 'delete_inactive',
-          inactivityDays: 30,
-          requires: ['updatedAt', 'lastActiveAt'],
-        },
-        accountChanges: { mode: 'delete_older_than', days: 30 },
-        voiceSessionLeases: { mode: 'keep_forever' },
-        userFeedItems: { mode: 'delete_older_than', days: 90 },
-        publicShareAccessLogs: { mode: 'delete_older_than', days: 30 },
-        terminalAuthRequests: { mode: 'delete_older_than', days: 7 },
-        accountAuthRequests: { mode: 'delete_older_than', days: 7 },
-        authPairingSessions: { mode: 'delete_older_than', days: 7 },
-        repeatKeys: { mode: 'delete_older_than', days: 7 },
-        globalLocks: { mode: 'delete_older_than', days: 7 },
-        automationRuns: { mode: 'delete_older_than', days: 30 },
-        automationRunEvents: { mode: 'delete_older_than', days: 30 },
-        usageEvents: { mode: 'keep_forever' },
-      },
+      retention,
     });
 
     expect(parsed.retention).toMatchObject({

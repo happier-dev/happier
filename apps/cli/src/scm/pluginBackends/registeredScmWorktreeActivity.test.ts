@@ -68,7 +68,7 @@ afterEach(async () => {
 });
 
 describe('registered worktree mutation activity', () => {
-    it.each(['refresh', 'watch', 'watch followed by immediate return', 'overlapping watch'] as const)('retires the in-flight Git pipeline when the last Storage %s reader cancels', async lastReader => {
+    it.each(['refresh', 'watch', 'watch followed by immediate return', 'overlapping watch'] as const)('finishes the same Git measurement when the last Storage %s reader cancels', async lastReader => {
         const f = await fixture();
         await writeFile(join(f.first, 'file'), 'feature part one');
         git(f.first, 'commit', '-am', 'feature part one');
@@ -94,20 +94,23 @@ describe('registered worktree mutation activity', () => {
         });
         const remote = createServer();
         const requestStarted = deferred();
-        let socketClosed = false;
-        remote.on('request', request => {
+        const releaseGitResponse = deferred();
+        const advertisement = git(f.root, 'upload-pack', '--stateless-rpc', '--advertise-refs', '.');
+        let requests = 0;
+        remote.on('request', (_request, response) => {
+            requests++;
             requestStarted.resolve();
-            request.socket.once('close', () => { socketClosed = true; });
+            void releaseGitResponse.promise.then(() => {
+                response.writeHead(200, { 'Content-Type': 'application/x-git-upload-pack-advertisement' });
+                response.end('001e# service=git-upload-pack\n0000' + advertisement);
+            });
         });
         const controller = new AbortController();
         const watchControllers = [new AbortController(), new AbortController(), new AbortController()];
         const children = new Set<WorkspaceChildProcess>();
         const returning = new AbortController();
-        const terminationStarted = deferred();
-        const allowTermination = deferred();
-        let retiring: ReadonlySet<WorkspaceChildProcess> | undefined;
-        let overlappingProcesses = false;
-        let restarted = false;
+        let producer: WorkspaceChildProcess | undefined;
+        let observedAgain: Promise<unknown> | undefined;
         const watches: Promise<unknown>[] = [];
         let refresh: Promise<unknown> | undefined;
         try {
@@ -119,24 +122,12 @@ describe('registered worktree mutation activity', () => {
                 const isBasePatch = request.args.includes('log') && request.args.includes('-p');
                 // Stall the OS producer at a real Git HTTP helper. The Storage
                 // catalog, backend, pipeline and cancellation path stay real.
-                if (retiring) {
-                    overlappingProcesses ||= [...retiring].some(child => children.has(child));
-                    restarted ||= isBasePatch;
-                }
-                const child = localWorkspaceSource.spawn(isBasePatch && !retiring ? {
+                const intercept = isBasePatch && !producer;
+                const child = localWorkspaceSource.spawn(intercept ? {
                     ...request, args: ['ls-remote', `http://127.0.0.1:${address.port}/repo.git`],
                     env: { ...request.env, GIT_ALLOW_PROTOCOL: 'http' },
                 } : request);
-                if (isBasePatch && lastReader === 'watch followed by immediate return' && !retiring) {
-                    const terminate = child.terminateTree.bind(child);
-                    Object.assign(child, { async terminateTree() {
-                        if (retiring?.has(child)) {
-                            terminationStarted.resolve();
-                            await allowTermination.promise;
-                        }
-                        return terminate();
-                    } });
-                }
+                if (intercept) producer = child;
                 if (isBasePatch || request.args.includes('patch-id')) {
                     children.add(child);
                     child.once('close', () => children.delete(child));
@@ -187,39 +178,31 @@ describe('registered worktree mutation activity', () => {
                     watchControllers[2]!.abort();
                     await expect(overlapping).rejects.toMatchObject({ rpcErrorCode: 'RPC_FORBIDDEN' });
                 }
-                if (lastReader === 'watch followed by immediate return') retiring = new Set(children);
                 watchControllers[1]!.abort();
-                if (retiring) {
-                    // Return after cancellation has started, while the old Git process is still open.
-                    await terminationStarted.promise;
-                    const snapshot = await runWithWorkspaceSource(source, () => service.summary());
-                    let revision = snapshot.revision;
-                    let replyPromise = watch(returning.signal, revision).then(MachineStorageWatchResultV1Schema.parse);
-                    watches.push(replyPromise.catch((error: unknown) => error));
-                    await vi.waitFor(() => expect(service.revision()).toBeGreaterThan(snapshot.revision));
-                    expect([...retiring].some(child => children.has(child))).toBe(true);
-                    allowTermination.resolve();
-                    for (;;) {
-                        const reply = await replyPromise;
-                        if (reply.changed) {
-                            expect(reply.summary.measurement?.status).not.toBe('failed');
-                            if (reply.summary.measurement?.status === 'ready') break;
-                            revision = reply.summary.revision;
-                        }
-                        replyPromise = watch(returning.signal, revision).then(MachineStorageWatchResultV1Schema.parse);
-                    }
-                    expect(restarted).toBe(true);
-                    expect(overlappingProcesses).toBe(false);
+                if (lastReader === 'watch followed by immediate return') {
+                    const snapshot = await service.summary();
+                    expect(snapshot.measurement).toEqual({ status: 'measuring', hasMeasured: false });
+                    const reopened = watch(returning.signal, snapshot.revision).then(MachineStorageWatchResultV1Schema.parse);
+                    watches.push(reopened.catch((error: unknown) => error));
+                    observedAgain = expect(reopened).resolves.toMatchObject({
+                        changed: true, summary: { measurement: { status: 'ready' } },
+                    });
                 }
                 await watches[1];
             }
             controller.abort();
             await expect.poll(() => settled, { timeout: 4_000 }).toBe(true);
             await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+            expect(producer && children.has(producer)).toBe(true);
+            expect((await service.summary()).measurement).toEqual({ status: 'measuring', hasMeasured: false });
+            observedAgain ??= expect(runWithWorkspaceSource(source, () => service.refresh()))
+                .resolves.toMatchObject({ measurement: { status: 'ready' } });
+            releaseGitResponse.resolve();
+            await observedAgain;
+            expect(requests).toBe(1);
             expect(children.size).toBe(0);
-            await expect.poll(() => socketClosed).toBe(true);
         } finally {
-            allowTermination.resolve();
+            releaseGitResponse.resolve();
             controller.abort();
             for (const watcher of watchControllers) watcher.abort();
             returning.abort();

@@ -1,3 +1,19 @@
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { RequestAuthHeadersV1Schema } from '@happier-dev/protocol/connect/connectedAccountRequestAuth';
+import { scopeConnectedAccountPurposeBindingLease } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
+import { createDaemonQualifiedRequestAuthCallbacks } from '@/daemon/connectedServices/requestAuth/createDaemonQualifiedRequestAuthCallbacks';
+import { createConnectedAccountRequestAuthService } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthService';
+import { createConnectedAccountRequestAuthSubjectRegistry } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
+import { createExecutionRunConnectedServicesBridge } from '@/daemon/connectedServices/runs/executionRunMaterialization';
+import { createExecutionRunConnectedServicesRunnerIdentityCapture } from '@/daemon/connectedServices/runs/runnerIdentity';
+import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
+import { mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { readCurrentProcessStartTimeMs } from '@/daemon/processIdentity';
+import { resolveConnectedServiceAuthForSpawn } from '@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn';
+import { buildInactiveSessionResumeSpawnOptions } from '@/daemon/sessions/runtimeSnapshot/buildInactiveSessionResumeSpawnOptions';
+import { buildSessionRunnerRespawnDescriptorV1FromSpawnOptions, buildSpawnSessionOptionsFromRespawnDescriptorV1 } from '@/daemon/processSupervision/sessionRunnerRespawnDescriptor';
+import { resolveSessionRuntimeSnapshot } from '@/daemon/sessions/runtimeSnapshot/resolveSessionRuntimeSnapshot';
 import { composeConnectedServiceTeamCredentialBindingIntents } from '../../../../ui/sources/components/sessions/new/modules/connectedServicesNewSessionBindings';
 import { TeamCredentialSourceBindingV1Schema } from '@happier-dev/protocol/teams';
 import { projectTeamCredentialCatalogModels } from '../../../../server/sources/app/teams/credentials/catalogModels';
@@ -28,10 +44,12 @@ import { TeamCredentialResourceCatalogEntryV1Schema, TeamCredentialResourceDisco
 import { SessionTeamCredentialBindingIntentsV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
-import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
+import { projectSessionRunnerLaunchAdmissionFailure, type SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import { normalizeSessionTeamCredentialLaunch, readSessionTeamCredentialResourceCatalog, SessionTeamCredentialLaunchUnavailableError } from './sessionTeamCredentialLaunch';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
+import { readSessionCreationTerminalSpawnErrorDetail } from '@/api/session/sessionCreationTerminalSpawnErrorDetail';
+import { projectCliActionFailure } from '@/cli/commands/session/shared/projectCliActionFailure';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { ManagedCredentialDeliveryResultV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -233,6 +251,124 @@ describe('Session Team launch composition', () => {
       errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, errorMessage: error.code,
     }))).toMatchObject({ launchError: { code } });
   });
+  it('shows the Team policy refusal for a model excluded from a new Session', async () => {
+    const modelId = 'excluded-model';
+    const http = vi.spyOn(axios, 'request').mockResolvedValue({ status: 403, data: { error: 'model_not_allowed' } });
+    try {
+      const home = createAccountServerActionDeps({ token: 'synthetic-recipient-token',
+        serverId: 'home', serverHttpBaseUrl: 'https://home.test' }).homeDomainAction;
+      if (!home) throw new Error('Expected Home action transport');
+      const error: unknown = await normalizeSessionTeamCredentialLaunch({
+        options: { ...options, modelSelection: { ...options.modelSelection, ref: { ...options.modelSelection.ref, modelId } } },
+        agentId: 'codex', agentTargetKey: target, contributions: readCurrentContributionRegistry(), applications,
+        readCatalog: scope => readSessionTeamCredentialResourceCatalog({ ...scope, homeDomainAction: home }),
+      }).catch(failure => failure);
+      expect(http).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ brokerModel: { resourceId: resource.id, modelId } }),
+      }));
+      const result = projectSessionSpawnFailure({
+        errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, errorMessage: error instanceof Error ? error.message : error,
+        errorDetail: readSessionCreationTerminalSpawnErrorDetail(error),
+      });
+      expect(result).toMatchObject({ code: 'session_team_credential_binding_rejected', reason: 'model_not_allowed' });
+      expect(projectCliActionFailure({ errorCode: result.code, details: result }).message)
+        .toBe('The selected model is not allowed by this Team share. Choose another model.');
+    } finally { http.mockRestore(); }
+  });
+
+  it.each([
+    { modelId: 'excluded-model', expectedCode: 'model_not_allowed', expectedMessage: 'The selected model is not allowed by this Team share. Choose another model.' },
+    { modelId: 'absent-model', expectedCode: 'provider_model_not_found', expectedMessage: describeProviderRefusalV1(createProviderErrorV1('provider_model_not_found')) },
+  ])('preserves the Direct model refusal $expectedCode through a new Session Action', async ({ modelId, expectedCode, expectedMessage }) => {
+    const offered = resource.providerModels[0]!;
+    const direct = TeamCredentialResourceCatalogEntryV1Schema.parse({ ...resource,
+      mayBroker: false, mayReceiveDirect: true, directMaterialState: 'current', connectedServiceSelections: [],
+      providerModels: [{ ...offered, selection: { ...offered.selection, deliveryMode: 'direct' },
+        direct: { sourceMemberKey: 'source-member', sourceVersion: offered.sourceRevision } }],
+    });
+    const http = vi.spyOn(axios, 'request').mockImplementation(async ({ data }) => {
+      const selection = TeamCredentialResourceReadInputV1Schema.parse(data);
+      if (selection.resourceId === direct.id && selection.brokerModelId === 'excluded-model') {
+        return { status: 403, data: { error: 'model_not_allowed' } };
+      }
+      return { status: 200, data: { resources: [direct], nextCursor: null } };
+    });
+    try {
+      const home = createAccountServerActionDeps({ token: 'synthetic-recipient-token',
+        serverId: 'home', serverHttpBaseUrl: 'https://home.test' }).homeDomainAction;
+      if (!home) throw new Error('Expected Home action transport');
+      const normalize = (pickedModel: string) => normalizeSessionTeamCredentialLaunch({
+        options: { directory: options.directory, modelSelection: { v: 2, updatedAt: 1, ref: {
+          source: 'team_resource', agentTargetKey: target, modelId: pickedModel, teamId: direct.teamId,
+          resourceId: direct.id, expectedResourceRevision: direct.resourceRevision, deliveryMode: 'direct',
+        } } },
+        agentId: 'codex', agentTargetKey: target, contributions: readCurrentContributionRegistry(), applications,
+        readCatalog: scope => readSessionTeamCredentialResourceCatalog({ ...scope, homeDomainAction: home }),
+      });
+      await expect(normalize(offered.selection.modelId)).resolves.toMatchObject({ teamModelRow: direct.providerModels[0] });
+      const error: unknown = await normalize(modelId).catch(failure => failure);
+      if (expectedCode === 'model_not_allowed') {
+        const result = projectSessionSpawnFailure({
+          errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, errorMessage: error instanceof Error ? error.message : error,
+          errorDetail: readSessionCreationTerminalSpawnErrorDetail(error),
+        });
+        expect(result).toMatchObject({ code: 'session_team_credential_binding_rejected', reason: expectedCode });
+        expect(projectCliActionFailure({ errorCode: result.code, details: result }).message).toBe(expectedMessage);
+      } else {
+        expect(error).toBeInstanceOf(SessionTeamCredentialLaunchUnavailableError);
+        if (!(error instanceof SessionTeamCredentialLaunchUnavailableError)) throw error;
+        const failure = projectSessionRunnerLaunchAdmissionFailure({
+          kind: 'launch_error', code: error.code, message: error.message, failureCause: error.failureCause,
+        })!;
+        expect(projectSessionSpawnFailure(failure)).toMatchObject({ launchError: { code: expectedCode, message: expectedMessage } });
+      }
+    } finally { http.mockRestore(); }
+  });
+
+  it('carries the selected model refusal when the Home also returns another requested resource', async () => {
+    const http = vi.spyOn(axios, 'request').mockImplementation(async ({ data }) => {
+      const selection = TeamCredentialResourceDiscoverInputV1Schema.parse(data);
+      expect(selection.brokerModel).toEqual({ resourceId: resource.id, modelId: 'excluded-model' });
+      return { status: 200, data: { resources: [{ ...resource, id: 'other-resource' }], nextCursor: null,
+        failures: [{ teamId: resource.teamId, error: 'model_not_allowed' }] } };
+    });
+    try {
+      const home = createAccountServerActionDeps({ token: 'synthetic-recipient-token',
+        serverId: 'home', serverHttpBaseUrl: 'https://home.test' }).homeDomainAction;
+      if (!home) throw new Error('Expected Home action transport');
+      const error: unknown = await readSessionTeamCredentialResourceCatalog({
+        homeDomainAction: home, resourceIds: [resource.id, 'other-resource'], applications: [applications[0]!],
+        brokerModel: { resourceId: resource.id, modelId: 'excluded-model' },
+      }).catch(failure => failure);
+      expect(readSessionCreationTerminalSpawnErrorDetail(error)).toMatchObject({
+        kind: 'session_creation_team_credential_refused', reason: 'model_not_allowed',
+      });
+    } finally { http.mockRestore(); }
+  });
+
+  it('says the lender’s model list could not be read when Home carries that typed projection failure', async () => {
+    const http = vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { resources: [{
+      ...resource, providerModels: [], readiness: { kind: 'broker_unavailable', reason: 'projection_unavailable' },
+      deliveryUnavailableReason: 'provider_catalog_unavailable', recoveryAction: 'retry',
+    }], nextCursor: null } });
+    try {
+      const home = createAccountServerActionDeps({ token: 'synthetic-recipient-token',
+        serverId: 'home', serverHttpBaseUrl: 'https://home.test' }).homeDomainAction;
+      if (!home) throw new Error('Expected Home action transport');
+      const error: unknown = await normalizeSessionTeamCredentialLaunch({ options,
+        agentId: 'codex', agentTargetKey: target, contributions: readCurrentContributionRegistry(), applications,
+        readCatalog: () => readSessionTeamCredentialResourceCatalog({ applications, teamIds: [resource.teamId], homeDomainAction: home }),
+      }).catch(failure => failure);
+      if (!(error instanceof SessionTeamCredentialLaunchUnavailableError)) throw new Error('Expected source catalog failure');
+      expect(projectSessionSpawnFailure({
+        errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, errorMessage: error.message,
+        errorDetail: { kind: 'launch_error', code: error.code, message: error.message, failureCause: error.failureCause },
+      })).toMatchObject({ launchError: { code: 'provider_catalog_unavailable',
+        message: 'Couldn’t list models on this machine.',
+      } });
+    } finally { http.mockRestore(); }
+  });
+
   it('keeps a storage-backed Home 500 retryable through the real HTTP catalog and public spawn projection', async () => {
     // HTTP is the boundary. The Home adapter, catalog parsing, launch owner
     // and public result projection stay real; no database is opened.
@@ -256,6 +392,29 @@ describe('Session Team launch composition', () => {
       } });
       expect(http).toHaveBeenCalledTimes(1);
     } finally { http.mockRestore(); }
+  });
+
+  it('carries the picked Direct effort and observed option through an ordinary fresh launch', async () => {
+    const offered = resource.providerModels[0]!;
+    const direct = { ...offered, selection: { ...offered.selection, deliveryMode: 'direct' as const },
+      direct: { sourceMemberKey: 'source-member', sourceVersion: offered.sourceRevision } };
+    const reasoning = { thinkingControl: 'reasoning-enabled' as const,
+      option: { id: 'reasoning_effort', name: 'Thinking', type: 'select', currentValue: 'on',
+        options: [{ value: 'off', name: 'Off' }, { value: 'on', name: 'On' }] } };
+    const model = { agentTargetKey: target, modelId: direct.selection.modelId };
+    const ref = { source: 'team_resource' as const, ...model, teamId: resource.teamId, resourceId: resource.id,
+      expectedResourceRevision: resource.resourceRevision, deliveryMode: 'direct' as const };
+    const intent = { v: 1 as const, slot: { kind: 'provider_model' as const }, teamId: ref.teamId,
+      resourceId: ref.resourceId, expectedResourceRevision: ref.expectedResourceRevision, deliveryMode: ref.deliveryMode,
+      providerModelSelection: { ...model, reasoning, requestedReasoningEffort: 'off' } };
+    const result = await normalizeSessionTeamCredentialLaunch({
+      options: { directory: options.directory, modelSelection: { v: 2, updatedAt: 1, ref }, teamCredentialBindings: [intent] },
+      agentId: 'codex', agentTargetKey: target, executionMachineId: 'worker', contributions: readCurrentContributionRegistry(),
+      applications, readCatalog: async () => [{ ...resource, mayReceiveDirect: true, providerModels: [direct] }],
+    });
+    expect(result.options.teamCredentialBindings?.[0]).toMatchObject({ providerModelSelection: {
+      ...model, application: direct.application, executionMachineId: 'worker', reasoning, requestedReasoningEffort: 'off',
+    } });
   });
 
   it('chooses the custodian ordered usable Provider delivery for a fresh implicit model source', async () => {
@@ -355,11 +514,12 @@ describe('Session Team launch composition', () => {
       errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, errorMessage: error.code,
     }))).toMatchObject({ launchError: { code: 'update_required' } });
   });
-  it('asks for a Team model instead of reporting an unavailable provider when no model was selected', async () => {
+  it('requires an exact model for a Direct Team launch with only a resource binding', async () => {
     let reads = 0;
     const error = await normalizeSessionTeamCredentialLaunch({
-      options: { ...options, modelSelection: undefined }, agentId: 'codex', agentTargetKey: target,
-      contributions: readCurrentContributionRegistry(), applications,
+      options: { ...options, modelSelection: undefined, teamCredentialBindings: [{ v: 1, slot: { kind: 'provider_model' },
+        resourceId: resource.id, teamId: resource.teamId, expectedResourceRevision: resource.resourceRevision, deliveryMode: 'direct' }] },
+      agentId: 'codex', agentTargetKey: target, contributions: readCurrentContributionRegistry(), applications,
       readCatalog: async () => { reads++; return [resource]; },
     }).catch((failure: unknown) => failure);
     expect(error).toMatchObject({ code: 'team_credential_model_selection_required', phase: 'model_selection' });
@@ -424,43 +584,20 @@ describe('Session Team launch composition', () => {
     })).rejects.toMatchObject({ code: 'resource_changed', phase: 'catalog_revision' });
   });
 
-  it('retains concurrent exact-offer reads and declaration order when the Home lacks the batch route', async () => {
+  it.each(['unsupported_action', 'invalid_resource_input'])('surfaces a refused Team offer batch (%s) after one Home request', async error => {
     const [firstApplication] = applications;
     const secondApplication = { ...firstApplication!, endpointTemplateId: 'other-responses' };
-    const secondRow = { ...resource.providerModels[0]!, application: secondApplication };
-    let finishFirst!: () => void;
-    const holdFirst = new Promise<void>(resolve => { finishFirst = resolve; });
-    const started: string[] = [];
-    const legacyReadsStarted = Promise.withResolvers<void>();
-
-    const result = readSessionTeamCredentialResourceCatalog({
-      applications: [firstApplication!, secondApplication],
-      teamIds: [resource.teamId],
-      resourceId: resource.id,
-      homeDomainAction: async request => {
-        if (TeamCredentialResourceDiscoverInputV1Schema.safeParse(request.input).success) {
-          started.push('batch');
-          return { ok: false, error: 'unsupported_action' };
-        }
-        const { application, resourceId, teamId } = TeamCredentialResourceReadInputV1Schema.parse(request.input);
-        expect({ resourceId, teamId }).toEqual({ resourceId: resource.id, teamId: resource.teamId });
-        started.push(application!.endpointTemplateId);
-        if (started.length === 3) legacyReadsStarted.resolve();
-        if (application?.endpointTemplateId === firstApplication!.endpointTemplateId) {
-          await holdFirst;
-          return { resources: [resource], nextCursor: null };
-        }
-        return { resources: [{ ...resource, providerModels: [secondRow] }], nextCursor: null };
-      },
+    const homeDomainAction = vi.fn(async (request: { input: unknown }) => {
+      expect(TeamCredentialResourceDiscoverInputV1Schema.parse(request.input)).toMatchObject({
+        teamIds: [resource.teamId], resourceIds: [resource.id], applications: [firstApplication, secondApplication],
+      });
+      return { ok: false, errorCode: error, error };
     });
-    try {
-      await Promise.race([legacyReadsStarted.promise, result]);
-      expect(started).toEqual(['batch', firstApplication!.endpointTemplateId, secondApplication.endpointTemplateId]);
-    } finally {
-      finishFirst();
-      await result;
-    }
-    expect((await result).flatMap(entry => entry.providerModels)).toEqual([...resource.providerModels, secondRow]);
+
+    await expect(readSessionTeamCredentialResourceCatalog({
+      homeDomainAction, applications: [firstApplication!, secondApplication], teamIds: [resource.teamId], resourceId: resource.id,
+    })).rejects.toMatchObject({ code: 'provider_catalog_unavailable', phase: 'resource_catalog', failureCause: { actionCause: { errorCode: error } } });
+    expect(homeDomainAction).toHaveBeenCalledTimes(1);
   });
 
   it('refuses malformed supplied Connected Account bindings through the typed launch refusal', async () => {
@@ -783,15 +920,26 @@ describe('Direct Team purpose selection through Agent preflight', () => {
     ['pi', 'happier.agent.gemini', 'gemini-account', 'google/gemini-2.5-flash'],
     ['opencode', 'happier.voice.openai', 'openai', 'openai/gpt-4.1-mini'],
     ['pi', 'happier.voice.openai', 'openai', 'openai/gpt-4.1-mini'],
+    ['gemini', 'happier.agent.gemini', 'gemini-account', 'gemini-2.5-flash', 'plain'],
+    ['gemini', 'happier.agent.gemini', 'gemini-account', 'gemini-2.5-flash', 'e2ee'],
+    ['claude', 'happier.agent.claude', 'claude-subscription', undefined, 'plain'],
+    ['claude', 'happier.agent.claude', 'claude-subscription', undefined, 'e2ee'],
     ['qwen', 'happier.voice.openai', 'openai', undefined],
-  ] as const)('keeps %s %s/%s on direct purpose preflight (%s)', async (agentId, pluginId, localId, modelId) => {
+    ['pi', 'happier.agent.codex', 'openai-codex', 'openai-codex/gpt-5.3-codex', null, 'plain', 'team'],
+    ['pi', 'happier.agent.codex', 'openai-codex', 'openai-codex/gpt-5.3-codex', null, 'e2ee', 'person'],
+    ['codex', 'happier.agent.codex', 'openai-codex', 'gpt-5.3-codex', null, 'plain', 'team'],
+    ['codex', 'happier.agent.codex', 'openai-codex', 'gpt-5.3-codex', null, 'e2ee', 'person'],
+  ] as const)('keeps %s %s/%s on direct purpose preflight (%s, %s, %s, %s)', async (agentId, pluginId, localId, modelId, reopenMode, mode, route) => {
+    const recipientMode = mode ?? reopenMode ?? 'e2ee';
+    const teamId = route === 'person' ? null : resource.teamId;
+    const chatgpt = localId === 'openai-codex';
     const declarations = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({ agentId, contributions });
     const scope = declarations?.authorizedPurposes.find(scope => scope.serviceRefs.some(ref => ref.pluginId === pluginId && ref.localId === localId));
     if (!scope) throw new Error('Fixture service must be declared by the real Agent: ' + agentId + '/' + pluginId + '/' + localId);
     const service = { pluginId, localId };
     const directSelection = { source: 'team_resource' as const, resourceId: 'direct-resource', deliveryMode: 'direct' as const,
       disclosedMember: { service, accountId: 'source-account' } };
-    const directResource = TeamCredentialResourceCatalogEntryV1Schema.parse({ ...resource, id: 'direct-resource',
+    const directResource = TeamCredentialResourceCatalogEntryV1Schema.parse({ ...resource, teamId, id: 'direct-resource',
       mayBroker: false, mayReceiveDirect: true, directMaterialState: 'current', providerModels: [],
       connectedServiceSelections: [directSelection], sourcePresentation: { kind: 'connected_service', service } });
     const teamCredentialBindings = composeConnectedServiceTeamCredentialBindingIntents({
@@ -807,15 +955,19 @@ describe('Direct Team purpose selection through Agent preflight', () => {
       slot: { kind: 'connected_service_purpose', purpose: scope.purpose },
     })]);
     const agentTargetKey = buildBackendTargetKeyV2({ kind: 'agent', identity: scope.purpose.consumer });
-    const launch = await normalizeSessionTeamCredentialLaunch({ agentId, agentTargetKey, contributions,
+    const normalize = (options: SpawnSessionOptions) => normalizeSessionTeamCredentialLaunch({ agentId, agentTargetKey, contributions,
       applications: applications.map(application => ({ ...application, agentTargetKey })),
-      options: { directory: '/tmp/direct-team-preflight',
-        ...(modelId ? { modelSelection: { v: 1, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: null, modelId } } } : {}),
-        connectedServices: { v: 2, bindingsByServiceId: { [pluginId + '/' + localId]: directSelection } },
-        teamCredentialBindings },
+      options,
       readCatalog: () => readSessionTeamCredentialResourceCatalog({
-        applications: applications.map(application => ({ ...application, agentTargetKey })), teamIds: [directResource.teamId],
+        applications: applications.map(application => ({ ...application, agentTargetKey })),
+        ...(teamId === null ? { resourceIds: [directResource.id] } : { teamIds: [teamId] }),
         homeDomainAction: async request => {
+          if (teamId === null) {
+            expect(TeamCredentialResourceDiscoverInputV1Schema.parse(request.input)).toMatchObject({
+              includeAccountShares: true, resourceIds: [directResource.id],
+            });
+            return { resources: [directResource], failures: [], nextCursor: null };
+          }
           const application = TeamCredentialResourceReadInputV1Schema.parse(request.input).application;
           if (!application) throw new Error('Application catalog required to reproduce the direct-purpose refusal');
           return await projectTeamCredentialCatalogModels({
@@ -832,6 +984,10 @@ describe('Direct Team purpose selection through Agent preflight', () => {
           }, application);
         },
       }) });
+    const launch = await normalize({ directory: '/tmp/direct-team-preflight',
+        ...(modelId ? { modelSelection: { v: 1, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: null, modelId } } } : {}),
+        connectedServices: { v: 2, bindingsByServiceId: { [pluginId + '/' + localId]: directSelection } },
+        ...(!reopenMode ? { teamCredentialBindings } : {}) });
     expect(launch.teamModelRow).toBeNull();
     // An account chosen for the Agent also signs in the machine tools that declare its service.
     const admittedPurposes = declarations!.authorizedPurposes
@@ -839,85 +995,222 @@ describe('Direct Team purpose selection through Agent preflight', () => {
     expect(admittedPurposes.map(candidate => candidate.purpose.purpose).includes('github.cli')).toBe(agentId === 'copilot');
     expect(launch.options.teamCredentialBindings).toHaveLength(admittedPurposes.length);
     expect(launch.options.teamCredentialBindings).toEqual(expect.arrayContaining(admittedPurposes.map(({ purpose }) =>
-      expect.objectContaining({ teamId: resource.teamId, resourceId: directResource.id,
+      expect.objectContaining({ teamId, resourceId: directResource.id,
         slot: { kind: 'connected_service_purpose', purpose }, deliveryMode: 'direct' }))));
     const snapshot = resolveQualifiedPurposeBindingSnapshotForAgentSpawn({ agentId, contributions,
       bindings: ConnectedServiceBindingsV2IngressSchema.parse(launch.options.connectedServices), teamCredentialBindings: launch.options.teamCredentialBindings });
     const origin = snapshot?.directMaterialOrigins?.find(origin => origin.purpose.purpose === scope.purpose.purpose);
-    expect(origin).toMatchObject({ teamId: resource.teamId, resourceId: directResource.id });
+    if (!chatgpt) expect(origin).toMatchObject({ teamId, resourceId: directResource.id });
     if (!origin) throw new Error('Direct origin required');
     const token = pluginId === 'happier.scm.forge.github' ? 'github_pat_synthetic-key' : 'synthetic-key';
-    const authenticationModeId = pluginId === 'happier.scm.forge.github' ? 'fine-grained-pat' : 'api-key';
+    const authenticationModeId = chatgpt ? 'oauth' : pluginId === 'happier.scm.forge.github' ? 'fine-grained-pat' : agentId === 'claude' ? 'setup-token' : 'api-key';
     const expectedEnvironmentKey = pluginId === 'happier.scm.forge.github' ? 'COPILOT_GITHUB_TOKEN'
-      : pluginId === 'happier.agent.gemini' ? 'GEMINI_API_KEY' : 'OPENAI_API_KEY';
-    const credentialValues: Readonly<Record<string, string>> = pluginId === 'happier.agent.gemini' ? { apiKey: token } : { token };
+      : pluginId === 'happier.agent.gemini' ? 'GEMINI_API_KEY' : agentId === 'claude' ? 'CLAUDE_CODE_OAUTH_TOKEN' : 'OPENAI_API_KEY';
+    const credentialValues: Readonly<Record<string, string>> = chatgpt
+      ? { accessToken: token, expiresAtMs: String(Date.now() + 120_000), providerAccountId: 'lender-billing' }
+      : pluginId === 'happier.agent.gemini' ? { apiKey: token }
+      : agentId === 'claude' ? { setupToken: token } : { token };
     const source = TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'connected_account',
       credentialIncarnation: 'incarnation', target: { kind: 'account', account: directSelection.disclosedMember } });
     if (source.kind !== 'connected_account') throw new Error('Connected Account source required');
-    const sourceSnapshot = createConnectedAccountTeamCredentialSourceSnapshot({ source, authenticationKind: 'manual',
+    const sourceSnapshot = createConnectedAccountTeamCredentialSourceSnapshot({ source, authenticationKind: chatgpt ? 'oauth' : 'manual',
       material: { credential: { v: 1, values: credentialValues }, configuration: null, authenticationModeId,
         credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationRevision: null,
         contributionContractVersion: 'fixture-service-contract',
-        directExport: { contractVersion: 'happier.team-credential-manual-connected-account-direct.v1' },
+        ...(chatgpt ? { accessOnlyExport: {
+          contractVersion: 'happier.team-credential-access-only-connected-account-direct.v1',
+          accessTokenKey: 'accessToken', expiresAtMsKey: 'expiresAtMs', metadataKeys: ['providerAccountId'],
+        } } : { directExport: { contractVersion: 'happier.team-credential-manual-connected-account-direct.v1' } }),
         readCurrentness: async () => 'current',
         isCurrent: async () => true }, isPersistedSourceCurrent: () => true });
     if (!sourceSnapshot) throw new Error('Declared manual export required');
     const recoverySecret = new Uint8Array(32).fill(29);
-    const { census } = await createTeamCredentialDirectMaterialRecipientFixture({ homeServerIdentityId: 'srv_team_direct',
+    const { census } = recipientMode === 'plain' ? { census: { recipientMode,
+      recipientContentPublicKeyFingerprint: null } } : await createTeamCredentialDirectMaterialRecipientFixture({ homeServerIdentityId: 'srv_team_direct',
       recipientAccountId: 'recipient',
       recipientSeed: withResourceContentRoot({ type: 'legacy', secret: recoverySecret }, deriveAccountXWingSeedV1) });
     const preparation = { sourceMember: sourceSnapshot.currentness.sourceMember, publishedSourceVersion: null,
       expectedResourceRevision: resource.resourceRevision, expectedStoredSourceVersion: null,
       recipientMode: census.recipientMode, recipientContentPublicKeyFingerprint: census.recipientContentPublicKeyFingerprint,
-      signedXWingRecipient: census.signedXWingRecipient, recipientEd25519Pk: census.recipientEd25519Pk };
+      ...('signedXWingRecipient' in census ? { signedXWingRecipient: census.signedXWingRecipient,
+        recipientEd25519Pk: census.recipientEd25519Pk } : {}) };
     const publication = await prepareTeamCredentialDirectMaterial({ sourceSnapshot, expected: preparation,
-      homeServerIdentityId: 'srv_team_direct', teamId: resource.teamId,
+      homeServerIdentityId: 'srv_team_direct', teamId,
       resourceId: directResource.id, recipientAccountId: 'recipient' });
     if (!publication.ok) throw new Error('Producer publication required');
     const published = publication.item;
     let revoked = false;
     // Only Home HTTP is substituted: the real producer's bytes enter the real recipient opener.
-    const http = vi.spyOn(axios, 'post').mockImplementation(async url => {
+    const http = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
       if (!String(url).endsWith('/direct-material')) throw new Error('Unexpected Home request in direct preflight');
+      if (chatgpt) {
+        expect(new URL(String(url)).pathname).toBe(teamId === null
+          ? '/v2/credential-resources/direct-resource/direct-material'
+          : '/v2/teams/team-a/credential-resources/direct-resource/direct-material');
+        expect(config?.headers?.Authorization).toBe('Bearer synthetic-token');
+        if (agentId === 'codex') expect(body.consumer).toMatchObject({ kind: 'execution_run', workerMachineId: 'borrower-machine' });
+      }
       return { status: 200, data: revoked ? { status: 'unavailable', reason: 'access_removed' } : {
-        status: 'ready', recipientMode: 'e2ee', stored: published.stored,
+        status: 'ready', recipientMode, stored: published.stored,
         admittedResource: { teamId: directResource.teamId },
-        expected: { homeServerIdentityId: 'srv_team_direct', teamId: resource.teamId, resourceId: directResource.id,
+        expected: { homeServerIdentityId: 'srv_team_direct', teamId, resourceId: directResource.id,
           resourceRevision: resource.resourceRevision, recipientAccountId: 'recipient',
           sourceVersion: published.sourceVersion, sourceMemberKey: published.sourceMemberKey },
       } };
     });
     const directory = await mkdtemp(join(tmpdir(), 'team-native-preflight-'));
     const controller = pluginReloadController;
-    const credentials = { token: 'synthetic-token', encryption: { type: 'legacy' as const, secret: recoverySecret } };
+    const credentials = { token: 'synthetic-token', ...(recipientMode === 'e2ee'
+      ? { encryption: { type: 'legacy' as const, secret: recoverySecret } } : {}) };
     const client = createRequesterTeamCredentialDirectMaterialClient({ credentials, serverHttpBaseUrl: 'https://home.test',
-      readAccountEncryptionMode: async () => 'e2ee' });
+      readAccountEncryptionMode: async () => recipientMode });
     const established = createQualifiedConnectedAccountEstablishedRuntimeOwner({ credentials, reloadController: controller,
-      getAccountEncryptionMode: async () => 'e2ee',
+      getAccountEncryptionMode: async () => recipientMode,
       configuration: { read: async () => null,
         secrets: { admit: async () => undefined, has: async () => false, read: async () => null } } });
     const purposes = createDaemonConnectedAccountPurposeBindingRuntime({ reloadController: controller,
       establishedRuntimeOwner: established, resolveQualifiedConnectedAccountV4Support: () => 'advertised',
-      openTeamDirect: client.open });
+      openTeamDirect: client.open, workerMachineId: 'borrower-machine' });
     let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
     let cleanup: (() => void | Promise<void>) | null | undefined;
     try {
       runtime = await createAdmittedPluginRuntimeFixture({ happyHomeDir: directory, controller,
         runtimeOptions: { contributes: contributions,
           pluginIds: [...new Set([pluginId, scope.purpose.consumer.pluginId])], connectedAccounts: purposes.owner } });
-      const prepared = await prepareDaemonConnectedServices({
-        options: { ...launch.options, directory,
-          connectedServiceMaterializationIdentityV1: generateConnectedServiceMaterializationIdentityV1() },
-        normalizedExistingSessionId: 'admitted-session', requestedSessionId: 'admitted-session', effectiveResume: '',
-        catalogAgentId: agentId, credentials, api: await ApiClient.create(credentials),
-        connectedAccountsOwner: purposes.owner, activatePurposeBindings: purposes.activatePurposeBindings,
+      const api = await ApiClient.create(credentials);
+      const activation: { lease?: Awaited<ReturnType<typeof purposes.activatePurposeBindings>> } = {};
+      const prepare = (options: SpawnSessionOptions, existingSessionId: string) => prepareDaemonConnectedServices({
+        options,
+        normalizedExistingSessionId: existingSessionId, requestedSessionId: 'admitted-session', effectiveResume: '',
+        catalogAgentId: agentId, credentials, api,
+        connectedAccountsOwner: purposes.owner, activatePurposeBindings: async input => {
+          const lease = await purposes.activatePurposeBindings(input);
+          activation.lease = lease;
+          return lease;
+        },
         activeServerDir: join(directory, 'server'), connectedServicesMaterializationBaseDir: join(directory, 'materialized'),
-        connectedServiceRefreshCoordinator: null, processEnv: {}, pluginRuntimeRegistry: runtime.registry,
+        connectedServiceRefreshCoordinator: null, processEnv: {}, pluginRuntimeRegistry: runtime!.registry,
       });
-      expect(prepared).toMatchObject({ ok: true });
-      if (!prepared.ok) throw new Error('Direct Team native preflight refused');
+      if (chatgpt && agentId === 'codex') {
+        const runId = randomUUID();
+        const processStartTimeMs = await readCurrentProcessStartTimeMs();
+        const tracked = { trackingKey: mintSessionTrackingKey(), pid: process.pid, processStartTimeMs,
+          startedBy: 'daemon' as const, happySessionId: 'admitted-session', spawnOptions: launch.options };
+        await retainExecutionRunState({ runId, callId: 'run-call', sidechainId: 'run-sidechain', depth: 0,
+          sessionId: tracked.happySessionId, intent: 'delegate', backendId: 'codex',
+          backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, instructions: 'Inspect.',
+          permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+          status: 'running', startedAtMs: 1, resumeHandle: null });
+        const bridge = createExecutionRunConnectedServicesBridge({
+          captureRunnerIdentity: createExecutionRunConnectedServicesRunnerIdentityCapture({
+            machineId: 'borrower-machine', externalActionAccountId: 'recipient',
+            trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+            getApiMachineForSessions: () => null, isCurrent: () => true,
+          }),
+          acquireAgentPurposeContributions: async () => ({ contributions, isCurrent: () => true, release: async () => undefined }),
+          resolveAuthForSpawn: async input => await resolveConnectedServiceAuthForSpawn({ ...input, credentials, api,
+            agentId, baseDir: join(directory, 'materialized'), activeServerDir: directory, connectedAccountsOwner: purposes.owner,
+            pluginRuntimeRegistry: runtime!.registry, ownMachine: true, isAccountRuntimeCurrent: async () => true }),
+          purposeBindingOwner: { activatePurposeBindings: async input => ({ lease: await purposes.activatePurposeBindings(input) }) },
+          requestAuthRegistry: createConnectedAccountRequestAuthSubjectRegistry(), resolveRequestAuthHttpPort: () => 42427,
+          registerRunTargets: () => undefined, unregisterRunTargets: () => undefined,
+          resolveRunMaterializedRoot: () => null, createAdoptedRootCleanup: () => null,
+          createRedactionLease: () => ({ add() {}, close() {} }), clearTerminalCleanupReceipt: async () => undefined,
+        });
+        const activationId = randomUUID();
+        try {
+          const result = await bridge.materialize({ activationId, runId, runnerPid: process.pid, agentId,
+            cwd: directory, modelId, connectedServices: launch.options.connectedServices });
+          if (!result.ok) throw new Error(JSON.stringify(result));
+          expect(await readFile(join(result.env.CODEX_HOME!, 'auth.json'), 'utf8')).toContain(token);
+          expect(http).toHaveBeenCalledOnce();
+        } finally {
+          await bridge.release({ runId, runnerPid: process.pid, activationId });
+        }
+        return;
+      }
+      const prepared = await prepare({ ...launch.options, directory,
+        connectedServiceMaterializationIdentityV1: generateConnectedServiceMaterializationIdentityV1() }, 'admitted-session');
+      if (!prepared.ok) throw new Error(JSON.stringify(prepared.result));
       cleanup = prepared.auth?.cleanupOnExit;
-      if (agentId !== 'qwen') expect(prepared.auth?.env).toMatchObject({ [expectedEnvironmentKey]: token });
+      if (chatgpt) {
+        const lease = activation.lease;
+        if (!lease) throw new Error('The launch did not activate its sign-in purpose');
+        const uses = (prepared.qualifiedPurposeBindingSnapshot?.requestAuthUses ?? []).filter(use => lease.resolvePurposeBinding(use.purpose));
+        if (!uses.length) throw new Error('The Agent did not declare its ChatGPT bearer');
+        const subject = scopeConnectedAccountPurposeBindingLease({ lease, subjectId: lease.subjectId,
+          parentSessionId: 'admitted-session', uses, registerRedaction: () => undefined });
+        const requestAuth = createConnectedAccountRequestAuthService({
+          ...createDaemonQualifiedRequestAuthCallbacks({ assertSessionAccountCurrent: async () => undefined }),
+          refreshAfterAuthFailure: async () => ({ status: 'denied' }),
+          reportQuotaFailure: async () => ({ status: 'current_unchanged' }),
+        });
+        const lookup = () => requestAuth.lookupRequestAuth({ subject, purpose: uses[0]!.purpose });
+        expect(RequestAuthHeadersV1Schema.parse(await lookup())).toMatchObject({
+          headers: { authorization: `Bearer ${token}` }, credentialContext: { credentialRevision: published.sourceVersion },
+        });
+        expect(http).toHaveBeenCalledOnce();
+        revoked = true;
+        await expect(lookup()).rejects.toMatchObject({ code: 'request_auth_binding_unavailable' });
+        expect(http).toHaveBeenCalledTimes(2);
+        await lease.dispose();
+        return;
+      }
+      if (reopenMode) {
+        expect(http.mock.calls.length).toBeGreaterThan(0);
+        await prepared.auth?.materializationPurposeLease?.dispose();
+        await cleanup?.();
+        cleanup = undefined;
+        const persistedMetadata = { path: directory, machineId: 'machine', flavor: agentId,
+          connectedServices: prepared.effectiveBindings,
+          connectedServiceMaterializationIdentityV1: prepared.materializationIdentity };
+        const stopped = resolveSessionRuntimeSnapshot({
+          incomingOptions: { directory, existingSessionId: 'admitted-session' },
+          persistedMetadata,
+        });
+        expect(stopped.spawnOptions.teamCredentialBindings).toBeUndefined();
+        const wakeOptions = [stopped.spawnOptions];
+        if (recipientMode === 'plain' && agentId === 'gemini') {
+          const resumed = buildInactiveSessionResumeSpawnOptions({
+            sessionId: 'admitted-session', rawSession: {}, metadata: { ...persistedMetadata, geminiSessionId: 'native-conversation' },
+          });
+          if (!resumed) throw new Error('Resume could not reconstruct the started Session');
+          const descriptor = buildSessionRunnerRespawnDescriptorV1FromSpawnOptions({
+            ...launch.options, directory, existingSessionId: 'admitted-session',
+            backendTarget: { kind: 'backend', backendId: agentId, sourceKind: 'built_in' },
+            connectedServices: prepared.effectiveBindings,
+            connectedServiceMaterializationIdentityV1: prepared.materializationIdentity,
+          });
+          if (!descriptor) throw new Error('Respawn could not serialize the started Session');
+          wakeOptions.push(resumed, buildSpawnSessionOptionsFromRespawnDescriptorV1(descriptor));
+          const homeCalls = http.mock.calls.length;
+          expect(await prepare(stopped.spawnOptions, 'admitted-session')).toMatchObject({
+            ok: false, result: { errorDetail: { code: 'plugin_connected_account_direct_team_route_missing' } },
+          });
+          expect(http.mock.calls).toHaveLength(homeCalls);
+        }
+        for (const options of wakeOptions) {
+          const reopened = await normalize(options);
+          const homeCalls = http.mock.calls.length;
+          const woken = await prepare(reopened.options, 'admitted-session');
+          if (!woken.ok) throw new Error(JSON.stringify(woken.result));
+          cleanup = woken.auth?.cleanupOnExit;
+          expect(http.mock.calls.length).toBeGreaterThan(homeCalls);
+          if (agentId === 'claude') expect(woken.auth?.secretValues).toContain(token);
+          await woken.auth?.materializationPurposeLease?.dispose();
+          await cleanup?.();
+          cleanup = undefined;
+        }
+        const reopened = await normalize(stopped.spawnOptions);
+        const homeCalls = http.mock.calls.length;
+        revoked = true;
+        expect(await prepare(reopened.options, 'admitted-session')).toMatchObject({
+          ok: false, result: { errorDetail: { code: 'plugin_connected_account_direct_access_removed' } },
+        });
+        expect(http.mock.calls.length).toBeGreaterThan(homeCalls);
+        revoked = false;
+      }
+      if (agentId !== 'qwen' && agentId !== 'claude') expect(prepared.auth?.env).toMatchObject({ [expectedEnvironmentKey]: token });
       // Qwen's later no-model Agent hook is outside this daemon preparation test.
       // No model or environment-use declaration is manufactured here.
       const request = { teamId: origin.teamId, resourceId: origin.resourceId,

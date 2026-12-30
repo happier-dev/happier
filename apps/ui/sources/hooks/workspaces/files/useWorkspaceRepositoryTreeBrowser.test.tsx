@@ -46,6 +46,7 @@ describe('useWorkspaceRepositoryTreeBrowser', () => {
         };
         const hook = await renderHook(() => useWorkspaceRepositoryTreeBrowser({ scope, enabled: true }));
         await waitForHomeGovernance(() => expectListing(hook.getCurrent().nodes));
+        expect(directoryRpc.mock.calls[0]?.[0].payload).not.toHaveProperty('continuation');
         await hook.unmount();
         const { warmWorkspaceRepositoryDirectoryCache } = await import('@/sync/domains/workspaces/files/workspaceRepositoryDirectory');
         expect(await warmWorkspaceRepositoryDirectoryCache({ scope, directoryPath: '' }))
@@ -54,6 +55,178 @@ describe('useWorkspaceRepositoryTreeBrowser', () => {
         expectListing(offline.getCurrent().nodes);
         await offline.unmount();
         clearCachedWorkspaceRepositoryDirectoryEntries({ workspaceCacheKey });
+    });
+
+    it('appends a negotiated page through the rooted Files Action', async () => {
+        const scope = { serverId: 'srv_reload_home', machineId: 'listing-machine', rootPath: '/paged-listing' };
+        const machine = createMachineFixture({ id: scope.machineId, active: true,
+            operationProtocolCapabilities: { filesystemDirectoryPaging: { protocolVersions: [1] } } });
+        storage.setState({
+            machines: { [scope.machineId]: machine },
+            machineListByServerId: { [scope.serverId]: [machine] },
+            machineRecordsByServerId: { [scope.serverId]: { [scope.machineId]: machine } },
+        });
+        const nextContinuation = { type: 'file', name: 'first.ts' } as const;
+        directoryRpc.mockImplementation(async ({ payload }) => payload.continuation === null
+            ? { success: true, entries: [{ type: 'file', name: 'first.ts' }], truncated: true, nextContinuation }
+            : { success: true, entries: [{ type: 'file', name: 'last.ts' }], truncated: false });
+        const hook = await renderHook(() => useWorkspaceRepositoryTreeBrowser({ scope, enabled: true }));
+        try {
+            await waitForHomeGovernance(() => expect(hook.getCurrent().nodes.at(-1)).toMatchObject({
+                infoKind: 'more', continuation: nextContinuation,
+            }));
+            await act(async () => hook.getCurrent().loadMoreDirectory('', nextContinuation));
+            expect(directoryRpc.mock.calls.map(([request]) => request.payload.continuation)).toEqual([null, nextContinuation]);
+            expect(hook.getCurrent().nodes.map(node => node.path)).toEqual(['first.ts', 'last.ts']);
+        } finally {
+            await hook.unmount();
+        }
+    });
+
+    describe('refreshing a negotiated paged listing', () => {
+        const scope = { serverId: 'srv_reload_home', machineId: 'listing-machine', rootPath: '/paged-refresh' };
+        let names: string[];
+        let refusedCursor: string | undefined;
+
+        beforeEach(() => {
+            names = ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts', 'f.ts'];
+            refusedCursor = undefined;
+            const machine = createMachineFixture({ id: scope.machineId, active: true,
+                operationProtocolCapabilities: { filesystemDirectoryPaging: { protocolVersions: [1] } } });
+            storage.setState({
+                machines: { [scope.machineId]: machine },
+                machineListByServerId: { [scope.serverId]: [machine] },
+                machineRecordsByServerId: { [scope.serverId]: { [scope.machineId]: machine } },
+            });
+            directoryRpc.mockImplementation(async ({ payload }) => {
+                const cursor = payload.continuation?.name;
+                if (cursor && cursor === refusedCursor) return { success: false, error: 'Page read unavailable' };
+                const remaining = names.filter(name => !cursor || name > cursor);
+                const page = remaining.slice(0, 2);
+                return { success: true, entries: page.map(name => ({ name, type: 'file' })),
+                    truncated: remaining.length > page.length,
+                    nextContinuation: remaining.length > page.length ? { type: 'file', name: page[1]! } : undefined };
+            });
+        });
+
+        const open = () => renderHook(() => useWorkspaceRepositoryTreeBrowser({ scope, enabled: true }));
+        type Tree = ReturnType<typeof useWorkspaceRepositoryTreeBrowser>;
+        const files = ({ nodes }: Tree) => nodes.filter(node => node.type === 'file').map(node => node.name);
+        async function openThreePages(getTree: () => Tree) {
+            await waitForHomeGovernance(() => expect(files(getTree())).toEqual(names.slice(0, 2)));
+            for (const name of ['b.ts', 'd.ts']) {
+                await act(async () => getTree().loadMoreDirectory('', { type: 'file', name }));
+            }
+            expect(files(getTree())).toEqual(names);
+        }
+
+        it.each(['change signal', 'manual refresh'])('keeps three pages visible after a %s deletes a file in the first and last pages', async (trigger) => {
+            const hook = await open();
+            try {
+                await openThreePages(hook.getCurrent);
+                const lastVisible = trigger === 'change signal' ? 'f.ts' : 'g.ts';
+                names = ['b.ts', 'c.ts', 'd.ts', lastVisible, 'h.ts', 'i.ts', 'j.ts'];
+                directoryRpc.mockClear();
+                await act(async () => {
+                    if (trigger === 'change signal') {
+                        clearCachedWorkspaceRepositoryDirectoryEntries({ workspaceCacheKey: buildWorkspaceCacheKey(scope) });
+                    } else {
+                        await hook.getCurrent().retryRoot();
+                    }
+                });
+                await waitForHomeGovernance(() => expect(files(hook.getCurrent())).toEqual(['b.ts', 'c.ts', 'd.ts', lastVisible]));
+                expect(directoryRpc.mock.calls.map(([request]) => request.payload.continuation?.name ?? null)).toEqual([null, 'c.ts']);
+                expect(hook.getCurrent().nodes.at(-1)).toMatchObject({ infoKind: 'more', continuation: { name: lastVisible } });
+            } finally {
+                await hook.unmount();
+            }
+        });
+
+        it('makes one request when the user has only opened the first page', async () => {
+            const hook = await open();
+            try {
+                await waitForHomeGovernance(() => expect(files(hook.getCurrent())).toEqual(['a.ts', 'b.ts']));
+                names = ['b.ts', 'c.ts', 'd.ts', 'e.ts', 'f.ts'];
+                directoryRpc.mockClear();
+                await act(async () => hook.getCurrent().retryRoot());
+                expect(files(hook.getCurrent())).toEqual(['b.ts', 'c.ts']);
+                expect(directoryRpc).toHaveBeenCalledTimes(1);
+            } finally {
+                await hook.unmount();
+            }
+        });
+
+        it.each([false, true])('finishes every read and follows six intervening changes (paged: %s)', async (paged) => {
+            if (!paged) names = ['a.ts', 'b.ts'];
+            const renders: { files: string[]; errors: string[] }[] = [];
+            const hook = await renderHook(() => {
+                const tree = useWorkspaceRepositoryTreeBrowser({ scope, enabled: true });
+                renders.push({ files: files(tree), errors: [
+                    ...(tree.rootError ? [tree.rootError] : []),
+                    ...tree.nodes.flatMap(node => node.errorMessage ? [node.errorMessage] : []),
+                ] });
+                return tree;
+            });
+            const replies: { cursor: string | null; resolve: () => void }[] = [];
+            const signalChange = () => clearCachedWorkspaceRepositoryDirectoryEntries({ workspaceCacheKey: buildWorkspaceCacheKey(scope) });
+            const previous = [...names];
+            try {
+                if (paged) await openThreePages(hook.getCurrent);
+                else await waitForHomeGovernance(() => expect(files(hook.getCurrent())).toEqual(previous));
+                renders.length = 0;
+                const list = directoryRpc.getMockImplementation()!;
+                const cursors = paged
+                    ? [null, 'b.ts', 'd.ts', null, 'b.ts', 'd.ts', null, 'b.ts', 'd.ts', null, 'c.ts']
+                    : [null, null, null, null, null, null, null];
+                const current = paged ? ['b.ts', 'c.ts', 'd.ts', 'f.ts'] : ['b.ts', 'c.ts'];
+                const lastChangeAt = paged ? 6 : 5;
+                const newestReadAt = paged ? 9 : 6;
+                directoryRpc.mockImplementation(request => {
+                    const reply = createDeferred<void>();
+                    replies.push({ cursor: request.payload.continuation?.name ?? null, resolve: () => reply.resolve() });
+                    return reply.promise.then(() => list(request));
+                });
+
+                await act(async () => signalChange());
+                for (const [index, cursor] of cursors.entries()) {
+                    await waitForHomeGovernance(() => expect(replies[index]?.cursor).toBe(cursor));
+                    if (index >= (paged ? 1 : 0) && index <= lastChangeAt) {
+                        await act(async () => signalChange());
+                        expect(replies).toHaveLength(index + 1);
+                    }
+                    if (index === newestReadAt) names = current;
+                    await act(async () => replies[index]!.resolve());
+                }
+
+                await waitForHomeGovernance(() => expect(files(hook.getCurrent())).toEqual(current));
+                expect(replies.map(reply => reply.cursor)).toEqual(cursors);
+                expect(renders.flatMap(render => render.errors)).toEqual([]);
+                for (const render of renders) expect([previous, current]).toContainEqual(render.files);
+            } finally {
+                await hook.unmount();
+                for (const reply of replies) reply.resolve();
+            }
+        });
+
+        it('keeps all displayed rows and offers a retry on the more row when a refresh page fails', async () => {
+            const hook = await open();
+            try {
+                await openThreePages(hook.getCurrent);
+                const previous = files(hook.getCurrent());
+                names = ['b.ts', 'c.ts', 'd.ts', 'f.ts'];
+                refusedCursor = 'c.ts';
+                await act(async () => hook.getCurrent().retryRoot());
+                expect(files(hook.getCurrent())).toEqual(previous);
+                const retry = hook.getCurrent().nodes.at(-1);
+                expect(retry).toMatchObject({ infoKind: 'more', errorMessage: 'action_failed' });
+                refusedCursor = undefined;
+                await act(async () => hook.getCurrent().retryRoot());
+                expect(files(hook.getCurrent())).toEqual(names);
+                expect(hook.getCurrent().nodes.some(node => node.infoKind === 'more')).toBe(false);
+            } finally {
+                await hook.unmount();
+            }
+        });
     });
 
     it('keeps known Files and Media through an offline open and a refused background read', async () => {

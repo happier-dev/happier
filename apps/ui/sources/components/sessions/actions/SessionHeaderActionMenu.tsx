@@ -2,20 +2,21 @@ import { useOptionalSessionSurfacePresenceSignal } from '@/components/sessions/s
 import { useVisibleSessionTranscriptRefresh } from '@/components/sessions/shell/view/useVisibleSessionTranscriptRefresh';
 import { openSessionTagsEditor, useSessionOrganizationEditors } from '@/components/sessions/organization/useSessionOrganizationEditors';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
-import { SESSION_EXPORT_MENU_ID, SESSION_INFO_SAME_SETUP_ACTION_ID, SESSION_INFO_SESSION_LOG_ACTION_ID, SESSION_INFO_MACHINE_ACTION_ID } from './sessionActionIds';
+import { REVIEW_QA_ENTRY_ID, SESSION_EXPORT_MENU_ID, SESSION_INFO_SAME_SETUP_ACTION_ID, SESSION_INFO_SESSION_LOG_ACTION_ID, SESSION_INFO_MACHINE_ACTION_ID } from './sessionActionIds';
 import { getSessionStorageKind } from '@/sync/domains/session/sessionStorageKind';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { useOpenBotTemplate } from '@/components/sessions/bots/templates/openBotTemplate';
 import { useDeleteBotTemplate } from '@/components/sessions/bots/templates/useDeleteBotTemplate';
-import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { REVIEW_START_ACTION_ID_V1, isReviewNarrationActionIdV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import type { SessionActionId } from './sessionActionTypes';
 import { useSessionActionNavigation } from '@/hooks/session/useSessionActionNavigation';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { confirmSessionDelete } from './confirmSessionDelete';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
-import { buildSessionReminderMenuItem } from '@/components/sessions/shell/row/actionMenu/buildSessionRowActionMenuItems';
-import { isSessionReminderMenuItemId } from '@/components/sessions/shell/row/actionMenu/handleSessionReminderMenuSelection';
-import { useSessionReminderMenu } from '@/components/sessions/shell/row/actionMenu/useSessionReminderMenu';
+import { isSessionReminderMenuItemId } from '@/components/reminders/laterMenu/handleSessionReminderMenuSelection';
+import { useLaterMenu } from '@/components/reminders/laterMenu/useLaterMenu';
+import { bindSessionMenuReminder } from './sessionTriage';
 import { resolveSessionReminderPresentation } from '@/sync/domains/session/organization/attentionStanding';
 import { useSessionArchivePending } from '@/hooks/session/useSessionArchivePending';
 import { confirmSessionArchive } from '@/components/sessions/actions/confirmSessionArchive';
@@ -97,8 +98,14 @@ import {
   createSessionActionTarget,
   describeSessionActionTargetDecisions,
 } from '@/components/sessions/actions/sessionActionContext';
+import { presentSessionProjectPicker } from './SessionProjectPicker';
+import { peekScopedAccountEncryptionMode, useAccountEncryptionModeRevision } from '@/components/settings/account/useAccountEncryptionMode';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
+import { readSharedSessionMachineId } from '@/sync/ops/sessionMachineTarget';
+import { useServerScopedMachineRecordSelection } from '@/sync/store/hooks';
 import { useSessionStopComputer } from './useSessionStopComputer';
-import { useSessionFollowDefaultPreferences } from '@/components/sessions/follow/useSessionFollowDefaultPreferences';
+import { useSessionFollowDisplayPreset } from '@/components/sessions/follow/useSessionFollowDisplayPreset';
 import {
   createSessionActionDropdownItem,
 } from '@/components/sessions/actions/sessionActionPresentation';
@@ -110,6 +117,7 @@ import {
   SESSION_ACTION_DELETE_ID,
   SESSION_ACTION_EDIT_TAGS_ID,
   SESSION_ACTION_MOVE_TO_FOLDER_ID,
+  SESSION_CHANGE_PROJECT_MENU_ID,
   SESSION_ACTION_RENAME_ID,
   SESSION_ACTION_SET_APPEARANCE_COLOR_ID,
   SESSION_ACTION_RESUME_ID,
@@ -174,6 +182,7 @@ import {
   type SessionHeaderMenuGroup,
 } from './sessionHeaderMenuGroups';
 import { getSessionActionMetadata, resolveSessionActionTitle } from './sessionActionMetadata';
+import { reviewQaStartSeed } from '@/components/reviews/reviewQaStartSeed';
 import { readSessionToolCallsMenuChoice } from './sessionToolCallsMenuState';
 import { useOpenSessionComputerScreen } from '@/components/computer/useOpenSessionComputerScreen';
 import { useOpenSessionSimulatorPreview } from '@/components/sessions/simulator/useOpenSessionSimulatorPreview';
@@ -301,6 +310,7 @@ const WEB_MENU_TRIGGER_STYLE: React.CSSProperties = {
   WebkitAppearance: 'none',
 };
 const WEB_MENU_TRIGGER_RESTING_STYLE = { width: SESSION_HEADER_ACTION_SIZE_PX, height: SESSION_HEADER_ACTION_SIZE_PX };
+const SESSION_HEADER_MENU_TRIGGER_TEST_ID = 'session-header-action-menu-trigger';
 
 /**
  * The header ⋯ on the web is a native `button` (its click opens the menu from the keyboard and the
@@ -321,7 +331,7 @@ function SessionHeaderMenuWebTrigger(props: Readonly<{
   const webTriggerProps: WebActionMenuTriggerProps = {
     type: 'button',
     ref: (node) => { props.triggerRef.current = node as unknown as View; },
-    'data-testid': 'session-header-action-menu-trigger',
+    'data-testid': SESSION_HEADER_MENU_TRIGGER_TEST_ID,
     role: 'button',
     'aria-label': props.label,
     onClick: (event) => {
@@ -379,6 +389,8 @@ function didSessionHeaderActionMenuPropsChange(
   if (prev.session.serverId !== next.session.serverId) return true;
   if (!areSessionActionMenuMetadataSemanticallyEqual(prev.session, next.session)) return true;
   if (prev.session.active !== next.session.active) return true;
+  if (prev.session.encryptionMode !== next.session.encryptionMode) return true;
+  if (readSharedSessionMachineId(prev.session) !== readSharedSessionMachineId(next.session)) return true;
   if (prev.session.owner !== next.session.owner) return true;
   if (prev.session.archivedAt !== next.session.archivedAt) return true;
   if (prev.session.access !== next.session.access) return true;
@@ -498,6 +510,26 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
   const actionDraftAccountScope = props.actionAccountLifetime?.isCurrent() === true
     ? props.actionAccountLifetime.scope
     : null;
+  const projectPickerScope = !props.commandsOnly && session.active && isSessionAccessOwner(session.access, session.accessLevel)
+    && actionDraftAccountScope && sessionServerId
+    && areServerProfileIdentifiersEquivalent(actionDraftAccountScope.serverId, sessionServerId)
+    ? actionDraftAccountScope
+    : null;
+  const projectMachineId = projectPickerScope
+    ? readSharedSessionMachineId(session) ?? resolveSessionMachineId(readSessionOwnerMetadataView(session))
+    : null;
+  const projectMachineTargets = React.useMemo(
+    () => projectMachineId ? [{ serverId: sessionServerId, machineId: projectMachineId }] : [],
+    [projectMachineId, sessionServerId],
+  );
+  const projectMachineIsShared = useServerScopedMachineRecordSelection(projectMachineTargets, state =>
+    projectMachineId !== null && resolveServerScopedMachine(state, sessionServerId, projectMachineId)?.isShared === true);
+  const plainProjectScope = projectMachineIsShared && session.encryptionMode === 'plain' ? projectPickerScope : null;
+  useAccountEncryptionModeRevision(plainProjectScope?.serverId);
+  const projectPickerLifetime = projectMachineIsShared
+    && (!plainProjectScope || peekScopedAccountEncryptionMode(plainProjectScope) !== 'e2ee')
+    ? props.actionAccountLifetime
+    : undefined;
   const sessionReplayEnabled = useSetting('sessionReplayEnabled');
   const voice = useSetting('voice');
   const hasGlobalVoiceAgentConversation = useHasGlobalVoiceAgentConversation();
@@ -507,7 +539,7 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
     props.destinationsInMenu === true ? props.collaborationHeader?.target ?? null : null,
   );
   const giveBotCopy = useOpenBotTemplate(session, sessionServerId ?? '', true);
-  const deleteBotTemplate = useDeleteBotTemplate(session, sessionServerId ?? null);
+  const deleteBotTemplate = useDeleteBotTemplate(session, sessionServerId ?? null, detailPresented);
   const workspaceOpen = useWorkspaceOpenActions(buildScopedSessionRouteHref({
     sessionId: props.sessionId, serverId: sessionServerId ?? null,
   }));
@@ -687,9 +719,15 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
     readSessionActionSnapshot,
     sessionActionSelection,
   ]);
-  const reminderMenu = useSessionReminderMenu();
   const reminderRecord = sessionAttentionStandingKey
     ? organizationListViewState.attentionStandingOverridesBySessionKey[sessionAttentionStandingKey] : undefined;
+  const currentReminder = open ? resolveSessionReminderPresentation(reminderRecord, Date.now()) : null;
+  const { item: reminderItem, select: selectReminder } = useLaterMenu({
+    wording: 'remind', open, iconColor: theme.colors.chrome.header.foreground, current: currentReminder,
+    canSchedule: sessionActionTarget.reminderAction.canSchedule,
+    canClear: Boolean(currentReminder) && sessionActionTarget.reminderAction.canClear,
+    bind: () => bindSessionMenuReminder(sessionActionTarget),
+  });
   const organizationActions = useMountedActionExecution(sessionServerId ?? null);
   const organizationEditors = useSessionOrganizationEditors({ target: sessionActionTarget,
     sourceLabel: getSessionName(session), projection: organizationProjection,
@@ -757,7 +795,9 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
     });
   }, [daemonMergedProjection.inputs?.pluginProjectionV2, daemonMergedProjection.phase, externalSessionLink]);
   const accountToolCalls = useSetting('transcriptToolCalls');
-  const followDefaults = useSessionFollowDefaultPreferences(sessionServerId);
+  const followPreset = useSessionFollowDisplayPreset(
+    actionsPresented && followEditor.enabled ? sessionServerId ?? null : null, props.sessionId, sessionActionTarget.session,
+  );
   // How much of each turn this device's transcript shows (#996): the first row of the menu, one tap away.
   const transcriptDensityChoice = useTranscriptDensityChoice();
   // Rows mount on first open and stay: later opens list the Tasks at once, as the chip form would. Only a
@@ -797,6 +837,7 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
     if (!actionsPresented) return NO_MENU_ROWS;
     const actionItems: DropdownMenuItem[] = listUiActionSpecsForPlacement('session_action_menu')
       .filter((spec) => isActionEnabledInState({ settings } as any, spec.id, { surface: 'ui', placement: 'session_action_menu' } as any))
+      .filter((spec) => !isReviewNarrationActionIdV1(spec.id) || isSessionAccessOwner(session.access, session.accessLevel))
       .filter((spec) => spec.id !== 'session.fork' || canForkConversation({
         session,
         byRecap: forkByRecap,
@@ -925,20 +966,19 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
         target: sessionActionTarget,
         iconColor: theme.colors.chrome.header.foreground,
         accountToolCalls,
-        followDefaults,
+        followPreset,
         archivePending: archivePending || confirmingArchive,
       });
       if (item) push(getSessionActionMetadata(actionId)?.group ?? 'session', item);
       if (item && actionId === SESSION_ACTION_TOOL_CALLS_MENU_ID) pushDensity();
     }
     if (!densityPushed) pushDensity();
-    const { reminderAction } = sessionActionTarget;
-    if (reminderAction.canSchedule || (reminderRecord && reminderAction.canClear)) {
-      const nowMs = Date.now();
-      push('session', buildSessionReminderMenuItem(iconColor, reminderMenu.presets,
-        resolveSessionReminderPresentation(reminderRecord, nowMs), nowMs, reminderAction.canSchedule));
-    }
+    if (reminderItem) push('session', reminderItem);
 
+    if (projectPickerLifetime) {
+      push('session', { id: SESSION_CHANGE_PROJECT_MENU_ID, title: t('session.actionMenu.changeProject'),
+        icon: <Icon name="folder" size={16} color={iconColor} /> });
+    }
     if (props.collaborationHeader) {
       push('session', { id: 'header.share', title: t('common.share'),
         icon: <Icon name="share-network" size={16} color={iconColor} /> });
@@ -1008,9 +1048,14 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
 
     for (const item of actionItems) {
       const presentation = SESSION_HEADER_MENU_SPEC_PRESENTATION[item.id];
-      push(presentation?.group ?? 'work', presentation
+      const row = presentation
         ? { ...item, icon: <Icon name={presentation.icon} size={16} color={iconColor} /> }
-        : item);
+        : item;
+      const group = presentation?.group ?? 'work';
+      push(group, row);
+      if (item.id === REVIEW_START_ACTION_ID_V1) {
+        push(group, { ...row, id: REVIEW_QA_ENTRY_ID, title: t('reviewWalkthrough.start.tryIt.runQa') });
+      }
     }
     // Grouped by what each row does; destructive operations close the menu, after everything else.
     return composeSessionHeaderMenu(out);
@@ -1018,6 +1063,7 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
     open,
     actionsPresented,
     props.actionAccountLifetime,
+    projectPickerLifetime,
     sessionAppearancesSupported,
     organizationEditors.tagsAvailable,
     organizationEditors.foldersAvailable,
@@ -1059,10 +1105,9 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
     sessionServerId,
     reachableMachineId,
     sessionActionTarget,
-    reminderMenu.presets,
-    reminderRecord,
+    reminderItem,
     accountToolCalls,
-    followDefaults,
+    followPreset,
     transcriptDensityChoice.preference,
     transcriptDensityChoice.autoDensity,
     workspaceOpen.presentationItems,
@@ -1085,6 +1130,15 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
     if (actionId === SESSION_ACTION_EDIT_TAGS_ID) {
       setOpen(false);
       return openSessionTagsEditor({ target: sessionActionTarget, sourceLabel: getSessionName(session), binding: organizationActions.binding });
+    }
+    if (actionId === SESSION_CHANGE_PROJECT_MENU_ID && projectPickerLifetime) {
+      setOpen(false);
+      presentSessionProjectPicker({
+        session, lifetime: projectPickerLifetime,
+        signal: sessionPresentationControllerRef.current?.signal,
+        anchor: selection?.anchor,
+      });
+      return;
     }
     if (actionId === SESSION_ACTION_MOVE_TO_FOLDER_ID) {
       setOpen(false);
@@ -1116,7 +1170,7 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
     if (workspaceOpen.select(actionId)) { setOpen(false); return; }
     if (isSessionReminderMenuItemId(actionId)) {
       setOpen(false);
-      return reminderMenu.select(actionId, sessionActionTarget).catch(handleActionError);
+      return selectReminder(actionId).catch(handleActionError);
     }
     if (actionId === SESSION_ACTION_SET_APPEARANCE_COLOR_ID || actionId.startsWith(`${SESSION_ACTION_SET_APPEARANCE_COLOR_ID}:`)) {
       // Custom color… keeps the menu open while the picker loads; the choice closes it when ready.
@@ -1368,7 +1422,9 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
       || props.actionAccountLifetime?.isCurrent() !== true
       || !areServerProfileIdentifiersEquivalent(actionDraftAccountScope.serverId, actionDraftServerId)
     ) return;
-    openExecutionRunDraft({ scope: actionDraftAccountScope, sessionId: props.sessionId, actionId: actionId as ActionId });
+    const draftTarget = { scope: actionDraftAccountScope, sessionId: props.sessionId };
+    openExecutionRunDraft(actionId === REVIEW_QA_ENTRY_ID ? reviewQaStartSeed(draftTarget)
+      : { ...draftTarget, actionId: actionId as ActionId });
   };
   const latestSelect = React.useRef(select);
   latestSelect.current = select;
@@ -1499,7 +1555,12 @@ function SessionHeaderActionMenuInner(props: SessionHeaderActionMenuProps) {
   const followAnchorRef = React.useMemo(() => ({
     get current() { return followChipAnchorRef.current ?? menuAnchorRef.current; },
   }) as React.RefObject<View | null>, []);
-  const followEditor = useAccountSessionFollowEditorHost({ serverId: sessionServerId ?? null, sessionId: props.sessionId, anchorRef: followAnchorRef });
+  const followEditor = useAccountSessionFollowEditorHost({
+    serverId: sessionServerId ?? null,
+    sessionId: props.sessionId,
+    anchorRef: followAnchorRef,
+    triggerTestId: SESSION_HEADER_MENU_TRIGGER_TEST_ID,
+  });
   // A tight header (the band's measured compact fit: a narrow pane, a session column beside the editor) folds
   // Follow into ⋯, where its row stays and the editor anchors, so the title keeps its room. A phone keeps the icon.
   const headerCompact = useDetailsTabHeaderActionsCompact();
@@ -1578,7 +1639,9 @@ function SessionHeaderActionMenuInner(props: SessionHeaderActionMenuProps) {
           compact={followChipCompact}
           anchorRef={followChipAnchorRef}
           open={followEditor.open}
-          onPress={() => followEditor.openEditor({ address: { serverId: sessionServerId, sessionId: props.sessionId }, archived: session.archivedAt != null })}
+          onPress={(focusReturnRef, openerTestId) => followEditor.openEditor({
+            address: { serverId: sessionServerId, sessionId: props.sessionId }, archived: session.archivedAt != null,
+          }, focusReturnRef, openerTestId)}
         />
       ) : null}
       {followEditor.editor}
@@ -1611,7 +1674,7 @@ function SessionHeaderActionMenuInner(props: SessionHeaderActionMenuProps) {
           <SessionHeaderActionButton
             controlRef={(node) => { followEditor.triggerRef.current = node as unknown as View | null; }}
             onPress={toggle}
-            testID="session-header-action-menu-trigger"
+            testID={SESSION_HEADER_MENU_TRIGGER_TEST_ID}
             accessibilityLabel={label}
           >
             {icon}

@@ -241,6 +241,15 @@ describe('post-quantum fixed data key envelope', () => {
     expect(parseEncryptedDataKeyEnvelopeV1(selfEnvelope.subarray(0, -1))).toBeNull();
   });
 
+  it('opens a library item key only for its item ID', () => {
+    const envelope = sealEncryptedDataKeyEnvelopeV1({
+      suite: 'self', purpose: 'library-item', artifactId: 'item-b', contentRoot: root, dataKey: dek,
+      randomBytes: (length) => Uint8Array.from({ length }, (_, index) => index),
+    });
+    expect(openEncryptedDataKeyEnvelopeV1({ envelope, purpose: 'library-item', artifactId: 'item-b', contentRoot: root })).toEqual(dek);
+    expect(openEncryptedDataKeyEnvelopeV1({ envelope, purpose: 'library-item', artifactId: 'item-a', contentRoot: root })).toBeNull();
+  });
+
   it('matches the independent SELF vector and requires the admitted purpose and root', () => {
     expect(sealEncryptedDataKeyEnvelopeV1({
       suite: 'self',

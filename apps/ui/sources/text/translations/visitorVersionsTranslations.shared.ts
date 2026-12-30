@@ -1,0 +1,768 @@
+import { fillTranslation } from './fillTranslation';
+
+/** Tests with visitors and feature flags in Insights (plans agents-at-work 14 and 15). */
+export type VisitorVersionsCopy = Readonly<{
+    openDesign: string;
+    linkSession: string;
+    linkPullRequest: string;
+    linkRelease: string;
+    linkSessionNamed: string;
+    linkReleaseNamed: string;
+    putOnlineHidden: string;
+    nextMergeFirst: string;
+    nextMerged: string;
+    startOnlyWhereOnline: string;
+    nextClosed: string;
+    nextNotRead: string;
+    openDeployments: string;
+    buildAgain: string;
+    tests: string;
+    flags: string;
+    events: string;
+    newTest: string;
+    newFlag: string;
+    firstTest: string;
+    testsEmptyTitle: string;
+    testsEmptyBody: string;
+    flagsEmptyTitle: string;
+    flagsEmptyBody: string;
+    flagsPurpose: string;
+    flagsProtect: string;
+    test: string;
+    production: string;
+    waitsForStart: string;
+    running: string;
+    planned: string;
+    done: string;
+    today: string;
+    before: string;
+    original: string;
+    yourVisitors: string;
+    nobody: string;
+    everybody: string;
+    everybodyElse: string;
+    onlyBeforeStart: string;
+    share: string;
+    ofHundred: string;
+    byName: string;
+    onlyUs: string;
+    us: string;
+    giveUs: string;
+    giveUsAnd: string;
+    pullUs: string;
+    pullUsChosen: string;
+    lookFirst: string;
+    openToLook: string;
+    openOnce: string;
+    whyTeam: string;
+    start: string;
+    startTitle: string;
+    startNow: string;
+    startAnyway: string;
+    stop: string;
+    stopTitle: string;
+    stopBody: string;
+    stopKeep: string;
+    stopNote: string;
+    startedAt: string;
+    readyLine: string;
+    runningUntil: string;
+    stoppedTitle: string;
+    stoppedLine: string;
+    tryAgain: string;
+    stepMade: string;
+    stepRunning: string;
+    stepDecided: string;
+    keepsTheirs: string;
+    notCounted: string;
+    countedCloseUnavailable: string;
+    filterReadable: string;
+    filterCountAll: string;
+    filterByHand: string;
+    filterNotStarted: string;
+    byHandNote: string;
+    byHandBack: string;
+    closePending: string;
+    closePendingBody: string;
+    closeAway: string;
+    closeAwayBody: string;
+    closeOff: string;
+    closeIncomplete: string;
+    closeNone: string;
+    notCountedStart: string;
+    turnOnInsights: string;
+    noRight: string;
+    noRightNothing: string;
+    changedMeanwhile: string;
+    unavailable: string;
+    failed: string;
+    answerLost: string;
+    asksFirst: string;
+    openApproval: string;
+    turnOff: string;
+    turnOffTest: string;
+    off: string;
+    offLine: string;
+    giveTo: string;
+    giveEverybody: string;
+    giveNobody: string;
+    giveChosen: string;
+    pullEverybody: string;
+    everybodyNow: string;
+    pageNotOpened: string;
+    pullNobody: string;
+    pullShare: string;
+    pullBack: string;
+    onlyChosen: string;
+    chosen: string;
+    whoSees: string;
+    lastAskedToday: string;
+    lastAskedYesterday: string;
+    notSeenYet: string;
+    testDecides: string;
+    openTest: string;
+    environment: string;
+    sharesLabel: string;
+    evenly: string;
+    device: string;
+    missing: string;
+    copyToProduction: string;
+    inTest: string;
+    offInTest: string;
+    offFor: string;
+    offForLine: string;
+    offTestRuns: string;
+    offBackThese: string;
+    offBackAll: string;
+    startOffNow: string;
+    startOffRest: string;
+    /** Two wordings of one button, shown while there is no test yet. */
+    sampleToday: string;
+    sampleNew: string;
+    ofHundredPlain: string;
+    ofHundredSoFar: string;
+    soFar: string;
+    perVisitor: string;
+    perVisitorSoFar: string;
+    noNumbersYet: string;
+    people: string;
+    rangePeople: string;
+    countRange: string;
+    fromRange: string;
+    resWinner: string;
+    resWinners: string;
+    resClose: string;
+    resFew: string;
+    resLimitOpen: string;
+    resLimitBroken: string;
+    resUneven: string;
+    resDisplay: string;
+    resMissing: string;
+    resOrder: string;
+    descBetter: string;
+    descClose: string;
+    descFew: string;
+    descWinners: string;
+    descLimitOpen: string;
+    descLimitBroken: string;
+    descUneven: string;
+    descDisplay: string;
+    descMissing: string;
+    descOrder: string;
+    gapAllowance: string;
+    gapRetention: string;
+    gapAway: string;
+    gapRollback: string;
+    gapMove: string;
+    gapRefused: string;
+    untilYouChoose: string;
+    keep: string;
+    keepAnyway: string;
+    stay: string;
+    round: string;
+    designNotOpened: string;
+    tryLater: string;
+    roundByHand: string;
+    chosenTitle: string;
+    stayedTitle: string;
+    factSeen: string;
+    daysGone: string;
+    justStarted: string;
+    untilWithResult: string;
+    lastVisitorsLine: string;
+    visitorsPerWeek: string;
+    eachVisitors: string;
+    changePage: string;
+    newUntilYouChoose: string;
+    wholeEnds: string;
+    noTimeAnew: string;
+    closePendingNew: string;
+    closeAwayNew: string;
+    overKeepsVersions: string;
+    overKeepsToEnd: string;
+    afterLastDayWhole: string;
+    afterLastDayToEnd: string;
+    checksLimits: string;
+    descBetterLeast: string;
+    descCloseLeast: string;
+    descFewLeast: string;
+    eachVisitorsLeast: string;
+    keptName: string;
+    noDifference: string;
+    stoppedRow: string;
+    oldInCode: string;
+    takeItOut: string;
+    readyRow: string;
+    stepDesigns: string;
+    stepBuilt: string;
+    stepHidden: string;
+    peopleSoFar: string;
+    firstVisitors: string;
+    afterLastDay: string;
+    afterLastDayResults: string;
+    clearlyBetter: string;
+    clearlyBetterWhen: string;
+    keptByResults: string;
+    keptByResultsPlain: string;
+    withinLimits: string;
+    changeIt: string;
+    changeSharesHint: string;
+    shareHint: string;
+    stopHint: string;
+    pause: string;
+    pauseHint: string;
+    goOn: string;
+    goOnHint: string;
+    paused: string;
+    pausedLine: string;
+    stillEnds: string;
+    histPaused: string;
+    histResumed: string;
+    overUntilYouChoose: string;
+    moreAWeek: string;
+    moreIfItStays: string;
+    stoppedAfter: string;
+    goBack: string;
+    youChose: string;
+    withoutRelease: string;
+    valueStays: string;
+    valueStaysBody: string;
+    oneLeftInCode: string;
+    leftInCode: string;
+    oneLeftInCodeBody: string;
+    leftInCodeBody: string;
+    lookAtIt: string;
+    openPagesLater: string;
+    everybodySince: string;
+    lastAskedIn: string;
+    tryHint: string;
+    closedOthers: string;
+    ask: string;
+    asked: string;
+    askThem: string;
+    askedThem: string;
+    questionNotice: string;
+    questionNoticeUnnamed: string;
+    questionNoticeBody: string;
+    questionNoticeBodyHere: string;
+    stripedDays: string;
+    timeNotOver: string;
+    nothingCame: string;
+    theSame: string;
+    slowerBy: string;
+    fasterBy: string;
+    moreBy: string;
+    fewerBy: string;
+    canBeChance: string;
+    somewhereBetween: string;
+    firstNumbers: string;
+    phonesWere: string;
+    computersWere: string;
+    groupChance: string;
+    groupNoAnswer: string;
+    decides: string;
+    toLookAt: string;
+    measureTitle: string;
+    lessIsBetter: string;
+    byDayGiven: string;
+    notWhatDecides: string;
+    whoLabel: string;
+    phones: string;
+    computers: string;
+    tablets: string;
+    rangeOnly: string;
+    fewerVisitors: string;
+    moreVisitors: string;
+    stayedWithin: string;
+    gotWorse: string;
+    notRuledOut: string;
+    limitsToday: string;
+    limitsBefore: string;
+    limitVerdict: string;
+    ofHundredVisitors: string;
+    atMostHead: string;
+    notShown: string;
+    notShownBody: string;
+    devices: string;
+    sources: string;
+    pages: string;
+    deviceKind: string;
+    browser: string;
+    system: string;
+    cameFrom: string;
+    campaign: string;
+    cameInOn: string;
+    wentOnTo: string;
+    typedIn: string;
+    noCampaign: string;
+    leftSite: string;
+    notKnown: string;
+    partsGone: string;
+    partsUnavailable: string;
+    partsEmpty: string;
+    openInProduct: string;
+    onTheWay: string;
+    sawPage: string;
+    behindNotKept: string;
+    oneTest: string;
+    oneVersion: string;
+    wayNote: string;
+    previousVersion: string;
+    nextVersion: string;
+    furtherGoals: string;
+    limitNumber: string;
+    furtherGoalNumber: string;
+    notStartedNumbers: string;
+    tellAnswer: string;
+    tellWorse: string;
+    tellFew: string;
+    tellWorseHow: string;
+    tellAnswerWhen: string;
+    tellNothing: string;
+    tellWhere: string;
+    tellOn: string;
+    tellSaved: string;
+    tellOff: string;
+    resultNotice: string;
+    resultNoticeOver: string;
+    resultNoticeWorse: string;
+    resultNoticeWorseBody: string;
+    resultNoticeFew: string;
+    resultNoticeFewBody: string;
+    sharesHint: string;
+    anewFresh: string;
+    anewDates: string;
+    anewPeople: string;
+    anewPauseEnds: string;
+    startedAnew: string;
+    sharesSaved: string;
+    writesPending: string;
+    numbersAway: string;
+    roundApart: string;
+    roundApartBody: string;
+    checkBelow: string;
+    checkAbove: string;
+    checkOff: string;
+    checkPeople: string;
+    checkEvents: string;
+    chance: string;
+    chanceUntil: string;
+    newUntilHere: string;
+    theResult: string;
+    allNumbers: string;
+    goalSentence: string;
+    goal: string;
+    searchEvents: string;
+    perWeek: string;
+    addEvent: string;
+    addEventBody: string;
+    whatCounted: string;
+    pointAtIt: string;
+    pointAtItBody: string;
+    orSayIt: string;
+    sayEvent: string;
+    countedOne: string;
+    drawnAsk: string;
+    drawnSending: string;
+    drawnTotal: string;
+    drawnPay: string;
+    onlyServer: string;
+    onlyServerBody: string;
+    pressedPay: string;
+    moneyThere: string;
+    serverAdds: string;
+    ordinaryChange: string;
+    letAgentAdd: string;
+    countOnServerPrompt: string;
+    countInCodePrompt: string;
+    countLabel: string;
+    countOnce: string;
+    countOften: string;
+    withinLabel: string;
+    onlyWhen: string;
+    anyOfThem: string;
+    lengthReading: string;
+    lengthUnknown: string;
+    lengthPick: string;
+    lengthLong: string;
+    lengthDates: string;
+    lengthShorter: string;
+    howSmall: string;
+    insteadOf: string;
+    forEach: string;
+    hairBetter: string;
+    lotBetter: string;
+    smallerTakesMore: string;
+    startAndRun: string;
+    startsNow: string;
+    howLong: string;
+    asLongAsNeeded: string;
+    onlyOneNew: string;
+    countInstead: string;
+    lineWho: string;
+    whoSentence: string;
+    allOfThem: string;
+    spreadEven: string;
+    spreadUneven: string;
+    fewNew: string;
+    lineAlso: string;
+    nothingElse: string;
+    lineLimits: string;
+    somethingElse: string;
+    atMostFewer: string;
+    atMostMore: string;
+    atMostSlower: string;
+    lineEnd: string;
+    youChoose: string;
+    youChooseBody: string;
+    byResults: string;
+    byResultsBody: string;
+    lineKnow: string;
+    deviceShort: string;
+    knowEnd: string;
+    newGetToday: string;
+    knowMessage: string;
+    knowNumbers: string;
+    knowRobots: string;
+    knowOwn: string;
+    knowFirst: string;
+    overlap: string;
+    limitTooFew: string;
+    keepsTooShort: string;
+    newOne: string;
+    all: string;
+    askAgent: string;
+    canGoBody: string;
+    changeValue: string;
+    closePile: string;
+    everybodySeesIt: string;
+    filterPerson: string;
+    filterState: string;
+    histCreated: string;
+    histKept: string;
+    histOff: string;
+    histOther: string;
+    histStarted: string;
+    histStopped: string;
+    histValue: string;
+    inTheCode: string;
+    keepOnPurpose: string;
+    keptOnPurpose: string;
+    noFlagFound: string;
+    nobodySeesIt: string;
+    notANumber: string;
+    notInCode: string;
+    removeFromCode: string;
+    removePrompt: string;
+    askPrompt: string;
+    onThePage: string;
+    changeOnPage: string;
+    lookAsVisitor: string;
+    lookAsThey: string;
+    keptHere: string;
+    everybodyOnPage: string;
+    compareToday: string;
+    makePartOfCode: string;
+    partOfCodeSub: string;
+    partOfCodeBody: string;
+    partOfCodeNote: string;
+    leaveAsItIs: string;
+    doIt: string;
+    staysOnPage: string;
+    staysOnPageBody: string;
+    partOfCodePrompt: string;
+    partOfCodeRefused: string;
+    partOfCodeAway: string;
+    searchFlags: string;
+    seeThem: string;
+    showAll: string;
+    showAllFlags: string;
+    someSeeIt: string;
+    somebody: string;
+    somebodyAdd: string;
+    somebodyBody: string;
+    somebodyElse: string;
+    appKey: string;
+    appKeyPurpose: string;
+    appKeyStays: string;
+    appKeyName: string;
+    appKeyReady: string;
+    appKeyOnce: string;
+    appKeyCopy: string;
+    appKeyStep: string;
+    appKeyCopyCode: string;
+    appKeyNew: string;
+    appKeyMake: string;
+    appGroups: string;
+    appGroupsLine: string;
+    appGroupsSetUp: string;
+    tryWithVisitors: string;
+    unchangedBody: string;
+    waitsForYou: string;
+    whoChanged: string;
+    whyAnybody: string;
+    whyEverybody: string;
+    whyNoRule: string;
+    whyOff: string;
+    whyPage: string;
+    whyPerson: string;
+    whyPersonId: string;
+    whyGroups: string;
+    whySomebody: string;
+    whyTest: string;
+    whyThis: string;
+    takeOut: string;
+    whyGroup: string;
+    whyRan: string;
+    canGo: string;
+    quietFor: string;
+    chooseTitle: string;
+    keepNowTitle: string;
+    keepNowBody: string;
+    stayNowTitle: string;
+    stayNowBody: string;
+    runsWith: string;
+    notPublished: string;
+    pagesKeptTitle: string;
+    pagesKeptBody: string;
+    draftPurpose: string;
+    draftTitle: string;
+    draftSentence: string;
+    draftName: string;
+    draftChangedMeanwhile: string;
+    notRead: string;
+    groupsNotRead: string;
+    unchanged: string;
+    whyShare: string;
+    closedTitle: string;
+    closedAsk: string;
+    closedAskSeveral: string;
+    closedAskAnybody: string;
+    closedShort: string;
+    eventsPurpose: string;
+    eventsEmptyTitle: string;
+    eventsEmptyBody: string;
+    noEventFound: string;
+    countsFromNow: string;
+    firstComes: string;
+    noneThisWeek: string;
+    pointAgain: string;
+    searchTests: string;
+    filterTestState: string;
+    noTestFound: string;
+    audienceNow: string;
+    audienceThen: string;
+    chosenKeep: string;
+    staysAsIs: string;
+    removalTitle: string;
+    removalBody: string;
+    removalNote: string;
+    removalGo: string;
+    codeAway: string;
+    lastOne: string;
+    usedMore: string;
+    partMissing: string;
+    eventPageview: string;
+    partGone: string;
+    firstArrived: string;
+    useInTest: string;
+    testCount: string;
+    eventsEmptyCode: string;
+    eventsSomeMissing: string;
+    eventsOlder: string;
+    eventsOlderBody: string;
+    eventsOff: string;
+    changeShares: string;
+    changeSharesBody: string;
+    startAnew: string;
+    anewTitle: string;
+    anewBody: string;
+    tellMe: string;
+    shareTest: string;
+}>;
+
+export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
+    return {
+        visitorVersions: {
+            ...copy,
+            share: fillTranslation<{ percent: string }>(copy.share),
+            ofHundred: fillTranslation<{ count: number }>(copy.ofHundred),
+            startedAt: fillTranslation<{ when: string }>(copy.startedAt),
+            runningUntil: fillTranslation<{ last: string; result: string }>(copy.runningUntil),
+            stoppedLine: fillTranslation<{ when: string }>(copy.stoppedLine),
+            giveTo: fillTranslation<{ count: number }>(copy.giveTo),
+            ask: fillTranslation<{ name: string }>(copy.ask),
+            asked: fillTranslation<{ name: string }>(copy.asked),
+            questionNotice: fillTranslation<{ name: string; change: string }>(copy.questionNotice),
+            questionNoticeUnnamed: fillTranslation<{ change: string }>(copy.questionNoticeUnnamed),
+            questionNoticeBody: fillTranslation<{ environment: string }>(copy.questionNoticeBody),
+            stillEnds: fillTranslation<{ day: string }>(copy.stillEnds),
+            giveUsAnd: fillTranslation<{ name: string }>(copy.giveUsAnd),
+            pullShare: fillTranslation<{ count: number }>(copy.pullShare),
+            testDecides: fillTranslation<{ environment: string }>(copy.testDecides),
+            appKeyStays: fillTranslation<{ environment: string }>(copy.appKeyStays),
+            appKeyName: fillTranslation<{ environment: string }>(copy.appKeyName),
+            environment: fillTranslation<{ name: string }>(copy.environment),
+            filterReadable: fillTranslation<{ condition: string }>(copy.filterReadable),
+            sharesLabel: fillTranslation<{ left: string; right: string }>(copy.sharesLabel),
+            noRight: fillTranslation<{ environment: string }>(copy.noRight),
+            whoSees: fillTranslation<{ name: string }>(copy.whoSees),
+            people: fillTranslation<{ people: string }>(copy.people),
+            rangePeople: fillTranslation<{ low: string; high: string; people: string }>(copy.rangePeople),
+            countRange: fillTranslation<{ count: string; people: string; low: string; high: string }>(copy.countRange),
+            fromRange: fillTranslation<{ people: string; low: string; high: string }>(copy.fromRange),
+            linkSessionNamed: fillTranslation<{ title: string }>(copy.linkSessionNamed),
+            linkReleaseNamed: fillTranslation<{ title: string }>(copy.linkReleaseNamed),
+            resWinner: fillTranslation<{ version: string }>(copy.resWinner),
+            resWinners: fillTranslation<{ versions: string }>(copy.resWinners),
+            resLimitOpen: fillTranslation<{ version: string }>(copy.resLimitOpen),
+            resLimitBroken: fillTranslation<{ version: string }>(copy.resLimitBroken),
+            resDisplay: fillTranslation<{ version: string }>(copy.resDisplay),
+            descBetter: fillTranslation<{ goal: string; now: string; before: string; people: string }>(copy.descBetter),
+            descClose: fillTranslation<{ goal: string; now: string; before: string; people: string }>(copy.descClose),
+            descFew: fillTranslation<{ people: string }>(copy.descFew),
+            descWinners: fillTranslation<{ version: string }>(copy.descWinners),
+            descLimitOpen: fillTranslation<{ limit: string }>(copy.descLimitOpen),
+            descLimitBroken: fillTranslation<{ limit: string }>(copy.descLimitBroken),
+            gapAllowance: fillTranslation<{ since: string }>(copy.gapAllowance),
+            gapRetention: fillTranslation<{ since: string }>(copy.gapRetention),
+            gapAway: fillTranslation<{ since: string }>(copy.gapAway),
+            gapRollback: fillTranslation<{ since: string }>(copy.gapRollback),
+            gapMove: fillTranslation<{ since: string }>(copy.gapMove),
+            gapRefused: fillTranslation<{ since: string }>(copy.gapRefused),
+            keep: fillTranslation<{ version: string }>(copy.keep),
+            keepAnyway: fillTranslation<{ version: string }>(copy.keepAnyway),
+            round: fillTranslation<{ version: string }>(copy.round),
+            chosenTitle: fillTranslation<{ version: string }>(copy.chosenTitle),
+            factSeen: fillTranslation<{ who: string }>(copy.factSeen),
+            chanceUntil: fillTranslation<{ result: string }>(copy.chanceUntil),
+            goalSentence: fillTranslation<{ goal: string; count: string; time: string }>(copy.goalSentence),
+            perWeek: fillTranslation<{ count: string }>(copy.perWeek),
+            onlyWhen: fillTranslation<{ condition: string }>(copy.onlyWhen),
+            lengthLong: fillTranslation<{ time: string }>(copy.lengthLong),
+            lengthDates: fillTranslation<{ last: string; result: string }>(copy.lengthDates),
+            insteadOf: fillTranslation<{ before: string }>(copy.insteadOf),
+            smallerTakesMore: fillTranslation<{ people: string }>(copy.smallerTakesMore),
+            startAndRun: fillTranslation<{ start: string; time: string }>(copy.startAndRun),
+            countInstead: fillTranslation<{ goal: string }>(copy.countInstead),
+            whoSentence: fillTranslation<{ who: string; part: string }>(copy.whoSentence),
+            atMostFewer: fillTranslation<{ value: string }>(copy.atMostFewer),
+            atMostMore: fillTranslation<{ value: string }>(copy.atMostMore),
+            atMostSlower: fillTranslation<{ value: string }>(copy.atMostSlower),
+            overlap: fillTranslation<{ name: string }>(copy.overlap),
+            limitNumber: fillTranslation<{ number: string }>(copy.limitNumber),
+            furtherGoalNumber: fillTranslation<{ number: string }>(copy.furtherGoalNumber),
+            limitTooFew: fillTranslation<{ limit: string; can: string }>(copy.limitTooFew),
+            keepsTooShort: fillTranslation<{ time: string }>(copy.keepsTooShort),
+            closedTitle: fillTranslation<{ environment: string }>(copy.closedTitle),
+            closedAsk: fillTranslation<{ names: string; environment: string }>(copy.closedAsk),
+            closedAskSeveral: fillTranslation<{ names: string; environment: string }>(copy.closedAskSeveral),
+            lastOne: fillTranslation<{ when: string }>(copy.lastOne),
+            usedMore: fillTranslation<{ count: number }>(copy.usedMore),
+            testCount: fillTranslation<{ count: number }>(copy.testCount),
+            partMissing: fillTranslation<{ address: string; when: string }>(copy.partMissing),
+            takeOut: fillTranslation<{ name: string }>(copy.takeOut),
+            whyGroup: fillTranslation<{ group: string }>(copy.whyGroup),
+            whyRan: fillTranslation<{ when: string }>(copy.whyRan),
+            removePrompt: fillTranslation<{ flags: string }>(copy.removePrompt),
+            askPrompt: fillTranslation<{ flags: string }>(copy.askPrompt),
+            partOfCodePrompt: fillTranslation<{ name: string; key: string; path: string }>(copy.partOfCodePrompt),
+            offFor: fillTranslation<{ who: string }>(copy.offFor),
+            offForLine: fillTranslation<{ who: string }>(copy.offForLine),
+            canGo: fillTranslation<{ count: number }>(copy.canGo),
+            quietFor: fillTranslation<{ days: number }>(copy.quietFor),
+            keepNowTitle: fillTranslation<{ version: string }>(copy.keepNowTitle),
+            keepNowBody: fillTranslation<{ version: string }>(copy.keepNowBody),
+            runsWith: fillTranslation<{ who: string }>(copy.runsWith),
+            pagesKeptTitle: fillTranslation<{ environment: string }>(copy.pagesKeptTitle),
+            pagesKeptBody: fillTranslation<{ environment: string }>(copy.pagesKeptBody),
+            draftPurpose: fillTranslation<{ environment: string }>(copy.draftPurpose),
+            unchanged: fillTranslation<{ count: number }>(copy.unchanged),
+            daysGone: fillTranslation<{ gone: string | number; all: string | number }>(copy.daysGone),
+            untilWithResult: fillTranslation<{ last: string }>(copy.untilWithResult),
+            lastVisitorsLine: fillTranslation<{ last: string; result: string }>(copy.lastVisitorsLine),
+            visitorsPerWeek: fillTranslation<{ count: string | number }>(copy.visitorsPerWeek),
+            eachVisitors: fillTranslation<{ people: string }>(copy.eachVisitors),
+            noTimeAnew: fillTranslation<{ end: string }>(copy.noTimeAnew),
+            wholeEnds: fillTranslation<{ end: string }>(copy.wholeEnds),
+            overKeepsToEnd: fillTranslation<{ end: string }>(copy.overKeepsToEnd),
+            overKeepsVersions: fillTranslation<{ end: string }>(copy.overKeepsVersions),
+            afterLastDayToEnd: fillTranslation<{ last: string; end: string }>(copy.afterLastDayToEnd),
+            afterLastDayWhole: fillTranslation<{ last: string; end: string }>(copy.afterLastDayWhole),
+            checksLimits: fillTranslation<{ limits: string }>(copy.checksLimits),
+            descBetterLeast: fillTranslation<{ goal: string; now: string; before: string; people: string }>(copy.descBetterLeast),
+            descCloseLeast: fillTranslation<{ goal: string; now: string; before: string; people: string }>(copy.descCloseLeast),
+            descFewLeast: fillTranslation<{ people: string }>(copy.descFewLeast),
+            eachVisitorsLeast: fillTranslation<{ people: string }>(copy.eachVisitorsLeast),
+            keptName: fillTranslation<{ name: string }>(copy.keptName),
+            peopleSoFar: fillTranslation<{ people: string }>(copy.peopleSoFar),
+            afterLastDay: fillTranslation<{ last: string }>(copy.afterLastDay),
+            afterLastDayResults: fillTranslation<{ last: string }>(copy.afterLastDayResults),
+            clearlyBetter: fillTranslation<{ version: string }>(copy.clearlyBetter),
+            keptByResults: fillTranslation<{ version: string }>(copy.keptByResults),
+            keptByResultsPlain: fillTranslation<{ version: string }>(copy.keptByResultsPlain),
+            withinLimits: fillTranslation<{ limits: string }>(copy.withinLimits),
+            moreAWeek: fillTranslation<{ count: string | number }>(copy.moreAWeek),
+            moreIfItStays: fillTranslation<{ goal: string; count: string | number }>(copy.moreIfItStays),
+            stoppedAfter: fillTranslation<{ gone: string | number; all: string | number }>(copy.stoppedAfter),
+            youChose: fillTranslation<{ version: string }>(copy.youChose),
+            valueStays: fillTranslation<{ version: string }>(copy.valueStays),
+            leftInCode: fillTranslation<{ count: string | number }>(copy.leftInCode),
+            everybodySince: fillTranslation<{ when: string }>(copy.everybodySince),
+            lastAskedIn: fillTranslation<{ environment: string }>(copy.lastAskedIn),
+            closedOthers: fillTranslation<{ environment: string }>(copy.closedOthers),
+            slowerBy: fillTranslation<{ amount: string }>(copy.slowerBy),
+            fasterBy: fillTranslation<{ amount: string }>(copy.fasterBy),
+            moreBy: fillTranslation<{ amount: string }>(copy.moreBy),
+            fewerBy: fillTranslation<{ amount: string }>(copy.fewerBy),
+            somewhereBetween: fillTranslation<{ high: string; low: string }>(copy.somewhereBetween),
+            phonesWere: fillTranslation<{ before: string; now: string; version: string }>(copy.phonesWere),
+            computersWere: fillTranslation<{ before: string; now: string; version: string }>(copy.computersWere),
+            measureTitle: fillTranslation<{ goal: string; per: string }>(copy.measureTitle),
+            rangeOnly: fillTranslation<{ high: string; low: string }>(copy.rangeOnly),
+            fewerVisitors: fillTranslation<{ amount: string }>(copy.fewerVisitors),
+            moreVisitors: fillTranslation<{ amount: string }>(copy.moreVisitors),
+            limitsToday: fillTranslation<{ version: string }>(copy.limitsToday),
+            limitsBefore: fillTranslation<{ version: string }>(copy.limitsBefore),
+            limitVerdict: fillTranslation<{ limit: string; verdict: string }>(copy.limitVerdict),
+            anewDates: fillTranslation<{ before: string; end: string; result: string }>(copy.anewDates),
+            anewPeople: fillTranslation<{ people: string }>(copy.anewPeople),
+            roundApart: fillTranslation<{ from: string; to: string }>(copy.roundApart),
+            roundApartBody: fillTranslation<{ people: string }>(copy.roundApartBody),
+            checkBelow: fillTranslation<{ goal: string; limit: string }>(copy.checkBelow),
+            checkAbove: fillTranslation<{ goal: string; limit: string }>(copy.checkAbove),
+            checkOff: fillTranslation<{ goal: string }>(copy.checkOff),
+            checkPeople: fillTranslation<{ environment: string }>(copy.checkPeople),
+            checkEvents: fillTranslation<{ environment: string }>(copy.checkEvents),
+            tellWorseHow: fillTranslation<{ limits: string }>(copy.tellWorseHow),
+            tellAnswerWhen: fillTranslation<{ day: string }>(copy.tellAnswerWhen),
+            resultNotice: fillTranslation<{ change: string }>(copy.resultNotice),
+            resultNoticeWorse: fillTranslation<{ change: string }>(copy.resultNoticeWorse),
+            resultNoticeFew: fillTranslation<{ change: string }>(copy.resultNoticeFew),
+            whyShare: fillTranslation<{ count: number }>(copy.whyShare),
+            drawnTotal: fillTranslation<{ amount: string }>(copy.drawnTotal),
+            countOnServerPrompt: fillTranslation<{ sentence: string }>(copy.countOnServerPrompt),
+            countInCodePrompt: fillTranslation<{ meaning: string; name: string; address: string }>(copy.countInCodePrompt),
+        },
+    } as const;
+}

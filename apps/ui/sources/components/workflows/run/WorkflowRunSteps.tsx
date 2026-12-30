@@ -3,7 +3,7 @@ import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import type { JsonValue} from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowDefinitionV1} from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowMaterializedLeafV1} from '@happier-dev/protocol/workflows/workflowDefinitionV1';
-import type { WorkflowInvocationPathV1, WorkflowProgressEnvelopeV1, WorkflowRunInvocationIndexV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { isWorkflowInvocationInAttentionV1, type WorkflowInvocationPathV1, type WorkflowProgressEnvelopeV1, type WorkflowRunInvocationIndexV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { workflowDefinitionInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { resolveWorkflowAcceptedStepSelectionV1, WorkflowStepSelectionErrorV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
@@ -19,10 +19,10 @@ import type { WorkflowDocumentStepSlots } from '@/components/workflows/editor/wo
 import { WorkflowLifecycleStatus } from '@/components/workflows/presentation/WorkflowLifecycleStatus';
 import { formatWorkflowInvocationElapsedLabel } from '@/components/workflows/presentation/workflowUsagePresentation';
 import {
-    WORKFLOW_ATTENTION_LIFECYCLES,
     describeWorkflowInvocationAttempt,
     workflowLifecycleAwaitsDecision,
     type WorkflowInvocationLifecycleContext,
+    type WorkflowRecordedStatus,
 } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { isTerminalWorkflowInvocationLifecycle } from '@/components/work/status/resolveWorkStatusTone';
 import { Text } from '@/components/ui/text/Text';
@@ -38,7 +38,6 @@ import { useActionFieldOptionsForMachine } from '@/components/sessions/actions/u
 import type { WorkflowInvocationStructureEntry } from './workflowInvocationStructure';
 import { listWorkflowReusedFlowNodeIds, readWorkflowLoopOccurrenceItem, walkWorkflowInvocationAncestry } from './workflowInvocationStructure';
 import { workflowRunStyles as styles } from './workflowRunStyles';
-import type { WorkflowReviewerStatus } from './workflowRunReviewResult';
 
 type StepOccurrenceFact = Readonly<{
     invocation: WorkflowRunInvocationIndexV1;
@@ -65,7 +64,7 @@ const EMPTY_DROPDOWN_ITEMS: readonly never[] = Object.freeze([]);
 const ignoreDocumentEdit = () => {};
 
 export const WorkflowRunOccurrenceSelector = React.memo(function WorkflowRunOccurrenceSelector(props: Readonly<{
-    reviewerStatus?: WorkflowReviewerStatus;
+    recordedStatuses?: ReadonlyMap<string, WorkflowRecordedStatus>;
     invocationStatusContext?: WorkflowInvocationLifecycleContext;
     invocations: readonly WorkflowRunInvocationIndexV1[];
     selectedInvocationId: string | null;
@@ -98,10 +97,10 @@ export const WorkflowRunOccurrenceSelector = React.memo(function WorkflowRunOccu
                 title: props.label(invocation),
                 checked: invocation.id === props.selectedInvocationId,
                 rightElement: <>{elapsed === null ? null : <Text style={styles.provenance}>{elapsed}</Text>}
-                    <WorkflowLifecycleStatus lifecycle={invocation.lifecycle} presentation={props.reviewerStatus} blockKind={props.blockKind} context={props.invocationStatusContext} chrome="plain" /></>,
+                    <WorkflowLifecycleStatus lifecycle={invocation.lifecycle} presentation={props.recordedStatuses?.get(invocation.id)} blockKind={props.blockKind} context={props.invocationStatusContext} chrome="plain" /></>,
             };
         });
-    }, [open, props.blockKind, props.invocationStatusContext, props.invocations, props.label, props.progressById, props.reviewerStatus, props.selectedInvocationId, props.testIDPrefix]);
+    }, [open, props.blockKind, props.invocationStatusContext, props.invocations, props.label, props.progressById, props.recordedStatuses, props.selectedInvocationId, props.testIDPrefix]);
     return <DropdownMenu open={open} onOpenChange={setOpen} items={items}
         selectedId={props.selectedInvocationId}
         onSelect={(id) => { setOpen(false); props.onSelectInvocation(id); }}
@@ -120,11 +119,11 @@ export const WorkflowRunOccurrenceSelector = React.memo(function WorkflowRunOccu
  * step is its conversation, a workflow call is its own run, and an Action or Wait its details.
  */
 function describeWorkflowOpenWorkLabel(input: Readonly<{
-    lifecycle: WorkflowRunInvocationIndexV1['lifecycle'];
+    needsAttention: boolean;
     blockKind: string | null;
     selected: boolean;
 }>): string {
-    if (WORKFLOW_ATTENTION_LIFECYCLES.includes(input.lifecycle)) {
+    if (input.needsAttention) {
         return input.selected ? t('workflows.run.reviewing') : t('workflows.run.review');
     }
     if (input.blockKind === 'step') return t('workflows.run.openConversation');
@@ -141,7 +140,7 @@ const EMPTY_WORKFLOW_VALIDATION: WorkflowDraftValidation = Object.freeze({
 
 /** Frozen Run document, presented by the same recursive owner as authoring. */
 export function WorkflowRunSteps(props: Readonly<{
-    reviewerStatuses?: ReadonlyMap<string, WorkflowReviewerStatus>;
+    recordedStatuses?: ReadonlyMap<string, WorkflowRecordedStatus>;
     invocationStatusContext?: WorkflowInvocationLifecycleContext;
     runId: string;
     /** The Run owner's settled label for a leaf absent from complete history. */
@@ -173,7 +172,7 @@ export function WorkflowRunSteps(props: Readonly<{
     const workflowPath = props.workflowPath ?? EMPTY_WORKFLOW_PATH;
     const scopeKey = resolveWorkflowFlowScopedNodeId('$root', workflowPath);
     const sourceKey = props.sourceKey ?? '$root';
-    const presentEngine = useRoleEnginePresentation(props.serverId, { namesDefault: false });
+    const presentEngine = useRoleEnginePresentation(props.serverId, { recorded: true });
     const draft = React.useMemo(() => buildWorkflowEditorDraftFromDefinition({
         draftId: `run:${props.runId}:${scopeKey}`, name: '', definition: props.definition,
     }), [props.definition, props.runId, scopeKey]);
@@ -222,7 +221,7 @@ export function WorkflowRunSteps(props: Readonly<{
         ? selectedEntry.blockId : null;
     const presentationContext = React.useMemo(() => ({}), [draft, acceptedByBlockId, props.frozenChildren,
         props.sessionDisplayLabelsById, presentEngine, props.invocationStatusContext,
-        props.runId, props.machineId, props.serverId, props.testIDPrefix, props.notStartedLabel, props.reviewerStatuses, sourceKey, preferredLanguage]);
+        props.runId, props.machineId, props.serverId, props.testIDPrefix, props.notStartedLabel, props.recordedStatuses, sourceKey, preferredLanguage]);
     const [previousPresentations] = React.useState(() => ({ current: new Map<string, StepPresentation>() }));
     const { byBlock, factsByBlock } = React.useMemo(() => {
         const byBlock = new Map<string, WorkflowRunInvocationIndexV1[]>();
@@ -326,6 +325,7 @@ export function WorkflowRunSteps(props: Readonly<{
             const choices: readonly Pick<WorkflowMaterializedLeafV1, 'selection' | 'participant' | 'role'>[] = exactSelection
                 ? [exactSelection] : progress && (leaf?.participantBindings || leaf?.engineBindings || leaf?.sessionBindings)
                     ? [] : participantChoices ?? leaf?.engineBindings?.selections ?? (leaf ? [leaf] : []);
+            const executionSessionLabel = sessionId === null ? undefined : props.sessionDisplayLabelsById?.get(sessionId);
             const identities = choices.map(choice => {
                 const { agentTarget: target } = choice.selection;
                 const modelId = readAuthoredSessionModelRef(choice.selection)?.modelId;
@@ -337,23 +337,23 @@ export function WorkflowRunSteps(props: Readonly<{
                         ?? t('session.collaboration.discussion.participants.session') : null;
                 // A continued Session need not carry an Agent selection or a participant binding.
                 // Its exact execution correspondence can still name the conversation that ran.
-                const sessionLabel = participantSessionLabel ?? (choice.role === undefined && target == null && sessionId !== null
-                    ? props.sessionDisplayLabelsById?.get(sessionId) : null);
+                const sessionLabel = participantSessionLabel ?? (choice.role === undefined && target == null ? executionSessionLabel : undefined);
                 const roleName = choice.role ? roleDisplayName(choice.role) : undefined;
                 const name = sessionLabel ?? roleName ?? engine?.label ?? t('workflows.input.unavailable');
                 return { target, modelId, name,
                     label: sessionLabel ?? ([roleName, engine?.label].filter(Boolean).join(' · ') || name) };
             });
+            const chosenSpeaker = identities.length === 0 ? executionSessionLabel : undefined;
             const enginePresentation = leaf === undefined ? undefined : {
                 agentType: identities.length === 1 ? resolveSessionAuthoringAgentId({ agentTarget: identities[0]!.target }) ?? undefined : undefined,
-                agentLabel: [...new Set(identities.map(identity => identity.name))].join(', ') || t('workflows.input.unavailable'),
-                engineLabel: [...new Set(identities.map(identity => identity.label))].join(', ') || t('workflows.input.unavailable'),
+                agentLabel: [...new Set(identities.map(identity => identity.name))].join(', ') || chosenSpeaker || t('workflows.input.unavailable'),
+                engineLabel: [...new Set(identities.map(identity => identity.label))].join(', ') || chosenSpeaker || t('workflows.input.unavailable'),
                 modelMode: identities.length === 1 ? identities[0]!.modelId : undefined,
             };
             const elapsed = formatWorkflowInvocationElapsedLabel(progress?.timing);
             // The single occurrence opens from the step's footer, worded for what it opens (lab
             // run-A_steps "Open conversation", "Review"), instead of a bare "Attempt 1" line.
-            const onlyNeedsYou = only !== null && WORKFLOW_ATTENTION_LIFECYCLES.includes(only.lifecycle);
+            const onlyNeedsYou = only !== null && isWorkflowInvocationInAttentionV1(only);
             const openWork = only === null ? null : <HappierPressable
                 testID={`${props.testIDPrefix}-occurrence-${only.id}`}
                 accessibilityRole="button"
@@ -365,7 +365,7 @@ export function WorkflowRunSteps(props: Readonly<{
                 <Text style={onlyNeedsYou ? styles.action : styles.quietAction}>{[
                     onlyEntry === undefined ? null : props.occurrenceLabel(onlyEntry),
                     onlyAttempt?.retried === true ? onlyAttempt.label : null,
-                    describeWorkflowOpenWorkLabel({ lifecycle: only.lifecycle, blockKind: block?.kind ?? null, selected: only.id === props.selectedInvocationId }),
+                    describeWorkflowOpenWorkLabel({ needsAttention: onlyNeedsYou, blockKind: block?.kind ?? null, selected: only.id === props.selectedInvocationId }),
                 ].filter(Boolean).join(' · ')}</Text>
             </HappierPressable>;
             const slots: WorkflowDocumentStepSlots = {
@@ -380,11 +380,11 @@ export function WorkflowRunSteps(props: Readonly<{
                     : <>
                     {elapsed === null ? null : <Text style={styles.provenance}>{elapsed}</Text>}
                     <WorkflowLifecycleStatus lifecycle={displayedOccurrence.lifecycle} blockKind={block?.kind ?? null} context={props.invocationStatusContext}
-                        presentation={props.reviewerStatuses?.get(blockId)}
-                        markerOnly={!props.reviewerStatuses?.has(blockId) && workflowLifecycleAwaitsDecision(displayedOccurrence.lifecycle)} />
+                        presentation={props.recordedStatuses?.get(displayedOccurrence.id)}
+                        markerOnly={!props.recordedStatuses?.has(displayedOccurrence.id) && workflowLifecycleAwaitsDecision(displayedOccurrence.lifecycle)} />
                 </>,
                 occurrenceSelector: occurrences.length > 1 ? <WorkflowRunOccurrenceSelector
-                    reviewerStatus={props.reviewerStatuses?.get(blockId)}
+                    recordedStatuses={props.recordedStatuses}
                     invocations={occurrences} selectedInvocationId={selected?.id ?? null}
                     onSelectInvocation={selectInvocation} label={label} blockKind={block?.kind ?? null} testIDPrefix={`${props.testIDPrefix}-${blockId}`}
                     progressById={props.progressById}

@@ -52,6 +52,8 @@ const LOCKED_REASON_KEYS = {
     content_unreadable: 'machine.lockedReason.unreadable',
     recipient_key_pending: 'machines.destinations.pendingKey',
     recipient_access_refused: 'common.unavailable',
+    // An end-to-end encrypted Machine lent to an Account that isn't encrypted, so nothing can open it there.
+    recipient_encryption_incompatible: 'machine.lockedReason.accountNotEncrypted',
     // Shared Plain details are not share-safe yet; only the owner's publication fixes it, never a key.
     content_unpublished: 'machine.lockedReason.unpublished',
     // Reserved to the owner (custodian); Can manage does not include it.
@@ -74,14 +76,16 @@ export function isMachineDisplayHydrating(machine: MachineNameInput): boolean {
 
 /**
  * Why this device cannot read a locked machine, as the row's reason line; `null` for a readable one.
- * The wording follows the reason sync recorded when it locked the Machine.
+ * The wording follows the reason sync recorded when it locked the Machine. The Machine's own `page` has room to
+ * also say what helps, where the person can do something about it.
  */
-export function describeMachineLockedReason(machine: MachineNameInput | null | undefined): string | null {
+export function describeMachineLockedReason(machine: MachineNameInput | null | undefined, surface: 'row' | 'page' = 'row'): string | null {
     if (!machine || machine.absence || !isMachineLocked(machine)) return null;
     const reason = machine.availability?.reason;
     if (reason === MACHINE_OWNER_SHARE_REQUIRED) {
         return describeMachineOwnerShareRequired(machine.access?.custodian.displayName);
     }
+    if (surface === 'page' && reason === 'recipient_encryption_incompatible') return t('machine.lockedReason.accountNotEncryptedHelp');
     const key = reason && reason in LOCKED_REASON_KEYS
         ? LOCKED_REASON_KEYS[reason as keyof typeof LOCKED_REASON_KEYS]
         : LOCKED_REASON_KEYS.content_unreadable;

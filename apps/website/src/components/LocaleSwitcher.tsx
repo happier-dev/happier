@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 
-import { LOCALE_META, pathForLocale, useI18n } from '../i18n';
+import { LOCALE_META, pathForLocale, rememberLocaleChoice, useI18n, useLocationHash } from '../i18n';
 import { useTheme } from '../islands/themeStore';
 
 /**
@@ -35,6 +35,7 @@ import { useTheme } from '../islands/themeStore';
  */
 export function LocaleSwitcher() {
     const { locale: current, path, availableLocales } = useI18n();
+    const hash = useLocationHash();
     const { theme } = useTheme();
     const isDark = theme === 'dark';
     const ref = useRef<HTMLDetailsElement | null>(null);
@@ -98,7 +99,7 @@ export function LocaleSwitcher() {
                     return (
                         <a
                             key={locale}
-                            href={pathForLocale(locale, path)}
+                            href={pathForLocale(locale, path, hash)}
                             // hreflang is not decoration: it tells a crawler what
                             // is on the other end before it follows, which is what
                             // makes this a language annotation rather than ten
@@ -107,7 +108,11 @@ export function LocaleSwitcher() {
                             lang={meta.htmlLang}
                             role="menuitem"
                             aria-current={isCurrent ? 'true' : undefined}
-                            onClick={() => setOpen(false)}
+                            onClick={() => {
+                                rememberLocaleChoice(locale);
+                                if (ref.current) ref.current.open = false;
+                                setOpen(false);
+                            }}
                             className="flex items-center justify-between gap-3 rounded-xl px-3 py-2 text-[14px] transition-opacity hover:opacity-100"
                             style={{
                                 color: 'var(--fg)',

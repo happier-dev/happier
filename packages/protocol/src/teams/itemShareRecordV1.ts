@@ -137,6 +137,14 @@ export function editItemShareV1(document: ItemSharesV1, id: string, change: (ent
   return { ...document, items: editEntry(document.items, { id, ...(folderId ? { folderId, ...listed(shown) } : {}), audience }, !!folderId) };
 }
 
+export function removeItemTeamAudiencesV1(document: ItemSharesV1, ids: ReadonlySet<string>): ItemSharesV1 {
+  return { ...document, items: document.items.flatMap(item => {
+    if (!ids.has(item.id) || (!item.audience.teamIds.length && !item.audience.groupIds.length)) return [item];
+    const audience = { ...item.audience, teamIds: [], groupIds: [] };
+    return item.folderId || !isEmptyItemShareAudienceV1(audience) ? [{ ...item, audience }] : [];
+  }) };
+}
+
 export function editSharedFolderV1(document: ItemSharesV1, id: string, change: (entry: SharedFolderEntryV1) => SharedFolderEntryV1): ItemSharesV1 {
   const { id: _id, ...entry } = document.folders?.find(folder => folder.id === id) ?? { id, audience: EMPTY_ITEM_SHARE_AUDIENCE_V1 };
   const { parentId, shown, audience } = change(entry);

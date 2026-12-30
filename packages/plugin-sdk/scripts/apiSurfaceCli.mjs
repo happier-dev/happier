@@ -23,6 +23,7 @@ import ts from 'typescript';
 
 import {
   API_SURFACE_REALMS,
+  SDK_BROWSER_SPLIT_SPECIFIERS,
   apiSurfaceEntrypointBrowserRuntimeTarget,
   apiSurfaceEntrypointBrowserSourceModule,
   createApiSurfaceGenerationPlan,
@@ -2329,7 +2330,7 @@ async function discoverPublicationSpecs({ packageRoot, physicalPackageRoot }) {
 
 /**
  * Reads everything package source publishes: its author-owned publication
- * specs, what each one re-exports and which realm-split browser entries exist.
+ * specs, what each one re-exports and which entrypoints have browser splits.
  * Generated entrypoint barrels, package exports, and the inventory are outputs
  * only. This is the only input the inventory is produced from.
  */
@@ -2371,7 +2372,7 @@ async function readPublishedApiSurfaceSource({ packageRoot, physicalPackageRoot 
     }
     entrypoints.push(Object.freeze({
       specifier,
-      browserRuntimeTarget: browserSource?.isFile()
+      browserRuntimeTarget: SDK_BROWSER_SPLIT_SPECIFIERS.includes(specifier) || browserSource?.isFile()
         ? apiSurfaceEntrypointBrowserRuntimeTarget(specifier)
         : undefined,
       symbols: Object.freeze(symbols),
@@ -2533,11 +2534,15 @@ function buildApiSurfaceOutputs(prepared, additionalOutputs) {
 }
 
 async function prepareTrackedSourceProjections(options, paths) {
-  // The committed census and root browser barrel are pure source projections.
+  // The committed census and browser barrels are pure source projections.
   // Declaration and realm validation still runs in the full publisher.
   const prepared = await prepareApiSurfaceMaterialization(options, { requireVendoredWorkspaceDeclarations: false });
   const outputs = buildApiSurfaceOutputs(prepared, []);
-  return await Promise.all(paths.map(path => {
+  const projectionPaths = paths ?? [
+    'API.md',
+    ...Object.keys(prepared.generationPlan.sourceBarrels).filter(path => path.endsWith('.browser.ts')),
+  ];
+  return await Promise.all(projectionPaths.map(path => {
     const output = outputs.find(output => output.relativePath === path);
     if (!output) throw new Error(`SDK source projection is missing from the generation plan: ${path}`);
     return preflightOutput(prepared.packageRoot, prepared.physicalPackageRoot, output);
@@ -2545,7 +2550,6 @@ async function prepareTrackedSourceProjections(options, paths) {
 }
 
 const ROOT_BROWSER_SOURCE = apiSurfaceEntrypointBrowserSourceModule('.');
-const TRACKED_SOURCE_PROJECTIONS = ['API.md', ROOT_BROWSER_SOURCE];
 
 export async function projectTrackedBrowserSource(options) {
   const [output] = await prepareTrackedSourceProjections(options, [ROOT_BROWSER_SOURCE]);
@@ -2553,7 +2557,7 @@ export async function projectTrackedBrowserSource(options) {
 }
 
 async function checkTrackedSourceProjections(options) {
-  const outputs = await prepareTrackedSourceProjections(options, TRACKED_SOURCE_PROJECTIONS);
+  const outputs = await prepareTrackedSourceProjections(options);
   const drift = outputs.filter(output => output.changed).map(output => `packages/plugin-sdk/${output.relativePath}`);
   if (drift.length > 0) throw new SdkGeneratedOutputDriftError(drift);
 }
@@ -2786,7 +2790,7 @@ export async function main(args = process.argv.slice(2)) {
   const options = parseApiSurfaceCliArgs(args);
   if (options.checkSourceProjections) return checkTrackedSourceProjections(options);
   if (options.writeSourceApi || options.writeSourceProjections) {
-    const paths = options.writeSourceApi ? ['API.md'] : TRACKED_SOURCE_PROJECTIONS;
+    const paths = options.writeSourceApi ? ['API.md'] : undefined;
     const outputs = await prepareTrackedSourceProjections(options, paths);
     return await commitStagedOutputs(await stageChangedOutputs(outputs));
   }

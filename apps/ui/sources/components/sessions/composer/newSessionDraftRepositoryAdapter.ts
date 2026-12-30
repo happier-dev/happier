@@ -1,7 +1,7 @@
+import { sameStrictJsonValue, StrictJsonValueSchema, withStrictJsonInput } from '@happier-dev/protocol/json/strictJsonValue';
 import { ComposerAttachmentDraftV1Schema } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { BrowserBridgeTabReferenceV1Schema } from '@happier-dev/protocol/actions/browserBridgeActions';
 import { SessionSpaceMembershipTargetV1Schema } from '@happier-dev/protocol/actions';
-import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { nullable, nonoptional, optional, strictObject, string, minLength, union } from 'zod/mini';
 import type { StrictJsonValue } from '@happier-dev/protocol/drafts/sessionDrafts';
@@ -26,6 +26,7 @@ import {
     getSessionDraftSnapshot,
     getSessionComposerDraftSnapshot,
     isNewSessionDraftListed,
+    NEW_SESSION_BOT_TEMPLATE_DRAFT_PATH,
     writeNewSessionDraft,
     writeSessionDraftLocalSupplement,
     type SessionDraftConflict,
@@ -38,7 +39,28 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { PluginUiNewSessionActionDefaultV1Schema, PluginUiNewSessionCreationReviewV1Schema, PluginUiNewSessionSeedV1Schema, StoredPluginUiNewSessionSeedOriginV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { readSessionInstructionsAuthoringDraft } from '@/sync/domains/state/sessionInstructionsDraft';
 import { ManagedMachineAcquisitionDraftReadSchema, ManagedMachineSelectionDraftReadSchema } from '@/sync/domains/state/newSessionManagedMachineDraft';
-import { getSessionDraftAuthoringFieldValues } from '@/sync/ops/sessionDrafts/sessionDraftDocumentFields';
+import { BotTemplateReleaseSourceV2Schema } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import { BotTemplateSetupSelectionsV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
+import { ArtifactRevisionV1Schema } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
+import { getSessionDraftAuthoringFieldValues, getSessionDraftDocumentField } from '@/sync/ops/sessionDrafts/sessionDraftDocumentFields';
+
+const storedBotTemplateSchema = createStoredReadSchema(strictObject({
+    source: BotTemplateReleaseSourceV2Schema,
+    version: string().check(minLength(1)),
+    revision: optional(ArtifactRevisionV1Schema),
+    instructions: optional(string()),
+    setup: optional(BotTemplateSetupSelectionsV1Schema),
+}));
+
+const botTemplateProjectionByValue = new WeakMap<object, NonNullable<NewSessionDraft['botTemplate']> | undefined>();
+function readStoredBotTemplate(value: unknown): NewSessionDraft['botTemplate'] {
+    if (!value || typeof value !== 'object') return undefined;
+    if (botTemplateProjectionByValue.has(value)) return botTemplateProjectionByValue.get(value);
+    const parsed = storedBotTemplateSchema.safeParse(value);
+    const result = parsed.success ? parsed.data : undefined;
+    botTemplateProjectionByValue.set(value, result);
+    return result;
+}
 
 const storedAuthoringScope = strictObject({
     serverId: string().check(minLength(1)),
@@ -57,6 +79,7 @@ const storedPostCreateActionSchema = union([
         authoringScope: storedAuthoringScope,
     }),
 ]);
+const postCreateActionWriteSchema = withStrictJsonInput(storedPostCreateActionSchema);
 
 function strictJson(value: unknown): StrictJsonValue {
     return StrictJsonValueSchema.parse(value);
@@ -104,7 +127,9 @@ export function readNewSessionDraftProjectionFromRepository(input: Readonly<{
     if (input.listedOnly && (!retained?.materialized || !isNewSessionDraftListed({ ...retained, readView: snapshot }))) return null;
     const cached = draftProjectionSnapshots.get(snapshot);
     if (cached) return cached;
-    const fields = getSessionDraftAuthoringFieldValues((retained ?? getSessionDraftSnapshot(input.scope, address))?.document);
+    const document = (retained ?? getSessionDraftSnapshot(input.scope, address))?.document ?? null;
+    const botTemplateField = getSessionDraftDocumentField(document, NEW_SESSION_BOT_TEMPLATE_DRAFT_PATH);
+    const fields = getSessionDraftAuthoringFieldValues(document);
     const authoring = readSyncedSessionAuthoringFields(fields);
     const predecessorAuthoring = projectPredecessorSessionDraftAuthoringFields(fields, snapshot.updatedAt);
     const attachments = Array.isArray(snapshot.composer.attachments.value)
@@ -156,8 +181,10 @@ export function readNewSessionDraftProjectionFromRepository(input: Readonly<{
     const automationDraft = authoring.automation
         ? readSyncedSessionAutomationDraft(authoring.automation, localState?.entryIntent === 'composer', localState?.pendingAutomationId)
         : undefined;
+    const botTemplate = readStoredBotTemplate(botTemplateField ? botTemplateField.value : localState?.botTemplate);
     const draft: NewSessionDraft = {
         ...(localState?.intro === undefined ? {} : { intro: localState.intro }),
+        ...(botTemplate ? { botTemplate } : {}),
         ...(localState?.openedSetup === undefined ? {} : { openedSetup: localState.openedSetup }),
         ...(typeof sessionName === 'string' ? { sessionName } : {}),
         ...(initialSessionFacts ? { initialSessionFacts } : {}),
@@ -173,6 +200,7 @@ export function readNewSessionDraftProjectionFromRepository(input: Readonly<{
         ...(authoringOrigin.success ? { authoringOrigin: authoringOrigin.data } : {}),
         ...(actionDefault.success ? { actionDefault: actionDefault.data } : {}),
         ...(creationReview.success ? { creationReview: creationReview.data } : {}),
+        ...(localState?.taskComposer === true ? { taskComposer: true } : {}),
         ...(postCreateAction?.success ? { postCreateAction: postCreateAction.data } : {}),
         ...(spaceMembership.success ? { spaceMembership: spaceMembership.data } : {}),
         ...(attachments.length > 0 ? { composerAttachments: attachments } : {}),
@@ -210,6 +238,7 @@ export function readNewSessionDraftProjectionFromRepository(input: Readonly<{
         ...(authoring.access !== undefined ? { access: authoring.access } : {}),
         ...(authoring.initialTriggers !== undefined ? { initialTriggers: authoring.initialTriggers } : {}),
         ...(authoring.primaryTeamId !== undefined ? { primaryTeamId: authoring.primaryTeamId } : {}),
+        ...(authoring.projectContext !== undefined ? { projectContext: authoring.projectContext } : {}),
         ...(authoring.organizationPlacement !== undefined
             ? { organizationPlacement: authoring.organizationPlacement }
             : {}),
@@ -266,6 +295,21 @@ function projectNewSessionDraftAuthoring(draft: NewSessionDraft, scopeServerId: 
 }
 
 /** Consume a draft's local intent before dispatch so later completion cannot replay it. */
+export function replaceNewSessionDraftPostCreateAction(input: Readonly<{
+    scope: ServerAccountScope;
+    draftId: string;
+    previous: NonNullable<NewSessionDraft['postCreateAction']>;
+    next: NonNullable<NewSessionDraft['postCreateAction']>;
+}>): void {
+    const address = { kind: 'newSession', draftId: input.draftId } as const;
+    const localState = getSessionDraftSnapshot(input.scope, address)?.localSupplement.newSessionLocalState;
+    if (localState && sameStrictJsonValue(localState.postCreateAction, input.previous)) {
+        writeSessionDraftLocalSupplement({ scope: input.scope, address, patch: {
+            newSessionLocalState: { ...localState, postCreateAction: postCreateActionWriteSchema.parse(input.next) },
+        } });
+    }
+}
+
 export function takeNewSessionDraftPostCreateAction(input: Readonly<{
     scope: ServerAccountScope;
     draftId: string;
@@ -309,6 +353,7 @@ export function writeNewSessionDraftToRepository(input: Readonly<{
         scope: input.scope,
         draftId: input.draftId,
         patch: {
+            ...(draft.botTemplate === undefined ? {} : { botTemplate: strictJson(draft.botTemplate) }),
             text: draft.input,
             attachments: (draft.composerAttachments ?? []).map(strictJson),
             authoring: projectNewSessionDraftAuthoring(draft, input.scope.serverId),
@@ -319,6 +364,7 @@ export function writeNewSessionDraftToRepository(input: Readonly<{
         scope: input.scope,
         address: { kind: 'newSession', draftId: input.draftId },
         patch: { newSessionLocalState: buildNewSessionDraftLocalState(draft) },
+        materializationIntent: input.materializationIntent,
     });
     fireAndForget(
         flushSessionDraft({ scope: input.scope, address: { kind: 'newSession', draftId: input.draftId } }),
@@ -356,6 +402,7 @@ export function writeNewSessionAuthoringDraftToRepository(input: Readonly<{
         // Action name and launch edits are committed by their leaf control.
         actionDefault: live?.actionDefault ?? input.draft.actionDefault,
         creationReview: live?.creationReview,
+        taskComposer: live?.taskComposer,
         // What a Send took out of the continued Session is written by it alone; an absent field is no write.
         continuedSession: undefined,
         // The post-create checkpoint consumes this seed field. Autosave cannot restore it.
@@ -372,13 +419,21 @@ export function writeNewSessionAuthoringDraftToRepository(input: Readonly<{
     writeNewSessionDraft({
         scope: input.scope,
         draftId: input.draftId,
-        patch: { authoring: projectNewSessionDraftAuthoring(draft, input.scope.serverId) },
+        patch: {
+            authoring: projectNewSessionDraftAuthoring(draft, input.scope.serverId),
+            ...(!getSessionDraftDocumentField(
+                getSessionDraftSnapshot(input.scope, { kind: 'newSession', draftId: input.draftId })?.document ?? null,
+                NEW_SESSION_BOT_TEMPLATE_DRAFT_PATH,
+            ) && (live?.botTemplate ?? (!live ? draft.botTemplate : undefined))
+                ? { botTemplate: strictJson(live?.botTemplate ?? draft.botTemplate) } : {}),
+        },
         materializationIntent: input.materializationIntent ?? 'userEdit',
     });
     writeSessionDraftLocalSupplement({
         scope: input.scope,
         address: { kind: 'newSession', draftId: input.draftId },
         patch: { newSessionLocalState: buildNewSessionDraftLocalState(draft) },
+        materializationIntent: input.materializationIntent,
     });
     fireAndForget(
         flushSessionDraft({ scope: input.scope, address: { kind: 'newSession', draftId: input.draftId } }),
@@ -427,15 +482,29 @@ export function writeNewSessionBotFaceToRepository(input: Readonly<{
         initialSessionFacts: input.botFace ? { ...facts, botFace: input.botFace } : facts } });
 }
 
+export function writeNewSessionBotTemplateToRepository(input: Readonly<{
+    scope: ServerAccountScope;
+    draftId: string;
+    botTemplate: NonNullable<NewSessionDraft['botTemplate']>;
+}>): void {
+    const address = { kind: 'newSession' as const, draftId: input.draftId };
+    if (!readNewSessionDraftFromRepository(input)?.botTemplate) return;
+    writeNewSessionDraft({ scope: input.scope, draftId: input.draftId,
+        patch: { botTemplate: strictJson(input.botTemplate) }, materializationIntent: 'userEdit' });
+    fireAndForget(flushSessionDraft({ scope: input.scope, address }), { tag: 'newSessionDraftRepository.flushBotTemplate' });
+}
+
 /** Lazy authoring shares the existing local draft; no Artifact write happens here. */
 export function writeNewSessionInstructionsToRepository(input: Readonly<{
     scope: ServerAccountScope;
     draftId: string;
     instructionsDraft: NewSessionDraft['instructionsDraft'];
     promptStack?: NewSessionDraft['promptStack'];
+    materializationIntent?: 'seededContext';
 }>): void {
     const address = { kind: 'newSession' as const, draftId: input.draftId };
     if (!getSessionDraftSnapshot(input.scope, address)) {
+        if (input.materializationIntent === 'seededContext') return;
         // Explicit Instructions authoring materializes the ordinary draft;
         // passive configuration autosaves retain their existing userEdit rule.
         writeNewSessionDraft({ scope: input.scope, draftId: input.draftId,

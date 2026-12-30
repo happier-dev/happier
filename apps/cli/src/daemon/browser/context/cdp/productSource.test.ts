@@ -2,11 +2,15 @@ import {
     BrowserDiagnosticEventV1Schema,
     type BrowserDiagnosticEventV1,
 } from '@happier-dev/protocol';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { describe, expect, it, vi } from 'vitest';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { registerDaemonBrowserContextHandler } from '@/rpc/handlers/daemonBrowserContext';
+import { createDeferred } from '@/testkit/async/deferred';
 import { createSidecarCdpBrowserContextSource } from './productSource';
 import { createBrowserDiagnosticsDaemonStore } from '../../diagnostics/store';
 import { createBrowserContextDiagnosticsSummarySource } from '../diagnostics/summary';
@@ -26,10 +30,11 @@ function fakeRegistry(): TransferPathAllowanceRegistry {
     } as unknown as TransferPathAllowanceRegistry;
 }
 
-function captureSurface(responder: (method: string, params?: Record<string, unknown>) => unknown): BrowserSidecarContextCaptureSurface {
+function captureSurface(responder: (method: string, params?: Record<string, unknown>, signal?: AbortSignal) => unknown): BrowserSidecarContextCaptureSurface {
     return {
         transport: {
-            dispatchPageCommand: vi.fn(async (input: { method: string; params?: Record<string, unknown> }) => responder(input.method, input.params)),
+            dispatchPageCommand: vi.fn(async (input: { method: string; params?: Record<string, unknown>; signal?: AbortSignal }) =>
+                responder(input.method, input.params, input.signal)),
         },
         resolvePageHandle: () => ({ targetId: 'target_1', sessionId: 'cdp_session_1' }),
     };
@@ -92,6 +97,53 @@ describe('sidecar cdp browser context source (production wiring)', () => {
                 expect(await readFile(join(workingDirectory, result.media.file.path))).toEqual(Buffer.from(pngBase64, 'base64'));
             }
             expect(new Set(paths).size).toBe(2);
+        } finally { await rm(workingDirectory, { recursive: true, force: true }); }
+    });
+
+    it('does not persist screenshot media when an annotation RPC is aborted mid-capture', async () => {
+        const workingDirectory = await mkdtemp(join(tmpdir(), 'happier-browser-aborted-annotation-'));
+        const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a2ioAAAAASUVORK5CYII=';
+        const screenshotStarted = createDeferred<AbortSignal | undefined>();
+        const screenshot = createDeferred<{ data: string }>();
+        try {
+            const source = createSidecarCdpBrowserContextSource({
+                workingDirectory, pathAllowanceRegistry: createTransferPathAllowanceRegistry(),
+                contextCapture: captureSurface((method, _params, signal) => {
+                    if (method === 'DOMSnapshot.captureSnapshot') return createSnapshotMaskingFixture();
+                    if (method === 'Page.captureScreenshot') {
+                        screenshotStarted.resolve(signal);
+                        // Let a late Chromium response race with the aborted request.
+                        return screenshot.promise;
+                    }
+                    if (method === 'Runtime.evaluate') return { result: { value: { width: 1, height: 1 } } };
+                    return {};
+                }),
+            });
+            const routes = createBrowserContextRoutes({ ownerAccountId: 'owner', source,
+                resolveGate: () => ({ featureEnabled: true, policyAllowed: true, runtimeAvailable: true }) });
+            const rpc = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain', logger: () => {} });
+            registerDaemonBrowserContextHandler(rpc, { browserContext: routes });
+            const capture = (contextId: string, signal?: AbortSignal) => rpc.invokeLocal(
+                RPC_METHODS.DAEMON_BROWSER_CONTEXT_DISPATCH,
+                { machineId: 'machine', actionId: 'browser.context.captureScreenshot', input: { ...VIEW, contextId } },
+                { verifiedPeerAuthority: 'present_user', signal },
+            );
+            const controller = new AbortController();
+            const pending = capture('abandoned_annotation', controller.signal);
+            const cdpSignal = await Promise.race([
+                screenshotStarted.promise,
+                pending.then(() => { throw new Error('RPC settled before requesting a screenshot'); }),
+            ]);
+            controller.abort();
+            screenshot.resolve({ data: pngBase64 });
+            await expect(pending).rejects.toMatchObject({
+                rpcErrorCode: 'user_canceled', failureCause: { errorCode: 'user_canceled' },
+            });
+            expect.soft(await readdir(workingDirectory)).toEqual([]);
+            expect.soft(cdpSignal).toBe(controller.signal);
+            expect(await capture('active_annotation')).toMatchObject({
+                result: { kind: 'browserScreenshot', media: { file: { sessionId: VIEW.browserSessionId, storage: 'session' } } },
+            });
         } finally { await rm(workingDirectory, { recursive: true, force: true }); }
     });
 

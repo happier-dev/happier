@@ -15,61 +15,82 @@ const WaitingEditSchema = z.union([
 export type DesignWaitingEdit = z.infer<typeof WaitingEditSchema>;
 type NewWaitingEdit = Readonly<{ frameId: string; frameRevision: number; operations: readonly DesignLayerEditV1[]; inverse: readonly DesignLayerEditV1[] } | Omit<Extract<DesignWaitingEdit, { title: string }>, 'id'>>;
 
-/**
- * The Home read the change and said no; keeping it would only repeat the same refusal. One that met somebody else's
- * version stays: the next visit asks again, and the changes made after it wait for the same answer.
- */
+/** Refused changes with no text to recover can be removed from the device. */
+export function designWaitingText(operations: readonly DesignLayerEditV1[]) {
+  return operations.flatMap(operation => operation.op === 'set_text' && operation.text.trim() ? [operation] : []);
+}
+
 const REFUSED = new Set(['design_invalid_edit', 'access_denied', 'forbidden']);
 
 /** Changes this device sent, kept until the Home answers, so closing the page can't lose them. */
 export function createDesignWaitingEdits(device: DesignDraftDevice | undefined) {
   /** Edits already taken up by this visit. The device keeps their insertion order. */
-  const own = new Set<string>();
+  const own = new Map<string, DesignWaitingEdit | NewWaitingEdit>();
   let turn: Promise<unknown> = Promise.resolve();
   const next = <T>(run: (at: DesignDraftDevice) => Promise<T>): Promise<T | undefined> => {
     const result = turn.then(() => device && run(device)).catch(() => undefined);
     turn = result;
     return result;
   };
-  async function read(at: DesignDraftDevice): Promise<DesignWaitingEdit[]> {
-    const result = await at.request({ operation: 'read', scope: 'plugin', key: at.key });
-    return result.status === 'ready' && isRecord(result.value)
-      ? Object.values(result.value).flatMap(edit => WaitingEditSchema.safeParse(edit).data ?? []) : [];
+  /** Change only the records this visit settled, so another editor's additions remain intact. */
+  function forget(ids: string[]) {
+    for (const id of ids) own.delete(id);
+    void next(at => at.request({ operation: 'update', scope: 'plugin', key: at.key, initial: {}, unset: ids }));
   }
-  /** Take out one change where the device keeps it: another open editor may have added its own meanwhile. */
-  function forget(id: string) {
-    void next(at => at.request({ operation: 'update', scope: 'plugin', key: at.key, initial: {}, unset: [id] }));
-  }
-  /** A receipt settles only its own edit. */
   const answered = (id: string) => {
-    if (own.delete(id)) forget(id);
+    if (own.has(id)) forget([id]);
   };
   return {
     /** What an earlier visit left behind; this page waits for these from now on. */
-    restore: () => next(async at => {
-      return (await read(at)).filter(edit => {
-        if (own.has(edit.id)) return false;
-        own.add(edit.id);
-        return true;
-      });
-    }),
+    async restore(): Promise<DesignWaitingEdit[] | null | undefined> {
+      if (!device) return undefined;
+      // A refused or failed read leaves the stored edits in place for a later visit.
+      return (await next(async at => {
+        const result = await at.request({ operation: 'read', scope: 'plugin', key: at.key });
+        if (result.status !== 'ready') return null;
+        if (!isRecord(result.value)) return [];
+        return Object.values(result.value).flatMap(value => {
+          const edit = WaitingEditSchema.safeParse(value).data;
+          if (!edit || own.has(edit.id)) return [];
+          own.set(edit.id, edit);
+          return [edit];
+        });
+      })) ?? null;
+    },
     /** Keep one change while `send` is out. A restored one passes its `id` and is already kept. */
     keep(edit: NewWaitingEdit, id?: string) {
       const kept = id ?? globalThis.crypto.randomUUID();
-      if (id === undefined) {
-        own.add(kept);
-        void next(at => at.request({ operation: 'update', scope: 'plugin', key: at.key, initial: {},
-          set: { [kept]: projectNativeJsonValueForTransport({ id: kept, ...edit }) as JsonValue } }));
-      }
-      return async (send: () => Promise<void>, stopped: () => boolean) => {
+      if (!device) return;
+      if (id === undefined) own.set(kept, edit);
+      const deviceSaved = id !== undefined ? Promise.resolve(true) : next(at => at.request({
+        operation: 'update', scope: 'plugin', key: at.key, initial: {},
+        set: { [kept]: projectNativeJsonValueForTransport({ id: kept, ...edit }) as JsonValue },
+      })).then(result => result?.status === 'ready');
+      const keepsText = 'operations' in edit && designWaitingText(edit.operations).length > 0;
+      const sendKept = async (send: () => Promise<void>, stopped: () => boolean) => {
         try {
           await send();
         } catch (error) {
-          if (!stopped() && (isPluginError(error) ? REFUSED.has(error.code) : !isDesignNetworkFailure(error))) answered(kept);
+          if (!keepsText && !stopped() && (isPluginError(error) ? REFUSED.has(error.code) : !isDesignNetworkFailure(error))) answered(kept);
           throw error;
         }
         if (!stopped()) answered(kept);
       };
+      function saved() {
+        if (!own.has(kept) || !('operations' in edit)) return;
+        const textNodes = new Set(edit.operations.flatMap(operation => operation.op === 'set_text' ? [operation.nodeId] : []));
+        if (!textNodes.size) return answered(kept);
+        const settled = [kept];
+        for (const [earlierId, earlier] of own) {
+          if (earlierId === kept) break;
+          if ('operations' in earlier && earlier.frameId === edit.frameId && earlier.operations.length
+            && earlier.operations.every(operation => operation.op === 'set_text' && textNodes.has(operation.nodeId))) {
+            settled.push(earlierId);
+          }
+        }
+        forget(settled);
+      }
+      return { id: kept, send: sendKept, deviceSaved, saved };
     },
     /** A restored change whose effect is already saved. */
     drop: answered,

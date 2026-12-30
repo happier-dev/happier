@@ -4,6 +4,7 @@ import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { ArtifactActionInputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
 import { designBlockActions, DESIGN_BLOCK_ACTION_IDS as ids } from './designBlockActions.js';
+import { runDesignRenderAction, type DesignRenderEffects } from './designRenderActions.js';
 import { designActions } from './designActions.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import { projectDesignFrameReferences, serializeDesignMarkup } from '../artifacts/designCode.js';
@@ -12,6 +13,7 @@ import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_
 import { importDesignHtml } from '../artifacts/designMarkup.js';
 import { designFillParameters } from '../artifacts/designParameters.js';
 import { designLayerLocks, editDesignWorkLayers, isDesignLayerEditLocked, DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
+import { projectDesignLibraryPlacements, type DesignLibrarySnapshot } from '../ui/editor/designLibraryPlacements.js';
 import { designLockEdits } from '../ui/editor/designLayerCommands.js';
 import { decodeDesignSystemContent } from '../artifacts/projectDesignPrompt.js';
 import { addDesignGrading, designGradingOf, DESIGN_NEUTRAL_LEVELS, removeDesignGrading, setDesignGrading } from '../ui/editor/designGrading.js';
@@ -183,14 +185,14 @@ it('copies a Work subtree and its media into a System, then inserts remapped lay
     const row = rows.get('system')!;
     expect(decodeDesignSystemContent(row.body, row.bytes).assets).toEqual([image.assetId]);
     expect(decodeDesignPackageV1(row.bytes!).assets.get(image.assetId)?.bytes).toEqual(image.bytes);
-    expect(await invoke(ids.list, { ref: ref('system') })).toMatchObject({ blocks: [{ id: 'header', revision: 1 }] });
+    expect(await invoke(ids.list, { ref: ref('system') })).toMatchObject({ blocks: [{ id: 'header', revision: 2 }] });
     await invoke(ids.insert, { ref: ref('target'), expectedRevision: revision, frameId: 'frame',
         systemRef: ref('system'), blockId: 'header' });
     const inserted = readWork('target');
     const rootId = inserted.frames.frame!.layerTree.roots[1]!;
     expect(rootId).not.toBe(sourceRoot);
     expect(inserted.frames.frame!.layerTree.nodes[rootId]).toMatchObject({ attributes: {
-        'data-design-block-system': 'system', 'data-design-block-id': 'header', 'data-design-block-rev': '1',
+        'data-design-block-system': 'system', 'data-design-block-id': 'header', 'data-design-block-rev': '2',
     } });
     expect(inserted.assets).toEqual([image.assetId]);
     expect(decodeDesignPackageV1(rows.get('target')!.bytes!).assets.get(image.assetId)?.bytes).toEqual(image.bytes);
@@ -199,17 +201,84 @@ it('copies a Work subtree and its media into a System, then inserts remapped lay
     expect(readWork('target')).toEqual(inserted);
 });
 
-it('places a part beside the layer it was saved from, not exactly over it', async () => {
-    const { rows, seed, invoke, readWork } = setup();
+it('places copies beside the source and keeps their positions when resetting overrides', async () => {
+    const { rows, seed, invoke, readWork, context } = setup();
     const source = makeWork('<button style="position:absolute;left:40px;top:60px">Try it</button>');
     seed('source', source);
     await invoke(ids.put, { ref: ref('system'), expectedRevision: revision, blockId: 'button', title: 'Button',
         fromWork: { ref: ref('source'), frameId: 'frame', nodeId: source.frames.frame!.layerTree.roots[0]! } });
     for (let times = 0; times < 2; times++) await invoke(ids.insert, { ref: ref('source'),
         expectedRevision: rows.get('source')!.revision, frameId: 'frame', systemRef: ref('system'), blockId: 'button' });
-    const { roots, nodes } = readWork('source').frames.frame!.layerTree;
-    expect(roots.map(id => { const layer = nodes[id]!; return layer.kind === 'element' && [layer.styles.left, layer.styles.top]; }))
-        .toEqual([['40px', '60px'], ['64px', '84px'], ['88px', '108px']]);
+    const tree = () => readWork('source').frames.frame!.layerTree;
+    const positions = () => {
+        const { roots, nodes } = tree();
+        return roots.map(id => {
+            const layer = nodes[id]!;
+            return layer.kind === 'element' && [layer.styles.left, layer.styles.top];
+        });
+    };
+    const separatePositions = [['40px', '60px'], ['64px', '84px'], ['88px', '108px']];
+    expect(positions()).toEqual(separatePositions);
+
+    const rootId = tree().roots[2]!;
+    const copy = tree().nodes[rootId]!;
+    if (copy.kind !== 'element') throw new Error('Expected the second Button placement');
+    await designActions[DESIGN_ACTION_IDS.edit].run({
+        ref: ref('source'), expectedRevision: rows.get('source')!.revision, mutationId: 'edit-copy',
+        edits: [{ frameId: 'frame', operations: [
+            { op: 'set_text', nodeId: copy.children[0]!, text: 'Local button' },
+            { op: 'set_styles', nodeId: rootId, styles: { color: 'red' } },
+        ] }],
+    }, context);
+    expect(tree().nodes[copy.children[0]!]).toMatchObject({ text: 'Local button' });
+    expect(tree().nodes[rootId]).toMatchObject({ styles: { color: 'red' } });
+
+    await invoke(ids.refresh, { ref: ref('source'), expectedRevision: rows.get('source')!.revision,
+        frameId: 'frame', systemRef: ref('system'), nodeId: rootId, mode: 'reset' });
+    expect(positions()).toEqual(separatePositions);
+    const reset = tree().nodes[tree().roots[2]!]!;
+    if (reset.kind !== 'element') throw new Error('Expected the reset Button placement');
+    expect(tree().nodes[reset.children[0]!]).toMatchObject({ text: 'Try it' });
+    expect(reset.styles.color).toBeUndefined();
+});
+
+it('saves an HTML layer masked in a CSS-sized SVG, then updates and undoes its Library placement', async () => {
+    const { rows, seed, invoke, readWork, context } = setup();
+    async function publish(maskWidth: number) {
+        const source = makeWork(
+            `<svg style="position:absolute;width:0;height:0"><defs><mask id="m"><rect width="${maskWidth}" height="60" fill="white"/></mask></defs></svg>`
+            + '<article style="width:160px;height:120px;mask-image:url(#m)">Target</article>',
+        );
+        seed('source', source);
+        await invoke(ids.put, { ref: ref('system'), expectedRevision: rows.get('system')!.revision, blockId: 'masked', title: 'Masked',
+            fromWork: { ref: ref('source'), frameId: 'frame', nodeId: source.frames.frame!.layerTree.roots.at(-1)! } });
+    }
+    function visibleMaskWidth() {
+        const frame = readWork('target').frames.frame!;
+        const rendered = importDesignHtml(serializeDesignMarkup(projectDesignFrameReferences(frame).layerTree));
+        const values = Object.values(rendered.nodes);
+        const mask = values.find(layer => layer.kind === 'element' && layer.namespace === 'svg' && layer.tag === 'mask');
+        const target = values.find(layer => layer.kind === 'element' && layer.tag === 'article');
+        if (mask?.kind !== 'element' || target?.kind !== 'element' || target.styles['mask-image'] !== `url(#${mask.attributes.id})`) return;
+        const paint = rendered.nodes[mask.children[0]!];
+        return paint?.kind === 'element' ? paint.attributes.width : undefined;
+    }
+
+    await publish(80);
+    await invoke(ids.insert, { ref: ref('target'), expectedRevision: revision, frameId: 'frame', systemRef: ref('system'), blockId: 'masked' });
+    const before = readWork('target').frames.frame!.layerTree;
+    const nodeId = before.roots.at(-1)!;
+    expect.soft(visibleMaskWidth()).toBe('80');
+
+    await publish(25);
+    const updated = await invoke(ids.refresh, { ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+        placements: [{ frameId: 'frame', nodeId, systemRef: ref('system') }] }) as { frames: { frameId: string; inverse: Parameters<typeof editDesignWorkLayers>[2] }[] };
+    expect.soft(visibleMaskWidth()).toBe('25');
+
+    await designActions[DESIGN_ACTION_IDS.edit].run({ ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+        mutationId: 'undo-masked-library-update', edits: updated.frames.map(({ frameId, inverse }) => ({ frameId, operations: inverse })) }, context);
+    expect(readWork('target').frames.frame!.layerTree).toEqual(before);
+    expect(visibleMaskWidth()).toBe('80');
 });
 
 it('forks a readable System and saves the selected Work layer in the private copy', async () => {
@@ -232,7 +301,7 @@ it('forks a readable System and saves the selected Work layer in the private cop
     expect(saved.artifactId).not.toBe('system');
     const copy = rows.get(saved.artifactId)!;
     expect(decodeDesignSystemContent(copy.body, copy.bytes).blocks?.map(({ id, revision }) => [id, revision]))
-        .toEqual([['existing', 3], ['message', 1]]);
+        .toEqual([['existing', 1], ['message', 1]]);
     expect(decodeDesignPackageV1(copy.bytes!).assets.get(image.assetId)?.bytes).toEqual(image.bytes);
     expect(rows.get('system')!.bytes).toEqual(originalBytes);
     expect(rows.get('system')!.revision).toEqual(revision);
@@ -623,6 +692,85 @@ it('refreshes a placement, restores it with the inverse, and deletes the library
     expect(await invoke(ids.list, { ref: ref('system') })).toMatchObject({ blocks: [{ id: 'banner' }] });
 });
 
+it('offers the first save in a copy whose block number is above its body version', async () => {
+    const { rows, seed, invoke, readWork } = setup();
+    seed('source', makeWork('<article>Original Hero</article>'));
+    const original = readWork('source').frames.frame!.layerTree;
+    seed('system', { ...system, blocks: [{ id: 'hero', title: 'Hero', revision: 2, layerTree: original }] });
+    await invoke(ids.insert, { ref: ref('target'), expectedRevision: revision, frameId: 'frame',
+        systemRef: ref('system'), systemBodyVersion: 1, blockId: 'hero' });
+    await invoke(ids.put, { ref: ref('system'), expectedRevision: rows.get('system')!.revision, blockId: 'hero', title: 'Hero',
+        layerTree: importDesignHtml('<section>New Hero</section>') });
+    const saved = await invoke(ids.list, { ref: ref('system'), includeLayerTrees: false }) as
+        { revision: { bodyVersion: number }; blocks: DesignLibrarySnapshot['blocks'] };
+    const library = new Map([['system', { bodyVersion: saved.revision.bodyVersion, blocks: saved.blocks }]]);
+    const target = readWork('target');
+    const nodeId = target.frames.frame!.layerTree.roots[1]!;
+    expect(projectDesignLibraryPlacements(target, library).behind).toMatchObject([{ nodeId, revision: 2, latest: 3 }]);
+    await invoke(ids.refresh, { ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+        frameId: 'frame', nodeId, systemRef: ref('system'), systemBodyVersion: saved.revision.bodyVersion });
+    expect(projectDesignLibraryPlacements(readWork('target'), library).behind).toEqual([]);
+});
+
+it.each(['forked', 'copied'] as const)('updates once after deleting and republishing Hero from a %s library', async origin => {
+    const { rows, seed, invoke, readWork, context } = setup();
+    const source = makeWork('<article>Original Hero</article>');
+    seed('source', source);
+    const original = source.frames.frame!.layerTree;
+    const publish = (systemId: string, blockId: string, layerTree: typeof original) =>
+        invoke(ids.put, { ref: ref(systemId), expectedRevision: rows.get(systemId)!.revision, blockId, title: blockId, layerTree });
+    const systemId = 'created-system';
+    if (origin === 'forked') {
+        await publish('system', 'hero', original);
+        await publish('system', 'hero', original);
+        await invoke(ids.put, { blockId: 'hero', title: 'Hero', createSystem: { title: 'Fork', forkFrom: ref('system') },
+            fromWork: { ref: ref('source'), frameId: 'frame', nodeId: original.roots[0] } });
+    } else {
+        seed('system', { ...system, blocks: [{ id: 'hero', title: 'Hero', revision: 9, layerTree: original }] });
+        await designActions[DESIGN_ACTION_IDS.duplicate].run({ ref: ref('system'), title: 'Copy', destination: 'personal' }, context);
+    }
+    await invoke(ids.insert, { ref: ref('target'), expectedRevision: revision, frameId: 'frame',
+        systemRef: ref(systemId), systemBodyVersion: 1, blockId: 'hero' });
+    const inserted = readWork('target');
+    const nodeId = inserted.frames.frame!.layerTree.roots[1]!;
+    const list = async () => {
+        const { revision, blocks } = await invoke(ids.list, { ref: ref(systemId), includeLayerTrees: false }) as
+            { revision: { bodyVersion: number }; blocks: DesignLibrarySnapshot['blocks'] };
+        return new Map([[systemId, { bodyVersion: revision.bodyVersion, blocks }]]);
+    };
+    const placement = () => projectDesignLibraryPlacements(readWork('target'), library);
+    const refresh = (bodyVersion: number) => invoke(ids.refresh, { ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+        frameId: 'frame', nodeId, systemRef: ref(systemId), systemBodyVersion: bodyVersion });
+    const initialRevision = origin === 'forked' ? 1 : 9;
+    let library = await list();
+    const initialBody = rows.get(systemId)!.body;
+    expect.soft(placement()).toMatchObject({
+        behind: [], placements: [{ revision: initialRevision, latest: initialRevision }],
+    });
+    await invoke(ids.delete, { ref: ref(systemId), blockId: 'hero', expectedRevision: rows.get(systemId)!.revision });
+    library = await list();
+    expect(placement().behind).toEqual([]);
+    await publish(systemId, 'banner', importDesignHtml('<aside>Banner</aside>'));
+    await publish(systemId, 'hero', importDesignHtml('<section>New Hero</section>'));
+    library = await list();
+    expect.soft(projectDesignLibraryPlacements(inserted, library).behind).toMatchObject([{ nodeId, revision: initialRevision, latest: 4 }]);
+    expect.soft(await refresh(4)).toMatchObject({ revision: { bodyVersion: 3 }, inverse: expect.any(Array) });
+    expect.soft(readWork('target').frames.frame!.layerTree.nodes[nodeId]).toMatchObject({ tag: 'section' });
+    expect(placement().behind).toEqual([]);
+    expect(await refresh(4)).toMatchObject({ revision: { bodyVersion: 3 } });
+
+    if (origin === 'forked') {
+        // Home restores the older library snapshot as a new artifact body.
+        const row = rows.get(systemId)!;
+        rows.set(systemId, { ...row, body: initialBody, revision: { ...row.revision, bodyVersion: 5 } });
+        library = await list();
+        expect.soft(placement().behind).toMatchObject([{ nodeId, revision: 4, latest: 1 }]);
+        expect.soft(await refresh(5)).toMatchObject({ revision: { bodyVersion: 4 }, inverse: expect.any(Array) });
+        expect(readWork('target').frames.frame!.layerTree.nodes[nodeId]).toMatchObject({ tag: 'article' });
+        expect(placement().behind).toEqual([]);
+    }
+});
+
 it('omits block layerTree payloads when includeLayerTrees is false while preserving full trees by default', async () => {
     const { invoke } = setup();
     const tree = importDesignHtml('<section><h2>Promo</h2><p>Body copy</p></section>');
@@ -635,7 +783,7 @@ it('omits block layerTree payloads when includeLayerTrees is false while preserv
         blocks: Array<Record<string, unknown>>;
     };
     expect(summary.blocks).toEqual([{
-        id: 'promo', title: 'Promo', revision: 1, category: 'Marketing', description: 'Hero strip',
+        id: 'promo', title: 'Promo', revision: 2, category: 'Marketing', description: 'Hero strip',
     }]);
     expect(summary.blocks[0]).not.toHaveProperty('layerTree');
     const full = await invoke(ids.list, { ref: ref('system') }) as {
@@ -733,6 +881,138 @@ it('refreshes and undoes all placements with one write, reports removed paramete
         mutationId: 'undo', edits: result.frames.map(({ frameId, inverse }) => ({ frameId, operations: inverse })) }, context);
     expect(rows.get('target')!.revision.bodyVersion).toBe(head.bodyVersion + 2);
     expect(readWork('target').frames.frame!.layerTree).toEqual(before.frames.frame!.layerTree);
+});
+
+
+it.each([
+    { editedIndex: 0, shared: true }, { editedIndex: 1, shared: true }, { editedIndex: 0, shared: false },
+])('keeps Grid only on the styled visibility occurrence ($editedIndex, shared $shared)', async ({ editedIndex, shared }) => {
+    const { rows, seed, invoke, readWork, context } = setup();
+    const block = { id: 'hero', title: 'Hero', revision: 1,
+        parameters: [{ key: 'show', kind: 'boolean', label: 'Show', defaultValue: false }],
+        layerTree: importDesignHtml(`<article><h1 data-design-param="show" style="display:none">Hero</h1><p${shared ? ' data-design-param="show"' : ''} style="display:none">Body</p></article>`) };
+    seed('system', { ...system, blocks: [block] });
+    await invoke(ids.insert, { ref: ref('target'), expectedRevision: revision, frameId: 'frame', systemRef: ref('system'), blockId: block.id });
+    const tree = readWork('target').frames.frame!.layerTree;
+    const rootId = tree.roots.at(-1)!;
+    const root = tree.nodes[rootId]!;
+    if (root.kind !== 'element') throw new Error('Expected the block');
+    const display = (work: ReturnType<typeof readWork>) => {
+        const updated = work.frames.frame!.layerTree;
+        const placed = updated.nodes[rootId]!;
+        if (placed.kind !== 'element') throw new Error('Expected the updated block');
+        return placed.children.map(id => {
+            const layer = updated.nodes[id]!;
+            return layer.kind === 'element' && layer.styles.display;
+        });
+    };
+    await designActions[DESIGN_ACTION_IDS.edit].run({ ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+        mutationId: 'layout-grid', edits: [{ frameId: 'frame', operations: [
+            { op: 'set_styles', nodeId: root.children[editedIndex]!, styles: { display: 'grid' } },
+        ] }] }, context);
+    const before = readWork('target');
+    const expected = editedIndex === 0 ? ['grid', 'none'] : ['none', 'grid'];
+    expect(display(before)).toEqual(expected);
+    const layerTree = structuredClone(block.layerTree);
+    const heading = Object.values(layerTree.nodes).find(layer => layer.kind === 'element' && layer.tag === 'h1');
+    if (heading?.kind !== 'element') throw new Error('Expected the heading');
+    heading.styles.color = 'red';
+    seed('system', { ...system, blocks: [{ ...block, revision: 2, layerTree }] });
+    const refreshed = await invoke(ids.refresh, { ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+        placements: [{ frameId: 'frame', nodeId: rootId, systemRef: ref('system') }] });
+    expect(refreshed).toMatchObject({ localChangesKept: 1, droppedSlots: [] });
+    expect(display(readWork('target'))).toEqual(expected);
+    const { frames } = refreshed as { frames: { frameId: string; inverse: Parameters<typeof editDesignWorkLayers>[2] }[] };
+    await designActions[DESIGN_ACTION_IDS.edit].run({ ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+        mutationId: 'undo-layout-update', edits: frames.map(({ frameId, inverse }) => ({ frameId, operations: inverse })) }, context);
+    expect(readWork('target').frames.frame!.layerTree).toEqual(before.frames.frame!.layerTree);
+});
+
+it.each([
+    ['Original <strong>sub</strong> suffix', 'removes discarded direct wording'],
+    ['<strong>sub</strong>', 'keeps inserted direct wording'],
+    ['Original <strong>sub</strong>', 'keeps edited direct wording'],
+])('Update %s (%s)', async (markup) => {
+    const { rows, seed, invoke, readWork, context } = setup();
+    const { planDesignPlacementParameterEdit } = await import('../artifacts/designParameters.js');
+    const block = { id: 'hero', title: 'Hero', revision: 1,
+        parameters: [{ key: 'badge', kind: 'text', label: 'Badge' }],
+        layerTree: importDesignHtml(`<article><p data-design-param="badge">${markup}</p></article>`) };
+    seed('system', { ...system, blocks: [block] });
+    await invoke(ids.insert, { ref: ref('target'), expectedRevision: revision, frameId: 'frame', systemRef: ref('system'), blockId: block.id });
+    const before = readWork('target');
+    const nodeId = before.frames.frame!.layerTree.roots.at(-1)!;
+    const field = before.parameters![0]!.key;
+    await designActions[DESIGN_ACTION_IDS.edit].run({ ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+        mutationId: 'edit-badge', edits: [{ frameId: 'frame',
+            operations: planDesignPlacementParameterEdit(before, 'frame', nodeId, field, 'Local').operations,
+        }] }, context);
+    const edited = readWork('target').frames.frame!.layerTree;
+    expect(serializeDesignMarkup(edited)).toContain('>Local<strong>sub</strong></p>');
+
+    const layerTree = structuredClone(block.layerTree);
+    const root = layerTree.nodes[layerTree.roots[0]!]!;
+    if (root.kind !== 'element') throw new Error('Expected the block');
+    root.styles.color = 'red';
+    seed('system', { ...system, blocks: [{ ...block, revision: 2, layerTree }] });
+    const refresh = () => invoke(ids.refresh, { ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+        placements: [{ frameId: 'frame', nodeId, systemRef: ref('system') }] });
+    const updated = await refresh();
+    const after = readWork('target').frames.frame!.layerTree;
+    expect(serializeDesignMarkup(after)).toContain('>Local<strong>sub</strong></p>');
+    expect(after.nodes[nodeId]).toMatchObject({ styles: { color: 'red' } });
+    expect(updated).toMatchObject({ droppedSlots: [] });
+
+    const nestedById = Object.entries(layerTree.nodes).find(([, node]) => node.kind === 'text' && node.text === 'sub');
+    if (!nestedById) throw new Error('Expected the nested badge');
+    const latest = structuredClone(layerTree);
+    latest.nodes[nestedById[0]] = { kind: 'text', text: 'New badge' };
+    // Update the Work read from storage again, using the baseline written by the previous Update.
+    seed('system', { ...system, blocks: [{ ...block, revision: 3, layerTree: latest }] });
+    const updatedAgain = await refresh();
+    expect(serializeDesignMarkup(readWork('target').frames.frame!.layerTree)).toContain('>Local<strong>New badge</strong></p>');
+    expect(updatedAgain).toMatchObject({ droppedSlots: [] });
+
+    const undo = async (result: unknown, mutationId: string) => {
+        const { frames } = result as { frames: { frameId: string; inverse: Parameters<typeof editDesignWorkLayers>[2] }[] };
+        await designActions[DESIGN_ACTION_IDS.edit].run({ ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+            mutationId, edits: frames.map(({ frameId, inverse }) => ({ frameId, operations: inverse })) }, context);
+    };
+    await undo(updatedAgain, 'undo-second-wording-update');
+    expect(readWork('target').frames.frame!.layerTree).toEqual(after);
+    await undo(updated, 'undo-first-wording-update');
+    expect(readWork('target').frames.frame!.layerTree).toEqual(edited);
+});
+
+it('preserves a whole-field hide on both stable occurrences after Update', async () => {
+    const { rows, seed, invoke, readWork, context } = setup();
+    const { planDesignPlacementParameterEdit } = await import('../artifacts/designParameters.js');
+    const block = { id: 'hero', title: 'Hero', revision: 1,
+        parameters: [{ key: 'show', kind: 'boolean', label: 'Show', defaultValue: true }],
+        layerTree: importDesignHtml('<article><h1 data-design-param="show">Hero</h1><p data-design-param="show">Body</p></article>') };
+    seed('system', { ...system, blocks: [block] });
+    await invoke(ids.insert, { ref: ref('target'), expectedRevision: revision, frameId: 'frame', systemRef: ref('system'), blockId: block.id });
+    const before = readWork('target');
+    const nodeId = before.frames.frame!.layerTree.roots.at(-1)!;
+    const field = before.parameters![0]!.key;
+    await designActions[DESIGN_ACTION_IDS.edit].run({ ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+        mutationId: 'hide-whole-field', edits: [{ frameId: 'frame',
+            operations: planDesignPlacementParameterEdit(before, 'frame', nodeId, field, false).operations,
+        }] }, context);
+    const layerTree = structuredClone(block.layerTree);
+    const heading = Object.values(layerTree.nodes).find(layer => layer.kind === 'element' && layer.tag === 'h1');
+    if (heading?.kind !== 'element') throw new Error('Expected the heading');
+    heading.styles.color = 'red';
+    seed('system', { ...system, blocks: [{ ...block, revision: 2, layerTree }] });
+    await expect(invoke(ids.refresh, { ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+        placements: [{ frameId: 'frame', nodeId, systemRef: ref('system') }] })).resolves.toMatchObject({ droppedSlots: [] });
+    const tree = readWork('target').frames.frame!.layerTree;
+    const root = tree.nodes[nodeId];
+    if (root?.kind !== 'element') throw new Error('Expected the block');
+    expect(root.children.map(id => tree.nodes[id])).toEqual([
+        expect.objectContaining({ tag: 'h1', styles: expect.objectContaining({ display: 'none', color: 'red' }) }),
+        expect.objectContaining({ tag: 'p', styles: expect.objectContaining({ display: 'none' }) }),
+    ]);
 });
 
 it('reports edited visibility that a library update drops, without reporting untouched placements', async () => {
@@ -843,6 +1123,44 @@ it('names an edited color or number whose layer a library update removes', async
     await expect(invoke(ids.refresh, { ref: ref('target'), expectedRevision: rows.get('target')!.revision,
         placements: [{ frameId: 'frame', nodeId: placed, systemRef: ref('system') }] }))
         .resolves.toMatchObject({ droppedSlots: ['Accent', 'Rounding'] });
+});
+
+
+it.each([
+    { output: 'single-work', grouped: false }, { output: 'per-row', grouped: false }, { output: 'single-work', grouped: true },
+] as const)('reopens a single-format Fill without discarded declarations ($output, grouped $grouped)', async ({ output, grouped }) => {
+    const { rows, seed, readWork, context } = setup();
+    const source = makeWork('<h1 data-design-param="title">Before</h1><p data-design-param="locked" data-design-lock="full">Kept</p>');
+    source.viewports = [{ id: 'og', name: 'OG', width: 1200, height: 630 }];
+    source.frames.frame!.viewportId = 'og';
+    source.roots.push('story');
+    source.nodes.story = { kind: 'frame', title: 'Story', children: [] };
+    source.frames.story = { frameId: 'story', frameRevision: 1, styles: {}, stylesheet: '',
+        layerTree: importDesignHtml('<p data-design-param="legal" data-design-lock="full">Legal</p><p data-design-param="show">Show</p>') };
+    source.parameters = [
+        { key: 'title', label: 'Title', kind: 'text', required: true, showWhen: 'show' },
+        { key: 'legal', label: 'Legal', kind: 'text', required: true },
+        { key: 'show', label: 'Show', kind: 'boolean', defaultValue: false },
+        { key: 'campaign', label: 'Campaign', kind: 'text', required: true },
+        { key: 'locked', label: 'Locked OG', kind: 'text', required: true },
+    ];
+    seed('target', source);
+    const values = { title: 'Today', show: true, campaign: 'Campaign' };
+    const created = await designActions[DESIGN_ACTION_IDS.templateApply].run({
+        ref: ref('target'), revision, title: 'OG', frameIds: ['frame'], viewportId: 'og', output,
+        rows: grouped ? [{ values }, { values: { ...values, title: 'Later' } }] : [{ values }],
+    }, context) as { works: { ref: { artifactId: string } }[] };
+    const reopened = readWork(created.works[0]!.ref.artifactId);
+    expect(Object.keys(reopened.frames)).toHaveLength(grouped ? 2 : 1);
+    expect(serializeDesignMarkup(Object.values(reopened.frames)[0]!.layerTree)).toContain('>Today</h1>');
+    seed('og', reopened);
+    const applied = await designActions[DESIGN_ACTION_IDS.templateApply].run({
+        ref: ref('og'), revision: rows.get('og')!.revision, title: 'OG again',
+        rows: [{ values: grouped ? { ...values, title: 'Tomorrow' } : { title: 'Tomorrow' } }],
+    }, context) as { works: { ref: { artifactId: string } }[] };
+    const again = readWork(applied.works[0]!.ref.artifactId);
+    expect(serializeDesignMarkup(Object.values(again.frames)[0]!.layerTree)).toContain('>Tomorrow</h1>');
+    expect(reopened.parameters!.map(field => field.key)).toEqual(['title', 'show', 'campaign', 'locked']);
 });
 
 it('inserts a template by copying its frames, images, tokens, size and fields into the open Work', async () => {
@@ -965,4 +1283,274 @@ it.each([false, true])('copies only selected-frame fields and keeps a binding fi
     const filledFrame = filledWork.frames[applied.works[0]!.frames[0]!.frameId]!;
     expect(Object.values(filledFrame.layerTree.nodes).filter(layer => layer.kind === 'text').map(layer => layer.text))
         .toEqual(['Filled selected frame']);
+});
+
+it.each([
+    { defaultValue: 'Template value' },
+    { defaultValue: undefined },
+    { defaultValue: 'Original default Ltd', suffix: ' Ltd' },
+    { defaultValue: 'Original default', suffix: ' Ltd' },
+    { defaultValue: 'Original default', rename: true },
+])('reuses the last filled placement headline after a Library update (%j)', async ({ defaultValue, suffix, rename }) => {
+    const { rows, seed, invoke, readWork, context } = setup();
+    const block = {
+        id: 'hero', title: 'Hero', revision: 1,
+        parameters: [{ key: 'headline', kind: 'text', label: 'Headline', required: true, defaultValue: 'Original default' }],
+        layerTree: importDesignHtml('<h1 data-design-param="headline">Original default</h1>'),
+    };
+    const source = makeWork('<p>Before</p>');
+    source.viewports = [{ id: 'screen', name: 'Screen', width: 640, height: 480 }];
+    source.themeModes = [{ id: 'light', name: 'Light', kind: 'light', tokens: {} }];
+    seed('target', source);
+    seed('system', { ...system, blocks: [block] });
+    for (let index = 0; index < 2; index++) {
+        await invoke(ids.insert, { ref: ref('target'), expectedRevision: rows.get('target')!.revision,
+            frameId: 'frame', systemRef: ref('system'), blockId: block.id });
+    }
+    const key = readWork('target').parameters![0]!.key;
+    async function fill(id: string, values: Record<string, string>) {
+        const created = await designActions[DESIGN_ACTION_IDS.templateApply].run({
+            ref: ref(id), revision: rows.get(id)!.revision, title: 'Filled hero', rows: [{ values }],
+        }, context) as { works: { ref: { artifactId: string } }[] };
+        return created.works[0]!.ref.artifactId;
+    }
+    const filledWork = readWork(await fill('target', { [key]: 'Personal' }));
+    seed('saved', filledWork);
+    if (rename) {
+        const filledFrame = Object.values(filledWork.frames)[0]!;
+        await designActions[DESIGN_ACTION_IDS.edit].run({ ref: ref('saved'), expectedRevision: rows.get('saved')!.revision,
+            frameId: filledFrame.frameId, expectedFrameRevision: filledFrame.frameRevision, mutationId: 'rename-placement-headline',
+            operations: [{ op: 'rename_parameter', from: key, to: 'localHeadline' }, {
+                op: 'set_parameters', parameters: filledWork.parameters!.map(parameter => parameter.key === key
+                    ? { ...parameter, key: 'localHeadline', label: 'My headline' } : parameter),
+            }] }, context);
+    }
+    const saved = readWork('saved');
+    const expected = 'Personal' + (suffix ?? '');
+    const control = readWork(await fill('saved', {}));
+    expect(serializeDesignMarkup(Object.values(control.frames)[0]!.layerTree)).toContain('>Personal</h1>');
+    const layerTree = structuredClone(block.layerTree);
+    const headline = layerTree.nodes[layerTree.roots[0]!]!;
+    if (headline.kind !== 'element') throw new Error('Expected the headline');
+    headline.styles.color = 'red';
+    const authoredText = layerTree.nodes[headline.children[0]!]!;
+    if (authoredText.kind !== 'text') throw new Error('Expected the authored text');
+    if (suffix) authoredText.text += suffix;
+    seed('system', { ...system, blocks: [{ ...block, revision: 2, layerTree,
+        parameters: [{ ...block.parameters[0]!, label: 'Updated headline', defaultValue }] }] });
+    const frame = Object.values(saved.frames)[0]!;
+    const change = await invoke(ids.refresh, { ref: ref('saved'), expectedRevision: rows.get('saved')!.revision,
+        placements: [{ frameId: frame.frameId, nodeId: frame.layerTree.roots[1]!, systemRef: ref('system') }] });
+    expect(change).toMatchObject({ localChangesKept: 1, droppedSlots: [] });
+    expect(serializeDesignMarkup(readWork('saved').frames[frame.frameId]!.layerTree)).toContain('>' + expected + '</h1>');
+
+    const refilled = readWork(await fill('saved', {}));
+    const html = serializeDesignMarkup(Object.values(refilled.frames)[0]!.layerTree);
+    expect(html).toContain('>' + expected + '</h1>');
+    expect(html).toContain('>Original default</h1>');
+    expect(refilled.parameters![0]).toMatchObject({
+        ...(rename ? { key: 'localHeadline', label: 'My headline' } : { label: 'Updated headline' }),
+        defaultValue: expected,
+    });
+
+    const renderTarget = { ref: ref('saved'), revision: rows.get('saved')!.revision, frameId: frame.frameId,
+        frameRevision: readWork('saved').frames[frame.frameId]!.frameRevision, viewportId: 'screen', modeId: 'light', filledValues: {} };
+    const effects: DesignRenderEffects = {
+        requesterAccountId: 'requester', signal: context.signal,
+        async open() { return { artifact: { artifactId: 'saved', ...rows.get('saved')! } }; },
+        async openRepo() { throw new Error('Artifact capture'); },
+        async reverse() { throw new Error('Filled rendering uses the daemon'); },
+        async render([input]) {
+            if (!input) throw new Error('Expected the render request');
+            if ('rasterExpression' in input) {
+                expect(input.rasterExpression).toContain('>' + expected + '</h1>');
+                return { ok: true, observations: [{ kind: 'screenshot', pngBase64: 'capture' }] };
+            }
+            expect(input.html).toContain('>' + expected + '</h1>');
+            return { ok: true, observations: [{ kind: 'lint/geometry', nodes: [] }] };
+        },
+        async persist() {
+            return { artifactRef: { ...ref('captured'), revision }, digest: 'a'.repeat(64), byteSize: 64, mime: 'image/png' };
+        },
+    };
+    await expect(runDesignRenderAction(DESIGN_ACTION_IDS.lint, renderTarget, effects)).resolves.toMatchObject({ placement: 'daemon' });
+    await expect(runDesignRenderAction(DESIGN_ACTION_IDS.screenshot, renderTarget, effects)).resolves.toMatchObject({ placement: 'daemon' });
+
+    const { frames } = change as { frames: { frameId: string; inverse: Parameters<typeof editDesignWorkLayers>[2] }[] };
+    await designActions[DESIGN_ACTION_IDS.edit].run({ ref: ref('saved'), expectedRevision: rows.get('saved')!.revision,
+        mutationId: 'undo-saved-headline-update', edits: frames.map(({ frameId, inverse }) => ({ frameId, operations: inverse })) }, context);
+    expect(readWork('saved').parameters).toEqual(saved.parameters);
+});
+
+it('keeps the next Fill of an untouched Bulk slide independent of its sibling edit', async () => {
+    const { rows, seed, invoke, readWork, context } = setup();
+    const { planDesignPlacementParameterEdit, projectDesignPlacementParameters } = await import('../artifacts/designParameters.js');
+    const originalCaption = 'Original headline';
+    seed('system', { ...system, blocks: [{ id: 'hero', title: 'Hero', revision: 1,
+        parameters: [{ key: 'headline', kind: 'text', label: 'Headline', required: true, defaultValue: originalCaption }],
+        layerTree: importDesignHtml('<h1 data-design-param="headline">Original headline</h1>'),
+    }] });
+    await invoke(ids.insert, { ref: ref('target'), expectedRevision: revision,
+        frameId: 'frame', systemRef: ref('system'), blockId: 'hero' });
+    const key = readWork('target').parameters![0]!.key;
+    const created = await designActions[DESIGN_ACTION_IDS.templateApply].run({
+        ref: ref('target'), revision: rows.get('target')!.revision, title: 'Bulk headlines', output: 'single-work',
+        rows: [{ values: { [key]: 'Personal' } }, { values: { [key]: originalCaption } }],
+    }, context) as { works: { ref: { artifactId: string }; frames: { frameId: string }[] }[] };
+    const [bulk] = created.works;
+    const [first, second] = bulk!.frames.map(frame => frame.frameId);
+    // Keep the grouped result at a distinct Artifact ID when the storage fixture creates the next copy.
+    const bulkId = 'bulk';
+    seed(bulkId, readWork(bulk!.ref.artifactId));
+    const fillSlide = async (frameId: string) => {
+        const filled = await designActions[DESIGN_ACTION_IDS.templateApply].run({
+            ref: ref(bulkId), revision: rows.get(bulkId)!.revision, frameIds: [frameId], title: 'Fill slide', rows: [{ values: {} }],
+        }, context) as { works: { ref: { artifactId: string }; frames: { frameId: string }[] }[] };
+        const [copy] = filled.works;
+        return serializeDesignMarkup(readWork(copy!.ref.artifactId).frames[copy!.frames[0]!.frameId]!.layerTree);
+    };
+    expect(await fillSlide(second!)).toContain('>Original headline</h1>');
+
+    const before = readWork(bulkId);
+    const rootId = before.frames[first!]!.layerTree.roots[1]!;
+    const [field] = projectDesignPlacementParameters(before, first!, rootId);
+    const { operations } = planDesignPlacementParameterEdit(before, first!, rootId, field!.parameter.key, 'Edited headline');
+    const change = await designActions[DESIGN_ACTION_IDS.edit].run({
+        ref: ref(bulkId), expectedRevision: rows.get(bulkId)!.revision, mutationId: 'edit-first-slide',
+        frameId: first!, expectedFrameRevision: before.frames[first!]!.frameRevision, operations,
+    }, context) as { result: { inverse: Parameters<typeof editDesignWorkLayers>[2] } };
+    expect(serializeDesignMarkup(readWork(bulkId).frames[second!]!.layerTree)).toContain('>Original headline</h1>');
+    expect(await fillSlide(second!)).toContain('>Original headline</h1>');
+    expect(await fillSlide(first!)).toContain('>Edited headline</h1>');
+
+    await designActions[DESIGN_ACTION_IDS.edit].run({
+        ref: ref(bulkId), expectedRevision: rows.get(bulkId)!.revision, mutationId: 'undo-first-slide-edit',
+        frameId: first!, expectedFrameRevision: readWork(bulkId).frames[first!]!.frameRevision, operations: change.result.inverse,
+    }, context);
+    expect(await fillSlide(first!)).toContain('>Personal</h1>');
+    expect(await fillSlide(second!)).toContain('>Original headline</h1>');
+});
+
+it.each(['reset', 'replacement'] as const)('keeps a visibility %s through another Fill and Undo', async operation => {
+    const { rows, seed, invoke, readWork, context } = setup();
+    const { planDesignPlacementParameterEdit, planDesignPlacementParameterReset } = await import('../artifacts/designParameters.js');
+    seed('system', { ...system, blocks: [{ id: 'hero', title: 'Hero', revision: 1,
+        parameters: [
+            { key: 'visible', kind: 'boolean', label: 'Show heading', defaultValue: true },
+            { key: 'caption', kind: 'text', label: 'Caption', defaultValue: 'Caption' },
+        ],
+        layerTree: importDesignHtml('<article><h1 data-design-param="visible" style="display:grid">Heading</h1><p data-design-param="caption">Caption</p></article>'),
+    }] });
+    await invoke(ids.insert, { ref: ref('target'), expectedRevision: revision,
+        frameId: 'frame', systemRef: ref('system'), blockId: 'hero' });
+    const [visibility, caption] = readWork('target').parameters!;
+    const fill = async (artifactId: string, values: Record<string, boolean | string>) => {
+        const result = await designActions[DESIGN_ACTION_IDS.templateApply].run({
+            ref: ref(artifactId), revision: rows.get(artifactId)!.revision, title: 'Fill visibility', rows: [{ values }],
+        }, context) as { works: { ref: { artifactId: string } }[] };
+        return readWork(result.works[0]!.ref.artifactId);
+    };
+    const hidden = await fill('target', { [visibility!.key]: false, [caption!.key]: 'Personal caption' });
+    const filledId = 'filled-visibility';
+    seed(filledId, hidden);
+    const readHeading = (work: ReturnType<typeof readWork>) =>
+        Object.values(Object.values(work.frames)[0]!.layerTree.nodes).find(layer => layer.kind === 'element' && layer.tag === 'h1');
+    expect(readHeading(await fill(filledId, {}))).toMatchObject({ styles: { display: 'none' } });
+    const [frame] = Object.values(readWork(filledId).frames);
+    const rootId = frame!.layerTree.roots[1]!;
+    const plan = operation === 'reset'
+        ? planDesignPlacementParameterReset(readWork(filledId), frame!.frameId, rootId, visibility!.key)
+        : planDesignPlacementParameterEdit(readWork(filledId), frame!.frameId, rootId, visibility!.key, true);
+    const change = await designActions[DESIGN_ACTION_IDS.edit].run({
+        ref: ref(filledId), expectedRevision: rows.get(filledId)!.revision, mutationId: 'show-filled-heading',
+        frameId: frame!.frameId, expectedFrameRevision: frame!.frameRevision, operations: plan.operations,
+    }, context) as { result: { inverse: Parameters<typeof editDesignWorkLayers>[2] } };
+    expect(readHeading(readWork(filledId))).toMatchObject({ styles: { display: 'grid' } });
+    const refilled = await fill(filledId, {});
+    expect(readHeading(refilled)).toMatchObject({ styles: { display: 'grid' } });
+    expect(serializeDesignMarkup(Object.values(refilled.frames)[0]!.layerTree)).toContain('>Personal caption</p>');
+
+    await designActions[DESIGN_ACTION_IDS.edit].run({
+        ref: ref(filledId), expectedRevision: rows.get(filledId)!.revision, mutationId: 'undo-show-filled-heading',
+        frameId: frame!.frameId, expectedFrameRevision: readWork(filledId).frames[frame!.frameId]!.frameRevision, operations: change.result.inverse,
+    }, context);
+    expect(readHeading(await fill(filledId, {}))).toMatchObject({ styles: { display: 'none' } });
+});
+
+it.each(['library', 'work', 'same picture'] as const)('keeps packaged image bytes and credit through a Library transfer (%s)', async collision => {
+    const { rows, seed, invoke, readWork, context } = setup();
+    const { planDesignPlacementParameterEdit, planDesignPlacementParameterReset } = await import('../artifacts/designParameters.js');
+    const { designMediaCreditParts, writeDesignCopiedMediaAttribution } = await import('../artifacts/designUnsplashPhoto.js');
+    const sourceAsset = { ...image, assetId: 'cover' };
+    const otherAsset = { assetId: 'cover', mime: 'image/gif', bytes: Uint8Array.of(71, 73, 70, 56, 57, 97) };
+    const source = makeWork('<article><img alt="Library cover" data-design-param="photo"></article>', sourceAsset.assetId);
+    source.parameters = [{ key: 'photo', label: 'Cover', kind: 'image', defaultAssetId: sourceAsset.assetId }];
+    const sourceFrame = source.frames.frame!;
+    const sourceImage = Object.values(sourceFrame.layerTree.nodes).find(layer => layer.kind === 'element' && layer.tag === 'img');
+    if (sourceImage?.kind !== 'element') throw new Error('Expected the source image');
+    Object.assign(sourceImage.attributes, writeDesignCopiedMediaAttribution({
+        credit: { text: 'Ada', url: 'https://example.com/ada' }, rights: { label: 'CC BY 4.0' },
+    }, sourceAsset.assetId));
+    seed('source', source, encodeDesignPackageV1({ snapshot: JSON.stringify(source), assets: [sourceAsset] }));
+    if (collision === 'library' || collision === 'same picture') {
+        const asset = collision === 'library' ? otherAsset : sourceAsset;
+        const library = { ...system, assets: [asset.assetId] };
+        seed('system', library, encodeDesignPackageV1({ snapshot: JSON.stringify(library), assets: [asset] }));
+    }
+    await invoke(ids.put, { ref: ref('system'), expectedRevision: revision, blockId: 'hero', title: 'Hero',
+        fromWork: { ref: ref('source'), frameId: 'frame', nodeId: sourceFrame.layerTree.roots[0]! },
+    });
+    const libraryRow = rows.get('system')!;
+    const library = decodeDesignPackageV1(libraryRow.bytes!);
+    const savedBlock = decodeDesignSystemContent(libraryRow.body, libraryRow.bytes).blocks![0]!;
+    const libraryImage = Object.values(savedBlock.layerTree.nodes).find(layer => layer.kind === 'element' && layer.tag === 'img');
+    if (libraryImage?.kind !== 'element' || !libraryImage.assetId) throw new Error('Expected the saved Library image');
+    expect(library.assets.get(libraryImage.assetId)?.bytes).toEqual(sourceAsset.bytes);
+    if (collision === 'library') expect(library.assets.get(otherAsset.assetId)?.bytes).toEqual(otherAsset.bytes);
+    if (collision === 'same picture') expect(library.assets.size).toBe(1);
+
+    if (collision === 'work') {
+        const destination = makeWork('<img alt="Existing picture">', otherAsset.assetId);
+        seed('target', destination, encodeDesignPackageV1({ snapshot: JSON.stringify(destination), assets: [otherAsset] }));
+    }
+    const destination = { ref: ref('target'), frameId: 'frame', systemRef: ref('system') };
+    await invoke(ids.insert, { ...destination, expectedRevision: rows.get('target')!.revision, blockId: 'hero' });
+    await invoke(ids.insertImage, {
+        ...destination, expectedRevision: rows.get('target')!.revision, assetId: libraryImage.assetId, alt: 'Standalone cover',
+    });
+    const assertImage = (title: string, asset: typeof sourceAsset, credited: boolean) => {
+        const layer = Object.values(readWork('target').frames.frame!.layerTree.nodes)
+            .find(layer => layer.kind === 'element' && layer.tag === 'img' && layer.attributes.alt === title);
+        if (layer?.kind !== 'element' || !layer.assetId) throw new Error('Expected the reopened image');
+        const media = decodeDesignPackageV1(rows.get('target')!.bytes!);
+        expect(media.assets.get(layer.assetId)).toMatchObject({ bytes: asset.bytes, mime: asset.mime });
+        const credit = designMediaCreditParts(layer);
+        if (credited) expect(credit).toContainEqual({ text: 'Ada', href: 'https://example.com/ada' });
+        else expect(credit).toEqual([]);
+        return layer.assetId;
+    };
+    const placed = assertImage('Library cover', sourceAsset, true);
+    const reopened = readWork('target');
+    const [photo] = reopened.parameters!;
+    expect(photo).toMatchObject({ defaultAssetId: placed });
+    expect(assertImage('Standalone cover', sourceAsset, true)).toBe(placed);
+    expect(serializeDesignMarkup(reopened.frames.frame!.layerTree, { assets: decodeDesignPackageV1(rows.get('target')!.bytes!).assets })).toContain('<figcaption>');
+    if (collision !== 'work') return;
+    expect(assertImage('Existing picture', otherAsset, false)).toBe(otherAsset.assetId);
+    const rootId = reopened.frames.frame!.layerTree.roots[1]!;
+    const edit = (mutationId: string, operations: Parameters<typeof editDesignWorkLayers>[2]) =>
+        designActions[DESIGN_ACTION_IDS.edit].run({
+            ref: ref('target'), expectedRevision: rows.get('target')!.revision, frameId: 'frame',
+            expectedFrameRevision: readWork('target').frames.frame!.frameRevision, mutationId, operations,
+        }, context);
+    const media = decodeDesignPackageV1(rows.get('target')!.bytes!);
+    const replacement = planDesignPlacementParameterEdit(reopened, 'frame', rootId, photo!.key,
+        { kind: 'asset', assetId: otherAsset.assetId }, media);
+    await edit('replace-library-picture', replacement.operations);
+    assertImage('Library cover', otherAsset, false);
+    const reset = planDesignPlacementParameterReset(readWork('target'), 'frame', rootId, photo!.key);
+    const changed = await edit('reset-library-picture', reset.operations) as { result: { inverse: Parameters<typeof editDesignWorkLayers>[2] } };
+    expect(assertImage('Library cover', sourceAsset, true)).toBe(placed);
+    await edit('undo-reset-library-picture', changed.result.inverse);
+    assertImage('Library cover', otherAsset, false);
 });

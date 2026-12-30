@@ -192,7 +192,7 @@ const manifest = {
       vcsIgnoreWritesEnabled: true,
     },
   },
-  displayFacts: { v: 1, homeId: 'srv_acme_home', homeName: 'Acme Home 🌍', requesterId: 'alice-account', requesterName: 'Alice Example', teamId: 'team-acme', teamName: '研究開発チーム' },
+  displayFacts: { v: 1, homeId: 'srv_acme_home', homeName: 'Acme Home 🌍', requesterId: 'alice-account', requesterName: 'Alice Example', credentialScope: { kind: 'team' as const, teamId: 'team-acme', teamName: '研究開発チーム' } },
   credentialSelectionBinding: {
     v: 1,
     resourceId: 'resource-acme',
@@ -607,7 +607,7 @@ describe('ephemeral Runner native shell renderer', () => {
     const longName = '研究🌍'.repeat(96);
     const harness = createHarness({});
     const presentation = resolveEphemeralRunnerConsentReviewPresentation({
-      manifest: { ...manifest, displayFacts: { ...manifest.displayFacts, teamName: longName } },
+      manifest: { ...manifest, displayFacts: { ...manifest.displayFacts, credentialScope: { kind: 'team', teamId: 'team-acme', teamName: longName } } },
       directory: '/workspace/exact',
     });
 

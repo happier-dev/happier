@@ -11,7 +11,7 @@ import {
 } from '@happier-dev/protocol/voice/realtime/events';
 import { z } from 'zod/mini';
 import { ActionFailureCauseV1Schema } from '../../errors.js';
-import type { VoiceRealtimeCanonicalEvent, VoiceTurnControlAction } from '../client.js';
+import type { VoiceRealtimeCanonicalEvent, VoiceReplayTextTurn, VoiceTurnControlAction } from '../client.js';
 
 function record(value: unknown): Readonly<Record<string, unknown>> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -27,6 +27,13 @@ export function readOpenAiRealtimeIdentity(event: Readonly<Record<string, unknow
   if (!kind) return null;
   const id = record(event[kind])?.id;
   return typeof id === 'string' && id.trim() ? { kind, id } : null;
+}
+
+export function encodeOpenAiRealtimeTextTurn({ role, text }: VoiceReplayTextTurn): VoiceRealtimeJsonValue {
+  return {
+    type: 'conversation.item.create',
+    item: { type: 'message', role, content: [{ type: role === 'user' ? 'input_text' : 'output_text', text }] },
+  };
 }
 
 export function encodeOpenAiRealtimeTruncate(payload: VoiceRealtimeJsonValue | undefined): VoiceRealtimeJsonValue | null {
@@ -226,7 +233,13 @@ export function createOpenAiRealtimeTurnMapper(options: OpenAiRealtimeTurnMapper
   function encodeTurnControl(action: VoiceTurnControlAction, payload?: VoiceRealtimeJsonValue): VoiceRealtimeJsonValue | null {
     if (action === 'cancel_response') return { type: 'response.cancel' };
     if (action === 'truncate_playback') return encodeOpenAiRealtimeTruncate(payload);
-    if (action === 'clear_input') return { type: 'input_audio_buffer.clear' };
+    if (action === 'clear_input') {
+      if (payload === undefined) return { type: 'input_audio_buffer.clear' };
+      const itemId = record(payload)?.itemId;
+      return !xai && !options.hasSdkSocket?.() && typeof itemId === 'string' && itemId.trim()
+        ? { type: 'conversation.item.delete', item_id: itemId }
+        : null;
+    }
     return null;
   }
 

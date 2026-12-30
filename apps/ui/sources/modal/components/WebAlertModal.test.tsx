@@ -153,6 +153,23 @@ describe('WebAlertModal', () => {
         expect(texts[texts.indexOf('Artifact limit after') + 1]).toBe('3.57 GB left of 5 GB');
     });
 
+    it('lists the people a confirmation affects one per row, under what happens to them', async () => {
+        const { WebAlertModal } = await import('./WebAlertModal');
+        const screen = await renderScreen(<WebAlertModal config={{
+            id: 'people', type: 'confirm', title: 'Move out of Q4 launch?', message: 'Moving it out removes the access the folder gave.',
+            people: [
+                { label: 'Loses what the folder gave', people: [{ id: 'lena', name: 'Lena Park', detail: 'Can edit → Can view' }, { id: 'jo', name: 'Jo Reyes' }] },
+                { label: 'Keeps access', people: [{ id: 'ari', name: 'Ari Novak' }] },
+            ],
+            note: 'Takes effect on their next request.',
+            confirmText: 'Move and remove access', destructive: true,
+        }} onClose={() => {}} />);
+        const texts = screen.findAllByType('Text').map(node => node.props.children);
+        const from = texts.indexOf('Loses what the folder gave');
+        expect(from).toBeGreaterThan(texts.indexOf('Moving it out removes the access the folder gave.'));
+        expect(texts.slice(from, from + 7)).toEqual(['Loses what the folder gave', 'Lena Park', 'Can edit → Can view', 'Jo Reyes', 'Keeps access', 'Ari Novak', 'Takes effect on their next request.']);
+    });
+
     it('wraps the dialog content in the shared card frame and keeps backdrop dismissal disabled', async () => {
         const { WebAlertModal } = await import('./WebAlertModal');
 

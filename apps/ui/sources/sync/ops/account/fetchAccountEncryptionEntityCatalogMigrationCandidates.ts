@@ -1,4 +1,5 @@
 import type { CapturedAccountSettingsRequest } from '@/sync/api/account/accountSettingsRequest';
+import { rethrowHomeDomainReadRefusal } from '@/sync/api/home/homeDomainHttpFailure';
 import type { AccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { readRemoteHostCatalogRow } from '@/sync/api/account/apiRemoteHostCatalog';
 import { readNotificationChannelCatalogRowInContext } from '@/sync/api/account/apiNotificationChannelCatalog';
@@ -20,7 +21,7 @@ export async function fetchAccountEncryptionEntityCatalogMigrationCandidates(inp
     readNotificationChannelCatalogRowInContext(input.capturedRequest),
     apiReadConnectedPresentationRow(input.capturedRequest),
     apiReadConnectedAcknowledgementsRow(input.capturedRequest),
-  ]);
+  ]).catch(rethrowHomeDomainReadRefusal);
   if (!input.capturedRequest.isCurrent()) throw new Error('Account catalog migration scope is retired');
   if (remoteHosts.status !== 'present' && remoteHosts.status !== 'deleted' && remoteHosts.status !== 'absent') {
     throw new Error('Remote host migration census is unavailable');

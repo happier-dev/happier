@@ -33,7 +33,12 @@ describe("oidcIdentityProvider.connect (integration)", () => {
         ]);
     });
 
-    it("requires a fresh refresh grant to recover an offboarded identity", async () => {
+    it.each([
+        { url: "https://home.example.test", retainsToken: true },
+        { url: "https://api.happier.dev", retainsToken: false },
+    ])("recovers an offboarded identity at $url with fresh claims (retains refresh token: $retainsToken)", async ({
+        url, retainsToken,
+    }) => {
         const account = await db.account.create({
             data: { publicKey: `pk-${Date.now()}-oidc-reconnect` },
             select: { id: true },
@@ -83,15 +88,17 @@ describe("oidcIdentityProvider.connect (integration)", () => {
             select: { eligibilityStatus: true, providerLogin: true },
         })).resolves.toEqual({ eligibilityStatus: "ineligible", providerLogin: "alice" });
 
-        await provider.connect({ ...reconnect, refreshToken: "replacement-refresh-token" });
+        harness.resetEnv({ HAPPIER_CANONICAL_SERVER_URL: url });
+        await provider.connect(retainsToken ? { ...reconnect, refreshToken: "replacement-refresh-token" } : reconnect);
 
         const identity = await db.accountIdentity.findFirst({
             where: { accountId: account.id, provider: "oidc-test" },
-            select: { providerUserId: true, providerLogin: true, eligibilityStatus: true },
+            select: { providerUserId: true, providerLogin: true, eligibilityStatus: true, token: true },
         });
         expect(identity?.providerUserId).toBe("sub-1");
         expect(identity?.providerLogin).toBe("alice2");
         expect(identity?.eligibilityStatus).toBe("eligible");
+        expect(Boolean(identity?.token)).toBe(retainsToken);
         const change = await db.accountChange.findUnique({
             where: { accountId_kind_entityId: { accountId: account.id, kind: "account", entityId: "linked-identities" } },
         });

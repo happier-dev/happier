@@ -10,8 +10,7 @@ import { workspaceAddressFromRefV1, workspaceAddressFromRefV2 } from '@happier-d
 import type { SessionAttachFilePayload } from '@/agent/runtime/sessionAttachPayload';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import type { StoredCredentials } from '@/persistence';
-import { readSessionMetadataTupleWriterSnapshot, updateSessionMetadataEnvelopeTupleWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
-import { openSessionEncryptionContextFromCredentials, resolveSessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
+import { openSessionMetadataTupleWriterSnapshot, updateSessionMetadataEnvelopeTupleWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { createProjectAccountSnapshotMutation, type ProjectAccountSessionCustody } from '@/workspaces/projectAccountRows';
 import { materializeWorkspaceRefForMachineRoot, materializeWorkspaceRefForManagedRoot } from '@/workspaces/workspaceRefsV1';
@@ -94,13 +93,11 @@ async function persistSessionRecipe(input: Readonly<{
   const rawSession = await fetchSessionByIdCompat({ reason: 'session-control', token: input.credentials.token, sessionId: input.sessionId });
   if (!rawSession) throw Object.assign(new Error('Session origin is unavailable'), { code: 'project_files_origin_unavailable' });
   const accountEncryptionCurrentness = await fetchAccountEncryptionCurrentness({ token: input.credentials.token });
-  const initialSnapshot = await readSessionMetadataTupleWriterSnapshot({ credentials: input.credentials, rawSession, accountEncryptionCurrentness });
-  const mode = resolveSessionStoredContentEncryptionMode(rawSession);
-  const ctx = mode === 'e2ee' ? await openSessionEncryptionContextFromCredentials(input.credentials, rawSession) : null;
-  if (mode === 'e2ee' && !ctx) throw Object.assign(new Error('Session encryption is unavailable'), { code: 'metadata_privacy_upgrade_required' });
-  const crypto = ctx ? { mode: 'e2ee' as const, ctx } : { mode: 'plain' as const, ctx: null };
+  const { snapshot: initialSnapshot, cryptoContext } = await openSessionMetadataTupleWriterSnapshot({
+    credentials: input.credentials, rawSession, accountEncryptionCurrentness,
+  });
   const snapshot = await updateSessionMetadataEnvelopeTupleWithRetry({ token: input.credentials.token, sessionId: input.sessionId,
-    authority: { kind: 'owner', credentials: input.credentials, accountEncryptionCurrentness }, initialSnapshot, ...crypto,
+    authority: { kind: 'owner', credentials: input.credentials, accountEncryptionCurrentness }, initialSnapshot, ...cryptoContext,
     mutation: { kind: 'metadata', update: metadata => ({ ...metadata,
       sessionCreationCorrespondenceV1: input.update(
         SessionCreationCorrespondenceV1ReadSchema.parse(metadata.sessionCreationCorrespondenceV1)) }) } });

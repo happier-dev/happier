@@ -49,6 +49,7 @@ export function readSessionCommandResumeFlagValue(
 
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
+    if (arg === '--') break;
     const inlineValue = readInlineResumeFlagValue(arg, normalizedFlags);
     if (inlineValue) return inlineValue;
     if (!normalizedFlags.includes(arg)) continue;

@@ -32,17 +32,21 @@ import { MachineSetupPlanResultV1Schema, MachineSetupApplyResultV1Schema, machin
 import { BOT_TEMPLATE_SETUP_APPLY_ROLE_V1 } from './botTemplateActionIdsV1.js';
 import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1 } from '../../profiles/profileActionsV1.js';
 import { RoleActionOutputSchemasV1 } from '../../prompts/roles/roleActionsV1.js';
+import { replaceRoleInlineInstructionsV1 } from '../../prompts/roles/roleInstructionsV1.js';
+
+import type { LeveledSettingChoicesV1 } from '../../teams/leveledSettingChoicesV1.js';
 
 export type BotTemplateRecipientPortV1 = BotTemplateAcceptedVersionReporterV1 & Readonly<{
   readSession(ref: Readonly<{ serverId: string; sessionId: string }>, context: ActionExecutorContext): Promise<Readonly<{
     metadata: Readonly<Record<string, unknown>>; revision: number;
     executionTarget?: Readonly<{ machineId: string; agentId: string }>;
   }>>;
+  allocateLibraryArtifactId?: NonNullable<ActionExecutorDeps['allocateLibraryArtifactId']>;
   /** Throws the start's own refusal when the computer will not take it, so nothing is saved for a Bot that can't start. */
   requireStartTarget?(target: Readonly<{ serverId: string; machineId: string }>, context: ActionExecutorContext): Promise<void>;
   /** The registered private field writer preserves concurrent Session fields and expects an absent instance. */
   writeInstance(ref: Readonly<{ serverId: string; sessionId: string }>, instance: BotTemplateInstance,
-    context: ActionExecutorContext): Promise<void>;
+    context: ActionExecutorContext, settings?: LeveledSettingChoicesV1): Promise<void>;
   updateInstance?(ref: Readonly<{ serverId: string; sessionId: string }>, instance: BotTemplateInstance,
     expectedInstance: BotTemplateInstance, context: ActionExecutorContext): Promise<void>;
   content?: Pick<ActionExecutorDeps, 'skillActionExecute' | 'skillsRead'>;
@@ -69,11 +73,11 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
     const { creation } = input;
     const { executionTarget } = admitSessionSpawnNewTargetedAuthoringInputV2(creation);
     if (!creation.creationKey || creation.environmentVariables !== undefined || creation.initialInput || creation.initialTriggers?.length || creation.sourceContext
-      || creation.discussionParticipant || creation.managedCreation || creation.attestedContext
+      || creation.discussionParticipant || creation.attestedContext
       || creation.agentSessionStartupInstructionsV1) return fail('invalid_request');
     const { content } = resolved.release;
     if (content.memoryRules.length && creation.promptStack?.some(entry => entry.id === 'session.memory')) return fail('invalid_request');
-    const setup = prepareBotTemplateSetupV1(content.needs, input.setup);
+    const setup = prepareBotTemplateSetupV1(content.needs, input.setup, input.leaveRequiredNeedsOpen);
     const serverId = executionTarget.serverId;
     if (!serverId || request.context.serverId && !port.isSameServerId?.(request.context.serverId, serverId)
       && request.context.serverId !== serverId) return fail('server_scope_mismatch');
@@ -97,9 +101,13 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
     const accountId = origin?.accountId ?? caller.expectedAccountId ?? caller.runtimeAccountId ?? fail('not_authenticated');
     const actor = origin?.caller ?? caller.actionCaller;
     const copyIdentity = [caller.serverIdentityId ?? serverId, accountId, actor, creation.creationKey];
-    // These are public, Account-scoped occurrence identities. No content or key material enters them.
-    const roleId = input.savedSetup?.roleId ?? derivePrivateArtifactSourceIdV1(JSON.stringify(['bot-copy-role', ...copyIdentity]), null);
-    const newPresetId = derivePrivateArtifactSourceIdV1(JSON.stringify(['bot-copy-preset', ...copyIdentity]), null);
+    const allocateCopy = (kind: 'bot-copy-role' | 'bot-copy-preset') => {
+      const source = JSON.stringify([kind, ...copyIdentity]);
+      return port.recipient?.allocateLibraryArtifactId?.(caller, source) ?? derivePrivateArtifactSourceIdV1(source, null);
+    };
+    const [roleId, newPresetId] = await Promise.all([
+      input.savedSetup?.roleId ?? allocateCopy('bot-copy-role'), allocateCopy('bot-copy-preset'),
+    ]);
     let presetId = input.savedSetup?.presetId ?? newPresetId;
     if (input.savedSetup && presetId !== newPresetId && !origin) {
       const invoke = request.invokeChild ?? fail('admission_unavailable');
@@ -110,7 +118,10 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
       if (existing.status === 'invalid' && existing.reason === 'profile-not-found') presetId = newPresetId;
       else if (existing.status !== 'present') return fail(existing.status === 'conflict' ? 'currentness_conflict' : existing.reason);
     }
-    const roleInput = { roleId, role: content.startsAs.role };
+    const templateRole = content.startsAs.role;
+    const roleInput = { roleId, role: input.instructions === undefined ? templateRole : {
+      ...templateRole, instructions: replaceRoleInlineInstructionsV1(templateRole.instructions, input.instructions),
+    } };
     const roleAddress = { roleId };
     const presetInput = { expectedRevision: 'absent' as const, profile: {
       ...content.startsAs.preset, id: presetId,
@@ -149,6 +160,10 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
       { action: 'roles.create', role: 'template_role', input: projectNativeJsonValueForTransport(roleInput) },
       { action: 'launch_profiles.create', role: 'template_preset' },
       { action: 'roles.get', role: 'template_role_recovery', input: roleAddress },
+      ...(input.savedSetup && input.instructions !== undefined ? [{
+        action: 'roles.update' as const, role: 'template_role_instructions',
+        scopeInput: { roleId, role: projectNativeJsonValueForTransport(roleInput.role) },
+      }] : []),
       { action: 'launch_profiles.read', role: 'template_preset_recovery', input: presetAddress },
       ...content.memoryRules.map(rule => ({ action: 'memory.remember' as const, role: `memory:${rule.key}` })),
       ...content.startsAs.skills.map(skill => ({ action: 'skills.create' as const, role: `skill:${skill.key}` })),
@@ -191,16 +206,32 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
             return result;
           };
           await recipient.requireStartTarget?.({ serverId, machineId: executionTarget.machineId }, context);
+          const sameRole = (role: typeof roleInput.role) => sameStrictJsonValue(role, roleInput.role, { omitUndefinedObjectMembers: true });
+          const readSavedRole = async () =>
+            RoleActionOutputSchemasV1['roles.get'].parse(await invoke('roles.get', 'template_role_recovery', roleAddress));
           let role: ReturnType<typeof RoleActionOutputSchemasV1['roles.create']['parse']>;
-          try {
-            role = RoleActionOutputSchemasV1['roles.create'].parse(await invoke('roles.create', 'template_role', roleInput));
-            resourceIds.push(role.roleId);
-          } catch (error) {
-            const code = failure(error).errorCode;
-            if (code !== 'currentness_conflict') throw error;
-            const existing = RoleActionOutputSchemasV1['roles.get'].parse(await invoke('roles.get', 'template_role_recovery', roleAddress));
-            if (existing.shared || !existing.revision || !sameStrictJsonValue(existing.role, roleInput.role, { omitUndefinedObjectMembers: true })) throw error;
-            role = { roleId: existing.roleId, revision: existing.revision };
+          if (input.savedSetup && input.instructions !== undefined) {
+            const existing = await readSavedRole();
+            if (existing.shared || !existing.revision || existing.roleId !== roleId) return fail('currentness_conflict');
+            if (sameRole(existing.role)) {
+              role = { roleId: existing.roleId, revision: existing.revision };
+            } else {
+              const proposed = { ...existing.role, instructions: replaceRoleInlineInstructionsV1(existing.role.instructions, input.instructions) };
+              if (!sameRole(proposed)) return fail('currentness_conflict');
+              role = RoleActionOutputSchemasV1['roles.update'].parse(await invoke('roles.update', 'template_role_instructions', {
+                ...roleInput, expectedRevision: existing.revision,
+              }));
+            }
+          } else {
+            try {
+              role = RoleActionOutputSchemasV1['roles.create'].parse(await invoke('roles.create', 'template_role', roleInput));
+              resourceIds.push(role.roleId);
+            } catch (error) {
+              if (failure(error).errorCode !== 'currentness_conflict') throw error;
+              const existing = await readSavedRole();
+              if (existing.shared || !existing.revision || !sameRole(existing.role)) throw error;
+              role = { roleId: existing.roleId, revision: existing.revision };
+            }
           }
           if (role.roleId !== roleInput.roleId) return fail('invalid_action_output');
           const createPreset = async (name: string) => PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.create'].parse(
@@ -287,9 +318,11 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
             (selection, id) => setSessionCapabilitySelectionItemV1(selection, 'skill', id, 'on'), birthInput.capabilitySelection ?? {}) };
           starting = true;
           const result = await invoke('session.spawn_new', 'create_bot', birthInput, { sessionCreation: {
-            hostOnboarding: { ...(spawnInput.title ? { botName: spawnInput.title } : {}), templateName: content.identity.name, templateVersion: resolved.release.version,
-              ...(resolved.presentation?.ownerDisplayName ? { authorDisplayName: resolved.presentation.ownerDisplayName } : {}),
-              ...(content.firstTask === undefined ? {} : { firstTask: content.firstTask }) },
+            ...(!input.personWillSendFirstInput ? {
+              hostOnboarding: { ...(spawnInput.title ? { botName: spawnInput.title } : {}), templateName: content.identity.name, templateVersion: resolved.release.version,
+                ...(resolved.presentation?.ownerDisplayName ? { authorDisplayName: resolved.presentation.ownerDisplayName } : {}),
+                ...(content.firstTask === undefined ? {} : { firstTask: content.firstTask }) },
+            } : {}),
             beforeLaunch: async birth => {
               try {
               knownSessionId = birth.sessionId;
@@ -326,7 +359,7 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
                 ? { v: 2, source: resolved.source, ...instanceFields }
                 : { v: 1, source: resolved.source, ...instanceFields };
               acceptedInstance = instance;
-              await recipient.writeInstance(ref, instance, context);
+              await recipient.writeInstance(ref, instance, context, content.startsAs.settings);
               } catch (error) {
                 // Ordinary creation may project callback rejection to its spawn result; retain the content failure for this parent.
                 contentFailure = { error };

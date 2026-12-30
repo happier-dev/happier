@@ -116,6 +116,7 @@ async function associatePendingFreshStartup(params: Readonly<{
 
 type ResolveExistingSessionSpawnPreGateResult = Readonly<{
   shortCircuitResult: SpawnSessionResult | null;
+  waitedForRunnerExit?: true;
 }>;
 
 export type ExistingSessionAlreadyRunningDecision =
@@ -245,13 +246,13 @@ export async function resolveExistingSessionSpawnPreGate(input: Readonly<{
       return { state: 'runner_unknown', reason: 'runner_presence_unproven' };
     }
   };
-  const admitNewRunner = async (): Promise<ResolveExistingSessionSpawnPreGateResult> => {
+  const admitNewRunner = async (waitedForRunnerExit?: true): Promise<ResolveExistingSessionSpawnPreGateResult> => {
     try {
       await params.onRunnerAbsent?.(normalizedExistingSessionId);
     } catch (error) {
       params.logWarn('[DAEMON RUN] Failed to end what the last session runner left behind; starting anyway', { error });
     }
-    return { shortCircuitResult: null };
+    return { shortCircuitResult: null, ...(waitedForRunnerExit ? { waitedForRunnerExit } : {}) };
   };
   const hasUnboundPendingStartup = (): boolean => {
     for (const tracked of params.trackedSessionsByKey.values()) {
@@ -312,7 +313,7 @@ export async function resolveExistingSessionSpawnPreGate(input: Readonly<{
     }
     const presenceAfterStopWait = await probeExistingSessionPresence();
     if (presenceAfterStopWait.state === 'runner_unknown') return refuseUnknownPresence();
-    if (presenceAfterStopWait.state === 'runner_absent') return await admitNewRunner();
+    if (presenceAfterStopWait.state === 'runner_absent') return await admitNewRunner(true);
   }
 
   params.logDebug('[DAEMON RUN] Resume target is already running');
@@ -326,7 +327,7 @@ export async function resolveExistingSessionSpawnPreGate(input: Readonly<{
     ));
     const currentPresence = await probeExistingSessionPresence();
     if (currentPresence.state === 'runner_unknown') return refuseUnknownPresence();
-    if (currentPresence.state === 'runner_absent') return await admitNewRunner();
+    if (currentPresence.state === 'runner_absent') return await admitNewRunner(true);
     decision = await params.onAlreadyRunning?.(normalizedExistingSessionId);
   }
   if (decision?.action === 'wait_for_exit') {

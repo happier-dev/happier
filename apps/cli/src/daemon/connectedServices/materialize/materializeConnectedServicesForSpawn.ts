@@ -473,6 +473,7 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
     }
     const diagnostics: ConnectedServicesMaterializationDiagnostic[] = [];
     let materializedStateObservationBinding: ConnectedServiceMaterializedStateObservationBinding | undefined;
+    let nativeHomeDirectCredentialResources: ConnectedServicesMaterialization['nativeHomeDirectCredentialResources'];
     let modelContextWindows: Readonly<Record<string, number>> | undefined;
     const mergeSharedStateFile = await catalogEntry?.getConnectedServiceSharedStateFileMerge?.() ?? undefined;
     // The operation directory only becomes a native home when the Agent's
@@ -946,6 +947,9 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
             // sign-in's empty set. Vendor refreshes keep this admission's ownership.
             await writeConnectedServiceStateSharingManifest(nativeRoot, { ...manifest, teamCredentialDeliveries }, undefined, manifest);
           }));
+          nativeHomeDirectCredentialResources = teamCredentialDeliveries
+            .filter(delivery => delivery.credentialPaths.length > 0)
+            .map(({ resourceId, teamId }) => ({ resourceId, teamId }));
           if (nativeModelContextWindows && Object.keys(nativeModelContextWindows).length > 0) {
             modelContextWindows = Object.freeze(nativeModelContextWindows);
           }
@@ -1021,6 +1025,7 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
       requestAuthMaterializedRoot:
         params.requestAuthRequired ? params.rootDir : null,
       ...(bindingIsCurrent && materializedStateObservationBinding ? { materializedStateObservationBinding } : {}),
+      ...(nativeHomeDirectCredentialResources?.length ? { nativeHomeDirectCredentialResources } : {}),
       cleanupOnFailure: cleanup,
       cleanupOnExit: cleanup,
       diagnostics,

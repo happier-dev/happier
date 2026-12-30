@@ -12,7 +12,7 @@ import type { ExactHomeAccountSettingsResolver } from './useExactHomeAccountSett
 import { ABSENT_SESSION_FOLLOW_FACTS_V1, resolveEffectiveAccountFollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { resolveRequestFollowEventV1, type FollowEventV1, type ResolveFollowDeliveryV1Params } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
-import { selectOldestPendingRequest } from '@happier-dev/session-core/pending';
+import { selectFirstSessionPendingRequest } from '@/activity/presentation/rankPendingOccurrences';
 import { listPendingSessionRequests } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { listSessionListPresentationPendingRequests } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { readCurrentPersonalFollowOnceOccurrenceForViewer } from '@/sync/domains/session/readState/sessionViewerAttention';
@@ -75,7 +75,7 @@ function resolveCandidateFollowIntent(candidate: SessionActivityAttention): Reso
     const requests = pendingReason ? (candidate.presentationSource ? listSessionListPresentationPendingRequests(candidate.presentationSource)
         : 'agentState' in candidate.session ? listPendingSessionRequests(candidate.session) : [])
         .filter(request => resolvePendingRequestAttentionReasonV1(request) === pendingReason) : [];
-    const request = requests.find(value => value.id === once?.requestId) ?? selectOldestPendingRequest(requests);
+    const request = requests.find(value => value.id === once?.requestId) ?? selectFirstSessionPendingRequest(requests);
     // Counts retain Inbox attention, but unopened user-action content cannot
     // establish continue mode or a manager handler for an interruption.
     if (pendingReason === 'user_action_required' && !request) {

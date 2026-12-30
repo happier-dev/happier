@@ -15,6 +15,7 @@ export type ProbedResourceFailure = Readonly<{
     retryable?: boolean;
     requestDisposition?: RpcRequestDisposition;
     failureCause?: CapabilityInvokeFailure['failureCause'];
+    diagnosticDetail?: string;
 }>;
 
 export class ProbedResourceError extends Error {

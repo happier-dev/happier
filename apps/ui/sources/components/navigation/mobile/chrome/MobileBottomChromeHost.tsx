@@ -2,8 +2,9 @@ import * as React from 'react';
 import { useMountedScopeActionCommand } from '@/components/approvals/useMountedScopeActionCommand';
 import { usePresentedDetailNavigationChrome, type PresentedDetailNavigationModel } from '@/components/appShell/rightSidebar/usePresentedDetailNavigation';
 import { Animated, Platform, View, type LayoutChangeEvent } from 'react-native';
-import { useGlobalSearchParams, useOpenAppSection, usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useGlobalSearchParams, useOpenAppSection, usePathname } from '@/components/appShell/workspace/destinationRoute';
 import { useWorkspaceSectionPathname } from '@/components/appShell/workspace/WorkspaceNavigationContext';
+import { createWorkspaceRouteMatcher } from '@/components/appShell/workspace/workspaceRouteMatch';
 
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { HOME_ARRIVAL_PAGE_DISSOLVE, readHomeArrival } from '@/components/hub/homeArrival';
@@ -12,27 +13,17 @@ import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreferenc
 import { useAuth } from '@/auth/context/AuthContext';
 import {
     useSetting,
-    useLocalSetting,
 } from '@/sync/domains/state/storage';
 import { useSurfaceRouteAnchor } from '@/components/sessions/shell/surface/sessionSurfaceAnchorPathname';
 import { useDeviceType } from '@/utils/platform/responsive';
-import { useWindowFoldMetrics } from '@/utils/platform/useWindowFoldMetrics';
 import { isMobileWorkspaceCockpitEnabled } from '@/components/workspaceCockpit/mobileWorkspaceExperience';
 import type { TabType } from '@/components/ui/navigation/tabTypes';
 import { TabBarNewSessionButton, TabBarPageCreateButton } from '@/components/ui/navigation/TabBarNewSessionButton';
 import {
     useSessionCockpitBottomChromeHeightSetter,
-    useSessionCockpitChromeRegistration,
     useSessionCockpitDismissingSessionId,
 } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
-import {
-    isSessionRootRoutePath,
-    resolveSessionPaneIntentSurface,
-    resolveSessionRoutePathForSurface,
-    shouldRouteSessionCockpitSurfacePressThroughUrl,
-    type SessionMobileSurface,
-} from '@/components/workspaceCockpit/session/sessionCockpitState';
-import { parseSessionPaneUrlState, serializeSessionPaneUrlState } from '@/components/sessions/panes/url/sessionPaneUrlState';
+import { parseSessionPaneUrlState } from '@/components/sessions/panes/url/sessionPaneUrlState';
 
 import {
     resolveUniversalSearchRoutePresentation,
@@ -46,8 +37,7 @@ import { PHONE_HOME_ROUTE } from '@/components/navigation/shell/PhoneHomeLogoBut
 import { useMainAppTabState } from './MainAppTabStateProvider';
 import { isWorkflowsTabRoutePathname, resolveMainTabPressRoute, resolveMobileBottomChromeModel } from './resolveMobileBottomChromeModel';
 import { usePageBarFoldsChrome } from './pageBarChromeFold';
-import { resolveMobileBottomChromePresenter } from './resolveMobileBottomChromePresenter';
-import { systemTabBarAvailable } from './SystemTabBar';
+import { useMobileBottomChromePresenter } from './useMobileBottomChromePresenter';
 import { SystemMobileBottomChrome, type SystemMobileBottomChromeModel } from './SystemMobileBottomChrome';
 import { usePublishPresentedBottomChrome } from './presentedBottomChrome';
 
@@ -73,10 +63,7 @@ function normalizeRouteParam(value: string | string[] | undefined): string | nul
     return null;
 }
 
-function resolveRouteSessionId(pathname: string | null | undefined): string | null {
-    const match = /^\/session\/([^/?#]+?)(?:\/|$)/.exec(typeof pathname === 'string' ? pathname : '');
-    return match?.[1] ? decodeURIComponent(match[1]) : null;
-}
+const matchSessionRoute = createWorkspaceRouteMatcher(['session/[id]/[[...rest]]']);
 
 /** The Workflows tab is its route (owner Q4); the other tabs share the home route. */
 function resolveRouteOwnedMainTab(pathname: string | null | undefined): TabType | null {
@@ -132,29 +119,21 @@ function isBottomChromeStateSettled(
 export const MobileBottomChromeHost = React.memo(function MobileBottomChromeHost({ contentHidden = false }: Readonly<{ contentHidden?: boolean }>) {
     const pathname = usePathname();
     const { anchorPathname, overlayRouteActive } = useSurfaceRouteAnchor(pathname);
-    const router = useRouter();
     const params = useGlobalSearchParams<Record<string, string | string[]>>();
     const auth = useAuth();
     const deviceType = useDeviceType();
-    const foldMetrics = useWindowFoldMetrics();
-    const systemTabBarEnabled = useLocalSetting('systemTabBarEnabled');
-    const presenter = resolveMobileBottomChromePresenter({
-        platform: Platform.OS, bridgeAvailable: systemTabBarAvailable,
-        verticalBarEdge: foldMetrics?.verticalBarEdge ?? null, enabled: systemTabBarEnabled, deviceType,
-    });
+    const presenter = useMobileBottomChromePresenter(deviceType);
     const reduceMotion = useReducedMotionPreference();
     const { activeTab, setActiveTab } = useMainAppTabState();
     const mobileWorkspaceExperience = useSetting('mobileWorkspaceExperienceV1');
-    const routeSessionId = resolveRouteSessionId(pathname);
+    const routeSessionId = pathname ? matchSessionRoute(pathname)?.params.id ?? null : null;
     const routeServerId = normalizeRouteParam(params.serverId);
     const detailNavigation = usePresentedDetailNavigationChrome();
     const executeDetailNavigation = useMountedScopeActionCommand(detailNavigation?.scope ?? null);
     const setBottomChromeHeight = useSessionCockpitBottomChromeHeightSetter();
-    const cockpitRegistration = useSessionCockpitChromeRegistration();
     const dismissingSessionId = useSessionCockpitDismissingSessionId();
     const explicitMobileSurfaceHint = normalizeRouteParam(params.mobileSurface);
     const paneUrlState = React.useMemo(() => parseSessionPaneUrlState(params), [params]);
-    const paneRouteQuery = React.useMemo(() => serializeSessionPaneUrlState(paneUrlState ?? {}), [paneUrlState]);
     // Which section or More destination owns this page: the destination catalog's one answer, plus Home,
     // which More opens from its own row outside the catalog.
     const destinationCatalog = useCompactAppDestinations();
@@ -211,74 +190,6 @@ export const MobileBottomChromeHost = React.memo(function MobileBottomChromeHost
             void setActiveTab(tab);
         }
     }, [activeTab, openSection, pathname, routeOwnedMainTab, setActiveTab]);
-
-    // The nested tab navigator is the source of truth for history/native Back.
-    // This outer route owner observes its already-registered active surface and
-    // mirrors only a post-initial transition into the route. It does not add a
-    // second selection store or write path: the navigator's state-change owner
-    // persists the qualified value before this route hint is replaced.
-    const observedCockpitSurfaceRef = React.useRef<Readonly<{
-        sessionId: string;
-        surface: SessionMobileSurface;
-    }> | null>(null);
-    React.useEffect(() => {
-        const registration = cockpitRegistration;
-        if (!routeSessionId || !registration || registration.sessionId !== routeSessionId) {
-            observedCockpitSurfaceRef.current = null;
-            return;
-        }
-
-        const next = {
-            sessionId: registration.sessionId,
-            surface: registration.activeSurface,
-        } as const;
-        const previous = observedCockpitSurfaceRef.current;
-        observedCockpitSurfaceRef.current = next;
-        // Registration is populated after the navigator's initial route has
-        // mounted. Do not rewrite a restored deep link merely because its
-        // chrome registered; subsequent actual state changes are authoritative.
-        if (!previous || previous.sessionId !== next.sessionId || previous.surface === next.surface) {
-            return;
-        }
-        // The navigator consuming the root URL's own pane intent (a window narrowed to a phone shows the open
-        // Details page on Tabs) is presentation. Projecting it onto `/session/<id>/details?details=…` would make the
-        // workspace tab a Details link tab, which it would stay when the window widens again.
-        if (isSessionRootRoutePath(pathname, next.sessionId)
-            && resolveSessionPaneIntentSurface(paneUrlState, registration.terminalTabAvailable, explicitMobileSurfaceHint) === next.surface) {
-            return;
-        }
-
-        if (!shouldRouteSessionCockpitSurfacePressThroughUrl({
-            pathname,
-            sessionId: next.sessionId,
-            surface: next.surface,
-            terminalTabAvailable: registration.terminalTabAvailable,
-            explicitRootSurfaceHint: explicitMobileSurfaceHint,
-            paneUrlState,
-        })) {
-            return;
-        }
-        // A cockpit tab is a peer view of the Session route (owner 2026-11-17). On a native stack, already on that
-        // route, only its query moves: a navigation, even a replace, gives the route's Slot a new child route and
-        // rebuilds the whole retained cockpit. Web routes are workspace-hosted, so their URL moves through replace.
-        if (Platform.OS !== 'web' && isSessionRootRoutePath(pathname, next.sessionId)) {
-            router.setParams({ mobileSurface: next.surface });
-            return;
-        }
-        router.replace(resolveSessionRoutePathForSurface(next.sessionId, next.surface, {
-            serverId: routeServerId,
-            query: next.surface === 'tabs' ? paneRouteQuery : undefined,
-        }));
-    }, [
-        cockpitRegistration,
-        explicitMobileSurfaceHint,
-        pathname,
-        paneRouteQuery,
-        paneUrlState,
-        routeServerId,
-        routeSessionId,
-        router,
-    ]);
 
     const buildMainChrome = React.useCallback((tab: TabType): BottomChromeItem => {
         const node: React.ReactElement<React.ComponentProps<typeof PhoneMainAppTabBar>> = (

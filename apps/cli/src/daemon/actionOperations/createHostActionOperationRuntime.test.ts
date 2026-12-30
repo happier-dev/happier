@@ -118,6 +118,23 @@ describe('finite host operation custody', () => {
     expect(await runtime.handlers.getV2({ operationId: 'source-open' })).toMatchObject({ kind: 'found', operation: { result: opened } });
   });
 
+  it.each(['agent', 'mcp'] as const)('answers an %s that opens a page once the page is open, also when the Browser is installed first', async surface => {
+    const runtime = createHostActionOperationRuntime({ machineId: 'machine', serverId: 'home',
+      resolveAccountId: async () => 'account', generateOperationId: () => 'open-page' });
+    const opened = { ok: true as const, result: { v: 1, commandId: 'open', status: 'dispatched' } };
+    // Installing and opening the Browser is the external effect; admission and result observation stay real.
+    const result = await runtime.runActionOperation({ actionId: 'browser.view.open',
+      input: { kind: 'openView', commandId: 'open', browserSessionId: 'session', viewId: 'page', platform: 'web', engineOverride: 'managed',
+        target: { kind: 'externalUrl', targetId: 'app', url: 'http://localhost:5173/' } },
+      context: { surface, actionRequestId: 'open-page' },
+      execute: async context => {
+        context.operationAcceptance?.accept({ v: 1, status: 'in_progress' });
+        await new Promise(resolve => setImmediate(resolve));
+        return opened;
+      } });
+    expect(result).toEqual(opened);
+  });
+
   it('preserves a Workflow deployment result instead of substituting setup admission', async () => {
     const runtime = createHostActionOperationRuntime({ machineId: 'machine', serverId: 'home',
       resolveAccountId: async () => 'account', generateOperationId: () => 'workflow-deploy' });
@@ -261,6 +278,26 @@ describe('finite host operation custody', () => {
       expect(JSON.stringify(receipt.operation)).not.toContain('private-native-cause');
       expect(JSON.stringify(receipt.operation)).not.toContain('must-not-cross');
     } finally { release(); }
+  });
+
+  it.each(['deployments.backups.run', 'deployments.backups.verify', 'deployments.backups.prune',
+    'deployments.backups.restore'] as const)('stops a running %s through its own operation', async actionId => {
+    const runtime = createHostActionOperationRuntime({ machineId: 'machine',
+      resolveAccountId: async () => 'account', generateOperationId: () => 'backup-stop' });
+    const input = { serverId: 'home', environmentId: 'environment', machineId: 'machine', installationId: 'installation',
+      targetLinkId: 'link', deploymentId: 'capture', expectedRevision: 1, configRevision: 1 };
+    const stopped = { ok: false as const, errorCode: 'cancelled', error: 'cancelled' };
+    const running = runtime.runActionOperation({ actionId, input, context: { surface: 'ui' as const,
+      actionCaller: { kind: 'host' as const }, serverId: 'home', runtimeAccountId: 'account', actionRequestId: 'backup-press' },
+      execute: ({ signal }) => new Promise(resolve => {
+        signal!.addEventListener('abort', () => resolve(stopped), { once: true });
+      }) });
+    await vi.waitFor(async () => expect(await runtime.handlers.getV2({ operationId: 'backup-stop' })).toMatchObject({ kind: 'found',
+      operation: { state: 'running', requestId: 'backup-press', cancellation: 'supported' } }));
+    expect(await runtime.handlers.cancel({ operationId: 'backup-stop' })).toEqual({ kind: 'requested' });
+    await running;
+    expect(await runtime.runner.waitForTerminal({ accountId: 'account', machineId: 'machine' }, 'backup-stop'))
+      .toMatchObject({ state: 'cancelled' });
   });
 
   it.each([

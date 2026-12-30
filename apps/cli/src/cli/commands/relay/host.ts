@@ -32,6 +32,10 @@ type RelayHostInstallJson = Readonly<{
   keptInstalledVersion?: string;
 }>;
 
+function formatDataTime(iso: string): string {
+  return new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+}
+
 function describeInstalledHome(installed: RelayHostInstallJson): string {
   return installed.keptInstalledVersion
     ? `A newer version (${installed.keptInstalledVersion}) is already installed here. Nothing was changed.`
@@ -399,6 +403,7 @@ async function buildSshRunner(ssh: SystemTaskSshConnectionConfig, signal?: Abort
     copyLocalDirectoryToRemote: async (localPath: string, remotePath: string) => {
       ensureTrustedHostKeySeeded(ssh, knownHostsMode, writeKnownHostsTextSync);
       await transferOpenSshFile({
+        timeoutMs: null,
         scpBin: 'scp',
         direction: 'upload',
         recursive: true,
@@ -534,6 +539,8 @@ export async function runRelayHostSubcommand(
   rest = exposeFlag.rest;
   const hostFlag = takeFlagValue(rest, '--host');
   rest = hostFlag.rest;
+  const goBackFlag = takeFlag(rest, '--go-back');
+  rest = goBackFlag.rest;
   const yesFlag = takeFlag(rest, '--yes');
   rest = yesFlag.rest;
   const jsonFlag = takeFlag(rest, '--json');
@@ -552,6 +559,10 @@ export async function runRelayHostSubcommand(
   }
   if (bindFlagCount > 0 && op !== 'install') {
     throw createInvalidArgumentsError('--lan, --expose, and --host can only be used with the install subcommand.');
+  }
+
+  if (goBackFlag.present && (op !== 'install' || sshFlag.value || serverBinaryFlag.value || selfHostServerBinaryFlag.value || bindFlagCount > 0 || envFlag.values.length > 0)) {
+    throw createInvalidArgumentsError('--go-back only works with the install subcommand on the computer the Home runs on, without --ssh, --server-binary, --env or an address.');
   }
 
   const channel = await normalizeChannel(channelFlag.value);
@@ -626,6 +637,7 @@ export async function runRelayHostSubcommand(
       relayUrl: status.installed ? status.baseUrl : null,
       healthy: status.healthy,
       ...(status.warnings && status.warnings.length > 0 ? { warnings: status.warnings } : {}),
+      ...(status.unfinishedUpdate ? { unfinishedUpdate: status.unfinishedUpdate } : {}),
     }));
 
     const status = await payload;
@@ -649,6 +661,35 @@ export async function runRelayHostSubcommand(
     for (const warning of status.warnings ?? []) {
       console.log(`  ${warn(warning)}`);
     }
+    if (status.unfinishedUpdate) {
+      const { previous } = status.unfinishedUpdate;
+      const { readCliToolName } = await import('@/cli/runtime/publicReleaseChannel');
+      console.log(`  ${warn('The last update did not finish.')}`);
+      console.log(`  Try again: ${readCliToolName()} relay host install`);
+      if (previous) console.log(`  Go back to version ${previous.version} with the data from ${formatDataTime(previous.dataFrom)}: ${readCliToolName()} relay host install --go-back`);
+    }
+    return;
+  }
+
+  if (op === 'install' && goBackFlag.present) {
+    const engine = await createLocalRelayHostEngine({});
+    const { unfinishedUpdate } = await engine.readStatus(taskParams as RelayRuntimeTaskParams);
+    if (unfinishedUpdate?.previous && !yesFlag.present) {
+      const { isInteractiveTerminal, promptInput } = await import('@/terminal/prompts/promptInput');
+      const { version, dataFrom } = unfinishedUpdate.previous;
+      const consequence = `Going back to version ${version} loses everything since ${formatDataTime(dataFrom)}.`;
+      if (json || !isInteractiveTerminal()) throw createInvalidArgumentsError(`${consequence} Add --yes to confirm.`);
+      const answer = await promptInput(`${consequence} Continue? [y/N] `);
+      if (!/^y(es)?$/iu.test(answer.trim())) {
+        console.log('Nothing was changed.');
+        return;
+      }
+    }
+    const steps = createStepPrinter({ enabled: !json });
+    const data = await steps.run('Going back to the previous version', () => engine.installOrUpdate({
+      ...(taskParams as RelayRuntimeTaskParams), goBackToPreviousVersion: true,
+    }));
+    if (json) await printJsonEnvelope({ ok: true, kind: 'relay_host_install', data });
     return;
   }
 
@@ -749,7 +790,7 @@ export async function runRelayHostSubcommand(
                 ...(options.signal ? { signal: options.signal } : {}),
               }, {
                 resolveRemoteReleaseTarget: async () => await resolveRemoteReleaseTarget(),
-                runRemoteText: async ({ remoteCommand }) => await runner.runRemoteText(remoteCommand),
+                runRemoteText: async ({ remoteCommand, timeoutMs }) => await runner.runRemoteText(remoteCommand, timeoutMs),
                 copyLocalDirectoryToRemote: async ({ localPath, remotePath }) => {
                   await runner.copyLocalDirectoryToRemote(localPath, remotePath);
                 },
@@ -898,7 +939,10 @@ export async function runRelayHostSubcommand(
         }
       }
       console.log(chalk.gray(`  Using ${reachable.url} as this Home’s address.`));
-      if (showCandidates) console.log(chalk.gray('  Run `happier server add` to use a different address.'));
+      if (showCandidates) {
+        const { readCliToolName } = await import('@/cli/runtime/publicReleaseChannel');
+        console.log(chalk.gray(`  Run \`${readCliToolName()} server add\` to use a different address.`));
+      }
     }
 
     const installedProfile = resolveInstalledRelayProfileTarget({
@@ -916,8 +960,9 @@ export async function runRelayHostSubcommand(
       ? await selectServerProfileByUrl({ ...installedProfile, use: !preserveActiveServer })
       : activeProfileBeforeInstall;
     if (!installedProfile && !json) {
+      const { readCliToolName } = await import('@/cli/runtime/publicReleaseChannel');
       console.log(chalk.yellow('  You can’t sign in to this Home at its plain HTTP address, so it was not selected.'));
-      console.log(chalk.yellow('  Run `happier server add` with an HTTPS address or an address on your private network.'));
+      console.log(chalk.yellow(`  Run \`${readCliToolName()} server add\` with an HTTPS address or an address on your private network.`));
     }
     configMod.reloadConfiguration();
 

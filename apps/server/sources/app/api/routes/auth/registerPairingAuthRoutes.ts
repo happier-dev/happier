@@ -427,7 +427,10 @@ export function registerPairingAuthRoutes(app: Fastify): void {
                     return reply.code(409).send({ error: "already_decided" });
                 }
             }
-            if (current.requestedPublicKey === null || current.requestedBindingProof === null) {
+            // An explicit rejection can arrive before the credentialless requester
+            // binds. Keep the row so it can still bind and read the decision.
+            const requireBoundRequester = intent !== "reject";
+            if (requireBoundRequester && (current.requestedPublicKey === null || current.requestedBindingProof === null)) {
                 return reply.code(404).send({ error: "not_found" });
             }
 
@@ -441,8 +444,10 @@ export function registerPairingAuthRoutes(app: Fastify): void {
                     flow: "direct_qr",
                     expiresAt: { gt: now },
                     approvalStatus: null,
-                    requestedPublicKey: { not: null },
-                    requestedBindingProof: { not: null },
+                    ...(requireBoundRequester ? {
+                        requestedPublicKey: { not: null },
+                        requestedBindingProof: { not: null },
+                    } : {}),
                 },
                 data: {
                     approvalStatus: intent === PAIRING_CONTENT_RELINK_REQUIRED ? PAIRING_CONTENT_RELINK_REQUIRED : "rejected",

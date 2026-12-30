@@ -145,12 +145,12 @@ export async function refreshCliDesignCloudPublication(params: Readonly<{
     if (renewal.kind === 'cancelled') throw failure('approval_canceled');
     if (renewal.kind === 'unavailable') throw failure('cloud_link_destination_unavailable');
     if (renewal.kind === 'rejected') {
-      await session.rejectCredential(selected);
+      await session.settleCredentialRefresh({ service: selected, previous: credential, credential: null });
       throw failure('cloud_link_sign_in_required');
     }
-    if (renewal.credential !== credential) {
-      await session.replaceCredential({ service: selected, credential: renewal.credential });
-    }
+    if (renewal.credential !== credential && !await session.settleCredentialRefresh({
+      service: selected, previous: credential, credential: renewal.credential,
+    })) throw failure('cloud_link_sign_in_required');
     const transport = { endpoint: selected.endpoint, token: renewal.credential.token, signal, fetchImpl: createAccountServiceTransportFetch() };
     const account = await requestJson({ ...transport, path: ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, schema: AccountDirectoryMeResponseV1Schema });
     if (account?.accountId !== matched) throw failure('cloud_link_destination_changed');

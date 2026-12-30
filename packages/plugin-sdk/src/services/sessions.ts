@@ -130,6 +130,8 @@ export type SessionAuthoringCheckoutCreationDraftV1 = {
     displayName: string;
     baseRef: string | null;
     branchMode?: 'new' | 'existing';
+    /** Set by New Session when the worktree comes from the person's saved choice. Leave it out when you name a worktree yourself. */
+    automatic?: true;
 };
 export const SessionAuthoringCheckoutCreationDraftV1Schema:
     SessionSchema<SessionAuthoringCheckoutCreationDraftV1> = protocolSessionAuthoringCheckoutCreationDraftV1Schema;
@@ -566,7 +568,15 @@ export type WorkStateTruncation =
     | Readonly<{ reason: 'itemLimit'; omittedCount: number }>
     | Readonly<{ reason: 'providerLimit' | 'byteLimit'; omittedCount?: number }>;
 export interface WorkStatePublisher {
-    publish(request: { sourceSequence: number; observedAtMs: number; items: readonly WorkStateItem[]; primaryLocalId?: string | null; truncation?: WorkStateTruncation }, options?: { signal?: AbortSignal }): Promise<
+    publish(request: {
+        sourceSequence: number;
+        observedAtMs: number;
+        items: readonly WorkStateItem[];
+        primaryLocalId?: string | null;
+        truncation?: WorkStateTruncation;
+        /** Provider-confirmed Goal control, distinct from an ordinary snapshot or replay. */
+        goalControl?: 'set' | 'clear';
+    }, options?: { signal?: AbortSignal }): Promise<
         | { status: 'applied' | 'unchanged'; revision: string; sourceSequence: number }
         | { status: 'ignoredStale'; revision: string; currentSourceSequence: number }
         | { status: 'conflict' | 'unavailable'; diagnostic: PluginDiagnosticData }
@@ -599,6 +609,11 @@ export type SessionMediaPublishToolResultRequest = Readonly<{
 }>;
 export type SessionImagePixels = Readonly<{ width: number; height: number; rgba: Uint8Array }>;
 export interface SessionMediaService {
+    /** Read this Session's original, verified image bytes. */
+    readImageBytes?(
+        media: import('@happier-dev/protocol/sessions/media/imageReferenceV1').SessionImageReadReferenceV1,
+        options?: PluginCancellationOptions,
+    ): Promise<Uint8Array>;
     /** Read a verified capture or uploaded message image from the current Session as a small RGBA preview. */
     readImagePixels?(
         media: import('@happier-dev/protocol/sessions/media/imageReferenceV1').SessionImageReadReferenceV1,

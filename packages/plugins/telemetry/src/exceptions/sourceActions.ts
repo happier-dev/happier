@@ -75,11 +75,12 @@ async function readEnvironmentIssueFacts(input: ReturnType<typeof environmentFac
   const query = { index: TELEMETRY_EXCEPTION_ENVIRONMENT_INDEX, prefixes: ids.map(id => [id]), order: 'asc' } as const;
   let cursor: string | undefined;
   do {
-    const page = await queryPersonalIssuePage(context, issues, { ...query, ...(cursor === undefined ? {} : { cursor }) });
-    if (!page) {
+    const personal = await queryPersonalIssuePage(context, issues, { ...query, ...(cursor === undefined ? {} : { cursor }) });
+    if (personal.kind === 'unavailable') {
       personalRead = false;
       break;
     }
+    const { page } = personal;
     for (const { rowId, value } of page.rows) {
       const summary = facts.get(value.environmentId);
       if (summary) include(summary, value, exceptionLocalRefV1(rowId, undefined, value.environmentId));

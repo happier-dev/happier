@@ -44,6 +44,14 @@ export type {
     SessionPullRequestWatchStateV1,
 } from '@happier-dev/plugin-sdk/protocol';
 
+/** The total fixing allowance includes rounds granted by Continue. */
+export function resolveSessionPullRequestFixAllowanceV1(
+    limit: number | null,
+    progress: Pick<import('@happier-dev/plugin-sdk/protocol').SessionPullRequestFixProgressV1, 'continuationRounds'> | undefined,
+): number | null {
+    return limit === null ? null : limit + (progress?.continuationRounds ?? 0);
+}
+
 const closed = { policy: 'closed' } as const;
 const text = defineProtocolString({ minLength: 1 });
 export const SESSION_PULL_REQUEST_WATCH_ACTION_ID_V1 = 'session-pull-request-watch-v1';

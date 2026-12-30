@@ -11,7 +11,16 @@ import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/enc
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema, bindExternalActionExecutionAuthorizationVerifyHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions';
+import { createActionAutomationInvocationV1 } from '@happier-dev/protocol/actions/executor/actionSettlement';
+import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { enrollPresetRecipient } from '../../../../../packages/protocol/src/machines/managed/managedMachinePresetContentV1.testkit';
+import { createLegacyAccountEncryptionCurrentnessFixture } from '../../../../ui/sources/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { openExternalActionResponseV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { parseExternalActionDaemonDispatchResult } from '@happier-dev/protocol/actions/externalActionApi';
@@ -40,7 +49,7 @@ import { registerSessionCreationDirectoryPreflightRpc } from '@/session/creation
 import type { SessionLifecycleActionHandler } from '@/session/actions/lifecycle/sessionLifecycleTypes';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
-import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 const boundary = vi.hoisted(() => ({ control: null as Parameters<typeof startDaemonControlServer>[0] | null }));
@@ -63,6 +72,11 @@ it.each([
   { origin: 'the app, after approving an Agent Ask', surface: 'ui', receiving: 'Restricted', observe: false, approvedAsk: true },
   { origin: 'the app, after approving an Agent Ask', surface: 'ui', receiving: 'Full', observe: false, approvedAsk: true },
   { origin: 'the app, with nothing left to confirm', surface: 'ui', receiving: 'Full', observe: false },
+  { origin: 'their encrypted Agent under Allow', surface: 'agent', receiving: 'Restricted', observe: false, agentAllow: true },
+  { origin: 'their encrypted Agent under Allow', surface: 'agent', receiving: 'Full', observe: false, agentAllow: true },
+  { origin: 'a read-only Agent that omits its mode', surface: 'agent', receiving: 'Restricted', observe: false, agentAllow: true, omittedMode: true },
+  { origin: 'a read-only Agent that omits its mode', surface: 'agent', receiving: 'Full', observe: false, agentAllow: true, omittedMode: true },
+  { origin: 'a read-only Agent on a plain Account that omits its mode', surface: 'agent', receiving: 'Full', observe: false, agentAllow: true, omittedMode: true, plain: true },
   { origin: 'their own CLI', surface: 'cli', receiving: 'Restricted', observe: false },
   { origin: 'their own CLI', surface: 'cli', receiving: 'Full', observe: false },
   // The person's CLI asks for the committed Session so it can publish and then return the start's final result.
@@ -164,7 +178,7 @@ it.each([
       ? Promise.resolve({ protocolVersion: 1, results: { 'cli.acme.project-launch/agent': {
         ok: false, checkedAt: 1, error: { code: 'unknown-capability', message: 'Capability is not registered' } } } })
       : manager.invokeLocal(request.method, request.prepareRequest ? request.prepareRequest() : request.request, {
-        signal: request.signal, verifiedPeerAuthority: 'present_user',
+        signal: request.signal, verifiedPeerAuthority: 'agentAllow' in row ? 'account_automation' : 'present_user',
         rpcContext: { machineAdmission: admission, verifyMachineAdmissionCurrent: async () => h.f.isHomeCurrent() } });
   vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(invokeNative);
   vi.spyOn(machineRpc, 'callMachineRpc').mockImplementation(invokeNative);
@@ -215,6 +229,157 @@ it.each([
       // As a Preset that only reads leaves it, when the start itself names no mode.
       permissionIntent: { value: 'read-only', updatedAtMs: 1 }, options: {} } });
   const target = { kind: 'machine' as const, machineId: 'machine' };
+  // On a Restricted computer the daemon and its Machine client hold the same sign-in: that computer's own.
+  if (receiving === 'Restricted') Reflect.set(h.machine, 'token', restrictedSignIn(installationId).token);
+  // On a Full one, the same registration the Machine client builds from this ingress owner.
+  const handlers = new Map<string, RpcHandler>();
+  registerExternalActionRpcHandler({ registerHandler(method, handler) { handlers.set(method, handler); } }, {
+    ...owner, machineId: 'machine', resolveAccountId: async () => 'requester', resolveInstallationId: () => installationId,
+    resolveRestrictedMachineScope: () => undefined,
+    verifyExecutionAuthorization: async () => true,
+    // The owner's own Account is encrypted. Their share record admitted this person before the call got here.
+    receivingCustody: { ...testAccountActionCustody, admitPlainOwnAccount: async () => { throw new CliAccountModeDowngradeUnverifiedError(); } } });
+  const receive: RpcHandler = receiving === 'Full' ? handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)!
+    : (params, context) => manager.handleRequest({ method: `machine:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`, params, requestId: randomUUID(),
+      authorization: context?.authorization, machineAdmission: context?.machineAdmission }, undefined, 'authenticated_home_socket');
+  if ('agentAllow' in row) {
+    // Home supplies the installation's public identity, signs the sender's actual request,
+    // and relays it. Both endpoints of the encrypted Action stay real.
+    const { census: { signedXWingRecipient, recipientEd25519Pk } } = await enrollPresetRecipient(homeId, 'requester', 72, nacl.randomBytes);
+    if (!signedXWingRecipient || !recipientEd25519Pk) throw new Error('Missing enrolled owner');
+    const installationPublicKey = h.f.installation.publicKey;
+    const installationXWingPublicKey = await readInstallationXWingPublicKey(h.f.installation);
+    if (!installationXWingPublicKey) throw new Error('Missing installation wrapping key');
+    const installationBinding = await signMachineInstallationBindingV1({ recoverySecret: new Uint8Array(32).fill(72),
+      accountMlDsa65Pk: signedXWingRecipient.binding.mlDsa65Pk, randomBytes: nacl.randomBytes,
+      payload: { v: 1, homeId, accountId: 'requester', machineId: 'machine', installationId,
+        installationEd25519Pk: installationPublicKey, installationXWingPk: installationXWingPublicKey } });
+    if (!installationBinding) throw new Error('Missing signed installation');
+    const plainAccount = 'plain' in row;
+    const sourceInstallation = nacl.sign.keyPair();
+    const secret = new Uint8Array(32).fill(23);
+    const authentication = { kind: 'terminal' as const, tokenEpoch: 0 };
+    const sourceToken = `e30.${Buffer.from(JSON.stringify({ sub: starter, tokenEpoch: 0,
+      provenance: { v: 1, kind: authentication.kind, authority: 'account_automation' } })).toString('base64url')}.signature`;
+    const access = { custodian: { accountId: 'requester', displayName: 'Owner' }, role: 'use', resourceMode: 'plain',
+      accessState: 'ready', ...(plainAccount ? { sessionStart: 'scoped' } : {}) };
+    const machineRow = { id: 'machine', kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null, access };
+    const caller = { kind: 'session' as const, sessionId: 'asking-agents-private-session', starterDepth: 1, turnDepth: 1 };
+    const callerPermissionMode = 'omittedMode' in row ? 'read-only' as const : 'default' as const;
+    const origin = { v: 1 as const, caller, sourceTurnId: 'source-turn', callerPermissionMode, requestId: 'agent-allow-start' };
+    const lookup = vi.mocked(axios.get).getMockImplementation();
+    vi.mocked(axios.get).mockImplementation(async (...args) => {
+      const { pathname } = new URL(String(args[0]));
+      if (pathname === `/v2/sessions/${caller.sessionId}`) {
+        throw Object.assign(new Error('Session not found'), { isAxiosError: true, response: { status: 404, data: { error: 'Session not found' } } });
+      }
+      if (args[1]?.headers?.Authorization === `Bearer ${sourceToken}`) {
+        if (pathname === '/v1/account/profile') return { status: 200, data: { id: starter, timestamp: 1, firstName: null, lastName: null, avatar: null, github: null } };
+        if (pathname === '/v1/account/encryption') return { status: 200, data: { mode: plainAccount ? 'plain' : 'e2ee', updatedAt: 1 } };
+        if (pathname === '/v1/account/encryption/currentness' && plainAccount) return {
+          status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain', settingsVersion: 0 }),
+        };
+        if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: {
+          ...createAccountEncryptionCurrentnessFixture({ mode: 'e2ee', settingsVersion: 0,
+            contentKeyFingerprint: createLegacyAccountEncryptionCurrentnessFixture({ secret }).contentKeyFingerprint }), accountScopedWriteV2At: 1 } };
+        if (pathname === '/v2/account/settings') return { status: 200, data: { version: 0,
+          content: plainAccount ? { t: 'plain', v: { usageLimitRecoverySettingsV1: { v: 1, mode: 'auto_wait' } } } : null } };
+        if (pathname === '/v1/account/entity-rows/connected-accounts/purposes') return { status: 200, data: { status: 'absent' } };
+        if (pathname === '/v1/machines') return { status: 200, data: [machineRow] };
+        if (pathname === '/v1/machines/machine') return { status: 200, data: { machine: { ...machineRow, storageMode: 'plain',
+          installationId, installationPublicKey: Buffer.from(installationPublicKey, 'base64url').toString('base64'), accessClass: receiving === 'Restricted' ? 'restricted' : 'full',
+          dataEncryptionKey: encodeBase64(new TextEncoder().encode(JSON.stringify({ t: 'plain', v: null }))) } } };
+      }
+      if (!lookup) throw new Error(`Unexpected Home GET ${pathname}`);
+      return lookup(...args);
+    });
+    const dispatch = vi.mocked(axios.post).getMockImplementation();
+    const mintRequests: unknown[] = [];
+    vi.mocked(axios.post).mockImplementation(async (...args) => {
+      const { pathname } = new URL(String(args[0]));
+      if (pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return { status: 200, data: { status: 'listed', rows: [], coverage: 'complete' } };
+      if (pathname.endsWith('/session.spawn_new/execution-authorization')) {
+        const minted = ExternalActionExecutionAuthorizationRequestV1Schema.parse(args[1]);
+        mintRequests.push(minted);
+        return { status: 200, data: { v: 1, token: 'home-admitted-agent-start', binding: {
+          serverIdentityId: homeId, accountId: starter, authentication, machineId: 'machine', installationId,
+          custodianAccountId: 'requester', admittedMachineRole: 'use', accountEncryptionMode: plainAccount ? 'plain' : 'e2ee',
+          actionId: 'session.spawn_new', requestId: minted.envelope.requestId, target: minted.envelope.target,
+          requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(minted.envelope),
+          ...(minted.envelope.v === 2 && minted.envelope.machineRuntimeDemand ? { machineRuntimeDemand: minted.envelope.machineRuntimeDemand } : {}),
+          restrictedTarget: true, ...(!plainAccount ? { restrictedSessionSpawnCodec: true } : {}),
+          restrictedSpawnBeforeActionSelection: minted.restrictedSpawnBeforeActionSelection },
+          installationRecipient: { installationId, installationPublicKey, installationXWingPublicKey, installationBinding,
+            custodianRecipient: { recipientEd25519Pk, signedXWingRecipient },
+            accessClass: receiving === 'Restricted' ? 'restricted' : 'full' } } };
+      }
+      if (pathname.endsWith('/session.spawn_new')) {
+        const relayed = ExternalActionExecutionAuthorizationRequestV1Schema.parse(args[1]);
+        expect(relayed.executionAuthorization?.binding).not.toHaveProperty('sessionActionOrigin');
+        const reply = parseExternalActionDaemonDispatchResult(await receive({
+          actionId: 'session.spawn_new', envelope: relayed.envelope,
+          principal: { accountId: starter, authority: 'account_automation', authentication },
+          placement: { machineId: 'machine', target }, executionAuthorization: relayed.executionAuthorization,
+        }, { authorization: ACTION_API_SERVER_ORIGIN, signal: h.signal, machineAdmission: admission }));
+        if (reply?.kind !== 'response') throw new Error(JSON.stringify(reply));
+        return { status: 200, data: reply.prepared.response };
+      }
+      if (!dispatch) throw new Error(`Unexpected Home POST ${pathname}`);
+      return dispatch(...args);
+    });
+    const context = { surface: 'agent' as const, authority: 'account_automation' as const, actionCaller: caller,
+      defaultSessionId: caller.sessionId, callerPermissionMode: origin.callerPermissionMode,
+      agentStartWorkspaceWrites: 'deny' as const, agentStartWorkDepth: 2, actionRequestId: origin.requestId };
+    const send = (admittedInput: unknown, admittedContext: Parameters<typeof createActionAutomationInvocationV1>[0]['context']) =>
+      machineRpc.dispatchRequesterSessionSpawnNewRpc({
+        credentials: { token: sourceToken, encryption: plainAccount ? null : { type: 'legacy', secret }, credentialProvenance: 'stored_session' },
+        serverId, serverUrl, serverIdentityId: homeId, input: admittedInput,
+        ...(!plainAccount ? { scopedSessionSource: { machineId: 'source-machine', installationId: 'source-installation',
+          privateKey: sourceInstallation.secretKey, origin } } : {}),
+        context: { ...admittedContext, actionAutomationAdmission: createActionAutomationInvocationV1({
+          actionId: 'session.spawn_new', context: admittedContext,
+          selection: { status: 'ready', subjects: [], before: [], after: [] }, port: createEmptyActionAutomationPort(starter) }) },
+      });
+    const execute = async () => {
+      if (!('omittedMode' in row)) return send(input, context);
+      // The Home answers the transport calls. The source executor, sender, and receiving executor run the actual Action.
+      const core = createActionExecutor({
+        ...createUnavailableActionTransportDeps(),
+        sessionSpawnNew: async args => {
+          if (!args.context || !args.admittedInput) throw new Error('Missing admitted start');
+          const result = await send(args.admittedInput, args.context);
+          if (!result?.ok || !('type' in result.result)) throw new Error(JSON.stringify(result));
+          return result.result;
+        },
+      });
+      return core.execute('session.spawn_new', { creationKey: input.creationKey, executionTarget: input.executionTarget,
+        directory: input.directory, agentTarget: input.agentTarget }, {
+        ...context, serverId, runtimeAccountId: starter, externalActionTarget: target,
+        actionsSettings: normalizeActionsSettingsV1({ v: 1, actions: {} }), approvalProfileId: null,
+        sessionApprovalConsents: { sessionId: caller.sessionId, rows: [] },
+        ...(!plainAccount ? { scopedRequesterSessionStart: { sourceMachineId: 'source-machine', origin } } : {}),
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },
+        agentStartContext: { caller, baseline: { machineId: 'source-machine', directory: '/work' },
+          ledSubtreeSessionIds: [], roles: {}, callerPermissionCeiling: 'read-only', workDepthLimit: null },
+      });
+    };
+    const outcome = await execute();
+    expect(mintRequests, JSON.stringify({ outcome,
+      gets: vi.mocked(axios.get).mock.calls.map(([url]) => url), posts: vi.mocked(axios.post).mock.calls.map(([url]) => url),
+    })).toEqual([expect.objectContaining({ startsWithoutSignIn: true, ...(!plainAccount ? { sessionActionOrigin: origin } : {}) })]);
+    expect(launches, JSON.stringify(outcome)).toEqual([expect.objectContaining({ permissionMode: 'read-only' })]);
+    if (plainAccount) {
+      expect(broughtValues).toEqual([expect.objectContaining({ automaticUsageLimitWait: true })]);
+      return;
+    }
+    expect(received).toEqual([expect.objectContaining({ invocation: expect.objectContaining({
+      caller: { kind: 'host' }, surface: 'cli', authority: 'account_automation',
+      callerPermissionMode, ...(!('omittedMode' in row) ? { workspaceWrites: 'deny' } : {}),
+    }) })]);
+    expect(JSON.stringify(received)).not.toContain(caller.sessionId);
+    expect(broughtValues).toEqual([expect.objectContaining({ agentStartWorkDepth: 2 })]);
+    return;
+  }
   const authentication = { kind: 'account' as const, tokenEpoch: 0 };
   const requestId = 'member-scoped-start';
   const envelopeBinding = { serverIdentityId: homeId, accountId: starter, authentication,
@@ -265,39 +430,34 @@ it.each([
     ...(approvedStartValues ? { startValues: approvedStartValues } : {}),
     ...await readOwnInstallationRecipient(h.f.installation)});
 
-  // On a Restricted computer the daemon and its Machine client hold the same sign-in: that computer's own.
-  if (receiving === 'Restricted') Reflect.set(h.machine, 'token', restrictedSignIn(installationId).token);
-  // On a Full one, the same registration the Machine client builds from this ingress owner.
-  const handlers = new Map<string, RpcHandler>();
-  registerExternalActionRpcHandler({ registerHandler(method, handler) { handlers.set(method, handler); } }, {
-    ...owner, machineId: 'machine', resolveAccountId: async () => 'requester', resolveInstallationId: () => installationId,
-    resolveRestrictedMachineScope: () => undefined,
-    verifyExecutionAuthorization: async () => true,
-    // The owner's own Account is encrypted. Their share record admitted this person before the call got here.
-    receivingCustody: { ...testAccountActionCustody, admitPlainOwnAccount: async () => { throw new CliAccountModeDowngradeUnverifiedError(); } } });
-  const receive: RpcHandler = receiving === 'Full' ? handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)!
-    : (params, context) => manager.handleRequest({ method: `machine:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`, params, requestId: randomUUID(),
-      authorization: context?.authorization, machineAdmission: context?.machineAdmission }, undefined, 'authenticated_home_socket');
   if (receiving === 'Restricted') {
-    // Nothing but the admitted start runs here, whoever asks: no file, no terminal, no Run on its own.
+    // The Session start admits neither file and terminal access nor a separate Run.
+    // Plain Runs can reach their own admission owner without an encrypted carrier.
     const send = async (actionId: string, asked: typeof plainEnvelope | typeof envelope, executionAuthorization: typeof authorization) =>
-      JSON.stringify(parseExternalActionDaemonDispatchResult(await receive({ actionId, envelope: asked, principal: { accountId: starter, authority: 'present_user', authentication },
+      parseExternalActionDaemonDispatchResult(await receive({ actionId, envelope: asked, principal: { accountId: starter, authority: 'present_user', authentication },
         placement: { machineId: 'machine', target }, executionAuthorization },
-      { authorization: ACTION_API_SERVER_ORIGIN, signal: h.signal, machineAdmission: admission })));
+      { authorization: ACTION_API_SERVER_ORIGIN, signal: h.signal, machineAdmission: admission }));
     const refused = JSON.stringify('target_requester_context');
     for (const [actionId, asked] of Object.entries({
       'daemon.filesystem.readFile': { rootPath: h.cwd, path: 'package.json' },
       'machines.terminal.open': { machineId: 'machine', cwd: h.cwd },
-      'execution.run.start': { intent: 'delegate', instructions: 'Do it.', backendId: 'codex' },
+      [EXECUTION_RUN_START_ACTION_ID_V1]: { intent: 'delegate', instructions: 'Do it.', backendId: 'codex' },
     })) {
       const other = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: `other-${actionId}`, target, input: asked });
-      expect(await send(actionId, other, ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-other', binding: {
+      const result = await send(actionId, other, ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-other', binding: {
         ...envelopeBinding, actionId, requestId: other.requestId, custodianAccountId: 'requester', admittedMachineRole: admission.role,
         accountEncryptionMode: plain ? 'plain' : 'e2ee', machineId: 'machine', installationId, restrictedTarget: true,
-        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(other) } })), actionId).toContain(refused);
+        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(other) } }));
+      if (plain && actionId === EXECUTION_RUN_START_ACTION_ID_V1) {
+        expect(result, actionId).toMatchObject({ kind: 'response', prepared: { response: {
+          execution: { ok: false, errorCode: 'not_authenticated', effectAttempted: false },
+        } } });
+      } else {
+        expect(JSON.stringify(result), actionId).toContain(refused);
+      }
     }
     // An encrypted Account's start counts only with what the person's own device sealed for this computer.
-    if (!plain) expect(await send('session.spawn_new', envelope, { ...authorization, requesterAccountContext: undefined })).toContain(refused);
+    if (!plain) expect(JSON.stringify(await send('session.spawn_new', envelope, { ...authorization, requesterAccountContext: undefined }))).toContain(refused);
     expect(received).toEqual([]);
   }
   const response = await receive({ actionId: 'session.spawn_new',

@@ -8,7 +8,7 @@ import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import type { Server, Socket } from 'socket.io';
 import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it, vi, beforeEach } from 'vitest';
-import { encodePlainMachineStoredContent, SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1 } from '@happier-dev/protocol';
+import { AutomationTriggerIdSchema, encodePlainMachineStoredContent, SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1 } from '@happier-dev/protocol';
 import { prepareManagedOpaquePresetReportV1 } from '@happier-dev/cli-common/machines/managed/presetAcquire';
 import { ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
 import { MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
@@ -26,6 +26,10 @@ import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { enableErrorHandlers } from '@/app/api/utils/enableErrorHandlers';
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
+import { WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import { registerAuthPingRoute } from '@/app/api/routes/auth/registerAuthPingRoute';
+import { changesRoutes } from '@/app/api/routes/changes/changesRoutes';
 import { accountRoutes } from '@/app/api/routes/account/accountRoutes';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { automationRoutes } from '@/app/api/routes/automations/automationRoutes';
@@ -40,6 +44,11 @@ import { machineUpdateHandler } from '@/app/api/socket/machineUpdateHandler';
 import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from '@/app/api/socket/machineSocketInstallationProof';
 import { createFakeSocket, createSocketRoomDiscoveryHarness, getSocketHandler } from '@/app/api/testkit/socketHarness';
 import { createExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
+import { plainPrivateLabel } from '@/testkit/privateLabelFixture';
+import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
+import { createAutomation } from '@/app/automations/automationCrudService';
+import { cancelAutomationRun } from '@/app/automations/automationRunService';
+import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
 import { freezeAutomationRunInput } from '@/app/automations/automationRunAdmissionService';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -52,6 +61,8 @@ import { admitCliReportedAccountMode } from '../../../../../cli/src/api/client/a
 import { runWithServerHttpBaseUrl } from '../../../../../cli/src/api/client/serverHttpBaseUrl';
 import { dispatchOriginalAccountAction, verifyExternalActionExecutionAuthorizationCurrent } from '../../../../../cli/src/api/externalActionExecutionAuthorization';
 import { createAgentIsolationEffectsBoundary } from '../../../../../cli/src/daemon/agentIsolation/agentIsolationEffects.testkit';
+import { createAutomationClaimClient } from '../../../../../cli/src/daemon/automation/automationClaimClient';
+import { signPluginInstallationPublisherHeader } from '../../../../../cli/src/plugins/installations/publisherProof';
 import { executeClaimedRun } from '../../../../../cli/src/daemon/automation/automationRunExecutor';
 import { configuration } from '../../../../../cli/src/configuration';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials, createDaemonExternalActionTargetResolver } from '../../../../../cli/src/daemon/externalActions/daemonExternalActionTargetResolver';
@@ -76,13 +87,39 @@ import { postSessionCreationRequest } from '../../../../../cli/src/session/trans
 import { ensureSessionMachineAccessKeyBinding } from '../../../../../cli/src/api/session/ensureSessionMachineAccessKeyBinding';
 import { buildSessionMetadataEnvelopeFields } from '../../../../../cli/src/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { createApiSessionSocketStub, resolveApiSessionSocketDefaultAck } from '../../../../../cli/src/testkit/backends/apiSessionSocketHarness';
-import { admitHostedPresetSandbox, enrollHostedPresetSandboxInTx, issueHostedPresetControllerJobCapabilityInTx } from './hostedPresetController';
+import { admitHostedPresetSandbox, bindHostedPresetSandboxToAutomationRunInTx, enrollHostedPresetSandboxInTx, issueHostedPresetControllerJobCapabilityInTx } from './hostedPresetController';
 import { projectManagedMachine } from './managedMachineProjection';
+import { readManagedAdmissionState } from './managedRows';
+import { connectJourneyApp } from '@/app/sandboxes/homeComputeJourney.composed.testkit';
+
 import { reportManagedAcquire, submitManagedAcquire } from './managedMutations';
 import { createCloudRunPreset } from '@/app/workers/hostedServerProviders.testkit';
 import { installationRecipientFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readMachineSecretGrantTestSeedForIdentity } from '../../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
 import { testAccountActionCustody } from '../../../../../cli/src/rpc/handlers/externalAction.testkit';
+
+vi.mock('expo-updates', async () => (await import('../../../../../ui/sources/dev/testkit/mocks/expoUpdates')).createExpoUpdatesMock());
+vi.mock('react-native-unistyles', async () => (await import('../../../../../ui/sources/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('@shopify/react-native-skia', async () => (await import('../../../../../ui/sources/dev/testkit/mocks/reactNativeSkia')).createReactNativeSkiaMock());
+// The server runner has no native App storage. Keep TokenStorage real over these platform boundaries.
+vi.mock('expo-secure-store', () => {
+    const stored = new Map<string, string>();
+    return {
+        getItemAsync: async (key: string) => stored.get(key) ?? null,
+        setItemAsync: async (key: string, value: string) => { stored.set(key, value); },
+        deleteItemAsync: async (key: string) => { stored.delete(key); },
+    };
+});
+vi.mock('@react-native-async-storage/async-storage', () => {
+    const stored = new Map<string, string>();
+    return { default: {
+        getItem: async (key: string) => stored.get(key) ?? null,
+        setItem: async (key: string, value: string) => { stored.set(key, value); },
+        removeItem: async (key: string) => { stored.delete(key); },
+        clear: async () => { stored.clear(); },
+        getAllKeys: async () => Array.from(stored.keys()),
+    } };
+});
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
@@ -116,6 +153,7 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
     async function onEnrolledGuest(script: (marker: string) => string, exercise: (guest: Readonly<{
         /** The daemon's claimed Run: what its Agent found, or how the Run failed. Aborting the signal is the daemon stopping. */
         run(signal?: AbortSignal): Promise<Readonly<{ worked?: string; failed?: string }>>;
+        runNextScheduled(): Promise<string>;
         restart(): Promise<void>;
         /** The ordinary setup Action from the same sign-in, without naming its creation. */
         applyWithoutCreation(): ReturnType<typeof applyLocalManagedCreationSetup>;
@@ -144,6 +182,7 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
         requestId: string;
         /** The App that pressed is still open and sends the Run's start itself, as soon as the computer is there. */
         startRunFromApp(): ReturnType<typeof dispatchOriginalAccountAction>;
+        startControllerRunFromApp(run: ReturnType<typeof pressedRun>): Promise<unknown>;
         stopWaitingRun(runId: string): Promise<number>;
         beforeRunAdmission(stop: () => Promise<void>): void;
         /** It reported while it ran; then nothing ran on it for a while, so the Home turned it off. */
@@ -164,7 +203,7 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
         saveWorkflow(definitionId: string, definition: object, edited?: true): Promise<void>;
         /** The Agent of this Run asks for an Action of its own. */
         askAsAgentOf(runId: string, actionId: ActionId, input: unknown): Promise<unknown>;
-    }>) => Promise<void>, options: Readonly<{ server?: true;
+    }>) => Promise<void>, options: Readonly<{ server?: true; scheduledPool?: true;
         /** The person pressed in their App, with this Start; without, a Run needs the computer. */
         press?: object;
         /** The person signed in on the computer again, with their password or recovery key. */
@@ -179,7 +218,10 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
             const pressed = options.press && await createCloudRunPreset(homeId, 'hetzner', { token: 'provider-key', retention: { kind: 'until-delete' },
                 // Somebody who signs in again does it on a computer that is long set up.
                 ...(options.accountSignIn ? {} : { setup: { scripts: [{ body: script(marker), affects: 'none' }] } }) });
-            const account = pressed?.account ?? await db.account.create({ data: { encryptionMode: 'plain' } });
+            const cloud = options.scheduledPool && await createCloudRunPreset(homeId, 'hetzner', { token: 'provider-key',
+                retention: { kind: 'unused', afterMs: 60_000, effect: 'stop' },
+                setup: { scripts: [{ body: script(marker), affects: 'none' }] } });
+            const account = pressed?.account ?? (cloud ? cloud.account : await db.account.create({ data: { encryptionMode: 'plain' } }));
             const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
             enableSchemaValidation(app);
             enableErrorHandlers(app);
@@ -218,6 +260,8 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
             accessKeysRoutes(app);
             sessionPendingRoutes(app);
             accountRoutes(app);
+            registerAuthPingRoute(app);
+            changesRoutes(app);
             automationRoutes(app);
             artifactsRoutes(app);
             featuresRoutes(app);
@@ -225,8 +269,8 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
             startSocket(app);
             const serverHttpBaseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
             try {
-                const presetId = pressed?.presetId ?? randomUUID();
-                const saved = pressed ? undefined : await app.inject({ method: 'POST', url: '/v1/machines/presets/create',
+                const presetId = pressed?.presetId ?? (cloud ? cloud.presetId : randomUUID());
+                const saved = pressed || cloud ? undefined : await app.inject({ method: 'POST', url: '/v1/machines/presets/create',
                     headers: { authorization: `Bearer ${await auth.createToken(account.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' })}` },
                     payload: { homeId, id: presetId, owner: { kind: 'account', accountId: account.id }, contentEncryptionMode: 'plain',
                         retention: { kind: 'unused', afterMs: 60_000, effect: 'delete' }, wakeOnAcceptedMessage: true, recipients: [],
@@ -234,7 +278,36 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                             hostedProviderSecretRef: { resourceId: randomUUID(), resourceRevision: 1 },
                             launch: { provider: { pluginId: 'happier.machine.hosted', localId: 'sandbox' }, schemaVersion: 1, name: 'Cloud', choices: {} } } } } });
                 if (saved) expect(saved.statusCode, saved.body).toBe(200);
-                const requestId = randomUUID();
+                const schedule = async () => {
+                    const poolId = randomUUID();
+                    const ownerToken = await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
+                    const response = await app.inject({ method: 'POST', url: '/v1/machines/pools/create',
+                        headers: { authorization: 'Bearer ' + ownerToken },
+                        payload: { poolId, name: plainPrivateLabel('Builders'),
+                            members: [{ presetId, priorityTier: 0, enabled: true, sessionsPerMachine: 2, maximumMachines: 1 }] } });
+                    expect(response.statusCode, response.body).toBe(200);
+                    const automation = await createAutomation({ accountId: account.id, input: {
+                        automationId: randomUUID(), name: 'Nightly', enabled: true, assignments: [],
+                        executionRecipe: { ...createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: homeDir, prompt: 'Check the build' }),
+                            poolTarget: { homeId, poolId } },
+                        triggers: [{ triggerId: AutomationTriggerIdSchema.parse(randomUUID()), trigger: { kind: 'schedule', enabled: true,
+                            schedule: { kind: 'interval', scheduleExpr: null, everyMs: 60_000, timezone: null } } }],
+                    } });
+                    const fire = async (onlineMachineId?: string) => {
+                        const { nextRunAt } = await db.automationTrigger.findFirstOrThrow({ where: { automationId: automation.id } });
+                        if (!nextRunAt) throw new Error('Expected the next occurrence');
+                        vi.setSystemTime(nextRunAt);
+                        await runAutomationScheduleWorkerPass({ now: nextRunAt,
+                            readMachinePresence: async () => ({ state: 'known', machineIds: new Set(onlineMachineId ? [onlineMachineId] : []) }) });
+                        return await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id, causeScheduledFor: nextRunAt },
+                            include: { assignments: true } });
+                    };
+                    const first = await fire();
+                    expect(first).toMatchObject({ state: 'queued', assignments: [], admittedPresetPlacement: { kind: 'hosted', poolId, presetId } });
+                    return { poolId, first, fire };
+                };
+                const scheduled = options.scheduledPool ? await schedule() : undefined;
+                const requestId = scheduled?.first.id ?? randomUUID();
                 const requestPress = async (requestId: string, token: string, presetPolicy?: object) => {
                     const { revision } = await db.managedMachinePreset.findUniqueOrThrow({ where: { id: presetId }, select: { revision: true } });
                     const input = { selection: { kind: 'preset', homeId, id: presetId, revision } };
@@ -251,7 +324,7 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                 };
                 const pressedAdmission = pressed && await press(requestId);
                 const job = await inTx(tx => issueHostedPresetControllerJobCapabilityInTx(tx, { homeId, presetId,
-                    requesterAccountId: account.id, requestId }));
+                    requesterAccountId: account.id, requestId, ...(scheduled ? { poolId: scheduled.poolId, workflowRun: true } : {}) }));
                 const admitted = pressedAdmission ?? await admitHostedPresetSandbox({ job });
                 if (!('presetContent' in admitted) || 'launch' in admitted.machine || admitted.presetContent.content.t !== 'plain')
                     throw new Error('Expected the plain hosted admission');
@@ -287,6 +360,10 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                     operationProtocolCapabilities: CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1 } });
                 const machineId = stored.id;
                 const installation = { installationId: stored.installationId!, privateKey: keys.secretKey };
+                if (scheduled) {
+                    expect(await inTx(tx => bindHostedPresetSandboxToAutomationRunInTx(tx, { job, managedId: admitted.machine.id,
+                        enrolledMachineId: machineId, expectedInstallationId: installation.installationId }))).toMatchObject({ bound: true });
+                }
                 const identity = { version: 1 as const, createdAt: 1,
                     installationId: installation.installationId, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
                     privateKey: Buffer.from(keys.secretKey).toString('base64url') };
@@ -427,10 +504,36 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                             finishOwnCreationSetup: finishSetup });
                         return ended;
                     };
+                    const runNextScheduled = async () => {
+                        if (!scheduled) throw new Error('Expected a Pool schedule');
+                        const firstPending = (await db.automationRun.findUniqueOrThrow({ where: { id: scheduled.first.id } })).state === 'queued';
+                        const due = firstPending ? scheduled.first : await scheduled.fire(machineId);
+                        const claimClient = createAutomationClaimClient({ token,
+                            createPublisherHeader: request => signPluginInstallationPublisherHeader({ ...request, identity: installation, machineId }) });
+                        const claimed = await claimClient.claimRun({ machineId, leaseDurationMs: 120_000, scope: 'execution' });
+                        expect(claimed.run?.id).toBe(due.id);
+                        if (!claimed.run) throw new Error('Expected a claimed Run');
+                        let sessionId: string | undefined;
+                        await executeClaimedRun({ machineId, heartbeatMs: 60_000, leaseDurationMs: 120_000, signal: new AbortController().signal,
+                            claimed, claimClient, resolveAutomationAccountEncryption: async () => ({ kind: 'available', witness }),
+                            finishOwnCreationSetup: finishSetup,
+                            // The Agent process is the boundary. Its Session is created through the real Home route.
+                            coordinateWorkflowRun: async () => {
+                                expect(await readFile(marker, 'utf8')).toBe('setup\n');
+                                sessionId = await bear({ sessionCreationTag: due.id });
+                                return { state: 'succeeded' };
+                            } });
+                        expect(await db.automationRun.findUniqueOrThrow({ where: { id: due.id }, select: { errorCode: true } })).toEqual({ errorCode: null });
+                        expect(sessionId).toBeDefined();
+                        if (!sessionId) throw new Error('Expected the Run to reach its Session');
+                        // Stop the test's Agent stand-in so the next occurrence can be admitted.
+                        await cancelAutomationRun({ accountId: account.id, runId: due.id });
+                        return sessionId;
+                    };
                     const continuation = { managedId: admitted.machine.id, creationRequestId: job.requestId,
                         expectedIntentRevision: (await db.managedMachine.findUniqueOrThrow({ where: { id: admitted.machine.id } })).intentRevision };
                     try {
-                        await exercise({ dispatched, asked, run, started, requestId,
+                        await exercise({ dispatched, asked, run, runNextScheduled, started, requestId,
                             finishPress: async (signal = new AbortController().signal) => {
                                 await finishHomeCreation({ ...host, homeId, machineId, signal, finishSetup: id => finishSetup(id, signal) });
                             },
@@ -447,6 +550,44 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                                     ...(options.press && 'originSessionId' in options.press ? { invocation: { caller: { kind: 'host' }, surface: 'ui',
                                         authority: 'present_user', defaultSessionId: String(options.press.originSessionId) } } : {}),
                                     credentials: { token: appToken, encryption: null, credentialProvenance: 'stored_session' } });
+                            },
+                            startControllerRunFromApp: async run => {
+                                // The hosted fixture provisions the guest. Record the separate controller's completed allocation.
+                                const controllerAccount = await db.account.create({ data: { encryptionMode: 'plain' } });
+                                const installedController = await db.machine.create({ data: {
+                                    id: randomUUID(), accountId: controllerAccount.id, installationId: randomUUID(), metadata: '{}',
+                                } });
+                                const row = await db.managedMachine.findUniqueOrThrow({ where: { id: admitted.machine.id } });
+                                const { homeCreation: _held, ...admission } = readManagedAdmissionState(row.admittedInput);
+                                await db.managedMachine.update({ where: { id: row.id }, data: {
+                                    controllerMachineId: installedController.id, controllerInstallationId: installedController.installationId,
+                                    admittedInput: { ...admission, workflowRunId: run.workflowRun.runId },
+                                } });
+                                const token = await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
+                                const device = await connectJourneyApp({ url: serverHttpBaseUrl, homeId, token });
+                                try {
+                                    const [{ resolveWorkflowRunPresetMachine }, { captureActiveServerAccountScopeLifetime }, { callWorkflowAction }] = await Promise.all([
+                                        import('../../../../../ui/sources/components/workflows/run/resolveWorkflowRunPresetMachine'),
+                                        import('../../../../../ui/sources/sync/domains/scope/activeServerAccountScope'),
+                                        import('../../../../../ui/sources/sync/domains/workflows/callWorkflowAction'),
+                                    ]);
+                                    const lifetime = captureActiveServerAccountScopeLifetime();
+                                    if (!lifetime) throw new Error('The App did not connect to its Account');
+                                    const place = { kind: 'preset' as const, homeId, presetId };
+                                    const runId = run.workflowRun.runId;
+                                    const start = ManagedAcquireRunStartV1Schema.parse(run);
+                                    const placed = await resolveWorkflowRunPresetMachine({ directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, sessionPlacement: place }, {
+                                        runId, start, onRequest: () => {},
+                                        computers: new Map([[JSON.stringify(['preset', homeId, presetId]), { requestId, managedId: row.id }]]),
+                                    }, lifetime);
+                                    return await callWorkflowAction({
+                                        actionId: 'workflow.run.start', input: placed.input, accountLifetime: lifetime,
+                                        parseResult: value => WorkflowRunStartResultV1Schema.parse(value),
+                                        context: { acquiredWorkflowComputer: placed.acquiredWorkflowComputer, externalActionTarget: {
+                                            kind: 'machine', machineId: placed.project.machineId, project: placed.project,
+                                        } },
+                                    });
+                                } finally { await device.close(); }
                             },
                             stopWaitingRun: async runId => {
                                 const appToken = await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
@@ -572,6 +713,27 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
             expect(guest.dispatched.filter(action => action === 'machines.setup.apply')).toHaveLength(1);
             expect(await guest.requests()).toEqual([]);
         });
+    }, 120_000);
+
+    it('starts a Session on the same Pool computer at the next scheduled occurrence', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            await onEnrolledGuest(marker => `printf 'setup\\n' >> ${JSON.stringify(marker)}`, async guest => {
+                const first = await guest.runNextScheduled();
+                const repeat = await guest.runNextScheduled();
+                expect(first).not.toBe(repeat);
+                const runs = await db.automationRun.findMany({ where: { accountId: guest.accountId, causeScheduledFor: { not: null } },
+                    orderBy: { causeScheduledFor: 'asc' }, select: { managedCreationId: true, assignments: { select: { machineId: true } } } });
+                expect(runs).toEqual([
+                    { managedCreationId: guest.managedId, assignments: [{ machineId: guest.machineId }] },
+                    { managedCreationId: null, assignments: [{ machineId: guest.machineId }] },
+                ]);
+                expect(await guest.readMarker()).toBe('setup\n');
+                expect(guest.dispatched.filter(action => action === 'machines.agentIsolation.preview')).toHaveLength(1);
+            }, { server: true, scheduledPool: true });
+        } finally {
+            vi.useRealTimers();
+        }
     }, 120_000);
 
     it('ends the Run with setup\'s own failure when the script fails, and starts no Agent', async () => {
@@ -741,6 +903,19 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
             await guest.finishPress();
             expect(await runsOf(guest.accountId)).toEqual(once);
         }, { press: run });
+    }, 120_000);
+
+    it('starts on the enrolled guest of a different Account’s controller', async () => {
+        const run = pressedRun();
+        const runId = run.workflowRun.runId;
+        await withClaude();
+        await onEnrolledGuest(() => 'true', async guest => {
+            expect(await runsOf(guest.accountId)).toEqual([]);
+            await expect(guest.startControllerRunFromApp(run)).resolves.toMatchObject({ admission: 'created', run: { id: runId } });
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId }, select: {
+                accountId: true, managedCreationId: true, assignments: { select: { machineId: true } },
+            } })).toEqual({ accountId: guest.accountId, managedCreationId: guest.managedId, assignments: [{ machineId: guest.machineId }] });
+        }, { press: run, accountSignIn: true });
     }, 120_000);
 
     const commandRun = (command = 'echo tidy') => {

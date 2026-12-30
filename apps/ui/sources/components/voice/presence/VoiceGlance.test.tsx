@@ -186,7 +186,9 @@ describe('VoiceGlance', () => {
                 status: 'interrupted', completion: 'known', sourceId: share.sourceId, target: share.source.target,
             } }));
             const paused = t('computerUse.strip.pausedDetail', { target: t('computerUse.presentation.tabFallback') });
-            expect(screen.findByTestId('voice-computer-share-announcement')?.findAll(node => node.props.children === paused).length)
+            const announcement = screen.findByTestId('voice-computer-share-announcement')!;
+            expect(announcement.findAll(node => node.props.children === paused)).toHaveLength(0);
+            expect(announcement.findAll(node => node.props.children === t('computerUse.request.shared', { target: 'Stock Ledger' })).length)
                 .toBeGreaterThan(0);
             expect(screen.findAll(node => node.props.variant === 'meta' && node.props.children === paused)).toHaveLength(0);
             await act(async () => feature.publishComputerControlResult(share, { ok: false, code: 'permission_denied' }));
@@ -740,11 +742,13 @@ describe('Global Voice Computer summon', () => {
         ['front_window', ['voice-computer-summon-picker', 'voice-browser-picker'], 'voice-computer-summon-picker'],
     ] as const)('offers both a tab and a window when %s is preferred, with the preferred one first', async (summonShare, order, opened) => {
         const previous = storage.getState();
-        const scope = { serverId: 'visual-home', accountId: 'visual-person' };
+        const scope = { serverId: 'visual-home', accountId: `visual-person-${summonShare}` };
+        const { writeVoiceVisualDeviceChoice } = await import('@/sync/domains/settings/voiceSettings');
         try {
+            expect(writeVoiceVisualDeviceChoice(scope, 'summonShare', summonShare)).toBe(true);
             storage.setState(state => ({ profileScope: scope, settingsScope: scope,
                 settings: { ...state.settings, voice: { ...state.settings.voice,
-                    visual: { ...state.settings.voice.visual, summonShare },
+                    visual: { ...state.settings.voice.visual, summonShare: 'whole_display' },
                 } },
             }));
             setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'voice-1', status: 'connected', mode: 'idle', canStop: true },

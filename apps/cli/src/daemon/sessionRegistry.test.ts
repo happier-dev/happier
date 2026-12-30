@@ -1,7 +1,8 @@
 import { createSessionLiveWorkProducer } from '@/daemon/lifecycle/sessionLiveWorkProducer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DeviceLocalSecretStorage } from './deviceLocalSecretStorage';
@@ -208,26 +209,121 @@ describe('sessionRegistry', () => {
     expect((await listSessionMarkers())[0]).not.toHaveProperty('scopedSessionRequester');
   });
 
-  it('keeps what a stopped scoped Session needs to run again until it runs again, and nothing for other Sessions', async () => {
-    const { listStoppedScopedSessions, readKeptScopedSession, removeSessionMarker, writeSessionMarker } = await import('./sessionRegistry');
+  it('keeps an encrypted guest Session held when a different Session of the guest stops it', async () => {
+    const { default: axios } = await import('axios');
+    const { createSessionRecordFixture } = await import('@/testkit/backends/sessionFixtures');
+    const { buildSessionMetadataEnvelopeFields } = await import('@/session/metadata/buildSessionMetadataEnvelopeCreateFields');
+    const { requestSessionStop } = await import('@/session/services/requestSessionStop');
+    const { readKeptScopedSession, writeSessionMarker, removeSessionMarker } = await import('./sessionRegistry');
+    const { admitAccountWritePolicy } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+    const { runWithServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
+    const { projectSessionAccessCapabilitiesV1 } = await import('@happier-dev/protocol');
+    const target = { kind: 'session' as const, sessionId: 'cmwlgfetg00vo5jmcd04fj6zb' };
+    const placement = { accountId: 'guest', machineId: 'host-machine', installationId: 'host-installation' };
+    const home = 'home-server';
+    const ownerCredentials = { token: 'guest-token', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } };
+    const fields = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      credentials: ownerCredentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
+      encryptionKey: new Uint8Array(32).fill(8), encryptionVariant: 'dataKey',
+      metadata: { path: '/repo', machineId: placement.machineId }, agentState: null,
+    });
+    let rawSession = createSessionRecordFixture({ id: target.sessionId, active: true,
+      encryptionMode: 'e2ee', metadataLayoutVersion: 1, metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, share: null,
+      effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
+        capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) } });
+    const authorization = { v: 1 as const, token: 'admitted-stop', binding: {
+      ...placement, serverIdentityId: home, custodianAccountId: 'host-owner', actionId: 'session.stop' as const,
+      requestId: 'stop-request', accountEncryptionMode: 'e2ee' as const, target, requestEnvelopeDigest: 'a'.repeat(43),
+      authentication: { kind: 'account' as const, tokenEpoch: 1 },
+      sessionStopAdmission: { ...placement, homeId: home, sessionId: target.sessionId },
+    } };
+    const trackingKey = legacyPidSessionTrackingKey(12351);
+    await writeSessionMarker({ trackingKey, pid: 12351, happySessionId: target.sessionId,
+      processStartTimeMs: 1234, respawn: { version: 1, directory: '/repo', vendorResumeId: 'target-conversation' },
+      scopedSessionRequester: { homeServerIdentityId: home, attribution: { ...placement, serverId: 'profile' },
+        start: { ...authorization, binding: { ...authorization.binding, actionId: 'session.spawn_new',
+          restrictedTarget: true, target: { kind: 'machine', machineId: placement.machineId } } } } });
+    const read = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === `/v2/sessions/${target.sessionId}`) return { status: 200, data: { session: rawSession } };
+      if (path === '/v1/account/encryption/currentness') {
+        return { status: 200, data: { mode: 'e2ee', version: 1, updatedAt: 1, contentKeyFingerprint: null, signingKeyFingerprint: null } };
+      }
+      throw new Error(`Unexpected Home read: ${path}`);
+    });
+    const caller = { kind: 'session' as const, sessionId: 'manager-session', starterDepth: 0, turnDepth: 0 };
+    try {
+      const result = await runWithServerHttpBaseUrl('https://home.test', () => requestSessionStop({
+        credentials: { token: ownerCredentials.token, encryption: null },
+        idOrPrefix: target.sessionId, stopIntent: 'explicit_stop',
+        externalAction: { effectActionId: 'session.stop', installationId: placement.installationId, privateKey: 'fixture-key',
+          context: { surface: 'agent', authority: 'account_automation', actionCaller: caller, actionRequestId: authorization.binding.requestId,
+            externalActionTarget: target, externalActionExecutionAuthorization: authorization,
+            agentStartContext: { caller, baseline: { machineId: placement.machineId, directory: '/repo' },
+              ledSubtreeSessionIds: [target.sessionId], workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'default' } } },
+        // Home RPC is the boundary. Publish the exact target's process exit.
+        invokeMachineRpc: async ({ request }) => {
+          expect(request).toEqual({ sessionId: target.sessionId });
+          rawSession = { ...rawSession, active: false };
+          await removeSessionMarker(trackingKey);
+          return { status: 'stopped' };
+        },
+      }));
+      expect(result).toMatchObject({ stopped: true });
+      expect(result.holdFailure).toBeUndefined();
+      expect(result.ok).toBe(true);
+      expect(await readKeptScopedSession(target.sessionId)).toMatchObject({ personStoppedAt: expect.any(Number) });
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it.each(['plain', 'e2ee'] as const)('in %s mode keeps what a stopped scoped Session needs to run again until it runs again, and nothing for other Sessions', async accountEncryptionMode => {
+    vi.doMock('node:fs', async () => {
+      const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+      const { createBundledPluginPublicationFsFixture } = await import('@/plugins/projection/registry/builtIn/locators.testkit');
+      return createBundledPluginPublicationFsFixture(actual);
+    });
+    const actualFs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    const nativeStat = vi.fn(actualFs.stat);
+    vi.doMock('node:fs/promises', () => ({ ...actualFs, stat: nativeStat }));
+
+    const { listStoppedScopedSessions, readKeptScopedSession, readStoppedScopedSessionTranscript, removeSessionMarker, writeSessionMarker } = await import('./sessionRegistry');
+    const { recordTrackedRunnerAgentSessionOpenAttestation } = await import('./agentRuntime/runnerAgentSessionOpenAttestation');
+    const { createAgentSessionRunnerFactoryBinding } = await import('@/plugins/runtime/runner/agentSessionRunnerFactoryBinding');
     const { readCurrentProcessIdentity } = await import('./processIdentity');
-    const attribution = { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId: 'installation' };
-    const scopedSessionRequester = { homeServerIdentityId: 'home', attribution,
+    const { hashProcessCommand } = await import('@happier-dev/cli-common/processInstance');
+    const { digestScopedSessionKey } = await import('@happier-dev/protocol/crypto/scopedSessionKeyDigestV1');
+    const attribution = { serverId: 'profile', accountId: 'guest', machineId: 'machine', installationId: 'installation' };
+    const home = 'srv_home';
+    const sessionKey = new Uint8Array(randomBytes(32));
+    const scopedSessionRequester = { homeServerIdentityId: home, attribution,
+      ...(accountEncryptionMode === 'e2ee' ? { sessionKeyDigest: digestScopedSessionKey('scoped-stopped', sessionKey) } : {}),
       start: { v: 1 as const, token: 'signed-start', binding: { actionId: 'session.spawn_new' as const,
-        authentication: { kind: 'account' as const, tokenEpoch: 1 }, accountEncryptionMode: 'plain' as const, accountId: 'guest',
-        custodianAccountId: 'owner', serverIdentityId: 'home', machineId: 'machine', installationId: 'installation', requestId: 'start',
+        authentication: { kind: 'account' as const, tokenEpoch: 1 }, accountEncryptionMode, accountId: 'guest',
+        custodianAccountId: 'owner', serverIdentityId: home, machineId: 'machine', installationId: 'installation', requestId: 'start',
         requestEnvelopeDigest: 'a'.repeat(43), restrictedTarget: true as const, target: { kind: 'machine' as const, machineId: 'machine' } } },
       picks: { secretReferenceOverlay: { v: 1 as const, bindings: { PROJECT_KEY: { ref: 'happier:shared-secret:v1:project-key', revision: 2 } } } } };
-    const respawn = { version: 1 as const, directory: '/tmp/project', vendorResumeId: 'native-conversation-1' };
+    const respawn = { version: 1 as const, directory: '/tmp/project', vendorResumeId: randomUUID() };
+    const retainedAgent = createAgentSessionRunnerFactoryBinding({ v: 1, pluginId: 'claude', pluginVersion: '1.0.0',
+      agentId: 'claude', localAgentId: 'claude', sourceCustody: {
+        kind: 'managed', immutableGenerationId: 'registry:claude', installSource: 'localPath' },
+      locator: { module: './runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
+      normalizedModulePath: '/immutable/claude/runtime.mjs', loadMode: 'immutable-js' });
     const runner = (await readCurrentProcessIdentity())!;
-    const live = { trackingKey: legacyPidSessionTrackingKey(runner.pid), pid: runner.pid, happySessionId: 'scoped-stopped',
-      processStartTimeMs: runner.processStartTimeMs, scopedSessionRequester, respawn };
+    if (runner.processStartTimeMs === undefined) throw new Error('Missing fixture process start');
+    const witness = { pid: runner.pid, processStartTimeMs: runner.processStartTimeMs,
+      processCommandHash: hashProcessCommand(runner.command)! };
+    const live = { ...witness, trackingKey: legacyPidSessionTrackingKey(runner.pid), startedBy: 'daemon' as const, happySessionId: 'scoped-stopped',
+      scopedSessionRequester, respawn, runnerAgentSourceCustodyV1: retainedAgent.sourceCustody,
+      agentRuntimeDaemonServiceAuthorityFilePath: join(happyHomeDir, 'scoped-authority.json') };
     // An older runner of the same Session, proven gone by its start time; its exit is not settled yet.
     const exited = { ...live, trackingKey: legacyPidSessionTrackingKey(12351), pid: 12351, processStartTimeMs: 1234 };
     const own = { trackingKey: legacyPidSessionTrackingKey(12352), pid: 12352, happySessionId: 'owner-stopped', processStartTimeMs: 1234, respawn };
     await writeSessionMarker(exited);
     await writeSessionMarker(own);
-    const stopped = { scopedSessionRequester, respawn: { directory: '/tmp/project' }, conversationId: 'native-conversation-1' };
+    const stopped = { scopedSessionRequester, respawn: { directory: '/tmp/project' }, conversationId: respawn.vendorResumeId };
     expect(await listStoppedScopedSessions()).toMatchObject([{ sessionId: 'scoped-stopped', ...stopped }]);
 
     await writeSessionMarker(live);
@@ -238,11 +334,143 @@ describe('sessionRegistry', () => {
     // Its start is still kept: only the start owner decides about a runner that is there.
     expect(await readKeptScopedSession('scoped-stopped')).toMatchObject(stopped);
 
+    const transcript = { agentId: 'claude', source: { kind: 'claudeConfig', configDir: join(happyHomeDir, 'isolated-claude'), projectId: '-workspace' } } as const;
+    await expect(recordTrackedRunnerAgentSessionOpenAttestation({ tracked: live,
+      runner: { ...witness, snapshotIdentity: 'fixture-runner' }, retainedAgent,
+      request: { kind: 'create', sessionId: live.happySessionId, cwd: respawn.directory },
+      providerSessionId: respawn.vendorResumeId, nativeExternalTranscriptSource: transcript.source,
+    })).resolves.toMatchObject({ providerSessionId: respawn.vendorResumeId });
     await removeSessionMarker(live.trackingKey);
     await removeSessionMarker(own.trackingKey);
     expect(await listStoppedScopedSessions()).toEqual([await readKeptScopedSession('scoped-stopped')]);
-    expect(await readKeptScopedSession('scoped-stopped')).toMatchObject(stopped);
+    expect(await readKeptScopedSession('scoped-stopped')).toMatchObject({ ...stopped, retainedConversationTranscript: transcript });
     expect(await readKeptScopedSession('owner-stopped')).toBeNull();
+    const target = { ...attribution, serverId: home, sessionId: 'scoped-stopped' };
+    expect(await readStoppedScopedSessionTranscript(target, accountEncryptionMode === 'e2ee'))
+      .toEqual({ ...transcript, remoteSessionId: respawn.vendorResumeId });
+    expect(await readStoppedScopedSessionTranscript({ ...target, accountId: 'owner' }, true)).toBeNull();
+    expect(await readStoppedScopedSessionTranscript({ ...target, installationId: 'replacement' }, true)).toBeNull();
+    expect(await readStoppedScopedSessionTranscript({ ...target, serverId: 'other-home' }, true)).toBeNull();
+    expect(await readStoppedScopedSessionTranscript({ ...target, sessionId: 'owner-stopped' }, true)).toBeNull();
+
+    const { EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID: page, EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID: readAfter } =
+      await import('@happier-dev/protocol/actions/actionIds');
+    const { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, ExternalActionExecutionAuthorizationV1Schema,
+      ExternalActionRequestEnvelopeSchema, parseExternalActionDaemonDispatchResult } =
+      await import('@happier-dev/protocol/actions/externalActionApi');
+    const { ACTION_API_SERVER_ORIGIN } = await import('@happier-dev/protocol/rpc');
+    const { computeExternalActionRequestEnvelopeDigestV1 } = await import('@happier-dev/protocol/actions/externalActionExecutionAuthorization');
+    const { openExternalActionResponseV2, sealExternalActionRequestV2 } = await import('@happier-dev/protocol/actions/externalActionEncryption');
+    const { projectExternalActionMachineRuntimeDemandV1 } = await import('@happier-dev/protocol/actions/actionSpecs');
+    const { sealExternalActionOwnInstallationInvocationV1 } = await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
+    const { installationRecipientFixture } = await import('../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit');
+    const { readMachineSecretGrantTestSeedForIdentity } = await import('@/deployments/secrets/machineSecretGrant.testkit');
+    const { default: nacl } = await import('tweetnacl');
+    const seedRead = vi.spyOn(await import('./identity/store'), 'readOrCreateInstallationXWingSeed');
+    seedRead.mockImplementation(readMachineSecretGrantTestSeedForIdentity);
+    const { testAccountActionCustody } = await import('@/rpc/handlers/externalAction.testkit');
+    const { registerExternalActionRpcHandler } = await import('@/rpc/handlers/externalAction');
+    const { RpcHandlerManager } = await import('@/api/rpc/RpcHandlerManager');
+    const { registerMachineExternalSessionsRpcHandlers } = await import('@/api/machine/rpcHandlers.externalSessions');
+    const { createAdmittedPluginRuntimeFixture } = await import('@/plugins/testkit/admittedRuntime');
+    const { pluginReloadController } = await import('@/plugins/runtime/reload/singleton');
+    const { createResolvedContributionRegistry } = await import('@/plugins/projection/registry/createResolvedContributionRegistry');
+    const { resolveBuiltInContributions } = await import('@/plugins/projection/registry/resolveBuiltInContributions');
+    const rpcHandlerManager = new RpcHandlerManager({ scopePrefix: target.machineId, encryptionMode: 'plain' });
+    const registration = registerMachineExternalSessionsRpcHandlers({ rpcHandlerManager, machineId: target.machineId,
+      executeExternalSessionHistoricalImportCommand: async () => { throw new Error('Unexpected transcript import'); },
+      spawnSession: async () => { throw new Error('A stopped transcript does not start a Session'); },
+    });
+    const installation = nacl.sign.keyPair();
+    const authentication = scopedSessionRequester.start.binding.authentication;
+    const sessionTarget = { kind: 'session' as const, sessionId: target.sessionId };
+    const projectDir = join(transcript.source.configDir, 'projects', transcript.source.projectId);
+    const transcriptFile = join(projectDir, `${respawn.vendorResumeId}.jsonl`);
+    mkdirSync(projectDir, { recursive: true });
+    const record = (text: string) => `${JSON.stringify({ type: 'assistant', uuid: randomUUID(), sessionId: respawn.vendorResumeId,
+      cwd: respawn.directory, timestamp: new Date().toISOString(), message: { role: 'assistant', content: [{ type: 'text', text }] } })}\n`;
+    appendFileSync(transcriptFile, record('older message') + record('latest message'));
+    const read = async (actionId: typeof page | typeof readAfter, operands: { direction?: 'older'; cursor?: string },
+      { current = true, codec = 'session', keyAvailable = true, mode = accountEncryptionMode }:
+        { current?: boolean; codec?: 'session' | 'different' | 'installation'; keyAvailable?: boolean; mode?: typeof accountEncryptionMode } = {}) => {
+      const requestId = randomUUID();
+      const binding = { serverIdentityId: target.serverId, accountId: target.accountId, actionId, authentication, requestId, target: sessionTarget };
+      const input = { machineId: target.machineId, agentId: 'claude', source: { kind: 'runningSession' },
+        remoteSessionId: target.sessionId, maxItems: 1, ...operands };
+      const material = { type: 'dataKey' as const, machineKey: codec === 'session' ? sessionKey : nacl.randomBytes(32) };
+      const envelope = ExternalActionRequestEnvelopeSchema.parse(mode === 'e2ee'
+        ? sealExternalActionRequestV2({ writePolicy: 'invocation',
+          projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, input, randomBytes: nacl.randomBytes })
+        : { v: 1, requestId, target: sessionTarget, input });
+      let authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-transcript-root', binding: {
+        ...binding, installationId: target.installationId, machineId: target.machineId, accountEncryptionMode: mode, custodianAccountId: 'owner',
+        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+      } });
+      if (codec === 'installation') authorization = sealExternalActionOwnInstallationInvocationV1({ authorization,
+        invocationSecret: material.machineKey, ...installationRecipientFixture(installation), randomBytes: nacl.randomBytes });
+      const handlers = new Map<string, import('@/api/rpc/types').RpcHandler>();
+      registerExternalActionRpcHandler({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
+        machineId: target.machineId, currentServerId: 'profile', resolveAccountId: async () => 'owner',
+        resolveInstallationId: () => target.installationId, resolveRestrictedMachineScope: () => undefined,
+        receivingCustody: testAccountActionCustody, externalActionMachineRequestPrivateKey: installation.secretKey,
+        verifyExecutionAuthorization: async () => current,
+        openRetainedSession: async (_binding, sessionId) => keyAvailable && sessionId === target.sessionId ? {
+          material: { mode: 'e2ee' as const, dataEncryptionKey: sessionKey.slice() }, stoppedByPerson: false,
+          directory: '/', readProjectWorkspace: async () => { throw new Error('Not a Project read'); },
+        } : undefined,
+        resolveTarget: async () => null, executor: { execute: async (_actionId, decoded, context) =>
+          await registration.hostExternalSessionActionExecutor.execute(actionId, decoded, context) },
+      });
+      const dispatch = handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1);
+      if (!dispatch) throw new Error('Expected the daemon Action RPC handler');
+      const raw = await dispatch({ actionId, envelope, executionAuthorization: authorization,
+        principal: { accountId: target.accountId, authentication, authority: 'present_user' },
+        placement: { machineId: target.machineId, target: { kind: 'machine', machineId: target.machineId } },
+      }, { authorization: ACTION_API_SERVER_ORIGIN, signal: new AbortController().signal });
+      const result = parseExternalActionDaemonDispatchResult(raw);
+      if (result?.kind !== 'response') return result;
+      const response = result.prepared.response;
+      if (envelope.v === 1) return response.v === 1 ? response.execution : null;
+      return openExternalActionResponseV2({ binding, material, request: envelope, envelope: response });
+    };
+    const accessedTranscript = () => nativeStat.mock.calls.some(([path]) => path === transcriptFile);
+    let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
+    try {
+      runtime = await createAdmittedPluginRuntimeFixture({ happyHomeDir, controller: pluginReloadController,
+        runtimeOptions: { contributes: createResolvedContributionRegistry(resolveBuiltInContributions()), pluginIds: ['happier.agent.claude'] } });
+      const latest = await read(page, { direction: 'older' });
+      expect(JSON.stringify(latest)).toContain('latest message');
+      expect(JSON.stringify(latest)).not.toContain(transcript.source.configDir);
+      const pageResponse = latest && 'ok' in latest && latest.ok ? latest.result : null;
+      const { ExternalSessionTranscriptPageResponseSchema } = await import('@happier-dev/protocol/sessions/external/daemonRpcV1');
+      const first = ExternalSessionTranscriptPageResponseSchema.parse(pageResponse);
+      if (!first.ok || !first.nextCursor || !first.tailCursor) throw new Error('Expected both transcript cursors');
+      expect(JSON.stringify(await read(page, { direction: 'older', cursor: first.nextCursor }))).toContain('older message');
+      appendFileSync(transcriptFile, record('catch-up message'));
+      expect(JSON.stringify(await read(readAfter, { cursor: first.tailCursor }))).toContain('catch-up message');
+      if (accountEncryptionMode === 'e2ee') {
+        const unavailable = {
+          kind: 'invalid_request', errorCode: 'invalid_encrypted_envelope',
+          failureCause: { nativeErrorReason: 'reviewed_input_unavailable' },
+        };
+        expect(await read(page, { direction: 'older' }, { codec: 'installation' })).toMatchObject(unavailable);
+        expect(await read(page, { direction: 'older' }, { codec: 'different' })).toMatchObject(unavailable);
+        expect(await read(page, { direction: 'older' }, { keyAvailable: false })).toMatchObject(unavailable);
+      }
+      if (accountEncryptionMode === 'e2ee') {
+        expect(accessedTranscript()).toBe(true);
+        nativeStat.mockClear();
+        const unavailable = { ok: true, result: { ok: false, errorCode: 'agent_unavailable', error: 'session_asleep' } };
+        expect(await read(page, { direction: 'older' }, { mode: 'plain' })).toEqual(unavailable);
+        expect(await read(readAfter, { cursor: first.tailCursor }, { mode: 'plain' })).toEqual(unavailable);
+        expect(accessedTranscript()).toBe(false);
+      }
+      expect(await read(page, { direction: 'older' }, { current: false })).toMatchObject({ kind: 'invalid_request' });
+    } finally {
+      await registration.dispose();
+      await runtime?.dispose();
+      seedRead.mockRestore();
+    }
   });
 
   it('reads a start limit its record lost as the stricter one, and a record from before limits as it is', async () => {

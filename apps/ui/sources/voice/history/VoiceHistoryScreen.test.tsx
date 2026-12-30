@@ -183,6 +183,8 @@ describe('VoiceHistoryScreen', () => {
     // renderer boundary is adapted; the actual dialog and Radix SDK remain live.
     vi.spyOn(reactDom, 'createPortal').mockImplementation(children =>
       React.createElement(React.Fragment, null, children) as unknown as React.ReactPortal);
+    const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+    await prepareSessionDraftPersistenceStorage();
     clearMountedSessionRealtimeTranscriptConsumers();
     legendListMock.state.reset();
     renderHistoryCell.mockClear();
@@ -324,19 +326,24 @@ describe('VoiceHistoryScreen', () => {
       ...session.metadata!, voiceConversationScopeV1: { v: 1, kind: 'session_root', sessionRootId: 'missing-coding-root' },
     } });
     const unopenedRow = await createVoiceHistoryListRowFixture(unopened, { credentials: account.credentials, mode: 'plain' });
+    const removed = createSessionFixture({ ...session, id: 'removed-from-voice-history' });
+    const removedRow = await createVoiceHistoryListRowFixture(removed, { credentials: account.credentials, mode: 'plain' });
+    const currentRecord = createSessionFixture({ id: removed.id, serverId: account.scope.serverId,
+      seq: 2, updatedAt: 2, metadataVersion: 2 });
     const request = account.request.getMockImplementation()!;
     const bodyReads: string[] = [];
     account.request.mockImplementation(createSessionReadBatchFetchBoundary(async (input, init) => {
       const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
       if (path === '/v2/sessions/query') {
         const query = JSON.parse(String(init?.body)) as { storage: string };
-        return Response.json({ sessions: query.storage === 'archived' ? [] : [row, unopenedRow],
+        return Response.json({ sessions: query.storage === 'archived' ? [] : [row, unopenedRow, removedRow],
           hasNext: false, nextCursor: null, attentionNextCursor: null, attentionHasNext: false });
       }
-      if (path === '/v2/sessions') return Response.json({ sessions: [row, unopenedRow], hasNext: false, nextCursor: null });
+      if (path === '/v2/sessions') return Response.json({ sessions: [row, unopenedRow, removedRow], hasNext: false, nextCursor: null });
       if (path === '/v2/sessions/archived') return Response.json({ sessions: [], hasNext: false, nextCursor: null });
       if (path === `/v2/sessions/${session.id}`) return Response.json(createPlainSessionByIdResponseFixture(session));
       if (path === `/v2/sessions/${unopened.id}`) return Response.json(createPlainSessionByIdResponseFixture(unopened));
+      if (path === `/v2/sessions/${removed.id}`) return Response.json(createPlainSessionByIdResponseFixture(currentRecord));
       if (path === `/v1/sessions/${session.id}/turns`) return Response.json(buildSessionTurnsProjectionV1({
         sessionId: session.id, updatedAt: 1, turns: [] }));
       if (path.endsWith('/messages')) {
@@ -377,6 +384,12 @@ describe('VoiceHistoryScreen', () => {
         await route.rerender();
         expect(bodyReads).toEqual([`/v1/sessions/${session.id}/messages`]);
       } finally { await route.unmount(); }
+      await screen.pressByTestIdAsync(`voice-history-conversation-${removed.id}`);
+      await vi.waitFor(() => {
+        expect(screen.findByTestId('voice-history-action-message')?.props.children)
+          .toBe(t('settingsVoice.history.recoveryOpenFailed'));
+      });
+      expect(navigations).toHaveLength(1);
       await screen.pressByTestIdAsync(`voice-history-conversation-${unopened.id}-continue`);
       await vi.waitFor(() => {
         expect(screen.findByTestId('voice-history-action-message')?.props.children)
@@ -523,6 +536,47 @@ describe('VoiceHistoryScreen', () => {
     expect(screen.findByTestId('voice-history-row-other')).not.toBeNull();
     expect(screen.findByTestId('voice-history-row-kept')).not.toBeNull();
   });
+
+  it('leaves a cold collection unfiltered when the Search Action is disabled', async () => {
+    const { settingsParse } = await import('@/sync/domains/settings/settings');
+    const discoverHistorySession = vi.fn();
+    const consumer = createVoiceHistoryConsumer(createDeps([], { discoverHistorySession }));
+    const { VoiceHistoryScreen } = await import('./VoiceHistoryScreen');
+    account.replaceSettings(settingsParse({ ...account.settings, actionsSettingsV1: { v: 1,
+      actions: { 'ui.voice_global.history.search': { disabledSurfaces: ['ui'] } } } }));
+    const screen = await renderScreen(<VoiceHistoryScreen consumer={consumer} saveExportArtifact={vi.fn()} />);
+
+    await act(async () => { screen.findByTestId('voice-history-search')!.props.onChangeText('Archive'); });
+
+    expect(screen.findByTestId('voice-history-action-message')).not.toBeNull();
+    expect(discoverHistorySession).not.toHaveBeenCalled();
+  });
+
+
+  it('keeps older pages accessible when the current history query has no matches', async () => {
+    const messages = [
+      voiceMessage({ id: 'recent', role: 'user', text: 'Recent update', createdAt: 200, source: OPENAI_SOURCE }),
+    ];
+    const consumer = createVoiceHistoryConsumer(createDeps(messages, {
+      loadOlderMessages: async () => {
+        messages.push(voiceMessage({ id: 'archived', role: 'assistant', text: 'Archived answer', createdAt: 100, source: OPENAI_SOURCE }));
+        return { loaded: 1, hasMore: false, status: 'no_more' as const };
+      },
+    }));
+    const { VoiceHistoryScreen } = await import('./VoiceHistoryScreen');
+    const screen = await renderRequestedHistory(<VoiceHistoryScreen consumer={consumer} saveExportArtifact={vi.fn()} />);
+    await waitForTestEvent(screen.subscribe, () => expect(screen.findByTestId('voice-history-transcript')).not.toBeNull());
+    await screen.pressByTestIdAsync('voice-history-transcript');
+
+    await act(async () => { screen.changeTextByTestId('voice-history-search', 'Archived'); });
+    expect(screen.findByTestId('voice-history-row-recent')).toBeNull();
+    await screen.pressByTestIdAsync('voice-history-load-older');
+
+    expect(screen.findByTestId('voice-history-search')?.props.value).toBe('Archived');
+    expect(screen.findByTestId('voice-history-row-archived')).not.toBeNull();
+    expect(screen.findByTestId('voice-history-row-recent')).toBeNull();
+  });
+
 
   it('loads canonical rows in chronology, searches loaded text, and pages older history', async () => {
     const discovery = createDeferred<string | null>();
@@ -961,6 +1015,7 @@ describe('VoiceHistoryScreen', () => {
       expect(screen.findHostByTestId('web-modal-confirm')).not.toBeNull();
       await screen.pressByTestIdAsync('web-modal-confirm');
       await vi.waitFor(() => expect([...deleted].sort(), screen.getTextContent()).toEqual(['new-history', 'readable-history', 'second-history']));
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('settingsVoice.history.clearSucceeded')));
       await vi.waitFor(() => expect(screen.findHostByTestId('web-modal-confirm')).toBeNull());
     } else {
       await vi.waitFor(() => expect(saveExportArtifact, screen.getTextContent()).toHaveBeenCalledTimes(1));

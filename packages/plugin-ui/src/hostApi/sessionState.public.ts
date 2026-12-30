@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { isPluginError } from '@happier-dev/plugin-sdk';
+import { createCoalescedScheduler } from '@happier-dev/plugin-sdk/async';
 import type { PluginUiHostApi, SessionStateV1 } from '@happier-dev/plugin-sdk/ui';
 
 import { usePluginHostApi, usePluginHostApiResourceActive } from './context.js';
@@ -146,10 +147,6 @@ export function useSessionStates<T>(
       if (activeReaders.has(sessionId)) continue;
       const cancellation = new AbortController();
       let subscription: Readonly<{ dispose(): void }> | undefined;
-      activeReaders.set(sessionId, () => {
-        cancellation.abort();
-        subscription?.dispose();
-      });
       const publish = (read: Read): void => {
         if (cancellation.signal.aborted) return;
         // A watch can invalidate on fields the selector omits. Keep the published
@@ -168,13 +165,19 @@ export function useSessionStates<T>(
           publish(isPluginError(error) && !error.retryable ? NON_RETRYABLE : UNAVAILABLE);
         }
       };
+      const scheduler = createCoalescedScheduler({ drain: refresh });
+      activeReaders.set(sessionId, () => {
+        cancellation.abort();
+        scheduler.dispose();
+        subscription?.dispose();
+      });
       void (async () => {
         if (canWatch) {
           try {
             const established = await host.watchSession(sessionId, () => {
               // A terminated watch establishes no snapshot fact. Read once to distinguish
               // terminal absence from a failed read, without reopening the watch or polling.
-              void refresh();
+              scheduler.trigger();
             }, { signal: cancellation.signal, includeActivity, includeWaitingAnswer });
             if (cancellation.signal.aborted) {
               established.dispose();
@@ -185,7 +188,7 @@ export function useSessionStates<T>(
             // An unreachable Session refuses its watch; the read below reports it.
           }
         }
-        await refresh();
+        scheduler.trigger();
       })();
     }
 

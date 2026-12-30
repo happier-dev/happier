@@ -1,5 +1,6 @@
 import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import type { PlannedKvAction } from '@/sync/runtime/orchestration/changesPlanner';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { PLUGIN_DATA_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { PluginCollectionUiQueryErrorV1Schema, PluginCollectionUiQueryRequestV1Schema, PluginCollectionUiQueryResultV1Schema, validatePluginCollectionUiQueryParametersV1, type NormalizedPluginCollectionUiQueryDescriptorV1, type PluginCollectionUiQueryErrorV1, type PluginCollectionUiQueryRequestV1, type PluginCollectionUiQueryResultV1 } from '@happier-dev/protocol/plugins/data/collectionUiQueryWireV1';
 import { PluginCollectionUiQueryTransportResultV1Schema, validatePluginCollectionUiQueryResultV1, type NormalizedPluginAccountCollectionContractV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
@@ -246,6 +247,7 @@ async function executePrivatePluginCollectionUiQuery(
         const resourceKeys = await openCollectionResourceKeys(
             transport.rows.map(row => row.logicalRow?.encryptedDataKey),
             prepared.operation,
+            { collection: contract, owned: true },
         );
         const currentnessAfterKeys = getPreparedCollectionOperationCurrentness(prepared.operation);
         if (currentnessAfterKeys) return { status: 'unavailable', reason: currentnessAfterKeys };
@@ -422,8 +424,10 @@ export function watchActivePluginCollectionUiQuery(
  * coalesces to at most one wakeup per watched collection and unparseable or
  * non-Data changes are deliberately ignored.
  */
-export function publishActivePluginCollectionUiQueryChanges(changes: readonly unknown[], kv?: PlannedKvAction): void {
-    publishActivePluginCollectionChanges(changes, kv);
+export function publishActivePluginCollectionUiQueryChanges(
+    changes: readonly unknown[], kv?: PlannedKvAction, scope?: ServerAccountScope | null,
+): void {
+    publishActivePluginCollectionChanges(changes, kv, scope);
 }
 
 /**
@@ -436,8 +440,8 @@ export function resetActivePluginCollectionUiQueryWatches(): void {
 }
 
 /** Bind the repair to queries already observed after its base cursor was acquired. */
-export function captureActivePluginCollectionUiQueryReset(): () => void {
-    return captureActivePluginCollectionChangeReset();
+export function captureActivePluginCollectionUiQueryReset(scope?: ServerAccountScope | null): () => void {
+    return captureActivePluginCollectionChangeReset(scope);
 }
 
 function freezePagerRows(

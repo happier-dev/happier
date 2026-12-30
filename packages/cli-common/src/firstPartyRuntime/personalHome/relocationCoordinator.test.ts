@@ -478,6 +478,16 @@ describe('Personal Home source relocation coordinator', () => {
     });
   });
 
+  it('says that the Home has moved when somebody starts the old copy after a finished move', async () => {
+    const { params } = await fixture();
+
+    await expect(coordinatePersonalHomeRelocation(params)).resolves.toMatchObject({ status: 'committed' });
+    await expect(assertPersonalHomeRelocationSourceAllowsActivation(params.sourceDataDir)).rejects.toMatchObject({
+      code: 'PERSONAL_HOME_RELOCATION_SOURCE_ACTIVATION_BLOCKED',
+      message: expect.stringContaining('has moved to another computer'),
+    });
+  });
+
   it('blocks ordinary source activation after destination staging and before durable source quarantine', async () => {
     const { params } = await fixture();
     params.quarantineSource.mockRejectedValueOnce(new Error('service manager unavailable'));

@@ -68,7 +68,7 @@ describe('resolveHomeEnrollmentPresentation', () => {
     it('distinguishes an invalid requester from unavailable QR sign-in', () => {
         expect(resolveHomeEnrollmentPresentation({ kind: 'requester_display', phase: 'invalid' })).toMatchObject({
             phase: 'invalid_request',
-            primaryTranslationKey: 'errors.operationFailed',
+            primaryTranslationKey: 'connect.pairingInvalidTitle',
             recoveryAction: 'create_new_qr',
         });
     });

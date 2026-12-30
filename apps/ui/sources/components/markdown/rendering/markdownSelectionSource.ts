@@ -38,7 +38,7 @@ function readMarkdownFindProjection(markdown: string): MarkdownFindProjection {
         projectionCache.set(markdown, cached);
         return cached;
     }
-    const projected = projectMarkdownFindText(markdown);
+    const projected = projectMarkdownFindText(markdown, { includeListItemJoins: true });
     projectionCache.set(markdown, projected);
     if (projectionCache.size > MAX_CACHE_ENTRIES) {
         const oldestKey = projectionCache.keys().next().value;
@@ -229,13 +229,13 @@ export function mapMarkdownSourceToRenderedRange(input: Readonly<{
     return first === null || last === null ? null : { start: first, end: last + 1 };
 }
 
-function projectQuoteWhitespace(text: string, omitLineBreaks: boolean): Readonly<{ text: string; indices: readonly number[] }> {
+function projectQuoteWhitespace(text: string, omitLineBreak?: (index: number) => boolean): Readonly<{ text: string; indices: readonly number[] }> {
     const chars: string[] = [];
     const indices: number[] = [];
     for (let index = 0; index < text.length; index += 1) {
         const code = text.charCodeAt(index);
         if (isWhitespaceCode(code)) {
-            if (omitLineBreaks && (code === 0x0a || code === 0x0d)) continue;
+            if ((code === 0x0a || code === 0x0d) && omitLineBreak?.(index)) continue;
             if (chars[chars.length - 1] === ' ') continue;
             chars.push(' ');
         } else {
@@ -260,20 +260,21 @@ export function locatePublicReviewPinInMarkdown(markdown: string, pin: MarkdownR
     const [trailing] = quote.exact.match(/\s*$/u)!;
     const prefix = (quote.prefix ?? '') + leading;
     const suffix = trailing + (quote.suffix ?? '');
-    const project = (omitLineBreaks: boolean) => {
+    const project = (omitLineBreak?: (index: number) => boolean, omitContextLineBreaks = false) => {
         const normalizeContext = (context: string) => {
-            const text = omitLineBreaks ? context.replace(/[\r\n]/gu, '') : context;
+            const text = omitContextLineBreaks ? context.replace(/[\r\n]/gu, '') : context;
             return text.replace(/\s+/gu, ' ');
         };
         return {
-            ...projectQuoteWhitespace(display.text, omitLineBreaks),
+            ...projectQuoteWhitespace(display.text, omitLineBreak),
             quote: { kind: quote.kind, exact, prefix: normalizeContext(prefix), suffix: normalizeContext(suffix) },
         };
     };
-    const projections = [project(false)];
-    // Public markup can concatenate text across blocks, such as adjacent list items.
-    // Rank both renderings before choosing an occurrence. Keep word boundaries in the quote itself.
-    if (display.text.includes('\n')) projections.push(project(true));
+    const projections = [project()];
+    // The guest page joins adjacent list items and puts text whitespace between top-level blocks.
+    const { listItemJoins } = display;
+    if (listItemJoins) projections.push(project(index => listItemJoins.has(index)));
+    if (display.text.includes('\n')) projections.push(project(() => true, true));
     const range = locateQuoteRangeInTextProjections(projections, pin.x);
     if (!range) return null;
     const { indices } = projections[range.projection]!;

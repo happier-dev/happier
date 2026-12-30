@@ -80,7 +80,6 @@ describe('CLI recovery-key login PQ enrollment', () => {
 
     vi.spyOn(recoveryKeySignInAllowed, 'assertRecoveryKeySignInAllowed').mockResolvedValue();
     vi.spyOn(uiAuth, 'registerMachineWithAuthenticatedHomeRuntime').mockResolvedValue({ machineId: 'machine-pq-1' } as never);
-    const writeDataKey = vi.spyOn(persistence, 'writeCredentialsDataKey').mockResolvedValue();
     const chunks: string[] = [];
     const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(((chunk, encodingOrCb, cb) => {
       chunks.push(String(chunk));
@@ -169,6 +168,7 @@ describe('CLI recovery-key login PQ enrollment', () => {
           possessionSignature: body.possessionSignature!,
         };
         expect(await verifyAccountPqEnrollmentV1(enrollment, facts)).not.toBeNull();
+        expect(await persistence.readStoredCredentialCustodyForServerId(profileId)).toBeNull();
         enrolled = true;
         return reply(200, { status: 'enrolled', enrollment });
       }
@@ -177,6 +177,7 @@ describe('CLI recovery-key login PQ enrollment', () => {
 
     await handleAuthEmailNativeCommand(['recovery-key', 'login', '--key', formatRecoveryKey(secret), '--json']);
 
+    const saved = await persistence.readStoredCredentialCustodyForServerId(profileId);
     expect(await persistence.hasDeliberateHomeSignOut(profileId)).toBe(refusesEnrollment);
     expect(cliSignInActive).toBe(!refusesEnrollment);
     expect(temporarySignInActive).toBe(refusesLogout);
@@ -201,14 +202,14 @@ describe('CLI recovery-key login PQ enrollment', () => {
         } });
         expect(patchOps).toEqual(existingVerifier ? ['prepare_pq_enrollment', 'enroll_pq'] : ['prepare_pq_enrollment']);
       }
-      expect(writeDataKey).not.toHaveBeenCalled();
+      expect(saved).toBeNull();
       return;
     }
     expect(process.exitCode ?? 0, chunks.join('')).toBe(0);
     expect(enrolled).toBe(true);
     expect(patchOps).toEqual(['prepare_pq_enrollment', 'enroll_pq']);
-    expect(writeDataKey).toHaveBeenCalledOnce();
-    expect(writeDataKey).toHaveBeenCalledWith(expect.objectContaining({ token }));
+    expect(saved?.token === token).toBe(true);
+    expect(saved?.encryption?.type).toBe('dataKey');
     expect(await resolveServerProfileHomeIdentityId(profileId)).toBe(homeId);
     expect(stdout).toHaveBeenCalled();
   });

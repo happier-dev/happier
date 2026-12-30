@@ -15,10 +15,9 @@ import { createCliActionExecutorFromCredentials } from '@/session/actions/create
 import { createClientActionReverseDispatcher } from '@/session/actions/clientActionReverseDispatch';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
-import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
-import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { encryptSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
 import { configuration } from '@/configuration';
 
@@ -41,10 +40,11 @@ vi.mock('@/terminal/prompts/promptInput', async (importOriginal) => ({
 }));
 
 const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
-const credentials = { token: `${encode({ alg: 'none', typ: 'JWT' })}.${encode({
-  sub: 'account-a', session: 'stored-session-a', tokenEpoch: 7,
+const storedSessionToken = (signInId: string) => `${encode({ alg: 'none', typ: 'JWT' })}.${encode({
+  sub: 'account-a', session: 'stored-session-a', sid: signInId, tokenEpoch: 7,
   provenance: { v: 1, kind: 'account', authority: 'present_user' },
-})}.signature`, encryption: null, credentialProvenance: 'stored_session' } as const;
+})}.signature`;
+const credentials = { token: storedSessionToken('mounted-action'), encryption: null, credentialProvenance: 'stored_session' } as const;
 const input = { scope: { serverId: 'home-a', accountId: 'account-a' }, ref: { kind: 'newSession', instanceId: 'composer-a' } };
 const listed = { status: 'opened' };
 const supporterCodeCommand = () => compileActionCliCommands(listActionCliCommandDeclarations()
@@ -157,7 +157,6 @@ describe('compiled mounted-client CLI command daemon ingress', () => {
 
   it.each(['e2ee', 'plain'] as const)('admits ordinary %s CLI Session input while the live runner is idle', async mode => {
     const sessionId = 'c123456789012345678901234';
-    const origin = new URL(resolveServerHttpBaseUrl()).origin;
     const app = fastify();
     const ingressDiagnostics: unknown[] = [];
     app.addHook('onError', async (_request, _reply, error) => { ingressDiagnostics.push(error.message); });
@@ -170,8 +169,11 @@ describe('compiled mounted-client CLI command daemon ingress', () => {
       dataKey, recipientPublicKey: publicKey,
       randomBytes: length => new Uint8Array(length).fill(11),
     }));
-    const sessionCredentials = mode === 'e2ee'
-      ? { ...credentials, encryption: { type: 'legacy' as const, secret } } : credentials;
+    const sessionCredentials = {
+      ...credentials,
+      token: storedSessionToken(`mounted-idle-input-${mode}`),
+      encryption: mode === 'e2ee' ? { type: 'legacy' as const, secret } : null,
+    };
     const metadata = { machineId: 'machine-a', path: '/workspace', flavor: 'claude' };
     app.get('/v1/account/encryption', async () => ({ mode, updatedAt: 1 }));
     app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ mode }));
@@ -222,11 +224,10 @@ describe('compiled mounted-client CLI command daemon ingress', () => {
         surface: 'cli', authority: 'present_user', actionRequestId: request.actionRequestId,
       });
     });
-    await app.ready();
-    const restore = installAxiosFastifyAdapter({ app, origin });
     const command = listCompiledActionCliCommands().find(row => row.actionId === 'session.message.send')!;
     const output = captureConsoleJsonOutput();
     try {
+      const origin = await app.listen({ host: '127.0.0.1', port: 0 });
       await runWithServerHttpBaseUrl(origin, () => runCompiledActionCliCommand({ command,
         argv: [...command.path, sessionId, 'Reply only FX16', '--local-id', 'fx16-idle-input', '--json'],
         deps: { readCredentialsFn: async () => sessionCredentials,
@@ -239,11 +240,12 @@ describe('compiled mounted-client CLI command daemon ingress', () => {
       const result = output.json();
       expect(result, JSON.stringify({ result, ingressDiagnostics })).toMatchObject({ ok: true, data: { sessionId, localId: 'fx16-idle-input' } });
       // This terminal has no daemon of its own running, so it hands the message to the Home itself in both modes.
-      expect(httpAdmitted).toEqual([expect.objectContaining({ targetMachineId: 'machine-a', localId: 'fx16-idle-input' })]);
+      expect(httpAdmitted).toEqual([expect.objectContaining({ localId: 'fx16-idle-input' })]);
+      expect(httpAdmitted[0]).not.toHaveProperty('targetMachineId');
       expect(JSON.stringify(httpAdmitted).includes('Reply only FX16')).toBe(mode === 'plain');
       expect(admitted).toEqual([]);
       expect(daemonPost).not.toHaveBeenCalled();
-    } finally { output.restore(); restore(); await app.close(); }
+    } finally { output.restore(); await app.close(); }
   });
   it.each([true, false])('preserves the answering daemon result with mounted owner=%s', async (mounted) => {
     const daemon = createActionExecutor({ clientActionExecute: async ({ actionId }) => mounted

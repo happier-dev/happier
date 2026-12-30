@@ -58,15 +58,20 @@ export function resolveSessionListPlacementChange(
         ? { kind: 'membership', folderId: container.folderId } : ORDER_ONLY;
 }
 
-/** Filing into a folder carries no position, so the folder is marked rather than a slot between its rows. */
+/**
+ * A change of membership carries no position, so the folder or the Project is marked rather than a slot between its
+ * rows. Groups without a heading of their own have nothing to mark and keep the line.
+ */
 export function withSessionListMembershipMark(
     result: SessionListTreeDropResult,
     source: SessionListTreeRowMetadata,
     container: SessionListTreeContainerMetadata,
 ): SessionListTreeDropResult {
     const change = resolveSessionListPlacementChange(source, container);
-    return change.kind === 'membership' && change.folderId !== null && result.visual.kind === 'line'
-        ? { ...result, visual: { kind: 'outline', targetId: container.containerId } } : result;
+    if (change.kind !== 'membership' || result.visual.kind !== 'line') return result;
+    const hasHeading = change.folderId !== null
+        || (container.destinationKind === 'project' && result.instruction.kind !== 'move-to-root');
+    return hasHeading ? { ...result, visual: { kind: 'outline', targetId: container.containerId } } : result;
 }
 
 /** Folder depths are zero-based. The branch height counts the moved folder itself. */

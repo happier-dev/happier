@@ -8,12 +8,13 @@ import { inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { sqlTimestampParam, storageSql } from '@/storage/storageSql';
 
-import { earnTeamCustomerReferralRewardsInTx, isReversedPolarReferralOrder, recordVerifiedReferralMilestoneInTx, revokeUnusedReferralRewardsForOrderInTx, type ReferralCreditRecipient } from './customerReferralRewards';
+import { earnTeamCustomerReferralRewardsInTx, recordVerifiedReferralMilestoneInTx, revokeUnusedReferralRewardsForOrderInTx, type ReferralCreditRecipient } from './customerReferralRewards';
 import { getNativeReferralReceipt, settleAppleReferralCreditInTx } from './nativeReferralOffers';
 import { isPolarOrderOfCustomer, provePolarCustomer, type PolarCustomerProof } from './polarCheckoutReceipt';
 import { isPolarSettledOrderStatus, teamCustomerId, type PolarDisputeWebhook, type PolarOrder, type PolarRefund } from './polarClient';
-import type { RevenueCatWebhookEvent } from './revenueCatClient';
-import { hasYearlyPlusProductTag, productKind } from './polarProductFacts';
+import { isRevenueCatRefund, type RevenueCatWebhookEvent } from './revenueCatClient';
+import { hasYearlyPlusProductTag, productKind, readPolarOrderChargedPeriod } from './polarProductFacts';
+import { isPolarDisputeWonAfterLoss, polarDisputeEntryId, polarOrderEntryId, readPolarReferralOrderCorrectionsInTx } from './polarOrderCorrections';
 
 const CURRENCY_CODE_RE = /^[a-z]{3}$/i;
 export const SETTLED_POLAR_ORDER = 'order';
@@ -62,18 +63,8 @@ function verifiedOrderAccountId(order: PolarOrder, customer?: PolarCustomerProof
 
 function readVerifiedAnnualPeriod(order: PolarOrder) {
     if (!order.subscription_id || !hasYearlyPlusProductTag(order)) return undefined;
-    let period: { recognitionStartsAt: Date; recognitionEndsAt: Date } | undefined;
-    for (const item of order.items ?? []) {
-        // A prorated credit can share the order but does not define the new paid term.
-        if (item.amount <= 0) continue;
-        const startsAt = item.start_timestamp && verifiedDate(item.start_timestamp);
-        const endsAt = item.end_timestamp && verifiedDate(item.end_timestamp);
-        if (!startsAt || !endsAt || startsAt >= endsAt) return undefined;
-        if (period && (period.recognitionStartsAt.getTime() !== startsAt.getTime()
-            || period.recognitionEndsAt.getTime() !== endsAt.getTime())) return undefined;
-        period = { recognitionStartsAt: startsAt, recognitionEndsAt: endsAt };
-    }
-    return period;
+    const period = readPolarOrderChargedPeriod(order);
+    return period && { recognitionStartsAt: period.startsAt, recognitionEndsAt: period.endsAt };
 }
 
 function polarRevenueProductKey(order: PolarOrder): string | null {
@@ -92,7 +83,7 @@ function buildVerifiedPolarOrderEntry(order: PolarOrder, accountId: string | nul
     const feeCents = feeMeasured ? fee : 0;
     return {
         ...readVerifiedAnnualPeriod(order),
-        id: `polar:order:${order.id}`,
+        id: polarOrderEntryId(order.id),
         accountId,
         provider: 'polar' as const,
         kind: SETTLED_POLAR_ORDER,
@@ -354,7 +345,7 @@ export async function recordVerifiedPolarRefund(order: PolarOrder, refund: Polar
     return inTx(async tx => {
         const id = `polar:refund:${refund.id}`;
         const reversalId = `polar:refund-reversed:${refund.id}`;
-        const orderEntryId = `polar:order:${order.id}`;
+        const orderEntryId = polarOrderEntryId(order.id);
         const orderEntry = await recordVerifiedPolarOrderInTx(tx, order);
         if (!orderEntry) return;
         if (reversed) {
@@ -373,11 +364,13 @@ export async function recordVerifiedPolarRefund(order: PolarOrder, refund: Polar
                 ...(debit ? reversedRefundAmounts(debit) : { grossCents: 0, netCents: 0 }),
             }, update: {}, select: { id: true } });
             // No refund stands for the lost dispute any more, so the loss itself is the movement, unless it was won back.
-            if (debit?.disputeId && !await hasStandingDisputeRefundInTx(tx, debit.disputeId)
-                && !await tx.billingRevenueEntry.count({ where: { id: `polar:dispute:${debit.disputeId}:won` } })) await tx.billingRevenueEntry.updateMany({
-                where: { id: `polar:dispute:${debit.disputeId}:lost`, grossCents: 0 },
-                data: { grossCents: debit.grossCents, netCents: debit.grossCents },
-            });
+            if (debit?.disputeId && !await hasStandingDisputeRefundInTx(tx, debit.disputeId)) {
+                const { lost, won } = await readPolarDisputeMovementsInTx(tx, debit.disputeId, orderEntryId, currency);
+                if (lost?.grossCents === 0 && !isPolarDisputeWonAfterLoss(lost.occurredAt, won?.occurredAt)) {
+                    await tx.billingRevenueEntry.update({ where: { id: lost.id },
+                        data: { grossCents: debit.grossCents, netCents: debit.grossCents }, select: { id: true } });
+                }
+            }
             return;
         }
         const grossCents = -refund.amount;
@@ -402,7 +395,7 @@ export async function recordVerifiedPolarRefund(order: PolarOrder, refund: Polar
             await tx.billingRevenueEntry.updateMany({ where: { provider: 'polar', disputeId: refund.dispute.id,
                 kind: 'dispute' }, data: { grossCents: 0, netCents: 0 } });
         }
-        if (isReversedPolarReferralOrder(order)) {
+        if ((await readPolarReferralOrderCorrectionsInTx(tx, [order])).losses.has(order.id)) {
             await revokeUnusedReferralRewardsForOrderInTx(tx, order.id);
             return order.id;
         }
@@ -416,38 +409,59 @@ async function hasStandingDisputeRefundInTx(tx: Tx, disputeId: string): Promise<
     return refunds.length > reversed;
 }
 
-/** Record only financially settled dispute transitions; a loss that a linked refund already debited moves nothing. */
+async function readPolarDisputeMovementsInTx(tx: Tx, disputeId: string, orderEntryId: string, currency: string) {
+    const lostId = polarDisputeEntryId(disputeId, 'lost');
+    const wonId = polarDisputeEntryId(disputeId, 'won');
+    const movements = await tx.billingRevenueEntry.findMany({
+        where: { id: { in: [lostId, wonId] }, relatedEntryId: orderEntryId, currency },
+        select: { id: true, occurredAt: true, grossCents: true },
+    });
+    return { lost: movements.find(({ id }) => id === lostId), won: movements.find(({ id }) => id === wonId) };
+}
+
+/** A signed win carries its date even when the loss arrives later. */
 export async function recordVerifiedPolarDispute(
     order: PolarOrder, dispute: PolarDisputeWebhook, env: NodeJS.ProcessEnv,
 ): Promise<string | undefined> {
     if (!isServerFeatureEnabledForRequest('plans', env) || dispute.order_id !== order.id
         || (dispute.status !== 'lost' && dispute.status !== 'won')) return;
+    const outcome = dispute.status;
     const currency = verifiedCurrency(dispute.currency);
     const occurredAt = dispute.modified_at && verifiedDate(dispute.modified_at);
     if (!currency || !occurredAt || !Number.isSafeInteger(dispute.amount) || (dispute.amount ?? 0) <= 0) return;
     return inTx(async tx => {
         const orderEntry = await recordVerifiedPolarOrderInTx(tx, order);
         if (!orderEntry) return;
-        const revokedOrderId = dispute.status === 'lost' ? order.id : undefined;
-        if (revokedOrderId) await revokeUnusedReferralRewardsForOrderInTx(tx, revokedOrderId);
-        const lost = await tx.billingRevenueEntry.findUnique({ where: { id: `polar:dispute:${dispute.id}:lost` }, select: { grossCents: true } });
-        if (dispute.status === 'won' && !lost) return;
-        const id = `polar:dispute:${dispute.id}:${dispute.status}`;
-        const grossCents = dispute.status === 'won' ? 0 - lost!.grossCents
+        const orderEntryId = polarOrderEntryId(order.id);
+        const { lost, won } = await readPolarDisputeMovementsInTx(tx, dispute.id, orderEntryId, currency);
+        const id = polarDisputeEntryId(dispute.id, outcome);
+        const grossCents = outcome === 'won'
+            ? lost && isPolarDisputeWonAfterLoss(lost.occurredAt, occurredAt) ? -lost.grossCents : 0
             : await hasStandingDisputeRefundInTx(tx, dispute.id) ? 0 : -dispute.amount!;
-        await tx.billingRevenueEntry.upsert({ where: { id }, create: {
+        const stored = await tx.billingRevenueEntry.upsert({ where: { id }, create: {
             id, accountId: orderEntry.accountId, provider: 'polar', kind: 'dispute', externalId: dispute.id,
-            relatedEntryId: `polar:order:${order.id}`, disputeId: dispute.id,
+            relatedEntryId: orderEntryId, disputeId: dispute.id,
             grossCents, feeCents: 0, feeEstimated: true, netCents: grossCents,
             currency, featureKey: polarRevenueProductKey(order), occurredAt,
-        }, update: {}, select: { id: true } });
-        return revokedOrderId;
-    });
+        }, update: {}, select: { relatedEntryId: true, currency: true, occurredAt: true, grossCents: true } });
+        if (stored.relatedEntryId !== orderEntryId || stored.currency !== currency) return;
+        const loss = outcome === 'lost' ? stored : lost;
+        const win = outcome === 'won' ? { ...stored, id } : won;
+        if (win) {
+            const returnedCents = loss && isPolarDisputeWonAfterLoss(loss.occurredAt, win.occurredAt) ? -loss.grossCents : 0;
+            if (win.grossCents !== returnedCents) await tx.billingRevenueEntry.update({ where: { id: win.id },
+                data: { grossCents: returnedCents, netCents: returnedCents }, select: { id: true } });
+        }
+        if (outcome === 'lost' && (await readPolarReferralOrderCorrectionsInTx(tx, [order])).losses.has(order.id)) {
+            await revokeUnusedReferralRewardsForOrderInTx(tx, order.id);
+            return order.id;
+        }
+    }, { isolationLevel: 'Serializable' });
 }
 
 /** Purchase sync obtains exact order IDs from Polar, including separate orders on one subscription. */
 export async function recordVerifiedPolarOrdersInTx(
-    tx: Tx, orders: readonly PolarOrder[], accountId: string, env: NodeJS.ProcessEnv, customer?: PolarCustomerProof,
+    tx: Tx, orders: readonly PolarOrder[], accountId: string | null, env: NodeJS.ProcessEnv, customer?: PolarCustomerProof,
 ): Promise<void> {
     if (!isServerFeatureEnabledForRequest('plans', env)) return;
     const entries: NonNullable<ReturnType<typeof buildVerifiedPolarOrderEntry>>[] = [];
@@ -501,7 +515,7 @@ export async function recordRevenueCatEvent(
     if (!id || !transactionId || !currency || typeof price !== 'number' || !Number.isFinite(price)
         || !Number.isSafeInteger(Math.round(price * 100))) return;
     const isPurchase = event.type === 'INITIAL_PURCHASE' || event.type === 'RENEWAL' || event.type === 'NON_RENEWING_PURCHASE';
-    const isRefund = event.type === 'CANCELLATION' && event.cancel_reason === 'CUSTOMER_SUPPORT';
+    const isRefund = isRevenueCatRefund(event);
     const isReversal = event.type === 'REFUND_REVERSED';
     if (!isPurchase && !isRefund && !isReversal) return;
     const purchaseTime = verifiedMillis(event.purchased_at_ms);
@@ -592,6 +606,19 @@ export async function recordRevenueCatEvent(
     }, { isolationLevel: 'Serializable' });
 }
 
+/** Earlier authentic Store receipts retain their payer when purchases move between Accounts. */
+export async function hasRevenueCatPurchaseReceiptInTx(tx: Tx, purchase: Readonly<{
+    accountId: string; transactionId: string; productId: string;
+}>): Promise<boolean> {
+    return await tx.billingRevenueEntry.findFirst({
+        where: {
+            provider: 'revenuecat', kind: SETTLED_REVENUECAT_PURCHASE, accountId: purchase.accountId,
+            providerTransactionId: purchase.transactionId, featureKey: purchase.productId,
+        },
+        select: { id: true },
+    }) !== null;
+}
+
 async function findRevenueCatPurchaseInTx(tx: Tx, transaction: Readonly<{
     provider: string; providerTransactionId: string; currency: string;
 }>, purchasedAt: Date): Promise<string | null> {
@@ -608,6 +635,35 @@ const latestNativeCorrection = {
     take: 1,
     select: { kind: true },
 } satisfies NonNullable<Prisma.BillingRevenueEntrySelect['corrections']>;
+
+export type RevenueCatSubscriptionReceiptRange = Readonly<{
+    productId: string;
+    firstPurchaseAt: Date;
+    latestPurchaseAt: Date;
+}>;
+
+/** Read settled receipts before the current periods, which the Store snapshot covers. */
+export async function readEarlierRevenueCatPaidPeriodsInTx(
+    tx: Tx, accountId: string, ranges: readonly RevenueCatSubscriptionReceiptRange[], grantAt: Date | null,
+): Promise<Readonly<{ earliestPaidAt: Date | null; grantRefunded: boolean }>> {
+    const receipts = await tx.billingRevenueEntry.findMany({
+        where: {
+            accountId, provider: 'revenuecat', kind: SETTLED_REVENUECAT_PURCHASE, grossCents: { gt: 0 },
+            OR: ranges.map(({ productId, firstPurchaseAt, latestPurchaseAt }) => ({
+                featureKey: productId, occurredAt: { gte: firstPurchaseAt, lt: latestPurchaseAt },
+            })),
+        },
+        select: { occurredAt: true, corrections: latestNativeCorrection },
+        orderBy: { occurredAt: 'asc' },
+    });
+    const grantTime = grantAt?.getTime();
+    const paid = receipts.filter(receipt => receipt.corrections[0]?.kind !== 'refund');
+    return {
+        earliestPaidAt: paid[0]?.occurredAt ?? null,
+        grantRefunded: receipts.some(receipt => receipt.occurredAt.getTime() === grantTime)
+            && !paid.some(receipt => receipt.occurredAt.getTime() === grantTime),
+    };
+}
 
 async function earnNativeReferralRewardInTx(tx: Tx, accountId: string, chain: string, productId: string) {
     const attribution = await tx.accountReferralAttribution.findUnique({

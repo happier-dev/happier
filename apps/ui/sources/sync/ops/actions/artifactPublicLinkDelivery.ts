@@ -6,7 +6,7 @@ export function createUiArtifactPublicLinkDelivery(account: LazyActionAccountCon
     return async (issued: ArtifactPublicLinkIssuedV1): Promise<void> => {
         const { showIssuedDocumentLink } = await import('@/components/sharing/documents/showDocumentShareSheet');
         account.assertCurrent();
-        showIssuedDocumentLink({ shareUrl: issued.url, audience: issued.audience,
+        showIssuedDocumentLink({ shareUrl: issued.url, audience: issued.audience, subject: issued.subject,
             scope: { serverId: account.serverId, accountId: account.accountId } });
     };
 }

@@ -1,5 +1,6 @@
 import * as React from 'react';
 
+import { SIGN_IN_SILENT_HOME_NOTICE_MS } from '@/sync/runtime/connectivity/serverReachabilityTuning';
 import {
     accountDirectoryAuthClient,
     type AccountDirectoryAuthTransport,
@@ -176,6 +177,8 @@ export function useAccountServiceEntryOptions(
         const controller = new AbortController();
         const observationKey = probe.key;
         setResolved({ key: observationKey, status: 'loading', discovery: null });
+        const silentServiceNotice = setTimeout(() => setResolved({ key: observationKey, status: 'unavailable', discovery: null }),
+            SIGN_IN_SILENT_HOME_NOTICE_MS);
         void (async () => {
             try {
                 const discovery = await accountDirectoryAuthClient.discoverAuthenticationMethods({
@@ -197,9 +200,12 @@ export function useAccountServiceEntryOptions(
                         });
             } catch {
                 if (!controller.signal.aborted) setResolved({ key: observationKey, status: 'unavailable', discovery: null });
+            } finally {
+                clearTimeout(silentServiceNotice);
             }
         })();
         return () => {
+            clearTimeout(silentServiceNotice);
             controller.abort();
         };
     }, [endpointUrl, expectedServerIdentityId, probe, retryGeneration]);

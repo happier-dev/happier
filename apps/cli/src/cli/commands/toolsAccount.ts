@@ -29,6 +29,7 @@ import { SessionToolsSearchInputV1Schema, SessionToolsDescribeInputV1Schema,
   SessionToolsCallInputV1Schema } from '@happier-dev/protocol/actions/specs/sessionTools';
 import type { ResolvedSessionTransportTarget } from '@/session/services/resolveSessionTransportContext';
 import type { ScriptToolConnection } from './toolsRun';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 type BuiltInToolEntry = Awaited<ReturnType<typeof listBuiltInHappierTools>>[number];
 type CustomToolEntry = Awaited<ReturnType<typeof listResolvedCustomHappierTools>>['tools'][number];
@@ -91,7 +92,7 @@ async function resolveToolsBaseContext(
   deps: ToolsCommandDeps,
 ): Promise<{ credentials: StoredCredentials; sessionId: string | null; directory: string }> {
   const credentials = await deps.readCredentials();
-  if (!credentials) throw new Error('Not authenticated. Run "happier auth login" first.');
+  if (!credentials) throw new Error(`Not authenticated. Run "${readCliToolName()} auth login" first.`);
   return { credentials, sessionId: request.sessionId, directory: request.directory };
 }
 
@@ -290,7 +291,7 @@ export async function connectAccountToolScript(request: Omit<ToolsRequestContext
       }
       try {
         const ctx = { signal: activeSignal, surface: 'cli' as const };
-        if (operation === 'search') return { ok: true, result: await actions.sessionToolsSearch(SessionToolsSearchInputV1Schema.parse({ limit: null, ...input }), ctx) };
+        if (operation === 'search') return { ok: true, result: await actions.sessionToolsSearch(SessionToolsSearchInputV1Schema.parse(input), ctx) };
         if (operation === 'describe') return { ok: true, result: await actions.sessionToolsDescribe(SessionToolsDescribeInputV1Schema.parse(input), ctx) };
         return await actions.callTool(SessionToolsCallInputV1Schema.parse(input), ctx);
       } catch (error) {
@@ -309,6 +310,13 @@ function presentMaterializationWarning(warning: Awaited<ReturnType<typeof resolv
   const { serverName: source, code } = warning;
   if (code === 'missing_value_ref') {
     return { source, code, detail: warning.detail, error: `Missing configured value for ${warning.detail}.` };
+  }
+  if (warning.detail === 'mcp_sign_in_required') {
+    return {
+      source,
+      code: warning.detail,
+      error: 'Use this MCP server from within a Happier Session. If prompted, sign in under Settings > MCP servers in Happier.',
+    };
   }
   return { source, code, error: 'Invalid MCP server configuration.' };
 }

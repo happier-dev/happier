@@ -305,16 +305,24 @@ describe('XtermWebViewSurface (native)', () => {
         expect(onInput).not.toHaveBeenCalled();
     });
 
-    it('forwards canonical selection-copy envelopes to the host', async () => {
+    it('forwards selection, clearing and explicit copy from the WebView', async () => {
+        const onSelectionChange = vi.fn();
         const onCopySelection = vi.fn();
         await renderScreen(React.createElement(XtermWebViewSurface, {
             fontSize: 12,
             lineHeightPx: 18,
             onInput: vi.fn(),
             onCopySelection,
+            onSelectionChange,
             onResize: vi.fn(),
             onReady: vi.fn(),
         }));
+
+        emitEnvelope({ v: 1, type: 'selection', payload: { text: 'selected output' } });
+        emitEnvelope({ v: 1, type: 'selection', payload: { text: null } });
+        emitEnvelope({ v: 1, type: 'selection', payload: { text: '' } });
+        expect(onSelectionChange.mock.calls).toEqual([['selected output'], ['']]);
+        expect(onCopySelection).not.toHaveBeenCalled();
 
         emitEnvelope({ v: 1, type: 'copySelection', payload: { text: 'selected output' } });
         expect(onCopySelection).toHaveBeenCalledWith('selected output');
@@ -669,7 +677,7 @@ describe('XtermWebViewSurface (native)', () => {
         }
     });
 
-    it('rejects an exact queued byte write after the allowed WebView boot retry is exhausted', async () => {
+    it('reports process loss immediately with the unacknowledged write from a ready page', async () => {
         postMessageSpy.mockClear();
         lastWebViewProps = null;
         webViewRenderCount = 0;
@@ -722,22 +730,14 @@ describe('XtermWebViewSurface (native)', () => {
             },
         });
 
-        const initialRenderCount = webViewRenderCount;
         await act(async () => {
-            emitEnvelope({ v: 1, type: 'bootError', payload: { code: 'terminal_boot_failed' } });
+            emitNativeWebViewBootFailure('onRenderProcessGone');
         });
 
-        expect(webViewRenderCount).toBeGreaterThan(initialRenderCount);
-        expect(onRendererFailure).not.toHaveBeenCalled();
         expect(onWriteComplete).not.toHaveBeenCalled();
-
-        await act(async () => {
-            emitEnvelope({ v: 1, type: 'bootError', payload: { code: 'terminal_boot_failed' } });
-        });
-
         expect(onRendererFailure).toHaveBeenCalledWith({
-            type: 'boot-retry-exhausted',
-            code: 'terminal_boot_failed',
+            type: 'ready-page-lost',
+            code: 'terminal_webview_process_terminated',
             rejectedWrites: [{
                 terminalId: 'native-reload',
                 seq: 8,
@@ -877,56 +877,55 @@ describe('XtermWebViewSurface (native)', () => {
         expect(onInput).toHaveBeenCalledWith('chunked');
     });
 
-    it('re-buffers writes after the webview html changes until ready fires again', async () => {
-        postMessageSpy.mockClear();
-        lastWebViewProps = null;
-        webViewRenderCount = 0;
+    it('keeps the ready page and its writes when the font and failure callback change', async () => {
+        vi.useFakeTimers();
+        try {
+            const ref = React.createRef<XtermWebViewSurfaceHandle>();
+            const props = { ref, fontSize: 12, lineHeightPx: 18, onInput: vi.fn(), onResize: vi.fn(), onReady: vi.fn() };
+            const screen = await renderScreen(<XtermWebViewSurface {...props} onRendererFailure={vi.fn()} />);
+            const source = lastWebViewProps.source;
+            await act(async () => emitEnvelope({ v: 1, type: 'ready', payload: { cols: 80, rows: 24 } }));
+            const failure = vi.fn();
+            postMessageSpy.mockClear();
+            await screen.update(<XtermWebViewSurface {...props}
+                fontSize={14} lineHeightPx={21} onRendererFailure={failure} />);
+            expect(findPostedEnvelopePayloadByType('setFontSize')).toMatchObject({ fontSizePx: 14, lineHeight: 1.5 });
+            requireWebViewSurfaceHandle(ref).write('still ready', { intent: 'replay' });
+            await act(async () => { await vi.advanceTimersByTimeAsync(10_001); });
 
-        const onInput = vi.fn();
-        const onResize = vi.fn();
-        const onReady = vi.fn();
-        const ref = React.createRef<XtermWebViewSurfaceHandle>();
+            expect(lastWebViewProps.source).toBe(source);
+            expect(findPostedEnvelopePayloadByType('write')).toMatchObject({ data: 'still ready' });
+            expect(props.onReady).toHaveBeenCalledTimes(1);
+            expect(failure).not.toHaveBeenCalled();
+            await screen.unmount();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
 
-        let tree!: renderer.ReactTestRenderer;
-        tree = (await renderScreen(React.createElement(XtermWebViewSurface, {
-                    ref,
-                    fontSize: 12,
-                    lineHeightPx: 18,
-                    onInput,
-                    onResize,
-                    onReady,
-                    bridgeMaxChunkBytes: 64_000,
-                }))).tree;
-
-        emitEnvelope({ v: 1, type: 'ready', payload: { cols: 80, rows: 24 } });
-        postMessageSpy.mockClear();
-
-        await act(async () => {
-            tree.update(
-                React.createElement(XtermWebViewSurface, {
-                    ref,
-                    fontSize: 14,
-                    lineHeightPx: 21,
-                    onInput,
-                    onResize,
-                    onReady,
-                    bridgeMaxChunkBytes: 64_000,
-                }),
-            );
-        });
-
-        requireWebViewSurfaceHandle(ref).write('after-reload');
-        expect(findPostedEnvelopeByType('write')).toBeNull();
-
-        emitEnvelope({ v: 1, type: 'ready', payload: { cols: 80, rows: 24 } });
-
-        expect(findPostedEnvelopeByType('write')).toEqual(
-            expect.objectContaining({
-                v: 1,
-                type: 'write',
-                payload: { data: 'after-reload' },
-            }),
-        );
+    it('leaves a ready page mounted when only the failure callback changes', async () => {
+        vi.useFakeTimers();
+        try {
+            const ref = React.createRef<XtermWebViewSurfaceHandle>();
+            const props = { ref, fontSize: 12, lineHeightPx: 18, onInput: vi.fn(), onResize: vi.fn(), onReady: vi.fn() };
+            const screen = await renderScreen(<XtermWebViewSurface {...props} onRendererFailure={vi.fn()} />);
+            await act(async () => emitEnvelope({ v: 1, type: 'ready', payload: { cols: 80, rows: 24 } }));
+            const before = lastWebViewProps.source;
+            const latestFailure = vi.fn();
+            await screen.update(<XtermWebViewSurface {...props} onRendererFailure={latestFailure} />);
+            await act(async () => { await vi.advanceTimersByTimeAsync(10_001); });
+            postMessageSpy.mockClear();
+            requireWebViewSurfaceHandle(ref).write('still ready', { intent: 'replay' });
+            expect(findPostedEnvelopePayloadByType('write')).toMatchObject({ data: 'still ready' });
+            expect(lastWebViewProps.source).toBe(before);
+            expect(props.onReady).toHaveBeenCalledTimes(1);
+            expect(latestFailure).not.toHaveBeenCalled();
+            await act(async () => emitNativeWebViewBootFailure('onContentProcessDidTerminate'));
+            expect(latestFailure).toHaveBeenCalledWith(expect.objectContaining({ type: 'ready-page-lost' }));
+            await screen.unmount();
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('reloads the WebView once when the embedded terminal reports a boot error', async () => {

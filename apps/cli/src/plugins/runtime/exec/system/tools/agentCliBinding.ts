@@ -1,8 +1,10 @@
 import { readAgentCliOverrideForRuntime, resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
+import { resolveExecutableCommand, resolveExecutableSearchPath } from '@happier-dev/cli-common/process';
 import { access, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { basename, isAbsolute } from 'node:path';
 import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { mergeProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
 
 import type {
   ExecSystemToolServiceV1,
@@ -21,29 +23,58 @@ import {
 } from '@/packagedRuntime/managedTools/agentCliLaunchSpec';
 
 import { AGENT_CLI_MISSING_PREVIEW } from '@/packagedRuntime/managedTools/agentCliNotFoundError';
+import { describeMissingChosenAgentProgram } from '@/packagedRuntime/managedTools/describeMissingAgentCli';
 import { readMissingChosenAgentProgramMessage } from '@/packagedRuntime/managedTools/requireAgentCliCommand';
 
 import type { PluginExecSystemToolDefinition } from './definitions';
 import { createSystemToolDiagnostic } from './diagnostics';
-import { issueAdmittedPluginExecSystemToolGrant, resolveReadySystemToolLaunch } from './resolveGrant';
+import { createUnavailableSystemToolError, issueAdmittedPluginExecSystemToolGrant, resolveReadySystemToolLaunch } from './resolveGrant';
 import { resolveMemberRunnableAgentCliLaunch, type MemberAgentCliLaunchContext } from './memberAgentCliLaunch';
 export { createMemberAgentCliLaunchContext, readMemberAgentCliLaunchContext, resolveMemberRunnableAgentCliLaunch,
     type MemberAgentCliLaunchContext } from './memberAgentCliLaunch';
 
-/** Shared composition for current and retained Agent CLI system-tool consumers. */
-export function createDeclaredAgentCliSystemToolService<T extends ExecSystemToolServiceV1 | undefined>(params: Readonly<{
+export type PresetAgentCliLaunchInput = Readonly<{
+    environment: Readonly<Record<string, string>>;
+    cwd: string;
+}>;
+
+type DeclaredAgentCliSystemToolParams<T> = Readonly<{
     agentId: string;
     localAgentId: string;
     binding?: AgentCliSystemToolBinding;
     runtimeSpec?: AgentCliRuntimeDescriptor | null;
     agentCliLaunch?: BoundAgentCliLaunchSpec;
+    preset?: PresetAgentCliLaunchInput;
     definitions: readonly PluginExecSystemToolDefinition[];
     processEnv: NodeJS.ProcessEnv;
-    /** Read at the Agent CLI launch, never at services construction: settings-only
-     * daemon reads on a member Machine have no Session member to launch as. */
-    readMemberLaunch?: () => MemberAgentCliLaunchContext | undefined;
+    /** Machine environment before a host-owned probe applied the launch environment. */
+    hostProcessEnv?: NodeJS.ProcessEnv;
+    /** Read on CLI use or at preparation of a Run Preset from the admitted invocation. */
+    readMemberLaunch?: (signal?: AbortSignal) => MemberAgentCliLaunchContext | undefined | Promise<MemberAgentCliLaunchContext | undefined>;
     delegate: T;
-}>): ExecSystemToolServiceV1 | T {
+}>;
+
+export function createDeclaredAgentCliSystemToolService<T extends ExecSystemToolServiceV1 | undefined>(
+    params: DeclaredAgentCliSystemToolParams<T>,
+): ExecSystemToolServiceV1 | T {
+    return composeDeclaredAgentCliSystemToolService(params).create();
+}
+
+/** Resolve an admitted Run Preset before opening the vendor adapter so a refusal reaches the Run unchanged. */
+export async function prepareDeclaredAgentCliSystemToolService<T extends ExecSystemToolServiceV1 | undefined>(
+    params: DeclaredAgentCliSystemToolParams<T>,
+    signal: AbortSignal,
+): Promise<ExecSystemToolServiceV1 | T> {
+    const { create, preparePreset } = composeDeclaredAgentCliSystemToolService(params);
+    return preparePreset ? await preparePreset(signal) : create();
+}
+
+function composeDeclaredAgentCliSystemToolService<T extends ExecSystemToolServiceV1 | undefined>(
+    params: DeclaredAgentCliSystemToolParams<T>,
+): Readonly<{
+    create(): ExecSystemToolServiceV1 | T;
+    preparePreset?(signal: AbortSignal): Promise<ExecSystemToolServiceV1 | T>;
+}> {
     if (params.agentCliLaunch && params.agentCliLaunch.localAgentId !== params.localAgentId) {
         throw new PluginError({
             code: 'plugin_agent_cli_system_tool_unavailable',
@@ -51,7 +82,7 @@ export function createDeclaredAgentCliSystemToolService<T extends ExecSystemTool
         });
     }
     const binding = params.binding;
-    if (!binding) return params.delegate;
+    if (!binding) return { create: () => params.delegate };
     const definition = params.definitions.find(candidate => candidate.toolId === binding.toolId);
     if (!definition || !params.delegate) {
         throw new PluginError({
@@ -67,9 +98,10 @@ export function createDeclaredAgentCliSystemToolService<T extends ExecSystemTool
             && candidate.lookupNames?.length === 1 && candidate.lookupNames[0] === runtimeSpec.binaryName)
         : undefined;
     const readMemberLaunch = params.readMemberLaunch;
-    const admitted = params.agentCliLaunch?.spec;
+    const retained = params.agentCliLaunch?.spec;
     const createService = (
         selected: PluginExecSystemToolDefinition,
+        admitted?: AgentCliLaunchSpec,
         memberLaunch?: MemberAgentCliLaunchContext,
     ) => {
         const selectedBinding = { toolId: selected.toolId };
@@ -94,24 +126,75 @@ export function createDeclaredAgentCliSystemToolService<T extends ExecSystemTool
             ...(restrict ? { primaryOnly: true } : {}),
         });
     };
-    if (!readMemberLaunch || admitted) {
-        const primaryService = createService(definition);
-        if (!primaryOnly) return primaryService;
-        const primaryOnlyService = createService(primaryOnly);
-        return Object.freeze({
-            resolve(request: SystemToolResolveRequestV1) {
-                return (request.toolId === primaryOnly.toolId ? primaryOnlyService : primaryService).resolve(request);
-            },
-        });
-    }
-    return Object.freeze({
-        async resolve(request: SystemToolResolveRequestV1): Promise<SystemToolLaunchGrantV1> {
+    const resolveLaunch = async (signal?: AbortSignal) => {
+        const memberLaunch = await readMemberLaunch?.(signal);
+        if (memberLaunch) return { memberLaunch, admitted: undefined };
+        const preset = runtimeSpec && params.preset
+            ? await resolvePresetAgentCliLaunch({
+                runtimeSpec, definition, preset: params.preset, hostProcessEnv: params.processEnv, signal,
+            }) : undefined;
+        return { memberLaunch, admitted: preset ?? retained };
+    };
+    const create = (preparedPreset?: Awaited<ReturnType<typeof resolveLaunch>>) => {
+        const readsLaunchAtInvocation = readMemberLaunch || params.preset;
+        const primaryService = readsLaunchAtInvocation ? undefined : createService(definition, retained);
+        const primaryOnlyService = !readsLaunchAtInvocation && primaryOnly ? createService(primaryOnly, retained) : undefined;
+        const primaryNames = definition.lookupNames;
+        const variants = params.definitions.filter(candidate => candidate !== definition
+            && !candidate.readiness && !candidate.executablePath && candidate.lookupNames?.length
+            && candidate.lookupNames.every(name => primaryNames?.includes(name)));
+        const reorderedVariants = variants.filter(({ lookupNames }) => lookupNames?.length === primaryNames?.length
+            && primaryNames?.every(name => lookupNames?.includes(name))
+            && lookupNames?.some((name, index) => name !== primaryNames?.[index]));
+        if (primaryService && !primaryOnly && !reorderedVariants.length
+            && !retained?.selectedByLaunchEnvironment && (retained || !params.hostProcessEnv)) return primaryService;
+        const resolveForAgent = async (request: SystemToolResolveRequestV1): Promise<SystemToolLaunchGrantV1> => {
             const selected = request.toolId === binding.toolId ? definition
                 : request.toolId === primaryOnly?.toolId ? primaryOnly : undefined;
-            if (!selected) return await delegate.resolve(request);
-            return await createService(selected, readMemberLaunch()).resolve(request);
-        },
-    });
+            const variant = selected ? undefined : variants.find(candidate => candidate.toolId === request.toolId);
+            if (!selected && !variant) return await delegate.resolve(request);
+
+            const { memberLaunch, admitted } = preparedPreset ?? await resolveLaunch(request.signal);
+            if (selected) {
+                const service = selected === definition ? primaryService : primaryOnlyService;
+                return await (service ?? createService(selected, admitted, memberLaunch)).resolve(request);
+            }
+
+            if (variant) {
+                // An explicit choice already made by a launch environment applies to
+                // every declared alias of the Agent CLI.
+                const host = params.hostProcessEnv;
+                const canSelectFromLaunchEnvironment = runtimeSpec && host && !admitted && !memberLaunch
+                    && agentCliLaunchEnvironmentDiffers(runtimeSpec, params.processEnv, host);
+                if (admitted?.selectedByLaunchEnvironment || canSelectFromLaunchEnvironment) {
+                    const launch = admitted ?? (runtimeSpec && await resolveDeclaredAgentCliLaunch({
+                        runtimeSpec, definition, processEnv: params.processEnv, hostProcessEnv: host,
+                        cwd: request.cwd, signal: request.signal,
+                    }));
+                    if (launch?.selectedByLaunchEnvironment) return await createService(variant, launch).resolve(request);
+                }
+
+                // Member variants use the requester's native resolver. On the daemon,
+                // reordering preserves Agent override and install lookup for V2.
+                if (runtimeSpec && variant.lookupNames && (memberLaunch || reorderedVariants.includes(variant)
+                    && !request.preferredPath?.trim() && !request.preferredCommand?.trim())) {
+                    return await createAgentCliSystemToolService({
+                        agentId: params.agentId, binding: { toolId: variant.toolId }, definition: variant,
+                        runtimeSpec: { ...runtimeSpec, systemBinaryNames: variant.lookupNames },
+                        processEnv: params.processEnv, memberLaunch, delegate,
+                    }).resolve(request);
+                }
+            }
+            return await delegate.resolve(request);
+        };
+        return Object.freeze({ resolve: resolveForAgent });
+    };
+    return {
+        create,
+        ...(params.preset && runtimeSpec
+            ? { preparePreset: async (signal: AbortSignal) => create(await resolveLaunch(signal)) }
+            : {}),
+    };
 }
 
 /** An admitted system search records the executable name used, including a symlink alias. */
@@ -147,13 +230,73 @@ function failUnavailable(agentId: string, detail: string): never {
     });
 }
 
+function missingAgentCliError(detail?: string | null): PluginError {
+    return new PluginError({
+        code: SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING,
+        message: detail ?? AGENT_CLI_MISSING_PREVIEW,
+        retryable: false,
+    });
+}
+
+/** The retained daemon needs only the Preset values used for executable lookup. */
+export function projectPresetAgentCliEnvironment(
+    agentId: string, environment: Readonly<Record<string, string>> | undefined,
+): Record<string, string> | undefined {
+    if (!environment) return undefined;
+    const overrideKey = resolveAgentCliOverrideEnvKey(agentId);
+    const entries = Object.entries(environment).filter(([key]) => {
+        const name = process.platform === 'win32' ? key.toUpperCase() : key;
+        return name === overrideKey || name === 'PATH' || name === 'HOME' || name === 'USERPROFILE'
+            || (process.platform === 'win32' && name === 'PATHEXT');
+    });
+    return entries.length ? Object.fromEntries(entries) : undefined;
+}
+
+function agentCliLaunchEnvironmentDiffers(
+    runtimeSpec: AgentCliRuntimeDescriptor,
+    environment: NodeJS.ProcessEnv,
+    host: NodeJS.ProcessEnv,
+): boolean {
+    return readAgentCliOverrideForRuntime(runtimeSpec, environment) !== readAgentCliOverrideForRuntime(runtimeSpec, host)
+        || resolveExecutableSearchPath(environment) !== resolveExecutableSearchPath(host);
+}
+
+/** Resolve the executable selected in an installed Account's Run Preset. */
+async function resolvePresetAgentCliLaunch(params: Readonly<{
+    runtimeSpec: AgentCliRuntimeDescriptor;
+    definition: PluginExecSystemToolDefinition;
+    preset: PresetAgentCliLaunchInput;
+    hostProcessEnv: NodeJS.ProcessEnv;
+    signal?: AbortSignal;
+}>): Promise<AgentCliLaunchSpec | undefined> {
+    const processEnv = mergeProcessEnv({ baseEnv: params.hostProcessEnv, explicitEnv: params.preset.environment });
+    if (!agentCliLaunchEnvironmentDiffers(params.runtimeSpec, processEnv, params.hostProcessEnv)) return undefined;
+
+    const spec = await resolveDeclaredAgentCliLaunch({ ...params, processEnv, cwd: params.preset.cwd });
+    if (!spec) {
+        const chosen = readAgentCliOverrideForRuntime(params.runtimeSpec, processEnv);
+        if (!chosen) throw missingAgentCliError();
+        const code = SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING;
+        // A Run's failure is kept and shown to others; the path stays on this computer.
+        const message = describeMissingChosenAgentProgram(params.runtimeSpec.id);
+        throw new PluginError({
+            code, message, retryable: false,
+            failureCause: {
+                phase: 'dispatch', errorClass: 'Error', errorCode: code, httpStatus: null,
+                nativeErrorReason: 'profile_program_path_missing',
+            },
+        });
+    }
+    return spec;
+}
+
 function createBoundAgentCliSystemToolService(params: Readonly<{
     agentId: string;
     binding: AgentCliSystemToolBinding;
     definition: PluginExecSystemToolDefinition;
     usesGithubCliFallback?: true;
     resolveLaunch(request: SystemToolResolveRequestV1): AgentCliLaunchSpec | null | Promise<AgentCliLaunchSpec | null>;
-    describeMissing?(): string | null;
+    missingError?(request: SystemToolResolveRequestV1): PluginError;
     delegate: ExecSystemToolServiceV1;
 }>): ExecSystemToolServiceV1 {
     if (params.binding.toolId !== params.definition.toolId) {
@@ -170,11 +313,7 @@ function createBoundAgentCliSystemToolService(params: Readonly<{
 
             const launch = await params.resolveLaunch(request);
             if (!launch) {
-                throw new PluginError({
-                    code: SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING,
-                    message: params.describeMissing?.() ?? AGENT_CLI_MISSING_PREVIEW,
-                    retryable: false,
-                });
+                throw params.missingError?.(request) ?? missingAgentCliError();
             }
             if (!isAbsolute(launch.resolvedPath) || !isAbsolute(launch.command)) {
                 return failUnavailable(params.agentId, 'canonical Agent CLI resolution was not absolute');
@@ -202,11 +341,30 @@ function createBoundAgentCliSystemToolService(params: Readonly<{
     });
 }
 
-/** Selects a new launch through the Agent's declared tool when it requires readiness. */
+function selectedByLaunchEnvironment(
+    runtimeSpec: AgentCliRuntimeDescriptor,
+    launch: AgentCliLaunchSpec,
+    environment: NodeJS.ProcessEnv,
+    hostEnvironment: NodeJS.ProcessEnv,
+    cwd: string,
+): boolean {
+    if (launch.source === 'override') {
+        return readAgentCliOverrideForRuntime(runtimeSpec, environment) !== readAgentCliOverrideForRuntime(runtimeSpec, hostEnvironment);
+    }
+    if (launch.source !== 'system' || resolveExecutableSearchPath(environment) === resolveExecutableSearchPath(hostEnvironment)) {
+        return false;
+    }
+    const name = basename(launch.resolvedPath);
+    return resolveExecutableCommand(name, { env: environment, cwd }) === launch.resolvedPath
+        && resolveExecutableCommand(name, { env: hostEnvironment, cwd }) !== launch.resolvedPath;
+}
+
+/** Selects a new launch through the Agent's declared tool, honoring any required readiness. */
 export async function resolveDeclaredAgentCliLaunch(params: Readonly<{
     runtimeSpec: AgentCliRuntimeDescriptor;
     definition?: PluginExecSystemToolDefinition;
     processEnv?: NodeJS.ProcessEnv;
+    hostProcessEnv?: NodeJS.ProcessEnv;
     preferredPath?: string | null;
     cwd?: string;
     signal?: AbortSignal;
@@ -216,7 +374,10 @@ export async function resolveDeclaredAgentCliLaunch(params: Readonly<{
         ...baseEnv, [resolveAgentCliOverrideEnvKey(params.runtimeSpec.id)]: params.preferredPath,
     } : baseEnv;
     const cwd = params.cwd ?? sessionWorkingDirectory();
-    const launch = resolveAgentCliLaunchSpecForRuntime(params.runtimeSpec, { processEnv, cwd });
+    const resolved = resolveAgentCliLaunchSpecForRuntime(params.runtimeSpec, { processEnv, cwd });
+    const launch = resolved && params.hostProcessEnv && selectedByLaunchEnvironment(
+        params.runtimeSpec, resolved, processEnv, params.hostProcessEnv, cwd,
+    ) ? { ...resolved, selectedByLaunchEnvironment: true as const } : resolved;
     const definition = params.definition;
     if (!definition?.readiness) return launch;
 
@@ -264,6 +425,7 @@ export function createAgentCliSystemToolService(params: Readonly<{
     primaryOnly?: true;
     delegate: ExecSystemToolServiceV1;
 }>): ExecSystemToolServiceV1 {
+    const orderedVariant = params.runtimeSpec.systemBinaryNames !== undefined;
     return createBoundAgentCliSystemToolService({
         agentId: params.agentId,
         binding: params.binding,
@@ -272,16 +434,19 @@ export function createAgentCliSystemToolService(params: Readonly<{
         async resolveLaunch(request) {
             if (!params.memberLaunch) return await resolveDeclaredAgentCliLaunch({
                 runtimeSpec: params.runtimeSpec, definition: params.definition, processEnv: params.processEnv,
-                preferredPath: request.preferredPath, cwd: params.definition.readiness ? request.cwd : undefined, signal: request.signal,
+                preferredPath: request.preferredPath, cwd: params.definition.readiness || orderedVariant ? request.cwd : undefined, signal: request.signal,
             });
+            const invocationSignal = params.memberLaunch.signal;
             const launch = await resolveMemberRunnableAgentCliLaunch({
                 agentId: params.agentId, runtimeSpec: params.runtimeSpec, processEnv: params.processEnv,
-                memberLaunch: { ...params.memberLaunch, signal: request.signal ?? params.memberLaunch.signal },
+                memberLaunch: { ...params.memberLaunch, signal: request.signal && invocationSignal
+                    ? AbortSignal.any([request.signal, invocationSignal]) : request.signal ?? invocationSignal },
             });
             return params.primaryOnly ? keepPrimaryAgentCliLaunch(launch, params.runtimeSpec.binaryName) : launch;
         },
-        // A separated member of this computer never uses the program its owner chose.
-        describeMissing: () => params.memberLaunch ? null : readMissingChosenAgentProgramMessage(params.runtimeSpec, params.processEnv),
+        missingError: request => orderedVariant
+            ? createUnavailableSystemToolError(params.definition, request)
+            : missingAgentCliError(params.memberLaunch ? null : readMissingChosenAgentProgramMessage(params.runtimeSpec, params.processEnv)),
         delegate: params.delegate,
     });
 }

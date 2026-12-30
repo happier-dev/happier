@@ -35,7 +35,8 @@ const { t } = await import('@/text');
 const agentTargetKey = 'agent:happier.agent.codex/codex';
 const modelId = 'gpt-6.1-sol';
 const nativeRef = { agentTargetKey, providerConnectionId: null, modelId };
-const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({ id: 'shared-codex', teamId: 'team-1', displayName: teamCredentialDisplayNameFixture('Shared Codex'),
+const teamId = 'team-1';
+const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({ id: 'shared-codex', teamId, displayName: teamCredentialDisplayNameFixture('Shared Codex'),
     resourceRevision: 3, readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
     directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed', connectedServiceSelections: [],
     sourcePresentation: { kind: 'connected_service', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } },
@@ -49,7 +50,7 @@ const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({ id: 'shared-
 function answerTeamModels(home: HomeGovernanceHarness, serverId: string) {
     answerTeamCredentialDiscoveryForTests(home, serverId, ({ teamIds, executionMachineId, application, applications }) => {
         const page = (requestedApplication: typeof application) => ({
-            resources: teamIds.includes(resource.teamId)
+            resources: teamIds.includes(teamId)
                 ? [{ ...resource, providerModels: resource.providerModels.filter(model => executionMachineId === 'machine-5964'
                     && isDeepStrictEqual(model.application, requestedApplication)) }]
                 : [],
@@ -139,6 +140,32 @@ it.each(['native', 'team'] as const)('offers the selected Machine and Team model
         [agentTargetKey]: { ...expected, updatedAt: expect.any(Number) },
     } }, groups: updatedGroups });
     await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('GPT-6.1-Sol'));
+});
+
+it('changes a specimen permission without submitting a Team policy write', async () => {
+    const { serverId } = await account.restore({
+        accountId: 'admin', currentAccount: true,
+        features: createRootLayoutFeaturesResponse({ features: { teams: { enabled: true } } }),
+    });
+    const home = account.home;
+    const team = teamSummaryFixture({ id: 'team-platform', capabilities: teamCapabilitiesFixture({ manageSettings: true }) });
+    home.answer(serverId, '/v1/teams/policy/set', { body: team });
+
+    const { default: TeamDefaultsDevScreen } = await import('@/app/(app)/dev/team-defaults');
+    const screen = await renderScreen(<ModalProvider><TeamDefaultsDevScreen /></ModalProvider>);
+    const prefix = 'dev-team-defaults';
+    await openOtherAgents(screen, prefix);
+    const agent = screen.findAll(node => node.props.testID === prefix + '-agent:codex'
+        && typeof node.props.onExpandedChange === 'function')[0];
+    expect(agent).toBeDefined();
+    await act(async () => { agent!.props.onExpandedChange(true); });
+    const permissionId = prefix + '-agent:codex:permission';
+    await screen.pressByTestIdAsync(permissionId);
+    const menu = screen.findAll(node => Array.isArray(node.props.items)
+        && node.props.items.some((item: { testID?: string }) => item.testID === permissionId + ':read-only'))[0];
+    expect(menu).toBeDefined();
+    await act(async () => { menu!.props.onSelect('read-only'); });
+    expect(home.requestsFor('/v1/teams/policy/set').length).toBe(0);
 });
 
 it('shows a failed Team model catalog and reloads it without losing native choices', async () => {

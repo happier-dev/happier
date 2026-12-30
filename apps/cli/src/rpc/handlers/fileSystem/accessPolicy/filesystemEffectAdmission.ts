@@ -5,6 +5,7 @@ import type { AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncrypti
 import { logger } from '@/ui/logger';
 import type { FilesystemEffectFailureDetailsV1 } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import type { CapabilitiesDetectRequest } from '@/capabilities/types';
+import { readHostReviewedChildReceivingAdmissionV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readDeploymentArchiveRpcEffectV1 } from '@happier-dev/protocol/deployments/deploymentArchiveRpcV1';
 import { readWorkspaceSourcePlacement, runWithWorkspaceSourceDemand, selectWorkspaceSource,
@@ -88,7 +89,7 @@ function readFilesystemEffectPlacement(context: FilesystemEffectSessionContext |
 export type FilesystemEffectPlacement =
   | Readonly<{ kind: 'daemon' }>
   | Readonly<{ kind: 'native'; identity: Extract<HostRequesterExecutionIdentity, { kind: 'isolated' }>; requester: FilesystemEffectRequester }>
-  | Readonly<{ kind: 'unavailable' }>;
+  | Readonly<{ kind: 'unavailable'; failure: FilesystemEffectFailure }>;
 
 /** Host-private effect prerequisite; never a caller-selected path or OS user. */
 export type FilesystemEffectAdmission = Readonly<{
@@ -103,12 +104,13 @@ export type FilesystemEffectAdmission = Readonly<{
    * Where an admitted Action's own effect on this Machine's disk runs: the daemon process, or the
    * requester's native member process (which then owns `requester` until it is disposed).
    */
-  resolveActionEffectPlacement?(context?: RpcActionExecutorContext): Promise<FilesystemEffectPlacement>;
+  resolveActionEffectPlacement?(context?: RpcActionExecutorContext, requesterExecution?: 'agent'): Promise<FilesystemEffectPlacement>;
   executeRpc?(method: string, input: unknown, context: RpcHandlerContext | undefined,
     ownerEffect: () => Promise<unknown>, projectFailure: (failure: FilesystemEffectFailure) => unknown,
     source?: WorkspaceSource): Promise<unknown>;
   /** The workspace source of this admitted request: this Machine's disk or the Session's target. */
-  selectWorkspaceSource(context: FilesystemEffectSessionContext | undefined, input: unknown, requireControllerAgent?: true): Promise<WorkspaceSource>;
+  selectWorkspaceSource(context: FilesystemEffectSessionContext | undefined, input: unknown, requireControllerAgent?: true,
+    admittedWorkspace?: Readonly<{ sessionId: string; workspace: RetainedSessionWorkspace }>): Promise<WorkspaceSource>;
 }>;
 
 /** Admission belongs to ingress; admitted filesystem work observes local cancellation. */
@@ -154,31 +156,40 @@ export function createFilesystemEffectAdmission(params: Readonly<{
     }); } catch { /* Diagnostics cannot replace the original typed refusal. */ }
     return { ...unavailable, details: { reason } };
   };
-  const resolveRequester = async (input: Readonly<{ rpcContext?: RpcHandlerContext; actionContext?: RpcActionExecutorContext }>): Promise<FilesystemEffectRequester> => {
+  const resolveRequester = async (input: Readonly<{ rpcContext?: RpcHandlerContext; actionContext?: RpcActionExecutorContext;
+    requesterExecution?: 'agent' }>): Promise<FilesystemEffectRequester> => {
     if (input.actionContext) input = { ...input,
       actionContext: (await import('@/daemon/agentIsolation/agentIsolationLaunchPolicy'))
         .projectVerifiedExternalActionRequesterContext(input.actionContext) };
     const context = input.rpcContext ?? input.actionContext;
     context?.signal?.throwIfAborted();
-    const hostHomeServerIdentityId = params.resolveHomeServerIdentityId
-      ? await params.resolveHomeServerIdentityId() : undefined;
-    const host = await params.resolveHostIdentity?.(context?.signal);
+    const reviewedChild = input.rpcContext?.reviewedChildActionContext;
+    const receivingAdmission = readHostReviewedChildReceivingAdmissionV1(reviewedChild);
+    // Session creation and readiness on the receiver keep the original root and
+    // the receiving Machine's admission. The source Session still runs elsewhere.
+    const hostHomeServerIdentityId = receivingAdmission
+      ? reviewedChild?.externalActionExecutionAuthorization?.binding.serverIdentityId
+      : await params.resolveHomeServerIdentityId?.();
+    const host = receivingAdmission ?? await params.resolveHostIdentity?.(context?.signal);
     const origin = readSessionActionOrigin(context);
-    const retained = !context?.requesterSessionBootstrap && origin
+    const retained = !receivingAdmission && !context?.requesterSessionBootstrap && origin
       ? await params.resolveSessionRequester?.(origin.caller.sessionId, context?.signal) : undefined;
     let disposed = false;
     const dispose = async () => { if (disposed) return; disposed = true; await retained?.dispose(); };
     try {
-      const bootstrap = context?.requesterSessionBootstrap ?? retained?.bootstrap;
+      const bootstrap = receivingAdmission ? undefined : context?.requesterSessionBootstrap ?? retained?.bootstrap;
       if (origin && bootstrap && bootstrap.getBoundSessionId() !== origin.caller.sessionId)
         return { identity: { kind: 'unknown', reason: 'session_requester_unavailable' }, dispose };
       const policy = await import('@/daemon/agentIsolation/agentIsolationLaunchPolicy');
-      const identity = policy.selectHostRequesterExecutionIdentity({ ...input, hostHomeServerIdentityId,
+      const selectedIdentity = policy.selectHostRequesterExecutionIdentity({ ...input, hostHomeServerIdentityId,
+        ...(receivingAdmission ? { verifiedReceivingChild: receivingAdmission } : {}),
         ...(bootstrap ? { sessionRequester: bootstrap.attribution,
           sessionRequesterHomeServerIdentityId: bootstrap.homeServerIdentityId,
           sessionCustodianAccountId: host?.custodianAccountId } : {}),
-        ...(params.resolveHostIdentity ? { hostCustodianAccountId: host?.custodianAccountId ?? null,
+        ...(receivingAdmission || params.resolveHostIdentity ? { hostCustodianAccountId: host?.custodianAccountId ?? null,
           ...(host ? { hostExecutionTarget: { machineId: host.machineId, installationId: host.installationId } } : {}) } : {}) });
+      const identity = input.requesterExecution === 'agent'
+        ? policy.resolveHostRequesterAgentExecutionIdentity(selectedIdentity) : selectedIdentity;
       return { identity, dispose, get canExecuteWorkspaceOnDaemon() {
         return policy.canReadRequesterCheckoutOnDaemonForHost(identity, params.readAgentIsolation);
       } };
@@ -237,28 +248,31 @@ export function createFilesystemEffectAdmission(params: Readonly<{
     }
   };
   return { rpc: (rpcContext, source) => admit({ rpcContext }, undefined, source),
-    selectWorkspaceSource: async (context, input, requireControllerAgent) => selectWorkspaceSource({
+    selectWorkspaceSource: async (context, input, requireControllerAgent, admittedWorkspace) => selectWorkspaceSource({
       ...readFilesystemEffectPlacement(context, input), ...(requireControllerAgent ? { requireControllerAgent } : {}),
     },
-      params.resolveWorkspaceTarget, params.readRetainedSessionWorkspace
-        ? (sessionId, rootPath) => params.readRetainedSessionWorkspace!(sessionId, context?.signal, rootPath, context) : undefined,
+      params.resolveWorkspaceTarget, admittedWorkspace || params.readRetainedSessionWorkspace
+        ? async (sessionId, rootPath) => admittedWorkspace?.sessionId === sessionId ? admittedWorkspace.workspace
+          : await params.readRetainedSessionWorkspace?.(sessionId, context?.signal, rootPath, context) ?? null
+        : undefined,
       params.restoreManagedWorkspaceTarget ? workspace => params.restoreManagedWorkspaceTarget!(workspace, context) : undefined),
     action: (actionContext, alreadySelectedIdentity, source) => admit({ actionContext }, alreadySelectedIdentity, source),
     actionOnHostWorkspace: actionContext => admit({ actionContext, requireHostWorkspace: true }),
     resolveRpcRequester: rpcContext => resolveRequester({ rpcContext }),
     resolveActionRequester: actionContext => resolveRequester({ actionContext }),
-    resolveActionEffectPlacement: async (actionContext): Promise<FilesystemEffectPlacement> => {
-      const requester = await resolveRequester({ actionContext });
-      let placement: FilesystemEffectPlacement = { kind: 'unavailable' };
+    resolveActionEffectPlacement: async (actionContext, requesterExecution): Promise<FilesystemEffectPlacement> => {
+      const requester = await resolveRequester({ actionContext, requesterExecution });
+      let retained = false;
       try {
         const policy = await import('@/daemon/agentIsolation/agentIsolationLaunchPolicy');
         const identity = requester.identity;
-        if (actionContext?.signal?.aborted) placement = { kind: 'unavailable' };
-        else if (runsOnDaemon(policy, identity)) placement = { kind: 'daemon' };
-        else if (identity.kind === 'isolated') placement = { kind: 'native', identity, requester };
-        return placement;
+        if (actionContext?.signal?.aborted) return { kind: 'unavailable', failure: refuse('admission_not_current') };
+        if (runsOnDaemon(policy, identity)) return { kind: 'daemon' };
+        if (identity.kind !== 'isolated') return { kind: 'unavailable', failure: refuse('requester_identity_unavailable') };
+        retained = true;
+        return { kind: 'native', identity, requester };
       } finally {
-        if (placement.kind !== 'native') await closeFilesystemEffectAfterResult(requester.dispose, actionContext?.actionRequestId);
+        if (!retained) await closeFilesystemEffectAfterResult(requester.dispose, actionContext?.actionRequestId);
       }
     },
     ...(params.executeNativeRpc ? { executeRpc: async (method: string, input: unknown, context: RpcHandlerContext | undefined,

@@ -18,6 +18,7 @@ vi.mock('@/components/settings/plugins/model/usePluginsOpenItem', () => ({
 vi.mock('@/components/appShell/workspace/destinationRoute', () => ({
   Stack: { Screen: () => null },
   useIsFocused: () => true,
+  useIsPresented: () => true,
   useLocalSearchParams: () => ({}),
   usePathname: () => location.pathname,
   useRouter: () => ({ pushRetainingCurrent: pushRetainingCurrentSpy }),

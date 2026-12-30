@@ -1994,6 +1994,23 @@ function sampleStepTravellers(out, layer, time, palette) {
     }
 }
 
+/** Whether the front paints a cover sprite in the cell containing this point. */
+export function frontGlyphCoversPoint(layer, cell, dpr, point) {
+    const { shape, rect, origin, mode, cover } = layer;
+    if (mode !== 'decode' || !cover || !rect) return false;
+    const cw = Math.max(1, Math.round(cell[0] * dpr)), ch = Math.max(1, Math.round(cell[1] * dpr));
+    const i = Math.floor(point.x * dpr / cw), j = Math.floor(point.y * dpr / ch);
+    const x = (i + 0.5) * cw / dpr, y = (j + 0.5) * ch / dpr;
+    if (x < rect.x || x >= rect.x + rect.width || y < rect.y || y >= rect.y + rect.height) return false;
+    const ox = origin?.x ?? rect.x + rect.width / 2, oy = origin?.y ?? rect.y + rect.height / 2;
+    return frontCellEdge(shape, x, y, ox, Math.abs(y - oy), layer.front, layer.ragged, i, j) >= 0;
+}
+
+function frontCellEdge(shape, x, y, ox, absDy, front, ragged, i, j) {
+    return shape === 'horizontal' ? front - y + (cellHash(i, j) - 0.5) * ragged
+        : frontEdge(shape, Math.abs(x - ox), absDy, front, ragged, i, j);
+}
+
 function sampleFront(out, grid, layer, time, palette) {
     const { rect, origin, shape, front, band, ragged, alpha, ink, mode, inkMap, cover, climbProgress, sparse } = layer;
     const area = rect ?? { x: 0, y: 0, width: out.width / out.dpr, height: out.height / out.dpr };
@@ -2029,8 +2046,7 @@ function sampleFront(out, grid, layer, time, palette) {
             const mapped = inkMap && j < inkMap.rows && i < inkMap.cols ? inkMap.rgba[(j * inkMap.cols + i) * 4 + 3] / 255 : 0;
             const inkWeight = inkMap ? mapped : 1;
             if (inkWeight === 0 && !cover) continue;
-            const edge = shape === 'horizontal' ? front - y + (cellHash(i, j) - 0.5) * ragged
-                : frontEdge(shape, Math.abs(x - ox), absDy, front, ragged, i, j);
+            const edge = frontCellEdge(shape, x, y, ox, absDy, front, ragged, i, j);
             if (mode === 'decode' && cover && edge >= 0) writeSprite(out, x * out.dpr, y * out.dpr, 20, cover, (cover[3] ?? 255) / 255);
             if (inkWeight === 0) continue;
             if (climbProgress !== undefined && inkWeight > 0 && cellHash(i, j) < 0.42) {

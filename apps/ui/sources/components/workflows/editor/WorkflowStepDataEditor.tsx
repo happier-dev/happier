@@ -23,6 +23,8 @@ import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropd
 import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dropdown/renderDropdownItemTriggerRightElement';
 import { FIELD_BOX_METRICS, resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
+import { usePopoverScrollSourceRef } from '@/components/ui/popover/PopoverScrollSource';
+import { revealInScrollSource } from '@/components/ui/popover/revealInScrollSource';
 import { focusFirstEntryWithin } from '@/keyboard/webOverlayFocusContainment';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
@@ -62,7 +64,7 @@ export function WorkflowResultFieldPathInput(props: Readonly<{
     const fields = projection?.kind === 'fields' ? projection.fields : [];
     const [otherPath, setOtherPath] = React.useState(false);
     const path = props.reference.path;
-    const namedField = path.length === 1 && typeof path[0] === 'string' && fields.some((field) => field.name === path[0]) ? path[0] : null;
+    const namedField = fields.find((field) => sameStrictJsonValue(field.path, path))?.name ?? null;
     const selectedId = otherPath ? OTHER_PATH : path.length === 0 ? WHOLE_RESULT : namedField === null ? OTHER_PATH : `${RESULT_FIELD_PREFIX}${namedField}`;
     const raw = <WorkflowReferenceRawPathInput {...props} />;
     if (fields.length === 0) return raw;
@@ -79,7 +81,10 @@ export function WorkflowResultFieldPathInput(props: Readonly<{
             onSelect={(id) => {
                 setOtherPath(id === OTHER_PATH);
                 if (id === OTHER_PATH) return;
-                props.onChange({ ...props.reference, path: id === WHOLE_RESULT ? [] : [id.slice(RESULT_FIELD_PREFIX.length)] });
+                const field = fields.find((candidate) => `${RESULT_FIELD_PREFIX}${candidate.name}` === id);
+                if (id === WHOLE_RESULT || field !== undefined) {
+                    props.onChange({ ...props.reference, path: field === undefined ? [] : [...field.path] });
+                }
             }}
         />
         {selectedId === OTHER_PATH ? raw : null}
@@ -160,6 +165,8 @@ export function WorkflowActionFieldTextValue(props: Readonly<{ draft: WorkflowEd
     );
 }
 
+export type WorkflowBindingRowHandle = Readonly<{ focus: () => void }>;
+
 /**
  * One label/value row of a typed step's card (lab `.uwe-kr`): an Action field or a child workflow's
  * input. The label column says what it is (and "Required" while it is unset); the value reads as the
@@ -207,10 +214,19 @@ export function WorkflowBindingRow(props: Readonly<{
     issue?: string | null;
     /** A bound literal in the field's own option words ("Acme reviewer"), when it has options. */
     formatLiteral?: (value: JsonValue) => React.ReactNode;
+    /** Takes the person to this field: its entry on the web, the field in view elsewhere. */
+    focusRef?: React.Ref<WorkflowBindingRowHandle>;
     testID: string;
 }>): React.ReactElement | null {
     const { theme } = useUnistyles();
     const { binding } = props;
+    const rowRef = React.useRef<View>(null);
+    const scrollSource = usePopoverScrollSourceRef();
+    React.useImperativeHandle(props.focusRef, () => ({ focus: () => {
+        const node: unknown = rowRef.current;
+        if (Platform.OS !== 'web') revealInScrollSource(node, scrollSource, { reducedMotion: true });
+        else if (typeof HTMLElement !== 'undefined' && node instanceof HTMLElement) focusFirstEntryWithin(node);
+    } }), [scrollSource]);
     const editing = props.editable && props.editing !== false;
     // "+ Set" unmounts the control that had focus; its value editor takes it, so focus never drops
     // to the page body (DESIGN-9 N5). Web only: native focus has no body to fall to.
@@ -282,7 +298,7 @@ export function WorkflowBindingRow(props: Readonly<{
     }
     if (editing && binding !== undefined && props.renderEditor !== undefined && props.editorOwnsLabel === true) {
         return (
-            <View testID={props.testID} ref={valueRef} style={workflowEditorStyles.actionFieldStacked}>
+            <View testID={props.testID} ref={(node) => { valueRef.current = node; rowRef.current = node; }} style={workflowEditorStyles.actionFieldStacked}>
                 {value}
                 {props.note === undefined ? null
                     : <Text testID={`${props.testID}-note`} style={workflowEditorStyles.kindCardNote}>{props.note}</Text>}
@@ -314,7 +330,7 @@ export function WorkflowBindingRow(props: Readonly<{
         </WorkflowFieldPair>
     );
     return (
-        <View testID={props.testID}>
+        <View testID={props.testID} ref={rowRef}>
             {rowAction === null ? <View style={workflowEditorStyles.actionFieldRow}>{pair}</View> : (
                 <HappierPressable testID={rowAction.testID} accessibilityRole="button"
                     accessibilityLabel={rowAction.accessibilityLabel} onPress={rowAction.onPress}
@@ -348,6 +364,8 @@ export function WorkflowFieldPair(props: Readonly<{
     trackKey: string;
     marker?: React.ReactNode;
     valueRef?: React.Ref<View>;
+    /** More than one only where the value is taller than the label, so no control moves. */
+    labelLines?: number;
     /**
      * `control`: the value is a field box with lines beneath it (a Machine's outcome), so the label reads level with the
      * box's first line rather than centred on the whole value (WF-ACCEPT-1118 item 9). `bindingLine`: that box stands on a
@@ -380,7 +398,7 @@ export function WorkflowFieldPair(props: Readonly<{
             >
                 {/* One line (lab BRIEF: one-line labels): a label longer than the column ends in an ellipsis rather than
                     pushing its control down a line. */}
-                <Text numberOfLines={1} style={workflowEditorStyles.actionFieldLabel}>{props.label}</Text>
+                <Text numberOfLines={props.labelLines ?? 1} style={workflowEditorStyles.actionFieldLabel}>{props.label}</Text>
                 {props.marker ?? null}
             </View>
             <View ref={props.valueRef} style={[workflowEditorStyles.actionFieldValue, stacked ? workflowEditorStyles.actionFieldValueStacked : null]}>
@@ -550,6 +568,7 @@ export function WorkflowValueReferenceEditor(props: Readonly<{
     initialLiteral?: JsonValue;
     /** True for a loop's after-each-round consumer (`stopWhen`), which resolves inside the body. */
     continuation?: boolean;
+    allowStructuredTriggerEvent?: boolean;
     /** The consuming field's canonical contract accepts authored literals only. */
     literalOnly?: boolean;
     onChange: (value: WorkflowValueReference) => void;
@@ -591,6 +610,7 @@ export function WorkflowValueReferenceEditor(props: Readonly<{
                 draft={props.draft}
                 consumerBlockId={props.stepId}
                 {...(props.continuation === true ? { continuation: true } : {})}
+                {...(props.allowStructuredTriggerEvent === true ? { allowStructuredTriggerEvent: true } : {})}
                 {...(props.literalOnly === true ? { fixedOnly: true } : {})}
                 reference={reference}
                 label={t('workflows.input.valueKindGroup')}

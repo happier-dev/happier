@@ -180,13 +180,17 @@ export function assembleAutomationRuntime(input: Readonly<{
             });
             const parsed = AutomationEventAdmitResultV1Schema.safeParse(result);
             const disposition = parsed.success && parsed.data.results.length === 1 ? parsed.data.results[0] : undefined;
-            // Diagnostic counts may repeat after a lost admission answer; Run admission remains idempotent.
+            // For a Workflow source, Home returns `observed` when the filter rejection is already in History.
+            const observedDelta = disposition?.checkpointSafe === true
+                && (disposition.kind !== 'observed' || definition.observationOnly !== undefined) ? 1 : 0;
             const admissionStatus = projectPluginEventAdmissionSourceStatusV1({ definition, result: disposition,
-                observationReceivedAt: occurrence.observationReceivedAt, observedDelta: disposition?.checkpointSafe === true ? 1 : 0 });
+                observationReceivedAt: occurrence.observationReceivedAt, observedDelta });
             return disposition?.checkpointSafe === true
                 ? { kind: 'checkpointSafe', admissionStatus }
                 : { kind: 'unsettled', admissionStatus, reason: disposition?.kind === 'blocked'
-                    && disposition.reason === 'temporarilyUnavailable' ? 'temporarily_unavailable' : 'unsettled_admission' };
+                    && (disposition.reason === 'temporarilyUnavailable' || disposition.reason === 'noEnabledAssignment'
+                        || disposition.reason === 'controller_unavailable' || disposition.reason === 'capacity')
+                    ? 'temporarily_unavailable' : 'unsettled_admission' };
         };
         mcpEventObserver = createSep3415EventObserverManager({
             resolveTransport: mcpConfig.resolveTransport,

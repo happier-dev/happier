@@ -6,7 +6,7 @@
  * variant axis is its own short segmented control. Pure: the Details pane, the Studio and the phone read the same.
  */
 import type { CanvasEditProposeInputV1Schema } from '@happier-dev/plugin-sdk/actions';
-import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
+import { designLayerLocation, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { designMixComponentKey, designPartName } from '../../artifacts/designLayerNames.js';
 import { say } from '../designText.js';
 
@@ -296,10 +296,22 @@ export function designMixApplyInput(
     const destinationWork = mixWorkKey(destination) === mixWorkKey(pinned) ? work : options.workForSource?.(destination);
     const frame = destinationWork?.frames[destination.frameId];
     if (!frame || frame.frameRevision !== destination.frameRevision) return null;
+    const tree = frame.layerTree;
+    const protectedLayers = new Set<string>();
+    for (const { layerId } of destinationGroup.parts) {
+        if (!Object.hasOwn(tree.nodes, layerId)) return null;
+        protectedLayers.add(layerId);
+        for (let parent = designLayerLocation(tree, layerId)?.parentId; parent; parent = designLayerLocation(tree, parent)?.parentId) {
+            protectedLayers.add(parent);
+        }
+    }
     const byKey = new Map<string, string>();
-    for (const [id, layer] of Object.entries(frame.layerTree.nodes)) {
+    for (const [id, layer] of Object.entries(tree.nodes)) {
         const key = designMixComponentKey(layer);
         if (key && !byKey.has(key)) byKey.set(key, id);
+    }
+    for (const [key, id] of byKey) {
+        if (protectedLayers.has(id)) byKey.delete(key);
     }
     let appended = frame.layerTree.roots.length;
     const variants = sources.map(({ source, parts: picked }) => ({

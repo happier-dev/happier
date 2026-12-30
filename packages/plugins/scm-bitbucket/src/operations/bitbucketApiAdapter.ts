@@ -323,28 +323,29 @@ export function createBitbucketApiAdapter(params?: Readonly<{
     const coordinates = readBitbucketOriginCoordinates(input.provider);
     const owner = normalizeOwner(input.owner);
     const repositoryName = normalizeRepositoryName(input.repositoryName);
-    const raw = await requestBitbucketJson({
-      provider: input.provider,
-      fetcher,
-      auth,
-      url: bitbucketRepositoryApiUrl({
-        coordinates: { ...coordinates, workspace: owner, repository: repositoryName },
-      }),
-      init: { method: 'GET' },
-      signal: input.signal,
-    }).catch((error) => {
+    try {
+      const raw = await requestBitbucketJson({
+        provider: input.provider,
+        fetcher,
+        auth,
+        url: bitbucketRepositoryApiUrl({
+          coordinates: { ...coordinates, workspace: owner, repository: repositoryName },
+        }),
+        init: { method: 'GET' },
+        signal: input.signal,
+      });
+      const mapped = mapBitbucketRepositorySummary({
+        provider: input.provider,
+        raw,
+        owner,
+        repositoryName,
+      });
+      if (!mapped) throw createBitbucketCommandFailedError('Bitbucket returned an invalid repository payload');
+      return mapped;
+    } catch (error) {
       if (isBitbucketNotFoundError(error)) return null;
       throw error;
-    });
-    if (!raw) return null;
-    const mapped = mapBitbucketRepositorySummary({
-      provider: input.provider,
-      raw,
-      owner,
-      repositoryName,
-    });
-    if (!mapped) throw createBitbucketCommandFailedError('Bitbucket returned an invalid repository payload');
-    return mapped;
+    }
   }
 
   return Object.freeze({

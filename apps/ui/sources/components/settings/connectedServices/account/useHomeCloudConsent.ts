@@ -12,6 +12,8 @@ import { usePluginSurfaceAccountEncryptionMode } from '@/components/plugins/surf
 import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
 import { createSavedSecretResource, updateSavedSecretResource, type SavedSecretAdmittedMutationExecute } from '@/sync/ops/settings/savedSecretResourceOperations';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { bindUiBrokerAccountCustody } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t, tLoose } from '@/text';
@@ -19,6 +21,12 @@ import { t, tLoose } from '@/text';
 const HOME_CLOUD_SESSION_CONSENT = { service: 'always_on', purpose: 'cloud_session' } as const;
 
 type HomeCloudConsentPin = Readonly<{ resourceId: string; revision: number }>;
+type HomeCloudEmailEndpoint = NonNullable<Parameters<typeof updateSavedSecretResource>[0]['cloudSessionEmailEndpoint']>;
+type HomeCloudEmailConsent = ReturnType<typeof SharedHostedCredentialListOutputV1Schema.parse>['cloudSessionEmail'];
+
+function sameEmailAddresses(first: Pick<HomeCloudEmailEndpoint, 'mailbox' | 'receivingAddress'> | undefined, second: HomeCloudEmailEndpoint) {
+    return first?.mailbox === second.mailbox && first.receivingAddress === second.receivingAddress;
+}
 
 function showHomeCloudConsentFailure(failure?: { code: string; actionFailure?: ActionExecuteFailure }, reason?: string) {
     const code = failure?.code ?? reason ?? null;
@@ -37,6 +45,7 @@ export function useHomeCloudConsent(
     surface: 'start' | 'settings',
     /** A changed sign-in reads the Allow again: on an encrypted Account the Home ends it with the old key. */
     credentialRevision?: string | null,
+    emailEndpoint?: HomeCloudEmailEndpoint,
 ) {
     const presentation = useLayoutPresentationSignal();
     const execution = useMountedActionExecution(account ? scopeOrHome : null);
@@ -50,21 +59,43 @@ export function useHomeCloudConsent(
         binding: NonNullable<typeof binding>;
         account: QualifiedConnectedAccountRef;
         attempt: number;
+        credentialRevision: typeof credentialRevision;
+        emailEndpointId?: string;
+        cloudEmail?: HomeCloudEmailConsent;
         pins: readonly HomeCloudConsentPin[] | null;
         ambiguous?: boolean;
-        /** The Home holds a copy of the account's current key. */
         ready?: boolean;
+        broker?: boolean;
         /** The Allow was there when this page last looked, and somebody else than this page ended it. */
         ended?: boolean;
     }>();
-    const snapshot = loaded && loaded.binding === binding && loaded.account === account && loaded.attempt === attempt ? loaded : null;
+    const emailEndpointId = emailEndpoint?.endpointId;
+    const snapshot = loaded && loaded.binding === binding && loaded.account === account && loaded.attempt === attempt
+        && loaded.credentialRevision === credentialRevision && loaded.emailEndpointId === emailEndpointId ? loaded : null;
     const allowAgain = encrypted && snapshot?.ended === true;
+    const availableEmail = snapshot?.cloudEmail?.kind === 'available' ? snapshot.cloudEmail : undefined;
+    const emailAllowed = emailEndpoint && availableEmail && (!encrypted || snapshot?.ready)
+        && sameEmailAddresses(availableEmail.endpoint, emailEndpoint);
     const canGrant = Boolean(snapshot?.pins && !snapshot.ambiguous
-        && (encrypted ? surface === 'start' || allowAgain : snapshot.pins.length === 0));
-    const canWithdraw = surface === 'settings' && Boolean(snapshot?.pins?.length);
+        && (emailEndpoint ? availableEmail && !emailAllowed
+            : snapshot.broker ? !snapshot.ready : encrypted ? surface === 'start' || allowAgain : !snapshot.pins[0]));
+    const canWithdraw = surface === 'settings' && Boolean(snapshot?.pins?.length && (!emailEndpoint || emailAllowed || (availableEmail && snapshot.ambiguous)));
     const signalRef = React.useRef<AbortSignal | null>(null);
     const pending = React.useRef<AbortSignal | null>(null);
     const [busy, setBusy] = React.useState<AbortSignal | null>(null);
+
+    const readConsent = React.useCallback(async (
+        binding: NonNullable<typeof execution.binding>,
+        account: QualifiedConnectedAccountRef,
+        endpointId: string | undefined,
+        signal: AbortSignal,
+        brokerCredentialRevision?: string,
+    ) => {
+        const result = await executeCaptured(binding, SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1,
+            { purpose: HOME_CLOUD_SESSION_CONSENT.purpose, ref: account, brokerCredentialRevision,
+                ...(endpointId === undefined ? {} : { cloudSessionEmailEndpointId: endpointId }) }, { signal });
+        return result.ok ? SharedHostedCredentialListOutputV1Schema.safeParse(result.result) : null;
+    }, [executeCaptured]);
 
     React.useEffect(() => {
         if (!account || !binding || !permitted
@@ -76,19 +107,28 @@ export function useHomeCloudConsent(
             signalRef.current = signal;
             const retirement = binding.onRetire(() => controller.abort());
             void (async () => {
-                const result = await executeCaptured(binding, SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1,
-                    { purpose: HOME_CLOUD_SESSION_CONSENT.purpose, ref: account }, { signal });
+                const broker = encrypted && emailEndpointId === undefined ? await (async () => {
+                    const context = await captureLazyActionAccountContext(binding.scope.serverId, signal, undefined, binding.scope);
+                    try {
+                        const bound = bindUiBrokerAccountCustody(context, signal);
+                        return bound ? await bound.persistence.readBrokerCredentialSnapshot(account) : null;
+                    } finally {
+                        context.dispose();
+                    }
+                })() : null;
+                const parsed = broker?.credentialRevision === null ? null
+                    : await readConsent(binding, account, emailEndpointId, signal, broker?.credentialRevision);
                 if (!signal.aborted && binding.isCurrent()) {
-                    const parsed = result.ok ? SharedHostedCredentialListOutputV1Schema.safeParse(result.result) : null;
                     const pins = parsed?.success ? parsed.data.resources : null;
-                    setLoaded(previous => ({ binding, account, attempt, pins,
+                    setLoaded(previous => ({ binding, account, attempt, credentialRevision, emailEndpointId, pins, broker: broker !== null,
+                        cloudEmail: parsed?.success ? parsed.data.cloudSessionEmail : undefined,
                         ambiguous: parsed?.success && parsed.data.cloudSelection === 'ambiguous',
                         ready: parsed?.success && parsed.data.cloudSelection === 'ready',
                         ended: surface === 'settings' && pins?.length === 0 && previous?.binding === binding
                             && Boolean(previous.pins?.length || previous.ended) }));
                 }
             })().catch(() => {
-                if (!signal.aborted && binding.isCurrent()) setLoaded({ binding, account, attempt, pins: null });
+                if (!signal.aborted && binding.isCurrent()) setLoaded({ binding, account, attempt, credentialRevision, emailEndpointId, pins: null });
             });
             return () => {
                 retirement.dispose();
@@ -96,12 +136,13 @@ export function useHomeCloudConsent(
                 if (signalRef.current === signal) signalRef.current = null;
             };
         });
-    }, [account, attempt, binding, credentialRevision, executeCaptured, permitted, presentation, scopeOrHome, surface]);
+    }, [account, attempt, binding, credentialRevision, emailEndpointId, encrypted, permitted, presentation, readConsent, scopeOrHome, surface]);
 
-    async function change(intent: 'grant' | 'withdraw') {
+    async function change(intent: 'grant' | 'withdraw' | 'renew', savedEmailEndpoint?: HomeCloudEmailEndpoint) {
         const signal = signalRef.current;
-        if (!account || !snapshot?.pins || !binding || !signal || signal.aborted || pending.current === signal || !binding.isCurrent()
-            || (intent === 'grant' ? !canGrant : !canWithdraw)) return;
+        if (!account || !binding || !signal || signal.aborted || pending.current === signal || !binding.isCurrent()) return;
+        if (intent === 'grant' && !canGrant || intent === 'withdraw' && !canWithdraw) return;
+        if (intent === 'renew' && (!savedEmailEndpoint || savedEmailEndpoint.endpointId !== emailEndpointId)) return;
         const current = () => !signal.aborted && binding.isCurrent();
         const executeAdmittedMutation: SavedSecretAdmittedMutationExecute = async params => {
             const result = await executeCaptured(binding, params.actionId, params.input, { signal });
@@ -115,6 +156,29 @@ export function useHomeCloudConsent(
         pending.current = signal;
         setBusy(signal);
         try {
+            if (intent === 'renew' && savedEmailEndpoint) {
+                // A setup can finish while the scoped Allow is still loading.
+                const read = snapshot?.pins ? null : await readConsent(binding, account, emailEndpointId, signal);
+                if (!current()) return;
+                const latest = read?.success ? read.data : null;
+                if (!snapshot?.pins && !latest) {
+                    showHomeCloudConsentFailure();
+                    retry();
+                    return;
+                }
+                const consent = latest ? latest.cloudSessionEmail : availableEmail;
+                const renewPin = (latest?.resources ?? snapshot?.pins)?.[0];
+                if (!renewPin || consent?.kind !== 'available' || !consent.endpoint
+                    || sameEmailAddresses(consent.endpoint, savedEmailEndpoint)) return;
+                const result = await updateSavedSecretResource({ scope: binding.scope, resourceId: renewPin.resourceId,
+                    expectedRevision: renewPin.revision, signal, executeAdmittedMutation,
+                    cloudSessionEmailEndpoint: savedEmailEndpoint });
+                if (!current()) return;
+                if (!result.ok) showHomeCloudConsentFailure(result.failure, result.reason);
+                retry();
+                return result.ok;
+            }
+            if (!snapshot?.pins) return;
             if (intent === 'withdraw') {
                 for (const pin of snapshot.pins) {
                     const result = await updateSavedSecretResource({ scope: binding.scope, resourceId: pin.resourceId,
@@ -126,13 +190,15 @@ export function useHomeCloudConsent(
                         return;
                     }
                 }
-                setLoaded({ binding, account, attempt, pins: [] });
+                setLoaded({ binding, account, attempt, credentialRevision, emailEndpointId, pins: [],
+                    broker: snapshot.broker, cloudEmail: availableEmail ? { kind: 'available' } : undefined });
                 return;
             }
 
-            const copy = encrypted
+            const copy = encrypted && !snapshot.broker
                 ? await (await import('@/sync/ops/connectedAccounts/prepareHomeCloudConsentCredentialCopy'))
-                    .prepareHomeCloudConsentCredentialCopy({ scope: binding.scope, ref: account, signal })
+                    .prepareHomeCloudConsentCredentialCopy({ scope: binding.scope, ref: account,
+                        requireFieldSelection: Boolean(emailEndpoint), signal })
                 : null;
             if (!current()) return;
             if (copy && !copy.ok) {
@@ -143,9 +209,10 @@ export function useHomeCloudConsent(
             const save = (acceptedTerms = false) => {
                 const mutation = { scope: binding.scope, executeAdmittedMutation, signal,
                     ...(acceptedTerms ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}) };
-                if (existing && copy?.ok) return updateSavedSecretResource({
+                if (existing && (copy?.ok || emailEndpoint)) return updateSavedSecretResource({
                     ...mutation, resourceId: existing.resourceId, expectedRevision: existing.revision,
-                    cloudSessionCredential: copy.credentialCopy,
+                    cloudSessionCredential: copy?.ok ? copy.credentialCopy : undefined,
+                    cloudSessionEmailEndpoint: emailEndpoint,
                 });
                 return createSavedSecretResource({
                     ...mutation, name: t('connectedServicesSettings.homeCloudConsentTitle'), kind: 'token',
@@ -153,6 +220,7 @@ export function useHomeCloudConsent(
                     accountGrants: [], teamGrants: [], groupGrants: [],
                     hostedWorkerConsents: [HOME_CLOUD_SESSION_CONSENT], createdForCloudSession: true,
                     cloudSessionCredential: copy?.ok ? copy.credentialCopy : undefined,
+                    cloudSessionEmailEndpoint: emailEndpoint,
                 });
             };
             let result = await save();
@@ -184,7 +252,10 @@ export function useHomeCloudConsent(
     // The encrypted sentences open with the Home's name; the plain ones name it mid-sentence.
     const readHomeLabel = encrypted ? readHomeName : readHomeSentenceName;
     return {
-        execution, mode, encrypted, snapshot, retry, change, canGrant, canWithdraw, allowAgain,
+        execution, mode, encrypted, snapshot, retry,
+        change: (intent: 'grant' | 'withdraw') => change(intent),
+        renewEmailEndpoint: (saved: HomeCloudEmailEndpoint) => change('renew', saved),
+        canGrant, canWithdraw, allowAgain, emailAllowed,
         pending: busy !== null && busy === signalRef.current,
         home: binding ? readHomeLabel(binding.scope.serverId) : '',
     };

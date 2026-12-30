@@ -101,7 +101,10 @@ describe('SessionModelPicker — the popup pattern survives every selection, sin
         const descriptor = { id: 'listed', name: 'Listed', modelOptions: [{
             ...optionControls[0]!.option,
             currentValue: 'low',
+            options: [...optionControls[0]!.option.options, { value: 'medium', name: 'Medium' }],
         }] };
+        const teamDescriptor = { ...descriptor, modelOptions: descriptor.modelOptions.map(option =>
+            ({ ...option, options: option.options.filter(choice => choice.value !== 'medium') })) };
         const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
             id: 'resource', teamId: 'team', displayName: teamCredentialDisplayNameFixture('Shared gateway'), resourceRevision: 7,
             readiness: { kind: 'available' }, recoveryAction: null,
@@ -111,7 +114,7 @@ describe('SessionModelPicker — the popup pattern survives every selection, sin
                 selection: { kind: 'team_credential_provider_model', resourceId: 'resource', teamId: 'team',
                     expectedResourceRevision: 7, deliveryMode: 'brokered',
                     agentTargetKey: providerSelection.agentTargetKey, modelId: 'listed' },
-                descriptor,
+                descriptor: teamDescriptor,
                 application: { agentTargetKey: providerSelection.agentTargetKey,
                     implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
                     endpointTemplateId: 'cliproxyapi-openai-responses', protocol: 'openai-responses' },
@@ -145,6 +148,8 @@ describe('SessionModelPicker — the popup pattern survives every selection, sin
         const screen = await renderScreen(element({ reasoning_effort: 'high' }));
         expect(screen.findByTestId(CONTROLS_TEST_ID)).not.toBeNull();
         expect(screen.findByTestId(BODY_TEST_ID)?.props.role).toBe('grid');
+        expect(Boolean(screen.findByTestId('model-picker-overlay-selected-option-control-option:reasoning_effort:medium')))
+            .toBe(source === 'account');
         // Source choices and intent are used even when a native row has the same model id.
         expect(screen.findByTestId('model-picker-overlay-selected-option-control-option:reasoning_effort:high')
             ?.props.accessibilityState?.checked).toBe(true);

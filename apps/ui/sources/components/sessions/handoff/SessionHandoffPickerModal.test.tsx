@@ -115,6 +115,12 @@ const listWorkspaceSyncStatusesMock = vi.spyOn(workspaceOps, 'listWorkspaceSyncS
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 const initialStorage = storage.getState();
 
+const readyWorkspaceSync = { engine: { state: 'ready' }, carrier: { state: 'ready' } } as const;
+
+function workspaceSyncDaemonState(readiness: NonNullable<NonNullable<Machine['daemonState']>['workspaceSync']>['readiness'] = readyWorkspaceSync): Machine['daemonState'] {
+    return { status: 'running', workspaceSync: { v: 1, readiness } };
+}
+
 function answerHomeMachines(serverId: string) {
     home.answer(serverId, '/v1/machines', { select: () => {
         const inventory = serverId === activeServerIdState
@@ -222,16 +228,8 @@ describe('SessionHandoffPickerModal', () => {
         ));
         refreshMachinesThrottledMock.mockClear();
         listWorkspaceSyncStatusesMock.mockClear();
-        const readinessStore = await import('@/sync/domains/sessionHandoff/workspaceSyncEngineReadinessStore');
-        readinessStore.resetWorkspaceSyncEngineReadinessStoreForTests();
         const existingStateAvailability = await import('@/sync/domains/sessionHandoff/useSessionHandoffExistingStateAvailability');
         existingStateAvailability.resetSessionHandoffExistingStateAvailabilityCacheForTests();
-        for (const machineId of ['machine_source', 'machine_target']) {
-            readinessStore.applyWorkspaceSyncEngineReadinessEvent({ serverId: homeA.id, machineId }, {
-                engine: { state: 'ready' },
-                carrier: { state: 'ready' },
-            });
-        }
         resetWorkspaceSyncStatusStoreForTests();
         activeServerIdState = homeA.id;
         machineListByServerIdState = {
@@ -241,6 +239,8 @@ describe('SessionHandoffPickerModal', () => {
                     active: true,
                     activeAt: Date.now(),
                     metadata: { displayName: 'Target machine', host: 'target.local' },
+                    daemonState: workspaceSyncDaemonState(),
+                    daemonStateVersion: 1,
                 },
             ],
         };
@@ -250,11 +250,13 @@ describe('SessionHandoffPickerModal', () => {
                 active: true,
                 activeAt: Date.now(),
                 metadata: { displayName: 'Target machine', host: 'target.local' },
+                daemonState: workspaceSyncDaemonState(),
+                daemonStateVersion: 1,
             },
         ];
         const source = createMachineFixture({ id: 'machine_source', active: true, activeAt: Date.now(), metadata: {
             ...createMachineFixture().metadata!, displayName: 'Source machine', host: 'source.local', homeDir: '/Users/tester',
-        } });
+        }, daemonState: workspaceSyncDaemonState(), daemonStateVersion: 1 });
         allMachinesState.push(source);
         machineListByServerIdState[homeA.id].push(source);
         sessionsByIdState = {
@@ -470,10 +472,10 @@ describe('SessionHandoffPickerModal', () => {
         allMachinesState.push(sourceMachine);
         sessionsByIdState.sess_1.metadata.path = sourcePath;
         sessionsByIdState.sess_1.metadata.homeDir = homeDir;
-        const { applyWorkspaceSyncEngineReadinessEvent } = await import('@/sync/domains/sessionHandoff/workspaceSyncEngineReadinessStore');
-        applyWorkspaceSyncEngineReadinessEvent({ serverId: homeA.id, machineId: 'machine_source' }, {
+        sourceMachine.daemonState = workspaceSyncDaemonState({
             engine: { state: 'ready' }, carrier: { state: 'unavailable', errorCode: 'machine_carrier_unavailable' },
         });
+        sourceMachine.daemonStateVersion = 2;
         const onResolve = vi.fn();
         let chrome: CustomModalChromeConfig | null = null;
         const { SessionHandoffPickerModal } = await import('./SessionHandoffPickerModal');
@@ -1172,12 +1174,11 @@ describe('SessionHandoffPickerModal', () => {
             { v: 1, relationshipId: 'c-a', controllerMachineId: 'machine_hub', alphaWorkspaceRefId: 'hub-a', betaWorkspaceRefId: 'source-c', mode: 'keep_both_in_sync', contentPolicy: policy, enabled: true, createdAtMs: 1, updatedAtMs: 1 },
             { v: 1, relationshipId: 'a-b', controllerMachineId: 'machine_hub', alphaWorkspaceRefId: 'hub-a', betaWorkspaceRefId: 'target-b', mode: 'keep_synced', contentPolicy: policy, enabled: true, createdAtMs: 1, updatedAtMs: 1 },
         ];
-        machineListByServerIdState[homeA.id].push({ id: 'machine_hub', active: true, metadata: { displayName: 'Mac Studio' } });
-        allMachinesState.push({ id: 'machine_hub', active: true, metadata: { displayName: 'Mac Studio' } });
-        const readinessStore = await import('@/sync/domains/sessionHandoff/workspaceSyncEngineReadinessStore');
-        readinessStore.applyWorkspaceSyncEngineReadinessEvent({ serverId: homeA.id, machineId: 'machine_hub' }, {
-            engine: { state: 'ready' }, carrier: { state: 'ready' },
-        });
+        const hub = createMachineFixture({ id: 'machine_hub', active: true, metadata: {
+            ...createMachineFixture().metadata!, displayName: 'Mac Studio',
+        }, daemonState: workspaceSyncDaemonState(), daemonStateVersion: 1 });
+        machineListByServerIdState[homeA.id].push(hub);
+        allMachinesState.push(hub);
         const watchStatuses = vi.spyOn(workspaceOps, 'watchWorkspaceSyncStatuses');
         const onResolve = vi.fn();
         let chrome: CustomModalChromeConfig | null = null;
@@ -1934,12 +1935,7 @@ describe('SessionHandoffPickerModal', () => {
 
     it('enables Start when the omitted target daemon state opens at the same revision', async () => {
         const { buildUpdatedMachineFromSocketUpdate } = await import('@/sync/engine/machines/syncMachines');
-        const { applyWorkspaceSyncEngineReadinessEvent, resetWorkspaceSyncEngineReadinessStoreForTests } = await import(
-            '@/sync/domains/sessionHandoff/workspaceSyncEngineReadinessStore'
-        );
-        const ready = { engine: { state: 'ready' }, carrier: { state: 'ready' } } as const;
-        resetWorkspaceSyncEngineReadinessStoreForTests();
-        applyWorkspaceSyncEngineReadinessEvent({ serverId: homeA.id, machineId: 'machine_source' }, ready);
+        const ready = readyWorkspaceSync;
         const omitted = { daemonStateVersion: 4, daemonState: null, offlineDaemonStateOmitted: true };
         Object.assign(allMachinesState[0], omitted);
         Object.assign(machineListByServerIdState[homeA.id][0], omitted);
@@ -1958,7 +1954,7 @@ describe('SessionHandoffPickerModal', () => {
         }>;
         expect(start().props.accessibilityHint).toBe('workspaceSync.engine.checking');
 
-        const publish = async (version: number, readiness: Parameters<typeof applyWorkspaceSyncEngineReadinessEvent>[1]) => {
+        const publish = async (version: number, readiness: NonNullable<Parameters<typeof workspaceSyncDaemonState>[0]>) => {
             await act(async () => {
                 const update = await buildUpdatedMachineFromSocketUpdate({
                     machineUpdate: { machineId: 'machine_target', active: true,
@@ -1985,11 +1981,49 @@ describe('SessionHandoffPickerModal', () => {
             workspaceAction: expect.objectContaining({ kind: 'copy_once' }) }));
     });
 
+    it('can start from a retained Machine’s readiness when opening the picker later', async () => {
+        const ready = { engine: { state: 'ready' }, carrier: { state: 'ready' } } as const;
+        const withReadyEngine = (machine: Partial<Machine>) => createHydratedPlainMachineFixture({
+            id: machine.id!,
+            accountId: 'account-a',
+            machine: {
+                ...machine,
+                daemonStateVersion: 4,
+                daemonState: { status: 'running', workspaceSync: { v: 1, readiness: ready } },
+            },
+        });
+        await applyFixtureState();
+        const machines = [
+            ...allMachinesState.map(withReadyEngine),
+            ...Array.from({ length: 64 }, (_, index) => withReadyEngine({ id: `other-machine-${index}` })),
+        ];
+        storage.getState().applyMachines(machines, true, { sourceServerId: homeA.id, sourceAccountId: 'account-a' });
+        expect(storage.getState().machines.machine_target.daemonState?.workspaceSync?.readiness).toEqual(ready);
+
+        let chrome: CustomModalChromeConfig | null = null;
+        const onResolve = vi.fn();
+        const { SessionHandoffPickerModal } = await import('./SessionHandoffPickerModal');
+        const screen = await renderScreenBase(<SessionHandoffPickerModal onClose={vi.fn()} onResolve={onResolve}
+            setChrome={next => { chrome = next; }} sessionId="sess_1" sourceMachineId="machine_source" serverId={homeA.id} />);
+        try {
+            await act(async () => {
+                invokeTestInstanceHandler(screen.tree.findByType(MachineSelector), 'onSelect', machines[0]);
+                screen.changeTextByTestId('path-selection-list:header:input', '/home/target/happier');
+            });
+            const start = () => findElementByTestId(requireCardChrome(chrome).footer, 'session-handoff-start') as React.ReactElement<{
+                disabled: boolean; onPress: () => void; accessibilityHint?: string;
+            }>;
+            expect(start().props.disabled, start().props.accessibilityHint).toBe(false);
+            await act(async () => start().props.onPress());
+            expect(onResolve).toHaveBeenCalledWith(expect.objectContaining({ targetMachineId: 'machine_target' }));
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('uses daemon-state readiness and reports the exact projected engine failure', async () => {
-        const { applyWorkspaceSyncEngineReadinessEvent, resetWorkspaceSyncEngineReadinessStoreForTests } = await import(
-            '@/sync/domains/sessionHandoff/workspaceSyncEngineReadinessStore'
-        );
-        resetWorkspaceSyncEngineReadinessStoreForTests();
+        allMachinesState = allMachinesState.map(machine => ({ ...machine, daemonState: null }));
+        machineListByServerIdState[homeA.id] = allMachinesState;
         let chrome: CustomModalChromeConfig | null = null;
         const { SessionHandoffPickerModal } = await import('./SessionHandoffPickerModal');
         const screen = await renderScreen(<SessionHandoffPickerModal
@@ -2020,14 +2054,14 @@ describe('SessionHandoffPickerModal', () => {
             .toBe('workspaceSync.engine.checking');
 
         await act(async () => {
-            applyWorkspaceSyncEngineReadinessEvent({ serverId: homeA.id, machineId: 'machine_source' }, {
-                engine: { state: 'ready' },
-                carrier: { state: 'ready' },
-            });
-            applyWorkspaceSyncEngineReadinessEvent({ serverId: homeA.id, machineId: 'machine_target' }, {
-                engine: { state: 'unavailable', errorCode: 'engine_unavailable' },
-                carrier: { state: 'ready' },
-            });
+            const machines = storage.getState().machines;
+            storage.getState().applyMachines([
+                { ...machines.machine_source, daemonStateVersion: 2, daemonState: workspaceSyncDaemonState() },
+                { ...machines.machine_target, daemonStateVersion: 2, daemonState: workspaceSyncDaemonState({
+                    engine: { state: 'unavailable', errorCode: 'engine_unavailable' },
+                    carrier: { state: 'ready' },
+                }) },
+            ], false, { sourceServerId: homeA.id, sourceAccountId: 'account-a' });
         });
 
         startButton = findElementByTestId(requireCardChrome(chrome).footer, 'session-handoff-start');
@@ -2052,6 +2086,7 @@ describe('SessionHandoffPickerModal', () => {
             sessionId="sess_1" sourceMachineId="machine_source" serverId={homeA.id}
         />);
         expect(screen.findByTestId('session-handoff-retained-history')).toBeTruthy();
+        expect(screen.getTextContent()).toContain('errors.machineNotAnsweringNamed');
         expect(screen.getTextContent()).toContain('machineRequester.resumeElsewhere');
         // No machine row to pick, no Hand off to press, and the footer doesn't repeat the message.
         expect(screen.tree.findAllByType(MachineSelector)).toHaveLength(0);
@@ -2085,7 +2120,10 @@ describe('SessionHandoffPickerModal', () => {
                 const button = findElementByTestId(requireCardChrome(chrome).footer, 'session-handoff-start') as React.ReactElement<{ onPress: () => void }>;
                 await act(async () => { button.props.onPress(); });
             };
-            return { screen, onResolve, choose, start };
+            const blockedReason = () => findElementByTestId(
+                requireCardChrome(chrome).footer, 'session-handoff-start-blocked-reason',
+            ) as React.ReactElement<{ children: React.ReactNode }> | null;
+            return { screen, onResolve, choose, start, blockedReason };
         };
         beforeEach(() => {
             const metadata = { flavor: 'claude', machineId: 'machine_source', path: '~/projects/happier', homeDir: '/Users/tester' };
@@ -2093,14 +2131,18 @@ describe('SessionHandoffPickerModal', () => {
             sessionsState = [{ id: 'sess_1', encryptionMode: 'e2ee', metadata }];
         });
 
-        it('says before the move that the Agent goes on from a recap, and offers only what this move does', async () => {
+        it('offers file selection separately from continuing the Agent from a recap', async () => {
             shareMachine('machine_target');
             const { screen, onResolve, choose, start } = await open();
             expect(screen.findByTestId('session-handoff-goes-on-from-recap')).toBeNull();
             await choose('machine_target');
             expect(screen.findByTestId('session-handoff-goes-on-from-recap')).toBeTruthy();
             expect(screen.findByTestId('session-handoff-transfer-session-data')).toBeNull();
-            expect(screen.findByTestId('session-handoff-workspace-sync-mode-trigger')).toBeNull();
+            expect(screen.findByTestId('session-handoff-workspace-sync-mode-trigger')).toBeTruthy();
+            const menu = screen.tree.findAllByType(DropdownMenu)
+                .find(node => node.props.itemTrigger?.itemProps?.testID === 'session-handoff-workspace-sync-mode-trigger');
+            if (!menu) throw new Error('Expected the workspace mode control');
+            await act(async () => { invokeTestInstanceHandler(menu, 'onSelect', 'none'); });
             await start();
             expect(onResolve).toHaveBeenCalledWith(expect.objectContaining({ targetMachineId: 'machine_target', targetPath: '/home/there/happier',
                 stateTransfer: 'transfer', workspaceAction: { kind: 'none' } }));
@@ -2115,6 +2157,50 @@ describe('SessionHandoffPickerModal', () => {
             expect(screen.findByTestId('session-handoff-goes-on-from-recap')).toBeTruthy();
             await start();
             expect(onResolve).toHaveBeenCalledWith(expect.objectContaining({ targetMachineId: 'machine_target', workspaceAction: { kind: 'none' } }));
+            await screen.unmount();
+        });
+
+        it('offers the retained Session as a recap on the person’s own computer after access is withdrawn', async () => {
+            allMachinesState = allMachinesState.filter(machine => machine.id !== 'machine_source');
+            machineListByServerIdState[homeA.id] = allMachinesState;
+            const withdrawn = { ...sessionsByIdState.sess_1, active: false, lifecycleStateReason: 'machine_access_withdrawn' as const };
+            sessionsByIdState = { sess_1: withdrawn };
+            sessionsState = [withdrawn];
+            const { screen, onResolve, choose, start } = await open();
+            await act(async () => {
+                storage.setState(state => ({
+                    machineListStatusByServerId: { ...state.machineListStatusByServerId, [homeA.id]: 'idle' },
+                }));
+            });
+
+            await choose('machine_target');
+            expect(screen.findByTestId('session-handoff-goes-on-from-recap')).toBeTruthy();
+            expect(screen.findByTestId('session-handoff-workspace-sync-mode-trigger')).toBeNull();
+            await start();
+            expect(onResolve).toHaveBeenCalledWith(expect.objectContaining({ targetMachineId: 'machine_target', targetPath: '/home/there/happier',
+                stateTransfer: 'transfer', workspaceAction: { kind: 'none' } }));
+            await screen.unmount();
+        });
+
+        it('keeps a move unavailable when the Session’s transcript links disagree', async () => {
+            shareMachine('machine_target');
+            const link = {
+                v: 1, machineId: 'machine_source', remoteSessionId: 'conversation',
+                source: { kind: 'claudeConfig', configDir: '/Users/tester/.claude' },
+            };
+            // Use the layout-0 row before a modern owner projection has landed.
+            sessionsByIdState = {};
+            sessionsState[0].metadata = {
+                ...sessionsState[0].metadata,
+                externalSessionV1: { ...link, agentId: 'claude' },
+                directSessionV1: { ...link, providerId: 'claude', remoteSessionId: 'other-conversation' },
+            };
+            const { screen, onResolve, choose, start, blockedReason } = await open();
+            await choose('machine_target');
+            expect(screen.findByTestId('session-handoff-goes-on-from-recap')).toBeNull();
+            expect(blockedReason()?.props.children).toBe('session.agentContinuation.handedOver.unavailableSource');
+            await start();
+            expect(onResolve).not.toHaveBeenCalled();
             await screen.unmount();
         });
 

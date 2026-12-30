@@ -46,6 +46,7 @@ In 0.3 development source, the same Agent picker rules apply to the composer, Ne
 - Opening the picker reads the machine's Agents if nothing has read them yet; an Agent whose readiness has not been reported yet is not blocked.
 - **Get a second opinion**, **Discuss this answer**, and Workflow participant inputs list your existing Sessions, Bots, and people. Choose **Add an agent** (or **Add agent**) to configure a new participant with the same chips as a new Session plus a **Where** chip for machine and folder.
   If the picker opens from a Session, the new participant starts with that Session's machine and folder when available. Choosing the participant adds it to the selection. **Change** reopens its setup.
+- When starting a fresh reviewer, adding a Discussion agent, or asking for a second opinion in 0.3 development, choose a saved setup under **Roles** or **Presets** in the participant picker. The list shows setups available for the job. See [second opinions](/organize/discussions#get-a-second-opinion-on-an-answer) and [recurring Reviews](/extras/automations#automations-on-roles-and-presets).
 - Where work can follow its enclosing Session (such as a Session's roles), the picker also offers **Same as session**.
 - When nothing is chosen, a new Session starts on the Agent you used last if available, otherwise your default Agent (preferring one ready on the machine). Switching a running Session to another Agent starts it on your default model for that Agent (**Settings → Agents**), matching the default used by child runs when no model is named.
 
@@ -211,6 +212,7 @@ The unreleased model-picker integration separates a source's browsing visibility
 The unreleased child-session integration lets an attached delegate, plan, review, or conversation inherit the model and source currently running in its parent session:
 
 - A pending model change does not become the child's choice.
+- A Run that names a Connected Account pool can leave the model blank, even when it uses a different Agent from the parent Session. The selected pool member supplies the sign-in for that Agent. A shared Team account runs the chosen Agent on a model the share offers.
 - Choosing an explicit model or native CLI settings overrides inheritance, as do model choices in a Workflow definition or role. A role's model keeps the exact Provider connection it was chosen from; a role saved without one runs natively unless started directly from a Session running the same Agent on a connection, which it then reuses.
 - Inheritance is built into ordinary child launch admission in 0.3 development (mixed 0.2/0.3 operation is unsupported). Unavailable applied state never falls back to Account defaults.
 - If you choose another Agent whose inherited model/source cannot be admitted, the launcher asks you to use its Account default, pick an exact model, or cancel without starting it.
@@ -225,6 +227,8 @@ In unreleased 0.3 development, a Team Connected account or Pool used through Hap
 An observed model list replaces static declarations, including when a successful observation returns no models. Without an observation, the static fallback is labeled **Not checked**. Route readiness alone does not verify Account entitlement or a successful model request. Experimental Team Agent/model pairings show an **Experimental** badge and require no confirmation from either the credential owner or the recipient; hard incompatibility and ordinary access checks still apply. See [Shared credentials for a Team](/accounts/team-credentials#model-discovery-in-03-development) for delivery choices and limits.
 
 If a Team share removes the selected model, the Session refuses the next turn that needs admission under the changed share. In the Session, open **Choose model** and select a model the share still permits.
+
+On a computer with Restricted access, and on someone else’s computer if your Account is encrypted, start a new Session to switch to a different directly shared Team credential. A refused switch keeps the current Session’s model and your draft.
 
 ## Troubleshooting
 

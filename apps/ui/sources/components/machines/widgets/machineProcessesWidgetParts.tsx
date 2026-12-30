@@ -53,7 +53,7 @@ export function readMachineProcessesWidgetFreshness(
 ): MachineWidgetFreshness {
   const answer = readMachineProcessesWidgetAnswer(processes);
   if (online === false) return { kind: 'offline', ...(answer ? { heldAt: answer.capturedAtMs } : {}) };
-  if (online === null) return { kind: 'live' };
+  if (online === null) return answer ? { kind: 'stale', at: answer.capturedAtMs } : { kind: 'live' };
   return processes.heldCaptureAtMs !== null
     ? { kind: 'stale', at: processes.heldCaptureAtMs }
     : { kind: 'live' };

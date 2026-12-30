@@ -245,6 +245,38 @@ describe('saved My work views edited on two devices', () => {
 });
 
 describe('shared entity Space presentation through real settings Actions and HTTP persistence', () => {
+    it('preserves Reviews search through the first settings read and clears it when selecting another Space', async () => {
+        const saved = { ...createDefaultCollectionSpaceV1('review'), id: 'release', name: 'Release' };
+        const settings = settingsParse({
+            collectionSpacesEnabled: true,
+            collectionSpacesV1: { v: 1, spaces: [saved] },
+        });
+        const account = await createSecretSettingsTestHarness({ settings });
+        try {
+            // Hold the real settings read at the storage ingress while the Review draft already accepts search.
+            storage.setState({ settingsVersion: null });
+            const hook = await renderHook(() => useCollectionSpaceFilter('review', {
+                lifetime: useActiveServerAccountScopeLifetime(),
+                defaultName: 'All',
+                defaultFilter: DEFAULT_REVIEW_LIST_FILTER_V1,
+            }));
+            expect(hook.getCurrent().spacesReady).toBe(false);
+            await act(async () => { hook.getCurrent().setSearchQuery('typed before settings'); });
+            expect(hook.getCurrent().searchQuery).toBe('typed before settings');
+            const selection = hook.getCurrent().selectedSpaceId;
+            await act(async () => { account.replaceSettings(settings, { version: 2 }); });
+            expect(hook.getCurrent().spacesReady).toBe(true);
+            expect(hook.getCurrent().selectedSpaceId).toBe(selection);
+            expect(hook.getCurrent().searchQuery).toBe('typed before settings');
+            await act(async () => { selectCollectionSpace(account.scope, 'review', saved.id); });
+            expect(hook.getCurrent().selectedSpaceId).toBe(saved.id);
+            expect(hook.getCurrent().searchQuery).toBe('');
+        } finally {
+            standardCleanup();
+            await account.dispose();
+        }
+    });
+
     it('persists a filtered Review space across remount and updates its membership mode', async () => {
         const mounted = await mountEntity({ kind: 'review', defaultFilter: DEFAULT_REVIEW_LIST_FILTER_V1,
             narrowed: { state: 'failed' }, registry: reviewListFilterFieldsV1,

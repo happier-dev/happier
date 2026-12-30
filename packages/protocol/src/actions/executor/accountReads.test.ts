@@ -206,6 +206,20 @@ describe('What a guest\'s work may read', () => {
       actionCaller: { kind: 'workflowRun', runId: 'run', authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'safe-yolo' } } }))).toMatchObject(refusal);
   });
 
+  it('limits a plural Review list requested by a guest to this Session and those it leads', async () => {
+    const page = { items: [], cursor: null };
+    const reads: unknown[] = [];
+    const { executor } = home({ homeDomainAction: async ({ input }) => { reads.push(input); return page; } });
+    const context = turnOf('guest');
+    const admitted = { sourceSessionIds: ['session', 'child'] };
+    expect(readActionAccountReadRefusalV1('reviews.list', admitted, context)).toBeNull();
+    expect(await executor.execute('reviews.list', admitted, context)).toEqual({ ok: true, result: page });
+    expect(await executor.execute('reviews.list', { sourceSessionIds: ['session', 'private'] }, context)).toMatchObject(refusal);
+    expect(await executor.execute('reviews.list', { ...admitted, spaceId: 'space', spaceMembershipMode: 'filter_or_manual' }, context)).toMatchObject(refusal);
+    expect(await executor.execute('reviews.list', { sourceSessionId: 'session', spaceId: 'space' }, context)).toMatchObject(refusal);
+    expect(reads).toEqual([expect.objectContaining(admitted)]);
+  });
+
   it('opens a Review of this Session or one it leads', async () => {
     const review = (sourceSessionId: string | null) => ({ review: { reviewId: 'review', projectSourceId: null, workflowId: null, subjectKind: 'comparison',
       sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2, sourceSessionId,

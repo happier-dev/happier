@@ -62,6 +62,8 @@ export type InboxCountSource = Readonly<{
     machineSignInItems?: ArrayLike<unknown>;
     machineReachabilityEntries?: ArrayLike<unknown>;
     friendRequests: ArrayLike<unknown>;
+    /** The open Inbox's rows that stand for several Sessions held up by one computer or one signed-out account. */
+    sharedCauses?: InboxModel['sharedCauses'];
     sessionPresentation: Readonly<{ sessionsNeedingAttention: ArrayLike<unknown>; readySessions: ArrayLike<unknown> }>;
     /** `failureNewsRunIds`: a failed Run nobody opened yet is an update, as its Inbox row says, not a request. */
     workflowAttention: Readonly<{ runIds: readonly string[]; failureNewsRunIds?: readonly string[] }>;
@@ -80,7 +82,8 @@ export type InboxNeedsYouKinds = Readonly<{
 export function countInboxNeedsYouByKind(model: InboxCountSource & Readonly<{ items: readonly InboxItem[] }>): InboxNeedsYouKinds {
     let approvals = model.openApprovals.length;
     let decisions = 0;
-    let blocked = 0;
+    // A signed-out account's row stands for the failures it holds; a computer's row stands for stalls, which count nowhere.
+    let blocked = model.sharedCauses?.filter(cause => cause.kind === 'account').length ?? 0;
     let alerts = 0;
     for (const item of model.items) {
         if (item.source.kind === 'approval' || !isInboxNeedsYouItem(item)) continue;
@@ -154,7 +157,8 @@ export function countInbox(model: InboxCountSource): number {
 }
 
 /** Whether the "Needs you" view draws any row, counted or parked: its empty state waits for none. */
-export function hasInboxNeedsYouRows(model: Pick<InboxModel, 'workGroups'> & InboxCountSource): boolean {
+export function hasInboxNeedsYouRows(model: Pick<InboxModel, 'workGroups' | 'sharedCauses'> & InboxCountSource): boolean {
+    if (model.sharedCauses.length > 0) return true;
     if (model.items) return model.items.some(isInboxNeedsYouItem) || countInboxNeedsYou(model) > 0;
     return model.workGroups.length > 0 || countInboxNeedsYou(model) > 0;
 }

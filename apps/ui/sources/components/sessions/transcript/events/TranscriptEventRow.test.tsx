@@ -64,6 +64,27 @@ installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 
 describe('TranscriptEventRow', () => {
+    it('localizes a saved model fallback retained in the conversation', async () => {
+        const message = 'Retired is no longer available. Using Active.';
+        const raw = RawRecordSchema.parse({
+            role: 'agent', content: { type: 'event', id: 'model-fallback', data: {
+                type: 'message', message, savedModelFallbackV1: { requested: 'Retired', active: 'Active' },
+            } },
+        });
+        const event = normalizeRawMessage('model-fallback', null, 1000, raw);
+        if (event?.role !== 'event') throw new Error('Missing saved model fallback');
+        await preloadTranslationsForSettings('es');
+        setPreferredLanguageFromSettings('es');
+        try {
+            const screen = await renderScreen(<TranscriptEventRow event={event.content} />);
+            expect(screen.getTextContent()).toContain(t('message.savedModelFallback', { requested: 'Retired', active: 'Active' }));
+            expect(screen.getTextContent()).not.toContain(message);
+            await screen.unmount();
+        } finally {
+            setPreferredLanguageFromSettings(null);
+        }
+    });
+
     it('presents a retained user-stopped turn through the existing event row', async () => {
         const normalized = normalizeRawMessage('stop', null, 1000, {
             role: 'agent', content: { type: 'acp', agentId: 'opencode', data: { type: 'turn_cancelled', id: 'turn', cause: 'user' } },
@@ -147,12 +168,12 @@ describe('TranscriptEventRow', () => {
         {
             reason: 'access_only_expired',
             cause: 'The sign-in lent to this session expired.',
-            nextStep: 'Stop the session, then send a message',
+            nextStep: 'Reconnect in Connected Accounts, then send a message',
         },
         {
             reason: 'provider_access_withdrawn',
             cause: 'The provider ended the sign-in lent to this session.',
-            nextStep: 'Reconnect in Connected Accounts, then stop the session and send a message',
+            nextStep: 'In Connected Accounts, choose or allow the account again, then send a message',
         },
     ])('shows the cause and recovery step when a lent sign-in ends ($reason)', async ({ reason, cause, nextStep }) => {
         for (const includeDiagnostic of [false, true]) {
@@ -168,9 +189,6 @@ describe('TranscriptEventRow', () => {
             try {
                 expect(screen.getTextContent()).toContain(cause);
                 expect(screen.getTextContent()).toContain(nextStep);
-                if (reason === 'access_only_expired') {
-                    expect(screen.getTextContent()).not.toContain('Reconnect');
-                }
             } finally {
                 await screen.unmount();
             }
@@ -474,6 +492,25 @@ describe('TranscriptEventRow', () => {
         // Explicit UI links go through the links.openExternal Action policy.
         await vi.waitFor(() => expect(JSON.stringify(executeDefaultAction.mock.calls)).toContain(JSON.stringify(url)));
         expect(JSON.stringify(executeDefaultAction.mock.calls)).toContain('links.openExternal');
+    });
+
+    it('opens a web address in a retained transcript notice', async () => {
+        executeDefaultAction.mockReset().mockResolvedValue({ ok: true, result: { status: 'opened' } });
+        const url = 'https://example.com/build/123';
+        const raw = RawRecordSchema.parse({ role: 'agent', content: { id: 'notice', type: 'event',
+            data: { type: 'message', message: `Notice: Build results at ${url}.` } } });
+        const normalized = normalizeRawMessage('notice', null, 1000, raw);
+        if (normalized?.role !== 'event') throw new Error('Expected the retained notice event');
+        const screen = await renderScreen(<TranscriptEventRow event={normalized.content} />);
+
+        expect(screen.getTextContent()).toContain('Notice: Build results at');
+        expect(screen.getTextContent()).toContain(url);
+        const link = screen.findAll((node) => typeof node.type === 'string' && node.props.href === url)[0];
+        expect(link).toBeDefined();
+        await act(async () => { link.props.onPress({ preventDefault() {} }); });
+        await vi.waitFor(() => expect(executeDefaultAction).toHaveBeenCalledWith(
+            'links.openExternal', { url }, expect.objectContaining({ surface: 'ui' }),
+        ));
     });
 
     it('does not offer terminal composer clearing when the transcript row has no session id', async () => {
@@ -992,19 +1029,22 @@ describe('TranscriptEventRow', () => {
         expect(serialized).not.toContain(t('message.unknownEvent'));
     });
 
-    it('O1: renders connected-service-account-switch-deferral events without falling back to Unknown event', async () => {
+    it.each([
+        { policy: 'defer_until_turn_boundary', label: t('message.connectedServiceSwitchDeferred') },
+        { policy: 'defer_until_idle', label: t('message.connectedServiceSwitchDeferredIdle') },
+    ] as const)('renders the waiting notice for $policy', async ({ policy, label }) => {
         const deferred = await renderScreen(
             <TranscriptEventRow
                 event={{
                     type: 'connected-service-account-switch-deferral',
-                    policy: 'defer_until_idle',
-                    awaitingBoundary: false,
+                    policy,
+                    awaitingBoundary: policy === 'defer_until_turn_boundary',
                     timeoutMs: 60_000,
                 }}
             />,
         );
         expect(deferred.findByProps({ testID: 'transcript-event-connected-service-account-switch-deferral' })).toBeTruthy();
-        expect(JSON.stringify(deferred.tree.toJSON())).not.toContain('Unknown event');
+        expect(deferred.getTextContent()).toContain(label);
     });
 
     it('O1: renders connected-service-account-switch-deferral-completed events without falling back to Unknown event', async () => {
@@ -1013,12 +1053,12 @@ describe('TranscriptEventRow', () => {
                 event={{
                     type: 'connected-service-account-switch-deferral-completed',
                     policy: 'defer_until_turn_boundary',
-                    reason: 'turn_boundary_reached',
+                    reason: 'completed_at_boundary',
                 }}
             />,
         );
         expect(completed.findByProps({ testID: 'transcript-event-connected-service-account-switch-deferral-completed' })).toBeTruthy();
-        expect(JSON.stringify(completed.tree.toJSON())).not.toContain('Unknown event');
+        expect(completed.getTextContent()).toContain(t('message.connectedServiceSwitchDeferralCompleted'));
 
         const cancelled = await renderScreen(
             <TranscriptEventRow
@@ -1029,7 +1069,7 @@ describe('TranscriptEventRow', () => {
             />,
         );
         expect(cancelled.findByProps({ testID: 'transcript-event-connected-service-account-switch-deferral-completed' })).toBeTruthy();
-        expect(JSON.stringify(cancelled.tree.toJSON())).not.toContain('Unknown event');
+        expect(cancelled.getTextContent()).toContain(t('message.connectedServiceSwitchDeferralCancelled'));
     });
 
     it('O1: renders connected-service-account-switch-deferral-superseded events without falling back to Unknown event', async () => {

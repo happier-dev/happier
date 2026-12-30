@@ -19,6 +19,7 @@ import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugin
 
 import { publishHomeGovernanceChangedInTx } from '@/app/home/governance/governanceChanges';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
 import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE } from '@/app/teams/memberships/effectiveMembership';
 import { teamOwnsComputeProviderInTx } from '@/app/sandboxes/homeComputeProviderStorage';
 import { extractHostedSandboxProviderResourceId, recordHostedSandboxResourceInTx, settleLoadedHostedSandboxLeaseInTx } from '@/app/sandboxes/sandboxLedger';
@@ -67,6 +68,7 @@ function hostedTeardownCopyDataKeyStoragePath(row: HostedTeardownCopyKeyScope): 
  * computer, and nothing else: never make one, start a Run or rewrite the report. Its name is the stored one, from when it only deleted.
  */
 export function sealHostedTeardownCopyDataKey(row: HostedTeardownCopyKeyScope, copyDataKey: Uint8Array): string {
+    if (isHappierCloudCredentialDeployment()) throw new ManagedMachineError('broker_operation_unavailable');
     if (!(copyDataKey instanceof Uint8Array) || copyDataKey.length !== HOSTED_TEARDOWN_COPY_DATA_KEY_BYTES) {
         throw new ManagedMachineError('invalid_request');
     }
@@ -79,6 +81,8 @@ export function sealHostedTeardownCopyDataKey(row: HostedTeardownCopyKeyScope, c
 }
 
 function openHostedTeardownCopyDataKey(row: HostedTeardownCopyKeyScope, sealed: string): Uint8Array | null {
+    // Clean-up goes over many rows: one that can't be opened must not stop the others.
+    if (isHappierCloudCredentialDeployment()) return null;
     try {
         const encrypted = new Uint8Array(decodeBase64(sealed));
         const opened = decryptBytes(hostedTeardownCopyDataKeyStoragePath(row), encrypted);
@@ -200,6 +204,7 @@ export async function settleActiveHostedSandboxLeaseForMachineInTx(
         managedMachineId: string;
         endedAt: Date;
         activeStatus: 'settled' | 'hibernated';
+        confirmedAbsent?: true;
         confirmedProviderResource?: JsonValue;
     }>,
 ): Promise<void> {
@@ -225,6 +230,7 @@ export async function settleActiveHostedSandboxLeaseForMachineInTx(
         fenceToken: lease.fenceToken,
         endedAt: input.endedAt,
         status: lease.status === 'running' ? input.activeStatus : 'failed',
+        confirmedAbsent: input.confirmedAbsent,
     }, { skipReadback: true });
 }
 
@@ -239,6 +245,20 @@ async function destroyPrivateHostedPresetMachine(row: StoredManagedMachine, io: 
         managedMachineId: row.id, endedAt, activeStatus: 'settled', confirmedProviderResource: result.providerResource,
     }));
 
+    return await reportHostedPresetProviderAbsence(row, endedAt);
+}
+
+/** Apply a definitive absence through the managed deletion owner without issuing a second provider effect. */
+export async function reportHostedPresetProviderAbsence(row: StoredManagedMachine, endedAt: Date): Promise<boolean> {
+    if (row.allocation === 'confirmed-absent') return true;
+    if (row.allocation === 'unsubmitted') {
+        const { machine } = await cancelManagedCreation({ actorAccountId: row.custodianAccountId,
+            input: { homeId: row.homeId, managedId: row.id, expectedIntentRevision: row.intentRevision },
+        }, { admittedCreationRecovery: true, onlyIfUnsubmitted: true });
+        return machine.allocation === 'confirmed-absent';
+    }
+    const snapshot = ManagedMachinePresetStoredContentV1Schema.safeParse(readStoredOpaquePresetLaunch(row.launch).content);
+    if (!snapshot.success || snapshot.data.t !== 'encrypted') return false;
     const target = { homeId: row.homeId, managedId: row.id };
     const alreadyDeleting = row.desired === 'delete' && row.desiredWhen === 'now';
     const requestId = alreadyDeleting ? readManagedCurrentRequestId(row) : 'hosted-account-erasure-' + row.id;
@@ -444,14 +464,15 @@ export class HostedMachineGoneError extends ManagedMachineNativeRefusal {
 
 /**
  * Records a computer its provider no longer has the way a confirmed Delete does, so nothing asks for it again.
- * A Run that still waited for it is let go first, to get another computer.
+ * An ordinary Run that still waited for it is let go first, to get another computer.
  */
 export async function settleGoneHostedMachine(managedId: string, io: CleanupIO & Readonly<{
     destroyHostedMachine?: (row: StoredManagedMachine, io: CleanupIO) => Promise<boolean>;
-}>): Promise<Readonly<{ settled: boolean; waitingRunId?: string }>> {
+}>): Promise<Readonly<{ settled: boolean; waitingRunId?: string; releasedPoolMachine?: StoredManagedMachine }>> {
     const released = await inTx(async tx => {
         const row = await tx.managedMachine.findUnique({ where: { id: managedId } });
         if (!row || row.archivedAt !== null) return null;
+        if (readManagedAdmissionState(row.admittedInput).workflowRunId) return { row, waitingRunId: row.admittedActionRequestId };
         const waiting = await tx.automationRun.count({ where: { id: row.admittedActionRequestId, state: 'queued',
             claimedByMachineId: null, assignments: { none: {} } } }) === 1;
         const nextRequestId = randomUUID();
@@ -465,7 +486,8 @@ export async function settleGoneHostedMachine(managedId: string, io: CleanupIO &
     const run = waitingRunId === undefined ? {} : { waitingRunId };
     if (row.allocation === 'confirmed-absent') return { settled: true, ...run };
     try {
-        return { settled: await (io.destroyHostedMachine ?? destroyHostedPresetMachine)(row, io), ...run };
+        const settled = await (io.destroyHostedMachine ?? destroyHostedPresetMachine)(row, io);
+        return { settled, ...run, ...(settled && row.machinePoolId ? { releasedPoolMachine: row } : {}) };
     } catch (error) {
         // Another Run took it in between: that one finds it gone as well and settles it.
         const current = await db.managedMachine.findUnique({ where: { id: managedId }, select: { admittedActionRequestId: true } });
@@ -605,7 +627,7 @@ export async function readAccountErasureBrokerOperationsInTx(tx: Tx, accountId: 
         },
         select: { id: true, homeId: true, custodianAccountId: true, admittedActionRequestId: true, admittedInput: true },
     });
-    return rows.map(row => readPrivateProvisionLifecycleRequest(row, 'cleanup'));
+    return rows.map(row => ({ managedId: row.id, request: readPrivateProvisionLifecycleRequest(row, 'cleanup') }));
 }
 
 async function providerErasureBlocksResume(managedMachineId: string, erasingAccountId: string): Promise<boolean> {

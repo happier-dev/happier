@@ -1,5 +1,7 @@
 import { constants } from 'node:fs';
-import { open, realpath } from 'node:fs/promises';
+import { lstat, open, realpath, stat } from 'node:fs/promises';
+import { isPluginError, isPluginErrorData, PluginError } from '@happier-dev/plugin-sdk/errors';
+import type { DatabaseDescriptorV1, DatabaseOperationResultV1 } from '@happier-dev/plugin-sdk/database';
 
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
@@ -9,7 +11,7 @@ import { authorizeFilesystemPathWithinRoot, resolveNativeFilesystemPathForAuthor
 import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
 import { DEFAULT_JSONL_FOLLOW_POLICY } from '@/api/session/fileBackedTranscripts/jsonl/followPolicy';
 import type { FilesystemAccessPolicy } from './accessPolicy/filesystemAccessPolicy';
-import { assertFilesystemEffectCurrent, type FilesystemEffectAdmission } from './accessPolicy/filesystemEffectAdmission';
+import { assertFilesystemEffectCurrent, closeFilesystemEffectAfterResult, type FilesystemEffectAdmission, type FilesystemEffectPlacement } from './accessPolicy/filesystemEffectAdmission';
 import {
   authorizeExactAllowedReadFile,
   type ExactAllowedReadFile,
@@ -20,6 +22,8 @@ import { FilesystemReadFileInputSchema } from '@happier-dev/protocol/actions/fil
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { readFileRange } from './readFileRange';
+import type { FilesystemEffectChannel } from './filesystemEffectChannel';
+import { reportRequesterMaterialCleanupFailure } from '@/daemon/connectedServices/purposeBindings/requesterMaterialCleanupFailure';
 
 // Darwin's <sys/fcntl.h> flag rejects symlinks in every component at open time.
 // Node does not expose it in fs.constants.
@@ -64,6 +68,14 @@ export async function readNativeMemberTranscript(
   }
 }
 
+type SessionFileReader = NonNullable<import('@happier-dev/plugin-sdk').DatabaseEnginesServiceV1['readSessionFile']>;
+export type ResolveRequesterSessionFile = (input: Readonly<{
+  read: Parameters<SessionFileReader>[0];
+  context: RpcActionExecutorContext;
+  requesterAccountId: string;
+  signal: AbortSignal;
+}>) => ReturnType<SessionFileReader>;
+
 type ReadFileRequest = Readonly<{ rootPath?: string; path: string; offset?: number; length?: number }>;
 
 type ReadFileResponse =
@@ -78,6 +90,125 @@ export type ReadFileHandlerDeps = Readonly<{
   effectAdmission?: FilesystemEffectAdmission;
 }>;
 
+function authorizeRootedRead(path: string, rootPath: string, deps: ReadFileHandlerDeps) {
+  return authorizeFilesystemPathWithinRoot({ targetPath: path, rootPath,
+    defaultDirectory: deps.workingDirectory, accessPolicy: deps.accessPolicy,
+    additionalAllowedDirs: deps.getAdditionalAllowedReadDirs() });
+}
+
+function readFileFailure(error: unknown) {
+  const errorCode = readRpcErrorCode(error) ?? (error instanceof Error && 'code' in error
+    && typeof error.code === 'string' ? error.code : undefined);
+  return { success: false as const, error: error instanceof Error ? error.message : 'Failed to read file',
+    ...(errorCode ? { errorCode } : {}) };
+}
+
+/** A local native reader needs the canonical filename, plus read admission for the files SQLite opens beside it. */
+async function admitLocalSqliteFileRead(path: string, rootPath: string, deps: ReadFileHandlerDeps, signal?: AbortSignal) {
+  async function admitFile(candidate: string) {
+    signal?.throwIfAborted();
+    const admitted = authorizeRootedRead(candidate, rootPath, deps);
+    if (!admitted.valid) throw new PluginError({ code: admitted.errorCode, message: admitted.error });
+    const stats = await stat(admitted.resolvedPath);
+    if (stats.isDirectory()) throw new PluginError({ code: 'access_denied', message: 'Path is a directory' });
+    if (!stats.isFile()) throw new PluginError({ code: 'access_denied' });
+    const file = await open(admitted.resolvedPath, constants.O_RDONLY | constants.O_NONBLOCK);
+    try {
+      return await realpath(admitted.resolvedPath);
+    } finally {
+      await closeFilesystemEffectAfterResult(() => file.close());
+    }
+  }
+
+  try {
+    const canonicalPath = await admitFile(path);
+    for (const suffix of ['-wal', '-shm', '-journal']) {
+      const companion = canonicalPath + suffix;
+      const present = await lstat(companion).then(() => true, error => {
+        if (readFileFailure(error).errorCode === 'ENOENT') return false;
+        throw error;
+      });
+      if (present) await admitFile(companion);
+    }
+    signal?.throwIfAborted();
+    return canonicalPath;
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (error instanceof PluginError) throw error;
+    const failure = readFileFailure(error);
+    throw new PluginError({ code: failure.errorCode ?? 'access_denied', message: failure.error });
+  }
+}
+
+type SessionSqliteRead = Readonly<{
+  read: Parameters<SessionFileReader>[0];
+  placement: DatabaseDescriptorV1['placement'];
+  rootPath: string;
+}>;
+
+/** Read and open in the same Files process, including when that process is the member's. */
+export async function executeLocalSessionSqliteRead(input: SessionSqliteRead, deps: ReadFileHandlerDeps, signal?: AbortSignal) {
+  const { read, rootPath, placement } = input;
+  if (read.input.target.kind !== 'session_file') throw new PluginError({ code: 'database_target_unavailable' });
+  const path = await admitLocalSqliteFileRead(read.input.target.path, rootPath, deps, signal);
+  const { executeAdmittedSessionSqliteRead } = await import('@happier-dev/plugins-database-workbench/daemon');
+  return executeAdmittedSessionSqliteRead(read, { path, placement, signal, onCleanupFailure: () => reportRequesterMaterialCleanupFailure() });
+}
+
+/** Preserve the Files refusal over the private native worker's result frame. */
+export async function executeNativeSessionSqliteRead(input: SessionSqliteRead, deps: ReadFileHandlerDeps, signal?: AbortSignal) {
+  try {
+    return { result: await executeLocalSessionSqliteRead(input, deps, signal) };
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (isPluginError(error)) return { failure: error.data };
+    throw error;
+  }
+}
+
+export const resolveLocalSessionSqliteFile = async (input: Parameters<ResolveRequesterSessionFile>[0], deps: ReadFileHandlerDeps & Readonly<{
+  effectAdmission: FilesystemEffectAdmission;
+  placement: SessionSqliteRead['placement'];
+  readWorkspace: () => ReturnType<typeof import('@/session/machineControlLocality').readOwnSessionMachineWorkspace>;
+  openNative: (placement: Extract<FilesystemEffectPlacement, { kind: 'native' }>) => Promise<FilesystemEffectChannel>;
+}>): ReturnType<ResolveRequesterSessionFile> => {
+  const { read, context, signal } = input;
+  const target = read.input.target;
+  const { runWithWorkspaceSource, selectWorkspaceSource, workspaceTargetUnavailable } = await import('@/workspaces/source/workspaceSource');
+  if (target.kind !== 'session_file') throw workspaceTargetUnavailable();
+  const workspace = await deps.readWorkspace();
+  if (!workspace) throw workspaceTargetUnavailable();
+  const { resolveSessionTargetWorkspace } = await import('@/daemon/sessions/sessionTargetWorkspaces');
+  const source = await selectWorkspaceSource({ sessionId: target.sessionId, rootPath: workspace.rootPath, workspace: workspace.workspace },
+    resolveSessionTargetWorkspace, async () => workspace);
+  if (source.kind !== 'local') throw workspaceTargetUnavailable();
+  const request = { read, rootPath: workspace.rootPath, placement: deps.placement };
+
+  const execution = await deps.effectAdmission.resolveActionEffectPlacement?.({ ...context, signal });
+  if (!execution) throw workspaceTargetUnavailable();
+  if (execution.kind === 'unavailable') {
+    const { errorCode, error, details } = execution.failure;
+    throw new PluginError({ code: errorCode, message: error, details });
+  }
+  let result: DatabaseOperationResultV1;
+  if (execution.kind === 'daemon') {
+    result = await runWithWorkspaceSource(source, () => executeLocalSessionSqliteRead(request, deps, signal));
+  } else {
+    const channel = await deps.openNative(execution);
+    try {
+      const response = await channel.request({ kind: 'session.sqlite.read', ...request });
+      if (response && typeof response === 'object' && 'failure' in response && isPluginErrorData(response.failure)) {
+        throw new PluginError(response.failure);
+      }
+      const { DatabaseOperationResultV1Schema } = await import('@happier-dev/plugin-sdk/database');
+      result = DatabaseOperationResultV1Schema.parse(response && typeof response === 'object' && 'result' in response ? response.result : undefined);
+    } finally {
+      await closeFilesystemEffectAfterResult(channel.dispose, context.actionRequestId);
+    }
+  }
+  return result;
+};
+
 async function readFileForRpc(data: ReadFileRequest | undefined, deps: ReadFileHandlerDeps, context?: RpcActionExecutorContext): Promise<ReadFileResponse> {
   // Rootless predecessor reads retain their policy and exact-file grants below;
   // the same current schema owns byte-range admission for both RPC carriers.
@@ -90,9 +221,7 @@ async function readFileForRpc(data: ReadFileRequest | undefined, deps: ReadFileH
   logger.debug('Read file request:', path);
   const validation = data?.rootPath === undefined
     ? validatePath(path, deps.workingDirectory, deps.getAdditionalAllowedReadDirs(), deps.accessPolicy)
-    : authorizeFilesystemPathWithinRoot({ targetPath: path, rootPath: data.rootPath,
-      defaultDirectory: deps.workingDirectory, accessPolicy: deps.accessPolicy,
-      additionalAllowedDirs: deps.getAdditionalAllowedReadDirs() });
+    : authorizeRootedRead(path, data.rootPath, deps);
   let resolvedPath: string;
   if (validation.valid) {
     resolvedPath = validation.resolvedPath;
@@ -147,10 +276,7 @@ async function readFileForRpc(data: ReadFileRequest | undefined, deps: ReadFileH
     return { success: true, content: buffer.toString('base64') };
   } catch (error) {
     logger.debug('Failed to read file:', error);
-    const errorCode = readRpcErrorCode(error) ?? (error instanceof Error && 'code' in error
-      && typeof error.code === 'string' ? error.code : undefined);
-    return { success: false, error: error instanceof Error ? error.message : 'Failed to read file',
-      ...(errorCode ? { errorCode } : {}) };
+    return readFileFailure(error);
   }
 }
 

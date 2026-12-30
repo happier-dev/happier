@@ -279,6 +279,30 @@ export const SetupBlockGrid = React.memo(function SetupBlockGrid(props: Readonly
         if (controlled) reportOpen(null);
     }, [controlled, finishClose, orphaned, reportOpen]);
 
+    // A new width concerns the open panel only, so it leaves the tiles as they are.
+    const tiles = React.useMemo(() => (
+        <View onLayout={onGridLayout}>
+            <CardGrid columns={props.columns}>
+                {props.items.map((item) => (
+                    <CardGridCell key={item.id} span={item.span}>
+                        <MorphSlot
+                            testID={`${props.testID}.slot.${item.id}`}
+                            role={open === null ? 'rest' : open.id === item.id ? 'origin' : 'covered'}
+                            clock={clock}
+                            tracks={tracks}
+                            slotRef={(node) => {
+                                if (node) slotRefs.current.set(item.id, node);
+                                else slotRefs.current.delete(item.id);
+                            }}
+                        >
+                            {item.renderTile({ open: () => openItem(item.id) })}
+                        </MorphSlot>
+                    </CardGridCell>
+                ))}
+            </CardGrid>
+        </View>
+    ), [clock, onGridLayout, open, openItem, props.columns, props.items, props.testID, tracks]);
+
     return (
         <Animated.View
             ref={containerRef as never}
@@ -286,26 +310,7 @@ export const SetupBlockGrid = React.memo(function SetupBlockGrid(props: Readonly
             onLayout={onContainerLayout}
             style={[styles.container, open ? styles.containerCovered : null, containerStyle]}
         >
-            <View onLayout={onGridLayout}>
-                <CardGrid columns={props.columns}>
-                    {props.items.map((item) => (
-                        <CardGridCell key={item.id} span={item.span}>
-                            <MorphSlot
-                                testID={`${props.testID}.slot.${item.id}`}
-                                role={open === null ? 'rest' : open.id === item.id ? 'origin' : 'covered'}
-                                clock={clock}
-                                tracks={tracks}
-                                slotRef={(node) => {
-                                    if (node) slotRefs.current.set(item.id, node);
-                                    else slotRefs.current.delete(item.id);
-                                }}
-                            >
-                                {item.renderTile({ open: () => openItem(item.id) })}
-                            </MorphSlot>
-                        </CardGridCell>
-                    ))}
-                </CardGrid>
-            </View>
+            {tiles}
             {open && panel ? (
                 <MorphFrame
                     testID={`${props.testID}.panel`}

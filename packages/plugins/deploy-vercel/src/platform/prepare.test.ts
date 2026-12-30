@@ -10,6 +10,7 @@ it.each([
   { target: 'portable-account', gitBranch: 'feature/qa', hasProduction: false, savedEnvironment: false },
   { target: 'portable-account', gitBranch: 'feature/qa', hasProduction: true, savedEnvironment: false },
   { target: 'portable-account', gitBranch: 'feature/qa', hasProduction: false, savedEnvironment: true },
+  { target: 'portable-account', gitBranch: 'feature/qa', hasProduction: true, savedEnvironment: true, autoDeployDisabled: true },
 ] as const)('prepares exact Vercel scope through $target (branch=$gitBranch, deployments=$hasProduction, saved=$savedEnvironment)', async sample => {
   const requests: HttpRequest[] = [];
   let repositoryReadsBeforeProductionSettled = 0;
@@ -28,7 +29,9 @@ it.each([
     }
     const body = url.pathname === '/v9/projects/prj_exact'
       ? { id: 'prj_exact', accountId: 'team_exact', name: 'example-app',
-        link: { type: 'github', org: 'example', repo: 'app', repoId: 123, productionBranch: 'main' } }
+        link: { type: 'github', org: 'example', repo: 'app', repoId: 123, productionBranch: 'main' },
+        gitProviderOptions: { createDeployments: 'disabled' },
+        previewDeploymentsDisabled: 'autoDeployDisabled' in sample && sample.autoDeployDisabled }
       : url.pathname === '/v1/integrations/search-repo'
         ? { repos: [{ id: 123, provider: 'github', namespace: 'example', slug: 'app' }] }
         : { deployments: sample.hasProduction ? [{ uid: 'dpl_existing', target: 'production' }] : [],
@@ -47,6 +50,7 @@ it.each([
       providerIdentity: { providerAccountId: 'team_exact', providerResourceId: 'prj_exact', providerEnvironment: 'preview' },
       providerEnvironment, ...(sample.target === 'portable-account' ? { sourceMethod: 'gitIntegration' } : {}),
       repository: { kind: 'github', deployment: 'https://github.com', repository: 'example/app' } });
+    expect(inspection).toHaveProperty('preparedNative.previewsAutoDeploy', !('autoDeployDisabled' in sample && sample.autoDeployDisabled));
     const keepsPreview = sample.savedEnvironment || sample.hasProduction;
     expect(inspection).toMatchObject({ repositoryAccess: { status: 'ready' },
       providerEnvironment: keepsPreview ? providerEnvironment : { kind: 'native', selection: { kind: 'production' } },
@@ -234,12 +238,14 @@ it.each(['daemon-root', 'portable-account'] as const)('activates %s exact-projec
   } finally { await kit.dispose(); }
 });
 
-it('contributes executable runtime roles consuming captured preparation without a deploy-time reprobe', async () => {
+it('runs the roles against the captured project and confirms its production target', async () => {
   const requests: HttpRequest[] = [];
   const http = createPluginHttpFixture({ async request(request) {
     requests.push(request);
-    return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ id: 'dpl_exact',
-      readyState: request.method === 'POST' ? 'QUEUED' : request.method === 'PATCH' ? 'CANCELED' : 'READY' })) };
+    const payload = new URL(request.url).pathname === '/v9/projects/prj_exact'
+      ? { id: 'prj_exact', accountId: 'team_exact', targets: { production: { id: 'dpl_exact', aliasAssigned: true } } }
+      : { id: 'dpl_exact', readyState: request.method === 'POST' ? 'QUEUED' : request.method === 'PATCH' ? 'CANCELED' : 'READY' };
+    return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(payload)) };
   } });
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http } });
   try {
@@ -266,8 +272,8 @@ it('contributes executable runtime roles consuming captured preparation without 
       expect(DeploymentTargetRoleResultV1ProtocolSchema.parse(result)).toMatchObject({ providerDeploymentId: 'dpl_exact',
         state: id === 'deploy' ? 'queued' : id === 'cancel' ? 'cancelled' : 'succeeded' });
     }
-    expect(requests.map(request => request.method)).toEqual(['POST', 'GET', 'PATCH']);
-    expect(JSON.parse(new TextDecoder().decode(requests[0].body))).toMatchObject({ name: 'example', project: 'prj_exact',
+    expect(requests.map(request => request.method)).toEqual(['GET', 'POST', 'GET', 'GET', 'PATCH']);
+    expect(JSON.parse(new TextDecoder().decode(requests[1].body))).toMatchObject({ name: 'example', project: 'prj_exact',
       gitSource: { repoId: '123', ref: 'a'.repeat(40), sha: 'a'.repeat(40) } });
   } finally { await kit.dispose(); }
 });

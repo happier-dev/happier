@@ -19,7 +19,7 @@ import { bindMountedWorkbench } from './openWorkbench.js';
 import type { WorkbenchTargetDisplay } from './subPath.js';
 import { workbenchTargetKey } from '../workbench.js';
 import { isOneTimeConnectionTarget } from '../../targetIdentity.js';
-import { DATABASE_ONE_TIME_ADDRESS_FORGOTTEN, holdOneTimeConnection } from './oneTimeConnection.js';
+import { DATABASE_ONE_TIME_ADDRESS_FORGOTTEN, holdOneTimeConnection, type WorktreeScope } from './oneTimeConnection.js';
 import type { WorkbenchLaunchInput } from './launch.js';
 import { useWorkbenchMountLifetime } from './mountLifetime.js';
 import { WORKBENCH_DISPLAY_PAGE_ROWS } from './pageSize.js';
@@ -99,7 +99,9 @@ export function useWorkbenchMount(
 }
 
 type LinkedWorkbenchFailure = { status: 'unavailable'; error: unknown };
-type LinkedWorkbenchReady = { status: 'ready'; descriptor: DatabaseDescriptorV1; error?: unknown };
+type LinkedWorkbenchReady = {
+  status: 'ready'; descriptor: DatabaseDescriptorV1; originScope?: WorktreeScope; error?: unknown;
+};
 
 type LinkedWorkbench =
   | { status: 'loading' }
@@ -113,7 +115,7 @@ export function useLinkedWorkbench(
   const { hostApi } = context;
   const targetKey = workbenchTargetKey(target);
   const oneTimeTarget = isOneTimeConnectionTarget(target);
-  const machineBound = target.kind === 'worktree' || oneTimeTarget;
+  const machineBound = target.kind === 'worktree' || target.kind === 'session_file' || oneTimeTarget;
   const { pending, ready, revision } = usePluginHostReadiness(machineBound);
   const { revision: machineReturns } = usePluginHostReadiness();
   const sharedScope = usePluginUiEphemeralSharedScope();
@@ -169,7 +171,7 @@ export function useLinkedWorkbench(
       : client.describe(target, request.signal).then(result => result.descriptor);
     void describe.then(descriptor => {
       handoff?.settle({});
-      settle({ status: 'ready', descriptor });
+      settle({ status: 'ready', descriptor, originScope: handoff?.originScope });
     }, error => {
       if (!request.signal.aborted) handoff?.settle({ error });
       settle(mounted ? { ...mounted, error } : { status: 'unavailable', error });

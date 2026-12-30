@@ -134,7 +134,7 @@ export async function executeUsageCoachAction(actionId: UsageCoachActionId, valu
     let noChange = false;
     if (remedy.kind === 'setting') {
         const setting = SettingsDeclarationActionOutputSchemasV1['settings.set'].safeParse(result);
-        if (!setting.success || !('value' in setting.data)) return failure('coach_owner_result_invalid');
+        if (!setting.success || !('value' in setting.data) || 'effective' in setting.data) return failure('coach_owner_result_invalid');
         if (!sameStrictJsonValue(setting.data.value, remedy.value)) return failure('coach_owner_result_invalid');
         if (setting.data.reversalUnavailableReason === 'no_change') {
             if (setting.data.reversal) return failure('coach_owner_result_invalid');

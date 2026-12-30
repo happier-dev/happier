@@ -1,4 +1,5 @@
-import type { AgentConversationOpener, AgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import { randomUUID } from 'node:crypto';
+import type { AgentConversationOpener, AgentLaunchEnvironment, AgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import {
@@ -85,6 +86,8 @@ import { createExternalSessionTerminalFollowProjector } from '@/session/external
 import { shareSessionCommittedTranscriptLocalIds } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
 import { projectRuntimeTranscriptEvent } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
 import { logger } from '@/ui/logger';
+import { readRunRequesterAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRestrictedRunStartProjectV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import type { createRunnerAgentProjectLaunchInvocation } from '@/daemon/agentRuntime/runnerAgentProjectLaunch';
 import { withExecutionRunHostRuntimeCleanup } from '@/agent/runtime/bridges/executionRun/hostRuntime/cleanup';
 import { withAgentEphemeralRunIsolation } from '@/agent/runtime/bridges/executionRun/runtime/isolation';
@@ -578,6 +581,8 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                 const captured = project?.forRunLifetime?.(input.signal) ?? project;
                                 const projectSetupOperation = options.resolveProjectSetupOperation?.() ?? captured?.operation ?? options.projectSetupOperation;
                                 const runInput = { ...input,
+                                    ...(options.presetAgentCliEnvironment
+                                        ? { presetAgentCliEnvironment: options.presetAgentCliEnvironment } : {}),
                                     ...(options.readApprovalProfileSelection ? { readApprovalProfileSelection: options.readApprovalProfileSelection } : {}),
                                     ...(options.onProjectSetupQuestion ? { onProjectSetupQuestion: options.onProjectSetupQuestion } : {}) };
                                 const operationInput = projectSetupOperation ? { ...runInput, projectSetupOperation } : runInput;
@@ -586,9 +591,38 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                 if (!captured) return await baseCreateRunInvocationServices(workflowInput);
                                 const { createRunnerAgentProjectLaunchInvocation } = await import('@/daemon/agentRuntime/runnerAgentProjectLaunch');
                                 const nativeOperation = await captured.prepareNativeOperation?.(input.cwd, input.signal, input.correlationId);
+                                const authorization = options.scope === 'detached' ? readRunRequesterAuthorization(captured.ingress) : undefined;
+                                const content = options.start?.broughtContent;
+                                const admittedProject = readRestrictedRunStartProjectV1(content, input.cwd);
+                                const bootstrap = options.scope === 'detached' ? captured.ingress?.requesterSessionBootstrap ?? captured.requester?.bootstrap : undefined;
+                                const heldWorkflow = bootstrap?.credentials.heldWorkflowRun || bootstrap?.credentials.pressedWorkflowRun
+                                    ? bootstrap : undefined;
+                                const foreign = authorization?.binding.custodianAccountId !== authorization?.binding.accountId;
+                                const signed = foreign ? authorization?.binding : undefined;
+                                const scoped = heldWorkflow && (admittedProject || heldWorkflow.settingsWithheld)
+                                    ? { accountId: heldWorkflow.attribution.accountId, mode: heldWorkflow.accountEncryptionMode }
+                                    : signed && (admittedProject || signed.accountEncryptionMode === 'e2ee')
+                                        ? { accountId: signed.accountId, mode: signed.accountEncryptionMode }
+                                        : undefined;
+                                const mode = scoped?.mode;
+                                const publishRunTranscript = options.start?.publishDetachedRunTranscript;
                                 const invocation = createRunnerAgentProjectLaunchInvocation({ ...captured, cwd: input.cwd, signal: input.signal,
+                                    ...(scoped ? { scopedSession: {
+                                        accountId: scoped.accountId, onlyAgreedSetup: true,
+                                        startNames: options.admittedSecretEnvironmentNames,
+                                        ...(admittedProject && mode ? { async readProject(signal: AbortSignal) {
+                                            const host = await captured.resolveScopedProjectLaunchPorts?.(signal);
+                                            if (!host) throw createExecutionRunCodedError('project_finite_execution_unavailable', 'Project native launch context is unavailable');
+                                            return { host, project: admittedProject, accountId: scoped.accountId,
+                                                accountMode: mode, requesterIdentity: nativeOperation?.requesterIdentity };
+                                        } } : {}),
+                                    } } : {}),
                                     ...(projectSetupOperation ? { operation: projectSetupOperation } : {}),
                                     ...(host ? { sessionId: host.session.sessionId } : {}),
+                                    ...(options.scope === 'detached' && publishRunTranscript ? { onSetupLeftOut(message: string) {
+                                        void publishRunTranscript(runtimeLease.agentId, { type: 'event', id: randomUUID(), data: { type: 'message', message } })
+                                            .catch(() => logger.warn('[NativeAgentRun] The line about the setup steps left out could not be written'));
+                                    } } : {}),
                                     readRunRequest: () => options.actionRequestAttributionV1,
                                     isCurrent: async () => input.isOccurrenceCurrent() && await captured.isCurrent() });
                                 projectInvocations.add(invocation);
@@ -597,7 +631,9 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                         ...buildActionExecutorContextForRpc({ ...captured.ingress, signal: input.signal }),
                                         ...(options.reviewVerification ? { reviewVerification: options.reviewVerification } : {}),
                                     } } : {}),
-                                    ...(nativeOperation ? { nativeOperation } : {}), prepareAgentNativeLaunch: invocation.prepareAgentNativeLaunch }); }
+                                    ...(nativeOperation ? { nativeOperation } : {}),
+                                    prepareAgentNativeLaunch: (signal, cwd, environment, prepareMemberProjectAccess) =>
+                                        invocation.prepareAgentNativeLaunch(AbortSignal.any([signal, input.signal]), cwd, environment, prepareMemberProjectAccess) }); }
                                 catch (error) { projectInvocations.delete(invocation); await invocation.disposeProjectAgentLaunch(); throw error; }
                             }
                             : undefined;
@@ -883,6 +919,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                             contributionId,
                                             runtimeId: `agent-session-projection:${options.runId ?? sessionId}`,
                                             sessionId,
+                                            ...(runPermissionScope && options.sidechainId ? { runSidechainId: options.sidechainId } : {}),
                                             occurrenceId: nativeIdentity.occurrenceId,
                                             ...(sourceCustody ? { sourceCustody } : {}),
                                             isCurrent: nativeIdentity.isCurrent,
@@ -933,6 +970,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                         }) : undefined;
                                         const sessionServices = Object.freeze({ ...createNativeAgentSessionHostServices({
                                             owners: sessionOwners,
+                                            ...(options.start?.intent === 'voice_agent' ? { acceptInlineVoiceImages: true } : {}),
                                             ...(runScope?.actionInvocation ? { actionInvocation: runScope.actionInvocation } : {}),
                                             get agentEnvironment() { return runToolBinding?.agentEnvironment; },
                                             agentId: nativeIdentity.agentId,
@@ -1030,6 +1068,13 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                         return Object.freeze({
                                             context,
                                             publications,
+                                            ...(nativeHome ? {
+                                                resolveNativeHome: (environment: AgentLaunchEnvironment) =>
+                                                    resolveNativeAgentSessionNativeHomeService({
+                                                        agent: params.agent,
+                                                        sourceEnvironment: environment.values,
+                                                    }),
+                                            } : {}),
                                             get agentEnvironment() { return runToolBinding?.agentEnvironment; },
                                             get sessionMcpContext() { return runToolBinding?.sessionMcpContext; },
                                             ...(host.session.publishUsageObservation ? {

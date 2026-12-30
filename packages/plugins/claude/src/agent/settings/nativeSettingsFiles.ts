@@ -1,6 +1,7 @@
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { canonicalAbsolutePathsEqual } from '@happier-dev/plugin-sdk/fs';
+import type { ClaudeSettingSourceV2 } from '../../agentSettings/definition.js';
 import { resolveClaudeManagedConfigDir } from '../environment.js';
 import { resolveClaudeProjectScope } from '../projectScope.js';
 
@@ -49,10 +50,17 @@ export function resolveClaudeSettingsFiles(input: Readonly<{
   configDir: string;
   projectDirectories: readonly string[];
   env: Readonly<Record<string, string | undefined>>;
+  settingSources?: readonly ClaudeSettingSourceV2[];
 }>) {
   return {
     user: join(input.configDir, 'settings.json'),
-    project: ['settings.json', 'settings.local.json'].flatMap(name => input.projectDirectories.map(project => join(project, '.claude', name))),
+    project: ([
+      ['project', 'settings.json'],
+      ['local', 'settings.local.json'],
+    ] as const).flatMap(([source, name]) =>
+      input.settingSources === undefined || input.settingSources.includes(source)
+        ? input.projectDirectories.map(project => join(project, '.claude', name))
+        : []),
     managed: claudeManagedSettingsPaths(resolveClaudeManagedConfigDir(process.platform, input.env)),
   };
 }
@@ -60,5 +68,9 @@ export function resolveClaudeSettingsFiles(input: Readonly<{
 /** Claude's settings files, a later one above an earlier one: user, project, local, managed. */
 export function listClaudeSettingsFiles(input: Parameters<typeof resolveClaudeSettingsFiles>[0]): readonly string[] {
   const { user, project, managed } = resolveClaudeSettingsFiles(input);
-  return [user, ...project, managed.settingsFile];
+  return [
+    ...(input.settingSources === undefined || input.settingSources.includes('user') ? [user] : []),
+    ...project,
+    managed.settingsFile,
+  ];
 }

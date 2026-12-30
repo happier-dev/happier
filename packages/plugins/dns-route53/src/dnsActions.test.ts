@@ -78,12 +78,14 @@ it('creates a missing record in one change and reports it as propagating', () =>
     + '</Changes></ChangeBatch></ChangeResourceRecordSetsRequest>');
 }));
 
-it('leaves a record that already holds the value alone, whatever its TTL, case and trailing dot', () => withAws([
-  answer(recordSetsXml(recordSetXml('app.example.test.', 'CNAME', ['Target.Vercel-DNS.com.'], 60))),
-], async (invoke, requests) => {
-  await expect(invoke('records-create', record)).resolves.toEqual({ kind: 'configured' });
-  expect(requests).toHaveLength(1);
-}));
+it.each(['app.example.test.', 'APP.example.test'])('recognizes the existing record for %s without writing', name => {
+  const existing = answer(recordSetsXml(recordSetXml('app.example.test.', 'CNAME', ['Target.Vercel-DNS.com.'], 60)));
+  return withAws([existing, existing], async (invoke, requests) => {
+    await expect(invoke('records-verify', { ...record, name })).resolves.toEqual({ kind: 'configured' });
+    await expect(invoke('records-create', { ...record, name })).resolves.toEqual({ kind: 'configured' });
+    expect(requests.map(request => request.method)).toEqual(['GET', 'GET']);
+  });
+});
 
 it('adds a verification text beside the ones a person already has, in one atomic change', () => withAws([
   answer(recordSetsXml(recordSetXml('_vercel.example.test.', 'TXT', ['&quot;vc-domain-verify=other.example.test,&quot; &quot;xyz&quot;'], 900))),

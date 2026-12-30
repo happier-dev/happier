@@ -1,4 +1,6 @@
 import * as React from 'react';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { Button } from '../components/Button.js';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/plugin-sdk/manifest';
 import { HappierActionPanel, HappierActionPanelSection } from '../presentation/interaction/ActionPanel.js';
 import { HappierDataChart } from '../presentation/data/Chart.js';
@@ -6,6 +8,7 @@ import { StackedSeriesChart, type StackedSeriesPlot } from '../presentation/data
 import { createHappierSeriesCategoryPoint, type HappierSeriesPoint } from '../presentation/data/dataModel.js';
 import { HappierDataMetric } from '../presentation/data/Metric.js';
 import { HappierDataRows, HappierDataTable } from '../presentation/data/DataRows.js';
+import { HappierCountedGroups, type HappierCountedGroupsWords } from '../presentation/data/CountedGroups.js';
 import { HappierHeading, HappierMetadata } from '../presentation/content/Foundation.js';
 import { HAPPIER_STATE_LINE_METRICS, HappierInfoState, HappierInfoTile, HappierStateLine } from '../presentation/state/InfoState.js';
 import { HappierList, HappierListItem, HappierListSection } from '../presentation/collection/List.js';
@@ -15,7 +18,7 @@ import { HappierStatus } from '../presentation/status/Status.js';
 import { HappierSpinner } from '../presentation/feedback/Spinner.js';
 import { HAPPIER_TONE_COLOR_TOKEN, resolveHappierToneTextColor, type HappierTone } from '../presentation/semantics.js';
 import type { HappierUiAccessibility, HappierUiTheme } from '../environment/index.js';
-import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
+import type { PluginDeclarativeCountedGroupStateV1, RenderContext } from '@happier-dev/plugin-sdk/ui';
 import type { PluginUiDeclarativeNodeV2 as PluginDeclarativeNodeV2, PluginUiDeclarativeToneV2 as PluginDeclarativeToneV2 } from '@happier-dev/plugin-sdk/ui';
 type PluginDeclarativeStateV2 = Extract<PluginDeclarativeNodeV2, { kind: 'state' }>['state'];
 
@@ -187,6 +190,7 @@ export type DeclarativeRenderingHost = Readonly<{
     renderSpinner: (color: string) => React.ReactNode;
     toneAccessibilityLabel: (tone: unknown) => string | null;
     incompleteText: string;
+    countedGroupsWords: HappierCountedGroupsWords;
     readDataNode: (value: unknown) => PluginDeclarativeNodeV2 | null;
     readDataField: (value: unknown, field: Extract<PluginDeclarativeNodeV2, { kind: 'metric' }>['value']) => string | number | boolean;
     readDataRows: (value: unknown, field: readonly string[]) => readonly unknown[];
@@ -195,7 +199,15 @@ export type DeclarativeRenderingHost = Readonly<{
     renderSeriesLens?: (plot: StackedSeriesPlot) => React.ReactNode;
 }>;
 
+export type DeclarativeTablePaging = Readonly<{
+    read: (input: JsonValue, signal: AbortSignal) => Promise<unknown>;
+    more: string;
+    loadMore: string;
+    failed: string;
+}>;
+
 export type DeclarativeNodeRenderContext = Readonly<{
+    tablePaging?: DeclarativeTablePaging;
     host: DeclarativeRenderingHost;
     presentationTheme: HappierUiTheme;
     widgetPresentation?: RenderContext['widgetPresentation'];
@@ -383,6 +395,89 @@ const renderDeclarativeData: DeclarativeNodeRenderer = (value, context) => {
     const { path: _path, order: _order, ...authored } = value;
     const node = context.host.readDataNode(authored);
     if (!node || !('data' in node)) return null;
+    return node.kind === 'table' && node.data.kind === 'value' && node.next !== undefined && context.tablePaging
+        ? <PagedDeclarativeTable key={key} base={value} initial={{ ...node, data: node.data }} path={key} context={context} paging={context.tablePaging} />
+        : renderParsedDeclarativeData(node, key, context);
+};
+
+type TableNode = Extract<PluginDeclarativeNodeV2, { kind: 'table' }>;
+
+function readPageTable(value: unknown, path: string, fallbackPath = 'root'): RecordValue | undefined {
+    const node = readDeclarativeRecord(value);
+    if (!node) return undefined;
+    const here = readDeclarativePath(node, fallbackPath);
+    if (here === path) return node.kind === 'table' ? node : undefined;
+    if (!Array.isArray(node.children)) return undefined;
+    for (const [index, child] of node.children.entries()) {
+        const match = readPageTable(child, path, `${here}.children[${index}]`);
+        if (match) return match;
+    }
+    return undefined;
+}
+
+function PagedDeclarativeTable({ base, initial, path, context, paging }: Readonly<{
+    base: RecordValue;
+    initial: TableNode & { data: Extract<TableNode['data'], { kind: 'value' }> };
+    path: string;
+    context: DeclarativeNodeRenderContext;
+    paging: DeclarativeTablePaging;
+}>) {
+    const request = React.useRef<AbortController | null>(null);
+    const [page, setPage] = React.useState<{
+        base: RecordValue;
+        read: DeclarativeTablePaging['read'];
+        next: TableNode['next'];
+        incomplete: TableNode['incomplete'];
+        rows?: readonly unknown[];
+        status?: 'loading' | 'failed';
+    }>();
+    React.useEffect(() => () => {
+        request.current?.abort();
+        request.current = null;
+    }, [base, paging.read]);
+    const current = page?.base === base && page.read === paging.read ? page : undefined;
+    const next = current ? current.next : initial.next;
+    const incomplete = current ? current.incomplete : initial.incomplete;
+    async function loadMore() {
+        if (next === undefined || request.current) return;
+        const controller = new AbortController();
+        request.current = controller;
+        const attempt = { base, read: paging.read, next, incomplete, rows: current?.rows };
+        setPage({ ...attempt, status: 'loading' });
+        try {
+            const root = await paging.read(next, controller.signal);
+            if (controller.signal.aborted) return;
+            const candidate = readPageTable(root, path);
+            if (!candidate) throw new Error('plugin_declarative_table_page_invalid');
+            const { path: _path, order: _order, ...authored } = candidate;
+            const parsed = context.host.readDataNode(authored);
+            if (parsed?.kind !== 'table' || parsed.data.kind !== 'value') throw new Error('plugin_declarative_table_page_invalid');
+            const { readDataRows } = context.host;
+            const shown = current?.rows ?? readDataRows(initial.data.value, initial.rows);
+            const incoming = readDataRows(parsed.data.value, parsed.rows);
+            setPage({ ...attempt, next: parsed.next, incomplete: parsed.incomplete, rows: [...shown, ...incoming] });
+        } catch {
+            if (!controller.signal.aborted) setPage({ ...attempt, status: 'failed' });
+        } finally {
+            if (request.current === controller) request.current = null;
+        }
+    }
+    return <HappierStack gap={resolveHappierLayoutGap('small', context.presentationTheme.spacing)}>
+        {renderParsedDeclarativeData({ ...initial, incomplete: next === undefined ? incomplete : false }, path, context, { rows: current?.rows })}
+        {next === undefined ? null : <>
+            <context.host.Text>{paging.more}</context.host.Text>
+            <Button title={paging.loadMore} variant="secondary" busy={current?.status === 'loading'} onPress={loadMore} />
+            {current?.status === 'failed' ? <context.host.Text>{paging.failed}</context.host.Text> : null}
+        </>}
+    </HappierStack>;
+}
+
+function renderParsedDeclarativeData(
+    node: Extract<PluginDeclarativeNodeV2, { data: unknown }>,
+    key: string,
+    context: DeclarativeNodeRenderContext,
+    paging?: Readonly<{ rows?: readonly unknown[] }>,
+): React.ReactNode {
     const testID = `plugin-declarative-${node.kind}`;
     const theme = context.presentationTheme;
     const columns = node.kind === 'rows' || node.kind === 'table' ? node.columns.map((column) => ({ label: context.localize(column.label),
@@ -403,6 +498,10 @@ const renderDeclarativeData: DeclarativeNodeRenderer = (value, context) => {
                 : <HappierDataChart key={key} testID={testID} theme={theme} label={context.localize(node.label)} style={node.style}
                     fitHeight={context.widgetPresentation?.geometry?.height} points={[]} pending />;
         }
+        if (node.kind === 'countedGroups') {
+            return <HappierDataRows key={key} testID={testID} theme={theme} label={context.localize(node.label)} rows={[]}
+                columns={[{ label: '' }, ...(node.example ? [{ label: '' }] : [])]} pendingRows={DECLARATIVE_DATA_PENDING_ROWS} />;
+        }
         // A collection's length is the source's; a first read reserves the shared few rows, in the rows' own shape.
         const reserved = { ...collection!, rows: [], pendingRows: DECLARATIVE_DATA_PENDING_ROWS };
         return node.kind === 'table' ? <HappierDataTable key={key} {...reserved} columnsOverflow="scroll" /> : <HappierDataRows key={key} {...reserved} />;
@@ -416,7 +515,7 @@ const renderDeclarativeData: DeclarativeNodeRenderer = (value, context) => {
                 {...(node.comparison ? { comparison: { value: String(readPluginDeclarativeDataFieldV1(data, node.comparison.value)),
                     label: context.localize(node.comparison.label), meaning: node.comparison.meaning } } : {})} />;
         }
-        const rows = readPluginDeclarativeDataRowsV1(data, node.rows);
+        const rows = paging?.rows ?? readPluginDeclarativeDataRowsV1(data, node.rows);
         if (node.kind === 'chart') {
             // Each bucket opens the host's lens, the same owner its Usage charts use.
             const renderPlotOverlay = context.host.renderSeriesLens;
@@ -453,6 +552,14 @@ const renderDeclarativeData: DeclarativeNodeRenderer = (value, context) => {
                         ...(node.partial ? { partial: readPluginDeclarativeDataFieldV1(row, node.partial.field) === true } : {}) };
                 })} />;
         }
+        if (node.kind === 'countedGroups') {
+            return <HappierCountedGroups key={key} testID={testID} theme={theme} label={context.localize(node.label)}
+                words={context.host.countedGroupsWords} width={context.widgetPresentation?.geometry?.width}
+                groups={rows.map((row) => ({ name: String(readPluginDeclarativeDataFieldV1(row, node.name)),
+                    count: Number(readPluginDeclarativeDataFieldV1(row, node.count)),
+                    ...(node.example ? { example: String(readPluginDeclarativeDataFieldV1(row, node.example)) } : {}),
+                    state: readPluginDeclarativeDataFieldV1(row, node.state) as PluginDeclarativeCountedGroupStateV1 }))} />;
+        }
         const cells = rows.map((row) => node.columns.map((column) => readPluginDeclarativeDataFieldV1(row, column.field)));
         const shared = { ...collection!, rows: cells,
             ...(node.mark ? { marks: rows.map(row => {
@@ -460,11 +567,12 @@ const renderDeclarativeData: DeclarativeNodeRenderer = (value, context) => {
                 const state = passed ? node.mark!.whenTrue : node.mark!.whenFalse;
                 return { passed, label: context.localize(state.label), meaning: state.meaning };
             }) } : {}) };
-        return node.kind === 'table' ? <HappierDataTable key={key} {...shared} columnsOverflow="scroll" /> : <HappierDataRows key={key} {...shared} />;
+        return node.kind === 'table' ? <HappierDataTable key={key} {...shared} columnsOverflow="scroll" windowRows={paging !== undefined} />
+            : <HappierDataRows key={key} {...shared} />;
     } catch {
         return null;
     }
-};
+}
 
 /**
  * One renderer per declarative node kind, keyed by the protocol vocabulary.
@@ -481,6 +589,7 @@ const DECLARATIVE_NODE_RENDERERS = Object.freeze({
     table: declarativeNode((node, localize) => declarativeTextFields(node, localize, ['label']), renderDeclarativeData),
     rows: declarativeNode((node, localize) => declarativeTextFields(node, localize, ['label']), renderDeclarativeData),
     chart: declarativeNode((node, localize) => declarativeTextFields(node, localize, ['label']), renderDeclarativeData),
+    countedGroups: declarativeNode((node, localize) => declarativeTextFields(node, localize, ['label']), renderDeclarativeData),
     dragSource: declarativeNode(noDisplayText, (node, context) => {
         const children = renderDeclarativeChildren(node, context);
         return context.renderDragNode?.(node, children) ?? children;

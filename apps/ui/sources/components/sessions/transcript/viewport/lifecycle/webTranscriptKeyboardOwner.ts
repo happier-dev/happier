@@ -65,11 +65,25 @@ const TRANSCRIPT_VIEWPORT_OVERLAY_SELECTOR = [
     '[role="combobox"]',
 ].join(', ');
 
-function isExcludedKeyboardTarget(target: unknown): boolean {
+const TRANSCRIPT_VIEWPORT_SPACE_CONTROL_SELECTOR = [
+    'button',
+    'summary',
+    '[role="button"]',
+    '[role="checkbox"]',
+    '[role="radio"]',
+    '[role="switch"]',
+    '[role="tab"]',
+].join(', ');
+const TRANSCRIPT_VIEWPORT_SPACE_EXCLUSION_SELECTOR =
+    `${TRANSCRIPT_VIEWPORT_OVERLAY_SELECTOR}, ${TRANSCRIPT_VIEWPORT_SPACE_CONTROL_SELECTOR}`;
+
+function isExcludedKeyboardTarget(target: unknown, key: string): boolean {
     if (isHappierTextEntryTarget(target)) return true;
     const candidate = target as Readonly<{ closest?: (selector: string) => unknown }> | null | undefined;
-    return typeof candidate?.closest === 'function'
-        && candidate.closest(TRANSCRIPT_VIEWPORT_OVERLAY_SELECTOR) !== null;
+    const selector = key === ' ' || key === 'Spacebar'
+        ? TRANSCRIPT_VIEWPORT_SPACE_EXCLUSION_SELECTOR
+        : TRANSCRIPT_VIEWPORT_OVERLAY_SELECTOR;
+    return typeof candidate?.closest === 'function' && candidate.closest(selector) !== null;
 }
 
 function isNode(target: EventTarget | null): target is Node {
@@ -198,8 +212,8 @@ function createDocumentRegistry(document: Document): DocumentRegistry {
         onKeyDown(event) {
             if (
                 !TRANSCRIPT_VIEWPORT_KEYBOARD_INPUT_KEYS.has(event.key) ||
-                isExcludedKeyboardTarget(event.target) ||
-                isExcludedKeyboardTarget(document.activeElement)
+                isExcludedKeyboardTarget(event.target, event.key) ||
+                isExcludedKeyboardTarget(document.activeElement, event.key)
             ) {
                 return;
             }

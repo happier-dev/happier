@@ -201,8 +201,9 @@ export function MessageReactorListPopover(
   React.useEffect(() => {
     if (props.open) setTab(props.initialKey);
   }, [props.initialKey, props.open]);
-  const shown =
-    tab === null ? props.pills : props.pills.filter((pill) => pill.key === tab);
+  const selectedPill = tab === null ? undefined : props.pills.find((pill) => pill.key === tab);
+  const effectiveTab = selectedPill?.key ?? null;
+  const shown = selectedPill ? [selectedPill] : props.pills;
   const actors = React.useMemo(() => {
     const byActor = new Map<string, MessageReactionPillModel[]>();
     for (const pill of shown)
@@ -228,7 +229,7 @@ export function MessageReactorListPopover(
     content: React.ReactNode,
     label: string,
   ) => {
-    const selected = tab === key;
+    const selected = effectiveTab === key;
     return (
       <HappierFilterChip
         key={key ?? 'all'}

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { homeAdministrationGitHubAppPath, homeAdministrationGitHubAppEditPath, homeAdministrationPoliciesPath } from '../governance/homeAdministrationRoutes';
+import { homeAdministrationGitHubAppCreatePath, homeAdministrationGitHubAppPath, homeAdministrationGitHubAppEditPath, homeAdministrationPoliciesPath } from '../governance/homeAdministrationRoutes';
 import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ManagedGitHubAppsListOutputV1Schema, ManagedGitHubAppRemoveOutputV1Schema, ManagedGitHubAppErrorV1Schema, ManagedGitHubAppVerifyInstallationOutputV1Schema, type ManagedGitHubAppsListOutputV1 } from '@happier-dev/protocol/identity/githubApps';
@@ -33,6 +33,7 @@ installHomeGovernanceBoundaries(harness);
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 const { resetScopedHomeActionExecutorsForTests } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
 const { ManagedGitHubAppDetailContent } = await import('./ManagedGitHubAppDetailScreen');
+const { ManagedGitHubAppsSection } = await import('./ManagedGitHubAppsSection');
 import type { ManagedGitHubAppSurface } from './managedGitHubAppSurface';
 import { consumePendingGitHubAppVerification } from './githubAppOAuthReturn';
 import { HOME_GITHUB_APP_SETTINGS, TEAM_GITHUB_APP_SETTINGS } from '@/components/settings/identity/identitySettings';
@@ -110,6 +111,33 @@ describe('managed GitHub App installation operations', () => {
         expect(screen.findByTestId('github-app-installation:installation-1')).not.toBeNull();
         expect(screen.findByTestId('github-app-installation:installation-2')).toBeNull();
         await screen.unmount();
+    });
+
+    it('reopens an App with the registration observed in the directory while its exact request is pending', async () => {
+        const detail = <ManagedGitHubAppDetailContent surface={surface} registrationId="registration-1" />;
+        const initial = await renderDetail(detail);
+        expect(initial.getTextContent()).toContain('happier');
+        await initial.unmount();
+
+        const [registration] = projection.registrations;
+        projection = { ...projection, registrations: [{ ...registration!, githubAppSlug: 'updated-app', revision: 3 }] };
+        const directory = await renderScreen(<ManagedGitHubAppsSection
+            surface={surface} createPath={homeAdministrationGitHubAppCreatePath(surface.scope.serverId)}
+        />);
+        await waitForHomeGovernance(() => expect(directory.getTextContent()).toContain('updated-app'));
+        await directory.unmount();
+
+        const held = createDeferred<void>();
+        harness.answer(surface.scope.serverId, '/v1/identity/github-apps/list', {
+            body: ManagedGitHubAppsListOutputV1Schema.parse(projection), respondAfter: held.promise,
+        });
+        const reopened = await renderScreen(detail);
+        try {
+            expect(reopened.getTextContent()).toContain('updated-app');
+        } finally {
+            await act(async () => held.resolve());
+            await reopened.unmount();
+        }
     });
 
     it('says a failed read as a read, and a missing App as missing, never as a change that did not go through', async () => {

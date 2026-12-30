@@ -6,3 +6,8 @@ export type {
   StreamedTranscriptWriterRuntime,
   StreamedTranscriptWriterSession,
 } from './types.js';
+export {
+  createKeyedStreamedTranscriptBridge,
+  type KeyedStreamArgs,
+  type KeyedStreamedTranscriptBridgeParams,
+} from './createKeyedStreamedTranscriptBridge.js';

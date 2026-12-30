@@ -209,14 +209,19 @@ async function readGroupRowInTx(
     return row && row.teamId === input.teamId ? row : null;
 }
 
-/** Managed defaults use Group management, independently of directory-owned metadata. */
-export async function authorizeTeamGroupDefaultsInTx(
+/** Group management is membership authority, including for changes to Group defaults. */
+export function canManageTeamGroups(context: TeamActorContext): boolean {
+    return context.teamCapabilities.manageGroups;
+}
+
+/** Resolve the target of an admitted defaults edit independently of directory-owned metadata. */
+export async function validateTeamGroupDefaultsTargetInTx(
     tx: Tx,
-    input: Readonly<{ context: TeamActorContext; teamGroupId: string }>,
-): Promise<"group_not_found" | "team_archived" | "team_forbidden" | "group_archived" | null> {
-    const row = await readGroupRowInTx(tx, { teamId: input.context.team.id, groupId: input.teamGroupId });
+    input: Readonly<{ teamId: string; groupId: string }>,
+): Promise<"group_not_found" | "group_archived" | null> {
+    const row = await readGroupRowInTx(tx, input);
     if (!row) return "group_not_found";
-    return authorizeGroupRosterInTx({ context: input.context, row });
+    return row.archivedAt !== null ? "group_archived" : null;
 }
 
 /** Commit-time Group grantability through the canonical member Team directory. */
@@ -1010,7 +1015,7 @@ function authorizeGroupRosterInTx(input: Readonly<{
     row: TeamGroupRow;
 }>): "team_archived" | "team_forbidden" | "group_archived" | null {
     if (input.context.team.archivedAt !== null) return "team_archived";
-    if (!input.context.teamCapabilities.manageGroups) return "team_forbidden";
+    if (!canManageTeamGroups(input.context)) return "team_forbidden";
     if (input.row.archivedAt !== null) return "group_archived";
     return null;
 }

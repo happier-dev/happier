@@ -5,6 +5,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { RoundButton, RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { useIsBottomSheet } from './sheetDragDismiss';
@@ -22,7 +23,9 @@ export const ModalCardFlowBackContext = React.createContext<ModalCardFlowBack | 
 /** Core's sheet, localized dismissal and text bindings for the shared short-card footer. */
 export function ModalCardFooterActions(props: Readonly<{
   /** The quiet dismissal; `title` names it when it is not Cancel (Back one step in, Close after a run). */
-  cancel?: Readonly<{ onPress: () => void; testID?: string; disabled?: boolean; title?: string }>;
+  cancel?: Readonly<{ onPress: () => void; testID?: string; disabled?: boolean; title?: string; display?: 'secondary'; leading?: React.ReactNode }>;
+  /** Keeps `cancel` in a phone sheet's footer beside its one main action; without it the head's X is the way out there. */
+  phoneCancel?: boolean;
   /** One line, or two short lines that stack on a wide footer (a cost over "Cancel any time") and join on a phone. */
   note?: HappierModalCardFooterNote | null;
   noteTestID?: string;
@@ -45,6 +48,8 @@ export function ModalCardFooterActions(props: Readonly<{
    */
   status?: string | null;
   statusTestID?: string;
+  /** `danger`: what the person pressed didn't get through. It carries the failure mark, so it never reads as the note. */
+  statusTone?: 'danger';
   children?: React.ReactNode;
 }>): React.ReactElement {
   const { theme } = useUnistyles();
@@ -57,7 +62,7 @@ export function ModalCardFooterActions(props: Readonly<{
         {...(flowBack.disabled === undefined ? {} : { disabled: flowBack.disabled })} />
     : null;
   const cancel = props.cancel
-    ? <FooterActionHeight><RoundButton {...props.cancel} display="ghost" title={props.cancel.title ?? t('common.cancel')} /></FooterActionHeight>
+    ? <FooterActionHeight><RoundButton {...props.cancel} display={props.cancel.display ?? 'ghost'} title={props.cancel.title ?? t('common.cancel')} /></FooterActionHeight>
     : null;
   // One element per action, so a phone sheet still counts and orders them (primary on top of a pair).
   const actions = flattenHappierModalCardFooterActions([back, props.children])
@@ -65,8 +70,15 @@ export function ModalCardFooterActions(props: Readonly<{
   const noteLink = props.noteAction ? <TextLinkButton testID={props.noteAction.testID} size="meta" label={props.noteAction.label}
     onPress={props.noteAction.onPress} /> : null;
   // Whole: a refusal says what to do next in its last words.
-  const status = props.status ? <Text testID={props.statusTestID} variant="meta"
-    style={{ color: theme.colors.text.secondary }}>{props.status}</Text> : null;
+  const statusColor = props.statusTone === 'danger' ? theme.colors.state.danger.textForeground : theme.colors.text.secondary;
+  const statusText = props.status ? <Text testID={props.statusTestID} variant="meta"
+    style={{ color: statusColor, flexShrink: 1 }}>{props.status}</Text> : null;
+  const status = statusText && props.statusTone === 'danger'
+    ? <View accessibilityLiveRegion="polite" style={{ flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s6, flexShrink: 1 }}>
+        <Icon name="warning-circle" size={16} color={statusColor} />
+        {statusText}
+      </View>
+    : statusText;
   // A phone's footer is too narrow for the way out beside two actions (QA 320): it takes its own line above them, as a
   // status does on a phone sheet, which keeps only its actions on their row.
   const noteLines = resolveHappierModalCardFooterNoteLines(props.note, phone);
@@ -106,13 +118,13 @@ export function ModalCardFooterActions(props: Readonly<{
   if (ownLine) return <View style={{ gap: phoneSheet ? theme.space.s8 : theme.space.s12 }}>
     {ownLine}
     <HappierModalCardFooterActions phoneSheet={phoneSheet} gap={theme.space.s8}
-      cancel={cancel}
+      cancel={cancel} phoneCancel={props.phoneCancel}
       {...(wideLead && leadFit.stacked ? { note: leadSlot } : {})}>
       {actions}
     </HappierModalCardFooterActions>
   </View>;
   return <HappierModalCardFooterActions phoneSheet={phoneSheet} gap={theme.space.s8}
-    cancel={cancel}
+    cancel={cancel} phoneCancel={props.phoneCancel}
     note={leadSlot ?? status ?? noteAction ?? note}>
     {actions}
   </HappierModalCardFooterActions>;

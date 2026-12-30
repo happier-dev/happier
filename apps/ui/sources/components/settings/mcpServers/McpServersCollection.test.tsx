@@ -158,6 +158,7 @@ const { settingsParse } = await import('@/sync/domains/settings/settings');
 const { McpSettingsIndex } = await import('./McpSettingsIndex');
 const { McpServerCollection } = await import('./collection/McpServerCollection');
 const { CapabilityDetailHeader } = await import('@/components/capabilities/detail/CapabilityDetailHeader');
+const { CapabilityRow } = await import('@/components/capabilities/row/CapabilityRow');
 const { McpDetectedServersScreen } = await import('./McpDetectedServersScreen');
 const { applyAcknowledgedMcpServerCatalog, getMcpServerCatalogSnapshot, resetMcpServerCatalogSnapshotsForTests } = await import('@/sync/store/settings/mcpServerCatalogSnapshot');
 const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
@@ -882,6 +883,47 @@ describe('MCP servers collection and tools', () => {
             .modes.map(mode => mode.key)).toEqual(['catalog', 'paste', 'custom']));
     });
 
+    it.each(['home', 'found'] as const)('keeps an unsaved endpoint with a saved name available on %s', async surface => {
+        const saved = { id: 'docs', name: 'docs', transport: 'http', env: {}, createdAt: 1, updatedAt: 1,
+            remote: { url: 'https://docs.example.test/mcp', headers: {} } } as const;
+        settingsState.value = { ...settingsState.value, servers: [saved], bindings: [] };
+        catalogRevision += 1;
+        await refreshCatalogFixture();
+        await prepareWarmCacheEncryptionKey();
+        const scope = storage.getState().settingsScope!;
+        const otherUrl = 'https://other-docs.example.test/mcp';
+        const discoveries = { ok: true, servers: [
+            { provider: 'claude', name: saved.name, transport: 'http', remote: { url: saved.remote.url, headers: [] },
+                envKeys: [], enabled: true, source: { kind: 'user', path: '/claude.json' } },
+            { provider: 'codex', name: saved.name, transport: 'http', remote: { url: otherUrl, headers: [] },
+                envKeys: [], enabled: true, source: { kind: 'user', path: '/codex.toml' } },
+        ] } satisfies { ok: true; servers: DetectedMcpServerV1[] };
+        detectedResponse = discoveries;
+        if (surface === 'home') {
+            const { saveFoundWarmCacheEntry } = await import('@/sync/domains/state/warmCachePersistence');
+            saveFoundWarmCacheEntry(scope.serverId, scope.accountId, {
+                kind: 'mcp_server', machineId: 'machine-1', observedAt: Date.now(), result: discoveries,
+            });
+            const screen = await renderInCollectionLayout(<McpServersHome />, 'split');
+            await vi.waitFor(() => {
+                const rows = screen.findAllByType(CapabilityRow).filter(node => node.props.testID === 'mcp.home.found.docs');
+                expect(rows).toHaveLength(1);
+                expect(rows[0]!.props.description).toMatch(/Codex/i);
+            });
+            return;
+        }
+
+        const found = await renderSettingsView(<McpDetectedServersScreen />);
+        await flushHookEffects();
+        await vi.waitFor(() => expect(found.findByTestId('mcp.found.row.machine-1.codex.docs')).not.toBeNull());
+        const add = () => found.find(node => node.props.testID === 'mcp.found.action.machine-1.codex.docs'
+            && typeof node.props.disabled === 'boolean');
+        await vi.waitFor(() => expect(add().props.disabled).toBe(false));
+        await act(async () => { add()!.props.onPress(); });
+        await vi.waitFor(() => expect(settingsState.value.servers.map(server => server.remote?.url))
+            .toEqual(expect.arrayContaining([saved.remote.url, otherUrl])));
+    });
+
     it.each(['home', 'empty'] as const)('opens the exact official Playwright shelf choice in real Add (%s)', async surface => {
         registryPlaywrightShelf = true;
         const { ModalProvider } = await import('@/modal');
@@ -1119,7 +1161,7 @@ describe('MCP servers collection and tools', () => {
         expect(registryDetailReads).toBe(0);
         const tests = await renderHook(() => useMcpServerMachineTests('server-1'));
         runtimeMissing = true;
-        await act(async () => { tests.getCurrent().run([primary.id]); });
+        await act(async () => { tests.getCurrent().run([primary.id], false); });
         await vi.waitFor(() => expect(tests.getCurrent().results[primary.id]).toMatchObject({ ok: false, runtimeMissing: 'npx' }));
         expect(home.getCurrent().model.servers.find(server => server.id === 'server-1')?.status).toMatchObject({ kind: 'cantrun' });
         expect(home.getCurrent().model.needsYou).toBe(1);
@@ -1149,7 +1191,7 @@ describe('MCP servers collection and tools', () => {
         await act(async () => { await refreshCatalogFixture(); });
         expect(home.getCurrent().model).toBe(withFailure);
         testResponseGate = createDeferred<void>();
-        await act(async () => { tests.getCurrent().run([primary.id]); });
+        await act(async () => { tests.getCurrent().run([primary.id], false); });
         await vi.waitFor(() => expect(rpcRequests.filter(request => request.method.includes(RPC_METHODS.DAEMON_MCP_SERVERS_TEST))).toHaveLength(2));
         settingsState.value = { ...settingsState.value, servers: settingsState.value.servers.map(server =>
             server.id === 'server-1' ? { ...server, stdio: { command: 'new-runtime', args: [] } } : server) };
@@ -1192,21 +1234,21 @@ describe('MCP servers collection and tools', () => {
         await vi.waitFor(() => expect(home.getCurrent().loading).toBe(false));
         const tests = await renderHook(() => useMcpServerMachineTests('server-1'));
         runtimeMissing = true;
-        await act(async () => { tests.getCurrent().run([primary.id]); });
+        await act(async () => { tests.getCurrent().run([primary.id], false); });
         await vi.waitFor(() => expect(tests.getCurrent().results[primary.id]).toMatchObject({ ok: false }));
         expect(home.getCurrent().model.attention.map(server => server.id)).toEqual(['server-1']);
     });
 
     it('retires held Test facts on configuration and Account changes, including when reopened', async () => {
         const hook = await renderHook(() => useMcpServerMachineTests('server-1'));
-        await act(async () => { hook.getCurrent().run([machine.id]); });
+        await act(async () => { hook.getCurrent().run([machine.id], false); });
         await vi.waitFor(() => expect(hook.getCurrent().results[machine.id]).toMatchObject({ ok: true }));
         await hook.unmount();
         const reopened = await renderHook(() => useMcpServerMachineTests('server-1'));
         expect(reopened.getCurrent().results[machine.id]).toMatchObject({ ok: true });
         testResponseGate = createDeferred<void>();
         const before = rpcRequests.length;
-        await act(async () => { reopened.getCurrent().run([machine.id]); });
+        await act(async () => { reopened.getCurrent().run([machine.id], false); });
         await vi.waitFor(() => expect(rpcRequests.length).toBeGreaterThan(before));
         settingsState.value = { ...settingsState.value, servers: settingsState.value.servers.map(server => ({ ...server,
             stdio: { command: 'different-runtime', args: [] },
@@ -1218,11 +1260,11 @@ describe('MCP servers collection and tools', () => {
         await vi.waitFor(() => expect(reopened.getCurrent().running.size).toBe(0));
         expect(reopened.getCurrent().results).toEqual({});
         testResponseGate = null;
-        await act(async () => { reopened.getCurrent().run([machine.id]); });
+        await act(async () => { reopened.getCurrent().run([machine.id], false); });
         await vi.waitFor(() => expect(reopened.getCurrent().results[machine.id]).toMatchObject({ ok: true }));
         testResponseGate = createDeferred<void>();
         const nextBefore = rpcRequests.length;
-        await act(async () => { reopened.getCurrent().run([machine.id]); });
+        await act(async () => { reopened.getCurrent().run([machine.id], false); });
         await vi.waitFor(() => expect(rpcRequests.length).toBeGreaterThan(nextBefore));
         const profileScope = storage.getState().profileScope!;
         await act(async () => { storage.getState().activateProfileScope({ ...profileScope, accountId: 'other-account' }); });
@@ -1239,11 +1281,11 @@ describe('MCP servers collection and tools', () => {
         let definition = { ...getMcpServerCatalogSnapshot(storage.getState().settingsScope!).value!.servers[0]!,
             id: pluginId, name: 'compute' };
         const hook = await renderHook(() => useMcpServerMachineTests(pluginId, definition));
-        await act(async () => { hook.getCurrent().run([machine.id]); });
+        await act(async () => { hook.getCurrent().run([machine.id], false); });
         await vi.waitFor(() => expect(hook.getCurrent().results[machine.id]).toMatchObject({ ok: true }));
         testResponseGate = createDeferred<void>();
         const before = rpcRequests.length;
-        await act(async () => { hook.getCurrent().run([machine.id]); });
+        await act(async () => { hook.getCurrent().run([machine.id], false); });
         await vi.waitFor(() => expect(rpcRequests.length).toBeGreaterThan(before));
         definition = { ...definition, name: 'updated-compute' };
         await hook.rerender();
@@ -1251,7 +1293,7 @@ describe('MCP servers collection and tools', () => {
         await act(async () => { testResponseGate!.resolve(); });
         expect(hook.getCurrent().results).toEqual({});
         testResponseGate = null;
-        await act(async () => { hook.getCurrent().run([machine.id]); });
+        await act(async () => { hook.getCurrent().run([machine.id], false); });
         await vi.waitFor(() => expect(hook.getCurrent().results[machine.id]).toMatchObject({ ok: true }));
     });
 

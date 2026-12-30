@@ -2,7 +2,9 @@ import nacl from 'tweetnacl';
 import { afterEach, expect, it } from 'vitest';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
-import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { MANAGED_CANCEL_ACTION_ID_V1, MANAGED_GET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { createServedHomeAccountToken, serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { standardCleanup } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storage';
 import { createDefaultActionExecutor } from './defaultActionExecutor';
@@ -152,5 +154,84 @@ it.each([
         }) : await executor.execute(actionId, input, context);
         expect(result).toMatchObject({ ok: false, errorCode: read === 'transport' ? 'managed_request_failed' : 'cancelled' });
         expect(nativeRequests).toEqual([]);
+    } finally { await homes.dispose(); }
+});
+
+it.each([
+    { scenario: 'before-submit', allocation: 'unsubmitted', entry: 'confirmed' },
+    { scenario: 'possible-allocation', allocation: 'may-exist', entry: 'confirmed' },
+    { scenario: 'encrypted-account', allocation: 'may-exist', entry: 'prepare' },
+    { scenario: 'with-controller', allocation: 'may-exist', entry: 'confirmed' },
+    { scenario: 'home-refusal', allocation: 'may-exist', entry: 'confirmed' },
+] as const)('sends Cancel to Home using the placement read for $scenario', async ({ scenario, allocation, entry }) => {
+    const homeId = `srv_cancel_${scenario}`;
+    const accountId = 'owner';
+    const actionId = MANAGED_CANCEL_ACTION_ID_V1;
+    const target = { homeId, managedId: 'creating-computer' };
+    const input = { ...target, expectedIntentRevision: 4 };
+    const accountMode = scenario === 'encrypted-account' ? 'e2ee' : 'plain';
+    const controller = scenario === 'with-controller' ? { machineId: 'manager', installationId: 'installation' } : undefined;
+    const machine = {
+        id: target.managedId, homeId, custodianAccountId: accountId, allocation, controller,
+        ...(controller ? {} : { homeStop: true, homeCreation: { pending: true } }),
+        creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 4,
+        retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+        preset: { id: 'creating-preset', revision: 1, contentEncryptionMode: accountMode },
+    };
+    const presetContent = {
+        content: accountMode === 'e2ee' ? { t: 'encrypted', c: Buffer.alloc(64).toString('base64') }
+            : { t: 'plain', v: { v: 1, name: 'Rented computer' } },
+        recipientEnvelope: null,
+    };
+    const canceled = {
+        ...machine, creationState: 'canceled', intentRevision: 5, desired: 'delete',
+        ...(allocation === 'may-exist' ? { cleanup: { disposition: 'pending', reason: 'creation_canceled' } }
+            : { allocation: 'confirmed-absent' }),
+    };
+    let reads = 0;
+    const homes = await serveAccountHomes({
+        homes: [{ key: 'home', serverUrl: `https://cancel-${scenario}.test`, serverIdentityId: homeId,
+            accountId, accountMode, currentAccount: true, ...(accountMode === 'e2ee' ? {
+                credentials: { token: createServedHomeAccountToken(accountId, true), secret: Buffer.alloc(32, 7).toString('base64') },
+            } : {}) }],
+        route: request => {
+            if (request.path === managedMachineActionEndpointPathV1(MANAGED_GET_ACTION_ID_V1)) {
+                if (reads++ === 1) return Response.json({ error: 'managed_request_failed' }, { status: 503 });
+                return Response.json({ machine, presetContent });
+            }
+            if (request.path === managedMachineActionEndpointPathV1(actionId)) {
+                return scenario === 'home-refusal' ? Response.json({ code: 'intent_changed' }, { status: 409 })
+                    : Response.json({ machine: canceled });
+            }
+            return undefined;
+        },
+    });
+    try {
+        const executor = createDefaultActionExecutor();
+        const context = {
+            surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const },
+            serverId: homes.homes.home!.id, serverIdentityId: homeId, expectedAccountId: accountId,
+            actionRequestId: `cancel-${scenario}`,
+        };
+        const result = entry === 'confirmed' ? await executor.executeConfirmed(actionId, input, context)
+            : await executor.prepare(actionId, input, bindPresentUserActionConfirmation(actionId, input, { ...context, runtimeAccountId: accountId }))
+                .then(prepared => {
+                    expect(prepared.kind, JSON.stringify(prepared.kind === 'settled' ? prepared.result : null)).toBe('ready');
+                    expect(reads).toBe(1);
+                    return prepared.kind === 'ready' ? prepared.invocation.run() : prepared.result;
+                });
+        const requests = homes.httpRequests.filter(request => request.path.startsWith('/v1/machines/managed/'));
+        expect(requests.map(({ path, accountId, body }) => ({ path, accountId, body })), JSON.stringify(result)).toEqual([
+            { path: managedMachineActionEndpointPathV1(MANAGED_GET_ACTION_ID_V1), accountId, body: target },
+            { path: managedMachineActionEndpointPathV1(actionId), accountId, body: input },
+        ]);
+        if (scenario === 'home-refusal') {
+            expect(result).toMatchObject({ ok: false, errorCode: 'intent_changed' });
+        } else {
+            expect(result).toMatchObject({ ok: true, result: { machine: {
+                creationState: 'canceled', desired: 'delete', intentRevision: 5, allocation: canceled.allocation,
+                ...('cleanup' in canceled ? { cleanup: canceled.cleanup } : {}),
+            } } });
+        }
     } finally { await homes.dispose(); }
 });

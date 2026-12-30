@@ -54,6 +54,7 @@ const ENDPOINT_COPY_EN = Object.freeze({
   'close.runningTitle': 'The Agent is still running',
   'close.consequence': "Stopping ends the Session on this computer and revokes this Runner's access. Keeping Happier Runner open leaves the Agent working and Stop Session available.",
   'failure.beforeSession': 'The request could not be prepared. Check the activation and try again.',
+  'failure.connectedAccountReconnect': 'Ask the person who sent this request to reconnect the selected Connected Account in Happier.',
   'failure.beforeSessionTerminal': 'The request could not be prepared, so nothing was started on this computer. Ask for a new package in Happier.',
   'failure.afterSession': 'The local Agent has stopped. Open the ordinary Session in Happier for details.',
   'failure.closeUnconfirmed': 'Runner stopped on this computer. Cancellation with Home could not be confirmed. Open Happier to check the request.',
@@ -102,6 +103,7 @@ const ENDPOINT_COPY_EN = Object.freeze({
   'review.requesterId': 'Requester ID',
   'review.team': 'Team',
   'review.teamId': 'Team ID',
+  'review.sharedBy': 'Shared by',
   'review.folder': 'Working folder',
   'review.agent': 'Agent',
   'review.agentId': 'Agent ID',
@@ -193,6 +195,7 @@ const ENDPOINT_COPY_FR = Object.freeze({
   'close.runningTitle': 'L’Agent est toujours en cours d’exécution',
   'close.consequence': 'Arrêter met fin à la session sur cet ordinateur et révoque l’accès de ce Runner. Garder Happier Runner ouvert laisse l’Agent travailler et maintient l’action Arrêter la session disponible.',
   'failure.beforeSession': 'La demande n’a pas pu être préparée. Vérifie l’activation et réessaie.',
+  'failure.connectedAccountReconnect': 'Demande à la personne qui a envoyé cette demande de reconnecter le compte connecté sélectionné dans Happier.',
   'failure.beforeSessionTerminal': 'La demande n’a pas pu être préparée, donc rien n’a démarré sur cet ordinateur. Demande un nouveau paquet dans Happier.',
   'failure.afterSession': 'L’Agent local s’est arrêté. Ouvre la session ordinaire dans Happier pour plus de détails.',
   'failure.closeUnconfirmed': 'Le Runner s’est arrêté sur cet ordinateur. L’annulation auprès du Home n’a pas pu être confirmée. Ouvre Happier pour vérifier la demande.',
@@ -241,6 +244,7 @@ const ENDPOINT_COPY_FR = Object.freeze({
   'review.requesterId': 'ID du demandeur',
   'review.team': 'Équipe',
   'review.teamId': 'ID de l’équipe',
+  'review.sharedBy': 'Partagé par',
   'review.folder': 'Dossier de travail',
   'review.agent': 'Agent',
   'review.agentId': 'ID de l’Agent',
@@ -489,6 +493,7 @@ const FAILURE_COPY_KEYS = {
 } as const satisfies Record<EphemeralRunnerEndpointFailure['kind'], EndpointCopyKey>;
 
 function endpointFailureMessage(failure: EphemeralRunnerEndpointFailure, t: ReturnType<typeof createEndpointTranslator>): string {
+  if (failure.providerRefusal === 'connected_service_credential_reconnect_required') return t('failure.connectedAccountReconnect');
   const consequence = t(FAILURE_COPY_KEYS[failure.kind]);
   if (!failure.reason) return consequence;
   return `${failure.reason}${/[.!?]$/u.test(failure.reason) ? '' : '.'} ${consequence}`;
@@ -716,7 +721,7 @@ function humanizeIdentityLocalId(value: string): string {
 }
 
 const REVIEW_DECISION_FACT_IDS = new Set([
-  'application', 'publisher', 'home', 'requested_by', 'team', 'folder',
+  'application', 'publisher', 'home', 'requested_by', 'team', 'shared_by', 'folder',
   'agent', 'model', 'permissions', 'ai_source', 'prompt',
   'initial_access', 'action_policy', 'profile', 'environment', 'mcp', 'mcp_material',
   'connected_services',
@@ -861,6 +866,7 @@ export function resolveEphemeralRunnerConsentReviewPresentation(input: Readonly<
   const artifact = manifest.binding.artifact;
   const agentTargetKey = reviewedModel.selection.agentTargetKey;
   const sourceIdentity = selection.application.implementationIdentity;
+  const credentialScope = manifest.displayFacts.credentialScope;
 
   return Object.freeze({
     documentLanguage: locale,
@@ -872,8 +878,12 @@ export function resolveEphemeralRunnerConsentReviewPresentation(input: Readonly<
         fact('home_id', t('review.homeId'), manifest.displayFacts.homeId),
         fact('requested_by', t('review.requestedBy'), manifest.displayFacts.requesterName),
         fact('requester_id', t('review.requesterId'), manifest.displayFacts.requesterId),
-        fact('team', t('review.team'), manifest.displayFacts.teamName),
-        fact('team_id', t('review.teamId'), manifest.displayFacts.teamId),
+        ...(credentialScope.kind === 'team' ? [
+          fact('team', t('review.team'), credentialScope.teamName),
+          fact('team_id', t('review.teamId'), credentialScope.teamId),
+        ] : [
+          fact('shared_by', t('review.sharedBy'), credentialScope.displayName),
+        ]),
         fact('folder', t('review.folder'), directory),
       ], t),
       section('runtime', t('review.section.runtime'), [
@@ -966,6 +976,7 @@ const RUNTIME_SUMMARY_FACT_IDS: readonly string[] = Object.freeze([
   'home',
   'requested_by',
   'team',
+  'shared_by',
   'agent',
   'folder',
 ]);

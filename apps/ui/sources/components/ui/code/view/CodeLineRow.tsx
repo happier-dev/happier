@@ -254,6 +254,7 @@ function renderFindText(
 export function CodeLineRow(props: {
   line: CodeLine;
   lineNumberDigits?: number;
+  singleLineNumber?: boolean;
   reviewLaneWidth?: number;
   /** The view's leading lane cell for this line (Blame), outside the line's press target. */
   leadingLane?: React.ReactNode;
@@ -689,6 +690,7 @@ export function CodeLineRow(props: {
           line={line}
           showLineNumbers={showLineNumbers}
           lineNumberDigits={props.lineNumberDigits}
+          singleLineNumber={props.singleLineNumber}
           current={highlighted}
         />
         <View style={styles.codeContainer}>

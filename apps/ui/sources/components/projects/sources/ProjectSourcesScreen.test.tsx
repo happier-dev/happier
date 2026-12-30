@@ -121,7 +121,10 @@ async function installSourceHostPorts() {
       const current = shared.sources.find((row: any) => row.id === input.sourceId) as any;
       if (!current) return { ok: false, error: 'source_unavailable' };
       if (shared.moveRefusal) return { kind: 'partial', source: current, childOperations: [],
-        failure: { ok: false, errorCode: shared.moveRefusal, error: shared.moveRefusal } };
+        failure: { ok: false, errorCode: shared.moveRefusal, error: shared.moveRefusal,
+          ...(shared.moveRefusal === 'source_move_documents_unavailable' ? { details: { documentRecipientsAwaitingSignIn: [
+            { accountId: 'recipient-1', displayName: 'Alex' }, { accountId: 'recipient-2', displayName: 'Jamie' },
+          ] } } : {}) } };
       const moved = { ...current, revision: current.revision + 1, owner: { kind: 'team', teamId: input.teamId } };
       shared.sources = shared.sources.map((row: any) => (row.id === input.sourceId ? moved : row));
       return { kind: 'completed', source: moved, childOperations: [],
@@ -349,6 +352,41 @@ describe('Projects › Sources', () => {
           { serverId: homes.homes.linked!.id, sourceId: 'linked-source' },
         ]);
       } finally { await screen.unmount(); }
+    } finally { await homes.dispose(); }
+  });
+
+  it('demands an unfocused Source Home only while its name is visible', async () => {
+    const homes = await serveAccountHomes({ homes: [
+      { key: 'source', serverUrl: 'https://script-source-name.test', accountId: 'account-1', serverIdentityId: 'srv_script_source_name' },
+    ], route: request => { throw new Error(`Unexpected Home request: ${request.path}`); } });
+    try {
+      signIn();
+      const serverId = homes.homes.source!.id;
+      const { resolveServerCredentialAccountScope, captureServerCredentialAccountScopeLifetime } = await import('@/sync/domains/scope/serverCredentialAccountScope');
+      const resolution = await resolveServerCredentialAccountScope(serverId);
+      if (resolution.kind !== 'bound') throw new Error('Source Home credentials did not bind');
+      const lifetime = captureServerCredentialAccountScopeLifetime(resolution);
+      const { getHomeAccountChangeDemandedServerIds } = await import('@/sync/runtime/orchestration/homeAccountChange');
+      const { useProjectSourceName } = await import('./useProjectSources');
+      const source = { id: 'script-source', revision: 1, name: 'Original setup',
+        audience: [], owner: { kind: 'account', accountId: 'account-1' }, createdByAccountId: 'account-1' };
+      shared.sources = [source];
+      const reader = await renderHook(() => useProjectSourceName(lifetime, source.id));
+      try {
+        await vi.waitFor(() => expect(reader.getCurrent()).toBe('Original setup'));
+        expect(getHomeAccountChangeDemandedServerIds()).toContain(serverId);
+        const second = await renderHook(() => useProjectSourceName(lifetime, source.id));
+        try {
+          await vi.waitFor(() => expect(second.getCurrent()).toBe('Original setup'));
+        } finally { await second.unmount(); }
+        expect(getHomeAccountChangeDemandedServerIds()).toContain(serverId);
+      } finally { await reader.unmount(); }
+      expect(getHomeAccountChangeDemandedServerIds()).not.toContain(serverId);
+      shared.sources = [{ ...source, revision: 2, name: 'Renamed setup' }];
+      const reopened = await renderHook(() => useProjectSourceName(lifetime, source.id));
+      try {
+        await vi.waitFor(() => expect(reopened.getCurrent()).toBe('Renamed setup'));
+      } finally { await reopened.unmount(); }
     } finally { await homes.dispose(); }
   });
 
@@ -1332,6 +1370,10 @@ describe('Projects › Sources', () => {
       await screen.update(renderDetail());
       expect(screen.getTextContent()).toContain(t(outcome === 'recipient_encryption_incompatible'
         ? 'projects.sources.moveReview.encryptedComputers' : 'projects.sources.moveDocumentsUnavailable'));
+      if (outcome === 'source_move_documents_unavailable') {
+        expect(screen.getTextContent()).toContain(t('projects.sources.moveIncomplete'));
+        expect(screen.getTextContent()).toMatch(/projects\.sources\.moveDocumentsAwaitingSignIn.*Alex.*Jamie/);
+      }
       await screen.unmount();
       controller.dispose();
       return;

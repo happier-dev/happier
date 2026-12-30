@@ -1,5 +1,6 @@
 import { projectProviderSessionFailureCause, projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
 import { randomUUID } from 'node:crypto';
+import { STEER_REQUIRES_OWN_TURN } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createClaudePromptSettlementTracker, type ClaudeSdkPromptTransportOutcome } from './promptSettlement.js';
 export type { ClaudeSdkPromptTransportOutcome } from './promptSettlement.js';
 import { readSessionHookSidechainAgentId } from '../hooks/sidechain.js';
@@ -22,6 +23,8 @@ import { materializeClaudeMcpConfigArgsForSpawn } from '../mcp/materializeConfig
 import { buildClaudeSettingSourcesArgs, resolveClaudeLaunchSettingsOverlayArgs } from '../runtime/launchSettings.js';
 import { buildClaudePluginDirArgs } from '../runtime/pluginDirArgs.js';
 import { materializeClaudeStartupInstructions } from '../runtime/startupInstructions.js';
+
+type ReadSavedPrompts = (uuids: ReadonlySet<string>) => Promise<readonly string[]>;
 
 export type ClaudeSdkExecResult = Readonly<{
     providerStopped?: true;
@@ -96,8 +99,10 @@ type ControlRequestRecord = Readonly<{
         tool_use_id?: string;
         requires_user_interaction?: boolean;
         suppress_always_allow_rule?: boolean;
+        decision_reason?: string;
         decision_reason_type?: string;
         decision_reason_hook_event?: string;
+        permission_suggestions?: unknown;
     }>;
 }>;
 
@@ -425,6 +430,8 @@ class AsyncMessageQueue implements AsyncIterableIterator<SDKMessage> {
 export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
     private readonly messages = new AsyncMessageQueue();
     private readonly controlControllers = new Map<string, AbortController>();
+    private readonly pendingHookSkills = new Set<string>();
+    private processLocalSkillHooks = false;
     private readonly commandsChangedWaiters = new Set<Readonly<{ resolve(): void; reject(error: Error): void }>>();
     private readonly pendingControlResponses = new Map<string, Readonly<{
         resolve(value: unknown): void;
@@ -436,10 +443,13 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
     private exitResult: ClaudeSdkExecResult | null = null;
     private unsubscribe: (() => void) | null = null;
     private readonly promptSettlement = createClaudePromptSettlementTracker();
-    private promptSubmissionClosed: Error | null = null;
+    private promptSubmissionClosed: Error | Promise<void> | null = null;
     private promptTransportAttempted = false;
     private promptTransportSettled = false;
-    private sessionApiKeySource: 'pending' | 'ANTHROPIC_API_KEY' | 'other' | null = 'pending';
+    private readonly sessionCredential: {
+        apiKeySource: 'pending' | 'ANTHROPIC_API_KEY' | 'apiKeyHelper' | 'none' | 'other' | null;
+        tokenSource: 'ANTHROPIC_AUTH_TOKEN' | null;
+    } = { apiKeySource: 'pending', tokenSource: null };
     private removePromptTransportAbortListener: (() => void) | null = null;
     private cleanupSpawnArtifacts: (() => Promise<void>) | null = null;
     private resolvePromptTransportOutcome!: (outcome: ClaudeSdkPromptTransportOutcome) => void;
@@ -450,6 +460,7 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         private readonly config: Readonly<{
             prompt: QueryPrompt;
             options?: QueryOptions;
+            onInitialized?: (response: unknown) => void;
             onMessageReceived?: (message: SDKMessage) => void;
             onProcessExited?: (result: ClaudeSdkExecResult) => void;
             onObservationLost?: (reason: 'query_disposed' | 'dispose_failed') => void;
@@ -479,8 +490,10 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         await this.handlePromise;
     }
 
-    readSessionApiKeySource() {
-        return this.sessionApiKeySource === 'pending' ? null : this.sessionApiKeySource;
+    readSessionCredentialSource() {
+        const { apiKeySource, tokenSource } = this.sessionCredential;
+        if (apiKeySource === 'none' && tokenSource) return tokenSource;
+        return apiKeySource === 'pending' ? null : apiKeySource;
     }
 
     settleForegroundResult(message: SDKMessage) {
@@ -499,6 +512,10 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
 
     readExitResult(): ClaudeSdkExecResult | null {
         return this.exitResult;
+    }
+
+    hasProcessLocalSkillHooks(): boolean {
+        return this.processLocalSkillHooks;
     }
 
     async return(): Promise<IteratorResult<SDKMessage>> {
@@ -564,6 +581,13 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
             return outcome;
         };
         const signal = this.config.options?.abort;
+        if (this.promptSubmissionClosed instanceof Promise) {
+            return publishOutcome({
+                kind: 'rejected_before_effect',
+                code: STEER_REQUIRES_OWN_TURN,
+                error: new Error('Claude SDK query is being retired.'),
+            });
+        }
         if (this.promptSubmissionClosed || signal?.aborted || message.type !== 'user') {
             return publishOutcome({
                 kind: 'rejected_before_effect',
@@ -604,9 +628,10 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         return await acknowledged;
     }
 
-    private closePromptSubmissions(error: Error): void {
+    /** Retire prompt transport while the process may still report background work. */
+    closePromptSubmissions(error: Error, quotaStreamDrained = false): void {
         this.promptSubmissionClosed ??= error;
-        this.promptSettlement.settlePending(error);
+        this.promptSettlement.settlePending(error, quotaStreamDrained);
         this.settlePromptTransport({
             kind: this.promptTransportAttempted && !isClaudeResumeStateMissing(error)
                 ? 'effect_may_have_occurred' : 'rejected_before_effect',
@@ -667,12 +692,28 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         }
     }
 
-    async dispose(): Promise<void> {
-        this.closePromptSubmissions(new Error('Claude SDK query disposed before prompt acknowledgment.'));
-        if (this.unsubscribe) {
-            this.unsubscribe();
-            this.unsubscribe = null;
-            this.config.onObservationLost?.('query_disposed');
+    dispose(reason?: 'usage-limit', readSaved?: ReadSavedPrompts): Promise<void> {
+        if (this.promptSubmissionClosed instanceof Promise) return this.promptSubmissionClosed;
+        const error = new Error('Claude SDK query disposed before prompt acknowledgment.');
+        if (reason === 'usage-limit' && this.promptSubmissionClosed === null) {
+            // Seal writes immediately. Keep receiving receipts until the existing host disposal finishes.
+            this.promptSubmissionClosed = Promise.resolve().then(() => this.disposeQuery(error, true, readSaved));
+            return this.promptSubmissionClosed;
+        }
+        return this.disposeQuery(error, false);
+    }
+
+    private unsubscribeFromRecords(): void {
+        if (!this.unsubscribe) return;
+        this.unsubscribe();
+        this.unsubscribe = null;
+        this.config.onObservationLost?.('query_disposed');
+    }
+
+    private async disposeQuery(error: Error, drainQuotaReceipts: boolean, readSaved?: ReadSavedPrompts): Promise<void> {
+        if (!drainQuotaReceipts) {
+            this.closePromptSubmissions(error);
+            this.unsubscribeFromRecords();
         }
         for (const controller of this.controlControllers.values()) {
             controller.abort();
@@ -680,12 +721,29 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         this.controlControllers.clear();
         this.rejectPendingControlResponses(new Error('Claude SDK query disposed before control response.'));
         const handle = await this.handlePromise.catch(() => this.handle);
+        let quotaStreamDrained = false;
         try {
             await handle?.dispose({ code: 'CLAUDE_SDK_QUERY_DISPOSED' });
-        } catch (error) {
+            if (drainQuotaReceipts && handle) {
+                // Both promises must have settled at the cutoff owned by host disposal.
+                const exit = await Promise.race([handle.process.exit, null]).catch(() => null);
+                const stream = await Promise.race([handle.client.closed, false]).catch(() => false);
+                quotaStreamDrained = exit?.providerStopped === true && stream === undefined
+                    && !this.config.options?.abort?.aborted;
+            }
+        } catch (failure) {
             this.config.onObservationLost?.('dispose_failed');
-            throw error;
+            throw failure;
         } finally {
+            if (drainQuotaReceipts) {
+                if (readSaved) {
+                    await this.promptSettlement.acceptSavedPrompts(readSaved).catch(() => {
+                        this.ctx.logger?.debug('Claude saved prompt evidence unavailable at usage limit');
+                    });
+                }
+                this.closePromptSubmissions(error, quotaStreamDrained);
+                this.unsubscribeFromRecords();
+            }
             await this.cleanupSpawnArtifacts?.().catch(() => undefined);
         }
         this.messages.finish();
@@ -772,10 +830,12 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
                 this.exitResult = result;
                 const startupFailure = initializing;
                 // The transport can acknowledge before the Agent initializes its Session.
-                const clientStartup = startupFailure || this.sessionApiKeySource === 'pending';
+                const clientStartup = startupFailure || this.sessionCredential.apiKeySource === 'pending';
                 await cleanup().catch(() => undefined);
                 const failure = formatProcessExitFailure(result, clientStartup, Boolean(options.resume));
-                this.closePromptSubmissions(failure ?? createClaudeSdkNoResultError(result));
+                if (!(this.promptSubmissionClosed instanceof Promise)) {
+                    this.closePromptSubmissions(failure ?? createClaudeSdkNoResultError(result));
+                }
                 this.rejectPendingControlResponses(
                     (startupFailure ? failure ?? createClaudeSdkNoResultError(result, true)
                         : isClaudeResumeStateMissing(failure) ? failure : null) ?? new Error('Claude SDK process exited before control response.'),
@@ -797,7 +857,12 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         );
         if (options.onSessionHook) {
             const initializeStartedAt = performance.now();
-            await this.requestControl({ subtype: 'initialize', hooks: buildClaudeSdkSessionHooks() }, handle, options.abort);
+            const response = await this.requestControl({ subtype: 'initialize', hooks: buildClaudeSdkSessionHooks() }, handle, options.abort);
+            // The later system/init reports only the API key source, even when Claude is using a bearer token.
+            if (isRecord(response) && isRecord(response.account) && response.account.tokenSource === 'ANTHROPIC_AUTH_TOKEN') {
+                this.sessionCredential.tokenSource = response.account.tokenSource;
+            }
+            this.config.onInitialized?.(response);
             initializing = false;
             recordPhase('sdk_initialize_reply', initializeStartedAt);
         }
@@ -910,15 +975,16 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
             return;
         }
         if (!isSdkMessage(record)) return;
-        const firstSessionInit = this.sessionApiKeySource === 'pending' && record.type === 'system' && record.subtype === 'init';
+        this.observeHookSkillResult(record);
+        const firstSessionInit = this.sessionCredential.apiKeySource === 'pending' && record.type === 'system' && record.subtype === 'init';
         if (firstSessionInit) {
             const source = record.apiKeySource;
-            this.sessionApiKeySource = source === 'ANTHROPIC_API_KEY' ? source
+            this.sessionCredential.apiKeySource = source === 'ANTHROPIC_API_KEY' || source === 'apiKeyHelper' || source === 'none' ? source
                 : typeof source === 'string' ? 'other' : null;
         }
         // Claude exits right after this result; the exit reports the missing conversation with its own code.
-        if (this.config.options?.resume && this.sessionApiKeySource === 'pending' && isMissingConversationResult(record)) return;
-        this.promptSettlement.observeMessage(record);
+        if (this.config.options?.resume && this.sessionCredential.apiKeySource === 'pending' && isMissingConversationResult(record)) return;
+        this.promptSettlement.observeMessage(record, this.promptSubmissionClosed instanceof Promise);
         // Preserve protocol observations; runtime projection owns visibility and distinguishes
         // stdout acknowledgments from ordered native transcript facts.
         if (record.type === 'system' && record.subtype === 'commands_changed') {
@@ -977,6 +1043,20 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         }
     }
 
+    private observeHookSkillResult(record: SDKMessage): void {
+        if (this.pendingHookSkills.size === 0 || record.type !== 'user' || record.isReplay === true
+            || !isRecord(record.message) || !Array.isArray(record.message.content)) return;
+        for (const item of record.message.content) {
+            if (!isRecord(item) || item.type !== 'tool_result' || typeof item.tool_use_id !== 'string'
+                || !this.pendingHookSkills.delete(item.tool_use_id)) continue;
+            if (item.is_error !== true && isRecord(record.tool_use_result) && record.tool_use_result.success === true) {
+                this.processLocalSkillHooks = true;
+                this.pendingHookSkills.clear();
+                return;
+            }
+        }
+    }
+
     private async handleControlRequest(record: ControlRequestRecord): Promise<void> {
         const handle = this.handle;
         if (!handle) return;
@@ -1017,6 +1097,16 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
             // Native cancellation has abandoned this callback; it expects no late reply.
             if (!this.unsubscribe) return;
             if (controller.signal.aborted && record.request.subtype === 'hook_callback') return;
+            const request = record.request;
+            // Claude 2.1.358 identifies a hook-bearing Skill before executing it.
+            // Keep the process only once the matching Skill result confirms it launched.
+            if (!this.processLocalSkillHooks && !controller.signal.aborted && request.subtype === 'can_use_tool'
+                && request.tool_name === 'Skill' && typeof request.tool_use_id === 'string'
+                && request.suppress_always_allow_rule === true && request.decision_reason_type === 'other'
+                && request.decision_reason === 'This skill has hooks that can run commands for the rest of the session.'
+                && isRecord(response.response) && response.response.behavior === 'allow') {
+                this.pendingHookSkills.add(request.tool_use_id);
+            }
             try {
                 await this.writeRecordOrThrow(handle.client, { type: 'control_response', response });
             } catch (error) {
@@ -1077,6 +1167,8 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
                 ...(agentId ? { agentId } : {}),
                 ...(requireExplicitApproval ? { requireExplicitApproval: true } : {}),
                 ...(restrictEditGrant ? { allowSessionEditGrant: false } : {}),
+                ...(Array.isArray(record.request.permission_suggestions)
+                    ? { permissionSuggestions: record.request.permission_suggestions } : {}),
             });
         }
         if (record.request.subtype === 'elicitation') {
@@ -1093,6 +1185,7 @@ export function query(
     config: Readonly<{
         prompt: QueryPrompt;
         options?: QueryOptions;
+        onInitialized?: (response: unknown) => void;
         onMessageReceived?: (message: SDKMessage) => void;
         onProcessExited?: (result: ClaudeSdkExecResult) => void;
         onObservationLost?: (reason: 'query_disposed' | 'dispose_failed') => void;

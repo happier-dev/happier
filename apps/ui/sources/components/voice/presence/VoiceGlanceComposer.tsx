@@ -68,9 +68,11 @@ export const VoiceGlanceComposer = React.memo(function VoiceGlanceComposer(props
 
     const submit = useEventCallback(async (words: string): Promise<boolean> => {
         const account = captureActiveServerAccountScopeLifetime();
-        if (account && (props.connected || await voice.onStartMuted?.()) && account.isCurrent()) {
+        const startedAttempt = account && !props.connected ? await voice.onStartMuted?.() : null;
+        if (account && (props.connected || startedAttempt) && account.isCurrent()) {
             const result = await submitVoiceComposerText({
                 text: words, accountScope: account.scope, isCurrent: () => account.isCurrent(),
+                ...(startedAttempt ? { expectedAttemptId: startedAttempt } : {}),
                 onAcceptedLater: ({ pending }) => {
                     setText(current => current.trim() === words ? '' : current);
                     setFeedback(current => current === t('errors.scmOutcomeUnknown')

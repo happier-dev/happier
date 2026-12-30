@@ -18,9 +18,9 @@ import {
 
 /** Background tasks whose runner this owner picks. */
 const BACKGROUND_EXECUTION_RUN_TASK_IDS_V1 = ['session_title', 'voice_cleanup'] as const;
-/** Happier's own small text tasks that a Run names. A person starts the last two, and their caller picks the runner. */
+/** Happier's own small text tasks that a Run names. A person starts the foreground tasks, and their caller picks the runner. */
 export const ExecutionRunOwnTaskIdV1Schema = lazyZodSchema(() => z.enum([
-  ...BACKGROUND_EXECUTION_RUN_TASK_IDS_V1, 'deploy_suggestion', 'session_replay_summary',
+  ...BACKGROUND_EXECUTION_RUN_TASK_IDS_V1, 'deploy_suggestion', 'session_replay_summary', 'bot_template_try',
 ]));
 export const LLM_TASK_IDS_V1 = Object.freeze(['memory_hints', 'deploy_suggestion', 'scm_commit_message', 'scm_diff_summary', 'session_replay_summary', 'side_question', ...BACKGROUND_EXECUTION_RUN_TASK_IDS_V1] as const);
 export type LlmTaskIdV1 = typeof LLM_TASK_IDS_V1[number];

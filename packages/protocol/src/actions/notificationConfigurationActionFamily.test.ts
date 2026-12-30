@@ -32,7 +32,7 @@ describe('notification signing secret Action input', () => {
         surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
       } })).toMatchObject({ required: false, uiConfirmationRequired: true });
   });
-  it('asks before an agent sends an external webhook test unless that surface has an explicit waiver', () => {
+  it('sends an app webhook test on press and asks an agent unless that surface has an explicit waiver', () => {
     const actionId = 'notifications.webhooks.test';
     const spec = getActionSpec(actionId);
     expect(spec.executionPlacement).toBe('account');
@@ -42,9 +42,10 @@ describe('notification signing secret Action input', () => {
       expect(isApprovalRequiredByActionsSettings(actionId, normalizeActionsSettingsV1({ v: 1,
         approvalWaivedSurfaces: { [actionId]: [surface] } }), context)).toBe(false);
     }
-    expect(resolveActionApprovalRouting({ actionId, spec, settings: normalizeActionsSettingsV1({ v: 1 }),
-      context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } }))
-      .toMatchObject({ required: false, uiConfirmationRequired: true });
+    const direct = resolveActionApprovalRouting({ actionId, spec, settings: normalizeActionsSettingsV1({ v: 1 }),
+      context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } });
+    expect(direct).toMatchObject({ required: false });
+    expect(direct.uiConfirmationRequired).toBeUndefined();
   });
   it('addresses only a configured webhook for test delivery and requires a reason for failed outcomes', () => {
     const input = Object.entries(NotificationConfigurationActionInputSchemas)

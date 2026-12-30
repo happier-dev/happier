@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { validateWorkflowDefinition } from './workflowValidationV1.js';
 import { WorkflowSessionContextV1Schema } from './workflowSessionContextV1.js';
+import { projectWorkflowGoalCriterionV1, WorkflowGoalConditionV1Schema } from './workflowGoalConditionsV1.js';
 
 const step = { kind: 'step', id: 'work', document: { text: 'Work', references: [], attachments: [] },
   execution: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } };
@@ -36,5 +37,18 @@ describe('workflow session context contract', () => {
     expect(WorkflowSessionContextV1Schema.parse({ usage: { kind: 'accounted', tokensUsed: 0 }, turns: [], truncated: false }).usage).toEqual({ kind: 'accounted', tokensUsed: 0 });
     expect(WorkflowSessionContextV1Schema.safeParse({ usage: { kind: 'unavailable', tokensUsed: 0 }, turns: [], truncated: false }).success).toBe(false);
     expect(WorkflowSessionContextV1Schema.safeParse({ usage: { kind: 'unavailable' }, turns: [], truncated: false, diffFingerprint: 'x' }).success).toBe(false);
+  });
+
+  it('carries a condition whose Script or Command has not reported its labels yet', () => {
+    const condition = { kind: 'measure', id: 'speed', name: 'The page loads fast', mustStay: false, proof: 'independent',
+      unit: 'seconds', comparator: 'lte', target: '2', precision: 1 };
+    const report = { kind: 'reading' };
+    const conditions = [
+      { ...condition, source: { kind: 'project_script', input: { workspace: { serverId: 's', workspaceId: 'w', machineId: 'm', rootPath: '/shop' }, selection: { kind: 'named', name: 'page-load' } }, report } },
+      { ...condition, id: 'orders', source: { kind: 'command', input: { command: 'node orders.mjs' }, report } },
+    ].map(value => WorkflowGoalConditionV1Schema.parse(value)).flatMap(value => [value, { ...projectWorkflowGoalCriterionV1(value), id: `${value.id}-projected` }]);
+    const goal = { id: 'goal', kind: 'goal', origin: 'happier', title: 'A faster shop', status: 'active', updatedAt: 1, revision: 'r1', conditions };
+    expect(WorkflowSessionContextV1Schema.parse({ goal, usage: { kind: 'unavailable' }, turns: [], truncated: false }).goal?.conditions)
+      .toEqual(conditions);
   });
 });

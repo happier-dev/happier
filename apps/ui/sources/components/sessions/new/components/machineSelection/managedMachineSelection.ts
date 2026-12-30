@@ -64,7 +64,8 @@ export async function reviseManagedMachinePresetSelection(draft: ManagedMachineS
     preset: OpenedManagedMachinePresetV1, scope: ServerAccountScope): Promise<ManagedMachineSelectionDraft | null> {
     if (draft.selection.kind !== 'preset' || !draft.presetContentOverride || !draft.presetOrigin || preset.archivedAt !== undefined) return null;
     const { revision: _previousRevision, name: _previousName, recipientEnvelope, ...previousOrigin } = draft.presetOrigin;
-    const presetOrigin = managedMachinePresetOrigin(preset, previousOrigin.homeFunding !== undefined);
+    const hadPressedFunding = previousOrigin.homeFunding !== undefined;
+    const presetOrigin = managedMachinePresetOrigin(preset, hadPressedFunding, hadPressedFunding);
     const { revision: _revision, recipientEnvelope: _currentEnvelope, ...currentOrigin } = presetOrigin;
     if (!sameStrictJsonValue(previousOrigin, currentOrigin, { omitUndefinedObjectMembers: true })) return null;
 
@@ -127,6 +128,14 @@ export type ManagedMachineSelectionOffer = Readonly<{
     unavailableText?: string;
     /** Its group's read: still running (one held row), or failed (one row whose `onSelect` reads again). */
     read?: 'pending' | 'failed';
+    /** The Stop entry: the computers that hold its source's hours. It opens them in place instead of being chosen itself. */
+    stopRunning?: Readonly<{
+        computers: readonly Readonly<{ managedId: string; name: string }>[];
+        /** Reads the Home's local Session list when the person opens the Stop entry. Null means no local basis. */
+        readComputers: () => readonly Readonly<{ managedId: string; sessionIds: readonly string[] | null }>[];
+        /** Opens one computer's page, where Stop is. */
+        onOpen: (managedId: string) => void;
+    }>;
     /** Opens shared configuration for an offer which has not yet been reviewed. */
     onSelect?: (options?: Readonly<{ poolId?: string }>) => void;
 }>;

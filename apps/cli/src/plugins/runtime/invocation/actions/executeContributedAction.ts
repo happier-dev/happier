@@ -57,7 +57,7 @@ import { createTargetActionExecutor, type TargetActionCurrentIntentRequest, type
 import { readTargetActionSecretInputs } from '@/plugins/runtime/invocation/targetActionSecretInputs';
 import type { TargetActionOperationProgressPort } from '@/plugins/runtime/invocation/targetActionRegistry';
 import type { PluginExternalActionContext } from '@/plugins/runtime/invocation/services/types';
-import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
+import { isActionEnabledByActionsSettings, type ActionArtifactApprovalScopeV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { resolveProfiledActionsSettingsV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { isCalledAsInternalStep, omitInternalStep } from './internalStepSettings';
 import { isSharedRequesterActionV1, readExplicitActionApprovalPreferenceV1, resolveActionApprovalRouting, type ActionEnvironmentApprovalScopeAdmissionV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
@@ -716,6 +716,10 @@ export async function executeContributedAction(params: Readonly<{
   const declarationAuthority = accountTarget && pressedOnPluginPage
     ? 'present_user' : params.approvalContext?.authority ?? 'account_automation';
   const sharedRequester = params.approvalContext !== undefined && isSharedRequesterActionV1(params.approvalContext);
+  const presentUserArtifactUpdate = accountTarget && actionSurface === 'ui' && presentsOwnUiReview
+    && !replayingApproval && !approvalContextForPress.approvedActionReplay && !sharedRequester
+    && !approvalContextForPress.sessionInputSource && !approvalContextForPress.causalPermissionAuthority
+    && !approvalContextForPress.foreignPage && !approvalContextForPress.callerSurface;
   const guestAgentChild = isGuestAgentPluginChild(actionSurface, params.approvalContext);
   const binding = params.approvalContext?.externalActionExecutionAuthorization?.binding;
   const mountedHostedUiEffect = mountedOwnUiAction && !sharedRequester && !!binding
@@ -724,7 +728,7 @@ export async function executeContributedAction(params: Readonly<{
     ? (definition: ResolvedActionDefinition, surfaceDefault: boolean, actionInput: unknown,
         contributedActionWrites: boolean,
         environmentAdmission?: ActionEnvironmentApprovalScopeAdmissionV1,
-        includeOriginProfile = true) => {
+        includeOriginProfile = true, artifactApprovalScope?: ActionArtifactApprovalScopeV1) => {
         const manifestDefault = guestAgentChild
           ? pluginActionRequiresPresentUserIntent(definition, 'agent', actionInput, declarationAuthority) : surfaceDefault;
         const context = { ...reviewContext, ...(boundApprovalProfile ? { approvalProfile: boundApprovalProfile } : {}), surface: admittedReviewOperation || ownPressChild ? reviewContext?.surface
@@ -739,7 +743,7 @@ export async function executeContributedAction(params: Readonly<{
         const routing = resolveActionApprovalRouting({ actionId: ACTION_INVOKE_ACTION_ID_V1, profileActionId: contributedActionSettingsId,
           contributedActionWrites,
           spec: getActionSpec(ACTION_INVOKE_ACTION_ID_V1), settings: accountActionsSettings,
-          approvalScope: environmentAdmission?.scope ?? undefined,
+          approvalScope: environmentAdmission?.scope ?? artifactApprovalScope,
           ...(environmentAdmission?.targetApproval ? { targetApproval: environmentAdmission.targetApproval } : {}),
           defaultSafety: definition.safety, input: admittedReviewOperation ? reviewedInput : actionInput,
           defaultUiConfirmation: manifestDefault,
@@ -752,7 +756,7 @@ export async function executeContributedAction(params: Readonly<{
         // The person also chose Ask for this Action's plugin callers; it asks them too.
         const pluginAsk = (ownPressChild || guestAgentChild) && readExplicitActionApprovalPreferenceV1(contributedActionSettingsId,
           includeOriginProfile ? profiledActionsSettings : accountActionsSettings,
-          { ...context, surface: 'plugin' }, environmentAdmission?.scope ?? undefined) === true;
+          { ...context, surface: 'plugin' }, environmentAdmission?.scope ?? artifactApprovalScope) === true;
         return { routing, required: routing.deciderRequirement ?? (routing.required || routing.uiConfirmationRequired === true || pluginAsk) };
       }
     : undefined;
@@ -817,7 +821,9 @@ export async function executeContributedAction(params: Readonly<{
   let approvalProfileSource: ReturnType<typeof resolveActionApprovalRouting>['approvalProfileSource'];
   // The pressing person reviews in their own UI: the parent carries its review
   // back for a digest-bound re-press. Never a self-approval Artifact.
-  const requestCurrentIntent = ownPressChild
+  const requestCurrentIntent = params.approvalContext?.omitWorkflowPendingStatusIfApprovalRequired
+    ? async (): Promise<TargetActionCurrentIntentResult> => ({ status: 'unavailable', code: 'workflow_pending_status_requires_approval' })
+    : ownPressChild
     ? async (): Promise<TargetActionCurrentIntentResult> => ({ status: 'unavailable', code: 'action_interactive_review_required' })
     // Durable replay already acquired placement and holds the confirmed Ask.
     : params.requestCurrentIntent && !replayPlacement
@@ -830,7 +836,7 @@ export async function executeContributedAction(params: Readonly<{
         const projectedInput = projectTargetActionApprovalInput(request.action.input, request.action.secretInputPaths ?? []);
         // Declared live custody, confidential input, an open App and Account hosts
         // without a replay-placement producer belong to the existing live waiter.
-        const liveOnly = clientTarget || params.context.approvalInputCustody === 'live_only'
+        const liveOnly = clientTarget || request.approvalInputCustody === 'live_only' || params.context.approvalInputCustody === 'live_only'
           || action.definition.approvalInputCustody === 'live_only'
           || (projectedInput?.confidentialPaths.length ?? 0) > 0
           || (accountTarget && !runtimeRegistry.resolveCurrentPluginApprovalReplayPlacement);
@@ -1074,7 +1080,11 @@ export async function executeContributedAction(params: Readonly<{
               const { createPluginInvocationServiceBinding } = await import('@/plugins/runtime/invocation/services/unavailable');
               return { action: resolved, serviceBinding: createPluginInvocationServiceBinding(contributorOccurrenceId, contributorOccurrenceId) };
             },
-            requestCurrentIntent: request => requestCurrentIntent({ ...request, answeringApp: chosen.app }),
+            requestCurrentIntent: intent => requestCurrentIntent({
+              ...intent,
+              answeringApp: chosen.app,
+              ...(request.data.messageActionReference ? { messageActionReference: request.data.messageActionReference } : {}),
+            }),
             invoke: async () => {
               settled = await dispatch(chosen.app);
               // What the App answers is the person's own data (a draft's SQL, a value in an error). It goes to the
@@ -1297,10 +1307,13 @@ export async function executeContributedAction(params: Readonly<{
         ? { ...params.approvalContext, actionAutomationPort: undefined, actionAutomationAdmission: undefined }
         // The Action's host steps read the same saved choices as the Action itself.
         : { ...params.approvalContext, ...(accountActionsSettings ? { actionsSettings: accountActionsSettings } : {}),
-          ...(mountedHostedUiEffect ? { mountedHostedUiEffect: true as const } : {}) } } : {}),
+          ...(mountedHostedUiEffect ? { mountedHostedUiEffect: true as const } : {}),
+          ...(presentUserArtifactUpdate ? { presentUserArtifactUpdate: true as const } : {}) } } : {}),
       ...(beforeApprovalReplayPlacement?.status === 'resolved' && params.approvalReplayInstallationId
         ? { approvalReplayMachine: { machineId: beforeApprovalReplayPlacement.placement.machineId,
-            installationId: params.approvalReplayInstallationId } }
+            installationId: params.approvalReplayInstallationId,
+            ...(beforeApprovalReplayPlacement.placement.serverIdentityId
+              ? { serverIdentityId: beforeApprovalReplayPlacement.placement.serverIdentityId } : {}) } }
         : {}),
       ...resolvePluginInvocationSecretCustody(params.approvalContext, requesterAuthorization),
       ...(accountUseRefusal ? { accountUseRefusal } : {}),
@@ -1353,6 +1366,9 @@ export async function executeContributedAction(params: Readonly<{
       ...(exactPurposeBindingSubjectId === undefined
         ? {}
         : { exactPurposeBindingSubjectId }),
+      ...(params.approvalContext?.invocationServices?.deploymentBuildSignal === undefined
+        ? {}
+        : { execInvocationSignal: params.approvalContext.invocationServices.deploymentBuildSignal }),
       ...((params.admittedManagedProviderOperation?.onProcessOutput ?? params.approvalContext?.invocationServices?.deploymentBuildOutput) === undefined
         ? {}
         : { execOutputObserver: params.admittedManagedProviderOperation?.onProcessOutput
@@ -1385,10 +1401,12 @@ export async function executeContributedAction(params: Readonly<{
       ...(sourceAdmittedPolicy ? { isApprovalRequiredByActionSettings: () => sourceAdmittedPolicy.approvalRequired }
         : resolveContributedApproval ? {
           isApprovalRequiredByActionSettings: (manifestDefault: boolean, parsedInput?: unknown,
-            environmentAdmission?: ActionEnvironmentApprovalScopeAdmissionV1, isReadOnly?: boolean) => {
+            environmentAdmission?: ActionEnvironmentApprovalScopeAdmissionV1, isReadOnly?: boolean,
+            artifactApprovalScope?: ActionArtifactApprovalScopeV1) => {
             // The target owner parsed this invocation and decided whether it only reads before asking policy.
             // Consent binds its semantic operand, not schema-produced defaults.
-            const approval = resolveContributedApproval(action.definition, manifestDefault, parsedInput, !isReadOnly, environmentAdmission);
+            const approval = resolveContributedApproval(action.definition, manifestDefault, parsedInput, !isReadOnly,
+              environmentAdmission, true, artifactApprovalScope);
             approvalProfileSource = approval.routing.approvalProfileSource;
             return approval.required || (approval.routing.answeredBySavedAllow ? 'answeredBySavedAllow' : false);
           },

@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import { MarketplaceIndexSourceSnapshotV1Schema, deriveMarketplaceSourceId } from '@happier-dev/protocol/marketplace';
-import { HAPPIER_PICKS_SOURCE_ID, registryMarketplaceSourceV1, createRegistryHostV1,
+import { BUILT_IN_REGISTRY_SOURCES_V1, HAPPIER_PICKS_SOURCE_ID, registryMarketplaceSourceV1, createRegistryHostV1,
     REGISTRY_ACTION_INPUT_SCHEMAS_V1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, projectPluginRegistrySourceDeclarationV1, type RegistrySourceV1 } from '@happier-dev/protocol/registries';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { DEFAULT_CURATED_MARKETPLACE_SOURCE_URL } from '@happier-dev/protocol/marketplace';
@@ -56,7 +56,10 @@ const { getPromptLibraryCatalogSnapshot, getPromptLibraryCatalogValue, beginProm
     applyPromptLibraryCatalogRowsSnapshot, applyPromptLibraryCatalogAcknowledgedRecord, beginPromptLibraryCatalogLoad,
     applyPromptLibraryCatalogSnapshot } = await import('@/sync/store/settings/promptLibraryCatalogSnapshot');
 
-async function setupHome(suffix: string, entries?: Parameters<typeof createRegistryPluginCatalogFixture>[0]['entries']) {
+const BUNDLED_STARTER_SOURCE_ID = 'happier.deployment.templates/starters';
+
+async function setupHome(suffix: string, entries?: Parameters<typeof createRegistryPluginCatalogFixture>[0]['entries'],
+    disabledSourceIds: string[] = []) {
     const serverUrl = `https://registry-refresh-${suffix}.test`;
     const sourceUrl = `${serverUrl}/catalog.json`;
     const sourceId = deriveMarketplaceSourceId(sourceUrl);
@@ -64,7 +67,7 @@ async function setupHome(suffix: string, entries?: Parameters<typeof createRegis
     let unavailable = false;
     let rateLimited = false;
     const fixture = await createPlainPromptLibraryCatalogHomeFixture(serverUrl, {
-        key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [{ id: sourceId, title: 'Private catalog',
+        key: 'registry-sources', value: { v: 2, disabledSourceIds, sources: [{ id: sourceId, title: 'Private catalog',
             format: 'happier-catalog', kinds: ['plugin'], url: sourceUrl, enabled: true, addedAt: 1 }] },
     }, 'updated', { handleRequest: async path => path === '/catalog.json'
         ? rateLimited ? new Response(null, { status: 429 })
@@ -91,6 +94,81 @@ async function setup(suffix: string, refresh = true) {
 }
 
 describe('registry item last-known reads through the Account and HTTP owners', () => {
+    it('publishes the answered source failure while a healthy source is held', async () => {
+        const { createDeferred } = await import('@/dev/testkit');
+        const serverUrl = 'https://registry-pending-healthy.test';
+        const sources = ['/healthy.json', '/failed.json'].map((path, index) => {
+            const url = serverUrl + path;
+            return { id: deriveMarketplaceSourceId(url), title: path, format: 'happier-catalog' as const,
+                kinds: ['plugin' as const], url, enabled: true, addedAt: index + 1 };
+        });
+        const healthy = sources[0]!;
+        const failed = sources[1]!;
+        const catalog = createRegistryPluginCatalogFixture({ sourceUrl: healthy.url });
+        const held = createDeferred<Response>();
+        const completed = () => Response.json(catalog);
+        const recovered = createRegistryPluginCatalogFixture({ sourceUrl: failed.url });
+        const requests: string[] = [];
+        let unavailable = true;
+        const fixture = await createPlainPromptLibraryCatalogHomeFixture(serverUrl, {
+            key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources },
+        }, 'updated', { handleRequest: async path => {
+            if (path !== '/healthy.json' && path !== '/failed.json') return null;
+            requests.push(path);
+            return path === '/healthy.json' ? held.promise : unavailable
+                ? new Response(null, { status: 503 }) : Response.json(recovered);
+        } });
+        onTestFinished(async () => { held.resolve(completed()); await standardCleanup(); await fixture.dispose(); });
+        const hook = await renderHook(() => useRegistryItems({ kind: 'plugin', sourceIds: sources.map(source => source.id) }));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().sourceFailures).toMatchObject([
+            { sourceId: failed.id, status: { state: 'unreachable' } },
+        ]));
+        expect(hook.getCurrent()).toMatchObject({ loading: true, items: [], pages: [{ sourceId: failed.id }] });
+        unavailable = false;
+        await act(async () => { await hook.getCurrent().sourceFailures[0]!.onRetry(); });
+        expect(hook.getCurrent()).toMatchObject({ loading: true, sourceFailures: [] });
+        const recoveredRow = hook.getCurrent().items[0];
+        expect(recoveredRow).toMatchObject({ sourceId: failed.id });
+        await act(async () => held.resolve(completed()));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().loading).toBe(false));
+        expect(hook.getCurrent().pages.map(page => page.sourceId)).toEqual(sources.map(source => source.id));
+        expect(hook.getCurrent().items).toHaveLength(catalog.entries.length + recovered.entries.length);
+        expect(hook.getCurrent().items.find(item => item.sourceId === failed.id)).toBe(recoveredRow);
+        expect(requests.sort()).toEqual(['/failed.json', '/failed.json', '/healthy.json']);
+    });
+    it('lists bundled project starters once with or without a Machine supplying the plugin', async () => {
+        await setupHome('bundled-starters');
+        const { useStarterList } = await import('@/components/store/catalog/storeRegistryLists');
+        const sourceId = BUNDLED_STARTER_SOURCE_ID;
+        const expected = ['static-website', 'expo-blank', 'coder-docker'];
+        let shell: ShellValue = { pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION, pluginBrowserProjection: null,
+            phase: 'current', registrySourcesPending: false, interactionEnabled: true, machineId: null, serverId: null, platform: 'web',
+            accountLifetime: null, reloadConnectedAccountProjection() {},
+            clientExecutableActivation: { status: 'ready' }, reloadClientExecutables() {} };
+        const wrapper = ({ children }: React.PropsWithChildren) => React.createElement(
+            AppShellPluginUiProjectionValueProvider, { value: shell, children });
+        const hook = await renderHook(() => ({
+            list: useStarterList({ query: '' }, { presented: true }),
+            detail: useRegistryItem({ kind: 'starter', sourceId, itemId: 'static-website' }),
+        }), { wrapper });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().list.loading).toBe(false));
+        expect(hook.getCurrent().list.items.map(item => item.itemId)).toEqual(expected);
+        await waitForHomeGovernance(() => expect(hook.getCurrent().detail.item?.payload).toMatchObject({
+            kind: 'starter', starter: { repository: 'https://github.com/mdn/beginner-html-site-styled' },
+        }));
+        const plugin = projectPluginRegistrySourceDeclarationV1({
+            pluginId: 'happier.deployment.templates', pluginVersion: '0.0.0',
+            definition: { id: 'starters', title: 'Project starters', format: 'happier-catalog',
+                kinds: ['starter'], packageContent: { path: 'resources/registry/starters.json' } },
+        });
+        shell = { ...shell, machineId: 'starter-machine', pluginUiProjection: { ...EMPTY_PLUGIN_UI_PROJECTION,
+            registrySourcesById: { [plugin.id]: { ...plugin, occurrenceId: 'machine-package' } } } };
+        await hook.rerender();
+        await waitForHomeGovernance(() => expect(hook.getCurrent().list.loading).toBe(false));
+        expect(hook.getCurrent().list.items.map(item => item.itemId)).toEqual(expected);
+        expect(hook.getCurrent().list.pages.filter(page => page.sourceId === sourceId)).toHaveLength(1);
+    });
+
     it('retries only the failed source and retains the healthy source page', async () => {
         const serverUrl = 'https://registry-source-only-retry.test';
         const healthyUrl = `${serverUrl}/healthy.json`;
@@ -126,7 +204,7 @@ describe('registry item last-known reads through the Account and HTTP owners', (
         expect(requests).toEqual(['/healthy.json', '/failed.json', '/failed.json']);
     });
     it('keeps starter selection resolving until plugin sources answer', async () => {
-        await setupHome('plugin-sources-pending');
+        await setupHome('plugin-sources-pending', undefined, [BUNDLED_STARTER_SOURCE_ID]);
         let shell: ShellValue = { pluginUiProjection: null, pluginBrowserProjection: null,
             phase: 'establishing', registrySourcesPending: true, interactionEnabled: false, machineId: null, serverId: null, platform: 'web', accountLifetime: null,
             reloadConnectedAccountProjection() {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables() {} };
@@ -153,7 +231,7 @@ describe('registry item last-known reads through the Account and HTTP owners', (
         expect(hook.getCurrent().items).toBe(held);
     });
     it('never certifies an empty starter list while a plugin member that may carry it is still establishing (Deploy an app)', async () => {
-        await setupHome('plugin-member-establishing');
+        await setupHome('plugin-member-establishing', undefined, [BUNDLED_STARTER_SOURCE_ID]);
         let shell: ShellValue = { pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION, pluginBrowserProjection: null,
             phase: 'current', hasEstablishingMembers: true, registrySourcesPending: true, interactionEnabled: true, machineId: null, serverId: null, platform: 'web',
             accountLifetime: null, reloadConnectedAccountProjection() {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables() {} };
@@ -171,7 +249,7 @@ describe('registry item last-known reads through the Account and HTTP owners', (
         expect(hook.getCurrent().items).toEqual([]);
     });
     it('settles an empty starter list once every Machine has answered its registry sources, while other sections still establish (Deploy an app)', async () => {
-        await setupHome('plugin-member-registry-read');
+        await setupHome('plugin-member-registry-read', undefined, [BUNDLED_STARTER_SOURCE_ID]);
         // AUTO-PATTERNS #176d: a Machine still establishing its UI sections had answered its registry sources with no
         // starter source; the Source step said "Loading…" for good.
         const shell: ShellValue = { pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION, pluginBrowserProjection: null,
@@ -629,6 +707,22 @@ describe('registry item last-known reads through the Account and HTTP owners', (
             (kind === 'mcpServer' ? '/v0.1/servers' : '/-/v1/search'));
         expect(listRequests).toHaveLength(1);
         expect(new URL(listRequests[0]!).searchParams.get(kind === 'mcpServer' ? 'cursor' : 'from')).toBe('2');
+
+        if (kind === 'plugin' && !unavailable) {
+            const added = createRegistryNpmPackageFixture({
+                packageName: '@retained/added', pluginId: 'retained.added', title: 'added', version: '1.0.0',
+            });
+            packages.push(added);
+            await act(async () => { await hook.getCurrent().refresh(); });
+            expect(hook.getCurrent().items[0]).toBe(firstRow);
+            expect(hook.getCurrent().items.map(item => item.itemId)).toEqual(ids);
+            expect(hook.getCurrent().hasNextPage).toBe(true);
+            await act(async () => { await hook.getCurrent().nextPage(); });
+            await act(async () => { await hook.getCurrent().nextPage(); });
+            await act(async () => { await hook.getCurrent().nextPage(); });
+            expect(hook.getCurrent().items.map(item => item.itemId)).toEqual([...ids, added.name]);
+            expect(hook.getCurrent().hasNextPage).toBe(false);
+        }
 
         if (unavailable) {
             curatedUnavailable = false;
@@ -1688,6 +1782,65 @@ describe('registry item last-known reads through the Account and HTTP owners', (
         expect(hook.getCurrent().pages).toEqual([]);
         expect(hook.getCurrent().hasNextPage).toBe(false);
     });
+    it('keeps an absent built-in Community quiet and reports genuine outages by source on Themes and Plugins', async () => {
+        const { APP_HAPPIER_COMMUNITY_SOURCE: community } = await import('./appRegistrySources');
+        const vendor = BUILT_IN_REGISTRY_SOURCES_V1.find(source => source.format === 'claude-marketplace')!;
+        const { registrySourceFailureLine } = await import('./describeRegistrySourceStatus');
+        const { t } = await import('@/text');
+        const serverUrl = 'https://store-community-availability.test';
+        const userUrl = 'https://user-community-availability.test/catalog.json';
+        const userId = deriveMarketplaceSourceId(userUrl);
+        let outcome: 'missing' | 'network' | 'server' | 'bytes' | 'shape' = 'missing';
+        const fixture = await createPlainPromptLibraryCatalogHomeFixture(serverUrl, {
+            key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [
+                { id: userId, title: 'Added catalog', format: 'happier-catalog', kinds: ['theme'], url: userUrl, enabled: true, addedAt: 1 },
+            ] },
+        }, 'updated', { handleExternalRequest: async url => {
+            if (url === userUrl) return new Response(null, { status: 404 });
+            if (url === vendor.url) return new Response('{');
+            if (url !== community.url) return null;
+            switch (outcome) {
+                case 'missing': return Response.json({ error: 'not_found' }, { status: 404 });
+                case 'network': throw new TypeError('Failed to fetch');
+                case 'server': return new Response(null, { status: 503 });
+                case 'bytes': return new Response('{');
+                case 'shape': return Response.json({ invalid: true });
+            }
+        } });
+        onTestFinished(async () => { await standardCleanup(); await fixture.dispose(); });
+        const hook = await renderHook(() => ({
+            themes: useRegistryItems({ kind: 'theme', sourceIds: [community.id, userId] }),
+            plugins: usePluginCatalog({ query: { text: '', sourceId: vendor.id } }),
+        }));
+        await waitForHomeGovernance(() => {
+            expect(hook.getCurrent().themes.loading).toBe(false);
+            expect(hook.getCurrent().plugins.loadingDiscover).toBe(false);
+        });
+        expect(hook.getCurrent().themes.sourceFailures).toMatchObject([{ sourceId: userId, status: { state: 'invalid_source' } }]);
+        expect(hook.getCurrent().plugins.discoverSourceFailures).toMatchObject([
+            { sourceId: vendor.id, status: { state: 'invalid_source' }, onRetry: expect.any(Function) },
+        ]);
+        const pluginLine = registrySourceFailureLine(hook.getCurrent().plugins.discoverSourceFailures[0]!, vendor.title);
+        expect(pluginLine.message).toBe(t('promptLibrary.registriesStatus.unreachableSource', { source: vendor.title }));
+
+        for (const next of ['network', 'server', 'bytes', 'shape'] as const) {
+            outcome = next;
+            await act(async () => { await hook.getCurrent().themes.refresh(); });
+            expect(hook.getCurrent().themes.sourceFailures).toMatchObject([
+                { sourceId: community.id, status: { state: next === 'bytes' || next === 'shape' ? 'invalid_source' : 'unreachable' }, onRetry: expect.any(Function) },
+                { sourceId: userId, status: { state: 'invalid_source' } },
+            ]);
+            const failure = hook.getCurrent().themes.sourceFailures[0]!;
+            const line = registrySourceFailureLine(failure, community.title);
+            expect(line.message).toBe(t('promptLibrary.registriesStatus.unreachableSource', { source: community.title }));
+            expect(line.details).not.toHaveLength(0);
+        }
+
+        outcome = 'missing';
+        await act(async () => { await hook.getCurrent().themes.sourceFailures[0]!.onRetry(); });
+        expect(hook.getCurrent().themes.sourceFailures).toMatchObject([{ sourceId: userId, status: { state: 'invalid_source' } }]);
+    });
+
     it('keeps the source and its shown items when the present user cancels removal', async () => {
         const { fixture, hook, sourceId, lastKnown } = await setup('cancel-remove', false);
         confirmation.accepted = false;

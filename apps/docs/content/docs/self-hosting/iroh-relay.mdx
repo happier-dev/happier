@@ -205,13 +205,22 @@ remove it, Reach reports cleanup pending and the holder retries on restart.
 Without the holder marker, Redis Streams (including its legacy boolean alias)
 keeps Home Iroh unavailable with `iroh_multi_instance_unsupported`; HTTPS remains
 available. Single-instance deployments with the default in-memory adapter keep
-Iroh enabled by default. Other API processes stay HTTPS-only and cannot publish
-the holder's full Iroh descriptor. The marker supports the single-API-process
-case, not Iroh discovery behind multiple interchangeable API replicas.
+Iroh enabled by default. With a shared PostgreSQL or MySQL database, any replica
+can publish a new public HTTPS address on an HTTPS-only Home. A follower whose
+unchanged publication was replaced stays silent. If an older Iroh publication
+has no saved descriptor, a follower can publish the configured HTTPS address
+and keep the Iroh identity pin.
 
-Multi-replica followers reading a holder's full committed descriptor remain
-planned. Their persistence extension is deferred to the first 0.3 cloud/alpha
-deployment and is not shipped.
+Followers serve the holder's saved descriptor when its revision and content
+match the shared record and its Home identity, canonical address, and HTTPS
+endpoint match their current configuration. They omit a stale or unreadable
+copy. Saving a public address through any API replica wakes the holder to
+publish the saved address with its existing Iroh endpoint. Public features omit
+Iroh direct addresses. If the holder stops, followers
+keep serving the last valid descriptor without expiry. Iroh connections need the
+holder to become reachable again. When the holder returns, it publishes from the
+current shared record. After the holder retires Iroh, replicas can publish new
+HTTPS addresses again.
 
 `HAPPIER_SERVER_LIGHT_DATA_DIR` selects the persistent key directory for full
 servers too; without it, the full-server layout uses `~/.happier/self-host/data`

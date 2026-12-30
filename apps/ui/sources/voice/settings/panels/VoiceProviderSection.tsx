@@ -28,7 +28,6 @@ import { PluginSettingTextField } from '@/components/settings/plugins/detail/Plu
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import type { VoiceCredentialSourceSelection } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
-import { VOICE_SPOKEN_REPLIES_CHOICES } from '@happier-dev/protocol/voice/settings/voiceSettings';
 import type { VoiceProviderContribution } from '@happier-dev/protocol/plugins/contributions/voice';
 import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { Modal } from '@/modal';
@@ -70,11 +69,11 @@ import { ExternalVoiceServiceField, HappierVoicePersonaField, resolveVoiceSelect
 import { resolveVoiceConversationsMode } from '@happier-dev/protocol/voice/settings/providerSelection';
 import { resolveVoiceServiceTitle } from '@/voice/registry/voiceProviderPresentation';
 import { useVoiceProviderRegistryRevision } from '@/voice/registry/useVoiceProviderRegistryRevision';
-import { resolveVoiceAdapterSurfaceCapabilities } from '@/voice/session/voiceAdapterRegistry';
-import { readVoiceSpokenReplies } from '@/voice/settings/spokenReplies';
+import { readSpokenRepliesSetting } from '@/voice/settings/voiceSettingBinding';
 import { useVoiceExecutionMachinePresentation } from '@/voice/credentials/useExecutionMachinePresentation';
 import type { VoiceSettingsRetryFact } from '@/voice/settings/voiceSettingsRecovery';
 import { VoicePipelineView } from '@/voice/settings/pipeline/VoicePipelineView';
+import { voiceConversationModeLabel } from '@/voice/settings/voiceConversationModeLabel';
 import { buildVoiceConversationsPipeline } from '@/voice/settings/pipeline/voicePipelineSteps';
 import { presentVoicePipeline, resolveVoiceReadinessTone } from '@/voice/settings/pipeline/presentVoicePipeline';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
@@ -314,7 +313,7 @@ export function useVoiceConversationsReadinessModel(props: {
   executionMachineSelectedId?: string | null;
   executionMachineSelectionKind?: VoiceExecutionMachineSelection['kind'];
   popoverBoundaryRef?: React.RefObject<any> | null;
-  onRecoveryAction?: (action: VoiceRoleReadiness['recoveryAction']) => void;
+  onRecoveryAction?: (action: VoiceRoleReadiness['recoveryAction'], role?: VoiceRoleReadiness['role']) => void;
   /**
    * `selected` projects only the selected service (Home's closed setup tile shows its readiness and
    * title); the gallery, its panel and Settings → Voice project every service (`all`, default).
@@ -990,11 +989,12 @@ export function useVoiceConversationsReadinessModel(props: {
   // presenter. Configuration-only row readiness cannot establish that every role is ready.
   const selectedPipeline = React.useMemo(() => buildVoiceConversationsPipeline({
     credentialResolving: selectedProviderRow?.credentialResolving,
-    voice, serviceTitle: selectedServiceTitle, readiness: effectiveSelectedProviderReadiness,
+    credentialSourceKind: selectedProviderRow?.credentialSourceKind,
+    voice, registry, serviceTitle: selectedServiceTitle, readiness: effectiveSelectedProviderReadiness,
     localSpeechReadiness: selectedLocalSpeechReadiness,
     localThinkReadiness: localConversationReadinessFacts.thinkReadiness,
     machine: { machineId: executionMachineSelectedId, machineLabel: null },
-  }), [selectedProviderRow?.credentialResolving, voice, selectedServiceTitle, effectiveSelectedProviderReadiness,
+  }), [selectedProviderRow?.credentialResolving, selectedProviderRow?.credentialSourceKind, voice, selectedServiceTitle, effectiveSelectedProviderReadiness,
     selectedLocalSpeechReadiness, localConversationReadinessFacts.thinkReadiness, executionMachineSelectedId, language, registryRevision]);
   const selectedPipelinePresentation = React.useMemo(() => selectedPipeline
     ? presentVoicePipeline(selectedPipeline.pipeline, translateVoiceReadiness, selectedPipeline.cardReadiness,
@@ -1082,8 +1082,7 @@ function SpokenRepliesSetting(props: Readonly<{ voice: VoiceSettings; setVoice: 
   const localizePluginText = useProjectedPluginLocalizedTextResolver();
   const { providerId } = voice;
   const service = providerId ? registry.get(providerId) : null;
-  const capabilities = providerId ? resolveVoiceAdapterSurfaceCapabilities(providerId, voice) : null;
-  const alwaysSpeaks = capabilities !== null && capabilities.textReplies !== true;
+  const { readOnly: alwaysSpeaks, value, choices } = readSpokenRepliesSetting(voice);
   return (
     <SettingAnchor setting={VOICE_CONVERSATIONS_SETTINGS.settings.spokenReplies}>
       <SegmentedChoiceItem
@@ -1094,9 +1093,9 @@ function SpokenRepliesSetting(props: Readonly<{ voice: VoiceSettings; setVoice: 
         subtitleLines={0}
         disabled={alwaysSpeaks}
         testIDPrefix="settings.voice.spokenReplies"
-        value={alwaysSpeaks ? 'always' : readVoiceSpokenReplies(voice)}
+        value={value}
         onChange={(spokenReplies) => props.setVoice({ ...voice, spokenReplies })}
-        options={VOICE_SPOKEN_REPLIES_CHOICES.map((id) => ({ id, label: t(`voicePresence.spokenReplies.${id}`) }))}
+        options={choices.map((id) => ({ id, label: t(`voicePresence.spokenReplies.${id}`) }))}
       />
     </SettingAnchor>
   );
@@ -1165,7 +1164,7 @@ export function VoiceProviderSection(props: Parameters<typeof useVoiceConversati
     selectedExternalHasSavedSecret, selectedExternalHasConnectedAccount, selectedExternalCredentialAccessIsRaw,
     selectedExternalRawReviewGrants,
     selectedDeclarativeSettings, selectedDeclarativeSettingsSource, declarativeSettingsGroup, selectedDeclarativeConfig,
-    selectedDeclarativeSettingsRow, localizePluginText, writeExternalSetting, selectedUnavailableProvider,
+    selectedDeclarativeSettingsRow, localizePluginText, writeExternalSetting, selectedUnavailableProvider, selectedProviderRow,
   } = useVoiceConversationsReadinessModel({ ...props, autoCheckReadiness: 'provider' });
   const executionMachine = useVoiceExecutionMachinePresentation();
   const machineReadiness = projectVoiceExecutionMachineReadiness(executionMachine.selectionKind, executionMachine.selectedMachineId);
@@ -1182,13 +1181,15 @@ export function VoiceProviderSection(props: Parameters<typeof useVoiceConversati
   const selectedServiceTitle = serviceTiles.find((tile) => tile.selected)?.title ?? null;
   const conversationsPipeline = React.useMemo(() => buildVoiceConversationsPipeline({
     credentialResolving: selectedProviderCredentialResolving,
+    credentialSourceKind: selectedProviderRow?.credentialSourceKind,
     voice,
+    registry,
     serviceTitle: selectedServiceTitle,
     readiness: selectedProviderReadiness ?? null,
     localSpeechReadiness: selectedLocalSpeechReadiness,
     localThinkReadiness: selectedLocalThinkReadiness,
     machine: { machineId: executionMachine.selectedMachineId, machineLabel: executionMachine.machineLabel },
-  }), [executionMachine.machineLabel, executionMachine.selectedMachineId, selectedLocalSpeechReadiness, selectedLocalThinkReadiness, selectedProviderCredentialResolving, selectedProviderReadiness, selectedServiceTitle, voice]);
+  }), [executionMachine.machineLabel, executionMachine.selectedMachineId, selectedLocalSpeechReadiness, selectedLocalThinkReadiness, selectedProviderCredentialResolving, selectedProviderReadiness, selectedProviderRow?.credentialSourceKind, selectedServiceTitle, voice]);
 
   // Each selection row's mode, decided by the protocol mode owner. Who pays for a service is part of its mode
   // (Happier Voice vs your own account), so Pay with offers only the current mode's ways to pay.
@@ -1353,7 +1354,14 @@ export function VoiceProviderSection(props: Parameters<typeof useVoiceConversati
               : `idle:${checkedReadinessRevision.current}`}
           /> : null}
       {/* One stable host: readiness search lands on the choices, where the chosen row says it (or Off says choose). */}
-      <SettingAnchor setting={VOICE_CONVERSATIONS_SETTINGS.settings.readiness}>{modeChoices}</SettingAnchor>
+      <SettingAnchor setting={VOICE_CONVERSATIONS_SETTINGS.settings.readiness}>
+        <SettingAnchor setting={VOICE_CONVERSATIONS_SETTINGS.settings.mode}>{modeChoices}</SettingAnchor>
+      </SettingAnchor>
+      {currentMode === 'hosted' ? null : searchPrerequisite({
+        settings: [VOICE_CONVERSATIONS_SETTINGS.settings.personaId],
+        reason: t('settingsVoice.pages.search.select', { choice: voiceConversationModeLabel('hosted'), control: t('settingsVoice.providerSectionTitle') }),
+        group: true,
+      })}
       {currentMode === 'local' ? null : props.localStack}
       {serviceTiles.filter((tile) => !tile.selected).map((tile) => (
         searchPrerequisite({ settings: getVoiceContributedSettingRefs(declarations, tile.id), reason: t('settingsVoice.pages.search.select', { choice: tile.title, control: t('settingsVoice.providerSectionTitle') }), group: true })

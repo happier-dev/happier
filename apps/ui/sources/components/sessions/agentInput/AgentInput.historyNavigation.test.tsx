@@ -592,7 +592,7 @@ describe('AgentInput (history navigation)', () => {
     const controller = {
       list: () => [],
       listSlashCommands: () => [],
-      open: vi.fn(() => new Promise<PluginContributedActionOpenOutcome>((resolve) => {
+      open: vi.fn((_action: PluginContributedActionDescriptor) => new Promise<PluginContributedActionOpenOutcome>((resolve) => {
         queueMicrotask(() => {
           resolve(expected);
           abortController.abort();

@@ -51,6 +51,7 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { validatePendingDeploymentInputForHost } from './pendingDeploy';
+import { requireLiveDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import { createEnvironmentCreatePlannerForHost, resolveEnvironmentCreatePreviewForHost } from './prepareEnvironmentCreateForHost';
 import { createContributedDeploymentTargetForHost } from './targets/contributedDeploymentTargetForHost';
 import { createOwnServerDeploymentExecutor } from './targets/ownServer/ownServerDeploymentExecutor';
@@ -336,7 +337,7 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
             async assertCurrent() {},
             resolveRequestHeaders: async () => ({ Authorization: `Bearer ${token}` }),
             readPreviewTemplate: async () => ({
-                environment: template.environment,
+                environment: requireLiveDeploymentEnvironmentForHost(template.environment),
                 content: template.content,
                 targetLinks: template.targetLinks.map(r => r.targetLink),
             }),
@@ -862,13 +863,13 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
             : operation === 'rollback' ? 'deployments.rollback' : 'deployments.promote';
         const { waitForPlatformDeploymentReceiptForHost } = await import('./pendingDeploy');
         const { createStablePluginEventsBroker } = await import('@/plugins/runtime/invocation/services/events');
-        const { readOrCreateInstallationIdentitySync } = await import('@/daemon/identity/store');
+        const { readOrCreateInstallationIdentity } = await import('@/daemon/identity/store');
         const { normalizePluginManifestV2 } = await import('@/plugins/manifest/normalize');
         const { projectLoadedPluginContributes } = await import('@/plugins/projection/registry/fullProjection');
         const { createResolvedContributionRegistry } = await import('@/plugins/projection/registry/createResolvedContributionRegistry');
         const vercel = await import('../../../../packages/plugins/deploy-vercel/src/index');
 
-        const installation = readOrCreateInstallationIdentitySync();
+        const installation = await readOrCreateInstallationIdentity();
         const normalizedVercel = normalizePluginManifestV2(vercel.manifest);
         const projectedRegistry = createResolvedContributionRegistry(
             projectLoadedPluginContributes({
@@ -1235,7 +1236,7 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
                 await Promise.race([envGate.promise, new Promise(resolve => setTimeout(resolve, 30))]);
                 inFlight -= 1;
                 return {
-                    environment: createdEnv.environment,
+                    environment: requireLiveDeploymentEnvironmentForHost(createdEnv.environment),
                     content: createdEnv.content,
                     targetLinks: createdEnv.targetLinks.map(row => row.targetLink),
                 };

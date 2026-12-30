@@ -18,7 +18,7 @@ import type { MachineActionDirectTargetTransport } from '../createCliActionDeps'
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { AGENT_SIGN_IN_STATUS_RPC_METHOD } from '@happier-dev/protocol/daemon/agentSignIn';
-import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
+import { buildActionExecutorContextForRpc, type RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { PluginAgentContributionV2Schema, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { readAgentTargetReadinessV1 } from '@happier-dev/protocol/actions/executor/agents/agentBackendReadiness';
 import { parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -130,6 +130,42 @@ it('keeps spawn mode choices with the admitted Session requester and refuses a d
   } finally {
     await runtime.dispose();
   }
+});
+
+it.each([true, false])('keeps App recap on its admitted in-process handoff (recap=%s)', async recap => {
+  const target = { kind: 'machine' as const, machineId: 'owner-machine' };
+  const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'handoff-admission', binding: {
+    accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 },
+    accountEncryptionMode: 'e2ee', serverIdentityId: 'home', actionId: 'session.handoff', requestId: 'move',
+    machineId: target.machineId, installationId: 'owner-installation', target, requestEnvelopeDigest: 'a'.repeat(43),
+    handoffAdmission: { sessionId: 'session', sourceMachineId: target.machineId, sourceInstallationId: 'owner-installation',
+      targetMachineId: 'friend-machine', targetInstallationId: 'friend-installation', ...(recap ? { recap: true } : {}) },
+  } });
+  const invoke: MachineActionDirectTargetTransport['invoke'] = async (_method, _request, options) => {
+    const received = buildActionExecutorContextForRpc({ ...options?.rpcContext, actionId: 'session.handoff',
+      localActionContext: options?.localActionContext });
+    const continuation = received.continueHandoffRecap;
+    if (!continuation) return { ok: true, result: { outcome: 'native' } };
+    const reply = await continuation({ phase: 'leave' });
+    return { ok: true, result: { outcome: reply.ok ? 'left' : 'refused' } };
+  };
+  vi.spyOn(machineRpc, 'callMachineRpc').mockRejectedValue(new Error('Handoff must stay on the admitted source'));
+  const transport = createCliMachineActionTransport({
+    credentials: { token: 'owner', encryption: null, credentialProvenance: 'stored_session' },
+    serverId: 'home', serverIdentityId: 'home', externalActionMachineInstallationId: 'owner-installation',
+    externalActionMachineRequestPrivateKey: new Uint8Array(64),
+    machineActionDirectTargetTransport: { machineId: target.machineId, invoke },
+  });
+  await expect(transport.callMachineAction({
+    machineId: target.machineId, method: RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3, effectActionId: 'session.handoff',
+    request: { sessionId: 'session', sourceMachineId: target.machineId, targetMachineId: 'friend-machine' },
+    context: { surface: 'ui', authority: 'present_user', serverId: 'home',
+      externalActionExecutionAuthorization: authorization, externalActionTarget: target,
+      machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: target.machineId,
+        installationId: 'owner-installation', role: 'manage', encryptionMode: 'e2ee' },
+      continueHandoffRecap: async () => ({ ok: true }),
+    },
+  })).resolves.toMatchObject({ ok: true, result: { outcome: recap ? 'left' : 'native' } });
 });
 
 describe('retained own-Machine requester native phases', () => {

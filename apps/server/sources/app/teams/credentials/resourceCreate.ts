@@ -1,3 +1,4 @@
+import { projectTeamCredentialBrokerAccountSource } from './sourceResolution';
 import { isDeepStrictEqual } from "node:util";
 import { readTeamCredentialSourceBinding } from './sourceBindingRead';
 import { readTeamCredentialAudience, readTeamCredentialDeliveryConfiguration, serializeTeamCredentialAudience } from './resourceDeliveryRead';
@@ -7,9 +8,14 @@ import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { acquireTeamMembershipAccountAdmissionInTx } from "../memberships/membershipService";
 import { resolveTeamActorContextInTx, type TeamOperationAuthenticationContext } from "../actorContext";
 import { resolveTeamCredentialCapabilities } from "../capabilities";
-import { publishTeamChangedInTx } from "../teamChanges";
-import { validateTeamCredentialAudienceDraftInTx } from "./resourceAudience";
-import { recordTeamCredentialResourceActivityInTx } from "./resourceActivity";
+import { admitAccountCredentialResourceCustodianInTx } from "./resourceAccess";
+import {
+    readTeamCredentialAccountGrantsInTx,
+    validateTeamCredentialAudienceDraftInTx,
+    writeTeamCredentialAccountGrantsInTx,
+} from "./resourceAudience";
+import { recordTeamCredentialResourceActivityInTx, teamCredentialResourceActivityScope } from "./resourceActivity";
+import { admitTeamCredentialAccountResourceMutationInTx, publishTeamCredentialResourceChangedInTx } from "./resourcePublication";
 import {
     readTeamCredentialUsageLimitSubjectsInTx,
     validateTeamCredentialUsageLimitDraftInTx,
@@ -33,7 +39,6 @@ export interface CreateTeamCredentialResourceInput extends TeamCredentialResourc
 }
 
 export type CreateTeamCredentialResourceResult =
-    | Readonly<{ ok: false; error: 'access_only_expiry_unavailable'; message?: string }>
     | Readonly<{ ok: true; resourceId: string; revision: number }>
     | Readonly<{ ok: false; error: "forbidden" | "resource_changed" | "not_found_or_not_visible" | "invalid_resource_input" | "invalid_audience" | "disclosure_not_allowed" | "broker_unavailable" | "update_required" | "invalid_limit" | "subject_not_in_team" | "token_limit_unavailable" | "cost_limit_unavailable" | "source_owner_required" | "source_replaced_or_missing" | "team_authentication_required" | "team_authentication_policy_unavailable" }>;
 
@@ -47,7 +52,7 @@ async function existingMatchesDraft(tx: Tx, existing: NonNullable<Awaited<Return
     const placement = readTeamCredentialBrokerPlacement(existing);
     if (!placement.ok) return false;
     const storedAudience = readTeamCredentialAudience({ allMembersDeliveryMode: existing.allMembersDeliveryMode,
-        groupGrants: groups, memberGrants: members });
+        groupGrants: groups, memberGrants: members, accountGrants: await readTeamCredentialAccountGrantsInTx(tx, existing) });
     const configuration = readTeamCredentialDeliveryConfiguration(existing.disclosureCeiling);
     if (!storedAudience.success || !configuration.success) return false;
     const canonicalStoredAudience = serializeTeamCredentialAudience(storedAudience.data);
@@ -56,6 +61,8 @@ async function existingMatchesDraft(tx: Tx, existing: NonNullable<Awaited<Return
     const requestedGroupTuples = requestedAudience.groupGrants.map(row => [row.teamGroupId, row.deliveryMode]).sort();
     const memberTuples = canonicalStoredAudience.memberGrants.map(row => [row.teamMembershipId, row.deliveryMode]).sort();
     const requestedMemberTuples = requestedAudience.memberGrants.map(row => [row.teamMembershipId, row.deliveryMode]).sort();
+    const accountTuples = canonicalStoredAudience.accountGrants.map(row => [row.accountId, row.deliveryMode]).sort();
+    const requestedAccountTuples = requestedAudience.accountGrants.map(row => [row.accountId, row.deliveryMode]).sort();
     const limitTuples = limits.map(row => [row.subjectKind, row.subjectId, row.period, row.metric, row.maximum, row.enabled]).sort();
     const requestedLimitTuples = body.usageLimits.map(row => [row.subjectKind, row.subjectId, row.period, row.metric, canonicalUsageLimitMaximum(row.maximum, row.metric), row.enabled]).sort();
     return existing.teamId === body.teamId && existing.displayName === serializedDisplayName
@@ -66,6 +73,7 @@ async function existingMatchesDraft(tx: Tx, existing: NonNullable<Awaited<Return
         && existing.requestPolicyJson === (body.requestPolicy === null ? null : JSON.stringify(body.requestPolicy))
         && isDeepStrictEqual(groupTuples, requestedGroupTuples)
         && isDeepStrictEqual(memberTuples, requestedMemberTuples)
+        && isDeepStrictEqual(accountTuples, requestedAccountTuples)
         && isDeepStrictEqual(limitTuples, requestedLimitTuples);
 }
 
@@ -80,40 +88,63 @@ export async function createTeamCredentialResourceInTx(tx: Tx, input: CreateTeam
     const parsed = TeamCredentialResourceCreateInputV1Schema.safeParse(draft);
     if (!parsed.success) return { ok: false, error: "invalid_resource_input" };
     const body = parsed.data;
-    await acquireTeamMembershipAccountAdmissionInTx(tx, {
-        teamId: body.teamId,
-        intent: "exclusive",
-        discussions: 'unchanged',
-        accountIds: [input.actorAccountId, ...body.usageLimits.flatMap(limit => limit.subjectKind === 'team_member' ? [limit.subjectId] : [])],
-        membershipIds: body.memberGrants.map(grant => grant.teamMembershipId),
+    const recipientAccountIds = body.accountGrants?.map(grant => grant.accountId) ?? [];
+    if (body.teamId === null) {
+        await admitTeamCredentialAccountResourceMutationInTx(tx, {
+            custodianAccountId: input.actorAccountId, accountIds: recipientAccountIds,
+        });
+        const admitted = await admitAccountCredentialResourceCustodianInTx(tx, {
+            custodianAccountId: input.actorAccountId, actorAccountId: input.actorAccountId,
+        });
+        if (!admitted) return { ok: false, error: "forbidden" };
+    } else {
+        await acquireTeamMembershipAccountAdmissionInTx(tx, {
+            teamId: body.teamId,
+            intent: "exclusive",
+            discussions: 'unchanged',
+            accountIds: [input.actorAccountId, ...body.usageLimits.flatMap(limit => limit.subjectKind === 'team_member' ? [limit.subjectId] : [])],
+            membershipIds: body.memberGrants.map(grant => grant.teamMembershipId),
+        });
+        const actor = await resolveTeamActorContextInTx(tx, { teamId: body.teamId, actorAccountId: input.actorAccountId });
+        if (!actor) return { ok: false, error: "not_found_or_not_visible" };
+        const capabilities = resolveTeamCredentialCapabilities({ ...actor, teamArchivedAt: actor.team.archivedAt });
+        if (!capabilities.offerOwnCredential) return { ok: false, error: "forbidden" };
+        const configuresTeamPolicy = body.allMembersAllowedRoutes !== null || body.groupGrants.length > 0
+            || body.memberGrants.length > 0 || body.sessionUsePolicy !== 'personal_allowed'
+            || body.requestPolicy !== null || body.usageLimits.length > 0;
+        if (configuresTeamPolicy && !capabilities.manageCredentials) return { ok: false, error: 'forbidden' };
+        const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, input.authentication);
+        if (!qualification.ok) return qualification;
+    }
+    const existing = await tx.teamCredentialResource.findUnique({ where: { id: body.resourceId } });
+    if (existing && (existing.teamId !== body.teamId || existing.custodianAccountId !== input.actorAccountId)) {
+        return { ok: false, error: "not_found_or_not_visible" };
+    }
+    const validateAudience = (hostedBroker = false) => validateTeamCredentialAudienceDraftInTx(tx, {
+        teamId: body.teamId, custodianAccountId: input.actorAccountId, deliveryPolicy: body.deliveryPolicy,
+        brokerPlacement: body.brokerPlacement, hostedBroker, sessionUsePolicy: body.sessionUsePolicy, audience: body,
     });
-    const actor = await resolveTeamActorContextInTx(tx, { teamId: body.teamId, actorAccountId: input.actorAccountId });
-    if (!actor) return { ok: false, error: "not_found_or_not_visible" };
-    const capabilities = resolveTeamCredentialCapabilities({ ...actor, teamArchivedAt: actor.team.archivedAt });
-    if (!capabilities.offerOwnCredential) return { ok: false, error: "forbidden" };
-    const configuresTeamPolicy = body.allMembersAllowedRoutes !== null || body.groupGrants.length > 0
-        || body.memberGrants.length > 0 || body.sessionUsePolicy !== 'personal_allowed'
-        || body.requestPolicy !== null || body.usageLimits.length > 0;
-    if (configuresTeamPolicy && !capabilities.manageCredentials) return { ok: false, error: 'forbidden' };
-    const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, input.authentication);
-    if (!qualification.ok) return qualification;
+    if (!existing && body.teamId === null) {
+        const audience = await validateAudience();
+        if (!audience.ok) return audience;
+    }
     const displayName = await prepareTeamCredentialResourceDisplayNameForWriteInTx({
         tx,
         ownerAccountId: input.actorAccountId,
         teamId: body.teamId,
+        recipientAccountIds,
         label: body.displayName,
     });
     if (displayName.kind !== 'ready') return { ok: false, error: 'invalid_resource_input' };
-    const existing = await tx.teamCredentialResource.findUnique({ where: { id: body.resourceId } });
     if (existing) {
-        if (existing.teamId !== body.teamId || existing.custodianAccountId !== input.actorAccountId) return { ok: false, error: "not_found_or_not_visible" };
         return await existingMatchesDraft(tx, existing, body, displayName.serialized)
             ? { ok: true, resourceId: existing.id, revision: existing.revision }
             : { ok: false, error: "resource_changed" };
     }
-    // Activity and usage are read by this id alone and stay after a deletion. Usage also outlives a Team that ended.
+    // Coverage reads retained activity and usage by resource ID after deletion.
     if (await tx.teamCredentialActivityEvent.findFirst({
-        where: { subjectKind: 'team_credential', ownerAccountId: null, resourceId: body.resourceId }, select: { id: true },
+        where: { subjectKind: 'team_credential', resourceId: body.resourceId },
+        select: { id: true },
     }) || await tx.usageEvent.findFirst({ where: { teamCredentialResourceId: body.resourceId }, select: { id: true } })) {
         return { ok: false, error: "not_found_or_not_visible" };
     }
@@ -124,18 +155,15 @@ export async function createTeamCredentialResourceInTx(tx: Tx, input: CreateTeam
         body.allMembersAllowedRoutes,
         ...body.groupGrants.map(grant => grant.allowedRoutes),
         ...body.memberGrants.map(grant => grant.allowedRoutes),
+        ...(body.accountGrants ?? []).map(grant => grant.allowedRoutes),
     ].some(routes => routes?.includes('direct'));
-    if ((requestsDirect || body.deliveryPolicy.preferredAllowedModes.includes('direct')) && source.directExportFailure) {
-        return { ok: false, error: source.directExportFailure.code, message: source.directExportFailure.message };
-    }
     if (requestsDirect && source.directExportSupport === "unsupported") {
         return { ok: false, error: "disclosure_not_allowed" };
     }
-    const audience = await validateTeamCredentialAudienceDraftInTx(tx, {
-        teamId: body.teamId, deliveryPolicy: body.deliveryPolicy,
-        brokerPlacement: body.brokerPlacement, audience: body,
-    });
-    if (!audience.ok) return audience;
+    if (body.teamId !== null) {
+        const audience = await validateAudience(projectTeamCredentialBrokerAccountSource(source) !== null);
+        if (!audience.ok) return audience;
+    }
     const placement = await validateTeamCredentialBrokerPlacementForSaveInTx(tx, {
         custodianAccountId: input.actorAccountId,
         placement: body.brokerPlacement,
@@ -147,13 +175,15 @@ export async function createTeamCredentialResourceInTx(tx: Tx, input: CreateTeam
     const usageCapabilities = body.usageLimits.length > 0
         ? resolveCurrentTeamCredentialUsageCapabilitiesForResource({
             ...storedAudience,
+            teamId: body.teamId,
             sessionUsePolicy: body.sessionUsePolicy,
         })
         : undefined;
+    const usageLimitScope = body.teamId ?? { teamId: null, accountGrants: storedAudience.accountGrants };
     const usageLimitSubjects = body.usageLimits.some(
         limit => limit.subjectKind === 'team_group' || limit.subjectKind === 'team_member',
     )
-        ? await readTeamCredentialUsageLimitSubjectsInTx(tx, body.teamId, body.usageLimits)
+        ? await readTeamCredentialUsageLimitSubjectsInTx(tx, usageLimitScope, body.usageLimits)
         : undefined;
     for (const limit of body.usageLimits) {
         const identity = JSON.stringify([limit.subjectKind, limit.subjectId, limit.period, limit.metric]);
@@ -212,6 +242,9 @@ export async function createTeamCredentialResourceInTx(tx: Tx, input: CreateTeam
             await tx.teamCredentialMemberGrant.createMany({ data: [...batch] });
         }
     }
+    if (storedAudience.accountGrants.length > 0) {
+        await writeTeamCredentialAccountGrantsInTx(tx, { resourceId: resource.id, grants: storedAudience.accountGrants });
+    }
     if (limitRows.length > 0) {
         const createdLimitRows = limitRows.map(limit => ({ resourceId: resource.id, ...limit }));
         for (const batch of portableQueryChunks({ values: createdLimitRows, bindingsPerValue: 10, fixedBindings: 1 })) {
@@ -219,12 +252,14 @@ export async function createTeamCredentialResourceInTx(tx: Tx, input: CreateTeam
         }
     }
     await recordTeamCredentialResourceActivityInTx(tx, {
-        teamId: body.teamId,
+        ...teamCredentialResourceActivityScope({ teamId: body.teamId, custodianAccountId: input.actorAccountId }),
         resourceId: resource.id,
         kind: "resource_created",
         actor: { kind: "account", accountId: input.actorAccountId },
         subjectDisplayName: displayName.label,
     });
-    await publishTeamChangedInTx(tx, { teamId: body.teamId, additionalAccountIds: [input.actorAccountId], discussions: 'unchanged' });
+    await publishTeamCredentialResourceChangedInTx(tx, {
+        teamId: body.teamId, custodianAccountId: input.actorAccountId, accountIds: recipientAccountIds,
+    });
     return { ok: true, resourceId: resource.id, revision: resource.revision };
 }

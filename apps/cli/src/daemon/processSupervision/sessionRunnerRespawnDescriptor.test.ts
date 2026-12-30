@@ -1525,8 +1525,9 @@ describe('sessionRunnerRespawnDescriptor', () => {
           directory: '/tmp/repo',
           backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
           environmentVariables: {
-            CODEX_HOME: '/tmp/codex-home',
-            OPENAI_API_KEY: secret,
+            CODEX_HOME: '',
+            LOWCLI_EMPTY: '',
+            OPENAI_API_KEY: `${secret} \n`,
           },
         },
         { deviceLocalSecretStorage },
@@ -1544,8 +1545,9 @@ describe('sessionRunnerRespawnDescriptor', () => {
       expect(buildSpawnSessionOptionsFromRespawnDescriptorV1(restored, {
         deviceLocalSecretStorage,
       }).environmentVariables).toEqual({
-        CODEX_HOME: '/tmp/codex-home',
-        OPENAI_API_KEY: secret,
+        CODEX_HOME: '',
+        LOWCLI_EMPTY: '',
+        OPENAI_API_KEY: `${secret} \n`,
       });
     } finally {
       await rm(home, { recursive: true, force: true });

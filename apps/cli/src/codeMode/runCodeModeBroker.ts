@@ -97,7 +97,8 @@ export function createCodeModeBroker(params: Readonly<{
       ...(typeof input.tool === 'string' ? { tool: input.tool } : {}),
     };
     calls.push(call);
-    const answer = await params.connection.execute(operation, input, params.signal);
+    const request = operation === 'search' && input.limit === undefined ? { ...input, limit: null } : input;
+    const answer = await params.connection.execute(operation, request, params.signal);
     const result: ScriptToolResult = operation === 'call' && input.source === 'happier'
       && answer.ok && ActionApprovalRequestCreatedResultSchema.safeParse(answer.result).success
       ? { ok: false, errorCode: 'approval_required', error: 'This Action is still awaiting approval and may run later.' }

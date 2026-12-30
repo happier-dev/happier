@@ -94,7 +94,8 @@ describe('local model Session voice consumption', () => {
     storage.setState({ settings: initialSettings, machines: initialMachines, machineListByServerId: initialMachineLists, sessions: initialSessions });
     resetServerFeaturesClientForTests();
   });
-  function beginSpeak(value: string, current: () => boolean = () => true, speed: number | null = 1.2) {
+  function beginSpeak(value: string | null, current: () => boolean = () => true, speed: number | null = 1.2,
+    inheritedVoiceId = 'af_heart') {
     const voice = voiceSettingsParse({ providerId: 'local_conversation' });
     const cfg = readLocalConversationVoiceSettings(voice);
     const applied = vi.fn();
@@ -102,12 +103,13 @@ describe('local model Session voice consumption', () => {
     const failed = vi.fn();
     const preparation: BundledSpeechPreparation = {
       targetSessionAddress: null, isCurrent: current, onVoiceApplied: applied,
-      preference: { providerContributionId: 'happier.voice.builtin/local-neural', settingFieldPath: 'voiceId', value },
+      preference: value === null ? null
+        : { providerContributionId: 'happier.voice.builtin/local-neural', settingFieldPath: 'voiceId', value },
     };
     const request: LocalVoiceTtsRequest = {
       text: 'hello', settings: { voice }, networkTimeoutMs: 15000,
       tts: { ...cfg.tts, provider: 'local_neural', localNeural: { ...cfg.tts.localNeural,
-        assetId: 'kokoro-82m-v1.0-onnx-q8-wasm', execution: 'daemon', voiceId: 'af_heart', speed } },
+        assetId: 'kokoro-82m-v1.0-onnx-q8-wasm', execution: 'daemon', voiceId: inheritedVoiceId, speed } },
       registerPlaybackStopper: () => () => {}, onSpeaking: speaking, onTtsFailed: failed,
       preparation,
     };
@@ -256,6 +258,16 @@ describe('local model Session voice consumption', () => {
       registerPlaybackStopper: () => () => {} });
     expect(daemonStreamStartRpc).toHaveBeenLastCalledWith(expect.objectContaining({ text: 'preview', speed: expected }));
     expect(request.tts.localNeural.speed).toBe(speed);
+  });
+
+  it('reports the installed pack default when the inherited voice was retired', async () => {
+    const result = beginSpeak(null, () => true, 1.2, 'retired-voice');
+    await result.pending;
+
+    expect(result.failed).not.toHaveBeenCalled();
+    expect(daemonStreamStartRpc).toHaveBeenCalledWith(expect.objectContaining({ voiceId: 'af_heart' }));
+    expect(result.applied).toHaveBeenCalledWith(expect.objectContaining({ value: 'af_heart', displayName: 'Heart' }));
+    expect(result.request.tts.localNeural.voiceId).toBe('retired-voice');
   });
 
   it('refuses a removed voice rather than playing the account default', async () => {

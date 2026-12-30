@@ -1,3 +1,4 @@
+import type { DeploymentChangeView } from './versions/deploymentVersionViews';
 import * as React from 'react';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
@@ -9,14 +10,14 @@ import type { createDeploymentActions } from './deploymentActions';
 import { readDeploymentActionError, readDeploymentActionResult, type DeploymentActionOutcome } from './deploymentActionOutcome';
 import { useReceiptRead } from './useDeploymentReads';
 import { deploymentManagedRetention, type DeploymentRetentionChoiceValue } from './DeploymentRetentionChoice';
-import type { DeploymentTeardownVolumesV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import type { DeploymentSecretRecipientV1, DeploymentTeardownVolumesV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentNativeCleanupWarningV1 } from '@happier-dev/protocol/deployments/deploymentReceiptResultV1';
 import type { DeploymentRuntimeReinstallV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import type { DeploymentBrokerGrantCloseV1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 
 /** Only the target-membership Actions: a page passes the subset it holds. */
 type Actions = Pick<ReturnType<typeof createDeploymentActions>, 'deleteEnvironment' | 'unlink' | 'teardown' | 'link' | 'setBindings'>
-    & Partial<Pick<ReturnType<typeof createDeploymentActions>, 'closeBrokerGrants'>>;
+    & Partial<Pick<ReturnType<typeof createDeploymentActions>, 'closeBrokerGrants' | 'updateEnvironment'>>;
 /** Broker grant closes the Home could not get acknowledged; the requester's result offers their Retry. */
 type PendingGrantCloses = Readonly<{ pendingBrokerGrantCloses?: readonly DeploymentBrokerGrantCloseV1[] }>;
 const pendingGrantCloses = (result: PendingGrantCloses): PendingGrantCloses =>
@@ -28,10 +29,14 @@ export type DeploymentTargetUnlinkChoice = Readonly<{ kind: 'detachKeepRunning' 
 export type DeploymentEnvironmentDeletionOutcome = DeploymentActionOutcome
     | (Readonly<{ kind: 'deleted'; detached: boolean; nativeCleanupWarnings?: readonly DeploymentNativeCleanupWarningV1[] }> & PendingGrantCloses)
     | (Readonly<{ kind: 'unlinked'; targetLinkId: string; detached: boolean }> & PendingGrantCloses)
-    | Readonly<{ kind: 'linked'; targetLinkId: string }>
-    | Readonly<{ kind: 'reinstalled'; targetLinkId: string; replacedTargetLinkId: string }>;
-/** The Machine a runtime link names, with the installation the target link records, and the retention choice made for it. */
-export type DeploymentLinkMachine = Readonly<{ machineId: string; installationId: string; retention?: DeploymentRetentionChoiceValue }>;
+    | Readonly<{ kind: 'linked'; targetLinkId: string; secretRecipients?: readonly DeploymentSecretRecipientV1[] }>
+    | Readonly<{ kind: 'reinstalled'; targetLinkId: string; replacedTargetLinkId: string; secretRecipients?: readonly DeploymentSecretRecipientV1[] }>;
+/**
+ * The Machine a runtime link names, with the installation the target link records, and the retention choice made for it.
+ * `buildMachineId` is the Environment's build machine, when the link is also where the person chose it.
+ */
+export type DeploymentLinkMachine = Readonly<{ machineId: string; installationId: string; retention?: DeploymentRetentionChoiceValue;
+    buildMachineId?: string }>;
 export type DeploymentEnvironmentDeletionOptions = Readonly<{
     environmentId: string;
     lifetime: ServerAccountScopeLifetime | null;
@@ -140,13 +145,22 @@ export function useDeploymentEnvironmentDeletion(options: DeploymentEnvironmentD
                 ...deploymentManagedRetention(machine.retention ?? 'alwaysOn'),
                 requestKey: operation?.actionRequestId ?? randomUUID() }, invoked);
             if (!linked.ok) return readDeploymentActionResult(linked);
+            const outcome = { kind: 'linked' as const, targetLinkId: linked.targetLinkId };
+            let revision = linked.revision;
+            if (machine.buildMachineId && actions.updateEnvironment) {
+                const building = await actions.updateEnvironment({ ...value.environment, revision },
+                    { buildMachineId: machine.buildMachineId }, invoked);
+                if (!building.ok) return readDeploymentActionResult(building, 'refused');
+                revision = building.revision;
+            }
             const hasBindings = (value.content?.bindings.length ?? 0) > 0 || (value.savedSecretRevisions?.length ?? 0) > 0;
             if (hasBindings && value.environment.capabilities.manageBindings) {
-                const sealed = await actions.setBindings({ environmentId: value.environment.id, expectedRevision: linked.revision,
+                const sealed = await actions.setBindings({ environmentId: value.environment.id, expectedRevision: revision,
                     set: [], remove: [] }, invoked);
                 if (!sealed.ok) return readDeploymentActionResult(sealed, 'refused');
+                if (sealed.secretRecipients) return { ...outcome, secretRecipients: sealed.secretRecipients };
             }
-            return { kind: 'linked', targetLinkId: linked.targetLinkId };
+            return outcome;
         }, operation, 'manageTargets');
     }
     /**
@@ -169,7 +183,8 @@ export function useDeploymentEnvironmentDeletion(options: DeploymentEnvironmentD
             if (!linked.ok) return readDeploymentActionResult(linked);
             const sealed = await actions.setBindings({ environmentId: value.environment.id, expectedRevision: linked.revision,
                 set: [], remove: [] }, invoked);
-            return sealed.ok ? { kind: 'reinstalled', targetLinkId: linked.targetLinkId, replacedTargetLinkId: previous.id }
+            return sealed.ok ? { kind: 'reinstalled', targetLinkId: linked.targetLinkId, replacedTargetLinkId: previous.id,
+                ...(sealed.secretRecipients ? { secretRecipients: sealed.secretRecipients } : {}) }
                 : readDeploymentActionResult(sealed, 'refused');
         }, operation, 'manageTargets');
     }
@@ -219,7 +234,13 @@ export function useDeploymentEnvironmentDeletion(options: DeploymentEnvironmentD
                 : readDeploymentActionResult(result, 'refused');
         }, operation);
     }
-    return { canDelete, busy, outcome, receipt: receipt.snapshot, refreshReceipt: receipt.refresh,
+    function unlinkEndsFlags(targetLinkId: string, changes: readonly DeploymentChangeView[]): boolean {
+        if (!detail || detail.environment.runtimeTargetLinkId !== targetLinkId) return false;
+        return changes.some(change => change.environments.some(row => row.environmentId === detail.environment.id
+            && (!row.off || row.test?.state === 'running')));
+    }
+
+    return { canDelete, busy, outcome, unlinkEndsFlags, receipt: receipt.snapshot, refreshReceipt: receipt.refresh,
         canLink: options.snapshot.status === 'ready' && detail?.environment.capabilities.manageTargets === true
             && options.actions !== null,
         deleteEnvironment, unlink, teardown, stopAndRemove, link, reinstall,

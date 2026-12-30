@@ -50,6 +50,11 @@ export type ConfirmModalToggle = Readonly<{ label: string; description?: string 
 
 export type ConfirmModalToggleDecision = Readonly<{ confirmed: boolean; checked: boolean }>;
 
+export type ConfirmModalPeople = Readonly<{
+    label: string;
+    people: readonly Readonly<{ id: string; name: string; detail?: string }>[];
+}>;
+
 export interface ConfirmModalConfig extends BaseModalConfig {
     type: 'confirm';
     title: string;
@@ -58,6 +63,10 @@ export interface ConfirmModalConfig extends BaseModalConfig {
     messageParagraphs?: readonly Readonly<{ text: string; irreversible?: boolean; link?: Readonly<{ label: string; onPress: () => void }> }>[];
     /** What the choice changes, as label and value pairs under the message ("Frees" · "186 MB"). */
     facts?: readonly Readonly<{ label: string; value: string }>[];
+    /** Who the choice affects: each group says what happens to its people, and lists them one per row. */
+    people?: readonly ConfirmModalPeople[];
+    /** One quiet line under everything else: when the choice takes effect, or what it can't change. */
+    note?: string;
     /** Optional additional consequence. Every new confirmation starts unchecked. */
     toggle?: ConfirmModalToggle;
     cancelText?: string;
@@ -213,8 +222,9 @@ export type CustomModalChromeCardConfig = Readonly<{
      * above only when that side has more room, and takes the room there with its list scrolling inside, so it never
      * covers the field. Without it an anchored card is a designed surface that keeps its size and slides inside the
      * window, over its trigger if it must (Share, Connect).
+     * `pointing`: that designed surface with a small arrow on the edge that faces its control (every share sheet).
      */
-    anchorRole?: 'picker';
+    anchorRole?: 'picker' | 'pointing';
 }>;
 
 export type CustomModalChromeStageConfig = Readonly<{
@@ -309,6 +319,8 @@ export interface IModal {
         destructive?: boolean;
         messageParagraphs?: ConfirmModalConfig['messageParagraphs'];
         facts?: ConfirmModalConfig['facts'];
+        people?: ConfirmModalConfig['people'];
+        note?: ConfirmModalConfig['note'];
         beforeConfirm?: ConfirmModalConfig['beforeConfirm'];
         describeFailure?: ConfirmModalConfig['describeFailure'];
         focusReturnRef?: FocusReturnRef;

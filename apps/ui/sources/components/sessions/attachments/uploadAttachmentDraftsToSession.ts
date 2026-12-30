@@ -3,6 +3,8 @@ import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/cr
 import type { RawIngressStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { buildUploadedAttachment, type UploadedAttachment } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isRpcError } from '@happier-dev/protocol/rpcErrors';
 
 import { omitCoveredWords } from '@/components/ui/media/annotation/imageMarkDisclosure';
 import type { AttachmentsUploadConfig } from '@/sync/domains/transfers/ops/uploadSessionAttachment';
@@ -110,13 +112,15 @@ export function describeAttachmentUploadSource(source: AttachmentUploadSource): 
 
 function createAttachmentUploadFailureError(input: Readonly<{
     errorCode?: string | null;
+    failureCause?: ActionFailureCauseV1;
     thrown?: unknown;
 }>): Error {
     const normalizedCode = typeof input.errorCode === 'string' ? input.errorCode.trim() : '';
     const message = describeUploadFailure(classifyTransferFailure({
         ...(normalizedCode ? { errorCode: normalizedCode } : {}), thrown: input.thrown,
     }), t('common.machine'));
-    return normalizedCode ? new RpcError(message, normalizedCode) : new Error(message);
+    const cause = input.failureCause ?? (isRpcError(input.thrown) ? input.thrown.failureCause : undefined);
+    return normalizedCode ? new RpcError(message, normalizedCode, cause) : new Error(message);
 }
 
 type DraftUploadArguments = Parameters<typeof uploadAttachmentDraftsToSession>[0];
@@ -163,7 +167,7 @@ export function recoverRejectedAttachmentDrafts(
     };
 }
 
-async function uploadAndRecoverDraft(args: DraftUploadArguments, draft: AttachmentDraft, messageLocalId: string): Promise<DraftUploadResult> {
+async function uploadAndRecoverDraft(args: DraftUploadArguments, draft: AttachmentDraft, messageLocalId: string, name: string): Promise<DraftUploadResult> {
     const upload = async (): Promise<DraftUploadResult> => {
         let result = await (args.uploadFile ?? sessionAttachmentsUploadFile)({ sessionId: args.sessionId,
             ...(args.sessionTarget ? { sessionTarget: args.sessionTarget } : {}),
@@ -173,7 +177,9 @@ async function uploadAndRecoverDraft(args: DraftUploadArguments, draft: Attachme
             onProgress: progress => args.applyDraftPatch(draft.id, { uploadProgress: progress }, draft.source),
         });
         if (isTransferFinalizeRecoveryFailure<SessionAttachmentsUploadFinalizeResponse>(result)) {
-            result = await recoverStagedUpload(result, args.signal);
+            result = await recoverStagedUpload(
+                result, t('transferRecovery.attachmentMessage', { name }), args.signal,
+            );
         }
         if (!result.success) return result;
         const issuedHandle = SessionAttachmentHandleV1Schema.safeParse(result.attachmentHandle);
@@ -259,7 +265,7 @@ export async function uploadAttachmentDraftsToSession(args: Readonly<{
         };
         let uploadRes: DraftUploadResult;
         try {
-            uploadRes = await uploadAndRecoverDraft(args, stillPresent, messageLocalId);
+            uploadRes = await uploadAndRecoverDraft(args, stillPresent, messageLocalId, described.name);
         } catch (error) {
             settleIfCancelled();
             const failure = createAttachmentUploadFailureError({ errorCode: readRpcErrorCode(error) ?? readTransferFailureCode(error), thrown: error });

@@ -117,3 +117,31 @@ it('says a Machine\'s watches have not loaded beside the services already listed
   await vi.waitFor(() => expect(screen.getTextContent()).toContain('Database'));
   await vi.waitFor(() => expect(notLoadedLine(screen), screen.getTextContent()).not.toBeNull());
 });
+
+it('clears the heading count and attention when the last watch is removed', async () => {
+  const machine = createMachineFixture({
+    id: 'watched-machine',
+    metadata: MachinePublishedMetadataV1Schema.parse({ ...createMachineFixture().metadata!,
+      agentInventory: { checkedAt: 1, installedAgentIds: [] },
+      serviceWatchesV1: { v: 1, watches: [{ v: 1, watchId: 'db', name: 'Database',
+        adapter: { pluginId: 'example.service', localId: 'native' }, nativeResourceId: 'native-db', lifecyclePurpose: 'infrastructure' }] },
+    }),
+  });
+  await account.restore({ serverIdentityId: 'srv_services_watched_removed', machines: [machine] });
+  const scope = storage.getState().settingsScope!;
+  const onCount = vi.fn();
+  const screen = await renderScreen(<InboxArtifactSourceBoundary>
+    <ServicesWatchedView scope={scope} presented onCount={onCount} />
+  </InboxArtifactSourceBoundary>);
+  try {
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Database'));
+    expect(onCount).toHaveBeenLastCalledWith({ view: 'watched', parts: [expect.stringMatching('1')], needYou: 0 });
+    const admitted = storage.getState().machines[machine.id]!;
+    await act(async () => {
+      storage.getState().applyMachines([{ ...admitted, metadata: { ...machine.metadata!, serviceWatchesV1: { v: 1, watches: [] } },
+        metadataVersion: admitted.metadataVersion + 1 }], false, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
+    });
+    await vi.waitFor(() => expect(screen.findHostByTestId('services.watched.empty')).not.toBeNull());
+    expect(onCount).toHaveBeenLastCalledWith({ view: 'watched', parts: [], needYou: 0 });
+  } finally { await screen.unmount(); }
+});

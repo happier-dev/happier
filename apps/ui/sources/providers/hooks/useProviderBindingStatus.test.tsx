@@ -216,6 +216,30 @@ describe('useProviderBindingStatus', () => {
         expect(rendered.getCurrent()).toMatchObject({ error: offline, awaitingReturn: false });
     });
 
+    it('keeps an unanswered restart read from replacing the Session status with generic Provider attention', async () => {
+        const genericTransportFailure = new Error('Home restarted during the read');
+        const offline = createProviderErrorV1('machine_offline', { connectionId: 'pc_launch', machineId: 'machine-a' });
+        const catalogFailure = createProviderErrorV1('provider_catalog_unavailable', { connectionId: 'pc_launch', machineId: 'machine-a' });
+        describeProviderBindingStatus.mockRejectedValueOnce(genericTransportFailure)
+            .mockRejectedValueOnce(offline).mockRejectedValueOnce(genericTransportFailure).mockRejectedValueOnce(catalogFailure);
+        const rendered = await renderHook(({ machineReachable }: { machineReachable: boolean | null }) => {
+            const result = useProviderBindingStatus({ enabled: true, machineId: 'machine-a', serverId, selection, launchBinding, machineReachable });
+            return { ...result, banner: presentSessionProviderBinding({ binding: launchBinding, status: result.status, error: result.error }).banner };
+        }, { initialProps: { machineReachable: null as boolean | null } });
+        await waitForHomeGovernance(() => expect(rendered.getCurrent()).toMatchObject({ loading: false, banner: null }));
+
+        await rendered.rerender({ machineReachable: true });
+        await rendered.rerender({ machineReachable: false });
+        await waitForHomeGovernance(() => expect(rendered.getCurrent().banner).toMatchObject({ kind: 'status-error',
+            errorPresentation: { titleKey: 'settingsProviders.errors.machineOfflineTitle' } }));
+
+        await rendered.rerender({ machineReachable: true });
+        await waitForHomeGovernance(() => expect(rendered.getCurrent()).toMatchObject({ loading: false, banner: null }));
+
+        await act(async () => { await rendered.getCurrent().refresh(); });
+        expect(rendered.getCurrent()).toMatchObject({ error: catalogFailure, banner: { kind: 'status-error', action: 'retry' } });
+    });
+
     it('does no binding RPC work for healthy completed turns', async () => {
         describeProviderBindingStatus.mockResolvedValue({ status: 'current' });
         const rendered = await renderHook(({ completedTurnObservedAt }: { completedTurnObservedAt: number | null }) =>

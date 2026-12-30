@@ -1,5 +1,6 @@
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessErrorResponseSchema, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { AccountRecipientKeyUnavailableError, requireAccountSealCurrentnessProofV1, requireOwnAccountSealRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { waitForAccountPqSelfEnrollment } from '@/auth/flows/accountPqSelfEnrollment';
 import { HappyError } from '@/utils/errors/errors';
 import {
     buildHttpConditionalCacheKey,
@@ -79,6 +80,7 @@ export async function readAccountResourceSealRecipient(input: AccountResourceSea
 }>) {
     const { homeId, accountId, signal, assertCurrent } = input;
     if (!homeId || !accountId) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+    await waitForAccountPqSelfEnrollment({ serverId: homeId, accountId }, { signal });
     const currentness = await readAccountResourceSealCurrentness(input);
     const signedXWingRecipient = requireAccountSealCurrentnessProofV1(currentness);
     const xWingPublicKey = await input.readLocalXWingPublicKey();

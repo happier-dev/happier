@@ -1,8 +1,20 @@
 import type { MachineCarrierPublication } from '@/api/api';
+import { readCliInstalledActiveAccountKeys } from '@/api/client/accountModeAdmission';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
+import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
+import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import type { StoredCredentials } from '@/persistence';
+import { createRequesterAccountKeyProofV1, verifyRequesterAccountKeyProofV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { ED25519_PUBLIC_KEY_BYTES, ED25519_SECRET_KEY_BYTES, ED25519_SIGNATURE_BYTES, signEd25519Message, verifyEd25519Signature } from '@happier-dev/protocol/crypto/ed25519';
+import { readOwnMachineRecipientV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { decodeCanonicalBase64UrlFixedLength, encodeCanonicalBase64Url } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 import type { SessionRuntimeCarrierFailureV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { PeerTcpTunnelStreamConnection } from '@happier-dev/peer-transport';
 import { MACHINE_ALPN, type IrohNodeMachineHttpHandshakeRefusal, type IrohNodeStartMachineHttpTunnelRequest } from '@happier-dev/iroh-native/node';
 import { IrohMachineHandshakeV1Schema } from '@happier-dev/protocol/connectivity/iroh/machineHandshakeV1';
+import { MACHINE_ENDPOINT_PROOF_REQUIRED, MACHINE_ENDPOINT_PROOF_REQUIRED_MESSAGE } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
 import type { IrohProviderBrokerHandshake } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import type { IrohMachineCarrierFlowV1, PeerFlowKindV1, RunnerBrokerReadinessRequestV1 } from '@happier-dev/protocol';
 import {
@@ -22,18 +34,88 @@ export class MachineCarrierError extends Error {
     }
 }
 
+type MachineEndpointFacts = Readonly<{ accountId: string; machineId: string; endpointId: string }>;
+
+const machineEndpointStatement = (facts: MachineEndpointFacts) => ({ purpose: 'machine_iroh_endpoint', ...facts });
+const machineInstallationEndpointSigningInput = (facts: MachineEndpointFacts) =>
+    new TextEncoder().encode(createCanonicalJsonSigningInput({
+        domain: 'happier:machine-iroh-endpoint:installation:v1', statement: machineEndpointStatement(facts),
+    }));
+
+export function createMachineEndpointProof(
+    facts: MachineEndpointFacts,
+    credentials: StoredCredentials | undefined,
+    readInstallationPrivateKey: () => string | undefined,
+) {
+    const accountProof = credentials && createRequesterAccountKeyProofV1(machineEndpointStatement(facts), resolveAccountProofKeys(credentials));
+    if (accountProof) return accountProof;
+    const encodedKey = readInstallationPrivateKey();
+    const secretKey = encodedKey && decodeCanonicalBase64UrlFixedLength(encodedKey, ED25519_SECRET_KEY_BYTES);
+    if (!secretKey) return undefined;
+    try {
+        return { installationSignature: encodeCanonicalBase64Url(signEd25519Message(machineInstallationEndpointSigningInput(facts), secretKey)) };
+    } finally {
+        secretKey.fill(0);
+    }
+}
+
+type MachineEndpointReader = Readonly<{ credentials: StoredCredentials; homeId?: string | null }>;
+
+/** Open and verify with the same live Account custody, without re-reading the Machine row. */
+export async function readMachineCarrierPublication(input: Readonly<{
+    client: Readonly<{
+        getMachine(machineId: string, options: Readonly<{ carrierPublication: true; signal?: AbortSignal; accountKeys?: StoredCredentials }>):
+            Promise<MachineCarrierPublication | null>;
+    }>;
+    machineId: string;
+    actingAccountId: string;
+    reader: MachineEndpointReader & Readonly<{ activeKeys?: StoredCredentials }>;
+    retainedSourceCustodianAccountId?: string;
+    signal?: AbortSignal;
+}>) {
+    const { client, machineId, actingAccountId, reader, retainedSourceCustodianAccountId, signal } = input;
+    const activeKeys = 'activeKeys' in reader ? reader.activeKeys : readAccountIdFromToken(reader.credentials.token) === actingAccountId
+        ? await readCliInstalledActiveAccountKeys(reader.credentials) : undefined;
+    const publication = await client.getMachine(machineId, { carrierPublication: true, signal, accountKeys: activeKeys });
+    const expectedRemoteEndpointId = readExpectedMachineEndpoint(
+        publication, actingAccountId, { ...reader, activeKeys }, retainedSourceCustodianAccountId);
+    return { publication, expectedRemoteEndpointId };
+}
+
 /** Retained source custody takes precedence when the ingress owner has it. */
 export function readExpectedMachineEndpoint(
     publication: MachineCarrierPublication | null,
     actingAccountId: string,
+    reader: MachineEndpointReader & Readonly<{ activeKeys: StoredCredentials | undefined }>,
     retainedSourceCustodianAccountId?: string,
 ): string | null | undefined {
     if (publication?.accountMode === 'plain') return undefined;
     const custodian = retainedSourceCustodianAccountId ?? publication?.access?.custodian.accountId;
     const own = custodian === undefined || custodian === actingAccountId;
     const opened = publication?.opened;
-    const endpointId = opened?.encryptionMode === 'e2ee' ? opened.daemonState?.peerMediation?.iroh?.endpoint.endpointId : undefined;
-    return endpointId ?? (own ? null : undefined);
+    const iroh = opened?.encryptionMode === 'e2ee' ? opened.daemonState?.peerMediation?.iroh : undefined;
+    if (!publication || !iroh) return own ? null : undefined;
+    const { endpoint: { endpointId }, endpointProof } = iroh;
+    const { credentials, homeId, activeKeys } = reader;
+    if (!own || readAccountIdFromToken(credentials.token) !== actingAccountId
+        || (!credentials.encryption && readRestrictedMachineCredentialScope(credentials.token))) return endpointId;
+
+    const facts = { accountId: actingAccountId, machineId: publication.id, endpointId };
+    if (endpointProof && 'installationSignature' in endpointProof) {
+        const contentRoot = activeKeys && resolveCliAccountScopedCryptoMaterial(activeKeys, 'exclude')?.contentRoot;
+        const recipient = contentRoot && homeId && readOwnMachineRecipientV1({
+            homeId, accountId: actingAccountId, contentRoot,
+            machine: { id: publication.id, ...publication.installation },
+        });
+        const key = recipient && decodeCanonicalBase64UrlFixedLength(recipient.installationPublicKey, ED25519_PUBLIC_KEY_BYTES);
+        const signature = decodeCanonicalBase64UrlFixedLength(endpointProof.installationSignature, ED25519_SIGNATURE_BYTES);
+        if (key && signature && verifyEd25519Signature(machineInstallationEndpointSigningInput(facts), signature, key)) return endpointId;
+    } else if (activeKeys && verifyRequesterAccountKeyProofV1({
+        request: machineEndpointStatement(facts), proof: endpointProof, accepts: resolveAccountProofKeys(activeKeys),
+    })) {
+        return endpointId;
+    }
+    throw new MachineCarrierError(MACHINE_ENDPOINT_PROOF_REQUIRED, MACHINE_ENDPOINT_PROOF_REQUIRED_MESSAGE);
 }
 
 export function assertMachineCarrierEndpointIdentity(

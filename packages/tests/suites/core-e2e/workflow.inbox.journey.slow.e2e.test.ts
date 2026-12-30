@@ -79,6 +79,33 @@ it('J7 Notify me removes a failed sender from real option discovery after attemp
   } finally { await ui.close(); }
 });
 
+it('J7 a confirmed Notify me with no external destinations reopens in the Inbox', async () => {
+  if (!fixture) throw new Error('Inbox journey Home did not start');
+  const actor = await fixture.createAccount('notify-inbox-owner');
+  const machine = await fixture.enrollDaemon(actor);
+  const signIn = { serverUrl: fixture.actionServerApiUrl, accountSecret: actor.auth.accountSigningSeed };
+  const title = 'Saved View balance';
+  const message = 'Balance is 41 and the limit is 48';
+  const sender = await connectUiPersonActionClient(signIn);
+  try {
+    await waitFor(() => sender.isMachineActive(machine.target.machineId), { context: 'UI observes the notification daemon' });
+    const delivery = await sender.executeConfirmed('notifications.notify_me', { title, message }, {
+      surface: 'ui', authority: 'present_user', serverId: sender.serverId, serverIdentityId: fixture.serverId,
+      actionRequestId: randomUUID(), externalActionTarget: { kind: 'machine', machineId: machine.target.machineId },
+    });
+    expect(delivery, 'The requester has no phone or channel and can receive the Inbox notice').toMatchObject({ ok: true });
+  } finally { await sender.close(); }
+
+  const receiver = await connectUiPersonActionClient(signIn);
+  let inbox: Awaited<ReturnType<typeof mountUiInboxJourney>> | undefined;
+  try {
+    inbox = await mountUiInboxJourney();
+    const notices = () => inbox?.getCurrent()?.openAccountNotices.filter(entry => entry.header.title === title) ?? [];
+    await waitFor(() => notices().length > 0, { context: 'A new UI connection reads the saved notification from Home' });
+    expect(notices().map(entry => entry.header.body)).toEqual([message]);
+  } finally { try { await inbox?.unmount(); } finally { await receiver.close(); } }
+});
+
 it('J7 a stopped native service produces a mounted Inbox notice with working Restart and Dismiss', async () => {
   if (!fixture) throw new Error('Inbox journey Home did not start');
   const actor = await fixture.createAccount('native-notice-owner');
@@ -130,14 +157,15 @@ it('J7 a stopped native service produces a mounted Inbox notice with working Res
   let inbox: Awaited<ReturnType<typeof mountUiInboxJourney>> | undefined;
   try {
     inbox = await mountUiInboxJourney();
-    const notice = () => inbox?.getCurrent()?.openAccountNotices.find(entry => entry.header.source.kind === 'host'
+    const notice = (phase: 'open' | 'recovered') => inbox?.getCurrent()?.accountNotices.find(entry =>
+      entry.header.healthPhase === phase && entry.header.source.kind === 'host'
       && entry.header.source.topic === 'service_health' && entry.header.source.subject.kind === 'environment'
       && entry.header.source.subject.environmentId === deployInput.environmentId);
     await docker.stopCurrentContainers();
     await waitFor(async () => (await services()).some(service => service.serviceId === running!.serviceId && service.native?.phase === 'stopped'),
       { context: 'Native stop is observed by the canonical service owner' });
-    await waitFor(() => notice() !== undefined, { context: 'Service failure arrives in mounted Inbox through real sync' });
-    const entry = notice()!;
+    await waitFor(() => notice('open') !== undefined, { context: 'Service failure arrives in mounted Inbox through real sync' });
+    const entry = notice('open')!;
     const model = inbox.getCurrent()!;
     const choice = model.noticeInvestigation.readRecoveryChoices(entry).findIndex(item => item.actionId === 'deployments.restart');
     expect(choice).toBeGreaterThanOrEqual(0);
@@ -148,12 +176,20 @@ it('J7 a stopped native service produces a mounted Inbox notice with working Res
     await waitFor(async () => (await services()).some(service => service.serviceId === running!.serviceId
       && service.generation === running!.generation && service.native?.phase === 'running'),
     { context: 'Inbox Restart restores the same native generation' });
-    // Produce another real failure so Dismiss always acts on an open notice.
+    await waitFor(() => {
+      const recovered = notice('recovered');
+      return recovered?.artifact.id === entry.artifact.id && recovered.artifact.headerVersion > entry.artifact.headerVersion;
+    }, { context: 'Service recovery arrives in mounted Inbox through real sync' });
+    const recovered = notice('recovered')!;
+
     await docker.stopCurrentContainers();
     await waitFor(async () => (await services()).some(service => service.serviceId === running!.serviceId && service.native?.phase === 'stopped'),
       { context: 'Second native stop is observed' });
-    await waitFor(() => notice() !== undefined, { context: 'Open service notice is available to dismiss' });
-    const dismissed = notice()!;
+    await waitFor(() => {
+      const reopened = notice('open');
+      return reopened?.artifact.id === recovered.artifact.id && reopened.artifact.headerVersion > recovered.artifact.headerVersion;
+    }, { context: 'Second service failure arrives in mounted Inbox through real sync' });
+    const dismissed = notice('open')!;
     await inbox.getCurrent()!.dismissAccountNotice(dismissed);
     await waitFor(() => inbox?.getCurrent()?.openAccountNotices.some(item => item.artifact.id === dismissed.artifact.id) === false,
       { context: 'Dismiss removes the exact service notice from the mounted Inbox' });

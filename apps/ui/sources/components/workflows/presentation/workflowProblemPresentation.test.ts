@@ -22,7 +22,8 @@ import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from './w
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     return createTextModuleMock({ translate: (key: string, params?: Record<string, unknown>) => (
-        key === 'machineAgents.blockNotInstalled' ? `${params?.agent} is not installed on ${params?.machine}` : key) });
+        key === 'machineAgents.blockNotInstalled' ? `${params?.agent} is not installed on ${params?.machine}`
+            : key === 'workflows.start.accountOnlyStep' ? `Localized remedy for ${params?.step}` : key) });
 });
 
 import {
@@ -57,6 +58,9 @@ describe('workflowProblemPresentation', () => {
         ['machine_access_withdrawn', undefined, 'session.machineNoLongerAvailable'],
         ['saved_secret_unavailable', undefined, 'workflows.problem.preExecution.savedSecretUnavailable'],
         ['role_target_unavailable', undefined, 'workflows.problem.roleTargetUnavailable'],
+        ['database_finding_unreadable', undefined, 'workflows.problem.databaseFindingUnreadable'],
+        ['database_finding_filtered', undefined, 'workflows.problem.databaseFindingFiltered'],
+        ['database_finding_trigger_changed', undefined, 'workflows.problem.databaseFindingTriggerChanged'],
     ] as const)('uses the recorded %s / %s cause when it is available', (errorCode, reason, message) => {
         const cause: ActionFailureCauseV1 | undefined = reason === undefined ? undefined : {
             phase: 'workflow.trigger_admission', errorClass: 'Error', errorCode,
@@ -107,6 +111,14 @@ describe('workflowProblemPresentation', () => {
             failure, actionFailure: failure, rawDetails: details })).message).toBe(message);
     });
 
+    it('says the computer is unavailable when it is away at the moment of a Start', () => {
+        const actionFailure = { ok: false, errorCode: 'RPC_METHOD_NOT_AVAILABLE', error: 'RPC method not available',
+            effectAttempted: false } as const;
+        expect(resolveWorkflowProblemPresentation(new WorkflowActionError({
+            message: actionFailure.error, rawCode: actionFailure.errorCode, actionFailure,
+        }), 'start')).toMatchObject({ message: 'workflows.problem.targetUnavailable', repair: 'retry' });
+    });
+
     it('names the unreachable Home when a waiting Workflow step cannot read currentness', () => {
         const failure = normalizeWorkflowActionThrownError(
             Object.assign(new Error('server_unreachable'), { code: 'server_unreachable' }),
@@ -133,6 +145,11 @@ describe('workflowProblemPresentation', () => {
         expect(presentation.technicalDetails?.find(detail => detail.key === 'code')?.value).toBe('mcp_sign_in_required');
     });
 
+    it('says that a schedule cannot start a repository file on a computer that keeps no usable sign-in', () => {
+        expect(resolveWorkflowProblemPresentation(actionError('workflow_repository_sign_in_required'))).toMatchObject({
+            message: 'workflows.destination.repository.scheduleRestricted', repair: 'none' });
+    });
+
     it.each([
         actionError('automation_resource_consent_required'),
         new AutomationApiError({ code: 'automation_resource_consent_required', status: 400 }),
@@ -147,6 +164,13 @@ describe('workflowProblemPresentation', () => {
     // An unattended trigger save carries Home's arm refusal unchanged through the trigger Action's envelope
     // (HOME-CARRIER 12:05): each says its own next step, keeps the code in Technical details, and saving again
     // rebuilds the arm from current facts.
+    it('says to connect the database login again only where one is involved', () => {
+        const refused = (rawDetails?: unknown) => resolveWorkflowProblemPresentation(new WorkflowActionError({
+            message: 'broker_signer_unavailable', rawCode: 'broker_signer_unavailable', rawDetails })).message;
+        expect(refused()).toBe('workflows.bi.hostedBrokerSignerUnavailable');
+        expect(refused({ databaseLogin: true })).toBe('workflows.bi.hostedBrokerSignerOrLoginUnavailable');
+    });
+
     it.each([
         ['automation_rearm_required', 'workflows.triggers.custody.refusals.rearmRequired', 'retry'],
         ['automation_controller_online_required', 'workflows.triggers.custody.refusals.controllerOnlineRequired', 'retry'],
@@ -158,6 +182,7 @@ describe('workflowProblemPresentation', () => {
         ['automation_hosted_escrow_unavailable', 'workflows.triggers.custody.refusals.hostedEscrowUnavailable', 'retry'],
         ['automation_hosted_escrow_not_supported', 'workflows.triggers.custody.refusals.hostedEscrowNotSupported', 'none'],
         ['hosted_sql_concurrency_unavailable', 'workflows.bi.hostedSqlUnavailable', 'none'],
+        ['broker_operation_unavailable', 'workflows.problem.generic', 'none'],
     ] as const)('presents the %s arm save refusal with its own next step', (errorCode, messageKey, repair) => {
         const error = new WorkflowActionError({ message: errorCode, rawCode: errorCode });
         const presentation = resolveWorkflowProblemPresentation(error);
@@ -191,6 +216,7 @@ describe('workflowProblemPresentation', () => {
         ['machine_setup_setup_failed', 'workflows.problem.machineSetupFailed'],
         ['cloud_runs_required', 'workflows.triggers.composerSentence.needsCloudRuns'],
         ['native_ssh_host_key_unavailable', 'pluginSurfaces.state.unreachable.title'],
+        ['broker_operation_unavailable', 'workflows.triggers.custody.refusals.savedKeyUnusable'],
         ['home_not_guest_reachable', 'managedMachines.creation.homeNotGuestReachable'],
         ['terms_acceptance_required', 'session.startFailure.cause.terms_acceptance_required'],
         ['manager_forbidden', 'sessionWork.putUnder.errors.forbidden'],
@@ -212,11 +238,28 @@ describe('workflowProblemPresentation', () => {
         'preset_not_found', 'preset_archived', 'hosted_launch_requires_plain_preset', 'automation_rearm_required',
         'automation_resource_consent_required', 'credential_unavailable', 'terms_acceptance_required', 'no_trusted_machine_online',
         'insufficient_credits', 'spend_limit_reached', 'concurrent_computer_limit_reached', 'plan_lapsed', 'lease_unavailable', 'provider_unavailable',
-        'broker_operation_unavailable',
+        'broker_operation_unavailable', 'home_compute_policy_excluded', 'team_compute_policy_excluded',
         // Nothing the Run's Machine Pool could give it.
         'pool_no_available_machine', 'preset_limit_reached', 'controller_unavailable',
     ])('says why a Run waiting for a cloud computer failed with %s', (errorCode) => {
         expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode })?.message).not.toBe('errors.operationFailed');
+    });
+
+    it.each(['plugin_connected_account_binding_unavailable', 'credential_snapshot_unavailable'])(
+        'uses the credential sentence on a Run whose Preset payer was withdrawn (%s)', errorCode => {
+            expect(resolveWorkflowRunProblemPresentation({
+                state: 'failed', errorCode,
+            })?.message).toBe('session.startFailure.cause.credential_unavailable');
+        },
+    );
+
+    it('preserves an invalid cloud computer request in Run now', () => {
+        const errorCode = 'invalid_request';
+        const problem = resolveWorkflowProblemPresentation(actionError(errorCode), 'start');
+        expect(problem).toMatchObject({
+            message: 'pluginRuntime.invalidParameters',
+            technicalDetails: [{ key: 'code', label: expect.any(String), value: errorCode }],
+        });
     });
 
     it('preserves the missing Home sign-in address on an immediate refusal and a failed Run', () => {
@@ -252,12 +295,26 @@ describe('workflowProblemPresentation', () => {
         }
     });
 
+    it('links to the exact computer when a Workflow Start needs Full access', () => {
+        const machine = { serverId: 'home', machineId: 'created-cloud-computer' };
+        const refused = new WorkflowActionError({ rawCode: 'full_access_required', message: 'full_access_required',
+            rawDetails: { startsWithoutAccountKey: true, machine } });
+        expect(resolveWorkflowProblemPresentation(refused, 'start')).toMatchObject({
+            message: 'managedMachines.creation.fullAccessAfterCreation',
+            startRecovery: 'choose_own_machine',
+            machineLink: { target: machine },
+        });
+    });
+
     it('sends a person whose own provider account is out of credit to that provider, not to their Happier plan', () => {
         expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode: 'native_billing_required' })?.message)
             .toBe('session.startFailure.cause.provider_bill_unpaid');
     });
 
     it('explains retained occurrence failures without using their diagnostic codes as prose', () => {
+        expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode: 'self_target' })).toMatchObject({
+            message: 'workflows.recovery.selfTarget', repair: 'none',
+        });
         expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode: 'invalid_template' })).toMatchObject({
             message: 'automations.detail.runDetail.invalidTemplate', repair: 'none',
         });
@@ -286,8 +343,16 @@ describe('workflowProblemPresentation', () => {
     });
 
     it('keeps the typed Agent reply timeout on an interrupted Run', () => {
+        expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode: 'crew_row_unavailable' }))
+            .toMatchObject({ message: 'crews.memberNotFromWorkflow' });
         expect(resolveWorkflowRunProblemPresentation({ state: 'interrupted', errorCode: 'session_reply_timeout' })).toMatchObject({
             message: 'workflows.problem.sessionReplyTimedOut', repair: 'none', accessibilitySemantics: 'alert',
+        });
+    });
+
+    it('says that the connection to the Home timed out when a Run ends before its Session starts', () => {
+        expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode: 'socket_connect_timeout' })).toMatchObject({
+            message: 'workflows.problem.homeConnectionTimedOut', repair: 'none', accessibilitySemantics: 'alert',
         });
     });
 
@@ -327,6 +392,18 @@ describe('workflowProblemPresentation', () => {
         expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode: 'requester_account_material_unavailable' }))
             .toMatchObject({ code: 'requester_account_material_unavailable',
                 message: 'errors.requesterAccountMaterialUnavailable', repair: 'none', repairLabel: null });
+    });
+    it.each([['List sections', 'List sections'], [undefined, 'list-sections']])('localizes the refused Workflow step (%s) and offers owned placement', (blockTitle, step) => {
+        const actionFailure = {
+            ok: false as const, effectAttempted: false,
+            errorCode: 'requester_account_material_unavailable',
+            error: 'Workflow step "list-sections" needs your Account. Choose your own computer with Full access.',
+            details: { blockId: 'list-sections', ...(blockTitle ? { blockTitle } : {}), actionId: 'sections.list' },
+        };
+        expect(resolveWorkflowProblemPresentation(new WorkflowActionError({
+            rawCode: actionFailure.errorCode, message: actionFailure.error, actionFailure,
+        }), 'start')).toMatchObject({ code: actionFailure.errorCode, message: `Localized remedy for ${step}`,
+            startRecovery: 'choose_own_machine', repair: 'none' });
     });
     it('explains missing requester custody without offering an automatic retry', () => {
         const failure = WorkflowActionFailureV1Schema.parse({ ok: false,
@@ -572,7 +649,7 @@ describe('workflowProblemPresentation', () => {
 
             expect(presentation.code).toBe(code);
             // A closed code may present through another owner's localized copy (a plugin's own text namespace).
-            expect(presentation.message).toMatch(/^(workflows|automationPages|errors|session|settingsActions|plugins|managedMachines|deploymentRecovery|startFailure)\./);
+            expect(presentation.message).toMatch(/^(workflows|workflowSuites|automationPages|errors|session|settingsActions|plugins|managedMachines|deploymentRecovery|startFailure)\./);
             // The text boundary returns keys; reused localized keys may contain
             // their cause identifier, but a raw code is never the presentation.
             expect(presentation.message).not.toBe(code);
@@ -612,6 +689,14 @@ describe('workflowProblemPresentation', () => {
         expect(presentation.repair).toBe('refresh');
         // It is a wait, not a rejection of what the person just did.
         expect(presentation.accessibilitySemantics).toBe('status');
+    });
+
+    it.each([
+        ['workflow_seed_cut_invalid', 'workflows.problem.replayEarlierStepChanged'],
+        ['workflow_seed_input_changed', 'workflows.problem.replayValueChanged'],
+        ['workflow_seed_custody_unavailable', 'workflows.problem.replayStepNotContinuable'],
+    ])('says why a Run from a chosen step could not reuse the earlier ones (%s)', (errorCode, message) => {
+        expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode })).toMatchObject({ message });
     });
 
     it('explains an Event declaration mismatch with its watcher recovery instead of a storage retry', () => {

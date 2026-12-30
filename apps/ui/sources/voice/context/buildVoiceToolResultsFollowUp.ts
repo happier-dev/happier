@@ -3,7 +3,7 @@ import { formatVoiceToolResultsFollowUp, VOICE_TOOL_RESULT_INSTRUCTIONS_PREFIX }
 import { ACTION_INVOKE_ACTION_ID_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { FILE_VIEW_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/scopeActionIdsV1';
 import { resolveVoiceToolResultHumanSummary } from './resolveVoiceToolResultHumanSummary';
-import { isHeldApprovalToolResult } from './spokenActionOutcome';
+import { isHeldApprovalToolResult, VOICE_FINISH_AFTER_READOUT_INSTRUCTION } from './spokenActionOutcome';
 import { compactVoiceToolResultForProvider, isVoiceToolResultBlockedByPrivacy, redactVoiceActionExecutionResultForProvider, redactVoiceToolResultForProvider, redactVoiceToolResultValue,
   type VoiceToolResultRedactionPrefs } from './redactVoiceToolResult';
 import { resolveVoiceExecutionSpec, VOICE_ACTION_EXECUTE_TOOL_NAME } from '@/voice/tools/voiceActionExecution';
@@ -57,12 +57,19 @@ export function projectVoiceToolResultsForDelivery(
 export function buildToolResultsFollowUpPrompt(
   toolResults: ReadonlyArray<LocalVoiceAgentToolResultEntry>,
   prefs: VoiceToolResultRedactionPrefs,
+  afterReadout: boolean | 'uncertain_send' = false,
 ): string {
-  const hasErrors = toolResults.some(({ result }) => result !== null && typeof result === 'object'
+  const projected = projectVoiceToolResultsForDelivery(toolResults, prefs);
+  const hasErrors = projected.some(({ result }) => result !== null && typeof result === 'object'
     && !isHeldApprovalToolResult(result)
     && (('ok' in result && result.ok === false) || ('errorCode' in result && typeof result.errorCode === 'string')));
-  const instruction = hasErrors
-    ? VOICE_TOOL_RESULT_INSTRUCTIONS_PREFIX + ' At least one action failed. Do not claim success, do not repeat a requested success token, and explain the failure plainly.'
-    : VOICE_TOOL_RESULT_INSTRUCTIONS_PREFIX + ' Report the actual outcome, including pending, unknown or approval-required outcomes. Confirm completion only when the result establishes it.';
-  return formatVoiceToolResultsFollowUp({ toolResults: projectVoiceToolResultsForDelivery(toolResults, prefs) }) + '\n' + instruction;
+  const failure = 'Report what happened, including any completed steps. For a failed action, explain the failure plainly. Do not claim completion or repeat a requested success token for unfinished work. Do not retry interrupted work.';
+  const report = 'Report the actual outcome, including pending, unknown or approval-required outcomes. Confirm completion only when the result establishes it.';
+  const instruction = afterReadout === 'uncertain_send'
+    ? 'The app presents the send outcome. Do not report the send or attempt any Actions. Answer only questions independent of the send. End silently if there are none.'
+    : afterReadout
+      ? [VOICE_FINISH_AFTER_READOUT_INSTRUCTION, ...(hasErrors ? [failure] : [])].join(' ')
+      : hasErrors ? failure : report;
+  return formatVoiceToolResultsFollowUp({ toolResults: projected })
+    + '\n' + VOICE_TOOL_RESULT_INSTRUCTIONS_PREFIX + ' ' + instruction;
 }

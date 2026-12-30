@@ -41,7 +41,7 @@ export function readChangedReviewer(selection: RoleEngineSessionSelectionV1): Re
     const model = ref ? projectSessionModelRefToExecutionModelSelection(ref) : null;
     // The shared picker also reports the account it chose for the model.
     const accounts = 'connectedServices' in selection && selection.connectedServices ? { connectedServices: selection.connectedServices } : {};
-    const parsed = ReviewReviewerChangeV1Schema.safeParse({ kind: 'engine',
+    const parsed = ReviewReviewerChangeV1Schema.safeParse({ kind: 'engine', runnerAgentTarget: agentTarget,
         engineId: resolveBundledAgentIdFromContributionIdentity(agentTarget.identity) ?? buildBackendTargetKeyV2(agentTarget),
         ...applyExecutionRunChildSelection(accounts, !model ? 'agentDefault'
             : model.teamCredentialModel ? { teamCredentialModel: model.teamCredentialModel } : model.modelSelection),
@@ -85,7 +85,7 @@ export function useReviewerEngineChanges(input: Readonly<{ serverId: string; mac
         const agentId = target ? resolveBundledAgentIdFromContributionIdentity(target.identity) : null;
         const label = target ? resolveAgentCatalogTitle(agentId ?? target.identity.localId) : row.label;
         return { ...row, label,
-            ...(target ? { continuity: 'fresh' as const, costConsent: undefined,
+            ...(target ? { continuity: 'fresh' as const,
                 mark: agentId ? <ExecutionRunAgentMark size={18} agentId={agentId} /> : null } : {}),
             engine: <ReviewerEngineChip reviewerId={row.id} reviewerLabel={label} engine={engine} changed={selection !== undefined}
                 selection={selection ?? { ...roleEngineToSessionSelectionV1(engine), ...(modelSelection ? { modelSelection } : {}) }}

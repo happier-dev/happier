@@ -1,16 +1,18 @@
 import Constants from 'expo-constants';
 import { requireOptionalNativeModule } from 'expo-modules-core';
-import { Platform } from 'react-native';
 import { z } from 'zod/mini';
 
+import { readBrokerOAuthAppCallbackV1, readBrokerOAuthCallbackV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
+import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { DeploymentIdentifierV1Schema } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 import { parseOptionalBooleanEnv } from '@happier-dev/protocol/env/parseBooleanEnv';
 import { readConfiguredServerUrlEnv } from '@/sync/domains/server/readConfiguredServerUrlEnv';
+import { readInstalledBrokerClient } from '@/sync/runtime/installedBrokerClient';
 import { readWebRuntimeConfigString } from '@/sync/runtime/webRuntimeConfig';
 
-const cloudBrokerPin = z.strictObject({
+const cloudBrokerWrappingPin = z.strictObject({
     v: z.literal(1),
     homeOrigin: z.url({ protocol: /^https$/u }),
     homeId: DeploymentIdentifierV1Schema,
@@ -20,7 +22,21 @@ const cloudBrokerPin = z.strictObject({
         publicKey: z.string().check(z.refine(value =>
             decodeCanonicalBase64UrlFixedLength(value, XWING_DRAFT11_PUBLIC_KEY_BYTES) !== null)),
     }),
+    rentalReceiptPublicKey: z.optional(z.string().check(z.refine(value =>
+        decodeCanonicalBase64UrlFixedLength(value, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES) !== null))),
 });
+
+const installedBrokerOAuthPin = z.extend(cloudBrokerWrappingPin, {
+    callbackUrl: z.string().check(z.refine(value => readBrokerOAuthCallbackV1(value) !== null)),
+    appCallbackUrl: z.string().check(z.refine(value => readBrokerOAuthAppCallbackV1(value) !== null)),
+    proofLifetimeMs: z.int().check(z.positive()),
+});
+const cloudBrokerPin = z.union([cloudBrokerWrappingPin, installedBrokerOAuthPin]);
+export type InstalledBrokerOAuthPin = z.output<typeof installedBrokerOAuthPin>;
+
+export function isInstalledBrokerOAuthPin(pin: AppConfig['happierCloudBrokerPin']): pin is InstalledBrokerOAuthPin {
+    return pin !== undefined && 'proofLifetimeMs' in pin;
+}
 
 export interface AppConfig {
     happierCloudBrokerPin?: z.output<typeof cloudBrokerPin>;
@@ -75,6 +91,8 @@ function readConfiguredFilesPreviewMaxBytesEnv(): number | undefined {
  */
 export function loadAppConfig(): AppConfig {
     const config: Partial<AppConfig> = {};
+    const brokerClient = readInstalledBrokerClient();
+    let embeddedBrokerPin: unknown;
 
     try {
         // 1. Try ExponentConstants native module directly
@@ -96,10 +114,7 @@ export function loadAppConfig(): AppConfig {
             if (appConfig && typeof appConfig === 'object') {
                 const { happierCloudBrokerPin, ...settings } = appConfig;
                 Object.assign(config, settings);
-                if (Platform.OS === 'ios' || Platform.OS === 'android') {
-                    const pin = cloudBrokerPin.safeParse(happierCloudBrokerPin);
-                    if (pin.success) config.happierCloudBrokerPin = pin.data;
-                }
+                if (brokerClient === 'mobile') embeddedBrokerPin = happierCloudBrokerPin;
                 if (__DEV__) console.log('[loadAppConfig] Loaded from ExponentConstants:', Object.keys(config));
             }
         }
@@ -112,7 +127,7 @@ export function loadAppConfig(): AppConfig {
         if (Constants.expoConfig?.extra?.app) {
             const appConfig = Constants.expoConfig.extra.app;
             if (typeof appConfig === 'object') {
-                // The wrapping key comes from the embedded app config. An update can replace ordinary settings.
+                // The Broker pin comes from the embedded app config. An update can replace ordinary settings.
                 const { happierCloudBrokerPin: _ignoredPin, ...settings } = appConfig;
                 Object.assign(config, settings);
                 if (__DEV__) console.log('[loadAppConfig] Loaded from Constants.expoConfig:', Object.keys(config));
@@ -120,6 +135,25 @@ export function loadAppConfig(): AppConfig {
         }
     } catch (e) {
         console.warn('[loadAppConfig] Error accessing Constants.expoConfig:', e);
+    }
+
+    if (brokerClient === 'desktop') {
+        // Expo inlines this manifest into the exported bundle. Constants.expoConfig can
+        // read an update manifest, so it cannot supply the packaged desktop pin.
+        const manifest = process.env.APP_MANIFEST;
+        if (manifest) {
+            try {
+                const embedded = JSON.parse(manifest) as { extra?: { app?: { happierCloudBrokerPin?: unknown } } } | null;
+                embeddedBrokerPin = embedded?.extra?.app?.happierCloudBrokerPin;
+            } catch (e) {
+                console.warn('[loadAppConfig] Failed to parse embedded desktop manifest:', e);
+            }
+        }
+    }
+
+    if (embeddedBrokerPin !== undefined) {
+        const pin = cloudBrokerPin.safeParse(embeddedBrokerPin);
+        if (pin.success) config.happierCloudBrokerPin = pin.data;
     }
 
     // Override with EXPO_PUBLIC_* env vars if present at runtime and different

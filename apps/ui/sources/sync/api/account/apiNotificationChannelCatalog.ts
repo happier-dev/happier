@@ -1,4 +1,5 @@
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { homeDomainReadResponseError } from '@/sync/api/home/homeDomainHttpFailure';
 import {
     buildHttpConditionalCacheKey,
     invalidateConditionalHttpCacheForScope,
@@ -100,7 +101,8 @@ export async function readNotificationChannelCatalogRowInContext(context: Notifi
         const response = await context.request(NOTIFICATION_CHANNELS_ROUTE_V1, { method: 'GET', signal });
         requireCurrent(context);
         if (!response.ok) throw new NotificationChannelCatalogOperationError(response.status === 401 ? 'unauthorized'
-            : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable');
+            : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable',
+            await homeDomainReadResponseError(response, 'Notification channel migration census is unavailable'));
         const row = NotificationChannelCatalogReadResponseV1Schema.safeParse(await response.json());
         requireCurrent(context);
         signal?.throwIfAborted();
@@ -123,7 +125,8 @@ export async function readNotificationChannelCatalogRowInContext(context: Notifi
                 writeConditionalHttpCache(scope, cacheKey, null);
             }
             throw new NotificationChannelCatalogOperationError(response.status === 401 ? 'unauthorized'
-                : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable');
+                : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable',
+                await homeDomainReadResponseError(response, 'Notification channel migration census is unavailable'));
         }
         const row = NotificationChannelCatalogReadResponseV1Schema.safeParse(await response.json());
         if (!row.success) throw new NotificationChannelCatalogOperationError('invalid-stored-content', row.error);

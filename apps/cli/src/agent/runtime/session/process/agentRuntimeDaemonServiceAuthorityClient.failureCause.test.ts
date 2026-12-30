@@ -6,12 +6,17 @@ import { once } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createAgentRuntimeDaemonServiceAuthorityFixture as createTestAuthority } from './agentRuntimeDaemonServiceAuthority.testkit';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
+import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import { hashProcessCommand } from '@/daemon/sessionRegistry';
 import { publishAgentRuntimeDaemonServiceAuthority } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
 import { sanitizeNativeAgentSessionBoundaryError } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import { readProviderRuntimeRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
+import { createNativeAgentSessionEffectBoundaryError } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
 import { readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { dispatchCurrentRunnerDaemonPluginService, openCurrentRunnerTeamCredentialProviderBinding } from './agentRuntimeDaemonServiceAuthorityClient';
+import { dispatchCurrentAgentRuntimeDaemonServiceRequest, dispatchCurrentRunnerDaemonPluginService,
+  openCurrentRunnerTeamCredentialProviderBinding, projectDaemonServiceRefusalCause } from './agentRuntimeDaemonServiceAuthorityClient';
 import { prepareRunnerDaemonPluginServices } from './runnerDaemonPluginServices';
 
 const roots: string[] = [];
@@ -45,8 +50,10 @@ afterEach(async () => {
   );
 });
 
+const reconnectRequired = CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired;
+
 describe('daemon service refusal cause', () => {
-  it.each(['unparsed 500', 'typed daemon result', 'connect refused', 'Team effort refusal', 'lent key gone', 'runner service preparation 500'] as const)(
+  it.each(['turn admission 400', 'unparsed 500', 'typed daemon result', 'connect refused', 'Team effort refusal', 'shared sign-in ended', 'lent key gone', 'runner service preparation 500'] as const)(
     'keeps the typed cause across the daemon boundary (%s)',
     async (scenario) => {
       const happyHomeDir = await mkdtemp(
@@ -79,7 +86,10 @@ describe('daemon service refusal cause', () => {
       // The daemon control route is the HTTP boundary; the runner client is real.
       const server = createServer((_request, response) => {
         response.setHeader('content-type', 'application/json');
-        if (scenario === 'unparsed 500' || scenario === 'runner service preparation 500') {
+        if (scenario === 'turn admission 400') {
+          response.statusCode = 400;
+          response.end(JSON.stringify({ statusCode: 400, error: 'Bad Request', message: 'private-response-body' }));
+        } else if (scenario === 'unparsed 500' || scenario === 'runner service preparation 500') {
           response.statusCode = 500;
           response.end(
             JSON.stringify({
@@ -92,6 +102,8 @@ describe('daemon service refusal cause', () => {
           response.end(JSON.stringify({ ok: false, error: {
             code: 'reasoning_effort_not_allowed', message: 'Team effort refused', failureCause: effortCause,
           } }));
+        } else if (scenario === 'shared sign-in ended') {
+          response.end(JSON.stringify({ ok: false, error: { code: reconnectRequired, message: reconnectRequired } }));
         } else if (scenario === 'lent key gone') {
           response.end(JSON.stringify({ ok: false, error: {
             code: 'lent_accounts_session_restart_required', message: 'Happier restarted on this computer.',
@@ -123,6 +135,30 @@ describe('daemon service refusal cause', () => {
         servers.splice(servers.indexOf(server), 1);
         server.closeAllConnections();
         await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+      if (scenario === 'turn admission 400') {
+        const response = await dispatchCurrentAgentRuntimeDaemonServiceRequest({
+          authority, admitsTurn: true, signal: new AbortController().signal,
+          createRequest: token => ({
+            v: 1, context: { token, sessionId: 'session-1' },
+            operation: { kind: 'turn.admission.authorize', requestId: 'input-1',
+              witness: { turnId: 'turn-1', inputId: 'input-1', userMessageSeq: 7, userMessageSeqs: [7] } },
+          }),
+        });
+        if (response.ok) throw new Error('Expected the daemon to refuse admission');
+        const error = Object.assign(createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect'), {
+          failureCause: projectDaemonServiceRefusalCause(response.error),
+        });
+        const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error });
+        expect(issue).toMatchObject({ code: 'native_agent_privileged_effect_authority_unavailable',
+          sanitizedPreview: readSessionStartupFailurePreview('native_agent_privileged_effect_authority_unavailable'),
+          failureCause: { phase: 'turn_start', actionCause: {
+            phase: 'agent_runtime.daemon_response', errorClass: 'HttpStatusError', httpStatus: 400,
+          } },
+        });
+        expect(readProviderRuntimeRefusalV1(issue)).toBeUndefined();
+        expect(JSON.stringify(issue)).not.toContain('private-response-body');
+        return;
       }
       if (scenario === 'runner service preparation 500') {
         const failure = await prepareRunnerDaemonPluginServices({ invocationId: 'invocation-1', signal: new AbortController().signal,
@@ -181,6 +217,15 @@ describe('daemon service refusal cause', () => {
         expect(publishedIssue.code).toBe('reasoning_effort_not_allowed');
         expect(publishedIssue.failureCause?.actionCause?.errorCode).toBe('reasoning_effort_not_allowed');
         expect(JSON.stringify(publishedIssue)).not.toContain('minimal');
+        return;
+      }
+      if (scenario === 'shared sign-in ended') {
+        const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error, startupPhase: 'client_start' });
+        expect(projectRuntimeIssueForServer(issue)).toMatchObject({
+          code: reconnectRequired,
+          source: 'team_credential',
+          teamCredential: { v: 1, resourceId: 'resource-1', reasonCode: reconnectRequired },
+        });
         return;
       }
       if (scenario === 'lent key gone') {

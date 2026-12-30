@@ -53,6 +53,20 @@ export function createOpenCodeChildTranscriptText(params: {
       child.rows.add(row);
       child.rowByPart.set(part.partId, row);
     },
+    discardPendingText(childSessionId: string, messageId: string) {
+      const child = children.get(childSessionId);
+      if (!child) return;
+      for (const row of child.rows) {
+        if (row.reasoning) continue;
+        for (const part of row.parts.values()) {
+          if (part.messageId !== messageId) continue;
+          row.parts.delete(part.partId);
+          child.rowByPart.delete(part.partId);
+        }
+        if (row.parts.size === 0) child.rows.delete(row);
+      }
+      if (child.rows.size === 0) children.delete(childSessionId);
+    },
     flush(childSessionId: string, boundary: FlushBoundary) {
       const child = children.get(childSessionId);
       if (!child) return;

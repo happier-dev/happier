@@ -125,10 +125,12 @@ export type ExternalSessionProviderOps = Readonly<{
     scanDeadlineAtMs?: number;
     readCandidateIndexState?: AgentExternalSessionCandidateIndexLookup;
   }>) => Promise<ExternalSessionCandidatesPage>;
-  /** Optional display enrichment of the selected page, never discovery or identity. */
+  /** Optional display enrichment of existing candidates. */
   hydrateCandidates?: (params: Readonly<{
     source: ExternalSessionsSource;
     candidates: readonly IndexedExternalSessionCandidate[];
+    /** Daemon-local history census. Browse requests use the rendered page budget. */
+    localHistory?: true;
     maxBytes?: number;
     signal?: AbortSignal;
     deadlineAtMs?: number;

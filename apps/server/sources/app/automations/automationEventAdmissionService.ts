@@ -1,24 +1,35 @@
+import type { BrokerEventWorkflowTriggerV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import { DATABASE_FINDING_EVENT_REF, DATABASE_FINDING_SOURCE_CONTRACT_VERSION,
+    databaseFindingEventOccurrenceId, databaseFindingEventSourceInstanceId, type CapturedDatabaseFindingV1 } from '@happier-dev/database-protocol';
+import {
+    readServiceDatabaseFindingEvidenceV1, serializeServiceDatabaseFindingEvidenceV1,
+    type ServiceDatabaseFindingSealedReportV1,
+} from '@happier-dev/protocol/automations/serviceDatabaseFindingEvidenceV1';
+import type { DatabaseWorktreeTargetV1 } from '@happier-dev/protocol/databases/databaseTargetIdentityV1';
 import { buildSep3415EventDedupeKeyV1 } from '@happier-dev/protocol/mcp/protocol2026V1';
-import { AutomationEventAdmitHttpRequestV1Schema, AutomationEventTriggerDefinitionStoredPayloadV1Schema, evaluateAutomationEventFilterResultV1, isAutomationEventObservationFreshV1, isSameAutomationEventDeclarationReleaseV1, type AutomationEventAdmitHostEvidenceV1, type AutomationEventTriggerDefinitionStoredPayloadV1 } from '@happier-dev/protocol/automations/event';
+import { AutomationEventAdmitHttpRequestV1Schema, AutomationEventTriggerDefinitionStoredPayloadV1Schema, evaluateAutomationEventFilterResultV1, isAutomationEventObservationFreshV1, isSameAutomationEventDeclarationReleaseV1, type AutomationEventAdmitHostEvidenceV1, type AutomationEventAdmitPlainHostEvidenceV1, type AutomationEventTriggerDefinitionStoredPayloadV1 } from '@happier-dev/protocol/automations/event';
 import { AutomationEventAdmitHttpResultV1Schema, type AutomationEventAdmitContinuationV1, type AutomationEventAdmitHttpInputV1, type AutomationEventAdmitItemResultV1, type AutomationEventAdmitHttpResultV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { AutomationStoredContentEnvelopeV1Schema } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import type { AutomationRunPluginEventTriggerEvidenceV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { projectPluginAutomationSubjectsV1 } from '@happier-dev/protocol/automations/automationPluginSubjectV1';
-import { automationSubjectMatchesV1, projectAdmittedEventWorkflowSubjectV1, type WorkflowRunTriageSubjectIndexV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
+import { automationSubjectMatchesV1, projectAdmittedEventWorkflowSubjectV1, projectAutomationDatabaseFindingSubjectV1, type WorkflowRunTriageSubjectIndexV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
+import { readAdmittedAutomationMissedIssueEvidenceV1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import { AutomationTriggerIdSchema, type AutomationTriggerId } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { AutomationOverlapPolicyV1 } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1, DeploymentReceiptChangedEventV1Schema, isDeploymentReceiptEventSourceV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
-import { buildAutomationPluginEventOccurrenceEvidenceV1, deriveAutomationOccurrenceKeyV1, isAutomationEventOccurredAtEvidenceV1, type AutomationOccurrenceKeyV1, type AutomationPluginEventOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { AutomationOccurrenceEvidenceEqualityTagV1Schema, buildAutomationPluginEventOccurrenceEvidenceV1, deriveAutomationOccurrenceKeyV1, isAutomationEventOccurredAtEvidenceV1, type AutomationOccurrenceKeyV1, type AutomationPluginEventOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { isAutomationTriggerEvidenceCiphertextV1 } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { openAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
-import { type AutomationSourceSelectorIdV1 } from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
+import { AutomationSourceSelectorIdV1Schema, type AutomationSourceSelectorIdV1 } from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
+import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/publicTypes';
 import { HOME_MONITOR_EVENT_REFS_V1, isHomeMonitorTransitionEventV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { buildHomeMonitorIncidentPayloadV1, type HomeMonitorDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import type { Prisma } from "@prisma/client";
 
+import { resolveEffectiveMachineRoleInTx } from '@/app/machines/machineAccess';
 import { acquireAccountEncryptionTransitionFenceInTx, type ReadyAccountEncryptionTransitionFence } from "@/app/encryption/accountEncryptionTransition";
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
 import { resolveWorkflowOverlapAdmissionV1, type WorkflowOverlapAdmissionResultV1 } from "@/app/workflows/workflowPreflightAndDedupe";
@@ -32,7 +43,7 @@ import { inTx, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
 import { readActiveAutomationRunsByTriggerId } from "./automationActiveRuns";
-import { matchesAutomationAccountContentIdentityAtFence } from "./automationAccountCurrentness";
+import { fetchAutomationAccountCurrentnessWitnessTx, matchesAutomationAccountContentIdentityAtFence } from "./automationAccountCurrentness";
 import {
     assertCurrentAutomationEventCallerMaterializationTx,
     readCurrentAutomationEventDurablePushEndpointTargetTxV1,
@@ -40,6 +51,7 @@ import {
     resolveCurrentAutomationEventContributionTx,
     acceptsAutomationEventDurablePushWebhookContributionV1,
     AutomationEventCurrentnessError,
+    type AutomationEventCallerMaterializationV1,
     type AutomationEventCallerV1,
     type CurrentAutomationEventContributionV1,
 } from "./automationEventCurrentness";
@@ -59,15 +71,24 @@ import {
     toPreloadedAdmissionTrigger,
     matchesAutomationRunOccurrenceEvidenceEquality,
     type AutomationRunAdmissionIneligibleReason,
+    type AutomationRunAdmissionRequest,
     type AutomationRunAdmissionResult,
     AutomationRunAdmissionFeatureDisabledError,
 } from "./automationRunAdmissionService";
-import { appendAutomationTriggerDispositionsInTx, type AutomationTriggerDispositionWrite } from './automationTriggerDispositionStore';
+import {
+    appendAutomationTriggerDispositionsInTx, filteredEventOccurrenceId, readWebhookOccurrenceDispositionsTx, eventOccurrenceDispositionId,
+    type AutomationTriggerDispositionWrite, type EventOccurrence,
+} from './automationTriggerDispositionStore';
 import { isHomeMonitorTrigger } from '@/app/workers/homeMonitorStorage';
 import { ManagedRefusalCodeV1Schema } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import type { MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
 import { db } from '@/storage/db';
 import { resolveAutomationPresetPoolSelections, type AutomationPresetPoolSelection } from './automationPresetPoolSelection';
+
+function encodePlainMissedIssueEvidence(params: Parameters<typeof readAdmittedAutomationMissedIssueEvidenceV1>[0]): string | undefined {
+    const evidence = readAdmittedAutomationMissedIssueEvidenceV1(params);
+    return evidence === undefined ? undefined : createCanonicalJsonSigningInput({ t: "plain", v: evidence });
+}
 
 function encodeExecutionTriggerEvidence(evidence: AutomationRunPluginEventTriggerEvidenceV1): string {
     return createCanonicalJsonSigningInput(AutomationStoredContentEnvelopeV1Schema.parse({ t: "plain", v: evidence }));
@@ -91,7 +112,7 @@ export async function admitCloudSeoDeployInTx(params: {
     const payload = DeploymentReceiptChangedEventV1Schema.parse({
         environmentId, deploymentId, targetLinkId, receiptRevision, observedAt, state: 'succeeded', operation,
     });
-    const results = await admitAutomationRunsTx({ tx, accountId, admissions: triggers.map(trigger => {
+    const admissions = triggers.map(trigger => {
         const triggerId = AutomationTriggerIdSchema.parse(trigger.id);
         const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({
             eventRef, sourceSelectorId: trigger.sourceSelectorId ?? '',
@@ -102,10 +123,11 @@ export async function admitCloudSeoDeployInTx(params: {
             cause: { kind: 'trigger' as const, triggerId, triggerRevision: trigger.revision, triggerKind: 'pluginEvent' as const,
                 occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }), occurredAt: observedAt,
                 evidence: { eventRef, sourceSelectorId: evidence.sourceSelectorId } } };
-    }) });
+    });
+    const results = await admitAutomationRunsTx({ tx, accountId, admissions });
     const entries: AutomationTriggerDispositionWrite[] = [];
     for (const [index, result] of results.entries()) {
-        if (result) collectTriggerRunDisposition(entries, triggers[index]!, result);
+        if (result) collectTriggerRunDisposition(entries, triggers[index]!, result, { key: admissions[index]!.cause.occurrenceKey });
     }
     await appendAutomationTriggerDispositionsInTx(tx, { accountId, observedAt: now, entries });
 }
@@ -129,6 +151,7 @@ export async function admitHomeMonitorFailureInTx(params: {
         occurrenceId: `${trigger.revision}:${due.getTime()}`,
         occurredAt: due.getTime(), payload: buildHomeMonitorIncidentPayloadV1(definition, 'failed'),
     });
+    const occurrenceKey = deriveAutomationOccurrenceKeyV1({ triggerId, evidence });
     const [result] = await admitAutomationRunsTx({
         tx, accountId, accountFence: params.accountFence, presetPoolSelections: params.presetPoolSelections, admissions: [{ automationId: trigger.automationId, now,
             queuedRunDisposition: resolveWorkflowOverlapAdmissionV1({
@@ -140,14 +163,14 @@ export async function admitHomeMonitorFailureInTx(params: {
                 observationReceivedAt: now.getTime(), filter: { version: null, result: 'matched' },
             }),
             cause: { kind: 'trigger', triggerId, triggerRevision: trigger.revision, triggerKind: 'pluginEvent',
-                occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }), occurredAt: evidence.occurredAt,
+                occurrenceKey, occurredAt: evidence.occurredAt,
                 evidence: { eventRef, sourceSelectorId: evidence.sourceSelectorId },
             },
         }],
     });
     if (result) {
         const entries: AutomationTriggerDispositionWrite[] = [];
-        collectTriggerRunDisposition(entries, trigger, result);
+        collectTriggerRunDisposition(entries, trigger, result, { key: occurrenceKey });
         await appendAutomationTriggerDispositionsInTx(tx, { accountId, observedAt: now, entries });
     }
     return result;
@@ -181,8 +204,19 @@ type Candidate = Readonly<{
     occurrenceEvidenceEqualityTag: string | null;
     triggerEvidenceEnvelope: string;
     executionTriggerEvidenceEnvelope: string;
+    sourceInstanceId: string;
     overlapPolicy?: AutomationOverlapPolicyV1;
 }>;
+
+type EventOverlapDecision = Pick<WorkflowOverlapAdmissionResultV1, "queuedRunDisposition">
+    & Readonly<{ terminalSkippedReason?: "overlap_coalesced" }>;
+
+function readEventOverlapDecision(overlap: WorkflowOverlapAdmissionResultV1): EventOverlapDecision {
+    return {
+        queuedRunDisposition: overlap.queuedRunDisposition,
+        ...(overlap.action === "skip" ? { terminalSkippedReason: overlap.skippedReason } : {}),
+    };
+}
 
 type EncryptedCandidate = Readonly<{
     group: DefinitionGroup<EncryptedDefinition>;
@@ -197,8 +231,7 @@ type EncryptedCandidate = Readonly<{
     overlapPolicy?: AutomationOverlapPolicyV1;
     occurrenceEvidenceEqualityTag: string;
     predecessorOccurrenceEvidenceEqualityTag?: string;
-    triggerEvidenceEnvelope: string;
-    terminalSkippedReason?: "overlap_coalesced";
+    triggerEvidenceEnvelope: NonNullable<AutomationRunAdmissionRequest["triggerEvidenceEnvelope"]>;
 }>;
 
 type ExistingOccurrenceRow = Readonly<{
@@ -264,8 +297,11 @@ type CurrentEventAdmissionTrigger = Prisma.AutomationTriggerGetPayload<{
     select: typeof currentEventAdmissionTriggerSelect;
 }>;
 
-function isSentryIssueTransitionEvent(eventRef: AutomationPluginEventOccurrenceEvidenceV1["eventRef"]): boolean {
-    return eventRef.pluginId === "happier.sentry" && eventRef.localId === "issue-transition";
+function isIssueTransitionEvent(event: CurrentAutomationEventContributionV1): boolean {
+    // The shared issue observer publishes one occurrence per transition. Exact
+    // redeliveries already rejoin before overlap, even when the payload is private.
+    return event.id === "issue-transition"
+        && event.automation.source.supportedObservationTransports.includes("checkpointedPull");
 }
 
 function resolveEventOverlapPolicy(
@@ -354,11 +390,9 @@ function occurrenceResult(
 ): AutomationEventAdmitItemResultV1 {
     return run.errorCode === "bot_paused"
         ? skipped("bot_paused")
-        : run.errorCode === "no_work"
-            ? skipped("filtered")
-            : run.errorCode === "overlap_coalesced"
-                ? skipped("overlap_coalesced")
-                : { kind, runId: run.id, checkpointSafe: true };
+        : run.errorCode === "overlap_coalesced"
+            ? skipped("overlap_coalesced")
+            : { kind, runId: run.id, checkpointSafe: true };
 }
 
 function refresh(reason: "definitionStale" | "observationTargetChanged"):
@@ -374,7 +408,8 @@ function awaitsFreeRunPlace(reason: AutomationRunAdmissionIneligibleReason): boo
 function ineligibleAdmissionResult(
     reason: AutomationRunAdmissionIneligibleReason,
 ): AutomationEventAdmitItemResultV1 {
-    if (reason === "featureDisabled" || awaitsFreeRunPlace(reason)) return blocked("temporarilyUnavailable");
+    if (reason === "concurrentRunLimitReached") return blocked("capacity");
+    if (reason === "featureDisabled" || reason === "planConfigUnavailable") return blocked("temporarilyUnavailable");
     if (reason === "triggerRevisionMismatch" || reason === "account_scoped_write_policy_changed") return refresh("definitionStale");
     if (reason === "triggerKindMismatch") return refresh("observationTargetChanged");
     if (reason === "noEnabledAssignment") return blocked("noEnabledAssignment");
@@ -494,12 +529,34 @@ function assignGroupResult(
 }
 
 type EvaluatedTrigger = Readonly<{ id: string; automationId: string }>;
+type FilteredEventGroups = Map<string, Readonly<{ indexes: readonly number[] }>>;
+
+function collectFilteredEventDisposition(params: Readonly<{
+    trigger: EvaluatedTrigger;
+    occurrenceKey: AutomationOccurrenceKeyV1;
+    group: Readonly<{ indexes: readonly number[] }>;
+    evaluated: Map<number, EvaluatedTrigger>;
+    filteredGroups: FilteredEventGroups;
+    entries: AutomationTriggerDispositionWrite[];
+    subjectMismatch?: boolean;
+    filterRuleIndex?: number;
+}>): void {
+    const { trigger, group } = params;
+    const id = filteredEventOccurrenceId({ triggerId: trigger.id, occurrenceKey: params.occurrenceKey });
+    params.evaluated.delete(group.indexes[0]!);
+    params.filteredGroups.set(id, group);
+    params.entries.push({
+        id, triggerId: trigger.id, automationId: trigger.automationId,
+        disposition: params.subjectMismatch ? "no_matching_event" : "filter_rejected",
+        reasonCode: "filtered", filterRuleIndex: params.filterRuleIndex,
+    });
+}
 
 function collectTriggerDisposition(
     entries: AutomationTriggerDispositionWrite[],
     trigger: EvaluatedTrigger,
     result: AutomationEventAdmitItemResultV1,
-    metadata?: Readonly<{ reasonCode?: string; filterRuleIndex?: number }>,
+    metadata?: Readonly<{ reasonCode?: string; filterRuleIndex?: number; id?: string; missedIssueEvidenceEnvelope?: string }>,
 ): void {
     const identity = { triggerId: trigger.id, automationId: trigger.automationId };
     switch (result.kind) {
@@ -510,7 +567,12 @@ function collectTriggerDisposition(
             return;
         case "blocked":
         case "refreshDefinition":
-            entries.push({ ...identity, disposition: "source_unavailable", reasonCode: metadata?.reasonCode ?? result.reason });
+            entries.push({ ...identity, disposition: "source_unavailable", reasonCode: metadata?.reasonCode ?? result.reason,
+                ...(metadata?.id ? { id: metadata.id } : {}),
+                ...(metadata?.missedIssueEvidenceEnvelope === undefined ? {} : {
+                    missedIssueEvidenceEnvelope: metadata.missedIssueEvidenceEnvelope,
+                }),
+            });
             return;
         case "skipped":
             entries.push({
@@ -518,6 +580,7 @@ function collectTriggerDisposition(
                 disposition: result.reason === "filtered" ? "filter_rejected" : "no_matching_event",
                 reasonCode: metadata?.reasonCode ?? result.reason,
                 filterRuleIndex: metadata?.filterRuleIndex,
+                ...(metadata?.id ? { id: metadata.id } : {}),
             });
             return;
         case "observed":
@@ -529,13 +592,37 @@ function collectTriggerRunDisposition(
     entries: AutomationTriggerDispositionWrite[],
     trigger: EvaluatedTrigger,
     result: AutomationRunAdmissionResult,
+    occurrence: Readonly<{
+        key: string;
+        missWithoutComputer?: boolean;
+        readMissedIssueEvidenceEnvelope?: () => string | undefined;
+    }>,
 ): void {
     if (result.kind === "rejoined") return;
     if (result.kind === "ineligible") {
-        collectTriggerDisposition(entries, trigger, ineligibleAdmissionResult(result.reason), { reasonCode: result.reason });
+        const decision = ineligibleAdmissionResult(result.reason);
+        const reasonCode = result.reason;
+        const missed = occurrence.missWithoutComputer && reasonCode === "noEnabledAssignment";
+        // A webhook's missed event settles that occurrence. Temporary refusals use
+        // a cause-specific ID so they cannot mask a later webhook settlement.
+        const id = decision.checkpointSafe ? undefined : eventOccurrenceDispositionId(
+            { triggerId: trigger.id, occurrenceKey: occurrence.key },
+            missed ? undefined : reasonCode,
+        );
+        collectTriggerDisposition(entries, trigger, decision, {
+            reasonCode, id, missedIssueEvidenceEnvelope: missed ? occurrence.readMissedIssueEvidenceEnvelope?.() : undefined,
+        });
     } else {
         collectTriggerDisposition(entries, trigger, occurrenceResult(result.kind, result.run));
     }
+}
+
+async function readMissedBatchOccurrenceIdsTx(
+    tx: Tx, candidates: readonly EventOccurrence[], triggers: ReadonlyMap<string, CurrentEventAdmissionTrigger>,
+): Promise<ReadonlySet<string>> {
+    const dispositions = await readWebhookOccurrenceDispositionsTx(tx,
+        candidates.filter(({ triggerId }) => triggers.get(triggerId)?.observationTransport === "durablePush"));
+    return new Set([...dispositions].filter(([, reason]) => reason === "noEnabledAssignment").map(([id]) => id));
 }
 
 async function appendEvaluatedGroupDispositionsInTx(params: {
@@ -543,17 +630,23 @@ async function appendEvaluatedGroupDispositionsInTx(params: {
     accountId: string;
     observedAt: Date;
     evaluated: ReadonlyMap<number, EvaluatedTrigger>;
-    results: readonly AutomationEventAdmitItemResultV1[];
+    results: Array<AutomationEventAdmitItemResultV1 | undefined>;
+    filteredGroups: FilteredEventGroups;
     sourceMachineId: string;
-    entries?: AutomationTriggerDispositionWrite[];
+    entries: AutomationTriggerDispositionWrite[];
 }): Promise<void> {
-    const entries = params.entries ?? [];
+    const { entries } = params;
     for (const [index, trigger] of params.evaluated) {
         collectTriggerDisposition(entries, trigger, params.results[index]!);
     }
-    await appendAutomationTriggerDispositionsInTx(params.tx, {
+    const replayed = await appendAutomationTriggerDispositionsInTx(params.tx, {
         accountId: params.accountId, observedAt: params.observedAt, sourceMachineId: params.sourceMachineId, entries,
     });
+    for (const id of replayed) {
+        const group = params.filteredGroups.get(id);
+        // The first rejection owns the skipped count as well as the History row.
+        if (group) assignGroupResult(params.results, group, { kind: "observed", checkpointSafe: true });
+    }
 }
 
 function assertAllResults(
@@ -617,6 +710,7 @@ function encryptedExistingEvidenceDisposition(params: Readonly<{
     occurredAt: number;
     occurrenceEvidenceEqualityTag: string;
     predecessorOccurrenceEvidenceEqualityTag?: string;
+    serviceDatabaseFinding?: boolean;
 }>): "match" | "mismatch" | "unavailable" {
     if (
         params.row.automationId !== params.automationId
@@ -636,9 +730,9 @@ function encryptedExistingEvidenceDisposition(params: Readonly<{
         mode: "e2ee",
     });
     if (outer.kind !== "available" || outer.envelope.t !== "encrypted") return "unavailable";
-    return isAutomationTriggerEvidenceCiphertextV1(outer.envelope.c)
-        ? "match"
-        : "unavailable";
+    return (params.serviceDatabaseFinding
+        ? readServiceDatabaseFindingEvidenceV1(outer.envelope.c) != null
+        : isAutomationTriggerEvidenceCiphertextV1(outer.envelope.c)) ? "match" : "unavailable";
 }
 
 function selectedWatcherTargetMatchesCaller(
@@ -649,7 +743,7 @@ function selectedWatcherTargetMatchesCaller(
         watcherPluginId: string | null;
         watcherMaterializationId: string | null;
     }>,
-    caller: AutomationEventAdmissionCallerV1,
+    caller: Omit<AutomationEventAdmissionCallerV1, "sourceCustody">,
 ): boolean {
     // Checkpointed-pull and session-socket triggers both observe through one
     // exact assigned watcher materialization; only durable push derives its
@@ -667,7 +761,7 @@ function validatedWebhookTargetMatchesCaller(
         PluginWebhookInvocationReferenceValidationResultV1,
         Readonly<{ kind: "ready" }>
     >["target"],
-    caller: AutomationEventAdmissionCallerV1,
+    caller: AutomationEventCallerMaterializationV1,
 ): boolean {
     return target.materialization.pluginId === caller.pluginId
         && target.materialization.machineId === caller.machineId
@@ -697,8 +791,11 @@ export function createRequestLocalDurablePushCurrentnessReads<TValidation, TEndp
 
 async function admitEncryptedAutomationEventV1(params: Readonly<{
     accountId: string;
-    caller: AutomationEventAdmissionCallerV1;
-    hostEvidence: Extract<AutomationEventAdmitHostEvidenceV1, Readonly<{ t: "encrypted" }>>;
+    caller: Omit<AutomationEventAdmissionCallerV1, "sourceCustody">;
+    hostEvidence: Omit<Extract<AutomationEventAdmitHostEvidenceV1, Readonly<{ t: "encrypted" }>>,
+        "adoptedRevision" | "eventDeclarationRelease"> & Partial<Pick<Extract<AutomationEventAdmitHostEvidenceV1,
+        Readonly<{ t: "encrypted" }>>, "adoptedRevision" | "eventDeclarationRelease">>;
+    serviceFinding?: Readonly<{ active: () => boolean; machineId: string }>;
     serverIdentityId: string;
     presetPoolSelections: ReadonlyMap<string, AutomationPresetPoolSelection>;
 }>): Promise<AutomationEventAdmitHttpResultV1> {
@@ -765,6 +862,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                 occurredAt: definition.occurredAt,
                 occurrenceEvidenceEqualityTag: definition.occurrenceEvidenceEqualityTag,
                 predecessorOccurrenceEvidenceEqualityTag: definition.predecessorOccurrenceEvidenceEqualityTag,
+                serviceDatabaseFinding: params.serviceFinding !== undefined,
             });
             assignGroupResult(results, group, disposition === "match"
                 ? occurrenceResult("rejoined", existing)
@@ -795,10 +893,10 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
             });
         }
 
-        if (!isSameAutomationEventDeclarationReleaseV1(
+        if (!params.serviceFinding && (!params.hostEvidence.eventDeclarationRelease || !isSameAutomationEventDeclarationReleaseV1(
             params.hostEvidence.eventDeclarationRelease,
             eventDeclarationRelease,
-        )) {
+        ))) {
             for (const group of missing) assignGroupResult(results, group, refresh("definitionStale"));
             return assertAllResultsWithReadyContinuation({
                 accountCurrentness: params.hostEvidence.accountCurrentness,
@@ -836,7 +934,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
             where: { accountId: params.accountId },
             select: { eventSourceDefinitionsRevision: true },
         });
-        if (catalog === null || catalog.eventSourceDefinitionsRevision.toString() !== params.hostEvidence.adoptedRevision) {
+        if (!params.serviceFinding && (catalog === null || catalog.eventSourceDefinitionsRevision.toString() !== params.hostEvidence.adoptedRevision)) {
             for (const group of missing) assignGroupResult(results, group, refresh("definitionStale"));
             return assertAllResultsWithReadyContinuation({
                 accountCurrentness: params.hostEvidence.accountCurrentness,
@@ -867,8 +965,11 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                     }),
             })
             : null;
+        const changedFindingTriggers: AutomationTriggerDispositionWrite[] = [];
         const candidates: EncryptedCandidate[] = [];
+        const entries: AutomationTriggerDispositionWrite[] = [];
         const evaluated = new Map<number, EvaluatedTrigger>();
+        const filteredGroups: FilteredEventGroups = new Map();
         for (const group of missing) {
             const definition = group.definition;
             const trigger = currentTriggers.get(definition.triggerId);
@@ -880,6 +981,11 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                 continue;
             }
             if (trigger.revision !== definition.triggerRevision) {
+                if (params.serviceFinding) changedFindingTriggers.push({
+                    id: `database-finding-trigger-changed:${trigger.id}:${definition.triggerRevision}`,
+                    automationId: trigger.automationId, triggerId: trigger.id,
+                    disposition: "source_unavailable", reasonCode: "database_finding_trigger_changed",
+                });
                 assignGroupResult(results, group, refresh("definitionStale"));
                 continue;
             }
@@ -961,7 +1067,14 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                 continue;
             }
             if (definition.outcome.kind === "skipped") {
-                assignGroupResult(results, group, skipped(definition.outcome.reason));
+                const { reason } = definition.outcome;
+                const subjectMismatch = reason === "subjectMismatch";
+                assignGroupResult(results, group, skipped(subjectMismatch ? "filtered" : reason));
+                if (reason === "filtered" || subjectMismatch) {
+                    collectFilteredEventDisposition({
+                        trigger, group, occurrenceKey: definition.occurrenceKey, evaluated, filteredGroups, entries, subjectMismatch,
+                    });
+                }
                 continue;
             }
 
@@ -1003,9 +1116,9 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                 overlapPolicy: resolveEventOverlapPolicy(automation, definition.overlapPolicy),
                 occurrenceEvidenceEqualityTag: definition.occurrenceEvidenceEqualityTag,
                 predecessorOccurrenceEvidenceEqualityTag: definition.predecessorOccurrenceEvidenceEqualityTag,
-                triggerEvidenceEnvelope: createCanonicalJsonSigningInput(
-                    definition.triggerEvidenceEnvelope,
-                ),
+                triggerEvidenceEnvelope: params.serviceFinding
+                    ? { kind: "serviceDatabaseFinding", envelope: definition.triggerEvidenceEnvelope }
+                    : createCanonicalJsonSigningInput(definition.triggerEvidenceEnvelope),
             });
         }
 
@@ -1015,8 +1128,14 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                 .map((candidate) => candidate.triggerId),
         )];
         const activeRunsByTriggerId = await readActiveAutomationRunsByTriggerId(tx, overlapTriggerIds);
-        const distinctOccurrence = isSentryIssueTransitionEvent(params.hostEvidence.eventRef);
-        const settledCandidates = candidates.map((candidate) => {
+        const distinctOccurrence = isIssueTransitionEvent(event);
+        const missedOccurrences = await readMissedBatchOccurrenceIdsTx(tx, candidates, currentTriggers);
+        const settledCandidates = candidates.filter((candidate) => {
+            if (!missedOccurrences.has(eventOccurrenceDispositionId(candidate))) return true;
+            evaluated.delete(candidate.group.indexes[0]!);
+            assignGroupResult(results, candidate.group, skipped("occurrenceRejected"));
+            return false;
+        }).map((candidate) => {
             const subjectKey = candidate.workflowSubject?.subjectKey ?? null;
             const overlap = resolveWorkflowOverlapAdmissionV1({
                 triggerKind: "pluginEvent",
@@ -1026,9 +1145,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                 distinctOccurrence,
                 activeRuns: activeRunsByTriggerId.get(candidate.triggerId) ?? [],
             });
-            return overlap.action === "skip"
-                ? { ...candidate, queuedRunDisposition: overlap.queuedRunDisposition, terminalSkippedReason: "overlap_coalesced" as const }
-                : { ...candidate, queuedRunDisposition: overlap.queuedRunDisposition };
+            return { ...candidate, ...readEventOverlapDecision(overlap) };
         });
 
         const now = new Date();
@@ -1039,6 +1156,14 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                 return [[trigger.id, toPreloadedAdmissionTrigger(trigger)] as const];
             }),
         );
+        if (params.serviceFinding) {
+            if (!params.serviceFinding.active()) throw new AutomationEventAdmissionError("caller_materialization_not_current");
+            if (changedFindingTriggers.length > 0) await appendAutomationTriggerDispositionsInTx(tx, {
+                accountId: params.accountId, observedAt: now, entries: changedFindingTriggers,
+                sourceMachineId: params.serviceFinding.machineId,
+            });
+            if (!params.serviceFinding.active()) throw new AutomationEventAdmissionError("caller_materialization_not_current");
+        }
         const admissions = await admitAutomationRunsTx({
             tx,
             accountId: params.accountId,
@@ -1072,6 +1197,17 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
         for (const [index, candidate] of settledCandidates.entries()) {
             const admitted = admissions[index]!;
             if (admitted.kind === "ineligible") {
+                const trigger = currentTriggers.get(candidate.triggerId);
+                if (trigger && evaluated.delete(candidate.group.indexes[0]!)) {
+                    collectTriggerRunDisposition(entries, trigger, admitted, {
+                        key: candidate.occurrenceKey, missWithoutComputer: trigger.observationTransport === "durablePush",
+                        readMissedIssueEvidenceEnvelope: () => {
+                            const outcome = candidate.group.definition.outcome;
+                            const envelope = outcome.kind === "matched" ? outcome.missedIssueEvidenceEnvelope : undefined;
+                            return envelope === undefined ? undefined : createCanonicalJsonSigningInput(envelope);
+                        },
+                    });
+                }
                 assignGroupResult(
                     results,
                     candidate.group,
@@ -1083,19 +1219,19 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
             assignGroupResult(results, candidate.group, occurrenceResult(admitted.kind, admitted.run));
         }
 
-        const response = assertAllResultsWithReadyContinuation({
+        await appendEvaluatedGroupDispositionsInTx({
+            tx, accountId: params.accountId, observedAt: now, evaluated, results, filteredGroups, sourceMachineId: params.caller.machineId, entries,
+        });
+        return assertAllResultsWithReadyContinuation({
             accountCurrentness: params.hostEvidence.accountCurrentness,
             results,
         });
-        await appendEvaluatedGroupDispositionsInTx({
-            tx, accountId: params.accountId, observedAt: now, evaluated, results: response.results, sourceMachineId: params.caller.machineId,
-        });
-        return response;
     }, { transactionClass: "automation-event-admit-encrypted" }));
 }
 
 export type VerifiedSep3415WebhookEventInputV1 = Readonly<{
     endpointId: string;
+    brokerTriggers?: readonly BrokerEventWorkflowTriggerV1[];
     sourceMachineId?: string;
     sourceIdentity: string;
     routingSourceInstanceId: string;
@@ -1138,6 +1274,9 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
     if (!event.endpointId) return { kind: "noMatchingTrigger" };
     const where = {
         webhookEndpointId: event.endpointId,
+        ...(event.brokerTriggers ? { OR: event.brokerTriggers.map(({ automationId, triggerId, triggerRevision }) => ({
+            automationId, id: triggerId, revision: triggerRevision,
+        })) } : {}),
         kind: "pluginEvent",
         observationTransport: "durablePush",
         enabled: true,
@@ -1219,19 +1358,28 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
         overlapPolicy?: AutomationOverlapPolicyV1;
     }>;
     const candidates: SepCandidate[] = [];
+    const overlapSkips: SepCandidate["item"][] = [];
     const entries: AutomationTriggerDispositionWrite[] = [];
     type SkipReason = Extract<VerifiedSep3415WebhookEventAdmissionResultV1, { kind: "skipped" }>["reason"];
     let firstSkipReason: SkipReason | undefined;
-    function skipTrigger(trigger: EvaluatedTrigger, reason: SkipReason, filterRuleIndex?: number): void {
+    let retryable = false;
+    function skipTrigger(trigger: EvaluatedTrigger, reason: SkipReason, filter?: Readonly<{ occurrenceKey: string; filterRuleIndex?: number }>): void {
         firstSkipReason ??= reason;
+        retryable ||= reason === "temporarilyUnavailable";
         const result = reason === "temporarilyUnavailable"
             ? blocked(reason)
             : reason === "observationTargetChanged"
                 ? refresh(reason)
                 : skipped(reason);
-        collectTriggerDisposition(entries, trigger, result, { filterRuleIndex });
+        collectTriggerDisposition(entries, trigger, result, filter && {
+            id: filteredEventOccurrenceId({ triggerId: trigger.id, occurrenceKey: filter.occurrenceKey }),
+            filterRuleIndex: filter.filterRuleIndex,
+        });
     }
 
+    const recordedSkips = await readWebhookOccurrenceDispositionsTx(tx, prepared.filter(item =>
+        !existingByOccurrence.has(occurrenceLookupKey(item.trigger.automationId, item.occurrenceKey))));
+    let firstIneligible: AutomationRunAdmissionIneligibleReason | null = null;
     for (const item of prepared) {
         const existing = existingByOccurrence.get(occurrenceLookupKey(
             item.trigger.automationId,
@@ -1251,6 +1399,16 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
             }
             runIds.push(existing.id);
             firstOccurrenceKey ??= item.occurrenceKey;
+            continue;
+        }
+
+        const priorSkip = recordedSkips.get(eventOccurrenceDispositionId(item));
+        if (priorSkip === "noEnabledAssignment") {
+            firstIneligible = priorSkip;
+            continue;
+        }
+        if (priorSkip === "overlap_coalesced") {
+            firstSkipReason ??= priorSkip;
             continue;
         }
 
@@ -1314,7 +1472,10 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
         const filter = triggerDefinition.data.filter;
         const filterResult = evaluateAutomationEventFilterResultV1(filter, event.payload);
         if (!filterResult.matched) {
-            skipTrigger(item.trigger, "filtered", filterResult.filterRuleIndex);
+            skipTrigger(item.trigger, "filtered", {
+                occurrenceKey: item.occurrenceKey,
+                filterRuleIndex: filterResult.filterRuleIndex,
+            });
             continue;
         }
         candidates.push({
@@ -1342,14 +1503,14 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
             activeRuns: activeRunsByTriggerId.get(candidate.item.triggerId) ?? [],
         });
         if (overlap.action === "skip") {
-            skipTrigger(candidate.item.trigger, "overlap_coalesced");
+            firstSkipReason ??= "overlap_coalesced";
+            overlapSkips.push(candidate.item);
             continue;
         }
         admissibleCandidates.push({ ...candidate, queuedRunDisposition: overlap.queuedRunDisposition });
     }
 
     let anyAdmitted = false;
-    let firstIneligible: AutomationRunAdmissionIneligibleReason | null = null;
     let waiting: AutomationRunAdmissionIneligibleReason | null = null;
     if (admissibleCandidates.length > 0) {
         const now = new Date(event.observationReceivedAt);
@@ -1390,10 +1551,19 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
         for (let i = 0; i < admissions.length; i += 1) {
             const admitted = admissions[i]!;
             const candidate = admissibleCandidates[i]!;
-            collectTriggerRunDisposition(entries, candidate.item.trigger, admitted);
+            collectTriggerRunDisposition(entries, candidate.item.trigger, admitted, {
+                key: candidate.item.occurrenceKey, missWithoutComputer: true,
+                readMissedIssueEvidenceEnvelope: () => encodePlainMissedIssueEvidence({
+                    pluginId: candidate.item.eventRef.pluginId,
+                    payload: event.payload.data,
+                    sourceInstanceId: candidate.sourceInstanceId,
+                }),
+            });
             if (admitted.kind === "ineligible") {
-                firstIneligible ??= admitted.reason;
+                // A Workflow without a computer mustn't hide a sibling that can still start later.
+                if (firstIneligible === null || firstIneligible === "noEnabledAssignment") firstIneligible = admitted.reason;
                 if (awaitsFreeRunPlace(admitted.reason)) waiting ??= admitted.reason;
+                if (admitted.reason === "controller_unavailable") retryable = true;
                 continue;
             }
             if (admitted.kind === "admitted") anyAdmitted = true;
@@ -1402,11 +1572,15 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
         }
     }
 
+    for (const item of overlapSkips) {
+        collectTriggerDisposition(entries, item.trigger, skipped("overlap_coalesced"), { id: eventOccurrenceDispositionId(item) });
+    }
     await appendAutomationTriggerDispositionsInTx(tx, {
         accountId, observedAt: new Date(event.observationReceivedAt), entries, sourceMachineId: event.sourceMachineId,
     });
     // One Workflow still waits for a place: ask for the event again. Its started siblings rejoin their Runs.
     if (waiting !== null) return { kind: "ineligible", reason: waiting };
+    if (retryable) return { kind: "skipped", reason: "temporarilyUnavailable" };
     if (runIds.length > 0 && firstOccurrenceKey !== null) {
         return {
             kind: anyAdmitted ? "admitted" : "rejoined",
@@ -1418,6 +1592,123 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
         return { kind: "ineligible", reason: firstIneligible };
     }
     return { kind: "skipped", reason: firstSkipReason ?? "filtered" };
+}
+
+type ServiceDatabaseFindingScope = Readonly<{
+    accountId: string;
+    machineId: string;
+    member: DatabaseWorktreeTargetV1;
+    serviceSignal: AbortSignal;
+    connectionSignal: AbortSignal;
+    io?: MachineDaemonPresenceSocketServer;
+}>;
+
+/** Created only by the authenticated installation connection while Start is admitted. */
+export function createServiceDatabaseFindingAdmission(scope: ServiceDatabaseFindingScope) {
+    const { accountId, machineId, member, serviceSignal, connectionSignal } = scope;
+    const sourceScope = { serverId: member.workspace.serverId, machineId };
+    const subject = projectAutomationDatabaseFindingSubjectV1(sourceScope.serverId, member);
+    const exactSource = databaseFindingEventSourceInstanceId({ v: 1, subject, sourceScope });
+    const anyDatabaseSource = databaseFindingEventSourceInstanceId({ v: 1, sourceScope });
+    let withdrawn = false;
+    const active = () => !withdrawn && !serviceSignal.aborted && !connectionSignal.aborted;
+    return async (finding: CapturedDatabaseFindingV1 | ServiceDatabaseFindingSealedReportV1) => {
+        if (!active()) return { kind: "closed" as const };
+        if (!await resolveEffectiveMachineRoleInTx(db, { machineId, actorAccountId: accountId })) {
+            withdrawn = true;
+            return { kind: "closed" as const };
+        }
+        const sealed = 'kind' in finding;
+        if (!sealed && (finding.checkpointSource !== undefined
+            || databaseFindingEventSourceInstanceId({ v: 1, subject: finding.subject, sourceScope: finding.observation.sourceScope }) !== exactSource)) {
+            return { kind: "rejected" as const };
+        }
+        const accountCurrentness = await fetchAutomationAccountCurrentnessWitnessTx(db, accountId);
+        if (accountCurrentness?.mode !== (sealed ? "e2ee" : "plain")) return { kind: "closed" as const };
+        const eventRef = DATABASE_FINDING_EVENT_REF;
+        const triggers = await db.automationTrigger.findMany({
+            where: { kind: "pluginEvent", eventPluginId: eventRef.pluginId, eventLocalId: eventRef.localId,
+                observationTransport: "checkpointedPull", sourceContractVersion: DATABASE_FINDING_SOURCE_CONTRACT_VERSION,
+                enabled: true, deletedAt: null, automation: { accountId, enabled: true, deletedAt: null },
+                ...(sealed ? { id: { in: finding.triggers.map(({ binding }) => binding.triggerId) } } : {}) },
+            select: { id: true, automationId: true, revision: true, sourceSelectorId: true,
+                watcherMachineId: true, watcherMachineInstallationId: true, watcherMaterializationId: true },
+        });
+        const groups = new Map<string, {
+            caller: Omit<AutomationEventAdmissionCallerV1, "sourceCustody">;
+            definitions: AutomationEventAdmitHttpInputV1["definitions"][number][];
+            sealedDefinitions: EncryptedDefinition[];
+        }>();
+        const reports = sealed ? new Map(finding.triggers.map(report => [report.binding.triggerId, report])) : undefined;
+        for (const trigger of triggers) {
+            const sourceSelectorId = AutomationSourceSelectorIdV1Schema.safeParse(trigger.sourceSelectorId);
+            if (!trigger.watcherMachineId || !trigger.watcherMachineInstallationId || !trigger.watcherMaterializationId
+                || !sourceSelectorId.success) continue;
+            const key = trigger.watcherMaterializationId;
+            let group = groups.get(key);
+            if (!group) {
+                group = { caller: { pluginId: eventRef.pluginId, machineId: trigger.watcherMachineId,
+                    machineInstallationId: trigger.watcherMachineInstallationId, materializationId: key }, definitions: [], sealedDefinitions: [] };
+                groups.set(key, group);
+            }
+            if (!sealed) {
+                group.definitions.push({ automationId: trigger.automationId, triggerId: AutomationTriggerIdSchema.parse(trigger.id),
+                    triggerRevision: trigger.revision, sourceSelectorId: sourceSelectorId.data });
+                continue;
+            }
+            const report = reports?.get(AutomationTriggerIdSchema.parse(trigger.id));
+            const binding = report?.binding;
+            if (!binding || binding.triggerKind !== 'pluginEvent' || binding.automationId !== trigger.automationId
+                || binding.eventRef.pluginId !== eventRef.pluginId || binding.eventRef.localId !== eventRef.localId
+                || (binding.triggerRevision === trigger.revision && binding.sourceSelectorId !== trigger.sourceSelectorId)) continue;
+            const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({
+                eventRef, sourceSelectorId: binding.sourceSelectorId, occurrenceId: finding.findingId,
+                occurredAt: finding.occurredAt, payload: null,
+            });
+            const occurrenceKey = deriveAutomationOccurrenceKeyV1({ triggerId: binding.triggerId, evidence });
+            // A recipient envelope has no sender equality assertion. This subtype rejoins by the
+            // immutable finding identity authenticated inside the recipient context at takeover.
+            group.sealedDefinitions.push({
+                automationId: binding.automationId, triggerId: binding.triggerId, triggerRevision: binding.triggerRevision,
+                sourceSelectorId: binding.sourceSelectorId, observationTransport: 'checkpointedPull',
+                sourceContractVersion: DATABASE_FINDING_SOURCE_CONTRACT_VERSION,
+                occurrenceKey, occurredAt: finding.occurredAt,
+                occurrenceEvidenceEqualityTag: AutomationOccurrenceEvidenceEqualityTagV1Schema.parse(occurrenceKey),
+                triggerEvidenceEnvelope: serializeServiceDatabaseFindingEvidenceV1(finding.findingId, report.box ?? '-'),
+                outcome: report.box === undefined ? { kind: 'skipped', reason: 'filtered' } : { kind: 'matched' },
+            });
+        }
+        for (const { caller, definitions, sealedDefinitions } of groups.values()) {
+            if (!active()) return { kind: "closed" as const };
+            try {
+                if (sealed) {
+                    if (sealedDefinitions.length === 0) continue;
+                    const presetPoolSelections = scope.io ? await resolveAutomationPresetPoolSelections({
+                        accountId, io: scope.io, requests: sealedDefinitions.map(definition => ({
+                            automationId: definition.automationId, requestKey: definition.occurrenceKey,
+                        })),
+                    }) : new Map<string, AutomationPresetPoolSelection>();
+                    await admitEncryptedAutomationEventV1({
+                        accountId, caller, presetPoolSelections, serverIdentityId: sourceScope.serverId,
+                        serviceFinding: { active, machineId },
+                        hostEvidence: { v: 1, t: 'encrypted', accountCurrentness, eventRef, definitions: sealedDefinitions },
+                    });
+                    continue;
+                }
+                await admitPlainAutomationEventV1({ accountId, caller, io: scope.io,
+                    serverIdentityId: sourceScope.serverId, serviceFinding: { active, exactSource, anyDatabaseSource },
+                    hostEvidence: { v: 1, t: "plain", accountCurrentness },
+                    input: { eventRef, definitions, occurrenceId: databaseFindingEventOccurrenceId(finding.observation),
+                        occurredAt: finding.observation.observedWindow.toMs, observationReceivedAt: finding.observationReceivedAt,
+                        payload: PluginJsonValueV2Schema.parse({ subject, observation: finding.observation }),
+                        subjectContexts: [{ role: "operand", subject }] },
+                });
+            } catch (error) {
+                if (!(error instanceof AutomationEventAdmissionError)) throw error;
+            }
+        }
+        return { kind: "reported" as const };
+    };
 }
 
 /**
@@ -1496,8 +1787,21 @@ export async function admitAutomationEventV1(
             presetPoolSelections,
         });
     }
-    const hostEvidence = admission.hostEvidence;
-    const input = admission.input;
+    return await admitPlainAutomationEventV1({
+        ...params, serverIdentityId, hostEvidence: admission.hostEvidence, input: admission.input,
+    });
+}
+
+async function admitPlainAutomationEventV1(params: Readonly<{
+    accountId: string;
+    caller: Omit<AutomationEventAdmissionCallerV1, "sourceCustody">;
+    input: AutomationEventAdmitHttpInputV1;
+    hostEvidence: AutomationEventAdmitPlainHostEvidenceV1;
+    serverIdentityId: string;
+    io?: MachineDaemonPresenceSocketServer;
+    serviceFinding?: Readonly<{ active: () => boolean; exactSource: string; anyDatabaseSource: string }>;
+}>): Promise<AutomationEventAdmitHttpResultV1> {
+    const { input, hostEvidence, serverIdentityId, serviceFinding } = params;
     const groups = groupDefinitions(input);
     const occurrenceByGroupKey = new Map(groups.map((group) => {
         const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({
@@ -1524,6 +1828,7 @@ export async function admitAutomationEventV1(
         let callerVersion: string;
         let callerDeclarationIntent: DeclarationIntentIdentity | undefined;
         try {
+            if (serviceFinding && !serviceFinding.active()) throw new AutomationEventAdmissionError("caller_materialization_not_current");
             const currentCaller = await assertCurrentAutomationEventCallerMaterializationTx({
                 tx,
                 accountId: params.accountId,
@@ -1548,6 +1853,7 @@ export async function admitAutomationEventV1(
         ).fill(undefined);
         const candidates: Candidate[] = [];
         const evaluated = new Map<number, EvaluatedTrigger>();
+        const filteredGroups: FilteredEventGroups = new Map();
         const entries: AutomationTriggerDispositionWrite[] = [];
         const missingGroups: DefinitionGroup[] = [];
         const existingOccurrences = await findAutomationOccurrencesTx({
@@ -1844,6 +2150,13 @@ export async function admitAutomationEventV1(
                 assignGroupResult(results, group, blocked("temporarilyUnavailable"));
                 continue;
             }
+            if (serviceFinding
+                && triggerDefinition.data.sourceInstanceId !== serviceFinding.exactSource
+                && triggerDefinition.data.sourceInstanceId !== serviceFinding.anyDatabaseSource) {
+                evaluated.delete(group.indexes[0]!);
+                assignGroupResult(results, group, skipped("filtered"));
+                continue;
+            }
             if (
                 durablePushInvocation !== null
                 && (
@@ -1864,23 +2177,14 @@ export async function admitAutomationEventV1(
                 assignGroupResult(results, group, skipped("outsideFreshness"));
                 continue;
             }
-            if (!automationSubjectMatchesV1(triggerDefinition.data.subject, subjectContexts)) {
-                evaluated.delete(group.indexes[0]!);
-                entries.push({
-                    triggerId: trigger.id,
-                    automationId: trigger.automationId,
-                    disposition: "no_matching_event",
-                    reasonCode: "filtered",
-                });
+            const subjectMatches = automationSubjectMatchesV1(triggerDefinition.data.subject, subjectContexts);
+            const filterResult = subjectMatches ? evaluateAutomationEventFilterResultV1(triggerDefinition.data.filter, input.payload) : null;
+            if (!filterResult?.matched) {
                 assignGroupResult(results, group, skipped("filtered"));
-                continue;
-            }
-            const filterResult = evaluateAutomationEventFilterResultV1(triggerDefinition.data.filter, input.payload);
-            if (!filterResult.matched) {
-                evaluated.delete(group.indexes[0]!);
-                const result = skipped("filtered");
-                assignGroupResult(results, group, result);
-                collectTriggerDisposition(entries, trigger, result, { filterRuleIndex: filterResult.filterRuleIndex });
+                collectFilteredEventDisposition({
+                    trigger, group, occurrenceKey, evaluated, filteredGroups, entries,
+                    subjectMismatch: !subjectMatches, filterRuleIndex: filterResult?.filterRuleIndex,
+                });
                 continue;
             }
             const frozenTriggerEvidence = {
@@ -1909,6 +2213,7 @@ export async function admitAutomationEventV1(
                 occurrenceEvidenceEqualityTag: null,
                 triggerEvidenceEnvelope: encodePlainAutomationOccurrenceEvidence(evidence),
                 executionTriggerEvidenceEnvelope: triggerEvidenceEnvelope,
+                sourceInstanceId: triggerDefinition.data.sourceInstanceId,
                 overlapPolicy: resolveEventOverlapPolicy(automation, triggerDefinition.data.overlapPolicy),
             });
         }
@@ -1920,9 +2225,16 @@ export async function admitAutomationEventV1(
                 .map((candidate) => candidate.triggerId),
         )];
         const activeRunsByTriggerId = await readActiveAutomationRunsByTriggerId(tx, overlapTriggerIds);
-        const distinctOccurrence = isSentryIssueTransitionEvent(input.eventRef);
-        const admissibleCandidates: Array<Candidate & Pick<WorkflowOverlapAdmissionResultV1, 'queuedRunDisposition'>> = [];
+        const distinctOccurrence = isIssueTransitionEvent(event);
+        const admissibleCandidates: Array<Candidate & EventOverlapDecision> = [];
+        const missedOccurrences = await readMissedBatchOccurrenceIdsTx(tx, candidates, currentTriggers);
         for (const candidate of candidates) {
+            if (missedOccurrences.has(eventOccurrenceDispositionId(candidate))) {
+                const group = groupsByKey.get(candidate.groupKey)!;
+                evaluated.delete(group.indexes[0]!);
+                assignGroupResult(results, group, skipped("occurrenceRejected"));
+                continue;
+            }
             const overlap = resolveWorkflowOverlapAdmissionV1({
                 triggerKind: "pluginEvent",
                 scopeSessionId: candidate.scopeSessionId,
@@ -1931,12 +2243,7 @@ export async function admitAutomationEventV1(
                 distinctOccurrence,
                 activeRuns: activeRunsByTriggerId.get(candidate.triggerId) ?? [],
             });
-            if (overlap.action === "skip") {
-                const group = groupsByKey.get(candidate.groupKey)!;
-                assignGroupResult(results, group, skipped("overlap_coalesced"));
-                continue;
-            }
-            admissibleCandidates.push({ ...candidate, queuedRunDisposition: overlap.queuedRunDisposition });
+            admissibleCandidates.push({ ...candidate, ...readEventOverlapDecision(overlap) });
         }
 
         const now = new Date();
@@ -1974,12 +2281,22 @@ export async function admitAutomationEventV1(
                 executionTriggerEvidenceEnvelope: candidate.executionTriggerEvidenceEnvelope,
                 occurrenceEvidenceEqualityTag: candidate.occurrenceEvidenceEqualityTag,
                 queuedRunDisposition: candidate.queuedRunDisposition,
+                ...(candidate.terminalSkippedReason ? { terminalSkippedReason: candidate.terminalSkippedReason } : {}),
             })),
         });
         for (const [index, candidate] of admissibleCandidates.entries()) {
             const group = groupsByKey.get(candidate.groupKey)!;
             const admitted = admissions[index]!;
             if (admitted.kind === "ineligible") {
+                const trigger = currentTriggers.get(candidate.triggerId);
+                if (trigger && evaluated.delete(group.indexes[0]!)) {
+                    collectTriggerRunDisposition(entries, trigger, admitted, {
+                        key: candidate.occurrenceKey, missWithoutComputer: trigger.observationTransport === "durablePush",
+                        readMissedIssueEvidenceEnvelope: () => encodePlainMissedIssueEvidence({
+                            pluginId: input.eventRef.pluginId, payload: input.payload, sourceInstanceId: candidate.sourceInstanceId,
+                        }),
+                    });
+                }
                 assignGroupResult(
                     results,
                     group,
@@ -1991,13 +2308,12 @@ export async function admitAutomationEventV1(
             assignGroupResult(results, group, occurrenceResult(admitted.kind, admitted.run));
         }
 
-        const response = assertAllResultsWithReadyContinuation({
+        await appendEvaluatedGroupDispositionsInTx({
+            tx, accountId: params.accountId, observedAt: now, evaluated, results, filteredGroups, sourceMachineId: params.caller.machineId, entries,
+        });
+        return assertAllResultsWithReadyContinuation({
             accountCurrentness: hostEvidence.accountCurrentness,
             results,
         });
-        await appendEvaluatedGroupDispositionsInTx({
-            tx, accountId: params.accountId, observedAt: now, evaluated, results: response.results, sourceMachineId: params.caller.machineId, entries,
-        });
-        return response;
     }, { transactionClass: "automation-event-admit" }));
 }

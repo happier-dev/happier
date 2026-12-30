@@ -157,6 +157,9 @@ export type HomesJourneysTranslation = Readonly<{
         unnamed: string;
         validUntil: (params: Readonly<{ date: string }>) => string;
         forAddress: (params: Readonly<{ address: string }>) => string;
+        gatewayQuestion: string;
+        gatewayQuestionBody: (params: Readonly<{ address: string }>) => string;
+        gatewayElsewhere: (params: Readonly<{ address: string }>) => string;
         chooseOtherCertificate: string;
         about: (params: Readonly<{ host: string }>) => string;
         aboutIssuer: (params: Readonly<{ issuer: string; host: string }>) => string;
@@ -353,6 +356,9 @@ export const en: HomesJourneysTranslation = {
         unnamed: 'Client certificate',
         validUntil: ({ date }) => `Valid until ${date}`,
         forAddress: ({ address }) => `For ${address}`,
+        gatewayQuestion: 'Use your certificate at this address?',
+        gatewayQuestionBody: ({ address }) => `This Home accepts certificates at ${address}. Your saved address stays the same.`,
+        gatewayElsewhere: ({ address }) => `This Home accepts certificates at ${address}, not at the address you use. Connect there to continue.`,
         chooseOtherCertificate: "Choose another certificate",
         about: ({ host }) => `Used only for ${host}. It stays on this device.`,
         aboutIssuer: ({ issuer, host }) => `Issued by ${issuer}. Used only for ${host}. It stays on this device.`,

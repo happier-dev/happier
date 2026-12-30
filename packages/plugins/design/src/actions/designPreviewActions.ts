@@ -242,8 +242,7 @@ export const designPreviewActions = {
                 { expectedRevision: 'absent', signal });
             const created = await createDesignSnapshotArtifact(context, header, snapshot, media, artifactId);
             return { ref: { serverId, artifactId: created.artifactId }, revision: created.revision, frozen };
-        }, { invokingUi: true, settings: true }),
-        changesAccount: true,
+        }, { invokingUi: true, settings: true, changesAccount: true }),
         confirmVerb: { key: 'plugins.design.text.publish', fallback: 'Publish' },
         confirmation: { title: { key: 'plugins.design.text.publishThisDesignPreviewQuestion', fallback: 'Publish this Design preview?' }, body: { key: 'plugins.design.text.saveAFrozenCopyOfThisVersion', fallback: 'Save a frozen copy of this version so you can create a public link.' },
             confirmLabel: { key: 'plugins.design.text.publish', fallback: 'Publish' }, variant: { when: { op: 'truthy' as const, path: 'existingPreviewRef.artifactId' },

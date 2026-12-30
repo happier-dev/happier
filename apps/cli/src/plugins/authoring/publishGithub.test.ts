@@ -42,7 +42,6 @@ function publishFixtureGithub({ directory, selection, signal, executeScm, invoke
         async invoke({ action, input }) {
             if (typeof action !== 'string') return { ok: true, result: await invokeGithub({ actionId: action.localId, input }) };
             switch (action) {
-                case 'scm.hostingRepository.describePublishTargets':
                 case 'scm.hostingRepository.publish':
                 case 'scm.commit.create':
                 case 'scm.remote.push':
@@ -129,7 +128,10 @@ async function sourceHarness(options: { failPush?: boolean; failSelectedAdd?: bo
     // runners. Its genuine OS spawn boundary is synthetic as well.
     const spawn = vi.mocked(childProcess.spawn).mockImplementation((command, args, options) => {
         const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
-        void runner({ bin: String(command), args: Array.isArray(args) ? [...args] : [],
+        const gitArgs = Array.isArray(args) ? [...args] : [];
+        // Process argv includes Git's optional-locks policy before the command.
+        if (gitArgs[0] === '--no-optional-locks') gitArgs.shift();
+        void runner({ bin: String(command), args: gitArgs,
             cwd: String(options?.cwd ?? directory), env: options?.env }).then(result => {
             child.stdout.emit('data', Buffer.from(result.stdout)); child.stderr.emit('data', Buffer.from(result.stderr));
             child.emit('close', result.exitCode);
@@ -140,10 +142,15 @@ async function sourceHarness(options: { failPush?: boolean; failSelectedAdd?: bo
     onTestFinished(() => { spawn.mockReset(); });
     const repositoryRequests: { url: string; method: string }[] = [];
     let repositoryCreated = false;
+    let publishTargetsAvailable = true;
     const repositoryPublishing = createGithubRepositoryProvisioningAdapter({ restAdapter: createGithubRepositoryRestAdapter({
         resolveToken: async () => ({ kind: 'available', token: 'synthetic-provisioning-fixture' }),
         fetcher: async (url, init) => {
             repositoryRequests.push({ url, method: init?.method ?? 'GET' });
+            if (url.endsWith('/user/orgs') && !publishTargetsAvailable) {
+                return { ok: false, status: 503, statusText: 'Service Unavailable',
+                    json: async () => ({}), text: async () => '' };
+            }
             if (init?.method === 'POST') repositoryCreated = true;
             const status = url.includes('/repos/') && !repositoryCreated ? 404 : init?.method === 'POST' ? 201 : 200;
             const body = url.endsWith('/user') ? { login: 'acme', name: 'Acme' }
@@ -164,7 +171,8 @@ async function sourceHarness(options: { failPush?: boolean; failSelectedAdd?: bo
         qualifiedId: 'happier.scm.backend.git/git', executableDefinition: registration.runtime!, registration, scmCommandRunner: runner,
         hostingProviderRuntimeServices: createScmHostingProviderRuntimeServicesForTest(hostingProviderRegistry) })]);
     const executeScm: PluginGithubFixtureOperations['executeScm'] = request => executeScmActionOperation({ ...request, workingDirectory: directory, registry, hostingProviderRegistry });
-    return { directory, commands, executeScm, registry, hostingProviderRegistry, repositoryRequests };
+    return { directory, commands, executeScm, registry, hostingProviderRegistry, repositoryRequests,
+        disablePublishTargets: () => { publishTargetsAvailable = false; } };
 }
 
 describe('optional plugin GitHub publication through existing release owners', () => {
@@ -188,9 +196,15 @@ describe('optional plugin GitHub publication through existing release owners', (
                 { draft: false, make_latest: 'false' }]);
     });
 
-    it('creates the selected public repository through SCM without an implicit source push', async () => {
+    it('creates the reviewed repository when owner listing becomes unavailable', async () => {
         const h = harness();
         const source = await sourceHarness();
+        const preview = await inspectPluginPublicationGithub({
+            directory: source.directory, registry: source.registry, hostingProviderRegistry: source.hostingProviderRegistry,
+        });
+        expect(preview.publishTargets?.targets).toContainEqual(expect.objectContaining({ owner: 'acme', ownerKind: 'user' }));
+        source.disablePublishTargets();
+
         const result = await publishFixtureGithub({ directory: source.directory, selection: { repository,
             createRepository: { providerKind: 'github', owner: 'acme', ownerKind: 'user', repositoryName: 'widgets',
                 visibility: 'public', remoteName: 'published', remoteUrlKind: 'https' } },

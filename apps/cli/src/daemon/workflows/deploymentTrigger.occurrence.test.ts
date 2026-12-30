@@ -1,11 +1,21 @@
-import { describe, expect, it } from 'vitest';
+import axios from 'axios';
+import { describe, expect, it, vi } from 'vitest';
+import { createDaemonDeploymentActionDeps } from '@/deployments/createDaemonDeploymentActionDeps';
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import { executeDeploymentAction } from '@happier-dev/protocol/actions/executor/deploymentAction';
+import { DeploymentDeployIntentInputV1Schema, DeploymentEnvironmentGetInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { AUTOMATIC_DEPLOYMENT_ENVIRONMENT_OWNER_CHANGED_MESSAGE_V1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
 import { AutomationRunPluginEventTriggerEvidenceV1Schema } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { AutomationSourceSelectorIdV1Schema, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { AutomationTriggerIdSchema, type AutomationPluginEventRef } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { PluginJsonValueV2Schema, WorkflowAcceptedSnapshotV1Schema } from '@happier-dev/protocol';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
-import { createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
+import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { normalizeGithubWebhookDelivery } from '../../../../../packages/plugins/scm-github/src/observations/githubWebhookNormalization';
@@ -114,6 +124,113 @@ describe('normalized deployment trigger occurrence', () => {
     expect(await admit('develop')).toEqual({ kind: 'skipped' });
     expect((await admit('release', 'closed')).kind).toBe('refused');
   });
+  it.each([false, true])('keeps the existing push refusal away from the Environment controller (saved owner: %s)', async savedOwner => {
+    const resolved = resolveDeploymentTriggerOccurrence(occurrence(push));
+    if (resolved.kind !== 'available') throw new Error('Expected the push occurrence');
+    const { environment, targetLink, snapshot } = deploySnapshot(resolved.occurrence);
+    const result = await admitDeploymentTriggerOccurrence({ occurrence: resolved.occurrence,
+      snapshot: savedOwner ? { ...snapshot, materializedLeaves: snapshot.materializedLeaves.map(leaf => ({
+        ...leaf, automaticDeploymentOwner: environment.owner,
+      })) } : snapshot,
+      machineId: 'different-machine', context: { surface: 'cli', authority: 'account_automation' },
+      executor: { execute: async actionId => {
+        if (actionId === 'deployments.environments.get') {
+          return { ok: true, result: { ok: true, environment, targetLinks: [targetLink] } };
+        }
+        throw new Error(`Unexpected Home Action ${actionId}`);
+      } } });
+    expect(result).toEqual({ kind: 'refused', code: 'target_mismatch' });
+  });
+
+  const accountOwner: ArtifactOwnerV1 = { kind: 'account', accountId: 'account-owner' };
+  const teamOwner: ArtifactOwnerV1 = { kind: 'team', teamId: 'team-owner' };
+
+  it.each([
+    { title: 'first content read', owners: [teamOwner], owner: accountOwner, automatic: true, refused: true },
+    { title: 'after earlier admission', owners: [accountOwner, teamOwner], owner: accountOwner, automatic: true, refused: true },
+    { title: 'matching Team', owners: [teamOwner], owner: teamOwner, automatic: true, refused: false },
+    { title: 'saved without an owner', owners: [teamOwner], owner: undefined, automatic: true, refused: false },
+    { title: 'manual Deploy', owners: [teamOwner], owner: undefined, automatic: false, refused: false },
+  ])('binds Environment content to the admitted Deploy owner: $title', async ({ owners, owner, automatic, refused }) => {
+    const input = occurrence({ ...push, before: '0'.repeat(40) });
+    const resolved = resolveDeploymentTriggerOccurrence(input);
+    if (resolved.kind !== 'available') throw new Error('Expected the push occurrence');
+    const { environment, targetLink, snapshot } = deploySnapshot(resolved.occurrence);
+    const detail = createDeploymentEnvironmentDetailV1();
+    const documents = new Map([
+      [environment.contentArtifactId!, { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, content: detail.content }],
+      [targetLink.contentArtifactId, { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, content: detail.targetLinks[0]!.content }],
+    ]);
+    let metadataReads = 0;
+    const artifactReads: string[] = [];
+    const storage = vi.spyOn(axios, 'request').mockImplementation(async request => {
+      const path = new URL(request.url!).pathname;
+      expect(request.method?.toUpperCase()).toBe('GET');
+      if (path === `/v1/deployments/environments/${environment.id}`) {
+        const metadataOwner = owners[metadataReads++];
+        if (!metadataOwner) throw new Error('Unexpected Environment read');
+        return { status: 200, data: { ok: true, environment: { ...environment, owner: metadataOwner }, targetLinks: [targetLink] } };
+      }
+      if (path.endsWith('/deployments')) return { status: 200, data: { ok: true, items: [], nextCursor: null } };
+      throw new Error(`Unexpected Home request ${request.method} ${path}`);
+    });
+    const artifacts = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = new URL(url).pathname;
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+      const id = path.slice('/v1/artifacts/'.length);
+      const document = documents.get(id);
+      if (!document) throw new Error(`Unexpected Artifact read ${path}`);
+      artifactReads.push(path);
+      return { status: 200, data: { id, owner: teamOwner, access: 'edit',
+        publicAudience: 'none', encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        header: encodePlainArtifactStoredContent({ kind: document.kind, title: 'Staging' }),
+        body: encodePlainArtifactStoredContent({ body: JSON.stringify(document.content) }),
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } };
+    });
+    try {
+      const context: RpcActionExecutorContext = { surface: 'cli', ...(automatic ? { authority: 'account_automation' as const } : {}),
+        ...(owner ? { automaticDeploymentOwner: { environmentId: environment.id, owner } } : {}),
+        machineAdmission: { actorAccountId: 'account-owner', custodianAccountId: 'account-owner', machineId: 'machine-a',
+          installationId: 'installation-a', role: 'manage', encryptionMode: 'plain' },
+        verifyMachineAdmissionCurrent: async () => true };
+      const deps = createDaemonDeploymentActionDeps({ credentials: { token: 'fixture', encryption: null },
+        serverId: 'home', serverHttpBaseUrl: 'https://home.test', machineId: 'machine-a',
+        async resolveRequesterIdentity() { throw new Error('The machine grant supplies the requester role'); },
+        runtime: { async acquire() { throw new Error('The changed Environment must never acquire a runtime'); } } });
+      if (owners.length > 1) {
+        const admission = await admitDeploymentTriggerOccurrence({
+          occurrence: resolved.occurrence, snapshot, machineId: 'machine-a', context,
+          executor: { execute: async (actionId, actionInput, actionContext) => {
+            if (actionId === 'deployments.environments.get') {
+              return executeDeploymentAction(actionId, DeploymentEnvironmentGetInputV1Schema.parse(actionInput), actionContext ?? {}, deps);
+            }
+            if (actionId === 'projects.sources.read') return { ok: true, result: { ok: true, canManage: true, source: {
+              id: environment.projectSourceId, revision: 1, name: 'Widgets', owner: accountOwner, audience: [], createdByAccountId: 'account-owner',
+              repository: { provider: { id: 'happier.scm.forge.github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+                repository: { nameWithOwner: 'acme/widgets' }, protocol: 'https' } } } };
+            throw new Error(`Unexpected Action ${actionId}`);
+          } },
+        });
+        expect(admission.kind).toBe('deploy');
+        expect(metadataReads).toBe(1);
+      }
+
+      const actionInput = DeploymentDeployIntentInputV1Schema.parse(snapshot.materializedLeaves[0]?.actionInput);
+      const result = await deps.prepareDeploymentAction({ actionId: 'deployments.deploy', context, input: actionInput });
+      expect({ metadataReads, artifactReads, result }).toMatchObject({
+        metadataReads: owners.length,
+        artifactReads: refused ? [] : [...documents.keys()].map(id => `/v1/artifacts/${id}`),
+        result: refused
+          ? { ok: false, errorCode: 'source_unavailable', error: AUTOMATIC_DEPLOYMENT_ENVIRONMENT_OWNER_CHANGED_MESSAGE_V1, effectAttempted: false }
+          : { ok: false, errorCode: 'secret_scope_requirements_unavailable' },
+      });
+    } finally {
+      storage.mockRestore();
+      artifacts.mockRestore();
+    }
+  });
+
   it('leaves ordinary Workflow triggers on the generic input path', () => {
     expect(resolveDeploymentTriggerOccurrence({ ...occurrence(push), triggers: undefined })).toEqual({ kind: 'unrelated' });
   });

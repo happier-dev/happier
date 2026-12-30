@@ -5,6 +5,8 @@ import { TeamInvitationPostAuthContinuationV1Schema } from '@happier-dev/protoco
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useAuth, type HomeCredentialTarget } from '@/auth/context/AuthContext';
+import { confirmCertificateAccountCreation, readCertificateAccountCreationChallenge } from '@/auth/flows/homeCertificateSignIn';
+import { completeMtlsTeamConnect } from '@/auth/flows/completeMtlsTeamConnect';
 import { finalizeMtlsKeyedEnrollment } from '@/auth/flows/finalizeMtlsKeyedEnrollment';
 import { completeMtlsIdentityBrowserReturn, MTLS_IDENTITY_BROWSER_RETURN_PARAM } from '@/auth/flows/mtlsBrowserHandoff';
 import { resolveHomeAuthenticationTarget, resolveHomeKeyChallengeExpectedAudience } from '@/auth/flows/resolveHomeAuthenticationTarget';
@@ -22,8 +24,11 @@ import { resolveHomeDisplayName } from '@/components/settings/server/homeDisplay
 import { describeAccountServiceFailure } from '@/components/account/auth/accountServiceFailurePresentation';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { readTokenAccountId } from '@/utils/auth/parseToken';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createAccountServiceReturn } from '@/auth/accountDirectory/accountDirectoryNavigation';
+import { completeAccountDirectoryCertificateReturn } from '@/auth/accountDirectory/accountDirectoryCertificateSignIn';
+import { describeAccountServiceCertificateError } from '@/components/account/auth/accountServiceAuthenticationActions';
 import { acquireAccountServiceAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import { ExactHomeDestinationNotice } from '@/components/account/auth/ExactHomeDestinationNotice';
 import { useExactHomeDestination } from '@/components/account/auth/useExactHomeDestination';
@@ -38,9 +43,9 @@ import { admitInternalRouteHref, tryAdmitInternalRouteHref } from '@/utils/path/
 type CertificateProblem =
     | { kind: 'certificate-transport'; code: HomeClientCertificateFailureCode }
     | { kind: 'refused'; cause: ReturnType<typeof createAuthenticationFailure>; serverUrl: string }
-    | { kind: 'unavailable'; code: NonNullable<ReturnType<typeof readHomeTransportFailure>> | 'iroh_transport_unavailable' | 'client_certificate' | 'http_unavailable'; serverId?: string }
+    | { kind: 'unavailable'; code: NonNullable<ReturnType<typeof readHomeTransportFailure>> | 'iroh_transport_unavailable' | 'relays_missing' | 'client_certificate' | 'http_unavailable'; serverId?: string }
     | { kind: 'unverified-home'; code: 'no_approved_application_origin' | 'iroh_transport_failed_closed' | 'identity_mismatch'; serverId?: string }
-    | { kind: 'invalid-link' | 'certificate-required' | 'e2ee-required' | 'terms_acceptance_required' | 'restore-required' | 'method-off' | 'link-spent' | 'failed' };
+    | { kind: 'invalid-link' | 'certificate-required' | 'e2ee-required' | 'terms_acceptance_required' | 'restore-required' | 'account-not-eligible' | 'method-off' | 'link-spent' | 'failed' };
 
 type CertificateFailure = Readonly<CertificateProblem & { returnTo: string; restore?: () => void }>;
 
@@ -50,6 +55,8 @@ function readCertificateClaimFailure(response: Response, body: unknown, serverId
     if (response.status === 404 && code === 'Not found') return { kind: 'method-off' };
     if (response.status === 403 && (code === 'e2ee-required' || code === 'terms_acceptance_required')) return { kind: code };
     if (response.status === 409 && code === 'restore-required') return { kind: code };
+    // The Home already recognized the certificate before it issued this claim.
+    if (response.status === 403 && code === 'not-eligible') return { kind: 'account-not-eligible' };
     if (response.status === 503 || classifyEndpointResponse(response)?.status === 'retry_later') {
         return { kind: 'unavailable', code: 'http_unavailable', serverId };
     }
@@ -59,11 +66,12 @@ function readCertificateClaimFailure(response: Response, body: unknown, serverId
 }
 
 /** The Home sent the browser back without a claim. The link is not proof of anything, so it only chooses the words. */
-function readBrowserRefusal(error: string, serverUrl: string): CertificateProblem {
+function readBrowserRefusal(error: string, serverId: string, serverUrl: string): CertificateProblem {
     if (error === 'mtls-required') return { kind: 'certificate-required' };
     if (error === 'not-eligible') return { kind: 'refused', cause: createAuthenticationFailure(403, { error }), serverUrl };
     if (error === 'method-off') return { kind: 'method-off' };
     if (error === 'invalid-code') return { kind: 'link-spent' };
+    if (error === 'different-home') return { kind: 'unverified-home', code: 'identity_mismatch', serverId };
     return { kind: 'invalid-link' };
 }
 
@@ -82,7 +90,7 @@ function certificateProblemCopy(problem: CertificateProblem): { title: string; s
         case 'unavailable':
             return {
                 title: home ? t('welcome.homeUnreachableTitle', { home }) : t('welcome.serverUnavailableTitle'),
-                subtitle: t('connectedServices.errors.accountAuthenticationUnavailable'),
+                subtitle: t(problem.code === 'relays_missing' ? 'connect.browserHomeUnreachable' : 'connectedServices.errors.accountAuthenticationUnavailable'),
             };
         case 'unverified-home':
             return {
@@ -108,6 +116,8 @@ function certificateProblemCopy(problem: CertificateProblem): { title: string; s
             return { title: t('settings.termsOfService'), subtitle: t('settingsAccount.nativePassword.cloudTermsRequired') };
         case 'restore-required':
             return { title: t('welcome.certificateUnlockTitle'), subtitle: t('welcome.certificateUnlockBody') };
+        case 'account-not-eligible':
+            return { title: t('welcome.signInWithCertificate'), subtitle: t('welcome.certificateAccountNotEligibleBody') };
         case 'method-off':
             return { title: t('welcome.certificateOffTitle'), subtitle: t('welcome.certificateOffBody') };
         case 'failed':
@@ -118,7 +128,36 @@ function certificateProblemCopy(problem: CertificateProblem): { title: string; s
 export default function MtlsCallbackScreen() {
     const params = useLocalSearchParams();
     if (params[MTLS_IDENTITY_BROWSER_RETURN_PARAM] !== undefined) return <MtlsIdentityBrowserReturn />;
+    if (params.credentialKind !== undefined || params.accountServiceEndpoint !== undefined || params.accountServiceIdentity !== undefined) {
+        return <AccountServiceCertificateCallback params={params} />;
+    }
     return <MtlsSignInCallback params={params} />;
+}
+
+function AccountServiceCertificateCallback({ params }: Readonly<{ params: ReturnType<typeof useLocalSearchParams> }>) {
+    const { credentialKind, accountServiceEndpoint, accountServiceIdentity, state, desktopAttemptId, code, error } = params;
+    const [problem, setProblem] = React.useState<{ title: string; subtitle: string } | null>(null);
+    React.useEffect(() => {
+        const controller = new AbortController();
+        const signal = controller.signal;
+        void completeAccountDirectoryCertificateReturn({
+            credentialKind, accountServiceEndpoint, accountServiceIdentity, state, desktopAttemptId, code, error,
+        }, signal).then(result => {
+            if (signal.aborted) return;
+            if (result.kind === 'authenticated') router.replace(admitInternalRouteHref(result.destination));
+            else setProblem(signInNotFinished());
+        }).catch((failure: unknown) => {
+            if (!signal.aborted) {
+                const { title, body } = describeAccountServiceCertificateError(failure);
+                setProblem({ title, subtitle: body });
+            }
+        });
+        return () => controller.abort();
+    }, [credentialKind, accountServiceEndpoint, accountServiceIdentity, state, desktopAttemptId, code, error]);
+    if (problem) return <ConnectFamilyFrame testID="mtls-account-service-problem" end="key" phase="problem" problem
+        {...problem} primary={{ testID: 'mtls-account-service-back', label: t('common.back'), iconName: null,
+            onPress: () => router.replace(admitInternalRouteHref('/')) }} />;
+    return <ConnectFamilyFrame testID="mtls-account-service-pending" end="key" phase="checking" title={t('welcome.signingInWithCertificate')} />;
 }
 
 function MtlsIdentityBrowserReturn() {
@@ -157,6 +196,8 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                     return;
                 }
                 const target = { serverId, serverUrl };
+                const teamConnect = pending.teamContinuation?.purpose === 'account_identity_connect'
+                    ? pending.teamContinuation : undefined;
                 attemptedServerId = serverId;
                 let continuationPending = pending;
                 failureReturnTo = pending.teamContinuation
@@ -167,15 +208,13 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                     })
                     : typeof pending.returnTo === 'string' && tryAdmitInternalRouteHref(pending.returnTo) ? pending.returnTo : '/';
                 if (typeof params.error === 'string' && params.error) {
-                    if (mounted) setFailure({ ...readBrowserRefusal(params.error, serverUrl), returnTo: failureReturnTo });
+                    if (mounted) setFailure({ ...readBrowserRefusal(params.error, serverId, serverUrl), returnTo: failureReturnTo });
                     return;
                 }
                 const callbackAdmissionReference = typeof params.admissionReference === 'string'
                     ? params.admissionReference
                     : '';
-                const admissionReferenceMatches = pending.teamContinuation
-                    ? callbackAdmissionReference === pending.teamContinuation.admissionReference
-                    : callbackAdmissionReference === '';
+                const admissionReferenceMatches = callbackAdmissionReference === (pending.teamContinuation?.admissionReference ?? '');
                 const callbackAttemptId = typeof params.desktopAttemptId === 'string' ? params.desktopAttemptId : undefined;
                 if (!admissionReferenceMatches || callbackAttemptId !== pending.desktopAttemptId) {
                     if (mounted) setFailure({ kind: 'invalid-link', returnTo: failureReturnTo });
@@ -261,9 +300,19 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                     if (mounted) setFailure({ kind: 'invalid-link', returnTo: failureReturnTo });
                     return;
                 }
+                const carrierTarget = readCarrierTarget();
+                const credentialTarget = { serverId, serverUrl: carrierTarget.canonicalServerUrl };
+                const existing = teamConnect ? await TokenStorage.getCredentialsForServerUrl(
+                    credentialTarget.serverUrl, { serverId },
+                ) : null;
+                if (teamConnect && !existing) {
+                    if (mounted) setFailure({ kind: 'restore-required', returnTo: failureReturnTo });
+                    return;
+                }
                 const acquired = await acquireAccountServiceAuthTransport({
-                    ...readCarrierTarget(),
+                    ...carrierTarget,
                     certificateScope: 'home',
+                    ...(teamConnect ? { savedAddress: address, signal: controller.signal } : {}),
                 });
                 closeTransport = acquired.close;
                 if (!await ownsContinuation() || currentProfileAddress() !== address) return;
@@ -272,9 +321,73 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                     serverId,
                     ...acquired.transport,
                     runtimeOrigin: acquired.transport.runtimeOrigin ?? undefined,
+                    ...(existing ? { credentials: existing } : {}),
                 });
 
-                let res = await requestAtTarget(
+                if (teamConnect && existing) {
+                    const isCurrent = async () => currentProfileAddress() === address && await ownsContinuation();
+                    const accountId = readTokenAccountId(existing);
+                    const ownsAccount = async () => {
+                        const current = await TokenStorage.getCredentialsForServerUrl(credentialTarget.serverUrl, { serverId });
+                        return accountId !== undefined && current !== null && readTokenAccountId(current) === accountId;
+                    };
+                    const clearReviewed = async () => await ownsAccount() && await isCurrent() && await clearExact();
+                    const post = (path: string, code: string) => requestAtTarget(path, {
+                        method: 'POST',
+                        headers: { 'content-type': 'application/json' },
+                        body: JSON.stringify({ purpose: teamConnect.purpose, code, proof }),
+                        signal: controller.signal,
+                        redirect: 'error',
+                    }, { retry: 'none', recoveryRead: false });
+                    const response = await post('/v1/auth/mtls', code);
+                    const preview = { response, payload: await response.json().catch(() => null) };
+                    if (!await ownsAccount()) {
+                        if (await isCurrent()) setFailure({ kind: 'invalid-link', returnTo: failureReturnTo });
+                        return;
+                    }
+                    const result = await completeMtlsTeamConnect({
+                        preview,
+                        credentials: existing,
+                        target: credentialTarget,
+                        teamId: teamConnect.teamId,
+                        signal: controller.signal,
+                        isCurrent,
+                        claim: code => post('/v1/auth/mtls/claim', code),
+                    });
+                    if (result.kind === 'stale') return;
+                    if (result.kind === 'declined') {
+                        if (await clearReviewed() && mounted) replaceAdmitted(admitInternalRouteHref(failureReturnTo));
+                        return;
+                    }
+                    if (result.kind !== 'connected') {
+                        const problem = result.kind === 'refused'
+                            ? readCertificateClaimFailure(result.response, result.payload, serverId, address)
+                            : { kind: 'invalid-link' as const };
+                        if (result.previewVerified && problem.kind !== 'unavailable') await clearReviewed();
+                        if (mounted) setFailure({ ...problem, returnTo: failureReturnTo });
+                        return;
+                    }
+                    const finish = async () => {
+                        if (!await ownsAccount() || !await isCurrent()) return;
+                        const cleared = await clearExact();
+                        if (!mounted) return;
+                        resolvePostAuthLanding({
+                            replace: replaceAdmitted,
+                            revealHome: router.replace,
+                            teamContinuation: completeTeamSignInBrowserReturn(teamConnect, {
+                                postAuthInvitation: false, transferDraftIntent: cleared,
+                            }),
+                        });
+                    };
+                    await presentFirstKeyCredentialLifecycle({
+                        run: () => loginWithCredentials(result.credentials, { target: credentialTarget, expectedCredentials: existing }),
+                        onCompleted: finish,
+                        onFinishCompleted: finish,
+                    });
+                    return;
+                }
+
+                const claim = (provisionPlain?: true) => requestAtTarget(
                     '/v1/auth/mtls/claim',
                     {
                         method: 'POST',
@@ -282,6 +395,7 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                         body: JSON.stringify({
                             code,
                             proof,
+                            provisionPlain,
                             ...(keyedEnrollment ? { purpose: 'mtls_account_enrollment' } : {}),
                             ...(pending.teamContinuation
                                 ? { admissionReference: pending.teamContinuation.admissionReference }
@@ -299,8 +413,21 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                         bodyFailure: readHomeTransportFailure(error),
                     }),
                 );
+                let res = await claim();
                 let { json, bodyFailure } = await readClaimBody(res);
                 if (!await ownsContinuation() || currentProfileAddress() !== address) return;
+                const creationChallenge = !keyedEnrollment && readCertificateAccountCreationChallenge(res.status, json);
+                if (creationChallenge) {
+                    const accepted = await confirmCertificateAccountCreation('plain', controller.signal, creationChallenge);
+                    if (!await ownsContinuation() || currentProfileAddress() !== address) return;
+                    if (!accepted) {
+                        if (await clearExact() && mounted) replaceAdmitted(admitInternalRouteHref(failureReturnTo));
+                        return;
+                    }
+                    res = await claim(true);
+                    ({ json, bodyFailure } = await readClaimBody(res));
+                    if (!await ownsContinuation() || currentProfileAddress() !== address) return;
+                }
                 const savedHome = { kind: 'saved_profile' as const, profileRef: serverId };
                 const enrollmentHome = keyedEnrollment ? resolveHomeAuthenticationTarget(savedHome) : null;
                 if (res.ok && keyedEnrollment && json?.success === true && json.pending === code) {
@@ -321,7 +448,7 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                         },
                         current: async () => currentProfileAddress() === address && await ownsContinuation(),
                         confirmTeamInvitation: json.teamInvitation === true,
-                        onInvitationDeclined: async () => {
+                        onDeclined: async () => {
                             if (await ownsContinuation() && await clearExact() && mounted) {
                                 replaceAdmitted(admitInternalRouteHref(failureReturnTo));
                             }

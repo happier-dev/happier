@@ -221,7 +221,7 @@ function AddNotificationSoundDialog(
             iconName="play"
             accessibilityLabel={t('settingsNotifications.sounds.playSound')}
             onPress={() => {
-              playNotificationSound({ id: picked.sound.id, volume }).catch(() => undefined);
+              playNotificationSound({ id: picked.sound.id, volume }, 'preview').catch(() => undefined);
             }}
           />
           <Text variant="meta" style={{ flex: 1, color: theme.colors.text.secondary }}>

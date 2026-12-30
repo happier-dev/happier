@@ -1,9 +1,10 @@
 import * as React from 'react';
 import type { RecordingAutomaticFailureV1 } from '@happier-dev/protocol/browser/recording/v1';
 
-import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionFailureCauseV1Schema, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
-import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES, isRpcMachineAdmissionUnavailable } from '@happier-dev/protocol/rpcErrors';
+import { isHomeUnreachableFailureCode, isMachineUnreachableFailureCode, presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { RecordingSaveFailureV1Schema } from '@happier-dev/protocol/recording/results';
 import { BrowserRecordingOutcomeReasonV1Schema, DaemonBrowserRecordingUnavailableReasonV1Schema } from '@happier-dev/protocol/browser/recording/v1';
@@ -72,7 +73,9 @@ export function presentRecordingStopOutcome(answer: unknown): void {
     });
 }
 
-export function presentBrowserRecordingActionFailure(action: 'start' | 'stop' | 'discard', outcome?: unknown): void {
+export function presentBrowserRecordingActionFailure(
+    action: 'start' | 'stop' | 'discard', outcome?: unknown, onRetry?: () => void,
+): void {
     const title = t(action === 'start' ? 'browserRecording.failure.startTitle'
         : action === 'stop' ? 'browserRecording.failure.stopTitle' : 'browserRecording.failure.discardTitle');
     const refusal = readActionFailureEnvelope(outcome);
@@ -88,6 +91,13 @@ export function presentBrowserRecordingActionFailure(action: 'start' | 'stop' | 
         return;
     }
     const presentation = presentActionExecutionFailure(refusal, fallback, { closedCodesOnly: true });
-    alertActionFailure({ title, reason: presentation.reason, code: refusal.errorCode, requestId: refusal.requestId,
+    const code = refusal.errorCode;
+    const recovery = onRetry && (isActionOutcomeUnknownErrorCodeV1(code)
+        || isHomeUnreachableFailureCode(code) || isMachineUnreachableFailureCode(code)
+        || isRpcMachineAdmissionUnavailable(code, refusal.failureCause)
+        || code === RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE || code === RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE
+        || code === MACHINE_RPC_TIMEOUT_ERROR_CODE)
+        ? { label: t('common.retry'), onPress: onRetry } : undefined;
+    alertActionFailure({ title, reason: presentation.reason, code, requestId: refusal.requestId, recovery,
         context: Object.fromEntries(presentation.technicalDetails.filter(line => line.key !== 'code').map(line => [line.key, line.value])) });
 }

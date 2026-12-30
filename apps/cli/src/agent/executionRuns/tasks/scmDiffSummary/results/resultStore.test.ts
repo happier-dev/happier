@@ -381,6 +381,29 @@ describe('saved SCM result owner', () => {
     expect(await reopened.list()).toMatchObject({ count: 1, results: [{ resultId, revision: 0, title: 'Original' }] });
     expect(await reopened.read({ cwd, resultId })).toMatchObject({ success: true, result: { revision: 0 } });
   });
+  it('recovers the current revision for clearing when a rename interrupts shelf publication', async () => {
+    const { directory, store, request } = await setup();
+    onTestFinished(() => rm(directory, { recursive: true, force: true }));
+    const sibling = await store.create({ cwd, output });
+    filesystem.interruptedProjection = join(directory, 'selection.json');
+    filesystem.projectionWrites = 0;
+    try {
+      expect(await store.edit({ ...request, expectedRevision: 0, edit: { kind: 'renameWalkthrough', title: 'Updated' } }))
+        .toMatchObject({ success: true, result: { revision: 1 } });
+    } finally { filesystem.interruptedProjection = null; }
+
+    const reopened = createScmDiffSummaryResultStore({ directory });
+    expect(await reopened.edit({ ...request, expectedRevision: 0, edit: { kind: 'renameWalkthrough', title: 'Other edit' } }))
+      .toMatchObject({ success: false, errorCode: 'revision_conflict', latestRevision: 1 });
+    const inventory = await reopened.list();
+    expect(inventory.results).toEqual(expect.arrayContaining([
+      expect.objectContaining({ resultId: request.resultId, revision: 1, title: 'Updated' }),
+      expect.objectContaining({ resultId: sibling.resultId, revision: 0, title: 'Original' }),
+    ]));
+    const selected = inventory.results.find(item => item.resultId === request.resultId)!;
+    expect(await reopened.delete({ ...request, expectedRevision: selected.revision })).toMatchObject({ success: true });
+    expect(await reopened.list()).toMatchObject({ count: 1, results: [{ resultId: sibling.resultId }] });
+  });
   it('keeps concurrent writers on different results in the same rebuildable shelf', async () => {
     const { directory, store, request } = await setup();
     const second = await store.create({ cwd, sessionId: request.sessionId, output });

@@ -40,7 +40,7 @@ const NODE_SEA_SENTINEL_FUSE = 'NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2';
  * that second form. Consume it here so child processes use their own payload.
  */
 const NODE_SINGLE_EXECUTABLE_MAIN = `'use strict';
-const { existsSync } = require('node:fs');
+const { existsSync, readFileSync } = require('node:fs');
 const { dirname, isAbsolute, join } = require('node:path');
 const argv = process.argv;
 const packageRoot = process.env.HAPPIER_CLI_PACKAGE_ROOT || resolveSelfContainedCliRuntimeRootPath() || dirname(process.execPath);
@@ -52,10 +52,13 @@ const isDirectScript = script !== undefined && isAbsolute(script) && /\\.[cm]?js
 const firstCliArg = argv[2];
 const isTopLevelVersion = !isDirectScript && argv.length === 3 && (firstCliArg === '--version' || firstCliArg === '-v' || firstCliArg === '-V');
 if (process.env.HAPPIER_CLI_DIST_INTEGRITY_PROBE !== '1' && !isTopLevelVersion) {
-  const shim = resolveManagedCliShimInstall(process.execPath, process.env);
-  const ring = shim?.channel ?? 'stable';
   enableNodeCompileCacheForHappyHome({
-    resolveDefaultDirectory: () => resolveHappyHomeCompileCacheDir(resolveHappyHomeDirFromEnvironment(process.env, ring)),
+    resolveDefaultDirectory: () => {
+      // Outside a managed bin folder, the program's own release decides, as it does for the CLI itself.
+      const ring = resolveManagedCliShimInstall(process.execPath, process.env)?.channel
+        ?? resolveManagedCliReleaseChannelSync({ argv: argv.slice(0, 2), packageVersion: readPackageVersion() }).ringId;
+      return resolveHappyHomeCompileCacheDir(resolveHappyHomeDirFromEnvironment(process.env, ring));
+    },
     quiet: true,
   });
 }
@@ -65,6 +68,13 @@ if (isDirectScript) {
   argv[1] = join(packageRoot, 'package-dist', 'index.mjs');
 }
 require('node:module').runMain();
+function readPackageVersion() {
+  try {
+    return JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf8')).version;
+  } catch {
+    return undefined;
+  }
+}
 `;
 
 /** Embed the same managed-shim root owner used after the CLI graph loads. */
@@ -75,6 +85,7 @@ export async function buildNodeSingleExecutableMain(): Promise<string> {
       contents: [
         "import { resolveSelfContainedCliRuntimeRootPath } from '../firstPartyRuntime/resolveSelfContainedCliRuntimeRoot.ts';",
         "import { resolveManagedCliShimInstall } from '../firstPartyRuntime/managedCliShimInstall.ts';",
+        "import { resolveManagedCliReleaseChannelSync } from '../firstPartyRuntime/resolveManagedCliReleaseChannel.ts';",
         "import { enableNodeCompileCacheForHappyHome, resolveHappyHomeCompileCacheDir } from '../firstPartyRuntime/nodeCompileCache.ts';",
         "import { resolveHappyHomeDirFromEnvironment } from '../agents/resolveHappyHomeDir.ts';",
         NODE_SINGLE_EXECUTABLE_MAIN,

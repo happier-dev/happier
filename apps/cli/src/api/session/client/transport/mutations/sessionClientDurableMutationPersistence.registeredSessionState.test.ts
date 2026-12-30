@@ -74,7 +74,7 @@ describe('registered session-state durable mutation persistence', () => {
         await rm(configurationMock.activeServerDir, { recursive: true, force: true });
     });
 
-    it.each(['runtime', 'daemon'] as const)('opens retained %s turn mutations while keeping live admission strict', async (custody) => {
+    it.each(['runtime', 'daemon'] as const)('opens retained %s turn mutations and preserves live admission rules', async (custody) => {
         const sessionId = 'sess-retained-turn';
         const parseQueuedMutation = custody === 'runtime' ? parseRuntimeSessionClientDurableMutation : parseDaemonSessionClientDurableMutation;
         const context = createSessionClientDurableMutationPersistenceContext({
@@ -84,7 +84,8 @@ describe('registered session-state durable mutation persistence', () => {
             action: custody === 'runtime' ? 'begin' : 'end_session' } as const;
         const queued = { kind: 'session_turn_mutation', mutationId: payload.mutationId,
             payload: { ...payload, retiredField: true }, createdAt: 100, attempts: 0, nextAttemptAt: 0 };
-        expect(parseQueuedMutation(queued, sessionId).mutations).toEqual([]);
+        const live = parseQueuedMutation(queued, sessionId);
+        expect(live.mutations).toEqual(custody === 'runtime' ? [{ ...queued, payload }] : []);
         await mkdir(dirname(context.paths.queuePath), { recursive: true });
         await writeFile(context.paths.queuePath, JSON.stringify({ v: 1, retiredField: true, mutations: [queued] }));
         const restored = await loadSessionClientDurableMutationOutbox(sessionId, context);

@@ -105,6 +105,7 @@ export type { PluginUiTestkitSettleEphemeralInputInput } from './uiHost.js';
 export type { PluginUiTestkitOptions } from './uiHost.js';
 export type { PluginUiTestkitReadOpenableContentInput } from './uiHost.js';
 export type { PluginUiTestkitReadResourceInput } from './uiHost.js';
+export type { PluginUiTestkitSaveOpenableContentInput } from './uiHost.js';
 export type { PluginUiTestkitStatOpenableContentInput } from './uiHost.js';
 export type { PluginUiTestkitWatchResourceInput } from './uiHost.js';
 export { createAgentSessionRuntimeHarness } from './runtimeEvents.js';

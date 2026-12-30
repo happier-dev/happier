@@ -4,7 +4,7 @@ import { projectSessionOwnerCompatibilityViewV1, SESSION_METADATA_LAYOUT_VERSION
 import { MemoryDocBodyV1StoredSchema, MEMORY_ARCHIVE_TOPIC_TITLE_V1, projectMemoryDocIndexV1 } from '@happier-dev/protocol/prompts/library/memoryDocV1';
 import { PromptDocBodyV1Schema } from '@happier-dev/protocol/prompts/library/promptDocV2';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { PromptStackPreparationError, resolvePromptStackSystemAppendBlocksV1 } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
+import { PromptStackPreparationError, resolvePromptStackSystemAppendBlocksV1, type PromptStackArtifactReadRefV1 } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import type { PromptArtifactRefV1 } from '@happier-dev/protocol/prompts/library/promptArtifactRefsV1';
 import { prepareSessionPromptStackInputs } from '@/agent/prompting/coding/sessionPromptStack';
 import { createSessionProjectPromptStackPreparation } from '@/agent/prompting/coding/sessionProjectPromptStack';
@@ -235,7 +235,7 @@ export async function syncMemoryDocuments(params: Readonly<{
           nextPhase('artifact_projection');
           // Header-only admission can leave document bodies unread. The reader
           // reuses any bodies already loaded during Prompt Stack preparation.
-          const changedRefs = new Map<string, PromptArtifactRefV1>();
+          const changedRefs = new Map<string, PromptStackArtifactReadRefV1>();
           for (const admitted of inventory.admittedEntries) {
             if (admitted.ref.kind !== 'doc' || admitted.outcome === 'unavailable') continue;
             const documentKey = key(admitted.ref);

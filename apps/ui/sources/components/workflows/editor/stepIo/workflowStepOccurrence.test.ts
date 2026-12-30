@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { WorkflowBlock, WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
-import { buildWorkflowEditorDraftFromDefinition } from '@/sync/domains/workflows/workflowAuthoring';
+import { buildWorkflowEditorDraftFromDefinition, validateWorkflowEditorDraft } from '@/sync/domains/workflows/workflowAuthoring';
 import {
   canTestWorkflowStepOccurrence,
+  draftForWorkflowTestStep,
   filterWorkflowTestStepMockOutputs,
+  listWorkflowTestStepResultReads,
   resolveWorkflowProducerOccurrencePath,
   resolveWorkflowStepOccurrencePath,
 } from './workflowStepOccurrence';
@@ -237,5 +239,46 @@ describe('filterWorkflowTestStepMockOutputs (D-R4)', () => {
         pins: [producer0, producer1, consumer1],
       }),
     ).toEqual([producer0, producer1]);
+  });
+});
+
+describe('what a Test step starts from', () => {
+  const reads = (id: string, producer: string, optional = false): WorkflowBlock => ({ ...step(id) as Extract<WorkflowBlock, { kind: 'step' }>,
+    input: [{ kind: 'result', producer: { blockId: producer, scope: { kind: 'current' } }, path: [], ...(optional ? { optional: true as const } : {}) }] });
+  const unfinished = (id: string): WorkflowBlock => ({ ...step(id) as Extract<WorkflowBlock, { kind: 'step' }>,
+    document: { text: '', references: [], attachments: [] } });
+
+  it('lists required and optional earlier reads from its fields and containers', () => {
+    const current = (blockId: string) => ({ blockId, scope: { kind: 'current' as const } });
+    const { draft } = makeDraft([step('files'), step('gate'), step('note'), step('check'), {
+      kind: 'loop', id: 'each', repetition: { kind: 'items', items: { kind: 'result', producer: current('files'), path: [] },
+        execution: 'sequential', failurePolicy: 'fail_stop' },
+      body: [step('inner'), { ...reads('work', 'check') as Extract<WorkflowBlock, { kind: 'step' }>,
+        input: [...(reads('work', 'check') as Extract<WorkflowBlock, { kind: 'step' }>).input,
+          ...(reads('work', 'note', true) as Extract<WorkflowBlock, { kind: 'step' }>).input,
+          ...(reads('work', 'check', true) as Extract<WorkflowBlock, { kind: 'step' }>).input,
+          ...(reads('work', 'inner') as Extract<WorkflowBlock, { kind: 'step' }>).input],
+        onlyWhen: { kind: 'exists', value: { kind: 'result', producer: current('gate'), path: [] } } }],
+    }]);
+    expect(listWorkflowTestStepResultReads(draft, resolveWorkflowStepOccurrencePath(draft, 'work'))).toEqual([
+      { occurrencePath: { blockId: 'check', scope: [] } },
+      { occurrencePath: { blockId: 'note', scope: [] }, optional: true },
+      { occurrencePath: { blockId: 'inner', scope: [{ kind: 'iteration', blockId: 'each', index: 0 }] } },
+      { occurrencePath: { blockId: 'files', scope: [] } },
+    ]);
+  });
+
+  it('leaves out unfinished steps the test never reaches, and keeps the problems of what it uses', () => {
+    const { draft } = makeDraft([unfinished('unrelated'), step('check'), reads('notify', 'check'), unfinished('later'), reads('last', 'later')]);
+    const fromOccurrencePath = resolveWorkflowStepOccurrencePath(draft, 'notify');
+    const started = draftForWorkflowTestStep(draft, { fromOccurrencePath });
+    expect(started.blocks.map(block => block.id)).toEqual(['check', 'notify']);
+    expect(validateWorkflowEditorDraft(started).valid).toBe(true);
+    // A reused Run is matched by position: earlier steps stay where they were.
+    expect(draftForWorkflowTestStep(draft, { fromOccurrencePath, seed: {} }).blocks[0]?.id).toBe('unrelated');
+    const { draft: broken } = makeDraft([unfinished('check'), reads('notify', 'check')]);
+    expect(draftForWorkflowTestStep(broken, { fromOccurrencePath }).blocks).toHaveLength(2);
+    const { draft: healthy } = makeDraft([step('check'), step('notify')]);
+    expect(draftForWorkflowTestStep(healthy, { fromOccurrencePath })).toBe(healthy);
   });
 });

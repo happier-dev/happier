@@ -5,6 +5,7 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import {
     AttentionDeviceOverridesV1Schema,
     DEFAULT_ATTENTION_DEVICE_OVERRIDES_V1,
+    readAttentionDeviceLocalNotificationsEnabled,
     type AttentionDeviceOverridesV1,
 } from '../../attentionDeviceOverridesV1';
 import {
@@ -298,8 +299,9 @@ export const ACTIVITY_SURFACE_LOCAL_SETTING_DEFINITIONS = {
             identityScope: 'device_user',
             serializeCurrentProperties: (value: AttentionDeviceOverridesV1) => ({
                 enabled: value.enabled,
-                localNotificationsEnabled: value.localNotifications.enabled,
+                localNotificationsEnabled: readAttentionDeviceLocalNotificationsEnabled(value),
                 foregroundBehavior: value.foregroundBehavior,
+                badgeEnabled: value.badge.enabled,
                 quietHoursMode: value.quietHoursOverride.mode,
                 desktopHoverExpandDelay: value.desktopOverlay.hoverExpandDelay,
                 liveActivityRemoteModeOverride: value.liveActivities.remoteUpdateModeOverride,

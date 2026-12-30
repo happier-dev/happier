@@ -126,7 +126,7 @@ export function InstallCommand({
     return showVerification ? (
         <>
             {commandChip}
-            <VerifyInstaller windowsShell={platform === 'windows'} />
+            <VerifyInstaller windowsShell={platform === 'unknown' ? 'both' : platform === 'windows'} />
         </>
     ) : commandChip;
 }

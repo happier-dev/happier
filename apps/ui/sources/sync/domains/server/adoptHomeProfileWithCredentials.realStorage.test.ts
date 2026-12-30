@@ -999,7 +999,7 @@ describe('adoptHomeProfileWithCredentials (real storage integration)', () => {
             .resolves.toBeNull();
     });
 
-    it('can finish a partial commit without writing or reissuing its retained credential', async () => {
+    it('finishes a partial commit and asks the returning Home again before its scheduled retry', async () => {
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = `adopt_credentials_rollback_failure_${Date.now()}_${Math.random()}`;
         const localStorageMock = installLocalStorageMock();
         restoreLocalStorage = localStorageMock.restore;
@@ -1052,15 +1052,49 @@ describe('adoptHomeProfileWithCredentials (real storage integration)', () => {
             if (key === write.key) throw new Error('retry wrote the retained credential');
             storeCredential(key, value);
         });
-        await expect(finalizeRetainedHomeProfileAdoption(
-            { descriptor: HOME_B_DESCRIPTOR, source: 'qr', credentials },
-            failure,
-        )).resolves.toMatchObject({ serverIdentityId: 'srv_home_b' });
+        const {
+            peekServerReachabilityState,
+            resetServerReachabilitySupervisors,
+            setServerReachabilityNetworkAllowed,
+            waitForServerReachable,
+        } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
+        const { pushRuntimeFetchOverlay } = await import('@/utils/system/runtimeFetch');
+        const serverUrl = HOME_B_DESCRIPTOR.canonicalServerUrl;
+        let homeOnline = false;
+        let successfulProbe = false;
+        const restoreFetch = pushRuntimeFetchOverlay((next) => async (input, init) => {
+            if (input !== `${serverUrl}/v1/auth/ping`) return next(input, init);
+            if (!homeOnline) throw new TypeError('Failed to fetch');
+            successfulProbe = true;
+            return Response.json({ ok: true });
+        });
+        setServerReachabilityNetworkAllowed(true);
+        const watch = new AbortController();
+        const watched = waitForServerReachable({
+            serverUrl, runtimeOrigin: serverUrl, token: credentials.token, signal: watch.signal,
+        }).catch(() => undefined);
+        const reachability = () => peekServerReachabilityState(serverUrl, credentials.token);
+        try {
+            await vi.waitFor(() => {
+                expect((reachability()?.nextRetryAt ?? 0) - Date.now()).toBeGreaterThan(4_000);
+            }, { timeout: 20_000 });
+            homeOnline = true;
+            await expect(finalizeRetainedHomeProfileAdoption(
+                { descriptor: HOME_B_DESCRIPTOR, source: 'qr', credentials },
+                failure,
+            )).resolves.toMatchObject({ serverIdentityId: 'srv_home_b' });
+            await vi.waitFor(() => expect(successfulProbe).toBe(true), { timeout: 2_000 });
+        } finally {
+            watch.abort();
+            await watched;
+            await resetServerReachabilitySupervisors();
+            restoreFetch();
+        }
         expect(localStorageMock.store.get(write.key!)).toBe(JSON.stringify(credentials));
         expect(published).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
             kind: 'credentials_set', serverId: 'srv_home_b',
         }));
-    });
+    }, 60_000);
 
     it('reports a partial commit and keeps the concurrent winner when rollback finds the slot rewritten', async () => {
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = `adopt_credentials_rollback_not_applied_${Date.now()}_${Math.random()}`;

@@ -14,7 +14,7 @@ import {
 } from '@happier-dev/protocol/discussions/api';
 import { deriveDiscussionMutationEqualityTagV1, serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
 import { openDiscussionTaskWrappedKeyV1, prepareTaskDiscussionKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
-import { buildTaskAddressKeyV1 } from '@happier-dev/protocol/todos/taskResourceV1';
+import { buildTaskAddressKeyV1, TaskOwedRecipientCensusPageV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
 import { admitItemRecipientsV1, emptyItemSharesV1, setItemShareAudiencesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -242,6 +242,80 @@ describe('Task keys for later Team members', () => {
     requests.length = 0;
     expect(await repairAtSignIn()).toBe(false);
     expect(requests).toEqual([]);
+  });
+
+  it('lets a rotated editor save a shared Task and post a comment while renewal is owed', async () => {
+    const owner = await e2eeAccount();
+    const viewer = await e2eeAccount();
+    const taskId = crypto.randomUUID();
+    const address = { ownerAccountId: owner.id, taskId };
+    const entry = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(taskId, owner.id) };
+    const anchor = { kind: 'task' as const, entry };
+    const todo = { id: taskId, title: 'Shared Task', done: false, createdAt: 1, updatedAt: 1 };
+    await db.userKVStore.create({ data: { accountId: owner.id, key: `todo.${taskId}`,
+      value: new TextEncoder().encode(JSON.stringify({ t: 'encrypted', c: box(todo, accountBoxKey) })) } });
+    const ownerClient = client(owner);
+    const prepared = await prepareTaskDiscussionKeyV1(entry, clientOptions(owner));
+    if (prepared.mode !== 'e2ee') throw new Error('Expected Task-owned Discussion');
+    const equality = (dataKey: Uint8Array, intent: Parameters<typeof serializeDiscussionMutationEqualityIntentV1>[0]) => ({
+      kind: 'e2eeTag' as const,
+      tag: deriveDiscussionMutationEqualityTagV1({ dataKey, canonicalIntent: serializeDiscussionMutationEqualityIntentV1(intent) }),
+    });
+    const title = { v: 1 as const, title: 'Task comments' };
+    const content = { v: 1 as const, parts: [{ t: 'text' as const, text: 'Task comment' }] };
+    const firstMessage = { localId: crypto.randomUUID(), content, mentionedAccountIds: [] };
+    const created = await app.inject({ method: 'POST', url: DISCUSSION_HTTP_PATHS_V1.collection,
+      headers: { 'x-test-user-id': owner.id }, payload: buildDiscussionMutationRequestBodyV1({
+        kind: 'create', creationLocalId: crypto.randomUUID(), anchor, taskKey: prepared.taskKey,
+        titleContent: { t: 'encrypted', c: box(title, prepared.dataKey) },
+        creationEqualityEvidenceV1: equality(prepared.dataKey, { kind: 'create', title, anchor, firstMessage }),
+        firstMessage: { ...firstMessage, authoredContent: content, content: { t: 'encrypted', c: box(content, prepared.dataKey) },
+          requestEqualityEvidenceV1: equality(prepared.dataKey, { ...firstMessage, kind: 'post' }) },
+      }) });
+    expect(created.statusCode, created.body).toBe(200);
+    const { discussion } = DiscussionCreateResponseV1Schema.parse(created.json());
+
+    let predecessor: typeof viewer.currentRecipient | undefined;
+    const editor = await createRotatedE2eeAccount({ beforeRotation: async (accountId, _publicKey, recipient) => {
+      predecessor = recipient;
+      await makeShareEligibleForTest(owner.id, [accountId, viewer.id]);
+      for (const [id, level] of [[accountId, 'edit'], [viewer.id, 'view']] as const) {
+        await ownerClient.share(address, { kind: 'account', accountId: id }, level, () => recipientId => recipientId === id);
+      }
+    } });
+    const editorOptions = clientOptions({ id: editor.accountId, currentRecipient: editor.currentRecipient }, [], predecessor);
+    const editorClient = createTaskResourceClientV1(editorOptions);
+    const opened = await editorClient.read(address);
+    await expect.soft(editorClient.save(opened, { ...opened.todo, done: true })).resolves.toMatchObject({ todo: { done: true } });
+
+    const messagesUrl = `/v1/discussions/${discussion.id}/messages`;
+    const served = await app.inject({ method: 'GET', url: messagesUrl,
+      headers: { 'x-test-user-id': editor.accountId, accept: DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1 } });
+    expect(served.statusCode, served.body).toBe(200);
+    const key = DiscussionMessagesResponseV1Schema.parse(served.json()).keyContext?.taskKey;
+    if (!key) throw new Error('Expected Task key for Discussion');
+    const taskKey = await editorOptions.crypto.openKey(key.encryptedTaskKey);
+    if (!taskKey) throw new Error('Expected an openable Task key');
+    const discussionKey = await openDiscussionTaskWrappedKeyV1(key.wrappedDiscussionKey, taskKey, editorOptions.crypto.open);
+    if (!discussionKey) throw new Error('Expected an openable Discussion key');
+    const post = (accountId: string) => {
+      const intent = { kind: 'post' as const, localId: crypto.randomUUID(), content, mentionedAccountIds: [] };
+      return app.inject({ method: 'POST', url: messagesUrl, headers: { 'x-test-user-id': accountId },
+        payload: buildDiscussionMutationRequestBodyV1({ ...intent, authoredContent: content,
+          content: { t: 'encrypted', c: box(content, discussionKey) }, requestEqualityEvidenceV1: equality(discussionKey, intent) }) });
+    };
+    const editorPost = await post(editor.accountId);
+    expect.soft(editorPost.statusCode, editorPost.body).toBe(200);
+    const viewerClient = client(viewer);
+    const viewed = await viewerClient.read(address);
+    await expect(viewerClient.save(viewed, { ...viewed.todo, done: false })).rejects.toThrow('task_not_found');
+    expect((await post(viewer.id)).json()).toEqual({ error: 'discussion_publication_read_only' });
+
+    const owed = await app.inject({ method: 'GET', url: '/v1/tasks/recipients/owed', headers: { 'x-test-user-id': owner.id } });
+    expect(owed.statusCode, owed.body).toBe(200);
+    const recipients = TaskOwedRecipientCensusPageV1Schema.parse(owed.json()).items.find(item => item.taskId === taskId)?.recipients;
+    expect(recipients?.find(row => row.recipientAccountId === editor.accountId)).toMatchObject({ encryptedDataKey: null });
+    expect(recipients?.map(row => row.recipientAccountId)).not.toContain(viewer.id);
   });
 
   it('admits only the exact live Task grant at the caller credential across Task and anchor reads', async () => {

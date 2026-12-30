@@ -27,37 +27,41 @@ function addListener(
     };
 }
 
+const subscribers = new Set<(reason: WebLifecycleFlushReason) => void>();
+let stopListening: (() => void) | undefined;
+
+export function subscribeWebLifecycleFlush(flush: (reason: WebLifecycleFlushReason) => void): () => void {
+    const subscriber = (reason: WebLifecycleFlushReason) => flush(reason);
+    subscribers.add(subscriber);
+    if (!stopListening) {
+        const doc = typeof document === 'undefined' ? null : document;
+        const browser = globalThis as BrowserEventTarget;
+        const flushFor = (reason: WebLifecycleFlushReason) => {
+            for (const listener of [...subscribers]) listener(reason);
+        };
+        const disposers = [
+            addListener(doc, 'visibilitychange', () => {
+                if (doc?.visibilityState === 'hidden') flushFor('documentHidden');
+            }),
+            addListener(browser, 'blur', () => flushFor('windowBlur')),
+            addListener(browser, 'pagehide', () => flushFor('pageHide')),
+            addListener(browser, 'freeze', () => flushFor('pageFreeze')),
+        ];
+        stopListening = () => disposers.forEach(dispose => dispose());
+    }
+    return () => {
+        subscribers.delete(subscriber);
+        if (subscribers.size > 0) return;
+        stopListening?.();
+        stopListening = undefined;
+    };
+}
+
 export function useWebLifecycleFlush(
     enabled: boolean,
     flush: (reason: WebLifecycleFlushReason) => void,
 ) {
     const flushRef = React.useRef(flush);
     flushRef.current = flush;
-
-    React.useEffect(() => {
-        if (!enabled) return undefined;
-
-        const doc = typeof document === 'undefined' ? null : document;
-        const browserTarget = globalThis as BrowserEventTarget;
-        const flushFor = (reason: WebLifecycleFlushReason) => {
-            flushRef.current(reason);
-        };
-        const onVisibilityChange = () => {
-            if (doc?.visibilityState === 'hidden') {
-                flushFor('documentHidden');
-            }
-        };
-        const disposers = [
-            addListener(doc, 'visibilitychange', onVisibilityChange),
-            addListener(browserTarget, 'blur', () => flushFor('windowBlur')),
-            addListener(browserTarget, 'pagehide', () => flushFor('pageHide')),
-            addListener(browserTarget, 'freeze', () => flushFor('pageFreeze')),
-        ];
-
-        return () => {
-            for (const dispose of disposers) {
-                dispose();
-            }
-        };
-    }, [enabled]);
+    React.useEffect(() => enabled ? subscribeWebLifecycleFlush(reason => flushRef.current(reason)) : undefined, [enabled]);
 }

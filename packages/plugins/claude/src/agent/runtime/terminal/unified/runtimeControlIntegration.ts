@@ -7,6 +7,7 @@ import { readClaudeSessionPermissionModeOverride } from '../../permissionMode.js
 import type { ClaudeProviderConfigurationOutcome } from '../../providerOperations.js';
 import { readClaudeRuntimeConfigModelUpdate } from '../../shared/runtimeHelpers.js';
 import { CLAUDE_UNIFIED_TERMINAL_PROVIDER_ID } from './constants.js';
+import { isModeWaitingForReadiness } from './tuiControls/outcome.js';
 import type {
   ClaudeDesiredRuntimeConfig,
   RuntimeConfigApplyOutcome,
@@ -204,11 +205,13 @@ export function mapRuntimeConfigUpdateToDesired(
 export function mapApplyOutcomeToUpdateOutcome(
   outcome: RuntimeConfigApplyOutcome,
 ): ClaudeProviderConfigurationOutcome {
-  const reason = outcome.changes.find((change) => change.reason !== undefined)?.reason;
+  const refused = outcome.changes.find((change) => change.failureCause !== undefined);
+  const reason = refused?.reason ?? outcome.changes.find((change) => change.reason !== undefined)?.reason;
   return Object.freeze({
     status: outcome.status,
     ...(outcome.timing !== undefined ? { timing: outcome.timing } : {}),
     ...(reason !== undefined ? { reason } : {}),
+    ...(refused?.failureCause !== undefined ? { failureCause: refused.failureCause } : {}),
   });
 }
 
@@ -264,27 +267,28 @@ export type ClaudeUnifiedRuntimeConfigOutcomeEmitter = Readonly<{
 /**
  * Single owner of the `runtime-config-outcome` session-event emission. Groups the per-change
  * outcomes by their public status so each emitted event's single status is accurate, and dedups
- * per (key,requested) on the (status,timing,reason) signature so re-attempted blocked applies
- * emit only on transitions.
+ * consecutive outcomes per control so repeated applies emit only on transitions.
  */
 export function createClaudeUnifiedRuntimeConfigOutcomeEmitter(params: Readonly<{
   sendSessionEvent: (
     event: ClaudeUnifiedRuntimeConfigOutcomeSessionEvent,
   ) => Promise<Readonly<{ status: 'custodied' }>>;
 }>): ClaudeUnifiedRuntimeConfigOutcomeEmitter {
-  const lastEmittedChangeSignatures = new Map<string, string>();
+  const lastEmittedChangeSignatures = new Map<RuntimeConfigChangeOutcome['key'], string>();
 
   function changeSignature(change: RuntimeConfigChangeOutcome): string {
-    return [change.status, change.timing ?? '', change.reason ?? ''].join('|');
+    return JSON.stringify({
+      requested: change.requested, status: change.status, timing: change.timing, reason: change.reason,
+    });
   }
 
   return {
     async emit(outcome: RuntimeConfigApplyOutcome): Promise<void> {
-      const transitionedChanges = outcome.changes.filter((change) => {
-        const dedupKey = `${change.key}:${String(change.requested)}`;
-        const signature = changeSignature(change);
-        if (lastEmittedChangeSignatures.get(dedupKey) === signature) return false;
-        return true;
+      const transitionedChanges = outcome.changes.filter(change => {
+        // Readiness already reports drafts. A keypress awaiting a repaint needs no separate notice.
+        if (isModeWaitingForReadiness(change)
+          && (change.reason === 'user_draft' || change.reason === 'delivered_unverified')) return false;
+        return lastEmittedChangeSignatures.get(change.key) !== changeSignature(change);
       });
       const grouped = new Map<RuntimeConfigOutcomeStatusV1, RuntimeConfigChangeOutcome[]>();
       for (const change of transitionedChanges) {
@@ -314,8 +318,7 @@ export function createClaudeUnifiedRuntimeConfigOutcomeEmitter(params: Readonly<
           changes: emittedChanges,
         });
         for (const change of changes) {
-          const dedupKey = `${change.key}:${String(change.requested)}`;
-          lastEmittedChangeSignatures.set(dedupKey, changeSignature(change));
+          lastEmittedChangeSignatures.set(change.key, changeSignature(change));
         }
       }
     },

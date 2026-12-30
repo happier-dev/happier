@@ -22,7 +22,7 @@ export type SessionCapabilitiesTarget = Readonly<{ kind: 'draft'; draft: NewSess
     | Readonly<{ kind: 'session'; sessionId: string; serverId: string | null; readOnly: boolean }>;
 /** The person's last own change, in the words of the sheet's in-place Undo line ("pdf added · Undo"). */
 export type SessionCapabilityUndoReceipt = Readonly<{ kind: SessionCapabilityChange['kind']; title: string; change: 'added' | 'removed' }>;
-export type SessionCapabilitiesPresentation = Omit<SessionCapabilitiesModelInput, 'view' | 'selection' | 'state' | 'readOnly' | 'change'>;
+export type SessionCapabilitiesPresentation = Omit<SessionCapabilitiesModelInput, 'view' | 'selection' | 'state' | 'readOnly' | 'change' | 'accountPreview'>;
 
 export type SessionCapabilitiesPopoverOptions = Readonly<{
     /** Compute only scalar chip facts (skip building groups/rows/addItems while the popover is closed). */
@@ -127,11 +127,14 @@ export function useNewSessionCapabilitiesPopover(
         [selections, state.policyPreviews, state.sharedNativeSource]);
     const modelInput = React.useMemo(() => ({ view: state.preview, selection: state.selection,
         ...(bulk ? { bulk } : {}),
+        ...(state.preview?.machinePlatform === null
+            ? { accountPreview: { machineError: state.error, machineSelected: Boolean(draft.machineId), portableOnly: draft.portableOnly === true } }
+            : {}),
         // REACH's presence decides "offline" too: a failed check against a machine that is away is not a failure.
         state: state.previewStatus === 'ready' ? 'ready' as const
             : state.previewStatus === 'unreachable' || (state.previewStatus === 'error' && presentation.machineOnline === false) ? 'machine_unreachable' as const
             : state.previewStatus === 'error' ? 'error' as const : 'resolving' as const, readOnly: false }),
-        [state.preview, state.selection, state.previewStatus, presentation.machineOnline, bulk]);
+        [state.preview, state.selection, state.previewStatus, state.error, draft.machineId, draft.portableOnly, presentation.machineOnline, bulk]);
     const summaryOnly = options?.summaryOnly === true;
     const summary = React.useMemo(
         () => buildSessionCapabilitiesChipSummary({ ...presentation, ...modelInput }),

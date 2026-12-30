@@ -81,6 +81,7 @@ import {
     rememberLiveActivityBackgroundWakeSnapshot,
     syncLiveActivityBackgroundWakeTaskRegistration,
 } from '../backgroundWake/defineLiveActivityBackgroundWakeTask';
+import { readLiveActivityBackgroundWakeActivityKey } from '../backgroundWake/readLiveActivityBackgroundWakeActivityKey';
 import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 
 type ActivitySurfaceWidgetModules = typeof import('./iosActivityWidgetModules');
@@ -985,15 +986,6 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
                     if (isStale()) return;
                 }
                 if (existingHandle) {
-                    if (snapshot.sessionId !== null) reconcileLiveActivityRemoteTargetRegistration({
-                        handle: existingHandle,
-                        snapshot,
-                        accountSettings: resolveAccountSettings(snapshot.serverId),
-                        localSettings,
-                        serverFeaturesSnapshot,
-                        pushTokenSubscriptions: liveActivityPushTokenSubscriptions,
-                        remoteTargetRegistry: liveActivityRemoteTargetRegistry,
-                    });
                     const previousSnapshot = liveActivityLastSnapshots.get(activityKey);
                     if (
                         previousSnapshot
@@ -1057,21 +1049,30 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
                     liveActivityLastSnapshots.set(activityKey, snapshot);
                     liveActivityLastAppliedAt.set(activityKey, activityNowMs);
                     liveActivityStartedAt.set(activityKey, activityNowMs);
-                    if (snapshot.sessionId !== null) {
-                        rememberLiveActivityBackgroundWakeSnapshot(snapshot);
-                        reconcileLiveActivityRemoteTargetRegistration({
-                            handle: nextHandle,
-                            snapshot,
-                            accountSettings: resolveAccountSettings(snapshot.serverId),
-                            localSettings,
-                            serverFeaturesSnapshot,
-                            pushTokenSubscriptions: liveActivityPushTokenSubscriptions,
-                            remoteTargetRegistry: liveActivityRemoteTargetRegistry,
-                        });
-                    }
+                    if (snapshot.sessionId !== null) rememberLiveActivityBackgroundWakeSnapshot(snapshot);
                 } catch {
                     liveActivityStartFailuresRef.current.set(activityKey, Date.now());
                 }
+            }
+
+            if (isStale()) return;
+            const backgroundWakeActivityKey = backgroundWakeFallbackEnabled
+                ? readLiveActivityBackgroundWakeActivityKey()
+                : null;
+            for (const snapshot of authorizedLiveSnapshotsToApply) {
+                if (snapshot.sessionId === null) continue;
+                const handle = liveActivityHandles.get(snapshot.activityInstanceKey);
+                if (!handle) continue;
+                reconcileLiveActivityRemoteTargetRegistration({
+                    handle,
+                    snapshot,
+                    accountSettings: resolveAccountSettings(snapshot.serverId),
+                    localSettings,
+                    serverFeaturesSnapshot,
+                    pushTokenSubscriptions: liveActivityPushTokenSubscriptions,
+                    remoteTargetRegistry: liveActivityRemoteTargetRegistry,
+                    backgroundWakeActivityKey,
+                });
             }
         })();
 
@@ -1080,6 +1081,7 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
         };
     }, [
         activityNowMs,
+        backgroundWakeFallbackEnabled,
         isDataReady,
         liveActivityAuthorizationDiagnostics.activities,
         isLiveActivityAuthorizationCurrent,
@@ -1197,13 +1199,13 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
                     homeWidgetReplayScopes: homeWidgetIntent
                         ? [...audienceScopes.values(), ...(activeScope ? [activeScope] : [])] : undefined,
                     homeWidgetActionsEnabled: widgetPolicy.widgets.enabled,
-                    resolveLiveActivityAsk: (identity, requestId) => {
+                    resolveLiveActivityAsk: (identity, requestId, requestCreatedAt) => {
                         if (!liveSnapshotsRef.current.some(snapshot => snapshot.activityInstanceKey === identity.activityInstanceKey
                             && snapshot.ask?.requestId === requestId)) return null;
                         const candidate = sourceOverview.candidates.find(item => item.activityInstanceKey === identity.activityInstanceKey);
                         if (!candidate) return null;
                         const request = readLiveActivityAskRequest(candidate);
-                        if (request?.id !== requestId) return null;
+                        if (request?.id !== requestId || (requestCreatedAt !== undefined && request.createdAt !== requestCreatedAt)) return null;
                         const permission = request.kind === 'permission';
                         return {
                             kind: permission ? 'permission' : 'question',

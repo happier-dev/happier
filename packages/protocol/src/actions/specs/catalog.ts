@@ -1,3 +1,4 @@
+import { ComposerOptionsInputV1Schema, SESSION_COMPOSER_OPTIONS_SOURCE_ID_V1 } from '../../embed/embedSessionOptionsV1.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { InputOptionsConsumerV1Schema } from '../../inputs/inputOptionsConsumer.js';
@@ -78,11 +79,13 @@ export const ActionOptionsResolveResultSchema: z.ZodMiniObject<{
   fieldPath: z.ZodMiniNullable<z.ZodMiniString<string>>;
   optionsSourceId: z.ZodMiniNullable<z.ZodMiniString<string>>;
   options: z.ZodMiniReadonly<z.ZodMiniArray<typeof ActionInputOptionSchema>>;
+  composerOptionsInput: z.ZodMiniOptional<typeof ComposerOptionsInputV1Schema>;
   teamCatalogFailureCause: z.ZodMiniOptional<typeof ActionFailureCauseV1Schema>;
   nextCursor: z.ZodMiniOptional<z.ZodMiniString<string>>;
   emptyAction: z.ZodMiniOptional<typeof InputOptionsEmptyActionSchema>;
   machineRecipeDetails: z.ZodMiniOptional<z.ZodMiniReadonly<z.ZodMiniArray<typeof PluginProjectedMachineRecipeEntryV1Schema>>>;
   executionRunDetails: z.ZodMiniOptional<z.ZodMiniReadonly<z.ZodMiniArray<typeof ExecutionRunOptionDetailV1Schema>>>;
+  executionRunListIncomplete: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
   modelCatalog: z.ZodMiniOptional<z.ZodMiniObject<{
     nativeModels: z.ZodMiniReadonly<z.ZodMiniArray<z.ZodMiniObject<{
       value: z.ZodMiniString<string>;
@@ -97,11 +100,13 @@ export const ActionOptionsResolveResultSchema: z.ZodMiniObject<{
   fieldPath: z.nullable(z.string().check(z.minLength(1))),
   optionsSourceId: z.nullable(z.string().check(z.minLength(1))),
   options: z.readonly(z.array(ActionInputOptionSchema)),
+  composerOptionsInput: z.optional(ComposerOptionsInputV1Schema),
   teamCatalogFailureCause: z.optional(ActionFailureCauseV1Schema),
   nextCursor: z.optional(z.string()),
   emptyAction: z.optional(InputOptionsEmptyActionSchema),
   machineRecipeDetails: z.optional(z.readonly(z.array(PluginProjectedMachineRecipeEntryV1Schema))),
   executionRunDetails: z.optional(z.readonly(z.array(ExecutionRunOptionDetailV1Schema))),
+  executionRunListIncomplete: z.optional(z.literal(true)),
   modelCatalog: z.optional(z.strictObject({
     nativeModels: z.readonly(z.array(z.strictObject({
       value: z.string().check(z.minLength(1)),
@@ -118,8 +123,14 @@ export const ActionOptionsResolveResultSchema: z.ZodMiniObject<{
       || value.machineRecipeDetails.some(entry => entry.definition.software !== true))) {
     ctx.addIssue({ code: 'custom', path: ['machineRecipeDetails'], message: 'Recipe details belong to an exact Machine recipe or software selection' });
   }
+  if (value.composerOptionsInput !== undefined && value.optionsSourceId !== SESSION_COMPOSER_OPTIONS_SOURCE_ID_V1) {
+    ctx.addIssue({ code: 'custom', path: ['composerOptionsInput'], message: 'Composer choices belong to a Session' });
+  }
   if (value.executionRunDetails !== undefined && value.optionsSourceId !== EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID) {
     ctx.addIssue({ code: 'custom', path: ['executionRunDetails'], message: 'Run details belong to the execution Run choices' });
+  }
+  if (value.executionRunListIncomplete === true && value.executionRunDetails === undefined) {
+    ctx.addIssue({ code: 'custom', path: ['executionRunListIncomplete'], message: 'A partial list requires execution Run details' });
   }
   if (value.modelCatalog !== undefined
     && (value.actionId !== 'session.spawn_new' || value.fieldPath !== 'modelSelection')) {
@@ -188,7 +199,7 @@ function createActionCatalogActionSpecs() {
     id: 'action.spec.get', returnsContent: 'none', executionPlacement: 'account', toolExposure: { agent: 'direct', mcp: 'direct' }, approval: {result: 'required'},
     title: 'Get action spec',
     sideEffectClass: 'read',
-    description: 'Get a Happier action spec, hints, examples and invoking Session context. Agent, MCP and CLI results reference named schemaSections: retrieve a section only with the same id and a returned schemaPath of /inputSchema/definitions/<name>, /outputSchema/definitions/<name> or /completion/terminalOutputSchema (what a waiting call finally returns); omit schemaPath for the root schema. Never invent JSON Pointer paths or metadata/property leaves. Nothing is truncated. Section-local # references resolve against the original inputSchema, outputSchema or terminalOutputSchema root. Outputs are included by default; set includeOutputSchema:false for input-only discovery. UI/API keep full schemas. Session Board actions fill omitted sessionId from the invoking Session; widget Actions require a qualified surface: use invocationContext.widgetSurface for this Session Board, changing only owner to {kind:"home"} for Home. Never guess serverId/accountId.',
+    description: 'Get a Happier action spec, hints, examples and invoking Session context. When schemaSections are listed, read one with the same id and its schemaPath; never guess a path. A section may list fields or continuation pages. Omit schemaPath for the overview. Section-local # references resolve against the original inputSchema, outputSchema or terminalOutputSchema root. Outputs are included by default; set includeOutputSchema:false for input-only discovery. UI/API keep full schemas. Session Board actions fill omitted sessionId from the invoking Session; widget Actions require a qualified surface: use invocationContext.widgetSurface for this Session Board, changing only owner to {kind:"home"} for Home. Never guess serverId/accountId.',
     safety: 'safe',
     placements: ['voice_panel'],
     prompting: { voiceHotPath: true },
@@ -209,7 +220,7 @@ function createActionCatalogActionSpecs() {
       fields: [
         { path: 'id', title: 'Action id', description: 'The exact Happier action id.', widget: 'text', required: true },
         { path: 'includeOutputSchema', title: 'Include output schema', description: 'Include the complete output schema. Defaults to true; set false for input-only discovery.', widget: 'boolean' },
-        { path: 'schemaPath', title: 'Schema section', description: 'Use only a returned schemaSections path: /inputSchema/definitions/<name>, /outputSchema/definitions/<name> or /completion/terminalOutputSchema. Omit schemaPath for the root schema; never invent JSON Pointer paths or metadata/property leaves. Named definitions are complete and local references keep their original root.', widget: 'text' },
+        { path: 'schemaPath', title: 'Schema section', description: 'Use a path from schemaSections with the same Action id. Sections can list fields or continuation pages. Omit schemaPath for the overview.', widget: 'text' },
       ],
     },
     cli: {

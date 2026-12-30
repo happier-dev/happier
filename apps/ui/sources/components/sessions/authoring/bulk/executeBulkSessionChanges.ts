@@ -1,17 +1,28 @@
-import { SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1,
+import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1,
+    SESSION_MODEL_SET_ACTION_ID_V1, SESSION_PERMISSION_MODE_SET_ACTION_ID_V1,
     type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_AGENT_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionAgentTransitionActionIdsV1';
 import type { ActionSessionAddressV1 } from '@happier-dev/protocol/actions/sessionAddressV1';
-import { ActionApprovalRequestCreatedResultSchema, readUnexpectedActionErrorDiagnosticV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import {
+    ActionApprovalRequestCreatedResultSchema,
+    parseActionExecuteFailure,
+    projectUnexpectedActionFailureV1,
+    type ActionExecuteResult,
+} from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ActionSessionFanoutResultV1Schema } from '@happier-dev/protocol/actions/sessionTargetV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
-import type { ExistingSessionChangePlan } from '@happier-dev/protocol/sessions/authoring/existingSessionPlanner';
+import type { ExistingSessionChangePlan, ExistingSessionChangeStage } from '@happier-dev/protocol/sessions/authoring/existingSessionPlanner';
 import type { createDefaultActionExecutor, UiActionExecutorContext } from '@/sync/ops/actions/defaultActionExecutor';
+import { recordHelperWorkEvent } from '@/sync/ops/sessions/sessionWorkEvents';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
+import { selectedTargetActionFailure } from '@/components/sessions/actions/selectedTargetOutcome';
+
+export type BulkChangeTarget = ActionSessionAddressV1 & Readonly<{ runId?: string }>;
 
 export type BulkSessionChangeRow = Readonly<{
-    target: ActionSessionAddressV1;
+    target: BulkChangeTarget;
     actionId: ActionId;
-    state: 'applying' | 'sent' | 'applied' | 'switched' | 'failed' | 'waking' | 'approval_pending' | 'skipped';
+    state: 'applying' | 'sent' | 'applied' | 'switched' | 'failed' | 'unconfirmed' | 'waking' | 'approval_pending' | 'skipped';
     sendRequest?: Readonly<{ requestId: string; accountId: string }>;
     code?: string;
     reason?: string;
@@ -20,11 +31,13 @@ export type BulkSessionChangeRow = Readonly<{
     switchedFrom?: string;
     switchedTo?: string;
 }>;
-export const bulkChangeTargetKey = sessionAddressKey;
+export function bulkChangeTargetKey(target: BulkChangeTarget): string {
+    return target.runId === undefined ? sessionAddressKey(target) : JSON.stringify([target.serverId, target.sessionId, target.runId]);
+}
 
 export function projectBulkSessionInitialRows(
     plan: ExistingSessionChangePlan,
-    targets: readonly ActionSessionAddressV1[],
+    targets: readonly BulkChangeTarget[],
 ): BulkSessionChangeRow[] {
     const firstActions = new Map<string, ActionId>();
     for (const stage of plan.stages) {
@@ -40,9 +53,13 @@ export function projectBulkSessionInitialRows(
     });
 }
 
-function projectRow(target: ActionSessionAddressV1, actionId: ActionId, result: ActionExecuteResult): BulkSessionChangeRow {
-    if (!result.ok) return { target, actionId, result, state: result.errorCode === 'managed_wake_unconfirmed' ? 'waking' : 'failed',
-        code: result.errorCode ?? 'action_failed', reason: result.error };
+function projectRow(target: BulkChangeTarget, actionId: ActionId, result: ActionExecuteResult): BulkSessionChangeRow {
+    if (!result.ok) {
+        const outcome = selectedTargetActionFailure(target, result);
+        const state = result.errorCode === 'managed_wake_unconfirmed' ? 'waking'
+            : outcome.status === 'unconfirmed' ? 'unconfirmed' : 'failed';
+        return { target, actionId, result, state, code: result.errorCode, reason: result.error };
+    }
     const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
     if (approval.success) return { target, actionId, result, state: 'approval_pending', code: 'approval_request_created' };
     const value = readRecord(result.result);
@@ -65,7 +82,9 @@ export function isBulkSessionRetryable(row: BulkSessionChangeRow): boolean {
     return row.state === 'failed';
 }
 export function orderBulkSessionChangeRows(rows: readonly BulkSessionChangeRow[]): BulkSessionChangeRow[] {
-    const rank: Record<BulkSessionChangeRow['state'], number> = { failed: 0, waking: 1, approval_pending: 1, applying: 2, sent: 3, applied: 3, switched: 3, skipped: 4 };
+    const rank: Record<BulkSessionChangeRow['state'], number> = {
+        failed: 0, unconfirmed: 1, waking: 1, approval_pending: 1, applying: 2, sent: 3, applied: 3, switched: 3, skipped: 4,
+    };
     return [...rows].sort((a, b) => rank[a.state] - rank[b.state]);
 }
 
@@ -88,11 +107,12 @@ export async function executeBulkSessionChanges(input: Readonly<{
     for (const stage of input.plan.stages) {
         const targets = stage.targets.filter(target => {
             const state = rows.get(bulkChangeTargetKey(target))?.state;
-            return state !== 'failed' && state !== 'waking' && state !== 'approval_pending';
+            return state !== 'failed' && state !== 'unconfirmed' && state !== 'waking' && state !== 'approval_pending';
         });
         if (!targets.length) continue;
         const completed = new Set<string>();
-        const accept = (target: ActionSessionAddressV1, result: ActionExecuteResult) => {
+        const accept = (address: ActionSessionAddressV1, result: ActionExecuteResult) => {
+            const target = address;
             const key = bulkChangeTargetKey(target);
             if (completed.has(key)) return;
             completed.add(key);
@@ -107,6 +127,7 @@ export async function executeBulkSessionChanges(input: Readonly<{
                 ...(typeof switchedTo === 'string' ? { switchedTo } : {}),
             };
             rows.set(key, row);
+            if (row.state === 'sent' && row.target.runId === undefined) recordHelperWorkEvent({ kind: 'wrote', sessionId: target.sessionId, serverId: target.serverId });
             input.onResult?.(row);
         };
         const targetsByHome = new Map<string, ActionSessionAddressV1[]>();
@@ -123,8 +144,9 @@ export async function executeBulkSessionChanges(input: Readonly<{
                     onSessionTargetStart: event => {
                         input.context?.onSessionTargetStart?.(event);
                         if (event.actionId !== SESSION_MESSAGE_SEND_ACTION_ID_V1 || !event.accountId || !input.onSendStarted) return;
-                        const prior = rows.get(bulkChangeTargetKey(event.target));
-                        input.onSendStarted({ target: event.target, actionId: event.actionId, state: 'applying',
+                        const target = event.target;
+                        const prior = rows.get(bulkChangeTargetKey(target));
+                        input.onSendStarted({ target, actionId: event.actionId, state: 'applying',
                             sendRequest: { requestId: event.requestId, accountId: event.accountId },
                             ...(prior?.switchedFrom ? { switchedFrom: prior.switchedFrom } : {}),
                             ...(prior?.switchedTo ? { switchedTo: prior.switchedTo } : {}) });
@@ -134,8 +156,7 @@ export async function executeBulkSessionChanges(input: Readonly<{
                         accept(event.target, event.result);
                     } });
             } catch (error) {
-                const diagnostic = readUnexpectedActionErrorDiagnosticV1(error);
-                result = { ok: false, errorCode: diagnostic.errorCode ?? 'action_failed', error: diagnostic.errorClass };
+                result = parseActionExecuteFailure(error) ?? projectUnexpectedActionFailureV1(null);
             }
             const fanout = result.ok ? ActionSessionFanoutResultV1Schema.safeParse(result.result) : null;
             if (fanout?.success) for (const leaf of fanout.data.results) accept(leaf.target, leaf.result);
@@ -146,11 +167,44 @@ export async function executeBulkSessionChanges(input: Readonly<{
 }
 
 /** Counts distinct recipients, not grouped Action calls; BC-D localizes these facts. */
+function collectBulkChangeTargets(plan: ExistingSessionChangePlan, applies: (stage: ExistingSessionChangeStage) => boolean): Set<string> {
+    return new Set(plan.stages.filter(applies)
+        .flatMap(stage => stage.targets.map(target => bulkChangeTargetKey(target))));
+}
+
 export function summarizeBulkSessionChanges(plan: ExistingSessionChangePlan) {
-    const count = (actionId: ActionId) => new Set(plan.stages.filter(stage => stage.actionId === actionId)
-        .flatMap(stage => stage.targets.map(bulkChangeTargetKey))).size;
+    const count = (actionId: ActionId) => collectBulkChangeTargets(plan, stage => stage.actionId === actionId).size;
+    const settingsTargets = new Set(plan.stages.filter(stage => stage.actionId !== SESSION_MESSAGE_SEND_ACTION_ID_V1)
+        .flatMap(stage => stage.targets.map(target => bulkChangeTargetKey(target)))).size;
     return { restarts: count(SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1), engineSwitches: count('session.agent.transition'),
-        messages: count('session.message.send'), skipped: plan.skippedTargets.length,
-        hasSettingsChanges: plan.stages.some(stage => stage.actionId !== 'session.message.send'),
+        messages: count(SESSION_MESSAGE_SEND_ACTION_ID_V1), skipped: plan.skippedTargets.length,
+        settingsTargets, hasSettingsChanges: settingsTargets > 0,
         unsupportedFields: plan.unsupportedFields };
+}
+
+export type BulkWorkSelection = Readonly<{
+    /** One group per picked row, empty when its work has no reachable destination. */
+    targetsByRow: readonly (readonly BulkChangeTarget[])[];
+    stopApplies: number;
+}>;
+
+/** Project actual planned recipients against the entire selection, including work with no eligible worker yet. */
+export function readBulkWorkChangeApplicability(plan: ExistingSessionChangePlan, selection: BulkWorkSelection) {
+    const total = selection.targetsByRow.length;
+    const keysByRow = selection.targetsByRow.map(targets => targets.map(bulkChangeTargetKey));
+    const applies = (action: ActionId, transitionFields?: readonly string[]) => {
+        const keys = collectBulkChangeTargets(plan, stage => stage.actionId === action
+            || (stage.actionId === SESSION_AGENT_TRANSITION_ACTION_ID_V1 && transitionFields?.some(
+                field => field in readRecord(stage.input.selection),
+            ) === true));
+        return { applies: keysByRow.filter(row => row.some(key => keys.has(key))).length, total };
+    };
+    return {
+        model: applies(SESSION_MODEL_SET_ACTION_ID_V1, ['modelSelection', 'modelId']),
+        effort: applies(SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, ['sessionConfigOptionOverrides']),
+        account: applies(SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1),
+        permissions: applies(SESSION_PERMISSION_MODE_SET_ACTION_ID_V1),
+        message: applies(SESSION_MESSAGE_SEND_ACTION_ID_V1),
+        stop: { applies: selection.stopApplies, total },
+    };
 }

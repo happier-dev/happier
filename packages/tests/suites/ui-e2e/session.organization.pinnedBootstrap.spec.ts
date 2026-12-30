@@ -2,16 +2,13 @@ import { test, expect, type Page, type Response } from '@playwright/test';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
-import { createTestAuth } from '../../src/testkit/auth';
-import { registerMachineIdentity } from '../../src/testkit/machineIdentity';
+import { registerPlainMachine } from '../../src/testkit/machineIdentity';
 import { repoRootDir } from '../../src/testkit/paths';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { buildCredentialsAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/buildAuthBootstrapStorageSnapshot';
-import { gotoDomContentLoadedWithRetries, normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
-import { seedDismissedPendingSetupIntent } from '../../src/testkit/uiE2e/pendingSetupIntent';
-import { installAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/readLegacyAuthSecretFromLocalStorage';
+import { normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
+import { createPlainAccountToken, openAppWithPlainAccount, PLAIN_ACCOUNT_SERVER_ENV } from '../../src/testkit/uiE2e/plainAccountBrowser';
 import { secretBearingBrowserCapturePolicy } from '../../src/testkit/uiE2e/secretBearingBrowserCapture';
 import { resolveCanonicalServerIdForUi, createPlainSession } from '../../src/testkit/uiE2e/sessionFoldersDrag';
 import {
@@ -166,25 +163,11 @@ test.describe('ui e2e: session organization pinned bootstrap', () => {
     server = await startServerLight({
       testDir: suiteDir,
       dbProvider: 'sqlite',
-      extraEnv: {
-        HAPPIER_BUILD_FEATURES_DENY: 'sharing.contentKeys',
-        HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '1',
-        AUTH_ANONYMOUS_SIGNUP_ENABLED: '1',
-        HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '1',
-        HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
-        HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
-      },
+      extraEnv: PLAIN_ACCOUNT_SERVER_ENV,
     });
 
-    const auth = await createTestAuth(server.baseUrl, { allowPlain: true });
-    if ('accountMachineKey' in auth) throw new Error('Pinned bootstrap requires a Plain fixture Account');
-    token = auth.token;
-    await registerMachineIdentity({
-      baseUrl: server.baseUrl,
-      token,
-      machineId: SEEDED_MACHINE_ID,
-      metadata: 'session-organization-pinned-bootstrap-machine',
-    });
+    token = await createPlainAccountToken(server.baseUrl);
+    await registerPlainMachine({ baseUrl: server.baseUrl, token, machineId: SEEDED_MACHINE_ID });
 
     rowServerId = await resolveCanonicalServerIdForUi(server.baseUrl);
 
@@ -249,18 +232,7 @@ test.describe('ui e2e: session organization pinned bootstrap', () => {
 
     const initialListCaptures = createSessionListCaptureCollector(page);
     await page.setViewportSize({ width: 1440, height: 900 });
-    await seedDismissedPendingSetupIntent(page, STORAGE_SCOPE);
-    await installAuthBootstrapStorageSnapshot(page, buildCredentialsAuthBootstrapStorageSnapshot({
-      serverUrl: server.baseUrl,
-      serverIdentityId: rowServerId,
-      storageScope: STORAGE_SCOPE,
-      credentials: { token },
-    }));
-    const homeUrl = new URL('/', uiBaseUrl);
-    homeUrl.searchParams.set('server', server.baseUrl);
-    homeUrl.searchParams.set('happier_hmr', '0');
-    await gotoDomContentLoadedWithRetries(page, homeUrl.href, 300_000);
-    await waitForInitialAppUi({ page, timeoutMs: 180_000 });
+    await openAppWithPlainAccount(page, { uiBaseUrl, serverBaseUrl: server.baseUrl, serverId: rowServerId, storageScope: STORAGE_SCOPE, token });
 
     await expectInitialSessionListResponseContainsPinnedSessions({
       captures: initialListCaptures,

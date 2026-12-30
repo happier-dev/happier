@@ -34,7 +34,7 @@ const RAIL_BUTTONS: readonly Readonly<{
 export function SimulatorToolbar(props: Readonly<{
     viewModel: SimulatorPreviewViewModel;
     actions: Partial<SimulatorPreviewActions>;
-    operations: Pick<ReturnType<typeof useSimulatorDeviceOperation>, 'pending' | 'run'>;
+    operations: Pick<ReturnType<typeof useSimulatorDeviceOperation>, 'run'>;
     /** The Session a screenshot lands in; without one there is nowhere to put it, so none is offered. */
     sessionId?: string;
     recording?: Readonly<{
@@ -61,7 +61,7 @@ export function SimulatorToolbar(props: Readonly<{
     // The rail's own gap, so stacked targets tile it without overlapping.
     const gap = theme.space.s8;
     const gaps = horizontal ? { interactiveTargetGapPx: gap } : { interactiveTargetVerticalGapPx: gap };
-    const { pending, run } = props.operations;
+    const { run } = props.operations;
     return (
         <View
             testID={props.testID}
@@ -75,8 +75,7 @@ export function SimulatorToolbar(props: Readonly<{
                     variant="plain"
                     accessibilityLabel={entry.label()}
                     tooltip={entry.label()}
-                    busy={pending === `hardware:${entry.button}`}
-                    onPress={() => { void run(`hardware:${entry.button}`, selectedSimulatorId, { operation: 'hardware', button: entry.button }); }}
+                    onPress={async () => { await run(`hardware:${entry.button}`, selectedSimulatorId, { operation: 'hardware', button: entry.button }); }}
                     {...gaps}
                 />
             ))}
@@ -87,8 +86,7 @@ export function SimulatorToolbar(props: Readonly<{
                     variant="plain"
                     accessibilityLabel={t('simulatorPreview.device.screenshot')}
                     tooltip={t('simulatorPreview.device.screenshot')}
-                    busy={pending === 'screenshot'}
-                    onPress={() => { void run('screenshot', selectedSimulatorId, { operation: 'screenshot', sessionId }); }}
+                    onPress={async () => { await run('screenshot', selectedSimulatorId, { operation: 'screenshot', sessionId }); }}
                     {...gaps}
                 />
             ) : null}

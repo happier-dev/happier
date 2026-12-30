@@ -269,7 +269,14 @@ it.each(['always', 'reject', 'cannot_resume', 'tray', 'tray_failed', 'tray_accou
         dataEncryptionKey: null, share: null, responsibleAccountId: null, responsibleAccount: null,
         effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }], capabilities: createSessionAccessFixture().capabilities } });
     for (const suffix of ['', '?accessProjectionVersion=1']) homes.answer(serverId, `GET /v2/sessions/${sessionId}${suffix}`, { select: () => ({ body: { session: row } }) });
-    homes.answer(serverId, `PATCH /v2/sessions/${sessionId}`, { select: input => {
+    let refuseUndo: ReturnType<typeof createDeferred<void>> | null = null;
+    const undoReachedHome = createDeferred<void>();
+    homes.answer(serverId, `PATCH /v2/sessions/${sessionId}`, { select: async input => {
+        if (refuseUndo) {
+            undoReachedHome.resolve();
+            await refuseUndo.promise;
+            return { status: 500, body: { error: 'internal_error' } };
+        }
         const patch = SessionMetadataOwnerPatchV1Schema.parse(input);
         expect(patch.sharedMetadata.expectedVersion).toBe(row.metadataVersion);
         row = { ...row, ownerMetadata: patch.ownerMetadata, metadata: patch.sharedMetadata.ciphertext, metadataVersion: row.metadataVersion + 1,
@@ -370,6 +377,7 @@ it.each(['always', 'reject', 'cannot_resume', 'tray', 'tray_failed', 'tray_accou
     const decision = resolveReachV1(rules, context);
     expect(decision).toMatchObject({ enabled: false, decidedBy: { ruleId: 'except-gemini', agentQualified: true } });
     let pendingDecision: Promise<void> | undefined;
+    let pendingUndo: ReturnType<ReturnType<typeof useCapabilityEnableApproval>['undoSession']> | undefined;
     const mount = async (current: ApprovalRequest) => {
         let latest!: ReturnType<typeof useCapabilityEnableApproval>;
         function Card() {
@@ -383,11 +391,13 @@ it.each(['always', 'reject', 'cannot_resume', 'tray', 'tray_failed', 'tray_accou
                     blocking: null, decisionError: null, deciding: latest.state?.status === 'deciding',
                     settled: describeCapabilityEnableSettled({ approvalStatus: current.status, snapshot: latest.state, itemTitle: 'Linear',
                         agentName: 'Gemini', placeName: 'happier', timing: null, undoAlways: () => latest.undoAlways?.(),
-                        undoSession: latest.undoSession, retryAlways: () => latest.retryAlways?.() }) } });
+                        undoSession: () => { pendingUndo = latest.undoSession(); return pendingUndo; }, retryAlways: () => latest.retryAlways?.() }) } });
         }
         const screen = await renderScreen(React.createElement(Card));
         return { getCurrent: () => latest, text: screen.getTextContent, unmount: async () => { await act(async () => screen.tree.unmount()); },
-            chooseAlways: () => screen.pressByTestId('capability-enable-always') };
+            chooseAlways: () => screen.pressByTestId('capability-enable-always'),
+            pressSessionUndo: () => screen.pressByTestId('capability-enable-undo-session'),
+            hasSessionUndo: () => screen.findByTestId('capability-enable-undo-session') !== null };
     };
     let hook = await mount(approval);
     await vi.waitFor(() => {
@@ -446,7 +456,7 @@ it.each(['always', 'reject', 'cannot_resume', 'tray', 'tray_failed', 'tray_accou
             hook = await mount(settled);
             await vi.waitFor(() => expect(hook.getCurrent().ready).toBe(true));
             expect(hook.getCurrent().state).toMatchObject({ status: 'always_failed', approved: true });
-            expect(hook.getCurrent().state?.errorCode).toBe('conflict');
+            expect(hook.getCurrent().state?.failure).toBe('conflict');
             expect(hook.text()).toContain('capabilities.session.ask.alwaysFailed');
             refuseRules = false;
             await act(async () => { await hook.getCurrent().retryAlways?.(); });
@@ -485,11 +495,58 @@ it.each(['always', 'reject', 'cannot_resume', 'tray', 'tray_failed', 'tray_accou
         expect(resolveReachV1(readRules(), context).enabled).toBe(false);
         if (!tray && choice !== 'remount') { await hook.unmount(); hook = await mount(settled); }
         await vi.waitFor(() => expect(hook.getCurrent().ready).toBe(true));
+        const mirror = choice === 'remount' ? await mount(settled) : null;
+        const staleUndo = mirror?.getCurrent().undoSession;
+        if (mirror) {
+            expect(hook.hasSessionUndo()).toBe(true);
+            expect(mirror.hasSessionUndo()).toBe(true);
+            const refusal = createDeferred<void>();
+            refuseUndo = refusal;
+            const version = row.metadataVersion;
+            await act(async () => { hook.pressSessionUndo(); });
+            const undo = pendingUndo;
+            expect(undo).toBeDefined();
+            try {
+                await undoReachedHome.promise;
+                await act(async () => { expect(await mirror.getCurrent().undoSession()).toMatchObject({ ok: false }); });
+            } finally {
+                refusal.resolve();
+                await act(async () => { await undo; });
+                refuseUndo = null;
+            }
+            expect(row.metadataVersion).toBe(version);
+            expect(mirror.hasSessionUndo()).toBe(true);
+            const { resolveActionExecutionFailureMessage } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
+            const { t } = await import('@/text');
+            const refusalMessage = resolveActionExecutionFailureMessage(await undo, t('common.requestFailed'), { closedCodesOnly: true });
+            expect(hook.text()).toContain(refusalMessage);
+            expect(mirror.text()).toContain(refusalMessage);
+        }
         await act(async () => { expect(await hook.getCurrent().undoSession()).toMatchObject({ ok: true, result: { ok: true, state: 'inherit' } }); });
         if (row.ownerMetadata?.t !== 'plain') throw new Error('Expected Plain Session owner metadata after Undo');
         expect(projectSessionOwnerCompatibilityViewV1({ sharedMetadata: { v: 1 }, ownerMetadata: row.ownerMetadata.v }))
             .toMatchObject(skillRevision ? { skillSelectionV1: { forceIncludeSkillIds: [] } }
                 : { mcpSelectionV1: { forceIncludeServerIds: [] } });
+        if (mirror && staleUndo) {
+            const reenable = await executor.execute('session.capabilities.set', {
+                ...requested, reason: undefined,
+            }, { serverId, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                defaultSessionId: sessionId, defaultSessionMachineId: 'machine', serverIdentityId });
+            expect(reenable).toMatchObject({ ok: true, result: { ok: true, state: 'on' } });
+            const version = row.metadataVersion;
+            expect(hook.hasSessionUndo()).toBe(false);
+            expect(mirror.hasSessionUndo()).toBe(false);
+            expect(hook.text()).not.toContain('common.requestFailed');
+            expect(mirror.text()).toContain('capabilities.session.ask.undone');
+            await hook.unmount();
+            await mirror.unmount();
+            hook = await mount(settled);
+            expect(hook.hasSessionUndo()).toBe(false);
+            expect(hook.text()).toContain('capabilities.session.ask.undone');
+            await act(async () => { expect(await staleUndo()).toMatchObject({ ok: false }); });
+            expect(row.metadataVersion).toBe(version);
+            expect(ApprovalRequestSchema.parse(JSON.parse(homes.artifacts(serverId).readPlainBody(artifact.id)!))).toEqual(settled);
+        }
     }
 });
 
@@ -531,16 +588,16 @@ it('restores the acknowledged previous skill rules, retaining Always on a refuse
     const controller = createCapabilityEnableApprovalController({ alwaysWrite: { place: { t: 'machine', machineId: 'machine' }, state: 'on' },
         decide: async () => true, changeRules: rules.change, undoRules: rules.undoLast });
     await controller.choose('always');
-    expect(controller.getSnapshot()).toMatchObject({ status: 'always_saved', errorCode: null });
+    expect(controller.getSnapshot()).toMatchObject({ status: 'always_saved', failure: null });
     expect(await controller.undoAlways()).toEqual({ ok: false, code: 'conflict', message: 'conflict' });
-    expect(controller.getSnapshot().status).toBe('always_saved');
+    expect(controller.getSnapshot()).toMatchObject({ status: 'always_saved', failure: 'conflict' });
     undoRefused = false;
     const undo = controller.undoAlways();
     await vi.waitFor(() => expect(revision).toBe(3));
     expect(controller.getSnapshot().status).toBe('always_saved');
     undoAck.resolve();
     expect(await undo).toEqual({ ok: true });
-    expect(controller.getSnapshot().status).toBe('session_allowed');
+    expect(controller.getSnapshot()).toMatchObject({ status: 'session_allowed', failure: null });
     if (record.key !== 'skill-rules') throw new Error('Expected skill rules');
     expect(reachRulesToDraftsV1(record.value.rules)).toEqual(reachRulesToDraftsV1(previous));
 });

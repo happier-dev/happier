@@ -6,6 +6,7 @@ import { join } from 'node:path';
 
 import packageJson from '../../../package.json' with { type: 'json' };
 import { configuration } from '@/configuration';
+import { resolveCliHappyHomeDir } from '@/configuration/resolveCliHappyHomeDir';
 import type { CommandContext } from '@/cli/commandRegistry';
 import {
   FIRST_PARTY_COMPONENT_IDS,
@@ -141,13 +142,6 @@ function npmUpgradeCommand(params: Readonly<{ packageName: string; channel: Self
   return `npm install -g ${pkg}@${resolveNpmDistTagForChannel(params.channel)}`;
 }
 
-function runtimeDir(channel: SelfChannel): string {
-  const suffix = resolvePublicReleaseRingLabelForId(channel);
-  return suffix === 'stable'
-    ? join(configuration.happyHomeDir, 'runtime')
-    : join(configuration.happyHomeDir, `runtime.${suffix}`);
-}
-
 function resolveUpdatePackageName(): string {
   return resolveNpmPackageNameOverride({
     envValue: process.env.HAPPIER_CLI_UPDATE_PACKAGE_NAME,
@@ -176,7 +170,7 @@ async function runSelfUpdateStep<T>(
   }
 }
 
-async function recordBinaryUpdateCheck(channel: SelfChannel, current: string | null, resolvedLatest?: string): Promise<void> {
+async function recordBinaryUpdateCheck(happierHomeDir: string, channel: SelfChannel, current: string | null, resolvedLatest?: string): Promise<void> {
   const latest = resolvedLatest ?? (await resolveFirstPartyComponentRelease({
     componentId: 'happier-cli',
     channel,
@@ -185,7 +179,7 @@ async function recordBinaryUpdateCheck(channel: SelfChannel, current: string | n
     userAgent: 'happier-cli',
   })).versionId;
   recordCliUpdateCheck({
-    happierHomeDir: configuration.happyHomeDir,
+    happierHomeDir,
     publicReleaseRing: channel,
     latest,
     current,
@@ -196,27 +190,36 @@ async function recordBinaryUpdateCheck(channel: SelfChannel, current: string | n
 
 async function cmdCheck(argv: string[], rawArgv: readonly string[] = process.argv): Promise<void> {
   const channel = resolveSelfReleaseChannel({ args: argv, rawArgv }).ringId;
+  const happierHomeDir = resolveCliHappyHomeDir(process.env, channel);
   const quiet = argv.includes('--quiet');
   const installSource = detectInstallSource(process.argv[1] ?? '');
 
   if (installSource === 'binary') {
-    const current = configuration.currentCliVersion || null;
-    await recordBinaryUpdateCheck(channel, current);
+    const { currentVersionId: current } = readInstalledVersionMarkersSync(resolveFirstPartyInstallLayout({
+      componentId: 'happier-cli', channel, processEnv: process.env,
+    }));
+    await recordBinaryUpdateCheck(happierHomeDir, channel, current);
     if (quiet) return;
-    printCheckResult({ channel, current });
+    if (!current) {
+      console.log(chalk.gray('The ' + resolvePublicReleaseRingLabelForId(channel) + ' CLI is not installed.'));
+      return;
+    }
+    printCheckResult({ happierHomeDir, channel, current });
     return;
   }
   const distTag = resolveNpmDistTagForChannel(channel);
   const pkgName = resolveUpdatePackageName();
 
-  const runtimePkgJson = packageJsonPathForNodeModules({ rootDir: runtimeDir(channel), packageName: pkgName });
+  const suffix = resolvePublicReleaseRingLabelForId(channel);
+  const runtimeDir = join(happierHomeDir, suffix === 'stable' ? 'runtime' : `runtime.${suffix}`);
+  const runtimePkgJson = packageJsonPathForNodeModules({ rootDir: runtimeDir, packageName: pkgName });
   const runtimeVersion = runtimePkgJson ? readPackageJsonVersion(runtimePkgJson) : null;
   const invokerVersion = configuration.currentCliVersion;
   const current = runtimeVersion || invokerVersion || null;
 
   // Rejects cross-channel results itself; preview and dev use separate npm dist-tags.
   recordCliUpdateCheck({
-    happierHomeDir: configuration.happyHomeDir,
+    happierHomeDir,
     publicReleaseRing: channel,
     latest: readNpmDistTagVersion({ packageName: pkgName, distTag, cwd: process.cwd(), env: process.env }),
     current,
@@ -224,12 +227,12 @@ async function cmdCheck(argv: string[], rawArgv: readonly string[] = process.arg
     invokerVersion,
   });
   if (quiet) return;
-  printCheckResult({ channel, current, unknownMessage: 'Unable to determine latest version (npm view failed).' });
+  printCheckResult({ happierHomeDir, channel, current, unknownMessage: 'Unable to determine latest version (npm view failed).' });
 }
 
-function printCheckResult(params: Readonly<{ channel: SelfChannel; current: string | null; unknownMessage?: string }>): void {
+function printCheckResult(params: Readonly<{ happierHomeDir: string; channel: SelfChannel; current: string | null; unknownMessage?: string }>): void {
   const state = params.current
-    ? readCachedCliUpdateState({ happierHomeDir: configuration.happyHomeDir, publicReleaseRing: params.channel, currentVersion: params.current })
+    ? readCachedCliUpdateState({ happierHomeDir: params.happierHomeDir, publicReleaseRing: params.channel, currentVersion: params.current })
     : null;
   if (!state?.latestVersion && params.unknownMessage) {
     console.log(chalk.gray(params.unknownMessage));
@@ -282,7 +285,8 @@ async function cmdUpdate(argv: string[], rawArgv: readonly string[] = process.ar
     const v = raw.startsWith('v') ? raw.slice(1) : raw;
     return { channel, targetVersion: v || undefined };
   })();
-  const processEnv = { ...process.env, HAPPIER_HOME_DIR: configuration.happyHomeDir };
+  const happierHomeDir = resolveCliHappyHomeDir(process.env, effective.channel);
+  const processEnv = { ...process.env, HAPPIER_HOME_DIR: happierHomeDir };
 
   const [
     { assertWindowsCliUpdateIsOutsideManagedProcessTree, quiesceInstalledCliWindowsPayloadOwners, resolvePayloadOwnerStopTimeoutMs },
@@ -339,6 +343,7 @@ async function cmdUpdate(argv: string[], rawArgv: readonly string[] = process.ar
 
   // The step reports its own failure. Activation has already succeeded.
   await runSelfUpdateStep(steps, 'Refreshing update cache', () => recordBinaryUpdateCheck(
+    happierHomeDir,
     effective.channel,
     result.targetVersion,
     effective.targetVersion ? undefined : result.targetVersion,

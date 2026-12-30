@@ -3,7 +3,8 @@ import { dataForSeoAccountRef } from '@happier-dev/seo-protocol/v1';
 import { seoFailure, type SeoFailure } from './useSeoRead.js';
 
 export function DataForSeoAccountPicker({ accountId, disabled, onSelect, onFailure }: Readonly<{
-  accountId: string | null;
+  /** Empty until an account is chosen. */
+  accountId: string;
   disabled: boolean;
   onSelect: (accountId: string) => void;
   onFailure: (failure: SeoFailure | null) => void;

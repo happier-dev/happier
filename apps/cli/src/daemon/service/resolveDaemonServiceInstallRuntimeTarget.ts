@@ -1,7 +1,10 @@
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { access } from 'node:fs/promises';
+import { isAbsolute } from 'node:path';
 
 import {
+  describeHappierCliOrigin,
+  doesCliLauncherUseInstallation,
   readDefaultManagedReleaseChannel,
   readHappierCliChoiceSync,
   resolveDesiredShimTargets,
@@ -14,7 +17,7 @@ import { buildMissingJavaScriptRuntimeMessage } from '@/packagedRuntime/js/build
 import { ensureJavaScriptRuntimeExecutable } from '@/packagedRuntime/js/ensureJavaScriptRuntimeExecutable';
 
 import type { DaemonServiceTargetMode } from './plan';
-import { resolveDaemonServiceRuntimeTarget } from './runtimeTarget';
+import { isJavaScriptRuntimeExecutable, resolveDaemonServiceRuntimeTarget } from './runtimeTarget';
 
 async function resolveManagedReleaseChannelShimPath(params: Readonly<{
   channel: PublicReleaseRingId;
@@ -92,6 +95,29 @@ function resolveHomebrewDaemonServiceLauncher(currentExecPath: string): string |
   return optPath && existsSync(optPath) ? optPath : null;
 }
 
+function readDirectLinuxUserServiceTarget(launcher: readonly string[] | null) {
+  const [nodePath, entryPath] = launcher ?? [];
+  if (!nodePath || !isAbsolute(nodePath)) return null;
+  if (launcher?.length === 1) return { nodePath, entryPath: '' };
+  if (launcher?.length === 2 && isJavaScriptRuntimeExecutable(nodePath) && entryPath && isAbsolute(entryPath)) {
+    return { nodePath, entryPath };
+  }
+  return null;
+}
+
+function resolveInvokedManagedCurrentLauncher(installation: ReturnType<typeof resolveInstalledFirstPartyComponentPaths>): string | null {
+  try {
+    const currentTarget = realpathSync(installation.binaryPath);
+    return currentTarget === realpathSync(process.execPath)
+      && doesCliLauncherUseInstallation({ launcher: [currentTarget], installationRoots: [installation.versionsDir] })
+      ? installation.binaryPath : null;
+  } catch {
+    return null;
+  }
+}
+
+type DaemonServiceRuntimeTarget = ReturnType<typeof resolveDaemonServiceRuntimeTarget>;
+
 export async function resolveDaemonServiceInstallRuntimeTarget(options: Readonly<{
   currentExecPath?: string | null;
   explicitNodePath?: string | null;
@@ -100,10 +126,11 @@ export async function resolveDaemonServiceInstallRuntimeTarget(options: Readonly
   targetMode?: DaemonServiceTargetMode;
   channel?: PublicReleaseRingId | null;
   processEnv?: NodeJS.ProcessEnv;
-}> = {}): Promise<Readonly<{
-  nodePath: string;
-  entryPath: string;
-}>> {
+  installedLinuxUserService?: Readonly<{
+    launcher: readonly string[] | null;
+    fallbackRuntimeTarget: DaemonServiceRuntimeTarget;
+  }>;
+}> = {}): Promise<DaemonServiceRuntimeTarget & Readonly<{ managedInstalledLauncher?: boolean }>> {
   const currentExecPath = options.currentExecPath ?? process.execPath;
   const explicitNodePath = String(options.explicitNodePath ?? '').trim();
   const explicitEntryPath = String(options.explicitEntryPath ?? '').trim();
@@ -111,34 +138,70 @@ export async function resolveDaemonServiceInstallRuntimeTarget(options: Readonly
   const targetMode: DaemonServiceTargetMode = options.targetMode ?? 'pinned';
   const processEnv = options.processEnv ?? process.env;
 
+  const installedTarget = options.installedLinuxUserService
+    ? readDirectLinuxUserServiceTarget(options.installedLinuxUserService.launcher)
+    : null;
+  const installation = installedTarget && options.channel
+    ? resolveInstalledFirstPartyComponentPaths({ componentId: 'happier-cli', channel: options.channel, processEnv })
+    : null;
+  const managedInstalledLauncher = installedTarget && installation
+    ? doesCliLauncherUseInstallation({
+        launcher: [installedTarget.entryPath || installedTarget.nodePath],
+        installationRoots: [installation.installRoot],
+      })
+    : undefined;
+  const installedFacts = managedInstalledLauncher ? { managedInstalledLauncher } : {};
+
   if (!explicitNodePath && !explicitEntryPath) {
+    if (
+      installedTarget && managedInstalledLauncher === false
+      && existsSync(installedTarget.nodePath)
+      && (!installedTarget.entryPath || existsSync(installedTarget.entryPath))
+    ) {
+      const installedOrigin = describeHappierCliOrigin(installedTarget.entryPath || installedTarget.nodePath);
+      if (installedOrigin.kind === 'brew' && installedOrigin.optPath) {
+        const homebrewLauncher = resolveHomebrewDaemonServiceLauncher(currentExecPath);
+        if (homebrewLauncher === installedOrigin.optPath) {
+          return resolveDaemonServiceRuntimeTarget({ currentExecPath, explicitNodePath: homebrewLauncher });
+        }
+      }
+      return installedTarget;
+    }
+
     const managedShimPath = await resolveManagedDaemonServiceShimPath({
       targetMode,
       channel: options.channel,
       processEnv,
     });
     if (managedShimPath) {
-      return resolveDaemonServiceRuntimeTarget({
-        currentExecPath,
-        explicitNodePath: managedShimPath,
-      });
+      return {
+        ...resolveDaemonServiceRuntimeTarget({ currentExecPath, explicitNodePath: managedShimPath }),
+        ...installedFacts,
+      };
     }
     // Like the managed shim, a Homebrew CLI's service launches the CLI binary itself, through the
     // path that survives `brew upgrade`.
     const homebrewLauncher = resolveHomebrewDaemonServiceLauncher(currentExecPath);
     if (homebrewLauncher) {
-      return resolveDaemonServiceRuntimeTarget({
-        currentExecPath,
-        explicitNodePath: homebrewLauncher,
-      });
+      return {
+        ...resolveDaemonServiceRuntimeTarget({ currentExecPath, explicitNodePath: homebrewLauncher }),
+        ...installedFacts,
+      };
     }
+    const currentLauncher = managedInstalledLauncher && installation
+      ? resolveInvokedManagedCurrentLauncher(installation)
+      : null;
+    if (currentLauncher) return { nodePath: currentLauncher, entryPath: '', ...installedFacts };
   }
 
   if (!allowBootstrap) {
     if (!explicitNodePath && !explicitEntryPath) {
+      if (options.installedLinuxUserService) {
+        return { ...options.installedLinuxUserService.fallbackRuntimeTarget, ...installedFacts };
+      }
       throw new ReferenceError('Daemon service runtime bootstrap is disabled for this resolution');
     }
-    return resolveDaemonServiceRuntimeTarget({ currentExecPath, explicitNodePath, explicitEntryPath });
+    return { ...resolveDaemonServiceRuntimeTarget({ currentExecPath, explicitNodePath, explicitEntryPath }), ...installedFacts };
   }
 
   const runtimeExecutable = explicitNodePath

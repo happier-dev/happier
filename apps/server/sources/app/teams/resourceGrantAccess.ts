@@ -593,34 +593,39 @@ function admittedOtherRecipient(account: ResourceRecipientReadAccount, current: 
     return account.encryptionMode === 'e2ee' && recipient?.recipientAccountId === account.id ? recipient : undefined;
 }
 
-export type ResourceRecipientEnvelopeUse = 'ordinary_read' | 'current_only';
-
 /** Carry the stored recipient bytes after the resource owner has admitted the caller. */
 export function projectResourceRecipientEnvelope(account: ResourceRecipientReadAccount, envelope: ResourceStoredRecipientEnvelope,
     readiness?: AccountRecipientEnvelopeReadiness,
     currentRecipient?: CurrentAccountResourceRecipient,
-    use: ResourceRecipientEnvelopeUse = 'current_only',
-    suite?: 'other'): Uint8Array<ArrayBuffer> | null {
+    suite?: 'other' | 'owner'): Uint8Array<ArrayBuffer> | null {
     const tag = readEncryptedDataKeyEnvelopeV1Tag(envelope.encryptedDataKey);
-    if (suite === 'other' && tag !== ENCRYPTED_DATA_KEY_OTHER_TAG) return null;
-    const recipient = tag === ENCRYPTED_DATA_KEY_OTHER_TAG ? admittedOtherRecipient(account, currentRecipient) : undefined;
-    if (recipient && use === 'ordinary_read' && currentRecipient?.signedXWingRecipient.binding.v === 2) {
-        // The adapter selected this stored envelope by the admitted Account. The
-        // client matches historical custody through its authenticated recovery history.
+    if (suite === 'owner' && account.encryptionMode === 'e2ee' && tag === ENCRYPTED_DATA_KEY_SELF_TAG) {
+        // Only the owner can open this copy. They may still need a predecessor root.
         return new Uint8Array(envelope.encryptedDataKey);
     }
-    const classical = tag === ENCRYPTED_DATA_KEY_LEGACY_TAG
+    if (tag === ENCRYPTED_DATA_KEY_OTHER_TAG && currentRecipient?.signedXWingRecipient.binding.v === 2
+        && admittedOtherRecipient(account, currentRecipient)) {
+        // The adapter selected the admitted Account's copy. Authenticated recovery history
+        // lets that Account open it while a new copy is still owed.
+        return new Uint8Array(envelope.encryptedDataKey);
+    }
+    return projectCurrentResourceRecipientEnvelope(account, envelope, readiness, currentRecipient, suite !== 'other');
+}
+
+/** Credit an exact current copy. Only legacy-compatible custody checks include the classical suite. */
+export function projectCurrentResourceRecipientEnvelope(account: ResourceRecipientReadAccount, envelope: ResourceStoredRecipientEnvelope,
+    readiness?: AccountRecipientEnvelopeReadiness,
+    currentRecipient?: CurrentAccountResourceRecipient,
+    allowLegacy = false,
+    allowOwnerSelf = false): Uint8Array<ArrayBuffer> | null {
+    const tag = readEncryptedDataKeyEnvelopeV1Tag(envelope.encryptedDataKey);
+    const recipient = tag === ENCRYPTED_DATA_KEY_OTHER_TAG || (allowOwnerSelf && tag === ENCRYPTED_DATA_KEY_SELF_TAG)
+        ? admittedOtherRecipient(account, currentRecipient) : undefined;
+    const classical = allowLegacy && tag === ENCRYPTED_DATA_KEY_LEGACY_TAG
         ? readiness ?? deriveAccountRecipientEnvelopeReadinessFromRow(account) : undefined;
     const fingerprint = recipient?.bindingFingerprint
         ?? (classical?.status === 'available' ? classical.binding.contentPublicKeyFingerprint : undefined);
     return fingerprint === envelope.recipientContentPublicKeyFingerprint ? new Uint8Array(envelope.encryptedDataKey) : null;
-}
-
-/** A receipt or owed census credits only the active suite and exact current recipient. */
-export function projectCurrentResourceRecipientEnvelope(account: ResourceRecipientReadAccount, envelope: ResourceStoredRecipientEnvelope,
-    readiness?: AccountRecipientEnvelopeReadiness,
-    currentRecipient?: CurrentAccountResourceRecipient): Uint8Array<ArrayBuffer> | null {
-    return projectResourceRecipientEnvelope(account, envelope, readiness, currentRecipient, 'current_only', 'other');
 }
 
 type ResourceCensusAccount = Readonly<{

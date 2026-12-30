@@ -12,20 +12,67 @@ function resolveFormatsPlugin(imported: FormatsPlugin | Readonly<{ default: Form
 }
 
 const addFormats = resolveFormatsPlugin(formatsImport);
+const DRAFT_2020_12_META_SCHEMA_ID = 'https://json-schema.org/draft/2020-12/schema';
+
+type Draft2020MetaValidator = Readonly<{
+  ajv: Ajv2020;
+  validateDefaultMeta: NonNullable<ReturnType<Ajv2020['getSchema']>>;
+}>;
+
+let draft2020MetaValidator: Draft2020MetaValidator | undefined;
+
+function getDraft2020MetaValidator(): Draft2020MetaValidator {
+  if (draft2020MetaValidator) return draft2020MetaValidator;
+  const ajv = new Ajv2020({
+    allErrors: true,
+    ownProperties: true,
+    strict: false,
+    code: { optimize: false },
+    strictSchema: true,
+    validateSchema: true,
+  });
+  addFormats(ajv, [...SUPPORTED_PLUGIN_JSON_SCHEMA_FORMATS]);
+  ajv.addFormat('byte', { type: 'string', validate: isJsonSchemaByteFormat });
+  const validateDefaultMeta = ajv.getSchema(DRAFT_2020_12_META_SCHEMA_ID);
+  if (!validateDefaultMeta) {
+    throw new Error(`Meta-schema not available: ${DRAFT_2020_12_META_SCHEMA_ID}`);
+  }
+  draft2020MetaValidator = { ajv, validateDefaultMeta };
+  return draft2020MetaValidator;
+}
+
+function validateDraft2020Schema(schema: object): void {
+  const { ajv, validateDefaultMeta } = getDraft2020MetaValidator();
+  try {
+    const explicitMeta = (schema as Readonly<{ $schema?: unknown }>).$schema;
+    if (explicitMeta !== undefined && explicitMeta !== DRAFT_2020_12_META_SCHEMA_ID) {
+      ajv.validateSchema(schema, true);
+      return;
+    }
+    if (!validateDefaultMeta(schema)) {
+      throw new Error(`schema is invalid: ${ajv.errorsText(validateDefaultMeta.errors)}`);
+    }
+  } finally {
+    validateDefaultMeta.errors = null;
+    ajv.errors = null;
+  }
+}
 
 export function compileJsonSchemaEngine(schema: object, dialect: ProtocolJsonSchemaDialect, inlineRefs: boolean): PluginJsonSchemaValidator {
+  if (dialect === 'draft-2020-12') {
+    validateDraft2020Schema(schema);
+  }
   const options = {
     allErrors: true, ownProperties: true, strict: false, inlineRefs,
     // Preserve the cold Action compilation budget and the dialect's admission.
     code: { optimize: false },
     strictSchema: dialect === 'draft-2020-12',
-    validateSchema: dialect === 'draft-2020-12',
+    validateSchema: false,
+    ...(dialect === 'draft-2020-12' ? { meta: false } : {}),
   };
   const ajv = dialect === 'draft-2020-12' ? new Ajv2020(options) : new Ajv(options);
   addFormats(ajv, [...SUPPORTED_PLUGIN_JSON_SCHEMA_FORMATS]);
   ajv.addFormat('byte', { type: 'string', validate: isJsonSchemaByteFormat });
-  // Compile the dialect's meta-schema before replacing value-equality keywords.
-  if (dialect === 'draft-2020-12') ajv.getSchema('https://json-schema.org/draft/2020-12/schema');
 
   const { enum: enumKeyword, const: constKeyword, uniqueItems, ...constraints } = protocolJsonSchemaKeywords;
   ajv.removeKeyword('enum');

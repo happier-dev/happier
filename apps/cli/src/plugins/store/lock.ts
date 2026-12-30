@@ -6,7 +6,6 @@ import type { PluginStorePaths } from './paths';
 
 export const MARKETPLACE_SOURCE_REGISTRY_LOCK_NAME = 'marketplace-source-registry.v1.lock';
 export const NPM_REGISTRY_PROFILES_LOCK_NAME = 'npm-registry-profiles.v1.lock';
-export const NPM_REGISTRY_SECRETS_LOCK_NAME = 'npm-registry-secrets.v1.lock';
 export const NPM_REGISTRY_AUTHORITY_LOCK_NAME = 'npm-registry-authority.v1.lock';
 
 export async function withPluginStoreLock<T>(params: Readonly<{

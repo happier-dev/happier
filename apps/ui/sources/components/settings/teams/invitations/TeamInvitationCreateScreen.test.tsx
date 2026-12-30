@@ -5,6 +5,7 @@ import { teamErrorHttpStatusV1 } from '@happier-dev/protocol/teams';
 
 import { collectRenderedTestIds, renderScreen, standardCleanup, teamCapabilitiesFixture, teamInvitationRowFixture, teamSummaryFixture } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { homeGovernanceProjectionFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
 import { installBrowserClipboardBoundary } from '@/dev/testkit/harness/browserClipboardBoundary';
 
 import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
@@ -64,10 +65,11 @@ async function addManagedHome(
     emailDelivery: 'available' | 'unavailable' = 'available',
     linkDelivery: 'available' | 'unavailable' = 'available',
     seats: Readonly<{ manageMembers: boolean; manageOwners: boolean }> | null = null,
+    serverUrl = 'https://home-a.example',
 ): Promise<string> {
     const serverId = await harness.addHome({
         name: 'Home A',
-        serverUrl: 'https://home-a.example',
+        serverUrl,
         accountId: 'account-ada',
         teamsEnabled: true,
         ...(seats ? { plansEnabled: true, paidPlansEnabled: true } : {}),
@@ -116,12 +118,17 @@ afterEach(() => {
 });
 
 describe('TeamInvitationCreateScreen', () => {
+    const terms = { subscriptionId: 'shown-plan', currency: 'usd', monthlyMinor: 2400, dueNowMinor: 1200 };
     it.each([
-        { name: 'shows an owner the seat’s price and takes their yes with the invitation', owner: true, team: {}, asks: { approveSeat: true }, priced: true },
+        { name: 'shows an owner the seat’s price and takes their yes with the invitation', owner: true, team: {}, asks: { approveSeat: true, purchaseShown: JSON.stringify({ ...terms, dueNowMinor: 2400 }) }, priced: true },
+        { name: 'shows the terms for joining later even when a prepaid seat is available today', owner: true,
+            team: { activeMemberCount: 1, nextSeatDueNowMinor: 0, nextSeatBuysSeat: false, nextSeatPurchase: JSON.stringify({ ...terms, dueNowMinor: 0 }) },
+            asks: { approveSeat: true, purchaseShown: JSON.stringify({ ...terms, dueNowMinor: 2400 }) }, priced: true },
         { name: 'lets an admin’s invitation wait for an owner', owner: false, team: {}, asks: {}, priced: false },
         { name: 'takes no yes on a phone, where no price can be shown', owner: true, platform: 'ios' as const, team: {}, asks: {}, priced: false },
         { name: 'takes no yes while the plan is set to end', owner: true, team: { billingActions: {
             portalAvailable: true, cancellationAvailable: false, cancellationPending: false, cancellationScheduled: true } }, asks: {}, priced: false },
+        { name: 'takes no purchase approval on an older Home', owner: true, team: { nextSeatPurchase: 'shown-plan' }, asks: {}, priced: false },
         { name: 'takes no yes in a Team without a paid plan', owner: true, team: { paidSeats: 0 }, asks: {}, priced: false },
     ])('$name', async ({ owner, platform = 'web' as const, team, asks, priced }) => {
         const previousPlatform = Platform.OS;
@@ -130,7 +137,7 @@ describe('TeamInvitationCreateScreen', () => {
             const serverId = await addManagedHome('available', 'available', { manageMembers: true, manageOwners: owner });
             harness.answer(serverId, '/v1/teams/billing/seats', { body: {
                 freeSeats: 0, paidSeats: 2, activeMemberCount: 2, activeGuestCount: 0, nextSeatDueNowMinor: 1200,
-                monthlyPrice: { amountMinor: 2400, currency: 'usd' },
+                monthlyPrice: { amountMinor: 2400, currency: 'usd' }, nextSeatPurchase: JSON.stringify(terms),
                 checkoutAvailable: true, autoApproveSeats: false, pendingRequests: [], ...team,
             } });
             harness.answer(serverId, INVITATION_CREATE_PATH, { body: { invitation: teamInvitationRowFixture(), joinUrl: 'https://app.example/join#t' } });
@@ -142,8 +149,9 @@ describe('TeamInvitationCreateScreen', () => {
             expect(screen.getTextContent().includes('teams.billing.invitedSeat')).toBe(priced);
             await screen.pressByTestIdAsync('team-invite-submit');
             await vi.waitFor(() => expect(harness.requestsFor(INVITATION_CREATE_PATH)).toHaveLength(1));
-            const { approveSeat } = harness.requestsFor(INVITATION_CREATE_PATH)[0]!.input as { approveSeat?: true };
-            expect(approveSeat === undefined ? {} : { approveSeat }).toEqual(asks);
+            const { approveSeat, purchaseShown } = harness.requestsFor(INVITATION_CREATE_PATH)[0]!.input as
+                { approveSeat?: true; purchaseShown?: string };
+            expect({ approveSeat, purchaseShown }).toEqual(asks);
         } finally {
             Platform.OS = previousPlatform;
         }
@@ -176,12 +184,11 @@ describe('TeamInvitationCreateScreen', () => {
         const open = vi.fn();
         vi.stubGlobal('open', open);
         try {
-            const serverId = await addManagedHome();
-            harness.answer(serverId, TEAM_GET_PATH, {
-                body: teamSummaryFixture({
-                    capabilities: teamCapabilitiesFixture({ manageInvitations: true, manageOwners: true }),
-                }),
-            });
+            const serverId = await addManagedHome('available', 'available', { manageMembers: true, manageOwners: true });
+            harness.answer(serverId, '/v1/teams/billing/seats', { body: {
+                freeSeats: 3, paidSeats: 0, activeMemberCount: 3, activeGuestCount: 0,
+                checkoutAvailable: true, autoApproveSeats: false, pendingRequests: [], monthlyPrice: null,
+            } });
             harness.answer(serverId, INVITATION_CREATE_PATH, {
                 status: teamErrorHttpStatusV1('team_seats_required'),
                 body: { error: 'team_seats_required', details: { current: 3, free: 3 } },
@@ -221,6 +228,33 @@ describe('TeamInvitationCreateScreen', () => {
         } finally {
             Platform.OS = previousPlatform;
             vi.unstubAllGlobals();
+        }
+    });
+
+    it.each([4, 5])('keeps the guest-limit refusal in the invitation when a paid Team with %i active guests has no guest place left', async (activeGuests) => {
+        const previousPlatform = Platform.OS;
+        Platform.OS = 'web';
+        try {
+            const serverId = await addManagedHome('available', 'available', { manageMembers: true, manageOwners: true });
+            harness.answer(serverId, '/v1/teams/billing/seats', { body: {
+                freeSeats: 0, paidSeats: 1, activeMemberCount: activeGuests + 1, activeGuestCount: activeGuests,
+                checkoutAvailable: false, autoApproveSeats: false, pendingRequests: [],
+                monthlyPrice: { amountMinor: 2400, currency: 'usd' },
+            } });
+            harness.answer(serverId, INVITATION_CREATE_PATH, {
+                status: teamErrorHttpStatusV1('team_seats_required'),
+                body: { error: 'team_seats_required', details: { current: 5, free: 5 } },
+            });
+            const screen = await renderCreateScreen(serverId);
+            await waitForTestId(screen, 'team-invite-submit');
+            await screen.pressByTestIdAsync('team-invite-role:guest');
+            await screen.pressByTestIdAsync('team-invite-submit');
+            await waitForTestId(screen, 'team-invite-status');
+            expect(harness.requestsFor(INVITATION_CREATE_PATH)[0]?.input).toMatchObject({ role: 'guest' });
+            expect(harness.requestsFor('/v1/teams/billing/seats')).toHaveLength(1);
+            expect(screen.findByTestId('team-invite-checkout')).toBeNull();
+        } finally {
+            Platform.OS = previousPlatform;
         }
     });
 
@@ -365,6 +399,40 @@ describe('TeamInvitationCreateScreen', () => {
 
         await screen.pressByTestIdAsync('team-invite-submit');
         expect(harness.requestsFor(INVITATION_CREATE_PATH)).toHaveLength(0);
+    });
+
+    it('leads a Home owner to the Home’s addresses when no link can be made', async () => {
+        const serverId = await addManagedHome('unavailable', 'unavailable', null, 'http://127.0.0.1:3005');
+        harness.answer(serverId, '/v1/home/governance/get', { body: homeGovernanceProjectionFixture({
+            viewer: { accountId: 'account-ada', homeRole: 'owner', status: 'active' },
+        }) });
+
+        const screen = await renderCreateScreen(serverId);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('homeGovernance.overviewPage.setUpReach'));
+
+        const text = screen.getTextContent();
+        expect(text.split('teams.invitations.linkUnavailableRow')).toHaveLength(2);
+        expect(text.split('homeGovernance.overviewPage.noAddressBody')).toHaveLength(2);
+        // The owner is not told to ask an administrator.
+        expect(text).not.toContain('teams.invitations.linkUnavailableBody');
+        await act(async () => {
+            screen.findAll((node) => node.props.accessibilityLabel === 'homeGovernance.overviewPage.setUpReach'
+                && typeof node.props.onPress === 'function').at(-1)!.props.onPress();
+        });
+        expect(routerPush).toHaveBeenCalledExactlyOnceWith(`/settings/home/${serverId}/reach`);
+    });
+
+    it.each([
+        ['http://127.0.0.1:3005', true],
+        ['https://home-a.example', false],
+    ])('warns before inviting when only this computer reaches the Home by its address: %s', async (serverUrl, warned) => {
+        const serverId = await addManagedHome('available', 'available', null, serverUrl);
+
+        const screen = await renderCreateScreen(serverId);
+        await waitForTestId(screen, 'team-invite-delivery:email');
+
+        expect(collectRenderedTestIds(screen.tree.toJSON()).includes('team-invite-no-public-address')).toBe(warned);
+        expect(screen.getTextContent().includes('homeGovernance.overviewPage.noAddressBody')).toBe(warned);
     });
 
     it('says why Email is absent when this Home answered that it cannot mail', async () => {

@@ -6,6 +6,11 @@ import { readNewSessionDraftFromRepository } from '@/components/sessions/compose
 import { resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { Modal } from '@/modal';
+import { clearShowcaseSeenVersion, getShowcaseSeenVersion } from '@/onboarding/showcase/storage';
+import { openOnboardingTour } from '@/onboarding/showcase/openOnboardingTour';
+import { clearPendingSetupIntent, getPendingSetupIntent } from '@/sync/domains/pending/pendingSetupIntent';
+import { useAskHappierOpener } from './useAskHappierOffer';
 import {
   isAskHappierStatusOfferState,
   startAskHappier,
@@ -15,7 +20,19 @@ const boundary = vi.hoisted(() => ({
   push: vi.fn(),
   confirm: vi.fn(async () => true),
   alertAsync: vi.fn(async () => undefined),
+  rejectTourChunk: false,
 }));
+vi.mock('@/components/ui/performance/retryableLazy', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/components/ui/performance/retryableLazy')>();
+  const retryableLazy: typeof actual.retryableLazy = (load) => actual.retryableLazy(() => {
+    if (boundary.rejectTourChunk) {
+      boundary.rejectTourChunk = false;
+      return Promise.reject(new Error('Tour chunk unavailable'));
+    }
+    return load();
+  });
+  return { ...actual, retryableLazy };
+});
 vi.mock('expo-router', async () => {
   const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
   return createExpoRouterMock({ router: { push: boundary.push } }).module;
@@ -32,6 +49,9 @@ let home:
   | undefined;
 afterEach(async () => {
   standardCleanup();
+  clearPendingSetupIntent();
+  clearShowcaseSeenVersion();
+  vi.mocked(Modal.show).mockClear();
   await home?.dispose();
   home = undefined;
   resetSessionDraftRepositoryForTests();
@@ -60,6 +80,48 @@ async function prepareUnavailableGuide() {
 }
 
 describe('Ask Happier entry owner', () => {
+  it('lets the person retry a rejected tour load without consuming the Home entry', async () => {
+    boundary.rejectTourChunk = true;
+    boundary.confirm.mockResolvedValueOnce(false);
+    await openOnboardingTour(async () => {});
+    expect(Modal.show).not.toHaveBeenCalled();
+    expect(getShowcaseSeenVersion()).toBeNull();
+
+    await openOnboardingTour(async () => {});
+    expect(Modal.show).toHaveBeenCalledTimes(1);
+    expect(getShowcaseSeenVersion()).toBeTruthy();
+  });
+
+  it('opens one ordinary signed-in draft from the tour without saving an auth intent', async () => {
+    const catalog = createPromptLibraryCatalogBoundary();
+    home = await createPlainArtifactHomeFixture('https://ask-happier-tour.test', {
+      handleRequest: async (path, init) => await catalog.handle(path, init)
+        ?? (path === '/v2/account/settings' ? Response.json({ version: 1, content: { t: 'plain', v: {} } }) : null),
+    });
+    boundary.confirm.mockResolvedValue(true);
+    await home.hydrateAccountSettings();
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected admitted Account');
+    const mounted = await renderHook(() => useMountedActionExecution(lifetime.scope));
+    await expect.poll(() => mounted.getCurrent().ready).toBe(true);
+    const askHappier = await renderHook(useAskHappierOpener);
+    let result: ReturnType<ReturnType<typeof useAskHappierOpener>> | undefined;
+    await openOnboardingTour(() => {
+      result = askHappier.getCurrent()();
+      return result;
+    });
+    expect(Modal.show).toHaveBeenCalledTimes(1);
+    expect(getShowcaseSeenVersion()).toBeTruthy();
+    const props = vi.mocked(Modal.show).mock.calls[0]?.[0].props as { onAskHappier: () => void };
+    props.onAskHappier();
+    if (result) expect(await result).toMatchObject({ kind: 'opened' });
+    await expect.poll(() => boundary.push.mock.calls.length).toBe(1);
+    const route = boundary.push.mock.calls[0]?.[0] as { params: { draftId: string } };
+    expect(readNewSessionDraftFromRepository({ scope: lifetime.scope, draftId: route.params.draftId }))
+      .toMatchObject({ sessionName: 'Happier', input: '' });
+    expect(getPendingSetupIntent()).toBeNull();
+  });
+
   it('offers the explicit blank bot when the guide cannot be prepared and opens it only on that choice', async () => {
     const { lifetime, executeAction } = await prepareUnavailableGuide();
     boundary.confirm.mockResolvedValueOnce(false);

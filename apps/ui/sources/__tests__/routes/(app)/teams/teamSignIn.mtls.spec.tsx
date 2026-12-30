@@ -63,7 +63,10 @@ vi.mock('@/components/teams/entry/teamSignInHome', () => ({
 }));
 
 vi.mock('@/sync/domains/scope/useServerCredentialAccountScopes', () => ({
-    useServerCredentialAccountScopeResolution: () => boundary.scopeResolution,
+    useServerCredentialAccountScopeDisplayBinding: () => ({
+        resolution: boundary.scopeResolution,
+        displayBinding: boundary.scopeResolution.kind === 'bound' ? { scope: boundary.scopeResolution.scope } : null,
+    }),
 }));
 
 // Only the continuation custody calls this route performs are replaced. The rest of

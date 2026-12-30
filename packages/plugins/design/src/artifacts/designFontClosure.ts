@@ -2,24 +2,25 @@ import valueParser from 'postcss-value-parser';
 
 import { parseDesignStylesheet, type DesignLayerTreeV1 } from './designMarkup.js';
 import type { DesignPackageFontFaceV1 } from './designPackageV1.js';
+import type { DesignTokenModeV1 } from './designSystemV1.js';
 
 function familyName(value: string): string {
     return value.trim().replace(/\s+/gu, ' ').toLowerCase();
 }
 
 function fontShorthandFamilies(nodes: valueParser.Node[]): valueParser.Node[] {
+    const slash = nodes.findIndex(node => node.type === 'div' && node.value === '/');
+    if (slash !== -1) {
+        const lineHeight = nodes.findIndex((node, index) => index > slash && node.type !== 'space' && node.type !== 'comment');
+        return nodes.slice(lineHeight + 1);
+    }
     const size = nodes.findIndex(node => {
         if (node.type !== 'word') return node.type === 'function' && /^(?:calc|min|max|clamp)$/iu.test(node.value);
         const dimension = valueParser.unit(node.value);
-        return Boolean(dimension && dimension.unit)
-            || /^(?:(?:xx?-)?small|medium|(?:xxx?-)?large|smaller|larger|0)$/iu.test(node.value);
+        return Boolean(dimension && dimension.unit && !/^(?:deg|grad|rad|turn)$/iu.test(dimension.unit))
+            || /^(?:(?:xx?-)?(?:small|large)|medium|smaller|larger|0)$/iu.test(node.value);
     });
-    if (size === -1) return nodes;
-    const afterSize = nodes.slice(size + 1);
-    const slash = afterSize.findIndex(node => node.type !== 'space' && node.type !== 'comment');
-    if (afterSize[slash]?.type !== 'div' || afterSize[slash].value !== '/') return afterSize;
-    const lineHeight = afterSize.findIndex((node, index) => index > slash && node.type !== 'space' && node.type !== 'comment');
-    return afterSize.slice(lineHeight + 1);
+    return nodes.slice(size + 1);
 }
 
 type FontScene = Readonly<{
@@ -27,6 +28,10 @@ type FontScene = Readonly<{
     styles?: Readonly<Record<string, string>>;
     stylesheet?: string;
 }>;
+
+export function designFrameFontTokens(modeId: string | undefined, modes: readonly DesignTokenModeV1[]) {
+    return (modeId === undefined ? modes : modes.filter(mode => mode.id === modeId)).map(mode => mode.tokens);
+}
 
 /** Project the packaged faces used by the retained scene, including CSS shorthand, tokens and SVG text. */
 export function collectDesignFontFaces(

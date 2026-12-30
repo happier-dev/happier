@@ -127,14 +127,14 @@ async function withPublishedAccountDaemon(run: (fixture: Readonly<{
   credentials: Readonly<{ token: string; encryption: null; credentialProvenance: 'stored_session' }>;
   serverId: string;
   serverApiUrl: string;
-  daemonTarget: Readonly<{ pid: number; httpPort: number; controlToken: string; machineId: string; accountId: string }>;
+  daemonTarget: Readonly<{ pid: number; httpPort: number; startedWithCliVersion: string; controlToken: string; machineId: string; accountId: string }>;
   withdrawPublication(): Promise<void>;
 }>) => Promise<void>): Promise<void> {
   if (!patActionEndpoint) throw new Error('Expected the existing Home HTTP fixture');
   const taskDir = await mkdtemp(join(tmpdir(), 'happier-captured-account-daemon-'));
   const originalHomeDir = process.env.HAPPIER_HOME_DIR;
   const serverId = 'cloud';
-  const daemonTarget = { pid: process.pid, httpPort: Number(new URL(patActionEndpoint).port),
+  const daemonTarget = { pid: process.pid, httpPort: Number(new URL(patActionEndpoint).port), startedWithCliVersion: 'test',
     controlToken: testDaemonControlToken, machineId: 'machine-local', accountId: 'account-1' };
   const statePath = join(taskDir, 'servers', serverId, 'daemon.state.json');
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
@@ -146,7 +146,7 @@ async function withPublishedAccountDaemon(run: (fixture: Readonly<{
     await mkdir(join(taskDir, 'servers', serverId), { recursive: true });
     // OS publication is the mocked boundary; the actual reader consumes the
     // captured Account/Machine pair rather than a synthesized reader result.
-    await writeFile(statePath, JSON.stringify({ ...daemonTarget, startedAt: Date.now(), startedWithCliVersion: 'test' }), 'utf8');
+    await writeFile(statePath, JSON.stringify({ ...daemonTarget, startedAt: Date.now() }), 'utf8');
     process.env.HAPPIER_HOME_DIR = taskDir;
     reloadConfiguration();
     await updateMachineRegistration(() => ({ machineId: daemonTarget.machineId,

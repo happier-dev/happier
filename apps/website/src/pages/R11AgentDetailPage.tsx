@@ -1,10 +1,11 @@
 import { AGENTS, setupLinkFor, type AgentRecord, type ConnectedServiceId } from '../data/agents';
 import { DOCS_URL } from '../data/downloads';
-import { InstallCommand } from '../components/InstallCommand';
+import { R11GetHappier } from '../r11/components/R11GetHappier';
 import { Island } from '../islands';
 import { R11Layout } from '../r11/components/R11Layout';
 import { R11AgentsIsland } from '../r11/components/R11AgentsIsland';
 import { heroFigureHTML } from '../r11/editorialRenderer';
+import pocketHTML from '../r11/scenes/agent-class/pocket.js';
 
 /** The hero capture's live session list (Working and Sessions in the sidebar), in home.hero's 2880 x 1800 pixels. */
 const HERO_PHONE_CROP = [444, 768, 576, 576];
@@ -63,49 +64,45 @@ export function R11AgentDetailPage({ agent }: { agent: AgentRecord }) {
             cap: `Run ${agent.name} (${agent.vendor}) on your own machine and follow the live session from desktop, browser, or phone.`,
         },
         { palette: 'daybreak' },
-    );
+    ).replaceAll('loading="eager"', 'loading="lazy"').replaceAll('fetchpriority="high"', '');
 
     return (
         <R11Layout activeSlug="agents" mood="warm">
             <link rel="stylesheet" href="/r11/styles/editorial.css" />
-            <div className="ed" id="main" data-r11-agents="">
-                <header className="ed-hero ed-hero--split">
+            <link rel="stylesheet" href="/r11/styles/shared/scenes.css" />
+            <link rel="stylesheet" href="/r11/styles/shared/agent-class.css" />
+            <div className="ed ed--scenes ed--agent-class" id="main" data-r11-agents="">
+                <header className="ed-hero ed-hero--center">
                     <div className="wrap">
-                        <div className="ed-hero__words" data-quiet="">
+                        <div className="ed-hero__words ed-hero__words--center" data-quiet="">
                             <p className="ed-crumb">
                                 <canvas data-mark={markId} data-size={24} aria-hidden="true" />
                                 <a href="/agents">Agents</a>
                                 <span aria-hidden="true">/</span>
                                 <b>{agent.name}</b>
                             </p>
-                            <div className="ed-hero__split">
-                                <h1>{agent.h1}</h1>
-                                <div>
-                                    <p className="ed-hero__lede">{agent.standfirst}</p>
-                                    <div className="ed-acts">
-                                        <div className="cmd cmd--primary">
-                                            <b>$</b>
-                                            <span>{cmd}</span>
-                                            <button type="button" data-copy={cmd} aria-label={`Copy ${cmd}`}>
-                                                <span className="label">Copy</span>
-                                            </button>
-                                        </div>
-                                        <button type="button" className="btn btn--ghost" data-open-waitlist={`agent-${agent.slug}`}>
-                                            Join 0.3 Alpha
-                                        </button>
-                                    </div>
+                            <h1>{agent.h1}</h1>
+                            <p className="ed-hero__lede">{agent.standfirst}</p>
+                            <div className="ed-acts">
+                                <div className="cmd cmd--primary">
+                                    <b>$</b>
+                                    <span>{cmd}</span>
+                                    <button type="button" data-copy={cmd} aria-label={`Copy ${cmd}`}>
+                                        <span className="label">Copy</span>
+                                    </button>
                                 </div>
+                                <button type="button" className="btn btn--ghost" data-open-waitlist={`agent-${agent.slug}`}>
+                                    Join 0.3 Alpha
+                                </button>
                             </div>
                         </div>
-
-                        <div style={{ display: 'contents' }} dangerouslySetInnerHTML={{ __html: heroFig }} />
                     </div>
+                    <div className="ed-hero__scene" data-scene="pocket" dangerouslySetInnerHTML={{ __html: pocketHTML(agent.slug) }} />
                 </header>
 
                 <section className="ed-sec ed-sec--benefits" aria-label={`How Happier runs ${agent.name}`}>
                     <div className="wrap">
                         <div className="ed-head" data-quiet="">
-                            <p className="ed-eyebrow">VERIFIED RUNNER DETAILS</p>
                             <h2>How Happier runs {agent.name} on your machine.</h2>
                         </div>
                         <ul className="ed-bn" style={{ '--bn-cols': 3 } as React.CSSProperties} data-quiet="">
@@ -156,17 +153,17 @@ export function R11AgentDetailPage({ agent }: { agent: AgentRecord }) {
                 <section className="ed-sec" id="details" aria-labelledby="agent-lead-h">
                     <div className="wrap">
                         <div className="ed-head" data-quiet="">
-                            <p className="ed-eyebrow">{agent.vendor.toUpperCase()} · {agent.binary.toUpperCase()}</p>
                             <h2 id="agent-lead-h">What happens when you start {agent.name} in Happier.</h2>
+                            <p className="ed-lede">Made by {agent.vendor}. On your computer its command is <code className="mono">{agent.binary}</code>.</p>
                         </div>
-                        <div style={{ maxWidth: '72ch', display: 'grid', gap: 18, fontSize: 17, lineHeight: 1.65, color: 'var(--fg-2)' }}>
+                        <div className="ac-text">
                             {agent.lead.map((para, idx) => (
                                 <p key={idx}>
                                     <Ticks text={para} />
                                 </p>
                             ))}
                         </div>
-                        <div className="ed-acts" style={{ marginTop: 28 }}>
+                        <div className="ed-acts ac-links">
                             <a className="btn btn--ghost" href={docsUrl} target="_blank" rel="noreferrer">
                                 Read Happier’s {agent.name} guide →
                             </a>
@@ -176,13 +173,13 @@ export function R11AgentDetailPage({ agent }: { agent: AgentRecord }) {
                                 </a>
                             ) : null}
                         </div>
+                        <div className="ac-window" dangerouslySetInnerHTML={{ __html: heroFig }} />
                     </div>
                 </section>
 
                 <section className="ed-sec ed-sec--gets" aria-labelledby="agent-03-h">
                     <div className="wrap">
                         <div className="ed-head" data-quiet="">
-                            <p className="ed-eyebrow">HAPPIER 0.3 CAPABILITIES</p>
                             <h2 id="agent-03-h">Everything {agent.name} unlocks inside Happier 0.3.</h2>
                         </div>
                         <ol className="ed-gets__list" data-quiet="">
@@ -213,7 +210,6 @@ export function R11AgentDetailPage({ agent }: { agent: AgentRecord }) {
                     <section className="ed-sec ed-sec--faq" id="faq" aria-labelledby="agent-faq-h">
                         <div className="wrap ed-faq">
                             <div className="ed-faq__head" data-quiet="">
-                                <p className="ed-eyebrow">FAQ</p>
                                 <h2 id="agent-faq-h">Questions about {agent.name} in Happier</h2>
                             </div>
                             <div className="ed-faq__list">
@@ -237,14 +233,14 @@ export function R11AgentDetailPage({ agent }: { agent: AgentRecord }) {
                     </section>
                 ) : null}
 
-                <section className="ed-sec" style={{ paddingBottom: 88 }} aria-label="Install and explore other agents">
+                <section className="ed-sec" style={{ paddingBottom: 88 }} aria-label="Get Happier and explore other agents">
                     <div className="wrap">
                         <div style={{ textAlign: 'center', marginBottom: 48 }}>
-                            <h2 style={{ fontSize: 'var(--fs-stop)', marginBottom: 16 }}>
+                            <h2 style={{ fontSize: 'var(--t1)', marginBottom: 24 }}>
                                 Ready to run {agent.name} from anywhere?
                             </h2>
                             <div style={{ display: 'flex', justifyContent: 'center' }}>
-                                <Island name="install-command" component={InstallCommand} />
+                                <R11GetHappier waitlist={`agent-${agent.slug}`} />
                             </div>
                         </div>
                         <div style={{ borderTop: '1px solid var(--line)', paddingTop: 28, display: 'flex', flexWrap: 'wrap', gap: '10px 20px', alignItems: 'center', justifyContent: 'center' }}>

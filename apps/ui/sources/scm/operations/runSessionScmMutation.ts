@@ -5,11 +5,12 @@ import { reportSessionScmOperation, reportWorkspaceScmOperation } from '@/scm/op
 import { getScmUserFacingError } from '@/scm/operations/userFacingErrors';
 import { withSessionProjectScmOperationLock, withWorkspaceScmOperationLock } from '@/scm/operations/withOperationLock';
 import { isScmActionNotRun, readUiScmActionFailure } from '@/sync/ops/scm/scmActionInvocation';
-import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { sessionScmRepositoryRemoveIndexLock } from '@/sync/ops/sessionScm';
 import { machineScmRepositoryRemoveIndexLock } from '@/sync/ops/scm/machineScm';
 import type { ScmProjectOperationKind } from '@/sync/runtime/orchestration/projectManager';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
+import { storage } from '@/sync/domains/state/storageStore';
 
 export type ScmMutationResponse = Readonly<{ success: boolean; error?: string; stderr?: string; errorCode?: ScmOperationErrorCode | string; outcome?: ScmOperationOutcome; commitSha?: string; declined?: true; awaitingApproval?: true }>;
 type ScmMutationFailureResponse = Readonly<{ success: false; error: string; errorCode: ScmOperationErrorCode; outcome: ScmOperationOutcome }>;
@@ -61,8 +62,20 @@ export async function runSessionScmMutation<T extends ScmMutationResponse>(input
     return runScmMutation(input);
 }
 
+/** Resolve the status reader's result for a mutation that needs to report reconciliation failure. */
+export async function refreshWorkspaceScmAfterMutation(scope: WorkspaceScopeBase, refresh: () => Promise<void>): Promise<void> {
+    await refresh();
+    // The status reader publishes its refusal beside the retained snapshot.
+    const error = storage.getState().getWorkspaceScmSnapshotError(scope);
+    if (error) throw error.failure ? createActionExecuteFailureError(error.failure) : new Error(error.message);
+}
+
 export async function runWorkspaceScmMutation<T extends ScmMutationResponse>(input: WorkspaceScmMutationInput<T>): Promise<RunSessionScmMutationResult<T>> {
-    return runScmMutation(input);
+    const refresh = input.refreshAfterMutation;
+    return runScmMutation({
+        ...input,
+        refreshAfterMutation: refresh ? () => refreshWorkspaceScmAfterMutation(input.scope, refresh) : undefined,
+    });
 }
 
 async function runScmMutation<T extends ScmMutationResponse>(input: SessionScmMutationInput<T> | WorkspaceScmMutationInput<T>): Promise<RunSessionScmMutationResult<T>> {

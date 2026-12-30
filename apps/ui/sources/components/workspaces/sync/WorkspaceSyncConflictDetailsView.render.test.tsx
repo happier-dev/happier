@@ -9,7 +9,7 @@ import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/m
 
 import { createCapturingLegendListMock, pressTestInstance, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createWorkspaceSyncHarness, createWorkspaceSyncRelationshipsListFixture } from '@/dev/testkit/harness/workspaceSyncHarness';
-import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { applyProjectAccountRowsFixture, createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createWorkspaceSyncStatusWatchBoundary } from '@/dev/testkit/harness/workspaceSyncStatusWatchBoundary';
 
 const statusWatches = createWorkspaceSyncStatusWatchBoundary();
@@ -745,6 +745,45 @@ describe('workspace conflict comparison', () => {
             expect(current.readCurrentUiContext()!.commands).toEqual([]);
             for (const retiredAddress of retiredAddresses) expect(current.resolveCurrentUiCommand(retiredAddress)).toBeNull();
         } finally { await screen.unmount(); publishAppliedActiveServerSnapshot(previousApplied, previousAvailable); }
+    });
+
+    it('distinguishes same-named folders in the link summary', async () => {
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { createProjectAccountRowsSync } = await import('@/sync/engine/projects/projectAccountRowsSync');
+        const { createApiProjectAccountRowsTransport } = await import('@/sync/api/account/apiProjectAccountRows');
+        const { createProjectAccountRowCipherV1 } = await import('@happier-dev/protocol/projects/projectAccountRowCipherV1');
+        const { admitAccountWritePolicy } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+        const seeded = storage.getState().projectAccountRows!;
+        const workspaceRefs = seeded.workspaceRefs.map(ref => ({
+            ...ref, machineId: 'machine-a', rootPath: ref.id === 'hub' ? '/tmp/sync-source/plain' : '/tmp/sync-target/plain',
+        }));
+        const census = createPlainProjectAccountRowListFixture({ workspaceRefs, relationships: seeded.relationships });
+        const owner = createProjectAccountRowsSync({
+            scope: seeded.scope,
+            transport: createApiProjectAccountRowsTransport({ request: async () => Response.json(census) }),
+            cipher: createProjectAccountRowCipherV1({ mode: 'plain', writePolicy: admitAccountWritePolicy({
+                mode: 'plain', accountScopedWriteV2At: null,
+            }), material: null, randomBytes: length => new Uint8Array(length) }),
+            isCurrent: () => true,
+            apply: (...args) => storage.getState().applyProjectAccountRowsForScope(seeded.scope, ...args),
+        });
+        await owner.refresh();
+        machineRpc.mockImplementation(async ({ method }) => {
+            if (method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST) return createWorkspaceSyncRelationshipsListFixture([]);
+            if (method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICTS_LIST) return {
+                status: 'page', relationshipId: 'link-1', totalCount: 0, nextCursor: null, conflicts: [],
+            };
+            throw new Error(`Unexpected RPC ${method}`);
+        });
+        const screen = await renderScreen(<WorkspaceSyncConflictDetailsView resource={{
+            kind: 'workspaceSyncConflicts', hubWorkspaceRefId: 'hub', workspaceRefId: 'spoke',
+            controllerMachineId: 'machine-a', serverId: workspace.serverId,
+        }} />);
+        try {
+            expect(screen.getTextContent()).toContain('/tmp/sync-source/plain ↔ /tmp/sync-target/plain');
+        } finally {
+            await screen.unmount();
+        }
     });
 
 });

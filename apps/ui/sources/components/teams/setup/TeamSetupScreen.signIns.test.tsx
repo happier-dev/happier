@@ -226,7 +226,7 @@ async function openColdSetup(machineId: string, statusAnswered: Promise<void> = 
     const open = OpenProjectInputV1Schema.parse(input);
     opens.push(open);
     if (open.source.kind === 'source' && open.source.id === options.refuse) {
-      return { kind: 'refused', code: 'destination_exists' };
+      return { kind: 'refused', code: 'destination_exists', effectAttempted: false };
     }
     const rootPath = open.materialization.kind === 'clone'
       ? `${open.materialization.destinationParentPath}/${open.materialization.destinationDirectoryName}` : '/Users/tester/src/frontend';
@@ -521,6 +521,8 @@ it('returns from a partial run to the same review and lets the member exclude th
       expect(screen.findByTestId('team-setup-partial')).not.toBeNull();
       expect(screen.findByTestId('team-setup-repository-start:team/frontend')).not.toBeNull();
     });
+    expect(screen.getTextContent()).toContain(t('projects.open.destinationExists'));
+    expect(screen.getTextContent()).toContain(t('projects.open.destinationExistsHint'));
     const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
     const checkout = (sourceId: string, rootPath: string): WorkspaceRefV1 => ({
       id: `checkout-${opens.findIndex(open => open.source.kind === 'source' && open.source.id === sourceId) + 1}`,

@@ -27,11 +27,12 @@ import { alertPluginActionFailure } from '@/components/plugins/actions/openPlugi
 import { presentActionExecutionResult } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
 import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
+import { readPressedStartAnchor } from '@/components/workflows/run/useWorkflowPressedStart';
 import { dispatchBoardTaskTransition, readBoardTaskTransitionAction } from '../model/boardTaskActions';
 import { BoardTaskRefreshContext } from '../model/useBoardTaskItems';
 
 import type { BoardCard, BoardCardBody } from '../model/boardCards';
-import type { BoardCardAction, BoardCardSecondaryAction } from '../model/boardCardOpenTarget';
+import type { BoardCardActionHandler, BoardCardSecondaryAction } from '../model/boardCardOpenTarget';
 
 /** Board domain facts and controls, bound to the existing shared card and widget-frame anatomy. */
 
@@ -205,7 +206,7 @@ export const BoardCardBodyContent = React.memo(function BoardCardBodyContent(pro
 /** Native task controls or the card's secondary Run/Review action; `null` when it has none. */
 export function BoardCardActionButton(props: Readonly<{
     card: BoardCard;
-    onAction?: (card: BoardCard, action: BoardCardAction) => void;
+    onAction?: BoardCardActionHandler;
     /** A carry owns interaction without changing the card's measured footprint. */
     disabled?: boolean;
 }>) {
@@ -222,7 +223,8 @@ export function BoardCardActionButton(props: Readonly<{
         <RoundButton testID={`board-card:${card.key}:${action}`} size="small" display="secondary"
             disabled={props.disabled}
             title={action === 'run' ? t('workflows.destination.rowMenu.runNow') : t('workflows.run.review')}
-            onPress={() => onAction(card, action)} />
+            {...(action === 'run' ? { action: async (event: unknown) => onAction(card, action, readPressedStartAnchor(event)) }
+                : { onPress: () => onAction(card, action) })} />
     </View>;
 }
 
@@ -240,7 +242,7 @@ function BoardTaskSessionButton(props: Readonly<{ cardKey: string; serverId: str
 }
 
 /** Transient invocation state only; live task facts stay with the public reader. */
-function BoardTaskCardActions(props: Readonly<{ card: BoardCard; onAction?: (card: BoardCard, action: BoardCardAction) => void; disabled?: boolean }>) {
+function BoardTaskCardActions(props: Readonly<{ card: BoardCard; onAction?: BoardCardActionHandler; disabled?: boolean }>) {
     const refreshTaskItems = React.useContext(BoardTaskRefreshContext);
     const readCurrentView = useAppShellPluginUiProjectionReader();
     const selected = useAppShellPluginUiProjection(view => ({
@@ -306,7 +308,7 @@ export const BoardCardView = React.memo(function BoardCardView(props: Readonly<{
     lifted?: boolean;
     /** The enclosing status group already states this fact; accessibility keeps the exact word. */
     showStatusWord?: boolean;
-    onAction?: (card: BoardCard, action: BoardCardAction) => void;
+    onAction?: BoardCardActionHandler;
     /** A carry owns interaction without changing the card's measured footprint. */
     actionsDisabled?: boolean;
     /**

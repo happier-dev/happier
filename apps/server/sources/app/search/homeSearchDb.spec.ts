@@ -48,6 +48,22 @@ describe('Home search FTS5 owner', () => {
         }
     }, 60_000);
 
+    it.runIf(process.platform === 'win32' && !process.versions.bun)('searches and reopens at a long native Windows path', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-home-search-long-'));
+        const dataDir = join(root, 'a'.repeat(270 - root.length - 1));
+        try {
+            const db = await openHomeSearchDb({ dataDir });
+            db.upsert({ id: 'm-1', sessionId: 's-1', seq: 1, createdAtMs: 1, role: 'user', text: 'kept beyond the limit' });
+            expect(db.search({ query: 'beyond' })).toHaveLength(1);
+            db.close();
+            const reopened = await openHomeSearchDb({ dataDir });
+            expect(reopened.search({ query: 'beyond' })).toHaveLength(1);
+            reopened.close();
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
     it('indexes Unicode and code identifiers and returns snippets across reopen', async () => {
         const root = await mkdtemp(join(tmpdir(), 'happier-home-search-'));
         const db = await openHomeSearchDb({ dbPath: join(root, 'derived', 'search.sqlite') });

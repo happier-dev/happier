@@ -3,9 +3,10 @@ import { z } from '../../zodRuntimePolicy.js';
 import { SessionManagerV1Schema, SessionManagedSessionsV1Schema } from '../follow/sessionManagerV1.js';
 import { SessionOriginKindV1Schema } from '../creation/sessionCreateOriginV1.js';
 import { SessionDiscussionParticipantV1Schema } from '../creation/sessionDiscussionParticipantV1.js';
+import { NonBlankOpaqueIdentifierSchema } from '../../strings/opaqueIdentifier.js';
 import { ExecutionRunIdSchema } from '../idsV1.js';
 import { SessionStatusProgressV1Schema, SessionTaskProgressV1Schema } from '../work/state/sessionWorkStatePrimary.js';
-import { SessionTurnProgressV1Schema } from '../state/valueSchemas/turnProgress.js';
+import { AgentSessionRuntimeRetryV1Schema } from '../../runtime/agentSessionRuntimeRetryV1.js';
 import { SessionRuntimeScheduledWakeOutcomeSchema } from '../runtime/activity/sessionRuntimeActivity.js';
 
 import {
@@ -29,7 +30,13 @@ import {
 export const SESSION_AWARENESS_PROJECTION_VERSION_V1 = 1 as const;
 
 /** Optional presentation detail; unknown details leave the generic runtime state usable. */
-export const SessionRuntimeWorkStatusV1Schema = lazyZodSchema(() => z.literal('waiting_for_startup_lock'));
+export const SessionRuntimeWorkStatusV1Schema = lazyZodSchema(() => z.union([
+  z.literal('waiting_for_startup_lock'),
+  z.strictObject({
+    kind: z.literal('waiting_for_mcp_servers'),
+    serverNames: z.array(NonBlankOpaqueIdentifierSchema).check(z.minLength(1)),
+  }),
+]));
 export type SessionRuntimeWorkStatusV1 = z.infer<typeof SessionRuntimeWorkStatusV1Schema>;
 
 export function readSessionRuntimeWorkStatusV1(agentState: unknown): SessionRuntimeWorkStatusV1 | null {
@@ -37,6 +44,13 @@ export function readSessionRuntimeWorkStatusV1(agentState: unknown): SessionRunt
   const status = SessionRuntimeWorkStatusV1Schema.safeParse(Reflect.get(agentState, 'workStatus'));
   return status.success ? status.data : null;
 }
+
+export const SessionPeerWakePayerV1Schema = lazyZodSchema(() => z.enum(['team_connection', 'owner_account']));
+export const SessionPeerWakeV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ kind: z.enum(['running', 'wakes_on_send']), payer: z.optional(SessionPeerWakePayerV1Schema) }),
+  z.strictObject({ kind: z.literal('held_by_person') }),
+]));
+export type SessionPeerWakeV1 = z.infer<typeof SessionPeerWakeV1Schema>;
 
 /** Whole-Session lifecycle, independent of whether its runtime process is reachable. */
 export const SessionAwarenessLifecycleV1Schema = lazyZodSchema(() => z.enum([
@@ -193,6 +207,7 @@ export const SessionAwarenessOperationalV1Schema = lazyZodSchema(() => z.strictO
 export type SessionAwarenessOperationalV1 = z.infer<typeof SessionAwarenessOperationalV1Schema>;
 
 export const SessionAwarenessProjectionV1Schema = lazyZodSchema(() => z.strictObject({
+  peerWake: z.optional(SessionPeerWakeV1Schema),
     v: z.literal(SESSION_AWARENESS_PROJECTION_VERSION_V1),
     sessionId: z.string().check(z.minLength(1)),
     origin: z.optional(SessionAwarenessOriginV1Schema),
@@ -202,7 +217,7 @@ export const SessionAwarenessProjectionV1Schema = lazyZodSchema(() => z.strictOb
     nowLineKind: z.optional(z.enum(['note', 'task', 'goal'])),
     statusReasonSetAt: z.optional(z.number().check(z.int(), z.positive())),
     staleSinceObservationAtMs: z.optional(z.number().check(z.int(), z.positive())),
-    turnRetry: z.optional(z.pick(SessionTurnProgressV1Schema, { attempt: true, reason: true })),
+    turnRetry: z.optional(AgentSessionRuntimeRetryV1Schema),
     progress: z.optional(z.strictObject({
       ...SessionStatusProgressV1Schema.shape,
       dim: z.boolean(),
@@ -212,7 +227,7 @@ export const SessionAwarenessProjectionV1Schema = lazyZodSchema(() => z.strictOb
     processTerminalState: z.optional(z.literal('stopped')),
     scheduledWakeOutcome: z.optional(SessionRuntimeScheduledWakeOutcomeSchema),
     runtime: SessionAwarenessRuntimeV1Schema,
-    workStatus: z.optional(SessionRuntimeWorkStatusV1Schema),
+    workStatus: z.optional(z.literal('waiting_for_startup_lock')),
     freshness: SessionAwarenessFreshnessV1Schema,
     operational: SessionAwarenessOperationalV1Schema,
     currentWork: z.optional(SessionAwarenessWorkHeadlineV1Schema),

@@ -89,37 +89,43 @@ export async function findPersistedSessionUserMessageAdmission(
         sessionId: string;
         localId: string;
         queryContext: TranscriptQueryContext;
+        /** Recovery can use a settled original directly without listing the Pending queue. */
+        includeRetainedInput?: true;
         signal?: AbortSignal;
         resolveAuthorizationHeaders?: Parameters<typeof readPendingQueueV2MessageContentByLocalIdFromServer>[0]['resolveAuthorizationHeaders'];
     }>,
     deps: RejoinDeps = DEFAULT_DEPS,
 ): Promise<PersistedSessionUserMessageAdmission | null> {
-    const [pendingContent, transcript] = await Promise.all([
-        deps.readPending({
-            token: input.token,
-            sessionId: input.sessionId,
-            localId: input.localId,
-            ...(input.signal ? { signal: input.signal } : {}),
-            ...(input.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: input.resolveAuthorizationHeaders } : {}),
-        }),
-        deps.findTranscript({
+    const readPending = () => deps.readPending({
+        token: input.token,
+        sessionId: input.sessionId,
+        localId: input.localId,
+        ...(input.signal ? { signal: input.signal } : {}),
+        ...(input.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: input.resolveAuthorizationHeaders } : {}),
+    });
+    const readTranscript = async () => {
+        const transcript = await deps.findTranscript({
             token: input.token,
             serverUrl: resolveServerHttpBaseUrl(),
             sessionId: input.sessionId,
             localId: input.localId,
+            ...(input.includeRetainedInput ? { includeRetainedInput: true } : {}),
             ...(input.signal ? { signal: input.signal } : {}),
             ...(input.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: input.resolveAuthorizationHeaders } : {}),
-        }),
-    ]);
-    let transcriptContent: SessionMessageContent | null = null;
-    if (transcript.type === 'found') {
+        });
+        if (transcript.type === 'not_found') return null;
+        if (transcript.type !== 'found') throw transcript.error;
         if (transcript.message.localId !== input.localId) {
             throw new Error('Persisted Session input identity mismatch');
         }
-        transcriptContent = transcript.message.content;
-    } else if (transcript.type !== 'not_found') {
-        throw transcript.error;
+        return transcript.message.content;
+    };
+
+    if (input.includeRetainedInput) {
+        const original = await readTranscript();
+        return original === null ? null : parsePersistedUserMessage(original, input.queryContext);
     }
+    const [pendingContent, transcriptContent] = await Promise.all([readPending(), readTranscript()]);
     if (pendingContent === null && transcriptContent === null) return null;
 
     const pending = pendingContent === null

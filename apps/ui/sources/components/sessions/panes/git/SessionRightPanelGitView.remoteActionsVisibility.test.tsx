@@ -9,12 +9,13 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
-import { createMachineFixture, createSessionFixture, flushHookEffects, renderScreen } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, createSessionFixture, flushHookEffects, renderScreen } from '@/dev/testkit';
 import { createSessionPendingHttpBoundary } from '@/dev/testkit/harness/sessionPendingHttpBoundary';
 import { PENDING_INPUT_PROTOCOL_VERSION_V5 } from '@happier-dev/protocol/clientCompatibility/primitives';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { storage } from '@/sync/domains/state/storageStore';
 import type { GitNextActionMenuExtra } from './GitNextActionButton';
+import type { SessionGitPaneAction } from './sessionGitPaneHeader';
 import { installSessionDetailsPanelCommonModuleMocks } from '../sessionDetailsPanelTestHelpers';
 import { installSessionPaneRuntimeTestHarness, prepareSessionPaneRuntimeForTests } from '../sessionPaneRuntimeTestHarness';
 
@@ -25,6 +26,9 @@ installSessionDetailsPanelCommonModuleMocks({
     },
 });
 
+vi.mock('@/components/ui/popover', async (importOriginal) =>
+    (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
+
 vi.mock('@/modal', async () => (
     (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module
 ));
@@ -34,12 +38,30 @@ const pending = createSessionPendingHttpBoundary('s1');
 let rejectPending = false;
 const rejectedPending = vi.fn();
 let snapshot: ScmWorkingSnapshot;
+let fetchProgressResponse: Promise<{ success: true }> | undefined;
+let fetchUpstreamOid: string | undefined;
+let incomingLogGate: Promise<void> | undefined;
 let actionsSettings: ReturnType<typeof normalizeActionsSettingsV1> | undefined;
 let answerUndoDescription: (() => unknown) | undefined;
 const rpc = vi.fn(async (method: string, _input: unknown) => {
     if (method === RPC_METHODS.SCM_STATUS_SNAPSHOT) return { success: true, snapshot };
+    if (method === RPC_METHODS.SCM_REMOTE_FETCH && fetchProgressResponse) return fetchProgressResponse;
     if (method === RPC_METHODS.SCM_BACKEND_DESCRIBE && answerUndoDescription) return answerUndoDescription();
-    if (method === RPC_METHODS.SCM_LOG_LIST) return { success: true, entries: [] };
+    if (method === RPC_METHODS.SCM_REMOTE_FETCH && fetchUpstreamOid) {
+        snapshot = { ...snapshot, fetchedAt: snapshot.fetchedAt + 1, branch: { ...snapshot.branch, upstreamOid: fetchUpstreamOid } };
+        return { success: true };
+    }
+    if (method === RPC_METHODS.SCM_LOG_LIST) {
+        const oid = snapshot.branch.upstreamOid;
+        if ((_input as { range?: string }).range === 'incoming' && oid) {
+            await incomingLogGate;
+            return { success: true, rangeApplied: true, entries: [{
+                sha: oid, shortSha: oid.slice(0, 7), subject: 'Incoming change', body: '',
+                authorName: 'Test Author', authorEmail: '', timestamp: Date.now(),
+            }] };
+        }
+        return { success: true, entries: [] };
+    }
     if (method === RPC_METHODS.SCM_REMOTE_PUSH || method === RPC_METHODS.SCM_REMOTE_PUBLISH) return { success: true };
     return { success: false, errorCode: 'FEATURE_UNSUPPORTED' };
 });
@@ -110,6 +132,9 @@ async function render() {
 
 beforeEach(() => {
     answerUndoDescription = undefined;
+    fetchProgressResponse = undefined;
+    fetchUpstreamOid = undefined;
+    incomingLogGate = undefined;
     actionsSettings = undefined;
     snapshot = createSnapshot();
     snapshot = { ...snapshot,
@@ -275,20 +300,98 @@ describe('SessionRightPanelGitView (remote action visibility)', () => {
             expect(screen.findHostByTestId('session-rightpanel-git-paused')).not.toBeNull();
             const action = screen.findByType(GitNextActionButton)?.props;
             expect(action?.primary).toMatchObject({ key, count, disabled: true });
-            expect(action?.menu.find((entry) => entry.key === key)).toMatchObject({ disabled: true });
+            expect(action?.menu.find((entry: SessionGitPaneAction) => entry.key === key)).toMatchObject({ disabled: true });
         } finally {
             vi.useRealTimers();
             await screen.unmount();
         }
     });
 
-    it('offers Publish when the repository has a remote but no tracking branch', async () => {
+    it('replaces the incoming timeline commit after Fetch when the behind count stays the same', async () => {
+        const oldUpstreamOid = 'a'.repeat(40);
+        const newUpstreamOid = 'b'.repeat(40);
+        fetchUpstreamOid = newUpstreamOid;
+        snapshot = { ...snapshot, branch: {
+            ...snapshot.branch, ahead: 0, behind: 1, headOid: 'c'.repeat(40), upstreamOid: oldUpstreamOid,
+        } };
+        const screen = await renderHeader();
+        try {
+            await screen.pressByTestIdAsync('session-rightpanel-git-subtab:history');
+            await vi.waitFor(() => expect(screen.findHostByTestId(`scm-commit-entry-${oldUpstreamOid}`)).not.toBeNull());
+
+            await screen.pressByTestIdAsync('session-git-header-action-menu');
+            await vi.waitFor(() => expect(screen.findHostByTestId('session-git-action-menu:fetch')).not.toBeNull());
+            await screen.pressByTestIdAsync('session-git-action-menu:fetch');
+            await vi.waitFor(() => expect(rpc.mock.calls.some(([method]) => method === RPC_METHODS.SCM_REMOTE_FETCH)).toBe(true));
+            await vi.waitFor(() => {
+                expect(screen.findHostByTestId(`scm-commit-entry-${newUpstreamOid}`)).not.toBeNull();
+                expect(screen.findHostByTestId(`scm-commit-entry-${oldUpstreamOid}`)).toBeNull();
+            });
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('clears the previous branch’s incoming commits while the new branch loads', async () => {
+        const firstUpstreamOid = 'a'.repeat(40);
+        const secondUpstreamOid = 'b'.repeat(40);
+        snapshot = { ...snapshot, branch: {
+            ...snapshot.branch, ahead: 0, behind: 1, upstreamOid: firstUpstreamOid,
+        } };
+        const screen = await renderHeader();
+        const incomingLog = createDeferred<void>();
+        try {
+            await screen.pressByTestIdAsync('session-rightpanel-git-subtab:history');
+            await vi.waitFor(() => expect(screen.findHostByTestId(`scm-commit-entry-${firstUpstreamOid}`)).not.toBeNull());
+
+            incomingLogGate = incomingLog.promise;
+            snapshot = { ...snapshot, fetchedAt: snapshot.fetchedAt + 1, branch: {
+                ...snapshot.branch, head: 'feature', upstream: 'origin/feature', upstreamOid: secondUpstreamOid,
+            } };
+            await act(async () => {
+                storage.getState().updateSessionProjectScmSnapshot('s1', snapshot, runtime.serverId);
+            });
+            expect(screen.findHostByTestId(`scm-commit-entry-${firstUpstreamOid}`)).toBeNull();
+
+            await act(async () => { incomingLog.resolve(); });
+            await vi.waitFor(() => expect(screen.findHostByTestId(`scm-commit-entry-${secondUpstreamOid}`)).not.toBeNull());
+        } finally {
+            incomingLog.resolve();
+            await screen.unmount();
+        }
+    });
+
+    it('reconciles SCM status once when Publish leaves the PR unchanged', async () => {
         snapshot = { ...snapshot, branch: { ...snapshot.branch, upstream: null, ahead: 0 } };
         const screen = await renderHeader();
-        expect(screen.findHostByTestId('session-git-header-action:publish')).not.toBeNull();
-        await screen.pressByTestIdAsync('session-git-header-action:publish');
-        await flushHookEffects({ cycles: 3, turns: 3 });
-        expect(rpc.mock.calls.some(([method]) => method === RPC_METHODS.SCM_REMOTE_PUBLISH)).toBe(true);
+        try {
+            expect(screen.findHostByTestId('session-git-header-action:publish')).not.toBeNull();
+            await screen.pressByTestIdAsync('session-git-header-action:publish');
+            await flushHookEffects({ cycles: 3, turns: 3 });
+            const published = rpc.mock.calls.findIndex(([method]) => method === RPC_METHODS.SCM_REMOTE_PUBLISH);
+            expect(published).toBeGreaterThanOrEqual(0);
+            expect(rpc.mock.calls.slice(published + 1).filter(([method]) => method === RPC_METHODS.SCM_STATUS_SNAPSHOT)).toHaveLength(1);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('shows Fetch progress after its menu closes while the Machine has yet to reply', async () => {
+        const fetch = createDeferred<{ success: true }>();
+        fetchProgressResponse = fetch.promise;
+        const screen = await renderHeader();
+        try {
+            expect(screen.findHostByTestId('session-git-header-action:push')).not.toBeNull();
+            await screen.pressByTestIdAsync('session-git-header-action-menu');
+            await vi.waitFor(() => expect(screen.findHostByTestId('session-git-action-menu:fetch')).not.toBeNull());
+            await screen.pressByTestIdAsync('session-git-action-menu:fetch');
+            await vi.waitFor(() => expect(rpc.mock.calls.some(([method]) => method === RPC_METHODS.SCM_REMOTE_FETCH)).toBe(true));
+            expect(screen.findHostByTestId('session-git-action-menu:fetch')).toBeNull();
+            expect(screen.getTextContent()).toContain('sessionGitPane.flow.action.fetching');
+        } finally {
+            await act(async () => { fetch.resolve({ success: true }); });
+            await screen.unmount();
+        }
     });
 
     it('keeps Push secondary when a selected change and persisted message make commit ready', async () => {

@@ -1641,6 +1641,8 @@ describe('Usage page batch', () => {
     } satisfies Record<WidgetId, readonly Output[]>;
     const cases: readonly Readonly<{ id: WidgetId; style?: string; breakdown?: string[]; session?: string | string[]; reads: readonly Output[]; size?: WidgetPresentation['size']; exactHistory?: boolean }>[] = [
       ...Object.entries(defaults).map(([id, reads]) => ({ id: id as WidgetId, reads })),
+      { id: 'usage_coach', size: 'medium', reads: defaults.usage_coach },
+      { id: 'usage_coach', size: 'large', reads: defaults.usage_coach },
       // Wide limits and small tiles draw no exact earlier-window curves; Large keeps the chart.
       { id: 'usage_projections', size: 'wide', reads: defaults.usage_projections, exactHistory: false },
       { id: 'usage_projections', size: 'small', reads: defaults.usage_projections, exactHistory: false },
@@ -1652,11 +1654,11 @@ describe('Usage page batch', () => {
       { id: 'usage_rhythm', style: 'weekdayHour', reads: ['includeActivity', 'includeInsights'] },
       { id: 'usage_rhythm', style: 'ninetyPlanets', reads: ['includeActivity'] },
       { id: 'usage_parallel', style: 'timeline', reads: [] },
-      { id: 'usage_recap', style: 'personalRecords', reads: ['includeActivity'] },
+      { id: 'usage_recap', style: 'personalRecords', reads: ['includeActivity', 'includeQuotaHistory'], exactHistory: true },
       { id: 'usage_recap', session: 'selected-session', reads: defaults.usage_recap },
       { id: 'usage_recap', session: ['selected-session'], reads: defaults.usage_recap },
       { id: 'usage_recap', session: ['first-session', 'second-session'], reads: defaults.usage_recap },
-      { id: 'usage_recap', style: 'personalRecords', session: 'selected-session', reads: ['includeActivity'] },
+      { id: 'usage_recap', style: 'personalRecords', session: 'selected-session', reads: ['includeActivity', 'includeQuotaHistory'], exactHistory: true },
       { id: 'usage_run_length', style: 'galaxy', reads: ['includeActivity'] },
     ];
     const period = { startMs: 1_000, endMs: 2_000 };
@@ -1720,14 +1722,17 @@ describe('Usage page batch', () => {
           includeAccounting: slice.requestedQuery.includeAccounting })),
           { message: `${entry.id} ${entry.style ?? 'default'} consumes only its declared output sections` })
           .toEqual([{ ...Object.fromEntries(outputs.map(output => [output, entry.reads.includes(output)])), includeAccounting: !allowanceOnly.has(entry.id) }]);
-        expect.soft(slices[0]?.requestedQuery, `${entry.id}/${entry.size ?? 'default'} must demand exact earlier curves only when drawn`)
-          .toMatchObject({ includeQuotaExactHistory: entry.exactHistory ?? false });
+        expect.soft(slices[0]?.requestedQuery.includeQuotaExactHistory !== false,
+          `${entry.id}/${entry.style ?? entry.size ?? 'default'} must demand exact quota history only when consumed`)
+          .toBe(entry.exactHistory ?? false);
         if (entry.id === 'usage_machines') {
           await expect.poll(() => screen.findByTestId('output-demand.machines-unavailable') !== null).toBe(true);
           expect(screen.findByTestId('output-demand.unavailable')).toBeNull();
           expect(screen.findByTestId('output-demand.machines-values-toggle')).toBeNull();
         }
         if (entry.id === 'usage_score') expect(slices[0]?.requestedQuery, 'Score can render without opening missing transcripts')
+          .toMatchObject({ includeSessionEvidence: true, includeTranscriptEvidence: false, deferUnconvertedTranscripts: true });
+        if (entry.id === 'usage_coach') expect(slices[0]?.requestedQuery)
           .toMatchObject({ includeSessionEvidence: true, includeTranscriptEvidence: false, deferUnconvertedTranscripts: true });
         if (entry.id === 'usage_constellation') expect(slices[0]?.requestedQuery)
           .toMatchObject({ includeSessionEvidence: true, includeTranscriptEvidence: true });
@@ -2072,12 +2077,11 @@ describe('Usage page batch', () => {
     await expect.poll(() => slices.find(slice => slice.howYouWork)?.sources)
       .toContainEqual({ source: 'how_you_work:transcripts', status: 'not_loaded' });
     await screen.update(body('usage_coach'));
-    await expect.poll(() => evidenceReads().filter(input => input.requests.some(demand => demand.query.includeTranscriptEvidence)))
-      .toEqual([expect.objectContaining({ requests: [expect.objectContaining({ sessionIds: ['work'] })] })]);
+    await expect.poll(() => slices.find(slice => slice.coach)?.sources)
+      .toContainEqual({ source: 'how_you_work:transcripts', status: 'not_loaded' });
+    expect(evidenceReads().flatMap(input => input.requests).filter(demand => demand.query.includeTranscriptEvidence)).toEqual([]);
     expect(home.requests.filter(request => request.method === 'POST' && request.path === '/v2/sessions/read-batch'
       || request.method === 'GET' && (request.path === '/v2/sessions/work' || request.path.startsWith('/v1/sessions/work/')))).toEqual([]);
-    await expect.poll(() => slices.find(slice => slice.coach)?.sources)
-      .toContainEqual({ source: 'how_you_work:transcripts', status: 'available' });
   });
 
   it.each([false, true])('requests both consumed activity sections despite route includeActivity=%s and partial resolution, preserving independently pinned scope', async includeActivity => {

@@ -938,6 +938,83 @@ describe('initializeVoiceAgentHandle', () => {
         }
     });
 
+    it.each(['unset', 'saved Off in v0.2', 'saved Off in v0.3'] as const)(
+        'starts a new Run in the previous Local Voice conversation with Remember %s',
+        async preference => {
+            const { voiceSessionBindingStore } = await import('@/voice/binding/voiceConversationBindingStore');
+            const { readLastVoiceConversationAddress } = await import('@/voice/binding/resolveVoiceConversationSelection');
+            const { VOICE_AGENT_GLOBAL_SESSION_ID } = await import('./voiceAgentGlobalSessionId');
+            const { createVoiceExecutionTransport } = await import('@/voice/runtime/execution/VoiceExecutionTransport');
+            const { clearVoiceAgentMachineSwitch, setVoiceAgentMachineSwitch } = await import('./voiceAgentRecoveryReplayState');
+            const carrierId = 'previous-local-voice-conversation';
+            const current = storage.getState();
+            const config = {
+                conversationMode: 'agent',
+                ...(preference === 'unset' ? {} : { agent: { transcript: { persistenceMode: 'ephemeral' } } }),
+            };
+            const serializedVoiceSettings = preference === 'saved Off in v0.2'
+                ? { voice: { providerId: 'local_conversation', adapters: { local_conversation: config } }, voiceSettingsV1: undefined }
+                : { voice: undefined, voiceSettingsV1: {
+                    providerId: 'local_conversation',
+                    providers: { local_conversation: { schemaVersion: 1, config } },
+                } };
+            storage.setState({
+                settings: settingsParse({ ...current.settings, ...serializedVoiceSettings }),
+                sessions: { ...current.sessions, [carrierId]: createSessionFixture({
+                    id: carrierId, serverId: sessionServerId, active: true, presence: 'online', encryptionMode: 'plain',
+                    metadata: {
+                        host: 'tester.local', machineId: 'machine-1', path: '/voice', flavor: 'codex',
+                        ...buildSystemSessionMetadataV1({ key: 'voice_conversation', hidden: true }),
+                        voiceConversationScopeV1: { v: 1, kind: 'voice_home' },
+                    },
+                }) },
+            });
+            const transport = createVoiceExecutionTransport();
+            const open = async (newlyCreated = false) => {
+                const address = readLastVoiceConversationAddress();
+                if (!address) throw new Error('Expected a previous Voice conversation');
+                expect(address).toEqual({ serverId: sessionServerId, sessionId: carrierId });
+                voiceSessionBindingStore.getState().bind({
+                    adapterId: 'local_conversation', controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+                    conversationSessionId: carrierId, conversationSessionAddress: address,
+                    targetSessionAddress: null, lifetime: 'runtime_attempt', transcriptMode: 'synthetic', updatedAt: 1,
+                });
+                if (newlyCreated) Object.assign(voiceSessionBindingStore.getState().getByControlSessionId(VOICE_AGENT_GLOBAL_SESSION_ID)!,
+                    { carrierPreparation: { newlyCreated, hydratedInCurrentAttempt: true } });
+                await transport.prepareAgentSelection(VOICE_AGENT_GLOBAL_SESSION_ID, new AbortController().signal);
+                await transport.ensureRunning(VOICE_AGENT_GLOBAL_SESSION_ID);
+                return transport.readVoiceAgentHandle(VOICE_AGENT_GLOBAL_SESSION_ID);
+            };
+            try {
+                expect(await open(true)).toMatchObject({ rpcSessionId: carrierId, voiceAgentId: 'voice-agent-1' });
+                // The conversation made for this call has no earlier words to read back.
+                expect(admittedStart().replay).toBeUndefined();
+                await transport.stop(VOICE_AGENT_GLOBAL_SESSION_ID);
+                expect(sessionExecutionRunStop).toHaveBeenCalledWith(carrierId, { runId: 'voice-agent-1' });
+
+                start.mockResolvedValueOnce({ ok: true, runId: 'next-voice-agent', created: true });
+                expect(await open()).toMatchObject({ rpcSessionId: carrierId, voiceAgentId: 'next-voice-agent' });
+                expect(admittedStart().replay).toEqual(preference === 'unset' ? {
+                    kind: 'voice_session.v1', previousSessionId: carrierId, transcriptEpoch: 0,
+                    strategy: 'recent_messages', recentMessagesCount: 16,
+                } : undefined);
+
+                // Moving to another computer opens a new conversation that continues the one named by the move.
+                await transport.stop(VOICE_AGENT_GLOBAL_SESSION_ID);
+                setVoiceAgentMachineSwitch(VOICE_AGENT_GLOBAL_SESSION_ID,
+                    { machineName: 'Studio', replaySourceConversationSessionId: 'conversation-on-the-old-computer' });
+                start.mockResolvedValueOnce({ ok: true, runId: 'moved-voice-agent', created: true });
+                await open(true);
+                expect(admittedStart().replay).toEqual(preference === 'unset'
+                    ? expect.objectContaining({ previousSessionId: 'conversation-on-the-old-computer' }) : undefined);
+            } finally {
+                clearVoiceAgentMachineSwitch(VOICE_AGENT_GLOBAL_SESSION_ID);
+                voiceSessionBindingStore.getState().unbind(carrierId);
+                storage.setState({ sessions: current.sessions, settings: current.settings });
+            }
+        },
+    );
+
     it('opens the newly bound global carrier after the previous call leaves a retained Run', async () => {
         const { voiceSessionBindingStore } = await import('@/voice/binding/voiceConversationBindingStore');
         const { readLastVoiceConversationAddress } = await import('@/voice/binding/resolveVoiceConversationSelection');

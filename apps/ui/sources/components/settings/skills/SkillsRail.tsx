@@ -1,6 +1,6 @@
 import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
-import { groupArtifactsByOwner } from '@/components/artifacts/owner/groupArtifactsByOwner';
+import { groupArtifactsByOwner, readArtifactRowOwnerCaption } from '@/components/artifacts/owner/groupArtifactsByOwner';
 import { useArtifactOwnerFilter } from '@/components/artifacts/owner/useArtifactOwnerFilter';
 import {
   usePathname,
@@ -15,7 +15,7 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { SettingsCollectionPage } from '@/components/settings/shell/SettingsCollectionPage';
 import { CollectionIndexRow } from '@/components/ui/lists/collection/CollectionIndexRow';
 import { Icon } from '@/components/ui/icons/Icon';
-import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_PAGE_METRICS, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useUnistyles } from 'react-native-unistyles';
@@ -54,6 +54,7 @@ import {
   skillReachesMachine,
   hasOwnSkills,
   skillDisplayDescription,
+  skillDisplayName,
   skillReachSummary,
 } from './skillsCollectionModel';
 import { SKILLS_FOUND_ROUTE } from './found/foundSkillsModel';
@@ -104,14 +105,16 @@ const SkillListRow = React.memo(function SkillListRow(props: Readonly<{
   selected: boolean | undefined;
   statusKind: CapabilityStatusKind | null;
   makerFace: SessionBotFaceFacts | null;
+  /** The person or Team a shared skill comes from, unless its section already names them. */
+  ownerCaption: string | undefined;
   open: (href: string) => void;
 }>) {
   const { item, names } = props;
   return (
     <CapabilityRow
       testID={`skills.rail.row.${item.skillId}`}
-      title={item.name}
-      description={skillDisplayDescription(item)}
+      title={skillDisplayName(item.name, item.skillId)}
+      description={joinHappierFacts(props.ownerCaption, skillDisplayDescription(item)) || null}
       whereSummary={skillReachSummary(item, names)}
       mark={props.makerFace ? <SessionBotFace facts={props.makerFace} size={20} motion={false} /> : <SkillMark firstParty={item.provenance.kind === 'first_party'} />}
       // Source and cost live in the skill's detail; scripts stay on the row as a safety signal (lab k:home).
@@ -125,6 +128,7 @@ const SkillListRow = React.memo(function SkillListRow(props: Readonly<{
   );
 }, (previous, next) => previous.item === next.item && previous.names === next.names && previous.rail === next.rail
   && previous.selected === next.selected && previous.statusKind === next.statusKind && previous.open === next.open
+  && previous.ownerCaption === next.ownerCaption
   && areSessionBotFaceFactsEqual(previous.makerFace, next.makerFace));
 
 export const SkillsList = React.memo(function SkillsList(
@@ -160,7 +164,7 @@ export const SkillsListView = React.memo(function SkillsListView(
   const visible = React.useMemo(() => {
     const needle = searchable ? query.trim().toLowerCase() : '';
     return needle
-      ? library.items.filter((item) => `${item.name} ${skillDisplayDescription(item) ?? ''}`.toLowerCase().includes(needle))
+      ? library.items.filter((item) => `${item.name} ${skillDisplayName(item.name, item.skillId)} ${skillDisplayDescription(item) ?? ''}`.toLowerCase().includes(needle))
       : library.items;
   }, [library.items, query, searchable]);
   // Source and Machine (P8): held facts of the listed skills, read through the Skills adapter's registry.
@@ -199,16 +203,16 @@ export const SkillsListView = React.memo(function SkillsListView(
     adapter: skillsColumnAdapter,
     fields: filterFields,
     facts: columnFacts.facts,
+    corpusCoverage: library.unavailableItems?.length ? 'partial' : undefined,
     draft: draft ?? undefined,
   });
   const matchesFilter = columnFilter.matches;
-  const ownerGroups = React.useMemo(() => {
-    return groupArtifactsByOwner(library.items, item => ({
-      teamId: item.owner?.kind === 'team' ? item.owner.teamId : null,
-      yours: item.owner?.kind !== 'account' || item.owner.accountId === library.scope?.accountId,
-      teamName: item.ownerDisplayName,
-    }));
-  }, [library.items, library.scope?.accountId]);
+  const readOwner = React.useCallback((item: SkillListItemV1) => ({
+    teamId: item.owner?.kind === 'team' ? item.owner.teamId : null,
+    yours: item.owner?.kind !== 'account' || item.owner.accountId === library.scope?.accountId,
+    teamName: item.ownerDisplayName,
+  }), [library.scope?.accountId]);
+  const ownerGroups = React.useMemo(() => groupArtifactsByOwner(library.items, readOwner), [library.items, readOwner]);
   const ownerFilter = useArtifactOwnerFilter(ownerGroups, 'skills.ownerFilter');
   const ownedIds = React.useMemo(() => ownerFilter.owner ? new Set(
     ownerGroups.find(group => group.key === ownerFilter.owner)?.items.map(item => item.skillId),
@@ -271,12 +275,13 @@ export const SkillsListView = React.memo(function SkillsListView(
     },
     [atRoot, rail, router],
   );
-  const renderRow = (item: SkillListItemV1) => (
+  const renderRow = (item: SkillListItemV1, heading: string) => (
     <SkillListRow
       key={item.skillId}
       item={item}
       names={names}
       makerFace={makerFor(item).face}
+      ownerCaption={readArtifactRowOwnerCaption(readOwner(item), item.ownerDisplayName, heading)}
       statusKind={pickMostBlockingCapabilityStatus(skillStatus(item, { nowMs: Date.now(), usageObservedSince: library.usageObservedSince }), 'row')?.kind ?? null}
       rail={rail}
       selected={rail ? selectedId === item.skillId : undefined}
@@ -381,7 +386,7 @@ export const SkillsListView = React.memo(function SkillsListView(
           rail's flat list does. */}
       {!rail ? sections.map((section, index) => (
         <ItemGroup key={`section.${index}`} testID={`skills.rail.group.${section.key}`} title={section.title}>
-          {section.rows.map(renderRow)}
+          {section.rows.map(item => renderRow(item, section.key))}
         </ItemGroup>
       )) : sections.flatMap((section, index) => [
           <CollectionListGroupLabel
@@ -392,7 +397,7 @@ export const SkillsListView = React.memo(function SkillsListView(
             // The first group closes the header block (search, the index rows): the shared first-group air.
             first={index === 0}
           />,
-          ...section.rows.map(renderRow),
+          ...section.rows.map(item => renderRow(item, section.key)),
       ])}
     </>
   );

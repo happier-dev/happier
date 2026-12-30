@@ -23,21 +23,20 @@ const NATIVE_DIAGNOSTIC_LIMITATION_REASONS = Object.freeze({
 
 function toNativeLimitations(
     diagnostics: readonly AccessEndpointDiagnostic[],
-    idPrefix: string,
 ): readonly AccessChannelLimitation[] {
     return diagnostics.flatMap((diagnostic): AccessChannelLimitation[] => {
         const reason = NATIVE_DIAGNOSTIC_LIMITATION_REASONS[
             diagnostic.id as keyof typeof NATIVE_DIAGNOSTIC_LIMITATION_REASONS
         ];
         return reason
-            ? [{ id: `${idPrefix}:${reason}`, severity: diagnostic.severity, reason }]
+            ? [{ id: `ssh-tunnel-native:${reason}`, severity: diagnostic.severity, reason }]
             : [];
     });
 }
 
 function buildLimitations(
     endpoint: AccessEndpoint,
-    projectionDiagnostics: readonly AccessEndpointDiagnostic[],
+    suspension: AccessChannelLimitation | undefined,
 ): readonly AccessChannelLimitation[] {
     if (endpoint.source === 'ssh-tunnel-native' || endpoint.source === 'ssh-tunnel-desktop') {
         return [
@@ -48,7 +47,7 @@ function buildLimitations(
             ...(endpoint.source === 'ssh-tunnel-native'
                 ? [
                     { id: `${endpoint.id}:foreground-only`, severity: 'info' as const, reason: 'foreground-only' as const },
-                    ...toNativeLimitations(projectionDiagnostics, endpoint.id),
+                    ...(suspension ? [{ ...suspension, id: `${endpoint.id}:${suspension.reason}` }] : []),
                 ]
                 : []),
         ];
@@ -69,7 +68,7 @@ function buildRecommendedUse(endpoint: AccessEndpoint): AccessChannel['recommend
 
 function buildChannel(
     endpoint: AccessEndpoint,
-    projectionDiagnostics: readonly AccessEndpointDiagnostic[],
+    suspension: AccessChannelLimitation | undefined,
 ): AccessChannel {
     const kind = classifyAccessChannelKind(endpoint);
     return {
@@ -79,16 +78,14 @@ function buildChannel(
         kind,
         endpointIds: [endpoint.id],
         recommendedUse: buildRecommendedUse(endpoint),
-        limitations: buildLimitations(endpoint, projectionDiagnostics),
+        limitations: buildLimitations(endpoint, suspension),
         remediationActionIds: (endpoint.remediationActions ?? []).map((action) => action.id),
     };
 }
 
 /**
- * The native SSH channel exists as a capability even when it has no lease: authentication and
- * host-key failures happen before a tunnel is ever established, so the only way the user can see
- * why their phone cannot reach the host is an endpoint-less channel carrying those limitations.
- * `AccessChannel.endpointIds` is already plural and no renderer reads it.
+ * A failed attempt can end before it has an endpoint. Its runtime diagnostics
+ * appear on their own channel so they cannot be attributed to another tunnel.
  */
 function buildEndpointlessNativeChannel(
     limitations: readonly AccessChannelLimitation[],
@@ -112,18 +109,10 @@ function buildEndpointlessNativeChannel(
 export function buildAccessChannelProjection(
     input: AccessChannelProjectionInput,
 ): readonly AccessChannel[] {
-    const diagnostics = input.diagnostics ?? [];
-    const channels = input.endpoints.map((endpoint) => buildChannel(endpoint, diagnostics));
-    if (channels.some((channel) => channel.kind === 'ssh-tunnel-native')) {
-        return channels;
-    }
-    /**
-     * Only a failure warrants a channel of its own. The runtime records every start/probe failure
-     * at `severity: 'error'`; the ambient `foreground-only` and `platform-suspended` notes are
-     * informational states of a capability the user is not currently trying to use.
-     */
-    const failureLimitations = toNativeLimitations(diagnostics, 'ssh-tunnel-native')
-        .filter((limitation) => limitation.severity === 'error');
+    const nativeLimitations = toNativeLimitations(input.diagnostics ?? []);
+    const suspension = nativeLimitations.find((limitation) => limitation.reason === 'platform-suspended');
+    const channels = input.endpoints.map((endpoint) => buildChannel(endpoint, suspension));
+    const failureLimitations = nativeLimitations.filter((limitation) => limitation.severity === 'error');
     return failureLimitations.length > 0
         ? [...channels, buildEndpointlessNativeChannel(failureLimitations)]
         : channels;

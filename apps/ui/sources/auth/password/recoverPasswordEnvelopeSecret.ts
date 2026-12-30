@@ -2,6 +2,7 @@ import { decodePasswordCredentialFieldV1, encodePasswordCredentialFieldV1, type 
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import type { ServerFetch } from '@/sync/http/client';
 import { assertSameHomeAnswers } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
+import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { preloginEmailPassword, unlockEmailPassword } from '@/sync/api/auth/emailPassword';
 import { arePasswordEnvelopeKdfsEqual, derivePasswordKeys, openPasswordEnvelope } from './passwordEnvelope';
 
@@ -12,6 +13,15 @@ export type PasswordUnlockAddress = Readonly<{
     /** The identity the caller expects there, for a server that is not a saved Home. */
     serverIdentityId?: string;
 }> | null;
+
+export function resolveHomePasswordUnlockAddress(home: Readonly<{
+    serverUrl: string;
+    runtimeOrigin: string;
+    homeCarrier?: HomeCarrier | null;
+}>): PasswordUnlockAddress {
+    if (home.homeCarrier) return null;
+    return { serverUrl: home.serverUrl, runtimeOrigin: home.runtimeOrigin };
+}
 
 type PasswordRecoveryInput = Readonly<{
     request: ServerFetch;

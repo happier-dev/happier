@@ -8,9 +8,10 @@ import { createSessionListQuerySourceHarness } from '@/dev/testkit/harness/sessi
 import * as candidateProjection from '@/components/discussions/discussionInviteCandidates';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { ReviewStartBody } from './ReviewStartBody';
+import { createReviewTryItStep } from '@/components/reviews/start/reviewTryItDraft';
 import { ReviewStartInputSchema, reviewReviewerIdForSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { ScmComparisonSourceSchema } from '@happier-dev/protocol/scm/comparison';
-import { SelectionList } from '@/components/ui/selectionList';
+import { SelectionList, SelectionListTileFactButton } from '@/components/ui/selectionList';
 import { getDefaultDynamicSectionCache } from '@/components/ui/selectionList/selectionListDynamicSectionCache';
 import { t } from '@/text';
 import { createCommittedFiberRenderCounter, readTestRendererRoot } from '@/dev/testkit/performance/committedFiberCounts';
@@ -78,7 +79,7 @@ it('authors the selected Preset with the Review project placement', async () => 
         await vi.waitFor(() => expect(screen.findAllByType(SessionServerStartDraftRecipeEditor)).toHaveLength(1));
         expect(screen.findByType(SessionServerStartDraftRecipeEditor).props).toMatchObject({
             target: { machineId: target.machineId }, seed: { directory: target.directory } });
-        await screen.pressByTestIdAsync('participant-recipe-cancel');
+        await screen.pressByTestIdAsync('participant-recipe.cancel');
         const saved = ReviewStartInputSchema.parse(current);
         await screen.unmount();
         // The Preset is deleted before the draft reopens: the choice stays in sight and can be taken back.
@@ -453,4 +454,48 @@ it('says on a folded step that its reviewer’s own sign-in is missing until a c
         'happier.review.coderabbit/coderabbit-account': { source: 'connected', selection: 'profile', profileId: 'work' } } } }));
     expect(screen.getTextContent()).not.toContain(t('machineAgents.needsSignIn'));
     await screen.unmount();
+});
+
+it('gives each tester its own browser sizes and names the app that runs for all of them', async () => {
+    const boundary = await createSessionListQuerySourceHarness();
+    try {
+        const home = boundary.serverIds[1]!;
+        const scope = await renderHook(() => useServerCredentialAccountScopeBindings([home]));
+        await vi.waitFor(() => expect(scope.getCurrent().get(home)?.isCurrent()).toBe(true));
+        const accountLifetime = scope.getCurrent().get(home)!;
+        boundary.setRows(home, []);
+        boundary.http.answer(home, '/v1/user/profiles', { body: { users: [] } });
+        const tester = (target: typeof codexTarget | typeof claudeTarget) => ({ kind: 'model' as const, launch: { agentTarget: target,
+            executionTarget: { serverId: home, machineId: 'machine' }, directory: { kind: 'path' as const, path: '/work/ledger' } } });
+        let current: Record<string, unknown> = {};
+        function Draft() {
+            const [input, onChange] = React.useState<Record<string, unknown>>({ steps: [
+                { ...createReviewTryItStep(), reviewers: [tester(codexTarget), tester(claudeTarget)] },
+            ] });
+            current = input;
+            return <ReviewStartBody input={input} onChange={onChange}
+                source={{ enabled: true, sections: [], selectedIds: new Set(), where: { accountLifetime,
+                    target: { machineId: 'machine', directory: '/work/ledger' }, machineName: null, testIDPrefix: 'review-start' } }}
+                tryIt={{ services: [{ url: 'http://localhost:5173/', name: 'ledger-web' }], onServicesChange: () => undefined }}
+                choices={[]} transcriptAvailable walkthrough={false} disabled={false} />;
+        }
+        const screen = await renderScreen(<Draft />);
+        // The names stand in their own ink, so the text comes in parts.
+        expect(screen.getTextContent()).toMatch(/Try\s+ledger-web\s+on\s+localhost:5173\s*, with no sign\u2011in/);
+        expect(screen.getTextContent()).toContain(t('reviewWalkthrough.start.tryIt.who'));
+        const lines = () => screen.findAllByType(SelectionListTileFactButton).map(node => String(node.props.label));
+        await vi.waitFor(() => expect(lines()).toHaveLength(2));
+        expect(lines().every(line => line.endsWith(' · Browser'))).toBe(true);
+        await act(async () => { screen.findAllByType(SelectionListTileFactButton)[0]!.props.onPress(); });
+        const sizes = () => screen.findAllByType(DropdownMenu).find(node => node.props.itemTrigger?.itemProps?.testID === 'review-start-tester:0:sizes')!;
+        await vi.waitFor(() => expect(sizes()).toBeDefined());
+        await act(async () => { sizes().props.onSelect('phone'); });
+        await act(async () => { sizes().props.onSelect('laptop'); });
+        expect(current.steps).toMatchObject([{ reviewers: [{ targetIds: ['phone'] }, { targetIds: ['laptop'] }],
+            tryIt: { targets: [{ targetId: 'phone' }, { targetId: 'laptop' }] } }]);
+        expect(lines()[0]).toMatch(/ · Phone$/);
+        expect(lines()[1]).toMatch(/ · Browser$/);
+        await screen.unmount();
+        await scope.unmount();
+    } finally { await standardCleanup(); await boundary.dispose(); }
 });

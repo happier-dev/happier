@@ -85,9 +85,11 @@ describe('experimental Agent session realtime contract', () => {
             }>
             | Readonly<{ status: 'busy' | 'aborted' }>
             | Readonly<{
-                status: 'unavailable' | 'failed';
+                status: 'unavailable';
+                reason?: Extract<AgentSessionRealtimeAvailability, { status: 'unavailable' }>['reason'];
                 diagnostic: import('../../diagnostics.js').PluginDiagnosticData;
             }>
+            | Readonly<{ status: 'failed'; diagnostic: import('../../diagnostics.js').PluginDiagnosticData }>
         >();
         expectTypeOf<AgentSessionRealtimeStopResult>().toEqualTypeOf<
             | Readonly<{ status: 'stopped' | 'already_stopped' | 'aborted' }>

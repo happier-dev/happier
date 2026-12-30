@@ -1,10 +1,11 @@
 import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { View, type LayoutChangeEvent } from 'react-native';
+import { View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { PluginUiSurfaceNoticeContext } from '@happier-dev/plugin-ui/advanced';
 
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { useBodyHeightWithLine } from '@/components/ui/surfaces/useBodyHeightWithLine';
 import { useClaimableSurfaceNotice } from '@/components/ui/surfaces/claimableSurfaceNotice';
 import { WidgetFrameBodyNoticeContext, type WidgetFrameBodyNoticeSource } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { buildPluginDetailRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
@@ -97,26 +98,13 @@ export function WidgetMachineNoticeBoundary(props: Readonly<{
     const commands = useCurrentUiContextLocalCommands(sentence !== null && !claimed && !suppressedAdd
         ? [{ key: 'recovery', title: recovery.label, invoke: recovery.onPress }] : [],
     { contextKey: props.testID, unbound: 'local' });
-    // The line stands above the body, so a frame sized to the body's own height would cut the body's foot by the line's.
     const { onIntrinsicHeightChange } = props;
-    const bodyHeight = React.useRef<number | null>(null);
-    const lineHeight = React.useRef(0);
-    const reportBodyHeight = React.useCallback((height: number) => {
-        bodyHeight.current = height;
-        onIntrinsicHeightChange?.(height + lineHeight.current);
-    }, [onIntrinsicHeightChange]);
-    const setLineHeight = React.useCallback((height: number) => {
-        if (lineHeight.current === height) return;
-        lineHeight.current = height;
-        if (bodyHeight.current !== null) onIntrinsicHeightChange?.(bodyHeight.current + height);
-    }, [onIntrinsicHeightChange]);
-    const showsLine = sentence !== null && !claimed && !replacement;
-    React.useEffect(() => { if (!showsLine) setLineHeight(0); }, [showsLine, setLineHeight]);
+    const { reportBodyHeight, onLineLayout } = useBodyHeightWithLine(onIntrinsicHeightChange, sentence !== null && !claimed && !replacement);
     return (
         <WidgetFrameBodyNoticeContext.Provider value={lend}>
             {sentence === null || claimed ? null : replacement ?? (
                 <View testID={`${props.testID}-machine-notice-room`}
-                    onLayout={(event: LayoutChangeEvent) => setLineHeight(event.nativeEvent.layout.height)}>
+                    onLayout={onLineLayout}>
                 <SurfaceStateCard
                     testID={`${props.testID}-machine-notice`}
                     kind="unavailable"

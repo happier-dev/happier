@@ -5,7 +5,7 @@ import { createPluginActionPresentUserGate, pluginActionRequiresPresentUserInten
 import { createApprovalAutomaticChecksV1 } from '@happier-dev/protocol/actions/executor/automaticApprovalContinuation';
 import { isApprovalPersonReviewedV1, type ApprovalAutomaticChecksV1 } from '@happier-dev/protocol/approvals/approvalAutomaticChecks';
 import { readCurrentIntentMismatchFieldV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
-import { WorkflowTargetUnavailableDetailsV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { readActionStartTargetUnavailableDetailsV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowTargetUnavailableReasonV1 } from '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1';
 import { projectPluginFailureMessage } from '@happier-dev/protocol/plugins/failureProjection';
 import { ActionFailureCauseV1Schema, ActionOperationCredentialUseV1Schema, projectApprovalExecutionOutcomeUnknownV1, type ActionFailureCauseV1, type ActionOperationCredentialUseV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -55,6 +55,7 @@ export type ResolvedTargetAction = NormalizedTargetActionPolicy & Readonly<{
   answeredBySavedAllow?: ActionApprovalRoutingDecision['answeredBySavedAllow'];
   askedForSavedData?: TargetActionApprovalRequestV1['askedForSavedData'];
   environmentApprovalScope?: ActionEnvironmentApprovalScopeAdmissionV1['scope'];
+  artifactApprovalScope?: import('@happier-dev/protocol/actions/actionSettings').ActionArtifactApprovalScopeV1;
   /** Durable source authority for replay; live admission remains occurrence-fenced. */
   sourceCustody: PluginSourceCustodyV1;
   policyFingerprint: string;
@@ -122,9 +123,12 @@ export type TargetActionCurrentIntentRequest = Readonly<{
   automationContext?: ActionExecutorContext;
   /** Private live inputs resume only in their original captured invoking host. */
   approvalInputCustody?: 'live_only';
+  /** Public description of operands retained by the live target admission. */
+  preparedInputDetail?: string;
   action: ResolvedTargetAction;
   /** The person's App this effect runs in, chosen before they are asked. */
   answeringApp?: TargetActionApprovalRequestV1['answeringApp'];
+  messageActionReference?: TargetActionApprovalRequestV1['messageActionReference'];
   fingerprint: string;
   /** Declared target capability surface. */
   surface: string;
@@ -136,6 +140,8 @@ export type TargetActionCurrentIntentRequest = Readonly<{
   executionOriginV1?: ApprovalExecutionOriginV1;
   requesterConfirmation?: ApprovalRequesterConfirmationV1;
   signal?: AbortSignal;
+  /** The registry's invocation ends this lifetime on completion or cancellation. */
+  effectLifetime?: AbortSignal;
   reportUnavailable?: (reason: TargetActionCurrentIntentUnavailableReason) => void;
   /** Host-private: a daemon-held operation reports its live-only Ask before the person decides. */
   onLiveApprovalRequested?: (artifactId: string) => void | Promise<void>;
@@ -153,6 +159,7 @@ export type TargetActionCurrentIntentResult = Pick<ActionExecuteResult, 'automat
     personReviewed?: boolean;
     /** How a live yes arrived, with what that person's App opened for it. */
     decisionAuthorization?: ActionExecutorContext['externalActionExecutionAuthorization'];
+    approvedCollections?: import('@/daemon/sessionEncryption/requesterAccountActionContext').ApprovedAskCollectionData;
     /** Captured host writer for the caller-visible outcome. */
     settleExecution?: (args: Readonly<{
       artifactId: string;
@@ -249,8 +256,8 @@ function readDiagnosticStartRefusal(result: TargetActionExecutionResult): Readon
   if (result.status !== 'failed' || result.code !== 'target_unavailable') return {};
   const data = 'data' in result ? result.data : undefined;
   const details = data && typeof data === 'object' && !Array.isArray(data) ? (data as Readonly<Record<string, unknown>>).details : undefined;
-  const parsed = WorkflowTargetUnavailableDetailsV1Schema.safeParse(details);
-  return parsed.success ? { refusalReason: parsed.data.reason } : {};
+  const refusal = readActionStartTargetUnavailableDetailsV1(details);
+  return refusal ? { refusalReason: refusal.reason } : {};
 }
 
 /** The wrapped handler's Protocol-projected cause; only its closed schema fields reach a diagnostic. */

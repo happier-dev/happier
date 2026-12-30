@@ -4,9 +4,13 @@ import {
     workflowApprovalProfileReachesStepV1,
     type ApprovalProfileV1,
 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { isHomeMonitorEventV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import { projectWorkflowTriggerRows, type WorkflowTriggerDraft } from '@/components/workflows/triggers/workflowTriggerDraft';
+
+import { arePluginContributionIdentitiesEqual } from '@/sync/domains/automations/pluginEventAutomationCurrentness';
+import type { WorkflowTriggerEventOption } from '../triggers/workflowTriggerStarts';
 
 type Selection = Parameters<typeof resolveWorkflowApprovalProfileSelectionV1>[0];
 /** What applies and who chose it. */
@@ -16,7 +20,7 @@ type Outcome = Pick<ReturnType<typeof resolveWorkflowApprovalProfileSelectionV1>
 export type WorkflowApprovalStart = Readonly<{
     /** The trigger's own choice is stored where this editor can't read it, so nothing may be said about it. */
     triggerUnread?: true;
-}> & Pick<Selection, 'trigger' | 'triggerSet'>;
+}> & Pick<Selection, 'trigger' | 'triggerSet' | 'strangersCanWrite'>;
 
 /** What an editor knows about its workflow's starts, read once and shared by every step. `starts` is null while the triggers are unread. */
 export type WorkflowApprovalStarts = Readonly<{
@@ -34,13 +38,23 @@ export type WorkflowApprovalReading =
     | Readonly<{ kind: 'varies' }>;
 
 /** Run now, and each trigger that is on, as it stands in the editor. */
-export function readWorkflowApprovalStarts(set: WorkflowTriggerSetV1 | null, draft: WorkflowTriggerDraft): readonly WorkflowApprovalStart[] {
+export function readWorkflowApprovalStarts(
+    set: WorkflowTriggerSetV1 | null,
+    draft: WorkflowTriggerDraft,
+    eventOptions: readonly WorkflowTriggerEventOption[] = [],
+): readonly WorkflowApprovalStart[] {
     const triggerSet = set?.context;
-    return [{}, ...projectWorkflowTriggerRows(set, draft).filter((row) => row.enabled).map(({ trigger }): WorkflowApprovalStart => ({
-        ...(triggerSet === undefined ? {} : { triggerSet }),
-        ...('defaultApprovalProfileId' in trigger && trigger.defaultApprovalProfileId !== undefined ? { trigger: trigger.defaultApprovalProfileId } : {}),
-        ...('approvalProfileUnavailable' in trigger && trigger.approvalProfileUnavailable ? { triggerUnread: true as const } : {}),
-    }))];
+    return [{}, ...projectWorkflowTriggerRows(set, draft).filter((row) => row.effectiveEnabled).map(({ trigger }): WorkflowApprovalStart => {
+        const strangersCanWrite = trigger.kind === 'pluginEvent' && !isHomeMonitorEventV1(trigger.eventRef)
+            && eventOptions.some((option) => option.automation?.source.strangersCanWrite === true
+                && arePluginContributionIdentitiesEqual(option.eventRef, trigger.eventRef));
+        return {
+            ...(triggerSet === undefined ? {} : { triggerSet }),
+            ...('defaultApprovalProfileId' in trigger && trigger.defaultApprovalProfileId !== undefined ? { trigger: trigger.defaultApprovalProfileId } : {}),
+            ...('approvalProfileUnavailable' in trigger && trigger.approvalProfileUnavailable ? { triggerUnread: true as const } : {}),
+            ...(strangersCanWrite ? { strangersCanWrite: true } : {}),
+        };
+    })];
 }
 
 /** What applies whatever a trigger that can't be read chose, or null: it may ask first, which holds against most other choices. */
@@ -74,8 +88,7 @@ export function readWorkflowApprovalReading(input: Readonly<{
     const otherwise: Outcome[] = [];
     let keepsSession = 0;
     for (const start of input.starts) {
-        // Only a trigger strangers can write to asks for its own choice.
-        const comesFromOutside = start.trigger !== undefined || start.triggerUnread === true;
+        const comesFromOutside = start.strangersCanWrite === true || start.trigger !== undefined || start.triggerUnread === true;
         const { profileId, from } = resolveWorkflowApprovalProfileSelectionV1({ ...start, ...saved });
         if (start.triggerUnread && !readCertainOutcome({ ...start, ...saved })) return { kind: 'varies' };
         // An existing Session keeps its own profile when this start gives it none.

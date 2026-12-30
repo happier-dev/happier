@@ -85,7 +85,7 @@ export function useNewSessionDraftAutoPersist(params: Readonly<{
      * navigating away does not drop recent edits.
      */
     focused?: boolean;
-}>): () => void {
+}>): Readonly<{ armDebouncedPersist: () => void; flushPendingDraft: () => void }> {
     // Coalesce edits before persisting the current draft.
     const draftSaveTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
     const cancelIdlePersistRef = React.useRef<(() => void) | null>(null);
@@ -268,5 +268,5 @@ export function useNewSessionDraftAutoPersist(params: Readonly<{
         return flushPendingDraft;
     }, [flushPendingDraft, params.draftIdentity]);
 
-    return armDebouncedPersist;
+    return { armDebouncedPersist, flushPendingDraft };
 }

@@ -1,9 +1,10 @@
+import * as React from 'react';
 import type { IconName } from '@/components/ui/icons/Icon';
 import type {
   MarkdownEditorCommand,
   MarkdownSelectionState,
 } from '@/components/ui/markdown/editor/markdownEditorTypes';
-import { t } from '@/text';
+import { t, usePreferredLanguage } from '@/text';
 
 /**
  * The rich editor's formatting commands: one list that every formatting surface reads (the toolbar
@@ -37,7 +38,13 @@ export const MARKDOWN_IDLE_SELECTION_STATE: MarkdownSelectionState = Object.free
     canRedo: false,
 });
 
-/** In the toolbar's order. Labels resolve at call time so a language change reaches the next build. */
+export function useMarkdownFormattingCommands(): readonly MarkdownFormattingCommand[] {
+  const language = usePreferredLanguage();
+  // t reads the active locale from its owner.
+  return React.useMemo(() => buildMarkdownFormattingCommands(), [language]);
+}
+
+/** In the toolbar's order. */
 export function buildMarkdownFormattingCommands(): readonly MarkdownFormattingCommand[] {
   return [
     {

@@ -1,7 +1,9 @@
 import { ActionExecuteFailureSchema, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { AccountRecipientEnvelopeUnavailableReasonSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { ArtifactAccessErrorCodeV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ReviewCommentActionIdV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
-import { bindHomeDomainActionHttpRequestV1, bindPublicProfilePreparedHttpRequestV1, homeDomainActionOutputSchemaV1, readHomeDomainActionErrorV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
+import { bindHomeDomainActionHttpRequestV1, bindPublicProfilePreparedHttpRequestV1, homeDomainActionOutputSchemaV1, leveledSessionSettingsHttpProjectionForOutputSchemaV1, readHomeDomainActionErrorV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
+import { HomeApplicationOriginV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { PLUGIN_WEBHOOK_PRIVATE_CREDENTIAL_WRITE_ACTION_ID_V1 } from '@happier-dev/protocol/plugins/webhooks/endpointActionIdsV1';
@@ -11,14 +13,18 @@ import { projectConfirmedHomeActionRefusal } from '@happier-dev/protocol/actions
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import { ManagedControllerRequestFailureDetailsV1Schema } from '@happier-dev/protocol/actions/operations/v1';
+import { MACHINE_PRESET_ARCHIVE_ACTION_ID_V1, MACHINE_PRESET_CREATE_ACTION_ID_V1, MACHINE_PRESET_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
 import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { AccountSettingsSavedSecretReferenceSchema, type AccountSettingsSavedSecretReference } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { SavedSecretVaultStoreContinuationV1Schema } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { SavedSecretResourceActionErrorV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { PluginSecretSourceFailureV1Schema } from '@happier-dev/protocol/plugins/contributions/public-types';
+import { readMachineProvisionerOptionsRefusalV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { isPluginErrorData } from '@happier-dev/protocol/plugins/errors';
 import {
     HomeGovernanceErrorCodeV1Schema,
     homeGovernanceErrorHttpStatusV1,
+    type HomeGovernanceErrorCodeV1,
 } from '@happier-dev/protocol/home/governance';
 import {
     TeamCredentialErrorCodeV1Schema,
@@ -92,6 +98,10 @@ export function readSavedSecretInUseReferences(code: string | null | undefined, 
     return references.flatMap(reference => reference.success ? [reference.data] : []);
 }
 
+export function classifyHomeGovernanceRefusal<TCode extends HomeGovernanceErrorCodeV1>(code: TCode): HomeDomainFailure<TCode> {
+    return { kind: homeDomainFailureKindForHttpStatus(homeGovernanceErrorHttpStatusV1(code), code), retryable: false, code };
+}
+
 /**
  * Reads a Home failure back out of the shared Action envelope.
  *
@@ -114,6 +124,16 @@ export function homeDomainFailureFromActionFailure(
         ...(failure.failureCause === undefined ? {} : { failureCause: failure.failureCause }),
     };
 
+    if (actionId === 'home.mtls.test' && code === 'home_unreachable') {
+        const details = failure.details;
+        if (typeof details === 'object' && details !== null && 'gatewayUrl' in details) {
+            const gateway = HomeApplicationOriginV1Schema.safeParse(details.gatewayUrl);
+            if (gateway.success && gateway.data.startsWith('https://')) {
+                return { kind: 'unreachable', retryable: false, code: null, details: { gatewayUrl: gateway.data }, ...evidence };
+            }
+        }
+    }
+
     // Consent ended before dispatch. Preserve its exact Action disposition as
     // a refusal rather than describing it as an unknown Home/network failure.
     if (isActionApprovalDeclinedErrorCode(code)) {
@@ -129,6 +149,17 @@ export function homeDomainFailureFromActionFailure(
     // uncertainty: presenting it as a definite offline refusal invites a
     // second, non-idempotent mutation.
     const storedVaultSource = actionId === 'secrets.create' ? SavedSecretVaultStoreContinuationV1Schema.safeParse(failure.details) : null;
+    if (code === 'recipient_key_unavailable' && typeof failure.details === 'object'
+        && failure.details !== null && 'reason' in failure.details) {
+        const { reason } = failure.details;
+        const source = actionId === 'secrets.create' && 'storedSource' in failure.details
+            ? SavedSecretVaultStoreContinuationV1Schema.safeParse({ storedSource: failure.details.storedSource })
+            : null;
+        if (reason === 'update_required' || AccountRecipientEnvelopeUnavailableReasonSchema.safeParse(reason).success) {
+            return { kind: 'unknown', retryable: false, code, ...evidence,
+                details: { ...(source?.success ? source.data : {}), reason } };
+        }
+    }
     if (code === 'outcome_unknown') {
         return Object.freeze({ kind: 'outcome_unknown' as const, retryable: false, code, ...evidence,
             ...(storedVaultSource?.success ? { details: storedVaultSource.data } : {}) });
@@ -151,10 +182,18 @@ export function homeDomainFailureFromActionFailure(
     const sourceFailure = actionId?.startsWith('secrets.') && typeof domainDetails === 'object' && domainDetails !== null && 'repair' in domainDetails
         ? PluginSecretSourceFailureV1Schema.safeParse({ ok: false, code, repair: domainDetails.repair }) : null;
     const inUseReferences = readSavedSecretInUseReferences(code, domainDetails);
-    const details = storedVaultSource?.success ? storedVaultSource.data : parsedDetails?.code === code ? parsedDetails.details
+    const presetArchiveShare = code === 'share_record_unavailable' && actionId === MACHINE_PRESET_ARCHIVE_ACTION_ID_V1
+        && typeof domainDetails === 'object' && domainDetails !== null && 'actionId' in domainDetails && domainDetails.actionId === actionId
+        && 'resourceId' in domainDetails && typeof domainDetails.resourceId === 'string'
+        ? { actionId, resourceId: domainDetails.resourceId } : undefined;
+    const presetSaveRefusal = (actionId === MACHINE_PRESET_CREATE_ACTION_ID_V1 || actionId === MACHINE_PRESET_UPDATE_ACTION_ID_V1)
+        && isPluginErrorData(domainDetails) && domainDetails.code === code && 'details' in domainDetails
+        ? readMachineProvisionerOptionsRefusalV1(code, domainDetails.details) : undefined;
+    const details = presetSaveRefusal ? { name: 'PluginError', code, details: presetSaveRefusal }
+        : presetArchiveShare ?? (storedVaultSource?.success ? storedVaultSource.data : parsedDetails?.code === code ? parsedDetails.details
         : externalDetails.success && 'code' in externalDetails.data && externalDetails.data.code === code
             ? externalDetails.data : controllerDetails.success ? controllerDetails.data : availability?.success ? availability.data
-                : sourceFailure?.success ? { repair: sourceFailure.data.repair } : inUseReferences ? { references: inUseReferences } : undefined;
+                : sourceFailure?.success ? { repair: sourceFailure.data.repair } : inUseReferences ? { references: inUseReferences } : undefined);
     const withDetails = (value: HomeDomainFailure<string>): HomeDomainFailure<string> => Object.freeze({
         ...value,
         ...evidence,
@@ -199,11 +238,7 @@ export function homeDomainFailureFromActionFailure(
     const parsed = HomeGovernanceErrorCodeV1Schema.safeParse(code);
     if (parsed.success) {
         // The Home named this refusal, so it is the Home's answer and stands.
-        return withDetails({
-            kind: homeDomainFailureKindForHttpStatus(homeGovernanceErrorHttpStatusV1(parsed.data), parsed.data),
-            retryable: false,
-            code: parsed.data,
-        });
+        return withDetails(classifyHomeGovernanceRefusal(parsed.data));
     }
     const savedSecret = SavedSecretResourceActionErrorV1Schema.safeParse(details);
     if (savedSecret.success && savedSecret.data.error === code
@@ -282,12 +317,15 @@ export function createHomeDomainActionExecutorForScope(
             // HTTP binding already parsed this Action's exact wire schema.
             batchableTeamRead = { kind: 'groups', query: request.body as TeamGroupsListInputV1 };
         }
+        const outputSchema = homeDomainActionOutputSchemaV1(actionId, preparedRequest);
+        const accept = leveledSessionSettingsHttpProjectionForOutputSchemaV1(outputSchema);
         const result = await requestHomeDomain<unknown, string>({
             scope,
             method: request.method,
             path: request.path,
             input: request.body,
-            schema: homeDomainActionOutputSchemaV1(actionId, preparedRequest),
+            schema: outputSchema,
+            ...(accept ? { preference: { headerName: 'Accept', headerValue: accept } } : {}),
             ...(requestAuthority ? { requestAuthority } : {}),
             effect: spec.sideEffectClass === 'read' ? 'read' : 'write',
             ...(actionId === 'home.mtls.test' ? { certificateEvidence: true as const } : {}),

@@ -7,6 +7,7 @@ import { adoptServerProfileHomeConnectionDescriptor, getServerProfile, type Serv
 type HomeObservationParams = Readonly<{
   serverUrl: string;
   token: string;
+  redirect?: 'error';
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
   readGatewayRefusal?: true;
@@ -30,7 +31,7 @@ export async function observeAuthenticatedHomeConnection(params: HomeObservation
     import('@/auth/terminalAuthEnrollmentClient'),
   ]);
   const snapshot = await featuresClient.observeServerFeaturesSnapshot({
-    serverUrl: params.serverUrl, token: params.token, signal: params.signal,
+    serverUrl: params.serverUrl, token: params.token, signal: params.signal, redirect: params.redirect,
     ...(params.fetchImpl ? { fetchImpl: params.fetchImpl } : {}),
     ...(params.readGatewayRefusal ? { readHomeRefusal: true } : {}),
   });

@@ -1,3 +1,4 @@
+import type { IconName } from '@/components/ui/icons/Icon';
 import type { ModalType } from '@/modal';
 import type { TabType } from '@/components/ui/navigation/tabTypes';
 import { resolveMainAppTabFacts } from '@/components/navigation/mobile/chrome/bars/useMainAppTabDefinitions';
@@ -82,6 +83,7 @@ export type CurrentUiContextVoiceDictationCommand = Readonly<{
     kind: 'voiceDictation';
     operation: VoiceDictationOperation;
     account: ServerAccountScopeLifetime;
+    readFieldLabel?(): string | undefined;
     invoke(input: Readonly<{ signal: AbortSignal; context: ActionExecutorContext }>): Promise<VoiceDictationActionResult>;
 }>;
 
@@ -132,6 +134,8 @@ export type CurrentUiContextAgentEdit = Readonly<{
     /** The editor's own words for the change ("4 lines changed") and where it lives. */
     title: string;
     detail?: string;
+    /** The editor's own mark; a document's without one. */
+    icon?: IconName;
     undo(): Promise<CurrentUiContextAgentEditOutcome>;
     redo(): Promise<CurrentUiContextAgentEditOutcome>;
 }>;

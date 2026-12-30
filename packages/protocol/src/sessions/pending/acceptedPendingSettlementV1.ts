@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { UsageTimingBoundsV1Schema } from '../../usage/usageTimingV1.js';
+import { UsageWriteTimingBoundsV1Schema } from '../../usage/usageTimingV1.js';
 
 import { SessionRuntimeIssueV1Schema } from '../control/runtimeIssueV1.js';
 import { SessionMessageAcceptedDeliveryContentV1Schema, SessionMessageAcceptedTurnV1Schema, SessionMessageDeliveryResolutionV1Schema } from '../messages/sessionMessageDeliveryResolutionV1.js';
@@ -15,13 +15,15 @@ const SettlementIdentityV1Schema = lazyZodSchema(() => z.string().check(z.refine
   message: 'Settlement identity must not be blank',
 })));
 
-export const AcceptedPendingSettlementRequestV1Schema = lazyZodSchema(() => z.strictObject({
+export const AcceptedPendingSettlementRequestV1Schema = lazyZodSchema(() => z.object({
   v: z.literal(1),
   sessionId: SettlementIdentityV1Schema,
   localId: PendingLocalIdSchema,
+  recipient: z.optional(z.never()),
+  sidechainId: z.optional(z.never()),
   acceptedDelivery: z.optional(SessionMessageAcceptedDeliveryContentV1Schema),
   /** Added delivery component only; settlement merges with retained whole-message timing. */
-  usageTimingV1: z.optional(z.nullable(UsageTimingBoundsV1Schema)),
+  usageTimingV1: UsageWriteTimingBoundsV1Schema,
   /** Clear host-stamped projection; content may remain encrypted for the Account. */
   acceptedTurn: z.optional(SessionMessageAcceptedTurnV1Schema),
   /** The host consumed a local command whose Reply failed before a native turn. */

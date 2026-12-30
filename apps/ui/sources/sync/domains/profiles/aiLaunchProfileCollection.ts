@@ -10,7 +10,7 @@ import { readProfileEnabledById } from '@/sync/domains/profiles/profileEnablemen
 import { projectCurrentSecretBindingsByProfileId } from '@/sync/domains/settings/secretBindings';
 
 export function projectAiLaunchProfileForLegacyUi(profile: AiLaunchProfile): AIBackendProfile & AiLaunchProfileSourceV1
-    & Pick<LaunchProfileV2, 'preferredAgentTargetKey'> {
+    & Pick<LaunchProfileV2, 'preferredAgentTargetKey' | 'startsAs' | 'settings'> {
     if (!isLaunchProfileV2(profile)) return profile;
     const projected = AIBackendProfileSchema.parse({
         id: profile.id,
@@ -31,6 +31,8 @@ export function projectAiLaunchProfileForLegacyUi(profile: AiLaunchProfile): AIB
         version: '2.0.0',
     });
     return { ...projected, ...(profile.preferredAgentTargetKey ? { preferredAgentTargetKey: profile.preferredAgentTargetKey } : {}),
+        ...(profile.startsAs === undefined ? {} : { startsAs: profile.startsAs }),
+        ...(profile.settings === undefined ? {} : { settings: profile.settings }),
         ...(profile.artifactId ? { artifactId: profile.artifactId } : {}),
         ...(profile.secretBindings ? { secretBindings: profile.secretBindings } : {}),
         ...(profile.shared !== undefined ? { shared: profile.shared } : {}),

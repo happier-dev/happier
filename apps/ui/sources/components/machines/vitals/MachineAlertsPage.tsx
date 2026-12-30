@@ -37,6 +37,7 @@ import {
   formatAlertSustain,
   formatCpuThreshold,
   formatDiskThreshold,
+  formatEditableDiskThreshold,
   parseCustomCpuPercent,
   parseCustomDiskThreshold,
   parseCustomSustainMinutes,
@@ -502,7 +503,7 @@ export function DiskThresholdSelect(
           t('machineVitals.alerts.customDisk.title'),
           t('machineVitals.alerts.customDisk.body'),
           {
-            defaultValue: formatDiskThreshold(props.threshold),
+            defaultValue: formatEditableDiskThreshold(props.threshold),
             confirmText: t('common.save'),
           },
         );

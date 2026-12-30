@@ -159,6 +159,36 @@ describe('terminal loaded-device QA session', () => {
         expect(fallback.writeBytes).not.toHaveBeenCalled();
     });
 
+    it('drops pending writes on Clear so a late completion cannot release old output', () => {
+        const writeBytes = vi.fn<NonNullable<EmbeddedTerminalRendererHandle['writeBytes']>>(() => ({ status: 'queued' }));
+        const session = createTerminalQaSession({
+            terminalId: 'terminal-qa:test',
+            rendererRef: { current: { write: vi.fn(), writeBytes, clear: vi.fn() } },
+            evidenceIdentity,
+        });
+
+        session.runWorkload('alternate-screen');
+        session.runWorkload('alternate-screen');
+        const oldWrite = writeBytes.mock.calls[0]![0];
+        session.clear();
+        expect(session.getSnapshot()).toMatchObject({ queuedFrames: 0, inFlight: false });
+
+        session.runWorkload('wide-combining');
+        const newWrite = writeBytes.mock.calls[1]![0];
+        expect(newWrite.bytes).toHaveLength(getTerminalQaWorkload('wide-combining').byteLength);
+        for (const write of [oldWrite, newWrite]) {
+            session.onWriteComplete(completion({
+                seq: write.seq,
+                byteOffset: write.byteOffset,
+                byteLength: write.bytes.byteLength,
+                generation: write.writeGeneration,
+                accepted: true,
+            }));
+        }
+        expect(writeBytes).toHaveBeenCalledTimes(2);
+        expect(session.getSnapshot()).toMatchObject({ queuedFrames: 0, inFlight: false, acknowledgedWrites: 1 });
+    });
+
     it('retries a one-shot immediate rejection from the original byte offset', () => {
         vi.useFakeTimers();
         onTestFinished(() => {

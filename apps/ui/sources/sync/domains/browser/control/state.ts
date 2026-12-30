@@ -41,6 +41,8 @@ export type BrowserControlViewState = Readonly<{
     canGoBack: boolean;
     canGoForward: boolean;
     securityOrigin: string | null;
+    /** The origin the Home admitted for this view's service preview, reported by the frame that opened it. */
+    previewOrigin?: string;
     lastError: string | null;
     openerViewId: string | null;
     adapterRefreshStatus: BrowserAdapterRefreshStatus;

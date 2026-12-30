@@ -65,6 +65,7 @@ type DirectBackgroundTaskProvider = Readonly<{
   ok: true;
   kind: 'backgroundTask';
   generateBackgroundTaskText: GenerateBackgroundTaskText;
+  retainedConnectedServices?: ConnectedServiceBindingsV2;
   revalidateBeforeCommit: Extract<ProviderSpawnAuthorizationAttempt, { deployment: { kind: 'external' } }>['revalidateBeforeCommit'];
   cleanupOnExit: ProviderLaunchCleanup | null;
 }>;
@@ -268,6 +269,7 @@ export async function prepareDirectProviderLaunch<PrerequisiteFailure extends Re
         if (!direct.ok) { await cleanupProviderLaunchAfterRefusal(() => scope.release()); return direct; }
         scope.register(direct.cleanup);
         return { ok: true, kind: 'backgroundTask', generateBackgroundTaskText: direct.generateBackgroundTaskText,
+          retainedConnectedServices: prepared.connectedServices,
           revalidateBeforeCommit: async signal => { signal?.throwIfAborted(); return { ok: true }; },
           cleanupOnExit: scope.transfer() };
       }

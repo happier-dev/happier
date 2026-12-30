@@ -1,3 +1,5 @@
+import { createRequestAbortSignal } from "@/app/api/utils/createRequestAbortSignal";
+import { BrokerOAuthStartError } from "./oauthExternal/brokerSignInBrowserAttempt";
 import { z } from "zod/mini";
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
@@ -115,6 +117,7 @@ export function connectAuthExternalRoutes(app: Fastify) {
                 400: ExternalOAuthErrorResponseSchema,
                 403: ExternalOAuthErrorResponseSchema,
                 404: z.object({ error: z.literal("unsupported-provider") }),
+                409: ExternalOAuthErrorResponseSchema,
                 503: ExternalOAuthErrorResponseSchema,
             },
         },
@@ -218,7 +221,7 @@ export function connectAuthExternalRoutes(app: Fastify) {
                     ...(webAppOAuthReturnUrl
                         ? { webAppOAuthReturnUrl }
                         : {}),
-                });
+                }, provider.brokerSignIn ? createRequestAbortSignal(reply) : undefined);
                 if (!url) {
                     return reply
                         .code(400)
@@ -226,6 +229,10 @@ export function connectAuthExternalRoutes(app: Fastify) {
                 }
                 return reply.send({ url });
             } catch (error) {
+                if (error instanceof BrokerOAuthStartError) {
+                    reply.statusCode = error.status;
+                    return reply.send({ error: error.message });
+                }
                 if (
                     error instanceof Error
                     && error.message === OAUTH_NOT_CONFIGURED_ERROR
@@ -362,7 +369,7 @@ export function connectAuthExternalRoutes(app: Fastify) {
                     ...(teamAdmissionBinding?.connection ? { connection: teamAdmissionBinding.connection } : {}),
                     admission: teamAdmissionBinding?.admission ?? null,
                     ...returnTarget,
-                });
+                }, provider.brokerSignIn ? createRequestAbortSignal(reply) : undefined);
                 if (!attempt) return reply.code(400).send({ error: OAUTH_STATE_UNAVAILABLE_CODE });
                 return reply.send({
                     url: attempt.url,
@@ -393,7 +400,7 @@ export function connectAuthExternalRoutes(app: Fastify) {
                     }
                     : {}),
                 ...returnTarget,
-            });
+            }, provider.brokerSignIn ? createRequestAbortSignal(reply) : undefined);
             if (!attempt) {
                 return reply.code(400).send({ error: OAUTH_STATE_UNAVAILABLE_CODE });
             }
@@ -416,6 +423,10 @@ export function connectAuthExternalRoutes(app: Fastify) {
                 }
                 : start);
         } catch (error) {
+            if (error instanceof BrokerOAuthStartError) {
+                reply.statusCode = error.status;
+                return reply.send({ error: error.message });
+            }
             if (error instanceof Error && error.message === OAUTH_NOT_CONFIGURED_ERROR) {
                 return reply.code(400).send({ error: OAUTH_NOT_CONFIGURED_ERROR });
             }

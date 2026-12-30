@@ -15,6 +15,12 @@ import {
     type WorkflowRunAutomationSummariesResultV1,
     WorkflowRunCombinedSummariesResultV1Schema,
     type WorkflowRunCombinedSummariesResultV1,
+    WorkflowRunAddressedSummariesRequestV1Schema,
+    WorkflowRunAddressedSummariesResultV1Schema,
+    type WorkflowRunAddressedSummariesResultV1,
+    type WorkflowSuiteMemberResultV1,
+    RepositoryWorkflowRunSummariesResultV1Schema,
+    type RepositoryWorkflowRunSummariesResultV1,
     type WorkflowRunAcceptedContextV1,
     type WorkflowRunGetResultV1,
 } from '@happier-dev/protocol/workflows/actionsV1';
@@ -23,6 +29,8 @@ import type {
     WorkflowRunSummaryV1,
 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowRunIdV1Schema } from '@happier-dev/protocol/workflows/workflowIdsV1';
+import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
+import type { RepositoryWorkflowLookupSourceV1 } from '@happier-dev/protocol/workflows/repositoryWorkflowLookupV1';
 
 import { callWorkflowAction } from './callWorkflowAction';
 import { WorkflowActionError } from './workflowActionError';
@@ -56,6 +64,7 @@ export type WorkflowRunListFilter = Readonly<{
     sourceArtifactId?: string;
     sourceArtifactIds?: readonly string[];
     starter?: WorkflowRunListRequestV1['starter'];
+    starterOrigin?: WorkflowRunListRequestV1['starterOrigin'];
     /** `attention: 'required'` asks the server's indexed predicate, not a cached page. */
     attention?: 'required';
     states?: readonly WorkflowRunStateV1[];
@@ -65,6 +74,7 @@ export type WorkflowRunListFilter = Readonly<{
     includeTriggerDispositions?: WorkflowRunListRequestV1['includeTriggerDispositions'];
     originSessionId?: string;
     includeActiveWaits?: WorkflowRunListRequestV1['includeActiveWaits'];
+    includeAnsweredReviews?: WorkflowRunListRequestV1['includeAnsweredReviews'];
     originDiscussionId?: string;
     targetSessionId?: string;
     underSessionId?: string;
@@ -88,6 +98,8 @@ export type WorkflowRunListPage = Readonly<{
     nextCursor: string | undefined;
     invocationProvenance?: ReturnType<typeof WorkflowRunListResultV1Schema.parse>['invocationProvenance'];
     activeWaits?: ReturnType<typeof WorkflowRunListResultV1Schema.parse>['activeWaits'];
+    answeredReviews?: ReturnType<typeof WorkflowRunListResultV1Schema.parse>['answeredReviews'];
+    answeredReviewsIncomplete?: true;
     triggerDispositions?: readonly NonNullable<ReturnType<typeof WorkflowRunListResultV1Schema.parse>['triggerDispositions']>[number][];
 }>;
 
@@ -145,6 +157,8 @@ export async function listWorkflowRuns(params: Readonly<{
         ...(result.callerAccessByRunId ? { callerAccessByRunId: result.callerAccessByRunId } : {}),
         ...(result.invocationProvenance ? { invocationProvenance: result.invocationProvenance } : {}),
         ...(result.activeWaits === undefined ? {} : { activeWaits: result.activeWaits }),
+        ...(result.answeredReviews === undefined ? {} : { answeredReviews: result.answeredReviews }),
+        ...(result.answeredReviewsIncomplete ? { answeredReviewsIncomplete: true as const } : {}),
         ...(result.triggerDispositions === undefined ? {} : { triggerDispositions: result.triggerDispositions }) };
 }
 
@@ -278,9 +292,70 @@ export async function summarizeWorkflowCombinedRuns(params: Readonly<{
     );
 }
 
+/** A Workflow file as its Runs remember it: its Project (`projectWorkspaceRefV1(ref).projectKey`), branch (null when detached) and reference. */
+export type RepositoryWorkflowRunSource = RepositoryWorkflowLookupSourceV1;
+export type RepositoryWorkflowRunSummary = Readonly<{
+    source: RepositoryWorkflowRunSource;
+    /** The newest settled Run; null when none is recorded for this file on this branch. */
+    lastRun: RepositoryWorkflowRunSummariesResultV1['repositoryWorkflowSummaries'][number]['lastRun'];
+}>;
+
+/** The newest settled Run of each repository Workflow, in one read. An encrypted Account's lookup keys are made on the device, by the Action itself. */
+export async function summarizeRepositoryWorkflowRuns(params: Readonly<{
+    sources: readonly RepositoryWorkflowRunSource[]; signal?: AbortSignal; accountLifetime?: ServerAccountScopeLifetime | null;
+}>): Promise<readonly RepositoryWorkflowRunSummary[]> {
+    const { repositoryWorkflowSummaries } = await executeWorkflowSummariesAction(
+        { repositoryWorkflows: params.sources }, value => RepositoryWorkflowRunSummariesResultV1Schema.parse(value), params);
+    return repositoryWorkflowSummaries.map(({ lastRun, ...source }) => ({ source, lastRun }));
+}
+
+/** How a test's or a suite's Run ended, and where it stopped when that is known. A Run of an ordinary Workflow has only its id. */
+export type WorkflowTestRunSummary = Omit<WorkflowRunAddressedSummariesResultV1['runSummaries'][number], 'memberResults'>;
+export async function summarizeWorkflowTestRuns(params: Readonly<{
+    runIds: readonly string[]; signal?: AbortSignal; accountLifetime?: ServerAccountScopeLifetime | null;
+}>): Promise<readonly WorkflowTestRunSummary[]> {
+    const summaries: WorkflowTestRunSummary[] = [];
+    let cursor: string | undefined;
+    do {
+        const page: WorkflowRunAddressedSummariesResultV1 = await executeWorkflowSummariesAction(
+            WorkflowRunAddressedSummariesRequestV1Schema.parse({ runIds: params.runIds, ...(cursor === undefined ? {} : { cursor }) }),
+            value => WorkflowRunAddressedSummariesResultV1Schema.parse(value),
+            params,
+        );
+        for (const { memberResults: _members, ...summary } of page.runSummaries) summaries.push(summary);
+        cursor = page.nextCursor;
+    } while (cursor !== undefined);
+    return summaries;
+}
+
+/** What became of each test of one suite's Run, from the owner that decides it. */
+export async function readWorkflowSuiteMemberResults(params: Readonly<{
+    runId: string; signal?: AbortSignal; accountLifetime?: ServerAccountScopeLifetime | null;
+}>): Promise<readonly WorkflowSuiteMemberResultV1[]> {
+    return (await readWorkflowSuiteRunsMemberResults({ ...params, runIds: [params.runId] })).get(params.runId) ?? [];
+}
+
+/** The same outcomes for several Runs of suites, in one request while they fit one answer. */
+export async function readWorkflowSuiteRunsMemberResults(params: Readonly<{
+    runIds: readonly string[]; signal?: AbortSignal; accountLifetime?: ServerAccountScopeLifetime | null;
+}>): Promise<ReadonlyMap<string, readonly WorkflowSuiteMemberResultV1[]>> {
+    const results = new Map<string, readonly WorkflowSuiteMemberResultV1[]>();
+    let cursor: string | undefined;
+    do {
+        const page: WorkflowRunAddressedSummariesResultV1 = await executeWorkflowSummariesAction(
+            WorkflowRunAddressedSummariesRequestV1Schema.parse({ runIds: params.runIds, ...(cursor === undefined ? {} : { cursor }) }),
+            value => WorkflowRunAddressedSummariesResultV1Schema.parse(value),
+            params,
+        );
+        for (const summary of page.runSummaries) results.set(summary.runId, summary.memberResults ?? []);
+        cursor = page.nextCursor;
+    } while (cursor !== undefined);
+    return results;
+}
+
 /** Shared read windows; starter membership belongs to SessionListFilterV1. */
-export const WORKFLOW_RUN_LIST_FILTERS = ['all', 'active', 'attention'] as const;
-export type WorkflowRunListFilterId = (typeof WORKFLOW_RUN_LIST_FILTERS)[number] | `automation:${string}` | `trigger:${string}` | `destination:${string}` | `machine:${string}` | `under:${string}` | `exact:${string}` | `session-origin:${string}` | `session-destination:${string}` | `discussion-origin:${string}` | `subject:${string}`;
+export const WORKFLOW_RUN_LIST_FILTERS = ['all', 'active', 'attention', 'experiments'] as const;
+export type WorkflowRunListFilterId = (typeof WORKFLOW_RUN_LIST_FILTERS)[number] | 'answered-reviews' | 'queued-automation' | `automation:${string}` | `trigger:${string}` | `source:${string}` | `destination:${string}` | `machine:${string}` | `machine-history:${string}` | `under:${string}` | `exact:${string}` | `session-origin:${string}` | `session-destination:${string}` | `discussion-origin:${string}` | `subject:${string}`;
 
 export function workflowRunSubjectWindowId(subject: NonNullable<WorkflowRunListFilter['subject']>): `subject:${string}` {
     return `subject:${JSON.stringify(subject)}`;
@@ -302,6 +377,7 @@ export function exactWorkflowRunWindowId(runIds: readonly string[]): `exact:${st
  * Boundary-paused alone is deliberately not attention.
  */
 export function buildWorkflowRunListFilter(id: WorkflowRunListFilterId): WorkflowRunListFilter {
+    if (id === 'answered-reviews') return { includeAnsweredReviews: true };
     if (id.startsWith('subject:')) return {
         subject: WorkflowRunListRequestV1Schema.shape.subject.parse(JSON.parse(id.slice('subject:'.length))), includeActiveWaits: true,
     };
@@ -310,8 +386,10 @@ export function buildWorkflowRunListFilter(id: WorkflowRunListFilterId): Workflo
     if (id.startsWith('session-destination:')) return { targetSessionId: id.slice('session-destination:'.length) };
     if (id.startsWith('exact:')) return { runIds: WorkflowRunListRequestV1Schema.shape.runIds.parse(JSON.parse(id.slice('exact:'.length))) };
     if (id.startsWith('automation:')) return { automationId: id.slice('automation:'.length) };
+    if (id.startsWith('source:')) return { sourceArtifactId: id.slice('source:'.length) };
     if (id.startsWith('trigger:')) return { triggerId: id.slice('trigger:'.length) };
     if (id.startsWith('destination:')) return { targetSessionId: id.slice('destination:'.length), ...buildWorkflowRunListFilter('active') };
+    if (id.startsWith('machine-history:')) return { machineId: id.slice('machine-history:'.length) };
     // The caller's own Runs only: what other people run on a Machine is its manager's separate read.
     if (id.startsWith('machine:')) return { machineId: id.slice('machine:'.length), starter: 'current_account', ...buildWorkflowRunListFilter('active') };
     if (id.startsWith('under:')) return { underSessionId: id.slice('under:'.length) };
@@ -322,6 +400,11 @@ export function buildWorkflowRunListFilter(id: WorkflowRunListFilterId): Workflo
             return { states: ['queued', 'claimed', 'running', 'pause_requested', 'paused', 'interrupted'] };
         case 'attention':
             return { attention: 'required' };
+        case 'experiments':
+            return { starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN };
+        // The caller's own dates and starts nothing has taken yet: Home and a Bot's page find the waiting ones in it.
+        case 'queued-automation':
+            return { origin: 'automation', states: ['queued'], starter: 'current_account' };
     }
     throw new Error('Unknown workflow Run window');
 }

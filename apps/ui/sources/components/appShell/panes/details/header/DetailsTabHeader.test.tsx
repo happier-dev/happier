@@ -515,6 +515,36 @@ describe('DetailsTabHeader', () => {
         expect(shown('icons') && shown('done')).toBe(true);
     });
 
+    it('gives the actions the row beneath before a folder path is cut to a few letters (lab FV1c)', async () => {
+        const { act } = await import('react-test-renderer');
+        const { Text } = await import('@/components/ui/text/Text');
+        const layout = (width: number) => ({ nativeEvent: { layout: { x: 0, y: 0, width, height: 32 } } });
+        const screen = await renderScreen(
+            <DetailsTabHeader testID="hdr" title="retry.ts"
+                metaLeading={<Text testID="folders">src › sync › retry</Text>} metaLeadingText="src › sync › retry"
+                metaTrailing={<Text testID="attribution">by Claude 2m ago</Text>}
+                buttons={[{ label: 'Save', onPress: () => {}, testID: 'save', tone: 'primary' }]}
+                actions={<Text testID="icons">View | Changes · Unsaved · Find</Text>} />,
+        );
+        const iconsInBand = () => (screen.findHostByTestId('hdr')?.findAll((node) => node.props.testID === 'icons').length ?? 0) > 0;
+        const measure = async (root: number) => {
+            await act(async () => {
+                screen.findHostByTestId('hdr.root')!.props.onLayout(layout(root));
+                screen.findHostByTestId('hdr.icons')?.props.onLayout(layout(240));
+                screen.findHostByTestId('hdr.titleMeasure')!.props.onLayout(layout(90));
+                screen.findHostByTestId('hdr.lineMeasure')?.props.onLayout(layout(200));
+                screen.findHostByTestId('hdr.lineEnd')?.props.onLayout(layout(100));
+                const host = screen.findAll((node) => node.props.testID === 'save' && node.props.label !== undefined)[0];
+                host?.parent?.props.onLayout?.(layout(58));
+            });
+        };
+        await measure(900);
+        expect(iconsInBand()).toBe(true);
+        await measure(500);
+        expect(iconsInBand()).toBe(false);
+        expect(screen.findAllHostsByTestId('folders')).toHaveLength(1);
+    });
+
     it('does not offer a busy action again', async () => {
         const onSave = vi.fn();
         const screen = await renderScreen(

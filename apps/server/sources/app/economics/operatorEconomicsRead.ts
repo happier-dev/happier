@@ -4,7 +4,7 @@ import {
 } from '@happier-dev/protocol/home/economics';
 
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
-import { storageSql } from '@/storage/storageSql';
+import { sqliteDateTimeMilliseconds, storageSql } from '@/storage/storageSql';
 
 import { dayBounds, isErasedEconomicsAccountId, measuredVoice, normalizeCostMeasurementMask, readOperatorCostRateVersions } from './operatorCosts';
 import { readVoiceDayCorrections } from './operatorEconomicsVoice';
@@ -321,10 +321,10 @@ function buildRevenueAccountsCtes(
                         ${id('feeCents')},
                         ${id('netCents')},
                         CASE WHEN typeof(${id('recognitionStartsAt')}) = 'text'
-                            THEN CAST(round(unixepoch(${id('recognitionStartsAt')}, 'subsec') * 1000) AS INTEGER)
+                            THEN ${sqliteDateTimeMilliseconds(id('recognitionStartsAt'))}
                             ELSE CAST(${id('recognitionStartsAt')} AS INTEGER) END AS paid_from,
                         CASE WHEN typeof(${id('recognitionEndsAt')}) = 'text'
-                            THEN CAST(round(unixepoch(${id('recognitionEndsAt')}, 'subsec') * 1000) AS INTEGER)
+                            THEN ${sqliteDateTimeMilliseconds(id('recognitionEndsAt'))}
                             ELSE CAST(${id('recognitionEndsAt')} AS INTEGER) END AS paid_until,
                         date(CASE WHEN typeof(${id('recognitionStartsAt')}) = 'text'
                             THEN unixepoch(${id('recognitionStartsAt')})
@@ -518,6 +518,7 @@ function buildRevenueAccountsCtes(
               AND ${id('occurredAt')} >= ${startVal}
               AND ${id('occurredAt')} < ${endVal}
               AND ${id('kind')} <> ${PENDING_POLAR_REFUND_REVERSAL}
+              AND (${id('kind')} <> 'dispute' OR ${id('grossCents')} <> 0)
               ${accountFilter}
         ),
         revenue_arms AS (

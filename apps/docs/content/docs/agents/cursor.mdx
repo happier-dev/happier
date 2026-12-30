@@ -63,10 +63,14 @@ selecting the Machine for import.
 ### Trust the folder in Cursor
 
 Recent Cursor CLI releases refuse to start in a folder you haven't trusted.
-Happier says so when you start a Session and never trusts a folder for you on
-its own. On the Machine, open the folder in a terminal, run `cursor-agent`,
-choose **Trust this workspace**, then start the Session again. Cursor remembers
-the choice for that folder.
+If Cursor asks you to trust a folder when starting a Session, open the folder
+in a terminal on the Machine, run `cursor-agent`, and choose **Trust this
+workspace**. Start the Session again. Cursor remembers the choice for that
+folder.
+
+In 0.3 development builds, Happier trusts the selected workspace when launching
+a local Cursor background Run. Read-only Runs use Cursor's Ask mode. See
+[Delegated work](/extending/subagents) for how to start a background Run.
 
 ## What Happier can drive
 
@@ -82,9 +86,18 @@ The full matrix is on [Agent capabilities](/agents/capabilities).
 Connect a Cursor **API key** in [Connected Accounts](/accounts/connected-services).
 Use a key that can start a Cloud Agent in the saved Cursor environment you plan
 to use. In **New Session**, select Cursor, choose **In Cursor Cloud** under
-**Where**, and enter the **Saved environment ID**. With a plaintext Account you
-can start through Home without a paired Machine. Allow Home to use the saved
-Cursor credential for Cloud Sessions. Cursor runs in the selected environment.
+**Where**, and enter the **Saved environment ID**. Cursor runs in the selected
+environment. You can start through Home without a paired computer, even if your
+Happier Account uses end-to-end encryption. Your Home must allow
+unencrypted Sessions.
+
+If Happier asks to use your saved Cursor key, choose **Allow and start**.
+This permission applies to that Connected Account. With an encrypted Account,
+this lets your Home read the key and the Sessions it starts with that key. Your
+Home can also use the key for workflows it runs for you. Cursor can read what
+you send. The Session header shows **Not end-to-end encrypted**. If your own
+computer is available, choose **Use my computer** to keep the Session encrypted
+on your Home.
 
 You can choose a model available to your Cursor API key before sending your
 first text message. Choose **Plan** in the mode picker to ask Cursor to draft

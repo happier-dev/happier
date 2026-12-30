@@ -1,0 +1,47 @@
+import { createWorkflowLocatorRepairTranslations } from '../workflowLocatorRepairTranslations.shared';
+
+export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
+    notFound: ({ name }) => `No se encontró «${name}»`,
+    notFoundUnnamed: 'No se encontró el control',
+    ambiguous: ({ name }) => `Hay más de un «${name}»`,
+    ambiguousUnnamed: 'Encaja más de un control',
+    stoppedTests: ({ count }) => count === 1 ? '1 prueba se detuvo aquí' : `${count} pruebas se detuvieron aquí`,
+    stoppedPlaces: ({ count }) => count === 1 ? 'Se detuvo aquí una vez' : `Se detuvo aquí en ${count} sitios`,
+    onlyShown: 'Abarca los pasos cargados hasta ahora.',
+    before: 'Al guardarlo', now: 'Ahora', nothingFits: 'Nada que encaje',
+    inContext: ({ context }) => `en «${context}»`,
+    kind: {
+        button: 'Botón', link: 'Enlace', field: 'Campo', checkbox: 'Casilla', choice: 'Opción', list: 'Lista', tab: 'Pestaña', heading: 'Título',
+        menuItem: 'Elemento de menú', picture: 'Imagen', text: 'Texto', testId: 'Marcado en el código de la página', selector: 'Encontrado por el código de la página', other: 'Control',
+    },
+    unsearched: { title: 'Averigua qué cambió', body: 'QA mira la página donde se detuvo. Solo esta parte usa IA.' },
+    looking: { title: 'QA está buscando qué cambió', body: 'La ejecución ha terminado. Solo esta parte usa IA.' },
+    found: {
+        title: ({ name }) => `Usar «${name}» en su lugar`, titleUnnamed: 'QA encontró el control',
+        checksStay: 'Lo que comprueba la prueba no cambia.',
+        partly: ({ count, total }) => `Encontrado para ${count} de ${total} paradas. Las demás quedan como están.`,
+    },
+    nothing: {
+        title: 'Nada en esta página hace lo mismo', body: 'Puede que el control se quitara por error.',
+        undecided: 'No se encontró ninguna reparación',
+        unproven: 'QA tenía una idea, pero no pudo demostrarla en la página.',
+        changedMeanwhile: 'La página cambió mientras QA buscaba.', noAnswer: 'QA terminó sin respuesta.',
+    },
+    searchStopped: { title: 'La búsqueda no terminó', body: 'No se cambió nada. Puedes buscar otra vez.' },
+    searchStoppedBy: ({ agent }) => `${agent} no terminó la búsqueda`,
+    changed: { title: 'Este paso se cambió después de la ejecución', body: 'Ejecuta la prueba otra vez para ver si aún se detiene.' },
+    conflicting: { title: 'Un mismo paso necesita dos arreglos distintos', body: 'Cámbialo en el editor.' },
+    halfSaved: ({ total, done }) => `Guardado en ${done} de ${total} pruebas`,
+    notStarted: 'Guardado, pero la nueva ejecución no ha empezado',
+    running: { title: 'Guardado. Ejecutando otra vez', body: 'Solo se pone verde si pasa.' },
+    passed: { title: 'La nueva ejecución pasó', body: 'El nuevo paso queda en la prueba. Esta ejecución sigue en rojo.' },
+    red: { title: 'La nueva ejecución no pasó', body: 'El nuevo paso está guardado. Abre la nueva ejecución para ver dónde se detuvo.' },
+    open: 'El arreglo está guardado. Abre la nueva ejecución para seguir.',
+    notYours: 'Solo quien inició esta ejecución puede arreglarla.',
+    offline: ({ machine }) => `${machine} está sin conexión. El arreglo lo necesita.`,
+    action: {
+        find: 'Buscar un arreglo', again: 'Buscar otra vez', accept: 'Aceptar y ejecutar otra vez', saveRest: 'Guardar el resto',
+        start: 'Iniciar la nueva ejecución', openRun: 'Abrir la nueva ejecución', openSearch: 'Abrir la búsqueda',
+    },
+    details: { title: 'Cómo lo encuentra la prueba', before: 'Localizador guardado', now: 'Localizador nuevo' },
+});

@@ -19,16 +19,18 @@ describe('Session access discovery HTTP adapter', () => {
   afterEach(async () => { restore(); await app.close(); });
 
   it.each([
-    { payload: { error: 'credential_scope_denied' }, denied: true },
-    { payload: { error: 'credential_scope_denied', unknown: true }, denied: false },
-  ])('preserves only strict scope refusals through the real Action executor ($denied)', async ({ payload, denied }) => {
+    { name: 'strict refusal', payload: { error: 'credential_scope_denied', requestId: 'refused-request' }, requestId: 'refused-request' },
+    { name: 'extended refusal', payload: { error: 'credential_scope_denied', requestId: 'refused-request', unknown: true }, requestId: undefined },
+  ])('preserves the typed Home scope refusal and validates its metadata ($name)', async ({ payload, requestId }) => {
     app.post('/v2/sessions/access-candidates/inspect', async (_request, reply) => reply.code(403).send(payload));
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...createAccountServerActionDeps({
       token: 'bound', serverId: 'home', serverHttpBaseUrl: 'http://access.test',
     }) });
-    await expect(executor.execute('session.access.candidates.inspect', { v: 1, sessionId: 'same', subjects: [] },
-      { surface: 'agent', authority: 'account_automation', serverId: 'home' }))
-      .resolves.toMatchObject({ ok: false, errorCode: denied ? 'credential_scope_denied' : 'action_failed' });
+    const failure = await executor.execute('session.access.candidates.inspect', { v: 1, sessionId: 'same', subjects: [] },
+      { surface: 'agent', authority: 'account_automation', serverId: 'home' });
+    expect(failure).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+    if (failure.ok) throw new Error('Expected the Home scope refusal');
+    expect(failure.requestId).toBe(requestId);
   });
 
   it('executes sharing discovery through the real Account executor and declared HTTP transport', async () => {

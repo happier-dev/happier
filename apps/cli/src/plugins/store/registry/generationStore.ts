@@ -1261,26 +1261,17 @@ export function projectRejectedPluginGeneration(pluginId: string, immutableGener
   });
 }
 
-export async function readCurrentCommittedPluginGenerations(
-  paths: PluginStorePaths,
-  options?: Readonly<{
-    isolateInvalidInstalledGenerations?: boolean;
-  }>,
-): Promise<Readonly<{
+type CommittedPluginGenerations = Readonly<{
   commit: PluginRegistryCommitRecord | null;
   generations: ReadonlyMap<string, CurrentCommittedPluginGeneration>;
   rejectedGenerations: ReadonlyMap<string, RejectedCommittedPluginGeneration>;
-  resolveOptionalAccess?: ReturnType<typeof createPluginOptionalAccessResolver>;
-  /**
-   * Reads only the current durable execution selection for one plugin. It does
-   * not re-admit or re-hash generation bytes; retained runtimes use it to apply
-   * current enabled/access/trust policy while their admitted generation remains
-   * leased by the host.
-   */
-  readCurrentExecutionSelection?: (
-    pluginId: string,
-  ) => Promise<CurrentPluginExecutionSelection | null>;
-}> | null> {
+}>;
+
+async function readCommittedPluginGenerationView(
+  paths: PluginStorePaths,
+  purpose: 'execution' | 'inspection',
+  isolateInvalidInstalledGenerations?: boolean,
+) {
   const commit = await readPluginRegistryCommitRecord(paths);
   if (!commit) return null;
 
@@ -1308,10 +1299,10 @@ export async function readCurrentCommittedPluginGenerations(
     const rootPath = await realpath(generationRootPath);
     const catalogRecord = installationState?.runtimeCatalog?.plugins[pluginId];
     const catalogTrust = catalogRecord?.install.trust;
-    if (!installation.trust || (catalogRecord && !catalogTrust)) {
+    if (purpose === 'execution' && (!installation.trust || (catalogRecord && !catalogTrust))) {
       return null;
     }
-    if (catalogTrust && JSON.stringify(installation.trust) !== JSON.stringify(catalogTrust)) {
+    if (installation.trust && catalogTrust && JSON.stringify(installation.trust) !== JSON.stringify(catalogTrust)) {
       throw new Error(`Committed plugin generation catalog trust identity mismatch for '${pluginId}'`);
     }
     return Object.freeze({
@@ -1328,7 +1319,7 @@ export async function readCurrentCommittedPluginGenerations(
       if (result.value) generations.set(pluginId, result.value);
     } else {
       const error: unknown = result.reason;
-      if (!options?.isolateInvalidInstalledGenerations) throw error;
+      if (!isolateInvalidInstalledGenerations) throw error;
       rejectedGenerations.set(pluginId, projectRejectedPluginGeneration(pluginId, reference.immutableGenerationId, error));
     }
   }
@@ -1355,11 +1346,37 @@ export async function readCurrentCommittedPluginGenerations(
     }
     break;
   }
+  return { view: Object.freeze({ commit, generations, rejectedGenerations }), installationState };
+}
+
+/** Inspect committed custody and structure even when execution trust has been withdrawn. */
+export async function inspectCurrentCommittedPluginGenerations(
+  paths: PluginStorePaths,
+): Promise<CommittedPluginGenerations | null> {
+  const inspected = await readCommittedPluginGenerationView(paths, 'inspection', true);
+  return inspected?.view ?? null;
+}
+
+export async function readCurrentCommittedPluginGenerations(
+  paths: PluginStorePaths,
+  options?: Readonly<{ isolateInvalidInstalledGenerations?: boolean }>,
+): Promise<(CommittedPluginGenerations & Readonly<{
+  resolveOptionalAccess?: ReturnType<typeof createPluginOptionalAccessResolver>;
+  /**
+   * Reads only the current durable execution selection for one plugin. It does
+   * not re-admit or re-hash generation bytes; retained runtimes use it to apply
+   * current enabled/access/trust policy while their admitted generation remains
+   * leased by the host.
+   */
+  readCurrentExecutionSelection?: (
+    pluginId: string,
+  ) => Promise<CurrentPluginExecutionSelection | null>;
+}>) | null> {
+  const selected = await readCommittedPluginGenerationView(paths, 'execution', options?.isolateInvalidInstalledGenerations);
+  if (!selected) return null;
   return Object.freeze({
-    commit,
-    generations,
-    rejectedGenerations,
-    resolveOptionalAccess: createPluginOptionalAccessResolver(installationState?.plugins),
+    ...selected.view,
+    resolveOptionalAccess: createPluginOptionalAccessResolver(selected.installationState?.plugins),
     async readCurrentExecutionSelection(
       pluginId: string,
     ): Promise<CurrentPluginExecutionSelection | null> {

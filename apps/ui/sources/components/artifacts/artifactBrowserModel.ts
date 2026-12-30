@@ -5,7 +5,8 @@ import { deriveArtifactExcerptV1 } from '@happier-dev/protocol/artifacts/artifac
 import { artifactKindIsTextDocumentV1, getArtifactKindPolicyV1, getArtifactUseTargetV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { WIDGET_SURFACE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets';
-import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, REVIEW_ARTIFACT_KIND_V1, readArtifactKindFromHintV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ASSET_PACK_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, REVIEW_ARTIFACT_KIND_V1, readArtifactKindFromHintV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { readArtifactReturnedV1, readReturnedBodyVersionV1, readReturnedSessionIdV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import type { ArtifactWorkspaceSourceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { WorkflowDefinitionArtifactBodyV1ReadSchema, WorkflowDefinitionArtifactHeaderV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { workflowDefinitionPreviewStepsV1 } from '@happier-dev/protocol/workflows';
@@ -37,7 +38,8 @@ import { buildBotTemplateRecipientRoute } from '@/components/sessions/bots/templ
 import { buildBotTemplateDraftAddress } from '@/components/sessions/bots/templates/botTemplateEditorDestination';
 import { BOT_TEMPLATE_ARTIFACT_KIND_V1, resolveBotTemplateArtifactReleaseSourceV2 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { artifactViewRoute, reviewViewRoute } from './artifactViewRoute';
-import { resolveArtifactCodeLanguage } from './artifactCodeLanguage';
+import { readArtifactTable } from './artifactTable';
+import { isArtifactTableDocument, resolveArtifactCodeLanguage } from './artifactCodeLanguage';
 export { artifactViewRoute } from './artifactViewRoute';
 
 /**
@@ -89,7 +91,7 @@ export function classifyArtifactBrowserKind(artifact: ArtifactBrowserArtifact): 
 }
 
 /** What the Artifact view names an artifact: its browser kind, or a more exact name the browser does not group by. */
-export type ArtifactViewKind = ArtifactBrowserKind | 'dashboard' | 'review' | 'design' | 'designSystem';
+export type ArtifactViewKind = ArtifactBrowserKind | 'page' | 'table' | 'dashboard' | 'review' | 'design' | 'designSystem' | 'assetPack';
 
 /** Kinds with a name of their own the browser does not group by, by header kind. */
 const VIEW_ONLY_KINDS: ReadonlyMap<unknown, Exclude<ArtifactViewKind, ArtifactBrowserKind>> = new Map([
@@ -97,12 +99,14 @@ const VIEW_ONLY_KINDS: ReadonlyMap<unknown, Exclude<ArtifactViewKind, ArtifactBr
     [REVIEW_ARTIFACT_KIND_V1, 'review'],
     [DESIGN_WORK_ARTIFACT_KIND_V1, 'design'],
     [DESIGN_SYSTEM_ARTIFACT_KIND_V1, 'designSystem'],
+    [ASSET_PACK_ARTIFACT_KIND_V1, 'assetPack'],
 ]);
 
-export function classifyArtifactViewKind(artifact: ArtifactBrowserArtifact): ArtifactViewKind {
-    return VIEW_ONLY_KINDS.get((artifact.rawHeader ?? artifact.header)?.kind)
-        ?? classifyArtifactBrowserKind(artifact)
-        ?? 'document';
+export function classifyArtifactViewKind(artifact: ArtifactBrowserArtifact & Partial<Pick<DecryptedArtifact, 'provenance'>>): ArtifactViewKind {
+    const header = artifact.rawHeader ?? artifact.header;
+    const kind = VIEW_ONLY_KINDS.get(header?.kind) ?? classifyArtifactBrowserKind(artifact) ?? 'document';
+    if (kind !== 'document') return kind;
+    return isArtifactHtmlHeaderV1(header) ? 'page' : isArtifactTable(artifact) ? 'table' : kind;
 }
 
 /** Where opening an artifact goes: its kind's own page, else the Artifacts view. */
@@ -163,9 +167,14 @@ export function isArtifactTextDocument(artifact: Pick<ArtifactBrowserArtifact, '
     return readArtifactBinaryKind(artifact) === null && artifactKindIsTextDocumentV1((artifact.rawHeader ?? artifact.header)?.kind);
 }
 
-/** Whether everyone who reads this document can comment on its passages: prose, not a page or a code file. */
+/** Whether this text document is a table of values (.csv, .tsv), and is read as one. */
+export function isArtifactTable(artifact: Pick<ArtifactBrowserArtifact, 'header' | 'rawHeader' | 'title'> & Partial<Pick<DecryptedArtifact, 'provenance'>>): boolean {
+    return isArtifactTableDocument({ mime: artifact.rawHeader?.mime ?? artifact.header?.mime, path: artifact.provenance?.source?.path, title: artifact.title });
+}
+
+/** Whether everyone who reads this document can comment on its passages: prose, not a page, a table or a code file. */
 export function isArtifactProseDocument(artifact: Parameters<typeof isArtifactTextDocument>[0] & Parameters<typeof readArtifactCodeLanguage>[0]): boolean {
-    return !isArtifactHtmlHeaderV1(artifact.rawHeader ?? artifact.header) && !readArtifactCodeLanguage(artifact) && isArtifactTextDocument(artifact);
+    return !isArtifactHtmlHeaderV1(artifact.rawHeader ?? artifact.header) && !readArtifactCodeLanguage(artifact) && !isArtifactTable(artifact) && isArtifactTextDocument(artifact);
 }
 
 /**
@@ -211,6 +220,23 @@ function nonEmptyString(value: unknown): string | null {
 
 export function readArtifactProvenance(artifact: Pick<DecryptedArtifact, 'provenance'>): ArtifactProvenance | null {
     return artifact.provenance?.source ?? null;
+}
+
+type ArtifactEdition = Pick<DecryptedArtifact, 'bodyVersion' | 'header' | 'rawHeader' | 'provenance'>;
+
+/** The conversation exactly this version came from. */
+export function readArtifactEditionSessionId(artifact: ArtifactEdition): string | undefined {
+    const returned = readArtifactReturnedV1(artifact.rawHeader ?? artifact.header ?? {});
+    if (returned && readReturnedBodyVersionV1(returned) === artifact.bodyVersion) return readReturnedSessionIdV1(returned);
+    const source = readArtifactProvenance(artifact);
+    return source && 'sessionId' in source ? source.sessionId : undefined;
+}
+
+/** The conversation whose Agent made it, also once somebody saved a version after it was given back. */
+export function readArtifactMakerSessionId(artifact: ArtifactEdition): string | null {
+    const returned = readArtifactReturnedV1(artifact.rawHeader ?? artifact.header ?? {});
+    const savedBy = artifact.provenance?.savedBy;
+    return readArtifactEditionSessionId(artifact) ?? (savedBy?.kind === 'agent' ? savedBy.sessionId : null) ?? (returned ? readReturnedSessionIdV1(returned) : null) ?? null;
 }
 
 /** What a card previews: the body when it is loaded, else the header's excerpt; never a request. */
@@ -420,6 +446,8 @@ export function readArtifactPreview(artifact: Pick<DecryptedArtifact, 'id' | 'he
     if (!text) return { kind: 'none' };
     const clipped = deriveArtifactExcerptV1(text);
     if (clipped === undefined) return { kind: 'none' };
+    const table = isArtifactTable(artifact) ? readArtifactTable(clipped, true) : null;
+    if (table) return { kind: 'table', ...table };
     const language = readArtifactCodeLanguage(artifact);
     if (language) return { kind: 'code', text: clipped, language };
     if (EMPTY_JSON_TEXT.test(clipped)) return { kind: 'none' };

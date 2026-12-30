@@ -1,9 +1,16 @@
 import type { BrowserAutomationActionKindV1 } from '../browser/automation/kinds.js';
 import type { RuntimeActionIdV1 } from './actionIds.js';
+import { BROWSER_RECORDING_ACTION_IDS_V1 } from './recordingActionIds.js';
+
+export const BROWSER_REQUEST_RULES_ACTION_IDS_V1 = {
+  set: 'browser.requestRules.set',
+  read: 'browser.requestRules.read',
+} as const;
 
 export const BROWSER_NAVIGATION_ACTION_IDS = [
   'browser.navigate', 'browser.reload', 'browser.goBack', 'browser.goForward', 'browser.stop',
 ] as const;
+export const BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 = 'browser.automation.check';
 export function isBrowserNavigationActionId(actionId: string): actionId is typeof BROWSER_NAVIGATION_ACTION_IDS[number] {
   return (BROWSER_NAVIGATION_ACTION_IDS as readonly string[]).includes(actionId);
 }
@@ -40,6 +47,16 @@ export function isBrowserDiagnosticsInteractionActionIdV1(actionId: string): act
   return (BROWSER_DIAGNOSTICS_INTERACTION_ACTION_IDS as readonly string[]).includes(actionId);
 }
 
+export const BROWSER_HAR_ACTION_IDS = ['browser.har.record.start', 'browser.har.record.stop', 'browser.har.record.save'] as const;
+export function isBrowserHarActionIdV1(actionId: string): actionId is typeof BROWSER_HAR_ACTION_IDS[number] {
+  return (BROWSER_HAR_ACTION_IDS as readonly string[]).includes(actionId);
+}
+
+// These Machine Actions can use an admitted Session as their Browser recording or Workspace owner.
+export function usesBrowserActionSessionTarget(actionId: string): boolean {
+  return isBrowserHarActionIdV1(actionId) || actionId === BROWSER_REQUEST_RULES_ACTION_IDS_V1.set;
+}
+
 /** Companion browser extension bridge actions (distinct from managed-profile browser.extensions.*). */
 export const BROWSER_BRIDGE_ATTACH_TAB_ACTION_ID = 'browser.bridge.attachTab';
 export const BROWSER_BRIDGE_CONTROL_ACTION_IDS = [
@@ -62,6 +79,7 @@ export function isBrowserBridgeActionIdV1(actionId: string): actionId is Browser
   return (BROWSER_BRIDGE_ACTION_IDS as readonly string[]).includes(actionId);
 }
 export const BROWSER_VIEW_OPEN_ACTION_ID_V1 = 'browser.view.open';
+export const BROWSER_VIEW_SET_VIEWPORT_ACTION_ID_V1 = 'browser.view.setViewport';
 export const BROWSER_SEMANTIC_SNAPSHOT_ACTION_ID_V1 = 'browser.automation.semanticSnapshot';
 
 const BROWSER_VOICE_VIEW_ACTION_BINDINGS = {
@@ -84,6 +102,7 @@ const BROWSER_VOICE_ACTION_BINDINGS = {
   'browser.automation.queryElements': { kind: 'queryElements', access: 'see' },
   'browser.automation.snapshot': { kind: 'snapshot', access: 'see' },
   'browser.automation.waitFor': { kind: 'waitFor', access: 'see' },
+  [BROWSER_AUTOMATION_CHECK_ACTION_ID_V1]: { kind: 'check', access: 'see' },
   'browser.automation.getInteractionState': { kind: 'getInteractionState', access: 'see' },
   'browser.automation.navigate': { kind: 'navigate', access: 'use' },
   'browser.automation.click': { kind: 'click', access: 'use' },
@@ -102,6 +121,18 @@ const BROWSER_VOICE_ACTION_BINDINGS = {
   access: 'see' | 'use';
 }>>>;
 
+const BROWSER_NON_VOICE_AUTOMATION_STEP_ACTION_IDS = [
+  'browser.automation.reload', 'browser.automation.goBack', 'browser.automation.goForward', 'browser.automation.answerDialog',
+] as const;
+
+/** Page interactions on the exact views assigned by the Review, with managed recording. */
+export const REVIEW_TRY_IT_BROWSER_ACTION_IDS_V1: ReadonlySet<string> = new Set([
+  ...Object.keys(BROWSER_VOICE_ACTION_BINDINGS).filter(id => id !== 'browser.view.list'),
+  ...BROWSER_NON_VOICE_AUTOMATION_STEP_ACTION_IDS,
+  'browser.view.close', BROWSER_VIEW_SET_VIEWPORT_ACTION_ID_V1,
+  BROWSER_RECORDING_ACTION_IDS_V1.start, BROWSER_RECORDING_ACTION_IDS_V1.stop,
+]);
+
 type BrowserVoiceActionIdV1 = keyof typeof BROWSER_VOICE_ACTION_BINDINGS;
 
 export function isBrowserVoiceActionIdV1(actionId: string): actionId is BrowserVoiceActionIdV1 {
@@ -118,16 +149,17 @@ export function readBrowserVoiceActionBindingV1(actionId: string):
  * per Session. Files, the clipboard, secrets, sign-ins, extensions and taking control back from the person ask for themselves.
  */
 const BROWSER_STEP_ACTION_IDS: ReadonlySet<string> = new Set([
-  'browser.workspace.open', 'browser.view.open', 'browser.view.close', 'browser.view.focus', 'browser.view.setViewport',
-  'browser.target.set', ...BROWSER_NAVIGATION_ACTION_IDS,
+  ...BROWSER_HAR_ACTION_IDS,
+  'browser.workspace.open', 'browser.view.open', 'browser.view.close', 'browser.view.focus', BROWSER_VIEW_SET_VIEWPORT_ACTION_ID_V1,
+  'browser.target.set', ...BROWSER_NAVIGATION_ACTION_IDS, ...Object.values(BROWSER_REQUEST_RULES_ACTION_IDS_V1),
   'browser.context.capturePage', 'browser.context.captureScreenshot', 'browser.context.captureSelectedElement',
   'browser.context.captureNetworkSummary', 'browser.context.captureConsoleSummary',
   'browser.automation.snapshot', BROWSER_SEMANTIC_SNAPSHOT_ACTION_ID_V1, 'browser.automation.queryElements',
-  'browser.automation.waitFor', 'browser.automation.getInteractionState', 'browser.automation.cancelActive',
-  'browser.automation.navigate', 'browser.automation.reload', 'browser.automation.goBack', 'browser.automation.goForward',
+  'browser.automation.waitFor', BROWSER_AUTOMATION_CHECK_ACTION_ID_V1, 'browser.automation.getInteractionState', 'browser.automation.cancelActive',
+  'browser.automation.navigate', ...BROWSER_NON_VOICE_AUTOMATION_STEP_ACTION_IDS,
   'browser.automation.click', 'browser.automation.tap', 'browser.automation.type', 'browser.automation.press',
   'browser.automation.scroll', 'browser.automation.hover', 'browser.automation.focus', 'browser.automation.select',
-  'browser.automation.setValue', 'browser.automation.drag', 'browser.automation.answerDialog',
+  'browser.automation.setValue', 'browser.automation.drag',
 ]);
 
 export function isBrowserStepActionIdV1(actionId: string): boolean {

@@ -19,12 +19,14 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { useItemSubtitleTextStyle } from '@/components/ui/lists/ItemSubtitleText';
 import { ItemGroupRowPositionBoundary } from '@/components/ui/lists/ItemGroupRowPosition';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
 import { useFloatingChromeClearance } from '@/components/ui/layout/useFloatingChromeClearance';
 import { VirtualizedList } from '@/components/ui/lists/virtualized/VirtualizedList';
 import type { VirtualizedListRef } from '@/components/ui/lists/virtualized/virtualizedListTypes';
+import { StartEllipsisText } from '@/components/ui/text/StartEllipsisText';
 import { Text } from '@/components/ui/text/Text';
 import { Modal } from '@/modal';
 import { t } from '@/text';
@@ -39,6 +41,7 @@ import {
 import { projectLoadedWorkspaceSyncConflicts, buildReviewedWorkspaceSyncResolution, isReviewedWorkspaceSyncResolutionCurrent, resolveWorkspaceSyncComparisonText } from '@/sync/domains/sessionHandoff/workspaceSyncConflictReviewModel';
 import { resolveWorkspaceSyncStatusScope, resolveWorkspaceSyncSummaryStateLabel } from '@/sync/domains/sessionHandoff/useWorkspaceSyncRelationshipSummaries';
 import { refreshWorkspaceSyncStatuses } from '@/sync/domains/sessionHandoff/workspaceSyncStatusStore';
+import { nameWorkspaceSyncFoldersApart } from '@/sync/domains/sessionHandoff/workspaceSyncRelationshipModel';
 import { formatWorkspaceSyncRelationshipTitle, presentWorkspaceSyncFailure, readWorkspaceSyncErrorCode, resolveWorkspaceSyncErrorTranslationKey, resolveWorkspaceSyncModeTranslationKey, type WorkspaceSyncFailurePresentation } from '@/sync/domains/sessionHandoff/workspaceSyncPresentation';
 import { useNamedWorkspaceSyncSummaries } from './useNamedWorkspaceSyncSummaries';
 import { useLocalDaemonControl } from '@/components/settings/machines/localControl/useLocalDaemonControl';
@@ -215,6 +218,11 @@ function selectionLabel(decision: WorkspaceSyncPathSelectionV1): string {
         selection_unavailable: 'workspaceSync.review.reasonSelectionUnavailable',
     } as const;
     return `${t(decision.status === 'excluded' ? 'workspaceSync.review.selectionExcluded' : 'workspaceSync.review.selectionUnknown')} · ${t(reasonKey[decision.reason])}`;
+}
+
+/** A version's folder path on one line of its row: the end always shows. */
+function VersionFolderPath(props: Readonly<{ path: string }>) {
+    return <StartEllipsisText style={useItemSubtitleTextStyle()}>{props.path}</StartEllipsisText>;
 }
 
 function WorkspaceSyncRecoveryLocation(props: Readonly<{
@@ -429,30 +437,34 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
     const selectedAgentServerId = sourceId ? endpointFor(sourceId)?.workspaceRef?.serverId : null;
     const accountBindings = useServerCredentialAccountScopeBindings([selectedAgentServerId]);
     const accountBinding = accountBindings.values().next().value;
-    const endpointLabel = (workspaceRefId: string) => {
+    const folderNames = React.useMemo(() => nameWorkspaceSyncFoldersApart(summaries.flatMap(({ alpha, beta }) => [alpha, beta])), [summaries]);
+    const onItsMachine = (workspaceRefId: string, folder: string | undefined) => {
         const endpoint = endpointFor(workspaceRefId);
-        return endpoint ? [endpoint.machineName ?? endpoint.workspaceRef?.machineId, endpoint.label].filter(Boolean).join(' · ')
+        return endpoint ? [endpoint.machineName ?? endpoint.workspaceRef?.machineId, folder].filter(Boolean).join(' · ')
             : props.approvedRequest ? t('common.unavailable') : workspaceRefId;
     };
+    // The page tells folders apart by their short name; a confirmation, an Agent and a screen reader get the whole path.
+    const endpointName = (workspaceRefId: string) => onItsMachine(workspaceRefId, folderNames.get(workspaceRefId));
+    const endpointLabel = (workspaceRefId: string) => onItsMachine(workspaceRefId, endpointFor(workspaceRefId)?.label);
     const endpointRoot = (workspaceRefId: string) => endpointFor(workspaceRefId)?.workspaceRef?.rootPath ?? null;
     const consequenceLines = (consequence: Readonly<{
         propagatingToWorkspaceRefIds: readonly string[];
         unverifiedPropagationToWorkspaceRefIds?: readonly string[];
-    }>) => consequence.propagatingToWorkspaceRefIds.length === 0
+    }>, name = endpointName) => consequence.propagatingToWorkspaceRefIds.length === 0
         && !consequence.unverifiedPropagationToWorkspaceRefIds?.length
         ? [t('workspaceSync.review.localOnly')]
         : [
         ...(consequence.propagatingToWorkspaceRefIds.length ? [t('workspaceSync.review.propagationExpected', {
-            names: consequence.propagatingToWorkspaceRefIds.map(endpointLabel).join(', '),
+            names: consequence.propagatingToWorkspaceRefIds.map(name).join(', '),
         })] : []),
         ...(consequence.unverifiedPropagationToWorkspaceRefIds?.length ? [t('workspaceSync.review.propagationUnverified', {
-            names: consequence.unverifiedPropagationToWorkspaceRefIds.map(endpointLabel).join(', '),
+            names: consequence.unverifiedPropagationToWorkspaceRefIds.map(name).join(', '),
         })] : []),
         ];
     const relationshipLabel = (relationshipId: string) => {
         const summary = summaries.find((candidate) => candidate.relationshipId === relationshipId);
         return summary
-            ? `${endpointLabel(summary.alpha.workspaceRefId)} ${summary.relationship.mode === 'keep_both_in_sync' ? '↔' : '→'} ${endpointLabel(summary.beta.workspaceRefId)}`
+            ? `${endpointName(summary.alpha.workspaceRefId)} ${summary.relationship.mode === 'keep_both_in_sync' ? '↔' : '→'} ${endpointName(summary.beta.workspaceRefId)}`
             : relationshipId;
     };
     const askAgent = () => {
@@ -504,7 +516,7 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
         const reviewedTargets = request.targets.map((target) => `${endpointLabel(target.workspaceRefId)} · ${entryLabel(target.expected)}`);
         const preserved = request.strategy === 'keep_both' ? request.alternatives.flatMap((alternative) => [
             `${endpointLabel(alternative.source.workspaceRefId)} · ${entryLabel(alternative.source.expected)} → ${endpointLabel(alternative.destination.workspaceRefId)} · ${alternative.destination.path}`,
-            ...consequenceLines(alternative.consequence),
+            ...consequenceLines(alternative.consequence, endpointLabel),
         ]) : [];
         resolutionControllerRef.current?.abort();
         const controller = new AbortController();
@@ -584,20 +596,20 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
             for (const version of currentInspection.versions) {
                 const id = sourceId && version.endpointWorkspaceRefIds.includes(sourceId) ? sourceId : version.endpointWorkspaceRefIds[0]!;
                 if (!props.approvedRequest) draftCommands.push({ key: `source:${id}`,
-                    title: `${t('workspaceSync.review.versions')}: ${version.endpointWorkspaceRefIds.map(endpointLabel).join(' · ')}`,
+                    title: `${t('workspaceSync.review.versions')}: ${version.endpointWorkspaceRefIds.map(endpointName).join(' · ')}`,
                     invoke: () => chooseSource(id) });
             }
             for (const version of currentInspection.versions) {
                 const id = version.endpointWorkspaceRefIds[0]!;
                 if (currentInspection.versions.length > 2 && !version.endpointWorkspaceRefIds.includes(sourceId ?? '')) {
-                    draftCommands.push({ key: `compare:${id}`, title: t('workspaceSync.review.compareNamedVersion', { name: endpointLabel(id) }),
+                    draftCommands.push({ key: `compare:${id}`, title: t('workspaceSync.review.compareNamedVersion', { name: endpointName(id) }),
                         invoke: () => setCompareWorkspaceRefId(id) });
                 }
             }
             if (!props.approvedRequest && currentInspection.endpoints.length > 2) {
                 for (const endpoint of currentInspection.endpoints.filter((endpoint) => endpoint.workspaceRefId !== sourceId)) {
                     if (eligibleTargetIds.includes(endpoint.workspaceRefId) || targetIds.includes(endpoint.workspaceRefId)) {
-                        draftCommands.push({ key: `target:${endpoint.workspaceRefId}`, title: `${t('workspaceSync.review.chooseTargets')}: ${endpointLabel(endpoint.workspaceRefId)}`,
+                        draftCommands.push({ key: `target:${endpoint.workspaceRefId}`, title: `${t('workspaceSync.review.chooseTargets')}: ${endpointName(endpoint.workspaceRefId)}`,
                             invoke: () => toggleTarget(endpoint.workspaceRefId) });
                     }
                 }
@@ -629,20 +641,20 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
                     ) : null}
                     {props.approvedRequest ? <ItemGroup title={t('approvals.details')}>
                         <Item title={t('workspaceSync.review.useVersion')}
-                            subtitle={`${endpointLabel(props.approvedRequest.source.workspaceRefId)} · ${entryLabel(props.approvedRequest.source.expected)}`}
+                            subtitle={`${endpointName(props.approvedRequest.source.workspaceRefId)} · ${entryLabel(props.approvedRequest.source.expected)}`}
                             mode="info" />
                         {props.approvedRequest.targets.map((target) => <Item key={target.workspaceRefId}
-                            title={endpointLabel(target.workspaceRefId)} subtitle={entryLabel(target.expected)} mode="info" />)}
+                            title={endpointName(target.workspaceRefId)} titleLines={0} subtitle={entryLabel(target.expected)} mode="info" />)}
                         {currentInspection?.endpoints.filter((endpoint) => endpoint.workspaceRefId !== props.approvedRequest?.source.workspaceRefId
                             && !props.approvedRequest?.targets.some((target) => target.workspaceRefId === endpoint.workspaceRefId))
                             .map((endpoint) => <Item key={`untouched:${endpoint.workspaceRefId}`}
-                                title={endpointLabel(endpoint.workspaceRefId)}
+                                title={endpointName(endpoint.workspaceRefId)} titleLines={0}
                                 subtitle={t(endpoint.outcome === 'observed' ? 'workspaceSync.review.notSelected' : 'workspaceSync.review.notReviewed')}
                                 mode="info" />)}
                         {props.approvedRequest.strategy === 'keep_both' ? props.approvedRequest.alternatives.map((alternative) => <Item
                             key={`${alternative.source.workspaceRefId}:${alternative.destination.path}`}
                             title={t('workspaceSync.review.preserveAt', { path: alternative.destination.path })}
-                            subtitle={[`${endpointLabel(alternative.source.workspaceRefId)} → ${endpointLabel(alternative.destination.workspaceRefId)}`,
+                            subtitle={[`${endpointName(alternative.source.workspaceRefId)} → ${endpointName(alternative.destination.workspaceRefId)}`,
                                 endpointRoot(alternative.destination.workspaceRefId), ...consequenceLines(alternative.consequence)].filter(Boolean).join(' · ')}
                             copy={alternative.destination.path} mode="info" />) : null}
                     </ItemGroup> : null}
@@ -656,9 +668,17 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
                                         ? sourceId : version.endpointWorkspaceRefIds[0]!;
                                     return <React.Fragment key={id}>
                                         <Item
-                                            title={version.endpointWorkspaceRefIds.map(endpointLabel).join(' · ')}
-                                            subtitle={[entryLabel(version.entry), ...version.endpointWorkspaceRefIds.map(endpointRoot).filter((root): root is string => Boolean(root))].join(' · ')}
+                                            title={version.endpointWorkspaceRefIds.map(endpointName).join(' · ')} titleLines={0}
+                                            // The one place that writes a folder's path, unless its name above is that path.
+                                            subtitle={<>
+                                                {entryLabel(version.entry)}
+                                                {version.endpointWorkspaceRefIds.map((refId) => {
+                                                    const path = endpointRoot(refId);
+                                                    return path && path !== folderNames.get(refId) ? <VersionFolderPath key={refId} path={path} /> : null;
+                                                })}
+                                            </>}
                                             subtitleLines={0}
+                                            accessibilityLabel={[...version.endpointWorkspaceRefIds.map(endpointLabel), entryLabel(version.entry)].join(' · ')}
                                             selected={props.approvedRequest ? undefined : id === sourceId}
                                             accessibilityRole={props.approvedRequest ? undefined : 'radio'}
                                             accessibilityChecked={props.approvedRequest ? undefined : id === sourceId}
@@ -668,7 +688,7 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
                                         {currentInspection.versions.length > 2 && !version.endpointWorkspaceRefIds.includes(sourceId ?? '') ? (
                                             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8, paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s8 }}>
                                                 <RoundButton size="normal" display="inverted"
-                                                    title={t('workspaceSync.review.compareNamedVersion', { name: endpointLabel(id) })}
+                                                    title={t('workspaceSync.review.compareNamedVersion', { name: endpointName(id) })}
                                                     onPress={() => setCompareWorkspaceRefId(id)} />
                                             </View>
                                         ) : null}
@@ -681,7 +701,7 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
                                     const selected = targetIds.includes(endpoint.workspaceRefId);
                                     const editable = eligible || selected;
                                     return <Item key={`target:${endpoint.workspaceRefId}`}
-                                        title={endpointLabel(endpoint.workspaceRefId)}
+                                        title={endpointName(endpoint.workspaceRefId)} titleLines={0}
                                         subtitle={endpoint.observation ? entryLabel(endpoint.observation) : t('workspaceSync.review.notReviewed')}
                                         selected={editable ? selected : undefined}
                                         accessibilityRole={editable ? 'checkbox' : undefined}
@@ -693,16 +713,16 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
                             {!props.approvedRequest && currentInspection.endpoints.filter((endpoint) => endpoint.outcome !== 'observed').length > 0 ? <ItemGroup title={t('workspaceSync.review.notReviewed')}>
                                 {currentInspection.endpoints.filter((endpoint) => endpoint.outcome !== 'observed').map((endpoint) => <Item
                                     key={`unobserved:${endpoint.workspaceRefId}`}
-                                    title={endpointLabel(endpoint.workspaceRefId)}
+                                    title={endpointName(endpoint.workspaceRefId)} titleLines={0}
                                     subtitle={t('workspaceSync.review.notReviewed')}
                                     mode="info" />)}
                             </ItemGroup> : null}
                             {compareVersion ? <ItemGroup title={t('workspaceSync.review.comparison')}>
-                                <Item title={sourceId ? endpointLabel(sourceId) : t('workspaceSync.review.unknown')}
+                                <Item title={sourceId ? endpointName(sourceId) : t('workspaceSync.review.unknown')} titleLines={0}
                                     subtitle={sourceVersion ? entryLabel(sourceVersion.entry) : t('workspaceSync.review.unknown')} mode="info"
                                     bottomElement={sourcePreview.failure ? <ConflictFailureNotice failure={sourcePreview.failure}
                                         testID="workspace-sync-conflict-preview-technical-details" /> : null} />
-                                <Item title={compareId ? endpointLabel(compareId) : t('workspaceSync.review.unknown')}
+                                <Item title={compareId ? endpointName(compareId) : t('workspaceSync.review.unknown')} titleLines={0}
                                     subtitle={entryLabel(compareVersion.entry)} mode="info"
                                     bottomElement={comparePreview.failure ? <ConflictFailureNotice failure={comparePreview.failure}
                                         testID="workspace-sync-conflict-comparison-technical-details" /> : null} />
@@ -727,7 +747,7 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
                             </Text> : null}
                             <ItemGroup title={t('workspaceSync.review.linkDecisions')}>
                                 {summaries.map((summary) => <Item key={`policy:${summary.relationshipId}`}
-                                    title={relationshipLabel(summary.relationshipId)}
+                                    title={relationshipLabel(summary.relationshipId)} titleLines={0}
                                     subtitle={[
                                         t(summary.relationship.contentPolicy.selection === 'git_worktree'
                                             ? 'settingsSession.handoff.contentSelection.gitTitle'
@@ -737,10 +757,10 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
                                     ].join(' · ')} subtitleLines={0} mode="info" />)}
                                 {currentInspection.endpoints.flatMap((endpoint) => endpoint.selections.map((selection) => (
                                     <Item key={`${endpoint.workspaceRefId}:${selection.relationshipId}:${selection.side}`}
-                                        title={endpointLabel(endpoint.workspaceRefId)}
+                                        title={endpointName(endpoint.workspaceRefId)} titleLines={0}
                                         subtitle={`${relationshipLabel(selection.relationshipId)} · ${selectionLabel(selection.decision)}`}
                                         subtitleLines={0}
-                                        mode="info" />
+                                        copy={endpointRoot(endpoint.workspaceRefId) ?? undefined} showChevron={false} />
                                 )))}
                             </ItemGroup>
                         </>
@@ -749,7 +769,7 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
                                 {visibleOutcome.endpoints.map((endpoint) => {
                                     const failure = 'errorCode' in endpoint ? presentWorkspaceSyncFailure({ code: endpoint.errorCode }) : null;
                                     return <React.Fragment key={endpoint.workspaceRefId}>
-                                        <Item title={endpointLabel(endpoint.workspaceRefId)} subtitle={resultLabel(endpoint.status)} mode="info" />
+                                        <Item title={endpointName(endpoint.workspaceRefId)} titleLines={0} subtitle={resultLabel(endpoint.status)} mode="info" />
                                         {failure ? <ConflictFailureNotice failure={{
                                             ...failure,
                                             message: failure.code === 'workspace_copy_not_owned'
@@ -762,11 +782,11 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
                                         serverId={currentServerId}
                                         path={endpoint.recoveryPath}
                                         machineId={endpointFor(endpoint.workspaceRefId)?.workspaceRef?.machineId ?? null}
-                                        machineLabel={endpointLabel(endpoint.workspaceRefId)} />,
+                                        machineLabel={endpointName(endpoint.workspaceRefId)} />,
                                 ] : [])}
                                 {visibleOutcome.preserved?.map((preserved) => <Item key={`preserved:${preserved.alternativeIndex}`}
                                     title={t('workspaceSync.review.preserveAt', { path: preserved.path })}
-                                    subtitle={[`${endpointLabel(preserved.sourceWorkspaceRefId)} → ${endpointLabel(preserved.destinationWorkspaceRefId)}`,
+                                    subtitle={[`${endpointName(preserved.sourceWorkspaceRefId)} → ${endpointName(preserved.destinationWorkspaceRefId)}`,
                                         endpointRoot(preserved.destinationWorkspaceRefId),
                                         preservationResultLabel(preserved.outcome.status),
                                         'errorCode' in preserved.outcome ? preserved.outcome.errorCode : null,
@@ -777,7 +797,7 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
                                         serverId={currentServerId}
                                         path={preserved.outcome.recoveryPath}
                                         machineId={endpointFor(preserved.destinationWorkspaceRefId)?.workspaceRef?.machineId ?? null}
-                                        machineLabel={endpointLabel(preserved.destinationWorkspaceRefId)} />,
+                                        machineLabel={endpointName(preserved.destinationWorkspaceRefId)} />,
                                 ] : [])}
                             </ItemGroup></View> : null}
                     {props.approvedRequest && visibleOutcome ? <View style={{ paddingHorizontal: theme.space.s12, paddingBottom: theme.space.s12 }}>
@@ -791,7 +811,7 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
                     </View> : null}
                 </ScrollView>
                 {!props.approvedRequest && currentInspection && sourceId ? <PagePinnedBar style={{ gap: theme.space.s8 }}>
-                    <Text numberOfLines={2}>{endpointLabel(sourceId)} · {sourceVersion ? entryLabel(sourceVersion.entry) : t('workspaceSync.review.unknown')}</Text>
+                    <Text>{endpointName(sourceId)} · {sourceVersion ? entryLabel(sourceVersion.entry) : t('workspaceSync.review.unknown')}</Text>
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 }}>
                         {outcome || resolveError ? <RoundButton size="normal"
                             title={t('workspaceSync.review.inspectCurrentVersions')}
@@ -802,7 +822,7 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
                                 setReinspectingTerminal(true);
                                 refresh();
                             }} /> : <RoundButton size="normal"
-                            title={t('workspaceSync.review.useNamedVersion', { name: endpointLabel(sourceId) })}
+                            title={t('workspaceSync.review.useNamedVersion', { name: endpointName(sourceId) })}
                             titleNumberOfLines="complete"
                             accessibilityLabel={t('workspaceSync.review.useNamedVersion', { name: endpointLabel(sourceId) })}
                             style={{ flexBasis: '100%', minWidth: 0 }}

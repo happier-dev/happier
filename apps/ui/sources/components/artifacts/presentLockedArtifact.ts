@@ -28,6 +28,11 @@ export function presentLockedArtifact(artifact: LockedArtifactFacts): LockedArti
     return { title: t('artifacts.browser.locked.unreadableTitle') };
 }
 
+/** An item's page when it was deleted or isn't shared with this person: the Home gives both the same answer. */
+export function presentArtifactGone(): LockedArtifactPresentation {
+    return { title: t('artifacts.browser.locked.goneTitle'), body: t('artifacts.browser.locked.goneBody') };
+}
+
 /** The same words on one line, for a menu row or a status line. */
 export function lockedArtifactLine(locked: LockedArtifactPresentation): string {
     return [locked.title, locked.hint].filter(Boolean).join(' · ');
